@@ -9,9 +9,11 @@ import (
 	"time"
 
 	"github.com/Lynrando/Mote/internal/config"
+	"github.com/Lynrando/Mote/internal/mcp"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/crdt"
 	"github.com/Lynrando/Mote/internal/service/hub"
+	"github.com/Lynrando/Mote/internal/service/noteops"
 	syncsvc "github.com/Lynrando/Mote/internal/service/sync"
 	"github.com/Lynrando/Mote/internal/store/db"
 	"github.com/Lynrando/Mote/internal/store/storage"
@@ -26,23 +28,27 @@ type Dependencies struct {
 	SyncService   *syncsvc.Service
 	CRDTService   *crdt.Service
 	BlobService   *blob.Service
+	NoteOps       *noteops.Service
 	Authenticator Authenticator
 	DistFS        fs.FS
 	Logger        *slog.Logger
+	Version       string
 }
 
 // Server wraps the standard net/http server, routing mux, and middleware chain.
 type Server struct {
-	cfg      *config.Config
-	store    db.Store
-	registry *storage.StorageRegistry
-	hub      *hub.Hub
-	syncSvc  *syncsvc.Service
-	crdtSvc  *crdt.Service
-	blobSvc  *blob.Service
-	auth     Authenticator
-	distFS   fs.FS
-	logger   *slog.Logger
+	cfg        *config.Config
+	store      db.Store
+	registry   *storage.StorageRegistry
+	hub        *hub.Hub
+	syncSvc    *syncsvc.Service
+	crdtSvc    *crdt.Service
+	blobSvc    *blob.Service
+	noteOps    *noteops.Service
+	mcpHandler *mcp.HTTPHandler
+	auth       Authenticator
+	distFS     fs.FS
+	logger     *slog.Logger
 
 	sseKeepaliveInterval time.Duration
 	handler              http.Handler
@@ -56,6 +62,14 @@ func New(deps Dependencies) *Server {
 	if deps.Authenticator == nil {
 		deps.Authenticator = NoopAuthenticator{}
 	}
+	ops := deps.NoteOps
+	if ops == nil && deps.Store != nil && deps.SyncService != nil && deps.CRDTService != nil {
+		ops = noteops.NewService(deps.Store, deps.SyncService, deps.CRDTService)
+	}
+	var mcpHandler *mcp.HTTPHandler
+	if ops != nil {
+		mcpHandler = mcp.NewHTTPHandler(mcp.NewEngine(ops, deps.Version))
+	}
 	s := &Server{
 		cfg:                  deps.Config,
 		store:                deps.Store,
@@ -64,6 +78,8 @@ func New(deps Dependencies) *Server {
 		syncSvc:              deps.SyncService,
 		crdtSvc:              deps.CRDTService,
 		blobSvc:              deps.BlobService,
+		noteOps:              ops,
+		mcpHandler:           mcpHandler,
 		auth:                 deps.Authenticator,
 		distFS:               deps.DistFS,
 		logger:               deps.Logger,
@@ -106,6 +122,24 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("POST /api/v1/notes/{id}/crdt/updates", s.handleCRDTAppendUpdate)
 	mux.HandleFunc("GET /api/v1/notes/{id}/crdt/state", s.handleCRDTGetState)
 	mux.HandleFunc("POST /api/v1/notes/{id}/crdt/snapshot", s.handleCRDTSaveSnapshot)
+
+	// High-level REST endpoints for CLI, shortcuts, and third-party scripts (zero conflict with /crdt/*)
+	mux.HandleFunc("GET /api/v1/notes", s.handleListOrSearchNotes)
+	mux.HandleFunc("POST /api/v1/notes", s.handleCreateNote)
+	mux.HandleFunc("GET /api/v1/notes/{id}", s.handleGetNote)
+	mux.HandleFunc("PATCH /api/v1/notes/{id}", s.handleUpdateNoteMeta)
+	mux.HandleFunc("DELETE /api/v1/notes/{id}", s.handleDeleteNote)
+	mux.HandleFunc("POST /api/v1/notes/{id}/append", s.handleAppendNote)
+	mux.HandleFunc("POST /api/v1/notes/{id}/restore", s.handleRestoreNote)
+	mux.HandleFunc("GET /api/v1/folders", s.handleListFolders)
+	mux.HandleFunc("POST /api/v1/folders", s.handleCreateFolder)
+	mux.HandleFunc("DELETE /api/v1/folders/{id}", s.handleDeleteFolder)
+	mux.HandleFunc("GET /api/v1/tags", s.handleListTags)
+
+	// Streamable HTTP MCP endpoint
+	if s.mcpHandler != nil {
+		mux.Handle("/mcp", s.mcpHandler)
+	}
 
 	// Content-addressed blob endpoints
 	mux.HandleFunc("POST /api/v1/blobs/exists", s.handleBlobsExists)

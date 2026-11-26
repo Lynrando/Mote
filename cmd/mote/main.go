@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Lynrando/Mote/internal/cli"
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/server"
 	"github.com/Lynrando/Mote/internal/service/blob"
@@ -61,6 +62,11 @@ func run(args []string) error {
 		printUsage()
 		return nil
 	default:
+		if cli.IsCLISubcommand(args[0]) || isLeadingCLIGlobalFlag(args) {
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return cli.DefaultRunner().Run(ctx, args)
+		}
 		if strings.HasPrefix(args[0], "-") {
 			return runServe(args)
 		}
@@ -69,14 +75,40 @@ func run(args []string) error {
 	}
 }
 
-func printUsage() {
-	fmt.Println(`Mote — Local-first personal notes & sync server
+func isLeadingCLIGlobalFlag(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	a := args[0]
+	return a == "--server" || a == "-server" || strings.HasPrefix(a, "--server=") ||
+		a == "--token" || a == "-token" || strings.HasPrefix(a, "--token=") ||
+		a == "--json" || a == "-json" || strings.HasPrefix(a, "--json=")
+}
 
-Usage:
-  mote [serve] [flags]               Start HTTP & sync server (default)
+func printUsage() {
+	fmt.Println(`Mote — Local-first personal notes, sync server, CLI & MCP
+
+Server & Ops:
+  mote [serve] [flags]               Start HTTP, sync & Streamable HTTP /mcp server (default)
   mote storage migrate [flags]       Migrate blobs between configured storage backends
   mote healthcheck [flags]           Probe local /readyz endpoint (for Docker HEALTHCHECK)
-  mote version                       Print build version`)
+  mote version                       Print build version
+
+Notes CLI (targets MOTE_SERVER / --server, default http://127.0.0.1:5230):
+  mote add [text...] [--title ...] [--folder <path|id>] [--tag t1,t2] [--pin] [--db] [--file <path>] [--json]
+  mote append <id-prefix> [text...] [--json]
+  mote ls [--inbox] [--folder <path|id>] [--tag <tag>] [--pinned] [--db] [--trash] [--limit 20] [--json]
+  mote show <id-prefix> [--json]
+  mote search <query> [--folder <path|id>] [--tag <tag>] [--limit 20] [--json]
+  mote mv <id-prefix> [--inbox | --folder <path|id> | --db]
+  mote tag <id-prefix> [--add t1,t2] [--rm t3]
+  mote pin <id-prefix> | unpin <id-prefix>
+  mote rm <id-prefix> | restore <id-prefix>
+  mote folder ls [--json] | create <name> [--parent <path|id>] [--icon ...] | rm <path|id>
+  mote export --out <backup.zip> [--include-trash] [--json]
+
+MCP Stdio Bridge:
+  mote mcp [--server <url>] [--token <token>]`)
 }
 
 func runServe(args []string) error {
@@ -124,6 +156,7 @@ func runServe(args []string) error {
 		Authenticator: server.NoopAuthenticator{},
 		DistFS:        distFS,
 		Logger:        logger,
+		Version:       version,
 	})
 
 	return srv.ListenAndServe(ctx)

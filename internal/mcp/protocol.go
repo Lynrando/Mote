@@ -1,0 +1,628 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/Lynrando/Mote/internal/model"
+	"github.com/Lynrando/Mote/internal/service/noteops"
+)
+
+const (
+	ProtocolVersionLatest = "2025-06-18"
+	ProtocolVersionCompat = "2025-03-26"
+
+	ErrCodeParseError       = -32700
+	ErrCodeInvalidRequest   = -32600
+	ErrCodeMethodNotFound   = -32601
+	ErrCodeInvalidParams    = -32602
+	ErrCodeInternalError    = -32603
+	ErrCodeResourceNotFound = -32002
+)
+
+// RPCRequest is a standard JSON-RPC 2.0 request or notification.
+type RPCRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+// IsNotification reports whether the request omits the `id` field.
+func (r RPCRequest) IsNotification() bool {
+	return len(r.ID) == 0 || string(r.ID) == "null"
+}
+
+// RPCError is a JSON-RPC 2.0 error object.
+type RPCError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
+}
+
+// RPCResponse is a standard JSON-RPC 2.0 response.
+type RPCResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result,omitempty"`
+	Error   *RPCError       `json:"error,omitempty"`
+}
+
+type toolDefinition struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	InputSchema map[string]any `json:"inputSchema"`
+}
+
+type resourceDefinition struct {
+	URI         string `json:"uri"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	MimeType    string `json:"mimeType,omitempty"`
+}
+
+type resourceTemplateDefinition struct {
+	URITemplate string `json:"uriTemplate"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	MimeType    string `json:"mimeType,omitempty"`
+}
+
+type toolCallContent struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+type callToolResult struct {
+	Content           []toolCallContent `json:"content"`
+	StructuredContent any               `json:"structuredContent,omitempty"`
+	IsError           bool              `json:"isError,omitempty"`
+}
+
+// Engine implements MCP 2025-03-26 / 2025-06-18 JSON-RPC 2.0 method dispatch over noteops.Service.
+type Engine struct {
+	ops           *noteops.Service
+	serverVersion string
+}
+
+// NewEngine constructs an MCP protocol engine backed by noteops.Service.
+func NewEngine(ops *noteops.Service, serverVersion string) *Engine {
+	if strings.TrimSpace(serverVersion) == "" {
+		serverVersion = "0.1.0"
+	}
+	return &Engine{
+		ops:           ops,
+		serverVersion: serverVersion,
+	}
+}
+
+// HandleRequest processes a single JSON-RPC 2.0 request.
+// Returns nil when the input is a notification that expects no response.
+func (e *Engine) HandleRequest(ctx context.Context, deviceID string, req RPCRequest) *RPCResponse {
+	if strings.TrimSpace(deviceID) == "" {
+		deviceID = model.SysMCPDeviceID
+	}
+	if req.JSONRPC != "2.0" || strings.TrimSpace(req.Method) == "" {
+		if req.IsNotification() {
+			return nil
+		}
+		return errorResp(req.ID, ErrCodeInvalidRequest, "invalid JSON-RPC 2.0 request")
+	}
+
+	// Notifications return no response body.
+	if req.IsNotification() || strings.HasPrefix(req.Method, "notifications/") {
+		return nil
+	}
+
+	switch req.Method {
+	case "initialize":
+		return e.handleInitialize(req)
+	case "ping":
+		return okResp(req.ID, map[string]any{})
+	case "tools/list":
+		return okResp(req.ID, map[string]any{"tools": e.toolDefinitions()})
+	case "tools/call":
+		return e.handleToolsCall(ctx, deviceID, req)
+	case "resources/list":
+		return okResp(req.ID, map[string]any{"resources": e.resourceDefinitions()})
+	case "resources/templates/list":
+		return okResp(req.ID, map[string]any{"resourceTemplates": e.resourceTemplateDefinitions()})
+	case "resources/read":
+		return e.handleResourcesRead(ctx, req)
+	default:
+		return errorResp(req.ID, ErrCodeMethodNotFound, fmt.Sprintf("method not found: %s", req.Method))
+	}
+}
+
+func (e *Engine) handleInitialize(req RPCRequest) *RPCResponse {
+	var params struct {
+		ProtocolVersion string `json:"protocolVersion"`
+	}
+	if len(req.Params) > 0 {
+		_ = json.Unmarshal(req.Params, &params)
+	}
+	version := ProtocolVersionLatest
+	if params.ProtocolVersion == ProtocolVersionCompat {
+		version = ProtocolVersionCompat
+	}
+	return okResp(req.ID, map[string]any{
+		"protocolVersion": version,
+		"capabilities": map[string]any{
+			"tools":     map[string]any{"listChanged": false},
+			"resources": map[string]any{"subscribe": false, "listChanged": false},
+		},
+		"serverInfo": map[string]any{
+			"name":    "mote",
+			"version": e.serverVersion,
+		},
+		"instructions": "Mote local-first personal notes server. Use tools to search, list, read, create, append, tag, organize, and delete notes and folders.",
+	})
+}
+
+func (e *Engine) toolDefinitions() []toolDefinition {
+	return []toolDefinition{
+		{
+			Name:        "search_notes",
+			Description: "Search active notes across title, content, tags, and folder paths with relevance ranking.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"query":              map[string]any{"type": "string", "description": "Search query keywords"},
+					"folder":             map[string]any{"type": "string", "description": "Optional folder path or ID filter"},
+					"include_subfolders": map[string]any{"type": "boolean", "description": "Include nested subfolders when filtering by folder (default true)"},
+					"tag":                map[string]any{"type": "string", "description": "Optional tag label filter"},
+					"scope":              map[string]any{"type": "string", "enum": []string{"all", "inbox", "folder", "database", "pinned", "trash"}},
+					"limit":              map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 20},
+					"offset":             map[string]any{"type": "integer", "minimum": 0, "default": 0},
+				},
+				"required": []string{"query"},
+			},
+		},
+		{
+			Name:        "list_notes",
+			Description: "List notes filtered by scope (all, inbox, folder, database, pinned, trash), folder path/ID, or tag.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"scope":              map[string]any{"type": "string", "enum": []string{"all", "inbox", "folder", "database", "pinned", "trash"}, "default": "all"},
+					"folder":             map[string]any{"type": "string", "description": "Folder path (e.g. Work/Backend) or folder ID"},
+					"include_subfolders": map[string]any{"type": "boolean", "description": "Include nested subfolders when filtering by folder (default true)"},
+					"tag":                map[string]any{"type": "string", "description": "Tag label or option ID"},
+					"limit":              map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 20},
+					"offset":             map[string]any{"type": "integer", "minimum": 0, "default": 0},
+				},
+			},
+		},
+		{
+			Name:        "get_note",
+			Description: "Get full metadata, plain_text, rendered Markdown, folder path, tags, and custom properties of a note by UUID or unique short prefix.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id": map[string]any{"type": "string", "description": "Full note UUID or unique prefix"},
+				},
+				"required": []string{"id"},
+			},
+		},
+		{
+			Name:        "create_note",
+			Description: "Create a new note with Tiptap-compatible Yjs content, automatic inline #tag extraction, optional explicit tags, and container placement (inbox, folder, or database).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"title":    map[string]any{"type": "string", "description": "Optional note title"},
+					"content":  map[string]any{"type": "string", "description": "Note body (plain text or Markdown; supports #headings, - lists, - [ ] tasks, code blocks, and inline #tags)"},
+					"folder":   map[string]any{"type": "string", "description": "Optional target folder path or ID (mutually exclusive with database)"},
+					"database": map[string]any{"type": "boolean", "description": "Place note in the default Database (mutually exclusive with folder)"},
+					"tags":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Explicit tags to attach"},
+					"pinned":   map[string]any{"type": "boolean", "description": "Pin the note"},
+				},
+				"required": []string{"content"},
+			},
+		},
+		{
+			Name:        "append_note",
+			Description: "Append new paragraphs or Markdown blocks to the end of an existing note's Yjs document (reviving the note if it was in Trash).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id":   map[string]any{"type": "string", "description": "Full note UUID or unique prefix"},
+					"text": map[string]any{"type": "string", "description": "Text or Markdown blocks to append"},
+				},
+				"required": []string{"id", "text"},
+			},
+		},
+		{
+			Name:        "update_note_meta",
+			Description: "Update a note's title, pinned state, container placement (inbox/folder/database via atomic placement_hlc), or add/remove tags.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id":          map[string]any{"type": "string", "description": "Full note UUID or unique prefix"},
+					"title":       map[string]any{"type": "string", "description": "New note title"},
+					"pinned":      map[string]any{"type": "boolean", "description": "Pin or unpin note"},
+					"inbox":       map[string]any{"type": "boolean", "description": "Move note to Inbox"},
+					"folder":      map[string]any{"type": "string", "description": "Move note to folder path or ID"},
+					"database":    map[string]any{"type": "boolean", "description": "Move note to the default Database"},
+					"add_tags":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Tags to add"},
+					"remove_tags": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Tags to remove"},
+				},
+				"required": []string{"id"},
+			},
+		},
+		{
+			Name:        "delete_note",
+			Description: "Soft-delete a note into Trash.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id": map[string]any{"type": "string", "description": "Full note UUID or unique prefix"},
+				},
+				"required": []string{"id"},
+			},
+		},
+		{
+			Name:        "list_folders",
+			Description: "List all active folders resolved via Mote's two-phase folder tree algorithm.",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+			},
+		},
+		{
+			Name:        "create_folder",
+			Description: "Create a folder by name (or nested slash-separated path) with optional parent folder path/ID and icon.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name":   map[string]any{"type": "string", "description": "Folder name or slash-separated path (e.g. Projects/Mote)"},
+					"parent": map[string]any{"type": "string", "description": "Optional parent folder path or ID"},
+					"icon":   map[string]any{"type": "string", "description": "Optional folder emoji/icon"},
+				},
+				"required": []string{"name"},
+			},
+		},
+		{
+			Name:        "list_tags",
+			Description: "List all active global tags and their note counts.",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+			},
+		},
+	}
+}
+
+func (e *Engine) handleToolsCall(ctx context.Context, deviceID string, req RPCRequest) *RPCResponse {
+	var params struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	if err := json.Unmarshal(req.Params, &params); err != nil {
+		return errorResp(req.ID, ErrCodeInvalidParams, "invalid tools/call params: "+err.Error())
+	}
+	if len(params.Arguments) == 0 {
+		params.Arguments = json.RawMessage("{}")
+	}
+
+	switch params.Name {
+	case "search_notes":
+		var args struct {
+			Query             string `json:"query"`
+			Folder            string `json:"folder"`
+			IncludeSubfolders *bool  `json:"include_subfolders"`
+			Tag               string `json:"tag"`
+			Scope             string `json:"scope"`
+			Limit             int    `json:"limit"`
+			Offset            int    `json:"offset"`
+		}
+		if err := json.Unmarshal(params.Arguments, &args); err != nil {
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
+		res, err := e.ops.SearchNotes(ctx, noteops.SearchNotesInput{
+			Query:             args.Query,
+			Scope:             args.Scope,
+			Folder:            args.Folder,
+			IncludeSubfolders: args.IncludeSubfolders,
+			Tag:               args.Tag,
+			Limit:             args.Limit,
+			Offset:            args.Offset,
+		})
+		return toolResp(req.ID, res, err)
+
+	case "list_notes":
+		var args struct {
+			Scope             string `json:"scope"`
+			Folder            string `json:"folder"`
+			IncludeSubfolders *bool  `json:"include_subfolders"`
+			Tag               string `json:"tag"`
+			Limit             int    `json:"limit"`
+			Offset            int    `json:"offset"`
+		}
+		if err := json.Unmarshal(params.Arguments, &args); err != nil {
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
+		res, err := e.ops.ListNotes(ctx, noteops.ListNotesInput{
+			Scope:             args.Scope,
+			Folder:            args.Folder,
+			IncludeSubfolders: args.IncludeSubfolders,
+			Tag:               args.Tag,
+			Limit:             args.Limit,
+			Offset:            args.Offset,
+		})
+		return toolResp(req.ID, res, err)
+
+	case "get_note":
+		var args struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(params.Arguments, &args); err != nil {
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
+		res, err := e.ops.GetNote(ctx, args.ID)
+		return toolResp(req.ID, res, err)
+
+	case "create_note":
+		var args noteops.CreateNoteInput
+		if err := json.Unmarshal(params.Arguments, &args); err != nil {
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
+		res, err := e.ops.CreateNote(ctx, deviceID, args)
+		return toolResp(req.ID, res, err)
+
+	case "append_note":
+		var args struct {
+			ID   string `json:"id"`
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(params.Arguments, &args); err != nil {
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
+		res, err := e.ops.AppendNote(ctx, deviceID, args.ID, args.Text)
+		return toolResp(req.ID, res, err)
+
+	case "update_note_meta":
+		var args struct {
+			ID         string   `json:"id"`
+			Title      *string  `json:"title"`
+			Pinned     *bool    `json:"pinned"`
+			Inbox      bool     `json:"inbox"`
+			Folder     *string  `json:"folder"`
+			Database   bool     `json:"database"`
+			AddTags    []string `json:"add_tags"`
+			RemoveTags []string `json:"remove_tags"`
+		}
+		if err := json.Unmarshal(params.Arguments, &args); err != nil {
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
+		res, err := e.ops.UpdateNoteMeta(ctx, deviceID, args.ID, noteops.UpdateNoteMetaInput{
+			Title:      args.Title,
+			Pinned:     args.Pinned,
+			ToInbox:    args.Inbox,
+			Folder:     args.Folder,
+			ToDatabase: args.Database,
+			AddTags:    args.AddTags,
+			RemoveTags: args.RemoveTags,
+		})
+		return toolResp(req.ID, res, err)
+
+	case "delete_note":
+		var args struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(params.Arguments, &args); err != nil {
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
+		res, err := e.ops.DeleteNote(ctx, deviceID, args.ID)
+		return toolResp(req.ID, res, err)
+
+	case "list_folders":
+		folders, err := e.ops.ListFolders(ctx)
+		return toolResp(req.ID, map[string]any{"folders": folders}, err)
+
+	case "create_folder":
+		var args noteops.CreateFolderInput
+		if err := json.Unmarshal(params.Arguments, &args); err != nil {
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
+		res, err := e.ops.CreateFolder(ctx, deviceID, args)
+		return toolResp(req.ID, res, err)
+
+	case "list_tags":
+		tags, err := e.ops.ListTags(ctx)
+		return toolResp(req.ID, map[string]any{"tags": tags}, err)
+
+	default:
+		return errorResp(req.ID, ErrCodeInvalidParams, fmt.Sprintf("unknown tool: %s", params.Name))
+	}
+}
+
+func (e *Engine) resourceDefinitions() []resourceDefinition {
+	return []resourceDefinition{
+		{
+			URI:         "mote://notes/recent",
+			Name:        "Recent Notes",
+			Description: "Most recently updated active notes in Mote",
+			MimeType:    "application/json",
+		},
+		{
+			URI:         "mote://folders",
+			Name:        "Folders",
+			Description: "Resolved hierarchical folder tree",
+			MimeType:    "application/json",
+		},
+		{
+			URI:         "mote://tags",
+			Name:        "Tags",
+			Description: "Active global tags and usage counts",
+			MimeType:    "application/json",
+		},
+	}
+}
+
+func (e *Engine) resourceTemplateDefinitions() []resourceTemplateDefinition {
+	return []resourceTemplateDefinition{
+		{
+			URITemplate: "mote://notes/{id}",
+			Name:        "Note by ID",
+			Description: "Read a single note as Markdown with YAML frontmatter by UUID or short prefix",
+			MimeType:    "text/markdown",
+		},
+	}
+}
+
+func (e *Engine) handleResourcesRead(ctx context.Context, req RPCRequest) *RPCResponse {
+	var params struct {
+		URI string `json:"uri"`
+	}
+	if err := json.Unmarshal(req.Params, &params); err != nil || strings.TrimSpace(params.URI) == "" {
+		return errorResp(req.ID, ErrCodeInvalidParams, "uri is required")
+	}
+
+	uri := strings.TrimSpace(params.URI)
+	switch {
+	case uri == "mote://notes/recent":
+		res, err := e.ops.ListNotes(ctx, noteops.ListNotesInput{Scope: "all", Limit: 20})
+		if err != nil {
+			return errorResp(req.ID, ErrCodeInternalError, err.Error())
+		}
+		raw, _ := json.MarshalIndent(res, "", "  ")
+		return okResp(req.ID, map[string]any{
+			"contents": []map[string]any{{
+				"uri":      uri,
+				"mimeType": "application/json",
+				"text":     string(raw),
+			}},
+		})
+
+	case uri == "mote://folders":
+		folders, err := e.ops.ListFolders(ctx)
+		if err != nil {
+			return errorResp(req.ID, ErrCodeInternalError, err.Error())
+		}
+		raw, _ := json.MarshalIndent(map[string]any{"folders": folders}, "", "  ")
+		return okResp(req.ID, map[string]any{
+			"contents": []map[string]any{{
+				"uri":      uri,
+				"mimeType": "application/json",
+				"text":     string(raw),
+			}},
+		})
+
+	case uri == "mote://tags":
+		tags, err := e.ops.ListTags(ctx)
+		if err != nil {
+			return errorResp(req.ID, ErrCodeInternalError, err.Error())
+		}
+		raw, _ := json.MarshalIndent(map[string]any{"tags": tags}, "", "  ")
+		return okResp(req.ID, map[string]any{
+			"contents": []map[string]any{{
+				"uri":      uri,
+				"mimeType": "application/json",
+				"text":     string(raw),
+			}},
+		})
+
+	case strings.HasPrefix(uri, "mote://notes/"):
+		rawID := strings.TrimPrefix(uri, "mote://notes/")
+		if decoded, err := url.PathUnescape(rawID); err == nil {
+			rawID = decoded
+		}
+		note, err := e.ops.GetNote(ctx, rawID)
+		if err != nil {
+			if errors.Is(err, noteops.ErrNotFound) {
+				return errorResp(req.ID, ErrCodeResourceNotFound, err.Error())
+			}
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
+		return okResp(req.ID, map[string]any{
+			"contents": []map[string]any{{
+				"uri":      uri,
+				"mimeType": "text/markdown",
+				"text":     formatNoteResourceMarkdown(note),
+			}},
+		})
+
+	default:
+		return errorResp(req.ID, ErrCodeResourceNotFound, fmt.Sprintf("unknown resource URI: %s", uri))
+	}
+}
+
+func formatNoteResourceMarkdown(n *noteops.NoteDetail) string {
+	var b strings.Builder
+	b.WriteString("---\n")
+	fmt.Fprintf(&b, "id: %q\n", n.ID)
+	if n.Title != "" {
+		fmt.Fprintf(&b, "title: %q\n", n.Title)
+	}
+	fmt.Fprintf(&b, "created_at: %q\n", time.UnixMilli(n.CreatedAt).UTC().Format(time.RFC3339))
+	if n.Pinned {
+		b.WriteString("pinned: true\n")
+	}
+	if n.FolderPath != "" {
+		fmt.Fprintf(&b, "folder: %q\n", n.FolderPath)
+	}
+	if n.DatabaseName != "" {
+		fmt.Fprintf(&b, "database: %q\n", n.DatabaseName)
+	}
+	if len(n.Tags) > 0 {
+		raw, _ := json.Marshal(n.Tags)
+		fmt.Fprintf(&b, "tags: %s\n", string(raw))
+	}
+	b.WriteString("---\n\n")
+	if n.Title != "" {
+		fmt.Fprintf(&b, "# %s\n\n", n.Title)
+	}
+	b.WriteString(n.Markdown)
+	if !strings.HasSuffix(n.Markdown, "\n") {
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func okResp(id json.RawMessage, result any) *RPCResponse {
+	return &RPCResponse{
+		JSONRPC: "2.0",
+		ID:      id,
+		Result:  result,
+	}
+}
+
+func errorResp(id json.RawMessage, code int, msg string) *RPCResponse {
+	if len(id) == 0 {
+		id = json.RawMessage("null")
+	}
+	return &RPCResponse{
+		JSONRPC: "2.0",
+		ID:      id,
+		Error: &RPCError{
+			Code:    code,
+			Message: msg,
+		},
+	}
+}
+
+func toolResp(id json.RawMessage, payload any, err error) *RPCResponse {
+	if err != nil {
+		return okResp(id, callToolResult{
+			Content: []toolCallContent{{
+				Type: "text",
+				Text: "Error: " + err.Error(),
+			}},
+			IsError: true,
+		})
+	}
+	raw, _ := json.MarshalIndent(payload, "", "  ")
+	return okResp(id, callToolResult{
+		Content: []toolCallContent{{
+			Type: "text",
+			Text: string(raw),
+		}},
+		StructuredContent: payload,
+	})
+}

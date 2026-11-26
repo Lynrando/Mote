@@ -88,6 +88,7 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		"latest_server_seq": latestSeq,
 		"min_available_seq": meta.MinAvailableSeq,
 		"max_blob_bytes":    s.cfg.MaxBlobBytes(),
+		"mcp_endpoint":      "/mcp",
 	})
 }
 
