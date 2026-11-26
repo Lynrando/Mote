@@ -1,0 +1,846 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/Lynrando/Mote/internal/mcp"
+	"github.com/Lynrando/Mote/internal/service/noteops"
+)
+
+// GlobalOptions holds CLI-wide transport & formatting settings.
+type GlobalOptions struct {
+	Server   string
+	Token    string
+	JSONOut  bool
+	DeviceID string
+}
+
+// Runner executes user-facing Mote CLI subcommands against a target Mote HTTP server.
+type Runner struct {
+	In         io.Reader
+	Out        io.Writer
+	ErrOut     io.Writer
+	StdinIsTTY bool
+	HTTPClient *http.Client
+	DeviceID   string
+}
+
+// DefaultRunner builds a Runner wired to os.Stdin / os.Stdout / os.Stderr.
+func DefaultRunner() *Runner {
+	isTTY := true
+	if info, err := os.Stdin.Stat(); err == nil {
+		isTTY = (info.Mode() & os.ModeCharDevice) != 0
+	}
+	return &Runner{
+		In:         os.Stdin,
+		Out:        os.Stdout,
+		ErrOut:     os.Stderr,
+		StdinIsTTY: isTTY,
+	}
+}
+
+// IsCLISubcommand reports whether cmd is a user-facing note/MCP CLI subcommand.
+func IsCLISubcommand(cmd string) bool {
+	switch cmd {
+	case "add", "append", "ls", "show", "search", "mv", "tag", "pin", "unpin", "rm", "restore", "folder", "export", "mcp":
+		return true
+	default:
+		return false
+	}
+}
+
+func defaultGlobalOptions(devID string) GlobalOptions {
+	server := strings.TrimSpace(os.Getenv("MOTE_SERVER"))
+	if server == "" {
+		server = "http://127.0.0.1:5230"
+	}
+	return GlobalOptions{
+		Server:   server,
+		Token:    strings.TrimSpace(os.Getenv("MOTE_TOKEN")),
+		DeviceID: devID,
+	}
+}
+
+func bindGlobalFlags(fs *flag.FlagSet, opts *GlobalOptions) {
+	fs.StringVar(&opts.Server, "server", opts.Server, "Mote server URL (env: MOTE_SERVER)")
+	fs.StringVar(&opts.Token, "token", opts.Token, "Auth bearer token (env: MOTE_TOKEN)")
+	fs.BoolVar(&opts.JSONOut, "json", opts.JSONOut, "Emit machine-readable JSON output")
+}
+
+// Run dispatches a CLI invocation (may contain global flags before or after the subcommand).
+func (r *Runner) Run(ctx context.Context, args []string) error {
+	opts := defaultGlobalOptions(r.DeviceID)
+
+	// Consume leading global flags before the subcommand (e.g. `mote --server ... --json ls`).
+	i := 0
+	for i < len(args) && strings.HasPrefix(args[i], "-") {
+		a := args[i]
+		switch {
+		case a == "--json" || a == "-json":
+			opts.JSONOut = true
+			i++
+		case strings.HasPrefix(a, "--json="):
+			opts.JSONOut = strings.TrimPrefix(a, "--json=") == "true"
+			i++
+		case a == "--server" || a == "-server":
+			if i+1 >= len(args) {
+				return fmt.Errorf("--server requires a value")
+			}
+			opts.Server = args[i+1]
+			i += 2
+		case strings.HasPrefix(a, "--server="):
+			opts.Server = strings.TrimPrefix(a, "--server=")
+			i++
+		case a == "--token" || a == "-token":
+			if i+1 >= len(args) {
+				return fmt.Errorf("--token requires a value")
+			}
+			opts.Token = args[i+1]
+			i += 2
+		case strings.HasPrefix(a, "--token="):
+			opts.Token = strings.TrimPrefix(a, "--token=")
+			i++
+		default:
+			return fmt.Errorf("unknown flag %q", a)
+		}
+	}
+
+	if i >= len(args) {
+		return fmt.Errorf("missing subcommand")
+	}
+	cmd := args[i]
+	rest := args[i+1:]
+
+	switch cmd {
+	case "add":
+		return r.runAdd(ctx, opts, rest)
+	case "append":
+		return r.runAppend(ctx, opts, rest)
+	case "ls":
+		return r.runList(ctx, opts, rest)
+	case "show":
+		return r.runShow(ctx, opts, rest)
+	case "search":
+		return r.runSearch(ctx, opts, rest)
+	case "mv":
+		return r.runMove(ctx, opts, rest)
+	case "tag":
+		return r.runTag(ctx, opts, rest)
+	case "pin":
+		return r.runPin(ctx, opts, rest, true)
+	case "unpin":
+		return r.runPin(ctx, opts, rest, false)
+	case "rm":
+		return r.runDelete(ctx, opts, rest)
+	case "restore":
+		return r.runRestore(ctx, opts, rest)
+	case "folder":
+		return r.runFolder(ctx, opts, rest)
+	case "export":
+		return r.runExport(ctx, opts, rest)
+	case "mcp":
+		return r.runMCP(ctx, opts, rest)
+	default:
+		return fmt.Errorf("unknown subcommand %q", cmd)
+	}
+}
+
+func (r *Runner) clientFor(opts GlobalOptions) *Client {
+	return NewClient(opts.Server, opts.Token, opts.DeviceID, r.HTTPClient)
+}
+
+func (r *Runner) writeJSON(v any) error {
+	enc := json.NewEncoder(r.Out)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+func (r *Runner) readPipedInput() (string, error) {
+	if r.In == nil || r.StdinIsTTY {
+		return "", nil
+	}
+	raw, err := io.ReadAll(r.In)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimRight(string(raw), "\r\n"), nil
+}
+
+// --- Subcommands ---
+
+func (r *Runner) runAdd(ctx context.Context, opts GlobalOptions, args []string) error {
+	fs := flag.NewFlagSet("add", flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+	bindGlobalFlags(fs, &opts)
+
+	var (
+		title    string
+		folder   string
+		tags     csvFlag
+		pin      bool
+		inDB     bool
+		filePath string
+	)
+	fs.StringVar(&title, "title", "", "Optional note title")
+	fs.StringVar(&folder, "folder", "", "Target folder path or ID")
+	fs.Var(&tags, "tag", "Comma-separated tags (repeatable)")
+	fs.BoolVar(&pin, "pin", false, "Pin the created note")
+	fs.BoolVar(&inDB, "db", false, "Place note in the default Database")
+	fs.StringVar(&filePath, "file", "", "Read note content from file (use '-' for stdin)")
+
+	if err := parseInterspersed(fs, args); err != nil {
+		return err
+	}
+
+	var content string
+	switch {
+	case filePath == "-":
+		raw, err := io.ReadAll(r.In)
+		if err != nil {
+			return fmt.Errorf("read stdin: %w", err)
+		}
+		content = strings.TrimRight(string(raw), "\r\n")
+	case filePath != "":
+		raw, err := os.ReadFile(filePath)
+		if err != nil {
+			return fmt.Errorf("read file %s: %w", filePath, err)
+		}
+		content = strings.TrimRight(string(raw), "\r\n")
+	case fs.NArg() > 0:
+		content = strings.Join(fs.Args(), " ")
+	default:
+		piped, err := r.readPipedInput()
+		if err != nil {
+			return err
+		}
+		content = piped
+	}
+
+	if strings.TrimSpace(title) == "" && strings.TrimSpace(content) == "" {
+		return fmt.Errorf("usage: mote add [text...] [--title ...] [--folder <path|id>] [--tag t1,t2] [--pin] [--db] [--file <path>]")
+	}
+
+	note, err := r.clientFor(opts).CreateNote(ctx, noteops.CreateNoteInput{
+		Title:    title,
+		Content:  content,
+		Folder:   folder,
+		Database: inDB,
+		Tags:     tags,
+		Pinned:   pin,
+	})
+	if err != nil {
+		return err
+	}
+	if opts.JSONOut {
+		return r.writeJSON(note)
+	}
+	r.printNoteOneLine("Created", note.NoteSummary)
+	return nil
+}
+
+func (r *Runner) runAppend(ctx context.Context, opts GlobalOptions, args []string) error {
+	fs := flag.NewFlagSet("append", flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+	bindGlobalFlags(fs, &opts)
+
+	if err := parseInterspersed(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: mote append <id-prefix> [text...] [--json]")
+	}
+	idPrefix := fs.Arg(0)
+	var text string
+	if fs.NArg() > 1 {
+		text = strings.Join(fs.Args()[1:], " ")
+	} else {
+		piped, err := r.readPipedInput()
+		if err != nil {
+			return err
+		}
+		text = piped
+	}
+	if strings.TrimSpace(text) == "" {
+		return fmt.Errorf("append text is required (pass positional args or pipe via stdin)")
+	}
+
+	note, err := r.clientFor(opts).AppendNote(ctx, idPrefix, text)
+	if err != nil {
+		return err
+	}
+	if opts.JSONOut {
+		return r.writeJSON(note)
+	}
+	r.printNoteOneLine("Appended", note.NoteSummary)
+	return nil
+}
+
+func (r *Runner) runList(ctx context.Context, opts GlobalOptions, args []string) error {
+	fs := flag.NewFlagSet("ls", flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+	bindGlobalFlags(fs, &opts)
+
+	var (
+		inbox  bool
+		folder string
+		tag    string
+		pinned bool
+		inDB   bool
+		trash  bool
+		limit  int
+		offset int
+	)
+	fs.BoolVar(&inbox, "inbox", false, "List Inbox notes")
+	fs.StringVar(&folder, "folder", "", "Filter by folder path or ID")
+	fs.StringVar(&tag, "tag", "", "Filter by tag name")
+	fs.BoolVar(&pinned, "pinned", false, "List pinned notes")
+	fs.BoolVar(&inDB, "db", false, "List Database notes")
+	fs.BoolVar(&trash, "trash", false, "List soft-deleted Trash notes")
+	fs.IntVar(&limit, "limit", 20, "Maximum number of notes to return")
+	fs.IntVar(&offset, "offset", 0, "Pagination offset")
+
+	if err := parseInterspersed(fs, args); err != nil {
+		return err
+	}
+
+	scope := "all"
+	switch {
+	case trash:
+		scope = "trash"
+	case inbox:
+		scope = "inbox"
+	case inDB:
+		scope = "database"
+	case pinned:
+		scope = "pinned"
+	case folder != "":
+		scope = "folder"
+	}
+
+	res, err := r.clientFor(opts).ListOrSearchNotes(ctx, "", scope, folder, tag, limit, offset)
+	if err != nil {
+		return err
+	}
+	if opts.JSONOut {
+		return r.writeJSON(res)
+	}
+	r.printNoteList(res)
+	return nil
+}
+
+func (r *Runner) runShow(ctx context.Context, opts GlobalOptions, args []string) error {
+	fs := flag.NewFlagSet("show", flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+	bindGlobalFlags(fs, &opts)
+
+	if err := parseInterspersed(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: mote show <id-prefix> [--json]")
+	}
+	note, err := r.clientFor(opts).GetNote(ctx, fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	if opts.JSONOut {
+		return r.writeJSON(note)
+	}
+	fmt.Fprintf(r.Out, "ID:        %s\n", note.ID)
+	if note.Title != "" {
+		fmt.Fprintf(r.Out, "Title:     %s\n", note.Title)
+	}
+	loc := "Inbox"
+	if note.DatabaseID != nil {
+		if note.DatabaseName != "" {
+			loc = "Database (" + note.DatabaseName + ")"
+		} else {
+			loc = "Database"
+		}
+	} else if note.FolderPath != "" {
+		loc = note.FolderPath
+	}
+	fmt.Fprintf(r.Out, "Location:  %s\n", loc)
+	if note.Pinned {
+		fmt.Fprintf(r.Out, "Pinned:    yes\n")
+	}
+	if note.DeletedAt != nil {
+		fmt.Fprintf(r.Out, "Deleted:   %s\n", time.UnixMilli(*note.DeletedAt).Local().Format(time.RFC3339))
+	}
+	if len(note.Tags) > 0 {
+		fmt.Fprintf(r.Out, "Tags:      %s\n", formatTags(note.Tags))
+	}
+	fmt.Fprintf(r.Out, "Created:   %s\n", time.UnixMilli(note.CreatedAt).Local().Format(time.RFC3339))
+	if len(note.Properties) > 0 {
+		raw, _ := json.Marshal(note.Properties)
+		fmt.Fprintf(r.Out, "Props:     %s\n", string(raw))
+	}
+	fmt.Fprintln(r.Out, "---")
+	body := note.Markdown
+	if body == "" {
+		body = note.PlainText
+	}
+	fmt.Fprintln(r.Out, body)
+	return nil
+}
+
+func (r *Runner) runSearch(ctx context.Context, opts GlobalOptions, args []string) error {
+	fs := flag.NewFlagSet("search", flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+	bindGlobalFlags(fs, &opts)
+
+	var (
+		folder string
+		tag    string
+		limit  int
+		offset int
+	)
+	fs.StringVar(&folder, "folder", "", "Filter by folder path or ID")
+	fs.StringVar(&tag, "tag", "", "Filter by tag name")
+	fs.IntVar(&limit, "limit", 20, "Maximum number of results")
+	fs.IntVar(&offset, "offset", 0, "Pagination offset")
+
+	if err := parseInterspersed(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: mote search <query> [--folder <path|id>] [--tag <tag>] [--limit 20] [--json]")
+	}
+	query := strings.Join(fs.Args(), " ")
+	res, err := r.clientFor(opts).ListOrSearchNotes(ctx, query, "", folder, tag, limit, offset)
+	if err != nil {
+		return err
+	}
+	if opts.JSONOut {
+		return r.writeJSON(res)
+	}
+	r.printNoteList(res)
+	return nil
+}
+
+func (r *Runner) runMove(ctx context.Context, opts GlobalOptions, args []string) error {
+	fs := flag.NewFlagSet("mv", flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+	bindGlobalFlags(fs, &opts)
+
+	var (
+		inbox  bool
+		folder string
+		inDB   bool
+	)
+	fs.BoolVar(&inbox, "inbox", false, "Move note to Inbox")
+	fs.StringVar(&folder, "folder", "", "Move note to folder path or ID")
+	fs.BoolVar(&inDB, "db", false, "Move note to the default Database")
+
+	if err := parseInterspersed(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: mote mv <id-prefix> [--inbox | --folder <path|id> | --db]")
+	}
+	targets := 0
+	if inbox {
+		targets++
+	}
+	if folder != "" {
+		targets++
+	}
+	if inDB {
+		targets++
+	}
+	if targets != 1 {
+		return fmt.Errorf("specify exactly one target: --inbox, --folder <path|id>, or --db")
+	}
+
+	patch := noteops.UpdateNoteMetaInput{
+		ToInbox:    inbox,
+		ToDatabase: inDB,
+	}
+	if folder != "" {
+		patch.Folder = &folder
+	}
+	note, err := r.clientFor(opts).UpdateNoteMeta(ctx, fs.Arg(0), patch)
+	if err != nil {
+		return err
+	}
+	if opts.JSONOut {
+		return r.writeJSON(note)
+	}
+	r.printNoteOneLine("Moved", note.NoteSummary)
+	return nil
+}
+
+func (r *Runner) runTag(ctx context.Context, opts GlobalOptions, args []string) error {
+	fs := flag.NewFlagSet("tag", flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+	bindGlobalFlags(fs, &opts)
+
+	var (
+		addTags csvFlag
+		rmTags  csvFlag
+	)
+	fs.Var(&addTags, "add", "Comma-separated tags to add")
+	fs.Var(&rmTags, "rm", "Comma-separated tags to remove")
+
+	if err := parseInterspersed(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 || (len(addTags) == 0 && len(rmTags) == 0) {
+		return fmt.Errorf("usage: mote tag <id-prefix> [--add t1,t2] [--rm t3]")
+	}
+	note, err := r.clientFor(opts).UpdateNoteMeta(ctx, fs.Arg(0), noteops.UpdateNoteMetaInput{
+		AddTags:    addTags,
+		RemoveTags: rmTags,
+	})
+	if err != nil {
+		return err
+	}
+	if opts.JSONOut {
+		return r.writeJSON(note)
+	}
+	r.printNoteOneLine("Tagged", note.NoteSummary)
+	return nil
+}
+
+func (r *Runner) runPin(ctx context.Context, opts GlobalOptions, args []string, pinned bool) error {
+	name := "pin"
+	if !pinned {
+		name = "unpin"
+	}
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+	bindGlobalFlags(fs, &opts)
+
+	if err := parseInterspersed(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: mote %s <id-prefix>", name)
+	}
+	p := pinned
+	note, err := r.clientFor(opts).UpdateNoteMeta(ctx, fs.Arg(0), noteops.UpdateNoteMetaInput{Pinned: &p})
+	if err != nil {
+		return err
+	}
+	if opts.JSONOut {
+		return r.writeJSON(note)
+	}
+	label := "Pinned"
+	if !pinned {
+		label = "Unpinned"
+	}
+	r.printNoteOneLine(label, note.NoteSummary)
+	return nil
+}
+
+func (r *Runner) runDelete(ctx context.Context, opts GlobalOptions, args []string) error {
+	fs := flag.NewFlagSet("rm", flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+	bindGlobalFlags(fs, &opts)
+
+	if err := parseInterspersed(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: mote rm <id-prefix>")
+	}
+	note, err := r.clientFor(opts).DeleteNote(ctx, fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	if opts.JSONOut {
+		return r.writeJSON(note)
+	}
+	r.printNoteOneLine("Deleted", note.NoteSummary)
+	return nil
+}
+
+func (r *Runner) runRestore(ctx context.Context, opts GlobalOptions, args []string) error {
+	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+	bindGlobalFlags(fs, &opts)
+
+	if err := parseInterspersed(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: mote restore <id-prefix>")
+	}
+	note, err := r.clientFor(opts).RestoreNote(ctx, fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	if opts.JSONOut {
+		return r.writeJSON(note)
+	}
+	r.printNoteOneLine("Restored", note.NoteSummary)
+	return nil
+}
+
+func (r *Runner) runFolder(ctx context.Context, opts GlobalOptions, args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("usage: mote folder <ls|create|rm> [args...]")
+	}
+	sub := args[0]
+	rest := args[1:]
+	switch sub {
+	case "ls":
+		fs := flag.NewFlagSet("folder ls", flag.ContinueOnError)
+		fs.SetOutput(r.ErrOut)
+		bindGlobalFlags(fs, &opts)
+		if err := parseInterspersed(fs, rest); err != nil {
+			return err
+		}
+		folders, err := r.clientFor(opts).ListFolders(ctx)
+		if err != nil {
+			return err
+		}
+		if opts.JSONOut {
+			return r.writeJSON(map[string]any{"folders": folders})
+		}
+		if len(folders) == 0 {
+			fmt.Fprintln(r.Out, "(no folders)")
+			return nil
+		}
+		for _, f := range folders {
+			icon := f.Icon
+			if icon != "" {
+				icon += " "
+			}
+			fmt.Fprintf(r.Out, "%s  %s%s (%d)\n", shortID(f.ID), icon, f.Path, f.NoteCount)
+		}
+		return nil
+
+	case "create":
+		fs := flag.NewFlagSet("folder create", flag.ContinueOnError)
+		fs.SetOutput(r.ErrOut)
+		bindGlobalFlags(fs, &opts)
+		var parent, icon string
+		fs.StringVar(&parent, "parent", "", "Parent folder path or ID")
+		fs.StringVar(&icon, "icon", "", "Optional folder icon/emoji")
+		if err := parseInterspersed(fs, rest); err != nil {
+			return err
+		}
+		if fs.NArg() < 1 {
+			return fmt.Errorf("usage: mote folder create <name> [--parent <path|id>] [--icon ...]")
+		}
+		folder, err := r.clientFor(opts).CreateFolder(ctx, noteops.CreateFolderInput{
+			Name:   strings.Join(fs.Args(), " "),
+			Parent: parent,
+			Icon:   icon,
+		})
+		if err != nil {
+			return err
+		}
+		if opts.JSONOut {
+			return r.writeJSON(folder)
+		}
+		fmt.Fprintf(r.Out, "Created folder %s  %s\n", shortID(folder.ID), folder.Path)
+		return nil
+
+	case "rm":
+		fs := flag.NewFlagSet("folder rm", flag.ContinueOnError)
+		fs.SetOutput(r.ErrOut)
+		bindGlobalFlags(fs, &opts)
+		if err := parseInterspersed(fs, rest); err != nil {
+			return err
+		}
+		if fs.NArg() < 1 {
+			return fmt.Errorf("usage: mote folder rm <path|id>")
+		}
+		folder, err := r.clientFor(opts).DeleteFolder(ctx, strings.Join(fs.Args(), " "))
+		if err != nil {
+			return err
+		}
+		if opts.JSONOut {
+			return r.writeJSON(folder)
+		}
+		fmt.Fprintf(r.Out, "Deleted folder %s  %s\n", shortID(folder.ID), folder.Path)
+		return nil
+
+	default:
+		return fmt.Errorf("unknown folder subcommand %q (expected ls, create, or rm)", sub)
+	}
+}
+
+func (r *Runner) runExport(ctx context.Context, opts GlobalOptions, args []string) error {
+	fs := flag.NewFlagSet("export", flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+	bindGlobalFlags(fs, &opts)
+
+	var (
+		outPath      string
+		includeTrash bool
+	)
+	fs.StringVar(&outPath, "out", "", "Destination .zip archive path")
+	fs.BoolVar(&includeTrash, "include-trash", false, "Include soft-deleted notes in Trash/")
+	if err := parseInterspersed(fs, args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(outPath) == "" {
+		return fmt.Errorf("usage: mote export --out <backup.zip> [--include-trash]")
+	}
+	res, err := ExportZip(ctx, r.clientFor(opts), outPath, includeTrash)
+	if err != nil {
+		return err
+	}
+	if opts.JSONOut {
+		return r.writeJSON(res)
+	}
+	fmt.Fprintf(r.Out, "Exported %d notes and %d attachments to %s\n", res.NoteCount, res.BlobCount, res.OutPath)
+	return nil
+}
+
+func (r *Runner) runMCP(ctx context.Context, opts GlobalOptions, args []string) error {
+	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+	bindGlobalFlags(fs, &opts)
+
+	if err := parseInterspersed(fs, args); err != nil {
+		return err
+	}
+	return mcp.RunStdioBridge(ctx, mcp.StdioConfig{
+		ServerURL:  opts.Server,
+		Token:      opts.Token,
+		DeviceID:   opts.DeviceID,
+		HTTPClient: r.HTTPClient,
+	}, r.In, r.Out, r.ErrOut)
+}
+
+// --- Output & flag parsing helpers ---
+
+func (r *Runner) printNoteList(res *noteops.NoteListResult) {
+	if len(res.Notes) == 0 {
+		fmt.Fprintln(r.Out, "(no notes)")
+		return
+	}
+	for _, n := range res.Notes {
+		pinMark := " "
+		if n.Pinned {
+			pinMark = "*"
+		}
+		summary := n.Title
+		if summary == "" {
+			summary = n.Excerpt
+		}
+		if summary == "" {
+			summary = "(empty)"
+		}
+		if runes := []rune(summary); len(runes) > 72 {
+			summary = string(runes[:71]) + "…"
+		}
+		var metaParts []string
+		if n.DatabaseID != nil {
+			metaParts = append(metaParts, "[db]")
+		} else if n.FolderPath != "" {
+			metaParts = append(metaParts, "["+n.FolderPath+"]")
+		}
+		if len(n.Tags) > 0 {
+			metaParts = append(metaParts, formatTags(n.Tags))
+		}
+		meta := ""
+		if len(metaParts) > 0 {
+			meta = "  " + strings.Join(metaParts, " ")
+		}
+		fmt.Fprintf(r.Out, "%s %s  %s%s\n", pinMark, n.ShortID, summary, meta)
+	}
+	if res.HasMore {
+		fmt.Fprintf(r.Out, "... showing %d of %d (use --limit / --offset for more)\n", len(res.Notes), res.Total)
+	}
+}
+
+func (r *Runner) printNoteOneLine(verb string, n noteops.NoteSummary) {
+	summary := n.Title
+	if summary == "" {
+		summary = n.Excerpt
+	}
+	if runes := []rune(summary); len(runes) > 60 {
+		summary = string(runes[:59]) + "…"
+	}
+	loc := "Inbox"
+	if n.DatabaseID != nil {
+		loc = "Database"
+	} else if n.FolderPath != "" {
+		loc = n.FolderPath
+	}
+	tags := ""
+	if len(n.Tags) > 0 {
+		tags = " " + formatTags(n.Tags)
+	}
+	fmt.Fprintf(r.Out, "%s %s [%s]%s  %s\n", verb, n.ShortID, loc, tags, summary)
+}
+
+func formatTags(tags []string) string {
+	out := make([]string, len(tags))
+	for i, t := range tags {
+		out[i] = "#" + t
+	}
+	return strings.Join(out, " ")
+}
+
+type csvFlag []string
+
+func (c *csvFlag) String() string { return strings.Join(*c, ",") }
+
+func (c *csvFlag) Set(val string) error {
+	for _, part := range strings.Split(val, ",") {
+		p := strings.TrimSpace(part)
+		if p != "" {
+			*c = append(*c, p)
+		}
+	}
+	return nil
+}
+
+type boolFlag interface {
+	IsBoolFlag() bool
+}
+
+// parseInterspersed parses Go flag.FlagSet allowing flags before AND after positional arguments.
+func parseInterspersed(fs *flag.FlagSet, args []string) error {
+	var flagsOnly []string
+	var positionals []string
+
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			positionals = append(positionals, args[i+1:]...)
+			break
+		}
+		if len(a) > 1 && a[0] == '-' {
+			name := strings.TrimLeft(a, "-")
+			hasEq := false
+			if eq := strings.IndexByte(name, '='); eq >= 0 {
+				name = name[:eq]
+				hasEq = true
+			}
+			f := fs.Lookup(name)
+			if f != nil {
+				flagsOnly = append(flagsOnly, a)
+				isBool := false
+				if bf, ok := f.Value.(boolFlag); ok && bf.IsBoolFlag() {
+					isBool = true
+				}
+				if !hasEq && !isBool && i+1 < len(args) {
+					i++
+					flagsOnly = append(flagsOnly, args[i])
+				}
+				continue
+			}
+			// Let fs.Parse report unknown flag cleanly.
+			flagsOnly = append(flagsOnly, a)
+			continue
+		}
+		positionals = append(positionals, a)
+	}
+	reordered := append(flagsOnly, positionals...)
+	return fs.Parse(reordered)
+}

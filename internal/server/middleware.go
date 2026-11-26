@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Lynrando/Mote/internal/config"
+	"github.com/Lynrando/Mote/internal/model"
 )
 
 type ctxKey string
@@ -73,14 +75,14 @@ func LogSecurityWarningIfNeeded(logger *slog.Logger, cfg *config.Config) bool {
 	return true
 }
 
-// AuthMiddleware enforces Authenticator on API routes from Day 1.
+// AuthMiddleware enforces Authenticator on API and MCP routes from Day 1.
 func AuthMiddleware(auth Authenticator) func(http.Handler) http.Handler {
 	if auth == nil {
 		auth = NoopAuthenticator{}
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !strings.HasPrefix(r.URL.Path, "/api/") {
+			if !strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/mcp" {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -238,8 +240,8 @@ func CORSMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 			w.Header().Add("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Mote-Device-Id, Last-Event-ID, Range")
-			w.Header().Set("Access-Control-Expose-Headers", "ETag, Content-Range, Accept-Ranges, X-Request-Id")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Mote-Device-Id, Last-Event-ID, Range, Mcp-Session-Id")
+			w.Header().Set("Access-Control-Expose-Headers", "ETag, Content-Range, Accept-Ranges, X-Request-Id, Mcp-Session-Id")
 			w.Header().Set("Access-Control-Max-Age", "600")
 
 			if r.Method == http.MethodOptions {
@@ -254,8 +256,30 @@ func CORSMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 // CSRFDeviceHeaderMiddleware requires a non-empty X-Mote-Device-Id header on all write requests
 // (POST/PUT/PATCH/DELETE, excluding /healthz and /readyz). This triggers browser CORS preflight
 // and blocks simple cross-site HTML form CSRF attacks even in unauthenticated loopback mode.
+//
+// For /mcp (MCP Streamable HTTP): X-Mote-Device-Id is exempted and automatically populated with
+// model.SysMCPDeviceID; instead, POST /mcp strictly enforces Content-Type: application/json to
+// block simple browser form CSRF attacks.
 func CSRFDeviceHeaderMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/mcp" {
+			if r.Method == http.MethodPost {
+				mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+				if err != nil || !strings.EqualFold(mediaType, "application/json") {
+					writeErrorJSON(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "POST /mcp requires Content-Type: application/json")
+					return
+				}
+			}
+			if strings.TrimSpace(r.Header.Get("X-Mote-Device-Id")) == "" {
+				r2 := r.Clone(r.Context())
+				r2.Header.Set("X-Mote-Device-Id", model.SysMCPDeviceID)
+				next.ServeHTTP(w, r2)
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+
 		switch r.Method {
 		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
 			if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
