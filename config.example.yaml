@@ -1,0 +1,57 @@
+# Mote Server Configuration Example
+# Precedence: CLI Flags > MOTE_* Environment Variables > config.yaml > Defaults
+
+addr: "127.0.0.1:5230"
+data_dir: "/var/opt/mote"
+
+# Authentication mode: MVP supports "none" (use reverse proxy or Tailscale for remote exposure).
+# Reserved for V1: "token" | "proxy_header"
+auth_mode: "none"
+
+# Explicit CORS allowlist (never defaults to "*"). Same-origin requests are always permitted.
+cors_origins:
+  # - "http://localhost:5173"
+  # - "https://notes.example.com"
+
+max_blob_mb: 50
+gc_grace_days: 30
+thumb_cache_mb: 256
+
+db:
+  # "sqlite" (default, pure-Go WAL dual-pool) or "postgres" (pgx/v5)
+  driver: "sqlite"
+  dsn: "/var/opt/mote/mote.db"
+  # Example PostgreSQL DSN:
+  # driver: "postgres"
+  # dsn: "postgres://mote:change-me@127.0.0.1:5432/mote?sslmode=disable"
+
+storage:
+  # Default backend for new uploads. Historical backends remain readable via blobs.storage_id.
+  default: "r2-prod"
+  backends:
+    - id: "local"
+      kind: "local"
+      root_dir: "/var/opt/mote"
+      read_only: true
+
+    - id: "r2-prod"
+      kind: "s3"
+      endpoint: "https://<ACCOUNT_ID>.r2.cloudflarestorage.com"
+      bucket: "mote-blobs"
+      region: "auto"
+      access_key: "your-r2-access-key"
+      secret_key: "your-r2-secret-key"
+      force_path_style: false
+      prefix: "mote"
+      read_only: false
+
+    # Example MinIO backend (usually force_path_style: true)
+    # - id: "minio-nas"
+    #   kind: "s3"
+    #   endpoint: "http://192.168.1.10:9000"
+    #   bucket: "mote"
+    #   region: "us-east-1"
+    #   access_key: "minioadmin"
+    #   secret_key: "minioadmin"
+    #   force_path_style: true
+    #   read_only: false

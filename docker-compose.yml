@@ -1,0 +1,22 @@
+services:
+  mote:
+    build: .
+    container_name: mote
+    restart: unless-stopped
+    ports:
+      # Safe default: expose only on host loopback. Use a reverse proxy (Caddy/Authelia/CF Access)
+      # or Tailscale/WireGuard for remote access.
+      - "127.0.0.1:5230:5230"
+    volumes:
+      - ./data:/var/opt/mote
+    environment:
+      MOTE_ADDR: "0.0.0.0:5230"
+      MOTE_DATA: "/var/opt/mote"
+      MOTE_DB_DRIVER: "sqlite"
+      MOTE_STORAGE_DEFAULT: "local"
+      MOTE_AUTH_MODE: "none"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/mote", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
