@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { UploadedBlobInfo } from '../editor';
 import type { NoteDocSession } from '../sync';
 import { useMote } from './moteContext';
@@ -86,8 +86,12 @@ export function useBlobUrl(sha256: string | null | undefined, thumb?: 'w400' | '
 }
 
 export function useNoteSession(noteId: string | null): NoteDocSession | null {
-  const { services } = useMote();
+  const { services, isConnected, serverUrl, syncStatus } = useMote();
   const [session, setSession] = useState<NoteDocSession | null>(null);
+
+  const needsRemotePullRef = useRef(true);
+  const pullInFlightRef = useRef(false);
+  const pullAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (!noteId) {
@@ -115,6 +119,56 @@ export function useNoteSession(noteId: string | null): NoteDocSession | null {
       }
     };
   }, [noteId, services.yjsManager]);
+
+  // Reset remote CRDT pull state whenever the active note, session, or server connection changes
+  useEffect(() => {
+    needsRemotePullRef.current = true;
+    pullInFlightRef.current = false;
+    pullAbortRef.current?.abort();
+    pullAbortRef.current = null;
+    return () => {
+      pullAbortRef.current?.abort();
+      pullAbortRef.current = null;
+    };
+  }, [noteId, session, isConnected, serverUrl]);
+
+  // Lazily pull remote CRDT snapshot/updates when opening a note while connected (or upon reconnect)
+  useEffect(() => {
+    if (!noteId || !session || session.noteId !== noteId) return;
+    if (!isConnected) return;
+    if (syncStatus.state === 'instance_conflict' || syncStatus.state === 'auth_required') return;
+    if (!needsRemotePullRef.current || pullInFlightRef.current) return;
+
+    const controller = new AbortController();
+    pullAbortRef.current = controller;
+    pullInFlightRef.current = true;
+
+    void services.yjsManager
+      .pullNoteCrdt(noteId, services.apiClient, controller.signal)
+      .then(() => {
+        if (!controller.signal.aborted) {
+          needsRemotePullRef.current = false;
+        }
+      })
+      .catch(() => {
+        // Keep needsRemotePullRef true so next reconnect / sync cycle retries cleanly
+      })
+      .finally(() => {
+        if (pullAbortRef.current === controller) {
+          pullAbortRef.current = null;
+        }
+        pullInFlightRef.current = false;
+      });
+  }, [
+    noteId,
+    session,
+    isConnected,
+    serverUrl,
+    syncStatus.state,
+    syncStatus.lastSyncedAt,
+    services.yjsManager,
+    services.apiClient,
+  ]);
 
   return session;
 }

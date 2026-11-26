@@ -13,7 +13,7 @@ import {
   Unplug,
   X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { SYS_DEFAULT_DATABASE_ID } from '../core';
 import { exportWorkspaceToZip } from '../export';
 import { useMote } from '../hooks/moteContext';
@@ -74,15 +74,29 @@ export function SettingsModal({
 
   const [dbNameInput, setDbNameInput] = useState(workspace.defaultDatabase?.name ?? '数据表');
 
+  const wasOpenRef = useRef(false);
+
+  // Initialize active tab & ephemeral notices ONLY on the open transition (never jump tabs on serverUrl update)
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
       setTab(initialTab);
-      setUrlInput(serverUrl);
       setProbeMessage(null);
       setExportSummary(null);
+    }
+    wasOpenRef.current = open;
+  }, [open, initialTab]);
+
+  useEffect(() => {
+    if (open) {
+      setUrlInput(serverUrl);
+    }
+  }, [open, serverUrl]);
+
+  useEffect(() => {
+    if (open) {
       setDbNameInput(workspace.defaultDatabase?.name ?? '数据表');
     }
-  }, [open, initialTab, serverUrl, workspace.defaultDatabase?.name]);
+  }, [open, workspace.defaultDatabase?.name]);
 
   if (!open) return null;
 
