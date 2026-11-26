@@ -1,8 +1,45 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import * as Y from 'yjs';
 import { App } from '../App';
-import { SYS_DEFAULT_DATABASE_ID, SYS_PROP_TAGS_ID } from '../core';
+import { bytesToBase64, SYS_DEFAULT_DATABASE_ID, SYS_PROP_TAGS_ID } from '../core';
 import { createMoteDB, MoteRepository, type MoteDB } from '../db';
+
+beforeAll(() => {
+  // jsdom lacks Range/Text geometry APIs required by ProseMirror scrollIntoView on focus
+  const zeroRect: DOMRect = {
+    x: 0,
+    y: 0,
+    top: 0,
+    left: 0,
+    bottom: 0,
+    right: 0,
+    width: 0,
+    height: 0,
+    toJSON: () => ({}),
+  };
+  const emptyRectList = {
+    length: 0,
+    item: () => null,
+    [Symbol.iterator]: function* () {},
+  } as unknown as DOMRectList;
+
+  if (typeof Range !== 'undefined') {
+    if (!Range.prototype.getClientRects) {
+      Range.prototype.getClientRects = () => emptyRectList;
+    }
+    if (!Range.prototype.getBoundingClientRect) {
+      Range.prototype.getBoundingClientRect = () => zeroRect;
+    }
+  }
+  if (typeof Element !== 'undefined' && !Element.prototype.getClientRects) {
+    Element.prototype.getClientRects = () => emptyRectList;
+  }
+  if (typeof Text !== 'undefined' && !(Text.prototype as unknown as { getClientRects?: () => DOMRectList }).getClientRects) {
+    (Text.prototype as unknown as { getClientRects: () => DOMRectList }).getClientRects = () =>
+      emptyRectList;
+  }
+});
 
 const createdDbs: MoteDB[] = [];
 
@@ -12,8 +49,51 @@ function freshDb(): MoteDB {
   return db;
 }
 
+function encodeYjsParagraphUpdate(text: string): string {
+  const doc = new Y.Doc();
+  try {
+    const frag = doc.getXmlFragment('content');
+    const p = new Y.XmlElement('paragraph');
+    const t = new Y.XmlText();
+    t.insert(0, text);
+    p.insert(0, [t]);
+    frag.insert(0, [p]);
+    return bytesToBase64(Y.encodeStateAsUpdate(doc));
+  } finally {
+    doc.destroy();
+  }
+}
+
+/**
+ * Inserts plain text into a mounted Tiptap/ProseMirror contenteditable element in jsdom
+ * via a standard paste event (processed synchronously by ProseMirror).
+ */
+function insertTextIntoTiptap(container: HTMLElement, text: string): void {
+  const pm = container.querySelector<HTMLElement>('.mote-prosemirror[contenteditable="true"]');
+  if (!pm) {
+    throw new Error('ProseMirror contenteditable element not found');
+  }
+  const pasteEvent = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent;
+  Object.defineProperty(pasteEvent, 'clipboardData', {
+    value: {
+      getData: (type: string) => (type === 'text/plain' ? text : ''),
+      types: ['text/plain'],
+      files: [],
+      items: [],
+    },
+  });
+  pm.dispatchEvent(pasteEvent);
+}
+
+async function waitNextFrame(): Promise<void> {
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 30));
+  });
+}
+
 afterEach(async () => {
   cleanup();
+  vi.restoreAllMocks();
   window.localStorage.clear();
   while (createdDbs.length > 0) {
     const db = createdDbs.pop()!;
@@ -27,10 +107,12 @@ describe('Mote App UI (M4)', () => {
     const db = freshDb();
     render(<App db={db} />);
 
-    // Default view is Inbox with quick-capture composer ready
+    // Default view is Inbox with Tiptap ProseMirror quick-capture composer ready
     const composer = await screen.findByTestId('inbox-quick-capture');
     expect(composer).toBeTruthy();
-    expect(screen.getByPlaceholderText('想到就记…（⌘Enter 立即保存）')).toBeTruthy();
+    const pm = composer.querySelector('.mote-prosemirror[contenteditable="true"]');
+    expect(pm).not.toBeNull();
+    expect(composer.querySelector('[data-placeholder="想到就记…（⌘Enter 立即保存）"]')).not.toBeNull();
 
     // Strict 0-Database default exposure: database section MUST NOT be rendered
     expect(screen.queryByTestId('sidebar-database-section')).toBeNull();
@@ -41,12 +123,19 @@ describe('Mote App UI (M4)', () => {
     const db = freshDb();
     render(<App db={db} />);
 
-    const textarea = await screen.findByPlaceholderText('想到就记…（⌘Enter 立即保存）');
-    fireEvent.change(textarea, {
-      target: { value: '今天下午复盘本地优先架构 #灵感' },
+    const composer = await screen.findByTestId('inbox-quick-capture');
+    await waitFor(() => {
+      expect(composer.querySelector('.mote-prosemirror[contenteditable="true"]')).not.toBeNull();
+    });
+
+    act(() => {
+      insertTextIntoTiptap(composer, '今天下午复盘本地优先架构 #灵感');
     });
 
     const saveBtn = screen.getByTestId('inbox-save-btn');
+    await waitFor(() => {
+      expect((saveBtn as HTMLButtonElement).disabled).toBe(false);
+    });
     fireEvent.click(saveBtn);
 
     // Card appears in Inbox stream and inline #tag is persisted in Dexie
@@ -78,8 +167,9 @@ describe('Mote App UI (M4)', () => {
 
     render(<App db={db} />);
 
-    // Verify note starts in Inbox
+    // Verify note starts in Inbox and allow initial mount rAF to settle
     await screen.findByTestId(`inbox-card-${note.id}`);
+    await waitNextFrame();
 
     // Create root folder "工作"
     fireEvent.click(screen.getByTestId('new-root-folder-btn'));
@@ -290,5 +380,168 @@ describe('Mote App UI (M4)', () => {
       expect(restored?.deleted_at).toBeNull();
       expect(restored?.revived_hlc).toBeTruthy();
     });
+  });
+
+  it('lazily pulls remote CRDT body via useNoteSession when opening a synced note while connected', async () => {
+    const db = freshDb();
+    const repo = new MoteRepository(db);
+    await repo.init();
+
+    // Simulate Device B: connected to server, note metadata already pulled, but local note_yjs_states is empty
+    const remoteNote = await repo.createNote({
+      title: '来自设备A的笔记',
+      plain_text: '摘要预览',
+      excerpt: '摘要预览',
+    });
+    await db.sync_outbox.clear();
+    await repo.setSyncMeta('server_url', 'http://127.0.0.1:15230');
+    await repo.setSyncMeta('server_instance_id', 'inst-remote-1');
+    await repo.setSyncMeta('last_server_seq', '5');
+
+    const remoteBodyB64 = encodeYjsParagraphUpdate('跨端同步来的完整正文内容');
+    const crdtStateUrls: string[] = [];
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/v1/meta')) {
+        return new Response(
+          JSON.stringify({
+            instance_id: 'inst-remote-1',
+            protocol_version: 1,
+            auth_mode: 'none',
+            auth_required: false,
+            latest_server_seq: 5,
+            min_available_seq: 0,
+            max_blob_bytes: 50 * 1024 * 1024,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/sync/pull')) {
+        return new Response(
+          JSON.stringify({ events: [], next_seq: 5, has_more: false }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes(`/api/v1/notes/${remoteNote.id}/crdt/state`)) {
+        crdtStateUrls.push(url);
+        return new Response(
+          JSON.stringify({
+            covers_seq: 0,
+            updates: [
+              {
+                crdt_seq: 1,
+                op_id: 'op-remote-1',
+                update_b64: remoteBodyB64,
+                created_at: Date.now(),
+              },
+            ],
+            latest_crdt_seq: 1,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/sync/stream')) {
+        // Keep SSE stream gracefully inert in test
+        return new Response('', { status: 200 });
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const { container } = render(<App db={db} />);
+
+    // Open the synced note card from Inbox
+    const card = await screen.findByTestId(`inbox-card-${remoteNote.id}`);
+    fireEvent.click(card);
+
+    // NoteCanvas mounts useNoteSession -> pulls /crdt/state -> renders remote body in Tiptap
+    await waitFor(() => {
+      expect(crdtStateUrls.length).toBeGreaterThanOrEqual(1);
+      expect(container.textContent).toContain('跨端同步来的完整正文内容');
+    });
+
+    // Also verify topbar SyncIndicator opens downward (placement="bottom") inside NoteCanvas
+    const topbar = screen.getByTestId('note-canvas-topbar');
+    fireEvent.click(within(topbar).getByTestId('sync-indicator-btn'));
+    const popover = await screen.findByTestId('sync-indicator-popover');
+    expect(popover.getAttribute('data-placement')).toBe('bottom');
+    expect(popover.className).toContain('top-full');
+
+    fetchSpy.mockRestore();
+  });
+
+  it('keeps SettingsModal on Sync tab when serverUrl updates after connecting', async () => {
+    const db = freshDb();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/v1/meta')) {
+        return new Response(
+          JSON.stringify({
+            instance_id: 'inst-settings-1',
+            protocol_version: 1,
+            auth_mode: 'none',
+            auth_required: false,
+            latest_server_seq: 0,
+            min_available_seq: 0,
+            max_blob_bytes: 50 * 1024 * 1024,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/devices/register')) {
+        return new Response(JSON.stringify({ ok: true, server_time_ms: Date.now() }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/sync/bootstrap')) {
+        return new Response(
+          JSON.stringify({
+            bootstrap_seq: 0,
+            stage: 'databases',
+            items: [],
+            next_after_id: '',
+            next_stage: '',
+            has_more: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/sync/pull')) {
+        return new Response(
+          JSON.stringify({ events: [], next_seq: 0, has_more: false }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/sync/push')) {
+        return new Response(
+          JSON.stringify({ accepted: [], latest_server_seq: 0 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('', { status: 200 });
+    });
+
+    render(<App db={db} />);
+
+    fireEvent.click(await screen.findByTestId('nav-settings'));
+    const modal = await screen.findByTestId('settings-modal');
+
+    // Switch to 多端同步 tab
+    fireEvent.click(within(modal).getByText('多端同步'));
+    expect(within(modal).getByText('自建同步服务器')).toBeTruthy();
+
+    const urlInput = within(modal).getByPlaceholderText(
+      'https://notes.example.com 或 http://localhost:5230',
+    );
+    fireEvent.change(urlInput, { target: { value: 'http://127.0.0.1:15230' } });
+    fireEvent.click(within(modal).getByText('连接并同步'));
+
+    // After connecting updates serverUrl, modal MUST stay on 多端同步 tab (not jump to 外观与功能)
+    await waitFor(() => {
+      expect(within(modal).getByText('已配置')).toBeTruthy();
+      expect(within(modal).getByText('自建同步服务器')).toBeTruthy();
+    });
+    expect(within(modal).queryByText('主题外观')).toBeNull();
   });
 });
