@@ -68,3 +68,44 @@ export interface NoteEditorProps {
   /** Fired when CJK IME composition state toggles. */
   onComposingChange?: (composing: boolean) => void;
 }
+
+export type CalloutVariant = 'info' | 'tip' | 'warn' | 'note';
+
+export interface MoteImageAttrs {
+  sha256: string;
+  width: number | null;
+  height: number | null;
+  caption: string;
+}
+
+export interface MoteAttachmentAttrs {
+  sha256: string;
+  filename: string;
+  sizeBytes: number;
+  mimeType: string;
+}
+
+export interface HighlightSwatch {
+  name: string;
+  label: string;
+  color: string;
+}
+
+export const HIGHLIGHT_SWATCHES: readonly HighlightSwatch[] = [
+  { name: 'sun', label: '柔和黄', color: '#fef08a' },
+  { name: 'mint', label: '淡薄荷', color: '#bbf7d0' },
+  { name: 'sky', label: '静谧蓝', color: '#bfdbfe' },
+  { name: 'rose', label: '柔雾粉', color: '#fbcfe8' },
+  { name: 'amber', label: '暖杏橙', color: '#fed7aa' },
+] as const;
+
+export const CALLOUT_VARIANTS: readonly {
+  id: CalloutVariant;
+  label: string;
+  defaultEmoji: string;
+}[] = [
+  { id: 'info', label: '信息', defaultEmoji: 'ℹ️' },
+  { id: 'tip', label: '提示', defaultEmoji: '💡' },
+  { id: 'warn', label: '注意', defaultEmoji: '⚠️' },
+  { id: 'note', label: '随记', defaultEmoji: '📝' },
+] as const;
