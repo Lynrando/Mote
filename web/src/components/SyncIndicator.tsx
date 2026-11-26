@@ -8,6 +8,7 @@ interface SyncIndicatorProps {
   pendingBlobCount: number;
   onOpenSyncSettings: () => void;
   align?: 'left' | 'right';
+  placement?: 'top' | 'bottom';
   compact?: boolean;
 }
 
@@ -16,6 +17,7 @@ export function SyncIndicator({
   pendingBlobCount,
   onOpenSyncSettings,
   align = 'left',
+  placement = 'top',
   compact = false,
 }: SyncIndicatorProps) {
   const { syncStatus, isConnected, serverUrl, triggerSync } = useMote();
@@ -104,9 +106,11 @@ export function SyncIndicator({
 
       {open && (
         <div
-          className={`absolute bottom-full z-50 mb-2 w-64 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3.5 shadow-lg ${
-            align === 'right' ? 'right-0' : 'left-0'
-          }`}
+          data-testid="sync-indicator-popover"
+          data-placement={placement}
+          className={`absolute z-50 w-64 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3.5 shadow-lg ${
+            placement === 'bottom' ? 'top-full mt-2' : 'bottom-full mb-2'
+          } ${align === 'right' ? 'right-0' : 'left-0'}`}
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2">
