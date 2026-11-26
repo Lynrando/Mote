@@ -48,6 +48,7 @@ export function NoteEditor({
   const [focused, setFocused] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [lightbox, setLightbox] = useState<LightboxState | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -277,11 +278,19 @@ export function NoteEditor({
     }
   }, [editor, readOnly]);
 
-  // Honor autoFocus upon mount/note switch
+  // Honor autoFocus upon mount/note switch without stealing focus from other focused inputs
   useEffect(() => {
     if (!editor || editor.isDestroyed || !autoFocus || readOnly) return;
     const raf = requestAnimationFrame(() => {
-      if (!editor.isDestroyed) {
+      if (editor.isDestroyed) return;
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      const rootEl = rootRef.current;
+      const canFocus =
+        active == null ||
+        active === document.body ||
+        active === document.documentElement ||
+        (rootEl != null && rootEl.contains(active));
+      if (canFocus) {
         editor.commands.focus('end');
       }
     });
@@ -323,6 +332,7 @@ export function NoteEditor({
 
   return (
     <div
+      ref={rootRef}
       className={`mote-editor-root ${compact ? 'mote-editor--compact' : 'mote-editor--full'} ${
         readOnly ? 'mote-editor--readonly' : ''
       } ${focused ? 'is-focused' : ''} ${className}`.trim()}
