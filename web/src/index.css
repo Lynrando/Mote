@@ -1,5 +1,151 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 :root {
   color-scheme: light;
+  --bg-sidebar: #f7f6f3;
+  --bg-paper: #ffffff;
+  --bg-subtle: #f2f0ec;
+  --bg-hover: #eceae4;
+  --bg-active: #e8e5de;
+  --bg-elevated: #ffffff;
+  --text-primary: #1f1f1d;
+  --text-secondary: #585752;
+  --text-muted: #8c8a83;
+  --border-subtle: #e6e4de;
+  --border-faint: #f0eee9;
+  --accent: #2f6fed;
+  --accent-soft: #eef4ff;
+  --paper-edge-shadow: -1px 0 0 rgba(15, 15, 13, 0.04), -12px 0 28px -18px rgba(15, 15, 13, 0.09);
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC",
+    "Microsoft YaHei", "Inter", system-ui, sans-serif;
+  --editor-font-size: 16px;
+  --editor-max-width: 720px;
+}
+
+.dark {
+  color-scheme: dark;
+  --bg-sidebar: #161618;
+  --bg-paper: #1c1c1f;
+  --bg-subtle: #242428;
+  --bg-hover: #2b2b30;
+  --bg-active: #303036;
+  --bg-elevated: #232327;
+  --text-primary: #ecebe8;
+  --text-secondary: #a8a7a1;
+  --text-muted: #767570;
+  --border-subtle: #2c2c32;
+  --border-faint: #242429;
+  --accent: #6699ff;
+  --accent-soft: rgba(102, 153, 255, 0.14);
+  --paper-edge-shadow: -1px 0 0 rgba(255, 255, 255, 0.05), -14px 0 32px -18px rgba(0, 0, 0, 0.55);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-sans);
+  background-color: var(--bg-sidebar);
+  color: var(--text-primary);
+}
+
+::selection {
+  background-color: rgba(47, 111, 237, 0.18);
+}
+
+.dark ::selection {
+  background-color: rgba(102, 153, 255, 0.28);
+}
+
+.mote-paper {
+  background-color: var(--bg-paper);
+  box-shadow: var(--paper-edge-shadow);
+}
+
+.mote-editor-shell {
+  font-size: var(--editor-font-size);
+  line-height: 1.75;
+}
+
+.mote-editor-shell textarea {
+  color: var(--text-primary);
+  font-size: var(--editor-font-size);
+  line-height: 1.75;
+}
+
+.mote-editor-shell textarea::placeholder {
+  color: var(--text-muted);
+}
+
+.mote-compact-editor textarea {
+  color: var(--text-primary);
+  font-size: 0.9375rem;
+  line-height: 1.65;
+}
+
+.mote-compact-editor textarea::placeholder {
+  color: var(--text-muted);
+}
+
+/* Subtle custom scrollbars */
+.mote-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.mote-scroll:hover {
+  scrollbar-color: rgba(140, 138, 131, 0.28) transparent;
+}
+
+.mote-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.mote-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.mote-scroll::-webkit-scrollbar-thumb {
+  background-color: transparent;
+  border-radius: 999px;
+}
+
+.mote-scroll:hover::-webkit-scrollbar-thumb {
+  background-color: rgba(140, 138, 131, 0.28);
+}
+
+@keyframes mote-breathe {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.18);
+  }
+}
+
+.mote-sync-breathe {
+  animation: mote-breathe 1.6s ease-in-out infinite;
+}
+
+/* Mobile bottom safe area */
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+mark.mote-highlight {
+  background-color: rgba(250, 204, 21, 0.34);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+.dark mark.mote-highlight {
+  background-color: rgba(250, 204, 21, 0.26);
 }
