@@ -1,0 +1,58 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: mote
+      POSTGRES_USER: mote
+      POSTGRES_PASSWORD: change-me-strong
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mote -d mote"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  mote:
+    build: .
+    container_name: mote
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      # Keep local dir mounted for read-only historical blobs and rebuildable thumbnail cache
+      - ./data:/var/opt/mote
+      # Multi-storage configuration (e.g., local read_only + r2-prod default)
+      - ./config.yaml:/etc/mote/config.yaml:ro
+    environment:
+      MOTE_ADDR: "0.0.0.0:5230"
+      MOTE_DATA: "/var/opt/mote"
+      MOTE_DB_DRIVER: "postgres"
+      MOTE_DB_DSN: "postgres://mote:change-me-strong@postgres:5432/mote?sslmode=disable"
+      MOTE_CONFIG: "/etc/mote/config.yaml"
+      MOTE_AUTH_MODE: "none"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/mote", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - mote
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  pg_data: {}
+  caddy_data: {}
+  caddy_config: {}
