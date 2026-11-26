@@ -697,4 +697,47 @@ describe('NoteEditor (M3 Tiptap v3 block editor)', () => {
       ydoc.destroy();
     }
   });
+
+  it('does not steal focus on autoFocus when another input is already focused', async () => {
+    const ydoc1 = new Y.Doc();
+    const ydoc2 = new Y.Doc();
+    const onExternalBlur = vi.fn();
+
+    try {
+      // Mount an external input (e.g. sidebar folder-name input) and focus it
+      const externalHost = render(
+        <input aria-label="新建目录名" onBlur={onExternalBlur} />,
+      );
+      const externalInput = externalHost.getByLabelText('新建目录名');
+      externalInput.focus();
+      expect(document.activeElement).toBe(externalInput);
+
+      // Mount <NoteEditor autoFocus /> while externalInput holds focus
+      render(<NoteEditor noteId="note-autofocus-guard" ydoc={ydoc1} compact autoFocus />);
+
+      // Wait past requestAnimationFrame ticks
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 40));
+      });
+
+      expect(document.activeElement).toBe(externalInput);
+      expect(onExternalBlur).not.toHaveBeenCalled();
+
+      // When no external input is focused (activeElement is document.body), autoFocus DOES focus editor
+      externalInput.blur();
+      expect(document.activeElement).toBe(document.body);
+
+      const { container } = render(
+        <NoteEditor noteId="note-autofocus-ok" ydoc={ydoc2} compact autoFocus />,
+      );
+      const pm = container.querySelector<HTMLElement>('.mote-prosemirror')!;
+
+      await waitFor(() => {
+        expect(document.activeElement).toBe(pm);
+      });
+    } finally {
+      ydoc1.destroy();
+      ydoc2.destroy();
+    }
+  });
 });
