@@ -18,6 +18,7 @@ import { NoteEditor, type EditorProjectionUpdate } from '../editor';
 import { useMote } from '../hooks/moteContext';
 import { useBlobHelpers, useBlobUrl } from '../hooks/useNoteSession';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
+import { extractProjectionFromYDoc } from '../sync';
 import {
   ActiveFilterBar,
   FilterToggleButton,
@@ -102,6 +103,25 @@ export function InboxView({
     };
   }, []);
 
+  // Immediately track draft content on every Yjs update (avoids waiting for editor projection debounce)
+  useEffect(() => {
+    const ydoc = draft.ydoc;
+    const syncHasContent = () => {
+      const yProj = extractProjectionFromYDoc(ydoc);
+      const fallback = ydoc.getText('fallback').toString().trim();
+      const hasAny =
+        yProj.plainText.length > 0 ||
+        yProj.coverBlobHash.length > 0 ||
+        yProj.blobHashes.length > 0 ||
+        fallback.length > 0;
+      setHasDraftContent(hasAny);
+    };
+    ydoc.on('update', syncHasContent);
+    return () => {
+      ydoc.off('update', syncHasContent);
+    };
+  }, [draft.ydoc]);
+
   // Re-focus composer when requested by mobile FAB / shortcut
   const composerBoxRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -131,25 +151,32 @@ export function InboxView({
 
   const handleSubmit = useCallback(async () => {
     if (saving) return;
+    const currentDraft = draftRef.current;
     const proj = projectionRef.current;
-    const text = proj.plain_text.trim();
-    const fallbackText = draftRef.current.ydoc.getText('fallback').toString().trim();
-    const effectiveText = text || fallbackText;
-    const effectiveExcerpt = (proj.excerpt || effectiveText).replace(/\s+/g, ' ').trim().slice(0, 200);
+    const liveYProj = extractProjectionFromYDoc(currentDraft.ydoc);
+    const fallbackText = currentDraft.ydoc.getText('fallback').toString().trim();
 
-    if (!effectiveText && !proj.cover_blob_hash && proj.blob_hashes.length === 0) {
+    const effectiveText = (liveYProj.plainText || proj.plain_text || fallbackText).trim();
+    const effectiveCover = proj.cover_blob_hash || liveYProj.coverBlobHash;
+    const effectiveBlobs =
+      proj.blob_hashes.length > 0 ? proj.blob_hashes : liveYProj.blobHashes;
+    const effectiveExcerpt = (liveYProj.excerpt || proj.excerpt || effectiveText)
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 200);
+
+    if (!effectiveText && !effectiveCover && effectiveBlobs.length === 0) {
       return;
     }
 
     setSaving(true);
     try {
-      const currentDraft = draftRef.current;
       const fullUpdate = Y.encodeStateAsUpdate(currentDraft.ydoc);
       const created = await repo.createNote({
         title: proj.title ?? '',
         plain_text: effectiveText,
         excerpt: effectiveExcerpt,
-        cover_blob_hash: proj.cover_blob_hash,
+        cover_blob_hash: effectiveCover,
       });
 
       const inlineTags = extractInlineHashtags(effectiveText);
@@ -170,8 +197,8 @@ export function InboxView({
             title: proj.title ?? '',
             plain_text: effectiveText,
             excerpt: effectiveExcerpt,
-            cover_blob_hash: proj.cover_blob_hash,
-            blob_hashes: proj.blob_hashes,
+            cover_blob_hash: effectiveCover,
+            blob_hashes: effectiveBlobs,
           });
           await session.flush();
         } finally {

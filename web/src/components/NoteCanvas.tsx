@@ -397,6 +397,7 @@ export function NoteCanvas({
               pendingBlobCount={workspace.pendingBlobCount}
               onOpenSyncSettings={onOpenSyncSettings}
               align="right"
+              placement="bottom"
               compact
             />
           </div>
