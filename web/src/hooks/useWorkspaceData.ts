@@ -15,6 +15,7 @@ import {
   type PropertyDefinitionRecord,
   type PropertyOption,
   type TagSummary,
+  type TemplateRecord,
   type ViewRecord,
   type WorkspaceSnapshot,
 } from '../core';
@@ -46,12 +47,17 @@ export interface WorkspaceData {
   noteTagsMap: Map<string, PropertyOption[]>;
   views: ViewRecord[];
   databaseViews: ViewRecord[];
+  templates: TemplateRecord[];
+  noteTemplates: TemplateRecord[];
+  databaseTemplates: TemplateRecord[];
+  templateById: Map<string, TemplateRecord>;
   counts: {
     home: number;
     root: number;
     pinned: number;
     trash: number;
     database: number;
+    templates: number;
     folderDirect: Map<string, number>;
     folderSubtree: Map<string, number>;
     tags: Map<string, number>;
@@ -236,6 +242,13 @@ export function buildWorkspaceData(snapshot: WorkspaceSnapshot | null): Workspac
 
   const databaseViews = views.filter((v) => v.database_id === SYS_DEFAULT_DATABASE_ID);
 
+  const templates = (snapshot?.templates ?? [])
+    .filter((t) => t.deleted_at === null)
+    .sort(compareBySortOrder);
+  const noteTemplates = templates.filter((t) => t.scope === 'note' || t.scope === 'any');
+  const databaseTemplates = templates.filter((t) => t.scope === 'database' || t.scope === 'any');
+  const templateById = new Map<string, TemplateRecord>(templates.map((t) => [t.id, t]));
+
   return {
     ready: snapshot !== null,
     notes,
@@ -263,12 +276,17 @@ export function buildWorkspaceData(snapshot: WorkspaceSnapshot | null): Workspac
     noteTagsMap,
     views,
     databaseViews,
+    templates,
+    noteTemplates,
+    databaseTemplates,
+    templateById,
     counts: {
       home: liveNotes.filter((n) => n.database_id === null).length,
       root: rootNotes.length,
       pinned: pinnedNotes.length,
       trash: deletedNotes.length + deletedFolders.length,
       database: databaseCount,
+      templates: templates.length,
       folderDirect,
       folderSubtree,
       tags: tagCounts,
