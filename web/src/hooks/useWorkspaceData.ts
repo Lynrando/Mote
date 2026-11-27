@@ -32,7 +32,9 @@ export interface WorkspaceData {
   liveFolders: FolderRecord[];
   deletedFolders: FolderRecord[];
   folderById: Map<string, FolderRecord>;
+  folderPathById: Map<string, string>;
   folderTree: FolderTreeIndex;
+  backlinkCounts: Map<string, number>;
   defaultDatabase: DatabaseRecord | undefined;
   propertyDefinitions: PropertyDefinitionRecord[];
   tagsDef: PropertyDefinitionRecord | undefined;
@@ -90,6 +92,26 @@ export function buildWorkspaceData(snapshot: WorkspaceSnapshot | null): Workspac
   }
   liveFolders.sort(compareBySortOrder);
   deletedFolders.sort((a, b) => (b.deleted_at ?? 0) - (a.deleted_at ?? 0));
+
+  const folderPathById = new Map<string, string>();
+  for (const f of liveFolders) {
+    const segments: string[] = [];
+    for (const ancId of folderTree.ancestorIds(f.id)) {
+      const anc = folderById.get(ancId);
+      if (anc) segments.push(anc.name);
+    }
+    segments.push(f.name);
+    folderPathById.set(f.id, segments.join('/'));
+  }
+
+  const backlinkCounts = new Map<string, number>();
+  if (snapshot?.backlink_counts) {
+    for (const [noteId, count] of Object.entries(snapshot.backlink_counts)) {
+      if (typeof count === 'number' && Number.isFinite(count) && count > 0) {
+        backlinkCounts.set(noteId, count);
+      }
+    }
+  }
 
   const defaultDatabase = databases.find(
     (d) => d.id === SYS_DEFAULT_DATABASE_ID && d.deleted_at === null,
@@ -261,7 +283,9 @@ export function buildWorkspaceData(snapshot: WorkspaceSnapshot | null): Workspac
     liveFolders,
     deletedFolders,
     folderById,
+    folderPathById,
     folderTree,
+    backlinkCounts,
     defaultDatabase,
     propertyDefinitions: allPropDefs,
     tagsDef,

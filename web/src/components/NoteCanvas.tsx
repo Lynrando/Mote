@@ -6,6 +6,7 @@ import {
   FolderInput,
   Hash,
   LayoutTemplate,
+  Link2,
   Maximize2,
   Minimize2,
   MoreHorizontal,
@@ -24,17 +25,23 @@ import {
   SYS_DEFAULT_DATABASE_ID,
   SYS_PROP_TAGS_ID,
   coercePropertyValue,
+  type BacklinkItem,
   type PropertyDefinitionRecord,
 } from '../core';
 import {
   NoteEditor,
   docToMarkdown,
+  parseWikiLinkRaw,
+  resolveLinkableNote,
   type EditorContentChange,
+  type LinkableNoteItem,
+  type NoteLinkTarget,
   type SlashCommandEvent,
 } from '../editor';
 import { useMote } from '../hooks/moteContext';
 import { useBlobHelpers, useNoteDetail } from '../hooks/useNoteSession';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
+import { BacklinksSection } from './BacklinksSection';
 import { PlacementPicker } from './PlacementPicker';
 import { PropertySchemaModal } from './PropertySchemaModal';
 import { PropertyValueCell } from './PropertyValueCell';
@@ -48,6 +55,7 @@ import {
 } from './ui/utils';
 
 const SAVE_DEBOUNCE_MS = 400;
+const SCROLL_HEADING_CONSUME_MS = 1800;
 
 interface NoteCanvasProps {
   noteId: string;
@@ -56,11 +64,14 @@ interface NoteCanvasProps {
   focusMode: boolean;
   widePage: boolean;
   quickNoteMode?: boolean;
+  scrollToHeading?: string | null;
+  onConsumeScrollToHeading?: () => void;
   onToggleWidePage: () => void;
   onToggleFocusMode: () => void;
   onExitFocusMode: () => void;
   onExpandSidebar: () => void;
   onNavigate: (target: NavTarget) => void;
+  onOpenNote: (noteId: string, opts?: { heading?: string | null }) => void;
   onBack: () => void;
   onNewQuickNote?: () => void;
   onQuickNoteDone?: () => void;
@@ -73,17 +84,26 @@ export function NoteCanvas({
   focusMode,
   widePage,
   quickNoteMode = false,
+  scrollToHeading = null,
+  onConsumeScrollToHeading,
   onToggleWidePage,
   onToggleFocusMode,
   onExitFocusMode,
   onExpandSidebar,
   onNavigate,
+  onOpenNote,
   onBack,
   onNewQuickNote,
   onQuickNoteDone,
 }: NoteCanvasProps) {
   const { api, isDesktop, refreshWorkspace, markLocalNoteWrite, pushToast } = useMote();
-  const { detail, setDetail, loading, externalVersion } = useNoteDetail(noteId);
+  const workspaceBacklinkCount = workspace.ready
+    ? (workspace.backlinkCounts.get(noteId) ?? 0)
+    : undefined;
+  const { detail, setDetail, backlinks, loading, externalVersion } = useNoteDetail(
+    noteId,
+    workspaceBacklinkCount,
+  );
   const { onUploadBlob, resolveBlobUrl } = useBlobHelpers();
 
   const summary = useMemo(
@@ -97,13 +117,21 @@ export function NoteCanvas({
 
   // Debounced PATCH accumulator (400ms)
   const pendingPatchRef = useRef<PatchNoteInput | null>(null);
+  const pendingNoteIdRef = useRef<string | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeNoteIdRef = useRef(noteId);
   activeNoteIdRef.current = noteId;
   const latestChangeRef = useRef<EditorContentChange | null>(null);
 
-  // Sync external title changes when user isn't typing in title input
+  // Sync external title changes when user isn't typing in title input (always reset on note switch)
+  const lastTitleNoteIdRef = useRef(noteId);
   useEffect(() => {
+    if (lastTitleNoteIdRef.current !== noteId) {
+      lastTitleNoteIdRef.current = noteId;
+      titleEditingRef.current = false;
+      setTitleDraft(note?.title ?? '');
+      return;
+    }
     if (!titleEditingRef.current) {
       setTitleDraft(note?.title ?? '');
     }
@@ -116,8 +144,9 @@ export function NoteCanvas({
     }
     const patch = pendingPatchRef.current;
     if (!patch) return;
+    const targetId = pendingNoteIdRef.current ?? activeNoteIdRef.current;
     pendingPatchRef.current = null;
-    const targetId = activeNoteIdRef.current;
+    pendingNoteIdRef.current = null;
 
     markLocalNoteWrite(targetId);
     try {
@@ -128,12 +157,16 @@ export function NoteCanvas({
       void refreshWorkspace();
     } catch {
       // Restore patch on transient failure so next edit retries
-      pendingPatchRef.current = { ...patch, ...(pendingPatchRef.current ?? {}) };
+      if (pendingNoteIdRef.current === null || pendingNoteIdRef.current === targetId) {
+        pendingNoteIdRef.current = targetId;
+        pendingPatchRef.current = { ...patch, ...(pendingPatchRef.current ?? {}) };
+      }
     }
   }, [api, markLocalNoteWrite, refreshWorkspace, setDetail]);
 
   const scheduleSave = useCallback(
-    (patch: PatchNoteInput) => {
+    (patch: PatchNoteInput, targetId: string = activeNoteIdRef.current) => {
+      pendingNoteIdRef.current = targetId;
       pendingPatchRef.current = { ...(pendingPatchRef.current ?? {}), ...patch };
       if (saveTimerRef.current !== null) {
         clearTimeout(saveTimerRef.current);
@@ -231,7 +264,10 @@ export function NoteCanvas({
   const [tagDraft, setTagDraft] = useState('');
   const [addPropMenuOpen, setAddPropMenuOpen] = useState(false);
   const [explicitPropIds, setExplicitPropIds] = useState<Set<string>>(() => new Set());
+  const [backlinksExpanded, setBacklinksExpanded] = useState(true);
   const editorContainerRef = useRef<HTMLDivElement>(null);
+  const backlinksSectionRef = useRef<HTMLElement | null>(null);
+  const openingLinkRef = useRef(false);
 
   useEffect(() => {
     setMoreMenuOpen(false);
@@ -239,9 +275,19 @@ export function NoteCanvas({
     setSaveAsTemplateOpen(false);
     setExplicitPropIds(new Set());
     setTagInputOpen(false);
+    setBacklinksExpanded(true);
     latestChangeRef.current = null;
     wakeTopbar();
   }, [noteId, wakeTopbar]);
+
+  const hasDetail = Boolean(detail);
+  useEffect(() => {
+    if (loading || !hasDetail || !scrollToHeading || !onConsumeScrollToHeading) return;
+    const timer = setTimeout(() => {
+      onConsumeScrollToHeading();
+    }, SCROLL_HEADING_CONSUME_MS);
+    return () => clearTimeout(timer);
+  }, [loading, hasDetail, noteId, scrollToHeading, onConsumeScrollToHeading]);
 
   useEffect(() => {
     if (!moreMenuOpen) return;
@@ -258,6 +304,166 @@ export function NoteCanvas({
   const isDeleted = note ? note.deleted_at !== null : false;
   const noteTags = workspace.noteTagsMap.get(noteId) ?? [];
   const noteValMap = workspace.notePropValuesMap.get(noteId);
+
+  const currentFolderId = useMemo(
+    () => (note && note.database_id === null ? workspace.folderTree.resolveNoteFolder(note) : null),
+    [note, workspace.folderTree],
+  );
+
+  const linkableNotes = useMemo<LinkableNoteItem[]>(() => {
+    return workspace.liveNotes
+      .filter((n) => n.id !== noteId)
+      .map((n) => {
+        const effFolderId = workspace.folderTree.resolveNoteFolder(n);
+        const folderPath =
+          n.database_id === SYS_DEFAULT_DATABASE_ID
+            ? (workspace.defaultDatabase?.name ?? '数据表')
+            : effFolderId
+              ? (workspace.folderPathById.get(effFolderId) ?? '')
+              : '';
+        return {
+          id: n.id,
+          title: getNoteDisplayTitle(n),
+          excerpt: n.excerpt,
+          folderId: effFolderId,
+          folderPath,
+          updatedAt: n.updated_at,
+        };
+      });
+  }, [
+    workspace.liveNotes,
+    workspace.folderTree,
+    workspace.folderPathById,
+    workspace.defaultDatabase,
+    noteId,
+  ]);
+
+  const handleCreateAndLinkNote = useCallback(
+    async (rawTitle: string): Promise<{ id: string; title: string } | null> => {
+      const cleanTitle = rawTitle.trim();
+      if (!cleanTitle) return null;
+      try {
+        const created = await api.createNote({
+          title: cleanTitle,
+          folder_id: currentFolderId,
+        });
+        await refreshWorkspace();
+        return { id: created.id, title: created.title.trim() || cleanTitle };
+      } catch (err) {
+        pushToast({
+          tone: 'error',
+          title: '创建链接文档失败',
+          description: err instanceof Error ? err.message : undefined,
+        });
+        return null;
+      }
+    },
+    [api, currentFolderId, refreshWorkspace, pushToast],
+  );
+
+  const findActiveNoteByLabel = useCallback(
+    (rawLabel: string): LinkableNoteItem | null => {
+      const trimmed = rawLabel.trim();
+      if (!trimmed) return null;
+
+      const lower = trimmed.toLowerCase();
+      const directMatches = linkableNotes.filter(
+        (item) => item.title.trim().toLowerCase() === lower,
+      );
+      if (directMatches.length > 0) {
+        directMatches.sort((a, b) => {
+          const aSame = (a.folderId ?? null) === (currentFolderId ?? null);
+          const bSame = (b.folderId ?? null) === (currentFolderId ?? null);
+          if (aSame !== bSame) return aSame ? -1 : 1;
+          if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
+          return a.id.localeCompare(b.id);
+        });
+        return directMatches[0]!;
+      }
+
+      if (trimmed.includes('/')) {
+        const parsed = parseWikiLinkRaw(trimmed);
+        if (parsed) {
+          return resolveLinkableNote(parsed, linkableNotes, currentFolderId);
+        }
+      }
+
+      return null;
+    },
+    [linkableNotes, currentFolderId],
+  );
+
+  const handleOpenNoteLink = useCallback(
+    async (target: NoteLinkTarget) => {
+      if (openingLinkRef.current) return;
+      openingLinkRef.current = true;
+      try {
+        await flushSave();
+        const heading = target.heading?.trim() || null;
+
+        if (target.targetId) {
+          const liveTarget = workspace.liveNotes.find((n) => n.id === target.targetId);
+          if (liveTarget) {
+            onOpenNote(liveTarget.id, { heading });
+            return;
+          }
+        }
+
+        const cleanLabel = target.label.trim();
+        if (!cleanLabel) return;
+
+        const matched = findActiveNoteByLabel(cleanLabel);
+        if (matched) {
+          onOpenNote(matched.id, { heading });
+          return;
+        }
+
+        const created = await api.createNote({
+          title: cleanLabel,
+          folder_id: currentFolderId,
+        });
+        await refreshWorkspace();
+        onOpenNote(created.id, { heading: null });
+        pushToast({ tone: 'success', title: `已创建并打开《${cleanLabel}》` });
+      } catch (err) {
+        pushToast({
+          tone: 'error',
+          title: '打开双链文档失败',
+          description: err instanceof Error ? err.message : undefined,
+        });
+      } finally {
+        openingLinkRef.current = false;
+      }
+    },
+    [
+      flushSave,
+      workspace.liveNotes,
+      onOpenNote,
+      findActiveNoteByLabel,
+      api,
+      currentFolderId,
+      refreshWorkspace,
+      pushToast,
+    ],
+  );
+
+  const handleOpenBacklink = useCallback(
+    async (item: BacklinkItem) => {
+      await flushSave();
+      onOpenNote(item.note_id, { heading: null });
+    },
+    [flushSave, onOpenNote],
+  );
+
+  const handleScrollToBacklinks = useCallback(() => {
+    setBacklinksExpanded(true);
+    requestAnimationFrame(() => {
+      const target = backlinksSectionRef.current;
+      if (target && typeof target.scrollIntoView === 'function') {
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    });
+  }, []);
 
   const visibleProps = useMemo<PropertyDefinitionRecord[]>(() => {
     const list: PropertyDefinitionRecord[] = [];
@@ -337,7 +543,7 @@ export function NoteCanvas({
     titleEditingRef.current = true;
     setTitleDraft(nextTitle);
     markTypingActivity();
-    scheduleSave({ title: nextTitle });
+    scheduleSave({ title: nextTitle }, noteId);
   };
 
   const handleTitleBlur = () => {
@@ -351,14 +557,17 @@ export function NoteCanvas({
     (change: EditorContentChange) => {
       latestChangeRef.current = change;
       markTypingActivity();
-      scheduleSave({
-        content_json: change.content_json,
-        plain_text: change.plain_text,
-        excerpt: change.excerpt,
-        cover_blob_hash: change.cover_blob_hash,
-      });
+      scheduleSave(
+        {
+          content_json: change.content_json,
+          plain_text: change.plain_text,
+          excerpt: change.excerpt,
+          cover_blob_hash: change.cover_blob_hash,
+        },
+        noteId,
+      );
     },
-    [markTypingActivity, scheduleSave],
+    [noteId, markTypingActivity, scheduleSave],
   );
 
   const handleSyncInlineHashtags = async () => {
@@ -471,6 +680,20 @@ export function NoteCanvas({
   const isBlankFreshNote = Boolean(
     detail && !detail.title.trim() && !detail.plain_text.trim() && !isDeleted,
   );
+
+  const backlinksPill =
+    !quickNoteMode && backlinks.length > 0 ? (
+      <button
+        type="button"
+        data-testid="note-backlinks-pill"
+        onClick={handleScrollToBacklinks}
+        title="查看文末反向链接"
+        className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-xs text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+      >
+        <Link2 className="h-3 w-3 opacity-70" strokeWidth={1.7} aria-hidden="true" />
+        <span>{backlinks.length} 篇反链</span>
+      </button>
+    ) : null;
 
   return (
     <div
@@ -786,35 +1009,68 @@ export function NoteCanvas({
               className="w-full bg-transparent text-[34px] leading-[1.55] tracking-[-0.02em] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none"
             />
 
-            {/* Progressive Property Strip — ZERO footprint when normal note has no metadata */}
+            {/* Progressive Property Strip — ZERO footprint when normal note has no metadata & 0 backlinks */}
             {!quickNoteMode &&
               (!hasAnyMetadata ? (
-                !isDeleted && (
-                  <div className="mt-0.5 flex h-5 items-center gap-3 text-xs text-[var(--text-muted)] opacity-0 transition-opacity group-hover/header:opacity-100 focus-within:opacity-100">
-                    <button
-                      type="button"
-                      onClick={() => setTagInputOpen(true)}
-                      className="inline-flex items-center gap-1 hover:text-[var(--text-primary)]"
-                    >
-                      <Hash className="h-3 w-3" />
-                      添加标签
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (unattachedGlobalProps.length > 0) {
-                          setPropsExpanded(true);
-                          setAddPropMenuOpen(true);
-                        } else {
-                          setGlobalSchemaOpen(true);
-                        }
-                      }}
-                      className="inline-flex items-center gap-1 hover:text-[var(--text-primary)]"
-                    >
-                      <Plus className="h-3 w-3" />
-                      添加属性
-                    </button>
+                backlinksPill ? (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                    {backlinksPill}
+                    {!isDeleted && (
+                      <div className="flex items-center gap-3 text-xs text-[var(--text-muted)] opacity-0 transition-opacity group-hover/header:opacity-100 focus-within:opacity-100">
+                        <button
+                          type="button"
+                          onClick={() => setTagInputOpen(true)}
+                          className="inline-flex items-center gap-1 hover:text-[var(--text-primary)]"
+                        >
+                          <Hash className="h-3 w-3" />
+                          添加标签
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (unattachedGlobalProps.length > 0) {
+                              setPropsExpanded(true);
+                              setAddPropMenuOpen(true);
+                            } else {
+                              setGlobalSchemaOpen(true);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 hover:text-[var(--text-primary)]"
+                        >
+                          <Plus className="h-3 w-3" />
+                          添加属性
+                        </button>
+                      </div>
+                    )}
                   </div>
+                ) : (
+                  !isDeleted && (
+                    <div className="mt-0.5 flex h-5 items-center gap-3 text-xs text-[var(--text-muted)] opacity-0 transition-opacity group-hover/header:opacity-100 focus-within:opacity-100">
+                      <button
+                        type="button"
+                        onClick={() => setTagInputOpen(true)}
+                        className="inline-flex items-center gap-1 hover:text-[var(--text-primary)]"
+                      >
+                        <Hash className="h-3 w-3" />
+                        添加标签
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (unattachedGlobalProps.length > 0) {
+                            setPropsExpanded(true);
+                            setAddPropMenuOpen(true);
+                          } else {
+                            setGlobalSchemaOpen(true);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 hover:text-[var(--text-primary)]"
+                      >
+                        <Plus className="h-3 w-3" />
+                        添加属性
+                      </button>
+                    </div>
+                  )
                 )
               ) : !propsExpanded ? (
                 /* Collapsed ultra-faint 1-row capsule strip */
@@ -891,20 +1147,25 @@ export function NoteCanvas({
                     <ChevronRight className="h-3 w-3" />
                     展开
                   </button>
+
+                  {backlinksPill}
                 </div>
               ) : (
                 /* Expanded frameless property key-value list */
                 <div className="mt-3 space-y-1.5 border-y border-[var(--border-faint)] py-3 text-xs">
                   <div className="flex items-center justify-between pb-1">
                     <span className="text-[11px] font-medium text-[var(--text-muted)]">属性</span>
-                    <button
-                      type="button"
-                      onClick={() => setPropsExpanded(false)}
-                      className="inline-flex items-center gap-0.5 rounded-[6px] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    >
-                      <ChevronDown className="h-3 w-3" />
-                      收起
-                    </button>
+                    <div className="flex items-center gap-2">
+                      {backlinksPill}
+                      <button
+                        type="button"
+                        onClick={() => setPropsExpanded(false)}
+                        className="inline-flex items-center gap-0.5 rounded-[6px] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        <ChevronDown className="h-3 w-3" />
+                        收起
+                      </button>
+                    </div>
                   </div>
 
                   {workspace.tagsDef && (
@@ -991,6 +1252,11 @@ export function NoteCanvas({
                 onUploadBlob={onUploadBlob}
                 resolveBlobUrl={resolveBlobUrl}
                 onSlashCommand={handleSlashCommand}
+                linkableNotes={linkableNotes}
+                currentFolderId={currentFolderId}
+                onOpenNoteLink={(target) => void handleOpenNoteLink(target)}
+                onCreateAndLinkNote={handleCreateAndLinkNote}
+                scrollToHeading={scrollToHeading}
                 onEscape={() => {
                   if (focusMode) onExitFocusMode();
                   else wakeTopbar();
@@ -1004,6 +1270,16 @@ export function NoteCanvas({
               <div className="py-8 text-sm text-[var(--text-muted)]">正在打开文档…</div>
             )}
           </div>
+
+          {!quickNoteMode && (
+            <BacklinksSection
+              backlinks={backlinks}
+              expanded={backlinksExpanded}
+              onToggleExpanded={() => setBacklinksExpanded((v) => !v)}
+              onOpenBacklink={(item) => void handleOpenBacklink(item)}
+              sectionRef={backlinksSectionRef}
+            />
+          )}
         </div>
       </div>
 

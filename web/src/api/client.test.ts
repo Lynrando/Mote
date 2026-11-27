@@ -67,14 +67,107 @@ describe('MoteApiClient & Core Helpers', () => {
     expect(ws.notes[0]?.pinned).toBe(true);
     expect(ws.notes[0]?.tags).toEqual(['focus']);
     expect(ws.templates).toEqual([]);
+    expect(ws.backlink_counts).toEqual({});
 
     const detail = await client.getNote('n1');
     expect(detail.content_json?.type).toBe('doc');
+    expect(detail.backlinks).toEqual([]);
+    expect(detail.outlinks).toEqual([]);
     expect(client.getBlobUrl('abc', { thumb: 'w400' })).toBe(
       'http://127.0.0.1:5230/api/v1/blobs/abc?thumb=w400',
     );
     expect(client.exportZipUrl(true)).toBe('http://127.0.0.1:5230/api/v1/export/zip?include_trash=true');
     expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('fetches and normalizes getBacklinks, getNote backlinks/outlinks, and workspace backlink_counts', async () => {
+    const sampleBacklink = {
+      note_id: 'note-src',
+      title: '架构评审',
+      excerpt: '核心结论摘要',
+      folder_id: 'folder-eng',
+      folder_path: '研发/架构',
+      heading: '存储层',
+      context: '详见 [[存储引擎#存储层]] 中的事务设计。',
+      updated_at: 1700000100000,
+    };
+    const sampleOutlink = {
+      note_id: 'note-ref',
+      title: '索引协议',
+      folder_id: '',
+      folder_path: '',
+      heading: '',
+      exists: true,
+    };
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/api/v1/workspace')) {
+        return new Response(
+          JSON.stringify({
+            folders: [],
+            databases: [],
+            property_definitions: [],
+            views: [],
+            notes: [],
+            property_values: [],
+            tags: [],
+            backlink_counts: { 'note-target': 2 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/notes/note-target')) {
+        return new Response(
+          JSON.stringify({
+            id: 'note-target',
+            folder_id: null,
+            database_id: null,
+            title: '存储引擎',
+            excerpt: 'WAL 日志与索引',
+            plain_text: 'WAL 日志与索引',
+            content_json: { type: 'doc', content: [{ type: 'paragraph' }] },
+            cover_blob_hash: '',
+            pinned: false,
+            tags: [],
+            created_at: 100,
+            updated_at: 200,
+            deleted_at: null,
+            backlinks: [sampleBacklink],
+            outlinks: [sampleOutlink],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/notes/note-target/backlinks')) {
+        return new Response(
+          JSON.stringify({
+            backlinks: [sampleBacklink],
+            outlinks: [sampleOutlink],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    const client = new MoteApiClient('http://127.0.0.1:5230');
+
+    const ws = await client.getWorkspace();
+    expect(ws.backlink_counts).toEqual({ 'note-target': 2 });
+
+    const note = await client.getNote('note-target');
+    expect(note.backlinks).toEqual([sampleBacklink]);
+    expect(note.outlinks).toEqual([{ ...sampleOutlink, folder_id: null }]);
+
+    const res = await client.getBacklinks('note-target');
+    expect(res.backlinks).toEqual([sampleBacklink]);
+    expect(res.outlinks).toEqual([{ ...sampleOutlink, folder_id: null }]);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'http://127.0.0.1:5230/api/v1/notes/note-target/backlinks',
+      expect.anything(),
+    );
   });
 
   it('orders lexicographic keys strictly and resolves folder trees with cycle detachment', () => {
