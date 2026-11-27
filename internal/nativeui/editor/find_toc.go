@@ -604,8 +604,11 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, props contracts.BlockEdit
 						indent := float32(max(0, ref.Item.Level-1) * 10)
 						active := e.activeHeadingBlockID == ref.BlockID
 						btn := ui.ButtonBase(c).
+							WidthPercent(100).
 							Padding(4, 8).PaddingStart(8 + indent).
-							Radius(5).Gap(4).AlignItems(ui.Center).
+							Radius(5).Gap(4).
+							Justify(ui.Start).
+							AlignItems(ui.Center).
 							Cursor(ui.CursorPointer)
 						if active {
 							btn.Background(p.PrimarySoft)

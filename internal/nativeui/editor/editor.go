@@ -72,6 +72,7 @@ type BlockEditor struct {
 	hoverNoteKey      string
 	hoverNoteTargetID string
 	hoverNoteSince    time.Time
+	hoverNoteRect     ui.Rect
 
 	// Find & Replace
 	find        findReplaceState
@@ -406,11 +407,12 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 		e.renderFloatingToc(c, props, p)
 	})
 
-	// 4. Floating overlays (SlashMenu, NoteLinkMenu, BubbleMenu, InlineMath Popover, FindReplaceBar)
+	// 4. Floating overlays (SlashMenu, NoteLinkMenu, BubbleMenu, InlineMath Popover, NoteLink Hover Preview, FindReplaceBar)
 	e.renderSlashMenuOverlay(c, props, p)
 	e.renderNoteLinkMenuOverlay(c, props, p)
 	e.renderBubbleMenuOverlay(c, props, p)
 	e.renderInlineMathPopoverOverlay(c, props, p)
+	e.renderNoteLinkHoverOverlay(c, p)
 	e.renderFindReplaceOverlay(c, props, p)
 
 	// 5. Focus-change edge notification

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/transfer"
@@ -252,7 +253,9 @@ func (e *BlockEditor) renderBlockActionPopover(c *ui.Context, anchor ui.Element,
 
 				menuAction := func(icon *ui.SVG, label string, danger bool, fn func()) {
 					btn := ui.ButtonBase(c).
+						WidthPercent(100).
 						Padding(5, 8).Radius(6).Gap(8).
+						Justify(ui.Start).
 						AlignItems(ui.Center).Cursor(ui.CursorPointer)
 					if btn.Hovered() {
 						if danger {
@@ -409,6 +412,19 @@ func (e *BlockEditor) renderRichTextBlock(
 	headingLevel int,
 	checkedStrike bool,
 ) {
+	e.renderRichTextBlockWithPad(c, blk, props, p, placeholder, headingLevel, checkedStrike, false)
+}
+
+func (e *BlockEditor) renderRichTextBlockWithPad(
+	c *ui.Context,
+	blk *BlockNode,
+	props contracts.BlockEditorProps,
+	p theme.Palette,
+	placeholder string,
+	headingLevel int,
+	checkedStrike bool,
+	tightVertical bool,
+) {
 	st := e.getOrSyncRichState(blk, p)
 	metrics := theme.MetricsFor(props.Typography)
 
@@ -446,6 +462,10 @@ func (e *BlockEditor) renderRichTextBlock(
 	if props.Compact {
 		topPad *= 0.5
 		bottomPad *= 0.5
+	}
+	if tightVertical {
+		topPad = 2
+		bottomPad = 2
 	}
 
 	textCol := p.Text
@@ -569,43 +589,10 @@ func (e *BlockEditor) renderRichTextBlock(
 			e.syncRichDocToAST(blk, st, props, p)
 		}
 
-		// If the block contains inlineMath nodes, render them with the real GPU formula renderer
-		// as clickable Quiet inline chips that open the LaTeX edit popover.
-		if hasInlineMath(blk.Inlines) {
-			mathRow := ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Padding(2, 0, 0, 0)
-			mathRow.Children(func() {
-				renderer := e.activeRenderer(props)
-				mathIdx := 0
-				for idx, in := range blk.Inlines {
-					if in.Type != "inlineMath" {
-						continue
-					}
-					mKey := findInlineMathKey(st.reg, mathIdx)
-					latex := attrStr(in.Attrs, "latex")
-					inlineIdx := idx
-					chip := ui.ButtonBase(c).
-						Padding(2, 5).Radius(5).
-						Background(p.BgSubtle).
-						Border(0.5, p.BorderSubtle).
-						Cursor(ui.CursorPointer)
-					if chip.Hovered() {
-						chip.Border(0.5, p.Primary)
-					}
-					chip.Children(func() {
-						renderer.RenderInlineMath(c, latex, max(12, fontSize*0.92), p.Dark)
-					})
-					if chip.Clicked() && !props.ReadOnly {
-						e.openInlineMathPopoverAt(blk.ID, mKey, inlineIdx, latex)
-					}
-					mathIdx++
-				}
-			})
-		}
-
-		// Render interactive hoverable noteLink preview chips when resolved noteLinks are present
-		// so hovering 250ms shows the Quiet preview card (Title + FolderPath + Excerpt).
+		// Inline 250ms hover preview hit-testing directly over resolved [[noteLink]] pills
+		// inside the richtext paragraph (zero duplicate chips below the paragraph).
 		if hasResolvedNoteLink(blk.Inlines) {
-			e.renderNoteLinkHoverBar(c, blk, p)
+			e.trackInlineNoteLinkHover(c, blk, st, ed, opts.Font, p)
 		}
 	})
 }
@@ -961,19 +948,21 @@ func (e *BlockEditor) renderToggleContainer(c *ui.Context, blk *BlockNode, props
 	summary, content := blk.ToggleParts()
 	open := blk.IsToggleOpen()
 
-	col := ui.Column(c).Gap(2)
+	topPad := toggleHeadingTopPad(blk, isHeading, props.Compact)
+	col := ui.Column(c).Gap(2).Padding(topPad, 0, 0, 0)
 	col.Children(func() {
-		parts := ui.CollapsibleBase(c, &open)
-		header := ui.Row(c).AlignItems(ui.Start).Gap(4)
+		var parts ui.CollapsibleParts
+		header := ui.Row(c).AlignItems(ui.Center).Gap(6)
 		header.Children(func() {
-			// Rotating disclosure triangle trigger
+			// Build CollapsibleBase INSIDE header so parts.Trigger sits horizontally
+			// to the left of the heading title on the exact same row.
+			parts = ui.CollapsibleBase(c, &open)
 			trig := parts.Trigger.
-				Size(24, 26).
+				Size(24, 24).
 				Radius(5).
 				Justify(ui.Center).
 				AlignItems(ui.Center).
-				Cursor(ui.CursorPointer).
-				Margin(toggleChevronTopMargin(blk, isHeading), 0, 0, 0)
+				Cursor(ui.CursorPointer)
 			if trig.Hovered() {
 				trig.Background(p.BgHover)
 			}
@@ -991,7 +980,7 @@ func (e *BlockEditor) renderToggleContainer(c *ui.Context, blk *BlockNode, props
 				})
 			}
 
-			// Editable summary line
+			// Editable summary line aligned horizontally with the rotating disclosure triangle
 			sumBox := ui.Column(c).Grow(1).Shrink(1).MinWidth(0)
 			sumBox.Children(func() {
 				lvl := 0
@@ -1000,10 +989,11 @@ func (e *BlockEditor) renderToggleContainer(c *ui.Context, blk *BlockNode, props
 					lvl = blk.HeadingLevel()
 					ph = fmt.Sprintf("折叠标题 %d", lvl)
 				}
-				e.renderRichTextBlock(c, summary, props, p, ph, lvl, false)
+				e.renderRichTextBlockWithPad(c, summary, props, p, ph, lvl, false, true)
 			})
 		})
 
+		// Panel is invoked directly inside col (outside header) so nested child blocks flow below header.
 		if panel := parts.Panel(func() {
 			if content != nil {
 				e.renderBlockList(c, &content.Children, props, p, depth+1)
@@ -1015,20 +1005,24 @@ func (e *BlockEditor) renderToggleContainer(c *ui.Context, blk *BlockNode, props
 	})
 }
 
-func toggleChevronTopMargin(blk *BlockNode, isHeading bool) float32 {
-	if !isHeading {
-		return 2
+func toggleHeadingTopPad(blk *BlockNode, isHeading bool, compact bool) float32 {
+	pad := float32(2)
+	if isHeading {
+		switch blk.HeadingLevel() {
+		case 1:
+			pad = 14
+		case 2:
+			pad = 12
+		case 3:
+			pad = 8
+		default:
+			pad = 6
+		}
 	}
-	switch blk.HeadingLevel() {
-	case 1:
-		return 16
-	case 2:
-		return 13
-	case 3:
-		return 9
-	default:
-		return 6
+	if compact {
+		pad *= 0.5
 	}
+	return pad
 }
 
 func drawChevronTriangle(pt *ui.Painter, r ui.Rect, deg float32, col ui.Color) {
@@ -1495,27 +1489,30 @@ func (e *BlockEditor) renderHorizontalRule(c *ui.Context, blk *BlockNode, props 
 func (e *BlockEditor) renderBlockMath(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps, p theme.Palette) {
 	latex := blk.AttrString("latex")
 	renderer := e.activeRenderer(props)
+	empty := strings.TrimSpace(latex) == ""
 
+	// RenderBlockMath already paints its own Quiet paper frame; avoid adding a second outer border/padding.
 	box := ui.ButtonBase(c).
-		Background(p.BgPaper).
-		Border(0.5, p.BorderSubtle).
+		WidthPercent(100).
 		Radius(8).
-		Padding(12, 16).
 		Justify(ui.Center).
 		AlignItems(ui.Center).
 		Cursor(ui.CursorPointer)
+	if empty {
+		box.Background(p.BgSubtle).Border(0.5, p.BorderSubtle).Padding(12, 16)
+	}
 	if box.Hovered() && !props.ReadOnly {
-		box.Border(0.5, p.BorderStrong).Background(p.BgSubtle)
+		box.Background(p.BgHover)
 	}
 	maxW := box.Bounds().W
 	if maxW <= 0 {
 		maxW = float32(max(360, props.PaperWidth-64))
 	}
 	box.Children(func() {
-		if strings.TrimSpace(latex) == "" {
+		if empty {
 			ui.Text(c, "点击输入 LaTeX 块级公式…").FontSize(13).TextColor(p.TextTertiary)
 		} else {
-			renderer.RenderBlockMath(c, latex, maxW-32, p.Dark)
+			renderer.RenderBlockMath(c, latex, maxW, p.Dark)
 		}
 	})
 
@@ -1987,15 +1984,6 @@ func (e *BlockEditor) renderWhiteboardBlock(c *ui.Context, blk *BlockNode, props
 
 // --- Inline Math & NoteLink Helpers ---
 
-func hasInlineMath(inlines []InlineNode) bool {
-	for _, in := range inlines {
-		if in.Type == "inlineMath" {
-			return true
-		}
-	}
-	return false
-}
-
 func hasResolvedNoteLink(inlines []InlineNode) bool {
 	for _, in := range inlines {
 		if in.Type == "noteLink" && strings.TrimSpace(attrStr(in.Attrs, "targetId")) != "" {
@@ -2005,24 +1993,6 @@ func hasResolvedNoteLink(inlines []InlineNode) bool {
 	return false
 }
 
-func findInlineMathKey(reg *inlineRegistry, ordinal int) string {
-	if reg == nil {
-		return ""
-	}
-	// Deterministic key scan "im_1", "im_2", ...
-	count := 0
-	for k := 1; k <= reg.seq; k++ {
-		key := "im_" + strconv.Itoa(k)
-		if _, ok := reg.inlineMaths[key]; ok {
-			if count == ordinal {
-				return key
-			}
-			count++
-		}
-	}
-	return ""
-}
-
 func (e *BlockEditor) openInlineMathPopover(blockID, key, latex string) {
 	e.inlineMathEditBlockID = blockID
 	e.inlineMathEditKey = key
@@ -2030,82 +2000,144 @@ func (e *BlockEditor) openInlineMathPopover(blockID, key, latex string) {
 	e.inlineMathEditLatex = latex
 }
 
-func (e *BlockEditor) openInlineMathPopoverAt(blockID, key string, inlineIdx int, latex string) {
-	e.inlineMathEditBlockID = blockID
-	e.inlineMathEditKey = key
-	e.inlineMathEditIndex = inlineIdx
-	e.inlineMathEditLatex = latex
-}
+// trackInlineNoteLinkHover performs pixel-accurate hover hit-testing directly over
+// resolved [[noteLink]] pills inside a richtext.EditorBase paragraph, scheduling a 250ms
+// Quiet preview card without rendering any duplicate chips below the paragraph.
+func (e *BlockEditor) trackInlineNoteLinkHover(c *ui.Context, blk *BlockNode, st *blockRichState, ed ui.Element, font ui.Font, p theme.Palette) {
+	prefix := blk.ID + ":"
+	if !ed.Hovered() {
+		if strings.HasPrefix(e.hoverNoteKey, prefix) {
+			e.hoverNoteKey = ""
+			e.hoverNoteTargetID = ""
+		}
+		return
+	}
+	px, py, ok := ed.PointerPosition()
+	bounds := ed.Bounds()
+	if !ok || bounds.W <= 0 {
+		return
+	}
 
-// renderNoteLinkHoverBar renders quiet resolved-link pills that open the linked note on click
-// and display a Quiet preview card after hovering for 250ms.
-func (e *BlockEditor) renderNoteLinkHoverBar(c *ui.Context, blk *BlockNode, p theme.Palette) {
-	row := ui.Row(c).Wrap().Gap(6).Padding(1, 0, 0, 0)
-	row.Children(func() {
-		for idx, in := range blk.Inlines {
-			if in.Type != "noteLink" {
-				continue
+	// Build single-paragraph spans matching richtext's layout to locate resolved noteLink pill rects.
+	type linkHit struct {
+		key      string
+		targetID string
+		startU16 int
+		endU16   int
+	}
+	var (
+		spans    []ui.Span
+		hits     []linkHit
+		u16Pos   int
+		firstPar = true
+	)
+	for _, para := range st.doc.Text().Paragraphs() {
+		if !firstPar {
+			spans = append(spans, ui.Span{Text: "\n"})
+			u16Pos++
+		}
+		firstPar = false
+		for _, r := range para.Runs {
+			sp := ui.Span{
+				Text:          r.Text,
+				Weight:        r.Attributes.Weight,
+				Italic:        r.Attributes.Italic,
+				Underline:     r.Attributes.Underline,
+				Strikethrough: r.Attributes.Strikethrough,
+				Color:         r.Attributes.Color,
+				Background:    r.Attributes.Background,
 			}
-			targetID := strings.TrimSpace(attrStr(in.Attrs, "targetId"))
-			if targetID == "" {
-				continue
+			if r.Attributes.Code {
+				sp.Font = "monospace"
+				sp.Size = font.Size * 0.90
+				sp.Radius = max(3, sp.Size/4)
 			}
-			label := noteLinkDisplayLabel(in.Attrs)
-			heading := attrStr(in.Attrs, "heading")
-			hoverKey := blk.ID + ":" + itoa(idx) + ":" + targetID
-
-			chip := ui.ButtonBase(c).
-				Padding(2, 7).Radius(5).Gap(4).
-				Background(p.PrimarySoft).
-				AlignItems(ui.Center).
-				Cursor(ui.CursorPointer)
-			if chip.Hovered() {
-				chip.Background(p.Primary.Alpha(0.18))
+			if r.Attributes.Tag != "" {
+				StyleNoteLinkSpan(r.Attributes.Tag, &sp, p)
+			}
+			if at := r.Attributes.Attachment; at != nil {
+				sp.ObjectWidth, sp.ObjectHeight = at.Width, at.Height
+			}
+			u16Len := 0
+			for _, rn := range r.Text {
+				u16Len += utf16.RuneLen(rn)
+			}
+			if strings.HasPrefix(r.Attributes.Link, noteLinkScheme) {
+				key := strings.TrimPrefix(r.Attributes.Link, noteLinkScheme)
+				if nl, exists := st.reg.noteLinks[key]; exists {
+					if tid := strings.TrimSpace(attrStr(nl.Attrs, "targetId")); tid != "" {
+						hits = append(hits, linkHit{key: key, targetID: tid, startU16: u16Pos, endU16: u16Pos + u16Len})
+					}
+				}
+			}
+			spans = append(spans, sp)
+			u16Pos += u16Len
+		}
+	}
+	if len(hits) == 0 {
+		return
+	}
+	tl := ui.ShapeRichTextWith(spans, font, ui.TextShape{Width: bounds.W})
+	for _, h := range hits {
+		for _, rect := range tl.SelectionRects(ui.TextInputRange{Start: h.startU16, End: h.endU16}) {
+			if px >= rect.X-4 && px <= rect.X+rect.W+4 && py >= rect.Y-2 && py <= rect.Y+rect.H+2 {
+				hoverKey := prefix + h.key
+				winRect := ui.Rect{X: bounds.X + rect.X, Y: bounds.Y + rect.Y, W: rect.W, H: rect.H}
+				e.hoverNoteRect = winRect
 				if e.hoverNoteKey != hoverKey {
 					e.hoverNoteKey = hoverKey
-					e.hoverNoteTargetID = targetID
+					e.hoverNoteTargetID = h.targetID
 					e.hoverNoteSince = c.Now()
 					c.After(250 * time.Millisecond)
-				} else if c.Now().Sub(e.hoverNoteSince) < 250*time.Millisecond {
-					c.After(250*time.Millisecond - c.Now().Sub(e.hoverNoteSince))
+				} else if elapsed := c.Now().Sub(e.hoverNoteSince); elapsed < 250*time.Millisecond {
+					c.After(250*time.Millisecond - elapsed)
 				}
-			} else if e.hoverNoteKey == hoverKey {
-				e.hoverNoteKey = ""
-				e.hoverNoteTargetID = ""
-			}
-			chip.Children(func() {
-				ui.Icon(c, lucide.FileText()).Size(11, 11).TextColor(p.Link)
-				ui.Text(c, label).FontSize(11.5).TextColor(p.Link).SingleLine()
-			})
-			if chip.Clicked() && e.deps.OnOpenNoteLink != nil {
-				e.deps.OnOpenNoteLink(targetID, attrStr(in.Attrs, "label"), heading)
-			}
-
-			// 250ms hover preview card (Title + FolderPath + Excerpt)
-			if e.hoverNoteKey == hoverKey && c.Now().Sub(e.hoverNoteSince) >= 250*time.Millisecond {
-				if note, ok := e.findLinkableNoteByID(targetID); ok {
-					open := true
-					ui.PopoverBase(c, chip, &open, func(panel ui.Element) {
-						panel.AttachTo(chip, ui.AnchorBottomStart, ui.AnchorTopStart).
-							Margin(4, 0, 0, 0).Padding(10, 12).
-							MinWidth(220).MaxWidth(320).Radius(10).
-							Background(p.BgElevated).Border(0.5, p.Border).
-							Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.12))
-						panel.Children(func() {
-							pc := ui.Column(c).Gap(4)
-							pc.Children(func() {
-								ui.Text(c, note.Title).FontSize(13).FontWeight(600).TextColor(p.Text)
-								if note.FolderPath != "" {
-									ui.Text(c, note.FolderPath).FontSize(11).TextColor(p.TextTertiary)
-								}
-								if strings.TrimSpace(note.Excerpt) != "" {
-									ui.Text(c, note.Excerpt).FontSize(12).TextColor(p.TextSecondary)
-								}
-							})
-						})
-					})
-				}
+				return
 			}
 		}
+	}
+	if strings.HasPrefix(e.hoverNoteKey, prefix) {
+		e.hoverNoteKey = ""
+		e.hoverNoteTargetID = ""
+	}
+}
+
+// renderNoteLinkHoverOverlay renders the 250ms Quiet hover preview card directly under the
+// hovered inline [[noteLink]] pill.
+func (e *BlockEditor) renderNoteLinkHoverOverlay(c *ui.Context, p theme.Palette) {
+	if e.hoverNoteKey == "" || e.hoverNoteTargetID == "" {
+		return
+	}
+	if c.Now().Sub(e.hoverNoteSince) < 250*time.Millisecond {
+		return
+	}
+	note, ok := e.findLinkableNoteByID(e.hoverNoteTargetID)
+	if !ok {
+		return
+	}
+	ui.Overlay(c, func() {
+		left := max(float32(12), e.hoverNoteRect.X)
+		top := max(float32(12), e.hoverNoteRect.Y+e.hoverNoteRect.H+6)
+		panel := ui.Column(c).
+			Absolute().
+			Left(left).
+			Top(top).
+			MinWidth(220).
+			MaxWidth(320).
+			Padding(10, 12).
+			Gap(4).
+			Radius(10).
+			Background(p.BgElevated).
+			Border(0.5, p.Border).
+			Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.12))
+		panel.Children(func() {
+			ui.Text(c, note.Title).FontSize(13).FontWeight(600).TextColor(p.Text)
+			if note.FolderPath != "" {
+				ui.Text(c, note.FolderPath).FontSize(11).TextColor(p.TextTertiary)
+			}
+			if strings.TrimSpace(note.Excerpt) != "" {
+				ui.Text(c, note.Excerpt).FontSize(12).TextColor(p.TextSecondary)
+			}
+		})
 	})
 }
