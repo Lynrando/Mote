@@ -442,4 +442,84 @@ describe('NoteEditor (Native Tiptap ProseMirror JSON)', () => {
       expect(document.activeElement).toBe(pm);
     });
   });
+
+  it('preserves line breaks between paragraphs in excerpt while collapsing horizontal spaces', async () => {
+    const changes: EditorContentChange[] = [];
+    const doc: JSONContent = {
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: '第一行   随手记录' }] },
+        { type: 'paragraph', content: [{ type: 'text', text: '第二行\t补充说明' }] },
+      ],
+    };
+
+    const { container } = render(
+      <NoteEditor
+        noteId="note-multiline-excerpt"
+        initialContent={doc}
+        onContentChange={(c) => changes.push(c)}
+      />,
+    );
+
+    act(() => {
+      pastePlainText(container, '！');
+    });
+
+    await waitFor(() => {
+      expect(changes.length).toBeGreaterThan(0);
+      const latest = changes[changes.length - 1]!;
+      expect(latest.excerpt).toContain('\n');
+      const lines = latest.excerpt.split('\n');
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).not.toContain('   ');
+      expect(lines[1]).not.toContain('\t');
+    });
+  });
+
+  it('hides MobileQuickBar on narrow desktop windows and whenever disableMobileBar is set', async () => {
+    const origMatchMedia = window.matchMedia;
+    const origInnerWidth = window.innerWidth;
+
+    try {
+      // Narrow 640px desktop window (pointer is fine, NOT coarse)
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 640 });
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        value: vi.fn((query: string) => ({ matches: query.includes('max-width') })),
+      });
+
+      const desktopView = render(<NoteEditor noteId="note-narrow-desktop" />);
+      const desktopPm = desktopView.container.querySelector<HTMLElement>('.mote-prosemirror')!;
+      act(() => {
+        fireEvent.focus(desktopPm);
+      });
+      expect(screen.queryByRole('toolbar', { name: '移动端快捷编辑栏' })).toBeNull();
+      desktopView.unmount();
+
+      // Coarse touch device with disableMobileBar=true still suppresses bar
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        value: vi.fn((query: string) => ({ matches: query.includes('pointer: coarse') })),
+      });
+
+      const disabledView = render(<NoteEditor noteId="note-disabled-bar" disableMobileBar />);
+      const disabledPm = disabledView.container.querySelector<HTMLElement>('.mote-prosemirror')!;
+      act(() => {
+        fireEvent.focus(disabledPm);
+      });
+      expect(screen.queryByRole('toolbar', { name: '移动端快捷编辑栏' })).toBeNull();
+      disabledView.unmount();
+
+      // Genuine touch device without disableMobileBar renders toolbar when focused
+      const touchView = render(<NoteEditor noteId="note-touch-bar" />);
+      const touchPm = touchView.container.querySelector<HTMLElement>('.mote-prosemirror')!;
+      act(() => {
+        fireEvent.focus(touchPm);
+      });
+      expect(await screen.findByRole('toolbar', { name: '移动端快捷编辑栏' })).toBeTruthy();
+    } finally {
+      Object.defineProperty(window, 'matchMedia', { configurable: true, value: origMatchMedia });
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth });
+    }
+  });
 });
