@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	uieditor "github.com/egoist/mygo/ui/editor"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
+	"github.com/lobehub/lobe-mygo/pkg/field"
 	"github.com/lobehub/lobe-mygo/pkg/form"
 
 	"github.com/Lynrando/Mote/internal/model"
@@ -52,11 +53,12 @@ type App struct {
 	closed       bool
 	unsubChanges func()
 
-	// Thread-safe toast inbox drained into feedback.ToastHost on the UI thread.
-	pendingToasts []feedback.ToastProps
+	// Thread-safe Quiet.md top-center capsule toast queue.
+	quietToasts *QuietToastQueue
 
-	// Pluggable file-save function (defaults to native mygo.Dialog.Save with Downloads fallback).
-	saveFileFn func(defaultName string, data []byte, filterName string, exts []string) (string, error)
+	// Pluggable file-save and file-import handlers (default to native mygo.Dialog with fallbacks).
+	saveFileFn        func(defaultName string, data []byte, filterName string, exts []string) (string, error)
+	openImportFilesFn func() ([]field.File, error)
 
 	// --- Active Note Editor State ---
 	noteEditor         contracts.BlockEditorHandle
@@ -114,8 +116,9 @@ type App struct {
 	sidebarResizing      bool
 	sidebarResizeOriginX float32
 	sidebarResizeStartW  float32
-	pinnedOpen           bool
-	tagsOpen             bool
+	sbSortMenuOpen       bool
+	sbAddMenuOpen        bool
+	sbTreeFilter         string // "" | "note" | "whiteboard" | "favorites"
 	folderOpen           map[string]bool
 	selectedFolderID     string
 	renamingFolderID     string
@@ -127,7 +130,17 @@ type App struct {
 	homeSortMode         string // updated | created | title
 	homeFilterQuery      string
 	topMenuOpen          bool
+	topHomeMoreOpen      bool
+	topHomeNewOpen       bool
+	topDocNewOpen        bool
+	topWbMoreOpen        bool
 	moveNoteMenuOpen     bool
+	moveDocModalOpen     bool
+	moveDocKind          state.DocKind
+	moveDocID            string
+	manageTagsModalOpen  bool
+	manageTagsNoteID     string
+	manageTagsInput      string
 	addTagOpen           bool
 	addTagInput          string
 	lastNavTarget        state.NavTarget
@@ -203,14 +216,13 @@ func NewApp(st *state.AppState) *App {
 	a := &App{
 		st:              st,
 		renderer:        renderers.New(),
+		quietToasts:     NewQuietToastQueue(st.Invalidate),
 		embeddedWBs:     make(map[string]contracts.WhiteboardHandle),
 		wbNoteEditors:   make(map[string]contracts.BlockEditorHandle),
 		wbThumbCache:    make(map[string]*ui.SVG),
 		wbThumbFailed:   make(map[string]bool),
 		folderOpen:      make(map[string]bool),
 		sidebarWidth:    clampSidebarWidth(prefs.SidebarWidth),
-		pinnedOpen:      true,
-		tagsOpen:        false,
 		homeSortMode:    "updated",
 		dbViewMode:      "table",
 		dbSortField:     "updated",
@@ -232,6 +244,9 @@ func NewApp(st *state.AppState) *App {
 // State returns the underlying AppState.
 func (a *App) State() *state.AppState { return a.st }
 
+// QuietToasts returns the Quiet.md top-center capsule toast queue bound to this App.
+func (a *App) QuietToasts() *QuietToastQueue { return a.quietToasts }
+
 // SetQuickNoteCloser injects the window hide/close callback invoked by QuickNoteView on Esc/Close.
 func (a *App) SetQuickNoteCloser(fn func()) {
 	a.mu.Lock()
@@ -243,6 +258,13 @@ func (a *App) SetQuickNoteCloser(fn func()) {
 func (a *App) SetSaveFileFunc(fn func(defaultName string, data []byte, filterName string, exts []string) (string, error)) {
 	a.mu.Lock()
 	a.saveFileFn = fn
+	a.mu.Unlock()
+}
+
+// SetOpenImportFilesFunc overrides the native file open dialog used by the topbar quick-import action.
+func (a *App) SetOpenImportFilesFunc(fn func() ([]field.File, error)) {
+	a.mu.Lock()
+	a.openImportFilesFn = fn
 	a.mu.Unlock()
 }
 
@@ -330,7 +352,7 @@ func (a *App) OpenShortcuts() {
 // ShortcutsOpen reports whether the Cmd+/ shortcuts modal is open.
 func (a *App) ShortcutsOpen() bool { return a.shortcutsOpen }
 
-// OpenSettings opens the Settings modal.
+// OpenSettings opens Settings (full-page when #7 is active, modal fallback otherwise).
 func (a *App) OpenSettings() {
 	a.settingsOpen = true
 	a.settingsHotkeyErr = ""
@@ -338,7 +360,16 @@ func (a *App) OpenSettings() {
 	a.st.Invalidate()
 }
 
-// SettingsOpen reports whether the Settings modal is open.
+// CloseSettings closes Settings and returns to the active workspace view.
+func (a *App) CloseSettings() {
+	if !a.settingsOpen {
+		return
+	}
+	a.settingsOpen = false
+	a.st.Invalidate()
+}
+
+// SettingsOpen reports whether Settings is currently open.
 func (a *App) SettingsOpen() bool { return a.settingsOpen }
 
 // NavigateTo flushes active work and navigates to target.
@@ -346,13 +377,24 @@ func (a *App) NavigateTo(target state.NavTarget) {
 	if target.Kind == "" {
 		return
 	}
+	if target.Kind == state.NavWhiteboards {
+		target = state.NavTarget{Kind: state.NavHome}
+	}
 	cur := a.st.History().Current()
 	if cur.Equal(target) {
 		return
 	}
 	a.flushActiveWork()
 	a.topMenuOpen = false
+	a.topHomeMoreOpen = false
+	a.topHomeNewOpen = false
+	a.topDocNewOpen = false
+	a.topWbMoreOpen = false
+	a.sbSortMenuOpen = false
+	a.sbAddMenuOpen = false
 	a.moveNoteMenuOpen = false
+	a.moveDocModalOpen = false
+	a.manageTagsModalOpen = false
 	a.wbExportOpen = false
 	a.addTagOpen = false
 	a.st.Navigate(target)
@@ -412,24 +454,23 @@ func (a *App) syncAfterNav(target state.NavTarget) {
 }
 
 func (a *App) pushToast(p feedback.ToastProps) {
-	a.mu.Lock()
-	a.pendingToasts = append(a.pendingToasts, p)
-	a.mu.Unlock()
+	if a.quietToasts != nil {
+		a.quietToasts.PushFeedback(p)
+		return
+	}
 	a.st.Invalidate()
 }
 
-func (a *App) drainToasts(c *ui.Context) {
-	a.mu.Lock()
-	if len(a.pendingToasts) == 0 {
-		a.mu.Unlock()
-		return
+func (a *App) pushQuietToast(item QuietToastItem) string {
+	if a.quietToasts == nil {
+		return ""
 	}
-	toasts := a.pendingToasts
-	a.pendingToasts = nil
-	a.mu.Unlock()
-	for _, t := range toasts {
-		feedback.ShowToast(c, t)
-	}
+	return a.quietToasts.Push(item)
+}
+
+func (a *App) drainToasts(_ *ui.Context) {
+	// MainView renders QuietToastHost directly from a.quietToasts; kept as a safe
+	// no-op hook for QuickNoteView compatibility.
 }
 
 func normalizedNoteJSON(raw json.RawMessage) []byte {
@@ -612,70 +653,80 @@ func (a *App) MainView(c *ui.Context) {
 		c.Root().Background(pal.BgPaper)
 	}
 
-	ui.Row(c).Key("mote-main-shell").Fill().AlignItems(ui.Stretch).Children(func() {
-		// Left frameless sidebar (completely hidden when collapsed or in focus mode — zero leftover strip)
-		if !prefs.SidebarCollapsed && !a.focusMode {
-			a.renderSidebar(c, pal, snap, prefs, target)
-			a.renderSidebarResizer(c, pal)
-		}
-
-		// Right quiet paper workspace surface
-		workspace := ui.Column(c).Key("mote-workspace").
-			Grow(1).
-			Shrink(1).
-			MinWidth(0).
-			FillHeight().
-			Background(pal.BgPaper)
-		if !prefs.SidebarCollapsed && !a.focusMode {
-			if pal.Dark {
-				workspace.Shadow(-1, 0, 8, 0, ui.RGBA(0, 0, 0, 0.30))
-			} else {
-				workspace.Shadow(-1, 0, 8, 0, ui.RGBA(15, 23, 42, 0.04))
+	if !a.renderFullPageSettings(c, pal, snap, prefs) {
+		ui.Row(c).Key("mote-main-shell").Fill().AlignItems(ui.Stretch).Children(func() {
+			// Left frameless sidebar (completely hidden when collapsed or in focus mode — zero leftover strip)
+			if !prefs.SidebarCollapsed && !a.focusMode {
+				a.renderSidebar(c, pal, snap, prefs, target)
+				a.renderSidebarResizer(c, pal)
 			}
-		}
 
-		workspace.Children(func() {
-			a.renderTopBar(c, pal, snap, prefs, target)
-
-			content := ui.Column(c).Key("mote-content").
+			// Right quiet paper workspace surface
+			workspace := ui.Column(c).Key("mote-workspace").
 				Grow(1).
 				Shrink(1).
-				MinHeight(0).
-				FillWidth()
-			content.Children(func() {
-				switch target.Kind {
-				case state.NavNote:
-					a.renderNoteView(c, pal, snap, prefs, target.ID)
-				case state.NavWhiteboards:
-					a.renderWhiteboardsGalleryView(c, pal, snap)
-				case state.NavWhiteboard:
-					a.renderWhiteboardWorkspaceView(c, pal, snap, target.ID)
-				case state.NavTemplates:
-					a.renderTemplatesView(c, pal, snap)
-				case state.NavDatabase:
-					a.renderDatabaseView(c, pal, snap)
-				case state.NavTrash:
-					a.renderTrashView(c, pal, snap)
-				default:
-					// NavHome, NavFolder, NavTag
-					a.renderHomeView(c, pal, snap, target)
+				MinWidth(0).
+				FillHeight().
+				Background(pal.BgPaper)
+			if !prefs.SidebarCollapsed && !a.focusMode {
+				if pal.Dark {
+					workspace.Shadow(-1, 0, 8, 0, ui.RGBA(0, 0, 0, 0.30))
+				} else {
+					workspace.Shadow(-1, 0, 8, 0, ui.RGBA(15, 23, 42, 0.04))
 				}
+			}
+
+			workspace.Children(func() {
+				a.renderTopBar(c, pal, snap, prefs, target)
+
+				content := ui.Column(c).Key("mote-content").
+					Grow(1).
+					Shrink(1).
+					MinHeight(0).
+					FillWidth()
+				content.Children(func() {
+					switch target.Kind {
+					case state.NavNote:
+						a.renderNoteView(c, pal, snap, prefs, target.ID)
+					case state.NavWhiteboard:
+						a.renderWhiteboardWorkspaceView(c, pal, snap, target.ID)
+					case state.NavTemplates:
+						a.renderTemplatesView(c, pal, snap)
+					case state.NavDatabase:
+						a.renderDatabaseView(c, pal, snap)
+					case state.NavTrash:
+						a.renderTrashView(c, pal, snap)
+					default:
+						// NavHome, NavFolder, NavTag (deprecated NavWhiteboards falls back cleanly to NavHome)
+						homeTarget := target
+						if homeTarget.Kind == state.NavWhiteboards {
+							homeTarget = state.NavTarget{Kind: state.NavHome}
+						}
+						a.renderHomeView(c, pal, snap, homeTarget)
+					}
+				})
 			})
 		})
-	})
 
-	// Floating Modals & Overlays
-	a.renderCommandSearchModal(c, pal, snap, prefs)
-	a.renderShortcutsModal(c, pal)
-	a.renderSettingsModal(c, pal, snap, prefs)
-	a.renderRevisionsModal(c, pal, snap)
-	a.renderWhiteboardEditorModal(c, pal, snap)
-	a.renderSaveAsTemplateModal(c, pal)
-	a.renderTemplateEditModal(c, pal)
-	a.renderCreateFolderModal(c, pal)
-	a.renderDatabaseSchemaModal(c, pal, snap)
+		// Floating Modals & Overlays
+		a.renderCommandSearchModal(c, pal, snap, prefs)
+		a.renderShortcutsModal(c, pal)
+		a.renderSettingsModal(c, pal, snap, prefs)
+		a.renderRevisionsModal(c, pal, snap)
+		a.renderWhiteboardEditorModal(c, pal, snap)
+		a.renderSaveAsTemplateModal(c, pal)
+		a.renderTemplateEditModal(c, pal)
+		a.renderCreateFolderModal(c, pal)
+		a.renderMoveDocModal(c, pal, snap)
+		a.renderManageTagsModal(c, pal, snap)
+		a.renderDatabaseSchemaModal(c, pal, snap)
+	}
 
-	feedback.ToastHost(c, feedback.ToastHostProps{Placement: feedback.ToastBottomRight})
+	// First-run / replayed full-screen Onboarding overlay hook (#8)
+	a.renderOnboardingOverlay(c, pal, snap, prefs)
+
+	// Top-center frosted Quiet.md capsule toast host (Top: 52, directly below search bar)
+	QuietToastHost(c, pal, a.quietToasts)
 }
 
 func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot, prefs state.UIPrefs, target state.NavTarget) {
@@ -702,7 +753,8 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 
 	// If any blocking modal is open, skip canvas/navigation shortcuts.
 	if a.cmdOpen || a.shortcutsOpen || a.revisionsOpen || a.wbModalOpen ||
-		a.saveAsTplOpen || a.tplModalOpen || a.createFolderOpen || a.dbSchemaOpen {
+		a.saveAsTplOpen || a.tplModalOpen || a.createFolderOpen ||
+		a.moveDocModalOpen || a.manageTagsModalOpen || a.dbSchemaOpen {
 		return
 	}
 
@@ -722,14 +774,14 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 		return
 	}
 
-	// Cmd+N creates a blank note and immediately exits whiteboard/list into the new note.
+	// Cmd+N creates a blank document respecting prefs.QuickCreateDefault (note / whiteboard / last).
 	if c.Shortcut(ui.Cmd, ui.KeyN) {
 		var folderID *string
 		if target.Kind == state.NavFolder && target.ID != "" {
 			id := target.ID
 			folderID = &id
 		}
-		a.createBlankNoteAndOpen(folderID, nil)
+		a.createQuickDocAndOpen(folderID)
 		return
 	}
 
