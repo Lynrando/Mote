@@ -9,8 +9,24 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NoteEditor } from './NoteEditor';
 import { EditorBubbleMenu } from './components/EditorBubbleMenu';
 import { SlashMenuList, type SlashMenuListHandle } from './components/SlashMenu';
-import { CODE_LANGUAGES, normalizeCodeLanguage } from './extensions/codeBlock';
+import {
+  CODE_LANGUAGES,
+  isMermaidSvgSupported,
+  normalizeCodeLanguage,
+} from './extensions/codeBlock';
 import { createMathExtensions, isValidInlineMathCandidate, renderKatexHtml } from './extensions/math';
+
+const mockMermaidInitialize = vi.fn();
+const mockMermaidRender = vi.fn(async (id: string, src: string) => ({
+  svg: `<svg id="${id}" data-mermaid-rendered="true"><text>${src.trim()}</text></svg>`,
+}));
+
+vi.mock('mermaid', () => ({
+  default: {
+    initialize: (...args: unknown[]) => mockMermaidInitialize(...args),
+    render: (id: string, src: string) => mockMermaidRender(id, src),
+  },
+}));
 import { buildSlashMenuItems, filterSlashMenuItems } from './extensions/slashCommand';
 import { createToggleExtensions } from './extensions/toggleHeading';
 import { docToMarkdown } from './markdown';
@@ -903,6 +919,98 @@ describe('NoteEditor (Native Tiptap ProseMirror JSON)', () => {
 
     // Markdown keeps ```mermaid fence
     expect(docToMarkdown(mermaidDoc)).toBe('```mermaid\ngraph LR\n  A[想法] --> B[落笔]\n```');
+  });
+
+  it('detects real browser SVGGraphicsElement.prototype.getBBox without falling back to jsdom when SVGElement.prototype.getBBox is absent', async () => {
+    // In default jsdom, Mermaid SVG rendering is unsupported
+    expect(isMermaidSvgSupported()).toBe(false);
+
+    const origUA = Object.getOwnPropertyDescriptor(navigator, 'userAgent');
+    const origSvgGraphics = Object.getOwnPropertyDescriptor(globalThis, 'SVGGraphicsElement');
+    const hadSvgElementGetBBox =
+      typeof SVGElement !== 'undefined' &&
+      'getBBox' in SVGElement.prototype;
+
+    mockMermaidInitialize.mockClear();
+    mockMermaidRender.mockClear();
+
+    try {
+      // Simulate real W3C SVG 2 Chrome environment:
+      // SVGElement.prototype.getBBox is undefined, while SVGGraphicsElement.prototype.getBBox exists
+      expect(hadSvgElementGetBBox).toBe(false);
+      Object.defineProperty(navigator, 'userAgent', {
+        configurable: true,
+        value: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36',
+      });
+      class FakeSVGGraphicsElement {
+        getBBox() {
+          return { x: 0, y: 0, width: 120, height: 48 };
+        }
+      }
+      Object.defineProperty(globalThis, 'SVGGraphicsElement', {
+        configurable: true,
+        writable: true,
+        value: FakeSVGGraphicsElement,
+      });
+
+      expect(isMermaidSvgSupported()).toBe(true);
+
+      const mermaidDoc: JSONContent = {
+        type: 'doc',
+        content: [
+          {
+            type: 'codeBlock',
+            attrs: { language: 'mermaid' },
+            content: [{ type: 'text', text: 'flowchart LR\n  A[客户端] --> B[服务端]' }],
+          },
+        ],
+      };
+
+      const { container } = render(
+        <NoteEditor noteId="note-mermaid-browser-1" initialContent={mermaidDoc} />,
+      );
+
+      // Renders real SVG instead of .mote-mermaid-fallback
+      await waitFor(() => {
+        expect(container.querySelector('.mote-mermaid-fallback')).toBeNull();
+        expect(
+          container.querySelector('.mote-mermaid-svg-canvas svg[data-mermaid-rendered="true"]'),
+        ).not.toBeNull();
+      });
+      expect(mockMermaidInitialize).toHaveBeenCalledWith(
+        expect.objectContaining({ theme: 'default', suppressErrorRendering: true }),
+      );
+
+      // Clicking rendered SVG opens the Mermaid zoom lightbox and Escape closes it
+      fireEvent.click(container.querySelector<HTMLElement>('.mote-mermaid-svg-canvas')!);
+      expect(await screen.findByRole('dialog', { name: 'Mermaid 图表放大预览' })).toBeTruthy();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog', { name: 'Mermaid 图表放大预览' })).toBeNull();
+      });
+
+      // Toggling .dark class on documentElement re-renders with dark theme
+      act(() => {
+        document.documentElement.classList.add('dark');
+      });
+      await waitFor(() => {
+        expect(mockMermaidInitialize).toHaveBeenCalledWith(
+          expect.objectContaining({ theme: 'dark' }),
+        );
+      });
+    } finally {
+      document.documentElement.classList.remove('dark');
+      if (origUA) {
+        Object.defineProperty(navigator, 'userAgent', origUA);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).userAgent;
+      }
+      if (origSvgGraphics) {
+        Object.defineProperty(globalThis, 'SVGGraphicsElement', origSvgGraphics);
+      } else {
+        delete (globalThis as unknown as Record<string, unknown>).SVGGraphicsElement;
+      }
+    }
   });
 
   it('provides Notion-grade grouped Slash Menu with Chinese/English/Pinyin search, templates, and keyboard navigation', () => {
