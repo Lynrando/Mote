@@ -43,6 +43,20 @@ export interface LinkableNoteItem {
   updatedAt: number;
 }
 
+export interface NoteHeadingItem {
+  text: string;
+  level: number;
+  kind: 'heading' | 'toggleHeading';
+}
+
+export interface ColumnListAttrs {
+  columns: number;
+}
+
+export interface ColumnAttrs {
+  width: number | null;
+}
+
 export interface NoteLinkTarget {
   targetId: string | null;
   label: string;
@@ -114,6 +128,14 @@ export interface NoteEditorProps {
   onCreateAndLinkNote?: (title: string) => Promise<{ id: string; title: string } | null>;
   /** Target heading text to scroll to, auto-expand if collapsed, and pulse-highlight. */
   scrollToHeading?: string | null;
+  /** Fetches H1–H4 and toggle headings for a target note to power `[[note#` heading autocomplete. */
+  fetchNoteHeadings?: (noteId: string) => Promise<NoteHeadingItem[]>;
+  /** Localizes an external `http(s)://` image URL pasted via HTML into local CAS storage. */
+  onFetchExternalImage?: (url: string) => Promise<UploadedBlobInfo | null>;
+  /** Shows the faint right-edge floating tick-mark TOC (default `true`; auto-disabled in `compact` mode). */
+  showToc?: boolean;
+  /** Resolves expanded template JSON blocks to insert in place at the current cursor from `/` menu. */
+  onInsertTemplate?: (templateId: string) => Promise<Record<string, unknown> | null>;
 }
 
 export type CalloutVariant = 'info' | 'tip' | 'warn' | 'note';

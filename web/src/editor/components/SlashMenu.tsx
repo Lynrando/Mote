@@ -2,7 +2,14 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 're
 import type { Editor, Range } from '@tiptap/react';
 import type { LucideIcon } from 'lucide-react';
 
-export type SlashMenuGroup = '基础块' | '折叠标题' | '公式与图表' | '媒体与高级' | '操作';
+export type SlashMenuGroup =
+  | '基础块'
+  | '折叠标题'
+  | '布局'
+  | '公式与图表'
+  | '媒体与高级'
+  | '操作'
+  | '模板片段';
 
 export interface SlashMenuItem {
   id: string;
@@ -16,7 +23,7 @@ export interface SlashMenuItem {
   /** Optional micro typographic or emoji glyph inside the 36x36 preview tile (e.g. "H1", "▸H2", "∑"). */
   previewText?: string;
   /** Optional tone modifier for the micro preview tile. */
-  previewTone?: 'default' | 'heading' | 'toggle' | 'math' | 'diagram' | 'template';
+  previewTone?: 'default' | 'heading' | 'toggle' | 'layout' | 'math' | 'diagram' | 'template';
   icon: LucideIcon;
   action: (ctx: { editor: Editor; range: Range; query: string }) => void;
 }

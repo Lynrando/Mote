@@ -35,6 +35,7 @@ import {
 } from '../components/NoteLinkMenu';
 import type {
   LinkableNoteItem,
+  NoteHeadingItem,
   NoteLinkAttrs,
   NoteLinkTarget,
   NoteLinkTrigger,
@@ -45,11 +46,14 @@ import { getImeGuardStorage, isEditorComposing } from './imeGuard';
  * Runtime Context (Live Sync for Linkable Notes, Renames & Callbacks)
  * ============================================================================ */
 
+export type FetchNoteHeadingsFn = (noteId: string) => Promise<NoteHeadingItem[]>;
+
 export interface NoteLinkRuntimeContextValue {
   linkableNotes?: LinkableNoteItem[];
   currentFolderId?: string | null;
   onOpenNoteLink?: (target: NoteLinkTarget) => void;
   onCreateAndLinkNote?: (title: string) => Promise<{ id: string; title: string } | null>;
+  fetchNoteHeadings?: FetchNoteHeadingsFn;
 }
 
 export const NoteLinkRuntimeContext = createContext<NoteLinkRuntimeContextValue | null>(null);
@@ -62,6 +66,89 @@ export interface NoteLinkExtensionOptions {
   getOnCreateAndLinkNote: () =>
     | ((title: string) => Promise<{ id: string; title: string } | null>)
     | undefined;
+  getFetchNoteHeadings?: () => FetchNoteHeadingsFn | undefined;
+}
+
+/* ============================================================================
+ * Lightweight In-Memory Heading Cache (Scoped per fetchNoteHeadings fn)
+ * ============================================================================ */
+
+const HEADINGS_CACHE_TTL_MS = 15_000;
+
+interface HeadingsCacheBucket {
+  resolved: Map<string, { items: NoteHeadingItem[]; fetchedAt: number }>;
+  inflight: Map<string, Promise<NoteHeadingItem[]>>;
+}
+
+let headingsCacheMap = new WeakMap<FetchNoteHeadingsFn, HeadingsCacheBucket>();
+
+function getHeadingsBucket(fn: FetchNoteHeadingsFn): HeadingsCacheBucket {
+  let bucket = headingsCacheMap.get(fn);
+  if (!bucket) {
+    bucket = { resolved: new Map(), inflight: new Map() };
+    headingsCacheMap.set(fn, bucket);
+  }
+  return bucket;
+}
+
+export function clearNoteHeadingsCache(fn?: FetchNoteHeadingsFn): void {
+  if (fn) {
+    headingsCacheMap.delete(fn);
+  } else {
+    headingsCacheMap = new WeakMap<FetchNoteHeadingsFn, HeadingsCacheBucket>();
+  }
+}
+
+function getCachedNoteHeadings(
+  fn: FetchNoteHeadingsFn,
+  noteId: string,
+): NoteHeadingItem[] | null {
+  const entry = getHeadingsBucket(fn).resolved.get(noteId);
+  if (!entry) return null;
+  if (Date.now() - entry.fetchedAt > HEADINGS_CACHE_TTL_MS) {
+    getHeadingsBucket(fn).resolved.delete(noteId);
+    return null;
+  }
+  return entry.items;
+}
+
+function loadNoteHeadingsCached(
+  fn: FetchNoteHeadingsFn,
+  noteId: string,
+): Promise<NoteHeadingItem[]> {
+  const cached = getCachedNoteHeadings(fn, noteId);
+  if (cached !== null) {
+    return Promise.resolve(cached);
+  }
+  const bucket = getHeadingsBucket(fn);
+  const existing = bucket.inflight.get(noteId);
+  if (existing) return existing;
+
+  const promise = Promise.resolve(fn(noteId))
+    .then((raw) => {
+      const normalized = Array.isArray(raw)
+        ? raw
+            .filter(
+              (item): item is NoteHeadingItem =>
+                Boolean(item) &&
+                typeof item.text === 'string' &&
+                item.text.trim().length > 0,
+            )
+            .map((item) => ({
+              text: item.text.trim(),
+              level: Math.max(1, Math.min(4, Number(item.level) || 1)),
+              kind: item.kind === 'toggleHeading' ? ('toggleHeading' as const) : ('heading' as const),
+            }))
+        : [];
+      bucket.resolved.set(noteId, { items: normalized, fetchedAt: Date.now() });
+      return normalized;
+    })
+    .finally(() => {
+      bucket.inflight.delete(noteId);
+    });
+
+  bucket.inflight.set(noteId, promise);
+  return promise;
 }
 
 export const NoteLinkWikiPluginKey = new PluginKey('moteNoteLinkWiki');
@@ -423,6 +510,51 @@ export function buildNoteLinkMenuEntries(
   return entries;
 }
 
+/**
+ * Resolves the target note when the user types `[[note#...` or `[[folder/note#...`.
+ * Returns `null` if the query does not contain `#` or does not match an existing note.
+ */
+export function resolveHeadingModeTarget(
+  rawQuery: string,
+  notes: readonly LinkableNoteItem[],
+  currentFolderId?: string | null,
+): { targetNote: LinkableNoteItem; headingQuery: string } | null {
+  const hashIdx = rawQuery.indexOf('#');
+  if (hashIdx === -1) return null;
+
+  const noteQuery = rawQuery.slice(0, hashIdx).trim();
+  const headingQuery = rawQuery.slice(hashIdx + 1).trim();
+  if (!noteQuery) return null;
+
+  const parsed = parseWikiLinkRaw(noteQuery);
+  if (!parsed) return null;
+
+  const targetNote = resolveLinkableNote(parsed, notes, currentFolderId);
+  if (!targetNote) return null;
+
+  return { targetNote, headingQuery };
+}
+
+/**
+ * Filters target note headings by keyword and builds menu entries for the secondary heading list.
+ */
+export function buildHeadingMenuEntries(
+  note: LinkableNoteItem,
+  headings: readonly NoteHeadingItem[],
+  headingQuery: string,
+): NoteLinkMenuEntry[] {
+  const q = headingQuery.trim().toLowerCase();
+  const filtered = q
+    ? headings.filter((h) => h.text.toLowerCase().includes(q))
+    : Array.from(headings);
+
+  return filtered.map((heading) => ({
+    kind: 'heading',
+    note,
+    heading,
+  }));
+}
+
 /* ============================================================================
  * Custom Suggestion Trigger Matchers (`[[` and `@`)
  * ============================================================================ */
@@ -725,6 +857,16 @@ function createNoteLinkSuggestionPlugin(
     range: Range,
     entry: NoteLinkMenuEntry,
   ) => {
+    if (entry.kind === 'heading') {
+      insertLinkNode(ed, range, {
+        targetId: entry.note.id,
+        label: entry.note.title,
+        heading: entry.heading.text,
+        trigger,
+      });
+      return;
+    }
+
     if (entry.kind === 'note') {
       insertLinkNode(ed, range, {
         targetId: entry.note.id,
@@ -840,6 +982,8 @@ function createNoteLinkSuggestionPlugin(
       let renderer: ReactRenderer<NoteLinkMenuHandle> | null = null;
       let unmountPopup: (() => void) | null = null;
       let popupOpen = false;
+      let latestProps: SuggestionProps<NoteLinkMenuEntry, NoteLinkMenuEntry> | null = null;
+      let fetchGeneration = 0;
 
       const markOpen = (ed: Editor, open: boolean) => {
         if (popupOpen === open) return;
@@ -850,7 +994,119 @@ function createNoteLinkSuggestionPlugin(
         }
       };
 
+      const computeMenuProps = (
+        props: SuggestionProps<NoteLinkMenuEntry, NoteLinkMenuEntry>,
+      ): {
+        items: NoteLinkMenuEntry[];
+        query: string;
+        trigger: NoteLinkTrigger;
+        headingTargetNote: LinkableNoteItem | null;
+        headingsLoading: boolean;
+        command: (entry: NoteLinkMenuEntry) => void;
+        pendingFetch?: { fetchFn: FetchNoteHeadingsFn; note: LinkableNoteItem };
+      } => {
+        const command = (entry: NoteLinkMenuEntry) => {
+          handleSelectEntry(props.editor, props.range, entry);
+        };
+
+        const fetchFn = !isMention ? options.getFetchNoteHeadings?.() : undefined;
+        if (!isMention && fetchFn && props.query.includes('#')) {
+          const notes = options.getLinkableNotes?.() ?? [];
+          const resolved = resolveHeadingModeTarget(
+            props.query,
+            notes,
+            options.getCurrentFolderId?.(),
+          );
+          if (resolved) {
+            const cached = getCachedNoteHeadings(fetchFn, resolved.targetNote.id);
+            if (cached !== null) {
+              return {
+                items: buildHeadingMenuEntries(
+                  resolved.targetNote,
+                  cached,
+                  resolved.headingQuery,
+                ),
+                query: props.query,
+                trigger,
+                headingTargetNote: resolved.targetNote,
+                headingsLoading: false,
+                command,
+              };
+            }
+            return {
+              items: [],
+              query: props.query,
+              trigger,
+              headingTargetNote: resolved.targetNote,
+              headingsLoading: true,
+              command,
+              pendingFetch: { fetchFn, note: resolved.targetNote },
+            };
+          }
+        }
+
+        return {
+          items: props.items,
+          query: props.query,
+          trigger,
+          headingTargetNote: null,
+          headingsLoading: false,
+          command,
+        };
+      };
+
+      const triggerPendingFetch = (
+        fetchFn: FetchNoteHeadingsFn,
+        targetNote: LinkableNoteItem,
+      ) => {
+        fetchGeneration += 1;
+        const gen = fetchGeneration;
+        void loadNoteHeadingsCached(fetchFn, targetNote.id)
+          .then((headings) => {
+            if (!renderer || gen !== fetchGeneration || !latestProps) return;
+            const currentNotes = options.getLinkableNotes?.() ?? [];
+            const stillResolved = resolveHeadingModeTarget(
+              latestProps.query,
+              currentNotes,
+              options.getCurrentFolderId?.(),
+            );
+            if (!stillResolved || stillResolved.targetNote.id !== targetNote.id) return;
+
+            const currentProps = latestProps;
+            renderer.updateProps({
+              items: buildHeadingMenuEntries(
+                stillResolved.targetNote,
+                headings,
+                stillResolved.headingQuery,
+              ),
+              query: currentProps.query,
+              trigger,
+              headingTargetNote: stillResolved.targetNote,
+              headingsLoading: false,
+              command: (entry: NoteLinkMenuEntry) => {
+                handleSelectEntry(currentProps.editor, currentProps.range, entry);
+              },
+            });
+          })
+          .catch(() => {
+            if (!renderer || gen !== fetchGeneration || !latestProps) return;
+            const currentProps = latestProps;
+            renderer.updateProps({
+              items: [],
+              query: currentProps.query,
+              trigger,
+              headingTargetNote: targetNote,
+              headingsLoading: false,
+              command: (entry: NoteLinkMenuEntry) => {
+                handleSelectEntry(currentProps.editor, currentProps.range, entry);
+              },
+            });
+          });
+      };
+
       const cleanup = (ed?: Editor) => {
+        fetchGeneration += 1;
+        latestProps = null;
         unmountPopup?.();
         unmountPopup = null;
         renderer?.destroy();
@@ -862,18 +1118,24 @@ function createNoteLinkSuggestionPlugin(
         onStart: (props: SuggestionProps<NoteLinkMenuEntry, NoteLinkMenuEntry>) => {
           if (isEditorComposing(props.editor)) return;
           markOpen(props.editor, true);
+          latestProps = props;
+          const computed = computeMenuProps(props);
           renderer = new ReactRenderer(NoteLinkMenu, {
             editor: props.editor,
             props: {
-              items: props.items,
-              query: props.query,
-              trigger,
-              command: (entry: NoteLinkMenuEntry) => {
-                handleSelectEntry(props.editor, props.range, entry);
-              },
+              items: computed.items,
+              query: computed.query,
+              trigger: computed.trigger,
+              headingTargetNote: computed.headingTargetNote,
+              headingsLoading: computed.headingsLoading,
+              command: computed.command,
             },
             className: 'mote-notelink-popup-portal',
           });
+
+          if (computed.pendingFetch) {
+            triggerPendingFetch(computed.pendingFetch.fetchFn, computed.pendingFetch.note);
+          }
 
           try {
             unmountPopup = props.mount(renderer.element, {
@@ -897,14 +1159,22 @@ function createNoteLinkSuggestionPlugin(
 
         onUpdate: (props: SuggestionProps<NoteLinkMenuEntry, NoteLinkMenuEntry>) => {
           if (!renderer) return;
+          latestProps = props;
+          const computed = computeMenuProps(props);
+          if (!computed.pendingFetch) {
+            fetchGeneration += 1;
+          }
           renderer.updateProps({
-            items: props.items,
-            query: props.query,
-            trigger,
-            command: (entry: NoteLinkMenuEntry) => {
-              handleSelectEntry(props.editor, props.range, entry);
-            },
+            items: computed.items,
+            query: computed.query,
+            trigger: computed.trigger,
+            headingTargetNote: computed.headingTargetNote,
+            headingsLoading: computed.headingsLoading,
+            command: computed.command,
           });
+          if (computed.pendingFetch) {
+            triggerPendingFetch(computed.pendingFetch.fetchFn, computed.pendingFetch.note);
+          }
         },
 
         onKeyDown: ({ event, view }) => {
@@ -950,6 +1220,7 @@ export const NoteLink = Node.create<NoteLinkExtensionOptions>({
       getCurrentFolderId: () => undefined,
       getOnOpenNoteLink: () => undefined,
       getOnCreateAndLinkNote: () => undefined,
+      getFetchNoteHeadings: () => undefined,
     };
   },
 

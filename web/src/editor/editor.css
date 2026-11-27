@@ -2871,3 +2871,633 @@
     box-shadow: 0 0 0 0 transparent;
   }
 }
+
+/* ============================================================================
+ * Slash Menu Layout Preview Tile & `[[note#` Secondary Heading Menu
+ * ============================================================================ */
+
+.mote-slash-item-icon--layout .mote-slash-item-glyph {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.mote-notelink-menu-target-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 68%;
+}
+
+.mote-notelink-menu-target-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--mote-ed-text-secondary);
+}
+
+.mote-notelink-item--heading {
+  align-items: center;
+  padding: 6px 8px;
+}
+
+.mote-notelink-heading-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  min-width: 32px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--mote-ed-subtle-bg);
+  color: var(--mote-ed-text-secondary);
+  font-family: var(--mote-ed-font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.mote-notelink-heading-badge.is-toggle {
+  min-width: 38px;
+}
+
+.mote-notelink-item--heading.is-active .mote-notelink-heading-badge {
+  background: var(--mote-ed-surface);
+  color: var(--mote-ed-link);
+}
+
+.mote-notelink-heading-text {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--mote-ed-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ============================================================================
+ * Multi-Column Layout (2–4 Columns, Drag Resize Dividers & Hover Micro-Bar)
+ * ============================================================================ */
+
+.mote-column-list {
+  position: relative;
+  margin: 1em 0;
+  border-radius: 10px;
+}
+
+.mote-column-list.is-selected {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--mote-ed-accent) 32%, transparent);
+}
+
+.mote-column-list.is-resizing {
+  user-select: none;
+}
+
+.mote-column-toolbar {
+  position: absolute;
+  top: -14px;
+  right: 4px;
+  z-index: 24;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border-radius: 8px;
+  border: none;
+  background: var(--mote-ed-popup-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: var(--mote-ed-popup-shadow);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(2px);
+  transition: opacity 140ms ease, transform 140ms ease;
+}
+
+.mote-column-list:hover > .mote-column-toolbar,
+.mote-column-list:focus-within > .mote-column-toolbar,
+.mote-column-list.is-selected > .mote-column-toolbar,
+.mote-column-list.is-resizing > .mote-column-toolbar {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+
+.mote-column-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mote-ed-text-secondary);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.mote-column-tool-btn:hover:not(:disabled) {
+  background: var(--mote-ed-hover-bg);
+  color: var(--mote-ed-text);
+}
+
+.mote-column-tool-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.mote-column-grid {
+  position: relative;
+  width: 100%;
+}
+
+.mote-column-list-inner,
+.mote-column-list-inner > [data-node-view-content-react] {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 16px;
+  width: 100%;
+}
+
+.mote-column {
+  min-width: 0;
+  flex: 1 1 0%;
+  padding: 6px 8px;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 0.5px transparent;
+  transition: box-shadow 150ms ease, background-color 150ms ease;
+}
+
+/* Direct-child column weights controlled via CSS custom properties for 60fps resize */
+.mote-column-list > .mote-column-grid > .mote-column-list-inner > .mote-column:nth-child(1),
+.mote-column-list > .mote-column-grid > .mote-column-list-inner > [data-node-view-content-react] > .mote-column:nth-child(1) {
+  flex: var(--mote-col-0, 1) 1 0%;
+}
+
+.mote-column-list > .mote-column-grid > .mote-column-list-inner > .mote-column:nth-child(2),
+.mote-column-list > .mote-column-grid > .mote-column-list-inner > [data-node-view-content-react] > .mote-column:nth-child(2) {
+  flex: var(--mote-col-1, 1) 1 0%;
+}
+
+.mote-column-list > .mote-column-grid > .mote-column-list-inner > .mote-column:nth-child(3),
+.mote-column-list > .mote-column-grid > .mote-column-list-inner > [data-node-view-content-react] > .mote-column:nth-child(3) {
+  flex: var(--mote-col-2, 1) 1 0%;
+}
+
+.mote-column-list > .mote-column-grid > .mote-column-list-inner > .mote-column:nth-child(4),
+.mote-column-list > .mote-column-grid > .mote-column-list-inner > [data-node-view-content-react] > .mote-column:nth-child(4) {
+  flex: var(--mote-col-3, 1) 1 0%;
+}
+
+.mote-column-list:hover > .mote-column-grid > .mote-column-list-inner > .mote-column,
+.mote-column-list:hover > .mote-column-grid > .mote-column-list-inner > [data-node-view-content-react] > .mote-column,
+.mote-column-list.is-resizing > .mote-column-grid > .mote-column-list-inner > .mote-column,
+.mote-column-list.is-resizing > .mote-column-grid > .mote-column-list-inner > [data-node-view-content-react] > .mote-column {
+  box-shadow: inset 0 0 0 0.5px var(--mote-ed-border);
+}
+
+.mote-column > * + * {
+  margin-top: 6px;
+}
+
+.mote-column > :first-child {
+  margin-top: 0;
+}
+
+.mote-column-resize-handle {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  width: 14px;
+  transform: translateX(-50%);
+  z-index: 14;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: col-resize;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.mote-column-list:hover > .mote-column-grid > .mote-column-resize-handle {
+  opacity: 0.55;
+}
+
+.mote-column-resize-handle:hover,
+.mote-column-resize-handle.is-dragging {
+  opacity: 1 !important;
+}
+
+.mote-column-resize-bar {
+  width: 2px;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--mote-ed-border-strong);
+  transition: background-color 120ms ease, width 120ms ease;
+}
+
+.mote-column-resize-handle:hover .mote-column-resize-bar,
+.mote-column-resize-handle.is-dragging .mote-column-resize-bar {
+  width: 3px;
+  background: var(--mote-ed-accent);
+}
+
+@media (max-width: 640px) {
+  .mote-column-list-inner,
+  .mote-column-list-inner > [data-node-view-content-react] {
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .mote-column-list > .mote-column-grid > .mote-column-list-inner > .mote-column,
+  .mote-column-list > .mote-column-grid > .mote-column-list-inner > [data-node-view-content-react] > .mote-column {
+    flex: none !important;
+    width: 100% !important;
+  }
+
+  .mote-column-resize-handle {
+    display: none;
+  }
+}
+
+/* ============================================================================
+ * Right-Edge Floating Tick-Mark TOC (Zero Impact on 820px Paper Width)
+ * ============================================================================ */
+
+.mote-floating-toc {
+  position: fixed;
+  right: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 35;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 8px 2px;
+}
+
+.mote-floating-toc-ticks {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 7px;
+  padding: 8px 4px;
+  cursor: pointer;
+}
+
+.mote-floating-toc-tick {
+  display: block;
+  height: 2px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: rgba(31, 35, 41, 0.16);
+  cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    width 160ms ease,
+    opacity 160ms ease;
+}
+
+.dark .mote-floating-toc-tick,
+[data-theme="dark"] .mote-floating-toc-tick {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.mote-floating-toc-tick--h1 { width: 20px; }
+.mote-floating-toc-tick--h2 { width: 15px; }
+.mote-floating-toc-tick--h3 { width: 11px; }
+.mote-floating-toc-tick--h4 { width: 8px; }
+
+.mote-floating-toc-tick.is-collapsed {
+  opacity: 0.65;
+}
+
+.mote-floating-toc-tick.is-active {
+  height: 2.5px;
+  background: var(--mote-ed-text);
+  opacity: 1;
+}
+
+.mote-floating-toc-card {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 244px;
+  max-height: min(62vh, 420px);
+  display: flex;
+  flex-direction: column;
+  padding: 8px 6px;
+  border-radius: 12px;
+  border: none;
+  background: var(--mote-ed-popup-bg);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: var(--mote-ed-popup-shadow);
+  animation: mote-toc-expand 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes mote-toc-expand {
+  from {
+    opacity: 0;
+    transform: translateY(-50%) translateX(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(-50%) translateX(0) scale(1);
+  }
+}
+
+.mote-floating-toc-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 8px 6px;
+  margin-bottom: 4px;
+  border-bottom: 0.5px solid var(--mote-ed-border);
+}
+
+.mote-floating-toc-title {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--mote-ed-muted);
+  letter-spacing: 0.03em;
+}
+
+.mote-floating-toc-count {
+  font-family: var(--mote-ed-font-mono);
+  font-size: 10.5px;
+  color: var(--mote-ed-muted);
+}
+
+.mote-floating-toc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.mote-floating-toc-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--mote-ed-text-secondary);
+  font-size: 12.5px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.mote-floating-toc-item--h1 {
+  font-weight: 500;
+}
+
+.mote-floating-toc-item:hover {
+  background: var(--mote-ed-hover-bg);
+  color: var(--mote-ed-text);
+}
+
+.mote-floating-toc-item.is-active {
+  background: var(--mote-ed-accent-soft);
+  color: var(--mote-ed-accent);
+  font-weight: 500;
+}
+
+.mote-floating-toc-toggle-mark {
+  flex: 0 0 auto;
+  width: 11px;
+  font-size: 10px;
+  line-height: 1;
+  color: var(--mote-ed-muted);
+}
+
+.mote-floating-toc-item.is-active .mote-floating-toc-toggle-mark {
+  color: var(--mote-ed-accent);
+}
+
+.mote-floating-toc-item-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 960px) {
+  .mote-floating-toc {
+    display: none;
+  }
+}
+
+/* ============================================================================
+ * In-Document Find & Replace Bar (⌘F / ⌘⌥F / Ctrl+H) & Match Decorations
+ * ============================================================================ */
+
+.mote-find-bar {
+  position: fixed;
+  top: 56px;
+  right: 20px;
+  z-index: 56;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 356px;
+  max-width: calc(100vw - 24px);
+  padding: 7px 8px;
+  border-radius: 12px;
+  border: none;
+  background: var(--mote-ed-popup-bg);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: var(--mote-ed-popup-shadow);
+  animation: mote-slash-pop-in 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.mote-find-bar.is-compact {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 320px;
+}
+
+.mote-find-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mote-find-replace-spacer {
+  flex: 0 0 24px;
+  width: 24px;
+}
+
+.mote-find-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 7px;
+  border: 0.5px solid var(--mote-ed-border);
+  background: var(--mote-ed-subtle-bg);
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.mote-find-input-wrap:focus-within {
+  border-color: var(--mote-ed-accent);
+  background: var(--mote-ed-surface);
+}
+
+.mote-find-input-wrap.is-error {
+  border-color: var(--mote-ed-danger);
+}
+
+.mote-find-input {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--mote-ed-text);
+  font-family: var(--mote-ed-font-sans);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.mote-find-input::placeholder {
+  color: var(--mote-ed-muted);
+}
+
+.mote-find-count {
+  flex: 0 0 auto;
+  margin-left: 6px;
+  font-family: var(--mote-ed-font-mono);
+  font-size: 11px;
+  color: var(--mote-ed-muted);
+  white-space: nowrap;
+}
+
+.mote-find-count.is-empty {
+  color: var(--mote-ed-muted);
+  opacity: 0.75;
+}
+
+.mote-find-count.is-error {
+  color: var(--mote-ed-danger);
+}
+
+.mote-find-toggles,
+.mote-find-nav,
+.mote-find-replace-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.mote-find-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--mote-ed-border);
+  margin: 0 2px;
+  flex: 0 0 auto;
+}
+
+.mote-find-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mote-ed-text-secondary);
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.mote-find-icon-btn:hover:not(:disabled) {
+  background: var(--mote-ed-hover-bg);
+  color: var(--mote-ed-text);
+}
+
+.mote-find-icon-btn.is-active {
+  background: var(--mote-ed-accent-soft);
+  color: var(--mote-ed-accent);
+}
+
+.mote-find-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.mote-find-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 26px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: var(--mote-ed-subtle-bg);
+  color: var(--mote-ed-text);
+  font-size: 11.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.mote-find-action-btn:hover:not(:disabled) {
+  background: var(--mote-ed-hover-bg);
+}
+
+.mote-find-action-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* ProseMirror Find Match Inline Decorations */
+.mote-find-match {
+  background: rgba(250, 204, 21, 0.30);
+  border-radius: 3px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.mote-find-match.is-active {
+  background: rgba(245, 158, 11, 0.54);
+  box-shadow: 0 0 0 1px rgba(217, 119, 6, 0.45);
+}
+
+.dark .mote-find-match,
+[data-theme="dark"] .mote-find-match {
+  background: rgba(250, 204, 21, 0.24);
+}
+
+.dark .mote-find-match.is-active,
+[data-theme="dark"] .mote-find-match.is-active {
+  background: rgba(251, 191, 36, 0.46);
+  box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.55);
+}
