@@ -742,7 +742,7 @@ func (r *Runner) runTemplate(ctx context.Context, opts GlobalOptions, args []str
 			if tpl.TitlePattern != "" {
 				extra = "  " + tpl.TitlePattern
 			}
-			fmt.Fprintf(r.Out, "%s  %s%s [%s]%s\n", shortID(tpl.ID), icon, tpl.Name, tpl.Scope, extra)
+			fmt.Fprintf(r.Out, "%s  %s%s [%s]%s\n", tpl.ID, icon, tpl.Name, tpl.Scope, extra)
 		}
 		return nil
 	default:
