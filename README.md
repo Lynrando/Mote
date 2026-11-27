@@ -4,30 +4,29 @@ Mote is a calm, pure-Go local personal notes app combining a pure native **MyGo 
 
 ## Architecture Highlights
 
-- **Clean Local Client–Server Separation**:
-  - Frontend Web UI communicates solely over a clean REST API (`/api/v1/*`) + real-time SSE (`/api/v1/events`) against the local Go server — keeping the architecture cleanly decoupled for future remote hosting.
-  - Pure-Go SQLite WAL dual-pool (`modernc.org/sqlite`) stored at `~/.mote` (or `--data`): `mote.db`, `assets/` content-addressed attachments, and `cache/thumbs/` bounded LRU thumbnail cache.
-  - Native **Tiptap ProseMirror JSON** (`content_json`) stored directly in SQLite — zero CRDT/Yjs binary overhead.
-- **Native MyGo Desktop Shell (`github.com/egoist/mygo`)**:
-  - Zero-CGO pure native MyGo GPU window (`1240×820`, hidden macOS title bar with vibrant sidebar).
-  - Auto-detects an already-running local Mote server on `--addr`, or automatically boots an embedded local Go HTTP server in-process (falling back to an ephemeral loopback port if `5230` is busy) and shuts it down cleanly on exit.
-  - Native system tray / macOS menu bar icon («打开 Mote / Quick Note / 退出») with configurable close-to-hide (`hide_on_close`), plus customizable global **Quick Note** hotkey (default **`⌥ Space` / `Alt+Space`**, persisted in `~/.mote/desktop.json` or overridden via `MOTE_QUICKNOTE_HOTKEY` / `--quicknote-hotkey`) that saves straight into SQLite and updates open windows live via SSE.
+- **100% Pure-Go Native GPU Desktop (`github.com/egoist/mygo` + `lobe-mygo`)**:
+  - Zero WebView, zero Node.js/JS runtime, zero CGO: compiles into a single self-contained native binary with a calm Quiet.md frameless GPU desktop shell (`1240×820`, macOS vibrant sidebar, Light/Dark adaptive palette, Feishu/Craft typography, 820px/1120px paper widths).
+  - Pure-Go native **Tiptap ProseMirror JSON** block editor (multi-column layouts, callouts, toggle headings, code blocks with syntax highlighting, slash menu, `[[wikilinks]]`, floating TOC, in-page find/replace, CAS drag-and-drop attachments).
+  - Pure-Go GPU **LaTeX Math & Mermaid Diagram** vector renderers (`internal/nativeui/renderers`) and **Mote Canvas** infinite whiteboard (`internal/nativeui/whiteboard`) with sidebar drag-and-drop note/folder attachment and live expanded note editing cards.
+  - Native system tray / macOS menu bar icon («打开 Mote / Quick Note / 退出») with configurable close-to-hide (`hide_on_close`), plus customizable global **Quick Note** floating window (`640×800`, default **`⌥ Space` / `Alt+Space`**) that saves directly into SQLite and updates open windows live via `events.Broker`/SSE.
+- **Local Storage, Embedded Server, CLI & MCP**:
+  - Pure-Go SQLite WAL dual-pool (`modernc.org/sqlite`) stored at `~/.mote` (or `--data`): `mote.db`, `assets/` content-addressed attachments, `ui_prefs.json`, `desktop.json`, and `cache/thumbs/` bounded LRU thumbnail cache.
+  - Native desktop connects directly to in-process `noteops`/`blob`/`events` services (zero HTTP latency) while simultaneously booting an embedded local Go HTTP/REST/SSE/MCP server (or subscribing to an existing server's SSE stream without port conflicts) so CLI & AI MCP clients synchronize live.
 - **Loopback Security Guardrails**:
   - Listens on `127.0.0.1:5230` by default with loopback `Host` header DNS-rebinding protection, strict `Origin` allowlist (same-origin + local `localhost` / `127.0.0.1` dev origins), and `Content-Type: application/json` enforcement on `POST /mcp`.
 
 ## Quick Start
 
 ```bash
-# Build frontend (embedded into the Go binary) and compile zero-CGO binary
-make build-web
-make build
+# Compile zero-CGO pure-Go native binary (no Node.js / frontend build step!)
+CGO_ENABLED=0 go build -o ./bin/mote ./cmd/mote
 
-# Launch native desktop app (default command; auto-starts local server)
+# Launch pure-native Quiet.md GPU desktop app (default command; auto-starts local server)
 ./bin/mote
 # or explicitly:
 ./bin/mote desktop --data ~/.mote --addr 127.0.0.1:5230
 
-# Or run the headless local server (great for Vite dev, browser, CLI & MCP)
+# Or run the headless local server (REST API, SSE & Streamable HTTP /mcp)
 ./bin/mote serve --data ~/.mote --addr 127.0.0.1:5230
 ```
 
