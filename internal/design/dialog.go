@@ -1,0 +1,164 @@
+package design
+
+import (
+	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/egoist/mygo/ui"
+)
+
+// Scrim renders a full-bleed black/10 modal backdrop centering its content.
+// Clicking the backdrop outside the dialog fires onClickOutside; clicks on the
+// dialog itself are consumed by the dialog surface.
+func Scrim(c *ui.Context, id string, onClickOutside func(), contentFn func(c *ui.Context)) ui.Element {
+	el := ui.Box(c)
+	if id != "" {
+		el.Key(id)
+	}
+	el.Absolute().
+		Top(0).
+		Right(0).
+		Bottom(0).
+		Left(0).
+		Background(ColorOverlay()).
+		Center().
+		Modal()
+
+	if onClickOutside != nil {
+		el.OnClick(onClickOutside)
+	}
+
+	el.Children(func() {
+		if contentFn != nil {
+			contentFn(c)
+		}
+	})
+
+	return el
+}
+
+// Dialog is a fluent builder for shadcn Dialog and AlertDialog surfaces.
+type Dialog struct {
+	id          string
+	alert       bool
+	title       string
+	description string
+	width       float32
+	onClose     func()
+	onEscape    func()
+	onEnter     func()
+	footerFn    func(c *ui.Context)
+}
+
+// NewDialog creates a standard Dialog builder (default width 448pt).
+func NewDialog(id string) *Dialog {
+	return &Dialog{id: id, width: 448}
+}
+
+// NewAlertDialog creates an AlertDialog builder (default width 512pt, 18pt title,
+// no top-right close button even if Closable is called).
+func NewAlertDialog(id string) *Dialog {
+	return &Dialog{id: id, alert: true, width: 512}
+}
+
+func (d *Dialog) Title(s string) *Dialog               { d.title = s; return d }
+func (d *Dialog) Description(s string) *Dialog         { d.description = s; return d }
+func (d *Dialog) Width(w float32) *Dialog              { d.width = w; return d }
+func (d *Dialog) Closable(onClose func()) *Dialog      { d.onClose = onClose; return d }
+func (d *Dialog) OnEscape(fn func()) *Dialog           { d.onEscape = fn; return d }
+func (d *Dialog) OnEnter(fn func()) *Dialog            { d.onEnter = fn; return d }
+func (d *Dialog) Footer(fn func(c *ui.Context)) *Dialog { d.footerFn = fn; return d }
+
+// Render builds the Dialog card (ColorPopover, DialogR=16, DialogPad=24,
+// DialogGap=24, ShadowDialog) and executes bodyFn and Footer inside InRaised.
+func (d *Dialog) Render(c *ui.Context, bodyFn func(c *ui.Context)) ui.Element {
+	g := GeoOf()
+	showClose := !d.alert && d.onClose != nil
+
+	role := ui.RoleDialog
+	if d.alert {
+		role = ui.RoleAlertDialog
+	}
+
+	el := ui.Column(c)
+	if d.id != "" {
+		el.Key(d.id)
+	}
+	el.Role(role).
+		Width(d.width).
+		Background(ColorPopover()).
+		Radius(g.DialogR).
+		Padding(g.DialogPad).
+		Gap(g.DialogGap).
+		Font(theme.UIFamily()).
+		FontSize(g.Text).
+		FixedLineHeight(TextSMLine).
+		TextColor(ColorForeground()).
+		// Consume clicks on the dialog card so they do not bubble to Scrim's onClickOutside.
+		OnClick(func() {})
+
+	ApplyShadows(el, ShadowDialog())
+
+	if d.onEscape != nil {
+		c.OnWindowShortcut(0, ui.KeyEscape, d.onEscape)
+	}
+	if d.onEnter != nil {
+		c.OnWindowShortcut(0, ui.KeyEnter, d.onEnter)
+	}
+
+	titleSize := g.Text
+	titleLine := g.Text
+	headerGap := float32(8)
+	if d.alert {
+		titleSize = 18
+		titleLine = 28
+		headerGap = 6
+	}
+
+	el.Children(func() {
+		InRaised(func() {
+			if d.title != "" || d.description != "" {
+				hdr := ui.Column(c).Gap(headerGap)
+				if showClose {
+					hdr.Padding(0, 32, 0, 0)
+				}
+				hdr.Children(func() {
+					if d.title != "" {
+						ui.Text(c, d.title).
+							Font(theme.UIFamily()).
+							FontSize(titleSize).
+							FixedLineHeight(titleLine).
+							TextColor(ColorForeground())
+					}
+					if d.description != "" {
+						ui.Text(c, d.description).
+							Font(theme.UIFamily()).
+							FontSize(g.Text).
+							FixedLineHeight(TextSMLine).
+							TextColor(ColorMutedForeground())
+					}
+				})
+			}
+
+			if bodyFn != nil {
+				bodyFn(c)
+			}
+
+			if d.footerFn != nil {
+				d.footerFn(c)
+			}
+
+			if showClose {
+				GhostButton(d.id + ":close").
+					Size(ButtonSm).
+					Icon("x").
+					OnClick(d.onClose).
+					Render(c).
+					Absolute().
+					Top(16).
+					Right(16).
+					Label("Close")
+			}
+		})
+	})
+
+	return el
+}
