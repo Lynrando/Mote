@@ -136,6 +136,30 @@ export interface NoteEditorProps {
   showToc?: boolean;
   /** Resolves expanded template JSON blocks to insert in place at the current cursor from `/` menu. */
   onInsertTemplate?: (templateId: string) => Promise<Record<string, unknown> | null>;
+  /** Live embedded whiteboard previews keyed by whiteboard ID. */
+  whiteboardsById?: Map<string, EmbeddedWhiteboardPreview>;
+  /** Creates a new embedded whiteboard (is_embedded=true) when triggered from `/wb` slash command. */
+  onCreateWhiteboard?: () => Promise<{ id: string; title: string } | null>;
+  /** Opens the full-screen embedded whiteboard editor modal. */
+  onOpenWhiteboardModal?: (
+    whiteboardId: string,
+    opts?: { title?: string; onTitleChange?: (nextTitle: string) => void },
+  ) => void;
+  /** Exports an embedded whiteboard as standalone SVG. */
+  onExportWhiteboardSvg?: (whiteboardId: string, title?: string) => void;
+}
+
+export interface MoteWhiteboardAttrs {
+  whiteboardId: string;
+  title: string;
+  height: number;
+}
+
+export interface EmbeddedWhiteboardPreview {
+  id: string;
+  title: string;
+  thumbnailSvg: string;
+  elementCount: number;
 }
 
 export type CalloutVariant = 'info' | 'tip' | 'warn' | 'note';

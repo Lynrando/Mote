@@ -10,6 +10,8 @@ import { Sidebar } from './components/Sidebar';
 import { TemplatesView } from './components/TemplatesView';
 import { ToastHost } from './components/ToastHost';
 import { TrashView } from './components/TrashView';
+import { WhiteboardWorkspaceView } from './components/WhiteboardWorkspaceView';
+import { WhiteboardsView } from './components/WhiteboardsView';
 import type { InstantiateTemplateOptions, NavTarget } from './components/types';
 import type { NavHistoryButtonsProps } from './components/ui/NavHistoryButtons';
 import {
@@ -86,6 +88,17 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
     return Date.now() - ts < 1800;
   }, []);
 
+  const localWhiteboardWriteTimestampsRef = useRef<Map<string, number>>(new Map());
+  const markLocalWhiteboardWrite = useCallback((whiteboardId: string) => {
+    localWhiteboardWriteTimestampsRef.current.set(whiteboardId, Date.now());
+  }, []);
+
+  const isRecentLocalWhiteboardWrite = useCallback((whiteboardId: string) => {
+    const ts = localWhiteboardWriteTimestampsRef.current.get(whiteboardId);
+    if (!ts) return false;
+    return Date.now() - ts < 1800;
+  }, []);
+
   // Desktop settings fetch & patch
   const refreshDesktopSettings = useCallback(async (): Promise<DesktopSettings | void> => {
     try {
@@ -118,7 +131,21 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
 
     const run = (async () => {
       try {
-        const next = await api.getWorkspace();
+        const [next, allBoards] = await Promise.all([
+          api.getWorkspace(),
+          api
+            .listWhiteboards({ includeDeleted: true, includeEmbedded: false })
+            .catch(() => null),
+        ]);
+        if (allBoards && allBoards.length > 0) {
+          const byId = new Map((next.whiteboards ?? []).map((wb) => [wb.id, wb]));
+          for (const wb of allBoards) {
+            if (!byId.has(wb.id)) {
+              byId.set(wb.id, wb);
+            }
+          }
+          next.whiteboards = Array.from(byId.values());
+        }
         setSnapshot(next);
       } catch {
         // Keep last known snapshot on transient local error
@@ -182,6 +209,7 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
   navTargetRef.current = navTarget;
 
   const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
+  const [activeWhiteboardId, setActiveWhiteboardId] = useState<string | null>(null);
   const [pendingScrollHeading, setPendingScrollHeading] = useState<{
     noteId: string;
     heading: string;
@@ -209,6 +237,9 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
       if (entry.kind === 'note') {
         return workspace.liveNotes.some((n) => n.id === entry.noteId);
       }
+      if (entry.kind === 'whiteboard') {
+        return workspace.liveWhiteboards.some((wb) => wb.id === entry.whiteboardId);
+      }
       if (entry.navTarget.kind === 'folder') {
         const folder = workspace.folderById.get(entry.navTarget.folderId);
         return Boolean(folder && folder.deleted_at === null);
@@ -218,7 +249,13 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
       }
       return true;
     },
-    [workspace.ready, workspace.liveNotes, workspace.folderById, workspace.defaultDatabase],
+    [
+      workspace.ready,
+      workspace.liveNotes,
+      workspace.liveWhiteboards,
+      workspace.folderById,
+      workspace.defaultDatabase,
+    ],
   );
 
   const handleRestoreHistoryEntry = useCallback(
@@ -227,10 +264,15 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
       setPendingScrollHeading(null);
       setNavTarget(entry.navTarget);
       if (entry.kind === 'note') {
+        setActiveWhiteboardId(null);
         setActiveNoteId(entry.noteId);
         recordRecentNote(entry.noteId);
+      } else if (entry.kind === 'whiteboard') {
+        setActiveNoteId(null);
+        setActiveWhiteboardId(entry.whiteboardId);
       } else {
         setActiveNoteId(null);
+        setActiveWhiteboardId(null);
       }
     },
     [recordRecentNote],
@@ -295,6 +337,7 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
     (target: NavTarget) => {
       setNavTarget(target);
       setActiveNoteId(null);
+      setActiveWhiteboardId(null);
       setPendingScrollHeading(null);
       setFocusMode(false);
       navHistory.push({ kind: 'view', navTarget: target });
@@ -305,6 +348,7 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
   const handleOpenNote = useCallback(
     (noteId: string, opts?: { heading?: string | null }) => {
       const cleanHeading = opts?.heading?.trim() || null;
+      setActiveWhiteboardId(null);
       setActiveNoteId(noteId);
       setPendingScrollHeading(cleanHeading ? { noteId, heading: cleanHeading } : null);
       const existing = workspaceRef.current.notes.find((n) => n.id === noteId);
@@ -314,6 +358,52 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
       navHistory.push({ kind: 'note', noteId, navTarget: navTargetRef.current });
     },
     [recordRecentNote, navHistory],
+  );
+
+  const handleOpenWhiteboard = useCallback(
+    (whiteboardId: string) => {
+      setActiveNoteId(null);
+      setPendingScrollHeading(null);
+      setFocusMode(false);
+      setActiveWhiteboardId(whiteboardId);
+      navHistory.push({ kind: 'whiteboard', whiteboardId, navTarget: navTargetRef.current });
+    },
+    [navHistory],
+  );
+
+  const handleCreateWhiteboard = useCallback(
+    async (opts?: { folderId?: string | null; title?: string }) => {
+      try {
+        const folderId =
+          opts?.folderId !== undefined
+            ? opts.folderId
+            : navTarget.kind === 'folder'
+              ? navTarget.folderId
+              : null;
+        const created = await api.createWhiteboard({
+          title: opts?.title ?? '未命名白板',
+          folder_id: folderId,
+          is_embedded: false,
+        });
+        const nextNav: NavTarget = folderId
+          ? { kind: 'folder', folderId }
+          : { kind: 'whiteboards' };
+        setNavTarget(nextNav);
+        setActiveNoteId(null);
+        setPendingScrollHeading(null);
+        setFocusMode(false);
+        setActiveWhiteboardId(created.id);
+        navHistory.push({ kind: 'whiteboard', whiteboardId: created.id, navTarget: nextNav });
+        void refreshWorkspace();
+      } catch (err) {
+        pushToast({
+          tone: 'error',
+          title: '创建白板失败',
+          description: err instanceof Error ? err.message : undefined,
+        });
+      }
+    },
+    [api, navTarget, navHistory, refreshWorkspace, pushToast],
   );
 
   const handleConsumeScrollToHeading = useCallback(() => {
@@ -476,6 +566,8 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
       refreshWorkspace,
       markLocalNoteWrite,
       isRecentLocalNoteWrite,
+      markLocalWhiteboardWrite,
+      isRecentLocalWhiteboardWrite,
       lastEvent,
       eventVersion,
       pushToast,
@@ -492,6 +584,8 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
       refreshWorkspace,
       markLocalNoteWrite,
       isRecentLocalNoteWrite,
+      markLocalWhiteboardWrite,
+      isRecentLocalWhiteboardWrite,
       lastEvent,
       eventVersion,
       pushToast,
@@ -552,6 +646,25 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
   const showSidebar = !prefs.sidebarCollapsed && !focusMode;
 
   const renderMainPane = () => {
+    if (activeWhiteboardId) {
+      return (
+        <WhiteboardWorkspaceView
+          whiteboardId={activeWhiteboardId}
+          workspace={workspace}
+          sidebarCollapsed={prefs.sidebarCollapsed}
+          historyControls={historyControls}
+          onExpandSidebar={toggleSidebar}
+          onNavigate={handleNavigate}
+          onOpenNote={(id) => handleOpenNote(id)}
+          onBack={() => {
+            setActiveWhiteboardId(null);
+            setNavTarget({ kind: 'whiteboards' });
+            navHistory.push({ kind: 'view', navTarget: { kind: 'whiteboards' } });
+          }}
+        />
+      );
+    }
+
     if (activeNoteId) {
       return (
         <NoteCanvas
@@ -601,6 +714,17 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
             onInstantiateTemplate={(tplId, opts) => void handleInstantiateTemplate(tplId, opts)}
           />
         );
+      case 'whiteboards':
+        return (
+          <WhiteboardsView
+            workspace={workspace}
+            sidebarCollapsed={prefs.sidebarCollapsed}
+            historyControls={historyControls}
+            onExpandSidebar={toggleSidebar}
+            onOpenWhiteboard={handleOpenWhiteboard}
+            onCreateWhiteboard={(opts) => void handleCreateWhiteboard(opts)}
+          />
+        );
       case 'database':
         return (
           <DatabaseView
@@ -634,6 +758,7 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
             historyControls={historyControls}
             onExpandSidebar={toggleSidebar}
             onOpenNote={handleOpenNote}
+            onOpenWhiteboard={handleOpenWhiteboard}
           />
         );
     }
@@ -648,15 +773,18 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
             workspace={workspace}
             navTarget={navTarget}
             activeNoteId={activeNoteId}
+            activeWhiteboardId={activeWhiteboardId}
             width={prefs.sidebarWidth}
             onResizeWidth={(w) => updatePrefs({ sidebarWidth: w })}
             onNavigate={handleNavigate}
             onOpenNote={handleOpenNote}
+            onOpenWhiteboard={handleOpenWhiteboard}
             onCollapse={toggleSidebar}
             onOpenSearch={() => setSearchOpen(true)}
             onOpenSettings={handleOpenSettings}
             onOpenShortcuts={() => setShortcutsOpen(true)}
             onCreateBlankNote={(opts) => void handleCreateBlankNote(opts)}
+            onCreateWhiteboard={(opts) => void handleCreateWhiteboard(opts)}
           />
         )}
 
@@ -672,6 +800,7 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
           recentNoteIds={recentNoteIds}
           onClose={() => setSearchOpen(false)}
           onSelectNote={handleOpenNote}
+          onSelectWhiteboard={handleOpenWhiteboard}
           onCreateWithTitle={(title) => void handleCreateBlankNote({ title })}
           onInstantiateTemplate={(tplId, opts) => void handleInstantiateTemplate(tplId, opts)}
         />

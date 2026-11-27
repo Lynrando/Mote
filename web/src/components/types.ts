@@ -5,6 +5,7 @@ export type NavTarget =
   | { kind: 'pinned' }
   | { kind: 'folder'; folderId: string }
   | { kind: 'tag'; tagOptionId: string }
+  | { kind: 'whiteboards' }
   | { kind: 'database'; viewId?: string }
   | { kind: 'templates'; templateId?: string }
   | { kind: 'trash' };

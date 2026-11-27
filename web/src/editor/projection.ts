@@ -49,7 +49,7 @@ function collectBlockText(node: PMNode, lines: string[]): void {
     return;
   }
 
-  if (type === 'horizontalRule') {
+  if (type === 'horizontalRule' || type === 'moteWhiteboard') {
     return;
   }
 

@@ -26,6 +26,7 @@ import {
   ListOrdered,
   Minus,
   Paperclip,
+  PenTool,
   Pilcrow,
   Quote,
   Sigma,
@@ -43,6 +44,7 @@ import { getImeGuardStorage, isEditorComposing } from './imeGuard';
 import { insertBlockMath, insertInlineMath } from './math';
 import { NoteLinkMentionPluginKey, NoteLinkWikiPluginKey } from './noteLink';
 import { setToggleBlock, setToggleHeading } from './toggleHeading';
+import { insertWhiteboardBlock } from './whiteboardBlock';
 
 export interface SlashCommandExtensionOptions {
   getNoteId: () => string;
@@ -51,6 +53,8 @@ export interface SlashCommandExtensionOptions {
   getTemplates?: () => EditorTemplateSummary[] | undefined;
   getOnApplyTemplate?: () => ((templateId: string) => void) | undefined;
   getOnInsertTemplate?: () => NoteEditorProps['onInsertTemplate'];
+  getOnCreateWhiteboard?: () => NoteEditorProps['onCreateWhiteboard'];
+  getOnOpenWhiteboardModal?: () => NoteEditorProps['onOpenWhiteboardModal'];
   getOnNotice?: () => ((message: string) => void) | undefined;
 }
 
@@ -459,6 +463,59 @@ export function buildSlashMenuItems(deps: SlashCommandExtensionOptions): SlashMe
           .run();
       },
     },
+    {
+      id: 'whiteboard',
+      title: '白板',
+      description: '嵌入 Mote 无限画布（图形、压感笔、智能箭头与笔记卡片）',
+      group: '公式与图表',
+      primaryPinyin: ['wb', 'bb', 'board', '白板'],
+      pinyin: ['wb', 'bb', 'baiban', 'huaban', 'board', 'whiteboard', 'canvas'],
+      keywords: [
+        'wb',
+        'bb',
+        'board',
+        'whiteboard',
+        'canvas',
+        'sketch',
+        'draw',
+        '白板',
+        '画板',
+        '无限画布',
+      ],
+      shortcut: '/wb',
+      previewTone: 'diagram',
+      icon: PenTool,
+      action: ({ editor, range }) => {
+        clearSlash(editor, range).setTextSelection(range.from).run();
+        const savedPos = Math.max(0, Math.min(range.from, editor.state.doc.content.size));
+        const createFn = deps.getOnCreateWhiteboard?.();
+        if (createFn) {
+          void Promise.resolve(createFn())
+            .then((created) => {
+              if (!created || editor.isDestroyed) return;
+              const inserted = insertWhiteboardBlock(
+                editor,
+                { whiteboardId: created.id, title: created.title || '未命名白板', height: 360 },
+                savedPos,
+              );
+              if (inserted) {
+                deps.getOnOpenWhiteboardModal?.()?.(created.id, {
+                  title: created.title || '未命名白板',
+                });
+              }
+            })
+            .catch(() => {
+              deps.getOnNotice?.()?.('创建白板失败');
+            });
+          return;
+        }
+        deps.getOnSlashCommand()?.({
+          command: 'whiteboard',
+          query: '',
+          noteId: deps.getNoteId(),
+        });
+      },
+    },
 
     // ---- 媒体与高级 ----
     {
@@ -717,6 +774,8 @@ export const SlashCommand = Extension.create<SlashCommandExtensionOptions>({
       getTemplates: () => undefined,
       getOnApplyTemplate: () => undefined,
       getOnInsertTemplate: () => undefined,
+      getOnCreateWhiteboard: () => undefined,
+      getOnOpenWhiteboardModal: () => undefined,
       getOnNotice: () => undefined,
     };
   },
@@ -731,6 +790,8 @@ export const SlashCommand = Extension.create<SlashCommandExtensionOptions>({
         getTemplates: () => extension.options.getTemplates?.(),
         getOnApplyTemplate: () => extension.options.getOnApplyTemplate?.(),
         getOnInsertTemplate: () => extension.options.getOnInsertTemplate?.(),
+        getOnCreateWhiteboard: () => extension.options.getOnCreateWhiteboard?.(),
+        getOnOpenWhiteboardModal: () => extension.options.getOnOpenWhiteboardModal?.(),
         getOnNotice: () => extension.options.getOnNotice?.(),
       });
 

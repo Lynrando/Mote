@@ -38,11 +38,13 @@ import {
   resolveLinkableNote,
   type EditorContentChange,
   type EditorTemplateSummary,
+  type EmbeddedWhiteboardPreview,
   type LinkableNoteItem,
   type NoteLinkTarget,
   type SlashCommandEvent,
   type UploadedBlobInfo,
 } from '../editor';
+import { exportSceneAsSvgFile, normalizeScene } from '../whiteboard';
 import { useMote } from '../hooks/moteContext';
 import { useBlobHelpers, useNoteDetail } from '../hooks/useNoteSession';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
@@ -52,6 +54,7 @@ import { PropertySchemaModal } from './PropertySchemaModal';
 import { PropertyValueCell } from './PropertyValueCell';
 import { RevisionHistoryModal } from './RevisionHistoryModal';
 import { SaveAsTemplateModal } from './SaveAsTemplateModal';
+import { WhiteboardEditorModal } from './WhiteboardEditorModal';
 import type { NavTarget } from './types';
 import { NavHistoryButtons, type NavHistoryButtonsProps } from './ui/NavHistoryButtons';
 import {
@@ -269,6 +272,14 @@ export function NoteCanvas({
   const [globalSchemaOpen, setGlobalSchemaOpen] = useState(false);
   const [saveAsTemplateOpen, setSaveAsTemplateOpen] = useState(false);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
+  const [embeddedWbModal, setEmbeddedWbModal] = useState<{
+    whiteboardId: string;
+    title?: string;
+    onTitleChange?: (nextTitle: string) => void;
+  } | null>(null);
+  const [localWbPreviews, setLocalWbPreviews] = useState<Map<string, EmbeddedWhiteboardPreview>>(
+    () => new Map(),
+  );
   const [tagInputOpen, setTagInputOpen] = useState(false);
   const [tagDraft, setTagDraft] = useState('');
   const [addPropMenuOpen, setAddPropMenuOpen] = useState(false);
@@ -283,6 +294,7 @@ export function NoteCanvas({
     setPropsExpanded(false);
     setSaveAsTemplateOpen(false);
     setHistoryModalOpen(false);
+    setEmbeddedWbModal(null);
     setExplicitPropIds(new Set());
     setTagInputOpen(false);
     setBacklinksExpanded(true);
@@ -522,6 +534,85 @@ export function NoteCanvas({
       }
     },
     [api, workspace.templateById],
+  );
+
+  const whiteboardsById = useMemo(() => {
+    const map = new Map<string, EmbeddedWhiteboardPreview>();
+    for (const wb of workspace.liveWhiteboards) {
+      map.set(wb.id, {
+        id: wb.id,
+        title: wb.title || '未命名白板',
+        thumbnailSvg: wb.thumbnail_svg,
+        elementCount: wb.element_count,
+      });
+    }
+    for (const [id, local] of localWbPreviews.entries()) {
+      map.set(id, local);
+    }
+    return map;
+  }, [workspace.liveWhiteboards, localWbPreviews]);
+
+  const handleCreateEmbeddedWhiteboard = useCallback(async (): Promise<{
+    id: string;
+    title: string;
+  } | null> => {
+    try {
+      const created = await api.createWhiteboard({
+        title: '未命名白板',
+        is_embedded: true,
+      });
+      setLocalWbPreviews((prev) => {
+        const next = new Map(prev);
+        next.set(created.id, {
+          id: created.id,
+          title: created.title || '未命名白板',
+          thumbnailSvg: created.thumbnail_svg,
+          elementCount: created.element_count,
+        });
+        return next;
+      });
+      void refreshWorkspace();
+      return { id: created.id, title: created.title || '未命名白板' };
+    } catch (err) {
+      pushToast({
+        tone: 'error',
+        title: '创建内嵌白板失败',
+        description: err instanceof Error ? err.message : undefined,
+      });
+      return null;
+    }
+  }, [api, refreshWorkspace, pushToast]);
+
+  const handleOpenWhiteboardModal = useCallback(
+    (
+      whiteboardId: string,
+      opts?: { title?: string; onTitleChange?: (nextTitle: string) => void },
+    ) => {
+      setEmbeddedWbModal({
+        whiteboardId,
+        title: opts?.title,
+        onTitleChange: opts?.onTitleChange,
+      });
+    },
+    [],
+  );
+
+  const handleExportWhiteboardSvg = useCallback(
+    async (whiteboardId: string, title?: string) => {
+      try {
+        const wb = await api.getWhiteboard(whiteboardId);
+        const scene = normalizeScene(wb.scene_json);
+        const theme =
+          typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
+            ? 'dark'
+            : 'light';
+        exportSceneAsSvgFile(scene, title || wb.title || '未命名白板', { theme });
+        pushToast({ tone: 'success', title: '已导出白板 SVG' });
+      } catch {
+        pushToast({ tone: 'error', title: '导出白板 SVG 失败' });
+      }
+    },
+    [api, pushToast],
   );
 
   const handleRevisionRestored = useCallback(
@@ -1355,6 +1446,10 @@ export function NoteCanvas({
                 }
                 showToc={!quickNoteMode}
                 scrollToHeading={scrollToHeading}
+                whiteboardsById={whiteboardsById}
+                onCreateWhiteboard={handleCreateEmbeddedWhiteboard}
+                onOpenWhiteboardModal={handleOpenWhiteboardModal}
+                onExportWhiteboardSvg={(id, title) => void handleExportWhiteboardSvg(id, title)}
                 onEscape={() => {
                   if (focusMode) onExitFocusMode();
                   else wakeTopbar();
@@ -1456,6 +1551,32 @@ export function NoteCanvas({
           currentPlainText={latestChangeRef.current?.plain_text ?? detail?.plain_text ?? ''}
           onRestored={handleRevisionRestored}
           onClose={() => setHistoryModalOpen(false)}
+        />
+      )}
+
+      {embeddedWbModal && (
+        <WhiteboardEditorModal
+          whiteboardId={embeddedWbModal.whiteboardId}
+          initialTitle={embeddedWbModal.title}
+          workspace={workspace}
+          readOnly={isDeleted}
+          onTitleChange={embeddedWbModal.onTitleChange}
+          onSaved={(updated) => {
+            setLocalWbPreviews((prev) => {
+              const next = new Map(prev);
+              next.set(updated.id, {
+                id: updated.id,
+                title: updated.title || '未命名白板',
+                thumbnailSvg: updated.thumbnail_svg,
+                elementCount: updated.element_count,
+              });
+              return next;
+            });
+          }}
+          onOpenNote={(targetId) => {
+            void flushSave().then(() => onOpenNote(targetId, { heading: null }));
+          }}
+          onClose={() => setEmbeddedWbModal(null)}
         />
       )}
     </div>
