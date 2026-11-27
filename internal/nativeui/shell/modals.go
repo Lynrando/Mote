@@ -10,11 +10,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
-	"github.com/lobehub/lobe-mygo/pkg/choice"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/field"
-	"github.com/lobehub/lobe-mygo/pkg/form"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	lobetheme "github.com/lobehub/lobe-mygo/pkg/theme"
 
@@ -520,276 +518,35 @@ func (a *App) renderShortcutsModal(c *ui.Context, pal theme.Palette) {
 		Width:    720,
 		NoFooter: true,
 	}, func() {
-		ui.Row(c).FillWidth().Gap(20).AlignItems(ui.Start).Children(func() {
-			renderCol("sc-left", leftGroups)
-			renderCol("sc-right", rightGroups)
+		ui.Column(c).FillWidth().Gap(14).Children(func() {
+			ui.Row(c).FillWidth().Gap(20).AlignItems(ui.Start).Children(func() {
+				renderCol("sc-left", leftGroups)
+				renderCol("sc-right", rightGroups)
+			})
+			ui.Row(c).FillWidth().Padding(8, 0, 0, 0).BorderWidth(0.5, 0, 0, 0).BorderColor(pal.BorderSubtle).
+				AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+				ui.Text(c, "可在「设置 → 快捷键」中录制自定义随手记全局热键").FontSize(11.5).TextColor(pal.TextTertiary)
+				if action.Button(c.Key("sc-open-settings"), "前往快捷键设置", action.ButtonProps{
+					Variant: action.Default,
+					Size:    lobetheme.Small,
+				}).Clicked() {
+					a.shortcutsOpen = false
+					a.OpenSettingsSection(string(settingsSectionShortcuts))
+				}
+			})
 		})
 	})
 }
 
-// --- 3. Settings Modal (lobe-mygo/pkg/form + field.HotkeyInput + field.Upload) ---
+// --- 3. Settings Helpers (Full-Page Settings implemented in settings_view.go) ---
 
-func (a *App) ensureSettingsForm(snap state.WorkspaceSnapshot, prefs state.UIPrefs) {
-	vals := settingsFormValues{
-		ThemeMode:          string(prefs.ThemeMode),
-		Typography:         string(prefs.Typography),
-		PaperWidth:         prefs.PaperWidth,
-		DatabaseEnabled:    snap.Database != nil,
-		AutoLocalizeImages: snap.DesktopSettings.AutoLocalizeImages,
-		HideOnClose:        snap.DesktopSettings.HideOnClose,
-		QuickNoteHotkey:    acceleratorToDisplayHotkey(snap.DesktopSettings.QuickNoteHotkey),
-	}
-	if a.settingsForm == nil {
-		a.settingsForm = form.New(vals)
-		a.settingsSyncBaseline = false
-		return
-	}
-	if a.settingsSyncBaseline {
-		a.settingsForm.ResetTo(vals)
-		a.settingsSyncBaseline = false
-	}
-}
-
+// renderSettingsModal is retained only as a minimal fallback hook for MainView;
+// the active path renders full-page Settings in renderFullPageSettings (settings_view.go).
 func (a *App) renderSettingsModal(c *ui.Context, pal theme.Palette, snap state.WorkspaceSnapshot, prefs state.UIPrefs) {
 	if !a.settingsOpen {
 		return
 	}
-	a.ensureSettingsForm(snap, prefs)
-	f := a.settingsForm
-
-	feedback.Modal(c.Key("settings-modal"), &a.settingsOpen, feedback.ModalProps{
-		Title:    "偏好设置",
-		Width:    660,
-		NoFooter: true,
-	}, func() {
-		form.View(c.Key("settings-form"), f, form.Props[settingsFormValues]{
-			Variant: form.Outlined,
-			Layout:  form.Horizontal,
-			Gap:     14,
-		}, func() {
-			// Group 1: 外观与阅读排版
-			form.Group(c.Key("set-g-appear"), f, form.GroupProps{
-				Title: "外观与阅读排版",
-				Desc:  "静谧纸面风格、字体预设与纸张宽度立即生效",
-				Icon:  lucide.Sun(),
-				Fixed: true,
-			}, func() {
-				form.Field(c.Key("set-f-theme"), f, form.FieldProps{
-					Name:  "theme_mode",
-					Label: "主题外观",
-					Desc:  "浅色纸张 / 暗夜模式或跟随系统",
-					Value: f.Values.ThemeMode,
-				}, func() {
-					idx := 0
-					switch theme.ParseThemeMode(f.Values.ThemeMode) {
-					case theme.ThemeLight:
-						idx = 1
-					case theme.ThemeDark:
-						idx = 2
-					}
-					next := idx
-					action.Segmented(c.Key("set-theme-seg"), &next, []string{"跟随系统", "浅色", "深色"}, action.SegmentedProps{
-						Size: lobetheme.Small,
-					})
-					if next != idx {
-						mode := theme.ThemeSystem
-						if next == 1 {
-							mode = theme.ThemeLight
-						} else if next == 2 {
-							mode = theme.ThemeDark
-						}
-						f.Values.ThemeMode = string(mode)
-						a.SetThemeMode(mode)
-					}
-				})
-
-				form.Field(c.Key("set-f-typo"), f, form.FieldProps{
-					Name:  "typography",
-					Label: "文档排版预设",
-					Desc:  "飞书（舒朗行高）或 Craft（紧凑醒目）",
-					Value: f.Values.Typography,
-				}, func() {
-					idx := 0
-					if theme.ParseTypographyPreset(f.Values.Typography) == theme.TypographyCraft {
-						idx = 1
-					}
-					next := idx
-					action.Segmented(c.Key("set-typo-seg"), &next, []string{"飞书风格", "Craft 风格"}, action.SegmentedProps{
-						Size: lobetheme.Small,
-					})
-					if next != idx {
-						preset := theme.TypographyFeishu
-						if next == 1 {
-							preset = theme.TypographyCraft
-						}
-						f.Values.Typography = string(preset)
-						_ = a.st.UpdatePrefs(func(p *state.UIPrefs) {
-							p.Typography = preset
-						})
-					}
-				})
-
-				form.Field(c.Key("set-f-width"), f, form.FieldProps{
-					Name:  "paper_width",
-					Label: "纸张内容宽度",
-					Desc:  "标准 820px 或宽幅 1120px",
-					Value: f.Values.PaperWidth,
-				}, func() {
-					idx := 0
-					if f.Values.PaperWidth >= theme.WidthWide {
-						idx = 1
-					}
-					next := idx
-					action.Segmented(c.Key("set-width-seg"), &next, []string{"标准 820px", "宽幅 1120px"}, action.SegmentedProps{
-						Size: lobetheme.Small,
-					})
-					if next != idx {
-						w := theme.WidthStandard
-						if next == 1 {
-							w = theme.WidthWide
-						}
-						f.Values.PaperWidth = w
-						_ = a.st.UpdatePrefs(func(p *state.UIPrefs) {
-							p.PaperWidth = w
-						})
-					}
-				})
-			})
-
-			// Group 2: 工作区能力（单 Database 开关）
-			form.Group(c.Key("set-g-ws"), f, form.GroupProps{
-				Title: "工作区能力",
-				Desc:  "按需开启可选单数据库，未开启前保持零心智负担",
-				Icon:  lucide.Database(),
-				Fixed: true,
-			}, func() {
-				form.Field(c.Key("set-f-db"), f, form.FieldProps{
-					Name:  "database_enabled",
-					Label: "启用单数据库（数据表）",
-					Desc:  "在侧边栏显示表格 / 看板 / 画廊视图及自定义属性",
-					Value: f.Values.DatabaseEnabled,
-				}, func() {
-					prev := f.Values.DatabaseEnabled
-					choice.Switch(c.Key("set-db-sw"), &f.Values.DatabaseEnabled, choice.SwitchProps{})
-					if f.Values.DatabaseEnabled != prev {
-						a.setDatabaseEnabled(f.Values.DatabaseEnabled)
-					}
-				})
-			})
-
-			// Group 3: 桌面与粘贴设置
-			form.Group(c.Key("set-g-desktop"), f, form.GroupProps{
-				Title: "桌面与粘贴",
-				Desc:  "配置外链图本地化、托盘行为与 Quick Note 全局热键（实时热更新）",
-				Icon:  lucide.Keyboard(),
-				Fixed: true,
-			}, func() {
-				form.Field(c.Key("set-f-localize"), f, form.FieldProps{
-					Name:  "auto_localize_images",
-					Label: "外链图片自动本地化",
-					Desc:  "粘贴网页图片时自动下载至本地 CAS 资产库",
-					Value: f.Values.AutoLocalizeImages,
-				}, func() {
-					prev := f.Values.AutoLocalizeImages
-					choice.Switch(c.Key("set-loc-sw"), &f.Values.AutoLocalizeImages, choice.SwitchProps{})
-					if f.Values.AutoLocalizeImages != prev {
-						v := f.Values.AutoLocalizeImages
-						a.updateDesktopSettings(config.DesktopSettingsPatch{AutoLocalizeImages: &v})
-					}
-				})
-
-				form.Field(c.Key("set-f-hide"), f, form.FieldProps{
-					Name:  "hide_on_close",
-					Label: "关闭窗口隐藏至菜单栏托盘",
-					Desc:  "保持后台运行以便随时唤出 Quick Note",
-					Value: f.Values.HideOnClose,
-				}, func() {
-					prev := f.Values.HideOnClose
-					choice.Switch(c.Key("set-hide-sw"), &f.Values.HideOnClose, choice.SwitchProps{})
-					if f.Values.HideOnClose != prev {
-						v := f.Values.HideOnClose
-						a.updateDesktopSettings(config.DesktopSettingsPatch{HideOnClose: &v})
-					}
-				})
-
-				form.Field(c.Key("set-f-hotkey"), f, form.FieldProps{
-					Name:  "quicknote_hotkey",
-					Label: "Quick Note 全局快捷键",
-					Desc:  "点击录制新组合键并立即生效（默认 ⌥ Space）",
-					Value: f.Values.QuickNoteHotkey,
-				}, func() {
-					ui.Column(c).FillWidth().Gap(6).Children(func() {
-						prevHK := f.Values.QuickNoteHotkey
-						field.HotkeyInput(c.Key("set-hk-input"), &f.Values.QuickNoteHotkey, field.HotkeyInputProps{
-							Placeholder: "按下组合键录制（如 ⌥ Space）",
-							ResetValue:  acceleratorToDisplayHotkey(config.DefaultQuickNoteHotkey),
-						})
-						if f.Values.QuickNoteHotkey != prevHK && strings.TrimSpace(f.Values.QuickNoteHotkey) != "" {
-							acc := displayHotkeyToAccelerator(f.Values.QuickNoteHotkey)
-							if err := a.updateDesktopSettings(config.DesktopSettingsPatch{QuickNoteHotkey: &acc}); err != nil {
-								a.settingsHotkeyErr = err.Error()
-							} else {
-								a.settingsHotkeyErr = ""
-								a.pushToast(feedback.ToastProps{
-									Title:       "Quick Note 热键已更新",
-									Description: acc,
-									Type:        feedback.ToastSuccess,
-								})
-							}
-						}
-						if a.settingsHotkeyErr != "" {
-							ui.Text(c, a.settingsHotkeyErr).FontSize(11.5).TextColor(pal.Danger)
-						}
-					})
-				})
-			})
-
-			// Group 4: 导入与导出
-			form.Group(c.Key("set-g-io"), f, form.GroupProps{
-				Title: "数据导入与全库导出",
-				Desc:  "支持 Markdown / Obsidian Vault (.md / .zip) 无损导入与全库 .zip 备份",
-				Icon:  lucide.Upload(),
-				Fixed: true,
-			}, func() {
-				a.mu.Lock()
-				importing := a.settingsImporting
-				a.mu.Unlock()
-				ui.Column(c).FillWidth().PaddingY(12).Gap(12).Children(func() {
-					field.Upload(c.Key("set-import-upload"), field.UploadProps{
-						Accept:      ".md,.markdown,.zip",
-						Multiple:    true,
-						Dragger:     true,
-						Disabled:    importing,
-						Title:       "点击选择或拖入 .md / Obsidian .zip 文件导入",
-						Description: "自动解析 YAML Frontmatter、多级目录、本地图片与全局 [[双链]]",
-						OnFiles: func(files []field.File) {
-							a.importUploadedFiles(files)
-						},
-					}, nil)
-
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-						ui.Column(c).Gap(2).Children(func() {
-							ui.Text(c, "全库备份导出 (.zip)").FontSize(13.5).FontWeight(500).TextColor(pal.Text)
-							ui.Text(c, "包含全部目录 Markdown、YAML Frontmatter、CAS 附件与白板数据").FontSize(11.5).TextColor(pal.TextTertiary)
-						})
-						btnLabel := "导出全库 .zip"
-						if a.settingsExporting {
-							btnLabel = "正在打包…"
-						}
-						btn := action.Button(c.Key("set-export-zip"), btnLabel, action.ButtonProps{
-							Variant: action.Default,
-							Size:    lobetheme.Small,
-						})
-						if a.settingsExporting {
-							btn.Disabled(true)
-						} else if btn.Clicked() {
-							a.exportFullWorkspaceZip()
-						}
-					})
-				})
-			})
-		})
-	})
+	a.renderFullPageSettings(c, pal, snap, prefs)
 }
 
 func (a *App) updateDesktopSettings(patch config.DesktopSettingsPatch) error {
@@ -802,7 +559,7 @@ func (a *App) updateDesktopSettings(patch config.DesktopSettingsPatch) error {
 		a.pushToast(feedback.ToastProps{Title: "更新桌面设置失败", Description: err.Error(), Type: feedback.ToastError})
 		return err
 	}
-	a.st.RefreshAsync()
+	_ = a.st.Refresh(context.Background())
 	return nil
 }
 
