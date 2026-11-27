@@ -2,6 +2,7 @@ package design
 
 import (
 	"fmt"
+	"math"
 	"sync"
 	"time"
 
@@ -20,17 +21,29 @@ const (
 
 // Sonner / Quiet.md toast geometry and timing constants.
 const (
-	ToastWidth      float32       = 356
-	ToastGap        float32       = 14
-	ToastShown      int           = 3
-	ToastPeek       float32       = 10
-	ToastNarrow     float32       = 9
-	ToastMaxLines   int           = 3
-	ToastTop        float32       = 32
-	ToastKept       int           = 10
-	ToastLife       time.Duration = 4 * time.Second
-	ToastLifeAction time.Duration = 6 * time.Second
-	ToastFade       time.Duration = 300 * time.Millisecond
+	ToastWidth        float32       = 356
+	ToastGap          float32       = 14
+	ToastShown        int           = 3
+	ToastPeek         float32       = 10
+	ToastNarrow       float32       = 9
+	ToastMaxLines     int           = 3
+	ToastTop          float32       = 32
+	ToastKept         int           = 10
+	ToastLife         time.Duration = 4 * time.Second
+	ToastLifeAction   time.Duration = 6 * time.Second
+	ToastFade         time.Duration = 300 * time.Millisecond
+	ToastExpandDur    time.Duration = 220 * time.Millisecond
+	ToastEntryDur     time.Duration = 180 * time.Millisecond
+	ToastUnhoverGrace time.Duration = 90 * time.Millisecond
+	ToastEntryOffsetY float32       = -12
+)
+
+const (
+	toastCloseOverhang float32 = 6
+	toastFontSize      float32 = 13
+	toastIconSize      float32 = 16
+	toastInnerGap      float32 = 6
+	toastTextGap       float32 = 2
 )
 
 // Toast is a pure-value builder for a Sonner-style notification card.
@@ -93,10 +106,10 @@ func (t *Toast) Render(c *ui.Context) ui.Element {
 	if t == nil {
 		return ui.Box(c)
 	}
-	return t.renderCard(c, 0, nil)
+	return t.renderStandalone(c, 0, nil)
 }
 
-func (t Toast) renderCard(c *ui.Context, id uint64, onClose func()) ui.Element {
+func (t Toast) renderStandalone(c *ui.Context, id uint64, onClose func()) ui.Element {
 	g := GeoOf()
 	cardKey := fmt.Sprintf("toast:%d", id)
 
@@ -104,12 +117,12 @@ func (t Toast) renderCard(c *ui.Context, id uint64, onClose func()) ui.Element {
 		Key(cardKey).
 		Width(ToastWidth).
 		Padding(g.ToastPy, g.ToastPx).
-		Gap(6).
+		Gap(toastInnerGap).
 		AlignItems(ui.Center).
 		Radius(g.ToastR).
 		Background(ColorPopover()).
 		Font(theme.UIFamily()).
-		FontSize(13).
+		FontSize(toastFontSize).
 		FixedLineHeight(TextSMLine).
 		TextColor(ColorForeground()).
 		Shrink(0)
@@ -117,74 +130,208 @@ func (t Toast) renderCard(c *ui.Context, id uint64, onClose func()) ui.Element {
 
 	el.Children(func() {
 		InRaised(func() {
-			Icon(c, t.iconName(), 16, ColorForeground())
-
-			ui.Column(c).
-				Grow(1).
-				MinWidth(0).
-				Gap(2).
-				Children(func() {
-					ui.Text(c, t.title).
-						MaxLines(ToastMaxLines).
-						Font(theme.UIFamily()).
-						FontSize(13).
-						FixedLineHeight(TextSMLine).
-						TextColor(ColorForeground())
-					if t.description != "" {
-						ui.Text(c, t.description).
-							MaxLines(ToastMaxLines).
-							Font(theme.UIFamily()).
-							FontSize(13).
-							FixedLineHeight(TextSMLine).
-							TextColor(ColorMutedForeground())
-					}
-				})
-
-			if t.actionLabel != "" {
-				actionFn := t.actionFn
-				PrimaryButton(fmt.Sprintf("toast-action:%d", id)).
-					Size(ButtonXs).
-					Label(t.actionLabel).
-					OnClick(func() {
-						if actionFn != nil {
-							actionFn()
-						}
-						if onClose != nil {
-							onClose()
-						}
-					}).
-					Render(c)
-			}
-
+			t.renderContentChildren(c, id, onClose)
 			if t.closeButton {
-				cb := ui.ButtonBase(c).
-					Key(fmt.Sprintf("toast-close:%d", id)).
-					Absolute().
-					Top(-6).
-					Left(-6).
-					Size(20, 20).
-					Radius(RadiusPill).
-					Center().
-					Border(1, ColorBorder()).
-					Cursor(ui.CursorPointer).
-					FocusRing(false).
-					Label("Close")
-				if cb.Hovered() {
-					cb.Background(ColorMuted())
-				} else {
-					cb.Background(ColorPopover())
-				}
-				if onClose != nil {
-					cb.OnClick(onClose)
-				}
-				cb.Children(func() {
-					Icon(c, "x", 12, ColorForeground())
-				})
+				renderToastCloseButton(c, id, onClose, 1)
 			}
 		})
 	})
 
 	return el
+}
+
+// renderBody builds the natural-height inner row of a stacked toast card.
+// Laid out at full ToastWidth so text never re-wraps during stack expand/collapse
+// and LayoutBounds().H always reflects the exact expanded height.
+func (t Toast) renderBody(c *ui.Context, id uint64, onClose func()) ui.Element {
+	g := GeoOf()
+	return ui.Row(c).
+		Key(fmt.Sprintf("toast-body:%d", id)).
+		Width(ToastWidth).
+		Padding(g.ToastPy, g.ToastPx).
+		Gap(toastInnerGap).
+		AlignItems(ui.Center).
+		Font(theme.UIFamily()).
+		FontSize(toastFontSize).
+		FixedLineHeight(TextSMLine).
+		TextColor(ColorForeground()).
+		Shrink(0).
+		Children(func() {
+			InRaised(func() {
+				t.renderContentChildren(c, id, onClose)
+			})
+		})
+}
+
+func (t Toast) renderContentChildren(c *ui.Context, id uint64, onClose func()) {
+	Icon(c, t.iconName(), toastIconSize, ColorForeground())
+
+	ui.Column(c).
+		Grow(1).
+		MinWidth(0).
+		Gap(toastTextGap).
+		Children(func() {
+			ui.Text(c, t.title).
+				MaxLines(ToastMaxLines).
+				Font(theme.UIFamily()).
+				FontSize(toastFontSize).
+				FixedLineHeight(TextSMLine).
+				TextColor(ColorForeground())
+			if t.description != "" {
+				ui.Text(c, t.description).
+					MaxLines(ToastMaxLines).
+					Font(theme.UIFamily()).
+					FontSize(toastFontSize).
+					FixedLineHeight(TextSMLine).
+					TextColor(ColorMutedForeground())
+			}
+		})
+
+	if t.actionLabel != "" {
+		actionFn := t.actionFn
+		PrimaryButton(fmt.Sprintf("toast-action:%d", id)).
+			Size(ButtonXs).
+			Label(t.actionLabel).
+			OnClick(func() {
+				if actionFn != nil {
+					actionFn()
+				}
+				if onClose != nil {
+					onClose()
+				}
+			}).
+			Render(c)
+	}
+}
+
+func renderToastCloseButton(c *ui.Context, id uint64, onClose func(), opacity float32) ui.Element {
+	cb := ui.ButtonBase(c).
+		Key(fmt.Sprintf("toast-close:%d", id)).
+		Absolute().
+		Top(-toastCloseOverhang).
+		Left(-toastCloseOverhang).
+		Size(20, 20).
+		Radius(RadiusPill).
+		Center().
+		Border(1, ColorBorder()).
+		Cursor(ui.CursorPointer).
+		FocusRing(false).
+		Label("Close").
+		Opacity(opacity)
+	if cb.Hovered() {
+		cb.Background(ColorMuted())
+	} else {
+		cb.Background(ColorPopover())
+	}
+	if onClose != nil {
+		cb.OnClick(onClose)
+	}
+	cb.Children(func() {
+		Icon(c, "x", 12, ColorForeground())
+	})
+	return cb
+}
+
+// estimateToastHeight estimates the natural expanded height of t on its first
+// frame (before LayoutBounds().H is available) using Context.MeasureText.
+func estimateToastHeight(c *ui.Context, t Toast) float32 {
+	g := GeoOf()
+	textW := ToastWidth - 2*g.ToastPx - toastIconSize - toastInnerGap
+	if t.actionLabel != "" {
+		aw, _ := c.MeasureText(0, ui.Span{
+			Text: t.actionLabel,
+			Font: theme.UIFamily(),
+			Size: g.TextXS,
+		})
+		textW -= aw + 2*ButtonXs.padX() + toastInnerGap
+	}
+	if textW < 40 {
+		textW = 40
+	}
+
+	_, singleH := c.MeasureText(0, ui.Span{
+		Text: "Ag国",
+		Font: theme.UIFamily(),
+		Size: toastFontSize,
+	})
+	if singleH <= 0 {
+		singleH = TextSMLine
+	}
+
+	countLines := func(s string) int {
+		if s == "" {
+			return 0
+		}
+		_, h := c.MeasureText(textW, ui.Span{
+			Text: s,
+			Font: theme.UIFamily(),
+			Size: toastFontSize,
+		})
+		n := int(math.Ceil(float64(h/singleH) - 0.05))
+		if n < 1 {
+			n = 1
+		}
+		if n > ToastMaxLines {
+			n = ToastMaxLines
+		}
+		return n
+	}
+
+	titleLines := countLines(t.title)
+	if titleLines < 1 {
+		titleLines = 1
+	}
+	textH := float32(titleLines) * TextSMLine
+	if t.description != "" {
+		descLines := countLines(t.description)
+		if descLines < 1 {
+			descLines = 1
+		}
+		textH += toastTextGap + float32(descLines)*TextSMLine
+	}
+
+	rowH := textH
+	if toastIconSize > rowH {
+		rowH = toastIconSize
+	}
+	if t.actionLabel != "" {
+		if ah := ButtonXs.height(); ah > rowH {
+			rowH = ah
+		}
+	}
+	return 2*g.ToastPy + rowH
+}
+
+func cubicEaseOut(u float32) float32 {
+	if u <= 0 {
+		return 0
+	}
+	if u >= 1 {
+		return 1
+	}
+	inv := 1 - u
+	return 1 - inv*inv*inv
+}
+
+func lerpF32(a, b, t float32) float32 {
+	return a + (b-a)*t
+}
+
+func smoothRange(edge0, edge1, x float32) float32 {
+	if edge1 <= edge0 {
+		if x >= edge1 {
+			return 1
+		}
+		return 0
+	}
+	u := (x - edge0) / (edge1 - edge0)
+	if u <= 0 {
+		return 0
+	}
+	if u >= 1 {
+		return 1
+	}
+	return u * u * (3 - 2*u)
 }
 
 // ---- Per-window Toaster stack manager ----
@@ -233,7 +380,7 @@ func (ck *toastClock) opacity(now time.Time) float32 {
 }
 
 func (ck *toastClock) fading(now time.Time) bool {
-	return ck.running && !ck.since.IsZero() && ck.elapsed(now) > ck.life-ToastFade
+	return ck.running && !ck.since.IsZero() && ck.elapsed(now) >= ck.life-ToastFade
 }
 
 func (ck *toastClock) untilFade(now time.Time) (time.Duration, bool) {
@@ -282,21 +429,48 @@ func (ck *toastClock) close(now time.Time) {
 }
 
 type liveToast struct {
-	id    uint64
-	toast Toast
-	clock toastClock
+	id        uint64
+	toast     Toast
+	clock     toastClock
+	enteredAt time.Time // anchored on first Render for smooth slide-in
+	measuredH float32   // cached pure float32 LayoutBounds().H; never stores ui.Element
+}
+
+func (lt *liveToast) entryProgress(now time.Time, instant bool) (t float32, animating bool) {
+	if instant || lt.enteredAt.IsZero() {
+		return 1, false
+	}
+	el := now.Sub(lt.enteredAt)
+	if el <= 0 {
+		return 0, true
+	}
+	if el >= ToastEntryDur {
+		return 1, false
+	}
+	return cubicEaseOut(float32(el) / float32(ToastEntryDur)), true
 }
 
 // Toaster is a thread-safe per-window toast stack manager.
-// Up to 3 toasts show (with stacked peeking cards behind the front toast);
-// hovering expands the stack with 14pt gaps and pauses auto-dismiss clocks.
+// Up to 3 toasts show with smooth Sonner-style stacked peek / expand transitions;
+// hovering smoothly expands the stack with 14pt gaps and pauses auto-dismiss clocks.
 // Stores zero ui.Element handles across frames.
 type Toaster struct {
 	mu      sync.Mutex
 	stack   []liveToast
-	hovered bool
 	nextID  uint64
 	lastNow time.Time
+
+	// Hover + unhover grace tracking.
+	rawHovered   bool
+	unhoverSince time.Time
+	hovered      bool
+
+	// Smooth expand/collapse animation state in [0, 1] (0 = collapsed, 1 = expanded).
+	expandVal    float32
+	expandFrom   float32
+	expandTarget float32
+	expandStart  time.Time
+	expandDur    time.Duration
 }
 
 // NewToaster creates an empty per-window Toaster stack manager.
@@ -317,11 +491,13 @@ func (tr *Toaster) Show(t *Toast) {
 
 	tr.nextID++
 	id := tr.nextID
+	var prevH float32
 
 	// Coalesce duplicate active toasts.
 	for i := range tr.stack {
 		if !tr.stack[i].clock.closing && tr.stack[i].toast.same(tc) {
 			id = tr.stack[i].id
+			prevH = tr.stack[i].measuredH
 			tr.stack = append(tr.stack[:i], tr.stack[i+1:]...)
 			break
 		}
@@ -336,7 +512,12 @@ func (tr *Toaster) Show(t *Toast) {
 		ck.since = time.Time{}
 	}
 
-	tr.stack = append([]liveToast{{id: id, toast: tc, clock: ck}}, tr.stack...)
+	tr.stack = append([]liveToast{{
+		id:        id,
+		toast:     tc,
+		clock:     ck,
+		measuredH: prevH,
+	}}, tr.stack...)
 	if len(tr.stack) > ToastKept {
 		tr.stack = tr.stack[:ToastKept]
 	}
@@ -388,6 +569,14 @@ func (tr *Toaster) Count() int {
 	return n
 }
 
+// ExpandProgress returns the current animated expand/collapse progress in [0, 1]
+// (0 = collapsed Sonner peek stack, 1 = fully expanded vertical stack).
+func (tr *Toaster) ExpandProgress() float32 {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	return tr.expandVal
+}
+
 func (tr *Toaster) closeByID(id uint64) {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
@@ -400,149 +589,379 @@ func (tr *Toaster) closeByID(id uint64) {
 	}
 }
 
+func (tr *Toaster) resetHoverAndExpandLocked() {
+	tr.rawHovered = false
+	tr.unhoverSince = time.Time{}
+	tr.hovered = false
+	tr.expandVal = 0
+	tr.expandFrom = 0
+	tr.expandTarget = 0
+	tr.expandStart = time.Time{}
+	tr.expandDur = 0
+}
+
+func (tr *Toaster) evalExpandLocked(now time.Time, instant bool) (val float32, animating bool) {
+	if instant || tr.expandDur <= 0 || tr.expandStart.IsZero() {
+		tr.expandVal = tr.expandTarget
+		tr.expandStart = time.Time{}
+		tr.expandDur = 0
+		return tr.expandVal, false
+	}
+	el := now.Sub(tr.expandStart)
+	if el <= 0 {
+		tr.expandVal = tr.expandFrom
+		return tr.expandVal, tr.expandVal != tr.expandTarget
+	}
+	if el >= tr.expandDur {
+		tr.expandVal = tr.expandTarget
+		tr.expandStart = time.Time{}
+		tr.expandDur = 0
+		return tr.expandVal, false
+	}
+	u := float32(el) / float32(tr.expandDur)
+	tr.expandVal = lerpF32(tr.expandFrom, tr.expandTarget, cubicEaseOut(u))
+	return tr.expandVal, true
+}
+
+func (tr *Toaster) setExpandTargetLocked(now time.Time, target float32, instant bool) {
+	cur, _ := tr.evalExpandLocked(now, instant)
+	if instant {
+		tr.expandVal = target
+		tr.expandFrom = target
+		tr.expandTarget = target
+		tr.expandStart = time.Time{}
+		tr.expandDur = 0
+		return
+	}
+	if target == tr.expandTarget {
+		return
+	}
+	dist := math.Abs(float64(target - cur))
+	if dist < 0.001 {
+		tr.expandVal = target
+		tr.expandFrom = target
+		tr.expandTarget = target
+		tr.expandStart = time.Time{}
+		tr.expandDur = 0
+		return
+	}
+	// Scale duration gently by sqrt(remaining distance) so rapid mid-flight
+	// reversals start from the exact current position without jumping or feeling sluggish.
+	dur := time.Duration(float64(ToastExpandDur) * math.Sqrt(dist))
+	if dur < 60*time.Millisecond {
+		dur = 60 * time.Millisecond
+	}
+	tr.expandFrom = cur
+	tr.expandTarget = target
+	tr.expandStart = now
+	tr.expandDur = dur
+}
+
 // Render paints the toast stack inside a ui.Overlay at the top center of the
 // window. Outer regions use PassThrough so clicks outside toasts pass through.
 func (tr *Toaster) Render(c *ui.Context) {
 	now := c.Now()
+	instant := c.Instant()
 
-	type shownToast struct {
-		id      uint64
-		toast   Toast
-		opacity float32
-	}
-
+	// Prune expired toasts and bail before creating an overlay when empty.
 	tr.mu.Lock()
 	tr.lastNow = now
-	// Anchor newly queued toasts and prune expired entries.
 	kept := tr.stack[:0]
 	for i := range tr.stack {
 		tr.stack[i].clock.anchor(now, tr.hovered)
+		if tr.stack[i].enteredAt.IsZero() {
+			tr.stack[i].enteredAt = now
+		}
 		if !tr.stack[i].clock.over(now) {
 			kept = append(kept, tr.stack[i])
 		}
 	}
 	tr.stack = kept
 	if len(tr.stack) == 0 {
-		tr.hovered = false
+		tr.resetHoverAndExpandLocked()
 		tr.mu.Unlock()
 		return
 	}
-
-	var fading bool
-	var minWait time.Duration
-	hasWait := false
-	for i := range tr.stack {
-		if tr.stack[i].clock.fading(now) {
-			fading = true
-		} else if w, ok := tr.stack[i].clock.untilFade(now); ok {
-			if !hasWait || w < minWait {
-				minWait = w
-				hasWait = true
-			}
-		}
-	}
-
-	n := len(tr.stack)
-	if n > ToastShown {
-		n = ToastShown
-	}
-	shown := make([]shownToast, n)
-	for i := 0; i < n; i++ {
-		shown[i] = shownToast{
-			id:      tr.stack[i].id,
-			toast:   tr.stack[i].toast,
-			opacity: tr.stack[i].clock.opacity(now),
-		}
-	}
-	prevHovered := tr.hovered
 	tr.mu.Unlock()
 
-	if fading {
-		c.AnimationFrame()
-	} else if hasWait {
-		c.After(minWait)
+	type shownToast struct {
+		id          uint64
+		toast       Toast
+		exitOpacity float32
+		entryT      float32
+		measuredH   float32
 	}
 
 	g := GeoOf()
+	dark := theme.Dark()
+
 	ui.Overlay(c, func() {
 		ui.Column(c).
 			Key("design-toaster-outer").
 			Absolute().
-			Top(ToastTop).
+			Top(ToastTop - toastCloseOverhang).
 			Left(0).
 			Right(0).
 			AlignItems(ui.Center).
 			PassThrough().
 			Children(func() {
-				area := ui.Box(c).Key("design-toaster-area").Shrink(0)
-				isHovered := area.Hovered()
-				if isHovered != prevHovered {
-					var resumeWait time.Duration
-					hasResumeWait := false
-					resumeFading := false
-					tr.mu.Lock()
-					tr.hovered = isHovered
-					for i := range tr.stack {
-						if tr.stack[i].clock.closing {
-							continue
+				area := ui.Box(c).
+					Key("design-toaster-area").
+					Width(ToastWidth + 2*toastCloseOverhang).
+					Shrink(0)
+				pointerOver := area.Hovered()
+
+				var (
+					shown             []shownToast
+					expandT           float32
+					expandAnimating   bool
+					anyEntryAnimating bool
+					fading            bool
+					minFadeWait       time.Duration
+					hasFadeWait       bool
+					graceWait         time.Duration
+					hasGraceWait      bool
+				)
+
+				tr.mu.Lock()
+				// Update hover state with brief unhover grace so crossing edges/gaps
+				// never triggers collapse flicker.
+				if pointerOver {
+					tr.rawHovered = true
+					tr.unhoverSince = time.Time{}
+					if !tr.hovered {
+						tr.hovered = true
+						for i := range tr.stack {
+							if !tr.stack[i].clock.closing {
+								tr.stack[i].clock.stop(now)
+							}
 						}
-						if isHovered {
-							tr.stack[i].clock.stop(now)
-						} else {
-							tr.stack[i].clock.resume(now)
-							if tr.stack[i].clock.fading(now) {
-								resumeFading = true
-							} else if w, ok := tr.stack[i].clock.untilFade(now); ok {
-								if !hasResumeWait || w < resumeWait {
-									resumeWait = w
-									hasResumeWait = true
+					}
+				} else {
+					if tr.rawHovered {
+						tr.rawHovered = false
+						tr.unhoverSince = now
+					}
+					if tr.hovered {
+						if tr.unhoverSince.IsZero() {
+							tr.unhoverSince = now
+						}
+						sinceLeave := now.Sub(tr.unhoverSince)
+						if sinceLeave >= ToastUnhoverGrace || instant {
+							resumeAt := tr.unhoverSince
+							if resumeAt.IsZero() || instant {
+								resumeAt = now
+							}
+							tr.hovered = false
+							tr.unhoverSince = time.Time{}
+							for i := range tr.stack {
+								if !tr.stack[i].clock.closing {
+									tr.stack[i].clock.resume(resumeAt)
 								}
+							}
+						} else {
+							graceWait = ToastUnhoverGrace - sinceLeave
+							hasGraceWait = true
+						}
+					}
+				}
+
+				n := len(tr.stack)
+				if n > ToastShown {
+					n = ToastShown
+				}
+
+				targetExpand := float32(0)
+				if tr.hovered && n > 1 {
+					targetExpand = 1
+				}
+				tr.setExpandTargetLocked(now, targetExpand, instant)
+				expandT, expandAnimating = tr.evalExpandLocked(now, instant)
+
+				for i := range tr.stack {
+					if tr.stack[i].clock.fading(now) {
+						fading = true
+					} else if w, ok := tr.stack[i].clock.untilFade(now); ok {
+						if !hasFadeWait || w < minFadeWait {
+							minFadeWait = w
+							hasFadeWait = true
+						}
+					}
+				}
+
+				shown = make([]shownToast, n)
+				for i := 0; i < n; i++ {
+					entryT, entryAnim := tr.stack[i].entryProgress(now, instant)
+					if entryAnim {
+						anyEntryAnimating = true
+					}
+					shown[i] = shownToast{
+						id:          tr.stack[i].id,
+						toast:       tr.stack[i].toast,
+						exitOpacity: tr.stack[i].clock.opacity(now),
+						entryT:      entryT,
+						measuredH:   tr.stack[i].measuredH,
+					}
+				}
+				tr.mu.Unlock()
+
+				if len(shown) == 0 {
+					return
+				}
+
+				// Compute exact expanded height per card (measured LayoutBounds().H once known,
+				// MeasureText estimate on first frame) and interpolate collapsed <-> expanded layout.
+				fullH := make([]float32, len(shown))
+				for i, item := range shown {
+					if item.measuredH > 0 {
+						fullH[i] = item.measuredH
+					} else {
+						fullH[i] = estimateToastHeight(c, item.toast)
+					}
+				}
+
+				frontH := fullH[0]
+				cardY := make([]float32, len(shown))
+				cardH := make([]float32, len(shown))
+				insetX := make([]float32, len(shown))
+				expandedY := float32(0)
+				areaH := float32(0)
+				for i := range shown {
+					collapsedY := float32(i) * ToastPeek
+					cardY[i] = lerpF32(collapsedY, expandedY, expandT)
+					cardH[i] = lerpF32(frontH, fullH[i], expandT)
+					insetX[i] = lerpF32(float32(i)*ToastNarrow, 0, expandT)
+					if bottom := cardY[i] + cardH[i]; bottom > areaH {
+						areaH = bottom
+					}
+					expandedY += fullH[i] + ToastGap
+				}
+
+				// Size the hover hit-container across the full animated bounding box
+				// (including all 14pt gaps between cards and top/left close-button overhang)
+				// so moving across cards never drops hover.
+				area.Height(areaH + toastCloseOverhang)
+
+				type heightUpdate struct {
+					id uint64
+					h  float32
+				}
+				var updates []heightUpdate
+				heightDirty := false
+
+				area.Children(func() {
+					// Draw back-to-front so index 0 is always visually on top with stable keys.
+					for i := len(shown) - 1; i >= 0; i-- {
+						item := shown[i]
+						id := item.id
+						onClose := func() { tr.closeByID(id) }
+
+						cardW := ToastWidth - 2*insetX[i]
+						cardBg := ColorPopover()
+						depthAlpha := float32(1)
+						contentAlpha := float32(1)
+						if i > 0 {
+							depth := float32(i)
+							depthAlpha = lerpF32(1-0.08*depth, 1, expandT)
+							// Keep behind-card text hidden while collapsed so it never clashes
+							// through the 10px peeking edge, fading in smoothly as cards separate.
+							contentAlpha = smoothRange(0.15, 0.85, expandT)
+							if dark {
+								cardBg = mixColor(ColorPopover(), ColorBackground(), 0.14*depth*(1-expandT))
+							} else {
+								cardBg = mixColor(ColorPopover(), ColorMuted(), 0.25*depth*(1-expandT))
+							}
+						}
+
+						finalAlpha := item.entryT * item.exitOpacity * depthAlpha
+						offsetY := ToastEntryOffsetY * (1 - item.entryT)
+						if item.exitOpacity < 1 {
+							offsetY += -6 * (1 - item.exitOpacity)
+						}
+
+						cardShell := ui.Box(c).
+							Key(fmt.Sprintf("toast:%d", id)).
+							Absolute().
+							Top(toastCloseOverhang + cardY[i]).
+							Left(toastCloseOverhang + insetX[i]).
+							Width(cardW).
+							Height(cardH[i]).
+							ZIndex(ToastShown - i).
+							Radius(g.ToastR).
+							Background(cardBg).
+							Opacity(finalAlpha)
+						if offsetY != 0 {
+							cardShell.Translate(0, offsetY)
+						}
+						if i > 0 && expandT < 0.5 {
+							cardShell.IgnoreInput(true)
+						}
+						ApplyShadows(cardShell, ShadowToast())
+
+						cardShell.Children(func() {
+							ui.Box(c).
+								Fill().
+								Radius(g.ToastR).
+								Clip().
+								Children(func() {
+									body := item.toast.renderBody(c, id, onClose).
+										Absolute().
+										Top(0).
+										Left(-insetX[i]).
+										Opacity(contentAlpha)
+									if lb := body.LayoutBounds(); lb.H > 0 {
+										updates = append(updates, heightUpdate{id: id, h: lb.H})
+										if math.Abs(float64(lb.H-fullH[i])) > 0.5 {
+											heightDirty = true
+										}
+									}
+								})
+
+							if item.toast.closeButton {
+								InRaised(func() {
+									renderToastCloseButton(c, id, onClose, contentAlpha)
+								})
+							}
+						})
+					}
+				})
+
+				if len(updates) > 0 {
+					tr.mu.Lock()
+					for _, u := range updates {
+						for i := range tr.stack {
+							if tr.stack[i].id == u.id {
+								tr.stack[i].measuredH = u.h
+								break
 							}
 						}
 					}
 					tr.mu.Unlock()
-					if resumeFading {
-						c.AnimationFrame()
-					} else if hasResumeWait {
-						c.After(resumeWait)
-					}
 				}
 
-				area.Children(func() {
-					if isHovered {
-						ui.Column(c).Gap(ToastGap).Children(func() {
-							for _, item := range shown {
-								id := item.id
-								item.toast.renderCard(c, id, func() { tr.closeByID(id) }).Opacity(item.opacity)
-							}
-						})
-					} else {
-						front := shown[0]
-						behind := shown[1:]
-						ui.Box(c).Shrink(0).Children(func() {
-							for i := len(behind) - 1; i >= 0; i-- {
-								depth := float32(i + 1)
-								dy := ToastPeek * depth
-								dx := ToastNarrow * depth
-								card := ui.Box(c).
-									Key(fmt.Sprintf("toast-behind:%d", behind[i].id)).
-									Absolute().
-									Top(dy).
-									Bottom(-dy).
-									Left(dx).
-									Right(dx).
-									ZIndex(-(i + 1)).
-									PassThrough().
-									Radius(g.ToastR).
-									Background(ColorPopover()).
-									Opacity(behind[i].opacity)
-								ApplyShadows(card, ShadowToast())
-							}
-							fid := front.id
-							front.toast.renderCard(c, fid, func() { tr.closeByID(fid) }).ZIndex(1).Opacity(front.opacity)
-						})
+				// Schedule the next frame accurately: AnimationFrame while moving/fading,
+				// After(minWait) while waiting for grace expiry or auto-dismiss fade start.
+				if expandAnimating || anyEntryAnimating || fading || heightDirty {
+					c.AnimationFrame()
+				} else if hasGraceWait || hasFadeWait {
+					var wait time.Duration
+					switch {
+					case hasGraceWait && hasFadeWait:
+						wait = graceWait
+						if minFadeWait < wait {
+							wait = minFadeWait
+						}
+					case hasGraceWait:
+						wait = graceWait
+					default:
+						wait = minFadeWait
 					}
-				})
+					if wait <= 0 {
+						c.AnimationFrame()
+					} else {
+						c.After(wait)
+					}
+				}
 			})
 	})
 }
