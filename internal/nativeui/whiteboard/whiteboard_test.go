@@ -1172,3 +1172,254 @@ func TestAttachNoteAPIAndFactory(t *testing.T) {
 		t.Fatalf("ExportPNG failed: err=%v len=%d", err, len(pngData))
 	}
 }
+
+func TestCompactNoteCardCJKBadgeNoCollisionAndSingleEllipsis(t *testing.T) {
+	// 1. Single-ellipsis guarantees: never produce "……" or ".…".
+	for _, sample := range []string{
+		"二进制零 CGO 交",
+		"二进制零 CGO 交…",
+		"二进制零 CGO 交……",
+		"Single line ending...",
+		"短…",
+	} {
+		out := appendSingleEllipsis(sample)
+		if !strings.HasSuffix(out, "…") {
+			t.Fatalf("appendSingleEllipsis(%q) = %q, want single trailing ellipsis", sample, out)
+		}
+		if strings.Contains(out, "……") || strings.Contains(out, ".…") {
+			t.Fatalf("appendSingleEllipsis(%q) = %q produced double ellipsis/dot", sample, out)
+		}
+	}
+	if tr := truncateRunes("架构设计规范……说明", 7); strings.Contains(tr, "……") {
+		t.Fatalf("truncateRunes produced double ellipsis: %q", tr)
+	}
+
+	// 2. Real GPU Painter.MeasureText check on CJK folder path + #tags on a 280x160 compact note card.
+	var measuredFolderW, measuredTagW float32
+	var fittedFolder string
+	ui.Render(func(c *ui.Context) {
+		theme.Apply(c, theme.ThemeLight)
+		ui.Box(c).Size(320, 200).Draw(func(p *ui.Painter, r ui.Rect) {
+			fittedFolder, measuredFolderW = fitTextToPainterWidth(p, "工作空间/架构设计", 148-12, 10.5)
+			_, measuredTagW = fitTextToPainterWidth(p, "#架构", 80, 10.5)
+		})
+	}, 320, 200, 1)
+
+	if fittedFolder == "" || measuredFolderW <= 0 || measuredTagW <= 0 {
+		t.Fatalf("expected positive shaped widths: folder=%q(%.1f) tag=%.1f", fittedFolder, measuredFolderW, measuredTagW)
+	}
+	// On real PingFang/system CJK font, 8 CJK chars + '/' at 10.5pt is > 82px (old broken formula was 67.5px).
+	if fittedFolder == "工作空间/架构设计" && measuredFolderW < 75 {
+		t.Fatalf("expected realistic CJK shaped width for '工作空间/架构设计', got %.1f", measuredFolderW)
+	}
+	// Folder pill + gap + first tag pill must fit inside 256px interior without collision.
+	folderPillW := measuredFolderW + 12
+	tagPillW := measuredTagW + 12
+	if folderPillW+6+tagPillW > 256 {
+		t.Fatalf("folder badge (%.1f) + gap + #架构 (%.1f) exceeded card interior 256px", folderPillW, tagPillW)
+	}
+
+	// 3. Full render check (Light & Dark) with exact QA scenario: CJK folder path, tags, long excerpt, short curved arrows.
+	scene := Scene{
+		Version:  SceneVersion,
+		Viewport: Viewport{X: 0, Y: 0, Zoom: 1},
+		Elements: []Element{
+			{
+				ID:           "rect_shell",
+				Type:         ElementRect,
+				X:            40,
+				Y:            80,
+				Width:        160,
+				Height:       88,
+				StrokeColor:  "#336df4",
+				FillColor:    "tint-blue",
+				StrokeWidth:  2,
+				StrokeStyle:  StrokeSolid,
+				Opacity:      1,
+				CornerRadius: floatPtr(12),
+				Text:         "Quiet Shell 主壳",
+			},
+			{
+				ID:          "ellipse_gpu",
+				Type:        ElementEllipse,
+				X:           285,
+				Y:           80,
+				Width:       150,
+				Height:      88,
+				StrokeColor: "#10b981",
+				FillColor:   "tint-green",
+				StrokeWidth: 2,
+				StrokeStyle: StrokeSolid,
+				Opacity:     1,
+				Text:        "GPU 矢量渲染",
+			},
+			{
+				ID:             "arrow_short_1",
+				Type:           ElementArrow,
+				X:              200,
+				Y:              124,
+				Width:          85,
+				Height:         1,
+				StrokeColor:    "#336df4",
+				FillColor:      "transparent",
+				StrokeWidth:    2,
+				StrokeStyle:    StrokeSolid,
+				Opacity:        1,
+				StartPoint:     Point{X: 200, Y: 124},
+				EndPoint:       Point{X: 285, Y: 124},
+				StartBinding:   &ArrowBinding{ElementID: "rect_shell", Anchor: AnchorRight},
+				EndBinding:     &ArrowBinding{ElementID: "ellipse_gpu", Anchor: AnchorLeft},
+				Routing:        RoutingCurved,
+				Label:          "零延迟管线",
+				StartArrowhead: ArrowheadNone,
+				EndArrowhead:   ArrowheadArrow,
+			},
+			{
+				ID:          "nc_cjk",
+				Type:        ElementNoteCard,
+				X:           520,
+				Y:           80,
+				Width:       NoteCardCompactWidth,
+				Height:      NoteCardCompactHeight,
+				StrokeColor: "ink",
+				FillColor:   "paper",
+				StrokeWidth: 1,
+				StrokeStyle: StrokeSolid,
+				Opacity:     1,
+				NoteID:      "n-cjk",
+				Title:       "Quiet.md 纯原生架构总纲",
+				FolderPath:  "工作空间/架构设计",
+				Excerpt:     "纯原生架构概览\nMote 采用 纯 Go + MyGo GPU 渲染，支持行内公式 E = mc^2 与双链 GPU 渲染管线说明，单二进制零 CGO 交付零 WebView 依赖。",
+				DisplayMode: NoteCardCompact,
+			},
+			{
+				ID:             "arrow_short_2",
+				Type:           ElementArrow,
+				X:              435,
+				Y:              124,
+				Width:          85,
+				Height:         36,
+				StrokeColor:    "#10b981",
+				FillColor:      "transparent",
+				StrokeWidth:    2,
+				StrokeStyle:    StrokeSolid,
+				Opacity:        1,
+				StartPoint:     Point{X: 435, Y: 124},
+				EndPoint:       Point{X: 520, Y: 160},
+				StartBinding:   &ArrowBinding{ElementID: "ellipse_gpu", Anchor: AnchorRight},
+				EndBinding:     &ArrowBinding{ElementID: "nc_cjk", Anchor: AnchorLeft},
+				Routing:        RoutingCurved,
+				Label:          "双链映射",
+				StartArrowhead: ArrowheadNone,
+				EndArrowhead:   ArrowheadArrow,
+			},
+		},
+	}
+
+	deps := contracts.WhiteboardDeps{
+		ListNotes: func() []noteops.NoteSummary {
+			return []noteops.NoteSummary{
+				{
+					ID:         "n-cjk",
+					Title:      "Quiet.md 纯原生架构总纲",
+					FolderPath: "工作空间/架构设计",
+					Excerpt:    scene.Elements[3].Excerpt,
+					Tags:       []string{"架构", "原生 GPU"},
+				},
+			}
+		},
+	}
+
+	for _, dark := range []bool{false, true} {
+		svg := SceneToSVGWithOptions(scene, SVGExportOptions{
+			Dark:              dark,
+			IncludeBackground: true,
+			NotesByID:         buildNotesIndex(deps),
+		})
+		if strings.Contains(svg, "……") {
+			t.Fatalf("SVG export (dark=%v) contained double ellipsis '……'", dark)
+		}
+		pngBytes, err := RenderSceneToPNG(scene, dark, deps)
+		if err != nil || len(pngBytes) < 1000 {
+			t.Fatalf("RenderSceneToPNG(dark=%v) failed: err=%v len=%d", dark, err, len(pngBytes))
+		}
+	}
+}
+
+func TestShortCurvedConnectorLabelClearsArrowhead(t *testing.T) {
+	cases := []struct {
+		name    string
+		start   Point
+		end     Point
+		routing ConnectorRouting
+		label   string
+	}{
+		{
+			name:    "horizontal_short_curved",
+			start:   Point{X: 200, Y: 124},
+			end:     Point{X: 285, Y: 124},
+			routing: RoutingCurved,
+			label:   "零延迟管线",
+		},
+		{
+			name:    "diagonal_short_curved",
+			start:   Point{X: 435, Y: 124},
+			end:     Point{X: 520, Y: 160},
+			routing: RoutingCurved,
+			label:   "双链映射",
+		},
+		{
+			name:    "horizontal_short_straight",
+			start:   Point{X: 100, Y: 200},
+			end:     Point{X: 175, Y: 200},
+			routing: RoutingStraight,
+			label:   "同步写入",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			lw := math.Max(36, MeasureApproxTextWidth(tc.label, 11.5)+16)
+			lh := 24.0
+			center := ConnectorLabelPosition(tc.start, tc.end, tc.routing, lw, lh, false, true)
+			pill := RectBounds{
+				X:      center.X - lw/2,
+				Y:      center.Y - lh/2,
+				Width:  lw,
+				Height: lh,
+			}
+
+			// Compute closest distance from arrowhead tip (tc.end) to pill rectangle.
+			clampedX := clampFloat(tc.end.X, pill.X, pill.X+pill.Width)
+			clampedY := clampFloat(tc.end.Y, pill.Y, pill.Y+pill.Height)
+			distToTip := Distance(tc.end, Point{X: clampedX, Y: clampedY})
+			if distToTip < 6.0 {
+				t.Fatalf("label pill %+v too close to arrowhead tip %+v (dist=%.2f < 6.0)", pill, tc.end, distToTip)
+			}
+
+			// Verify HitTestElement still hits the offset label pill cleanly.
+			el := Element{
+				ID:             "ar",
+				Type:           ElementArrow,
+				StartPoint:     tc.start,
+				EndPoint:       tc.end,
+				Routing:        tc.routing,
+				Label:          tc.label,
+				StrokeWidth:    2,
+				StartArrowhead: ArrowheadNone,
+				EndArrowhead:   ArrowheadArrow,
+			}
+			byID := map[string]Element{el.ID: el}
+			if !HitTestElement(center, el, byID, 6) {
+				t.Fatalf("HitTestElement missed offset label center %+v", center)
+			}
+			// Verify ElementBounds encloses the offset label pill so exports never clip it.
+			bounds := ElementBounds(el, byID)
+			if pill.X < bounds.X-1 || pill.Y < bounds.Y-1 ||
+				pill.X+pill.Width > bounds.X+bounds.Width+1 ||
+				pill.Y+pill.Height > bounds.Y+bounds.Height+1 {
+				t.Fatalf("ElementBounds %+v does not enclose offset label pill %+v", bounds, pill)
+			}
+		})
+	}
+}

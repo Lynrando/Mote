@@ -2,6 +2,7 @@ package whiteboard
 
 import (
 	"math"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -233,6 +234,71 @@ func ConnectorMidpoint(start, end Point, routing ConnectorRouting) Point {
 	}
 }
 
+// MeasureApproxTextWidth estimates single-line text width in DIPs with conservative
+// full-width CJK metrics (>= fontSize*1.08) for non-painter contexts (hit-testing & SVG export).
+func MeasureApproxTextWidth(s string, fontSize float64) float64 {
+	var total float64
+	for _, r := range s {
+		total += approxRuneWidth(r, fontSize)
+	}
+	return total
+}
+
+// ConnectorLabelPosition computes the visual center for a connector's label pill.
+// On short or curved connectors where a centered pill would crowd or overlap an arrowhead tip,
+// it offsets smoothly along the outward normal so the pill clears both the stroke and arrowheads.
+func ConnectorLabelPosition(
+	start, end Point,
+	routing ConnectorRouting,
+	labelW, labelH float64,
+	hasStartHead, hasEndHead bool,
+) Point {
+	mid := ConnectorMidpoint(start, end, routing)
+	dx := end.X - start.X
+	dy := end.Y - start.Y
+	dist := math.Hypot(dx, dy)
+	if dist < 1e-3 {
+		return mid
+	}
+
+	// Unit chord direction and outward normal (matches ConnectorControlPoint bow direction).
+	ux, uy := dx/dist, dy/dist
+	nx, ny := -uy, ux
+
+	// For straight horizontal/near-horizontal lines, prefer lifting labels upward.
+	if routing != RoutingCurved && ny > 0 {
+		nx, ny = -nx, -ny
+	}
+
+	// Projected pill span along the chord plus arrowhead clearance margin.
+	headMargin := 16.0
+	if hasStartHead {
+		headMargin += 18.0
+	}
+	if hasEndHead {
+		headMargin += 18.0
+	}
+	chordSpan := math.Abs(ux)*labelW + math.Abs(uy)*labelH
+	if dist < chordSpan+headMargin {
+		// Short connector: offset cleanly outside the arc/line so the pill never touches arrowheads.
+		normalSpan := math.Abs(nx)*labelW + math.Abs(ny)*labelH
+		shift := normalSpan*0.5 + 10.0
+		return Point{
+			X: mid.X + nx*shift,
+			Y: mid.Y + ny*shift,
+		}
+	}
+
+	if routing == RoutingCurved {
+		// Long curved connector: gentle outward bow lift keeps the pill clear of the arc.
+		return Point{
+			X: mid.X + nx*6.0,
+			Y: mid.Y + ny*6.0,
+		}
+	}
+	return mid
+}
+
 // ConnectorEndTangent returns the incoming unit tangent vector at the end (or start if atStart) of a connector.
 func ConnectorTangent(start, end Point, routing ConnectorRouting, atStart bool) Point {
 	var dx, dy float64
@@ -303,6 +369,15 @@ func ElementBounds(el Element, byID map[string]Element) RectBounds {
 			minY = math.Min(minY, mid.Y)
 			maxX = math.Max(maxX, mid.X)
 			maxY = math.Max(maxY, mid.Y)
+		}
+		if lbl := strings.TrimSpace(el.Label); lbl != "" {
+			lw := math.Max(36, MeasureApproxTextWidth(lbl, 11.5)+16)
+			lh := 24.0
+			lc := ConnectorLabelPosition(start, end, el.Routing, lw, lh, el.StartArrowhead == ArrowheadArrow, el.EndArrowhead == ArrowheadArrow)
+			minX = math.Min(minX, lc.X-lw/2)
+			minY = math.Min(minY, lc.Y-lh/2)
+			maxX = math.Max(maxX, lc.X+lw/2)
+			maxY = math.Max(maxY, lc.Y+lh/2)
 		}
 		pad := math.Max(6, el.StrokeWidth*2)
 		return RectBounds{
@@ -451,11 +526,11 @@ func HitTestElement(pt Point, el Element, byID map[string]Element, tolerance flo
 			}
 		}
 		// Also test label pill if non-empty.
-		if el.Label != "" {
-			mid := ConnectorMidpoint(start, end, el.Routing)
-			lw := math.Max(36, float64(len([]rune(el.Label)))*9+16)
+		if lbl := strings.TrimSpace(el.Label); lbl != "" {
+			lw := math.Max(36, MeasureApproxTextWidth(lbl, 11.5)+16)
 			lh := 24.0
-			if pt.X >= mid.X-lw/2 && pt.X <= mid.X+lw/2 && pt.Y >= mid.Y-lh/2 && pt.Y <= mid.Y+lh/2 {
+			lc := ConnectorLabelPosition(start, end, el.Routing, lw, lh, el.StartArrowhead == ArrowheadArrow, el.EndArrowhead == ArrowheadArrow)
+			if pt.X >= lc.X-lw/2 && pt.X <= lc.X+lw/2 && pt.Y >= lc.Y-lh/2 && pt.Y <= lc.Y+lh/2 {
 				return true
 			}
 		}
