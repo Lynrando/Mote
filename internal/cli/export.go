@@ -13,10 +13,11 @@ import (
 
 // ExportResult summarizes a completed `mote export` archive.
 type ExportResult struct {
-	OutPath   string   `json:"out"`
-	NoteCount int      `json:"note_count"`
-	BlobCount int      `json:"blob_count"`
-	Files     []string `json:"files"`
+	OutPath         string   `json:"out"`
+	NoteCount       int      `json:"note_count"`
+	BlobCount       int      `json:"blob_count"`
+	WhiteboardCount int      `json:"whiteboard_count,omitempty"`
+	Files           []string `json:"files"`
 }
 
 // ExportZip downloads GET /api/v1/export/zip from the local Mote server, atomically writes it to outPath,
@@ -37,14 +38,17 @@ func ExportZip(ctx context.Context, client *Client, outPath string, includeTrash
 	}
 
 	var (
-		files     []string
-		noteCount int
-		blobCount int
+		files           []string
+		noteCount       int
+		blobCount       int
+		whiteboardCount int
 	)
 	for _, f := range zr.File {
 		files = append(files, f.Name)
 		if strings.HasPrefix(f.Name, "assets/") {
 			blobCount++
+		} else if strings.HasPrefix(f.Name, "_whiteboards/") && strings.HasSuffix(f.Name, ".mote-board.json") {
+			whiteboardCount++
 		} else if strings.HasSuffix(f.Name, ".md") {
 			noteCount++
 		}
@@ -64,10 +68,11 @@ func ExportZip(ctx context.Context, client *Client, outPath string, includeTrash
 	}
 
 	return &ExportResult{
-		OutPath:   outPath,
-		NoteCount: noteCount,
-		BlobCount: blobCount,
-		Files:     files,
+		OutPath:         outPath,
+		NoteCount:       noteCount,
+		BlobCount:       blobCount,
+		WhiteboardCount: whiteboardCount,
+		Files:           files,
 	}, nil
 }
 

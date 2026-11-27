@@ -360,3 +360,133 @@ func TestNoteRevisionsStorePruneAndDeleteCascade(t *testing.T) {
 		t.Fatalf("expected 0 revisions after DeleteNoteRow, got %d err=%v", len(afterDel), err)
 	}
 }
+
+func TestWhiteboardsStoreLifecycleAndFiltering(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "mote.db"))
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	defer store.Close()
+
+	now := time.Now().UnixMilli()
+	folderA := model.NewUUIDv7()
+	folderB := model.NewUUIDv7()
+	wbStandalone := model.NewUUIDv7()
+	wbEmbedded := model.NewUUIDv7()
+	wbDeleted := model.NewUUIDv7()
+	delAt := now + 50
+
+	scene2 := json.RawMessage(`{"version":1,"viewport":{"x":10,"y":20,"zoom":1.5},"elements":[{"id":"e1","type":"rect"},{"id":"e2","type":"arrow"}]}`)
+	thumb := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60"><rect width="40" height="20"/></svg>`
+
+	err = store.WithTx(ctx, func(tx db.Tx) error {
+		if err := tx.UpsertFolder(ctx, model.Folder{ID: folderA, Name: "A", SortOrder: "a0", CreatedAt: now, UpdatedAt: now}); err != nil {
+			return err
+		}
+		if err := tx.UpsertFolder(ctx, model.Folder{ID: folderB, Name: "B", SortOrder: "a1", CreatedAt: now, UpdatedAt: now}); err != nil {
+			return err
+		}
+		if err := tx.UpsertWhiteboard(ctx, model.Whiteboard{
+			ID:           wbStandalone,
+			FolderID:     &folderA,
+			Title:        "Architecture",
+			SceneJSON:    scene2,
+			ThumbnailSVG: thumb,
+			Pinned:       true,
+			IsEmbedded:   false,
+			CreatedAt:    now,
+			UpdatedAt:    now + 30,
+		}); err != nil {
+			return err
+		}
+		if err := tx.UpsertWhiteboard(ctx, model.Whiteboard{
+			ID:         wbEmbedded,
+			FolderID:   &folderA,
+			Title:      "Embedded Sketch",
+			SceneJSON:  json.RawMessage(`{"version":1,"viewport":{"x":0,"y":0,"zoom":1},"elements":[{"id":"e3"}]}`),
+			IsEmbedded: true,
+			CreatedAt:  now,
+			UpdatedAt:  now + 20,
+		}); err != nil {
+			return err
+		}
+		return tx.UpsertWhiteboard(ctx, model.Whiteboard{
+			ID:        wbDeleted,
+			FolderID:  &folderA,
+			Title:     "Trashed Board",
+			CreatedAt: now,
+			UpdatedAt: now + 10,
+			DeletedAt: &delAt,
+		})
+	})
+	if err != nil {
+		t.Fatalf("seed whiteboards: %v", err)
+	}
+
+	// GetWhiteboard computes element_count and restores default scene_json if empty.
+	got, err := store.GetWhiteboard(ctx, wbStandalone)
+	if err != nil || got == nil {
+		t.Fatalf("GetWhiteboard standalone: %v", err)
+	}
+	if got.Title != "Architecture" || !got.Pinned || got.IsEmbedded || got.ElementCount != 2 || got.ThumbnailSVG != thumb {
+		t.Fatalf("unexpected standalone whiteboard: %+v", got)
+	}
+
+	// ListWhiteboardSummaries filtering matrix
+	onlyActiveStandalone, err := store.ListWhiteboardSummaries(ctx, false, false)
+	if err != nil || len(onlyActiveStandalone) != 1 || onlyActiveStandalone[0].ID != wbStandalone || onlyActiveStandalone[0].ElementCount != 2 {
+		t.Fatalf("ListWhiteboardSummaries(false,false) = %+v, err=%v", onlyActiveStandalone, err)
+	}
+	activeAll, err := store.ListWhiteboardSummaries(ctx, false, true)
+	if err != nil || len(activeAll) != 2 {
+		t.Fatalf("ListWhiteboardSummaries(false,true) = %+v, err=%v", activeAll, err)
+	}
+	allIncludingDeleted, err := store.ListWhiteboardSummaries(ctx, true, true)
+	if err != nil || len(allIncludingDeleted) != 3 {
+		t.Fatalf("ListWhiteboardSummaries(true,true) = %+v, err=%v", allIncludingDeleted, err)
+	}
+
+	// ListWhiteboards returns full SceneJSON
+	fullList, err := store.ListWhiteboards(ctx, false, true)
+	if err != nil || len(fullList) != 2 || len(fullList[0].SceneJSON) == 0 {
+		t.Fatalf("ListWhiteboards(false,true) = %+v, err=%v", fullList, err)
+	}
+
+	// ReparentActiveWhiteboardsInFolder moves active boards to folderB, leaving soft-deleted board untouched.
+	if err := store.WithTx(ctx, func(tx db.Tx) error {
+		return tx.ReparentActiveWhiteboardsInFolder(ctx, folderA, &folderB, now+100)
+	}); err != nil {
+		t.Fatalf("ReparentActiveWhiteboardsInFolder: %v", err)
+	}
+	gotS, _ := store.GetWhiteboard(ctx, wbStandalone)
+	gotD, _ := store.GetWhiteboard(ctx, wbDeleted)
+	if gotS.FolderID == nil || *gotS.FolderID != folderB {
+		t.Fatalf("expected active board reparented to folderB, got %v", gotS.FolderID)
+	}
+	if gotD.FolderID == nil || *gotD.FolderID != folderA {
+		t.Fatalf("expected deleted board folder_id preserved as folderA, got %v", gotD.FolderID)
+	}
+
+	// ClearWhiteboardsFolder clears folder_id to NULL across all boards referencing folderB.
+	if err := store.WithTx(ctx, func(tx db.Tx) error {
+		return tx.ClearWhiteboardsFolder(ctx, folderB, now+200)
+	}); err != nil {
+		t.Fatalf("ClearWhiteboardsFolder: %v", err)
+	}
+	gotS, _ = store.GetWhiteboard(ctx, wbStandalone)
+	if gotS.FolderID != nil {
+		t.Fatalf("expected folder_id cleared to nil, got %v", *gotS.FolderID)
+	}
+
+	// Permanent DeleteWhiteboardRow
+	if err := store.WithTx(ctx, func(tx db.Tx) error {
+		return tx.DeleteWhiteboardRow(ctx, wbDeleted)
+	}); err != nil {
+		t.Fatalf("DeleteWhiteboardRow: %v", err)
+	}
+	gone, err := store.GetWhiteboard(ctx, wbDeleted)
+	if err != nil || gone != nil {
+		t.Fatalf("expected deleted row gone, got %+v err=%v", gone, err)
+	}
+}

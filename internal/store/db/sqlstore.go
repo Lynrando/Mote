@@ -284,6 +284,18 @@ func (s *SQLStore) GetLatestNoteRevision(ctx context.Context, noteID string) (*m
 	return getLatestNoteRevision(ctx, s.reader, noteID)
 }
 
+func (s *SQLStore) ListWhiteboards(ctx context.Context, includeDeleted, includeEmbedded bool) ([]model.Whiteboard, error) {
+	return listWhiteboards(ctx, s.reader, includeDeleted, includeEmbedded)
+}
+
+func (s *SQLStore) ListWhiteboardSummaries(ctx context.Context, includeDeleted, includeEmbedded bool) ([]model.WhiteboardSummary, error) {
+	return listWhiteboardSummaries(ctx, s.reader, includeDeleted, includeEmbedded)
+}
+
+func (s *SQLStore) GetWhiteboard(ctx context.Context, id string) (*model.Whiteboard, error) {
+	return getWhiteboard(ctx, s.reader, id)
+}
+
 // --- Transaction implementation ---
 
 type sqlTx struct {
@@ -660,6 +672,66 @@ func (t *sqlTx) PruneNoteRevisions(ctx context.Context, noteID string, keep int)
 
 func (t *sqlTx) DeleteNoteRevisionsByNote(ctx context.Context, noteID string) error {
 	_, err := t.tx.ExecContext(ctx, `DELETE FROM note_revisions WHERE note_id = ?`, noteID)
+	return err
+}
+
+func (t *sqlTx) ListWhiteboards(ctx context.Context, includeDeleted, includeEmbedded bool) ([]model.Whiteboard, error) {
+	return listWhiteboards(ctx, t.tx, includeDeleted, includeEmbedded)
+}
+
+func (t *sqlTx) GetWhiteboard(ctx context.Context, id string) (*model.Whiteboard, error) {
+	return getWhiteboard(ctx, t.tx, id)
+}
+
+func (t *sqlTx) UpsertWhiteboard(ctx context.Context, wb model.Whiteboard) error {
+	sceneStr := strings.TrimSpace(string(wb.SceneJSON))
+	if sceneStr == "" {
+		sceneStr = model.DefaultWhiteboardSceneJSON
+	}
+	pinnedInt := 0
+	if wb.Pinned {
+		pinnedInt = 1
+	}
+	embeddedInt := 0
+	if wb.IsEmbedded {
+		embeddedInt = 1
+	}
+	_, err := t.tx.ExecContext(ctx, `
+		INSERT INTO whiteboards (id, folder_id, title, scene_json, thumbnail_svg, pinned, is_embedded, created_at, updated_at, deleted_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET
+			folder_id     = excluded.folder_id,
+			title         = excluded.title,
+			scene_json    = excluded.scene_json,
+			thumbnail_svg = excluded.thumbnail_svg,
+			pinned        = excluded.pinned,
+			is_embedded   = excluded.is_embedded,
+			updated_at    = excluded.updated_at,
+			deleted_at    = excluded.deleted_at
+	`, wb.ID, strPtrArg(wb.FolderID), wb.Title, sceneStr, wb.ThumbnailSVG, pinnedInt, embeddedInt, wb.CreatedAt, wb.UpdatedAt, int64PtrArg(wb.DeletedAt))
+	return err
+}
+
+func (t *sqlTx) DeleteWhiteboardRow(ctx context.Context, id string) error {
+	_, err := t.tx.ExecContext(ctx, `DELETE FROM whiteboards WHERE id = ?`, id)
+	return err
+}
+
+func (t *sqlTx) ReparentActiveWhiteboardsInFolder(ctx context.Context, oldFolderID string, newFolderID *string, nowMs int64) error {
+	_, err := t.tx.ExecContext(ctx, `
+		UPDATE whiteboards
+		SET folder_id = ?, updated_at = ?
+		WHERE folder_id = ? AND deleted_at IS NULL
+	`, strPtrArg(newFolderID), nowMs, oldFolderID)
+	return err
+}
+
+func (t *sqlTx) ClearWhiteboardsFolder(ctx context.Context, oldFolderID string, nowMs int64) error {
+	_, err := t.tx.ExecContext(ctx, `
+		UPDATE whiteboards
+		SET folder_id = NULL, updated_at = ?
+		WHERE folder_id = ?
+	`, nowMs, oldFolderID)
 	return err
 }
 
@@ -1158,6 +1230,152 @@ func hydrateTemplateFields(tpl *model.Template, contentStr, tagsStr, propsStr st
 	}
 	tpl.Properties = props
 	tpl.DeletedAt = nullInt64Ptr(delAt)
+}
+
+func buildWhiteboardWhere(includeDeleted, includeEmbedded bool) string {
+	var clauses []string
+	if !includeDeleted {
+		clauses = append(clauses, "deleted_at IS NULL")
+	}
+	if !includeEmbedded {
+		clauses = append(clauses, "is_embedded = 0")
+	}
+	if len(clauses) == 0 {
+		return ""
+	}
+	return "WHERE " + strings.Join(clauses, " AND ")
+}
+
+func listWhiteboards(ctx context.Context, q queryable, includeDeleted, includeEmbedded bool) ([]model.Whiteboard, error) {
+	query := `
+		SELECT id, folder_id, title, scene_json, thumbnail_svg, pinned, is_embedded, created_at, updated_at, deleted_at
+		FROM whiteboards
+		` + buildWhiteboardWhere(includeDeleted, includeEmbedded) + `
+		ORDER BY updated_at DESC, id DESC
+	`
+	rows, err := q.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.Whiteboard, 0)
+	for rows.Next() {
+		wb, err := scanWhiteboardRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, wb)
+	}
+	return out, rows.Err()
+}
+
+func listWhiteboardSummaries(ctx context.Context, q queryable, includeDeleted, includeEmbedded bool) ([]model.WhiteboardSummary, error) {
+	query := `
+		SELECT
+			id,
+			folder_id,
+			title,
+			thumbnail_svg,
+			pinned,
+			is_embedded,
+			CASE
+				WHEN json_valid(scene_json) AND json_type(scene_json, '$.elements') = 'array'
+				THEN json_array_length(scene_json, '$.elements')
+				ELSE 0
+			END AS element_count,
+			created_at,
+			updated_at,
+			deleted_at
+		FROM whiteboards
+		` + buildWhiteboardWhere(includeDeleted, includeEmbedded) + `
+		ORDER BY updated_at DESC, id DESC
+	`
+	rows, err := q.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.WhiteboardSummary, 0)
+	for rows.Next() {
+		var (
+			s           model.WhiteboardSummary
+			folderID    sql.NullString
+			pinnedInt   int
+			embeddedInt int
+			delAt       sql.NullInt64
+		)
+		if err := rows.Scan(
+			&s.ID, &folderID, &s.Title, &s.ThumbnailSVG,
+			&pinnedInt, &embeddedInt, &s.ElementCount,
+			&s.CreatedAt, &s.UpdatedAt, &delAt,
+		); err != nil {
+			return nil, err
+		}
+		s.FolderID = nullStrPtr(folderID)
+		s.Pinned = pinnedInt != 0
+		s.IsEmbedded = embeddedInt != 0
+		s.DeletedAt = nullInt64Ptr(delAt)
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+func getWhiteboard(ctx context.Context, q queryable, id string) (*model.Whiteboard, error) {
+	var (
+		wb          model.Whiteboard
+		folderID    sql.NullString
+		sceneStr    string
+		pinnedInt   int
+		embeddedInt int
+		delAt       sql.NullInt64
+	)
+	err := q.QueryRowContext(ctx, `
+		SELECT id, folder_id, title, scene_json, thumbnail_svg, pinned, is_embedded, created_at, updated_at, deleted_at
+		FROM whiteboards
+		WHERE id = ?
+	`, id).Scan(
+		&wb.ID, &folderID, &wb.Title, &sceneStr, &wb.ThumbnailSVG,
+		&pinnedInt, &embeddedInt, &wb.CreatedAt, &wb.UpdatedAt, &delAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	hydrateWhiteboardFields(&wb, folderID, sceneStr, pinnedInt, embeddedInt, delAt)
+	return &wb, nil
+}
+
+func scanWhiteboardRow(rows *sql.Rows) (model.Whiteboard, error) {
+	var (
+		wb          model.Whiteboard
+		folderID    sql.NullString
+		sceneStr    string
+		pinnedInt   int
+		embeddedInt int
+		delAt       sql.NullInt64
+	)
+	if err := rows.Scan(
+		&wb.ID, &folderID, &wb.Title, &sceneStr, &wb.ThumbnailSVG,
+		&pinnedInt, &embeddedInt, &wb.CreatedAt, &wb.UpdatedAt, &delAt,
+	); err != nil {
+		return model.Whiteboard{}, err
+	}
+	hydrateWhiteboardFields(&wb, folderID, sceneStr, pinnedInt, embeddedInt, delAt)
+	return wb, nil
+}
+
+func hydrateWhiteboardFields(wb *model.Whiteboard, folderID sql.NullString, sceneStr string, pinnedInt, embeddedInt int, delAt sql.NullInt64) {
+	if strings.TrimSpace(sceneStr) == "" {
+		sceneStr = model.DefaultWhiteboardSceneJSON
+	}
+	wb.FolderID = nullStrPtr(folderID)
+	wb.SceneJSON = json.RawMessage(sceneStr)
+	wb.Pinned = pinnedInt != 0
+	wb.IsEmbedded = embeddedInt != 0
+	wb.ElementCount = model.CountWhiteboardElements(wb.SceneJSON)
+	wb.DeletedAt = nullInt64Ptr(delAt)
 }
 
 // --- Null helpers ---

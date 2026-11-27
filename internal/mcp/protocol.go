@@ -156,7 +156,7 @@ func (e *Engine) handleInitialize(req RPCRequest) *RPCResponse {
 			"name":    "mote",
 			"version": e.serverVersion,
 		},
-		"instructions": "Mote local personal notes server. Use tools to search, list, read, inspect backlinks/outlinks, create, append, tag, organize, instantiate templates, and delete notes and folders.",
+		"instructions": "Mote local personal notes server. Use tools to search, list, read, inspect backlinks/outlinks, create, append, tag, organize, instantiate templates, manage whiteboards, and delete notes and folders.",
 	})
 }
 
@@ -333,6 +333,32 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 					"pinned":           map[string]any{"type": "boolean", "description": "Pin the created note"},
 				},
 				"required": []string{"template"},
+			},
+		},
+		{
+			Name:        "list_whiteboards",
+			Description: "List local whiteboards (compact summaries with element counts and optional thumbnail_svg, omitting heavy scene_json).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"include_embedded": map[string]any{"type": "boolean", "description": "Include whiteboards embedded inside notes (default false)", "default": false},
+					"include_deleted":  map[string]any{"type": "boolean", "description": "Include soft-deleted whiteboards in Trash (default false)", "default": false},
+				},
+			},
+		},
+		{
+			Name:        "create_whiteboard",
+			Description: "Create a new infinite whiteboard with optional title, target folder path or ID, initial scene_json, pinned state, and embedded flag.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"title":       map[string]any{"type": "string", "description": "Whiteboard title"},
+					"folder":      map[string]any{"type": "string", "description": "Optional target folder path or ID"},
+					"folder_id":   map[string]any{"type": "string", "description": "Optional target folder ID"},
+					"scene_json":  map[string]any{"type": "object", "description": "Optional initial scene JSON object"},
+					"pinned":      map[string]any{"type": "boolean", "description": "Pin the whiteboard"},
+					"is_embedded": map[string]any{"type": "boolean", "description": "Mark whiteboard as embedded inside a note"},
+				},
 			},
 		},
 	}
@@ -535,6 +561,25 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 			ExtraProperties: args.ExtraProperties,
 			Pinned:          args.Pinned,
 		})
+		return toolResp(req.ID, res, err)
+
+	case "list_whiteboards":
+		var args struct {
+			IncludeDeleted  bool `json:"include_deleted"`
+			IncludeEmbedded bool `json:"include_embedded"`
+		}
+		if err := json.Unmarshal(params.Arguments, &args); err != nil {
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
+		boards, err := e.ops.ListWhiteboards(ctx, args.IncludeDeleted, args.IncludeEmbedded)
+		return toolResp(req.ID, map[string]any{"whiteboards": boards}, err)
+
+	case "create_whiteboard":
+		var args noteops.CreateWhiteboardInput
+		if err := json.Unmarshal(params.Arguments, &args); err != nil {
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
+		res, err := e.ops.CreateWhiteboard(ctx, args)
 		return toolResp(req.ID, res, err)
 
 	default:
