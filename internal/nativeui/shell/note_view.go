@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -13,16 +12,19 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
-	"github.com/lobehub/lobe-mygo/pkg/overlay"
-	lobetheme "github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/nativeui/contracts"
+	"github.com/Lynrando/Mote/internal/nativeui/editor"
 	"github.com/Lynrando/Mote/internal/nativeui/state"
 	"github.com/Lynrando/Mote/internal/nativeui/theme"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/tiptap"
 )
+
+type backspaceToTitleSetter interface {
+	SetOnBackspaceAtStart(fn func())
+}
 
 func (a *App) ensureNoteLoaded(noteID string, forceReload bool) {
 	id := strings.TrimSpace(noteID)
@@ -297,11 +299,23 @@ func (a *App) renderNoteView(
 	paperW := float32(theme.NormalizePaperWidth(prefs.PaperWidth))
 	metrics := theme.MetricsFor(prefs.Typography)
 
-	// Find standalone whiteboards attaching this note (for metadata badge & BacklinksSection).
+	// Find standalone whiteboards attaching this note (aggregated into bottom "反向引用" card).
 	var attachedBoards []model.WhiteboardSummary
 	for _, wb := range snap.Whiteboards {
 		if wb.DeletedAt == nil && !wb.IsEmbedded && slices.Contains(wb.AttachedNoteIDs, note.ID) {
 			attachedBoards = append(attachedBoards, wb)
+		}
+	}
+
+	// Wire UIPrefs.BackspaceToTitle cleanly onto the native block editor without touching contracts/app.go.
+	if setter, ok := a.noteEditor.(backspaceToTitleSetter); ok {
+		if prefs.BackspaceToTitle {
+			setter.SetOnBackspaceAtStart(func() {
+				a.noteFocusRequest = true
+				a.st.Invalidate()
+			})
+		} else {
+			setter.SetOnBackspaceAtStart(nil)
 		}
 	}
 
@@ -312,48 +326,46 @@ func (a *App) renderNoteView(
 		FillWidth().
 		Background(pal.BgPaper).
 		Children(func() {
-			// --- Paper Header: Centered Borderless 34px Title + Restrained Metadata Strip ---
+			// --- Quiet.md Purified Paper Header: Borderless 34px Title + Breathing Room Straight Into Body ---
 			ui.Column(c).Key("note-hdr-outer").
 				FillWidth().
 				AlignItems(ui.Center).
-				Padding(22, 28, 8, 28).
+				Padding(28, editor.EditorHorizontalPadding, 6, editor.EditorHorizontalPadding).
 				Children(func() {
-					ui.Column(c).Key("note-hdr-paper").FillWidth().MaxWidth(paperW).Gap(10).Children(func() {
-						prevTitle := a.noteTitle
-						titleInp := ui.TextInputBase(c.Key("note-title-input-"+note.ID), &a.noteTitle).
-							FillWidth().
-							FontSize(34).
-							FontWeight(int(metrics.TitleWeight)).
-							TextColor(pal.Text).
-							Placeholder("无标题").
-							PlaceholderColor(pal.TextFaint).
-							FocusRing(false)
+					ui.Column(c).Key("note-hdr-paper").
+						FillWidth().
+						MaxWidth(paperW + 2*editor.EditorTopHandleGutterWidth).
+						Padding(0, editor.EditorTopHandleGutterWidth).
+						Children(func() {
+							prevTitle := a.noteTitle
+							titleInp := ui.TextInputBase(c.Key("note-title-input-"+note.ID), &a.noteTitle).
+								Label("文档标题").
+								FillWidth().
+								FontSize(34).
+								FontWeight(int(metrics.TitleWeight)).
+								TextColor(pal.Text).
+								Placeholder("无标题").
+								PlaceholderColor(pal.TextFaint).
+								FocusRing(false)
 
-						if a.noteFocusRequest {
-							titleInp.Focus()
-							a.noteFocusRequest = false
-						}
-						if a.noteTitle != prevTitle {
-							var curJSON json.RawMessage
-							if a.noteEditor != nil {
-								curJSON = a.noteEditor.GetDocumentJSON()
-							} else {
-								curJSON = note.ContentJSON
+							if a.noteFocusRequest {
+								titleInp.Focus()
+								a.noteFocusRequest = false
 							}
-							a.scheduleNoteSave(note.ID, a.noteTitle, curJSON)
-						}
-						// Pressing Enter in the borderless title drops straight into the block editor body!
-						if titleInp.Submitted() && a.noteEditor != nil {
-							a.noteEditor.Focus()
-						}
-
-						// Quiet metadata bar: placement selector + tags + attached boards + updated time
-						if !a.focusMode {
-							a.renderNoteMetadataRow(c, pal, snap, note, attachedBoards)
-						}
-
-						ui.Box(c).FillWidth().Height(0.5).Background(pal.BorderSubtle)
-					})
+							if a.noteTitle != prevTitle {
+								var curJSON json.RawMessage
+								if a.noteEditor != nil {
+									curJSON = a.noteEditor.GetDocumentJSON()
+								} else {
+									curJSON = note.ContentJSON
+								}
+								a.scheduleNoteSave(note.ID, a.noteTitle, curJSON)
+							}
+							// Pressing Enter in the borderless title drops straight into the block editor body!
+							if titleInp.Submitted() && a.noteEditor != nil {
+								a.noteEditor.Focus()
+							}
+						})
 				})
 
 			// --- Pure Native BlockEditor Body ---
@@ -400,174 +412,11 @@ func (a *App) renderNoteView(
 				}
 			})
 
-			// --- Bottom Quiet Backlinks & Attached Whiteboards Section (0 height when empty!) ---
+			// --- Bottom Quiet.md Collapsible "反向引用 / 本文引用" Rounded Card (0 height when empty!) ---
 			if !a.focusMode {
-				a.renderBacklinksSection(c, pal, paperW, note.ID, attachedBoards)
+				a.renderBacklinksSection(c, pal, snap, paperW, note, attachedBoards)
 			}
 		})
-}
-
-func (a *App) renderNoteMetadataRow(
-	c *ui.Context,
-	pal theme.Palette,
-	snap state.WorkspaceSnapshot,
-	note *noteops.NoteDetail,
-	attachedBoards []model.WhiteboardSummary,
-) {
-	ui.Row(c).Key("note-meta-row").FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-		// 1. Placement selector (Root / Folder / Single Database)
-		placeLabel := "根目录"
-		placeIcon := lucide.Folder()
-		if note.DatabaseID != nil {
-			placeIcon = lucide.Database()
-			placeLabel = "数据表"
-			if snap.Database != nil && snap.Database.Name != "" {
-				placeLabel = snap.Database.Name
-			}
-		} else if strings.TrimSpace(note.FolderPath) != "" {
-			placeLabel = note.FolderPath
-		}
-
-		moveItems := []overlay.MenuItem{
-			{Key: "root", Label: "我的文档（根目录）", Icon: lucide.FileText()},
-		}
-		for _, f := range snap.Folders {
-			if f.DeletedAt != nil {
-				continue
-			}
-			moveItems = append(moveItems, overlay.MenuItem{
-				Key:   "folder:" + f.ID,
-				Label: f.Path,
-				Icon:  lucide.Folder(),
-			})
-		}
-		if snap.Database != nil {
-			moveItems = append(moveItems,
-				overlay.MenuItem{Divider: true},
-				overlay.MenuItem{Key: "database", Label: "移入数据表：" + snap.Database.Name, Icon: lucide.Database()},
-			)
-		}
-
-		chosenPlace := overlay.DropdownMenu(c.Key("note-move-menu"), &a.moveNoteMenuOpen, overlay.DropdownMenuProps{
-			Items: moveItems,
-		}, func(t ui.Element) {
-			t.Height(24).PaddingX(8).Radius(6).Row().Gap(5).AlignItems(ui.Center).
-				Background(pal.BgSubtle).Border(0.5, pal.Border).Cursor(ui.CursorPointer)
-			t.Children(func() {
-				display.Icon(c, placeIcon, display.IconProps{Size: display.IconSmall}).TextColor(pal.TextTertiary)
-				ui.Text(c, truncateRunes(placeLabel, 24)).FontSize(11.5).TextColor(pal.TextSecondary).SingleLine()
-				display.Icon(c, lucide.ChevronDown(), display.IconProps{Size: display.IconSmall}).TextColor(pal.TextTertiary)
-			})
-		})
-		switch {
-		case chosenPlace == "root":
-			a.moveNoteToFolder(note.ID, nil)
-		case chosenPlace == "database":
-			a.moveNoteToDatabase(note.ID)
-		case strings.HasPrefix(chosenPlace, "folder:"):
-			fid := strings.TrimPrefix(chosenPlace, "folder:")
-			a.moveNoteToFolder(note.ID, &fid)
-		}
-
-		// 2. Tags (removable chips + inline add tag)
-		for idx, tg := range note.Tags {
-			tagLabel := tg
-			display.Tag(c.Key(fmt.Sprintf("note-tag-%d-%s", idx, tagLabel)), "#"+tagLabel, display.TagProps{
-				Variant:  display.TagFilled,
-				Size:     lobetheme.Small,
-				Closable: true,
-				OnClose: func() {
-					a.removeNoteTag(note.ID, tagLabel)
-				},
-			})
-		}
-
-		if a.addTagOpen {
-			inp := ui.TextInputBase(c.Key("note-add-tag-inp"), &a.addTagInput).
-				Width(104).
-				Height(22).
-				PaddingX(6).
-				Radius(5).
-				Background(pal.BgContainer).
-				Border(0.75, pal.Primary).
-				FontSize(11.5).
-				TextColor(pal.Text).
-				Placeholder("输入标签回车").
-				PlaceholderColor(pal.TextTertiary).
-				FocusRing(false)
-			if inp.Shortcut(0, ui.KeyEscape) {
-				a.addTagOpen = false
-				a.addTagInput = ""
-			} else if inp.Submitted() {
-				val := strings.TrimSpace(a.addTagInput)
-				a.addTagOpen = false
-				a.addTagInput = ""
-				if val != "" {
-					a.addNoteTag(note.ID, val)
-				}
-			} else if inp.FocusLeft() {
-				val := strings.TrimSpace(a.addTagInput)
-				a.addTagOpen = false
-				a.addTagInput = ""
-				if val != "" {
-					a.addNoteTag(note.ID, val)
-				}
-			}
-		} else {
-			addBtn := ui.ButtonBase(c.Key("note-add-tag-btn")).
-				Label("添加标签").
-				Height(22).
-				PaddingX(7).
-				Radius(6).
-				Row().
-				Gap(3).
-				AlignItems(ui.Center).
-				Cursor(ui.CursorPointer)
-			if addBtn.Hovered() {
-				addBtn.Background(pal.BgHover)
-			}
-			addBtn.Children(func() {
-				display.Icon(c, lucide.Plus(), display.IconProps{Size: display.IconSmall}).TextColor(pal.TextTertiary)
-				ui.Text(c, "标签").FontSize(11.5).TextColor(pal.TextTertiary).SingleLine()
-			})
-			if addBtn.Clicked() {
-				a.addTagOpen = true
-				a.addTagInput = ""
-			}
-		}
-
-		// 3. Attached whiteboard micro-badge (quick jump to first attached whiteboard)
-		if len(attachedBoards) > 0 {
-			wb := attachedBoards[0]
-			badgeText := fmt.Sprintf("所在白板：%s", truncateRunes(whiteboardDisplayTitle(wb.Title), 14))
-			if len(attachedBoards) > 1 {
-				badgeText = fmt.Sprintf("所在白板 (%d)", len(attachedBoards))
-			}
-			wbPill := ui.ButtonBase(c.Key("note-meta-wb")).
-				Label(badgeText).
-				Height(22).
-				PaddingX(7).
-				Radius(6).
-				Row().
-				Gap(4).
-				AlignItems(ui.Center).
-				Background(pal.PrimarySoft).
-				Cursor(ui.CursorPointer)
-			wbPill.Children(func() {
-				display.Icon(c, lucide.Frame(), display.IconProps{Size: display.IconSmall}).TextColor(pal.Primary)
-				ui.Text(c, badgeText).FontSize(11.5).TextColor(pal.Primary).SingleLine()
-			})
-			if wbPill.Clicked() {
-				a.NavigateTo(state.NavTarget{Kind: state.NavWhiteboard, ID: wb.ID})
-			}
-		}
-
-		ui.Spacer(c)
-
-		if note.UpdatedAt > 0 {
-			ui.Text(c, "更新于 "+formatRelativeTime(note.UpdatedAt)).FontSize(11).TextColor(pal.TextTertiary).SingleLine()
-		}
-	})
 }
 
 func (a *App) addNoteTag(noteID, tag string) {

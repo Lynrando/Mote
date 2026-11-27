@@ -85,9 +85,21 @@ type BlockEditor struct {
 	pulseBlockID         string
 	pulseStart           time.Time
 	tocHoverSticky       bool
+	tocOpen              bool
+
+	// Optional host callback invoked when Backspace is pressed at offset 0 of the first top-level paragraph.
+	onBackspaceAtDocStart func()
 
 	clock func() time.Time
 }
+
+// EditorTopHandleGutterWidth is the horizontal width (in DIPs) reserved to the left of top-level blocks
+// for Quiet.md's floating [T ::] handle micro-capsule, exported so shell views align title and cards cleanly.
+const EditorTopHandleGutterWidth float32 = 44
+
+// EditorHorizontalPadding is the outer horizontal padding (in DIPs) of the non-compact editor canvas,
+// keeping the left-edge ≡ outline trigger completely clear of the [T ::] block handle at every viewport width.
+const EditorHorizontalPadding float32 = 48
 
 // New creates a new native GPU BlockEditor wired to deps.
 func New(deps contracts.BlockEditorDeps) *BlockEditor {
@@ -132,6 +144,12 @@ func (e *BlockEditor) activeRenderer(props contracts.BlockEditorProps) contracts
 
 // --- contracts.BlockEditorHandle implementation ---
 
+// SetOnBackspaceAtStart registers an optional callback invoked when Backspace is pressed
+// at offset 0 of the first top-level paragraph (used to support UIPrefs.BackspaceToTitle).
+func (e *BlockEditor) SetOnBackspaceAtStart(fn func()) {
+	e.onBackspaceAtDocStart = fn
+}
+
 // SetDocument loads a new Tiptap ProseMirror JSON document for noteID, clearing undo history.
 func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.noteID = noteID
@@ -148,6 +166,7 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.activeHeadingBlockID = ""
 	e.scrollTargetBlockID = ""
 	e.pulseBlockID = ""
+	e.tocOpen = false
 	e.focusedBlockID = ""
 	e.focusedAnchorBounds = ui.Rect{}
 	e.focusedCaretRect = ui.Rect{}
@@ -424,11 +443,18 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	if props.PaperWidth <= 0 {
 		paperW = float32(theme.WidthStandard)
 	}
-	padX := float32(28)
-	padY := float32(20)
+	padX := EditorHorizontalPadding
+	padTop := float32(10)
+	padBottom := float32(24)
+	useBalancedGutter := !props.Compact && !props.ReadOnly
+	paperOuterW := paperW
+	if useBalancedGutter {
+		paperOuterW = paperW + 2*EditorTopHandleGutterWidth
+	}
 	if props.Compact {
 		padX = 10
-		padY = 8
+		padTop = 8
+		padBottom = 8
 	}
 
 	root.Children(func() {
@@ -447,7 +473,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 			}
 		}
 		sc.Children(func() {
-			outer := ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(padY, padX).MinHeight(minOuterH)
+			outer := ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(padTop, padX, padBottom, padX).MinHeight(minOuterH)
 			outer.Children(func() {
 				bindBlankClick := func(el ui.Element) {
 					el.Cursor(ui.CursorText).HandleInput(func(ev ui.InputEvent) bool {
@@ -461,8 +487,8 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 
 				sideW := float32(0)
 				if !props.Compact {
-					if availW := sc.Bounds().W - 2*padX; availW > paperW+8 {
-						sideW = (availW - paperW) / 2
+					if availW := sc.Bounds().W - 2*padX; availW > paperOuterW+8 {
+						sideW = (availW - paperOuterW) / 2
 					}
 				}
 
@@ -473,7 +499,10 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 					}
 					paper := ui.Column(c).Key("editor-paper").Grow(1).Shrink(1).MinWidth(0)
 					if !props.Compact {
-						paper.MaxWidth(paperW)
+						paper.MaxWidth(paperOuterW)
+						if useBalancedGutter {
+							paper.PaddingEnd(EditorTopHandleGutterWidth)
+						}
 					}
 					paper.Children(func() {
 						e.renderBlockList(c, &e.doc.Blocks, props, p, 0)
@@ -489,7 +518,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 			})
 		})
 
-		// Right-edge minimal FloatingToc (automatically hidden in Compact mode or <2 headings)
+		// Left-edge minimal ≡ FloatingToc trigger & quiet outline popover (hidden in Compact mode or zero headings)
 		e.renderFloatingToc(c, props, p)
 	})
 
@@ -592,6 +621,10 @@ func (e *BlockEditor) dismissOverlays() bool {
 	}
 	if e.find.open {
 		e.closeFindReplace()
+		dismissed = true
+	}
+	if e.tocOpen {
+		e.tocOpen = false
 		dismissed = true
 	}
 	return dismissed
