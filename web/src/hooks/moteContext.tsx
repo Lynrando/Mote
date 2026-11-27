@@ -27,6 +27,8 @@ export interface MoteContextValue {
   refreshWorkspace: () => Promise<void>;
   markLocalNoteWrite: (noteId: string) => void;
   isRecentLocalNoteWrite: (noteId: string) => boolean;
+  markLocalWhiteboardWrite: (whiteboardId: string) => void;
+  isRecentLocalWhiteboardWrite: (whiteboardId: string) => boolean;
   lastEvent: ServerChangeEvent | null;
   eventVersion: number;
   pushToast: (toast: Omit<ToastItem, 'id'>) => void;

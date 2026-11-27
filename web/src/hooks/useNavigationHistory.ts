@@ -3,6 +3,7 @@ import { navTargetEquals, type NavTarget } from '../components/types';
 
 export type NavigationHistoryEntry =
   | { kind: 'note'; noteId: string; navTarget: NavTarget }
+  | { kind: 'whiteboard'; whiteboardId: string; navTarget: NavTarget }
   | { kind: 'view'; navTarget: NavTarget };
 
 export interface NavigationHistoryState {
@@ -18,6 +19,9 @@ export function historyEntryEquals(a: NavigationHistoryEntry, b: NavigationHisto
   if (a.kind !== b.kind) return false;
   if (a.kind === 'note' && b.kind === 'note') {
     return a.noteId === b.noteId;
+  }
+  if (a.kind === 'whiteboard' && b.kind === 'whiteboard') {
+    return a.whiteboardId === b.whiteboardId;
   }
   return navTargetEquals(a.navTarget, b.navTarget);
 }

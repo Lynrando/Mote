@@ -31,6 +31,7 @@ import { NoteLink, NoteLinkRuntimeContext } from './extensions/noteLink';
 import { PasteSanitizer } from './extensions/pasteSanitizer';
 import { SlashCommand } from './extensions/slashCommand';
 import { createToggleExtensions } from './extensions/toggleHeading';
+import { MoteWhiteboard, WhiteboardBlockRuntimeContext } from './extensions/whiteboardBlock';
 import { findHeadingByAnchor, scrollToHeadingAtPos } from './headingAnchor';
 import { extractEditorProjection } from './projection';
 import type { EditorContentChange, NoteEditorProps } from './types';
@@ -81,6 +82,10 @@ export function NoteEditor({
   fetchNoteHeadings,
   onFetchExternalImage,
   showToc = true,
+  whiteboardsById,
+  onCreateWhiteboard,
+  onOpenWhiteboardModal,
+  onExportWhiteboardSvg,
 }: NoteEditorProps) {
   const [focused, setFocused] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -117,6 +122,8 @@ export function NoteEditor({
     onCreateAndLinkNote,
     fetchNoteHeadings,
     onFetchExternalImage,
+    onCreateWhiteboard,
+    onOpenWhiteboardModal,
   });
   propsRef.current = {
     noteId,
@@ -140,6 +147,8 @@ export function NoteEditor({
     onCreateAndLinkNote,
     fetchNoteHeadings,
     onFetchExternalImage,
+    onCreateWhiteboard,
+    onOpenWhiteboardModal,
   };
 
   const noteLinkRuntimeValue = useMemo(
@@ -151,6 +160,15 @@ export function NoteEditor({
       fetchNoteHeadings,
     }),
     [linkableNotes, currentFolderId, onOpenNoteLink, onCreateAndLinkNote, fetchNoteHeadings],
+  );
+
+  const whiteboardRuntimeValue = useMemo(
+    () => ({
+      whiteboardsById,
+      onOpenWhiteboardModal,
+      onExportWhiteboardSvg,
+    }),
+    [whiteboardsById, onOpenWhiteboardModal, onExportWhiteboardSvg],
   );
 
   const showNotice = useCallback((message: string) => {
@@ -293,6 +311,7 @@ export function NoteEditor({
       MoteAttachment.configure({
         getResolveBlobUrl: () => propsRef.current.resolveBlobUrl,
       }),
+      MoteWhiteboard,
       Placeholder.configure({
         placeholder: ({ node, pos, editor: ed }) => {
           if (ed.isEmpty && pos === 0) return placeholder;
@@ -358,6 +377,8 @@ export function NoteEditor({
         getTemplates: () => propsRef.current.templates,
         getOnApplyTemplate: () => propsRef.current.onApplyTemplate,
         getOnInsertTemplate: () => propsRef.current.onInsertTemplate,
+        getOnCreateWhiteboard: () => propsRef.current.onCreateWhiteboard,
+        getOnOpenWhiteboardModal: () => propsRef.current.onOpenWhiteboardModal,
         getOnNotice: () => showNotice,
       }),
     ],
@@ -600,7 +621,9 @@ export function NoteEditor({
         {editor && !compact && !readOnly && <ScopedDragHandle editor={editor} />}
         {editor && !readOnly && <EditorBubbleMenu editor={editor} />}
         <NoteLinkRuntimeContext.Provider value={noteLinkRuntimeValue}>
-          <EditorContent editor={editor} className="mote-editor-content" />
+          <WhiteboardBlockRuntimeContext.Provider value={whiteboardRuntimeValue}>
+            <EditorContent editor={editor} className="mote-editor-content" />
+          </WhiteboardBlockRuntimeContext.Provider>
         </NoteLinkRuntimeContext.Provider>
       </div>
 

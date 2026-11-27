@@ -97,6 +97,18 @@ export function ShortcutsModal({
           { label: '目录右键快捷菜单', keys: ['右键目录'] },
         ],
       },
+      {
+        title: '无限白板（Mote Canvas）',
+        items: [
+          { label: '选择 / 抓手 / 画笔', keys: ['V / H / P'] },
+          { label: '矩形 / 椭圆 / 菱形 / 便签', keys: ['R / O / D / S'] },
+          { label: '箭头 / 文本 / 画框 / 图片 / 笔记卡', keys: ['A / T / F / I / N'] },
+          { label: '平移画布 / 缩放画布', keys: ['Space+拖拽'], altKeys: [mod, '滚轮'] },
+          { label: '适应画布内容 / 重置 100%', keys: ['⇧', '1'], altKeys: [mod, '0'] },
+          { label: '撤销 / 重做 / 创建副本', keys: [mod, 'Z'], altKeys: [mod, 'D'] },
+          { label: '行内编辑文字 / 跳转笔记卡', keys: ['双击元素'] },
+        ],
+      },
     ];
 
     const right: ShortcutGroup[] = [

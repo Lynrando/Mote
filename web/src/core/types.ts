@@ -153,6 +153,23 @@ export interface TagSummary {
   count: number;
 }
 
+export interface WhiteboardSummary {
+  id: string;
+  folder_id: string | null;
+  title: string;
+  thumbnail_svg: string;
+  pinned: boolean;
+  is_embedded: boolean;
+  element_count: number;
+  created_at: number;
+  updated_at: number;
+  deleted_at: number | null;
+}
+
+export interface WhiteboardRecord extends WhiteboardSummary {
+  scene_json: Record<string, unknown>;
+}
+
 export interface WorkspaceSnapshot {
   folders: FolderRecord[];
   databases: DatabaseRecord[];
@@ -163,6 +180,7 @@ export interface WorkspaceSnapshot {
   tags: TagSummary[];
   templates?: TemplateRecord[];
   backlink_counts?: Record<string, number>;
+  whiteboards?: WhiteboardSummary[];
 }
 
 export interface ServerMeta {
@@ -243,6 +261,7 @@ export interface ServerChangeEvent {
     | 'property_value'
     | 'view'
     | 'template'
+    | 'whiteboard'
     | 'desktop_settings'
     | string;
   id: string;
