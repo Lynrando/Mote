@@ -5,18 +5,23 @@ import type {
   CreateFolderInput,
   CreateNoteInput,
   CreatePropertyInput,
+  CreateTemplateInput,
   CreateViewInput,
+  InstantiateTemplateInput,
   MoteApi,
   PatchFolderInput,
   PatchNoteInput,
   PatchPropertyInput,
+  PatchTemplateInput,
   PatchViewInput,
+  SaveNoteAsTemplateInput,
 } from './api/client';
 import {
   SYS_DEFAULT_DATABASE_ID,
   SYS_DEFAULT_DATABASE_NAME,
   SYS_PROP_TAGS_ID,
   SYS_PROP_TAGS_NAME,
+  encodeScalarValue,
   normalizeTagLabel,
   type DatabaseRecord,
   type FolderRecord,
@@ -28,6 +33,9 @@ import {
   type SearchResult,
   type ServerChangeEvent,
   type ServerMeta,
+  type TemplatePropertyDraft,
+  type TemplateRecord,
+  type TemplateScope,
   type UploadedBlobResponse,
   type ViewRecord,
   type WorkspaceSnapshot,
@@ -57,8 +65,10 @@ class MockMoteApi implements MoteApi {
     },
   ];
   views: ViewRecord[] = [];
+  templates: TemplateRecord[] = [];
   notes = new Map<string, NoteDetail>();
   propertyValues = new Map<string, NotePropertyValueRecord>();
+  instantiateCalls: Array<{ id: string; input: InstantiateTemplateInput }> = [];
 
   private nextId(prefix: string): string {
     return `${prefix}-${++this.seq}`;
@@ -128,6 +138,7 @@ class MockMoteApi implements MoteApi {
       notes: summaries,
       property_values: Array.from(this.propertyValues.values()).map((pv) => ({ ...pv })),
       tags,
+      templates: this.templates.filter((t) => t.deleted_at === null).map((t) => structuredClone(t)),
     };
   }
 
@@ -398,6 +409,131 @@ class MockMoteApi implements MoteApi {
   async deleteView(id: string): Promise<void> {
     const v = this.views.find((x) => x.id === id);
     if (v) v.deleted_at = Date.now();
+  }
+
+  async listTemplates(scope?: TemplateScope): Promise<TemplateRecord[]> {
+    return this.templates
+      .filter((t) => {
+        if (t.deleted_at !== null) return false;
+        if (!scope || scope === 'any') return true;
+        return t.scope === scope || t.scope === 'any';
+      })
+      .map((t) => structuredClone(t));
+  }
+
+  async getTemplate(id: string): Promise<TemplateRecord> {
+    const tpl = this.templates.find((t) => t.id === id && t.deleted_at === null);
+    if (!tpl) throw new Error('Template not found');
+    return structuredClone(tpl);
+  }
+
+  async createTemplate(input: CreateTemplateInput): Promise<TemplateRecord> {
+    const now = Date.now() + ++this.seq;
+    const tpl: TemplateRecord = {
+      id: this.nextId('tpl'),
+      name: input.name,
+      icon: input.icon ?? '',
+      description: input.description ?? '',
+      scope: input.scope ?? 'any',
+      title_pattern: input.title_pattern ?? '',
+      content_json:
+        (input.content_json as Record<string, unknown> | undefined) ??
+        (input.content
+          ? { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: input.content }] }] }
+          : { type: 'doc', content: [{ type: 'paragraph' }] }),
+      tags: [...(input.tags ?? [])],
+      properties: structuredClone(input.properties ?? {}),
+      sort_order: input.sort_order ?? `a${this.seq}`,
+      created_at: now,
+      updated_at: now,
+      deleted_at: null,
+    };
+    this.templates.push(tpl);
+    return structuredClone(tpl);
+  }
+
+  async saveNoteAsTemplate(input: SaveNoteAsTemplateInput): Promise<TemplateRecord> {
+    const src = this.notes.get(input.from_note_id);
+    if (!src) throw new Error('Note not found');
+    const props: Record<string, TemplatePropertyDraft> = {};
+    for (const pv of this.propertyValues.values()) {
+      if (pv.note_id === src.id && pv.property_id !== SYS_PROP_TAGS_ID && pv.deleted_at === null) {
+        props[pv.property_id] = { value_type: pv.value_type, value_json: pv.value_json };
+      }
+    }
+    return this.createTemplate({
+      name: input.name || src.title || '未命名模板',
+      icon: input.icon ?? '📝',
+      description: input.description ?? '',
+      scope: input.scope ?? 'any',
+      title_pattern: input.title_pattern ?? src.title,
+      content_json: (src.content_json as Record<string, unknown>) ?? {
+        type: 'doc',
+        content: [{ type: 'paragraph' }],
+      },
+      tags: [...src.tags],
+      properties: props,
+    });
+  }
+
+  async updateTemplate(id: string, input: PatchTemplateInput): Promise<TemplateRecord> {
+    const tpl = this.templates.find((t) => t.id === id);
+    if (!tpl) throw new Error('Template not found');
+    if (input.name !== undefined) tpl.name = input.name;
+    if (input.icon !== undefined) tpl.icon = input.icon;
+    if (input.description !== undefined) tpl.description = input.description;
+    if (input.scope !== undefined) tpl.scope = input.scope;
+    if (input.title_pattern !== undefined) tpl.title_pattern = input.title_pattern;
+    if (input.content_json !== undefined && input.content_json) {
+      tpl.content_json = structuredClone(input.content_json as Record<string, unknown>);
+    }
+    if (input.tags !== undefined) tpl.tags = [...input.tags];
+    if (input.properties !== undefined) tpl.properties = structuredClone(input.properties);
+    if (input.sort_order !== undefined) tpl.sort_order = input.sort_order;
+    tpl.updated_at = Date.now() + ++this.seq;
+    return structuredClone(tpl);
+  }
+
+  async deleteTemplate(id: string): Promise<void> {
+    const tpl = this.templates.find((t) => t.id === id);
+    if (tpl) tpl.deleted_at = Date.now();
+  }
+
+  async instantiateTemplate(id: string, input: InstantiateTemplateInput): Promise<NoteDetail> {
+    this.instantiateCalls.push({ id, input: structuredClone(input) });
+    const tpl = this.templates.find((t) => t.id === id && t.deleted_at === null);
+    if (!tpl) throw new Error('Template not found');
+
+    if (input.target === 'database') {
+      await this.enableDatabase();
+    }
+
+    const replaceVars = (str: string) =>
+      str
+        .replace(/\{\{date\}\}/g, '2026-11-27')
+        .replace(/\{\{time\}\}/g, '10:30')
+        .replace(/\{\{datetime\}\}/g, '2026-11-27 10:30')
+        .replace(/\{\{weekday\}\}/g, '周五');
+
+    const title = input.title ?? replaceVars(tpl.title_pattern || tpl.name);
+    const mergedTags = Array.from(new Set([...tpl.tags, ...(input.extra_tags ?? [])]));
+    const created = await this.createNote({
+      title,
+      content_json: structuredClone(tpl.content_json) as NoteDetail['content_json'],
+      folder_id: input.target === 'database' ? null : input.folder_id ?? null,
+      database_id: input.target === 'database' ? SYS_DEFAULT_DATABASE_ID : null,
+      tags: mergedTags,
+    });
+
+    const mergedProps: Record<string, TemplatePropertyDraft> = {
+      ...tpl.properties,
+      ...(input.extra_properties ?? {}),
+    };
+    for (const [propId, draft] of Object.entries(mergedProps)) {
+      await this.setNoteProperty(created.id, propId, draft.value_type, draft.value_json);
+    }
+
+    return this.getNote(created.id);
   }
 
   async searchNotes(q: string): Promise<SearchResult[]> {
@@ -759,5 +895,271 @@ describe('Mote Quiet.md Desktop App', () => {
       expect(grid.textContent).toContain('高优先级项目');
       expect(grid.textContent).not.toContain('日常随想');
     });
+  });
+
+  it('creates a normal note from template dropdown on Home/Folder and respects template scope', async () => {
+    const api = new MockMoteApi();
+    const folder = await api.createFolder({ name: '产品周会' });
+    const noteTpl = await api.createTemplate({
+      name: '会议纪要',
+      icon: '📝',
+      description: '议程与待办模板',
+      scope: 'any',
+      title_pattern: '{{date}} 会议纪要',
+      content: '会议核心议题',
+      tags: ['会议'],
+    });
+    const dbOnlyTpl = await api.createTemplate({
+      name: '仅数据表任务',
+      icon: '📋',
+      scope: 'database',
+      title_pattern: '任务条目',
+    });
+
+    render(<App api={api} />);
+
+    // Enter folder first
+    fireEvent.click(await screen.findByTestId(`folder-stack-card-${folder.id}`));
+
+    // Open template dropdown beside + 写新文档
+    fireEvent.click(await screen.findByTestId('new-note-template-menu-btn'));
+    const dropdown = await screen.findByTestId('home-template-dropdown');
+    expect(within(dropdown).getByText('空白文档')).toBeTruthy();
+    expect(within(dropdown).getByTestId(`home-template-item-${noteTpl.id}`)).toBeTruthy();
+    expect(within(dropdown).queryByTestId(`home-template-item-${dbOnlyTpl.id}`)).toBeNull();
+
+    // Instantiate note template inside current folder
+    fireEvent.click(within(dropdown).getByTestId(`home-template-item-${noteTpl.id}`));
+
+    const titleInput = (await screen.findByTestId('canvas-title-input')) as HTMLInputElement;
+    expect(titleInput.value).toBe('2026-11-27 会议纪要');
+    expect(api.instantiateCalls).toHaveLength(1);
+    expect(api.instantiateCalls[0]).toEqual({
+      id: noteTpl.id,
+      input: {
+        target: 'note',
+        folder_id: folder.id,
+        title: undefined,
+        extra_tags: undefined,
+        extra_properties: undefined,
+      },
+    });
+    // Created note lives inside the folder with template tag applied
+    const createdNote = Array.from(api.notes.values())[0];
+    expect(createdNote?.folder_id).toBe(folder.id);
+    expect(createdNote?.tags).toContain('会议');
+  });
+
+  it('creates a database note from DatabaseView template dropdown with active view filter pre-fill', async () => {
+    const api = new MockMoteApi();
+    await api.enableDatabase();
+    const statusProp = await api.createProperty({
+      database_id: SYS_DEFAULT_DATABASE_ID,
+      name: '状态',
+      type: 'select',
+      config: {
+        options: {
+          opt_doing: { id: 'opt_doing', label: '进行中', color: 'blue', order: 'a0' },
+          opt_done: { id: 'opt_done', label: '已完成', color: 'emerald', order: 'a1' },
+        },
+      },
+    });
+    const savedView = await api.createView({
+      database_id: SYS_DEFAULT_DATABASE_ID,
+      name: '进行中视图',
+      view_type: 'table',
+      filter: {
+        scope: { kind: 'database', id: SYS_DEFAULT_DATABASE_ID },
+        conditions: [{ field: statusProp.id, op: 'eq', value: 'opt_doing' }],
+      },
+      sort: [],
+    });
+    const dbTpl = await api.createTemplate({
+      name: '需求卡片',
+      icon: '📐',
+      scope: 'database',
+      title_pattern: '{{date}} 需求评审',
+    });
+    const noteOnlyTpl = await api.createTemplate({
+      name: '纯普通随记',
+      icon: '✍️',
+      scope: 'note',
+      title_pattern: '随记',
+    });
+
+    render(<App api={api} />);
+
+    // Open saved filtered database view from sidebar
+    fireEvent.click(await screen.findByText('进行中视图'));
+    await screen.findByTestId('database-view');
+
+    // Open template dropdown beside + 新建
+    fireEvent.click(screen.getByTestId('db-template-menu-btn'));
+    const dropdown = await screen.findByTestId('db-template-dropdown');
+    expect(within(dropdown).getByTestId(`db-template-item-${dbTpl.id}`)).toBeTruthy();
+    expect(within(dropdown).queryByTestId(`db-template-item-${noteOnlyTpl.id}`)).toBeNull();
+
+    // Instantiate from template -> must pass target: 'database' and prefilled extra_properties
+    fireEvent.click(within(dropdown).getByTestId(`db-template-item-${dbTpl.id}`));
+
+    const titleInput = (await screen.findByTestId('canvas-title-input')) as HTMLInputElement;
+    expect(titleInput.value).toBe('2026-11-27 需求评审');
+    expect(api.instantiateCalls).toHaveLength(1);
+    expect(api.instantiateCalls[0]?.id).toBe(dbTpl.id);
+    expect(api.instantiateCalls[0]?.input.target).toBe('database');
+    expect(api.instantiateCalls[0]?.input.extra_properties).toEqual({
+      [statusProp.id]: {
+        value_type: 'select',
+        value_json: encodeScalarValue('select', 'opt_doing'),
+      },
+    });
+
+    const createdNote = Array.from(api.notes.values())[0]!;
+    expect(createdNote.database_id).toBe(SYS_DEFAULT_DATABASE_ID);
+    expect(api.propertyValues.get(`${createdNote.id}:${statusProp.id}`)?.value_json).toBe(
+      encodeScalarValue('select', 'opt_doing'),
+    );
+    expect(savedView.id).toBeTruthy();
+  });
+
+  it('saves an existing note as a template from NoteCanvas overflow menu', async () => {
+    const api = new MockMoteApi();
+    const note = await api.createNote({
+      title: '季度复盘框架',
+      content: '目标达成情况与下季规划',
+      tags: ['复盘'],
+    });
+
+    render(<App api={api} />);
+
+    fireEvent.click(await screen.findByTestId(`note-paper-card-${note.id}`));
+    await screen.findByTestId('note-canvas-topbar');
+
+    // Open … menu and choose 存为模板
+    fireEvent.click(screen.getByTestId('canvas-more-btn'));
+    fireEvent.click(await screen.findByTestId('canvas-save-as-template-btn'));
+
+    const modal = await screen.findByTestId('save-as-template-modal');
+    const nameInput = within(modal).getByTestId('save-template-name-input') as HTMLInputElement;
+    expect(nameInput.value).toBe('季度复盘框架');
+
+    fireEvent.change(nameInput, { target: { value: '季度复盘模板' } });
+    fireEvent.change(within(modal).getByTestId('save-template-icon-input'), {
+      target: { value: '🎯' },
+    });
+    fireEvent.change(within(modal).getByTestId('save-template-desc-input'), {
+      target: { value: '用于每季度复盘' },
+    });
+    fireEvent.click(within(modal).getByTestId('save-template-scope-note'));
+    fireEvent.click(within(modal).getByTestId('save-template-submit-btn'));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('save-as-template-modal')).toBeNull();
+      expect(api.templates).toHaveLength(1);
+    });
+    expect(api.templates[0]?.name).toBe('季度复盘模板');
+    expect(api.templates[0]?.icon).toBe('🎯');
+    expect(api.templates[0]?.description).toBe('用于每季度复盘');
+    expect(api.templates[0]?.scope).toBe('note');
+    expect(api.templates[0]?.tags).toEqual(['复盘']);
+  });
+
+  it('manages templates in TemplatesView (create, edit with variables/tags/body, instantiate to database, and delete)', async () => {
+    const api = new MockMoteApi();
+    const { container } = render(<App api={api} />);
+
+    await screen.findByTestId('documents-home-view');
+    expect(screen.queryByTestId('sidebar-database-section')).toBeNull();
+
+    // Open Templates view from sidebar entry right above Trash
+    fireEvent.click(screen.getByTestId('nav-templates'));
+    await screen.findByTestId('templates-view');
+
+    // Create a new template -> immediately opens template editor
+    fireEvent.click(screen.getByTestId('new-template-btn'));
+    await screen.findByTestId('template-editor-view');
+
+    // Edit name, insert {{date}} variable chip, add default tag, edit body in NoteEditor
+    fireEvent.change(screen.getByTestId('template-name-input'), {
+      target: { value: '技术方案模板' },
+    });
+    fireEvent.click(screen.getByTestId('insert-var-date'));
+    const patternInput = screen.getByTestId('template-title-pattern-input') as HTMLInputElement;
+    expect(patternInput.value).toContain('{{date}}');
+    fireEvent.change(patternInput, { target: { value: '{{date}} 技术方案' } });
+
+    fireEvent.click(screen.getByTestId('template-add-tag-btn'));
+    const tagInput = await screen.findByTestId('template-tag-input');
+    fireEvent.change(tagInput, { target: { value: '架构' } });
+    fireEvent.keyDown(tagInput, { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(container.querySelector('.mote-prosemirror[contenteditable="true"]')).not.toBeNull();
+    });
+    act(() => {
+      pasteTextIntoEditor(container, '背景与核心方案说明');
+    });
+
+    // Save explicitly and verify persisted
+    fireEvent.click(screen.getByTestId('template-save-btn'));
+    await waitFor(() => {
+      expect(api.templates[0]?.name).toBe('技术方案模板');
+      expect(api.templates[0]?.title_pattern).toBe('{{date}} 技术方案');
+      expect(api.templates[0]?.tags).toEqual(['架构']);
+    });
+
+    // Instantiate directly into database -> auto-enables single database and opens note
+    fireEvent.click(screen.getByTestId('template-editor-use-db-btn'));
+    const titleInput = (await screen.findByTestId('canvas-title-input')) as HTMLInputElement;
+    expect(titleInput.value).toBe('2026-11-27 技术方案');
+    await screen.findByTestId('sidebar-database-section');
+
+    // Return to TemplatesView library, verify card appears, then delete it
+    fireEvent.click(screen.getByTestId('nav-templates'));
+    const tplId = api.templates[0]!.id;
+    const card = await screen.findByTestId(`template-card-${tplId}`);
+    expect(card.textContent).toContain('技术方案模板');
+    expect(card.textContent).toContain('{{date}}');
+
+    fireEvent.click(screen.getByTestId(`template-card-delete-${tplId}`));
+    fireEvent.click(await screen.findByTestId('confirm-delete-template-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId(`template-card-${tplId}`)).toBeNull();
+    });
+  });
+
+  it('searches templates via Cmd+K and instantiates via Enter, plus refreshes on template SSE', async () => {
+    const api = new MockMoteApi();
+    render(<App api={api} />);
+
+    await screen.findByTestId('documents-home-view');
+
+    // External writer creates template and sends SSE event
+    const tpl = await api.createTemplate({
+      name: '读书笔记',
+      icon: '📚',
+      description: '摘录与感悟',
+      scope: 'any',
+      title_pattern: '《书名》读书笔记',
+    });
+    act(() => {
+      api.emitEvent({ entity: 'template', id: tpl.id, action: 'upsert' });
+    });
+
+    // Open Cmd+K and search for the template
+    fireEvent.keyDown(window, { key: 'k', metaKey: true });
+    const searchInput = await screen.findByTestId('search-modal-input');
+    fireEvent.change(searchInput, { target: { value: '读书笔记' } });
+
+    await screen.findByTestId(`search-template-note-${tpl.id}`);
+    await screen.findByTestId(`search-template-db-${tpl.id}`);
+
+    // ArrowDown to select "使用模板「读书笔记」新建数据表笔记", then Enter
+    fireEvent.keyDown(searchInput, { key: 'ArrowDown' });
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+
+    const titleInput = (await screen.findByTestId('canvas-title-input')) as HTMLInputElement;
+    expect(titleInput.value).toBe('《书名》读书笔记');
+    expect(api.instantiateCalls[0]?.input.target).toBe('database');
   });
 });

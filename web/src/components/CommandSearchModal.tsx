@@ -1,8 +1,19 @@
-import { CornerDownLeft, FileText, Folder, Home, Plus, Search, Table2, X } from 'lucide-react';
+import {
+  CornerDownLeft,
+  FileText,
+  Folder,
+  Home,
+  LayoutTemplate,
+  Plus,
+  Search,
+  Table2,
+  X,
+} from 'lucide-react';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { SYS_DEFAULT_DATABASE_ID, type SearchResult } from '../core';
+import { SYS_DEFAULT_DATABASE_ID, type SearchResult, type TemplateRecord } from '../core';
 import { useMote } from '../hooks/moteContext';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
+import type { InstantiateTemplateOptions } from './types';
 import { formatRelativeTime, getNoteDisplayTitle } from './ui/utils';
 
 interface CommandSearchModalProps {
@@ -11,7 +22,14 @@ interface CommandSearchModalProps {
   onClose: () => void;
   onSelectNote: (noteId: string) => void;
   onCreateWithTitle: (title: string) => void;
+  onInstantiateTemplate: (templateId: string, opts: InstantiateTemplateOptions) => void;
 }
+
+type SearchCommandItem =
+  | { kind: 'note'; note: SearchResult }
+  | { kind: 'template-note'; template: TemplateRecord }
+  | { kind: 'template-database'; template: TemplateRecord }
+  | { kind: 'create-blank'; title: string };
 
 function highlightMatches(text: string, query: string): ReactNode {
   const q = query.trim();
@@ -35,6 +53,7 @@ export function CommandSearchModal({
   onClose,
   onSelectNote,
   onCreateWithTitle,
+  onInstantiateTemplate,
 }: CommandSearchModalProps) {
   const { api } = useMote();
 
@@ -117,12 +136,62 @@ export function CommandSearchModal({
     return Array.from(byId.values()).slice(0, 25);
   }, [open, query, remoteHits, workspace.liveNotes, workspace.noteTagsMap]);
 
+  const matchingTemplates = useMemo<TemplateRecord[]>(() => {
+    const trimmed = query.trim();
+    if (!open || !trimmed) return [];
+    const lower = trimmed.toLowerCase();
+    const isGeneric =
+      lower === '模板' || lower === 'template' || lower === 'templates' || lower === 'tpl';
+    return workspace.templates
+      .filter((t) => {
+        if (isGeneric) return true;
+        return (
+          t.name.toLowerCase().includes(lower) ||
+          t.description.toLowerCase().includes(lower) ||
+          t.title_pattern.toLowerCase().includes(lower) ||
+          t.tags.some((tag) => tag.toLowerCase().includes(lower))
+        );
+      })
+      .slice(0, 6);
+  }, [open, query, workspace.templates]);
+
+  const templateActions = useMemo<
+    Array<Extract<SearchCommandItem, { kind: 'template-note' | 'template-database' }>>
+  >(() => {
+    const items: Array<Extract<SearchCommandItem, { kind: 'template-note' | 'template-database' }>> =
+      [];
+    for (const tpl of matchingTemplates) {
+      if (tpl.scope === 'note' || tpl.scope === 'any') {
+        items.push({ kind: 'template-note', template: tpl });
+      }
+      if (tpl.scope === 'database' || tpl.scope === 'any') {
+        items.push({ kind: 'template-database', template: tpl });
+      }
+    }
+    return items;
+  }, [matchingTemplates]);
+
   const hasQuery = query.trim().length > 0;
-  const totalItems = hasQuery ? hits.length + 1 : recentNotes.length;
+  const commandItems = useMemo<SearchCommandItem[]>(() => {
+    if (!hasQuery) return [];
+    return [
+      ...hits.map((note) => ({ kind: 'note' as const, note })),
+      ...templateActions,
+      { kind: 'create-blank' as const, title: query.trim() },
+    ];
+  }, [hasQuery, hits, templateActions, query]);
+
+  const totalItems = hasQuery ? commandItems.length : recentNotes.length;
 
   useEffect(() => {
     setSelectedIndex(0);
   }, [query]);
+
+  useEffect(() => {
+    if (totalItems > 0 && selectedIndex >= totalItems) {
+      setSelectedIndex(totalItems - 1);
+    }
+  }, [totalItems, selectedIndex]);
 
   if (!open) return null;
 
@@ -135,16 +204,22 @@ export function CommandSearchModal({
       }
       return;
     }
-    if (idx < hits.length) {
-      const hit = hits[idx];
-      if (hit) {
-        onClose();
-        onSelectNote(hit.id);
-      }
-    } else {
-      const title = query.trim();
-      onClose();
-      if (title) onCreateWithTitle(title);
+    const item = commandItems[idx];
+    if (!item) return;
+    onClose();
+    switch (item.kind) {
+      case 'note':
+        onSelectNote(item.note.id);
+        break;
+      case 'template-note':
+        onInstantiateTemplate(item.template.id, { target: 'note' });
+        break;
+      case 'template-database':
+        onInstantiateTemplate(item.template.id, { target: 'database' });
+        break;
+      case 'create-blank':
+        if (item.title) onCreateWithTitle(item.title);
+        break;
     }
   };
 
@@ -213,7 +288,7 @@ export function CommandSearchModal({
                 handleActivateIndex(selectedIndex);
               }
             }}
-            placeholder="搜索文档标题、正文或 #标签…"
+            placeholder="搜索文档、模板或 #标签…"
             aria-label="搜索笔记"
             data-testid="search-modal-input"
             className="min-w-0 flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
@@ -282,6 +357,12 @@ export function CommandSearchModal({
             )
           ) : (
             <div className="space-y-1">
+              {hits.length > 0 && templateActions.length > 0 && (
+                <div className="px-2.5 pb-0.5 pt-1 text-[11px] font-medium text-[var(--text-muted)]">
+                  文档
+                </div>
+              )}
+
               {hits.map((hit, idx) => {
                 const active = idx === selectedIndex;
                 const displayTitle = getNoteDisplayTitle(hit);
@@ -311,19 +392,87 @@ export function CommandSearchModal({
                 );
               })}
 
-              {hits.length === 0 && (
+              {templateActions.length > 0 && (
+                <div className="pt-1" data-testid="search-template-results">
+                  <div className="px-2.5 pb-1 pt-1 text-[11px] font-medium text-[var(--text-muted)]">
+                    使用模板新建
+                  </div>
+                  <div className="space-y-0.5">
+                    {templateActions.map((item, tIdx) => {
+                      const flatIdx = hits.length + tIdx;
+                      const active = flatIdx === selectedIndex;
+                      const isDb = item.kind === 'template-database';
+                      const tpl = item.template;
+                      return (
+                        <button
+                          key={`${item.kind}-${tpl.id}`}
+                          type="button"
+                          data-testid={
+                            isDb
+                              ? `search-template-db-${tpl.id}`
+                              : `search-template-note-${tpl.id}`
+                          }
+                          onMouseEnter={() => setSelectedIndex(flatIdx)}
+                          onClick={() => handleActivateIndex(flatIdx)}
+                          className={`flex w-full items-center justify-between gap-3 rounded-[10px] px-3 py-2 text-left transition-colors ${
+                            active ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]'
+                          }`}
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <span className="flex h-5 w-5 shrink-0 items-center justify-center text-sm leading-none">
+                              {tpl.icon || (
+                                <LayoutTemplate className="h-4 w-4 text-[var(--icon-primary)] opacity-60" />
+                              )}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="truncate text-sm font-medium text-[var(--text-primary)]">
+                                使用模板「
+                                {highlightMatches(tpl.name, query)}
+                                {isDb ? '」新建数据表笔记' : '」新建笔记'}
+                              </div>
+                              {tpl.description && (
+                                <div className="truncate text-xs text-[var(--text-muted)]">
+                                  {highlightMatches(tpl.description, query)}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <span className="inline-flex items-center gap-1 rounded-[6px] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+                              {isDb ? (
+                                <>
+                                  <Table2 className="h-2.5 w-2.5" />
+                                  数据表
+                                </>
+                              ) : (
+                                <>
+                                  <FileText className="h-2.5 w-2.5" />
+                                  普通笔记
+                                </>
+                              )}
+                            </span>
+                            {active && <CornerDownLeft className="h-3.5 w-3.5 opacity-60" />}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {hits.length === 0 && templateActions.length === 0 && (
                 <div className="px-3 py-4 text-center text-xs text-[var(--text-muted)]">
-                  未找到包含「{query.trim()}」的文档
+                  未找到包含「{query.trim()}」的文档或模板
                 </div>
               )}
 
               <button
                 type="button"
                 data-testid="search-create-note-btn"
-                onMouseEnter={() => setSelectedIndex(hits.length)}
-                onClick={() => handleActivateIndex(hits.length)}
+                onMouseEnter={() => setSelectedIndex(commandItems.length - 1)}
+                onClick={() => handleActivateIndex(commandItems.length - 1)}
                 className={`mt-1 flex w-full items-center justify-between rounded-[10px] border border-dashed border-[var(--border-subtle)] px-3 py-2.5 text-left text-xs transition-colors ${
-                  selectedIndex === hits.length
+                  selectedIndex === commandItems.length - 1
                     ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
                     : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
                 }`}

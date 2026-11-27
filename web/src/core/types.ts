@@ -101,6 +101,29 @@ export interface ViewRecord {
   deleted_at: number | null;
 }
 
+export type TemplateScope = 'note' | 'database' | 'any';
+
+export interface TemplatePropertyDraft {
+  value_type: PropertyType;
+  value_json: string;
+}
+
+export interface TemplateRecord {
+  id: string;
+  name: string;
+  icon: string;
+  description: string;
+  scope: TemplateScope;
+  title_pattern: string;
+  content_json: Record<string, unknown>;
+  tags: string[];
+  properties: Record<string, TemplatePropertyDraft>;
+  sort_order: string;
+  created_at: number;
+  updated_at: number;
+  deleted_at: number | null;
+}
+
 export interface TagSummary {
   id: string;
   label: string;
@@ -116,6 +139,7 @@ export interface WorkspaceSnapshot {
   notes: NoteSummary[];
   property_values: NotePropertyValueRecord[];
   tags: TagSummary[];
+  templates?: TemplateRecord[];
 }
 
 export interface ServerMeta {
@@ -147,7 +171,7 @@ export interface UploadedBlobResponse {
 }
 
 export interface ServerChangeEvent {
-  entity: 'note' | 'folder' | 'database' | 'property' | 'property_value' | 'view' | string;
+  entity: 'note' | 'folder' | 'database' | 'property' | 'property_value' | 'view' | 'template' | string;
   id: string;
   action: 'upsert' | 'delete' | string;
 }

@@ -66,6 +66,7 @@ describe('MoteApiClient & Core Helpers', () => {
     expect(ws.notes).toHaveLength(1);
     expect(ws.notes[0]?.pinned).toBe(true);
     expect(ws.notes[0]?.tags).toEqual(['focus']);
+    expect(ws.templates).toEqual([]);
 
     const detail = await client.getNote('n1');
     expect(detail.content_json?.type).toBe('doc');
@@ -93,5 +94,154 @@ describe('MoteApiClient & Core Helpers', () => {
     // Soft-deleted folder d falls back transparently to nearest live ancestor b
     expect(tree.effectiveParentMap.get('c')).toBe('b');
     expect(tree.resolveNoteFolder({ folder_id: 'd', database_id: null })).toBe('b');
+  });
+
+  it('supports template CRUD, saveNoteAsTemplate, workspace templates, and instantiateTemplate APIs', async () => {
+    const calls: Array<{ method: string; url: string; body?: unknown }> = [];
+    const sampleTpl = {
+      id: 'tpl-1',
+      name: '会议纪要',
+      icon: '📝',
+      description: '标准会议记录',
+      scope: 'any',
+      title_pattern: '{{date}} 会议纪要',
+      content_json: {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: '议程' }] }],
+      },
+      tags: ['会议'],
+      properties: {
+        p1: { value_type: 'select', value_json: '{"t":"select","v":"opt1"}' },
+      },
+      sort_order: 'a0',
+      created_at: 100,
+      updated_at: 200,
+      deleted_at: null,
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = init?.method ?? 'GET';
+      const body =
+        typeof init?.body === 'string' && init.body ? (JSON.parse(init.body) as unknown) : undefined;
+      calls.push({ method, url, body });
+
+      if (url.endsWith('/api/v1/workspace')) {
+        return new Response(
+          JSON.stringify({
+            folders: [],
+            databases: [],
+            property_definitions: [],
+            views: [],
+            notes: [],
+            property_values: [],
+            tags: [],
+            templates: [sampleTpl],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/templates?scope=database')) {
+        return new Response(JSON.stringify({ templates: [sampleTpl] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/templates/tpl-1') && method === 'GET') {
+        return new Response(JSON.stringify(sampleTpl), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/templates') && method === 'POST') {
+        return new Response(
+          JSON.stringify({ ...sampleTpl, ...(body as Record<string, unknown>), id: 'tpl-2' }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/templates/tpl-1') && method === 'PATCH') {
+        return new Response(
+          JSON.stringify({ ...sampleTpl, ...(body as Record<string, unknown>) }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/templates/tpl-1/instantiate') && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            id: 'note-from-tpl',
+            folder_id: null,
+            database_id: 'sys_default_db',
+            title: '2026-11-27 会议纪要',
+            excerpt: '议程',
+            plain_text: '议程',
+            content_json: sampleTpl.content_json,
+            cover_blob_hash: '',
+            pinned: false,
+            tags: ['会议'],
+            created_at: 300,
+            updated_at: 300,
+            deleted_at: null,
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/templates/tpl-1') && method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    const client = new MoteApiClient('http://127.0.0.1:5230');
+
+    const ws = await client.getWorkspace();
+    expect(ws.templates).toHaveLength(1);
+    expect(ws.templates?.[0]?.name).toBe('会议纪要');
+    expect(ws.templates?.[0]?.properties.p1?.value_type).toBe('select');
+
+    const dbList = await client.listTemplates('database');
+    expect(dbList).toHaveLength(1);
+
+    const fetched = await client.getTemplate('tpl-1');
+    expect(fetched.title_pattern).toBe('{{date}} 会议纪要');
+
+    const created = await client.createTemplate({ name: '读书笔记', icon: '📚', scope: 'note' });
+    expect(created.id).toBe('tpl-2');
+    expect(created.scope).toBe('note');
+
+    const savedFromNote = await client.saveNoteAsTemplate({
+      from_note_id: 'n1',
+      name: '复盘模板',
+      icon: '🎯',
+      scope: 'any',
+    });
+    expect(savedFromNote.name).toBe('复盘模板');
+    expect(calls[calls.length - 1]?.body).toEqual({
+      from_note_id: 'n1',
+      name: '复盘模板',
+      icon: '🎯',
+      scope: 'any',
+    });
+
+    const patched = await client.updateTemplate('tpl-1', {
+      name: '周会纪要',
+      title_pattern: '{{date}} {{weekday}} 周会',
+    });
+    expect(patched.name).toBe('周会纪要');
+
+    const instantiated = await client.instantiateTemplate('tpl-1', {
+      target: 'database',
+      extra_tags: ['重要'],
+      extra_properties: {
+        p2: { value_type: 'text', value_json: '{"t":"text","v":"Q4"}' },
+      },
+    });
+    expect(instantiated.id).toBe('note-from-tpl');
+    expect(instantiated.database_id).toBe('sys_default_db');
+
+    await client.deleteTemplate('tpl-1');
+    expect(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/api/v1/templates/tpl-1'))).toBe(
+      true,
+    );
   });
 });

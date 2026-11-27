@@ -1,17 +1,20 @@
 import {
+  ChevronDown,
   ChevronRight,
+  FileText,
   Folder,
   FolderInput,
   FolderPlus,
   Hash,
   LayoutGrid,
+  LayoutTemplate,
   List,
   PanelLeftOpen,
   Pin,
   Plus,
   Trash2,
 } from 'lucide-react';
-import { useMemo, useState, type DragEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import {
   SYS_PROP_TAGS_ID,
   filterAndSortNotes,
@@ -32,7 +35,7 @@ import {
   buildFilterFieldOptions,
 } from './FilterSortBar';
 import { PlacementPicker } from './PlacementPicker';
-import { DRAG_MIME_NOTE, type NavTarget } from './types';
+import { DRAG_MIME_NOTE, type InstantiateTemplateOptions, type NavTarget } from './types';
 import { formatRelativeTime, getNoteDisplayTitle, getOptionBadgeClass } from './ui/utils';
 
 interface DocumentsHomeViewProps {
@@ -49,6 +52,7 @@ interface DocumentsHomeViewProps {
     pinned?: boolean;
     tagLabel?: string;
   }) => void;
+  onInstantiateTemplate: (templateId: string, opts: InstantiateTemplateOptions) => void;
 }
 
 /**
@@ -338,6 +342,7 @@ export function DocumentsHomeView({
   onNavigate,
   onOpenNote,
   onCreateBlankNote,
+  onInstantiateTemplate,
 }: DocumentsHomeViewProps) {
   const { api, isDesktop, refreshWorkspace, pushToast } = useMote();
 
@@ -346,6 +351,26 @@ export function DocumentsHomeView({
   const [conditions, setConditions] = useState<FilterCondition[]>([]);
   const [sorts, setSorts] = useState<ViewSort[]>([{ field: 'updated_at', direction: 'desc' }]);
   const [movingNote, setMovingNote] = useState<NoteSummary | null>(null);
+  const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
+  const templateMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!templateMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (templateMenuRef.current && !templateMenuRef.current.contains(e.target as Node)) {
+        setTemplateMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setTemplateMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [templateMenuOpen]);
 
   // Quick inline folder creation from Home/Folder header
   const [creatingFolder, setCreatingFolder] = useState(false);
@@ -451,6 +476,14 @@ export function DocumentsHomeView({
     } else {
       onCreateBlankNote({ folderId: null });
     }
+  };
+
+  const handleCreateFromTemplateHere = (templateId: string) => {
+    onInstantiateTemplate(templateId, {
+      target: 'note',
+      folderId: navTarget.kind === 'folder' ? navTarget.folderId : null,
+      extraTags: navTarget.kind === 'tag' && currentTag ? [currentTag.label] : undefined,
+    });
   };
 
   const handleCreateFolderHere = async () => {
@@ -641,15 +674,104 @@ export function DocumentsHomeView({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={handleCreateNoteHere}
-            data-testid="new-note-btn"
-            className="inline-flex h-8 items-center gap-1 rounded-[10px] bg-[var(--text-primary)] px-3 text-xs font-medium text-[var(--bg-paper)] transition-opacity hover:opacity-88"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>写新文档</span>
-          </button>
+          <div ref={templateMenuRef} className="relative inline-flex items-center">
+            <button
+              type="button"
+              onClick={handleCreateNoteHere}
+              data-testid="new-note-btn"
+              className="inline-flex h-8 items-center gap-1 rounded-l-[10px] bg-[var(--text-primary)] pl-3 pr-2.5 text-xs font-medium text-[var(--bg-paper)] transition-opacity hover:opacity-88"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>写新文档</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTemplateMenuOpen((v) => !v)}
+              title="从模板新建文档"
+              aria-label="从模板新建文档"
+              aria-haspopup="menu"
+              aria-expanded={templateMenuOpen}
+              data-testid="new-note-template-menu-btn"
+              className="inline-flex h-8 w-6 items-center justify-center rounded-r-[10px] border-l border-[var(--bg-paper)]/20 bg-[var(--text-primary)] text-[var(--bg-paper)] transition-opacity hover:opacity-88"
+            >
+              <ChevronDown className="h-3.5 w-3.5 opacity-85" />
+            </button>
+
+            {templateMenuOpen && (
+              <div
+                role="menu"
+                data-testid="home-template-dropdown"
+                className="mote-popover absolute right-0 top-full z-50 mt-1.5 w-56 rounded-[12px] p-1 text-xs"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="home-menu-blank-note"
+                  onClick={() => {
+                    setTemplateMenuOpen(false);
+                    handleCreateNoteHere();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <FileText className="h-3.5 w-3.5 shrink-0 opacity-65" />
+                  <span className="truncate font-medium">空白文档</span>
+                </button>
+
+                <div className="my-1 border-t border-[var(--border-faint)]" />
+
+                {workspace.noteTemplates.length > 0 ? (
+                  <div className="max-h-60 space-y-0.5 overflow-y-auto mote-scroll">
+                    <div className="px-2.5 py-1 text-[10px] font-medium tracking-wide text-[var(--text-muted)]">
+                      从模板新建
+                    </div>
+                    {workspace.noteTemplates.map((tpl) => (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        role="menuitem"
+                        data-testid={`home-template-item-${tpl.id}`}
+                        onClick={() => {
+                          setTemplateMenuOpen(false);
+                          handleCreateFromTemplateHere(tpl.id);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      >
+                        <span className="flex h-4 w-4 shrink-0 items-center justify-center text-sm leading-none">
+                          {tpl.icon || <LayoutTemplate className="h-3.5 w-3.5 opacity-60" />}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-medium">{tpl.name}</span>
+                          {tpl.description && (
+                            <span className="block truncate text-[10px] text-[var(--text-muted)]">
+                              {tpl.description}
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="px-2.5 py-2 text-[11px] text-[var(--text-muted)]">暂无可用模板</div>
+                )}
+
+                <div className="my-1 border-t border-[var(--border-faint)]" />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="home-manage-templates-btn"
+                  onClick={() => {
+                    setTemplateMenuOpen(false);
+                    onNavigate({ kind: 'templates' });
+                  }}
+                  className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <LayoutTemplate className="h-3.5 w-3.5 shrink-0 opacity-65" />
+                  <span>管理模板…</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
