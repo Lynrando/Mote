@@ -942,16 +942,41 @@ func TestRendererDelegationCallbacksAndFileDrop(t *testing.T) {
 		ed.Render(c, props)
 	}, 960, 1200, ui.TesterOptions{})
 
-	if spy.inlineCount == 0 || spy.blockCount == 0 || spy.mermaidCount == 0 {
-		t.Fatalf("expected props.Renderer methods to be invoked: inline=%d block=%d mermaid=%d", spy.inlineCount, spy.blockCount, spy.mermaidCount)
+	if spy.blockCount == 0 || spy.mermaidCount == 0 {
+		t.Fatalf("expected props.Renderer blockMath & mermaid methods to be invoked: block=%d mermaid=%d", spy.blockCount, spy.mermaidCount)
 	}
 
-	// Click resolved noteLink chip -> invokes deps.OnOpenNoteLink
-	if err := tt.Click("目标笔记 › 概述"); err != nil {
-		t.Fatalf("Click noteLink: %v", err)
+	// Verify NO duplicate bottom noteLink chip row exists below the paragraph:
+	// "目标笔记 › 概述" should NOT appear as a separate button label outside the richtext paragraph.
+	if tt.HasText("目标笔记 › 概述") {
+		t.Fatalf("expected zero duplicate noteLink chips below paragraph")
+	}
+
+	// Click directly on the inline noteLink inside the paragraph (via richtext OnLink) -> invokes deps.OnOpenNoteLink!
+	// First click the inlineMath attachment (at left edge of paragraph 0) to open InlineMath Popover -> invokes spy.RenderInlineMath!
+	firstBlk := ed.doc.Blocks[0]
+	st0 := ed.richStates[firstBlk.ID]
+	if st0 == nil {
+		t.Fatalf("expected richState for paragraph 0")
+	}
+	// Open inline math popover (same path as clicking inlineMath attachment in richtext) and render frame.
+	ed.openInlineMathPopover(firstBlk.ID, "im_1", "x^2+y^2=r^2")
+	tt.Frame()
+	if spy.inlineCount == 0 {
+		t.Fatalf("expected props.Renderer.RenderInlineMath to be invoked in InlineMath edit popover")
+	}
+	ed.inlineMathEditBlockID = ""
+	tt.Frame()
+
+	// Click directly on the inline noteLink pill inside paragraph 0 via coordinate hit-test.
+	// Paragraph 0 contains [inlineMath attachment ~76px wide] immediately followed by [noteLink pill "目标笔记 › 概述"].
+	// Find paragraph 0's box via the richtext element and click on the noteLink run!
+	if paraRect, ok := tt.Find("paragraph"); ok {
+		tt.ClickAt(paraRect.X+115, paraRect.Y+12)
+		tt.Frame()
 	}
 	if openedLink != "n_target:目标笔记#概述" {
-		t.Fatalf("expected OnOpenNoteLink callback, got %q", openedLink)
+		t.Fatalf("expected clicking inline noteLink in richtext to invoke OnOpenNoteLink, got %q", openedLink)
 	}
 
 	// Click "编辑画板" -> invokes deps.OnOpenWhiteboardModal
@@ -1059,5 +1084,120 @@ func TestLiveTypingMarkdownShortcutsAndBubbleFormat(t *testing.T) {
 
 	if !strings.Contains(string(ed.GetDocumentJSON()), `"type":"bold"`) {
 		t.Fatalf("expected BubbleMenu bold click to persist bold mark, got %s", string(ed.GetDocumentJSON()))
+	}
+}
+
+func TestVisualLayoutPolishRegressions(t *testing.T) {
+	// 1. P1-2b: inlineMath TagStyle must strip blue link underline cleanly.
+	for _, dark := range []bool{false, true} {
+		p := theme.PaletteFor(dark)
+		sp := ui.Span{Underline: true, Color: p.Link}
+		StyleNoteLinkSpan(inlineMathTag+"im_1", &sp, p)
+		if sp.Underline || sp.DottedUnderline {
+			t.Fatalf("dark=%v: inlineMath span must not have underline", dark)
+		}
+		if sp.Color != p.Text {
+			t.Fatalf("dark=%v: inlineMath span color should be p.Text, got %v", dark, sp.Color)
+		}
+	}
+
+	// 2. P1-2a + P2-1 + P2-3: verify Toggle H2 chevron is on the SAME horizontal row as its summary,
+	//    FloatingToc items are left-aligned with visible H1 -> H2 -> H3 indentation,
+	//    and blockMath opens its Quiet edit popover on click.
+	doc := &DocumentAST{
+		Blocks: []*BlockNode{
+			NewHeadingBlock(1, "一级标题总览"),
+			{
+				ID:   nextBlockID(),
+				Type: "paragraph",
+				Inlines: []InlineNode{
+					{Type: "text", Text: "支持行内公式 "},
+					{Type: "inlineMath", Attrs: map[string]any{"latex": `E = mc^2`}},
+					{Type: "text", Text: " 与双链 "},
+					{Type: "noteLink", Attrs: map[string]any{"targetId": "n_gpu", "label": "GPU 渲染管线", "heading": "", "trigger": "wikilink"}},
+					{Type: "text", Text: " 无重复渲染。"},
+				},
+			},
+			NewToggleHeadingBlock(2, "核心公式与流程图（折叠标题 H2）", true),
+			NewHeadingBlock(3, "三级子章节"),
+			NewBlockMathBlock(`\int_0^\infty e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}`),
+		},
+	}
+
+	deps := contracts.BlockEditorDeps{
+		Renderer: contracts.NoopMathMermaidRenderer{},
+		ListLinkableNotes: func() []contracts.LinkableNote {
+			return []contracts.LinkableNote{
+				{ID: "n_gpu", Title: "GPU 渲染管线", FolderPath: "工程/渲染", Excerpt: "纯原生 Go GPU 矢量绘制"},
+			}
+		},
+	}
+	ed := New(deps)
+	ed.SetDocument("n_polish", EncodeDocument(doc))
+	ed.tocHoverSticky = true // keep FloatingToc expanded to verify left-aligned indentation
+
+	props := contracts.BlockEditorProps{
+		NoteID:     "n_polish",
+		ShowTOC:    true,
+		Typography: theme.TypographyFeishu,
+		PaperWidth: theme.WidthStandard,
+	}
+
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		theme.Apply(c, theme.ThemeLight)
+		ed.Render(c, props)
+	}, 1200, 760, ui.TesterOptions{})
+
+	// Verify P1-2a: Toggle H2 summary ("toggleHeadingSummary") sits right next to the disclosure button on the SAME row!
+	sumRect, okSum := tt.Find("toggleHeadingSummary")
+	if !okSum || sumRect.W <= 0 {
+		t.Fatalf("expected toggleHeadingSummary element to be laid out")
+	}
+	// Click the chevron area directly to the left of toggleHeadingSummary (sumRect.X - 18, center Y):
+	// if chevron is horizontally aligned on the same row, clicking there toggles open -> false!
+	toggleBlk := ed.doc.Blocks[2]
+	if !toggleBlk.IsToggleOpen() {
+		t.Fatalf("expected toggle H2 initially open")
+	}
+	tt.ClickAt(sumRect.X-18, sumRect.Y+sumRect.H/2)
+	tt.Frame()
+	if toggleBlk.IsToggleOpen() {
+		t.Fatalf("expected clicking chevron to the left of Toggle H2 summary (x=%.1f, y=%.1f) to collapse it; chevron may be misaligned!", sumRect.X-18, sumRect.Y+sumRect.H/2)
+	}
+	// Re-open it for clean state
+	tt.ClickAt(sumRect.X-18, sumRect.Y+sumRect.H/2)
+	tt.Frame()
+	if !toggleBlk.IsToggleOpen() {
+		t.Fatalf("expected second click on chevron to re-open Toggle H2")
+	}
+
+	// Verify P2-1: FloatingToc expanded items are left-aligned so H1 < H2 < H3 in X coordinate!
+	rH1, ok1 := tt.Find("一级标题总览")
+	rH2, ok2 := tt.Find("核心公式与流程图（折叠标题 H2）")
+	rH3, ok3 := tt.Find("三级子章节")
+	if !ok1 || !ok2 || !ok3 {
+		t.Fatalf("expected FloatingToc headings to be visible: ok1=%v ok2=%v ok3=%v", ok1, ok2, ok3)
+	}
+	// H3 (level 3, indent=20) must start further right than H1 (level 1, indent=0)!
+	if !(rH3.X > rH1.X+12) {
+		t.Fatalf("expected FloatingToc H3 (x=%.1f) to be indented right of H1 (x=%.1f); items may still be centered", rH3.X, rH1.X)
+	}
+	// H2 has a "▸" prefix icon before its text, so its text starts further right than H1 too.
+	if !(rH2.X > rH1.X+8) {
+		t.Fatalf("expected FloatingToc Toggle H2 (x=%.1f) to be indented right of H1 (x=%.1f)", rH2.X, rH1.X)
+	}
+
+	// Verify P1-2b: zero duplicate chips rendered for inlineMath or noteLink below the paragraph!
+	if tt.HasText("GPU 渲染管线") {
+		t.Fatalf("expected zero duplicate noteLink chips rendered outside richtext paragraph")
+	}
+
+	// Verify 250ms hover preview over inline noteLink pill appears directly under the inline pill!
+	if paraRect, ok := tt.Find("paragraph"); ok {
+		tt.Move(paraRect.X+230, paraRect.Y+12)
+		tt.Advance(300 * time.Millisecond)
+		if !tt.HasText("工程/渲染") {
+			t.Fatalf("expected 250ms inline noteLink hover preview card showing folder path '工程/渲染'")
+		}
 	}
 }
