@@ -149,9 +149,20 @@ type NoteLink struct {
 	CreatedAt    int64  `json:"created_at"`
 }
 
+// NoteRevision represents a point-in-time local version snapshot of a note.
+type NoteRevision struct {
+	ID          string          `json:"id"`
+	NoteID      string          `json:"note_id"`
+	Title       string          `json:"title"`
+	ContentJSON json.RawMessage `json:"content_json"`
+	PlainText   string          `json:"plain_text"`
+	Reason      string          `json:"reason"` // auto | manual | before_restore
+	CreatedAt   int64           `json:"created_at"`
+}
+
 // ChangeEvent is the real-time notification payload published on GET /api/v1/events (SSE).
 type ChangeEvent struct {
-	Entity string `json:"entity"` // note | folder | database | property | property_value | view | blob | template
+	Entity string `json:"entity"` // note | folder | database | property | property_value | view | blob | template | desktop_settings
 	ID     string `json:"id"`
 	Action string `json:"action"` // upsert | delete
 }

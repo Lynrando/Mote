@@ -272,6 +272,18 @@ func (s *SQLStore) GetBacklinkCounts(ctx context.Context) (map[string]int, error
 	return counts, rows.Err()
 }
 
+func (s *SQLStore) ListNoteRevisions(ctx context.Context, noteID string, limit int) ([]model.NoteRevision, error) {
+	return listNoteRevisions(ctx, s.reader, noteID, limit)
+}
+
+func (s *SQLStore) GetNoteRevision(ctx context.Context, noteID, revID string) (*model.NoteRevision, error) {
+	return getNoteRevision(ctx, s.reader, noteID, revID)
+}
+
+func (s *SQLStore) GetLatestNoteRevision(ctx context.Context, noteID string) (*model.NoteRevision, error) {
+	return getLatestNoteRevision(ctx, s.reader, noteID)
+}
+
 // --- Transaction implementation ---
 
 type sqlTx struct {
@@ -443,6 +455,9 @@ func (t *sqlTx) DeleteNoteRow(ctx context.Context, id string) error {
 	if _, err := t.tx.ExecContext(ctx, `DELETE FROM note_links WHERE source_note_id = ? OR target_note_id = ?`, id, id); err != nil {
 		return err
 	}
+	if _, err := t.tx.ExecContext(ctx, `DELETE FROM note_revisions WHERE note_id = ?`, id); err != nil {
+		return err
+	}
 	_, err := t.tx.ExecContext(ctx, `DELETE FROM notes WHERE id = ?`, id)
 	return err
 }
@@ -604,6 +619,120 @@ func (t *sqlTx) ReplaceNoteLinks(ctx context.Context, sourceNoteID string, links
 func (t *sqlTx) DeleteNoteLinksByNote(ctx context.Context, noteID string) error {
 	_, err := t.tx.ExecContext(ctx, `DELETE FROM note_links WHERE source_note_id = ? OR target_note_id = ?`, noteID, noteID)
 	return err
+}
+
+func (t *sqlTx) GetLatestNoteRevision(ctx context.Context, noteID string) (*model.NoteRevision, error) {
+	return getLatestNoteRevision(ctx, t.tx, noteID)
+}
+
+func (t *sqlTx) InsertNoteRevision(ctx context.Context, rev model.NoteRevision) error {
+	contentStr := string(rev.ContentJSON)
+	if contentStr == "" {
+		contentStr = `{"type":"doc","content":[{"type":"paragraph"}]}`
+	}
+	reason := strings.TrimSpace(rev.Reason)
+	if reason == "" {
+		reason = "auto"
+	}
+	_, err := t.tx.ExecContext(ctx, `
+		INSERT INTO note_revisions (id, note_id, title, content_json, plain_text, reason, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+	`, rev.ID, rev.NoteID, rev.Title, contentStr, rev.PlainText, reason, rev.CreatedAt)
+	return err
+}
+
+func (t *sqlTx) PruneNoteRevisions(ctx context.Context, noteID string, keep int) error {
+	if keep <= 0 {
+		return nil
+	}
+	_, err := t.tx.ExecContext(ctx, `
+		DELETE FROM note_revisions
+		WHERE note_id = ?
+		  AND id NOT IN (
+		      SELECT id FROM note_revisions
+		      WHERE note_id = ?
+		      ORDER BY created_at DESC, id DESC
+		      LIMIT ?
+		  )
+	`, noteID, noteID, keep)
+	return err
+}
+
+func (t *sqlTx) DeleteNoteRevisionsByNote(ctx context.Context, noteID string) error {
+	_, err := t.tx.ExecContext(ctx, `DELETE FROM note_revisions WHERE note_id = ?`, noteID)
+	return err
+}
+
+func listNoteRevisions(ctx context.Context, q queryable, noteID string, limit int) ([]model.NoteRevision, error) {
+	if limit <= 0 {
+		limit = 40
+	}
+	rows, err := q.QueryContext(ctx, `
+		SELECT id, note_id, title, content_json, plain_text, reason, created_at
+		FROM note_revisions
+		WHERE note_id = ?
+		ORDER BY created_at DESC, id DESC
+		LIMIT ?
+	`, noteID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.NoteRevision
+	for rows.Next() {
+		var (
+			r          model.NoteRevision
+			contentStr string
+		)
+		if err := rows.Scan(&r.ID, &r.NoteID, &r.Title, &contentStr, &r.PlainText, &r.Reason, &r.CreatedAt); err != nil {
+			return nil, err
+		}
+		r.ContentJSON = json.RawMessage(contentStr)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func getNoteRevision(ctx context.Context, q queryable, noteID, revID string) (*model.NoteRevision, error) {
+	var (
+		r          model.NoteRevision
+		contentStr string
+	)
+	err := q.QueryRowContext(ctx, `
+		SELECT id, note_id, title, content_json, plain_text, reason, created_at
+		FROM note_revisions
+		WHERE note_id = ? AND id = ?
+	`, noteID, revID).Scan(&r.ID, &r.NoteID, &r.Title, &contentStr, &r.PlainText, &r.Reason, &r.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	r.ContentJSON = json.RawMessage(contentStr)
+	return &r, nil
+}
+
+func getLatestNoteRevision(ctx context.Context, q queryable, noteID string) (*model.NoteRevision, error) {
+	var (
+		r          model.NoteRevision
+		contentStr string
+	)
+	err := q.QueryRowContext(ctx, `
+		SELECT id, note_id, title, content_json, plain_text, reason, created_at
+		FROM note_revisions
+		WHERE note_id = ?
+		ORDER BY created_at DESC, id DESC
+		LIMIT 1
+	`, noteID).Scan(&r.ID, &r.NoteID, &r.Title, &contentStr, &r.PlainText, &r.Reason, &r.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	r.ContentJSON = json.RawMessage(contentStr)
+	return &r, nil
 }
 
 func scanNoteLinks(rows *sql.Rows) ([]model.NoteLink, error) {

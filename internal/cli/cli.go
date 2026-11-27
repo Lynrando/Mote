@@ -49,7 +49,7 @@ func DefaultRunner() *Runner {
 // IsCLISubcommand reports whether cmd is a user-facing note/MCP CLI subcommand.
 func IsCLISubcommand(cmd string) bool {
 	switch cmd {
-	case "add", "append", "ls", "show", "backlinks", "search", "mv", "tag", "pin", "unpin", "rm", "restore", "folder", "template", "export", "mcp":
+	case "add", "append", "ls", "show", "backlinks", "search", "mv", "tag", "pin", "unpin", "rm", "restore", "folder", "template", "export", "import", "mcp":
 		return true
 	default:
 		return false
@@ -147,6 +147,8 @@ func (r *Runner) Run(ctx context.Context, args []string) error {
 		return r.runTemplate(ctx, opts, rest)
 	case "export":
 		return r.runExport(ctx, opts, rest)
+	case "import":
+		return r.runImport(ctx, opts, rest)
 	case "mcp":
 		return r.runMCP(ctx, opts, rest)
 	default:
@@ -884,6 +886,31 @@ func (r *Runner) runExport(ctx context.Context, opts GlobalOptions, args []strin
 		return r.writeJSON(res)
 	}
 	fmt.Fprintf(r.Out, "Exported %d notes and %d attachments to %s\n", res.NoteCount, res.BlobCount, res.OutPath)
+	return nil
+}
+
+func (r *Runner) runImport(ctx context.Context, opts GlobalOptions, args []string) error {
+	fs := flag.NewFlagSet("import", flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+	bindGlobalFlags(fs, &opts)
+
+	var folder string
+	fs.StringVar(&folder, "folder", "", "Optional target folder path or ID")
+	if err := parseInterspersed(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: mote import <path-to-md-or-dir-or-zip> [--folder <target>] [--json]")
+	}
+	res, err := ImportPath(ctx, r.clientFor(opts), fs.Arg(0), folder)
+	if err != nil {
+		return err
+	}
+	if opts.JSONOut {
+		return r.writeJSON(res)
+	}
+	fmt.Fprintf(r.Out, "Imported %d notes, %d folders, %d images, %d links resolved\n",
+		res.NotesCreated, res.FoldersCreated, res.BlobsCreated, res.LinksResolved)
 	return nil
 }
 

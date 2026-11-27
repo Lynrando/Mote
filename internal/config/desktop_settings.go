@@ -1,0 +1,204 @@
+package config
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"unicode"
+)
+
+const (
+	// DefaultQuickNoteHotkey is the default global accelerator (Option+Space on macOS, Alt+Space elsewhere).
+	DefaultQuickNoteHotkey = "Alt+Space"
+)
+
+// DesktopSettings holds persisted native desktop shell and editor integration preferences
+// stored at <data_dir>/desktop.json (default ~/.mote/desktop.json).
+type DesktopSettings struct {
+	QuickNoteHotkey    string `json:"quicknote_hotkey"`
+	HideOnClose        bool   `json:"hide_on_close"`
+	AutoLocalizeImages bool   `json:"auto_localize_images"`
+}
+
+// DesktopSettingsPatch represents a partial PATCH update to DesktopSettings.
+type DesktopSettingsPatch struct {
+	QuickNoteHotkey    *string `json:"quicknote_hotkey,omitempty"`
+	HideOnClose        *bool   `json:"hide_on_close,omitempty"`
+	AutoLocalizeImages *bool   `json:"auto_localize_images,omitempty"`
+}
+
+// DefaultDesktopSettings returns safe out-of-the-box desktop preferences.
+func DefaultDesktopSettings() DesktopSettings {
+	return DesktopSettings{
+		QuickNoteHotkey:    DefaultQuickNoteHotkey,
+		HideOnClose:        true,
+		AutoLocalizeImages: true,
+	}
+}
+
+// ValidateQuickNoteHotkey trims and validates a global accelerator string.
+func ValidateQuickNoteHotkey(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", fmt.Errorf("quicknote_hotkey cannot be empty")
+	}
+	if len(s) > 64 {
+		return "", fmt.Errorf("quicknote_hotkey is too long (max 64 characters)")
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return "", fmt.Errorf("quicknote_hotkey contains invalid control characters")
+		}
+	}
+	return s, nil
+}
+
+// DesktopSettingsStore manages thread-safe loading, atomic JSON persistence, and live change hooks
+// for DesktopSettings. Safe to use in both native MyGo desktop mode and headless `mote serve` mode.
+type DesktopSettingsStore struct {
+	mu       sync.RWMutex
+	path     string
+	settings DesktopSettings
+	onApply  func(prev, next DesktopSettings) error
+}
+
+// NewDesktopSettingsStore initializes a store backed by cfg.DesktopSettingsPath().
+// Existing settings in desktop.json are loaded if present; an explicit MOTE_QUICKNOTE_HOTKEY
+// env var or --quicknote-hotkey CLI flag overrides the loaded hotkey for the current session.
+func NewDesktopSettingsStore(cfg *Config) *DesktopSettingsStore {
+	if cfg == nil {
+		cfg = Defaults()
+	}
+	path := cfg.DesktopSettingsPath()
+	cur := DefaultDesktopSettings()
+
+	if raw, err := os.ReadFile(path); err == nil && len(raw) > 0 {
+		var disk DesktopSettings
+		// Start from defaults so newly added boolean fields default cleanly if omitted on disk.
+		disk = cur
+		if json.Unmarshal(raw, &disk) == nil {
+			if hk, err := ValidateQuickNoteHotkey(disk.QuickNoteHotkey); err == nil {
+				disk.QuickNoteHotkey = hk
+			} else {
+				disk.QuickNoteHotkey = DefaultQuickNoteHotkey
+			}
+			cur = disk
+		}
+	}
+
+	if cfg.QuickNoteHotkeyExplicit {
+		if hk, err := ValidateQuickNoteHotkey(cfg.QuickNoteHotkey); err == nil {
+			cur.QuickNoteHotkey = hk
+		}
+	} else if cur.QuickNoteHotkey == "" {
+		cur.QuickNoteHotkey = DefaultQuickNoteHotkey
+	}
+
+	return &DesktopSettingsStore{
+		path:     path,
+		settings: cur,
+	}
+}
+
+// Path returns the backing JSON file path (<data_dir>/desktop.json).
+func (s *DesktopSettingsStore) Path() string {
+	return s.path
+}
+
+// Get returns a snapshot of the current DesktopSettings.
+func (s *DesktopSettingsStore) Get() DesktopSettings {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.settings
+}
+
+// SetOnApply registers an optional hook invoked before persisting updates (e.g., to hot-swap
+// the MyGo global Quick Note shortcut). Passing nil clears the hook.
+func (s *DesktopSettingsStore) SetOnApply(fn func(prev, next DesktopSettings) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onApply = fn
+}
+
+// Update validates and applies patch, runs any live desktop hook, and atomically persists to desktop.json.
+func (s *DesktopSettingsStore) Update(patch DesktopSettingsPatch) (DesktopSettings, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	prev := s.settings
+	next := prev
+
+	if patch.QuickNoteHotkey != nil {
+		hk, err := ValidateQuickNoteHotkey(*patch.QuickNoteHotkey)
+		if err != nil {
+			return prev, err
+		}
+		next.QuickNoteHotkey = hk
+	}
+	if patch.HideOnClose != nil {
+		next.HideOnClose = *patch.HideOnClose
+	}
+	if patch.AutoLocalizeImages != nil {
+		next.AutoLocalizeImages = *patch.AutoLocalizeImages
+	}
+
+	if s.onApply != nil && next != prev {
+		if err := s.onApply(prev, next); err != nil {
+			return prev, err
+		}
+	}
+
+	if err := writeDesktopSettingsAtomic(s.path, next); err != nil {
+		// Roll back live hook if persistence fails.
+		if s.onApply != nil && next != prev {
+			_ = s.onApply(next, prev)
+		}
+		return prev, err
+	}
+
+	s.settings = next
+	return next, nil
+}
+
+func writeDesktopSettingsAtomic(path string, settings DesktopSettings) error {
+	if strings.TrimSpace(path) == "" {
+		return nil
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create settings dir: %w", err)
+	}
+	encoded, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return err
+	}
+	encoded = append(encoded, '\n')
+
+	tmp, err := os.CreateTemp(dir, ".desktop-settings-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp settings file: %w", err)
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(encoded); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}

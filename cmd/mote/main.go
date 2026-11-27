@@ -99,14 +99,16 @@ Notes CLI (targets MOTE_SERVER / --server, default http://127.0.0.1:5230):
   mote folder ls [--json] | create <name> [--parent <path|id>] [--icon ...] | rm <path|id>
   mote template ls [--scope note|database|any] [--json]
   mote export --out <backup.zip> [--include-trash] [--json]
+  mote import <path-to-md-or-dir-or-zip> [--folder <path|id>] [--json]
 
 MCP Stdio Bridge:
   mote mcp [--server <url>] [--token <token>]`)
 }
 
 type localStack struct {
-	server *server.Server
-	close  func()
+	server          *server.Server
+	desktopSettings *config.DesktopSettingsStore
+	close           func()
 }
 
 func buildLocalStack(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*localStack, error) {
@@ -130,20 +132,23 @@ func buildLocalStack(ctx context.Context, cfg *config.Config, logger *slog.Logge
 	broker := events.NewBroker()
 	blobSvc := blob.NewService(store, localStore, cfg.MaxBlobBytes(), cfg.ThumbCacheDir(), cfg.ThumbCacheMB)
 	ops := noteops.NewService(store, broker)
+	desktopSettings := config.NewDesktopSettingsStore(cfg)
 
 	srv := server.New(server.Dependencies{
-		Config:      cfg,
-		Store:       store,
-		Broker:      broker,
-		BlobService: blobSvc,
-		NoteOps:     ops,
-		DistFS:      distFS,
-		Logger:      logger,
-		Version:     version,
+		Config:          cfg,
+		Store:           store,
+		Broker:          broker,
+		BlobService:     blobSvc,
+		NoteOps:         ops,
+		DesktopSettings: desktopSettings,
+		DistFS:          distFS,
+		Logger:          logger,
+		Version:         version,
 	})
 
 	return &localStack{
-		server: srv,
+		server:          srv,
+		desktopSettings: desktopSettings,
 		close: func() {
 			_ = store.Close()
 		},
@@ -177,14 +182,16 @@ func runDesktop(args []string) error {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
 	var (
-		baseURL    string
-		onShutdown func()
+		baseURL       string
+		settingsStore *config.DesktopSettingsStore
+		onShutdown    func()
 	)
 
 	// 1. Check whether a local Mote server is already running on --addr.
 	if existingURL, ok := desktop.ProbeExistingServer(context.Background(), cfg.Addr); ok {
 		logger.Info("connecting to existing local mote server", "url", existingURL)
 		baseURL = existingURL
+		settingsStore = config.NewDesktopSettingsStore(cfg)
 	} else {
 		// 2. Start embedded local Go HTTP server in-process.
 		srvCtx, cancelSrv := context.WithCancel(context.Background())
@@ -193,6 +200,7 @@ func runDesktop(args []string) error {
 			cancelSrv()
 			return err
 		}
+		settingsStore = stack.desktopSettings
 
 		ln, err := net.Listen("tcp", cfg.Addr)
 		if err != nil {
@@ -226,9 +234,10 @@ func runDesktop(args []string) error {
 
 	// 3. Launch MyGo native desktop shell (must run on main goroutine).
 	return desktop.Run(desktop.Options{
-		BaseURL:    baseURL,
-		Version:    version,
-		Logger:     logger,
-		OnShutdown: onShutdown,
+		BaseURL:       baseURL,
+		Version:       version,
+		Logger:        logger,
+		SettingsStore: settingsStore,
+		OnShutdown:    onShutdown,
 	})
 }

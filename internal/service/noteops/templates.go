@@ -606,6 +606,9 @@ func (s *Service) InstantiateTemplate(ctx context.Context, idOrRef string, in In
 	if dbAutoEnabled {
 		s.publish("database", model.SysDefaultDatabaseID, "upsert")
 	}
+	if resolvedTitle != "" || strings.TrimSpace(plainText) != "" {
+		_, _ = s.ResolvePendingLinksForNote(ctx, noteID)
+	}
 	s.publish("note", noteID, "upsert")
 	return s.GetNote(ctx, noteID)
 }
@@ -702,54 +705,9 @@ func applyTemplatePropertiesTx(ctx context.Context, tx db.Tx, noteID string, pro
 }
 
 func templateVarReplacer(now time.Time) *strings.Replacer {
-	weekdays := [...]string{"周日", "周一", "周二", "周三", "周四", "周五", "周六"}
-	return strings.NewReplacer(
-		"{{date}}", now.Format("2006-01-02"),
-		"{{time}}", now.Format("15:04"),
-		"{{datetime}}", now.Format("2006-01-02 15:04"),
-		"{{weekday}}", weekdays[now.Weekday()],
-	)
+	return tiptap.TemplateVariableReplacer(now)
 }
 
 func substituteDocVars(docJSON []byte, replacer *strings.Replacer) ([]byte, error) {
-	norm, err := tiptap.NormalizeDocJSON(docJSON)
-	if err != nil {
-		return nil, err
-	}
-	var root any
-	if err := json.Unmarshal(norm, &root); err != nil {
-		return nil, err
-	}
-	walkSubstituteVars(root, replacer)
-	return json.Marshal(root)
-}
-
-func walkSubstituteVars(v any, replacer *strings.Replacer) {
-	switch node := v.(type) {
-	case map[string]any:
-		t, _ := node["type"].(string)
-		switch t {
-		case "text":
-			if txt, ok := node["text"].(string); ok {
-				node["text"] = replacer.Replace(txt)
-			}
-		case "noteLink":
-			if attrs, ok := node["attrs"].(map[string]any); ok {
-				for _, key := range []string{"label", "rawTarget", "heading"} {
-					if s, ok := attrs[key].(string); ok && s != "" {
-						attrs[key] = replacer.Replace(s)
-					}
-				}
-			}
-		}
-		if content, ok := node["content"].([]any); ok {
-			for _, child := range content {
-				walkSubstituteVars(child, replacer)
-			}
-		}
-	case []any:
-		for _, child := range node {
-			walkSubstituteVars(child, replacer)
-		}
-	}
+	return tiptap.ApplyTemplateReplacer(docJSON, replacer)
 }

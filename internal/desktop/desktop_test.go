@@ -1,8 +1,11 @@
 package desktop_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -50,5 +53,92 @@ func TestProbeExistingServer(t *testing.T) {
 
 	if _, ok := desktop.ProbeExistingServer(context.Background(), strings.TrimPrefix(otherTS.URL, "http://")); ok {
 		t.Fatal("expected non-mote server to return ok=false")
+	}
+}
+
+func TestTrayIconPNGAndHideOnCloseDecision(t *testing.T) {
+	iconBytes := desktop.BuildTrayIconPNG()
+	if len(iconBytes) == 0 {
+		t.Fatal("expected non-empty tray icon PNG")
+	}
+	img, err := png.Decode(bytes.NewReader(iconBytes))
+	if err != nil {
+		t.Fatalf("png.Decode tray icon: %v", err)
+	}
+	if b := img.Bounds(); b.Dx() != 32 || b.Dy() != 32 {
+		t.Fatalf("expected 32x32 tray icon, got %dx%d", b.Dx(), b.Dy())
+	}
+
+	if !desktop.ShouldHideOnClose(true, false, true, false) {
+		t.Fatal("expected hide when hideOnClose=true and tray available")
+	}
+	if !desktop.ShouldHideOnClose(true, false, false, true) {
+		t.Fatal("expected hide on macOS dock even if tray unavailable")
+	}
+	if desktop.ShouldHideOnClose(true, true, true, true) {
+		t.Fatal("must NOT hide when actively quitting")
+	}
+	if desktop.ShouldHideOnClose(false, false, true, true) {
+		t.Fatal("must NOT hide when hideOnClose=false")
+	}
+	if desktop.ShouldHideOnClose(true, false, false, false) {
+		t.Fatal("must NOT hide when neither tray nor dock is available")
+	}
+}
+
+type fakeShortcutBackend struct {
+	registered map[string]bool
+	failOn     string
+}
+
+func (f *fakeShortcutBackend) Register(acc string, _ func()) error {
+	if acc == f.failOn {
+		return errors.New("hotkey already taken")
+	}
+	f.registered[acc] = true
+	return nil
+}
+
+func (f *fakeShortcutBackend) Unregister(acc string) {
+	delete(f.registered, acc)
+}
+
+func (f *fakeShortcutBackend) UnregisterAll() {
+	clear(f.registered)
+}
+
+func TestShortcutManagerApplyAndRollback(t *testing.T) {
+	backend := &fakeShortcutBackend{
+		registered: make(map[string]bool),
+		failOn:     "Bad+Combo",
+	}
+	mgr := desktop.NewShortcutManager(backend)
+
+	if err := mgr.Apply("Alt+Space", func() {}); err != nil {
+		t.Fatalf("initial Apply: %v", err)
+	}
+	if mgr.Current() != "Alt+Space" || !backend.registered["Alt+Space"] {
+		t.Fatalf("expected Alt+Space registered, got current=%q map=%v", mgr.Current(), backend.registered)
+	}
+
+	// Failing hot-swap rolls back to previous shortcut.
+	if err := mgr.Apply("Bad+Combo", nil); err == nil {
+		t.Fatal("expected failure on Bad+Combo")
+	}
+	if mgr.Current() != "Alt+Space" || !backend.registered["Alt+Space"] {
+		t.Fatalf("expected rollback to Alt+Space, got current=%q map=%v", mgr.Current(), backend.registered)
+	}
+
+	// Successful hot-swap unregisters old and registers new.
+	if err := mgr.Apply("CmdOrCtrl+Shift+N", nil); err != nil {
+		t.Fatalf("hot-swap Apply: %v", err)
+	}
+	if mgr.Current() != "CmdOrCtrl+Shift+N" || backend.registered["Alt+Space"] || !backend.registered["CmdOrCtrl+Shift+N"] {
+		t.Fatalf("unexpected state after hot-swap: current=%q map=%v", mgr.Current(), backend.registered)
+	}
+
+	mgr.UnregisterAll()
+	if mgr.Current() != "" || len(backend.registered) != 0 {
+		t.Fatalf("expected empty state after UnregisterAll: current=%q map=%v", mgr.Current(), backend.registered)
 	}
 }

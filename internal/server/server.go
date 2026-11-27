@@ -19,27 +19,29 @@ import (
 
 // Dependencies bundles all services required to assemble the local Mote HTTP server.
 type Dependencies struct {
-	Config      *config.Config
-	Store       db.Store
-	Broker      *events.Broker
-	BlobService *blob.Service
-	NoteOps     *noteops.Service
-	DistFS      fs.FS
-	Logger      *slog.Logger
-	Version     string
+	Config          *config.Config
+	Store           db.Store
+	Broker          *events.Broker
+	BlobService     *blob.Service
+	NoteOps         *noteops.Service
+	DesktopSettings *config.DesktopSettingsStore
+	DistFS          fs.FS
+	Logger          *slog.Logger
+	Version         string
 }
 
 // Server wraps the standard net/http server, routing mux, and middleware chain.
 type Server struct {
-	cfg        *config.Config
-	store      db.Store
-	broker     *events.Broker
-	blobSvc    *blob.Service
-	noteOps    *noteops.Service
-	mcpHandler *mcp.HTTPHandler
-	distFS     fs.FS
-	logger     *slog.Logger
-	version    string
+	cfg             *config.Config
+	store           db.Store
+	broker          *events.Broker
+	blobSvc         *blob.Service
+	noteOps         *noteops.Service
+	desktopSettings *config.DesktopSettingsStore
+	mcpHandler      *mcp.HTTPHandler
+	distFS          fs.FS
+	logger          *slog.Logger
+	version         string
 
 	sseKeepaliveInterval time.Duration
 	handler              http.Handler
@@ -60,6 +62,10 @@ func New(deps Dependencies) *Server {
 	if ops == nil && deps.Store != nil {
 		ops = noteops.NewService(deps.Store, deps.Broker)
 	}
+	desktopSettings := deps.DesktopSettings
+	if desktopSettings == nil {
+		desktopSettings = config.NewDesktopSettingsStore(deps.Config)
+	}
 	var mcpHandler *mcp.HTTPHandler
 	if ops != nil {
 		mcpHandler = mcp.NewHTTPHandler(mcp.NewEngine(ops, deps.Version))
@@ -70,6 +76,7 @@ func New(deps Dependencies) *Server {
 		broker:               deps.Broker,
 		blobSvc:              deps.BlobService,
 		noteOps:              ops,
+		desktopSettings:      desktopSettings,
 		mcpHandler:           mcpHandler,
 		distFS:               deps.DistFS,
 		logger:               deps.Logger,
@@ -95,16 +102,18 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) buildHandler() http.Handler {
 	mux := http.NewServeMux()
 
-	// Health & local meta
+	// Health, local meta & desktop settings
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /readyz", s.handleReadyz)
 	mux.HandleFunc("GET /api/v1/meta", s.handleMeta)
+	mux.HandleFunc("GET /api/v1/desktop/settings", s.handleGetDesktopSettings)
+	mux.HandleFunc("PATCH /api/v1/desktop/settings", s.handlePatchDesktopSettings)
 
 	// Workspace snapshot & real-time SSE
 	mux.HandleFunc("GET /api/v1/workspace", s.handleWorkspace)
 	mux.HandleFunc("GET /api/v1/events", s.handleEventsSSE)
 
-	// Notes CRUD + append + restore + backlinks + single-note markdown export
+	// Notes CRUD + append + restore + backlinks + headings + revisions + single-note markdown export
 	mux.HandleFunc("GET /api/v1/notes", s.handleListOrSearchNotes)
 	mux.HandleFunc("POST /api/v1/notes", s.handleCreateNote)
 	mux.HandleFunc("GET /api/v1/notes/{id}", s.handleGetNote)
@@ -113,6 +122,10 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("POST /api/v1/notes/{id}/append", s.handleAppendNote)
 	mux.HandleFunc("POST /api/v1/notes/{id}/restore", s.handleRestoreNote)
 	mux.HandleFunc("GET /api/v1/notes/{id}/backlinks", s.handleGetNoteBacklinks)
+	mux.HandleFunc("GET /api/v1/notes/{id}/headings", s.handleGetNoteHeadings)
+	mux.HandleFunc("GET /api/v1/notes/{id}/revisions", s.handleListNoteRevisions)
+	mux.HandleFunc("GET /api/v1/notes/{id}/revisions/{revId}", s.handleGetNoteRevision)
+	mux.HandleFunc("POST /api/v1/notes/{id}/revisions/{revId}/restore", s.handleRestoreNoteRevision)
 	mux.HandleFunc("GET /api/v1/notes/{id}/export/md", s.handleExportNoteMD)
 
 	// Folders
@@ -147,13 +160,16 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/templates/{id}", s.handleDeleteTemplate)
 	mux.HandleFunc("POST /api/v1/templates/{id}/instantiate", s.handleInstantiateTemplate)
 
-	// Search, tags & full-workspace zip export
+	// Search, tags, export & import
 	mux.HandleFunc("GET /api/v1/search", s.handleSearch)
 	mux.HandleFunc("GET /api/v1/tags", s.handleListTags)
 	mux.HandleFunc("GET /api/v1/export/zip", s.handleExportZip)
+	mux.HandleFunc("POST /api/v1/import/zip", s.handleImportZip)
+	mux.HandleFunc("POST /api/v1/import/markdown", s.handleImportMarkdown)
 
-	// Content-addressed local blobs
+	// Content-addressed local blobs & external image localization
 	mux.HandleFunc("POST /api/v1/blobs", s.handleBlobUpload)
+	mux.HandleFunc("POST /api/v1/blobs/fetch-url", s.handleBlobFetchURL)
 	mux.HandleFunc("GET /api/v1/blobs/{sha256}", s.handleBlobGet)
 
 	// Streamable HTTP MCP endpoint
