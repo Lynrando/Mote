@@ -274,7 +274,7 @@ func buildQuietLightTokens() lobetheme.Tokens {
 	t.IconHover = ui.Hex("#1f2329")
 
 	t.Border = ui.RGBA(15, 23, 42, 0.08)
-	t.BorderSecondary = ui.RGBA(15, 23, 42, 0.05)
+	t.BorderSecondary = ui.RGBA(15, 23, 42, 0.17)
 	t.Split = ui.RGBA(15, 23, 42, 0.07)
 	t.Fill = ui.RGBA(15, 23, 42, 0.08)
 	t.FillSecondary = ui.RGBA(15, 23, 42, 0.055)
@@ -339,7 +339,7 @@ func buildQuietDarkTokens() lobetheme.Tokens {
 	t.IconHover = ui.Hex("#ececed")
 
 	t.Border = ui.RGBA(255, 255, 255, 0.09)
-	t.BorderSecondary = ui.RGBA(255, 255, 255, 0.06)
+	t.BorderSecondary = ui.RGBA(255, 255, 255, 0.21)
 	t.Split = ui.RGBA(255, 255, 255, 0.08)
 	t.Fill = ui.RGBA(255, 255, 255, 0.12)
 	t.FillSecondary = ui.RGBA(255, 255, 255, 0.08)

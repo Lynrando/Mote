@@ -128,20 +128,6 @@ func (a *App) renderTopBar(
 			a.renderTopBarNoteActions(c, pal, prefs, target.ID)
 		case state.NavWhiteboard:
 			a.renderTopBarWhiteboardActions(c, pal, target.ID)
-		case state.NavWhiteboards:
-			if action.Button(c.Key("top-new-wb"), "+ 新建白板", action.ButtonProps{
-				Variant: action.Primary,
-				Size:    lobetheme.Small,
-			}).Clicked() {
-				a.createWhiteboardAndOpen(nil)
-			}
-		case state.NavTemplates:
-			if action.Button(c.Key("top-new-tpl"), "+ 新建模板", action.ButtonProps{
-				Variant: action.Primary,
-				Size:    lobetheme.Small,
-			}).Clicked() {
-				a.openCreateTemplateModal()
-			}
 		case state.NavDatabase:
 			a.renderTopBarDatabaseActions(c, pal, snap)
 		case state.NavHome, state.NavFolder, state.NavTag:

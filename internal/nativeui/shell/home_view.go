@@ -203,8 +203,7 @@ func (a *App) renderFolderPaperStackCard(c *ui.Context, pal theme.Palette, node 
 	f := node.Info
 	dropTarget := ui.Box(c).Key("home-fstack-"+f.ID).
 		Width(220).
-		Height(138).
-		Padding(10, 10, 0, 0)
+		Height(138)
 
 	dropOver := false
 	if payload, ok := ui.DragOver[state.DragNotePayload](dropTarget); ok && payload.NoteID != "" {
@@ -216,44 +215,52 @@ func (a *App) renderFolderPaperStackCard(c *ui.Context, pal theme.Palette, node 
 	}
 
 	dropTarget.Children(func() {
-		// Layer 3 (furthest back frosted paper sheet)
-		back2Bg := pal.BgElevated.Alpha(0.58)
-		back1Bg := pal.BgElevated.Alpha(0.80)
+		// Layer 3 (furthest back frosted paper sheet, ZIndex 0)
+		back2Bg := ui.RGBA(244, 245, 247, 0.92)
+		back1Bg := ui.RGBA(250, 250, 251, 0.96)
 		if pal.Dark {
-			back2Bg = pal.BgSubtle.Alpha(0.65)
-			back1Bg = pal.BgElevated.Alpha(0.84)
+			back2Bg = ui.RGBA(34, 34, 38, 0.88)
+			back1Bg = ui.RGBA(40, 40, 44, 0.94)
 		}
 		ui.Box(c).Key("fstack-l3-"+f.ID).
 			Absolute().
-			Top(2).
+			Top(0).
 			Left(12).
-			Right(2).
-			Bottom(14).
+			Right(0).
+			Bottom(12).
+			ZIndex(0).
 			Radius(12).
 			Background(back2Bg).
-			Border(0.5, pal.Border).
+			Border(0.75, pal.Border).
 			IgnoreInput(true)
 
-		// Layer 2 (middle frosted paper sheet)
+		// Layer 2 (middle frosted paper sheet, ZIndex 1)
 		ui.Box(c).Key("fstack-l2-"+f.ID).
 			Absolute().
-			Top(6).
+			Top(5).
 			Left(6).
 			Right(6).
-			Bottom(8).
+			Bottom(6).
+			ZIndex(1).
 			Radius(12).
 			Background(back1Bg).
-			Border(0.5, pal.Border).
+			Border(0.75, pal.Border).
 			IgnoreInput(true)
 
-		// Layer 1 (top interactive paper sheet)
+		// Layer 1 (top interactive paper sheet, explicit ZIndex 2 above back sheets!)
 		topCard := ui.ButtonBase(c.Key("fstack-top-"+f.ID)).
 			Label(f.Name).
-			FillWidth().
-			Height(124).
+			Absolute().
+			Top(10).
+			Left(0).
+			Right(10).
+			Bottom(0).
+			ZIndex(2).
 			Padding(12, 14).
 			Radius(12).
 			Column().
+			Justify(ui.Start).
+			AlignItems(ui.Stretch).
 			Gap(6).
 			Background(pal.BgContainer).
 			Border(0.75, pal.BorderStrong).

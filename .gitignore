@@ -1,8 +1,3 @@
-# Web dependencies & build artifacts
-web/node_modules/
-web/dist/*
-!web/dist/.gitkeep
-
 # Runtime data & local databases
 data/
 *.db

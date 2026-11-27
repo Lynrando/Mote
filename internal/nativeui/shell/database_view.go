@@ -256,6 +256,7 @@ func (a *App) renderDatabaseTableView(
 				btn := ui.ButtonBase(c.Key(fmt.Sprintf("db-cell-title-%d-%s", rowIdx, n.ID))).
 					Label(title).
 					FillWidth().
+					Justify(ui.Start).
 					AlignItems(ui.Center).
 					Cursor(ui.CursorPointer)
 				btn.Children(func() {
