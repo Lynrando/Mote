@@ -243,6 +243,7 @@ func (a *App) renderCommandSearchModal(c *ui.Context, pal theme.Palette, snap st
 	}
 
 	feedback.Modal(c.Key("cmd-palette-modal"), &a.cmdOpen, feedback.ModalProps{
+		Title:    "搜索与命令",
 		Width:    600,
 		NoFooter: true,
 	}, func() {
@@ -386,7 +387,7 @@ func (a *App) renderShortcutsModal(c *ui.Context, pal theme.Palette) {
 			rows: []shortcutRow{
 				{label: "搜索与命令面板", keys: "mod+k"},
 				{label: "新建空白文档", keys: "mod+n"},
-				{label: "历史后退 / 前进", keys: "mod+["},
+				{label: "历史后退", keys: "mod+["},
 				{label: "历史前进", keys: "mod+]"},
 				{label: "专注模式", keys: "mod+."},
 				{label: "折叠 / 展开侧栏", keys: "mod+\\"},
@@ -412,19 +413,19 @@ func (a *App) renderShortcutsModal(c *ui.Context, pal theme.Palette) {
 			rows: []shortcutRow{
 				{label: "页内查找", keys: "mod+f"},
 				{label: "页内查找与替换", keys: "mod+alt+f"},
-				{label: "撤销 / 重做", keys: "mod+z"},
+				{label: "撤销", keys: "mod+z"},
 				{label: "重做", keys: "mod+shift+z"},
 				{label: "斜杠块菜单（多栏/公式/白板）", keys: "/"},
-				{label: "插入双向链接", keys: "["},
+				{label: "插入双向链接", keys: "[["},
 				{label: "Quick Note 保存并新建", keys: "mod+enter"},
 			},
 		},
 		{
 			title: "无限白板画布",
 			rows: []shortcutRow{
-				{label: "选择 / 抓手工具", keys: "v"},
-				{label: "压感画笔 / 矩形 / 便签", keys: "p"},
-				{label: "智能箭头 / 画框 / 附加笔记", keys: "n"},
+				{label: "选择 / 抓手工具", keys: "tag:V / H"},
+				{label: "画笔 / 矩形 / 便签", keys: "tag:P / R / S"},
+				{label: "箭头 / 画框 / 附加笔记", keys: "tag:A / F / N"},
 				{label: "创建副本", keys: "mod+d"},
 				{label: "按住平移画布", keys: "space"},
 			},
@@ -444,11 +445,14 @@ func (a *App) renderShortcutsModal(c *ui.Context, pal theme.Palette) {
 							ui.Row(c).Key(fmt.Sprintf("%s-%d-%d", prefix, gi, ri)).
 								FillWidth().PaddingY(5).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
 								ui.Text(c, row.label).FontSize(12.5).TextColor(pal.Text).Shrink(1).SingleLine()
-								if row.keys == "drag" {
+								switch {
+								case row.keys == "drag":
 									display.Tag(c, "鼠标拖拽", display.TagProps{Variant: display.TagFilled, Size: lobetheme.Small})
-								} else if row.keys == "/" || row.keys == "[" {
+								case strings.HasPrefix(row.keys, "tag:"):
+									display.Tag(c, strings.TrimPrefix(row.keys, "tag:"), display.TagProps{Variant: display.TagFilled, Size: lobetheme.Small})
+								case row.keys == "/" || row.keys == "[[":
 									display.Tag(c, row.keys, display.TagProps{Variant: display.TagFilled, Size: lobetheme.Small})
-								} else {
+								default:
 									display.Hotkey(c, row.keys, display.HotkeyProps{Size: lobetheme.Small})
 								}
 							})

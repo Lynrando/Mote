@@ -386,6 +386,7 @@ func (a *App) renderSidebarPinnedSection(
 		Radius(6).
 		Row().
 		Gap(5).
+		Justify(ui.Start).
 		AlignItems(ui.Center).
 		Cursor(ui.CursorPointer)
 	if hdr.Hovered() {
@@ -710,6 +711,7 @@ func (a *App) renderSidebarTagsSection(
 		Radius(6).
 		Row().
 		Gap(5).
+		Justify(ui.Start).
 		AlignItems(ui.Center).
 		Cursor(ui.CursorPointer)
 	if hdr.Hovered() {

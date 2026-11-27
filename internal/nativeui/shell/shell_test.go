@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -155,7 +156,7 @@ func newShellFixture(t *testing.T) *shellFixture {
 				"attrs": map[string]any{"latex": `\int_0^\infty e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}`},
 			},
 			map[string]any{
-				"type": "columns",
+				"type": "columnList",
 				"content": []any{
 					map[string]any{
 						"type":  "column",
@@ -399,6 +400,10 @@ func assertValidPNG(t *testing.T, label string, tt *ui.Tester) {
 	}
 	if decoded.Bounds().Dx() <= 0 || decoded.Bounds().Dy() <= 0 {
 		t.Fatalf("[%s] unexpected decoded bounds %v", label, decoded.Bounds())
+	}
+	if dir := os.Getenv("SHELL_SHOTS_DIR"); dir != "" {
+		_ = os.MkdirAll(dir, 0o755)
+		_ = os.WriteFile(filepath.Join(dir, strings.ReplaceAll(label, "/", "-")+".png"), buf.Bytes(), 0o644)
 	}
 }
 
