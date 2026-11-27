@@ -114,7 +114,7 @@ func (a *App) renderTopBar(
 
 		// Quiet breadcrumb or editable whiteboard title
 		if target.Kind == state.NavWhiteboard {
-			a.renderTopBarWhiteboardBreadcrumb(c, pal, target.ID)
+			a.renderTopBarWhiteboardBreadcrumb(c, pal, snap, target.ID)
 		} else {
 			a.renderTopBarBreadcrumb(c, pal, snap, target)
 		}
@@ -131,12 +131,9 @@ func (a *App) renderTopBar(
 		case state.NavDatabase:
 			a.renderTopBarDatabaseActions(c, pal, snap)
 		case state.NavHome, state.NavFolder, state.NavTag:
-			var folderID *string
-			if target.Kind == state.NavFolder && target.ID != "" {
-				id := target.ID
-				folderID = &id
-			}
-			if target.Kind == state.NavHome || target.Kind == state.NavFolder {
+			folderID := currentTargetFolderID(target)
+			allowFolder := target.Kind == state.NavHome || target.Kind == state.NavFolder
+			if allowFolder {
 				if action.ActionIcon(c.Key("top-new-folder"), lucide.FolderPlus(), action.ActionIconProps{
 					Size:  lobetheme.Small,
 					Title: "新建目录",
@@ -144,11 +141,16 @@ func (a *App) renderTopBar(
 					a.openCreateFolderModal(folderID)
 				}
 			}
-			if action.Button(c.Key("top-new-note"), "+ 新建文档", action.ButtonProps{
-				Variant: action.Filled,
-				Size:    lobetheme.Small,
-			}).Clicked() {
-				a.createBlankNoteAndOpen(folderID, nil)
+			u := a.unifiedUI()
+			if chosen := overlay.DropdownMenu(c.Key("top-new-menu"), &u.topNewMenuOpen, overlay.DropdownMenuProps{
+				Items: newDocMenuItems(allowFolder),
+			}, func(t ui.Element) {
+				action.StyleButton(c, t, "+ 新建", action.ButtonProps{
+					Variant: action.Filled,
+					Size:    lobetheme.Small,
+				})
+			}); chosen != "" {
+				a.handleNewDocMenuChoice(chosen, folderID)
 			}
 		}
 	})
@@ -219,7 +221,7 @@ func (a *App) renderTopBarBreadcrumb(
 		}
 		items = append(items, nav.BreadcrumbItem{Title: truncateRunes(title, 34)})
 	case state.NavWhiteboards:
-		items = []nav.BreadcrumbItem{{Title: "白板"}}
+		items = []nav.BreadcrumbItem{{Title: "我的文档"}}
 	case state.NavTemplates:
 		items = []nav.BreadcrumbItem{{Title: "模板"}}
 	case state.NavDatabase:
@@ -237,24 +239,52 @@ func (a *App) renderTopBarBreadcrumb(
 	}
 }
 
-func (a *App) renderTopBarWhiteboardBreadcrumb(c *ui.Context, pal theme.Palette, wbID string) {
-	ui.Row(c).Key("top-wb-crumb").Gap(6).AlignItems(ui.Center).Children(func() {
-		back := ui.ButtonBase(c.Key("top-wb-gallery-link")).
-			Label("白板").
+func (a *App) renderTopBarWhiteboardBreadcrumb(c *ui.Context, pal theme.Palette, snap state.WorkspaceSnapshot, wbID string) {
+	ui.Row(c).Key("top-wb-crumb").Gap(4).AlignItems(ui.Center).Children(func() {
+		rootBtn := ui.ButtonBase(c.Key("top-wb-home-link")).
+			Label("我的文档").
 			Padding(2, 6).
 			Radius(6).
 			Cursor(ui.CursorPointer)
-		if back.Hovered() {
-			back.Background(pal.BgHover)
+		if rootBtn.Hovered() {
+			rootBtn.Background(pal.BgHover)
 		}
-		back.Children(func() {
-			ui.Text(c, "白板").FontSize(13).TextColor(pal.TextSecondary).SingleLine()
+		rootBtn.Children(func() {
+			ui.Text(c, "我的文档").FontSize(13).TextColor(pal.TextSecondary).SingleLine()
 		})
-		if back.Clicked() {
-			a.NavigateTo(state.NavTarget{Kind: state.NavWhiteboards})
+		if rootBtn.Clicked() {
+			a.NavigateTo(state.NavTarget{Kind: state.NavHome})
+		}
+
+		// Render ancestor folder breadcrumbs if this whiteboard lives inside a folder.
+		var folderID string
+		if sum, ok := a.st.FindWhiteboard(wbID); ok && sum.FolderID != nil {
+			folderID = *sum.FolderID
+		}
+		if folderID != "" {
+			for _, f := range folderBreadcrumbChain(snap.Folders, folderID) {
+				fid := f.ID
+				fname := f.Name
+				display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: display.IconSmall}).TextColor(pal.TextTertiary)
+				fBtn := ui.ButtonBase(c.Key("top-wb-folder-"+fid)).
+					Label(fname).
+					Padding(2, 6).
+					Radius(6).
+					Cursor(ui.CursorPointer)
+				if fBtn.Hovered() {
+					fBtn.Background(pal.BgHover)
+				}
+				fBtn.Children(func() {
+					ui.Text(c, fname).FontSize(13).TextColor(pal.TextSecondary).SingleLine()
+				})
+				if fBtn.Clicked() {
+					a.NavigateTo(state.NavTarget{Kind: state.NavFolder, ID: fid})
+				}
+			}
 		}
 
 		display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: display.IconSmall}).TextColor(pal.TextTertiary)
+		display.Icon(c, lucide.PenTool(), display.IconProps{Size: display.IconSmall}).TextColor(pal.TextTertiary)
 
 		prevTitle := a.wbTitle
 		inp := ui.TextInputBase(c.Key("top-wb-title-"+wbID), &a.wbTitle).
@@ -550,6 +580,10 @@ func (a *App) deleteWhiteboardToTrash(wbID string) {
 	if ops == nil || wbID == "" {
 		return
 	}
+	var parentFolderID string
+	if sum, ok := a.st.FindWhiteboard(wbID); ok && sum.FolderID != nil {
+		parentFolderID = strings.TrimSpace(*sum.FolderID)
+	}
 	if a.wbHandle != nil {
 		_ = a.wbHandle.FlushSave()
 	}
@@ -559,7 +593,15 @@ func (a *App) deleteWhiteboardToTrash(wbID string) {
 	}
 	_ = a.st.Refresh(context.Background())
 	if cur := a.st.History().Current(); cur.Kind == state.NavWhiteboard && cur.ID == wbID {
-		a.NavigateTo(state.NavTarget{Kind: state.NavWhiteboards})
+		if parentFolderID != "" {
+			if _, ok := a.st.FindFolder(parentFolderID); ok {
+				a.NavigateTo(state.NavTarget{Kind: state.NavFolder, ID: parentFolderID})
+			} else {
+				a.NavigateTo(state.NavTarget{Kind: state.NavHome})
+			}
+		} else {
+			a.NavigateTo(state.NavTarget{Kind: state.NavHome})
+		}
 	}
 	a.pushToast(feedback.ToastProps{Title: "白板已移入回收站", Type: feedback.ToastInfo, Timeout: 2500 * time.Millisecond})
 }

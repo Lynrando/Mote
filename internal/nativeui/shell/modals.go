@@ -39,17 +39,23 @@ type cmdPaletteEntry struct {
 func (a *App) buildCommandPaletteItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs) []cmdPaletteEntry {
 	q := strings.ToLower(strings.TrimSpace(a.cmdQuery))
 	var items []cmdPaletteEntry
+	curFolder := currentTargetFolderID(a.CurrentTarget())
 
 	quickCommands := []cmdPaletteEntry{
 		{
-			key: "cmd-new-note", section: "快捷操作", title: "新建空白文档", subtitle: "立刻进入专注纸张",
+			key: "cmd-new-note", section: "快捷操作", title: "新建空白笔记", subtitle: "立刻进入专注纸张",
 			hotkey: "mod+n", icon: lucide.FilePlus(),
-			run: func() { a.createBlankNoteAndOpen(nil, nil) },
+			run: func() { a.createNoteInFolderAndOpen(curFolder) },
 		},
 		{
-			key: "cmd-new-wb", section: "快捷操作", title: "新建无限白板", subtitle: "Mote Canvas 原生画布",
-			icon: lucide.Frame(),
-			run:  func() { a.createWhiteboardAndOpen(nil) },
+			key: "cmd-new-wb", section: "快捷操作", title: "新建白板", subtitle: "Mote Canvas 原生无限画布",
+			icon: lucide.PenTool(),
+			run:  func() { a.createWhiteboardInFolderAndOpen(curFolder) },
+		},
+		{
+			key: "cmd-new-folder", section: "快捷操作", title: "新建目录", subtitle: "整理笔记与白板",
+			icon: lucide.FolderPlus(),
+			run:  func() { a.openCreateFolderModal(curFolder) },
 		},
 		{
 			key: "cmd-focus", section: "快捷操作", title: "切换专注模式", subtitle: "隐藏侧栏与多余界面元素",
@@ -78,11 +84,6 @@ func (a *App) buildCommandPaletteItems(snap state.WorkspaceSnapshot, prefs state
 			run:  func() { a.NavigateTo(state.NavTarget{Kind: state.NavHome}) },
 		},
 		{
-			key: "cmd-wbs", section: "快捷操作", title: "前往「白板」画廊",
-			icon: lucide.Frame(),
-			run:  func() { a.NavigateTo(state.NavTarget{Kind: state.NavWhiteboards}) },
-		},
-		{
 			key: "cmd-templates", section: "快捷操作", title: "打开模板库",
 			icon: lucide.LayoutTemplate(),
 			run:  func() { a.NavigateTo(state.NavTarget{Kind: state.NavTemplates}) },
@@ -105,37 +106,40 @@ func (a *App) buildCommandPaletteItems(snap state.WorkspaceSnapshot, prefs state
 	}
 
 	if q == "" {
-		// Empty state: prioritize "最近打开" (state.RecentNoteIDs) + common quick commands.
-		noteByID := make(map[string]noteops.NoteSummary, len(snap.Notes))
-		for _, n := range snap.Notes {
-			if n.DeletedAt == nil {
-				noteByID[n.ID] = n
-			}
-		}
-		for _, id := range prefs.RecentNoteIDs {
-			n, ok := noteByID[id]
-			if !ok {
-				continue
-			}
-			noteID := n.ID
-			sub := n.FolderPath
-			if sub == "" {
-				sub = formatRelativeTime(n.UpdatedAt)
+		// Empty state: prioritize "最近打开" (both notes & standalone whiteboards) + common quick commands.
+		for _, doc := range state.ResolveRecentDocs(snap, prefs.RecentNoteIDs) {
+			d := doc
+			sub := d.FolderPath
+			if d.Kind == state.DocKindWhiteboard {
+				meta := fmt.Sprintf("%d 元素", d.ElementCount)
+				if sub != "" {
+					sub += " · " + meta
+				} else {
+					sub = meta
+				}
+			} else if sub == "" {
+				sub = formatRelativeTime(d.UpdatedAt)
 			}
 			items = append(items, cmdPaletteEntry{
-				key:      "recent-" + noteID,
+				key:      "recent-" + string(d.Kind) + "-" + d.ID,
 				section:  "最近打开",
-				title:    noteDisplayTitle(n.Title, n.Excerpt),
+				title:    d.DisplayTitle(),
 				subtitle: sub,
-				icon:     lucide.Clock(),
-				run:      func() { a.NavigateTo(state.NavTarget{Kind: state.NavNote, ID: noteID}) },
+				icon:     docKindIcon(d.Kind),
+				run: func() {
+					if d.Kind == state.DocKindWhiteboard {
+						a.syncWhiteboardHeader(d.ID)
+					}
+					a.NavigateTo(d.NavTarget())
+				},
 			})
 		}
 		items = append(items, quickCommands...)
 		return items
 	}
 
-	// Non-empty query: search notes (FTS via noteops.SearchDetailed + local summary fallback), whiteboards, templates, and commands.
+	// Non-empty query: search notes (FTS via noteops.SearchDetailed + local summary fallback)
+	// and standalone whiteboards unified inside the single "文档" section, plus templates and commands.
 	seenNote := make(map[string]bool)
 	if ops := a.st.NoteOps(); ops != nil {
 		if res, err := ops.SearchDetailed(context.Background(), a.cmdQuery, 12); err == nil && res != nil {
@@ -161,35 +165,58 @@ func (a *App) buildCommandPaletteItems(snap state.WorkspaceSnapshot, prefs state
 			}
 		}
 	}
-	for _, n := range snap.Notes {
-		if n.DeletedAt != nil || seenNote[n.ID] {
+
+	allDocs := state.BuildUnifiedDocs(snap)
+	matchedDocs := state.FilterUnifiedDocs(allDocs, state.DocFilterOptions{Query: a.cmdQuery})
+	state.SortUnifiedDocs(matchedDocs, state.SortModeUpdated, nil)
+	for _, doc := range matchedDocs {
+		d := doc
+		if d.Kind == state.DocKindNote {
+			if seenNote[d.ID] {
+				continue
+			}
+			seenNote[d.ID] = true
+			items = append(items, cmdPaletteEntry{
+				key:      "match-note-" + d.ID,
+				section:  "文档",
+				title:    d.DisplayTitle(),
+				subtitle: d.FolderPath,
+				icon:     lucide.FileText(),
+				run:      func() { a.NavigateTo(state.NavTarget{Kind: state.NavNote, ID: d.ID}) },
+			})
 			continue
 		}
-		hay := strings.ToLower(n.Title + " " + n.Excerpt + " " + n.FolderPath + " " + strings.Join(n.Tags, " "))
+		sub := fmt.Sprintf("%d 元素", d.ElementCount)
+		if d.FolderPath != "" {
+			sub = d.FolderPath + " · " + sub
+		}
+		items = append(items, cmdPaletteEntry{
+			key:      "match-wb-" + d.ID,
+			section:  "文档",
+			title:    d.DisplayTitle(),
+			subtitle: sub,
+			icon:     lucide.PenTool(),
+			run: func() {
+				a.syncWhiteboardHeader(d.ID)
+				a.NavigateTo(state.NavTarget{Kind: state.NavWhiteboard, ID: d.ID})
+			},
+		})
+	}
+	// Also include matching database notes not covered by FTS/BuildUnifiedDocs.
+	for _, n := range snap.Notes {
+		if n.DeletedAt != nil || n.DatabaseID == nil || seenNote[n.ID] {
+			continue
+		}
+		hay := strings.ToLower(n.Title + " " + n.Excerpt + " " + n.DatabaseName + " " + strings.Join(n.Tags, " "))
 		if strings.Contains(hay, q) {
 			nid := n.ID
 			items = append(items, cmdPaletteEntry{
-				key:      "match-note-" + nid,
+				key:      "match-dbnote-" + nid,
 				section:  "文档",
 				title:    noteDisplayTitle(n.Title, n.Excerpt),
-				subtitle: n.FolderPath,
+				subtitle: n.DatabaseName,
 				icon:     lucide.FileText(),
 				run:      func() { a.NavigateTo(state.NavTarget{Kind: state.NavNote, ID: nid}) },
-			})
-		}
-	}
-
-	for _, wb := range standaloneWhiteboards(snap.Whiteboards) {
-		title := whiteboardDisplayTitle(wb.Title)
-		if strings.Contains(strings.ToLower(title), q) || strings.Contains("白板 whiteboard", q) {
-			wbID := wb.ID
-			items = append(items, cmdPaletteEntry{
-				key:      "match-wb-" + wbID,
-				section:  "白板",
-				title:    title,
-				subtitle: fmt.Sprintf("%d 元素", wb.ElementCount),
-				icon:     lucide.Frame(),
-				run:      func() { a.NavigateTo(state.NavTarget{Kind: state.NavWhiteboard, ID: wbID}) },
 			})
 		}
 	}
@@ -272,23 +299,48 @@ func (a *App) renderCommandSearchModal(c *ui.Context, pal theme.Palette, snap st
 			ui.Scroll(c).FillWidth().MaxHeight(380).Children(func() {
 				ui.Column(c).FillWidth().Gap(2).Children(func() {
 					if len(items) == 0 {
-						ui.Column(c).FillWidth().Padding(28, 12).AlignItems(ui.Center).Gap(6).Children(func() {
+						ui.Column(c).FillWidth().Padding(28, 12).AlignItems(ui.Center).Gap(8).Children(func() {
 							ui.Text(c, "没有匹配结果").FontSize(13.5).TextColor(pal.TextSecondary)
 							if strings.TrimSpace(a.cmdQuery) != "" {
-								if action.Button(c.Key("cmd-create-query"), fmt.Sprintf("+ 新建「%s」", truncateRunes(a.cmdQuery, 20)), action.ButtonProps{
-									Variant: action.Primary,
-									Size:    lobetheme.Small,
-								}).Clicked() {
-									title := strings.TrimSpace(a.cmdQuery)
-									a.cmdOpen = false
-									if ops := a.st.NoteOps(); ops != nil {
-										if created, err := ops.CreateNote(context.Background(), noteops.CreateNoteInput{Title: title}); err == nil {
-											_ = a.st.Refresh(context.Background())
-											a.loadNoteDetailIntoEditor(created)
-											a.NavigateTo(state.NavTarget{Kind: state.NavNote, ID: created.ID})
+								curFolder := currentTargetFolderID(a.CurrentTarget())
+								ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+									if action.Button(c.Key("cmd-create-query"), fmt.Sprintf("+ 新建笔记「%s」", truncateRunes(a.cmdQuery, 18)), action.ButtonProps{
+										Variant: action.Primary,
+										Size:    lobetheme.Small,
+									}).Clicked() {
+										title := strings.TrimSpace(a.cmdQuery)
+										a.cmdOpen = false
+										if ops := a.st.NoteOps(); ops != nil {
+											if created, err := ops.CreateNote(context.Background(), noteops.CreateNoteInput{
+												Title:    title,
+												FolderID: curFolder,
+											}); err == nil {
+												_ = a.st.Refresh(context.Background())
+												a.loadNoteDetailIntoEditor(created)
+												a.recordLastCreatedKind(state.DocKindNote)
+												a.NavigateTo(state.NavTarget{Kind: state.NavNote, ID: created.ID})
+											}
 										}
 									}
-								}
+									if action.Button(c.Key("cmd-create-wb-query"), fmt.Sprintf("+ 新建白板「%s」", truncateRunes(a.cmdQuery, 18)), action.ButtonProps{
+										Variant: action.Default,
+										Size:    lobetheme.Small,
+									}).Clicked() {
+										title := strings.TrimSpace(a.cmdQuery)
+										a.cmdOpen = false
+										if ops := a.st.NoteOps(); ops != nil {
+											if created, err := ops.CreateWhiteboard(context.Background(), noteops.CreateWhiteboardInput{
+												Title:    title,
+												FolderID: curFolder,
+											}); err == nil {
+												_ = a.st.Refresh(context.Background())
+												a.syncWhiteboardHeader(created.ID)
+												a.recordLastCreatedKind(state.DocKindWhiteboard)
+												a.NavigateTo(state.NavTarget{Kind: state.NavWhiteboard, ID: created.ID})
+											}
+										}
+									}
+								})
 							}
 						})
 						return
@@ -399,7 +451,7 @@ func (a *App) renderShortcutsModal(c *ui.Context, pal theme.Palette) {
 			title: "侧边栏与目录树",
 			rows: []shortcutRow{
 				{label: "行内重命名选中目录", keys: "f2"},
-				{label: "拖放笔记到目录 / 白板", keys: "drag"},
+				{label: "拖放笔记 / 白板到目录或画布", keys: "drag"},
 			},
 		},
 	}

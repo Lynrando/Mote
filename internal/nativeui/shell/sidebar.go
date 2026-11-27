@@ -11,7 +11,6 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/overlay"
 	lobetheme "github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/nativeui/state"
 	"github.com/Lynrando/Mote/internal/nativeui/theme"
 	"github.com/Lynrando/Mote/internal/service/noteops"
@@ -42,7 +41,9 @@ func (a *App) renderSidebar(
 		// Frameless macOS traffic-light safe draggable titlebar spacer
 		ui.Row(c).Key("sb-drag-top").FillWidth().Height(topInset).DragWindow()
 
-		// Top utility micro-row: "+ 新建文档" / "搜索 (⌘K)" / "折叠侧栏"
+		// Top utility micro-row: "+ 新建文档" + kind dropdown / "搜索 (⌘K)" / "折叠侧栏"
+		u := a.unifiedUI()
+		curFolder := currentTargetFolderID(target)
 		ui.Row(c).Key("sb-tools").FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
 			newBtn := ui.ButtonBase(c.Key("sb-new-doc")).
 				Label("新建文档").
@@ -64,12 +65,21 @@ func (a *App) renderSidebar(
 				ui.Text(c, "新建文档").FontSize(12.5).FontWeight(500).TextColor(pal.Text).SingleLine()
 			})
 			if newBtn.Clicked() {
-				var folderID *string
-				if target.Kind == state.NavFolder && target.ID != "" {
-					id := target.ID
-					folderID = &id
-				}
-				a.createBlankNoteAndOpen(folderID, nil)
+				a.createQuickDocAndOpen(curFolder)
+			}
+
+			if chosen := overlay.DropdownMenu(c.Key("sb-new-menu"), &u.sbNewMenuOpen, overlay.DropdownMenuProps{
+				Items: newDocMenuItems(true),
+			}, func(t ui.Element) {
+				action.StyleActionIcon(c, t, lucide.ChevronDown(), action.ActionIconProps{
+					Size:      lobetheme.Small,
+					GlyphSize: 13,
+					BlockSize: 26,
+					Active:    u.sbNewMenuOpen,
+					Title:     "新建笔记、白板或目录",
+				})
+			}); chosen != "" {
+				a.handleNewDocMenuChoice(chosen, curFolder)
 			}
 
 			if action.ActionIcon(c.Key("sb-search-btn"), lucide.Search(), action.ActionIconProps{
@@ -87,57 +97,50 @@ func (a *App) renderSidebar(
 			}
 		})
 
-		// Scrollable main navigation & folder/document tree
+		// Scrollable main navigation & unified folder/document/whiteboard tree
 		ui.Scroll(c).Key("sb-scroll").Grow(1).Shrink(1).MinHeight(0).FillWidth().Children(func() {
 			ui.Column(c).FillWidth().Gap(4).PaddingY(2).Children(func() {
 				tree := buildWorkspaceTree(snap.Folders, snap.Notes, snap.Whiteboards)
+				allDocs := state.BuildUnifiedDocs(snap)
+				sortMode := state.NormalizeHomeSortMode(prefs.HomeSortMode)
 
-				// 1. Pinned notes (collapsible)
-				var pinnedNotes []noteops.NoteSummary
-				for _, n := range snap.Notes {
-					if n.DeletedAt == nil && n.Pinned {
-						pinnedNotes = append(pinnedNotes, n)
-					}
-				}
-				if len(pinnedNotes) > 0 {
-					a.renderSidebarPinnedSection(c, pal, pinnedNotes, target)
+				// 1. Pinned documents (notes + standalone whiteboards, collapsible)
+				pinnedDocs := unifiedPinnedDocs(allDocs, sortMode, prefs.ManualOrder)
+				if len(pinnedDocs) > 0 {
+					a.renderSidebarPinnedSection(c, pal, pinnedDocs, target)
 				}
 
-				// 2. Primary nav: 我的文档 (drop target back to root!) & 白板
-				nonDBNotes := 0
-				for _, n := range snap.Notes {
-					if n.DeletedAt == nil && n.DatabaseID == nil {
-						nonDBNotes++
-					}
-				}
-				a.renderSidebarRootDocsItem(c, pal, nonDBNotes, target.Kind == state.NavHome)
+				// 2. Primary nav: 我的文档 (unified notes + standalone whiteboards; drop target back to root!)
+				a.renderSidebarRootDocsItem(c, pal, len(allDocs), target.Kind == state.NavHome)
 
-				wbCount := len(standaloneWhiteboards(snap.Whiteboards))
-				a.renderSidebarNavRow(
-					c, pal,
-					"sb-nav-whiteboards",
-					lucide.Frame(),
-					"白板",
-					fmt.Sprintf("%d", wbCount),
-					target.Kind == state.NavWhiteboards,
-					func() { a.NavigateTo(state.NavTarget{Kind: state.NavWhiteboards}) },
-				)
-
-				// 3. Unified multi-level "目录与文档" tree
+				// 3. Unified multi-level "目录与文档" tree (folders + notes + standalone whiteboards)
 				ui.Box(c).FillWidth().Height(0.5).MarginY(4).Background(pal.BorderSubtle)
-				ui.Row(c).Key("sb-tree-hdr").FillWidth().Padding(2, 6).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+				treeHdr := ui.Row(c).Key("sb-tree-hdr").FillWidth().Padding(2, 6).AlignItems(ui.Center).Justify(ui.SpaceBetween)
+				treeHdr.Children(func() {
 					ui.Text(c, "目录与文档").FontSize(11).FontWeight(600).TextColor(pal.TextTertiary).SingleLine()
-					if action.ActionIcon(c.Key("sb-add-root-folder"), lucide.FolderPlus(), action.ActionIconProps{
-						Size:      lobetheme.Small,
-						GlyphSize: 13,
-						BlockSize: 20,
-						Title:     "新建根目录",
-					}).Clicked() {
-						a.openCreateFolderModal(nil)
-					}
+					ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
+						if chosen := overlay.DropdownMenu(c.Key("sb-tree-add-menu"), &u.sbTreeNewMenuOpen, overlay.DropdownMenuProps{
+							Items: newDocMenuItems(true),
+						}, func(t ui.Element) {
+							action.StyleActionIcon(c, t, lucide.Plus(), action.ActionIconProps{
+								Size:      lobetheme.Small,
+								GlyphSize: 13,
+								BlockSize: 20,
+								Active:    u.sbTreeNewMenuOpen,
+								Title:     "新建笔记、白板或目录",
+							})
+						}); chosen != "" {
+							a.handleNewDocMenuChoice(chosen, nil)
+						}
+					})
 				})
+				if chosen := overlay.ContextMenu(c.Key("sb-tree-hdr-ctx"), treeHdr, overlay.DropdownMenuProps{
+					Items: newDocMenuItems(true),
+				}); chosen != "" {
+					a.handleNewDocMenuChoice(chosen, nil)
+				}
 
-				a.renderSidebarFolderTree(c, pal, tree, target)
+				a.renderSidebarFolderTree(c, pal, snap, prefs, tree, allDocs, target)
 
 				// 4. Tags (collapsible)
 				if len(snap.Tags) > 0 {
@@ -293,7 +296,7 @@ func (a *App) renderSidebarResizer(c *ui.Context, pal theme.Palette) {
 }
 
 func (a *App) renderSidebarRootDocsItem(c *ui.Context, pal theme.Palette, count int, active bool) {
-	// Nested drop targets accept BOTH DragNotePayload AND DragFolderPayload to move back to root.
+	// Nested drop targets accept DragFolderPayload, DragNotePayload, AND DragWhiteboardPayload to move back to root.
 	folderDrop := ui.Box(c).Key("sb-drop-root-folder").FillWidth().Radius(7)
 	folderOver := false
 	if payload, ok := ui.DragOver[state.DragFolderPayload](folderDrop); ok && payload.FolderID != "" {
@@ -312,19 +315,29 @@ func (a *App) renderSidebarRootDocsItem(c *ui.Context, pal theme.Palette, count 
 		if payload, ok := ui.Drop[state.DragNotePayload](noteDrop); ok && payload.NoteID != "" {
 			a.moveNoteToFolder(payload.NoteID, nil)
 		}
-		if folderOver || noteOver {
-			noteDrop.Background(pal.PrimarySoft).Border(1, pal.Primary)
-		}
 		noteDrop.Children(func() {
-			a.renderSidebarNavRow(
-				c, pal,
-				"sb-nav-home",
-				lucide.FileText(),
-				"我的文档",
-				fmt.Sprintf("%d", count),
-				active,
-				func() { a.NavigateTo(state.NavTarget{Kind: state.NavHome}) },
-			)
+			wbDrop := ui.Box(c).Key("sb-drop-root-wb").FillWidth().Radius(7)
+			wbOver := false
+			if payload, ok := ui.DragOver[state.DragWhiteboardPayload](wbDrop); ok && payload.WhiteboardID != "" {
+				wbOver = true
+			}
+			if payload, ok := ui.Drop[state.DragWhiteboardPayload](wbDrop); ok && payload.WhiteboardID != "" {
+				a.moveWhiteboardToFolder(payload.WhiteboardID, nil)
+			}
+			if folderOver || noteOver || wbOver {
+				wbDrop.Background(pal.PrimarySoft).Border(1, pal.Primary)
+			}
+			wbDrop.Children(func() {
+				a.renderSidebarNavRow(
+					c, pal,
+					"sb-nav-home",
+					lucide.FileText(),
+					"我的文档",
+					fmt.Sprintf("%d", count),
+					active,
+					func() { a.NavigateTo(state.NavTarget{Kind: state.NavHome}) },
+				)
+			})
 		})
 	})
 }
@@ -376,11 +389,11 @@ func (a *App) renderSidebarNavRow(
 func (a *App) renderSidebarPinnedSection(
 	c *ui.Context,
 	pal theme.Palette,
-	pinned []noteops.NoteSummary,
+	pinned []state.DocItem,
 	target state.NavTarget,
 ) {
 	hdr := ui.ButtonBase(c.Key("sb-pinned-hdr")).
-		Label("置顶笔记").
+		Label("置顶文档").
 		FillWidth().
 		Padding(3, 6).
 		Radius(6).
@@ -398,7 +411,7 @@ func (a *App) renderSidebarPinnedSection(
 			chev = lucide.ChevronDown()
 		}
 		ui.Icon(c, chev).FontSize(12).TextColor(pal.TextTertiary)
-		ui.Text(c, fmt.Sprintf("置顶笔记 (%d)", len(pinned))).FontSize(11).FontWeight(600).TextColor(pal.TextTertiary).SingleLine()
+		ui.Text(c, fmt.Sprintf("置顶文档 (%d)", len(pinned))).FontSize(11).FontWeight(600).TextColor(pal.TextTertiary).SingleLine()
 	})
 	if hdr.Clicked() {
 		a.pinnedOpen = !a.pinnedOpen
@@ -408,8 +421,9 @@ func (a *App) renderSidebarPinnedSection(
 		return
 	}
 	ui.Column(c).Key("sb-pinned-list").FillWidth().Gap(1).Children(func() {
-		for _, n := range pinned {
-			a.renderSidebarNoteRow(c, pal, "sb-pin-"+n.ID, n, 0, target.Kind == state.NavNote && target.ID == n.ID)
+		for _, doc := range pinned {
+			active := target.Equal(doc.NavTarget())
+			a.renderUnifiedSidebarDocRow(c, pal, "sb-pin-"+string(doc.Kind)+"-"+doc.ID, doc, 0, active)
 		}
 	})
 }
@@ -417,9 +431,13 @@ func (a *App) renderSidebarPinnedSection(
 func (a *App) renderSidebarFolderTree(
 	c *ui.Context,
 	pal theme.Palette,
+	snap state.WorkspaceSnapshot,
+	prefs state.UIPrefs,
 	tree workspaceTree,
+	allDocs []state.DocItem,
 	target state.NavTarget,
 ) {
+	sortMode := state.NormalizeHomeSortMode(prefs.HomeSortMode)
 	uiTree := ui.TreeBase(c.Key("sb-doc-tree"))
 	uiTree.Root.FillWidth().Gap(1).Children(func() {
 		var walkFolder func(node *folderTreeNode, depth int)
@@ -428,8 +446,8 @@ func (a *App) renderSidebarFolderTree(
 			openVal := a.folderOpen[f.ID]
 			openPtr := &openVal
 
-			// Nested Drop containers for DragNotePayload and DragFolderPayload so dragging notes or
-			// folders onto a folder row moves them cleanly.
+			// Nested Drop containers for DragFolderPayload, DragNotePayload, and DragWhiteboardPayload
+			// so dragging folders, notes, or whiteboards onto a folder row moves them cleanly.
 			folderDrop := ui.Box(c).Key("sb-fdrop-f-" + f.ID).FillWidth().Radius(7)
 			over := false
 			if p, ok := ui.DragOver[state.DragFolderPayload](folderDrop); ok && p.FolderID != "" && p.FolderID != f.ID {
@@ -449,146 +467,165 @@ func (a *App) renderSidebarFolderTree(
 					id := f.ID
 					a.moveNoteToFolder(p.NoteID, &id)
 				}
-				if over {
-					noteDrop.Background(pal.PrimarySoft).Border(1, pal.Primary)
-				}
 
 				noteDrop.Children(func() {
-					c.Key("sb-folder-row-" + f.ID)
-					item := uiTree.Item(openPtr)
-					isSelected := (target.Kind == state.NavFolder && target.ID == f.ID) || a.selectedFolderID == f.ID
-					indent := 6 + float32(depth)*14
-
-					row := item.Row.
-						FillWidth().
-						Height(28).
-						Padding(0, 6, 0, indent).
-						Radius(7).
-						Gap(5).
-						AlignItems(ui.Center).
-						Cursor(ui.CursorPointer)
-
-					// Native ui.Drag with state.DragFolderPayload -> works for BOTH sidebar reparenting AND whiteboard Frame drop!
-					if a.renamingFolderID != f.ID {
-						row.Drag(state.DragFolderPayload{
-							FolderID: f.ID,
-							Name:     f.Name,
-						})
+					wbDrop := ui.Box(c).Key("sb-fdrop-w-" + f.ID).FillWidth().Radius(7)
+					if p, ok := ui.DragOver[state.DragWhiteboardPayload](wbDrop); ok && p.WhiteboardID != "" {
+						over = true
+					}
+					if p, ok := ui.Drop[state.DragWhiteboardPayload](wbDrop); ok && p.WhiteboardID != "" {
+						id := f.ID
+						a.moveWhiteboardToFolder(p.WhiteboardID, &id)
+					}
+					if over {
+						wbDrop.Background(pal.PrimarySoft).Border(1, pal.Primary)
 					}
 
-					if target.Kind == state.NavFolder && target.ID == f.ID {
-						row.Background(pal.BgActive)
-					} else if row.Hovered() {
-						row.Background(pal.BgHover)
-					}
+					wbDrop.Children(func() {
+						c.Key("sb-folder-row-" + f.ID)
+						item := uiTree.Item(openPtr)
+						isSelected := (target.Kind == state.NavFolder && target.ID == f.ID) || a.selectedFolderID == f.ID
+						indent := 6 + float32(depth)*14
 
-					var toggleClicked bool
-					row.Children(func() {
-						chevBtn := ui.ButtonBase(c.Key("sb-ftog-"+f.ID)).
-							Label("展开目录").
-							Size(16, 16).
-							Radius(4).
+						row := item.Row.
+							FillWidth().
+							Height(28).
+							Padding(0, 6, 0, indent).
+							Radius(7).
+							Gap(5).
 							AlignItems(ui.Center).
-							Justify(ui.Center)
-						chevBtn.Children(func() {
-							ic := lucide.ChevronRight()
-							if openVal {
-								ic = lucide.ChevronDown()
-							}
-							ui.Icon(c, ic).FontSize(12).TextColor(pal.TextTertiary)
-						})
-						if chevBtn.Clicked() {
-							toggleClicked = true
+							Cursor(ui.CursorPointer)
+
+						// Native ui.Drag with state.DragFolderPayload -> works for BOTH sidebar reparenting AND whiteboard Frame drop!
+						if a.renamingFolderID != f.ID {
+							row.Drag(state.DragFolderPayload{
+								FolderID: f.ID,
+								Name:     f.Name,
+							})
 						}
 
-						folderIcon := lucide.Folder()
-						if openVal {
-							folderIcon = lucide.FolderOpen()
+						if target.Kind == state.NavFolder && target.ID == f.ID {
+							row.Background(pal.BgActive)
+						} else if row.Hovered() {
+							row.Background(pal.BgHover)
 						}
-						icCol := pal.TextSecondary
-						if isSelected {
-							icCol = pal.Primary
-						}
-						ui.Icon(c, folderIcon).FontSize(14).TextColor(icCol)
 
-						if a.renamingFolderID == f.ID {
-							inp := ui.TextInputBase(c.Key("sb-frename-"+f.ID), &a.renamingFolderText).
-								Grow(1).
-								Shrink(1).
-								MinWidth(40).
-								Height(22).
-								PaddingX(4).
+						var toggleClicked bool
+						row.Children(func() {
+							chevBtn := ui.ButtonBase(c.Key("sb-ftog-"+f.ID)).
+								Label("展开目录").
+								Size(16, 16).
 								Radius(4).
-								Background(pal.BgContainer).
-								Border(1, pal.Primary).
-								FontSize(12.5).
-								TextColor(pal.Text).
-								FocusRing(false)
-							if a.renamingFolderFocus {
-								inp.Focus()
-								a.renamingFolderFocus = false
+								AlignItems(ui.Center).
+								Justify(ui.Center)
+							chevBtn.Children(func() {
+								ic := lucide.ChevronRight()
+								if openVal {
+									ic = lucide.ChevronDown()
+								}
+								ui.Icon(c, ic).FontSize(12).TextColor(pal.TextTertiary)
+							})
+							if chevBtn.Clicked() {
+								toggleClicked = true
 							}
-							if inp.Shortcut(0, ui.KeyEscape) {
-								a.renamingFolderID = ""
-								a.renamingFolderText = ""
-							} else if inp.Submitted() || inp.FocusLeft() {
-								a.commitRenameFolder()
-							}
-						} else {
-							ui.Text(c, f.Name).FontSize(13).FontWeight(500).TextColor(pal.Text).Grow(1).Shrink(1).SingleLine()
-							totalItems := f.NoteCount + len(node.Boards)
-							if totalItems > 0 {
-								ui.Text(c, fmt.Sprintf("%d", totalItems)).FontSize(11).TextColor(pal.TextTertiary).SingleLine()
-							}
-						}
-					})
 
-					// Context menu on folder row (overlay.ContextMenu)
-					chosen := overlay.ContextMenu(c.Key("sb-fctx-"+f.ID), row, overlay.DropdownMenuProps{
-						Items: []overlay.MenuItem{
-							{Key: "new_note", Label: "在此目录新建笔记", Icon: lucide.FilePlus()},
-							{Key: "new_sub", Label: "新建子目录", Icon: lucide.FolderPlus()},
-							{Key: "rename", Label: "重命名", Icon: lucide.Pencil(), Hotkey: "f2"},
-							{Divider: true},
-							{Key: "delete", Label: "删除目录", Icon: lucide.Trash2(), Danger: true},
-						},
-					})
-					switch chosen {
-					case "new_note":
-						id := f.ID
-						a.createBlankNoteAndOpen(&id, nil)
-					case "new_sub":
-						id := f.ID
-						a.openCreateFolderModal(&id)
-					case "rename":
-						a.startRenameFolder(f.ID, f.Name)
-					case "delete":
-						a.deleteFolderToTrash(f.ID)
-					}
-
-					if toggleClicked {
-						openVal = !openVal
-					} else if row.Clicked() && a.renamingFolderID != f.ID {
-						a.selectedFolderID = f.ID
-						a.NavigateTo(state.NavTarget{Kind: state.NavFolder, ID: f.ID})
-					}
-					if openVal != a.folderOpen[f.ID] {
-						a.folderOpen[f.ID] = openVal
-					}
-
-					if openVal {
-						item.Group(func() {
-							for _, child := range node.Children {
-								walkFolder(child, depth+1)
+							folderIcon := lucide.Folder()
+							if openVal {
+								folderIcon = lucide.FolderOpen()
 							}
-							for _, n := range node.Notes {
-								a.renderSidebarNoteRow(c, pal, "sb-fnote-"+n.ID, n, depth+1, target.Kind == state.NavNote && target.ID == n.ID)
+							icCol := pal.TextSecondary
+							if isSelected {
+								icCol = pal.Primary
 							}
-							for _, wb := range node.Boards {
-								a.renderSidebarBoardRow(c, pal, "sb-fwb-"+wb.ID, wb, depth+1, target.Kind == state.NavWhiteboard && target.ID == wb.ID)
+							ui.Icon(c, folderIcon).FontSize(14).TextColor(icCol)
+
+							if a.renamingFolderID == f.ID {
+								inp := ui.TextInputBase(c.Key("sb-frename-"+f.ID), &a.renamingFolderText).
+									Grow(1).
+									Shrink(1).
+									MinWidth(40).
+									Height(22).
+									PaddingX(4).
+									Radius(4).
+									Background(pal.BgContainer).
+									Border(1, pal.Primary).
+									FontSize(12.5).
+									TextColor(pal.Text).
+									FocusRing(false)
+								if a.renamingFolderFocus {
+									inp.Focus()
+									a.renamingFolderFocus = false
+								}
+								if inp.Shortcut(0, ui.KeyEscape) {
+									a.renamingFolderID = ""
+									a.renamingFolderText = ""
+								} else if inp.Submitted() || inp.FocusLeft() {
+									a.commitRenameFolder()
+								}
+							} else {
+								ui.Text(c, f.Name).FontSize(13).FontWeight(500).TextColor(pal.Text).Grow(1).Shrink(1).SingleLine()
+								totalItems := state.FolderItemCount(snap, f.ID)
+								if totalItems > 0 {
+									ui.Text(c, fmt.Sprintf("%d", totalItems)).FontSize(11).TextColor(pal.TextTertiary).SingleLine()
+								}
 							}
 						})
-					}
+
+						// Context menu on folder row (overlay.ContextMenu)
+						chosen := overlay.ContextMenu(c.Key("sb-fctx-"+f.ID), row, overlay.DropdownMenuProps{
+							Items: []overlay.MenuItem{
+								{Key: "new_note", Label: "在此目录新建笔记", Icon: lucide.FilePlus()},
+								{Key: "new_wb", Label: "在此目录新建白板", Icon: lucide.PenTool()},
+								{Key: "new_sub", Label: "新建子目录", Icon: lucide.FolderPlus()},
+								{Key: "rename", Label: "重命名", Icon: lucide.Pencil(), Hotkey: "f2"},
+								{Divider: true},
+								{Key: "delete", Label: "删除目录", Icon: lucide.Trash2(), Danger: true},
+							},
+						})
+						switch chosen {
+						case "new_note":
+							id := f.ID
+							a.createNoteInFolderAndOpen(&id)
+						case "new_wb":
+							id := f.ID
+							a.createWhiteboardInFolderAndOpen(&id)
+						case "new_sub":
+							id := f.ID
+							a.openCreateFolderModal(&id)
+						case "rename":
+							a.startRenameFolder(f.ID, f.Name)
+						case "delete":
+							a.deleteFolderToTrash(f.ID)
+						}
+
+						if toggleClicked {
+							openVal = !openVal
+						} else if row.Clicked() && a.renamingFolderID != f.ID {
+							a.selectedFolderID = f.ID
+							a.NavigateTo(state.NavTarget{Kind: state.NavFolder, ID: f.ID})
+						}
+						if openVal != a.folderOpen[f.ID] {
+							a.folderOpen[f.ID] = openVal
+						}
+
+						if openVal {
+							item.Group(func() {
+								for _, child := range node.Children {
+									walkFolder(child, depth+1)
+								}
+								folderDocs := unifiedDocsInFolder(allDocs, f.ID, sortMode, prefs.ManualOrder)
+								for _, doc := range folderDocs {
+									a.renderUnifiedSidebarDocRow(
+										c, pal,
+										"sb-fdoc-"+string(doc.Kind)+"-"+doc.ID,
+										doc,
+										depth+1,
+										target.Equal(doc.NavTarget()),
+									)
+								}
+							})
+						}
+					})
 				})
 			})
 		}
@@ -596,106 +633,17 @@ func (a *App) renderSidebarFolderTree(
 		for _, rootF := range tree.RootFolders {
 			walkFolder(rootF, 0)
 		}
-		for _, n := range tree.RootNotes {
-			a.renderSidebarNoteRow(c, pal, "sb-rnote-"+n.ID, n, 0, target.Kind == state.NavNote && target.ID == n.ID)
+		rootDocs := unifiedDocsInFolder(allDocs, "", sortMode, prefs.ManualOrder)
+		for _, doc := range rootDocs {
+			a.renderUnifiedSidebarDocRow(
+				c, pal,
+				"sb-rdoc-"+string(doc.Kind)+"-"+doc.ID,
+				doc,
+				0,
+				target.Equal(doc.NavTarget()),
+			)
 		}
 	})
-}
-
-func (a *App) renderSidebarNoteRow(
-	c *ui.Context,
-	pal theme.Palette,
-	key string,
-	n noteops.NoteSummary,
-	depth int,
-	active bool,
-) {
-	indent := 12 + float32(depth)*14
-	title := noteDisplayTitle(n.Title, n.Excerpt)
-
-	row := ui.ButtonBase(c.Key(key)).
-		Label(title).
-		FillWidth().
-		Height(27).
-		Padding(0, 8, 0, indent).
-		Radius(7).
-		Row().
-		Gap(6).
-		AlignItems(ui.Center).
-		Cursor(ui.CursorPointer)
-
-	// Native ui.Drag with state.DragNotePayload -> move across folders OR drop onto whiteboard canvas!
-	row.Drag(state.DragNotePayload{
-		NoteID:     n.ID,
-		Title:      title,
-		FolderPath: n.FolderPath,
-		Excerpt:    n.Excerpt,
-	})
-
-	if active {
-		row.Background(pal.BgActive)
-	} else if row.Hovered() {
-		row.Background(pal.BgHover)
-	}
-
-	row.Children(func() {
-		icCol := pal.TextTertiary
-		fgCol := pal.TextSecondary
-		if active {
-			icCol = pal.Primary
-			fgCol = pal.Text
-		}
-		ui.Icon(c, lucide.FileText()).FontSize(13).TextColor(icCol)
-		ui.Text(c, title).FontSize(12.5).TextColor(fgCol).Grow(1).Shrink(1).SingleLine()
-		if n.Pinned {
-			ui.Icon(c, lucide.Star()).FontSize(11).TextColor(pal.Warning)
-		}
-	})
-
-	if row.Clicked() {
-		a.NavigateTo(state.NavTarget{Kind: state.NavNote, ID: n.ID})
-	}
-}
-
-func (a *App) renderSidebarBoardRow(
-	c *ui.Context,
-	pal theme.Palette,
-	key string,
-	wb model.WhiteboardSummary,
-	depth int,
-	active bool,
-) {
-	indent := 12 + float32(depth)*14
-	title := whiteboardDisplayTitle(wb.Title)
-
-	row := ui.ButtonBase(c.Key(key)).
-		Label(title).
-		FillWidth().
-		Height(27).
-		Padding(0, 8, 0, indent).
-		Radius(7).
-		Row().
-		Gap(6).
-		AlignItems(ui.Center).
-		Cursor(ui.CursorPointer)
-	if active {
-		row.Background(pal.BgActive)
-	} else if row.Hovered() {
-		row.Background(pal.BgHover)
-	}
-	row.Children(func() {
-		icCol := pal.TextTertiary
-		fgCol := pal.TextSecondary
-		if active {
-			icCol = pal.Primary
-			fgCol = pal.Text
-		}
-		ui.Icon(c, lucide.Frame()).FontSize(13).TextColor(icCol)
-		ui.Text(c, title).FontSize(12.5).TextColor(fgCol).Grow(1).Shrink(1).SingleLine()
-	})
-	if row.Clicked() {
-		a.NavigateTo(state.NavTarget{Kind: state.NavWhiteboard, ID: wb.ID})
-	}
 }
 
 func (a *App) renderSidebarTagsSection(
