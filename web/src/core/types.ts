@@ -184,6 +184,47 @@ export interface SearchResult {
   updated_at: number;
 }
 
+export interface NoteHeadingItem {
+  text: string;
+  level: number;
+  kind: 'heading' | 'toggleHeading';
+}
+
+export interface NoteRevisionSummary {
+  id: string;
+  note_id: string;
+  title: string;
+  excerpt: string;
+  plain_text: string;
+  reason: 'auto' | 'before_restore' | string;
+  created_at: number;
+}
+
+export interface NoteRevisionDetail extends NoteRevisionSummary {
+  content_json: JSONContent | null;
+}
+
+export interface ImportMarkdownFile {
+  path: string;
+  content: string;
+}
+
+export interface ImportResult {
+  folders_created: number;
+  notes_created: number;
+  blobs_created: number;
+  links_resolved: number;
+  note_ids: string[];
+}
+
+export interface DesktopSettings {
+  quicknote_hotkey: string;
+  hide_on_close: boolean;
+  auto_localize_images: boolean;
+}
+
+export type DesktopSettingsPatch = Partial<DesktopSettings>;
+
 export interface UploadedBlobResponse {
   sha256: string;
   url: string;
@@ -194,7 +235,16 @@ export interface UploadedBlobResponse {
 }
 
 export interface ServerChangeEvent {
-  entity: 'note' | 'folder' | 'database' | 'property' | 'property_value' | 'view' | 'template' | string;
+  entity:
+    | 'note'
+    | 'folder'
+    | 'database'
+    | 'property'
+    | 'property_value'
+    | 'view'
+    | 'template'
+    | 'desktop_settings'
+    | string;
   id: string;
   action: 'upsert' | 'delete' | string;
 }

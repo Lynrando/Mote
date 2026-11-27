@@ -1,6 +1,11 @@
 import { createContext, useContext } from 'react';
 import type { MoteApi } from '../api/client';
-import type { ServerChangeEvent, ServerMeta } from '../core/types';
+import type {
+  DesktopSettings,
+  DesktopSettingsPatch,
+  ServerChangeEvent,
+  ServerMeta,
+} from '../core/types';
 
 export interface ToastItem {
   id: string;
@@ -14,6 +19,9 @@ export interface ToastItem {
 export interface MoteContextValue {
   api: MoteApi;
   meta: ServerMeta | null;
+  desktopSettings: DesktopSettings;
+  refreshDesktopSettings: () => Promise<DesktopSettings | void>;
+  updateDesktopSettings: (patch: DesktopSettingsPatch) => Promise<DesktopSettings>;
   isDesktop: boolean;
   isQuickNote: boolean;
   refreshWorkspace: () => Promise<void>;

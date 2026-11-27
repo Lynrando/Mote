@@ -8,6 +8,7 @@ import type {
   CreatePropertyInput,
   CreateTemplateInput,
   CreateViewInput,
+  ImportMarkdownInput,
   InstantiateTemplateInput,
   MoteApi,
   NoteBacklinksResponse,
@@ -19,6 +20,7 @@ import type {
   SaveNoteAsTemplateInput,
 } from './api/client';
 import {
+  RECENT_NOTE_IDS_STORAGE_KEY,
   ResolveFolderTree,
   SYS_DEFAULT_DATABASE_ID,
   SYS_DEFAULT_DATABASE_NAME,
@@ -28,9 +30,15 @@ import {
   normalizeTagLabel,
   type BacklinkItem,
   type DatabaseRecord,
+  type DesktopSettings,
+  type DesktopSettingsPatch,
   type FolderRecord,
+  type ImportResult,
   type NoteDetail,
+  type NoteHeadingItem,
   type NotePropertyValueRecord,
+  type NoteRevisionDetail,
+  type NoteRevisionSummary,
   type OutlinkItem,
   type PropertyDefinitionRecord,
   type PropertyOption,
@@ -45,6 +53,7 @@ import {
   type ViewRecord,
   type WorkspaceSnapshot,
 } from './core';
+import type { UploadedBlobInfo } from './editor/types';
 
 /**
  * Clean in-memory mock implementing the exact local Go REST + SSE contract.
@@ -72,9 +81,19 @@ class MockMoteApi implements MoteApi {
   views: ViewRecord[] = [];
   templates: TemplateRecord[] = [];
   notes = new Map<string, NoteDetail>();
+  revisions = new Map<string, NoteRevisionDetail[]>();
+  desktopSettings: DesktopSettings = {
+    quicknote_hotkey: 'Alt+Space',
+    hide_on_close: true,
+    auto_localize_images: true,
+  };
   propertyValues = new Map<string, NotePropertyValueRecord>();
   instantiateCalls: Array<{ id: string; input: InstantiateTemplateInput }> = [];
   patchCalls: Array<{ id: string; input: PatchNoteInput }> = [];
+  importMarkdownCalls: ImportMarkdownInput[] = [];
+  importZipCalls: Array<{ filename: string; folderId?: string | null }> = [];
+  fetchExternalImageCalls: string[] = [];
+  desktopPatchCalls: DesktopSettingsPatch[] = [];
 
   private buildFolderPath(folderId: string | null): string {
     if (!folderId) return '';
@@ -236,6 +255,83 @@ class MockMoteApi implements MoteApi {
       data_dir: '/Users/test/.mote',
       mcp_endpoint: '/mcp',
     };
+  }
+
+  async getDesktopSettings(): Promise<DesktopSettings> {
+    return { ...this.desktopSettings };
+  }
+
+  async patchDesktopSettings(patch: DesktopSettingsPatch): Promise<DesktopSettings> {
+    this.desktopPatchCalls.push({ ...patch });
+    this.desktopSettings = { ...this.desktopSettings, ...patch };
+    return { ...this.desktopSettings };
+  }
+
+  async getNoteHeadings(noteId: string): Promise<NoteHeadingItem[]> {
+    const note = this.notes.get(noteId);
+    if (!note?.content_json) return [];
+    const out: NoteHeadingItem[] = [];
+    const walk = (node: JSONContent | null | undefined) => {
+      if (!node) return;
+      if (node.type === 'heading') {
+        const text = this.extractText(node).trim();
+        if (text) {
+          out.push({ text, level: Number(node.attrs?.level ?? 1), kind: 'heading' });
+        }
+      } else if (node.type === 'toggleHeading') {
+        const summary = node.content?.find((c) => c.type === 'toggleHeadingSummary');
+        const text = this.extractText(summary).trim();
+        if (text) {
+          out.push({ text, level: Number(node.attrs?.level ?? 1), kind: 'toggleHeading' });
+        }
+      }
+      if (Array.isArray(node.content)) {
+        for (const child of node.content) walk(child);
+      }
+    };
+    walk(note.content_json);
+    return out;
+  }
+
+  seedRevision(noteId: string, rev: NoteRevisionDetail): void {
+    const list = this.revisions.get(noteId) ?? [];
+    list.unshift(structuredClone(rev));
+    this.revisions.set(noteId, list);
+  }
+
+  async listNoteRevisions(noteId: string): Promise<NoteRevisionSummary[]> {
+    const list = this.revisions.get(noteId) ?? [];
+    return list.map(({ content_json: _cj, ...summary }) => ({ ...summary }));
+  }
+
+  async getNoteRevision(noteId: string, revId: string): Promise<NoteRevisionDetail> {
+    const list = this.revisions.get(noteId) ?? [];
+    const found = list.find((r) => r.id === revId);
+    if (!found) throw new Error('Revision not found');
+    return structuredClone(found);
+  }
+
+  async restoreNoteRevision(noteId: string, revId: string): Promise<NoteDetail> {
+    const note = this.notes.get(noteId);
+    if (!note) throw new Error('Note not found');
+    const rev = await this.getNoteRevision(noteId, revId);
+    // Backup current before restore
+    this.seedRevision(noteId, {
+      id: this.nextId('rev'),
+      note_id: noteId,
+      title: note.title,
+      excerpt: note.excerpt,
+      plain_text: note.plain_text,
+      content_json: note.content_json ? structuredClone(note.content_json) : null,
+      reason: 'before_restore',
+      created_at: Date.now(),
+    });
+    note.title = rev.title;
+    note.content_json = rev.content_json ? structuredClone(rev.content_json) : null;
+    note.plain_text = rev.plain_text;
+    note.excerpt = rev.excerpt;
+    note.updated_at = Date.now();
+    return this.getNote(noteId);
   }
 
   async getWorkspace(): Promise<WorkspaceSnapshot> {
@@ -710,6 +806,57 @@ class MockMoteApi implements MoteApi {
       url: `/api/v1/blobs/${sha256}`,
       mime_type: 'image/png',
       size_bytes: 128,
+    };
+  }
+
+  async fetchExternalImage(url: string): Promise<UploadedBlobInfo> {
+    this.fetchExternalImageCalls.push(url);
+    const sha256 = 'b'.repeat(64);
+    return {
+      sha256,
+      objectUrl: `${this.baseUrl}/api/v1/blobs/${sha256}`,
+      mimeType: 'image/png',
+      sizeBytes: 256,
+      width: 640,
+      height: 480,
+    };
+  }
+
+  async importMarkdown(input: ImportMarkdownInput): Promise<ImportResult> {
+    this.importMarkdownCalls.push(input);
+    const noteIds: string[] = [];
+    for (const file of input.files) {
+      const title = file.path.replace(/\.md$/i, '').split('/').pop() || '导入笔记';
+      const created = await this.createNote({
+        title,
+        content: file.content,
+        folder_id: input.folder_id ?? null,
+      });
+      noteIds.push(created.id);
+    }
+    return {
+      folders_created: 1,
+      notes_created: noteIds.length,
+      blobs_created: 0,
+      links_resolved: 2,
+      note_ids: noteIds,
+    };
+  }
+
+  async importZip(file: File | Blob, folderId?: string | null): Promise<ImportResult> {
+    const filename = file instanceof File ? file.name : 'upload.zip';
+    this.importZipCalls.push({ filename, folderId });
+    const created = await this.createNote({
+      title: 'Vault 首页',
+      content: '来自 Obsidian 压缩包',
+      folder_id: folderId ?? null,
+    });
+    return {
+      folders_created: 2,
+      notes_created: 3,
+      blobs_created: 4,
+      links_resolved: 5,
+      note_ids: [created.id],
     };
   }
 
@@ -1736,5 +1883,371 @@ describe('Mote Quiet.md Desktop App', () => {
     expect(screen.getByTestId('note-backlinks-pill').textContent).toContain('1 篇反链');
     // Editor focus remains completely undisturbed!
     expect(document.activeElement).toBe(pm);
+  });
+
+  it('supports navigation history stack (‹ ›, Cmd+[/], Alt+Arrows, mouse side buttons) and skips deleted notes', async () => {
+    const api = new MockMoteApi();
+    const n1 = await api.createNote({ title: '笔记一', content: '内容一' });
+    const n2 = await api.createNote({ title: '笔记二', content: '内容二' });
+    const n3 = await api.createNote({ title: '笔记三', content: '内容三' });
+
+    render(<App api={api} />);
+    await screen.findByTestId('documents-home-view');
+
+    // Initially no back or forward history
+    expect((screen.getByTestId('nav-history-back') as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId('nav-history-forward') as HTMLButtonElement).disabled).toBe(true);
+
+    // Visit Home -> n1 -> n2 -> n3
+    fireEvent.click(await screen.findByTestId(`note-paper-card-${n1.id}`));
+    expect((await screen.findByTestId('canvas-title-input') as HTMLInputElement).value).toBe('笔记一');
+
+    fireEvent.click(screen.getByTestId(`sidebar-note-${n2.id}`));
+    await waitFor(() => {
+      expect((screen.getByTestId('canvas-title-input') as HTMLInputElement).value).toBe('笔记二');
+    });
+
+    fireEvent.click(screen.getByTestId(`sidebar-note-${n3.id}`));
+    await waitFor(() => {
+      expect((screen.getByTestId('canvas-title-input') as HTMLInputElement).value).toBe('笔记三');
+    });
+
+    // Cmd+[ navigates back to n2
+    fireEvent.keyDown(window, { key: '[', metaKey: true });
+    await waitFor(() => {
+      expect((screen.getByTestId('canvas-title-input') as HTMLInputElement).value).toBe('笔记二');
+    });
+
+    // Mouse side button 4 navigates forward to n3
+    fireEvent.mouseUp(window, { button: 4 });
+    await waitFor(() => {
+      expect((screen.getByTestId('canvas-title-input') as HTMLInputElement).value).toBe('笔记三');
+    });
+
+    // Delete n2 externally and refresh workspace via SSE
+    await api.deleteNote(n2.id);
+    act(() => {
+      api.emitEvent({ entity: 'note', id: n2.id, action: 'delete' });
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId(`sidebar-note-${n2.id}`)).toBeNull();
+    });
+
+    // Going back via Alt+ArrowLeft skips deleted n2 and lands directly on n1!
+    fireEvent.keyDown(window, { key: 'ArrowLeft', altKey: true });
+    await waitFor(() => {
+      expect((screen.getByTestId('canvas-title-input') as HTMLInputElement).value).toBe('笔记一');
+    });
+
+    // Clicking topbar › button skips deleted n2 and returns to n3
+    fireEvent.click(screen.getByTestId('nav-history-forward'));
+    await waitFor(() => {
+      expect((screen.getByTestId('canvas-title-input') as HTMLInputElement).value).toBe('笔记三');
+    });
+
+    // Mouse side button 3 goes back to n1, then topbar ‹ goes back to Home
+    fireEvent.mouseUp(window, { button: 3 });
+    await waitFor(() => {
+      expect((screen.getByTestId('canvas-title-input') as HTMLInputElement).value).toBe('笔记一');
+    });
+    fireEvent.click(screen.getByTestId('nav-history-back'));
+    await screen.findByTestId('documents-home-view');
+  });
+
+  it('opens RevisionHistoryModal, shows line diff & full snapshot preview, and restores revision into live editor', async () => {
+    const api = new MockMoteApi();
+    const note = await api.createNote({
+      title: '设计文档（新版）',
+      content: '第一段保留\n第二段新版内容\n第三段新增',
+    });
+    api.seedRevision(note.id, {
+      id: 'rev-old',
+      note_id: note.id,
+      title: '设计文档（初稿）',
+      excerpt: '第一段保留 第二段初稿',
+      plain_text: '第一段保留\n第二段初稿',
+      content_json: {
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: '第一段保留' }] },
+          { type: 'paragraph', content: [{ type: 'text', text: '第二段初稿' }] },
+        ],
+      },
+      reason: 'auto',
+      created_at: Date.now() - 600_000,
+    });
+
+    const { container } = render(<App api={api} />);
+    fireEvent.click(await screen.findByTestId(`note-paper-card-${note.id}`));
+    await screen.findByTestId('note-canvas');
+
+    // Open … menu -> 版本历史
+    fireEvent.click(screen.getByTestId('canvas-more-btn'));
+    fireEvent.click(await screen.findByTestId('canvas-revision-history-btn'));
+
+    const modal = await screen.findByTestId('revision-history-modal');
+    expect(within(modal).getByTestId('revision-item-rev-old').textContent).toContain('自动快照');
+
+    // Diff view displays removed and added lines
+    const diffView = await within(modal).findByTestId('revision-diff-view');
+    expect(diffView.textContent).toContain('第二段初稿');
+    expect(diffView.textContent).toContain('第二段新版内容');
+    expect(diffView.querySelector('[data-diff-kind="removed"]')).not.toBeNull();
+    expect(diffView.querySelector('[data-diff-kind="added"]')).not.toBeNull();
+
+    // Switch to full snapshot preview
+    fireEvent.click(within(modal).getByTestId('revision-mode-preview'));
+    const preview = await within(modal).findByTestId('revision-preview-view');
+    expect(preview.textContent).toContain('设计文档（初稿）');
+    expect(preview.textContent).toContain('第二段初稿');
+
+    // Restore revision -> updates title, live editor content, and shows toast
+    fireEvent.click(within(modal).getByTestId('revision-restore-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('revision-history-modal')).toBeNull();
+      expect((screen.getByTestId('canvas-title-input') as HTMLInputElement).value).toBe(
+        '设计文档（初稿）',
+      );
+      expect(container.querySelector('.mote-prosemirror')?.textContent).toContain('第二段初稿');
+    });
+    expect(screen.getByText('已恢复历史版本')).toBeTruthy();
+  });
+
+  it('upgrades SettingsModal with Markdown/Zip import and Desktop settings with SSE sync', async () => {
+    const api = new MockMoteApi();
+    const folder = await api.createFolder({ name: '导入收件箱' });
+
+    render(<App api={api} />);
+    await screen.findByTestId('documents-home-view');
+
+    // Open Settings -> Desktop & Paste section on default tab
+    fireEvent.click(screen.getByTestId('nav-settings'));
+    const modal = await screen.findByTestId('settings-modal');
+    const desktopSection = within(modal).getByTestId('settings-desktop-section');
+
+    // Toggle auto_localize_images & hide_on_close
+    fireEvent.click(within(desktopSection).getByTestId('toggle-auto-localize-images'));
+    await waitFor(() => {
+      expect(api.desktopSettings.auto_localize_images).toBe(false);
+    });
+    fireEvent.click(within(desktopSection).getByTestId('toggle-hide-on-close'));
+    await waitFor(() => {
+      expect(api.desktopSettings.hide_on_close).toBe(false);
+    });
+
+    // Click hotkey preset & custom input
+    fireEvent.click(within(desktopSection).getByTestId('hotkey-preset-Cmd+Shift+N'));
+    await waitFor(() => {
+      expect(api.desktopSettings.quicknote_hotkey).toBe('Cmd+Shift+N');
+    });
+
+    // Simulate external SSE desktop_settings update
+    api.desktopSettings.quicknote_hotkey = 'Ctrl+Shift+M';
+    act(() => {
+      api.emitEvent({ entity: 'desktop_settings', id: 'default', action: 'upsert' });
+    });
+    await waitFor(() => {
+      expect(
+        (within(desktopSection).getByTestId('quicknote-hotkey-input') as HTMLInputElement).value,
+      ).toBe('Ctrl+Shift+M');
+    });
+
+    // Switch to 本地数据与导出 tab -> test Markdown & Zip import
+    fireEvent.click(within(modal).getByText('本地数据与导出'));
+    const importSection = await within(modal).findByTestId('settings-import-section');
+
+    // Select target folder
+    fireEvent.change(within(importSection).getByTestId('import-target-folder-select'), {
+      target: { value: folder.id },
+    });
+
+    // Multi-file Markdown import
+    const mdFile1 = new File(['# 笔记A\n[[笔记B]]'], 'notes/a.md', { type: 'text/markdown' });
+    const mdFile2 = new File(['# 笔记B'], 'notes/b.md', { type: 'text/markdown' });
+    fireEvent.change(within(importSection).getByTestId('import-md-input'), {
+      target: { files: [mdFile1, mdFile2] },
+    });
+
+    const summary = await within(importSection).findByTestId('import-result-summary');
+    expect(api.importMarkdownCalls).toHaveLength(1);
+    expect(api.importMarkdownCalls[0]?.folder_id).toBe(folder.id);
+    expect(api.importMarkdownCalls[0]?.files).toHaveLength(2);
+    expect(summary.textContent).toContain('2');
+
+    // Zip archive import
+    const zipFile = new File([new Uint8Array([80, 75, 5, 6])], 'obsidian.zip', {
+      type: 'application/zip',
+    });
+    fireEvent.change(within(importSection).getByTestId('import-zip-input'), {
+      target: { files: [zipFile] },
+    });
+    await waitFor(() => {
+      expect(api.importZipCalls).toHaveLength(1);
+      expect(api.importZipCalls[0]).toEqual({ filename: 'obsidian.zip', folderId: folder.id });
+    });
+    expect(within(importSection).getByTestId('import-result-summary').textContent).toContain('4');
+  });
+
+  it('persists recently opened notes in localStorage and prioritizes 最近打开 in empty-state Cmd+K', async () => {
+    const api = new MockMoteApi();
+    const n1 = await api.createNote({ title: '清晨计划', content: 'A' });
+    const n2 = await api.createNote({ title: '晚间复盘', content: 'B' });
+    const deleted = await api.createNote({ title: '待删笔记', content: 'C' });
+
+    render(<App api={api} />);
+    await screen.findByTestId('documents-home-view');
+
+    // Open n1 -> deleted -> n2
+    fireEvent.click(await screen.findByTestId(`note-paper-card-${n1.id}`));
+    await screen.findByTestId('note-canvas');
+    fireEvent.click(screen.getByTestId(`sidebar-note-${deleted.id}`));
+    await waitFor(() => {
+      expect((screen.getByTestId('canvas-title-input') as HTMLInputElement).value).toBe('待删笔记');
+    });
+    fireEvent.click(screen.getByTestId(`sidebar-note-${n2.id}`));
+    await waitFor(() => {
+      expect((screen.getByTestId('canvas-title-input') as HTMLInputElement).value).toBe('晚间复盘');
+    });
+
+    // Verify localStorage recorded mote.recentNoteIds
+    const stored = JSON.parse(window.localStorage.getItem(RECENT_NOTE_IDS_STORAGE_KEY) || '[]');
+    expect(stored.slice(0, 3)).toEqual([n2.id, deleted.id, n1.id]);
+
+    // Soft-delete `deleted` note
+    await api.deleteNote(deleted.id);
+    act(() => {
+      api.emitEvent({ entity: 'note', id: deleted.id, action: 'delete' });
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId(`sidebar-note-${deleted.id}`)).toBeNull();
+    });
+
+    // Open Cmd+K with empty query -> shows 最近打开 without deleted note, ↓ + Enter switches to n1 in 0.2s!
+    fireEvent.keyDown(window, { key: 'k', metaKey: true });
+    const searchModal = await screen.findByTestId('command-search-modal');
+    const recentGroup = within(searchModal).getByTestId('search-recent-opened-group');
+    expect(recentGroup.textContent).toContain('最近打开');
+    expect(within(recentGroup).queryByTestId(`search-recent-opened-${deleted.id}`)).toBeNull();
+    expect(within(recentGroup).getByTestId(`search-recent-opened-${n2.id}`)).toBeTruthy();
+    expect(within(recentGroup).getByTestId(`search-recent-opened-${n1.id}`)).toBeTruthy();
+
+    const searchInput = within(searchModal).getByTestId('search-modal-input');
+    fireEvent.keyDown(searchInput, { key: 'ArrowDown' });
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('command-search-modal')).toBeNull();
+      expect((screen.getByTestId('canvas-title-input') as HTMLInputElement).value).toBe('清晨计划');
+    });
+  });
+
+  it('toggles ShortcutsModal via Cmd+/ (and Ctrl+/) and Esc', async () => {
+    const api = new MockMoteApi();
+    render(<App api={api} />);
+    await screen.findByTestId('documents-home-view');
+
+    fireEvent.keyDown(window, { key: '/', metaKey: true });
+    const modal = await screen.findByTestId('shortcuts-modal');
+    expect(modal.textContent).toContain('快捷键速查');
+    expect(modal.textContent).toContain('双链与跳转');
+    expect(modal.textContent).toContain('页内查找与替换');
+    expect(modal.textContent).toContain('多栏排版与大纲');
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByTestId('shortcuts-modal')).toBeNull();
+    });
+
+    // Also opens via Ctrl+/
+    fireEvent.keyDown(window, { key: '/', ctrlKey: true });
+    await screen.findByTestId('shortcuts-modal');
+    fireEvent.keyDown(window, { key: '/', ctrlKey: true });
+    await waitFor(() => {
+      expect(screen.queryByTestId('shortcuts-modal')).toBeNull();
+    });
+  });
+
+  it('supports Sidebar folder right-click context menu and F2 inline rename (Enter commits, Esc cancels)', async () => {
+    const api = new MockMoteApi();
+    const folder = await api.createFolder({ name: '研发笔记' });
+
+    render(<App api={api} />);
+    await screen.findByTestId('documents-home-view');
+
+    const folderBtn = await screen.findByTestId(`sidebar-folder-${folder.id}`);
+
+    // Right-click opens context menu with all 4 required actions
+    fireEvent.contextMenu(folderBtn, { clientX: 120, clientY: 160 });
+    const ctxMenu = await screen.findByTestId('sidebar-folder-context-menu');
+    expect(within(ctxMenu).getByTestId('folder-ctx-new-note').textContent).toContain(
+      '在此目录新建笔记',
+    );
+    expect(within(ctxMenu).getByTestId('folder-ctx-new-subfolder').textContent).toContain(
+      '新建子目录',
+    );
+    expect(within(ctxMenu).getByTestId('folder-ctx-rename').textContent).toContain('重命名');
+    expect(within(ctxMenu).getByTestId('folder-ctx-delete').textContent).toContain('删除目录');
+
+    // Escape closes context menu
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByTestId('sidebar-folder-context-menu')).toBeNull();
+    });
+
+    // Focus folder and press F2 -> inline rename; Esc cancels cleanly
+    folderBtn.focus();
+    fireEvent.keyDown(folderBtn, { key: 'F2' });
+    const renameInput = (await screen.findByTestId(
+      'sidebar-folder-rename-input',
+    )) as HTMLInputElement;
+    expect(renameInput.value).toBe('研发笔记');
+    fireEvent.change(renameInput, { target: { value: '临时改动' } });
+    fireEvent.keyDown(renameInput, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByTestId('sidebar-folder-rename-input')).toBeNull();
+    });
+    expect(api.folders[0]?.name).toBe('研发笔记');
+
+    // Select folder, press global F2 -> Enter commits new name
+    fireEvent.click(await screen.findByTestId(`sidebar-folder-${folder.id}`));
+    fireEvent.keyDown(window, { key: 'F2' });
+    const renameInput2 = (await screen.findByTestId(
+      'sidebar-folder-rename-input',
+    )) as HTMLInputElement;
+    fireEvent.change(renameInput2, { target: { value: '系统架构' } });
+    fireEvent.keyDown(renameInput2, { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(api.folders[0]?.name).toBe('系统架构');
+    });
+  });
+
+  it('wires showToc=false in QuickNote mode and showToc=true in full NoteCanvas', async () => {
+    const api = new MockMoteApi();
+    const note = await api.createNote({
+      title: '长文档大纲测试',
+      content_json: {
+        type: 'doc',
+        content: [
+          { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: '第一章' }] },
+          { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: '第二节' }] },
+        ],
+      },
+    });
+
+    // Full canvas renders FloatingToc when headings exist
+    const { unmount } = render(<App api={api} />);
+    fireEvent.click(await screen.findByTestId(`note-paper-card-${note.id}`));
+    await screen.findByTestId('note-canvas');
+    await waitFor(() => {
+      expect(document.querySelector('.mote-floating-toc')).not.toBeNull();
+    });
+    unmount();
+
+    // QuickNote mode disables FloatingToc (showToc=false)
+    render(<App api={api} initialSearch="?quicknote=1" />);
+    await screen.findByTestId('quicknote-window');
+    await screen.findByTestId('note-canvas');
+    expect(document.querySelector('.mote-floating-toc')).toBeNull();
   });
 });

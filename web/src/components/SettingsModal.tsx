@@ -2,15 +2,21 @@ import {
   Check,
   Copy,
   Download,
+  FileArchive,
+  FileText,
   FolderOpen,
+  Keyboard,
+  Loader2,
   Monitor,
   Moon,
   Server,
   Sun,
   Table2,
+  Upload,
   X,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { DesktopSettingsPatch, ImportMarkdownFile, ImportResult } from '../core';
 import { useMote } from '../hooks/moteContext';
 import type {
   FontSizeOption,
@@ -23,6 +29,8 @@ import { downloadBlobFile } from './ui/utils';
 
 export type SettingsTab = 'appearance' | 'database' | 'local';
 
+const HOTKEY_PRESETS = ['Alt+Space', 'Cmd+Shift+N', 'Ctrl+Shift+M'] as const;
+
 interface SettingsModalProps {
   open: boolean;
   initialTab?: SettingsTab;
@@ -31,6 +39,54 @@ interface SettingsModalProps {
   onUpdatePrefs: (patch: Partial<UserPreferences>) => void;
   onClose: () => void;
   onNavigateDatabase: () => void;
+  onOpenShortcuts?: () => void;
+}
+
+async function readFileText(file: File): Promise<string> {
+  if (typeof file.text === 'function') {
+    return file.text();
+  }
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(reader.error ?? new Error('无法读取文件'));
+    reader.readAsText(file);
+  });
+}
+
+function QuietSwitch({
+  checked,
+  disabled,
+  onChange,
+  ariaLabel,
+  testId,
+}: {
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (next: boolean) => void;
+  ariaLabel: string;
+  testId?: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={ariaLabel}
+      data-testid={testId}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
+        checked ? 'bg-[var(--accent)]' : 'bg-[var(--border-subtle)]'
+      }`}
+    >
+      <span
+        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform ${
+          checked ? 'translate-x-[18px]' : 'translate-x-[3px]'
+        }`}
+      />
+    </button>
+  );
 }
 
 export function SettingsModal({
@@ -41,8 +97,17 @@ export function SettingsModal({
   onUpdatePrefs,
   onClose,
   onNavigateDatabase,
+  onOpenShortcuts,
 }: SettingsModalProps) {
-  const { api, meta, refreshWorkspace, pushToast } = useMote();
+  const {
+    api,
+    meta,
+    desktopSettings,
+    refreshDesktopSettings,
+    updateDesktopSettings,
+    refreshWorkspace,
+    pushToast,
+  } = useMote();
 
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [dbNameInput, setDbNameInput] = useState(workspace.defaultDatabase?.name ?? '数据表');
@@ -50,20 +115,60 @@ export function SettingsModal({
   const [exporting, setExporting] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+  // Desktop settings local draft
+  const [hotkeyDraft, setHotkeyDraft] = useState(desktopSettings.quicknote_hotkey);
+  const [savingDesktop, setSavingDesktop] = useState(false);
+
+  // Import state
+  const [importFolderId, setImportFolderId] = useState<string>('');
+  const [importing, setImporting] = useState(false);
+  const [importKind, setImportKind] = useState<'markdown' | 'zip' | null>(null);
+  const [importResult, setImportResult] = useState<ImportResult | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const mdInputRef = useRef<HTMLInputElement>(null);
+  const zipInputRef = useRef<HTMLInputElement>(null);
+
   const wasOpenRef = useRef(false);
 
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       setTab(initialTab);
+      setImportError(null);
+      void refreshDesktopSettings();
     }
     wasOpenRef.current = open;
-  }, [open, initialTab]);
+  }, [open, initialTab, refreshDesktopSettings]);
 
   useEffect(() => {
     if (open) {
       setDbNameInput(workspace.defaultDatabase?.name ?? '数据表');
     }
   }, [open, workspace.defaultDatabase?.name]);
+
+  useEffect(() => {
+    setHotkeyDraft(desktopSettings.quicknote_hotkey);
+  }, [desktopSettings.quicknote_hotkey]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
+  const folderOptions = useMemo(() => {
+    return workspace.liveFolders
+      .map((f) => ({
+        id: f.id,
+        label: workspace.folderPathById.get(f.id) || f.name,
+      }))
+      .sort((a, b) => a.label.localeCompare(b.label, 'zh-CN'));
+  }, [workspace.liveFolders, workspace.folderPathById]);
 
   if (!open) return null;
 
@@ -79,6 +184,106 @@ export function SettingsModal({
     }
     setCopiedKey(key);
     setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1500);
+  };
+
+  const handlePatchDesktop = async (patch: DesktopSettingsPatch, successTitle?: string) => {
+    setSavingDesktop(true);
+    try {
+      await updateDesktopSettings(patch);
+      if (successTitle) {
+        pushToast({ tone: 'success', title: successTitle });
+      }
+    } catch (err) {
+      pushToast({
+        tone: 'error',
+        title: '保存桌面设置失败',
+        description: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setSavingDesktop(false);
+    }
+  };
+
+  const handleSaveHotkey = async (hotkeyValue: string) => {
+    const trimmed = hotkeyValue.trim();
+    if (!trimmed) {
+      pushToast({ tone: 'warning', title: '快捷键不能为空' });
+      return;
+    }
+    setHotkeyDraft(trimmed);
+    await handlePatchDesktop(
+      { quicknote_hotkey: trimmed },
+      `随手记快捷键已更新为 ${trimmed}`,
+    );
+  };
+
+  const handleImportMarkdownFiles = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0 || importing) return;
+    const selected = Array.from(fileList);
+    setImporting(true);
+    setImportKind('markdown');
+    setImportError(null);
+    setImportResult(null);
+    try {
+      const files: ImportMarkdownFile[] = await Promise.all(
+        selected.map(async (f) => {
+          const relPath =
+            (f as File & { webkitRelativePath?: string }).webkitRelativePath?.trim() || f.name;
+          const content = await readFileText(f);
+          return { path: relPath, content };
+        }),
+      );
+      const res = await api.importMarkdown({
+        files,
+        folder_id: importFolderId || null,
+      });
+      setImportResult(res);
+      await refreshWorkspace();
+      pushToast({
+        tone: 'success',
+        title: `已导入 ${res.notes_created} 篇 Markdown 文档`,
+        description:
+          res.links_resolved > 0 ? `自动连通 ${res.links_resolved} 条双链` : undefined,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '导入 Markdown 失败';
+      setImportError(msg);
+      pushToast({ tone: 'error', title: '导入失败', description: msg });
+    } finally {
+      setImporting(false);
+      setImportKind(null);
+      if (mdInputRef.current) mdInputRef.current.value = '';
+    }
+  };
+
+  const handleImportZipFile = async (fileList: FileList | null) => {
+    const file = fileList?.[0];
+    if (!file || importing) return;
+    setImporting(true);
+    setImportKind('zip');
+    setImportError(null);
+    setImportResult(null);
+    try {
+      const res = await api.importZip(file, importFolderId || null);
+      setImportResult(res);
+      await refreshWorkspace();
+      pushToast({
+        tone: 'success',
+        title: `已导入 ${res.notes_created} 篇文档`,
+        description:
+          res.blobs_created > 0 || res.links_resolved > 0
+            ? `新建 ${res.folders_created} 个目录 · ${res.blobs_created} 张图片 · 连通 ${res.links_resolved} 条双链`
+            : undefined,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '导入 .zip 压缩包失败';
+      setImportError(msg);
+      pushToast({ tone: 'error', title: '导入压缩包失败', description: msg });
+    } finally {
+      setImporting(false);
+      setImportKind(null);
+      if (zipInputRef.current) zipInputRef.current.value = '';
+    }
   };
 
   const handleExportZip = async () => {
@@ -112,7 +317,7 @@ export function SettingsModal({
         role="dialog"
         aria-label="设置"
         data-testid="settings-modal"
-        className="mote-popover flex max-h-[85dvh] w-full max-w-lg flex-col overflow-hidden rounded-[16px]"
+        className="mote-popover flex max-h-[86dvh] w-full max-w-xl flex-col overflow-hidden rounded-[16px]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -291,6 +496,133 @@ export function SettingsModal({
                   </div>
                 </section>
               </div>
+
+              {/* Desktop & Paste Settings */}
+              <section
+                data-testid="settings-desktop-section"
+                className="space-y-3.5 rounded-[14px] bg-[var(--bg-subtle)] p-4"
+              >
+                <div>
+                  <h3 className="text-xs font-medium text-[var(--text-primary)]">桌面端与粘贴</h3>
+                  <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                    配置粘贴图片本地化、系统托盘行为与全局随手记快捷键
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-[var(--text-primary)]">
+                      粘贴外链图片时自动转存到本地
+                    </div>
+                    <div className="text-[11px] text-[var(--text-muted)]">
+                      复制网页富文本时自动抓取远程图片并写入本地 CAS 附件库
+                    </div>
+                  </div>
+                  <QuietSwitch
+                    checked={desktopSettings.auto_localize_images}
+                    disabled={savingDesktop}
+                    ariaLabel="粘贴外链图片时自动转存到本地"
+                    testId="toggle-auto-localize-images"
+                    onChange={(next) => void handlePatchDesktop({ auto_localize_images: next })}
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-4 border-t border-[var(--border-faint)] pt-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-[var(--text-primary)]">
+                      关闭窗口时隐藏到系统托盘
+                    </div>
+                    <div className="text-[11px] text-[var(--text-muted)]">
+                      保持本地服务常驻后台，随时通过快捷键唤起随手记
+                    </div>
+                  </div>
+                  <QuietSwitch
+                    checked={desktopSettings.hide_on_close}
+                    disabled={savingDesktop}
+                    ariaLabel="关闭窗口时隐藏到系统托盘"
+                    testId="toggle-hide-on-close"
+                    onChange={(next) => void handlePatchDesktop({ hide_on_close: next })}
+                  />
+                </div>
+
+                <div className="space-y-2 border-t border-[var(--border-faint)] pt-3">
+                  <div className="text-xs font-medium text-[var(--text-primary)]">
+                    Quick Note 全局快捷键
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {HOTKEY_PRESETS.map((preset) => {
+                      const active = desktopSettings.quicknote_hotkey === preset;
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          disabled={savingDesktop}
+                          data-testid={`hotkey-preset-${preset}`}
+                          onClick={() => void handleSaveHotkey(preset)}
+                          className={`rounded-[8px] px-2.5 py-1 font-mono text-[11px] transition-colors ${
+                            active
+                              ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)] ring-1 ring-[var(--accent)]'
+                              : 'bg-[var(--bg-paper)] text-[var(--text-secondary)] mote-frame hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex items-center gap-2 pt-0.5">
+                    <input
+                      type="text"
+                      value={hotkeyDraft}
+                      onChange={(e) => setHotkeyDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleSaveHotkey(hotkeyDraft);
+                        }
+                      }}
+                      placeholder="例如 Alt+Space 或 Cmd+Shift+N"
+                      aria-label="Quick Note 全局快捷键"
+                      data-testid="quicknote-hotkey-input"
+                      className="min-w-0 flex-1 rounded-[10px] bg-[var(--bg-paper)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] outline-none mote-frame focus:ring-1 focus:ring-[var(--accent)]"
+                    />
+                    <button
+                      type="button"
+                      disabled={
+                        savingDesktop ||
+                        !hotkeyDraft.trim() ||
+                        hotkeyDraft.trim() === desktopSettings.quicknote_hotkey
+                      }
+                      onClick={() => void handleSaveHotkey(hotkeyDraft)}
+                      data-testid="quicknote-hotkey-save-btn"
+                      className="shrink-0 rounded-[10px] bg-[var(--bg-paper)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] mote-frame transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                    >
+                      保存
+                    </button>
+                  </div>
+                </div>
+              </section>
+
+              {/* Shortcuts cheatsheet trigger */}
+              {onOpenShortcuts && (
+                <div className="flex items-center justify-between rounded-[12px] bg-[var(--bg-subtle)]/70 px-4 py-2.5 text-xs">
+                  <span className="flex items-center gap-2 text-[var(--text-secondary)]">
+                    <Keyboard className="h-3.5 w-3.5 opacity-70" />
+                    查看全部键盘快捷键与块语法速查
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenShortcuts();
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-[8px] bg-[var(--bg-paper)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] mote-frame hover:bg-[var(--bg-hover)]"
+                  >
+                    <span>快捷键速查</span>
+                    <kbd className="font-mono text-[10px] text-[var(--text-muted)]">⌘/</kbd>
+                  </button>
+                </div>
+              )}
             </>
           )}
 
@@ -377,6 +709,193 @@ export function SettingsModal({
 
           {tab === 'local' && (
             <>
+              {/* Import Markdown / Obsidian Vault (.md / .zip) */}
+              <section
+                data-testid="settings-import-section"
+                className="space-y-3 rounded-[14px] bg-[var(--bg-subtle)] p-4"
+              >
+                <div>
+                  <div className="flex items-center gap-1.5 text-sm font-medium text-[var(--text-primary)]">
+                    <Upload className="h-4 w-4 opacity-70" />
+                    <span>导入 Markdown / Obsidian</span>
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+                    支持批量导入 <code className="font-mono text-[11px]">.md</code> 文档，或直接上传 Obsidian Vault / Mote 备份 <code className="font-mono text-[11px]">.zip</code> 包，自动还原目录层级、YAML 标签、图片附件与 <code className="font-mono text-[11px]">[[双链]]</code>。
+                  </p>
+                </div>
+
+                {/* Target folder selector */}
+                <div className="flex items-center gap-2.5 text-xs">
+                  <label
+                    htmlFor="import-target-folder"
+                    className="shrink-0 text-[var(--text-muted)]"
+                  >
+                    目标目录
+                  </label>
+                  <select
+                    id="import-target-folder"
+                    value={importFolderId}
+                    disabled={importing}
+                    onChange={(e) => setImportFolderId(e.target.value)}
+                    data-testid="import-target-folder-select"
+                    className="min-w-0 flex-1 rounded-[10px] bg-[var(--bg-paper)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none mote-frame focus:ring-1 focus:ring-[var(--accent)] disabled:opacity-50"
+                  >
+                    <option value="">根目录（我的文档）</option>
+                    {folderOptions.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Hidden file inputs */}
+                <input
+                  ref={mdInputRef}
+                  type="file"
+                  accept=".md,.markdown,text/markdown"
+                  multiple
+                  aria-label="选择 Markdown 文件"
+                  data-testid="import-md-input"
+                  className="hidden"
+                  onChange={(e) => void handleImportMarkdownFiles(e.target.files)}
+                />
+                <input
+                  ref={zipInputRef}
+                  type="file"
+                  accept=".zip,application/zip"
+                  aria-label="选择 Zip 压缩包"
+                  data-testid="import-zip-input"
+                  className="hidden"
+                  onChange={(e) => void handleImportZipFile(e.target.files)}
+                />
+
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    disabled={importing}
+                    onClick={() => mdInputRef.current?.click()}
+                    data-testid="import-md-btn"
+                    className="inline-flex items-center gap-1.5 rounded-[10px] bg-[var(--bg-paper)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] mote-frame transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                  >
+                    {importing && importKind === 'markdown' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <FileText className="h-3.5 w-3.5 opacity-70" />
+                    )}
+                    选择 .md 文件（可多选）
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={importing}
+                    onClick={() => zipInputRef.current?.click()}
+                    data-testid="import-zip-btn"
+                    className="inline-flex items-center gap-1.5 rounded-[10px] bg-[var(--text-primary)] px-3.5 py-2 text-xs font-medium text-[var(--bg-paper)] transition-opacity hover:opacity-88 disabled:opacity-50"
+                  >
+                    {importing && importKind === 'zip' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <FileArchive className="h-3.5 w-3.5" />
+                    )}
+                    上传 .zip 压缩包
+                  </button>
+                </div>
+
+                {importing && (
+                  <div
+                    data-testid="import-loading"
+                    className="flex items-center gap-2 text-xs text-[var(--text-secondary)]"
+                  >
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+                    <span>正在导入并解析目录、图片与双链…</span>
+                  </div>
+                )}
+
+                {importError && (
+                  <div
+                    data-testid="import-error"
+                    className="rounded-[10px] bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]"
+                  >
+                    {importError}
+                  </div>
+                )}
+
+                {importResult && (
+                  <div
+                    data-testid="import-result-summary"
+                    className="rounded-[12px] bg-[var(--bg-paper)] p-3 mote-frame"
+                  >
+                    <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
+                      <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span>导入完成</span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-2 text-center">
+                      <div className="rounded-[8px] bg-[var(--bg-subtle)] py-1.5">
+                        <div className="text-sm font-semibold tabular-nums text-[var(--text-primary)]">
+                          {importResult.notes_created}
+                        </div>
+                        <div className="text-[10px] text-[var(--text-muted)]">新建笔记</div>
+                      </div>
+                      <div className="rounded-[8px] bg-[var(--bg-subtle)] py-1.5">
+                        <div className="text-sm font-semibold tabular-nums text-[var(--text-primary)]">
+                          {importResult.folders_created}
+                        </div>
+                        <div className="text-[10px] text-[var(--text-muted)]">新建目录</div>
+                      </div>
+                      <div className="rounded-[8px] bg-[var(--bg-subtle)] py-1.5">
+                        <div className="text-sm font-semibold tabular-nums text-[var(--text-primary)]">
+                          {importResult.blobs_created}
+                        </div>
+                        <div className="text-[10px] text-[var(--text-muted)]">导入图片</div>
+                      </div>
+                      <div className="rounded-[8px] bg-[var(--bg-subtle)] py-1.5">
+                        <div className="text-sm font-semibold tabular-nums text-[var(--text-primary)]">
+                          {importResult.links_resolved}
+                        </div>
+                        <div className="text-[10px] text-[var(--text-muted)]">连通双链</div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              {/* Export full Markdown .zip */}
+              <section className="rounded-[14px] bg-[var(--bg-subtle)] p-4">
+                <h3 className="text-sm font-medium text-[var(--text-primary)]">
+                  导出全库 Markdown + 附件 (.zip)
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+                  按原始多级文件夹结构导出全部文档（标准 Markdown + YAML Frontmatter）与全部本地图片附件，零格式锁定。
+                </p>
+
+                <label className="mt-3 flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+                  <input
+                    type="checkbox"
+                    checked={includeTrash}
+                    onChange={(e) => setIncludeTrash(e.target.checked)}
+                    className="rounded border-[var(--border-subtle)]"
+                  />
+                  <span>同时包含回收站中的文档</span>
+                </label>
+
+                <div className="mt-4 flex items-center gap-3">
+                  <button
+                    type="button"
+                    disabled={exporting}
+                    onClick={() => void handleExportZip()}
+                    data-testid="export-zip-btn"
+                    className="inline-flex items-center gap-1.5 rounded-[10px] bg-[var(--text-primary)] px-3.5 py-2 text-xs font-medium text-[var(--bg-paper)] transition-opacity hover:opacity-88 disabled:opacity-50"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    {exporting ? '正在打包…' : '一键导出 .zip'}
+                  </button>
+                  <span className="text-xs text-[var(--text-muted)]">
+                    当前共 {workspace.liveNotes.length} 篇文档
+                  </span>
+                </div>
+              </section>
+
               {/* Local Go Service & MCP info */}
               <section className="space-y-2.5 rounded-[14px] bg-[var(--bg-subtle)] p-4 text-xs">
                 <div className="flex items-center gap-1.5 text-sm font-medium text-[var(--text-primary)]">
@@ -427,42 +946,6 @@ export function SettingsModal({
                     </span>
                   </div>
                 )}
-              </section>
-
-              {/* Export full Markdown .zip */}
-              <section className="rounded-[14px] bg-[var(--bg-subtle)] p-4">
-                <h3 className="text-sm font-medium text-[var(--text-primary)]">
-                  导出全库 Markdown + 附件 (.zip)
-                </h3>
-                <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
-                  按原始多级文件夹结构导出全部文档（标准 Markdown + YAML Frontmatter）与全部本地图片附件，零格式锁定。
-                </p>
-
-                <label className="mt-3 flex items-center gap-2 text-xs text-[var(--text-secondary)]">
-                  <input
-                    type="checkbox"
-                    checked={includeTrash}
-                    onChange={(e) => setIncludeTrash(e.target.checked)}
-                    className="rounded border-[var(--border-subtle)]"
-                  />
-                  <span>同时包含回收站中的文档</span>
-                </label>
-
-                <div className="mt-4 flex items-center gap-3">
-                  <button
-                    type="button"
-                    disabled={exporting}
-                    onClick={() => void handleExportZip()}
-                    data-testid="export-zip-btn"
-                    className="inline-flex items-center gap-1.5 rounded-[10px] bg-[var(--text-primary)] px-3.5 py-2 text-xs font-medium text-[var(--bg-paper)] transition-opacity hover:opacity-88 disabled:opacity-50"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    {exporting ? '正在打包…' : '一键导出 .zip'}
-                  </button>
-                  <span className="text-xs text-[var(--text-muted)]">
-                    当前共 {workspace.liveNotes.length} 篇文档
-                  </span>
-                </div>
               </section>
             </>
           )}

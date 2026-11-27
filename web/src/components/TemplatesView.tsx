@@ -35,6 +35,7 @@ import { useBlobHelpers } from '../hooks/useNoteSession';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
 import { PropertySchemaModal } from './PropertySchemaModal';
 import type { InstantiateTemplateOptions, NavTarget } from './types';
+import { NavHistoryButtons, type NavHistoryButtonsProps } from './ui/NavHistoryButtons';
 import {
   TEMPLATE_EMOJI_PRESETS,
   TEMPLATE_SCOPE_LABELS,
@@ -55,6 +56,7 @@ interface TemplatesViewProps {
   activeTemplateId?: string;
   workspace: WorkspaceData;
   sidebarCollapsed: boolean;
+  historyControls?: NavHistoryButtonsProps;
   onExpandSidebar: () => void;
   onNavigate: (target: NavTarget) => void;
   onInstantiateTemplate: (templateId: string, opts: InstantiateTemplateOptions) => void;
@@ -328,6 +330,7 @@ function TemplateEditorPane({
   templateId,
   workspace,
   sidebarCollapsed,
+  historyControls,
   onExpandSidebar,
   onBack,
   onInstantiateTemplate,
@@ -335,6 +338,7 @@ function TemplateEditorPane({
   templateId: string;
   workspace: WorkspaceData;
   sidebarCollapsed: boolean;
+  historyControls?: NavHistoryButtonsProps;
   onExpandSidebar: () => void;
   onBack: () => void;
   onInstantiateTemplate: (templateId: string, opts: InstantiateTemplateOptions) => void;
@@ -651,6 +655,7 @@ function TemplateEditorPane({
               <PanelLeftOpen className="h-4 w-4" />
             </button>
           )}
+          {historyControls && <NavHistoryButtons {...historyControls} />}
           <button
             type="button"
             data-testid="template-editor-back-btn"
@@ -1106,6 +1111,7 @@ export function TemplatesView({
   activeTemplateId,
   workspace,
   sidebarCollapsed,
+  historyControls,
   onExpandSidebar,
   onNavigate,
   onInstantiateTemplate,
@@ -1173,6 +1179,7 @@ export function TemplatesView({
         templateId={activeTemplateId}
         workspace={workspace}
         sidebarCollapsed={sidebarCollapsed}
+        historyControls={historyControls}
         onExpandSidebar={onExpandSidebar}
         onBack={() => onNavigate({ kind: 'templates' })}
         onInstantiateTemplate={onInstantiateTemplate}
@@ -1200,6 +1207,7 @@ export function TemplatesView({
               <PanelLeftOpen className="h-4 w-4" />
             </button>
           )}
+          {historyControls && <NavHistoryButtons {...historyControls} />}
           <LayoutTemplate
             className="h-4 w-4 shrink-0 text-[var(--icon-primary)] opacity-65"
             strokeWidth={1.65}

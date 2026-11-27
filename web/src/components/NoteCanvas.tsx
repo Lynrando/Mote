@@ -5,6 +5,7 @@ import {
   Download,
   FolderInput,
   Hash,
+  History,
   LayoutTemplate,
   Link2,
   Maximize2,
@@ -25,7 +26,9 @@ import {
   SYS_DEFAULT_DATABASE_ID,
   SYS_PROP_TAGS_ID,
   coercePropertyValue,
+  expandTemplateContentJson,
   type BacklinkItem,
+  type NoteDetail,
   type PropertyDefinitionRecord,
 } from '../core';
 import {
@@ -34,9 +37,11 @@ import {
   parseWikiLinkRaw,
   resolveLinkableNote,
   type EditorContentChange,
+  type EditorTemplateSummary,
   type LinkableNoteItem,
   type NoteLinkTarget,
   type SlashCommandEvent,
+  type UploadedBlobInfo,
 } from '../editor';
 import { useMote } from '../hooks/moteContext';
 import { useBlobHelpers, useNoteDetail } from '../hooks/useNoteSession';
@@ -45,8 +50,10 @@ import { BacklinksSection } from './BacklinksSection';
 import { PlacementPicker } from './PlacementPicker';
 import { PropertySchemaModal } from './PropertySchemaModal';
 import { PropertyValueCell } from './PropertyValueCell';
+import { RevisionHistoryModal } from './RevisionHistoryModal';
 import { SaveAsTemplateModal } from './SaveAsTemplateModal';
 import type { NavTarget } from './types';
+import { NavHistoryButtons, type NavHistoryButtonsProps } from './ui/NavHistoryButtons';
 import {
   downloadBlobFile,
   extractInlineHashtags,
@@ -64,6 +71,7 @@ interface NoteCanvasProps {
   focusMode: boolean;
   widePage: boolean;
   quickNoteMode?: boolean;
+  historyControls?: NavHistoryButtonsProps;
   scrollToHeading?: string | null;
   onConsumeScrollToHeading?: () => void;
   onToggleWidePage: () => void;
@@ -84,6 +92,7 @@ export function NoteCanvas({
   focusMode,
   widePage,
   quickNoteMode = false,
+  historyControls,
   scrollToHeading = null,
   onConsumeScrollToHeading,
   onToggleWidePage,
@@ -96,14 +105,13 @@ export function NoteCanvas({
   onNewQuickNote,
   onQuickNoteDone,
 }: NoteCanvasProps) {
-  const { api, isDesktop, refreshWorkspace, markLocalNoteWrite, pushToast } = useMote();
+  const { api, desktopSettings, isDesktop, refreshWorkspace, markLocalNoteWrite, pushToast } =
+    useMote();
   const workspaceBacklinkCount = workspace.ready
     ? (workspace.backlinkCounts.get(noteId) ?? 0)
     : undefined;
-  const { detail, setDetail, backlinks, loading, externalVersion } = useNoteDetail(
-    noteId,
-    workspaceBacklinkCount,
-  );
+  const { detail, setDetail, applyExternalDetail, backlinks, loading, externalVersion } =
+    useNoteDetail(noteId, workspaceBacklinkCount);
   const { onUploadBlob, resolveBlobUrl } = useBlobHelpers();
 
   const summary = useMemo(
@@ -260,6 +268,7 @@ export function NoteCanvas({
   const [placementOpen, setPlacementOpen] = useState(false);
   const [globalSchemaOpen, setGlobalSchemaOpen] = useState(false);
   const [saveAsTemplateOpen, setSaveAsTemplateOpen] = useState(false);
+  const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [tagInputOpen, setTagInputOpen] = useState(false);
   const [tagDraft, setTagDraft] = useState('');
   const [addPropMenuOpen, setAddPropMenuOpen] = useState(false);
@@ -273,6 +282,7 @@ export function NoteCanvas({
     setMoreMenuOpen(false);
     setPropsExpanded(false);
     setSaveAsTemplateOpen(false);
+    setHistoryModalOpen(false);
     setExplicitPropIds(new Set());
     setTagInputOpen(false);
     setBacklinksExpanded(true);
@@ -464,6 +474,71 @@ export function NoteCanvas({
       }
     });
   }, []);
+
+  const editorTemplates = useMemo<EditorTemplateSummary[]>(() => {
+    const list = isDatabaseNote ? workspace.databaseTemplates : workspace.noteTemplates;
+    return list.map((tpl) => ({
+      id: tpl.id,
+      name: tpl.name,
+      icon: tpl.icon || undefined,
+      description: tpl.description || undefined,
+    }));
+  }, [isDatabaseNote, workspace.databaseTemplates, workspace.noteTemplates]);
+
+  const handleFetchNoteHeadings = useCallback(
+    async (targetNoteId: string) => {
+      try {
+        return await api.getNoteHeadings(targetNoteId);
+      } catch {
+        return [];
+      }
+    },
+    [api],
+  );
+
+  const handleFetchExternalImage = useCallback(
+    async (url: string): Promise<UploadedBlobInfo | null> => {
+      if (!desktopSettings.auto_localize_images) return null;
+      try {
+        return await api.fetchExternalImage(url);
+      } catch {
+        return null;
+      }
+    },
+    [api, desktopSettings.auto_localize_images],
+  );
+
+  const handleInsertTemplate = useCallback(
+    async (templateId: string): Promise<Record<string, unknown> | null> => {
+      try {
+        let tpl = workspace.templateById.get(templateId);
+        if (!tpl || !tpl.content_json) {
+          tpl = await api.getTemplate(templateId);
+        }
+        if (!tpl?.content_json) return null;
+        return expandTemplateContentJson(tpl.content_json);
+      } catch {
+        return null;
+      }
+    },
+    [api, workspace.templateById],
+  );
+
+  const handleRevisionRestored = useCallback(
+    (restored: NoteDetail) => {
+      if (saveTimerRef.current !== null) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      pendingPatchRef.current = null;
+      pendingNoteIdRef.current = null;
+      titleEditingRef.current = false;
+      latestChangeRef.current = null;
+      setTitleDraft(restored.title);
+      applyExternalDetail(restored);
+    },
+    [applyExternalDetail],
+  );
 
   const visibleProps = useMemo<PropertyDefinitionRecord[]>(() => {
     const list: PropertyDefinitionRecord[] = [];
@@ -777,11 +852,12 @@ export function NoteCanvas({
                 onClick={onExpandSidebar}
                 title="展开侧栏 (⌘\)"
                 aria-label="展开侧栏"
-                className="mr-1 flex h-7 w-7 items-center justify-center rounded-[8px] text-[var(--icon-primary)] opacity-70 hover:bg-[var(--bg-hover)] hover:opacity-100"
+                className="mr-0.5 flex h-7 w-7 items-center justify-center rounded-[8px] text-[var(--icon-primary)] opacity-70 hover:bg-[var(--bg-hover)] hover:opacity-100"
               >
                 <PanelLeftOpen className="h-4 w-4" />
               </button>
             )}
+            {historyControls && <NavHistoryButtons {...historyControls} />}
             <nav aria-label="文档路径" className="flex min-w-0 items-center gap-0.5">
               {breadcrumbs.map((crumb, idx) => (
                 <span key={`${crumb.label}-${idx}`} className="inline-flex min-w-0 items-center gap-0.5">
@@ -897,6 +973,21 @@ export function NoteCanvas({
                     >
                       <FolderInput className="h-3.5 w-3.5 opacity-65" />
                       移入目录 / 数据表
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="canvas-revision-history-btn"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        void flushSave();
+                        setHistoryModalOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <History className="h-3.5 w-3.5 opacity-65" />
+                      版本历史
                     </button>
 
                     <button
@@ -1252,10 +1343,17 @@ export function NoteCanvas({
                 onUploadBlob={onUploadBlob}
                 resolveBlobUrl={resolveBlobUrl}
                 onSlashCommand={handleSlashCommand}
+                templates={editorTemplates}
+                onInsertTemplate={handleInsertTemplate}
                 linkableNotes={linkableNotes}
                 currentFolderId={currentFolderId}
                 onOpenNoteLink={(target) => void handleOpenNoteLink(target)}
                 onCreateAndLinkNote={handleCreateAndLinkNote}
+                fetchNoteHeadings={handleFetchNoteHeadings}
+                onFetchExternalImage={
+                  desktopSettings.auto_localize_images ? handleFetchExternalImage : undefined
+                }
+                showToc={!quickNoteMode}
                 scrollToHeading={scrollToHeading}
                 onEscape={() => {
                   if (focusMode) onExitFocusMode();
@@ -1347,6 +1445,17 @@ export function NoteCanvas({
             });
           }}
           onClose={() => setSaveAsTemplateOpen(false)}
+        />
+      )}
+
+      {historyModalOpen && note && (
+        <RevisionHistoryModal
+          open={historyModalOpen}
+          noteId={noteId}
+          currentTitle={titleDraft}
+          currentPlainText={latestChangeRef.current?.plain_text ?? detail?.plain_text ?? ''}
+          onRestored={handleRevisionRestored}
+          onClose={() => setHistoryModalOpen(false)}
         />
       )}
     </div>

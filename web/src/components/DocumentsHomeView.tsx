@@ -36,6 +36,7 @@ import {
 } from './FilterSortBar';
 import { PlacementPicker } from './PlacementPicker';
 import { DRAG_MIME_NOTE, type InstantiateTemplateOptions, type NavTarget } from './types';
+import { NavHistoryButtons, type NavHistoryButtonsProps } from './ui/NavHistoryButtons';
 import { formatRelativeTime, getNoteDisplayTitle, getOptionBadgeClass } from './ui/utils';
 
 interface DocumentsHomeViewProps {
@@ -44,6 +45,7 @@ interface DocumentsHomeViewProps {
   viewMode: HomeViewMode;
   onChangeViewMode: (mode: HomeViewMode) => void;
   sidebarCollapsed: boolean;
+  historyControls?: NavHistoryButtonsProps;
   onExpandSidebar: () => void;
   onNavigate: (target: NavTarget) => void;
   onOpenNote: (noteId: string) => void;
@@ -338,6 +340,7 @@ export function DocumentsHomeView({
   viewMode,
   onChangeViewMode,
   sidebarCollapsed,
+  historyControls,
   onExpandSidebar,
   onNavigate,
   onOpenNote,
@@ -540,6 +543,7 @@ export function DocumentsHomeView({
               <PanelLeftOpen className="h-4 w-4" />
             </button>
           )}
+          {historyControls && <NavHistoryButtons {...historyControls} />}
 
           {navTarget.kind === 'folder' ? (
             <div className="flex min-w-0 items-center gap-1 text-[15px]">

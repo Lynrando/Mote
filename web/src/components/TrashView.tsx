@@ -1,11 +1,13 @@
 import { FileText, Folder, PanelLeftOpen, RotateCcw, Trash2 } from 'lucide-react';
 import { useMote } from '../hooks/moteContext';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
+import { NavHistoryButtons, type NavHistoryButtonsProps } from './ui/NavHistoryButtons';
 import { formatRelativeTime, getNoteDisplayTitle } from './ui/utils';
 
 interface TrashViewProps {
   workspace: WorkspaceData;
   sidebarCollapsed: boolean;
+  historyControls?: NavHistoryButtonsProps;
   onExpandSidebar: () => void;
   onOpenNote: (noteId: string) => void;
 }
@@ -13,6 +15,7 @@ interface TrashViewProps {
 export function TrashView({
   workspace,
   sidebarCollapsed,
+  historyControls,
   onExpandSidebar,
   onOpenNote,
 }: TrashViewProps) {
@@ -40,6 +43,7 @@ export function TrashView({
               <PanelLeftOpen className="h-4 w-4" />
             </button>
           )}
+          {historyControls && <NavHistoryButtons {...historyControls} />}
           <Trash2 className="h-4 w-4 text-[var(--icon-primary)] opacity-65" />
           <h1 className="text-[15px] font-medium text-[var(--text-primary)]">回收站</h1>
         </div>

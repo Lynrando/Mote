@@ -1,22 +1,33 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { defaultApiClient, type MoteApi } from './api/client';
+import { DEFAULT_DESKTOP_SETTINGS, defaultApiClient, type MoteApi } from './api/client';
 import { CommandSearchModal } from './components/CommandSearchModal';
 import { DatabaseView } from './components/DatabaseView';
 import { DocumentsHomeView } from './components/DocumentsHomeView';
 import { NoteCanvas } from './components/NoteCanvas';
 import { SettingsModal, type SettingsTab } from './components/SettingsModal';
+import { ShortcutsModal } from './components/ShortcutsModal';
 import { Sidebar } from './components/Sidebar';
 import { TemplatesView } from './components/TemplatesView';
 import { ToastHost } from './components/ToastHost';
 import { TrashView } from './components/TrashView';
 import type { InstantiateTemplateOptions, NavTarget } from './components/types';
+import type { NavHistoryButtonsProps } from './components/ui/NavHistoryButtons';
 import {
   SYS_DEFAULT_DATABASE_ID,
+  loadRecentNoteIds,
+  pushRecentNoteId,
+  saveRecentNoteIds,
+  type DesktopSettings,
+  type DesktopSettingsPatch,
   type ServerChangeEvent,
   type ServerMeta,
   type WorkspaceSnapshot,
 } from './core';
 import { MoteContext, type MoteContextValue, type ToastItem } from './hooks/moteContext';
+import {
+  useNavigationHistory,
+  type NavigationHistoryEntry,
+} from './hooks/useNavigationHistory';
 import { usePreferences } from './hooks/usePreferences';
 import { useWorkspaceData } from './hooks/useWorkspaceData';
 
@@ -42,6 +53,9 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
 
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
   const [meta, setMeta] = useState<ServerMeta | null>(null);
+  const [desktopSettings, setDesktopSettings] = useState<DesktopSettings>(
+    DEFAULT_DESKTOP_SETTINGS,
+  );
   const [lastEvent, setLastEvent] = useState<ServerChangeEvent | null>(null);
   const [eventVersion, setEventVersion] = useState(0);
 
@@ -71,6 +85,26 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
     if (!ts) return false;
     return Date.now() - ts < 1800;
   }, []);
+
+  // Desktop settings fetch & patch
+  const refreshDesktopSettings = useCallback(async (): Promise<DesktopSettings | void> => {
+    try {
+      const next = await api.getDesktopSettings();
+      setDesktopSettings(next);
+      return next;
+    } catch {
+      // Keep last known defaults on transient/offline error
+    }
+  }, [api]);
+
+  const updateDesktopSettings = useCallback(
+    async (patch: DesktopSettingsPatch): Promise<DesktopSettings> => {
+      const updated = await api.patchDesktopSettings(patch);
+      setDesktopSettings(updated);
+      return updated;
+    },
+    [api],
+  );
 
   // Coalesced workspace refresh
   const refreshInFlightRef = useRef<Promise<void> | null>(null);
@@ -105,6 +139,7 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
   useEffect(() => {
     let active = true;
     void refreshWorkspace();
+    void refreshDesktopSettings();
     void api
       .getMeta()
       .then((m) => {
@@ -119,6 +154,10 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
       if (!active) return;
       setLastEvent(ev);
       setEventVersion((v) => v + 1);
+      if (ev.entity === 'desktop_settings') {
+        void refreshDesktopSettings();
+        return;
+      }
       if (sseTimer) clearTimeout(sseTimer);
       sseTimer = setTimeout(() => {
         sseTimer = null;
@@ -131,12 +170,17 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
       if (sseTimer) clearTimeout(sseTimer);
       unsubscribe();
     };
-  }, [api, refreshWorkspace]);
+  }, [api, refreshWorkspace, refreshDesktopSettings]);
 
   const workspace = useWorkspaceData(snapshot);
+  const workspaceRef = useRef(workspace);
+  workspaceRef.current = workspace;
 
   // Navigation & overlay state — default view is 'home' (我的文档), NO InboxView!
   const [navTarget, setNavTarget] = useState<NavTarget>({ kind: 'home' });
+  const navTargetRef = useRef<NavTarget>(navTarget);
+  navTargetRef.current = navTarget;
+
   const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
   const [pendingScrollHeading, setPendingScrollHeading] = useState<{
     noteId: string;
@@ -146,6 +190,77 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('appearance');
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+
+  // Persisted recently opened note IDs for empty-state ⌘K (max 8, mote.recentNoteIds)
+  const [recentNoteIds, setRecentNoteIds] = useState<string[]>(() => loadRecentNoteIds());
+  const recordRecentNote = useCallback((noteId: string) => {
+    setRecentNoteIds((prev) => {
+      const next = pushRecentNoteId(prev, noteId);
+      saveRecentNoteIds(next);
+      return next;
+    });
+  }, []);
+
+  // Navigation history stack (⌘[ / ⌘] / Alt+←/→ / mouse side buttons / topbar ‹ ›)
+  const isHistoryEntryValid = useCallback(
+    (entry: NavigationHistoryEntry): boolean => {
+      if (!workspace.ready) return true;
+      if (entry.kind === 'note') {
+        return workspace.liveNotes.some((n) => n.id === entry.noteId);
+      }
+      if (entry.navTarget.kind === 'folder') {
+        const folder = workspace.folderById.get(entry.navTarget.folderId);
+        return Boolean(folder && folder.deleted_at === null);
+      }
+      if (entry.navTarget.kind === 'database') {
+        return Boolean(workspace.defaultDatabase);
+      }
+      return true;
+    },
+    [workspace.ready, workspace.liveNotes, workspace.folderById, workspace.defaultDatabase],
+  );
+
+  const handleRestoreHistoryEntry = useCallback(
+    (entry: NavigationHistoryEntry) => {
+      setFocusMode(false);
+      setPendingScrollHeading(null);
+      setNavTarget(entry.navTarget);
+      if (entry.kind === 'note') {
+        setActiveNoteId(entry.noteId);
+        recordRecentNote(entry.noteId);
+      } else {
+        setActiveNoteId(null);
+      }
+    },
+    [recordRecentNote],
+  );
+
+  const initialHistoryEntry = useMemo<NavigationHistoryEntry>(
+    () => ({ kind: 'view', navTarget: { kind: 'home' } }),
+    [],
+  );
+
+  const navHistory = useNavigationHistory({
+    initialEntry: initialHistoryEntry,
+    isEntryValid: isHistoryEntryValid,
+    onRestoreEntry: handleRestoreHistoryEntry,
+    disabled: urlFlags.isQuickNote,
+  });
+
+  const historyControls = useMemo<NavHistoryButtonsProps>(
+    () => ({
+      canGoBack: navHistory.canGoBack,
+      canGoForward: navHistory.canGoForward,
+      onGoBack: () => {
+        navHistory.goBack();
+      },
+      onGoForward: () => {
+        navHistory.goForward();
+      },
+    }),
+    [navHistory.canGoBack, navHistory.canGoForward, navHistory.goBack, navHistory.goForward],
+  );
 
   // Quick Note mode (/?quicknote=1): immediately opens a fresh blank note on pure white paper
   const quickNoteInitRef = useRef(false);
@@ -176,18 +291,30 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
     hadDatabaseRef.current = hasDb;
   }, [workspace.defaultDatabase, navTarget.kind]);
 
-  const handleNavigate = useCallback((target: NavTarget) => {
-    setNavTarget(target);
-    setActiveNoteId(null);
-    setPendingScrollHeading(null);
-    setFocusMode(false);
-  }, []);
+  const handleNavigate = useCallback(
+    (target: NavTarget) => {
+      setNavTarget(target);
+      setActiveNoteId(null);
+      setPendingScrollHeading(null);
+      setFocusMode(false);
+      navHistory.push({ kind: 'view', navTarget: target });
+    },
+    [navHistory],
+  );
 
-  const handleOpenNote = useCallback((noteId: string, opts?: { heading?: string | null }) => {
-    const cleanHeading = opts?.heading?.trim() || null;
-    setActiveNoteId(noteId);
-    setPendingScrollHeading(cleanHeading ? { noteId, heading: cleanHeading } : null);
-  }, []);
+  const handleOpenNote = useCallback(
+    (noteId: string, opts?: { heading?: string | null }) => {
+      const cleanHeading = opts?.heading?.trim() || null;
+      setActiveNoteId(noteId);
+      setPendingScrollHeading(cleanHeading ? { noteId, heading: cleanHeading } : null);
+      const existing = workspaceRef.current.notes.find((n) => n.id === noteId);
+      if (!existing || existing.deleted_at === null) {
+        recordRecentNote(noteId);
+      }
+      navHistory.push({ kind: 'note', noteId, navTarget: navTargetRef.current });
+    },
+    [recordRecentNote, navHistory],
+  );
 
   const handleConsumeScrollToHeading = useCallback(() => {
     setPendingScrollHeading(null);
@@ -229,6 +356,8 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
         });
         setActiveNoteId(created.id);
         setPendingScrollHeading(null);
+        recordRecentNote(created.id);
+        navHistory.push({ kind: 'note', noteId: created.id, navTarget: navTargetRef.current });
         void refreshWorkspace();
       } catch (err) {
         pushToast({
@@ -238,7 +367,7 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
         });
       }
     },
-    [api, navTarget, workspace.defaultDatabase, refreshWorkspace, pushToast],
+    [api, navTarget, workspace.defaultDatabase, recordRecentNote, navHistory, refreshWorkspace, pushToast],
   );
 
   const handleInstantiateTemplate = useCallback(
@@ -262,11 +391,15 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
               ? opts.extraProperties
               : undefined,
         });
+        const nextNavTarget: NavTarget =
+          opts.target === 'database' ? { kind: 'database' } : navTargetRef.current;
         if (opts.target === 'database') {
-          setNavTarget({ kind: 'database' });
+          setNavTarget(nextNavTarget);
         }
         setActiveNoteId(created.id);
         setPendingScrollHeading(null);
+        recordRecentNote(created.id);
+        navHistory.push({ kind: 'note', noteId: created.id, navTarget: nextNavTarget });
         void refreshWorkspace();
       } catch (err) {
         pushToast({
@@ -276,10 +409,10 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
         });
       }
     },
-    [api, navTarget, refreshWorkspace, pushToast],
+    [api, navTarget, recordRecentNote, navHistory, refreshWorkspace, pushToast],
   );
 
-  // Global keyboard shortcuts: Cmd+N (New blank note), Cmd+K (Search), Cmd+\ (Sidebar), Cmd+. (Focus mode), Esc (Exit focus mode)
+  // Global keyboard shortcuts: Cmd+N, Cmd+K, Cmd+\, Cmd+., Cmd+/ (Shortcuts), Esc
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing) return;
@@ -289,6 +422,9 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
       if (mod && key === 'k' && !urlFlags.isQuickNote) {
         e.preventDefault();
         setSearchOpen((v) => !v);
+      } else if (mod && !e.altKey && (e.key === '/' || e.code === 'Slash') && !urlFlags.isQuickNote) {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
       } else if (mod && key === 'n') {
         e.preventDefault();
         if (urlFlags.isQuickNote) {
@@ -304,7 +440,13 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
         if (activeNoteId) {
           setFocusMode((v) => !v);
         }
-      } else if (e.key === 'Escape' && focusMode && !searchOpen && !settingsOpen) {
+      } else if (
+        e.key === 'Escape' &&
+        focusMode &&
+        !searchOpen &&
+        !settingsOpen &&
+        !shortcutsOpen
+      ) {
         setFocusMode(false);
       }
     };
@@ -316,6 +458,7 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
     focusMode,
     searchOpen,
     settingsOpen,
+    shortcutsOpen,
     toggleSidebar,
     handleCreateBlankNote,
     createBlankQuickNote,
@@ -325,6 +468,9 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
     () => ({
       api,
       meta,
+      desktopSettings,
+      refreshDesktopSettings,
+      updateDesktopSettings,
       isDesktop: urlFlags.isDesktop,
       isQuickNote: urlFlags.isQuickNote,
       refreshWorkspace,
@@ -338,6 +484,9 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
     [
       api,
       meta,
+      desktopSettings,
+      refreshDesktopSettings,
+      updateDesktopSettings,
       urlFlags.isDesktop,
       urlFlags.isQuickNote,
       refreshWorkspace,
@@ -411,6 +560,7 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
           sidebarCollapsed={prefs.sidebarCollapsed}
           focusMode={focusMode}
           widePage={prefs.widePage}
+          historyControls={historyControls}
           scrollToHeading={
             pendingScrollHeading?.noteId === activeNoteId ? pendingScrollHeading.heading : null
           }
@@ -425,6 +575,7 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
             setActiveNoteId(null);
             setPendingScrollHeading(null);
             setFocusMode(false);
+            navHistory.push({ kind: 'view', navTarget: navTargetRef.current });
           }}
         />
       );
@@ -442,6 +593,7 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
             viewMode={prefs.homeViewMode}
             onChangeViewMode={(mode) => updatePrefs({ homeViewMode: mode })}
             sidebarCollapsed={prefs.sidebarCollapsed}
+            historyControls={historyControls}
             onExpandSidebar={toggleSidebar}
             onNavigate={handleNavigate}
             onOpenNote={handleOpenNote}
@@ -455,6 +607,7 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
             activeViewId={navTarget.viewId}
             workspace={workspace}
             sidebarCollapsed={prefs.sidebarCollapsed}
+            historyControls={historyControls}
             onExpandSidebar={toggleSidebar}
             onNavigate={handleNavigate}
             onOpenNote={handleOpenNote}
@@ -467,6 +620,7 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
             activeTemplateId={navTarget.templateId}
             workspace={workspace}
             sidebarCollapsed={prefs.sidebarCollapsed}
+            historyControls={historyControls}
             onExpandSidebar={toggleSidebar}
             onNavigate={handleNavigate}
             onInstantiateTemplate={(tplId, opts) => void handleInstantiateTemplate(tplId, opts)}
@@ -477,6 +631,7 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
           <TrashView
             workspace={workspace}
             sidebarCollapsed={prefs.sidebarCollapsed}
+            historyControls={historyControls}
             onExpandSidebar={toggleSidebar}
             onOpenNote={handleOpenNote}
           />
@@ -500,6 +655,7 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
             onCollapse={toggleSidebar}
             onOpenSearch={() => setSearchOpen(true)}
             onOpenSettings={handleOpenSettings}
+            onOpenShortcuts={() => setShortcutsOpen(true)}
             onCreateBlankNote={(opts) => void handleCreateBlankNote(opts)}
           />
         )}
@@ -513,6 +669,7 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
         <CommandSearchModal
           open={searchOpen}
           workspace={workspace}
+          recentNoteIds={recentNoteIds}
           onClose={() => setSearchOpen(false)}
           onSelectNote={handleOpenNote}
           onCreateWithTitle={(title) => void handleCreateBlankNote({ title })}
@@ -527,6 +684,13 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
           onUpdatePrefs={updatePrefs}
           onClose={() => setSettingsOpen(false)}
           onNavigateDatabase={() => handleNavigate({ kind: 'database' })}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
+        />
+
+        <ShortcutsModal
+          open={shortcutsOpen}
+          onClose={() => setShortcutsOpen(false)}
+          quickNoteHotkey={desktopSettings.quicknote_hotkey}
         />
 
         <ToastHost toasts={toasts} onDismiss={dismissToast} />

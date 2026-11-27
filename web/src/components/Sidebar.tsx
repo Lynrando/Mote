@@ -7,6 +7,7 @@ import {
   FolderPlus,
   Hash,
   Home,
+  Keyboard,
   LayoutTemplate,
   List,
   MoreHorizontal,
@@ -19,7 +20,7 @@ import {
   Table2,
   Trash2,
 } from 'lucide-react';
-import { useEffect, useRef, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import {
   SYS_DEFAULT_DATABASE_ID,
   orderAtEnd,
@@ -44,10 +45,33 @@ interface SidebarProps {
   onCollapse: () => void;
   onOpenSearch: () => void;
   onOpenSettings: (initialTab?: 'appearance' | 'database' | 'local') => void;
+  onOpenShortcuts?: () => void;
   onCreateBlankNote: (opts?: { folderId?: string | null; databaseId?: string | null }) => void;
 }
 
 type FolderDropPosition = 'before' | 'inside' | 'after' | null;
+
+const FOLDER_CTX_MENU_WIDTH = 192;
+const FOLDER_CTX_MENU_HEIGHT = 188;
+const VIEWPORT_PADDING = 8;
+
+function clampContextMenuPosition(clientX: number, clientY: number): { x: number; y: number } {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const maxX = Math.max(VIEWPORT_PADDING, vw - FOLDER_CTX_MENU_WIDTH - VIEWPORT_PADDING);
+  const maxY = Math.max(VIEWPORT_PADDING, vh - FOLDER_CTX_MENU_HEIGHT - VIEWPORT_PADDING);
+  return {
+    x: Math.max(VIEWPORT_PADDING, Math.min(clientX, maxX)),
+    y: Math.max(VIEWPORT_PADDING, Math.min(clientY, maxY)),
+  };
+}
+
+function isEditableFocusTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  return target.isContentEditable;
+}
 
 export function Sidebar({
   workspace,
@@ -60,6 +84,7 @@ export function Sidebar({
   onCollapse,
   onOpenSearch,
   onOpenSettings,
+  onOpenShortcuts,
   onCreateBlankNote,
 }: SidebarProps) {
   const { api, isDesktop, refreshWorkspace, pushToast } = useMote();
@@ -76,10 +101,16 @@ export function Sidebar({
   // Inline folder rename
   const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const renameCancelledRef = useRef(false);
 
-  // Action menus
+  // Action menus & right-click folder context menu
   const [menuFolderId, setMenuFolderId] = useState<string | null>(null);
   const [menuNoteId, setMenuNoteId] = useState<string | null>(null);
+  const [folderContextMenu, setFolderContextMenu] = useState<{
+    folder: FolderRecord;
+    x: number;
+    y: number;
+  } | null>(null);
   const [deletingFolder, setDeletingFolder] = useState<FolderRecord | null>(null);
 
   // Database view creation
@@ -98,18 +129,66 @@ export function Sidebar({
   // Sidebar width resize
   const resizingRef = useRef(false);
 
+  const startRenameFolder = useCallback((folder: FolderRecord) => {
+    renameCancelledRef.current = false;
+    setMenuFolderId(null);
+    setMenuNoteId(null);
+    setFolderContextMenu(null);
+    setRenamingFolderId(folder.id);
+    setRenameValue(folder.name);
+  }, []);
+
   useEffect(() => {
-    if (!menuFolderId && !menuNoteId) return;
+    if (!menuFolderId && !menuNoteId && !folderContextMenu) return;
     const onDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement;
       if (!target.closest('[data-sidebar-menu]')) {
         setMenuFolderId(null);
         setMenuNoteId(null);
+        setFolderContextMenu(null);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMenuFolderId(null);
+        setMenuNoteId(null);
+        setFolderContextMenu(null);
+      }
+    };
+    const onDismiss = () => {
+      setFolderContextMenu(null);
+    };
     document.addEventListener('mousedown', onDown);
-    return () => document.removeEventListener('mousedown', onDown);
-  }, [menuFolderId, menuNoteId]);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onDismiss);
+    window.addEventListener('scroll', onDismiss, true);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onDismiss);
+      window.removeEventListener('scroll', onDismiss, true);
+    };
+  }, [menuFolderId, menuNoteId, folderContextMenu]);
+
+  // Global F2 shortcut to rename the currently selected folder in the sidebar
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'F2' || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) {
+        return;
+      }
+      if (renamingFolderId !== null) return;
+      if (isEditableFocusTarget(e.target)) return;
+      if (!activeNoteId && navTarget.kind === 'folder') {
+        const folder = workspace.folderById.get(navTarget.folderId);
+        if (folder && folder.deleted_at === null) {
+          e.preventDefault();
+          startRenameFolder(folder);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeNoteId, navTarget, renamingFolderId, workspace.folderById, startRenameFolder]);
 
   const startResize = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -174,10 +253,17 @@ export function Sidebar({
   };
 
   const commitRenameFolder = async () => {
+    if (renameCancelledRef.current) {
+      renameCancelledRef.current = false;
+      setRenamingFolderId(null);
+      return;
+    }
     const fid = renamingFolderId;
     const trimmed = renameValue.trim();
     setRenamingFolderId(null);
     if (!fid || !trimmed) return;
+    const currentFolder = workspace.folderById.get(fid);
+    if (currentFolder && currentFolder.name === trimmed) return;
     try {
       await api.patchFolder(fid, { name: trimmed });
       await refreshWorkspace();
@@ -188,6 +274,15 @@ export function Sidebar({
         description: err instanceof Error ? err.message : undefined,
       });
     }
+  };
+
+  const handleFolderContextMenu = (e: ReactMouseEvent, folder: FolderRecord) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setMenuFolderId(null);
+    setMenuNoteId(null);
+    const pos = clampContextMenuPosition(e.clientX, e.clientY);
+    setFolderContextMenu({ folder, x: pos.x, y: pos.y });
   };
 
   const handleConfirmDeleteFolder = async () => {
@@ -472,6 +567,7 @@ export function Sidebar({
             <div key={fid}>
               <div
                 draggable
+                onContextMenu={(e) => handleFolderContextMenu(e, folder)}
                 onDragStart={(e) => {
                   e.dataTransfer.setData(DRAG_MIME_FOLDER, fid);
                   e.dataTransfer.effectAllowed = 'move';
@@ -537,13 +633,18 @@ export function Sidebar({
                     autoFocus
                     type="text"
                     value={renameValue}
+                    aria-label="重命名目录"
+                    data-testid="sidebar-folder-rename-input"
+                    onFocus={(e) => e.currentTarget.select()}
                     onChange={(e) => setRenameValue(e.target.value)}
                     onBlur={() => void commitRenameFolder()}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                         e.preventDefault();
                         void commitRenameFolder();
                       } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        renameCancelledRef.current = true;
                         setRenamingFolderId(null);
                       }
                     }}
@@ -553,6 +654,13 @@ export function Sidebar({
                   <button
                     type="button"
                     onClick={() => onNavigate({ kind: 'folder', folderId: fid })}
+                    onKeyDown={(e) => {
+                      if (e.key === 'F2' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        startRenameFolder(folder);
+                      }
+                    }}
                     data-testid={`sidebar-folder-${fid}`}
                     className="flex min-w-0 flex-1 items-center gap-1.5 py-1 text-left"
                   >
@@ -637,15 +745,14 @@ export function Sidebar({
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        setMenuFolderId(null);
-                        setRenamingFolderId(fid);
-                        setRenameValue(folder.name);
-                      }}
-                      className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      onClick={() => startRenameFolder(folder)}
+                      className="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                     >
-                      <Pencil className="h-3.5 w-3.5 opacity-65" />
-                      重命名
+                      <span className="flex items-center gap-2">
+                        <Pencil className="h-3.5 w-3.5 opacity-65" />
+                        重命名
+                      </span>
+                      <span className="font-mono text-[10px] text-[var(--text-muted)]">F2</span>
                     </button>
                     {workspace.folderTree.effectiveParentMap.get(fid) !== null && (
                       <button
@@ -1128,18 +1235,32 @@ export function Sidebar({
             )}
           </button>
 
-          <button
-            type="button"
-            onClick={() => onOpenSettings('appearance')}
-            data-testid="nav-settings"
-            className="flex h-[30px] w-full items-center gap-2 rounded-[9px] px-2 text-[13px] text-[var(--text-sidebar)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <Settings
-              className="h-4 w-4 text-[var(--icon-primary)] opacity-65"
-              strokeWidth={1.65}
-            />
-            <span>设置</span>
-          </button>
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => onOpenSettings('appearance')}
+              data-testid="nav-settings"
+              className="flex h-[30px] flex-1 items-center gap-2 rounded-[9px] px-2 text-[13px] text-[var(--text-sidebar)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <Settings
+                className="h-4 w-4 text-[var(--icon-primary)] opacity-65"
+                strokeWidth={1.65}
+              />
+              <span>设置</span>
+            </button>
+            {onOpenShortcuts && (
+              <button
+                type="button"
+                onClick={onOpenShortcuts}
+                title="快捷键速查 (⌘/)"
+                aria-label="快捷键速查"
+                data-testid="nav-shortcuts"
+                className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[9px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <Keyboard className="h-4 w-4 opacity-70" strokeWidth={1.65} />
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Invisible right-edge resize handle (220px–420px) */}
@@ -1151,6 +1272,92 @@ export function Sidebar({
           className="absolute inset-y-0 right-0 w-1.5 cursor-col-resize bg-transparent transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
         />
       </aside>
+
+      {/* Right-click Quiet Folder Context Menu (viewport-clamped) */}
+      {folderContextMenu && (
+        <div
+          role="menu"
+          aria-label={`${folderContextMenu.folder.name} 快捷操作`}
+          data-sidebar-menu
+          data-testid="sidebar-folder-context-menu"
+          style={{ left: `${folderContextMenu.x}px`, top: `${folderContextMenu.y}px` }}
+          className="mote-popover fixed z-50 w-48 rounded-[10px] p-1 text-xs"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="folder-ctx-new-note"
+            onClick={() => {
+              const fid = folderContextMenu.folder.id;
+              setFolderContextMenu(null);
+              setExpandedFolders((prev) => new Set(prev).add(fid));
+              onCreateBlankNote({ folderId: fid });
+            }}
+            className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            <FileText className="h-3.5 w-3.5 opacity-65" />
+            在此目录新建笔记
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="folder-ctx-new-subfolder"
+            onClick={() => {
+              const fid = folderContextMenu.folder.id;
+              setFolderContextMenu(null);
+              startCreateFolder(fid);
+            }}
+            className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            <FolderPlus className="h-3.5 w-3.5 opacity-65" />
+            新建子目录
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="folder-ctx-rename"
+            onClick={() => startRenameFolder(folderContextMenu.folder)}
+            className="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            <span className="flex items-center gap-2">
+              <Pencil className="h-3.5 w-3.5 opacity-65" />
+              重命名
+            </span>
+            <span className="font-mono text-[10px] text-[var(--text-muted)]">F2</span>
+          </button>
+          {workspace.folderTree.effectiveParentMap.get(folderContextMenu.folder.id) !== null && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={async () => {
+                const fid = folderContextMenu.folder.id;
+                setFolderContextMenu(null);
+                await api.patchFolder(fid, { parent_id: null, set_parent: true });
+                await refreshWorkspace();
+              }}
+              className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <Folder className="h-3.5 w-3.5 opacity-65" />
+              移至顶层
+            </button>
+          )}
+          <div className="my-1 border-t border-[var(--border-faint)]" />
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="folder-ctx-delete"
+            onClick={() => {
+              const target = folderContextMenu.folder;
+              setFolderContextMenu(null);
+              setDeletingFolder(target);
+            }}
+            className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            删除目录
+          </button>
+        </div>
+      )}
 
       {/* Safe Folder Delete Confirmation Modal */}
       {deletingFolder && (

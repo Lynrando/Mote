@@ -2,9 +2,16 @@ import type { JSONContent } from '@tiptap/react';
 import type {
   BacklinkItem,
   DatabaseRecord,
+  DesktopSettings,
+  DesktopSettingsPatch,
   FolderRecord,
+  ImportMarkdownFile,
+  ImportResult,
   NoteDetail,
+  NoteHeadingItem,
   NotePropertyValueRecord,
+  NoteRevisionDetail,
+  NoteRevisionSummary,
   NoteSummary,
   OutlinkItem,
   PropertyConfig,
@@ -24,11 +31,23 @@ import type {
   ViewType,
   WorkspaceSnapshot,
 } from '../core/types';
+import type { UploadedBlobInfo } from '../editor/types';
 
 export interface NoteBacklinksResponse {
   backlinks: BacklinkItem[];
   outlinks: OutlinkItem[];
 }
+
+export interface ImportMarkdownInput {
+  files: ImportMarkdownFile[];
+  folder_id?: string | null;
+}
+
+export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
+  quicknote_hotkey: 'Alt+Space',
+  hide_on_close: true,
+  auto_localize_images: true,
+};
 
 export interface CreateNoteInput {
   title?: string;
@@ -403,12 +422,78 @@ function normalizeTemplate(raw: Record<string, unknown>): TemplateRecord {
   };
 }
 
+function normalizeHeadingItem(raw: Record<string, unknown>): NoteHeadingItem {
+  const rawLevel = typeof raw.level === 'number' ? raw.level : Number(raw.level);
+  const level = Number.isFinite(rawLevel) && rawLevel >= 1 && rawLevel <= 4 ? Math.round(rawLevel) : 1;
+  return {
+    text: typeof raw.text === 'string' ? raw.text : '',
+    level,
+    kind: raw.kind === 'toggleHeading' ? 'toggleHeading' : 'heading',
+  };
+}
+
+function normalizeRevisionSummary(raw: Record<string, unknown>): NoteRevisionSummary {
+  const plainText = typeof raw.plain_text === 'string' ? raw.plain_text : '';
+  return {
+    id: String(raw.id ?? ''),
+    note_id: String(raw.note_id ?? ''),
+    title: typeof raw.title === 'string' ? raw.title : '',
+    excerpt: typeof raw.excerpt === 'string' ? raw.excerpt : plainText.slice(0, 200),
+    plain_text: plainText,
+    reason: typeof raw.reason === 'string' && raw.reason ? raw.reason : 'auto',
+    created_at: typeof raw.created_at === 'number' ? raw.created_at : Date.now(),
+  };
+}
+
+function normalizeRevisionDetail(raw: Record<string, unknown>): NoteRevisionDetail {
+  return {
+    ...normalizeRevisionSummary(raw),
+    content_json: normalizeContentJson(raw.content_json),
+  };
+}
+
+function normalizeImportResult(raw: Record<string, unknown> | null | undefined): ImportResult {
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+  return {
+    folders_created: num(raw?.folders_created),
+    notes_created: num(raw?.notes_created),
+    blobs_created: num(raw?.blobs_created),
+    links_resolved: num(raw?.links_resolved),
+    note_ids: Array.isArray(raw?.note_ids)
+      ? raw.note_ids.filter((id): id is string => typeof id === 'string' && id.length > 0)
+      : [],
+  };
+}
+
+function normalizeDesktopSettings(raw: Record<string, unknown> | null | undefined): DesktopSettings {
+  return {
+    quicknote_hotkey:
+      typeof raw?.quicknote_hotkey === 'string' && raw.quicknote_hotkey.trim()
+        ? raw.quicknote_hotkey.trim()
+        : DEFAULT_DESKTOP_SETTINGS.quicknote_hotkey,
+    hide_on_close:
+      typeof raw?.hide_on_close === 'boolean'
+        ? raw.hide_on_close
+        : DEFAULT_DESKTOP_SETTINGS.hide_on_close,
+    auto_localize_images:
+      typeof raw?.auto_localize_images === 'boolean'
+        ? raw.auto_localize_images
+        : DEFAULT_DESKTOP_SETTINGS.auto_localize_images,
+  };
+}
+
 export interface MoteApi {
   readonly baseUrl: string;
   getMeta(): Promise<ServerMeta>;
+  getDesktopSettings(): Promise<DesktopSettings>;
+  patchDesktopSettings(patch: DesktopSettingsPatch): Promise<DesktopSettings>;
   getWorkspace(): Promise<WorkspaceSnapshot>;
   getNote(id: string): Promise<NoteDetail>;
   getBacklinks(noteId: string): Promise<NoteBacklinksResponse>;
+  getNoteHeadings(noteId: string): Promise<NoteHeadingItem[]>;
+  listNoteRevisions(noteId: string): Promise<NoteRevisionSummary[]>;
+  getNoteRevision(noteId: string, revId: string): Promise<NoteRevisionDetail>;
+  restoreNoteRevision(noteId: string, revId: string): Promise<NoteDetail>;
   createNote(input?: CreateNoteInput): Promise<NoteDetail>;
   patchNote(id: string, input: PatchNoteInput): Promise<NoteDetail>;
   appendNote(id: string, content: string): Promise<NoteDetail>;
@@ -443,7 +528,10 @@ export interface MoteApi {
   instantiateTemplate(id: string, input: InstantiateTemplateInput): Promise<NoteDetail>;
   searchNotes(q: string, limit?: number): Promise<SearchResult[]>;
   uploadBlob(file: File | Blob): Promise<UploadedBlobResponse>;
+  fetchExternalImage(url: string): Promise<UploadedBlobInfo>;
   getBlobUrl(sha256: string, opts?: { thumb?: 'w400' | 'w800' }): string;
+  importMarkdown(input: ImportMarkdownInput): Promise<ImportResult>;
+  importZip(file: File | Blob, folderId?: string | null): Promise<ImportResult>;
   exportZipUrl(includeTrash?: boolean): string;
   exportNoteMarkdownUrl(id: string): string;
   subscribeEvents(onChange: (event: ServerChangeEvent) => void): () => void;
@@ -497,6 +585,19 @@ export class MoteApiClient implements MoteApi {
     return this.request<ServerMeta>('/api/v1/meta');
   }
 
+  async getDesktopSettings(): Promise<DesktopSettings> {
+    const raw = await this.request<Record<string, unknown>>('/api/v1/desktop/settings');
+    return normalizeDesktopSettings(raw);
+  }
+
+  async patchDesktopSettings(patch: DesktopSettingsPatch): Promise<DesktopSettings> {
+    const raw = await this.request<Record<string, unknown>>('/api/v1/desktop/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    return normalizeDesktopSettings(raw);
+  }
+
   async getWorkspace(): Promise<WorkspaceSnapshot> {
     const raw = await this.request<Record<string, unknown>>('/api/v1/workspace');
     return {
@@ -543,6 +644,35 @@ export class MoteApiClient implements MoteApi {
         ? (raw.outlinks as Record<string, unknown>[]).map(normalizeOutlinkItem)
         : [],
     };
+  }
+
+  async getNoteHeadings(noteId: string): Promise<NoteHeadingItem[]> {
+    const raw = await this.request<{ headings?: Record<string, unknown>[] }>(
+      `/api/v1/notes/${encodeURIComponent(noteId)}/headings`,
+    );
+    return Array.isArray(raw?.headings) ? raw.headings.map(normalizeHeadingItem) : [];
+  }
+
+  async listNoteRevisions(noteId: string): Promise<NoteRevisionSummary[]> {
+    const raw = await this.request<{ revisions?: Record<string, unknown>[] }>(
+      `/api/v1/notes/${encodeURIComponent(noteId)}/revisions`,
+    );
+    return Array.isArray(raw?.revisions) ? raw.revisions.map(normalizeRevisionSummary) : [];
+  }
+
+  async getNoteRevision(noteId: string, revId: string): Promise<NoteRevisionDetail> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/notes/${encodeURIComponent(noteId)}/revisions/${encodeURIComponent(revId)}`,
+    );
+    return normalizeRevisionDetail(raw);
+  }
+
+  async restoreNoteRevision(noteId: string, revId: string): Promise<NoteDetail> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/notes/${encodeURIComponent(noteId)}/revisions/${encodeURIComponent(revId)}/restore`,
+      { method: 'POST' },
+    );
+    return normalizeNoteDetail(raw);
   }
 
   async createNote(input: CreateNoteInput = {}): Promise<NoteDetail> {
@@ -850,10 +980,57 @@ export class MoteApiClient implements MoteApi {
     return (await res.json()) as UploadedBlobResponse;
   }
 
+  async fetchExternalImage(url: string): Promise<UploadedBlobInfo> {
+    const res = await this.request<UploadedBlobResponse>('/api/v1/blobs/fetch-url', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    });
+    const rawUrl = typeof res.url === 'string' ? res.url : '';
+    const objectUrl = rawUrl
+      ? rawUrl.startsWith('/')
+        ? this.url(rawUrl)
+        : rawUrl
+      : this.getBlobUrl(res.sha256);
+    return {
+      sha256: res.sha256,
+      objectUrl,
+      mimeType: res.mime_type || 'image/png',
+      sizeBytes: res.size_bytes || 0,
+      width: res.width ?? null,
+      height: res.height ?? null,
+    };
+  }
+
   getBlobUrl(sha256: string, opts?: { thumb?: 'w400' | 'w800' }): string {
     const clean = sha256.trim().toLowerCase();
     const q = opts?.thumb ? `?thumb=${encodeURIComponent(opts.thumb)}` : '';
     return this.url(`/api/v1/blobs/${encodeURIComponent(clean)}${q}`);
+  }
+
+  async importMarkdown(input: ImportMarkdownInput): Promise<ImportResult> {
+    const payload: Record<string, unknown> = { files: input.files };
+    if (input.folder_id) {
+      payload.folder_id = input.folder_id;
+    }
+    const raw = await this.request<Record<string, unknown>>('/api/v1/import/markdown', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return normalizeImportResult(raw);
+  }
+
+  async importZip(file: File | Blob, folderId?: string | null): Promise<ImportResult> {
+    const form = new FormData();
+    const filename = file instanceof File ? file.name : 'import.zip';
+    form.append('file', file, filename);
+    if (folderId) {
+      form.append('folder_id', folderId);
+    }
+    const raw = await this.request<Record<string, unknown>>('/api/v1/import/zip', {
+      method: 'POST',
+      body: form,
+    });
+    return normalizeImportResult(raw);
   }
 
   exportZipUrl(includeTrash = false): string {

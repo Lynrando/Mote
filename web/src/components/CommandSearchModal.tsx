@@ -1,4 +1,5 @@
 import {
+  Clock,
   CornerDownLeft,
   FileText,
   Folder,
@@ -10,7 +11,13 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { SYS_DEFAULT_DATABASE_ID, type SearchResult, type TemplateRecord } from '../core';
+import {
+  MAX_RECENT_NOTES,
+  SYS_DEFAULT_DATABASE_ID,
+  type NoteSummary,
+  type SearchResult,
+  type TemplateRecord,
+} from '../core';
 import { useMote } from '../hooks/moteContext';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
 import type { InstantiateTemplateOptions } from './types';
@@ -19,6 +26,7 @@ import { formatRelativeTime, getNoteDisplayTitle } from './ui/utils';
 interface CommandSearchModalProps {
   open: boolean;
   workspace: WorkspaceData;
+  recentNoteIds?: string[];
   onClose: () => void;
   onSelectNote: (noteId: string) => void;
   onCreateWithTitle: (title: string) => void;
@@ -50,6 +58,7 @@ function highlightMatches(text: string, query: string): ReactNode {
 export function CommandSearchModal({
   open,
   workspace,
+  recentNoteIds = [],
   onClose,
   onSelectNote,
   onCreateWithTitle,
@@ -101,7 +110,31 @@ export function CommandSearchModal({
     [workspace.liveNotes],
   );
 
-  const recentNotes = useMemo(() => workspace.liveNotes.slice(0, 8), [workspace.liveNotes]);
+  // Active recently-opened notes from localStorage (automatically drops deleted notes)
+  const recentOpenedNotes = useMemo<NoteSummary[]>(() => {
+    const out: NoteSummary[] = [];
+    const seen = new Set<string>();
+    for (const id of recentNoteIds) {
+      if (seen.has(id)) continue;
+      const note = noteById.get(id);
+      if (note && note.deleted_at === null) {
+        seen.add(id);
+        out.push(note);
+        if (out.length >= MAX_RECENT_NOTES) break;
+      }
+    }
+    return out;
+  }, [recentNoteIds, noteById]);
+
+  const recentEditedNotes = useMemo<NoteSummary[]>(() => {
+    const openedSet = new Set(recentOpenedNotes.map((n) => n.id));
+    return workspace.liveNotes.filter((n) => !openedSet.has(n.id)).slice(0, MAX_RECENT_NOTES);
+  }, [workspace.liveNotes, recentOpenedNotes]);
+
+  const emptyStateNotes = useMemo<NoteSummary[]>(
+    () => [...recentOpenedNotes, ...recentEditedNotes],
+    [recentOpenedNotes, recentEditedNotes],
+  );
 
   // Merge instant local filtering + server full-text search results (deduped by id)
   const hits: SearchResult[] = useMemo(() => {
@@ -181,7 +214,7 @@ export function CommandSearchModal({
     ];
   }, [hasQuery, hits, templateActions, query]);
 
-  const totalItems = hasQuery ? commandItems.length : recentNotes.length;
+  const totalItems = hasQuery ? commandItems.length : emptyStateNotes.length;
 
   useEffect(() => {
     setSelectedIndex(0);
@@ -197,7 +230,7 @@ export function CommandSearchModal({
 
   const handleActivateIndex = (idx: number) => {
     if (!hasQuery) {
-      const target = recentNotes[idx];
+      const target = emptyStateNotes[idx];
       if (target) {
         onClose();
         onSelectNote(target.id);
@@ -310,49 +343,101 @@ export function CommandSearchModal({
         {/* Results */}
         <div className="flex-1 overflow-y-auto p-2 mote-scroll" data-testid="search-results">
           {!hasQuery ? (
-            recentNotes.length === 0 ? (
+            emptyStateNotes.length === 0 ? (
               <div className="py-10 text-center text-xs text-[var(--text-muted)]">
                 暂无文档，输入关键词搜索或直接新建
               </div>
             ) : (
-              <div>
-                <div className="px-2.5 pb-1.5 pt-1 text-[11px] font-medium text-[var(--text-muted)]">
-                  最近编辑
-                </div>
-                {recentNotes.map((note, idx) => {
-                  const active = idx === selectedIndex;
-                  return (
-                    <button
-                      key={note.id}
-                      type="button"
-                      onMouseEnter={() => setSelectedIndex(idx)}
-                      onClick={() => handleActivateIndex(idx)}
-                      className={`flex w-full items-center justify-between gap-3 rounded-[10px] px-3 py-2.5 text-left transition-colors ${
-                        active ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]'
-                      }`}
-                    >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <FileText className="h-4 w-4 shrink-0 text-[var(--icon-primary)] opacity-55" />
-                        <div className="min-w-0">
-                          <div className="truncate text-sm font-medium text-[var(--text-primary)]">
-                            {getNoteDisplayTitle(note)}
-                          </div>
-                          {note.title && note.excerpt && (
-                            <div className="truncate text-xs text-[var(--text-muted)]">
-                              {note.excerpt}
+              <div className="space-y-2">
+                {recentOpenedNotes.length > 0 && (
+                  <div data-testid="search-recent-opened-group">
+                    <div className="flex items-center gap-1.5 px-2.5 pb-1.5 pt-1 text-[11px] font-medium text-[var(--text-muted)]">
+                      <Clock className="h-3 w-3 opacity-70" />
+                      <span>最近打开</span>
+                    </div>
+                    {recentOpenedNotes.map((note, idx) => {
+                      const active = idx === selectedIndex;
+                      return (
+                        <button
+                          key={note.id}
+                          type="button"
+                          data-testid={`search-recent-opened-${note.id}`}
+                          onMouseEnter={() => setSelectedIndex(idx)}
+                          onClick={() => handleActivateIndex(idx)}
+                          className={`flex w-full items-center justify-between gap-3 rounded-[10px] px-3 py-2.5 text-left transition-colors ${
+                            active ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]'
+                          }`}
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <FileText className="h-4 w-4 shrink-0 text-[var(--icon-primary)] opacity-55" />
+                            <div className="min-w-0">
+                              <div className="truncate text-sm font-medium text-[var(--text-primary)]">
+                                {getNoteDisplayTitle(note)}
+                              </div>
+                              {note.title && note.excerpt && (
+                                <div className="truncate text-xs text-[var(--text-muted)]">
+                                  {note.excerpt}
+                                </div>
+                              )}
                             </div>
-                          )}
-                        </div>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-2">
-                        {renderLocationBadge(note.id)}
-                        <span className="text-[11px] text-[var(--text-muted)]">
-                          {formatRelativeTime(note.updated_at)}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            {renderLocationBadge(note.id)}
+                            <span className="text-[11px] text-[var(--text-muted)]">
+                              {formatRelativeTime(note.updated_at)}
+                            </span>
+                            {active && <CornerDownLeft className="h-3.5 w-3.5 opacity-55" />}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {recentEditedNotes.length > 0 && (
+                  <div data-testid="search-recent-edited-group">
+                    <div className="px-2.5 pb-1.5 pt-1 text-[11px] font-medium text-[var(--text-muted)]">
+                      最近编辑
+                    </div>
+                    {recentEditedNotes.map((note, rIdx) => {
+                      const flatIdx = recentOpenedNotes.length + rIdx;
+                      const active = flatIdx === selectedIndex;
+                      return (
+                        <button
+                          key={note.id}
+                          type="button"
+                          data-testid={`search-recent-edited-${note.id}`}
+                          onMouseEnter={() => setSelectedIndex(flatIdx)}
+                          onClick={() => handleActivateIndex(flatIdx)}
+                          className={`flex w-full items-center justify-between gap-3 rounded-[10px] px-3 py-2.5 text-left transition-colors ${
+                            active ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]'
+                          }`}
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <FileText className="h-4 w-4 shrink-0 text-[var(--icon-primary)] opacity-55" />
+                            <div className="min-w-0">
+                              <div className="truncate text-sm font-medium text-[var(--text-primary)]">
+                                {getNoteDisplayTitle(note)}
+                              </div>
+                              {note.title && note.excerpt && (
+                                <div className="truncate text-xs text-[var(--text-muted)]">
+                                  {note.excerpt}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            {renderLocationBadge(note.id)}
+                            <span className="text-[11px] text-[var(--text-muted)]">
+                              {formatRelativeTime(note.updated_at)}
+                            </span>
+                            {active && <CornerDownLeft className="h-3.5 w-3.5 opacity-55" />}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )
           ) : (
