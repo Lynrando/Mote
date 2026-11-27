@@ -2,7 +2,6 @@ package shell
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/Lynrando/Mote/internal/nativeui/state"
 	"github.com/Lynrando/Mote/internal/nativeui/theme"
-	"github.com/Lynrando/Mote/internal/service/noteops"
 )
 
 func (a *App) renderHomeView(
@@ -23,15 +21,19 @@ func (a *App) renderHomeView(
 	snap state.WorkspaceSnapshot,
 	target state.NavTarget,
 ) {
+	prefs := a.st.Prefs()
+	sortMode := a.syncHomeSortMode(prefs)
 	tree := buildWorkspaceTree(snap.Folders, snap.Notes, snap.Whiteboards)
+	allDocs := state.BuildUnifiedDocs(snap)
 
-	// Determine heading, subfolders, and filtered notes for NavHome / NavFolder / NavTag.
+	// Determine heading, subfolders, and unified document filter for NavHome / NavFolder / NavTag.
 	var (
 		heading    = "我的文档"
 		subHeading = "静谧纸面 · 所思即所得"
 		subFolders []*folderTreeNode
-		notes      []noteops.NoteSummary
+		filterOpts state.DocFilterOptions
 		curFolder  *string
+		folderMiss bool
 	)
 
 	switch target.Kind {
@@ -40,73 +42,30 @@ func (a *App) renderHomeView(
 			heading = node.Info.Name
 			subHeading = node.Info.Path
 			subFolders = node.Children
-			notes = append(notes, node.Notes...)
+			filterOpts.FolderID = node.Info.ID
 			id := node.Info.ID
 			curFolder = &id
 		} else {
 			heading = "目录不存在"
+			folderMiss = true
 		}
 	case state.NavTag:
 		heading = "#" + target.ID
 		subHeading = "包含该标签的所有文档"
-		want := strings.ToLower(strings.TrimSpace(target.ID))
-		for _, n := range snap.Notes {
-			if n.DeletedAt != nil {
-				continue
-			}
-			for _, tg := range n.Tags {
-				if strings.EqualFold(strings.TrimSpace(tg), want) {
-					notes = append(notes, n)
-					break
-				}
-			}
-		}
+		filterOpts.Tag = target.ID
 	default:
-		// NavHome: root folder stacks + all non-database active notes stream (no separate Inbox).
+		// NavHome: root folder stacks + unified stream of all active non-database notes and standalone whiteboards.
 		subFolders = tree.RootFolders
-		for _, n := range snap.Notes {
-			if n.DeletedAt == nil && n.DatabaseID == nil {
-				notes = append(notes, n)
-			}
-		}
 	}
 
-	// Apply local filter query if typed.
-	q := strings.ToLower(strings.TrimSpace(a.homeFilterQuery))
-	if q != "" {
-		filtered := make([]noteops.NoteSummary, 0, len(notes))
-		for _, n := range notes {
-			hay := strings.ToLower(n.Title + " " + n.Excerpt + " " + n.FolderPath + " " + strings.Join(n.Tags, " "))
-			if strings.Contains(hay, q) {
-				filtered = append(filtered, n)
-			}
-		}
-		notes = filtered
-	}
+	q := strings.TrimSpace(a.homeFilterQuery)
+	filterOpts.Query = q
 
-	// Sort notes (pinned always rise to top first).
-	sort.Slice(notes, func(i, j int) bool {
-		if notes[i].Pinned != notes[j].Pinned {
-			return notes[i].Pinned
-		}
-		switch a.homeSortMode {
-		case "created":
-			if notes[i].CreatedAt != notes[j].CreatedAt {
-				return notes[i].CreatedAt > notes[j].CreatedAt
-			}
-		case "title":
-			ti := strings.ToLower(noteDisplayTitle(notes[i].Title, notes[i].Excerpt))
-			tj := strings.ToLower(noteDisplayTitle(notes[j].Title, notes[j].Excerpt))
-			if ti != tj {
-				return ti < tj
-			}
-		default:
-			if notes[i].UpdatedAt != notes[j].UpdatedAt {
-				return notes[i].UpdatedAt > notes[j].UpdatedAt
-			}
-		}
-		return notes[i].ID < notes[j].ID
-	})
+	var docs []state.DocItem
+	if !folderMiss {
+		docs = state.FilterUnifiedDocs(allDocs, filterOpts)
+		state.SortUnifiedDocs(docs, sortMode, prefs.ManualOrder)
+	}
 
 	ui.Scroll(c).Key("home-scroll").Grow(1).Shrink(1).MinHeight(0).FillWidth().Children(func() {
 		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(24, 32, 48, 32).Children(func() {
@@ -116,7 +75,7 @@ func (a *App) renderHomeView(
 				ui.Row(c).Key("home-hdr").FillWidth().AlignItems(ui.End).Justify(ui.SpaceBetween).Gap(16).Wrap().Children(func() {
 					ui.Column(c).Gap(3).Children(func() {
 						ui.Text(c, heading).FontSize(26).FontWeight(600).TextColor(pal.Text).SingleLine()
-						ui.Text(c, fmt.Sprintf("%s · %d 篇文档", subHeading, len(notes))).FontSize(12.5).TextColor(pal.TextTertiary).SingleLine()
+						ui.Text(c, fmt.Sprintf("%s · %d 份文档", subHeading, len(docs))).FontSize(12.5).TextColor(pal.TextTertiary).SingleLine()
 					})
 
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -126,25 +85,33 @@ func (a *App) renderHomeView(
 						}).Width(180)
 
 						sortIdx := 0
-						switch a.homeSortMode {
-						case "created":
+						switch sortMode {
+						case state.SortModeCreated:
 							sortIdx = 1
-						case "title":
+						case state.SortModeTitle:
 							sortIdx = 2
+						case state.SortModeManual:
+							sortIdx = 3
 						}
 						nextSort := sortIdx
-						action.Segmented(c.Key("home-sort"), &nextSort, []string{"最近更新", "创建时间", "标题"}, action.SegmentedProps{
+						action.Segmented(c.Key("home-sort"), &nextSort, []string{"最近更新", "创建时间", "标题", "手动"}, action.SegmentedProps{
 							Size: lobetheme.Small,
 						})
 						if nextSort != sortIdx {
+							nextMode := state.SortModeUpdated
 							switch nextSort {
 							case 1:
-								a.homeSortMode = "created"
+								nextMode = state.SortModeCreated
 							case 2:
-								a.homeSortMode = "title"
-							default:
-								a.homeSortMode = "updated"
+								nextMode = state.SortModeTitle
+							case 3:
+								nextMode = state.SortModeManual
 							}
+							a.homeSortMode = nextMode
+							a.unifiedUI().lastHomeSort = nextMode
+							_ = a.st.UpdatePrefs(func(p *state.UIPrefs) {
+								p.HomeSortMode = nextMode
+							})
 						}
 					})
 				})
@@ -155,40 +122,51 @@ func (a *App) renderHomeView(
 						ui.Text(c, "目录").FontSize(12).FontWeight(600).TextColor(pal.TextTertiary)
 						ui.Row(c).Key("home-folders-grid").FillWidth().Gap(18).Wrap().AlignItems(ui.Start).Children(func() {
 							for _, fn := range subFolders {
-								a.renderFolderPaperStackCard(c, pal, fn)
+								a.renderFolderPaperStackCard(c, pal, snap, fn)
 							}
 						})
 					})
 				}
 
-				// --- Section 2: 5:6 Paper Document Cards Stream ---
+				// --- Section 2: Unified 5:6 Paper Document & Whiteboard Cards Stream ---
 				ui.Column(c).Key("home-notes-sec").FillWidth().Gap(12).Children(func() {
 					if len(subFolders) > 0 && q == "" {
 						ui.Text(c, "文档").FontSize(12).FontWeight(600).TextColor(pal.TextTertiary)
 					}
 
-					if len(notes) == 0 && len(subFolders) == 0 {
+					if len(docs) == 0 && len(subFolders) == 0 {
 						display.Empty(c.Key("home-empty"), display.EmptyProps{
 							Icon:        lucide.FileText(),
 							Title:       "还没有文档",
-							Description: "点击下方按钮新建空白纸张，或按 ⌘N 立即开始书写。",
+							Description: "点击下方按钮新建笔记或白板，或按 ⌘N 立即开始创作。",
 							Action: func() {
-								if action.Button(c.Key("home-empty-new"), "+ 新建文档", action.ButtonProps{
-									Variant: action.Primary,
-								}).Clicked() {
-									a.createBlankNoteAndOpen(curFolder, nil)
-								}
+								ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+									if action.Button(c.Key("home-empty-new"), "+ 新建笔记", action.ButtonProps{
+										Variant: action.Primary,
+									}).Clicked() {
+										a.createNoteInFolderAndOpen(curFolder)
+									}
+									if action.Button(c.Key("home-empty-new-wb"), "+ 新建白板", action.ButtonProps{
+										Variant: action.Default,
+									}).Clicked() {
+										a.createWhiteboardInFolderAndOpen(curFolder)
+									}
+								})
 							},
 						})
 						return
 					}
 
 					ui.Row(c).Key("home-notes-grid").FillWidth().Gap(16).Wrap().AlignItems(ui.Start).Children(func() {
-						// Inline "+ 新建文档" dashed 5:6 paper card first for instant zero-friction creation
+						// Inline "+ 新建笔记 / 白板" dashed 5:6 paper card first for instant zero-friction creation
 						a.renderNewNotePaperCard(c, pal, curFolder)
 
-						for _, n := range notes {
-							a.renderNotePaperCard(c, pal, n, target.Kind != state.NavFolder)
+						for _, doc := range docs {
+							if doc.Kind == state.DocKindWhiteboard {
+								a.renderWhiteboardPaperCard(c, pal, doc, target.Kind != state.NavFolder)
+							} else {
+								a.renderNotePaperCard(c, pal, doc, target.Kind != state.NavFolder)
+							}
 						}
 					})
 				})
@@ -198,8 +176,9 @@ func (a *App) renderHomeView(
 }
 
 // renderFolderPaperStackCard renders a Quiet.md 「一叠纸」 3-layer translucent frosted folder card
-// with slight staggered back sheets, soft elevation shadow, preview titles, and native note drop.
-func (a *App) renderFolderPaperStackCard(c *ui.Context, pal theme.Palette, node *folderTreeNode) {
+// with slight staggered back sheets, soft elevation shadow, preview titles (subfolders, notes,
+// and whiteboards), accurate item count, and native note/whiteboard/folder drop.
+func (a *App) renderFolderPaperStackCard(c *ui.Context, pal theme.Palette, snap state.WorkspaceSnapshot, node *folderTreeNode) {
 	f := node.Info
 	dropTarget := ui.Box(c).Key("home-fstack-"+f.ID).
 		Width(220).
@@ -215,122 +194,153 @@ func (a *App) renderFolderPaperStackCard(c *ui.Context, pal theme.Palette, node 
 	}
 
 	dropTarget.Children(func() {
-		// Layer 3 (furthest back frosted paper sheet, ZIndex 0)
-		back2Bg := ui.RGBA(244, 245, 247, 0.92)
-		back1Bg := ui.RGBA(250, 250, 251, 0.96)
-		if pal.Dark {
-			back2Bg = ui.RGBA(34, 34, 38, 0.88)
-			back1Bg = ui.RGBA(40, 40, 44, 0.94)
+		wbDrop := ui.Box(c).Key("home-fstack-wb-" + f.ID).Fill()
+		if payload, ok := ui.DragOver[state.DragWhiteboardPayload](wbDrop); ok && payload.WhiteboardID != "" {
+			dropOver = true
 		}
-		ui.Box(c).Key("fstack-l3-"+f.ID).
-			Absolute().
-			Top(0).
-			Left(12).
-			Right(0).
-			Bottom(12).
-			ZIndex(0).
-			Radius(12).
-			Background(back2Bg).
-			Border(0.75, pal.Border).
-			IgnoreInput(true)
-
-		// Layer 2 (middle frosted paper sheet, ZIndex 1)
-		ui.Box(c).Key("fstack-l2-"+f.ID).
-			Absolute().
-			Top(5).
-			Left(6).
-			Right(6).
-			Bottom(6).
-			ZIndex(1).
-			Radius(12).
-			Background(back1Bg).
-			Border(0.75, pal.Border).
-			IgnoreInput(true)
-
-		// Layer 1 (top interactive paper sheet, explicit ZIndex 2 above back sheets!)
-		topCard := ui.ButtonBase(c.Key("fstack-top-"+f.ID)).
-			Label(f.Name).
-			Absolute().
-			Top(10).
-			Left(0).
-			Right(10).
-			Bottom(0).
-			ZIndex(2).
-			Padding(12, 14).
-			Radius(12).
-			Column().
-			Justify(ui.Start).
-			AlignItems(ui.Stretch).
-			Gap(6).
-			Background(pal.BgContainer).
-			Border(0.75, pal.BorderStrong).
-			Cursor(ui.CursorPointer)
-
-		if dropOver {
-			topCard.Border(1.5, pal.Primary).Background(pal.PrimarySoft)
-		} else if topCard.Hovered() {
-			topCard.Border(1, pal.Primary.Alpha(0.55))
-		}
-		if pal.Dark {
-			topCard.Shadow(0, 4, 14, 0, ui.RGBA(0, 0, 0, 0.34))
-		} else {
-			topCard.Shadow(0, 3, 12, 0, ui.RGBA(15, 23, 42, 0.07))
+		if payload, ok := ui.Drop[state.DragWhiteboardPayload](wbDrop); ok && payload.WhiteboardID != "" {
+			id := f.ID
+			a.moveWhiteboardToFolder(payload.WhiteboardID, &id)
 		}
 
-		// Folder stack card is also draggable (e.g. straight onto a whiteboard!)
-		topCard.Drag(state.DragFolderPayload{FolderID: f.ID, Name: f.Name})
+		wbDrop.Children(func() {
+			folderDrop := ui.Box(c).Key("home-fstack-fld-" + f.ID).Fill()
+			if payload, ok := ui.DragOver[state.DragFolderPayload](folderDrop); ok && payload.FolderID != "" && payload.FolderID != f.ID {
+				dropOver = true
+			}
+			if payload, ok := ui.Drop[state.DragFolderPayload](folderDrop); ok && payload.FolderID != "" && payload.FolderID != f.ID {
+				id := f.ID
+				a.moveFolderToParent(payload.FolderID, &id)
+			}
 
-		topCard.Children(func() {
-			ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Children(func() {
-				display.Icon(c, lucide.Folder(), display.IconProps{Size: display.IconSmall}).TextColor(pal.Primary)
-				ui.Text(c, f.Name).FontSize(14).FontWeight(600).TextColor(pal.Text).Grow(1).Shrink(1).SingleLine()
-				display.Tag(c, fmt.Sprintf("%d", f.NoteCount), display.TagProps{
-					Variant: display.TagFilled,
-					Size:    lobetheme.Small,
+			folderDrop.Children(func() {
+				// Layer 3 (furthest back frosted paper sheet, ZIndex 0)
+				back2Bg := ui.RGBA(244, 245, 247, 0.92)
+				back1Bg := ui.RGBA(250, 250, 251, 0.96)
+				if pal.Dark {
+					back2Bg = ui.RGBA(34, 34, 38, 0.88)
+					back1Bg = ui.RGBA(40, 40, 44, 0.94)
+				}
+				ui.Box(c).Key("fstack-l3-"+f.ID).
+					Absolute().
+					Top(0).
+					Left(12).
+					Right(0).
+					Bottom(12).
+					ZIndex(0).
+					Radius(12).
+					Background(back2Bg).
+					Border(0.75, pal.Border).
+					IgnoreInput(true)
+
+				// Layer 2 (middle frosted paper sheet, ZIndex 1)
+				ui.Box(c).Key("fstack-l2-"+f.ID).
+					Absolute().
+					Top(5).
+					Left(6).
+					Right(6).
+					Bottom(6).
+					ZIndex(1).
+					Radius(12).
+					Background(back1Bg).
+					Border(0.75, pal.Border).
+					IgnoreInput(true)
+
+				// Layer 1 (top interactive paper sheet, explicit ZIndex 2 above back sheets!)
+				topCard := ui.ButtonBase(c.Key("fstack-top-"+f.ID)).
+					Label(f.Name).
+					Absolute().
+					Top(10).
+					Left(0).
+					Right(10).
+					Bottom(0).
+					ZIndex(2).
+					Padding(12, 14).
+					Radius(12).
+					Column().
+					Justify(ui.Start).
+					AlignItems(ui.Stretch).
+					Gap(6).
+					Background(pal.BgContainer).
+					Border(0.75, pal.BorderStrong).
+					Cursor(ui.CursorPointer)
+
+				if dropOver {
+					topCard.Border(1.5, pal.Primary).Background(pal.PrimarySoft)
+				} else if topCard.Hovered() {
+					topCard.Border(1, pal.Primary.Alpha(0.55))
+				}
+				if pal.Dark {
+					topCard.Shadow(0, 4, 14, 0, ui.RGBA(0, 0, 0, 0.34))
+				} else {
+					topCard.Shadow(0, 3, 12, 0, ui.RGBA(15, 23, 42, 0.07))
+				}
+
+				// Folder stack card is also draggable (e.g. straight onto a whiteboard or another folder!)
+				topCard.Drag(state.DragFolderPayload{FolderID: f.ID, Name: f.Name})
+
+				totalItems := state.FolderItemCount(snap, f.ID)
+
+				topCard.Children(func() {
+					ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Children(func() {
+						display.Icon(c, lucide.Folder(), display.IconProps{Size: display.IconSmall}).TextColor(pal.Primary)
+						ui.Text(c, f.Name).FontSize(14).FontWeight(600).TextColor(pal.Text).Grow(1).Shrink(1).SingleLine()
+						display.Tag(c, fmt.Sprintf("%d 项", totalItems), display.TagProps{
+							Variant: display.TagFilled,
+							Size:    lobetheme.Small,
+						})
+					})
+
+					// Preview up to 3 items inside this folder (subfolders, notes, and whiteboards)
+					ui.Column(c).FillWidth().Grow(1).Gap(3).Padding(2, 0, 0, 0).Children(func() {
+						if len(node.Notes) == 0 && len(node.Boards) == 0 && len(node.Children) == 0 {
+							ui.Text(c, "空目录 · 拖入笔记或白板以整理").FontSize(11.5).TextColor(pal.TextTertiary).SingleLine()
+							return
+						}
+						shown := 0
+						for _, child := range node.Children {
+							if shown >= 2 {
+								break
+							}
+							ui.Text(c, "▸ "+child.Info.Name).FontSize(11.5).TextColor(pal.TextSecondary).SingleLine()
+							shown++
+						}
+						for _, n := range node.Notes {
+							if shown >= 3 {
+								break
+							}
+							ui.Text(c, "· "+noteDisplayTitle(n.Title, n.Excerpt)).FontSize(11.5).TextColor(pal.TextSecondary).SingleLine()
+							shown++
+						}
+						for _, wb := range node.Boards {
+							if shown >= 3 {
+								break
+							}
+							ui.Text(c, "◇ "+whiteboardDisplayTitle(wb.Title)).FontSize(11.5).TextColor(pal.TextSecondary).SingleLine()
+							shown++
+						}
+					})
 				})
-			})
 
-			// Preview up to 3 notes inside this folder
-			ui.Column(c).FillWidth().Grow(1).Gap(3).Padding(2, 0, 0, 0).Children(func() {
-				if len(node.Notes) == 0 && len(node.Children) == 0 {
-					ui.Text(c, "空目录 · 拖入文档以整理").FontSize(11.5).TextColor(pal.TextTertiary).SingleLine()
-					return
-				}
-				shown := 0
-				for _, child := range node.Children {
-					if shown >= 2 {
-						break
-					}
-					ui.Text(c, "▸ "+child.Info.Name).FontSize(11.5).TextColor(pal.TextSecondary).SingleLine()
-					shown++
-				}
-				for _, n := range node.Notes {
-					if shown >= 3 {
-						break
-					}
-					ui.Text(c, "· "+noteDisplayTitle(n.Title, n.Excerpt)).FontSize(11.5).TextColor(pal.TextSecondary).SingleLine()
-					shown++
+				if topCard.Clicked() {
+					a.selectedFolderID = f.ID
+					a.NavigateTo(state.NavTarget{Kind: state.NavFolder, ID: f.ID})
 				}
 			})
 		})
-
-		if topCard.Clicked() {
-			a.selectedFolderID = f.ID
-			a.NavigateTo(state.NavTarget{Kind: state.NavFolder, ID: f.ID})
-		}
 	})
 }
 
 func (a *App) renderNewNotePaperCard(c *ui.Context, pal theme.Palette, folderID *string) {
-	card := ui.ButtonBase(c.Key("home-new-card")).
-		Label("新建文档").
+	card := ui.Box(c).Key("home-new-card").
 		Width(205).
 		Height(246). // exact 5:6 paper card proportion
 		Radius(12).
 		Column().
 		AlignItems(ui.Center).
 		Justify(ui.Center).
-		Gap(8).
+		Gap(10).
+		Padding(16).
 		Background(pal.BgSubtle.Alpha(0.65)).
 		Border(1, pal.BorderStrong).
 		BorderStyle(ui.BorderDashed).
@@ -339,23 +349,47 @@ func (a *App) renderNewNotePaperCard(c *ui.Context, pal theme.Palette, folderID 
 	if card.Hovered() {
 		card.Background(pal.PrimarySoft.Alpha(0.45)).Border(1, pal.Primary)
 	}
+
+	var wbClicked bool
 	card.Children(func() {
 		ui.Box(c).Size(36, 36).Radius(18).Background(pal.BgContainer).Border(0.5, pal.Border).
 			AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 			display.Icon(c, lucide.Plus(), display.IconProps{Size: display.IconMiddle}).TextColor(pal.Primary)
 		})
-		ui.Text(c, "新建文档").FontSize(13.5).FontWeight(500).TextColor(pal.TextSecondary)
+		ui.Text(c, "新建笔记").FontSize(13.5).FontWeight(500).TextColor(pal.TextSecondary)
 		display.Hotkey(c, "mod+n", display.HotkeyProps{Size: lobetheme.Small, Compact: true, Variant: display.HotkeyBorderless})
+
+		wbBtn := ui.ButtonBase(c.Key("home-new-wb-btn")).
+			Label("新建白板").
+			Padding(5, 11).
+			Radius(8).
+			Row().
+			Gap(5).
+			AlignItems(ui.Center).
+			Background(pal.BgContainer).
+			Border(0.5, pal.Border).
+			Cursor(ui.CursorPointer)
+		if wbBtn.Hovered() {
+			wbBtn.Background(pal.BgHover).Border(0.75, pal.Primary.Alpha(0.6))
+		}
+		wbBtn.Children(func() {
+			display.Icon(c, lucide.PenTool(), display.IconProps{Size: display.IconSmall}).TextColor(pal.TextSecondary)
+			ui.Text(c, "新建白板").FontSize(12).FontWeight(500).TextColor(pal.TextSecondary).SingleLine()
+		})
+		if wbBtn.Clicked() {
+			wbClicked = true
+			a.createWhiteboardInFolderAndOpen(folderID)
+		}
 	})
-	if card.Clicked() {
-		a.createBlankNoteAndOpen(folderID, nil)
+	if !wbClicked && card.Clicked() {
+		a.createNoteInFolderAndOpen(folderID)
 	}
 }
 
 // renderNotePaperCard renders one Quiet.md 5:6 paper document card with cover thumbnail,
 // line-preserving multi-line excerpt, tags, timestamp, pin star, hover quick actions, and native drag.
-func (a *App) renderNotePaperCard(c *ui.Context, pal theme.Palette, n noteops.NoteSummary, showFolder bool) {
-	title := noteDisplayTitle(n.Title, n.Excerpt)
+func (a *App) renderNotePaperCard(c *ui.Context, pal theme.Palette, n state.DocItem, showFolder bool) {
+	title := n.DisplayTitle()
 	card := ui.Box(c).Key("home-card-"+n.ID).
 		Width(205).
 		Height(246). // exact 5:6 ratio

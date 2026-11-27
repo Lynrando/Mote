@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Lynrando/Mote/internal/config"
+	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/nativeui/state"
 	"github.com/Lynrando/Mote/internal/nativeui/theme"
 	"github.com/Lynrando/Mote/internal/service/blob"
@@ -281,4 +282,261 @@ func TestAppStateLiveBrokerSyncAndBlobBitmapCache(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 	t.Fatal("timed out waiting for async GetBlobBitmap decode")
+}
+
+func TestBuildUnifiedDocsFilterSortAndFolderItemCount(t *testing.T) {
+	strPtr := func(s string) *string { return &s }
+	i64Ptr := func(v int64) *int64 { return &v }
+
+	snap := state.WorkspaceSnapshot{
+		Folders: []noteops.FolderInfo{
+			{ID: "f-work", Name: "工作", Path: "工作"},
+			{ID: "f-arch", ParentID: strPtr("f-work"), Name: "架构", Path: "工作/架构"},
+			{ID: "f-del", ParentID: strPtr("f-work"), Name: "已删子目录", Path: "工作/已删子目录", DeletedAt: i64Ptr(100)},
+		},
+		Notes: []noteops.NoteSummary{
+			{ID: "n-root", Title: "Beta 笔记", Excerpt: "根级内容", Tags: []string{"Go", "Design"}, CreatedAt: 100, UpdatedAt: 300},
+			{ID: "n-work", Title: "Alpha 笔记", FolderID: strPtr("f-work"), FolderPath: "工作", Pinned: true, Tags: []string{"go"}, CreatedAt: 200, UpdatedAt: 200},
+			{ID: "n-db", Title: "数据库行", DatabaseID: strPtr("db-1"), CreatedAt: 500, UpdatedAt: 500},
+			{ID: "n-del", Title: "已删笔记", FolderID: strPtr("f-work"), DeletedAt: i64Ptr(400)},
+		},
+		Whiteboards: []model.WhiteboardSummary{
+			{ID: "w-root", Title: "Gamma 白板", ElementCount: 4, CreatedAt: 300, UpdatedAt: 400},
+			{ID: "w-work", Title: "Delta 白板", FolderID: strPtr("f-work"), Pinned: true, ElementCount: 7, AttachedNoteIDs: []string{"n-work"}, CreatedAt: 150, UpdatedAt: 500},
+			{ID: "w-embed", Title: "内嵌草图", FolderID: strPtr("f-work"), IsEmbedded: true, CreatedAt: 600, UpdatedAt: 600},
+			{ID: "w-del", Title: "已删白板", FolderID: strPtr("f-work"), DeletedAt: i64Ptr(700)},
+		},
+		DeletedNotes: []noteops.NoteSummary{
+			{ID: "n-del", Title: "已删笔记", DeletedAt: i64Ptr(400)},
+		},
+		DeletedWhiteboards: []model.WhiteboardSummary{
+			{ID: "w-del", Title: "已删白板", ElementCount: 2, DeletedAt: i64Ptr(700)},
+		},
+	}
+
+	// 1. BuildUnifiedDocs: only active non-DB notes + active standalone whiteboards
+	docs := state.BuildUnifiedDocs(snap)
+	if len(docs) != 4 {
+		t.Fatalf("BuildUnifiedDocs len = %d, want 4 (%+v)", len(docs), docs)
+	}
+	var foundWB state.DocItem
+	for _, d := range docs {
+		if d.ID == "n-db" || d.ID == "n-del" || d.ID == "w-embed" || d.ID == "w-del" {
+			t.Fatalf("unexpected excluded item in BuildUnifiedDocs: %+v", d)
+		}
+		if d.ID == "w-work" {
+			foundWB = d
+		}
+	}
+	if foundWB.Kind != state.DocKindWhiteboard || foundWB.FolderPath != "工作" || foundWB.ElementCount != 7 {
+		t.Fatalf("expected resolved whiteboard DocItem, got %+v", foundWB)
+	}
+
+	// 2. FolderItemCount: direct active subfolders + active non-DB notes + active standalone whiteboards
+	if got := state.FolderItemCount(snap, "f-work"); got != 3 {
+		// f-arch (1) + n-work (1) + w-work (1) = 3; excludes f-del, n-del, w-embed, w-del
+		t.Fatalf("FolderItemCount(f-work) = %d, want 3", got)
+	}
+	if got := state.FolderItemCount(snap, "f-arch"); got != 0 {
+		t.Fatalf("FolderItemCount(f-arch) = %d, want 0", got)
+	}
+	if got := state.FolderItemCount(snap, ""); got != 3 {
+		// f-work (1) + n-root (1) + w-root (1) = 3; excludes n-db
+		t.Fatalf("FolderItemCount(root) = %d, want 3", got)
+	}
+
+	// 3. FilterUnifiedDocs: FolderID, RootOnly, FavoritesOnly, Tag, Query
+	inWork := state.FilterUnifiedDocs(docs, state.DocFilterOptions{FolderID: "f-work"})
+	if len(inWork) != 2 {
+		t.Fatalf("Filter(FolderID=f-work) len = %d, want 2", len(inWork))
+	}
+	atRoot := state.FilterUnifiedDocs(docs, state.DocFilterOptions{RootOnly: true})
+	if len(atRoot) != 2 {
+		t.Fatalf("Filter(RootOnly) len = %d, want 2", len(atRoot))
+	}
+	favs := state.FilterUnifiedDocs(docs, state.DocFilterOptions{FavoritesOnly: true})
+	if len(favs) != 2 {
+		t.Fatalf("Filter(FavoritesOnly) len = %d, want 2 (1 note + 1 whiteboard)", len(favs))
+	}
+	byTag := state.FilterUnifiedDocs(docs, state.DocFilterOptions{Tag: "GO"})
+	if len(byTag) != 2 {
+		t.Fatalf("Filter(Tag=GO) len = %d, want 2", len(byTag))
+	}
+	byQueryWB := state.FilterUnifiedDocs(docs, state.DocFilterOptions{Query: "白板"})
+	if len(byQueryWB) != 2 {
+		t.Fatalf("Filter(Query=白板) len = %d, want 2", len(byQueryWB))
+	}
+	// Ensure short query does not falsely match unrelated whiteboards via "whiteboard" substring
+	byQueryDesign := state.FilterUnifiedDocs(docs, state.DocFilterOptions{Query: "design"})
+	if len(byQueryDesign) != 1 || byQueryDesign[0].ID != "n-root" {
+		t.Fatalf("Filter(Query=design) = %+v, want only n-root", byQueryDesign)
+	}
+
+	// 4. SortUnifiedDocs: updated / created / title / manual
+	byUpdated := append([]state.DocItem(nil), docs...)
+	state.SortUnifiedDocs(byUpdated, state.SortModeUpdated, nil)
+	wantUpdated := []string{"w-work", "n-work", "w-root", "n-root"}
+	for i, id := range wantUpdated {
+		if byUpdated[i].ID != id {
+			t.Fatalf("Sort(updated)[%d] = %s, want %s (full: %+v)", i, byUpdated[i].ID, id, byUpdated)
+		}
+	}
+
+	byCreated := append([]state.DocItem(nil), docs...)
+	state.SortUnifiedDocs(byCreated, state.SortModeCreated, nil)
+	wantCreated := []string{"n-work", "w-work", "w-root", "n-root"}
+	for i, id := range wantCreated {
+		if byCreated[i].ID != id {
+			t.Fatalf("Sort(created)[%d] = %s, want %s", i, byCreated[i].ID, id)
+		}
+	}
+
+	byTitle := append([]state.DocItem(nil), docs...)
+	state.SortUnifiedDocs(byTitle, state.SortModeTitle, nil)
+	wantTitle := []string{"n-work", "w-work", "n-root", "w-root"}
+	for i, id := range wantTitle {
+		if byTitle[i].ID != id {
+			t.Fatalf("Sort(title)[%d] = %s, want %s", i, byTitle[i].ID, id)
+		}
+	}
+
+	byManual := append([]state.DocItem(nil), docs...)
+	manualOrder := []string{"wb:w-root", "note:n-root", "wb:w-work"}
+	state.SortUnifiedDocs(byManual, state.SortModeManual, manualOrder)
+	wantManual := []string{"w-root", "n-root", "w-work", "n-work"}
+	for i, id := range wantManual {
+		if byManual[i].ID != id {
+			t.Fatalf("Sort(manual)[%d] = %s, want %s", i, byManual[i].ID, id)
+		}
+	}
+
+	// 5. BuildDeletedUnifiedDocs sorts by DeletedAt descending
+	deleted := state.BuildDeletedUnifiedDocs(snap)
+	if len(deleted) != 2 || deleted[0].ID != "w-del" || deleted[1].ID != "n-del" {
+		t.Fatalf("BuildDeletedUnifiedDocs = %+v, want [w-del, n-del]", deleted)
+	}
+}
+
+func TestQuietUIPrefsBackwardCompatAndPersistence(t *testing.T) {
+	dataDir := t.TempDir()
+
+	// 1. Legacy ui_prefs.json without Quiet.md fields -> safe zero-break defaults
+	legacyJSON := `{"theme_mode":"dark","typography":"craft","paper_width":1120,"sidebar_width":260,"sidebar_collapsed":false,"recent_note_ids":["n1"]}`
+	if err := os.WriteFile(state.UIPrefsPath(dataDir), []byte(legacyJSON), 0o644); err != nil {
+		t.Fatalf("write legacy prefs: %v", err)
+	}
+	loaded := state.LoadUIPrefs(dataDir)
+	if loaded.ThemeMode != theme.ThemeDark || loaded.Typography != theme.TypographyCraft || loaded.PaperWidth != 1120 {
+		t.Fatalf("legacy fields not preserved: %+v", loaded)
+	}
+	if loaded.Language != "zh-CN" ||
+		loaded.StartupOpen != "home" ||
+		!loaded.BackspaceToTitle ||
+		loaded.QuickCreateDefault != "last" ||
+		loaded.LastCreatedKind != "note" ||
+		loaded.HomeViewMode != "grid" ||
+		loaded.HomeSortMode != "updated" ||
+		len(loaded.ManualOrder) != 0 ||
+		loaded.OnboardingCompleted {
+		t.Fatalf("unexpected Quiet.md defaults on legacy load: %+v", loaded)
+	}
+
+	// 2. Persist all new fields including explicit BackspaceToTitle=false & ManualOrder dedup
+	app := state.New(state.Deps{
+		DataDir: dataDir,
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	defer app.Close()
+
+	if err := app.UpdatePrefs(func(p *state.UIPrefs) {
+		p.Language = "en-US"
+		p.StartupOpen = "last"
+		p.BackspaceToTitle = false
+		p.QuickCreateDefault = "last"
+		p.LastCreatedKind = "whiteboard"
+		p.HomeViewMode = "list"
+		p.HomeSortMode = "manual"
+		p.ManualOrder = []string{"folder:f1", "wb:w1", "note:n1", "wb:w1", " "}
+		p.OnboardingCompleted = true
+	}); err != nil {
+		t.Fatalf("UpdatePrefs: %v", err)
+	}
+
+	got := app.Prefs()
+	if got.EffectiveQuickCreateKind() != state.DocKindWhiteboard {
+		t.Fatalf("expected EffectiveQuickCreateKind=whiteboard, got %q", got.EffectiveQuickCreateKind())
+	}
+	// Mutating cloned slice must not corrupt internal state
+	got.ManualOrder[0] = "mutated"
+
+	reloaded := state.LoadUIPrefs(dataDir)
+	if reloaded.Language != "en-US" ||
+		reloaded.StartupOpen != "last" ||
+		reloaded.BackspaceToTitle ||
+		reloaded.QuickCreateDefault != "last" ||
+		reloaded.LastCreatedKind != "whiteboard" ||
+		reloaded.HomeViewMode != "list" ||
+		reloaded.HomeSortMode != "manual" ||
+		!reloaded.OnboardingCompleted {
+		t.Fatalf("reloaded Quiet.md prefs mismatch: %+v", reloaded)
+	}
+	wantOrder := []string{"folder:f1", "wb:w1", "note:n1"}
+	if len(reloaded.ManualOrder) != len(wantOrder) {
+		t.Fatalf("ManualOrder = %v, want %v", reloaded.ManualOrder, wantOrder)
+	}
+	for i, w := range wantOrder {
+		if reloaded.ManualOrder[i] != w {
+			t.Fatalf("ManualOrder[%d] = %q, want %q", i, reloaded.ManualOrder[i], w)
+		}
+	}
+}
+
+func TestWhiteboardNavHistoryAndRecentDocs(t *testing.T) {
+	ctx := context.Background()
+	dataDir, ops, blobSvc, broker, settings := setupTestStack(t)
+
+	app := state.New(state.Deps{
+		DataDir:     dataDir,
+		NoteOps:     ops,
+		BlobService: blobSvc,
+		Broker:      broker,
+		Settings:    settings,
+		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	defer app.Close()
+
+	note, err := ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "文档 A"})
+	if err != nil {
+		t.Fatalf("CreateNote: %v", err)
+	}
+	wb, err := ops.CreateWhiteboard(ctx, noteops.CreateWhiteboardInput{Title: "白板 B"})
+	if err != nil {
+		t.Fatalf("CreateWhiteboard: %v", err)
+	}
+	if err := app.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	app.Navigate(state.NavTarget{Kind: state.NavNote, ID: note.ID})
+	app.Navigate(state.NavTarget{Kind: state.NavWhiteboard, ID: wb.ID})
+
+	recent := state.ResolveRecentDocs(app.Snapshot(), app.Prefs().RecentNoteIDs)
+	if len(recent) != 2 || recent[0].Kind != state.DocKindWhiteboard || recent[0].ID != wb.ID || recent[1].ID != note.ID {
+		t.Fatalf("ResolveRecentDocs = %+v, want [wb:%s, note:%s]", recent, wb.ID, note.ID)
+	}
+
+	// Back to note, then soft-delete whiteboard -> Forward must skip deleted whiteboard!
+	prev, ok := app.NavigateBack()
+	if !ok || prev.Kind != state.NavNote || prev.ID != note.ID {
+		t.Fatalf("NavigateBack = %+v ok=%v, want note %s", prev, ok, note.ID)
+	}
+	if _, err := ops.DeleteWhiteboard(ctx, wb.ID, false); err != nil {
+		t.Fatalf("DeleteWhiteboard: %v", err)
+	}
+	if err := app.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh after wb delete: %v", err)
+	}
+	if app.History().CanForward() {
+		t.Fatal("expected NavHistory to skip soft-deleted whiteboard on CanForward")
+	}
 }
