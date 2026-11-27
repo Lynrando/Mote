@@ -1,4 +1,4 @@
-import { Extension, ReactRenderer, type Editor, type Range } from '@tiptap/react';
+import { Extension, ReactRenderer, type Editor, type JSONContent, type Range } from '@tiptap/react';
 import Suggestion, {
   SuggestionPluginKey,
   exitSuggestion,
@@ -7,6 +7,8 @@ import Suggestion, {
 import {
   CheckSquare,
   Code2,
+  Columns2,
+  Columns3,
   Database,
   FolderInput,
   Hash,
@@ -15,6 +17,7 @@ import {
   Heading3,
   Heading4,
   ImagePlus,
+  LayoutGrid,
   LayoutTemplate,
   Lightbulb,
   Link2,
@@ -34,7 +37,8 @@ import {
   type SlashMenuItem,
   type SlashMenuListHandle,
 } from '../components/SlashMenu';
-import type { EditorTemplateSummary, SlashCommandEvent } from '../types';
+import type { EditorTemplateSummary, NoteEditorProps, SlashCommandEvent } from '../types';
+import { insertColumns } from './columns';
 import { getImeGuardStorage, isEditorComposing } from './imeGuard';
 import { insertBlockMath, insertInlineMath } from './math';
 import { NoteLinkMentionPluginKey, NoteLinkWikiPluginKey } from './noteLink';
@@ -46,6 +50,64 @@ export interface SlashCommandExtensionOptions {
   getOnPickFile: () => ((accept: 'image' | 'any') => void) | undefined;
   getTemplates?: () => EditorTemplateSummary[] | undefined;
   getOnApplyTemplate?: () => ((templateId: string) => void) | undefined;
+  getOnInsertTemplate?: () => NoteEditorProps['onInsertTemplate'];
+  getOnNotice?: () => ((message: string) => void) | undefined;
+}
+
+export function extractTemplateBlocks(
+  raw: Record<string, unknown> | null | undefined,
+): JSONContent[] {
+  if (!raw || typeof raw !== 'object') return [];
+  const doc = raw as JSONContent;
+  if (doc.type === 'doc') {
+    if (!Array.isArray(doc.content)) return [];
+    return doc.content.filter(
+      (item): item is JSONContent =>
+        Boolean(item) && typeof item === 'object' && typeof item.type === 'string',
+    );
+  }
+  if (typeof doc.type === 'string') {
+    return [doc];
+  }
+  return [];
+}
+
+/**
+ * Inserts expanded template blocks in place at `targetPos` without overwriting the rest of the note.
+ * When `targetPos` sits inside an empty paragraph, replaces that empty paragraph cleanly.
+ */
+export function insertTemplateBlocksAtPos(
+  editor: Editor,
+  rawDoc: Record<string, unknown> | null | undefined,
+  targetPos?: number,
+): boolean {
+  if (editor.isDestroyed || !editor.isEditable) return false;
+  const blocks = extractTemplateBlocks(rawDoc);
+  if (blocks.length === 0) return false;
+
+  const docSize = editor.state.doc.content.size;
+  const clampedPos = Math.max(
+    0,
+    Math.min(targetPos ?? editor.state.selection.from, docSize),
+  );
+
+  const $pos = editor.state.doc.resolve(clampedPos);
+  const isEmptyPara =
+    $pos.depth >= 1 &&
+    $pos.parent.type.name === 'paragraph' &&
+    $pos.parent.content.size === 0;
+
+  if (isEmptyPara) {
+    const blockStart = $pos.before($pos.depth);
+    const blockEnd = $pos.after($pos.depth);
+    return editor
+      .chain()
+      .focus()
+      .insertContentAt({ from: blockStart, to: blockEnd }, blocks)
+      .run();
+  }
+
+  return editor.chain().focus().insertContentAt(clampedPos, blocks).run();
 }
 
 const DEFAULT_MERMAID_SNIPPET = 'flowchart LR\n  A[开始] --> B[处理]\n  B --> C[完成]';
@@ -277,6 +339,59 @@ export function buildSlashMenuItems(deps: SlashCommandExtensionOptions): SlashMe
       },
     },
 
+    // ---- 布局 ----
+    {
+      id: 'columns2',
+      title: '两栏布局',
+      description: '创建可拖拽调宽的 2 栏并排排版',
+      group: '布局',
+      primaryPinyin: ['2col', '2l', 'ml', 'dl'],
+      pinyin: ['2col', '2l', 'll', 'ml', 'dl', 'lianglan', 'duolan', 'columns', 'layout'],
+      keywords: ['columns', 'column', '2col', '2l', 'layout', '两栏', '双栏', '多栏', '多栏排版', '布局'],
+      shortcut: '/2col',
+      previewText: '2栏',
+      previewTone: 'layout',
+      icon: Columns2,
+      action: ({ editor, range }) => {
+        clearSlash(editor, range).run();
+        insertColumns(editor, 2);
+      },
+    },
+    {
+      id: 'columns3',
+      title: '三栏布局',
+      description: '创建可拖拽调宽的 3 栏并排排版',
+      group: '布局',
+      primaryPinyin: ['3col', '3l'],
+      pinyin: ['3col', '3l', 'ml', 'dl', 'sanlan', 'duolan', 'columns', 'layout'],
+      keywords: ['columns', 'column', '3col', '3l', 'layout', '三栏', '多栏', '多栏排版', '布局'],
+      shortcut: '/3col',
+      previewText: '3栏',
+      previewTone: 'layout',
+      icon: Columns3,
+      action: ({ editor, range }) => {
+        clearSlash(editor, range).run();
+        insertColumns(editor, 3);
+      },
+    },
+    {
+      id: 'columns4',
+      title: '四栏布局',
+      description: '创建可拖拽调宽的 4 栏并排排版',
+      group: '布局',
+      primaryPinyin: ['4col', '4l'],
+      pinyin: ['4col', '4l', 'ml', 'dl', 'silan', 'duolan', 'columns', 'layout'],
+      keywords: ['columns', 'column', '4col', '4l', 'layout', '四栏', '多栏', '多栏排版', '布局'],
+      shortcut: '/4col',
+      previewText: '4栏',
+      previewTone: 'layout',
+      icon: LayoutGrid,
+      action: ({ editor, range }) => {
+        clearSlash(editor, range).run();
+        insertColumns(editor, 4);
+      },
+    },
+
     // ---- 公式与图表 ----
     {
       id: 'inlineMath',
@@ -451,7 +566,7 @@ export function buildSlashMenuItems(deps: SlashCommandExtensionOptions): SlashMe
       title: '移入目录',
       description: '将当前笔记归入指定目录',
       group: '操作',
-      primaryPinyin: ['f', 'ml'],
+      primaryPinyin: ['f', 'yrml'],
       pinyin: ['f', 'ml', 'yrml', 'mulu'],
       keywords: ['folder', 'move', 'directory', '目录', '移入目录', '文件夹'],
       shortcut: '/f',
@@ -505,22 +620,44 @@ export function buildSlashMenuItems(deps: SlashCommandExtensionOptions): SlashMe
     },
   ];
 
+  // ---- 模板片段 ----
   const templates = deps.getTemplates?.();
+  const onInsertTemplate = deps.getOnInsertTemplate?.();
   const onApplyTemplate = deps.getOnApplyTemplate?.();
-  if (templates && templates.length > 0 && onApplyTemplate) {
+  if (templates && templates.length > 0 && (onInsertTemplate || onApplyTemplate)) {
     for (const tpl of templates) {
       items.push({
         id: `template:${tpl.id}`,
-        title: `应用模板：${tpl.name}`,
-        description: tpl.description || '套用此模板结构',
-        group: '操作',
-        primaryPinyin: ['mb', 'template'],
-        pinyin: ['mb', 'moban', 'yy', 'template'],
-        keywords: ['template', 'tpl', '模板', tpl.name, tpl.description ?? ''].filter(Boolean),
+        title: tpl.name,
+        description:
+          tpl.description || (onInsertTemplate ? '在当前位置插入模板片段' : '套用此模板结构'),
+        group: '模板片段',
+        primaryPinyin: ['mb', 'tpl', 'template'],
+        pinyin: ['mb', 'moban', 'tpl', 'pd', 'pianduan', 'template'],
+        keywords: ['template', 'tpl', 'snippet', '模板', '模板片段', tpl.name, tpl.description ?? ''].filter(
+          Boolean,
+        ),
         previewText: tpl.icon || undefined,
         previewTone: 'template',
         icon: LayoutTemplate,
         action: ({ editor, range }) => {
+          const insertFn = deps.getOnInsertTemplate?.();
+          if (insertFn) {
+            clearSlash(editor, range).setTextSelection(range.from).run();
+            const savedPos = Math.max(0, Math.min(range.from, editor.state.doc.content.size));
+            void Promise.resolve(insertFn(tpl.id))
+              .then((rawDoc) => {
+                if (editor.isDestroyed) return;
+                const inserted = insertTemplateBlocksAtPos(editor, rawDoc, savedPos);
+                if (inserted) {
+                  deps.getOnNotice?.()?.(`已插入模板「${tpl.name}」`);
+                }
+              })
+              .catch(() => {
+                deps.getOnNotice?.()?.('插入模板失败');
+              });
+            return;
+          }
           clearSlash(editor, range).run();
           deps.getOnApplyTemplate?.()?.(tpl.id);
         },
@@ -579,6 +716,8 @@ export const SlashCommand = Extension.create<SlashCommandExtensionOptions>({
       getOnPickFile: () => undefined,
       getTemplates: () => undefined,
       getOnApplyTemplate: () => undefined,
+      getOnInsertTemplate: () => undefined,
+      getOnNotice: () => undefined,
     };
   },
 
@@ -591,6 +730,8 @@ export const SlashCommand = Extension.create<SlashCommandExtensionOptions>({
         getOnPickFile: () => extension.options.getOnPickFile(),
         getTemplates: () => extension.options.getTemplates?.(),
         getOnApplyTemplate: () => extension.options.getOnApplyTemplate?.(),
+        getOnInsertTemplate: () => extension.options.getOnInsertTemplate?.(),
+        getOnNotice: () => extension.options.getOnNotice?.(),
       });
 
     return [

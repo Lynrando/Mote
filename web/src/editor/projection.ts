@@ -67,6 +67,13 @@ function collectBlockText(node: PMNode, lines: string[]): void {
     return;
   }
 
+  if (type === 'columnList' || type === 'column') {
+    node.forEach((child) => {
+      collectBlockText(child, lines);
+    });
+    return;
+  }
+
   if (node.isTextblock) {
     const text = extractInlineText(node).trimEnd();
     if (text.trim().length > 0) {
@@ -83,8 +90,8 @@ function collectBlockText(node: PMNode, lines: string[]): void {
 /**
  * Extracts `plain_text`, `excerpt`, `cover_blob_hash` (first `moteImage`),
  * and deduplicated `blob_hashes` (`moteImage` + `moteAttachment`) from a ProseMirror document.
- * Recursively handles headings (H1-H4), toggleHeading/toggleBlock, inlineMath/blockMath,
- * codeBlock (including mermaid), callout, tables, lists, and media blocks.
+ * Recursively handles headings (H1-H4), toggleHeading/toggleBlock, columnList/column,
+ * inlineMath/blockMath, codeBlock (including mermaid), callout, tables, lists, and media blocks.
  */
 export function extractEditorProjection(doc: PMNode): EditorProjectionUpdate {
   const lines: string[] = [];

@@ -313,6 +313,20 @@ function serializeBlock(node: JSONContent, indent: string = ''): string {
       return `${fence}${lang}\n${rawCode}\n${fence}`;
     }
 
+    case 'columnList': {
+      const colBlocks: string[] = [];
+      for (const col of node.content ?? []) {
+        const rendered = serializeBlocks(col.content ?? []);
+        if (rendered) {
+          colBlocks.push(rendered);
+        }
+      }
+      return colBlocks.join('\n\n');
+    }
+
+    case 'column':
+      return serializeBlocks(node.content ?? []);
+
     case 'table':
       return serializeTable(node);
 
