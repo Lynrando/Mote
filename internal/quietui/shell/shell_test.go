@@ -833,22 +833,30 @@ func TestOnboardingHookAndReplay(t *testing.T) {
 	})
 	tt.Frame()
 
-	if !app.shouldShowOnboarding() || !tt.HasText("欢迎使用 Mote") {
-		t.Fatalf("expected fresh empty workspace to show onboarding, texts=%v", tt.Texts())
+	if !app.shouldShowOnboarding() || !tt.HasText("Mote") || !tt.HasText("下一步 ↵") {
+		t.Fatalf("expected fresh empty workspace to show onboarding Step 1, texts=%v", tt.Texts())
 	}
 
-	if err := tt.Click("开始使用"); err != nil {
-		t.Fatalf("click 开始使用 failed: %v", err)
+	if err := tt.Click("下一步 ↵"); err != nil {
+		t.Fatalf("click 下一步 ↵ failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("带上已有的笔记") || !tt.HasText("开始使用 ↵") {
+		t.Fatalf("expected onboarding Step 2 after 下一步 ↵, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("开始使用 ↵"); err != nil {
+		t.Fatalf("click 开始使用 ↵ failed: %v", err)
 	}
 	tt.Frame()
 	if app.shouldShowOnboarding() || !st.Prefs().OnboardingCompleted {
 		t.Fatal("expected onboarding to complete and persist OnboardingCompleted=true")
 	}
 
-	// ReplayOnboarding triggers onboarding again
+	// ReplayOnboarding triggers onboarding again at Step 1
 	app.ReplayOnboarding()
 	tt.Frame()
-	if !app.shouldShowOnboarding() || !tt.HasText("欢迎使用 Mote") {
-		t.Fatal("expected ReplayOnboarding to display onboarding view")
+	if !app.shouldShowOnboarding() || !tt.HasText("Mote") || !tt.HasText("下一步 ↵") {
+		t.Fatalf("expected ReplayOnboarding to display onboarding Step 1, texts=%v", tt.Texts())
 	}
 }
