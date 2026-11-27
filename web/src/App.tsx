@@ -138,6 +138,10 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
   // Navigation & overlay state — default view is 'home' (我的文档), NO InboxView!
   const [navTarget, setNavTarget] = useState<NavTarget>({ kind: 'home' });
   const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
+  const [pendingScrollHeading, setPendingScrollHeading] = useState<{
+    noteId: string;
+    heading: string;
+  } | null>(null);
   const [focusMode, setFocusMode] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -149,6 +153,7 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
     try {
       const created = await api.createNote({ title: '' });
       setActiveNoteId(created.id);
+      setPendingScrollHeading(null);
       void refreshWorkspace();
     } catch {
       pushToast({ tone: 'error', title: '无法创建随手笔记' });
@@ -174,11 +179,18 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
   const handleNavigate = useCallback((target: NavTarget) => {
     setNavTarget(target);
     setActiveNoteId(null);
+    setPendingScrollHeading(null);
     setFocusMode(false);
   }, []);
 
-  const handleOpenNote = useCallback((noteId: string) => {
+  const handleOpenNote = useCallback((noteId: string, opts?: { heading?: string | null }) => {
+    const cleanHeading = opts?.heading?.trim() || null;
     setActiveNoteId(noteId);
+    setPendingScrollHeading(cleanHeading ? { noteId, heading: cleanHeading } : null);
+  }, []);
+
+  const handleConsumeScrollToHeading = useCallback(() => {
+    setPendingScrollHeading(null);
   }, []);
 
   const handleOpenSettings = useCallback((tab: SettingsTab = 'appearance') => {
@@ -216,6 +228,7 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
           tags: opts?.tagLabel ? [opts.tagLabel] : undefined,
         });
         setActiveNoteId(created.id);
+        setPendingScrollHeading(null);
         void refreshWorkspace();
       } catch (err) {
         pushToast({
@@ -253,6 +266,7 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
           setNavTarget({ kind: 'database' });
         }
         setActiveNoteId(created.id);
+        setPendingScrollHeading(null);
         void refreshWorkspace();
       } catch (err) {
         pushToast({
@@ -353,11 +367,18 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
                 focusMode={focusMode}
                 widePage={false}
                 quickNoteMode
+                scrollToHeading={
+                  pendingScrollHeading?.noteId === activeNoteId
+                    ? pendingScrollHeading.heading
+                    : null
+                }
+                onConsumeScrollToHeading={handleConsumeScrollToHeading}
                 onToggleWidePage={() => {}}
                 onToggleFocusMode={() => setFocusMode((v) => !v)}
                 onExitFocusMode={() => setFocusMode(false)}
                 onExpandSidebar={() => {}}
                 onNavigate={handleNavigate}
+                onOpenNote={handleOpenNote}
                 onBack={() => {}}
                 onNewQuickNote={() => void createBlankQuickNote()}
                 onQuickNoteDone={() => {
@@ -390,13 +411,19 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
           sidebarCollapsed={prefs.sidebarCollapsed}
           focusMode={focusMode}
           widePage={prefs.widePage}
+          scrollToHeading={
+            pendingScrollHeading?.noteId === activeNoteId ? pendingScrollHeading.heading : null
+          }
+          onConsumeScrollToHeading={handleConsumeScrollToHeading}
           onToggleWidePage={() => updatePrefs({ widePage: !prefs.widePage })}
           onToggleFocusMode={() => setFocusMode((v) => !v)}
           onExitFocusMode={() => setFocusMode(false)}
           onExpandSidebar={toggleSidebar}
           onNavigate={handleNavigate}
+          onOpenNote={handleOpenNote}
           onBack={() => {
             setActiveNoteId(null);
+            setPendingScrollHeading(null);
             setFocusMode(false);
           }}
         />

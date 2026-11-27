@@ -1,10 +1,12 @@
 import type { JSONContent } from '@tiptap/react';
 import type {
+  BacklinkItem,
   DatabaseRecord,
   FolderRecord,
   NoteDetail,
   NotePropertyValueRecord,
   NoteSummary,
+  OutlinkItem,
   PropertyConfig,
   PropertyDefinitionRecord,
   PropertyType,
@@ -22,6 +24,11 @@ import type {
   ViewType,
   WorkspaceSnapshot,
 } from '../core/types';
+
+export interface NoteBacklinksResponse {
+  backlinks: BacklinkItem[];
+  outlinks: OutlinkItem[];
+}
 
 export interface CreateNoteInput {
   title?: string;
@@ -204,6 +211,41 @@ function normalizeNoteSummary(raw: Record<string, unknown>): NoteSummary {
   };
 }
 
+function normalizeBacklinkItem(raw: Record<string, unknown>): BacklinkItem {
+  return {
+    note_id: String(raw.note_id ?? ''),
+    title: typeof raw.title === 'string' ? raw.title : '',
+    excerpt: typeof raw.excerpt === 'string' ? raw.excerpt : '',
+    folder_id: typeof raw.folder_id === 'string' && raw.folder_id ? raw.folder_id : null,
+    folder_path: typeof raw.folder_path === 'string' ? raw.folder_path : '',
+    heading: typeof raw.heading === 'string' ? raw.heading : '',
+    context: typeof raw.context === 'string' ? raw.context : '',
+    updated_at: typeof raw.updated_at === 'number' ? raw.updated_at : Date.now(),
+  };
+}
+
+function normalizeOutlinkItem(raw: Record<string, unknown>): OutlinkItem {
+  return {
+    note_id: String(raw.note_id ?? ''),
+    title: typeof raw.title === 'string' ? raw.title : '',
+    folder_id: typeof raw.folder_id === 'string' && raw.folder_id ? raw.folder_id : null,
+    folder_path: typeof raw.folder_path === 'string' ? raw.folder_path : '',
+    heading: typeof raw.heading === 'string' ? raw.heading : '',
+    exists: Boolean(raw.exists),
+  };
+}
+
+function normalizeBacklinkCounts(raw: unknown): Record<string, number> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (k && typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
 function normalizeNoteDetail(raw: Record<string, unknown>): NoteDetail {
   const base = normalizeNoteSummary(raw);
   return {
@@ -213,6 +255,12 @@ function normalizeNoteDetail(raw: Record<string, unknown>): NoteDetail {
     properties: Array.isArray(raw.properties)
       ? (raw.properties as NotePropertyValueRecord[])
       : undefined,
+    backlinks: Array.isArray(raw.backlinks)
+      ? (raw.backlinks as Record<string, unknown>[]).map(normalizeBacklinkItem)
+      : [],
+    outlinks: Array.isArray(raw.outlinks)
+      ? (raw.outlinks as Record<string, unknown>[]).map(normalizeOutlinkItem)
+      : [],
   };
 }
 
@@ -360,6 +408,7 @@ export interface MoteApi {
   getMeta(): Promise<ServerMeta>;
   getWorkspace(): Promise<WorkspaceSnapshot>;
   getNote(id: string): Promise<NoteDetail>;
+  getBacklinks(noteId: string): Promise<NoteBacklinksResponse>;
   createNote(input?: CreateNoteInput): Promise<NoteDetail>;
   patchNote(id: string, input: PatchNoteInput): Promise<NoteDetail>;
   appendNote(id: string, content: string): Promise<NoteDetail>;
@@ -471,6 +520,7 @@ export class MoteApiClient implements MoteApi {
       templates: Array.isArray(raw.templates)
         ? (raw.templates as Record<string, unknown>[]).map(normalizeTemplate)
         : [],
+      backlink_counts: normalizeBacklinkCounts(raw.backlink_counts),
     };
   }
 
@@ -479,6 +529,20 @@ export class MoteApiClient implements MoteApi {
       `/api/v1/notes/${encodeURIComponent(id)}`,
     );
     return normalizeNoteDetail(raw);
+  }
+
+  async getBacklinks(noteId: string): Promise<NoteBacklinksResponse> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/notes/${encodeURIComponent(noteId)}/backlinks`,
+    );
+    return {
+      backlinks: Array.isArray(raw?.backlinks)
+        ? (raw.backlinks as Record<string, unknown>[]).map(normalizeBacklinkItem)
+        : [],
+      outlinks: Array.isArray(raw?.outlinks)
+        ? (raw.outlinks as Record<string, unknown>[]).map(normalizeOutlinkItem)
+        : [],
+    };
   }
 
   async createNote(input: CreateNoteInput = {}): Promise<NoteDetail> {
