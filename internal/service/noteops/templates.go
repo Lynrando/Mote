@@ -527,6 +527,14 @@ func (s *Service) InstantiateTemplate(ctx context.Context, idOrRef string, in In
 	if err != nil {
 		return nil, &BadRequestError{Message: "invalid template content_json: " + err.Error()}
 	}
+
+	noteID := model.NewUUIDv7()
+	resolvedDoc, noteLinks, _, err := ws.resolveAndBuildNoteLinks(noteID, folderID, databaseID, docJSON, nowMs)
+	if err != nil {
+		return nil, &BadRequestError{Message: "invalid template content_json: " + err.Error()}
+	}
+	docJSON = resolvedDoc
+
 	plainText, excerpt, coverBlobHash, _ := tiptap.ExtractProjection(docJSON)
 	mergedTags := MergeTagLists(tpl.Tags, in.ExtraTags)
 
@@ -541,7 +549,6 @@ func (s *Service) InstantiateTemplate(ctx context.Context, idOrRef string, in In
 		}
 	}
 
-	noteID := model.NewUUIDv7()
 	dbAutoEnabled := false
 
 	err = s.store.WithTx(ctx, func(tx db.Tx) error {
@@ -573,6 +580,9 @@ func (s *Service) InstantiateTemplate(ctx context.Context, idOrRef string, in In
 			DeletedAt:     nil,
 		}
 		if err := tx.UpsertNote(ctx, note); err != nil {
+			return err
+		}
+		if err := tx.ReplaceNoteLinks(ctx, noteID, noteLinks); err != nil {
 			return err
 		}
 
@@ -717,9 +727,19 @@ func substituteDocVars(docJSON []byte, replacer *strings.Replacer) ([]byte, erro
 func walkSubstituteVars(v any, replacer *strings.Replacer) {
 	switch node := v.(type) {
 	case map[string]any:
-		if t, _ := node["type"].(string); t == "text" {
+		t, _ := node["type"].(string)
+		switch t {
+		case "text":
 			if txt, ok := node["text"].(string); ok {
 				node["text"] = replacer.Replace(txt)
+			}
+		case "noteLink":
+			if attrs, ok := node["attrs"].(map[string]any); ok {
+				for _, key := range []string{"label", "rawTarget", "heading"} {
+					if s, ok := attrs[key].(string); ok && s != "" {
+						attrs[key] = replacer.Replace(s)
+					}
+				}
 			}
 		}
 		if content, ok := node["content"].([]any); ok {

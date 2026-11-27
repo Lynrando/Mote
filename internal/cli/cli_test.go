@@ -207,3 +207,59 @@ func TestCLITemplateCommands(t *testing.T) {
 		t.Fatalf("unexpected template db note2: %+v", note2)
 	}
 }
+
+func TestCLIBacklinksAndWikilinks(t *testing.T) {
+	ts := setupCLIServer(t)
+
+	runCLI(t, ts, "", "folder", "create", "Work")
+	targetJSON := runCLI(t, ts, "", "add", "--title", "架构文档", "--folder", "Work", "--json", "## 存储\n\n双池 SQLite。")
+	var target noteops.NoteDetail
+	if err := json.Unmarshal([]byte(targetJSON), &target); err != nil || target.ID == "" {
+		t.Fatalf("decode target: %v raw=%s", err, targetJSON)
+	}
+
+	sourceJSON := runCLI(t, ts, "", "add", "--title", "迭代周报", "--json", "参考 [[Work/架构文档#存储]] 完成评审")
+	var source noteops.NoteDetail
+	if err := json.Unmarshal([]byte(sourceJSON), &source); err != nil || source.ID == "" {
+		t.Fatalf("decode source: %v raw=%s", err, sourceJSON)
+	}
+	if len(source.Outlinks) != 1 || source.Outlinks[0].NoteID != target.ID || source.Outlinks[0].Heading != "存储" || !source.Outlinks[0].Exists {
+		t.Fatalf("expected resolved outlink on CLI add, got %+v", source.Outlinks)
+	}
+
+	// mote backlinks <id-prefix> (human output)
+	targetPrefix := target.ID[:18]
+	sourcePrefix := source.ID[:18]
+	blText := runCLI(t, ts, "", "backlinks", targetPrefix)
+	if !strings.Contains(blText, "Backlinks (1):") || !strings.Contains(blText, "迭代周报") || !strings.Contains(blText, "#存储") {
+		t.Fatalf("unexpected backlinks CLI output:\n%s", blText)
+	}
+
+	// mote backlinks <id-prefix> --json
+	blJSON := runCLI(t, ts, "", "backlinks", targetPrefix, "--json")
+	var blRes noteops.NoteBacklinksResult
+	if err := json.Unmarshal([]byte(blJSON), &blRes); err != nil {
+		t.Fatalf("decode backlinks JSON: %v raw=%s", err, blJSON)
+	}
+	if len(blRes.Backlinks) != 1 || blRes.Backlinks[0].NoteID != source.ID {
+		t.Fatalf("unexpected backlinks JSON result: %+v", blRes)
+	}
+
+	// mote show <id> prints concise Backlinks (1): section at the end
+	showText := runCLI(t, ts, "", "show", targetPrefix)
+	if !strings.Contains(showText, "Backlinks (1):") || !strings.Contains(showText, "迭代周报") {
+		t.Fatalf("expected Backlinks section in mote show output:\n%s", showText)
+	}
+
+	// Soft-deleting source hides backlink; restoring brings it back
+	runCLI(t, ts, "", "rm", sourcePrefix)
+	emptyText := runCLI(t, ts, "", "backlinks", targetPrefix)
+	if !strings.Contains(emptyText, "(no backlinks)") {
+		t.Fatalf("expected (no backlinks) after rm, got:\n%s", emptyText)
+	}
+	runCLI(t, ts, "", "restore", sourcePrefix)
+	restoredText := runCLI(t, ts, "", "backlinks", targetPrefix)
+	if !strings.Contains(restoredText, "Backlinks (1):") {
+		t.Fatalf("expected backlink restored after restore, got:\n%s", restoredText)
+	}
+}

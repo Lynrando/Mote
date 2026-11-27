@@ -420,3 +420,177 @@ func TestTemplatesLifecycleFromNoteVariableSubstitutionAndInstantiate(t *testing
 		t.Fatalf("expected ErrNotFound for deleted template, got %v", err)
 	}
 }
+
+func TestBidirectionalLinksResolutionPriorityBacklinksAndLifecycle(t *testing.T) {
+	ctx := context.Background()
+	ops, _, _ := setupNoteOps(t)
+
+	// Create folders: Work/Backend and Personal
+	workBackend, err := ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "Work/Backend"})
+	if err != nil {
+		t.Fatalf("CreateFolder Work/Backend: %v", err)
+	}
+	personal, err := ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "Personal"})
+	if err != nil {
+		t.Fatalf("CreateFolder Personal: %v", err)
+	}
+
+	// Create homonym notes "Design Spec" in both folders + an untitled note with derived first-line title.
+	workSpec, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:    "Design Spec",
+		Content:  "# Storage\n\nSQLite WAL design.",
+		FolderID: &workBackend.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateNote workSpec: %v", err)
+	}
+	personalSpec, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:    "Design Spec",
+		Content:  "Personal home office plan.",
+		FolderID: &personal.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateNote personalSpec: %v", err)
+	}
+	untitledTarget, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "",
+		Content: "灵感草稿本\n第二行详细补充。",
+	})
+	if err != nil {
+		t.Fatalf("CreateNote untitledTarget: %v", err)
+	}
+
+	// 1. Same-folder priority + case-insensitive + folder/note#heading + alias + untitled first-line + unresolved link + inline #tag safety.
+	workSource, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:    "Sprint Review",
+		FolderID: &workBackend.ID,
+		Content: strings.Join([]string{
+			"同目录大小写不敏感引用 [[design spec#Storage]] 与显式路径 [[personal/design spec|个人方案]]。",
+			"同时关联无标题笔记 [[灵感草稿本]]、未创建链接 [[未来计划]]，以及真实标签 #review。",
+		}, "\n"),
+	})
+	if err != nil {
+		t.Fatalf("CreateNote workSource: %v", err)
+	}
+
+	// Verify #Storage inside [[design spec#Storage]] did NOT become a tag, while #review did.
+	if len(workSource.Tags) != 1 || workSource.Tags[0] != "review" {
+		t.Fatalf("expected only tag [review] (heading inside wikilink must not become tag), got %v", workSource.Tags)
+	}
+	// Verify backfilled targetIds are persisted in content_json.
+	if !strings.Contains(string(workSource.ContentJSON), workSpec.ID) ||
+		!strings.Contains(string(workSource.ContentJSON), personalSpec.ID) ||
+		!strings.Contains(string(workSource.ContentJSON), untitledTarget.ID) {
+		t.Fatalf("expected resolved targetIds backfilled into content_json: %s", string(workSource.ContentJSON))
+	}
+	// Verify outlinks include resolved (exists=true) and unresolved (exists=false).
+	if len(workSource.Outlinks) != 4 {
+		t.Fatalf("expected 4 outlinks on workSource, got %+v", workSource.Outlinks)
+	}
+	if workSource.Outlinks[0].NoteID != workSpec.ID || workSource.Outlinks[0].Heading != "Storage" || !workSource.Outlinks[0].Exists || workSource.Outlinks[0].FolderPath != "Work/Backend" {
+		t.Fatalf("expected same-folder workSpec outlink first, got %+v", workSource.Outlinks[0])
+	}
+	if workSource.Outlinks[1].NoteID != personalSpec.ID || !workSource.Outlinks[1].Exists || workSource.Outlinks[1].FolderPath != "Personal" {
+		t.Fatalf("expected explicit Personal/Design Spec outlink second, got %+v", workSource.Outlinks[1])
+	}
+	if workSource.Outlinks[2].NoteID != untitledTarget.ID || !workSource.Outlinks[2].Exists {
+		t.Fatalf("expected untitled first-line target outlink third, got %+v", workSource.Outlinks[2])
+	}
+	if workSource.Outlinks[3].NoteID != "" || workSource.Outlinks[3].Title != "未来计划" || workSource.Outlinks[3].Exists {
+		t.Fatalf("expected unresolved outlink fourth, got %+v", workSource.Outlinks[3])
+	}
+
+	// Verify Backlinks on workSpec (via GetNote and GetBacklinks with short prefix) and workspace backlink_counts.
+	gotWorkSpec, err := ops.GetNote(ctx, workSpec.ID[:18])
+	if err != nil {
+		t.Fatalf("GetNote workSpec: %v", err)
+	}
+	if len(gotWorkSpec.Backlinks) != 1 || gotWorkSpec.Backlinks[0].NoteID != workSource.ID || gotWorkSpec.Backlinks[0].Heading != "Storage" || gotWorkSpec.Backlinks[0].FolderPath != "Work/Backend" {
+		t.Fatalf("unexpected backlinks on workSpec: %+v", gotWorkSpec.Backlinks)
+	}
+	if !strings.Contains(gotWorkSpec.Backlinks[0].Context, "design spec") {
+		t.Fatalf("expected context preview on backlink, got %q", gotWorkSpec.Backlinks[0].Context)
+	}
+
+	wsSnap, err := ops.GetWorkspace(ctx)
+	if err != nil {
+		t.Fatalf("GetWorkspace: %v", err)
+	}
+	if wsSnap.BacklinkCounts[workSpec.ID] != 1 || wsSnap.BacklinkCounts[personalSpec.ID] != 1 || wsSnap.BacklinkCounts[untitledTarget.ID] != 1 {
+		t.Fatalf("unexpected workspace backlink_counts: %+v", wsSnap.BacklinkCounts)
+	}
+
+	// 2. AppendNote adds a second heading link to workSpec + self-link is skipped!
+	if _, err := ops.AppendNote(ctx, workSource.ID[:18], "追加引用 [[Backend/Design Spec#Benchmarks]] 以及自链 [[Sprint Review]]"); err != nil {
+		t.Fatalf("AppendNote: %v", err)
+	}
+	blRes, err := ops.GetBacklinks(ctx, workSpec.ID[:18])
+	if err != nil || len(blRes.Backlinks) != 2 {
+		t.Fatalf("expected 2 backlinks on workSpec (#Storage & #Benchmarks), got %+v err=%v", blRes, err)
+	}
+	selfBl, err := ops.GetBacklinks(ctx, workSource.ID[:18])
+	if err != nil || len(selfBl.Backlinks) != 0 {
+		t.Fatalf("expected self-link skipped (0 backlinks on workSource), got %+v err=%v", selfBl, err)
+	}
+
+	// 3. Soft-delete source note -> backlinks immediately hidden; RestoreNote -> backlinks immediately reappear!
+	if _, err := ops.DeleteNote(ctx, workSource.ID, false); err != nil {
+		t.Fatalf("soft-delete workSource: %v", err)
+	}
+	blAfterTrash, err := ops.GetBacklinks(ctx, workSpec.ID)
+	if err != nil || len(blAfterTrash.Backlinks) != 0 {
+		t.Fatalf("expected 0 backlinks after source moved to Trash, got %+v err=%v", blAfterTrash, err)
+	}
+	wsAfterTrash, err := ops.GetWorkspace(ctx)
+	if err != nil || wsAfterTrash.BacklinkCounts[workSpec.ID] != 0 {
+		t.Fatalf("expected backlink_counts[workSpec]=0 after trash, got %+v", wsAfterTrash.BacklinkCounts)
+	}
+
+	if _, err := ops.RestoreNote(ctx, workSource.ID); err != nil {
+		t.Fatalf("RestoreNote workSource: %v", err)
+	}
+	blAfterRestore, err := ops.GetBacklinks(ctx, workSpec.ID)
+	if err != nil || len(blAfterRestore.Backlinks) != 2 {
+		t.Fatalf("expected 2 backlinks restored after RestoreNote, got %+v err=%v", blAfterRestore, err)
+	}
+
+	// 4. UpdateNote removing links deletes stale backlinks cleanly; existing targetId stays valid even after target rename.
+	renamedTitle := "Design Spec V2"
+	if _, err := ops.UpdateNote(ctx, personalSpec.ID, noteops.UpdateNoteInput{Title: &renamedTitle}); err != nil {
+		t.Fatalf("rename personalSpec: %v", err)
+	}
+	// Replace workSource content with only an explicit targetId link to personalSpec (using stale label "旧名称").
+	onlyPersonalDoc := json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"仅保留 "},{"type":"noteLink","attrs":{"targetId":"` + personalSpec.ID + `","label":"旧名称","heading":"","trigger":"mention"}}]}]}`)
+	updatedSource, err := ops.UpdateNote(ctx, workSource.ID, noteops.UpdateNoteInput{ContentJSON: &onlyPersonalDoc})
+	if err != nil {
+		t.Fatalf("UpdateNote workSource: %v", err)
+	}
+	if len(updatedSource.Outlinks) != 1 || updatedSource.Outlinks[0].NoteID != personalSpec.ID || updatedSource.Outlinks[0].Title != "Design Spec V2" {
+		t.Fatalf("expected outlink resolved by existing targetId with live renamed title, got %+v", updatedSource.Outlinks)
+	}
+	blWorkAfterUpdate, err := ops.GetBacklinks(ctx, workSpec.ID)
+	if err != nil || len(blWorkAfterUpdate.Backlinks) != 0 {
+		t.Fatalf("expected stale backlinks removed from workSpec after edit, got %+v err=%v", blWorkAfterUpdate, err)
+	}
+
+	// 5. InstantiateTemplate automatically resolves and indexes wikilinks inside template body.
+	tpl, err := ops.CreateTemplate(ctx, noteops.CreateTemplateInput{
+		Name:    "链接模板",
+		Scope:   "note",
+		Content: "模板自动关联 [[Work/Backend/Design Spec V2]] 与 [[Work/Backend/Design Spec]]",
+	})
+	if err != nil {
+		t.Fatalf("CreateTemplate: %v", err)
+	}
+	instNote, err := ops.InstantiateTemplate(ctx, tpl.ID, noteops.InstantiateTemplateInput{
+		Title:    "实例化链接笔记",
+		FolderID: &workBackend.ID,
+	})
+	if err != nil {
+		t.Fatalf("InstantiateTemplate: %v", err)
+	}
+	blWorkFromTpl, err := ops.GetBacklinks(ctx, workSpec.ID)
+	if err != nil || len(blWorkFromTpl.Backlinks) != 1 || blWorkFromTpl.Backlinks[0].NoteID != instNote.ID {
+		t.Fatalf("expected backlink from instantiated template note, got %+v err=%v", blWorkFromTpl, err)
+	}
+}

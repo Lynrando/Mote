@@ -580,8 +580,8 @@ func parseOrderedItemLine(trimmed string) (start int, body string, ok bool) {
 	return n, m[2], true
 }
 
-// parseInlineNodes parses basic inline Markdown (`code`, **bold**, ~~strike~~, *italic*, [label](url))
-// into Tiptap text nodes while preserving plain text unchanged when no complete delimiters match.
+// parseInlineNodes parses basic inline Markdown (`code`, $math$, [[wikilink]], **bold**, ~~strike~~, *italic*, [label](url))
+// into Tiptap text and inline atomic nodes while preserving plain text unchanged when no complete delimiters match.
 func parseInlineNodes(s string) []any {
 	if s == "" {
 		return nil
@@ -598,17 +598,22 @@ func parseInlineNodes(s string) []any {
 	n := len(s)
 	i := 0
 	for i < n {
-		// Inline code: `...`
+		// Inline code: `...` or ``...`` (checked first so [[...]] inside code stays literal)
 		if s[i] == '`' {
-			end := strings.IndexByte(s[i+1:], '`')
-			if end > 0 {
+			ticks := countLeadingChar(s[i:], '`')
+			delim := s[i : i+ticks]
+			if closeIdx := findInlineCodeClose(s, i+ticks, delim); closeIdx > i+ticks {
+				codeContent := s[i+ticks : closeIdx]
+				if ticks > 1 && len(codeContent) >= 2 && codeContent[0] == ' ' && codeContent[len(codeContent)-1] == ' ' && strings.TrimSpace(codeContent) != "" {
+					codeContent = codeContent[1 : len(codeContent)-1]
+				}
 				flushPlain()
 				nodes = append(nodes, map[string]any{
 					"type":  "text",
-					"text":  s[i+1 : i+1+end],
+					"text":  codeContent,
 					"marks": []any{map[string]any{"type": "code"}},
 				})
-				i += end + 2
+				i = closeIdx + ticks
 				continue
 			}
 		}
@@ -627,6 +632,16 @@ func parseInlineNodes(s string) []any {
 					i = closeIdx + 1
 					continue
 				}
+			}
+		}
+
+		// Wikilink: [[note]], [[dir/note]], [[note#heading]], [[dir/note#heading]], [[note|alias]]
+		if i+1 < n && s[i] == '[' && s[i+1] == '[' && (i == 0 || s[i-1] != '\\') {
+			if node, nextIdx, ok := parseWikilinkAt(s, i); ok {
+				flushPlain()
+				nodes = append(nodes, node)
+				i = nextIdx
+				continue
 			}
 		}
 
@@ -710,6 +725,75 @@ func parseInlineNodes(s string) []any {
 
 func isASCIIDigit(b byte) bool {
 	return b >= '0' && b <= '9'
+}
+
+func findInlineCodeClose(s string, start int, delim string) int {
+	ticks := len(delim)
+	n := len(s)
+	for j := start; j+ticks <= n; j++ {
+		if s[j] == '`' {
+			run := countLeadingChar(s[j:], '`')
+			if run == ticks {
+				return j
+			}
+			j += run - 1
+		}
+	}
+	return -1
+}
+
+func parseWikilinkAt(s string, start int) (map[string]any, int, bool) {
+	if start+4 > len(s) || s[start] != '[' || s[start+1] != '[' {
+		return nil, 0, false
+	}
+	closeRel := strings.Index(s[start+2:], "]]")
+	if closeRel <= 0 {
+		return nil, 0, false
+	}
+	inner := s[start+2 : start+2+closeRel]
+	if strings.ContainsAny(inner, "[]\r\n") {
+		return nil, 0, false
+	}
+	rawTarget, heading, label, ok := parseWikilinkInner(inner)
+	if !ok {
+		return nil, 0, false
+	}
+	attrs := map[string]any{
+		"targetId": nil,
+		"label":    label,
+		"heading":  heading,
+		"trigger":  "wikilink",
+	}
+	if rawTarget != label {
+		attrs["rawTarget"] = rawTarget
+	}
+	return map[string]any{
+		"type":  "noteLink",
+		"attrs": attrs,
+	}, start + 2 + closeRel + 2, true
+}
+
+func parseWikilinkInner(inner string) (rawTarget, heading, label string, ok bool) {
+	left := inner
+	alias := ""
+	if pipeIdx := strings.IndexByte(inner, '|'); pipeIdx >= 0 {
+		left = inner[:pipeIdx]
+		alias = strings.TrimSpace(inner[pipeIdx+1:])
+	}
+	targetPart := left
+	if hashIdx := strings.IndexByte(left, '#'); hashIdx >= 0 {
+		targetPart = left[:hashIdx]
+		heading = strings.TrimSpace(left[hashIdx+1:])
+	}
+	rawTarget = strings.TrimSpace(targetPart)
+	if rawTarget == "" {
+		return "", "", "", false
+	}
+	label = rawTarget
+	if alias != "" {
+		label = alias
+	}
+	return rawTarget, heading, label, true
 }
 
 func findInlineMathClose(s string, start int) int {
@@ -881,10 +965,233 @@ func extractPlainInline(node *pmNode) string {
 			return latex
 		}
 		return ""
+	case "noteLink":
+		if label, ok := node.Attrs["label"].(string); ok && label != "" {
+			return label
+		}
+		if rawTarget, ok := node.Attrs["rawTarget"].(string); ok {
+			return rawTarget
+		}
+		return ""
 	}
 	var b strings.Builder
 	for _, child := range node.Content {
 		b.WriteString(extractPlainInline(child))
+	}
+	return b.String()
+}
+
+// ExtractedNoteLink represents a noteLink node extracted from a Tiptap ProseMirror JSON document.
+type ExtractedNoteLink struct {
+	TargetID  string
+	Label     string
+	Heading   string
+	RawTarget string
+	Context   string
+}
+
+const maxLinkContextRunes = 160
+
+// ExtractNoteLinks walks a Tiptap ProseMirror JSON document and returns all noteLink nodes
+// in document order along with an enclosing paragraph/block plain-text context snippet (<=160 runes).
+func ExtractNoteLinks(docJSON []byte) []ExtractedNoteLink {
+	doc := decodeNode(docJSON)
+	if doc == nil {
+		return nil
+	}
+	var out []ExtractedNoteLink
+	collectNoteLinks(doc, "", &out)
+	return out
+}
+
+func isLinkContextBlock(nodeType string) bool {
+	switch nodeType {
+	case "paragraph", "heading", "toggleHeadingSummary", "tableCell", "tableHeader":
+		return true
+	default:
+		return false
+	}
+}
+
+func collectNoteLinks(node *pmNode, blockText string, out *[]ExtractedNoteLink) {
+	if node == nil || node.Type == "codeBlock" {
+		return
+	}
+	if isLinkContextBlock(node.Type) {
+		blockText = extractPlainInline(node)
+	}
+	if node.Type == "noteLink" {
+		link := noteLinkFromAttrs(node.Attrs, blockText)
+		*out = append(*out, link)
+		return
+	}
+	for _, child := range node.Content {
+		collectNoteLinks(child, blockText, out)
+	}
+}
+
+func noteLinkFromAttrs(attrs map[string]any, blockText string) ExtractedNoteLink {
+	targetID, _ := attrs["targetId"].(string)
+	targetID = strings.TrimSpace(targetID)
+	label, _ := attrs["label"].(string)
+	label = strings.TrimSpace(label)
+	heading, _ := attrs["heading"].(string)
+	heading = strings.TrimSpace(heading)
+	rawTarget, _ := attrs["rawTarget"].(string)
+	rawTarget = strings.TrimSpace(rawTarget)
+	if rawTarget == "" {
+		rawTarget = label
+	}
+	if label == "" {
+		label = rawTarget
+	}
+	ctxSource := blockText
+	if strings.TrimSpace(ctxSource) == "" {
+		ctxSource = label
+	}
+	return ExtractedNoteLink{
+		TargetID:  targetID,
+		Label:     label,
+		Heading:   heading,
+		RawTarget: rawTarget,
+		Context:   buildLinkContext(ctxSource, label, maxLinkContextRunes),
+	}
+}
+
+func buildLinkContext(blockText, label string, maxRunes int) string {
+	collapsed := strings.TrimSpace(multiSpaceRe.ReplaceAllString(blockText, " "))
+	if collapsed == "" {
+		return ""
+	}
+	runes := []rune(collapsed)
+	if len(runes) <= maxRunes {
+		return collapsed
+	}
+	if label != "" {
+		lowerCollapsed := strings.ToLower(collapsed)
+		lowerLabel := strings.ToLower(label)
+		if byteIdx := strings.Index(lowerCollapsed, lowerLabel); byteIdx >= 0 {
+			runePos := len([]rune(collapsed[:byteIdx]))
+			if runePos > maxRunes-40 {
+				start := max(0, runePos-50)
+				avail := maxRunes
+				prefix := ""
+				if start > 0 {
+					prefix = "…"
+					avail--
+				}
+				end := start + avail
+				suffix := ""
+				if end < len(runes) {
+					end--
+					suffix = "…"
+				} else {
+					end = len(runes)
+				}
+				return prefix + string(runes[start:end]) + suffix
+			}
+		}
+	}
+	return string(runes[:maxRunes-1]) + "…"
+}
+
+// ResolveNoteLinks walks docJSON losslessly, invoking resolver for every noteLink node.
+// When resolver returns (newTargetID, true) and newTargetID differs from the node's current targetId,
+// attrs.targetId is updated in-place and changed is returned as true.
+func ResolveNoteLinks(docJSON []byte, resolver func(link ExtractedNoteLink) (targetID string, update bool)) (updatedJSON []byte, links []ExtractedNoteLink, changed bool, err error) {
+	norm, err := NormalizeDocJSON(docJSON)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	var root map[string]any
+	if err := json.Unmarshal(norm, &root); err != nil {
+		return nil, nil, false, err
+	}
+	walkResolveNoteLinks(root, "", resolver, &links, &changed)
+	if !changed {
+		return norm, links, false, nil
+	}
+	out, err := json.Marshal(root)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	return out, links, true, nil
+}
+
+func walkResolveNoteLinks(node map[string]any, blockText string, resolver func(ExtractedNoteLink) (string, bool), out *[]ExtractedNoteLink, changed *bool) {
+	if node == nil {
+		return
+	}
+	nodeType, _ := node["type"].(string)
+	if nodeType == "codeBlock" {
+		return
+	}
+	if isLinkContextBlock(nodeType) {
+		blockText = extractRawNodePlainText(node)
+	}
+	if nodeType == "noteLink" {
+		attrs, _ := node["attrs"].(map[string]any)
+		if attrs == nil {
+			attrs = map[string]any{}
+			node["attrs"] = attrs
+		}
+		link := noteLinkFromAttrs(attrs, blockText)
+		if resolver != nil {
+			if newID, update := resolver(link); update {
+				newID = strings.TrimSpace(newID)
+				if newID != link.TargetID {
+					if newID == "" {
+						attrs["targetId"] = nil
+					} else {
+						attrs["targetId"] = newID
+					}
+					*changed = true
+				}
+				link.TargetID = newID
+			}
+		}
+		*out = append(*out, link)
+		return
+	}
+	children, _ := node["content"].([]any)
+	for _, rawChild := range children {
+		if childMap, ok := rawChild.(map[string]any); ok {
+			walkResolveNoteLinks(childMap, blockText, resolver, out, changed)
+		}
+	}
+}
+
+func extractRawNodePlainText(node map[string]any) string {
+	if node == nil {
+		return ""
+	}
+	nodeType, _ := node["type"].(string)
+	switch nodeType {
+	case "text":
+		s, _ := node["text"].(string)
+		return s
+	case "hardBreak":
+		return "\n"
+	case "inlineMath":
+		attrs, _ := node["attrs"].(map[string]any)
+		s, _ := attrs["latex"].(string)
+		return s
+	case "noteLink":
+		attrs, _ := node["attrs"].(map[string]any)
+		if label, ok := attrs["label"].(string); ok && label != "" {
+			return label
+		}
+		if rawTarget, ok := attrs["rawTarget"].(string); ok {
+			return rawTarget
+		}
+		return ""
+	}
+	children, _ := node["content"].([]any)
+	var b strings.Builder
+	for _, rawChild := range children {
+		if childMap, ok := rawChild.(map[string]any); ok {
+			b.WriteString(extractRawNodePlainText(childMap))
+		}
 	}
 	return b.String()
 }
@@ -1170,6 +1477,24 @@ func serializeInline(nodes []*pmNode) string {
 					b.WriteString(trimmed)
 					b.WriteString("$")
 				}
+			}
+		case "noteLink":
+			label, _ := n.Attrs["label"].(string)
+			label = strings.TrimSpace(label)
+			if label == "" {
+				rawTarget, _ := n.Attrs["rawTarget"].(string)
+				label = strings.TrimSpace(rawTarget)
+			}
+			if label != "" {
+				heading, _ := n.Attrs["heading"].(string)
+				heading = strings.TrimSpace(heading)
+				b.WriteString("[[")
+				b.WriteString(label)
+				if heading != "" {
+					b.WriteString("#")
+					b.WriteString(heading)
+				}
+				b.WriteString("]]")
 			}
 		default:
 			if len(n.Content) > 0 {

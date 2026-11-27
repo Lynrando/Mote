@@ -208,6 +208,19 @@ func (s *Server) handleRestoreNote(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, note)
 }
 
+func (s *Server) handleGetNoteBacklinks(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	res, err := s.noteOps.GetBacklinks(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 // --- Folders ---
 
 func (s *Server) handleListFolders(w http.ResponseWriter, r *http.Request) {
