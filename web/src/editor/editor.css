@@ -2569,12 +2569,22 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  max-width: 100%;
+  min-width: 0;
   font-size: 11px;
   line-height: 1.3;
   color: var(--mote-ed-muted);
-  white-space: nowrap;
+}
+
+.mote-notelink-preview-crumb svg {
+  flex-shrink: 0;
+}
+
+.mote-notelink-preview-crumb > span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .mote-notelink-preview-title {
@@ -2709,7 +2719,7 @@
   flex-direction: column;
   gap: 2px;
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 1 1 0%;
 }
 
 .mote-notelink-item-top {
@@ -2756,6 +2766,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  width: 100%;
   min-width: 0;
   font-size: 11.5px;
   line-height: 1.35;
@@ -2768,18 +2779,31 @@
   gap: 3px;
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 55%;
+  max-width: 45%;
   white-space: nowrap;
+}
+
+.mote-notelink-item-folder:only-child {
+  max-width: 100%;
+}
+
+.mote-notelink-item-folder svg {
+  flex-shrink: 0;
+}
+
+.mote-notelink-item-folder > span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .mote-notelink-item-excerpt {
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   min-width: 0;
-  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
   opacity: 0.85;
 }
 

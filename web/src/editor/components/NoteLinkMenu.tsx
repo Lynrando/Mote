@@ -190,9 +190,16 @@ export const NoteLinkMenu = forwardRef<NoteLinkMenuHandle, NoteLinkMenuProps>(
                     {(note.folderPath || firstLineExcerpt) && (
                       <span className="mote-notelink-item-meta">
                         {note.folderPath && (
-                          <span className="mote-notelink-item-folder">
-                            <Folder size={10.5} strokeWidth={1.7} aria-hidden="true" />
-                            <span>{note.folderPath}</span>
+                          <span className="mote-notelink-item-folder" title={note.folderPath}>
+                            <Folder
+                              size={10.5}
+                              strokeWidth={1.7}
+                              className="mote-notelink-item-folder-icon"
+                              aria-hidden="true"
+                            />
+                            <span className="mote-notelink-item-folder-text">
+                              {note.folderPath}
+                            </span>
                           </span>
                         )}
                         {firstLineExcerpt && (
