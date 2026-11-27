@@ -147,6 +147,34 @@ func TestCLITemplateCommands(t *testing.T) {
 		t.Fatalf("expected 3 built-in templates in template ls:\n%s", tplList)
 	}
 
+	// Regression: each built-in template ID printed by `template ls` must be unique
+	// and directly usable with `mote add --template <id>` without 409 ambiguous_id.
+	lines := strings.Split(strings.TrimSpace(tplList), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 lines from template ls, got %d:\n%s", len(lines), tplList)
+	}
+	seenIDs := make(map[string]bool, len(lines))
+	printedIDs := make([]string, 0, len(lines))
+	for _, line := range lines {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			t.Fatalf("empty template ls line: %q", line)
+		}
+		id := fields[0]
+		if seenIDs[id] {
+			t.Fatalf("duplicate template ID %q printed by template ls:\n%s", id, tplList)
+		}
+		seenIDs[id] = true
+		printedIDs = append(printedIDs, id)
+	}
+	for _, id := range printedIDs {
+		outJSON := runCLI(t, ts, "", "add", "--template", id, "--json")
+		var created noteops.NoteDetail
+		if err := json.Unmarshal([]byte(outJSON), &created); err != nil || created.ID == "" {
+			t.Fatalf("add --template %s failed: err=%v raw=%s", id, err, outJSON)
+		}
+	}
+
 	tplJSON := runCLI(t, ts, "", "template", "ls", "--scope", "note", "--json")
 	var tplResp struct {
 		Templates []struct {
