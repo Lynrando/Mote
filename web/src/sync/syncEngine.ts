@@ -214,6 +214,7 @@ export class SyncEngine {
   private pushDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private currentBackoffMs: number;
   private unsubOutbox: (() => void) | null = null;
+  private unsubCrdt: (() => void) | null = null;
   private unsubBlob: (() => void) | null = null;
   private onlineHandler: (() => void) | null = null;
   private visibilityHandler: (() => void) | null = null;
@@ -276,6 +277,10 @@ export class SyncEngine {
       void this.refreshCounters();
       this.scheduleDebouncedSync();
     });
+    this.unsubCrdt = this.yjsManager.onCrdtQueued(() => {
+      void this.refreshCounters();
+      this.scheduleDebouncedSync();
+    });
     this.unsubBlob = this.blobStore.onBlobQueued(() => {
       void this.refreshCounters();
       this.scheduleDebouncedSync();
@@ -325,6 +330,8 @@ export class SyncEngine {
     }
     this.unsubOutbox?.();
     this.unsubOutbox = null;
+    this.unsubCrdt?.();
+    this.unsubCrdt = null;
     this.unsubBlob?.();
     this.unsubBlob = null;
 

@@ -1064,7 +1064,8 @@ export function Sidebar({
               onCloseMobile();
               onOpenSettings('sync');
             }}
-            align="right"
+            align="left"
+            popoverClassName="max-md:-left-44"
             compact
           />
         </div>

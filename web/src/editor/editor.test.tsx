@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import type { RemoteUpdateQueue } from '../sync/yjsManager';
 import { NoteEditor } from './NoteEditor';
+import { normalizeCodeLanguage } from './extensions/codeBlock';
 import { buildSlashMenuItems, filterSlashMenuItems } from './extensions/slashCommand';
 import { docToMarkdown } from './markdown';
 import type { EditorProjectionUpdate, UploadedBlobInfo } from './types';
@@ -738,6 +739,37 @@ describe('NoteEditor (M3 Tiptap v3 block editor)', () => {
     } finally {
       ydoc1.destroy();
       ydoc2.destroy();
+    }
+  });
+
+  it('normalizes common short code block language aliases (ts, js, py, sh, yml, md, rs, c++, cs)', async () => {
+    expect(normalizeCodeLanguage('ts')).toBe('typescript');
+    expect(normalizeCodeLanguage('TS')).toBe('typescript');
+    expect(normalizeCodeLanguage('js')).toBe('javascript');
+    expect(normalizeCodeLanguage('py')).toBe('python');
+    expect(normalizeCodeLanguage('sh')).toBe('bash');
+    expect(normalizeCodeLanguage('shell')).toBe('bash');
+    expect(normalizeCodeLanguage('zsh')).toBe('bash');
+    expect(normalizeCodeLanguage('yml')).toBe('yaml');
+    expect(normalizeCodeLanguage('md')).toBe('markdown');
+    expect(normalizeCodeLanguage('rs')).toBe('rust');
+    expect(normalizeCodeLanguage('c++')).toBe('cpp');
+    expect(normalizeCodeLanguage('cs')).toBe('csharp');
+    expect(normalizeCodeLanguage('')).toBe('plaintext');
+
+    const ydoc = new Y.Doc();
+    try {
+      ydoc.transact(() => {
+        appendElement(ydoc.getXmlFragment('content'), 'codeBlock', { language: 'ts' }, [
+          createText('const x: number = 1;'),
+        ]);
+      });
+
+      render(<NoteEditor noteId="note-code-alias" ydoc={ydoc} />);
+      const select = (await screen.findByLabelText('选择代码语言')) as HTMLSelectElement;
+      expect(select.value).toBe('typescript');
+    } finally {
+      ydoc.destroy();
     }
   });
 });

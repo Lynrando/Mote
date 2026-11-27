@@ -10,6 +10,7 @@ interface SyncIndicatorProps {
   align?: 'left' | 'right';
   placement?: 'top' | 'bottom';
   compact?: boolean;
+  popoverClassName?: string;
 }
 
 export function SyncIndicator({
@@ -19,6 +20,7 @@ export function SyncIndicator({
   align = 'left',
   placement = 'top',
   compact = false,
+  popoverClassName = '',
 }: SyncIndicatorProps) {
   const { syncStatus, isConnected, serverUrl, triggerSync } = useMote();
   const [open, setOpen] = useState(false);
@@ -108,9 +110,10 @@ export function SyncIndicator({
         <div
           data-testid="sync-indicator-popover"
           data-placement={placement}
+          data-align={align}
           className={`absolute z-50 w-64 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3.5 shadow-lg ${
             placement === 'bottom' ? 'top-full mt-2' : 'bottom-full mb-2'
-          } ${align === 'right' ? 'right-0' : 'left-0'}`}
+          } ${align === 'right' ? 'right-0' : 'left-0'} ${popoverClassName}`.trim()}
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2">

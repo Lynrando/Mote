@@ -466,6 +466,14 @@ describe('Mote App UI (M4)', () => {
     const popover = await screen.findByTestId('sync-indicator-popover');
     expect(popover.getAttribute('data-placement')).toBe('bottom');
     expect(popover.className).toContain('top-full');
+    fireEvent.click(within(topbar).getByTestId('sync-indicator-btn'));
+
+    // Also verify sidebar footer SyncIndicator aligns left so popover stays inside viewport
+    const sidebar = screen.getByLabelText('主导航侧栏');
+    fireEvent.click(within(sidebar).getByTestId('sync-indicator-btn'));
+    const sidebarPopover = await screen.findByTestId('sync-indicator-popover');
+    expect(sidebarPopover.getAttribute('data-align')).toBe('left');
+    expect(sidebarPopover.className).toContain('left-0');
 
     fetchSpy.mockRestore();
   });
