@@ -3,7 +3,11 @@ package main
 import (
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+
 	"github.com/Lynrando/Mote/internal/gallery"
+	"github.com/Lynrando/Mote/internal/quietui/shell"
+	"github.com/Lynrando/Mote/internal/quietui/state"
 )
 
 func TestGalleryWanted(t *testing.T) {
@@ -53,4 +57,28 @@ func TestIsLeadingCLIGlobalFlag(t *testing.T) {
 			t.Errorf("isLeadingCLIGlobalFlag(%v) = %v, want %v", tc.args, got, tc.want)
 		}
 	}
+}
+
+func TestQuietUIShellWiringAndBasicCLIRun(t *testing.T) {
+	if err := run([]string{"version"}); err != nil {
+		t.Fatalf("run(version): %v", err)
+	}
+	if err := run([]string{"help"}); err != nil {
+		t.Fatalf("run(help): %v", err)
+	}
+
+	st := state.New(state.Deps{DataDir: t.TempDir()})
+	defer st.Close()
+	app := shell.NewApp(st)
+	defer app.Close()
+
+	closed := false
+	app.SetQuickNoteCloser(func() { closed = true })
+
+	ttMain := ui.NewTester(app.MainView, 1240, 820)
+	ttMain.SetDark(true)
+
+	ttQuick := ui.NewTester(app.QuickNoteView, 640, 800)
+	ttQuick.SetDark(true)
+	_ = closed
 }

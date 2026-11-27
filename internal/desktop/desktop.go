@@ -22,11 +22,11 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/config"
-	"github.com/Lynrando/Mote/internal/nativeui/state"
-	"github.com/Lynrando/Mote/internal/nativeui/theme"
+	"github.com/Lynrando/Mote/internal/quietui/state"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
+	"github.com/Lynrando/Mote/internal/theme"
 )
 
 const (
@@ -65,7 +65,7 @@ func BuildMainWindowOptions(content mygo.Content) mygo.WindowOptions {
 		TitleBarStyle:        mygo.TitleBarHidden,
 		TrafficLightPosition: &mygo.Point{X: 16, Y: 16},
 		Vibrancy:             mygo.VibrancySidebar,
-		BackgroundColor:      "light-dark(#eff0f1, #181819)",
+		BackgroundColor:      "light-dark(#eff0f1, #1c1c1c)",
 		StateKey:             "main",
 	}
 }
@@ -280,8 +280,43 @@ func BaseURLForAddr(addr string) string {
 	return "http://" + net.JoinHostPort(host, port)
 }
 
-// RenderDefaultMainView draws the Wave 1 Quiet.md native GPU placeholder workspace shell
-// until Wave 3 mounts the full native shell view.
+// ThemeSourceForMode maps a persisted Mote ThemeMode onto the native MyGo ThemeSource.
+func ThemeSourceForMode(mode state.ThemeMode) mygo.ThemeSource {
+	switch mode {
+	case state.ThemeLight:
+		return mygo.ThemeLight
+	case state.ThemeDark:
+		return mygo.ThemeDark
+	default:
+		return mygo.ThemeSystem
+	}
+}
+
+// SyncThemeFromPrefs applies persisted UIPrefs (theme mode, opaque window, UI font scale)
+// into internal/theme using systemDark when ThemeMode is ThemeSystem, and returns the
+// matching mygo.ThemeSource for native window chrome / vibrancy synchronization.
+func SyncThemeFromPrefs(prefs state.UIPrefs, systemDark bool) mygo.ThemeSource {
+	src := ThemeSourceForMode(prefs.ThemeMode)
+	dark := systemDark
+	switch src {
+	case mygo.ThemeLight:
+		dark = false
+	case mygo.ThemeDark:
+		dark = true
+	}
+	theme.SetDark(dark)
+	theme.SetOpaqueWindow(prefs.OpaqueWindow)
+	scale := state.NormalizeUIFontScale(prefs.UIFontScale)
+	if scale == state.UIFontScaleDefault {
+		theme.SetUIFontScale("")
+	} else {
+		theme.SetUIFontScale(scale)
+	}
+	return src
+}
+
+// RenderDefaultMainView draws the fallback Quiet.md pure-MyGo workspace shell
+// when Options.MainView is not provided.
 func RenderDefaultMainView(c *ui.Context, app *state.AppState) {
 	prefs := state.DefaultUIPrefs()
 	var snap state.WorkspaceSnapshot
@@ -289,19 +324,19 @@ func RenderDefaultMainView(c *ui.Context, app *state.AppState) {
 		prefs = app.Prefs()
 		snap = app.Snapshot()
 	}
-	theme.Apply(c, prefs.ThemeMode)
-	p := theme.PaletteOf(c)
+	prefs.ApplyToTheme(c)
+	theme.SetNativeHeaderSupported(c.Vibrancy())
 
-	if c.Vibrancy() {
+	if c.Vibrancy() && !theme.OpaqueWindow() {
 		c.Root().Background(ui.Transparent)
 	} else {
-		c.Root().Background(p.BgLayout)
+		c.Root().Background(theme.WindowBg())
 	}
 
 	bar := c.TitleBar()
 	sidebarWidth := prefs.SidebarWidth
 	if sidebarWidth <= 0 {
-		sidebarWidth = state.DefaultSidebarWidth
+		sidebarWidth = theme.SidebarWidth
 	}
 
 	ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
@@ -310,35 +345,40 @@ func RenderDefaultMainView(c *ui.Context, app *state.AppState) {
 			Width(sidebarWidth).
 			Padding(max(bar.Bottom+12, 44), 14, 16, 14).
 			Gap(10)
-		if !c.Vibrancy() {
-			sidebar.Background(p.BgSidebar)
+		if !c.Vibrancy() || theme.OpaqueWindow() {
+			sidebar.Background(theme.WindowBg())
 		}
 		sidebar.Children(func() {
 			ui.Row(c).Height(24).DragWindow().Children(func() {
 				ui.Text(c, "Mote").
+					Font(theme.UIFamily()).
 					FontSize(15).
 					FontWeight(600).
-					TextColor(p.Text)
+					TextColor(theme.SidebarTextOn())
 			})
 			ui.Text(c, fmt.Sprintf("笔记  %d", len(snap.Notes))).
-				FontSize(13).
-				TextColor(p.TextSecondary)
+				Font(theme.UIFamily()).
+				FontSize(theme.UIFont()).
+				TextColor(theme.TextCaption())
 			ui.Text(c, fmt.Sprintf("文件夹  %d", len(snap.Folders))).
-				FontSize(13).
-				TextColor(p.TextSecondary)
+				Font(theme.UIFamily()).
+				FontSize(theme.UIFont()).
+				TextColor(theme.TextCaption())
 			ui.Text(c, fmt.Sprintf("白板  %d", len(snap.Whiteboards))).
-				FontSize(13).
-				TextColor(p.TextSecondary)
+				Font(theme.UIFamily()).
+				FontSize(theme.UIFont()).
+				TextColor(theme.TextCaption())
 			ui.Text(c, fmt.Sprintf("模板  %d", len(snap.Templates))).
-				FontSize(13).
-				TextColor(p.TextSecondary)
+				Font(theme.UIFamily()).
+				FontSize(theme.UIFont()).
+				TextColor(theme.TextCaption())
 		})
 
 		// Right quiet paper canvas
 		ui.Column(c).
 			Grow(1).
-			Background(p.BgPaper).
-			Shadow(-1, 0, 6, 0, ui.RGBA(0, 0, 0, 0.04)).
+			Background(theme.BgBody()).
+			Shadow(-1, 0, 6, 0, theme.ShadowColor()).
 			Children(func() {
 				// Draggable top titlebar band
 				ui.Row(c).Height(max(bar.Height, 40)).Padding(0, 20, 0, 20).DragWindow()
@@ -352,26 +392,29 @@ func RenderDefaultMainView(c *ui.Context, app *state.AppState) {
 					Gap(10).
 					Children(func() {
 						ui.Text(c, "Mote Native GPU").
+							Font(theme.UIFamily()).
 							FontSize(22).
 							FontWeight(500).
-							TextColor(p.Text)
+							TextColor(theme.Text())
 						ui.Text(c, "Pure Go + MyGo GPU Desktop Foundation").
+							Font(theme.UIFamily()).
 							FontSize(14).
-							TextColor(p.TextSecondary)
+							TextColor(theme.TextCaption())
 					})
 			})
 	})
 }
 
-// RenderDefaultQuickNoteView draws the Wave 1 pure native GPU Quick Note placeholder window.
+// RenderDefaultQuickNoteView draws the fallback pure-MyGo Quick Note window
+// when Options.QuickNoteView is not provided.
 func RenderDefaultQuickNoteView(c *ui.Context, app *state.AppState, closeWin func()) {
 	prefs := state.DefaultUIPrefs()
 	if app != nil {
 		prefs = app.Prefs()
 	}
-	theme.Apply(c, prefs.ThemeMode)
-	p := theme.PaletteOf(c)
-	c.Root().Background(p.BgPaper)
+	prefs.ApplyToTheme(c)
+	theme.SetNativeHeaderSupported(c.Vibrancy())
+	c.Root().Background(theme.BgBody())
 
 	bar := c.TitleBar()
 	ui.Column(c).Fill().Children(func() {
@@ -382,9 +425,10 @@ func RenderDefaultQuickNoteView(c *ui.Context, app *state.AppState, closeWin fun
 			DragWindow().
 			Children(func() {
 				ui.Text(c, "Quick Note").
+					Font(theme.UIFamily()).
 					FontSize(14).
 					FontWeight(500).
-					TextColor(p.Text)
+					TextColor(theme.Text())
 				ui.Spacer(c)
 				if closeWin != nil && ui.Button(c, "关闭").Clicked() {
 					closeWin()
@@ -397,8 +441,9 @@ func RenderDefaultQuickNoteView(c *ui.Context, app *state.AppState, closeWin fun
 			Gap(8).
 			Children(func() {
 				ui.Text(c, "快速记录（原生 GPU 窗口）").
+					Font(theme.UIFamily()).
 					FontSize(15).
-					TextColor(p.TextSecondary)
+					TextColor(theme.TextCaption())
 			})
 	})
 }
@@ -458,15 +503,30 @@ func Run(opts Options) error {
 	}
 
 	var (
-		mu            sync.Mutex
-		mainWin       *mygo.Window
-		quickWin      *mygo.Window
-		tray          *mygo.Tray
-		trayAvailable atomic.Bool
-		quitting      atomic.Bool
-		hasDock       = runtime.GOOS == "darwin"
-		shortcutMgr   = NewShortcutManager(mygoShortcutBackend{})
+		mu              sync.Mutex
+		mainWin         *mygo.Window
+		quickWin        *mygo.Window
+		tray            *mygo.Tray
+		unsubTheme      func()
+		lastThemeSource mygo.ThemeSource
+		trayAvailable   atomic.Bool
+		quitting        atomic.Bool
+		hasDock         = runtime.GOOS == "darwin"
+		shortcutMgr     = NewShortcutManager(mygoShortcutBackend{})
 	)
+
+	syncNativeThemeSource := func() {
+		src := ThemeSourceForMode(appState.Prefs().ThemeMode)
+		mu.Lock()
+		changed := src != lastThemeSource
+		if changed {
+			lastThemeSource = src
+		}
+		mu.Unlock()
+		if changed {
+			mygo.Theme.SetSource(src)
+		}
+	}
 
 	openMainWindow := func() *mygo.Window {
 		mu.Lock()
@@ -480,9 +540,20 @@ func Run(opts Options) error {
 
 		w := mygo.NewWindow(BuildMainWindowOptions(ui.View(func(c *ui.Context) {
 			mainViewFn(c)
+			syncNativeThemeSource()
 		})))
 		unsubInv := appState.AddInvalidateListener(func() {
 			if !w.IsDestroyed() {
+				w.Invalidate()
+			}
+		})
+		w.OnEnterFullScreen(func() {
+			if theme.SetFullscreen(true) && !w.IsDestroyed() {
+				w.Invalidate()
+			}
+		})
+		w.OnLeaveFullScreen(func() {
+			if theme.SetFullscreen(false) && !w.IsDestroyed() {
 				w.Invalidate()
 			}
 		})
@@ -495,6 +566,7 @@ func Run(opts Options) error {
 		})
 		w.OnClosed(func() {
 			unsubInv()
+			theme.SetFullscreen(false)
 			mu.Lock()
 			if mainWin == w {
 				mainWin = nil
@@ -537,6 +609,7 @@ func Run(opts Options) error {
 			} else {
 				RenderDefaultQuickNoteView(c, appState, closeWin)
 			}
+			syncNativeThemeSource()
 		})))
 		unsubInv := appState.AddInvalidateListener(func() {
 			if !w.IsDestroyed() {
@@ -563,6 +636,20 @@ func Run(opts Options) error {
 	}
 
 	mygo.App.WhenReady(func() {
+		src := SyncThemeFromPrefs(appState.Prefs(), mygo.Theme.IsDark())
+		mu.Lock()
+		lastThemeSource = src
+		mu.Unlock()
+		mygo.Theme.SetSource(src)
+
+		offTheme := mygo.Theme.OnUpdated(func() {
+			SyncThemeFromPrefs(appState.Prefs(), mygo.Theme.IsDark())
+			appState.Invalidate()
+		})
+		mu.Lock()
+		unsubTheme = offTheme
+		mu.Unlock()
+
 		appState.Start(context.Background())
 
 		trayMenu := mygo.NewMenu([]*mygo.MenuItem{
@@ -655,7 +742,12 @@ func Run(opts Options) error {
 		mu.Lock()
 		t := tray
 		tray = nil
+		offTheme := unsubTheme
+		unsubTheme = nil
 		mu.Unlock()
+		if offTheme != nil {
+			offTheme()
+		}
 		if t != nil {
 			t.Destroy()
 		}

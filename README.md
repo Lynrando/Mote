@@ -4,10 +4,10 @@ Mote is a calm, pure-Go local personal notes app combining a pure native **MyGo 
 
 ## Architecture Highlights
 
-- **100% Pure-Go Native GPU Desktop (`github.com/egoist/mygo` + `lobe-mygo`)**:
-  - Zero WebView, zero Node.js/JS runtime, zero CGO: compiles into a single self-contained native binary with a calm Quiet.md frameless GPU desktop shell (`1240×820`, macOS vibrant sidebar, Light/Dark adaptive palette, Feishu/Craft typography, 820px/1120px paper widths).
-  - Pure-Go native **Tiptap ProseMirror JSON** block editor (multi-column layouts, callouts, toggle headings, code blocks with syntax highlighting, slash menu, `[[wikilinks]]`, floating TOC, in-page find/replace, CAS drag-and-drop attachments).
-  - Pure-Go GPU **LaTeX Math & Mermaid Diagram** vector renderers (`internal/nativeui/renderers`) and **Mote Canvas** infinite whiteboard (`internal/nativeui/whiteboard`) with sidebar drag-and-drop note/folder attachment and live expanded note editing cards.
+- **100% Pure-Go Native GPU Desktop (`github.com/egoist/mygo` + Quiet.md `internal/design` & `internal/quietui`)**:
+  - Zero WebView, zero Node.js/JS runtime, zero CGO: compiles into a single self-contained native binary with a calm Quiet.md frameless GPU desktop shell (`1240×820`, macOS vibrant sidebar, Light/Dark adaptive OKLab palette, Feishu/Craft typography, standard/wide/full paper widths).
+  - Pure-Go native **Tiptap ProseMirror JSON** block editor (`internal/quietui/editor`: multi-column layouts, callouts, toggle headings, code blocks with syntax highlighting, Notion-style grouped slash menu, `[[wikilinks]]`, floating TOC, in-page find/replace, CAS drag-and-drop attachments).
+  - Pure-Go GPU **LaTeX Math & Mermaid Diagram** vector renderers (`internal/quietui/renderers`) and **Mote Canvas** infinite whiteboard (`internal/quietui/whiteboard`) with sidebar drag-and-drop note/folder attachment and live expanded note editing cards.
   - Native system tray / macOS menu bar icon («打开 Mote / Quick Note / 退出») with configurable close-to-hide (`hide_on_close`), plus customizable global **Quick Note** floating window (`640×800`, default **`⌥ Space` / `Alt+Space`**) that saves directly into SQLite and updates open windows live via `events.Broker`/SSE.
 - **Local Storage, Embedded Server, CLI & MCP**:
   - Pure-Go SQLite WAL dual-pool (`modernc.org/sqlite`) stored at `~/.mote` (or `--data`): `mote.db`, `assets/` content-addressed attachments, `ui_prefs.json`, `desktop.json`, and `cache/thumbs/` bounded LRU thumbnail cache.
