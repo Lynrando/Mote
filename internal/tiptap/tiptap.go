@@ -17,6 +17,7 @@ var (
 	backtickRunRe = regexp.MustCompile("`+")
 	fenceRunRe    = regexp.MustCompile("`{3,}")
 	multiSpaceRe  = regexp.MustCompile(`\s+`)
+	horizSpaceRe  = regexp.MustCompile(`[ \t]+`)
 )
 
 var codeLanguageAliases = map[string]string{
@@ -177,7 +178,7 @@ func isEffectivelyEmptyContent(content []any) bool {
 
 // ExtractProjection walks a Tiptap ProseMirror JSON document and extracts:
 // - plainText: newline-separated block text for full-text search
-// - excerpt: whitespace-collapsed preview (up to 200 runes)
+// - excerpt: line-preserving preview (horizontal whitespace collapsed per non-empty line, joined by "\n", up to 200 runes)
 // - coverBlobHash: first valid 64-hex SHA-256 from moteImage
 // - blobHashes: deduplicated SHA-256 digests from moteImage & moteAttachment
 func ExtractProjection(docJSON []byte) (plainText, excerpt, coverBlobHash string, blobHashes []string) {
@@ -194,9 +195,24 @@ func ExtractProjection(docJSON []byte) (plainText, excerpt, coverBlobHash string
 	collectBlockText(doc, &lines)
 
 	plainText = strings.TrimSpace(strings.Join(lines, "\n"))
-	collapsed := strings.TrimSpace(multiSpaceRe.ReplaceAllString(plainText, " "))
-	excerpt = truncateRunes(collapsed, 200)
+	excerpt = buildExcerpt(plainText, 200)
 	return plainText, excerpt, coverBlobHash, blobHashes
+}
+
+func buildExcerpt(plainText string, maxRunes int) string {
+	if plainText == "" {
+		return ""
+	}
+	normalized := strings.ReplaceAll(strings.ReplaceAll(plainText, "\r\n", "\n"), "\r", "\n")
+	rawLines := strings.Split(normalized, "\n")
+	cleaned := make([]string, 0, len(rawLines))
+	for _, line := range rawLines {
+		line = strings.TrimSpace(horizSpaceRe.ReplaceAllString(line, " "))
+		if line != "" {
+			cleaned = append(cleaned, line)
+		}
+	}
+	return truncateRunes(strings.Join(cleaned, "\n"), maxRunes)
 }
 
 // DocToMarkdown renders a Tiptap ProseMirror JSON document into clean GitHub-Flavored Markdown.
