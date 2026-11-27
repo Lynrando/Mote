@@ -117,9 +117,32 @@ type Blob struct {
 	CreatedAt int64  `json:"created_at"`
 }
 
+// TemplatePropertyDraft represents a default property value stored on a template.
+type TemplatePropertyDraft struct {
+	ValueType string `json:"value_type"`
+	ValueJSON string `json:"value_json"`
+}
+
+// Template represents a reusable note/database entry template stored in SQLite.
+type Template struct {
+	ID           string                           `json:"id"`
+	Name         string                           `json:"name"`
+	Icon         string                           `json:"icon"`
+	Description  string                           `json:"description"`
+	Scope        string                           `json:"scope"` // note | database | any
+	TitlePattern string                           `json:"title_pattern"`
+	ContentJSON  json.RawMessage                  `json:"content_json"`
+	Tags         []string                         `json:"tags"`
+	Properties   map[string]TemplatePropertyDraft `json:"properties"`
+	SortOrder    string                           `json:"sort_order"`
+	CreatedAt    int64                            `json:"created_at"`
+	UpdatedAt    int64                            `json:"updated_at"`
+	DeletedAt    *int64                           `json:"deleted_at"`
+}
+
 // ChangeEvent is the real-time notification payload published on GET /api/v1/events (SSE).
 type ChangeEvent struct {
-	Entity string `json:"entity"` // note | folder | database | property | property_value | view | blob
+	Entity string `json:"entity"` // note | folder | database | property | property_value | view | blob | template
 	ID     string `json:"id"`
 	Action string `json:"action"` // upsert | delete
 }

@@ -93,9 +93,14 @@ func Open(ctx context.Context, dsnPath string) (*db.SQLStore, error) {
 	}
 
 	store := db.NewSQLStore(writer, reader)
-	if err := store.EnsureBuiltinTagsProperty(ctx, time.Now().UnixMilli()); err != nil {
+	nowMs := time.Now().UnixMilli()
+	if err := store.EnsureBuiltinTagsProperty(ctx, nowMs); err != nil {
 		_ = store.Close()
 		return nil, fmt.Errorf("ensure builtin tags property: %w", err)
+	}
+	if err := store.EnsureBuiltinTemplates(ctx, nowMs); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("ensure builtin templates: %w", err)
 	}
 	return store, nil
 }

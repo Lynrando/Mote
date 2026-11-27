@@ -137,3 +137,45 @@ func TestCLIEndToEndWorkflow(t *testing.T) {
 	// folder rm
 	runCLI(t, ts, "", "folder", "rm", "Work/Go")
 }
+
+func TestCLITemplateCommands(t *testing.T) {
+	ts := setupCLIServer(t)
+
+	// 1. template ls (human + --json + --scope)
+	tplList := runCLI(t, ts, "", "template", "ls")
+	if !strings.Contains(tplList, "会议纪要") || !strings.Contains(tplList, "读书笔记") || !strings.Contains(tplList, "技术方案") {
+		t.Fatalf("expected 3 built-in templates in template ls:\n%s", tplList)
+	}
+
+	tplJSON := runCLI(t, ts, "", "template", "ls", "--scope", "note", "--json")
+	var tplResp struct {
+		Templates []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"templates"`
+	}
+	if err := json.Unmarshal([]byte(tplJSON), &tplResp); err != nil || len(tplResp.Templates) != 3 {
+		t.Fatalf("decode template ls --json: err=%v raw=%s", err, tplJSON)
+	}
+
+	// 2. add --template into folder
+	runCLI(t, ts, "", "folder", "create", "Team")
+	addTplOut := runCLI(t, ts, "", "add", "--template", "会议纪要", "--folder", "Team", "--tag", "weekly", "--json")
+	var note1 noteops.NoteDetail
+	if err := json.Unmarshal([]byte(addTplOut), &note1); err != nil || note1.ID == "" {
+		t.Fatalf("decode add --template JSON: %v raw=%s", err, addTplOut)
+	}
+	if !strings.Contains(note1.Title, "会议纪要") || strings.Contains(note1.Title, "{{date}}") || note1.FolderPath != "Team" {
+		t.Fatalf("unexpected template note1: %+v", note1)
+	}
+
+	// 3. add --template --db --title
+	addDBOut := runCLI(t, ts, "", "add", "--template", "技术方案", "--db", "--title", "架构升级方案", "--json")
+	var note2 noteops.NoteDetail
+	if err := json.Unmarshal([]byte(addDBOut), &note2); err != nil || note2.ID == "" {
+		t.Fatalf("decode add --template --db JSON: %v raw=%s", err, addDBOut)
+	}
+	if note2.Title != "架构升级方案" || note2.DatabaseID == nil || !strings.Contains(note2.Markdown, "```mermaid") {
+		t.Fatalf("unexpected template db note2: %+v", note2)
+	}
+}

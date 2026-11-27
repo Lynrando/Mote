@@ -19,6 +19,11 @@ const (
 	SysPropTagsName = "Tags"
 	// SysDefaultDatabaseName is the default display name of the single optional Database.
 	SysDefaultDatabaseName = "数据表"
+
+	// Built-in default template IDs (seeded once on initial empty templates table; users can edit or delete them).
+	SysTemplateMeetingID  = "00000000-0000-7000-8000-000000000101"
+	SysTemplateReadingID  = "00000000-0000-7000-8000-000000000102"
+	SysTemplateTechSpecID = "00000000-0000-7000-8000-000000000103"
 )
 
 // NormalizeTagLabel trims surrounding whitespace and lowercases a tag label.

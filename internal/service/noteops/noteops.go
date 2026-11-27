@@ -178,6 +178,7 @@ type WorkspaceSnapshotResponse struct {
 	Notes               []NoteSummary              `json:"notes"`
 	PropertyValues      []model.NotePropertyValue  `json:"property_values"`
 	Tags                []TagInfo                  `json:"tags"`
+	Templates           []model.Template           `json:"templates"`
 }
 
 // --- Input structs ---
@@ -327,6 +328,7 @@ type workspaceSnapshot struct {
 	tagOptions   map[string]PropertyOption
 	tagLabelByID map[string]string
 	tagIDByNorm  map[string]string
+	templates    []model.Template
 }
 
 func (s *Service) loadWorkspace(ctx context.Context) (*workspaceSnapshot, error) {
@@ -354,6 +356,10 @@ func (s *Service) loadWorkspace(ctx context.Context) (*workspaceSnapshot, error)
 	if err != nil {
 		return nil, err
 	}
+	templates, err := s.store.ListTemplates(ctx)
+	if err != nil {
+		return nil, err
+	}
 
 	ws := &workspaceSnapshot{
 		databases:    dbs,
@@ -371,6 +377,7 @@ func (s *Service) loadWorkspace(ctx context.Context) (*workspaceSnapshot, error)
 		tagOptions:   make(map[string]PropertyOption),
 		tagLabelByID: make(map[string]string),
 		tagIDByNorm:  make(map[string]string),
+		templates:    templates,
 	}
 
 	for _, d := range dbs {
@@ -907,6 +914,12 @@ func (s *Service) GetWorkspace(ctx context.Context) (*WorkspaceSnapshotResponse,
 			propVals = append(propVals, pv)
 		}
 	}
+	templates := make([]model.Template, 0, len(ws.templates))
+	for _, tpl := range ws.templates {
+		if tpl.DeletedAt == nil {
+			templates = append(templates, normalizeTemplateOutput(tpl))
+		}
+	}
 
 	return &WorkspaceSnapshotResponse{
 		Folders:             ws.buildFolderInfos(true),
@@ -916,6 +929,7 @@ func (s *Service) GetWorkspace(ctx context.Context) (*WorkspaceSnapshotResponse,
 		Notes:               notes,
 		PropertyValues:      propVals,
 		Tags:                ws.buildTags(),
+		Templates:           templates,
 	}, nil
 }
 

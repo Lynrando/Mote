@@ -66,7 +66,7 @@ func TestMCPStreamableHTTPAllToolsAndResources(t *testing.T) {
 		t.Fatal("expected Mcp-Session-Id header")
 	}
 
-	// 2. tools/list -> 10 tools
+	// 2. tools/list -> 12 tools (including list_templates & create_note_from_template)
 	_, listResp := postMCP(t, h, sid, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      2,
@@ -79,8 +79,15 @@ func TestMCPStreamableHTTPAllToolsAndResources(t *testing.T) {
 		} `json:"tools"`
 	}
 	_ = json.Unmarshal(rawTools, &toolsPayload)
-	if len(toolsPayload.Tools) != 10 {
-		t.Fatalf("expected 10 MCP tools, got %d", len(toolsPayload.Tools))
+	if len(toolsPayload.Tools) != 12 {
+		t.Fatalf("expected 12 MCP tools, got %d", len(toolsPayload.Tools))
+	}
+	toolNames := make(map[string]bool, len(toolsPayload.Tools))
+	for _, tl := range toolsPayload.Tools {
+		toolNames[tl.Name] = true
+	}
+	if !toolNames["list_templates"] || !toolNames["create_note_from_template"] {
+		t.Fatalf("expected template tools in tools/list, got %v", toolNames)
 	}
 
 	// 3. create_folder -> create_note -> append_note -> get_note -> resources/read
@@ -145,6 +152,66 @@ func TestMCPStreamableHTTPAllToolsAndResources(t *testing.T) {
 	rawRes, _ := json.Marshal(resResp.Result)
 	if !strings.Contains(string(rawRes), "Added via MCP") {
 		t.Fatalf("expected appended markdown in resource read, got %s", string(rawRes))
+	}
+
+	// list_templates -> 3 seeded built-in templates
+	_, ltResp := postMCP(t, h, sid, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      61,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "list_templates",
+			"arguments": map[string]any{"scope": "note"},
+		},
+	})
+	if ltResp.Error != nil {
+		t.Fatalf("list_templates error: %+v", ltResp.Error)
+	}
+	rawLT, _ := json.Marshal(ltResp.Result)
+	if !strings.Contains(string(rawLT), "会议纪要") || !strings.Contains(string(rawLT), "技术方案") {
+		t.Fatalf("expected built-in templates in list_templates output: %s", string(rawLT))
+	}
+
+	// create_note_from_template (by Chinese name into folder & into database)
+	_, cftResp := postMCP(t, h, sid, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      62,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "create_note_from_template",
+			"arguments": map[string]any{
+				"template":   "会议纪要",
+				"folder":     "Projects/Mote",
+				"extra_tags": []string{"mcp-sync"},
+			},
+		},
+	})
+	if cftResp.Error != nil {
+		t.Fatalf("create_note_from_template error: %+v", cftResp.Error)
+	}
+	rawCFT, _ := json.Marshal(cftResp.Result)
+	if !strings.Contains(string(rawCFT), "会议纪要") || !strings.Contains(string(rawCFT), "mcp-sync") || strings.Contains(string(rawCFT), "{{date}}") {
+		t.Fatalf("unexpected create_note_from_template output: %s", string(rawCFT))
+	}
+
+	_, cftDBResp := postMCP(t, h, sid, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      63,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "create_note_from_template",
+			"arguments": map[string]any{
+				"template": "技术方案",
+				"database": true,
+			},
+		},
+	})
+	if cftDBResp.Error != nil {
+		t.Fatalf("create_note_from_template db error: %+v", cftDBResp.Error)
+	}
+	rawCFTDB, _ := json.Marshal(cftDBResp.Result)
+	if !strings.Contains(string(rawCFTDB), "00000000-0000-7000-8000-000000000002") {
+		t.Fatalf("expected default database_id on instantiated db note: %s", string(rawCFTDB))
 	}
 
 	// GET /mcp -> 405
