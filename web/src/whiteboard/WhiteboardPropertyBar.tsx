@@ -1,8 +1,11 @@
 import {
   ArrowDownToLine,
   ArrowRight,
+  ArrowUpRight,
   ArrowUpToLine,
   Copy,
+  Maximize2,
+  Minimize2,
   Minus,
   Spline,
   Trash2,
@@ -13,6 +16,8 @@ import {
   STICKY_TONE_LIST,
   STROKE_SWATCHES,
   type ConnectorRouting,
+  type NoteCardDisplayMode,
+  type NoteCardElement,
   type StickyTone,
   type StrokeStyle,
   type WhiteboardElement,
@@ -38,6 +43,8 @@ export interface WhiteboardPropertyBarProps {
   selectedElements: WhiteboardElement[];
   styleState: DrawingStyleState;
   onUpdateStyle: (patch: Partial<DrawingStyleState>) => void;
+  onSetNoteCardMode?: (mode: NoteCardDisplayMode) => void;
+  onOpenSelectedNote?: (noteId: string) => void;
   onBringToFront: () => void;
   onSendToBack: () => void;
   onDuplicate: () => void;
@@ -70,6 +77,8 @@ export function WhiteboardPropertyBar({
   selectedElements,
   styleState,
   onUpdateStyle,
+  onSetNoteCardMode,
+  onOpenSelectedNote,
   onBringToFront,
   onSendToBack,
   onDuplicate,
@@ -87,6 +96,8 @@ export function WhiteboardPropertyBar({
   const isOnlySticky = hasSelection
     ? selectedElements.every((e) => e.type === 'sticky')
     : activeTool === 'sticky';
+  const isOnlyNoteCard =
+    hasSelection && selectedElements.every((e) => e.type === 'noteCard');
   const hasShape =
     types.has('rect') || types.has('ellipse') || types.has('diamond') || types.has('frame');
   const hasConnector = types.has('arrow') || types.has('line');
@@ -111,6 +122,14 @@ export function WhiteboardPropertyBar({
   const currentFontSize = first?.fontSize ?? styleState.fontSize;
   const currentStickyTone =
     first?.type === 'sticky' ? first.tone : styleState.stickyTone;
+  const currentNoteCardMode: NoteCardDisplayMode =
+    first?.type === 'noteCard' && first.displayMode === 'expanded'
+      ? 'expanded'
+      : 'compact';
+  const singleNoteCard =
+    selectedElements.length === 1 && first?.type === 'noteCard'
+      ? (first as NoteCardElement)
+      : null;
   const currentRouting: ConnectorRouting =
     first && (first.type === 'arrow' || first.type === 'line')
       ? first.routing
@@ -128,6 +147,87 @@ export function WhiteboardPropertyBar({
       className="pointer-events-auto flex max-w-[calc(100%-24px)] flex-wrap items-center gap-2 rounded-[14px] bg-[var(--bg-elevated)]/94 px-2.5 py-1.5 text-xs backdrop-blur-md"
       style={{ boxShadow: 'var(--shadow-popover)' }}
     >
+      {/* NoteCard controls: Compact / Expanded toggle, soft border tones, Open Note */}
+      {isOnlyNoteCard && (
+        <>
+          {onSetNoteCardMode && (
+            <div className="flex items-center gap-0.5" role="group" aria-label="笔记卡片形态">
+              <button
+                type="button"
+                data-testid="wb-prop-notecard-compact"
+                aria-pressed={currentNoteCardMode === 'compact'}
+                onClick={() => onSetNoteCardMode('compact')}
+                className={`flex h-6 items-center gap-1 rounded-[7px] px-2 text-[11px] transition-colors ${
+                  currentNoteCardMode === 'compact'
+                    ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
+                    : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Minimize2 className="h-3 w-3" />
+                紧凑
+              </button>
+              <button
+                type="button"
+                data-testid="wb-prop-notecard-expanded"
+                aria-pressed={currentNoteCardMode === 'expanded'}
+                onClick={() => onSetNoteCardMode('expanded')}
+                className={`flex h-6 items-center gap-1 rounded-[7px] px-2 text-[11px] transition-colors ${
+                  currentNoteCardMode === 'expanded'
+                    ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
+                    : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Maximize2 className="h-3 w-3" />
+                展开
+              </button>
+            </div>
+          )}
+
+          <div className="h-4 w-px bg-[var(--border-subtle)]" />
+          <div className="flex items-center gap-1" role="group" aria-label="卡片边框色调">
+            {STROKE_SWATCHES.map((swatch) => {
+              const color = theme === 'dark' ? swatch.swatchDark : swatch.swatchLight;
+              const label = swatch.value === 'ink' ? '默认' : swatch.label;
+              const active = currentStroke === swatch.value;
+              return (
+                <button
+                  key={swatch.value}
+                  type="button"
+                  title={`边框色调：${label}`}
+                  aria-label={`边框色调 ${label}`}
+                  onClick={() => onUpdateStyle({ strokeColor: swatch.value })}
+                  className={`h-4.5 w-4.5 rounded-full transition-transform hover:scale-110 ${
+                    active ? 'ring-2 ring-[var(--accent)] ring-offset-1 ring-offset-[var(--bg-elevated)]' : ''
+                  }`}
+                  style={{
+                    backgroundColor: swatch.value === 'ink'
+                      ? theme === 'dark'
+                        ? '#52525b'
+                        : '#d4d4d8'
+                      : color,
+                  }}
+                />
+              );
+            })}
+          </div>
+
+          {singleNoteCard && onOpenSelectedNote && (
+            <>
+              <div className="h-4 w-px bg-[var(--border-subtle)]" />
+              <button
+                type="button"
+                data-testid="wb-prop-notecard-open"
+                onClick={() => onOpenSelectedNote(singleNoteCard.noteId)}
+                className="flex h-6 items-center gap-1 rounded-[7px] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
+              >
+                <span>打开笔记</span>
+                <ArrowUpRight className="h-3 w-3" />
+              </button>
+            </>
+          )}
+        </>
+      )}
+
       {/* Sticky note tones */}
       {isOnlySticky && (
         <div className="flex items-center gap-1" role="group" aria-label="便签纸色">
@@ -154,7 +254,7 @@ export function WhiteboardPropertyBar({
       )}
 
       {/* Stroke / ink color */}
-      {hasStroke && !isOnlySticky && (
+      {hasStroke && !isOnlySticky && !isOnlyNoteCard && (
         <div className="flex items-center gap-1" role="group" aria-label="描边颜色">
           {STROKE_SWATCHES.map((swatch) => {
             const color = theme === 'dark' ? swatch.swatchDark : swatch.swatchLight;

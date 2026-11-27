@@ -760,8 +760,22 @@ export function resizeElement(
 ): WhiteboardElement {
   if (el.type === 'arrow' || el.type === 'line') return el;
 
-  const minW = el.type === 'noteCard' ? 200 : el.type === 'frame' ? 160 : 32;
-  const minH = el.type === 'noteCard' ? 110 : el.type === 'frame' ? 120 : 28;
+  const minW =
+    el.type === 'noteCard'
+      ? el.displayMode === 'expanded'
+        ? 280
+        : 200
+      : el.type === 'frame'
+        ? 160
+        : 32;
+  const minH =
+    el.type === 'noteCard'
+      ? el.displayMode === 'expanded'
+        ? 180
+        : 110
+      : el.type === 'frame'
+        ? 120
+        : 28;
   const origAspect = el.width / Math.max(1, el.height);
 
   let x = el.x;

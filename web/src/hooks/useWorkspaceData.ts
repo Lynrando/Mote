@@ -279,7 +279,10 @@ export function buildWorkspaceData(snapshot: WorkspaceSnapshot | null): Workspac
   const databaseTemplates = templates.filter((t) => t.scope === 'database' || t.scope === 'any');
   const templateById = new Map<string, TemplateRecord>(templates.map((t) => [t.id, t]));
 
-  const whiteboards = snapshot?.whiteboards ?? [];
+  const whiteboards = (snapshot?.whiteboards ?? []).map((wb) => ({
+    ...wb,
+    attached_note_ids: Array.isArray(wb.attached_note_ids) ? wb.attached_note_ids : [],
+  }));
   const liveWhiteboards: WhiteboardSummary[] = [];
   const standaloneWhiteboards: WhiteboardSummary[] = [];
   const deletedWhiteboards: WhiteboardSummary[] = [];

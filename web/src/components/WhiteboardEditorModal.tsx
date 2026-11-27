@@ -1,7 +1,7 @@
-import { Check, Download, FileCode2, FileImage, Redo2, Undo2, X } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Download, FileCode2, FileImage, FilePlus2, Redo2, Undo2, X } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PatchWhiteboardInput } from '../api/client';
-import { SYS_DEFAULT_DATABASE_ID, type WhiteboardRecord } from '../core';
+import type { WhiteboardRecord } from '../core';
 import { useMote } from '../hooks/moteContext';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
 import {
@@ -12,10 +12,9 @@ import {
   normalizeScene,
   sceneToThumbnailSvg,
   type WhiteboardCanvasHandle,
-  type WhiteboardNoteItem,
   type WhiteboardScene,
 } from '../whiteboard';
-import { getNoteDisplayTitle } from './ui/utils';
+import { useWhiteboardNoteBridge } from './useWhiteboardNoteBridge';
 
 const MODAL_SAVE_DEBOUNCE_MS = 600;
 
@@ -43,6 +42,7 @@ export function WhiteboardEditorModal({
   const { api, refreshWorkspace, markLocalWhiteboardWrite, pushToast } = useMote();
 
   const [loadedScene, setLoadedScene] = useState<WhiteboardScene>(() => createEmptyScene());
+  const [attachedNoteIds, setAttachedNoteIds] = useState<string[]>([]);
   const [loading, setLoading] = useState<boolean>(() => Boolean(whiteboardId));
   const [titleDraft, setTitleDraft] = useState(initialTitle ?? '');
   const [saveState, setSaveState] = useState<'saved' | 'saving'>('saved');
@@ -69,30 +69,19 @@ export function WhiteboardEditorModal({
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
-  const noteItems = useMemo<WhiteboardNoteItem[]>(() => {
-    return workspace.liveNotes.map((n) => {
-      const effFolder = workspace.folderTree.resolveNoteFolder(n);
-      const folderPath =
-        n.database_id === SYS_DEFAULT_DATABASE_ID
-          ? workspace.defaultDatabase?.name ?? '数据表'
-          : effFolder
-            ? workspace.folderPathById.get(effFolder) ?? ''
-            : '';
-      return {
-        id: n.id,
-        title: getNoteDisplayTitle(n),
-        excerpt: n.excerpt,
-        folderPath,
-        updatedAt: n.updated_at,
-      };
-    });
-  }, [workspace.liveNotes, workspace.folderTree, workspace.folderPathById, workspace.defaultDatabase]);
+  const {
+    noteItems,
+    notesById,
+    folders,
+    folderNotesMap,
+    fetchNoteDetail,
+    onUpdateNoteContent,
+    onCreateNoteForAttach,
+    flushNoteSaves,
+  } = useWhiteboardNoteBridge({ workspace });
 
-  const notesById = useMemo(() => {
-    const m = new Map<string, WhiteboardNoteItem>();
-    for (const item of noteItems) m.set(item.id, item);
-    return m;
-  }, [noteItems]);
+  const flushNoteSavesRef = useRef(flushNoteSaves);
+  flushNoteSavesRef.current = flushNoteSaves;
 
   const flushSave = useCallback(async () => {
     if (saveTimerRef.current !== null) {
@@ -157,6 +146,7 @@ export function WhiteboardEditorModal({
       .then((wb) => {
         if (!active) return;
         setLoadedScene(normalizeScene(wb.scene_json));
+        setAttachedNoteIds(wb.attached_note_ids ?? []);
         setTitleDraft(wb.title || initialTitleRef.current || '未命名白板');
         setSaveState('saved');
         setLoading(false);
@@ -197,7 +187,7 @@ export function WhiteboardEditorModal({
   }, [exportOpen]);
 
   const handleClose = useCallback(async () => {
-    await flushSaveRef.current();
+    await Promise.all([flushSaveRef.current(), flushNoteSavesRef.current()]);
     onCloseRef.current();
   }, []);
 
@@ -260,6 +250,17 @@ export function WhiteboardEditorModal({
         <div className="flex shrink-0 items-center gap-1">
           {!readOnly && (
             <>
+              <button
+                type="button"
+                onClick={() => canvasRef.current?.openNotePicker()}
+                title="附加笔记到白板 (N)"
+                aria-label="附加笔记"
+                data-testid="wb-modal-attach-note-btn"
+                className="mr-1 inline-flex h-7 items-center gap-1.5 rounded-[8px] bg-[var(--bg-subtle)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] mote-frame"
+              >
+                <FilePlus2 className="h-3.5 w-3.5 text-[var(--accent)]" strokeWidth={1.8} />
+                <span>附加笔记</span>
+              </button>
               <button
                 type="button"
                 disabled={!historyStatus.canUndo}
@@ -370,15 +371,21 @@ export function WhiteboardEditorModal({
             whiteboardId={whiteboardId}
             initialScene={initialScene}
             notes={noteItems}
+            folders={folders}
+            folderNotesMap={folderNotesMap}
+            attachedNoteIds={attachedNoteIds}
             readOnly={readOnly}
             onSceneChange={handleSceneChange}
             onHistoryChange={setHistoryStatus}
             onUploadBlob={(file) => api.uploadBlob(file)}
             getBlobUrl={(sha, opts) => api.getBlobUrl(sha, opts)}
+            fetchNoteDetail={fetchNoteDetail}
+            onUpdateNoteContent={onUpdateNoteContent}
+            onCreateNoteForAttach={onCreateNoteForAttach}
             onOpenNote={
               onOpenNote
                 ? async (targetNoteId) => {
-                    await flushSaveRef.current();
+                    await Promise.all([flushSaveRef.current(), flushNoteSavesRef.current()]);
                     onCloseRef.current();
                     onOpenNoteRef.current?.(targetNoteId);
                   }

@@ -467,7 +467,7 @@ export function Sidebar({
         draggable
         onDragStart={(e) => {
           e.dataTransfer.setData(DRAG_MIME_NOTE, note.id);
-          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.effectAllowed = 'copyMove';
         }}
         style={{ paddingLeft: `${8 + depth * 14}px` }}
         className={`group relative flex h-[30px] items-center gap-1.5 rounded-[9px] pr-1.5 text-[13px] transition-colors ${
@@ -616,7 +616,7 @@ export function Sidebar({
                 onContextMenu={(e) => handleFolderContextMenu(e, folder)}
                 onDragStart={(e) => {
                   e.dataTransfer.setData(DRAG_MIME_FOLDER, fid);
-                  e.dataTransfer.effectAllowed = 'move';
+                  e.dataTransfer.effectAllowed = 'copyMove';
                 }}
                 onDragOver={(e) => {
                   const types = Array.from(e.dataTransfer.types);

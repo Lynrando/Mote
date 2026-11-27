@@ -107,6 +107,8 @@ export function ShortcutsModal({
           { label: '适应画布内容 / 重置 100%', keys: ['⇧', '1'], altKeys: [mod, '0'] },
           { label: '撤销 / 重做 / 创建副本', keys: [mod, 'Z'], altKeys: [mod, 'D'] },
           { label: '行内编辑文字 / 跳转笔记卡', keys: ['双击元素'] },
+          { label: '拖拽侧栏笔记 / 目录附加到白板', keys: ['拖入画布'] },
+          { label: '空白处右键附加 / 新建笔记卡', keys: ['右键画布'] },
         ],
       },
     ];

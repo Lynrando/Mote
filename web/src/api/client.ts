@@ -531,6 +531,41 @@ function normalizeSceneJson(raw: unknown): Record<string, unknown> {
   return { ...DEFAULT_SCENE_JSON, viewport: { x: 0, y: 0, zoom: 1 }, elements: [] };
 }
 
+function normalizeAttachedNoteIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string') {
+      const id = item.trim();
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+  }
+  return out;
+}
+
+function extractAttachedNoteIdsFromScene(sceneJson: Record<string, unknown>): string[] {
+  const elements = sceneJson.elements;
+  if (!Array.isArray(elements)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const rawEl of elements) {
+    if (!rawEl || typeof rawEl !== 'object') continue;
+    const el = rawEl as Record<string, unknown>;
+    if (el.type === 'noteCard' && typeof el.noteId === 'string') {
+      const id = el.noteId.trim();
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+  }
+  return out;
+}
+
 function normalizeWhiteboardSummary(raw: Record<string, unknown>): WhiteboardSummary {
   const rawCount = typeof raw.element_count === 'number' ? raw.element_count : Number(raw.element_count);
   return {
@@ -541,6 +576,7 @@ function normalizeWhiteboardSummary(raw: Record<string, unknown>): WhiteboardSum
     pinned: normalizePinned(raw.pinned),
     is_embedded: normalizePinned(raw.is_embedded),
     element_count: Number.isFinite(rawCount) && rawCount >= 0 ? Math.floor(rawCount) : 0,
+    attached_note_ids: normalizeAttachedNoteIds(raw.attached_note_ids),
     created_at: typeof raw.created_at === 'number' ? raw.created_at : Date.now(),
     updated_at: typeof raw.updated_at === 'number' ? raw.updated_at : Date.now(),
     deleted_at: typeof raw.deleted_at === 'number' ? raw.deleted_at : null,
@@ -551,9 +587,13 @@ function normalizeWhiteboardRecord(raw: Record<string, unknown>): WhiteboardReco
   const base = normalizeWhiteboardSummary(raw);
   const sceneJson = normalizeSceneJson(raw.scene_json);
   const inferredCount = Array.isArray(sceneJson.elements) ? sceneJson.elements.length : base.element_count;
+  const attachedNoteIds = Array.isArray(raw.attached_note_ids)
+    ? base.attached_note_ids ?? []
+    : extractAttachedNoteIdsFromScene(sceneJson);
   return {
     ...base,
     element_count: typeof raw.element_count === 'number' ? base.element_count : inferredCount,
+    attached_note_ids: attachedNoteIds,
     scene_json: sceneJson,
   };
 }

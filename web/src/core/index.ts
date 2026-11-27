@@ -1,4 +1,5 @@
 export * from './constants';
+export * from './dragMime';
 export * from './folderTree';
 export * from './lineDiff';
 export * from './order';

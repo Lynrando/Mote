@@ -622,7 +622,7 @@ export function DatabaseView({
                     draggable
                     onDragStart={(e) => {
                       e.dataTransfer.setData(DRAG_MIME_NOTE, note.id);
-                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.effectAllowed = 'copyMove';
                     }}
                     onClick={() => onOpenNote(note.id)}
                     className="group flex cursor-pointer flex-wrap items-center justify-between gap-2 rounded-[10px] px-3 py-2.5 transition-colors hover:bg-[var(--bg-hover)]"
@@ -688,7 +688,7 @@ export function DatabaseView({
                       draggable
                       onDragStart={(e) => {
                         e.dataTransfer.setData(DRAG_MIME_NOTE, note.id);
-                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.effectAllowed = 'copyMove';
                       }}
                       className="group transition-colors hover:bg-[var(--bg-hover)]"
                     >

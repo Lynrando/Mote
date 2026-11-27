@@ -801,6 +801,25 @@ class MockMoteApi implements MoteApi {
     return structuredClone(wb);
   }
 
+  private extractAttachedNoteIds(scene: Record<string, unknown>): string[] {
+    const elements = scene.elements;
+    if (!Array.isArray(elements)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const rawEl of elements) {
+      if (!rawEl || typeof rawEl !== 'object') continue;
+      const el = rawEl as Record<string, unknown>;
+      if (el.type === 'noteCard' && typeof el.noteId === 'string') {
+        const id = el.noteId.trim();
+        if (id && !seen.has(id)) {
+          seen.add(id);
+          out.push(id);
+        }
+      }
+    }
+    return out;
+  }
+
   async createWhiteboard(input: CreateWhiteboardInput = {}): Promise<WhiteboardRecord> {
     const now = Date.now() + ++this.seq;
     const id = this.nextId('wb');
@@ -816,6 +835,7 @@ class MockMoteApi implements MoteApi {
       pinned: input.pinned ?? false,
       is_embedded: input.is_embedded ?? false,
       element_count: elementCount,
+      attached_note_ids: this.extractAttachedNoteIds(scene),
       created_at: now,
       updated_at: now,
       deleted_at: null,
@@ -834,6 +854,7 @@ class MockMoteApi implements MoteApi {
       wb.element_count = Array.isArray(input.scene_json.elements)
         ? input.scene_json.elements.length
         : 0;
+      wb.attached_note_ids = this.extractAttachedNoteIds(input.scene_json);
     }
     if (input.thumbnail_svg !== undefined) wb.thumbnail_svg = input.thumbnail_svg;
     if (input.pinned !== undefined) wb.pinned = input.pinned;
@@ -2485,5 +2506,112 @@ describe('Mote Quiet.md Desktop App', () => {
     fireEvent.click(await screen.findByTestId(`search-template-note-${tpl.id}`));
     await screen.findByTestId('note-canvas');
     expect(screen.queryByTestId('whiteboard-workspace-view')).toBeNull();
+  });
+
+  it('shows referencing standalone whiteboards in Note BacklinksSection, jumps to whiteboard with ⌘[ return, and attaches notes from WhiteboardWorkspaceView topbar', async () => {
+    const api = new MockMoteApi();
+    const attachedNote = await api.createNote({
+      title: '知识图谱节点',
+      content: '被白板引用的核心笔记',
+    });
+    const unattachedNote = await api.createNote({
+      title: '孤立笔记',
+      content: '没有反链也没有白板引用',
+    });
+    const standaloneWb = await api.createWhiteboard({
+      title: '战略全景图',
+      is_embedded: false,
+      scene_json: {
+        version: 1,
+        viewport: { x: 0, y: 0, zoom: 1 },
+        elements: [
+          {
+            id: 'nc-ref-1',
+            type: 'noteCard',
+            x: 80,
+            y: 80,
+            width: 280,
+            height: 160,
+            strokeColor: 'ink',
+            fillColor: 'paper',
+            strokeWidth: 1,
+            strokeStyle: 'solid',
+            opacity: 1,
+            noteId: attachedNote.id,
+            title: attachedNote.title,
+            folderPath: '',
+            excerpt: attachedNote.excerpt,
+            displayMode: 'compact',
+          },
+        ],
+      },
+    });
+    // Embedded whiteboard referencing the same note MUST NOT appear in "所在白板"
+    const embeddedWb = await api.createWhiteboard({
+      title: '隐藏内嵌图',
+      is_embedded: true,
+      scene_json: {
+        version: 1,
+        viewport: { x: 0, y: 0, zoom: 1 },
+        elements: [
+          {
+            id: 'nc-emb-1',
+            type: 'noteCard',
+            x: 80,
+            y: 80,
+            width: 280,
+            height: 160,
+            strokeColor: 'ink',
+            fillColor: 'paper',
+            strokeWidth: 1,
+            strokeStyle: 'solid',
+            opacity: 1,
+            noteId: attachedNote.id,
+            title: attachedNote.title,
+          },
+        ],
+      },
+    });
+
+    render(<App api={api} />);
+
+    // 1) Unattached note with 0 backlinks and 0 whiteboards -> BacklinksSection has 0 DOM nodes!
+    fireEvent.click(await screen.findByTestId(`note-paper-card-${unattachedNote.id}`));
+    await screen.findByTestId('canvas-title-input');
+    expect(screen.queryByTestId('backlinks-section')).toBeNull();
+    expect(screen.queryByTestId('note-whiteboards-pill')).toBeNull();
+
+    // 2) Open attachedNote -> displays "所在白板 · 1" with standaloneWb (excluding embeddedWb)
+    fireEvent.click(screen.getByTestId(`sidebar-note-${attachedNote.id}`));
+    const wbSection = await screen.findByTestId('backlinks-whiteboards-section');
+    expect(wbSection.textContent).toContain('所在白板 · 1');
+    expect(wbSection.textContent).toContain('战略全景图');
+    expect(screen.queryByTestId(`backlink-whiteboard-${embeddedWb.id}`)).toBeNull();
+    expect(screen.getByTestId('note-whiteboards-pill').textContent).toContain('1 块白板');
+
+    // 3) Click whiteboard card -> navigates into WhiteboardWorkspaceView -> ⌘[ returns to note!
+    fireEvent.click(screen.getByTestId(`backlink-whiteboard-${standaloneWb.id}`));
+    await screen.findByTestId('whiteboard-workspace-view');
+    expect((await screen.findByTestId('whiteboard-title-input') as HTMLInputElement).value).toBe(
+      '战略全景图',
+    );
+
+    // 4) Topbar "附加笔记" button opens picker -> create new note & attach directly
+    fireEvent.click(screen.getByTestId('wb-attach-note-btn'));
+    const searchInput = await screen.findByTestId('whiteboard-notecard-search-input');
+    fireEvent.change(searchInput, { target: { value: '白板新想法' } });
+    fireEvent.click(screen.getByTestId('whiteboard-notecard-create-attach'));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('whiteboard-notecard-picker')).toBeNull();
+      expect(screen.getByTestId('whiteboard-workspace-view').textContent).toContain('白板新想法');
+    });
+
+    // 5) ⌘[ navigates back to the original note seamlessly
+    fireEvent.keyDown(window, { key: '[', metaKey: true });
+    await waitFor(() => {
+      const titleInput = screen.getByTestId('canvas-title-input') as HTMLInputElement;
+      expect(titleInput.value).toBe('知识图谱节点');
+    });
   });
 });

@@ -237,7 +237,7 @@ function NotePaperCard({
       data-testid={`note-paper-card-${note.id}`}
       onDragStart={(e) => {
         e.dataTransfer.setData(DRAG_MIME_NOTE, note.id);
-        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.effectAllowed = 'copyMove';
       }}
       onClick={onOpen}
       onKeyDown={(e) => {
@@ -921,7 +921,7 @@ export function DocumentsHomeView({
                     draggable
                     onDragStart={(e) => {
                       e.dataTransfer.setData(DRAG_MIME_NOTE, note.id);
-                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.effectAllowed = 'copyMove';
                     }}
                     onClick={() => onOpenNote(note.id)}
                     className="group flex cursor-pointer items-center justify-between gap-3 rounded-[10px] px-3 py-2.5 transition-colors hover:bg-[var(--bg-hover)]"

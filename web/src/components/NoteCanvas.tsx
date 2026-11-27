@@ -13,6 +13,7 @@ import {
   MoreHorizontal,
   MoveHorizontal,
   PanelLeftOpen,
+  PenTool,
   Plus,
   RotateCcw,
   SlidersHorizontal,
@@ -83,6 +84,7 @@ interface NoteCanvasProps {
   onExpandSidebar: () => void;
   onNavigate: (target: NavTarget) => void;
   onOpenNote: (noteId: string, opts?: { heading?: string | null }) => void;
+  onOpenWhiteboard?: (whiteboardId: string) => void;
   onBack: () => void;
   onNewQuickNote?: () => void;
   onQuickNoteDone?: () => void;
@@ -104,6 +106,7 @@ export function NoteCanvas({
   onExpandSidebar,
   onNavigate,
   onOpenNote,
+  onOpenWhiteboard,
   onBack,
   onNewQuickNote,
   onQuickNoteDone,
@@ -475,6 +478,22 @@ export function NoteCanvas({
       onOpenNote(item.note_id, { heading: null });
     },
     [flushSave, onOpenNote],
+  );
+
+  const referencedWhiteboards = useMemo(
+    () =>
+      workspace.standaloneWhiteboards.filter(
+        (wb) => !wb.is_embedded && wb.attached_note_ids?.includes(noteId),
+      ),
+    [workspace.standaloneWhiteboards, noteId],
+  );
+
+  const handleOpenReferencedWhiteboard = useCallback(
+    async (targetWhiteboardId: string) => {
+      await flushSave();
+      onOpenWhiteboard?.(targetWhiteboardId);
+    },
+    [flushSave, onOpenWhiteboard],
   );
 
   const handleScrollToBacklinks = useCallback(() => {
@@ -875,17 +894,33 @@ export function NoteCanvas({
   );
 
   const backlinksPill =
-    !quickNoteMode && backlinks.length > 0 ? (
-      <button
-        type="button"
-        data-testid="note-backlinks-pill"
-        onClick={handleScrollToBacklinks}
-        title="查看文末反向链接"
-        className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-xs text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-      >
-        <Link2 className="h-3 w-3 opacity-70" strokeWidth={1.7} aria-hidden="true" />
-        <span>{backlinks.length} 篇反链</span>
-      </button>
+    !quickNoteMode && (backlinks.length > 0 || referencedWhiteboards.length > 0) ? (
+      <div className="inline-flex items-center gap-1.5">
+        {backlinks.length > 0 && (
+          <button
+            type="button"
+            data-testid="note-backlinks-pill"
+            onClick={handleScrollToBacklinks}
+            title="查看文末反向链接"
+            className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-xs text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <Link2 className="h-3 w-3 opacity-70" strokeWidth={1.7} aria-hidden="true" />
+            <span>{backlinks.length} 篇反链</span>
+          </button>
+        )}
+        {referencedWhiteboards.length > 0 && (
+          <button
+            type="button"
+            data-testid="note-whiteboards-pill"
+            onClick={handleScrollToBacklinks}
+            title="查看所在白板"
+            className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-xs text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <PenTool className="h-3 w-3 opacity-70" strokeWidth={1.7} aria-hidden="true" />
+            <span>{referencedWhiteboards.length} 块白板</span>
+          </button>
+        )}
+      </div>
     ) : null;
 
   return (
@@ -1494,9 +1529,13 @@ export function NoteCanvas({
           {!quickNoteMode && (
             <BacklinksSection
               backlinks={backlinks}
+              referencedWhiteboards={referencedWhiteboards}
               expanded={backlinksExpanded}
               onToggleExpanded={() => setBacklinksExpanded((v) => !v)}
               onOpenBacklink={(item) => void handleOpenBacklink(item)}
+              onOpenWhiteboard={
+                onOpenWhiteboard ? (wbId) => void handleOpenReferencedWhiteboard(wbId) : undefined
+              }
               sectionRef={backlinksSectionRef}
             />
           )}

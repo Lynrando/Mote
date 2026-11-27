@@ -688,6 +688,7 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
           onExpandSidebar={toggleSidebar}
           onNavigate={handleNavigate}
           onOpenNote={handleOpenNote}
+          onOpenWhiteboard={handleOpenWhiteboard}
           onBack={() => {
             setActiveNoteId(null);
             setPendingScrollHeading(null);

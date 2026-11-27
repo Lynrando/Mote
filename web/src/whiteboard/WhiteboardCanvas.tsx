@@ -2,12 +2,15 @@ import {
   ArrowDownToLine,
   ArrowUpRight,
   ArrowUpToLine,
+  ClipboardPaste,
   Copy,
+  FilePlus2,
   FileText,
   Folder,
   Grid2x2,
   ImageOff,
   Maximize2,
+  Minimize2,
   Minus,
   Plus,
   Trash2,
@@ -24,8 +27,11 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import type { UploadedBlobResponse } from '../core/types';
+import { DRAG_MIME_FOLDER, DRAG_MIME_NOTE } from '../core/dragMime';
+import type { NoteDetail, UploadedBlobResponse } from '../core/types';
+import type { EditorContentChange } from '../editor';
 import { NoteCardPickerModal } from './NoteCardPickerModal';
+import { WhiteboardNoteCard } from './WhiteboardNoteCard';
 import {
   WhiteboardPropertyBar,
   type DrawingStyleState,
@@ -69,6 +75,12 @@ import {
   type HistoryState,
 } from './history';
 import {
+  NOTE_CARD_COMPACT_HEIGHT,
+  NOTE_CARD_COMPACT_WIDTH,
+  NOTE_CARD_EXPANDED_DEFAULT_HEIGHT,
+  NOTE_CARD_EXPANDED_DEFAULT_WIDTH,
+  NOTE_CARD_EXPANDED_MIN_HEIGHT,
+  NOTE_CARD_EXPANDED_MIN_WIDTH,
   createEmptyScene,
   generateElementId,
   getStickyStyle,
@@ -77,6 +89,7 @@ import {
   type ConnectorElement,
   type FrameElement,
   type ImageElement,
+  type NoteCardDisplayMode,
   type NoteCardElement,
   type PenElement,
   type PenPoint,
@@ -86,17 +99,21 @@ import {
   type TextElement,
   type ViewportState,
   type WhiteboardElement,
+  type WhiteboardFolderInfo,
   type WhiteboardNoteItem,
   type WhiteboardScene,
   type WhiteboardTheme,
   type WhiteboardTool,
 } from './types';
 
+const MAX_FOLDER_DROP_NOTES = 12;
+
 export interface WhiteboardCanvasHandle {
   undo: () => void;
   redo: () => void;
   fitToContent: () => void;
   resetZoom: () => void;
+  openNotePicker: (canvasPoint?: Point) => void;
   getScene: () => WhiteboardScene;
   canUndo: boolean;
   canRedo: boolean;
@@ -108,12 +125,18 @@ export interface WhiteboardCanvasProps {
   externalScene?: WhiteboardScene | null;
   externalVersion?: number;
   notes: WhiteboardNoteItem[];
+  folders?: WhiteboardFolderInfo[];
+  folderNotesMap?: Map<string, WhiteboardNoteItem[]>;
+  attachedNoteIds?: string[];
   readOnly?: boolean;
   onSceneChange?: (scene: WhiteboardScene) => void;
   onHistoryChange?: (status: { canUndo: boolean; canRedo: boolean }) => void;
   onUploadBlob?: (file: File | Blob) => Promise<UploadedBlobResponse>;
   getBlobUrl?: (sha256: string, opts?: { thumb?: 'w400' | 'w800' }) => string;
   onOpenNote?: (noteId: string) => void | Promise<void>;
+  fetchNoteDetail?: (noteId: string) => Promise<NoteDetail | null>;
+  onUpdateNoteContent?: (noteId: string, change: EditorContentChange) => void;
+  onCreateNoteForAttach?: (title?: string) => Promise<WhiteboardNoteItem | null>;
   onNotify?: (message: string, tone?: 'info' | 'success' | 'warning' | 'error') => void;
 }
 
@@ -176,11 +199,26 @@ const RESIZE_HANDLES: Array<{ handle: ResizeHandle; xPct: number; yPct: number; 
 ];
 
 function isEditableEventTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
+  const el =
+    target instanceof HTMLElement
+      ? target
+      : target instanceof Node
+        ? target.parentElement
+        : null;
+  if (!el) return false;
+  const tag = el.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  return target.isContentEditable;
+  if (el.isContentEditable) return true;
+  if (el.getAttribute('contenteditable') === 'true') return true;
+  if (el.closest('[contenteditable="true"], [data-wb-overlay="notecard-editor"]')) {
+    return true;
+  }
+  return false;
 }
+
+type ContextMenuState =
+  | { kind: 'selection'; x: number; y: number }
+  | { kind: 'canvas'; x: number; y: number; canvasPt: Point };
 
 function readDocumentTheme(): WhiteboardTheme {
   if (typeof document === 'undefined') return 'light';
@@ -195,12 +233,18 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       externalScene,
       externalVersion = 0,
       notes,
+      folders,
+      folderNotesMap,
+      attachedNoteIds,
       readOnly = false,
       onSceneChange,
       onHistoryChange,
       onUploadBlob,
       getBlobUrl,
       onOpenNote,
+      fetchNoteDetail,
+      onUpdateNoteContent,
+      onCreateNoteForAttach,
       onNotify,
     },
     ref,
@@ -233,7 +277,11 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
     const [editingDraft, setEditingDraft] = useState('');
     const [notePickerOpen, setNotePickerOpen] = useState(false);
     const [pendingInsertPoint, setPendingInsertPoint] = useState<Point | null>(null);
-    const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
+    const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+    const [dragOverlay, setDragOverlay] = useState<{ kind: 'note' | 'folder' | 'image' } | null>(null);
+    const [isInteracting, setIsInteracting] = useState(false);
+    const [localNoteExcerpts, setLocalNoteExcerpts] = useState<Record<string, string>>({});
+    const compactSizeMemoryRef = useRef<Map<string, { width: number; height: number }>>(new Map());
 
     // Live interaction guides
     const [marqueeRect, setMarqueeRect] = useState<RectBounds | null>(null);
@@ -277,6 +325,22 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       return m;
     }, [notes]);
 
+    const foldersById = useMemo(() => {
+      const m = new Map<string, WhiteboardFolderInfo>();
+      for (const f of folders ?? []) m.set(f.id, f);
+      return m;
+    }, [folders]);
+
+    const attachedNoteIdSet = useMemo(() => {
+      const s = new Set<string>(attachedNoteIds ?? []);
+      for (const el of elements) {
+        if (el.type === 'noteCard' && el.noteId) {
+          s.add(el.noteId);
+        }
+      }
+      return s;
+    }, [elements, attachedNoteIds]);
+
     const selectedElements = useMemo(
       () => elements.filter((el) => selectedIds.has(el.id)),
       [elements, selectedIds],
@@ -315,6 +379,9 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         setSelectedIds(new Set());
         setEditingId(null);
         setContextMenu(null);
+        setDragOverlay(null);
+        setLocalNoteExcerpts({});
+        compactSizeMemoryRef.current.clear();
         setActiveTool('select');
         interactionRef.current = { kind: 'idle' };
       }
@@ -402,6 +469,16 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       [notifySceneChange],
     );
 
+    const openNotePicker = useCallback(
+      (canvasPoint?: Point) => {
+        if (readOnly) return;
+        setContextMenu(null);
+        setPendingInsertPoint(canvasPoint ?? null);
+        setNotePickerOpen(true);
+      },
+      [readOnly],
+    );
+
     useImperativeHandle(
       ref,
       () => ({
@@ -409,6 +486,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         redo: handleRedo,
         fitToContent: handleFitToContent,
         resetZoom: handleResetZoom,
+        openNotePicker,
         getScene: () => buildSceneSnapshot(),
         canUndo: undoAvailable,
         canRedo: redoAvailable,
@@ -418,6 +496,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         handleRedo,
         handleFitToContent,
         handleResetZoom,
+        openNotePicker,
         buildSceneSnapshot,
         undoAvailable,
         redoAvailable,
@@ -545,17 +624,27 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       [readOnly, onUploadBlob, getViewportCenterCanvas, commitElements, onNotify],
     );
 
-    // Insert Mote NoteCard element onto canvas
-    const insertNoteCard = useCallback(
-      (note: WhiteboardNoteItem) => {
-        const center = pendingInsertPoint ?? getViewportCenterCanvas();
-        const width = 264;
-        const height = 148;
-        const card: NoteCardElement = {
+    const buildNoteCardElement = useCallback(
+      (
+        note: WhiteboardNoteItem,
+        pos: Point,
+        opts?: { displayMode?: NoteCardDisplayMode; centered?: boolean },
+      ): NoteCardElement => {
+        const displayMode: NoteCardDisplayMode = opts?.displayMode ?? 'compact';
+        const width =
+          displayMode === 'expanded' ? NOTE_CARD_EXPANDED_DEFAULT_WIDTH : NOTE_CARD_COMPACT_WIDTH;
+        const height =
+          displayMode === 'expanded'
+            ? NOTE_CARD_EXPANDED_DEFAULT_HEIGHT
+            : NOTE_CARD_COMPACT_HEIGHT;
+        const centered = opts?.centered ?? true;
+        const rawX = centered ? pos.x - width / 2 : pos.x;
+        const rawY = centered ? pos.y - height / 2 : pos.y;
+        return {
           id: generateElementId('note'),
           type: 'noteCard',
-          x: Math.round(center.x - width / 2),
-          y: Math.round(center.y - height / 2),
+          x: Math.round(snapToGrid(rawX, snapEnabled)),
+          y: Math.round(snapToGrid(rawY, snapEnabled)),
           width,
           height,
           strokeColor: 'ink',
@@ -567,15 +656,288 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
           title: note.title || '无标题',
           folderPath: note.folderPath,
           excerpt: note.excerpt,
+          displayMode,
         };
+      },
+      [snapEnabled],
+    );
+
+    // Insert single Mote NoteCard element onto canvas
+    const insertNoteCard = useCallback(
+      (
+        note: WhiteboardNoteItem,
+        opts?: { point?: Point; displayMode?: NoteCardDisplayMode },
+      ) => {
+        const center = opts?.point ?? pendingInsertPoint ?? getViewportCenterCanvas();
+        const card = buildNoteCardElement(note, center, {
+          displayMode: opts?.displayMode ?? 'compact',
+          centered: true,
+        });
         commitElements([...historyRef.current.present, card]);
         setSelectedIds(new Set([card.id]));
         setPendingInsertPoint(null);
         setNotePickerOpen(false);
         setActiveTool('select');
       },
-      [pendingInsertPoint, getViewportCenterCanvas, commitElements],
+      [pendingInsertPoint, getViewportCenterCanvas, buildNoteCardElement, commitElements],
     );
+
+    // Insert multiple Mote NoteCards arranged in a clean non-overlapping grid
+    const insertMultipleNoteCards = useCallback(
+      (pickedNotes: WhiteboardNoteItem[], centerPoint?: Point) => {
+        if (pickedNotes.length === 0) return;
+        if (pickedNotes.length === 1) {
+          insertNoteCard(pickedNotes[0]!, { point: centerPoint });
+          return;
+        }
+        const center = centerPoint ?? pendingInsertPoint ?? getViewportCenterCanvas();
+        const cols = Math.min(3, pickedNotes.length);
+        const rows = Math.ceil(pickedNotes.length / cols);
+        const cardW = NOTE_CARD_COMPACT_WIDTH;
+        const cardH = NOTE_CARD_COMPACT_HEIGHT;
+        const gapX = 24;
+        const gapY = 20;
+        const totalW = cols * cardW + (cols - 1) * gapX;
+        const totalH = rows * cardH + (rows - 1) * gapY;
+        const startX = center.x - totalW / 2;
+        const startY = center.y - totalH / 2;
+
+        const cards = pickedNotes.map((note, idx) => {
+          const col = idx % cols;
+          const row = Math.floor(idx / cols);
+          return buildNoteCardElement(
+            note,
+            {
+              x: startX + col * (cardW + gapX),
+              y: startY + row * (cardH + gapY),
+            },
+            { displayMode: 'compact', centered: false },
+          );
+        });
+
+        commitElements([...historyRef.current.present, ...cards]);
+        setSelectedIds(new Set(cards.map((c) => c.id)));
+        setPendingInsertPoint(null);
+        setNotePickerOpen(false);
+        setActiveTool('select');
+        onNotify?.(`已附加 ${cards.length} 篇笔记到白板`, 'success');
+      },
+      [
+        pendingInsertPoint,
+        getViewportCenterCanvas,
+        insertNoteCard,
+        buildNoteCardElement,
+        commitElements,
+        onNotify,
+      ],
+    );
+
+    // Drop an entire folder onto canvas: creates a named Frame + 2-column grid of active notes (max 12)
+    const insertFolderWithNotes = useCallback(
+      (folderId: string, dropPoint: Point) => {
+        const folderInfo = foldersById.get(folderId);
+        const folderName = folderInfo?.name?.trim() || '目录';
+        const allFolderNotes =
+          folderNotesMap?.get(folderId) ??
+          notes.filter((n) => n.folderId === folderId);
+
+        if (allFolderNotes.length === 0) {
+          onNotify?.(`目录「${folderName}」内暂无可附加的笔记`, 'info');
+          return;
+        }
+
+        const truncated = allFolderNotes.length > MAX_FOLDER_DROP_NOTES;
+        const picked = allFolderNotes.slice(0, MAX_FOLDER_DROP_NOTES);
+        const cols = picked.length === 1 ? 1 : 2;
+        const rows = Math.ceil(picked.length / cols);
+        const cardW = NOTE_CARD_COMPACT_WIDTH;
+        const cardH = NOTE_CARD_COMPACT_HEIGHT;
+        const gapX = 24;
+        const gapY = 20;
+        const padX = 28;
+        const padTop = 28;
+        const padBottom = 28;
+
+        const frameW = padX * 2 + cols * cardW + (cols - 1) * gapX;
+        const frameH = padTop + padBottom + rows * cardH + (rows - 1) * gapY;
+        const frameX = Math.round(snapToGrid(dropPoint.x - frameW / 2, snapEnabled));
+        const frameY = Math.round(snapToGrid(dropPoint.y - frameH / 2, snapEnabled));
+
+        const frameEl: FrameElement = {
+          id: generateElementId('frame'),
+          type: 'frame',
+          x: frameX,
+          y: frameY,
+          width: frameW,
+          height: frameH,
+          strokeColor: 'ink',
+          fillColor: 'transparent',
+          strokeWidth: 1.5,
+          strokeStyle: 'solid',
+          opacity: 1,
+          title: folderName,
+        };
+
+        const cardEls = picked.map((note, idx) => {
+          const col = idx % cols;
+          const row = Math.floor(idx / cols);
+          return buildNoteCardElement(
+            note,
+            {
+              x: frameX + padX + col * (cardW + gapX),
+              y: frameY + padTop + row * (cardH + gapY),
+            },
+            { displayMode: 'compact', centered: false },
+          );
+        });
+
+        commitElements([...historyRef.current.present, frameEl, ...cardEls]);
+        setSelectedIds(new Set([frameEl.id]));
+        setActiveTool('select');
+
+        if (truncated) {
+          onNotify?.(
+            `目录「${folderName}」共 ${allFolderNotes.length} 篇笔记，已铺开前 ${MAX_FOLDER_DROP_NOTES} 篇`,
+            'info',
+          );
+        } else {
+          onNotify?.(`已将目录「${folderName}」的 ${picked.length} 篇笔记附加到画布`, 'success');
+        }
+      },
+      [
+        foldersById,
+        folderNotesMap,
+        notes,
+        snapEnabled,
+        buildNoteCardElement,
+        commitElements,
+        onNotify,
+      ],
+    );
+
+    // Create a brand new Mote note and immediately attach it in expanded live mode
+    const handleCreateAndAttachNote = useCallback(
+      async (rawTitle?: string, targetPoint?: Point): Promise<WhiteboardNoteItem | null> => {
+        if (readOnly || !onCreateNoteForAttach) return null;
+        setContextMenu(null);
+        const created = await onCreateNoteForAttach(rawTitle);
+        if (!created) return null;
+        insertNoteCard(created, {
+          point: targetPoint ?? pendingInsertPoint ?? getViewportCenterCanvas(),
+          displayMode: 'expanded',
+        });
+        onNotify?.(`已新建并附加笔记「${created.title || '无标题'}」`, 'success');
+        return created;
+      },
+      [
+        readOnly,
+        onCreateNoteForAttach,
+        insertNoteCard,
+        pendingInsertPoint,
+        getViewportCenterCanvas,
+        onNotify,
+      ],
+    );
+
+    // Pan viewport to an already-attached NoteCard and select it
+    const handleFocusAttachedNote = useCallback((noteId: string) => {
+      const target = historyRef.current.present.find(
+        (el) => el.type === 'noteCard' && el.noteId === noteId,
+      );
+      if (!target) return;
+      const el = containerRef.current;
+      const w = el?.clientWidth || 960;
+      const h = el?.clientHeight || 640;
+      const zoom = viewportRef.current.zoom;
+      const cx = target.x + target.width / 2;
+      const cy = target.y + target.height / 2;
+      setViewport({
+        x: w / 2 - cx * zoom,
+        y: h / 2 - cy * zoom,
+        zoom,
+      });
+      setSelectedIds(new Set([target.id]));
+      setNotePickerOpen(false);
+      setPendingInsertPoint(null);
+    }, []);
+
+    // Switch NoteCard(s) between compact & expanded modes with size memory and arrow sync
+    const applyNoteCardDisplayMode = useCallback(
+      (targetIds: Set<string>, forcedMode?: NoteCardDisplayMode) => {
+        if (readOnly || targetIds.size === 0) return;
+        let changed = false;
+        const next = historyRef.current.present.map((el) => {
+          if (el.type !== 'noteCard' || !targetIds.has(el.id)) return el;
+          const currMode: NoteCardDisplayMode =
+            el.displayMode === 'expanded' ? 'expanded' : 'compact';
+          const nextMode: NoteCardDisplayMode =
+            forcedMode ?? (currMode === 'expanded' ? 'compact' : 'expanded');
+          if (nextMode === currMode) return el;
+          changed = true;
+
+          if (nextMode === 'expanded') {
+            compactSizeMemoryRef.current.set(el.id, {
+              width: el.width,
+              height: el.height,
+            });
+            const width =
+              el.width < NOTE_CARD_EXPANDED_MIN_WIDTH
+                ? NOTE_CARD_EXPANDED_DEFAULT_WIDTH
+                : el.width;
+            const height =
+              el.height < NOTE_CARD_EXPANDED_MIN_HEIGHT
+                ? NOTE_CARD_EXPANDED_DEFAULT_HEIGHT
+                : el.height;
+            return {
+              ...el,
+              displayMode: 'expanded' as const,
+              width,
+              height,
+            };
+          }
+
+          const remembered = compactSizeMemoryRef.current.get(el.id);
+          return {
+            ...el,
+            displayMode: 'compact' as const,
+            width: remembered?.width ?? NOTE_CARD_COMPACT_WIDTH,
+            height: remembered?.height ?? NOTE_CARD_COMPACT_HEIGHT,
+          };
+        });
+
+        if (changed) {
+          commitElements(next);
+        }
+      },
+      [readOnly, commitElements],
+    );
+
+    const handleToggleNoteCardMode = useCallback(
+      (elementId: string) => {
+        applyNoteCardDisplayMode(new Set([elementId]));
+      },
+      [applyNoteCardDisplayMode],
+    );
+
+    const handleSetSelectedNoteCardMode = useCallback(
+      (mode: NoteCardDisplayMode) => {
+        applyNoteCardDisplayMode(selectedIdsRef.current, mode);
+      },
+      [applyNoteCardDisplayMode],
+    );
+
+    const handleLocalNoteExcerptUpdate = useCallback((noteId: string, excerpt: string) => {
+      setLocalNoteExcerpts((prev) =>
+        prev[noteId] === excerpt ? prev : { ...prev, [noteId]: excerpt },
+      );
+    }, []);
+
+    const handleFocusSelectNoteCard = useCallback((elementId: string) => {
+      setContextMenu(null);
+      setSelectedIds((prev) =>
+        prev.size === 1 && prev.has(elementId) ? prev : new Set([elementId]),
+      );
+    }, []);
 
     const handleSelectTool = useCallback(
       (tool: WhiteboardTool) => {
@@ -719,13 +1081,47 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       setContextMenu(null);
     }, [readOnly, commitElements]);
 
+    const handlePasteAtCanvasPoint = useCallback(
+      (canvasPt: Point) => {
+        if (readOnly || clipboard.length === 0) return;
+        const bounds = getSelectionBounds(clipboard);
+        const dx = bounds ? canvasPt.x - (bounds.x + bounds.width / 2) : 24;
+        const dy = bounds ? canvasPt.y - (bounds.y + bounds.height / 2) : 24;
+        const copies = cloneElementsWithOffset(clipboard, 0).map((el) => {
+          if (el.type === 'arrow' || el.type === 'line') {
+            const startPoint = { x: el.startPoint.x + dx, y: el.startPoint.y + dy };
+            const endPoint = { x: el.endPoint.x + dx, y: el.endPoint.y + dy };
+            return {
+              ...el,
+              ...computeConnectorBounds(startPoint, endPoint),
+              startPoint,
+              endPoint,
+            };
+          }
+          return { ...el, x: el.x + dx, y: el.y + dy };
+        });
+        commitElements([...historyRef.current.present, ...copies]);
+        setSelectedIds(new Set(copies.map((c) => c.id)));
+        setContextMenu(null);
+      },
+      [readOnly, clipboard, cloneElementsWithOffset, commitElements],
+    );
+
     // Non-passive wheel listener for buttery pan & cursor-centered pinch/Cmd+wheel zoom
     useEffect(() => {
       const container = containerRef.current;
       if (!container) return;
       const onWheel = (e: WheelEvent) => {
-        if (e.target instanceof Element && e.target.closest('[data-wb-overlay]')) {
-          return;
+        const overlayEl =
+          e.target instanceof Element ? e.target.closest('[data-wb-overlay]') : null;
+        if (overlayEl) {
+          // Expanded noteCard editors scroll their own text on regular wheel,
+          // while Cmd/Ctrl+wheel still zooms the canvas smoothly.
+          const isNoteCardEditor =
+            overlayEl.getAttribute('data-wb-overlay') === 'notecard-editor';
+          if (!isNoteCardEditor || (!e.ctrlKey && !e.metaKey)) {
+            return;
+          }
         }
         e.preventDefault();
         const rect = container.getBoundingClientRect();
@@ -991,6 +1387,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
 
           if (!readOnly && nextSel.has(hit.id)) {
             e.currentTarget.setPointerCapture?.(e.pointerId);
+            setIsInteracting(true);
             interactionRef.current = {
               kind: 'drag',
               startCanvas: canvasPt,
@@ -1417,6 +1814,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       const inter = interactionRef.current;
       if (inter.kind === 'idle') return;
       interactionRef.current = { kind: 'idle' };
+      setIsInteracting(false);
       try {
         e.currentTarget.releasePointerCapture?.(e.pointerId);
       } catch {
@@ -1517,6 +1915,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       const rect = containerRef.current?.getBoundingClientRect();
       if (!rect) return;
       containerRef.current?.setPointerCapture?.(e.pointerId);
+      setIsInteracting(true);
       interactionRef.current = {
         kind: 'resize',
         elementId: el.id,
@@ -1567,24 +1966,87 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       if (!rect) return;
       const canvasPt = screenToCanvas({ x: e.clientX, y: e.clientY }, viewportRef.current, rect);
       const hit = hitTestElements(canvasPt, historyRef.current.present, 8 / viewportRef.current.zoom);
-      if (hit && !selectedIdsRef.current.has(hit.id)) {
-        setSelectedIds(new Set([hit.id]));
+      const rawX = e.clientX - rect.left;
+      const rawY = e.clientY - rect.top;
+      const menuW = 208;
+      const menuH = 188;
+      const clampedX = Math.max(8, Math.min(rawX, Math.max(8, rect.width - menuW - 8)));
+      const clampedY = Math.max(8, Math.min(rawY, Math.max(8, rect.height - menuH - 8)));
+
+      if (hit) {
+        if (!selectedIdsRef.current.has(hit.id)) {
+          setSelectedIds(new Set([hit.id]));
+        }
+        setContextMenu({ kind: 'selection', x: clampedX, y: clampedY });
+        return;
       }
-      if (hit || selectedIdsRef.current.size > 0) {
-        setContextMenu({ x: e.clientX - rect.left, y: e.clientY - rect.top });
+
+      setSelectedIds(new Set());
+      setContextMenu({ kind: 'canvas', x: clampedX, y: clampedY, canvasPt });
+    };
+
+    const handleCanvasDragOver = (e: DragEvent<HTMLDivElement>) => {
+      if (readOnly) return;
+      const types = Array.from(e.dataTransfer.types || []);
+      if (types.includes(DRAG_MIME_NOTE)) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+        setDragOverlay((prev) => (prev?.kind === 'note' ? prev : { kind: 'note' }));
+      } else if (types.includes(DRAG_MIME_FOLDER)) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+        setDragOverlay((prev) => (prev?.kind === 'folder' ? prev : { kind: 'folder' }));
+      } else if (types.includes('Files')) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+        setDragOverlay((prev) => (prev?.kind === 'image' ? prev : { kind: 'image' }));
       }
     };
 
-    const handleDropFile = (e: DragEvent<HTMLDivElement>) => {
+    const handleCanvasDragLeave = (e: DragEvent<HTMLDivElement>) => {
+      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+        setDragOverlay(null);
+      }
+    };
+
+    const handleCanvasDrop = (e: DragEvent<HTMLDivElement>) => {
+      setDragOverlay(null);
       if (readOnly) return;
-      const files = Array.from(e.dataTransfer.files).filter((f) => f.type.startsWith('image/'));
+      const rect = containerRef.current?.getBoundingClientRect();
+      const hasCoords = Number.isFinite(e.clientX) && Number.isFinite(e.clientY);
+      const canvasPt =
+        rect && hasCoords
+          ? screenToCanvas({ x: e.clientX, y: e.clientY }, viewportRef.current, rect)
+          : getViewportCenterCanvas();
+
+      // 1) Dropped a single Mote note from Sidebar / Home / Database
+      const droppedNoteId = e.dataTransfer.getData(DRAG_MIME_NOTE);
+      if (droppedNoteId) {
+        e.preventDefault();
+        const note = notesById.get(droppedNoteId);
+        if (note) {
+          insertNoteCard(note, { point: canvasPt, displayMode: 'compact' });
+        } else {
+          onNotify?.('未找到要附加的笔记', 'warning');
+        }
+        return;
+      }
+
+      // 2) Dropped an entire folder from Sidebar -> Frame + 2-column grid of active notes
+      const droppedFolderId = e.dataTransfer.getData(DRAG_MIME_FOLDER);
+      if (droppedFolderId) {
+        e.preventDefault();
+        insertFolderWithNotes(droppedFolderId, canvasPt);
+        return;
+      }
+
+      // 3) Dropped image files from desktop
+      const files = Array.from(e.dataTransfer.files || []).filter((f) =>
+        f.type.startsWith('image/'),
+      );
       if (files.length === 0) return;
       e.preventDefault();
-      const rect = containerRef.current?.getBoundingClientRect();
-      const pt = rect
-        ? screenToCanvas({ x: e.clientX, y: e.clientY }, viewportRef.current, rect)
-        : undefined;
-      void uploadAndInsertImage(files[0]!, pt);
+      void uploadAndInsertImage(files[0]!, canvasPt);
     };
 
     // Visual dot-grid background metrics
@@ -1630,12 +2092,9 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         onPointerUp={handleCanvasPointerUp}
         onDoubleClick={handleCanvasDoubleClick}
         onContextMenu={handleCanvasContextMenu}
-        onDragOver={(e) => {
-          if (Array.from(e.dataTransfer.types).includes('Files')) {
-            e.preventDefault();
-          }
-        }}
-        onDrop={handleDropFile}
+        onDragOver={handleCanvasDragOver}
+        onDragLeave={handleCanvasDragLeave}
+        onDrop={handleCanvasDrop}
         className={`relative h-full w-full select-none overflow-hidden touch-none ${cursorClass}`}
         style={{
           backgroundColor: canvasBg,
@@ -1964,77 +2423,25 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
             }
 
             if (el.type === 'noteCard') {
-              const live = notesById.get(el.noteId);
-              const title = live?.title || el.title || '无标题';
-              const folderPath = live?.folderPath ?? el.folderPath ?? '';
-              const excerpt = live?.excerpt ?? el.excerpt ?? '';
               return (
-                <div
+                <WhiteboardNoteCard
                   key={el.id}
-                  data-wb-id={el.id}
-                  data-testid={`wb-notecard-${el.noteId}`}
-                  style={{
-                    position: 'absolute',
-                    left: el.x,
-                    top: el.y,
-                    width: el.width,
-                    height: el.height,
-                    zIndex,
-                    opacity: el.opacity,
-                    borderRadius: 12,
-                    backgroundColor: theme === 'dark' ? '#232325' : '#ffffff',
-                    boxShadow: 'var(--shadow-paper-card)',
-                  }}
-                  className="flex flex-col overflow-hidden p-3.5"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <FileText
-                        className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]"
-                        strokeWidth={1.85}
-                      />
-                      <span className="truncate text-[13.5px] font-semibold text-[var(--text-primary)]">
-                        {title}
-                      </span>
-                    </div>
-                    {onOpenNote && (
-                      <button
-                        type="button"
-                        data-testid={`wb-notecard-jump-${el.noteId}`}
-                        title="跳转到 Mote 笔记"
-                        aria-label={`打开笔记 ${title}`}
-                        onPointerDown={(ev) => ev.stopPropagation()}
-                        onDoubleClick={(ev) => ev.stopPropagation()}
-                        onClick={(ev) => {
-                          ev.stopPropagation();
-                          void onOpenNote(el.noteId);
-                        }}
-                        className="pointer-events-auto flex h-6 w-6 shrink-0 items-center justify-center rounded-[7px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
-                      >
-                        <ArrowUpRight className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                  </div>
-
-                  {folderPath && (
-                    <div className="mt-1.5">
-                      <span className="inline-flex max-w-full items-center gap-1 truncate rounded-[5px] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
-                        <Folder className="h-2.5 w-2.5 shrink-0" />
-                        <span className="truncate">{folderPath}</span>
-                      </span>
-                    </div>
-                  )}
-
-                  {excerpt ? (
-                    <p className="mt-2 line-clamp-3 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-                      {excerpt}
-                    </p>
-                  ) : (
-                    <p className="mt-2 text-[11px] text-[var(--text-muted)]/70">
-                      双击或点右上角 ↗ 打开笔记
-                    </p>
-                  )}
-                </div>
+                  element={el}
+                  liveNote={notesById.get(el.noteId)}
+                  localExcerpt={localNoteExcerpts[el.noteId]}
+                  theme={theme}
+                  zIndex={zIndex}
+                  readOnly={readOnly}
+                  isInteracting={isInteracting}
+                  fetchNoteDetail={fetchNoteDetail}
+                  onUpdateNoteContent={onUpdateNoteContent}
+                  onLocalExcerptUpdate={handleLocalNoteExcerptUpdate}
+                  onUploadBlob={onUploadBlob}
+                  getBlobUrl={getBlobUrl}
+                  onToggleDisplayMode={handleToggleNoteCardMode}
+                  onOpenNote={onOpenNote}
+                  onFocusSelect={handleFocusSelectNoteCard}
+                />
               );
             }
 
@@ -2321,6 +2728,32 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
           </div>
         </div>
 
+        {/* Quiet Drag & Drop Attach Overlay */}
+        {dragOverlay && !readOnly && (
+          <div
+            data-testid="wb-drop-overlay"
+            className="pointer-events-none absolute inset-3 z-30 flex items-end justify-center rounded-[18px] border-2 border-dashed border-[var(--accent)]/55 bg-[var(--accent-soft)]/35 pb-20 transition-opacity"
+          >
+            <div
+              data-testid="wb-drop-hint"
+              className="mote-popover inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-medium text-[var(--text-primary)] backdrop-blur-md"
+            >
+              {dragOverlay.kind === 'folder' ? (
+                <Folder className="h-3.5 w-3.5 text-[var(--accent)]" />
+              ) : (
+                <FileText className="h-3.5 w-3.5 text-[var(--accent)]" />
+              )}
+              <span>
+                {dragOverlay.kind === 'folder'
+                  ? '松开将目录内笔记附加到此处'
+                  : dragOverlay.kind === 'image'
+                    ? '松开将图片插入到此处'
+                    : '松开将笔记附加到此处'}
+              </span>
+            </div>
+          </div>
+        )}
+
         {/* Quiet Floating Contextual Property Bar (top-center) */}
         {!readOnly && (
           <div
@@ -2336,6 +2769,8 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
               selectedElements={selectedElements}
               styleState={styleState}
               onUpdateStyle={handleUpdateStyle}
+              onSetNoteCardMode={handleSetSelectedNoteCardMode}
+              onOpenSelectedNote={onOpenNote ? (id) => void onOpenNote(id) : undefined}
               onBringToFront={handleBringToFront}
               onSendToBack={handleSendToBack}
               onDuplicate={handleDuplicateSelected}
@@ -2426,8 +2861,8 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
           </button>
         </div>
 
-        {/* Right-click Quiet Context Menu */}
-        {contextMenu && !readOnly && (
+        {/* Right-click Quiet Context Menu (Element Selection OR Blank Canvas) */}
+        {contextMenu && !readOnly && contextMenu.kind === 'selection' && (
           <div
             role="menu"
             data-wb-overlay="context-menu"
@@ -2437,8 +2872,49 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
             onDoubleClick={(e) => e.stopPropagation()}
             onContextMenu={(e) => e.stopPropagation()}
             style={{ left: contextMenu.x, top: contextMenu.y }}
-            className="mote-popover absolute z-40 w-40 rounded-[12px] p-1 text-xs"
+            className="mote-popover absolute z-40 w-44 rounded-[12px] p-1 text-xs"
           >
+            {singleSelected?.type === 'noteCard' && (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="wb-ctx-toggle-notecard"
+                  onClick={() => {
+                    handleToggleNoteCardMode(singleSelected.id);
+                    setContextMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  {singleSelected.displayMode === 'expanded' ? (
+                    <>
+                      <Minimize2 className="h-3.5 w-3.5 opacity-65" />
+                      收起为紧凑卡片
+                    </>
+                  ) : (
+                    <>
+                      <Maximize2 className="h-3.5 w-3.5 opacity-65" />
+                      展开阅读与编辑
+                    </>
+                  )}
+                </button>
+                {onOpenNote && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setContextMenu(null);
+                      void onOpenNote(singleSelected.noteId);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <ArrowUpRight className="h-3.5 w-3.5 opacity-65" />
+                    全屏打开笔记
+                  </button>
+                )}
+                <div className="my-1 border-t border-[var(--border-faint)]" />
+              </>
+            )}
             <button
               type="button"
               role="menuitem"
@@ -2486,13 +2962,90 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
             </button>
           </div>
         )}
+
+        {contextMenu && !readOnly && contextMenu.kind === 'canvas' && (
+          <div
+            role="menu"
+            data-wb-overlay="context-menu"
+            data-testid="whiteboard-canvas-context-menu"
+            onPointerDown={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.stopPropagation()}
+            style={{ left: contextMenu.x, top: contextMenu.y }}
+            className="mote-popover absolute z-40 w-52 rounded-[12px] p-1 text-xs"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="wb-ctx-attach-note"
+              onClick={() => openNotePicker(contextMenu.canvasPt)}
+              className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <FileText className="h-3.5 w-3.5 text-[var(--accent)]" />
+              附加已有笔记到此处…
+            </button>
+            {onCreateNoteForAttach && (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="wb-ctx-create-note"
+                onClick={() => void handleCreateAndAttachNote('', contextMenu.canvasPt)}
+                className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <FilePlus2 className="h-3.5 w-3.5 opacity-70" />
+                新建笔记并附加到此处
+              </button>
+            )}
+            {clipboard.length > 0 && (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="wb-ctx-paste"
+                onClick={() => handlePasteAtCanvasPoint(contextMenu.canvasPt)}
+                className="flex w-full items-center justify-between rounded-[8px] px-2.5 py-1.5 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <span className="flex items-center gap-2">
+                  <ClipboardPaste className="h-3.5 w-3.5 opacity-65" />
+                  粘贴
+                </span>
+                <span className="font-mono text-[10px] text-[var(--text-muted)]">⌘V</span>
+              </button>
+            )}
+            <div className="my-1 border-t border-[var(--border-faint)]" />
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="wb-ctx-fit"
+              onClick={() => {
+                setContextMenu(null);
+                handleFitToContent();
+              }}
+              className="flex w-full items-center justify-between rounded-[8px] px-2.5 py-1.5 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <span className="flex items-center gap-2">
+                <Maximize2 className="h-3.5 w-3.5 opacity-65" />
+                适应画布
+              </span>
+              <span className="font-mono text-[10px] text-[var(--text-muted)]">Shift+1</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Mote NoteCard Picker Modal rendered cleanly outside canvas event container */}
       <NoteCardPickerModal
         open={notePickerOpen}
         notes={notes}
-        onSelect={insertNoteCard}
+        attachedNoteIds={attachedNoteIdSet}
+        onSelect={(note) => insertNoteCard(note)}
+        onSelectMultiple={(picked) => insertMultipleNoteCards(picked)}
+        onFocusAttachedNote={handleFocusAttachedNote}
+        onCreateNote={
+          onCreateNoteForAttach
+            ? (title) => handleCreateAndAttachNote(title)
+            : undefined
+        }
         onClose={() => {
           setNotePickerOpen(false);
           setPendingInsertPoint(null);
