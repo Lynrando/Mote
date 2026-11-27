@@ -194,7 +194,7 @@ func TestCrossLanguageYjsJSInterop(t *testing.T) {
 	}
 
 	// 1. Go CreateDocUpdate -> JS Y.applyUpdate -> inspect XmlFragment('content').toString()
-	goDocText := "# Mote 笔记\nHello 世界 🚀\n## 小节\n- 项目 A\n- 项目 B\n- [ ] 待办 1\n- [x] 已完成\n```js\nconsole.log(1)\n```\n> 引用"
+	goDocText := "# Mote 笔记\nHello 世界 🚀\n## 小节\n- 项目 A\n- 项目 B\n- [ ] 待办 1\n- [x] 已完成\n```ts\nconst x: number = 1\n```\n> 引用"
 	u1, err := CreateDocUpdate(goDocText)
 	if err != nil {
 		t.Fatalf("CreateDocUpdate: %v", err)
@@ -239,7 +239,7 @@ console.log(JSON.stringify({
 		`<heading level="2">小节</heading>`,
 		`<bulletlist><listitem><paragraph>项目 A</paragraph></listitem><listitem><paragraph>项目 B</paragraph></listitem></bulletlist>`,
 		`<tasklist><taskitem checked="false"><paragraph>待办 1</paragraph></taskitem><taskitem checked="true"><paragraph>已完成</paragraph></taskitem></tasklist>`,
-		`<codeblock language="js">console.log(1)</codeblock>`,
+		`<codeblock language="typescript">const x: number = 1</codeblock>`,
 		`<blockquote><paragraph>引用</paragraph></blockquote>`,
 		`<paragraph>Go 追加段落一</paragraph>`,
 		`<paragraph>Go 追加段落二 🎉</paragraph>`,

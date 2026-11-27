@@ -215,6 +215,7 @@ export class YjsManager {
     noteId: string,
     projection: ExtractedYjsProjection,
   ) => void;
+  private readonly crdtQueuedListeners = new Set<(noteId: string) => void>();
   private readonly entries = new Map<string, ManagedNoteEntry>();
 
   constructor(repo: MoteRepository, options: YjsManagerOptions = {}) {
@@ -222,6 +223,11 @@ export class YjsManager {
     this.debounceMs = options.debounceMs ?? 400;
     this.onLocalCrdtQueued = options.onLocalCrdtQueued;
     this.onRemoteNoteProjectionUpdated = options.onRemoteNoteProjectionUpdated;
+  }
+
+  onCrdtQueued(listener: (noteId: string) => void): () => void {
+    this.crdtQueuedListeners.add(listener);
+    return () => this.crdtQueuedListeners.delete(listener);
   }
 
   isNoteOpen(noteId: string): boolean {
@@ -411,6 +417,9 @@ export class YjsManager {
       );
 
       this.onLocalCrdtQueued?.(entry.noteId);
+      for (const fn of this.crdtQueuedListeners) {
+        fn(entry.noteId);
+      }
     });
 
     return entry.flushPromise;

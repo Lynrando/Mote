@@ -29,15 +29,34 @@ export const CODE_LANGUAGES: readonly { value: string; label: string }[] = [
   { value: 'markdown', label: 'Markdown' },
   { value: 'c', label: 'C' },
   { value: 'cpp', label: 'C++' },
+  { value: 'csharp', label: 'C#' },
   { value: 'java', label: 'Java' },
   { value: 'diff', label: 'Diff' },
 ] as const;
 
+const CODE_LANGUAGE_ALIASES: Record<string, string> = {
+  ts: 'typescript',
+  js: 'javascript',
+  py: 'python',
+  sh: 'bash',
+  shell: 'bash',
+  zsh: 'bash',
+  yml: 'yaml',
+  md: 'markdown',
+  rs: 'rust',
+  'c++': 'cpp',
+  cs: 'csharp',
+};
+
+export function normalizeCodeLanguage(raw: unknown): string {
+  if (typeof raw !== 'string') return 'plaintext';
+  const norm = raw.trim().toLowerCase();
+  if (!norm) return 'plaintext';
+  return CODE_LANGUAGE_ALIASES[norm] ?? norm;
+}
+
 function CodeBlockNodeView({ node, updateAttributes, editor }: ReactNodeViewProps) {
-  const language =
-    typeof node.attrs.language === 'string' && node.attrs.language
-      ? node.attrs.language
-      : 'plaintext';
+  const language = normalizeCodeLanguage(node.attrs.language);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {

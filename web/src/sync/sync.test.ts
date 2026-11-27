@@ -645,4 +645,102 @@ describe('sync/SyncEngine, YjsManager, SSE & BlobStore', () => {
       },
     ]);
   });
+
+  it('auto-pushes pure CRDT body edits via YjsManager.onCrdtQueued without manual syncNow()', async () => {
+    const pushedCrdtNoteIds: string[] = [];
+    const mockFetch: typeof fetch = async (input) => {
+      const url = new URL(typeof input === 'string' ? input : input.toString());
+      if (url.pathname === '/api/v1/meta') {
+        return jsonResponse({
+          instance_id: 'inst-auto-crdt',
+          protocol_version: 1,
+          auth_mode: 'none',
+          auth_required: false,
+          latest_server_seq: 1,
+          min_available_seq: 1,
+          max_blob_bytes: 50 * 1024 * 1024,
+        });
+      }
+      if (url.pathname === '/api/v1/sync/push') {
+        return jsonResponse({ accepted: [], latest_server_seq: 1 });
+      }
+      if (url.pathname === '/api/v1/sync/pull') {
+        return jsonResponse({ events: [], next_seq: 1, has_more: false });
+      }
+      if (url.pathname.endsWith('/crdt/updates')) {
+        const noteId = url.pathname.split('/')[4]!;
+        pushedCrdtNoteIds.push(noteId);
+        return jsonResponse({
+          server_seq: 2,
+          crdt_seq: 2,
+          updates_since_snapshot: 1,
+          should_compact: false,
+        });
+      }
+      if (url.pathname === '/api/v1/sync/stream') {
+        // Keep SSE stream open cleanly until aborted by engine.stop()
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start() {},
+          }),
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      return jsonResponse({});
+    };
+
+    const { db, repo, yjsManager, engine } = createHarness(mockFetch);
+    await repo.setSyncMeta('server_instance_id', 'inst-auto-crdt');
+    await repo.setSyncMeta('last_server_seq', '1');
+
+    // Pre-populate a synced note directly so no metadata outbox op exists.
+    const noteId = '019a3f2c-0000-7000-8000-000000000777';
+    await db.notes.put({
+      id: noteId,
+      folder_id: null,
+      database_id: null,
+      placement_hlc: '1764201600000-0000-11111111',
+      title: '纯正文自动同步测试',
+      title_hlc: '1764201600000-0000-11111111',
+      plain_text: '',
+      excerpt: '',
+      cover_blob_hash: '',
+      projection_hlc: '',
+      pinned: 0,
+      pinned_hlc: '1764201600000-0000-11111111',
+      created_at: 1764201600000,
+      updated_hlc: '1764201600000-0000-11111111',
+      deleted_at: null,
+      deleted_hlc: null,
+      revived_hlc: null,
+      last_crdt_seq: 0,
+    });
+
+    engine.start();
+    try {
+      // Wait for initial startup syncOnce() to finish cleanly before editing.
+      await new Promise((r) => setTimeout(r, 40));
+
+      const session = await yjsManager.openNote(noteId);
+      try {
+        // Pure body-only CRDT edit (no metadata change, no manual syncOnce/syncNow).
+        const p = new Y.XmlElement('paragraph');
+        p.insert(0, [new Y.XmlText('纯正文自动推送段落')]);
+        session.ydoc.getXmlFragment('content').insert(0, [p]);
+
+        // Wait for yjsManager debounce (15ms) + SyncEngine pushDebounce (150ms) + async fetch.
+        const deadline = Date.now() + 1500;
+        while (pushedCrdtNoteIds.length === 0 && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 25));
+        }
+
+        expect(pushedCrdtNoteIds).toEqual([noteId]);
+        expect(await db.sync_outbox.count()).toBe(0);
+      } finally {
+        await session.release();
+      }
+    } finally {
+      engine.stop();
+    }
+  });
 });

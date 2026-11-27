@@ -60,7 +60,7 @@ func parseBlocks(input string) []parsedBlock {
 
 		// Fenced code block: ```lang
 		if strings.HasPrefix(trimmed, "```") {
-			lang := strings.TrimSpace(strings.TrimPrefix(trimmed, "```"))
+			lang := normalizeCodeLanguage(strings.TrimSpace(strings.TrimPrefix(trimmed, "```")))
 			i++
 			var codeLines []string
 			for i < len(lines) && !strings.HasPrefix(strings.TrimSpace(lines[i]), "```") {
@@ -163,6 +163,33 @@ func parseBlocks(input string) []parsedBlock {
 		return []parsedBlock{{kind: blockParagraph, text: ""}}
 	}
 	return blocks
+}
+
+var codeLanguageAliases = map[string]string{
+	"ts":    "typescript",
+	"js":    "javascript",
+	"py":    "python",
+	"sh":    "bash",
+	"shell": "bash",
+	"zsh":   "bash",
+	"yml":   "yaml",
+	"md":    "markdown",
+	"rs":    "rust",
+	"c++":   "cpp",
+	"cs":    "csharp",
+}
+
+// normalizeCodeLanguage maps common short fence aliases (e.g. ts, js, py, sh, yml, md)
+// to canonical language names recognized by Tiptap's MoteCodeBlock selector.
+func normalizeCodeLanguage(raw string) string {
+	norm := strings.ToLower(strings.TrimSpace(raw))
+	if norm == "" {
+		return ""
+	}
+	if canonical, ok := codeLanguageAliases[norm]; ok {
+		return canonical
+	}
+	return norm
 }
 
 func parseHeadingLine(trimmed string) (int, string, bool) {
