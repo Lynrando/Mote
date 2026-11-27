@@ -27,14 +27,29 @@ vi.mock('mermaid', () => ({
     render: (id: string, src: string) => mockMermaidRender(id, src),
   },
 }));
-import { buildSlashMenuItems, filterSlashMenuItems } from './extensions/slashCommand';
+import {
+  buildSlashMenuItems,
+  filterSlashMenuItems,
+  insertTemplateBlocksAtPos,
+} from './extensions/slashCommand';
+import {
+  addColumnToList,
+  createColumnExtensions,
+  equalizeColumns,
+  insertColumns,
+  unwrapColumnsToSingleColumn,
+} from './extensions/columns';
+import { sanitizePastedHtml } from './extensions/pasteSanitizer';
 import {
   NoteLink,
   NoteLinkMentionPluginKey,
   NoteLinkWikiPluginKey,
+  buildHeadingMenuEntries,
   buildNoteLinkMenuEntries,
+  clearNoteHeadingsCache,
   filterLinkableNotes,
   parseWikiLinkRaw,
+  resolveHeadingModeTarget,
   resolveLinkableNote,
 } from './extensions/noteLink';
 import { createToggleExtensions } from './extensions/toggleHeading';
@@ -46,6 +61,7 @@ import {
   TEXT_COLOR_SWATCHES,
   type EditorContentChange,
   type LinkableNoteItem,
+  type NoteHeadingItem,
   type NoteLinkTarget,
   type UploadedBlobInfo,
 } from './types';
@@ -1038,11 +1054,19 @@ describe('NoteEditor (Native Tiptap ProseMirror JSON)', () => {
       getOnApplyTemplate: () => onApplyTemplate,
     });
 
-    // Verify all 5 required groups exist
+    // Verify all 7 required groups exist (including 布局 and 模板片段)
     const groups = Array.from(new Set(items.map((i) => i.group)));
-    expect(groups).toEqual(['基础块', '折叠标题', '公式与图表', '媒体与高级', '操作']);
+    expect(groups).toEqual([
+      '基础块',
+      '折叠标题',
+      '布局',
+      '公式与图表',
+      '媒体与高级',
+      '操作',
+      '模板片段',
+    ]);
 
-    // Verify fuzzy & pinyin search coverage for all new features
+    // Verify fuzzy & pinyin search coverage for all features (including multi-column & templates)
     expect(filterSlashMenuItems(items, 'h4')[0]?.id).toBe('heading4');
     expect(filterSlashMenuItems(items, 'th1')[0]?.id).toBe('toggleHeading1');
     expect(filterSlashMenuItems(items, 'th2')[0]?.id).toBe('toggleHeading2');
@@ -1050,6 +1074,13 @@ describe('NoteEditor (Native Tiptap ProseMirror JSON)', () => {
     expect(filterSlashMenuItems(items, 'th4')[0]?.id).toBe('toggleHeading4');
     expect(filterSlashMenuItems(items, 'toggle')[0]?.id).toBe('toggleBlock');
     expect(filterSlashMenuItems(items, 'zdbt')[0]?.id).toBe('toggleHeading1');
+    expect(filterSlashMenuItems(items, '2col')[0]?.id).toBe('columns2');
+    expect(filterSlashMenuItems(items, '2l')[0]?.id).toBe('columns2');
+    expect(filterSlashMenuItems(items, '3col')[0]?.id).toBe('columns3');
+    expect(filterSlashMenuItems(items, '3l')[0]?.id).toBe('columns3');
+    expect(filterSlashMenuItems(items, '4col')[0]?.id).toBe('columns4');
+    expect(filterSlashMenuItems(items, '4l')[0]?.id).toBe('columns4');
+    expect(filterSlashMenuItems(items, 'ml')[0]?.id).toBe('columns2');
     expect(filterSlashMenuItems(items, 'gs')[0]?.id).toBe('inlineMath');
     expect(filterSlashMenuItems(items, 'kjs')[0]?.id).toBe('blockMath');
     expect(filterSlashMenuItems(items, 'latex')[0]?.id).toBe('inlineMath');
@@ -1059,6 +1090,7 @@ describe('NoteEditor (Native Tiptap ProseMirror JSON)', () => {
     expect(filterSlashMenuItems(items, 'bg')[0]?.id).toBe('table');
     expect(filterSlashMenuItems(items, 'ts')[0]?.id).toBe('callout');
     expect(filterSlashMenuItems(items, 'mb')[0]?.id).toBe('template:tpl-1');
+    expect(filterSlashMenuItems(items, 'tpl')[0]?.id).toBe('template:tpl-1');
 
     // Verify shortcut hints
     expect(items.find((i) => i.id === 'heading4')?.shortcut).toBe('####');
@@ -1844,5 +1876,678 @@ describe('NoteEditor (Native Tiptap ProseMirror JSON)', () => {
     } finally {
       ed.destroy();
     }
+  });
+
+  it('supports Multi-Column Layout (2–4 cols): create, add column (max 4), drag resize with 15% floor, equalize, unwrap preserving all content, projection & Markdown', async () => {
+    // 1) Programmatic schema + commands verification
+    const ed = new Editor({
+      extensions: [StarterKit, ...createColumnExtensions()],
+      content: { type: 'doc', content: [{ type: 'paragraph' }] },
+    });
+
+    try {
+      expect(insertColumns(ed, 2)).toBe(true);
+      const doc2 = ed.getJSON() as JSONContent;
+      const colList = doc2.content?.[0];
+      expect(colList?.type).toBe('columnList');
+      expect(colList?.attrs?.columns).toBe(2);
+      expect(colList?.content).toHaveLength(2);
+      expect(colList?.content?.[0]?.attrs?.width).toBe(50);
+      expect(colList?.content?.[1]?.attrs?.width).toBe(50);
+
+      // Add columns up to 4; 5th attempt returns false
+      expect(addColumnToList(ed, 0)).toBe(true);
+      const doc3 = ed.getJSON() as JSONContent;
+      expect(doc3.content?.[0]?.attrs?.columns).toBe(3);
+      expect(doc3.content?.[0]?.content).toHaveLength(3);
+
+      expect(addColumnToList(ed, 0)).toBe(true);
+      const doc4 = ed.getJSON() as JSONContent;
+      expect(doc4.content?.[0]?.attrs?.columns).toBe(4);
+      expect(doc4.content?.[0]?.content).toHaveLength(4);
+      expect(doc4.content?.[0]?.content?.[0]?.attrs?.width).toBe(25);
+
+      expect(addColumnToList(ed, 0)).toBe(false);
+
+      // Equalize helper
+      expect(equalizeColumns(ed, 0)).toBe(true);
+      const docEq = ed.getJSON() as JSONContent;
+      expect(docEq.content?.[0]?.content?.map((c) => c.attrs?.width)).toEqual([
+        25, 25, 25, 25,
+      ]);
+
+      // Unwrap preserves all blocks from every column
+      ed.commands.setContent({
+        type: 'doc',
+        content: [
+          {
+            type: 'columnList',
+            attrs: { columns: 2 },
+            content: [
+              {
+                type: 'column',
+                attrs: { width: 40 },
+                content: [
+                  { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: '左栏标题' }] },
+                  { type: 'paragraph', content: [{ type: 'text', text: '左栏段落' }] },
+                ],
+              },
+              {
+                type: 'column',
+                attrs: { width: 60 },
+                content: [{ type: 'paragraph', content: [{ type: 'text', text: '右栏内容' }] }],
+              },
+            ],
+          },
+        ],
+      });
+
+      expect(unwrapColumnsToSingleColumn(ed, 0)).toBe(true);
+      const unwrapped = ed.getJSON() as JSONContent;
+      expect(unwrapped.content?.some((n) => n.type === 'columnList')).toBe(false);
+      const nonEmptyTypes = (unwrapped.content ?? [])
+        .filter((n) => n.type !== 'paragraph' || (n.content && n.content.length > 0))
+        .map((n) => n.type);
+      expect(nonEmptyTypes).toEqual(['heading', 'paragraph', 'paragraph']);
+      expect(ed.getText()).toContain('左栏标题');
+      expect(ed.getText()).toContain('左栏段落');
+      expect(ed.getText()).toContain('右栏内容');
+    } finally {
+      ed.destroy();
+    }
+
+    // 2) Full mounted NoteEditor interactive toolbar + drag resize + projection & Markdown export
+    const colDoc: JSONContent = {
+      type: 'doc',
+      content: [
+        {
+          type: 'columnList',
+          attrs: { columns: 2 },
+          content: [
+            {
+              type: 'column',
+              attrs: { width: 50 },
+              content: [
+                { type: 'paragraph', content: [{ type: 'text', text: '第一栏要点' }] },
+                {
+                  type: 'moteImage',
+                  attrs: { sha256: HASH_IMG_1, width: 320, height: 180, caption: '栏内配图' },
+                },
+              ],
+            },
+            {
+              type: 'column',
+              attrs: { width: 50 },
+              content: [{ type: 'paragraph', content: [{ type: 'text', text: '第二栏结论' }] }],
+            },
+          ],
+        },
+      ],
+    };
+
+    const changes: EditorContentChange[] = [];
+    const { container } = render(
+      <NoteEditor
+        noteId="note-columns-1"
+        initialContent={colDoc}
+        onContentChange={(c) => changes.push(c)}
+      />,
+    );
+
+    await waitFor(() => {
+      const colListEl = container.querySelector<HTMLElement>('[data-type="columnList"]');
+      expect(colListEl).not.toBeNull();
+      expect(colListEl?.getAttribute('data-columns')).toBe('2');
+    });
+
+    // Drag divider far right -> clamped so right column stays >= 15%
+    const divider = container.querySelector<HTMLElement>('[data-divider-index="0"]');
+    expect(divider).not.toBeNull();
+    fireEvent.mouseDown(divider!, { clientX: 300 });
+    fireEvent.mouseMove(document, { clientX: 900 });
+    fireEvent.mouseUp(document);
+
+    await waitFor(() => {
+      const latest = changes[changes.length - 1];
+      const latestCols = latest?.content_json.content?.[0]?.content ?? [];
+      expect(latestCols).toHaveLength(2);
+      expect(latestCols[0]?.attrs?.width).toBe(85);
+      expect(latestCols[1]?.attrs?.width).toBe(15);
+      // Projection traverses into columns for both text and CAS blobs
+      expect(latest?.plain_text).toContain('第一栏要点');
+      expect(latest?.plain_text).toContain('栏内配图');
+      expect(latest?.plain_text).toContain('第二栏结论');
+      expect(latest?.cover_blob_hash).toBe(HASH_IMG_1);
+      expect(latest?.blob_hashes).toContain(HASH_IMG_1);
+    });
+
+    // Click 均分宽度 -> back to 50 / 50
+    fireEvent.click(screen.getByRole('button', { name: '均分宽度' }));
+    await waitFor(() => {
+      const latest = changes[changes.length - 1];
+      const latestCols = latest?.content_json.content?.[0]?.content ?? [];
+      expect(latestCols[0]?.attrs?.width).toBe(50);
+      expect(latestCols[1]?.attrs?.width).toBe(50);
+    });
+
+    // Click + 加一栏 twice -> reaches 4 columns and disables button
+    fireEvent.click(screen.getByRole('button', { name: '加一栏' }));
+    fireEvent.click(screen.getByRole('button', { name: '加一栏' }));
+    await waitFor(() => {
+      expect(container.querySelector('[data-type="columnList"]')?.getAttribute('data-columns')).toBe(
+        '4',
+      );
+      expect((screen.getByRole('button', { name: '加一栏' }) as HTMLButtonElement).disabled).toBe(
+        true,
+      );
+    });
+
+    // Click 拆分为单栏 -> unwraps without losing content
+    fireEvent.click(screen.getByRole('button', { name: '拆分为单栏' }));
+    await waitFor(() => {
+      expect(container.querySelector('[data-type="columnList"]')).toBeNull();
+      expect(container.textContent).toContain('第一栏要点');
+      expect(container.textContent).toContain('第二栏结论');
+    });
+
+    // Markdown export preserves all column contents in order
+    const md = docToMarkdown(colDoc);
+    expect(md).toContain('第一栏要点');
+    expect(md).toContain(`![栏内配图](assets/${HASH_IMG_1})`);
+    expect(md).toContain('第二栏结论');
+  });
+
+  it('supports [[note# secondary heading autocomplete with same-folder priority, caching, level badges, filtering, and anchor insertion', async () => {
+    clearNoteHeadingsCache();
+
+    const notes: LinkableNoteItem[] = [
+      {
+        id: 'note-storage-other',
+        title: '本地存储设计',
+        excerpt: '旧版备份',
+        folderId: 'f-archive',
+        folderPath: '归档',
+        updatedAt: 5000,
+      },
+      {
+        id: 'note-storage-same',
+        title: '本地存储设计',
+        excerpt: 'SQLite + CAS 核心方案',
+        folderId: 'f-arch',
+        folderPath: '架构',
+        updatedAt: 2000,
+      },
+    ];
+
+    const headingsByNote: Record<string, NoteHeadingItem[]> = {
+      'note-storage-same': [
+        { text: '架构总览', level: 1, kind: 'heading' },
+        { text: '索引协议与反链', level: 2, kind: 'toggleHeading' },
+        { text: 'CAS 附件存储', level: 3, kind: 'heading' },
+      ],
+      'note-storage-other': [{ text: '归档说明', level: 2, kind: 'heading' }],
+    };
+
+    const fetchNoteHeadings = vi.fn(async (id: string) => headingsByNote[id] ?? []);
+
+    // Pure helpers check: same-folder wins without folder hint; folder hint overrides cleanly
+    expect(resolveHeadingModeTarget('本地存储设计#索', notes, 'f-arch')?.targetNote.id).toBe(
+      'note-storage-same',
+    );
+    expect(resolveHeadingModeTarget('归档/本地存储设计#', notes, 'f-arch')?.targetNote.id).toBe(
+      'note-storage-other',
+    );
+    const filteredEntries = buildHeadingMenuEntries(
+      notes[1]!,
+      headingsByNote['note-storage-same']!,
+      '索引',
+    );
+    expect(filteredEntries).toHaveLength(1);
+
+    const ed = new Editor({
+      extensions: [
+        StarterKit,
+        NoteLink.configure({
+          getNoteId: () => 'host-note',
+          getLinkableNotes: () => notes,
+          getCurrentFolderId: () => 'f-arch',
+          getOnOpenNoteLink: () => undefined,
+          getOnCreateAndLinkNote: () => undefined,
+          getFetchNoteHeadings: () => fetchNoteHeadings,
+        }),
+      ],
+      content: { type: 'doc', content: [{ type: 'paragraph' }] },
+    });
+
+    const mounted = render(<EditorContent editor={ed} />);
+
+    try {
+      // Typing `[[本地存储设计#` enters secondary heading list and fetches headings once
+      act(() => {
+        ed.commands.insertContent('参考 [[本地存储设计#');
+      });
+
+      const headingListbox = await screen.findByRole('listbox', { name: '跳转到标题菜单' });
+      expect(headingListbox.textContent).toContain('跳转到标题');
+
+      await waitFor(() => {
+        expect(fetchNoteHeadings).toHaveBeenCalledTimes(1);
+        expect(fetchNoteHeadings).toHaveBeenCalledWith('note-storage-same');
+        expect(screen.getByRole('option', { name: /架构总览/ })).toBeTruthy();
+        expect(screen.getByRole('option', { name: /索引协议与反链/ })).toBeTruthy();
+      });
+
+      // Toggle heading renders `▸ H2` micro-badge; normal heading renders `H1`
+      const toggleOption = screen.getByRole('option', { name: /索引协议与反链/ });
+      expect(toggleOption.textContent).toContain('▸ H2');
+      expect(toggleOption.getAttribute('data-heading-kind')).toBe('toggleHeading');
+
+      // Typing filter keyword `索` filters via in-memory cache (NO second network call!)
+      act(() => {
+        ed.commands.insertContent('索');
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByRole('option', { name: /架构总览/ })).toBeNull();
+        expect(screen.getByRole('option', { name: /索引协议与反链/ })).toBeTruthy();
+      });
+      expect(fetchNoteHeadings).toHaveBeenCalledTimes(1);
+
+      // Selecting the heading inserts precise anchor `noteLink` with targetId + label + heading
+      fireEvent.click(screen.getByRole('option', { name: /索引协议与反链/ }));
+
+      await waitFor(() => {
+        const inlineNodes = (ed.getJSON().content?.[0]?.content ?? []) as JSONContent[];
+        const inserted = inlineNodes.find((n) => n.type === 'noteLink');
+        expect(inserted?.attrs).toEqual({
+          targetId: 'note-storage-same',
+          label: '本地存储设计',
+          heading: '索引协议与反链',
+          trigger: 'wikilink',
+        });
+      });
+    } finally {
+      mounted.unmount();
+      ed.destroy();
+    }
+  });
+
+  it('renders right-edge Floating Tick-Mark TOC for >=2 headings (hidden in compact/showToc=false), expands on hover, and auto-expands collapsed toggle headings on click', async () => {
+    const scrollIntoViewMock = vi.fn();
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
+
+    try {
+      const singleHeadingDoc: JSONContent = {
+        type: 'doc',
+        content: [
+          { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: '唯一标题' }] },
+        ],
+      };
+
+      const multiHeadingDoc: JSONContent = {
+        type: 'doc',
+        content: [
+          { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: '引言概述' }] },
+          { type: 'paragraph', content: [{ type: 'text', text: '背景介绍' }] },
+          {
+            type: 'toggleHeading',
+            attrs: { level: 2, open: false },
+            content: [
+              { type: 'toggleHeadingSummary', content: [{ type: 'text', text: '折叠架构细节' }] },
+              {
+                type: 'toggleHeadingContent',
+                content: [
+                  {
+                    type: 'heading',
+                    attrs: { level: 3 },
+                    content: [{ type: 'text', text: '深层索引节点' }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+
+      // < 2 headings -> TOC hidden
+      const { rerender, container } = render(
+        <NoteEditor noteId="toc-1" initialContent={singleHeadingDoc} />,
+      );
+      expect(screen.queryByTestId('floating-toc')).toBeNull();
+
+      // compact mode -> TOC auto-disabled even with >= 2 headings
+      rerender(<NoteEditor noteId="toc-2" initialContent={multiHeadingDoc} compact />);
+      expect(screen.queryByTestId('floating-toc')).toBeNull();
+
+      // showToc={false} -> TOC hidden
+      rerender(<NoteEditor noteId="toc-3" initialContent={multiHeadingDoc} showToc={false} />);
+      expect(screen.queryByTestId('floating-toc')).toBeNull();
+
+      // Full mode with >= 2 headings -> renders tick marks
+      rerender(<NoteEditor noteId="toc-4" initialContent={multiHeadingDoc} />);
+      const tocNav = await screen.findByTestId('floating-toc');
+      const ticks = tocNav.querySelectorAll('.mote-floating-toc-tick');
+      expect(ticks).toHaveLength(3);
+      expect(ticks[0]?.getAttribute('data-level')).toBe('1');
+      expect(ticks[1]?.getAttribute('data-level')).toBe('2');
+      expect(ticks[1]?.getAttribute('data-collapsed')).toBe('true');
+
+      // Hover opens expanded TOC card listing all headings with collapsed indicator
+      fireEvent.mouseEnter(tocNav);
+      const card = await screen.findByTestId('floating-toc-card');
+      expect(card.textContent).toContain('引言概述');
+      expect(card.textContent).toContain('折叠架构细节');
+      expect(card.textContent).toContain('深层索引节点');
+
+      const collapsedBtn = card.querySelector<HTMLButtonElement>('[data-collapsed="true"]');
+      expect(collapsedBtn).not.toBeNull();
+
+      // Clicking the collapsed toggle heading auto-expands it, smooth-scrolls, and pulses highlight
+      fireEvent.click(collapsedBtn!);
+      await waitFor(() => {
+        expect(container.querySelector('[data-type="toggleHeading"]')?.getAttribute('data-open')).toBe(
+          'true',
+        );
+        expect(scrollIntoViewMock).toHaveBeenCalledWith({
+          behavior: 'smooth',
+          block: 'center',
+        });
+        expect(
+          container
+            .querySelector('[data-type="toggleHeadingSummary"]')
+            ?.classList.contains('mote-heading-anchor-highlight'),
+        ).toBe(true);
+      });
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+    }
+  });
+
+  it('supports in-document Find & Replace (⌘F / ⌘⌥F): highlights matches, auto-expands collapsed toggles on hit, case/regex toggles, single/all replace, and Esc close', async () => {
+    const scrollIntoViewMock = vi.fn();
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
+
+    try {
+      const docWithCollapsedMatch: JSONContent = {
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: 'Mote 本地优先，mote 速度极快。' }] },
+          {
+            type: 'toggleBlock',
+            attrs: { open: false },
+            content: [
+              { type: 'toggleHeadingSummary', content: [{ type: 'text', text: '隐藏备注' }] },
+              {
+                type: 'toggleHeadingContent',
+                content: [
+                  {
+                    type: 'paragraph',
+                    content: [{ type: 'text', text: '折叠里的 MOTE 关键词' }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+
+      const onEscape = vi.fn();
+      const { container } = render(
+        <NoteEditor
+          noteId="find-1"
+          initialContent={docWithCollapsedMatch}
+          onEscape={onEscape}
+        />,
+      );
+
+      const pm = container.querySelector<HTMLElement>('.mote-prosemirror')!;
+
+      // ⌘F opens Find bar
+      fireEvent.keyDown(pm, { key: 'f', metaKey: true });
+      const findBar = await screen.findByTestId('find-replace-bar');
+      expect(findBar).toBeTruthy();
+      expect(screen.queryByTestId('find-replace-row')).toBeNull();
+
+      // Search 'mote' (case-insensitive default -> 3 matches)
+      const findInput = screen.getByLabelText('查找内容');
+      fireEvent.change(findInput, { target: { value: 'mote' } });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('find-match-count').textContent).toBe('1 / 3');
+        expect(container.querySelectorAll('.mote-find-match')).toHaveLength(3);
+        expect(container.querySelectorAll('.mote-find-match.is-active')).toHaveLength(1);
+      });
+
+      // Toggle case-sensitive -> only 1 exact lowercase 'mote'
+      fireEvent.click(screen.getByRole('button', { name: '区分大小写' }));
+      await waitFor(() => {
+        expect(screen.getByTestId('find-match-count').textContent).toBe('1 / 1');
+      });
+
+      // Turn case-sensitive back off -> 3 matches again, navigate with Enter to 3rd match inside collapsed toggleBlock!
+      fireEvent.click(screen.getByRole('button', { name: '区分大小写' }));
+      await waitFor(() => {
+        expect(screen.getByTestId('find-match-count').textContent).toBe('1 / 3');
+      });
+
+      fireEvent.keyDown(findInput, { key: 'Enter' });
+      expect(screen.getByTestId('find-match-count').textContent).toBe('2 / 3');
+
+      fireEvent.keyDown(findInput, { key: 'Enter' });
+      await waitFor(() => {
+        expect(screen.getByTestId('find-match-count').textContent).toBe('3 / 3');
+        // Collapsed toggleBlock containing match #3 is automatically expanded!
+        expect(container.querySelector('[data-type="toggleBlock"]')?.getAttribute('data-open')).toBe(
+          'true',
+        );
+      });
+
+      // Regex mode + invalid regex gracefully shows error
+      fireEvent.click(screen.getByRole('button', { name: '使用正则表达式' }));
+      fireEvent.change(findInput, { target: { value: '[unclosed' } });
+      await waitFor(() => {
+        expect(screen.getByTestId('find-match-count').textContent).toBe('正则有误');
+      });
+      // Valid regex matches 'Mote' / 'mote' / 'MOTE'
+      fireEvent.change(findInput, { target: { value: 'mote' } });
+      await waitFor(() => {
+        expect(screen.getByTestId('find-match-count').textContent).toBe('1 / 3');
+      });
+
+      // ⌘⌥F expands Replace row
+      fireEvent.keyDown(pm, { key: 'f', metaKey: true, altKey: true });
+      await screen.findByTestId('find-replace-row');
+
+      const replaceInput = screen.getByLabelText('替换为');
+      fireEvent.change(replaceInput, { target: { value: 'QuietNotes' } });
+
+      // Single replace replaces match #1, leaving 2 matches
+      fireEvent.click(screen.getByRole('button', { name: '替换当前' }));
+      await waitFor(() => {
+        expect(pm.textContent).toContain('QuietNotes 本地优先');
+        expect(screen.getByTestId('find-match-count').textContent).toBe('1 / 2');
+      });
+
+      // Replace All replaces remaining 2 occurrences
+      fireEvent.click(screen.getByRole('button', { name: '全部替换' }));
+      await waitFor(() => {
+        expect(pm.textContent).toContain('QuietNotes 本地优先，QuietNotes 速度极快。');
+        expect(pm.textContent).toContain('折叠里的 QuietNotes 关键词');
+        expect(screen.getByTestId('find-match-count').textContent).toBe('0 / 0');
+      });
+
+      // Esc closes Find bar, clears decorations, and does NOT bubble to parent onEscape
+      fireEvent.keyDown(findInput, { key: 'Escape' });
+      await waitFor(() => {
+        expect(screen.queryByTestId('find-replace-bar')).toBeNull();
+        expect(container.querySelectorAll('.mote-find-match')).toHaveLength(0);
+      });
+      expect(onEscape).not.toHaveBeenCalled();
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+    }
+  });
+
+  it('inserts expanded template blocks in place via slash menu without overwriting existing note content', async () => {
+    const onInsertTemplate = vi.fn(async (_id: string) => ({
+      type: 'doc',
+      content: [
+        { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: '2026-11-27 议程' }] },
+        { type: 'paragraph', content: [{ type: 'text', text: '结论与待办' }] },
+      ],
+    }));
+
+    const items = buildSlashMenuItems({
+      getNoteId: () => 'note-tpl-insert',
+      getOnSlashCommand: () => undefined,
+      getOnPickFile: () => undefined,
+      getTemplates: () => [
+        { id: 'tpl-meeting', name: '会议纪要', icon: '📝', description: '插入议程与待办' },
+      ],
+      getOnInsertTemplate: () => onInsertTemplate,
+    });
+
+    const tplItem = items.find((i) => i.id === 'template:tpl-meeting');
+    expect(tplItem?.group).toBe('模板片段');
+
+    const ed = new Editor({
+      extensions: [StarterKit],
+      content: {
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: '保留的已有前文' }] },
+          { type: 'paragraph', content: [{ type: 'text', text: '/mb' }] },
+          { type: 'paragraph', content: [{ type: 'text', text: '保留的已有后文' }] },
+        ],
+      },
+    });
+
+    try {
+      // Position range covering `/mb` inside the 2nd paragraph
+      const secondParaStart = 1 + '保留的已有前文'.length + 2;
+      tplItem!.action({
+        editor: ed,
+        range: { from: secondParaStart, to: secondParaStart + 3 },
+        query: 'mb',
+      });
+
+      await waitFor(() => {
+        expect(onInsertTemplate).toHaveBeenCalledWith('tpl-meeting');
+        const json = ed.getJSON();
+        expect(json.content?.map((n) => n.type)).toEqual([
+          'paragraph',
+          'heading',
+          'paragraph',
+          'paragraph',
+        ]);
+        expect(ed.getText()).toContain('保留的已有前文');
+        expect(ed.getText()).toContain('2026-11-27 议程');
+        expect(ed.getText()).toContain('结论与待办');
+        expect(ed.getText()).toContain('保留的已有后文');
+      });
+
+      // Also test pure insertTemplateBlocksAtPos safety on null input
+      expect(insertTemplateBlocksAtPos(ed, null)).toBe(false);
+    } finally {
+      ed.destroy();
+    }
+  });
+
+  it('sanitizes dirty Feishu/Notion/Web pasted HTML and auto-localizes pasted external http(s) images into CAS moteImage nodes', async () => {
+    // 1) Pure sanitizer check
+    const dirtyHtml = `
+      <div class="notion-page-content" style="background-color: rgb(255, 255, 255); font-family: 'PingFang SC'; font-size: 15px; line-height: 2.2;">
+        <h2 style="font-family: Arial; color: rgb(31, 35, 41); background-color: #f5f5f5;">清洗后的标题</h2>
+        <p style="line-height: 28px; background-color: #ffffff;">
+          <span style="font-weight: 700; font-size: 20px; color: #000000;">加粗文字</span>
+          <span style="color: #d44c47; background-color: #fafafa;">保留朱红色</span>
+          <a href="https://mote.local/docs" style="font-family: monospace;">安全链接</a>
+          <a href="javascript:alert(1)">危险链接</a>
+        </p>
+        <ul>
+          <li><input type="checkbox" checked />已完成待办</li>
+        </ul>
+        <script>window.__xss = 1;</script>
+      </div>
+    `;
+
+    const { html: cleaned } = sanitizePastedHtml(dirtyHtml);
+    expect(cleaned).not.toContain('background-color');
+    expect(cleaned).not.toContain('font-family');
+    expect(cleaned).not.toContain('font-size');
+    expect(cleaned).not.toContain('line-height');
+    expect(cleaned).not.toContain('javascript:');
+    expect(cleaned).not.toContain('<script');
+    expect(cleaned).toContain('<h2>清洗后的标题</h2>');
+    expect(cleaned).toContain('<strong>加粗文字</strong>');
+    expect(cleaned).toContain('color: #d44c47');
+    expect(cleaned).toContain('href="https://mote.local/docs"');
+    expect(cleaned).toContain('data-type="taskList"');
+    expect(cleaned).toContain('data-checked="true"');
+
+    // 2) Live NoteEditor HTML paste with external https:// image -> auto-localized to CAS moteImage
+    const onFetchExternalImage = vi.fn(
+      async (_url: string): Promise<UploadedBlobInfo> => ({
+        sha256: HASH_IMG_2,
+        objectUrl: 'blob:http://localhost/localized-img',
+        mimeType: 'image/png',
+        sizeBytes: 4096,
+        width: 640,
+        height: 360,
+      }),
+    );
+
+    const changes: EditorContentChange[] = [];
+    const { container } = render(
+      <NoteEditor
+        noteId="note-paste-sanitize"
+        initialContent={{ type: 'doc', content: [{ type: 'paragraph' }] }}
+        onFetchExternalImage={onFetchExternalImage}
+        onContentChange={(c) => changes.push(c)}
+      />,
+    );
+
+    const pm = container.querySelector<HTMLElement>('.mote-prosemirror[contenteditable="true"]')!;
+    const htmlWithExternalImg = `
+      <p style="font-family: Comic Sans; background-color: #eee;">前文介绍</p>
+      <img src="https://cdn.example.com/arch-diagram.png" alt="系统架构图" />
+      <p style="font-size: 24px; line-height: 3;">后文总结</p>
+    `;
+
+    const pasteEvt = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(pasteEvt, 'clipboardData', {
+      value: {
+        getData: (type: string) => (type === 'text/html' ? htmlWithExternalImg : ''),
+        types: ['text/html'],
+        files: [],
+        items: [],
+      },
+    });
+
+    act(() => {
+      pm.dispatchEvent(pasteEvt);
+    });
+
+    await waitFor(() => {
+      expect(onFetchExternalImage).toHaveBeenCalledTimes(1);
+      expect(onFetchExternalImage).toHaveBeenCalledWith(
+        'https://cdn.example.com/arch-diagram.png',
+      );
+      const imgBlock = container.querySelector('[data-type="mote-image"]');
+      expect(imgBlock?.getAttribute('data-sha256')).toBe(HASH_IMG_2);
+    });
+
+    await waitFor(() => {
+      const latest = changes[changes.length - 1];
+      expect(latest?.plain_text).toContain('前文介绍');
+      expect(latest?.plain_text).toContain('系统架构图');
+      expect(latest?.plain_text).toContain('后文总结');
+      expect(latest?.cover_blob_hash).toBe(HASH_IMG_2);
+      expect(latest?.blob_hashes).toEqual([HASH_IMG_2]);
+      // Ensure NO external URL leaked into persisted content_json
+      expect(JSON.stringify(latest?.content_json)).not.toContain('cdn.example.com');
+    });
   });
 });
