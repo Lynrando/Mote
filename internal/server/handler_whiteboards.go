@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -134,6 +135,66 @@ func (s *Server) handleRestoreWhiteboard(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	wb, err := s.noteOps.RestoreWhiteboard(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, wb)
+}
+
+func (s *Server) handleAttachNoteToWhiteboard(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	var req struct {
+		NoteID      string   `json:"note_id"`
+		NoteIDCamel string   `json:"noteId"`
+		X           *float64 `json:"x"`
+		Y           *float64 `json:"y"`
+		DisplayMode string   `json:"display_mode"`
+		ModeCamel   string   `json:"displayMode"`
+		Mode        string   `json:"mode"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	noteID := strings.TrimSpace(req.NoteID)
+	if noteID == "" {
+		noteID = strings.TrimSpace(req.NoteIDCamel)
+	}
+	mode := strings.TrimSpace(req.DisplayMode)
+	if mode == "" {
+		mode = strings.TrimSpace(req.ModeCamel)
+	}
+	if mode == "" {
+		mode = strings.TrimSpace(req.Mode)
+	}
+
+	wb, err := s.noteOps.AttachNoteToWhiteboard(r.Context(), r.PathValue("id"), noteops.AttachNoteToWhiteboardInput{
+		NoteID:      noteID,
+		X:           req.X,
+		Y:           req.Y,
+		DisplayMode: mode,
+	})
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, wb)
+}
+
+func (s *Server) handleDetachNoteFromWhiteboard(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	noteID := r.PathValue("noteId")
+	if decoded, err := url.PathUnescape(noteID); err == nil {
+		noteID = decoded
+	}
+	wb, err := s.noteOps.DetachNoteFromWhiteboard(r.Context(), r.PathValue("id"), noteID)
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return
