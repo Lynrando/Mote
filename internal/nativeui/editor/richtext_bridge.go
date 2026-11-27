@@ -15,11 +15,12 @@ import (
 )
 
 const (
-	noteLinkScheme   = "mote-notelink:"
-	inlineMathScheme = "mote-inlinemath:"
-	noteLinkTagRes   = "nl:res:"
-	noteLinkTagUnres = "nl:unres:"
-	inlineMathTag    = "im:"
+	noteLinkScheme       = "mote-notelink:"
+	inlineMathScheme     = "mote-inlinemath:"
+	noteLinkTagRes       = "nl:res:"
+	noteLinkTagUnres     = "nl:unres:"
+	inlineMathTag        = "im:"
+	noteLinkIconPadStart = float32(15)
 )
 
 // inlineRegistry preserves rich metadata (noteLink attrs, inlineMath latex, extra mark attrs,
@@ -478,8 +479,16 @@ func noteLinkDisplayLabel(attrs map[string]any) string {
 	return label
 }
 
-// StyleNoteLinkSpan styles a richtext Tag span for [[wikilink]] / @mention pills and
-// suppresses link underlines on inlineMath attachments.
+func unresolvedNoteLinkColors(dark bool) (fg ui.Color, deco ui.Color) {
+	if dark {
+		return ui.Hex("#7da0d6"), ui.RGBA(125, 160, 214, 0.50)
+	}
+	return ui.Hex("#5e7eb5"), ui.RGBA(94, 126, 181, 0.50)
+}
+
+// StyleNoteLinkSpan styles a richtext Tag span for Quiet.md inline [[wikilink]] / @mention links
+// (clean blue link text with reserved leading room for a micro doc/whiteboard icon, zero heavy pill fill)
+// and suppresses link underlines on inlineMath attachments.
 func StyleNoteLinkSpan(tag string, s *ui.Span, p theme.Palette) {
 	switch {
 	case strings.HasPrefix(tag, inlineMathTag):
@@ -489,24 +498,24 @@ func StyleNoteLinkSpan(tag string, s *ui.Span, p theme.Palette) {
 		s.Background = ui.Transparent
 	case strings.HasPrefix(tag, noteLinkTagRes):
 		s.Underline = false
+		s.DottedUnderline = false
 		s.Color = p.Link
-		if p.Dark {
-			s.Background = ui.RGBA(91, 143, 249, 0.16)
-		} else {
-			s.Background = ui.RGBA(47, 111, 237, 0.09)
-		}
-		s.Radius = 4
-		s.PaddingX = 5
-		s.PaddingY = 1
+		s.Background = ui.Transparent
+		s.Radius = 0
+		s.PaddingX = 1
+		s.PaddingY = 0
+		s.PaddingStart = noteLinkIconPadStart
 	case strings.HasPrefix(tag, noteLinkTagUnres):
+		fg, deco := unresolvedNoteLinkColors(p.Dark)
 		s.Underline = false
 		s.DottedUnderline = true
-		s.DecorationColor = p.BorderStrong
-		s.Color = p.TextSecondary
-		s.Background = p.BgSubtle
-		s.Radius = 4
-		s.PaddingX = 5
-		s.PaddingY = 1
+		s.DecorationColor = deco
+		s.Color = fg
+		s.Background = ui.Transparent
+		s.Radius = 0
+		s.PaddingX = 1
+		s.PaddingY = 0
+		s.PaddingStart = noteLinkIconPadStart
 	}
 }
 

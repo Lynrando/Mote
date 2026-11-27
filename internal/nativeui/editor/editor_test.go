@@ -1328,3 +1328,102 @@ func TestSlashMenuClickBlankPaperFocusAndNoCrossFrameElementPanic(t *testing.T) 
 		t.Fatalf("expected noteLink in JSON after clicking link menu item, got %s", string(ed.GetDocumentJSON()))
 	}
 }
+
+func TestQuietEditorInlineLinkStyleLeftTOCBlockHandleAndBackspaceToTitle(t *testing.T) {
+	// 1. Verify Quiet.md inline noteLink styling: crisp blue link text with reserved icon PaddingStart and ZERO heavy pill background.
+	for _, dark := range []bool{false, true} {
+		p := theme.PaletteFor(dark)
+		res := ui.Span{}
+		StyleNoteLinkSpan(noteLinkTagRes+"nl_1", &res, p)
+		if res.Background != ui.Transparent {
+			t.Fatalf("dark=%v: resolved noteLink must have transparent background (no heavy pill), got %+v", dark, res.Background)
+		}
+		if res.Color != p.Link {
+			t.Fatalf("dark=%v: resolved noteLink color = %+v, want pal.Link %+v", dark, res.Color, p.Link)
+		}
+		if res.PaddingStart < 12 {
+			t.Fatalf("dark=%v: resolved noteLink PaddingStart=%v too small for leading micro icon", dark, res.PaddingStart)
+		}
+
+		unres := ui.Span{}
+		StyleNoteLinkSpan(noteLinkTagUnres+"nl_2", &unres, p)
+		if unres.Background != ui.Transparent || !unres.DottedUnderline || unres.PaddingStart < 12 {
+			t.Fatalf("dark=%v: unresolved noteLink should have transparent bg, dotted underline, and icon PaddingStart: %+v", dark, unres)
+		}
+	}
+
+	// 2. Verify Backspace at offset 0 of the very first top-level paragraph invokes SetOnBackspaceAtStart callback.
+	backToTitleHits := 0
+	ed := New(contracts.BlockEditorDeps{})
+	ed.SetOnBackspaceAtStart(func() {
+		backToTitleHits++
+	})
+	doc := &DocumentAST{
+		Blocks: []*BlockNode{
+			NewParagraphBlock("第一段正文"),
+			NewHeadingBlock(1, "一级大纲标题"),
+			NewToggleHeadingBlock(2, "可折叠二级章节", false),
+		},
+	}
+	ed.SetDocument("n_quiet", EncodeDocument(doc))
+	props := contracts.BlockEditorProps{
+		NoteID:     "n_quiet",
+		ShowTOC:    true,
+		PaperWidth: theme.WidthStandard,
+	}
+
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		theme.Apply(c, theme.ThemeDark)
+		ed.Render(c, props)
+	}, 1120, 760, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	// Focus first paragraph with caret at 0 and press Backspace.
+	firstID := ed.doc.Blocks[0].ID
+	if st, ok := ed.richStates[firstID]; ok {
+		st.doc.SetSelection(0, 0)
+	}
+	ed.focusedBlockID = firstID
+	ed.requestFocusBlockID = firstID
+	tt.Frame()
+	tt.Key(0, ui.KeyBackspace)
+	tt.Frame()
+	if backToTitleHits != 1 {
+		t.Fatalf("expected Backspace at offset 0 of first paragraph to invoke OnBackspaceAtStart once, got %d", backToTitleHits)
+	}
+
+	// 3. Verify left-edge ≡ outline trigger exists near left margin, opens on click, and expands collapsed Toggle H2!
+	tocNode, ok := tt.Access("文档大纲")
+	if !ok {
+		t.Fatalf("expected left-edge '文档大纲' trigger button to render")
+	}
+	if tocNode.Bounds.X > 48 {
+		t.Fatalf("expected '文档大纲' trigger anchored on left edge (X<=48), got X=%v", tocNode.Bounds.X)
+	}
+	if err := tt.Click("文档大纲"); err != nil {
+		t.Fatalf("click '文档大纲' failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("目录大纲") || !tt.HasText("可折叠二级章节") {
+		t.Fatalf("expected clicking ≡ trigger to open outline card with headings, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("可折叠二级章节"); err != nil {
+		t.Fatalf("click outline heading '可折叠二级章节' failed: %v", err)
+	}
+	tt.Frame()
+	if !ed.doc.Blocks[2].IsToggleOpen() {
+		t.Fatalf("expected clicking collapsed Toggle H2 in left outline to auto-expand it")
+	}
+
+	// 4. Verify [Type ::] floating block handle renders on focused paragraph ("T") and opens block menu with KeepFocus!
+	if !tt.HasText("T") {
+		t.Fatalf("expected focused paragraph's [T ::] handle badge 'T' to render, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("块操作手柄"); err != nil {
+		t.Fatalf("click [T ::] block handle failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("转换为") || !tt.HasText("复制块") {
+		t.Fatalf("expected clicking [T ::] handle to open block action menu, texts=%v", tt.Texts())
+	}
+}
