@@ -16,8 +16,9 @@ type Store interface {
 	Ping(ctx context.Context) error
 	WithTx(ctx context.Context, fn func(tx Tx) error) error
 
-	// Ensure built-in global Tags property exists.
+	// Ensure built-in global Tags property and initial default templates exist.
 	EnsureBuiltinTagsProperty(ctx context.Context, nowMs int64) error
+	EnsureBuiltinTemplates(ctx context.Context, nowMs int64) error
 
 	// Folders
 	ListFolders(ctx context.Context) ([]model.Folder, error)
@@ -46,6 +47,10 @@ type Store interface {
 	// Blobs
 	GetBlob(ctx context.Context, sha256 string) (*model.Blob, error)
 	ListBlobs(ctx context.Context) ([]model.Blob, error)
+
+	// Templates
+	ListTemplates(ctx context.Context) ([]model.Template, error)
+	GetTemplate(ctx context.Context, id string) (*model.Template, error)
 }
 
 // Tx represents a single immediate write transaction on SQLite.
@@ -89,4 +94,10 @@ type Tx interface {
 	// Blobs
 	GetBlob(ctx context.Context, sha256 string) (*model.Blob, error)
 	UpsertBlob(ctx context.Context, b model.Blob) error
+
+	// Templates
+	ListTemplates(ctx context.Context) ([]model.Template, error)
+	GetTemplate(ctx context.Context, id string) (*model.Template, error)
+	UpsertTemplate(ctx context.Context, tpl model.Template) error
+	DeleteTemplateRow(ctx context.Context, id string) error
 }

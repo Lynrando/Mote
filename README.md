@@ -60,6 +60,11 @@ mote folder ls [--json]
 mote folder create "Backend" --parent "Work" --icon "💻"
 mote folder rm "Work/Backend"               # Non-cascading soft delete
 
+# Templates (list built-in/custom templates & instantiate with {{date}}/{{time}}/{{datetime}}/{{weekday}})
+mote template ls [--scope note|database|any] [--json]
+mote add --template "会议纪要" --folder "Work/Meetings" --tag sync
+mote add --template "技术方案" --db --title "缓存架构方案"
+
 # Export full workspace (Markdown + YAML Frontmatter + assets/) to .zip
 mote export --out ./mote-backup.zip
 ```
@@ -67,19 +72,20 @@ mote export --out ./mote-backup.zip
 ## REST API & SSE Overview
 
 - `GET /healthz` / `GET /readyz` / `GET /api/v1/meta`
-- `GET /api/v1/workspace` — fast workspace snapshot (folders, database, properties, views, note summaries, tags)
+- `GET /api/v1/workspace` — fast workspace snapshot (folders, database, properties, views, note summaries, tags, templates)
 - `GET / POST /api/v1/notes`, `GET / PATCH / DELETE /api/v1/notes/{id}`, `POST /api/v1/notes/{id}/append`, `POST /api/v1/notes/{id}/restore`, `GET /api/v1/notes/{id}/export/md`
 - `GET / POST /api/v1/folders`, `PATCH / DELETE /api/v1/folders/{id}`, `POST /api/v1/folders/{id}/restore`
 - `POST /api/v1/database/enable`, `PATCH / DELETE /api/v1/database`
 - `POST /api/v1/properties`, `PATCH / DELETE /api/v1/properties/{id}`, `PUT / DELETE /api/v1/notes/{id}/properties/{propId}`
 - `POST /api/v1/views`, `PATCH / DELETE /api/v1/views/{id}`
+- `GET / POST /api/v1/templates`, `GET / PATCH / DELETE /api/v1/templates/{id}`, `POST /api/v1/templates/{id}/instantiate`
 - `GET /api/v1/search?q=&limit=`, `GET /api/v1/tags`, `GET /api/v1/export/zip`
 - `POST /api/v1/blobs` (multipart `file` or raw binary), `GET /api/v1/blobs/{sha256}` (`Range`, `immutable`, `?thumb=w400|w800`)
-- `GET /api/v1/events` — Server-Sent Events (`event: change`)
+- `GET /api/v1/events` — Server-Sent Events (`event: change`, including `entity: "template"`)
 
 ## MCP Integration (AI Assistants & Agents)
 
-Mote exposes a standards-compliant **Model Context Protocol (2025-03-26 / 2025-06-18)** server with **10 tools** (`search_notes`, `list_notes`, `get_note`, `create_note`, `append_note`, `update_note_meta`, `delete_note`, `list_folders`, `create_folder`, `list_tags`) and **4 resource endpoints** (`mote://notes/recent`, `mote://folders`, `mote://tags`, `mote://notes/{id}`).
+Mote exposes a standards-compliant **Model Context Protocol (2025-03-26 / 2025-06-18)** server with **12 tools** (`search_notes`, `list_notes`, `get_note`, `create_note`, `append_note`, `update_note_meta`, `delete_note`, `list_folders`, `create_folder`, `list_tags`, `list_templates`, `create_note_from_template`) and **4 resource endpoints** (`mote://notes/recent`, `mote://folders`, `mote://tags`, `mote://notes/{id}`).
 
 ### Streamable HTTP (`/mcp`)
 

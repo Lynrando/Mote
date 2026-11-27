@@ -138,6 +138,14 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("PATCH /api/v1/views/{id}", s.handleUpdateView)
 	mux.HandleFunc("DELETE /api/v1/views/{id}", s.handleDeleteView)
 
+	// Templates
+	mux.HandleFunc("GET /api/v1/templates", s.handleListTemplates)
+	mux.HandleFunc("POST /api/v1/templates", s.handleCreateTemplate)
+	mux.HandleFunc("GET /api/v1/templates/{id}", s.handleGetTemplate)
+	mux.HandleFunc("PATCH /api/v1/templates/{id}", s.handleUpdateTemplate)
+	mux.HandleFunc("DELETE /api/v1/templates/{id}", s.handleDeleteTemplate)
+	mux.HandleFunc("POST /api/v1/templates/{id}/instantiate", s.handleInstantiateTemplate)
+
 	// Search, tags & full-workspace zip export
 	mux.HandleFunc("GET /api/v1/search", s.handleSearch)
 	mux.HandleFunc("GET /api/v1/tags", s.handleListTags)

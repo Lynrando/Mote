@@ -49,7 +49,7 @@ func DefaultRunner() *Runner {
 // IsCLISubcommand reports whether cmd is a user-facing note/MCP CLI subcommand.
 func IsCLISubcommand(cmd string) bool {
 	switch cmd {
-	case "add", "append", "ls", "show", "search", "mv", "tag", "pin", "unpin", "rm", "restore", "folder", "export", "mcp":
+	case "add", "append", "ls", "show", "search", "mv", "tag", "pin", "unpin", "rm", "restore", "folder", "template", "export", "mcp":
 		return true
 	default:
 		return false
@@ -141,6 +141,8 @@ func (r *Runner) Run(ctx context.Context, args []string) error {
 		return r.runRestore(ctx, opts, rest)
 	case "folder":
 		return r.runFolder(ctx, opts, rest)
+	case "template":
+		return r.runTemplate(ctx, opts, rest)
 	case "export":
 		return r.runExport(ctx, opts, rest)
 	case "mcp":
@@ -185,6 +187,7 @@ func (r *Runner) runAdd(ctx context.Context, opts GlobalOptions, args []string) 
 		pin      bool
 		inDB     bool
 		filePath string
+		template string
 	)
 	fs.StringVar(&title, "title", "", "Optional note title")
 	fs.StringVar(&folder, "folder", "", "Target folder path or ID")
@@ -192,6 +195,7 @@ func (r *Runner) runAdd(ctx context.Context, opts GlobalOptions, args []string) 
 	fs.BoolVar(&pin, "pin", false, "Pin the created note")
 	fs.BoolVar(&inDB, "db", false, "Place note in the default Database")
 	fs.StringVar(&filePath, "file", "", "Read note content from file (use '-' for stdin)")
+	fs.StringVar(&template, "template", "", "Instantiate note from template name or ID")
 
 	if err := parseInterspersed(fs, args); err != nil {
 		return err
@@ -221,8 +225,42 @@ func (r *Runner) runAdd(ctx context.Context, opts GlobalOptions, args []string) 
 		content = piped
 	}
 
+	if strings.TrimSpace(template) != "" {
+		if strings.TrimSpace(folder) != "" && inDB {
+			return fmt.Errorf("--folder and --db are mutually exclusive")
+		}
+		target := ""
+		if inDB {
+			target = "database"
+		} else if strings.TrimSpace(folder) != "" {
+			target = "note"
+		}
+		client := r.clientFor(opts)
+		note, err := client.InstantiateTemplate(ctx, template, noteops.InstantiateTemplateInput{
+			Target:    target,
+			Folder:    folder,
+			Title:     title,
+			ExtraTags: tags,
+			Pinned:    model.FlexBool(pin),
+		})
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(content) != "" {
+			note, err = client.AppendNote(ctx, note.ID, content)
+			if err != nil {
+				return err
+			}
+		}
+		if opts.JSONOut {
+			return r.writeJSON(note)
+		}
+		r.printNoteOneLine("Created", note.NoteSummary)
+		return nil
+	}
+
 	if strings.TrimSpace(title) == "" && strings.TrimSpace(content) == "" {
-		return fmt.Errorf("usage: mote add [text...] [--title ...] [--folder <path|id>] [--tag t1,t2] [--pin] [--db] [--file <path>]")
+		return fmt.Errorf("usage: mote add [text...] [--title ...] [--folder <path|id>] [--tag t1,t2] [--pin] [--db] [--file <path>] [--template <name|id>]")
 	}
 
 	note, err := r.clientFor(opts).CreateNote(ctx, noteops.CreateNoteInput{
@@ -665,6 +703,50 @@ func (r *Runner) runFolder(ctx context.Context, opts GlobalOptions, args []strin
 
 	default:
 		return fmt.Errorf("unknown folder subcommand %q (expected ls, create, or rm)", sub)
+	}
+}
+
+func (r *Runner) runTemplate(ctx context.Context, opts GlobalOptions, args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("usage: mote template ls [--scope note|database|any] [--json]")
+	}
+	sub := args[0]
+	rest := args[1:]
+	switch sub {
+	case "ls":
+		fs := flag.NewFlagSet("template ls", flag.ContinueOnError)
+		fs.SetOutput(r.ErrOut)
+		bindGlobalFlags(fs, &opts)
+		var scope string
+		fs.StringVar(&scope, "scope", "", "Filter templates by scope (note|database|any)")
+		if err := parseInterspersed(fs, rest); err != nil {
+			return err
+		}
+		templates, err := r.clientFor(opts).ListTemplates(ctx, scope)
+		if err != nil {
+			return err
+		}
+		if opts.JSONOut {
+			return r.writeJSON(map[string]any{"templates": templates})
+		}
+		if len(templates) == 0 {
+			fmt.Fprintln(r.Out, "(no templates)")
+			return nil
+		}
+		for _, tpl := range templates {
+			icon := tpl.Icon
+			if icon != "" {
+				icon += " "
+			}
+			extra := ""
+			if tpl.TitlePattern != "" {
+				extra = "  " + tpl.TitlePattern
+			}
+			fmt.Fprintf(r.Out, "%s  %s%s [%s]%s\n", shortID(tpl.ID), icon, tpl.Name, tpl.Scope, extra)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unknown template subcommand %q (expected ls)", sub)
 	}
 }
 

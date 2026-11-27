@@ -11,27 +11,30 @@ import (
 )
 
 var (
-	sha256Re      = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
-	orderedItemRe = regexp.MustCompile(`^(\d+)\.\s+(.*)$`)
-	hrRe          = regexp.MustCompile(`^(\*{3,}|-{3,}|_{3,})$`)
-	backtickRunRe = regexp.MustCompile("`+")
-	fenceRunRe    = regexp.MustCompile("`{3,}")
-	multiSpaceRe  = regexp.MustCompile(`\s+`)
-	horizSpaceRe  = regexp.MustCompile(`[ \t]+`)
+	sha256Re       = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+	orderedItemRe  = regexp.MustCompile(`^(\d+)\.\s+(.*)$`)
+	hrRe           = regexp.MustCompile(`^(\*{3,}|-{3,}|_{3,})$`)
+	backtickRunRe  = regexp.MustCompile("`+")
+	fenceRunRe     = regexp.MustCompile("`{3,}")
+	multiSpaceRe   = regexp.MustCompile(`\s+`)
+	horizSpaceRe   = regexp.MustCompile(`[ \t]+`)
+	pureCurrencyRe = regexp.MustCompile(`^\d+(?:,\d{3})*(?:\.\d+)?$`)
 )
 
 var codeLanguageAliases = map[string]string{
-	"ts":    "typescript",
-	"js":    "javascript",
-	"py":    "python",
-	"sh":    "bash",
-	"shell": "bash",
-	"zsh":   "bash",
-	"yml":   "yaml",
-	"md":    "markdown",
-	"rs":    "rust",
-	"c++":   "cpp",
-	"cs":    "csharp",
+	"ts":      "typescript",
+	"js":      "javascript",
+	"py":      "python",
+	"sh":      "bash",
+	"shell":   "bash",
+	"zsh":     "bash",
+	"yml":     "yaml",
+	"md":      "markdown",
+	"rs":      "rust",
+	"c++":     "cpp",
+	"cs":      "csharp",
+	"mermaid": "mermaid",
+	"mmd":     "mermaid",
 }
 
 var calloutGFMTags = map[string]string{
@@ -103,8 +106,9 @@ func NormalizeDocJSON(raw []byte) ([]byte, error) {
 }
 
 // MarkdownToDoc converts plain text or Markdown into standard Tiptap ProseMirror JSON.
-// Supports paragraphs, H1-H3 headings, bullet/ordered/task lists, blockquotes,
-// horizontal rules, fenced code blocks (with short language alias normalization),
+// Supports paragraphs, H1-H4 headings, Notion-style toggle headings (># .. >####),
+// bullet/ordered/task lists, blockquotes, horizontal rules, fenced code blocks
+// (with language alias normalization including mermaid), block/inline math ($$...$$, $...$),
 // and common inline marks (bold, italic, strike, inline code, links).
 func MarkdownToDoc(text string) map[string]any {
 	blocks := parseMarkdownBlocks(text)
@@ -280,6 +284,40 @@ func parseMarkdownBlocks(text string) []any {
 			continue
 		}
 
+		// Block math: $$...$$ (single-line or multi-line)
+		if strings.HasPrefix(trimmed, "$$") {
+			if len(trimmed) > 4 && strings.HasSuffix(trimmed, "$$") {
+				latex := strings.TrimSpace(trimmed[2 : len(trimmed)-2])
+				if latex != "" {
+					blocks = append(blocks, map[string]any{
+						"type":  "blockMath",
+						"attrs": map[string]any{"latex": latex},
+					})
+					i++
+					continue
+				}
+			} else if closeIdx := findBlockMathClose(lines, i+1); closeIdx != -1 {
+				var mathLines []string
+				if firstRest := strings.TrimSpace(trimmed[2:]); firstRest != "" {
+					mathLines = append(mathLines, firstRest)
+				}
+				for j := i + 1; j < closeIdx; j++ {
+					mathLines = append(mathLines, lines[j])
+				}
+				closeTrimmed := strings.TrimSpace(lines[closeIdx])
+				if closePrefix := strings.TrimSpace(strings.TrimSuffix(closeTrimmed, "$$")); closePrefix != "" {
+					mathLines = append(mathLines, closePrefix)
+				}
+				latex := strings.TrimSpace(strings.Join(mathLines, "\n"))
+				blocks = append(blocks, map[string]any{
+					"type":  "blockMath",
+					"attrs": map[string]any{"latex": latex},
+				})
+				i = closeIdx + 1
+				continue
+			}
+		}
+
 		// Horizontal rule
 		if hrRe.MatchString(trimmed) {
 			blocks = append(blocks, map[string]any{"type": "horizontalRule"})
@@ -287,7 +325,7 @@ func parseMarkdownBlocks(text string) []any {
 			continue
 		}
 
-		// Headings H1 - H3 (clamp H4-H6 to H3 for Tiptap StarterKit H1-H3 compatibility)
+		// Headings H1 - H4 (clamp H5-H6 to H4 for Tiptap StarterKit H1-H4 compatibility)
 		if level, headingText, ok := parseHeadingLine(trimmed); ok {
 			node := map[string]any{
 				"type":  "heading",
@@ -301,12 +339,61 @@ func parseMarkdownBlocks(text string) []any {
 			continue
 		}
 
+		// Notion-style toggle heading: ># / >## / >### / >#### (checked before generic blockquote)
+		if level, summaryText, ok := parseToggleHeadingLine(trimmed); ok {
+			i++
+			var bodyLines []string
+			for i < len(lines) {
+				nextLine := lines[i]
+				if strings.HasPrefix(nextLine, "  ") {
+					bodyLines = append(bodyLines, nextLine[2:])
+					i++
+					continue
+				}
+				if strings.HasPrefix(nextLine, "\t") {
+					bodyLines = append(bodyLines, nextLine[1:])
+					i++
+					continue
+				}
+				if strings.TrimSpace(nextLine) == "" && i+1 < len(lines) &&
+					(strings.HasPrefix(lines[i+1], "  ") || strings.HasPrefix(lines[i+1], "\t")) {
+					bodyLines = append(bodyLines, "")
+					i++
+					continue
+				}
+				break
+			}
+			bodyBlocks := parseMarkdownBlocks(strings.Join(bodyLines, "\n"))
+			if len(bodyBlocks) == 0 {
+				bodyBlocks = []any{map[string]any{"type": "paragraph"}}
+			}
+			summaryNode := map[string]any{"type": "toggleHeadingSummary"}
+			if inline := parseInlineNodes(summaryText); len(inline) > 0 {
+				summaryNode["content"] = inline
+			}
+			blocks = append(blocks, map[string]any{
+				"type":  "toggleHeading",
+				"attrs": map[string]any{"level": level, "open": true},
+				"content": []any{
+					summaryNode,
+					map[string]any{
+						"type":    "toggleHeadingContent",
+						"content": bodyBlocks,
+					},
+				},
+			})
+			continue
+		}
+
 		// Blockquote: group consecutive lines starting with >
 		if strings.HasPrefix(trimmed, ">") {
 			var quoteParas []any
 			for i < len(lines) {
 				t := strings.TrimSpace(lines[i])
 				if !strings.HasPrefix(t, ">") {
+					break
+				}
+				if _, _, isToggle := parseToggleHeadingLine(t); isToggle {
 					break
 				}
 				body := strings.TrimPrefix(t, ">")
@@ -413,6 +500,16 @@ func countLeadingChar(s string, ch byte) int {
 	return n
 }
 
+func findBlockMathClose(lines []string, start int) int {
+	for j := start; j < len(lines); j++ {
+		t := strings.TrimSpace(lines[j])
+		if t == "$$" || (strings.HasSuffix(t, "$$") && !strings.HasPrefix(t, "$$")) {
+			return j
+		}
+	}
+	return -1
+}
+
 func parseHeadingLine(trimmed string) (level int, body string, ok bool) {
 	if !strings.HasPrefix(trimmed, "#") {
 		return 0, "", false
@@ -421,10 +518,25 @@ func parseHeadingLine(trimmed string) (level int, body string, ok bool) {
 	if hashes < 1 || hashes > 6 || len(trimmed) <= hashes || trimmed[hashes] != ' ' {
 		return 0, "", false
 	}
-	if hashes > 3 {
-		hashes = 3
+	if hashes > 4 {
+		hashes = 4
 	}
 	return hashes, strings.TrimSpace(trimmed[hashes+1:]), true
+}
+
+func parseToggleHeadingLine(trimmed string) (level int, body string, ok bool) {
+	if !strings.HasPrefix(trimmed, ">#") {
+		return 0, "", false
+	}
+	rest := trimmed[1:]
+	hashes := countLeadingChar(rest, '#')
+	if hashes < 1 || hashes > 6 || len(rest) <= hashes || rest[hashes] != ' ' {
+		return 0, "", false
+	}
+	if hashes > 4 {
+		hashes = 4
+	}
+	return hashes, strings.TrimSpace(rest[hashes+1:]), true
 }
 
 func parseTaskItemLine(trimmed string) (checked bool, body string, ok bool) {
@@ -498,6 +610,23 @@ func parseInlineNodes(s string) []any {
 				})
 				i += end + 2
 				continue
+			}
+		}
+
+		// Inline math: $...$ (must be closed, no edge spaces, not $$ and not currency like $100 / $100-$200)
+		if s[i] == '$' && (i == 0 || (s[i-1] != '\\' && !isASCIIDigit(s[i-1]))) &&
+			i+1 < n && s[i+1] != '$' && s[i+1] != ' ' && s[i+1] != '\t' {
+			if closeIdx := findInlineMathClose(s, i+1); closeIdx > i+1 {
+				inner := s[i+1 : closeIdx]
+				if !pureCurrencyRe.MatchString(inner) {
+					flushPlain()
+					nodes = append(nodes, map[string]any{
+						"type":  "inlineMath",
+						"attrs": map[string]any{"latex": inner},
+					})
+					i = closeIdx + 1
+					continue
+				}
 			}
 		}
 
@@ -577,6 +706,35 @@ func parseInlineNodes(s string) []any {
 	}
 	flushPlain()
 	return nodes
+}
+
+func isASCIIDigit(b byte) bool {
+	return b >= '0' && b <= '9'
+}
+
+func findInlineMathClose(s string, start int) int {
+	n := len(s)
+	for j := start; j < n; j++ {
+		if s[j] == '\\' {
+			j++
+			continue
+		}
+		if s[j] == '$' {
+			if j == start {
+				return -1
+			}
+			// Reject trailing whitespace before closing $ or doubled $$
+			if s[j-1] == ' ' || s[j-1] == '\t' || (j+1 < n && s[j+1] == '$') {
+				return -1
+			}
+			// Reject currency ranges like $100-$200 where closing $ is followed by a digit
+			if j+1 < n && isASCIIDigit(s[j+1]) {
+				return -1
+			}
+			return j
+		}
+	}
+	return -1
 }
 
 // --- Typed AST for projection & Markdown serialization ---
@@ -676,6 +834,13 @@ func collectBlockText(node *pmNode, lines *[]string) {
 		return
 	case "horizontalRule":
 		return
+	case "blockMath":
+		if latex, ok := node.Attrs["latex"].(string); ok {
+			if t := strings.TrimSpace(latex); t != "" {
+				*lines = append(*lines, t)
+			}
+		}
+		return
 	case "table":
 		for _, row := range node.Content {
 			var cells []string
@@ -690,7 +855,7 @@ func collectBlockText(node *pmNode, lines *[]string) {
 			}
 		}
 		return
-	case "paragraph", "heading", "codeBlock":
+	case "paragraph", "heading", "codeBlock", "toggleHeadingSummary":
 		txt := strings.TrimRightFunc(extractPlainInline(node), unicode.IsSpace)
 		if strings.TrimSpace(txt) != "" {
 			*lines = append(*lines, txt)
@@ -711,6 +876,11 @@ func extractPlainInline(node *pmNode) string {
 		return node.Text
 	case "hardBreak":
 		return "\n"
+	case "inlineMath":
+		if latex, ok := node.Attrs["latex"].(string); ok {
+			return latex
+		}
+		return ""
 	}
 	var b strings.Builder
 	for _, child := range node.Content {
@@ -753,6 +923,31 @@ func serializeBlock(node *pmNode, indent string, assetURL func(sha string) strin
 			level = int(v)
 		}
 		return strings.Repeat("#", level) + " " + serializeInline(node.Content)
+	case "toggleHeading", "toggleBlock":
+		var summary, body string
+		for _, child := range node.Content {
+			switch child.Type {
+			case "toggleHeadingSummary":
+				summary = strings.TrimSpace(serializeInline(child.Content))
+			case "toggleHeadingContent":
+				body = serializeBlocks(child.Content, assetURL)
+			}
+		}
+		if body == "" {
+			return fmt.Sprintf("<details><summary>%s</summary></details>", summary)
+		}
+		return fmt.Sprintf("<details><summary>%s</summary>\n\n%s\n\n</details>", summary, body)
+	case "toggleHeadingSummary":
+		return serializeInline(node.Content)
+	case "toggleHeadingContent":
+		return serializeBlocks(node.Content, assetURL)
+	case "blockMath":
+		latex, _ := node.Attrs["latex"].(string)
+		latex = strings.TrimSpace(latex)
+		if latex == "" {
+			return ""
+		}
+		return "$$\n" + latex + "\n$$"
 	case "bulletList", "orderedList", "taskList":
 		return serializeList(node, indent, assetURL)
 	case "blockquote":
@@ -968,6 +1163,14 @@ func serializeInline(nodes []*pmNode) string {
 			b.WriteString(applyMarks(n.Text, n.Marks))
 		case "hardBreak":
 			b.WriteString("  \n")
+		case "inlineMath":
+			if latex, ok := n.Attrs["latex"].(string); ok {
+				if trimmed := strings.TrimSpace(latex); trimmed != "" {
+					b.WriteString("$")
+					b.WriteString(trimmed)
+					b.WriteString("$")
+				}
+			}
 		default:
 			if len(n.Content) > 0 {
 				b.WriteString(serializeInline(n.Content))
@@ -990,7 +1193,8 @@ func applyMarks(raw string, marks []pmMark) string {
 	}
 	for _, m := range marks {
 		switch m.Type {
-		case "code":
+		case "code", "textStyle":
+			// code already applied above; textStyle (color/font metadata) passes through safely without corrupting Markdown
 		case "bold":
 			out = wrapKeepingEdgeSpaces(out, "**")
 		case "italic":

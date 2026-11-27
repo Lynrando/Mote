@@ -197,6 +197,14 @@ func (s *SQLStore) ListBlobs(ctx context.Context) ([]model.Blob, error) {
 	return out, rows.Err()
 }
 
+func (s *SQLStore) ListTemplates(ctx context.Context) ([]model.Template, error) {
+	return listTemplates(ctx, s.reader)
+}
+
+func (s *SQLStore) GetTemplate(ctx context.Context, id string) (*model.Template, error) {
+	return getTemplate(ctx, s.reader, id)
+}
+
 // --- Transaction implementation ---
 
 type sqlTx struct {
@@ -427,6 +435,63 @@ func (t *sqlTx) UpsertBlob(ctx context.Context, b model.Blob) error {
 			width      = COALESCE(excluded.width, blobs.width),
 			height     = COALESCE(excluded.height, blobs.height)
 	`, b.SHA256, b.ObjectKey, b.SizeBytes, b.MimeType, intPtrArg(b.Width), intPtrArg(b.Height), b.CreatedAt)
+	return err
+}
+
+func (t *sqlTx) ListTemplates(ctx context.Context) ([]model.Template, error) {
+	return listTemplates(ctx, t.tx)
+}
+
+func (t *sqlTx) GetTemplate(ctx context.Context, id string) (*model.Template, error) {
+	return getTemplate(ctx, t.tx, id)
+}
+
+func (t *sqlTx) UpsertTemplate(ctx context.Context, tpl model.Template) error {
+	contentStr := string(tpl.ContentJSON)
+	if contentStr == "" {
+		contentStr = `{"type":"doc","content":[{"type":"paragraph"}]}`
+	}
+	tags := tpl.Tags
+	if tags == nil {
+		tags = []string{}
+	}
+	tagsRaw, err := json.Marshal(tags)
+	if err != nil {
+		return err
+	}
+	props := tpl.Properties
+	if props == nil {
+		props = map[string]model.TemplatePropertyDraft{}
+	}
+	propsRaw, err := json.Marshal(props)
+	if err != nil {
+		return err
+	}
+	scope := tpl.Scope
+	if scope == "" {
+		scope = "any"
+	}
+	_, err = t.tx.ExecContext(ctx, `
+		INSERT INTO templates (id, name, icon, description, scope, title_pattern, content_json, tags_json, properties_json, sort_order, created_at, updated_at, deleted_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET
+			name            = excluded.name,
+			icon            = excluded.icon,
+			description     = excluded.description,
+			scope           = excluded.scope,
+			title_pattern   = excluded.title_pattern,
+			content_json    = excluded.content_json,
+			tags_json       = excluded.tags_json,
+			properties_json = excluded.properties_json,
+			sort_order      = excluded.sort_order,
+			updated_at      = excluded.updated_at,
+			deleted_at      = excluded.deleted_at
+	`, tpl.ID, tpl.Name, tpl.Icon, tpl.Description, scope, tpl.TitlePattern, contentStr, string(tagsRaw), string(propsRaw), tpl.SortOrder, tpl.CreatedAt, tpl.UpdatedAt, int64PtrArg(tpl.DeletedAt))
+	return err
+}
+
+func (t *sqlTx) DeleteTemplateRow(ctx context.Context, id string) error {
+	_, err := t.tx.ExecContext(ctx, `DELETE FROM templates WHERE id = ?`, id)
 	return err
 }
 
@@ -748,6 +813,99 @@ func getBlob(ctx context.Context, q queryable, sha256 string) (*model.Blob, erro
 	b.Width = nullIntPtr(w)
 	b.Height = nullIntPtr(h)
 	return &b, nil
+}
+
+func listTemplates(ctx context.Context, q queryable) ([]model.Template, error) {
+	rows, err := q.QueryContext(ctx, `
+		SELECT id, name, icon, description, scope, title_pattern, content_json, tags_json, properties_json, sort_order, created_at, updated_at, deleted_at
+		FROM templates
+		ORDER BY sort_order ASC, created_at ASC, id ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Template
+	for rows.Next() {
+		tpl, err := scanTemplateRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, tpl)
+	}
+	return out, rows.Err()
+}
+
+func getTemplate(ctx context.Context, q queryable, id string) (*model.Template, error) {
+	var (
+		tpl        model.Template
+		contentStr string
+		tagsStr    string
+		propsStr   string
+		delAt      sql.NullInt64
+	)
+	err := q.QueryRowContext(ctx, `
+		SELECT id, name, icon, description, scope, title_pattern, content_json, tags_json, properties_json, sort_order, created_at, updated_at, deleted_at
+		FROM templates
+		WHERE id = ?
+	`, id).Scan(
+		&tpl.ID, &tpl.Name, &tpl.Icon, &tpl.Description, &tpl.Scope, &tpl.TitlePattern,
+		&contentStr, &tagsStr, &propsStr, &tpl.SortOrder, &tpl.CreatedAt, &tpl.UpdatedAt, &delAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	hydrateTemplateFields(&tpl, contentStr, tagsStr, propsStr, delAt)
+	return &tpl, nil
+}
+
+func scanTemplateRow(rows *sql.Rows) (model.Template, error) {
+	var (
+		tpl        model.Template
+		contentStr string
+		tagsStr    string
+		propsStr   string
+		delAt      sql.NullInt64
+	)
+	if err := rows.Scan(
+		&tpl.ID, &tpl.Name, &tpl.Icon, &tpl.Description, &tpl.Scope, &tpl.TitlePattern,
+		&contentStr, &tagsStr, &propsStr, &tpl.SortOrder, &tpl.CreatedAt, &tpl.UpdatedAt, &delAt,
+	); err != nil {
+		return model.Template{}, err
+	}
+	hydrateTemplateFields(&tpl, contentStr, tagsStr, propsStr, delAt)
+	return tpl, nil
+}
+
+func hydrateTemplateFields(tpl *model.Template, contentStr, tagsStr, propsStr string, delAt sql.NullInt64) {
+	if contentStr == "" {
+		contentStr = `{"type":"doc","content":[{"type":"paragraph"}]}`
+	}
+	tpl.ContentJSON = json.RawMessage(contentStr)
+	if tpl.Scope == "" {
+		tpl.Scope = "any"
+	}
+	var tags []string
+	if tagsStr != "" {
+		_ = json.Unmarshal([]byte(tagsStr), &tags)
+	}
+	if tags == nil {
+		tags = []string{}
+	}
+	tpl.Tags = tags
+
+	props := make(map[string]model.TemplatePropertyDraft)
+	if propsStr != "" {
+		_ = json.Unmarshal([]byte(propsStr), &props)
+	}
+	if props == nil {
+		props = make(map[string]model.TemplatePropertyDraft)
+	}
+	tpl.Properties = props
+	tpl.DeletedAt = nullInt64Ptr(delAt)
 }
 
 // --- Null helpers ---

@@ -86,7 +86,7 @@ Desktop & Local Server:
   mote version                       Print build version
 
 Notes CLI (targets MOTE_SERVER / --server, default http://127.0.0.1:5230):
-  mote add [text...] [--title ...] [--folder <path|id>] [--tag t1,t2] [--pin] [--db] [--file <path>] [--json]
+  mote add [text...] [--title ...] [--folder <path|id>] [--tag t1,t2] [--pin] [--db] [--file <path>] [--template <name|id>] [--json]
   mote append <id-prefix> [text...] [--json]
   mote ls [--inbox] [--folder <path|id>] [--tag <tag>] [--pinned] [--db] [--trash] [--limit 20] [--json]
   mote show <id-prefix> [--json]
@@ -96,6 +96,7 @@ Notes CLI (targets MOTE_SERVER / --server, default http://127.0.0.1:5230):
   mote pin <id-prefix> | unpin <id-prefix>
   mote rm <id-prefix> | restore <id-prefix>
   mote folder ls [--json] | create <name> [--parent <path|id>] [--icon ...] | rm <path|id>
+  mote template ls [--scope note|database|any] [--json]
   mote export --out <backup.zip> [--include-trash] [--json]
 
 MCP Stdio Bridge:

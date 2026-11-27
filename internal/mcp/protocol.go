@@ -156,7 +156,7 @@ func (e *Engine) handleInitialize(req RPCRequest) *RPCResponse {
 			"name":    "mote",
 			"version": e.serverVersion,
 		},
-		"instructions": "Mote local personal notes server. Use tools to search, list, read, create, append, tag, organize, and delete notes and folders.",
+		"instructions": "Mote local personal notes server. Use tools to search, list, read, create, append, tag, organize, instantiate templates, and delete notes and folders.",
 	})
 }
 
@@ -290,6 +290,38 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
+			},
+		},
+		{
+			Name:        "list_templates",
+			Description: "List active reusable note and database templates, optionally filtered by scope (note, database, or any).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"scope": map[string]any{
+						"type":        "string",
+						"enum":        []string{"note", "database", "any"},
+						"description": "Optional applicability scope filter",
+					},
+				},
+			},
+		},
+		{
+			Name:        "create_note_from_template",
+			Description: "Create a new note or database entry from a template (by ID, prefix, or name), automatically expanding {{date}}, {{time}}, {{datetime}}, and {{weekday}} variables.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"template":         map[string]any{"type": "string", "description": "Template ID, short prefix, or name"},
+					"target":           map[string]any{"type": "string", "enum": []string{"note", "database"}, "description": "Target placement (note or database)"},
+					"folder":           map[string]any{"type": "string", "description": "Optional target folder path or ID (when target is note)"},
+					"database":         map[string]any{"type": "boolean", "description": "Shorthand to set target=database (auto-enables default database if needed)"},
+					"title":            map[string]any{"type": "string", "description": "Optional title override (supports {{date}}/{{time}}/{{datetime}}/{{weekday}})"},
+					"extra_tags":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Extra tags merged with the template's tags"},
+					"extra_properties": map[string]any{"type": "object", "description": "Extra custom properties merged with the template's properties"},
+					"pinned":           map[string]any{"type": "boolean", "description": "Pin the created note"},
+				},
+				"required": []string{"template"},
 			},
 		},
 	}
@@ -438,6 +470,51 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 	case "list_tags":
 		tags, err := e.ops.ListTags(ctx)
 		return toolResp(req.ID, map[string]any{"tags": tags}, err)
+
+	case "list_templates":
+		var args struct {
+			Scope string `json:"scope"`
+		}
+		if err := json.Unmarshal(params.Arguments, &args); err != nil {
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
+		templates, err := e.ops.ListTemplates(ctx, args.Scope)
+		return toolResp(req.ID, map[string]any{"templates": templates}, err)
+
+	case "create_note_from_template":
+		var args struct {
+			Template        string                     `json:"template"`
+			TemplateID      string                     `json:"template_id"`
+			Target          string                     `json:"target"`
+			FolderID        *string                    `json:"folder_id"`
+			Folder          string                     `json:"folder"`
+			Database        bool                       `json:"database"`
+			Title           string                     `json:"title"`
+			ExtraTags       []string                   `json:"extra_tags"`
+			ExtraProperties map[string]json.RawMessage `json:"extra_properties"`
+			Pinned          model.FlexBool             `json:"pinned"`
+		}
+		if err := json.Unmarshal(params.Arguments, &args); err != nil {
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
+		ref := strings.TrimSpace(args.Template)
+		if ref == "" {
+			ref = strings.TrimSpace(args.TemplateID)
+		}
+		target := strings.TrimSpace(args.Target)
+		if target == "" && args.Database {
+			target = "database"
+		}
+		res, err := e.ops.InstantiateTemplate(ctx, ref, noteops.InstantiateTemplateInput{
+			Target:          target,
+			FolderID:        args.FolderID,
+			Folder:          args.Folder,
+			Title:           args.Title,
+			ExtraTags:       args.ExtraTags,
+			ExtraProperties: args.ExtraProperties,
+			Pinned:          args.Pinned,
+		})
+		return toolResp(req.ID, res, err)
 
 	default:
 		return errorResp(req.ID, ErrCodeInvalidParams, fmt.Sprintf("unknown tool: %s", params.Name))

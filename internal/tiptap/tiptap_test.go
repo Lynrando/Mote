@@ -179,3 +179,183 @@ func TestExtractProjectionExcerptPreservesParagraphNewlines(t *testing.T) {
 		t.Fatalf("expected newline preserved inside truncated excerpt: %q", longExcerpt)
 	}
 }
+
+func TestH4ToggleHeadingBlockMathInlineMathTextStyleAndMermaid(t *testing.T) {
+	md := strings.Join([]string{
+		"#### 四级标题",
+		"##### 五级标题归并到四级",
+		"",
+		">## 议程与讨论",
+		"  - 议题一",
+		"  - [ ] 待办事项",
+		"",
+		">#### 折叠四级标题",
+		"",
+		"行内公式 $E = mc^2$ 与 $\\alpha + \\beta$，价格是 $100 到 $200，区间 $100-$200，纯数字 $100$ 不误判。",
+		"",
+		"$$",
+		"\\sum_{i=1}^{n} x_i = S",
+		"$$",
+		"",
+		"$$a^2 + b^2 = c^2$$",
+		"",
+		"```mermaid",
+		"flowchart LR",
+		"  A --> B",
+		"```",
+		"",
+		"```mmd",
+		"sequenceDiagram",
+		"  A->>B: hi",
+		"```",
+	}, "\n")
+
+	doc := tiptap.MarkdownToDoc(md)
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	rawStr := string(raw)
+
+	// 1. H4 level=4
+	if !strings.Contains(rawStr, `"level":4`) {
+		t.Fatalf("expected level 4 heading in JSON: %s", rawStr)
+	}
+	if strings.Contains(rawStr, `"level":5`) {
+		t.Fatalf("expected H5 clamped to H4, got: %s", rawStr)
+	}
+
+	// 2. Toggle heading nodes & schema alignment
+	for _, needle := range []string{
+		`"type":"toggleHeading"`,
+		`"type":"toggleHeadingSummary"`,
+		`"type":"toggleHeadingContent"`,
+		`"level":2`,
+		`"open":true`,
+	} {
+		if !strings.Contains(rawStr, needle) {
+			t.Fatalf("expected %s in toggleHeading JSON: %s", needle, rawStr)
+		}
+	}
+
+	// 3. Inline math & block math, while currency stays plain text
+	if !strings.Contains(rawStr, `"type":"inlineMath","attrs":{"latex":"E = mc^2"}`) &&
+		!strings.Contains(rawStr, `"attrs":{"latex":"E = mc^2"},"type":"inlineMath"`) {
+		t.Fatalf("expected inlineMath E = mc^2, got: %s", rawStr)
+	}
+	if strings.Contains(rawStr, `"latex":"100"`) || strings.Contains(rawStr, `"latex":"100-"`) {
+		t.Fatalf("currency must not be parsed as inlineMath: %s", rawStr)
+	}
+	if !strings.Contains(rawStr, `"type":"blockMath"`) {
+		t.Fatalf("expected blockMath node, got: %s", rawStr)
+	}
+
+	// 4. Mermaid & mmd normalized to mermaid
+	if strings.Count(rawStr, `"language":"mermaid"`) != 2 {
+		t.Fatalf("expected both mermaid and mmd normalized to mermaid, got: %s", rawStr)
+	}
+
+	// 5. ExtractProjection captures summary, nested content, inlineMath & blockMath
+	plain, excerpt, _, _ := tiptap.ExtractProjection(raw)
+	for _, want := range []string{
+		"四级标题",
+		"议程与讨论",
+		"议题一",
+		"待办事项",
+		"折叠四级标题",
+		"E = mc^2",
+		`\sum_{i=1}^{n} x_i = S`,
+		"a^2 + b^2 = c^2",
+		"$100",
+		"flowchart LR",
+	} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("expected plainText to contain %q, got:\n%s", want, plain)
+		}
+	}
+	if excerpt == "" {
+		t.Fatal("expected non-empty excerpt")
+	}
+
+	// 6. DocToMarkdown outputs clean Markdown without losing content
+	rendered := tiptap.DocToMarkdown(raw)
+	for _, want := range []string{
+		"#### 四级标题",
+		"<details><summary>议程与讨论</summary>",
+		"- 议题一",
+		"- [ ] 待办事项",
+		"</details>",
+		"$E = mc^2$",
+		"$$\n\\sum_{i=1}^{n} x_i = S\n$$",
+		"$$\na^2 + b^2 = c^2\n$$",
+		"```mermaid\nflowchart LR\n  A --> B\n```",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("expected rendered markdown to contain %q, got:\n%s", want, rendered)
+		}
+	}
+}
+
+func TestToggleBlockNestedBlobsAndTextStyleMark(t *testing.T) {
+	sha := strings.Repeat("c", 64)
+	docJSON := []byte(`{
+		"type": "doc",
+		"content": [
+			{
+				"type": "paragraph",
+				"content": [
+					{
+						"type": "text",
+						"text": "彩色加粗文本",
+						"marks": [
+							{"type": "textStyle", "attrs": {"color": "#e11d48"}},
+							{"type": "bold"}
+						]
+					},
+					{"type": "text", "text": " 和 "},
+					{"type": "inlineMath", "attrs": {"latex": "x_1 + x_2"}}
+				]
+			},
+			{
+				"type": "toggleBlock",
+				"attrs": {"open": false},
+				"content": [
+					{
+						"type": "toggleHeadingSummary",
+						"content": [{"type": "text", "text": "普通折叠块标题"}]
+					},
+					{
+						"type": "toggleHeadingContent",
+						"content": [
+							{"type": "paragraph", "content": [{"type": "text", "text": "折叠内部段落"}]},
+							{"type": "moteImage", "attrs": {"sha256": "` + sha + `", "caption": "内部插图"}}
+						]
+					}
+				]
+			}
+		]
+	}`)
+
+	plain, _, cover, blobs := tiptap.ExtractProjection(docJSON)
+	for _, want := range []string{"彩色加粗文本", "x_1 + x_2", "普通折叠块标题", "折叠内部段落", "内部插图"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("expected plainText to contain %q, got:\n%s", want, plain)
+		}
+	}
+	if cover != sha || len(blobs) != 1 || blobs[0] != sha {
+		t.Fatalf("expected blob extracted inside toggleBlock, got cover=%q blobs=%v", cover, blobs)
+	}
+
+	md := tiptap.DocToMarkdown(docJSON)
+	for _, want := range []string{
+		"**彩色加粗文本** 和 $x_1 + x_2$",
+		"<details><summary>普通折叠块标题</summary>",
+		"折叠内部段落",
+		"![内部插图](assets/" + sha + ")",
+		"</details>",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("expected markdown to contain %q, got:\n%s", want, md)
+		}
+	}
+}

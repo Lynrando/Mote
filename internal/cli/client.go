@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 )
 
@@ -203,6 +204,29 @@ func (c *Client) ListTags(ctx context.Context) ([]noteops.TagInfo, error) {
 		return nil, err
 	}
 	return resp.Tags, nil
+}
+
+func (c *Client) ListTemplates(ctx context.Context, scope string) ([]model.Template, error) {
+	path := "/api/v1/templates"
+	if strings.TrimSpace(scope) != "" {
+		path += "?scope=" + url.QueryEscape(strings.TrimSpace(scope))
+	}
+	var resp struct {
+		Templates []model.Template `json:"templates"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Templates, nil
+}
+
+func (c *Client) InstantiateTemplate(ctx context.Context, idOrName string, in noteops.InstantiateTemplateInput) (*noteops.NoteDetail, error) {
+	var out noteops.NoteDetail
+	path := "/api/v1/templates/" + url.PathEscape(strings.TrimSpace(idOrName)) + "/instantiate"
+	if err := c.doJSON(ctx, http.MethodPost, path, in, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // DownloadExportZip downloads the server-generated workspace .zip archive.
