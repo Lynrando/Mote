@@ -14,6 +14,7 @@ import (
 	"github.com/Lynrando/Mote/internal/cli"
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/desktop"
+	"github.com/Lynrando/Mote/internal/gallery"
 	"github.com/Lynrando/Mote/internal/nativeui/shell"
 	"github.com/Lynrando/Mote/internal/nativeui/state"
 	"github.com/Lynrando/Mote/internal/server"
@@ -37,6 +38,9 @@ func main() {
 }
 
 func run(args []string) error {
+	if gallery.Wanted(args) {
+		return gallery.Run()
+	}
 	if len(args) == 0 {
 		return runDesktop(nil)
 	}
@@ -109,6 +113,8 @@ Desktop & Local Server:
                                      registers ⌥ Space / Alt+Space Quick Note window)
   mote serve [--data ~/.mote] [--addr 127.0.0.1:5230]
                                      Run headless local HTTP, REST API, SSE & /mcp server
+  mote --components                  Open standalone interactive component gallery window
+                                     (or set MOTE_COMPONENTS=1; no database or server)
   mote version                       Print build version
 
 Notes CLI (works with or without the desktop app running!):
