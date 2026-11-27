@@ -144,6 +144,15 @@ func (c *Client) GetNote(ctx context.Context, idOrPrefix string) (*noteops.NoteD
 	return &out, nil
 }
 
+func (c *Client) GetBacklinks(ctx context.Context, idOrPrefix string) (*noteops.NoteBacklinksResult, error) {
+	var out noteops.NoteBacklinksResult
+	path := "/api/v1/notes/" + url.PathEscape(idOrPrefix) + "/backlinks"
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *Client) UpdateNote(ctx context.Context, idOrPrefix string, in noteops.UpdateNoteInput) (*noteops.NoteDetail, error) {
 	var out noteops.NoteDetail
 	if err := c.doJSON(ctx, http.MethodPatch, "/api/v1/notes/"+url.PathEscape(idOrPrefix), in, &out); err != nil {

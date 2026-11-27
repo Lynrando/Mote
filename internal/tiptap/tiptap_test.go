@@ -359,3 +359,100 @@ func TestToggleBlockNestedBlobsAndTextStyleMark(t *testing.T) {
 		}
 	}
 }
+
+func TestNoteLinksMarkdownProjectionExtractAndResolve(t *testing.T) {
+	longPrefix := strings.Repeat("前文背景描述", 25) // 150 runes
+	md := strings.Join([]string{
+		"参考 [[设计文档]] 与 [[Work/Backend/架构方案#存储层]] 以及 [[会议纪要|今日例会]]。",
+		"行内代码 `[[CodeLink]]` 与多反引号 ``[[DoubleCode]]`` 和公式 $x + [[MathLink]]$ 不应解析，[外链](https://example.com) 保持原样，空 [[]] 忽略。",
+		"",
+		"```go",
+		"// [[FencedCodeLink]]",
+		"```",
+		"",
+		"$$",
+		"[[BlockMathLink]]",
+		"$$",
+		"",
+		longPrefix + " 重点引用 [[目标笔记#小节一]] 继续补充尾部信息。",
+	}, "\n")
+
+	doc := tiptap.MarkdownToDoc(md)
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+
+	// 1. ExtractNoteLinks must find exactly the 4 real wikilinks (never code/math/empty).
+	links := tiptap.ExtractNoteLinks(raw)
+	if len(links) != 4 {
+		t.Fatalf("expected 4 noteLinks, got %d: %+v", len(links), links)
+	}
+	if links[0].Label != "设计文档" || links[0].RawTarget != "设计文档" || links[0].Heading != "" {
+		t.Fatalf("unexpected link[0]: %+v", links[0])
+	}
+	if links[1].Label != "Work/Backend/架构方案" || links[1].RawTarget != "Work/Backend/架构方案" || links[1].Heading != "存储层" {
+		t.Fatalf("unexpected link[1]: %+v", links[1])
+	}
+	if links[2].Label != "今日例会" || links[2].RawTarget != "会议纪要" || links[2].Heading != "" {
+		t.Fatalf("unexpected link[2]: %+v", links[2])
+	}
+	if links[3].Label != "目标笔记" || links[3].Heading != "小节一" {
+		t.Fatalf("unexpected link[3]: %+v", links[3])
+	}
+	if l := len([]rune(links[3].Context)); l == 0 || l > 160 {
+		t.Fatalf("expected context length in (0, 160], got %d: %q", l, links[3].Context)
+	}
+	if !strings.Contains(links[3].Context, "目标笔记") {
+		t.Fatalf("expected long paragraph context window to contain link label, got %q", links[3].Context)
+	}
+
+	// 2. ExtractProjection includes noteLink labels in plain_text and excerpt.
+	plain, excerpt, _, _ := tiptap.ExtractProjection(raw)
+	for _, want := range []string{"设计文档", "Work/Backend/架构方案", "今日例会", "目标笔记"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("expected plain_text to contain %q, got:\n%s", want, plain)
+		}
+	}
+	if !strings.Contains(excerpt, "设计文档") || !strings.Contains(excerpt, "今日例会") {
+		t.Fatalf("expected excerpt to contain noteLink labels, got %q", excerpt)
+	}
+
+	// 3. DocToMarkdown outputs [[label]] and [[label#heading]].
+	rendered := tiptap.DocToMarkdown(raw)
+	for _, want := range []string{
+		"[[设计文档]]",
+		"[[Work/Backend/架构方案#存储层]]",
+		"[[今日例会]]",
+		"[[目标笔记#小节一]]",
+		"`[[CodeLink]]`",
+		"[外链](https://example.com)",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("expected rendered markdown to contain %q, got:\n%s", want, rendered)
+		}
+	}
+
+	// 4. ResolveNoteLinks backfills targetId losslessly while preserving other nodes.
+	resolvedJSON, resolvedLinks, changed, err := tiptap.ResolveNoteLinks(raw, func(l tiptap.ExtractedNoteLink) (string, bool) {
+		if l.RawTarget == "会议纪要" {
+			return "0195a3bc-0000-7000-8000-000000000099", true
+		}
+		return "", false
+	})
+	if err != nil {
+		t.Fatalf("ResolveNoteLinks: %v", err)
+	}
+	if !changed {
+		t.Fatal("expected changed=true after backfilling targetId")
+	}
+	if resolvedLinks[2].TargetID != "0195a3bc-0000-7000-8000-000000000099" {
+		t.Fatalf("expected resolved targetId on link[2], got %+v", resolvedLinks[2])
+	}
+	if !strings.Contains(string(resolvedJSON), `"targetId":"0195a3bc-0000-7000-8000-000000000099"`) {
+		t.Fatalf("expected backfilled targetId in JSON: %s", string(resolvedJSON))
+	}
+	if !strings.Contains(string(resolvedJSON), `"type":"blockMath"`) || !strings.Contains(string(resolvedJSON), `"type":"codeBlock"`) {
+		t.Fatalf("expected sibling nodes preserved after ResolveNoteLinks: %s", string(resolvedJSON))
+	}
+}

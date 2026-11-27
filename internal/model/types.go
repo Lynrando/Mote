@@ -140,6 +140,15 @@ type Template struct {
 	DeletedAt    *int64                           `json:"deleted_at"`
 }
 
+// NoteLink represents an indexed directional link edge from one note to another.
+type NoteLink struct {
+	SourceNoteID string `json:"source_note_id"`
+	TargetNoteID string `json:"target_note_id"`
+	Heading      string `json:"heading"`
+	Context      string `json:"context"`
+	CreatedAt    int64  `json:"created_at"`
+}
+
 // ChangeEvent is the real-time notification payload published on GET /api/v1/events (SSE).
 type ChangeEvent struct {
 	Entity string `json:"entity"` // note | folder | database | property | property_value | view | blob | template

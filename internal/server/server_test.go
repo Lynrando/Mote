@@ -478,6 +478,94 @@ func TestTemplatesRESTEndpoints(t *testing.T) {
 	_ = afterDel.Body.Close()
 }
 
+func TestBacklinksRESTEndpointAndWorkspaceCounts(t *testing.T) {
+	_, ts := setupTestServer(t)
+
+	// Create folder and target note
+	fResp := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/folders", map[string]any{"name": "Docs"})
+	if fResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create folder status=%d", fResp.StatusCode)
+	}
+	var folder struct {
+		ID string `json:"id"`
+	}
+	_ = json.NewDecoder(fResp.Body).Decode(&folder)
+	_ = fResp.Body.Close()
+
+	tResp := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/notes", map[string]any{
+		"title":     "API Guide",
+		"content":   "## Auth\n\nToken details",
+		"folder_id": folder.ID,
+	})
+	if tResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create target status=%d", tResp.StatusCode)
+	}
+	var target noteops.NoteDetail
+	_ = json.NewDecoder(tResp.Body).Decode(&target)
+	_ = tResp.Body.Close()
+
+	// Create source note linking to target with #Auth heading + an unresolved link
+	sResp := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/notes", map[string]any{
+		"title":   "Onboarding",
+		"content": "Read [[Docs/API Guide#Auth]] and [[Missing Note]]",
+	})
+	if sResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create source status=%d", sResp.StatusCode)
+	}
+	var source noteops.NoteDetail
+	_ = json.NewDecoder(sResp.Body).Decode(&source)
+	_ = sResp.Body.Close()
+	if len(source.Outlinks) != 2 || !source.Outlinks[0].Exists || source.Outlinks[1].Exists {
+		t.Fatalf("unexpected source outlinks: %+v", source.Outlinks)
+	}
+
+	// GET /api/v1/notes/{id}/backlinks (supports unique short prefix)
+	blResp, err := http.Get(ts.URL + "/api/v1/notes/" + target.ID[:18] + "/backlinks")
+	if err != nil || blResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET backlinks failed: err=%v status=%d", err, blResp.StatusCode)
+	}
+	var blBody noteops.NoteBacklinksResult
+	_ = json.NewDecoder(blResp.Body).Decode(&blBody)
+	_ = blResp.Body.Close()
+	if len(blBody.Backlinks) != 1 || blBody.Backlinks[0].NoteID != source.ID || blBody.Backlinks[0].Heading != "Auth" {
+		t.Fatalf("unexpected backlinks payload: %+v", blBody)
+	}
+	if blBody.Outlinks == nil || len(blBody.Outlinks) != 0 {
+		t.Fatalf("expected empty non-nil outlinks array on target, got %+v", blBody.Outlinks)
+	}
+
+	// GET /api/v1/notes/{id} includes backlinks
+	gResp, err := http.Get(ts.URL + "/api/v1/notes/" + target.ID)
+	if err != nil || gResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET target note failed: %v", err)
+	}
+	var gotTarget noteops.NoteDetail
+	_ = json.NewDecoder(gResp.Body).Decode(&gotTarget)
+	_ = gResp.Body.Close()
+	if len(gotTarget.Backlinks) != 1 || gotTarget.Backlinks[0].NoteID != source.ID {
+		t.Fatalf("expected backlinks on GET /api/v1/notes/{id}, got %+v", gotTarget.Backlinks)
+	}
+
+	// GET /api/v1/workspace includes backlink_counts
+	wsResp, err := http.Get(ts.URL + "/api/v1/workspace")
+	if err != nil || wsResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET workspace failed: %v", err)
+	}
+	var ws noteops.WorkspaceSnapshotResponse
+	_ = json.NewDecoder(wsResp.Body).Decode(&ws)
+	_ = wsResp.Body.Close()
+	if ws.BacklinkCounts[target.ID] != 1 {
+		t.Fatalf("expected workspace backlink_counts[%s]=1, got %+v", target.ID, ws.BacklinkCounts)
+	}
+
+	// 404 on unknown note ID
+	missResp, err := http.Get(ts.URL + "/api/v1/notes/nonexistent-id/backlinks")
+	if err != nil || missResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown backlinks id, got err=%v status=%d", err, missResp.StatusCode)
+	}
+	_ = missResp.Body.Close()
+}
+
 func doJSONReq(t *testing.T, client *http.Client, method, url string, body any) *http.Response {
 	t.Helper()
 	raw, _ := json.Marshal(body)

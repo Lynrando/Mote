@@ -131,7 +131,7 @@ type NoteSummary struct {
 	DeletedAt     *int64   `json:"deleted_at"`
 }
 
-// NoteDetail extends NoteSummary with full Tiptap ProseMirror content_json, plain_text, Markdown, and properties.
+// NoteDetail extends NoteSummary with full Tiptap ProseMirror content_json, plain_text, Markdown, properties, and bidirectional links.
 type NoteDetail struct {
 	NoteSummary
 	ContentJSON json.RawMessage `json:"content_json"`
@@ -139,6 +139,8 @@ type NoteDetail struct {
 	Markdown    string          `json:"markdown"`
 	BlobHashes  []string        `json:"blob_hashes,omitempty"`
 	Properties  map[string]any  `json:"properties,omitempty"`
+	Backlinks   []BacklinkItem  `json:"backlinks"`
+	Outlinks    []OutlinkItem   `json:"outlinks"`
 }
 
 // NoteListResult wraps paginated note summaries.
@@ -179,6 +181,7 @@ type WorkspaceSnapshotResponse struct {
 	PropertyValues      []model.NotePropertyValue  `json:"property_values"`
 	Tags                []TagInfo                  `json:"tags"`
 	Templates           []model.Template           `json:"templates"`
+	BacklinkCounts      map[string]int             `json:"backlink_counts"`
 }
 
 // --- Input structs ---
@@ -323,6 +326,7 @@ type workspaceSnapshot struct {
 	propDefByID  map[string]model.PropertyDefinition
 	views        []model.View
 	notes        []model.Note
+	noteByID     map[string]model.Note
 	propVals     []model.NotePropertyValue
 	valsByNote   map[string][]model.NotePropertyValue
 	tagOptions   map[string]PropertyOption
@@ -372,6 +376,7 @@ func (s *Service) loadWorkspace(ctx context.Context) (*workspaceSnapshot, error)
 		propDefByID:  make(map[string]model.PropertyDefinition, len(propDefs)),
 		views:        views,
 		notes:        notes,
+		noteByID:     make(map[string]model.Note, len(notes)),
 		propVals:     propVals,
 		valsByNote:   make(map[string][]model.NotePropertyValue),
 		tagOptions:   make(map[string]PropertyOption),
@@ -382,6 +387,9 @@ func (s *Service) loadWorkspace(ctx context.Context) (*workspaceSnapshot, error)
 
 	for _, d := range dbs {
 		ws.dbByID[d.ID] = d
+	}
+	for _, n := range notes {
+		ws.noteByID[n.ID] = n
 	}
 	for _, f := range folders {
 		ws.folderByID[f.ID] = f
@@ -730,6 +738,8 @@ func (ws *workspaceSnapshot) buildNoteDetail(n model.Note) *NoteDetail {
 		Markdown:    md,
 		BlobHashes:  blobHashes,
 		Properties:  ws.buildNoteProperties(n.ID),
+		Backlinks:   []BacklinkItem{},
+		Outlinks:    []OutlinkItem{},
 	}
 }
 
@@ -921,6 +931,14 @@ func (s *Service) GetWorkspace(ctx context.Context) (*WorkspaceSnapshotResponse,
 		}
 	}
 
+	backlinkCounts, err := s.store.GetBacklinkCounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if backlinkCounts == nil {
+		backlinkCounts = map[string]int{}
+	}
+
 	return &WorkspaceSnapshotResponse{
 		Folders:             ws.buildFolderInfos(true),
 		Databases:           dbs,
@@ -930,6 +948,7 @@ func (s *Service) GetWorkspace(ctx context.Context) (*WorkspaceSnapshotResponse,
 		PropertyValues:      propVals,
 		Tags:                ws.buildTags(),
 		Templates:           templates,
+		BacklinkCounts:      backlinkCounts,
 	}, nil
 }
 
@@ -1229,7 +1248,7 @@ func (s *Service) GetNote(ctx context.Context, idOrPrefix string) (*NoteDetail, 
 	if err != nil {
 		return nil, err
 	}
-	return ws.buildNoteDetail(*note), nil
+	return s.buildNoteDetailWithLinks(ctx, ws, *note)
 }
 
 // ListFolders returns active folders (or all folders when includeDeleted is true).
@@ -1303,12 +1322,18 @@ func (s *Service) CreateNote(ctx context.Context, in CreateNoteInput) (*NoteDeta
 		docJSON = tiptap.EmptyDocBytes()
 	}
 
+	nowMs := s.nowMs()
+	noteID := model.NewUUIDv7()
+
+	resolvedDoc, noteLinks, _, err := ws.resolveAndBuildNoteLinks(noteID, folderID, databaseID, docJSON, nowMs)
+	if err != nil {
+		return nil, &BadRequestError{Message: err.Error()}
+	}
+	docJSON = resolvedDoc
+
 	plainText, excerpt, coverBlobHash, _ := tiptap.ExtractProjection(docJSON)
 	inlineTags := ExtractInlineTags(in.Content)
 	mergedTags := MergeTagLists(in.Tags, inlineTags)
-
-	nowMs := s.nowMs()
-	noteID := model.NewUUIDv7()
 
 	err = s.store.WithTx(ctx, func(tx db.Tx) error {
 		if databaseID != nil && *databaseID == model.SysDefaultDatabaseID {
@@ -1332,6 +1357,9 @@ func (s *Service) CreateNote(ctx context.Context, in CreateNoteInput) (*NoteDeta
 			DeletedAt:     nil,
 		}
 		if err := tx.UpsertNote(ctx, note); err != nil {
+			return err
+		}
+		if err := tx.ReplaceNoteLinks(ctx, noteID, noteLinks); err != nil {
 			return err
 		}
 
@@ -1470,6 +1498,26 @@ func (s *Service) UpdateNote(ctx context.Context, idOrPrefix string, in UpdateNo
 
 	updated.UpdatedAt = nowMs
 
+	resolvedDoc, noteLinks, docChanged, err := ws.resolveAndBuildNoteLinks(updated.ID, updated.FolderID, updated.DatabaseID, updated.ContentJSON, nowMs)
+	if err != nil {
+		return nil, &BadRequestError{Message: err.Error()}
+	}
+	if docChanged {
+		updated.ContentJSON = json.RawMessage(resolvedDoc)
+		if in.ContentJSON != nil {
+			plainText, excerpt, coverHash, _ := tiptap.ExtractProjection(resolvedDoc)
+			if in.PlainText == nil {
+				updated.PlainText = plainText
+			}
+			if in.Excerpt == nil {
+				updated.Excerpt = excerpt
+			}
+			if in.CoverBlobHash == nil {
+				updated.CoverBlobHash = coverHash
+			}
+		}
+	}
+
 	err = s.store.WithTx(ctx, func(tx db.Tx) error {
 		if ensureDefaultDB {
 			if err := ensureDefaultDatabaseTx(ctx, tx, nowMs, EnableDatabaseInput{}); err != nil {
@@ -1477,6 +1525,9 @@ func (s *Service) UpdateNote(ctx context.Context, idOrPrefix string, in UpdateNo
 			}
 		}
 		if err := tx.UpsertNote(ctx, updated); err != nil {
+			return err
+		}
+		if err := tx.ReplaceNoteLinks(ctx, updated.ID, noteLinks); err != nil {
 			return err
 		}
 
@@ -1524,9 +1575,15 @@ func (s *Service) AppendNote(ctx context.Context, idOrPrefix, content string) (*
 	if err != nil {
 		return nil, err
 	}
+	nowMs := s.nowMs()
+	resolvedDoc, noteLinks, _, err := ws.resolveAndBuildNoteLinks(existing.ID, existing.FolderID, existing.DatabaseID, newDoc, nowMs)
+	if err != nil {
+		return nil, &BadRequestError{Message: err.Error()}
+	}
+	newDoc = resolvedDoc
+
 	plainText, excerpt, coverHash, _ := tiptap.ExtractProjection(newDoc)
 	inlineTags := ExtractInlineTags(content)
-	nowMs := s.nowMs()
 
 	updated := *existing
 	updated.ContentJSON = json.RawMessage(newDoc)
@@ -1538,6 +1595,9 @@ func (s *Service) AppendNote(ctx context.Context, idOrPrefix, content string) (*
 
 	err = s.store.WithTx(ctx, func(tx db.Tx) error {
 		if err := tx.UpsertNote(ctx, updated); err != nil {
+			return err
+		}
+		if err := tx.ReplaceNoteLinks(ctx, updated.ID, noteLinks); err != nil {
 			return err
 		}
 		if len(inlineTags) > 0 {
@@ -1568,8 +1628,14 @@ func (s *Service) DeleteNote(ctx context.Context, idOrPrefix string, permanent b
 
 	nowMs := s.nowMs()
 	if permanent {
-		detail := ws.buildNoteDetail(*existing)
+		detail, err := s.buildNoteDetailWithLinks(ctx, ws, *existing)
+		if err != nil {
+			return nil, err
+		}
 		err = s.store.WithTx(ctx, func(tx db.Tx) error {
+			if err := tx.DeleteNoteLinksByNote(ctx, existing.ID); err != nil {
+				return err
+			}
 			if err := tx.DeleteNotePropertyValuesByNote(ctx, existing.ID); err != nil {
 				return err
 			}
@@ -1615,8 +1681,19 @@ func (s *Service) RestoreNote(ctx context.Context, idOrPrefix string) (*NoteDeta
 	}
 	updated.UpdatedAt = nowMs
 
+	resolvedDoc, noteLinks, docChanged, err := ws.resolveAndBuildNoteLinks(updated.ID, updated.FolderID, updated.DatabaseID, updated.ContentJSON, nowMs)
+	if err != nil {
+		return nil, &BadRequestError{Message: err.Error()}
+	}
+	if docChanged {
+		updated.ContentJSON = json.RawMessage(resolvedDoc)
+	}
+
 	err = s.store.WithTx(ctx, func(tx db.Tx) error {
-		return tx.UpsertNote(ctx, updated)
+		if err := tx.UpsertNote(ctx, updated); err != nil {
+			return err
+		}
+		return tx.ReplaceNoteLinks(ctx, updated.ID, noteLinks)
 	})
 	if err != nil {
 		return nil, err

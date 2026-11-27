@@ -36,8 +36,9 @@ make build
 All CLI commands share the single `mote` binary and talk to `MOTE_SERVER` / `--server` (default `http://127.0.0.1:5230`, `--json` for machine-readable output). Every CLI write updates SQLite and broadcasts `/api/v1/events` so open desktop/browser windows refresh immediately.
 
 ```bash
-# Quick capture (positional args, inline #tags, file, or stdin pipe)
+# Quick capture (positional args, inline #tags, [[wikilinks]], file, or stdin pipe)
 mote add "Buy milk & coffee #todo" --pin
+mote add "参考 [[Work/Backend/Sprint Plan#Goals]]"
 mote add --title "Sprint Plan" --folder "Work/Backend" --tag go,mcp --file ./plan.md
 echo "Captured from pipe #ideas" | mote add
 
@@ -45,9 +46,10 @@ echo "Captured from pipe #ideas" | mote add
 mote append 0195a3bc "Follow-up item #done"
 echo "- Extra checklist item" | mote append 0195a3bc
 
-# List, inspect, and search notes
+# List, inspect, view backlinks/outlinks, and search notes
 mote ls [--inbox | --folder Work | --tag mcp | --pinned | --db | --trash] [--limit 20] [--json]
 mote show 0195a3bc [--json]
+mote backlinks 0195a3bc [--json]
 mote search "sprint" --folder Work --tag go [--json]
 
 # Organize notes & folders
@@ -72,8 +74,8 @@ mote export --out ./mote-backup.zip
 ## REST API & SSE Overview
 
 - `GET /healthz` / `GET /readyz` / `GET /api/v1/meta`
-- `GET /api/v1/workspace` — fast workspace snapshot (folders, database, properties, views, note summaries, tags, templates)
-- `GET / POST /api/v1/notes`, `GET / PATCH / DELETE /api/v1/notes/{id}`, `POST /api/v1/notes/{id}/append`, `POST /api/v1/notes/{id}/restore`, `GET /api/v1/notes/{id}/export/md`
+- `GET /api/v1/workspace` — fast workspace snapshot (folders, database, properties, views, note summaries, tags, templates, backlink_counts)
+- `GET / POST /api/v1/notes`, `GET / PATCH / DELETE /api/v1/notes/{id}`, `POST /api/v1/notes/{id}/append`, `POST /api/v1/notes/{id}/restore`, `GET /api/v1/notes/{id}/backlinks`, `GET /api/v1/notes/{id}/export/md`
 - `GET / POST /api/v1/folders`, `PATCH / DELETE /api/v1/folders/{id}`, `POST /api/v1/folders/{id}/restore`
 - `POST /api/v1/database/enable`, `PATCH / DELETE /api/v1/database`
 - `POST /api/v1/properties`, `PATCH / DELETE /api/v1/properties/{id}`, `PUT / DELETE /api/v1/notes/{id}/properties/{propId}`
@@ -85,7 +87,7 @@ mote export --out ./mote-backup.zip
 
 ## MCP Integration (AI Assistants & Agents)
 
-Mote exposes a standards-compliant **Model Context Protocol (2025-03-26 / 2025-06-18)** server with **12 tools** (`search_notes`, `list_notes`, `get_note`, `create_note`, `append_note`, `update_note_meta`, `delete_note`, `list_folders`, `create_folder`, `list_tags`, `list_templates`, `create_note_from_template`) and **4 resource endpoints** (`mote://notes/recent`, `mote://folders`, `mote://tags`, `mote://notes/{id}`).
+Mote exposes a standards-compliant **Model Context Protocol (2025-03-26 / 2025-06-18)** server with **13 tools** (`search_notes`, `list_notes`, `get_note`, `get_backlinks`, `create_note`, `append_note`, `update_note_meta`, `delete_note`, `list_folders`, `create_folder`, `list_tags`, `list_templates`, `create_note_from_template`) and **4 resource endpoints** (`mote://notes/recent`, `mote://folders`, `mote://tags`, `mote://notes/{id}`).
 
 ### Streamable HTTP (`/mcp`)
 
