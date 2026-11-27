@@ -35,6 +35,14 @@ type DragFolderPayload struct {
 	Name     string
 }
 
+// DragWhiteboardPayload is the typed in-window drag payload for dragging standalone
+// whiteboards across folders, sidebar rows, and home document cards via ui.Drag / ui.Drop.
+type DragWhiteboardPayload struct {
+	WhiteboardID string
+	Title        string
+	FolderPath   string
+}
+
 // DragBlockPayload is the typed in-window drag payload for reordering document blocks.
 type DragBlockPayload struct {
 	NoteID     string
@@ -635,7 +643,8 @@ func (s *AppState) UpdatePrefs(mutate func(*UIPrefs)) error {
 	return err
 }
 
-// RecordRecentNote prepends noteID to RecentNoteIDs (max 8) and persists ui_prefs.json.
+// RecordRecentNote prepends docID (note or standalone whiteboard) to RecentNoteIDs (max 8)
+// and persists ui_prefs.json.
 func (s *AppState) RecordRecentNote(noteID string) error {
 	clean := strings.TrimSpace(noteID)
 	if clean == "" {
@@ -646,13 +655,14 @@ func (s *AppState) RecordRecentNote(noteID string) error {
 	})
 }
 
-// Navigate pushes target onto NavHistory, records recent note if applicable, and invalidates UI.
+// Navigate pushes target onto NavHistory, records recent document (note or whiteboard)
+// if applicable, and invalidates UI.
 func (s *AppState) Navigate(target NavTarget) {
 	if target.Kind == "" {
 		return
 	}
 	s.history.Push(target)
-	if target.Kind == NavNote && strings.TrimSpace(target.ID) != "" {
+	if (target.Kind == NavNote || target.Kind == NavWhiteboard) && strings.TrimSpace(target.ID) != "" {
 		_ = s.RecordRecentNote(target.ID)
 		return
 	}
@@ -663,7 +673,7 @@ func (s *AppState) Navigate(target NavTarget) {
 func (s *AppState) NavigateBack() (NavTarget, bool) {
 	target, ok := s.history.Back()
 	if ok {
-		if target.Kind == NavNote && target.ID != "" {
+		if (target.Kind == NavNote || target.Kind == NavWhiteboard) && strings.TrimSpace(target.ID) != "" {
 			_ = s.RecordRecentNote(target.ID)
 		} else {
 			s.Invalidate()
@@ -676,7 +686,7 @@ func (s *AppState) NavigateBack() (NavTarget, bool) {
 func (s *AppState) NavigateForward() (NavTarget, bool) {
 	target, ok := s.history.Forward()
 	if ok {
-		if target.Kind == NavNote && target.ID != "" {
+		if (target.Kind == NavNote || target.Kind == NavWhiteboard) && strings.TrimSpace(target.ID) != "" {
 			_ = s.RecordRecentNote(target.ID)
 		} else {
 			s.Invalidate()
