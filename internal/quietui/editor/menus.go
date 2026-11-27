@@ -1,0 +1,1452 @@
+package editor
+
+import (
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/egoist/mygo/transfer"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/richtext"
+
+	"github.com/Lynrando/Mote/internal/design"
+	"github.com/Lynrando/Mote/internal/quietui/contracts"
+	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/tiptap"
+)
+
+// --- 1. Notion-Style Grouped "/" Slash Command Menu ---
+
+// SlashCommandItem defines a single entry in the Notion-style grouped "/" slash command menu.
+type SlashCommandItem struct {
+	ID          string
+	Group       string
+	Label       string
+	Description string
+	Shortcut    string
+	Keywords    []string
+	IconName    string
+	IconHue     string // optional theme.TextColor hue name (empty -> ColorForeground)
+	TemplateID  string // non-empty for dynamic template snippet items
+}
+
+type slashMenuState struct {
+	open             bool
+	blockID          string
+	startRune        int
+	endRune          int
+	query            string
+	selectedIdx      int
+	fromHandle       bool
+	handleAnchorRect ui.Rect
+}
+
+var baseSlashCommands = []SlashCommandItem{
+	// Group 1: 基础块
+	{ID: "paragraph", Group: "基础块", Label: "正文", Description: "文本段落", Shortcut: "p", Keywords: []string{"p", "text", "paragraph", "zw", "dl", "正文", "文本", "段落"}, IconName: "type", IconHue: "blue"},
+	{ID: "h1", Group: "基础块", Label: "一级标题", Description: "大节标题", Shortcut: "#", Keywords: []string{"#", "h1", "heading1", "bt1", "yjbt", "标题1", "一级标题", "大标题"}, IconName: "heading-1", IconHue: "blue"},
+	{ID: "h2", Group: "基础块", Label: "二级标题", Description: "中节标题", Shortcut: "##", Keywords: []string{"##", "h2", "heading2", "bt2", "ejbt", "标题2", "二级标题", "中标题"}, IconName: "heading-2", IconHue: "blue"},
+	{ID: "h3", Group: "基础块", Label: "三级标题", Description: "小节标题", Shortcut: "###", Keywords: []string{"###", "h3", "heading3", "bt3", "sjbt", "标题3", "三级标题", "小标题"}, IconName: "heading-3", IconHue: "blue"},
+	{ID: "toggleBlock", Group: "基础块", Label: "折叠块", Description: "可展开收起的内容区", Shortcut: ">", Keywords: []string{">", "toggle", "collapse", "zdk", "zd", "折叠", "折叠块", "展开", "收起"}, IconName: "chevron-right", IconHue: "blue"},
+
+	// Group 2: 列表与引用
+	{ID: "taskList", Group: "列表与引用", Label: "待办清单", Description: "跟踪任务完成状态", Shortcut: "[]", Keywords: []string{"[]", "todo", "task", "check", "db", "rw", "待办", "任务", "清单"}, IconName: "todo", IconHue: "purple"},
+	{ID: "bulletList", Group: "列表与引用", Label: "无序列表", Description: "创建项目符号列表", Shortcut: "-", Keywords: []string{"-", "ul", "bullet", "list", "wxlb", "lb", "无序", "列表"}, IconName: "list", IconHue: "purple"},
+	{ID: "orderedList", Group: "列表与引用", Label: "有序列表", Description: "创建数字编号列表", Shortcut: "1.", Keywords: []string{"1.", "ol", "ordered", "number", "yxlb", "lb", "有序", "编号", "列表"}, IconName: "list-ordered", IconHue: "purple"},
+	{ID: "blockquote", Group: "列表与引用", Label: "引用", Description: "突出显示引文或摘录", Shortcut: "\"", Keywords: []string{"\"", "quote", "blockquote", "yy", "引用", "引文", "摘录"}, IconName: "quote", IconHue: "blue"},
+	{ID: "callout", Group: "列表与引用", Label: "提示框", Description: "带图标的高亮提示块", Shortcut: "callout", Keywords: []string{"callout", "alert", "info", "tip", "warn", "ts", "glk", "提示", "提示框", "高亮块"}, IconName: "callout", IconHue: "orange"},
+	{ID: "horizontalRule", Group: "列表与引用", Label: "分隔线", Description: "视觉分隔内容段落", Shortcut: "---", Keywords: []string{"---", "hr", "divider", "line", "fgx", "分隔线", "分割线"}, IconName: "divider", IconHue: "orange"},
+
+	// Group 3: 排版与数据
+	{ID: "columns2", Group: "排版与数据", Label: "双栏布局", Description: "左右并排两栏内容", Shortcut: "2col", Keywords: []string{"2col", "col2", "columns", "ml", "fl", "sl", "两栏", "双栏", "分栏", "多栏"}, IconName: "columns-2", IconHue: "purple"},
+	{ID: "columns3", Group: "排版与数据", Label: "三栏布局", Description: "三栏并排排版", Shortcut: "3col", Keywords: []string{"3col", "col3", "columns", "ml", "fl", "sanlan", "三栏", "分栏", "多栏"}, IconName: "columns-2", IconHue: "purple"},
+	{ID: "table", Group: "排版与数据", Label: "表格", Description: "插入结构化数据表格", Shortcut: "table", Keywords: []string{"table", "grid", "bg", "表格", "数据"}, IconName: "table", IconHue: "blue"},
+	{ID: "codeBlock", Group: "排版与数据", Label: "代码块", Description: "带语法高亮的代码片段", Shortcut: "```", Keywords: []string{"```", "code", "codeblock", "dm", "dmk", "代码", "代码块"}, IconName: "braces", IconHue: "green"},
+
+	// Group 4: 图表与白板
+	{ID: "whiteboard", Group: "图表与白板", Label: "白板画布", Description: "在文内嵌入矢量白板", Shortcut: "board", Keywords: []string{"board", "wb", "whiteboard", "canvas", "bb", "hb", "白板", "画板", "画布"}, IconName: "board", IconHue: "green"},
+	{ID: "blockMath", Group: "图表与白板", Label: "数学公式", Description: "LaTeX 块级数学公式", Shortcut: "$$", Keywords: []string{"$$", "math", "latex", "formula", "equation", "gs", "sx", "公式", "数学", "数学公式"}, IconName: "sigma", IconHue: ""},
+	{ID: "mermaid", Group: "图表与白板", Label: "Mermaid 图表", Description: "流程图、时序图与架构图", Shortcut: "mermaid", Keywords: []string{"mermaid", "mmd", "diagram", "chart", "lct", "tb", "图表", "流程图", "时序图", "架构图"}, IconName: "sparkles", IconHue: "green"},
+	{ID: "image", Group: "图表与白板", Label: "图片", Description: "插入本地或剪贴板图片", Shortcut: "img", Keywords: []string{"img", "image", "pic", "photo", "tp", "图片", "插图"}, IconName: "image", IconHue: "yellow"},
+}
+
+// FilterSlashCommands returns slash commands across all Notion-style groups matching query
+// across Chinese title, subtitle, English alias, pinyin initials, and markdown trigger.
+func FilterSlashCommands(query string, templates []contracts.TemplateSummary) []SlashCommandItem {
+	q := strings.ToLower(strings.TrimSpace(query))
+	all := make([]SlashCommandItem, 0, len(baseSlashCommands)+len(templates))
+	all = append(all, baseSlashCommands...)
+	for _, tpl := range templates {
+		all = append(all, SlashCommandItem{
+			ID:          "tpl:" + tpl.ID,
+			Group:       "模板片段",
+			Label:       tpl.Name,
+			Description: tpl.Description,
+			Shortcut:    "tpl",
+			Keywords:    []string{"mb", "tpl", "template", "snippet", "模板", "片段", strings.ToLower(tpl.Name), strings.ToLower(tpl.Description)},
+			IconName:    "sparkles",
+			IconHue:     "purple",
+			TemplateID:  tpl.ID,
+		})
+	}
+	if q == "" {
+		return all
+	}
+	type rankedItem struct {
+		item SlashCommandItem
+		rank int
+		idx  int
+	}
+	var ranked []rankedItem
+	for i, item := range all {
+		if r, ok := rankSlashItem(item, q); ok {
+			ranked = append(ranked, rankedItem{item: item, rank: r, idx: i})
+		}
+	}
+	sort.SliceStable(ranked, func(i, j int) bool {
+		if ranked[i].rank != ranked[j].rank {
+			return ranked[i].rank < ranked[j].rank
+		}
+		return ranked[i].idx < ranked[j].idx
+	})
+	out := make([]SlashCommandItem, len(ranked))
+	for i, r := range ranked {
+		out[i] = r.item
+	}
+	return out
+}
+
+func rankSlashItem(item SlashCommandItem, q string) (int, bool) {
+	labelLow := strings.ToLower(item.Label)
+	descLow := strings.ToLower(item.Description)
+	shortLow := strings.ToLower(item.Shortcut)
+	groupLow := strings.ToLower(item.Group)
+
+	if labelLow == q || shortLow == q {
+		return 0, true
+	}
+	for _, kw := range item.Keywords {
+		if strings.ToLower(kw) == q {
+			return 0, true
+		}
+	}
+	if strings.HasPrefix(labelLow, q) || strings.HasPrefix(shortLow, q) {
+		return 1, true
+	}
+	for _, kw := range item.Keywords {
+		if strings.HasPrefix(strings.ToLower(kw), q) {
+			return 1, true
+		}
+	}
+	if strings.Contains(labelLow, q) || strings.Contains(descLow, q) || strings.Contains(shortLow, q) {
+		return 2, true
+	}
+	for _, kw := range item.Keywords {
+		if strings.Contains(strings.ToLower(kw), q) {
+			return 2, true
+		}
+	}
+	if strings.Contains(groupLow, q) {
+		return 3, true
+	}
+	if fuzzySubsequence(labelLow, q) || fuzzySubsequence(descLow, q) {
+		return 4, true
+	}
+	for _, kw := range item.Keywords {
+		if fuzzySubsequence(strings.ToLower(kw), q) {
+			return 4, true
+		}
+	}
+	return 99, false
+}
+
+// --- 2. NoteLink ("[[" / "@" + "[[note#heading") Filtering ---
+
+type noteLinkMenuState struct {
+	open             bool
+	blockID          string
+	trigger          MenuTriggerKind
+	startRune        int
+	endRune          int
+	query            string
+	notePart         string
+	headingPart      string
+	hasHeading       bool
+	selectedIdx      int
+	cachedHeadingFor string
+	cachedHeadings   []tiptap.HeadingItem
+}
+
+// FilterLinkableNotes sorts and filters candidate notes for [[wikilink]] and @mention menus.
+func FilterLinkableNotes(notes []contracts.LinkableNote, currentFolderID *string, query string) []contracts.LinkableNote {
+	q := strings.ToLower(strings.TrimSpace(query))
+	curFolder := ""
+	if currentFolderID != nil {
+		curFolder = *currentFolderID
+	}
+
+	type scored struct {
+		note  contracts.LinkableNote
+		score int
+		same  bool
+	}
+	var list []scored
+	for _, n := range notes {
+		titleLow := strings.ToLower(n.Title)
+		folderLow := strings.ToLower(n.FolderPath)
+		same := curFolder != "" && n.FolderID != nil && *n.FolderID == curFolder
+		score := 0
+		if q == "" {
+			score = 10
+		} else {
+			switch {
+			case titleLow == q:
+				score = 100
+			case strings.HasPrefix(titleLow, q):
+				score = 80
+			case strings.Contains(titleLow, q):
+				score = 60
+			case strings.Contains(folderLow, q):
+				score = 40
+			case fuzzySubsequence(titleLow, q):
+				score = 25
+			default:
+				continue
+			}
+		}
+		if same {
+			score += 30
+		}
+		list = append(list, scored{note: n, score: score, same: same})
+	}
+	sort.SliceStable(list, func(i, j int) bool {
+		if list[i].score != list[j].score {
+			return list[i].score > list[j].score
+		}
+		if list[i].same != list[j].same {
+			return list[i].same
+		}
+		return list[i].note.UpdatedAt > list[j].note.UpdatedAt
+	})
+	out := make([]contracts.LinkableNote, len(list))
+	for i, s := range list {
+		out[i] = s.note
+	}
+	return out
+}
+
+// FilterHeadings filters secondary heading completion items after '#' in [[note#heading.
+func FilterHeadings(headings []tiptap.HeadingItem, query string) []tiptap.HeadingItem {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return headings
+	}
+	var out []tiptap.HeadingItem
+	for _, h := range headings {
+		low := strings.ToLower(h.Text)
+		if strings.Contains(low, q) || fuzzySubsequence(low, q) {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+func fuzzySubsequence(haystack, needle string) bool {
+	if needle == "" {
+		return true
+	}
+	nr := []rune(needle)
+	ni := 0
+	for _, r := range haystack {
+		if r == nr[ni] {
+			ni++
+			if ni == len(nr) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// --- Trigger Integration & Execution ---
+
+func (e *BlockEditor) updateInlineMenuTrigger(blk *BlockNode, st *blockRichState) {
+	a, caret := st.doc.Selection()
+	if a != caret {
+		e.closeInlineMenus()
+		return
+	}
+	plain := st.doc.Text().String()
+	tm := DetectInlineTrigger(plain, caret)
+	switch tm.Kind {
+	case TriggerSlash:
+		e.linkMenu.open = false
+		if !e.slashMenu.open || e.slashMenu.blockID != blk.ID || e.slashMenu.query != tm.Query {
+			e.slashMenu.selectedIdx = 0
+		}
+		e.slashMenu.open = true
+		e.slashMenu.blockID = blk.ID
+		e.slashMenu.startRune = tm.StartRune
+		e.slashMenu.endRune = tm.EndRune
+		e.slashMenu.query = tm.Query
+		e.slashMenu.fromHandle = false
+	case TriggerWikilink, TriggerMention:
+		e.slashMenu.open = false
+		if !e.linkMenu.open || e.linkMenu.blockID != blk.ID || e.linkMenu.query != tm.Query {
+			e.linkMenu.selectedIdx = 0
+		}
+		e.linkMenu.open = true
+		e.linkMenu.blockID = blk.ID
+		e.linkMenu.trigger = tm.Kind
+		e.linkMenu.startRune = tm.StartRune
+		e.linkMenu.endRune = tm.EndRune
+		e.linkMenu.query = tm.Query
+		e.linkMenu.notePart = tm.NotePart
+		e.linkMenu.headingPart = tm.HeadingPart
+		e.linkMenu.hasHeading = tm.HasHeading
+	default:
+		e.closeInlineMenus()
+	}
+}
+
+func (e *BlockEditor) closeInlineMenus() {
+	e.slashMenu.open = false
+	e.slashMenu.fromHandle = false
+	e.linkMenu.open = false
+}
+
+func (e *BlockEditor) templatesList(props contracts.BlockEditorProps) []contracts.TemplateSummary {
+	if len(props.Templates) > 0 {
+		return props.Templates
+	}
+	if e.deps.Templates != nil {
+		return e.deps.Templates()
+	}
+	return nil
+}
+
+func (e *BlockEditor) handleSlashMenuKey(key ui.Key, props contracts.BlockEditorProps) bool {
+	items := FilterSlashCommands(e.slashMenu.query, e.templatesList(props))
+	switch key {
+	case ui.KeyEscape:
+		e.slashMenu.open = false
+		e.slashMenu.fromHandle = false
+		return true
+	case ui.KeyDown:
+		if len(items) > 0 {
+			e.slashMenu.selectedIdx = (e.slashMenu.selectedIdx + 1) % len(items)
+		}
+		return true
+	case ui.KeyUp:
+		if len(items) > 0 {
+			e.slashMenu.selectedIdx = (e.slashMenu.selectedIdx - 1 + len(items)) % len(items)
+		}
+		return true
+	case ui.KeyEnter, ui.KeyTab:
+		if len(items) > 0 {
+			idx := clampInt(e.slashMenu.selectedIdx, 0, len(items)-1)
+			e.executeSlashCommand(nil, items[idx], props)
+		} else {
+			e.slashMenu.open = false
+		}
+		return true
+	}
+	return false
+}
+
+// executeSlashCommand strips the "/query" token from the active block and applies cmd.
+func (e *BlockEditor) executeSlashCommand(c *ui.Context, cmd SlashCommandItem, props contracts.BlockEditorProps) {
+	blkID := e.slashMenu.blockID
+	startRune := e.slashMenu.startRune
+	endRune := e.slashMenu.endRune
+	fromHandle := e.slashMenu.fromHandle
+	e.slashMenu.open = false
+	e.slashMenu.fromHandle = false
+
+	loc, ok := e.doc.FindBlock(blkID)
+	if !ok {
+		return
+	}
+	blk := loc.Block
+
+	removeTrigger := func() {
+		if fromHandle || endRune <= startRune {
+			return
+		}
+		if st, exists := e.richStates[blk.ID]; exists {
+			textLen := st.doc.Text().Len()
+			s := clampInt(startRune, 0, textLen)
+			en := clampInt(endRune, s, textLen)
+			st.doc.Edit(func(ed *richtext.Edit) {
+				ed.ReplaceString(s, en, "", richtext.Attributes{})
+				ed.Select(s, s)
+			})
+			blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+			st.syncedVer = st.doc.Version()
+		}
+	}
+
+	// Embedded whiteboard creation via deps.OnCreateWhiteboard.
+	if cmd.ID == "whiteboard" {
+		wbID, wbTitle := "wb_local", "未命名白板"
+		if e.deps.OnCreateWhiteboard != nil {
+			id, title, err := e.deps.OnCreateWhiteboard()
+			if err != nil {
+				return
+			}
+			wbID, wbTitle = id, title
+		}
+		e.mutateStructural(props, func() bool {
+			removeTrigger()
+			wb := NewWhiteboardBlock(wbID, wbTitle, 340)
+			if strings.TrimSpace(InlinesPlainText(blk.Inlines)) == "" {
+				after := NewParagraphBlock("")
+				e.doc.ReplaceBlock(blk.ID, wb, after)
+				e.focusedBlockID = after.ID
+				e.requestFocusBlockID = after.ID
+			} else {
+				e.doc.InsertBlockAfter(blk.ID, wb)
+			}
+			delete(e.richStates, blk.ID)
+			return true
+		})
+		return
+	}
+
+	// Image insertion: upload PNG from clipboard if available, else insert clean image block.
+	if cmd.ID == "image" {
+		var imgBlk *BlockNode
+		if c != nil && e.deps.OnUploadBlob != nil {
+			data := c.Services().ReadClipboardData(transfer.PNG)
+			if pngBytes, err := data.Read(transfer.PNG); err == nil && len(pngBytes) > 0 {
+				if uploaded, upErr := e.deps.OnUploadBlob("slash-image.png", "image/png", pngBytes); upErr == nil && uploaded != nil {
+					imgBlk = NewImageBlock(uploaded.SHA256, uploaded.Width, uploaded.Height, "")
+				}
+			}
+		}
+		if imgBlk == nil {
+			imgBlk = NewImageBlock("", nil, nil, "")
+		}
+		e.mutateStructural(props, func() bool {
+			removeTrigger()
+			if strings.TrimSpace(InlinesPlainText(blk.Inlines)) == "" {
+				after := NewParagraphBlock("")
+				e.doc.ReplaceBlock(blk.ID, imgBlk, after)
+				e.focusedBlockID = after.ID
+				e.requestFocusBlockID = after.ID
+			} else {
+				e.doc.InsertBlockAfter(blk.ID, imgBlk)
+			}
+			delete(e.richStates, blk.ID)
+			return true
+		})
+		return
+	}
+
+	// Template snippet insertion via deps.OnInsertTemplate + tiptap.ApplyTemplateVariables.
+	if cmd.TemplateID != "" {
+		if e.deps.OnInsertTemplate == nil {
+			return
+		}
+		rawTpl, err := e.deps.OnInsertTemplate(cmd.TemplateID)
+		if err != nil || len(rawTpl) == 0 {
+			return
+		}
+		if applied, err := tiptap.ApplyTemplateVariables(rawTpl, time.Now()); err == nil {
+			rawTpl = json.RawMessage(applied)
+		}
+		tplDoc := DecodeDocument(rawTpl)
+		if len(tplDoc.Blocks) == 0 {
+			return
+		}
+		e.mutateStructural(props, func() bool {
+			removeTrigger()
+			if strings.TrimSpace(InlinesPlainText(blk.Inlines)) == "" {
+				e.doc.ReplaceBlock(blk.ID, tplDoc.Blocks...)
+				delete(e.richStates, blk.ID)
+			} else {
+				prevID := blk.ID
+				for _, tb := range tplDoc.Blocks {
+					e.doc.InsertBlockAfter(prevID, tb)
+					prevID = tb.ID
+				}
+			}
+			e.focusedBlockID = tplDoc.Blocks[0].ID
+			e.requestFocusBlockID = tplDoc.Blocks[0].ID
+			return true
+		})
+		return
+	}
+
+	// Standard block conversion / insertion.
+	e.mutateStructural(props, func() bool {
+		removeTrigger()
+		nextID, converted := e.doc.ConvertBlock(blk.ID, cmd.ID)
+		if converted {
+			delete(e.richStates, blk.ID)
+			switch cmd.ID {
+			case "horizontalRule":
+				after := NewParagraphBlock("")
+				e.doc.InsertBlockAfter(nextID, after)
+				e.focusedBlockID = after.ID
+				e.requestFocusBlockID = after.ID
+			case "blockMath":
+				e.mathEditBlockID = nextID
+				e.mathEditLatex = `E = mc^2`
+				e.mathEditAnchorRect = e.focusedAnchorBounds
+			default:
+				if targetLoc, found := e.doc.FindBlock(nextID); found && isInlineBearingBlock(targetLoc.Block.Type) {
+					e.rebuildRichStateFromAST(targetLoc.Block, startRune)
+				}
+				e.focusedBlockID = nextID
+				e.requestFocusBlockID = nextID
+			}
+		}
+		return converted
+	})
+}
+
+func (e *BlockEditor) currentNoteFolderID() *string {
+	if e.noteID == "" || e.deps.ListLinkableNotes == nil {
+		return nil
+	}
+	for _, n := range e.deps.ListLinkableNotes() {
+		if n.ID == e.noteID {
+			return n.FolderID
+		}
+	}
+	return nil
+}
+
+func (e *BlockEditor) findLinkableNoteByID(id string) (contracts.LinkableNote, bool) {
+	if id == "" || e.deps.ListLinkableNotes == nil {
+		return contracts.LinkableNote{}, false
+	}
+	for _, n := range e.deps.ListLinkableNotes() {
+		if n.ID == id {
+			return n, true
+		}
+	}
+	return contracts.LinkableNote{}, false
+}
+
+func (e *BlockEditor) resolveHeadingTargetNote() (contracts.LinkableNote, bool) {
+	if e.deps.ListLinkableNotes == nil {
+		return contracts.LinkableNote{}, false
+	}
+	notes := FilterLinkableNotes(e.deps.ListLinkableNotes(), e.currentNoteFolderID(), e.linkMenu.notePart)
+	if len(notes) == 0 {
+		return contracts.LinkableNote{}, false
+	}
+	return notes[0], true
+}
+
+func (e *BlockEditor) headingsForNote(noteID string) []tiptap.HeadingItem {
+	if noteID == "" {
+		return nil
+	}
+	if e.linkMenu.cachedHeadingFor == noteID {
+		return e.linkMenu.cachedHeadings
+	}
+	var items []tiptap.HeadingItem
+	if e.deps.FetchHeadings != nil {
+		items = e.deps.FetchHeadings(noteID)
+	}
+	e.linkMenu.cachedHeadingFor = noteID
+	e.linkMenu.cachedHeadings = items
+	return items
+}
+
+func (e *BlockEditor) handleNoteLinkMenuKey(key ui.Key, props contracts.BlockEditorProps) bool {
+	if e.linkMenu.hasHeading {
+		note, ok := e.resolveHeadingTargetNote()
+		var headings []tiptap.HeadingItem
+		if ok {
+			headings = FilterHeadings(e.headingsForNote(note.ID), e.linkMenu.headingPart)
+		}
+		switch key {
+		case ui.KeyEscape:
+			e.linkMenu.open = false
+			return true
+		case ui.KeyDown:
+			if len(headings) > 0 {
+				e.linkMenu.selectedIdx = (e.linkMenu.selectedIdx + 1) % len(headings)
+			}
+			return true
+		case ui.KeyUp:
+			if len(headings) > 0 {
+				e.linkMenu.selectedIdx = (e.linkMenu.selectedIdx - 1 + len(headings)) % len(headings)
+			}
+			return true
+		case ui.KeyEnter, ui.KeyTab:
+			if ok && len(headings) > 0 {
+				idx := clampInt(e.linkMenu.selectedIdx, 0, len(headings)-1)
+				e.insertNoteLinkFromMenu(note.ID, note.Title, headings[idx].Text, props)
+			} else if ok {
+				e.insertNoteLinkFromMenu(note.ID, note.Title, e.linkMenu.headingPart, props)
+			} else {
+				e.linkMenu.open = false
+			}
+			return true
+		}
+		return false
+	}
+
+	var notes []contracts.LinkableNote
+	if e.deps.ListLinkableNotes != nil {
+		notes = FilterLinkableNotes(e.deps.ListLinkableNotes(), e.currentNoteFolderID(), e.linkMenu.notePart)
+	}
+	canCreate := strings.TrimSpace(e.linkMenu.notePart) != "" && e.deps.OnCreateAndLink != nil
+	total := len(notes)
+	if canCreate {
+		total++
+	}
+	switch key {
+	case ui.KeyEscape:
+		e.linkMenu.open = false
+		return true
+	case ui.KeyDown:
+		if total > 0 {
+			e.linkMenu.selectedIdx = (e.linkMenu.selectedIdx + 1) % total
+		}
+		return true
+	case ui.KeyUp:
+		if total > 0 {
+			e.linkMenu.selectedIdx = (e.linkMenu.selectedIdx - 1 + total) % total
+		}
+		return true
+	case ui.KeyEnter, ui.KeyTab:
+		if total == 0 {
+			e.linkMenu.open = false
+			return true
+		}
+		idx := clampInt(e.linkMenu.selectedIdx, 0, total-1)
+		if idx < len(notes) {
+			n := notes[idx]
+			e.insertNoteLinkFromMenu(n.ID, n.Title, "", props)
+		} else if canCreate {
+			e.createAndInsertNoteLink(strings.TrimSpace(e.linkMenu.notePart), props)
+		}
+		return true
+	}
+	return false
+}
+
+func (e *BlockEditor) createAndInsertNoteLink(title string, props contracts.BlockEditorProps) {
+	if e.deps.OnCreateAndLink == nil || title == "" {
+		e.linkMenu.open = false
+		return
+	}
+	id, createdTitle, err := e.deps.OnCreateAndLink(title)
+	if err != nil {
+		e.linkMenu.open = false
+		return
+	}
+	if strings.TrimSpace(createdTitle) == "" {
+		createdTitle = title
+	}
+	e.insertNoteLinkFromMenu(id, createdTitle, "", props)
+}
+
+func (e *BlockEditor) insertNoteLinkFromMenu(targetID, label, heading string, props contracts.BlockEditorProps) {
+	blkID := e.linkMenu.blockID
+	startRune := e.linkMenu.startRune
+	endRune := e.linkMenu.endRune
+	trigStr := "wikilink"
+	if e.linkMenu.trigger == TriggerMention {
+		trigStr = "mention"
+	}
+	e.linkMenu.open = false
+
+	loc, ok := e.doc.FindBlock(blkID)
+	if !ok {
+		return
+	}
+	blk := loc.Block
+	st, exists := e.richStates[blk.ID]
+	if !exists {
+		return
+	}
+
+	e.mutateStructural(props, func() bool {
+		attrs := map[string]any{
+			"targetId": targetID,
+			"label":    label,
+			"heading":  heading,
+			"trigger":  trigStr,
+		}
+		if targetID == "" {
+			attrs["targetId"] = nil
+		}
+		nlNode := InlineNode{Type: "noteLink", Attrs: attrs}
+		key := st.reg.nextKey("nl_")
+		st.reg.noteLinks[key] = nlNode
+		displayText := noteLinkDisplayLabel(attrs)
+		tag := noteLinkTagUnres + key
+		if targetID != "" {
+			tag = noteLinkTagRes + key
+		}
+		textLen := st.doc.Text().Len()
+		s := clampInt(startRune, 0, textLen)
+		en := clampInt(endRune, s, textLen)
+		st.doc.Edit(func(ed *richtext.Edit) {
+			ed.ReplaceString(s, en, displayText, richtext.Attributes{
+				Tag:  tag,
+				Link: noteLinkScheme + key,
+			})
+			after := s + utf8.RuneCountInString(displayText)
+			ed.ReplaceString(after, after, " ", richtext.Attributes{})
+			ed.Select(after+1, after+1)
+		})
+		blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+		st.syncedVer = st.doc.Version()
+		e.focusedBlockID = blk.ID
+		e.requestFocusBlockID = blk.ID
+		return true
+	})
+}
+
+func (e *BlockEditor) caretAnchorRect(fallbackX, fallbackY float32) ui.Rect {
+	b := e.focusedAnchorBounds
+	if b.W > 0 || b.H > 0 {
+		h := e.focusedCaretRect.H
+		if h <= 0 {
+			h = 22
+		}
+		return ui.Rect{
+			X: b.X + e.focusedCaretRect.X,
+			Y: b.Y + e.focusedCaretRect.Y,
+			W: max(1, e.focusedCaretRect.W),
+			H: h,
+		}
+	}
+	return ui.Rect{X: fallbackX, Y: fallbackY, W: 1, H: 22}
+}
+
+// --- 3. Notion-Style Grouped Slash Command Menu Renderer ---
+
+const (
+	notionSlashW    float32 = 312
+	notionSlashMaxH float32 = 380
+	notionSlashRowH float32 = 46
+)
+
+func estimateSlashMenuHeight(items []SlashCommandItem) float32 {
+	if len(items) == 0 {
+		return 2*design.MenuPad + design.MenuRowH
+	}
+	h := 2 * design.MenuPad
+	lastGroup := ""
+	for _, it := range items {
+		if it.Group != lastGroup {
+			if lastGroup != "" {
+				h += design.MenuSepH
+			}
+			lastGroup = it.Group
+			h += design.MenuLabelH
+		}
+		h += notionSlashRowH
+	}
+	return h
+}
+
+func (e *BlockEditor) renderSlashMenuOverlay(c *ui.Context, props contracts.BlockEditorProps) {
+	if !e.slashMenu.open || props.ReadOnly {
+		return
+	}
+	items := FilterSlashCommands(e.slashMenu.query, e.templatesList(props))
+	anchor := e.caretAnchorRect(48, 100)
+	if e.slashMenu.fromHandle && (e.slashMenu.handleAnchorRect.W > 0 || e.slashMenu.handleAnchorRect.H > 0) {
+		anchor = e.slashMenu.handleAnchorRect
+	}
+
+	ui.Overlay(c, func() {
+		estH := estimateSlashMenuHeight(items)
+		left, top, fitH, _ := placePopover(c, anchor, design.AlignStart, notionSlashW, estH, notionSlashMaxH)
+
+		tileBg := design.ColorBackground()
+		if theme.Dark() {
+			tileBg = design.ColorField()
+		}
+
+		pop := design.NewPopover("slash-menu").
+			Menu().
+			Width(notionSlashW).
+			Fit(fitH).
+			Render(c, func(c *ui.Context) {
+				if len(items) == 0 {
+					ui.Row(c).
+						Height(design.MenuRowH).
+						Padding(0, 12).
+						AlignItems(ui.Center).
+						Children(func() {
+							ui.Text(c, "未能找到相关块类型").
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								TextColor(design.ColorMutedForeground())
+						})
+					return
+				}
+
+				ui.Column(c).Children(func() {
+					lastGroup := ""
+					for idx, item := range items {
+						if item.Group != lastGroup {
+							if lastGroup != "" {
+								design.MenuSeparator(c)
+							}
+							lastGroup = item.Group
+							design.MenuLabel(c, item.Group)
+						}
+
+						selected := idx == e.slashMenu.selectedIdx
+						chosen := item
+						row := ui.ButtonBase(c.Key("slash-" + item.ID)).
+							Margin(0, design.GeoOf().MenuPad).
+							Height(notionSlashRowH).
+							Padding(0, 8).
+							Gap(10).
+							Radius(8).
+							AlignItems(ui.Center).
+							Justify(ui.Start).
+							Shrink(0).
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
+							Label(item.Label).
+							KeepFocus()
+
+						lit := selected || row.Hovered()
+						fg := design.ColorForeground()
+						if lit {
+							row.Background(design.ColorAccent())
+							fg = design.ColorAccentForeground()
+						}
+
+						iconCol := design.ColorForeground()
+						if item.IconHue != "" {
+							iconCol = themeHueOrText(item.IconHue)
+						}
+
+						row.Children(func() {
+							// Left: crisp 34x34 Notion rounded square icon preview tile
+							ui.Box(c).
+								Size(34, 34).
+								Radius(6).
+								Background(tileBg).
+								Border(1, design.ColorBorder()).
+								Center().
+								Shrink(0).
+								Children(func() {
+									design.Icon(c, chosen.IconName, 16, iconCol)
+								})
+
+							// Middle: Title (13.5pt medium) + 1-line subtitle (11.5pt muted)
+							ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+								ui.Text(c, chosen.Label).
+									SingleLine().
+									Font(theme.UIFamily()).
+									FontSize(13.5).
+									FontWeight(500).
+									FixedLineHeight(18).
+									TextColor(fg)
+								if chosen.Description != "" {
+									ui.Text(c, chosen.Description).
+										SingleLine().
+										Font(theme.UIFamily()).
+										FontSize(11.5).
+										FixedLineHeight(15).
+										TextColor(design.ColorMutedForeground())
+								}
+							})
+
+							// Right: subtle shortcut hint (11pt muted)
+							if chosen.Shortcut != "" {
+								ui.Text(c, chosen.Shortcut).
+									SingleLine().
+									Shrink(0).
+									Font(theme.MonoFamily()).
+									FontSize(11).
+									TextColor(design.ColorMutedForeground())
+							}
+						})
+
+						if row.Clicked() {
+							e.executeSlashCommand(c, chosen, props)
+						}
+					}
+				})
+			})
+		pop.Absolute().Left(left).Top(top).KeepFocus()
+	})
+}
+
+// --- 4. Wikilink ("[[") / "@mention" Completion Popover ---
+
+func (e *BlockEditor) renderNoteLinkMenuOverlay(c *ui.Context, props contracts.BlockEditorProps) {
+	if !e.linkMenu.open || props.ReadOnly {
+		return
+	}
+	anchor := e.caretAnchorRect(48, 100)
+
+	ui.Overlay(c, func() {
+		left, top, fitH, _ := placePopover(c, anchor, design.AlignStart, 304, 280, 320)
+		pop := design.NewPopover("wikilink-menu").
+			Menu().
+			Width(304).
+			Fit(fitH).
+			Render(c, func(c *ui.Context) {
+				if e.linkMenu.hasHeading {
+					note, ok := e.resolveHeadingTargetNote()
+					design.MenuLabel(c, "跳转到标题")
+					if !ok {
+						ui.Row(c).Height(design.MenuRowH).Padding(0, 12).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, "未找到匹配笔记").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
+						})
+						return
+					}
+					headings := FilterHeadings(e.headingsForNote(note.ID), e.linkMenu.headingPart)
+					if len(headings) == 0 {
+						ui.Row(c).Height(design.MenuRowH).Padding(0, 12).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, "该笔记暂无匹配标题").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
+						})
+						return
+					}
+					for idx, h := range headings {
+						headingText := h.Text
+						hIcon := fmt.Sprintf("heading-%d", clampInt(h.Level, 1, 6))
+						if h.Kind == "toggleHeading" {
+							hIcon = "chevron-right"
+						}
+						design.NewMenuItem("nl-head-"+itoa(idx)).
+							Icon(hIcon).
+							Label(headingText).
+							Shortcut(fmt.Sprintf("H%d", h.Level)).
+							Selected(idx == e.linkMenu.selectedIdx).
+							KeepFocus().
+							OnClick(func() {
+								e.insertNoteLinkFromMenu(note.ID, note.Title, headingText, props)
+							}).
+							Render(c)
+					}
+					return
+				}
+
+				var notes []contracts.LinkableNote
+				if e.deps.ListLinkableNotes != nil {
+					notes = FilterLinkableNotes(e.deps.ListLinkableNotes(), e.currentNoteFolderID(), e.linkMenu.notePart)
+				}
+				design.MenuLabel(c, "引用笔记（输入 # 选择标题）")
+
+				for idx, n := range notes {
+					chosen := n
+					title := chosen.Title
+					if strings.TrimSpace(title) == "" {
+						title = "无标题笔记"
+					}
+					design.NewMenuItem("nl-note-"+chosen.ID).
+						Leading(func(c *ui.Context) {
+							design.Icon(c, "doc-blue-lines", 15, theme.Link())
+						}).
+						Label(title).
+						Description(chosen.FolderPath).
+						Selected(idx == e.linkMenu.selectedIdx).
+						KeepFocus().
+						OnClick(func() {
+							e.insertNoteLinkFromMenu(chosen.ID, chosen.Title, "", props)
+						}).
+						Render(c)
+				}
+
+				if q := strings.TrimSpace(e.linkMenu.notePart); q != "" && e.deps.OnCreateAndLink != nil {
+					if len(notes) > 0 {
+						design.MenuSeparator(c)
+					}
+					createIdx := len(notes)
+					design.NewMenuItem("nl-create").
+						Leading(func(c *ui.Context) {
+							design.Icon(c, "plus", 15, theme.Link())
+						}).
+						Label("创建并链接 \"" + q + "\"").
+						Selected(e.linkMenu.selectedIdx == createIdx).
+						KeepFocus().
+						OnClick(func() {
+							e.createAndInsertNoteLink(q, props)
+						}).
+						Render(c)
+				} else if len(notes) == 0 {
+					ui.Row(c).Height(design.MenuRowH).Padding(0, 12).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, "暂无可链接笔记").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
+					})
+				}
+			})
+		pop.Absolute().Left(left).Top(top).KeepFocus()
+	})
+}
+
+// --- 5. Quiet.md Floating Selection design.Toolbar ---
+
+func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contracts.BlockEditorProps) {
+	if props.ReadOnly || e.focusedBlockID == "" || e.slashMenu.open || e.linkMenu.open {
+		return
+	}
+	st, ok := e.richStates[e.focusedBlockID]
+	if !ok {
+		return
+	}
+	a, z := st.doc.Selection()
+	if a == z && e.toolbarDropdown != tbDropLink {
+		e.toolbarDropdown = tbDropNone
+		return
+	}
+	loc, found := e.doc.FindBlock(e.focusedBlockID)
+	if !found {
+		return
+	}
+	blk := loc.Block
+	fmtState := st.doc.Formatting()
+
+	syncAfterFormat := func() {
+		before := e.doc.Clone()
+		blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+		st.syncedVer = st.doc.Version()
+		e.history.Push(before, blk.ID, a, z, "", e.now())
+		e.emitChange(props)
+	}
+
+	const barEstW float32 = 340
+	anchor := e.caretAnchorRect(64, 80)
+
+	ui.Overlay(c, func() {
+		winW, winH := c.Size()
+		if winW <= 0 {
+			winW = 1000
+		}
+		if winH <= 0 {
+			winH = 700
+		}
+		left := anchor.X
+		if left+barEstW > winW-design.MenuEdge {
+			left = winW - barEstW - design.MenuEdge
+		}
+		if left < design.MenuEdge {
+			left = design.MenuEdge
+		}
+		top := anchor.Y - design.ToolbarH - 6
+		if top < design.MenuEdge {
+			top = anchor.Y + anchor.H + 6
+		}
+		if top+design.ToolbarH > winH-design.MenuEdge {
+			top = max(design.MenuEdge, winH-design.ToolbarH-design.MenuEdge)
+		}
+
+		wrap := ui.Column(c).
+			Key("selection-toolbar-wrap").
+			Absolute().
+			Left(left).
+			Top(top).
+			Gap(4).
+			AlignItems(ui.Start)
+
+		wrap.Children(func() {
+			tb := design.NewToolbar("selection-toolbar").Render(c, func(c *ui.Context) {
+				// 1. Turn-into dropdown trigger (GhostButton Sm + chevron-down)
+				design.GhostButton("tb-turn").
+					Size(design.ButtonSm).
+					Icon(blockKindIcon(blk)).
+					IconEnd("chevron-down").
+					Selected(e.toolbarDropdown == tbDropTurn).
+					Tooltip("切换块类型").
+					KeepFocus().
+					OnClick(func() {
+						if e.toolbarDropdown == tbDropTurn {
+							e.toolbarDropdown = tbDropNone
+						} else {
+							e.toolbarDropdown = tbDropTurn
+						}
+						e.invalidate()
+					}).
+					Render(c)
+
+				design.ButtonGroupSeparator(c)
+
+				// 2. Six inline formatting Toggle buttons
+				design.NewToggle("tb-bold").
+					Icon("bold").
+					Pressed(fmtState.Bold == richtext.FormatOn).
+					Tooltip("粗体 (⌘B)").
+					KeepFocus().
+					OnClick(func() {
+						e.toolbarDropdown = tbDropNone
+						st.doc.ToggleBold()
+						syncAfterFormat()
+					}).
+					Render(c).Label("粗体")
+
+				design.NewToggle("tb-italic").
+					Icon("italic").
+					Pressed(fmtState.Italic == richtext.FormatOn).
+					Tooltip("斜体 (⌘I)").
+					KeepFocus().
+					OnClick(func() {
+						e.toolbarDropdown = tbDropNone
+						st.doc.ToggleItalic()
+						syncAfterFormat()
+					}).
+					Render(c).Label("斜体")
+
+				design.NewToggle("tb-underline").
+					Icon("underline").
+					Pressed(fmtState.Underline == richtext.FormatOn).
+					Tooltip("下划线 (⌘U)").
+					KeepFocus().
+					OnClick(func() {
+						e.toolbarDropdown = tbDropNone
+						st.doc.ToggleUnderline()
+						syncAfterFormat()
+					}).
+					Render(c).Label("下划线")
+
+				design.NewToggle("tb-strike").
+					Icon("strikethrough").
+					Pressed(fmtState.Strikethrough == richtext.FormatOn).
+					Tooltip("删除线").
+					KeepFocus().
+					OnClick(func() {
+						e.toolbarDropdown = tbDropNone
+						st.doc.ToggleStrikethrough()
+						syncAfterFormat()
+					}).
+					Render(c).Label("删除线")
+
+				design.NewToggle("tb-code").
+					Icon("code").
+					Pressed(fmtState.Code == richtext.FormatOn).
+					Tooltip("行内代码").
+					KeepFocus().
+					OnClick(func() {
+						e.toolbarDropdown = tbDropNone
+						st.doc.ToggleCode()
+						syncAfterFormat()
+					}).
+					Render(c).Label("行内代码")
+
+				design.NewToggle("tb-link").
+					Icon("link").
+					Pressed(fmtState.Link != "" || e.toolbarDropdown == tbDropLink).
+					Tooltip("链接 (⌘K)").
+					KeepFocus().
+					OnClick(func() {
+						if e.toolbarDropdown == tbDropLink {
+							e.toolbarDropdown = tbDropNone
+						} else {
+							e.toolbarDropdown = tbDropLink
+							e.linkInputBlock = blk.ID
+							e.linkInputText = fmtState.Link
+						}
+						e.invalidate()
+					}).
+					Render(c).Label("链接")
+
+				design.ButtonGroupSeparator(c)
+
+				// 3. Color swatch dropdown trigger
+				curInk := design.ColorForeground()
+				if fmtState.Attributes.Color.A > 0 {
+					curInk = fmtState.Attributes.Color
+				}
+				curBg := fmtState.Attributes.Background
+				colorBtn := design.GhostButton("tb-color").
+					Size(design.ButtonSm).
+					IconEnd("chevron-down").
+					Selected(e.toolbarDropdown == tbDropColor).
+					Tooltip("字体与背景颜色").
+					KeepFocus().
+					Child(func(c *ui.Context) {
+						chip := ui.Box(c).Size(18, 18).Radius(3).Center()
+						if curBg.A > 0 {
+							chip.Background(curBg)
+						}
+						chip.Children(func() {
+							ui.Text(c, "A").Font(theme.UIFamily()).FontSize(13).FontWeight(600).TextColor(curInk).SingleLine()
+						})
+					}).
+					OnClick(func() {
+						if e.toolbarDropdown == tbDropColor {
+							e.toolbarDropdown = tbDropNone
+						} else {
+							e.toolbarDropdown = tbDropColor
+						}
+						e.invalidate()
+					}).
+					Render(c)
+				colorBtn.Label("颜色")
+			})
+			tb.KeepFocus()
+
+			// Turn-into dropdown popover
+			if e.toolbarDropdown == tbDropTurn {
+				turnMaxH := float32(420)
+				if avail := winH - (top + design.ToolbarH + 4) - design.MenuEdge; avail > design.MenuRowHMin && avail < turnMaxH {
+					turnMaxH = avail
+				}
+				turnPop := design.NewPopover("tb-turn-menu").
+					Menu().
+					Width(design.MenuWSM).
+					Fit(turnMaxH).
+					OnClickOutside(func() {
+						e.toolbarDropdown = tbDropNone
+					}).
+					Render(c, func(c *ui.Context) {
+						for _, cv := range blockTurnIntoItems() {
+							kind := cv.Kind
+							design.NewMenuItem("tb-turn-"+kind).
+								Icon(cv.Icon).
+								Label(cv.Label).
+								Checked(blockMatchesTurnKind(blk, kind)).
+								KeepFocus().
+								OnClick(func() {
+									e.toolbarDropdown = tbDropNone
+									e.mutateStructural(props, func() bool {
+										nextID, ok := e.doc.ConvertBlock(blk.ID, kind)
+										if ok {
+											delete(e.richStates, blk.ID)
+											e.focusedBlockID = nextID
+											e.requestFocusBlockID = nextID
+										}
+										return ok
+									})
+								}).
+								Render(c)
+						}
+					})
+				turnPop.KeepFocus()
+			}
+
+			// Color swatch dropdown popover (theme.FontColors / theme.TextColor + theme.BgColors / theme.BgColor)
+			if e.toolbarDropdown == tbDropColor {
+				colPop := design.NewPopover("tb-color-menu").
+					Width(240).
+					OnClickOutside(func() {
+						e.toolbarDropdown = tbDropNone
+					}).
+					Render(c, func(c *ui.Context) {
+						ui.Column(c).Padding(10, 12).Gap(8).Children(func() {
+							ui.Text(c, "字体颜色").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
+							ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+								for i, fc := range theme.FontColors {
+									swatch := fc
+									ink := design.ColorForeground()
+									if swatch.Name != "" {
+										if resolved, ok := theme.TextColor(swatch.Name); ok {
+											ink = resolved
+										}
+									}
+									sel := (swatch.Name == "" && fmtState.Attributes.Color.A == 0) ||
+										(swatch.Name != "" && fmtState.Attributes.Color == ink)
+									design.Swatch(c, "tb-fc-"+itoa(i), design.ColorBackground(), 22, sel, func() {
+										st.doc.Format(func(at *richtext.Attributes) {
+											if swatch.Name == "" {
+												at.Color = ui.Color{}
+											} else {
+												at.Color = ink
+												st.reg.colorSpec[ink] = fmt.Sprintf("#%06x", swatch.Hex)
+											}
+										})
+										e.toolbarDropdown = tbDropNone
+										syncAfterFormat()
+									}, func(c *ui.Context) {
+										ui.Text(c, "A").Font(theme.UIFamily()).FontSize(12).FontWeight(600).TextColor(ink).SingleLine()
+									}).KeepFocus()
+								}
+							})
+
+							ui.Text(c, "背景颜色").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
+							for rowIdx := 0; rowIdx < 2; rowIdx++ {
+								ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+									for colIdx := 0; colIdx < 8; colIdx++ {
+										i := rowIdx*8 + colIdx
+										if i >= len(theme.BgColors) {
+											break
+										}
+										name := theme.BgColors[i]
+										var fill ui.Color
+										if name == "" {
+											fill = design.ColorBackground()
+										} else if cBg, ok := theme.BgColor(name); ok {
+											fill = cBg
+										}
+										sel := (name == "" && fmtState.Attributes.Background.A == 0) ||
+											(name != "" && fmtState.Attributes.Background == fill)
+										var childFn func(*ui.Context)
+										if name == "" {
+											childFn = func(c *ui.Context) {
+												design.Icon(c, "swatch-none", 14, design.ColorMutedForeground())
+											}
+										}
+										design.Swatch(c, "tb-bg-"+itoa(i), fill, 22, sel, func() {
+											st.doc.Format(func(at *richtext.Attributes) {
+												if name == "" {
+													at.Background = ui.Color{}
+												} else {
+													at.Background = fill
+													st.reg.bgSpec[fill] = name
+												}
+											})
+											e.toolbarDropdown = tbDropNone
+											syncAfterFormat()
+										}, childFn).KeepFocus()
+									}
+								})
+							}
+
+							design.OutlineButton("tb-color-reset").
+								Size(design.ButtonXs).
+								Label("恢复默认").
+								KeepFocus().
+								OnClick(func() {
+									st.doc.Format(func(at *richtext.Attributes) {
+										at.Color = ui.Color{}
+										at.Background = ui.Color{}
+									})
+									e.toolbarDropdown = tbDropNone
+									syncAfterFormat()
+								}).
+								Render(c).FillWidth()
+						})
+					})
+				colPop.KeepFocus()
+			}
+
+			// Link URL editor popover
+			if e.toolbarDropdown == tbDropLink && e.linkInputBlock == blk.ID {
+				design.NewPopover("tb-link-menu").
+					Width(328).
+					OnClickOutside(func() {
+						e.toolbarDropdown = tbDropNone
+					}).
+					Render(c, func(c *ui.Context) {
+						ui.Row(c).Padding(8, 10).Gap(6).AlignItems(ui.Center).Children(func() {
+							design.TextField(
+								c,
+								"tb-link-url",
+								&e.linkInputText,
+								"https://example.com",
+								design.WithFieldSize(design.FieldSm),
+								design.WithFieldWidth(196),
+								design.WithOnSubmit(func(url string) {
+									st.doc.SetLink(strings.TrimSpace(url))
+									e.toolbarDropdown = tbDropNone
+									syncAfterFormat()
+								}),
+							)
+							design.PrimaryButton("tb-link-ok").
+								Size(design.ButtonSm).
+								Label("应用").
+								OnClick(func() {
+									st.doc.SetLink(strings.TrimSpace(e.linkInputText))
+									e.toolbarDropdown = tbDropNone
+									syncAfterFormat()
+								}).
+								Render(c)
+							if fmtState.Link != "" {
+								design.GhostButton("tb-link-rm").
+									Size(design.ButtonSm).
+									Label("移除").
+									OnClick(func() {
+										st.doc.SetLink("")
+										e.toolbarDropdown = tbDropNone
+										syncAfterFormat()
+									}).
+									Render(c)
+							}
+						})
+					})
+			}
+		})
+	})
+}
+
+// --- 6. Inline Math Popover (design.Popover + design.TextField) ---
+
+func (e *BlockEditor) renderInlineMathPopoverOverlay(c *ui.Context, props contracts.BlockEditorProps) {
+	if e.inlineMathEditBlockID == "" || props.ReadOnly {
+		return
+	}
+	loc, ok := e.doc.FindBlock(e.inlineMathEditBlockID)
+	if !ok {
+		e.inlineMathEditBlockID = ""
+		return
+	}
+	blk := loc.Block
+	renderer := e.activeRenderer(props)
+	dark := theme.Dark()
+	anchor := e.caretAnchorRect(64, 120)
+
+	ui.Overlay(c, func() {
+		left, top, _, _ := placePopover(c, anchor, design.AlignStart, 340, 176, 240)
+		pop := design.NewPopover("inline-math-popover").
+			Padded().
+			Width(340).
+			OnClickOutside(func() {
+				e.inlineMathEditBlockID = ""
+			}).
+			Render(c, func(c *ui.Context) {
+				ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "编辑行内公式 (LaTeX)").
+						Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(500).
+						TextColor(design.ColorMutedForeground())
+					design.PrimaryButton("imath-done").
+						Size(design.ButtonXs).
+						Label("完成").
+						OnClick(func() {
+							e.inlineMathEditBlockID = ""
+						}).
+						Render(c)
+				})
+
+				design.TextField(
+					c,
+					"imath-input-"+blk.ID,
+					&e.inlineMathEditLatex,
+					`\alpha + \beta`,
+					design.WithFieldSize(design.FieldSm),
+					design.WithOnChange(func(nextLatex string) {
+						e.mutateCoalesced(props, "imath:"+blk.ID+":"+e.inlineMathEditKey, func() bool {
+							if e.inlineMathEditIndex >= 0 && e.inlineMathEditIndex < len(blk.Inlines) && blk.Inlines[e.inlineMathEditIndex].Type == "inlineMath" {
+								if blk.Inlines[e.inlineMathEditIndex].Attrs == nil {
+									blk.Inlines[e.inlineMathEditIndex].Attrs = map[string]any{}
+								}
+								blk.Inlines[e.inlineMathEditIndex].Attrs["latex"] = nextLatex
+							} else if st, exists := e.richStates[blk.ID]; exists && e.inlineMathEditKey != "" {
+								if im, has := st.reg.inlineMaths[e.inlineMathEditKey]; has {
+									if im.Attrs == nil {
+										im.Attrs = map[string]any{}
+									}
+									im.Attrs["latex"] = nextLatex
+									st.reg.inlineMaths[e.inlineMathEditKey] = im
+									blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+								}
+							}
+							e.rebuildRichStateFromAST(blk, -1)
+							return true
+						})
+					}),
+				)
+
+				ui.Row(c).
+					FillWidth().
+					Padding(8, 10).
+					Radius(design.GeoOf().MenuRowR).
+					Background(design.ColorBackground()).
+					Border(1, design.ColorBorder()).
+					AlignItems(ui.Center).
+					Children(func() {
+						renderer.RenderInlineMath(c, e.inlineMathEditLatex, 15, dark)
+					})
+			})
+		pop.Absolute().Left(left).Top(top)
+	})
+}

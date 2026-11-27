@@ -1,0 +1,683 @@
+package editor
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/Lynrando/Mote/internal/design"
+	"github.com/Lynrando/Mote/internal/quietui/contracts"
+	"github.com/Lynrando/Mote/internal/theme"
+)
+
+// --- 1. In-Page Find & Replace (⌘F / ⌘⌥F) built strictly on design.Popover + design.TextField + design.GhostButton ---
+
+// FindMatch locates a single match within a block using rune offsets.
+type FindMatch struct {
+	GlobalIndex int
+	BlockID     string
+	StartRune   int
+	EndRune     int
+	Matched     string
+}
+
+type findReplaceState struct {
+	open          bool
+	withReplace   bool
+	query         string
+	replaceWith   string
+	caseSensitive bool
+	useRegex      bool
+	regexError    string
+	matches       []FindMatch
+	Current       int
+	focusSearch   bool
+}
+
+// FindMatchesInDocument searches all text-bearing blocks in doc (recursing through
+// columnList/column, toggleHeading/toggleBlock even while collapsed, callout, blockquote,
+// lists, tables, codeBlock, and blockMath) and returns matches in document order.
+func FindMatchesInDocument(doc *DocumentAST, query string, caseSensitive, useRegex bool) ([]FindMatch, error) {
+	if doc == nil || query == "" {
+		return nil, nil
+	}
+	var re *regexp.Regexp
+	if useRegex {
+		pat := query
+		if !caseSensitive {
+			pat = "(?i)" + pat
+		}
+		var err error
+		re, err = regexp.Compile(pat)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var out []FindMatch
+	for _, b := range doc.Blocks {
+		collectFindMatches(b, query, caseSensitive, re, &out)
+	}
+	return out, nil
+}
+
+func collectFindMatches(b *BlockNode, query string, caseSensitive bool, re *regexp.Regexp, out *[]FindMatch) {
+	if b == nil {
+		return
+	}
+	switch b.Type {
+	case "paragraph", "heading", "toggleHeadingSummary", "toggleBlockSummary", "codeBlock":
+		text := InlinesPlainText(b.Inlines)
+		findMatchesInString(b.ID, text, query, caseSensitive, re, out)
+		return
+	case "blockMath":
+		findMatchesInString(b.ID, b.AttrString("latex"), query, caseSensitive, re, out)
+		return
+	}
+	for _, ch := range b.Children {
+		collectFindMatches(ch, query, caseSensitive, re, out)
+	}
+}
+
+func findMatchesInString(blockID, text, query string, caseSensitive bool, re *regexp.Regexp, out *[]FindMatch) {
+	if text == "" {
+		return
+	}
+	if re != nil {
+		locs := re.FindAllStringIndex(text, -1)
+		for _, loc := range locs {
+			if loc[0] == loc[1] {
+				continue
+			}
+			sr := utf8.RuneCountInString(text[:loc[0]])
+			er := sr + utf8.RuneCountInString(text[loc[0]:loc[1]])
+			*out = append(*out, FindMatch{
+				GlobalIndex: len(*out),
+				BlockID:     blockID,
+				StartRune:   sr,
+				EndRune:     er,
+				Matched:     text[loc[0]:loc[1]],
+			})
+		}
+		return
+	}
+	haystack := text
+	needle := query
+	if !caseSensitive {
+		haystack = strings.ToLower(text)
+		needle = strings.ToLower(query)
+	}
+	if needle == "" {
+		return
+	}
+	offset := 0
+	for offset <= len(haystack)-len(needle) {
+		idx := strings.Index(haystack[offset:], needle)
+		if idx < 0 {
+			break
+		}
+		byteStart := offset + idx
+		byteEnd := byteStart + len(needle)
+		sr := utf8.RuneCountInString(haystack[:byteStart])
+		runeLen := utf8.RuneCountInString(needle)
+		textRunes := []rune(text)
+		if sr < len(textRunes) {
+			er := min(sr+runeLen, len(textRunes))
+			*out = append(*out, FindMatch{
+				GlobalIndex: len(*out),
+				BlockID:     blockID,
+				StartRune:   sr,
+				EndRune:     er,
+				Matched:     string(textRunes[sr:er]),
+			})
+		}
+		offset = byteEnd
+	}
+}
+
+func (e *BlockEditor) recomputeFindMatches() {
+	if !e.find.open || e.find.query == "" {
+		e.find.matches = nil
+		e.find.Current = 0
+		e.find.regexError = ""
+		e.findVersion++
+		return
+	}
+	matches, err := FindMatchesInDocument(e.doc, e.find.query, e.find.caseSensitive, e.find.useRegex)
+	if err != nil {
+		e.find.regexError = err.Error()
+		e.find.matches = nil
+		e.find.Current = 0
+		e.findVersion++
+		return
+	}
+	e.find.regexError = ""
+	e.find.matches = matches
+	if len(matches) == 0 {
+		e.find.Current = 0
+	} else if e.find.Current >= len(matches) {
+		e.find.Current = 0
+	}
+	e.findVersion++
+}
+
+func (e *BlockEditor) matchesForBlock(blockID string) []FindMatch {
+	if !e.find.open || len(e.find.matches) == 0 {
+		return nil
+	}
+	var out []FindMatch
+	for _, m := range e.find.matches {
+		if m.BlockID == blockID {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// FindNavigate steps to the next (delta=+1) or previous (delta=-1) search match,
+// automatically expanding any closed toggleHeading/toggleBlock ancestors.
+func (e *BlockEditor) FindNavigate(delta int, props contracts.BlockEditorProps) bool {
+	if len(e.find.matches) == 0 {
+		return false
+	}
+	n := len(e.find.matches)
+	e.find.Current = ((e.find.Current + delta) % n + n) % n
+	m := e.find.matches[e.find.Current]
+	expanded := e.doc.ExpandAncestorsOf(m.BlockID)
+	e.scrollTargetBlockID = m.BlockID
+	e.pulseBlockID = m.BlockID
+	e.pulseStart = e.now()
+	if expanded {
+		e.emitChange(props)
+	}
+	e.invalidate()
+	return true
+}
+
+// ReplaceCurrentMatch replaces the active search match with e.find.replaceWith.
+func (e *BlockEditor) ReplaceCurrentMatch(props contracts.BlockEditorProps) bool {
+	if props.ReadOnly || len(e.find.matches) == 0 {
+		return false
+	}
+	m := e.find.matches[clampInt(e.find.Current, 0, len(e.find.matches)-1)]
+	replaced := e.mutateStructural(props, func() bool {
+		e.doc.ExpandAncestorsOf(m.BlockID)
+		return e.replaceRuneRangeInBlock(m.BlockID, m.StartRune, m.EndRune, e.find.replaceWith)
+	})
+	if replaced {
+		e.recomputeFindMatches()
+		if len(e.find.matches) > 0 {
+			mNext := e.find.matches[clampInt(e.find.Current, 0, len(e.find.matches)-1)]
+			e.doc.ExpandAncestorsOf(mNext.BlockID)
+			e.scrollTargetBlockID = mNext.BlockID
+		}
+	}
+	return replaced
+}
+
+// ReplaceAllMatches replaces every search match across the document in a single undo step.
+func (e *BlockEditor) ReplaceAllMatches(props contracts.BlockEditorProps) int {
+	if props.ReadOnly || len(e.find.matches) == 0 {
+		return 0
+	}
+	count := len(e.find.matches)
+	byBlock := make(map[string][]FindMatch)
+	var blockOrder []string
+	for _, m := range e.find.matches {
+		if _, seen := byBlock[m.BlockID]; !seen {
+			blockOrder = append(blockOrder, m.BlockID)
+		}
+		byBlock[m.BlockID] = append(byBlock[m.BlockID], m)
+	}
+	e.mutateStructural(props, func() bool {
+		didAny := false
+		for _, blkID := range blockOrder {
+			e.doc.ExpandAncestorsOf(blkID)
+			ms := byBlock[blkID]
+			for i := len(ms) - 1; i >= 0; i-- {
+				if e.replaceRuneRangeInBlock(blkID, ms[i].StartRune, ms[i].EndRune, e.find.replaceWith) {
+					didAny = true
+				}
+			}
+		}
+		return didAny
+	})
+	e.recomputeFindMatches()
+	return count
+}
+
+func (e *BlockEditor) replaceRuneRangeInBlock(blockID string, startRune, endRune int, replacement string) bool {
+	loc, ok := e.doc.FindBlock(blockID)
+	if !ok {
+		return false
+	}
+	blk := loc.Block
+	switch blk.Type {
+	case "blockMath":
+		runes := []rune(blk.AttrString("latex"))
+		if startRune < 0 || endRune > len(runes) || startRune > endRune {
+			return false
+		}
+		next := string(runes[:startRune]) + replacement + string(runes[endRune:])
+		blk.SetAttr("latex", next)
+		return true
+	case "codeBlock":
+		runes := []rune(blk.CodeText())
+		if startRune < 0 || endRune > len(runes) || startRune > endRune {
+			return false
+		}
+		next := string(runes[:startRune]) + replacement + string(runes[endRune:])
+		blk.SetCodeText(next)
+		delete(e.codeStates, blk.ID)
+		return true
+	case "paragraph", "heading", "toggleHeadingSummary", "toggleBlockSummary":
+		nextInlines, changed := replaceRuneRangeInInlines(blk.Inlines, startRune, endRune, replacement)
+		if !changed {
+			return false
+		}
+		blk.Inlines = nextInlines
+		e.rebuildRichStateFromAST(blk, -1)
+		return true
+	}
+	return false
+}
+
+func replaceRuneRangeInInlines(inlines []InlineNode, startRune, endRune int, replacement string) ([]InlineNode, bool) {
+	if startRune < 0 || startRune > endRune {
+		return inlines, false
+	}
+	var out []InlineNode
+	pos := 0
+	inserted := false
+	for _, in := range inlines {
+		switch in.Type {
+		case "text":
+			rs := []rune(in.Text)
+			n := len(rs)
+			nodeStart := pos
+			nodeEnd := pos + n
+			pos = nodeEnd
+
+			if nodeEnd <= startRune || nodeStart >= endRune {
+				out = append(out, in.Clone())
+				continue
+			}
+			beforeN := max(0, startRune-nodeStart)
+			afterN := max(0, nodeEnd-endRune)
+			var sb strings.Builder
+			if beforeN > 0 {
+				sb.WriteString(string(rs[:beforeN]))
+			}
+			if !inserted {
+				sb.WriteString(replacement)
+				inserted = true
+			}
+			if afterN > 0 {
+				sb.WriteString(string(rs[n-afterN:]))
+			}
+			if sb.Len() > 0 {
+				cp := in.Clone()
+				cp.Text = sb.String()
+				out = append(out, cp)
+			}
+		case "hardBreak":
+			nodeStart := pos
+			pos++
+			if nodeStart >= startRune && nodeStart < endRune {
+				if !inserted {
+					if replacement != "" {
+						out = append(out, InlineNode{Type: "text", Text: replacement})
+					}
+					inserted = true
+				}
+				continue
+			}
+			out = append(out, in.Clone())
+		default:
+			n := utf8.RuneCountInString(InlinesPlainText([]InlineNode{in}))
+			nodeStart := pos
+			pos += n
+			if pos <= startRune || nodeStart >= endRune {
+				out = append(out, in.Clone())
+			} else if !inserted {
+				if replacement != "" {
+					out = append(out, InlineNode{Type: "text", Text: replacement})
+				}
+				inserted = true
+			}
+		}
+	}
+	return out, inserted
+}
+
+func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.BlockEditorProps) {
+	if !e.find.open {
+		return
+	}
+	ui.Overlay(c, func() {
+		pop := design.NewPopover("find-box").
+			Width(404).
+			Render(c, func(c *ui.Context) {
+				ui.Column(c).Padding(10, 12).Gap(8).Children(func() {
+					// Row 1: Find input + Aa / .* + counter + Prev/Next + Close
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).Children(func() {
+						if !props.ReadOnly {
+							ic := "chevron-right"
+							if e.find.withReplace {
+								ic = "chevron-down"
+							}
+							design.GhostButton("find-expand").
+								Size(design.ButtonXs).
+								Icon(ic).
+								KeepFocus().
+								OnClick(func() {
+									e.find.withReplace = !e.find.withReplace
+									e.invalidate()
+								}).
+								Render(c)
+						}
+
+						// Search input inside design.Field (FieldSm)
+						fieldWrap := ui.Box(c).Grow(1).MinWidth(100)
+						fieldWrap.Children(func() {
+							design.NewField("find-query-field").
+								Size(design.FieldSm).
+								Invalid(e.find.regexError != "").
+								Render(c, func(c *ui.Context) {
+									inp := ui.TextInputBase(c.Key("find-query-input"), &e.find.query).
+										Grow(1).MinWidth(0).
+										Font(theme.UIFamily()).
+										FontSize(design.GeoOf().Text).
+										TextColor(design.ColorForeground()).
+										Placeholder("页内查找…").
+										PlaceholderColor(design.ColorPlaceholder()).
+										CaretColor(theme.Caret()).
+										SelectionColor(theme.Selection()).
+										FocusRing(false)
+									if e.find.focusSearch {
+										inp.Focus()
+										e.find.focusSearch = false
+									}
+									if inp.Changed() {
+										e.recomputeFindMatches()
+										if len(e.find.matches) > 0 {
+											e.FindNavigate(0, props)
+										}
+									}
+									if inp.Shortcut(0, ui.KeyEnter) {
+										e.FindNavigate(1, props)
+									}
+									if inp.Shortcut(ui.Shift, ui.KeyEnter) {
+										e.FindNavigate(-1, props)
+									}
+									if inp.Shortcut(0, ui.KeyEscape) {
+										e.closeFindReplace()
+									}
+
+									countLabel := "0 / 0"
+									countCol := design.ColorMutedForeground()
+									if e.find.regexError != "" {
+										countLabel = "正则有误"
+										countCol = design.ColorDestructive()
+									} else if len(e.find.matches) > 0 {
+										countLabel = fmt.Sprintf("%d / %d", e.find.Current+1, len(e.find.matches))
+									}
+									ui.Text(c, countLabel).
+										SingleLine().
+										Shrink(0).
+										Font(theme.MonoFamily()).
+										FontSize(11).
+										TextColor(countCol)
+								})
+						})
+
+						design.GhostButton("find-case").
+							Size(design.ButtonXs).
+							Label("Aa").
+							Selected(e.find.caseSensitive).
+							KeepFocus().
+							OnClick(func() {
+								e.find.caseSensitive = !e.find.caseSensitive
+								e.recomputeFindMatches()
+							}).
+							Render(c)
+
+						design.GhostButton("find-regex").
+							Size(design.ButtonXs).
+							Label(".*").
+							Selected(e.find.useRegex).
+							KeepFocus().
+							OnClick(func() {
+								e.find.useRegex = !e.find.useRegex
+								e.recomputeFindMatches()
+							}).
+							Render(c)
+
+						design.GhostButton("find-prev").
+							Size(design.ButtonXs).
+							Icon("chevron-up").
+							Disabled(len(e.find.matches) == 0).
+							KeepFocus().
+							OnClick(func() {
+								e.FindNavigate(-1, props)
+							}).
+							Render(c)
+
+						design.GhostButton("find-next").
+							Size(design.ButtonXs).
+							Icon("chevron-down").
+							Disabled(len(e.find.matches) == 0).
+							KeepFocus().
+							OnClick(func() {
+								e.FindNavigate(1, props)
+							}).
+							Render(c)
+
+						design.GhostButton("find-close").
+							Size(design.ButtonXs).
+							Icon("x").
+							KeepFocus().
+							OnClick(func() {
+								e.closeFindReplace()
+							}).
+							Render(c)
+					})
+
+					if e.find.regexError != "" {
+						ui.Text(c, "正则无效: "+e.find.regexError).
+							Font(theme.UIFamily()).
+							FontSize(11).
+							TextColor(design.ColorDestructive()).
+							PaddingStart(28)
+					}
+
+					// Row 2: Replace controls
+					if e.find.withReplace && !props.ReadOnly {
+						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).PaddingStart(28).Children(func() {
+							ui.Box(c).Grow(1).MinWidth(100).Children(func() {
+								design.TextField(
+									c,
+									"find-replace-field",
+									&e.find.replaceWith,
+									"替换为…",
+									design.WithFieldSize(design.FieldSm),
+								)
+							})
+							design.OutlineButton("find-replace-one").
+								Size(design.ButtonSm).
+								Label("替换").
+								Disabled(len(e.find.matches) == 0).
+								KeepFocus().
+								OnClick(func() {
+									e.ReplaceCurrentMatch(props)
+								}).
+								Render(c)
+							design.PrimaryButton("find-replace-all").
+								Size(design.ButtonSm).
+								Label("全部").
+								Disabled(len(e.find.matches) == 0).
+								KeepFocus().
+								OnClick(func() {
+									e.ReplaceAllMatches(props)
+								}).
+								Render(c)
+						})
+					}
+				})
+			})
+		pop.Absolute().Top(10).Right(16)
+	})
+}
+
+func (e *BlockEditor) closeFindReplace() {
+	e.find.open = false
+	e.findVersion++
+	if e.focusedBlockID != "" {
+		e.requestFocusBlockID = e.focusedBlockID
+	} else if len(e.doc.Blocks) > 0 {
+		e.requestFocusBlockID = e.doc.Blocks[0].ID
+	}
+}
+
+// --- 2. Left-Edge Minimal ≡ Outline Trigger (design.GhostButton Tool) & Floating design.Popover TOC ---
+
+func (e *BlockEditor) renderFloatingToc(c *ui.Context, props contracts.BlockEditorProps) {
+	if !props.ShowTOC || props.Compact {
+		return
+	}
+	refs := ExtractHeadingRefs(e.doc)
+	if len(refs) == 0 {
+		return
+	}
+
+	tocRoot := ui.Row(c).Key("editor-toc-root").
+		Absolute().
+		Left(12).
+		Top(24).
+		AlignItems(ui.Start).
+		Gap(6).
+		ZIndex(20)
+	expanded := e.tocOpen || e.tocHoverSticky
+
+	tocRoot.Children(func() {
+		trigIcon := "catalogue-list"
+		if e.tocOpen {
+			trigIcon = "catalogue-collapse"
+		}
+		trig := design.GhostButton("editor-toc-trigger").
+			Size(design.ButtonTool).
+			Icon(trigIcon).
+			Selected(e.tocOpen).
+			Tooltip("文档大纲").
+			KeepFocus().
+			OnClick(func() {
+				e.tocOpen = !e.tocOpen
+				e.invalidate()
+			}).
+			Render(c)
+		trig.Label("文档大纲")
+
+		if !expanded {
+			return
+		}
+
+		popBuilder := design.NewPopover("editor-toc-card").
+			Menu().
+			Width(232).
+			Fit(360)
+		if e.tocOpen && !e.tocHoverSticky {
+			popBuilder.OnClickOutside(func() {
+				e.tocOpen = false
+			})
+		}
+		pop := popBuilder.Render(c, func(c *ui.Context) {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Padding(0, 8, 0, 12).Height(design.MenuLabelH).Children(func() {
+					ui.Text(c, "目录大纲").
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(design.TextXS).
+						FontWeight(500).
+						TextColor(design.ColorMutedForeground())
+					if e.tocOpen {
+						design.GhostButton("editor-toc-close").
+							Size(design.ButtonXs).
+							Icon("x").
+							KeepFocus().
+							OnClick(func() {
+								e.tocOpen = false
+								e.invalidate()
+							}).
+							Render(c).Label("关闭大纲")
+					}
+				})
+
+				design.MenuSeparator(c)
+
+				ui.Column(c).Gap(1).Children(func() {
+					for idx, ref := range refs {
+						target := ref
+						indent := float32(max(0, ref.Item.Level-1) * 12)
+						active := e.activeHeadingBlockID == ref.BlockID
+						btn := ui.ButtonBase(c.Key("toc-item-" + itoa(idx) + "-" + ref.BlockID)).
+							Margin(0, design.GeoOf().MenuPad).
+							Height(design.MenuRowH).
+							Padding(0, 8, 0, 8+indent).
+							Radius(design.GeoOf().MenuRowR).
+							Gap(5).
+							Justify(ui.Start).
+							AlignItems(ui.Center).
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
+							KeepFocus()
+						if active || btn.Hovered() {
+							btn.Background(design.ColorAccent())
+						}
+						btn.Children(func() {
+							fg := design.ColorMutedForeground()
+							weight := 400
+							if active {
+								fg = design.ColorForeground()
+								weight = 600
+							} else if btn.Hovered() {
+								fg = design.ColorAccentForeground()
+							}
+							if ref.Item.Kind == "toggleHeading" {
+								design.Icon(c, "chevron-right", 12, design.ColorMutedForeground())
+							}
+							ui.Text(c, ref.Item.Text).
+								SingleLine().
+								Grow(1).
+								MinWidth(0).
+								Font(theme.UIFamily()).
+								FontSize(12.5).
+								FontWeight(weight).
+								TextColor(fg)
+						})
+						if btn.Clicked() {
+							e.tocOpen = false
+							e.scrollToHeadingRef(target, props)
+						}
+					}
+				})
+			})
+		pop.KeepFocus()
+	})
+}
+
+func (e *BlockEditor) scrollToHeadingRef(ref HeadingRef, props contracts.BlockEditorProps) {
+	expanded := e.doc.ExpandAncestorsOf(ref.BlockID)
+	if loc, ok := e.doc.FindBlock(ref.BlockID); ok && (loc.Block.Type == "toggleHeading" || loc.Block.Type == "toggleBlock") && !loc.Block.IsToggleOpen() {
+		loc.Block.SetToggleOpen(true)
+		expanded = true
+	}
+	e.activeHeadingBlockID = ref.BlockID
+	e.scrollTargetBlockID = ref.BlockID
+	e.pulseBlockID = ref.BlockID
+	e.pulseStart = e.now()
+	if expanded {
+		e.emitChange(props)
+	}
+	e.invalidate()
+}
