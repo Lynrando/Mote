@@ -40,6 +40,7 @@ type slashMenuState struct {
 	endRune          int
 	query            string
 	selectedIdx      int
+	lastHoveredRow   int // 0 = none, idx+1 = row idx (Radix-style pointer-vs-keyboard priority)
 	fromHandle       bool
 	handleAnchorRect ui.Rect
 }
@@ -176,6 +177,7 @@ type noteLinkMenuState struct {
 	headingPart      string
 	hasHeading       bool
 	selectedIdx      int
+	lastHoveredRow   int // 0 = none, idx+1 = row idx (Radix-style pointer-vs-keyboard priority)
 	cachedHeadingFor string
 	cachedHeadings   []tiptap.HeadingItem
 }
@@ -284,8 +286,10 @@ func (e *BlockEditor) updateInlineMenuTrigger(blk *BlockNode, st *blockRichState
 	switch tm.Kind {
 	case TriggerSlash:
 		e.linkMenu.open = false
+		e.linkMenu.lastHoveredRow = 0
 		if !e.slashMenu.open || e.slashMenu.blockID != blk.ID || e.slashMenu.query != tm.Query {
 			e.slashMenu.selectedIdx = 0
+			e.slashMenu.lastHoveredRow = 0
 		}
 		e.slashMenu.open = true
 		e.slashMenu.blockID = blk.ID
@@ -295,8 +299,10 @@ func (e *BlockEditor) updateInlineMenuTrigger(blk *BlockNode, st *blockRichState
 		e.slashMenu.fromHandle = false
 	case TriggerWikilink, TriggerMention:
 		e.slashMenu.open = false
+		e.slashMenu.lastHoveredRow = 0
 		if !e.linkMenu.open || e.linkMenu.blockID != blk.ID || e.linkMenu.query != tm.Query {
 			e.linkMenu.selectedIdx = 0
+			e.linkMenu.lastHoveredRow = 0
 		}
 		e.linkMenu.open = true
 		e.linkMenu.blockID = blk.ID
@@ -315,7 +321,9 @@ func (e *BlockEditor) updateInlineMenuTrigger(blk *BlockNode, st *blockRichState
 func (e *BlockEditor) closeInlineMenus() {
 	e.slashMenu.open = false
 	e.slashMenu.fromHandle = false
+	e.slashMenu.lastHoveredRow = 0
 	e.linkMenu.open = false
+	e.linkMenu.lastHoveredRow = 0
 }
 
 func (e *BlockEditor) templatesList(props contracts.BlockEditorProps) []contracts.TemplateSummary {
@@ -766,6 +774,13 @@ func (e *BlockEditor) renderSlashMenuOverlay(c *ui.Context, props contracts.Bloc
 	ui.Overlay(c, func() {
 		estH := estimateSlashMenuHeight(items)
 		left, top, fitH, _ := placePopover(c, anchor, design.AlignStart, notionSlashW, estH, notionSlashMaxH)
+		g := design.GeoOf()
+		scrollTrailPad := float32(0)
+		if estH > fitH {
+			// Reserve a dedicated right lane (10pt + MenuPad 4pt = 14pt from popover edge) so the
+			// 7pt scrollbar thumb never overlaps row highlight pills or crowds shortcut hints.
+			scrollTrailPad = max(design.ScrollRoomFor(g.MenuPad), design.ScrollBarW)
+		}
 
 		tileBg := design.ColorBackground()
 		if theme.Dark() {
@@ -791,7 +806,20 @@ func (e *BlockEditor) renderSlashMenuOverlay(c *ui.Context, props contracts.Bloc
 					return
 				}
 
-				ui.Column(c).Children(func() {
+				rowsCol := ui.Column(c).Key("slash-menu-rows")
+				if scrollTrailPad > 0 {
+					rowsCol.Padding(0, scrollTrailPad, 0, 0)
+				}
+				rowsCol.Children(func() {
+					type slashRowRef struct {
+						idx  int
+						item SlashCommandItem
+						el   ui.Element
+					}
+					rows := make([]slashRowRef, 0, len(items))
+					hoveredRow := 0 // 0 = none, idx+1 = row idx
+
+					// Pass 1: mount rows in exact layout order and detect hovered row before painting.
 					lastGroup := ""
 					for idx, item := range items {
 						if item.Group != lastGroup {
@@ -802,10 +830,8 @@ func (e *BlockEditor) renderSlashMenuOverlay(c *ui.Context, props contracts.Bloc
 							design.MenuLabel(c, item.Group)
 						}
 
-						selected := idx == e.slashMenu.selectedIdx
-						chosen := item
 						row := ui.ButtonBase(c.Key("slash-" + item.ID)).
-							Margin(0, design.GeoOf().MenuPad).
+							Margin(0, g.MenuPad).
 							Height(notionSlashRowH).
 							Padding(0, 8).
 							Gap(10).
@@ -817,20 +843,39 @@ func (e *BlockEditor) renderSlashMenuOverlay(c *ui.Context, props contracts.Bloc
 							Cursor(ui.CursorPointer).
 							Label(item.Label).
 							KeepFocus()
+						if row.Hovered() {
+							hoveredRow = idx + 1
+						}
+						rows = append(rows, slashRowRef{idx: idx, item: item, el: row})
+					}
 
-						lit := selected || row.Hovered()
+					// Radix-style single-lit-row priority: moving pointer onto a row transfers selection;
+					// keyboard Up/Down wins while pointer remains stationary over another row.
+					if hoveredRow != e.slashMenu.lastHoveredRow {
+						e.slashMenu.lastHoveredRow = hoveredRow
+						if hoveredRow > 0 {
+							e.slashMenu.selectedIdx = hoveredRow - 1
+						}
+					}
+					activeIdx := clampInt(e.slashMenu.selectedIdx, 0, len(items)-1)
+					e.slashMenu.selectedIdx = activeIdx
+
+					// Pass 2: highlight strictly the single active row and populate children.
+					for _, r := range rows {
+						chosen := r.item
+						lit := r.idx == activeIdx
 						fg := design.ColorForeground()
 						if lit {
-							row.Background(design.ColorAccent())
+							r.el.Background(design.ColorAccent())
 							fg = design.ColorAccentForeground()
 						}
 
 						iconCol := design.ColorForeground()
-						if item.IconHue != "" {
-							iconCol = themeHueOrText(item.IconHue)
+						if chosen.IconHue != "" {
+							iconCol = themeHueOrText(chosen.IconHue)
 						}
 
-						row.Children(func() {
+						r.el.Children(func() {
 							// Left: crisp 34x34 Notion rounded square icon preview tile
 							ui.Box(c).
 								Size(34, 34).
@@ -873,7 +918,7 @@ func (e *BlockEditor) renderSlashMenuOverlay(c *ui.Context, props contracts.Bloc
 							}
 						})
 
-						if row.Clicked() {
+						if r.el.Clicked() {
 							e.executeSlashCommand(c, chosen, props)
 						}
 					}
@@ -885,102 +930,246 @@ func (e *BlockEditor) renderSlashMenuOverlay(c *ui.Context, props contracts.Bloc
 
 // --- 4. Wikilink ("[[") / "@mention" Completion Popover ---
 
+type linkMenuEntry struct {
+	key         string
+	icon        string
+	leadingIcon string
+	leadingCol  ui.Color
+	label       string
+	description string
+	shortcut    string
+	sepBefore   bool
+	onClick     func()
+}
+
 func (e *BlockEditor) renderNoteLinkMenuOverlay(c *ui.Context, props contracts.BlockEditorProps) {
 	if !e.linkMenu.open || props.ReadOnly {
 		return
 	}
 	anchor := e.caretAnchorRect(48, 100)
 
+	var (
+		sectionTitle string
+		emptyText    string
+		entries      []linkMenuEntry
+	)
+	if e.linkMenu.hasHeading {
+		sectionTitle = "跳转到标题"
+		note, ok := e.resolveHeadingTargetNote()
+		if !ok {
+			emptyText = "未找到匹配笔记"
+		} else {
+			headings := FilterHeadings(e.headingsForNote(note.ID), e.linkMenu.headingPart)
+			if len(headings) == 0 {
+				emptyText = "该笔记暂无匹配标题"
+			} else {
+				for idx, h := range headings {
+					headingText := h.Text
+					hIcon := fmt.Sprintf("heading-%d", clampInt(h.Level, 1, 6))
+					if h.Kind == "toggleHeading" {
+						hIcon = "chevron-right"
+					}
+					entries = append(entries, linkMenuEntry{
+						key:      "nl-head-" + itoa(idx),
+						icon:     hIcon,
+						label:    headingText,
+						shortcut: fmt.Sprintf("H%d", h.Level),
+						onClick: func() {
+							e.insertNoteLinkFromMenu(note.ID, note.Title, headingText, props)
+						},
+					})
+				}
+			}
+		}
+	} else {
+		sectionTitle = "引用笔记（输入 # 选择标题）"
+		var notes []contracts.LinkableNote
+		if e.deps.ListLinkableNotes != nil {
+			notes = FilterLinkableNotes(e.deps.ListLinkableNotes(), e.currentNoteFolderID(), e.linkMenu.notePart)
+		}
+		for _, n := range notes {
+			chosen := n
+			title := chosen.Title
+			if strings.TrimSpace(title) == "" {
+				title = "无标题笔记"
+			}
+			entries = append(entries, linkMenuEntry{
+				key:         "nl-note-" + chosen.ID,
+				leadingIcon: "doc-blue-lines",
+				leadingCol:  theme.Link(),
+				label:       title,
+				description: chosen.FolderPath,
+				onClick: func() {
+					e.insertNoteLinkFromMenu(chosen.ID, chosen.Title, "", props)
+				},
+			})
+		}
+		if q := strings.TrimSpace(e.linkMenu.notePart); q != "" && e.deps.OnCreateAndLink != nil {
+			entries = append(entries, linkMenuEntry{
+				key:         "nl-create",
+				leadingIcon: "plus",
+				leadingCol:  theme.Link(),
+				label:       "创建并链接 \"" + q + "\"",
+				sepBefore:   len(notes) > 0,
+				onClick: func() {
+					e.createAndInsertNoteLink(q, props)
+				},
+			})
+		} else if len(notes) == 0 {
+			emptyText = "暂无可链接笔记"
+		}
+	}
+
+	g := design.GeoOf()
+	estH := 2*design.MenuPad + design.MenuLabelH
+	if len(entries) == 0 {
+		estH += design.MenuRowH
+	} else {
+		for _, ent := range entries {
+			if ent.sepBefore {
+				estH += design.MenuSepH
+			}
+			if ent.description != "" {
+				estH += design.MenuRowH + 16
+			} else {
+				estH += design.MenuRowH
+			}
+		}
+	}
+
 	ui.Overlay(c, func() {
-		left, top, fitH, _ := placePopover(c, anchor, design.AlignStart, 304, 280, 320)
+		left, top, fitH, _ := placePopover(c, anchor, design.AlignStart, 304, estH, 320)
+		scrollTrailPad := float32(0)
+		if estH > fitH {
+			scrollTrailPad = max(design.ScrollRoomFor(g.MenuPad), design.ScrollBarW)
+		}
+
 		pop := design.NewPopover("wikilink-menu").
 			Menu().
 			Width(304).
 			Fit(fitH).
 			Render(c, func(c *ui.Context) {
-				if e.linkMenu.hasHeading {
-					note, ok := e.resolveHeadingTargetNote()
-					design.MenuLabel(c, "跳转到标题")
-					if !ok {
+				rowsCol := ui.Column(c).Key("wikilink-menu-rows")
+				if scrollTrailPad > 0 {
+					rowsCol.Padding(0, scrollTrailPad, 0, 0)
+				}
+				rowsCol.Children(func() {
+					design.MenuLabel(c, sectionTitle)
+					if len(entries) == 0 {
 						ui.Row(c).Height(design.MenuRowH).Padding(0, 12).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, "未找到匹配笔记").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
+							ui.Text(c, emptyText).Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
 						})
 						return
 					}
-					headings := FilterHeadings(e.headingsForNote(note.ID), e.linkMenu.headingPart)
-					if len(headings) == 0 {
-						ui.Row(c).Height(design.MenuRowH).Padding(0, 12).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, "该笔记暂无匹配标题").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
-						})
-						return
+
+					type linkRowRef struct {
+						idx   int
+						entry linkMenuEntry
+						el    ui.Element
 					}
-					for idx, h := range headings {
-						headingText := h.Text
-						hIcon := fmt.Sprintf("heading-%d", clampInt(h.Level, 1, 6))
-						if h.Kind == "toggleHeading" {
-							hIcon = "chevron-right"
+					rows := make([]linkRowRef, 0, len(entries))
+					hoveredRow := 0
+
+					// Pass 1: mount rows and detect current hover before choosing single highlight.
+					for idx, ent := range entries {
+						if ent.sepBefore {
+							design.MenuSeparator(c)
 						}
-						design.NewMenuItem("nl-head-"+itoa(idx)).
-							Icon(hIcon).
-							Label(headingText).
-							Shortcut(fmt.Sprintf("H%d", h.Level)).
-							Selected(idx == e.linkMenu.selectedIdx).
+						twoLines := ent.description != ""
+						row := ui.ButtonBase(c.Key(ent.key)).
+							Margin(0, g.MenuPad).
+							AlignItems(ui.Center).
+							Justify(ui.Start).
+							Gap(g.MenuGap).
+							Radius(g.MenuRowR).
+							Shrink(0).
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
+							Label(ent.label).
 							KeepFocus().
-							OnClick(func() {
-								e.insertNoteLinkFromMenu(note.ID, note.Title, headingText, props)
-							}).
-							Render(c)
+							Font(theme.UIFamily()).
+							FontSize(g.Text).
+							FixedLineHeight(design.TextSMLine)
+						if twoLines {
+							row.MinHeight(g.MenuRowH).Padding(6, g.MenuRowPx)
+						} else {
+							row.Height(g.MenuRowH).Padding(0, g.MenuRowPx)
+						}
+						if row.Hovered() {
+							hoveredRow = idx + 1
+						}
+						rows = append(rows, linkRowRef{idx: idx, entry: ent, el: row})
 					}
-					return
-				}
 
-				var notes []contracts.LinkableNote
-				if e.deps.ListLinkableNotes != nil {
-					notes = FilterLinkableNotes(e.deps.ListLinkableNotes(), e.currentNoteFolderID(), e.linkMenu.notePart)
-				}
-				design.MenuLabel(c, "引用笔记（输入 # 选择标题）")
-
-				for idx, n := range notes {
-					chosen := n
-					title := chosen.Title
-					if strings.TrimSpace(title) == "" {
-						title = "无标题笔记"
+					if hoveredRow != e.linkMenu.lastHoveredRow {
+						e.linkMenu.lastHoveredRow = hoveredRow
+						if hoveredRow > 0 {
+							e.linkMenu.selectedIdx = hoveredRow - 1
+						}
 					}
-					design.NewMenuItem("nl-note-"+chosen.ID).
-						Leading(func(c *ui.Context) {
-							design.Icon(c, "doc-blue-lines", 15, theme.Link())
-						}).
-						Label(title).
-						Description(chosen.FolderPath).
-						Selected(idx == e.linkMenu.selectedIdx).
-						KeepFocus().
-						OnClick(func() {
-							e.insertNoteLinkFromMenu(chosen.ID, chosen.Title, "", props)
-						}).
-						Render(c)
-				}
+					activeIdx := clampInt(e.linkMenu.selectedIdx, 0, len(entries)-1)
+					e.linkMenu.selectedIdx = activeIdx
 
-				if q := strings.TrimSpace(e.linkMenu.notePart); q != "" && e.deps.OnCreateAndLink != nil {
-					if len(notes) > 0 {
-						design.MenuSeparator(c)
+					// Pass 2: highlight strictly the single active row and populate children.
+					for _, r := range rows {
+						ent := r.entry
+						lit := r.idx == activeIdx
+						fg := design.ColorForeground()
+						caption := design.ColorMutedForeground()
+						if lit {
+							r.el.Background(design.ColorAccent())
+							fg = design.ColorAccentForeground()
+							caption = fg
+						}
+						r.el.TextColor(fg)
+						if ent.onClick != nil {
+							r.el.OnClick(ent.onClick)
+						}
+						r.el.Children(func() {
+							if ent.icon != "" {
+								design.Icon(c, ent.icon, 16, fg)
+							}
+							if ent.leadingIcon != "" {
+								design.Icon(c, ent.leadingIcon, 15, ent.leadingCol)
+							}
+							if ent.description != "" {
+								ui.Column(c).Grow(1).MinWidth(0).Children(func() {
+									ui.Text(c, ent.label).
+										SingleLine().
+										Font(theme.UIFamily()).
+										FontSize(g.Text).
+										FixedLineHeight(design.TextSMLine).
+										TextColor(fg)
+									ui.Text(c, ent.description).
+										MaxLines(2).
+										Font(theme.UIFamily()).
+										FontSize(g.TextXS).
+										FixedLineHeight(design.TextXSLine).
+										TextColor(caption)
+								})
+							} else {
+								ui.Text(c, ent.label).
+									SingleLine().
+									Grow(1).
+									MinWidth(0).
+									Font(theme.UIFamily()).
+									FontSize(g.Text).
+									FixedLineHeight(design.TextSMLine).
+									TextColor(fg)
+							}
+							if ent.shortcut != "" {
+								ui.Text(c, ent.shortcut).
+									SingleLine().
+									Shrink(0).
+									Font(theme.UIFamily()).
+									FontSize(g.TextXS).
+									FixedLineHeight(design.TextXSLine).
+									LetterSpacing(g.TextXS * 0.1).
+									TextColor(caption)
+							}
+						})
 					}
-					createIdx := len(notes)
-					design.NewMenuItem("nl-create").
-						Leading(func(c *ui.Context) {
-							design.Icon(c, "plus", 15, theme.Link())
-						}).
-						Label("创建并链接 \"" + q + "\"").
-						Selected(e.linkMenu.selectedIdx == createIdx).
-						KeepFocus().
-						OnClick(func() {
-							e.createAndInsertNoteLink(q, props)
-						}).
-						Render(c)
-				} else if len(notes) == 0 {
-					ui.Row(c).Height(design.MenuRowH).Padding(0, 12).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "暂无可链接笔记").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
-					})
-				}
+				})
 			})
 		pop.Absolute().Left(left).Top(top).KeepFocus()
 	})

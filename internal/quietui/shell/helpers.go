@@ -13,6 +13,7 @@ import (
 
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
+	"github.com/Lynrando/Mote/internal/quietui/contracts"
 	"github.com/Lynrando/Mote/internal/quietui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
@@ -41,8 +42,8 @@ const (
 	SBIndent  float32 = 14
 	SBRowIcon float32 = 18
 
-	NoteStandardMaxW float32 = 720
-	NoteWideMaxW     float32 = 960
+	NoteStandardMaxW float32 = contracts.WidthStandard
+	NoteWideMaxW     float32 = contracts.WidthWide
 
 	HistoryDrawerW float32 = 320
 	HistoryBannerH float32 = 40

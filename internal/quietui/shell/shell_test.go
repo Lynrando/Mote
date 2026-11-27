@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -858,5 +859,87 @@ func TestOnboardingHookAndReplay(t *testing.T) {
 	tt.Frame()
 	if !app.shouldShowOnboarding() || !tt.HasText("Mote") || !tt.HasText("下一步 ↵") {
 		t.Fatalf("expected ReplayOnboarding to display onboarding Step 1, texts=%v", tt.Texts())
+	}
+}
+
+func TestNoteTitleBodyAndBacklinksColumnAlignment(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+
+	fx.app.OpenNote(fx.richNoteID)
+
+	tt := ui.NewTesterWith(fx.app.MainView, 1440, 900, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+
+	for _, tc := range []struct {
+		name      string
+		pageWidth string
+		wantColW  float32
+	}{
+		{"standard", state.PageWidthStandard, NoteStandardMaxW},
+		{"wide", state.PageWidthWide, NoteWideMaxW},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx.app.SetPageWidth(tc.pageWidth)
+			// Render two frames so scroll container Bounds().W settles and sideW gutters compute.
+			tt.Frame()
+			tt.Frame()
+
+			var (
+				titleRect    ui.Rect
+				headingRect  ui.Rect
+				paraRect     ui.Rect
+				backTabRect  ui.Rect
+				foundTitle   bool
+				foundHeading bool
+				foundPara    bool
+				foundBackTab bool
+			)
+			for _, node := range tt.AccessAll() {
+				switch {
+				case !foundTitle && node.Name == "文档标题":
+					titleRect = node.Bounds
+					foundTitle = true
+				case !foundHeading && node.Name == "heading":
+					headingRect = node.Bounds
+					foundHeading = true
+				case !foundPara && node.Name == "paragraph":
+					paraRect = node.Bounds
+					foundPara = true
+				case !foundBackTab && strings.HasPrefix(node.Name, "反向引用 ("):
+					backTabRect = node.Bounds
+					foundBackTab = true
+				}
+			}
+			if !foundTitle || !foundHeading || !foundPara || !foundBackTab {
+				t.Fatalf("%s: missing layout nodes (title=%v heading=%v para=%v backlinks=%v)",
+					tc.name, foundTitle, foundHeading, foundPara, foundBackTab)
+			}
+
+			if diff := math.Abs(float64(titleRect.X - headingRect.X)); diff > 1.0 {
+				t.Fatalf("%s: title left edge (%.2f) misaligned with H1 body text left edge (%.2f), diff=%.2f",
+					tc.name, titleRect.X, headingRect.X, diff)
+			}
+			if diff := math.Abs(float64(titleRect.X - paraRect.X)); diff > 1.0 {
+				t.Fatalf("%s: title left edge (%.2f) misaligned with paragraph body text left edge (%.2f), diff=%.2f",
+					tc.name, titleRect.X, paraRect.X, diff)
+			}
+			if diff := math.Abs(float64(titleRect.W - headingRect.W)); diff > 1.0 {
+				t.Fatalf("%s: title width (%.2f) != H1 body width (%.2f), diff=%.2f",
+					tc.name, titleRect.W, headingRect.W, diff)
+			}
+			if diff := math.Abs(float64(titleRect.W - tc.wantColW)); diff > 1.0 {
+				t.Fatalf("%s: title width = %.2f, want %.2f", tc.name, titleRect.W, tc.wantColW)
+			}
+
+			// The backlinks tab bar uses Padding(4, 14, 0, 16) inside the Card (1px border or 0px),
+			// so cardX == backTabRect.X - 16.
+			backlinksCardX := backTabRect.X - 16
+			if diff := math.Abs(float64(titleRect.X - backlinksCardX)); diff > 1.0 {
+				t.Fatalf("%s: title left edge (%.2f) misaligned with backlinks card left edge (%.2f, tabX=%.2f), diff=%.2f",
+					tc.name, titleRect.X, backlinksCardX, backTabRect.X, diff)
+			}
+		})
 	}
 }

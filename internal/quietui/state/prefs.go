@@ -82,7 +82,7 @@ const (
 type UIPrefs struct {
 	ThemeMode           ThemeMode        `json:"theme_mode"`              // system | light | dark
 	Typography          TypographyPreset `json:"typography"`              // feishu | craft
-	PaperWidth          int              `json:"paper_width"`             // 820 | 1120 (backward-compatible numeric width)
+	PaperWidth          int              `json:"paper_width"`             // 720 | 960 (backward-compatible numeric width)
 	SidebarWidth        float32          `json:"sidebar_width"`           // default 240
 	SidebarCollapsed    bool             `json:"sidebar_collapsed"`       // sidebar collapse state
 	RecentNoteIDs       []string         `json:"recent_note_ids"`         // most recent first, max 8 (notes & whiteboards)
@@ -166,8 +166,8 @@ func (p UIPrefs) Clone() UIPrefs {
 	return cp
 }
 
-// EffectivePaperWidth returns the target paper width in DIPs (820 for standard,
-// 1120 for wide, or 0 for full-bleed width).
+// EffectivePaperWidth returns the target paper width in DIPs (720 for standard,
+// 960 for wide, or 0 for full-bleed width).
 func (p UIPrefs) EffectivePaperWidth() int {
 	switch NormalizePageWidth(p.PageWidth) {
 	case PageWidthFull:

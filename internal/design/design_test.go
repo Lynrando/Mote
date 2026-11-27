@@ -1292,3 +1292,53 @@ func TestToasterSmoothExpandCollapseZeroOverlapAndNoGapFlicker(t *testing.T) {
 		})
 	}
 }
+
+func TestToasterReduceMotionAndTopbarClearance(t *testing.T) {
+	// ToastTop must sit cleanly below Quiet.md's 48pt topbar (HeaderH) so toasts
+	// never overlap the centered Home search pill.
+	if ToastTop < 54 {
+		t.Fatalf("ToastTop = %.1f, want >= 54 to clear 48pt topbar", ToastTop)
+	}
+
+	theme.WithDark(true, func() {
+		tr := NewToaster()
+		tr.Show(NewToast(ToastInfo, "第一条通知"))
+		tr.Show(NewToast(ToastSuccess, "已保存文档"))
+
+		tt := ui.NewTesterWith(func(c *ui.Context) {
+			ui.Box(c).Fill().Background(ColorBackground())
+			tr.Render(c)
+		}, 800, 600, ui.TesterOptions{
+			Dark:        true,
+			Preferences: ui.Preferences{ReduceMotion: true},
+		})
+
+		// First frame with ReduceMotion=true must render immediately at full opacity
+		// with zero entry fade/slide lag (no pending animation frame for entry).
+		rTitle, ok := tt.Find("已保存文档")
+		if !ok {
+			t.Fatalf("expected toast title on first frame with ReduceMotion, texts=%v", tt.Texts())
+		}
+		if rTitle.Y < ToastTop {
+			t.Fatalf("toast title Y = %.1f, want >= ToastTop (%.1f) to clear 48pt topbar", rTitle.Y, ToastTop)
+		}
+
+		img := tt.Image()
+		bg := img.RGBAAt(4, 4)
+		cardDiff := 0
+		for y := int(ToastTop) + 4; y < int(ToastTop)+36; y++ {
+			for x := 400 - int(ToastWidth)/2 + 8; x < 400+int(ToastWidth)/2-8; x += 4 {
+				if img.RGBAAt(x, y) != bg {
+					cardDiff++
+				}
+			}
+		}
+		if cardDiff < 50 {
+			t.Fatalf("expected full-opacity toast pixels on first frame with ReduceMotion, got only %d differing samples", cardDiff)
+		}
+
+		// Hovering with ReduceMotion snaps expand progress immediately to 1.0 without slide delay.
+		tt.Move(400, ToastTop+20)
+		assertNear(t, "instant reduce-motion expand", tr.ExpandProgress(), 1, 0.001)
+	})
+}
