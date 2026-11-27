@@ -219,7 +219,7 @@ export function WhiteboardsView({
                       type="button"
                       onClick={() => onOpenWhiteboard(wb.id)}
                       aria-label={`打开白板 ${displayTitle}`}
-                      className="relative flex aspect-[16/10] w-full items-center justify-center overflow-hidden border-b border-[var(--border-faint)] bg-[#f7f7f8] p-3 text-left dark:bg-[#161617]"
+                      className="relative flex aspect-[16/10] w-full items-center justify-center overflow-hidden border-b border-[var(--border-faint)] bg-[#f7f7f8] p-3 text-left dark:bg-[#18181a]"
                       style={{
                         backgroundImage:
                           'radial-gradient(circle, rgba(120,124,132,0.18) 1px, transparent 1px)',
@@ -231,7 +231,7 @@ export function WhiteboardsView({
                           src={thumbUrl}
                           alt={`${displayTitle} 缩略图`}
                           draggable={false}
-                          className="h-full w-full object-contain transition-transform duration-200 group-hover:scale-[1.02]"
+                          className="h-full w-full object-contain transition-transform duration-200 group-hover:scale-[1.02] dark:invert-[0.88] dark:hue-rotate-180 dark:brightness-95 dark:contrast-[1.04]"
                         />
                       ) : (
                         <div className="flex flex-col items-center gap-1.5 text-[var(--text-muted)]/60">
