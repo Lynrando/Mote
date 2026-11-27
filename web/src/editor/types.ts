@@ -53,6 +53,8 @@ export interface NoteEditorProps {
   autoFocus?: boolean;
   /** Read-only mode (e.g. Trash preview). */
   readOnly?: boolean;
+  /** Disables the touch soft-keyboard bar (e.g. desktop WebView & Quick Note floating windows). */
+  disableMobileBar?: boolean;
   /** Placeholder text shown when the document is empty. */
   placeholder?: string;
   /** Optional wrapper CSS class name. */

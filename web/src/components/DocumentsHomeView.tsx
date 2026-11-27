@@ -130,11 +130,11 @@ function FolderStackCard({
           />
 
           {/* 3 tilted miniature white document sheets peeking above frosted pocket */}
-          <div className="pointer-events-none absolute inset-x-2 bottom-[14%] top-[10%] overflow-visible">
-            {/* Sheet 1 (left tilt) */}
+          <div className="pointer-events-none absolute inset-x-1.5 bottom-[14%] top-[7%] overflow-visible">
+            {/* Sheet 1 (left fan tilt — visibly peeking at rest) */}
             <div
-              className="mote-folder-sheet mote-folder-sheet-1 absolute left-1/2 top-[12%] h-[76%] w-[74%] -translate-x-1/2 -rotate-[6deg] rounded-[8px] bg-[var(--bg-paper)] p-2 shadow-xs"
-              style={{ boxShadow: 'var(--shadow-frame)' }}
+              className="mote-folder-sheet mote-folder-sheet-1 absolute left-1/2 top-[10%] h-[76%] w-[64%] rounded-[8px] bg-[#fafafa] p-2 dark:bg-[#252528]"
+              style={{ boxShadow: '0 0 0 0.5px rgba(0,0,0,0.12), 0 2px 6px rgba(0,0,0,0.06)' }}
             >
               <div className="truncate text-[7px] font-medium text-[var(--text-primary)]/75">
                 {sheets[0] ? getNoteDisplayTitle(sheets[0]) : ''}
@@ -145,10 +145,10 @@ function FolderStackCard({
               </div>
             </div>
 
-            {/* Sheet 3 (right tilt) */}
+            {/* Sheet 3 (right fan tilt — visibly peeking at rest) */}
             <div
-              className="mote-folder-sheet mote-folder-sheet-3 absolute left-1/2 top-[13%] h-[76%] w-[74%] -translate-x-1/2 rotate-[6deg] rounded-[8px] bg-[var(--bg-paper)] p-2 shadow-xs"
-              style={{ boxShadow: 'var(--shadow-frame)' }}
+              className="mote-folder-sheet mote-folder-sheet-3 absolute left-1/2 top-[11%] h-[76%] w-[64%] rounded-[8px] bg-[#fafafa] p-2 dark:bg-[#252528]"
+              style={{ boxShadow: '0 0 0 0.5px rgba(0,0,0,0.12), 0 2px 6px rgba(0,0,0,0.06)' }}
             >
               <div className="truncate text-[7px] font-medium text-[var(--text-primary)]/75">
                 {sheets[2] ? getNoteDisplayTitle(sheets[2]) : ''}
@@ -161,8 +161,8 @@ function FolderStackCard({
 
             {/* Sheet 2 (center hero sheet) */}
             <div
-              className="mote-folder-sheet mote-folder-sheet-2 absolute left-1/2 top-[6%] h-[80%] w-[78%] -translate-x-1/2 rounded-[9px] bg-[var(--bg-paper)] p-2.5 shadow-sm"
-              style={{ boxShadow: 'var(--shadow-frame)' }}
+              className="mote-folder-sheet mote-folder-sheet-2 absolute left-1/2 top-[5%] h-[80%] w-[68%] rounded-[9px] bg-[var(--bg-paper)] p-2.5"
+              style={{ boxShadow: '0 0 0 0.5px rgba(0,0,0,0.12), 0 4px 10px -2px rgba(0,0,0,0.08)' }}
             >
               {sheets[1] || sheets[0] ? (
                 <>
@@ -303,9 +303,9 @@ function NotePaperCard({
             <p className="mt-1.5 line-clamp-6 whitespace-pre-wrap text-[10.5px] leading-[1.6] text-[var(--text-secondary)]/85">
               {bodyPreview}
             </p>
-          ) : (
+          ) : !note.title.trim() && !note.excerpt.trim() ? (
             <p className="mt-2 text-[10.5px] text-[var(--text-muted)]/60">空白纸页</p>
-          )}
+          ) : null}
         </div>
 
         {/* Miniature paper footer */}

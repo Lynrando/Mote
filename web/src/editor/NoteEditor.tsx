@@ -50,6 +50,7 @@ export function NoteEditor({
   compact = false,
   autoFocus = false,
   readOnly = false,
+  disableMobileBar = false,
   placeholder = '开始写作… 输入 / 插入块',
   className = '',
   onSlashCommand,
@@ -420,7 +421,7 @@ export function NoteEditor({
         <EditorContent editor={editor} className="mote-editor-content" />
       </div>
 
-      {editor && (
+      {editor && !disableMobileBar && (
         <MobileQuickBar
           editor={editor}
           noteId={noteId}
