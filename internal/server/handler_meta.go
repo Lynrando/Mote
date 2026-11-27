@@ -13,6 +13,35 @@ import (
 
 const readyCheckTimeout = 3 * time.Second
 
+func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		writeErrorJSON(w, http.StatusNotFound, "not_found", "route not found")
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeErrorJSON(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
+		return
+	}
+	ver := s.version
+	if ver == "" {
+		ver = "0.2.0-dev"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"app":     "mote",
+		"mode":    "local",
+		"ui":      "native",
+		"version": ver,
+		"endpoints": map[string]string{
+			"meta":      "/api/v1/meta",
+			"workspace": "/api/v1/workspace",
+			"events":    "/api/v1/events",
+			"mcp":       "/mcp",
+			"healthz":   "/healthz",
+			"readyz":    "/readyz",
+		},
+	})
+}
+
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

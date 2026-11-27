@@ -1,12 +1,9 @@
-.PHONY: build-web build desktop serve test clean
+.PHONY: build desktop serve test clean
 
 BINARY := bin/mote
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "0.2.0-dev")
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "none")
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
-
-build-web:
-	cd web && pnpm install --frozen-lockfile && pnpm build
 
 build:
 	mkdir -p bin

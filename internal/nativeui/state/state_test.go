@@ -1,0 +1,284 @@
+package state_test
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
+	"log/slog"
+	"os"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Lynrando/Mote/internal/config"
+	"github.com/Lynrando/Mote/internal/nativeui/state"
+	"github.com/Lynrando/Mote/internal/nativeui/theme"
+	"github.com/Lynrando/Mote/internal/service/blob"
+	"github.com/Lynrando/Mote/internal/service/events"
+	"github.com/Lynrando/Mote/internal/service/noteops"
+	"github.com/Lynrando/Mote/internal/store/db/sqlite"
+	"github.com/Lynrando/Mote/internal/store/storage/local"
+)
+
+func setupTestStack(t *testing.T) (string, *noteops.Service, *blob.Service, *events.Broker, *config.DesktopSettingsStore) {
+	t.Helper()
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	cfg := config.Defaults()
+	cfg.DataDir = dataDir
+	if err := cfg.Finalize(); err != nil {
+		t.Fatalf("cfg.Finalize: %v", err)
+	}
+
+	store, err := sqlite.Open(ctx, cfg.DBPath())
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	ls, err := local.New(cfg.DataDir)
+	if err != nil {
+		t.Fatalf("local.New: %v", err)
+	}
+	broker := events.NewBroker()
+	blobSvc := blob.NewService(store, ls, cfg.MaxBlobBytes(), cfg.ThumbCacheDir(), cfg.ThumbCacheMB)
+	ops := noteops.NewService(store, broker)
+	settings := config.NewDesktopSettingsStore(cfg)
+	return dataDir, ops, blobSvc, broker, settings
+}
+
+func TestUIPrefsPersistenceAndRecentNotes(t *testing.T) {
+	dataDir := t.TempDir()
+
+	// 1. Defaults when ui_prefs.json does not exist
+	def := state.LoadUIPrefs(dataDir)
+	if def.ThemeMode != theme.ThemeSystem ||
+		def.Typography != theme.TypographyFeishu ||
+		def.PaperWidth != theme.WidthStandard ||
+		def.SidebarWidth != state.DefaultSidebarWidth ||
+		def.SidebarCollapsed ||
+		len(def.RecentNoteIDs) != 0 {
+		t.Fatalf("unexpected default prefs: %+v", def)
+	}
+
+	// 2. Save & reload via AppState
+	var invalidations atomic.Int32
+	app := state.New(state.Deps{
+		DataDir:      dataDir,
+		OnInvalidate: func() { invalidations.Add(1) },
+		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	defer app.Close()
+
+	if err := app.UpdatePrefs(func(p *state.UIPrefs) {
+		p.ThemeMode = theme.ThemeDark
+		p.Typography = theme.TypographyCraft
+		p.PaperWidth = theme.WidthWide
+		p.SidebarWidth = 280
+		p.SidebarCollapsed = true
+	}); err != nil {
+		t.Fatalf("UpdatePrefs: %v", err)
+	}
+
+	// Push 10 notes, including duplicates -> capped at 8, most recent first
+	for i := 1; i <= 10; i++ {
+		if err := app.RecordRecentNote(fmt.Sprintf("note-%d", i)); err != nil {
+			t.Fatalf("RecordRecentNote: %v", err)
+		}
+	}
+	if err := app.RecordRecentNote("note-5"); err != nil {
+		t.Fatalf("RecordRecentNote duplicate: %v", err)
+	}
+
+	got := app.Prefs()
+	if len(got.RecentNoteIDs) != state.MaxRecentNotes {
+		t.Fatalf("len(RecentNoteIDs) = %d, want %d (%v)", len(got.RecentNoteIDs), state.MaxRecentNotes, got.RecentNoteIDs)
+	}
+	if got.RecentNoteIDs[0] != "note-5" || got.RecentNoteIDs[1] != "note-10" {
+		t.Fatalf("unexpected RecentNoteIDs order: %v", got.RecentNoteIDs)
+	}
+
+	// Verify file exists on disk and reloads identically
+	if _, err := os.Stat(state.UIPrefsPath(dataDir)); err != nil {
+		t.Fatalf("expected ui_prefs.json on disk: %v", err)
+	}
+	reloaded := state.LoadUIPrefs(dataDir)
+	if reloaded.ThemeMode != theme.ThemeDark ||
+		reloaded.Typography != theme.TypographyCraft ||
+		reloaded.PaperWidth != theme.WidthWide ||
+		reloaded.SidebarWidth != 280 ||
+		!reloaded.SidebarCollapsed ||
+		len(reloaded.RecentNoteIDs) != state.MaxRecentNotes ||
+		reloaded.RecentNoteIDs[0] != "note-5" {
+		t.Fatalf("reloaded prefs mismatch: %+v", reloaded)
+	}
+	if invalidations.Load() == 0 {
+		t.Fatal("expected Invalidate callback fired on pref updates")
+	}
+}
+
+func TestNavHistoryDedupTruncateAndSkipDeleted(t *testing.T) {
+	deleted := map[string]bool{}
+	isValid := func(target state.NavTarget) bool {
+		if target.Kind == state.NavNote && deleted[target.ID] {
+			return false
+		}
+		return true
+	}
+
+	h := state.NewNavHistory(state.NavTarget{Kind: state.NavHome}, isValid)
+	if h.CanBack() || h.CanForward() {
+		t.Fatal("initial history should not be able to go back or forward")
+	}
+
+	// Consecutive duplicate push is ignored
+	h.Push(state.NavTarget{Kind: state.NavHome})
+	if h.Len() != 1 {
+		t.Fatalf("expected deduped length 1, got %d", h.Len())
+	}
+
+	h.Push(state.NavTarget{Kind: state.NavNote, ID: "n1"})
+	h.Push(state.NavTarget{Kind: state.NavNote, ID: "n2"})
+	h.Push(state.NavTarget{Kind: state.NavNote, ID: "n3"})
+
+	// Mark n2 deleted -> Back from n3 should skip n2 and land on n1!
+	deleted["n2"] = true
+	if !h.CanBack() {
+		t.Fatal("expected CanBack=true")
+	}
+	got, ok := h.Back()
+	if !ok || got != (state.NavTarget{Kind: state.NavNote, ID: "n1"}) {
+		t.Fatalf("Back skipped deleted expected n1, got %+v ok=%v", got, ok)
+	}
+
+	// Forward from n1 should skip deleted n2 and land on n3!
+	if !h.CanForward() {
+		t.Fatal("expected CanForward=true")
+	}
+	got, ok = h.Forward()
+	if !ok || got != (state.NavTarget{Kind: state.NavNote, ID: "n3"}) {
+		t.Fatalf("Forward skipped deleted expected n3, got %+v ok=%v", got, ok)
+	}
+
+	// Back to n1 then push a new target -> forward history (n2, n3) is truncated
+	_, _ = h.Back()
+	h.Push(state.NavTarget{Kind: state.NavWhiteboards})
+	if h.CanForward() {
+		t.Fatal("expected forward history truncated after Push")
+	}
+	if h.Current() != (state.NavTarget{Kind: state.NavWhiteboards}) {
+		t.Fatalf("unexpected current target: %+v", h.Current())
+	}
+}
+
+func TestAppStateLiveBrokerSyncAndBlobBitmapCache(t *testing.T) {
+	ctx := context.Background()
+	dataDir, ops, blobSvc, broker, settings := setupTestStack(t)
+
+	var invalidations atomic.Int32
+	app := state.New(state.Deps{
+		DataDir:      dataDir,
+		NoteOps:      ops,
+		BlobService:  blobSvc,
+		Broker:       broker,
+		Settings:     settings,
+		OnInvalidate: func() { invalidations.Add(1) },
+		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	app.Start(ctx)
+	defer app.Close()
+
+	// Create folder, note, and whiteboard through noteops -> broker should auto-refresh AppState!
+	folder, err := ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "Architecture"})
+	if err != nil {
+		t.Fatalf("CreateFolder: %v", err)
+	}
+	note, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:    "Native GPUI Plan",
+		Content:  "Zero WebView #native",
+		FolderID: &folder.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateNote: %v", err)
+	}
+	wb, err := ops.CreateWhiteboard(ctx, noteops.CreateWhiteboardInput{Title: "Canvas 1"})
+	if err != nil {
+		t.Fatalf("CreateWhiteboard: %v", err)
+	}
+
+	// Wait for broker-triggered async refresh to materialize all items
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		snap := app.Snapshot()
+		if len(snap.Notes) == 1 && len(snap.Folders) == 1 && len(snap.Whiteboards) == 1 && len(snap.Tags) == 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	snap := app.Snapshot()
+	if len(snap.Notes) != 1 || snap.Notes[0].ID != note.ID {
+		t.Fatalf("expected 1 active note in snapshot, got %+v", snap.Notes)
+	}
+	if len(snap.Folders) != 1 || snap.Folders[0].ID != folder.ID {
+		t.Fatalf("expected 1 active folder in snapshot, got %+v", snap.Folders)
+	}
+	if len(snap.Whiteboards) != 1 || snap.Whiteboards[0].ID != wb.ID {
+		t.Fatalf("expected 1 active whiteboard in snapshot, got %+v", snap.Whiteboards)
+	}
+	if len(snap.Templates) == 0 {
+		t.Fatalf("expected seeded templates in snapshot")
+	}
+
+	// Navigate to note, then soft-delete it -> DeletedNotes populates & NavHistory skips it!
+	app.Navigate(state.NavTarget{Kind: state.NavNote, ID: note.ID})
+	app.Navigate(state.NavTarget{Kind: state.NavWhiteboard, ID: wb.ID})
+	if _, err := ops.DeleteNote(ctx, note.ID, false); err != nil {
+		t.Fatalf("DeleteNote: %v", err)
+	}
+	if err := app.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	snap = app.Snapshot()
+	if len(snap.Notes) != 0 || len(snap.DeletedNotes) != 1 {
+		t.Fatalf("expected 0 active / 1 deleted note, got active=%d deleted=%d", len(snap.Notes), len(snap.DeletedNotes))
+	}
+	backTarget, ok := app.NavigateBack()
+	if !ok || backTarget.Kind != state.NavHome {
+		t.Fatalf("expected NavigateBack to skip deleted note and return home, got %+v ok=%v", backTarget, ok)
+	}
+
+	// Async CAS image bitmap cache test
+	img := image.NewRGBA(image.Rect(0, 0, 120, 80))
+	img.Set(0, 0, color.RGBA{R: 47, G: 111, B: 237, A: 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("png.Encode: %v", err)
+	}
+	up, err := blobSvc.Upload(ctx, "image/png", bytes.NewReader(buf.Bytes()), nil, nil)
+	if err != nil {
+		t.Fatalf("blobSvc.Upload: %v", err)
+	}
+
+	// First call returns nil and starts background decode
+	if bmp := app.GetBlobBitmap(up.SHA256, 60); bmp != nil {
+		t.Fatal("expected initial GetBlobBitmap miss to return nil while decoding")
+	}
+	// Poll until async decode finishes and populates cache
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if bmp := app.GetBlobBitmap(up.SHA256, 60); bmp != nil {
+			w, h := bmp.Size()
+			if w != 60 || h != 40 {
+				t.Fatalf("expected scaled 60x40 bitmap, got %dx%d", w, h)
+			}
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for async GetBlobBitmap decode")
+}

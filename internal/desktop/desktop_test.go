@@ -11,8 +11,66 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
 	"github.com/Lynrando/Mote/internal/desktop"
+	"github.com/Lynrando/Mote/internal/nativeui/state"
 )
+
+func TestNativeWindowOptionsZeroWebView(t *testing.T) {
+	mainContent := ui.View(func(c *ui.Context) {
+		desktop.RenderDefaultMainView(c, nil)
+	})
+	mainOpts := desktop.BuildMainWindowOptions(mainContent)
+	if mainOpts.URL != "" {
+		t.Fatalf("main window must not set Web URL, got %q", mainOpts.URL)
+	}
+	if mainOpts.Content == nil {
+		t.Fatal("main window must configure native ui.Content")
+	}
+	if mainOpts.TitleBarStyle != mygo.TitleBarHidden {
+		t.Errorf("TitleBarStyle = %q, want %q", mainOpts.TitleBarStyle, mygo.TitleBarHidden)
+	}
+	if mainOpts.TrafficLightPosition == nil || mainOpts.TrafficLightPosition.X <= 0 || mainOpts.TrafficLightPosition.Y <= 0 {
+		t.Errorf("expected positive TrafficLightPosition, got %+v", mainOpts.TrafficLightPosition)
+	}
+	if mainOpts.Vibrancy != mygo.VibrancySidebar {
+		t.Errorf("Vibrancy = %q, want %q", mainOpts.Vibrancy, mygo.VibrancySidebar)
+	}
+	if mainOpts.Width != 1240 || mainOpts.Height != 820 || mainOpts.StateKey != "main" {
+		t.Errorf("unexpected main window geometry/state: %+v", mainOpts)
+	}
+
+	quickContent := ui.View(func(c *ui.Context) {
+		desktop.RenderDefaultQuickNoteView(c, nil, nil)
+	})
+	quickOpts := desktop.BuildQuickNoteWindowOptions(quickContent)
+	if quickOpts.URL != "" {
+		t.Fatalf("quick note window must not set Web URL, got %q", quickOpts.URL)
+	}
+	if quickOpts.Content == nil {
+		t.Fatal("quick note window must configure native ui.Content")
+	}
+	if !quickOpts.AlwaysOnTop || quickOpts.TitleBarStyle != mygo.TitleBarHidden {
+		t.Errorf("unexpected quick note window options: %+v", quickOpts)
+	}
+}
+
+func TestDefaultNativeViewsRenderWithoutPanic(t *testing.T) {
+	app := state.New(state.Deps{DataDir: t.TempDir()})
+	defer app.Close()
+
+	ttMain := ui.NewTester(func(c *ui.Context) {
+		desktop.RenderDefaultMainView(c, app)
+	}, 1240, 820)
+	ttMain.SetDark(true)
+
+	ttQuick := ui.NewTester(func(c *ui.Context) {
+		desktop.RenderDefaultQuickNoteView(c, app, func() {})
+	}, 640, 800)
+	ttQuick.SetDark(true)
+}
 
 func TestBaseURLForAddr(t *testing.T) {
 	cases := map[string]string{

@@ -1,6 +1,6 @@
 # Mote
 
-Mote is a calm, pure-Go local personal notes app combining a native **MyGo WebView desktop shell**, an embedded **local Go HTTP/REST/SSE/MCP server**, and a **full-featured CLI**, packaged into a single zero-CGO binary.
+Mote is a calm, pure-Go local personal notes app combining a pure native **MyGo GPU desktop shell**, an embedded **local Go HTTP/REST/SSE/MCP server**, and a **full-featured CLI**, packaged into a single zero-CGO binary.
 
 ## Architecture Highlights
 
@@ -9,7 +9,7 @@ Mote is a calm, pure-Go local personal notes app combining a native **MyGo WebVi
   - Pure-Go SQLite WAL dual-pool (`modernc.org/sqlite`) stored at `~/.mote` (or `--data`): `mote.db`, `assets/` content-addressed attachments, and `cache/thumbs/` bounded LRU thumbnail cache.
   - Native **Tiptap ProseMirror JSON** (`content_json`) stored directly in SQLite — zero CRDT/Yjs binary overhead.
 - **Native MyGo Desktop Shell (`github.com/egoist/mygo`)**:
-  - Zero-CGO native WebView window (`1240×820`, transparent/inset macOS title bar).
+  - Zero-CGO pure native MyGo GPU window (`1240×820`, hidden macOS title bar with vibrant sidebar).
   - Auto-detects an already-running local Mote server on `--addr`, or automatically boots an embedded local Go HTTP server in-process (falling back to an ephemeral loopback port if `5230` is busy) and shuts it down cleanly on exit.
   - Native system tray / macOS menu bar icon («打开 Mote / Quick Note / 退出») with configurable close-to-hide (`hide_on_close`), plus customizable global **Quick Note** hotkey (default **`⌥ Space` / `Alt+Space`**, persisted in `~/.mote/desktop.json` or overridden via `MOTE_QUICKNOTE_HOTKEY` / `--quicknote-hotkey`) that saves straight into SQLite and updates open windows live via SSE.
 - **Loopback Security Guardrails**:

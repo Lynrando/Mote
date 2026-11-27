@@ -20,7 +20,6 @@ import (
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/store/db/sqlite"
 	"github.com/Lynrando/Mote/internal/store/storage/local"
-	"github.com/Lynrando/Mote/web"
 )
 
 var (
@@ -150,6 +149,9 @@ MCP Stdio Server (works with or without the desktop app running!):
 
 type localStack struct {
 	server          *server.Server
+	broker          *events.Broker
+	blobSvc         *blob.Service
+	noteOps         *noteops.Service
 	desktopSettings *config.DesktopSettingsStore
 	close           func()
 }
@@ -166,12 +168,6 @@ func buildLocalStack(ctx context.Context, cfg *config.Config, logger *slog.Logge
 		return nil, fmt.Errorf("init local assets storage: %w", err)
 	}
 
-	distFS, err := web.DistFS()
-	if err != nil {
-		_ = store.Close()
-		return nil, fmt.Errorf("load embedded web dist: %w", err)
-	}
-
 	broker := events.NewBroker()
 	blobSvc := blob.NewService(store, localStore, cfg.MaxBlobBytes(), cfg.ThumbCacheDir(), cfg.ThumbCacheMB)
 	ops := noteops.NewService(store, broker)
@@ -184,13 +180,15 @@ func buildLocalStack(ctx context.Context, cfg *config.Config, logger *slog.Logge
 		BlobService:     blobSvc,
 		NoteOps:         ops,
 		DesktopSettings: desktopSettings,
-		DistFS:          distFS,
 		Logger:          logger,
 		Version:         version,
 	})
 
 	return &localStack{
 		server:          srv,
+		broker:          broker,
+		blobSvc:         blobSvc,
+		noteOps:         ops,
 		desktopSettings: desktopSettings,
 		close: func() {
 			_ = store.Close()
@@ -224,27 +222,31 @@ func runDesktop(args []string) error {
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
+	// Build direct in-process SQLite WAL + CAS + noteops + broker stack for zero-latency native GPU UI.
+	srvCtx, cancelSrv := context.WithCancel(context.Background())
+	stack, err := buildLocalStack(srvCtx, cfg, logger)
+	if err != nil {
+		cancelSrv()
+		return err
+	}
+
 	var (
-		baseURL       string
-		settingsStore *config.DesktopSettingsStore
-		onShutdown    func()
+		baseURL        string
+		externalSSEURL string
+		onShutdown     func()
 	)
 
-	// 1. Check whether a local Mote server is already running on --addr.
+	// 1. If a local Mote server already owns --addr, subscribe to its SSE stream without port conflict.
 	if existingURL, ok := desktop.ProbeExistingServer(context.Background(), cfg.Addr); ok {
-		logger.Info("connecting to existing local mote server", "url", existingURL)
+		logger.Info("connecting to existing local mote server for live SSE sync", "url", existingURL)
 		baseURL = existingURL
-		settingsStore = config.NewDesktopSettingsStore(cfg)
-	} else {
-		// 2. Start embedded local Go HTTP server in-process.
-		srvCtx, cancelSrv := context.WithCancel(context.Background())
-		stack, err := buildLocalStack(srvCtx, cfg, logger)
-		if err != nil {
+		externalSSEURL = existingURL + "/api/v1/events"
+		onShutdown = func() {
 			cancelSrv()
-			return err
+			stack.close()
 		}
-		settingsStore = stack.desktopSettings
-
+	} else {
+		// 2. Start embedded local Go HTTP/SSE/MCP server in background (writes server.json for CLI/MCP).
 		ln, err := net.Listen("tcp", cfg.Addr)
 		if err != nil {
 			logger.Warn("configured addr unavailable, falling back to ephemeral loopback port",
@@ -275,12 +277,17 @@ func runDesktop(args []string) error {
 		}
 	}
 
-	// 3. Launch MyGo native desktop shell (must run on main goroutine).
+	// 3. Launch pure native MyGo GPU desktop shell (must run on main goroutine).
 	return desktop.Run(desktop.Options{
-		BaseURL:       baseURL,
-		Version:       version,
-		Logger:        logger,
-		SettingsStore: settingsStore,
-		OnShutdown:    onShutdown,
+		DataDir:        cfg.DataDir,
+		BaseURL:        baseURL,
+		ExternalSSEURL: externalSSEURL,
+		Version:        version,
+		Logger:         logger,
+		NoteOps:        stack.noteOps,
+		BlobService:    stack.blobSvc,
+		Broker:         stack.broker,
+		SettingsStore:  stack.desktopSettings,
+		OnShutdown:     onShutdown,
 	})
 }
