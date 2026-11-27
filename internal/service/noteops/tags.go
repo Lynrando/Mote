@@ -21,17 +21,15 @@ var tagPalette = []string{
 	"orange",
 }
 
-// PropertyOption mirrors web/src/db/types.ts PropertyOption inside property_definitions.config_json.
+// PropertyOption describes a select or multi_select option inside property_definitions.config_json.
 type PropertyOption struct {
-	ID         string  `json:"id"`
-	Label      string  `json:"label"`
-	Color      string  `json:"color"`
-	Order      string  `json:"order"`
-	UpdatedHLC string  `json:"updated_hlc"`
-	DeletedHLC *string `json:"deleted_hlc"`
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Color string `json:"color"`
+	Order string `json:"order"`
 }
 
-// PropertyConfig mirrors web/src/db/types.ts PropertyConfig.
+// PropertyConfig describes property_definitions.config_json.
 type PropertyConfig struct {
 	Display string                    `json:"display,omitempty"`
 	Options map[string]PropertyOption `json:"options,omitempty"`
@@ -43,41 +41,70 @@ func parsePropertyConfig(raw string) PropertyConfig {
 		return cfg
 	}
 	_ = json.Unmarshal([]byte(raw), &cfg)
+	// Also tolerate array-shaped options if a client sends {"options":[...]}
+	if len(cfg.Options) == 0 {
+		var alt struct {
+			Display string           `json:"display,omitempty"`
+			Options []PropertyOption `json:"options,omitempty"`
+		}
+		if err := json.Unmarshal([]byte(raw), &alt); err == nil && len(alt.Options) > 0 {
+			cfg.Display = alt.Display
+			cfg.Options = make(map[string]PropertyOption, len(alt.Options))
+			for _, o := range alt.Options {
+				if o.ID != "" {
+					cfg.Options[o.ID] = o
+				}
+			}
+		}
+	}
 	return cfg
 }
 
-func parseMultiSelectMap(raw string) map[string]model.MultiSelectEntry {
-	out := make(map[string]model.MultiSelectEntry)
-	if strings.TrimSpace(raw) == "" || raw == "null" {
-		return out
-	}
-	_ = json.Unmarshal([]byte(raw), &out)
-	return out
-}
-
+// extractActiveMultiSelectIDs reads a multi_select value_json, supporting both:
+// - canonical JSON array of option IDs: ["opt1","opt2"]
+// - legacy map format: {"opt1":{"present":true}}
 func extractActiveMultiSelectIDs(raw string) []string {
-	m := parseMultiSelectMap(raw)
-	type pair struct {
-		id  string
-		hlc string
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "null" {
+		return nil
 	}
-	var pairs []pair
-	for id, entry := range m {
-		if entry.Present {
-			pairs = append(pairs, pair{id: id, hlc: entry.HLC})
+	// Canonical string array format
+	if strings.HasPrefix(trimmed, "[") {
+		var ids []string
+		if err := json.Unmarshal([]byte(trimmed), &ids); err == nil {
+			out := make([]string, 0, len(ids))
+			seen := make(map[string]struct{}, len(ids))
+			for _, id := range ids {
+				id = strings.TrimSpace(id)
+				if id == "" {
+					continue
+				}
+				if _, dup := seen[id]; dup {
+					continue
+				}
+				seen[id] = struct{}{}
+				out = append(out, id)
+			}
+			return out
 		}
 	}
-	sort.Slice(pairs, func(i, j int) bool {
-		if c := model.CompareHLC(pairs[i].hlc, pairs[j].hlc); c != 0 {
-			return c < 0
+	// Legacy map format compatibility: {"id": {"present": true}}
+	if strings.HasPrefix(trimmed, "{") {
+		var m map[string]struct {
+			Present bool `json:"present"`
 		}
-		return pairs[i].id < pairs[j].id
-	})
-	ids := make([]string, len(pairs))
-	for i, p := range pairs {
-		ids[i] = p.id
+		if err := json.Unmarshal([]byte(trimmed), &m); err == nil {
+			var ids []string
+			for id, entry := range m {
+				if entry.Present && strings.TrimSpace(id) != "" {
+					ids = append(ids, id)
+				}
+			}
+			sort.Strings(ids)
+			return ids
+		}
 	}
-	return ids
+	return nil
 }
 
 // ExtractInlineTags extracts inline `#tag` tokens from plain text or Markdown,
@@ -103,7 +130,6 @@ func ExtractInlineTags(text string) []string {
 		if inFence {
 			continue
 		}
-		// Strip inline code spans before scanning for #tags.
 		cleaned := stripInlineCode(line)
 		scanLineForTags(cleaned, seen, &tags)
 	}
@@ -137,11 +163,9 @@ func scanLineForTags(line string, seen map[string]struct{}, out *[]string) {
 		if runes[i] != '#' {
 			continue
 		}
-		// Must be preceded by start-of-line, whitespace, or opening punctuation.
 		if i > 0 && !isTagBoundaryBefore(runes[i-1]) {
 			continue
 		}
-		// Must not be `##` or followed by whitespace/end.
 		if i+1 >= n || runes[i+1] == '#' || !isTagStartRune(runes[i+1]) {
 			continue
 		}
@@ -206,7 +230,6 @@ func MergeTagLists(lists ...[]string) []string {
 }
 
 func nextSortOrder(existing []string) string {
-	// Lexicographically increasing simple fractional-compatible key ("a0", "a1", ... "a9", "aA", ...)
 	if len(existing) == 0 {
 		return "a0"
 	}
@@ -219,7 +242,6 @@ func nextSortOrder(existing []string) string {
 	if best == "" {
 		return "a0"
 	}
-	// Increment the last rune cleanly if it's in [0-9A-Za-y], otherwise append '1'.
 	r, size := utf8.DecodeLastRuneInString(best)
 	prefix := best[:len(best)-size]
 	switch {

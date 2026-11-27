@@ -8,57 +8,28 @@ import (
 	"io/fs"
 
 	"github.com/pressly/goose/v3"
-	"github.com/pressly/goose/v3/lock"
 )
 
-//go:embed migrations/sqlite/*.sql migrations/postgres/*.sql
+//go:embed migrations/sqlite/*.sql
 var migrationsFS embed.FS
 
-// MigrationFS returns the embedded migrations filesystem for the specified dialect ("sqlite" or "postgres").
-func MigrationFS(dialect Dialect) (fs.FS, error) {
-	switch dialect {
-	case DialectSQLite:
-		return fs.Sub(migrationsFS, "migrations/sqlite")
-	case DialectPostgres:
-		return fs.Sub(migrationsFS, "migrations/postgres")
-	default:
-		return nil, fmt.Errorf("unsupported migration dialect %q", dialect)
-	}
+// MigrationFS returns the embedded SQLite migrations filesystem.
+func MigrationFS() (fs.FS, error) {
+	return fs.Sub(migrationsFS, "migrations/sqlite")
 }
 
-// RunMigrations applies all embedded goose migrations for the given dialect.
-// For PostgreSQL, goose.WithSessionLocker is attached to serialize concurrent startups.
-// For SQLite, WithSessionLocker is intentionally omitted.
-func RunMigrations(ctx context.Context, sqlDB *sql.DB, dialect Dialect) error {
-	subFS, err := MigrationFS(dialect)
+// RunMigrations applies all embedded SQLite goose migrations on the writer database pool.
+func RunMigrations(ctx context.Context, sqlDB *sql.DB) error {
+	subFS, err := MigrationFS()
 	if err != nil {
 		return err
 	}
-
-	var (
-		gooseDialect goose.Dialect
-		opts         []goose.ProviderOption
-	)
-	switch dialect {
-	case DialectSQLite:
-		gooseDialect = goose.DialectSQLite3
-	case DialectPostgres:
-		gooseDialect = goose.DialectPostgres
-		locker, err := lock.NewPostgresSessionLocker()
-		if err != nil {
-			return fmt.Errorf("create postgres migration session locker: %w", err)
-		}
-		opts = append(opts, goose.WithSessionLocker(locker))
-	default:
-		return fmt.Errorf("unsupported migration dialect %q", dialect)
-	}
-
-	provider, err := goose.NewProvider(gooseDialect, sqlDB, subFS, opts...)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, sqlDB, subFS)
 	if err != nil {
-		return fmt.Errorf("create goose provider (%s): %w", dialect, err)
+		return fmt.Errorf("create goose provider (sqlite): %w", err)
 	}
 	if _, err := provider.Up(ctx); err != nil {
-		return fmt.Errorf("apply goose migrations (%s): %w", dialect, err)
+		return fmt.Errorf("apply goose migrations (sqlite): %w", err)
 	}
 	return nil
 }

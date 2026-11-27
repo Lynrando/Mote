@@ -1,15 +1,21 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Lynrando/Mote/internal/service/noteops"
 )
+
+// --- Notes ---
 
 func (s *Server) handleListOrSearchNotes(w http.ResponseWriter, r *http.Request) {
 	if s.noteOps == nil {
@@ -19,7 +25,10 @@ func (s *Server) handleListOrSearchNotes(w http.ResponseWriter, r *http.Request)
 	q := r.URL.Query()
 	query := strings.TrimSpace(q.Get("q"))
 	scope := strings.TrimSpace(q.Get("scope"))
-	folder := strings.TrimSpace(q.Get("folder"))
+	folder := strings.TrimSpace(q.Get("folder_id"))
+	if folder == "" {
+		folder = strings.TrimSpace(q.Get("folder"))
+	}
 	tag := strings.TrimSpace(q.Get("tag"))
 
 	var includeSub *bool
@@ -78,12 +87,18 @@ func (s *Server) handleCreateNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req noteops.CreateNoteInput
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&req); err != nil {
-		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
+	if err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
 	}
-	deviceID := strings.TrimSpace(r.Header.Get("X-Mote-Device-Id"))
-	note, err := s.noteOps.CreateNote(r.Context(), deviceID, req)
+	if len(bytes.TrimSpace(raw)) > 0 {
+		if err := json.Unmarshal(raw, &req); err != nil {
+			writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+			return
+		}
+	}
+	note, err := s.noteOps.CreateNote(r.Context(), req)
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return
@@ -96,8 +111,7 @@ func (s *Server) handleGetNote(w http.ResponseWriter, r *http.Request) {
 		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
 		return
 	}
-	noteID := r.PathValue("id")
-	note, err := s.noteOps.GetNote(r.Context(), noteID)
+	note, err := s.noteOps.GetNote(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return
@@ -105,19 +119,57 @@ func (s *Server) handleGetNote(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, note)
 }
 
-func (s *Server) handleUpdateNoteMeta(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleUpdateNote(w http.ResponseWriter, r *http.Request) {
 	if s.noteOps == nil {
 		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
 		return
 	}
-	noteID := r.PathValue("id")
-	deviceID := strings.TrimSpace(r.Header.Get("X-Mote-Device-Id"))
-	var req noteops.UpdateNoteMetaInput
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
+	if err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_body", err.Error())
+		return
+	}
+	var req noteops.UpdateNoteInput
+	if err := json.Unmarshal(raw, &req); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	note, err := s.noteOps.UpdateNoteMeta(r.Context(), deviceID, noteID, req)
+	var keyProbe map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &keyProbe); err == nil {
+		if _, ok := keyProbe["folder_id"]; ok {
+			req.HasFolderID = true
+		}
+		if _, ok := keyProbe["database_id"]; ok {
+			req.HasDatabaseID = true
+		}
+	}
+
+	note, err := s.noteOps.UpdateNote(r.Context(), r.PathValue("id"), req)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, note)
+}
+
+func (s *Server) handleAppendNote(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	var req struct {
+		Content string `json:"content"`
+		Text    string `json:"text"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	body := req.Content
+	if body == "" {
+		body = req.Text
+	}
+	note, err := s.noteOps.AppendNote(r.Context(), r.PathValue("id"), body)
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return
@@ -130,35 +182,14 @@ func (s *Server) handleDeleteNote(w http.ResponseWriter, r *http.Request) {
 		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
 		return
 	}
-	noteID := r.PathValue("id")
-	deviceID := strings.TrimSpace(r.Header.Get("X-Mote-Device-Id"))
-	note, err := s.noteOps.DeleteNote(r.Context(), deviceID, noteID)
+	permanent, _ := strconv.ParseBool(strings.TrimSpace(r.URL.Query().Get("permanent")))
+	note, err := s.noteOps.DeleteNote(r.Context(), r.PathValue("id"), permanent)
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, note)
-}
-
-type appendNoteReq struct {
-	Text string `json:"text"`
-}
-
-func (s *Server) handleAppendNote(w http.ResponseWriter, r *http.Request) {
-	if s.noteOps == nil {
-		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
-		return
-	}
-	noteID := r.PathValue("id")
-	deviceID := strings.TrimSpace(r.Header.Get("X-Mote-Device-Id"))
-	var req appendNoteReq
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&req); err != nil {
-		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
-		return
-	}
-	note, err := s.noteOps.AppendNote(r.Context(), deviceID, noteID, req.Text)
-	if err != nil {
-		writeNoteOpsError(w, err)
+	if permanent {
+		writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": note.ID})
 		return
 	}
 	writeJSON(w, http.StatusOK, note)
@@ -169,9 +200,7 @@ func (s *Server) handleRestoreNote(w http.ResponseWriter, r *http.Request) {
 		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
 		return
 	}
-	noteID := r.PathValue("id")
-	deviceID := strings.TrimSpace(r.Header.Get("X-Mote-Device-Id"))
-	note, err := s.noteOps.RestoreNote(r.Context(), deviceID, noteID)
+	note, err := s.noteOps.RestoreNote(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return
@@ -179,12 +208,15 @@ func (s *Server) handleRestoreNote(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, note)
 }
 
+// --- Folders ---
+
 func (s *Server) handleListFolders(w http.ResponseWriter, r *http.Request) {
 	if s.noteOps == nil {
 		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
 		return
 	}
-	folders, err := s.noteOps.ListFolders(r.Context())
+	includeDeleted, _ := strconv.ParseBool(strings.TrimSpace(r.URL.Query().Get("include_deleted")))
+	folders, err := s.noteOps.ListFolders(r.Context(), includeDeleted)
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return
@@ -197,18 +229,46 @@ func (s *Server) handleCreateFolder(w http.ResponseWriter, r *http.Request) {
 		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
 		return
 	}
-	deviceID := strings.TrimSpace(r.Header.Get("X-Mote-Device-Id"))
 	var req noteops.CreateFolderInput
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	folder, err := s.noteOps.CreateFolder(r.Context(), deviceID, req)
+	folder, err := s.noteOps.CreateFolder(r.Context(), req)
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, folder)
+}
+
+func (s *Server) handleUpdateFolder(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_body", err.Error())
+		return
+	}
+	var req noteops.UpdateFolderInput
+	if err := json.Unmarshal(raw, &req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	var keyProbe map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &keyProbe); err == nil {
+		if _, ok := keyProbe["parent_id"]; ok {
+			req.HasParentID = true
+		}
+	}
+	folder, err := s.noteOps.UpdateFolder(r.Context(), r.PathValue("id"), req)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, folder)
 }
 
 func (s *Server) handleDeleteFolder(w http.ResponseWriter, r *http.Request) {
@@ -225,13 +285,257 @@ func (s *Server) handleDeleteFolder(w http.ResponseWriter, r *http.Request) {
 			ref = rawID
 		}
 	}
-	deviceID := strings.TrimSpace(r.Header.Get("X-Mote-Device-Id"))
-	folder, err := s.noteOps.DeleteFolder(r.Context(), deviceID, ref)
+	permanent, _ := strconv.ParseBool(strings.TrimSpace(r.URL.Query().Get("permanent")))
+	folder, err := s.noteOps.DeleteFolder(r.Context(), ref, permanent)
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, folder)
+}
+
+func (s *Server) handleRestoreFolder(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	folder, err := s.noteOps.RestoreFolder(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, folder)
+}
+
+// --- Single Optional Database ---
+
+func (s *Server) handleEnableDatabase(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	var req noteops.EnableDatabaseInput
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_body", err.Error())
+		return
+	}
+	if len(bytes.TrimSpace(raw)) > 0 {
+		if err := json.Unmarshal(raw, &req); err != nil {
+			writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+			return
+		}
+	}
+	dbRec, err := s.noteOps.EnableDatabase(r.Context(), req)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, dbRec)
+}
+
+func (s *Server) handleUpdateDatabase(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	var req noteops.UpdateDatabaseInput
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	dbRec, err := s.noteOps.UpdateDatabase(r.Context(), req)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, dbRec)
+}
+
+func (s *Server) handleDisableDatabase(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	dbRec, err := s.noteOps.DisableDatabase(r.Context())
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, dbRec)
+}
+
+// --- Properties & Note Property Values ---
+
+func (s *Server) handleCreateProperty(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	var req noteops.CreatePropertyInput
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	prop, err := s.noteOps.CreateProperty(r.Context(), req)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, prop)
+}
+
+func (s *Server) handleUpdateProperty(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	var req noteops.UpdatePropertyInput
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	prop, err := s.noteOps.UpdateProperty(r.Context(), r.PathValue("id"), req)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, prop)
+}
+
+func (s *Server) handleDeleteProperty(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	permanent, _ := strconv.ParseBool(strings.TrimSpace(r.URL.Query().Get("permanent")))
+	id := r.PathValue("id")
+	if err := s.noteOps.DeleteProperty(r.Context(), id, permanent); err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
+}
+
+func (s *Server) handleSetNotePropertyValue(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_body", err.Error())
+		return
+	}
+	var req noteops.SetPropertyValueInput
+	if err := json.Unmarshal(raw, &req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	var keyProbe map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &keyProbe); err == nil {
+		if _, ok := keyProbe["value"]; ok {
+			req.HasValue = true
+		}
+	}
+	pv, err := s.noteOps.SetNotePropertyValue(r.Context(), r.PathValue("id"), r.PathValue("propId"), req)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, pv)
+}
+
+func (s *Server) handleDeleteNotePropertyValue(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	propID := r.PathValue("propId")
+	noteID, err := s.noteOps.DeleteNotePropertyValue(r.Context(), r.PathValue("id"), propID)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted":     true,
+		"note_id":     noteID,
+		"property_id": propID,
+	})
+}
+
+// --- Views ---
+
+func (s *Server) handleCreateView(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	var req noteops.CreateViewInput
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	v, err := s.noteOps.CreateView(r.Context(), req)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, v)
+}
+
+func (s *Server) handleUpdateView(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	var req noteops.UpdateViewInput
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	v, err := s.noteOps.UpdateView(r.Context(), r.PathValue("id"), req)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+func (s *Server) handleDeleteView(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	permanent, _ := strconv.ParseBool(strings.TrimSpace(r.URL.Query().Get("permanent")))
+	id := r.PathValue("id")
+	if err := s.noteOps.DeleteView(r.Context(), id, permanent); err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
+}
+
+// --- Search, Tags & Export ---
+
+func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	limit := 30
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	res, err := s.noteOps.SearchDetailed(r.Context(), q, limit)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleListTags(w http.ResponseWriter, r *http.Request) {
@@ -247,10 +551,47 @@ func (s *Server) handleListTags(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"tags": tags})
 }
 
+func (s *Server) handleExportNoteMD(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	filename, md, err := s.noteOps.ExportNoteMarkdown(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q; filename*=UTF-8''%s`, filename, url.PathEscape(filename)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, md)
+}
+
+func (s *Server) handleExportZip(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	includeTrash, _ := strconv.ParseBool(strings.TrimSpace(r.URL.Query().Get("include_trash")))
+	var buf bytes.Buffer
+	if err := s.noteOps.ExportWorkspaceZip(r.Context(), s.blobSvc, &buf, includeTrash); err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	filename := fmt.Sprintf("mote-export-%s.zip", time.Now().Format("20060102"))
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, filename))
+	w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(buf.Bytes())
+}
+
 func writeNoteOpsError(w http.ResponseWriter, err error) {
 	switch {
 	case noteops.IsBadRequest(err):
-		writeErrorJSON(w, http.StatusBadRequest, "invalid_request", err.Error())
+		writeErrorJSON(w, http.StatusBadRequest, noteops.BadRequestCode(err), err.Error())
+	case errors.Is(err, noteops.ErrFolderCycle):
+		writeErrorJSON(w, http.StatusBadRequest, "folder_cycle", err.Error())
 	case errors.Is(err, noteops.ErrAmbiguousID):
 		writeErrorJSON(w, http.StatusConflict, "ambiguous_id", err.Error())
 	case errors.Is(err, noteops.ErrNotFound):
