@@ -321,7 +321,8 @@ func (e *BlockEditor) renderColumnList(c *ui.Context, cl *BlockNode, props contr
 							c.Key("col_add")
 							addBtn := ui.ButtonBase(c).
 								Padding(2, 6).Radius(4).Gap(3).
-								AlignItems(ui.Center).Cursor(ui.CursorPointer)
+								AlignItems(ui.Center).Cursor(ui.CursorPointer).
+								KeepFocus()
 							if addBtn.Hovered() {
 								addBtn.Background(p.BgHover)
 							}
@@ -338,7 +339,8 @@ func (e *BlockEditor) renderColumnList(c *ui.Context, cl *BlockNode, props contr
 						c.Key("col_eq")
 						eqBtn := ui.ButtonBase(c).
 							Padding(2, 6).Radius(4).Gap(3).
-							AlignItems(ui.Center).Cursor(ui.CursorPointer)
+							AlignItems(ui.Center).Cursor(ui.CursorPointer).
+							KeepFocus()
 						if eqBtn.Hovered() {
 							eqBtn.Background(p.BgHover)
 						}
@@ -354,7 +356,8 @@ func (e *BlockEditor) renderColumnList(c *ui.Context, cl *BlockNode, props contr
 						c.Key("col_split")
 						splitBtn := ui.ButtonBase(c).
 							Padding(2, 6).Radius(4).Gap(3).
-							AlignItems(ui.Center).Cursor(ui.CursorPointer)
+							AlignItems(ui.Center).Cursor(ui.CursorPointer).
+							KeepFocus()
 						if splitBtn.Hovered() {
 							splitBtn.Background(p.BgHover)
 						}

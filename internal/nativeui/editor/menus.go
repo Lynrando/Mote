@@ -432,11 +432,16 @@ func (e *BlockEditor) executeSlashCommand(cmd SlashCommandItem, props contracts.
 			if cmd.ID == "horizontalRule" {
 				after := NewParagraphBlock("")
 				e.doc.InsertBlockAfter(nextID, after)
+				e.focusedBlockID = after.ID
 				e.requestFocusBlockID = after.ID
 			} else if cmd.ID == "blockMath" {
 				e.mathEditBlockID = nextID
 				e.mathEditLatex = `E = mc^2`
 			} else {
+				if targetLoc, found := e.doc.FindBlock(nextID); found && isInlineBearingBlock(targetLoc.Block.Type) {
+					e.rebuildRichStateFromAST(targetLoc.Block, p, startRune)
+				}
+				e.focusedBlockID = nextID
 				e.requestFocusBlockID = nextID
 			}
 		}
@@ -635,6 +640,8 @@ func (e *BlockEditor) insertNoteLinkFromMenu(targetID, label, heading string, pr
 		})
 		blk.Inlines = RichTextToInlines(st.doc.Text(), p, st.reg)
 		st.syncedVer = st.doc.Version()
+		e.focusedBlockID = blk.ID
+		e.requestFocusBlockID = blk.ID
 		return true
 	})
 }
@@ -647,7 +654,7 @@ func (e *BlockEditor) renderSlashMenuOverlay(c *ui.Context, props contracts.Bloc
 	}
 	items := FilterSlashCommands(e.slashMenu.query, e.templatesList(props))
 	ui.Overlay(c, func() {
-		ax, ay := e.overlayAnchorPoint(24, 100)
+		ax, ay := e.overlayAnchorPoint(c, 24, 100, 272, 340)
 		panel := ui.Column(c).
 			Absolute().
 			Left(ax).
@@ -658,7 +665,8 @@ func (e *BlockEditor) renderSlashMenuOverlay(c *ui.Context, props contracts.Bloc
 			Border(0.5, p.Border).
 			Radius(10).
 			Padding(6).
-			Shadow(0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.14))
+			Shadow(0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.14)).
+			KeepFocus()
 		panel.Children(func() {
 			if len(items) == 0 {
 				ui.Text(c, "无匹配的命令或模板").FontSize(12).TextColor(p.TextTertiary).Padding(10, 12)
@@ -677,10 +685,12 @@ func (e *BlockEditor) renderSlashMenuOverlay(c *ui.Context, props contracts.Bloc
 								Padding(6, 8, 2, 8)
 						}
 						selected := idx == e.slashMenu.selectedIdx
-						row := ui.ButtonBase(c).
+						row := ui.ButtonBase(c.Key("slash-"+item.ID)).
+							WidthPercent(100).
 							Padding(6, 8).Radius(6).Gap(8).
 							AlignItems(ui.Center).Justify(ui.SpaceBetween).
-							Cursor(ui.CursorPointer)
+							Cursor(ui.CursorPointer).
+							KeepFocus()
 						if selected {
 							row.Background(p.PrimarySoft)
 						} else if row.Hovered() {
@@ -723,7 +733,7 @@ func (e *BlockEditor) renderNoteLinkMenuOverlay(c *ui.Context, props contracts.B
 		return
 	}
 	ui.Overlay(c, func() {
-		ax, ay := e.overlayAnchorPoint(24, 100)
+		ax, ay := e.overlayAnchorPoint(c, 24, 100, 296, 310)
 		panel := ui.Column(c).
 			Absolute().
 			Left(ax).
@@ -734,7 +744,8 @@ func (e *BlockEditor) renderNoteLinkMenuOverlay(c *ui.Context, props contracts.B
 			Border(0.5, p.Border).
 			Radius(10).
 			Padding(6).
-			Shadow(0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.14))
+			Shadow(0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.14)).
+			KeepFocus()
 
 		panel.Children(func() {
 			if e.linkMenu.hasHeading {
@@ -755,10 +766,11 @@ func (e *BlockEditor) renderNoteLinkMenuOverlay(c *ui.Context, props contracts.B
 					col.Children(func() {
 						for idx, h := range headings {
 							selected := idx == e.linkMenu.selectedIdx
-							row := ui.ButtonBase(c).
+							row := ui.ButtonBase(c.Key("nl-head-"+itoa(idx))).
 								WidthPercent(100).
 								Padding(6, 8).Radius(6).Gap(6).
-								Justify(ui.Start).AlignItems(ui.Center).Cursor(ui.CursorPointer)
+								Justify(ui.Start).AlignItems(ui.Center).Cursor(ui.CursorPointer).
+								KeepFocus()
 							if selected {
 								row.Background(p.PrimarySoft)
 							} else if row.Hovered() {
@@ -794,10 +806,11 @@ func (e *BlockEditor) renderNoteLinkMenuOverlay(c *ui.Context, props contracts.B
 				col.Children(func() {
 					for idx, n := range notes {
 						selected := idx == e.linkMenu.selectedIdx
-						row := ui.ButtonBase(c).
+						row := ui.ButtonBase(c.Key("nl-note-"+n.ID)).
 							WidthPercent(100).
 							Padding(6, 8).Radius(6).Gap(8).
-							Justify(ui.Start).AlignItems(ui.Center).Cursor(ui.CursorPointer)
+							Justify(ui.Start).AlignItems(ui.Center).Cursor(ui.CursorPointer).
+							KeepFocus()
 						if selected {
 							row.Background(p.PrimarySoft)
 						} else if row.Hovered() {
@@ -824,10 +837,11 @@ func (e *BlockEditor) renderNoteLinkMenuOverlay(c *ui.Context, props contracts.B
 					}
 					if q := strings.TrimSpace(e.linkMenu.notePart); q != "" && e.deps.OnCreateAndLink != nil {
 						createIdx := len(notes)
-						row := ui.ButtonBase(c).
+						row := ui.ButtonBase(c.Key("nl-create")).
 							WidthPercent(100).
 							Padding(6, 8).Radius(6).Gap(6).
-							Justify(ui.Start).AlignItems(ui.Center).Cursor(ui.CursorPointer)
+							Justify(ui.Start).AlignItems(ui.Center).Cursor(ui.CursorPointer).
+							KeepFocus()
 						if e.linkMenu.selectedIdx == createIdx {
 							row.Background(p.PrimarySoft)
 						} else if row.Hovered() {
@@ -881,8 +895,7 @@ func (e *BlockEditor) renderBubbleMenuOverlay(c *ui.Context, props contracts.Blo
 	}
 
 	ui.Overlay(c, func() {
-		ax, ay := e.overlayAnchorPoint(48, 80)
-		topY := max(8, ay-44)
+		ax, topY := e.bubbleOverlayPoint(c, 48, 36, 290, 40)
 		wrap := ui.Column(c).
 			Absolute().
 			Left(ax).
@@ -896,7 +909,8 @@ func (e *BlockEditor) renderBubbleMenuOverlay(c *ui.Context, props contracts.Blo
 				Padding(4, 6).
 				Gap(2).
 				AlignItems(ui.Center).
-				Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.12))
+				Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.12)).
+				KeepFocus()
 
 			bar.Children(func() {
 				fmtBtn := func(label string, active bool, fn func()) {
@@ -997,7 +1011,8 @@ func (e *BlockEditor) renderBubbleMenuOverlay(c *ui.Context, props contracts.Blo
 				pal := ui.Row(c).
 					Background(p.BgElevated).Border(0.5, p.Border).Radius(8).
 					Padding(6, 8).Gap(5).AlignItems(ui.Center).
-					Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.12))
+					Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.12)).
+					KeepFocus()
 				pal.Children(func() {
 					for _, sw := range p.TextColors {
 						swatch := sw
@@ -1032,7 +1047,8 @@ func (e *BlockEditor) renderBubbleMenuOverlay(c *ui.Context, props contracts.Blo
 				pal := ui.Row(c).
 					Background(p.BgElevated).Border(0.5, p.Border).Radius(8).
 					Padding(6, 8).Gap(5).AlignItems(ui.Center).
-					Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.12))
+					Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.12)).
+					KeepFocus()
 				pal.Children(func() {
 					clearBtn := ui.ButtonBase(c).
 						Height(22).Padding(0, 6).Radius(5).Border(0.5, p.Border).
@@ -1112,7 +1128,7 @@ func (e *BlockEditor) renderInlineMathPopoverOverlay(c *ui.Context, props contra
 	renderer := e.activeRenderer(props)
 
 	ui.Overlay(c, func() {
-		ax, ay := e.overlayAnchorPoint(48, 120)
+		ax, ay := e.overlayAnchorPoint(c, 48, 120, 320, 156)
 		panel := ui.Column(c).
 			Absolute().
 			Left(ax).
@@ -1168,18 +1184,73 @@ func (e *BlockEditor) renderInlineMathPopoverOverlay(c *ui.Context, props contra
 	})
 }
 
-func (e *BlockEditor) overlayAnchorPoint(fallbackX, fallbackY float32) (float32, float32) {
-	b := e.focusedAnchorEl.Bounds()
-	x := b.X + e.focusedCaretRect.X
-	y := b.Y + e.focusedCaretRect.Y + e.focusedCaretRect.H + 6
-	if b.W <= 0 && b.H <= 0 {
-		return fallbackX, fallbackY
+func (e *BlockEditor) overlayAnchorPoint(c *ui.Context, fallbackX, fallbackY, panelW, panelH float32) (float32, float32) {
+	b := e.focusedAnchorBounds
+	x := fallbackX
+	y := fallbackY
+	hasAnchor := b.W > 0 || b.H > 0
+	if hasAnchor {
+		x = b.X + e.focusedCaretRect.X
+		y = b.Y + e.focusedCaretRect.Y + e.focusedCaretRect.H + 6
 	}
-	if x < 12 {
-		x = 12
+	const margin = float32(12)
+	winW, winH := c.Size()
+	if winW > 0 && panelW > 0 {
+		maxX := max(margin, winW-panelW-margin)
+		if x > maxX {
+			x = maxX
+		}
 	}
-	if y < 12 {
-		y = 12
+	if winH > 0 && panelH > 0 && y+panelH > winH-margin {
+		if hasAnchor {
+			if aboveY := b.Y + e.focusedCaretRect.Y - panelH - 6; aboveY >= margin {
+				y = aboveY
+			} else {
+				y = max(margin, winH-panelH-margin)
+			}
+		} else {
+			y = max(margin, winH-panelH-margin)
+		}
+	}
+	if x < margin {
+		x = margin
+	}
+	if y < margin {
+		y = margin
+	}
+	return x, y
+}
+
+func (e *BlockEditor) bubbleOverlayPoint(c *ui.Context, fallbackX, fallbackY, panelW, panelH float32) (float32, float32) {
+	b := e.focusedAnchorBounds
+	x := fallbackX
+	y := fallbackY
+	const margin = float32(8)
+	if b.W > 0 || b.H > 0 {
+		x = b.X + e.focusedCaretRect.X
+		y = b.Y + e.focusedCaretRect.Y - panelH - 6
+		if y < margin {
+			y = b.Y + e.focusedCaretRect.Y + e.focusedCaretRect.H + 6
+		}
+	}
+	winW, winH := c.Size()
+	if winW > 0 && panelW > 0 {
+		maxX := max(margin, winW-panelW-margin)
+		if x > maxX {
+			x = maxX
+		}
+	}
+	if winH > 0 && panelH > 0 {
+		maxY := max(margin, winH-panelH-margin)
+		if y > maxY {
+			y = maxY
+		}
+	}
+	if x < margin {
+		x = margin
+	}
+	if y < margin {
+		y = margin
 	}
 	return x, y
 }
