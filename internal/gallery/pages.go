@@ -763,6 +763,15 @@ func pageBadges(g *Gallery, c *ui.Context, scope string, _ bool) {
 				})
 			})
 
+			showcaseItem(c, "Badge · 可关闭（静止 / 悬停 ×）", func(c *ui.Context) {
+				ui.Row(c).Wrap().AlignItems(ui.Center).Gap(8).Children(func() {
+					design.NewBadge("状态 · 进行中").Closable().Render(c)
+					design.NewBadge("状态 · 悬停 ×").Closable().HoverPreview(true).Render(c)
+					design.ChipBadge("标签 · 设计系统", 0).Closable().Render(c)
+					design.ChipBadge("标签 · 悬停 ×", 0).Closable().HoverPreview(true).Render(c)
+				})
+			})
+
 			showcaseItem(c, "Kbd · 单个按键", func(c *ui.Context) {
 				ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
 					design.Kbd(c, "⌘")

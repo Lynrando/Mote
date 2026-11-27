@@ -168,6 +168,7 @@ func TestTokensLightAndDark(t *testing.T) {
 		g.CardR != 16 || g.ItemPx != 16 || g.ItemPy != 14 || g.ToastR != 20 || g.ToastPx != 16 ||
 		g.ToastPy != 16 || g.TipR != 10 || g.SegH != 36 || g.SegR != 12 || g.Checkbox != 16 ||
 		g.CheckboxR != 4 || g.SwitchW != 32 || g.SwitchH != 18.4 || g.Thumb != 16 ||
+		g.BadgeH != 24 || g.BadgePx != 9 || g.BadgeR != RadiusPill ||
 		g.SidebarGap != 1 || MenuWSM != 224 || MenuWMD != 256 || MenuWLG != 288 || RadiusPill != 999 {
 		t.Fatalf("Vega geometry table mismatch: %+v", g)
 	}
@@ -993,4 +994,301 @@ func TestSegmentedAutoWidthEqualWidthAndDarkRaisedTrack(t *testing.T) {
 			t.Errorf("dark raised segmented track (%d) should be visibly recessed below dark Card (%d)", trackR, cardR)
 		}
 	})
+}
+
+func diffPixelsInRect(a, b *image.RGBA, r ui.Rect) int {
+	if a == nil || b == nil {
+		return 0
+	}
+	ab := a.Bounds()
+	x0 := int(math.Floor(float64(r.X)))
+	y0 := int(math.Floor(float64(r.Y)))
+	x1 := int(math.Ceil(float64(r.X + r.W)))
+	y1 := int(math.Ceil(float64(r.Y + r.H)))
+	if x0 < ab.Min.X {
+		x0 = ab.Min.X
+	}
+	if y0 < ab.Min.Y {
+		y0 = ab.Min.Y
+	}
+	if x1 > ab.Max.X {
+		x1 = ab.Max.X
+	}
+	if y1 > ab.Max.Y {
+		y1 = ab.Max.Y
+	}
+	changed := 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			oa := a.PixOffset(x, y)
+			ob := b.PixOffset(x, y)
+			if a.Pix[oa] != b.Pix[ob] || a.Pix[oa+1] != b.Pix[ob+1] || a.Pix[oa+2] != b.Pix[ob+2] {
+				changed++
+			}
+		}
+	}
+	return changed
+}
+
+func cloneRGBA(src *image.RGBA) *image.RGBA {
+	if src == nil {
+		return nil
+	}
+	dst := image.NewRGBA(src.Bounds())
+	copy(dst.Pix, src.Pix)
+	return dst
+}
+
+func TestBadgeHeightCloseButtonCenteringHoverAndClicks(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		modeName := "Light"
+		if dark {
+			modeName = "Dark"
+		}
+		t.Run(modeName, func(t *testing.T) {
+			theme.WithDark(dark, func() {
+				// 1. Token color verification for rest vs hover close pill.
+				fg := ColorSecondaryForeground()
+				restBg, restIcon := badgeCloseColors(fg, false)
+				assertColor(t, "rest close bg", restBg, ui.Transparent)
+				assertColor(t, "rest close icon", restIcon, Alpha(fg, 0.62))
+
+				hovBg, hovIcon := badgeCloseColors(fg, true)
+				wantAlpha := float32(0.14)
+				if dark {
+					wantAlpha = 0.18
+				}
+				assertColor(t, "hover close bg", hovBg, Alpha(fg, wantAlpha))
+				assertColor(t, "hover close icon", hovIcon, fg)
+
+				// 2. Headless layout, centering, hover visual diff, and click handling.
+				fallbackClicks := 0
+				bodyClicks := 0
+				closeClicks := 0
+				closeOnlyClicks := 0
+
+				tt := ui.NewTester(func(c *ui.Context) {
+					ui.Row(c).Fill().Background(ColorBackground()).Padding(24).Gap(12).AlignItems(ui.Start).Children(func() {
+						NewBadge("Status 是 Reading").
+							ID("badge-fallback").
+							Closable().
+							OnClick(func() { fallbackClicks++ }).
+							Render(c).
+							Label("Status 是 Reading")
+
+						NewBadge("Pages > 300").
+							ID("badge-both").
+							OnClick(func() { bodyClicks++ }).
+							OnClose(func() { closeClicks++ }).
+							Render(c).
+							Label("Pages > 300")
+
+						NewBadge("Author 不为空").
+							ID("badge-close-only").
+							OnClose(func() { closeOnlyClicks++ }).
+							Render(c)
+					})
+				}, 600, 120)
+
+				badgeInfo, ok := tt.Access("Status 是 Reading")
+				if !ok {
+					t.Fatal("closable badge Status 是 Reading not found")
+				}
+				closeInfo, ok := tt.Access("Remove Status 是 Reading")
+				if !ok {
+					t.Fatal("close button Remove Status 是 Reading not found")
+				}
+
+				// Height = 24, circular close button = 16×16, vertically centered inside capsule.
+				assertNear(t, "badge height", badgeInfo.Bounds.H, 24, 0.5)
+				assertNear(t, "close button width", closeInfo.Bounds.W, BadgeCloseSize, 0.5)
+				assertNear(t, "close button height", closeInfo.Bounds.H, BadgeCloseSize, 0.5)
+
+				badgeMidY := badgeInfo.Bounds.Y + badgeInfo.Bounds.H/2
+				closeMidY := closeInfo.Bounds.Y + closeInfo.Bounds.H/2
+				assertNear(t, "close button vertical center", closeMidY, badgeMidY, 0.5)
+
+				rightInset := (badgeInfo.Bounds.X + badgeInfo.Bounds.W) - (closeInfo.Bounds.X + closeInfo.Bounds.W)
+				if rightInset < 3.0 || rightInset > 6.5 {
+					t.Errorf("close button right inset = %.2f, want ~4..5 inside capsule", rightInset)
+				}
+
+				// Visual diff when hovering the 16×16 close button.
+				restImg := cloneRGBA(tt.Image())
+				cx := closeInfo.Bounds.X + closeInfo.Bounds.W/2
+				cy := closeInfo.Bounds.Y + closeInfo.Bounds.H/2
+				tt.Move(cx, cy)
+				if got := tt.Cursor(); got != ui.CursorPointer {
+					t.Errorf("close button cursor = %v, want CursorPointer", got)
+				}
+				hovImg := tt.Image()
+				if diff := diffPixelsInRect(restImg, hovImg, closeInfo.Bounds); diff < 40 {
+					t.Errorf("close button hover visual diff = %d changed pixels, want >= 40 (circular pill + brightened icon)", diff)
+				}
+
+				// Clicking × on fallback badge fires OnClick exactly once (no double fire).
+				tt.ClickAt(cx, cy)
+				if fallbackClicks != 1 {
+					t.Errorf("fallbackClicks after clicking × = %d, want 1", fallbackClicks)
+				}
+
+				// Badge with both OnClick and OnClose: clicking × triggers OnClose only; clicking text triggers OnClick only.
+				close2, ok := tt.Access("Remove Pages > 300")
+				if !ok {
+					t.Fatal("Remove Pages > 300 not found")
+				}
+				tt.ClickAt(close2.Bounds.X+close2.Bounds.W/2, close2.Bounds.Y+close2.Bounds.H/2)
+				if closeClicks != 1 || bodyClicks != 0 {
+					t.Errorf("after clicking × on dual-callback badge: closeClicks=%d bodyClicks=%d, want 1 and 0", closeClicks, bodyClicks)
+				}
+				text2, ok := tt.Find("Pages > 300")
+				if !ok {
+					t.Fatal("Pages > 300 text not found")
+				}
+				tt.ClickAt(text2.X+text2.W/2, text2.Y+text2.H/2)
+				if bodyClicks != 1 || closeClicks != 1 {
+					t.Errorf("after clicking body of dual-callback badge: bodyClicks=%d closeClicks=%d, want 1 and 1", bodyClicks, closeClicks)
+				}
+
+				// Badge with OnClose only: clicking × fires OnClose.
+				close3, ok := tt.Access("Remove Author 不为空")
+				if !ok {
+					t.Fatal("Remove Author 不为空 not found")
+				}
+				tt.ClickAt(close3.Bounds.X+close3.Bounds.W/2, close3.Bounds.Y+close3.Bounds.H/2)
+				if closeOnlyClicks != 1 {
+					t.Errorf("closeOnlyClicks = %d, want 1", closeOnlyClicks)
+				}
+			})
+		})
+	}
+}
+
+func TestToasterSmoothExpandCollapseZeroOverlapAndNoGapFlicker(t *testing.T) {
+	for _, dark := range []bool{true, false} {
+		modeName := "Light"
+		if dark {
+			modeName = "Dark"
+		}
+		t.Run(modeName, func(t *testing.T) {
+			theme.WithDark(dark, func() {
+				tr := NewToaster()
+				// Push 3 mixed-height toasts (bottom -> top):
+				// index 2: single-line; index 1: two-line with description; index 0: single-line with action + close.
+				tr.Show(NewToast(ToastSuccess, "已复制为 Markdown"))
+				tr.Show(NewToast(ToastSuccess, "已复制「周报」到「工作」").Description("原文件夹保持原样"))
+				tr.Show(NewToast(ToastSuccess, "已删除「周报」").Action("撤销", func() {}).CloseButton())
+
+				tt := ui.NewTester(func(c *ui.Context) {
+					ui.Box(c).Fill().Background(ColorBackground())
+					tr.Render(c)
+				}, 800, 600)
+
+				// Entry animation runs over ToastEntryDur (180ms).
+				tt.Advance(60 * time.Millisecond)
+				if !tt.FramePending() {
+					t.Error("expected entry slide-in animation frame pending at 60ms")
+				}
+				tt.Advance(ToastEntryDur)
+
+				// Collapsed at rest.
+				assertNear(t, "initial collapsed expandProgress", tr.ExpandProgress(), 0, 0.001)
+
+				// Hover front toast -> smooth expand 0 -> intermediate -> 1.
+				tt.Move(400, ToastTop+20)
+				tt.Advance(60 * time.Millisecond)
+				midExpand := tr.ExpandProgress()
+				if midExpand <= 0.05 || midExpand >= 0.95 {
+					t.Errorf("mid-expand progress at 60ms = %.3f, want strictly between 0.05 and 0.95", midExpand)
+				}
+				tt.Advance(ToastExpandDur + 40*time.Millisecond)
+				assertNear(t, "expanded progress", tr.ExpandProgress(), 1, 0.001)
+
+				// Inspect exact measured heights and verify zero overlap across mixed 1-line & 2-line cards.
+				tr.mu.Lock()
+				if len(tr.stack) != 3 {
+					tr.mu.Unlock()
+					t.Fatalf("stack len = %d, want 3", len(tr.stack))
+				}
+				h0 := tr.stack[0].measuredH
+				h1 := tr.stack[1].measuredH
+				h2 := tr.stack[2].measuredH
+				tr.mu.Unlock()
+
+				if h0 <= 40 || h1 <= h0+10 || h2 <= 40 {
+					t.Fatalf("unexpected mixed toast heights: h0=%.1f h1=%.1f h2=%.1f (want h1 significantly taller than h0)", h0, h1, h2)
+				}
+
+				r0, ok0 := tt.Find("已删除「周报」")
+				r1Title, ok1t := tt.Find("已复制「周报」到「工作」")
+				r1Desc, ok1d := tt.Find("原文件夹保持原样")
+				r2, ok2 := tt.Find("已复制为 Markdown")
+				if !ok0 || !ok1t || !ok1d || !ok2 {
+					t.Fatalf("expanded toast texts missing: ok0=%v ok1t=%v ok1d=%v ok2=%v", ok0, ok1t, ok1d, ok2)
+				}
+
+				// Verify cards are strictly ordered vertically with zero overlap and >= ToastGap separation.
+				card0Bottom := ToastTop + h0
+				card1Top := card0Bottom + ToastGap
+				card1Bottom := card1Top + h1
+				card2Top := card1Bottom + ToastGap
+
+				if r0.Y+r0.H > card0Bottom {
+					t.Errorf("card 0 text overflows card 0 bottom: textBottom=%.1f card0Bottom=%.1f", r0.Y+r0.H, card0Bottom)
+				}
+				if r1Title.Y < card1Top || r1Desc.Y+r1Desc.H > card1Bottom {
+					t.Errorf("card 1 text outside [%.1f, %.1f]: titleY=%.1f descBottom=%.1f", card1Top, card1Bottom, r1Title.Y, r1Desc.Y+r1Desc.H)
+				}
+				if r2.Y < card2Top {
+					t.Errorf("card 2 text overlaps card 1: card2TextY=%.1f < card2Top=%.1f (card1Bottom=%.1f)", r2.Y, card2Top, card1Bottom)
+				}
+				if r1Title.Y-r0.Y < h0 {
+					t.Errorf("card 1 title too close to card 0: dy=%.1f < h0=%.1f", r1Title.Y-r0.Y, h0)
+				}
+				if r2.Y-(r1Desc.Y+r1Desc.H) < ToastGap {
+					t.Errorf("gap between card 1 description and card 2 title = %.1f, want >= ToastGap (%.1f)", r2.Y-(r1Desc.Y+r1Desc.H), ToastGap)
+				}
+
+				// Move pointer directly into the 14px gap between card 0 & card 1, and between card 1 & card 2.
+				// Wait longer than ToastUnhoverGrace to prove hover NEVER drops across gaps.
+				gap01Y := card0Bottom + ToastGap/2
+				tt.Move(400, gap01Y)
+				tt.Advance(ToastUnhoverGrace + 80*time.Millisecond)
+				assertNear(t, "expandProgress while hovering gap 0-1", tr.ExpandProgress(), 1, 0.001)
+
+				gap12Y := card1Bottom + ToastGap/2
+				tt.Move(400, gap12Y)
+				tt.Advance(ToastUnhoverGrace + 80*time.Millisecond)
+				assertNear(t, "expandProgress while hovering gap 1-2", tr.ExpandProgress(), 1, 0.001)
+
+				// Brief accidental exit shorter than ToastUnhoverGrace (90ms) does not collapse.
+				tt.Move(10, 500)
+				tt.Advance(40 * time.Millisecond)
+				assertNear(t, "expandProgress inside unhover grace", tr.ExpandProgress(), 1, 0.001)
+				tt.Move(400, ToastTop+20)
+				tt.Advance(120 * time.Millisecond)
+				assertNear(t, "expandProgress after re-entering within grace", tr.ExpandProgress(), 1, 0.001)
+
+				// Full unhover -> smooth collapse 1 -> intermediate -> mid-flight reversal without jump -> 1 -> 0.
+				tt.Move(10, 500)
+				tt.Advance(ToastUnhoverGrace + 60*time.Millisecond)
+				tt.Frame()
+				midCollapse := tr.ExpandProgress()
+				if midCollapse <= 0.05 || midCollapse >= 0.95 {
+					t.Errorf("mid-collapse progress = %.3f, want strictly between 0.05 and 0.95", midCollapse)
+				}
+
+				// Rapid re-hover mid-collapse must interpolate from current value with zero jump.
+				tt.Move(400, ToastTop+20)
+				assertNear(t, "no jump on mid-collapse re-hover", tr.ExpandProgress(), midCollapse, 0.001)
+				tt.Advance(ToastExpandDur + 40*time.Millisecond)
+				assertNear(t, "re-expanded progress", tr.ExpandProgress(), 1, 0.001)
+
+				// Final unhover completes smoothly back to 0.
+				tt.Move(10, 500)
+				tt.Advance(ToastUnhoverGrace + ToastExpandDur + 60*time.Millisecond)
+				assertNear(t, "final collapsed progress", tr.ExpandProgress(), 0, 0.001)
+			})
+		})
+	}
 }

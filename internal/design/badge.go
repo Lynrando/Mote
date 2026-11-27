@@ -5,16 +5,28 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Badge is a fluent builder for shadcn Badge / Quiet.md option tags (h=20, pill, 12pt).
+const (
+	// BadgeCloseSize is the circular hit-button diameter for closable badges (16×16).
+	BadgeCloseSize float32 = 16
+	// BadgeCloseIconSize is the centered Lucide "x" icon size inside the close pill.
+	BadgeCloseIconSize float32 = 12
+	// BadgeClosePadRight is the trailing capsule padding for closable badges so the
+	// 16×16 close circle sits evenly inside the 24pt pill.
+	BadgeClosePadRight float32 = 4
+)
+
+// Badge is a fluent builder for shadcn Badge / Quiet.md option tags (h=24, pill, 12pt).
 type Badge struct {
-	id       string
-	text     string
-	bg       ui.Color
-	fg       ui.Color
-	outline  bool
-	closable bool
-	maxWidth float32
-	onClick  func()
+	id           string
+	text         string
+	bg           ui.Color
+	fg           ui.Color
+	outline      bool
+	closable     bool
+	hoverPreview bool
+	maxWidth     float32
+	onClick      func()
+	onClose      func()
 }
 
 // NewBadge creates a secondary neutral badge.
@@ -60,17 +72,43 @@ func ColoredBadge(text string, bg, fg ui.Color) *Badge {
 	}
 }
 
-func (b *Badge) ID(id string) *Badge        { b.id = id; return b }
-func (b *Badge) Closable() *Badge           { b.closable = true; return b }
-func (b *Badge) MaxWidth(w float32) *Badge  { b.maxWidth = w; return b }
-func (b *Badge) OnClick(fn func()) *Badge   { b.onClick = fn; return b }
+func (b *Badge) ID(id string) *Badge         { b.id = id; return b }
+func (b *Badge) Closable() *Badge            { b.closable = true; return b }
+func (b *Badge) HoverPreview(on bool) *Badge { b.hoverPreview = on; return b }
+func (b *Badge) MaxWidth(w float32) *Badge   { b.maxWidth = w; return b }
+func (b *Badge) OnClick(fn func()) *Badge    { b.onClick = fn; return b }
+
+// OnClose registers a dedicated callback for the trailing × button and marks
+// the badge as closable. If OnClose is not set on a Closable badge, clicking ×
+// falls back to OnClick.
+func (b *Badge) OnClose(fn func()) *Badge {
+	b.onClose = fn
+	if fn != nil {
+		b.closable = true
+	}
+	return b
+}
+
+// badgeCloseColors returns the circular hit-pill background and × icon tint
+// for rest vs hovered state.
+func badgeCloseColors(fg ui.Color, hovered bool) (bg, icon ui.Color) {
+	if hovered {
+		bgAlpha := float32(0.14)
+		if theme.Dark() {
+			bgAlpha = 0.18
+		}
+		return Alpha(fg, bgAlpha), fg
+	}
+	return ui.Transparent, Alpha(fg, 0.62)
+}
 
 // Render builds the Badge element.
 func (b *Badge) Render(c *ui.Context) ui.Element {
 	g := GeoOf()
+	pl := g.BadgePx
 	pr := g.BadgePx
 	if b.closable {
-		pr = 6
+		pr = BadgeClosePadRight
 	}
 	borderCol := ui.Transparent
 	if b.outline {
@@ -78,21 +116,20 @@ func (b *Badge) Render(c *ui.Context) ui.Element {
 	}
 
 	var el ui.Element
-	if b.onClick != nil {
+	if b.onClick != nil && !b.closable {
 		el = ui.ButtonBase(c).FocusRing(false).Cursor(ui.CursorPointer).OnClick(b.onClick)
-		if b.id != "" {
-			el.Key(b.id)
-		}
 	} else {
 		el = ui.Row(c)
-		if b.id != "" {
-			el.Key(b.id)
+		if b.onClick != nil {
+			el.Cursor(ui.CursorPointer).OnClick(b.onClick)
 		}
+	}
+	if b.id != "" {
+		el.Key(b.id)
 	}
 
 	el.Height(g.BadgeH).
-		MaxWidth(b.maxWidth).
-		Padding(0, pr, 0, g.BadgePx).
+		Padding(0, pr, 0, pl).
 		Radius(g.BadgeR).
 		Background(b.bg).
 		Border(1, borderCol).
@@ -103,17 +140,53 @@ func (b *Badge) Render(c *ui.Context) ui.Element {
 		Clip().
 		Font(theme.UIFamily()).
 		FontSize(g.TextXS).
+		FixedLineHeight(TextXSLine).
 		TextColor(b.fg)
 
+	if b.maxWidth > 0 {
+		el.MaxWidth(b.maxWidth)
+	}
+
 	el.Children(func() {
-		ui.Text(c, b.text).
-			SingleLine().
-			MinWidth(0).
+		txt := ui.Text(c, b.text).
 			Font(theme.UIFamily()).
 			FontSize(g.TextXS).
+			FixedLineHeight(TextXSLine).
 			TextColor(b.fg)
+		if b.maxWidth > 0 {
+			txt.SingleLine().MinWidth(0)
+		} else {
+			txt.NoWrap()
+		}
+
 		if b.closable {
-			Icon(c, "x", 12, b.fg)
+			closeFn := b.onClose
+			if closeFn == nil {
+				closeFn = b.onClick
+			}
+			var closeBtn ui.Element
+			if closeFn != nil {
+				closeBtn = ui.ButtonBase(c).
+					FocusRing(false).
+					Cursor(ui.CursorPointer).
+					Label("Remove " + b.text).
+					OnClick(closeFn)
+			} else {
+				closeBtn = ui.Row(c).Cursor(ui.CursorPointer)
+			}
+			if b.id != "" {
+				closeBtn.Key(b.id + ":close")
+			}
+			closeHovered := b.hoverPreview || closeBtn.Hovered()
+			closeBg, closeIconCol := badgeCloseColors(b.fg, closeHovered)
+			closeBtn.Size(BadgeCloseSize, BadgeCloseSize).
+				Radius(RadiusPill).
+				Center().
+				Shrink(0).
+				Background(closeBg).
+				Children(func() {
+					Icon(c, "x", BadgeCloseIconSize, closeIconCol)
+				})
 		}
 	})
 

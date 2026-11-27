@@ -387,9 +387,9 @@ var G = Geo{
 	DialogPad: 24,
 	DialogGap: 24,
 
-	BadgeH:  20,
+	BadgeH:  24,
 	BadgeR:  RadiusPill,
-	BadgePx: 8,
+	BadgePx: 9,
 
 	Checkbox:  16,
 	CheckboxR: 4,

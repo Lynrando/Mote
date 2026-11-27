@@ -558,3 +558,91 @@ func TestHeaderLookSegmentedNoTruncationAndDarkCardTrack(t *testing.T) {
 			img.Pix[to], img.Pix[co])
 	}
 }
+
+func TestBadgeCloseAffordanceAndToasterSmoothStackInGallery(t *testing.T) {
+	g := New()
+	tt := ui.NewTester(g.View, 1440, 900)
+
+	// 1. Badges page: height 24, centered 16×16 × button, still comparison present, clicking × removes badge.
+	g.SetPage(3)
+	tt.Frame()
+	if !tt.HasText("Badge · 可关闭（静止 / 悬停 ×）") {
+		t.Error("missing closable badge still comparison section on Page 3")
+	}
+
+	badgeInfo, ok := tt.Access("Status 是 Reading")
+	if !ok {
+		t.Fatal("live closable badge Status 是 Reading not found")
+	}
+	closeInfo, ok := tt.Access("Remove Status 是 Reading")
+	if !ok {
+		t.Fatal("close button Remove Status 是 Reading not found")
+	}
+	if badgeInfo.Bounds.H < 23.5 || badgeInfo.Bounds.H > 24.5 {
+		t.Errorf("badge height = %.1f, want 24", badgeInfo.Bounds.H)
+	}
+	if closeInfo.Bounds.W < 15.5 || closeInfo.Bounds.W > 16.5 || closeInfo.Bounds.H < 15.5 || closeInfo.Bounds.H > 16.5 {
+		t.Errorf("close button size = %.1fx%.1f, want 16x16", closeInfo.Bounds.W, closeInfo.Bounds.H)
+	}
+	tt.ClickAt(closeInfo.Bounds.X+closeInfo.Bounds.W/2, closeInfo.Bounds.Y+closeInfo.Bounds.H/2)
+	if len(g.chips) != 2 {
+		t.Errorf("clicking × button left len(chips) = %d, want 2", len(g.chips))
+	}
+
+	// 2. Toasts page in Dark mode: stacked 3-card smooth expand/collapse without overlap or gap flicker.
+	g.SetMode(LookDark)
+	g.SetPage(7)
+	tt.Frame()
+	if err := tt.Click("连出三条（堆叠）"); err != nil {
+		t.Fatalf("click 连出三条（堆叠）: %v", err)
+	}
+	// Switch away from Page 7's static toast specimens so tt.Find matches only the live top overlay.
+	g.SetPage(0)
+	tt.Frame()
+	tt.Advance(design.ToastEntryDur + 30*time.Millisecond)
+	if p := g.Toaster().ExpandProgress(); p != 0 {
+		t.Errorf("initial collapsed ExpandProgress = %.3f, want 0", p)
+	}
+
+	// Hover top-center toast stack -> smooth transition to expanded.
+	tt.Move(720, design.ToastTop+20)
+	tt.Advance(60 * time.Millisecond)
+	if p := g.Toaster().ExpandProgress(); p <= 0.05 || p >= 0.95 {
+		t.Errorf("mid-expand ExpandProgress = %.3f, want (0.05, 0.95)", p)
+	}
+	tt.Advance(design.ToastExpandDur + 40*time.Millisecond)
+	if p := g.Toaster().ExpandProgress(); p < 0.999 {
+		t.Errorf("expanded ExpandProgress = %.3f, want 1", p)
+	}
+
+	// Verify all 3 live overlay cards sit near the top of the window without overlap.
+	rFront, ok0 := tt.Find("已删除「周报」")
+	rMid, ok1 := tt.Find("已复制「周报」到「工作」")
+	rDesc, ok1d := tt.Find("原文件夹保持原样")
+	rBack, ok2 := tt.Find("已复制为 Markdown")
+	if !ok0 || !ok1 || !ok1d || !ok2 {
+		t.Fatalf("expanded gallery toast texts missing: %v %v %v %v", ok0, ok1, ok1d, ok2)
+	}
+	if rFront.Y < design.ToastTop || rFront.Y > design.ToastTop+50 {
+		t.Errorf("live front toast Y = %.1f, want near ToastTop (%.1f)", rFront.Y, design.ToastTop)
+	}
+	if rMid.Y <= rFront.Y+rFront.H || rBack.Y <= rDesc.Y+rDesc.H {
+		t.Errorf("expanded gallery toasts overlap: front=%.1f..%.1f mid=%.1f descEnd=%.1f back=%.1f",
+			rFront.Y, rFront.Y+rFront.H, rMid.Y, rDesc.Y+rDesc.H, rBack.Y)
+	}
+
+	// Move across the gap between card 1 and card 2 -> stays expanded without flicker.
+	gapY := (rFront.Y + rFront.H + rMid.Y) / 2
+	tt.Move(720, gapY)
+	tt.Advance(design.ToastUnhoverGrace + 80*time.Millisecond)
+	if p := g.Toaster().ExpandProgress(); p < 0.999 {
+		t.Errorf("ExpandProgress dropped across gap: %.3f, want 1", p)
+	}
+
+	// Unhover -> collapses smoothly back to 0.
+	tt.Move(40, 800)
+	tt.Advance(design.ToastUnhoverGrace + design.ToastExpandDur + 60*time.Millisecond)
+	if p := g.Toaster().ExpandProgress(); p > 0.001 {
+		t.Errorf("final collapsed ExpandProgress = %.3f, want 0", p)
+	}
+}
