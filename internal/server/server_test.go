@@ -12,8 +12,10 @@ import (
 	"io"
 	"log/slog"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -1069,6 +1071,150 @@ func TestWhiteboardRESTWorkspaceSSEAndZipExport(t *testing.T) {
 		t.Fatalf("expected 404 after permanent delete, got %d", afterGone.StatusCode)
 	}
 	_ = afterGone.Body.Close()
+}
+
+func TestWhiteboardAttachDetachRESTAndServerInfoLifecycle(t *testing.T) {
+	_, ts := setupTestServer(t)
+
+	// 1. Create a folder, rename via ?ref= query (supports slash paths), create a note and whiteboard.
+	fResp := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/folders", map[string]any{"name": "Eng/Infra"})
+	if fResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/v1/folders status=%d", fResp.StatusCode)
+	}
+	_ = fResp.Body.Close()
+
+	renResp := doJSONReq(t, ts.Client(), http.MethodPatch, ts.URL+"/api/v1/folders/_?ref=Eng/Infra", map[string]any{"name": "Platform"})
+	if renResp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(renResp.Body)
+		t.Fatalf("PATCH /api/v1/folders/_?ref=Eng/Infra status=%d body=%s", renResp.StatusCode, string(body))
+	}
+	var renamedFolder struct {
+		Path string `json:"path"`
+	}
+	_ = json.NewDecoder(renResp.Body).Decode(&renamedFolder)
+	_ = renResp.Body.Close()
+	if renamedFolder.Path != "Eng/Platform" {
+		t.Fatalf("expected Eng/Platform after rename, got %q", renamedFolder.Path)
+	}
+
+	nResp := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/notes", map[string]any{
+		"title":   "API Design",
+		"content": "Endpoint contracts",
+		"folder":  "Eng/Platform",
+	})
+	var note struct {
+		ID string `json:"id"`
+	}
+	_ = json.NewDecoder(nResp.Body).Decode(&note)
+	_ = nResp.Body.Close()
+
+	wbResp := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/whiteboards", map[string]any{"title": "System Board"})
+	var wb struct {
+		ID              string   `json:"id"`
+		AttachedNoteIDs []string `json:"attached_note_ids"`
+	}
+	_ = json.NewDecoder(wbResp.Body).Decode(&wb)
+	_ = wbResp.Body.Close()
+	if wb.AttachedNoteIDs == nil || len(wb.AttachedNoteIDs) != 0 {
+		t.Fatalf("expected non-nil empty attached_note_ids, got %#v", wb.AttachedNoteIDs)
+	}
+
+	// 2. POST /api/v1/whiteboards/{id}/attach-note
+	xVal, yVal := 120.0, 240.0
+	attResp := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/whiteboards/"+wb.ID+"/attach-note", map[string]any{
+		"note_id":      note.ID[:18],
+		"x":            xVal,
+		"y":            yVal,
+		"display_mode": "expanded",
+	})
+	if attResp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(attResp.Body)
+		t.Fatalf("attach-note status=%d body=%s", attResp.StatusCode, string(body))
+	}
+	var attached struct {
+		ElementCount    int      `json:"element_count"`
+		AttachedNoteIDs []string `json:"attached_note_ids"`
+	}
+	_ = json.NewDecoder(attResp.Body).Decode(&attached)
+	_ = attResp.Body.Close()
+	if attached.ElementCount != 1 || len(attached.AttachedNoteIDs) != 1 || attached.AttachedNoteIDs[0] != note.ID {
+		t.Fatalf("unexpected attach-note response: %+v", attached)
+	}
+
+	// 3. GET /api/v1/workspace and GET /api/v1/whiteboards expose attached_note_ids
+	wsResp, err := ts.Client().Get(ts.URL + "/api/v1/workspace")
+	if err != nil || wsResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/workspace err=%v", err)
+	}
+	wsRaw, _ := io.ReadAll(wsResp.Body)
+	_ = wsResp.Body.Close()
+	if !strings.Contains(string(wsRaw), `"attached_note_ids":["`+note.ID+`"]`) {
+		t.Fatalf("expected attached_note_ids in /api/v1/workspace: %s", string(wsRaw))
+	}
+
+	// 4. DELETE /api/v1/whiteboards/{id}/attach-note/{noteId}
+	detReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/whiteboards/"+wb.ID+"/attach-note/"+note.ID[:18], nil)
+	detResp, err := ts.Client().Do(detReq)
+	if err != nil || detResp.StatusCode != http.StatusOK {
+		t.Fatalf("detach-note failed: err=%v", err)
+	}
+	detRaw, _ := io.ReadAll(detResp.Body)
+	_ = detResp.Body.Close()
+	if !strings.Contains(string(detRaw), `"attached_note_ids":[]`) {
+		t.Fatalf("expected empty attached_note_ids array after detach: %s", string(detRaw))
+	}
+
+	// 5. ServeListener atomically writes <data_dir>/server.json on startup and deletes it on graceful shutdown.
+	dataDir := t.TempDir()
+	cfg := config.Defaults()
+	cfg.DataDir = dataDir
+	_ = cfg.Finalize()
+	st, err := sqlite.Open(context.Background(), cfg.DBPath())
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	defer st.Close()
+	ls, _ := local.New(cfg.DataDir)
+	srv := server.New(server.Dependencies{
+		Config:      cfg,
+		Store:       st,
+		Broker:      events.NewBroker(),
+		BlobService: blob.NewService(st, ls, cfg.MaxBlobBytes(), cfg.ThumbCacheDir(), cfg.ThumbCacheMB),
+		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Version:     "test",
+	})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	srvCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- srv.ServeListener(srvCtx, ln)
+	}()
+
+	var info *config.ServerInfo
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if got, err := config.ReadServerInfo(dataDir); err == nil {
+			info = got
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if info == nil || info.URL != "http://"+ln.Addr().String() || info.PID != os.Getpid() {
+		cancel()
+		<-done
+		t.Fatalf("expected server.json with URL http://%s and pid %d, got %+v", ln.Addr().String(), os.Getpid(), info)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("ServeListener exit err: %v", err)
+	}
+	if _, err := os.Stat(cfg.ServerInfoPath()); !os.IsNotExist(err) {
+		t.Fatalf("expected server.json removed after graceful shutdown, stat err=%v", err)
+	}
 }
 
 func doJSONReq(t *testing.T, client *http.Client, method, url string, body any) *http.Response {

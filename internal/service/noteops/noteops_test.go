@@ -10,6 +10,7 @@ import (
 	"image/color"
 	"image/png"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -1155,5 +1156,201 @@ func TestWhiteboardLifecycleValidationFolderSafetySSEAndZipExport(t *testing.T) 
 	expectEvent("whiteboard", wbEmb.ID, "delete")
 	if _, err := ops.GetWhiteboard(ctx, wbEmb.ID); !errors.Is(err, noteops.ErrNotFound) {
 		t.Fatalf("expected ErrNotFound after permanent delete, got %v", err)
+	}
+}
+
+func TestWhiteboardAttachDetachAndAttachedNoteIDs(t *testing.T) {
+	ctx := context.Background()
+	ops, _, broker := setupNoteOps(t)
+
+	eventsCh, unsub := broker.Subscribe()
+	defer unsub()
+
+	folder, err := ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "Work/Arch"})
+	if err != nil {
+		t.Fatalf("CreateFolder: %v", err)
+	}
+	n1, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "Storage Engine",
+		Content: "SQLite WAL dual pool design.",
+		Folder:  folder.Path,
+	})
+	if err != nil {
+		t.Fatalf("CreateNote n1: %v", err)
+	}
+	n2, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "Sync Protocol",
+		Content: "REST and SSE updates.",
+	})
+	if err != nil {
+		t.Fatalf("CreateNote n2: %v", err)
+	}
+
+	// Empty whiteboard must have non-nil empty AttachedNoteIDs
+	wb, err := ops.CreateWhiteboard(ctx, noteops.CreateWhiteboardInput{Title: "Architecture Map"})
+	if err != nil {
+		t.Fatalf("CreateWhiteboard: %v", err)
+	}
+	if wb.AttachedNoteIDs == nil || len(wb.AttachedNoteIDs) != 0 {
+		t.Fatalf("expected empty non-nil AttachedNoteIDs, got %#v", wb.AttachedNoteIDs)
+	}
+
+	// Drain prior events
+	for len(eventsCh) > 0 {
+		<-eventsCh
+	}
+
+	// Attach n1 (compact default, auto placement)
+	wb, err = ops.AttachNoteToWhiteboard(ctx, wb.ID[:18], noteops.AttachNoteToWhiteboardInput{
+		NoteID: n1.ID[:18],
+	})
+	if err != nil {
+		t.Fatalf("AttachNoteToWhiteboard n1: %v", err)
+	}
+	if wb.ElementCount != 1 || !reflect.DeepEqual(wb.AttachedNoteIDs, []string{n1.ID}) {
+		t.Fatalf("unexpected wb after n1 attach: count=%d attached=%v", wb.ElementCount, wb.AttachedNoteIDs)
+	}
+
+	select {
+	case evt := <-eventsCh:
+		if evt.Entity != "whiteboard" || evt.ID != wb.ID || evt.Action != "upsert" {
+			t.Fatalf("unexpected SSE event: %+v", evt)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for whiteboard attach SSE event")
+	}
+
+	// Idempotent re-attach of n1 with expanded mode updates card in place (no duplicate element)
+	wb, err = ops.AttachNoteToWhiteboard(ctx, wb.ID, noteops.AttachNoteToWhiteboardInput{
+		NoteID:      n1.ID,
+		DisplayMode: "expanded",
+	})
+	if err != nil {
+		t.Fatalf("re-attach n1 expanded: %v", err)
+	}
+	if wb.ElementCount != 1 || !reflect.DeepEqual(wb.AttachedNoteIDs, []string{n1.ID}) {
+		t.Fatalf("expected idempotent re-attach to keep 1 element, got count=%d attached=%v", wb.ElementCount, wb.AttachedNoteIDs)
+	}
+
+	// Attach n2 with auto placement -> must not overlap n1
+	wb, err = ops.AttachNoteToWhiteboard(ctx, wb.ID, noteops.AttachNoteToWhiteboardInput{
+		NoteID: n2.ID,
+	})
+	if err != nil {
+		t.Fatalf("AttachNoteToWhiteboard n2: %v", err)
+	}
+	if wb.ElementCount != 2 || !reflect.DeepEqual(wb.AttachedNoteIDs, []string{n1.ID, n2.ID}) {
+		t.Fatalf("expected 2 attached notes in order, got count=%d attached=%v", wb.ElementCount, wb.AttachedNoteIDs)
+	}
+
+	// Verify exact NoteCardElement fields and non-overlapping coordinates
+	var scene struct {
+		Elements []struct {
+			ID          string  `json:"id"`
+			Type        string  `json:"type"`
+			X           float64 `json:"x"`
+			Y           float64 `json:"y"`
+			Width       float64 `json:"width"`
+			Height      float64 `json:"height"`
+			StrokeColor string  `json:"strokeColor"`
+			FillColor   string  `json:"fillColor"`
+			StrokeWidth float64 `json:"strokeWidth"`
+			StrokeStyle string  `json:"strokeStyle"`
+			Opacity     float64 `json:"opacity"`
+			NoteID      string  `json:"noteId"`
+			Title       string  `json:"title"`
+			FolderPath  string  `json:"folderPath"`
+			Excerpt     string  `json:"excerpt"`
+			DisplayMode string  `json:"displayMode"`
+		} `json:"elements"`
+	}
+	if err := json.Unmarshal(wb.SceneJSON, &scene); err != nil || len(scene.Elements) != 2 {
+		t.Fatalf("decode scene_json: err=%v elems=%d", err, len(scene.Elements))
+	}
+	c1, c2 := scene.Elements[0], scene.Elements[1]
+	if c1.Type != "noteCard" || c1.Width != 420 || c1.Height != 360 || c1.DisplayMode != "expanded" ||
+		c1.StrokeColor != "ink" || c1.FillColor != "paper" || c1.StrokeWidth != 1 || c1.StrokeStyle != "solid" || c1.Opacity != 1 ||
+		c1.Title != "Storage Engine" || c1.FolderPath != "Work/Arch" || c1.Excerpt == "" {
+		t.Fatalf("unexpected noteCard 1 fields: %+v", c1)
+	}
+	if c2.Type != "noteCard" || c2.Width != 280 || c2.Height != 160 || c2.DisplayMode != "compact" || c2.NoteID != n2.ID {
+		t.Fatalf("unexpected noteCard 2 fields: %+v", c2)
+	}
+	overlaps := c1.X < c2.X+c2.Width && c1.X+c1.Width > c2.X && c1.Y < c2.Y+c2.Height && c1.Y+c1.Height > c2.Y
+	if overlaps {
+		t.Fatalf("expected auto-placed cards not to overlap: c1=%+v c2=%+v", c1, c2)
+	}
+
+	// Verify ListWhiteboards, GetWhiteboard, and GetWorkspace all carry deduplicated attached_note_ids
+	listRes, err := ops.ListWhiteboards(ctx, false, false)
+	if err != nil || len(listRes) != 1 || !reflect.DeepEqual(listRes[0].AttachedNoteIDs, []string{n1.ID, n2.ID}) {
+		t.Fatalf("ListWhiteboards attached_note_ids mismatch: %+v err=%v", listRes, err)
+	}
+	wsRes, err := ops.GetWorkspace(ctx)
+	if err != nil || len(wsRes.Whiteboards) != 1 || !reflect.DeepEqual(wsRes.Whiteboards[0].AttachedNoteIDs, []string{n1.ID, n2.ID}) {
+		t.Fatalf("GetWorkspace whiteboards attached_note_ids mismatch: %+v err=%v", wsRes.Whiteboards, err)
+	}
+
+	// UpdateWhiteboard with duplicate noteCards in scene_json deduplicates AttachedNoteIDs
+	dupScene := json.RawMessage(`{"version":1,"viewport":{"x":0,"y":0,"zoom":1},"elements":[{"id":"a","type":"noteCard","noteId":"` + n2.ID + `"},{"id":"b","type":"rect"},{"id":"c","type":"noteCard","noteId":"` + n1.ID + `"},{"id":"d","type":"noteCard","noteId":"` + n2.ID + `"}]}`)
+	updWB, err := ops.UpdateWhiteboard(ctx, wb.ID, noteops.UpdateWhiteboardInput{SceneJSON: &dupScene})
+	if err != nil {
+		t.Fatalf("UpdateWhiteboard dupScene: %v", err)
+	}
+	if !reflect.DeepEqual(updWB.AttachedNoteIDs, []string{n2.ID, n1.ID}) {
+		t.Fatalf("expected deduplicated order [%s %s], got %v", n2.ID, n1.ID, updWB.AttachedNoteIDs)
+	}
+	wsRes2, _ := ops.GetWorkspace(ctx)
+	if !reflect.DeepEqual(wsRes2.Whiteboards[0].AttachedNoteIDs, []string{n2.ID, n1.ID}) {
+		t.Fatalf("expected workspace summary deduplicated order [%s %s], got %v", n2.ID, n1.ID, wsRes2.Whiteboards[0].AttachedNoteIDs)
+	}
+
+	// Detach n2 removes both duplicate noteCards for n2
+	detWB, err := ops.DetachNoteFromWhiteboard(ctx, wb.ID[:18], n2.ID[:18])
+	if err != nil {
+		t.Fatalf("DetachNoteFromWhiteboard: %v", err)
+	}
+	if detWB.ElementCount != 2 || !reflect.DeepEqual(detWB.AttachedNoteIDs, []string{n1.ID}) {
+		t.Fatalf("expected n2 removed keeping rect+n1, got count=%d attached=%v", detWB.ElementCount, detWB.AttachedNoteIDs)
+	}
+}
+
+func TestUpdateNoteMarkdownContentLinksAndAutoSnapshot(t *testing.T) {
+	ctx := context.Background()
+	ops, _, _ := setupNoteOps(t)
+
+	target, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "Target Spec",
+		Content: "## Section\n\nDetails.",
+	})
+	if err != nil {
+		t.Fatalf("CreateNote target: %v", err)
+	}
+	src, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "Draft",
+		Content: "Old draft body #old",
+	})
+	if err != nil {
+		t.Fatalf("CreateNote src: %v", err)
+	}
+
+	newTitle := "Final Spec"
+	newBody := "See [[Target Spec#Section]] for details #revised"
+	updated, err := ops.UpdateNote(ctx, src.ID[:18], noteops.UpdateNoteInput{
+		Title:   &newTitle,
+		Content: &newBody,
+	})
+	if err != nil {
+		t.Fatalf("UpdateNote content: %v", err)
+	}
+	if updated.Title != "Final Spec" || !strings.Contains(updated.PlainText, "Target Spec") {
+		t.Fatalf("unexpected updated note: %+v", updated)
+	}
+	if len(updated.Outlinks) != 1 || updated.Outlinks[0].NoteID != target.ID || updated.Outlinks[0].Heading != "Section" {
+		t.Fatalf("expected updated wikilink indexed, got %+v", updated.Outlinks)
+	}
+	revs, err := ops.ListNoteRevisions(ctx, src.ID)
+	if err != nil || len(revs) != 1 || revs[0].Title != "Draft" {
+		t.Fatalf("expected automatic revision snapshot of prior Draft state, got revs=%+v err=%v", revs, err)
 	}
 }

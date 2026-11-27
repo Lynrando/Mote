@@ -69,9 +69,34 @@ func isLeadingCLIGlobalFlag(args []string) bool {
 		return false
 	}
 	a := args[0]
-	return a == "--server" || a == "-server" || strings.HasPrefix(a, "--server=") ||
+	// CLI-only leading global flags always dispatch to the CLI runner.
+	if a == "--server" || a == "-server" || strings.HasPrefix(a, "--server=") ||
 		a == "--token" || a == "-token" || strings.HasPrefix(a, "--token=") ||
-		a == "--json" || a == "-json" || strings.HasPrefix(a, "--json=")
+		a == "--json" || a == "-json" || strings.HasPrefix(a, "--json=") ||
+		a == "--direct" || a == "-direct" || strings.HasPrefix(a, "--direct=") {
+		return true
+	}
+	// --data is shared between `mote --data <dir>` (desktop) and `mote --data <dir> <subcmd>` (CLI).
+	// Dispatch to CLI when a known CLI subcommand follows the leading global flags.
+	if a == "--data" || a == "-data" || strings.HasPrefix(a, "--data=") {
+		i := 0
+		for i < len(args) && strings.HasPrefix(args[i], "-") {
+			cur := args[i]
+			switch {
+			case cur == "--json" || cur == "-json" || strings.HasPrefix(cur, "--json="),
+				cur == "--direct" || cur == "-direct" || strings.HasPrefix(cur, "--direct="):
+				i++
+			case strings.HasPrefix(cur, "--server=") || strings.HasPrefix(cur, "--token=") || strings.HasPrefix(cur, "--data="):
+				i++
+			case cur == "--server" || cur == "-server" || cur == "--token" || cur == "-token" || cur == "--data" || cur == "-data":
+				i += 2
+			default:
+				return false
+			}
+		}
+		return i < len(args) && cli.IsCLISubcommand(args[i])
+	}
+	return false
 }
 
 func printUsage() {
@@ -85,25 +110,42 @@ Desktop & Local Server:
                                      Run headless local HTTP, REST API, SSE & /mcp server
   mote version                       Print build version
 
-Notes CLI (targets MOTE_SERVER / --server, default http://127.0.0.1:5230):
-  mote add [text...] [--title ...] [--folder <path|id>] [--tag t1,t2] [--pin] [--db] [--file <path>] [--template <name|id>] [--json]
-  mote append <id-prefix> [text...] [--json]
-  mote ls [--inbox] [--folder <path|id>] [--tag <tag>] [--pinned] [--db] [--trash] [--limit 20] [--json]
-  mote show <id-prefix> [--json]
-  mote backlinks <id-prefix> [--json]
-  mote search <query> [--folder <path|id>] [--tag <tag>] [--limit 20] [--json]
-  mote mv <id-prefix> [--inbox | --folder <path|id> | --db]
-  mote tag <id-prefix> [--add t1,t2] [--rm t3]
-  mote pin <id-prefix> | unpin <id-prefix>
-  mote rm <id-prefix> | restore <id-prefix>
-  mote folder ls [--json] | create <name> [--parent <path|id>] [--icon ...] | rm <path|id>
-  mote template ls [--scope note|database|any] [--json]
-  mote board ls [--json] | new <title> [--folder <ref>] [--json] | show <id> [--json] | rm <id> [--permanent]
-  mote export --out <backup.zip> [--include-trash] [--json]
-  mote import <path-to-md-or-dir-or-zip> [--folder <path|id>] [--json]
+Notes CLI (works with or without the desktop app running!):
+  By default, CLI and MCP auto-detect a running local Mote server (<data_dir>/server.json or
+  127.0.0.1:5230) for live SSE UI sync, and seamlessly fall back to direct local SQLite WAL
+  access when no app/server is running.
 
-MCP Stdio Bridge:
-  mote mcp [--server <url>] [--token <token>]`)
+  Global flags:
+    --data <dir>                     Local data directory (env: MOTE_DATA_DIR, default ~/.mote;
+                                     passing --data without --server uses local direct mode)
+    --direct                         Force direct in-process SQLite WAL mode (skip HTTP probe)
+    --server <url>                   Target explicit Mote HTTP server (env: MOTE_SERVER)
+    --token <token>                  Optional auth bearer token (env: MOTE_TOKEN)
+    --json                           Emit machine-readable JSON output
+
+  Subcommands:
+    mote add [text...] [--title ...] [--folder <path|id>] [--tag t1,t2] [--pin] [--db] [--file <path>] [--template <name|id>] [--json]
+    mote update|edit <id-prefix> [text...] [--title <title>] [--clear-title] [--file <path>] [--json]
+    mote append <id-prefix> [text...] [--json]
+    mote ls [--inbox] [--folder <path|id>] [--tag <tag>] [--pinned] [--db] [--trash] [--limit 20] [--json]
+    mote show <id-prefix> [--json]
+    mote backlinks <id-prefix> [--json]
+    mote search <query> [--folder <path|id>] [--tag <tag>] [--limit 20] [--json]
+    mote mv <id-prefix> [--inbox | --folder <path|id> | --db]
+    mote tag <id-prefix> [--add t1,t2] [--rm t3]
+    mote pin <id-prefix> | unpin <id-prefix>
+    mote rm <id-prefix> | restore <id-prefix>
+    mote folder ls [--json] | create <name> [--parent <path|id>] [--icon ...] | rename <path|id> <new-name> | rm <path|id>
+    mote template ls [--scope note|database|any] [--json]
+    mote board ls [--json] | new <title> [--folder <ref>] [--json] | show <id> [--json]
+    mote board attach <board-id> <note-id> [--x N] [--y N] [--mode compact|expanded] [--json]
+    mote board detach <board-id> <note-id> [--json]
+    mote board rm <id> [--permanent] | restore <id>
+    mote export --out <backup.zip> [--include-trash] [--json]
+    mote import <path-to-md-or-dir-or-zip> [--folder <path|id>] [--json]
+
+MCP Stdio Server (works with or without the desktop app running!):
+  mote mcp [--direct] [--data <dir>] [--server <url>] [--token <token>]`)
 }
 
 type localStack struct {

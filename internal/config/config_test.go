@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -99,5 +100,45 @@ func TestDesktopSettingsPersistenceAndEnvPrecedence(t *testing.T) {
 	badHK := "   "
 	if _, err := store.Update(config.DesktopSettingsPatch{QuickNoteHotkey: &badHK}); err == nil {
 		t.Fatal("expected error for blank hotkey")
+	}
+}
+
+func TestServerInfoDiscoveryAndMoteDataDirEnv(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "custom-mote")
+	t.Setenv("MOTE_DATA_DIR", dir)
+
+	cfg, err := config.Load(nil)
+	if err != nil {
+		t.Fatalf("config.Load with MOTE_DATA_DIR: %v", err)
+	}
+	if cfg.DataDir != dir {
+		t.Fatalf("expected MOTE_DATA_DIR %q, got %q", dir, cfg.DataDir)
+	}
+	if cfg.ServerInfoPath() != filepath.Join(dir, "server.json") {
+		t.Fatalf("unexpected ServerInfoPath: %s", cfg.ServerInfoPath())
+	}
+
+	// Atomic write & read
+	if err := config.WriteServerInfo(dir, "http://127.0.0.1:54321/", 12345); err != nil {
+		t.Fatalf("WriteServerInfo: %v", err)
+	}
+	info, err := config.ReadServerInfo(dir)
+	if err != nil {
+		t.Fatalf("ReadServerInfo: %v", err)
+	}
+	if info.URL != "http://127.0.0.1:54321" || info.PID != 12345 {
+		t.Fatalf("unexpected server info: %+v", info)
+	}
+
+	// PID mismatch guard prevents an older process from deleting a newer server's file.
+	config.RemoveServerInfo(dir, 99999)
+	if _, err := os.Stat(cfg.ServerInfoPath()); err != nil {
+		t.Fatalf("expected server.json preserved on PID mismatch: %v", err)
+	}
+
+	// Matching PID removes server.json cleanly.
+	config.RemoveServerInfo(dir, 12345)
+	if _, err := os.Stat(cfg.ServerInfoPath()); !os.IsNotExist(err) {
+		t.Fatalf("expected server.json removed for matching PID, stat err=%v", err)
 	}
 }

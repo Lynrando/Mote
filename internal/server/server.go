@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/Lynrando/Mote/internal/config"
@@ -167,6 +169,8 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("PATCH /api/v1/whiteboards/{id}", s.handleUpdateWhiteboard)
 	mux.HandleFunc("DELETE /api/v1/whiteboards/{id}", s.handleDeleteWhiteboard)
 	mux.HandleFunc("POST /api/v1/whiteboards/{id}/restore", s.handleRestoreWhiteboard)
+	mux.HandleFunc("POST /api/v1/whiteboards/{id}/attach-note", s.handleAttachNoteToWhiteboard)
+	mux.HandleFunc("DELETE /api/v1/whiteboards/{id}/attach-note/{noteId}", s.handleDetachNoteFromWhiteboard)
 
 	// Search, tags, export & import
 	mux.HandleFunc("GET /api/v1/search", s.handleSearch)
@@ -212,6 +216,16 @@ func (s *Server) NewHTTPServer(addr string) *http.Server {
 
 // ServeListener serves on an already-bound net.Listener until ctx is cancelled, then shuts down gracefully.
 func (s *Server) ServeListener(ctx context.Context, ln net.Listener) error {
+	if s.cfg != nil && strings.TrimSpace(s.cfg.DataDir) != "" {
+		baseURL := config.BaseURLForAddr(ln.Addr().String())
+		pid := os.Getpid()
+		if err := config.WriteServerInfo(s.cfg.DataDir, baseURL, pid); err != nil {
+			s.logger.Warn("failed to write server.json discovery file", "path", s.cfg.ServerInfoPath(), "error", err)
+		} else {
+			defer config.RemoveServerInfo(s.cfg.DataDir, pid)
+		}
+	}
+
 	httpSrv := s.NewHTTPServer(ln.Addr().String())
 	errCh := make(chan error, 1)
 	go func() {

@@ -1283,6 +1283,17 @@ func listWhiteboardSummaries(ctx context.Context, q queryable, includeDeleted, i
 				THEN json_array_length(scene_json, '$.elements')
 				ELSE 0
 			END AS element_count,
+			CASE
+				WHEN json_valid(scene_json) AND json_type(scene_json, '$.elements') = 'array'
+				THEN COALESCE((
+					SELECT json_group_array(trim(json_extract(je.value, '$.noteId')))
+					FROM json_each(whiteboards.scene_json, '$.elements') AS je
+					WHERE json_extract(je.value, '$.type') = 'noteCard'
+					  AND json_type(je.value, '$.noteId') = 'text'
+					  AND trim(json_extract(je.value, '$.noteId')) != ''
+				), '[]')
+				ELSE '[]'
+			END AS attached_note_ids_json,
 			created_at,
 			updated_at,
 			deleted_at
@@ -1298,15 +1309,16 @@ func listWhiteboardSummaries(ctx context.Context, q queryable, includeDeleted, i
 	out := make([]model.WhiteboardSummary, 0)
 	for rows.Next() {
 		var (
-			s           model.WhiteboardSummary
-			folderID    sql.NullString
-			pinnedInt   int
-			embeddedInt int
-			delAt       sql.NullInt64
+			s            model.WhiteboardSummary
+			folderID     sql.NullString
+			pinnedInt    int
+			embeddedInt  int
+			attachedJSON string
+			delAt        sql.NullInt64
 		)
 		if err := rows.Scan(
 			&s.ID, &folderID, &s.Title, &s.ThumbnailSVG,
-			&pinnedInt, &embeddedInt, &s.ElementCount,
+			&pinnedInt, &embeddedInt, &s.ElementCount, &attachedJSON,
 			&s.CreatedAt, &s.UpdatedAt, &delAt,
 		); err != nil {
 			return nil, err
@@ -1314,10 +1326,35 @@ func listWhiteboardSummaries(ctx context.Context, q queryable, includeDeleted, i
 		s.FolderID = nullStrPtr(folderID)
 		s.Pinned = pinnedInt != 0
 		s.IsEmbedded = embeddedInt != 0
+		s.AttachedNoteIDs = parseAttachedNoteIDsJSON(attachedJSON)
 		s.DeletedAt = nullInt64Ptr(delAt)
 		out = append(out, s)
 	}
 	return out, rows.Err()
+}
+
+func parseAttachedNoteIDsJSON(raw string) []string {
+	out := make([]string, 0)
+	if strings.TrimSpace(raw) == "" {
+		return out
+	}
+	var ids []string
+	if err := json.Unmarshal([]byte(raw), &ids); err != nil {
+		return out
+	}
+	seen := make(map[string]struct{}, len(ids))
+	for _, rawID := range ids {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
 }
 
 func getWhiteboard(ctx context.Context, q queryable, id string) (*model.Whiteboard, error) {
@@ -1375,6 +1412,7 @@ func hydrateWhiteboardFields(wb *model.Whiteboard, folderID sql.NullString, scen
 	wb.Pinned = pinnedInt != 0
 	wb.IsEmbedded = embeddedInt != 0
 	wb.ElementCount = model.CountWhiteboardElements(wb.SceneJSON)
+	wb.AttachedNoteIDs = model.ExtractWhiteboardAttachedNoteIDs(wb.SceneJSON)
 	wb.DeletedAt = nullInt64Ptr(delAt)
 }
 

@@ -61,6 +61,9 @@ func applyEnv(cfg *Config) {
 	if v := strings.TrimSpace(os.Getenv("MOTE_DATA")); v != "" {
 		cfg.DataDir = v
 	}
+	if v := strings.TrimSpace(os.Getenv("MOTE_DATA_DIR")); v != "" {
+		cfg.DataDir = v
+	}
 	if v, ok := os.LookupEnv("MOTE_CORS_ORIGINS"); ok {
 		cfg.CORSOrigins = parseCSV(v)
 	}
@@ -172,6 +175,28 @@ func (c *Config) ThumbCacheDir() string {
 // DesktopSettingsPath returns the persisted desktop settings file path (<data_dir>/desktop.json).
 func (c *Config) DesktopSettingsPath() string {
 	return filepath.Join(c.DataDir, "desktop.json")
+}
+
+// ServerInfoPath returns the local server runtime discovery file path (<data_dir>/server.json).
+func (c *Config) ServerInfoPath() string {
+	return filepath.Join(c.DataDir, "server.json")
+}
+
+// BaseURLForAddr converts a listen address (e.g. "127.0.0.1:5230", ":5230", "[::1]:5230")
+// into a reachable local HTTP base URL.
+func BaseURLForAddr(addr string) string {
+	host, port, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		clean := strings.TrimRight(strings.TrimSpace(addr), "/")
+		if strings.HasPrefix(clean, "http://") || strings.HasPrefix(clean, "https://") {
+			return clean
+		}
+		return "http://" + clean
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port)
 }
 
 // MaxBlobBytes returns the upload limit in bytes.
