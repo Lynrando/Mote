@@ -337,4 +337,212 @@ describe('MoteApiClient & Core Helpers', () => {
       true,
     );
   });
+
+  it('supports Phase 1 headings, revisions, import (markdown & zip), fetchExternalImage, and desktop settings APIs', async () => {
+    const calls: Array<{ method: string; url: string; body?: unknown }> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = init?.method ?? 'GET';
+      const body =
+        typeof init?.body === 'string' && init.body
+          ? (JSON.parse(init.body) as unknown)
+          : init?.body;
+      calls.push({ method, url, body });
+
+      if (url.endsWith('/api/v1/notes/n1/headings')) {
+        return new Response(
+          JSON.stringify({
+            headings: [
+              { text: '架构概览', level: 1, kind: 'heading' },
+              { text: '折叠详情', level: 2, kind: 'toggleHeading' },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/notes/n1/revisions') && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            revisions: [
+              {
+                id: 'rev-1',
+                note_id: 'n1',
+                title: '旧标题',
+                excerpt: '旧摘要',
+                plain_text: '旧正文第一行\n旧正文第二行',
+                reason: 'auto',
+                created_at: 1700000000000,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/notes/n1/revisions/rev-1') && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            id: 'rev-1',
+            note_id: 'n1',
+            title: '旧标题',
+            excerpt: '旧摘要',
+            plain_text: '旧正文第一行\n旧正文第二行',
+            content_json: {
+              type: 'doc',
+              content: [{ type: 'paragraph', content: [{ type: 'text', text: '旧正文第一行' }] }],
+            },
+            reason: 'auto',
+            created_at: 1700000000000,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/notes/n1/revisions/rev-1/restore') && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            id: 'n1',
+            folder_id: null,
+            database_id: null,
+            title: '旧标题',
+            excerpt: '旧摘要',
+            plain_text: '旧正文第一行\n旧正文第二行',
+            content_json: {
+              type: 'doc',
+              content: [{ type: 'paragraph', content: [{ type: 'text', text: '旧正文第一行' }] }],
+            },
+            cover_blob_hash: '',
+            pinned: false,
+            tags: [],
+            created_at: 100,
+            updated_at: 300,
+            deleted_at: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/import/markdown') && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            folders_created: 1,
+            notes_created: 2,
+            blobs_created: 0,
+            links_resolved: 1,
+            note_ids: ['n-imp-1', 'n-imp-2'],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/import/zip') && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            folders_created: 2,
+            notes_created: 5,
+            blobs_created: 3,
+            links_resolved: 4,
+            note_ids: ['n-z-1'],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/blobs/fetch-url') && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            sha256: 'f'.repeat(64),
+            url: `/api/v1/blobs/${'f'.repeat(64)}`,
+            mime_type: 'image/webp',
+            size_bytes: 2048,
+            width: 800,
+            height: 600,
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/desktop/settings') && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            quicknote_hotkey: 'Alt+Space',
+            hide_on_close: true,
+            auto_localize_images: true,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/desktop/settings') && method === 'PATCH') {
+        return new Response(
+          JSON.stringify({
+            quicknote_hotkey: 'Cmd+Shift+N',
+            hide_on_close: false,
+            auto_localize_images: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    const client = new MoteApiClient('http://127.0.0.1:5230');
+
+    const headings = await client.getNoteHeadings('n1');
+    expect(headings).toEqual([
+      { text: '架构概览', level: 1, kind: 'heading' },
+      { text: '折叠详情', level: 2, kind: 'toggleHeading' },
+    ]);
+
+    const revs = await client.listNoteRevisions('n1');
+    expect(revs).toHaveLength(1);
+    expect(revs[0]?.reason).toBe('auto');
+
+    const revDetail = await client.getNoteRevision('n1', 'rev-1');
+    expect(revDetail.content_json?.type).toBe('doc');
+
+    const restored = await client.restoreNoteRevision('n1', 'rev-1');
+    expect(restored.title).toBe('旧标题');
+
+    const mdImport = await client.importMarkdown({
+      files: [{ path: 'docs/a.md', content: '# A\n[[B]]' }],
+      folder_id: 'f-root',
+    });
+    expect(mdImport).toEqual({
+      folders_created: 1,
+      notes_created: 2,
+      blobs_created: 0,
+      links_resolved: 1,
+      note_ids: ['n-imp-1', 'n-imp-2'],
+    });
+
+    const zipBlob = new File([new Uint8Array([80, 75, 5, 6])], 'vault.zip', {
+      type: 'application/zip',
+    });
+    const zipImport = await client.importZip(zipBlob, 'f-root');
+    expect(zipImport.blobs_created).toBe(3);
+    const zipCall = calls.find((c) => c.url.endsWith('/api/v1/import/zip'));
+    expect(zipCall?.body).toBeInstanceOf(FormData);
+    expect((zipCall?.body as FormData).get('folder_id')).toBe('f-root');
+
+    const fetchedImg = await client.fetchExternalImage('https://example.com/pic.webp');
+    expect(fetchedImg).toEqual({
+      sha256: 'f'.repeat(64),
+      objectUrl: `http://127.0.0.1:5230/api/v1/blobs/${'f'.repeat(64)}`,
+      mimeType: 'image/webp',
+      sizeBytes: 2048,
+      width: 800,
+      height: 600,
+    });
+
+    const desktopCfg = await client.getDesktopSettings();
+    expect(desktopCfg.quicknote_hotkey).toBe('Alt+Space');
+    expect(desktopCfg.auto_localize_images).toBe(true);
+
+    const patchedCfg = await client.patchDesktopSettings({
+      quicknote_hotkey: 'Cmd+Shift+N',
+      hide_on_close: false,
+      auto_localize_images: false,
+    });
+    expect(patchedCfg).toEqual({
+      quicknote_hotkey: 'Cmd+Shift+N',
+      hide_on_close: false,
+      auto_localize_images: false,
+    });
+  });
 });

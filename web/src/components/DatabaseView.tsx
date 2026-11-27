@@ -35,12 +35,14 @@ import {
 import { PropertySchemaModal } from './PropertySchemaModal';
 import { PropertyValueCell } from './PropertyValueCell';
 import { DRAG_MIME_NOTE, type InstantiateTemplateOptions, type NavTarget } from './types';
+import { NavHistoryButtons, type NavHistoryButtonsProps } from './ui/NavHistoryButtons';
 import { formatRelativeTime, getNoteDisplayTitle, safeJsonParse } from './ui/utils';
 
 interface DatabaseViewProps {
   activeViewId?: string;
   workspace: WorkspaceData;
   sidebarCollapsed: boolean;
+  historyControls?: NavHistoryButtonsProps;
   onExpandSidebar: () => void;
   onNavigate: (target: NavTarget) => void;
   onOpenNote: (noteId: string) => void;
@@ -51,6 +53,7 @@ export function DatabaseView({
   activeViewId,
   workspace,
   sidebarCollapsed,
+  historyControls,
   onExpandSidebar,
   onNavigate,
   onOpenNote,
@@ -324,6 +327,7 @@ export function DatabaseView({
               <PanelLeftOpen className="h-4 w-4" />
             </button>
           )}
+          {historyControls && <NavHistoryButtons {...historyControls} />}
           <Table2 className="h-4 w-4 shrink-0 text-[var(--icon-primary)] opacity-70" />
           <h1 className="truncate text-[15px] font-medium text-[var(--text-primary)]">{dbName}</h1>
 

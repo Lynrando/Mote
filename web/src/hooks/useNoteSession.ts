@@ -164,5 +164,21 @@ export function useNoteDetail(noteId: string | null, workspaceBacklinkCount?: nu
     }
   }, [noteId, workspaceBacklinkCount, refreshBacklinks]);
 
-  return { detail, setDetail, backlinks, outlinks, refreshBacklinks, loading, externalVersion };
+  const applyExternalDetail = useCallback((next: NoteDetail) => {
+    setDetail(next);
+    setBacklinks(next.backlinks ?? []);
+    setOutlinks(next.outlinks ?? []);
+    setExternalVersion((v) => v + 1);
+  }, []);
+
+  return {
+    detail,
+    setDetail,
+    applyExternalDetail,
+    backlinks,
+    outlinks,
+    refreshBacklinks,
+    loading,
+    externalVersion,
+  };
 }
