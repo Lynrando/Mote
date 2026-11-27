@@ -265,8 +265,12 @@ func (s *Segment) Selected(on bool) *Segment  { s.selected = on; return s }
 func (s *Segment) Disabled(on bool) *Segment  { s.disabled = on; return s }
 func (s *Segment) OnClick(fn func()) *Segment { s.onClick = fn; return s }
 
-// Render builds the Segment button element.
+// Render builds the Segment button element sized naturally to its content.
 func (s *Segment) Render(c *ui.Context) ui.Element {
+	return s.render(c, false)
+}
+
+func (s *Segment) render(c *ui.Context, equalWidth bool) ui.Element {
 	g := GeoOf()
 	dark := theme.Dark()
 	segH := g.SegH - 2*g.SegPad - 1
@@ -275,9 +279,17 @@ func (s *Segment) Render(c *ui.Context) ui.Element {
 	if s.id != "" {
 		el.Key(s.id)
 	}
-	el.Grow(1).
-		Height(segH).
-		Padding(0, 8).
+	padX := float32(8)
+	if equalWidth {
+		el.Grow(1)
+	} else {
+		el.Shrink(0)
+		if s.label != "" {
+			padX = g.ButtonPx
+		}
+	}
+	el.Height(segH).
+		Padding(0, padX).
 		Center().
 		Gap(6).
 		Radius(g.ButtonR).
@@ -327,22 +339,38 @@ func (s *Segment) Render(c *ui.Context) ui.Element {
 			Icon(c, s.icon, 16, fg)
 		}
 		if s.label != "" {
-			ui.Text(c, s.label).
-				SingleLine().
+			txt := ui.Text(c, s.label).
 				Font(theme.UIFamily()).
 				FontSize(g.Text).
 				TextColor(fg)
+			if equalWidth {
+				txt.SingleLine()
+			} else {
+				txt.NoWrap()
+			}
 		}
 	})
 
 	return el
 }
 
+// segmentedTrackBg returns the track background for a Segmented control.
+// In dark mode, ColorCard()/ColorPopover() and ColorMuted() are both #262626 (N800),
+// so a Segmented inside a raised surface steps down to the recessed page surface
+// (ColorBackground()) instead of disappearing into the card.
+func segmentedTrackBg() ui.Color {
+	if theme.Dark() && IsRaised() {
+		return ColorBackground()
+	}
+	return ColorMuted()
+}
+
 // Segmented is a fluent builder for shadcn TabsList used as a segmented control.
 type Segmented struct {
-	id       string
-	width    float32
-	segments []*Segment
+	id        string
+	width     float32
+	fillWidth bool
+	segments  []*Segment
 }
 
 // NewSegmented creates a segmented control container.
@@ -351,6 +379,7 @@ func NewSegmented(id string) *Segmented {
 }
 
 func (sg *Segmented) Width(w float32) *Segmented    { sg.width = w; return sg }
+func (sg *Segmented) FillWidth() *Segmented         { sg.fillWidth = true; return sg }
 func (sg *Segmented) Add(seg *Segment) *Segmented   { sg.segments = append(sg.segments, seg); return sg }
 func (sg *Segmented) Child(seg *Segment) *Segmented { return sg.Add(seg) }
 
@@ -364,16 +393,19 @@ func (sg *Segmented) Render(c *ui.Context) ui.Element {
 	el.Height(g.SegH).
 		Padding(g.SegPad).
 		Radius(g.SegR).
-		Background(ColorMuted()).
+		Background(segmentedTrackBg()).
 		AlignItems(ui.Center).
 		Shrink(0)
+	equalWidth := sg.width > 0 || sg.fillWidth
 	if sg.width > 0 {
 		el.Width(sg.width)
+	} else if sg.fillWidth {
+		el.FillWidth()
 	}
 	el.Children(func() {
 		for _, seg := range sg.segments {
 			if seg != nil {
-				seg.Render(c)
+				seg.render(c, equalWidth)
 			}
 		}
 	})
