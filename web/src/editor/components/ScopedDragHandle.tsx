@@ -208,7 +208,8 @@ export function ScopedDragHandle({ editor }: ScopedDragHandleProps) {
   const canConvert =
     menuBlock != null &&
     !menuBlock.node.isAtom &&
-    menuBlock.node.type.name !== 'table';
+    menuBlock.node.type.name !== 'table' &&
+    menuBlock.node.type.name !== 'columnList';
 
   const siblingBounds = menuBlock
     ? findTopLevelSiblingBounds(editor.state.doc, menuBlock.pos)
