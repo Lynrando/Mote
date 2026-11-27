@@ -1,4 +1,4 @@
-import type { FilterOperator, PropertyType } from '../../core/types';
+import type { FilterOperator, PropertyType, TemplateScope } from '../../core/types';
 
 export const OPTION_COLORS = [
   'slate',
@@ -203,4 +203,63 @@ export function safeJsonParse<T>(json: string, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+export const TEMPLATE_SCOPE_LABELS: Record<TemplateScope, string> = {
+  any: '通用',
+  note: '仅普通笔记',
+  database: '仅数据表笔记',
+};
+
+export const TEMPLATE_SCOPE_SHORT_LABELS: Record<TemplateScope, string> = {
+  any: '通用',
+  note: '普通笔记',
+  database: '数据表',
+};
+
+export const TEMPLATE_EMOJI_PRESETS = [
+  '📝',
+  '📚',
+  '📐',
+  '📋',
+  '💡',
+  '✅',
+  '🗓️',
+  '🎯',
+  '🧪',
+  '📊',
+  '🧭',
+  '🔖',
+  '⚡',
+  '🌿',
+  '✍️',
+  '🗂️',
+] as const;
+
+export const TEMPLATE_VARIABLES = [
+  { token: '{{date}}', label: '日期', example: '2026-11-27' },
+  { token: '{{weekday}}', label: '星期', example: '周五' },
+  { token: '{{time}}', label: '时间', example: '09:30' },
+  { token: '{{datetime}}', label: '日期时间', example: '2026-11-27 09:30' },
+] as const;
+
+const CN_WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;
+
+export function renderTemplatePatternPreview(pattern: string, now: Date = new Date()): string {
+  if (!pattern) return '';
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  const dateStr = `${y}-${m}-${d}`;
+  const timeStr = `${hh}:${mm}`;
+  const datetimeStr = `${dateStr} ${timeStr}`;
+  const weekdayStr = CN_WEEKDAYS[now.getDay()] ?? '周一';
+
+  return pattern
+    .replace(/\{\{date\}\}/g, dateStr)
+    .replace(/\{\{time\}\}/g, timeStr)
+    .replace(/\{\{datetime\}\}/g, datetimeStr)
+    .replace(/\{\{weekday\}\}/g, weekdayStr);
 }

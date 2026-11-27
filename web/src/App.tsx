@@ -6,9 +6,10 @@ import { DocumentsHomeView } from './components/DocumentsHomeView';
 import { NoteCanvas } from './components/NoteCanvas';
 import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
+import { TemplatesView } from './components/TemplatesView';
 import { ToastHost } from './components/ToastHost';
 import { TrashView } from './components/TrashView';
-import type { NavTarget } from './components/types';
+import type { InstantiateTemplateOptions, NavTarget } from './components/types';
 import {
   SYS_DEFAULT_DATABASE_ID,
   type ServerChangeEvent,
@@ -227,6 +228,43 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
     [api, navTarget, workspace.defaultDatabase, refreshWorkspace, pushToast],
   );
 
+  const handleInstantiateTemplate = useCallback(
+    async (templateId: string, opts: InstantiateTemplateOptions) => {
+      try {
+        const folderId =
+          opts.target === 'database'
+            ? null
+            : opts.folderId !== undefined
+              ? opts.folderId
+              : navTarget.kind === 'folder'
+                ? navTarget.folderId
+                : null;
+        const created = await api.instantiateTemplate(templateId, {
+          target: opts.target,
+          folder_id: folderId,
+          title: opts.title,
+          extra_tags: opts.extraTags && opts.extraTags.length > 0 ? opts.extraTags : undefined,
+          extra_properties:
+            opts.extraProperties && Object.keys(opts.extraProperties).length > 0
+              ? opts.extraProperties
+              : undefined,
+        });
+        if (opts.target === 'database') {
+          setNavTarget({ kind: 'database' });
+        }
+        setActiveNoteId(created.id);
+        void refreshWorkspace();
+      } catch (err) {
+        pushToast({
+          tone: 'error',
+          title: '从模板创建文档失败',
+          description: err instanceof Error ? err.message : undefined,
+        });
+      }
+    },
+    [api, navTarget, refreshWorkspace, pushToast],
+  );
+
   // Global keyboard shortcuts: Cmd+N (New blank note), Cmd+K (Search), Cmd+\ (Sidebar), Cmd+. (Focus mode), Esc (Exit focus mode)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -381,6 +419,7 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
             onNavigate={handleNavigate}
             onOpenNote={handleOpenNote}
             onCreateBlankNote={(opts) => void handleCreateBlankNote(opts)}
+            onInstantiateTemplate={(tplId, opts) => void handleInstantiateTemplate(tplId, opts)}
           />
         );
       case 'database':
@@ -392,6 +431,18 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
             onExpandSidebar={toggleSidebar}
             onNavigate={handleNavigate}
             onOpenNote={handleOpenNote}
+            onInstantiateTemplate={(tplId, opts) => void handleInstantiateTemplate(tplId, opts)}
+          />
+        );
+      case 'templates':
+        return (
+          <TemplatesView
+            activeTemplateId={navTarget.templateId}
+            workspace={workspace}
+            sidebarCollapsed={prefs.sidebarCollapsed}
+            onExpandSidebar={toggleSidebar}
+            onNavigate={handleNavigate}
+            onInstantiateTemplate={(tplId, opts) => void handleInstantiateTemplate(tplId, opts)}
           />
         );
       case 'trash':
@@ -438,6 +489,7 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
           onClose={() => setSearchOpen(false)}
           onSelectNote={handleOpenNote}
           onCreateWithTitle={(title) => void handleCreateBlankNote({ title })}
+          onInstantiateTemplate={(tplId, opts) => void handleInstantiateTemplate(tplId, opts)}
         />
 
         <SettingsModal

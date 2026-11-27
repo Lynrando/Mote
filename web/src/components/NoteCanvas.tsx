@@ -5,6 +5,7 @@ import {
   Download,
   FolderInput,
   Hash,
+  LayoutTemplate,
   Maximize2,
   Minimize2,
   MoreHorizontal,
@@ -37,6 +38,7 @@ import type { WorkspaceData } from '../hooks/useWorkspaceData';
 import { PlacementPicker } from './PlacementPicker';
 import { PropertySchemaModal } from './PropertySchemaModal';
 import { PropertyValueCell } from './PropertyValueCell';
+import { SaveAsTemplateModal } from './SaveAsTemplateModal';
 import type { NavTarget } from './types';
 import {
   downloadBlobFile,
@@ -224,6 +226,7 @@ export function NoteCanvas({
   const [propsExpanded, setPropsExpanded] = useState(false);
   const [placementOpen, setPlacementOpen] = useState(false);
   const [globalSchemaOpen, setGlobalSchemaOpen] = useState(false);
+  const [saveAsTemplateOpen, setSaveAsTemplateOpen] = useState(false);
   const [tagInputOpen, setTagInputOpen] = useState(false);
   const [tagDraft, setTagDraft] = useState('');
   const [addPropMenuOpen, setAddPropMenuOpen] = useState(false);
@@ -233,6 +236,7 @@ export function NoteCanvas({
   useEffect(() => {
     setMoreMenuOpen(false);
     setPropsExpanded(false);
+    setSaveAsTemplateOpen(false);
     setExplicitPropIds(new Set());
     setTagInputOpen(false);
     latestChangeRef.current = null;
@@ -675,6 +679,21 @@ export function NoteCanvas({
                     <button
                       type="button"
                       role="menuitem"
+                      data-testid="canvas-save-as-template-btn"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        void flushSave();
+                        setSaveAsTemplateOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <LayoutTemplate className="h-3.5 w-3.5 opacity-65" />
+                      存为模板
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
                       onClick={() => {
                         setMoreMenuOpen(false);
                         void handleExportMarkdown();
@@ -1029,6 +1048,29 @@ export function NoteCanvas({
             setPropsExpanded(true);
           }}
           onClose={() => setGlobalSchemaOpen(false)}
+        />
+      )}
+
+      {saveAsTemplateOpen && note && (
+        <SaveAsTemplateModal
+          noteId={noteId}
+          defaultName={
+            titleDraft.trim() ||
+            (getNoteDisplayTitle(note) !== '无标题' ? getNoteDisplayTitle(note) : '')
+          }
+          defaultScope="any"
+          tagCount={noteTags.length}
+          propertyCount={visibleProps.length}
+          onBeforeSave={flushSave}
+          onSaved={(created) => {
+            pushToast({
+              tone: 'success',
+              title: `已存为模板「${created.name}」`,
+              actionLabel: '打开模板',
+              onAction: () => onNavigate({ kind: 'templates', templateId: created.id }),
+            });
+          }}
+          onClose={() => setSaveAsTemplateOpen(false)}
         />
       )}
     </div>
