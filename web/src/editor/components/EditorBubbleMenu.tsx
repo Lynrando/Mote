@@ -5,17 +5,19 @@ import { BubbleMenu } from '@tiptap/react/menus';
 import {
   Bold,
   Check,
+  ChevronDown,
   Code,
-  Highlighter,
   Italic,
   Link2,
+  Sigma,
   Strikethrough,
   Underline,
   Unlink,
   X,
 } from 'lucide-react';
-import { isEditorComposing } from '../extensions/imeGuard';
-import { HIGHLIGHT_SWATCHES } from '../types';
+import { getImeGuardStorage, isEditorComposing } from '../extensions/imeGuard';
+import { insertInlineMath } from '../extensions/math';
+import { HIGHLIGHT_SWATCHES, TEXT_COLOR_SWATCHES } from '../types';
 
 interface EditorBubbleMenuProps {
   editor: Editor;
@@ -24,7 +26,7 @@ interface EditorBubbleMenuProps {
 export function EditorBubbleMenu({ editor }: EditorBubbleMenuProps) {
   const [linkMode, setLinkMode] = useState(false);
   const [linkUrl, setLinkUrl] = useState('');
-  const [highlightOpen, setHighlightOpen] = useState(false);
+  const [colorPanelOpen, setColorPanelOpen] = useState(false);
 
   const marks = useEditorState({
     editor,
@@ -36,6 +38,7 @@ export function EditorBubbleMenu({ editor }: EditorBubbleMenuProps) {
       code: ed.isActive('code'),
       link: ed.isActive('link'),
       linkHref: (ed.getAttributes('link').href as string | undefined) ?? '',
+      textColor: (ed.getAttributes('textStyle').color as string | undefined) ?? '',
       highlight: ed.isActive('highlight'),
       highlightColor: (ed.getAttributes('highlight').color as string | undefined) ?? '',
       selectionFrom: ed.state.selection.from,
@@ -45,11 +48,33 @@ export function EditorBubbleMenu({ editor }: EditorBubbleMenuProps) {
 
   useEffect(() => {
     setLinkMode(false);
-    setHighlightOpen(false);
+    setColorPanelOpen(false);
   }, [marks.selectionFrom, marks.selectionTo]);
 
+  useEffect(() => {
+    if (!colorPanelOpen && !linkMode) return;
+    const ime = getImeGuardStorage(editor);
+    if (ime) ime.activePopupCount += 1;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setColorPanelOpen(false);
+        setLinkMode(false);
+        editor.commands.focus();
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      if (ime) ime.activePopupCount = Math.max(0, ime.activePopupCount - 1);
+      document.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [colorPanelOpen, linkMode, editor]);
+
   const openLinkInput = () => {
-    setHighlightOpen(false);
+    setColorPanelOpen(false);
     setLinkUrl(marks.linkHref || 'https://');
     setLinkMode(true);
   };
@@ -64,6 +89,19 @@ export function EditorBubbleMenu({ editor }: EditorBubbleMenuProps) {
     }
     setLinkMode(false);
   };
+
+  const convertSelectionToInlineMath = () => {
+    const { from, to } = editor.state.selection;
+    if (from === to) return;
+    const selectedText = editor.state.doc.textBetween(from, to, ' ').trim();
+    if (!selectedText) return;
+    setColorPanelOpen(false);
+    setLinkMode(false);
+    editor.chain().focus().deleteRange({ from, to }).run();
+    insertInlineMath(editor, selectedText, { openEditor: false });
+  };
+
+  const hasColorOrHighlight = Boolean(marks.textColor || marks.highlight);
 
   return (
     <BubbleMenu
@@ -148,6 +186,7 @@ export function EditorBubbleMenu({ editor }: EditorBubbleMenuProps) {
               className={`mote-bubble-btn ${marks.bold ? 'is-active' : ''}`}
               aria-label="加粗"
               aria-pressed={marks.bold}
+              title="加粗 (⌘B)"
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => editor.chain().focus().toggleBold().run()}
             >
@@ -158,6 +197,7 @@ export function EditorBubbleMenu({ editor }: EditorBubbleMenuProps) {
               className={`mote-bubble-btn ${marks.italic ? 'is-active' : ''}`}
               aria-label="斜体"
               aria-pressed={marks.italic}
+              title="斜体 (⌘I)"
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => editor.chain().focus().toggleItalic().run()}
             >
@@ -168,6 +208,7 @@ export function EditorBubbleMenu({ editor }: EditorBubbleMenuProps) {
               className={`mote-bubble-btn ${marks.underline ? 'is-active' : ''}`}
               aria-label="下划线"
               aria-pressed={marks.underline}
+              title="下划线 (⌘U)"
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => editor.chain().focus().toggleUnderline().run()}
             >
@@ -178,6 +219,7 @@ export function EditorBubbleMenu({ editor }: EditorBubbleMenuProps) {
               className={`mote-bubble-btn ${marks.strike ? 'is-active' : ''}`}
               aria-label="删除线"
               aria-pressed={marks.strike}
+              title="删除线"
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => editor.chain().focus().toggleStrike().run()}
             >
@@ -188,10 +230,21 @@ export function EditorBubbleMenu({ editor }: EditorBubbleMenuProps) {
               className={`mote-bubble-btn ${marks.code ? 'is-active' : ''}`}
               aria-label="行内代码"
               aria-pressed={marks.code}
+              title="行内代码"
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => editor.chain().focus().toggleCode().run()}
             >
               <Code size={14} strokeWidth={2} />
+            </button>
+            <button
+              type="button"
+              className="mote-bubble-btn"
+              aria-label="转为行内公式"
+              title="转为行内公式 (∑)"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={convertSelectionToInlineMath}
+            >
+              <Sigma size={14} strokeWidth={2} />
             </button>
 
             <span className="mote-bubble-sep" aria-hidden="true" />
@@ -201,6 +254,7 @@ export function EditorBubbleMenu({ editor }: EditorBubbleMenuProps) {
               className={`mote-bubble-btn ${marks.link ? 'is-active' : ''}`}
               aria-label="链接"
               aria-pressed={marks.link}
+              title="添加链接"
               onMouseDown={(e) => e.preventDefault()}
               onClick={openLinkInput}
             >
@@ -209,50 +263,112 @@ export function EditorBubbleMenu({ editor }: EditorBubbleMenuProps) {
 
             <button
               type="button"
-              className={`mote-bubble-btn ${marks.highlight || highlightOpen ? 'is-active' : ''}`}
-              aria-label="荧光高亮"
-              aria-expanded={highlightOpen}
+              className={`mote-bubble-btn mote-bubble-color-trigger ${
+                hasColorOrHighlight || colorPanelOpen ? 'is-active' : ''
+              }`}
+              aria-label="文字颜色与高亮"
+              aria-expanded={colorPanelOpen}
+              title="文字颜色与高亮"
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => setHighlightOpen((v) => !v)}
+              onClick={() => setColorPanelOpen((v) => !v)}
             >
-              <Highlighter size={14} strokeWidth={2} />
+              <span
+                className="mote-bubble-color-letter"
+                style={{
+                  color: marks.textColor || undefined,
+                  backgroundColor: marks.highlight && marks.highlightColor ? marks.highlightColor : undefined,
+                }}
+              >
+                A
+              </span>
+              <ChevronDown size={11} strokeWidth={2.2} className="mote-bubble-color-caret" />
             </button>
           </div>
         )}
 
-        {highlightOpen && !linkMode && (
-          <div className="mote-bubble-swatches" role="group" aria-label="选择高亮颜色">
-            {HIGHLIGHT_SWATCHES.map((swatch) => {
-              const isSelected = marks.highlight && marks.highlightColor === swatch.color;
-              return (
+        {colorPanelOpen && !linkMode && (
+          <div className="mote-bubble-color-popover" role="dialog" aria-label="文字颜色与背景高亮">
+            <div className="mote-bubble-color-section">
+              <div className="mote-bubble-color-label">文字颜色</div>
+              <div className="mote-bubble-color-grid" role="group" aria-label="选择文字颜色">
+                {TEXT_COLOR_SWATCHES.map((swatch) => {
+                  const isDefault = swatch.color === '';
+                  const isSelected = isDefault
+                    ? !marks.textColor
+                    : marks.textColor.toLowerCase() === swatch.color.toLowerCase();
+                  return (
+                    <button
+                      key={swatch.name}
+                      type="button"
+                      className={`mote-bubble-ink-btn ${isSelected ? 'is-active' : ''}`}
+                      title={`文字：${swatch.label}`}
+                      aria-label={`文字颜色 ${swatch.label}`}
+                      aria-pressed={isSelected}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        if (isDefault) {
+                          editor.chain().focus().unsetColor().run();
+                        } else {
+                          editor.chain().focus().setColor(swatch.color).run();
+                        }
+                        setColorPanelOpen(false);
+                      }}
+                    >
+                      <span
+                        className="mote-bubble-ink-chip"
+                        style={swatch.color ? { color: swatch.color } : undefined}
+                      >
+                        A
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="mote-bubble-color-section">
+              <div className="mote-bubble-color-label">背景高亮</div>
+              <div className="mote-bubble-highlight-row" role="group" aria-label="选择高亮颜色">
+                {HIGHLIGHT_SWATCHES.map((swatch) => {
+                  const isSelected =
+                    marks.highlight &&
+                    marks.highlightColor.toLowerCase() === swatch.color.toLowerCase();
+                  return (
+                    <button
+                      key={swatch.name}
+                      type="button"
+                      className={`mote-bubble-bg-btn ${isSelected ? 'is-active' : ''}`}
+                      style={{ backgroundColor: swatch.color }}
+                      title={`背景：${swatch.label}`}
+                      aria-label={`背景高亮 ${swatch.label}`}
+                      aria-pressed={isSelected}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        editor.chain().focus().toggleHighlight({ color: swatch.color }).run();
+                        setColorPanelOpen(false);
+                      }}
+                    >
+                      <span className="mote-bubble-bg-letter" aria-hidden="true">
+                        A
+                      </span>
+                    </button>
+                  );
+                })}
                 <button
-                  key={swatch.name}
                   type="button"
-                  className={`mote-bubble-swatch ${isSelected ? 'is-active' : ''}`}
-                  style={{ backgroundColor: swatch.color }}
-                  title={swatch.label}
-                  aria-label={swatch.label}
+                  className="mote-bubble-bg-clear"
+                  title="清除高亮"
+                  aria-label="清除高亮"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => {
-                    editor.chain().focus().toggleHighlight({ color: swatch.color }).run();
-                    setHighlightOpen(false);
+                    editor.chain().focus().unsetHighlight().run();
+                    setColorPanelOpen(false);
                   }}
-                />
-              );
-            })}
-            <button
-              type="button"
-              className="mote-bubble-swatch-clear"
-              title="清除高亮"
-              aria-label="清除高亮"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                editor.chain().focus().unsetHighlight().run();
-                setHighlightOpen(false);
-              }}
-            >
-              <X size={12} />
-            </button>
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </div>

@@ -13,41 +13,60 @@ import {
   Heading1,
   Heading2,
   Heading3,
+  Heading4,
   ImagePlus,
+  LayoutTemplate,
   Lightbulb,
   List,
+  ListCollapse,
   ListOrdered,
   Minus,
   Paperclip,
   Pilcrow,
   Quote,
+  Sigma,
   Table2,
+  Workflow,
 } from 'lucide-react';
 import {
   SlashMenuList,
   type SlashMenuItem,
   type SlashMenuListHandle,
 } from '../components/SlashMenu';
-import type { SlashCommandEvent } from '../types';
+import type { EditorTemplateSummary, SlashCommandEvent } from '../types';
 import { getImeGuardStorage, isEditorComposing } from './imeGuard';
+import { insertBlockMath, insertInlineMath } from './math';
+import { setToggleBlock, setToggleHeading } from './toggleHeading';
 
 export interface SlashCommandExtensionOptions {
   getNoteId: () => string;
   getOnSlashCommand: () => ((event: SlashCommandEvent) => void) | undefined;
   getOnPickFile: () => ((accept: 'image' | 'any') => void) | undefined;
+  getTemplates?: () => EditorTemplateSummary[] | undefined;
+  getOnApplyTemplate?: () => ((templateId: string) => void) | undefined;
 }
 
-export function buildSlashMenuItems(
-  deps: {
-    getNoteId: () => string;
-    getOnSlashCommand: () => ((event: SlashCommandEvent) => void) | undefined;
-    getOnPickFile: () => ((accept: 'image' | 'any') => void) | undefined;
-  },
-): SlashMenuItem[] {
+const DEFAULT_MERMAID_SNIPPET = 'flowchart LR\n  A[开始] --> B[处理]\n  B --> C[完成]';
+
+export function buildSlashMenuItems(deps: SlashCommandExtensionOptions): SlashMenuItem[] {
   const clearSlash = (editor: Editor, range: Range) =>
     editor.chain().focus().deleteRange(range);
 
-  return [
+  const items: SlashMenuItem[] = [
+    // ---- 基础块 ----
+    {
+      id: 'paragraph',
+      title: '正文',
+      description: '普通文本段落',
+      group: '基础块',
+      primaryPinyin: ['zw', 'p'],
+      pinyin: ['zw', 'dl', 'zhengwen', 'duanluo'],
+      keywords: ['paragraph', 'text', 'normal', '正文', '段落'],
+      icon: Pilcrow,
+      action: ({ editor, range }) => {
+        clearSlash(editor, range).setParagraph().run();
+      },
+    },
     {
       id: 'heading1',
       title: '一级标题',
@@ -57,6 +76,8 @@ export function buildSlashMenuItems(
       pinyin: ['bt', 'bt1', 'yjbt', 'biaoti'],
       keywords: ['heading', 'h1', 'title', '标题', '一级标题'],
       shortcut: '#',
+      previewText: 'H1',
+      previewTone: 'heading',
       icon: Heading1,
       action: ({ editor, range }) => {
         clearSlash(editor, range).setNode('heading', { level: 1 }).run();
@@ -67,10 +88,12 @@ export function buildSlashMenuItems(
       title: '二级标题',
       description: '中号小节标题',
       group: '基础块',
-      primaryPinyin: ['bt', 'bt2', 'h2'],
+      primaryPinyin: ['bt2', 'h2'],
       pinyin: ['bt', 'bt2', 'ejbt', 'biaoti'],
       keywords: ['heading', 'h2', 'subtitle', '标题', '二级标题'],
       shortcut: '##',
+      previewText: 'H2',
+      previewTone: 'heading',
       icon: Heading2,
       action: ({ editor, range }) => {
         clearSlash(editor, range).setNode('heading', { level: 2 }).run();
@@ -81,13 +104,31 @@ export function buildSlashMenuItems(
       title: '三级标题',
       description: '小号子标题',
       group: '基础块',
-      primaryPinyin: ['bt', 'bt3', 'h3'],
+      primaryPinyin: ['bt3', 'h3'],
       pinyin: ['bt', 'bt3', 'sjbt', 'biaoti'],
       keywords: ['heading', 'h3', '标题', '三级标题'],
       shortcut: '###',
+      previewText: 'H3',
+      previewTone: 'heading',
       icon: Heading3,
       action: ({ editor, range }) => {
         clearSlash(editor, range).setNode('heading', { level: 3 }).run();
+      },
+    },
+    {
+      id: 'heading4',
+      title: '四级标题',
+      description: '紧凑层级小标题',
+      group: '基础块',
+      primaryPinyin: ['bt4', 'h4'],
+      pinyin: ['bt', 'bt4', 'sjbt', 'sijibiaoti', 'biaoti'],
+      keywords: ['heading', 'h4', '标题', '四级标题'],
+      shortcut: '####',
+      previewText: 'H4',
+      previewTone: 'heading',
+      icon: Heading4,
+      action: ({ editor, range }) => {
+        clearSlash(editor, range).setNode('heading', { level: 4 }).run();
       },
     },
     {
@@ -133,34 +174,6 @@ export function buildSlashMenuItems(
       },
     },
     {
-      id: 'callout',
-      title: '提示块 Callout',
-      description: '带图标与柔和底色的高亮卡片',
-      group: '基础块',
-      primaryPinyin: ['ts', 'callout'],
-      pinyin: ['ts', 'tsk', 'gl', 'glk', 'tishi'],
-      keywords: ['callout', 'tip', 'info', 'warn', 'alert', 'note', '提示', '提示块', '高亮块'],
-      shortcut: ':::',
-      icon: Lightbulb,
-      action: ({ editor, range }) => {
-        clearSlash(editor, range).wrapIn('callout', { variant: 'info', emoji: '💡' }).run();
-      },
-    },
-    {
-      id: 'codeBlock',
-      title: '代码块',
-      description: '支持语法高亮与一键复制',
-      group: '基础块',
-      primaryPinyin: ['dm', 'code'],
-      pinyin: ['dm', 'dmk', 'daima'],
-      keywords: ['code', 'codeblock', 'pre', 'snippet', '代码', '代码块'],
-      shortcut: '```',
-      icon: Code2,
-      action: ({ editor, range }) => {
-        clearSlash(editor, range).setCodeBlock().run();
-      },
-    },
-    {
       id: 'blockquote',
       title: '引用',
       description: '摘录或补充说明',
@@ -174,17 +187,189 @@ export function buildSlashMenuItems(
         clearSlash(editor, range).toggleBlockquote().run();
       },
     },
+
+    // ---- 折叠标题 ----
     {
-      id: 'paragraph',
-      title: '正文',
-      description: '普通文本段落',
-      group: '基础块',
-      primaryPinyin: ['zw', 'p'],
-      pinyin: ['zw', 'dl', 'zhengwen'],
-      keywords: ['paragraph', 'text', 'normal', '正文', '段落'],
-      icon: Pilcrow,
+      id: 'toggleHeading1',
+      title: '折叠一级标题',
+      description: '可展开收起的一级大标题',
+      group: '折叠标题',
+      primaryPinyin: ['th1', 'zdbt', 'zdbt1'],
+      pinyin: ['zdbt', 'zdbt1', 'zd1', 'zhedie', 'zhediebiaoti'],
+      keywords: ['toggle', 'toggle heading', 'th1', 'h1', '折叠', '折叠标题', '折叠一级标题'],
+      shortcut: '>#',
+      previewText: '▸H1',
+      previewTone: 'toggle',
+      icon: ListCollapse,
       action: ({ editor, range }) => {
-        clearSlash(editor, range).setParagraph().run();
+        clearSlash(editor, range).run();
+        setToggleHeading(editor, 1);
+      },
+    },
+    {
+      id: 'toggleHeading2',
+      title: '折叠二级标题',
+      description: '可展开收起的二级小节标题',
+      group: '折叠标题',
+      primaryPinyin: ['th2', 'zdbt2'],
+      pinyin: ['zdbt', 'zdbt2', 'zd2', 'zhedie', 'zhediebiaoti'],
+      keywords: ['toggle', 'toggle heading', 'th2', 'h2', '折叠', '折叠标题', '折叠二级标题'],
+      shortcut: '>##',
+      previewText: '▸H2',
+      previewTone: 'toggle',
+      icon: ListCollapse,
+      action: ({ editor, range }) => {
+        clearSlash(editor, range).run();
+        setToggleHeading(editor, 2);
+      },
+    },
+    {
+      id: 'toggleHeading3',
+      title: '折叠三级标题',
+      description: '可展开收起的三级子标题',
+      group: '折叠标题',
+      primaryPinyin: ['th3', 'zdbt3'],
+      pinyin: ['zdbt', 'zdbt3', 'zd3', 'zhedie', 'zhediebiaoti'],
+      keywords: ['toggle', 'toggle heading', 'th3', 'h3', '折叠', '折叠标题', '折叠三级标题'],
+      shortcut: '>###',
+      previewText: '▸H3',
+      previewTone: 'toggle',
+      icon: ListCollapse,
+      action: ({ editor, range }) => {
+        clearSlash(editor, range).run();
+        setToggleHeading(editor, 3);
+      },
+    },
+    {
+      id: 'toggleHeading4',
+      title: '折叠四级标题',
+      description: '可展开收起的四级紧凑标题',
+      group: '折叠标题',
+      primaryPinyin: ['th4', 'zdbt4'],
+      pinyin: ['zdbt', 'zdbt4', 'zd4', 'zhedie', 'zhediebiaoti'],
+      keywords: ['toggle', 'toggle heading', 'th4', 'h4', '折叠', '折叠标题', '折叠四级标题'],
+      shortcut: '>####',
+      previewText: '▸H4',
+      previewTone: 'toggle',
+      icon: ListCollapse,
+      action: ({ editor, range }) => {
+        clearSlash(editor, range).run();
+        setToggleHeading(editor, 4);
+      },
+    },
+    {
+      id: 'toggleBlock',
+      title: '折叠列表',
+      description: '可嵌套任意块的折叠分组',
+      group: '折叠标题',
+      primaryPinyin: ['toggle', 'zdlb', 'zd'],
+      pinyin: ['zd', 'zdlb', 'zdk', 'zhedie', 'zhedieliebiao'],
+      keywords: ['toggle', 'collapse', 'details', 'accordion', '折叠', '折叠列表', '折叠块'],
+      shortcut: '>>',
+      previewText: '▸',
+      previewTone: 'toggle',
+      icon: ListCollapse,
+      action: ({ editor, range }) => {
+        clearSlash(editor, range).run();
+        setToggleBlock(editor);
+      },
+    },
+
+    // ---- 公式与图表 ----
+    {
+      id: 'inlineMath',
+      title: '行内公式',
+      description: '嵌入段落中的 KaTeX 数学公式',
+      group: '公式与图表',
+      primaryPinyin: ['gs', 'hngs', 'latex', 'math'],
+      pinyin: ['gs', 'hngs', 'sx', 'gongshi', 'hangnei', 'shuxue'],
+      keywords: ['math', 'latex', 'katex', 'inline', 'formula', '公式', '行内公式', '数学'],
+      shortcut: '$x$',
+      previewText: '∑',
+      previewTone: 'math',
+      icon: Sigma,
+      action: ({ editor, range }) => {
+        clearSlash(editor, range).run();
+        insertInlineMath(editor, '', { openEditor: true });
+      },
+    },
+    {
+      id: 'blockMath',
+      title: '块级公式',
+      description: '独立居中渲染的 LaTeX 公式块',
+      group: '公式与图表',
+      primaryPinyin: ['kjs', 'kjgs', 'blockmath'],
+      pinyin: ['kjs', 'kjgs', 'gs', 'kuaigongshi', 'gongshi', 'shuxue'],
+      keywords: ['math', 'latex', 'katex', 'block', 'equation', 'formula', '公式', '块级公式', '行级公式'],
+      shortcut: '$$',
+      previewText: '∫x',
+      previewTone: 'math',
+      icon: Sigma,
+      action: ({ editor, range }) => {
+        clearSlash(editor, range).run();
+        insertBlockMath(editor, '', { openEditor: true });
+      },
+    },
+    {
+      id: 'mermaid',
+      title: 'Mermaid 图表',
+      description: '流程图、时序图与架构图实时预览',
+      group: '公式与图表',
+      primaryPinyin: ['mermaid', 'lct', 'mmd'],
+      pinyin: ['lct', 'tb', 'jgt', 'sxt', 'liuchengtu', 'tubiao'],
+      keywords: [
+        'mermaid',
+        'diagram',
+        'flowchart',
+        'sequence',
+        'chart',
+        'graph',
+        '图表',
+        '流程图',
+        '时序图',
+        '架构图',
+      ],
+      shortcut: '```mmd',
+      previewTone: 'diagram',
+      icon: Workflow,
+      action: ({ editor, range }) => {
+        clearSlash(editor, range)
+          .insertContent({
+            type: 'codeBlock',
+            attrs: { language: 'mermaid' },
+            content: [{ type: 'text', text: DEFAULT_MERMAID_SNIPPET }],
+          })
+          .run();
+      },
+    },
+
+    // ---- 媒体与高级 ----
+    {
+      id: 'codeBlock',
+      title: '代码块',
+      description: '支持语法高亮、Mermaid 与一键复制',
+      group: '媒体与高级',
+      primaryPinyin: ['dm', 'code'],
+      pinyin: ['dm', 'dmk', 'daima'],
+      keywords: ['code', 'codeblock', 'pre', 'snippet', '代码', '代码块'],
+      shortcut: '```',
+      icon: Code2,
+      action: ({ editor, range }) => {
+        clearSlash(editor, range).setCodeBlock().run();
+      },
+    },
+    {
+      id: 'callout',
+      title: '提示块 Callout',
+      description: '带图标与柔和底色的高亮卡片',
+      group: '媒体与高级',
+      primaryPinyin: ['ts', 'callout'],
+      pinyin: ['ts', 'tsk', 'gl', 'glk', 'tishi'],
+      keywords: ['callout', 'tip', 'info', 'warn', 'alert', 'note', '提示', '提示块', '高亮块'],
+      shortcut: ':::',
+      icon: Lightbulb,
+      action: ({ editor, range }) => {
+        clearSlash(editor, range).wrapIn('callout', { variant: 'info', emoji: '💡' }).run();
       },
     },
     {
@@ -198,20 +383,6 @@ export function buildSlashMenuItems(
       icon: Table2,
       action: ({ editor, range }) => {
         clearSlash(editor, range).insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run();
-      },
-    },
-    {
-      id: 'horizontalRule',
-      title: '分割线',
-      description: '分隔不同段落主题',
-      group: '媒体与高级',
-      primaryPinyin: ['fgx', 'hr'],
-      pinyin: ['fgx', 'fg', 'fengexian'],
-      keywords: ['divider', 'hr', 'line', 'rule', '分割线', '分隔线'],
-      shortcut: '---',
-      icon: Minus,
-      action: ({ editor, range }) => {
-        clearSlash(editor, range).setHorizontalRule().run();
       },
     },
     {
@@ -243,10 +414,26 @@ export function buildSlashMenuItems(
       },
     },
     {
+      id: 'horizontalRule',
+      title: '分割线',
+      description: '分隔不同段落主题',
+      group: '媒体与高级',
+      primaryPinyin: ['fgx', 'hr'],
+      pinyin: ['fgx', 'fg', 'fengexian'],
+      keywords: ['divider', 'hr', 'line', 'rule', '分割线', '分隔线'],
+      shortcut: '---',
+      icon: Minus,
+      action: ({ editor, range }) => {
+        clearSlash(editor, range).setHorizontalRule().run();
+      },
+    },
+
+    // ---- 操作 ----
+    {
       id: 'moveToFolder',
       title: '移入目录',
       description: '将当前笔记归入指定目录',
-      group: '笔记归类',
+      group: '操作',
       primaryPinyin: ['f', 'ml'],
       pinyin: ['f', 'ml', 'yrml', 'mulu'],
       keywords: ['folder', 'move', 'directory', '目录', '移入目录', '文件夹'],
@@ -265,11 +452,11 @@ export function buildSlashMenuItems(
       id: 'moveToDatabase',
       title: '移入数据表',
       description: '将当前笔记加入数据表视图',
-      group: '笔记归类',
-      primaryPinyin: ['f', 'sjb'],
+      group: '操作',
+      primaryPinyin: ['sjb'],
       pinyin: ['f', 'sjb', 'yrsjb', 'shujubiao'],
       keywords: ['database', 'table', 'move', '数据表', '移入数据表'],
-      shortcut: '/f',
+      shortcut: '/sjb',
       icon: Database,
       action: ({ editor, range, query }) => {
         clearSlash(editor, range).run();
@@ -284,7 +471,7 @@ export function buildSlashMenuItems(
       id: 'addTag',
       title: '添加标签',
       description: '为当前笔记添加 #标签',
-      group: '笔记归类',
+      group: '操作',
       primaryPinyin: ['bq', 'tag'],
       pinyin: ['bq', 'tjbq', 'biaoqian'],
       keywords: ['tag', 'label', '标签', '添加标签'],
@@ -300,6 +487,31 @@ export function buildSlashMenuItems(
       },
     },
   ];
+
+  const templates = deps.getTemplates?.();
+  const onApplyTemplate = deps.getOnApplyTemplate?.();
+  if (templates && templates.length > 0 && onApplyTemplate) {
+    for (const tpl of templates) {
+      items.push({
+        id: `template:${tpl.id}`,
+        title: `应用模板：${tpl.name}`,
+        description: tpl.description || '套用此模板结构',
+        group: '操作',
+        primaryPinyin: ['mb', 'template'],
+        pinyin: ['mb', 'moban', 'yy', 'template'],
+        keywords: ['template', 'tpl', '模板', tpl.name, tpl.description ?? ''].filter(Boolean),
+        previewText: tpl.icon || undefined,
+        previewTone: 'template',
+        icon: LayoutTemplate,
+        action: ({ editor, range }) => {
+          clearSlash(editor, range).run();
+          deps.getOnApplyTemplate?.()?.(tpl.id);
+        },
+      });
+    }
+  }
+
+  return items;
 }
 
 export function filterSlashMenuItems(items: SlashMenuItem[], rawQuery: string): SlashMenuItem[] {
@@ -348,16 +560,21 @@ export const SlashCommand = Extension.create<SlashCommandExtensionOptions>({
       getNoteId: () => '',
       getOnSlashCommand: () => undefined,
       getOnPickFile: () => undefined,
+      getTemplates: () => undefined,
+      getOnApplyTemplate: () => undefined,
     };
   },
 
   addProseMirrorPlugins() {
     const extension = this;
-    const allItems = buildSlashMenuItems({
-      getNoteId: () => extension.options.getNoteId(),
-      getOnSlashCommand: () => extension.options.getOnSlashCommand(),
-      getOnPickFile: () => extension.options.getOnPickFile(),
-    });
+    const getItems = () =>
+      buildSlashMenuItems({
+        getNoteId: () => extension.options.getNoteId(),
+        getOnSlashCommand: () => extension.options.getOnSlashCommand(),
+        getOnPickFile: () => extension.options.getOnPickFile(),
+        getTemplates: () => extension.options.getTemplates?.(),
+        getOnApplyTemplate: () => extension.options.getOnApplyTemplate?.(),
+      });
 
     return [
       Suggestion<SlashMenuItem, SlashMenuItem>({
@@ -368,6 +585,9 @@ export const SlashCommand = Extension.create<SlashCommandExtensionOptions>({
         allowedPrefixes: [' ', '\u00a0'],
         startOfLine: false,
         decorationClass: 'mote-slash-trigger',
+        placement: 'bottom-start',
+        flip: true,
+        dismissOnOutsideClick: true,
         allow: ({ editor, state, range }) => {
           if (!editor.isEditable) return false;
           if (isEditorComposing(editor)) return false;
@@ -382,7 +602,7 @@ export const SlashCommand = Extension.create<SlashCommandExtensionOptions>({
           if (isEditorComposing(editor)) return false;
           return true;
         },
-        items: ({ query }) => filterSlashMenuItems(allItems, query),
+        items: ({ query }) => filterSlashMenuItems(getItems(), query),
         command: ({ editor, range, props }) => {
           props.action({ editor, range, query: '' });
         },
@@ -429,7 +649,16 @@ export const SlashCommand = Extension.create<SlashCommandExtensionOptions>({
               });
 
               try {
-                unmountPopup = props.mount(renderer.element);
+                unmountPopup = props.mount(renderer.element, {
+                  onPosition: ({ x, y, placement, strategy }) => {
+                    if (!renderer) return;
+                    const el = renderer.element;
+                    el.style.position = strategy;
+                    el.style.left = `${Math.round(x)}px`;
+                    el.style.top = `${Math.round(y)}px`;
+                    el.setAttribute('data-placement', placement);
+                  },
+                });
               } catch {
                 // Safe fallback for jsdom or detached containers
                 document.body.appendChild(renderer.element);
