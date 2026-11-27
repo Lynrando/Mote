@@ -1,5 +1,4 @@
-import type * as Y from 'yjs';
-import type { RemoteUpdateQueue } from '../sync/yjsManager';
+import type { JSONContent } from '@tiptap/react';
 
 export interface EditorProjectionUpdate {
   title?: string;
@@ -7,6 +6,10 @@ export interface EditorProjectionUpdate {
   excerpt: string;
   cover_blob_hash: string;
   blob_hashes: string[];
+}
+
+export interface EditorContentChange extends EditorProjectionUpdate {
+  content_json: JSONContent;
 }
 
 export interface UploadedBlobInfo {
@@ -24,32 +27,29 @@ export interface SlashCommandEvent {
   noteId: string;
 }
 
-/**
- * Stable Wave 2 interface contract for the rich-text block editor (`editor-dev` & `app-ui-dev`).
- */
 export interface NoteEditorProps {
-  /** Active note UUIDv7. */
+  /** Active note ID. */
   noteId: string;
-  /** Per-note Y.Doc hydrated lazily by YjsManager (`ydoc.getXmlFragment('content')`). */
-  ydoc: Y.Doc;
-  /** Called whenever editor content updates so YjsManager can attach accurate projection metadata. */
+  /** Native Tiptap ProseMirror JSON content loaded from the local Go server. */
+  initialContent?: JSONContent | null;
+  /** External content pushed by CLI / MCP / QuickNote via SSE (applied safely when not composing). */
+  externalContent?: JSONContent | null;
+  /** Monotonically incremented when externalContent updates from outside this editor instance. */
+  externalVersion?: number;
+  /** Fired when document content changes (native JSON + projection metadata). */
+  onContentChange?: (change: EditorContentChange) => void;
+  /** Optional projection-only callback (alias/convenience). */
   onProjectionUpdate?: (projection: EditorProjectionUpdate) => void;
-  /** Uploads/persists a pasted or dropped image/file into local CAS BlobStore with 0ms ObjectURL preview. */
+  /** Uploads a pasted or dropped image/file via POST /api/v1/blobs. */
   onUploadBlob?: (file: File | Blob) => Promise<UploadedBlobInfo>;
-  /** Resolves a CAS SHA-256 hash into a displayable ObjectURL (local IDB or remote fetch). */
+  /** Resolves a CAS SHA-256 hash into a displayable URL (e.g. /api/v1/blobs/<sha>?thumb=w800). */
   resolveBlobUrl?: (
     sha256: string,
     opts?: { thumb?: 'w400' | 'w800' },
   ) => Promise<string | null>;
-  /**
-   * IME-safe remote update buffer queue:
-   * Editor MUST call `remoteUpdateQueue.pause()` on `compositionstart`
-   * and `remoteUpdateQueue.resume()` on `compositionend`.
-   */
-  remoteUpdateQueue?: RemoteUpdateQueue;
-  /** Compact mode for Inbox quick-capture composer vs full document canvas. */
+  /** Compact mode vs full document paper canvas. */
   compact?: boolean;
-  /** Automatically focus the editor upon mount. */
+  /** Automatically focus the editor upon mount without stealing focus from active inputs. */
   autoFocus?: boolean;
   /** Read-only mode (e.g. Trash preview). */
   readOnly?: boolean;
@@ -57,11 +57,11 @@ export interface NoteEditorProps {
   placeholder?: string;
   /** Optional wrapper CSS class name. */
   className?: string;
-  /** Hook for app-level slash commands (e.g. `/db` move to database, `/tag`). */
+  /** Hook for app-level slash commands (e.g. /folder, /database, /tag). */
   onSlashCommand?: (event: SlashCommandEvent) => void;
-  /** Fired on Cmd/Ctrl+Enter in compact quick-capture mode. */
+  /** Fired on Cmd/Ctrl+Enter in compact mode. */
   onSubmitShortcut?: () => void;
-  /** Fired on Escape when no popup menu is open. */
+  /** Fired on Escape when no popup menu is open and IME is not composing. */
   onEscape?: () => void;
   /** Fired when editor focus changes. */
   onFocusChange?: (focused: boolean) => void;

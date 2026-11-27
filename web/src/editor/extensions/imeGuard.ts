@@ -1,7 +1,6 @@
 import { Extension, type Editor } from '@tiptap/react';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { SuggestionPluginKey } from '@tiptap/suggestion';
-import type { RemoteUpdateQueue } from '../../sync/yjsManager';
 import { docToMarkdown } from '../markdown';
 
 export interface ImeGuardStorage {
@@ -13,7 +12,6 @@ export interface ImeGuardStorage {
 }
 
 export interface ImeGuardOptions {
-  getRemoteUpdateQueue: () => RemoteUpdateQueue | undefined;
   getOnComposingChange: () => ((composing: boolean) => void) | undefined;
   getOnSubmitShortcut: () => (() => void) | undefined;
   getOnEscape: () => (() => void) | undefined;
@@ -47,7 +45,6 @@ export const MoteImeGuard = Extension.create<ImeGuardOptions, ImeGuardStorage>({
 
   addOptions() {
     return {
-      getRemoteUpdateQueue: () => undefined,
       getOnComposingChange: () => undefined,
       getOnSubmitShortcut: () => undefined,
       getOnEscape: () => undefined,
@@ -71,7 +68,7 @@ export const MoteImeGuard = Extension.create<ImeGuardOptions, ImeGuardStorage>({
         const markdown = docToMarkdown(this.editor.state.doc);
         if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
           void navigator.clipboard.writeText(markdown).catch(() => {
-            // Clipboard may be unavailable in non-secure contexts; callback still fires
+            // Clipboard may be unavailable in restricted contexts; callback still fires
           });
         }
         this.options.getOnCopyMarkdown()?.(markdown);
@@ -79,7 +76,6 @@ export const MoteImeGuard = Extension.create<ImeGuardOptions, ImeGuardStorage>({
       },
       'Mod-Enter': () => {
         if (isEditorComposing(this.editor)) return false;
-        // Let MoteCodeBlock handle Cmd/Ctrl+Enter to smoothly exit code blocks
         if (this.editor.isActive('codeBlock')) return false;
         if (!this.options.getIsCompact()) return false;
         const onSubmit = this.options.getOnSubmitShortcut();
@@ -110,7 +106,6 @@ export const MoteImeGuard = Extension.create<ImeGuardOptions, ImeGuardStorage>({
       compositionGeneration += 1;
       if (!extension.storage.composing) {
         extension.storage.composing = true;
-        extension.options.getRemoteUpdateQueue()?.pause();
         extension.options.getOnComposingChange()?.(true);
       }
     };
@@ -121,7 +116,6 @@ export const MoteImeGuard = Extension.create<ImeGuardOptions, ImeGuardStorage>({
         if (currentGen !== compositionGeneration) return;
         if (!extension.storage.composing) return;
         extension.storage.composing = false;
-        extension.options.getRemoteUpdateQueue()?.resume();
         extension.options.getOnComposingChange()?.(false);
       });
     };
@@ -145,7 +139,6 @@ export const MoteImeGuard = Extension.create<ImeGuardOptions, ImeGuardStorage>({
               handleCompositionEnd();
               return false;
             },
-            // Guard internal DragHandle drops from triggering Tiptap PasteRules (#8585)
             drop: (view) => {
               if (extension.storage.isInternalDragging || view.dragging) {
                 return false;
@@ -153,16 +146,12 @@ export const MoteImeGuard = Extension.create<ImeGuardOptions, ImeGuardStorage>({
               return false;
             },
           },
-          // Suppress ProseMirror/Tiptap textInput-driven InputRules if composition flag is still active
-          handleTextInput: () => {
-            return false;
-          },
+          handleTextInput: () => false,
         },
         view: () => ({
           destroy: () => {
             if (extension.storage.composing) {
               extension.storage.composing = false;
-              extension.options.getRemoteUpdateQueue()?.resume();
               extension.options.getOnComposingChange()?.(false);
             }
           },

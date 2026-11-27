@@ -1,13 +1,15 @@
 import { Plus, Star, Trash2, X } from 'lucide-react';
 import { useState } from 'react';
-import { generateUUIDv7, orderAtEnd } from '../core';
 import {
+  getActivePropertyOptions,
+  orderAtEnd,
   parsePropertyConfig,
+  randomId,
   type PropertyConfig,
   type PropertyDefinitionRecord,
   type PropertyOption,
   type PropertyType,
-} from '../db';
+} from '../core';
 import { useMote } from '../hooks/moteContext';
 import { OPTION_COLORS, PROPERTY_TYPE_LABELS, getOptionBadgeClass } from './ui/utils';
 
@@ -39,8 +41,7 @@ export function PropertySchemaModal({
   onClose,
   onCreated,
 }: PropertySchemaModalProps) {
-  const { services } = useMote();
-  const { repo } = services;
+  const { api, refreshWorkspace } = useMote();
 
   const [newName, setNewName] = useState('');
   const [newKind, setNewKind] = useState<CreatePropertyKind>('select');
@@ -64,9 +65,8 @@ export function PropertySchemaModal({
         .filter(Boolean);
       const options: Record<string, PropertyOption> = {};
       const orders: string[] = [];
-      const hlc = await repo.tickHlc();
       labels.forEach((lbl, idx) => {
-        const id = generateUUIDv7();
+        const id = randomId();
         const ord = orderAtEnd(orders);
         orders.push(ord);
         options[id] = {
@@ -74,19 +74,18 @@ export function PropertySchemaModal({
           label: lbl,
           color: OPTION_COLORS[idx % OPTION_COLORS.length]!,
           order: ord,
-          updated_hlc: hlc,
-          deleted_hlc: null,
         };
       });
       config.options = options;
     }
 
-    const created = await repo.createPropertyDefinition({
+    const created = await api.createProperty({
       database_id: databaseId,
       name: trimmed,
       type: realType,
       config,
     });
+    await refreshWorkspace();
     setNewName('');
     setInitialOptionsText('');
     onCreated?.(created);
@@ -98,19 +97,17 @@ export function PropertySchemaModal({
     const cfg = parsePropertyConfig(prop.config_json);
     const options = { ...(cfg.options ?? {}) };
     const existingOrders = Object.values(options).map((o) => o.order);
-    const id = generateUUIDv7();
-    const hlc = await repo.tickHlc();
+    const id = randomId();
     options[id] = {
       id,
       label: trimmed,
       color: OPTION_COLORS[Object.keys(options).length % OPTION_COLORS.length]!,
       order: orderAtEnd(existingOrders),
-      updated_hlc: hlc,
-      deleted_hlc: null,
     };
-    await repo.updatePropertyDefinition(prop.id, {
+    await api.patchProperty(prop.id, {
       config: { ...cfg, options },
     });
+    await refreshWorkspace();
     setOptionInput('');
     setAddingOptionFor(null);
   };
@@ -118,39 +115,36 @@ export function PropertySchemaModal({
   const handleDeleteOption = async (prop: PropertyDefinitionRecord, optId: string) => {
     const cfg = parsePropertyConfig(prop.config_json);
     const options = { ...(cfg.options ?? {}) };
-    const target = options[optId];
-    if (!target) return;
-    const hlc = await repo.tickHlc();
-    options[optId] = { ...target, deleted_hlc: hlc, updated_hlc: hlc };
-    await repo.updatePropertyDefinition(prop.id, {
+    delete options[optId];
+    await api.patchProperty(prop.id, {
       config: { ...cfg, options },
     });
+    await refreshWorkspace();
   };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/25 backdrop-blur-[1px] sm:items-center"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-[1px]"
       onClick={onClose}
     >
       <div
-        className="flex max-h-[85dvh] w-full max-w-md flex-col rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 shadow-xl sm:rounded-2xl"
+        className="mote-popover flex max-h-[85dvh] w-full max-w-md flex-col rounded-[16px] p-5"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-label={title}
       >
         <div className="mb-4 flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-[var(--text-primary)]">{title}</h3>
+          <h3 className="text-sm font-medium text-[var(--text-primary)]">{title}</h3>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="rounded-[8px] p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Create new property */}
-        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 p-3">
+        <div className="rounded-[12px] bg-[var(--bg-subtle)] p-3">
           <div className="flex flex-wrap gap-2">
             <input
               type="text"
@@ -163,13 +157,13 @@ export function PropertySchemaModal({
                 }
               }}
               placeholder="属性名称（如 状态、评分、截止日期）"
-              className="min-w-[140px] flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-paper)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+              className="min-w-[140px] flex-1 rounded-[10px] bg-[var(--bg-paper)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none mote-frame focus:ring-1 focus:ring-[var(--accent)]"
             />
             <select
               value={newKind}
               onChange={(e) => setNewKind(e.target.value as CreatePropertyKind)}
               aria-label="属性类型"
-              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-paper)] px-2 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+              className="rounded-[10px] bg-[var(--bg-paper)] px-2 py-1.5 text-xs text-[var(--text-primary)] outline-none mote-frame focus:ring-1 focus:ring-[var(--accent)]"
             >
               {CREATE_TYPE_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -184,8 +178,8 @@ export function PropertySchemaModal({
               type="text"
               value={initialOptionsText}
               onChange={(e) => setInitialOptionsText(e.target.value)}
-              placeholder="初始选项（逗号分隔，可选，如：待办, 进行中, 已完成）"
-              className="mt-2 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-paper)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+              placeholder="初始选项（逗号分隔，如：待办, 进行中, 已完成）"
+              className="mt-2 w-full rounded-[10px] bg-[var(--bg-paper)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none mote-frame focus:ring-1 focus:ring-[var(--accent)]"
             />
           )}
 
@@ -194,7 +188,7 @@ export function PropertySchemaModal({
               type="button"
               disabled={!newName.trim()}
               onClick={() => void handleCreate()}
-              className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+              className="inline-flex items-center gap-1 rounded-[10px] bg-[var(--text-primary)] px-3 py-1.5 text-xs font-medium text-[var(--bg-paper)] transition-opacity hover:opacity-88 disabled:opacity-40"
             >
               <Plus className="h-3.5 w-3.5" />
               添加属性
@@ -202,7 +196,6 @@ export function PropertySchemaModal({
           </div>
         </div>
 
-        {/* Existing properties list */}
         <div className="mt-4 flex-1 space-y-2 overflow-y-auto mote-scroll">
           {properties.length === 0 ? (
             <p className="py-6 text-center text-xs text-[var(--text-muted)]">
@@ -212,21 +205,18 @@ export function PropertySchemaModal({
             properties.map((prop) => {
               const cfg = parsePropertyConfig(prop.config_json);
               const isRating = prop.type === 'number' && cfg.display === 'rating';
-              const activeOpts = Object.values(cfg.options ?? {}).filter((o) => !o.deleted_hlc);
+              const activeOpts = getActivePropertyOptions(prop.config_json);
               return (
-                <div
-                  key={prop.id}
-                  className="rounded-xl border border-[var(--border-faint)] bg-[var(--bg-paper)] p-3"
-                >
+                <div key={prop.id} className="rounded-[12px] bg-[var(--bg-paper)] p-3 mote-frame">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-2">
                       <span className="truncate text-sm font-medium text-[var(--text-primary)]">
                         {prop.name}
                       </span>
-                      <span className="inline-flex items-center gap-1 rounded-md bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)]">
+                      <span className="inline-flex items-center gap-1 rounded-[6px] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)]">
                         {isRating ? (
                           <>
-                            <Star className="h-3 w-3 text-amber-400" />
+                            <Star className="h-3 w-3 opacity-70" />
                             评分
                           </>
                         ) : (
@@ -236,8 +226,11 @@ export function PropertySchemaModal({
                     </div>
                     <button
                       type="button"
-                      onClick={() => void repo.softDeletePropertyDefinition(prop.id)}
-                      className="rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-500"
+                      onClick={async () => {
+                        await api.deleteProperty(prop.id);
+                        await refreshWorkspace();
+                      }}
+                      className="rounded-[6px] p-1 text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
                       title="删除属性"
                     >
                       <Trash2 className="h-3.5 w-3.5" />

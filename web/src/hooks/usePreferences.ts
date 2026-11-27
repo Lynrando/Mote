@@ -1,30 +1,41 @@
 import { useCallback, useEffect, useState } from 'react';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
+export type TypographyTheme = 'feishu' | 'craft';
 export type FontSizeOption = 'sm' | 'md' | 'lg';
-export type LineWidthOption = 640 | 720 | 840;
+export type HomeViewMode = 'card' | 'list';
 
 export interface UserPreferences {
   theme: ThemeMode;
+  typography: TypographyTheme;
   fontSize: FontSizeOption;
-  lineWidth: LineWidthOption;
+  widePage: boolean;
   sidebarCollapsed: boolean;
+  sidebarWidth: number;
+  homeViewMode: HomeViewMode;
 }
 
-const STORAGE_KEY = 'mote_prefs_v1';
+const STORAGE_KEY = 'mote_prefs_v2';
 
 const DEFAULT_PREFS: UserPreferences = {
   theme: 'system',
+  typography: 'feishu',
   fontSize: 'md',
-  lineWidth: 720,
+  widePage: false,
   sidebarCollapsed: false,
+  sidebarWidth: 264,
+  homeViewMode: 'card',
 };
 
-const FONT_SIZE_PX: Record<FontSizeOption, string> = {
-  sm: '14.5px',
-  md: '16px',
-  lg: '17.5px',
+const FONT_SIZE_PX: Record<TypographyTheme, Record<FontSizeOption, string>> = {
+  feishu: { sm: '15px', md: '16px', lg: '17.5px' },
+  craft: { sm: '14px', md: '15px', lg: '16.5px' },
 };
+
+export function clampSidebarWidth(w: number): number {
+  if (!Number.isFinite(w)) return DEFAULT_PREFS.sidebarWidth;
+  return Math.max(220, Math.min(420, Math.round(w)));
+}
 
 function loadPreferences(): UserPreferences {
   if (typeof window === 'undefined') return DEFAULT_PREFS;
@@ -33,16 +44,28 @@ function loadPreferences(): UserPreferences {
     if (!raw) return DEFAULT_PREFS;
     const parsed = JSON.parse(raw) as Partial<UserPreferences>;
     return {
-      theme: parsed.theme === 'light' || parsed.theme === 'dark' || parsed.theme === 'system'
-        ? parsed.theme
-        : DEFAULT_PREFS.theme,
-      fontSize: parsed.fontSize === 'sm' || parsed.fontSize === 'md' || parsed.fontSize === 'lg'
-        ? parsed.fontSize
-        : DEFAULT_PREFS.fontSize,
-      lineWidth: parsed.lineWidth === 640 || parsed.lineWidth === 720 || parsed.lineWidth === 840
-        ? parsed.lineWidth
-        : DEFAULT_PREFS.lineWidth,
+      theme:
+        parsed.theme === 'light' || parsed.theme === 'dark' || parsed.theme === 'system'
+          ? parsed.theme
+          : DEFAULT_PREFS.theme,
+      typography:
+        parsed.typography === 'feishu' || parsed.typography === 'craft'
+          ? parsed.typography
+          : DEFAULT_PREFS.typography,
+      fontSize:
+        parsed.fontSize === 'sm' || parsed.fontSize === 'md' || parsed.fontSize === 'lg'
+          ? parsed.fontSize
+          : DEFAULT_PREFS.fontSize,
+      widePage: Boolean(parsed.widePage),
       sidebarCollapsed: Boolean(parsed.sidebarCollapsed),
+      sidebarWidth:
+        typeof parsed.sidebarWidth === 'number'
+          ? clampSidebarWidth(parsed.sidebarWidth)
+          : DEFAULT_PREFS.sidebarWidth,
+      homeViewMode:
+        parsed.homeViewMode === 'card' || parsed.homeViewMode === 'list'
+          ? parsed.homeViewMode
+          : DEFAULT_PREFS.homeViewMode,
     };
   } catch {
     return DEFAULT_PREFS;
@@ -79,28 +102,43 @@ export function usePreferences() {
     const root = document.documentElement;
     if (resolvedTheme === 'dark') {
       root.classList.add('dark');
+      root.classList.remove('light');
       root.style.colorScheme = 'dark';
     } else {
       root.classList.remove('dark');
+      root.classList.add('light');
       root.style.colorScheme = 'light';
     }
-    root.style.setProperty('--editor-font-size', FONT_SIZE_PX[prefs.fontSize]);
-    root.style.setProperty('--editor-max-width', `${prefs.lineWidth}px`);
+
+    root.dataset.typography = prefs.typography;
+    root.style.setProperty('--editor-font-size', FONT_SIZE_PX[prefs.typography][prefs.fontSize]);
+    root.style.setProperty('--editor-max-width', prefs.widePage ? '1120px' : '820px');
 
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.setAttribute('content', resolvedTheme === 'dark' ? '#161618' : '#f7f6f3');
+      metaTheme.setAttribute('content', resolvedTheme === 'dark' ? '#141415' : '#eff0f1');
     }
-  }, [resolvedTheme, prefs.fontSize, prefs.lineWidth]);
+  }, [resolvedTheme, prefs.typography, prefs.fontSize, prefs.widePage]);
+
+  const persist = (next: UserPreferences) => {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
 
   const updatePrefs = useCallback((patch: Partial<UserPreferences>) => {
     setPrefs((prev) => {
-      const next = { ...prev, ...patch };
-      try {
-        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore storage quota / private mode failures
-      }
+      const next: UserPreferences = {
+        ...prev,
+        ...patch,
+        sidebarWidth:
+          patch.sidebarWidth !== undefined
+            ? clampSidebarWidth(patch.sidebarWidth)
+            : prev.sidebarWidth,
+      };
+      persist(next);
       return next;
     });
   }, []);
@@ -108,11 +146,7 @@ export function usePreferences() {
   const toggleSidebar = useCallback(() => {
     setPrefs((prev) => {
       const next = { ...prev, sidebarCollapsed: !prev.sidebarCollapsed };
-      try {
-        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore
-      }
+      persist(next);
       return next;
     });
   }, []);

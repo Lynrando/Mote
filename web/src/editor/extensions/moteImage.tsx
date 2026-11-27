@@ -6,12 +6,8 @@ import {
   mergeAttributes,
   type ReactNodeViewProps,
 } from '@tiptap/react';
-import { CloudCheck, ImageOff, Loader2, Maximize2, RefreshCw } from 'lucide-react';
-import {
-  cacheBlobPreviewUrl,
-  getCachedBlobPreviewUrl,
-  getCachedBlobStatus,
-} from '../blobCache';
+import { ImageOff, Loader2, Maximize2, RefreshCw } from 'lucide-react';
+import { cacheBlobPreviewUrl, getCachedBlobPreviewUrl } from '../blobCache';
 import { normalizeSha256 } from '../projection';
 import type { NoteEditorProps } from '../types';
 
@@ -22,7 +18,7 @@ export interface MoteImageOptions {
     | undefined;
 }
 
-type ImageLoadState = 'loading' | 'ready' | 'offline';
+type ImageLoadState = 'loading' | 'ready' | 'error';
 
 function MoteImageNodeView({
   node,
@@ -32,8 +28,10 @@ function MoteImageNodeView({
   extension,
 }: ReactNodeViewProps) {
   const sha256 = normalizeSha256(node.attrs.sha256);
-  const storedWidth = typeof node.attrs.width === 'number' && node.attrs.width > 0 ? node.attrs.width : null;
-  const storedHeight = typeof node.attrs.height === 'number' && node.attrs.height > 0 ? node.attrs.height : null;
+  const storedWidth =
+    typeof node.attrs.width === 'number' && node.attrs.width > 0 ? node.attrs.width : null;
+  const storedHeight =
+    typeof node.attrs.height === 'number' && node.attrs.height > 0 ? node.attrs.height : null;
   const caption = typeof node.attrs.caption === 'string' ? node.attrs.caption : '';
 
   const initialCached = sha256 ? getCachedBlobPreviewUrl(sha256) : null;
@@ -54,7 +52,7 @@ function MoteImageNodeView({
   const loadBlob = useCallback(async () => {
     if (!sha256) {
       setSrcUrl(null);
-      setStatus('offline');
+      setStatus('error');
       return;
     }
 
@@ -68,7 +66,7 @@ function MoteImageNodeView({
     const resolveBlobUrl = (extension.options as MoteImageOptions).getResolveBlobUrl?.();
     if (!resolveBlobUrl) {
       setSrcUrl(null);
-      setStatus('offline');
+      setStatus('error');
       return;
     }
 
@@ -82,11 +80,11 @@ function MoteImageNodeView({
         setStatus('ready');
       } else {
         setSrcUrl(null);
-        setStatus('offline');
+        setStatus('error');
       }
     } catch {
       setSrcUrl(null);
-      setStatus('offline');
+      setStatus('error');
     }
   }, [sha256, extension.options]);
 
@@ -110,7 +108,7 @@ function MoteImageNodeView({
 
     const startX = event.clientX;
     const startWidth = frameEl.getBoundingClientRect().width || storedWidth || 480;
-    const parentWidth = frameEl.parentElement?.getBoundingClientRect().width || 720;
+    const parentWidth = frameEl.parentElement?.getBoundingClientRect().width || 820;
     const minWidth = 140;
     const maxWidth = Math.max(minWidth, Math.round(parentWidth));
     let latestWidth = Math.round(startWidth);
@@ -140,7 +138,6 @@ function MoteImageNodeView({
   };
 
   const activeWidth = dragWidth ?? storedWidth;
-  const cachedStatus = sha256 ? getCachedBlobStatus(sha256) : null;
 
   return (
     <NodeViewWrapper
@@ -175,15 +172,6 @@ function MoteImageNodeView({
               >
                 <Maximize2 size={13} />
               </button>
-              <span
-                className={`mote-image-status-badge ${
-                  cachedStatus === 'local' ? 'is-local' : 'is-synced'
-                }`}
-                title={cachedStatus === 'local' ? '已保存在本地 CAS' : '已就绪'}
-              >
-                <CloudCheck size={12} />
-                <span>{cachedStatus === 'local' ? '本地已存' : '已就绪'}</span>
-              </span>
             </div>
           </>
         ) : status === 'loading' ? (
@@ -194,7 +182,7 @@ function MoteImageNodeView({
         ) : (
           <div className="mote-image-placeholder is-offline">
             <ImageOff size={18} />
-            <span>离线未缓存</span>
+            <span>图片暂不可用</span>
             {sha256 && (
               <button
                 type="button"

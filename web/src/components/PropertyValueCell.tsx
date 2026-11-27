@@ -1,13 +1,18 @@
 import { Check, ExternalLink, Plus, Star, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { SYS_PROP_TAGS_ID, generateUUIDv7, orderAtEnd } from '../core';
 import {
+  SYS_PROP_TAGS_ID,
   coercePropertyValue,
+  encodeScalarValue,
+  getActivePropertyOptions,
+  orderAtEnd,
   parsePropertyConfig,
+  randomId,
   type NotePropertyValueRecord,
   type PropertyDefinitionRecord,
   type PropertyOption,
-} from '../db';
+  type PropertyType,
+} from '../core';
 import { useMote } from '../hooks/moteContext';
 import { OPTION_COLORS, getOptionBadgeClass } from './ui/utils';
 
@@ -26,15 +31,12 @@ export function PropertyValueCell({
   mode = 'table',
   readOnly = false,
 }: PropertyValueCellProps) {
-  const { services } = useMote();
-  const { repo } = services;
+  const { api, refreshWorkspace } = useMote();
 
   const config = parsePropertyConfig(propDef.config_json);
   const coerced = coercePropertyValue(valueRecord, propDef.type);
   const optionsMap = config.options ?? {};
-  const activeOptions: PropertyOption[] = Object.values(optionsMap)
-    .filter((o) => !o.deleted_hlc)
-    .sort((a, b) => (a.order < b.order ? -1 : a.order > b.order ? 1 : 0));
+  const activeOptions: PropertyOption[] = getActivePropertyOptions(propDef.config_json);
 
   const [editing, setEditing] = useState(false);
   const [draftText, setDraftText] = useState('');
@@ -52,27 +54,38 @@ export function PropertyValueCell({
     return () => document.removeEventListener('mousedown', onDown);
   }, [editing]);
 
+  const setScalar = async (
+    type: Exclude<PropertyType, 'multi_select'>,
+    val: string | number | boolean | null,
+  ) => {
+    if (val === null) {
+      await api.deleteNoteProperty(noteId, propDef.id);
+    } else {
+      await api.setNoteProperty(noteId, propDef.id, type, encodeScalarValue(type, val));
+    }
+    await refreshWorkspace();
+  };
+
+  const setMultiIds = async (ids: string[]) => {
+    await api.setNoteProperty(noteId, propDef.id, 'multi_select', JSON.stringify(ids));
+    await refreshWorkspace();
+  };
+
   const handleCreateOption = async (label: string): Promise<PropertyOption | null> => {
     const trimmed = label.trim();
     if (!trimmed) return null;
-    if (propDef.id === SYS_PROP_TAGS_ID) {
-      return repo.ensureTagOption(trimmed);
-    }
     const existing = activeOptions.find((o) => o.label.toLowerCase() === trimmed.toLowerCase());
     if (existing) return existing;
 
-    const hlc = await repo.tickHlc();
-    const id = generateUUIDv7();
+    const id = randomId();
     const color = OPTION_COLORS[activeOptions.length % OPTION_COLORS.length]!;
     const newOpt: PropertyOption = {
       id,
       label: trimmed,
       color,
       order: orderAtEnd(activeOptions.map((o) => o.order)),
-      updated_hlc: hlc,
-      deleted_hlc: null,
     };
-    await repo.updatePropertyDefinition(propDef.id, {
+    await api.patchProperty(propDef.id, {
       config: {
         ...config,
         options: {
@@ -81,6 +94,7 @@ export function PropertyValueCell({
         },
       },
     });
+    await refreshWorkspace();
     return newOpt;
   };
 
@@ -93,9 +107,9 @@ export function PropertyValueCell({
         disabled={readOnly}
         onClick={(e) => {
           e.stopPropagation();
-          void repo.setScalarPropertyValue(noteId, propDef.id, 'checkbox', !checked);
+          void setScalar('checkbox', !checked);
         }}
-        className={`inline-flex items-center gap-1.5 rounded-md transition-colors ${
+        className={`inline-flex items-center gap-1.5 rounded-[8px] transition-colors ${
           mode === 'capsule'
             ? 'bg-[var(--bg-subtle)] px-2 py-0.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
             : 'p-1 hover:bg-[var(--bg-hover)]'
@@ -116,13 +130,14 @@ export function PropertyValueCell({
     );
   }
 
-  // RATING (number with display === 'rating')
+  // RATING
   if (propDef.type === 'number' && config.display === 'rating') {
-    const currentRating = typeof coerced.value === 'number' ? Math.max(0, Math.min(5, Math.round(coerced.value))) : 0;
+    const currentRating =
+      typeof coerced.value === 'number' ? Math.max(0, Math.min(5, Math.round(coerced.value))) : 0;
     return (
       <div
         className={`inline-flex items-center gap-0.5 ${
-          mode === 'capsule' ? 'rounded-md bg-[var(--bg-subtle)] px-2 py-0.5' : ''
+          mode === 'capsule' ? 'rounded-[8px] bg-[var(--bg-subtle)] px-2 py-0.5' : ''
         }`}
         onClick={(e) => e.stopPropagation()}
         aria-label={`${propDef.name}: ${currentRating} 星`}
@@ -137,7 +152,7 @@ export function PropertyValueCell({
             disabled={readOnly}
             onClick={() => {
               const next = currentRating === star ? null : star;
-              void repo.setScalarPropertyValue(noteId, propDef.id, 'number', next);
+              void setScalar('number', next);
             }}
             className="p-0.5 transition-transform hover:scale-110 disabled:pointer-events-none"
             aria-label={`${star} 星`}
@@ -145,8 +160,8 @@ export function PropertyValueCell({
             <Star
               className={`h-3.5 w-3.5 ${
                 star <= currentRating
-                  ? 'fill-amber-400 text-amber-400'
-                  : 'text-[var(--text-muted)]/40 hover:text-amber-400/70'
+                  ? 'fill-[var(--text-primary)] text-[var(--text-primary)]'
+                  : 'text-[var(--text-muted)]/40 hover:text-[var(--text-secondary)]'
               }`}
             />
           </button>
@@ -166,7 +181,7 @@ export function PropertyValueCell({
           type="button"
           disabled={readOnly}
           onClick={() => setEditing((v) => !v)}
-          className={`inline-flex min-h-[24px] items-center gap-1 rounded-md px-1.5 py-0.5 text-xs transition-colors hover:bg-[var(--bg-hover)] ${
+          className={`inline-flex min-h-[24px] items-center gap-1 rounded-[8px] px-1.5 py-0.5 text-xs transition-colors hover:bg-[var(--bg-hover)] ${
             mode === 'capsule' ? 'bg-[var(--bg-subtle)] px-2' : ''
           }`}
         >
@@ -174,7 +189,9 @@ export function PropertyValueCell({
             <span className="text-[11px] text-[var(--text-muted)]">{propDef.name}:</span>
           )}
           {selectedOpt ? (
-            <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${getOptionBadgeClass(selectedOpt.color)}`}>
+            <span
+              className={`rounded-full px-2 py-0.5 text-xs font-medium ${getOptionBadgeClass(selectedOpt.color)}`}
+            >
               {selectedOpt.label}
             </span>
           ) : selectedId ? (
@@ -182,24 +199,28 @@ export function PropertyValueCell({
               {selectedId}
             </span>
           ) : (
-            <span className="text-[var(--text-muted)]/60">{mode === 'table' ? '—' : '未设置'}</span>
+            <span className="text-[var(--text-muted)]/60">
+              {mode === 'table' ? '—' : '未设置'}
+            </span>
           )}
         </button>
 
         {editing && !readOnly && (
-          <div className="absolute left-0 top-full z-40 mt-1 w-48 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2 shadow-lg">
+          <div className="mote-popover absolute left-0 top-full z-40 mt-1 w-48 rounded-[10px] p-1.5">
             <div className="max-h-44 space-y-0.5 overflow-y-auto mote-scroll">
               {activeOptions.map((opt) => (
                 <button
                   key={opt.id}
                   type="button"
                   onClick={() => {
-                    void repo.setScalarPropertyValue(noteId, propDef.id, 'select', opt.id);
+                    void setScalar('select', opt.id);
                     setEditing(false);
                   }}
-                  className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs hover:bg-[var(--bg-hover)]"
+                  className="flex w-full items-center justify-between rounded-[8px] px-2 py-1.5 text-left text-xs hover:bg-[var(--bg-hover)]"
                 >
-                  <span className={`rounded-full px-2 py-0.5 font-medium ${getOptionBadgeClass(opt.color)}`}>
+                  <span
+                    className={`rounded-full px-2 py-0.5 font-medium ${getOptionBadgeClass(opt.color)}`}
+                  >
                     {opt.label}
                   </span>
                   {selectedId === opt.id && <Check className="h-3.5 w-3.5 text-[var(--accent)]" />}
@@ -209,10 +230,10 @@ export function PropertyValueCell({
                 <button
                   type="button"
                   onClick={() => {
-                    void repo.setScalarPropertyValue(noteId, propDef.id, 'select', null);
+                    void setScalar('select', null);
                     setEditing(false);
                   }}
-                  className="flex w-full items-center gap-1 rounded-md px-2 py-1.5 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+                  className="flex w-full items-center gap-1 rounded-[8px] px-2 py-1.5 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
                 >
                   <X className="h-3 w-3" /> 清除
                 </button>
@@ -227,27 +248,23 @@ export function PropertyValueCell({
                   if (e.key === 'Enter' && newOptLabel.trim()) {
                     e.preventDefault();
                     const created = await handleCreateOption(newOptLabel);
-                    if (created) {
-                      await repo.setScalarPropertyValue(noteId, propDef.id, 'select', created.id);
-                    }
+                    if (created) await setScalar('select', created.id);
                     setNewOptLabel('');
                     setEditing(false);
                   }
                 }}
                 placeholder="新选项…"
-                className="min-w-0 flex-1 rounded bg-[var(--bg-subtle)] px-2 py-1 text-xs outline-none"
+                className="min-w-0 flex-1 rounded-[8px] bg-[var(--bg-subtle)] px-2 py-1 text-xs outline-none"
               />
               <button
                 type="button"
                 onClick={async () => {
                   const created = await handleCreateOption(newOptLabel);
-                  if (created) {
-                    await repo.setScalarPropertyValue(noteId, propDef.id, 'select', created.id);
-                  }
+                  if (created) await setScalar('select', created.id);
                   setNewOptLabel('');
                   setEditing(false);
                 }}
-                className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                className="rounded-[6px] p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 <Plus className="h-3.5 w-3.5" />
               </button>
@@ -270,7 +287,7 @@ export function PropertyValueCell({
           type="button"
           disabled={readOnly}
           onClick={() => setEditing((v) => !v)}
-          className="inline-flex flex-wrap items-center gap-1 rounded-md px-1 py-0.5 text-left text-xs transition-colors hover:bg-[var(--bg-hover)]"
+          className="inline-flex flex-wrap items-center gap-1 rounded-[8px] px-1 py-0.5 text-left text-xs transition-colors hover:bg-[var(--bg-hover)]"
         >
           {selectedIds.length > 0 ? (
             selectedIds.map((id) => {
@@ -293,7 +310,7 @@ export function PropertyValueCell({
         </button>
 
         {editing && !readOnly && (
-          <div className="absolute left-0 top-full z-40 mt-1 w-52 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2 shadow-lg">
+          <div className="mote-popover absolute left-0 top-full z-40 mt-1 w-52 rounded-[10px] p-1.5">
             <div className="max-h-44 space-y-0.5 overflow-y-auto mote-scroll">
               {activeOptions.map((opt) => {
                 const active = selectedSet.has(opt.id);
@@ -302,11 +319,16 @@ export function PropertyValueCell({
                     key={opt.id}
                     type="button"
                     onClick={() => {
-                      void repo.setMultiSelectOption(noteId, propDef.id, opt.id, !active);
+                      const next = active
+                        ? selectedIds.filter((i) => i !== opt.id)
+                        : [...selectedIds, opt.id];
+                      void setMultiIds(next);
                     }}
-                    className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs hover:bg-[var(--bg-hover)]"
+                    className="flex w-full items-center justify-between rounded-[8px] px-2 py-1.5 text-left text-xs hover:bg-[var(--bg-hover)]"
                   >
-                    <span className={`rounded-full px-2 py-0.5 font-medium ${getOptionBadgeClass(opt.color)}`}>
+                    <span
+                      className={`rounded-full px-2 py-0.5 font-medium ${getOptionBadgeClass(opt.color)}`}
+                    >
                       {isTags ? '#' : ''}
                       {opt.label}
                     </span>
@@ -324,25 +346,25 @@ export function PropertyValueCell({
                   if (e.key === 'Enter' && newOptLabel.trim()) {
                     e.preventDefault();
                     const created = await handleCreateOption(newOptLabel);
-                    if (created) {
-                      await repo.setMultiSelectOption(noteId, propDef.id, created.id, true);
+                    if (created && !selectedSet.has(created.id)) {
+                      await setMultiIds([...selectedIds, created.id]);
                     }
                     setNewOptLabel('');
                   }
                 }}
                 placeholder={isTags ? '输入新标签回车…' : '新选项回车…'}
-                className="min-w-0 flex-1 rounded bg-[var(--bg-subtle)] px-2 py-1 text-xs outline-none"
+                className="min-w-0 flex-1 rounded-[8px] bg-[var(--bg-subtle)] px-2 py-1 text-xs outline-none"
               />
               <button
                 type="button"
                 onClick={async () => {
                   const created = await handleCreateOption(newOptLabel);
-                  if (created) {
-                    await repo.setMultiSelectOption(noteId, propDef.id, created.id, true);
+                  if (created && !selectedSet.has(created.id)) {
+                    await setMultiIds([...selectedIds, created.id]);
                   }
                   setNewOptLabel('');
                 }}
-                className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                className="rounded-[6px] p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 <Plus className="h-3.5 w-3.5" />
               </button>
@@ -359,7 +381,7 @@ export function PropertyValueCell({
     return (
       <div
         className={`inline-flex items-center gap-1 ${
-          mode === 'capsule' ? 'rounded-md bg-[var(--bg-subtle)] px-2 py-0.5' : ''
+          mode === 'capsule' ? 'rounded-[8px] bg-[var(--bg-subtle)] px-2 py-0.5' : ''
         }`}
         onClick={(e) => e.stopPropagation()}
       >
@@ -372,7 +394,7 @@ export function PropertyValueCell({
           value={valStr}
           onChange={(e) => {
             const v = e.target.value.trim();
-            void repo.setScalarPropertyValue(noteId, propDef.id, 'date', v || null);
+            void setScalar('date', v || null);
           }}
           className="rounded bg-transparent px-1 py-0.5 text-xs text-[var(--text-primary)] outline-none hover:bg-[var(--bg-hover)] focus:bg-[var(--bg-subtle)]"
         />
@@ -390,17 +412,17 @@ export function PropertyValueCell({
     setEditing(false);
     const trimmed = draftText.trim();
     if (!trimmed) {
-      await repo.setScalarPropertyValue(noteId, propDef.id, propDef.type as 'text' | 'number' | 'url', null);
+      await setScalar(propDef.type as 'text' | 'number' | 'url', null);
       return;
     }
     if (propDef.type === 'number') {
       const parsed = Number(trimmed);
       if (Number.isFinite(parsed)) {
-        await repo.setScalarPropertyValue(noteId, propDef.id, 'number', parsed);
+        await setScalar('number', parsed);
       }
       return;
     }
-    await repo.setScalarPropertyValue(noteId, propDef.id, propDef.type as 'text' | 'url', trimmed);
+    await setScalar(propDef.type as 'text' | 'url', trimmed);
   };
 
   if (editing && !readOnly) {
@@ -420,7 +442,7 @@ export function PropertyValueCell({
               setEditing(false);
             }
           }}
-          className="w-36 rounded-md border border-[var(--accent)] bg-[var(--bg-paper)] px-2 py-0.5 text-xs text-[var(--text-primary)] outline-none"
+          className="w-36 rounded-[8px] border border-[var(--accent)] bg-[var(--bg-paper)] px-2 py-0.5 text-xs text-[var(--text-primary)] outline-none"
         />
       </div>
     );
@@ -439,7 +461,7 @@ export function PropertyValueCell({
       <button
         type="button"
         disabled={readOnly}
-        className={`inline-flex max-w-full items-center gap-1 truncate rounded-md px-1.5 py-0.5 text-left text-xs transition-colors hover:bg-[var(--bg-hover)] ${
+        className={`inline-flex max-w-full items-center gap-1 truncate rounded-[8px] px-1.5 py-0.5 text-left text-xs transition-colors hover:bg-[var(--bg-hover)] ${
           mode === 'capsule' ? 'bg-[var(--bg-subtle)] px-2' : ''
         }`}
       >
@@ -450,18 +472,16 @@ export function PropertyValueCell({
           <span
             className={`truncate ${
               propDef.type === 'url'
-                ? 'text-[var(--accent)] underline decoration-[var(--accent)]/40'
+                ? 'text-[var(--link-color)] underline decoration-[var(--link-color)]/40'
                 : 'text-[var(--text-primary)]'
             }`}
           >
             {displayValue}
           </span>
-        ) : coerced.invalidRaw ? (
-          <span className="truncate text-amber-600 dark:text-amber-400" title="原始值与当前类型不匹配">
-            {coerced.invalidRaw}
-          </span>
         ) : (
-          <span className="text-[var(--text-muted)]/60">{mode === 'table' ? '—' : '点击填写'}</span>
+          <span className="text-[var(--text-muted)]/60">
+            {mode === 'table' ? '—' : '点击填写'}
+          </span>
         )}
       </button>
       {propDef.type === 'url' && displayValue && (
@@ -470,7 +490,7 @@ export function PropertyValueCell({
           target="_blank"
           rel="noopener noreferrer"
           onClick={(e) => e.stopPropagation()}
-          className="shrink-0 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
+          className="shrink-0 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--link-color)]"
           title="打开链接"
         >
           <ExternalLink className="h-3 w-3" />

@@ -7,6 +7,7 @@ import {
   type ReactNodeViewProps,
 } from '@tiptap/react';
 import {
+  AlertCircle,
   Download,
   File as FileIcon,
   FileArchive,
@@ -15,7 +16,6 @@ import {
   FileSpreadsheet,
   FileText,
   FileVideo,
-  WifiOff,
 } from 'lucide-react';
 import { formatFileSize, getCachedBlobPreviewUrl } from '../blobCache';
 import { normalizeSha256 } from '../projection';
@@ -78,7 +78,7 @@ function MoteAttachmentNodeView({ node, selected, extension }: ReactNodeViewProp
   const mimeType = typeof node.attrs.mimeType === 'string' ? node.attrs.mimeType : '';
 
   const [downloading, setDownloading] = useState(false);
-  const [offlineUnavailable, setOfflineUnavailable] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
 
   const Icon = getFileIcon(mimeType, filename);
   const extLabel = filename.includes('.')
@@ -88,12 +88,13 @@ function MoteAttachmentNodeView({ node, selected, extension }: ReactNodeViewProp
   const handleDownload = async () => {
     if (!sha256 || downloading) return;
     setDownloading(true);
-    setOfflineUnavailable(false);
+    setUnavailable(false);
     try {
       const resolveBlobUrl = (extension.options as MoteAttachmentOptions).getResolveBlobUrl?.();
-      const url = getCachedBlobPreviewUrl(sha256) ?? (resolveBlobUrl ? await resolveBlobUrl(sha256) : null);
+      const url =
+        getCachedBlobPreviewUrl(sha256) ?? (resolveBlobUrl ? await resolveBlobUrl(sha256) : null);
       if (!url) {
-        setOfflineUnavailable(true);
+        setUnavailable(true);
         return;
       }
       const a = document.createElement('a');
@@ -104,7 +105,7 @@ function MoteAttachmentNodeView({ node, selected, extension }: ReactNodeViewProp
       a.click();
       document.body.removeChild(a);
     } catch {
-      setOfflineUnavailable(true);
+      setUnavailable(true);
     } finally {
       setDownloading(false);
     }
@@ -118,7 +119,7 @@ function MoteAttachmentNodeView({ node, selected, extension }: ReactNodeViewProp
       contentEditable={false}
     >
       <div className="mote-attachment-icon">
-        <Icon size={20} strokeWidth={1.75} />
+        <Icon size={18} strokeWidth={1.7} />
       </div>
 
       <div className="mote-attachment-meta">
@@ -128,9 +129,9 @@ function MoteAttachmentNodeView({ node, selected, extension }: ReactNodeViewProp
         <div className="mote-attachment-sub">
           <span>{formatFileSize(sizeBytes)}</span>
           {extLabel && <span className="mote-attachment-ext">{extLabel}</span>}
-          {offlineUnavailable && (
+          {unavailable && (
             <span className="mote-attachment-offline">
-              <WifiOff size={12} /> 离线未缓存
+              <AlertCircle size={12} /> 文件暂不可用
             </span>
           )}
         </div>
@@ -144,7 +145,7 @@ function MoteAttachmentNodeView({ node, selected, extension }: ReactNodeViewProp
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => void handleDownload()}
       >
-        <Download size={15} strokeWidth={1.8} />
+        <Download size={14} strokeWidth={1.8} />
         <span>{downloading ? '获取中…' : '下载'}</span>
       </button>
     </NodeViewWrapper>
@@ -168,7 +169,8 @@ export const MoteAttachment = Node.create<MoteAttachmentOptions>({
     return {
       sha256: {
         default: '',
-        parseHTML: (el) => normalizeSha256(el.getAttribute('data-sha256') ?? el.getAttribute('sha256')),
+        parseHTML: (el) =>
+          normalizeSha256(el.getAttribute('data-sha256') ?? el.getAttribute('sha256')),
         renderHTML: (attrs) => {
           const sha = normalizeSha256(attrs.sha256);
           return sha ? { 'data-sha256': sha } : {};

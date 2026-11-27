@@ -1,79 +1,161 @@
 import {
-  ArrowLeft,
+  Check,
   ChevronDown,
   ChevronRight,
   Download,
-  Folder,
   FolderInput,
   Hash,
+  Maximize2,
+  Minimize2,
+  MoreHorizontal,
+  MoveHorizontal,
   PanelLeftOpen,
-  Pin,
   Plus,
   RotateCcw,
-  Sparkles,
-  Table2,
+  SlidersHorizontal,
+  Star,
   Trash2,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { SYS_DEFAULT_DATABASE_ID, SYS_PROP_TAGS_ID } from '../core';
-import { coercePropertyValue, type PropertyDefinitionRecord } from '../db';
-import { NoteEditor, type EditorProjectionUpdate, type SlashCommandEvent } from '../editor';
-import { exportSingleNoteMarkdown } from '../export';
+import type { PatchNoteInput } from '../api/client';
+import {
+  SYS_DEFAULT_DATABASE_ID,
+  SYS_PROP_TAGS_ID,
+  coercePropertyValue,
+  type PropertyDefinitionRecord,
+} from '../core';
+import {
+  NoteEditor,
+  docToMarkdown,
+  type EditorContentChange,
+  type SlashCommandEvent,
+} from '../editor';
 import { useMote } from '../hooks/moteContext';
-import { useBlobHelpers, useNoteSession } from '../hooks/useNoteSession';
+import { useBlobHelpers, useNoteDetail } from '../hooks/useNoteSession';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
 import { PlacementPicker } from './PlacementPicker';
 import { PropertySchemaModal } from './PropertySchemaModal';
 import { PropertyValueCell } from './PropertyValueCell';
-import { SyncIndicator } from './SyncIndicator';
-import { downloadBlobFile, extractInlineHashtags, getOptionBadgeClass } from './ui/utils';
+import type { NavTarget } from './types';
+import {
+  downloadBlobFile,
+  extractInlineHashtags,
+  getNoteDisplayTitle,
+  getOptionBadgeClass,
+} from './ui/utils';
+
+const SAVE_DEBOUNCE_MS = 400;
 
 interface NoteCanvasProps {
   noteId: string;
   workspace: WorkspaceData;
   sidebarCollapsed: boolean;
+  focusMode: boolean;
+  widePage: boolean;
+  quickNoteMode?: boolean;
+  onToggleWidePage: () => void;
+  onToggleFocusMode: () => void;
+  onExitFocusMode: () => void;
   onExpandSidebar: () => void;
+  onNavigate: (target: NavTarget) => void;
   onBack: () => void;
-  onOpenSyncSettings: () => void;
+  onNewQuickNote?: () => void;
+  onQuickNoteDone?: () => void;
 }
 
 export function NoteCanvas({
   noteId,
   workspace,
   sidebarCollapsed,
+  focusMode,
+  widePage,
+  quickNoteMode = false,
+  onToggleWidePage,
+  onToggleFocusMode,
+  onExitFocusMode,
   onExpandSidebar,
+  onNavigate,
   onBack,
-  onOpenSyncSettings,
+  onNewQuickNote,
+  onQuickNoteDone,
 }: NoteCanvasProps) {
-  const { services, pushToast } = useMote();
-  const { repo } = services;
-  const session = useNoteSession(noteId);
+  const { api, isDesktop, refreshWorkspace, markLocalNoteWrite, pushToast } = useMote();
+  const { detail, setDetail, loading, externalVersion } = useNoteDetail(noteId);
   const { onUploadBlob, resolveBlobUrl } = useBlobHelpers();
 
-  const note = useMemo(
+  const summary = useMemo(
     () => workspace.notes.find((n) => n.id === noteId),
     [workspace.notes, noteId],
   );
+  const note = detail ?? summary;
 
   const [titleDraft, setTitleDraft] = useState(note?.title ?? '');
-  const titleDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const titleEditingRef = useRef(false);
 
-  // Sync remote/external title changes when not actively typing in title input
+  // Debounced PATCH accumulator (400ms)
+  const pendingPatchRef = useRef<PatchNoteInput | null>(null);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeNoteIdRef = useRef(noteId);
+  activeNoteIdRef.current = noteId;
+  const latestChangeRef = useRef<EditorContentChange | null>(null);
+
+  // Sync external title changes when user isn't typing in title input
   useEffect(() => {
     if (!titleEditingRef.current) {
       setTitleDraft(note?.title ?? '');
     }
   }, [note?.title, noteId]);
 
-  useEffect(() => {
-    return () => {
-      if (titleDebounceRef.current) clearTimeout(titleDebounceRef.current);
-    };
-  }, []);
+  const flushSave = useCallback(async () => {
+    if (saveTimerRef.current !== null) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const patch = pendingPatchRef.current;
+    if (!patch) return;
+    pendingPatchRef.current = null;
+    const targetId = activeNoteIdRef.current;
 
-  // Auto-fade topbar to 30% after 1.5s of continuous typing
+    markLocalNoteWrite(targetId);
+    try {
+      const updated = await api.patchNote(targetId, patch);
+      if (activeNoteIdRef.current === targetId) {
+        setDetail(updated);
+      }
+      void refreshWorkspace();
+    } catch {
+      // Restore patch on transient failure so next edit retries
+      pendingPatchRef.current = { ...patch, ...(pendingPatchRef.current ?? {}) };
+    }
+  }, [api, markLocalNoteWrite, refreshWorkspace, setDetail]);
+
+  const scheduleSave = useCallback(
+    (patch: PatchNoteInput) => {
+      pendingPatchRef.current = { ...(pendingPatchRef.current ?? {}), ...patch };
+      if (saveTimerRef.current !== null) {
+        clearTimeout(saveTimerRef.current);
+      }
+      saveTimerRef.current = setTimeout(() => {
+        void flushSave();
+      }, SAVE_DEBOUNCE_MS);
+    },
+    [flushSave],
+  );
+
+  // Flush on note switch, unmount, and window unload
+  useEffect(() => {
+    const onBeforeUnload = () => {
+      void flushSave();
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      void flushSave();
+    };
+  }, [noteId, flushSave]);
+
+  // Auto-fade topbar gently after 1.5s of continuous typing
   const [zenFaded, setZenFaded] = useState(false);
   const zenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastActivityRef = useRef<number>(0);
@@ -110,7 +192,35 @@ export function NoteCanvas({
     };
   }, []);
 
-  // Property bar & popovers
+  // Focus mode hover exit pill with 400ms hide grace period (quiet.md FOCUS_MODE.md)
+  const [focusPillVisible, setFocusPillVisible] = useState(false);
+  const focusHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showFocusPill = () => {
+    if (focusHideTimerRef.current) {
+      clearTimeout(focusHideTimerRef.current);
+      focusHideTimerRef.current = null;
+    }
+    setFocusPillVisible(true);
+  };
+
+  const hideFocusPillDelayed = () => {
+    if (focusHideTimerRef.current) clearTimeout(focusHideTimerRef.current);
+    focusHideTimerRef.current = setTimeout(() => {
+      setFocusPillVisible(false);
+    }, 400);
+  };
+
+  useEffect(() => {
+    if (!focusMode) setFocusPillVisible(false);
+    return () => {
+      if (focusHideTimerRef.current) clearTimeout(focusHideTimerRef.current);
+    };
+  }, [focusMode]);
+
+  // Menus & popovers
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
   const [propsExpanded, setPropsExpanded] = useState(false);
   const [placementOpen, setPlacementOpen] = useState(false);
   const [globalSchemaOpen, setGlobalSchemaOpen] = useState(false);
@@ -118,13 +228,27 @@ export function NoteCanvas({
   const [tagDraft, setTagDraft] = useState('');
   const [addPropMenuOpen, setAddPropMenuOpen] = useState(false);
   const [explicitPropIds, setExplicitPropIds] = useState<Set<string>>(() => new Set());
+  const editorContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    setMoreMenuOpen(false);
     setPropsExpanded(false);
     setExplicitPropIds(new Set());
     setTagInputOpen(false);
+    latestChangeRef.current = null;
     wakeTopbar();
   }, [noteId, wakeTopbar]);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [moreMenuOpen]);
 
   const isDatabaseNote = note?.database_id === SYS_DEFAULT_DATABASE_ID;
   const isDeleted = note ? note.deleted_at !== null : false;
@@ -145,12 +269,15 @@ export function NoteCanvas({
     for (const p of workspace.globalPropertyDefs) {
       if (seen.has(p.id)) continue;
       const valRec = noteValMap?.get(p.id);
-      const hasVal = valRec && valRec.deleted_at === null && (() => {
-        const c = coercePropertyValue(valRec, p.type);
-        if (c.value === null || c.value === '') return false;
-        if (Array.isArray(c.value) && c.value.length === 0) return false;
-        return true;
-      })();
+      const hasVal =
+        valRec &&
+        valRec.deleted_at === null &&
+        (() => {
+          const c = coercePropertyValue(valRec, p.type);
+          if (c.value === null || c.value === '') return false;
+          if (Array.isArray(c.value) && c.value.length === 0) return false;
+          return true;
+        })();
       if (hasVal || explicitPropIds.has(p.id)) {
         list.push(p);
         seen.add(p.id);
@@ -172,61 +299,103 @@ export function NoteCanvas({
   }, [visibleProps, workspace.globalPropertyDefs]);
 
   const hasAnyMetadata =
-    isDatabaseNote || noteTags.length > 0 || visibleProps.length > 0 || tagInputOpen;
+    !quickNoteMode &&
+    (isDatabaseNote || noteTags.length > 0 || visibleProps.length > 0 || tagInputOpen);
 
-  // Location breadcrumb label
-  const locationInfo = useMemo(() => {
-    if (!note) return { label: '随手记', kind: 'inbox' as const };
+  // Breadcrumb segments
+  const breadcrumbs = useMemo(() => {
+    if (!note) return [{ label: '我的文档', target: { kind: 'home' } as NavTarget }];
     if (note.database_id === SYS_DEFAULT_DATABASE_ID) {
-      return { label: workspace.defaultDatabase?.name ?? '数据表', kind: 'database' as const };
+      return [
+        {
+          label: workspace.defaultDatabase?.name ?? '数据表',
+          target: { kind: 'database' } as NavTarget,
+        },
+      ];
     }
+    const items: Array<{ label: string; target: NavTarget }> = [
+      { label: '我的文档', target: { kind: 'home' } },
+    ];
     const effFolderId = workspace.folderTree.resolveNoteFolder(note);
     if (effFolderId) {
-      const ancNames = workspace.folderTree
-        .ancestorIds(effFolderId)
-        .map((id) => workspace.folderById.get(id)?.name)
-        .filter((s): s is string => Boolean(s));
-      const curName = workspace.folderById.get(effFolderId)?.name ?? '目录';
-      return { label: [...ancNames, curName].join(' / '), kind: 'folder' as const };
+      const ancs = workspace.folderTree.ancestorIds(effFolderId);
+      for (const ancId of ancs) {
+        const f = workspace.folderById.get(ancId);
+        if (f) items.push({ label: f.name, target: { kind: 'folder', folderId: f.id } });
+      }
+      const cur = workspace.folderById.get(effFolderId);
+      if (cur) items.push({ label: cur.name, target: { kind: 'folder', folderId: cur.id } });
     }
-    return { label: '随手记', kind: 'inbox' as const };
+    return items;
   }, [note, workspace.defaultDatabase, workspace.folderTree, workspace.folderById]);
 
   const handleTitleChange = (nextTitle: string) => {
     titleEditingRef.current = true;
     setTitleDraft(nextTitle);
     markTypingActivity();
-    if (titleDebounceRef.current) clearTimeout(titleDebounceRef.current);
-    titleDebounceRef.current = setTimeout(() => {
-      void repo.updateNoteTitle(noteId, nextTitle);
-    }, 300);
+    scheduleSave({ title: nextTitle });
   };
 
   const handleTitleBlur = () => {
     titleEditingRef.current = false;
-    if (titleDebounceRef.current) {
-      clearTimeout(titleDebounceRef.current);
-      titleDebounceRef.current = null;
-    }
-    if (note && titleDraft !== note.title) {
-      void repo.updateNoteTitle(noteId, titleDraft);
+    if (pendingPatchRef.current?.title !== undefined) {
+      void flushSave();
     }
   };
 
-  const handleProjectionUpdate = useCallback(
-    (projection: EditorProjectionUpdate) => {
-      if (!session) return;
-      session.updateProjection(projection);
+  const handleContentChange = useCallback(
+    (change: EditorContentChange) => {
+      latestChangeRef.current = change;
       markTypingActivity();
+      scheduleSave({
+        content_json: change.content_json,
+        plain_text: change.plain_text,
+        excerpt: change.excerpt,
+        cover_blob_hash: change.cover_blob_hash,
+      });
     },
-    [session, markTypingActivity],
+    [markTypingActivity, scheduleSave],
   );
+
+  const handleSyncInlineHashtags = async () => {
+    const text = latestChangeRef.current?.plain_text ?? detail?.plain_text ?? '';
+    const inlineTags = extractInlineHashtags(text);
+    if (inlineTags.length === 0) return;
+    const existing = new Set(noteTags.map((t) => t.label.toLowerCase()));
+    const toAdd = inlineTags.filter((t) => !existing.has(t.toLowerCase()));
+    if (toAdd.length === 0) return;
+    const merged = [...noteTags.map((t) => t.label), ...toAdd];
+    markLocalNoteWrite(noteId);
+    await api.patchNote(noteId, { tags: merged });
+    await refreshWorkspace();
+  };
 
   const handleAddTag = async (raw: string) => {
     const cleaned = raw.replace(/^#/, '').trim();
     setTagDraft('');
     if (!cleaned) return;
-    await repo.addNoteTag(noteId, cleaned);
+    const existingLabels = noteTags.map((t) => t.label);
+    if (existingLabels.some((l) => l.toLowerCase() === cleaned.toLowerCase())) return;
+    markLocalNoteWrite(noteId);
+    await api.patchNote(noteId, { tags: [...existingLabels, cleaned] });
+    await refreshWorkspace();
+  };
+
+  const handleRemoveTag = async (labelToRemove: string) => {
+    const nextLabels = noteTags
+      .map((t) => t.label)
+      .filter((l) => l.toLowerCase() !== labelToRemove.toLowerCase());
+    markLocalNoteWrite(noteId);
+    await api.patchNote(noteId, { tags: nextLabels });
+    await refreshWorkspace();
+  };
+
+  const handleTogglePin = async () => {
+    if (!note) return;
+    markLocalNoteWrite(noteId);
+    const updated = await api.patchNote(noteId, { pinned: !note.pinned });
+    setDetail(updated);
+    await refreshWorkspace();
   };
 
   const handleSlashCommand = useCallback(
@@ -239,12 +408,15 @@ export function NoteCanvas({
       } else if (cmd === 'db' || cmd === 'database') {
         void (async () => {
           if (!workspace.defaultDatabase) {
-            await repo.enableDefaultDatabase();
+            await api.enableDatabase();
           }
-          await repo.moveNotePlacement(noteId, {
+          markLocalNoteWrite(noteId);
+          await api.patchNote(noteId, {
             folder_id: null,
             database_id: SYS_DEFAULT_DATABASE_ID,
+            set_placement: true,
           });
+          await refreshWorkspace();
           pushToast({ tone: 'success', title: '已移入数据表' });
         })();
       } else if (cmd === 'prop' || cmd === 'property') {
@@ -252,183 +424,328 @@ export function NoteCanvas({
         setGlobalSchemaOpen(true);
       }
     },
-    [noteId, repo, workspace.defaultDatabase, pushToast],
+    [noteId, api, workspace.defaultDatabase, markLocalNoteWrite, refreshWorkspace, pushToast],
   );
 
   const handleExportMarkdown = async () => {
-    if (session) {
-      await session.flush();
+    await flushSave();
+    const safeName = `${getNoteDisplayTitle(note ?? {}).replace(/[\\/:*?"<>|]/g, '_')}.md`;
+    try {
+      const url = api.exportNoteMarkdownUrl(noteId);
+      const res = await fetch(url);
+      if (res.ok) {
+        const text = await res.text();
+        downloadBlobFile(safeName, text, 'text/markdown;charset=utf-8');
+        pushToast({ tone: 'success', title: `已导出 ${safeName}` });
+        return;
+      }
+    } catch {
+      // Fallback to client-side Markdown serialization
     }
-    const { filename, markdown } = await exportSingleNoteMarkdown(repo, noteId);
-    downloadBlobFile(filename, markdown, 'text/markdown;charset=utf-8');
-    pushToast({ tone: 'success', title: `已导出 ${filename}` });
+    const contentDoc = latestChangeRef.current?.content_json ?? detail?.content_json;
+    const bodyMd = contentDoc ? docToMarkdown(contentDoc) : detail?.plain_text ?? '';
+    const md = titleDraft.trim() ? `# ${titleDraft.trim()}\n\n${bodyMd}\n` : `${bodyMd}\n`;
+    downloadBlobFile(safeName, md, 'text/markdown;charset=utf-8');
+    pushToast({ tone: 'success', title: `已导出 ${safeName}` });
   };
 
-  const handleSyncInlineHashtags = async () => {
-    if (!note) return;
-    const inlineTags = extractInlineHashtags(note.plain_text);
-    for (const t of inlineTags) {
-      await repo.addNoteTag(noteId, t);
-    }
-  };
-
-  if (!note) {
+  if (!note && !loading) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[var(--text-muted)]">
-        <p>该笔记不存在或已被移除</p>
+        <p>该文档不存在或已被移除</p>
         <button
           type="button"
           onClick={onBack}
-          className="rounded-lg bg-[var(--bg-subtle)] px-3 py-1.5 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          className="rounded-[10px] bg-[var(--bg-subtle)] px-3.5 py-1.5 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
         >
-          返回列表
+          返回我的文档
         </button>
       </div>
     );
   }
 
+  const isBlankFreshNote = Boolean(
+    detail && !detail.title.trim() && !detail.plain_text.trim() && !isDeleted,
+  );
+
   return (
-    <div className="flex h-full flex-col" onMouseMove={() => zenFaded && wakeTopbar()}>
-      {/* Quiet Topbar — auto-fades to 30% after 1.5s continuous typing */}
-      <header
-        data-testid="note-canvas-topbar"
-        onMouseEnter={wakeTopbar}
-        onFocus={wakeTopbar}
-        className={`flex h-12 shrink-0 items-center justify-between gap-2 px-4 transition-opacity duration-500 md:px-6 ${
-          zenFaded ? 'opacity-30 hover:opacity-100 focus-within:opacity-100' : 'opacity-100'
-        }`}
-      >
-        <div className="flex min-w-0 items-center gap-1.5">
-          {sidebarCollapsed && (
-            <button
-              type="button"
-              onClick={onExpandSidebar}
-              title="展开侧栏 (⌘\)"
-              aria-label="展开侧栏"
-              className="hidden rounded-md p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] md:inline-flex"
-            >
-              <PanelLeftOpen className="h-4 w-4" />
-            </button>
-          )}
+    <div
+      className="relative flex h-full flex-col"
+      data-testid="note-canvas"
+      data-focus-mode={focusMode ? 'true' : 'false'}
+      data-quicknote-mode={quickNoteMode ? 'true' : 'false'}
+      onMouseMove={() => zenFaded && wakeTopbar()}
+    >
+      {/* True Focus Mode top hover sensor & exit pill */}
+      {focusMode && (
+        <div
+          onMouseEnter={showFocusPill}
+          onMouseLeave={hideFocusPillDelayed}
+          className="fixed inset-x-0 top-0 z-40 flex h-12 items-center justify-center"
+        >
           <button
             type="button"
-            onClick={async () => {
-              await handleSyncInlineHashtags();
-              if (session) await session.flush();
-              onBack();
-            }}
-            data-testid="canvas-back-btn"
-            className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            data-testid="exit-focus-pill"
+            onClick={onExitFocusMode}
+            className={`mote-popover inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs text-[var(--text-secondary)] transition-opacity duration-300 hover:text-[var(--text-primary)] ${
+              focusPillVisible ? 'opacity-100' : 'pointer-events-none opacity-0'
+            }`}
           >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            {locationInfo.kind === 'database' ? (
-              <Table2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            ) : locationInfo.kind === 'folder' ? (
-              <Folder className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            ) : (
-              <Sparkles className="h-3.5 w-3.5 text-amber-500" />
-            )}
-            <span className="max-w-[180px] truncate">{locationInfo.label}</span>
-          </button>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1">
-          {!isDeleted && (
-            <>
-              <button
-                type="button"
-                onClick={() => void repo.toggleNotePinned(noteId)}
-                title={note.pinned === 1 ? '取消置顶' : '置顶'}
-                aria-label={note.pinned === 1 ? '取消置顶' : '置顶'}
-                className={`rounded-md p-1.5 transition-colors hover:bg-[var(--bg-hover)] ${
-                  note.pinned === 1
-                    ? 'text-amber-500'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Pin className="h-4 w-4" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setPlacementOpen(true)}
-                title="移入目录 / 数据表"
-                aria-label="移入目录或数据表"
-                data-testid="canvas-move-btn"
-                className="rounded-md p-1.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <FolderInput className="h-4 w-4" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void handleExportMarkdown()}
-                title="导出单篇 Markdown"
-                aria-label="导出单篇 Markdown"
-                className="rounded-md p-1.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <Download className="h-4 w-4" />
-              </button>
-
-              <button
-                type="button"
-                onClick={async () => {
-                  await repo.softDeleteNote(noteId);
-                  onBack();
-                  pushToast({
-                    tone: 'info',
-                    title: '笔记已移至回收站',
-                    actionLabel: '撤销',
-                    onAction: () => void repo.restoreNote(noteId),
-                  });
-                }}
-                title="移至回收站"
-                aria-label="移至回收站"
-                className="rounded-md p-1.5 text-[var(--text-muted)] transition-colors hover:bg-rose-500/10 hover:text-rose-500"
-              >
-                <Trash2 className="h-4 w-4" />
-              </button>
-            </>
-          )}
-
-          <div className="ml-1">
-            <SyncIndicator
-              pendingOutboxCount={workspace.pendingOutboxCount}
-              pendingBlobCount={workspace.pendingBlobCount}
-              onOpenSyncSettings={onOpenSyncSettings}
-              align="right"
-              placement="bottom"
-              compact
-            />
-          </div>
-        </div>
-      </header>
-
-      {/* Trash Read-Only Notice */}
-      {isDeleted && (
-        <div className="flex items-center justify-between border-y border-amber-500/20 bg-amber-500/10 px-4 py-2 text-xs text-amber-800 dark:text-amber-300 md:px-8">
-          <span>该笔记位于回收站中（只读预览）</span>
-          <button
-            type="button"
-            onClick={async () => {
-              await repo.restoreNote(noteId);
-              pushToast({ tone: 'success', title: '已从回收站还原笔记' });
-            }}
-            className="inline-flex items-center gap-1 rounded-md bg-amber-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-amber-700"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            还原此笔记
+            <Minimize2 className="h-3.5 w-3.5" />
+            <span>退出专注模式</span>
+            <kbd className="ml-1 font-mono text-[10px] text-[var(--text-muted)]">Esc</kbd>
           </button>
         </div>
       )}
 
-      {/* Centered Paper Canvas */}
-      <div className="flex-1 overflow-y-auto px-5 pb-28 pt-6 mote-scroll md:px-10 md:pt-10">
-        <div
-          className="mx-auto w-full"
-          style={{ maxWidth: 'var(--editor-max-width, 720px)' }}
+      {/* Quick Note Minimal Topbar (/?quicknote=1) — ultra-faint 新建 / 完成 only */}
+      {quickNoteMode && !focusMode && (
+        <header
+          data-testid="quicknote-topbar"
+          className={`flex shrink-0 items-center justify-end gap-1.5 px-5 ${
+            isDesktop ? 'mote-drag-region h-11 pt-2' : 'h-11'
+          }`}
         >
-          {/* Title + Progressive Lightweight Property Header */}
+          <button
+            type="button"
+            data-testid="quicknote-new-btn"
+            onClick={async () => {
+              await flushSave();
+              await handleSyncInlineHashtags();
+              onNewQuickNote?.();
+            }}
+            className="mote-no-drag rounded-[8px] px-2.5 py-1 text-xs text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            新建
+          </button>
+          <button
+            type="button"
+            data-testid="quicknote-done-btn"
+            onClick={async () => {
+              await flushSave();
+              await handleSyncInlineHashtags();
+              onQuickNoteDone?.();
+            }}
+            className="mote-no-drag rounded-[8px] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            完成
+          </button>
+        </header>
+      )}
+
+      {/* Standard Quiet Topbar — ZERO border-b, minimal breadcrumb + ☆ + single … menu */}
+      {!focusMode && !quickNoteMode && (
+        <header
+          data-testid="note-canvas-topbar"
+          onMouseEnter={wakeTopbar}
+          onFocus={wakeTopbar}
+          className={`flex shrink-0 items-center justify-between gap-2 px-5 transition-opacity duration-500 ${
+            isDesktop ? 'mote-drag-region h-12 pt-2' : 'h-12'
+          } ${zenFaded ? 'opacity-20 hover:opacity-100 focus-within:opacity-100' : 'opacity-100'}`}
+        >
+          <div className="mote-no-drag flex min-w-0 items-center gap-1 text-xs text-[var(--text-muted)]">
+            {sidebarCollapsed && (
+              <button
+                type="button"
+                onClick={onExpandSidebar}
+                title="展开侧栏 (⌘\)"
+                aria-label="展开侧栏"
+                className="mr-1 flex h-7 w-7 items-center justify-center rounded-[8px] text-[var(--icon-primary)] opacity-70 hover:bg-[var(--bg-hover)] hover:opacity-100"
+              >
+                <PanelLeftOpen className="h-4 w-4" />
+              </button>
+            )}
+            <nav aria-label="文档路径" className="flex min-w-0 items-center gap-0.5">
+              {breadcrumbs.map((crumb, idx) => (
+                <span key={`${crumb.label}-${idx}`} className="inline-flex min-w-0 items-center gap-0.5">
+                  {idx > 0 && <ChevronRight className="h-3 w-3 shrink-0 opacity-60" />}
+                  <button
+                    type="button"
+                    data-testid={idx === 0 ? 'canvas-back-btn' : undefined}
+                    onClick={async () => {
+                      await flushSave();
+                      await handleSyncInlineHashtags();
+                      onNavigate(crumb.target);
+                    }}
+                    className="max-w-[140px] truncate rounded-[6px] px-1.5 py-1 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    {crumb.label}
+                  </button>
+                </span>
+              ))}
+            </nav>
+          </div>
+
+          {!isDeleted && note && (
+            <div className="mote-no-drag flex shrink-0 items-center gap-0.5">
+              {/* ☆ Pin toggle */}
+              <button
+                type="button"
+                onClick={() => void handleTogglePin()}
+                title={note.pinned ? '取消置顶' : '置顶文档'}
+                aria-label={note.pinned ? '取消置顶' : '置顶'}
+                data-testid="canvas-pin-btn"
+                className={`flex h-7 w-7 items-center justify-center rounded-[8px] transition-colors hover:bg-[var(--bg-hover)] ${
+                  note.pinned
+                    ? 'text-[var(--accent)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Star className={`h-4 w-4 ${note.pinned ? 'fill-current' : ''}`} strokeWidth={1.7} />
+              </button>
+
+              {/* Single … overflow menu */}
+              <div ref={moreMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setMoreMenuOpen((v) => !v)}
+                  title="更多操作"
+                  aria-label="更多操作"
+                  data-testid="canvas-more-btn"
+                  className="flex h-7 w-7 items-center justify-center rounded-[8px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <MoreHorizontal className="h-4 w-4" />
+                </button>
+
+                {moreMenuOpen && (
+                  <div
+                    role="menu"
+                    className="mote-popover absolute right-0 top-full z-50 mt-1.5 w-48 rounded-[10px] p-1 text-xs"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        onToggleFocusMode();
+                      }}
+                      className="flex w-full items-center justify-between rounded-[8px] px-2.5 py-1.5 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Maximize2 className="h-3.5 w-3.5 opacity-65" />
+                        专注模式
+                      </span>
+                      <span className="font-mono text-[10px] text-[var(--text-muted)]">⌘.</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        onToggleWidePage();
+                      }}
+                      className="flex w-full items-center justify-between rounded-[8px] px-2.5 py-1.5 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <span className="flex items-center gap-2">
+                        <MoveHorizontal className="h-3.5 w-3.5 opacity-65" />
+                        宽页显示
+                      </span>
+                      {widePage && <Check className="h-3.5 w-3.5 text-[var(--accent)]" />}
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        setPropsExpanded((v) => !v);
+                        if (!hasAnyMetadata) setTagInputOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <SlidersHorizontal className="h-3.5 w-3.5 opacity-65" />
+                      {propsExpanded ? '收起标签与属性' : '标签与属性'}
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="canvas-move-btn"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        setPlacementOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <FolderInput className="h-3.5 w-3.5 opacity-65" />
+                      移入目录 / 数据表
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        void handleExportMarkdown();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <Download className="h-3.5 w-3.5 opacity-65" />
+                      导出 Markdown
+                    </button>
+
+                    <div className="my-1 border-t border-[var(--border-faint)]" />
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={async () => {
+                        setMoreMenuOpen(false);
+                        await flushSave();
+                        await api.deleteNote(noteId);
+                        await refreshWorkspace();
+                        onBack();
+                        pushToast({
+                          tone: 'info',
+                          title: '文档已移至回收站',
+                          actionLabel: '撤销',
+                          onAction: () => void api.restoreNote(noteId).then(() => refreshWorkspace()),
+                        });
+                      }}
+                      className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      移至回收站
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </header>
+      )}
+
+      {/* Trash Read-Only Notice */}
+      {isDeleted && (
+        <div className="mx-6 mb-2 flex items-center justify-between rounded-[12px] bg-[var(--bg-subtle)] px-4 py-2 text-xs text-[var(--text-secondary)]">
+          <span>该文档位于回收站中（只读预览）</span>
+          <button
+            type="button"
+            onClick={async () => {
+              await api.restoreNote(noteId);
+              await refreshWorkspace();
+              pushToast({ tone: 'success', title: '已从回收站还原文档' });
+            }}
+            className="inline-flex items-center gap-1 rounded-[8px] bg-[var(--text-primary)] px-2.5 py-1 text-xs font-medium text-[var(--bg-paper)] hover:opacity-90"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            还原文档
+          </button>
+        </div>
+      )}
+
+      {/* Centered Pure Paper Canvas (820px default / 1120px wide) */}
+      <div
+        className={`flex-1 overflow-y-auto px-6 pb-32 mote-scroll md:px-12 ${
+          focusMode ? 'pt-16' : quickNoteMode ? 'pt-3' : 'pt-8 md:pt-12'
+        }`}
+      >
+        <div
+          className="mx-auto w-full transition-[max-width] duration-200"
+          style={{ maxWidth: quickNoteMode ? '640px' : widePage ? '1120px' : '820px' }}
+        >
+          {/* Quiet.md 34px / 1.55 Document Title + Zero-Footprint Metadata */}
           <div className="group/header mb-5">
             <input
               type="text"
@@ -436,228 +753,232 @@ export function NoteCanvas({
               readOnly={isDeleted}
               onChange={(e) => handleTitleChange(e.target.value)}
               onBlur={handleTitleBlur}
-              placeholder="无标题"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  const pm = editorContainerRef.current?.querySelector<HTMLElement>('.mote-prosemirror');
+                  pm?.focus();
+                }
+              }}
+              placeholder={quickNoteMode ? '标题（可选）' : '无标题'}
               aria-label="笔记标题"
               data-testid="canvas-title-input"
-              className="w-full bg-transparent text-2xl font-semibold tracking-tight text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/45 outline-none sm:text-3xl"
+              style={{ fontWeight: 'var(--doc-title-weight, 500)' }}
+              className="w-full bg-transparent text-[34px] leading-[1.55] tracking-[-0.02em] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none"
             />
 
-            {/* Progressive Property Bar */}
-            {!hasAnyMetadata ? (
-              /* Zero-footprint ghost actions only visible on hover/focus */
-              !isDeleted && (
-                <div className="mt-1.5 flex h-6 items-center gap-3 text-xs text-[var(--text-muted)] opacity-0 transition-opacity group-hover/header:opacity-100 focus-within:opacity-100">
-                  <button
-                    type="button"
-                    onClick={() => setTagInputOpen(true)}
-                    className="inline-flex items-center gap-1 hover:text-[var(--text-primary)]"
-                  >
-                    <Hash className="h-3 w-3" />
-                    添加标签
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (unattachedGlobalProps.length > 0) {
-                        setPropsExpanded(true);
-                        setAddPropMenuOpen(true);
-                      } else {
-                        setGlobalSchemaOpen(true);
-                      }
-                    }}
-                    className="inline-flex items-center gap-1 hover:text-[var(--text-primary)]"
-                  >
-                    <Plus className="h-3 w-3" />
-                    添加属性
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPlacementOpen(true)}
-                    className="inline-flex items-center gap-1 hover:text-[var(--text-primary)]"
-                  >
-                    <FolderInput className="h-3 w-3" />
-                    归入目录
-                  </button>
-                </div>
-              )
-            ) : !propsExpanded ? (
-              /* Default collapsed 1-row capsule summary strip */
-              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                {noteTags.map((tag) => (
-                  <span
-                    key={tag.id}
-                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${getOptionBadgeClass(tag.color)}`}
-                  >
-                    #{tag.label}
-                    {!isDeleted && (
-                      <button
-                        type="button"
-                        onClick={() => void repo.removeNoteTag(noteId, tag.id)}
-                        className="opacity-60 hover:opacity-100"
-                        aria-label={`移除标签 ${tag.label}`}
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    )}
-                  </span>
-                ))}
-
-                {visibleProps.map((prop) => (
-                  <PropertyValueCell
-                    key={prop.id}
-                    noteId={noteId}
-                    propDef={prop}
-                    valueRecord={noteValMap?.get(prop.id)}
-                    mode="capsule"
-                    readOnly={isDeleted}
-                  />
-                ))}
-
-                {tagInputOpen && !isDeleted && (
-                  <input
-                    autoFocus
-                    type="text"
-                    value={tagDraft}
-                    onChange={(e) => setTagDraft(e.target.value)}
-                    onBlur={() => {
-                      if (tagDraft.trim()) void handleAddTag(tagDraft);
-                      setTagInputOpen(false);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ',') {
-                        e.preventDefault();
-                        void handleAddTag(tagDraft);
-                      } else if (e.key === 'Escape') {
-                        setTagInputOpen(false);
-                        setTagDraft('');
-                      }
-                    }}
-                    placeholder="输入 #标签 回车…"
-                    className="w-28 rounded-full border border-[var(--accent)] bg-transparent px-2.5 py-0.5 text-xs outline-none"
-                  />
-                )}
-
-                {!isDeleted && !tagInputOpen && (
-                  <button
-                    type="button"
-                    onClick={() => setTagInputOpen(true)}
-                    className="rounded-full px-2 py-0.5 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                  >
-                    + #标签
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => setPropsExpanded(true)}
-                  className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                >
-                  <ChevronRight className="h-3 w-3" />
-                  展开
-                </button>
-              </div>
-            ) : (
-              /* Expanded frameless key-value property list */
-              <div className="mt-3 space-y-1.5 border-y border-[var(--border-faint)] py-3 text-xs">
-                <div className="flex items-center justify-between pb-1">
-                  <span className="text-[11px] font-medium text-[var(--text-muted)]">属性</span>
-                  <button
-                    type="button"
-                    onClick={() => setPropsExpanded(false)}
-                    className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                  >
-                    <ChevronDown className="h-3 w-3" />
-                    收起
-                  </button>
-                </div>
-
-                {/* Tags row */}
-                {workspace.tagsDef && (
-                  <div className="grid grid-cols-[96px_1fr] items-center gap-2 py-0.5">
-                    <span className="truncate text-[var(--text-muted)]">标签</span>
-                    <PropertyValueCell
-                      noteId={noteId}
-                      propDef={workspace.tagsDef}
-                      valueRecord={noteValMap?.get(SYS_PROP_TAGS_ID)}
-                      mode="row"
-                      readOnly={isDeleted}
-                    />
+            {/* Progressive Property Strip — ZERO footprint when normal note has no metadata */}
+            {!quickNoteMode &&
+              (!hasAnyMetadata ? (
+                !isDeleted && (
+                  <div className="mt-0.5 flex h-5 items-center gap-3 text-xs text-[var(--text-muted)] opacity-0 transition-opacity group-hover/header:opacity-100 focus-within:opacity-100">
+                    <button
+                      type="button"
+                      onClick={() => setTagInputOpen(true)}
+                      className="inline-flex items-center gap-1 hover:text-[var(--text-primary)]"
+                    >
+                      <Hash className="h-3 w-3" />
+                      添加标签
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (unattachedGlobalProps.length > 0) {
+                          setPropsExpanded(true);
+                          setAddPropMenuOpen(true);
+                        } else {
+                          setGlobalSchemaOpen(true);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 hover:text-[var(--text-primary)]"
+                    >
+                      <Plus className="h-3 w-3" />
+                      添加属性
+                    </button>
                   </div>
-                )}
+                )
+              ) : !propsExpanded ? (
+                /* Collapsed ultra-faint 1-row capsule strip */
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  {noteTags.map((tag) => (
+                    <span
+                      key={tag.id}
+                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs ${getOptionBadgeClass(tag.color)}`}
+                    >
+                      #{tag.label}
+                      {!isDeleted && (
+                        <button
+                          type="button"
+                          onClick={() => void handleRemoveTag(tag.label)}
+                          className="opacity-60 hover:opacity-100"
+                          aria-label={`移除标签 ${tag.label}`}
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      )}
+                    </span>
+                  ))}
 
-                {visibleProps.map((prop) => (
-                  <div key={prop.id} className="grid grid-cols-[96px_1fr] items-center gap-2 py-0.5">
-                    <span className="truncate text-[var(--text-muted)]">{prop.name}</span>
+                  {visibleProps.map((prop) => (
                     <PropertyValueCell
+                      key={prop.id}
                       noteId={noteId}
                       propDef={prop}
                       valueRecord={noteValMap?.get(prop.id)}
-                      mode="row"
+                      mode="capsule"
                       readOnly={isDeleted}
                     />
-                  </div>
-                ))}
+                  ))}
 
-                {!isDeleted && (
-                  <div className="relative flex flex-wrap items-center gap-2 pt-1.5">
-                    {unattachedGlobalProps.length > 0 && (
-                      <div className="relative">
-                        <button
-                          type="button"
-                          onClick={() => setAddPropMenuOpen((v) => !v)}
-                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                        >
-                          <Plus className="h-3 w-3" />
-                          添加已有属性
-                        </button>
-                        {addPropMenuOpen && (
-                          <div className="absolute left-0 top-full z-40 mt-1 w-44 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1 shadow-lg">
-                            {unattachedGlobalProps.map((p) => (
-                              <button
-                                key={p.id}
-                                type="button"
-                                onClick={() => {
-                                  setExplicitPropIds((prev) => new Set(prev).add(p.id));
-                                  setAddPropMenuOpen(false);
-                                }}
-                                className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                              >
-                                <span className="truncate">{p.name}</span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
+                  {tagInputOpen && !isDeleted && (
+                    <input
+                      autoFocus
+                      type="text"
+                      value={tagDraft}
+                      onChange={(e) => setTagDraft(e.target.value)}
+                      onBlur={() => {
+                        if (tagDraft.trim()) void handleAddTag(tagDraft);
+                        setTagInputOpen(false);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ',') {
+                          e.preventDefault();
+                          void handleAddTag(tagDraft);
+                        } else if (e.key === 'Escape') {
+                          setTagInputOpen(false);
+                          setTagDraft('');
+                        }
+                      }}
+                      placeholder="输入 #标签 回车…"
+                      className="w-28 rounded-full border border-[var(--accent)] bg-transparent px-2.5 py-0.5 text-xs outline-none"
+                    />
+                  )}
+
+                  {!isDeleted && !tagInputOpen && (
                     <button
                       type="button"
-                      onClick={() => setGlobalSchemaOpen(true)}
-                      className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      onClick={() => setTagInputOpen(true)}
+                      className="rounded-full px-2 py-0.5 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     >
-                      <Plus className="h-3 w-3" />
-                      新建全局属性
+                      + #标签
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setPropsExpanded(true)}
+                    className="inline-flex items-center gap-0.5 rounded-[6px] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <ChevronRight className="h-3 w-3" />
+                    展开
+                  </button>
+                </div>
+              ) : (
+                /* Expanded frameless property key-value list */
+                <div className="mt-3 space-y-1.5 border-y border-[var(--border-faint)] py-3 text-xs">
+                  <div className="flex items-center justify-between pb-1">
+                    <span className="text-[11px] font-medium text-[var(--text-muted)]">属性</span>
+                    <button
+                      type="button"
+                      onClick={() => setPropsExpanded(false)}
+                      className="inline-flex items-center gap-0.5 rounded-[6px] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      <ChevronDown className="h-3 w-3" />
+                      收起
                     </button>
                   </div>
-                )}
-              </div>
-            )}
+
+                  {workspace.tagsDef && (
+                    <div className="grid grid-cols-[96px_1fr] items-center gap-2 py-0.5">
+                      <span className="truncate text-[var(--text-muted)]">标签</span>
+                      <PropertyValueCell
+                        noteId={noteId}
+                        propDef={workspace.tagsDef}
+                        valueRecord={noteValMap?.get(SYS_PROP_TAGS_ID)}
+                        mode="row"
+                        readOnly={isDeleted}
+                      />
+                    </div>
+                  )}
+
+                  {visibleProps.map((prop) => (
+                    <div key={prop.id} className="grid grid-cols-[96px_1fr] items-center gap-2 py-0.5">
+                      <span className="truncate text-[var(--text-muted)]">{prop.name}</span>
+                      <PropertyValueCell
+                        noteId={noteId}
+                        propDef={prop}
+                        valueRecord={noteValMap?.get(prop.id)}
+                        mode="row"
+                        readOnly={isDeleted}
+                      />
+                    </div>
+                  ))}
+
+                  {!isDeleted && (
+                    <div className="relative flex flex-wrap items-center gap-2 pt-1.5">
+                      {unattachedGlobalProps.length > 0 && (
+                        <div className="relative">
+                          <button
+                            type="button"
+                            onClick={() => setAddPropMenuOpen((v) => !v)}
+                            className="inline-flex items-center gap-1 rounded-[8px] px-2 py-1 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          >
+                            <Plus className="h-3 w-3" />
+                            添加已有属性
+                          </button>
+                          {addPropMenuOpen && (
+                            <div className="mote-popover absolute left-0 top-full z-40 mt-1 w-44 rounded-[10px] p-1">
+                              {unattachedGlobalProps.map((p) => (
+                                <button
+                                  key={p.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setExplicitPropIds((prev) => new Set(prev).add(p.id));
+                                    setAddPropMenuOpen(false);
+                                  }}
+                                  className="flex w-full items-center rounded-[8px] px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                                >
+                                  <span className="truncate">{p.name}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setGlobalSchemaOpen(true)}
+                        className="inline-flex items-center gap-1 rounded-[8px] px-2 py-1 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        <Plus className="h-3 w-3" />
+                        新建全局属性
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
           </div>
 
-          {/* Rich Block Editor (lazy Y.Doc + RemoteUpdateQueue + CAS BlobStore) */}
-          <div className="mote-editor-shell min-h-[52vh]">
-            {session ? (
+          {/* Native Tiptap ProseMirror JSON Rich Block Editor */}
+          <div ref={editorContainerRef} className="mote-editor-shell min-h-[55vh]">
+            {!loading && detail ? (
               <NoteEditor
                 key={noteId}
                 noteId={noteId}
-                ydoc={session.ydoc}
-                remoteUpdateQueue={session.remoteUpdateQueue}
-                onProjectionUpdate={handleProjectionUpdate}
+                initialContent={detail.content_json}
+                externalContent={detail.content_json}
+                externalVersion={externalVersion}
+                onContentChange={handleContentChange}
                 onUploadBlob={onUploadBlob}
                 resolveBlobUrl={resolveBlobUrl}
                 onSlashCommand={handleSlashCommand}
-                onEscape={wakeTopbar}
+                onEscape={() => {
+                  if (focusMode) onExitFocusMode();
+                  else wakeTopbar();
+                }}
+                autoFocus={quickNoteMode || isBlankFreshNote}
                 readOnly={isDeleted}
-                placeholder="开始写作… 输入 / 插入块"
+                placeholder={quickNoteMode ? '想到就写… 自动保存' : '开始写作… 输入 / 插入块'}
               />
             ) : (
               <div className="py-8 text-sm text-[var(--text-muted)]">正在打开文档…</div>
@@ -666,17 +987,31 @@ export function NoteCanvas({
         </div>
       </div>
 
-      {placementOpen && (
+      {placementOpen && note && (
         <PlacementPicker
           note={note}
           workspace={workspace}
           onMove={async (target) => {
-            await repo.moveNotePlacement(noteId, target);
-            pushToast({ tone: 'info', title: '已移动笔记位置' });
+            markLocalNoteWrite(noteId);
+            const updated = await api.patchNote(noteId, {
+              folder_id: target.folder_id,
+              database_id: target.database_id,
+              set_placement: true,
+            });
+            setDetail(updated);
+            await refreshWorkspace();
+            pushToast({ tone: 'info', title: '已移动文档位置' });
           }}
           onCreateFolderAndMove={async (name) => {
-            const folder = await repo.createFolder({ name });
-            await repo.moveNotePlacement(noteId, { folder_id: folder.id, database_id: null });
+            const folder = await api.createFolder({ name });
+            markLocalNoteWrite(noteId);
+            const updated = await api.patchNote(noteId, {
+              folder_id: folder.id,
+              database_id: null,
+              set_placement: true,
+            });
+            setDetail(updated);
+            await refreshWorkspace();
             pushToast({ tone: 'success', title: `已移入新目录「${folder.name}」` });
           }}
           onClose={() => setPlacementOpen(false)}
@@ -686,7 +1021,7 @@ export function NoteCanvas({
       {globalSchemaOpen && (
         <PropertySchemaModal
           databaseId={null}
-          title="管理轻量全局属性"
+          title="管理全局属性"
           properties={workspace.globalPropertyDefs}
           onCreated={(def) => {
             setExplicitPropIds((prev) => new Set(prev).add(def.id));

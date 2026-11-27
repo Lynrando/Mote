@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import Collaboration from '@tiptap/extension-collaboration';
 import Highlight from '@tiptap/extension-highlight';
 import Link from '@tiptap/extension-link';
 import Placeholder from '@tiptap/extension-placeholder';
 import TaskItem from '@tiptap/extension-task-item';
 import TaskList from '@tiptap/extension-task-list';
 import Underline from '@tiptap/extension-underline';
-import { EditorContent, useEditor } from '@tiptap/react';
+import { EditorContent, useEditor, type JSONContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { EditorBubbleMenu } from './components/EditorBubbleMenu';
 import { ImageLightbox, type LightboxState } from './components/ImageLightbox';
@@ -22,22 +21,36 @@ import { MoteImage } from './extensions/moteImage';
 import { createMoteTableExtensions } from './extensions/moteTable';
 import { SlashCommand } from './extensions/slashCommand';
 import { extractEditorProjection } from './projection';
-import type { NoteEditorProps } from './types';
+import type { EditorContentChange, NoteEditorProps } from './types';
 import './editor.css';
 
-const PROJECTION_DEBOUNCE_MS = 160;
+const EMPTY_DOC: JSONContent = {
+  type: 'doc',
+  content: [{ type: 'paragraph' }],
+};
+
+function normalizeDocContent(doc: JSONContent | null | undefined): JSONContent {
+  if (!doc || doc.type !== 'doc' || !Array.isArray(doc.content) || doc.content.length === 0) {
+    return EMPTY_DOC;
+  }
+  return doc;
+}
+
+const EMIT_DEBOUNCE_MS = 120;
 
 export function NoteEditor({
   noteId,
-  ydoc,
+  initialContent,
+  externalContent,
+  externalVersion = 0,
+  onContentChange,
   onProjectionUpdate,
   onUploadBlob,
   resolveBlobUrl,
-  remoteUpdateQueue,
   compact = false,
   autoFocus = false,
   readOnly = false,
-  placeholder = '开始随手记录…',
+  placeholder = '开始写作… 输入 / 插入块',
   className = '',
   onSlashCommand,
   onSubmitShortcut,
@@ -51,14 +64,15 @@ export function NoteEditor({
   const rootRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const pendingExternalRef = useRef<JSONContent | null>(null);
+  const lastAppliedExternalVersionRef = useRef<number>(externalVersion);
 
-  // Latest-props ref so Tiptap extensions never go stale and never force editor recreation
   const propsRef = useRef({
     noteId,
+    onContentChange,
     onProjectionUpdate,
     onUploadBlob,
     resolveBlobUrl,
-    remoteUpdateQueue,
     compact,
     readOnly,
     onSlashCommand,
@@ -69,10 +83,10 @@ export function NoteEditor({
   });
   propsRef.current = {
     noteId,
+    onContentChange,
     onProjectionUpdate,
     onUploadBlob,
     resolveBlobUrl,
-    remoteUpdateQueue,
     compact,
     readOnly,
     onSlashCommand,
@@ -100,48 +114,69 @@ export function NoteEditor({
     input.click();
   }, []);
 
-  const projectionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const projectionDirtyRef = useRef(false);
-  const lastProjectionKeyRef = useRef<string>('');
+  const emitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dirtyRef = useRef(false);
+  const lastContentSigRef = useRef<string>('');
+  const editorRef = useRef<ReturnType<typeof useEditor>>(null);
 
-  const emitProjectionNow = useCallback((doc: Parameters<typeof extractEditorProjection>[0]) => {
-    if (projectionTimerRef.current !== null) {
-      clearTimeout(projectionTimerRef.current);
-      projectionTimerRef.current = null;
+  const emitChangeNow = useCallback((ed: NonNullable<ReturnType<typeof useEditor>>) => {
+    if (emitTimerRef.current !== null) {
+      clearTimeout(emitTimerRef.current);
+      emitTimerRef.current = null;
     }
-    projectionDirtyRef.current = false;
-    const cb = propsRef.current.onProjectionUpdate;
-    if (!cb) return;
-    const proj = extractEditorProjection(doc);
-    const key = `${proj.plain_text}\0${proj.cover_blob_hash}\0${proj.blob_hashes.join(',')}`;
-    if (key === lastProjectionKeyRef.current) return;
-    lastProjectionKeyRef.current = key;
-    cb(proj);
+    dirtyRef.current = false;
+    const onChangeCb = propsRef.current.onContentChange;
+    const onProjCb = propsRef.current.onProjectionUpdate;
+    if (!onChangeCb && !onProjCb) return;
+
+    const json = ed.getJSON();
+    const proj = extractEditorProjection(ed.state.doc);
+    const sig = JSON.stringify(json);
+    if (sig === lastContentSigRef.current) return;
+    lastContentSigRef.current = sig;
+
+    const payload: EditorContentChange = {
+      ...proj,
+      content_json: json,
+    };
+    onChangeCb?.(payload);
+    onProjCb?.(proj);
   }, []);
 
-  const scheduleProjectionEmit = useCallback(
-    (doc: Parameters<typeof extractEditorProjection>[0], composing: boolean) => {
-      projectionDirtyRef.current = true;
+  const scheduleEmit = useCallback(
+    (ed: NonNullable<ReturnType<typeof useEditor>>, composing: boolean) => {
+      dirtyRef.current = true;
       if (composing) return;
-      if (projectionTimerRef.current !== null) {
-        clearTimeout(projectionTimerRef.current);
+      if (emitTimerRef.current !== null) {
+        clearTimeout(emitTimerRef.current);
       }
-      projectionTimerRef.current = setTimeout(() => {
-        projectionTimerRef.current = null;
-        emitProjectionNow(doc);
-      }, PROJECTION_DEBOUNCE_MS);
+      emitTimerRef.current = setTimeout(() => {
+        emitTimerRef.current = null;
+        if (!ed.isDestroyed) {
+          emitChangeNow(ed);
+        }
+      }, EMIT_DEBOUNCE_MS);
     },
-    [emitProjectionNow],
+    [emitChangeNow],
+  );
+
+  const applyExternalDocSafely = useCallback(
+    (ed: NonNullable<ReturnType<typeof useEditor>>, nextDoc: JSONContent) => {
+      const normalized = normalizeDocContent(nextDoc);
+      const nextSig = JSON.stringify(normalized);
+      const currSig = JSON.stringify(ed.getJSON());
+      if (nextSig === currSig) return;
+      lastContentSigRef.current = nextSig;
+      ed.commands.setContent(normalized, { emitUpdate: false });
+    },
+    [],
   );
 
   const extensions = useMemo(
     () => [
       StarterKit.configure({
-        // MUST disable built-in undoRedo so Yjs Collaboration UndoManager isolates per-client undo cleanly
-        undoRedo: false,
-        // Replaced by MoteCodeBlock (CodeBlockLowlight + NodeView)
+        // Native ProseMirror / Tiptap UndoRedo enabled (no Yjs Collaboration)
         codeBlock: false,
-        // Registered explicitly below with full options to avoid duplicate extension warnings
         link: false,
         underline: false,
         heading: {
@@ -149,13 +184,8 @@ export function NoteEditor({
         },
         dropcursor: {
           width: 2,
-          color: 'var(--mote-ed-accent, #3b82f6)',
+          color: 'var(--mote-ed-accent, #336df4)',
         },
-      }),
-      // IMPORTANT: NEVER pass `content` to useEditor when Collaboration is active!
-      Collaboration.configure({
-        document: ydoc,
-        field: 'content',
       }),
       Underline,
       Link.configure({
@@ -203,11 +233,18 @@ export function NoteEditor({
         includeChildren: false,
       }),
       MoteImeGuard.configure({
-        getRemoteUpdateQueue: () => propsRef.current.remoteUpdateQueue,
         getOnComposingChange: () => (composing) => {
           propsRef.current.onComposingChange?.(composing);
-          if (!composing && projectionDirtyRef.current && editorRef.current && !editorRef.current.isDestroyed) {
-            scheduleProjectionEmit(editorRef.current.state.doc, false);
+          const ed = editorRef.current;
+          if (!composing && ed && !ed.isDestroyed) {
+            if (pendingExternalRef.current) {
+              const queued = pendingExternalRef.current;
+              pendingExternalRef.current = null;
+              applyExternalDocSafely(ed, queued);
+            }
+            if (dirtyRef.current) {
+              scheduleEmit(ed, false);
+            }
           }
         },
         getOnSubmitShortcut: () => propsRef.current.onSubmitShortcut,
@@ -225,15 +262,15 @@ export function NoteEditor({
         getOnPickFile: () => handlePickFile,
       }),
     ],
-    // Re-create extension instances only when binding to a new note/Y.Doc or layout placeholder changes
-    [ydoc, placeholder, compact, handlePickFile, showNotice, scheduleProjectionEmit],
+    [placeholder, compact, handlePickFile, showNotice, scheduleEmit, applyExternalDocSafely],
   );
 
-  const editorRef = useRef<ReturnType<typeof useEditor>>(null);
+  const initialDoc = useMemo(() => normalizeDocContent(initialContent), [noteId]);
 
   const editor = useEditor(
     {
       extensions,
+      content: initialDoc,
       editable: !readOnly,
       immediatelyRender: true,
       shouldRerenderOnTransaction: false,
@@ -245,7 +282,7 @@ export function NoteEditor({
         },
       },
       onUpdate: ({ editor: ed }) => {
-        scheduleProjectionEmit(ed.state.doc, isEditorComposing(ed));
+        scheduleEmit(ed, isEditorComposing(ed));
       },
       onFocus: () => {
         setFocused(true);
@@ -254,21 +291,37 @@ export function NoteEditor({
       onBlur: ({ editor: ed }) => {
         setFocused(false);
         propsRef.current.onFocusChange?.(false);
-        if (projectionDirtyRef.current && !isEditorComposing(ed)) {
-          emitProjectionNow(ed.state.doc);
+        if (dirtyRef.current && !isEditorComposing(ed)) {
+          emitChangeNow(ed);
         }
       },
     },
-    [noteId, ydoc],
+    [noteId],
   );
 
   editorRef.current = editor;
 
-  // Reset projection dedup cache when switching notes
+  // Reset tracking when note switches
   useEffect(() => {
-    lastProjectionKeyRef.current = '';
-    projectionDirtyRef.current = false;
-  }, [noteId, ydoc]);
+    lastContentSigRef.current = JSON.stringify(initialDoc);
+    dirtyRef.current = false;
+    pendingExternalRef.current = null;
+    lastAppliedExternalVersionRef.current = externalVersion;
+  }, [noteId, initialDoc]);
+
+  // Apply external updates (CLI / MCP / QuickNote via SSE) without breaking IME composition
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    if (externalVersion === lastAppliedExternalVersionRef.current) return;
+    lastAppliedExternalVersionRef.current = externalVersion;
+    if (!externalContent) return;
+
+    if (isEditorComposing(editor)) {
+      pendingExternalRef.current = externalContent;
+      return;
+    }
+    applyExternalDocSafely(editor, externalContent);
+  }, [editor, externalContent, externalVersion, applyExternalDocSafely]);
 
   // Keep editable flag synced without recreating editor
   useEffect(() => {
@@ -278,7 +331,7 @@ export function NoteEditor({
     }
   }, [editor, readOnly]);
 
-  // Honor autoFocus upon mount/note switch without stealing focus from other focused inputs
+  // Honor autoFocus on mount/note switch without stealing focus from other active inputs
   useEffect(() => {
     if (!editor || editor.isDestroyed || !autoFocus || readOnly) return;
     const raf = requestAnimationFrame(() => {
@@ -297,20 +350,20 @@ export function NoteEditor({
     return () => cancelAnimationFrame(raf);
   }, [editor, autoFocus, readOnly, noteId]);
 
-  // Flush any pending projection on unmount
+  // Flush any pending changes on unmount
   useEffect(() => {
     return () => {
-      if (projectionTimerRef.current !== null) {
-        clearTimeout(projectionTimerRef.current);
-        projectionTimerRef.current = null;
+      if (emitTimerRef.current !== null) {
+        clearTimeout(emitTimerRef.current);
+        emitTimerRef.current = null;
       }
-      if (projectionDirtyRef.current && editorRef.current && !editorRef.current.isDestroyed) {
-        emitProjectionNow(editorRef.current.state.doc);
+      if (dirtyRef.current && editorRef.current && !editorRef.current.isDestroyed) {
+        emitChangeNow(editorRef.current);
       }
     };
-  }, [emitProjectionNow]);
+  }, [emitChangeNow]);
 
-  // Track lightbox modal as active popup so Escape closes lightbox instead of firing onEscape
+  // Track lightbox modal as active popup so Escape closes lightbox first
   useEffect(() => {
     if (!lightbox || !editor || editor.isDestroyed) return;
     const ime = getImeGuardStorage(editor);
@@ -339,7 +392,6 @@ export function NoteEditor({
       data-note-id={noteId}
       data-compact={compact ? 'true' : 'false'}
     >
-      {/* Hidden native file inputs for Slash menu (/tp, /fj) and Mobile Quick Bar */}
       <input
         ref={imageInputRef}
         type="file"
@@ -362,7 +414,6 @@ export function NoteEditor({
 
       {editor && !readOnly && <TableToolbar editor={editor} />}
 
-      {/* Scoped relative surface: DragHandle mounts inside EditorContent's parent so #7733 never drifts */}
       <div className="mote-editor-surface">
         {editor && !compact && !readOnly && <ScopedDragHandle editor={editor} />}
         {editor && !readOnly && <EditorBubbleMenu editor={editor} />}

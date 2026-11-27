@@ -1,5 +1,4 @@
-import { parseHlc } from '../../core/hlc';
-import type { FilterOperator, PropertyType } from '../../db/types';
+import type { FilterOperator, PropertyType } from '../../core/types';
 
 export const OPTION_COLORS = [
   'slate',
@@ -14,45 +13,49 @@ export const OPTION_COLORS = [
 
 export type OptionColor = (typeof OPTION_COLORS)[number];
 
+/**
+ * Quiet.md low-saturation neutral & pastel badge palette.
+ */
 const COLOR_BADGE_MAP: Record<string, string> = {
-  slate:
-    'bg-stone-200/70 text-stone-700 dark:bg-stone-700/60 dark:text-stone-200',
-  blue: 'bg-blue-100/80 text-blue-700 dark:bg-blue-900/45 dark:text-blue-300',
-  emerald:
-    'bg-emerald-100/80 text-emerald-700 dark:bg-emerald-900/45 dark:text-emerald-300',
-  amber:
-    'bg-amber-100/80 text-amber-800 dark:bg-amber-900/45 dark:text-amber-300',
-  rose: 'bg-rose-100/80 text-rose-700 dark:bg-rose-900/45 dark:text-rose-300',
-  violet:
-    'bg-violet-100/80 text-violet-700 dark:bg-violet-900/45 dark:text-violet-300',
-  teal: 'bg-teal-100/80 text-teal-700 dark:bg-teal-900/45 dark:text-teal-300',
-  orange:
-    'bg-orange-100/80 text-orange-700 dark:bg-orange-900/45 dark:text-orange-300',
-};
-
-const COLOR_DOT_MAP: Record<string, string> = {
-  slate: 'bg-stone-400',
-  blue: 'bg-blue-400',
-  emerald: 'bg-emerald-400',
-  amber: 'bg-amber-400',
-  rose: 'bg-rose-400',
-  violet: 'bg-violet-400',
-  teal: 'bg-teal-400',
-  orange: 'bg-orange-400',
+  slate: 'bg-black/[0.05] text-[#525459] dark:bg-white/[0.08] dark:text-[#c7c8cc]',
+  blue: 'bg-[#edf3ff] text-[#2856b8] dark:bg-[#336df4]/20 dark:text-[#96b8fc]',
+  emerald: 'bg-[#ebf7f0] text-[#1f6e43] dark:bg-[#22c55e]/18 dark:text-[#86d8a8]',
+  amber: 'bg-[#faf3e6] text-[#8a5a14] dark:bg-[#eab308]/18 dark:text-[#e9c878]',
+  rose: 'bg-[#fcedef] text-[#a33344] dark:bg-[#f43f5e]/18 dark:text-[#f2a0ac]',
+  violet: 'bg-[#f2effc] text-[#573ca6] dark:bg-[#8b5cf6]/20 dark:text-[#bfb0f5]',
+  teal: 'bg-[#eaf6f5] text-[#1b6b66] dark:bg-[#14b8a6]/18 dark:text-[#82d3cc]',
+  orange: 'bg-[#fbf1ea] text-[#9b4c18] dark:bg-[#f97316]/18 dark:text-[#f0b184]',
 };
 
 export function getOptionBadgeClass(color?: string): string {
   return COLOR_BADGE_MAP[color ?? 'slate'] ?? COLOR_BADGE_MAP.slate!;
 }
 
-export function getOptionDotClass(color?: string): string {
-  return COLOR_DOT_MAP[color ?? 'slate'] ?? COLOR_DOT_MAP.slate!;
-}
-
-export function extractHlcTimestamp(hlc: string | null | undefined, fallbackMs: number): number {
-  if (!hlc) return fallbackMs;
-  const parsed = parseHlc(hlc);
-  return parsed && parsed.ms > 0 ? parsed.ms : fallbackMs;
+/**
+ * Zero-pressure display title derivation:
+ * 1) Explicit title if non-empty
+ * 2) First non-empty line of plain_text / excerpt
+ * 3) Fallback '无标题'
+ */
+export function getNoteDisplayTitle(note: {
+  title?: string | null;
+  excerpt?: string | null;
+  plain_text?: string | null;
+}): string {
+  const explicit = (note.title ?? '').trim();
+  if (explicit) return explicit;
+  const source = (note.plain_text || note.excerpt || '').trim();
+  if (source) {
+    const firstLine =
+      source
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find((line) => line.length > 0) ?? '';
+    if (firstLine) {
+      return firstLine.length > 60 ? `${firstLine.slice(0, 60)}…` : firstLine;
+    }
+  }
+  return '无标题';
 }
 
 export function formatRelativeTime(timestampMs: number, nowMs: number = Date.now()): string {
@@ -111,7 +114,9 @@ export const FILTER_OP_LABELS: Record<FilterOperator, string> = {
   has_all: '同时包含',
 };
 
-export function operatorsForPropertyType(type: PropertyType | 'pinned' | 'title'): FilterOperator[] {
+export function operatorsForPropertyType(
+  type: PropertyType | 'pinned' | 'title',
+): FilterOperator[] {
   switch (type) {
     case 'pinned':
     case 'checkbox':
@@ -144,9 +149,6 @@ export function defaultOperatorForType(type: PropertyType | 'pinned' | 'title'):
   }
 }
 
-/**
- * Extracts inline #tags from plain text while ignoring Markdown headings (`# Heading`) and hex colors (`#fff`).
- */
 export function extractInlineHashtags(text: string): string[] {
   if (!text) return [];
   const found: string[] = [];
@@ -156,7 +158,6 @@ export function extractInlineHashtags(text: string): string[] {
   while ((match = re.exec(text)) !== null) {
     const raw = match[1]?.trim();
     if (!raw) continue;
-    // Skip pure hex color codes like #fff, #f7f6f3
     if (/^[0-9a-f]{3}([0-9a-f]{3})?([0-9a-f]{2})?$/i.test(raw)) continue;
     const key = raw.toLowerCase();
     if (!seen.has(key)) {
@@ -167,41 +168,11 @@ export function extractInlineHashtags(text: string): string[] {
   return found;
 }
 
-/**
- * Returns true if the URL points to localhost or a private / LAN / Tailscale IP range.
- */
-export function isLocalOrPrivateHost(urlString: string): boolean {
-  try {
-    const parsed = new URL(urlString);
-    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    if (
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host === '::1' ||
-      host === '0.0.0.0' ||
-      host.endsWith('.local') ||
-      host.endsWith('.localhost') ||
-      host.endsWith('.ts.net')
-    ) {
-      return true;
-    }
-    // IPv4 private blocks: 10/8, 172.16/12, 192.168/16, 100.64/10 (Tailscale/CGNAT)
-    const parts = host.split('.').map((p) => Number(p));
-    if (parts.length === 4 && parts.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) {
-      const [a, b] = parts as [number, number, number, number];
-      if (a === 10) return true;
-      if (a === 192 && b === 168) return true;
-      if (a === 172 && b >= 16 && b <= 31) return true;
-      if (a === 100 && b >= 64 && b <= 127) return true;
-      if (a === 127) return true;
-    }
-    return false;
-  } catch {
-    return true;
-  }
-}
-
-export function downloadBlobFile(filename: string, data: Blob | Uint8Array | string, mimeType: string): void {
+export function downloadBlobFile(
+  filename: string,
+  data: Blob | Uint8Array | string,
+  mimeType: string,
+): void {
   let blob: Blob;
   if (data instanceof Blob) {
     blob = data;
