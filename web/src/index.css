@@ -190,9 +190,21 @@ body,
     box-shadow 200ms ease;
 }
 
+.mote-folder-sheet-1 {
+  transform: translate(-66%, 0) rotate(-10deg);
+}
+
+.mote-folder-sheet-2 {
+  transform: translate(-50%, 0) rotate(0deg);
+}
+
+.mote-folder-sheet-3 {
+  transform: translate(-34%, 0) rotate(10deg);
+}
+
 .mote-folder-stack:hover .mote-folder-sheet-1,
 .mote-folder-stack.is-drop-target .mote-folder-sheet-1 {
-  transform: translate(-50%, -10px) rotate(-8deg) scale(1.02);
+  transform: translate(-73%, -10px) rotate(-13deg) scale(1.02);
 }
 
 .mote-folder-stack:hover .mote-folder-sheet-2,
@@ -202,31 +214,31 @@ body,
 
 .mote-folder-stack:hover .mote-folder-sheet-3,
 .mote-folder-stack.is-drop-target .mote-folder-sheet-3 {
-  transform: translate(-50%, -9px) rotate(8deg) scale(1.02);
+  transform: translate(-27%, -9px) rotate(13deg) scale(1.02);
 }
 
 .mote-folder-front {
   background: linear-gradient(
     180deg,
-    rgba(247, 247, 248, 0.84) 0%,
-    rgba(239, 240, 241, 0.94) 100%
+    rgba(247, 247, 248, 0.72) 0%,
+    rgba(239, 240, 241, 0.92) 100%
   );
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.11),
     0 6px 18px -4px rgba(0, 0, 0, 0.06),
-    inset 0 1px 0 rgba(255, 255, 255, 0.72);
+    inset 0 1px 0 rgba(255, 255, 255, 0.78);
 }
 
 .dark .mote-folder-front {
   background: linear-gradient(
     180deg,
-    rgba(44, 44, 48, 0.84) 0%,
-    rgba(32, 32, 35, 0.94) 100%
+    rgba(44, 44, 48, 0.74) 0%,
+    rgba(32, 32, 35, 0.92) 100%
   );
   box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.14),
     0 8px 22px -4px rgba(0, 0, 0, 0.42),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    inset 0 1px 0 rgba(255, 255, 255, 0.10);
 }
 
 /* Editor shell */

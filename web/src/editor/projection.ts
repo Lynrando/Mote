@@ -91,7 +91,12 @@ export function extractEditorProjection(doc: PMNode): EditorProjectionUpdate {
   collectBlockText(doc, lines);
 
   const plain_text = lines.join('\n').trim();
-  const excerpt = plain_text.replace(/\s+/g, ' ').trim().slice(0, 200);
+  const excerpt = plain_text
+    .split(/\r?\n/)
+    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .filter((line) => line.length > 0)
+    .join('\n')
+    .slice(0, 200);
 
   return {
     plain_text,
