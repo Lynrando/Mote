@@ -1,0 +1,950 @@
+package editor
+
+import (
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/richtext"
+
+	"github.com/Lynrando/Mote/internal/design"
+	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/tiptap"
+)
+
+const (
+	noteLinkScheme       = "mote-notelink:"
+	inlineMathScheme     = "mote-inlinemath:"
+	noteLinkTagRes       = "nl:res:"
+	noteLinkTagUnres     = "nl:unres:"
+	inlineMathTag        = "im:"
+	noteLinkIconPadStart = float32(15)
+)
+
+// inlineRegistry preserves rich metadata (noteLink attrs, inlineMath latex, extra mark attrs,
+// unknown inline nodes, and canonical persisted color strings) across richtext.Document round-trips.
+type inlineRegistry struct {
+	noteLinks    map[string]InlineNode
+	inlineMaths  map[string]InlineNode
+	unknownNodes map[string]InlineNode
+	linkExtra    map[string]map[string]any // href -> extra attrs
+	colorSpec    map[ui.Color]string       // rendered ui.Color -> canonical persisted color
+	bgSpec       map[ui.Color]string       // rendered highlight ui.Color -> canonical persisted color
+	seq          int
+}
+
+func newInlineRegistry() *inlineRegistry {
+	return &inlineRegistry{
+		noteLinks:    make(map[string]InlineNode),
+		inlineMaths:  make(map[string]InlineNode),
+		unknownNodes: make(map[string]InlineNode),
+		linkExtra:    make(map[string]map[string]any),
+		colorSpec:    make(map[ui.Color]string),
+		bgSpec:       make(map[ui.Color]string),
+	}
+}
+
+func (r *inlineRegistry) nextKey(prefix string) string {
+	r.seq++
+	return prefix + strconv.Itoa(r.seq)
+}
+
+// blockRichState caches the mygo/ui/richtext.Document for an inline-bearing BlockNode.
+type blockRichState struct {
+	doc          *richtext.Document
+	reg          *inlineRegistry
+	syncedVer    uint64
+	darkCached   bool
+	spansVersion int
+}
+
+func newBlockRichState(inlines []InlineNode) *blockRichState {
+	reg := newInlineRegistry()
+	txt := InlinesToRichText(inlines, reg)
+	doc := richtext.NewDocument(txt)
+	return &blockRichState{
+		doc:        doc,
+		reg:        reg,
+		syncedVer:  doc.Version(),
+		darkCached: theme.Dark(),
+	}
+}
+
+// InlinesToRichText converts Mote ProseMirror InlineNodes into a mygo/ui/richtext.Text
+// while recording exact metadata in reg so RichTextToInlines is lossless across Light & Dark modes.
+func InlinesToRichText(inlines []InlineNode, reg *inlineRegistry) richtext.Text {
+	if reg == nil {
+		reg = newInlineRegistry()
+	}
+	if len(inlines) == 0 {
+		return richtext.Text{}
+	}
+	var runs []richtext.Run
+	for _, in := range inlines {
+		switch in.Type {
+		case "text":
+			if in.Text == "" {
+				continue
+			}
+			attrs := marksToRichAttrs(in.Marks, reg)
+			runs = append(runs, richtext.Run{Text: in.Text, Attributes: attrs})
+		case "hardBreak":
+			runs = append(runs, richtext.Run{Text: "\n"})
+		case "noteLink":
+			key := reg.nextKey("nl_")
+			reg.noteLinks[key] = in.Clone()
+			display := noteLinkDisplayLabel(in.Attrs)
+			if display == "" {
+				display = "未命名笔记"
+			}
+			resolved := strings.TrimSpace(attrStr(in.Attrs, "targetId")) != ""
+			tag := noteLinkTagUnres + key
+			if resolved {
+				tag = noteLinkTagRes + key
+			}
+			runs = append(runs, richtext.Run{
+				Text: display,
+				Attributes: richtext.Attributes{
+					Tag:  tag,
+					Link: noteLinkScheme + key,
+				},
+			})
+		case "inlineMath":
+			key := reg.nextKey("im_")
+			cp := in.Clone()
+			reg.inlineMaths[key] = cp
+			latex := strings.TrimSpace(attrStr(cp.Attrs, "latex"))
+			att := makeInlineMathAttachment(key, latex)
+			runs = append(runs, richtext.Run{
+				Text: string(richtext.ObjectReplacement),
+				Attributes: richtext.Attributes{
+					Tag:        inlineMathTag + key,
+					Link:       inlineMathScheme + key,
+					Attachment: att,
+				},
+			})
+		default:
+			if len(in.RawJSON) > 0 {
+				key := reg.nextKey("uk_")
+				reg.unknownNodes[key] = in.Clone()
+				bgCol := design.ColorMuted()
+				borderCol := design.ColorBorder()
+				fgCol := design.ColorMutedForeground()
+				typLabel := in.Type
+				badgeFont := ui.Font{Family: theme.UIFamily(), Size: 11}
+				tl := ui.ShapeText(typLabel, badgeFont, 0)
+				tw, th := tl.Size()
+				att := &richtext.Attachment{
+					Width:  max(float32(48), min(float32(220), tw+12)),
+					Height: max(float32(20), th+4),
+					Name:   typLabel,
+					Data:   key,
+					Draw: func(pt *ui.Painter, r ui.Rect) {
+						pt.Fill(r, bgCol, 4)
+						pt.Stroke(r, borderCol, 4, 0.5)
+						pt.TextLayout(tl, r.X+max(float32(4), (r.W-tw)/2), r.Y+max(float32(1), (r.H-th)/2), fgCol)
+					},
+				}
+				runs = append(runs, richtext.Run{
+					Text:       string(richtext.ObjectReplacement),
+					Attributes: richtext.Attributes{Attachment: att},
+				})
+			}
+		}
+	}
+	if len(runs) == 0 {
+		return richtext.Text{}
+	}
+	return richtext.TextOf(richtext.Paragraph{Runs: runs})
+}
+
+var inlineMathPrettyReplacer = strings.NewReplacer(
+	`\alpha`, "α", `\beta`, "β", `\gamma`, "γ", `\delta`, "δ",
+	`\epsilon`, "ε", `\theta`, "θ", `\lambda`, "λ", `\mu`, "μ",
+	`\pi`, "π", `\sigma`, "σ", `\phi`, "φ", `\omega`, "ω",
+	`\Delta`, "Δ", `\Sigma`, "Σ", `\Omega`, "Ω",
+	`\infty`, "∞", `\pm`, "±", `\times`, "×", `\div`, "÷",
+	`\cdot`, "·", `\leq`, "≤", `\geq`, "≥", `\neq`, "≠",
+	`\approx`, "≈", `\to`, "→", `\rightarrow`, "→", `\leftarrow`, "←",
+	`\sum`, "∑", `\int`, "∫", `\sqrt`, "√",
+	`^0`, "⁰", `^1`, "¹", `^2`, "²", `^3`, "³", `^4`, "⁴",
+	`^5`, "⁵", `^6`, "⁶", `^7`, "⁷", `^8`, "⁸", `^9`, "⁹",
+	`^n`, "ⁿ", `^i`, "ⁱ",
+	`_0`, "₀", `_1`, "₁", `_2`, "₂", `_3`, "₃", `_i`, "ᵢ", `_n`, "ₙ",
+)
+
+func formatInlineMathDisplay(latex string) string {
+	s := strings.TrimSpace(latex)
+	if s == "" {
+		return "f(x)"
+	}
+	return inlineMathPrettyReplacer.Replace(s)
+}
+
+func makeInlineMathAttachment(key, latex string) *richtext.Attachment {
+	displayText := formatInlineMathDisplay(latex)
+	font := ui.Font{Size: 13.5, Italic: true}
+	tl := ui.ShapeText(displayText, font, 0)
+	tw, th := tl.Size()
+	w := max(float32(28), min(float32(320), tw+14))
+	h := max(float32(20), th+4)
+	chipBg := theme.CodeChip()
+	chipBorder := theme.CodeChipBorder()
+	ink := theme.Text()
+	return &richtext.Attachment{
+		Width:  w,
+		Height: h,
+		Name:   "$" + strings.TrimSpace(latex) + "$",
+		Data:   key,
+		Draw: func(pt *ui.Painter, r ui.Rect) {
+			pt.Fill(r, chipBg, 4)
+			pt.Stroke(r, chipBorder, 4, 0.5)
+			dx := r.X + max(float32(4), (r.W-tw)/2)
+			dy := r.Y + max(float32(1), (r.H-th)/2)
+			pt.TextLayout(tl, dx, dy, ink)
+		},
+	}
+}
+
+// RichTextToInlines converts an edited richtext.Text back into lossless Mote ProseMirror InlineNodes.
+func RichTextToInlines(t richtext.Text, reg *inlineRegistry) []InlineNode {
+	if t.Len() == 0 {
+		return nil
+	}
+	var out []InlineNode
+	firstPara := true
+	for _, para := range t.Paragraphs() {
+		if !firstPara {
+			out = append(out, InlineNode{Type: "hardBreak"})
+		}
+		firstPara = false
+		for _, r := range para.Runs {
+			if r.Text == "" {
+				continue
+			}
+			if r.Attributes.Attachment != nil {
+				if key, ok := r.Attributes.Attachment.Data.(string); ok && reg != nil {
+					if im, exists := reg.inlineMaths[key]; exists {
+						out = append(out, im.Clone())
+						continue
+					}
+					if uk, exists := reg.unknownNodes[key]; exists {
+						out = append(out, uk.Clone())
+						continue
+					}
+				}
+				continue
+			}
+			if strings.HasPrefix(r.Attributes.Link, noteLinkScheme) {
+				key := strings.TrimPrefix(r.Attributes.Link, noteLinkScheme)
+				if reg != nil {
+					if nl, exists := reg.noteLinks[key]; exists {
+						out = append(out, nl.Clone())
+						continue
+					}
+				}
+			}
+			if strings.HasPrefix(r.Attributes.Tag, noteLinkTagRes) || strings.HasPrefix(r.Attributes.Tag, noteLinkTagUnres) {
+				key := strings.TrimPrefix(strings.TrimPrefix(r.Attributes.Tag, noteLinkTagRes), noteLinkTagUnres)
+				if reg != nil {
+					if nl, exists := reg.noteLinks[key]; exists {
+						out = append(out, nl.Clone())
+						continue
+					}
+				}
+			}
+			marks := richAttrsToMarks(r.Attributes, reg)
+			if n := len(out); n > 0 && out[n-1].Type == "text" && marksEqual(out[n-1].Marks, marks) {
+				out[n-1].Text += r.Text
+				continue
+			}
+			out = append(out, InlineNode{
+				Type:  "text",
+				Text:  r.Text,
+				Marks: marks,
+			})
+		}
+	}
+	return out
+}
+
+func marksToRichAttrs(marks []Mark, reg *inlineRegistry) richtext.Attributes {
+	var a richtext.Attributes
+	for _, m := range marks {
+		switch m.Type {
+		case "bold":
+			a.Weight = 700
+		case "italic":
+			a.Italic = true
+		case "underline":
+			a.Underline = true
+		case "strike":
+			a.Strikethrough = true
+		case "code":
+			a.Code = true
+		case "link":
+			href := attrStr(m.Attrs, "href")
+			if href != "" {
+				a.Link = href
+				if len(m.Attrs) > 1 && reg != nil {
+					reg.linkExtra[href] = cloneAttrMap(m.Attrs)
+				}
+			}
+		case "textStyle":
+			if spec := strings.TrimSpace(attrStr(m.Attrs, "color")); spec != "" {
+				col := resolveTextColor(spec)
+				a.Color = col
+				if reg != nil {
+					reg.colorSpec[col] = spec
+				}
+			}
+		case "highlight":
+			spec := strings.TrimSpace(attrStr(m.Attrs, "color"))
+			if spec == "" {
+				spec = "light-yellow"
+			}
+			col := resolveHighlightColor(spec)
+			a.Background = col
+			if reg != nil {
+				reg.bgSpec[col] = spec
+			}
+		}
+	}
+	return a
+}
+
+func richAttrsToMarks(a richtext.Attributes, reg *inlineRegistry) []Mark {
+	var marks []Mark
+	if a.Bold() {
+		marks = append(marks, Mark{Type: "bold"})
+	}
+	if a.Italic {
+		marks = append(marks, Mark{Type: "italic"})
+	}
+	if a.Strikethrough {
+		marks = append(marks, Mark{Type: "strike"})
+	}
+	if a.Underline {
+		marks = append(marks, Mark{Type: "underline"})
+	}
+	if a.Code {
+		marks = append(marks, Mark{Type: "code"})
+	}
+	if a.Link != "" && !strings.HasPrefix(a.Link, noteLinkScheme) && !strings.HasPrefix(a.Link, inlineMathScheme) {
+		attrs := map[string]any{"href": a.Link}
+		if reg != nil {
+			if extra, ok := reg.linkExtra[a.Link]; ok {
+				attrs = cloneAttrMap(extra)
+				attrs["href"] = a.Link
+			}
+		}
+		marks = append(marks, Mark{Type: "link", Attrs: attrs})
+	}
+	if a.Color.A > 0 {
+		spec := canonicalColorSpec(a.Color, reg, false)
+		if spec != "" {
+			marks = append(marks, Mark{Type: "textStyle", Attrs: map[string]any{"color": spec}})
+		}
+	}
+	if a.Background.A > 0 {
+		spec := canonicalColorSpec(a.Background, reg, true)
+		if spec != "" {
+			marks = append(marks, Mark{Type: "highlight", Attrs: map[string]any{"color": spec}})
+		}
+	}
+	return marks
+}
+
+func canonicalColorSpec(c ui.Color, reg *inlineRegistry, isBg bool) string {
+	if reg != nil {
+		if isBg {
+			if h, ok := reg.bgSpec[c]; ok && h != "" {
+				return h
+			}
+		} else {
+			if h, ok := reg.colorSpec[c]; ok && h != "" {
+				return h
+			}
+		}
+	}
+	if !isBg {
+		for _, fc := range theme.FontColors {
+			if fc.Name == "" {
+				continue
+			}
+			if col, ok := theme.TextColor(fc.Name); ok && col == c {
+				return fmt.Sprintf("#%06x", fc.Hex)
+			}
+		}
+	} else {
+		for _, name := range theme.BgColors {
+			if name == "" {
+				continue
+			}
+			if col, ok := theme.BgColor(name); ok && col == c {
+				return name
+			}
+		}
+	}
+	if c.A == 0 {
+		return ""
+	}
+	return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B)
+}
+
+func resolveTextColor(spec string) ui.Color {
+	low := strings.ToLower(strings.TrimSpace(spec))
+	if col, ok := theme.TextColor(low); ok {
+		return col
+	}
+	// Map canonical theme.FontColors hexes to their theme.TextColor hue so dark mode auto-lifts cleanly.
+	for _, fc := range theme.FontColors {
+		if fc.Name == "" {
+			continue
+		}
+		if strings.EqualFold(fmt.Sprintf("#%06x", fc.Hex), low) {
+			if col, ok := theme.TextColor(fc.Name); ok {
+				return col
+			}
+		}
+	}
+	if c, ok := parseHexColor(low); ok {
+		return theme.Lift(c, 4.5)
+	}
+	return theme.Text()
+}
+
+func resolveHighlightColor(spec string) ui.Color {
+	low := strings.ToLower(strings.TrimSpace(spec))
+	if col, ok := theme.BgColor(low); ok {
+		return col
+	}
+	if c, ok := parseHexColor(low); ok {
+		if !theme.Dark() {
+			return c
+		}
+		return theme.Mark(c)
+	}
+	if col, ok := theme.BgColor("light-yellow"); ok {
+		return col
+	}
+	return theme.Selection()
+}
+
+func parseHexColor(s string) (ui.Color, bool) {
+	h := strings.TrimPrefix(strings.TrimSpace(s), "#")
+	if len(h) != 3 && len(h) != 6 && len(h) != 8 {
+		return ui.Color{}, false
+	}
+	var vals [8]uint8
+	for i := 0; i < len(h); i++ {
+		ch := h[i]
+		switch {
+		case '0' <= ch && ch <= '9':
+			vals[i] = ch - '0'
+		case 'a' <= ch && ch <= 'f':
+			vals[i] = ch - 'a' + 10
+		case 'A' <= ch && ch <= 'F':
+			vals[i] = ch - 'A' + 10
+		default:
+			return ui.Color{}, false
+		}
+	}
+	switch len(h) {
+	case 3:
+		return ui.Color{R: vals[0] * 17, G: vals[1] * 17, B: vals[2] * 17, A: 255}, true
+	case 6:
+		return ui.Color{R: vals[0]<<4 | vals[1], G: vals[2]<<4 | vals[3], B: vals[4]<<4 | vals[5], A: 255}, true
+	default:
+		return ui.Color{R: vals[0]<<4 | vals[1], G: vals[2]<<4 | vals[3], B: vals[4]<<4 | vals[5], A: vals[6]<<4 | vals[7]}, true
+	}
+}
+
+func marksEqual(a, b []Mark) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Type != b[i].Type || string(a[i].RawJSON) != string(b[i].RawJSON) {
+			return false
+		}
+		if len(a[i].Attrs) != len(b[i].Attrs) {
+			return false
+		}
+		for k, v := range a[i].Attrs {
+			if fmt.Sprint(b[i].Attrs[k]) != fmt.Sprint(v) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func attrStr(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	s, _ := m[key].(string)
+	return s
+}
+
+func noteLinkDisplayLabel(attrs map[string]any) string {
+	label := strings.TrimSpace(attrStr(attrs, "label"))
+	if label == "" {
+		label = strings.TrimSpace(attrStr(attrs, "rawTarget"))
+	}
+	heading := strings.TrimSpace(attrStr(attrs, "heading"))
+	if heading != "" {
+		return label + " › " + heading
+	}
+	return label
+}
+
+func unresolvedNoteLinkColors() (fg ui.Color, deco ui.Color) {
+	link := theme.Link()
+	return design.Alpha(link, 0.74), design.Alpha(link, 0.48)
+}
+
+// StyleNoteLinkSpan styles a richtext Tag span for Quiet.md clean inline [[wikilink]] / @mention links
+// (theme.Link() blue text with reserved leading room for a micro doc/board icon, zero heavy pill fill)
+// and suppresses link underlines on inlineMath attachments.
+func StyleNoteLinkSpan(tag string, s *ui.Span) {
+	switch {
+	case strings.HasPrefix(tag, inlineMathTag):
+		s.Underline = false
+		s.DottedUnderline = false
+		s.Color = theme.Text()
+		s.Background = ui.Transparent
+	case strings.HasPrefix(tag, noteLinkTagRes):
+		s.Underline = false
+		s.DottedUnderline = false
+		s.Color = theme.Link()
+		s.Background = ui.Transparent
+		s.Radius = 0
+		s.PaddingX = 1
+		s.PaddingY = 0
+		s.PaddingStart = noteLinkIconPadStart
+	case strings.HasPrefix(tag, noteLinkTagUnres):
+		fg, deco := unresolvedNoteLinkColors()
+		s.Underline = false
+		s.DottedUnderline = true
+		s.DecorationColor = deco
+		s.Color = fg
+		s.Background = ui.Transparent
+		s.Radius = 0
+		s.PaddingX = 1
+		s.PaddingY = 0
+		s.PaddingStart = noteLinkIconPadStart
+	}
+}
+
+// --- Markdown Instant Shortcuts ---
+
+var (
+	shortcutOrderedRe = regexp.MustCompile(`^(\d+)\.\s+(.*)$`)
+	shortcutCodeRe    = regexp.MustCompile("^```([a-zA-Z0-9_+#.-]*)\\s*$")
+	inlineCurrencyRe  = regexp.MustCompile(`^\d+(?:,\d{3})*(?:\.\d+)?$`)
+)
+
+// MarkdownShortcutResult describes an instant Markdown block conversion triggered by user input.
+type MarkdownShortcutResult struct {
+	Matched    bool
+	TargetKind string // "h1".."h6", "toggleH1".."toggleH4", "blockquote", "bulletList", "orderedList", "taskList", "codeBlock", "horizontalRule", "blockMath"
+	Remaining  string
+	Language   string
+	StartNum   int
+	Checked    bool
+}
+
+// DetectMarkdownBlockShortcut checks whether a paragraph's line-start text matches one of
+// Quiet.md's instant Markdown shortcuts (# .. ######, ># .. >####, > , - / * , 1. , [] , ```lang, ---, $$).
+func DetectMarkdownBlockShortcut(line string) MarkdownShortcutResult {
+	for lvl := 4; lvl >= 1; lvl-- {
+		prefix := ">" + strings.Repeat("#", lvl) + " "
+		if strings.HasPrefix(line, prefix) {
+			return MarkdownShortcutResult{
+				Matched:    true,
+				TargetKind: fmt.Sprintf("toggleH%d", lvl),
+				Remaining:  line[len(prefix):],
+			}
+		}
+	}
+	for lvl := 6; lvl >= 1; lvl-- {
+		prefix := strings.Repeat("#", lvl) + " "
+		if strings.HasPrefix(line, prefix) {
+			return MarkdownShortcutResult{
+				Matched:    true,
+				TargetKind: fmt.Sprintf("h%d", lvl),
+				Remaining:  line[len(prefix):],
+			}
+		}
+	}
+	if strings.HasPrefix(line, "> ") {
+		return MarkdownShortcutResult{
+			Matched:    true,
+			TargetKind: "blockquote",
+			Remaining:  line[2:],
+		}
+	}
+	for _, prefix := range []string{"[] ", "[ ] ", "- [ ] "} {
+		if strings.HasPrefix(line, prefix) {
+			return MarkdownShortcutResult{
+				Matched:    true,
+				TargetKind: "taskList",
+				Remaining:  line[len(prefix):],
+				Checked:    false,
+			}
+		}
+	}
+	for _, prefix := range []string{"[x] ", "[X] ", "- [x] ", "- [X] "} {
+		if strings.HasPrefix(line, prefix) {
+			return MarkdownShortcutResult{
+				Matched:    true,
+				TargetKind: "taskList",
+				Remaining:  line[len(prefix):],
+				Checked:    true,
+			}
+		}
+	}
+	if strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* ") {
+		return MarkdownShortcutResult{
+			Matched:    true,
+			TargetKind: "bulletList",
+			Remaining:  line[2:],
+		}
+	}
+	if m := shortcutOrderedRe.FindStringSubmatch(line); len(m) == 3 {
+		start, err := strconv.Atoi(m[1])
+		if err != nil || start < 1 {
+			start = 1
+		}
+		return MarkdownShortcutResult{
+			Matched:    true,
+			TargetKind: "orderedList",
+			StartNum:   start,
+			Remaining:  m[2],
+		}
+	}
+	trimmed := strings.TrimSpace(line)
+	if m := shortcutCodeRe.FindStringSubmatch(trimmed); len(m) == 2 {
+		return MarkdownShortcutResult{
+			Matched:    true,
+			TargetKind: "codeBlock",
+			Language:   tiptap.NormalizeCodeLanguage(m[1]),
+		}
+	}
+	if trimmed == "---" || trimmed == "***" {
+		return MarkdownShortcutResult{
+			Matched:    true,
+			TargetKind: "horizontalRule",
+		}
+	}
+	if trimmed == "$$" {
+		return MarkdownShortcutResult{
+			Matched:    true,
+			TargetKind: "blockMath",
+		}
+	}
+	return MarkdownShortcutResult{}
+}
+
+// ConvertInlineMathShortcut scans inlines for completed $latex$ spans (avoiding $$ and pure currency $100)
+// and converts them into inlineMath InlineNodes.
+func ConvertInlineMathShortcut(inlines []InlineNode) ([]InlineNode, bool) {
+	changed := false
+	var out []InlineNode
+	for _, in := range inlines {
+		if in.Type != "text" || !strings.Contains(in.Text, "$") || hasCodeMark(in.Marks) {
+			out = append(out, in)
+			continue
+		}
+		parts, did := splitInlineMathText(in.Text, in.Marks)
+		if did {
+			changed = true
+			out = append(out, parts...)
+		} else {
+			out = append(out, in)
+		}
+	}
+	return out, changed
+}
+
+func hasCodeMark(marks []Mark) bool {
+	for _, m := range marks {
+		if m.Type == "code" {
+			return true
+		}
+	}
+	return false
+}
+
+func splitInlineMathText(s string, marks []Mark) ([]InlineNode, bool) {
+	var out []InlineNode
+	changed := false
+	n := len(s)
+	last := 0
+	for i := 0; i < n; i++ {
+		if s[i] != '$' {
+			continue
+		}
+		if i > 0 && (s[i-1] == '\\' || (s[i-1] >= '0' && s[i-1] <= '9')) {
+			continue
+		}
+		if i+1 >= n || s[i+1] == '$' || s[i+1] == ' ' || s[i+1] == '\t' {
+			continue
+		}
+		closeIdx := -1
+		for j := i + 1; j < n; j++ {
+			if s[j] == '\\' {
+				j++
+				continue
+			}
+			if s[j] == '$' {
+				if j > i+1 && s[j-1] != ' ' && s[j-1] != '\t' && (j+1 >= n || (s[j+1] != '$' && (s[j+1] < '0' || s[j+1] > '9'))) {
+					closeIdx = j
+				}
+				break
+			}
+		}
+		if closeIdx <= i+1 {
+			continue
+		}
+		inner := s[i+1 : closeIdx]
+		if inlineCurrencyRe.MatchString(inner) {
+			continue
+		}
+		if i > last {
+			out = append(out, InlineNode{Type: "text", Text: s[last:i], Marks: cloneMarks(marks)})
+		}
+		out = append(out, InlineNode{
+			Type:  "inlineMath",
+			Attrs: map[string]any{"latex": inner},
+		})
+		changed = true
+		i = closeIdx
+		last = closeIdx + 1
+	}
+	if !changed {
+		return nil, false
+	}
+	if last < n {
+		out = append(out, InlineNode{Type: "text", Text: s[last:], Marks: cloneMarks(marks)})
+	}
+	return out, true
+}
+
+func cloneMarks(ms []Mark) []Mark {
+	if len(ms) == 0 {
+		return nil
+	}
+	out := make([]Mark, len(ms))
+	for i, m := range ms {
+		out[i] = m.Clone()
+	}
+	return out
+}
+
+// --- Trigger detection for "/", "[[", and "@" ---
+
+// MenuTriggerKind identifies an inline completion trigger at the caret.
+type MenuTriggerKind uint8
+
+const (
+	TriggerNone MenuTriggerKind = iota
+	TriggerSlash
+	TriggerWikilink
+	TriggerMention
+)
+
+// TriggerMatch locates a completion trigger right before the caret (rune offsets).
+type TriggerMatch struct {
+	Kind        MenuTriggerKind
+	StartRune   int
+	EndRune     int
+	Query       string
+	NotePart    string
+	HeadingPart string
+	HasHeading  bool
+}
+
+// DetectInlineTrigger examines plain text before caretRune for active "/", "[[", or "@" triggers.
+// "@" includes email protection so "alice@example.com" does NOT pop up the mention menu.
+func DetectInlineTrigger(plain string, caretRune int) TriggerMatch {
+	runes := []rune(plain)
+	if caretRune <= 0 || caretRune > len(runes) {
+		return TriggerMatch{}
+	}
+	before := runes[:caretRune]
+	lineStart := 0
+	for i := len(before) - 1; i >= 0; i-- {
+		if before[i] == '\n' {
+			lineStart = i + 1
+			break
+		}
+	}
+	line := before[lineStart:]
+
+	// 1. Check "[[" wikilink trigger.
+	for i := len(line) - 1; i >= 1; i-- {
+		if line[i] == ']' && i > 0 && line[i-1] == ']' {
+			break
+		}
+		if line[i] == '[' && line[i-1] == '[' {
+			q := string(line[i+1:])
+			if !strings.ContainsAny(q, "[]\n\r") {
+				m := TriggerMatch{
+					Kind:      TriggerWikilink,
+					StartRune: lineStart + i - 1,
+					EndRune:   caretRune,
+					Query:     q,
+				}
+				if noteP, headP, ok := strings.Cut(q, "#"); ok {
+					m.HasHeading = true
+					m.NotePart = strings.TrimSpace(noteP)
+					m.HeadingPart = strings.TrimSpace(headP)
+				} else {
+					m.NotePart = q
+				}
+				return m
+			}
+			break
+		}
+	}
+
+	// 2. Check "@" mention trigger with email protection.
+	for i := len(line) - 1; i >= 0; i-- {
+		r := line[i]
+		if unicode.IsSpace(r) {
+			break
+		}
+		if r == '@' {
+			if i > 0 && isEmailLocalChar(line[i-1]) {
+				break
+			}
+			q := string(line[i+1:])
+			m := TriggerMatch{
+				Kind:      TriggerMention,
+				StartRune: lineStart + i,
+				EndRune:   caretRune,
+				Query:     q,
+			}
+			if noteP, headP, ok := strings.Cut(q, "#"); ok {
+				m.HasHeading = true
+				m.NotePart = strings.TrimSpace(noteP)
+				m.HeadingPart = strings.TrimSpace(headP)
+			} else {
+				m.NotePart = q
+			}
+			return m
+		}
+	}
+
+	// 3. Check "/" slash command trigger (at line start or after whitespace, single token).
+	for i := len(line) - 1; i >= 0; i-- {
+		r := line[i]
+		if unicode.IsSpace(r) {
+			break
+		}
+		if r == '/' {
+			if i == 0 || unicode.IsSpace(line[i-1]) {
+				return TriggerMatch{
+					Kind:      TriggerSlash,
+					StartRune: lineStart + i,
+					EndRune:   caretRune,
+					Query:     string(line[i+1:]),
+				}
+			}
+			break
+		}
+	}
+
+	return TriggerMatch{}
+}
+
+func isEmailLocalChar(r rune) bool {
+	if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+		return true
+	}
+	switch r {
+	case '.', '_', '%', '+', '-':
+		return true
+	}
+	return false
+}
+
+// HighlightSpansForMatches splits spans across find-match rune ranges [Start, End) and applies
+// OKLab-adapted Quiet.md search highlights from internal/theme.
+func HighlightSpansForMatches(spans []ui.Span, paraStartRune int, matches []FindMatch, activeMatchIdx int) []ui.Span {
+	if len(matches) == 0 || len(spans) == 0 {
+		return spans
+	}
+	normalBg, okN := theme.BgColor("light-yellow")
+	if !okN {
+		normalBg = theme.Selection()
+	}
+	activeBg, okA := theme.BgColor("orange")
+	if !okA {
+		activeBg = theme.Selection()
+	}
+
+	var out []ui.Span
+	cursor := paraStartRune
+	for _, sp := range spans {
+		runes := []rune(sp.Text)
+		n := len(runes)
+		spanStart := cursor
+		spanEnd := cursor + n
+		cursor = spanEnd
+
+		type seg struct {
+			a, b   int
+			active bool
+		}
+		var hits []seg
+		for _, m := range matches {
+			if m.EndRune <= spanStart || m.StartRune >= spanEnd {
+				continue
+			}
+			a := max(m.StartRune, spanStart) - spanStart
+			b := min(m.EndRune, spanEnd) - spanStart
+			if a < b {
+				hits = append(hits, seg{a: a, b: b, active: m.GlobalIndex == activeMatchIdx})
+			}
+		}
+		if len(hits) == 0 {
+			out = append(out, sp)
+			continue
+		}
+		pos := 0
+		for _, h := range hits {
+			if h.a > pos {
+				piece := sp
+				piece.Text = string(runes[pos:h.a])
+				out = append(out, piece)
+			}
+			if h.b > h.a {
+				piece := sp
+				piece.Text = string(runes[max(pos, h.a):h.b])
+				if h.active {
+					piece.Background = activeBg
+				} else {
+					piece.Background = normalBg
+				}
+				piece.Radius = 3
+				out = append(out, piece)
+			}
+			if h.b > pos {
+				pos = h.b
+			}
+		}
+		if pos < n {
+			piece := sp
+			piece.Text = string(runes[pos:])
+			out = append(out, piece)
+		}
+	}
+	return out
+}
