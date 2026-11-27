@@ -1,0 +1,390 @@
+package design
+
+import (
+	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/egoist/mygo/ui"
+)
+
+// FieldSize selects one of Quiet.md's two single-line field heights.
+type FieldSize uint8
+
+const (
+	FieldDefault FieldSize = iota // 36pt (forms & dialogs)
+	FieldSm                       // 32pt (search boxes & panel rows)
+)
+
+func applyFieldEdge(el ui.Element, focused, invalid bool) {
+	dark := theme.Dark()
+	if invalid {
+		haloAlpha := float32(0.2)
+		borderCol := ColorDestructive()
+		if dark {
+			haloAlpha = 0.4
+			borderCol = Alpha(ColorDestructive(), 0.5)
+		}
+		el.Border(1, borderCol)
+		ApplyShadows(el, []ShadowSpec{ShadowRing(Alpha(ColorDestructive(), haloAlpha), 3)})
+		return
+	}
+	if focused {
+		el.Border(1, ColorRing())
+		ApplyShadows(el, []ShadowSpec{ShadowRing(ColorFocusRing(), 3)})
+		return
+	}
+	el.Border(1, ColorInput())
+	ApplyShadows(el, ShadowXs())
+}
+
+// Field is a fluent builder for shadcn Input / SelectTrigger shells.
+type Field struct {
+	id          string
+	size        FieldSize
+	focused     bool
+	open        bool
+	selectBox   bool
+	selectValue string
+	disabled    bool
+	invalid     bool
+	width       float32
+	leadingIcon string
+	onClick     func()
+}
+
+// NewField starts a single-line input box shell.
+func NewField(id string) *Field {
+	return &Field{id: id, size: FieldDefault}
+}
+
+// SelectField starts a select trigger box with a trailing 16pt chevron-down.
+func SelectField(id string) *Field {
+	return &Field{id: id, size: FieldDefault, selectBox: true}
+}
+
+// SelectValueField starts a small (32pt) select trigger displaying val.
+func SelectValueField(id, val string) *Field {
+	return &Field{id: id, size: FieldSm, selectBox: true, selectValue: val}
+}
+
+func (f *Field) Size(sz FieldSize) *Field    { f.size = sz; return f }
+func (f *Field) Focused(on bool) *Field      { f.focused = on; return f }
+func (f *Field) Open(on bool) *Field         { f.open = on; return f }
+func (f *Field) Disabled(on bool) *Field     { f.disabled = on; return f }
+func (f *Field) Invalid(on bool) *Field      { f.invalid = on; return f }
+func (f *Field) Width(w float32) *Field      { f.width = w; return f }
+func (f *Field) LeadingIcon(n string) *Field { f.leadingIcon = n; return f }
+func (f *Field) OnClick(fn func()) *Field    { f.onClick = fn; return f }
+
+// Render builds the Field container and executes childFn inside it.
+func (f *Field) Render(c *ui.Context, childFn func(c *ui.Context)) ui.Element {
+	g := GeoOf()
+	h := g.FieldH
+	r := g.FieldR
+	if f.size == FieldSm {
+		h = g.FieldSmH
+		r = g.FieldSmR
+	}
+	pr := g.FieldPx
+	if f.selectBox {
+		pr = 8
+	}
+
+	var el ui.Element
+	if f.selectBox {
+		el = ui.ButtonBase(c)
+	} else {
+		el = ui.Row(c)
+	}
+	if f.id != "" {
+		el.Key(f.id)
+	}
+	el.Height(h).
+		Padding(0, pr, 0, g.FieldPx).
+		AlignItems(ui.Center).
+		Justify(ui.Start).
+		Gap(6).
+		Radius(r).
+		Shrink(0).
+		FocusRing(false).
+		Font(theme.UIFamily()).
+		FontSize(g.Text).
+		TextColor(ColorForeground())
+
+	if f.width > 0 {
+		el.Width(f.width)
+	} else {
+		el.FillWidth()
+	}
+
+	if f.disabled {
+		el.Disabled(true).DimDisabled(false).Opacity(0.5)
+	} else if f.selectBox {
+		el.Cursor(ui.CursorPointer)
+	}
+
+	bg := ColorField()
+	if f.selectBox && !f.disabled && el.Hovered() {
+		bg = ColorFieldHover()
+	}
+	el.Background(bg)
+
+	liveFocused := f.focused || (!f.selectBox && el.FocusWithin())
+	applyFieldEdge(el, liveFocused, f.invalid)
+
+	if !f.disabled && f.onClick != nil {
+		el.OnClick(f.onClick)
+	}
+
+	el.Children(func() {
+		if f.leadingIcon != "" {
+			Icon(c, f.leadingIcon, 16, ColorMutedForeground())
+		}
+		if childFn != nil {
+			childFn(c)
+		} else if f.selectValue != "" {
+			ui.Text(c, f.selectValue).
+				SingleLine().
+				Grow(1).
+				MinWidth(0).
+				Font(theme.UIFamily()).
+				FontSize(g.Text).
+				TextColor(ColorForeground())
+		}
+		if f.selectBox {
+			if childFn != nil && f.selectValue == "" {
+				// Push chevron to the right edge when caller supplied non-growing content.
+				ui.Spacer(c)
+			}
+			Icon(c, "chevron-down", 16, ColorMutedForeground())
+		}
+	})
+
+	return el
+}
+
+// FieldOption configures TextField and TextAreaField convenience helpers.
+type FieldOption func(*fieldOpts)
+
+type fieldOpts struct {
+	size        FieldSize
+	focused     bool
+	disabled    bool
+	invalid     bool
+	readOnly    bool
+	password    bool
+	width       float32
+	height      float32
+	minHeight   float32
+	leadingIcon string
+	onChange    func(string)
+	onSubmit    func(string)
+}
+
+func WithFieldSize(sz FieldSize) FieldOption  { return func(o *fieldOpts) { o.size = sz } }
+func WithFieldFocused(on bool) FieldOption    { return func(o *fieldOpts) { o.focused = on } }
+func WithFieldDisabled(on bool) FieldOption   { return func(o *fieldOpts) { o.disabled = on } }
+func WithFieldInvalid(on bool) FieldOption    { return func(o *fieldOpts) { o.invalid = on } }
+func WithFieldReadOnly(on bool) FieldOption   { return func(o *fieldOpts) { o.readOnly = on } }
+func WithFieldPassword(on bool) FieldOption   { return func(o *fieldOpts) { o.password = on } }
+func WithFieldWidth(w float32) FieldOption    { return func(o *fieldOpts) { o.width = w } }
+func WithFieldHeight(h float32) FieldOption   { return func(o *fieldOpts) { o.height = h } }
+func WithFieldMinHeight(h float32) FieldOption { return func(o *fieldOpts) { o.minHeight = h } }
+func WithLeadingIcon(name string) FieldOption { return func(o *fieldOpts) { o.leadingIcon = name } }
+func WithOnChange(fn func(string)) FieldOption { return func(o *fieldOpts) { o.onChange = fn } }
+func WithOnSubmit(fn func(string)) FieldOption { return func(o *fieldOpts) { o.onSubmit = fn } }
+
+// TextField wraps ui.TextInputBase inside a Quiet.md Field with live FocusWithin
+// ring and Invalid destructive halo.
+func TextField(c *ui.Context, id string, value *string, placeholder string, opts ...FieldOption) ui.Element {
+	cfg := fieldOpts{size: FieldDefault}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	f := NewField(id).
+		Size(cfg.size).
+		Focused(cfg.focused).
+		Disabled(cfg.disabled).
+		Invalid(cfg.invalid).
+		LeadingIcon(cfg.leadingIcon)
+	if cfg.width > 0 {
+		f.Width(cfg.width)
+	}
+	return f.Render(c, func(c *ui.Context) {
+		g := GeoOf()
+		ic := c
+		if id != "" {
+			ic = c.Key(id + ":input")
+		}
+		in := ui.TextInputBase(ic, value).
+			Grow(1).
+			MinWidth(0).
+			Font(theme.UIFamily()).
+			FontSize(g.Text).
+			TextColor(ColorForeground()).
+			Placeholder(placeholder).
+			PlaceholderColor(ColorPlaceholder()).
+			CaretColor(theme.Caret()).
+			SelectionColor(theme.Selection()).
+			FocusRing(false)
+		if placeholder != "" {
+			in.Label(placeholder)
+		}
+		if cfg.disabled {
+			in.Disabled(true).DimDisabled(false)
+		}
+		if cfg.readOnly {
+			in.ReadOnly(true)
+		}
+		if cfg.password {
+			in.Password()
+		}
+		if cfg.onChange != nil {
+			in.OnChange(func() { cfg.onChange(*value) })
+		}
+		if cfg.onSubmit != nil {
+			in.OnSubmit(func() { cfg.onSubmit(*value) })
+		}
+	})
+}
+
+// Textarea is a fluent builder for shadcn multi-line Textarea shells (min-h 64, px 10, py 8).
+type Textarea struct {
+	id        string
+	focused   bool
+	disabled  bool
+	invalid   bool
+	width     float32
+	height    float32
+	minHeight float32
+}
+
+// NewTextarea starts a multi-line Textarea container builder.
+func NewTextarea(id string) *Textarea {
+	return &Textarea{id: id, minHeight: 64}
+}
+
+func (t *Textarea) Focused(on bool) *Textarea    { t.focused = on; return t }
+func (t *Textarea) Disabled(on bool) *Textarea   { t.disabled = on; return t }
+func (t *Textarea) Invalid(on bool) *Textarea    { t.invalid = on; return t }
+func (t *Textarea) Width(w float32) *Textarea    { t.width = w; return t }
+func (t *Textarea) Height(h float32) *Textarea   { t.height = h; return t }
+func (t *Textarea) MinHeight(h float32) *Textarea { t.minHeight = h; return t }
+
+// Render builds the Textarea container and executes childFn inside it.
+func (t *Textarea) Render(c *ui.Context, childFn func(c *ui.Context)) ui.Element {
+	g := GeoOf()
+	el := ui.Column(c)
+	if t.id != "" {
+		el.Key(t.id)
+	}
+	el.MinHeight(t.minHeight).
+		Padding(8, g.AreaPad).
+		Radius(g.AreaR).
+		Background(ColorField()).
+		Font(theme.UIFamily()).
+		FontSize(g.Text).
+		TextColor(ColorForeground())
+
+	if t.width > 0 {
+		el.Width(t.width)
+	} else {
+		el.FillWidth()
+	}
+	if t.height > 0 {
+		el.Height(t.height)
+	}
+	if t.disabled {
+		el.Disabled(true).DimDisabled(false).Opacity(0.5)
+	}
+
+	liveFocused := t.focused || el.FocusWithin()
+	applyFieldEdge(el, liveFocused, t.invalid)
+
+	if childFn != nil {
+		el.Children(func() { childFn(c) })
+	}
+	return el
+}
+
+// TextAreaField wraps ui.TextAreaBase inside a Quiet.md Textarea shell with live
+// FocusWithin ring, Invalid halo, and matching scrollbar style.
+func TextAreaField(c *ui.Context, id string, value *string, placeholder string, opts ...FieldOption) ui.Element {
+	cfg := fieldOpts{minHeight: 64}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	ta := NewTextarea(id).
+		Focused(cfg.focused).
+		Disabled(cfg.disabled).
+		Invalid(cfg.invalid).
+		MinHeight(cfg.minHeight)
+	if cfg.width > 0 {
+		ta.Width(cfg.width)
+	}
+	if cfg.height > 0 {
+		ta.Height(cfg.height)
+	}
+	return ta.Render(c, func(c *ui.Context) {
+		g := GeoOf()
+		ic := c
+		if id != "" {
+			ic = c.Key(id + ":textarea")
+		}
+		in := ui.TextAreaBase(ic, value).
+			FillWidth().
+			Grow(1).
+			MinHeight(max(cfg.minHeight-16, 40)).
+			Font(theme.UIFamily()).
+			FontSize(g.Text).
+			FixedLineHeight(TextSMLine).
+			TextColor(ColorForeground()).
+			Placeholder(placeholder).
+			PlaceholderColor(ColorPlaceholder()).
+			CaretColor(theme.Caret()).
+			SelectionColor(theme.Selection()).
+			FocusRing(false)
+		if placeholder != "" {
+			in.Label(placeholder)
+		}
+		ApplyScrollbar(in, 0)
+		if cfg.disabled {
+			in.Disabled(true).DimDisabled(false)
+		}
+		if cfg.readOnly {
+			in.ReadOnly(true)
+		}
+		if cfg.onChange != nil {
+			in.OnChange(func() { cfg.onChange(*value) })
+		}
+	})
+}
+
+// Label renders a shadcn field label (14pt leading-none foreground).
+func Label(c *ui.Context, text string) ui.Element {
+	g := GeoOf()
+	return ui.Text(c, text).
+		SingleLine().
+		Shrink(0).
+		Font(theme.UIFamily()).
+		FontSize(g.Text).
+		FixedLineHeight(g.Text).
+		TextColor(ColorForeground())
+}
+
+// MutedLabel renders a shadcn FieldDescription (14pt leading-normal muted-foreground).
+func MutedLabel(c *ui.Context, text string) ui.Element {
+	g := GeoOf()
+	return ui.Text(c, text).
+		Font(theme.UIFamily()).
+		FontSize(g.Text).
+		FixedLineHeight(g.Text * 1.5).
+		TextColor(ColorMutedForeground())
+}
+
+// DisabledLabel renders a label dimmed to 50% opacity.
+func DisabledLabel(c *ui.Context, text string) ui.Element {
+	return Label(c, text).Opacity(0.5)
+}

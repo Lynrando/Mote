@@ -1,0 +1,556 @@
+package design
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/egoist/mygo/ui"
+)
+
+// ---- Checkbox ----
+
+// CheckboxOption configures Checkbox rendering and optional click handling.
+type CheckboxOption func(*checkboxOpts)
+
+type checkboxOpts struct {
+	id       string
+	partial  bool
+	disabled bool
+	onClick  func()
+}
+
+func WithPartial(on bool) CheckboxOption          { return func(o *checkboxOpts) { o.partial = on } }
+func WithCheckboxDisabled(on bool) CheckboxOption { return func(o *checkboxOpts) { o.disabled = on } }
+func WithCheckboxID(id string) CheckboxOption     { return func(o *checkboxOpts) { o.id = id } }
+func WithCheckboxOnClick(fn func()) CheckboxOption {
+	return func(o *checkboxOpts) { o.onClick = fn }
+}
+
+// Checkbox renders shadcn's 16x16 checkbox (Radius 4, partial indeterminate dash,
+// crisp 14pt todo-check tick on primary when checked).
+func Checkbox(c *ui.Context, on bool, opts ...CheckboxOption) ui.Element {
+	var cfg checkboxOpts
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	g := GeoOf()
+
+	var el ui.Element
+	if cfg.onClick != nil {
+		el = ui.ButtonBase(c).FocusRing(false).Role(ui.RoleCheckBox).Checked(on)
+		if cfg.id != "" {
+			el.Key(cfg.id)
+		}
+		if !cfg.disabled {
+			el.Cursor(ui.CursorPointer).OnClick(cfg.onClick)
+		}
+	} else {
+		el = ui.Row(c)
+		if cfg.id != "" {
+			el.Key(cfg.id)
+		}
+	}
+
+	el.Size(g.Checkbox, g.Checkbox).
+		Shrink(0).
+		Center().
+		Radius(g.CheckboxR)
+
+	if cfg.disabled {
+		el.Disabled(true).DimDisabled(false).Opacity(0.5)
+	}
+
+	switch {
+	case on:
+		el.Background(ColorPrimary()).Children(func() {
+			Icon(c, "todo-check", 14, ColorPrimaryForeground())
+		})
+	case cfg.partial:
+		el.Background(ColorPrimary()).Children(func() {
+			ui.Box(c).Size(8, 2).Radius(1).Background(ColorPrimaryForeground())
+		})
+	default:
+		el.Border(1, ColorInput()).Background(ColorField())
+		ApplyShadows(el, ShadowXs())
+	}
+
+	return el
+}
+
+// ---- Radio ----
+
+// RadioOption configures Radio rendering and optional click handling.
+type RadioOption func(*radioOpts)
+
+type radioOpts struct {
+	id       string
+	disabled bool
+	onClick  func()
+}
+
+func WithRadioDisabled(on bool) RadioOption { return func(o *radioOpts) { o.disabled = on } }
+func WithRadioID(id string) RadioOption     { return func(o *radioOpts) { o.id = id } }
+func WithRadioOnClick(fn func()) RadioOption {
+	return func(o *radioOpts) { o.onClick = fn }
+}
+
+// Radio renders shadcn's 16x16 radio disc with an 8x8 inner dot when selected.
+func Radio(c *ui.Context, on bool, opts ...RadioOption) ui.Element {
+	var cfg radioOpts
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	g := GeoOf()
+
+	var el ui.Element
+	if cfg.onClick != nil {
+		el = ui.ButtonBase(c).FocusRing(false).Role(ui.RoleRadio).Checked(on)
+		if cfg.id != "" {
+			el.Key(cfg.id)
+		}
+		if !cfg.disabled {
+			el.Cursor(ui.CursorPointer).OnClick(cfg.onClick)
+		}
+	} else {
+		el = ui.Row(c)
+		if cfg.id != "" {
+			el.Key(cfg.id)
+		}
+	}
+
+	el.Size(g.Checkbox, g.Checkbox).
+		Shrink(0).
+		Center().
+		Radius(RadiusPill)
+
+	if cfg.disabled {
+		el.Disabled(true).DimDisabled(false).Opacity(0.5)
+	}
+
+	if on {
+		el.Border(1, ColorPrimary()).
+			Background(ColorPrimary()).
+			Children(func() {
+				ui.Box(c).Size(8, 8).Radius(RadiusPill).Background(ColorPrimaryForeground())
+			})
+	} else {
+		el.Border(1, ColorInput()).Background(ColorField())
+	}
+
+	return el
+}
+
+// ---- Switch ----
+
+const switchSlideDuration = 150 * time.Millisecond
+
+// SwitchOption configures Switch rendering and interaction.
+type SwitchOption func(*switchOpts)
+
+type switchOpts struct {
+	disabled bool
+	onClick  func()
+	onChange func(bool)
+}
+
+func WithSwitchDisabled(on bool) SwitchOption { return func(o *switchOpts) { o.disabled = on } }
+func WithSwitchOnClick(fn func()) SwitchOption {
+	return func(o *switchOpts) { o.onClick = fn }
+}
+func WithSwitchOnChange(fn func(bool)) SwitchOption {
+	return func(o *switchOpts) { o.onChange = fn }
+}
+
+// Switch renders shadcn's 32x18.4 toggle switch with a 16pt thumb that smoothly
+// eases over 150ms when toggled, keyed by id.
+func Switch(c *ui.Context, id string, on bool, opts ...SwitchOption) ui.Element {
+	var cfg switchOpts
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	g := GeoOf()
+	dark := theme.Dark()
+
+	interactive := cfg.onClick != nil || cfg.onChange != nil
+	var el ui.Element
+	if interactive {
+		el = ui.ButtonBase(c).FocusRing(false).Role(ui.RoleSwitch).Checked(on)
+		if !cfg.disabled {
+			el.Cursor(ui.CursorPointer).OnClick(func() {
+				if cfg.onChange != nil {
+					cfg.onChange(!on)
+				}
+				if cfg.onClick != nil {
+					cfg.onClick()
+				}
+			})
+		}
+	} else {
+		el = ui.Row(c)
+	}
+	if id != "" {
+		el.Key(id)
+	}
+
+	target := float32(0)
+	if on {
+		target = 1
+	}
+	t := target
+	if id != "" {
+		t = el.AnimateWith("switch-slide", target, switchSlideDuration, ui.EaseOut)
+	}
+
+	thumbOff := ColorPopover()
+	thumbOn := ColorPopover()
+	if dark {
+		thumbOff = ColorForeground()
+		thumbOn = ColorPrimaryForeground()
+	}
+	trackCol := mixColor(ColorSwitchOff(), ColorPrimary(), t)
+	thumbCol := mixColor(thumbOff, thumbOn, t)
+	travel := g.SwitchW - 2 - g.Thumb
+
+	el.Size(g.SwitchW, g.SwitchH).
+		Shrink(0).
+		Padding(0, 1).
+		Radius(RadiusPill).
+		AlignItems(ui.Center).
+		Justify(ui.Start).
+		Background(trackCol)
+	ApplyShadows(el, ShadowXs())
+
+	if cfg.disabled {
+		el.Disabled(true).DimDisabled(false).Opacity(0.5)
+	}
+
+	el.Children(func() {
+		ui.Box(c).
+			Margin(0, 0, 0, travel*t).
+			Size(g.Thumb, g.Thumb).
+			Shrink(0).
+			Radius(RadiusPill).
+			Background(thumbCol)
+	})
+
+	return el
+}
+
+// ---- Segmented & Segment ----
+
+// Segment represents one selectable option inside a Segmented track.
+type Segment struct {
+	id       string
+	label    string
+	icon     string
+	selected bool
+	disabled bool
+	onClick  func()
+}
+
+// NewSegment creates a segment with id and label (empty label with Icon makes an icon-only segment).
+func NewSegment(id, label string) *Segment {
+	return &Segment{id: id, label: label}
+}
+
+func (s *Segment) Icon(name string) *Segment  { s.icon = name; return s }
+func (s *Segment) Selected(on bool) *Segment  { s.selected = on; return s }
+func (s *Segment) Disabled(on bool) *Segment  { s.disabled = on; return s }
+func (s *Segment) OnClick(fn func()) *Segment { s.onClick = fn; return s }
+
+// Render builds the Segment button element.
+func (s *Segment) Render(c *ui.Context) ui.Element {
+	g := GeoOf()
+	dark := theme.Dark()
+	segH := g.SegH - 2*g.SegPad - 1
+
+	el := ui.ButtonBase(c)
+	if s.id != "" {
+		el.Key(s.id)
+	}
+	el.Grow(1).
+		Height(segH).
+		Padding(0, 8).
+		Center().
+		Gap(6).
+		Radius(g.ButtonR).
+		FocusRing(false).
+		Font(theme.UIFamily()).
+		FontSize(g.Text).
+		Selected(s.selected)
+
+	if s.label != "" {
+		el.Label(s.label)
+	}
+	if s.disabled {
+		el.Disabled(true).DimDisabled(false).Opacity(0.5)
+	} else {
+		el.Cursor(ui.CursorPointer)
+	}
+
+	hovered := !s.disabled && el.Hovered()
+	var fg ui.Color
+	switch {
+	case s.selected || hovered:
+		fg = ColorForeground()
+	case dark:
+		fg = ColorMutedForeground()
+	default:
+		fg = Alpha(ColorForeground(), 0.6)
+	}
+	el.TextColor(fg)
+
+	if s.selected {
+		if dark {
+			el.Background(Alpha(ColorInput(), 0.3)).Border(1, ColorInput())
+		} else {
+			el.Background(ColorBackground()).Border(1, ui.Transparent)
+			ApplyShadows(el, ShadowSm())
+		}
+	} else {
+		el.Border(1, ui.Transparent)
+	}
+
+	if !s.disabled && s.onClick != nil {
+		el.OnClick(s.onClick)
+	}
+
+	el.Children(func() {
+		if s.icon != "" {
+			Icon(c, s.icon, 16, fg)
+		}
+		if s.label != "" {
+			ui.Text(c, s.label).
+				SingleLine().
+				Font(theme.UIFamily()).
+				FontSize(g.Text).
+				TextColor(fg)
+		}
+	})
+
+	return el
+}
+
+// Segmented is a fluent builder for shadcn TabsList used as a segmented control.
+type Segmented struct {
+	id       string
+	width    float32
+	segments []*Segment
+}
+
+// NewSegmented creates a segmented control container.
+func NewSegmented(id string) *Segmented {
+	return &Segmented{id: id}
+}
+
+func (sg *Segmented) Width(w float32) *Segmented    { sg.width = w; return sg }
+func (sg *Segmented) Add(seg *Segment) *Segmented   { sg.segments = append(sg.segments, seg); return sg }
+func (sg *Segmented) Child(seg *Segment) *Segmented { return sg.Add(seg) }
+
+// Render builds the Segmented track and all added segments.
+func (sg *Segmented) Render(c *ui.Context) ui.Element {
+	g := GeoOf()
+	el := ui.Row(c)
+	if sg.id != "" {
+		el.Key(sg.id)
+	}
+	el.Height(g.SegH).
+		Padding(g.SegPad).
+		Radius(g.SegR).
+		Background(ColorMuted()).
+		AlignItems(ui.Center).
+		Shrink(0)
+	if sg.width > 0 {
+		el.Width(sg.width)
+	}
+	el.Children(func() {
+		for _, seg := range sg.segments {
+			if seg != nil {
+				seg.Render(c)
+			}
+		}
+	})
+	return el
+}
+
+// SegmentedOf builds a Segmented control from plain string labels, marking picked
+// as selected and invoking onSelect(index) on clicks.
+func SegmentedOf(c *ui.Context, id string, opts []string, picked int, onSelect func(int)) ui.Element {
+	sg := NewSegmented(id)
+	for i, label := range opts {
+		idx := i
+		seg := NewSegment(fmt.Sprintf("%s:%d", id, idx), label).Selected(idx == picked)
+		if onSelect != nil {
+			seg.OnClick(func() { onSelect(idx) })
+		}
+		sg.Add(seg)
+	}
+	return sg.Render(c)
+}
+
+// ---- Swatch ----
+
+// Swatch renders a color picker tile (default 22x22, MenuRowR=8, 1px border / 2px ring when selected).
+func Swatch(c *ui.Context, id string, fill ui.Color, size float32, selected bool, onClick func(), childFn func(c *ui.Context)) ui.Element {
+	if size <= 0 {
+		size = 22
+	}
+	g := GeoOf()
+	el := ui.ButtonBase(c)
+	if id != "" {
+		el.Key(id)
+	}
+	el.Size(size, size).
+		Shrink(0).
+		Center().
+		Radius(g.MenuRowR).
+		Background(fill).
+		Cursor(ui.CursorPointer).
+		FocusRing(false)
+
+	if selected {
+		el.Border(2, ColorRing())
+	} else {
+		el.Border(1, ColorBorder())
+	}
+	if onClick != nil {
+		el.OnClick(onClick)
+	}
+	if childFn != nil {
+		el.Children(func() { childFn(c) })
+	}
+	return el
+}
+
+// ---- Slider ----
+
+// SliderThumb is the thumb diameter in DIPs (16pt).
+const SliderThumb float32 = 16
+
+// SliderOption configures Slider behavior and appearance.
+type SliderOption func(*sliderOpts)
+
+type sliderOpts struct {
+	mixed    bool
+	disabled bool
+	width    float32
+	step     float32
+	onChange func(float32)
+}
+
+func WithSliderMixed(on bool) SliderOption         { return func(o *sliderOpts) { o.mixed = on } }
+func WithSliderDisabled(on bool) SliderOption      { return func(o *sliderOpts) { o.disabled = on } }
+func WithSliderWidth(w float32) SliderOption       { return func(o *sliderOpts) { o.width = w } }
+func WithSliderStep(step float32) SliderOption     { return func(o *sliderOpts) { o.step = step } }
+func WithSliderOnChange(fn func(float32)) SliderOption {
+	return func(o *sliderOpts) { o.onChange = fn }
+}
+
+// Slider renders shadcn's Slider for a normalized value in [0, 1]:
+// 6pt muted track, primary filled range (hidden when mixed), 16pt background thumb
+// with 1px primary border, ShadowSm, and a 4pt focus_ring halo on hover/drag.
+func Slider(c *ui.Context, id string, value float32, opts ...SliderOption) ui.Element {
+	var cfg sliderOpts
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	if value < 0 {
+		value = 0
+	} else if value > 1 {
+		value = 1
+	}
+
+	val64 := float64(value)
+	sc := c
+	if id != "" {
+		sc = c.Key(id)
+	}
+	s := ui.SliderBase(sc, &val64, 0, 1).
+		Height(SliderThumb).
+		Padding(0, SliderThumb/2).
+		FocusRing(false)
+
+	if cfg.width > 0 {
+		s.Width(cfg.width)
+	} else {
+		s.FillWidth()
+	}
+	if cfg.step > 0 {
+		s.Step(float64(cfg.step))
+	}
+	if cfg.disabled {
+		s.Disabled(true).DimDisabled(false).Opacity(0.5)
+	} else {
+		s.Cursor(ui.CursorPointer)
+	}
+	if !cfg.disabled && cfg.onChange != nil {
+		s.OnChange(func() {
+			v := float32(val64)
+			if v < 0 {
+				v = 0
+			} else if v > 1 {
+				v = 1
+			}
+			cfg.onChange(v)
+		})
+	}
+
+	curVal := float32(val64)
+	if curVal < 0 {
+		curVal = 0
+	} else if curVal > 1 {
+		curVal = 1
+	}
+	hovered := !cfg.disabled && (s.Hovered() || s.Pressed() || s.Dragging())
+	mixed := cfg.mixed
+	trackCol := ColorMuted()
+	rangeCol := ColorPrimary()
+	thumbBg := ColorBackground()
+	thumbBorder := ColorPrimary()
+	haloCol := ColorFocusRing()
+	thumbShadows := ShadowSm()
+
+	s.Draw(func(p *ui.Painter, r ui.Rect) {
+		const trackH float32 = 6
+		cy := r.Y + r.H/2
+		track := ui.Rect{X: r.X, Y: cy - trackH/2, W: r.W, H: trackH}
+		p.Fill(track, trackCol, trackH/2)
+
+		span := r.W - SliderThumb
+		if span < 0 {
+			span = 0
+		}
+		cx := r.X + SliderThumb/2 + span*curVal
+		if !mixed && curVal > 0 {
+			fillW := cx - r.X
+			if fillW > r.W {
+				fillW = r.W
+			}
+			if fillW > 0 {
+				p.Fill(ui.Rect{X: r.X, Y: track.Y, W: fillW, H: trackH}, rangeCol, trackH/2)
+			}
+		}
+
+		thumb := ui.Rect{X: cx - SliderThumb/2, Y: cy - SliderThumb/2, W: SliderThumb, H: SliderThumb}
+		tr := SliderThumb / 2
+		if hovered {
+			p.Shadow(thumb, tr, 0, 0, 0, 4, haloCol)
+		}
+		for _, sh := range thumbShadows {
+			p.Shadow(thumb, tr, sh.X, sh.Y, sh.Blur, sh.Spread, sh.Color)
+		}
+		p.Fill(thumb, thumbBg, tr)
+		p.Stroke(thumb, thumbBorder, tr, 1)
+	})
+
+	return s
+}

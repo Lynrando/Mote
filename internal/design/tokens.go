@@ -1,0 +1,585 @@
+// Package design is a 1:1 pure-MyGo port of Quiet.md's 12-module design system:
+// shadcn/ui Nova Neutral colors + Vega geometry anchored on R=12 + affectUI's
+// 5-level elevation shadow ladder, built solely on stdlib + github.com/egoist/mygo/ui
+// + internal/theme + internal/assets.
+package design
+
+import (
+	"math"
+
+	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/egoist/mygo/ui"
+)
+
+// Neutral ramp (Tailwind Neutral / shadcn Neutral theme, sRGB equivalents of OKLCH).
+const (
+	N0   uint32 = 0xffffff // white
+	N50  uint32 = 0xfafafa // oklch(0.985 0 0)
+	N100 uint32 = 0xf5f5f5 // oklch(0.97 0 0)
+	N200 uint32 = 0xe5e5e5 // oklch(0.922 0 0)
+	N300 uint32 = 0xd4d4d4
+	N400 uint32 = 0xa1a1a1 // oklch(0.708 0 0)
+	N500 uint32 = 0x737373 // oklch(0.556 0 0)
+	N600 uint32 = 0x525252 // oklch(0.439 0 0)
+	N700 uint32 = 0x404040 // oklch(0.371 0 0)
+	N800 uint32 = 0x262626 // oklch(0.269 0 0)
+	N900 uint32 = 0x171717 // oklch(0.205 0 0)
+	N950 uint32 = 0x0a0a0a // oklch(0.145 0 0)
+)
+
+// Alpha scales c's alpha channel multiplicatively by a (clamped to [0, 1]),
+// matching Tailwind's `c / a` and Quiet.md's `alpha(h, a)`.
+func Alpha(c ui.Color, a float32) ui.Color {
+	if a <= 0 {
+		c.A = 0
+		return c
+	}
+	if a > 1 {
+		a = 1
+	}
+	scaled := math.Round(float64(c.A) * float64(a))
+	if scaled < 0 {
+		scaled = 0
+	} else if scaled > 255 {
+		scaled = 255
+	}
+	c.A = uint8(scaled)
+	return c
+}
+
+// Pick returns light (as literal sRGB) in light mode or dark in dark mode.
+func Pick(light, dark uint32) ui.Color {
+	if theme.Dark() {
+		return theme.Hex(dark)
+	}
+	return theme.Hex(light)
+}
+
+// ---- Semantic colors (shadcn/ui Neutral theme with Quiet.md dark elevation adjustment) ----
+
+// ColorForeground returns body text, labels, and header text color (#0a0a0a / #fafafa).
+func ColorForeground() ui.Color { return Pick(N950, N50) }
+
+// ColorBackground returns the page surface color under everything (theme.BgBody()).
+func ColorBackground() ui.Color { return theme.BgBody() }
+
+// ColorPopover returns the floating surface color (#ffffff / #262626).
+func ColorPopover() ui.Color { return Pick(N0, N800) }
+
+// ColorCard returns the raised card surface color (#ffffff / #262626).
+func ColorCard() ui.Color { return ColorPopover() }
+
+// ColorPrimary returns primary action fill (#171717 / #e5e5e5).
+func ColorPrimary() ui.Color { return Pick(N900, N200) }
+
+// ColorPrimaryForeground returns ink on primary fills (#fafafa / #171717).
+func ColorPrimaryForeground() ui.Color { return Pick(N50, N900) }
+
+// ColorSecondary returns secondary fill (#f5f5f5 / #262626).
+func ColorSecondary() ui.Color { return Pick(N100, N800) }
+
+// ColorSecondaryForeground returns ink on secondary fills (#171717 / #fafafa).
+func ColorSecondaryForeground() ui.Color { return Pick(N900, N50) }
+
+// ColorMuted returns muted/selected surface fill (#f5f5f5 / #262626).
+func ColorMuted() ui.Color { return Pick(N100, N800) }
+
+// ColorMutedForeground returns captions, icons, and row numbers (#737373 / #a1a1a1).
+func ColorMutedForeground() ui.Color { return Pick(N500, N400) }
+
+// ColorPlaceholder returns input placeholder text color (same as ColorMutedForeground).
+func ColorPlaceholder() ui.Color { return ColorMutedForeground() }
+
+// ColorAccent returns hovered menu item fill and active ghost fill on dark raised surfaces (#f5f5f5 / #404040).
+func ColorAccent() ui.Color { return Pick(N100, N700) }
+
+// ColorAccentHover returns ghost hover fill on raised dark surfaces (white 6%); ColorAccent in light mode.
+func ColorAccentHover() ui.Color {
+	if theme.Dark() {
+		return Alpha(theme.Hex(N0), 0.06)
+	}
+	return ColorAccent()
+}
+
+// ColorAccentForeground returns text/icon ink on accent fills (#171717 / #fafafa).
+func ColorAccentForeground() ui.Color { return Pick(N900, N50) }
+
+// ColorDestructive returns destructive action ink/border (#e7000b / #ff6467).
+func ColorDestructive() ui.Color { return Pick(0xe7000b, 0xff6467) }
+
+// ColorDestructiveSoft returns destructive button/row fill (10% light / 20% dark).
+func ColorDestructiveSoft() ui.Color {
+	if theme.Dark() {
+		return Alpha(ColorDestructive(), 0.2)
+	}
+	return Alpha(ColorDestructive(), 0.1)
+}
+
+// ColorDestructiveHover returns hovered destructive fill (20% light / 30% dark).
+func ColorDestructiveHover() ui.Color {
+	if theme.Dark() {
+		return Alpha(ColorDestructive(), 0.3)
+	}
+	return Alpha(ColorDestructive(), 0.2)
+}
+
+// ColorBorder returns hairline divider and border color (#e5e5e5 / white 10%).
+func ColorBorder() ui.Color {
+	if theme.Dark() {
+		return Alpha(theme.Hex(N0), 0.10)
+	}
+	return theme.Hex(N200)
+}
+
+// ColorInput returns form control border color (#e5e5e5 / white 15%).
+func ColorInput() ui.Color {
+	if theme.Dark() {
+		return Alpha(theme.Hex(N0), 0.15)
+	}
+	return theme.Hex(N200)
+}
+
+// ColorRing returns keyboard focus ring and selection outline color (#a1a1a1 / #737373).
+func ColorRing() ui.Color { return Pick(N400, N500) }
+
+// ColorField returns form field background (#ffffff in light, input/30 in dark).
+func ColorField() ui.Color {
+	if theme.Dark() {
+		return Alpha(ColorInput(), 0.30)
+	}
+	return theme.Hex(N0)
+}
+
+// ColorFieldHover returns hovered select/outline field background (input/50 in dark, ColorField in light).
+func ColorFieldHover() ui.Color {
+	if theme.Dark() {
+		return Alpha(ColorInput(), 0.50)
+	}
+	return ColorField()
+}
+
+// ColorMutedHalf returns muted/50 (hovered table row / dark ghost button hover).
+func ColorMutedHalf() ui.Color { return Alpha(ColorMuted(), 0.5) }
+
+// ColorPrimaryHover returns primary/80 (hovered primary button).
+func ColorPrimaryHover() ui.Color { return Alpha(ColorPrimary(), 0.8) }
+
+// ColorSecondaryHover returns secondary mixed 5% toward foreground.
+func ColorSecondaryHover() ui.Color {
+	s := ColorSecondary()
+	f := ColorForeground()
+	blend := func(a, b uint8) uint8 {
+		return uint8(math.Round(float64(a)*0.95 + float64(b)*0.05))
+	}
+	return ui.Color{
+		R: blend(s.R, f.R),
+		G: blend(s.G, f.G),
+		B: blend(s.B, f.B),
+		A: s.A,
+	}
+}
+
+// ColorFocusRing returns ring/50 (focus halo around focused fields and hovered slider thumbs).
+func ColorFocusRing() ui.Color { return Alpha(ColorRing(), 0.5) }
+
+// ColorSwitchOff returns an off switch track fill (input in light, input/80 in dark).
+func ColorSwitchOff() ui.Color {
+	if theme.Dark() {
+		return Alpha(ColorInput(), 0.8)
+	}
+	return ColorInput()
+}
+
+// ColorDisabled returns muted-foreground/50 for disabled control text.
+func ColorDisabled() ui.Color { return Alpha(ColorMutedForeground(), 0.5) }
+
+// ColorOverlay returns dialog backdrop veil (black/10 in both schemes).
+func ColorOverlay() ui.Color { return theme.RGBF(0, 0, 0, 0.1) }
+
+// ---- Option chip colors (single/multi-select tags) ----
+
+// Chip defines a single option tag color pair in light and dark schemes:
+// Tailwind 200 fill + 800 text in light, 950 at DarkFillAlpha + 400/500 text in dark.
+type Chip struct {
+	LightFill     uint32
+	LightText     uint32
+	DarkFill      uint32
+	DarkFillAlpha float32
+	DarkText      uint32
+}
+
+var (
+	ChipBlue   = Chip{0xbedbff, 0x193cb8, 0x162456, 0.6, 0x8ec5ff}
+	ChipLime   = Chip{0xd8f999, 0x3c6300, 0x192e03, 0.6, 0x7ccf00}
+	ChipYellow = Chip{0xfff085, 0x894b00, 0x432004, 0.6, 0xf0b100}
+	ChipOrange = Chip{0xffd6a7, 0x9f2d00, 0x441306, 0.6, 0xff6900}
+	ChipRose   = Chip{0xffccd3, 0xa50036, 0x4d0218, 0.6, 0xff637e}
+	ChipPink   = Chip{0xfccee8, 0xa3004c, 0x510424, 0.6, 0xfb64b6}
+	ChipPurple = Chip{0xe9d4ff, 0x6e11b0, 0x3c0366, 0.6, 0xc27aff}
+	ChipCyan   = Chip{0xa2f4fd, 0x005f78, 0x053345, 0.6, 0x00d3f2}
+	ChipSky    = Chip{0xb8e6fe, 0x00598a, 0x052f4a, 0.6, 0x00bcff}
+
+	// ChipAll holds the 9 option colors in canonical Quiet.md order.
+	ChipAll = [9]Chip{
+		ChipBlue, ChipLime, ChipYellow, ChipOrange, ChipRose,
+		ChipPink, ChipPurple, ChipCyan, ChipSky,
+	}
+)
+
+// ChipColors returns the (fill, text) colors for option index i (0..8),
+// falling back to ChipNeutral for out-of-range indices.
+func ChipColors(i int) (fill, text ui.Color) {
+	if i < 0 || i >= len(ChipAll) {
+		return ChipNeutral()
+	}
+	c := ChipAll[i]
+	if theme.Dark() {
+		return Alpha(theme.Hex(c.DarkFill), c.DarkFillAlpha), theme.Hex(c.DarkText)
+	}
+	return theme.Hex(c.LightFill), theme.Hex(c.LightText)
+}
+
+// ChipNeutral returns the neutral grey option (fill, text) pair.
+// In light mode text is #6b6b6b (slightly darker than muted-foreground for >=4.5:1 on secondary).
+func ChipNeutral() (fill, text ui.Color) {
+	if theme.Dark() {
+		return ColorSecondary(), ColorMutedForeground()
+	}
+	return ColorSecondary(), theme.Hex(0x6b6b6b)
+}
+
+// ---- Standard menu widths, radii, and type scale ----
+
+const (
+	// Menu widths matching shadcn w-56 / w-64 / w-72.
+	MenuWSM float32 = 224
+	MenuWMD float32 = 256
+	MenuWLG float32 = 288
+
+	// RadiusPill rounds badges and switches to full capsules.
+	RadiusPill float32 = 999
+
+	// Type sizes (Tailwind text-sm / text-xs).
+	TextSM     float32 = 14
+	TextSMLine float32 = 20
+	TextXS     float32 = 12
+	TextXSLine float32 = 16
+
+	// R is the base corner radius from which every component radius steps off.
+	R float32 = 12
+
+	// PageInset is the horizontal/bottom margin of a page surface under the 48pt header ((48-32)/2).
+	PageInset float32 = 8
+)
+
+// Geo holds every Vega geometry dimension in DIPs/pt.
+type Geo struct {
+	Text   float32
+	TextXS float32
+
+	ButtonH   float32
+	ButtonR   float32
+	ButtonPx  float32
+	ButtonSmH float32
+
+	FieldH   float32
+	FieldR   float32
+	FieldSmH float32
+	FieldSmR float32
+	FieldPx  float32
+
+	AreaR   float32
+	AreaPad float32
+
+	MenuR      float32
+	MenuPad    float32
+	MenuRowH   float32
+	MenuRowR   float32
+	MenuRowPx  float32
+	MenuGap    float32
+	RuleInset  float32
+	SidebarGap float32
+
+	PopoverPad float32
+	PopoverGap float32
+	PanelGap   float32
+	LabelGap   float32
+	SectionGap float32
+
+	DialogR   float32
+	DialogPad float32
+	DialogGap float32
+
+	BadgeH  float32
+	BadgeR  float32
+	BadgePx float32
+
+	Checkbox  float32
+	CheckboxR float32
+	SwitchW   float32
+	SwitchH   float32
+	Thumb     float32
+
+	ToolH float32
+	ToolR float32
+
+	SegH   float32
+	SegPad float32
+	SegR   float32
+
+	TableHead float32
+	RowShort  float32
+	RowMedium float32
+	CellPx    float32
+	FrameR    float32
+	CardR     float32
+	ItemH     float32
+	ItemPx    float32
+	ItemPy    float32
+
+	ToastR  float32
+	ToastPx float32
+	ToastPy float32
+	TipR    float32
+	TipPx   float32
+	TipPy   float32
+
+	AddRowH float32
+	FooterH float32
+	GroupH  float32
+}
+
+// G is Quiet.md's exact Vega geometry table anchored on R = 12.
+var G = Geo{
+	Text:   TextSM,
+	TextXS: TextXS,
+
+	ButtonH:   36,
+	ButtonR:   R - 2,
+	ButtonPx:  10,
+	ButtonSmH: 32,
+
+	FieldH:   36,
+	FieldR:   R - 2,
+	FieldSmH: 32,
+	FieldSmR: R - 2,
+	FieldPx:  10,
+
+	AreaR:   R - 2,
+	AreaPad: 10,
+
+	MenuR:      R - 2,
+	MenuPad:    4,
+	MenuRowH:   32,
+	MenuRowR:   R - 4,
+	MenuRowPx:  8,
+	MenuGap:    8,
+	RuleInset:  12,
+	SidebarGap: 1,
+
+	PopoverPad: 16,
+	PopoverGap: 16,
+	PanelGap:   8,
+	LabelGap:   8,
+	SectionGap: 32,
+
+	DialogR:   R + 4,
+	DialogPad: 24,
+	DialogGap: 24,
+
+	BadgeH:  20,
+	BadgeR:  RadiusPill,
+	BadgePx: 8,
+
+	Checkbox:  16,
+	CheckboxR: 4,
+	SwitchW:   32,
+	SwitchH:   18.4,
+	Thumb:     16,
+
+	ToolH: 28,
+	ToolR: R - 2,
+
+	SegH:   36,
+	SegPad: 3,
+	SegR:   R,
+
+	TableHead: 40,
+	RowShort:  36,
+	RowMedium: 44,
+	CellPx:    8,
+	FrameR:    R + 4,
+	CardR:     R + 4,
+	ItemH:     48,
+	ItemPx:    16,
+	ItemPy:    14,
+
+	ToastR:  R + 8,
+	ToastPx: 16,
+	ToastPy: 16,
+	TipR:    R - 2,
+	TipPx:   12,
+	TipPy:   6,
+
+	AddRowH: 36,
+	FooterH: 40,
+	GroupH:  36,
+}
+
+// GeoOf returns the active geometry table.
+func GeoOf() Geo { return G }
+
+// ---- affectUI 5-level elevation shadow ladder ----
+
+// ShadowSpec describes a single box shadow layer.
+type ShadowSpec struct {
+	X      float32
+	Y      float32
+	Blur   float32
+	Spread float32
+	Color  ui.Color
+}
+
+// ApplyShadows applies every shadow layer in specs to el in order.
+func ApplyShadows(el ui.Element, specs []ShadowSpec) ui.Element {
+	for _, s := range specs {
+		el.Shadow(s.X, s.Y, s.Blur, s.Spread, s.Color)
+	}
+	return el
+}
+
+func dropShadow(a, y, blur, spread float32) ShadowSpec {
+	if theme.Dark() {
+		a *= 3
+		if a > 0.6 {
+			a = 0.6
+		}
+	}
+	return ShadowSpec{
+		X:      0,
+		Y:      y,
+		Blur:   blur,
+		Spread: spread,
+		Color:  theme.RGBF(0, 0, 0, a),
+	}
+}
+
+func shadowLayer(c ui.Color, y, blur, spread float32) ShadowSpec {
+	return ShadowSpec{X: 0, Y: y, Blur: blur, Spread: spread, Color: c}
+}
+
+// ShadowRing returns an affectUI crisp ring shadow of color c and spread width w.
+func ShadowRing(c ui.Color, w float32) ShadowSpec {
+	return shadowLayer(c, 0, 0, w)
+}
+
+// ShadowPlane is Level 0: the note plane's faint leftward shade over the sidebar.
+func ShadowPlane() []ShadowSpec {
+	s0 := dropShadow(0.012, 0, 1, 0)
+	s1 := dropShadow(0.014, 0, 6, 0)
+	s1.X = -1
+	return []ShadowSpec{s0, s1}
+}
+
+// ShadowXs is Level 1 shadow-xs for fields and outline buttons (omitted in dark mode).
+func ShadowXs() []ShadowSpec {
+	if theme.Dark() {
+		return nil
+	}
+	return ShadowRest()
+}
+
+// ShadowSm is Level 1 shadow-sm for active segmented items and slider thumbs (omitted in dark mode).
+func ShadowSm() []ShadowSpec {
+	if theme.Dark() {
+		return nil
+	}
+	return []ShadowSpec{
+		dropShadow(0.1, 1, 3, 0),
+		dropShadow(0.1, 1, 2, -1),
+	}
+}
+
+// ShadowRest is Level 1 shadow-xs kept in both schemes on opaque resting surfaces.
+func ShadowRest() []ShadowSpec {
+	return []ShadowSpec{dropShadow(0.05, 1, 2, 0)}
+}
+
+// ShadowFrame is Level 1 card edge: 0.5pt ring + subtle 1-2pt drop.
+func ShadowFrame() []ShadowSpec {
+	if theme.Dark() {
+		return []ShadowSpec{
+			ShadowRing(theme.RGBF(255, 255, 255, 0.12), 0.5),
+			shadowLayer(theme.RGBF(0, 0, 0, 0.4), 1, 2, 0),
+		}
+	}
+	return []ShadowSpec{
+		ShadowRing(theme.RGBF(0, 0, 0, 0.10), 0.5),
+		shadowLayer(theme.RGBF(0, 0, 0, 0.1), 1, 1, -1),
+		shadowLayer(theme.RGBF(0, 0, 0, 0.05), 1, 2, 0),
+	}
+}
+
+// ShadowSheet is Level 1 loose sheet shadow for document cards and full-pane sheets.
+func ShadowSheet() []ShadowSpec {
+	return []ShadowSpec{dropShadow(0.035, 8, 22, -2)}
+}
+
+// ShadowToast is Level 2 transient lift for toasts, dragged items, and hovered inline buttons.
+func ShadowToast() []ShadowSpec {
+	if theme.Dark() {
+		return []ShadowSpec{
+			ShadowRing(theme.RGBF(255, 255, 255, 0.14), 0.5),
+			shadowLayer(theme.RGBF(0, 0, 0, 0.42), 4, 12, -2),
+			shadowLayer(theme.RGBF(0, 0, 0, 0.25), 1, 3, 0),
+		}
+	}
+	return []ShadowSpec{
+		ShadowRing(theme.RGBF(0, 0, 0, 0.08), 0.5),
+		shadowLayer(theme.RGBF(0, 0, 0, 0.10), 4, 12, -2),
+		shadowLayer(theme.RGBF(0, 0, 0, 0.06), 1, 3, 0),
+	}
+}
+
+// ShadowPopover is Level 3 floating elevation for menus, popovers, and toolbars.
+func ShadowPopover() []ShadowSpec {
+	if theme.Dark() {
+		return []ShadowSpec{
+			ShadowRing(theme.RGBF(255, 255, 255, 0.14), 0.5),
+			shadowLayer(theme.RGBF(0, 0, 0, 0.6), 12, 32, -8),
+		}
+	}
+	return []ShadowSpec{
+		ShadowRing(theme.RGBF(0, 0, 0, 0.08), 0.5),
+		shadowLayer(theme.RGBF(0, 0, 0, 0.14), 8, 24, -6),
+		shadowLayer(theme.RGBF(0, 0, 0, 0.06), 2, 6, -2),
+	}
+}
+
+// ShadowDialog is Level 4 modal elevation over a dimmed backdrop.
+func ShadowDialog() []ShadowSpec {
+	if theme.Dark() {
+		return []ShadowSpec{
+			ShadowRing(theme.RGBF(255, 255, 255, 0.14), 0.5),
+			shadowLayer(theme.RGBF(0, 0, 0, 0.6), 24, 48, -12),
+		}
+	}
+	return []ShadowSpec{
+		ShadowRing(theme.RGBF(0, 0, 0, 0.08), 0.5),
+		shadowLayer(theme.RGBF(0, 0, 0, 0.18), 24, 48, -12),
+		shadowLayer(theme.RGBF(0, 0, 0, 0.06), 4, 12, -4),
+	}
+}
+
+// ShadowSticky is the rightward shadow-sm cast by frozen table columns.
+func ShadowSticky() []ShadowSpec {
+	side := func(a, x, blur, spread float32) ShadowSpec {
+		d := dropShadow(a, 0, blur, spread)
+		d.X = x
+		return d
+	}
+	return []ShadowSpec{
+		side(0.1, 1, 3, 0),
+		side(0.1, 1, 2, -1),
+	}
+}
