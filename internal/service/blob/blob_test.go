@@ -3,206 +3,84 @@ package blob_test
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"errors"
 	"image"
 	"image/color"
 	"image/png"
 	"path/filepath"
-	"sync"
 	"testing"
-	"time"
 
-	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/service/blob"
-	"github.com/Lynrando/Mote/internal/store/db"
 	"github.com/Lynrando/Mote/internal/store/db/sqlite"
-	"github.com/Lynrando/Mote/internal/store/storage"
 	"github.com/Lynrando/Mote/internal/store/storage/local"
 )
 
-func sha256Str(b []byte) string {
-	s := sha256.Sum256(b)
-	return hex.EncodeToString(s[:])
-}
-
-func makeTestPNG(t *testing.T, w, h int) []byte {
+func makePNG(t *testing.T, w, h int) []byte {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
-			img.Set(x, y, color.RGBA{R: uint8(x % 255), G: uint8(y % 255), B: 180, A: 255})
+			img.Set(x, y, color.RGBA{R: 60, G: 120, B: 220, A: 255})
 		}
 	}
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {
-		t.Fatalf("png.Encode: %v", err)
+		t.Fatalf("encode png: %v", err)
 	}
 	return buf.Bytes()
 }
 
-func TestBlobPutStreamSHA256AndThumbnails(t *testing.T) {
+func TestBlobUploadDedupeAndThumbnails(t *testing.T) {
 	ctx := context.Background()
 	dataDir := t.TempDir()
-	store, err := sqlite.Open(ctx, filepath.Join(dataDir, "blobs.db"))
+	store, err := sqlite.Open(ctx, filepath.Join(dataDir, "mote.db"))
 	if err != nil {
 		t.Fatalf("sqlite.Open: %v", err)
 	}
 	defer store.Close()
 
-	loc, err := local.New("local", dataDir, false)
+	ls, err := local.New(dataDir)
 	if err != nil {
 		t.Fatalf("local.New: %v", err)
 	}
-	reg := storage.NewRegistry()
-	_ = reg.Register(loc, false)
-	_ = reg.SetDefault("local")
+	svc := blob.NewService(store, ls, 1024*1024, filepath.Join(dataDir, "cache", "thumbs"), 10)
 
-	svc := blob.NewService(store, reg, 1024*1024, 30, filepath.Join(dataDir, "cache", "thumbs"), 64)
-
-	// 1. Mismatched SHA-256 must fail and clean up storage + DB.
-	imgBytes := makeTestPNG(t, 1000, 500)
-	realSHA := sha256Str(imgBytes)
-	fakeSHA := sha256Str([]byte("different-content"))
-
-	_, err = svc.PutStream(ctx, fakeSHA, "image/png", bytes.NewReader(imgBytes), int64(len(imgBytes)), nil, nil)
-	if !errors.Is(err, blob.ErrHashMismatch) {
-		t.Fatalf("expected ErrHashMismatch, got %v", err)
-	}
-	fakeKey, _ := storage.KeyForSHA256(fakeSHA)
-	if _, err := loc.Stat(ctx, fakeKey); err != storage.ErrNotFound {
-		t.Fatalf("expected mismatched blob deleted from storage, got %v", err)
-	}
-
-	// 2. Valid streaming upload succeeds.
-	w, h := 1000, 500
-	putRes, err := svc.PutStream(ctx, realSHA, "image/png", bytes.NewReader(imgBytes), int64(len(imgBytes)), &w, &h)
+	rawPNG := makePNG(t, 1200, 600)
+	res, err := svc.Upload(ctx, "image/png", bytes.NewReader(rawPNG), nil, nil)
 	if err != nil {
-		t.Fatalf("PutStream valid: %v", err)
+		t.Fatalf("Upload: %v", err)
 	}
-	if putRes.SHA256 != realSHA || putRes.SizeBytes != int64(len(imgBytes)) {
-		t.Fatalf("unexpected PutStream result: %+v", putRes)
+	if res.URL != "/api/v1/blobs/"+res.SHA256 {
+		t.Fatalf("unexpected url: %s", res.URL)
 	}
-
-	// 3. Exists check returns existing + missing.
-	ex, err := svc.Exists(ctx, []string{realSHA, fakeSHA})
-	if err != nil {
-		t.Fatalf("Exists: %v", err)
-	}
-	if len(ex.Existing) != 1 || ex.Existing[0] != realSHA || len(ex.Missing) != 1 || ex.Missing[0] != fakeSHA {
-		t.Fatalf("unexpected Exists: %+v", ex)
+	if res.Width == nil || *res.Width != 1200 || res.Height == nil || *res.Height != 600 {
+		t.Fatalf("expected auto-detected 1200x600, got %v x %v", res.Width, res.Height)
 	}
 
-	// 4. Concurrent thumbnail generation (singleflight + semaphore + whitelist).
-	meta, err := svc.GetMetadata(ctx, realSHA)
+	// Second upload deduplicates cleanly to same SHA256.
+	res2, err := svc.Upload(ctx, "image/png", bytes.NewReader(rawPNG), nil, nil)
+	if err != nil || res2.SHA256 != res.SHA256 {
+		t.Fatalf("expected dedupe match, got %+v err=%v", res2, err)
+	}
+
+	meta, err := svc.GetMetadata(ctx, res.SHA256)
 	if err != nil {
 		t.Fatalf("GetMetadata: %v", err)
 	}
-	if _, _, err := svc.GetThumbnail(ctx, meta, "w999"); !errors.Is(err, blob.ErrInvalidThumbSpec) {
-		t.Fatalf("expected ErrInvalidThumbSpec for w999, got %v", err)
-	}
-
-	var wg sync.WaitGroup
-	errs := make(chan error, 8)
-	for i := 0; i < 8; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			thumbBytes, mime, err := svc.GetThumbnail(ctx, meta, "w400")
-			if err != nil {
-				errs <- err
-				return
-			}
-			if mime != "image/jpeg" || len(thumbBytes) == 0 {
-				errs <- errors.New("invalid thumbnail output")
-				return
-			}
-			cfg, _, err := image.DecodeConfig(bytes.NewReader(thumbBytes))
-			if err != nil || cfg.Width != 400 || cfg.Height != 200 {
-				errs <- errors.New("unexpected thumbnail dimensions")
-			}
-		}()
-	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		t.Fatalf("concurrent thumbnail error: %v", err)
-	}
-}
-
-func TestBlobSafeGracePeriodGC(t *testing.T) {
-	ctx := context.Background()
-	dataDir := t.TempDir()
-	store, err := sqlite.Open(ctx, filepath.Join(dataDir, "blobs_gc.db"))
+	thumbBytes, thumbMIME, err := svc.GetThumbnail(ctx, meta, "w400")
 	if err != nil {
-		t.Fatalf("sqlite.Open: %v", err)
+		t.Fatalf("GetThumbnail: %v", err)
 	}
-	defer store.Close()
-
-	loc, _ := local.New("local", dataDir, false)
-	reg := storage.NewRegistry()
-	_ = reg.Register(loc, false)
-	_ = reg.SetDefault("local")
-
-	now := time.UnixMilli(1_764_201_600_000)
-	svc := blob.NewService(store, reg, 1024*1024, 30, filepath.Join(dataDir, "thumbs"), 64)
-	svc.SetNowFunc(func() time.Time { return now })
-
-	// 1. Seed a pending blob (abandoned upload)
-	pendingData := []byte("pending-blob")
-	pendingSHA := sha256Str(pendingData)
-	pendingKey, _ := storage.KeyForSHA256(pendingSHA)
-	_, _ = loc.Put(ctx, pendingKey, bytes.NewReader(pendingData), int64(len(pendingData)), storage.PutOptions{})
-	_ = store.WithTx(ctx, func(tx db.Tx) error {
-		return tx.UpsertBlob(ctx, model.Blob{
-			SHA256: pendingSHA, StorageID: "local", ObjectKey: pendingKey,
-			SizeBytes: int64(len(pendingData)), MimeType: "application/octet-stream",
-			State: "pending", CreatedAt: now.UnixMilli(),
-		})
-	})
-
-	// 2. Seed two ready blobs: one referenced by a note, one unreferenced.
-	refData := []byte("referenced-blob")
-	refSHA := sha256Str(refData)
-	_, err = svc.PutStream(ctx, refSHA, "text/plain", bytes.NewReader(refData), int64(len(refData)), nil, nil)
-	if err != nil {
-		t.Fatalf("PutStream ref: %v", err)
+	if thumbMIME != "image/jpeg" || len(thumbBytes) == 0 {
+		t.Fatalf("unexpected thumb mime=%s len=%d", thumbMIME, len(thumbBytes))
 	}
-	_ = store.WithTx(ctx, func(tx db.Tx) error {
-		return tx.SyncNoteBlobRefs(ctx, "note-1", []string{refSHA}, now.UnixMilli(), 30*86400_000)
-	})
-
-	orphanData := []byte("orphan-blob")
-	orphanSHA := sha256Str(orphanData)
-	_, err = svc.PutStream(ctx, orphanSHA, "text/plain", bytes.NewReader(orphanData), int64(len(orphanData)), nil, nil)
-	if err != nil {
-		t.Fatalf("PutStream orphan: %v", err)
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(thumbBytes))
+	if err != nil || cfg.Width != 400 || cfg.Height != 200 {
+		t.Fatalf("expected 400x200 thumbnail, got %dx%d err=%v", cfg.Width, cfg.Height, err)
 	}
 
-	// At +25h: pending blob is deleted, BOTH ready blobs survive (<30d grace window).
-	now = now.Add(25 * time.Hour)
-	st1, err := svc.RunGC(ctx)
-	if err != nil {
-		t.Fatalf("RunGC 25h: %v", err)
-	}
-	if st1.PendingDeleted != 1 || st1.ReadyDeleted != 0 {
-		t.Fatalf("expected 1 pending deleted and 0 ready deleted at 25h, got %+v", st1)
-	}
-
-	// At +31d: unreferenced orphan ready blob is deleted, referenced blob survives!
-	now = now.Add(31 * 24 * time.Hour)
-	st2, err := svc.RunGC(ctx)
-	if err != nil {
-		t.Fatalf("RunGC 31d: %v", err)
-	}
-	if st2.ReadyDeleted != 1 {
-		t.Fatalf("expected 1 orphan ready blob deleted at 31d, got %+v", st2)
-	}
-	if _, err := svc.GetMetadata(ctx, orphanSHA); err != storage.ErrNotFound {
-		t.Fatalf("expected orphan blob deleted, got err=%v", err)
-	}
-	if _, err := svc.GetMetadata(ctx, refSHA); err != nil {
-		t.Fatalf("expected referenced blob preserved, got err=%v", err)
+	// Exceeding maxBlobBytes must return ErrPayloadTooLarge.
+	tinySvc := blob.NewService(store, ls, 16, filepath.Join(dataDir, "cache", "thumbs"), 10)
+	if _, err := tinySvc.Upload(ctx, "text/plain", bytes.NewReader(make([]byte, 64)), nil, nil); err != blob.ErrPayloadTooLarge {
+		t.Fatalf("expected ErrPayloadTooLarge, got %v", err)
 	}
 }

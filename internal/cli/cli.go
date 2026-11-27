@@ -12,15 +12,15 @@ import (
 	"time"
 
 	"github.com/Lynrando/Mote/internal/mcp"
+	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 )
 
 // GlobalOptions holds CLI-wide transport & formatting settings.
 type GlobalOptions struct {
-	Server   string
-	Token    string
-	JSONOut  bool
-	DeviceID string
+	Server  string
+	Token   string
+	JSONOut bool
 }
 
 // Runner executes user-facing Mote CLI subcommands against a target Mote HTTP server.
@@ -30,7 +30,6 @@ type Runner struct {
 	ErrOut     io.Writer
 	StdinIsTTY bool
 	HTTPClient *http.Client
-	DeviceID   string
 }
 
 // DefaultRunner builds a Runner wired to os.Stdin / os.Stdout / os.Stderr.
@@ -57,15 +56,14 @@ func IsCLISubcommand(cmd string) bool {
 	}
 }
 
-func defaultGlobalOptions(devID string) GlobalOptions {
+func defaultGlobalOptions() GlobalOptions {
 	server := strings.TrimSpace(os.Getenv("MOTE_SERVER"))
 	if server == "" {
 		server = "http://127.0.0.1:5230"
 	}
 	return GlobalOptions{
-		Server:   server,
-		Token:    strings.TrimSpace(os.Getenv("MOTE_TOKEN")),
-		DeviceID: devID,
+		Server: server,
+		Token:  strings.TrimSpace(os.Getenv("MOTE_TOKEN")),
 	}
 }
 
@@ -77,9 +75,8 @@ func bindGlobalFlags(fs *flag.FlagSet, opts *GlobalOptions) {
 
 // Run dispatches a CLI invocation (may contain global flags before or after the subcommand).
 func (r *Runner) Run(ctx context.Context, args []string) error {
-	opts := defaultGlobalOptions(r.DeviceID)
+	opts := defaultGlobalOptions()
 
-	// Consume leading global flags before the subcommand (e.g. `mote --server ... --json ls`).
 	i := 0
 	for i < len(args) && strings.HasPrefix(args[i], "-") {
 		a := args[i]
@@ -154,7 +151,7 @@ func (r *Runner) Run(ctx context.Context, args []string) error {
 }
 
 func (r *Runner) clientFor(opts GlobalOptions) *Client {
-	return NewClient(opts.Server, opts.Token, opts.DeviceID, r.HTTPClient)
+	return NewClient(opts.Server, opts.Token, r.HTTPClient)
 }
 
 func (r *Runner) writeJSON(v any) error {
@@ -234,7 +231,7 @@ func (r *Runner) runAdd(ctx context.Context, opts GlobalOptions, args []string) 
 		Folder:   folder,
 		Database: inDB,
 		Tags:     tags,
-		Pinned:   pin,
+		Pinned:   model.FlexBool(pin),
 	})
 	if err != nil {
 		return err
@@ -298,7 +295,7 @@ func (r *Runner) runList(ctx context.Context, opts GlobalOptions, args []string)
 		limit  int
 		offset int
 	)
-	fs.BoolVar(&inbox, "inbox", false, "List Inbox notes")
+	fs.BoolVar(&inbox, "inbox", false, "List root (unfoldered) notes")
 	fs.StringVar(&folder, "folder", "", "Filter by folder path or ID")
 	fs.StringVar(&tag, "tag", "", "Filter by tag name")
 	fs.BoolVar(&pinned, "pinned", false, "List pinned notes")
@@ -358,7 +355,7 @@ func (r *Runner) runShow(ctx context.Context, opts GlobalOptions, args []string)
 	if note.Title != "" {
 		fmt.Fprintf(r.Out, "Title:     %s\n", note.Title)
 	}
-	loc := "Inbox"
+	loc := "Notes"
 	if note.DatabaseID != nil {
 		if note.DatabaseName != "" {
 			loc = "Database (" + note.DatabaseName + ")"
@@ -436,7 +433,7 @@ func (r *Runner) runMove(ctx context.Context, opts GlobalOptions, args []string)
 		folder string
 		inDB   bool
 	)
-	fs.BoolVar(&inbox, "inbox", false, "Move note to Inbox")
+	fs.BoolVar(&inbox, "inbox", false, "Move note to root (unfoldered)")
 	fs.StringVar(&folder, "folder", "", "Move note to folder path or ID")
 	fs.BoolVar(&inDB, "db", false, "Move note to the default Database")
 
@@ -460,14 +457,14 @@ func (r *Runner) runMove(ctx context.Context, opts GlobalOptions, args []string)
 		return fmt.Errorf("specify exactly one target: --inbox, --folder <path|id>, or --db")
 	}
 
-	patch := noteops.UpdateNoteMetaInput{
+	patch := noteops.UpdateNoteInput{
 		ToInbox:    inbox,
 		ToDatabase: inDB,
 	}
 	if folder != "" {
 		patch.Folder = &folder
 	}
-	note, err := r.clientFor(opts).UpdateNoteMeta(ctx, fs.Arg(0), patch)
+	note, err := r.clientFor(opts).UpdateNote(ctx, fs.Arg(0), patch)
 	if err != nil {
 		return err
 	}
@@ -496,7 +493,7 @@ func (r *Runner) runTag(ctx context.Context, opts GlobalOptions, args []string) 
 	if fs.NArg() < 1 || (len(addTags) == 0 && len(rmTags) == 0) {
 		return fmt.Errorf("usage: mote tag <id-prefix> [--add t1,t2] [--rm t3]")
 	}
-	note, err := r.clientFor(opts).UpdateNoteMeta(ctx, fs.Arg(0), noteops.UpdateNoteMetaInput{
+	note, err := r.clientFor(opts).UpdateNote(ctx, fs.Arg(0), noteops.UpdateNoteInput{
 		AddTags:    addTags,
 		RemoveTags: rmTags,
 	})
@@ -525,8 +522,8 @@ func (r *Runner) runPin(ctx context.Context, opts GlobalOptions, args []string, 
 	if fs.NArg() < 1 {
 		return fmt.Errorf("usage: mote %s <id-prefix>", name)
 	}
-	p := pinned
-	note, err := r.clientFor(opts).UpdateNoteMeta(ctx, fs.Arg(0), noteops.UpdateNoteMetaInput{Pinned: &p})
+	p := model.FlexBool(pinned)
+	note, err := r.clientFor(opts).UpdateNote(ctx, fs.Arg(0), noteops.UpdateNoteInput{Pinned: &p})
 	if err != nil {
 		return err
 	}
@@ -710,7 +707,6 @@ func (r *Runner) runMCP(ctx context.Context, opts GlobalOptions, args []string) 
 	return mcp.RunStdioBridge(ctx, mcp.StdioConfig{
 		ServerURL:  opts.Server,
 		Token:      opts.Token,
-		DeviceID:   opts.DeviceID,
 		HTTPClient: r.HTTPClient,
 	}, r.In, r.Out, r.ErrOut)
 }
@@ -765,7 +761,7 @@ func (r *Runner) printNoteOneLine(verb string, n noteops.NoteSummary) {
 	if runes := []rune(summary); len(runes) > 60 {
 		summary = string(runes[:59]) + "…"
 	}
-	loc := "Inbox"
+	loc := "Notes"
 	if n.DatabaseID != nil {
 		loc = "Database"
 	} else if n.FolderPath != "" {
@@ -800,47 +796,36 @@ func (c *csvFlag) Set(val string) error {
 	return nil
 }
 
-type boolFlag interface {
-	IsBoolFlag() bool
-}
-
-// parseInterspersed parses Go flag.FlagSet allowing flags before AND after positional arguments.
+// parseInterspersed parses flags appearing before OR after positional arguments (GNU style).
 func parseInterspersed(fs *flag.FlagSet, args []string) error {
-	var flagsOnly []string
-	var positionals []string
-
+	var flagArgs, posArgs []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
-			positionals = append(positionals, args[i+1:]...)
+			posArgs = append(posArgs, args[i+1:]...)
 			break
 		}
-		if len(a) > 1 && a[0] == '-' {
+		if strings.HasPrefix(a, "-") && a != "-" {
 			name := strings.TrimLeft(a, "-")
-			hasEq := false
 			if eq := strings.IndexByte(name, '='); eq >= 0 {
-				name = name[:eq]
-				hasEq = true
-			}
-			f := fs.Lookup(name)
-			if f != nil {
-				flagsOnly = append(flagsOnly, a)
-				isBool := false
-				if bf, ok := f.Value.(boolFlag); ok && bf.IsBoolFlag() {
-					isBool = true
-				}
-				if !hasEq && !isBool && i+1 < len(args) {
-					i++
-					flagsOnly = append(flagsOnly, args[i])
-				}
+				flagArgs = append(flagArgs, a)
 				continue
 			}
-			// Let fs.Parse report unknown flag cleanly.
-			flagsOnly = append(flagsOnly, a)
+			f := fs.Lookup(name)
+			flagArgs = append(flagArgs, a)
+			if f != nil {
+				if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && bf.IsBoolFlag() {
+					continue
+				}
+			}
+			if i+1 < len(args) {
+				i++
+				flagArgs = append(flagArgs, args[i])
+			}
 			continue
 		}
-		positionals = append(positionals, a)
+		posArgs = append(posArgs, a)
 	}
-	reordered := append(flagsOnly, positionals...)
+	reordered := append(flagArgs, posArgs...)
 	return fs.Parse(reordered)
 }

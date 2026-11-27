@@ -1,228 +1,251 @@
 package noteops_test
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/service/crdt"
-	"github.com/Lynrando/Mote/internal/service/hub"
+	"github.com/Lynrando/Mote/internal/service/blob"
+	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
-	syncsvc "github.com/Lynrando/Mote/internal/service/sync"
 	"github.com/Lynrando/Mote/internal/store/db/sqlite"
+	"github.com/Lynrando/Mote/internal/store/storage/local"
 )
 
-func newTestNoteOps(t *testing.T) (*noteops.Service, *hub.Hub) {
+func setupNoteOps(t *testing.T) (*noteops.Service, *blob.Service, *events.Broker) {
 	t.Helper()
-	store, err := sqlite.Open(context.Background(), filepath.Join(t.TempDir(), "test.db"))
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	store, err := sqlite.Open(ctx, filepath.Join(dataDir, "mote.db"))
 	if err != nil {
 		t.Fatalf("sqlite.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
 
-	h := hub.New()
-	sSvc := syncsvc.NewService(store, h, 30)
-	cSvc := crdt.NewService(store, h, 30)
-	return noteops.NewService(store, sSvc, cSvc), h
+	ls, err := local.New(dataDir)
+	if err != nil {
+		t.Fatalf("local.New: %v", err)
+	}
+	broker := events.NewBroker()
+	blobSvc := blob.NewService(store, ls, 10<<20, filepath.Join(dataDir, "cache", "thumbs"), 16)
+	return noteops.NewService(store, broker), blobSvc, broker
 }
 
-func TestExtractInlineTags(t *testing.T) {
-	input := strings.Join([]string{
-		"# Heading Not A Tag",
-		"## Subheading Also Not Tag",
-		"Remember #Go and #随手记/灵感, visit https://example.com#anchor and `#code_tag`",
-		"```",
-		"#fenced_tag",
-		"```",
-		"Repeat #go and (#work-2026)",
-	}, "\n")
-	tags := noteops.ExtractInlineTags(input)
-	want := []string{"Go", "随手记/灵感", "work-2026"}
-	if len(tags) != len(want) {
-		t.Fatalf("got tags %v, want %v", tags, want)
-	}
-	for i := range want {
-		if tags[i] != want[i] {
-			t.Fatalf("tag[%d] = %q, want %q", i, tags[i], want[i])
-		}
-	}
-}
-
-func TestNoteOpsFullLifecycleAndSSE(t *testing.T) {
+func TestNoteLifecycleInlineTagsAndSearch(t *testing.T) {
 	ctx := context.Background()
-	svc, h := newTestNoteOps(t)
-	devID := "cli-test-dev"
+	ops, _, broker := setupNoteOps(t)
 
-	sseCh, unsub := h.Subscribe()
+	evCh, unsub := broker.Subscribe()
 	defer unsub()
 
-	// 1. Create nested folder path "Work/Backend"
-	backend, err := svc.CreateFolder(ctx, devID, noteops.CreateFolderInput{
-		Name: "Work/Backend",
-		Icon: "💻",
-	})
-	if err != nil {
-		t.Fatalf("CreateFolder nested: %v", err)
-	}
-	if backend.Path != "Work/Backend" || backend.Depth != 1 {
-		t.Fatalf("unexpected folder info: %+v", backend)
-	}
-
-	folders, err := svc.ListFolders(ctx)
-	if err != nil || len(folders) != 2 {
-		t.Fatalf("ListFolders: err=%v len=%d", err, len(folders))
-	}
-
-	// 2. Create note with inline #tag + explicit tag + folder path
-	created, err := svc.CreateNote(ctx, devID, noteops.CreateNoteInput{
-		Title:   "Sprint Plan",
-		Content: "Design #MCP protocol\n- Ship CLI\n- Ship HTTP endpoint",
-		Folder:  "Work/Backend",
-		Tags:    []string{"Go", "mcp"}, // "mcp" deduplicates with "#MCP" via UUIDv5!
+	created, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "Sprint Kickoff",
+		Content: "# Goals\n\nShip local desktop shell #go #desktop\n\n```ts\nconst ok = true;\n```",
+		Tags:    []string{"v2"},
 		Pinned:  true,
 	})
 	if err != nil {
 		t.Fatalf("CreateNote: %v", err)
 	}
-	if created.FolderPath != "Work/Backend" || !created.Pinned {
-		t.Fatalf("unexpected created note: %+v", created)
+	if !created.Pinned || len(created.Tags) != 3 {
+		t.Fatalf("expected pinned + 3 tags, got pinned=%v tags=%v", created.Pinned, created.Tags)
 	}
-	if len(created.Tags) != 2 {
-		t.Fatalf("expected 2 deduplicated tags, got %v", created.Tags)
-	}
-	if !strings.Contains(created.PlainText, "Ship CLI") || !strings.Contains(created.Markdown, "- Ship CLI") {
-		t.Fatalf("unexpected note content: plain=%q md=%q", created.PlainText, created.Markdown)
+	if !strings.Contains(string(created.ContentJSON), `"language":"typescript"`) {
+		t.Fatalf("expected normalized language in content_json: %s", created.ContentJSON)
 	}
 
-	// Verify SSE events were broadcast.
-	sseCount := 0
-	for len(sseCh) > 0 {
-		<-sseCh
-		sseCount++
-	}
-	if sseCount == 0 {
-		t.Fatal("expected SSE events to be published on note creation")
-	}
-
-	// 3. GetNote by short UUID prefix
-	fetched, err := svc.GetNote(ctx, created.ShortID)
-	if err != nil || fetched.ID != created.ID {
-		t.Fatalf("GetNote by prefix failed: err=%v fetched=%+v", err, fetched)
+	select {
+	case ev := <-evCh:
+		if ev.Entity != "note" || ev.ID != created.ID || ev.Action != "upsert" {
+			t.Fatalf("unexpected SSE event: %+v", ev)
+		}
+	default:
+		t.Fatal("expected SSE event on note creation")
 	}
 
-	// 4. ListNotes by scope, folder (parent includes subfolder), tag, pinned
-	listWork, err := svc.ListNotes(ctx, noteops.ListNotesInput{Folder: "Work"})
-	if err != nil || listWork.Total != 1 {
-		t.Fatalf("ListNotes folder=Work: err=%v total=%d", err, listWork.Total)
-	}
-	listTag, err := svc.ListNotes(ctx, noteops.ListNotesInput{Tag: "MCP"})
-	if err != nil || listTag.Total != 1 {
-		t.Fatalf("ListNotes tag=MCP: err=%v total=%d", err, listTag.Total)
-	}
-	listPinned, err := svc.ListNotes(ctx, noteops.ListNotesInput{Scope: "pinned"})
-	if err != nil || listPinned.Total != 1 {
-		t.Fatalf("ListNotes scope=pinned: err=%v total=%d", err, listPinned.Total)
-	}
-
-	// 5. SearchNotes
-	searchRes, err := svc.SearchNotes(ctx, noteops.SearchNotesInput{Query: "Sprint CLI"})
-	if err != nil || searchRes.Total != 1 || searchRes.Notes[0].ID != created.ID {
-		t.Fatalf("SearchNotes failed: err=%v res=%+v", err, searchRes)
-	}
-
-	// 6. UpdateNoteMeta: move to database, update title, add/remove tags
-	newTitle := "Sprint Plan v2"
-	unpin := false
-	updated, err := svc.UpdateNoteMeta(ctx, devID, created.ShortID, noteops.UpdateNoteMetaInput{
-		Title:      &newTitle,
-		Pinned:     &unpin,
-		ToDatabase: true,
-		AddTags:    []string{"Release"},
-		RemoveTags: []string{"go"},
-	})
+	// Prefix lookup + Append
+	appended, err := ops.AppendNote(ctx, created.ShortID, "- [ ] Polish UI #quiet")
 	if err != nil {
-		t.Fatalf("UpdateNoteMeta: %v", err)
+		t.Fatalf("AppendNote: %v", err)
 	}
-	if updated.Title != "Sprint Plan v2" || updated.Pinned || updated.FolderID != nil || updated.DatabaseID == nil || *updated.DatabaseID != model.SysDefaultDatabaseID {
-		t.Fatalf("unexpected updated note: %+v", updated)
-	}
-	tagsJoined := strings.ToLower(strings.Join(updated.Tags, ","))
-	if !strings.Contains(tagsJoined, "release") || strings.Contains(tagsJoined, "go") {
-		t.Fatalf("unexpected tags after add/rm: %v", updated.Tags)
+	if !strings.Contains(appended.Markdown, "- [ ] Polish UI") || len(appended.Tags) != 4 {
+		t.Fatalf("unexpected appended note: md=%q tags=%v", appended.Markdown, appended.Tags)
 	}
 
-	// 7. DeleteNote -> verify in trash -> AppendNote triggers Edit-Wins revival!
-	if _, err := svc.DeleteNote(ctx, devID, created.ShortID); err != nil {
-		t.Fatalf("DeleteNote: %v", err)
+	// Search with snippet
+	searchRes, err := ops.SearchDetailed(ctx, "desktop", 10)
+	if err != nil || len(searchRes.Results) != 1 {
+		t.Fatalf("SearchDetailed: res=%+v err=%v", searchRes, err)
 	}
-	trashList, err := svc.ListNotes(ctx, noteops.ListNotesInput{Scope: "trash"})
-	if err != nil || trashList.Total != 1 {
-		t.Fatalf("expected 1 note in trash, got err=%v total=%d", err, trashList.Total)
-	}
-
-	revived, err := svc.AppendNote(ctx, devID, created.ShortID, "Appended after delete #revived")
-	if err != nil {
-		t.Fatalf("AppendNote revival: %v", err)
-	}
-	if revived.DeletedAt != nil {
-		t.Fatal("expected Edit-Wins revival on AppendNote")
-	}
-	if !strings.Contains(revived.PlainText, "Appended after delete") {
-		t.Fatalf("appended text missing: %q", revived.PlainText)
+	if !strings.Contains(strings.ToLower(searchRes.Results[0].Snippet), "desktop") {
+		t.Fatalf("expected snippet containing term, got %q", searchRes.Results[0].Snippet)
 	}
 
-	// 8. Delete + explicit RestoreNote
-	if _, err := svc.DeleteNote(ctx, devID, created.ShortID); err != nil {
-		t.Fatalf("DeleteNote 2: %v", err)
+	// Soft delete -> Trash -> Restore
+	if _, err := ops.DeleteNote(ctx, created.ID, false); err != nil {
+		t.Fatalf("DeleteNote soft: %v", err)
 	}
-	restored, err := svc.RestoreNote(ctx, devID, created.ShortID)
+	trash, err := ops.ListNotes(ctx, noteops.ListNotesInput{Scope: "trash"})
+	if err != nil || len(trash.Notes) != 1 {
+		t.Fatalf("expected 1 trashed note, got %+v err=%v", trash, err)
+	}
+	restored, err := ops.RestoreNote(ctx, created.ShortID)
 	if err != nil || restored.DeletedAt != nil {
-		t.Fatalf("RestoreNote failed: err=%v note=%+v", err, restored)
+		t.Fatalf("RestoreNote: %+v err=%v", restored, err)
 	}
 
-	// 9. Non-cascading folder delete lifts child folder to root
-	if _, err := svc.DeleteFolder(ctx, devID, "Work"); err != nil {
-		t.Fatalf("DeleteFolder Work: %v", err)
+	// Permanent delete
+	if _, err := ops.DeleteNote(ctx, created.ID, true); err != nil {
+		t.Fatalf("DeleteNote permanent: %v", err)
 	}
-	remainingFolders, err := svc.ListFolders(ctx)
-	if err != nil || len(remainingFolders) != 1 || remainingFolders[0].Path != "Backend" || remainingFolders[0].EffectiveParentID != nil {
-		t.Fatalf("expected Backend lifted to root after deleting Work, got %+v (err=%v)", remainingFolders, err)
+	if _, err := ops.GetNote(ctx, created.ID); !errors.Is(err, noteops.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound after permanent delete, got %v", err)
 	}
+}
 
-	// 10. ListTags
-	allTags, err := svc.ListTags(ctx)
-	if err != nil || len(allTags) < 2 {
-		t.Fatalf("ListTags failed: err=%v tags=%+v", err, allTags)
-	}
+func TestFolderCyclePreventionAndNonCascadingDelete(t *testing.T) {
+	ctx := context.Background()
+	ops, _, _ := setupNoteOps(t)
 
-	// 11. Mutual exclusion guard
-	_, err = svc.CreateNote(ctx, devID, noteops.CreateNoteInput{
-		Content:  "Bad placement",
-		Folder:   "Backend",
-		Database: true,
-	})
-	if !noteops.IsBadRequest(err) {
-		t.Fatalf("expected BadRequestError for folder+database, got %v", err)
-	}
-
-	// 12. NotFound & AmbiguousID prefix errors
-	_, err = svc.GetNote(ctx, "nonexistent-id")
-	if !errors.Is(err, noteops.ErrNotFound) {
-		t.Fatalf("expected ErrNotFound, got %v", err)
-	}
-	second, err := svc.CreateNote(ctx, devID, noteops.CreateNoteInput{Content: "Second note in same second"})
+	root, err := ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "Work"})
 	if err != nil {
-		t.Fatalf("CreateNote second: %v", err)
+		t.Fatalf("CreateFolder root: %v", err)
 	}
-	if created.ID[:8] == second.ID[:8] {
-		if _, err := svc.GetNote(ctx, created.ID[:8]); !errors.Is(err, noteops.ErrAmbiguousID) {
-			t.Fatalf("expected ErrAmbiguousID for shared 8-char UUIDv7 prefix, got %v", err)
+	child, err := ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "Backend", ParentID: &root.ID})
+	if err != nil {
+		t.Fatalf("CreateFolder child: %v", err)
+	}
+	grand, err := ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "SQLite", ParentID: &child.ID})
+	if err != nil {
+		t.Fatalf("CreateFolder grandchild: %v", err)
+	}
+
+	note, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:    "WAL Notes",
+		Content:  "Dual pool details",
+		FolderID: &child.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateNote in child: %v", err)
+	}
+
+	// Moving root under its own descendant grand must be rejected with folder_cycle!
+	_, err = ops.UpdateFolder(ctx, root.ID, noteops.UpdateFolderInput{
+		ParentID:  &grand.ID,
+		SetParent: true,
+	})
+	if !noteops.IsBadRequest(err) || noteops.BadRequestCode(err) != "folder_cycle" {
+		t.Fatalf("expected folder_cycle error, got %v", err)
+	}
+
+	// Non-cascading delete of middle folder "Backend":
+	// grandchild "SQLite" and note "WAL Notes" must safely fall back to parent "Work"!
+	if _, err := ops.DeleteFolder(ctx, child.ID, false); err != nil {
+		t.Fatalf("DeleteFolder: %v", err)
+	}
+
+	gotNote, err := ops.GetNote(ctx, note.ID)
+	if err != nil {
+		t.Fatalf("GetNote after folder delete: %v", err)
+	}
+	if gotNote.DeletedAt != nil || gotNote.FolderID == nil || *gotNote.FolderID != root.ID {
+		t.Fatalf("expected note safely reparented to Work (%s), got folder=%v deleted=%v", root.ID, gotNote.FolderID, gotNote.DeletedAt)
+	}
+
+	folders, err := ops.ListFolders(ctx, false)
+	if err != nil {
+		t.Fatalf("ListFolders: %v", err)
+	}
+	var foundGrand *noteops.FolderInfo
+	for i := range folders {
+		if folders[i].ID == grand.ID {
+			foundGrand = &folders[i]
 		}
 	}
-	if got2, err := svc.GetNote(ctx, second.ShortID); err != nil || got2.ID != second.ID {
-		t.Fatalf("expected unique ShortID %q to resolve second note, got err=%v", second.ShortID, err)
+	if foundGrand == nil || foundGrand.ParentID == nil || *foundGrand.ParentID != root.ID {
+		t.Fatalf("expected grandchild reparented to Work, got %+v", foundGrand)
+	}
+
+	// Restore deleted folder
+	restored, err := ops.RestoreFolder(ctx, child.ID)
+	if err != nil || restored.DeletedAt != nil {
+		t.Fatalf("RestoreFolder: %+v err=%v", restored, err)
+	}
+}
+
+func TestDatabasePropertiesViewsAndZipExport(t *testing.T) {
+	ctx := context.Background()
+	ops, blobSvc, _ := setupNoteOps(t)
+
+	// Enable idempotent single database
+	db1, err := ops.EnableDatabase(ctx, noteops.EnableDatabaseInput{Name: "项目清单", Icon: "📋"})
+	if err != nil || db1.ID != model.SysDefaultDatabaseID {
+		t.Fatalf("EnableDatabase: %+v err=%v", db1, err)
+	}
+	db2, err := ops.EnableDatabase(ctx, noteops.EnableDatabaseInput{})
+	if err != nil || db2.ID != db1.ID {
+		t.Fatalf("EnableDatabase idempotency: %+v err=%v", db2, err)
+	}
+
+	// Create custom property + set value
+	prop, err := ops.CreateProperty(ctx, noteops.CreatePropertyInput{
+		DatabaseID: &db1.ID,
+		Name:       "Priority",
+		Type:       "select",
+		ConfigJSON: json.RawMessage(`{"options":{"p1":{"id":"p1","label":"High","color":"rose","order":"a0"}}}`),
+	})
+	if err != nil {
+		t.Fatalf("CreateProperty: %v", err)
+	}
+	// Built-in Tags cannot be deleted
+	if err := ops.DeleteProperty(ctx, model.SysPropTagsID, false); !noteops.IsBadRequest(err) {
+		t.Fatalf("expected BadRequest deleting builtin Tags, got %v", err)
+	}
+
+	// Upload a blob and reference it in a database note
+	up, err := blobSvc.Upload(ctx, "text/plain", strings.NewReader("attachment payload"), nil, nil)
+	if err != nil {
+		t.Fatalf("blob Upload: %v", err)
+	}
+	docJSON := json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"DB Row"}]},{"type":"moteAttachment","attrs":{"sha256":"` + up.SHA256 + `","filename":"spec.txt"}}]}`)
+	note, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:       "Task One",
+		ContentJSON: docJSON,
+		DatabaseID:  &db1.ID,
+		Tags:        []string{"launch"},
+	})
+	if err != nil {
+		t.Fatalf("CreateNote in DB: %v", err)
+	}
+
+	pv, err := ops.SetNotePropertyValue(ctx, note.ID, prop.ID, noteops.SetPropertyValueInput{
+		Value:    json.RawMessage(`"p1"`),
+		HasValue: true,
+	})
+	if err != nil || pv.ValueType != "select" {
+		t.Fatalf("SetNotePropertyValue: %+v err=%v", pv, err)
+	}
+
+	// Export workspace ZIP
+	var zipBuf bytes.Buffer
+	if err := ops.ExportWorkspaceZip(ctx, blobSvc, &zipBuf, false); err != nil {
+		t.Fatalf("ExportWorkspaceZip: %v", err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(zipBuf.Bytes()), int64(zipBuf.Len()))
+	if err != nil {
+		t.Fatalf("zip.NewReader: %v", err)
+	}
+	names := make(map[string]bool)
+	for _, f := range zr.File {
+		names[f.Name] = true
+	}
+	if !names["Database/Task One.md"] || !names["assets/"+up.SHA256+".txt"] {
+		t.Fatalf("unexpected zip entries: %v", names)
 	}
 }

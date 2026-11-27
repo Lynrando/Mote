@@ -103,10 +103,7 @@ func NewEngine(ops *noteops.Service, serverVersion string) *Engine {
 
 // HandleRequest processes a single JSON-RPC 2.0 request.
 // Returns nil when the input is a notification that expects no response.
-func (e *Engine) HandleRequest(ctx context.Context, deviceID string, req RPCRequest) *RPCResponse {
-	if strings.TrimSpace(deviceID) == "" {
-		deviceID = model.SysMCPDeviceID
-	}
+func (e *Engine) HandleRequest(ctx context.Context, req RPCRequest) *RPCResponse {
 	if req.JSONRPC != "2.0" || strings.TrimSpace(req.Method) == "" {
 		if req.IsNotification() {
 			return nil
@@ -114,7 +111,6 @@ func (e *Engine) HandleRequest(ctx context.Context, deviceID string, req RPCRequ
 		return errorResp(req.ID, ErrCodeInvalidRequest, "invalid JSON-RPC 2.0 request")
 	}
 
-	// Notifications return no response body.
 	if req.IsNotification() || strings.HasPrefix(req.Method, "notifications/") {
 		return nil
 	}
@@ -127,7 +123,7 @@ func (e *Engine) HandleRequest(ctx context.Context, deviceID string, req RPCRequ
 	case "tools/list":
 		return okResp(req.ID, map[string]any{"tools": e.toolDefinitions()})
 	case "tools/call":
-		return e.handleToolsCall(ctx, deviceID, req)
+		return e.handleToolsCall(ctx, req)
 	case "resources/list":
 		return okResp(req.ID, map[string]any{"resources": e.resourceDefinitions()})
 	case "resources/templates/list":
@@ -160,7 +156,7 @@ func (e *Engine) handleInitialize(req RPCRequest) *RPCResponse {
 			"name":    "mote",
 			"version": e.serverVersion,
 		},
-		"instructions": "Mote local-first personal notes server. Use tools to search, list, read, create, append, tag, organize, and delete notes and folders.",
+		"instructions": "Mote local personal notes server. Use tools to search, list, read, create, append, tag, organize, and delete notes and folders.",
 	})
 }
 
@@ -200,7 +196,7 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "get_note",
-			Description: "Get full metadata, plain_text, rendered Markdown, folder path, tags, and custom properties of a note by UUID or unique short prefix.",
+			Description: "Get full metadata, Tiptap content_json, plain_text, rendered Markdown, folder path, tags, and custom properties of a note by UUID or unique short prefix.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -211,7 +207,7 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "create_note",
-			Description: "Create a new note with Tiptap-compatible Yjs content, automatic inline #tag extraction, optional explicit tags, and container placement (inbox, folder, or database).",
+			Description: "Create a new note with native Tiptap ProseMirror JSON content, automatic inline #tag extraction, optional explicit tags, and container placement (root, folder, or database).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -227,26 +223,27 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "append_note",
-			Description: "Append new paragraphs or Markdown blocks to the end of an existing note's Yjs document (reviving the note if it was in Trash).",
+			Description: "Append new paragraphs or Markdown blocks to the end of an existing note's Tiptap document (reviving the note if it was in Trash).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"id":   map[string]any{"type": "string", "description": "Full note UUID or unique prefix"},
-					"text": map[string]any{"type": "string", "description": "Text or Markdown blocks to append"},
+					"id":      map[string]any{"type": "string", "description": "Full note UUID or unique prefix"},
+					"text":    map[string]any{"type": "string", "description": "Text or Markdown blocks to append"},
+					"content": map[string]any{"type": "string", "description": "Alias for text"},
 				},
-				"required": []string{"id", "text"},
+				"required": []string{"id"},
 			},
 		},
 		{
 			Name:        "update_note_meta",
-			Description: "Update a note's title, pinned state, container placement (inbox/folder/database via atomic placement_hlc), or add/remove tags.",
+			Description: "Update a note's title, pinned state, container placement (root/folder/database), or add/remove tags.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"id":          map[string]any{"type": "string", "description": "Full note UUID or unique prefix"},
 					"title":       map[string]any{"type": "string", "description": "New note title"},
 					"pinned":      map[string]any{"type": "boolean", "description": "Pin or unpin note"},
-					"inbox":       map[string]any{"type": "boolean", "description": "Move note to Inbox"},
+					"inbox":       map[string]any{"type": "boolean", "description": "Move note to root (unfoldered)"},
 					"folder":      map[string]any{"type": "string", "description": "Move note to folder path or ID"},
 					"database":    map[string]any{"type": "boolean", "description": "Move note to the default Database"},
 					"add_tags":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Tags to add"},
@@ -268,7 +265,7 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "list_folders",
-			Description: "List all active folders resolved via Mote's two-phase folder tree algorithm.",
+			Description: "List all active folders with resolved hierarchical paths and note counts.",
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
@@ -298,7 +295,7 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 	}
 }
 
-func (e *Engine) handleToolsCall(ctx context.Context, deviceID string, req RPCRequest) *RPCResponse {
+func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCResponse {
 	var params struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
@@ -372,35 +369,40 @@ func (e *Engine) handleToolsCall(ctx context.Context, deviceID string, req RPCRe
 		if err := json.Unmarshal(params.Arguments, &args); err != nil {
 			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
 		}
-		res, err := e.ops.CreateNote(ctx, deviceID, args)
+		res, err := e.ops.CreateNote(ctx, args)
 		return toolResp(req.ID, res, err)
 
 	case "append_note":
 		var args struct {
-			ID   string `json:"id"`
-			Text string `json:"text"`
+			ID      string `json:"id"`
+			Text    string `json:"text"`
+			Content string `json:"content"`
 		}
 		if err := json.Unmarshal(params.Arguments, &args); err != nil {
 			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
 		}
-		res, err := e.ops.AppendNote(ctx, deviceID, args.ID, args.Text)
+		body := args.Text
+		if body == "" {
+			body = args.Content
+		}
+		res, err := e.ops.AppendNote(ctx, args.ID, body)
 		return toolResp(req.ID, res, err)
 
 	case "update_note_meta":
 		var args struct {
-			ID         string   `json:"id"`
-			Title      *string  `json:"title"`
-			Pinned     *bool    `json:"pinned"`
-			Inbox      bool     `json:"inbox"`
-			Folder     *string  `json:"folder"`
-			Database   bool     `json:"database"`
-			AddTags    []string `json:"add_tags"`
-			RemoveTags []string `json:"remove_tags"`
+			ID         string          `json:"id"`
+			Title      *string         `json:"title"`
+			Pinned     *model.FlexBool `json:"pinned"`
+			Inbox      bool            `json:"inbox"`
+			Folder     *string         `json:"folder"`
+			Database   bool            `json:"database"`
+			AddTags    []string        `json:"add_tags"`
+			RemoveTags []string        `json:"remove_tags"`
 		}
 		if err := json.Unmarshal(params.Arguments, &args); err != nil {
 			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
 		}
-		res, err := e.ops.UpdateNoteMeta(ctx, deviceID, args.ID, noteops.UpdateNoteMetaInput{
+		res, err := e.ops.UpdateNote(ctx, args.ID, noteops.UpdateNoteInput{
 			Title:      args.Title,
 			Pinned:     args.Pinned,
 			ToInbox:    args.Inbox,
@@ -418,11 +420,11 @@ func (e *Engine) handleToolsCall(ctx context.Context, deviceID string, req RPCRe
 		if err := json.Unmarshal(params.Arguments, &args); err != nil {
 			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
 		}
-		res, err := e.ops.DeleteNote(ctx, deviceID, args.ID)
+		res, err := e.ops.DeleteNote(ctx, args.ID, false)
 		return toolResp(req.ID, res, err)
 
 	case "list_folders":
-		folders, err := e.ops.ListFolders(ctx)
+		folders, err := e.ops.ListFolders(ctx, false)
 		return toolResp(req.ID, map[string]any{"folders": folders}, err)
 
 	case "create_folder":
@@ -430,7 +432,7 @@ func (e *Engine) handleToolsCall(ctx context.Context, deviceID string, req RPCRe
 		if err := json.Unmarshal(params.Arguments, &args); err != nil {
 			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
 		}
-		res, err := e.ops.CreateFolder(ctx, deviceID, args)
+		res, err := e.ops.CreateFolder(ctx, args)
 		return toolResp(req.ID, res, err)
 
 	case "list_tags":
@@ -501,7 +503,7 @@ func (e *Engine) handleResourcesRead(ctx context.Context, req RPCRequest) *RPCRe
 		})
 
 	case uri == "mote://folders":
-		folders, err := e.ops.ListFolders(ctx)
+		folders, err := e.ops.ListFolders(ctx, false)
 		if err != nil {
 			return errorResp(req.ID, ErrCodeInternalError, err.Error())
 		}

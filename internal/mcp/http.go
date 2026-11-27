@@ -88,12 +88,6 @@ func (h *HTTPHandler) handlePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	deviceID := strings.TrimSpace(r.Header.Get("X-Mote-Device-Id"))
-	if deviceID == "" {
-		deviceID = model.SysMCPDeviceID
-	}
-
-	// Support JSON-RPC batch array as well as single request object.
 	if trimmed[0] == '[' {
 		var batch []RPCRequest
 		if err := json.Unmarshal(trimmed, &batch); err != nil {
@@ -109,7 +103,7 @@ func (h *HTTPHandler) handlePost(w http.ResponseWriter, r *http.Request) {
 			if req.Method == "initialize" && sessionID == "" {
 				sessionID = h.createSession()
 			}
-			if resp := h.engine.HandleRequest(r.Context(), deviceID, req); resp != nil {
+			if resp := h.engine.HandleRequest(r.Context(), req); resp != nil {
 				responses = append(responses, resp)
 			}
 		}
@@ -137,9 +131,8 @@ func (h *HTTPHandler) handlePost(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(HeaderSessionID, sessionID)
 	}
 
-	resp := h.engine.HandleRequest(r.Context(), deviceID, req)
+	resp := h.engine.HandleRequest(r.Context(), req)
 	if resp == nil {
-		// Notification: MCP Streamable HTTP returns 202 Accepted with no body.
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}

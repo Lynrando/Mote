@@ -1,10 +1,10 @@
 package server
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -13,26 +13,11 @@ import (
 	"github.com/Lynrando/Mote/internal/store/storage"
 )
 
-type blobsExistsReq struct {
-	Hashes []string `json:"hashes"`
-}
-
-func (s *Server) handleBlobsExists(w http.ResponseWriter, r *http.Request) {
-	var req blobsExistsReq
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&req); err != nil {
-		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+func (s *Server) handleBlobUpload(w http.ResponseWriter, r *http.Request) {
+	if s.blobSvc == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "blob service unavailable")
 		return
 	}
-	res, err := s.blobSvc.Exists(r.Context(), req.Hashes)
-	if err != nil {
-		writeErrorJSON(w, http.StatusInternalServerError, "blobs_exists_failed", err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
-}
-
-func (s *Server) handleBlobPut(w http.ResponseWriter, r *http.Request) {
-	sha := r.PathValue("sha256")
 	q := r.URL.Query()
 	var width, height *int
 	if raw := strings.TrimSpace(q.Get("width")); raw != "" {
@@ -46,27 +31,76 @@ func (s *Server) handleBlobPut(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Hard limit request stream size with http.MaxBytesReader (+1 byte to trigger overflow detection cleanly).
-	limitedBody := http.MaxBytesReader(w, r.Body, s.cfg.MaxBlobBytes()+1)
-	resp, err := s.blobSvc.PutStream(r.Context(), sha, r.Header.Get("Content-Type"), limitedBody, r.ContentLength, width, height)
+	maxBytes := s.cfg.MaxBlobBytes()
+	var (
+		reader      io.Reader
+		contentType string
+	)
+
+	ctHeader := r.Header.Get("Content-Type")
+	mediaType, _, _ := mime.ParseMediaType(ctHeader)
+
+	if strings.EqualFold(mediaType, "multipart/form-data") {
+		// Allow small multipart envelope overhead above maxBlobBytes.
+		r.Body = http.MaxBytesReader(w, r.Body, maxBytes+(1<<20))
+		mr, err := r.MultipartReader()
+		if err != nil {
+			writeErrorJSON(w, http.StatusBadRequest, "invalid_multipart", err.Error())
+			return
+		}
+		var filePart io.Reader
+		for {
+			part, err := mr.NextPart()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				var maxBytesErr *http.MaxBytesError
+				if errors.As(err, &maxBytesErr) {
+					writeErrorJSON(w, http.StatusRequestEntityTooLarge, "payload_too_large", "blob exceeds max_blob_bytes")
+					return
+				}
+				writeErrorJSON(w, http.StatusBadRequest, "invalid_multipart", err.Error())
+				return
+			}
+			if part.FormName() == "file" || part.FileName() != "" {
+				filePart = part
+				contentType = part.Header.Get("Content-Type")
+				break
+			}
+			_ = part.Close()
+		}
+		if filePart == nil {
+			writeErrorJSON(w, http.StatusBadRequest, "missing_file", "multipart form must include a \"file\" field")
+			return
+		}
+		reader = filePart
+	} else {
+		reader = http.MaxBytesReader(w, r.Body, maxBytes+1)
+		contentType = ctHeader
+	}
+
+	res, err := s.blobSvc.Upload(r.Context(), contentType, reader, width, height)
 	if err != nil {
 		var maxBytesErr *http.MaxBytesError
 		switch {
 		case errors.Is(err, blob.ErrPayloadTooLarge) || errors.As(err, &maxBytesErr):
 			writeErrorJSON(w, http.StatusRequestEntityTooLarge, "payload_too_large", "blob exceeds max_blob_bytes")
-		case errors.Is(err, blob.ErrInvalidHash):
-			writeErrorJSON(w, http.StatusBadRequest, "invalid_sha256", err.Error())
-		case errors.Is(err, blob.ErrHashMismatch):
-			writeErrorJSON(w, http.StatusBadRequest, "sha256_mismatch", err.Error())
+		case errors.Is(err, blob.ErrEmptyPayload):
+			writeErrorJSON(w, http.StatusBadRequest, "empty_payload", err.Error())
 		default:
-			writeErrorJSON(w, http.StatusInternalServerError, "blob_put_failed", err.Error())
+			writeErrorJSON(w, http.StatusInternalServerError, "blob_upload_failed", err.Error())
 		}
 		return
 	}
-	writeJSON(w, http.StatusOK, resp)
+	writeJSON(w, http.StatusCreated, res)
 }
 
 func (s *Server) handleBlobGet(w http.ResponseWriter, r *http.Request) {
+	if s.blobSvc == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "blob service unavailable")
+		return
+	}
 	sha := r.PathValue("sha256")
 	meta, err := s.blobSvc.GetMetadata(r.Context(), sha)
 	if err != nil {
@@ -177,14 +211,12 @@ func matchesETag(ifNoneMatch, etag string) bool {
 	return false
 }
 
-// parseSingleByteRange parses "bytes=start-end", "bytes=start-", or "bytes=-suffix".
 func parseSingleByteRange(hdr string, totalSize int64) (start, end int64, ok bool) {
 	if totalSize <= 0 || !strings.HasPrefix(hdr, "bytes=") {
 		return 0, 0, false
 	}
 	spec := strings.TrimSpace(strings.TrimPrefix(hdr, "bytes="))
 	if strings.Contains(spec, ",") {
-		// Multi-range not needed; reject cleanly as unsatisfiable or fall back.
 		return 0, 0, false
 	}
 	dash := strings.IndexByte(spec, '-')
@@ -195,7 +227,6 @@ func parseSingleByteRange(hdr string, totalSize int64) (start, end int64, ok boo
 	right := strings.TrimSpace(spec[dash+1:])
 
 	if left == "" {
-		// Suffix range: bytes=-N
 		suffix, err := strconv.ParseInt(right, 10, 64)
 		if err != nil || suffix <= 0 {
 			return 0, 0, false
