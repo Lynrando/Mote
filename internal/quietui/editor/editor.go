@@ -411,18 +411,21 @@ func (e *BlockEditor) ScrollToHeading(heading string) {
 }
 
 func resolvePaperWidth(props contracts.BlockEditorProps) (paperW float32, fullBleed bool) {
-	switch strings.ToLower(strings.TrimSpace(props.PageWidth)) {
-	case "full":
+	pw := strings.ToLower(strings.TrimSpace(props.PageWidth))
+	if pw == "full" {
 		return 0, true
+	}
+	if props.PaperWidth > 0 {
+		return float32(props.PaperWidth), false
+	}
+	switch pw {
 	case "wide":
 		return float32(contracts.WidthWide), false
 	case "standard":
 		return float32(contracts.WidthStandard), false
-	}
-	if props.PaperWidth <= 0 {
+	default:
 		return float32(contracts.WidthStandard), false
 	}
-	return float32(contracts.NormalizePaperWidth(props.PaperWidth)), false
 }
 
 // --- Frame Rendering ---

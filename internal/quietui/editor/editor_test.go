@@ -1186,3 +1186,208 @@ func TestRendererDelegationCallbacksFileDropAndClipboard(t *testing.T) {
 		t.Fatalf("expected clipboard PNG paste to upload 3rd blob, got %v", uploadedFiles)
 	}
 }
+
+func TestResolvePaperWidthHonorsExplicitPaperWidth(t *testing.T) {
+	w, full := resolvePaperWidth(contracts.BlockEditorProps{PageWidth: "standard"})
+	if full || w != 720 {
+		t.Fatalf("standard = (%.1f, %v), want (720, false)", w, full)
+	}
+	w, full = resolvePaperWidth(contracts.BlockEditorProps{PageWidth: "wide"})
+	if full || w != 960 {
+		t.Fatalf("wide = (%.1f, %v), want (960, false)", w, full)
+	}
+	w, full = resolvePaperWidth(contracts.BlockEditorProps{PageWidth: "full", PaperWidth: 720})
+	if !full || w != 0 {
+		t.Fatalf("full = (%.1f, %v), want (0, true)", w, full)
+	}
+	w, full = resolvePaperWidth(contracts.BlockEditorProps{PageWidth: "standard", PaperWidth: 680})
+	if full || w != 680 {
+		t.Fatalf("explicit PaperWidth 680 = (%.1f, %v), want (680, false)", w, full)
+	}
+}
+
+func TestSlashAndWikilinkMenuSingleLitRowAndScrollbarLane(t *testing.T) {
+	deps := contracts.BlockEditorDeps{
+		ListLinkableNotes: func() []contracts.LinkableNote {
+			return []contracts.LinkableNote{
+				{ID: "n1", Title: "架构设计总纲", FolderPath: "工程"},
+				{ID: "n2", Title: "渲染管线规范", FolderPath: "工程"},
+				{ID: "n3", Title: "发布清单", FolderPath: "产品"},
+			}
+		},
+	}
+
+	doc := &DocumentAST{
+		Blocks: []*BlockNode{
+			NewParagraphBlock("测试段落"),
+		},
+	}
+	ed := New(deps)
+	ed.SetDocument("n_menu", EncodeDocument(doc))
+	blkID := ed.doc.Blocks[0].ID
+	props := contracts.BlockEditorProps{NoteID: "n_menu", PaperWidth: contracts.WidthStandard}
+
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		theme.WithDark(true, func() {
+			ed.Render(c, props)
+		})
+	}, 960, 720, ui.TesterOptions{
+		Dark:        true,
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+
+	// Open Notion slash menu with row 0 selected.
+	ed.focusedBlockID = blkID
+	ed.focusedAnchorBounds = ui.Rect{X: 120, Y: 80, W: 400, H: 26}
+	ed.slashMenu = slashMenuState{
+		open:        true,
+		blockID:     blkID,
+		query:       "",
+		selectedIdx: 0,
+	}
+	tt.Frame()
+
+	findLabel := func(label string) (ui.Rect, bool) {
+		for _, node := range tt.AccessAll() {
+			if node.Name == label {
+				return node.Bounds, true
+			}
+		}
+		return ui.Rect{}, false
+	}
+
+	sampleRowBg := func(img *image.RGBA, r ui.Rect) color.RGBA {
+		// Sample top-right interior of the row pill (clear of left icon tile, middle text, and right shortcut).
+		px := int(r.X + r.W - 3)
+		py := int(r.Y + 4)
+		return img.RGBAAt(px, py)
+	}
+
+	r0, ok0 := findLabel("正文")
+	r1, ok1 := findLabel("一级标题")
+	r2, ok2 := findLabel("二级标题")
+	r3, ok3 := findLabel("三级标题")
+	if !ok0 || !ok1 || !ok2 || !ok3 {
+		t.Fatalf("expected slash menu rows accessible: ok0=%v ok1=%v ok2=%v ok3=%v", ok0, ok1, ok2, ok3)
+	}
+
+	// Verify dedicated right scrollbar lane: popover width is notionSlashW (312), row starts at popLeft + MenuPad (4),
+	// so popRight - rowRight = notionSlashW - MenuPad - r0.W must clear ScrollBarW + ScrollPad (11pt) cleanly.
+	rightClearance := notionSlashW - design.GeoOf().MenuPad - r0.W
+	if rightClearance < design.ScrollBarW+design.ScrollPad+2 {
+		t.Fatalf("slash menu row right clearance = %.1fpt, want >= %.1fpt to clear scrollbar lane",
+			rightClearance, design.ScrollBarW+design.ScrollPad+2)
+	}
+
+	// Initially only row 0 is lit; row 1/2/3 share unlit popover background.
+	img0 := tt.Image()
+	litCol := sampleRowBg(img0, r0)
+	unlitCol := sampleRowBg(img0, r2)
+	if litCol == unlitCol {
+		t.Fatalf("expected row 0 (lit %+v) to differ visibly from row 2 (unlit %+v)", litCol, unlitCol)
+	}
+
+	// Hover row 2 ("二级标题"): single-lit-row rule must transfer highlight from row 0 to row 2 immediately.
+	tt.Move(r2.X+r2.W/2, r2.Y+r2.H/2)
+	imgHover := tt.Image()
+	if ed.slashMenu.selectedIdx != 2 {
+		t.Fatalf("expected hover on row 2 to update selectedIdx=2, got %d", ed.slashMenu.selectedIdx)
+	}
+	litCount := 0
+	for i, r := range []ui.Rect{r0, r1, r2, r3} {
+		px := sampleRowBg(imgHover, r)
+		if px != unlitCol {
+			litCount++
+			if i != 2 {
+				t.Errorf("row %d unexpectedly lit (%+v) while hovering row 2 (unlit=%+v)", i, px, unlitCol)
+			}
+		}
+	}
+	if litCount != 1 {
+		t.Fatalf("expected strictly 1 lit slash menu row while hovering row 2, got %d", litCount)
+	}
+
+	// Keyboard Down while pointer remains stationary over row 2 moves single highlight to row 3.
+	ed.handleSlashMenuKey(ui.KeyDown, props)
+	tt.Frame()
+	imgKey := tt.Image()
+	if ed.slashMenu.selectedIdx != 3 {
+		t.Fatalf("expected KeyDown to move selectedIdx=3 while pointer stationary on row 2, got %d", ed.slashMenu.selectedIdx)
+	}
+	litCount = 0
+	for i, r := range []ui.Rect{r0, r1, r2, r3} {
+		px := sampleRowBg(imgKey, r)
+		if px != unlitCol {
+			litCount++
+			if i != 3 {
+				t.Errorf("row %d unexpectedly lit (%+v) after KeyDown to row 3", i, px)
+			}
+		}
+	}
+	if litCount != 1 {
+		t.Fatalf("expected strictly 1 lit slash menu row after KeyDown, got %d", litCount)
+	}
+
+	// Move pointer clear of overlays before opening Wikilink "[[" menu, then verify
+	// the same single-lit-row discipline on hover and keyboard navigation.
+	tt.Move(4, 4)
+	ed.slashMenu.open = false
+	ed.linkMenu = noteLinkMenuState{
+		open:        true,
+		blockID:     blkID,
+		trigger:     TriggerWikilink,
+		selectedIdx: 0,
+	}
+	tt.Frame()
+
+	n0, hasN0 := findLabel("架构设计总纲")
+	n1, hasN1 := findLabel("渲染管线规范")
+	n2, hasN2 := findLabel("发布清单")
+	if !hasN0 || !hasN1 || !hasN2 {
+		t.Fatalf("expected wikilink menu rows accessible: n0=%v n1=%v n2=%v", hasN0, hasN1, hasN2)
+	}
+	imgWL0 := tt.Image()
+	wlLit := sampleRowBg(imgWL0, n0)
+	wlUnlit := sampleRowBg(imgWL0, n2)
+	if wlLit == wlUnlit {
+		t.Fatalf("expected wikilink row 0 (%+v) to differ from unlit row 2 (%+v)", wlLit, wlUnlit)
+	}
+
+	tt.Move(n2.X+n2.W/2, n2.Y+n2.H/2)
+	imgWLHover := tt.Image()
+	if ed.linkMenu.selectedIdx != 2 {
+		t.Fatalf("expected wikilink hover on row 2 to update selectedIdx=2, got %d", ed.linkMenu.selectedIdx)
+	}
+	wlLitCount := 0
+	for i, r := range []ui.Rect{n0, n1, n2} {
+		if sampleRowBg(imgWLHover, r) != wlUnlit {
+			wlLitCount++
+			if i != 2 {
+				t.Errorf("wikilink row %d unexpectedly lit while hovering row 2", i)
+			}
+		}
+	}
+	if wlLitCount != 1 {
+		t.Fatalf("expected strictly 1 lit wikilink row on hover, got %d", wlLitCount)
+	}
+
+	// Keyboard Down while pointer remains stationary on row 2 wraps cleanly to row 0.
+	ed.handleNoteLinkMenuKey(ui.KeyDown, props)
+	tt.Frame()
+	imgWLKey := tt.Image()
+	if ed.linkMenu.selectedIdx != 0 {
+		t.Fatalf("expected wikilink KeyDown wrap to selectedIdx=0, got %d", ed.linkMenu.selectedIdx)
+	}
+	wlLitCount = 0
+	for i, r := range []ui.Rect{n0, n1, n2} {
+		if sampleRowBg(imgWLKey, r) != wlUnlit {
+			wlLitCount++
+			if i != 0 {
+				t.Errorf("wikilink row %d unexpectedly lit after KeyDown to row 0", i)
+			}
+		}
+	}
+	if wlLitCount != 1 {
+		t.Fatalf("expected strictly 1 lit wikilink row after KeyDown, got %d", wlLitCount)
+	}
+}

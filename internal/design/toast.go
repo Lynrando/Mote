@@ -27,7 +27,7 @@ const (
 	ToastPeek         float32       = 10
 	ToastNarrow       float32       = 9
 	ToastMaxLines     int           = 3
-	ToastTop          float32       = 32
+	ToastTop          float32       = 54
 	ToastKept         int           = 10
 	ToastLife         time.Duration = 4 * time.Second
 	ToastLifeAction   time.Duration = 6 * time.Second
@@ -661,7 +661,7 @@ func (tr *Toaster) setExpandTargetLocked(now time.Time, target float32, instant 
 // window. Outer regions use PassThrough so clicks outside toasts pass through.
 func (tr *Toaster) Render(c *ui.Context) {
 	now := c.Now()
-	instant := c.Instant()
+	instant := c.Instant() || c.Preferences().ReduceMotion
 
 	// Prune expired toasts and bail before creating an overlay when empty.
 	tr.mu.Lock()
@@ -875,7 +875,7 @@ func (tr *Toaster) Render(c *ui.Context) {
 
 						finalAlpha := item.entryT * item.exitOpacity * depthAlpha
 						offsetY := ToastEntryOffsetY * (1 - item.entryT)
-						if item.exitOpacity < 1 {
+						if !instant && item.exitOpacity < 1 {
 							offsetY += -6 * (1 - item.exitOpacity)
 						}
 

@@ -51,8 +51,17 @@ func TestThemeAndTypographyParsers(t *testing.T) {
 		t.Fatalf("ParseTypographyPreset(other) = %q, want %q", got, contracts.TypographyFeishu)
 	}
 
+	if contracts.WidthStandard != 720 || contracts.WidthWide != 960 {
+		t.Fatalf("paper width constants = (%d, %d), want (720, 960)", contracts.WidthStandard, contracts.WidthWide)
+	}
+	if contracts.NormalizePaperWidth(720) != contracts.WidthStandard {
+		t.Fatalf("NormalizePaperWidth(720) != %d", contracts.WidthStandard)
+	}
 	if contracts.NormalizePaperWidth(800) != contracts.WidthStandard {
 		t.Fatalf("NormalizePaperWidth(800) != %d", contracts.WidthStandard)
+	}
+	if contracts.NormalizePaperWidth(960) != contracts.WidthWide {
+		t.Fatalf("NormalizePaperWidth(960) != %d", contracts.WidthWide)
 	}
 	if contracts.NormalizePaperWidth(1120) != contracts.WidthWide {
 		t.Fatalf("NormalizePaperWidth(1120) != %d", contracts.WidthWide)

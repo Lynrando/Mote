@@ -51,10 +51,10 @@ func ParseTypographyPreset(raw string) TypographyPreset {
 	}
 }
 
-// Paper width presets in logical DIPs.
+// Paper width presets in logical DIPs (matching Quiet.md .page max-width and shell column presets).
 const (
-	WidthStandard = 820
-	WidthWide     = 1120
+	WidthStandard = 720
+	WidthWide     = 960
 )
 
 // NormalizePaperWidth clamps/snaps a persisted width to one of the supported presets.

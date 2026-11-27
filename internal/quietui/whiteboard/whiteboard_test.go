@@ -1585,3 +1585,54 @@ func TestShortCurvedConnectorLabelClearsArrowhead(t *testing.T) {
 		})
 	}
 }
+
+func TestWrapTextLinesPrefersWordBoundaries(t *testing.T) {
+	assertLines := func(t *testing.T, got, want []string) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("got %d lines %q, want %d lines %q", len(got), got, len(want), want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("line[%d] = %q, want %q (all=%q)", i, got[i], want[i], got)
+			}
+		}
+	}
+
+	t.Run("SQLite WAL wraps at space boundary", func(t *testing.T) {
+		// At fontSize=14, "SQLite " is ~54.6 and "WAL" is ~26.0 -> total ~80.6 > 76.
+		// Previously rune-wrapping produced ["SQLite WA", "L"]; word wrapping must keep WAL intact.
+		got := wrapTextLines("SQLite WAL", 76, 14)
+		assertLines(t, got, []string{"SQLite", "WAL"})
+	})
+
+	t.Run("MyGo GPU 管线 wraps without splitting ASCII words", func(t *testing.T) {
+		// Width 76 fits "MyGo GPU" (~66.4) + space (5.6) = 72.0, while "管" (~15.4) pushes to line 2.
+		got := wrapTextLines("MyGo GPU 管线", 76, 14)
+		assertLines(t, got, []string{"MyGo GPU", "管线"})
+
+		// Width 44 fits "MyGo" (~34.7), "GPU" (~26.0), and "管线" (~30.8) on separate lines without splitting any ASCII word.
+		gotNarrow := wrapTextLines("MyGo GPU 管线", 44, 14)
+		assertLines(t, gotNarrow, []string{"MyGo", "GPU", "管线"})
+
+		// Width 52 keeps "MyGo" and "GPU" intact while wrapping CJK runes naturally.
+		gotMid := wrapTextLines("MyGo GPU 管线", 52, 14)
+		assertLines(t, gotMid, []string{"MyGo", "GPU 管", "线"})
+	})
+
+	t.Run("CJK before Latin word keeps MyGo intact", func(t *testing.T) {
+		// Width 48 fits "原生 " (~36.4) + "My" but not "MyGo" (~34.7); must never emit "MyG" / "o".
+		got := wrapTextLines("原生 MyGo 管线", 48, 14)
+		assertLines(t, got, []string{"原生", "MyGo", "管线"})
+	})
+
+	t.Run("ultra-long unspaced ASCII token still wraps cleanly", func(t *testing.T) {
+		got := wrapTextLines("SuperLongUnspacedToken", 60, 14)
+		if len(got) < 2 {
+			t.Fatalf("expected ultra-long unspaced token to wrap into >=2 lines, got %q", got)
+		}
+		if strings.Join(got, "") != "SuperLongUnspacedToken" {
+			t.Fatalf("rejoined wrapped token = %q, want original", strings.Join(got, ""))
+		}
+	})
+}

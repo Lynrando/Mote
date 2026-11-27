@@ -342,11 +342,16 @@ func (a *App) renderNoteView(
 				Padding(40, editor.EditorHorizontalPadding, 8, editor.EditorHorizontalPadding).
 				Shrink(0).
 				Children(func() {
-					hdrCol := ui.Column(c).Key("note-title-col").
-						FillWidth().
-						Padding(0, editor.EditorTopHandleGutterWidth)
-					if !fullWidth {
-						hdrCol.MaxWidth(colMaxW + 2*editor.EditorTopHandleGutterWidth)
+					hdrCol := ui.Column(c).Key("note-title-col").FillWidth()
+					if previewingHistory {
+						if !fullWidth {
+							hdrCol.MaxWidth(colMaxW)
+						}
+					} else {
+						hdrCol.Padding(0, editor.EditorTopHandleGutterWidth)
+						if !fullWidth {
+							hdrCol.MaxWidth(colMaxW + 2*editor.EditorTopHandleGutterWidth)
+						}
 					}
 					hdrCol.Children(func() {
 						if previewingHistory {

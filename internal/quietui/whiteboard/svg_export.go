@@ -439,7 +439,8 @@ func writeTopLeftMultilineSVGText(b *strings.Builder, text string, x, y, maxW, m
 	}
 }
 
-// wrapTextLines breaks text into display lines respecting newlines and CJK/Latin rune widths.
+// wrapTextLines breaks text into display lines respecting newlines, CJK rune widths,
+// and ASCII/Latin word boundaries (falling back to rune breaks for ultra-long unspaced tokens).
 func wrapTextLines(text string, maxW, fontSize float64) []string {
 	if maxW < fontSize {
 		maxW = fontSize * 4
@@ -451,21 +452,152 @@ func wrapTextLines(text string, maxW, fontSize float64) []string {
 			out = append(out, "")
 			continue
 		}
-		var cur strings.Builder
-		var curW float64
-		for _, r := range raw {
+		out = append(out, wrapSingleParagraph(raw, maxW, fontSize)...)
+	}
+	return out
+}
+
+type wrapTokenKind uint8
+
+const (
+	wrapTokWord wrapTokenKind = iota
+	wrapTokSpace
+	wrapTokCJK
+)
+
+type wrapToken struct {
+	kind  wrapTokenKind
+	runes []rune
+	width float64
+}
+
+func isWrapSpaceRune(r rune) bool {
+	return r == ' ' || r == '\t'
+}
+
+func isWrapCJKRune(r rune) bool {
+	return r >= 0x2E80
+}
+
+func tokenizeWrapLine(raw string, fontSize float64) []wrapToken {
+	rs := []rune(raw)
+	tokens := make([]wrapToken, 0, len(rs))
+	for i := 0; i < len(rs); {
+		r := rs[i]
+		if isWrapSpaceRune(r) {
+			tokens = append(tokens, wrapToken{
+				kind:  wrapTokSpace,
+				runes: rs[i : i+1],
+				width: approxRuneWidth(r, fontSize),
+			})
+			i++
+			continue
+		}
+		if isWrapCJKRune(r) {
+			tokens = append(tokens, wrapToken{
+				kind:  wrapTokCJK,
+				runes: rs[i : i+1],
+				width: approxRuneWidth(r, fontSize),
+			})
+			i++
+			continue
+		}
+		start := i
+		w := 0.0
+		for i < len(rs) && !isWrapSpaceRune(rs[i]) && !isWrapCJKRune(rs[i]) {
+			w += approxRuneWidth(rs[i], fontSize)
+			i++
+		}
+		tokens = append(tokens, wrapToken{
+			kind:  wrapTokWord,
+			runes: rs[start:i],
+			width: w,
+		})
+	}
+	return tokens
+}
+
+func wrapSingleParagraph(raw string, maxW, fontSize float64) []string {
+	tokens := tokenizeWrapLine(raw, fontSize)
+	if len(tokens) == 0 {
+		return []string{""}
+	}
+
+	var out []string
+	var cur strings.Builder
+	var curW float64
+	wrapped := false
+
+	flushLine := func() {
+		line := strings.TrimRight(cur.String(), " \t")
+		out = append(out, line)
+		cur.Reset()
+		curW = 0
+		wrapped = true
+	}
+
+	writeRunesCharByChar := func(rs []rune) {
+		for _, r := range rs {
 			rw := approxRuneWidth(r, fontSize)
 			if curW+rw > maxW && cur.Len() > 0 {
-				out = append(out, cur.String())
-				cur.Reset()
-				curW = 0
+				flushLine()
 			}
 			cur.WriteRune(r)
 			curW += rw
 		}
-		if cur.Len() > 0 {
-			out = append(out, cur.String())
+	}
+
+	for _, tok := range tokens {
+		switch tok.kind {
+		case wrapTokSpace:
+			// Drop leading spaces right after a soft line wrap.
+			if cur.Len() == 0 && wrapped {
+				continue
+			}
+			if curW+tok.width > maxW && cur.Len() > 0 {
+				flushLine()
+				continue
+			}
+			for _, r := range tok.runes {
+				cur.WriteRune(r)
+			}
+			curW += tok.width
+
+		case wrapTokCJK:
+			if curW+tok.width > maxW && cur.Len() > 0 {
+				flushLine()
+			}
+			for _, r := range tok.runes {
+				cur.WriteRune(r)
+			}
+			curW += tok.width
+
+		case wrapTokWord:
+			if curW+tok.width <= maxW {
+				for _, r := range tok.runes {
+					cur.WriteRune(r)
+				}
+				curW += tok.width
+				continue
+			}
+			// Prefer moving the entire ASCII/Latin word to the next line rather than splitting mid-word.
+			if cur.Len() > 0 {
+				flushLine()
+			}
+			if tok.width <= maxW {
+				for _, r := range tok.runes {
+					cur.WriteRune(r)
+				}
+				curW += tok.width
+			} else {
+				// Ultra-long unspaced token exceeds a full line: fall back to rune-level wrapping.
+				writeRunesCharByChar(tok.runes)
+			}
 		}
+	}
+
+	if cur.Len() > 0 || len(out) == 0 {
+		out = append(out, strings.TrimRight(cur.String(), " \t"))
 	}
 	return out
 }

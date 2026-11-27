@@ -484,7 +484,7 @@ func TestQuietUIPrefsBackwardCompatAndPersistence(t *testing.T) {
 		t.Fatalf("write legacy prefs: %v", err)
 	}
 	loaded := state.LoadUIPrefs(dataDir)
-	if loaded.ThemeMode != state.ThemeDark || loaded.Typography != state.TypographyCraft || loaded.PaperWidth != 1120 {
+	if loaded.ThemeMode != state.ThemeDark || loaded.Typography != state.TypographyCraft || loaded.PaperWidth != state.WidthWide {
 		t.Fatalf("legacy fields not preserved: %+v", loaded)
 	}
 	if loaded.Language != "zh-CN" ||
