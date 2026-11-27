@@ -1,0 +1,443 @@
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  MAX_HISTORY_STEPS,
+  WhiteboardCanvas,
+  canRedo,
+  canUndo,
+  clampZoom,
+  commitHistory,
+  computeAlignmentGuides,
+  createEmptyScene,
+  createHistory,
+  findNearestAnchor,
+  fitViewportToScene,
+  getConnectorPath,
+  getElementsInsideFrame,
+  getPenSvgPath,
+  hitTestElements,
+  normalizePenPoints,
+  normalizeScene,
+  pushHistory,
+  redoHistory,
+  replacePresent,
+  resizeElement,
+  sceneToSvgString,
+  sceneToThumbnailSvg,
+  screenToCanvas,
+  snapToGrid,
+  svgToDataUrl,
+  syncBoundConnectors,
+  translateElements,
+  undoHistory,
+  zoomAroundPoint,
+  type ConnectorElement,
+  type FrameElement,
+  type NoteCardElement,
+  type PenElement,
+  type RectElement,
+  type StickyElement,
+  type WhiteboardElement,
+  type WhiteboardNoteItem,
+  type WhiteboardScene,
+} from './index';
+
+afterEach(() => {
+  cleanup();
+});
+
+function makeRect(id: string, x: number, y: number, w = 160, h = 100, text = ''): RectElement {
+  return {
+    id,
+    type: 'rect',
+    x,
+    y,
+    width: w,
+    height: h,
+    strokeColor: 'ink',
+    fillColor: 'paper',
+    strokeWidth: 2,
+    strokeStyle: 'solid',
+    opacity: 1,
+    cornerRadius: 12,
+    text,
+  };
+}
+
+function makeArrow(
+  id: string,
+  start: { x: number; y: number },
+  end: { x: number; y: number },
+  overrides: Partial<ConnectorElement> = {},
+): ConnectorElement {
+  return {
+    id,
+    type: 'arrow',
+    x: Math.min(start.x, end.x),
+    y: Math.min(start.y, end.y),
+    width: Math.max(1, Math.abs(end.x - start.x)),
+    height: Math.max(1, Math.abs(end.y - start.y)),
+    strokeColor: 'ink',
+    fillColor: 'transparent',
+    strokeWidth: 2,
+    strokeStyle: 'solid',
+    opacity: 1,
+    startPoint: start,
+    endPoint: end,
+    startBinding: null,
+    endBinding: null,
+    routing: 'straight',
+    label: '',
+    startArrowhead: 'none',
+    endArrowhead: 'arrow',
+    ...overrides,
+  };
+}
+
+describe('Whiteboard Geometry, Anchors & Frame Movement', () => {
+  it('converts coordinates, clamps zoom (15%–400%), snaps to 16px grid, and fits viewport', () => {
+    const rect = { left: 100, top: 50 };
+    const vp = { x: 40, y: 20, zoom: 2 };
+    const canvasPt = screenToCanvas({ x: 340, y: 270 }, vp, rect);
+    expect(canvasPt).toEqual({ x: 100, y: 100 });
+
+    const zoomed = zoomAroundPoint(vp, 5, { x: 340, y: 270 }, rect);
+    expect(zoomed.zoom).toBe(4);
+    expect(clampZoom(0.05)).toBe(0.15);
+    expect(clampZoom(10)).toBe(4);
+
+    // Cursor canvas point stays anchored after zooming around it
+    const afterCanvas = screenToCanvas({ x: 340, y: 270 }, zoomed, rect);
+    expect(afterCanvas.x).toBeCloseTo(100, 4);
+    expect(afterCanvas.y).toBeCloseTo(100, 4);
+
+    expect(snapToGrid(25, true)).toBe(32);
+    expect(snapToGrid(25, false)).toBe(25);
+
+    const fit = fitViewportToScene([makeRect('r1', 200, 300, 200, 100)], 1000, 600);
+    expect(fit.zoom).toBeGreaterThanOrEqual(0.15);
+    expect(fit.zoom).toBeLessThanOrEqual(1.25);
+  });
+
+  it('magnetically snaps connectors to anchors and keeps endpoints synchronized when nodes move or resize', () => {
+    const r1 = makeRect('r1', 100, 100, 160, 80, '前端');
+    const r2 = makeRect('r2', 420, 100, 160, 80, '后端');
+
+    // Right anchor of r1 is (260, 140), left anchor of r2 is (420, 140)
+    const startHit = findNearestAnchor({ x: 256, y: 143 }, [r1, r2], { threshold: 20 });
+    expect(startHit?.elementId).toBe('r1');
+    expect(startHit?.anchor).toBe('right');
+    expect(startHit?.point).toEqual({ x: 260, y: 140 });
+
+    const endHit = findNearestAnchor({ x: 423, y: 138 }, [r1, r2], { threshold: 20 });
+    expect(endHit?.elementId).toBe('r2');
+    expect(endHit?.anchor).toBe('left');
+
+    const arrow = makeArrow('a1', startHit!.point, endHit!.point, {
+      startBinding: { elementId: 'r1', anchor: 'right' },
+      endBinding: { elementId: 'r2', anchor: 'left' },
+      routing: 'curved',
+      label: 'REST API',
+    });
+
+    // Moving r2 by (+80, +60) immediately updates arrow's endPoint!
+    const moved = translateElements([r1, r2, arrow], new Set(['r2']), 80, 60);
+    const updatedArrow = moved.find((e) => e.id === 'a1') as ConnectorElement;
+    expect(updatedArrow.startPoint).toEqual({ x: 260, y: 140 });
+    expect(updatedArrow.endPoint).toEqual({ x: 500, y: 200 });
+
+    // Curved path generates cubic Bezier (`C`) with valid midpoint
+    const byId = new Map(moved.map((e) => [e.id, e]));
+    const geom = getConnectorPath(updatedArrow, byId);
+    expect(geom.d).toContain('C ');
+    expect(geom.midpoint.x).toBeGreaterThan(260);
+    expect(geom.midpoint.x).toBeLessThan(500);
+
+    // Deleting r1 clears dangling startBinding safely
+    const afterDelete = syncBoundConnectors(moved.filter((e) => e.id !== 'r1'));
+    const detachedArrow = afterDelete.find((e) => e.id === 'a1') as ConnectorElement;
+    expect(detachedArrow.startBinding).toBeNull();
+    expect(detachedArrow.endBinding?.elementId).toBe('r2');
+  });
+
+  it('drags frame together with nested elements and updates bound connectors', () => {
+    const frame: FrameElement = {
+      id: 'f1',
+      type: 'frame',
+      x: 50,
+      y: 50,
+      width: 300,
+      height: 240,
+      strokeColor: 'ink',
+      fillColor: 'transparent',
+      strokeWidth: 1.5,
+      strokeStyle: 'solid',
+      opacity: 1,
+      title: '核心模块',
+    };
+    const insideRect = makeRect('inner', 100, 100, 120, 80);
+    const outsideRect = makeRect('outer', 500, 100, 120, 80);
+    const arrow = makeArrow('conn', { x: 220, y: 140 }, { x: 500, y: 140 }, {
+      startBinding: { elementId: 'inner', anchor: 'right' },
+      endBinding: { elementId: 'outer', anchor: 'left' },
+    });
+
+    expect(getElementsInsideFrame(frame, [frame, insideRect, outsideRect, arrow])).toEqual([
+      'inner',
+    ]);
+
+    const translated = translateElements(
+      [frame, insideRect, outsideRect, arrow],
+      new Set(['f1']),
+      40,
+      25,
+    );
+    const fAfter = translated.find((e) => e.id === 'f1')!;
+    const innerAfter = translated.find((e) => e.id === 'inner')!;
+    const outerAfter = translated.find((e) => e.id === 'outer')!;
+    const connAfter = translated.find((e) => e.id === 'conn') as ConnectorElement;
+
+    expect(fAfter.x).toBe(90);
+    expect(fAfter.y).toBe(75);
+    expect(innerAfter.x).toBe(140);
+    expect(innerAfter.y).toBe(125);
+    expect(outerAfter.x).toBe(500);
+    expect(connAfter.startPoint).toEqual({ x: 260, y: 165 });
+    expect(connAfter.endPoint).toEqual({ x: 500, y: 140 });
+  });
+
+  it('supports 8-handle proportional resize, alignment guides, hit-testing, and perfect-freehand ink paths', () => {
+    const r = makeRect('r1', 0, 0, 200, 100);
+    const resized = resizeElement(r, 'se', { x: 100, y: 20 }, { keepAspect: true });
+    expect(resized.width).toBe(300);
+    expect(resized.height).toBeCloseTo(150, 3);
+
+    const r2 = makeRect('r2', 300, 200, 120, 80);
+    const align = computeAlignmentGuides({ x: 297, y: 50, width: 120, height: 60 }, [r2], 6);
+    expect(align.snapDx).toBe(3);
+    expect(align.guides.some((g) => g.orientation === 'vertical' && g.position === 300)).toBe(true);
+
+    const hit = hitTestElements({ x: 350, y: 240 }, [r, r2]);
+    expect(hit?.id).toBe('r2');
+
+    // Pressure-sensitive freehand stroke via MIT perfect-freehand
+    const norm = normalizePenPoints([
+      [10, 10, 0.3],
+      [25, 18, 0.7],
+      [50, 26, 0.9],
+      [80, 20, 0.4],
+    ]);
+    expect(norm.x).toBe(10);
+    expect(norm.y).toBe(10);
+    expect(norm.width).toBe(70);
+    const pathD = getPenSvgPath(norm.points, 3);
+    expect(pathD.startsWith('M ')).toBe(true);
+    expect(pathD.endsWith('Z')).toBe(true);
+  });
+});
+
+describe('Whiteboard Undo/Redo History Stack', () => {
+  it('supports undo, redo, gesture commit merging, and enforces 100-step max capacity', () => {
+    let h = createHistory<string[]>(['init']);
+    expect(canUndo(h)).toBe(false);
+    expect(canRedo(h)).toBe(false);
+
+    // Multi-frame drag replaced live, then committed as a single step
+    const base = h.present;
+    h = replacePresent(h, ['drag-frame-1']);
+    h = replacePresent(h, ['drag-frame-2']);
+    h = commitHistory(h, base, ['drag-final']);
+    expect(h.past).toEqual([['init']]);
+    expect(h.present).toEqual(['drag-final']);
+
+    h = undoHistory(h);
+    expect(h.present).toEqual(['init']);
+    expect(canRedo(h)).toBe(true);
+
+    h = redoHistory(h);
+    expect(h.present).toEqual(['drag-final']);
+
+    // Enforce 100-step cap
+    for (let i = 0; i < 120; i += 1) {
+      h = pushHistory(h, [`step-${i}`]);
+    }
+    expect(h.past.length).toBe(MAX_HISTORY_STEPS);
+    expect(h.present).toEqual(['step-119']);
+  });
+});
+
+describe('Whiteboard Pure SVG Export & Normalization', () => {
+  it('renders all 9 element types safely in light/dark themes and escapes XML/XSS payloads', () => {
+    const sticky: StickyElement = {
+      id: 'st1',
+      type: 'sticky',
+      x: 40,
+      y: 40,
+      width: 180,
+      height: 140,
+      strokeColor: 'ink',
+      fillColor: 'paper',
+      strokeWidth: 1,
+      strokeStyle: 'solid',
+      opacity: 1,
+      tone: 'mint',
+      text: '<script>alert(1)</script> & 思路便签',
+    };
+    const pen: PenElement = {
+      id: 'pen1',
+      type: 'pen',
+      x: 60,
+      y: 220,
+      width: 90,
+      height: 40,
+      strokeColor: '#336df4',
+      fillColor: 'transparent',
+      strokeWidth: 3,
+      strokeStyle: 'solid',
+      opacity: 1,
+      points: [
+        [0, 0, 0.4],
+        [45, 20, 0.8],
+        [90, 40, 0.5],
+      ],
+    };
+    const noteCard: NoteCardElement = {
+      id: 'nc1',
+      type: 'noteCard',
+      x: 300,
+      y: 40,
+      width: 260,
+      height: 140,
+      strokeColor: 'ink',
+      fillColor: 'paper',
+      strokeWidth: 1,
+      strokeStyle: 'solid',
+      opacity: 1,
+      noteId: 'n-arch',
+      title: '旧标题',
+      folderPath: '研发/架构',
+      excerpt: '原始摘要',
+    };
+    const arrow = makeArrow('a1', { x: 220, y: 110 }, { x: 300, y: 110 }, {
+      startBinding: { elementId: 'st1', anchor: 'right' },
+      endBinding: { elementId: 'nc1', anchor: 'left' },
+      routing: 'curved',
+      label: '关联',
+    });
+
+    const elements: WhiteboardElement[] = [
+      makeRect('r1', 40, 300, 140, 80, '网关'),
+      { ...makeRect('e1', 220, 300, 120, 80, '服务'), type: 'ellipse' },
+      { ...makeRect('d1', 380, 300, 120, 80, '判断'), type: 'diamond' },
+      sticky,
+      pen,
+      noteCard,
+      arrow,
+    ];
+    const scene: WhiteboardScene = {
+      version: 1,
+      viewport: { x: 0, y: 0, zoom: 1 },
+      elements,
+    };
+
+    const notesById = new Map<string, WhiteboardNoteItem>([
+      [
+        'n-arch',
+        {
+          id: 'n-arch',
+          title: '实时更新的架构笔记',
+          folderPath: '研发/核心',
+          excerpt: '使用本地 SQLite 与 CAS 媒体存储',
+          updatedAt: Date.now(),
+        },
+      ],
+    ]);
+
+    const lightSvg = sceneToSvgString(scene, { theme: 'light', notesById });
+    expect(lightSvg.startsWith('<svg xmlns="http://www.w3.org/2000/svg"')).toBe(true);
+    expect(lightSvg).not.toContain('<script>');
+    expect(lightSvg).toContain('&lt;script&gt;alert(1)&lt;/');
+    expect(lightSvg).toContain('script&gt; &amp; 思路便签');
+    expect(lightSvg).toContain('实时更新的架构笔记');
+    expect(lightSvg).toContain('研发/核心');
+    expect(lightSvg).toContain('关联');
+
+    const darkSvg = sceneToSvgString(scene, { theme: 'dark', notesById });
+    expect(darkSvg).toContain('#161617');
+    expect(darkSvg).toContain('#ececed');
+
+    const thumb = sceneToThumbnailSvg(scene, notesById);
+    expect(thumb.startsWith('<svg ')).toBe(true);
+    expect(svgToDataUrl(thumb).startsWith('data:image/svg+xml;charset=utf-8,')).toBe(true);
+    expect(sceneToThumbnailSvg(createEmptyScene())).toBe('');
+
+    // Scene normalization gracefully handles JSON strings and malformed input
+    expect(normalizeScene(JSON.stringify(scene)).elements).toHaveLength(elements.length);
+    expect(normalizeScene('not-json').elements).toEqual([]);
+  });
+});
+
+describe('WhiteboardCanvas Interactive Component & Shortcut Guards', () => {
+  it('switches tools via single-key shortcuts when idle, suppresses them in inputs, and jumps from NoteCard', () => {
+    const onOpenNote = vi.fn();
+    const noteCard: NoteCardElement = {
+      id: 'nc-1',
+      type: 'noteCard',
+      x: 120,
+      y: 120,
+      width: 260,
+      height: 140,
+      strokeColor: 'ink',
+      fillColor: 'paper',
+      strokeWidth: 1,
+      strokeStyle: 'solid',
+      opacity: 1,
+      noteId: 'note-42',
+      title: '系统架构设计',
+      folderPath: '研发',
+      excerpt: '无限画布与笔记双向融合',
+    };
+    const scene: WhiteboardScene = {
+      version: 1,
+      viewport: { x: 0, y: 0, zoom: 1 },
+      elements: [noteCard],
+    };
+
+    render(
+      <div>
+        <input data-testid="external-input" />
+        <div style={{ width: 960, height: 640 }}>
+          <WhiteboardCanvas
+            whiteboardId="wb-1"
+            initialScene={scene}
+            notes={[
+              {
+                id: 'note-42',
+                title: '系统架构设计',
+                folderPath: '研发',
+                excerpt: '无限画布与笔记双向融合',
+                updatedAt: Date.now(),
+              },
+            ]}
+            onOpenNote={onOpenNote}
+          />
+        </div>
+      </div>,
+    );
+
+    // Pressing 'r' switches to rect tool
+    fireEvent.keyDown(window, { key: 'r' });
+    expect(screen.getByTestId('wb-tool-rect').getAttribute('data-active')).toBe('true');
+
+    // Focus external input -> pressing 'p' MUST NOT switch tool!
+    const input = screen.getByTestId('external-input');
+    input.focus();
+    fireEvent.keyDown(input, { key: 'p' });
+    expect(screen.getByTestId('wb-tool-rect').getAttribute('data-active')).toBe('true');
+    expect(screen.getByTestId('wb-tool-pen').getAttribute('data-active')).toBe('false');
+
+    // Clicking top-right ↗ button on NoteCard jumps directly to linked Mote note
+    fireEvent.click(screen.getByTestId('wb-notecard-jump-note-42'));
+    expect(onOpenNote).toHaveBeenCalledWith('note-42');
+  });
+});

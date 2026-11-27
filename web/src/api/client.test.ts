@@ -545,4 +545,194 @@ describe('MoteApiClient & Core Helpers', () => {
       auto_localize_images: false,
     });
   });
+
+  it('handles full whiteboard REST API CRUD, workspace summary normalization, and soft-delete restore', async () => {
+    const calls: Array<{ url: string; method: string; body?: string }> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = init?.method ?? 'GET';
+      calls.push({ url, method, body: typeof init?.body === 'string' ? init.body : undefined });
+
+      if (url.endsWith('/api/v1/workspace')) {
+        return new Response(
+          JSON.stringify({
+            folders: [],
+            databases: [],
+            property_definitions: [],
+            views: [],
+            notes: [],
+            property_values: [],
+            tags: [],
+            whiteboards: [
+              {
+                id: 'wb-1',
+                folder_id: '',
+                title: '架构草图',
+                thumbnail_svg: '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+                pinned: 1,
+                is_embedded: 0,
+                element_count: 3,
+                created_at: 100,
+                updated_at: 200,
+                deleted_at: null,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/whiteboards?') && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            whiteboards: [
+              {
+                id: 'wb-del',
+                folder_id: null,
+                title: '已删除白板',
+                thumbnail_svg: '',
+                pinned: false,
+                is_embedded: false,
+                element_count: 1,
+                created_at: 100,
+                updated_at: 150,
+                deleted_at: 300,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/whiteboards') && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            id: 'wb-new',
+            folder_id: 'f-1',
+            title: '产品规划',
+            scene_json: JSON.stringify({
+              version: 1,
+              viewport: { x: 0, y: 0, zoom: 1 },
+              elements: [],
+            }),
+            thumbnail_svg: '',
+            pinned: false,
+            is_embedded: false,
+            element_count: 0,
+            created_at: 100,
+            updated_at: 100,
+            deleted_at: null,
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/whiteboards/wb-new') && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            id: 'wb-new',
+            folder_id: 'f-1',
+            title: '产品规划',
+            scene_json: { version: 1, viewport: { x: 10, y: 20, zoom: 1 }, elements: [{ id: 'e1' }] },
+            thumbnail_svg: '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+            pinned: true,
+            is_embedded: false,
+            element_count: 1,
+            created_at: 100,
+            updated_at: 200,
+            deleted_at: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/whiteboards/wb-new') && method === 'PATCH') {
+        return new Response(
+          JSON.stringify({
+            id: 'wb-new',
+            folder_id: null,
+            title: '产品规划 v2',
+            scene_json: { version: 1, viewport: { x: 0, y: 0, zoom: 1 }, elements: [] },
+            thumbnail_svg: '',
+            pinned: true,
+            is_embedded: false,
+            element_count: 0,
+            created_at: 100,
+            updated_at: 250,
+            deleted_at: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/whiteboards/wb-new/restore') && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            id: 'wb-new',
+            folder_id: null,
+            title: '产品规划 v2',
+            scene_json: { version: 1, viewport: { x: 0, y: 0, zoom: 1 }, elements: [] },
+            thumbnail_svg: '',
+            pinned: true,
+            is_embedded: false,
+            element_count: 0,
+            created_at: 100,
+            updated_at: 260,
+            deleted_at: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/whiteboards/wb-new') && method === 'DELETE') {
+        return new Response(
+          JSON.stringify({
+            id: 'wb-new',
+            folder_id: null,
+            title: '产品规划 v2',
+            scene_json: { version: 1, viewport: { x: 0, y: 0, zoom: 1 }, elements: [] },
+            thumbnail_svg: '',
+            pinned: true,
+            is_embedded: false,
+            element_count: 0,
+            created_at: 100,
+            updated_at: 255,
+            deleted_at: 255,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    const client = new MoteApiClient('http://127.0.0.1:5230');
+    const ws = await client.getWorkspace();
+    expect(ws.whiteboards).toHaveLength(1);
+    expect(ws.whiteboards?.[0]?.pinned).toBe(true);
+    expect(ws.whiteboards?.[0]?.folder_id).toBeNull();
+
+    const listed = await client.listWhiteboards({ includeDeleted: true, includeEmbedded: true });
+    expect(listed).toHaveLength(1);
+    expect(listed[0]?.deleted_at).toBe(300);
+    expect(
+      calls.some((c) => c.url.includes('include_deleted=true') && c.url.includes('include_embedded=true')),
+    ).toBe(true);
+
+    const created = await client.createWhiteboard({ title: '产品规划', folder_id: 'f-1' });
+    expect(created.id).toBe('wb-new');
+    expect(created.scene_json.version).toBe(1);
+
+    const fetched = await client.getWhiteboard('wb-new');
+    expect(fetched.element_count).toBe(1);
+
+    const patched = await client.patchWhiteboard('wb-new', { title: '产品规划 v2', folder_id: null });
+    expect(patched.title).toBe('产品规划 v2');
+    expect(patched.folder_id).toBeNull();
+    const patchCall = calls.find((c) => c.method === 'PATCH');
+    expect(JSON.parse(patchCall?.body ?? '{}')).toEqual({ title: '产品规划 v2', folder_id: null });
+
+    const deleted = await client.deleteWhiteboard('wb-new');
+    expect(deleted?.deleted_at).toBe(255);
+
+    const restored = await client.restoreWhiteboard('wb-new');
+    expect(restored.deleted_at).toBeNull();
+
+    await client.deleteWhiteboard('wb-new', true);
+    expect(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('?permanent=true'))).toBe(true);
+  });
 });

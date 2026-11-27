@@ -3513,3 +3513,227 @@
   background: rgba(251, 191, 36, 0.46);
   box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.55);
 }
+
+/* ============================================================================
+ * Embedded Whiteboard Block (moteWhiteboard) — Quiet Paper Dot-Grid Card
+ * ============================================================================ */
+
+.mote-wb-block {
+  margin: 16px 0;
+  user-select: none;
+}
+
+.mote-wb-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  border-radius: 14px;
+  overflow: hidden;
+  background-color: #f7f7f8;
+  background-image: radial-gradient(circle, rgba(0, 0, 0, 0.11) 1px, transparent 1px);
+  background-size: 20px 20px;
+  box-shadow: var(--shadow-paper-card, 0 0 0 0.5px rgba(0, 0, 0, 0.14), 0 8px 22px -2px rgba(0, 0, 0, 0.035));
+  transition: box-shadow 180ms ease;
+}
+
+.dark .mote-wb-card,
+[data-theme="dark"] .mote-wb-card {
+  background-color: #161617;
+  background-image: radial-gradient(circle, rgba(255, 255, 255, 0.10) 1px, transparent 1px);
+  box-shadow: var(--shadow-paper-card, 0 0 0 0.5px rgba(255, 255, 255, 0.13), 0 8px 22px -2px rgba(0, 0, 0, 0.28));
+}
+
+.mote-wb-block.is-selected .mote-wb-card {
+  box-shadow: 0 0 0 1.5px var(--mote-ed-accent, #336df4), 0 8px 22px -4px rgba(51, 109, 244, 0.14);
+}
+
+.mote-wb-toolbar {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  right: 10px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 4px 12px -4px rgba(0, 0, 0, 0.10);
+  opacity: 0;
+  transform: translateY(-2px);
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+
+.dark .mote-wb-toolbar,
+[data-theme="dark"] .mote-wb-toolbar {
+  background: rgba(35, 35, 37, 0.90);
+  box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.13), 0 6px 16px -4px rgba(0, 0, 0, 0.45);
+}
+
+.mote-wb-card:hover .mote-wb-toolbar,
+.mote-wb-card:focus-within .mote-wb-toolbar,
+.mote-wb-block.is-selected .mote-wb-toolbar {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.mote-wb-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mote-wb-toolbar-icon {
+  color: var(--mote-ed-muted, #9c9fa0);
+  flex-shrink: 0;
+}
+
+.mote-wb-toolbar-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--mote-ed-text, #1f2329);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mote-wb-toolbar-badge {
+  font-size: 10.5px;
+  color: var(--mote-ed-muted, #9c9fa0);
+  background: var(--mote-ed-subtle-bg, rgba(0, 0, 0, 0.045));
+  padding: 1px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.mote-wb-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.mote-wb-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--mote-ed-text-secondary, #737477);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.mote-wb-action-btn:hover {
+  background: var(--mote-ed-hover-bg, rgba(0, 0, 0, 0.05));
+  color: var(--mote-ed-text, #1f2329);
+}
+
+.mote-wb-action-btn.is-primary {
+  background: var(--mote-ed-text, #1f2329);
+  color: var(--bg-paper, #ffffff);
+  font-weight: 500;
+}
+
+.mote-wb-action-btn.is-primary:hover {
+  opacity: 0.9;
+  color: var(--bg-paper, #ffffff);
+}
+
+.mote-wb-action-btn.is-danger:hover {
+  background: rgba(217, 48, 37, 0.10);
+  color: #d93025;
+}
+
+.mote-wb-preview-surface {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.mote-wb-preview-img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.mote-wb-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+}
+
+.mote-wb-empty-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: var(--bg-paper, #ffffff);
+  color: var(--mote-ed-text-secondary, #737477);
+  box-shadow: var(--shadow-frame, 0 0 0 0.5px rgba(0, 0, 0, 0.10));
+}
+
+.dark .mote-wb-empty-icon,
+[data-theme="dark"] .mote-wb-empty-icon {
+  background: #232325;
+  color: #9b9ca0;
+}
+
+.mote-wb-empty-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--mote-ed-text, #1f2329);
+}
+
+.mote-wb-empty-sub {
+  font-size: 11.5px;
+  color: var(--mote-ed-muted, #9c9fa0);
+}
+
+.mote-wb-resize-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: ns-resize;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.mote-wb-card:hover .mote-wb-resize-bar {
+  opacity: 1;
+}
+
+.mote-wb-resize-pill {
+  width: 36px;
+  height: 3.5px;
+  border-radius: 999px;
+  background: rgba(115, 116, 119, 0.35);
+}

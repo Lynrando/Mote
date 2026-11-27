@@ -29,6 +29,8 @@ import type {
   ViewRecord,
   ViewSort,
   ViewType,
+  WhiteboardRecord,
+  WhiteboardSummary,
   WorkspaceSnapshot,
 } from '../core/types';
 import type { UploadedBlobInfo } from '../editor/types';
@@ -166,6 +168,29 @@ export interface InstantiateTemplateInput {
   title?: string;
   extra_tags?: string[];
   extra_properties?: Record<string, TemplatePropertyDraft>;
+}
+
+export interface ListWhiteboardsOptions {
+  includeDeleted?: boolean;
+  includeEmbedded?: boolean;
+}
+
+export interface CreateWhiteboardInput {
+  title?: string;
+  folder_id?: string | null;
+  scene_json?: Record<string, unknown>;
+  thumbnail_svg?: string;
+  pinned?: boolean;
+  is_embedded?: boolean;
+}
+
+export interface PatchWhiteboardInput {
+  title?: string;
+  folder_id?: string | null;
+  scene_json?: Record<string, unknown>;
+  thumbnail_svg?: string;
+  pinned?: boolean;
+  is_embedded?: boolean;
 }
 
 export class ApiError extends Error {
@@ -482,6 +507,57 @@ function normalizeDesktopSettings(raw: Record<string, unknown> | null | undefine
   };
 }
 
+const DEFAULT_SCENE_JSON: Record<string, unknown> = {
+  version: 1,
+  viewport: { x: 0, y: 0, zoom: 1 },
+  elements: [],
+};
+
+function normalizeSceneJson(raw: unknown): Record<string, unknown> {
+  if (!raw) return { ...DEFAULT_SCENE_JSON, viewport: { x: 0, y: 0, zoom: 1 }, elements: [] };
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      return { ...DEFAULT_SCENE_JSON, viewport: { x: 0, y: 0, zoom: 1 }, elements: [] };
+    }
+  }
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  return { ...DEFAULT_SCENE_JSON, viewport: { x: 0, y: 0, zoom: 1 }, elements: [] };
+}
+
+function normalizeWhiteboardSummary(raw: Record<string, unknown>): WhiteboardSummary {
+  const rawCount = typeof raw.element_count === 'number' ? raw.element_count : Number(raw.element_count);
+  return {
+    id: String(raw.id ?? ''),
+    folder_id: typeof raw.folder_id === 'string' && raw.folder_id ? raw.folder_id : null,
+    title: typeof raw.title === 'string' ? raw.title : '',
+    thumbnail_svg: typeof raw.thumbnail_svg === 'string' ? raw.thumbnail_svg : '',
+    pinned: normalizePinned(raw.pinned),
+    is_embedded: normalizePinned(raw.is_embedded),
+    element_count: Number.isFinite(rawCount) && rawCount >= 0 ? Math.floor(rawCount) : 0,
+    created_at: typeof raw.created_at === 'number' ? raw.created_at : Date.now(),
+    updated_at: typeof raw.updated_at === 'number' ? raw.updated_at : Date.now(),
+    deleted_at: typeof raw.deleted_at === 'number' ? raw.deleted_at : null,
+  };
+}
+
+function normalizeWhiteboardRecord(raw: Record<string, unknown>): WhiteboardRecord {
+  const base = normalizeWhiteboardSummary(raw);
+  const sceneJson = normalizeSceneJson(raw.scene_json);
+  const inferredCount = Array.isArray(sceneJson.elements) ? sceneJson.elements.length : base.element_count;
+  return {
+    ...base,
+    element_count: typeof raw.element_count === 'number' ? base.element_count : inferredCount,
+    scene_json: sceneJson,
+  };
+}
+
 export interface MoteApi {
   readonly baseUrl: string;
   getMeta(): Promise<ServerMeta>;
@@ -526,6 +602,12 @@ export interface MoteApi {
   updateTemplate(id: string, input: PatchTemplateInput): Promise<TemplateRecord>;
   deleteTemplate(id: string): Promise<void>;
   instantiateTemplate(id: string, input: InstantiateTemplateInput): Promise<NoteDetail>;
+  listWhiteboards(opts?: ListWhiteboardsOptions): Promise<WhiteboardSummary[]>;
+  getWhiteboard(id: string): Promise<WhiteboardRecord>;
+  createWhiteboard(input?: CreateWhiteboardInput): Promise<WhiteboardRecord>;
+  patchWhiteboard(id: string, input: PatchWhiteboardInput): Promise<WhiteboardRecord>;
+  deleteWhiteboard(id: string, permanent?: boolean): Promise<WhiteboardRecord | void>;
+  restoreWhiteboard(id: string): Promise<WhiteboardRecord>;
   searchNotes(q: string, limit?: number): Promise<SearchResult[]>;
   uploadBlob(file: File | Blob): Promise<UploadedBlobResponse>;
   fetchExternalImage(url: string): Promise<UploadedBlobInfo>;
@@ -622,6 +704,9 @@ export class MoteApiClient implements MoteApi {
         ? (raw.templates as Record<string, unknown>[]).map(normalizeTemplate)
         : [],
       backlink_counts: normalizeBacklinkCounts(raw.backlink_counts),
+      whiteboards: Array.isArray(raw.whiteboards)
+        ? (raw.whiteboards as Record<string, unknown>[]).map(normalizeWhiteboardSummary)
+        : [],
     };
   }
 
@@ -946,6 +1031,74 @@ export class MoteApiClient implements MoteApi {
       },
     );
     return normalizeNoteDetail(raw);
+  }
+
+  async listWhiteboards(opts: ListWhiteboardsOptions = {}): Promise<WhiteboardSummary[]> {
+    const params = new URLSearchParams();
+    if (opts.includeDeleted) params.set('include_deleted', 'true');
+    if (opts.includeEmbedded) params.set('include_embedded', 'true');
+    const qs = params.toString();
+    const raw = await this.request<
+      { whiteboards?: Record<string, unknown>[] } | Record<string, unknown>[]
+    >(`/api/v1/whiteboards${qs ? `?${qs}` : ''}`);
+    const list = Array.isArray(raw)
+      ? raw
+      : Array.isArray(raw?.whiteboards)
+        ? raw.whiteboards
+        : [];
+    return list.map(normalizeWhiteboardSummary);
+  }
+
+  async getWhiteboard(id: string): Promise<WhiteboardRecord> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/whiteboards/${encodeURIComponent(id)}`,
+    );
+    return normalizeWhiteboardRecord(raw);
+  }
+
+  async createWhiteboard(input: CreateWhiteboardInput = {}): Promise<WhiteboardRecord> {
+    const raw = await this.request<Record<string, unknown>>('/api/v1/whiteboards', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return normalizeWhiteboardRecord(raw);
+  }
+
+  async patchWhiteboard(id: string, input: PatchWhiteboardInput): Promise<WhiteboardRecord> {
+    const payload: Record<string, unknown> = {};
+    if (input.title !== undefined) payload.title = input.title;
+    if (input.folder_id !== undefined) payload.folder_id = input.folder_id;
+    if (input.scene_json !== undefined) payload.scene_json = input.scene_json;
+    if (input.thumbnail_svg !== undefined) payload.thumbnail_svg = input.thumbnail_svg;
+    if (input.pinned !== undefined) payload.pinned = input.pinned;
+    if (input.is_embedded !== undefined) payload.is_embedded = input.is_embedded;
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/whiteboards/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+    );
+    return normalizeWhiteboardRecord(raw);
+  }
+
+  async deleteWhiteboard(id: string, permanent = false): Promise<WhiteboardRecord | void> {
+    const q = permanent ? '?permanent=true' : '';
+    const raw = await this.request<Record<string, unknown> | undefined>(
+      `/api/v1/whiteboards/${encodeURIComponent(id)}${q}`,
+      { method: 'DELETE' },
+    );
+    return raw && typeof raw === 'object' && 'id' in raw
+      ? normalizeWhiteboardRecord(raw)
+      : undefined;
+  }
+
+  async restoreWhiteboard(id: string): Promise<WhiteboardRecord> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/whiteboards/${encodeURIComponent(id)}/restore`,
+      { method: 'POST' },
+    );
+    return normalizeWhiteboardRecord(raw);
   }
 
   async searchNotes(q: string, limit = 30): Promise<SearchResult[]> {

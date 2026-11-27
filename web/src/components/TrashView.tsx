@@ -1,4 +1,4 @@
-import { FileText, Folder, PanelLeftOpen, RotateCcw, Trash2 } from 'lucide-react';
+import { FileText, Folder, PanelLeftOpen, PenTool, RotateCcw, Trash2 } from 'lucide-react';
 import { useMote } from '../hooks/moteContext';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
 import { NavHistoryButtons, type NavHistoryButtonsProps } from './ui/NavHistoryButtons';
@@ -10,6 +10,7 @@ interface TrashViewProps {
   historyControls?: NavHistoryButtonsProps;
   onExpandSidebar: () => void;
   onOpenNote: (noteId: string) => void;
+  onOpenWhiteboard?: (whiteboardId: string) => void;
 }
 
 export function TrashView({
@@ -18,10 +19,14 @@ export function TrashView({
   historyControls,
   onExpandSidebar,
   onOpenNote,
+  onOpenWhiteboard,
 }: TrashViewProps) {
   const { api, isDesktop, refreshWorkspace, pushToast } = useMote();
 
-  const isEmpty = workspace.deletedFolders.length === 0 && workspace.deletedNotes.length === 0;
+  const isEmpty =
+    workspace.deletedFolders.length === 0 &&
+    workspace.deletedNotes.length === 0 &&
+    workspace.deletedWhiteboards.length === 0;
 
   return (
     <div className="flex h-full flex-col" data-testid="trash-view">
@@ -151,6 +156,68 @@ export function TrashView({
                               await api.deleteNote(note.id, true);
                               await refreshWorkspace();
                               pushToast({ tone: 'info', title: '已彻底删除文档' });
+                            }}
+                            title="彻底删除"
+                            className="rounded-[8px] px-2 py-1.5 text-xs text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                          >
+                            清除
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+
+              {workspace.deletedWhiteboards.length > 0 && (
+                <section data-testid="trash-whiteboards-section">
+                  <h2 className="mb-2 text-xs font-medium text-[var(--text-muted)]">
+                    已删除的白板（{workspace.deletedWhiteboards.length}）
+                  </h2>
+                  <ul className="divide-y divide-[var(--border-faint)] rounded-[14px] bg-[var(--bg-subtle)]/60 mote-frame">
+                    {workspace.deletedWhiteboards.map((wb) => (
+                      <li
+                        key={wb.id}
+                        data-testid={`trash-whiteboard-${wb.id}`}
+                        className="flex items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-[var(--bg-hover)]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onOpenWhiteboard?.(wb.id)}
+                          className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                        >
+                          <PenTool className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                          <div className="min-w-0">
+                            <div className="truncate text-sm font-medium text-[var(--text-primary)]">
+                              {wb.title || '未命名白板'}
+                            </div>
+                            <div className="text-[11px] text-[var(--text-muted)]">
+                              {wb.deleted_at ? `删除于 ${formatRelativeTime(wb.deleted_at)}` : ''}
+                              {wb.element_count > 0 ? ` · ${wb.element_count} 个元素` : ''}
+                            </div>
+                          </div>
+                        </button>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            data-testid={`trash-wb-restore-${wb.id}`}
+                            onClick={async () => {
+                              await api.restoreWhiteboard(wb.id);
+                              await refreshWorkspace();
+                              pushToast({ tone: 'success', title: '已还原白板' });
+                            }}
+                            className="inline-flex items-center gap-1 rounded-[8px] bg-[var(--bg-paper)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] mote-frame transition-colors hover:bg-[var(--text-primary)] hover:text-[var(--bg-paper)]"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            还原
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`trash-wb-purge-${wb.id}`}
+                            onClick={async () => {
+                              await api.deleteWhiteboard(wb.id, true);
+                              await refreshWorkspace();
+                              pushToast({ tone: 'info', title: '已彻底删除白板' });
                             }}
                             title="彻底删除"
                             className="rounded-[8px] px-2 py-1.5 text-xs text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"

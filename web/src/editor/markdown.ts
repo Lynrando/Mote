@@ -352,6 +352,13 @@ function serializeBlock(node: JSONContent, indent: string = ''): string {
       return target ? `[${safeLabel}](${target})` : safeLabel;
     }
 
+    case 'moteWhiteboard': {
+      const title = typeof node.attrs?.title === 'string' ? node.attrs.title.trim() : '';
+      const wbId = typeof node.attrs?.whiteboardId === 'string' ? node.attrs.whiteboardId.trim() : '';
+      const label = title || wbId || '白板';
+      return `> [白板: ${label}]`;
+    }
+
     default: {
       if (node.content) {
         return serializeBlocks(node.content);

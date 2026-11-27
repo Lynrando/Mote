@@ -77,7 +77,7 @@ describe('Navigation History State Machine', () => {
 
     const liveNotes = new Set(['n1', 'n3']); // n2 was deleted
     const isValid = (entry: NavigationHistoryEntry) =>
-      entry.kind === 'view' || liveNotes.has(entry.noteId);
+      entry.kind === 'view' || (entry.kind === 'note' && liveNotes.has(entry.noteId));
 
     // Stepping back from n3 skips deleted n2 and lands on n1
     const back1 = stepHistoryBack(s, isValid);
