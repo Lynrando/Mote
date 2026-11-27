@@ -1,0 +1,469 @@
+package shell
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/Lynrando/Mote/internal/design"
+	"github.com/Lynrando/Mote/internal/model"
+	"github.com/Lynrando/Mote/internal/quietui/contracts"
+	"github.com/Lynrando/Mote/internal/quietui/editor"
+	"github.com/Lynrando/Mote/internal/quietui/state"
+	"github.com/Lynrando/Mote/internal/service/noteops"
+	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/tiptap"
+)
+
+type backspaceToTitleSetter interface {
+	SetOnBackspaceToTitle(fn func())
+}
+
+func (a *App) ensureNoteLoaded(noteID string, forceReload bool) {
+	id := strings.TrimSpace(noteID)
+	if id == "" {
+		return
+	}
+	curID, curNote := a.currentActiveNote()
+	if !forceReload && curID == id && curNote != nil {
+		return
+	}
+	if curID != "" && curID != id {
+		a.flushActiveNote()
+	}
+
+	ops := a.st.NoteOps()
+	if ops == nil {
+		return
+	}
+	detail, err := ops.GetNote(context.Background(), id)
+	if err != nil || detail == nil {
+		return
+	}
+	a.loadNoteDetailIntoEditor(detail)
+}
+
+func (a *App) loadNoteDetailIntoEditor(detail *noteops.NoteDetail) {
+	if detail == nil {
+		return
+	}
+	rawJSON := detail.ContentJSON
+	if len(bytes.TrimSpace(rawJSON)) == 0 {
+		rawJSON = tiptap.EmptyDocBytes()
+	}
+
+	a.mu.Lock()
+	if a.noteSaveTimer != nil {
+		a.noteSaveTimer.Stop()
+		a.noteSaveTimer = nil
+	}
+	a.activeNoteID = detail.ID
+	a.activeNote = detail
+	a.noteTitle = detail.Title
+	a.noteLastSavedTitle = detail.Title
+	a.noteLastSavedJSON = append(json.RawMessage(nil), rawJSON...)
+	a.notePendingTitle = detail.Title
+	a.notePendingJSON = append(json.RawMessage(nil), rawJSON...)
+	a.noteSavingTitle = ""
+	a.noteSavingJSON = nil
+	a.noteDirty = false
+	a.noteSaving = false
+	a.noteSavingCount = 0
+	a.extReloadNote = nil
+	a.noteBacklinks = append([]noteops.BacklinkItem{}, detail.Backlinks...)
+	a.noteBacklinksID = detail.ID
+	a.mu.Unlock()
+
+	if a.noteEditor != nil {
+		a.noteEditor.SetDocument(detail.ID, rawJSON)
+	}
+}
+
+func (a *App) scheduleNoteSave(noteID, title string, contentJSON json.RawMessage) {
+	ops := a.st.NoteOps()
+	if ops == nil || strings.TrimSpace(noteID) == "" {
+		return
+	}
+	jsonCopy := append(json.RawMessage(nil), contentJSON...)
+
+	a.mu.Lock()
+	if a.closed || a.activeNoteID != noteID {
+		a.mu.Unlock()
+		return
+	}
+	a.notePendingTitle = title
+	a.notePendingJSON = jsonCopy
+	a.noteDirty = true
+	if a.noteSaveTimer != nil {
+		a.noteSaveTimer.Stop()
+	}
+	a.noteSaveTimer = time.AfterFunc(noteAutosaveDebounce, func() {
+		a.persistPendingNote(noteID)
+	})
+	a.mu.Unlock()
+}
+
+func (a *App) persistPendingNote(noteID string) {
+	ops := a.st.NoteOps()
+	if ops == nil {
+		return
+	}
+
+	a.mu.Lock()
+	if a.closed || a.activeNoteID != noteID || !a.noteDirty {
+		a.mu.Unlock()
+		return
+	}
+	title := a.notePendingTitle
+	rawJSON := append(json.RawMessage(nil), a.notePendingJSON...)
+	if len(bytes.TrimSpace(rawJSON)) == 0 {
+		rawJSON = tiptap.EmptyDocBytes()
+	}
+	a.noteDirty = false
+	a.noteSavingCount++
+	a.noteSaving = true
+	a.noteSavingTitle = title
+	a.noteSavingJSON = append(json.RawMessage(nil), rawJSON...)
+	a.noteSaveTimer = nil
+	a.mu.Unlock()
+	a.st.Invalidate()
+
+	titleVal := title
+	jsonVal := json.RawMessage(rawJSON)
+	updated, err := ops.UpdateNote(context.Background(), noteID, noteops.UpdateNoteInput{
+		Title:       &titleVal,
+		ContentJSON: &jsonVal,
+	})
+
+	a.mu.Lock()
+	if err == nil && updated != nil && a.activeNoteID == noteID {
+		savedJSON := updated.ContentJSON
+		if len(bytes.TrimSpace(savedJSON)) == 0 {
+			savedJSON = tiptap.EmptyDocBytes()
+		}
+		a.activeNote = updated
+		a.noteLastSavedTitle = updated.Title
+		a.noteLastSavedJSON = append(json.RawMessage(nil), savedJSON...)
+		a.noteBacklinks = append([]noteops.BacklinkItem{}, updated.Backlinks...)
+		a.noteBacklinksID = updated.ID
+		if !a.noteDirty {
+			a.notePendingTitle = updated.Title
+			a.notePendingJSON = append(json.RawMessage(nil), savedJSON...)
+		}
+		if a.extReloadNote != nil && a.extReloadNote.ID == noteID {
+			a.extReloadNote = nil
+		}
+	}
+	a.noteSavingCount--
+	if a.noteSavingCount <= 0 {
+		a.noteSavingCount = 0
+		a.noteSaving = false
+		a.noteSavingTitle = ""
+		a.noteSavingJSON = nil
+	}
+	a.mu.Unlock()
+
+	if err != nil {
+		a.ToastError("自动保存失败", err.Error())
+		return
+	}
+	a.st.RefreshAsync()
+	a.st.Invalidate()
+}
+
+// flushActiveNote synchronously flushes the block editor buffer and persists pending changes
+// before switching notes, exporting, or closing the app — guaranteeing zero data loss.
+func (a *App) flushActiveNote() {
+	if a.noteEditor != nil {
+		a.noteEditor.Flush()
+	}
+
+	a.mu.Lock()
+	noteID := a.activeNoteID
+	if a.noteSaveTimer != nil {
+		a.noteSaveTimer.Stop()
+		a.noteSaveTimer = nil
+	}
+	dirty := a.noteDirty
+	title := a.notePendingTitle
+	rawJSON := append(json.RawMessage(nil), a.notePendingJSON...)
+	if a.activeNote != nil && a.noteTitle != a.noteLastSavedTitle {
+		dirty = true
+		title = a.noteTitle
+		if len(rawJSON) == 0 && a.noteEditor != nil {
+			rawJSON = a.noteEditor.GetDocumentJSON()
+		}
+	}
+	if !dirty || noteID == "" {
+		a.mu.Unlock()
+		return
+	}
+	if len(bytes.TrimSpace(rawJSON)) == 0 {
+		rawJSON = tiptap.EmptyDocBytes()
+	}
+	a.noteDirty = false
+	a.noteSavingCount++
+	a.noteSaving = true
+	a.noteSavingTitle = title
+	a.noteSavingJSON = append(json.RawMessage(nil), rawJSON...)
+	a.mu.Unlock()
+
+	ops := a.st.NoteOps()
+	if ops == nil {
+		a.mu.Lock()
+		a.noteSavingCount--
+		if a.noteSavingCount <= 0 {
+			a.noteSavingCount = 0
+			a.noteSaving = false
+			a.noteSavingTitle = ""
+			a.noteSavingJSON = nil
+		}
+		a.mu.Unlock()
+		return
+	}
+	titleVal := title
+	jsonVal := json.RawMessage(rawJSON)
+	updated, err := ops.UpdateNote(context.Background(), noteID, noteops.UpdateNoteInput{
+		Title:       &titleVal,
+		ContentJSON: &jsonVal,
+	})
+	a.mu.Lock()
+	if err == nil && updated != nil && a.activeNoteID == noteID {
+		savedJSON := updated.ContentJSON
+		if len(bytes.TrimSpace(savedJSON)) == 0 {
+			savedJSON = tiptap.EmptyDocBytes()
+		}
+		a.activeNote = updated
+		a.noteLastSavedTitle = updated.Title
+		a.noteLastSavedJSON = append(json.RawMessage(nil), savedJSON...)
+		if !a.noteDirty {
+			a.notePendingTitle = updated.Title
+			a.notePendingJSON = append(json.RawMessage(nil), savedJSON...)
+		}
+		if a.extReloadNote != nil && a.extReloadNote.ID == noteID {
+			a.extReloadNote = nil
+		}
+	}
+	a.noteSavingCount--
+	if a.noteSavingCount <= 0 {
+		a.noteSavingCount = 0
+		a.noteSaving = false
+		a.noteSavingTitle = ""
+		a.noteSavingJSON = nil
+	}
+	a.mu.Unlock()
+}
+
+func (a *App) currentActiveNote() (string, *noteops.NoteDetail) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.activeNote == nil {
+		return a.activeNoteID, nil
+	}
+	cp := *a.activeNote
+	cp.Tags = append([]string{}, a.activeNote.Tags...)
+	cp.ContentJSON = append(json.RawMessage(nil), a.activeNote.ContentJSON...)
+	return a.activeNoteID, &cp
+}
+
+func (a *App) renderNoteView(
+	c *ui.Context,
+	snap state.WorkspaceSnapshot,
+	prefs state.UIPrefs,
+	noteID string,
+) {
+	curID, note := a.currentActiveNote()
+	if curID != noteID || note == nil {
+		a.ensureNoteLoaded(noteID, false)
+		_, note = a.currentActiveNote()
+	}
+	if note == nil {
+		ui.Column(c).Fill().Center().Gap(10).Background(design.ColorBackground()).Children(func() {
+			design.Icon(c, "doc", 28, design.ColorMutedForeground())
+			ui.Text(c, "未找到该笔记").
+				Font(theme.UIFamily()).
+				FontSize(design.TextSM).
+				FontWeight(500).
+				TextColor(design.ColorForeground())
+			design.MutedLabel(c, "该文档可能已被删除或移入回收站。")
+			design.OutlineButton("note-missing-home").
+				Size(design.ButtonSm).
+				Label("返回主页").
+				OnClick(func() { a.OpenHome() }).
+				Render(c)
+		})
+		return
+	}
+
+	pageWidth := state.NormalizePageWidth(prefs.PageWidth)
+	colMaxW := NoteColumnMaxWidth(pageWidth)
+	fullWidth := colMaxW <= 0
+
+	// Standalone whiteboards attaching this note are aggregated into the bottom "反向引用" card.
+	var attachedBoards []model.WhiteboardSummary
+	for _, wb := range snap.Whiteboards {
+		if wb.DeletedAt == nil && !wb.IsEmbedded && slices.Contains(wb.AttachedNoteIDs, note.ID) {
+			attachedBoards = append(attachedBoards, wb)
+		}
+	}
+
+	// Wire UIPrefs.BackspaceToTitle cleanly onto the native block editor.
+	if setter, ok := a.noteEditor.(backspaceToTitleSetter); ok {
+		if prefs.BackspaceToTitle {
+			setter.SetOnBackspaceToTitle(func() {
+				a.noteFocusRequest = true
+				a.st.Invalidate()
+			})
+		} else {
+			setter.SetOnBackspaceToTitle(nil)
+		}
+	}
+
+	previewingHistory := a.historyOpen && a.historyNoteID == note.ID && a.historyDetail != nil
+
+	ui.Column(c).Key("quiet-note-canvas-"+note.ID).
+		Fill().
+		Background(design.ColorBackground()).
+		Children(func() {
+			// In-place read-only version preview banner when browsing Version History.
+			if previewingHistory {
+				a.renderHistoryPreviewBanner(c)
+			}
+
+			// Quiet.md 34pt Bold frameless title header (pt=40, ZERO metadata bar underneath!).
+			ui.Column(c).Key("note-title-outer").
+				FillWidth().
+				AlignItems(ui.Center).
+				Padding(40, editor.EditorHorizontalPadding, 8, editor.EditorHorizontalPadding).
+				Shrink(0).
+				Children(func() {
+					hdrCol := ui.Column(c).Key("note-title-col").
+						FillWidth().
+						Padding(0, editor.EditorTopHandleGutterWidth)
+					if !fullWidth {
+						hdrCol.MaxWidth(colMaxW + 2*editor.EditorTopHandleGutterWidth)
+					}
+					hdrCol.Children(func() {
+						if previewingHistory {
+							previewTitle := noteDisplayTitle(a.historyDetail.Title, a.historyDetail.Excerpt)
+							ui.Text(c, previewTitle).
+								Font(theme.UIFamily()).
+								FontSize(theme.TitleMetrics.Size).
+								FixedLineHeight(theme.TitleMetrics.LineHeight).
+								FontWeight(700).
+								TextColor(design.ColorForeground())
+							return
+						}
+
+						prevTitle := a.noteTitle
+						titleInp := ui.TextInputBase(c.Key("note-title-input-"+note.ID), &a.noteTitle).
+							Label("文档标题").
+							FillWidth().
+							Font(theme.UIFamily()).
+							FontSize(theme.TitleMetrics.Size).
+							FixedLineHeight(theme.TitleMetrics.LineHeight).
+							FontWeight(700).
+							TextColor(design.ColorForeground()).
+							Placeholder("无标题").
+							PlaceholderColor(theme.BlockPlaceholder()).
+							CaretColor(theme.Caret()).
+							SelectionColor(theme.Selection()).
+							FocusRing(false)
+
+						if a.noteFocusRequest {
+							titleInp.Focus()
+							a.noteFocusRequest = false
+						}
+						if a.noteTitle != prevTitle {
+							var curJSON json.RawMessage
+							if a.noteEditor != nil {
+								curJSON = a.noteEditor.GetDocumentJSON()
+							} else {
+								curJSON = note.ContentJSON
+							}
+							a.scheduleNoteSave(note.ID, a.noteTitle, curJSON)
+						}
+						// Pressing Enter in the frameless title jumps straight into the block editor body.
+						if titleInp.Submitted() && a.noteEditor != nil {
+							a.noteEditor.Focus()
+						}
+					})
+				})
+
+			// Embedded pure-MyGo BlockEditor (or read-only snapshot preview editor when browsing history).
+			editorWrap := ui.Box(c).Key("note-editor-wrap").
+				FillWidth().
+				Grow(1).
+				Shrink(1).
+				MinHeight(180)
+			editorWrap.Children(func() {
+				if previewingHistory && a.historyPreviewEditor != nil {
+					previewJSON := a.historyDetail.ContentJSON
+					if len(bytes.TrimSpace(previewJSON)) == 0 {
+						previewJSON = tiptap.EmptyDocBytes()
+					}
+					a.historyPreviewEditor.Render(c, contracts.BlockEditorProps{
+						NoteID:          "rev:" + a.historyDetail.ID,
+						InitialJSON:     previewJSON,
+						ExternalJSON:    previewJSON,
+						ExternalVersion: a.historyPreviewVer,
+						Compact:         false,
+						ReadOnly:        true,
+						ShowTOC:         false,
+						Typography:      prefs.Typography,
+						PageWidth:       pageWidth,
+						PaperWidth:      int(colMaxW),
+						Renderer:        a.renderer,
+					})
+					return
+				}
+
+				tplSummaries := make([]contracts.TemplateSummary, 0, len(snap.Templates))
+				for _, tpl := range snap.Templates {
+					if tpl.DeletedAt != nil {
+						continue
+					}
+					tplSummaries = append(tplSummaries, contracts.TemplateSummary{
+						ID:          tpl.ID,
+						Name:        tpl.Name,
+						Icon:        tpl.Icon,
+						Description: tpl.Description,
+						Scope:       tpl.Scope,
+					})
+				}
+
+				a.noteEditor.Render(c, contracts.BlockEditorProps{
+					NoteID:          note.ID,
+					InitialJSON:     note.ContentJSON,
+					ExternalJSON:    note.ContentJSON,
+					ExternalVersion: a.noteExtVer,
+					Compact:         false,
+					ReadOnly:        false,
+					ShowTOC:         !a.focusMode,
+					Placeholder:     "开始书写，输入 / 插入块，输入 [[ 链接笔记…",
+					ScrollToHeading: a.noteScrollHeading,
+					Typography:      prefs.Typography,
+					PageWidth:       pageWidth,
+					PaperWidth:      int(colMaxW),
+					Templates:       tplSummaries,
+					Renderer:        a.renderer,
+					OnChange: func(ch contracts.EditorChange) {
+						a.scheduleNoteSave(note.ID, a.noteTitle, ch.ContentJSON)
+					},
+				})
+				if a.noteScrollHeading != "" {
+					a.noteScrollHeading = ""
+				}
+			})
+
+			// Centered collapsible bottom "反向引用 (N)" / "本文引用 (M)" card (0 footprint when empty).
+			if !a.focusMode && !previewingHistory {
+				a.renderBacklinksCard(c, snap, colMaxW, note, attachedBoards)
+			}
+		})
+}
