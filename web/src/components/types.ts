@@ -1,6 +1,5 @@
 export type NavTarget =
-  | { kind: 'inbox' }
-  | { kind: 'all' }
+  | { kind: 'home' }
   | { kind: 'pinned' }
   | { kind: 'folder'; folderId: string }
   | { kind: 'tag'; tagOptionId: string }

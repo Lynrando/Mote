@@ -1,13 +1,12 @@
-import type { FolderTreeIndex } from '../core/folderTree';
-import { compareHlc } from '../core/hlc';
-import { parseMultiSelectMap } from './merge';
+import type { FolderTreeIndex } from './folderTree';
 import type {
   FilterCondition,
   NotePropertyValueRecord,
-  NoteRecord,
+  NoteSummary,
+  PropertyConfig,
   PropertyDefinitionRecord,
+  PropertyOption,
   PropertyType,
-  ScalarValueEnvelope,
   ViewFilter,
   ViewSort,
 } from './types';
@@ -18,19 +17,85 @@ export interface CoercedPropertyValue {
   invalidRaw?: string;
 }
 
+export function parsePropertyConfig(configJson: string | PropertyConfig | null | undefined): PropertyConfig {
+  if (!configJson) return {};
+  if (typeof configJson === 'object') {
+    return normalizePropertyConfig(configJson as Record<string, unknown>);
+  }
+  try {
+    const parsed = JSON.parse(configJson) as Record<string, unknown>;
+    return normalizePropertyConfig(parsed);
+  } catch {
+    return {};
+  }
+}
+
+function normalizePropertyConfig(raw: Record<string, unknown>): PropertyConfig {
+  const out: PropertyConfig = {};
+  if (raw.display === 'rating' || raw.display === 'number') {
+    out.display = raw.display;
+  }
+  if (raw.options) {
+    const map: Record<string, PropertyOption> = {};
+    if (Array.isArray(raw.options)) {
+      raw.options.forEach((item, idx) => {
+        if (!item || typeof item !== 'object') return;
+        const o = item as Record<string, unknown>;
+        const id = typeof o.id === 'string' && o.id ? o.id : `opt-${idx}`;
+        map[id] = {
+          id,
+          label: typeof o.label === 'string' ? o.label : id,
+          color: typeof o.color === 'string' && o.color ? o.color : 'slate',
+          order: typeof o.order === 'string' ? o.order : String(idx).padStart(4, '0'),
+          deleted_at: typeof o.deleted_at === 'number' ? o.deleted_at : null,
+        };
+      });
+    } else if (typeof raw.options === 'object') {
+      Object.entries(raw.options as Record<string, unknown>).forEach(([key, item], idx) => {
+        if (!item || typeof item !== 'object') return;
+        const o = item as Record<string, unknown>;
+        const id = typeof o.id === 'string' && o.id ? o.id : key;
+        const deletedHlc = o.deleted_hlc;
+        const deletedAt = typeof o.deleted_at === 'number' ? o.deleted_at : deletedHlc ? 1 : null;
+        map[id] = {
+          id,
+          label: typeof o.label === 'string' ? o.label : id,
+          color: typeof o.color === 'string' && o.color ? o.color : 'slate',
+          order: typeof o.order === 'string' ? o.order : String(idx).padStart(4, '0'),
+          deleted_at: deletedAt,
+        };
+      });
+    }
+    out.options = map;
+  }
+  return out;
+}
+
+export function getActivePropertyOptions(configJson: string | PropertyConfig | null | undefined): PropertyOption[] {
+  const cfg = parsePropertyConfig(configJson);
+  return Object.values(cfg.options ?? {})
+    .filter((o) => !o.deleted_at)
+    .sort((a, b) => (a.order < b.order ? -1 : a.order > b.order ? 1 : a.id < b.id ? -1 : 1));
+}
+
 export function encodeScalarValue(
   type: Exclude<PropertyType, 'multi_select'>,
   value: string | number | boolean | null,
 ): string {
-  const env: ScalarValueEnvelope = { t: type, v: value };
-  return JSON.stringify(env);
+  return JSON.stringify({ t: type, v: value });
 }
 
-function unwrapRawScalar(valueJson: string): unknown {
+function unwrapRawValue(valueJson: string): unknown {
   if (!valueJson) return null;
   try {
     const parsed = JSON.parse(valueJson) as unknown;
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && 'v' in parsed && 't' in parsed) {
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
+      'v' in parsed &&
+      't' in parsed
+    ) {
       return (parsed as { v: unknown }).v;
     }
     return parsed;
@@ -39,22 +104,33 @@ function unwrapRawScalar(valueJson: string): unknown {
   }
 }
 
+/**
+ * Supports both modern `string[]` multi_select JSON and legacy `{ [id]: { present } }` maps.
+ */
 export function extractActiveMultiSelectIds(valueJson: string): string[] {
-  const map = parseMultiSelectMap(valueJson);
-  return Object.entries(map)
-    .filter(([, elem]) => elem.present)
-    .sort((a, b) => {
-      const h = compareHlc(a[1].hlc, b[1].hlc);
-      if (h !== 0) return h;
-      return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
-    })
-    .map(([id]) => id);
+  if (!valueJson) return [];
+  const raw = unwrapRawValue(valueJson);
+  if (Array.isArray(raw)) {
+    return raw.map(String).filter(Boolean);
+  }
+  if (raw && typeof raw === 'object') {
+    const entries = Object.entries(raw as Record<string, unknown>);
+    const active: string[] = [];
+    for (const [id, elem] of entries) {
+      if (elem === true) {
+        active.push(id);
+      } else if (elem && typeof elem === 'object' && (elem as { present?: boolean }).present) {
+        active.push(id);
+      }
+    }
+    return active;
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    return [raw.trim()];
+  }
+  return [];
 }
 
-/**
- * Tolerant Read Coercion (Schema Evolution):
- * Never throws or discards data when a property's schema type was changed concurrently on another device.
- */
 export function coercePropertyValue(
   record: NotePropertyValueRecord | undefined,
   targetType: PropertyType,
@@ -82,14 +158,10 @@ export function coercePropertyValue(
     if (targetType === 'checkbox') {
       return { value: activeIds.length > 0, coerced: true };
     }
-    return {
-      value: null,
-      coerced: true,
-      invalidRaw: activeIds.join(', '),
-    };
+    return { value: null, coerced: true, invalidRaw: activeIds.join(', ') };
   }
 
-  const raw = unwrapRawScalar(record.value_json);
+  const raw = unwrapRawValue(record.value_json);
   if (raw === null || raw === undefined) {
     return {
       value: targetType === 'multi_select' ? [] : null,
@@ -100,7 +172,7 @@ export function coercePropertyValue(
   switch (targetType) {
     case 'multi_select': {
       if (Array.isArray(raw)) {
-        return { value: raw.map(String), coerced: true };
+        return { value: raw.map(String), coerced: !sameType };
       }
       const s = String(raw).trim();
       return { value: s ? [s] : [], coerced: true };
@@ -139,14 +211,13 @@ export function coercePropertyValue(
     case 'select':
     case 'text':
     case 'url':
-    case 'date': {
+    case 'date':
       return { value: String(raw), coerced: !sameType };
-    }
   }
 }
 
 export interface FilterSortContext {
-  notes: readonly NoteRecord[];
+  notes: readonly NoteSummary[];
   propertyDefinitions: readonly PropertyDefinitionRecord[];
   propertyValues: readonly NotePropertyValueRecord[];
   folderTree: FolderTreeIndex;
@@ -160,20 +231,21 @@ function isEmptyVal(val: unknown): boolean {
 }
 
 function getNoteFieldValue(
-  note: NoteRecord,
+  note: NoteSummary,
   field: string,
   defById: Map<string, PropertyDefinitionRecord>,
   valMap: Map<string, Map<string, NotePropertyValueRecord>>,
 ): unknown {
   switch (field) {
     case 'title':
-      return note.title;
+      return note.title || note.excerpt;
     case 'pinned':
-      return note.pinned === 1;
+      return note.pinned;
     case 'created_at':
       return note.created_at;
+    case 'updated_at':
     case 'updated_hlc':
-      return note.updated_hlc;
+      return note.updated_at;
     default: {
       const def = defById.get(field);
       const valRec = valMap.get(note.id)?.get(field);
@@ -224,15 +296,31 @@ function matchesCondition(actual: unknown, cond: FilterCondition): boolean {
       return !String(actual).toLowerCase().includes(String(expected ?? '').toLowerCase());
     }
     case 'has_any': {
-      const actualArr = Array.isArray(actual) ? actual.map(String) : actual != null ? [String(actual)] : [];
-      const expectedArr = Array.isArray(expected) ? expected.map(String) : expected != null ? [String(expected)] : [];
+      const actualArr = Array.isArray(actual)
+        ? actual.map(String)
+        : actual != null
+          ? [String(actual)]
+          : [];
+      const expectedArr = Array.isArray(expected)
+        ? expected.map(String)
+        : expected != null
+          ? [String(expected)]
+          : [];
       if (expectedArr.length === 0) return true;
       const set = new Set(actualArr);
       return expectedArr.some((id) => set.has(id));
     }
     case 'has_all': {
-      const actualArr = Array.isArray(actual) ? actual.map(String) : actual != null ? [String(actual)] : [];
-      const expectedArr = Array.isArray(expected) ? expected.map(String) : expected != null ? [String(expected)] : [];
+      const actualArr = Array.isArray(actual)
+        ? actual.map(String)
+        : actual != null
+          ? [String(actual)]
+          : [];
+      const expectedArr = Array.isArray(expected)
+        ? expected.map(String)
+        : expected != null
+          ? [String(expected)]
+          : [];
       const set = new Set(actualArr);
       return expectedArr.every((id) => set.has(id));
     }
@@ -263,7 +351,7 @@ function compareSortValues(a: unknown, b: unknown): number {
   const aEmpty = isEmptyVal(a);
   const bEmpty = isEmptyVal(b);
   if (aEmpty && bEmpty) return 0;
-  if (aEmpty) return 1; // Empty values sort last
+  if (aEmpty) return 1;
   if (bEmpty) return -1;
 
   if (typeof a === 'number' && typeof b === 'number') {
@@ -277,14 +365,11 @@ function compareSortValues(a: unknown, b: unknown): number {
   return sa.localeCompare(sb, 'zh-CN');
 }
 
-/**
- * Evaluates a view's scope, single-layer AND filter conditions, and sort clauses locally in memory.
- */
 export function filterAndSortNotes(
   ctx: FilterSortContext,
   filter: ViewFilter = {},
   sorts: readonly ViewSort[] = [],
-): NoteRecord[] {
+): NoteSummary[] {
   const defById = new Map<string, PropertyDefinitionRecord>();
   for (const def of ctx.propertyDefinitions) {
     defById.set(def.id, def);
@@ -307,17 +392,16 @@ export function filterAndSortNotes(
       ? ctx.folderTree.subtreeIds(scope.id)
       : null;
 
-  const matched: NoteRecord[] = [];
+  const matched: NoteSummary[] = [];
   for (const note of ctx.notes) {
-    // Scope filtering
     if (scope.kind === 'trash') {
       if (note.deleted_at === null) continue;
     } else {
       if (note.deleted_at !== null) continue;
-      if (scope.kind === 'pinned' && note.pinned !== 1) continue;
+      if (scope.kind === 'pinned' && !note.pinned) continue;
       if (scope.kind === 'database') {
         if (!scope.id || note.database_id !== scope.id) continue;
-      } else if (scope.kind === 'inbox') {
+      } else if (scope.kind === 'root') {
         if (note.database_id !== null) continue;
         if (ctx.folderTree.resolveNoteFolder(note) !== null) continue;
       } else if (scope.kind === 'folder') {
@@ -332,7 +416,6 @@ export function filterAndSortNotes(
       }
     }
 
-    // Single-layer AND conditions
     let ok = true;
     for (const cond of filter.conditions ?? []) {
       const actual = getNoteFieldValue(note, cond.field, defById, valMap);
@@ -347,24 +430,18 @@ export function filterAndSortNotes(
   }
 
   const effectiveSorts: readonly ViewSort[] =
-    sorts.length > 0 ? sorts : [{ field: 'updated_hlc', direction: 'desc' }];
+    sorts.length > 0 ? sorts : [{ field: 'updated_at', direction: 'desc' }];
 
   matched.sort((a, b) => {
     for (const s of effectiveSorts) {
-      let cmp: number;
-      if (s.field === 'updated_hlc') {
-        cmp = compareHlc(a.updated_hlc, b.updated_hlc);
-      } else {
-        const va = getNoteFieldValue(a, s.field, defById, valMap);
-        const vb = getNoteFieldValue(b, s.field, defById, valMap);
-        cmp = compareSortValues(va, vb);
-      }
+      const va = getNoteFieldValue(a, s.field, defById, valMap);
+      const vb = getNoteFieldValue(b, s.field, defById, valMap);
+      const cmp = compareSortValues(va, vb);
       if (cmp !== 0) {
         return s.direction === 'desc' ? -cmp : cmp;
       }
     }
-    const hlcFallback = compareHlc(b.updated_hlc, a.updated_hlc);
-    if (hlcFallback !== 0) return hlcFallback;
+    if (b.updated_at !== a.updated_at) return b.updated_at - a.updated_at;
     return b.id < a.id ? -1 : b.id > a.id ? 1 : 0;
   });
 

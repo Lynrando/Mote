@@ -1,15 +1,6 @@
 import { createContext, useContext } from 'react';
-import { defaultDb, MoteRepository, type MoteDB } from '../db';
-import { TwoTierSearchEngine } from '../search';
-import {
-  BlobStore,
-  SyncApiClient,
-  SyncEngine,
-  YjsManager,
-  type InstanceConflictInfo,
-  type PushWarning,
-  type SyncStatusSnapshot,
-} from '../sync';
+import type { MoteApi } from '../api/client';
+import type { ServerChangeEvent, ServerMeta } from '../core/types';
 
 export interface ToastItem {
   id: string;
@@ -20,69 +11,16 @@ export interface ToastItem {
   onAction?: () => void;
 }
 
-export interface MoteServices {
-  db: MoteDB;
-  repo: MoteRepository;
-  yjsManager: YjsManager;
-  blobStore: BlobStore;
-  apiClient: SyncApiClient;
-  syncEngine: SyncEngine;
-  searchEngine: TwoTierSearchEngine;
-  destroy: () => void;
-}
-
-export function createMoteServices(opts?: {
-  db?: MoteDB;
-  onInstanceConflict?: (info: InstanceConflictInfo) => void;
-  onWarnings?: (warnings: PushWarning[]) => void;
-  onNoteRevived?: (noteId: string) => void;
-  onAuthRequired?: () => void;
-}): MoteServices {
-  const db = opts?.db ?? defaultDb;
-  const repo = new MoteRepository(db);
-  const blobStore = new BlobStore(db);
-  const yjsManager = new YjsManager(repo);
-  const apiClient = new SyncApiClient({
-    baseUrl: '',
-    getDeviceId: () => repo.getDeviceId(),
-    getAuthToken: () => repo.getSyncMeta('auth_token'),
-  });
-  const syncEngine = new SyncEngine({
-    repo,
-    yjsManager,
-    blobStore,
-    apiClient,
-    onInstanceConflict: opts?.onInstanceConflict,
-    onWarnings: opts?.onWarnings,
-    onNoteRevived: opts?.onNoteRevived,
-    onAuthRequired: opts?.onAuthRequired,
-  });
-  const searchEngine = new TwoTierSearchEngine();
-
-  return {
-    db,
-    repo,
-    yjsManager,
-    blobStore,
-    apiClient,
-    syncEngine,
-    searchEngine,
-    destroy: () => {
-      syncEngine.stop();
-      blobStore.revokeAllUrls();
-    },
-  };
-}
-
 export interface MoteContextValue {
-  services: MoteServices;
-  syncStatus: SyncStatusSnapshot;
-  serverUrl: string;
-  isConnected: boolean;
-  deviceId: string;
-  connectServer: (url: string, authToken?: string) => Promise<void>;
-  disconnectServer: () => Promise<void>;
-  triggerSync: () => Promise<void>;
+  api: MoteApi;
+  meta: ServerMeta | null;
+  isDesktop: boolean;
+  isQuickNote: boolean;
+  refreshWorkspace: () => Promise<void>;
+  markLocalNoteWrite: (noteId: string) => void;
+  isRecentLocalNoteWrite: (noteId: string) => boolean;
+  lastEvent: ServerChangeEvent | null;
+  eventVersion: number;
   pushToast: (toast: Omit<ToastItem, 'id'>) => void;
   dismissToast: (id: string) => void;
 }

@@ -1,11 +1,10 @@
-import { Check, Folder, FolderPlus, Sparkles, Table2, X } from 'lucide-react';
+import { Check, Folder, FolderPlus, Home, Table2, X } from 'lucide-react';
 import { useState, type ReactElement } from 'react';
-import { SYS_DEFAULT_DATABASE_ID } from '../core';
-import type { NotePlacementTarget, NoteRecord } from '../db';
+import { SYS_DEFAULT_DATABASE_ID, type NotePlacementTarget, type NoteSummary } from '../core';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
 
 interface PlacementPickerProps {
-  note: NoteRecord;
+  note: NoteSummary;
   workspace: WorkspaceData;
   onMove: (target: NotePlacementTarget) => Promise<void> | void;
   onCreateFolderAndMove?: (folderName: string) => Promise<void> | void;
@@ -23,7 +22,7 @@ export function PlacementPicker({
   const [creating, setCreating] = useState(false);
 
   const effectiveFolderId = workspace.folderTree.resolveNoteFolder(note);
-  const isInbox = note.database_id === null && effectiveFolderId === null;
+  const isRoot = note.database_id === null && effectiveFolderId === null;
   const isDatabase = note.database_id === SYS_DEFAULT_DATABASE_ID;
 
   const renderFolderRows = (parentId: string | null, depth: number): ReactElement[] => {
@@ -41,18 +40,18 @@ export function PlacementPicker({
             await onMove({ folder_id: fid, database_id: null });
             onClose();
           }}
-          style={{ paddingLeft: `${12 + depth * 16}px` }}
-          className={`flex w-full items-center justify-between rounded-lg py-2 pr-3 text-left text-sm transition-colors ${
+          style={{ paddingLeft: `${12 + depth * 14}px` }}
+          className={`flex w-full items-center justify-between rounded-[8px] py-2 pr-3 text-left text-xs transition-colors ${
             selected
-              ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
+              ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
               : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
           }`}
         >
           <span className="flex min-w-0 items-center gap-2">
-            <Folder className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+            <Folder className="h-3.5 w-3.5 shrink-0 opacity-65" />
             <span className="truncate">{folder.name}</span>
           </span>
-          {selected && <Check className="h-4 w-4 shrink-0" />}
+          {selected && <Check className="h-3.5 w-3.5 shrink-0" />}
         </button>,
       );
       items.push(...renderFolderRows(fid, depth + 1));
@@ -74,11 +73,11 @@ export function PlacementPicker({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/25 backdrop-blur-[1px] sm:items-center"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-[1px]"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-sm rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-xl sm:rounded-2xl"
+        className="mote-popover w-full max-w-sm rounded-[16px] p-4"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-label="移动笔记位置"
@@ -88,7 +87,7 @@ export function PlacementPicker({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="rounded-[8px] p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -101,17 +100,17 @@ export function PlacementPicker({
               await onMove({ folder_id: null, database_id: null });
               onClose();
             }}
-            className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm transition-colors ${
-              isInbox
-                ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
+            className={`flex w-full items-center justify-between rounded-[8px] px-3 py-2 text-left text-xs transition-colors ${
+              isRoot
+                ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
                 : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
             }`}
           >
             <span className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-amber-500" />
-              <span>随手记 (Inbox)</span>
+              <Home className="h-3.5 w-3.5 opacity-65" />
+              <span>我的文档（根目录）</span>
             </span>
-            {isInbox && <Check className="h-4 w-4" />}
+            {isRoot && <Check className="h-3.5 w-3.5" />}
           </button>
 
           {workspace.liveFolders.length > 0 && (
@@ -123,24 +122,26 @@ export function PlacementPicker({
 
           {workspace.defaultDatabase && (
             <div className="pt-2">
-              <div className="px-3 pb-1 text-[11px] font-medium text-[var(--text-muted)]">数据表</div>
+              <div className="px-3 pb-1 text-[11px] font-medium text-[var(--text-muted)]">
+                数据表
+              </div>
               <button
                 type="button"
                 onClick={async () => {
                   await onMove({ folder_id: null, database_id: SYS_DEFAULT_DATABASE_ID });
                   onClose();
                 }}
-                className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm transition-colors ${
+                className={`flex w-full items-center justify-between rounded-[8px] px-3 py-2 text-left text-xs transition-colors ${
                   isDatabase
-                    ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
+                    ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
                     : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                 }`}
               >
                 <span className="flex items-center gap-2">
-                  <Table2 className="h-4 w-4 text-[var(--text-muted)]" />
+                  <Table2 className="h-3.5 w-3.5 opacity-65" />
                   <span>{workspace.defaultDatabase.name}</span>
                 </span>
-                {isDatabase && <Check className="h-4 w-4" />}
+                {isDatabase && <Check className="h-3.5 w-3.5" />}
               </button>
             </div>
           )}
@@ -160,13 +161,13 @@ export function PlacementPicker({
                 }
               }}
               placeholder="新建目录并移入…"
-              className="min-w-0 flex-1 rounded-md bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:ring-1 focus:ring-[var(--accent)]"
+              className="min-w-0 flex-1 rounded-[8px] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:ring-1 focus:ring-[var(--accent)]"
             />
             <button
               type="button"
               disabled={!newFolderName.trim() || creating}
               onClick={() => void handleQuickCreate()}
-              className="rounded-md bg-[var(--bg-active)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--accent)] hover:text-white disabled:opacity-40"
+              className="rounded-[8px] bg-[var(--bg-active)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--text-primary)] hover:text-[var(--bg-paper)] disabled:opacity-40"
             >
               创建
             </button>

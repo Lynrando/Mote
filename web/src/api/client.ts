@@ -1,0 +1,650 @@
+import type { JSONContent } from '@tiptap/react';
+import type {
+  DatabaseRecord,
+  FolderRecord,
+  NoteDetail,
+  NotePropertyValueRecord,
+  NoteSummary,
+  PropertyConfig,
+  PropertyDefinitionRecord,
+  PropertyType,
+  SearchResult,
+  ServerChangeEvent,
+  ServerMeta,
+  TagSummary,
+  UploadedBlobResponse,
+  ViewFilter,
+  ViewRecord,
+  ViewSort,
+  ViewType,
+  WorkspaceSnapshot,
+} from '../core/types';
+
+export interface CreateNoteInput {
+  title?: string;
+  content_json?: JSONContent | null;
+  content?: string;
+  folder_id?: string | null;
+  database_id?: string | null;
+  tags?: string[];
+  pinned?: boolean;
+  properties?: Record<string, unknown>;
+}
+
+export interface PatchNoteInput {
+  title?: string;
+  content_json?: JSONContent | null;
+  plain_text?: string;
+  excerpt?: string;
+  cover_blob_hash?: string;
+  pinned?: boolean;
+  folder_id?: string | null;
+  database_id?: string | null;
+  set_placement?: boolean;
+  tags?: string[];
+  properties?: Record<string, unknown>;
+}
+
+export interface CreateFolderInput {
+  name: string;
+  parent_id?: string | null;
+  icon?: string;
+  sort_order?: string;
+}
+
+export interface PatchFolderInput {
+  name?: string;
+  icon?: string;
+  parent_id?: string | null;
+  set_parent?: boolean;
+  sort_order?: string;
+}
+
+export interface CreatePropertyInput {
+  database_id: string | null;
+  name: string;
+  type: PropertyType;
+  config?: PropertyConfig;
+  config_json?: string;
+  sort_order?: string;
+}
+
+export interface PatchPropertyInput {
+  name?: string;
+  type?: PropertyType;
+  config?: PropertyConfig;
+  config_json?: string;
+  sort_order?: string;
+}
+
+export interface CreateViewInput {
+  database_id: string | null;
+  name: string;
+  view_type: ViewType;
+  filter?: ViewFilter;
+  sort?: ViewSort[];
+  visible_props?: string[];
+  sort_order?: string;
+}
+
+export interface PatchViewInput {
+  name?: string;
+  view_type?: ViewType;
+  filter?: ViewFilter;
+  sort?: ViewSort[];
+  visible_props?: string[];
+  sort_order?: string;
+}
+
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+
+  constructor(status: number, message: string, code?: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function normalizePinned(raw: unknown): boolean {
+  return raw === true || raw === 1 || raw === '1';
+}
+
+function normalizeTags(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string' && item.trim()) {
+      out.push(item.trim());
+    } else if (item && typeof item === 'object' && typeof (item as { label?: unknown }).label === 'string') {
+      const lbl = (item as { label: string }).label.trim();
+      if (lbl) out.push(lbl);
+    }
+  }
+  return out;
+}
+
+function normalizeContentJson(raw: unknown): JSONContent | null {
+  if (!raw) return null;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw) as JSONContent;
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  if (typeof raw === 'object') {
+    return raw as JSONContent;
+  }
+  return null;
+}
+
+function normalizeNoteSummary(raw: Record<string, unknown>): NoteSummary {
+  return {
+    id: String(raw.id ?? ''),
+    folder_id: typeof raw.folder_id === 'string' && raw.folder_id ? raw.folder_id : null,
+    database_id: typeof raw.database_id === 'string' && raw.database_id ? raw.database_id : null,
+    title: typeof raw.title === 'string' ? raw.title : '',
+    excerpt: typeof raw.excerpt === 'string' ? raw.excerpt : '',
+    cover_blob_hash: typeof raw.cover_blob_hash === 'string' ? raw.cover_blob_hash : '',
+    pinned: normalizePinned(raw.pinned),
+    tags: normalizeTags(raw.tags),
+    created_at: typeof raw.created_at === 'number' ? raw.created_at : Date.now(),
+    updated_at: typeof raw.updated_at === 'number' ? raw.updated_at : Date.now(),
+    deleted_at: typeof raw.deleted_at === 'number' ? raw.deleted_at : null,
+  };
+}
+
+function normalizeNoteDetail(raw: Record<string, unknown>): NoteDetail {
+  const base = normalizeNoteSummary(raw);
+  return {
+    ...base,
+    content_json: normalizeContentJson(raw.content_json),
+    plain_text: typeof raw.plain_text === 'string' ? raw.plain_text : base.excerpt,
+    properties: Array.isArray(raw.properties)
+      ? (raw.properties as NotePropertyValueRecord[])
+      : undefined,
+  };
+}
+
+function normalizeFolder(raw: Record<string, unknown>): FolderRecord {
+  return {
+    id: String(raw.id ?? ''),
+    parent_id: typeof raw.parent_id === 'string' && raw.parent_id ? raw.parent_id : null,
+    name: typeof raw.name === 'string' ? raw.name : '未命名目录',
+    icon: typeof raw.icon === 'string' ? raw.icon : '',
+    sort_order: typeof raw.sort_order === 'string' ? raw.sort_order : '',
+    created_at: typeof raw.created_at === 'number' ? raw.created_at : Date.now(),
+    updated_at: typeof raw.updated_at === 'number' ? raw.updated_at : Date.now(),
+    deleted_at: typeof raw.deleted_at === 'number' ? raw.deleted_at : null,
+  };
+}
+
+function normalizePropertyDef(raw: Record<string, unknown>): PropertyDefinitionRecord {
+  const cfg = raw.config_json;
+  return {
+    id: String(raw.id ?? ''),
+    database_id: typeof raw.database_id === 'string' && raw.database_id ? raw.database_id : null,
+    name: typeof raw.name === 'string' ? raw.name : '',
+    type: (raw.type as PropertyType) || 'text',
+    config_json: typeof cfg === 'string' ? cfg : cfg ? JSON.stringify(cfg) : '{}',
+    sort_order: typeof raw.sort_order === 'string' ? raw.sort_order : '',
+    created_at: typeof raw.created_at === 'number' ? raw.created_at : Date.now(),
+    updated_at: typeof raw.updated_at === 'number' ? raw.updated_at : Date.now(),
+    deleted_at: typeof raw.deleted_at === 'number' ? raw.deleted_at : null,
+  };
+}
+
+function normalizePropertyValue(raw: Record<string, unknown>): NotePropertyValueRecord {
+  const vj = raw.value_json;
+  return {
+    note_id: String(raw.note_id ?? ''),
+    property_id: String(raw.property_id ?? ''),
+    value_type: (raw.value_type as PropertyType) || 'text',
+    value_json: typeof vj === 'string' ? vj : vj !== undefined ? JSON.stringify(vj) : 'null',
+    updated_at: typeof raw.updated_at === 'number' ? raw.updated_at : Date.now(),
+    deleted_at: typeof raw.deleted_at === 'number' ? raw.deleted_at : null,
+  };
+}
+
+function normalizeView(raw: Record<string, unknown>): ViewRecord {
+  const fj = raw.filter_json;
+  const sj = raw.sort_json;
+  const vj = raw.visible_props_json;
+  return {
+    id: String(raw.id ?? ''),
+    database_id: typeof raw.database_id === 'string' && raw.database_id ? raw.database_id : null,
+    name: typeof raw.name === 'string' ? raw.name : '视图',
+    view_type: raw.view_type === 'list' ? 'list' : 'table',
+    filter_json: typeof fj === 'string' ? fj : fj ? JSON.stringify(fj) : '{}',
+    sort_json: typeof sj === 'string' ? sj : sj ? JSON.stringify(sj) : '[]',
+    visible_props_json: typeof vj === 'string' ? vj : vj ? JSON.stringify(vj) : '[]',
+    sort_order: typeof raw.sort_order === 'string' ? raw.sort_order : '',
+    created_at: typeof raw.created_at === 'number' ? raw.created_at : Date.now(),
+    updated_at: typeof raw.updated_at === 'number' ? raw.updated_at : Date.now(),
+    deleted_at: typeof raw.deleted_at === 'number' ? raw.deleted_at : null,
+  };
+}
+
+export interface MoteApi {
+  readonly baseUrl: string;
+  getMeta(): Promise<ServerMeta>;
+  getWorkspace(): Promise<WorkspaceSnapshot>;
+  getNote(id: string): Promise<NoteDetail>;
+  createNote(input?: CreateNoteInput): Promise<NoteDetail>;
+  patchNote(id: string, input: PatchNoteInput): Promise<NoteDetail>;
+  appendNote(id: string, content: string): Promise<NoteDetail>;
+  deleteNote(id: string, permanent?: boolean): Promise<void>;
+  restoreNote(id: string): Promise<NoteDetail | void>;
+  createFolder(input: CreateFolderInput): Promise<FolderRecord>;
+  patchFolder(id: string, input: PatchFolderInput): Promise<FolderRecord>;
+  deleteFolder(id: string): Promise<void>;
+  restoreFolder(id: string): Promise<FolderRecord | void>;
+  enableDatabase(): Promise<DatabaseRecord>;
+  patchDatabase(input: { name?: string; icon?: string; description?: string }): Promise<DatabaseRecord>;
+  deleteDatabase(): Promise<void>;
+  createProperty(input: CreatePropertyInput): Promise<PropertyDefinitionRecord>;
+  patchProperty(id: string, input: PatchPropertyInput): Promise<PropertyDefinitionRecord>;
+  deleteProperty(id: string): Promise<void>;
+  setNoteProperty(
+    noteId: string,
+    propId: string,
+    valueType: PropertyType,
+    valueJson: string,
+  ): Promise<NotePropertyValueRecord>;
+  deleteNoteProperty(noteId: string, propId: string): Promise<void>;
+  createView(input: CreateViewInput): Promise<ViewRecord>;
+  patchView(id: string, input: PatchViewInput): Promise<ViewRecord>;
+  deleteView(id: string): Promise<void>;
+  searchNotes(q: string, limit?: number): Promise<SearchResult[]>;
+  uploadBlob(file: File | Blob): Promise<UploadedBlobResponse>;
+  getBlobUrl(sha256: string, opts?: { thumb?: 'w400' | 'w800' }): string;
+  exportZipUrl(includeTrash?: boolean): string;
+  exportNoteMarkdownUrl(id: string): string;
+  subscribeEvents(onChange: (event: ServerChangeEvent) => void): () => void;
+}
+
+export class MoteApiClient implements MoteApi {
+  readonly baseUrl: string;
+
+  constructor(baseUrl: string = '') {
+    this.baseUrl = baseUrl.replace(/\/+$/, '');
+  }
+
+  private url(path: string): string {
+    return `${this.baseUrl}${path}`;
+  }
+
+  private async request<T>(path: string, init?: RequestInit): Promise<T> {
+    const headers = new Headers(init?.headers);
+    if (init?.body && !(init.body instanceof FormData) && !(init.body instanceof Blob) && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+
+    const res = await fetch(this.url(path), {
+      ...init,
+      headers,
+    });
+
+    if (!res.ok) {
+      let message = `请求失败 (${res.status})`;
+      let code: string | undefined;
+      try {
+        const errBody = (await res.json()) as { error?: string; message?: string; code?: string };
+        message = errBody.message || errBody.error || message;
+        code = errBody.code || errBody.error;
+      } catch {
+        // Non-JSON error body
+      }
+      throw new ApiError(res.status, message, code);
+    }
+
+    if (res.status === 204) {
+      return undefined as T;
+    }
+
+    const text = await res.text();
+    if (!text) return undefined as T;
+    return JSON.parse(text) as T;
+  }
+
+  async getMeta(): Promise<ServerMeta> {
+    return this.request<ServerMeta>('/api/v1/meta');
+  }
+
+  async getWorkspace(): Promise<WorkspaceSnapshot> {
+    const raw = await this.request<Record<string, unknown>>('/api/v1/workspace');
+    return {
+      folders: Array.isArray(raw.folders)
+        ? (raw.folders as Record<string, unknown>[]).map(normalizeFolder)
+        : [],
+      databases: Array.isArray(raw.databases) ? (raw.databases as DatabaseRecord[]) : [],
+      property_definitions: Array.isArray(raw.property_definitions)
+        ? (raw.property_definitions as Record<string, unknown>[]).map(normalizePropertyDef)
+        : [],
+      views: Array.isArray(raw.views)
+        ? (raw.views as Record<string, unknown>[]).map(normalizeView)
+        : [],
+      notes: Array.isArray(raw.notes)
+        ? (raw.notes as Record<string, unknown>[]).map(normalizeNoteSummary)
+        : [],
+      property_values: Array.isArray(raw.property_values)
+        ? (raw.property_values as Record<string, unknown>[]).map(normalizePropertyValue)
+        : [],
+      tags: Array.isArray(raw.tags) ? (raw.tags as TagSummary[]) : [],
+    };
+  }
+
+  async getNote(id: string): Promise<NoteDetail> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/notes/${encodeURIComponent(id)}`,
+    );
+    return normalizeNoteDetail(raw);
+  }
+
+  async createNote(input: CreateNoteInput = {}): Promise<NoteDetail> {
+    const raw = await this.request<Record<string, unknown>>('/api/v1/notes', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return normalizeNoteDetail(raw);
+  }
+
+  async patchNote(id: string, input: PatchNoteInput): Promise<NoteDetail> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/notes/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      },
+    );
+    return normalizeNoteDetail(raw);
+  }
+
+  async appendNote(id: string, content: string): Promise<NoteDetail> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/notes/${encodeURIComponent(id)}/append`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ content }),
+      },
+    );
+    return normalizeNoteDetail(raw);
+  }
+
+  async deleteNote(id: string, permanent = false): Promise<void> {
+    const q = permanent ? '?permanent=true' : '';
+    await this.request<void>(`/api/v1/notes/${encodeURIComponent(id)}${q}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async restoreNote(id: string): Promise<NoteDetail | void> {
+    const raw = await this.request<Record<string, unknown> | undefined>(
+      `/api/v1/notes/${encodeURIComponent(id)}/restore`,
+      { method: 'POST' },
+    );
+    return raw ? normalizeNoteDetail(raw) : undefined;
+  }
+
+  async createFolder(input: CreateFolderInput): Promise<FolderRecord> {
+    const raw = await this.request<Record<string, unknown>>('/api/v1/folders', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return normalizeFolder(raw);
+  }
+
+  async patchFolder(id: string, input: PatchFolderInput): Promise<FolderRecord> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/folders/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      },
+    );
+    return normalizeFolder(raw);
+  }
+
+  async deleteFolder(id: string): Promise<void> {
+    await this.request<void>(`/api/v1/folders/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async restoreFolder(id: string): Promise<FolderRecord | void> {
+    const raw = await this.request<Record<string, unknown> | undefined>(
+      `/api/v1/folders/${encodeURIComponent(id)}/restore`,
+      { method: 'POST' },
+    );
+    return raw ? normalizeFolder(raw) : undefined;
+  }
+
+  async enableDatabase(): Promise<DatabaseRecord> {
+    return this.request<DatabaseRecord>('/api/v1/database/enable', {
+      method: 'POST',
+    });
+  }
+
+  async patchDatabase(input: {
+    name?: string;
+    icon?: string;
+    description?: string;
+  }): Promise<DatabaseRecord> {
+    return this.request<DatabaseRecord>('/api/v1/database', {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+  }
+
+  async deleteDatabase(): Promise<void> {
+    await this.request<void>('/api/v1/database', {
+      method: 'DELETE',
+    });
+  }
+
+  async createProperty(input: CreatePropertyInput): Promise<PropertyDefinitionRecord> {
+    const payload = {
+      database_id: input.database_id,
+      name: input.name,
+      type: input.type,
+      config_json: input.config_json ?? (input.config ? JSON.stringify(input.config) : '{}'),
+      sort_order: input.sort_order,
+    };
+    const raw = await this.request<Record<string, unknown>>('/api/v1/properties', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return normalizePropertyDef(raw);
+  }
+
+  async patchProperty(id: string, input: PatchPropertyInput): Promise<PropertyDefinitionRecord> {
+    const payload: Record<string, unknown> = {};
+    if (input.name !== undefined) payload.name = input.name;
+    if (input.type !== undefined) payload.type = input.type;
+    if (input.sort_order !== undefined) payload.sort_order = input.sort_order;
+    if (input.config_json !== undefined) {
+      payload.config_json = input.config_json;
+    } else if (input.config !== undefined) {
+      payload.config_json = JSON.stringify(input.config);
+    }
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/properties/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+    );
+    return normalizePropertyDef(raw);
+  }
+
+  async deleteProperty(id: string): Promise<void> {
+    await this.request<void>(`/api/v1/properties/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async setNoteProperty(
+    noteId: string,
+    propId: string,
+    valueType: PropertyType,
+    valueJson: string,
+  ): Promise<NotePropertyValueRecord> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/notes/${encodeURIComponent(noteId)}/properties/${encodeURIComponent(propId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ value_type: valueType, value_json: valueJson }),
+      },
+    );
+    return normalizePropertyValue(raw);
+  }
+
+  async deleteNoteProperty(noteId: string, propId: string): Promise<void> {
+    await this.request<void>(
+      `/api/v1/notes/${encodeURIComponent(noteId)}/properties/${encodeURIComponent(propId)}`,
+      {
+        method: 'DELETE',
+      },
+    );
+  }
+
+  async createView(input: CreateViewInput): Promise<ViewRecord> {
+    const raw = await this.request<Record<string, unknown>>('/api/v1/views', {
+      method: 'POST',
+      body: JSON.stringify({
+        database_id: input.database_id,
+        name: input.name,
+        view_type: input.view_type,
+        filter_json: JSON.stringify(input.filter ?? {}),
+        sort_json: JSON.stringify(input.sort ?? []),
+        visible_props_json: JSON.stringify(input.visible_props ?? []),
+        sort_order: input.sort_order,
+      }),
+    });
+    return normalizeView(raw);
+  }
+
+  async patchView(id: string, input: PatchViewInput): Promise<ViewRecord> {
+    const payload: Record<string, unknown> = {};
+    if (input.name !== undefined) payload.name = input.name;
+    if (input.view_type !== undefined) payload.view_type = input.view_type;
+    if (input.filter !== undefined) payload.filter_json = JSON.stringify(input.filter);
+    if (input.sort !== undefined) payload.sort_json = JSON.stringify(input.sort);
+    if (input.visible_props !== undefined) {
+      payload.visible_props_json = JSON.stringify(input.visible_props);
+    }
+    if (input.sort_order !== undefined) payload.sort_order = input.sort_order;
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/views/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+    );
+    return normalizeView(raw);
+  }
+
+  async deleteView(id: string): Promise<void> {
+    await this.request<void>(`/api/v1/views/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async searchNotes(q: string, limit = 30): Promise<SearchResult[]> {
+    const params = new URLSearchParams({ q, limit: String(limit) });
+    const raw = await this.request<{ results?: Record<string, unknown>[] }>(
+      `/api/v1/search?${params.toString()}`,
+    );
+    const list = Array.isArray(raw?.results) ? raw.results : [];
+    return list.map((item) => ({
+      id: String(item.id ?? ''),
+      title: typeof item.title === 'string' ? item.title : '',
+      excerpt: typeof item.excerpt === 'string' ? item.excerpt : '',
+      snippet: typeof item.snippet === 'string' ? item.snippet : '',
+      folder_id: typeof item.folder_id === 'string' && item.folder_id ? item.folder_id : null,
+      database_id: typeof item.database_id === 'string' && item.database_id ? item.database_id : null,
+      tags: normalizeTags(item.tags),
+      updated_at: typeof item.updated_at === 'number' ? item.updated_at : Date.now(),
+    }));
+  }
+
+  async uploadBlob(file: File | Blob): Promise<UploadedBlobResponse> {
+    const form = new FormData();
+    const filename = file instanceof File ? file.name : 'upload.bin';
+    form.append('file', file, filename);
+    const res = await fetch(this.url('/api/v1/blobs'), {
+      method: 'POST',
+      body: form,
+    });
+    if (!res.ok) {
+      throw new ApiError(res.status, `上传附件失败 (${res.status})`);
+    }
+    return (await res.json()) as UploadedBlobResponse;
+  }
+
+  getBlobUrl(sha256: string, opts?: { thumb?: 'w400' | 'w800' }): string {
+    const clean = sha256.trim().toLowerCase();
+    const q = opts?.thumb ? `?thumb=${encodeURIComponent(opts.thumb)}` : '';
+    return this.url(`/api/v1/blobs/${encodeURIComponent(clean)}${q}`);
+  }
+
+  exportZipUrl(includeTrash = false): string {
+    return this.url(`/api/v1/export/zip${includeTrash ? '?include_trash=true' : ''}`);
+  }
+
+  exportNoteMarkdownUrl(id: string): string {
+    return this.url(`/api/v1/notes/${encodeURIComponent(id)}/export/md`);
+  }
+
+  subscribeEvents(onChange: (event: ServerChangeEvent) => void): () => void {
+    if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
+      return () => {};
+    }
+    let closed = false;
+    let source: EventSource | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const connect = () => {
+      if (closed) return;
+      try {
+        source = new EventSource(this.url('/api/v1/events'));
+        source.addEventListener('change', (ev) => {
+          try {
+            const parsed = JSON.parse((ev as MessageEvent).data) as ServerChangeEvent;
+            onChange(parsed);
+          } catch {
+            onChange({ entity: 'workspace', id: '', action: 'upsert' });
+          }
+        });
+        source.onerror = () => {
+          if (closed) return;
+          source?.close();
+          source = null;
+          if (!reconnectTimer) {
+            reconnectTimer = setTimeout(() => {
+              reconnectTimer = null;
+              connect();
+            }, 2500);
+          }
+        };
+      } catch {
+        // Ignore EventSource errors in headless/test environments
+      }
+    };
+
+    connect();
+
+    return () => {
+      closed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      source?.close();
+      source = null;
+    };
+  }
+}
+
+export const defaultApiClient = new MoteApiClient('');

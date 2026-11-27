@@ -1,36 +1,48 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { defaultApiClient, type MoteApi } from './api/client';
 import { CommandSearchModal } from './components/CommandSearchModal';
 import { DatabaseView } from './components/DatabaseView';
-import { InboxView } from './components/InboxView';
-import { InstanceConflictModal } from './components/InstanceConflictModal';
-import { MobileBottomBar, MobileFoldersHub, type MobileTab } from './components/MobileNav';
+import { DocumentsHomeView } from './components/DocumentsHomeView';
 import { NoteCanvas } from './components/NoteCanvas';
-import { NoteListView } from './components/NoteListView';
 import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
 import { ToastHost } from './components/ToastHost';
 import { TrashView } from './components/TrashView';
 import type { NavTarget } from './components/types';
-import { SYS_DEFAULT_DATABASE_ID } from './core';
-import type { FolderRecord, MoteDB } from './db';
 import {
-  MoteContext,
-  createMoteServices,
-  type MoteContextValue,
-  type MoteServices,
-  type ToastItem,
-} from './hooks/moteContext';
+  SYS_DEFAULT_DATABASE_ID,
+  type ServerChangeEvent,
+  type ServerMeta,
+  type WorkspaceSnapshot,
+} from './core';
+import { MoteContext, type MoteContextValue, type ToastItem } from './hooks/moteContext';
 import { usePreferences } from './hooks/usePreferences';
 import { useWorkspaceData } from './hooks/useWorkspaceData';
-import type { InstanceConflictInfo, PushWarning, SyncStatusSnapshot } from './sync';
 
 export interface AppProps {
-  /** Optional custom Dexie DB instance (used in tests for full isolation). */
-  db?: MoteDB;
+  /** Optional custom API client (used in unit tests for clean isolation). */
+  api?: MoteApi;
+  /** Optional query string override (e.g. '?quicknote=1&desktop=1' in tests). */
+  initialSearch?: string;
 }
 
-export function App({ db }: AppProps = {}) {
+export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
+  const urlFlags = useMemo(() => {
+    const search =
+      initialSearch ?? (typeof window !== 'undefined' ? window.location.search : '');
+    const params = new URLSearchParams(search);
+    return {
+      isDesktop: params.get('desktop') === '1',
+      isQuickNote: params.get('quicknote') === '1',
+    };
+  }, [initialSearch]);
+
   const { prefs, updatePrefs, toggleSidebar } = usePreferences();
+
+  const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
+  const [meta, setMeta] = useState<ServerMeta | null>(null);
+  const [lastEvent, setLastEvent] = useState<ServerChangeEvent | null>(null);
+  const [eventVersion, setEventVersion] = useState(0);
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastCounterRef = useRef(0);
@@ -39,200 +51,133 @@ export function App({ db }: AppProps = {}) {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const pushToast = useCallback(
-    (toast: Omit<ToastItem, 'id'>) => {
-      const id = `toast-${++toastCounterRef.current}`;
-      setToasts((prev) => [...prev.slice(-3), { ...toast, id }]);
-      setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 4500);
-    },
-    [],
-  );
+  const pushToast = useCallback((toast: Omit<ToastItem, 'id'>) => {
+    const id = `toast-${++toastCounterRef.current}`;
+    setToasts((prev) => [...prev.slice(-3), { ...toast, id }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4200);
+  }, []);
 
-  const [conflictInfo, setConflictInfo] = useState<InstanceConflictInfo | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>('appearance');
+  // Track recent local note writes so SSE echoes from our own saves don't overwrite the active editor
+  const localWriteTimestampsRef = useRef<Map<string, number>>(new Map());
+  const markLocalNoteWrite = useCallback((noteId: string) => {
+    localWriteTimestampsRef.current.set(noteId, Date.now());
+  }, []);
 
-  const servicesRef = useRef<MoteServices | null>(null);
-  const servicesDbRef = useRef<MoteDB | undefined>(db);
+  const isRecentLocalNoteWrite = useCallback((noteId: string) => {
+    const ts = localWriteTimestampsRef.current.get(noteId);
+    if (!ts) return false;
+    return Date.now() - ts < 1800;
+  }, []);
 
-  if (!servicesRef.current || servicesDbRef.current !== db) {
-    servicesRef.current?.destroy();
-    servicesDbRef.current = db;
-    servicesRef.current = createMoteServices({
-      db,
-      onInstanceConflict: (info) => setConflictInfo(info),
-      onWarnings: (warnings: PushWarning[]) => {
-        for (const w of warnings) {
-          if (w.code === 'folder_cycle_detached') {
-            pushToast({
-              tone: 'warning',
-              title: '检测到目录循环移动，已自动理顺层级',
-              description: w.folder_id
-                ? `相关目录（${w.folder_id.slice(0, 8)}）已安全挂回顶层，未丢失任何笔记。`
-                : '相关目录已安全挂回顶层，未丢失任何笔记。',
-            });
-          } else {
-            pushToast({
-              tone: 'warning',
-              title: `同步提示：${w.code}`,
-            });
-          }
-        }
-      },
-      onNoteRevived: () => {
-        pushToast({
-          tone: 'info',
-          title: '有笔记因并发编辑已自动恢复',
-          description: '遵循编辑优先策略，避免丢失较新的修改。',
-        });
-      },
-      onAuthRequired: () => {
-        setSettingsTab('sync');
-        setSettingsOpen(true);
-        pushToast({
-          tone: 'warning',
-          title: '同步需要认证令牌',
-          description: '请在同步设置中填写 Sync Token。',
-        });
-      },
-    });
-  }
+  // Coalesced workspace refresh
+  const refreshInFlightRef = useRef<Promise<void> | null>(null);
+  const refreshQueuedRef = useRef(false);
 
-  const services = servicesRef.current;
+  const refreshWorkspace = useCallback(async () => {
+    if (refreshInFlightRef.current) {
+      refreshQueuedRef.current = true;
+      return refreshInFlightRef.current;
+    }
 
-  const [syncStatus, setSyncStatus] = useState<SyncStatusSnapshot>(() =>
-    services.syncEngine.getStatus(),
-  );
-  const [serverUrl, setServerUrl] = useState('');
-  const [deviceId, setDeviceId] = useState('');
-
-  // Initialize local repository & auto-start sync only if a server_url was configured
-  useEffect(() => {
-    let active = true;
-    const unsub = services.syncEngine.onStatusChange((snap) => {
-      if (active) setSyncStatus(snap);
-    });
-
-    void (async () => {
+    const run = (async () => {
       try {
-        await services.repo.init();
-        const [devId, savedUrl] = await Promise.all([
-          services.repo.getDeviceId(),
-          services.repo.getSyncMeta('server_url'),
-        ]);
-        if (!active) return;
-        setDeviceId(devId);
-        if (savedUrl) {
-          setServerUrl(savedUrl);
-          services.apiClient.setBaseUrl(savedUrl);
-          services.syncEngine.start();
-        }
+        const next = await api.getWorkspace();
+        setSnapshot(next);
       } catch {
-        // Ignore teardown errors if DB was closed during unmount
+        // Keep last known snapshot on transient local error
+      } finally {
+        refreshInFlightRef.current = null;
+        if (refreshQueuedRef.current) {
+          refreshQueuedRef.current = false;
+          void refreshWorkspace();
+        }
       }
     })();
 
+    refreshInFlightRef.current = run;
+    return run;
+  }, [api]);
+
+  // Initial load + SSE subscription (/api/v1/events)
+  useEffect(() => {
+    let active = true;
+    void refreshWorkspace();
+    void api
+      .getMeta()
+      .then((m) => {
+        if (active) setMeta(m);
+      })
+      .catch(() => {
+        // Ignore if meta endpoint isn't available yet
+      });
+
+    let sseTimer: ReturnType<typeof setTimeout> | null = null;
+    const unsubscribe = api.subscribeEvents((ev) => {
+      if (!active) return;
+      setLastEvent(ev);
+      setEventVersion((v) => v + 1);
+      if (sseTimer) clearTimeout(sseTimer);
+      sseTimer = setTimeout(() => {
+        sseTimer = null;
+        void refreshWorkspace();
+      }, 60);
+    });
+
     return () => {
       active = false;
-      unsub();
-      services.syncEngine.stop();
+      if (sseTimer) clearTimeout(sseTimer);
+      unsubscribe();
     };
-  }, [services]);
+  }, [api, refreshWorkspace]);
 
-  const connectServer = useCallback(
-    async (url: string, authToken?: string) => {
-      const normalized = url.trim().replace(/\/+$/, '');
-      await services.repo.setSyncMeta('server_url', normalized);
-      if (authToken) {
-        await services.repo.setSyncMeta('auth_token', authToken);
-      }
-      services.apiClient.setBaseUrl(normalized);
-      setServerUrl(normalized);
-      services.syncEngine.stop();
-      services.syncEngine.start();
-      await services.syncEngine.syncOnce();
-    },
-    [services],
-  );
+  const workspace = useWorkspaceData(snapshot);
 
-  const disconnectServer = useCallback(async () => {
-    services.syncEngine.stop();
-    await services.repo.deleteSyncMeta('server_url');
-    await services.repo.deleteSyncMeta('auth_token');
-    services.apiClient.setBaseUrl('');
-    setServerUrl('');
-  }, [services]);
-
-  const triggerSync = useCallback(async () => {
-    if (!serverUrl) return;
-    await services.syncEngine.syncOnce();
-  }, [services, serverUrl]);
-
-  const onCycleDetected = useCallback(
-    (folderIds: readonly string[], folderById: Map<string, FolderRecord>) => {
-      const names = folderIds
-        .map((id) => folderById.get(id)?.name)
-        .filter((s): s is string => Boolean(s));
-      pushToast({
-        tone: 'warning',
-        title: '检测到目录循环引用，已自动解除',
-        description:
-          names.length > 0
-            ? `目录「${names.join('、')}」已安全展示在顶层，内部笔记完好无损。`
-            : '相关目录已安全展示在顶层，内部笔记完好无损。',
-      });
-    },
-    [pushToast],
-  );
-
-  const workspace = useWorkspaceData(services, onCycleDetected);
-
-  // Navigation state: defaults to Inbox ('随手记')!
-  const [navTarget, setNavTarget] = useState<NavTarget>({ kind: 'inbox' });
+  // Navigation & overlay state — default view is 'home' (我的文档), NO InboxView!
+  const [navTarget, setNavTarget] = useState<NavTarget>({ kind: 'home' });
   const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
+  const [focusMode, setFocusMode] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
-  const [mobileFoldersHubOpen, setMobileFoldersHubOpen] = useState(false);
-  const [focusComposerSignal, setFocusComposerSignal] = useState(0);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('appearance');
 
-  // If database gets explicitly hidden while viewing database, safely return to Inbox
+  // Quick Note mode (/?quicknote=1): immediately opens a fresh blank note on pure white paper
+  const quickNoteInitRef = useRef(false);
+  const createBlankQuickNote = useCallback(async () => {
+    try {
+      const created = await api.createNote({ title: '' });
+      setActiveNoteId(created.id);
+      void refreshWorkspace();
+    } catch {
+      pushToast({ tone: 'error', title: '无法创建随手笔记' });
+    }
+  }, [api, refreshWorkspace, pushToast]);
+
+  useEffect(() => {
+    if (!urlFlags.isQuickNote || quickNoteInitRef.current) return;
+    quickNoteInitRef.current = true;
+    void createBlankQuickNote();
+  }, [urlFlags.isQuickNote, createBlankQuickNote]);
+
+  // If single database is hidden while viewing it, safely return to Home
   const hadDatabaseRef = useRef(false);
   useEffect(() => {
     const hasDb = Boolean(workspace.defaultDatabase);
     if (hadDatabaseRef.current && !hasDb && navTarget.kind === 'database') {
-      setNavTarget({ kind: 'inbox' });
+      setNavTarget({ kind: 'home' });
     }
     hadDatabaseRef.current = hasDb;
   }, [workspace.defaultDatabase, navTarget.kind]);
 
-  // Global keyboard shortcuts: Cmd/Ctrl+K (Search), Cmd/Ctrl+\ (Focus mode sidebar toggle)
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing) return;
-      const mod = e.metaKey || e.ctrlKey;
-      if (mod && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setSearchOpen((v) => !v);
-      } else if (mod && e.key === '\\') {
-        e.preventDefault();
-        toggleSidebar();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [toggleSidebar]);
-
   const handleNavigate = useCallback((target: NavTarget) => {
     setNavTarget(target);
     setActiveNoteId(null);
-    setMobileFoldersHubOpen(false);
+    setFocusMode(false);
   }, []);
 
   const handleOpenNote = useCallback((noteId: string) => {
     setActiveNoteId(noteId);
-    setMobileFoldersHubOpen(false);
   }, []);
 
   const handleOpenSettings = useCallback((tab: SettingsTab = 'appearance') => {
@@ -240,51 +185,163 @@ export function App({ db }: AppProps = {}) {
     setSettingsOpen(true);
   }, []);
 
-  const handleQuickCreateNote = useCallback(async () => {
-    if (navTarget.kind === 'folder') {
-      const created = await services.repo.createNote({ folder_id: navTarget.folderId });
-      setActiveNoteId(created.id);
-      return;
-    }
-    if (navTarget.kind === 'database' && workspace.defaultDatabase) {
-      const created = await services.repo.createNote({ database_id: SYS_DEFAULT_DATABASE_ID });
-      setActiveNoteId(created.id);
-      return;
-    }
-    setNavTarget({ kind: 'inbox' });
-    setActiveNoteId(null);
-    setMobileFoldersHubOpen(false);
-    setFocusComposerSignal((s) => s + 1);
-  }, [navTarget, services.repo, workspace.defaultDatabase]);
+  // Zero-pressure blank note creation: immediately opens pure white paper, no modal!
+  const handleCreateBlankNote = useCallback(
+    async (opts?: {
+      folderId?: string | null;
+      databaseId?: string | null;
+      pinned?: boolean;
+      tagLabel?: string;
+      title?: string;
+    }) => {
+      try {
+        const folderId =
+          opts?.folderId !== undefined
+            ? opts.folderId
+            : navTarget.kind === 'folder'
+              ? navTarget.folderId
+              : null;
+        const databaseId =
+          opts?.databaseId !== undefined
+            ? opts.databaseId
+            : navTarget.kind === 'database' && workspace.defaultDatabase
+              ? SYS_DEFAULT_DATABASE_ID
+              : null;
+        const created = await api.createNote({
+          title: opts?.title ?? '',
+          folder_id: databaseId ? null : folderId,
+          database_id: databaseId,
+          pinned: opts?.pinned ?? false,
+          tags: opts?.tagLabel ? [opts.tagLabel] : undefined,
+        });
+        setActiveNoteId(created.id);
+        void refreshWorkspace();
+      } catch (err) {
+        pushToast({
+          tone: 'error',
+          title: '创建文档失败',
+          description: err instanceof Error ? err.message : undefined,
+        });
+      }
+    },
+    [api, navTarget, workspace.defaultDatabase, refreshWorkspace, pushToast],
+  );
+
+  // Global keyboard shortcuts: Cmd+N (New blank note), Cmd+K (Search), Cmd+\ (Sidebar), Cmd+. (Focus mode), Esc (Exit focus mode)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing) return;
+      const mod = e.metaKey || e.ctrlKey;
+      const key = e.key.toLowerCase();
+
+      if (mod && key === 'k' && !urlFlags.isQuickNote) {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+      } else if (mod && key === 'n') {
+        e.preventDefault();
+        if (urlFlags.isQuickNote) {
+          void createBlankQuickNote();
+        } else {
+          void handleCreateBlankNote();
+        }
+      } else if (mod && e.key === '\\' && !urlFlags.isQuickNote) {
+        e.preventDefault();
+        toggleSidebar();
+      } else if (mod && e.key === '.') {
+        e.preventDefault();
+        if (activeNoteId) {
+          setFocusMode((v) => !v);
+        }
+      } else if (e.key === 'Escape' && focusMode && !searchOpen && !settingsOpen) {
+        setFocusMode(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    urlFlags.isQuickNote,
+    activeNoteId,
+    focusMode,
+    searchOpen,
+    settingsOpen,
+    toggleSidebar,
+    handleCreateBlankNote,
+    createBlankQuickNote,
+  ]);
 
   const contextValue = useMemo<MoteContextValue>(
     () => ({
-      services,
-      syncStatus,
-      serverUrl,
-      isConnected: serverUrl.length > 0,
-      deviceId,
-      connectServer,
-      disconnectServer,
-      triggerSync,
+      api,
+      meta,
+      isDesktop: urlFlags.isDesktop,
+      isQuickNote: urlFlags.isQuickNote,
+      refreshWorkspace,
+      markLocalNoteWrite,
+      isRecentLocalNoteWrite,
+      lastEvent,
+      eventVersion,
       pushToast,
       dismissToast,
     }),
     [
-      services,
-      syncStatus,
-      serverUrl,
-      deviceId,
-      connectServer,
-      disconnectServer,
-      triggerSync,
+      api,
+      meta,
+      urlFlags.isDesktop,
+      urlFlags.isQuickNote,
+      refreshWorkspace,
+      markLocalNoteWrite,
+      isRecentLocalNoteWrite,
+      lastEvent,
+      eventVersion,
       pushToast,
       dismissToast,
     ],
   );
 
-  const mobileTab: MobileTab =
-    mobileFoldersHubOpen || navTarget.kind !== 'inbox' ? 'folders' : 'inbox';
+  // Quick Note minimal floating window mode (/?quicknote=1): pure white paper, NO sidebar
+  if (urlFlags.isQuickNote) {
+    return (
+      <MoteContext.Provider value={contextValue}>
+        <div
+          data-testid="quicknote-window"
+          className="flex h-dvh w-full overflow-hidden bg-[var(--bg-paper)] text-[var(--text-primary)]"
+        >
+          <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-paper)]">
+            {activeNoteId ? (
+              <NoteCanvas
+                noteId={activeNoteId}
+                workspace={workspace}
+                sidebarCollapsed
+                focusMode={focusMode}
+                widePage={false}
+                quickNoteMode
+                onToggleWidePage={() => {}}
+                onToggleFocusMode={() => setFocusMode((v) => !v)}
+                onExitFocusMode={() => setFocusMode(false)}
+                onExpandSidebar={() => {}}
+                onNavigate={handleNavigate}
+                onBack={() => {}}
+                onNewQuickNote={() => void createBlankQuickNote()}
+                onQuickNoteDone={() => {
+                  pushToast({ tone: 'success', title: '已保存' });
+                  if (typeof window !== 'undefined' && typeof window.close === 'function') {
+                    window.close();
+                  }
+                }}
+              />
+            ) : (
+              <div className="flex h-full items-center justify-center text-xs text-[var(--text-muted)]">
+                准备空白纸面…
+              </div>
+            )}
+          </main>
+          <ToastHost toasts={toasts} onDismiss={dismissToast} />
+        </div>
+      </MoteContext.Provider>
+    );
+  }
+
+  const showSidebar = !prefs.sidebarCollapsed && !focusMode;
 
   const renderMainPane = () => {
     if (activeNoteId) {
@@ -293,49 +350,37 @@ export function App({ db }: AppProps = {}) {
           noteId={activeNoteId}
           workspace={workspace}
           sidebarCollapsed={prefs.sidebarCollapsed}
+          focusMode={focusMode}
+          widePage={prefs.widePage}
+          onToggleWidePage={() => updatePrefs({ widePage: !prefs.widePage })}
+          onToggleFocusMode={() => setFocusMode((v) => !v)}
+          onExitFocusMode={() => setFocusMode(false)}
           onExpandSidebar={toggleSidebar}
-          onBack={() => setActiveNoteId(null)}
-          onOpenSyncSettings={() => handleOpenSettings('sync')}
-        />
-      );
-    }
-
-    if (mobileFoldersHubOpen) {
-      return (
-        <MobileFoldersHub
-          workspace={workspace}
           onNavigate={handleNavigate}
-          onOpenNote={handleOpenNote}
-          onOpenSettings={() => handleOpenSettings('appearance')}
+          onBack={() => {
+            setActiveNoteId(null);
+            setFocusMode(false);
+          }}
         />
       );
     }
 
     switch (navTarget.kind) {
-      case 'inbox':
-        return (
-          <InboxView
-            workspace={workspace}
-            sidebarCollapsed={prefs.sidebarCollapsed}
-            onExpandSidebar={toggleSidebar}
-            onOpenMobileMenu={() => setMobileDrawerOpen(true)}
-            onOpenNote={handleOpenNote}
-            focusComposerSignal={focusComposerSignal}
-          />
-        );
-      case 'all':
+      case 'home':
       case 'pinned':
       case 'folder':
       case 'tag':
         return (
-          <NoteListView
+          <DocumentsHomeView
             navTarget={navTarget}
             workspace={workspace}
+            viewMode={prefs.homeViewMode}
+            onChangeViewMode={(mode) => updatePrefs({ homeViewMode: mode })}
             sidebarCollapsed={prefs.sidebarCollapsed}
             onExpandSidebar={toggleSidebar}
-            onOpenMobileMenu={() => setMobileDrawerOpen(true)}
             onNavigate={handleNavigate}
             onOpenNote={handleOpenNote}
+            onCreateBlankNote={(opts) => void handleCreateBlankNote(opts)}
           />
         );
       case 'database':
@@ -345,7 +390,6 @@ export function App({ db }: AppProps = {}) {
             workspace={workspace}
             sidebarCollapsed={prefs.sidebarCollapsed}
             onExpandSidebar={toggleSidebar}
-            onOpenMobileMenu={() => setMobileDrawerOpen(true)}
             onNavigate={handleNavigate}
             onOpenNote={handleOpenNote}
           />
@@ -356,7 +400,6 @@ export function App({ db }: AppProps = {}) {
             workspace={workspace}
             sidebarCollapsed={prefs.sidebarCollapsed}
             onExpandSidebar={toggleSidebar}
-            onOpenMobileMenu={() => setMobileDrawerOpen(true)}
             onOpenNote={handleOpenNote}
           />
         );
@@ -365,60 +408,28 @@ export function App({ db }: AppProps = {}) {
 
   return (
     <MoteContext.Provider value={contextValue}>
-      <div className="flex h-dvh w-full overflow-hidden bg-[var(--bg-sidebar)] text-[var(--text-primary)]">
-        {/* Left frameless sidebar (collapsible via Cmd+\ into Focus Mode) */}
-        {!prefs.sidebarCollapsed && (
+      <div className="flex h-dvh w-full overflow-hidden bg-[var(--bg-window)] text-[var(--text-primary)]">
+        {/* Frameless left sidebar directly on #eff0f1 window surface */}
+        {showSidebar && (
           <Sidebar
             workspace={workspace}
             navTarget={navTarget}
             activeNoteId={activeNoteId}
+            width={prefs.sidebarWidth}
+            onResizeWidth={(w) => updatePrefs({ sidebarWidth: w })}
             onNavigate={handleNavigate}
+            onOpenNote={handleOpenNote}
             onCollapse={toggleSidebar}
             onOpenSearch={() => setSearchOpen(true)}
             onOpenSettings={handleOpenSettings}
-            onQuickCreateNote={() => void handleQuickCreateNote()}
-            mobileOpen={mobileDrawerOpen}
-            onCloseMobile={() => setMobileDrawerOpen(false)}
+            onCreateBlankNote={(opts) => void handleCreateBlankNote(opts)}
           />
         )}
 
-        {/* Mobile Drawer stays accessible even if desktop sidebarCollapsed is true */}
-        {prefs.sidebarCollapsed && mobileDrawerOpen && (
-          <Sidebar
-            workspace={workspace}
-            navTarget={navTarget}
-            activeNoteId={activeNoteId}
-            onNavigate={handleNavigate}
-            onCollapse={toggleSidebar}
-            onOpenSearch={() => setSearchOpen(true)}
-            onOpenSettings={handleOpenSettings}
-            onQuickCreateNote={() => void handleQuickCreateNote()}
-            mobileOpen={mobileDrawerOpen}
-            onCloseMobile={() => setMobileDrawerOpen(false)}
-          />
-        )}
-
-        {/* Right pure paper main workspace flush to top/right/bottom */}
+        {/* Right pure white paper flush to top/right/bottom casting only exact shadow_note */}
         <main className="mote-paper relative flex min-w-0 flex-1 flex-col overflow-hidden">
           {renderMainPane()}
         </main>
-
-        {/* Mobile fixed bottom navigation (hidden inside full-screen NoteCanvas) */}
-        {!activeNoteId && (
-          <MobileBottomBar
-            activeTab={mobileTab}
-            onSelectInbox={() => {
-              setMobileFoldersHubOpen(false);
-              setNavTarget({ kind: 'inbox' });
-            }}
-            onSelectFolders={() => {
-              setActiveNoteId(null);
-              setMobileFoldersHubOpen(true);
-            }}
-            onOpenSearch={() => setSearchOpen(true)}
-            onFloatingPlus={() => void handleQuickCreateNote()}
-          />
-        )}
 
         {/* Modals & Toasts */}
         <CommandSearchModal
@@ -426,6 +437,7 @@ export function App({ db }: AppProps = {}) {
           workspace={workspace}
           onClose={() => setSearchOpen(false)}
           onSelectNote={handleOpenNote}
+          onCreateWithTitle={(title) => void handleCreateBlankNote({ title })}
         />
 
         <SettingsModal
@@ -436,11 +448,6 @@ export function App({ db }: AppProps = {}) {
           onUpdatePrefs={updatePrefs}
           onClose={() => setSettingsOpen(false)}
           onNavigateDatabase={() => handleNavigate({ kind: 'database' })}
-        />
-
-        <InstanceConflictModal
-          conflict={conflictInfo}
-          onResolved={() => setConflictInfo(null)}
         />
 
         <ToastHost toasts={toasts} onDismiss={dismissToast} />

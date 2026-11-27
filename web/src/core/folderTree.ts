@@ -1,11 +1,10 @@
-import { compareHlc } from './hlc';
 import { compareBySortOrder } from './order';
 
 export interface FolderNodeInput {
   id: string;
   parent_id: string | null;
-  parent_hlc: string;
   sort_order: string;
+  updated_at?: number;
   deleted_at: number | null;
 }
 
@@ -15,76 +14,54 @@ export interface NotePlacementInput {
 }
 
 export interface FolderTreeIndex {
-  /** Acyclic parent over ALL non-purged folders (Stage 1 output). */
   acyclicParentMap: ReadonlyMap<string, string | null>;
-  /** Effective live parent for each LIVE folder (Stage 2 output; null = root). */
   effectiveParentMap: ReadonlyMap<string, string | null>;
-  /** Ordered live child folder IDs per effective parent (key null = root folders). */
   childrenMap: ReadonlyMap<string | null, readonly string[]>;
-  /** Folder IDs whose outgoing edge was logically detached to break a cycle (Stage 1). */
   detachedCycles: readonly string[];
-  /** Returns all strict descendant live folder IDs of `folderId`. */
   descendantIds(folderId: string): Set<string>;
-  /** Returns `folderId` plus all its live descendant folder IDs. */
   subtreeIds(folderId: string): Set<string>;
-  /** Returns ordered ancestor live folder IDs from root down to parent of `folderId`. */
   ancestorIds(folderId: string): string[];
-  /** Resolves the effective live folder ID for a note (null = Inbox or database note). */
   resolveNoteFolder(note: NotePlacementInput): string | null;
 }
 
 function compareCycleVictim(a: FolderNodeInput, b: FolderNodeInput): number {
-  const h = compareHlc(a.parent_hlc, b.parent_hlc);
-  if (h !== 0) return h;
+  const ta = a.updated_at ?? 0;
+  const tb = b.updated_at ?? 0;
+  if (ta !== tb) return ta - tb;
   if (a.id === b.id) return 0;
   return a.id < b.id ? -1 : 1;
 }
 
 /**
- * Deterministic two-stage pure function `ResolveFolderTree(allNonPurgedFolders)`.
- * Must produce bit-identical results with Go backend `ResolveFolderTree`.
- *
- * Stage 1 (Full-graph cycle breaking):
- *   Constructs the functional graph over ALL non-purged folders (both live and soft-deleted).
- *   Because every node has out-degree <= 1, cycles are strictly vertex-disjoint.
- *   For every cycle C, logically detaches the oldest move edge: arg min_{v in C}(v.parent_hlc, v.id)
- *   by setting acyclicParent(v*) = null.
- *   Including soft-deleted folders in Stage 1 prevents infinite loops when deleted folders form a cycle
- *   and a live folder or note still points into that cycle.
- *
- * Stage 2 (Nearest live ancestor resolution):
- *   On the Stage 1 acyclic forest, resolves for each live folder and note the nearest ancestor
- *   with `deleted_at == null` (or `null` for root / Inbox if none exists).
+ * Two-stage folder tree resolver:
+ * 1) Breaks any accidental cycles deterministically across all folders.
+ * 2) Resolves nearest live ancestor when a folder is soft-deleted (non-cascading safety).
  */
-export function ResolveFolderTree(allNonPurgedFolders: readonly FolderNodeInput[]): FolderTreeIndex {
+export function ResolveFolderTree(allFolders: readonly FolderNodeInput[]): FolderTreeIndex {
   const byId = new Map<string, FolderNodeInput>();
-  for (const folder of allNonPurgedFolders) {
+  for (const folder of allFolders) {
     byId.set(folder.id, folder);
   }
 
-  // Stage 1: Functional graph cycle detection & deterministic detachment
   const acyclicParent = new Map<string, string | null>();
   const detachedSet = new Set<string>();
 
-  for (const folder of allNonPurgedFolders) {
+  for (const folder of allFolders) {
     if (folder.parent_id === null) {
       acyclicParent.set(folder.id, null);
     } else if (folder.parent_id === folder.id) {
-      // Self-loop is a 1-node cycle
       acyclicParent.set(folder.id, null);
       detachedSet.add(folder.id);
     } else if (!byId.has(folder.parent_id)) {
-      // Dangling/not-yet-arrived parent falls back to root
       acyclicParent.set(folder.id, null);
     } else {
       acyclicParent.set(folder.id, folder.parent_id);
     }
   }
 
-  // 0 = unvisited, 1 = on current path, 2 = fully resolved
   const visitState = new Map<string, 0 | 1 | 2>();
 
-  for (const folder of allNonPurgedFolders) {
+  for (const folder of allFolders) {
     if (visitState.get(folder.id) === 2) continue;
 
     const path: string[] = [];
@@ -93,14 +70,11 @@ export function ResolveFolderTree(allNonPurgedFolders: readonly FolderNodeInput[
 
     while (curr !== null && byId.has(curr)) {
       const state = visitState.get(curr) ?? 0;
-      if (state === 2) {
-        break;
-      }
+      if (state === 2) break;
       if (state === 1) {
-        // Cycle detected from pathIndex.get(curr) to end of path
         const startIdx = pathIndex.get(curr)!;
         let victim = byId.get(path[startIdx]!)!;
-        for (let i = startIdx + 1; i < path.length; i++) {
+        for (let i = startIdx + 1; i < path.length; i += 1) {
           const candidate = byId.get(path[i]!)!;
           if (compareCycleVictim(candidate, victim) < 0) {
             victim = candidate;
@@ -122,7 +96,6 @@ export function ResolveFolderTree(allNonPurgedFolders: readonly FolderNodeInput[
     }
   }
 
-  // Stage 2: Nearest live ancestor resolution on the acyclic forest
   const nearestLiveCache = new Map<string, string | null>();
 
   function nearestLiveAncestor(startId: string | null): string | null {
@@ -166,7 +139,7 @@ export function ResolveFolderTree(allNonPurgedFolders: readonly FolderNodeInput[
   const rawChildren = new Map<string | null, FolderNodeInput[]>();
   rawChildren.set(null, []);
 
-  for (const folder of allNonPurgedFolders) {
+  for (const folder of allFolders) {
     if (folder.deleted_at !== null) continue;
     const parentInForest = acyclicParent.get(folder.id) ?? null;
     const effParent = nearestLiveAncestor(parentInForest);
@@ -200,9 +173,7 @@ export function ResolveFolderTree(allNonPurgedFolders: readonly FolderNodeInput[
       result.add(id);
       const kids = childrenMap.get(id);
       if (kids) {
-        for (const kid of kids) {
-          stack.push(kid);
-        }
+        for (const kid of kids) stack.push(kid);
       }
     }
     return result;
