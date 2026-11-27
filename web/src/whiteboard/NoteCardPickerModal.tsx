@@ -54,6 +54,7 @@ export function NoteCardPickerModal({
   return (
     <div
       className="fixed inset-0 z-[70] flex items-start justify-center bg-black/25 px-4 pt-[14vh] backdrop-blur-[1px]"
+      onPointerDown={(e) => e.stopPropagation()}
       onClick={onClose}
       data-testid="whiteboard-notecard-picker-backdrop"
     >

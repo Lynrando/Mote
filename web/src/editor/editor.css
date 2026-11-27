@@ -3676,6 +3676,11 @@
   pointer-events: none;
 }
 
+.dark .mote-wb-preview-img,
+[data-theme="dark"] .mote-wb-preview-img {
+  filter: invert(0.88) hue-rotate(180deg) brightness(0.95) contrast(1.04);
+}
+
 .mote-wb-empty-state {
   display: flex;
   flex-direction: column;

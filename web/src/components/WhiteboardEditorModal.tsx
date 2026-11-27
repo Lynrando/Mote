@@ -42,8 +42,8 @@ export function WhiteboardEditorModal({
 }: WhiteboardEditorModalProps) {
   const { api, refreshWorkspace, markLocalWhiteboardWrite, pushToast } = useMote();
 
-  const [record, setRecord] = useState<WhiteboardRecord | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loadedScene, setLoadedScene] = useState<WhiteboardScene>(() => createEmptyScene());
+  const [loading, setLoading] = useState<boolean>(() => Boolean(whiteboardId));
   const [titleDraft, setTitleDraft] = useState(initialTitle ?? '');
   const [saveState, setSaveState] = useState<'saved' | 'saving'>('saved');
   const [historyStatus, setHistoryStatus] = useState({ canUndo: false, canRedo: false });
@@ -52,9 +52,22 @@ export function WhiteboardEditorModal({
   const canvasRef = useRef<WhiteboardCanvasHandle>(null);
   const exportRef = useRef<HTMLDivElement>(null);
   const pendingPatchRef = useRef<PatchWhiteboardInput | null>(null);
+  const pendingIdRef = useRef<string | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeIdRef = useRef<string | null>(whiteboardId);
   activeIdRef.current = whiteboardId;
+
+  // Keep parent callbacks & initialTitle in refs so parent re-renders NEVER reload or unmount WhiteboardCanvas
+  const initialTitleRef = useRef(initialTitle);
+  initialTitleRef.current = initialTitle;
+  const onTitleChangeRef = useRef(onTitleChange);
+  onTitleChangeRef.current = onTitleChange;
+  const onSavedRef = useRef(onSaved);
+  onSavedRef.current = onSaved;
+  const onOpenNoteRef = useRef(onOpenNote);
+  onOpenNoteRef.current = onOpenNote;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   const noteItems = useMemo<WhiteboardNoteItem[]>(() => {
     return workspace.liveNotes.map((n) => {
@@ -86,66 +99,91 @@ export function WhiteboardEditorModal({
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
-    const targetId = activeIdRef.current;
+    const targetId = pendingIdRef.current ?? activeIdRef.current;
     const patch = pendingPatchRef.current;
     if (!targetId || !patch) return;
     pendingPatchRef.current = null;
+    pendingIdRef.current = null;
 
     markLocalWhiteboardWrite(targetId);
     try {
       const updated = await api.patchWhiteboard(targetId, patch);
-      setRecord(updated);
-      setSaveState('saved');
-      onSaved?.(updated);
+      if (activeIdRef.current === targetId) {
+        setSaveState('saved');
+      }
+      onSavedRef.current?.(updated);
       void refreshWorkspace();
     } catch {
-      pendingPatchRef.current = { ...patch, ...(pendingPatchRef.current ?? {}) };
+      if (pendingIdRef.current === null || pendingIdRef.current === targetId) {
+        pendingIdRef.current = targetId;
+        pendingPatchRef.current = { ...patch, ...(pendingPatchRef.current ?? {}) };
+      }
     }
-  }, [api, markLocalWhiteboardWrite, onSaved, refreshWorkspace]);
+  }, [api, markLocalWhiteboardWrite, refreshWorkspace]);
+
+  const flushSaveRef = useRef(flushSave);
+  flushSaveRef.current = flushSave;
 
   const scheduleSave = useCallback(
     (patch: PatchWhiteboardInput) => {
+      const targetId = activeIdRef.current;
+      if (!targetId) return;
+      pendingIdRef.current = targetId;
       pendingPatchRef.current = { ...(pendingPatchRef.current ?? {}), ...patch };
       setSaveState('saving');
       if (saveTimerRef.current !== null) {
         clearTimeout(saveTimerRef.current);
       }
       saveTimerRef.current = setTimeout(() => {
-        void flushSave();
+        void flushSaveRef.current();
       }, MODAL_SAVE_DEBOUNCE_MS);
     },
-    [flushSave],
+    [],
   );
 
+  // Load scene strictly on whiteboardId mount/switch — never on parent re-render or autosave
   useEffect(() => {
     if (!whiteboardId) {
-      setRecord(null);
+      setLoadedScene(createEmptyScene());
+      setLoading(false);
       return;
     }
     let active = true;
     setLoading(true);
     setExportOpen(false);
-    setTitleDraft(initialTitle ?? '');
+    setTitleDraft(initialTitleRef.current ?? '');
     void api
       .getWhiteboard(whiteboardId)
       .then((wb) => {
         if (!active) return;
-        setRecord(wb);
-        setTitleDraft(wb.title || initialTitle || '未命名白板');
+        setLoadedScene(normalizeScene(wb.scene_json));
+        setTitleDraft(wb.title || initialTitleRef.current || '未命名白板');
         setSaveState('saved');
         setLoading(false);
       })
       .catch(() => {
         if (active) {
+          setLoadedScene(createEmptyScene());
           setLoading(false);
         }
       });
 
     return () => {
       active = false;
-      void flushSave();
+      void flushSaveRef.current();
     };
-  }, [api, whiteboardId, initialTitle, flushSave]);
+  }, [api, whiteboardId]);
+
+  // Flush pending edits on browser unload
+  useEffect(() => {
+    const onBeforeUnload = () => {
+      void flushSaveRef.current();
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, []);
 
   useEffect(() => {
     if (!exportOpen) return;
@@ -159,14 +197,11 @@ export function WhiteboardEditorModal({
   }, [exportOpen]);
 
   const handleClose = useCallback(async () => {
-    await flushSave();
-    onClose();
-  }, [flushSave, onClose]);
+    await flushSaveRef.current();
+    onCloseRef.current();
+  }, []);
 
-  const initialScene = useMemo(
-    () => (record ? normalizeScene(record.scene_json) : createEmptyScene()),
-    [record?.id],
-  );
+  const initialScene = loadedScene;
 
   const handleSceneChange = useCallback(
     (scene: WhiteboardScene) => {
@@ -203,10 +238,10 @@ export function WhiteboardEditorModal({
             onChange={(e) => {
               const next = e.target.value;
               setTitleDraft(next);
-              onTitleChange?.(next);
+              onTitleChangeRef.current?.(next);
               scheduleSave({ title: next });
             }}
-            onBlur={() => void flushSave()}
+            onBlur={() => void flushSaveRef.current()}
             placeholder="未命名白板"
             aria-label="内嵌白板标题"
             data-testid="embedded-wb-modal-title"
@@ -343,9 +378,9 @@ export function WhiteboardEditorModal({
             onOpenNote={
               onOpenNote
                 ? async (targetNoteId) => {
-                    await flushSave();
-                    onClose();
-                    onOpenNote(targetNoteId);
+                    await flushSaveRef.current();
+                    onCloseRef.current();
+                    onOpenNoteRef.current?.(targetNoteId);
                   }
                 : undefined
             }
