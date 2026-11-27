@@ -978,6 +978,7 @@ export function NoteCanvas({
                 }}
                 autoFocus={quickNoteMode || isBlankFreshNote}
                 readOnly={isDeleted}
+                disableMobileBar={isDesktop || quickNoteMode}
                 placeholder={quickNoteMode ? '想到就写… 自动保存' : '开始写作… 输入 / 插入块'}
               />
             ) : (

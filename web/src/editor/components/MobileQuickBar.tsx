@@ -24,13 +24,13 @@ interface MobileQuickBarProps {
   onSlashCommand?: (event: SlashCommandEvent) => void;
 }
 
-function isTouchOrNarrowViewport(): boolean {
-  if (typeof window === 'undefined') return false;
-  if (typeof window.matchMedia === 'function') {
-    const mq = window.matchMedia('(max-width: 768px), (pointer: coarse)');
-    if (mq.matches) return true;
-  }
-  return window.innerWidth <= 768;
+/**
+ * Only show the soft-keyboard quick bar on coarse-pointer touch devices
+ * so narrow desktop windows and Quick Note floating windows stay serene.
+ */
+function isTouchViewport(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  return window.matchMedia('(pointer: coarse)').matches;
 }
 
 export function MobileQuickBar({
@@ -41,7 +41,7 @@ export function MobileQuickBar({
   onPickImage,
   onSlashCommand,
 }: MobileQuickBarProps) {
-  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(isTouchOrNarrowViewport);
+  const [isTouchDevice, setIsTouchDevice] = useState<boolean>(isTouchViewport);
   const [bottomOffset, setBottomOffset] = useState<number>(0);
 
   const editorFlags = useEditorState({
@@ -70,7 +70,7 @@ export function MobileQuickBar({
     if (typeof window === 'undefined') return;
 
     const updateViewport = () => {
-      setIsMobileViewport(isTouchOrNarrowViewport());
+      setIsTouchDevice(isTouchViewport());
       const vv = window.visualViewport;
       if (vv) {
         const keyboardHeight = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
@@ -93,7 +93,7 @@ export function MobileQuickBar({
     };
   }, []);
 
-  if (!focused || readOnly || !isMobileViewport) {
+  if (!focused || readOnly || !isTouchDevice) {
     return null;
   }
 

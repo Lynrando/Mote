@@ -578,16 +578,35 @@ describe('Mote Quiet.md Desktop App', () => {
     expect(within(topbar).getByTestId('quicknote-new-btn')).toBeTruthy();
     expect(within(topbar).getByTestId('quicknote-done-btn')).toBeTruthy();
 
-    // Blank note was auto-created immediately
+    // Blank note was auto-created immediately and never shows MobileQuickBar on narrow desktop
     await waitFor(() => {
       expect(api.notes.size).toBe(1);
     });
+    expect(screen.queryByRole('toolbar', { name: '移动端快捷编辑栏' })).toBeNull();
 
     // Clicking 新建 creates another fresh quick note
     fireEvent.click(screen.getByTestId('quicknote-new-btn'));
     await waitFor(() => {
       expect(api.notes.size).toBe(2);
     });
+  });
+
+  it('derives first line as title and shows subsequent lines (not 空白纸页) on untitled multi-line paper cards', async () => {
+    const api = new MockMoteApi();
+    const untitled = await api.createNote({
+      title: '',
+      content: '这是一行无标题的随手记录\n第二行补充说明，无需填写标题也能优雅展示',
+    });
+
+    render(<App api={api} />);
+
+    const card = await screen.findByTestId(`note-paper-card-${untitled.id}`);
+    expect(card.textContent).toContain('这是一行无标题的随手记录');
+    expect(card.textContent).toContain('第二行补充说明');
+    expect(card.textContent).not.toContain('空白纸页');
+
+    const sidebarNote = await screen.findByTestId(`sidebar-note-${untitled.id}`);
+    expect(sidebarNote.textContent).toBe('这是一行无标题的随手记录');
   });
 
   it('enters true Focus Mode via Cmd+. (hiding sidebar and topbar) and exits via Esc', async () => {
