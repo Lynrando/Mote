@@ -45,10 +45,11 @@ type Options struct {
 	BlobService    *blob.Service
 	Broker         *events.Broker
 	SettingsStore  *config.DesktopSettingsStore
-	AppState       *state.AppState
-	MainView       func(c *ui.Context, app *state.AppState)
-	QuickNoteView  func(c *ui.Context, app *state.AppState, closeWin func())
-	OnShutdown     func()
+	AppState            *state.AppState
+	MainView            func(c *ui.Context)
+	QuickNoteView       func(c *ui.Context)
+	BindQuickNoteCloser func(closeWin func())
+	OnShutdown          func()
 }
 
 // BuildMainWindowOptions returns the canonical Quiet.md pure native GPU WindowOptions
@@ -432,12 +433,11 @@ func Run(opts Options) error {
 
 	mainViewFn := opts.MainView
 	if mainViewFn == nil {
-		mainViewFn = RenderDefaultMainView
+		mainViewFn = func(c *ui.Context) {
+			RenderDefaultMainView(c, appState)
+		}
 	}
 	quickNoteViewFn := opts.QuickNoteView
-	if quickNoteViewFn == nil {
-		quickNoteViewFn = RenderDefaultQuickNoteView
-	}
 
 	var shutdownOnce sync.Once
 	shutdown := func() {
@@ -479,7 +479,7 @@ func Run(opts Options) error {
 		}
 
 		w := mygo.NewWindow(BuildMainWindowOptions(ui.View(func(c *ui.Context) {
-			mainViewFn(c, appState)
+			mainViewFn(c)
 		})))
 		unsubInv := appState.AddInvalidateListener(func() {
 			if !w.IsDestroyed() {
@@ -523,12 +523,20 @@ func Run(opts Options) error {
 		}
 
 		var w *mygo.Window
+		closeWin := func() {
+			if w != nil && !w.IsDestroyed() {
+				w.Hide()
+			}
+		}
+		if opts.BindQuickNoteCloser != nil {
+			opts.BindQuickNoteCloser(closeWin)
+		}
 		w = mygo.NewWindow(BuildQuickNoteWindowOptions(ui.View(func(c *ui.Context) {
-			quickNoteViewFn(c, appState, func() {
-				if w != nil && !w.IsDestroyed() {
-					w.Hide()
-				}
-			})
+			if quickNoteViewFn != nil {
+				quickNoteViewFn(c)
+			} else {
+				RenderDefaultQuickNoteView(c, appState, closeWin)
+			}
 		})))
 		unsubInv := appState.AddInvalidateListener(func() {
 			if !w.IsDestroyed() {

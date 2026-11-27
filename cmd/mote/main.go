@@ -14,6 +14,8 @@ import (
 	"github.com/Lynrando/Mote/internal/cli"
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/desktop"
+	"github.com/Lynrando/Mote/internal/nativeui/shell"
+	"github.com/Lynrando/Mote/internal/nativeui/state"
 	"github.com/Lynrando/Mote/internal/server"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
@@ -277,17 +279,39 @@ func runDesktop(args []string) error {
 		}
 	}
 
-	// 3. Launch pure native MyGo GPU desktop shell (must run on main goroutine).
-	return desktop.Run(desktop.Options{
+	// 3. Build pure-native Quiet.md AppState + GPU Desktop Shell (MainView + QuickNoteView).
+	appState := state.New(state.Deps{
 		DataDir:        cfg.DataDir,
-		BaseURL:        baseURL,
-		ExternalSSEURL: externalSSEURL,
-		Version:        version,
-		Logger:         logger,
 		NoteOps:        stack.noteOps,
 		BlobService:    stack.blobSvc,
 		Broker:         stack.broker,
-		SettingsStore:  stack.desktopSettings,
-		OnShutdown:     onShutdown,
+		Settings:       stack.desktopSettings,
+		ExternalSSEURL: externalSSEURL,
+		Logger:         logger,
+	})
+	nativeApp := shell.NewApp(appState)
+
+	// 4. Launch pure native MyGo GPU desktop shell (must run on main goroutine).
+	return desktop.Run(desktop.Options{
+		DataDir:             cfg.DataDir,
+		BaseURL:             baseURL,
+		ExternalSSEURL:      externalSSEURL,
+		Version:             version,
+		Logger:              logger,
+		NoteOps:             stack.noteOps,
+		BlobService:         stack.blobSvc,
+		Broker:              stack.broker,
+		SettingsStore:       stack.desktopSettings,
+		AppState:            appState,
+		MainView:            nativeApp.MainView,
+		QuickNoteView:       nativeApp.QuickNoteView,
+		BindQuickNoteCloser: nativeApp.SetQuickNoteCloser,
+		OnShutdown: func() {
+			nativeApp.Close()
+			appState.Close()
+			if onShutdown != nil {
+				onShutdown()
+			}
+		},
 	})
 }
