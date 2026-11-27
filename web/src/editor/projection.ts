@@ -9,6 +9,18 @@ export function normalizeSha256(value: unknown): string {
   return SHA256_RE.test(trimmed) ? trimmed.toLowerCase() : '';
 }
 
+function extractInlineText(node: PMNode): string {
+  return node.textBetween(0, node.content.size, '\n', (leafNode) => {
+    if (leafNode.type.name === 'inlineMath') {
+      return typeof leafNode.attrs.latex === 'string' ? leafNode.attrs.latex.trim() : '';
+    }
+    if (leafNode.type.name === 'hardBreak') {
+      return '\n';
+    }
+    return '';
+  });
+}
+
 function collectBlockText(node: PMNode, lines: string[]): void {
   const type = node.type.name;
 
@@ -24,6 +36,12 @@ function collectBlockText(node: PMNode, lines: string[]): void {
     return;
   }
 
+  if (type === 'blockMath') {
+    const latex = typeof node.attrs.latex === 'string' ? node.attrs.latex.trim() : '';
+    if (latex) lines.push(latex);
+    return;
+  }
+
   if (type === 'horizontalRule') {
     return;
   }
@@ -32,7 +50,7 @@ function collectBlockText(node: PMNode, lines: string[]): void {
     node.forEach((row) => {
       const cells: string[] = [];
       row.forEach((cell) => {
-        const text = cell.textContent.replace(/\s+/g, ' ').trim();
+        const text = extractInlineText(cell).replace(/\s+/g, ' ').trim();
         if (text) cells.push(text);
       });
       if (cells.length > 0) {
@@ -43,7 +61,7 @@ function collectBlockText(node: PMNode, lines: string[]): void {
   }
 
   if (node.isTextblock) {
-    const text = node.textBetween(0, node.content.size, '\n', '\n').trimEnd();
+    const text = extractInlineText(node).trimEnd();
     if (text.trim().length > 0) {
       lines.push(text);
     }
@@ -58,6 +76,8 @@ function collectBlockText(node: PMNode, lines: string[]): void {
 /**
  * Extracts `plain_text`, `excerpt`, `cover_blob_hash` (first `moteImage`),
  * and deduplicated `blob_hashes` (`moteImage` + `moteAttachment`) from a ProseMirror document.
+ * Recursively handles headings (H1-H4), toggleHeading/toggleBlock, inlineMath/blockMath,
+ * codeBlock (including mermaid), callout, tables, lists, and media blocks.
  */
 export function extractEditorProjection(doc: PMNode): EditorProjectionUpdate {
   const lines: string[] = [];

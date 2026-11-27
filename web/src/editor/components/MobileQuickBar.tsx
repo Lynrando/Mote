@@ -53,7 +53,9 @@ export function MobileQuickBar({
           ? 2
           : ed.isActive('heading', { level: 3 })
             ? 3
-            : 0,
+            : ed.isActive('heading', { level: 4 })
+              ? 4
+              : 0,
       taskList: ed.isActive('taskList'),
       bulletList: ed.isActive('bulletList'),
       canSink:
@@ -105,6 +107,8 @@ export function MobileQuickBar({
       editor.chain().focus().setHeading({ level: 2 }).run();
     } else if (next === 2) {
       editor.chain().focus().setHeading({ level: 3 }).run();
+    } else if (next === 3) {
+      editor.chain().focus().setHeading({ level: 4 }).run();
     } else {
       editor.chain().focus().setParagraph().run();
     }

@@ -1,11 +1,25 @@
+import { createRef } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { JSONContent } from '@tiptap/react';
+import Color from '@tiptap/extension-color';
+import Highlight from '@tiptap/extension-highlight';
+import { TextStyle } from '@tiptap/extension-text-style';
+import { Editor, EditorContent, type JSONContent } from '@tiptap/react';
+import StarterKit from '@tiptap/starter-kit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NoteEditor } from './NoteEditor';
-import { normalizeCodeLanguage } from './extensions/codeBlock';
+import { EditorBubbleMenu } from './components/EditorBubbleMenu';
+import { SlashMenuList, type SlashMenuListHandle } from './components/SlashMenu';
+import { CODE_LANGUAGES, normalizeCodeLanguage } from './extensions/codeBlock';
+import { createMathExtensions, isValidInlineMathCandidate, renderKatexHtml } from './extensions/math';
 import { buildSlashMenuItems, filterSlashMenuItems } from './extensions/slashCommand';
+import { createToggleExtensions } from './extensions/toggleHeading';
 import { docToMarkdown } from './markdown';
-import type { EditorContentChange, UploadedBlobInfo } from './types';
+import {
+  HIGHLIGHT_SWATCHES,
+  TEXT_COLOR_SWATCHES,
+  type EditorContentChange,
+  type UploadedBlobInfo,
+} from './types';
 
 const HASH_IMG_1 = 'a'.repeat(64);
 const HASH_IMG_2 = 'b'.repeat(64);
@@ -521,5 +535,563 @@ describe('NoteEditor (Native Tiptap ProseMirror JSON)', () => {
       Object.defineProperty(window, 'matchMedia', { configurable: true, value: origMatchMedia });
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth });
     }
+  });
+
+  it('supports H4 headings, projection extraction, and Markdown serialization', () => {
+    const h4Doc: JSONContent = {
+      type: 'doc',
+      content: [
+        { type: 'heading', attrs: { level: 4 }, content: [{ type: 'text', text: '四级紧凑标题' }] },
+        { type: 'paragraph', content: [{ type: 'text', text: '正文补充说明' }] },
+      ],
+    };
+
+    const { container } = render(<NoteEditor noteId="note-h4-1" initialContent={h4Doc} />);
+    const h4 = container.querySelector('.mote-prosemirror h4');
+    expect(h4).not.toBeNull();
+    expect(h4?.textContent).toBe('四级紧凑标题');
+
+    const md = docToMarkdown(h4Doc);
+    expect(md).toBe('#### 四级紧凑标题\n\n正文补充说明');
+  });
+
+  it('renders Toggle Heading (H1-H4) and Toggle Block with expand/collapse, Enter auto-expand, Backspace degrade, and nested content', async () => {
+    const changes: EditorContentChange[] = [];
+    const toggleDoc: JSONContent = {
+      type: 'doc',
+      content: [
+        {
+          type: 'toggleHeading',
+          attrs: { level: 2, open: true },
+          content: [
+            {
+              type: 'toggleHeadingSummary',
+              content: [{ type: 'text', text: '议程与讨论' }],
+            },
+            {
+              type: 'toggleHeadingContent',
+              content: [
+                { type: 'paragraph', content: [{ type: 'text', text: '核心议题一' }] },
+                {
+                  type: 'toggleHeading',
+                  attrs: { level: 4, open: false },
+                  content: [
+                    {
+                      type: 'toggleHeadingSummary',
+                      content: [{ type: 'text', text: '嵌套四级折叠' }],
+                    },
+                    {
+                      type: 'toggleHeadingContent',
+                      content: [{ type: 'paragraph', content: [{ type: 'text', text: '深层细节' }] }],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          type: 'toggleBlock',
+          attrs: { open: false },
+          content: [
+            { type: 'toggleHeadingSummary', content: [{ type: 'text', text: '普通折叠列表' }] },
+            {
+              type: 'toggleHeadingContent',
+              content: [{ type: 'paragraph', content: [{ type: 'text', text: '隐藏列表项' }] }],
+            },
+          ],
+        },
+      ],
+    };
+
+    const { container } = render(
+      <NoteEditor
+        noteId="note-toggle-1"
+        initialContent={toggleDoc}
+        onContentChange={(c) => changes.push(c)}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-type="toggleHeading"][data-level="2"]')).not.toBeNull();
+      expect(container.querySelector('[data-type="toggleHeading"][data-level="4"]')).not.toBeNull();
+      expect(container.querySelector('[data-type="toggleBlock"]')).not.toBeNull();
+    });
+
+    // Click top-level Toggle H2 trigger to collapse it
+    const collapseBtn = screen.getByRole('button', { name: '折叠内容' });
+    expect(collapseBtn.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(collapseBtn);
+
+    await waitFor(() => {
+      const h2Toggle = container.querySelector('[data-type="toggleHeading"][data-level="2"]');
+      expect(h2Toggle?.getAttribute('data-open')).toBe('false');
+      expect(h2Toggle?.classList.contains('is-collapsed')).toBe(true);
+    });
+
+    // Verify change emitted with open: false and projection includes all nested text
+    await waitFor(() => {
+      const latest = changes[changes.length - 1];
+      expect(latest).toBeDefined();
+      expect(latest?.plain_text).toContain('议程与讨论');
+      expect(latest?.plain_text).toContain('核心议题一');
+      expect(latest?.plain_text).toContain('嵌套四级折叠');
+      expect(latest?.plain_text).toContain('深层细节');
+      expect(latest?.plain_text).toContain('普通折叠列表');
+      const firstToggle = latest?.content_json.content?.[0];
+      expect(firstToggle?.type).toBe('toggleHeading');
+      expect(firstToggle?.attrs?.open).toBe(false);
+    });
+
+    // Markdown serialization outputs <details><summary> cleanly without losing nested content
+    const md = docToMarkdown(toggleDoc);
+    expect(md).toContain('<details open>\n<summary>## 议程与讨论</summary>');
+    expect(md).toContain('<details>\n<summary>#### 嵌套四级折叠</summary>');
+    expect(md).toContain('<details>\n<summary>普通折叠列表</summary>');
+    expect(md).toContain('深层细节');
+    expect(md).toContain('隐藏列表项');
+
+    // Test Enter at end of collapsed summary auto-expands, and Backspace on empty summary degrades to paragraph
+    const emptyToggleDoc: JSONContent = {
+      type: 'doc',
+      content: [
+        {
+          type: 'toggleHeading',
+          attrs: { level: 3, open: false },
+          content: [
+            { type: 'toggleHeadingSummary' },
+            {
+              type: 'toggleHeadingContent',
+              content: [{ type: 'paragraph' }],
+            },
+          ],
+        },
+      ],
+    };
+
+    const degradeView = render(
+      <NoteEditor noteId="note-toggle-kb" initialContent={emptyToggleDoc} />,
+    );
+    await waitFor(() => {
+      expect(degradeView.container.querySelector('[data-type="toggleHeading"]')).not.toBeNull();
+    });
+
+    const pm = degradeView.container.querySelector<HTMLElement>('.mote-prosemirror')!;
+    // Enter at summary auto-expands the collapsed toggle
+    act(() => {
+      fireEvent.keyDown(pm, { key: 'Enter' });
+    });
+    await waitFor(() => {
+      expect(
+        degradeView.container
+          .querySelector('[data-type="toggleHeading"]')
+          ?.getAttribute('data-open'),
+      ).toBe('true');
+    });
+
+    // Fresh empty toggle: Backspace at offset 0 of empty summary degrades cleanly into a paragraph
+    degradeView.unmount();
+    const backspaceView = render(
+      <NoteEditor noteId="note-toggle-bs" initialContent={emptyToggleDoc} />,
+    );
+    await waitFor(() => {
+      expect(backspaceView.container.querySelector('[data-type="toggleHeading"]')).not.toBeNull();
+    });
+    const pmBs = backspaceView.container.querySelector<HTMLElement>('.mote-prosemirror')!;
+    act(() => {
+      fireEvent.keyDown(pmBs, { key: 'Backspace' });
+    });
+    await waitFor(() => {
+      expect(backspaceView.container.querySelector('[data-type="toggleHeading"]')).toBeNull();
+      expect(backspaceView.container.querySelector('.mote-prosemirror > p')).not.toBeNull();
+    });
+  });
+
+  it('renders Inline Math and Block Math offline via KaTeX, supports floating popover & block edit mode, and guards currency', async () => {
+    // Currency & whitespace candidate guard
+    expect(isValidInlineMathCandidate('E=mc^2')).toBe(true);
+    expect(isValidInlineMathCandidate('\\alpha + \\beta')).toBe(true);
+    expect(isValidInlineMathCandidate('1+1')).toBe(true);
+    expect(isValidInlineMathCandidate('100')).toBe(false);
+    expect(isValidInlineMathCandidate('12.50')).toBe(false);
+    expect(isValidInlineMathCandidate('100 to ')).toBe(false);
+    expect(isValidInlineMathCandidate(' x')).toBe(false);
+    expect(isValidInlineMathCandidate('x ')).toBe(false);
+
+    // Offline KaTeX render & graceful syntax error
+    const okKatex = renderKatexHtml('E = mc^2', false);
+    expect(okKatex.error).toBeNull();
+    expect(okKatex.html).toContain('katex');
+
+    const badKatex = renderKatexHtml('\\frac{1}', false);
+    expect(badKatex.error).not.toBeNull();
+    expect(badKatex.html).toBe('');
+
+    const changes: EditorContentChange[] = [];
+    const mathDoc: JSONContent = {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'text', text: '质能方程 ' },
+            { type: 'inlineMath', attrs: { latex: 'E=mc^2' } },
+            { type: 'text', text: ' 很经典。' },
+          ],
+        },
+        {
+          type: 'blockMath',
+          attrs: { latex: '\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}' },
+        },
+      ],
+    };
+
+    const { container } = render(
+      <NoteEditor
+        noteId="note-math-1"
+        initialContent={mathDoc}
+        onContentChange={(c) => changes.push(c)}
+      />,
+    );
+
+    // Both inline & block KaTeX rendered locally
+    await waitFor(() => {
+      expect(container.querySelector('.mote-inline-math .katex')).not.toBeNull();
+      expect(container.querySelector('.mote-block-math .katex')).not.toBeNull();
+    });
+
+    // Click inline math to open floating KaTeX edit popover
+    fireEvent.click(container.querySelector<HTMLElement>('.mote-inline-math')!);
+    const inlineInput = await screen.findByLabelText('行内公式 LaTeX 源码');
+    expect((inlineInput as HTMLInputElement).value).toBe('E=mc^2');
+
+    // Invalid LaTeX shows live syntax error hint without crashing
+    fireEvent.change(inlineInput, { target: { value: '\\frac{1}' } });
+    expect(await screen.findByRole('alert')).toBeTruthy();
+
+    // Update to valid LaTeX and confirm with Enter
+    fireEvent.change(inlineInput, { target: { value: 'a^2 + b^2 = c^2' } });
+    fireEvent.keyDown(inlineInput, { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: '编辑行内公式' })).toBeNull();
+      expect(
+        container.querySelector('.mote-inline-math')?.getAttribute('data-latex'),
+      ).toBe('a^2 + b^2 = c^2');
+    });
+
+    // Click block math to enter monospace source + live KaTeX preview mode
+    fireEvent.click(container.querySelector<HTMLElement>('.mote-block-math-display')!);
+    const blockTextarea = await screen.findByLabelText('块级公式 LaTeX 源码');
+    fireEvent.change(blockTextarea, { target: { value: '\\int_0^1 x\\,dx = \\frac{1}{2}' } });
+    fireEvent.keyDown(blockTextarea, { key: 'Enter', metaKey: true });
+
+    await waitFor(() => {
+      expect(screen.queryByLabelText('块级公式 LaTeX 源码')).toBeNull();
+      expect(
+        container.querySelector('.mote-block-math')?.getAttribute('data-latex'),
+      ).toBe('\\int_0^1 x\\,dx = \\frac{1}{2}');
+    });
+
+    // Projection includes both inlineMath & blockMath latex
+    await waitFor(() => {
+      const latest = changes[changes.length - 1];
+      expect(latest?.plain_text).toContain('a^2 + b^2 = c^2');
+      expect(latest?.plain_text).toContain('\\int_0^1 x\\,dx = \\frac{1}{2}');
+    });
+
+    // Markdown outputs $...$ and $$\n...\n$$
+    const md = docToMarkdown(mathDoc);
+    expect(md).toContain('质能方程 $E=mc^2$ 很经典。');
+    expect(md).toContain('$$\n\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}\n$$');
+  });
+
+  it('supports TextStyle + Color marks and dual-zone Color/Highlight palette constants', () => {
+    expect(TEXT_COLOR_SWATCHES).toHaveLength(9);
+    expect(HIGHLIGHT_SWATCHES).toHaveLength(6);
+
+    const coloredDoc: JSONContent = {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            {
+              type: 'text',
+              text: '朱红重点',
+              marks: [{ type: 'textStyle', attrs: { color: '#d44c47' } }],
+            },
+            { type: 'text', text: ' 与 ' },
+            {
+              type: 'text',
+              text: '柔和黄高亮',
+              marks: [{ type: 'highlight', attrs: { color: '#fef08a' } }],
+            },
+          ],
+        },
+      ],
+    };
+
+    const { container } = render(
+      <NoteEditor noteId="note-color-1" initialContent={coloredDoc} />,
+    );
+
+    const coloredSpan = container.querySelector<HTMLElement>('.mote-prosemirror span[style]');
+    expect(coloredSpan).not.toBeNull();
+    expect(coloredSpan?.textContent).toBe('朱红重点');
+    expect(coloredSpan?.style.color).toBeTruthy();
+
+    const highlightedMark = container.querySelector<HTMLElement>('.mote-prosemirror mark');
+    expect(highlightedMark?.textContent).toBe('柔和黄高亮');
+
+    // TextStyle color mark safely passes through docToMarkdown without corrupting Markdown
+    const md = docToMarkdown(coloredDoc);
+    expect(md).toBe('朱红重点 与 ==柔和黄高亮==');
+  });
+
+  it('supports Mermaid code blocks with [预览 | 分栏 | 代码] mode switching and graceful jsdom fallback', async () => {
+    expect(CODE_LANGUAGES.some((l) => l.value === 'mermaid' && l.label === 'Mermaid')).toBe(true);
+    expect(normalizeCodeLanguage('mermaid')).toBe('mermaid');
+    expect(normalizeCodeLanguage('mmd')).toBe('mermaid');
+
+    const mermaidDoc: JSONContent = {
+      type: 'doc',
+      content: [
+        {
+          type: 'codeBlock',
+          attrs: { language: 'mermaid' },
+          content: [{ type: 'text', text: 'graph LR\n  A[想法] --> B[落笔]' }],
+        },
+      ],
+    };
+
+    const { container } = render(
+      <NoteEditor noteId="note-mermaid-1" initialContent={mermaidDoc} />,
+    );
+
+    // Non-empty Mermaid codeBlock defaults to 'preview' mode
+    await waitFor(() => {
+      const block = container.querySelector('.mote-code-block--mermaid');
+      expect(block).not.toBeNull();
+      expect(block?.getAttribute('data-mermaid-mode')).toBe('preview');
+    });
+
+    // Code pane is hidden in preview mode, preview pane is visible
+    expect(container.querySelector('.mote-code-pre')?.classList.contains('is-hidden')).toBe(true);
+    expect(screen.getByTestId('mermaid-preview-pane')).toBeTruthy();
+
+    // Switch to '分栏' (split) mode -> both code and preview visible
+    fireEvent.click(screen.getByRole('tab', { name: '分栏' }));
+    await waitFor(() => {
+      expect(
+        container.querySelector('.mote-code-block--mermaid')?.getAttribute('data-mermaid-mode'),
+      ).toBe('split');
+      expect(container.querySelector('.mote-code-pre')?.classList.contains('is-hidden')).toBe(
+        false,
+      );
+      expect(screen.getByTestId('mermaid-preview-pane')).toBeTruthy();
+    });
+
+    // Switch to '代码' (code) mode -> preview pane hidden, code visible
+    fireEvent.click(screen.getByRole('tab', { name: '代码' }));
+    await waitFor(() => {
+      expect(
+        container.querySelector('.mote-code-block--mermaid')?.getAttribute('data-mermaid-mode'),
+      ).toBe('code');
+      expect(screen.queryByTestId('mermaid-preview-pane')).toBeNull();
+    });
+
+    // Markdown keeps ```mermaid fence
+    expect(docToMarkdown(mermaidDoc)).toBe('```mermaid\ngraph LR\n  A[想法] --> B[落笔]\n```');
+  });
+
+  it('provides Notion-grade grouped Slash Menu with Chinese/English/Pinyin search, templates, and keyboard navigation', () => {
+    const onApplyTemplate = vi.fn();
+    const items = buildSlashMenuItems({
+      getNoteId: () => 'note-slash-upgraded',
+      getOnSlashCommand: () => undefined,
+      getOnPickFile: () => undefined,
+      getTemplates: () => [
+        { id: 'tpl-1', name: '会议纪要', icon: '📝', description: '含议程与待办' },
+      ],
+      getOnApplyTemplate: () => onApplyTemplate,
+    });
+
+    // Verify all 5 required groups exist
+    const groups = Array.from(new Set(items.map((i) => i.group)));
+    expect(groups).toEqual(['基础块', '折叠标题', '公式与图表', '媒体与高级', '操作']);
+
+    // Verify fuzzy & pinyin search coverage for all new features
+    expect(filterSlashMenuItems(items, 'h4')[0]?.id).toBe('heading4');
+    expect(filterSlashMenuItems(items, 'th1')[0]?.id).toBe('toggleHeading1');
+    expect(filterSlashMenuItems(items, 'th2')[0]?.id).toBe('toggleHeading2');
+    expect(filterSlashMenuItems(items, 'th3')[0]?.id).toBe('toggleHeading3');
+    expect(filterSlashMenuItems(items, 'th4')[0]?.id).toBe('toggleHeading4');
+    expect(filterSlashMenuItems(items, 'toggle')[0]?.id).toBe('toggleBlock');
+    expect(filterSlashMenuItems(items, 'zdbt')[0]?.id).toBe('toggleHeading1');
+    expect(filterSlashMenuItems(items, 'gs')[0]?.id).toBe('inlineMath');
+    expect(filterSlashMenuItems(items, 'kjs')[0]?.id).toBe('blockMath');
+    expect(filterSlashMenuItems(items, 'latex')[0]?.id).toBe('inlineMath');
+    expect(filterSlashMenuItems(items, 'mermaid')[0]?.id).toBe('mermaid');
+    expect(filterSlashMenuItems(items, 'lct')[0]?.id).toBe('mermaid');
+    expect(filterSlashMenuItems(items, 'dm')[0]?.id).toBe('codeBlock');
+    expect(filterSlashMenuItems(items, 'bg')[0]?.id).toBe('table');
+    expect(filterSlashMenuItems(items, 'ts')[0]?.id).toBe('callout');
+    expect(filterSlashMenuItems(items, 'mb')[0]?.id).toBe('template:tpl-1');
+
+    // Verify shortcut hints
+    expect(items.find((i) => i.id === 'heading4')?.shortcut).toBe('####');
+    expect(items.find((i) => i.id === 'toggleHeading1')?.shortcut).toBe('>#');
+    expect(items.find((i) => i.id === 'blockMath')?.shortcut).toBe('$$');
+
+    // Test interactive SlashMenuList keyboard navigation (ArrowDown / Tab / Enter + IME guard)
+    const menuRef = createRef<SlashMenuListHandle>();
+    const onCommand = vi.fn();
+    const subset = items.slice(0, 4);
+    const { container } = render(
+      <SlashMenuList ref={menuRef} items={subset} command={onCommand} query="" />,
+    );
+
+    // IME composing keydown is ignored
+    const composingEvt = new KeyboardEvent('keydown', { key: 'Enter', isComposing: true });
+    expect(menuRef.current?.onKeyDown(composingEvt)).toBe(false);
+    expect(onCommand).not.toHaveBeenCalled();
+
+    // Tab advances selection from index 0 to index 1
+    act(() => {
+      menuRef.current?.onKeyDown(new KeyboardEvent('keydown', { key: 'Tab' }));
+    });
+    const activeOption = container.querySelector('[data-active="true"]');
+    expect(activeOption?.getAttribute('data-slash-id')).toBe(subset[1]?.id);
+
+    // Enter invokes command for selected item
+    act(() => {
+      menuRef.current?.onKeyDown(new KeyboardEvent('keydown', { key: 'Enter' }));
+    });
+    expect(onCommand).toHaveBeenCalledWith(subset[1]);
+  });
+
+  it('triggers Markdown input rules for H4 (#### ), Toggle H1-H4 (># .. >#### ), inline math ($...$ excluding $100$), block math ($$ + Enter), and BubbleMenu color/math actions', async () => {
+    const typeChar = (ed: Editor, ch: string) => {
+      const { from, to } = ed.state.selection;
+      let handled = false;
+      ed.view.someProp('handleTextInput', (fn) => {
+        if (fn(ed.view, from, to, ch, () => ed.state.tr.insertText(ch, from, to))) {
+          handled = true;
+          return true;
+        }
+        return false;
+      });
+      if (!handled) {
+        ed.view.dispatch(ed.state.tr.insertText(ch, from, to));
+      }
+    };
+
+    const ed = new Editor({
+      extensions: [
+        StarterKit.configure({ heading: { levels: [1, 2, 3, 4] } }),
+        TextStyle,
+        Color,
+        Highlight.configure({ multicolor: true }),
+        ...createToggleExtensions(),
+        ...createMathExtensions(),
+      ],
+      content: { type: 'doc', content: [{ type: 'paragraph' }] },
+    });
+
+    try {
+      // 1) #### + space -> Heading 4
+      for (const ch of '#### ') typeChar(ed, ch);
+      expect(ed.getJSON().content?.[0]?.type).toBe('heading');
+      expect(ed.getJSON().content?.[0]?.attrs?.level).toBe(4);
+
+      // 2) ># .. >#### + space -> Toggle Heading 1..4
+      for (const level of [1, 2, 3, 4] as const) {
+        ed.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }] });
+        ed.commands.focus('end');
+        for (const ch of `>${'#'.repeat(level)} `) typeChar(ed, ch);
+        const first = ed.getJSON().content?.[0];
+        expect(first?.type).toBe('toggleHeading');
+        expect(first?.attrs?.level).toBe(level);
+        expect(first?.attrs?.open).toBe(true);
+      }
+
+      // 3) $E=mc^2$ -> inlineMath, while $100$ remains plain text
+      ed.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }] });
+      ed.commands.focus('end');
+      for (const ch of '公式 $E=mc^2$') typeChar(ed, ch);
+      const inlineNodes = (ed.getJSON().content?.[0]?.content ?? []) as JSONContent[];
+      expect(
+        inlineNodes.some((n) => n.type === 'inlineMath' && n.attrs?.latex === 'E=mc^2'),
+      ).toBe(true);
+
+      ed.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }] });
+      ed.commands.focus('end');
+      for (const ch of '价格 $100$') typeChar(ed, ch);
+      const currencyNodes = ed.getJSON().content?.[0]?.content ?? [];
+      expect(currencyNodes.some((n) => n.type === 'inlineMath')).toBe(false);
+
+      // 4) $$ + space -> blockMath
+      ed.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }] });
+      ed.commands.focus('end');
+      for (const ch of '$$ ') typeChar(ed, ch);
+      expect(ed.getJSON().content?.[0]?.type).toBe('blockMath');
+
+      // 5) BubbleMenu A▾ Color & Highlight popover + ∑ convert to inlineMath
+      ed.commands.setContent({
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'x^2+y^2' }] }],
+      });
+
+      render(
+        <div>
+          <EditorBubbleMenu editor={ed} />
+          <EditorContent editor={ed} />
+        </div>,
+      );
+
+      act(() => {
+        ed.chain().focus().setTextSelection({ from: 1, to: 8 }).run();
+      });
+
+      const colorBtn = await screen.findByRole('button', {
+        name: '文字颜色与高亮',
+        hidden: true,
+      });
+      fireEvent.click(colorBtn);
+      fireEvent.click(screen.getByRole('button', { name: '文字颜色 朱红', hidden: true }));
+      expect(ed.getAttributes('textStyle').color).toBe('#d44c47');
+
+      fireEvent.click(colorBtn);
+      fireEvent.click(screen.getByRole('button', { name: '背景高亮 柔和黄', hidden: true }));
+      expect(ed.getAttributes('highlight').color).toBe('#fef08a');
+
+      fireEvent.click(screen.getByRole('button', { name: '转为行内公式', hidden: true }));
+      const afterMath = (ed.getJSON().content?.[0]?.content ?? []) as JSONContent[];
+      expect(
+        afterMath.some((n) => n.type === 'inlineMath' && n.attrs?.latex === 'x^2+y^2'),
+      ).toBe(true);
+    } finally {
+      ed.destroy();
+    }
+
+    // 6) $$ + Enter inside mounted NoteEditor converts paragraph into blockMath in edit mode
+    const { container } = render(
+      <NoteEditor
+        noteId="note-blockmath-enter"
+        initialContent={{
+          type: 'doc',
+          content: [{ type: 'paragraph', content: [{ type: 'text', text: '$$' }] }],
+        }}
+      />,
+    );
+    const pm = container.querySelector<HTMLElement>('.mote-prosemirror')!;
+    act(() => {
+      fireEvent.keyDown(pm, { key: 'Enter' });
+    });
+    await waitFor(() => {
+      expect(container.querySelector('[data-type="blockMath"]')).not.toBeNull();
+      expect(screen.getByLabelText('块级公式 LaTeX 源码')).toBeTruthy();
+    });
   });
 });

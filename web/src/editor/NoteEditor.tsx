@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Color from '@tiptap/extension-color';
 import Highlight from '@tiptap/extension-highlight';
 import Link from '@tiptap/extension-link';
 import Placeholder from '@tiptap/extension-placeholder';
 import TaskItem from '@tiptap/extension-task-item';
 import TaskList from '@tiptap/extension-task-list';
+import { TextStyle } from '@tiptap/extension-text-style';
 import Underline from '@tiptap/extension-underline';
 import { EditorContent, useEditor, type JSONContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
+import 'katex/dist/katex.min.css';
 import { EditorBubbleMenu } from './components/EditorBubbleMenu';
 import { ImageLightbox, type LightboxState } from './components/ImageLightbox';
 import { MobileQuickBar } from './components/MobileQuickBar';
@@ -15,11 +18,13 @@ import { TableToolbar } from './components/TableToolbar';
 import { Callout } from './extensions/callout';
 import { MoteCodeBlock } from './extensions/codeBlock';
 import { MoteImeGuard, getImeGuardStorage, isEditorComposing } from './extensions/imeGuard';
+import { createMathExtensions } from './extensions/math';
 import { MediaPasteDrop, uploadAndInsertFiles } from './extensions/mediaPasteDrop';
 import { MoteAttachment } from './extensions/moteAttachment';
 import { MoteImage } from './extensions/moteImage';
 import { createMoteTableExtensions } from './extensions/moteTable';
 import { SlashCommand } from './extensions/slashCommand';
+import { createToggleExtensions } from './extensions/toggleHeading';
 import { extractEditorProjection } from './projection';
 import type { EditorContentChange, NoteEditorProps } from './types';
 import './editor.css';
@@ -54,6 +59,8 @@ export function NoteEditor({
   placeholder = '开始写作… 输入 / 插入块',
   className = '',
   onSlashCommand,
+  templates,
+  onApplyTemplate,
   onSubmitShortcut,
   onEscape,
   onFocusChange,
@@ -77,6 +84,8 @@ export function NoteEditor({
     compact,
     readOnly,
     onSlashCommand,
+    templates,
+    onApplyTemplate,
     onSubmitShortcut,
     onEscape,
     onFocusChange,
@@ -91,6 +100,8 @@ export function NoteEditor({
     compact,
     readOnly,
     onSlashCommand,
+    templates,
+    onApplyTemplate,
     onSubmitShortcut,
     onEscape,
     onFocusChange,
@@ -181,13 +192,15 @@ export function NoteEditor({
         link: false,
         underline: false,
         heading: {
-          levels: [1, 2, 3],
+          levels: [1, 2, 3, 4],
         },
         dropcursor: {
           width: 2,
           color: 'var(--mote-ed-accent, #336df4)',
         },
       }),
+      TextStyle,
+      Color,
       Underline,
       Link.configure({
         openOnClick: false,
@@ -213,6 +226,8 @@ export function NoteEditor({
           class: 'mote-task-item',
         },
       }),
+      ...createToggleExtensions(),
+      ...createMathExtensions(),
       Callout,
       MoteCodeBlock,
       ...createMoteTableExtensions(),
@@ -224,14 +239,31 @@ export function NoteEditor({
         getResolveBlobUrl: () => propsRef.current.resolveBlobUrl,
       }),
       Placeholder.configure({
-        placeholder: ({ node, editor: ed }) => {
-          if (ed.isEmpty) return placeholder;
+        placeholder: ({ node, pos, editor: ed }) => {
+          if (ed.isEmpty && pos === 0) return placeholder;
           if (node.type.name === 'heading') {
             return `标题 ${String(node.attrs.level ?? '')}`;
           }
-          return compact ? '' : "输入 '/' 插入块…";
+          if (node.type.name === 'toggleHeadingSummary') {
+            const $pos = ed.state.doc.resolve(pos);
+            const parent = $pos.parent;
+            if (parent.type.name === 'toggleHeading') {
+              return `折叠标题 ${String(parent.attrs.level ?? '')}`;
+            }
+            return '折叠列表';
+          }
+          if (node.type.name === 'paragraph') {
+            const $pos = ed.state.doc.resolve(pos);
+            if ($pos.depth === 0) {
+              return compact ? '' : "输入 '/' 插入块…";
+            }
+            if ($pos.parent.type.name === 'toggleHeadingContent' && $pos.parent.childCount === 1) {
+              return '输入折叠内容…';
+            }
+          }
+          return '';
         },
-        includeChildren: false,
+        includeChildren: true,
       }),
       MoteImeGuard.configure({
         getOnComposingChange: () => (composing) => {
@@ -261,6 +293,8 @@ export function NoteEditor({
         getNoteId: () => propsRef.current.noteId,
         getOnSlashCommand: () => propsRef.current.onSlashCommand,
         getOnPickFile: () => handlePickFile,
+        getTemplates: () => propsRef.current.templates,
+        getOnApplyTemplate: () => propsRef.current.onApplyTemplate,
       }),
     ],
     [placeholder, compact, handlePickFile, showNotice, scheduleEmit, applyExternalDocSafely],
