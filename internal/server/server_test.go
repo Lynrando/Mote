@@ -74,7 +74,19 @@ func setupTestServer(t *testing.T) (*server.Server, *httptest.Server) {
 func TestHealthzMetaWorkspaceAndFullRESTFlow(t *testing.T) {
 	_, ts := setupTestServer(t)
 
-	// 1. /healthz
+	// 1. / returns concise JSON service info (no embedded HTML SPA)
+	rootResp, err := http.Get(ts.URL + "/")
+	if err != nil || rootResp.StatusCode != http.StatusOK {
+		t.Fatalf("/ failed: err=%v", err)
+	}
+	var rootInfo map[string]any
+	_ = json.NewDecoder(rootResp.Body).Decode(&rootInfo)
+	_ = rootResp.Body.Close()
+	if rootInfo["app"] != "mote" || rootInfo["ui"] != "native" {
+		t.Fatalf("unexpected / JSON service info: %+v", rootInfo)
+	}
+
+	// 1b. /healthz
 	resp, err := http.Get(ts.URL + "/healthz")
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("/healthz failed: %v", err)

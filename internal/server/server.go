@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"errors"
-	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -27,7 +26,6 @@ type Dependencies struct {
 	BlobService     *blob.Service
 	NoteOps         *noteops.Service
 	DesktopSettings *config.DesktopSettingsStore
-	DistFS          fs.FS
 	Logger          *slog.Logger
 	Version         string
 }
@@ -41,7 +39,6 @@ type Server struct {
 	noteOps         *noteops.Service
 	desktopSettings *config.DesktopSettingsStore
 	mcpHandler      *mcp.HTTPHandler
-	distFS          fs.FS
 	logger          *slog.Logger
 	version         string
 
@@ -80,7 +77,6 @@ func New(deps Dependencies) *Server {
 		noteOps:              ops,
 		desktopSettings:      desktopSettings,
 		mcpHandler:           mcpHandler,
-		distFS:               deps.DistFS,
 		logger:               deps.Logger,
 		version:              deps.Version,
 		sseKeepaliveInterval: 25 * time.Second,
@@ -114,6 +110,7 @@ func (s *Server) buildHandler() http.Handler {
 	// Workspace snapshot & real-time SSE
 	mux.HandleFunc("GET /api/v1/workspace", s.handleWorkspace)
 	mux.HandleFunc("GET /api/v1/events", s.handleEventsSSE)
+	mux.HandleFunc("GET /events", s.handleEventsSSE)
 
 	// Notes CRUD + append + restore + backlinks + headings + revisions + single-note markdown export
 	mux.HandleFunc("GET /api/v1/notes", s.handleListOrSearchNotes)
@@ -189,8 +186,8 @@ func (s *Server) buildHandler() http.Handler {
 		mux.Handle("/mcp", s.mcpHandler)
 	}
 
-	// Embedded SPA static & fallback handler
-	mux.Handle("/", NewSPAHandler(s.distFS))
+	// JSON service info at / (pure native desktop app; no embedded web SPA)
+	mux.HandleFunc("/", s.handleRoot)
 
 	// Assemble middleware stack (outermost executes first):
 	// Recover -> RequestID -> Logging -> HostGuard -> CORS -> MCPContentType -> mux

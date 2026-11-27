@@ -19,8 +19,14 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/config"
+	"github.com/Lynrando/Mote/internal/nativeui/state"
+	"github.com/Lynrando/Mote/internal/nativeui/theme"
+	"github.com/Lynrando/Mote/internal/service/blob"
+	"github.com/Lynrando/Mote/internal/service/events"
+	"github.com/Lynrando/Mote/internal/service/noteops"
 )
 
 const (
@@ -28,13 +34,57 @@ const (
 	QuickNoteShortcut = config.DefaultQuickNoteHotkey
 )
 
-// Options configures the native MyGo desktop shell.
+// Options configures the pure native MyGo GPU desktop shell.
 type Options struct {
-	BaseURL       string
-	Version       string
-	Logger        *slog.Logger
-	SettingsStore *config.DesktopSettingsStore
-	OnShutdown    func()
+	DataDir        string
+	BaseURL        string
+	ExternalSSEURL string
+	Version        string
+	Logger         *slog.Logger
+	NoteOps        *noteops.Service
+	BlobService    *blob.Service
+	Broker         *events.Broker
+	SettingsStore  *config.DesktopSettingsStore
+	AppState       *state.AppState
+	MainView       func(c *ui.Context, app *state.AppState)
+	QuickNoteView  func(c *ui.Context, app *state.AppState, closeWin func())
+	OnShutdown     func()
+}
+
+// BuildMainWindowOptions returns the canonical Quiet.md pure native GPU WindowOptions
+// for the main Mote desktop window (zero WebView / zero URL).
+func BuildMainWindowOptions(content mygo.Content) mygo.WindowOptions {
+	return mygo.WindowOptions{
+		Title:                "Mote",
+		Content:              content,
+		Width:                1240,
+		Height:               820,
+		MinWidth:             780,
+		MinHeight:            540,
+		TitleBarStyle:        mygo.TitleBarHidden,
+		TrafficLightPosition: &mygo.Point{X: 16, Y: 16},
+		Vibrancy:             mygo.VibrancySidebar,
+		BackgroundColor:      "light-dark(#eff0f1, #181819)",
+		StateKey:             "main",
+	}
+}
+
+// BuildQuickNoteWindowOptions returns the canonical pure native GPU WindowOptions
+// for the floating Quick Note window (zero WebView / zero URL).
+func BuildQuickNoteWindowOptions(content mygo.Content) mygo.WindowOptions {
+	return mygo.WindowOptions{
+		Title:                "Quick Note — Mote",
+		Content:              content,
+		Width:                640,
+		Height:               800,
+		MinWidth:             480,
+		MinHeight:            480,
+		TitleBarStyle:        mygo.TitleBarHidden,
+		TrafficLightPosition: &mygo.Point{X: 14, Y: 14},
+		Vibrancy:             mygo.VibrancySidebar,
+		AlwaysOnTop:          true,
+		BackgroundColor:      "light-dark(#ffffff, #1c1c1c)",
+	}
 }
 
 // ShortcutBackend abstracts global shortcut registration for testability.
@@ -145,7 +195,6 @@ func BuildTrayIconPNG() []byte {
 	// Draw a clean rounded-square border (4..27) representing a quiet notebook page.
 	for y := 4; y <= 27; y++ {
 		for x := 4; x <= 27; x++ {
-			// Soften the 4 outer corners for a refined rounded rectangle silhouette.
 			inCorner := (x <= 5 || x >= 26) && (y <= 5 || y >= 26)
 			if inCorner {
 				continue
@@ -159,13 +208,11 @@ func BuildTrayIconPNG() []byte {
 
 	// Draw a crisp geometric "M" monogram centered inside (x: 10..21, y: 10..21).
 	for y := 10; y <= 21; y++ {
-		// Left & right vertical stems (2px thick)
 		img.SetNRGBA(10, y, black)
 		img.SetNRGBA(11, y, black)
 		img.SetNRGBA(20, y, black)
 		img.SetNRGBA(21, y, black)
 	}
-	// Inner V diagonals descending from top stems to center (15..16, 16..17)
 	for step := 0; step <= 5; step++ {
 		y := 11 + step
 		lx := 11 + step
@@ -232,22 +279,135 @@ func BaseURLForAddr(addr string) string {
 	return "http://" + net.JoinHostPort(host, port)
 }
 
-// Run launches the MyGo native WebView desktop application on the main OS thread.
+// RenderDefaultMainView draws the Wave 1 Quiet.md native GPU placeholder workspace shell
+// until Wave 3 mounts the full native shell view.
+func RenderDefaultMainView(c *ui.Context, app *state.AppState) {
+	prefs := state.DefaultUIPrefs()
+	var snap state.WorkspaceSnapshot
+	if app != nil {
+		prefs = app.Prefs()
+		snap = app.Snapshot()
+	}
+	theme.Apply(c, prefs.ThemeMode)
+	p := theme.PaletteOf(c)
+
+	if c.Vibrancy() {
+		c.Root().Background(ui.Transparent)
+	} else {
+		c.Root().Background(p.BgLayout)
+	}
+
+	bar := c.TitleBar()
+	sidebarWidth := prefs.SidebarWidth
+	if sidebarWidth <= 0 {
+		sidebarWidth = state.DefaultSidebarWidth
+	}
+
+	ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
+		// Left frameless sidebar surface
+		sidebar := ui.Column(c).
+			Width(sidebarWidth).
+			Padding(max(bar.Bottom+12, 44), 14, 16, 14).
+			Gap(10)
+		if !c.Vibrancy() {
+			sidebar.Background(p.BgSidebar)
+		}
+		sidebar.Children(func() {
+			ui.Row(c).Height(24).DragWindow().Children(func() {
+				ui.Text(c, "Mote").
+					FontSize(15).
+					FontWeight(600).
+					TextColor(p.Text)
+			})
+			ui.Text(c, fmt.Sprintf("笔记  %d", len(snap.Notes))).
+				FontSize(13).
+				TextColor(p.TextSecondary)
+			ui.Text(c, fmt.Sprintf("文件夹  %d", len(snap.Folders))).
+				FontSize(13).
+				TextColor(p.TextSecondary)
+			ui.Text(c, fmt.Sprintf("白板  %d", len(snap.Whiteboards))).
+				FontSize(13).
+				TextColor(p.TextSecondary)
+			ui.Text(c, fmt.Sprintf("模板  %d", len(snap.Templates))).
+				FontSize(13).
+				TextColor(p.TextSecondary)
+		})
+
+		// Right quiet paper canvas
+		ui.Column(c).
+			Grow(1).
+			Background(p.BgPaper).
+			Shadow(-1, 0, 6, 0, ui.RGBA(0, 0, 0, 0.04)).
+			Children(func() {
+				// Draggable top titlebar band
+				ui.Row(c).Height(max(bar.Height, 40)).Padding(0, 20, 0, 20).DragWindow()
+
+				// Centered Quiet.md paper skeleton
+				ui.Column(c).
+					Grow(1).
+					AlignItems(ui.Center).
+					Justify(ui.Center).
+					Padding(32).
+					Gap(10).
+					Children(func() {
+						ui.Text(c, "Mote Native GPU").
+							FontSize(22).
+							FontWeight(500).
+							TextColor(p.Text)
+						ui.Text(c, "Pure Go + MyGo GPU Desktop Foundation").
+							FontSize(14).
+							TextColor(p.TextSecondary)
+					})
+			})
+	})
+}
+
+// RenderDefaultQuickNoteView draws the Wave 1 pure native GPU Quick Note placeholder window.
+func RenderDefaultQuickNoteView(c *ui.Context, app *state.AppState, closeWin func()) {
+	prefs := state.DefaultUIPrefs()
+	if app != nil {
+		prefs = app.Prefs()
+	}
+	theme.Apply(c, prefs.ThemeMode)
+	p := theme.PaletteOf(c)
+	c.Root().Background(p.BgPaper)
+
+	bar := c.TitleBar()
+	ui.Column(c).Fill().Children(func() {
+		ui.Row(c).
+			Height(max(bar.Height, 40)).
+			Padding(0, 16, 0, max(bar.Left+12, 76)).
+			AlignItems(ui.Center).
+			DragWindow().
+			Children(func() {
+				ui.Text(c, "Quick Note").
+					FontSize(14).
+					FontWeight(500).
+					TextColor(p.Text)
+				ui.Spacer(c)
+				if closeWin != nil && ui.Button(c, "关闭").Clicked() {
+					closeWin()
+				}
+			})
+
+		ui.Column(c).
+			Grow(1).
+			Padding(20).
+			Gap(8).
+			Children(func() {
+				ui.Text(c, "快速记录（原生 GPU 窗口）").
+					FontSize(15).
+					TextColor(p.TextSecondary)
+			})
+	})
+}
+
+// Run launches the pure native MyGo GPU desktop application on the main OS thread.
 // Must be called from the main goroutine.
-//
-// mygo v0.5.5 natively supports:
-//   - mygo.NewTray + mygo.NewMenu for menu bar / system tray controls
-//   - Window.OnClose(*mygo.CloseEvent) with PreventDefault() + Hide() for close-to-tray behavior
-//   - mygo.GlobalShortcut Register/Unregister for live customizable Quick Note hotkeys
 func Run(opts Options) error {
 	logger := opts.Logger
 	if logger == nil {
 		logger = slog.Default()
-	}
-
-	baseURL := strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/")
-	if baseURL == "" {
-		return fmt.Errorf("desktop BaseURL is required")
 	}
 
 	settingsStore := opts.SettingsStore
@@ -255,12 +415,36 @@ func Run(opts Options) error {
 		settingsStore = config.NewDesktopSettingsStore(config.Defaults())
 	}
 
-	mainURL := baseURL + "/?desktop=1"
-	quickNoteURL := baseURL + "/?desktop=1&quicknote=1"
+	appState := opts.AppState
+	ownsState := false
+	if appState == nil {
+		appState = state.New(state.Deps{
+			DataDir:        opts.DataDir,
+			NoteOps:        opts.NoteOps,
+			BlobService:    opts.BlobService,
+			Broker:         opts.Broker,
+			Settings:       settingsStore,
+			ExternalSSEURL: opts.ExternalSSEURL,
+			Logger:         logger,
+		})
+		ownsState = true
+	}
+
+	mainViewFn := opts.MainView
+	if mainViewFn == nil {
+		mainViewFn = RenderDefaultMainView
+	}
+	quickNoteViewFn := opts.QuickNoteView
+	if quickNoteViewFn == nil {
+		quickNoteViewFn = RenderDefaultQuickNoteView
+	}
 
 	var shutdownOnce sync.Once
 	shutdown := func() {
 		shutdownOnce.Do(func() {
+			if ownsState {
+				appState.Close()
+			}
 			if opts.OnShutdown != nil {
 				opts.OnShutdown()
 			}
@@ -294,16 +478,13 @@ func Run(opts Options) error {
 			return existing
 		}
 
-		w := mygo.NewWindow(mygo.WindowOptions{
-			Title:           "Mote",
-			URL:             mainURL,
-			Width:           1240,
-			Height:          820,
-			MinWidth:        780,
-			MinHeight:       540,
-			TitleBarStyle:   mygo.TitleBarHiddenInset,
-			BackgroundColor: "light-dark(#eff0f1, #141415)",
-			StateKey:        "main",
+		w := mygo.NewWindow(BuildMainWindowOptions(ui.View(func(c *ui.Context) {
+			mainViewFn(c, appState)
+		})))
+		unsubInv := appState.AddInvalidateListener(func() {
+			if !w.IsDestroyed() {
+				w.Invalidate()
+			}
 		})
 		w.OnClose(func(e *mygo.CloseEvent) {
 			cur := settingsStore.Get()
@@ -313,6 +494,7 @@ func Run(opts Options) error {
 			}
 		})
 		w.OnClosed(func() {
+			unsubInv()
 			mu.Lock()
 			if mainWin == w {
 				mainWin = nil
@@ -340,18 +522,21 @@ func Run(opts Options) error {
 			return
 		}
 
-		w := mygo.NewWindow(mygo.WindowOptions{
-			Title:           "Quick Note — Mote",
-			URL:             quickNoteURL,
-			Width:           640,
-			Height:          800,
-			MinWidth:        480,
-			MinHeight:       480,
-			TitleBarStyle:   mygo.TitleBarHiddenInset,
-			AlwaysOnTop:     true,
-			BackgroundColor: "light-dark(#ffffff, #1c1c1c)",
+		var w *mygo.Window
+		w = mygo.NewWindow(BuildQuickNoteWindowOptions(ui.View(func(c *ui.Context) {
+			quickNoteViewFn(c, appState, func() {
+				if w != nil && !w.IsDestroyed() {
+					w.Hide()
+				}
+			})
+		})))
+		unsubInv := appState.AddInvalidateListener(func() {
+			if !w.IsDestroyed() {
+				w.Invalidate()
+			}
 		})
 		w.OnClosed(func() {
+			unsubInv()
 			mu.Lock()
 			if quickWin == w {
 				quickWin = nil
@@ -370,7 +555,8 @@ func Run(opts Options) error {
 	}
 
 	mygo.App.WhenReady(func() {
-		// Initialize native system tray / macOS menu bar icon with quick actions.
+		appState.Start(context.Background())
+
 		trayMenu := mygo.NewMenu([]*mygo.MenuItem{
 			{
 				ID:    "open-main",
@@ -426,7 +612,7 @@ func Run(opts Options) error {
 			logger.Info("registered global Quick Note shortcut", "shortcut", hotkey)
 		}
 
-		// Live-apply hotkey changes made via PATCH /api/v1/desktop/settings without restarting.
+		// Live-apply hotkey changes made via PATCH /api/v1/desktop/settings or native settings without restarting.
 		settingsStore.SetOnApply(func(prev, next config.DesktopSettings) error {
 			if next.QuickNoteHotkey != prev.QuickNoteHotkey {
 				if err := shortcutMgr.Apply(next.QuickNoteHotkey, toggleQuickNote); err != nil {
