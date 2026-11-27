@@ -142,51 +142,15 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, list *[]*BlockNode, idx int
 	menuOpen := e.blockMenuID == blk.ID
 
 	row.Children(func() {
-		line := ui.Row(c).AlignItems(ui.Start).Gap(2)
+		lineGap := float32(2)
+		if !props.Compact && depth == 0 {
+			lineGap = 4
+		}
+		line := ui.Row(c).AlignItems(ui.Start).Gap(lineGap)
 		line.Children(func() {
-			// Left 6-dot drag handle gutter (shown for top-level & column-level blocks, not ReadOnly).
+			// Left Quiet.md floating [Type ::] drag & block menu micro-capsule handle.
 			if !props.ReadOnly && depth <= 2 {
-				gutterW := float32(22)
-				if props.Compact {
-					gutterW = 16
-				}
-				handle := ui.ButtonBase(c.Key("blk-handle-"+blk.ID)).
-					Size(gutterW, 24).
-					Shrink(0).
-					Radius(4).
-					Justify(ui.Center).
-					AlignItems(ui.Center).
-					Cursor(ui.CursorGrab).
-					Padding(2, 0, 0, 0).
-					KeepFocus().
-					Drag(state.DragBlockPayload{NoteID: e.noteID, BlockIndex: idx})
-				if handle.Dragging() {
-					e.draggingBlockID = blk.ID
-				}
-				handleHovered := handle.Hovered()
-				showHandle := isHovered || isFocused || menuOpen || handleHovered || handle.Dragging()
-				if handleHovered || menuOpen {
-					handle.Background(p.BgHover)
-				}
-				if showHandle {
-					gripCol := p.TextTertiary
-					if !isHovered && !handleHovered && !menuOpen && !handle.Dragging() {
-						gripCol = p.TextFaint
-					}
-					handle.Children(func() {
-						ui.Icon(c, lucide.GripVertical()).Size(13, 13).TextColor(gripCol)
-					})
-				}
-				if handle.Clicked() {
-					if e.blockMenuID == blk.ID {
-						e.blockMenuID = ""
-					} else {
-						e.blockMenuID = blk.ID
-					}
-				}
-				if menuOpen {
-					e.renderBlockActionPopover(c, handle, blk, props, p)
-				}
+				e.renderBlockHandle(c, idx, blk, props, p, depth, isHovered, isFocused, menuOpen)
 			}
 
 			// Main block body
@@ -196,6 +160,166 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, list *[]*BlockNode, idx int
 			})
 		})
 	})
+}
+
+func handleTopMargin(blk *BlockNode, compact bool) float32 {
+	if blk == nil {
+		return 2
+	}
+	var m float32 = 2
+	switch blk.Type {
+	case "heading":
+		switch blk.HeadingLevel() {
+		case 1:
+			m = 16
+		case 2:
+			m = 13
+		case 3:
+			m = 8
+		default:
+			m = 6
+		}
+	case "toggleHeading":
+		m = toggleHeadingTopPad(blk, true, compact) + 1
+	}
+	if compact {
+		return m * 0.5
+	}
+	return m
+}
+
+func (e *BlockEditor) renderBlockHandle(
+	c *ui.Context,
+	idx int,
+	blk *BlockNode,
+	props contracts.BlockEditorProps,
+	p theme.Palette,
+	depth int,
+	isHovered bool,
+	isFocused bool,
+	menuOpen bool,
+) {
+	showTypeBadge := !props.Compact && depth <= 1
+	gutterW := float32(40)
+	gutterH := float32(22)
+	if !showTypeBadge {
+		gutterW = 18
+		gutterH = 22
+	} else if depth > 0 {
+		gutterW = 34
+		gutterH = 20
+	}
+
+	topM := handleTopMargin(blk, props.Compact)
+	handle := ui.ButtonBase(c.Key("blk-handle-"+blk.ID)).
+		Label("块操作手柄").
+		Size(gutterW, gutterH).
+		Margin(topM, 0, 0, 0).
+		Shrink(0).
+		Radius(6).
+		Row().
+		Gap(2).
+		Padding(0, 3).
+		Justify(ui.Center).
+		AlignItems(ui.Center).
+		Cursor(ui.CursorGrab).
+		KeepFocus().
+		Drag(state.DragBlockPayload{NoteID: e.noteID, BlockIndex: idx})
+	if handle.Dragging() {
+		e.draggingBlockID = blk.ID
+	}
+	handleHovered := handle.Hovered()
+	showHandle := isHovered || isFocused || menuOpen || handleHovered || handle.Dragging()
+
+	if showHandle {
+		if showTypeBadge {
+			var bg ui.Color
+			var borderCol ui.Color
+			if handleHovered || menuOpen || handle.Dragging() {
+				if p.Dark {
+					bg = p.BgPillActive
+				} else {
+					bg = p.BgCardHover
+				}
+				borderCol = p.BorderStrong
+			} else {
+				if p.Dark {
+					bg = p.BgElevated
+				} else {
+					bg = p.BgSubtle
+				}
+				borderCol = p.RingHairline
+			}
+			handle.Background(bg).Border(theme.BorderHairline, borderCol)
+		} else if handleHovered || menuOpen {
+			handle.Background(p.BgHover)
+		}
+
+		fgCol := p.TextSecondary
+		if !isHovered && !handleHovered && !menuOpen && !handle.Dragging() {
+			fgCol = p.TextTertiary
+		}
+		handle.Children(func() {
+			if showTypeBadge {
+				renderBlockTypeMiniBadge(c, blk, fgCol)
+			}
+			ui.Icon(c, lucide.GripVertical()).Size(11, 11).TextColor(fgCol)
+		})
+	}
+
+	if handle.Clicked() {
+		if e.blockMenuID == blk.ID {
+			e.blockMenuID = ""
+		} else {
+			e.blockMenuID = blk.ID
+		}
+	}
+	if menuOpen {
+		e.renderBlockActionPopover(c, handle, blk, props, p)
+	}
+}
+
+func renderBlockTypeMiniBadge(c *ui.Context, blk *BlockNode, col ui.Color) {
+	if blk == nil {
+		ui.Text(c, "T").FontSize(10).FontWeight(600).TextColor(col).SingleLine()
+		return
+	}
+	switch blk.Type {
+	case "paragraph":
+		ui.Text(c, "T").FontSize(10.5).FontWeight(600).TextColor(col).SingleLine()
+	case "heading":
+		ui.Text(c, fmt.Sprintf("H%d", blk.HeadingLevel())).FontSize(9).FontWeight(700).TextColor(col).SingleLine()
+	case "toggleHeading", "toggleBlock":
+		ui.Icon(c, lucide.ChevronRight()).Size(11, 11).TextColor(col)
+	case "taskList":
+		ui.Icon(c, lucide.CheckSquare()).Size(10.5, 10.5).TextColor(col)
+	case "bulletList":
+		ui.Icon(c, lucide.List()).Size(11, 11).TextColor(col)
+	case "orderedList":
+		ui.Text(c, "1.").FontSize(9.5).FontWeight(600).TextColor(col).SingleLine()
+	case "blockquote":
+		ui.Icon(c, lucide.Quote()).Size(10, 10).TextColor(col)
+	case "callout":
+		ui.Icon(c, lucide.Sparkles()).Size(10.5, 10.5).TextColor(col)
+	case "codeBlock":
+		ui.Icon(c, lucide.Code()).Size(11, 11).TextColor(col)
+	case "table":
+		ui.Icon(c, lucide.Table()).Size(10.5, 10.5).TextColor(col)
+	case "columnList":
+		ui.Icon(c, lucide.Columns2()).Size(11, 11).TextColor(col)
+	case "blockMath":
+		ui.Icon(c, lucide.Sigma()).Size(10.5, 10.5).TextColor(col)
+	case "horizontalRule":
+		ui.Icon(c, lucide.Minus()).Size(11, 11).TextColor(col)
+	case "moteImage":
+		ui.Icon(c, lucide.Image()).Size(10.5, 10.5).TextColor(col)
+	case "moteAttachment":
+		ui.Icon(c, lucide.Paperclip()).Size(10.5, 10.5).TextColor(col)
+	case "moteWhiteboard":
+		ui.Icon(c, lucide.PenTool()).Size(10.5, 10.5).TextColor(col)
+	default:
+		ui.Text(c, "T").FontSize(10.5).FontWeight(600).TextColor(col).SingleLine()
+	}
 }
 
 func (e *BlockEditor) renderBlockActionPopover(c *ui.Context, anchor ui.Element, blk *BlockNode, props contracts.BlockEditorProps, p theme.Palette) {
@@ -615,7 +739,16 @@ func (e *BlockEditor) renderRichTextBlockWithPad(
 			e.syncRichDocToAST(blk, st, props, p)
 		}
 
-		// Inline 250ms hover preview hit-testing directly over resolved [[noteLink]] pills
+		// Paint Quiet.md micro blue document/whiteboard icon right before every inline [[noteLink]].
+		if hasAnyNoteLink(blk.Inlines) {
+			drawFont := opts.Font
+			drawPal := p
+			ed.DrawOver(func(pt *ui.Painter, r ui.Rect) {
+				e.drawInlineNoteLinkIcons(pt, r, st, drawFont, drawPal)
+			})
+		}
+
+		// Inline 250ms hover preview hit-testing directly over resolved [[noteLink]] runs
 		// inside the richtext paragraph (zero duplicate chips below the paragraph).
 		if hasResolvedNoteLink(blk.Inlines) {
 			e.trackInlineNoteLinkHover(c, blk, st, ed, opts.Font, p)
@@ -964,6 +1097,11 @@ func (e *BlockEditor) handleBackspaceAtStart(blk *BlockNode, props contracts.Blo
 			return true
 		}
 	}
+	// Backspace at offset 0 of the very first top-level paragraph -> smoothly return focus to title when enabled.
+	if loc.Parent == nil && loc.Index == 0 && blk.Type == "paragraph" && e.onBackspaceAtDocStart != nil {
+		e.onBackspaceAtDocStart()
+		return true
+	}
 	return false
 }
 
@@ -1025,7 +1163,7 @@ func (e *BlockEditor) renderToggleContainer(c *ui.Context, blk *BlockNode, props
 				e.renderBlockList(c, &content.Children, props, p, depth+1)
 			}
 		}); panel != (ui.Element{}) {
-			panel.Padding(2, 0, 4, 0).PaddingStart(22).
+			panel.Padding(2, 0, 4, 0).PaddingStart(8).
 				BorderWidth(0, 0, 0, 1).BorderColor(p.BorderSubtle).MarginStart(11)
 		}
 	})
@@ -2011,6 +2149,15 @@ func (e *BlockEditor) renderWhiteboardBlock(c *ui.Context, blk *BlockNode, props
 
 // --- Inline Math & NoteLink Helpers ---
 
+func hasAnyNoteLink(inlines []InlineNode) bool {
+	for _, in := range inlines {
+		if in.Type == "noteLink" {
+			return true
+		}
+	}
+	return false
+}
+
 func hasResolvedNoteLink(inlines []InlineNode) bool {
 	for _, in := range inlines {
 		if in.Type == "noteLink" && strings.TrimSpace(attrStr(in.Attrs, "targetId")) != "" {
@@ -2027,34 +2174,34 @@ func (e *BlockEditor) openInlineMathPopover(blockID, key, latex string) {
 	e.inlineMathEditLatex = latex
 }
 
-// trackInlineNoteLinkHover performs pixel-accurate hover hit-testing directly over
-// resolved [[noteLink]] pills inside a richtext.EditorBase paragraph, scheduling a 250ms
-// Quiet preview card without rendering any duplicate chips below the paragraph.
-func (e *BlockEditor) trackInlineNoteLinkHover(c *ui.Context, blk *BlockNode, st *blockRichState, ed ui.Element, font ui.Font, p theme.Palette) {
-	prefix := blk.ID + ":"
-	if !ed.Hovered() {
-		if strings.HasPrefix(e.hoverNoteKey, prefix) {
-			e.hoverNoteKey = ""
-			e.hoverNoteTargetID = ""
-		}
-		return
-	}
-	px, py, ok := ed.PointerPosition()
-	bounds := ed.Bounds()
-	if !ok || bounds.W <= 0 {
-		return
-	}
+type inlineNoteLinkHit struct {
+	key          string
+	targetID     string
+	resolved     bool
+	isWhiteboard bool
+	startU16     int
+	endU16       int
+}
 
-	// Build single-paragraph spans matching richtext's layout to locate resolved noteLink pill rects.
-	type linkHit struct {
-		key      string
-		targetID string
-		startU16 int
-		endU16   int
+func (e *BlockEditor) isWhiteboardNoteLink(nl InlineNode) bool {
+	if strings.EqualFold(strings.TrimSpace(attrStr(nl.Attrs, "kind")), "whiteboard") {
+		return true
+	}
+	if tid := strings.TrimSpace(attrStr(nl.Attrs, "targetId")); tid != "" && e.deps.GetWhiteboardSummary != nil {
+		if _, ok := e.deps.GetWhiteboardSummary(tid); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *BlockEditor) buildInlineNoteLinkLayout(st *blockRichState, font ui.Font, width float32, p theme.Palette) (*ui.TextLayout, []inlineNoteLinkHit) {
+	if st == nil || width <= 0 {
+		return nil, nil
 	}
 	var (
 		spans    []ui.Span
-		hits     []linkHit
+		hits     []inlineNoteLinkHit
 		u16Pos   int
 		firstPar = true
 	)
@@ -2092,9 +2239,15 @@ func (e *BlockEditor) trackInlineNoteLinkHover(c *ui.Context, blk *BlockNode, st
 			if strings.HasPrefix(r.Attributes.Link, noteLinkScheme) {
 				key := strings.TrimPrefix(r.Attributes.Link, noteLinkScheme)
 				if nl, exists := st.reg.noteLinks[key]; exists {
-					if tid := strings.TrimSpace(attrStr(nl.Attrs, "targetId")); tid != "" {
-						hits = append(hits, linkHit{key: key, targetID: tid, startU16: u16Pos, endU16: u16Pos + u16Len})
-					}
+					tid := strings.TrimSpace(attrStr(nl.Attrs, "targetId"))
+					hits = append(hits, inlineNoteLinkHit{
+						key:          key,
+						targetID:     tid,
+						resolved:     tid != "",
+						isWhiteboard: e.isWhiteboardNoteLink(nl),
+						startU16:     u16Pos,
+						endU16:       u16Pos + u16Len,
+					})
 				}
 			}
 			spans = append(spans, sp)
@@ -2102,14 +2255,75 @@ func (e *BlockEditor) trackInlineNoteLinkHover(c *ui.Context, blk *BlockNode, st
 		}
 	}
 	if len(hits) == 0 {
+		return nil, nil
+	}
+	return ui.ShapeRichTextWith(spans, font, ui.TextShape{Width: width}), hits
+}
+
+func (e *BlockEditor) drawInlineNoteLinkIcons(pt *ui.Painter, r ui.Rect, st *blockRichState, font ui.Font, p theme.Palette) {
+	if r.W <= 0 {
 		return
 	}
-	tl := ui.ShapeRichTextWith(spans, font, ui.TextShape{Width: bounds.W})
+	tl, hits := e.buildInlineNoteLinkLayout(st, font, r.W, p)
+	if tl == nil || len(hits) == 0 {
+		return
+	}
+	iconSz := min(float32(13), max(float32(11), font.Size*0.78))
+	unresCol, _ := unresolvedNoteLinkColors(p.Dark)
 	for _, h := range hits {
-		for _, rect := range tl.SelectionRects(ui.TextInputRange{Start: h.startU16, End: h.endU16}) {
-			if px >= rect.X-4 && px <= rect.X+rect.W+4 && py >= rect.Y-2 && py <= rect.Y+rect.H+2 {
+		rects := tl.SelectionRects(ui.TextInputRange{Start: h.startU16, End: h.endU16})
+		if len(rects) == 0 {
+			continue
+		}
+		first := rects[0]
+		iconSVG := lucide.FileText()
+		if h.isWhiteboard {
+			iconSVG = lucide.PenTool()
+		}
+		col := p.Link
+		if !h.resolved {
+			col = unresCol
+		}
+		ix := r.X + first.X - noteLinkIconPadStart + 0.5
+		iy := r.Y + first.Y + (first.H-iconSz)/2 + 0.5
+		pt.Icon(iconSVG, ui.Rect{X: ix, Y: iy, W: iconSz, H: iconSz}, col)
+	}
+}
+
+// trackInlineNoteLinkHover performs pixel-accurate hover hit-testing directly over
+// resolved [[noteLink]] runs (including their leading blue micro-icon) inside a richtext.EditorBase
+// paragraph, scheduling a 250ms Quiet preview card without rendering any duplicate chips below the paragraph.
+func (e *BlockEditor) trackInlineNoteLinkHover(c *ui.Context, blk *BlockNode, st *blockRichState, ed ui.Element, font ui.Font, p theme.Palette) {
+	prefix := blk.ID + ":"
+	if !ed.Hovered() {
+		if strings.HasPrefix(e.hoverNoteKey, prefix) {
+			e.hoverNoteKey = ""
+			e.hoverNoteTargetID = ""
+		}
+		return
+	}
+	px, py, ok := ed.PointerPosition()
+	bounds := ed.Bounds()
+	if !ok || bounds.W <= 0 {
+		return
+	}
+
+	tl, hits := e.buildInlineNoteLinkLayout(st, font, bounds.W, p)
+	if tl == nil || len(hits) == 0 {
+		return
+	}
+	for _, h := range hits {
+		if !h.resolved || h.targetID == "" {
+			continue
+		}
+		for idx, rect := range tl.SelectionRects(ui.TextInputRange{Start: h.startU16, End: h.endU16}) {
+			leftPad := float32(3)
+			if idx == 0 {
+				leftPad = noteLinkIconPadStart + 2
+			}
+			if px >= rect.X-leftPad && px <= rect.X+rect.W+3 && py >= rect.Y-2 && py <= rect.Y+rect.H+2 {
 				hoverKey := prefix + h.key
-				winRect := ui.Rect{X: bounds.X + rect.X, Y: bounds.Y + rect.Y, W: rect.W, H: rect.H}
+				winRect := ui.Rect{X: bounds.X + rect.X - leftPad, Y: bounds.Y + rect.Y, W: rect.W + leftPad, H: rect.H}
 				e.hoverNoteRect = winRect
 				if e.hoverNoteKey != hoverKey {
 					e.hoverNoteKey = hoverKey

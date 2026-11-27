@@ -440,14 +440,14 @@ func TestShellAllViewsLightAndDark(t *testing.T) {
 			fx.app.NavigateTo(state.NavTarget{Kind: state.NavTag, ID: "架构"})
 			assertValidPNG(t, mode.name+"/tag", tt)
 
-			// 4. NoteCanvas (multi-column + LaTeX + Mermaid + wikilinks + Backlinks + 「所在白板」 + embedded whiteboard)
+			// 4. NoteCanvas (multi-column + LaTeX + Mermaid + wikilinks + unified 反向引用/本文引用 card + embedded whiteboard)
 			fx.app.NavigateTo(state.NavTarget{Kind: state.NavNote, ID: fx.richNoteID})
 			assertValidPNG(t, mode.name+"/note-canvas", tt)
-			if !tt.HasText("所在白板 (1)") {
-				t.Errorf("[%s] expected BacklinksSection to render '所在白板 (1)'", mode.name)
+			if !tt.HasText("反向引用 (2)") {
+				t.Errorf("[%s] expected BacklinksSection to render '反向引用 (2)' (1 backlink + 1 attached whiteboard)", mode.name)
 			}
-			if !tt.HasText("反向链接 (1)") {
-				t.Errorf("[%s] expected BacklinksSection to render '反向链接 (1)'", mode.name)
+			if !tt.HasText("本文引用 (1)") {
+				t.Errorf("[%s] expected BacklinksSection to render '本文引用 (1)'", mode.name)
 			}
 
 			// 4b. Focus mode on NoteCanvas
