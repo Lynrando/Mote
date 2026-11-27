@@ -1072,6 +1072,8 @@ func collectBlobs(node *pmNode, cover *string, seen map[string]struct{}, out *[]
 			}
 		}
 		return
+	case "moteWhiteboard":
+		return
 	case "columnList", "column":
 		// Recurse into multi-column containers below.
 	}
@@ -1100,6 +1102,13 @@ func collectBlockText(node *pmNode, lines *[]string) {
 	case "moteAttachment":
 		if fn, ok := node.Attrs["filename"].(string); ok {
 			if t := strings.TrimSpace(fn); t != "" {
+				*lines = append(*lines, t)
+			}
+		}
+		return
+	case "moteWhiteboard":
+		if title, ok := node.Attrs["title"].(string); ok {
+			if t := strings.TrimSpace(title); t != "" {
 				*lines = append(*lines, t)
 			}
 		}
@@ -1312,6 +1321,8 @@ func walkApplyTemplateVars(v any, replacer *strings.Replacer) {
 					attrs["caption"] = replacer.Replace(s)
 				}
 			}
+		case "moteWhiteboard":
+			return
 		}
 		if content, ok := node["content"].([]any); ok {
 			for _, child := range content {
@@ -1698,6 +1709,17 @@ func serializeBlock(node *pmNode, indent string, assetURL func(sha string) strin
 			return safeLabel
 		}
 		return fmt.Sprintf("[%s](%s)", safeLabel, assetURL(sha))
+	case "moteWhiteboard":
+		label, _ := node.Attrs["title"].(string)
+		label = strings.TrimSpace(label)
+		if label == "" {
+			id, _ := node.Attrs["whiteboardId"].(string)
+			label = strings.TrimSpace(id)
+		}
+		if label == "" {
+			label = "未命名白板"
+		}
+		return fmt.Sprintf("> [白板: %s]", label)
 	default:
 		if len(node.Content) > 0 {
 			return serializeBlocks(node.Content, assetURL)

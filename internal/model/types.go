@@ -160,9 +160,72 @@ type NoteRevision struct {
 	CreatedAt   int64           `json:"created_at"`
 }
 
+// DefaultWhiteboardSceneJSON is the canonical empty whiteboard scene payload.
+const DefaultWhiteboardSceneJSON = `{"version":1,"viewport":{"x":0,"y":0,"zoom":1},"elements":[]}`
+
+// Whiteboard represents a local infinite whiteboard (standalone or embedded inside a note).
+type Whiteboard struct {
+	ID           string          `json:"id"`
+	FolderID     *string         `json:"folder_id"`
+	Title        string          `json:"title"`
+	SceneJSON    json.RawMessage `json:"scene_json"`
+	ThumbnailSVG string          `json:"thumbnail_svg"`
+	Pinned       bool            `json:"pinned"`
+	IsEmbedded   bool            `json:"is_embedded"`
+	ElementCount int             `json:"element_count"`
+	CreatedAt    int64           `json:"created_at"`
+	UpdatedAt    int64           `json:"updated_at"`
+	DeletedAt    *int64          `json:"deleted_at"`
+}
+
+// WhiteboardSummary is a compact whiteboard representation without scene_json
+// so workspace snapshots and list endpoints stay fast even with large canvases.
+type WhiteboardSummary struct {
+	ID           string  `json:"id"`
+	FolderID     *string `json:"folder_id"`
+	Title        string  `json:"title"`
+	ThumbnailSVG string  `json:"thumbnail_svg"`
+	Pinned       bool    `json:"pinned"`
+	IsEmbedded   bool    `json:"is_embedded"`
+	ElementCount int     `json:"element_count"`
+	CreatedAt    int64   `json:"created_at"`
+	UpdatedAt    int64   `json:"updated_at"`
+	DeletedAt    *int64  `json:"deleted_at"`
+}
+
+// Summary returns the compact summary projection of a Whiteboard without SceneJSON.
+func (w Whiteboard) Summary() WhiteboardSummary {
+	return WhiteboardSummary{
+		ID:           w.ID,
+		FolderID:     w.FolderID,
+		Title:        w.Title,
+		ThumbnailSVG: w.ThumbnailSVG,
+		Pinned:       w.Pinned,
+		IsEmbedded:   w.IsEmbedded,
+		ElementCount: w.ElementCount,
+		CreatedAt:    w.CreatedAt,
+		UpdatedAt:    w.UpdatedAt,
+		DeletedAt:    w.DeletedAt,
+	}
+}
+
+// CountWhiteboardElements extracts len(scene.elements) from raw scene_json, returning 0 if absent or invalid.
+func CountWhiteboardElements(raw []byte) int {
+	if len(raw) == 0 {
+		return 0
+	}
+	var env struct {
+		Elements []json.RawMessage `json:"elements"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return 0
+	}
+	return len(env.Elements)
+}
+
 // ChangeEvent is the real-time notification payload published on GET /api/v1/events (SSE).
 type ChangeEvent struct {
-	Entity string `json:"entity"` // note | folder | database | property | property_value | view | blob | template | desktop_settings
+	Entity string `json:"entity"` // note | folder | database | property | property_value | view | blob | template | whiteboard | desktop_settings
 	ID     string `json:"id"`
 	Action string `json:"action"` // upsert | delete
 }

@@ -62,6 +62,11 @@ type Store interface {
 	ListNoteRevisions(ctx context.Context, noteID string, limit int) ([]model.NoteRevision, error)
 	GetNoteRevision(ctx context.Context, noteID, revID string) (*model.NoteRevision, error)
 	GetLatestNoteRevision(ctx context.Context, noteID string) (*model.NoteRevision, error)
+
+	// Whiteboards
+	ListWhiteboards(ctx context.Context, includeDeleted, includeEmbedded bool) ([]model.Whiteboard, error)
+	ListWhiteboardSummaries(ctx context.Context, includeDeleted, includeEmbedded bool) ([]model.WhiteboardSummary, error)
+	GetWhiteboard(ctx context.Context, id string) (*model.Whiteboard, error)
 }
 
 // Tx represents a single immediate write transaction on SQLite.
@@ -121,4 +126,12 @@ type Tx interface {
 	InsertNoteRevision(ctx context.Context, rev model.NoteRevision) error
 	PruneNoteRevisions(ctx context.Context, noteID string, keep int) error
 	DeleteNoteRevisionsByNote(ctx context.Context, noteID string) error
+
+	// Whiteboards
+	ListWhiteboards(ctx context.Context, includeDeleted, includeEmbedded bool) ([]model.Whiteboard, error)
+	GetWhiteboard(ctx context.Context, id string) (*model.Whiteboard, error)
+	UpsertWhiteboard(ctx context.Context, wb model.Whiteboard) error
+	DeleteWhiteboardRow(ctx context.Context, id string) error
+	ReparentActiveWhiteboardsInFolder(ctx context.Context, oldFolderID string, newFolderID *string, nowMs int64) error
+	ClearWhiteboardsFolder(ctx context.Context, oldFolderID string, nowMs int64) error
 }

@@ -645,3 +645,51 @@ func TestMarkdownToDocWithImages(t *testing.T) {
 		t.Fatalf("unexpected markdown roundtrip:\n%s", rendered)
 	}
 }
+
+func TestMoteWhiteboardNodeCompatibility(t *testing.T) {
+	docJSON := []byte(`{
+		"type": "doc",
+		"content": [
+			{"type": "paragraph", "content": [{"type": "text", "text": "前文 {{date}}"}]},
+			{"type": "moteWhiteboard", "attrs": {"whiteboardId": "0195a3bc-1111-7000-8000-000000000001", "title": "系统架构图 {{date}}", "height": 420}},
+			{"type": "moteWhiteboard", "attrs": {"whiteboardId": "0195a3bc-2222-7000-8000-000000000002", "height": 360}},
+			{"type": "paragraph", "content": [{"type": "text", "text": "后文总结"}]}
+		]
+	}`)
+
+	// 1. ApplyTemplateVariables expands regular text but preserves moteWhiteboard node attrs untouched.
+	fixed := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	expanded, err := tiptap.ApplyTemplateVariables(docJSON, fixed)
+	if err != nil {
+		t.Fatalf("ApplyTemplateVariables: %v", err)
+	}
+	if !strings.Contains(string(expanded), "前文 2026-06-01") {
+		t.Fatalf("expected paragraph date expanded: %s", string(expanded))
+	}
+	if !strings.Contains(string(expanded), `"type":"moteWhiteboard"`) ||
+		!strings.Contains(string(expanded), `"title":"系统架构图 {{date}}"`) ||
+		!strings.Contains(string(expanded), `"whiteboardId":"0195a3bc-1111-7000-8000-000000000001"`) ||
+		!strings.Contains(string(expanded), `"height":420`) {
+		t.Fatalf("expected moteWhiteboard node preserved verbatim: %s", string(expanded))
+	}
+
+	// 2. ExtractProjection keeps title (if present), skips untitled whiteboardId (no UUID/JSON clutter), and emits no blobs.
+	plain, excerpt, cover, blobs := tiptap.ExtractProjection(expanded)
+	if !strings.Contains(plain, "前文 2026-06-01") || !strings.Contains(plain, "系统架构图 {{date}}") || !strings.Contains(plain, "后文总结") {
+		t.Fatalf("unexpected plainText: %q", plain)
+	}
+	if strings.Contains(plain, "0195a3bc-2222") || strings.Contains(excerpt, "0195a3bc-2222") {
+		t.Fatalf("untitled moteWhiteboard ID should not pollute plainText/excerpt: plain=%q excerpt=%q", plain, excerpt)
+	}
+	if cover != "" || len(blobs) != 0 {
+		t.Fatalf("unexpected cover=%q blobs=%v", cover, blobs)
+	}
+
+	// 3. DocToMarkdown outputs clean `> [白板: <title 或 whiteboardId>]` lines.
+	md := tiptap.DocToMarkdown(expanded)
+	wantTitleLine := "> [白板: 系统架构图 {{date}}]"
+	wantIDLine := "> [白板: 0195a3bc-2222-7000-8000-000000000002]"
+	if !strings.Contains(md, wantTitleLine) || !strings.Contains(md, wantIDLine) {
+		t.Fatalf("unexpected DocToMarkdown output:\n%s", md)
+	}
+}

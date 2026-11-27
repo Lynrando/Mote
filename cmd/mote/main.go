@@ -98,6 +98,7 @@ Notes CLI (targets MOTE_SERVER / --server, default http://127.0.0.1:5230):
   mote rm <id-prefix> | restore <id-prefix>
   mote folder ls [--json] | create <name> [--parent <path|id>] [--icon ...] | rm <path|id>
   mote template ls [--scope note|database|any] [--json]
+  mote board ls [--json] | new <title> [--folder <ref>] [--json] | show <id> [--json] | rm <id> [--permanent]
   mote export --out <backup.zip> [--include-trash] [--json]
   mote import <path-to-md-or-dir-or-zip> [--folder <path|id>] [--json]
 
