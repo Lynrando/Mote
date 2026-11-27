@@ -204,7 +204,80 @@ func (s *Service) ExportWorkspaceZip(ctx context.Context, blobSvc *blob.Service,
 		}
 	}
 
+	// Export all non-deleted whiteboards (standalone & embedded) into _whiteboards/.
+	whiteboards, err := s.store.ListWhiteboards(ctx, false, true)
+	if err != nil {
+		_ = zw.Close()
+		return err
+	}
+	sort.Slice(whiteboards, func(i, j int) bool {
+		return whiteboards[i].ID < whiteboards[j].ID
+	})
+	for _, wb := range whiteboards {
+		safeTitle := sanitizeSegment(wb.Title, "whiteboard")
+		shortID := uniqueShortWhiteboardID(whiteboards, wb.ID)
+		basePath := fmt.Sprintf("_whiteboards/%s-%s", safeTitle, shortID)
+		jsonPath := basePath + ".mote-board.json"
+		svgPath := basePath + ".svg"
+		for dup := 2; usedPaths[strings.ToLower(jsonPath)]; dup++ {
+			basePath = fmt.Sprintf("_whiteboards/%s-%s-%d", safeTitle, shortID, dup)
+			jsonPath = basePath + ".mote-board.json"
+			svgPath = basePath + ".svg"
+		}
+		usedPaths[strings.ToLower(jsonPath)] = true
+
+		payload, err := json.MarshalIndent(wb, "", "  ")
+		if err != nil {
+			_ = zw.Close()
+			return err
+		}
+		fw, err := zw.Create(jsonPath)
+		if err != nil {
+			_ = zw.Close()
+			return err
+		}
+		if _, err := fw.Write(payload); err != nil {
+			_ = zw.Close()
+			return err
+		}
+
+		if thumb := strings.TrimSpace(wb.ThumbnailSVG); thumb != "" {
+			usedPaths[strings.ToLower(svgPath)] = true
+			sw, err := zw.Create(svgPath)
+			if err != nil {
+				_ = zw.Close()
+				return err
+			}
+			if _, err := sw.Write([]byte(thumb)); err != nil {
+				_ = zw.Close()
+				return err
+			}
+		}
+	}
+
 	return zw.Close()
+}
+
+func uniqueShortWhiteboardID(all []model.Whiteboard, id string) string {
+	for _, length := range []int{8, 12, 16, len(id)} {
+		if length >= len(id) {
+			return id
+		}
+		prefix := id[:length]
+		count := 0
+		for _, wb := range all {
+			if strings.HasPrefix(wb.ID, prefix) {
+				count++
+				if count > 1 {
+					break
+				}
+			}
+		}
+		if count <= 1 {
+			return prefix
+		}
+	}
+	return id
 }
 
 func buildExportFolderPaths(ws *workspaceSnapshot) map[string]string {
@@ -231,7 +304,7 @@ func buildExportFolderPaths(ws *workspaceSnapshot) map[string]string {
 	}
 
 	pathByID := make(map[string]string)
-	used := map[string]bool{"notes": true, "database": true, "assets": true, "trash": true}
+	used := map[string]bool{"notes": true, "database": true, "assets": true, "trash": true, "_whiteboards": true}
 
 	var visit func(parentKey, prefix string)
 	visit = func(parentKey, prefix string) {

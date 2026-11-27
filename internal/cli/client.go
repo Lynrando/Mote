@@ -238,6 +238,68 @@ func (c *Client) InstantiateTemplate(ctx context.Context, idOrName string, in no
 	return &out, nil
 }
 
+func (c *Client) ListWhiteboards(ctx context.Context, includeDeleted, includeEmbedded bool) ([]model.WhiteboardSummary, error) {
+	vals := url.Values{}
+	if includeDeleted {
+		vals.Set("include_deleted", "true")
+	}
+	if includeEmbedded {
+		vals.Set("include_embedded", "true")
+	}
+	path := "/api/v1/whiteboards"
+	if encoded := vals.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	var resp struct {
+		Whiteboards []model.WhiteboardSummary `json:"whiteboards"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &resp); err != nil {
+		return nil, err
+	}
+	if resp.Whiteboards == nil {
+		return []model.WhiteboardSummary{}, nil
+	}
+	return resp.Whiteboards, nil
+}
+
+func (c *Client) CreateWhiteboard(ctx context.Context, in noteops.CreateWhiteboardInput) (*model.Whiteboard, error) {
+	var out model.Whiteboard
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/whiteboards", in, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) GetWhiteboard(ctx context.Context, idOrPrefix string) (*model.Whiteboard, error) {
+	var out model.Whiteboard
+	path := "/api/v1/whiteboards/" + url.PathEscape(strings.TrimSpace(idOrPrefix))
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) DeleteWhiteboard(ctx context.Context, idOrPrefix string, permanent bool) (*model.Whiteboard, error) {
+	path := "/api/v1/whiteboards/" + url.PathEscape(strings.TrimSpace(idOrPrefix))
+	if permanent {
+		path += "?permanent=true"
+	}
+	var out model.Whiteboard
+	if err := c.doJSON(ctx, http.MethodDelete, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) RestoreWhiteboard(ctx context.Context, idOrPrefix string) (*model.Whiteboard, error) {
+	var out model.Whiteboard
+	path := "/api/v1/whiteboards/" + url.PathEscape(strings.TrimSpace(idOrPrefix)) + "/restore"
+	if err := c.doJSON(ctx, http.MethodPost, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // DownloadExportZip downloads the server-generated workspace .zip archive.
 func (c *Client) DownloadExportZip(ctx context.Context, includeTrash bool) ([]byte, error) {
 	path := "/api/v1/export/zip"

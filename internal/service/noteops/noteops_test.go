@@ -907,3 +907,253 @@ func TestImportMarkdownAndZipObsidianVault(t *testing.T) {
 		t.Fatalf("expected moteImage nodes in content_json: %s", string(guide.ContentJSON))
 	}
 }
+
+func TestWhiteboardLifecycleValidationFolderSafetySSEAndZipExport(t *testing.T) {
+	ctx := context.Background()
+	ops, blobSvc, broker := setupNoteOps(t)
+
+	evCh, unsub := broker.Subscribe()
+	defer unsub()
+
+	expectEvent := func(wantEntity, wantID, wantAction string) {
+		t.Helper()
+		deadline := time.After(time.Second)
+		for {
+			select {
+			case ev := <-evCh:
+				if ev.Entity == wantEntity && ev.ID == wantID && ev.Action == wantAction {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for SSE event entity=%q id=%q action=%q", wantEntity, wantID, wantAction)
+			}
+		}
+	}
+
+	// Empty workspace must return non-nil empty whiteboards slice.
+	ws0, err := ops.GetWorkspace(ctx)
+	if err != nil {
+		t.Fatalf("GetWorkspace empty: %v", err)
+	}
+	if ws0.Whiteboards == nil || len(ws0.Whiteboards) != 0 {
+		t.Fatalf("expected empty non-nil Whiteboards slice, got %#v", ws0.Whiteboards)
+	}
+
+	// Setup folder hierarchy: Work -> Work/Arch
+	work, err := ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "Work"})
+	if err != nil {
+		t.Fatalf("CreateFolder Work: %v", err)
+	}
+	arch, err := ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "Arch", ParentID: &work.ID})
+	if err != nil {
+		t.Fatalf("CreateFolder Arch: %v", err)
+	}
+
+	// Validation: scene_json must be valid JSON object, <= 16 MiB, elements must be array.
+	if _, err := ops.CreateWhiteboard(ctx, noteops.CreateWhiteboardInput{
+		Title:     "Bad array",
+		SceneJSON: json.RawMessage(`[1,2,3]`),
+	}); !noteops.IsBadRequest(err) {
+		t.Fatalf("expected BadRequest for array scene_json, got %v", err)
+	}
+	if _, err := ops.CreateWhiteboard(ctx, noteops.CreateWhiteboardInput{
+		Title:     "Bad elements",
+		SceneJSON: json.RawMessage(`{"version":1,"elements":"not-array"}`),
+	}); !noteops.IsBadRequest(err) {
+		t.Fatalf("expected BadRequest for non-array elements, got %v", err)
+	}
+	oversizedScene := []byte(`{"version":1,"elements":[],"pad":"` + strings.Repeat("a", noteops.MaxWhiteboardSceneBytes+1) + `"}`)
+	if _, err := ops.CreateWhiteboard(ctx, noteops.CreateWhiteboardInput{
+		Title:     "Too big",
+		SceneJSON: json.RawMessage(oversizedScene),
+	}); !noteops.IsBadRequest(err) {
+		t.Fatalf("expected BadRequest for >16MiB scene_json, got %v", err)
+	}
+
+	// Validation: thumbnail_svg XSS & size checks.
+	badSVGs := []string{
+		`<div>not svg</div>`,
+		`<svg><script>alert(1)</script></svg>`,
+		`<svg onload="alert(1)"></svg>`,
+		`<svg><image href="x" onerror="alert(1)"/></svg>`,
+		`<svg/onload=alert(1)></svg>`,
+		`<svg><a href="javascript:alert(1)">x</a></svg>`,
+		`<svg><a href="&#x6a;avascript:alert(1)">x</a></svg>`,
+		`<svg>` + strings.Repeat("a", noteops.MaxWhiteboardThumbnailBytes+1) + `</svg>`,
+	}
+	for _, bad := range badSVGs {
+		if _, err := ops.CreateWhiteboard(ctx, noteops.CreateWhiteboardInput{
+			Title:        "Bad SVG",
+			ThumbnailSVG: bad,
+		}); !noteops.IsBadRequest(err) {
+			t.Fatalf("expected BadRequest for unsafe/invalid thumbnail_svg %q, got %v", bad[:min(48, len(bad))], err)
+		}
+	}
+
+	// Validation: nonexistent folder_id rejected.
+	missingFolder := "00000000-0000-7000-8000-ffffffffffff"
+	if _, err := ops.CreateWhiteboard(ctx, noteops.CreateWhiteboardInput{
+		Title:    "Bad Folder",
+		FolderID: &missingFolder,
+	}); !errors.Is(err, noteops.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for unknown folder_id, got %v", err)
+	}
+
+	// Valid creation with benign SVG (including attributes like version=, stroke-linejoin=, &lt;script&gt; text) and 2 elements.
+	validSVG := `<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 200 100"><rect x="10" y="10" width="80" height="40" stroke-linejoin="round"/><text dominant-baseline="middle">&lt;script&gt;</text></svg>`
+	validScene := json.RawMessage(`{"version":1,"viewport":{"x":0,"y":0,"zoom":1},"elements":[{"id":"1","type":"rect"},{"id":"2","type":"text"}]}`)
+
+	wb1, err := ops.CreateWhiteboard(ctx, noteops.CreateWhiteboardInput{
+		Title:        "System / Flow",
+		FolderID:     &arch.ID,
+		SceneJSON:    validScene,
+		ThumbnailSVG: validSVG,
+		Pinned:       true,
+	})
+	if err != nil {
+		t.Fatalf("CreateWhiteboard wb1: %v", err)
+	}
+	if wb1.ElementCount != 2 || !wb1.Pinned || wb1.IsEmbedded || wb1.FolderID == nil || *wb1.FolderID != arch.ID {
+		t.Fatalf("unexpected wb1: %+v", wb1)
+	}
+	expectEvent("whiteboard", wb1.ID, "upsert")
+
+	// Create an embedded whiteboard with default scene_json (no thumbnail).
+	wbEmb, err := ops.CreateWhiteboard(ctx, noteops.CreateWhiteboardInput{
+		Title:      "Inline Sketch",
+		IsEmbedded: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateWhiteboard wbEmb: %v", err)
+	}
+	if wbEmb.ElementCount != 0 || !wbEmb.IsEmbedded || string(wbEmb.SceneJSON) != model.DefaultWhiteboardSceneJSON {
+		t.Fatalf("unexpected wbEmb: %+v", wbEmb)
+	}
+	expectEvent("whiteboard", wbEmb.ID, "upsert")
+
+	// Prefix lookup via GetWhiteboard
+	gotPrefix, err := ops.GetWhiteboard(ctx, wb1.ID[:18])
+	if err != nil || gotPrefix.ID != wb1.ID {
+		t.Fatalf("GetWhiteboard prefix failed: wb=%+v err=%v", gotPrefix, err)
+	}
+
+	// Partial update: updating title without HasFolderID preserves FolderID.
+	newTitle := "System Flow v2"
+	upd1, err := ops.UpdateWhiteboard(ctx, wb1.ID, noteops.UpdateWhiteboardInput{
+		Title: &newTitle,
+	})
+	if err != nil {
+		t.Fatalf("UpdateWhiteboard title: %v", err)
+	}
+	if upd1.Title != newTitle || upd1.FolderID == nil || *upd1.FolderID != arch.ID {
+		t.Fatalf("expected FolderID preserved on title-only patch, got %+v", upd1)
+	}
+	expectEvent("whiteboard", wb1.ID, "upsert")
+
+	// Workspace snapshot returns both standalone & embedded active whiteboards.
+	ws1, err := ops.GetWorkspace(ctx)
+	if err != nil || len(ws1.Whiteboards) != 2 {
+		t.Fatalf("expected 2 whiteboards in workspace, got %+v err=%v", ws1.Whiteboards, err)
+	}
+
+	// Soft-deleting folder Arch reparents active wb1 to parent Work (matching notes strategy).
+	if _, err := ops.DeleteFolder(ctx, arch.ID, false); err != nil {
+		t.Fatalf("DeleteFolder Arch soft: %v", err)
+	}
+	afterSoftFolderDel, err := ops.GetWhiteboard(ctx, wb1.ID)
+	if err != nil || afterSoftFolderDel.FolderID == nil || *afterSoftFolderDel.FolderID != work.ID {
+		t.Fatalf("expected wb1 reparented to Work (%s) on soft folder delete, got %+v err=%v", work.ID, afterSoftFolderDel, err)
+	}
+	// Attempting to assign a whiteboard to the soft-deleted Arch folder must fail.
+	if _, err := ops.CreateWhiteboard(ctx, noteops.CreateWhiteboardInput{
+		Title:    "Into Deleted Folder",
+		FolderID: &arch.ID,
+	}); !errors.Is(err, noteops.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for soft-deleted folder_id, got %v", err)
+	}
+
+	// Permanently deleting Work clears wb1.FolderID to nil.
+	if _, err := ops.DeleteFolder(ctx, work.ID, true); err != nil {
+		t.Fatalf("DeleteFolder Work permanent: %v", err)
+	}
+	afterPermFolderDel, err := ops.GetWhiteboard(ctx, wb1.ID)
+	if err != nil || afterPermFolderDel.FolderID != nil {
+		t.Fatalf("expected wb1.FolderID cleared to nil after permanent folder delete, got %+v err=%v", afterPermFolderDel, err)
+	}
+
+	// Explicitly setting folder then clearing via HasFolderID=true, FolderID=nil
+	fNew, err := ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "Boards"})
+	if err != nil {
+		t.Fatalf("CreateFolder Boards: %v", err)
+	}
+	updMoved, err := ops.UpdateWhiteboard(ctx, wb1.ID, noteops.UpdateWhiteboardInput{
+		FolderID:    &fNew.ID,
+		HasFolderID: true,
+	})
+	if err != nil || updMoved.FolderID == nil || *updMoved.FolderID != fNew.ID {
+		t.Fatalf("expected wb1 moved to Boards, got %+v err=%v", updMoved, err)
+	}
+	updRoot, err := ops.UpdateWhiteboard(ctx, wb1.ID, noteops.UpdateWhiteboardInput{
+		FolderID:    nil,
+		HasFolderID: true,
+	})
+	if err != nil || updRoot.FolderID != nil {
+		t.Fatalf("expected wb1 cleared to root via HasFolderID=true, got %+v err=%v", updRoot, err)
+	}
+
+	// Soft-delete wbEmb -> excluded from ListWhiteboards(false,true), GetWorkspace, and ExportWorkspaceZip.
+	deletedEmb, err := ops.DeleteWhiteboard(ctx, wbEmb.ID, false)
+	if err != nil || deletedEmb.DeletedAt == nil {
+		t.Fatalf("DeleteWhiteboard soft: wb=%+v err=%v", deletedEmb, err)
+	}
+	expectEvent("whiteboard", wbEmb.ID, "delete")
+
+	listActive, err := ops.ListWhiteboards(ctx, false, true)
+	if err != nil || len(listActive) != 1 || listActive[0].ID != wb1.ID {
+		t.Fatalf("expected 1 active whiteboard, got %+v err=%v", listActive, err)
+	}
+
+	// ExportWorkspaceZip exports active wb1 (.mote-board.json + .svg) and skips soft-deleted wbEmb.
+	var zipBuf bytes.Buffer
+	if err := ops.ExportWorkspaceZip(ctx, blobSvc, &zipBuf, false); err != nil {
+		t.Fatalf("ExportWorkspaceZip: %v", err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(zipBuf.Bytes()), int64(zipBuf.Len()))
+	if err != nil {
+		t.Fatalf("zip.NewReader: %v", err)
+	}
+	var jsonEntry, svgEntry string
+	for _, f := range zr.File {
+		if strings.HasPrefix(f.Name, "_whiteboards/") && strings.HasSuffix(f.Name, ".mote-board.json") {
+			jsonEntry = f.Name
+		}
+		if strings.HasPrefix(f.Name, "_whiteboards/") && strings.HasSuffix(f.Name, ".svg") {
+			svgEntry = f.Name
+		}
+		if strings.Contains(f.Name, "Inline Sketch") {
+			t.Fatalf("soft-deleted whiteboard must not appear in ExportWorkspaceZip: %s", f.Name)
+		}
+	}
+	if jsonEntry == "" || svgEntry == "" {
+		t.Fatalf("expected both .mote-board.json and .svg in _whiteboards/, got json=%q svg=%q", jsonEntry, svgEntry)
+	}
+	if strings.TrimSuffix(jsonEntry, ".mote-board.json") != strings.TrimSuffix(svgEntry, ".svg") {
+		t.Fatalf("expected matching basenames, got json=%q svg=%q", jsonEntry, svgEntry)
+	}
+
+	// Restore wbEmb -> SSE upsert & visible again.
+	restoredEmb, err := ops.RestoreWhiteboard(ctx, wbEmb.ID)
+	if err != nil || restoredEmb.DeletedAt != nil {
+		t.Fatalf("RestoreWhiteboard: wb=%+v err=%v", restoredEmb, err)
+	}
+	expectEvent("whiteboard", wbEmb.ID, "upsert")
+
+	// Permanent delete wbEmb -> SSE delete & ErrNotFound.
+	if _, err := ops.DeleteWhiteboard(ctx, wbEmb.ID, true); err != nil {
+		t.Fatalf("DeleteWhiteboard permanent: %v", err)
+	}
+	expectEvent("whiteboard", wbEmb.ID, "delete")
+	if _, err := ops.GetWhiteboard(ctx, wbEmb.ID); !errors.Is(err, noteops.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound after permanent delete, got %v", err)
+	}
+}

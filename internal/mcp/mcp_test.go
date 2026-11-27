@@ -66,7 +66,7 @@ func TestMCPStreamableHTTPAllToolsAndResources(t *testing.T) {
 		t.Fatal("expected Mcp-Session-Id header")
 	}
 
-	// 2. tools/list -> 13 tools (including get_backlinks, list_templates & create_note_from_template)
+	// 2. tools/list -> 15 tools (including get_backlinks, list_templates, create_note_from_template, list_whiteboards, create_whiteboard)
 	_, listResp := postMCP(t, h, sid, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      2,
@@ -79,15 +79,15 @@ func TestMCPStreamableHTTPAllToolsAndResources(t *testing.T) {
 		} `json:"tools"`
 	}
 	_ = json.Unmarshal(rawTools, &toolsPayload)
-	if len(toolsPayload.Tools) != 13 {
-		t.Fatalf("expected 13 MCP tools, got %d", len(toolsPayload.Tools))
+	if len(toolsPayload.Tools) != 15 {
+		t.Fatalf("expected 15 MCP tools, got %d", len(toolsPayload.Tools))
 	}
 	toolNames := make(map[string]bool, len(toolsPayload.Tools))
 	for _, tl := range toolsPayload.Tools {
 		toolNames[tl.Name] = true
 	}
-	if !toolNames["list_templates"] || !toolNames["create_note_from_template"] || !toolNames["get_backlinks"] {
-		t.Fatalf("expected template & backlink tools in tools/list, got %v", toolNames)
+	if !toolNames["list_templates"] || !toolNames["create_note_from_template"] || !toolNames["get_backlinks"] || !toolNames["list_whiteboards"] || !toolNames["create_whiteboard"] {
+		t.Fatalf("expected template, backlink, and whiteboard tools in tools/list, got %v", toolNames)
 	}
 
 	// 3. create_folder -> create_note -> append_note -> get_note -> resources/read
@@ -262,6 +262,80 @@ func TestMCPStreamableHTTPAllToolsAndResources(t *testing.T) {
 	rawCFTDB, _ := json.Marshal(cftDBResp.Result)
 	if !strings.Contains(string(rawCFTDB), "00000000-0000-7000-8000-000000000002") {
 		t.Fatalf("expected default database_id on instantiated db note: %s", string(rawCFTDB))
+	}
+
+	// create_whiteboard (standalone + embedded) & list_whiteboards
+	_, cwbResp := postMCP(t, h, sid, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      71,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "create_whiteboard",
+			"arguments": map[string]any{
+				"title":  "MCP Architecture Canvas",
+				"folder": "Projects/Mote",
+				"pinned": true,
+				"scene_json": map[string]any{
+					"version":  1,
+					"viewport": map[string]any{"x": 0, "y": 0, "zoom": 1},
+					"elements": []any{map[string]any{"id": "b1", "type": "rect"}},
+				},
+			},
+		},
+	})
+	if cwbResp.Error != nil {
+		t.Fatalf("create_whiteboard error: %+v", cwbResp.Error)
+	}
+	rawCWB, _ := json.Marshal(cwbResp.Result)
+	if !strings.Contains(string(rawCWB), "MCP Architecture Canvas") || !strings.Contains(string(rawCWB), `"element_count":1`) {
+		t.Fatalf("unexpected create_whiteboard output: %s", string(rawCWB))
+	}
+
+	_, cwbEmbResp := postMCP(t, h, sid, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      72,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "create_whiteboard",
+			"arguments": map[string]any{
+				"title":       "MCP Embedded Sketch",
+				"is_embedded": true,
+			},
+		},
+	})
+	if cwbEmbResp.Error != nil {
+		t.Fatalf("create_whiteboard embedded error: %+v", cwbEmbResp.Error)
+	}
+
+	_, lwbDefaultResp := postMCP(t, h, sid, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      73,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "list_whiteboards",
+			"arguments": map[string]any{},
+		},
+	})
+	rawLWBDefault, _ := json.Marshal(lwbDefaultResp.Result)
+	if !strings.Contains(string(rawLWBDefault), "MCP Architecture Canvas") || strings.Contains(string(rawLWBDefault), "MCP Embedded Sketch") {
+		t.Fatalf("expected default list_whiteboards to include standalone and exclude embedded: %s", string(rawLWBDefault))
+	}
+	if strings.Contains(string(rawLWBDefault), `"scene_json"`) {
+		t.Fatalf("expected list_whiteboards summaries to omit scene_json: %s", string(rawLWBDefault))
+	}
+
+	_, lwbAllResp := postMCP(t, h, sid, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      74,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "list_whiteboards",
+			"arguments": map[string]any{"include_embedded": true},
+		},
+	})
+	rawLWBAll, _ := json.Marshal(lwbAllResp.Result)
+	if !strings.Contains(string(rawLWBAll), "MCP Architecture Canvas") || !strings.Contains(string(rawLWBAll), "MCP Embedded Sketch") {
+		t.Fatalf("expected include_embedded=true to return both whiteboards: %s", string(rawLWBAll))
 	}
 
 	// GET /mcp -> 405

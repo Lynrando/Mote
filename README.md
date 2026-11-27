@@ -67,7 +67,13 @@ mote template ls [--scope note|database|any] [--json]
 mote add --template "会议纪要" --folder "Work/Meetings" --tag sync
 mote add --template "技术方案" --db --title "缓存架构方案"
 
-# Export full workspace (Markdown + YAML Frontmatter + assets/) to .zip
+# Infinite Whiteboards (standalone & embedded canvases)
+mote board ls [--json]
+mote board new "System Architecture" --folder "Work/Backend" [--json]
+mote board show 0195a3bc [--json]
+mote board rm 0195a3bc [--permanent]
+
+# Export full workspace (Markdown + YAML Frontmatter + assets/ + _whiteboards/) to .zip
 mote export --out ./mote-backup.zip
 
 # Import Markdown files, Obsidian vaults, or exported .zip archives (auto-resolves folders, local images & [[wikilinks]])
@@ -80,20 +86,21 @@ mote import ./meeting.md --folder "Work" [--json]
 
 - `GET /healthz` / `GET /readyz` / `GET /api/v1/meta`
 - `GET / PATCH /api/v1/desktop/settings` — persisted desktop & editor preferences (`quicknote_hotkey`, `hide_on_close`, `auto_localize_images`)
-- `GET /api/v1/workspace` — fast workspace snapshot (folders, database, properties, views, note summaries, tags, templates, backlink_counts)
+- `GET /api/v1/workspace` — fast workspace snapshot (folders, database, properties, views, note summaries, tags, templates, backlink_counts, whiteboard summaries)
 - `GET / POST /api/v1/notes`, `GET / PATCH / DELETE /api/v1/notes/{id}`, `POST /api/v1/notes/{id}/append`, `POST /api/v1/notes/{id}/restore`, `GET /api/v1/notes/{id}/backlinks`, `GET /api/v1/notes/{id}/headings`, `GET /api/v1/notes/{id}/revisions`, `GET /api/v1/notes/{id}/revisions/{revId}`, `POST /api/v1/notes/{id}/revisions/{revId}/restore`, `GET /api/v1/notes/{id}/export/md`
 - `GET / POST /api/v1/folders`, `PATCH / DELETE /api/v1/folders/{id}`, `POST /api/v1/folders/{id}/restore`
 - `POST /api/v1/database/enable`, `PATCH / DELETE /api/v1/database`
 - `POST /api/v1/properties`, `PATCH / DELETE /api/v1/properties/{id}`, `PUT / DELETE /api/v1/notes/{id}/properties/{propId}`
 - `POST /api/v1/views`, `PATCH / DELETE /api/v1/views/{id}`
 - `GET / POST /api/v1/templates`, `GET / PATCH / DELETE /api/v1/templates/{id}`, `POST /api/v1/templates/{id}/instantiate`
+- `GET / POST /api/v1/whiteboards`, `GET / PATCH / DELETE /api/v1/whiteboards/{id}`, `POST /api/v1/whiteboards/{id}/restore`
 - `GET /api/v1/search?q=&limit=`, `GET /api/v1/tags`, `GET /api/v1/export/zip`, `POST /api/v1/import/zip`, `POST /api/v1/import/markdown`
 - `POST /api/v1/blobs` (multipart `file` or raw binary), `POST /api/v1/blobs/fetch-url` (localize external `http(s)` image to local CAS), `GET /api/v1/blobs/{sha256}` (`Range`, `immutable`, `?thumb=w400|w800`)
-- `GET /api/v1/events` — Server-Sent Events (`event: change`, including `entity: "template"` and `entity: "desktop_settings"`)
+- `GET /api/v1/events` — Server-Sent Events (`event: change`, including `entity: "template"`, `entity: "whiteboard"`, and `entity: "desktop_settings"`)
 
 ## MCP Integration (AI Assistants & Agents)
 
-Mote exposes a standards-compliant **Model Context Protocol (2025-03-26 / 2025-06-18)** server with **13 tools** (`search_notes`, `list_notes`, `get_note`, `get_backlinks`, `create_note`, `append_note`, `update_note_meta`, `delete_note`, `list_folders`, `create_folder`, `list_tags`, `list_templates`, `create_note_from_template`) and **4 resource endpoints** (`mote://notes/recent`, `mote://folders`, `mote://tags`, `mote://notes/{id}`).
+Mote exposes a standards-compliant **Model Context Protocol (2025-03-26 / 2025-06-18)** server with **15 tools** (`search_notes`, `list_notes`, `get_note`, `get_backlinks`, `create_note`, `append_note`, `update_note_meta`, `delete_note`, `list_folders`, `create_folder`, `list_tags`, `list_templates`, `create_note_from_template`, `list_whiteboards`, `create_whiteboard`) and **4 resource endpoints** (`mote://notes/recent`, `mote://folders`, `mote://tags`, `mote://notes/{id}`).
 
 ### Streamable HTTP (`/mcp`)
 

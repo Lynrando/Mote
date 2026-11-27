@@ -200,6 +200,7 @@ type WorkspaceSnapshotResponse struct {
 	Tags                []TagInfo                  `json:"tags"`
 	Templates           []model.Template           `json:"templates"`
 	BacklinkCounts      map[string]int             `json:"backlink_counts"`
+	Whiteboards         []model.WhiteboardSummary  `json:"whiteboards"`
 }
 
 // --- Input structs ---
@@ -957,6 +958,19 @@ func (s *Service) GetWorkspace(ctx context.Context) (*WorkspaceSnapshotResponse,
 		backlinkCounts = map[string]int{}
 	}
 
+	whiteboards, err := s.store.ListWhiteboardSummaries(ctx, false, true)
+	if err != nil {
+		return nil, err
+	}
+	if whiteboards == nil {
+		whiteboards = []model.WhiteboardSummary{}
+	}
+	for i := range whiteboards {
+		if whiteboards[i].FolderID != nil {
+			whiteboards[i].FolderID = ws.resolveNoteFolder(whiteboards[i].FolderID)
+		}
+	}
+
 	return &WorkspaceSnapshotResponse{
 		Folders:             ws.buildFolderInfos(true),
 		Databases:           dbs,
@@ -967,6 +981,7 @@ func (s *Service) GetWorkspace(ctx context.Context) (*WorkspaceSnapshotResponse,
 		Tags:                ws.buildTags(),
 		Templates:           templates,
 		BacklinkCounts:      backlinkCounts,
+		Whiteboards:         whiteboards,
 	}, nil
 }
 
@@ -1968,7 +1983,13 @@ func (s *Service) DeleteFolder(ctx context.Context, ref string, permanent bool) 
 			return err
 		}
 		if permanent {
+			if err := tx.ClearWhiteboardsFolder(ctx, existing.ID, nowMs); err != nil {
+				return err
+			}
 			return tx.DeleteFolderRow(ctx, existing.ID)
+		}
+		if err := tx.ReparentActiveWhiteboardsInFolder(ctx, existing.ID, fallbackParent, nowMs); err != nil {
+			return err
 		}
 		deleted := *existing
 		deleted.DeletedAt = &nowMs
