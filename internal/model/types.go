@@ -3,6 +3,7 @@ package model
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // FlexBool unmarshals JSON booleans as well as numeric 0/1 values, and always marshals as JSON boolean.
@@ -165,47 +166,52 @@ const DefaultWhiteboardSceneJSON = `{"version":1,"viewport":{"x":0,"y":0,"zoom":
 
 // Whiteboard represents a local infinite whiteboard (standalone or embedded inside a note).
 type Whiteboard struct {
-	ID           string          `json:"id"`
-	FolderID     *string         `json:"folder_id"`
-	Title        string          `json:"title"`
-	SceneJSON    json.RawMessage `json:"scene_json"`
-	ThumbnailSVG string          `json:"thumbnail_svg"`
-	Pinned       bool            `json:"pinned"`
-	IsEmbedded   bool            `json:"is_embedded"`
-	ElementCount int             `json:"element_count"`
-	CreatedAt    int64           `json:"created_at"`
-	UpdatedAt    int64           `json:"updated_at"`
-	DeletedAt    *int64          `json:"deleted_at"`
+	ID              string          `json:"id"`
+	FolderID        *string         `json:"folder_id"`
+	Title           string          `json:"title"`
+	SceneJSON       json.RawMessage `json:"scene_json"`
+	ThumbnailSVG    string          `json:"thumbnail_svg"`
+	Pinned          bool            `json:"pinned"`
+	IsEmbedded      bool            `json:"is_embedded"`
+	ElementCount    int             `json:"element_count"`
+	AttachedNoteIDs []string        `json:"attached_note_ids"`
+	CreatedAt       int64           `json:"created_at"`
+	UpdatedAt       int64           `json:"updated_at"`
+	DeletedAt       *int64          `json:"deleted_at"`
 }
 
 // WhiteboardSummary is a compact whiteboard representation without scene_json
 // so workspace snapshots and list endpoints stay fast even with large canvases.
 type WhiteboardSummary struct {
-	ID           string  `json:"id"`
-	FolderID     *string `json:"folder_id"`
-	Title        string  `json:"title"`
-	ThumbnailSVG string  `json:"thumbnail_svg"`
-	Pinned       bool    `json:"pinned"`
-	IsEmbedded   bool    `json:"is_embedded"`
-	ElementCount int     `json:"element_count"`
-	CreatedAt    int64   `json:"created_at"`
-	UpdatedAt    int64   `json:"updated_at"`
-	DeletedAt    *int64  `json:"deleted_at"`
+	ID              string   `json:"id"`
+	FolderID        *string  `json:"folder_id"`
+	Title           string   `json:"title"`
+	ThumbnailSVG    string   `json:"thumbnail_svg"`
+	Pinned          bool     `json:"pinned"`
+	IsEmbedded      bool     `json:"is_embedded"`
+	ElementCount    int      `json:"element_count"`
+	AttachedNoteIDs []string `json:"attached_note_ids"`
+	CreatedAt       int64    `json:"created_at"`
+	UpdatedAt       int64    `json:"updated_at"`
+	DeletedAt       *int64   `json:"deleted_at"`
 }
 
 // Summary returns the compact summary projection of a Whiteboard without SceneJSON.
 func (w Whiteboard) Summary() WhiteboardSummary {
+	attached := make([]string, len(w.AttachedNoteIDs))
+	copy(attached, w.AttachedNoteIDs)
 	return WhiteboardSummary{
-		ID:           w.ID,
-		FolderID:     w.FolderID,
-		Title:        w.Title,
-		ThumbnailSVG: w.ThumbnailSVG,
-		Pinned:       w.Pinned,
-		IsEmbedded:   w.IsEmbedded,
-		ElementCount: w.ElementCount,
-		CreatedAt:    w.CreatedAt,
-		UpdatedAt:    w.UpdatedAt,
-		DeletedAt:    w.DeletedAt,
+		ID:              w.ID,
+		FolderID:        w.FolderID,
+		Title:           w.Title,
+		ThumbnailSVG:    w.ThumbnailSVG,
+		Pinned:          w.Pinned,
+		IsEmbedded:      w.IsEmbedded,
+		ElementCount:    w.ElementCount,
+		AttachedNoteIDs: attached,
+		CreatedAt:       w.CreatedAt,
+		UpdatedAt:       w.UpdatedAt,
+		DeletedAt:       w.DeletedAt,
 	}
 }
 
@@ -221,6 +227,40 @@ func CountWhiteboardElements(raw []byte) int {
 		return 0
 	}
 	return len(env.Elements)
+}
+
+// ExtractWhiteboardAttachedNoteIDs scans scene_json.elements for type == "noteCard"
+// and returns deduplicated non-empty noteId values in element order (never nil).
+func ExtractWhiteboardAttachedNoteIDs(raw []byte) []string {
+	out := make([]string, 0)
+	if len(raw) == 0 {
+		return out
+	}
+	var env struct {
+		Elements []struct {
+			Type   string `json:"type"`
+			NoteID string `json:"noteId"`
+		} `json:"elements"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return out
+	}
+	seen := make(map[string]struct{}, len(env.Elements))
+	for _, el := range env.Elements {
+		if el.Type != "noteCard" {
+			continue
+		}
+		id := strings.TrimSpace(el.NoteID)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
 }
 
 // ChangeEvent is the real-time notification payload published on GET /api/v1/events (SSE).

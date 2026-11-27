@@ -10,11 +10,13 @@ import (
 	"image/png"
 	"io"
 	"log/slog"
+	"net"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Lynrando/Mote/internal/cli"
 	"github.com/Lynrando/Mote/internal/config"
@@ -404,5 +406,332 @@ func TestCLIBoardCommands(t *testing.T) {
 	permOut := runCLI(t, ts, "", "board", "rm", prefix, "--permanent")
 	if !strings.Contains(permOut, "Permanently deleted whiteboard") {
 		t.Fatalf("unexpected board rm --permanent output: %q", permOut)
+	}
+}
+
+func runCLIRaw(t *testing.T, runner *cli.Runner, stdin string, args ...string) (string, error) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	r := *runner
+	r.In = strings.NewReader(stdin)
+	r.Out = &out
+	r.ErrOut = &errOut
+	r.StdinIsTTY = stdin == ""
+	err := r.Run(context.Background(), args)
+	return out.String(), err
+}
+
+func TestCLIDirectZeroServerFullWorkflow(t *testing.T) {
+	// Zero HTTP server listening anywhere; all commands run directly against local SQLite WAL.
+	dataDir := filepath.Join(t.TempDir(), "direct-mote")
+	base := &cli.Runner{}
+
+	mustRun := func(stdin string, args ...string) string {
+		t.Helper()
+		out, err := runCLIRaw(t, base, stdin, args...)
+		if err != nil {
+			t.Fatalf("direct cli %v failed: %v", args, err)
+		}
+		return out
+	}
+
+	// 1. folder create & rename (explicit --data triggers direct mode without network)
+	mustRun("", "--data", dataDir, "folder", "create", "Projects/Drafts", "--icon", "📁")
+	renOut := mustRun("", "folder", "rename", "Projects/Drafts", "Backend", "--data", dataDir)
+	if !strings.Contains(renOut, "Projects/Backend") {
+		t.Fatalf("expected renamed path Projects/Backend, got:\n%s", renOut)
+	}
+
+	// 2. add -> ls -> show
+	targetJSON := mustRun("", "add", "--direct", "--data", dataDir, "--title", "Core Design", "--folder", "Projects/Backend", "--json", "## WAL\n\nLocal direct SQLite.")
+	var target noteops.NoteDetail
+	if err := json.Unmarshal([]byte(targetJSON), &target); err != nil || target.ID == "" {
+		t.Fatalf("decode target add JSON: err=%v raw=%s", err, targetJSON)
+	}
+
+	addJSON := mustRun("", "add", "--data", dataDir, "--title", "Initial Title", "--folder", "Projects/Backend", "--json", "First body #v1")
+	var note noteops.NoteDetail
+	if err := json.Unmarshal([]byte(addJSON), &note); err != nil || note.ID == "" {
+		t.Fatalf("decode add JSON: err=%v raw=%s", err, addJSON)
+	}
+
+	lsOut := mustRun("", "ls", "--data", dataDir, "--folder", "Projects/Backend")
+	if !strings.Contains(lsOut, "Initial Title") || !strings.Contains(lsOut, "Core Design") {
+		t.Fatalf("unexpected direct ls output:\n%s", lsOut)
+	}
+
+	showOut := mustRun("", "show", note.ShortID, "--data", dataDir)
+	if !strings.Contains(showOut, "First body") {
+		t.Fatalf("unexpected direct show output:\n%s", showOut)
+	}
+
+	// 3. update (positional + --title + [[wikilink]]), edit alias (--file), update stdin (-), --clear-title
+	targetPrefix := target.ID[:18]
+	notePrefix := note.ID[:18]
+
+	updJSON := mustRun("", "update", notePrefix, "See [[Projects/Backend/Core Design#WAL]] #v2", "--title", "Revised Title", "--data", dataDir, "--json")
+	var upd noteops.NoteDetail
+	if err := json.Unmarshal([]byte(updJSON), &upd); err != nil {
+		t.Fatalf("decode update JSON: %v", err)
+	}
+	if upd.Title != "Revised Title" || !strings.Contains(upd.PlainText, "Core Design") || len(upd.Outlinks) != 1 || upd.Outlinks[0].NoteID != target.ID {
+		t.Fatalf("unexpected update result: %+v", upd)
+	}
+
+	mdFile := filepath.Join(t.TempDir(), "body.md")
+	if err := os.WriteFile(mdFile, []byte("## From File\n\nBody loaded via edit --file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	editJSON := mustRun("", "edit", notePrefix, "--file", mdFile, "--data", dataDir, "--json")
+	var edited noteops.NoteDetail
+	if err := json.Unmarshal([]byte(editJSON), &edited); err != nil || !strings.Contains(edited.Markdown, "Body loaded via edit --file") {
+		t.Fatalf("unexpected edit --file result: err=%v raw=%s", err, editJSON)
+	}
+
+	stdinJSON := mustRun("Replaced from stdin dash", "update", notePrefix, "-", "--clear-title", "--data", dataDir, "--json")
+	var cleared noteops.NoteDetail
+	if err := json.Unmarshal([]byte(stdinJSON), &cleared); err != nil || cleared.Title != "" || !strings.Contains(cleared.PlainText, "Replaced from stdin dash") {
+		t.Fatalf("unexpected update stdin/--clear-title result: err=%v raw=%s", err, stdinJSON)
+	}
+
+	// 4. append & search
+	mustRun("", "append", notePrefix, "UniqueDirectKeyword #appended", "--data", dataDir)
+	searchOut := mustRun("", "search", "UniqueDirectKeyword", "--data", dataDir)
+	if !strings.Contains(searchOut, note.ShortID) {
+		t.Fatalf("expected note in direct search output:\n%s", searchOut)
+	}
+
+	// 5. board new -> board attach (auto + explicit + mode expanded + idempotent) -> board show -> board detach
+	boardJSON := mustRun("", "board", "new", "Offline Board", "--folder", "Projects/Backend", "--data", dataDir, "--json")
+	var board struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(boardJSON), &board); err != nil || board.ID == "" {
+		t.Fatalf("decode board new JSON: err=%v raw=%s", err, boardJSON)
+	}
+	boardPrefix := board.ID[:18]
+
+	att1JSON := mustRun("", "board", "attach", boardPrefix, targetPrefix, "--x", "100", "--y", "120", "--mode", "expanded", "--data", dataDir, "--json")
+	if !strings.Contains(att1JSON, `"attached_note_ids": [`) || !strings.Contains(att1JSON, target.ID) || !strings.Contains(att1JSON, `"displayMode": "expanded"`) {
+		t.Fatalf("unexpected board attach 1 JSON:\n%s", att1JSON)
+	}
+
+	att2JSON := mustRun("", "board", "attach", boardPrefix, notePrefix, "--data", dataDir, "--json")
+	if !strings.Contains(att2JSON, `"element_count": 2`) {
+		t.Fatalf("expected 2 elements after attaching 2nd note, got:\n%s", att2JSON)
+	}
+
+	// Idempotent re-attach keeps element_count=2
+	att2Again := mustRun("", "board", "attach", boardPrefix, notePrefix, "--data", dataDir, "--json")
+	if !strings.Contains(att2Again, `"element_count": 2`) {
+		t.Fatalf("expected idempotent re-attach to keep 2 elements, got:\n%s", att2Again)
+	}
+
+	boardShow := mustRun("", "board", "show", boardPrefix, "--data", dataDir)
+	if !strings.Contains(boardShow, "Attached:  2 notes") {
+		t.Fatalf("expected Attached count in board show:\n%s", boardShow)
+	}
+
+	detJSON := mustRun("", "board", "detach", boardPrefix, notePrefix, "--data", dataDir, "--json")
+	if !strings.Contains(detJSON, `"element_count": 1`) || strings.Contains(detJSON, note.ID) {
+		t.Fatalf("expected note detached from board, got:\n%s", detJSON)
+	}
+
+	// 6. export -> import into a brand-new offline --data directory
+	backupZip := filepath.Join(t.TempDir(), "offline-backup.zip")
+	expJSON := mustRun("", "export", "--out", backupZip, "--data", dataDir, "--json")
+	var expRes cli.ExportResult
+	if err := json.Unmarshal([]byte(expJSON), &expRes); err != nil || expRes.NoteCount != 2 || expRes.WhiteboardCount != 1 {
+		t.Fatalf("unexpected direct export result: %+v err=%v", expRes, err)
+	}
+
+	importDir := filepath.Join(t.TempDir(), "imported-mote")
+	impJSON := mustRun("", "import", backupZip, "--data", importDir, "--json")
+	var impRes noteops.ImportResult
+	if err := json.Unmarshal([]byte(impJSON), &impRes); err != nil || impRes.NotesCreated != 2 {
+		t.Fatalf("unexpected direct import result: %+v err=%v", impRes, err)
+	}
+}
+
+func TestCLIMCPDirectZeroServer(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "mcp-direct")
+	runner := &cli.Runner{}
+
+	// Step 1: initialize + tools/list + create_note + create_whiteboard over `mote mcp --direct --data <dir>`
+	in1 := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"create_note","arguments":{"title":"Agent Note","content":"Zero-server MCP"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"create_whiteboard","arguments":{"title":"Agent Board"}}}`,
+		"",
+	}, "\n")
+	out1, err := runCLIRaw(t, runner, in1, "mcp", "--direct", "--data", dataDir)
+	if err != nil {
+		t.Fatalf("mote mcp --direct phase1 failed: %v", err)
+	}
+	lines1 := strings.Split(strings.TrimSpace(out1), "\n")
+	if len(lines1) != 4 {
+		t.Fatalf("expected 4 JSON-RPC lines, got %d:\n%s", len(lines1), out1)
+	}
+	if !strings.Contains(lines1[1], `"attach_note_to_whiteboard"`) {
+		t.Fatalf("expected attach_note_to_whiteboard in tools/list: %s", lines1[1])
+	}
+
+	parseID := func(line string) string {
+		var r struct {
+			Result struct {
+				StructuredContent struct {
+					ID string `json:"id"`
+				} `json:"structuredContent"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal([]byte(line), &r); err != nil || r.Result.StructuredContent.ID == "" {
+			t.Fatalf("missing ID in %s (err=%v)", line, err)
+		}
+		return r.Result.StructuredContent.ID
+	}
+	noteID := parseID(lines1[2])
+	boardID := parseID(lines1[3])
+
+	// Step 2: update_note + attach_note_to_whiteboard in a second `mote mcp --data <dir>` invocation
+	req2a, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      5,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "update_note",
+			"arguments": map[string]any{"id": noteID[:18], "title": "Agent Note Updated", "content": "Updated body"},
+		},
+	})
+	req2b, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      6,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "attach_note_to_whiteboard",
+			"arguments": map[string]any{"whiteboard_id": boardID[:18], "note_id": noteID[:18]},
+		},
+	})
+	out2, err := runCLIRaw(t, runner, string(req2a)+"\n"+string(req2b)+"\n", "mcp", "--data", dataDir)
+	if err != nil {
+		t.Fatalf("mote mcp --data phase2 failed: %v", err)
+	}
+	if !strings.Contains(out2, "Agent Note Updated") || !strings.Contains(out2, `"attached_note_ids":["`+noteID+`"]`) {
+		t.Fatalf("unexpected phase2 output:\n%s", out2)
+	}
+}
+
+func TestCLIAutoDualModeSwitchingAndExplicitServerError(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "auto-mode")
+	t.Setenv("MOTE_DATA_DIR", dataDir)
+	t.Setenv("MOTE_SERVER", "")
+
+	// 1. Start a live local Mote server on an ephemeral port; ServeListener writes <dataDir>/server.json.
+	cfg := config.Defaults()
+	cfg.DataDir = dataDir
+	_ = cfg.Finalize()
+	store, err := sqlite.Open(context.Background(), cfg.DBPath())
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	ls, err := local.New(cfg.DataDir)
+	if err != nil {
+		t.Fatalf("local.New: %v", err)
+	}
+	broker := events.NewBroker()
+	sseCh, unsub := broker.Subscribe()
+	defer unsub()
+
+	srv := server.New(server.Dependencies{
+		Config:      cfg,
+		Store:       store,
+		Broker:      broker,
+		BlobService: blob.NewService(store, ls, cfg.MaxBlobBytes(), cfg.ThumbCacheDir(), cfg.ThumbCacheMB),
+		NoteOps:     noteops.NewService(store, broker),
+		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Version:     "0.2.0-auto-test",
+	})
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	srvCtx, cancelSrv := context.WithCancel(context.Background())
+	srvDone := make(chan error, 1)
+	go func() {
+		srvDone <- srv.ServeListener(srvCtx, ln)
+	}()
+
+	// Wait until server.json discovery file is written.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := config.ReadServerInfo(dataDir); err == nil {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// 2. Default CLI call (no --server, no --direct, no --data flag) auto-discovers server.json -> HTTP + SSE!
+	runner := &cli.Runner{}
+	addOnlineOut, err := runCLIRaw(t, runner, "", "add", "--title", "Online Note", "Sent via HTTP")
+	if err != nil {
+		cancelSrv()
+		<-srvDone
+		_ = store.Close()
+		t.Fatalf("auto-mode online add failed: %v", err)
+	}
+	if !strings.Contains(addOnlineOut, "Online Note") {
+		t.Fatalf("unexpected online add output: %s", addOnlineOut)
+	}
+	select {
+	case evt := <-sseCh:
+		if evt.Entity != "note" || evt.Action != "upsert" {
+			t.Fatalf("expected SSE note upsert when server online, got %+v", evt)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected SSE event when local server is online, timed out")
+	}
+
+	// 3. Shut down the local server gracefully -> server.json is removed.
+	cancelSrv()
+	if err := <-srvDone; err != nil {
+		t.Fatalf("ServeListener exit: %v", err)
+	}
+	_ = store.Close()
+
+	// 4. Default CLI call after server shutdown automatically degrades to local SQLite WAL direct mode!
+	if _, err := runCLIRaw(t, runner, "", "add", "--title", "Offline Note", "Written directly to SQLite"); err != nil {
+		t.Fatalf("auto-mode offline direct add failed: %v", err)
+	}
+	lsOffline, err := runCLIRaw(t, runner, "", "ls")
+	if err != nil {
+		t.Fatalf("auto-mode offline ls failed: %v", err)
+	}
+	if !strings.Contains(lsOffline, "Online Note") || !strings.Contains(lsOffline, "Offline Note") {
+		t.Fatalf("expected both online and offline notes in ls:\n%s", lsOffline)
+	}
+
+	// 5. Explicit unreachable --server MUST return error and NEVER silently fall back to local SQLite.
+	deadLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadAddr := "http://" + deadLn.Addr().String()
+	_ = deadLn.Close()
+
+	if _, err := runCLIRaw(t, runner, "", "--server", deadAddr, "ls"); err == nil {
+		t.Fatal("expected error when explicit --server is unreachable, got nil (must not silently fall back)")
+	}
+
+	// Same for explicit MOTE_SERVER env var without --direct
+	t.Setenv("MOTE_SERVER", deadAddr)
+	if _, err := runCLIRaw(t, runner, "", "ls"); err == nil {
+		t.Fatal("expected error when explicit MOTE_SERVER is unreachable, got nil")
+	}
+
+	// Passing --direct overrides MOTE_SERVER and succeeds directly against local SQLite.
+	lsDirect, err := runCLIRaw(t, runner, "", "--direct", "ls")
+	if err != nil || !strings.Contains(lsDirect, "Offline Note") {
+		t.Fatalf("expected --direct to override unreachable MOTE_SERVER: err=%v out=%s", err, lsDirect)
 	}
 }

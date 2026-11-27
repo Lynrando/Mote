@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/mcp"
 	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/service/noteops"
@@ -18,18 +19,26 @@ import (
 
 // GlobalOptions holds CLI-wide transport & formatting settings.
 type GlobalOptions struct {
-	Server  string
-	Token   string
-	JSONOut bool
+	Server             string
+	ServerFlagExplicit bool
+	ServerEnvExplicit  bool
+	Token              string
+	DataDir            string
+	DataFlagExplicit   bool
+	DataEnvExplicit    bool
+	Direct             bool
+	JSONOut            bool
 }
 
-// Runner executes user-facing Mote CLI subcommands against a target Mote HTTP server.
+// Runner executes user-facing Mote CLI subcommands against a local/remote Mote HTTP server
+// or directly against the local SQLite WAL database in-process when no server is running.
 type Runner struct {
-	In         io.Reader
-	Out        io.Writer
-	ErrOut     io.Writer
-	StdinIsTTY bool
-	HTTPClient *http.Client
+	In               io.Reader
+	Out              io.Writer
+	ErrOut           io.Writer
+	StdinIsTTY       bool
+	HTTPClient       *http.Client
+	DefaultServerURL string
 }
 
 // DefaultRunner builds a Runner wired to os.Stdin / os.Stdout / os.Stderr.
@@ -49,7 +58,7 @@ func DefaultRunner() *Runner {
 // IsCLISubcommand reports whether cmd is a user-facing note/MCP CLI subcommand.
 func IsCLISubcommand(cmd string) bool {
 	switch cmd {
-	case "add", "append", "ls", "show", "backlinks", "search", "mv", "tag", "pin", "unpin", "rm", "restore", "folder", "template", "board", "export", "import", "mcp":
+	case "add", "update", "edit", "append", "ls", "show", "backlinks", "search", "mv", "tag", "pin", "unpin", "rm", "restore", "folder", "template", "board", "export", "import", "mcp":
 		return true
 	default:
 		return false
@@ -57,20 +66,54 @@ func IsCLISubcommand(cmd string) bool {
 }
 
 func defaultGlobalOptions() GlobalOptions {
-	server := strings.TrimSpace(os.Getenv("MOTE_SERVER"))
-	if server == "" {
-		server = "http://127.0.0.1:5230"
+	serverEnv := strings.TrimSpace(os.Getenv("MOTE_SERVER"))
+	serverURL := serverEnv
+	if serverURL == "" {
+		serverURL = defaultLocalServerURL
 	}
+
+	dataEnv := strings.TrimSpace(os.Getenv("MOTE_DATA_DIR"))
+	if dataEnv == "" {
+		dataEnv = strings.TrimSpace(os.Getenv("MOTE_DATA"))
+	}
+	dataDir := dataEnv
+	if dataDir == "" {
+		dataDir = config.DefaultDataDir()
+	}
+
 	return GlobalOptions{
-		Server: server,
-		Token:  strings.TrimSpace(os.Getenv("MOTE_TOKEN")),
+		Server:            serverURL,
+		ServerEnvExplicit: serverEnv != "",
+		Token:             strings.TrimSpace(os.Getenv("MOTE_TOKEN")),
+		DataDir:           dataDir,
+		DataEnvExplicit:   dataEnv != "",
 	}
 }
 
 func bindGlobalFlags(fs *flag.FlagSet, opts *GlobalOptions) {
 	fs.StringVar(&opts.Server, "server", opts.Server, "Mote server URL (env: MOTE_SERVER)")
 	fs.StringVar(&opts.Token, "token", opts.Token, "Auth bearer token (env: MOTE_TOKEN)")
+	fs.StringVar(&opts.DataDir, "data", opts.DataDir, "Local data directory path (env: MOTE_DATA_DIR, default ~/.mote)")
+	fs.BoolVar(&opts.Direct, "direct", opts.Direct, "Force direct in-process local SQLite WAL mode (skip HTTP probe)")
 	fs.BoolVar(&opts.JSONOut, "json", opts.JSONOut, "Emit machine-readable JSON output")
+}
+
+func parseSubcommandFlags(fs *flag.FlagSet, opts *GlobalOptions, args []string) (map[string]bool, error) {
+	bindGlobalFlags(fs, opts)
+	if err := parseInterspersed(fs, args); err != nil {
+		return nil, err
+	}
+	visited := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) {
+		visited[f.Name] = true
+	})
+	if visited["server"] {
+		opts.ServerFlagExplicit = true
+	}
+	if visited["data"] {
+		opts.DataFlagExplicit = true
+	}
+	return visited, nil
 }
 
 // Run dispatches a CLI invocation (may contain global flags before or after the subcommand).
@@ -84,17 +127,36 @@ func (r *Runner) Run(ctx context.Context, args []string) error {
 		case a == "--json" || a == "-json":
 			opts.JSONOut = true
 			i++
-		case strings.HasPrefix(a, "--json="):
-			opts.JSONOut = strings.TrimPrefix(a, "--json=") == "true"
+		case strings.HasPrefix(a, "--json=") || strings.HasPrefix(a, "-json="):
+			opts.JSONOut = strings.SplitN(a, "=", 2)[1] == "true"
+			i++
+		case a == "--direct" || a == "-direct":
+			opts.Direct = true
+			i++
+		case strings.HasPrefix(a, "--direct=") || strings.HasPrefix(a, "-direct="):
+			opts.Direct = strings.SplitN(a, "=", 2)[1] == "true"
 			i++
 		case a == "--server" || a == "-server":
 			if i+1 >= len(args) {
 				return fmt.Errorf("--server requires a value")
 			}
 			opts.Server = args[i+1]
+			opts.ServerFlagExplicit = true
 			i += 2
-		case strings.HasPrefix(a, "--server="):
-			opts.Server = strings.TrimPrefix(a, "--server=")
+		case strings.HasPrefix(a, "--server=") || strings.HasPrefix(a, "-server="):
+			opts.Server = strings.SplitN(a, "=", 2)[1]
+			opts.ServerFlagExplicit = true
+			i++
+		case a == "--data" || a == "-data":
+			if i+1 >= len(args) {
+				return fmt.Errorf("--data requires a value")
+			}
+			opts.DataDir = args[i+1]
+			opts.DataFlagExplicit = true
+			i += 2
+		case strings.HasPrefix(a, "--data=") || strings.HasPrefix(a, "-data="):
+			opts.DataDir = strings.SplitN(a, "=", 2)[1]
+			opts.DataFlagExplicit = true
 			i++
 		case a == "--token" || a == "-token":
 			if i+1 >= len(args) {
@@ -102,8 +164,8 @@ func (r *Runner) Run(ctx context.Context, args []string) error {
 			}
 			opts.Token = args[i+1]
 			i += 2
-		case strings.HasPrefix(a, "--token="):
-			opts.Token = strings.TrimPrefix(a, "--token=")
+		case strings.HasPrefix(a, "--token=") || strings.HasPrefix(a, "-token="):
+			opts.Token = strings.SplitN(a, "=", 2)[1]
 			i++
 		default:
 			return fmt.Errorf("unknown flag %q", a)
@@ -119,6 +181,8 @@ func (r *Runner) Run(ctx context.Context, args []string) error {
 	switch cmd {
 	case "add":
 		return r.runAdd(ctx, opts, rest)
+	case "update", "edit":
+		return r.runUpdate(ctx, opts, rest)
 	case "append":
 		return r.runAppend(ctx, opts, rest)
 	case "ls":
@@ -158,10 +222,6 @@ func (r *Runner) Run(ctx context.Context, args []string) error {
 	}
 }
 
-func (r *Runner) clientFor(opts GlobalOptions) *Client {
-	return NewClient(opts.Server, opts.Token, r.HTTPClient)
-}
-
 func (r *Runner) writeJSON(v any) error {
 	enc := json.NewEncoder(r.Out)
 	enc.SetIndent("", "  ")
@@ -184,7 +244,6 @@ func (r *Runner) readPipedInput() (string, error) {
 func (r *Runner) runAdd(ctx context.Context, opts GlobalOptions, args []string) error {
 	fs := flag.NewFlagSet("add", flag.ContinueOnError)
 	fs.SetOutput(r.ErrOut)
-	bindGlobalFlags(fs, &opts)
 
 	var (
 		title    string
@@ -203,7 +262,7 @@ func (r *Runner) runAdd(ctx context.Context, opts GlobalOptions, args []string) 
 	fs.StringVar(&filePath, "file", "", "Read note content from file (use '-' for stdin)")
 	fs.StringVar(&template, "template", "", "Instantiate note from template name or ID")
 
-	if err := parseInterspersed(fs, args); err != nil {
+	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
 		return err
 	}
 
@@ -241,7 +300,12 @@ func (r *Runner) runAdd(ctx context.Context, opts GlobalOptions, args []string) 
 		} else if strings.TrimSpace(folder) != "" {
 			target = "note"
 		}
-		client := r.clientFor(opts)
+		client, cleanup, err := r.openClient(ctx, opts)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+
 		note, err := client.InstantiateTemplate(ctx, template, noteops.InstantiateTemplateInput{
 			Target:    target,
 			Folder:    folder,
@@ -269,7 +333,13 @@ func (r *Runner) runAdd(ctx context.Context, opts GlobalOptions, args []string) 
 		return fmt.Errorf("usage: mote add [text...] [--title ...] [--folder <path|id>] [--tag t1,t2] [--pin] [--db] [--file <path>] [--template <name|id>]")
 	}
 
-	note, err := r.clientFor(opts).CreateNote(ctx, noteops.CreateNoteInput{
+	client, cleanup, err := r.openClient(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	note, err := client.CreateNote(ctx, noteops.CreateNoteInput{
 		Title:    title,
 		Content:  content,
 		Folder:   folder,
@@ -287,12 +357,109 @@ func (r *Runner) runAdd(ctx context.Context, opts GlobalOptions, args []string) 
 	return nil
 }
 
+func (r *Runner) runUpdate(ctx context.Context, opts GlobalOptions, args []string) error {
+	fs := flag.NewFlagSet("update", flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+
+	var (
+		title      string
+		clearTitle bool
+		filePath   string
+	)
+	fs.StringVar(&title, "title", "", "New note title")
+	fs.BoolVar(&clearTitle, "clear-title", false, "Clear the note title")
+	fs.StringVar(&filePath, "file", "", "Read replacement Markdown body from file (use '-' for stdin)")
+
+	visited, err := parseSubcommandFlags(fs, &opts, args)
+	if err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: mote update <id-prefix> [text...] [--title <title>] [--clear-title] [--file <path>] [--json]")
+	}
+	if visited["title"] && clearTitle {
+		return fmt.Errorf("--title and --clear-title are mutually exclusive")
+	}
+
+	idPrefix := fs.Arg(0)
+	var (
+		content    string
+		hasContent bool
+	)
+	switch {
+	case filePath == "-":
+		raw, err := io.ReadAll(r.In)
+		if err != nil {
+			return fmt.Errorf("read stdin: %w", err)
+		}
+		content = strings.TrimRight(string(raw), "\r\n")
+		hasContent = true
+	case filePath != "":
+		raw, err := os.ReadFile(filePath)
+		if err != nil {
+			return fmt.Errorf("read file %s: %w", filePath, err)
+		}
+		content = strings.TrimRight(string(raw), "\r\n")
+		hasContent = true
+	case fs.NArg() == 2 && fs.Arg(1) == "-":
+		raw, err := io.ReadAll(r.In)
+		if err != nil {
+			return fmt.Errorf("read stdin: %w", err)
+		}
+		content = strings.TrimRight(string(raw), "\r\n")
+		hasContent = true
+	case fs.NArg() > 1:
+		content = strings.Join(fs.Args()[1:], " ")
+		hasContent = true
+	default:
+		if r.In != nil && !r.StdinIsTTY {
+			raw, err := io.ReadAll(r.In)
+			if err != nil {
+				return fmt.Errorf("read stdin: %w", err)
+			}
+			if len(raw) > 0 {
+				content = strings.TrimRight(string(raw), "\r\n")
+				hasContent = true
+			}
+		}
+	}
+
+	patch := noteops.UpdateNoteInput{}
+	if clearTitle {
+		empty := ""
+		patch.Title = &empty
+	} else if visited["title"] {
+		patch.Title = &title
+	}
+	if hasContent {
+		patch.Content = &content
+	}
+	if patch.Title == nil && patch.Content == nil {
+		return fmt.Errorf("usage: mote update <id-prefix> [text...] [--title <title>] [--clear-title] [--file <path>] [--json]")
+	}
+
+	client, cleanup, err := r.openClient(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	note, err := client.UpdateNote(ctx, idPrefix, patch)
+	if err != nil {
+		return err
+	}
+	if opts.JSONOut {
+		return r.writeJSON(note)
+	}
+	r.printNoteOneLine("Updated", note.NoteSummary)
+	return nil
+}
+
 func (r *Runner) runAppend(ctx context.Context, opts GlobalOptions, args []string) error {
 	fs := flag.NewFlagSet("append", flag.ContinueOnError)
 	fs.SetOutput(r.ErrOut)
-	bindGlobalFlags(fs, &opts)
 
-	if err := parseInterspersed(fs, args); err != nil {
+	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
@@ -313,7 +480,13 @@ func (r *Runner) runAppend(ctx context.Context, opts GlobalOptions, args []strin
 		return fmt.Errorf("append text is required (pass positional args or pipe via stdin)")
 	}
 
-	note, err := r.clientFor(opts).AppendNote(ctx, idPrefix, text)
+	client, cleanup, err := r.openClient(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	note, err := client.AppendNote(ctx, idPrefix, text)
 	if err != nil {
 		return err
 	}
@@ -327,7 +500,6 @@ func (r *Runner) runAppend(ctx context.Context, opts GlobalOptions, args []strin
 func (r *Runner) runList(ctx context.Context, opts GlobalOptions, args []string) error {
 	fs := flag.NewFlagSet("ls", flag.ContinueOnError)
 	fs.SetOutput(r.ErrOut)
-	bindGlobalFlags(fs, &opts)
 
 	var (
 		inbox  bool
@@ -348,7 +520,7 @@ func (r *Runner) runList(ctx context.Context, opts GlobalOptions, args []string)
 	fs.IntVar(&limit, "limit", 20, "Maximum number of notes to return")
 	fs.IntVar(&offset, "offset", 0, "Pagination offset")
 
-	if err := parseInterspersed(fs, args); err != nil {
+	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
 		return err
 	}
 
@@ -366,7 +538,13 @@ func (r *Runner) runList(ctx context.Context, opts GlobalOptions, args []string)
 		scope = "folder"
 	}
 
-	res, err := r.clientFor(opts).ListOrSearchNotes(ctx, "", scope, folder, tag, limit, offset)
+	client, cleanup, err := r.openClient(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	res, err := client.ListOrSearchNotes(ctx, "", scope, folder, tag, limit, offset)
 	if err != nil {
 		return err
 	}
@@ -380,15 +558,21 @@ func (r *Runner) runList(ctx context.Context, opts GlobalOptions, args []string)
 func (r *Runner) runShow(ctx context.Context, opts GlobalOptions, args []string) error {
 	fs := flag.NewFlagSet("show", flag.ContinueOnError)
 	fs.SetOutput(r.ErrOut)
-	bindGlobalFlags(fs, &opts)
 
-	if err := parseInterspersed(fs, args); err != nil {
+	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
 		return fmt.Errorf("usage: mote show <id-prefix> [--json]")
 	}
-	note, err := r.clientFor(opts).GetNote(ctx, fs.Arg(0))
+
+	client, cleanup, err := r.openClient(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	note, err := client.GetNote(ctx, fs.Arg(0))
 	if err != nil {
 		return err
 	}
@@ -442,15 +626,21 @@ func (r *Runner) runShow(ctx context.Context, opts GlobalOptions, args []string)
 func (r *Runner) runBacklinks(ctx context.Context, opts GlobalOptions, args []string) error {
 	fs := flag.NewFlagSet("backlinks", flag.ContinueOnError)
 	fs.SetOutput(r.ErrOut)
-	bindGlobalFlags(fs, &opts)
 
-	if err := parseInterspersed(fs, args); err != nil {
+	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
 		return fmt.Errorf("usage: mote backlinks <id-prefix> [--json]")
 	}
-	res, err := r.clientFor(opts).GetBacklinks(ctx, fs.Arg(0))
+
+	client, cleanup, err := r.openClient(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	res, err := client.GetBacklinks(ctx, fs.Arg(0))
 	if err != nil {
 		return err
 	}
@@ -543,7 +733,6 @@ func firstNonEmptyLine(s string) string {
 func (r *Runner) runSearch(ctx context.Context, opts GlobalOptions, args []string) error {
 	fs := flag.NewFlagSet("search", flag.ContinueOnError)
 	fs.SetOutput(r.ErrOut)
-	bindGlobalFlags(fs, &opts)
 
 	var (
 		folder string
@@ -556,14 +745,21 @@ func (r *Runner) runSearch(ctx context.Context, opts GlobalOptions, args []strin
 	fs.IntVar(&limit, "limit", 20, "Maximum number of results")
 	fs.IntVar(&offset, "offset", 0, "Pagination offset")
 
-	if err := parseInterspersed(fs, args); err != nil {
+	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
 		return fmt.Errorf("usage: mote search <query> [--folder <path|id>] [--tag <tag>] [--limit 20] [--json]")
 	}
 	query := strings.Join(fs.Args(), " ")
-	res, err := r.clientFor(opts).ListOrSearchNotes(ctx, query, "", folder, tag, limit, offset)
+
+	client, cleanup, err := r.openClient(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	res, err := client.ListOrSearchNotes(ctx, query, "", folder, tag, limit, offset)
 	if err != nil {
 		return err
 	}
@@ -577,7 +773,6 @@ func (r *Runner) runSearch(ctx context.Context, opts GlobalOptions, args []strin
 func (r *Runner) runMove(ctx context.Context, opts GlobalOptions, args []string) error {
 	fs := flag.NewFlagSet("mv", flag.ContinueOnError)
 	fs.SetOutput(r.ErrOut)
-	bindGlobalFlags(fs, &opts)
 
 	var (
 		inbox  bool
@@ -588,7 +783,7 @@ func (r *Runner) runMove(ctx context.Context, opts GlobalOptions, args []string)
 	fs.StringVar(&folder, "folder", "", "Move note to folder path or ID")
 	fs.BoolVar(&inDB, "db", false, "Move note to the default Database")
 
-	if err := parseInterspersed(fs, args); err != nil {
+	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
@@ -615,7 +810,14 @@ func (r *Runner) runMove(ctx context.Context, opts GlobalOptions, args []string)
 	if folder != "" {
 		patch.Folder = &folder
 	}
-	note, err := r.clientFor(opts).UpdateNote(ctx, fs.Arg(0), patch)
+
+	client, cleanup, err := r.openClient(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	note, err := client.UpdateNote(ctx, fs.Arg(0), patch)
 	if err != nil {
 		return err
 	}
@@ -629,7 +831,6 @@ func (r *Runner) runMove(ctx context.Context, opts GlobalOptions, args []string)
 func (r *Runner) runTag(ctx context.Context, opts GlobalOptions, args []string) error {
 	fs := flag.NewFlagSet("tag", flag.ContinueOnError)
 	fs.SetOutput(r.ErrOut)
-	bindGlobalFlags(fs, &opts)
 
 	var (
 		addTags csvFlag
@@ -638,13 +839,20 @@ func (r *Runner) runTag(ctx context.Context, opts GlobalOptions, args []string) 
 	fs.Var(&addTags, "add", "Comma-separated tags to add")
 	fs.Var(&rmTags, "rm", "Comma-separated tags to remove")
 
-	if err := parseInterspersed(fs, args); err != nil {
+	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 || (len(addTags) == 0 && len(rmTags) == 0) {
 		return fmt.Errorf("usage: mote tag <id-prefix> [--add t1,t2] [--rm t3]")
 	}
-	note, err := r.clientFor(opts).UpdateNote(ctx, fs.Arg(0), noteops.UpdateNoteInput{
+
+	client, cleanup, err := r.openClient(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	note, err := client.UpdateNote(ctx, fs.Arg(0), noteops.UpdateNoteInput{
 		AddTags:    addTags,
 		RemoveTags: rmTags,
 	})
@@ -665,16 +873,22 @@ func (r *Runner) runPin(ctx context.Context, opts GlobalOptions, args []string, 
 	}
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(r.ErrOut)
-	bindGlobalFlags(fs, &opts)
 
-	if err := parseInterspersed(fs, args); err != nil {
+	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
 		return fmt.Errorf("usage: mote %s <id-prefix>", name)
 	}
+
+	client, cleanup, err := r.openClient(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
 	p := model.FlexBool(pinned)
-	note, err := r.clientFor(opts).UpdateNote(ctx, fs.Arg(0), noteops.UpdateNoteInput{Pinned: &p})
+	note, err := client.UpdateNote(ctx, fs.Arg(0), noteops.UpdateNoteInput{Pinned: &p})
 	if err != nil {
 		return err
 	}
@@ -692,15 +906,21 @@ func (r *Runner) runPin(ctx context.Context, opts GlobalOptions, args []string, 
 func (r *Runner) runDelete(ctx context.Context, opts GlobalOptions, args []string) error {
 	fs := flag.NewFlagSet("rm", flag.ContinueOnError)
 	fs.SetOutput(r.ErrOut)
-	bindGlobalFlags(fs, &opts)
 
-	if err := parseInterspersed(fs, args); err != nil {
+	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
 		return fmt.Errorf("usage: mote rm <id-prefix>")
 	}
-	note, err := r.clientFor(opts).DeleteNote(ctx, fs.Arg(0))
+
+	client, cleanup, err := r.openClient(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	note, err := client.DeleteNote(ctx, fs.Arg(0))
 	if err != nil {
 		return err
 	}
@@ -714,15 +934,21 @@ func (r *Runner) runDelete(ctx context.Context, opts GlobalOptions, args []strin
 func (r *Runner) runRestore(ctx context.Context, opts GlobalOptions, args []string) error {
 	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
 	fs.SetOutput(r.ErrOut)
-	bindGlobalFlags(fs, &opts)
 
-	if err := parseInterspersed(fs, args); err != nil {
+	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
 		return fmt.Errorf("usage: mote restore <id-prefix>")
 	}
-	note, err := r.clientFor(opts).RestoreNote(ctx, fs.Arg(0))
+
+	client, cleanup, err := r.openClient(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	note, err := client.RestoreNote(ctx, fs.Arg(0))
 	if err != nil {
 		return err
 	}
@@ -735,7 +961,7 @@ func (r *Runner) runRestore(ctx context.Context, opts GlobalOptions, args []stri
 
 func (r *Runner) runFolder(ctx context.Context, opts GlobalOptions, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: mote folder <ls|create|rm> [args...]")
+		return fmt.Errorf("usage: mote folder <ls|create|rename|rm> [args...]")
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -743,11 +969,16 @@ func (r *Runner) runFolder(ctx context.Context, opts GlobalOptions, args []strin
 	case "ls":
 		fs := flag.NewFlagSet("folder ls", flag.ContinueOnError)
 		fs.SetOutput(r.ErrOut)
-		bindGlobalFlags(fs, &opts)
-		if err := parseInterspersed(fs, rest); err != nil {
+		if _, err := parseSubcommandFlags(fs, &opts, rest); err != nil {
 			return err
 		}
-		folders, err := r.clientFor(opts).ListFolders(ctx)
+		client, cleanup, err := r.openClient(ctx, opts)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+
+		folders, err := client.ListFolders(ctx)
 		if err != nil {
 			return err
 		}
@@ -770,17 +1001,22 @@ func (r *Runner) runFolder(ctx context.Context, opts GlobalOptions, args []strin
 	case "create":
 		fs := flag.NewFlagSet("folder create", flag.ContinueOnError)
 		fs.SetOutput(r.ErrOut)
-		bindGlobalFlags(fs, &opts)
 		var parent, icon string
 		fs.StringVar(&parent, "parent", "", "Parent folder path or ID")
 		fs.StringVar(&icon, "icon", "", "Optional folder icon/emoji")
-		if err := parseInterspersed(fs, rest); err != nil {
+		if _, err := parseSubcommandFlags(fs, &opts, rest); err != nil {
 			return err
 		}
 		if fs.NArg() < 1 {
 			return fmt.Errorf("usage: mote folder create <name> [--parent <path|id>] [--icon ...]")
 		}
-		folder, err := r.clientFor(opts).CreateFolder(ctx, noteops.CreateFolderInput{
+		client, cleanup, err := r.openClient(ctx, opts)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+
+		folder, err := client.CreateFolder(ctx, noteops.CreateFolderInput{
 			Name:   strings.Join(fs.Args(), " "),
 			Parent: parent,
 			Icon:   icon,
@@ -794,17 +1030,54 @@ func (r *Runner) runFolder(ctx context.Context, opts GlobalOptions, args []strin
 		fmt.Fprintf(r.Out, "Created folder %s  %s\n", shortID(folder.ID), folder.Path)
 		return nil
 
+	case "rename":
+		fs := flag.NewFlagSet("folder rename", flag.ContinueOnError)
+		fs.SetOutput(r.ErrOut)
+		if _, err := parseSubcommandFlags(fs, &opts, rest); err != nil {
+			return err
+		}
+		if fs.NArg() < 2 {
+			return fmt.Errorf("usage: mote folder rename <path|id> <new-name> [--json]")
+		}
+		ref := fs.Arg(0)
+		newName := strings.TrimSpace(strings.Join(fs.Args()[1:], " "))
+		if newName == "" {
+			return fmt.Errorf("new folder name cannot be empty")
+		}
+		client, cleanup, err := r.openClient(ctx, opts)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+
+		folder, err := client.UpdateFolder(ctx, ref, noteops.UpdateFolderInput{
+			Name: &newName,
+		})
+		if err != nil {
+			return err
+		}
+		if opts.JSONOut {
+			return r.writeJSON(folder)
+		}
+		fmt.Fprintf(r.Out, "Renamed folder %s  %s\n", shortID(folder.ID), folder.Path)
+		return nil
+
 	case "rm":
 		fs := flag.NewFlagSet("folder rm", flag.ContinueOnError)
 		fs.SetOutput(r.ErrOut)
-		bindGlobalFlags(fs, &opts)
-		if err := parseInterspersed(fs, rest); err != nil {
+		if _, err := parseSubcommandFlags(fs, &opts, rest); err != nil {
 			return err
 		}
 		if fs.NArg() < 1 {
 			return fmt.Errorf("usage: mote folder rm <path|id>")
 		}
-		folder, err := r.clientFor(opts).DeleteFolder(ctx, strings.Join(fs.Args(), " "))
+		client, cleanup, err := r.openClient(ctx, opts)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+
+		folder, err := client.DeleteFolder(ctx, strings.Join(fs.Args(), " "))
 		if err != nil {
 			return err
 		}
@@ -815,7 +1088,7 @@ func (r *Runner) runFolder(ctx context.Context, opts GlobalOptions, args []strin
 		return nil
 
 	default:
-		return fmt.Errorf("unknown folder subcommand %q (expected ls, create, or rm)", sub)
+		return fmt.Errorf("unknown folder subcommand %q (expected ls, create, rename, or rm)", sub)
 	}
 }
 
@@ -829,13 +1102,18 @@ func (r *Runner) runTemplate(ctx context.Context, opts GlobalOptions, args []str
 	case "ls":
 		fs := flag.NewFlagSet("template ls", flag.ContinueOnError)
 		fs.SetOutput(r.ErrOut)
-		bindGlobalFlags(fs, &opts)
 		var scope string
 		fs.StringVar(&scope, "scope", "", "Filter templates by scope (note|database|any)")
-		if err := parseInterspersed(fs, rest); err != nil {
+		if _, err := parseSubcommandFlags(fs, &opts, rest); err != nil {
 			return err
 		}
-		templates, err := r.clientFor(opts).ListTemplates(ctx, scope)
+		client, cleanup, err := r.openClient(ctx, opts)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+
+		templates, err := client.ListTemplates(ctx, scope)
 		if err != nil {
 			return err
 		}
@@ -865,7 +1143,7 @@ func (r *Runner) runTemplate(ctx context.Context, opts GlobalOptions, args []str
 
 func (r *Runner) runBoard(ctx context.Context, opts GlobalOptions, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: mote board <ls|new|show|rm|restore> [args...]")
+		return fmt.Errorf("usage: mote board <ls|new|show|attach|detach|rm|restore> [args...]")
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -873,17 +1151,22 @@ func (r *Runner) runBoard(ctx context.Context, opts GlobalOptions, args []string
 	case "ls":
 		fs := flag.NewFlagSet("board ls", flag.ContinueOnError)
 		fs.SetOutput(r.ErrOut)
-		bindGlobalFlags(fs, &opts)
 		var (
 			includeEmbedded bool
 			includeDeleted  bool
 		)
 		fs.BoolVar(&includeEmbedded, "include-embedded", false, "Include whiteboards embedded inside notes")
 		fs.BoolVar(&includeDeleted, "include-deleted", false, "Include soft-deleted whiteboards in Trash")
-		if err := parseInterspersed(fs, rest); err != nil {
+		if _, err := parseSubcommandFlags(fs, &opts, rest); err != nil {
 			return err
 		}
-		boards, err := r.clientFor(opts).ListWhiteboards(ctx, includeDeleted, includeEmbedded)
+		client, cleanup, err := r.openClient(ctx, opts)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+
+		boards, err := client.ListWhiteboards(ctx, includeDeleted, includeEmbedded)
 		if err != nil {
 			return err
 		}
@@ -917,7 +1200,6 @@ func (r *Runner) runBoard(ctx context.Context, opts GlobalOptions, args []string
 	case "new":
 		fs := flag.NewFlagSet("board new", flag.ContinueOnError)
 		fs.SetOutput(r.ErrOut)
-		bindGlobalFlags(fs, &opts)
 		var (
 			folder   string
 			pin      bool
@@ -926,14 +1208,20 @@ func (r *Runner) runBoard(ctx context.Context, opts GlobalOptions, args []string
 		fs.StringVar(&folder, "folder", "", "Target folder path or ID")
 		fs.BoolVar(&pin, "pin", false, "Pin the created whiteboard")
 		fs.BoolVar(&embedded, "embedded", false, "Mark whiteboard as embedded")
-		if err := parseInterspersed(fs, rest); err != nil {
+		if _, err := parseSubcommandFlags(fs, &opts, rest); err != nil {
 			return err
 		}
 		if fs.NArg() < 1 {
 			return fmt.Errorf("usage: mote board new <title> [--folder <ref>] [--json]")
 		}
 		title := strings.TrimSpace(strings.Join(fs.Args(), " "))
-		wb, err := r.clientFor(opts).CreateWhiteboard(ctx, noteops.CreateWhiteboardInput{
+		client, cleanup, err := r.openClient(ctx, opts)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+
+		wb, err := client.CreateWhiteboard(ctx, noteops.CreateWhiteboardInput{
 			Title:      title,
 			Folder:     folder,
 			Pinned:     model.FlexBool(pin),
@@ -955,14 +1243,19 @@ func (r *Runner) runBoard(ctx context.Context, opts GlobalOptions, args []string
 	case "show":
 		fs := flag.NewFlagSet("board show", flag.ContinueOnError)
 		fs.SetOutput(r.ErrOut)
-		bindGlobalFlags(fs, &opts)
-		if err := parseInterspersed(fs, rest); err != nil {
+		if _, err := parseSubcommandFlags(fs, &opts, rest); err != nil {
 			return err
 		}
 		if fs.NArg() < 1 {
 			return fmt.Errorf("usage: mote board show <id> [--json]")
 		}
-		wb, err := r.clientFor(opts).GetWhiteboard(ctx, fs.Arg(0))
+		client, cleanup, err := r.openClient(ctx, opts)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+
+		wb, err := client.GetWhiteboard(ctx, fs.Arg(0))
 		if err != nil {
 			return err
 		}
@@ -985,6 +1278,9 @@ func (r *Runner) runBoard(ctx context.Context, opts GlobalOptions, args []string
 			fmt.Fprintf(r.Out, "Embedded:  yes\n")
 		}
 		fmt.Fprintf(r.Out, "Elements:  %d\n", wb.ElementCount)
+		if len(wb.AttachedNoteIDs) > 0 {
+			fmt.Fprintf(r.Out, "Attached:  %d notes\n", len(wb.AttachedNoteIDs))
+		}
 		fmt.Fprintf(r.Out, "Created:   %s\n", time.UnixMilli(wb.CreatedAt).Local().Format(time.RFC3339))
 		fmt.Fprintf(r.Out, "Updated:   %s\n", time.UnixMilli(wb.UpdatedAt).Local().Format(time.RFC3339))
 		if wb.DeletedAt != nil {
@@ -992,19 +1288,102 @@ func (r *Runner) runBoard(ctx context.Context, opts GlobalOptions, args []string
 		}
 		return nil
 
+	case "attach":
+		fs := flag.NewFlagSet("board attach", flag.ContinueOnError)
+		fs.SetOutput(r.ErrOut)
+		var (
+			posX float64
+			posY float64
+			mode string
+		)
+		fs.Float64Var(&posX, "x", 0, "Optional canvas X coordinate")
+		fs.Float64Var(&posY, "y", 0, "Optional canvas Y coordinate")
+		fs.StringVar(&mode, "mode", "", "Card display mode (compact|expanded)")
+		visited, err := parseSubcommandFlags(fs, &opts, rest)
+		if err != nil {
+			return err
+		}
+		if fs.NArg() < 2 {
+			return fmt.Errorf("usage: mote board attach <board-id-prefix> <note-id-prefix> [--x N] [--y N] [--mode compact|expanded] [--json]")
+		}
+		boardRef := fs.Arg(0)
+		noteRef := fs.Arg(1)
+
+		in := noteops.AttachNoteToWhiteboardInput{
+			NoteID: noteRef,
+		}
+		if visited["x"] {
+			in.X = &posX
+		}
+		if visited["y"] {
+			in.Y = &posY
+		}
+		if visited["mode"] {
+			in.DisplayMode = mode
+		}
+
+		client, cleanup, err := r.openClient(ctx, opts)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+
+		wb, err := client.AttachNoteToWhiteboard(ctx, boardRef, in)
+		if err != nil {
+			return err
+		}
+		if opts.JSONOut {
+			return r.writeJSON(wb)
+		}
+		fmt.Fprintf(r.Out, "Attached note %s to whiteboard %s (%d elements)\n", shortID(noteRef), shortID(wb.ID), wb.ElementCount)
+		return nil
+
+	case "detach":
+		fs := flag.NewFlagSet("board detach", flag.ContinueOnError)
+		fs.SetOutput(r.ErrOut)
+		if _, err := parseSubcommandFlags(fs, &opts, rest); err != nil {
+			return err
+		}
+		if fs.NArg() < 2 {
+			return fmt.Errorf("usage: mote board detach <board-id-prefix> <note-id-prefix> [--json]")
+		}
+		boardRef := fs.Arg(0)
+		noteRef := fs.Arg(1)
+
+		client, cleanup, err := r.openClient(ctx, opts)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+
+		wb, err := client.DetachNoteFromWhiteboard(ctx, boardRef, noteRef)
+		if err != nil {
+			return err
+		}
+		if opts.JSONOut {
+			return r.writeJSON(wb)
+		}
+		fmt.Fprintf(r.Out, "Detached note %s from whiteboard %s (%d elements)\n", shortID(noteRef), shortID(wb.ID), wb.ElementCount)
+		return nil
+
 	case "rm":
 		fs := flag.NewFlagSet("board rm", flag.ContinueOnError)
 		fs.SetOutput(r.ErrOut)
-		bindGlobalFlags(fs, &opts)
 		var permanent bool
 		fs.BoolVar(&permanent, "permanent", false, "Permanently delete the whiteboard instead of moving to Trash")
-		if err := parseInterspersed(fs, rest); err != nil {
+		if _, err := parseSubcommandFlags(fs, &opts, rest); err != nil {
 			return err
 		}
 		if fs.NArg() < 1 {
 			return fmt.Errorf("usage: mote board rm <id> [--permanent] [--json]")
 		}
-		wb, err := r.clientFor(opts).DeleteWhiteboard(ctx, fs.Arg(0), permanent)
+		client, cleanup, err := r.openClient(ctx, opts)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+
+		wb, err := client.DeleteWhiteboard(ctx, fs.Arg(0), permanent)
 		if err != nil {
 			return err
 		}
@@ -1028,14 +1407,19 @@ func (r *Runner) runBoard(ctx context.Context, opts GlobalOptions, args []string
 	case "restore":
 		fs := flag.NewFlagSet("board restore", flag.ContinueOnError)
 		fs.SetOutput(r.ErrOut)
-		bindGlobalFlags(fs, &opts)
-		if err := parseInterspersed(fs, rest); err != nil {
+		if _, err := parseSubcommandFlags(fs, &opts, rest); err != nil {
 			return err
 		}
 		if fs.NArg() < 1 {
 			return fmt.Errorf("usage: mote board restore <id> [--json]")
 		}
-		wb, err := r.clientFor(opts).RestoreWhiteboard(ctx, fs.Arg(0))
+		client, cleanup, err := r.openClient(ctx, opts)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+
+		wb, err := client.RestoreWhiteboard(ctx, fs.Arg(0))
 		if err != nil {
 			return err
 		}
@@ -1050,14 +1434,13 @@ func (r *Runner) runBoard(ctx context.Context, opts GlobalOptions, args []string
 		return nil
 
 	default:
-		return fmt.Errorf("unknown board subcommand %q (expected ls, new, show, rm, or restore)", sub)
+		return fmt.Errorf("unknown board subcommand %q (expected ls, new, show, attach, detach, rm, or restore)", sub)
 	}
 }
 
 func (r *Runner) runExport(ctx context.Context, opts GlobalOptions, args []string) error {
 	fs := flag.NewFlagSet("export", flag.ContinueOnError)
 	fs.SetOutput(r.ErrOut)
-	bindGlobalFlags(fs, &opts)
 
 	var (
 		outPath      string
@@ -1065,13 +1448,19 @@ func (r *Runner) runExport(ctx context.Context, opts GlobalOptions, args []strin
 	)
 	fs.StringVar(&outPath, "out", "", "Destination .zip archive path")
 	fs.BoolVar(&includeTrash, "include-trash", false, "Include soft-deleted notes in Trash/")
-	if err := parseInterspersed(fs, args); err != nil {
+	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
 		return err
 	}
 	if strings.TrimSpace(outPath) == "" {
 		return fmt.Errorf("usage: mote export --out <backup.zip> [--include-trash]")
 	}
-	res, err := ExportZip(ctx, r.clientFor(opts), outPath, includeTrash)
+	client, cleanup, err := r.openClient(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	res, err := ExportZip(ctx, client, outPath, includeTrash)
 	if err != nil {
 		return err
 	}
@@ -1085,17 +1474,22 @@ func (r *Runner) runExport(ctx context.Context, opts GlobalOptions, args []strin
 func (r *Runner) runImport(ctx context.Context, opts GlobalOptions, args []string) error {
 	fs := flag.NewFlagSet("import", flag.ContinueOnError)
 	fs.SetOutput(r.ErrOut)
-	bindGlobalFlags(fs, &opts)
 
 	var folder string
 	fs.StringVar(&folder, "folder", "", "Optional target folder path or ID")
-	if err := parseInterspersed(fs, args); err != nil {
+	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
 		return fmt.Errorf("usage: mote import <path-to-md-or-dir-or-zip> [--folder <target>] [--json]")
 	}
-	res, err := ImportPath(ctx, r.clientFor(opts), fs.Arg(0), folder)
+	client, cleanup, err := r.openClient(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	res, err := ImportPath(ctx, client, fs.Arg(0), folder)
 	if err != nil {
 		return err
 	}
@@ -1110,16 +1504,40 @@ func (r *Runner) runImport(ctx context.Context, opts GlobalOptions, args []strin
 func (r *Runner) runMCP(ctx context.Context, opts GlobalOptions, args []string) error {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	fs.SetOutput(r.ErrOut)
-	bindGlobalFlags(fs, &opts)
 
-	if err := parseInterspersed(fs, args); err != nil {
+	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
 		return err
 	}
-	return mcp.RunStdioBridge(ctx, mcp.StdioConfig{
-		ServerURL:  opts.Server,
-		Token:      opts.Token,
-		HTTPClient: r.HTTPClient,
-	}, r.In, r.Out, r.ErrOut)
+
+	switch resolveTransportMode(opts) {
+	case transportStrictHTTP:
+		return mcp.RunStdioBridge(ctx, mcp.StdioConfig{
+			ServerURL:  opts.Server,
+			Token:      opts.Token,
+			HTTPClient: r.HTTPClient,
+		}, r.In, r.Out, r.ErrOut)
+
+	case transportDirectLocal:
+		engine, cleanup, err := openDirectMCPEngine(ctx, opts.DataDir)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		return mcp.RunStdioDirect(ctx, engine, r.In, r.Out, r.ErrOut)
+
+	default:
+		dataDir := opts.DataDir
+		return mcp.RunStdioAuto(ctx, mcp.StdioAutoConfig{
+			ResolveServerURL: func(probeCtx context.Context) (string, bool) {
+				return r.probeLocalServer(probeCtx, dataDir)
+			},
+			OpenDirectEngine: func(openCtx context.Context) (*mcp.Engine, func(), error) {
+				return openDirectMCPEngine(openCtx, dataDir)
+			},
+			Token:      opts.Token,
+			HTTPClient: newAutoMCPHTTPClient(r.HTTPClient),
+		}, r.In, r.Out, r.ErrOut)
+	}
 }
 
 // --- Output & flag parsing helpers ---
