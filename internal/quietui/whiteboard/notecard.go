@@ -1,0 +1,1097 @@
+package whiteboard
+
+import (
+	"encoding/json"
+	"math"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/Lynrando/Mote/internal/assets"
+	"github.com/Lynrando/Mote/internal/design"
+	"github.com/Lynrando/Mote/internal/quietui/contracts"
+	"github.com/Lynrando/Mote/internal/quietui/state"
+	"github.com/Lynrando/Mote/internal/service/noteops"
+	"github.com/Lynrando/Mote/internal/theme"
+)
+
+const (
+	noteCardHeaderHeight     = 38.0
+	noteCardRadius           = 12.0
+	noteEditorSaveDebounceMs = 600
+	maxFolderDropCards       = 12
+)
+
+// expandedNoteCache caches lazily fetched ProseMirror JSON content for expanded note cards.
+type expandedNoteCache struct {
+	noteID      string
+	title       string
+	contentJSON json.RawMessage
+	version     uint64
+	loading     bool
+	loaded      bool
+	errMsg      string
+	saveTimer   *time.Timer
+	pendingJSON json.RawMessage
+	dirty       bool
+}
+
+// compactNoteCardActionRects returns world-coordinate hit rects for the three header quick actions
+// on a compact noteCard: ("展开编辑" expand, "全屏打开" open, and "从画板移除" detach).
+func compactNoteCardActionRects(el Element) (expandRect, openRect, detachRect RectBounds) {
+	const btnW, btnH, gap, padRight, padTop = 22.0, 22.0, 4.0, 10.0, 9.0
+	detachRect = RectBounds{
+		X:      el.X + el.Width - padRight - btnW,
+		Y:      el.Y + padTop,
+		Width:  btnW,
+		Height: btnH,
+	}
+	openRect = RectBounds{
+		X:      detachRect.X - gap - btnW,
+		Y:      el.Y + padTop,
+		Width:  btnW,
+		Height: btnH,
+	}
+	expandRect = RectBounds{
+		X:      openRect.X - gap - btnW,
+		Y:      el.Y + padTop,
+		Width:  btnW,
+		Height: btnH,
+	}
+	return expandRect, openRect, detachRect
+}
+
+func pointInBounds(pt Point, b RectBounds) bool {
+	return pt.X >= b.X && pt.X <= b.X+b.Width && pt.Y >= b.Y && pt.Y <= b.Y+b.Height
+}
+
+// drawCompactNoteCardGPU renders a Quiet.md note card surface (design.ColorCard, Radius 12,
+// design.ShadowFrame, crisp Lucide file-text header icon, and action pills) onto the GPU Painter.
+func drawCompactNoteCardGPU(
+	p *ui.Painter,
+	el Element,
+	pal BoardPalette,
+	notesByID map[string]noteops.NoteSummary,
+	selected bool,
+) {
+	title := strings.TrimSpace(el.Title)
+	folderPath := strings.TrimSpace(el.FolderPath)
+	excerpt := strings.TrimSpace(el.Excerpt)
+	var tags []string
+	if notesByID != nil {
+		if live, ok := notesByID[el.NoteID]; ok {
+			if strings.TrimSpace(live.Title) != "" {
+				title = strings.TrimSpace(live.Title)
+			}
+			if strings.TrimSpace(live.FolderPath) != "" {
+				folderPath = strings.TrimSpace(live.FolderPath)
+			}
+			if strings.TrimSpace(live.Excerpt) != "" {
+				excerpt = strings.TrimSpace(live.Excerpt)
+			}
+			tags = live.Tags
+		}
+	}
+	if title == "" {
+		title = "无标题"
+	}
+
+	op := clampFloat(el.Opacity, 0.05, 1)
+	rect := ui.Rect{X: float32(el.X), Y: float32(el.Y), W: float32(el.Width), H: float32(el.Height)}
+	rad := float32(noteCardRadius)
+
+	// Quiet.md ShadowFrame ladder (0.5pt ring + soft 1-2pt drop)
+	theme.WithDark(pal.Dark, func() {
+		for _, sh := range design.ShadowFrame() {
+			p.Shadow(rect, rad, sh.X, sh.Y, sh.Blur, sh.Spread, ApplyOpacity(sh.Color, op))
+		}
+	})
+
+	// Clean ColorCard surface + crisp border (or Primary ring when selected)
+	p.Fill(rect, ApplyOpacity(pal.CardBg, op), rad)
+	borderCol := pal.Border
+	borderW := float32(1)
+	if selected {
+		borderCol = pal.Primary
+		borderW = 1.5
+	}
+	p.Stroke(rect, ApplyOpacity(borderCol, op), rad, borderW)
+
+	// Crisp Lucide file-text icon + title (measured via real Painter text shaper)
+	iconCol := pal.TextMuted
+	if selected {
+		iconCol = pal.Primary
+	}
+	p.Icon(assets.MustIcon("file-text"), ui.Rect{X: rect.X + 12, Y: rect.Y + 12, W: 15, H: 15}, ApplyOpacity(iconCol, op))
+
+	titleMaxW := float32(math.Max(40, el.Width-124))
+	titleText, _ := fitTextToPainterWidth(p, title, titleMaxW, 13.5)
+	p.Text(rect.X+33, rect.Y+12, titleText, 13.5, ApplyOpacity(pal.Text, op))
+
+	// Compact header action buttons: Expand, Open, Detach
+	expandR, openR, detachR := compactNoteCardActionRects(el)
+	pillBg := ApplyOpacity(pal.CardSubtle, op)
+	pillBorder := ApplyOpacity(pal.Border, op)
+	actionIcons := [3]string{"maximize", "external-link", "unlink"}
+	actionRects := [3]RectBounds{expandR, openR, detachR}
+	for idx, ar := range actionRects {
+		ur := ui.Rect{X: float32(ar.X), Y: float32(ar.Y), W: float32(ar.Width), H: float32(ar.Height)}
+		p.Fill(ur, pillBg, 6)
+		p.Stroke(ur, pillBorder, 6, 0.75)
+		p.Icon(assets.MustIcon(actionIcons[idx]), ui.Rect{X: ur.X + 5, Y: ur.Y + 5, W: 12, H: 12}, ApplyOpacity(pal.TextMuted, op))
+	}
+
+	// Hairline divider under header
+	p.Line(rect.X+12, rect.Y+39, rect.X+rect.W-12, rect.Y+39, 0.75, ApplyOpacity(pal.Border, op))
+
+	// Metadata micro-badges (folder path + up to 2 tags) sized via exact Painter.MeasureText
+	const (
+		badgeFontSize = float32(10.5)
+		badgeHeight   = float32(18)
+		badgePadX     = float32(6)
+		badgeGap      = float32(6)
+	)
+	curY := rect.Y + 46
+	curX := rect.X + 12
+	maxRight := rect.X + rect.W - 12
+	hasMeta := false
+
+	cleanTags := make([]string, 0, 2)
+	for i := 0; i < len(tags) && len(cleanTags) < 2; i++ {
+		if t := strings.TrimSpace(tags[i]); t != "" {
+			cleanTags = append(cleanTags, t)
+		}
+	}
+
+	if folderPath != "" {
+		availW := maxRight - curX
+		maxBadgeW := availW
+		if len(cleanTags) > 0 && availW > 130 {
+			maxBadgeW = min(availW, max(96, availW*0.58))
+		}
+		maxTextW := maxBadgeW - badgePadX*2
+		if maxTextW >= 16 {
+			badgeLabel, textW := fitTextToPainterWidth(p, folderPath, maxTextW, badgeFontSize)
+			bw := min(maxBadgeW, textW+badgePadX*2)
+			if bw >= 20 {
+				badgeRect := ui.Rect{X: curX, Y: curY, W: bw, H: badgeHeight}
+				p.Fill(badgeRect, ApplyOpacity(pal.CardSubtle, op), 5)
+				p.Clip(badgeRect, 5, func() {
+					p.Text(curX+badgePadX, curY+2.5, badgeLabel, badgeFontSize, ApplyOpacity(pal.TextSubtle, op))
+				})
+				curX += bw + badgeGap
+				hasMeta = true
+			}
+		}
+	}
+	for i, t := range cleanTags {
+		remW := maxRight - curX
+		if remW < 34 {
+			break
+		}
+		chipRaw := "#" + t
+		chipLabel, textW := fitTextToPainterWidth(p, chipRaw, remW-badgePadX*2, badgeFontSize)
+		if i > 0 && chipLabel != chipRaw && remW < 56 {
+			break
+		}
+		cw := min(remW, textW+badgePadX*2)
+		if curX+cw > maxRight+0.5 {
+			break
+		}
+		chipRect := ui.Rect{X: curX, Y: curY, W: cw, H: badgeHeight}
+		p.Fill(chipRect, ApplyOpacity(pal.PrimarySoft, op), 5)
+		p.Clip(chipRect, 5, func() {
+			p.Text(curX+badgePadX, curY+2.5, chipLabel, badgeFontSize, ApplyOpacity(pal.Primary, op))
+		})
+		curX += cw + badgeGap
+		hasMeta = true
+	}
+	if hasMeta {
+		curY += 24
+	}
+
+	// Excerpt lines clipped to card interior
+	if excerpt != "" {
+		availH := float64(rect.Y + rect.H - curY - 12)
+		availW := math.Max(40, el.Width-24)
+		if availH >= 14 {
+			lines := wrapTextLines(excerpt, availW, 12)
+			maxLines := max(1, int(math.Floor(availH/17.5)))
+			if len(lines) > maxLines {
+				lines = lines[:maxLines]
+				lines[maxLines-1] = appendSingleEllipsis(lines[maxLines-1])
+			}
+			for i, ln := range lines {
+				p.Text(rect.X+12, curY+float32(i)*17.5, ln, 12, ApplyOpacity(pal.TextMuted, op))
+			}
+		}
+	} else {
+		p.Text(rect.X+12, curY+2, "空白笔记 · 点击右上角展开编辑", 11.5, ApplyOpacity(pal.TextSubtle, op))
+	}
+}
+
+// toggleNoteCardDisplayMode switches a noteCard between compact (280×160) and expanded (420×360+) modes.
+func (cv *Canvas) toggleNoteCardDisplayMode(elID string) {
+	idx := cv.findElementIndex(elID)
+	if idx < 0 {
+		return
+	}
+	el := cv.scene.Elements[idx]
+	if el.Type != ElementNoteCard || el.Locked {
+		return
+	}
+	cv.noteCardMenuID = ""
+	cv.pushHistory()
+	if el.DisplayMode == NoteCardExpanded {
+		el.DisplayMode = NoteCardCompact
+		el.Width = NoteCardCompactWidth
+		el.Height = NoteCardCompactHeight
+	} else {
+		el.DisplayMode = NoteCardExpanded
+		if el.Width < NoteCardExpandedMinWidth {
+			el.Width = NoteCardExpandedDefaultWidth
+		}
+		if el.Height < NoteCardExpandedMinHeight {
+			el.Height = NoteCardExpandedDefaultHeight
+		}
+		cv.ensureNoteJSONLoaded(el.NoteID)
+	}
+	cv.scene.Elements[idx] = el
+	SyncBoundConnectors(cv.scene.Elements, map[string]bool{el.ID: true})
+	cv.markDirty()
+}
+
+// detachNoteCard removes a specific attached noteCard from the whiteboard with undo history
+// and cleanly detaches any connector bindings pointing to it.
+func (cv *Canvas) detachNoteCard(elID string) {
+	idx := cv.findElementIndex(elID)
+	if idx < 0 {
+		return
+	}
+	el := cv.scene.Elements[idx]
+	if el.Type != ElementNoteCard || el.Locked {
+		return
+	}
+	cv.noteCardMenuID = ""
+	cv.pushHistory()
+	kept := make([]Element, 0, len(cv.scene.Elements)-1)
+	for _, item := range cv.scene.Elements {
+		if item.ID == elID {
+			continue
+		}
+		if item.StartBinding != nil && item.StartBinding.ElementID == elID {
+			item.StartBinding = nil
+		}
+		if item.EndBinding != nil && item.EndBinding.ElementID == elID {
+			item.EndBinding = nil
+		}
+		kept = append(kept, item)
+	}
+	cv.scene.Elements = kept
+	delete(cv.selected, elID)
+	cv.markDirty()
+}
+
+// ensureNoteJSONLoaded lazily invokes deps.FetchNoteJSON(noteID) on a background goroutine
+// when a noteCard enters expanded mode.
+func (cv *Canvas) ensureNoteJSONLoaded(noteID string) {
+	id := strings.TrimSpace(noteID)
+	if id == "" || cv.deps.FetchNoteJSON == nil {
+		return
+	}
+	cv.mu.Lock()
+	if cv.expandedNotes == nil {
+		cv.expandedNotes = make(map[string]*expandedNoteCache)
+	}
+	entry, ok := cv.expandedNotes[id]
+	if ok && (entry.loaded || entry.loading) {
+		cv.mu.Unlock()
+		return
+	}
+	if !ok {
+		entry = &expandedNoteCache{noteID: id}
+		cv.expandedNotes[id] = entry
+	}
+	entry.loading = true
+	entry.errMsg = ""
+	fetchFn := cv.deps.FetchNoteJSON
+	invalidateFn := cv.deps.Invalidate
+	cv.mu.Unlock()
+
+	go func() {
+		title, contentJSON, err := fetchFn(id)
+		cv.mu.Lock()
+		if cur, exists := cv.expandedNotes[id]; exists {
+			cur.loading = false
+			if err != nil {
+				cur.errMsg = err.Error()
+			} else {
+				cur.loaded = true
+				cur.title = title
+				cur.contentJSON = append(json.RawMessage(nil), contentJSON...)
+				cur.version++
+			}
+		}
+		cv.mu.Unlock()
+		if invalidateFn != nil {
+			invalidateFn()
+		}
+	}()
+}
+
+// scheduleNoteJSONSave debounces embedded note editor edits by 600ms before calling deps.SaveNoteJSON.
+func (cv *Canvas) scheduleNoteJSONSave(noteID string, change contracts.EditorChange) {
+	id := strings.TrimSpace(noteID)
+	if id == "" {
+		return
+	}
+	if strings.TrimSpace(change.Excerpt) != "" {
+		for i := range cv.scene.Elements {
+			if cv.scene.Elements[i].Type == ElementNoteCard && cv.scene.Elements[i].NoteID == id {
+				cv.scene.Elements[i].Excerpt = change.Excerpt
+			}
+		}
+	}
+
+	if cv.deps.SaveNoteJSON == nil {
+		return
+	}
+	rawCopy := append(json.RawMessage(nil), change.ContentJSON...)
+
+	cv.mu.Lock()
+	if cv.expandedNotes == nil {
+		cv.expandedNotes = make(map[string]*expandedNoteCache)
+	}
+	entry, ok := cv.expandedNotes[id]
+	if !ok {
+		entry = &expandedNoteCache{noteID: id, loaded: true}
+		cv.expandedNotes[id] = entry
+	}
+	entry.contentJSON = rawCopy
+	entry.pendingJSON = rawCopy
+	entry.dirty = true
+	if entry.saveTimer != nil {
+		entry.saveTimer.Stop()
+	}
+	saveFn := cv.deps.SaveNoteJSON
+	entry.saveTimer = time.AfterFunc(noteEditorSaveDebounceMs*time.Millisecond, func() {
+		cv.mu.Lock()
+		e, exists := cv.expandedNotes[id]
+		if !exists || !e.dirty {
+			cv.mu.Unlock()
+			return
+		}
+		payload := append(json.RawMessage(nil), e.pendingJSON...)
+		e.dirty = false
+		e.saveTimer = nil
+		cv.mu.Unlock()
+		_ = saveFn(id, payload)
+	})
+	cv.mu.Unlock()
+}
+
+// flushExpandedNotes synchronously flushes any pending debounced edits from expanded note cards.
+func (cv *Canvas) flushExpandedNotes() {
+	if cv.deps.SaveNoteJSON == nil {
+		return
+	}
+	type job struct {
+		id   string
+		data json.RawMessage
+	}
+	var jobs []job
+	cv.mu.Lock()
+	for id, entry := range cv.expandedNotes {
+		if entry.saveTimer != nil {
+			entry.saveTimer.Stop()
+			entry.saveTimer = nil
+		}
+		if entry.dirty && len(entry.pendingJSON) > 0 {
+			jobs = append(jobs, job{id: id, data: append(json.RawMessage(nil), entry.pendingJSON...)})
+			entry.dirty = false
+		}
+	}
+	saveFn := cv.deps.SaveNoteJSON
+	cv.mu.Unlock()
+
+	for _, j := range jobs {
+		_ = saveFn(j.id, j.data)
+	}
+}
+
+// renderExpandedNoteCards renders interactive Quiet.md native overlays for every expanded noteCard
+// currently visible in the viewport using design.ColorCard, Radius(12), design.ShadowFrame,
+// Lucide file-text header icon, design.GhostButton(Xs) actions, and design.Popover.Menu.
+//
+// Pointer behavior:
+//   - When activeTool == ToolSelect && !spaceHeld: header drags the card (with live bound arrow sync),
+//     and the body exclusively owns scrolling & rich-text editing (suppressing single-key canvas shortcuts).
+//   - When activeTool != ToolSelect || spaceHeld (pen/arrow/shapes/hand/eraser): the card sets IgnoreInput(true)
+//     so pointer gestures pass seamlessly through to the canvas surface underneath!
+func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]noteops.NoteSummary, readOnly bool) {
+	vp := cv.scene.Viewport
+	passThroughToCanvas := cv.tool != ToolSelect || cv.spaceHeld || cv.isDraggingOrDrawing()
+	if cv.cardDrag != nil {
+		passThroughToCanvas = false
+	}
+
+	for i := range cv.scene.Elements {
+		el := cv.scene.Elements[i]
+		if el.Type != ElementNoteCard || el.DisplayMode != NoteCardExpanded {
+			continue
+		}
+
+		cv.ensureNoteJSONLoaded(el.NoteID)
+
+		topLeft := WorldToScreen(Point{X: el.X, Y: el.Y}, vp)
+		screenW := float32(el.Width * vp.Zoom)
+		screenH := float32(el.Height * vp.Zoom)
+
+		if cv.canvasW > 0 && cv.canvasH > 0 {
+			if topLeft.X+float64(screenW) < -40 || topLeft.Y+float64(screenH) < -40 ||
+				topLeft.X > float64(cv.canvasW)+40 || topLeft.Y > float64(cv.canvasH)+40 {
+				continue
+			}
+		}
+
+		elID := el.ID
+		noteID := el.NoteID
+		locked := el.Locked
+		title := strings.TrimSpace(el.Title)
+		folderPath := strings.TrimSpace(el.FolderPath)
+		if notesByID != nil {
+			if live, ok := notesByID[noteID]; ok {
+				if strings.TrimSpace(live.Title) != "" {
+					title = strings.TrimSpace(live.Title)
+				}
+				if strings.TrimSpace(live.FolderPath) != "" {
+					folderPath = strings.TrimSpace(live.FolderPath)
+				}
+			}
+		}
+		if title == "" {
+			title = "无标题"
+		}
+
+		isSelected := cv.selected[elID]
+		menuOpen := cv.noteCardMenuID == elID && !passThroughToCanvas
+
+		card := ui.Column(c).Key("expanded-notecard-"+elID).
+			Absolute().
+			Left(float32(topLeft.X)).
+			Top(float32(topLeft.Y)).
+			Width(max(140, screenW)).
+			Height(max(110, screenH)).
+			Background(design.ColorCard()).
+			Radius(float32(noteCardRadius)).
+			Clip().
+			ZIndex(10)
+
+		design.ApplyShadows(card, design.ShadowFrame())
+		if isSelected {
+			card.Border(1.5, theme.Primary())
+		} else {
+			card.Border(1, design.ColorBorder())
+		}
+
+		if passThroughToCanvas {
+			card.IgnoreInput(true)
+		}
+
+		card.Children(func() {
+			design.InRaised(func() {
+				// --- Draggable Quiet Header Bar ---
+				header := ui.Row(c).Key("nc-hdr-"+elID).
+					FillWidth().
+					Height(float32(noteCardHeaderHeight)).
+					Padding(0, 8, 0, 12).
+					Gap(6).
+					AlignItems(ui.Center).
+					BorderWidth(0, 0, 1, 0).
+					BorderColor(design.ColorBorder())
+
+				header.Children(func() {
+					dragZone := ui.Row(c).Key("nc-drag-" + elID).
+						Grow(1).
+						Shrink(1).
+						MinWidth(0).
+						FillHeight().
+						Gap(6).
+						AlignItems(ui.Center)
+					if locked {
+						dragZone.Cursor(ui.CursorDefault)
+					} else {
+						dragZone.Cursor(ui.CursorGrab)
+					}
+
+					if !passThroughToCanvas {
+						dragZone.HandleInput(func(ev ui.InputEvent) bool {
+							return cv.handleExpandedCardHeaderInput(elID, ev, readOnly)
+						})
+					}
+
+					dragZone.Children(func() {
+						iconCol := design.ColorMutedForeground()
+						if isSelected {
+							iconCol = theme.Primary()
+						}
+						design.Icon(c, "file-text", 15, iconCol)
+						ui.Text(c, title).
+							SingleLine().
+							Grow(1).
+							MinWidth(0).
+							Font(theme.UIFamily()).
+							FontSize(13).
+							FontWeight(600).
+							TextColor(design.ColorForeground())
+						if folderPath != "" && screenW >= 300 {
+							design.OutlineBadge(truncateRunes(folderPath, 14)).MaxWidth(110).Render(c)
+						}
+					})
+
+					if !passThroughToCanvas {
+						ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
+							design.GhostButton("nc-collapse-"+elID).
+								Size(design.ButtonXs).
+								Icon("minimize").
+								Disabled(readOnly || locked).
+								Tooltip("收起为摘要卡").
+								OnClick(func() {
+									cv.toggleNoteCardDisplayMode(elID)
+								}).
+								Render(c).
+								Label("收起为摘要卡")
+
+							if cv.deps.OpenNote != nil {
+								design.GhostButton("nc-open-"+elID).
+									Size(design.ButtonXs).
+									Icon("external-link").
+									Tooltip("全屏打开笔记").
+									OnClick(func() {
+										cv.deps.OpenNote(noteID)
+									}).
+									Render(c).
+									Label("全屏打开笔记")
+							}
+
+							design.GhostButton("nc-more-"+elID).
+								Size(design.ButtonXs).
+								Icon("ellipsis").
+								Selected(menuOpen).
+								Tooltip("更多操作").
+								OnClick(func() {
+									if cv.noteCardMenuID == elID {
+										cv.noteCardMenuID = ""
+									} else {
+										cv.closeContextMenu()
+										cv.noteCardMenuID = elID
+									}
+								}).
+								Render(c).
+								Label("笔记卡更多操作")
+						})
+					}
+				})
+
+				// --- Live Embedded Note Editor Body ---
+				body := ui.Scroll(c).Key("nc-body-"+elID).
+					FillWidth().
+					Grow(1).
+					Shrink(1).
+					Padding(10, 12)
+				design.ApplyScrollbar(body, 0)
+
+				if passThroughToCanvas {
+					body.IgnoreInput(true)
+				}
+
+				body.Children(func() {
+					cv.mu.Lock()
+					var entry *expandedNoteCache
+					if cv.expandedNotes != nil {
+						if e, ok := cv.expandedNotes[noteID]; ok {
+							cp := *e
+							cp.contentJSON = append(json.RawMessage(nil), e.contentJSON...)
+							entry = &cp
+						}
+					}
+					cv.mu.Unlock()
+
+					if entry == nil || entry.loading {
+						ui.Text(c, "正在加载笔记内容…").
+							Font(theme.UIFamily()).
+							FontSize(12.5).
+							TextColor(design.ColorMutedForeground())
+						return
+					}
+					if entry.errMsg != "" {
+						ui.Text(c, "加载失败："+entry.errMsg).
+							Font(theme.UIFamily()).
+							FontSize(12.5).
+							TextColor(design.ColorDestructive())
+						return
+					}
+					if cv.deps.RenderEmbeddedNoteEditor != nil {
+						cv.deps.RenderEmbeddedNoteEditor(c, contracts.EmbeddedNoteEditorParams{
+							NoteID:          noteID,
+							InitialJSON:     entry.contentJSON,
+							ExternalJSON:    entry.contentJSON,
+							ExternalVersion: entry.version,
+							ReadOnly:        readOnly || passThroughToCanvas || locked,
+							OnChange: func(ch contracts.EditorChange) {
+								cv.scheduleNoteJSONSave(noteID, ch)
+							},
+						})
+					} else {
+						fallback := strings.TrimSpace(el.Excerpt)
+						if fallback == "" {
+							fallback = "笔记正文已就绪（只读预览）"
+						}
+						ui.Text(c, fallback).
+							Font(theme.UIFamily()).
+							FontSize(13).
+							TextColor(design.ColorMutedForeground())
+					}
+				})
+
+				// --- Per-card More Actions Popover Menu ---
+				if menuOpen {
+					pop := design.NewPopover("nc-menu-" + elID).
+						Menu().
+						Width(176).
+						OnClickOutside(func() {
+							if cv.noteCardMenuID == elID {
+								cv.noteCardMenuID = ""
+							}
+						}).
+						Render(c, func(c *ui.Context) {
+							design.NewMenuItem("nc-menu-collapse-" + elID).
+								Icon("minimize").
+								Label("收起为摘要卡").
+								Disabled(readOnly || locked).
+								OnClick(func() {
+									cv.toggleNoteCardDisplayMode(elID)
+								}).
+								Render(c)
+
+							if cv.deps.OpenNote != nil {
+								design.NewMenuItem("nc-menu-open-" + elID).
+									Icon("external-link").
+									Label("全屏打开笔记").
+									OnClick(func() {
+										cv.noteCardMenuID = ""
+										cv.deps.OpenNote(noteID)
+									}).
+									Render(c)
+							}
+
+							design.MenuSeparator(c)
+
+							design.NewMenuItem("nc-menu-detach-" + elID).
+								Icon("unlink").
+								Label("从画板移除").
+								Destructive(true).
+								Disabled(readOnly || locked).
+								OnClick(func() {
+									cv.detachNoteCard(elID)
+								}).
+								Render(c)
+						})
+					blockCanvasScroll(pop.Absolute().Top(float32(noteCardHeaderHeight) + 2).Right(8).ZIndex(25))
+				}
+			})
+		})
+	}
+}
+
+type expandedCardDrag struct {
+	elementID   string
+	startScreen Point
+	origPos     Point
+	snapshot    Scene
+	moved       bool
+}
+
+func (cv *Canvas) handleExpandedCardHeaderInput(elID string, ev ui.InputEvent, readOnly bool) bool {
+	switch ev.Kind {
+	case ui.InputPointerDown:
+		if ev.Button == 1 {
+			idx := cv.findElementIndex(elID)
+			if idx >= 0 {
+				el := cv.scene.Elements[idx]
+				scr := WorldToScreen(Point{X: el.X, Y: el.Y}, cv.scene.Viewport)
+				cv.selected = map[string]bool{elID: true}
+				cv.openContextMenu(Point{X: scr.X + float64(ev.X), Y: scr.Y + float64(ev.Y)}, elID)
+			}
+			return true
+		}
+		if ev.Button != 0 {
+			return false
+		}
+		cv.closeContextMenu()
+		cv.noteCardMenuID = ""
+		cv.selected = map[string]bool{elID: true}
+		if readOnly {
+			return true
+		}
+		idx := cv.findElementIndex(elID)
+		if idx < 0 || cv.scene.Elements[idx].Locked {
+			return true
+		}
+		el := cv.scene.Elements[idx]
+		scrOrigin := WorldToScreen(Point{X: el.X, Y: el.Y}, cv.scene.Viewport)
+		cv.cardDrag = &expandedCardDrag{
+			elementID:   elID,
+			startScreen: Point{X: scrOrigin.X + float64(ev.X), Y: scrOrigin.Y + float64(ev.Y)},
+			origPos:     Point{X: el.X, Y: el.Y},
+			snapshot:    CloneScene(cv.scene),
+		}
+		return true
+
+	case ui.InputPointerMove:
+		if cv.cardDrag == nil || cv.cardDrag.elementID != elID {
+			return false
+		}
+		idx := cv.findElementIndex(elID)
+		if idx < 0 {
+			return true
+		}
+		el := &cv.scene.Elements[idx]
+		curOrigin := WorldToScreen(Point{X: el.X, Y: el.Y}, cv.scene.Viewport)
+		curScreen := Point{X: curOrigin.X + float64(ev.X), Y: curOrigin.Y + float64(ev.Y)}
+		z := ClampZoom(cv.scene.Viewport.Zoom)
+		dx := (curScreen.X - cv.cardDrag.startScreen.X) / z
+		dy := (curScreen.Y - cv.cardDrag.startScreen.Y) / z
+		if math.Abs(dx) > 1 || math.Abs(dy) > 1 {
+			cv.cardDrag.moved = true
+		}
+		nextX := SnapToGrid(cv.cardDrag.origPos.X+dx, cv.gridSnap)
+		nextY := SnapToGrid(cv.cardDrag.origPos.Y+dy, cv.gridSnap)
+		el.X = nextX
+		el.Y = nextY
+		SyncBoundConnectors(cv.scene.Elements, map[string]bool{elID: true})
+		return true
+
+	case ui.InputPointerUp:
+		if cv.cardDrag == nil || cv.cardDrag.elementID != elID {
+			return false
+		}
+		drag := cv.cardDrag
+		cv.cardDrag = nil
+		if ev.Canceled {
+			cv.scene = drag.snapshot
+			return true
+		}
+		if drag.moved {
+			cv.history.Push(drag.snapshot)
+			cv.markDirty()
+		}
+		return true
+	}
+	return false
+}
+
+// handleDropNote handles dropping a single sidebar note onto the whiteboard canvas.
+func (cv *Canvas) handleDropNote(payload state.DragNotePayload, localPt Point) {
+	noteID := strings.TrimSpace(payload.NoteID)
+	if noteID == "" {
+		return
+	}
+	worldPt := ScreenToWorld(localPt, cv.scene.Viewport)
+	x := SnapToGrid(worldPt.X-NoteCardCompactWidth/2, cv.gridSnap)
+	y := SnapToGrid(worldPt.Y-NoteCardCompactHeight/2, cv.gridSnap)
+
+	cv.pushHistory()
+	title := strings.TrimSpace(payload.Title)
+	folderPath := strings.TrimSpace(payload.FolderPath)
+	excerpt := strings.TrimSpace(payload.Excerpt)
+	if notes := buildNotesIndex(cv.deps); notes != nil {
+		if live, ok := notes[noteID]; ok {
+			if title == "" {
+				title = strings.TrimSpace(live.Title)
+			}
+			if folderPath == "" {
+				folderPath = strings.TrimSpace(live.FolderPath)
+			}
+			if excerpt == "" {
+				excerpt = strings.TrimSpace(live.Excerpt)
+			}
+		}
+	}
+	if title == "" {
+		title = "无标题"
+	}
+
+	for i := range cv.scene.Elements {
+		if cv.scene.Elements[i].Type == ElementNoteCard && cv.scene.Elements[i].NoteID == noteID {
+			cv.scene.Elements[i].X = x
+			cv.scene.Elements[i].Y = y
+			cv.scene.Elements[i].Title = title
+			cv.scene.Elements[i].FolderPath = folderPath
+			cv.scene.Elements[i].Excerpt = excerpt
+			SyncBoundConnectors(cv.scene.Elements, map[string]bool{cv.scene.Elements[i].ID: true})
+			cv.selected = map[string]bool{cv.scene.Elements[i].ID: true}
+			cv.markDirty()
+			return
+		}
+	}
+
+	card := Element{
+		ID:          NewElementID("note"),
+		Type:        ElementNoteCard,
+		X:           x,
+		Y:           y,
+		Width:       NoteCardCompactWidth,
+		Height:      NoteCardCompactHeight,
+		StrokeColor: "ink",
+		FillColor:   "paper",
+		StrokeWidth: 1,
+		StrokeStyle: StrokeSolid,
+		Opacity:     1,
+		NoteID:      noteID,
+		Title:       title,
+		FolderPath:  folderPath,
+		Excerpt:     excerpt,
+		DisplayMode: NoteCardCompact,
+	}
+	cv.scene.Elements = append(cv.scene.Elements, card)
+	cv.selected = map[string]bool{card.ID: true}
+	cv.markDirty()
+}
+
+// handleDropFolder handles dropping an entire folder onto the whiteboard canvas:
+// creates a named frame at the drop position and lays out up to 12 active notes in a 2-column grid.
+func (cv *Canvas) handleDropFolder(payload state.DragFolderPayload, localPt Point) {
+	folderID := strings.TrimSpace(payload.FolderID)
+	if folderID == "" {
+		return
+	}
+	var allNotes []noteops.NoteSummary
+	if cv.deps.ListNotes != nil {
+		allNotes = cv.deps.ListNotes()
+	}
+	var folderPath string
+	if cv.deps.ListFolders != nil {
+		for _, f := range cv.deps.ListFolders() {
+			if f.ID == folderID {
+				folderPath = strings.TrimSpace(f.Path)
+				if strings.TrimSpace(payload.Name) == "" {
+					payload.Name = f.Name
+				}
+				break
+			}
+		}
+	}
+
+	matched := make([]noteops.NoteSummary, 0, maxFolderDropCards)
+	for _, n := range allNotes {
+		if n.DeletedAt != nil {
+			continue
+		}
+		inFolder := n.FolderID != nil && *n.FolderID == folderID
+		if !inFolder && folderPath != "" && strings.HasPrefix(strings.TrimSpace(n.FolderPath), folderPath+"/") {
+			inFolder = true
+		}
+		if inFolder {
+			matched = append(matched, n)
+			if len(matched) >= maxFolderDropCards {
+				break
+			}
+		}
+	}
+
+	worldPt := ScreenToWorld(localPt, cv.scene.Viewport)
+	const (
+		cols   = 2
+		padX   = 24.0
+		padTop = 24.0
+		padBot = 24.0
+		gapX   = 20.0
+		gapY   = 20.0
+	)
+	numCards := len(matched)
+	usedCols := min(cols, max(1, numCards))
+	rows := max(1, (numCards+cols-1)/cols)
+	frameW := padX*2 + float64(usedCols)*NoteCardCompactWidth + float64(usedCols-1)*gapX
+	frameH := padTop + padBot + float64(rows)*NoteCardCompactHeight + float64(rows-1)*gapY
+	if numCards == 0 {
+		frameW = 340
+		frameH = 220
+	}
+
+	fx := SnapToGrid(worldPt.X-frameW/2, cv.gridSnap)
+	fy := SnapToGrid(worldPt.Y-frameH/2, cv.gridSnap)
+
+	title := strings.TrimSpace(payload.Name)
+	if title == "" {
+		title = "目录画框"
+	}
+
+	cv.pushHistory()
+	frame := Element{
+		ID:          NewElementID("frame"),
+		Type:        ElementFrame,
+		X:           fx,
+		Y:           fy,
+		Width:       frameW,
+		Height:      frameH,
+		StrokeColor: "ink",
+		FillColor:   "transparent",
+		StrokeWidth: 1.5,
+		StrokeStyle: StrokeDashed,
+		Opacity:     1,
+		Title:       title,
+	}
+	cv.scene.Elements = append(cv.scene.Elements, frame)
+	newSelection := map[string]bool{frame.ID: true}
+
+	for i, n := range matched {
+		col := i % cols
+		row := i / cols
+		cx := fx + padX + float64(col)*(NoteCardCompactWidth+gapX)
+		cy := fy + padTop + float64(row)*(NoteCardCompactHeight+gapY)
+		nt := strings.TrimSpace(n.Title)
+		if nt == "" {
+			nt = "无标题"
+		}
+		card := Element{
+			ID:          NewElementID("note"),
+			Type:        ElementNoteCard,
+			X:           cx,
+			Y:           cy,
+			Width:       NoteCardCompactWidth,
+			Height:      NoteCardCompactHeight,
+			StrokeColor: "ink",
+			FillColor:   "paper",
+			StrokeWidth: 1,
+			StrokeStyle: StrokeSolid,
+			Opacity:     1,
+			NoteID:      n.ID,
+			Title:       nt,
+			FolderPath:  n.FolderPath,
+			Excerpt:     n.Excerpt,
+			DisplayMode: NoteCardCompact,
+		}
+		cv.scene.Elements = append(cv.scene.Elements, card)
+		newSelection[card.ID] = true
+	}
+
+	cv.selected = newSelection
+	cv.markDirty()
+}
+
+// attachNotesBatch attaches one or more notes in a clean non-overlapping grid.
+func (cv *Canvas) attachNotesBatch(notes []noteops.NoteSummary, preferred *Point) {
+	if len(notes) == 0 {
+		return
+	}
+	cv.pushHistory()
+	newSel := make(map[string]bool, len(notes))
+
+	const gap = 24.0
+	anchor := preferred
+	for i, n := range notes {
+		var hint *Point
+		if anchor != nil {
+			col := i % 2
+			row := i / 2
+			pt := Point{
+				X: anchor.X + float64(col)*(NoteCardCompactWidth+gap),
+				Y: anchor.Y + float64(row)*(NoteCardCompactHeight+gap),
+			}
+			hint = &pt
+		}
+		pos := FindNonOverlappingPosition(cv.scene.Elements, NoteCardCompactWidth, NoteCardCompactHeight, hint)
+		title := strings.TrimSpace(n.Title)
+		if title == "" {
+			title = "无标题"
+		}
+		card := Element{
+			ID:          NewElementID("note"),
+			Type:        ElementNoteCard,
+			X:           pos.X,
+			Y:           pos.Y,
+			Width:       NoteCardCompactWidth,
+			Height:      NoteCardCompactHeight,
+			StrokeColor: "ink",
+			FillColor:   "paper",
+			StrokeWidth: 1,
+			StrokeStyle: StrokeSolid,
+			Opacity:     1,
+			NoteID:      n.ID,
+			Title:       title,
+			FolderPath:  n.FolderPath,
+			Excerpt:     n.Excerpt,
+			DisplayMode: NoteCardCompact,
+		}
+		cv.scene.Elements = append(cv.scene.Elements, card)
+		newSel[card.ID] = true
+	}
+	cv.selected = newSel
+	cv.markDirty()
+}
+
+// createAndAttachNote calls deps.CreateNoteForAttach and immediately places the new note card on canvas.
+func (cv *Canvas) createAndAttachNote(rawTitle string, preferred *Point) {
+	if cv.deps.CreateNoteForAttach == nil {
+		return
+	}
+	title := strings.TrimSpace(rawTitle)
+	if title == "" {
+		title = "新建笔记"
+	}
+	summary, err := cv.deps.CreateNoteForAttach(title, nil)
+	if err != nil || summary == nil {
+		return
+	}
+	cv.attachNotesBatch([]noteops.NoteSummary{*summary}, preferred)
+}
+
+// fitTextToPainterWidth measures s using the GPU text shaper and truncates cleanly
+// with a single ellipsis if its real shaped width exceeds maxW.
+func fitTextToPainterWidth(p *ui.Painter, s string, maxW, fontSize float32) (string, float32) {
+	if s == "" || maxW <= 0 {
+		return "", 0
+	}
+	if p == nil {
+		tr := truncateByWidth(s, float64(maxW), float64(fontSize))
+		return tr, float32(MeasureApproxTextWidth(tr, float64(fontSize)))
+	}
+	w, _ := p.MeasureText(0, ui.Span{Text: s, Size: fontSize})
+	if w <= maxW {
+		return s, w
+	}
+	runes := []rune(s)
+	lo, hi := 0, len(runes)
+	best := "…"
+	bestW, _ := p.MeasureText(0, ui.Span{Text: best, Size: fontSize})
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		cand := strings.TrimRight(string(runes[:mid]), " \t.…") + "…"
+		cw, _ := p.MeasureText(0, ui.Span{Text: cand, Size: fontSize})
+		if cw <= maxW {
+			best = cand
+			bestW = cw
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	return best, bestW
+}
+
+func truncateByWidth(s string, maxW, fontSize float64) string {
+	var b strings.Builder
+	var w float64
+	runes := []rune(s)
+	for i, r := range runes {
+		rw := approxRuneWidth(r, fontSize)
+		if w+rw > maxW-fontSize && i < len(runes)-1 {
+			return strings.TrimRight(b.String(), " \t.…") + "…"
+		}
+		b.WriteRune(r)
+		w += rw
+	}
+	return b.String()
+}
