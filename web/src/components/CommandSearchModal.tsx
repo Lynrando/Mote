@@ -5,6 +5,7 @@ import {
   Folder,
   Home,
   LayoutTemplate,
+  PenTool,
   Plus,
   Search,
   Table2,
@@ -17,6 +18,7 @@ import {
   type NoteSummary,
   type SearchResult,
   type TemplateRecord,
+  type WhiteboardSummary,
 } from '../core';
 import { useMote } from '../hooks/moteContext';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
@@ -29,12 +31,14 @@ interface CommandSearchModalProps {
   recentNoteIds?: string[];
   onClose: () => void;
   onSelectNote: (noteId: string) => void;
+  onSelectWhiteboard?: (whiteboardId: string) => void;
   onCreateWithTitle: (title: string) => void;
   onInstantiateTemplate: (templateId: string, opts: InstantiateTemplateOptions) => void;
 }
 
 type SearchCommandItem =
   | { kind: 'note'; note: SearchResult }
+  | { kind: 'whiteboard'; whiteboard: WhiteboardSummary }
   | { kind: 'template-note'; template: TemplateRecord }
   | { kind: 'template-database'; template: TemplateRecord }
   | { kind: 'create-blank'; title: string };
@@ -61,6 +65,7 @@ export function CommandSearchModal({
   recentNoteIds = [],
   onClose,
   onSelectNote,
+  onSelectWhiteboard,
   onCreateWithTitle,
   onInstantiateTemplate,
 }: CommandSearchModalProps) {
@@ -204,15 +209,34 @@ export function CommandSearchModal({
     return items;
   }, [matchingTemplates]);
 
+  const matchingWhiteboards = useMemo<WhiteboardSummary[]>(() => {
+    const trimmed = query.trim();
+    if (!open || !trimmed || !onSelectWhiteboard) return [];
+    const lower = trimmed.toLowerCase();
+    const isGeneric =
+      lower === '白板' || lower === '画板' || lower === 'whiteboard' || lower === 'board' || lower === 'wb';
+    return workspace.standaloneWhiteboards
+      .filter((wb) => {
+        if (isGeneric) return true;
+        const title = (wb.title || '未命名白板').toLowerCase();
+        const folderPath = wb.folder_id
+          ? (workspace.folderPathById.get(wb.folder_id) ?? '').toLowerCase()
+          : '';
+        return title.includes(lower) || folderPath.includes(lower);
+      })
+      .slice(0, 8);
+  }, [open, query, onSelectWhiteboard, workspace.standaloneWhiteboards, workspace.folderPathById]);
+
   const hasQuery = query.trim().length > 0;
   const commandItems = useMemo<SearchCommandItem[]>(() => {
     if (!hasQuery) return [];
     return [
       ...hits.map((note) => ({ kind: 'note' as const, note })),
+      ...matchingWhiteboards.map((whiteboard) => ({ kind: 'whiteboard' as const, whiteboard })),
       ...templateActions,
       { kind: 'create-blank' as const, title: query.trim() },
     ];
-  }, [hasQuery, hits, templateActions, query]);
+  }, [hasQuery, hits, matchingWhiteboards, templateActions, query]);
 
   const totalItems = hasQuery ? commandItems.length : emptyStateNotes.length;
 
@@ -243,6 +267,9 @@ export function CommandSearchModal({
     switch (item.kind) {
       case 'note':
         onSelectNote(item.note.id);
+        break;
+      case 'whiteboard':
+        onSelectWhiteboard?.(item.whiteboard.id);
         break;
       case 'template-note':
         onInstantiateTemplate(item.template.id, { target: 'note' });
@@ -321,7 +348,7 @@ export function CommandSearchModal({
                 handleActivateIndex(selectedIndex);
               }
             }}
-            placeholder="搜索文档、模板或 #标签…"
+            placeholder="搜索文档、白板、模板或 #标签…"
             aria-label="搜索笔记"
             data-testid="search-modal-input"
             className="min-w-0 flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
@@ -442,7 +469,7 @@ export function CommandSearchModal({
             )
           ) : (
             <div className="space-y-1">
-              {hits.length > 0 && templateActions.length > 0 && (
+              {hits.length > 0 && (matchingWhiteboards.length > 0 || templateActions.length > 0) && (
                 <div className="px-2.5 pb-0.5 pt-1 text-[11px] font-medium text-[var(--text-muted)]">
                   文档
                 </div>
@@ -477,6 +504,51 @@ export function CommandSearchModal({
                 );
               })}
 
+              {matchingWhiteboards.length > 0 && (
+                <div className="pt-1" data-testid="search-whiteboard-results">
+                  <div className="px-2.5 pb-1 pt-1 text-[11px] font-medium text-[var(--text-muted)]">
+                    白板
+                  </div>
+                  <div className="space-y-0.5">
+                    {matchingWhiteboards.map((wb, wIdx) => {
+                      const flatIdx = hits.length + wIdx;
+                      const active = flatIdx === selectedIndex;
+                      const displayTitle = wb.title.trim() || '未命名白板';
+                      return (
+                        <button
+                          key={wb.id}
+                          type="button"
+                          data-testid={`search-wb-hit-${wb.id}`}
+                          onMouseEnter={() => setSelectedIndex(flatIdx)}
+                          onClick={() => handleActivateIndex(flatIdx)}
+                          className={`flex w-full items-center justify-between gap-3 rounded-[10px] px-3 py-2 text-left transition-colors ${
+                            active ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]'
+                          }`}
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <PenTool className="h-4 w-4 shrink-0 text-[var(--icon-primary)] opacity-60" />
+                            <div className="min-w-0">
+                              <div className="truncate text-sm font-medium text-[var(--text-primary)]">
+                                {highlightMatches(displayTitle, query)}
+                              </div>
+                              <div className="text-[11px] text-[var(--text-muted)]">
+                                {wb.element_count} 个元素 · {formatRelativeTime(wb.updated_at)}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <span className="inline-flex items-center gap-1 rounded-[6px] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+                              白板
+                            </span>
+                            {active && <CornerDownLeft className="h-3.5 w-3.5 opacity-60" />}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {templateActions.length > 0 && (
                 <div className="pt-1" data-testid="search-template-results">
                   <div className="px-2.5 pb-1 pt-1 text-[11px] font-medium text-[var(--text-muted)]">
@@ -484,7 +556,7 @@ export function CommandSearchModal({
                   </div>
                   <div className="space-y-0.5">
                     {templateActions.map((item, tIdx) => {
-                      const flatIdx = hits.length + tIdx;
+                      const flatIdx = hits.length + matchingWhiteboards.length + tIdx;
                       const active = flatIdx === selectedIndex;
                       const isDb = item.kind === 'template-database';
                       const tpl = item.template;
@@ -545,9 +617,11 @@ export function CommandSearchModal({
                 </div>
               )}
 
-              {hits.length === 0 && templateActions.length === 0 && (
+              {hits.length === 0 &&
+                matchingWhiteboards.length === 0 &&
+                templateActions.length === 0 && (
                 <div className="px-3 py-4 text-center text-xs text-[var(--text-muted)]">
-                  未找到包含「{query.trim()}」的文档或模板
+                  未找到包含「{query.trim()}」的文档、白板或模板
                 </div>
               )}
 

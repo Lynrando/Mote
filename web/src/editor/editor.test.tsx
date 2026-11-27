@@ -2550,4 +2550,95 @@ describe('NoteEditor (Native Tiptap ProseMirror JSON)', () => {
       expect(JSON.stringify(latest?.content_json)).not.toContain('cdn.example.com');
     });
   });
+
+  it('supports moteWhiteboard Tiptap atomic block, /wb slash aliases, clean Markdown export, and zero projection pollution', async () => {
+    // 1) Slash command aliases: /wb, /bb, /board, /白板 all surface the whiteboard block
+    const slashItems = buildSlashMenuItems({
+      getNoteId: () => 'note-wb',
+      getOnSlashCommand: () => undefined,
+      getOnPickFile: () => undefined,
+    });
+    for (const q of ['wb', 'bb', 'board', '白板']) {
+      const filtered = filterSlashMenuItems(slashItems, q);
+      expect(filtered[0]?.id).toBe('whiteboard');
+    }
+
+    // 2) Markdown export & Projection cleanliness
+    const docWithWb: JSONContent = {
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: '架构说明正文' }] },
+        {
+          type: 'moteWhiteboard',
+          attrs: { whiteboardId: 'wb-embed-1', title: '系统拓扑图', height: 400 },
+        },
+        { type: 'paragraph', content: [{ type: 'text', text: '后续计划' }] },
+      ],
+    };
+
+    const md = docToMarkdown(docWithWb);
+    expect(md).toContain('架构说明正文');
+    expect(md).toContain('> [白板: 系统拓扑图]');
+    expect(md).toContain('后续计划');
+
+    // 3) Mounted NoteEditor renders embedded whiteboard preview card with live SVG, edit button, and clean projection
+    const onOpenWhiteboardModal = vi.fn();
+    const onExportWhiteboardSvg = vi.fn();
+    const changes: EditorContentChange[] = [];
+    const previewMap = new Map([
+      [
+        'wb-embed-1',
+        {
+          id: 'wb-embed-1',
+          title: '系统拓扑图',
+          thumbnailSvg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60"><rect width="80" height="40"/></svg>',
+          elementCount: 4,
+        },
+      ],
+    ]);
+
+    const { container } = render(
+      <NoteEditor
+        noteId="note-with-wb"
+        initialContent={docWithWb}
+        whiteboardsById={previewMap}
+        onOpenWhiteboardModal={onOpenWhiteboardModal}
+        onExportWhiteboardSvg={onExportWhiteboardSvg}
+        onContentChange={(c) => changes.push(c)}
+      />,
+    );
+
+    const wbBlock = await screen.findByTestId('embedded-whiteboard-wb-embed-1');
+    expect(wbBlock).toBeTruthy();
+    expect(wbBlock.textContent).toContain('系统拓扑图');
+    expect(wbBlock.textContent).toContain('4 个元素');
+    const previewImg = wbBlock.querySelector('img.mote-wb-preview-img') as HTMLImageElement | null;
+    expect(previewImg?.src.startsWith('data:image/svg+xml;charset=utf-8,')).toBe(true);
+
+    // Click edit & export actions
+    fireEvent.click(screen.getByTestId('wb-block-edit-btn'));
+    expect(onOpenWhiteboardModal).toHaveBeenCalledWith(
+      'wb-embed-1',
+      expect.objectContaining({ title: '系统拓扑图' }),
+    );
+
+    fireEvent.click(screen.getByTestId('wb-block-export-btn'));
+    expect(onExportWhiteboardSvg).toHaveBeenCalledWith('wb-embed-1', '系统拓扑图');
+
+    // Height toggle updates card height & emits clean projection without polluting excerpt
+    fireEvent.click(screen.getByTestId('wb-block-height-btn'));
+    await waitFor(() => {
+      const latest = changes[changes.length - 1];
+      expect(latest).toBeTruthy();
+      expect(latest?.plain_text).toBe('架构说明正文\n后续计划');
+      expect(latest?.excerpt).not.toContain('wb-embed-1');
+      expect(latest?.excerpt).not.toContain('系统拓扑图');
+    });
+
+    // Remove button cleanly deletes the block
+    fireEvent.click(screen.getByTestId('wb-block-remove-btn'));
+    await waitFor(() => {
+      expect(container.querySelector('[data-type="mote-whiteboard"]')).toBeNull();
+    });
+  });
 });

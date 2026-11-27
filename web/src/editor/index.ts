@@ -77,6 +77,14 @@ export {
   toggleActiveToggleOpen,
 } from './extensions/toggleHeading';
 export {
+  MoteWhiteboard,
+  WhiteboardBlockRuntimeContext,
+  DEFAULT_WHITEBOARD_BLOCK_HEIGHT,
+  clampWhiteboardBlockHeight,
+  insertWhiteboardBlock,
+  type WhiteboardBlockRuntimeValue,
+} from './extensions/whiteboardBlock';
+export {
   NoteLink,
   NoteLinkMentionPluginKey,
   NoteLinkRuntimeContext,

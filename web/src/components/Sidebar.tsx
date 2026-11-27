@@ -12,6 +12,7 @@ import {
   List,
   MoreHorizontal,
   PanelLeftClose,
+  PenTool,
   Pencil,
   Pin,
   Plus,
@@ -28,6 +29,7 @@ import {
   type FolderRecord,
   type NoteSummary,
   type ViewType,
+  type WhiteboardSummary,
 } from '../core';
 import { useMote } from '../hooks/moteContext';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
@@ -38,15 +40,18 @@ interface SidebarProps {
   workspace: WorkspaceData;
   navTarget: NavTarget;
   activeNoteId: string | null;
+  activeWhiteboardId?: string | null;
   width: number;
   onResizeWidth: (width: number) => void;
   onNavigate: (target: NavTarget) => void;
   onOpenNote: (noteId: string) => void;
+  onOpenWhiteboard?: (whiteboardId: string) => void;
   onCollapse: () => void;
   onOpenSearch: () => void;
   onOpenSettings: (initialTab?: 'appearance' | 'database' | 'local') => void;
   onOpenShortcuts?: () => void;
   onCreateBlankNote: (opts?: { folderId?: string | null; databaseId?: string | null }) => void;
+  onCreateWhiteboard?: (opts?: { folderId?: string | null; title?: string }) => void;
 }
 
 type FolderDropPosition = 'before' | 'inside' | 'after' | null;
@@ -77,15 +82,18 @@ export function Sidebar({
   workspace,
   navTarget,
   activeNoteId,
+  activeWhiteboardId = null,
   width,
   onResizeWidth,
   onNavigate,
   onOpenNote,
+  onOpenWhiteboard,
   onCollapse,
   onOpenSearch,
   onOpenSettings,
   onOpenShortcuts,
   onCreateBlankNote,
+  onCreateWhiteboard,
 }: SidebarProps) {
   const { api, isDesktop, refreshWorkspace, pushToast } = useMote();
 
@@ -536,13 +544,45 @@ export function Sidebar({
     );
   };
 
+  const renderWhiteboardTreeRow = (wb: WhiteboardSummary, depth: number) => {
+    const isActive = activeWhiteboardId === wb.id;
+    const title = wb.title.trim() || '未命名白板';
+
+    return (
+      <div
+        key={`tree-wb-${wb.id}`}
+        style={{ paddingLeft: `${8 + depth * 14}px` }}
+        className={`group relative flex h-[30px] items-center gap-1.5 rounded-[9px] pr-1.5 text-[13px] transition-colors ${
+          isActive
+            ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
+            : 'text-[var(--text-sidebar)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => onOpenWhiteboard?.(wb.id)}
+          data-testid={`sidebar-whiteboard-${wb.id}`}
+          className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left"
+        >
+          <PenTool
+            className="h-3.5 w-3.5 shrink-0 text-[var(--icon-primary)] opacity-55"
+            strokeWidth={1.65}
+          />
+          <span className="truncate">{title}</span>
+        </button>
+      </div>
+    );
+  };
+
   /**
    * Unified Folder + Document Tree (quiet.md pattern):
-   * Folders expand in place to reveal BOTH subfolders and direct notes.
+   * Folders expand in place to reveal subfolders, direct notes, and folder-assigned whiteboards.
    */
   const renderUnifiedTree = (parentId: string | null, depth: number) => {
     const childFolderIds = workspace.folderTree.childrenMap.get(parentId) ?? [];
     const directNotes = workspace.notesByFolderId.get(parentId) ?? [];
+    const directWhiteboards =
+      parentId !== null ? (workspace.whiteboardsByFolderId.get(parentId) ?? []) : [];
     const showCreatorHere =
       (parentId === null && creatingParentId === '__root__') ||
       (parentId !== null && creatingParentId === parentId);
@@ -554,11 +594,17 @@ export function Sidebar({
           if (!folder || folder.deleted_at !== null) return null;
           const subFolderIds = workspace.folderTree.childrenMap.get(fid) ?? [];
           const folderNotes = workspace.notesByFolderId.get(fid) ?? [];
+          const folderWhiteboards = workspace.whiteboardsByFolderId.get(fid) ?? [];
           const hasChildren =
-            subFolderIds.length > 0 || folderNotes.length > 0 || creatingParentId === fid;
+            subFolderIds.length > 0 ||
+            folderNotes.length > 0 ||
+            folderWhiteboards.length > 0 ||
+            creatingParentId === fid;
           const isExpanded = expandedFolders.has(fid);
           const isActive =
-            !activeNoteId && navTargetEquals(navTarget, { kind: 'folder', folderId: fid });
+            !activeNoteId &&
+            !activeWhiteboardId &&
+            navTargetEquals(navTarget, { kind: 'folder', folderId: fid });
           const count = workspace.counts.folderSubtree.get(fid) ?? 0;
           const isDropTarget = folderDropState?.folderId === fid;
           const dropPos = isDropTarget ? folderDropState.pos : null;
@@ -732,6 +778,20 @@ export function Sidebar({
                       <FileText className="h-3.5 w-3.5 opacity-65" />
                       新建文档
                     </button>
+                    {onCreateWhiteboard && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuFolderId(null);
+                          setExpandedFolders((prev) => new Set(prev).add(fid));
+                          onCreateWhiteboard({ folderId: fid });
+                        }}
+                        className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      >
+                        <PenTool className="h-3.5 w-3.5 opacity-65" />
+                        新建白板
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -821,6 +881,11 @@ export function Sidebar({
         {directNotes.map((note) =>
           renderNoteTreeRow(note, parentId === null ? depth : depth + 0.5, 'tree'),
         )}
+
+        {/* Standalone whiteboards assigned to this folder */}
+        {directWhiteboards.map((wb) =>
+          renderWhiteboardTreeRow(wb, depth + 0.5),
+        )}
       </div>
     );
   };
@@ -883,7 +948,7 @@ export function Sidebar({
                   onClick={() => onNavigate({ kind: 'pinned' })}
                   data-testid="nav-pinned"
                   className={`flex items-center gap-1.5 text-[11px] font-medium tracking-wide transition-colors ${
-                    !activeNoteId && navTarget.kind === 'pinned'
+                    !activeNoteId && !activeWhiteboardId && navTarget.kind === 'pinned'
                       ? 'text-[var(--text-primary)]'
                       : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
                   }`}
@@ -912,7 +977,7 @@ export function Sidebar({
             </div>
           )}
 
-          {/* Home entry: 我的文档 */}
+          {/* Primary entries: 我的文档 + 白板 */}
           <div className="space-y-[1px]">
             <button
               type="button"
@@ -932,7 +997,7 @@ export function Sidebar({
               className={`flex h-[30px] w-full items-center justify-between rounded-[9px] px-2 text-[13px] transition-colors ${
                 dropHome
                   ? 'bg-[var(--accent-soft)] ring-1 ring-[var(--accent)]'
-                  : !activeNoteId && navTarget.kind === 'home'
+                  : !activeNoteId && !activeWhiteboardId && navTarget.kind === 'home'
                     ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
                     : 'text-[var(--text-sidebar)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
               }`}
@@ -947,6 +1012,30 @@ export function Sidebar({
               {workspace.counts.home > 0 && (
                 <span className="text-[11px] tabular-nums text-[var(--text-muted)]">
                   {workspace.counts.home}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigate({ kind: 'whiteboards' })}
+              data-testid="nav-whiteboards"
+              className={`flex h-[30px] w-full items-center justify-between rounded-[9px] px-2 text-[13px] transition-colors ${
+                !activeNoteId && !activeWhiteboardId && navTarget.kind === 'whiteboards'
+                  ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
+                  : 'text-[var(--text-sidebar)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <span className="flex items-center gap-2">
+                <PenTool
+                  className="h-4 w-4 text-[var(--icon-primary)] opacity-70"
+                  strokeWidth={1.65}
+                />
+                <span>白板</span>
+              </span>
+              {workspace.counts.whiteboards > 0 && (
+                <span className="text-[11px] tabular-nums text-[var(--text-muted)]">
+                  {workspace.counts.whiteboards}
                 </span>
               )}
             </button>
@@ -1001,6 +1090,7 @@ export function Sidebar({
                   {workspace.tagsSummary.map((tag) => {
                     const isActive =
                       !activeNoteId &&
+                      !activeWhiteboardId &&
                       navTargetEquals(navTarget, { kind: 'tag', tagOptionId: tag.id });
                     return (
                       <button
@@ -1080,6 +1170,7 @@ export function Sidebar({
                       dropDatabase
                         ? 'bg-[var(--accent-soft)] ring-1 ring-[var(--accent)]'
                         : !activeNoteId &&
+                            !activeWhiteboardId &&
                             navTarget.kind === 'database' &&
                             !navTarget.viewId
                           ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
@@ -1103,6 +1194,7 @@ export function Sidebar({
                   {workspace.databaseViews.map((v) => {
                     const active =
                       !activeNoteId &&
+                      !activeWhiteboardId &&
                       navTargetEquals(navTarget, { kind: 'database', viewId: v.id });
                     return (
                       <button
@@ -1192,7 +1284,7 @@ export function Sidebar({
             onClick={() => onNavigate({ kind: 'templates' })}
             data-testid="nav-templates"
             className={`flex h-[30px] w-full items-center justify-between rounded-[9px] px-2 text-[13px] transition-colors ${
-              !activeNoteId && navTarget.kind === 'templates'
+              !activeNoteId && !activeWhiteboardId && navTarget.kind === 'templates'
                 ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
                 : 'text-[var(--text-sidebar)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
             }`}
@@ -1216,7 +1308,7 @@ export function Sidebar({
             onClick={() => onNavigate({ kind: 'trash' })}
             data-testid="nav-trash"
             className={`flex h-[30px] w-full items-center justify-between rounded-[9px] px-2 text-[13px] transition-colors ${
-              !activeNoteId && navTarget.kind === 'trash'
+              !activeNoteId && !activeWhiteboardId && navTarget.kind === 'trash'
                 ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
                 : 'text-[var(--text-sidebar)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
             }`}

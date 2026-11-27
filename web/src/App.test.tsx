@@ -8,8 +8,10 @@ import type {
   CreatePropertyInput,
   CreateTemplateInput,
   CreateViewInput,
+  CreateWhiteboardInput,
   ImportMarkdownInput,
   InstantiateTemplateInput,
+  ListWhiteboardsOptions,
   MoteApi,
   NoteBacklinksResponse,
   PatchFolderInput,
@@ -17,6 +19,7 @@ import type {
   PatchPropertyInput,
   PatchTemplateInput,
   PatchViewInput,
+  PatchWhiteboardInput,
   SaveNoteAsTemplateInput,
 } from './api/client';
 import {
@@ -51,6 +54,8 @@ import {
   type TemplateScope,
   type UploadedBlobResponse,
   type ViewRecord,
+  type WhiteboardRecord,
+  type WhiteboardSummary,
   type WorkspaceSnapshot,
 } from './core';
 import type { UploadedBlobInfo } from './editor/types';
@@ -81,6 +86,7 @@ class MockMoteApi implements MoteApi {
   views: ViewRecord[] = [];
   templates: TemplateRecord[] = [];
   notes = new Map<string, NoteDetail>();
+  whiteboards = new Map<string, WhiteboardRecord>();
   revisions = new Map<string, NoteRevisionDetail[]>();
   desktopSettings: DesktopSettings = {
     quicknote_hotkey: 'Alt+Space',
@@ -368,6 +374,9 @@ class MockMoteApi implements MoteApi {
       tags,
       templates: this.templates.filter((t) => t.deleted_at === null).map((t) => structuredClone(t)),
       backlink_counts: backlinkCounts,
+      whiteboards: Array.from(this.whiteboards.values())
+        .filter((w) => w.deleted_at === null)
+        .map(({ scene_json: _sj, ...summary }) => ({ ...summary })),
     };
   }
 
@@ -777,6 +786,79 @@ class MockMoteApi implements MoteApi {
     }
 
     return this.getNote(created.id);
+  }
+
+  async listWhiteboards(opts: ListWhiteboardsOptions = {}): Promise<WhiteboardSummary[]> {
+    return Array.from(this.whiteboards.values())
+      .filter((wb) => (opts.includeDeleted ? true : wb.deleted_at === null))
+      .filter((wb) => (opts.includeEmbedded ? true : !wb.is_embedded))
+      .map(({ scene_json: _sj, ...summary }) => ({ ...summary }));
+  }
+
+  async getWhiteboard(id: string): Promise<WhiteboardRecord> {
+    const wb = this.whiteboards.get(id);
+    if (!wb) throw new Error('Whiteboard not found');
+    return structuredClone(wb);
+  }
+
+  async createWhiteboard(input: CreateWhiteboardInput = {}): Promise<WhiteboardRecord> {
+    const now = Date.now() + ++this.seq;
+    const id = this.nextId('wb');
+    const scene =
+      input.scene_json ?? { version: 1, viewport: { x: 0, y: 0, zoom: 1 }, elements: [] };
+    const elementCount = Array.isArray(scene.elements) ? scene.elements.length : 0;
+    const rec: WhiteboardRecord = {
+      id,
+      folder_id: input.folder_id ?? null,
+      title: input.title ?? '未命名白板',
+      scene_json: structuredClone(scene),
+      thumbnail_svg: input.thumbnail_svg ?? '',
+      pinned: input.pinned ?? false,
+      is_embedded: input.is_embedded ?? false,
+      element_count: elementCount,
+      created_at: now,
+      updated_at: now,
+      deleted_at: null,
+    };
+    this.whiteboards.set(id, rec);
+    return structuredClone(rec);
+  }
+
+  async patchWhiteboard(id: string, input: PatchWhiteboardInput): Promise<WhiteboardRecord> {
+    const wb = this.whiteboards.get(id);
+    if (!wb) throw new Error('Whiteboard not found');
+    if (input.title !== undefined) wb.title = input.title;
+    if (input.folder_id !== undefined) wb.folder_id = input.folder_id;
+    if (input.scene_json !== undefined) {
+      wb.scene_json = structuredClone(input.scene_json);
+      wb.element_count = Array.isArray(input.scene_json.elements)
+        ? input.scene_json.elements.length
+        : 0;
+    }
+    if (input.thumbnail_svg !== undefined) wb.thumbnail_svg = input.thumbnail_svg;
+    if (input.pinned !== undefined) wb.pinned = input.pinned;
+    if (input.is_embedded !== undefined) wb.is_embedded = input.is_embedded;
+    wb.updated_at = Date.now() + ++this.seq;
+    return structuredClone(wb);
+  }
+
+  async deleteWhiteboard(id: string, permanent = false): Promise<WhiteboardRecord | void> {
+    const wb = this.whiteboards.get(id);
+    if (!wb) return;
+    if (permanent) {
+      this.whiteboards.delete(id);
+      return;
+    }
+    wb.deleted_at = Date.now() + ++this.seq;
+    return structuredClone(wb);
+  }
+
+  async restoreWhiteboard(id: string): Promise<WhiteboardRecord> {
+    const wb = this.whiteboards.get(id);
+    if (!wb) throw new Error('Whiteboard not found');
+    wb.deleted_at = null;
+    wb.updated_at = Date.now() + ++this.seq;
+    return structuredClone(wb);
   }
 
   async searchNotes(q: string): Promise<SearchResult[]> {
@@ -2249,5 +2331,101 @@ describe('Mote Quiet.md Desktop App', () => {
     await screen.findByTestId('quicknote-window');
     await screen.findByTestId('note-canvas');
     expect(document.querySelector('.mote-floating-toc')).toBeNull();
+  });
+
+  it('supports standalone Whiteboards gallery, folder tree access, NoteCard jump + ⌘[ back navigation, ⌘K search, ⌘/ shortcuts, and Trash restore', async () => {
+    const api = new MockMoteApi();
+    const folder = await api.createFolder({ name: '研发架构' });
+    const targetNote = await api.createNote({
+      title: '本地存储设计',
+      content: 'SQLite WAL 与 CAS 媒体仓库',
+      folder_id: folder.id,
+    });
+    const wb = await api.createWhiteboard({
+      title: '系统拓扑白板',
+      folder_id: folder.id,
+      scene_json: {
+        version: 1,
+        viewport: { x: 0, y: 0, zoom: 1 },
+        elements: [
+          {
+            id: 'nc-1',
+            type: 'noteCard',
+            x: 120,
+            y: 120,
+            width: 260,
+            height: 144,
+            strokeColor: 'ink',
+            fillColor: 'paper',
+            strokeWidth: 1,
+            strokeStyle: 'solid',
+            opacity: 1,
+            noteId: targetNote.id,
+            title: targetNote.title,
+            folderPath: '研发架构',
+            excerpt: targetNote.excerpt,
+          },
+        ],
+      },
+      thumbnail_svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80"><rect width="100" height="60"/></svg>',
+    });
+
+    render(<App api={api} />);
+
+    // 1) Sidebar displays top-level "白板" entry with count 1 and folder-owned whiteboard in tree
+    const navWhiteboards = await screen.findByTestId('nav-whiteboards');
+    expect(navWhiteboards.textContent).toContain('白板');
+    expect(navWhiteboards.textContent).toContain('1');
+
+    fireEvent.click(await screen.findByTestId(`folder-toggle-${folder.id}`));
+    expect(await screen.findByTestId(`sidebar-whiteboard-${wb.id}`)).toBeTruthy();
+
+    // 2) Open Whiteboards Gallery and open the whiteboard workspace
+    fireEvent.click(navWhiteboards);
+    await screen.findByTestId('whiteboards-view');
+    const wbCard = await screen.findByTestId(`whiteboard-card-${wb.id}`);
+    expect(wbCard.textContent).toContain('系统拓扑白板');
+    expect(wbCard.textContent).toContain('1 个元素');
+
+    fireEvent.click(within(wbCard).getByLabelText('打开白板 系统拓扑白板'));
+    await screen.findByTestId('whiteboard-workspace-view');
+    expect((await screen.findByTestId('whiteboard-title-input') as HTMLInputElement).value).toBe(
+      '系统拓扑白板',
+    );
+
+    // 3) Click ↗ on Mote NoteCard inside whiteboard -> opens note -> press ⌘[ returns to whiteboard!
+    fireEvent.click(await screen.findByTestId(`wb-notecard-jump-${targetNote.id}`));
+    await screen.findByTestId('note-canvas');
+    expect((await screen.findByTestId('canvas-title-input') as HTMLInputElement).value).toBe(
+      '本地存储设计',
+    );
+
+    fireEvent.keyDown(window, { key: '[', metaKey: true });
+    await screen.findByTestId('whiteboard-workspace-view');
+
+    // 4) Soft-delete whiteboard -> appears in TrashView -> restore back to gallery
+    fireEvent.click(screen.getByTestId('wb-delete-btn'));
+    await screen.findByTestId('whiteboards-view');
+
+    fireEvent.click(screen.getByTestId('nav-trash'));
+    await screen.findByTestId('trash-view');
+    expect(await screen.findByTestId(`trash-whiteboard-${wb.id}`)).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId(`trash-wb-restore-${wb.id}`));
+    await waitFor(() => {
+      expect(screen.queryByTestId(`trash-whiteboard-${wb.id}`)).toBeNull();
+    });
+
+    // 5) ⌘K CommandSearch finds the restored whiteboard and opens it directly
+    fireEvent.keyDown(window, { key: 'k', metaKey: true });
+    const searchInput = await screen.findByTestId('search-modal-input');
+    fireEvent.change(searchInput, { target: { value: '拓扑' } });
+    fireEvent.click(await screen.findByTestId(`search-wb-hit-${wb.id}`));
+    await screen.findByTestId('whiteboard-workspace-view');
+
+    // 6) ⌘/ ShortcutsModal includes the whiteboard shortcut group
+    fireEvent.keyDown(window, { key: '/', metaKey: true });
+    const shortcutsModal = await screen.findByTestId('shortcuts-modal');
+    expect(shortcutsModal.textContent).toContain('无限白板');
   });
 });

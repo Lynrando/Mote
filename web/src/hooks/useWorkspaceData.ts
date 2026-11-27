@@ -17,6 +17,7 @@ import {
   type TagSummary,
   type TemplateRecord,
   type ViewRecord,
+  type WhiteboardSummary,
   type WorkspaceSnapshot,
 } from '../core';
 
@@ -53,6 +54,12 @@ export interface WorkspaceData {
   noteTemplates: TemplateRecord[];
   databaseTemplates: TemplateRecord[];
   templateById: Map<string, TemplateRecord>;
+  whiteboards: WhiteboardSummary[];
+  liveWhiteboards: WhiteboardSummary[];
+  standaloneWhiteboards: WhiteboardSummary[];
+  deletedWhiteboards: WhiteboardSummary[];
+  whiteboardById: Map<string, WhiteboardSummary>;
+  whiteboardsByFolderId: Map<string | null, WhiteboardSummary[]>;
   counts: {
     home: number;
     root: number;
@@ -60,6 +67,7 @@ export interface WorkspaceData {
     trash: number;
     database: number;
     templates: number;
+    whiteboards: number;
     folderDirect: Map<string, number>;
     folderSubtree: Map<string, number>;
     tags: Map<string, number>;
@@ -271,6 +279,50 @@ export function buildWorkspaceData(snapshot: WorkspaceSnapshot | null): Workspac
   const databaseTemplates = templates.filter((t) => t.scope === 'database' || t.scope === 'any');
   const templateById = new Map<string, TemplateRecord>(templates.map((t) => [t.id, t]));
 
+  const whiteboards = snapshot?.whiteboards ?? [];
+  const liveWhiteboards: WhiteboardSummary[] = [];
+  const standaloneWhiteboards: WhiteboardSummary[] = [];
+  const deletedWhiteboards: WhiteboardSummary[] = [];
+  const whiteboardById = new Map<string, WhiteboardSummary>();
+  const whiteboardsByFolderId = new Map<string | null, WhiteboardSummary[]>();
+  whiteboardsByFolderId.set(null, []);
+
+  for (const wb of whiteboards) {
+    whiteboardById.set(wb.id, wb);
+    if (wb.deleted_at !== null) {
+      if (!wb.is_embedded) {
+        deletedWhiteboards.push(wb);
+      }
+      continue;
+    }
+    liveWhiteboards.push(wb);
+    if (!wb.is_embedded) {
+      standaloneWhiteboards.push(wb);
+      const effFolder = folderTree.resolveNoteFolder({
+        folder_id: wb.folder_id,
+        database_id: null,
+      });
+      let arr = whiteboardsByFolderId.get(effFolder);
+      if (!arr) {
+        arr = [];
+        whiteboardsByFolderId.set(effFolder, arr);
+      }
+      arr.push(wb);
+    }
+  }
+
+  const byWhiteboardOrder = (a: WhiteboardSummary, b: WhiteboardSummary) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    if (b.updated_at !== a.updated_at) return b.updated_at - a.updated_at;
+    return a.id < b.id ? -1 : 1;
+  };
+  liveWhiteboards.sort(byWhiteboardOrder);
+  standaloneWhiteboards.sort(byWhiteboardOrder);
+  deletedWhiteboards.sort((a, b) => (b.deleted_at ?? 0) - (a.deleted_at ?? 0));
+  for (const list of whiteboardsByFolderId.values()) {
+    list.sort(byWhiteboardOrder);
+  }
+
   return {
     ready: snapshot !== null,
     notes,
@@ -304,13 +356,20 @@ export function buildWorkspaceData(snapshot: WorkspaceSnapshot | null): Workspac
     noteTemplates,
     databaseTemplates,
     templateById,
+    whiteboards,
+    liveWhiteboards,
+    standaloneWhiteboards,
+    deletedWhiteboards,
+    whiteboardById,
+    whiteboardsByFolderId,
     counts: {
       home: liveNotes.filter((n) => n.database_id === null).length,
       root: rootNotes.length,
       pinned: pinnedNotes.length,
-      trash: deletedNotes.length + deletedFolders.length,
+      trash: deletedNotes.length + deletedFolders.length + deletedWhiteboards.length,
       database: databaseCount,
       templates: templates.length,
+      whiteboards: standaloneWhiteboards.length,
       folderDirect,
       folderSubtree,
       tags: tagCounts,
