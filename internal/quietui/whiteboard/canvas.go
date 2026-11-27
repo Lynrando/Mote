@@ -1,0 +1,3034 @@
+package whiteboard
+
+import (
+	"fmt"
+	"math"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/Lynrando/Mote/internal/assets"
+	"github.com/Lynrando/Mote/internal/design"
+	"github.com/Lynrando/Mote/internal/model"
+	"github.com/Lynrando/Mote/internal/quietui/contracts"
+	"github.com/Lynrando/Mote/internal/quietui/state"
+	"github.com/Lynrando/Mote/internal/service/noteops"
+	"github.com/Lynrando/Mote/internal/theme"
+)
+
+const (
+	autosaveDebounceMs = 600
+	kappaEllipse       = 0.5522847498
+)
+
+// Compile-time check that *Canvas satisfies contracts.WhiteboardHandle.
+var _ contracts.WhiteboardHandle = (*Canvas)(nil)
+
+// Factory returns the contracts.WhiteboardFactory constructor for the native GPU whiteboard.
+func Factory() contracts.WhiteboardFactory {
+	return func(deps contracts.WhiteboardDeps) contracts.WhiteboardHandle {
+		return New(deps)
+	}
+}
+
+type dragMode int
+
+const (
+	dragNone dragMode = iota
+	dragPan
+	dragMove
+	dragResize
+	dragMarquee
+	dragCreateShape
+	dragCreatePen
+	dragCreateConnector
+	dragConnectorEndpoint
+	dragErase
+)
+
+type activeDrag struct {
+	mode        dragMode
+	startLocal  Point
+	startWorld  Point
+	curLocal    Point
+	curWorld    Point
+	startVP     Viewport
+	snapshot    Scene
+	moved       bool
+	elementID   string
+	handle      ResizeHandle
+	origBounds  RectBounds
+	origElems   map[string]Element
+	moveIDs     map[string]bool
+	movingFrame bool
+	penPoints   []PenPoint
+	startAnchor *AnchorHit
+	endAnchor   *AnchorHit
+	draggingEnd bool // false=startPoint, true=endPoint for dragConnectorEndpoint
+	erasedIDs   map[string]bool
+}
+
+type inlineEditState struct {
+	elementID string
+	value     string
+	snapshot  Scene
+	focused   bool
+}
+
+// Canvas is the pure-Go native GPU infinite whiteboard engine (Mote Canvas)
+// implementing contracts.WhiteboardHandle with 100% SceneJSON v1 compatibility
+// and Quiet.md design chrome. It stores zero ui.Element handles across frames.
+type Canvas struct {
+	deps contracts.WhiteboardDeps
+
+	mu            sync.Mutex
+	wbID          string
+	title         string
+	loadedID      string
+	loading       bool
+	dirty         bool
+	saveTimer     *time.Timer
+	saveGen       uint64
+	lastDark      bool
+	expandedNotes map[string]*expandedNoteCache
+
+	scene   Scene
+	history *History
+
+	tool        Tool
+	gridSnap    bool
+	spaceHeld   bool
+	selected    map[string]bool
+	clipboard   []Element
+	hoverWorld  Point
+	hoverLocal  Point
+	hasHover    bool
+	hoverAnchor *AnchorHit
+	guides      []AlignmentGuide
+
+	// Style defaults for newly drawn elements.
+	defaultStroke       string
+	defaultFill         string
+	defaultTone         StickyTone
+	defaultStrokeWidth  float64
+	defaultStrokeStyle  StrokeStyle
+	defaultRouting      ConnectorRouting
+	defaultOpacity      float64
+	defaultCornerRadius float64
+
+	// Pure-value interactive sub-states (ZERO cross-frame ui.Element references).
+	drag           *activeDrag
+	cardDrag       *expandedCardDrag
+	inlineEdit     *inlineEditState
+	picker         pickerState
+	ctxMenu        contextMenuState
+	helpOpen       bool
+	noteCardMenuID string
+
+	// Last measured canvas surface dimensions (in DIPs).
+	canvasW float32
+	canvasH float32
+	// Track last frame's readOnly prop for key/pointer guards.
+	readOnly bool
+
+	// Async image pick result handoff (protected by mu).
+	pendingUploads []Element
+}
+
+// New creates a new native GPU Whiteboard Canvas wired to deps.
+func New(deps contracts.WhiteboardDeps) *Canvas {
+	return &Canvas{
+		deps:                deps,
+		scene:               DefaultScene(),
+		history:             NewHistory(MaxHistorySteps),
+		tool:                ToolSelect,
+		gridSnap:            true,
+		selected:            make(map[string]bool),
+		defaultStroke:       "ink",
+		defaultFill:         "transparent",
+		defaultTone:         StickySun,
+		defaultStrokeWidth:  2,
+		defaultStrokeStyle:  StrokeSolid,
+		defaultRouting:      RoutingStraight,
+		defaultOpacity:      1,
+		defaultCornerRadius: 12,
+		expandedNotes:       make(map[string]*expandedNoteCache),
+	}
+}
+
+// --- Programmatic inspection & setup helpers ---
+
+// LoadScene replaces the in-memory scene immediately (useful for tests and direct injection).
+func (cv *Canvas) LoadScene(wbID string, scene Scene) {
+	cv.mu.Lock()
+	cv.wbID = wbID
+	cv.loadedID = wbID
+	cv.loading = false
+	cv.dirty = false
+	if cv.saveTimer != nil {
+		cv.saveTimer.Stop()
+		cv.saveTimer = nil
+	}
+	cv.mu.Unlock()
+
+	cv.scene = CloneScene(scene)
+	if cv.scene.Version <= 0 {
+		cv.scene.Version = SceneVersion
+	}
+	cv.scene.Viewport.Zoom = ClampZoom(cv.scene.Viewport.Zoom)
+	cv.history.Reset()
+	cv.selected = make(map[string]bool)
+	cv.drag = nil
+	cv.cardDrag = nil
+	cv.inlineEdit = nil
+	cv.guides = nil
+	cv.helpOpen = false
+	cv.noteCardMenuID = ""
+	cv.closeContextMenu()
+}
+
+// Scene returns a deep copy of the current SceneJSON v1 state.
+func (cv *Canvas) Scene() Scene {
+	return CloneScene(cv.scene)
+}
+
+// ActiveTool returns the currently selected tool.
+func (cv *Canvas) ActiveTool() Tool { return cv.tool }
+
+// SetTool switches the active tool programmatically.
+func (cv *Canvas) SetTool(t Tool) {
+	cv.tool = t
+	if t == ToolNoteCard {
+		cv.OpenNotePicker()
+	}
+}
+
+// SelectedIDs returns a sorted slice of currently selected element IDs.
+func (cv *Canvas) SelectedIDs() []string {
+	ids := make([]string, 0, len(cv.selected))
+	for id, ok := range cv.selected {
+		if ok {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// ContextMenuOpen reports whether the right-click context menu is currently displayed.
+func (cv *Canvas) ContextMenuOpen() bool { return cv.ctxMenu.open }
+
+// PickerOpen reports whether NoteCardPickerModal is currently open.
+func (cv *Canvas) PickerOpen() bool { return cv.picker.open }
+
+// HelpOpen reports whether the keyboard shortcut help dialog is currently open.
+func (cv *Canvas) HelpOpen() bool { return cv.helpOpen }
+
+// SetHelpOpen opens or closes the keyboard shortcut help dialog.
+func (cv *Canvas) SetHelpOpen(open bool) { cv.helpOpen = open }
+
+// GridSnap reports whether 16px grid snapping is enabled.
+func (cv *Canvas) GridSnap() bool { return cv.gridSnap }
+
+// --- contracts.WhiteboardHandle implementation ---
+
+func (cv *Canvas) OpenNotePicker() {
+	cv.openNotePickerAt(nil)
+}
+
+func (cv *Canvas) ZoomIn() {
+	cv.zoomAroundCenter(cv.scene.Viewport.Zoom * 1.2)
+}
+
+func (cv *Canvas) ZoomOut() {
+	cv.zoomAroundCenter(cv.scene.Viewport.Zoom / 1.2)
+}
+
+func (cv *Canvas) ResetZoom() {
+	cv.zoomAroundCenter(1.0)
+}
+
+func (cv *Canvas) ZoomFit() {
+	w := float64(cv.canvasW)
+	h := float64(cv.canvasH)
+	if w <= 0 {
+		w = 960
+	}
+	if h <= 0 {
+		h = 600
+	}
+	bounds, ok := SceneBounds(cv.scene.Elements)
+	if !ok {
+		cv.scene.Viewport = Viewport{X: 0, Y: 0, Zoom: 1}
+		return
+	}
+	cv.scene.Viewport = ComputeFitViewport(bounds, w, h, 72)
+}
+
+func (cv *Canvas) ZoomPercent() int {
+	return int(math.Round(ClampZoom(cv.scene.Viewport.Zoom) * 100))
+}
+
+func (cv *Canvas) Undo() {
+	cv.commitInlineEdit()
+	prev, ok := cv.history.Undo(cv.scene)
+	if !ok {
+		return
+	}
+	cv.scene = prev
+	cv.pruneSelection()
+	cv.markDirty()
+}
+
+func (cv *Canvas) Redo() {
+	cv.commitInlineEdit()
+	next, ok := cv.history.Redo(cv.scene)
+	if !ok {
+		return
+	}
+	cv.scene = next
+	cv.pruneSelection()
+	cv.markDirty()
+}
+
+func (cv *Canvas) CanUndo() bool { return cv.history.CanUndo() }
+func (cv *Canvas) CanRedo() bool { return cv.history.CanRedo() }
+
+func (cv *Canvas) ExportSVG() string {
+	cv.mu.Lock()
+	dark := cv.lastDark
+	cv.mu.Unlock()
+	return SceneToSVGWithOptions(cv.scene, SVGExportOptions{
+		Dark:              dark,
+		Padding:           32,
+		IncludeBackground: true,
+		NotesByID:         buildNotesIndex(cv.deps),
+	})
+}
+
+func (cv *Canvas) ExportPNG() ([]byte, error) {
+	cv.mu.Lock()
+	dark := cv.lastDark
+	cv.mu.Unlock()
+	return RenderSceneToPNG(cv.scene, dark, cv.deps)
+}
+
+func (cv *Canvas) FlushSave() error {
+	cv.commitInlineEdit()
+	cv.flushExpandedNotes()
+
+	cv.mu.Lock()
+	if cv.saveTimer != nil {
+		cv.saveTimer.Stop()
+		cv.saveTimer = nil
+	}
+	wbID := cv.wbID
+	dirty := cv.dirty
+	cv.dirty = false
+	saveFn := cv.deps.SaveWhiteboard
+	cv.mu.Unlock()
+
+	if !dirty || wbID == "" || saveFn == nil {
+		return nil
+	}
+	raw, err := MarshalScene(cv.scene)
+	if err != nil {
+		return err
+	}
+	thumb := SceneToThumbnailSVG(cv.scene, buildNotesIndex(cv.deps))
+	_, err = saveFn(wbID, contracts.WhiteboardSavePayload{
+		SceneJSON:    raw,
+		ThumbnailSVG: thumb,
+	})
+	return err
+}
+
+func (cv *Canvas) AttachNote(noteID string, x, y float64, mode string) error {
+	id := strings.TrimSpace(noteID)
+	if id == "" {
+		return fmt.Errorf("noteID is required")
+	}
+	displayMode := NoteCardCompact
+	w, h := NoteCardCompactWidth, NoteCardCompactHeight
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", "compact":
+		displayMode = NoteCardCompact
+	case "expanded":
+		displayMode = NoteCardExpanded
+		w, h = NoteCardExpandedDefaultWidth, NoteCardExpandedDefaultHeight
+	default:
+		return fmt.Errorf("invalid display mode %q", mode)
+	}
+
+	title := "无标题"
+	folderPath := ""
+	excerpt := ""
+	if notes := buildNotesIndex(cv.deps); notes != nil {
+		if live, ok := notes[id]; ok {
+			if strings.TrimSpace(live.Title) != "" {
+				title = strings.TrimSpace(live.Title)
+			}
+			folderPath = live.FolderPath
+			excerpt = live.Excerpt
+		}
+	}
+
+	hasExplicitPos := !math.IsNaN(x) && !math.IsNaN(y) && !math.IsInf(x, 0) && !math.IsInf(y, 0)
+	cv.pushHistory()
+
+	// Idempotent update if noteCard already exists.
+	for i := range cv.scene.Elements {
+		if cv.scene.Elements[i].Type == ElementNoteCard && cv.scene.Elements[i].NoteID == id {
+			el := &cv.scene.Elements[i]
+			el.Title = title
+			el.FolderPath = folderPath
+			el.Excerpt = excerpt
+			if hasExplicitPos {
+				el.X = x
+				el.Y = y
+			}
+			if strings.TrimSpace(mode) != "" {
+				el.DisplayMode = displayMode
+				el.Width = w
+				el.Height = h
+			}
+			if el.DisplayMode == NoteCardExpanded {
+				cv.ensureNoteJSONLoaded(id)
+			}
+			SyncBoundConnectors(cv.scene.Elements, map[string]bool{el.ID: true})
+			cv.selected = map[string]bool{el.ID: true}
+			cv.markDirty()
+			return nil
+		}
+	}
+
+	var pos Point
+	if hasExplicitPos {
+		pos = Point{X: x, Y: y}
+	} else {
+		pos = FindNonOverlappingPosition(cv.scene.Elements, w, h, nil)
+	}
+
+	card := Element{
+		ID:          NewElementID("note"),
+		Type:        ElementNoteCard,
+		X:           pos.X,
+		Y:           pos.Y,
+		Width:       w,
+		Height:      h,
+		StrokeColor: "ink",
+		FillColor:   "paper",
+		StrokeWidth: 1,
+		StrokeStyle: StrokeSolid,
+		Opacity:     1,
+		NoteID:      id,
+		Title:       title,
+		FolderPath:  folderPath,
+		Excerpt:     excerpt,
+		DisplayMode: displayMode,
+	}
+	cv.scene.Elements = append(cv.scene.Elements, card)
+	if displayMode == NoteCardExpanded {
+		cv.ensureNoteJSONLoaded(id)
+	}
+	cv.selected = map[string]bool{card.ID: true}
+	cv.markDirty()
+	return nil
+}
+
+// Render renders either the compact embedded preview card (props.Embedded == true)
+// or the full GPU interactive infinite whiteboard with Quiet.md design chrome.
+func (cv *Canvas) Render(c *ui.Context, props contracts.WhiteboardProps) {
+	dark := theme.Dark()
+	pal := PaletteFor(dark)
+	cv.mu.Lock()
+	cv.lastDark = dark
+	cv.mu.Unlock()
+	cv.readOnly = props.ReadOnly
+
+	// Load whiteboard if ID changed.
+	cv.ensureWhiteboardLoaded(props.WhiteboardID)
+	// Drain any async uploaded image elements from file picker.
+	cv.drainPendingUploads()
+
+	notesByID := buildNotesIndex(cv.deps)
+
+	if props.Embedded {
+		cv.renderEmbeddedPreview(c, props, pal, notesByID)
+		return
+	}
+
+	// Track spacebar hold state for temporary hand panning.
+	cv.spaceHeld = c.KeyDown(ui.KeySpace) && cv.inlineEdit == nil && !cv.picker.open && !cv.helpOpen && !c.FocusTakesText()
+
+	// Process keyboard shortcuts when no text input or modal holds focus.
+	cv.handleWindowShortcuts(c, props.ReadOnly)
+
+	// Root stack: canvas drop layers + GPU surface as first sibling, floating interactive overlays as subsequent siblings!
+	root := ui.Box(c).Key("wb-root-" + props.WhiteboardID).
+		FillWidth().
+		FillHeight().
+		Background(pal.CanvasBg).
+		Clip()
+
+	if props.Height > 0 {
+		root.Height(props.Height)
+	}
+
+	root.Children(func() {
+		// Two nested drop targets so MyGo's hitChain supports BOTH DragNotePayload AND DragFolderPayload
+		// without one overwriting the other's accepts predicate.
+		folderDrop := ui.Box(c).Key("wb-drop-folder").
+			Absolute().Left(0).Top(0).Right(0).Bottom(0)
+
+		var dragOverLabel string
+		if !props.ReadOnly {
+			if folderPayload, ok := ui.DragOver[state.DragFolderPayload](folderDrop); ok {
+				name := strings.TrimSpace(folderPayload.Name)
+				if name == "" {
+					name = "目录"
+				}
+				dragOverLabel = fmt.Sprintf("松开将目录「%s」附加为画框", truncateRunes(name, 18))
+			}
+			if folderPayload, ok := ui.Drop[state.DragFolderPayload](folderDrop); ok {
+				dropPt := cv.currentDropLocalPoint(folderDrop)
+				cv.handleDropFolder(folderPayload, dropPt)
+			}
+		}
+
+		folderDrop.Children(func() {
+			noteDrop := ui.Box(c).Key("wb-drop-note").
+				Absolute().Left(0).Top(0).Right(0).Bottom(0)
+
+			if !props.ReadOnly {
+				if notePayload, ok := ui.DragOver[state.DragNotePayload](noteDrop); ok {
+					title := strings.TrimSpace(notePayload.Title)
+					if title == "" {
+						title = "笔记"
+					}
+					dragOverLabel = fmt.Sprintf("松开将笔记「%s」附加到此处", truncateRunes(title, 20))
+				}
+				if notePayload, ok := ui.Drop[state.DragNotePayload](noteDrop); ok {
+					dropPt := cv.currentDropLocalPoint(noteDrop)
+					cv.handleDropNote(notePayload, dropPt)
+				}
+			}
+
+			noteDrop.Children(func() {
+				// --- Layer 1: GPU Canvas Surface (owns pointer/wheel/pinch/file-drop) ---
+				surface := ui.Box(c).Key("wb-surface").
+					Absolute().Left(0).Top(0).Right(0).Bottom(0).
+					Focusable().
+					FocusRing(false).
+					Cursor(cv.currentCanvasCursor()).
+					HandleInput(func(ev ui.InputEvent) bool {
+						return cv.handleCanvasInput(ev)
+					})
+
+				// Handle Finder image file drops.
+				if !props.ReadOnly {
+					if files := surface.DroppedFiles(); len(files) > 0 {
+						dropPt := cv.currentDropLocalPoint(surface)
+						cv.handleDroppedFiles(files, dropPt)
+					}
+					if surface.FileDragOver() && dragOverLabel == "" {
+						dragOverLabel = "松开将图片插入画布"
+					}
+				}
+
+				surface.Draw(func(p *ui.Painter, r ui.Rect) {
+					cv.canvasW = r.W
+					cv.canvasH = r.H
+					p.Clip(r, 0, func() {
+						drawDotGrid(p, r, cv.scene.Viewport, pal)
+						drawSceneContents(
+							p, r, cv.scene, cv.scene.Viewport, pal, cv.deps, notesByID,
+							cv.selected, cv.drag, cv.guides, !props.ReadOnly,
+						)
+						if cv.hoverAnchor != nil && (cv.tool == ToolArrow || cv.tool == ToolLine ||
+							(cv.drag != nil && (cv.drag.mode == dragCreateConnector || cv.drag.mode == dragConnectorEndpoint))) {
+							drawAnchorHighlight(p, r, cv.scene.Viewport, *cv.hoverAnchor, pal)
+						}
+					})
+				})
+			})
+		})
+
+		// --- Layer 2: Drag-over Quiet dashed highlight overlay ---
+		if dragOverLabel != "" {
+			cv.renderDragOverOverlay(c, pal, dragOverLabel)
+		}
+
+		// --- Layer 3: Expanded Live Note Cards (siblings, pass-through during drawing/panning!) ---
+		cv.renderExpandedNoteCards(c, notesByID, props.ReadOnly)
+
+		// --- Layer 4: Inline Text Editor Overlay (pure ui.TextAreaBase with full CJK IME support) ---
+		cv.renderInlineTextEditor(c, pal)
+
+		// --- Layer 5: Quiet.md Floating Chrome (siblings -> 0 click-through to canvas!) ---
+		cv.renderToolbar(c, props.ReadOnly)
+		cv.renderPropertiesPanel(c, pal, props.ReadOnly)
+		cv.renderBottomControls(c, props.ReadOnly)
+		cv.renderHelpControls(c)
+
+		// --- Layer 6: Context Menu ---
+		cv.renderContextMenu(c, props.ReadOnly)
+	})
+
+	// --- Layer 7: Modals via ui.Overlay (NoteCardPickerModal & Shortcut Help Dialog) ---
+	cv.renderNoteCardPickerModal(c)
+	cv.renderHelpDialog(c)
+}
+
+// renderEmbeddedPreview renders a crisp Quiet.md preview card for whiteboards embedded inside notes.
+func (cv *Canvas) renderEmbeddedPreview(
+	c *ui.Context,
+	props contracts.WhiteboardProps,
+	pal BoardPalette,
+	notesByID map[string]noteops.NoteSummary,
+) {
+	h := props.Height
+	if h <= 0 {
+		h = 260
+	}
+
+	card := ui.Box(c).Key("wb-embedded-"+props.WhiteboardID).
+		FillWidth().
+		Height(h).
+		Radius(12).
+		Background(pal.CanvasBg).
+		Border(1, design.ColorBorder()).
+		Clip()
+	design.ApplyShadows(card, design.ShadowFrame())
+
+	card.Children(func() {
+		ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Draw(func(p *ui.Painter, r ui.Rect) {
+			p.Clip(r, 12, func() {
+				vp := Viewport{X: 0, Y: 0, Zoom: 1}
+				if bounds, ok := SceneBounds(cv.scene.Elements); ok && len(cv.scene.Elements) > 0 {
+					vp = ComputeFitViewport(bounds, float64(r.W), float64(r.H), 28)
+				}
+				drawDotGrid(p, r, vp, pal)
+				if len(cv.scene.Elements) > 0 {
+					drawSceneContents(p, r, cv.scene, vp, pal, cv.deps, notesByID, nil, nil, nil, false)
+				}
+			})
+		})
+
+		if len(cv.scene.Elements) == 0 {
+			ui.Column(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).
+				AlignItems(ui.Center).Justify(ui.Center).Gap(6).PassThrough().Children(func() {
+				design.Icon(c, "frame", 20, design.ColorMutedForeground())
+				ui.Text(c, "空白画板 · 点击「编辑画板」开始创作").
+					Font(theme.UIFamily()).
+					FontSize(12.5).
+					TextColor(design.ColorMutedForeground())
+			})
+		}
+
+		// Top-left title badge & top-right "编辑画板" button
+		ui.Row(c).Absolute().Top(10).Left(12).Right(12).AlignItems(ui.Center).Justify(ui.SpaceBetween).PassThrough().Children(func() {
+			title := strings.TrimSpace(cv.title)
+			if title == "" {
+				title = "白板"
+			}
+			badge := ui.Row(c).Padding(4, 10).Radius(8).Gap(6).AlignItems(ui.Center).
+				Background(design.Alpha(design.ColorPopover(), 0.94)).
+				Border(1, design.ColorBorder())
+			badge.Children(func() {
+				design.Icon(c, "frame", 14, design.ColorMutedForeground())
+				ui.Text(c, title).
+					SingleLine().
+					Font(theme.UIFamily()).
+					FontSize(12).
+					FontWeight(500).
+					TextColor(design.ColorForeground())
+				if n := len(cv.scene.Elements); n > 0 {
+					ui.Text(c, fmt.Sprintf("· %d 元素", n)).
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(11).
+						TextColor(design.ColorMutedForeground())
+				}
+			})
+
+			if props.OnOpenModal != nil {
+				design.OutlineButton("wb-embedded-edit-" + props.WhiteboardID).
+					Size(design.ButtonSm).
+					Label("编辑画板").
+					OnClick(func() {
+						props.OnOpenModal(props.WhiteboardID)
+					}).
+					Render(c)
+			}
+		})
+	})
+}
+
+func (cv *Canvas) renderDragOverOverlay(c *ui.Context, pal BoardPalette, message string) {
+	ui.Box(c).Key("wb-dragover-hint").
+		Absolute().Left(12).Top(12).Right(12).Bottom(12).
+		Radius(14).
+		Background(pal.Selection).
+		Border(2, pal.Primary).
+		BorderStyle(ui.BorderDashed).
+		IgnoreInput(true).
+		ZIndex(25).
+		Children(func() {
+			ui.Row(c).FillWidth().FillHeight().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+				pill := ui.Row(c).Padding(10, 18).Radius(12).Gap(8).AlignItems(ui.Center).
+					Background(design.ColorPopover()).
+					Border(1, pal.Primary)
+				design.ApplyShadows(pill, design.ShadowPopover())
+				pill.Children(func() {
+					design.Icon(c, "file-text", 16, pal.Primary)
+					ui.Text(c, message).
+						Font(theme.UIFamily()).
+						FontSize(13.5).
+						FontWeight(500).
+						TextColor(design.ColorForeground())
+				})
+			})
+		})
+}
+
+// --- Inline Text Editor (pure ui.TextAreaBase with full CJK IME) ---
+
+func (cv *Canvas) startInlineEdit(elID string) {
+	idx := cv.findElementIndex(elID)
+	if idx < 0 {
+		return
+	}
+	el := cv.scene.Elements[idx]
+	if el.Locked {
+		return
+	}
+	var initial string
+	switch el.Type {
+	case ElementRect, ElementEllipse, ElementDiamond, ElementSticky, ElementText:
+		initial = el.Text
+	case ElementFrame:
+		initial = el.Title
+	case ElementArrow, ElementLine:
+		initial = el.Label
+	default:
+		return
+	}
+	cv.inlineEdit = &inlineEditState{
+		elementID: elID,
+		value:     initial,
+		snapshot:  CloneScene(cv.scene),
+	}
+}
+
+func (cv *Canvas) commitInlineEdit() {
+	ed := cv.inlineEdit
+	if ed == nil {
+		return
+	}
+	cv.inlineEdit = nil
+	idx := cv.findElementIndex(ed.elementID)
+	if idx < 0 {
+		return
+	}
+	el := &cv.scene.Elements[idx]
+	changed := false
+	switch el.Type {
+	case ElementRect, ElementEllipse, ElementDiamond, ElementSticky, ElementText:
+		if el.Text != ed.value {
+			el.Text = ed.value
+			changed = true
+		}
+	case ElementFrame:
+		v := strings.TrimSpace(ed.value)
+		if v == "" {
+			v = "画框"
+		}
+		if el.Title != v {
+			el.Title = v
+			changed = true
+		}
+	case ElementArrow, ElementLine:
+		if el.Label != ed.value {
+			el.Label = ed.value
+			changed = true
+		}
+	}
+	if changed {
+		cv.history.Push(ed.snapshot)
+		cv.markDirty()
+	}
+}
+
+func (cv *Canvas) renderInlineTextEditor(c *ui.Context, pal BoardPalette) {
+	ed := cv.inlineEdit
+	if ed == nil {
+		return
+	}
+	idx := cv.findElementIndex(ed.elementID)
+	if idx < 0 {
+		cv.inlineEdit = nil
+		return
+	}
+	el := cv.scene.Elements[idx]
+	vp := cv.scene.Viewport
+
+	var box RectBounds
+	var bgCol ui.Color
+	var fgCol ui.Color
+	fontSize := float32(elementFontSize(el, 14) * vp.Zoom)
+	fontSize = max(11, min(32, fontSize))
+
+	switch el.Type {
+	case ElementFrame:
+		scr := WorldToScreen(Point{X: el.X, Y: el.Y - 28}, vp)
+		box = RectBounds{X: scr.X, Y: scr.Y, Width: math.Max(160, 220*vp.Zoom), Height: 34}
+		bgCol = design.ColorPopover()
+		fgCol = design.ColorForeground()
+	case ElementArrow, ElementLine:
+		byID := indexElements(cv.scene.Elements)
+		start, end := ResolveConnectorEndpoints(el, byID)
+		lw := math.Max(36, MeasureApproxTextWidth(strings.TrimSpace(el.Label), 11.5)+16)
+		lc := ConnectorLabelPosition(start, end, el.Routing, lw, 24, el.StartArrowhead == ArrowheadArrow, el.EndArrowhead == ArrowheadArrow)
+		mid := WorldToScreen(lc, vp)
+		w := 160.0
+		h := 34.0
+		box = RectBounds{X: mid.X - w/2, Y: mid.Y - h/2, Width: w, Height: h}
+		bgCol = design.ColorPopover()
+		fgCol = design.ColorForeground()
+	case ElementSticky:
+		scr := WorldToScreen(Point{X: el.X + 8, Y: el.Y + 8}, vp)
+		box = RectBounds{
+			X:      scr.X,
+			Y:      scr.Y,
+			Width:  math.Max(120, (el.Width-16)*vp.Zoom),
+			Height: math.Max(60, (el.Height-16)*vp.Zoom),
+		}
+		tc := pal.StickyTone(string(el.Tone))
+		bgCol = tc.Bg
+		fgCol = tc.Text
+	default:
+		scr := WorldToScreen(Point{X: el.X + 6, Y: el.Y + 6}, vp)
+		box = RectBounds{
+			X:      scr.X,
+			Y:      scr.Y,
+			Width:  math.Max(120, (el.Width-12)*vp.Zoom),
+			Height: math.Max(42, (el.Height-12)*vp.Zoom),
+		}
+		bgCol = design.ColorPopover()
+		fgCol = design.ColorForeground()
+	}
+
+	wrap := ui.Box(c).Key("wb-inline-edit-"+ed.elementID).
+		Absolute().
+		Left(float32(box.X)).
+		Top(float32(box.Y)).
+		Width(float32(box.Width)).
+		Height(float32(box.Height)).
+		Background(bgCol).
+		Border(1.5, pal.Primary).
+		Radius(8).
+		Padding(4, 6).
+		ZIndex(20)
+	design.ApplyShadows(wrap, design.ShadowPopover())
+
+	wrap.Children(func() {
+		ta := ui.TextAreaBase(c.Key("wb-inline-ta-"+ed.elementID), &ed.value).
+			FillWidth().
+			FillHeight().
+			Font(theme.UIFamily()).
+			FontSize(fontSize).
+			TextColor(fgCol).
+			Placeholder("输入文字…").
+			PlaceholderColor(design.ColorPlaceholder()).
+			CaretColor(theme.Caret()).
+			SelectionColor(theme.Selection()).
+			FocusRing(false).
+			OnTextKey(func(k ui.TextKey) bool {
+				if k.Key == ui.KeyEscape {
+					ed.value = k.Text()
+					cv.commitInlineEdit()
+					return true
+				}
+				if k.Key == ui.KeyEnter && (k.Mods&ui.Cmd != 0 || el.Type == ElementFrame || el.Type == ElementArrow || el.Type == ElementLine) {
+					ed.value = k.Text()
+					cv.commitInlineEdit()
+					return true
+				}
+				return false
+			})
+		design.ApplyScrollbar(ta, 0)
+		if !ed.focused {
+			ta.AutoFocus()
+			ed.focused = true
+		}
+	})
+}
+
+// --- Keyboard shortcuts (100% suppressed while editing text or in modal!) ---
+
+func (cv *Canvas) handleWindowShortcuts(c *ui.Context, readOnly bool) {
+	if cv.picker.open || cv.helpOpen {
+		return
+	}
+	if cv.ctxMenu.open && c.Shortcut(0, ui.KeyEscape) {
+		cv.closeContextMenu()
+		return
+	}
+	if cv.noteCardMenuID != "" && c.Shortcut(0, ui.KeyEscape) {
+		cv.noteCardMenuID = ""
+		return
+	}
+	textEditing := cv.inlineEdit != nil || c.FocusTakesText()
+
+	if !textEditing {
+		if !readOnly && c.Shortcut(ui.Cmd, ui.KeyZ) {
+			cv.Undo()
+			return
+		}
+		if !readOnly && (c.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ) || c.Shortcut(ui.Cmd, ui.KeyY)) {
+			cv.Redo()
+			return
+		}
+		if !readOnly && c.Shortcut(ui.Cmd, ui.KeyD) {
+			cv.duplicateSelected()
+			return
+		}
+		if !readOnly && c.Shortcut(ui.Cmd|ui.Shift, ui.KeyL) {
+			cv.toggleLockSelected()
+			return
+		}
+		if c.Shortcut(ui.Cmd, ui.KeyA) {
+			cv.selectAll()
+			return
+		}
+		if c.Shortcut(ui.Cmd, ui.KeyC) {
+			cv.copySelected()
+			return
+		}
+		if !readOnly && c.Shortcut(ui.Cmd, ui.KeyV) {
+			if len(cv.clipboard) > 0 {
+				cv.pasteAt(nil)
+			} else if txt := strings.TrimSpace(c.ReadClipboard()); txt != "" {
+				cv.pastePlainText(txt, nil)
+			}
+			return
+		}
+		if c.Shortcut(ui.Cmd, ui.Key0) {
+			cv.ResetZoom()
+			return
+		}
+		if c.Shortcut(ui.Cmd, ui.KeyEqual) {
+			cv.ZoomIn()
+			return
+		}
+		if c.Shortcut(ui.Cmd, ui.KeyMinus) {
+			cv.ZoomOut()
+			return
+		}
+		if c.Shortcut(ui.Shift, ui.Key1) {
+			cv.ZoomFit()
+			return
+		}
+		if c.Shortcut(ui.Shift, ui.KeySlash) {
+			cv.helpOpen = true
+			return
+		}
+
+		if !readOnly && (c.Shortcut(0, ui.KeyBackspace) || c.Shortcut(0, ui.KeyDelete)) {
+			if len(cv.selected) > 0 {
+				cv.deleteSelected()
+				return
+			}
+		}
+
+		if c.Shortcut(0, ui.KeyEscape) {
+			if cv.drag != nil {
+				cv.cancelActiveDrag()
+				return
+			}
+			cv.selected = make(map[string]bool)
+			cv.tool = ToolSelect
+			return
+		}
+
+		if !readOnly {
+			switch {
+			case c.Shortcut(0, ui.KeyV):
+				cv.tool = ToolSelect
+			case c.Shortcut(0, ui.KeyH):
+				cv.tool = ToolHand
+			case c.Shortcut(0, ui.KeyP):
+				cv.tool = ToolPen
+			case c.Shortcut(0, ui.KeyR):
+				cv.tool = ToolRect
+			case c.Shortcut(0, ui.KeyO):
+				cv.tool = ToolEllipse
+			case c.Shortcut(0, ui.KeyD):
+				cv.tool = ToolDiamond
+			case c.Shortcut(0, ui.KeyS):
+				cv.tool = ToolSticky
+			case c.Shortcut(0, ui.KeyA):
+				cv.tool = ToolArrow
+			case c.Shortcut(0, ui.KeyL):
+				cv.tool = ToolLine
+			case c.Shortcut(0, ui.KeyT):
+				cv.tool = ToolText
+			case c.Shortcut(0, ui.KeyF):
+				cv.tool = ToolFrame
+			case c.Shortcut(0, ui.KeyE):
+				cv.tool = ToolEraser
+			case c.Shortcut(0, ui.KeyI):
+				cv.triggerImageInsert()
+			case c.Shortcut(0, ui.KeyN):
+				cv.OpenNotePicker()
+			}
+		}
+	}
+}
+
+// --- Canvas Pointer / Wheel / Pinch Input State Machine ---
+
+func (cv *Canvas) handleCanvasInput(ev ui.InputEvent) bool {
+	local := Point{X: float64(ev.X), Y: float64(ev.Y)}
+	world := ScreenToWorld(local, cv.scene.Viewport)
+
+	switch ev.Kind {
+	case ui.InputScroll:
+		if ev.Mods&(ui.Cmd|ui.Ctrl) != 0 {
+			factor := math.Exp(-float64(ev.DY) * 0.008)
+			if !ev.Precise {
+				if ev.DY < 0 {
+					factor = 1.12
+				} else if ev.DY > 0 {
+					factor = 1.0 / 1.12
+				}
+			}
+			cv.scene.Viewport = ZoomAroundPoint(cv.scene.Viewport, cv.scene.Viewport.Zoom*factor, local)
+			return true
+		}
+		cv.scene.Viewport.X -= float64(ev.DX)
+		cv.scene.Viewport.Y -= float64(ev.DY)
+		return true
+
+	case ui.InputZoom:
+		scale := float64(ev.Scale)
+		if scale > 0 && !math.IsNaN(scale) && !math.IsInf(scale, 0) {
+			cv.scene.Viewport = ZoomAroundPoint(cv.scene.Viewport, cv.scene.Viewport.Zoom*scale, local)
+		}
+		return true
+
+	case ui.InputPointerMove:
+		cv.hoverLocal = local
+		cv.hoverWorld = world
+		cv.hasHover = true
+		if cv.drag != nil {
+			cv.updateDrag(ev, local, world)
+			return true
+		}
+		if cv.tool == ToolArrow || cv.tool == ToolLine {
+			cv.hoverAnchor = FindNearestAnchor(world, cv.scene.Elements, nil, 24/ClampZoom(cv.scene.Viewport.Zoom))
+		} else {
+			cv.hoverAnchor = nil
+		}
+		return false
+
+	case ui.InputPointerDown:
+		cv.hoverLocal = local
+		cv.hoverWorld = world
+		cv.hasHover = true
+
+		if cv.inlineEdit != nil {
+			cv.commitInlineEdit()
+		}
+		if cv.ctxMenu.open {
+			cv.closeContextMenu()
+		}
+		cv.noteCardMenuID = ""
+
+		if ev.Button == 1 {
+			tol := 8.0 / ClampZoom(cv.scene.Viewport.Zoom)
+			if hit := HitTestTopmost(world, cv.scene.Elements, tol); hit != nil {
+				if !cv.selected[hit.ID] {
+					cv.selected = map[string]bool{hit.ID: true}
+				}
+				cv.openContextMenu(local, hit.ID)
+			} else {
+				cv.openContextMenu(local, "")
+			}
+			return true
+		}
+
+		if ev.Button == 2 || cv.tool == ToolHand || cv.spaceHeld {
+			cv.drag = &activeDrag{
+				mode:       dragPan,
+				startLocal: local,
+				curLocal:   local,
+				startVP:    cv.scene.Viewport,
+			}
+			return true
+		}
+
+		if ev.Button != 0 {
+			return false
+		}
+
+		if cv.readOnly {
+			cv.drag = &activeDrag{
+				mode:       dragPan,
+				startLocal: local,
+				curLocal:   local,
+				startVP:    cv.scene.Viewport,
+			}
+			return true
+		}
+
+		return cv.handlePrimaryPointerDown(ev, local, world)
+
+	case ui.InputPointerUp:
+		if cv.drag == nil {
+			return false
+		}
+		if ev.Canceled {
+			cv.cancelActiveDrag()
+			return true
+		}
+		cv.finishDrag(local, world)
+		return true
+	}
+
+	return false
+}
+
+func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point) bool {
+	tol := 8.0 / ClampZoom(cv.scene.Viewport.Zoom)
+
+	// --- Tool: Eraser ---
+	if cv.tool == ToolEraser {
+		snap := CloneScene(cv.scene)
+		erased := make(map[string]bool)
+		cv.drag = &activeDrag{
+			mode:       dragErase,
+			startLocal: local,
+			startWorld: world,
+			curLocal:   local,
+			curWorld:   world,
+			snapshot:   snap,
+			erasedIDs:  erased,
+		}
+		cv.eraseAtWorldPoint(world, tol*1.5)
+		return true
+	}
+
+	// --- Tool: Select ---
+	if cv.tool == ToolSelect {
+		// 1. Check connector endpoint handle drag when a single unlocked arrow/line is selected.
+		if len(cv.selected) == 1 {
+			for id := range cv.selected {
+				idx := cv.findElementIndex(id)
+				if idx >= 0 {
+					el := cv.scene.Elements[idx]
+					if !el.Locked && (el.Type == ElementArrow || el.Type == ElementLine) {
+						byID := indexElements(cv.scene.Elements)
+						start, end := ResolveConnectorEndpoints(el, byID)
+						endTol := 11.0 / ClampZoom(cv.scene.Viewport.Zoom)
+						if Distance(world, end) <= endTol {
+							cv.drag = &activeDrag{
+								mode:        dragConnectorEndpoint,
+								elementID:   el.ID,
+								draggingEnd: true,
+								startLocal:  local,
+								startWorld:  world,
+								curLocal:    local,
+								curWorld:    world,
+								snapshot:    CloneScene(cv.scene),
+							}
+							return true
+						}
+						if Distance(world, start) <= endTol {
+							cv.drag = &activeDrag{
+								mode:        dragConnectorEndpoint,
+								elementID:   el.ID,
+								draggingEnd: false,
+								startLocal:  local,
+								startWorld:  world,
+								curLocal:    local,
+								curWorld:    world,
+								snapshot:    CloneScene(cv.scene),
+							}
+							return true
+						}
+					}
+				}
+			}
+		}
+
+		// 2. Check 8-way resize handles on single selected unlocked non-connector element.
+		if len(cv.selected) == 1 {
+			for id := range cv.selected {
+				idx := cv.findElementIndex(id)
+				if idx >= 0 {
+					el := cv.scene.Elements[idx]
+					if !el.Locked && el.Type != ElementArrow && el.Type != ElementLine && el.Type != ElementPen {
+						bounds := RectBounds{X: el.X, Y: el.Y, Width: el.Width, Height: el.Height}
+						if h, ok := HitTestResizeHandle(world, bounds, cv.scene.Viewport.Zoom); ok {
+							cv.drag = &activeDrag{
+								mode:       dragResize,
+								elementID:  el.ID,
+								handle:     h,
+								origBounds: bounds,
+								startLocal: local,
+								startWorld: world,
+								curLocal:   local,
+								curWorld:   world,
+								snapshot:   CloneScene(cv.scene),
+							}
+							return true
+						}
+					}
+				}
+			}
+		}
+
+		// 3. Check element hit test.
+		if hit := HitTestTopmost(world, cv.scene.Elements, tol); hit != nil {
+			// Check compact NoteCard header buttons ("展开编辑", "全屏打开", "从画板移除") first.
+			if hit.Type == ElementNoteCard && hit.DisplayMode != NoteCardExpanded {
+				expandR, openR, detachR := compactNoteCardActionRects(*hit)
+				if pointInBounds(world, expandR) {
+					cv.selected = map[string]bool{hit.ID: true}
+					cv.toggleNoteCardDisplayMode(hit.ID)
+					return true
+				}
+				if pointInBounds(world, openR) {
+					cv.selected = map[string]bool{hit.ID: true}
+					if cv.deps.OpenNote != nil {
+						cv.deps.OpenNote(hit.NoteID)
+					}
+					return true
+				}
+				if pointInBounds(world, detachR) {
+					cv.detachNoteCard(hit.ID)
+					return true
+				}
+			}
+
+			// Double-click -> open native inline text editor (or toggle noteCard).
+			if ev.Clicks >= 2 {
+				cv.selected = map[string]bool{hit.ID: true}
+				if hit.Locked {
+					return true
+				}
+				if hit.Type == ElementNoteCard {
+					cv.toggleNoteCardDisplayMode(hit.ID)
+				} else {
+					cv.startInlineEdit(hit.ID)
+				}
+				return true
+			}
+
+			// Single click selection (Shift toggles).
+			if ev.Mods&ui.Shift != 0 {
+				if cv.selected[hit.ID] {
+					delete(cv.selected, hit.ID)
+				} else {
+					cv.selected[hit.ID] = true
+				}
+			} else if !cv.selected[hit.ID] {
+				cv.selected = map[string]bool{hit.ID: true}
+			}
+
+			// Begin drag-move for unlocked elements (including enclosed unlocked children whenever a frame is moved).
+			moveIDs := make(map[string]bool, len(cv.selected))
+			movingFrame := false
+			for id := range cv.selected {
+				idx := cv.findElementIndex(id)
+				if idx < 0 || cv.scene.Elements[idx].Locked {
+					continue
+				}
+				moveIDs[id] = true
+				if cv.scene.Elements[idx].Type == ElementFrame {
+					movingFrame = true
+					for _, childID := range ElementsInsideFrame(cv.scene.Elements[idx], cv.scene.Elements) {
+						if cIdx := cv.findElementIndex(childID); cIdx >= 0 && !cv.scene.Elements[cIdx].Locked {
+							moveIDs[childID] = true
+						}
+					}
+				}
+			}
+			if len(moveIDs) == 0 {
+				return true
+			}
+			origElems := make(map[string]Element, len(moveIDs))
+			for _, el := range cv.scene.Elements {
+				if moveIDs[el.ID] {
+					origElems[el.ID] = CloneElement(el)
+				}
+			}
+
+			cv.drag = &activeDrag{
+				mode:        dragMove,
+				startLocal:  local,
+				startWorld:  world,
+				curLocal:    local,
+				curWorld:    world,
+				snapshot:    CloneScene(cv.scene),
+				origElems:   origElems,
+				moveIDs:     moveIDs,
+				movingFrame: movingFrame,
+			}
+			return true
+		}
+
+		// 4. Blank canvas click -> start Marquee box selection.
+		if ev.Mods&ui.Shift == 0 {
+			cv.selected = make(map[string]bool)
+		}
+		cv.drag = &activeDrag{
+			mode:       dragMarquee,
+			startLocal: local,
+			startWorld: world,
+			curLocal:   local,
+			curWorld:   world,
+		}
+		return true
+	}
+
+	// --- Tool: Pressure-sensitive Pen ---
+	if cv.tool == ToolPen {
+		pr := float64(ev.Pressure)
+		hasP := ev.Pointer == ui.PointerPen || (pr > 0 && math.Abs(pr-0.5) > 0.02)
+		if !hasP {
+			pr = 0.5
+		}
+		cv.drag = &activeDrag{
+			mode:       dragCreatePen,
+			startLocal: local,
+			startWorld: world,
+			curLocal:   local,
+			curWorld:   world,
+			snapshot:   CloneScene(cv.scene),
+			penPoints: []PenPoint{{
+				X:           world.X,
+				Y:           world.Y,
+				Pressure:    clampFloat(pr, 0.05, 1),
+				HasPressure: hasP,
+			}},
+		}
+		return true
+	}
+
+	// --- Tool: Smart Arrow / Line ---
+	if cv.tool == ToolArrow || cv.tool == ToolLine {
+		snap := FindNearestAnchor(world, cv.scene.Elements, nil, 24/ClampZoom(cv.scene.Viewport.Zoom))
+		startPt := world
+		if snap != nil {
+			startPt = snap.Point
+		} else if cv.gridSnap {
+			startPt = Point{X: SnapToGrid(world.X, true), Y: SnapToGrid(world.Y, true)}
+		}
+		cv.drag = &activeDrag{
+			mode:        dragCreateConnector,
+			startLocal:  local,
+			startWorld:  startPt,
+			curLocal:    local,
+			curWorld:    startPt,
+			snapshot:    CloneScene(cv.scene),
+			startAnchor: snap,
+		}
+		return true
+	}
+
+	// --- Tool: Text (single click creates and immediately starts inline editing!) ---
+	if cv.tool == ToolText {
+		cv.pushHistory()
+		el := Element{
+			ID:          NewElementID("text"),
+			Type:        ElementText,
+			X:           SnapToGrid(world.X, cv.gridSnap),
+			Y:           SnapToGrid(world.Y-14, cv.gridSnap),
+			Width:       200,
+			Height:      42,
+			StrokeColor: cv.defaultStroke,
+			FillColor:   "transparent",
+			StrokeWidth: cv.defaultStrokeWidth,
+			StrokeStyle: StrokeSolid,
+			Opacity:     cv.defaultOpacity,
+			Text:        "",
+		}
+		cv.scene.Elements = append(cv.scene.Elements, el)
+		cv.selected = map[string]bool{el.ID: true}
+		cv.tool = ToolSelect
+		cv.startInlineEdit(el.ID)
+		cv.markDirty()
+		return true
+	}
+
+	// --- Tool: Sticky / Rect / Ellipse / Diamond / Frame ---
+	if cv.tool == ToolRect || cv.tool == ToolEllipse || cv.tool == ToolDiamond ||
+		cv.tool == ToolSticky || cv.tool == ToolFrame {
+		sx := SnapToGrid(world.X, cv.gridSnap)
+		sy := SnapToGrid(world.Y, cv.gridSnap)
+		cv.drag = &activeDrag{
+			mode:       dragCreateShape,
+			startLocal: local,
+			startWorld: Point{X: sx, Y: sy},
+			curLocal:   local,
+			curWorld:   Point{X: sx, Y: sy},
+			snapshot:   CloneScene(cv.scene),
+		}
+		return true
+	}
+
+	return false
+}
+
+func (cv *Canvas) eraseAtWorldPoint(world Point, tol float64) {
+	if cv.drag == nil || cv.drag.mode != dragErase {
+		return
+	}
+	hit := HitTestTopmost(world, cv.scene.Elements, tol)
+	if hit == nil || hit.Locked {
+		return
+	}
+	targetID := hit.ID
+	kept := make([]Element, 0, len(cv.scene.Elements)-1)
+	for _, el := range cv.scene.Elements {
+		if el.ID == targetID {
+			continue
+		}
+		if el.StartBinding != nil && el.StartBinding.ElementID == targetID {
+			el.StartBinding = nil
+		}
+		if el.EndBinding != nil && el.EndBinding.ElementID == targetID {
+			el.EndBinding = nil
+		}
+		kept = append(kept, el)
+	}
+	cv.scene.Elements = kept
+	delete(cv.selected, targetID)
+	cv.drag.erasedIDs[targetID] = true
+	cv.drag.moved = true
+}
+
+func (cv *Canvas) updateDrag(ev ui.InputEvent, local, world Point) {
+	d := cv.drag
+	if d == nil {
+		return
+	}
+	d.curLocal = local
+	d.curWorld = world
+
+	switch d.mode {
+	case dragPan:
+		cv.scene.Viewport.X = d.startVP.X + (local.X - d.startLocal.X)
+		cv.scene.Viewport.Y = d.startVP.Y + (local.Y - d.startLocal.Y)
+
+	case dragErase:
+		tol := 12.0 / ClampZoom(cv.scene.Viewport.Zoom)
+		cv.eraseAtWorldPoint(world, tol)
+
+	case dragMove:
+		dx := world.X - d.startWorld.X
+		dy := world.Y - d.startWorld.Y
+		if math.Abs(dx) > 0.5 || math.Abs(dy) > 0.5 {
+			d.moved = true
+		}
+
+		var movingBounds RectBounds
+		hasMoving := false
+		for id := range cv.selected {
+			orig, ok := d.origElems[id]
+			if !ok {
+				continue
+			}
+			b := RectBounds{X: orig.X + dx, Y: orig.Y + dy, Width: orig.Width, Height: orig.Height}
+			if !hasMoving {
+				movingBounds = b
+				hasMoving = true
+			} else {
+				x0 := math.Min(movingBounds.X, b.X)
+				y0 := math.Min(movingBounds.Y, b.Y)
+				x1 := math.Max(movingBounds.X+movingBounds.Width, b.X+b.Width)
+				y1 := math.Max(movingBounds.Y+movingBounds.Height, b.Y+b.Height)
+				movingBounds = RectBounds{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}
+			}
+		}
+
+		cv.guides = nil
+		if hasMoving && ev.Mods&ui.Alt == 0 {
+			adx, ady, guides := ComputeAlignmentGuides(movingBounds, cv.scene.Elements, d.moveIDs, 6.0/ClampZoom(cv.scene.Viewport.Zoom))
+			cv.guides = guides
+			if len(guides) > 0 {
+				dx += adx
+				dy += ady
+			} else if cv.gridSnap {
+				snappedX := SnapToGrid(movingBounds.X, true)
+				snappedY := SnapToGrid(movingBounds.Y, true)
+				dx += snappedX - movingBounds.X
+				dy += snappedY - movingBounds.Y
+			}
+		}
+
+		for i := range cv.scene.Elements {
+			el := &cv.scene.Elements[i]
+			orig, ok := d.origElems[el.ID]
+			if !ok {
+				continue
+			}
+			el.X = orig.X + dx
+			el.Y = orig.Y + dy
+			if el.Type == ElementArrow || el.Type == ElementLine {
+				if el.StartBinding == nil || d.moveIDs[el.StartBinding.ElementID] {
+					el.StartPoint = Point{X: orig.StartPoint.X + dx, Y: orig.StartPoint.Y + dy}
+				}
+				if el.EndBinding == nil || d.moveIDs[el.EndBinding.ElementID] {
+					el.EndPoint = Point{X: orig.EndPoint.X + dx, Y: orig.EndPoint.Y + dy}
+				}
+			}
+		}
+		SyncBoundConnectors(cv.scene.Elements, d.moveIDs)
+
+	case dragResize:
+		idx := cv.findElementIndex(d.elementID)
+		if idx < 0 {
+			return
+		}
+		dx := world.X - d.startWorld.X
+		dy := world.Y - d.startWorld.Y
+		if math.Abs(dx) > 0.5 || math.Abs(dy) > 0.5 {
+			d.moved = true
+		}
+		el := &cv.scene.Elements[idx]
+		minW, minH := 24.0, 24.0
+		if el.Type == ElementNoteCard {
+			if el.DisplayMode == NoteCardExpanded {
+				minW, minH = NoteCardExpandedMinWidth, NoteCardExpandedMinHeight
+			} else {
+				minW, minH = 220, 120
+			}
+		}
+		keepAspect := ev.Mods&ui.Shift != 0 || el.Type == ElementImage
+		next := ApplyResize(d.origBounds, d.handle, dx, dy, keepAspect, minW, minH)
+		if cv.gridSnap && !keepAspect {
+			next.X = SnapToGrid(next.X, true)
+			next.Y = SnapToGrid(next.Y, true)
+			next.Width = math.Max(minW, SnapToGrid(next.Width, true))
+			next.Height = math.Max(minH, SnapToGrid(next.Height, true))
+		}
+		el.X, el.Y, el.Width, el.Height = next.X, next.Y, next.Width, next.Height
+		SyncBoundConnectors(cv.scene.Elements, map[string]bool{el.ID: true})
+
+	case dragMarquee:
+		marquee := RectBounds{
+			X:      d.startWorld.X,
+			Y:      d.startWorld.Y,
+			Width:  world.X - d.startWorld.X,
+			Height: world.Y - d.startWorld.Y,
+		}
+		ids := ElementsInMarquee(marquee, cv.scene.Elements)
+		nextSel := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			nextSel[id] = true
+		}
+		cv.selected = nextSel
+
+	case dragCreatePen:
+		last := d.penPoints[len(d.penPoints)-1]
+		if math.Hypot(world.X-last.X, world.Y-last.Y) >= 1.2/ClampZoom(cv.scene.Viewport.Zoom) {
+			pr := float64(ev.Pressure)
+			hasP := ev.Pointer == ui.PointerPen || (pr > 0 && math.Abs(pr-0.5) > 0.02)
+			if !hasP {
+				pr = 0.5
+			}
+			d.penPoints = append(d.penPoints, PenPoint{
+				X:           world.X,
+				Y:           world.Y,
+				Pressure:    clampFloat(pr, 0.05, 1),
+				HasPressure: hasP,
+			})
+			d.moved = true
+		}
+
+	case dragCreateShape:
+		if cv.gridSnap {
+			d.curWorld = Point{X: SnapToGrid(world.X, true), Y: SnapToGrid(world.Y, true)}
+		}
+		if Distance(d.startWorld, d.curWorld) > 3 {
+			d.moved = true
+		}
+
+	case dragCreateConnector:
+		snap := FindNearestAnchor(world, cv.scene.Elements, nil, 24/ClampZoom(cv.scene.Viewport.Zoom))
+		d.endAnchor = snap
+		cv.hoverAnchor = snap
+		if snap != nil {
+			d.curWorld = snap.Point
+		} else if cv.gridSnap {
+			d.curWorld = Point{X: SnapToGrid(world.X, true), Y: SnapToGrid(world.Y, true)}
+		}
+		if Distance(d.startWorld, d.curWorld) > 4 {
+			d.moved = true
+		}
+
+	case dragConnectorEndpoint:
+		idx := cv.findElementIndex(d.elementID)
+		if idx < 0 {
+			return
+		}
+		el := &cv.scene.Elements[idx]
+		snap := FindNearestAnchor(world, cv.scene.Elements, map[string]bool{el.ID: true}, 24/ClampZoom(cv.scene.Viewport.Zoom))
+		cv.hoverAnchor = snap
+		targetPt := world
+		var binding *ArrowBinding
+		if snap != nil {
+			targetPt = snap.Point
+			binding = &ArrowBinding{ElementID: snap.ElementID, Anchor: snap.Anchor}
+		} else if cv.gridSnap {
+			targetPt = Point{X: SnapToGrid(world.X, true), Y: SnapToGrid(world.Y, true)}
+		}
+		if d.draggingEnd {
+			el.EndPoint = targetPt
+			el.EndBinding = binding
+		} else {
+			el.StartPoint = targetPt
+			el.StartBinding = binding
+		}
+		b := ComputeConnectorBounds(el.StartPoint, el.EndPoint)
+		el.X, el.Y, el.Width, el.Height = b.X, b.Y, b.Width, b.Height
+		d.moved = true
+	}
+}
+
+func (cv *Canvas) finishDrag(local, world Point) {
+	d := cv.drag
+	cv.drag = nil
+	cv.guides = nil
+	cv.hoverAnchor = nil
+	if d == nil {
+		return
+	}
+
+	switch d.mode {
+	case dragPan, dragMarquee:
+		return
+
+	case dragMove, dragResize, dragConnectorEndpoint, dragErase:
+		if d.moved {
+			cv.history.Push(d.snapshot)
+			cv.markDirty()
+		}
+
+	case dragCreatePen:
+		if len(d.penPoints) == 0 {
+			return
+		}
+		x, y, w, h, rel := NormalizePenPoints(d.penPoints)
+		el := Element{
+			ID:          NewElementID("pen"),
+			Type:        ElementPen,
+			X:           x,
+			Y:           y,
+			Width:       w,
+			Height:      h,
+			StrokeColor: cv.defaultStroke,
+			FillColor:   "transparent",
+			StrokeWidth: cv.defaultStrokeWidth,
+			StrokeStyle: StrokeSolid,
+			Opacity:     cv.defaultOpacity,
+			Points:      rel,
+		}
+		cv.history.Push(d.snapshot)
+		cv.scene.Elements = append(cv.scene.Elements, el)
+		cv.markDirty()
+
+	case dragCreateShape:
+		x := math.Min(d.startWorld.X, d.curWorld.X)
+		y := math.Min(d.startWorld.Y, d.curWorld.Y)
+		w := math.Abs(d.curWorld.X - d.startWorld.X)
+		h := math.Abs(d.curWorld.Y - d.startWorld.Y)
+		if !d.moved || (w < 12 && h < 12) {
+			elType := ElementType(cv.tool)
+			w = defaultElementWidth(elType)
+			h = defaultElementHeight(elType)
+			x = SnapToGrid(d.startWorld.X-w/2, cv.gridSnap)
+			y = SnapToGrid(d.startWorld.Y-h/2, cv.gridSnap)
+		}
+		el := cv.buildNewShapeElement(ElementType(cv.tool), x, y, w, h)
+		cv.history.Push(d.snapshot)
+		cv.scene.Elements = append(cv.scene.Elements, el)
+		cv.selected = map[string]bool{el.ID: true}
+		cv.tool = ToolSelect
+		cv.markDirty()
+
+	case dragCreateConnector:
+		startPt := d.startWorld
+		endPt := d.curWorld
+		if !d.moved && Distance(startPt, endPt) < 8 {
+			endPt = Point{X: startPt.X + 160, Y: startPt.Y}
+		}
+		b := ComputeConnectorBounds(startPt, endPt)
+		elType := ElementArrow
+		endHead := ArrowheadArrow
+		if cv.tool == ToolLine {
+			elType = ElementLine
+			endHead = ArrowheadNone
+		}
+		var startBind, endBind *ArrowBinding
+		if d.startAnchor != nil {
+			startBind = &ArrowBinding{ElementID: d.startAnchor.ElementID, Anchor: d.startAnchor.Anchor}
+		}
+		if d.endAnchor != nil && (d.startAnchor == nil || d.endAnchor.ElementID != d.startAnchor.ElementID || d.endAnchor.Anchor != d.startAnchor.Anchor) {
+			endBind = &ArrowBinding{ElementID: d.endAnchor.ElementID, Anchor: d.endAnchor.Anchor}
+		}
+		el := Element{
+			ID:             NewElementID(string(elType)),
+			Type:           elType,
+			X:              b.X,
+			Y:              b.Y,
+			Width:          b.Width,
+			Height:         b.Height,
+			StrokeColor:    cv.defaultStroke,
+			FillColor:      "transparent",
+			StrokeWidth:    cv.defaultStrokeWidth,
+			StrokeStyle:    cv.defaultStrokeStyle,
+			Opacity:        cv.defaultOpacity,
+			StartPoint:     startPt,
+			EndPoint:       endPt,
+			StartBinding:   startBind,
+			EndBinding:     endBind,
+			Routing:        cv.defaultRouting,
+			StartArrowhead: ArrowheadNone,
+			EndArrowhead:   endHead,
+		}
+		cv.history.Push(d.snapshot)
+		cv.scene.Elements = append(cv.scene.Elements, el)
+		cv.selected = map[string]bool{el.ID: true}
+		cv.tool = ToolSelect
+		cv.markDirty()
+	}
+}
+
+func (cv *Canvas) cancelActiveDrag() {
+	if cv.drag == nil {
+		return
+	}
+	if cv.drag.mode == dragMove || cv.drag.mode == dragResize ||
+		cv.drag.mode == dragConnectorEndpoint || cv.drag.mode == dragErase {
+		cv.scene = cv.drag.snapshot
+	}
+	cv.drag = nil
+	cv.guides = nil
+	cv.hoverAnchor = nil
+}
+
+func (cv *Canvas) buildNewShapeElement(t ElementType, x, y, w, h float64) Element {
+	el := Element{
+		ID:          NewElementID(string(t)),
+		Type:        t,
+		X:           x,
+		Y:           y,
+		Width:       math.Max(24, w),
+		Height:      math.Max(24, h),
+		StrokeColor: cv.defaultStroke,
+		FillColor:   cv.defaultFill,
+		StrokeWidth: cv.defaultStrokeWidth,
+		StrokeStyle: cv.defaultStrokeStyle,
+		Opacity:     cv.defaultOpacity,
+	}
+	switch t {
+	case ElementRect:
+		cr := cv.defaultCornerRadius
+		el.CornerRadius = &cr
+	case ElementSticky:
+		el.Tone = cv.defaultTone
+		el.StrokeWidth = 1
+	case ElementFrame:
+		el.Title = "画框"
+		el.StrokeWidth = 1.5
+		el.StrokeStyle = StrokeDashed
+		el.FillColor = "transparent"
+	}
+	return el
+}
+
+// --- Style, Layer, Lock, Duplicate, Copy/Paste, Delete Mutations ---
+
+func (cv *Canvas) applyStrokeColor(token string) {
+	cv.defaultStroke = token
+	if len(cv.selected) == 0 {
+		return
+	}
+	cv.pushHistory()
+	changed := false
+	for i := range cv.scene.Elements {
+		if cv.selected[cv.scene.Elements[i].ID] && !cv.scene.Elements[i].Locked {
+			cv.scene.Elements[i].StrokeColor = token
+			changed = true
+		}
+	}
+	if changed {
+		cv.markDirty()
+	}
+}
+
+func (cv *Canvas) applyFillColor(token string) {
+	cv.defaultFill = token
+	if len(cv.selected) == 0 {
+		return
+	}
+	cv.pushHistory()
+	changed := false
+	for i := range cv.scene.Elements {
+		if cv.selected[cv.scene.Elements[i].ID] && !cv.scene.Elements[i].Locked {
+			cv.scene.Elements[i].FillColor = token
+			changed = true
+		}
+	}
+	if changed {
+		cv.markDirty()
+	}
+}
+
+func (cv *Canvas) applyStickyTone(tone StickyTone) {
+	cv.defaultTone = normalizeStickyTone(tone)
+	if len(cv.selected) == 0 {
+		return
+	}
+	cv.pushHistory()
+	changed := false
+	for i := range cv.scene.Elements {
+		if cv.selected[cv.scene.Elements[i].ID] && !cv.scene.Elements[i].Locked && cv.scene.Elements[i].Type == ElementSticky {
+			cv.scene.Elements[i].Tone = cv.defaultTone
+			changed = true
+		}
+	}
+	if changed {
+		cv.markDirty()
+	}
+}
+
+func (cv *Canvas) applyStrokeWidth(w float64) {
+	cv.defaultStrokeWidth = clampFloat(w, 1, 16)
+	if len(cv.selected) == 0 {
+		return
+	}
+	cv.pushHistory()
+	changed := false
+	for i := range cv.scene.Elements {
+		if cv.selected[cv.scene.Elements[i].ID] && !cv.scene.Elements[i].Locked {
+			cv.scene.Elements[i].StrokeWidth = cv.defaultStrokeWidth
+			changed = true
+		}
+	}
+	if changed {
+		cv.markDirty()
+	}
+}
+
+func (cv *Canvas) applyStrokeStyle(style StrokeStyle) {
+	cv.defaultStrokeStyle = style
+	if len(cv.selected) == 0 {
+		return
+	}
+	cv.pushHistory()
+	changed := false
+	for i := range cv.scene.Elements {
+		if cv.selected[cv.scene.Elements[i].ID] && !cv.scene.Elements[i].Locked {
+			cv.scene.Elements[i].StrokeStyle = style
+			changed = true
+		}
+	}
+	if changed {
+		cv.markDirty()
+	}
+}
+
+func (cv *Canvas) applyCornerRadius(radius float64) {
+	r := math.Max(0, radius)
+	cv.defaultCornerRadius = r
+	if len(cv.selected) == 0 {
+		return
+	}
+	cv.pushHistory()
+	changed := false
+	for i := range cv.scene.Elements {
+		if cv.selected[cv.scene.Elements[i].ID] && !cv.scene.Elements[i].Locked && cv.scene.Elements[i].Type == ElementRect {
+			v := r
+			cv.scene.Elements[i].CornerRadius = &v
+			changed = true
+		}
+	}
+	if changed {
+		cv.markDirty()
+	}
+}
+
+func (cv *Canvas) applyConnectorRouting(routing ConnectorRouting) {
+	cv.defaultRouting = routing
+	if len(cv.selected) == 0 {
+		return
+	}
+	cv.pushHistory()
+	changed := false
+	for i := range cv.scene.Elements {
+		if cv.selected[cv.scene.Elements[i].ID] && !cv.scene.Elements[i].Locked &&
+			(cv.scene.Elements[i].Type == ElementArrow || cv.scene.Elements[i].Type == ElementLine) {
+			cv.scene.Elements[i].Routing = routing
+			changed = true
+		}
+	}
+	if changed {
+		cv.markDirty()
+	}
+}
+
+func (cv *Canvas) applyConnectorArrowheads(startHead, endHead ArrowheadType) {
+	if len(cv.selected) == 0 {
+		return
+	}
+	cv.pushHistory()
+	changed := false
+	for i := range cv.scene.Elements {
+		if cv.selected[cv.scene.Elements[i].ID] && !cv.scene.Elements[i].Locked &&
+			(cv.scene.Elements[i].Type == ElementArrow || cv.scene.Elements[i].Type == ElementLine) {
+			cv.scene.Elements[i].StartArrowhead = startHead
+			cv.scene.Elements[i].EndArrowhead = endHead
+			changed = true
+		}
+	}
+	if changed {
+		cv.markDirty()
+	}
+}
+
+func (cv *Canvas) applyOpacity(op float64) {
+	cv.defaultOpacity = clampFloat(op, 0.05, 1)
+	if len(cv.selected) == 0 {
+		return
+	}
+	cv.pushHistory()
+	changed := false
+	for i := range cv.scene.Elements {
+		if cv.selected[cv.scene.Elements[i].ID] && !cv.scene.Elements[i].Locked {
+			cv.scene.Elements[i].Opacity = cv.defaultOpacity
+			changed = true
+		}
+	}
+	if changed {
+		cv.markDirty()
+	}
+}
+
+func (cv *Canvas) toggleLockSelected() {
+	if len(cv.selected) == 0 {
+		return
+	}
+	allLocked := true
+	for _, el := range cv.scene.Elements {
+		if cv.selected[el.ID] && !el.Locked {
+			allLocked = false
+			break
+		}
+	}
+	nextLock := !allLocked
+	cv.pushHistory()
+	for i := range cv.scene.Elements {
+		if cv.selected[cv.scene.Elements[i].ID] {
+			cv.scene.Elements[i].Locked = nextLock
+		}
+	}
+	cv.markDirty()
+}
+
+func (cv *Canvas) bringSelectedToFront() {
+	if len(cv.selected) == 0 {
+		return
+	}
+	cv.pushHistory()
+	rest := make([]Element, 0, len(cv.scene.Elements))
+	moved := make([]Element, 0, len(cv.selected))
+	for _, el := range cv.scene.Elements {
+		if cv.selected[el.ID] {
+			moved = append(moved, el)
+		} else {
+			rest = append(rest, el)
+		}
+	}
+	cv.scene.Elements = append(rest, moved...)
+	cv.markDirty()
+}
+
+func (cv *Canvas) sendSelectedToBack() {
+	if len(cv.selected) == 0 {
+		return
+	}
+	cv.pushHistory()
+	moved := make([]Element, 0, len(cv.selected))
+	rest := make([]Element, 0, len(cv.scene.Elements))
+	for _, el := range cv.scene.Elements {
+		if cv.selected[el.ID] {
+			moved = append(moved, el)
+		} else {
+			rest = append(rest, el)
+		}
+	}
+	cv.scene.Elements = append(moved, rest...)
+	cv.markDirty()
+}
+
+func (cv *Canvas) duplicateSelected() {
+	elems := cv.selectedElements()
+	if len(elems) == 0 {
+		return
+	}
+	cv.pushHistory()
+	idMap := make(map[string]string, len(elems))
+	clones := make([]Element, len(elems))
+	for i, el := range elems {
+		cp := CloneElement(el)
+		cp.ID = NewElementID(string(el.Type))
+		cp.Locked = false
+		idMap[el.ID] = cp.ID
+		cp.X += 24
+		cp.Y += 24
+		if cp.Type == ElementArrow || cp.Type == ElementLine {
+			cp.StartPoint.X += 24
+			cp.StartPoint.Y += 24
+			cp.EndPoint.X += 24
+			cp.EndPoint.Y += 24
+		}
+		clones[i] = cp
+	}
+	newSel := make(map[string]bool, len(clones))
+	for i := range clones {
+		if clones[i].StartBinding != nil {
+			if mapped, ok := idMap[clones[i].StartBinding.ElementID]; ok {
+				clones[i].StartBinding.ElementID = mapped
+			} else {
+				clones[i].StartBinding = nil
+			}
+		}
+		if clones[i].EndBinding != nil {
+			if mapped, ok := idMap[clones[i].EndBinding.ElementID]; ok {
+				clones[i].EndBinding.ElementID = mapped
+			} else {
+				clones[i].EndBinding = nil
+			}
+		}
+		newSel[clones[i].ID] = true
+	}
+	cv.scene.Elements = append(cv.scene.Elements, clones...)
+	cv.selected = newSel
+	cv.markDirty()
+}
+
+func (cv *Canvas) copySelected() {
+	elems := cv.selectedElements()
+	if len(elems) == 0 {
+		return
+	}
+	cv.clipboard = make([]Element, len(elems))
+	for i, el := range elems {
+		cv.clipboard[i] = CloneElement(el)
+	}
+}
+
+func (cv *Canvas) pasteAt(worldTarget *Point) {
+	if len(cv.clipboard) == 0 {
+		return
+	}
+	cv.pushHistory()
+	offsetX, offsetY := 24.0, 24.0
+	if worldTarget != nil {
+		if b, ok := SceneBounds(cv.clipboard); ok {
+			offsetX = worldTarget.X - (b.X + b.Width/2)
+			offsetY = worldTarget.Y - (b.Y + b.Height/2)
+		}
+	}
+	idMap := make(map[string]string, len(cv.clipboard))
+	clones := make([]Element, len(cv.clipboard))
+	for i, el := range cv.clipboard {
+		cp := CloneElement(el)
+		cp.ID = NewElementID(string(el.Type))
+		cp.Locked = false
+		idMap[el.ID] = cp.ID
+		cp.X += offsetX
+		cp.Y += offsetY
+		if cp.Type == ElementArrow || cp.Type == ElementLine {
+			cp.StartPoint.X += offsetX
+			cp.StartPoint.Y += offsetY
+			cp.EndPoint.X += offsetX
+			cp.EndPoint.Y += offsetY
+		}
+		clones[i] = cp
+	}
+	newSel := make(map[string]bool, len(clones))
+	for i := range clones {
+		if clones[i].StartBinding != nil {
+			if mapped, ok := idMap[clones[i].StartBinding.ElementID]; ok {
+				clones[i].StartBinding.ElementID = mapped
+			} else {
+				clones[i].StartBinding = nil
+			}
+		}
+		if clones[i].EndBinding != nil {
+			if mapped, ok := idMap[clones[i].EndBinding.ElementID]; ok {
+				clones[i].EndBinding.ElementID = mapped
+			} else {
+				clones[i].EndBinding = nil
+			}
+		}
+		newSel[clones[i].ID] = true
+	}
+	cv.scene.Elements = append(cv.scene.Elements, clones...)
+	cv.selected = newSel
+	cv.markDirty()
+}
+
+func (cv *Canvas) pastePlainText(text string, worldTarget *Point) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return
+	}
+	pos := Point{X: 120, Y: 120}
+	if worldTarget != nil {
+		pos = *worldTarget
+	} else if cv.canvasW > 0 && cv.canvasH > 0 {
+		pos = ScreenToWorld(Point{X: float64(cv.canvasW) / 2, Y: float64(cv.canvasH) / 2}, cv.scene.Viewport)
+	}
+	cv.pushHistory()
+	el := Element{
+		ID:          NewElementID("text"),
+		Type:        ElementText,
+		X:           SnapToGrid(pos.X, cv.gridSnap),
+		Y:           SnapToGrid(pos.Y, cv.gridSnap),
+		Width:       260,
+		Height:      64,
+		StrokeColor: cv.defaultStroke,
+		FillColor:   "transparent",
+		StrokeWidth: cv.defaultStrokeWidth,
+		StrokeStyle: StrokeSolid,
+		Opacity:     cv.defaultOpacity,
+		Text:        trimmed,
+	}
+	cv.scene.Elements = append(cv.scene.Elements, el)
+	cv.selected = map[string]bool{el.ID: true}
+	cv.markDirty()
+}
+
+func (cv *Canvas) deleteSelected() {
+	if len(cv.selected) == 0 {
+		return
+	}
+	toDelete := make(map[string]bool, len(cv.selected))
+	for _, el := range cv.scene.Elements {
+		if cv.selected[el.ID] && !el.Locked {
+			toDelete[el.ID] = true
+		}
+	}
+	if len(toDelete) == 0 {
+		return
+	}
+	cv.pushHistory()
+	kept := make([]Element, 0, len(cv.scene.Elements))
+	for _, el := range cv.scene.Elements {
+		if toDelete[el.ID] {
+			continue
+		}
+		if el.StartBinding != nil && toDelete[el.StartBinding.ElementID] {
+			el.StartBinding = nil
+		}
+		if el.EndBinding != nil && toDelete[el.EndBinding.ElementID] {
+			el.EndBinding = nil
+		}
+		kept = append(kept, el)
+	}
+	cv.scene.Elements = kept
+	for id := range toDelete {
+		delete(cv.selected, id)
+	}
+	cv.markDirty()
+}
+
+func (cv *Canvas) selectAll() {
+	next := make(map[string]bool, len(cv.scene.Elements))
+	for _, el := range cv.scene.Elements {
+		next[el.ID] = true
+	}
+	cv.selected = next
+}
+
+// --- Image File Drop & Native File Dialog Upload ---
+
+func (cv *Canvas) triggerImageInsert() {
+	if cv.deps.UploadBlob == nil {
+		return
+	}
+	uploadFn := cv.deps.UploadBlob
+	invalidateFn := cv.deps.Invalidate
+	center := Point{X: 120, Y: 120}
+	if cv.canvasW > 0 && cv.canvasH > 0 {
+		center = ScreenToWorld(Point{X: float64(cv.canvasW) / 2, Y: float64(cv.canvasH) / 2}, cv.scene.Viewport)
+	}
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Title:    "插入图片到画板",
+			Multiple: true,
+			Filters: []mygo.FileFilter{{
+				Name:       "图片文件",
+				MIMETypes:  []string{"image/*"},
+				Extensions: []string{"png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"},
+			}},
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		var created []Element
+		for i, p := range paths {
+			data, readErr := os.ReadFile(p)
+			if readErr != nil || len(data) == 0 {
+				continue
+			}
+			mimeType := http.DetectContentType(data)
+			if !strings.HasPrefix(mimeType, "image/") && !strings.EqualFold(filepath.Ext(p), ".svg") {
+				continue
+			}
+			if strings.EqualFold(filepath.Ext(p), ".svg") {
+				mimeType = "image/svg+xml"
+			}
+			name := filepath.Base(p)
+			up, upErr := uploadFn(name, mimeType, data)
+			if upErr != nil || up == nil || up.SHA256 == "" {
+				continue
+			}
+			w, h := imageElementDimensions(up.Width, up.Height)
+			el := Element{
+				ID:            NewElementID("img"),
+				Type:          ElementImage,
+				X:             center.X - w/2 + float64(i)*28,
+				Y:             center.Y - h/2 + float64(i)*28,
+				Width:         w,
+				Height:        h,
+				StrokeColor:   "ink",
+				FillColor:     "transparent",
+				StrokeWidth:   1,
+				StrokeStyle:   StrokeSolid,
+				Opacity:       1,
+				SHA256:        up.SHA256,
+				Alt:           name,
+				NaturalWidth:  up.Width,
+				NaturalHeight: up.Height,
+			}
+			created = append(created, el)
+		}
+		if len(created) > 0 {
+			cv.mu.Lock()
+			cv.pendingUploads = append(cv.pendingUploads, created...)
+			cv.mu.Unlock()
+			if invalidateFn != nil {
+				invalidateFn()
+			}
+		}
+	}()
+}
+
+func (cv *Canvas) handleDroppedFiles(paths []string, localPt Point) {
+	if cv.deps.UploadBlob == nil || len(paths) == 0 {
+		return
+	}
+	worldPt := ScreenToWorld(localPt, cv.scene.Viewport)
+	var added []Element
+	for i, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil || len(data) == 0 {
+			continue
+		}
+		mimeType := http.DetectContentType(data)
+		if !strings.HasPrefix(mimeType, "image/") {
+			continue
+		}
+		name := filepath.Base(path)
+		up, err := cv.deps.UploadBlob(name, mimeType, data)
+		if err != nil || up == nil || up.SHA256 == "" {
+			continue
+		}
+		w, h := imageElementDimensions(up.Width, up.Height)
+		el := Element{
+			ID:            NewElementID("img"),
+			Type:          ElementImage,
+			X:             SnapToGrid(worldPt.X-w/2+float64(i)*24, cv.gridSnap),
+			Y:             SnapToGrid(worldPt.Y-h/2+float64(i)*24, cv.gridSnap),
+			Width:         w,
+			Height:        h,
+			StrokeColor:   "ink",
+			FillColor:     "transparent",
+			StrokeWidth:   1,
+			StrokeStyle:   StrokeSolid,
+			Opacity:       1,
+			SHA256:        up.SHA256,
+			Alt:           name,
+			NaturalWidth:  up.Width,
+			NaturalHeight: up.Height,
+		}
+		added = append(added, el)
+	}
+	if len(added) > 0 {
+		cv.pushHistory()
+		newSel := make(map[string]bool, len(added))
+		for _, el := range added {
+			cv.scene.Elements = append(cv.scene.Elements, el)
+			newSel[el.ID] = true
+		}
+		cv.selected = newSel
+		cv.markDirty()
+	}
+}
+
+func (cv *Canvas) drainPendingUploads() {
+	cv.mu.Lock()
+	if len(cv.pendingUploads) == 0 {
+		cv.mu.Unlock()
+		return
+	}
+	pending := cv.pendingUploads
+	cv.pendingUploads = nil
+	cv.mu.Unlock()
+
+	cv.pushHistory()
+	newSel := make(map[string]bool, len(pending))
+	for _, el := range pending {
+		cv.scene.Elements = append(cv.scene.Elements, el)
+		newSel[el.ID] = true
+	}
+	cv.selected = newSel
+	cv.markDirty()
+}
+
+func imageElementDimensions(nw, nh *int) (float64, float64) {
+	const maxSide = 420.0
+	if nw == nil || nh == nil || *nw <= 0 || *nh <= 0 {
+		return 320, 220
+	}
+	w, h := float64(*nw), float64(*nh)
+	scale := math.Min(1, maxSide/math.Max(w, h))
+	return math.Max(80, math.Round(w*scale)), math.Max(60, math.Round(h*scale))
+}
+
+// --- GPU Painting Pipeline (shared by live canvas, embedded preview, and 2× PNG export!) ---
+
+func drawDotGrid(p *ui.Painter, r ui.Rect, vp Viewport, pal BoardPalette) {
+	z := ClampZoom(vp.Zoom)
+	spacing := GridSize * z
+	for spacing < 12 {
+		spacing *= 2
+	}
+	for spacing > 48 {
+		spacing /= 2
+	}
+
+	dotRadius := float32(math.Max(0.9, math.Min(1.6, 1.15*math.Sqrt(z))))
+	dotSize := dotRadius * 2
+
+	ox := math.Mod(vp.X, spacing)
+	if ox < 0 {
+		ox += spacing
+	}
+	oy := math.Mod(vp.Y, spacing)
+	if oy < 0 {
+		oy += spacing
+	}
+
+	for y := oy; y < float64(r.H); y += spacing {
+		py := r.Y + float32(y) - dotRadius
+		for x := ox; x < float64(r.W); x += spacing {
+			px := r.X + float32(x) - dotRadius
+			p.Fill(ui.Rect{X: px, Y: py, W: dotSize, H: dotSize}, pal.CanvasDot, dotRadius)
+		}
+	}
+}
+
+func drawSceneContents(
+	p *ui.Painter,
+	r ui.Rect,
+	scene Scene,
+	vp Viewport,
+	pal BoardPalette,
+	deps contracts.WhiteboardDeps,
+	notesByID map[string]noteops.NoteSummary,
+	selected map[string]bool,
+	drag *activeDrag,
+	guides []AlignmentGuide,
+	interactive bool,
+) {
+	z := ClampZoom(vp.Zoom)
+	cam := ui.Scaling(float32(z), float32(z)).Then(ui.Translation(r.X+float32(vp.X), r.Y+float32(vp.Y)))
+	byID := indexElements(scene.Elements)
+
+	p.Transform(cam, 0, 0, func() {
+		// 1. Frames behind everything
+		for _, el := range scene.Elements {
+			if el.Type == ElementFrame {
+				drawElementGPU(p, el, pal, deps, notesByID, byID, selected[el.ID], interactive)
+			}
+		}
+		// 2. All non-frame elements in painter's order
+		for _, el := range scene.Elements {
+			if el.Type != ElementFrame {
+				drawElementGPU(p, el, pal, deps, notesByID, byID, selected[el.ID], interactive)
+			}
+		}
+		// 3. Active in-progress creation / eraser drafts
+		if drag != nil {
+			drawActiveDraftGPU(p, drag, pal, z)
+		}
+		// 4. Alignment guides
+		if len(guides) > 0 {
+			gw := float32(1.0 / z)
+			for _, g := range guides {
+				if g.Vertical {
+					p.Line(float32(g.Pos), float32(g.Start), float32(g.Pos), float32(g.End), gw, pal.Primary)
+				} else {
+					p.Line(float32(g.Start), float32(g.Pos), float32(g.End), float32(g.Pos), gw, pal.Primary)
+				}
+			}
+		}
+		// 5. Selection outlines & 8-way resize handles
+		if interactive && len(selected) > 0 {
+			drawSelectionOverlayGPU(p, scene.Elements, selected, byID, pal, z)
+		}
+		// 6. Marquee selection box
+		if drag != nil && drag.mode == dragMarquee {
+			mb := normalizeRectBounds(RectBounds{
+				X:      drag.startWorld.X,
+				Y:      drag.startWorld.Y,
+				Width:  drag.curWorld.X - drag.startWorld.X,
+				Height: drag.curWorld.Y - drag.startWorld.Y,
+			})
+			mr := ui.Rect{X: float32(mb.X), Y: float32(mb.Y), W: float32(mb.Width), H: float32(mb.Height)}
+			p.Fill(mr, pal.Selection, 2)
+			p.Stroke(mr, pal.Primary, 2, float32(1.0/z))
+		}
+	})
+}
+
+func drawElementGPU(
+	p *ui.Painter,
+	el Element,
+	pal BoardPalette,
+	deps contracts.WhiteboardDeps,
+	notesByID map[string]noteops.NoteSummary,
+	byID map[string]Element,
+	selected bool,
+	interactive bool,
+) {
+	op := clampFloat(el.Opacity, 0.05, 1)
+	strokeCol := ApplyOpacity(ResolveStrokeColor(pal, el.StrokeColor), op)
+	fillCol := ApplyOpacity(ResolveFillColor(pal, el.FillColor), op)
+	sw := float32(math.Max(0.5, el.StrokeWidth))
+	rect := ui.Rect{X: float32(el.X), Y: float32(el.Y), W: float32(el.Width), H: float32(el.Height)}
+
+	switch el.Type {
+	case ElementFrame:
+		frameBg := design.Alpha(pal.CardBg, 0.48)
+		if fillCol.A > 0 {
+			frameBg = fillCol
+		}
+		p.Fill(rect, ApplyOpacity(frameBg, op), 12)
+		borderCol := pal.BorderStrong
+		if selected {
+			borderCol = pal.Primary
+		}
+		p.StrokeDashed(rect, ApplyOpacity(borderCol, op), 12, 1.25)
+		title := strings.TrimSpace(el.Title)
+		if title == "" {
+			title = "画框"
+		}
+		p.Text(rect.X+6, rect.Y-20, title, 12, ApplyOpacity(pal.TextMuted, op))
+
+	case ElementRect:
+		cr := float32(12)
+		if el.CornerRadius != nil {
+			cr = float32(math.Max(0, *el.CornerRadius))
+		}
+		if fillCol.A > 0 {
+			p.Fill(rect, fillCol, cr)
+		}
+		if el.StrokeStyle == StrokeDashed {
+			p.StrokeDashed(rect, strokeCol, cr, sw)
+		} else {
+			p.Stroke(rect, strokeCol, cr, sw)
+		}
+		if strings.TrimSpace(el.Text) != "" {
+			drawCenteredTextGPU(p, el.Text, rect, elementFontSize(el, 14), ApplyOpacity(pal.Text, op))
+		}
+
+	case ElementEllipse:
+		path := buildEllipsePath(el.X, el.Y, el.Width, el.Height)
+		if fillCol.A > 0 {
+			p.FillPath(path, fillCol)
+		}
+		if el.StrokeStyle == StrokeDashed {
+			path.Dash(0, 8, 6)
+		}
+		p.StrokePath(path, sw, strokeCol)
+		if strings.TrimSpace(el.Text) != "" {
+			inner := ui.Rect{
+				X: rect.X + rect.W*0.14,
+				Y: rect.Y + rect.H*0.14,
+				W: rect.W * 0.72,
+				H: rect.H * 0.72,
+			}
+			drawCenteredTextGPU(p, el.Text, inner, elementFontSize(el, 14), ApplyOpacity(pal.Text, op))
+		}
+
+	case ElementDiamond:
+		path := buildDiamondPath(el.X, el.Y, el.Width, el.Height)
+		if fillCol.A > 0 {
+			p.FillPath(path, fillCol)
+		}
+		if el.StrokeStyle == StrokeDashed {
+			path.Dash(0, 8, 6)
+		}
+		p.StrokePath(path, sw, strokeCol)
+		if strings.TrimSpace(el.Text) != "" {
+			inner := ui.Rect{
+				X: rect.X + rect.W*0.2,
+				Y: rect.Y + rect.H*0.2,
+				W: rect.W * 0.6,
+				H: rect.H * 0.6,
+			}
+			drawCenteredTextGPU(p, el.Text, inner, elementFontSize(el, 14), ApplyOpacity(pal.Text, op))
+		}
+
+	case ElementSticky:
+		tc := pal.StickyTone(string(el.Tone))
+		sh := ui.RGBA(15, 23, 42, 0.09)
+		if pal.Dark {
+			sh = ui.RGBA(0, 0, 0, 0.36)
+		}
+		p.Shadow(rect, 10, 0, 4, 12, 0, ApplyOpacity(sh, op))
+		p.Fill(rect, ApplyOpacity(tc.Bg, op), 10)
+		p.Stroke(rect, ApplyOpacity(tc.Border, op), 10, 1)
+		if strings.TrimSpace(el.Text) != "" {
+			drawTopLeftTextGPU(p, el.Text, ui.Rect{
+				X: rect.X + 14,
+				Y: rect.Y + 14,
+				W: max(20, rect.W-28),
+				H: max(20, rect.H-28),
+			}, elementFontSize(el, 14), ApplyOpacity(tc.Text, op))
+		}
+
+	case ElementText:
+		if strings.TrimSpace(el.Text) != "" {
+			drawTopLeftTextGPU(p, el.Text, rect, elementFontSize(el, 16), strokeCol)
+		} else if selected {
+			p.StrokeDashed(rect, pal.Primary.Alpha(0.5), 4, 1)
+		}
+
+	case ElementPen:
+		outline := GetElementPenOutline(el)
+		if len(outline) >= 3 {
+			path := BuildPenPath(outline, el.X, el.Y)
+			p.FillPath(path, strokeCol)
+		} else if len(el.Points) > 1 {
+			pts := make([][2]float32, len(el.Points))
+			for i, pt := range el.Points {
+				pts[i] = [2]float32{float32(el.X + pt.X), float32(el.Y + pt.Y)}
+			}
+			p.StrokePolyline(pts, sw, strokeCol)
+		}
+
+	case ElementArrow, ElementLine:
+		start, end := ResolveConnectorEndpoints(el, byID)
+		drawConnectorGPU(p, start, end, el.Routing, el.StrokeStyle, el.StartArrowhead, el.EndArrowhead, sw, strokeCol, el.Label, pal, op)
+
+	case ElementImage:
+		var bmp *ui.Bitmap
+		if deps.GetBlobBitmap != nil && el.SHA256 != "" {
+			maxSide := int(math.Max(el.Width, el.Height) * 2)
+			if maxSide < 256 {
+				maxSide = 256
+			}
+			bmp = deps.GetBlobBitmap(el.SHA256, maxSide)
+		}
+		if bmp != nil {
+			p.Clip(rect, 10, func() {
+				p.Image(bmp, rect, ui.Contain)
+			})
+			p.Stroke(rect, ApplyOpacity(pal.Border, op), 10, 1)
+		} else {
+			p.Fill(rect, ApplyOpacity(pal.CardSubtle, op), 10)
+			p.Stroke(rect, ApplyOpacity(pal.BorderStrong, op), 10, 1)
+			icSize := float32(24)
+			p.Icon(assets.MustIcon("image"), ui.Rect{
+				X: rect.X + rect.W/2 - icSize/2,
+				Y: rect.Y + rect.H/2 - icSize/2 - 8,
+				W: icSize,
+				H: icSize,
+			}, ApplyOpacity(pal.TextSubtle, op))
+			caption := strings.TrimSpace(el.Alt)
+			if caption == "" {
+				caption = "图片加载中…"
+			}
+			p.Text(rect.X+12, rect.Y+rect.H/2+12, truncateByWidth(caption, el.Width-24, 11.5), 11.5, ApplyOpacity(pal.TextSubtle, op))
+		}
+
+	case ElementNoteCard:
+		drawCompactNoteCardGPU(p, el, pal, notesByID, selected && interactive)
+	}
+}
+
+func buildEllipsePath(x, y, w, h float64) *ui.Path {
+	rx := float32(math.Max(1, w/2))
+	ry := float32(math.Max(1, h/2))
+	cx := float32(x) + rx
+	cy := float32(y) + ry
+	kx := rx * kappaEllipse
+	ky := ry * kappaEllipse
+	var path ui.Path
+	path.MoveTo(cx+rx, cy)
+	path.CubeTo(cx+rx, cy+ky, cx+kx, cy+ry, cx, cy+ry)
+	path.CubeTo(cx-kx, cy+ry, cx-rx, cy+ky, cx-rx, cy)
+	path.CubeTo(cx-rx, cy-ky, cx-kx, cy-ry, cx, cy-ry)
+	path.CubeTo(cx+kx, cy-ry, cx+rx, cy-ky, cx+rx, cy)
+	path.Close()
+	return &path
+}
+
+func buildDiamondPath(x, y, w, h float64) *ui.Path {
+	cx := float32(x + w/2)
+	cy := float32(y + h/2)
+	var path ui.Path
+	path.MoveTo(cx, float32(y))
+	path.LineTo(float32(x+w), cy)
+	path.LineTo(cx, float32(y+h))
+	path.LineTo(float32(x), cy)
+	path.Close()
+	return &path
+}
+
+func drawConnectorGPU(
+	p *ui.Painter,
+	start, end Point,
+	routing ConnectorRouting,
+	style StrokeStyle,
+	startHead, endHead ArrowheadType,
+	sw float32,
+	color ui.Color,
+	label string,
+	pal BoardPalette,
+	op float64,
+) {
+	var path ui.Path
+	path.MoveTo(float32(start.X), float32(start.Y))
+	if routing == RoutingCurved {
+		ctrl := ConnectorControlPoint(start, end, routing)
+		path.QuadTo(float32(ctrl.X), float32(ctrl.Y), float32(end.X), float32(end.Y))
+	} else {
+		path.LineTo(float32(end.X), float32(end.Y))
+	}
+	if style == StrokeDashed {
+		path.Dash(0, 8, 6)
+	}
+	p.StrokePath(&path, sw, color)
+
+	if startHead == ArrowheadArrow {
+		tan := ConnectorTangent(start, end, routing, true)
+		drawArrowheadGPU(p, start, tan, float64(sw), color)
+	}
+	if endHead == ArrowheadArrow {
+		tan := ConnectorTangent(start, end, routing, false)
+		drawArrowheadGPU(p, end, tan, float64(sw), color)
+	}
+
+	if strings.TrimSpace(label) != "" {
+		txt := strings.TrimSpace(label)
+		const labelFontSize = float32(11.5)
+		textW, textH := p.MeasureText(0, ui.Span{Text: txt, Size: labelFontSize})
+		if textW <= 0 {
+			textW = float32(MeasureApproxTextWidth(txt, float64(labelFontSize)))
+		}
+		if textH <= 0 {
+			textH = labelFontSize * 1.25
+		}
+		tw := max(36, textW+16)
+		th := max(22, textH+8)
+		center := ConnectorLabelPosition(
+			start, end, routing,
+			float64(tw), float64(th),
+			startHead == ArrowheadArrow,
+			endHead == ArrowheadArrow,
+		)
+		pill := ui.Rect{X: float32(center.X) - tw/2, Y: float32(center.Y) - th/2, W: tw, H: th}
+		p.Fill(pill, ApplyOpacity(pal.CardBg, op), 6)
+		p.Stroke(pill, ApplyOpacity(pal.BorderStrong, op), 6, 0.75)
+		p.Text(pill.X+(pill.W-textW)/2, pill.Y+(pill.H-textH)/2, txt, labelFontSize, ApplyOpacity(pal.Text, op))
+	}
+}
+
+func drawArrowheadGPU(p *ui.Painter, tip, unitTangent Point, sw float64, color ui.Color) {
+	headLen := math.Max(10, sw*4.2)
+	angle := math.Atan2(unitTangent.Y, unitTangent.X)
+	spread := 0.45
+	x1 := tip.X - headLen*math.Cos(angle-spread)
+	y1 := tip.Y - headLen*math.Sin(angle-spread)
+	x2 := tip.X - headLen*math.Cos(angle+spread)
+	y2 := tip.Y - headLen*math.Sin(angle+spread)
+	var head ui.Path
+	head.MoveTo(float32(x1), float32(y1))
+	head.LineTo(float32(tip.X), float32(tip.Y))
+	head.LineTo(float32(x2), float32(y2))
+	p.StrokePath(&head, float32(sw), color)
+}
+
+func drawActiveDraftGPU(p *ui.Painter, d *activeDrag, pal BoardPalette, zoom float64) {
+	switch d.mode {
+	case dragCreatePen:
+		if len(d.penPoints) == 0 {
+			return
+		}
+		x, y, w, h, rel := NormalizePenPoints(d.penPoints)
+		tmp := Element{
+			Type:        ElementPen,
+			X:           x,
+			Y:           y,
+			Width:       w,
+			Height:      h,
+			StrokeWidth: 2,
+			Points:      rel,
+		}
+		outline := GetElementPenOutline(tmp)
+		if len(outline) >= 3 {
+			p.FillPath(BuildPenPath(outline, x, y), pal.Text)
+		}
+	case dragCreateShape:
+		b := normalizeRectBounds(RectBounds{
+			X:      d.startWorld.X,
+			Y:      d.startWorld.Y,
+			Width:  d.curWorld.X - d.startWorld.X,
+			Height: d.curWorld.Y - d.startWorld.Y,
+		})
+		r := ui.Rect{X: float32(b.X), Y: float32(b.Y), W: float32(max(1, b.Width)), H: float32(max(1, b.Height))}
+		p.Fill(r, pal.Selection, 8)
+		p.StrokeDashed(r, pal.Primary, 8, float32(1.5/zoom))
+	case dragCreateConnector:
+		drawConnectorGPU(p, d.startWorld, d.curWorld, RoutingStraight, StrokeDashed, ArrowheadNone, ArrowheadArrow,
+			float32(2.0), pal.Primary, "", pal, 0.9)
+	case dragErase:
+		rad := float32(12.0 / zoom)
+		er := ui.Rect{X: float32(d.curWorld.X) - rad, Y: float32(d.curWorld.Y) - rad, W: rad * 2, H: rad * 2}
+		p.Fill(er, pal.DangerSoft, rad)
+		p.Stroke(er, pal.Danger, rad, float32(1.25/zoom))
+	}
+}
+
+func drawSelectionOverlayGPU(p *ui.Painter, elements []Element, selected map[string]bool, byID map[string]Element, pal BoardPalette, zoom float64) {
+	inv := float32(1.0 / zoom)
+	selBounds, ok := SelectionBounds(elements, selected)
+	if !ok {
+		return
+	}
+
+	if len(selected) == 1 {
+		for id := range selected {
+			if el, exists := byID[id]; exists && (el.Type == ElementArrow || el.Type == ElementLine) {
+				start, end := ResolveConnectorEndpoints(el, byID)
+				r := float32(5.5) * inv
+				for _, pt := range [2]Point{start, end} {
+					box := ui.Rect{X: float32(pt.X) - r, Y: float32(pt.Y) - r, W: r * 2, H: r * 2}
+					p.Fill(box, pal.CardBg, r)
+					p.Stroke(box, pal.Primary, r, 1.5*inv)
+				}
+				return
+			}
+		}
+	}
+
+	pad := float32(3.0) * inv
+	box := ui.Rect{
+		X: float32(selBounds.X) - pad,
+		Y: float32(selBounds.Y) - pad,
+		W: float32(selBounds.Width) + pad*2,
+		H: float32(selBounds.Height) + pad*2,
+	}
+	p.Stroke(box, pal.Primary, 4*inv, 1.25*inv)
+
+	// Draw 8 resize handles for single unlocked resizable element, or subtle lock badge when locked.
+	if len(selected) == 1 {
+		for id := range selected {
+			if el, exists := byID[id]; exists {
+				if el.Locked {
+					bs := float32(18.0) * inv
+					badge := ui.Rect{X: box.X + box.W - bs, Y: box.Y - bs - 2*inv, W: bs, H: bs}
+					p.Fill(badge, pal.CardBg, 4*inv)
+					p.Stroke(badge, pal.BorderStrong, 4*inv, 1*inv)
+					icPad := float32(3.5) * inv
+					p.Icon(assets.MustIcon("lock"), ui.Rect{X: badge.X + icPad, Y: badge.Y + icPad, W: bs - 2*icPad, H: bs - 2*icPad}, pal.TextMuted)
+					return
+				}
+				if el.Type != ElementPen {
+					hs := float32(8.0) * inv
+					eb := RectBounds{X: el.X, Y: el.Y, Width: el.Width, Height: el.Height}
+					for _, h := range AllResizeHandles {
+						pos := ResizeHandlePos(eb, h)
+						hr := ui.Rect{X: float32(pos.X) - hs/2, Y: float32(pos.Y) - hs/2, W: hs, H: hs}
+						p.Fill(hr, pal.CardBg, 2*inv)
+						p.Stroke(hr, pal.Primary, 2*inv, 1.25*inv)
+					}
+				}
+			}
+		}
+	}
+}
+
+func drawAnchorHighlight(p *ui.Painter, r ui.Rect, vp Viewport, hit AnchorHit, pal BoardPalette) {
+	scr := WorldToScreen(hit.Point, vp)
+	const rad = float32(7)
+	box := ui.Rect{X: r.X + float32(scr.X) - rad, Y: r.Y + float32(scr.Y) - rad, W: rad * 2, H: rad * 2}
+	p.Fill(box, pal.Selection, rad)
+	p.Stroke(box, pal.Primary, rad, 2)
+}
+
+func drawCenteredTextGPU(p *ui.Painter, text string, rect ui.Rect, fontSize float64, color ui.Color) {
+	lines := wrapTextLines(text, math.Max(20, float64(rect.W)-16), fontSize)
+	if len(lines) == 0 {
+		return
+	}
+	lineH := float32(fontSize * 1.4)
+	totalH := float32(len(lines)) * lineH
+	startY := rect.Y + (rect.H-totalH)/2
+	for i, ln := range lines {
+		estW, _ := p.MeasureText(0, ui.Span{Text: ln, Size: float32(fontSize)})
+		if estW <= 0 {
+			estW = float32(MeasureApproxTextWidth(ln, fontSize))
+		}
+		x := rect.X + max(6, (rect.W-estW)/2)
+		y := startY + float32(i)*lineH
+		if y+lineH > rect.Y+rect.H+4 {
+			break
+		}
+		p.Text(x, y, ln, float32(fontSize), color)
+	}
+}
+
+func drawTopLeftTextGPU(p *ui.Painter, text string, rect ui.Rect, fontSize float64, color ui.Color) {
+	lines := wrapTextLines(text, math.Max(20, float64(rect.W)), fontSize)
+	if len(lines) == 0 {
+		return
+	}
+	lineH := float32(fontSize * 1.45)
+	for i, ln := range lines {
+		y := rect.Y + float32(i)*lineH
+		if y+float32(fontSize) > rect.Y+rect.H+4 {
+			break
+		}
+		p.Text(rect.X, y, ln, float32(fontSize), color)
+	}
+}
+
+// --- Autosave, Loading, and Internal Utilities ---
+
+func (cv *Canvas) ensureWhiteboardLoaded(wbID string) {
+	id := strings.TrimSpace(wbID)
+	if id == "" || cv.deps.LoadWhiteboard == nil {
+		return
+	}
+	cv.mu.Lock()
+	if cv.loadedID == id || cv.loading {
+		cv.mu.Unlock()
+		return
+	}
+	prevDirty := cv.dirty
+	prevID := cv.wbID
+	cv.mu.Unlock()
+
+	if prevDirty && prevID != "" && prevID != id {
+		_ = cv.FlushSave()
+	}
+
+	cv.mu.Lock()
+	cv.wbID = id
+	cv.loading = true
+	loadFn := cv.deps.LoadWhiteboard
+	cv.mu.Unlock()
+
+	wb, err := loadFn(id)
+	cv.mu.Lock()
+	cv.loading = false
+	cv.loadedID = id
+	if err == nil && wb != nil {
+		cv.title = wb.Title
+		cv.scene = ParseScene(wb.SceneJSON)
+		cv.history.Reset()
+		cv.selected = make(map[string]bool)
+		cv.dirty = false
+	}
+	cv.mu.Unlock()
+}
+
+func (cv *Canvas) markDirty() {
+	cv.mu.Lock()
+	cv.dirty = true
+	cv.saveGen++
+	gen := cv.saveGen
+	wbID := cv.wbID
+	saveFn := cv.deps.SaveWhiteboard
+	if cv.saveTimer != nil {
+		cv.saveTimer.Stop()
+	}
+	if wbID == "" || saveFn == nil {
+		cv.mu.Unlock()
+		return
+	}
+	sceneSnap := CloneScene(cv.scene)
+	notesSnap := buildNotesIndex(cv.deps)
+	cv.saveTimer = time.AfterFunc(autosaveDebounceMs*time.Millisecond, func() {
+		cv.mu.Lock()
+		if !cv.dirty || cv.saveGen != gen || cv.wbID != wbID {
+			cv.mu.Unlock()
+			return
+		}
+		cv.dirty = false
+		cv.saveTimer = nil
+		cv.mu.Unlock()
+
+		raw, err := MarshalScene(sceneSnap)
+		if err != nil {
+			return
+		}
+		thumb := SceneToThumbnailSVG(sceneSnap, notesSnap)
+		_, _ = saveFn(wbID, contracts.WhiteboardSavePayload{
+			SceneJSON:    raw,
+			ThumbnailSVG: thumb,
+		})
+	})
+	cv.mu.Unlock()
+}
+
+func (cv *Canvas) pushHistory() {
+	cv.history.Push(cv.scene)
+}
+
+func (cv *Canvas) findElementIndex(id string) int {
+	for i := range cv.scene.Elements {
+		if cv.scene.Elements[i].ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func (cv *Canvas) selectedElements() []Element {
+	if len(cv.selected) == 0 {
+		return nil
+	}
+	out := make([]Element, 0, len(cv.selected))
+	for _, el := range cv.scene.Elements {
+		if cv.selected[el.ID] {
+			out = append(out, el)
+		}
+	}
+	return out
+}
+
+func (cv *Canvas) pruneSelection() {
+	existing := make(map[string]bool, len(cv.scene.Elements))
+	for _, el := range cv.scene.Elements {
+		existing[el.ID] = true
+	}
+	for id := range cv.selected {
+		if !existing[id] {
+			delete(cv.selected, id)
+		}
+	}
+}
+
+func (cv *Canvas) zoomAroundCenter(nextZoom float64) {
+	cx := float64(cv.canvasW) / 2
+	cy := float64(cv.canvasH) / 2
+	if cx <= 0 {
+		cx = 480
+	}
+	if cy <= 0 {
+		cy = 300
+	}
+	cv.scene.Viewport = ZoomAroundPoint(cv.scene.Viewport, nextZoom, Point{X: cx, Y: cy})
+}
+
+func (cv *Canvas) isDraggingOrDrawing() bool {
+	return cv.drag != nil
+}
+
+func (cv *Canvas) currentDropLocalPoint(el ui.Element) Point {
+	if x, y, ok := el.PointerPosition(); ok {
+		return Point{X: float64(x), Y: float64(y)}
+	}
+	if cv.hasHover {
+		return cv.hoverLocal
+	}
+	cx := float64(cv.canvasW) / 2
+	cy := float64(cv.canvasH) / 2
+	if cx <= 0 {
+		cx = 480
+	}
+	if cy <= 0 {
+		cy = 300
+	}
+	return Point{X: cx, Y: cy}
+}
+
+func (cv *Canvas) currentCanvasCursor() ui.Cursor {
+	if cv.drag != nil && cv.drag.mode == dragPan {
+		return ui.CursorGrabbing
+	}
+	if cv.tool == ToolHand || cv.spaceHeld {
+		return ui.CursorGrab
+	}
+	if cv.tool == ToolSelect && cv.hasHover && len(cv.selected) == 1 {
+		for id := range cv.selected {
+			if idx := cv.findElementIndex(id); idx >= 0 {
+				el := cv.scene.Elements[idx]
+				if !el.Locked && el.Type != ElementArrow && el.Type != ElementLine && el.Type != ElementPen {
+					b := RectBounds{X: el.X, Y: el.Y, Width: el.Width, Height: el.Height}
+					if h, ok := HitTestResizeHandle(cv.hoverWorld, b, cv.scene.Viewport.Zoom); ok {
+						return CursorForResizeHandle(h)
+					}
+				}
+			}
+		}
+		return ui.CursorDefault
+	}
+	if cv.tool == ToolText {
+		return ui.CursorText
+	}
+	if cv.tool != ToolSelect {
+		return ui.CursorCrosshair
+	}
+	return ui.CursorDefault
+}
+
+func buildNotesIndex(deps contracts.WhiteboardDeps) map[string]noteops.NoteSummary {
+	if deps.ListNotes == nil {
+		return nil
+	}
+	list := deps.ListNotes()
+	if len(list) == 0 {
+		return nil
+	}
+	m := make(map[string]noteops.NoteSummary, len(list))
+	for _, n := range list {
+		m[n.ID] = n
+	}
+	return m
+}
+
+// Keep unused model import referenced for Whiteboard load signature documentation clarity.
+var _ *model.Whiteboard
