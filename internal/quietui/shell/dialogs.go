@@ -1,0 +1,574 @@
+package shell
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/Lynrando/Mote/internal/design"
+	"github.com/Lynrando/Mote/internal/quietui/state"
+	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/tiptap"
+)
+
+// OpenConfirmDialog opens a Quiet.md AlertDialog for destructive or guarded actions.
+func (a *App) OpenConfirmDialog(title, description, confirmLabel string, destructive bool, onConfirm func()) {
+	a.closeAllMenus()
+	if strings.TrimSpace(confirmLabel) == "" {
+		confirmLabel = "确认"
+	}
+	a.confirmDlg = confirmDialogState{
+		open:         true,
+		title:        title,
+		description:  description,
+		confirmLabel: confirmLabel,
+		destructive:  destructive,
+		onConfirm:    onConfirm,
+	}
+	a.st.Invalidate()
+}
+
+// OpenCreateFolderDialog opens the Quiet.md folder creation dialog.
+func (a *App) OpenCreateFolderDialog(parentID *string) {
+	a.closeAllMenus()
+	a.createFolderParentID = parentID
+	a.createFolderName = ""
+	a.createFolderFocus = true
+	a.createFolderOpen = true
+	a.st.Invalidate()
+}
+
+// OpenRenameDialog opens a clean Quiet.md rename dialog for a folder, note, or whiteboard.
+func (a *App) OpenRenameDialog(kind string, id, currentName string) {
+	a.closeAllMenus()
+	var k rowMenuTargetKind
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "folder":
+		k = rowMenuFolder
+	case "whiteboard", "wb":
+		k = rowMenuWhiteboard
+	default:
+		k = rowMenuNote
+	}
+	a.renameDlgKind = k
+	a.renameDlgID = id
+	a.renameDlgText = strings.TrimSpace(currentName)
+	a.renameDlgFocus = true
+	a.renameDlgOpen = true
+	a.st.Invalidate()
+}
+
+// OpenMoveDialog opens the Quiet.md folder picker dialog to move a note or whiteboard.
+func (a *App) OpenMoveDialog(kind state.DocKind, docID string) {
+	if strings.TrimSpace(docID) == "" {
+		return
+	}
+	a.closeAllMenus()
+	a.moveDlgKind = kind
+	a.moveDlgID = docID
+	a.moveDlgOpen = true
+	a.st.Invalidate()
+}
+
+// OpenDocInfo computes statistics for noteID and opens Quiet.md's Document Info dialog.
+func (a *App) OpenDocInfo(noteID string) {
+	a.closeAllMenus()
+	if strings.TrimSpace(noteID) == "" {
+		return
+	}
+	if a.activeNoteID == noteID {
+		a.flushActiveNote()
+	}
+	ops := a.st.NoteOps()
+	if ops == nil {
+		return
+	}
+	detail, err := ops.GetNote(context.Background(), noteID)
+	if err != nil || detail == nil {
+		return
+	}
+	body := tiptap.DocToMarkdown(detail.ContentJSON)
+	if strings.TrimSpace(body) == "" {
+		body = detail.PlainText
+	}
+	fullText := detail.Title + "\n" + body
+	loc := "我的文档（根目录）"
+	if strings.TrimSpace(detail.FolderPath) != "" {
+		loc = "我的文档 / " + detail.FolderPath
+	} else if detail.FolderID != nil && *detail.FolderID != "" {
+		if f, ok := a.st.FindFolder(*detail.FolderID); ok {
+			if strings.TrimSpace(f.Path) != "" {
+				loc = "我的文档 / " + f.Path
+			} else {
+				loc = "我的文档 / " + f.Name
+			}
+		}
+	}
+	a.docInfo = docInfoData{
+		title:    noteDisplayTitle(detail.Title, detail.Excerpt),
+		created:  detail.CreatedAt,
+		modified: detail.UpdatedAt,
+		words:    countWords(fullText),
+		chars:    countChars(fullText),
+		size:     int64(len(detail.ContentJSON)),
+		location: loc,
+	}
+	a.docInfoOpen = true
+	a.st.Invalidate()
+}
+
+func (a *App) renderDialogs(c *ui.Context, snap state.WorkspaceSnapshot) {
+	a.renderCreateFolderDialog(c)
+	a.renderRenameDialog(c)
+	a.renderMoveDialog(c, snap)
+	a.renderDocInfoDialog(c)
+	a.renderShortcutsDialog(c)
+	a.renderConfirmDialog(c)
+}
+
+func (a *App) renderConfirmDialog(c *ui.Context) {
+	if !a.confirmDlg.open {
+		return
+	}
+	closeDlg := func() {
+		a.confirmDlg.open = false
+		a.confirmDlg.onConfirm = nil
+	}
+	confirm := func() {
+		fn := a.confirmDlg.onConfirm
+		closeDlg()
+		if fn != nil {
+			fn()
+		}
+	}
+
+	ui.Overlay(c, func() {
+		design.Scrim(c, "confirm-scrim", closeDlg, func(c *ui.Context) {
+			design.NewAlertDialog("confirm-dialog").
+				Title(a.confirmDlg.title).
+				Description(a.confirmDlg.description).
+				OnEscape(closeDlg).
+				OnEnter(confirm).
+				Footer(func(c *ui.Context) {
+					ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
+						design.OutlineButton("confirm-cancel").
+							Size(design.ButtonSm).
+							Label("取消").
+							OnClick(closeDlg).
+							Render(c)
+						if a.confirmDlg.destructive {
+							design.DestructiveButton("confirm-ok").
+								Size(design.ButtonSm).
+								Label(a.confirmDlg.confirmLabel).
+								OnClick(confirm).
+								Render(c)
+						} else {
+							design.PrimaryButton("confirm-ok").
+								Size(design.ButtonSm).
+								Label(a.confirmDlg.confirmLabel).
+								OnClick(confirm).
+								Render(c)
+						}
+					})
+				}).
+				Render(c, nil)
+		})
+	})
+}
+
+func (a *App) renderCreateFolderDialog(c *ui.Context) {
+	if !a.createFolderOpen {
+		return
+	}
+	title := "新建文件夹"
+	desc := "在根目录创建一个新文件夹来整理笔记与白板。"
+	if a.createFolderParentID != nil && *a.createFolderParentID != "" {
+		if f, ok := a.st.FindFolder(*a.createFolderParentID); ok {
+			title = fmt.Sprintf("在「%s」下新建子文件夹", f.Name)
+			desc = "新文件夹将嵌套在当前文件夹内部。"
+		}
+	}
+	closeDlg := func() {
+		a.createFolderOpen = false
+		a.createFolderName = ""
+		a.createFolderParentID = nil
+	}
+	submit := func() {
+		name := strings.TrimSpace(a.createFolderName)
+		parent := a.createFolderParentID
+		if name == "" {
+			return
+		}
+		closeDlg()
+		a.CreateFolder(name, parent)
+	}
+
+	ui.Overlay(c, func() {
+		design.Scrim(c, "create-folder-scrim", closeDlg, func(c *ui.Context) {
+			design.NewDialog("create-folder-dialog").
+				Width(420).
+				Title(title).
+				Description(desc).
+				Closable(closeDlg).
+				OnEscape(closeDlg).
+				OnEnter(submit).
+				Footer(func(c *ui.Context) {
+					ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
+						design.OutlineButton("cf-cancel").
+							Size(design.ButtonSm).
+							Label("取消").
+							OnClick(closeDlg).
+							Render(c)
+						design.PrimaryButton("cf-submit").
+							Size(design.ButtonSm).
+							Label("创建").
+							Disabled(strings.TrimSpace(a.createFolderName) == "").
+							OnClick(submit).
+							Render(c)
+					})
+				}).
+				Render(c, func(c *ui.Context) {
+					ui.Column(c).FillWidth().Gap(8).Children(func() {
+						design.Label(c, "文件夹名称")
+						fieldEl := design.TextField(c, "cf-name-field", &a.createFolderName, "例如：工作、阅读笔记…",
+							design.WithLeadingIcon("folder"),
+							design.WithOnSubmit(func(string) { submit() }),
+						)
+						if a.createFolderFocus {
+							fieldEl.Focus()
+							a.createFolderFocus = false
+						}
+					})
+				})
+		})
+	})
+}
+
+func (a *App) renderRenameDialog(c *ui.Context) {
+	if !a.renameDlgOpen {
+		return
+	}
+	title := "重命名"
+	iconName := "doc"
+	switch a.renameDlgKind {
+	case rowMenuFolder:
+		title = "重命名文件夹"
+		iconName = "folder"
+	case rowMenuWhiteboard:
+		title = "重命名白板"
+		iconName = "board"
+	default:
+		title = "重命名笔记"
+	}
+	closeDlg := func() {
+		a.renameDlgOpen = false
+		a.renameDlgID = ""
+		a.renameDlgText = ""
+	}
+	submit := func() {
+		name := strings.TrimSpace(a.renameDlgText)
+		id := a.renameDlgID
+		kind := a.renameDlgKind
+		if id == "" || name == "" {
+			return
+		}
+		closeDlg()
+		switch kind {
+		case rowMenuFolder:
+			a.RenameFolder(id, name)
+		case rowMenuWhiteboard:
+			a.saveWhiteboardTitle(id, name)
+		default:
+			a.RenameNote(id, name)
+		}
+	}
+
+	ui.Overlay(c, func() {
+		design.Scrim(c, "rename-scrim", closeDlg, func(c *ui.Context) {
+			design.NewDialog("rename-dialog").
+				Width(420).
+				Title(title).
+				Closable(closeDlg).
+				OnEscape(closeDlg).
+				OnEnter(submit).
+				Footer(func(c *ui.Context) {
+					ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
+						design.OutlineButton("ren-cancel").
+							Size(design.ButtonSm).
+							Label("取消").
+							OnClick(closeDlg).
+							Render(c)
+						design.PrimaryButton("ren-submit").
+							Size(design.ButtonSm).
+							Label("保存").
+							Disabled(strings.TrimSpace(a.renameDlgText) == "").
+							OnClick(submit).
+							Render(c)
+					})
+				}).
+				Render(c, func(c *ui.Context) {
+					ui.Column(c).FillWidth().Gap(8).Children(func() {
+						design.Label(c, "新名称")
+						fieldEl := design.TextField(c, "ren-name-field", &a.renameDlgText, "输入名称…",
+							design.WithLeadingIcon(iconName),
+							design.WithOnSubmit(func(string) { submit() }),
+						)
+						if a.renameDlgFocus {
+							fieldEl.Focus()
+							a.renameDlgFocus = false
+						}
+					})
+				})
+		})
+	})
+}
+
+func (a *App) renderMoveDialog(c *ui.Context, snap state.WorkspaceSnapshot) {
+	if !a.moveDlgOpen || a.moveDlgID == "" {
+		return
+	}
+	var currentFolderID string
+	if a.moveDlgKind == state.DocKindWhiteboard {
+		if sum, ok := a.st.FindWhiteboard(a.moveDlgID); ok && sum.FolderID != nil {
+			currentFolderID = *sum.FolderID
+		}
+	} else {
+		if _, active := a.currentActiveNote(); active != nil && active.ID == a.moveDlgID && active.FolderID != nil {
+			currentFolderID = *active.FolderID
+		} else if sum, ok := a.st.FindNote(a.moveDlgID); ok && sum.FolderID != nil {
+			currentFolderID = *sum.FolderID
+		}
+	}
+
+	closeDlg := func() {
+		a.moveDlgOpen = false
+		a.moveDlgID = ""
+	}
+	pickFolder := func(targetFolderID *string) {
+		kind := a.moveDlgKind
+		docID := a.moveDlgID
+		closeDlg()
+		if kind == state.DocKindWhiteboard {
+			a.MoveWhiteboardToFolder(docID, targetFolderID)
+		} else {
+			a.MoveNoteToFolder(docID, targetFolderID)
+		}
+	}
+
+	ui.Overlay(c, func() {
+		design.Scrim(c, "move-scrim", closeDlg, func(c *ui.Context) {
+			design.NewDialog("move-dialog").
+				Width(420).
+				Title("移动到").
+				Description("选择目标文件夹位置。").
+				Closable(closeDlg).
+				OnEscape(closeDlg).
+				Footer(func(c *ui.Context) {
+					ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
+						design.OutlineButton("move-cancel").
+							Size(design.ButtonSm).
+							Label("关闭").
+							OnClick(closeDlg).
+							Render(c)
+					})
+				}).
+				Render(c, func(c *ui.Context) {
+					sc := ui.Scroll(c).Key("move-folder-list").FillWidth().MaxHeight(300)
+					design.ApplyScrollbar(sc, 0)
+					sc.Children(func() {
+						ui.Column(c).FillWidth().Gap(2).Children(func() {
+							design.NewMenuItem("move-root").
+								Icon("home").
+								Label("我的文档（根目录）").
+								Checked(currentFolderID == "").
+								OnClick(func() { pickFolder(nil) }).
+								Render(c)
+							for _, f := range snap.Folders {
+								if f.DeletedAt != nil {
+									continue
+								}
+								fid := f.ID
+								label := strings.TrimSpace(f.Path)
+								if label == "" {
+									label = f.Name
+								}
+								design.NewMenuItem("move-f-" + fid).
+									Icon("folder").
+									Label(label).
+									Checked(currentFolderID == fid).
+									OnClick(func() {
+										id := fid
+										pickFolder(&id)
+									}).
+									Render(c)
+							}
+						})
+					})
+				})
+		})
+	})
+}
+
+func (a *App) renderDocInfoDialog(c *ui.Context) {
+	if !a.docInfoOpen {
+		return
+	}
+	info := a.docInfo
+	closeDlg := func() { a.docInfoOpen = false }
+
+	renderTile := func(label, val string, big bool) {
+		valSize := design.TextSM
+		valWeight := 400
+		if big {
+			valSize = 18
+			valWeight = 600
+		}
+		ui.Row(c).
+			Grow(1).
+			MinWidth(180).
+			Height(44).
+			Padding(0, 14).
+			Gap(12).
+			AlignItems(ui.Center).
+			Radius(design.R).
+			Background(design.ColorMuted()).
+			Children(func() {
+				ui.Text(c, label).
+					SingleLine().
+					Font(theme.UIFamily()).
+					FontSize(design.TextXS).
+					TextColor(design.ColorMutedForeground())
+				ui.Spacer(c)
+				ui.Text(c, val).
+					SingleLine().
+					Font(theme.UIFamily()).
+					FontSize(valSize).
+					FontWeight(valWeight).
+					TextColor(design.ColorForeground())
+			})
+	}
+
+	ui.Overlay(c, func() {
+		design.Scrim(c, "docinfo-scrim", closeDlg, func(c *ui.Context) {
+			design.NewDialog("docinfo-dialog").
+				Width(520).
+				Title("文档信息").
+				Description(info.title).
+				Closable(closeDlg).
+				OnEscape(closeDlg).
+				Render(c, func(c *ui.Context) {
+					ui.Column(c).FillWidth().Gap(16).Children(func() {
+						ui.Column(c).FillWidth().Gap(8).Children(func() {
+							design.Label(c, "概览")
+							ui.Row(c).FillWidth().Gap(10).Children(func() {
+								renderTile("创建时间", formatDate(info.created), false)
+								renderTile("最近修改", formatRelativeTime(info.modified), false)
+							})
+						})
+
+						ui.Column(c).FillWidth().Gap(8).Children(func() {
+							design.Label(c, "文档统计")
+							ui.Row(c).FillWidth().Gap(10).Children(func() {
+								renderTile("总字数", fmt.Sprintf("%d", info.words), true)
+								renderTile("总字符数", fmt.Sprintf("%d", info.chars), true)
+							})
+							ui.Row(c).FillWidth().Gap(10).Children(func() {
+								renderTile("存储大小", formatByteSize(info.size), true)
+								renderTile("所在位置", truncateRunes(info.location, 18), false)
+							})
+						})
+					})
+				})
+		})
+	})
+}
+
+func (a *App) renderShortcutsDialog(c *ui.Context) {
+	if !a.shortcutsOpen {
+		return
+	}
+	closeDlg := func() { a.shortcutsOpen = false }
+
+	type scEntry struct {
+		label string
+		keys  []string
+	}
+	groups := []struct {
+		title string
+		items []scEntry
+	}{
+		{
+			title: "全局与导航",
+			items: []scEntry{
+				{"快速搜索与命令", []string{"⌘", "K"}},
+				{"快速搜索（备用）", []string{"⌘", "J"}},
+				{"新建文档", []string{"⌘", "N"}},
+				{"收起 / 展开侧边栏", []string{"⌘", "\\"}},
+				{"专注模式", []string{"⌘", "."}},
+				{"立即保存", []string{"⌘", "S"}},
+				{"切换深色模式", []string{"⌃", "⌘", "D"}},
+				{"打开设置", []string{"⌘", ","}},
+				{"历史后退 / 前进", []string{"⌘", "["}},
+			},
+		},
+		{
+			title: "编辑与白板",
+			items: []scEntry{
+				{"页内查找", []string{"⌘", "F"}},
+				{"页内查找与替换", []string{"⌘", "⌥", "F"}},
+				{"斜杠块菜单", []string{"/"}},
+				{"双向链接", []string{"[["}},
+				{"撤销 / 重做", []string{"⌘", "Z"}},
+			},
+		},
+	}
+
+	ui.Overlay(c, func() {
+		design.Scrim(c, "shortcuts-scrim", closeDlg, func(c *ui.Context) {
+			design.NewDialog("shortcuts-dialog").
+				Width(520).
+				Title("快捷键").
+				Closable(closeDlg).
+				OnEscape(closeDlg).
+				Render(c, func(c *ui.Context) {
+					ui.Column(c).FillWidth().Gap(16).Children(func() {
+						for gi, grp := range groups {
+							ui.Column(c).Key(fmt.Sprintf("sc-grp-%d", gi)).FillWidth().Gap(8).Children(func() {
+								design.Label(c, grp.title)
+								ui.Column(c).
+									FillWidth().
+									Radius(design.R).
+									Background(design.ColorMuted()).
+									Padding(6, 12).
+									Gap(2).
+									Children(func() {
+										for ri, item := range grp.items {
+											ui.Row(c).
+												Key(fmt.Sprintf("sc-row-%d-%d", gi, ri)).
+												FillWidth().
+												Height(28).
+												AlignItems(ui.Center).
+												Justify(ui.SpaceBetween).
+												Children(func() {
+													ui.Text(c, item.label).
+														SingleLine().
+														Font(theme.UIFamily()).
+														FontSize(design.TextSM).
+														TextColor(design.ColorForeground())
+													ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+														for _, k := range item.keys {
+															design.Kbd(c, k)
+														}
+													})
+												})
+										}
+									})
+							})
+						}
+					})
+				})
+		})
+	})
+}

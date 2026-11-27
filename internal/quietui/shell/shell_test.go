@@ -1,0 +1,854 @@
+package shell
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/Lynrando/Mote/internal/config"
+	"github.com/Lynrando/Mote/internal/model"
+	"github.com/Lynrando/Mote/internal/quietui/contracts"
+	"github.com/Lynrando/Mote/internal/quietui/state"
+	"github.com/Lynrando/Mote/internal/quietui/whiteboard"
+	"github.com/Lynrando/Mote/internal/service/blob"
+	"github.com/Lynrando/Mote/internal/service/events"
+	"github.com/Lynrando/Mote/internal/service/noteops"
+	"github.com/Lynrando/Mote/internal/store/db/sqlite"
+	"github.com/Lynrando/Mote/internal/store/storage/local"
+	"github.com/Lynrando/Mote/internal/theme"
+)
+
+type shellFixture struct {
+	app            *App
+	st             *state.AppState
+	ops            *noteops.Service
+	blobSvc        *blob.Service
+	settings       *config.DesktopSettingsStore
+	rootFolderID   string
+	subFolderID    string
+	richNoteID     string
+	otherNoteID    string
+	backlinkSrcID  string
+	standaloneWBID string
+	embeddedWBID   string
+	cleanup        func()
+}
+
+func makeSamplePNG(t *testing.T, w, h int, c color.RGBA) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetRGBA(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode sample png: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func waitUntil(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out after %v waiting for: %s", timeout, desc)
+}
+
+func newShellFixture(t *testing.T) *shellFixture {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	cfg := config.Defaults()
+	cfg.DataDir = dir
+
+	dbStore, err := sqlite.Open(ctx, filepath.Join(dir, "mote.db"))
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	localStore, err := local.New(dir)
+	if err != nil {
+		_ = dbStore.Close()
+		t.Fatalf("local.New: %v", err)
+	}
+	broker := events.NewBroker()
+	blobSvc := blob.NewService(dbStore, localStore, 20<<20, filepath.Join(dir, "cache", "thumbs"), 64)
+	ops := noteops.NewService(dbStore, broker)
+	ops.SetRevisionInterval(0) // capture revision on every update for testing
+	settings := config.NewDesktopSettingsStore(cfg)
+
+	rootFolder, err := ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "工作"})
+	if err != nil {
+		t.Fatalf("create root folder: %v", err)
+	}
+	subFolder, err := ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "架构设计", ParentID: &rootFolder.ID})
+	if err != nil {
+		t.Fatalf("create sub folder: %v", err)
+	}
+
+	coverBytes := makeSamplePNG(t, 32, 24, color.RGBA{R: 58, G: 133, B: 247, A: 255})
+	uploaded, err := blobSvc.Upload(ctx, "image/png", bytes.NewReader(coverBytes), nil, nil)
+	if err != nil {
+		t.Fatalf("blob upload: %v", err)
+	}
+
+	otherNote, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:    "GPU 渲染引擎说明",
+		Content:  "使用 MyGo 原生绘制管线实现零 WebView 渲染。",
+		FolderID: &rootFolder.ID,
+		Tags:     []string{"图形学"},
+	})
+	if err != nil {
+		t.Fatalf("create other note: %v", err)
+	}
+
+	embeddedWB, err := ops.CreateWhiteboard(ctx, noteops.CreateWhiteboardInput{
+		Title:      "内嵌架构草图",
+		IsEmbedded: model.FlexBool(true),
+	})
+	if err != nil {
+		t.Fatalf("create embedded wb: %v", err)
+	}
+
+	richDoc := map[string]any{
+		"type": "doc",
+		"content": []any{
+			map[string]any{
+				"type":    "heading",
+				"attrs":   map[string]any{"level": 1},
+				"content": []any{map[string]any{"type": "text", "text": "核心设计概览"}},
+			},
+			map[string]any{
+				"type": "paragraph",
+				"content": []any{
+					map[string]any{"type": "text", "text": "本文包含公式与双链引用 "},
+					map[string]any{"type": "noteLink", "attrs": map[string]any{
+						"targetId":  otherNote.ID,
+						"label":     otherNote.Title,
+						"rawTarget": otherNote.Title,
+					}},
+					map[string]any{"type": "text", "text": "。"},
+				},
+			},
+			map[string]any{
+				"type": "moteImage",
+				"attrs": map[string]any{
+					"sha256":  uploaded.SHA256,
+					"caption": "纯原生 GPU 架构封面",
+				},
+			},
+			map[string]any{
+				"type": "moteWhiteboard",
+				"attrs": map[string]any{
+					"whiteboardId": embeddedWB.ID,
+					"title":        embeddedWB.Title,
+					"height":       220,
+				},
+			},
+		},
+	}
+	richJSON, _ := json.Marshal(richDoc)
+	richNote, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:       "Quiet.md 原生桌面总纲",
+		ContentJSON: richJSON,
+		FolderID:    &subFolder.ID,
+		Tags:        []string{"架构", "原生GPU"},
+		Pinned:      model.FlexBool(true),
+	})
+	if err != nil {
+		t.Fatalf("create rich note: %v", err)
+	}
+
+	// Trigger a revision update so Version History has at least one snapshot!
+	updatedTitle := "Quiet.md 原生桌面总纲（修订版）"
+	if _, err := ops.UpdateNote(ctx, richNote.ID, noteops.UpdateNoteInput{Title: &updatedTitle}); err != nil {
+		t.Fatalf("update rich note for revision: %v", err)
+	}
+
+	// Incoming backlink note pointing to richNote
+	blDoc := map[string]any{
+		"type": "doc",
+		"content": []any{
+			map[string]any{
+				"type": "paragraph",
+				"content": []any{
+					map[string]any{"type": "text", "text": "详细方案参考 "},
+					map[string]any{"type": "noteLink", "attrs": map[string]any{
+						"targetId":  richNote.ID,
+						"label":     updatedTitle,
+						"rawTarget": updatedTitle,
+					}},
+				},
+			},
+		},
+	}
+	blJSON, _ := json.Marshal(blDoc)
+	backlinkSrc, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:       "周会讨论记录",
+		ContentJSON: blJSON,
+		FolderID:    &rootFolder.ID,
+	})
+	if err != nil {
+		t.Fatalf("create backlink src: %v", err)
+	}
+
+	// Standalone whiteboard attaching richNote (appears in sidebar tree & richNote's backlinks)
+	sampleScene := whiteboard.Scene{
+		Version:  whiteboard.SceneVersion,
+		Viewport: whiteboard.Viewport{X: 0, Y: 0, Zoom: 1},
+		Elements: []whiteboard.Element{
+			{
+				ID:     "el-nc-1",
+				Type:   whiteboard.ElementNoteCard,
+				X:      100,
+				Y:      100,
+				Width:       280,
+				Height:      160,
+				NoteID:      richNote.ID,
+				DisplayMode: whiteboard.NoteCardCompact,
+			},
+		},
+	}
+	sceneBytes, _ := json.Marshal(sampleScene)
+	standaloneWB, err := ops.CreateWhiteboard(ctx, noteops.CreateWhiteboardInput{
+		Title:     "系统架构白板",
+		FolderID:  &rootFolder.ID,
+		SceneJSON: sceneBytes,
+	})
+	if err != nil {
+		t.Fatalf("create standalone wb: %v", err)
+	}
+	xVal, yVal := 100.0, 100.0
+	if _, err := ops.AttachNoteToWhiteboard(ctx, standaloneWB.ID, noteops.AttachNoteToWhiteboardInput{
+		NoteID:      richNote.ID,
+		X:           &xVal,
+		Y:           &yVal,
+		DisplayMode: "compact",
+	}); err != nil {
+		t.Fatalf("attach note to whiteboard: %v", err)
+	}
+
+	st := state.New(state.Deps{
+		DataDir:     dir,
+		NoteOps:     ops,
+		BlobService: blobSvc,
+		Broker:      broker,
+		Settings:    settings,
+	})
+	_ = st.UpdatePrefs(func(p *state.UIPrefs) {
+		p.OnboardingCompleted = true
+		p.ThemeMode = contracts.ThemeLight
+	})
+	if err := st.Refresh(ctx); err != nil {
+		t.Fatalf("st.Refresh: %v", err)
+	}
+
+	app := NewApp(st)
+	cleanup := func() {
+		app.Close()
+		st.Close()
+		_ = dbStore.Close()
+	}
+
+	return &shellFixture{
+		app:            app,
+		st:             st,
+		ops:            ops,
+		blobSvc:        blobSvc,
+		settings:       settings,
+		rootFolderID:   rootFolder.ID,
+		subFolderID:    subFolder.ID,
+		richNoteID:     richNote.ID,
+		otherNoteID:    otherNote.ID,
+		backlinkSrcID:  backlinkSrc.ID,
+		standaloneWBID: standaloneWB.ID,
+		embeddedWBID:   embeddedWB.ID,
+		cleanup:        cleanup,
+	}
+}
+
+// --- 1. P0 Stability Test: Blank-Paper Click -> Typing -> Autosave -> SSE Guard -> Slash Menu Click ---
+
+func TestEditorSlashMenuAutosaveAndFocusStability(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+
+	// Start real in-process event broker loop so every ops.UpdateNote delivers ChangeEvent -> App.onWorkspaceChangeEvent!
+	fx.st.Start(context.Background())
+
+	fx.app.CreateNoteAndOpen(nil)
+	noteID := fx.app.CurrentTarget().ID
+	if noteID == "" {
+		t.Fatal("expected active note ID after CreateNoteAndOpen")
+	}
+
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+	tt.Frame()
+
+	// 1. Click blank paper surface below the first empty paragraph -> must focus body paragraph!
+	tt.ClickAt(780, 540)
+	tt.Frame()
+	tt.Frame()
+
+	tt.Type("hello")
+	tt.Frame()
+
+	gotJSON := string(fx.app.noteEditor.GetDocumentJSON())
+	if !strings.Contains(gotJSON, "hello") {
+		t.Fatalf("expected blank-paper click to focus body paragraph and accept 'hello', got JSON: %s", gotJSON)
+	}
+
+	// 2. Wait >700ms debounced autosave -> persists to SQLite WAL -> noteExtVer MUST remain 0!
+	time.Sleep(720 * time.Millisecond)
+	waitUntil(t, 2*time.Second, "first autosave to persist 'hello'", func() bool {
+		fx.app.mu.Lock()
+		idle := !fx.app.noteDirty && !fx.app.noteSaving && fx.app.noteSavingCount == 0
+		fx.app.mu.Unlock()
+		if !idle {
+			return false
+		}
+		detail, err := fx.ops.GetNote(context.Background(), noteID)
+		return err == nil && detail != nil && strings.Contains(string(detail.ContentJSON), "hello")
+	})
+	time.Sleep(60 * time.Millisecond)
+	tt.Frame()
+	tt.Frame()
+
+	if fx.app.noteExtVer != 0 {
+		t.Fatalf("expected autosave NOT to self-trigger external reload, but noteExtVer=%d", fx.app.noteExtVer)
+	}
+
+	// Continue typing WITHOUT clicking again -> focus must remain intact!
+	tt.Type(" world")
+	tt.Frame()
+
+	gotJSON = string(fx.app.noteEditor.GetDocumentJSON())
+	if !strings.Contains(gotJSON, "hello world") {
+		t.Fatalf("expected uninterrupted typing after autosave to yield 'hello world', got JSON: %s", gotJSON)
+	}
+
+	// 3. Type " /" to open Notion slash menu and REAL-CLICK "一级标题" -> zero panic & converts to H1!
+	tt.Type(" /")
+	tt.Frame()
+	if !tt.HasText("一级标题") {
+		t.Fatalf("expected SlashMenu to open and render '一级标题' (texts=%v)", tt.Texts())
+	}
+	if err := tt.Click("一级标题"); err != nil {
+		t.Fatalf("Click SlashMenu '一级标题' failed: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+
+	tt.Type("核心标题")
+	tt.Frame()
+
+	gotJSON = string(fx.app.noteEditor.GetDocumentJSON())
+	if !strings.Contains(gotJSON, `"type":"heading"`) || !strings.Contains(gotJSON, `"level":1`) {
+		t.Fatalf("expected block to convert to H1 heading after clicking '一级标题', got JSON: %s", gotJSON)
+	}
+	if !strings.Contains(gotJSON, "hello world") || !strings.Contains(gotJSON, "核心标题") {
+		t.Fatalf("expected H1 heading to keep existing + newly typed text, got JSON: %s", gotJSON)
+	}
+
+	// Press Enter -> insert "/双栏" -> click "双栏布局" -> type inside left column.
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	tt.Type("/双栏")
+	tt.Frame()
+	if !tt.HasText("双栏布局") {
+		t.Fatalf("expected filtered SlashMenu to show '双栏布局' (texts=%v)", tt.Texts())
+	}
+	if err := tt.Click("双栏布局"); err != nil {
+		t.Fatalf("Click SlashMenu '双栏布局' failed: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+
+	tt.Type("左栏正文")
+	tt.Frame()
+	gotJSON = string(fx.app.noteEditor.GetDocumentJSON())
+	if !strings.Contains(gotJSON, `"type":"columnList"`) || !strings.Contains(gotJSON, "左栏正文") {
+		t.Fatalf("expected columnList with '左栏正文', got JSON: %s", gotJSON)
+	}
+
+	// Wait for autosave to settle and confirm noteExtVer is still 0.
+	time.Sleep(720 * time.Millisecond)
+	waitUntil(t, 2*time.Second, "final autosave to persist heading and columnList", func() bool {
+		fx.app.mu.Lock()
+		idle := !fx.app.noteDirty && !fx.app.noteSaving && fx.app.noteSavingCount == 0
+		fx.app.mu.Unlock()
+		if !idle {
+			return false
+		}
+		detail, err := fx.ops.GetNote(context.Background(), noteID)
+		if err != nil || detail == nil {
+			return false
+		}
+		s := string(detail.ContentJSON)
+		return strings.Contains(s, `"type":"heading"`) && strings.Contains(s, `"type":"columnList"`)
+	})
+	time.Sleep(60 * time.Millisecond)
+	tt.Frame()
+	if fx.app.noteExtVer != 0 {
+		t.Fatalf("expected zero self-triggered reloads across editing session, got noteExtVer=%d", fx.app.noteExtVer)
+	}
+
+	// 4. Genuine external CLI/MCP edit MUST still reload seamlessly into active editor!
+	extTitle := "外部 CLI 更新标题"
+	extContent := "这是来自 MCP/CLI 的外部更新内容。"
+	if _, err := fx.ops.UpdateNote(context.Background(), noteID, noteops.UpdateNoteInput{
+		Title:   &extTitle,
+		Content: &extContent,
+	}); err != nil {
+		t.Fatalf("external ops.UpdateNote failed: %v", err)
+	}
+	waitUntil(t, 2*time.Second, "external UpdateNote to reload active editor", func() bool {
+		tt.Frame()
+		return fx.app.noteExtVer > 0 && strings.Contains(string(fx.app.noteEditor.GetDocumentJSON()), "外部更新内容")
+	})
+	if fx.app.noteTitle != extTitle {
+		t.Fatalf("expected app.noteTitle to reload to %q, got %q", extTitle, fx.app.noteTitle)
+	}
+}
+
+func TestFlushActiveNoteDoesNotSelfTriggerReload(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+	fx.st.Start(context.Background())
+
+	fx.app.CreateNoteAndOpen(nil)
+	noteID := fx.app.CurrentTarget().ID
+
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+
+	doc := map[string]any{
+		"type": "doc",
+		"content": []any{
+			map[string]any{
+				"type":    "paragraph",
+				"content": []any{map[string]any{"type": "text", "text": "flush safety payload"}},
+			},
+		},
+	}
+	raw, _ := json.Marshal(doc)
+	fx.app.scheduleNoteSave(noteID, "手动刷新标题 ", raw)
+	fx.app.flushActiveNote()
+
+	time.Sleep(80 * time.Millisecond)
+	tt.Frame()
+	tt.Frame()
+
+	if fx.app.noteExtVer != 0 {
+		t.Fatalf("expected flushActiveNote NOT to self-trigger reload, got noteExtVer=%d", fx.app.noteExtVer)
+	}
+	detail, err := fx.ops.GetNote(context.Background(), noteID)
+	if err != nil || detail == nil {
+		t.Fatalf("GetNote after flush: %v", err)
+	}
+	if detail.Title != "手动刷新标题" || !strings.Contains(string(detail.ContentJSON), "flush safety payload") {
+		t.Fatalf("expected flushed note in DB, got title=%q json=%s", detail.Title, string(detail.ContentJSON))
+	}
+}
+
+// --- 2. Sidebar Toggle, Unified Whiteboard Open, Light & Dark Renders ---
+
+func TestSidebarToggleUnifiedWhiteboardAndDarkMode(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	// Expand root folder in sidebar so nested notes and standalone whiteboards appear together.
+	fx.app.folderOpen[fx.rootFolderID] = true
+	tt.Frame()
+	tt.Frame()
+
+	if !tt.HasText("主页") || !tt.HasText("我的文档") || !tt.HasText("设置") {
+		t.Fatalf("expected Quiet.md sidebar rows (主页, 我的文档, 设置), texts=%v", tt.Texts())
+	}
+	if !tt.HasText("系统架构白板") || !tt.HasText("GPU 渲染引擎说明") {
+		t.Fatalf("expected unified folder tree with both whiteboard and note, texts=%v", tt.Texts())
+	}
+
+	// Open unified whiteboard directly from sidebar!
+	if err := tt.Click("系统架构白板"); err != nil {
+		t.Fatalf("Click whiteboard in sidebar failed: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if fx.app.CurrentRoute() != RouteWhiteboard || fx.app.CurrentTarget().ID != fx.standaloneWBID {
+		t.Fatalf("expected RouteWhiteboard(%s), got route=%v target=%+v", fx.standaloneWBID, fx.app.CurrentRoute(), fx.app.CurrentTarget())
+	}
+
+	// Toggle sidebar via ⌘\
+	tt.Key(ui.Cmd, ui.KeyBackslash)
+	tt.Frame()
+	if !fx.st.Prefs().SidebarCollapsed {
+		t.Fatal("expected Cmd+\\ to collapse sidebar")
+	}
+	tt.Key(ui.Cmd, ui.KeyBackslash)
+	tt.Frame()
+	if fx.st.Prefs().SidebarCollapsed {
+		t.Fatal("expected second Cmd+\\ to expand sidebar")
+	}
+
+	// Toggle Dark Mode via ⌃⌘D and render cleanly in Dark mode
+	tt.Key(ui.Ctrl|ui.Cmd, ui.KeyD)
+	tt.Frame()
+	if !theme.Dark() {
+		t.Fatal("expected Ctrl+Cmd+D to switch into Dark mode")
+	}
+	tt.Frame()
+
+	// Switch back to Light mode cleanly
+	tt.Key(ui.Ctrl|ui.Cmd, ui.KeyD)
+	tt.Frame()
+	if theme.Dark() {
+		t.Fatal("expected second Ctrl+Cmd+D to return to Light mode")
+	}
+}
+
+// --- 3. ⌘K / ⌘J Command & Search Palette + Esc Layered Dismiss ---
+
+func TestCommandSearchAndEscLayeredDismiss(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+
+	// 1. Open Search via ⌘K
+	tt.Key(ui.Cmd, ui.KeyK)
+	tt.Frame()
+	if !fx.app.CommandSearchOpen() {
+		t.Fatal("expected Cmd+K to open search dialog")
+	}
+
+	// Query matching a note, heading, folder, and whiteboard
+	fx.app.searchQuery = "核心设计"
+	tt.Frame()
+	if !tt.HasText("核心设计概览") {
+		t.Fatalf("expected heading match '核心设计概览' in search dialog, texts=%v", tt.Texts())
+	}
+
+	fx.app.searchQuery = "架构"
+	tt.Frame()
+	if !tt.HasText("系统架构白板") || !tt.HasText("架构设计") {
+		t.Fatalf("expected unified whiteboard + folder hits for '架构', texts=%v", tt.Texts())
+	}
+
+	// Esc dismisses dialog
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if fx.app.CommandSearchOpen() {
+		t.Fatal("expected Esc to dismiss search dialog")
+	}
+
+	// 2. Open Search via ⌘J as well
+	tt.Key(ui.Cmd, ui.KeyJ)
+	tt.Frame()
+	if !fx.app.CommandSearchOpen() {
+		t.Fatal("expected Cmd+J to open search dialog")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+
+	// 3. Verify layered Esc order: front Toaster -> open menu -> dialog -> Settings return!
+	fx.app.OpenSettings()
+	tt.Frame()
+	if !fx.app.SettingsOpen() {
+		t.Fatal("expected RouteSettings to be active")
+	}
+	fx.app.ToastInfo("测试提示")
+	tt.Frame()
+	if fx.app.Toaster().Count() == 0 {
+		t.Fatal("expected active toast")
+	}
+
+	// First Esc dismisses front toast while remaining in Settings!
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if !fx.app.SettingsOpen() {
+		t.Fatal("expected first Esc to dismiss front toast BEFORE leaving Settings")
+	}
+
+	// Second Esc returns from Settings to workspace!
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if fx.app.SettingsOpen() {
+		t.Fatal("expected second Esc to leave Settings and return to workspace")
+	}
+}
+
+// --- 4. Backlinks & Outlinks Card ---
+
+func TestBacklinksAndOutlinksCard(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+
+	fx.app.OpenNote(fx.richNoteID)
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+	tt.Frame()
+
+	// richNote has 2 incoming references (周会讨论记录 + 系统架构白板) and 1 outgoing reference (GPU 渲染引擎说明).
+	if !tt.HasText("反向引用 (2)") || !tt.HasText("本文引用 (1)") {
+		t.Fatalf("expected backlinks card tabs '反向引用 (2)' and '本文引用 (1)', texts=%v", tt.Texts())
+	}
+	if !tt.HasText("周会讨论记录") || !tt.HasText("系统架构白板") || !tt.HasText("白板") {
+		t.Fatalf("expected incoming note and whiteboard with '白板' badge, texts=%v", tt.Texts())
+	}
+
+	// Switch to 本文引用 (1)
+	if err := tt.Click("本文引用 (1)"); err != nil {
+		t.Fatalf("click 本文引用 tab failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("GPU 渲染引擎说明") {
+		t.Fatalf("expected outgoing link 'GPU 渲染引擎说明', texts=%v", tt.Texts())
+	}
+
+	// Collapse backlinks card -> shows minimal centered restore pill
+	if err := tt.Click("收起引用面板"); err != nil {
+		t.Fatalf("click collapse backlinks button failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("反向引用 (2) · 本文引用 (1)") {
+		t.Fatalf("expected collapsed restore pill, texts=%v", tt.Texts())
+	}
+
+	// Expand again
+	if err := tt.Click("展开引用面板"); err != nil {
+		t.Fatalf("click restore pill failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("GPU 渲染引擎说明") {
+		t.Fatalf("expected expanded outlinks list after restoring pill, texts=%v", tt.Texts())
+	}
+}
+
+// --- 5. DocMenu, PageWidth, DocInfo, History Slide-Over Drawer, Delete+Undo ---
+
+func TestDocMenuDocInfoAndHistoryDrawer(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+
+	fx.app.OpenNote(fx.richNoteID)
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+	tt.Frame()
+
+	// Open docmenu via topbar "…" button
+	if err := tt.Click("更多操作"); err != nil {
+		t.Fatalf("click topbar 更多操作 failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("页面宽度") || !tt.HasText("版本历史") || !tt.HasText("文档信息") || !tt.HasText("移入回收站") {
+		t.Fatalf("expected docmenu items, texts=%v", tt.Texts())
+	}
+
+	// Open Page Width submenu and select "较宽"
+	if err := tt.Click("页面宽度"); err != nil {
+		t.Fatalf("click 页面宽度 failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("较宽") || !tt.HasText("全宽") {
+		t.Fatalf("expected Page Width submenu cards, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("较宽"); err != nil {
+		t.Fatalf("click 较宽 failed: %v", err)
+	}
+	tt.Frame()
+	if fx.st.Prefs().PageWidth != state.PageWidthWide {
+		t.Fatalf("expected PageWidth=wide, got %q", fx.st.Prefs().PageWidth)
+	}
+
+	// Open 文档信息 dialog from docmenu
+	if err := tt.Click("文档信息"); err != nil {
+		t.Fatalf("click 文档信息 failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("总字数") || !tt.HasText("总字符数") || !tt.HasText("存储大小") {
+		t.Fatalf("expected DocInfo stats dialog, texts=%v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+
+	// Open 版本历史 right-docked drawer
+	fx.app.OpenHistory(fx.richNoteID)
+	tt.Frame()
+	tt.Frame()
+	if !fx.app.HistoryOpen() {
+		t.Fatal("expected History drawer to be open")
+	}
+	if !tt.HasText("版本历史") || !tt.HasText("恢复此版本") || !tt.HasText("返回当前") {
+		t.Fatalf("expected history drawer + in-place preview banner, texts=%v", tt.Texts())
+	}
+
+	// Restore selected historical version (reverts title back to pre-revision title!)
+	if err := tt.Click("恢复此版本"); err != nil {
+		t.Fatalf("click 恢复此版本 failed: %v", err)
+	}
+	tt.Frame()
+	if fx.app.HistoryOpen() {
+		t.Fatal("expected history drawer to close after restore")
+	}
+	if fx.app.noteTitle != "Quiet.md 原生桌面总纲" {
+		t.Fatalf("expected restored title 'Quiet.md 原生桌面总纲', got %q", fx.app.noteTitle)
+	}
+
+	// Test CopyNoteMarkdown and ExportNoteMarkdown
+	var exportedName string
+	var exportedBytes []byte
+	fx.app.SetSaveFileFunc(func(defaultName string, data []byte, _ string, _ []string) (string, error) {
+		exportedName = defaultName
+		exportedBytes = append([]byte(nil), data...)
+		return "/tmp/" + defaultName, nil
+	})
+	fx.app.ExportNoteMarkdown(fx.richNoteID)
+	if !strings.HasSuffix(exportedName, ".md") || len(exportedBytes) == 0 {
+		t.Fatalf("expected markdown export, got name=%q len=%d", exportedName, len(exportedBytes))
+	}
+
+	// Test soft delete + undo restore
+	fx.app.DeleteNoteToTrash(fx.otherNoteID)
+	tt.Frame()
+	if _, ok := fx.st.FindNote(fx.otherNoteID); ok {
+		t.Fatal("expected deleted note to be removed from active notes")
+	}
+	fx.app.RestoreNote(fx.otherNoteID)
+	if _, ok := fx.st.FindNote(fx.otherNoteID); !ok {
+		t.Fatal("expected RestoreNote to bring note back to active notes")
+	}
+}
+
+// --- 6. Floating Quick Note Window ---
+
+func TestQuickNoteViewSavesAndCloses(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+
+	closed := false
+	fx.app.SetQuickNoteCloser(func() { closed = true })
+
+	tt := ui.NewTesterWith(fx.app.QuickNoteView, 640, 560, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+
+	if !tt.HasText("Quick Note") || !tt.HasText("保存并关闭") {
+		t.Fatalf("expected QuickNoteView chrome, texts=%v", tt.Texts())
+	}
+
+	fx.app.qnTitle = "随手记灵感"
+	fx.app.qnBody = "记录一条 **Markdown** 想法。"
+	fx.app.qnTagDraft = "灵感, 随手记"
+	tt.Frame()
+
+	// Commit tags via "添加" button so design.Badge renders them.
+	if err := tt.Click("添加"); err != nil {
+		t.Fatalf("click Quick Note 添加 tag failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("#灵感") || !tt.HasText("#随手记") {
+		t.Fatalf("expected Quick Note tag badges '#灵感' and '#随手记', texts=%v", tt.Texts())
+	}
+
+	// Render in dark mode too to verify zero panics
+	fx.app.SetThemeMode(contracts.ThemeDark)
+	tt.Frame()
+
+	if err := tt.Click("保存并关闭"); err != nil {
+		t.Fatalf("click Quick Note 保存并关闭 failed: %v", err)
+	}
+	tt.Frame()
+
+	if !closed {
+		t.Fatal("expected QuickNoteCloser to fire after saving")
+	}
+
+	res, err := fx.ops.SearchDetailed(context.Background(), "随手记灵感", 5)
+	if err != nil || res == nil || len(res.Results) == 0 {
+		t.Fatalf("expected saved Quick Note in SQLite, err=%v res=%+v", err, res)
+	}
+	saved, err := fx.ops.GetNote(context.Background(), res.Results[0].ID)
+	if err != nil || saved == nil {
+		t.Fatalf("GetNote saved quick note: %v", err)
+	}
+	if len(saved.Tags) != 2 {
+		t.Fatalf("expected 2 parsed tags on saved Quick Note, got %v", saved.Tags)
+	}
+}
+
+// --- 7. Onboarding Hook & Replay ---
+
+func TestOnboardingHookAndReplay(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbStore, err := sqlite.Open(ctx, filepath.Join(dir, "mote.db"))
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	defer dbStore.Close()
+	broker := events.NewBroker()
+	ops := noteops.NewService(dbStore, broker)
+	st := state.New(state.Deps{DataDir: dir, NoteOps: ops, Broker: broker})
+	defer st.Close()
+	_ = st.Refresh(ctx)
+
+	app := NewApp(st)
+	defer app.Close()
+
+	tt := ui.NewTesterWith(app.MainView, 1280, 840, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+
+	if !app.shouldShowOnboarding() || !tt.HasText("欢迎使用 Mote") {
+		t.Fatalf("expected fresh empty workspace to show onboarding, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("开始使用"); err != nil {
+		t.Fatalf("click 开始使用 failed: %v", err)
+	}
+	tt.Frame()
+	if app.shouldShowOnboarding() || !st.Prefs().OnboardingCompleted {
+		t.Fatal("expected onboarding to complete and persist OnboardingCompleted=true")
+	}
+
+	// ReplayOnboarding triggers onboarding again
+	app.ReplayOnboarding()
+	tt.Frame()
+	if !app.shouldShowOnboarding() || !tt.HasText("欢迎使用 Mote") {
+		t.Fatal("expected ReplayOnboarding to display onboarding view")
+	}
+}

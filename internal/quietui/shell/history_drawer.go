@@ -1,0 +1,328 @@
+package shell
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/Lynrando/Mote/internal/design"
+	"github.com/Lynrando/Mote/internal/quietui/state"
+	"github.com/Lynrando/Mote/internal/theme"
+)
+
+// OpenHistory opens the right-docked 320pt Version History slide-over drawer for noteID.
+func (a *App) OpenHistory(noteID string) {
+	ops := a.st.NoteOps()
+	if ops == nil || strings.TrimSpace(noteID) == "" {
+		return
+	}
+	if a.activeNoteID == noteID {
+		a.flushActiveNote()
+	}
+	revs, err := ops.ListNoteRevisions(context.Background(), noteID)
+	if err != nil {
+		a.ToastError("加载版本历史失败", err.Error())
+		return
+	}
+	a.closeAllMenus()
+	a.historyOpen = true
+	a.historyNoteID = noteID
+	a.historyList = revs
+	a.historySelectedID = ""
+	a.historyDetail = nil
+	if len(revs) > 0 {
+		a.selectHistoryRevision(noteID, revs[0].ID)
+	}
+	a.st.Invalidate()
+}
+
+// HistoryOpen reports whether the Version History slide-over drawer is currently open.
+func (a *App) HistoryOpen() bool { return a.historyOpen }
+
+func (a *App) closeHistory() {
+	if !a.historyOpen {
+		return
+	}
+	a.historyOpen = false
+	a.historyNoteID = ""
+	a.historyList = nil
+	a.historySelectedID = ""
+	a.historyDetail = nil
+	a.st.Invalidate()
+}
+
+func (a *App) exitHistoryPreview() {
+	a.historySelectedID = ""
+	a.historyDetail = nil
+	a.st.Invalidate()
+}
+
+func (a *App) selectHistoryRevision(noteID, revID string) {
+	ops := a.st.NoteOps()
+	if ops == nil || noteID == "" || revID == "" {
+		return
+	}
+	detail, err := ops.GetNoteRevision(context.Background(), noteID, revID)
+	if err != nil {
+		a.ToastError("读取历史快照失败", err.Error())
+		return
+	}
+	a.historySelectedID = revID
+	a.historyDetail = detail
+	a.historyPreviewVer++
+	a.st.Invalidate()
+}
+
+func (a *App) restoreSelectedHistoryRevision() {
+	ops := a.st.NoteOps()
+	if ops == nil || a.historyNoteID == "" || a.historySelectedID == "" {
+		return
+	}
+	restored, err := ops.RestoreNoteRevision(context.Background(), a.historyNoteID, a.historySelectedID)
+	if err != nil {
+		a.ToastError("恢复历史版本失败", err.Error())
+		return
+	}
+	a.closeHistory()
+	if a.activeNoteID == restored.ID {
+		a.loadNoteDetailIntoEditor(restored)
+		a.noteExtVer++
+	}
+	_ = a.st.Refresh(context.Background())
+	a.ToastSuccess("已恢复历史版本", "恢复前的版本已自动保存为「恢复前备份」。")
+}
+
+func revisionReasonLabel(reason string) string {
+	switch strings.ToLower(strings.TrimSpace(reason)) {
+	case "before_restore":
+		return "恢复前备份"
+	case "manual":
+		return "手动快照"
+	default:
+		return "自动快照"
+	}
+}
+
+// renderHistoryPreviewBanner renders the in-place read-only mode bar at the top of NoteView
+// while a historical snapshot is being previewed.
+func (a *App) renderHistoryPreviewBanner(c *ui.Context) {
+	if !a.historyOpen || a.historyDetail == nil {
+		return
+	}
+	when := formatDateTime(a.historyDetail.CreatedAt)
+	label := fmt.Sprintf("正在预览 %s 的历史快照（只读）", when)
+
+	ui.Row(c).Key("history-preview-banner").
+		FillWidth().
+		Height(HistoryBannerH).
+		Padding(0, HistoryDrawerW+20, 0, 16).
+		Gap(10).
+		AlignItems(ui.Center).
+		Background(design.ColorMuted()).
+		BorderWidth(0, 0, 1, 0).
+		BorderColor(design.ColorBorder()).
+		Shrink(0).
+		Children(func() {
+			design.Icon(c, "restore", 15, design.ColorMutedForeground())
+			ui.Text(c, label).
+				SingleLine().
+				Grow(1).
+				MinWidth(0).
+				Font(theme.UIFamily()).
+				FontSize(design.TextXS).
+				FontWeight(500).
+				TextColor(design.ColorForeground())
+
+			design.OutlineButton("history-banner-back").
+				Size(design.ButtonSm).
+				Label("返回当前").
+				OnClick(func() { a.exitHistoryPreview() }).
+				Render(c)
+
+			design.PrimaryButton("history-banner-restore").
+				Size(design.ButtonSm).
+				Label("恢复此版本").
+				OnClick(func() { a.restoreSelectedHistoryRevision() }).
+				Render(c)
+		})
+}
+
+// renderHistoryDrawer renders Quiet.md's right-docked 320pt floating Version History panel
+// grouping snapshots by day with in-place preview and one-click restore.
+func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
+	if !a.historyOpen {
+		return
+	}
+	now := time.Now()
+
+	ui.Overlay(c, func() {
+		drawer := design.NewPopover("history-drawer").
+			Width(HistoryDrawerW).
+			Render(c, func(c *ui.Context) {
+				// Header
+				ui.Row(c).Key("history-hdr").
+					FillWidth().
+					Padding(14, 12, 10, 14).
+					AlignItems(ui.Center).
+					Justify(ui.SpaceBetween).
+					BorderWidth(0, 0, 1, 0).
+					BorderColor(design.ColorBorder()).
+					Shrink(0).
+					Children(func() {
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, "版本历史").
+								SingleLine().
+								Font(theme.UIFamily()).
+								FontSize(15).
+								FontWeight(600).
+								TextColor(design.ColorForeground())
+							if len(a.historyList) > 0 {
+								design.NewBadge(fmt.Sprintf("%d", len(a.historyList))).Render(c)
+							}
+						})
+						design.GhostButton("history-close").
+							Size(design.ButtonXs).
+							Icon("x").
+							Tooltip("关闭版本历史 (Esc)").
+							OnClick(func() { a.closeHistory() }).
+							Render(c).
+							Label("关闭版本历史")
+					})
+
+				// Snapshot timeline grouped by day
+				if len(a.historyList) == 0 {
+					ui.Column(c).Key("history-empty").
+						FillWidth().
+						Grow(1).
+						Center().
+						Padding(24).
+						Gap(8).
+						Children(func() {
+							design.Icon(c, "restore", 26, design.ColorMutedForeground())
+							ui.Text(c, "还没有历史版本").
+								Font(theme.UIFamily()).
+								FontSize(design.TextSM).
+								FontWeight(500).
+								TextColor(design.ColorForeground())
+							ui.Text(c, "编辑文档时系统会自动定时保存快照，可随时在此预览并一键恢复。").
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								FixedLineHeight(18).
+								TextColor(design.ColorMutedForeground())
+						})
+				} else {
+					sc := ui.Scroll(c).Key("history-list").Grow(1).Shrink(1).MinHeight(0).FillWidth()
+					design.ApplyScrollbar(sc, 0)
+					sc.Children(func() {
+						ui.Column(c).FillWidth().Padding(6, 6, 12, 6).Gap(2).Children(func() {
+							lastDay := ""
+							for _, rev := range a.historyList {
+								r := rev
+								dk := formatDayKey(r.CreatedAt)
+								if dk != lastDay {
+									lastDay = dk
+									ui.Text(c, formatDayLabel(r.CreatedAt, now)).
+										SingleLine().
+										Padding(8, 8, 4, 8).
+										Font(theme.UIFamily()).
+										FontSize(design.TextXS).
+										FontWeight(500).
+										TextColor(design.ColorMutedForeground())
+								}
+
+								selected := r.ID == a.historySelectedID
+								row := ui.ButtonBase(c.Key("hist-row-"+r.ID)).
+									Label(formatDateTime(r.CreatedAt)).
+									FillWidth().
+									Padding(8, 10).
+									Radius(design.G.MenuRowR).
+									Column().
+									Gap(4).
+									AlignItems(ui.Stretch).
+									FocusRing(false).
+									Cursor(ui.CursorPointer).
+									OnClick(func() {
+										if !selected {
+											a.selectHistoryRevision(a.historyNoteID, r.ID)
+										}
+									})
+								if selected {
+									row.Background(design.ColorAccent())
+								} else if row.Hovered() {
+									row.Background(design.ColorAccentHover())
+								}
+
+								row.Children(func() {
+									ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).Children(func() {
+										weight := 400
+										if selected {
+											weight = 600
+										}
+										ui.Text(c, formatHHMM(r.CreatedAt)).
+											SingleLine().
+											Font(theme.UIFamily()).
+											FontSize(design.TextSM).
+											FontWeight(weight).
+											TextColor(design.ColorForeground())
+										design.NewBadge(revisionReasonLabel(r.Reason)).Render(c)
+									})
+									ui.Text(c, noteDisplayTitle(r.Title, r.Excerpt)).
+										SingleLine().
+										Font(theme.UIFamily()).
+										FontSize(design.TextXS).
+										TextColor(design.ColorForeground())
+									if ex := strings.TrimSpace(r.Excerpt); ex != "" {
+										ui.Text(c, truncateRunes(ex, 40)).
+											SingleLine().
+											Font(theme.UIFamily()).
+											FontSize(design.TextXS).
+											TextColor(design.ColorMutedForeground())
+									}
+								})
+							}
+						})
+					})
+				}
+
+				// Footer bar: Return to current + one-click Restore
+				ui.Row(c).Key("history-footer").
+					FillWidth().
+					Padding(10, 12).
+					Gap(8).
+					AlignItems(ui.Center).
+					Justify(ui.End).
+					BorderWidth(1, 0, 0, 0).
+					BorderColor(design.ColorBorder()).
+					Shrink(0).
+					Children(func() {
+						if a.historyDetail != nil {
+							design.OutlineButton("history-ft-back").
+								Size(design.ButtonSm).
+								Label("返回当前").
+								OnClick(func() { a.exitHistoryPreview() }).
+								Render(c)
+							design.PrimaryButton("history-ft-restore").
+								Size(design.ButtonSm).
+								Label("恢复此版本").
+								OnClick(func() { a.restoreSelectedHistoryRevision() }).
+								Render(c)
+						} else {
+							design.OutlineButton("history-ft-close").
+								Size(design.ButtonSm).
+								Label("关闭").
+								OnClick(func() { a.closeHistory() }).
+								Render(c)
+						}
+					})
+			})
+
+		drawer.Absolute().
+			Top(HeaderH + 8).
+			Right(8).
+			Bottom(8).
+			Clip()
+	})
+}
