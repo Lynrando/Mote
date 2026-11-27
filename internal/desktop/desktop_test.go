@@ -15,7 +15,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/desktop"
-	"github.com/Lynrando/Mote/internal/nativeui/state"
+	"github.com/Lynrando/Mote/internal/quietui/state"
+	"github.com/Lynrando/Mote/internal/theme"
 )
 
 func TestNativeWindowOptionsZeroWebView(t *testing.T) {
@@ -38,6 +39,9 @@ func TestNativeWindowOptionsZeroWebView(t *testing.T) {
 	if mainOpts.Vibrancy != mygo.VibrancySidebar {
 		t.Errorf("Vibrancy = %q, want %q", mainOpts.Vibrancy, mygo.VibrancySidebar)
 	}
+	if mainOpts.BackgroundColor != "light-dark(#eff0f1, #1c1c1c)" {
+		t.Errorf("BackgroundColor = %q, want %q", mainOpts.BackgroundColor, "light-dark(#eff0f1, #1c1c1c)")
+	}
 	if mainOpts.Width != 1240 || mainOpts.Height != 820 || mainOpts.StateKey != "main" {
 		t.Errorf("unexpected main window geometry/state: %+v", mainOpts)
 	}
@@ -55,9 +59,60 @@ func TestNativeWindowOptionsZeroWebView(t *testing.T) {
 	if !quickOpts.AlwaysOnTop || quickOpts.TitleBarStyle != mygo.TitleBarHidden {
 		t.Errorf("unexpected quick note window options: %+v", quickOpts)
 	}
+	if quickOpts.Vibrancy != mygo.VibrancySidebar {
+		t.Errorf("quick Vibrancy = %q, want %q", quickOpts.Vibrancy, mygo.VibrancySidebar)
+	}
+	if quickOpts.BackgroundColor != "light-dark(#ffffff, #1c1c1c)" {
+		t.Errorf("quick BackgroundColor = %q, want %q", quickOpts.BackgroundColor, "light-dark(#ffffff, #1c1c1c)")
+	}
+}
+
+func TestSyncThemeFromPrefs(t *testing.T) {
+	t.Cleanup(func() {
+		theme.SetDark(false)
+		theme.SetOpaqueWindow(false)
+		theme.SetUIFontScale("")
+	})
+
+	prefs := state.DefaultUIPrefs()
+	prefs.ThemeMode = state.ThemeDark
+	prefs.OpaqueWindow = true
+	prefs.UIFontScale = state.UIFontScaleLarge
+	if got := desktop.SyncThemeFromPrefs(prefs, false); got != mygo.ThemeDark {
+		t.Fatalf("ThemeDark source = %q, want %q", got, mygo.ThemeDark)
+	}
+	if !theme.Dark() || !theme.OpaqueWindow() || theme.UIFont() != 15 {
+		t.Fatalf("unexpected theme state after dark/opaque/large sync: dark=%v opaque=%v font=%v", theme.Dark(), theme.OpaqueWindow(), theme.UIFont())
+	}
+
+	prefs.ThemeMode = state.ThemeLight
+	prefs.OpaqueWindow = false
+	prefs.UIFontScale = state.UIFontScaleSmall
+	if got := desktop.SyncThemeFromPrefs(prefs, true); got != mygo.ThemeLight {
+		t.Fatalf("ThemeLight source = %q, want %q", got, mygo.ThemeLight)
+	}
+	if theme.Dark() || theme.OpaqueWindow() || theme.UIFont() != 12 {
+		t.Fatalf("unexpected theme state after light/translucent/small sync: dark=%v opaque=%v font=%v", theme.Dark(), theme.OpaqueWindow(), theme.UIFont())
+	}
+
+	prefs.ThemeMode = state.ThemeSystem
+	prefs.UIFontScale = state.UIFontScaleDefault
+	if got := desktop.SyncThemeFromPrefs(prefs, true); got != mygo.ThemeSystem {
+		t.Fatalf("ThemeSystem source = %q, want %q", got, mygo.ThemeSystem)
+	}
+	if !theme.Dark() || theme.UIFont() != 13 {
+		t.Fatalf("unexpected theme state after system-dark sync: dark=%v font=%v", theme.Dark(), theme.UIFont())
+	}
 }
 
 func TestDefaultNativeViewsRenderWithoutPanic(t *testing.T) {
+	t.Cleanup(func() {
+		theme.SetDark(false)
+		theme.SetOpaqueWindow(false)
+		theme.SetUIFontScale("")
+		theme.SetNativeHeaderSupported(false)
+	})
+
 	app := state.New(state.Deps{DataDir: t.TempDir()})
 	defer app.Close()
 
@@ -65,6 +120,10 @@ func TestDefaultNativeViewsRenderWithoutPanic(t *testing.T) {
 		desktop.RenderDefaultMainView(c, app)
 	}, 1240, 820)
 	ttMain.SetDark(true)
+	_ = app.UpdatePrefs(func(p *state.UIPrefs) {
+		p.OpaqueWindow = true
+	})
+	ttMain.SetDark(false)
 
 	ttQuick := ui.NewTester(func(c *ui.Context) {
 		desktop.RenderDefaultQuickNoteView(c, app, func() {})

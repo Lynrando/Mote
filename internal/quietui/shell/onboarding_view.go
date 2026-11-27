@@ -1013,46 +1013,6 @@ func formatUIModsAndKeyAccelerator(mods ui.Modifiers, keyTok string) string {
 	return strings.Join(parts, "+")
 }
 
-func uiKeyToAcceleratorToken(k ui.Key) (string, bool) {
-	if k >= ui.KeyA && k <= ui.KeyZ {
-		return string(rune('A' + (k - ui.KeyA))), true
-	}
-	if k >= ui.Key0 && k <= ui.Key9 {
-		return string(rune('0' + (k - ui.Key0))), true
-	}
-	if k >= ui.KeyF1 && k <= ui.KeyF12 {
-		return fmt.Sprintf("F%d", int(k-ui.KeyF1)+1), true
-	}
-	switch k {
-	case ui.KeySpace:
-		return "Space", true
-	case ui.KeyMinus:
-		return "-", true
-	case ui.KeyEqual:
-		return "=", true
-	case ui.KeyComma:
-		return ",", true
-	case ui.KeyPeriod:
-		return ".", true
-	case ui.KeySlash:
-		return "/", true
-	case ui.KeySemicolon:
-		return ";", true
-	case ui.KeyQuote:
-		return "'", true
-	case ui.KeyBracketLeft:
-		return "[", true
-	case ui.KeyBracketRight:
-		return "]", true
-	case ui.KeyBackslash:
-		return "\\", true
-	case ui.KeyBackquote:
-		return "`", true
-	default:
-		return "", false
-	}
-}
-
 // formatOnboardingAccelerator formats global accelerator syntax (e.g. "Alt+Space", "CmdOrCtrl+Shift+Q")
 // into Quiet.md's crisp macOS/desktop keycap label (e.g. "⌥ Space", "⌘ ⇧ Q").
 func formatOnboardingAccelerator(acc string) string {
