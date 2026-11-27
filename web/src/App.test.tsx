@@ -2428,4 +2428,62 @@ describe('Mote Quiet.md Desktop App', () => {
     const shortcutsModal = await screen.findByTestId('shortcuts-modal');
     expect(shortcutsModal.textContent).toContain('无限白板');
   });
+
+  it('exits standalone whiteboard when creating a blank note (+ / ⌘N) or instantiating a template, and applies Dark-mode thumbnail contrast classes', async () => {
+    const api = new MockMoteApi();
+    const tpl = await api.createTemplate({
+      name: '周报模板',
+      scope: 'note',
+      title_pattern: '周报 {{date}}',
+      content_json: {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: '本周进展' }] }],
+      },
+    });
+    const wb = await api.createWhiteboard({
+      title: '路线图白板',
+      thumbnail_svg:
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60"><rect width="80" height="40" stroke="#1f2329" fill="#ffffff"/></svg>',
+    });
+
+    render(<App api={api} />);
+
+    // Open whiteboards gallery and verify Dark-mode adaptive filter classes exist on thumbnail img
+    fireEvent.click(await screen.findByTestId('nav-whiteboards'));
+    const card = await screen.findByTestId(`whiteboard-card-${wb.id}`);
+    const thumbImg = card.querySelector('img') as HTMLImageElement;
+    expect(thumbImg).toBeTruthy();
+    expect(thumbImg.className).toContain('dark:invert-[0.88]');
+    expect(thumbImg.className).toContain('dark:hue-rotate-180');
+
+    // Open standalone whiteboard
+    fireEvent.click(within(card).getByLabelText('打开白板 路线图白板'));
+    await screen.findByTestId('whiteboard-workspace-view');
+
+    // 1) Click sidebar "+" new blank note -> exits whiteboard and opens the new note
+    fireEvent.click(screen.getByTestId('sidebar-new-note-btn'));
+    await screen.findByTestId('note-canvas');
+    expect(screen.queryByTestId('whiteboard-workspace-view')).toBeNull();
+
+    // ⌘[ returns back to the whiteboard!
+    fireEvent.keyDown(window, { key: '[', metaKey: true });
+    await screen.findByTestId('whiteboard-workspace-view');
+
+    // 2) Press ⌘N while on whiteboard -> exits whiteboard and opens a blank note
+    fireEvent.keyDown(window, { key: 'n', metaKey: true });
+    await screen.findByTestId('note-canvas');
+    expect(screen.queryByTestId('whiteboard-workspace-view')).toBeNull();
+
+    // ⌘[ returns back to whiteboard again
+    fireEvent.keyDown(window, { key: '[', metaKey: true });
+    await screen.findByTestId('whiteboard-workspace-view');
+
+    // 3) ⌘K -> instantiate template while on whiteboard -> exits whiteboard and opens instantiated note
+    fireEvent.keyDown(window, { key: 'k', metaKey: true });
+    const searchInput = await screen.findByTestId('search-modal-input');
+    fireEvent.change(searchInput, { target: { value: '周报' } });
+    fireEvent.click(await screen.findByTestId(`search-template-note-${tpl.id}`));
+    await screen.findByTestId('note-canvas');
+    expect(screen.queryByTestId('whiteboard-workspace-view')).toBeNull();
+  });
 });

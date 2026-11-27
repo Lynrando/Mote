@@ -615,6 +615,33 @@ export function NoteCanvas({
     [api, pushToast],
   );
 
+  const handleEmbeddedWbSaved = useCallback(
+    (updated: { id: string; title: string; thumbnail_svg: string; element_count: number }) => {
+      setLocalWbPreviews((prev) => {
+        const next = new Map(prev);
+        next.set(updated.id, {
+          id: updated.id,
+          title: updated.title || '未命名白板',
+          thumbnailSvg: updated.thumbnail_svg,
+          elementCount: updated.element_count,
+        });
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleEmbeddedWbOpenNote = useCallback(
+    (targetId: string) => {
+      void flushSave().then(() => onOpenNote(targetId, { heading: null }));
+    },
+    [flushSave, onOpenNote],
+  );
+
+  const handleCloseEmbeddedWb = useCallback(() => {
+    setEmbeddedWbModal(null);
+  }, []);
+
   const handleRevisionRestored = useCallback(
     (restored: NoteDetail) => {
       if (saveTimerRef.current !== null) {
@@ -1561,22 +1588,9 @@ export function NoteCanvas({
           workspace={workspace}
           readOnly={isDeleted}
           onTitleChange={embeddedWbModal.onTitleChange}
-          onSaved={(updated) => {
-            setLocalWbPreviews((prev) => {
-              const next = new Map(prev);
-              next.set(updated.id, {
-                id: updated.id,
-                title: updated.title || '未命名白板',
-                thumbnailSvg: updated.thumbnail_svg,
-                elementCount: updated.element_count,
-              });
-              return next;
-            });
-          }}
-          onOpenNote={(targetId) => {
-            void flushSave().then(() => onOpenNote(targetId, { heading: null }));
-          }}
-          onClose={() => setEmbeddedWbModal(null)}
+          onSaved={handleEmbeddedWbSaved}
+          onOpenNote={handleEmbeddedWbOpenNote}
+          onClose={handleCloseEmbeddedWb}
         />
       )}
     </div>
