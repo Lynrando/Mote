@@ -90,6 +90,7 @@ Notes CLI (targets MOTE_SERVER / --server, default http://127.0.0.1:5230):
   mote append <id-prefix> [text...] [--json]
   mote ls [--inbox] [--folder <path|id>] [--tag <tag>] [--pinned] [--db] [--trash] [--limit 20] [--json]
   mote show <id-prefix> [--json]
+  mote backlinks <id-prefix> [--json]
   mote search <query> [--folder <path|id>] [--tag <tag>] [--limit 20] [--json]
   mote mv <id-prefix> [--inbox | --folder <path|id> | --db]
   mote tag <id-prefix> [--add t1,t2] [--rm t3]

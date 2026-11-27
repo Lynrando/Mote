@@ -49,7 +49,7 @@ func DefaultRunner() *Runner {
 // IsCLISubcommand reports whether cmd is a user-facing note/MCP CLI subcommand.
 func IsCLISubcommand(cmd string) bool {
 	switch cmd {
-	case "add", "append", "ls", "show", "search", "mv", "tag", "pin", "unpin", "rm", "restore", "folder", "template", "export", "mcp":
+	case "add", "append", "ls", "show", "backlinks", "search", "mv", "tag", "pin", "unpin", "rm", "restore", "folder", "template", "export", "mcp":
 		return true
 	default:
 		return false
@@ -125,6 +125,8 @@ func (r *Runner) Run(ctx context.Context, args []string) error {
 		return r.runList(ctx, opts, rest)
 	case "show":
 		return r.runShow(ctx, opts, rest)
+	case "backlinks":
+		return r.runBacklinks(ctx, opts, rest)
 	case "search":
 		return r.runSearch(ctx, opts, rest)
 	case "mv":
@@ -424,7 +426,114 @@ func (r *Runner) runShow(ctx context.Context, opts GlobalOptions, args []string)
 		body = note.PlainText
 	}
 	fmt.Fprintln(r.Out, body)
+	if len(note.Backlinks) > 0 {
+		fmt.Fprintf(r.Out, "\nBacklinks (%d):\n", len(note.Backlinks))
+		for _, b := range note.Backlinks {
+			r.printBacklinkItem(b)
+		}
+	}
 	return nil
+}
+
+func (r *Runner) runBacklinks(ctx context.Context, opts GlobalOptions, args []string) error {
+	fs := flag.NewFlagSet("backlinks", flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+	bindGlobalFlags(fs, &opts)
+
+	if err := parseInterspersed(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: mote backlinks <id-prefix> [--json]")
+	}
+	res, err := r.clientFor(opts).GetBacklinks(ctx, fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	if opts.JSONOut {
+		return r.writeJSON(res)
+	}
+	if len(res.Backlinks) == 0 && len(res.Outlinks) == 0 {
+		fmt.Fprintln(r.Out, "(no backlinks)")
+		return nil
+	}
+	fmt.Fprintf(r.Out, "Backlinks (%d):\n", len(res.Backlinks))
+	if len(res.Backlinks) == 0 {
+		fmt.Fprintln(r.Out, "  (none)")
+	} else {
+		for _, b := range res.Backlinks {
+			r.printBacklinkItem(b)
+		}
+	}
+	if len(res.Outlinks) > 0 {
+		fmt.Fprintf(r.Out, "\nOutlinks (%d):\n", len(res.Outlinks))
+		for _, o := range res.Outlinks {
+			idCol := "--------"
+			if o.NoteID != "" {
+				idCol = shortID(o.NoteID)
+			}
+			title := strings.TrimSpace(o.Title)
+			if title == "" {
+				title = "(untitled)"
+			}
+			var meta []string
+			if o.FolderPath != "" {
+				meta = append(meta, "["+o.FolderPath+"]")
+			}
+			if o.Heading != "" {
+				meta = append(meta, "#"+o.Heading)
+			}
+			if !o.Exists {
+				meta = append(meta, "(missing)")
+			}
+			suffix := ""
+			if len(meta) > 0 {
+				suffix = " " + strings.Join(meta, " ")
+			}
+			fmt.Fprintf(r.Out, "  %s  %s%s\n", idCol, title, suffix)
+		}
+	}
+	return nil
+}
+
+func (r *Runner) printBacklinkItem(b noteops.BacklinkItem) {
+	title := strings.TrimSpace(b.Title)
+	if title == "" {
+		title = firstNonEmptyLine(b.Excerpt)
+	}
+	if title == "" {
+		title = "(untitled)"
+	}
+	if runes := []rune(title); len(runes) > 64 {
+		title = string(runes[:63]) + "…"
+	}
+	var meta []string
+	if b.FolderPath != "" {
+		meta = append(meta, "["+b.FolderPath+"]")
+	}
+	if b.Heading != "" {
+		meta = append(meta, "#"+b.Heading)
+	}
+	suffix := ""
+	if len(meta) > 0 {
+		suffix = " " + strings.Join(meta, " ")
+	}
+	fmt.Fprintf(r.Out, "  %s  %s%s\n", shortID(b.NoteID), title, suffix)
+	if ctx := strings.TrimSpace(b.Context); ctx != "" {
+		if runes := []rune(ctx); len(runes) > 100 {
+			ctx = string(runes[:99]) + "…"
+		}
+		fmt.Fprintf(r.Out, "            %s\n", ctx)
+	}
+}
+
+func firstNonEmptyLine(s string) string {
+	for _, line := range strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n") {
+		if t := strings.TrimSpace(line); t != "" {
+			return t
+		}
+	}
+	return ""
 }
 
 func (r *Runner) runSearch(ctx context.Context, opts GlobalOptions, args []string) error {

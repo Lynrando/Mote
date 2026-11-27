@@ -1,0 +1,448 @@
+package noteops
+
+import (
+	"context"
+	"sort"
+	"strings"
+
+	"github.com/Lynrando/Mote/internal/model"
+	"github.com/Lynrando/Mote/internal/tiptap"
+)
+
+// BacklinkItem represents one incoming reference from another active note.
+type BacklinkItem struct {
+	NoteID     string  `json:"note_id"`
+	Title      string  `json:"title"`
+	Excerpt    string  `json:"excerpt"`
+	FolderID   *string `json:"folder_id"`
+	FolderPath string  `json:"folder_path"`
+	Heading    string  `json:"heading"`
+	Context    string  `json:"context"`
+	UpdatedAt  int64   `json:"updated_at"`
+}
+
+// OutlinkItem represents one outgoing link from a note (resolved or unresolved).
+type OutlinkItem struct {
+	NoteID     string  `json:"note_id"`
+	Title      string  `json:"title"`
+	FolderID   *string `json:"folder_id"`
+	FolderPath string  `json:"folder_path"`
+	Heading    string  `json:"heading"`
+	Exists     bool    `json:"exists"`
+}
+
+// NoteBacklinksResult wraps incoming backlinks and outgoing links for a single note.
+type NoteBacklinksResult struct {
+	Backlinks []BacklinkItem `json:"backlinks"`
+	Outlinks  []OutlinkItem  `json:"outlinks"`
+}
+
+// GetBacklinks returns incoming backlinks (from active notes only) and outgoing links
+// for the note identified by exact UUID or unique short prefix.
+func (s *Service) GetBacklinks(ctx context.Context, idOrPrefix string) (*NoteBacklinksResult, error) {
+	ws, err := s.loadWorkspace(ctx)
+	if err != nil {
+		return nil, err
+	}
+	note, err := ws.resolveNoteRef(idOrPrefix)
+	if err != nil {
+		return nil, err
+	}
+	return s.buildNoteLinksResult(ctx, ws, *note)
+}
+
+func (s *Service) buildNoteDetailWithLinks(ctx context.Context, ws *workspaceSnapshot, n model.Note) (*NoteDetail, error) {
+	detail := ws.buildNoteDetail(n)
+	linksRes, err := s.buildNoteLinksResult(ctx, ws, n)
+	if err != nil {
+		return nil, err
+	}
+	detail.Backlinks = linksRes.Backlinks
+	detail.Outlinks = linksRes.Outlinks
+	return detail, nil
+}
+
+func (s *Service) buildNoteLinksResult(ctx context.Context, ws *workspaceSnapshot, n model.Note) (*NoteBacklinksResult, error) {
+	rawBacklinks, err := s.store.ListBacklinks(ctx, n.ID)
+	if err != nil {
+		return nil, err
+	}
+	backlinks := make([]BacklinkItem, 0, len(rawBacklinks))
+	for _, bl := range rawBacklinks {
+		src, ok := ws.noteByID[bl.SourceNoteID]
+		if !ok || src.DeletedAt != nil {
+			continue
+		}
+		effFolder := ws.resolveNoteFolder(src.FolderID)
+		folderPath := ""
+		if src.DatabaseID == nil && effFolder != nil {
+			folderPath = ws.folderPaths[*effFolder]
+		}
+		backlinks = append(backlinks, BacklinkItem{
+			NoteID:     src.ID,
+			Title:      src.Title,
+			Excerpt:    src.Excerpt,
+			FolderID:   effFolder,
+			FolderPath: folderPath,
+			Heading:    bl.Heading,
+			Context:    bl.Context,
+			UpdatedAt:  src.UpdatedAt,
+		})
+	}
+
+	rawOutlinks, err := s.store.ListOutlinks(ctx, n.ID)
+	if err != nil {
+		return nil, err
+	}
+	outlinks := ws.buildOutlinkItems(n, rawOutlinks)
+
+	return &NoteBacklinksResult{
+		Backlinks: backlinks,
+		Outlinks:  outlinks,
+	}, nil
+}
+
+func (ws *workspaceSnapshot) buildOutlinkItems(n model.Note, storedOutlinks []model.NoteLink) []OutlinkItem {
+	extracted := tiptap.ExtractNoteLinks(n.ContentJSON)
+	outlinks := make([]OutlinkItem, 0, max(len(extracted), len(storedOutlinks)))
+
+	type outlinkKey struct {
+		ref     string
+		heading string
+	}
+	seen := make(map[outlinkKey]struct{}, len(extracted)+len(storedOutlinks))
+
+	for _, link := range extracted {
+		if link.TargetID != "" && link.TargetID == n.ID {
+			continue
+		}
+		heading := strings.TrimSpace(link.Heading)
+		if link.TargetID != "" {
+			key := outlinkKey{ref: "id:" + link.TargetID, heading: heading}
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+
+			target, ok := ws.noteByID[link.TargetID]
+			if ok && target.DeletedAt == nil {
+				effFolder := ws.resolveNoteFolder(target.FolderID)
+				folderPath := ""
+				if target.DatabaseID == nil && effFolder != nil {
+					folderPath = ws.folderPaths[*effFolder]
+				}
+				title := strings.TrimSpace(target.Title)
+				if title == "" {
+					title = effectiveNoteTitle(target)
+				}
+				if title == "" {
+					title = link.Label
+				}
+				outlinks = append(outlinks, OutlinkItem{
+					NoteID:     target.ID,
+					Title:      title,
+					FolderID:   effFolder,
+					FolderPath: folderPath,
+					Heading:    heading,
+					Exists:     true,
+				})
+				continue
+			}
+
+			title := link.Label
+			if ok {
+				if eff := effectiveNoteTitle(target); eff != "" {
+					title = eff
+				}
+			}
+			outlinks = append(outlinks, OutlinkItem{
+				NoteID:     link.TargetID,
+				Title:      title,
+				FolderID:   nil,
+				FolderPath: "",
+				Heading:    heading,
+				Exists:     false,
+			})
+			continue
+		}
+
+		// Unresolved wikilink (targetId empty/null)
+		title := link.Label
+		if title == "" {
+			title = link.RawTarget
+		}
+		if title == "" {
+			continue
+		}
+		key := outlinkKey{ref: "raw:" + strings.ToLower(title), heading: heading}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		outlinks = append(outlinks, OutlinkItem{
+			NoteID:     "",
+			Title:      title,
+			FolderID:   nil,
+			FolderPath: "",
+			Heading:    heading,
+			Exists:     false,
+		})
+	}
+
+	// Merge any indexed edges not represented in content_json (e.g. direct store writes).
+	for _, edge := range storedOutlinks {
+		if edge.TargetNoteID == "" || edge.TargetNoteID == n.ID {
+			continue
+		}
+		key := outlinkKey{ref: "id:" + edge.TargetNoteID, heading: edge.Heading}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+
+		target, ok := ws.noteByID[edge.TargetNoteID]
+		if ok && target.DeletedAt == nil {
+			effFolder := ws.resolveNoteFolder(target.FolderID)
+			folderPath := ""
+			if target.DatabaseID == nil && effFolder != nil {
+				folderPath = ws.folderPaths[*effFolder]
+			}
+			title := strings.TrimSpace(target.Title)
+			if title == "" {
+				title = effectiveNoteTitle(target)
+			}
+			outlinks = append(outlinks, OutlinkItem{
+				NoteID:     target.ID,
+				Title:      title,
+				FolderID:   effFolder,
+				FolderPath: folderPath,
+				Heading:    edge.Heading,
+				Exists:     true,
+			})
+		} else {
+			title := ""
+			if ok {
+				title = effectiveNoteTitle(target)
+			}
+			outlinks = append(outlinks, OutlinkItem{
+				NoteID:     edge.TargetNoteID,
+				Title:      title,
+				FolderID:   nil,
+				FolderPath: "",
+				Heading:    edge.Heading,
+				Exists:     false,
+			})
+		}
+	}
+
+	return outlinks
+}
+
+// resolveAndBuildNoteLinks resolves noteLink nodes in docJSON according to Obsidian / quiet.md rules:
+//  1. Prefer existing targetId if the target note exists and is active.
+//  2. Otherwise match RawTarget / Label (case-insensitive, supporting folder/note and omitted path)
+//     against active notes (including derived first-line titles for untitled notes), prioritizing
+//     notes in the same folder as the source note, and backfill targetId into docJSON.
+//  3. Skip self-links (source_note_id == target_note_id) and deduplicate by (target_note_id, heading).
+func (ws *workspaceSnapshot) resolveAndBuildNoteLinks(
+	sourceNoteID string,
+	sourceFolderID *string,
+	sourceDatabaseID *string,
+	docJSON []byte,
+	nowMs int64,
+) (resolvedDoc []byte, dbLinks []model.NoteLink, changed bool, err error) {
+	var sourceEffFolder *string
+	if sourceDatabaseID == nil {
+		sourceEffFolder = ws.resolveNoteFolder(sourceFolderID)
+	}
+
+	resolvedDoc, extracted, changed, err := tiptap.ResolveNoteLinks(docJSON, func(link tiptap.ExtractedNoteLink) (string, bool) {
+		if link.TargetID != "" {
+			if link.TargetID == sourceNoteID {
+				return link.TargetID, false
+			}
+			if target, ok := ws.noteByID[link.TargetID]; ok && target.DeletedAt == nil {
+				return target.ID, false
+			}
+		}
+
+		query := strings.TrimSpace(link.RawTarget)
+		if query == "" {
+			query = strings.TrimSpace(link.Label)
+		}
+		if query == "" {
+			return link.TargetID, false
+		}
+		matchedID := ws.resolveNoteLinkByTarget(query, sourceEffFolder, sourceDatabaseID)
+		if matchedID == "" || matchedID == sourceNoteID {
+			return link.TargetID, false
+		}
+		return matchedID, true
+	})
+	if err != nil {
+		return nil, nil, false, err
+	}
+
+	type edgeKey struct {
+		targetID string
+		heading  string
+	}
+	seen := make(map[edgeKey]struct{}, len(extracted))
+	dbLinks = make([]model.NoteLink, 0, len(extracted))
+	for _, link := range extracted {
+		targetID := strings.TrimSpace(link.TargetID)
+		if targetID == "" || targetID == sourceNoteID {
+			continue
+		}
+		if _, exists := ws.noteByID[targetID]; !exists {
+			continue
+		}
+		heading := strings.TrimSpace(link.Heading)
+		key := edgeKey{targetID: targetID, heading: heading}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		dbLinks = append(dbLinks, model.NoteLink{
+			SourceNoteID: sourceNoteID,
+			TargetNoteID: targetID,
+			Heading:      heading,
+			Context:      link.Context,
+			CreatedAt:    nowMs,
+		})
+	}
+
+	return resolvedDoc, dbLinks, changed, nil
+}
+
+type linkCandidate struct {
+	note          model.Note
+	sameFolder    bool
+	explicitTitle bool
+}
+
+func (ws *workspaceSnapshot) resolveNoteLinkByTarget(rawQuery string, sourceEffFolder, sourceDatabaseID *string) string {
+	query := strings.Trim(strings.TrimSpace(rawQuery), "/")
+	if query == "" {
+		return ""
+	}
+	if id := ws.matchNoteLinkQuery(query, sourceEffFolder, sourceDatabaseID); id != "" {
+		return id
+	}
+	if strings.HasSuffix(strings.ToLower(query), ".md") {
+		trimmed := strings.TrimSpace(query[:len(query)-3])
+		if trimmed != "" {
+			return ws.matchNoteLinkQuery(trimmed, sourceEffFolder, sourceDatabaseID)
+		}
+	}
+	return ""
+}
+
+func (ws *workspaceSnapshot) matchNoteLinkQuery(query string, sourceEffFolder, sourceDatabaseID *string) string {
+	queryLower := strings.ToLower(query)
+	hasSlash := strings.Contains(query, "/")
+	wantDir := ""
+	wantTitle := queryLower
+	if hasSlash {
+		lastSlash := strings.LastIndexByte(query, '/')
+		wantDir = strings.ToLower(strings.Trim(strings.TrimSpace(query[:lastSlash]), "/"))
+		wantTitle = strings.ToLower(strings.TrimSpace(query[lastSlash+1:]))
+	}
+
+	var (
+		exactPathMatches    []linkCandidate
+		suffixPathMatches   []linkCandidate
+		literalTitleMatches []linkCandidate
+	)
+
+	for _, n := range ws.notes {
+		if n.DeletedAt != nil {
+			continue
+		}
+		effTitle := effectiveNoteTitle(n)
+		if effTitle == "" {
+			continue
+		}
+		titleLower := strings.ToLower(effTitle)
+		effFolder := ws.resolveNoteFolder(n.FolderID)
+		folderPathLower := ""
+		if n.DatabaseID == nil && effFolder != nil {
+			folderPathLower = strings.ToLower(strings.Trim(ws.folderPaths[*effFolder], "/"))
+		}
+
+		sameFolder := false
+		if sourceDatabaseID != nil {
+			sameFolder = n.DatabaseID != nil && *n.DatabaseID == *sourceDatabaseID
+		} else {
+			sameFolder = n.DatabaseID == nil && ptrEqual(effFolder, sourceEffFolder)
+		}
+		cand := linkCandidate{
+			note:          n,
+			sameFolder:    sameFolder,
+			explicitTitle: strings.TrimSpace(n.Title) != "",
+		}
+
+		if hasSlash {
+			if wantDir != "" && wantTitle != "" && titleLower == wantTitle {
+				if folderPathLower == wantDir {
+					exactPathMatches = append(exactPathMatches, cand)
+					continue
+				}
+				if strings.HasSuffix(folderPathLower, "/"+wantDir) {
+					suffixPathMatches = append(suffixPathMatches, cand)
+					continue
+				}
+			}
+			if titleLower == queryLower {
+				literalTitleMatches = append(literalTitleMatches, cand)
+			}
+		} else if titleLower == queryLower {
+			literalTitleMatches = append(literalTitleMatches, cand)
+		}
+	}
+
+	var chosen []linkCandidate
+	switch {
+	case len(exactPathMatches) > 0:
+		chosen = exactPathMatches
+	case len(suffixPathMatches) > 0:
+		chosen = suffixPathMatches
+	case len(literalTitleMatches) > 0:
+		chosen = literalTitleMatches
+	default:
+		return ""
+	}
+
+	sort.Slice(chosen, func(i, j int) bool {
+		if chosen[i].sameFolder != chosen[j].sameFolder {
+			return chosen[i].sameFolder
+		}
+		if chosen[i].explicitTitle != chosen[j].explicitTitle {
+			return chosen[i].explicitTitle
+		}
+		if chosen[i].note.UpdatedAt != chosen[j].note.UpdatedAt {
+			return chosen[i].note.UpdatedAt > chosen[j].note.UpdatedAt
+		}
+		return chosen[i].note.ID > chosen[j].note.ID
+	})
+	return chosen[0].note.ID
+}
+
+// effectiveNoteTitle returns the note's explicit trimmed title, or derives it from the first
+// non-empty line of plain_text / excerpt for untitled notes.
+func effectiveNoteTitle(n model.Note) string {
+	if t := strings.TrimSpace(n.Title); t != "" {
+		return t
+	}
+	src := n.PlainText
+	if strings.TrimSpace(src) == "" {
+		src = n.Excerpt
+	}
+	normalized := strings.ReplaceAll(strings.ReplaceAll(src, "\r\n", "\n"), "\r", "\n")
+	for _, line := range strings.Split(normalized, "\n") {
+		if t := strings.TrimSpace(line); t != "" {
+			return t
+		}
+	}
+	return ""
+}

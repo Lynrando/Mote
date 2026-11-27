@@ -51,6 +51,12 @@ type Store interface {
 	// Templates
 	ListTemplates(ctx context.Context) ([]model.Template, error)
 	GetTemplate(ctx context.Context, id string) (*model.Template, error)
+
+	// Note Links (Bidirectional Links / Backlinks)
+	ReplaceNoteLinks(ctx context.Context, sourceNoteID string, links []model.NoteLink) error
+	ListBacklinks(ctx context.Context, targetNoteID string) ([]model.NoteLink, error)
+	ListOutlinks(ctx context.Context, sourceNoteID string) ([]model.NoteLink, error)
+	GetBacklinkCounts(ctx context.Context) (map[string]int, error)
 }
 
 // Tx represents a single immediate write transaction on SQLite.
@@ -100,4 +106,8 @@ type Tx interface {
 	GetTemplate(ctx context.Context, id string) (*model.Template, error)
 	UpsertTemplate(ctx context.Context, tpl model.Template) error
 	DeleteTemplateRow(ctx context.Context, id string) error
+
+	// Note Links
+	ReplaceNoteLinks(ctx context.Context, sourceNoteID string, links []model.NoteLink) error
+	DeleteNoteLinksByNote(ctx context.Context, noteID string) error
 }
