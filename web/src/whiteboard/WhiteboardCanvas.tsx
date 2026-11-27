@@ -662,15 +662,95 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       [snapEnabled],
     );
 
+    const resolveNonOverlappingCenter = useCallback(
+      (baseCenter: Point, width: number, height: number, existing: WhiteboardElement[]): Point => {
+        const cards = existing.filter((el) => el.type === 'noteCard');
+        if (cards.length === 0) return baseCenter;
+        const findBlocker = (cx: number, cy: number) => {
+          const left = cx - width / 2;
+          const top = cy - height / 2;
+          const right = left + width;
+          const bottom = top + height;
+          return cards.find(
+            (c) =>
+              left < c.x + c.width - 12 &&
+              right > c.x + 12 &&
+              top < c.y + c.height - 12 &&
+              bottom > c.y + 12,
+          );
+        };
+        const initialBlocker = findBlocker(baseCenter.x, baseCenter.y);
+        if (!initialBlocker) {
+          return baseCenter;
+        }
+        // Place cleanly adjacent to the blocking card's actual bounds (handles wider expanded cards!)
+        const gap = 24;
+        const adjacentCandidates: Point[] = [
+          {
+            x: initialBlocker.x + initialBlocker.width + gap + width / 2,
+            y: baseCenter.y,
+          },
+          {
+            x: baseCenter.x,
+            y: initialBlocker.y + initialBlocker.height + gap + height / 2,
+          },
+          {
+            x: initialBlocker.x - gap - width / 2,
+            y: baseCenter.y,
+          },
+          {
+            x: baseCenter.x,
+            y: initialBlocker.y - gap - height / 2,
+          },
+        ];
+        for (const pt of adjacentCandidates) {
+          if (!findBlocker(pt.x, pt.y)) return pt;
+        }
+        // Fallback: steady diagonal cascade (+36, +36) avoiding exact stacking
+        for (let step = 1; step <= 16; step += 1) {
+          const cx = baseCenter.x + step * 36;
+          const cy = baseCenter.y + step * 36;
+          if (!findBlocker(cx, cy)) return { x: cx, y: cy };
+        }
+        for (let step = 1; step <= 16; step += 1) {
+          const cx = baseCenter.x + step * 36;
+          const cy = baseCenter.y + step * 36;
+          const tooClose = cards.some(
+            (c) =>
+              Math.abs(c.x - (cx - width / 2)) < 24 &&
+              Math.abs(c.y - (cy - height / 2)) < 24,
+          );
+          if (!tooClose) return { x: cx, y: cy };
+        }
+        return { x: baseCenter.x + 36, y: baseCenter.y + 36 };
+      },
+      [],
+    );
+
     // Insert single Mote NoteCard element onto canvas
     const insertNoteCard = useCallback(
       (
         note: WhiteboardNoteItem,
         opts?: { point?: Point; displayMode?: NoteCardDisplayMode },
       ) => {
-        const center = opts?.point ?? pendingInsertPoint ?? getViewportCenterCanvas();
+        const displayMode: NoteCardDisplayMode = opts?.displayMode ?? 'compact';
+        const width =
+          displayMode === 'expanded' ? NOTE_CARD_EXPANDED_DEFAULT_WIDTH : NOTE_CARD_COMPACT_WIDTH;
+        const height =
+          displayMode === 'expanded'
+            ? NOTE_CARD_EXPANDED_DEFAULT_HEIGHT
+            : NOTE_CARD_COMPACT_HEIGHT;
+        const explicitPoint = opts?.point ?? pendingInsertPoint;
+        const center = explicitPoint
+          ? explicitPoint
+          : resolveNonOverlappingCenter(
+              getViewportCenterCanvas(),
+              width,
+              height,
+              historyRef.current.present,
+            );
         const card = buildNoteCardElement(note, center, {
-          displayMode: opts?.displayMode ?? 'compact',
+          displayMode,
           centered: true,
         });
         commitElements([...historyRef.current.present, card]);
@@ -679,7 +759,13 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         setNotePickerOpen(false);
         setActiveTool('select');
       },
-      [pendingInsertPoint, getViewportCenterCanvas, buildNoteCardElement, commitElements],
+      [
+        pendingInsertPoint,
+        getViewportCenterCanvas,
+        resolveNonOverlappingCenter,
+        buildNoteCardElement,
+        commitElements,
+      ],
     );
 
     // Insert multiple Mote NoteCards arranged in a clean non-overlapping grid
@@ -823,7 +909,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         const created = await onCreateNoteForAttach(rawTitle);
         if (!created) return null;
         insertNoteCard(created, {
-          point: targetPoint ?? pendingInsertPoint ?? getViewportCenterCanvas(),
+          point: targetPoint,
           displayMode: 'expanded',
         });
         onNotify?.(`已新建并附加笔记「${created.title || '无标题'}」`, 'success');
@@ -833,8 +919,6 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         readOnly,
         onCreateNoteForAttach,
         insertNoteCard,
-        pendingInsertPoint,
-        getViewportCenterCanvas,
         onNotify,
       ],
     );
@@ -2433,6 +2517,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
                   zIndex={zIndex}
                   readOnly={readOnly}
                   isInteracting={isInteracting}
+                  allowInteractiveBody={activeTool === 'select' && !spaceHeld}
                   fetchNoteDetail={fetchNoteDetail}
                   onUpdateNoteContent={onUpdateNoteContent}
                   onLocalExcerptUpdate={handleLocalNoteExcerptUpdate}
