@@ -943,10 +943,15 @@ func pageMenus(g *Gallery, c *ui.Context, scope string, _ bool) {
 						return design.NewPopover(sid(scope, "pop-padded")).Padded().Width(design.MenuWMD).Render(c, func(c *ui.Context) {
 							ui.Column(c).FillWidth().Gap(design.GeoOf().LabelGap).Children(func() {
 								design.Label(c, "布局方式")
-								design.SegmentedOf(c, sid(scope, "pop-seg"), []string{"列表", "卡片"}, g.at("menu:view"), func(i int) {
-									g.setAt("menu:view", i)
-									g.clicks++
-								}).FillWidth()
+								design.NewSegmented(sid(scope, "pop-seg")).
+									FillWidth().
+									Add(design.NewSegment(sid(scope, "pop-seg:0"), "列表").
+										Selected(g.at("menu:view") == 0).
+										OnClick(func() { g.setAt("menu:view", 0); g.clicks++ })).
+									Add(design.NewSegment(sid(scope, "pop-seg:1"), "卡片").
+										Selected(g.at("menu:view") == 1).
+										OnClick(func() { g.setAt("menu:view", 1); g.clicks++ })).
+									Render(c)
 							})
 							ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 								bodyText(c, "显示字数统计")

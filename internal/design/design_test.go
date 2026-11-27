@@ -839,3 +839,158 @@ func TestToasterStackDismissCoalesceAndPassThrough(t *testing.T) {
 		}
 	})
 }
+
+func TestSegmentedAutoWidthEqualWidthAndDarkRaisedTrack(t *testing.T) {
+	// 1. Track background polarity: recessed ColorBackground() only when Dark + IsRaised().
+	theme.WithDark(false, func() {
+		assertColor(t, "light unraised track", segmentedTrackBg(), ColorMuted())
+		InRaised(func() {
+			assertColor(t, "light raised track", segmentedTrackBg(), ColorMuted())
+		})
+	})
+	theme.WithDark(true, func() {
+		assertColor(t, "dark unraised track", segmentedTrackBg(), ColorMuted())
+		InRaised(func() {
+			track := segmentedTrackBg()
+			assertColor(t, "dark raised track", track, ColorBackground())
+			if track == ColorCard() {
+				t.Errorf("dark raised track (%v) must differ from ColorCard (%v)", track, ColorCard())
+			}
+		})
+	})
+
+	// 2. Auto-width Segmented preserves natural widths for uneven labels without truncating.
+	theme.WithDark(false, func() {
+		g := GeoOf()
+
+		// Measure unconstrained natural width of "浅深对照" at the same font & size.
+		ref := ui.NewTester(func(c *ui.Context) {
+			ui.Row(c).Padding(16).Children(func() {
+				ui.Text(c, "浅深对照").NoWrap().Font(theme.UIFamily()).FontSize(g.Text)
+			})
+		}, 400, 100)
+		refRect, ok := ref.Find("浅深对照")
+		if !ok {
+			t.Fatal("reference label 浅深对照 not found")
+		}
+
+		tt := ui.NewTester(func(c *ui.Context) {
+			ui.Column(c).Fill().Padding(16).Gap(16).AlignItems(ui.Start).Children(func() {
+				// Auto-width with uneven labels (mirrors gallery header look switcher).
+				NewSegmented("auto-look").
+					Add(NewSegment("auto-0", "浅色").Selected(true)).
+					Add(NewSegment("auto-1", "深色")).
+					Add(NewSegment("auto-2", "浅深对照")).
+					Render(c)
+
+				// Explicit fixed-width should divide space evenly across segments.
+				NewSegmented("fixed-seg").Width(240).
+					Add(NewSegment("fix-0", "低").Selected(true)).
+					Add(NewSegment("fix-1", "中等")).
+					Add(NewSegment("fix-2", "高")).
+					Render(c)
+
+				// FillWidth inside a constrained container should also divide space evenly.
+				ui.Column(c).Width(200).Children(func() {
+					NewSegmented("fill-seg").FillWidth().
+						Add(NewSegment("fl-0", "列表").Selected(true)).
+						Add(NewSegment("fl-1", "卡片")).
+						Render(c)
+				})
+			})
+		}, 600, 300)
+
+		lightInfo, ok := tt.Access("浅色")
+		if !ok {
+			t.Fatal("auto-width segment 浅色 not found")
+		}
+		darkInfo, ok := tt.Access("深色")
+		if !ok {
+			t.Fatal("auto-width segment 深色 not found")
+		}
+		pairInfo, ok := tt.Access("浅深对照")
+		if !ok {
+			t.Fatal("auto-width segment 浅深对照 not found")
+		}
+
+		assertNear(t, "浅色 vs 深色 width", lightInfo.Bounds.W, darkInfo.Bounds.W, 1.5)
+		if pairInfo.Bounds.W <= lightInfo.Bounds.W+10 {
+			t.Errorf("auto-width 浅深对照 width (%.1f) should be substantially wider than 浅色 (%.1f)",
+				pairInfo.Bounds.W, lightInfo.Bounds.W)
+		}
+		minUntruncatedW := refRect.W + 2*g.ButtonPx
+		if pairInfo.Bounds.W < minUntruncatedW-0.5 {
+			t.Errorf("auto-width 浅深对照 box width %.1f < natural text (%.1f) + 2*px (%.1f): label would truncate",
+				pairInfo.Bounds.W, refRect.W, 2*g.ButtonPx)
+		}
+
+		// Fixed-width Segmented: 3 equal thirds inside 240 - 2*SegPad = 234px (78px each).
+		fix0, ok0 := tt.Access("低")
+		fix1, ok1 := tt.Access("中等")
+		fix2, ok2 := tt.Access("高")
+		if !ok0 || !ok1 || !ok2 {
+			t.Fatalf("fixed segments missing: %v %v %v", ok0, ok1, ok2)
+		}
+		wantThird := (240 - 2*g.SegPad) / 3
+		assertNear(t, "fixed seg 0 width", fix0.Bounds.W, wantThird, 1.0)
+		assertNear(t, "fixed seg 1 width", fix1.Bounds.W, wantThird, 1.0)
+		assertNear(t, "fixed seg 2 width", fix2.Bounds.W, wantThird, 1.0)
+
+		// FillWidth Segmented: 2 equal halves inside 200 - 2*SegPad = 194px (97px each).
+		fl0, ok0 := tt.Access("列表")
+		fl1, ok1 := tt.Access("卡片")
+		if !ok0 || !ok1 {
+			t.Fatalf("fill segments missing: %v %v", ok0, ok1)
+		}
+		wantHalf := (200 - 2*g.SegPad) / 2
+		assertNear(t, "fill seg 0 width", fl0.Bounds.W, wantHalf, 1.0)
+		assertNear(t, "fill seg 1 width", fl1.Bounds.W, wantHalf, 1.0)
+	})
+
+	// 3. Visual pixel verification: Dark Card contains a recessed Segmented track distinct from ColorCard().
+	theme.WithDark(true, func() {
+		tt := ui.NewTester(func(c *ui.Context) {
+			ui.Column(c).Fill().Background(ColorBackground()).Padding(24).Children(func() {
+				Card(c, "dark-card-seg", func(c *ui.Context) {
+					ui.Row(c).Padding(20).Children(func() {
+						NewSegmented("card-seg").Width(160).
+							Add(NewSegment("cs-0", "紧凑").Selected(false)).
+							Add(NewSegment("cs-1", "舒适").Selected(true)).
+							Render(c)
+					})
+				}).Width(260)
+			})
+		}, 340, 160)
+
+		img := tt.Image()
+		unsel, ok := tt.Access("紧凑")
+		if !ok {
+			t.Fatal("unselected segment 紧凑 not found")
+		}
+		// Sample card interior just above the segmented control vs inside the unselected segment corner
+		// (away from centered text glyphs) to verify the recessed track contrasts with ColorCard().
+		cardX := int(unsel.Bounds.X + 4)
+		cardY := int(unsel.Bounds.Y - 12)
+		trackX := int(unsel.Bounds.X + 4)
+		trackY := int(unsel.Bounds.Y + 4)
+
+		co := img.PixOffset(cardX, cardY)
+		to := img.PixOffset(trackX, trackY)
+		cardR, cardG, cardB := img.Pix[co], img.Pix[co+1], img.Pix[co+2]
+		trackR, trackG, trackB := img.Pix[to], img.Pix[to+1], img.Pix[to+2]
+
+		wantCard := ColorCard()
+		wantTrack := ColorBackground()
+		if int(cardR) < int(wantCard.R)-2 || int(cardR) > int(wantCard.R)+2 {
+			t.Errorf("card surface pixel rgb(%d,%d,%d) != ColorCard rgb(%d,%d,%d)",
+				cardR, cardG, cardB, wantCard.R, wantCard.G, wantCard.B)
+		}
+		if int(trackR) < int(wantTrack.R)-2 || int(trackR) > int(wantTrack.R)+2 {
+			t.Errorf("dark raised segmented track pixel rgb(%d,%d,%d) != recessed ColorBackground rgb(%d,%d,%d)",
+				trackR, trackG, trackB, wantTrack.R, wantTrack.G, wantTrack.B)
+		}
+		if trackR >= cardR-4 {
+			t.Errorf("dark raised segmented track (%d) should be visibly recessed below dark Card (%d)", trackR, cardR)
+		}
+	})
+}

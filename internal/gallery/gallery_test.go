@@ -485,3 +485,76 @@ func TestLiveToolbarAndBlockHandleInteractions(t *testing.T) {
 		t.Error("block handle did not toggle open")
 	}
 }
+
+func TestHeaderLookSegmentedNoTruncationAndDarkCardTrack(t *testing.T) {
+	g := New()
+	tt := ui.NewTester(g.View, 1440, 900)
+
+	// P1 regression: header auto-width LookMode Segmented must size "浅深对照" naturally
+	// (substantially wider than "浅色" and "深色") so it never clips to "浅...".
+	lightSeg, okL := tt.Access("浅色")
+	darkSeg, okD := tt.Access("深色")
+	pairSeg, okP := tt.Access("浅深对照")
+	if !okL || !okD || !okP {
+		t.Fatalf("header look segments missing: light=%v dark=%v pair=%v", okL, okD, okP)
+	}
+	if pairSeg.Bounds.W <= lightSeg.Bounds.W+10 {
+		t.Errorf("header 浅深对照 width (%.1f) should be substantially wider than 浅色 (%.1f)",
+			pairSeg.Bounds.W, lightSeg.Bounds.W)
+	}
+	if pairSeg.Bounds.W <= darkSeg.Bounds.W+10 {
+		t.Errorf("header 浅深对照 width (%.1f) should be substantially wider than 深色 (%.1f)",
+			pairSeg.Bounds.W, darkSeg.Bounds.W)
+	}
+
+	// Page 4 Popover.Padded: FillWidth Segmented ("列表" | "卡片") shares the popover width evenly.
+	g.SetPage(4)
+	tt.Frame()
+	if err := tt.Click("视图选项"); err != nil {
+		t.Fatalf("click 视图选项: %v", err)
+	}
+	listSeg, ok0 := tt.Access("列表")
+	if !ok0 {
+		t.Fatal("popover segmented item 列表 missing")
+	}
+	// Sidebar also has a page button named "卡片", so pick the "卡片" sitting on the same row as "列表".
+	var cardSeg ui.AccessInfo
+	var ok1 bool
+	for _, info := range tt.AccessAll() {
+		if info.Name == "卡片" && info.Bounds.Y >= listSeg.Bounds.Y-2 && info.Bounds.Y <= listSeg.Bounds.Y+2 {
+			cardSeg = info
+			ok1 = true
+			break
+		}
+	}
+	if !ok1 {
+		t.Fatal("popover segmented item 卡片 missing on same row as 列表")
+	}
+	if diff := listSeg.Bounds.W - cardSeg.Bounds.W; diff < -1.5 || diff > 1.5 {
+		t.Errorf("popover FillWidth segments unequal: 列表=%.1f 卡片=%.1f", listSeg.Bounds.W, cardSeg.Bounds.W)
+	}
+	if total := listSeg.Bounds.W + cardSeg.Bounds.W; total < 200 {
+		t.Errorf("popover FillWidth segments did not stretch across popover: total=%.1f", total)
+	}
+
+	// P2 regression: Page 6 Dark Card "列表密度" Segmented sits on a recessed dark track
+	// distinct from the #262626 Dark Card surface.
+	g.SetMode(LookDark)
+	g.SetPage(6)
+	tt.Frame()
+
+	unsel, ok := tt.Access("紧凑")
+	if !ok {
+		t.Fatal("Page 6 card-density segment 紧凑 not found")
+	}
+	img := tt.Image()
+	// Sample inside unselected segment corner (recessed track) vs card interior just above it.
+	tx, ty := int(unsel.Bounds.X+4), int(unsel.Bounds.Y+4)
+	cx, cy := int(unsel.Bounds.X+4), int(unsel.Bounds.Y-10)
+	to := img.PixOffset(tx, ty)
+	co := img.PixOffset(cx, cy)
+	if img.Pix[to] >= img.Pix[co]-4 {
+		t.Errorf("Page 6 dark card Segmented track R=%d blends into Card R=%d; want recessed dark track",
+			img.Pix[to], img.Pix[co])
+	}
+}
