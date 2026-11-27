@@ -14,7 +14,11 @@ function isEditor(input: MarkdownInput): input is Editor {
 }
 
 function isPMNode(input: MarkdownInput): input is PMNode {
-  return typeof (input as PMNode).toJSON === 'function' && 'type' in input && typeof (input as PMNode).type === 'object';
+  return (
+    typeof (input as PMNode).toJSON === 'function' &&
+    'type' in input &&
+    typeof (input as PMNode).type === 'object'
+  );
 }
 
 function toJSONContent(input: MarkdownInput): JSONContent {
@@ -31,7 +35,10 @@ function wrapInlineCode(text: string): string {
   const runs = text.match(/`+/g);
   const maxLen = runs ? Math.max(...runs.map((r) => r.length)) : 0;
   const fence = '`'.repeat(maxLen + 1);
-  const needsPadding = text.startsWith('`') || text.endsWith('`') || (text.startsWith(' ') && text.endsWith(' ') && text.trim().length > 0);
+  const needsPadding =
+    text.startsWith('`') ||
+    text.endsWith('`') ||
+    (text.startsWith(' ') && text.endsWith(' ') && text.trim().length > 0);
   return needsPadding ? `${fence} ${text} ${fence}` : `${fence}${text}${fence}`;
 }
 
@@ -50,6 +57,7 @@ function applyMarks(rawText: string, marks: MarkJSON[] | undefined): string {
   for (const mark of marks) {
     switch (mark.type) {
       case 'code':
+      case 'textStyle':
         break;
       case 'bold':
         out = wrapKeepingEdgeSpaces(out, '**');
@@ -93,6 +101,11 @@ function serializeInline(nodes: JSONContent[] | undefined): string {
   for (const node of nodes) {
     if (node.type === 'text') {
       out += applyMarks(node.text ?? '', node.marks as MarkJSON[] | undefined);
+    } else if (node.type === 'inlineMath') {
+      const latex = typeof node.attrs?.latex === 'string' ? node.attrs.latex.trim() : '';
+      if (latex) {
+        out += `$${latex}$`;
+      }
     } else if (node.type === 'hardBreak') {
       out += '  \n';
     } else if (node.content) {
@@ -215,6 +228,24 @@ const CALLOUT_GFM_TAG: Record<string, string> = {
   note: 'NOTE',
 };
 
+function serializeToggle(node: JSONContent, headingLevel: number | null): string {
+  const children = node.content ?? [];
+  const summaryNode = children.find((c) => c.type === 'toggleHeadingSummary');
+  const contentNode = children.find((c) => c.type === 'toggleHeadingContent');
+  const summaryText = serializeInline(summaryNode?.content).trim();
+  const summaryLabel =
+    headingLevel !== null
+      ? `${'#'.repeat(headingLevel)}${summaryText ? ` ${summaryText}` : ''}`
+      : summaryText;
+  const body = serializeBlocks(contentNode?.content ?? []);
+  const openAttr = node.attrs?.open === true ? ' open' : '';
+
+  if (!body) {
+    return `<details${openAttr}>\n<summary>${summaryLabel}</summary>\n</details>`;
+  }
+  return `<details${openAttr}>\n<summary>${summaryLabel}</summary>\n\n${body}\n\n</details>`;
+}
+
 function serializeBlock(node: JSONContent, indent: string = ''): string {
   switch (node.type) {
     case 'paragraph':
@@ -223,6 +254,20 @@ function serializeBlock(node: JSONContent, indent: string = ''): string {
     case 'heading': {
       const level = Math.max(1, Math.min(6, Number(node.attrs?.level ?? 1)));
       return `${'#'.repeat(level)} ${serializeInline(node.content)}`;
+    }
+
+    case 'toggleHeading': {
+      const level = Math.max(1, Math.min(4, Number(node.attrs?.level ?? 2)));
+      return serializeToggle(node, level);
+    }
+
+    case 'toggleBlock':
+      return serializeToggle(node, null);
+
+    case 'blockMath': {
+      const latex = typeof node.attrs?.latex === 'string' ? node.attrs.latex.trim() : '';
+      if (!latex) return '';
+      return `$$\n${latex}\n$$`;
     }
 
     case 'bulletList':
@@ -251,9 +296,10 @@ function serializeBlock(node: JSONContent, indent: string = ''): string {
     }
 
     case 'codeBlock': {
-      const lang = typeof node.attrs?.language === 'string' && node.attrs.language !== 'plaintext'
-        ? node.attrs.language
-        : '';
+      const lang =
+        typeof node.attrs?.language === 'string' && node.attrs.language !== 'plaintext'
+          ? node.attrs.language
+          : '';
       const rawCode = (node.content ?? []).map((c) => c.text ?? '').join('');
       const backtickRuns = rawCode.match(/`{3,}/g);
       const maxTicks = backtickRuns ? Math.max(...backtickRuns.map((r) => r.length)) : 2;
@@ -277,9 +323,10 @@ function serializeBlock(node: JSONContent, indent: string = ''): string {
 
     case 'moteAttachment': {
       const sha = normalizeSha256(node.attrs?.sha256);
-      const filename = typeof node.attrs?.filename === 'string' && node.attrs.filename
-        ? node.attrs.filename
-        : sha || 'attachment';
+      const filename =
+        typeof node.attrs?.filename === 'string' && node.attrs.filename
+          ? node.attrs.filename
+          : sha || 'attachment';
       const safeLabel = filename.replace(/[\[\]]/g, '\\$&');
       const target = sha ? `assets/${sha}` : '';
       return target ? `[${safeLabel}](${target})` : safeLabel;

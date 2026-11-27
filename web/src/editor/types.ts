@@ -27,6 +27,13 @@ export interface SlashCommandEvent {
   noteId: string;
 }
 
+export interface EditorTemplateSummary {
+  id: string;
+  name: string;
+  icon?: string;
+  description?: string;
+}
+
 export interface NoteEditorProps {
   /** Active note ID. */
   noteId: string;
@@ -61,6 +68,10 @@ export interface NoteEditorProps {
   className?: string;
   /** Hook for app-level slash commands (e.g. /folder, /database, /tag). */
   onSlashCommand?: (event: SlashCommandEvent) => void;
+  /** Optional templates exposed inside the `/` slash command menu ("操作" section). */
+  templates?: EditorTemplateSummary[];
+  /** Callback invoked when the user applies a template from the `/` slash command menu. */
+  onApplyTemplate?: (templateId: string) => void;
   /** Fired on Cmd/Ctrl+Enter in compact mode. */
   onSubmitShortcut?: () => void;
   /** Fired on Escape when no popup menu is open and IME is not composing. */
@@ -72,6 +83,8 @@ export interface NoteEditorProps {
 }
 
 export type CalloutVariant = 'info' | 'tip' | 'warn' | 'note';
+
+export type ToggleHeadingLevel = 1 | 2 | 3 | 4;
 
 export interface MoteImageAttrs {
   sha256: string;
@@ -87,18 +100,44 @@ export interface MoteAttachmentAttrs {
   mimeType: string;
 }
 
+export interface TextColorSwatch {
+  name: string;
+  label: string;
+  /** Empty string represents the default theme text color (unsetColor). */
+  color: string;
+}
+
+/**
+ * 9 restrained ink tones legible in both light paper and dark modes.
+ */
+export const TEXT_COLOR_SWATCHES: readonly TextColorSwatch[] = [
+  { name: 'default', label: '默认', color: '' },
+  { name: 'gray', label: '灰色', color: '#787774' },
+  { name: 'brown', label: '棕色', color: '#9f6b53' },
+  { name: 'orange', label: '橙色', color: '#d9730d' },
+  { name: 'yellow', label: '暖黄', color: '#cb912f' },
+  { name: 'green', label: '墨绿', color: '#448361' },
+  { name: 'blue', label: '靛蓝', color: '#337ea9' },
+  { name: 'purple', label: '雅紫', color: '#9065b0' },
+  { name: 'red', label: '朱红', color: '#d44c47' },
+] as const;
+
 export interface HighlightSwatch {
   name: string;
   label: string;
   color: string;
 }
 
+/**
+ * 6 low-saturation soft paper highlight tones.
+ */
 export const HIGHLIGHT_SWATCHES: readonly HighlightSwatch[] = [
   { name: 'sun', label: '柔和黄', color: '#fef08a' },
   { name: 'mint', label: '淡薄荷', color: '#bbf7d0' },
   { name: 'sky', label: '静谧蓝', color: '#bfdbfe' },
   { name: 'rose', label: '柔雾粉', color: '#fbcfe8' },
   { name: 'amber', label: '暖杏橙', color: '#fed7aa' },
+  { name: 'lavender', label: '浅丁香', color: '#e9d5ff' },
 ] as const;
 
 export const CALLOUT_VARIANTS: readonly {

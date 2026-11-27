@@ -13,14 +13,17 @@ import {
   Heading1,
   Heading2,
   Heading3,
+  Heading4,
   Lightbulb,
   List,
+  ListCollapse,
   ListOrdered,
   Pilcrow,
   Quote,
   Trash2,
 } from 'lucide-react';
 import { getImeGuardStorage } from '../extensions/imeGuard';
+import { setToggleHeading } from '../extensions/toggleHeading';
 
 interface ScopedDragHandleProps {
   editor: Editor;
@@ -297,6 +300,30 @@ export function ScopedDragHandle({ editor }: ScopedDragHandleProps) {
                     }
                   >
                     <Heading3 size={14} /> <span>标题 3</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="mote-block-menu-item"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() =>
+                      runTurnInto(() => editor.chain().focus().setHeading({ level: 4 }).run())
+                    }
+                  >
+                    <Heading4 size={14} /> <span>标题 4</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="mote-block-menu-item"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() =>
+                      runTurnInto(() => {
+                        setToggleHeading(editor, 2);
+                      })
+                    }
+                  >
+                    <ListCollapse size={14} /> <span>折叠标题</span>
                   </button>
                   <button
                     type="button"
