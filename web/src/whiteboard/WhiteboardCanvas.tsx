@@ -724,6 +724,9 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       const container = containerRef.current;
       if (!container) return;
       const onWheel = (e: WheelEvent) => {
+        if (e.target instanceof Element && e.target.closest('[data-wb-overlay]')) {
+          return;
+        }
         e.preventDefault();
         const rect = container.getBoundingClientRect();
         if (e.ctrlKey || e.metaKey) {
@@ -944,6 +947,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
 
     // Pointer interaction handlers
     const handleCanvasPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+      if (e.target instanceof Element && e.target.closest('[data-wb-overlay]')) return;
       if (e.button === 2) return; // Context menu handled separately
       setContextMenu(null);
       if (editingId) {
@@ -1541,6 +1545,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
     };
 
     const handleCanvasDoubleClick = (e: ReactMouseEvent<HTMLDivElement>) => {
+      if (e.target instanceof Element && e.target.closest('[data-wb-overlay]')) return;
       const rect = containerRef.current?.getBoundingClientRect();
       if (!rect) return;
       const canvasPt = screenToCanvas({ x: e.clientX, y: e.clientY }, viewportRef.current, rect);
@@ -1555,6 +1560,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
     };
 
     const handleCanvasContextMenu = (e: ReactMouseEvent<HTMLDivElement>) => {
+      if (e.target instanceof Element && e.target.closest('[data-wb-overlay]')) return;
       if (readOnly) return;
       e.preventDefault();
       const rect = containerRef.current?.getBoundingClientRect();
@@ -1614,6 +1620,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
     const editingElement = editingId ? elementsById.get(editingId) ?? null : null;
 
     return (
+      <>
       <div
         ref={containerRef}
         data-testid="whiteboard-canvas"
@@ -1997,6 +2004,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
                         title="跳转到 Mote 笔记"
                         aria-label={`打开笔记 ${title}`}
                         onPointerDown={(ev) => ev.stopPropagation()}
+                        onDoubleClick={(ev) => ev.stopPropagation()}
                         onClick={(ev) => {
                           ev.stopPropagation();
                           void onOpenNote(el.noteId);
@@ -2088,11 +2096,14 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
             return (
               <textarea
                 autoFocus
+                data-wb-overlay="inline-editor"
                 data-testid="whiteboard-inline-editor"
                 value={editingDraft}
                 onChange={(e) => setEditingDraft(e.target.value)}
                 onBlur={() => commitInlineEdit()}
                 onPointerDown={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
+                onContextMenu={(e) => e.stopPropagation()}
                 onKeyDown={(e) => {
                   e.stopPropagation();
                   if (e.key === 'Escape') {
@@ -2312,7 +2323,13 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
 
         {/* Quiet Floating Contextual Property Bar (top-center) */}
         {!readOnly && (
-          <div className="pointer-events-none absolute inset-x-0 top-3 z-20 flex justify-center px-3">
+          <div
+            data-wb-overlay="property-bar"
+            onPointerDown={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.stopPropagation()}
+            className="pointer-events-none absolute inset-x-0 top-3 z-20 flex justify-center px-3"
+          >
             <WhiteboardPropertyBar
               theme={theme}
               activeTool={activeTool}
@@ -2329,7 +2346,13 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
 
         {/* Quiet Floating Bottom Tool Dock */}
         {!readOnly && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center px-3">
+          <div
+            data-wb-overlay="toolbar"
+            onPointerDown={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.stopPropagation()}
+            className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center px-3"
+          >
             <WhiteboardToolbar
               activeTool={activeTool}
               onSelectTool={handleSelectTool}
@@ -2340,8 +2363,11 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
 
         {/* Bottom-Left Quiet Zoom & Grid Snap Capsule */}
         <div
+          data-wb-overlay="zoom-capsule"
           data-testid="whiteboard-zoom-capsule"
           onPointerDown={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.stopPropagation()}
           className="pointer-events-auto absolute bottom-4 left-4 z-20 flex items-center gap-0.5 rounded-[12px] bg-[var(--bg-elevated)]/92 px-1.5 py-1 text-xs text-[var(--text-secondary)] backdrop-blur-md"
           style={{ boxShadow: 'var(--shadow-popover)' }}
         >
@@ -2404,13 +2430,19 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         {contextMenu && !readOnly && (
           <div
             role="menu"
+            data-wb-overlay="context-menu"
+            data-testid="whiteboard-context-menu"
+            onPointerDown={(e) => e.stopPropagation()}
             onMouseDown={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.stopPropagation()}
             style={{ left: contextMenu.x, top: contextMenu.y }}
             className="mote-popover absolute z-40 w-40 rounded-[12px] p-1 text-xs"
           >
             <button
               type="button"
               role="menuitem"
+              data-testid="wb-ctx-duplicate"
               onClick={handleDuplicateSelected}
               className="flex w-full items-center justify-between rounded-[8px] px-2.5 py-1.5 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             >
@@ -2442,6 +2474,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
             <button
               type="button"
               role="menuitem"
+              data-testid="wb-ctx-delete"
               onClick={handleDeleteSelected}
               className="flex w-full items-center justify-between rounded-[8px] px-2.5 py-1.5 text-[var(--danger)] hover:bg-[var(--danger-soft)]"
             >
@@ -2453,18 +2486,19 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
             </button>
           </div>
         )}
-
-        {/* Mote NoteCard Picker Modal */}
-        <NoteCardPickerModal
-          open={notePickerOpen}
-          notes={notes}
-          onSelect={insertNoteCard}
-          onClose={() => {
-            setNotePickerOpen(false);
-            setPendingInsertPoint(null);
-          }}
-        />
       </div>
+
+      {/* Mote NoteCard Picker Modal rendered cleanly outside canvas event container */}
+      <NoteCardPickerModal
+        open={notePickerOpen}
+        notes={notes}
+        onSelect={insertNoteCard}
+        onClose={() => {
+          setNotePickerOpen(false);
+          setPendingInsertPoint(null);
+        }}
+      />
+      </>
     );
   },
 );

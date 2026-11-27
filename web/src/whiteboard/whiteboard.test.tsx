@@ -1,5 +1,11 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { MoteApi, PatchWhiteboardInput } from '../api/client';
+import { WhiteboardEditorModal } from '../components/WhiteboardEditorModal';
+import type { WhiteboardRecord } from '../core';
+import { MoteContext, type MoteContextValue } from '../hooks/moteContext';
+import { buildWorkspaceData } from '../hooks/useWorkspaceData';
 import {
   MAX_HISTORY_STEPS,
   WhiteboardCanvas,
@@ -439,5 +445,262 @@ describe('WhiteboardCanvas Interactive Component & Shortcut Guards', () => {
     // Clicking top-right ↗ button on NoteCard jumps directly to linked Mote note
     fireEvent.click(screen.getByTestId('wb-notecard-jump-note-42'));
     expect(onOpenNote).toHaveBeenCalledWith('note-42');
+  });
+
+  it('isolates real pointerDown + click events on toolbar, property bar, context menu, and note picker from canvas capture', () => {
+    const sticky: StickyElement = {
+      id: 'st-1',
+      type: 'sticky',
+      x: 100,
+      y: 100,
+      width: 180,
+      height: 150,
+      strokeColor: 'ink',
+      fillColor: 'paper',
+      strokeWidth: 1,
+      strokeStyle: 'solid',
+      opacity: 1,
+      tone: 'sun',
+      text: '待评审想法',
+    };
+    const scene: WhiteboardScene = {
+      version: 1,
+      viewport: { x: 0, y: 0, zoom: 1 },
+      elements: [sticky],
+    };
+
+    const { container } = render(
+      <div style={{ width: 960, height: 640 }}>
+        <WhiteboardCanvas
+          whiteboardId="wb-overlay-isolation"
+          initialScene={scene}
+          notes={[
+            {
+              id: 'note-7',
+              title: '评审纪要',
+              folderPath: '产品',
+              excerpt: '核心架构结论',
+              updatedAt: Date.now(),
+            },
+          ]}
+        />
+      </div>,
+    );
+
+    const canvas = screen.getByTestId('whiteboard-canvas');
+    // Provide predictable bounding rect in jsdom
+    vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 960,
+      height: 640,
+      right: 960,
+      bottom: 640,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    const countElements = () => container.querySelectorAll('[data-wb-id]').length;
+    expect(countElements()).toBe(1);
+
+    // 1) Real pointerDown + click on Rect tool, then Ellipse tool — switches cleanly without creating extra shapes!
+    const rectBtn = screen.getByTestId('wb-tool-rect');
+    fireEvent.pointerDown(rectBtn, { button: 0, pointerId: 1 });
+    fireEvent.click(rectBtn);
+    expect(rectBtn.getAttribute('data-active')).toBe('true');
+    expect(countElements()).toBe(1);
+
+    const ellipseBtn = screen.getByTestId('wb-tool-ellipse');
+    fireEvent.pointerDown(ellipseBtn, { button: 0, pointerId: 2 });
+    fireEvent.click(ellipseBtn);
+    expect(ellipseBtn.getAttribute('data-active')).toBe('true');
+    expect(countElements()).toBe(1);
+
+    // 2) Switch back to Select, select sticky note, click Mint swatch on PropertyBar with pointerDown + click
+    const selectBtn = screen.getByTestId('wb-tool-select');
+    fireEvent.pointerDown(selectBtn, { button: 0, pointerId: 3 });
+    fireEvent.click(selectBtn);
+
+    fireEvent.pointerDown(canvas, { button: 0, clientX: 160, clientY: 160, pointerId: 4 });
+    fireEvent.pointerUp(canvas, { button: 0, clientX: 160, clientY: 160, pointerId: 4 });
+
+    const mintSwatch = screen.getByRole('button', { name: '便签色 薄荷' });
+    fireEvent.pointerDown(mintSwatch, { button: 0, pointerId: 5 });
+    fireEvent.click(mintSwatch);
+
+    const stickyNode = container.querySelector('[data-wb-id="st-1"]') as HTMLElement;
+    expect(stickyNode.style.backgroundColor).toBe('rgb(223, 245, 232)'); // #dff5e8 mint
+    // Property bar remains open (sticky was NOT deselected by pointerDown!)
+    expect(screen.getByTestId('whiteboard-property-bar')).toBeTruthy();
+
+    // 3) Right-click sticky -> pointerDown + mouseDown + click "创建副本" creates a duplicate!
+    fireEvent.contextMenu(canvas, { clientX: 160, clientY: 160 });
+    const dupItem = screen.getByTestId('wb-ctx-duplicate');
+    fireEvent.pointerDown(dupItem, { button: 0, pointerId: 6 });
+    fireEvent.mouseDown(dupItem, { button: 0 });
+    fireEvent.click(dupItem);
+    expect(countElements()).toBe(2);
+
+    // 4) Open NoteCardPickerModal -> pointerDown + click note option inserts NoteCard cleanly!
+    const noteCardBtn = screen.getByTestId('wb-tool-noteCard');
+    fireEvent.pointerDown(noteCardBtn, { button: 0, pointerId: 7 });
+    fireEvent.click(noteCardBtn);
+    const noteOption = screen.getByTestId('whiteboard-notecard-option-note-7');
+    fireEvent.pointerDown(noteOption, { button: 0, pointerId: 8 });
+    fireEvent.click(noteOption);
+    expect(screen.getByTestId('wb-notecard-note-7')).toBeTruthy();
+    expect(countElements()).toBe(3);
+  });
+
+  it('keeps WhiteboardEditorModal canvas mounted and preserves drawn elements across autosave and parent re-renders', async () => {
+    let storedWb: WhiteboardRecord = {
+      id: 'wb-modal-1',
+      folder_id: null,
+      title: '内嵌架构图',
+      scene_json: { version: 1, viewport: { x: 0, y: 0, zoom: 1 }, elements: [] },
+      thumbnail_svg: '',
+      pinned: false,
+      is_embedded: true,
+      element_count: 0,
+      created_at: 1000,
+      updated_at: 1000,
+      deleted_at: null,
+    };
+    const getWhiteboard = vi.fn(async () => structuredClone(storedWb));
+    const patchWhiteboard = vi.fn(async (_id: string, input: PatchWhiteboardInput) => {
+      if (input.scene_json) {
+        storedWb = {
+          ...storedWb,
+          scene_json: structuredClone(input.scene_json),
+          thumbnail_svg: input.thumbnail_svg ?? storedWb.thumbnail_svg,
+          element_count: Array.isArray(input.scene_json.elements)
+            ? input.scene_json.elements.length
+            : 0,
+          updated_at: Date.now(),
+        };
+      }
+      return structuredClone(storedWb);
+    });
+
+    const mockApi = {
+      baseUrl: '',
+      getWhiteboard,
+      patchWhiteboard,
+      getBlobUrl: (sha: string) => `/api/v1/blobs/${sha}`,
+      uploadBlob: vi.fn(),
+    } as unknown as MoteApi;
+
+    const ctxValue: MoteContextValue = {
+      api: mockApi,
+      meta: null,
+      desktopSettings: {
+        quicknote_hotkey: 'Alt+Space',
+        hide_on_close: true,
+        auto_localize_images: true,
+      },
+      refreshDesktopSettings: vi.fn(async () => {}),
+      updateDesktopSettings: vi.fn(async (p) => ({
+        quicknote_hotkey: p.quicknote_hotkey ?? 'Alt+Space',
+        hide_on_close: p.hide_on_close ?? true,
+        auto_localize_images: p.auto_localize_images ?? true,
+      })),
+      isDesktop: false,
+      isQuickNote: false,
+      refreshWorkspace: vi.fn(async () => {}),
+      markLocalNoteWrite: vi.fn(),
+      isRecentLocalNoteWrite: () => false,
+      markLocalWhiteboardWrite: vi.fn(),
+      isRecentLocalWhiteboardWrite: () => false,
+      lastEvent: null,
+      eventVersion: 0,
+      pushToast: vi.fn(),
+      dismissToast: vi.fn(),
+    };
+
+    const workspace = buildWorkspaceData({
+      folders: [],
+      databases: [],
+      property_definitions: [],
+      views: [],
+      notes: [],
+      property_values: [],
+      tags: [],
+      templates: [],
+      whiteboards: [],
+    });
+
+    // Harness intentionally passes fresh inline callbacks & triggers parent re-renders on save!
+    function ParentHarness() {
+      const [renderTick, setRenderTick] = useState(0);
+      const [savedCount, setSavedCount] = useState(0);
+      return (
+        <MoteContext.Provider value={ctxValue}>
+          <button
+            type="button"
+            data-testid="force-parent-rerender"
+            onClick={() => setRenderTick((t) => t + 1)}
+          >
+            tick:{renderTick}/saved:{savedCount}
+          </button>
+          <WhiteboardEditorModal
+            whiteboardId="wb-modal-1"
+            initialTitle={`内嵌架构图-${renderTick}`}
+            workspace={workspace}
+            onTitleChange={() => {}}
+            onSaved={(rec) => setSavedCount(rec.element_count)}
+            onClose={() => {}}
+          />
+        </MoteContext.Provider>
+      );
+    }
+
+    const { container } = render(<ParentHarness />);
+    const canvasBefore = await screen.findByTestId('whiteboard-canvas');
+    expect(getWhiteboard).toHaveBeenCalledTimes(1);
+
+    vi.spyOn(canvasBefore, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 960,
+      height: 640,
+      right: 960,
+      bottom: 640,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    // Draw a rectangle via tool dock + canvas pointer gesture
+    const rectBtn = screen.getByTestId('wb-tool-rect');
+    fireEvent.pointerDown(rectBtn, { button: 0, pointerId: 1 });
+    fireEvent.click(rectBtn);
+    fireEvent.pointerDown(canvasBefore, { button: 0, clientX: 200, clientY: 200, pointerId: 2 });
+    fireEvent.pointerMove(canvasBefore, { button: 0, clientX: 360, clientY: 310, pointerId: 2 });
+    fireEvent.pointerUp(canvasBefore, { button: 0, clientX: 360, clientY: 310, pointerId: 2 });
+
+    expect(container.querySelectorAll('[data-wb-id]').length).toBe(1);
+
+    // Force parent re-render while autosave timer is pending
+    fireEvent.click(screen.getByTestId('force-parent-rerender'));
+    expect(screen.getByTestId('whiteboard-canvas')).toBe(canvasBefore);
+    expect(container.querySelectorAll('[data-wb-id]').length).toBe(1);
+
+    // Wait for 600ms debounced autosave to complete and trigger parent setSavedCount re-render
+    await waitFor(
+      () => {
+        expect(patchWhiteboard).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId('force-parent-rerender').textContent).toContain('saved:1');
+      },
+      { timeout: 2000 },
+    );
+
+    // Canvas DOM node MUST be the exact same mounted instance and still hold the drawn element!
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 80));
+    });
+    expect(screen.getByTestId('whiteboard-canvas')).toBe(canvasBefore);
+    expect(getWhiteboard).toHaveBeenCalledTimes(1);
+    expect(container.querySelectorAll('[data-wb-id]').length).toBe(1);
   });
 });

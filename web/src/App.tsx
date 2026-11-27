@@ -444,6 +444,8 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
           pinned: opts?.pinned ?? false,
           tags: opts?.tagLabel ? [opts.tagLabel] : undefined,
         });
+        setActiveWhiteboardId(null);
+        setFocusMode(false);
         setActiveNoteId(created.id);
         setPendingScrollHeading(null);
         recordRecentNote(created.id);
@@ -486,6 +488,8 @@ export function App({ api = defaultApiClient, initialSearch }: AppProps = {}) {
         if (opts.target === 'database') {
           setNavTarget(nextNavTarget);
         }
+        setActiveWhiteboardId(null);
+        setFocusMode(false);
         setActiveNoteId(created.id);
         setPendingScrollHeading(null);
         recordRecentNote(created.id);
