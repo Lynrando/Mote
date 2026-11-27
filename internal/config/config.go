@@ -12,11 +12,13 @@ import (
 // Config holds the runtime configuration for the local Mote HTTP server.
 // Precedence: CLI Flags > MOTE_* Env Vars > Built-in Defaults.
 type Config struct {
-	Addr         string
-	DataDir      string
-	CORSOrigins  []string
-	MaxBlobMB    int64
-	ThumbCacheMB int64
+	Addr                    string
+	DataDir                 string
+	CORSOrigins             []string
+	MaxBlobMB               int64
+	ThumbCacheMB            int64
+	QuickNoteHotkey         string
+	QuickNoteHotkeyExplicit bool
 }
 
 // DefaultDataDir returns ~/.mote (or ./data if home directory is unavailable).
@@ -31,10 +33,11 @@ func DefaultDataDir() string {
 // Defaults returns a Config populated with safe local-only defaults.
 func Defaults() *Config {
 	return &Config{
-		Addr:         "127.0.0.1:5230",
-		DataDir:      DefaultDataDir(),
-		MaxBlobMB:    50,
-		ThumbCacheMB: 256,
+		Addr:            "127.0.0.1:5230",
+		DataDir:         DefaultDataDir(),
+		MaxBlobMB:       50,
+		ThumbCacheMB:    256,
+		QuickNoteHotkey: DefaultQuickNoteHotkey,
 	}
 }
 
@@ -71,22 +74,28 @@ func applyEnv(cfg *Config) {
 			cfg.ThumbCacheMB = n
 		}
 	}
+	if v := strings.TrimSpace(os.Getenv("MOTE_QUICKNOTE_HOTKEY")); v != "" {
+		cfg.QuickNoteHotkey = v
+		cfg.QuickNoteHotkeyExplicit = true
+	}
 }
 
 func applyFlags(cfg *Config, args []string) error {
 	fs := flag.NewFlagSet("mote", flag.ContinueOnError)
 	var (
-		addr         string
-		dataDir      string
-		corsOrigins  string
-		maxBlobMB    int64
-		thumbCacheMB int64
+		addr            string
+		dataDir         string
+		corsOrigins     string
+		maxBlobMB       int64
+		thumbCacheMB    int64
+		quickNoteHotkey string
 	)
 	fs.StringVar(&addr, "addr", cfg.Addr, "HTTP listen address")
 	fs.StringVar(&dataDir, "data", cfg.DataDir, "Local data directory path (default ~/.mote)")
 	fs.StringVar(&corsOrigins, "cors-origins", strings.Join(cfg.CORSOrigins, ","), "Comma-separated extra allowed CORS origins")
 	fs.Int64Var(&maxBlobMB, "max-blob-mb", cfg.MaxBlobMB, "Maximum attachment upload size in MiB")
 	fs.Int64Var(&thumbCacheMB, "thumb-cache-mb", cfg.ThumbCacheMB, "Maximum thumbnail disk cache size in MiB")
+	fs.StringVar(&quickNoteHotkey, "quicknote-hotkey", cfg.QuickNoteHotkey, "Global Quick Note shortcut accelerator (default Alt+Space)")
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -112,6 +121,10 @@ func applyFlags(cfg *Config, args []string) error {
 	if visited["thumb-cache-mb"] {
 		cfg.ThumbCacheMB = thumbCacheMB
 	}
+	if visited["quicknote-hotkey"] {
+		cfg.QuickNoteHotkey = strings.TrimSpace(quickNoteHotkey)
+		cfg.QuickNoteHotkeyExplicit = true
+	}
 	return nil
 }
 
@@ -134,6 +147,10 @@ func (c *Config) Finalize() error {
 	if c.ThumbCacheMB <= 0 {
 		c.ThumbCacheMB = 256
 	}
+	c.QuickNoteHotkey = strings.TrimSpace(c.QuickNoteHotkey)
+	if c.QuickNoteHotkey == "" {
+		c.QuickNoteHotkey = DefaultQuickNoteHotkey
+	}
 	return nil
 }
 
@@ -150,6 +167,11 @@ func (c *Config) AssetsDir() string {
 // ThumbCacheDir returns the rebuildable local directory for image thumbnails (<data_dir>/cache/thumbs).
 func (c *Config) ThumbCacheDir() string {
 	return filepath.Join(c.DataDir, "cache", "thumbs")
+}
+
+// DesktopSettingsPath returns the persisted desktop settings file path (<data_dir>/desktop.json).
+func (c *Config) DesktopSettingsPath() string {
+	return filepath.Join(c.DataDir, "desktop.json")
 }
 
 // MaxBlobBytes returns the upload limit in bytes.

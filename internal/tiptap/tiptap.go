@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -105,13 +106,31 @@ func NormalizeDocJSON(raw []byte) ([]byte, error) {
 	return json.Marshal(doc)
 }
 
+// ImageNodeAttrs describes the attributes of a Tiptap moteImage block node.
+type ImageNodeAttrs struct {
+	SHA256  string
+	Caption string
+	Width   *int
+	Height  *int
+}
+
+// ImageResolver maps a Markdown image target (or Obsidian ![[image]] target) to a local CAS moteImage.
+// Returning nil leaves the original Markdown token untouched.
+type ImageResolver func(rawTarget, alt string) *ImageNodeAttrs
+
 // MarkdownToDoc converts plain text or Markdown into standard Tiptap ProseMirror JSON.
 // Supports paragraphs, H1-H4 headings, Notion-style toggle headings (># .. >####),
 // bullet/ordered/task lists, blockquotes, horizontal rules, fenced code blocks
 // (with language alias normalization including mermaid), block/inline math ($$...$$, $...$),
 // and common inline marks (bold, italic, strike, inline code, links).
 func MarkdownToDoc(text string) map[string]any {
-	blocks := parseMarkdownBlocks(text)
+	return MarkdownToDocWithImages(text, nil)
+}
+
+// MarkdownToDocWithImages converts Markdown into Tiptap ProseMirror JSON, turning resolved
+// local Markdown images (![alt](path)) and Obsidian image embeds (![[image]]) into moteImage block nodes.
+func MarkdownToDocWithImages(text string, resolveImage ImageResolver) map[string]any {
+	blocks := parseMarkdownBlocksWithImages(text, resolveImage)
 	if len(blocks) == 0 {
 		return EmptyDoc()
 	}
@@ -123,7 +142,12 @@ func MarkdownToDoc(text string) map[string]any {
 
 // MarkdownToDocBytes marshals MarkdownToDoc(text) to JSON bytes.
 func MarkdownToDocBytes(text string) []byte {
-	raw, err := json.Marshal(MarkdownToDoc(text))
+	return MarkdownToDocBytesWithImages(text, nil)
+}
+
+// MarkdownToDocBytesWithImages marshals MarkdownToDocWithImages(text, resolveImage) to JSON bytes.
+func MarkdownToDocBytesWithImages(text string, resolveImage ImageResolver) []byte {
+	raw, err := json.Marshal(MarkdownToDocWithImages(text, resolveImage))
 	if err != nil {
 		return EmptyDocBytes()
 	}
@@ -203,6 +227,11 @@ func ExtractProjection(docJSON []byte) (plainText, excerpt, coverBlobHash string
 	return plainText, excerpt, coverBlobHash, blobHashes
 }
 
+// BuildExcerpt collapses horizontal whitespace per non-empty line and truncates to maxRunes.
+func BuildExcerpt(plainText string, maxRunes int) string {
+	return buildExcerpt(plainText, maxRunes)
+}
+
 func buildExcerpt(plainText string, maxRunes int) string {
 	if plainText == "" {
 		return ""
@@ -243,6 +272,10 @@ func DocToMarkdownWithAssets(docJSON []byte, assetURL func(sha string) string) s
 // --- Markdown -> Tiptap JSON parser ---
 
 func parseMarkdownBlocks(text string) []any {
+	return parseMarkdownBlocksWithImages(text, nil)
+}
+
+func parseMarkdownBlocksWithImages(text string, resolveImage ImageResolver) []any {
 	normalized := strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 	lines := strings.Split(normalized, "\n")
 
@@ -363,7 +396,7 @@ func parseMarkdownBlocks(text string) []any {
 				}
 				break
 			}
-			bodyBlocks := parseMarkdownBlocks(strings.Join(bodyLines, "\n"))
+			bodyBlocks := parseMarkdownBlocksWithImages(strings.Join(bodyLines, "\n"), resolveImage)
 			if len(bodyBlocks) == 0 {
 				bodyBlocks = []any{map[string]any{"type": "paragraph"}}
 			}
@@ -398,7 +431,11 @@ func parseMarkdownBlocks(text string) []any {
 				}
 				body := strings.TrimPrefix(t, ">")
 				body = strings.TrimPrefix(body, " ")
-				quoteParas = append(quoteParas, makeParagraphNode(body))
+				if resolveImage != nil {
+					quoteParas = append(quoteParas, parseParagraphLineWithImages(body, resolveImage)...)
+				} else {
+					quoteParas = append(quoteParas, makeParagraphNode(body))
+				}
 				i++
 			}
 			blocks = append(blocks, map[string]any{
@@ -477,11 +514,155 @@ func parseMarkdownBlocks(text string) []any {
 			continue
 		}
 
-		// Plain paragraph (each non-empty line is a paragraph to preserve quick-capture line breaks)
-		blocks = append(blocks, makeParagraphNode(line))
+		// Plain paragraph (splitting out resolved local images into moteImage block nodes when resolver is set)
+		if resolveImage != nil {
+			blocks = append(blocks, parseParagraphLineWithImages(line, resolveImage)...)
+		} else {
+			blocks = append(blocks, makeParagraphNode(line))
+		}
 		i++
 	}
 	return blocks
+}
+
+func makeMoteImageNode(img *ImageNodeAttrs) map[string]any {
+	attrs := map[string]any{
+		"sha256":  strings.ToLower(strings.TrimSpace(img.SHA256)),
+		"caption": strings.TrimSpace(img.Caption),
+	}
+	if img.Width != nil && *img.Width > 0 {
+		attrs["width"] = *img.Width
+	}
+	if img.Height != nil && *img.Height > 0 {
+		attrs["height"] = *img.Height
+	}
+	return map[string]any{
+		"type":  "moteImage",
+		"attrs": attrs,
+	}
+}
+
+// parseParagraphLineWithImages splits a Markdown line around resolved ![alt](target) and ![[target]] tokens,
+// emitting moteImage block nodes while keeping unresolved tokens intact in surrounding paragraphs.
+func parseParagraphLineWithImages(line string, resolveImage ImageResolver) []any {
+	if resolveImage == nil || !strings.Contains(line, "![") {
+		return []any{makeParagraphNode(line)}
+	}
+	var (
+		blocks []any
+		text   strings.Builder
+		n      = len(line)
+		i      = 0
+	)
+	flushText := func() {
+		if t := strings.TrimSpace(text.String()); t != "" {
+			blocks = append(blocks, makeParagraphNode(t))
+		}
+		text.Reset()
+	}
+
+	for i < n {
+		// Skip inline code spans so image syntax inside backticks stays literal.
+		if line[i] == '`' {
+			ticks := countLeadingChar(line[i:], '`')
+			delim := line[i : i+ticks]
+			if closeIdx := findInlineCodeClose(line, i+ticks, delim); closeIdx > i+ticks {
+				text.WriteString(line[i : closeIdx+ticks])
+				i = closeIdx + ticks
+				continue
+			}
+		}
+
+		if i+1 < n && line[i] == '!' && line[i+1] == '[' && (i == 0 || line[i-1] != '\\') {
+			// Obsidian image embed: ![[target]] or ![[target|alt]]
+			if i+2 < n && line[i+2] == '[' {
+				if closeRel := strings.Index(line[i+3:], "]]"); closeRel > 0 {
+					inner := line[i+3 : i+3+closeRel]
+					if !strings.ContainsAny(inner, "[]\r\n") {
+						target := inner
+						alt := ""
+						if pipe := strings.IndexByte(inner, '|'); pipe >= 0 {
+							target = inner[:pipe]
+							alt = strings.TrimSpace(inner[pipe+1:])
+						}
+						target = strings.TrimSpace(target)
+						if img := resolveImage(target, alt); img != nil && normalizeSHA256(img.SHA256) != "" {
+							flushText()
+							blocks = append(blocks, makeMoteImageNode(img))
+							i = i + 3 + closeRel + 2
+							continue
+						}
+					}
+				}
+			}
+
+			// Standard Markdown image: ![alt](target) or ![alt](<target>) or ![alt](target "title")
+			if closeBracket := strings.IndexByte(line[i+2:], ']'); closeBracket >= 0 {
+				afterBracket := i + 2 + closeBracket + 1
+				if afterBracket < n && line[afterBracket] == '(' {
+					urlStart := afterBracket + 1
+					if closeParen := findMarkdownImageParenClose(line, urlStart); closeParen > urlStart {
+						alt := strings.TrimSpace(line[i+2 : i+2+closeBracket])
+						rawSpec := strings.TrimSpace(line[urlStart:closeParen])
+						target := extractMarkdownImageTarget(rawSpec)
+						if target != "" {
+							if img := resolveImage(target, alt); img != nil && normalizeSHA256(img.SHA256) != "" {
+								flushText()
+								blocks = append(blocks, makeMoteImageNode(img))
+								i = closeParen + 1
+								continue
+							}
+						}
+					}
+				}
+			}
+		}
+
+		text.WriteByte(line[i])
+		i++
+	}
+	flushText()
+	if len(blocks) == 0 {
+		return []any{makeParagraphNode(line)}
+	}
+	return blocks
+}
+
+func findMarkdownImageParenClose(s string, start int) int {
+	depth := 0
+	for j := start; j < len(s); j++ {
+		switch s[j] {
+		case '\\':
+			j++
+		case '(':
+			depth++
+		case ')':
+			if depth == 0 {
+				return j
+			}
+			depth--
+		}
+	}
+	return -1
+}
+
+func extractMarkdownImageTarget(rawSpec string) string {
+	s := strings.TrimSpace(rawSpec)
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(s, "<") {
+		if end := strings.IndexByte(s[1:], '>'); end >= 0 {
+			return strings.TrimSpace(s[1 : 1+end])
+		}
+	}
+	// Strip optional title like: path/to/img.png "title" or 'title'
+	for _, q := range []string{` "`, ` '`} {
+		if idx := strings.Index(s, q); idx > 0 {
+			return strings.TrimSpace(s[:idx])
+		}
+	}
+	return s
 }
 
 func makeParagraphNode(text string) map[string]any {
@@ -891,6 +1072,8 @@ func collectBlobs(node *pmNode, cover *string, seen map[string]struct{}, out *[]
 			}
 		}
 		return
+	case "columnList", "column":
+		// Recurse into multi-column containers below.
 	}
 	for _, child := range node.Content {
 		collectBlobs(child, cover, seen, out)
@@ -902,6 +1085,11 @@ func collectBlockText(node *pmNode, lines *[]string) {
 		return
 	}
 	switch node.Type {
+	case "columnList", "column":
+		for _, child := range node.Content {
+			collectBlockText(child, lines)
+		}
+		return
 	case "moteImage":
 		if caption, ok := node.Attrs["caption"].(string); ok {
 			if t := strings.TrimSpace(caption); t != "" {
@@ -979,6 +1167,162 @@ func extractPlainInline(node *pmNode) string {
 		b.WriteString(extractPlainInline(child))
 	}
 	return b.String()
+}
+
+// HeadingItem represents a single H1-H4 heading or toggleHeading extracted in document order.
+type HeadingItem struct {
+	Text  string `json:"text"`
+	Level int    `json:"level"`
+	Kind  string `json:"kind"` // "heading" | "toggleHeading"
+}
+
+// ExtractHeadings walks docJSON in document order (recursing through columnList/column,
+// toggleHeadingContent, callout, blockquote, etc.) and returns all non-empty H1-H4 headings
+// and Toggle H1-H4 headings.
+func ExtractHeadings(docJSON []byte) []HeadingItem {
+	doc := decodeNode(docJSON)
+	if doc == nil {
+		return []HeadingItem{}
+	}
+	out := make([]HeadingItem, 0)
+	collectHeadings(doc, &out)
+	return out
+}
+
+func collectHeadings(node *pmNode, out *[]HeadingItem) {
+	if node == nil || node.Type == "codeBlock" {
+		return
+	}
+	switch node.Type {
+	case "heading":
+		level := extractHeadingLevel(node.Attrs, 1)
+		if level >= 1 && level <= 4 {
+			text := strings.TrimSpace(multiSpaceRe.ReplaceAllString(extractPlainInline(node), " "))
+			if text != "" {
+				*out = append(*out, HeadingItem{
+					Text:  text,
+					Level: level,
+					Kind:  "heading",
+				})
+			}
+		}
+		return
+	case "toggleHeading":
+		level := extractHeadingLevel(node.Attrs, 2)
+		if level >= 1 && level <= 4 {
+			for _, child := range node.Content {
+				if child != nil && child.Type == "toggleHeadingSummary" {
+					text := strings.TrimSpace(multiSpaceRe.ReplaceAllString(extractPlainInline(child), " "))
+					if text != "" {
+						*out = append(*out, HeadingItem{
+							Text:  text,
+							Level: level,
+							Kind:  "toggleHeading",
+						})
+					}
+					break
+				}
+			}
+		}
+		for _, child := range node.Content {
+			if child != nil && child.Type != "toggleHeadingSummary" {
+				collectHeadings(child, out)
+			}
+		}
+		return
+	}
+	for _, child := range node.Content {
+		collectHeadings(child, out)
+	}
+}
+
+func extractHeadingLevel(attrs map[string]any, fallback int) int {
+	if attrs == nil {
+		return fallback
+	}
+	switch v := attrs["level"].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+			return n
+		}
+	}
+	return fallback
+}
+
+// TemplateVariableReplacer builds the standard {{date}}, {{time}}, {{datetime}}, {{weekday}} replacer.
+func TemplateVariableReplacer(now time.Time) *strings.Replacer {
+	weekdays := [...]string{"周日", "周一", "周二", "周三", "周四", "周五", "周六"}
+	return strings.NewReplacer(
+		"{{date}}", now.Format("2006-01-02"),
+		"{{time}}", now.Format("15:04"),
+		"{{datetime}}", now.Format("2006-01-02 15:04"),
+		"{{weekday}}", weekdays[now.Weekday()],
+	)
+}
+
+// ApplyTemplateVariables recursively substitutes {{date}}, {{time}}, {{datetime}}, and {{weekday}}
+// throughout docJSON (including inside columnList/column, callout, toggleHeading, tables, noteLink attrs, and captions).
+func ApplyTemplateVariables(docJSON []byte, now time.Time) ([]byte, error) {
+	return ApplyTemplateReplacer(docJSON, TemplateVariableReplacer(now))
+}
+
+// ApplyTemplateReplacer recursively applies replacer across all text, noteLink, and caption nodes in docJSON.
+func ApplyTemplateReplacer(docJSON []byte, replacer *strings.Replacer) ([]byte, error) {
+	norm, err := NormalizeDocJSON(docJSON)
+	if err != nil {
+		return nil, err
+	}
+	if replacer == nil {
+		return norm, nil
+	}
+	var root any
+	if err := json.Unmarshal(norm, &root); err != nil {
+		return nil, err
+	}
+	walkApplyTemplateVars(root, replacer)
+	return json.Marshal(root)
+}
+
+func walkApplyTemplateVars(v any, replacer *strings.Replacer) {
+	switch node := v.(type) {
+	case map[string]any:
+		t, _ := node["type"].(string)
+		switch t {
+		case "text":
+			if txt, ok := node["text"].(string); ok {
+				node["text"] = replacer.Replace(txt)
+			}
+		case "noteLink":
+			if attrs, ok := node["attrs"].(map[string]any); ok {
+				for _, key := range []string{"label", "rawTarget", "heading"} {
+					if s, ok := attrs[key].(string); ok && s != "" {
+						attrs[key] = replacer.Replace(s)
+					}
+				}
+			}
+		case "moteImage":
+			if attrs, ok := node["attrs"].(map[string]any); ok {
+				if s, ok := attrs["caption"].(string); ok && s != "" {
+					attrs["caption"] = replacer.Replace(s)
+				}
+			}
+		}
+		if content, ok := node["content"].([]any); ok {
+			for _, child := range content {
+				walkApplyTemplateVars(child, replacer)
+			}
+		}
+	case []any:
+		for _, child := range node {
+			walkApplyTemplateVars(child, replacer)
+		}
+	}
 }
 
 // ExtractedNoteLink represents a noteLink node extracted from a Tiptap ProseMirror JSON document.
@@ -1222,6 +1566,17 @@ func serializeBlock(node *pmNode, indent string, assetURL func(sha string) strin
 		return ""
 	}
 	switch node.Type {
+	case "columnList":
+		var parts []string
+		for _, col := range node.Content {
+			rendered := serializeBlock(col, indent, assetURL)
+			if strings.TrimSpace(rendered) != "" {
+				parts = append(parts, rendered)
+			}
+		}
+		return strings.Join(parts, "\n\n")
+	case "column":
+		return serializeBlocks(node.Content, assetURL)
 	case "paragraph":
 		return serializeInline(node.Content)
 	case "heading":

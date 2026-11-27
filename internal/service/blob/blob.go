@@ -14,6 +14,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -34,6 +35,10 @@ import (
 const (
 	// MaxThumbConcurrency caps simultaneous image decode/resize operations to prevent OOM.
 	MaxThumbConcurrency = 3
+	// MaxFetchImageBytes caps external image downloads for POST /api/v1/blobs/fetch-url (15 MiB).
+	MaxFetchImageBytes = 15 * 1024 * 1024
+	// FetchImageTimeout caps the end-to-end HTTP fetch duration for external image localization.
+	FetchImageTimeout = 10 * time.Second
 )
 
 var (
@@ -47,6 +52,12 @@ var (
 	ErrInvalidThumbSpec = errors.New("unsupported thumb spec (allowed: w400, w800)")
 	// ErrNotImage indicates thumbnail generation was requested for a non-image blob.
 	ErrNotImage = errors.New("blob cannot be decoded as an image")
+	// ErrInvalidURL indicates a malformed or non-http(s) URL for external image localization.
+	ErrInvalidURL = errors.New("only http:// and https:// URLs are supported")
+	// ErrUnsupportedImageType indicates the remote URL did not return a valid image/* payload.
+	ErrUnsupportedImageType = errors.New("remote resource is not a supported image")
+	// ErrFetchFailed indicates the remote server could not be reached or returned a non-2xx status.
+	ErrFetchFailed = errors.New("failed to fetch remote image")
 )
 
 // ThumbWhitelist maps allowed ?thumb= values to target pixel widths.
@@ -75,9 +86,10 @@ type Service struct {
 	thumbCacheDir   string
 	thumbCacheBytes int64
 
-	thumbSF  singleflight.Group
-	thumbSem *semaphore.Weighted
-	nowFn    func() time.Time
+	thumbSF    singleflight.Group
+	thumbSem   *semaphore.Weighted
+	httpClient *http.Client
+	nowFn      func() time.Time
 }
 
 // NewService constructs a local Blob Service backed by SQLite + local filesystem CAS.
@@ -98,6 +110,11 @@ func NewService(store db.Store, localStore *local.Store, maxBlobBytes int64, thu
 		thumbSem:        semaphore.NewWeighted(MaxThumbConcurrency),
 		nowFn:           time.Now,
 	}
+}
+
+// SetHTTPClient overrides the HTTP client used by FetchURL (primarily for tests).
+func (s *Service) SetHTTPClient(c *http.Client) {
+	s.httpClient = c
 }
 
 func (s *Service) nowMs() int64 { return s.nowFn().UnixMilli() }
@@ -123,8 +140,15 @@ func (c *countingLimitedReader) Read(p []byte) (int, error) {
 // auto-detects MIME type and image dimensions when missing, commits atomically into assets/,
 // and persists the blobs row in SQLite.
 func (s *Service) Upload(ctx context.Context, contentType string, body io.Reader, width, height *int) (*UploadResult, error) {
+	return s.uploadWithLimit(ctx, contentType, body, width, height, s.maxBlobBytes)
+}
+
+func (s *Service) uploadWithLimit(ctx context.Context, contentType string, body io.Reader, width, height *int, maxBytes int64) (*UploadResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if maxBytes <= 0 {
+		maxBytes = s.maxBlobBytes
 	}
 	tmpFile, err := s.localStore.CreateTemp()
 	if err != nil {
@@ -141,7 +165,7 @@ func (s *Service) Upload(ctx context.Context, contentType string, body io.Reader
 	hasher := sha256.New()
 	limited := &countingLimitedReader{
 		r:       io.TeeReader(body, hasher),
-		maxSize: s.maxBlobBytes,
+		maxSize: maxBytes,
 	}
 
 	var sniffBuf [512]byte
@@ -259,6 +283,146 @@ func (s *Service) Upload(ctx context.Context, contentType string, body io.Reader
 		Width:     saved.Width,
 		Height:    saved.Height,
 	}, nil
+}
+
+// FetchURL downloads an external http(s) image (10s timeout, 15 MiB limit, strict image/* validation
+// with magic-byte sniffing), computes SHA-256 while streaming into local CAS assets/, and returns
+// the standard UploadResult.
+func (s *Service) FetchURL(ctx context.Context, rawURL string) (*UploadResult, error) {
+	parsed, err := validateRemoteImageURL(rawURL)
+	if err != nil {
+		return nil, err
+	}
+
+	fetchCtx, cancel := context.WithTimeout(ctx, FetchImageTimeout)
+	defer cancel()
+
+	client := s.buildFetchClient()
+	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidURL, err)
+	}
+	req.Header.Set("User-Agent", "Mote/1.0 (Local Image Fetcher)")
+	req.Header.Set("Accept", "image/*,*/*;q=0.8")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		if errors.Is(err, ErrInvalidURL) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %v", ErrFetchFailed, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("%w: HTTP %d", ErrFetchFailed, resp.StatusCode)
+	}
+
+	maxBytes := int64(MaxFetchImageBytes)
+	if s.maxBlobBytes > 0 && s.maxBlobBytes < maxBytes {
+		maxBytes = s.maxBlobBytes
+	}
+	if resp.ContentLength > maxBytes {
+		return nil, ErrPayloadTooLarge
+	}
+
+	var sniffBuf [512]byte
+	n, readErr := io.ReadFull(resp.Body, sniffBuf[:])
+	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		return nil, fmt.Errorf("%w: %v", ErrFetchFailed, readErr)
+	}
+	if n == 0 {
+		return nil, ErrEmptyPayload
+	}
+	sniff := sniffBuf[:n]
+
+	mimeType, ok := validateFetchedImageMIME(resp.Header.Get("Content-Type"), sniff, parsed.Path)
+	if !ok {
+		return nil, ErrUnsupportedImageType
+	}
+
+	combined := io.MultiReader(bytes.NewReader(sniff), resp.Body)
+	return s.uploadWithLimit(fetchCtx, mimeType, combined, nil, nil, maxBytes)
+}
+
+func (s *Service) buildFetchClient() *http.Client {
+	checkRedirect := func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return fmt.Errorf("%w: too many redirects", ErrFetchFailed)
+		}
+		if _, err := validateRemoteImageURL(req.URL.String()); err != nil {
+			return err
+		}
+		return nil
+	}
+	if s.httpClient != nil {
+		cp := *s.httpClient
+		if cp.Timeout <= 0 || cp.Timeout > FetchImageTimeout {
+			cp.Timeout = FetchImageTimeout
+		}
+		cp.CheckRedirect = checkRedirect
+		return &cp
+	}
+	return &http.Client{
+		Timeout:       FetchImageTimeout,
+		CheckRedirect: checkRedirect,
+	}
+}
+
+func validateRemoteImageURL(raw string) (*url.URL, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, fmt.Errorf("%w: url is required", ErrInvalidURL)
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidURL, err)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return nil, fmt.Errorf("%w: scheme %q is not allowed", ErrInvalidURL, u.Scheme)
+	}
+	if strings.TrimSpace(u.Host) == "" {
+		return nil, fmt.Errorf("%w: host is required", ErrInvalidURL)
+	}
+	return u, nil
+}
+
+func validateFetchedImageMIME(headerCT string, sniff []byte, urlPath string) (string, bool) {
+	headerMedia := ""
+	if strings.TrimSpace(headerCT) != "" {
+		if mt, _, err := mime.ParseMediaType(headerCT); err == nil {
+			headerMedia = strings.ToLower(strings.TrimSpace(mt))
+		}
+	}
+
+	detectedRaw := http.DetectContentType(sniff)
+	detectedMedia := ""
+	if mt, _, err := mime.ParseMediaType(detectedRaw); err == nil {
+		detectedMedia = strings.ToLower(strings.TrimSpace(mt))
+	}
+
+	// 1. Magic bytes unambiguously identify an image (PNG, JPEG, GIF, WebP, BMP, ICO, etc.).
+	if strings.HasPrefix(detectedMedia, "image/") {
+		return detectedMedia, true
+	}
+
+	// 2. SVG detection (text/xml/plain containing <svg).
+	trimmedLower := strings.ToLower(strings.TrimSpace(string(sniff)))
+	looksSVG := strings.Contains(trimmedLower, "<svg")
+	if looksSVG && (headerMedia == "image/svg+xml" || strings.HasSuffix(strings.ToLower(urlPath), ".svg")) {
+		return "image/svg+xml", true
+	}
+
+	// 3. Modern binary image formats not recognized by Go's http.DetectContentType (e.g., AVIF, HEIC, TIFF):
+	// allow if the server declares image/* AND sniffed bytes are binary (never HTML/text/JSON).
+	if strings.HasPrefix(headerMedia, "image/") && headerMedia != "image/svg+xml" {
+		if detectedMedia == "application/octet-stream" {
+			return headerMedia, true
+		}
+	}
+
+	return "", false
 }
 
 // GetMetadata fetches blob metadata by sha256.

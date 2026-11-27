@@ -266,3 +266,55 @@ func (c *Client) DownloadExportZip(ctx context.Context, includeTrash bool) ([]by
 	}
 	return data, nil
 }
+
+// ImportMarkdown uploads structured Markdown files to POST /api/v1/import/markdown.
+func (c *Client) ImportMarkdown(ctx context.Context, in noteops.ImportMarkdownInput) (*noteops.ImportResult, error) {
+	var out noteops.ImportResult
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/import/markdown", in, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ImportZip uploads a raw .zip archive to POST /api/v1/import/zip.
+func (c *Client) ImportZip(ctx context.Context, rawZip []byte, targetFolder string) (*noteops.ImportResult, error) {
+	path := "/api/v1/import/zip"
+	if strings.TrimSpace(targetFolder) != "" {
+		path += "?folder=" + url.QueryEscape(strings.TrimSpace(targetFolder))
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+path, bytes.NewReader(rawZip))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/zip")
+	req.Header.Set("Accept", "application/json")
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("request POST %s failed: %w", c.BaseURL+path, err)
+	}
+	defer resp.Body.Close()
+
+	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		var errObj struct {
+			Error   string `json:"error"`
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(rawResp, &errObj) == nil && errObj.Message != "" {
+			return nil, fmt.Errorf("server error (%d %s): %s", resp.StatusCode, errObj.Error, errObj.Message)
+		}
+		return nil, fmt.Errorf("import zip failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(rawResp)))
+	}
+	var out noteops.ImportResult
+	if err := json.Unmarshal(rawResp, &out); err != nil {
+		return nil, fmt.Errorf("decode response from %s: %w", path, err)
+	}
+	return &out, nil
+}

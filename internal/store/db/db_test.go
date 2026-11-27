@@ -280,3 +280,83 @@ func TestNoteLinksRepositoryLifecycleAndTrashFiltering(t *testing.T) {
 		t.Fatalf("expected 0 outlinks on C after permanently deleting B, got %+v err=%v", outC, err)
 	}
 }
+
+func TestNoteRevisionsStorePruneAndDeleteCascade(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "mote.db"))
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	defer store.Close()
+
+	noteID := model.NewUUIDv7()
+	base := time.Now().UnixMilli()
+	if err := store.WithTx(ctx, func(tx db.Tx) error {
+		return tx.UpsertNote(ctx, model.Note{
+			ID:          noteID,
+			Title:       "Draft",
+			ContentJSON: json.RawMessage(`{"type":"doc","content":[{"type":"paragraph"}]}`),
+			CreatedAt:   base,
+			UpdatedAt:   base,
+		})
+	}); err != nil {
+		t.Fatalf("insert note: %v", err)
+	}
+
+	// Insert 45 revisions and prune to keep 40.
+	var newestID, oldestID string
+	for i := 0; i < 45; i++ {
+		revID := model.NewUUIDv7()
+		if i == 0 {
+			oldestID = revID
+		}
+		newestID = revID
+		if err := store.WithTx(ctx, func(tx db.Tx) error {
+			if err := tx.InsertNoteRevision(ctx, model.NoteRevision{
+				ID:          revID,
+				NoteID:      noteID,
+				Title:       "Version",
+				ContentJSON: json.RawMessage(`{"type":"doc","content":[{"type":"paragraph"}]}`),
+				PlainText:   "body",
+				Reason:      "auto",
+				CreatedAt:   base + int64(i*1000),
+			}); err != nil {
+				return err
+			}
+			return tx.PruneNoteRevisions(ctx, noteID, 40)
+		}); err != nil {
+			t.Fatalf("insert/prune rev %d: %v", i, err)
+		}
+	}
+
+	revs, err := store.ListNoteRevisions(ctx, noteID, 100)
+	if err != nil {
+		t.Fatalf("ListNoteRevisions: %v", err)
+	}
+	if len(revs) != 40 {
+		t.Fatalf("expected 40 retained revisions after prune, got %d", len(revs))
+	}
+	if revs[0].ID != newestID {
+		t.Fatalf("expected newest revision first (%s), got %s", newestID, revs[0].ID)
+	}
+
+	latest, err := store.GetLatestNoteRevision(ctx, noteID)
+	if err != nil || latest == nil || latest.ID != newestID {
+		t.Fatalf("GetLatestNoteRevision = %+v, err=%v", latest, err)
+	}
+	prunedOld, err := store.GetNoteRevision(ctx, noteID, oldestID)
+	if err != nil || prunedOld != nil {
+		t.Fatalf("expected oldest revision pruned, got %+v err=%v", prunedOld, err)
+	}
+
+	// Permanent DeleteNoteRow cascades removal of note_revisions.
+	if err := store.WithTx(ctx, func(tx db.Tx) error {
+		return tx.DeleteNoteRow(ctx, noteID)
+	}); err != nil {
+		t.Fatalf("DeleteNoteRow: %v", err)
+	}
+	afterDel, err := store.ListNoteRevisions(ctx, noteID, 40)
+	if err != nil || len(afterDel) != 0 {
+		t.Fatalf("expected 0 revisions after DeleteNoteRow, got %d err=%v", len(afterDel), err)
+	}
+}

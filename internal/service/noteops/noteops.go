@@ -55,17 +55,21 @@ func BadRequestCode(err error) string {
 // Service implements all local domain operations for notes, folders, database,
 // properties, views, search, tags, and export, publishing change events to SSE subscribers.
 type Service struct {
-	store  db.Store
-	broker *events.Broker
-	nowFn  func() time.Time
+	store            db.Store
+	broker           *events.Broker
+	nowFn            func() time.Time
+	revisionInterval time.Duration
+	maxRevisions     int
 }
 
 // NewService constructs a noteops Service.
 func NewService(store db.Store, broker *events.Broker) *Service {
 	return &Service{
-		store:  store,
-		broker: broker,
-		nowFn:  time.Now,
+		store:            store,
+		broker:           broker,
+		nowFn:            time.Now,
+		revisionInterval: defaultRevisionInterval,
+		maxRevisions:     defaultMaxRevisions,
 	}
 }
 
@@ -73,6 +77,20 @@ func NewService(store db.Store, broker *events.Broker) *Service {
 func (s *Service) SetNowFunc(fn func() time.Time) {
 	if fn != nil {
 		s.nowFn = fn
+	}
+}
+
+// SetRevisionInterval overrides the minimum interval between automatic note revisions (default 5m).
+func (s *Service) SetRevisionInterval(d time.Duration) {
+	if d >= 0 {
+		s.revisionInterval = d
+	}
+}
+
+// SetMaxRevisions overrides the maximum number of retained snapshots per note (default 40).
+func (s *Service) SetMaxRevisions(n int) {
+	if n > 0 {
+		s.maxRevisions = n
 	}
 }
 
@@ -1380,6 +1398,10 @@ func (s *Service) CreateNote(ctx context.Context, in CreateNoteInput) (*NoteDeta
 		return nil, err
 	}
 
+	if strings.TrimSpace(in.Title) != "" || strings.TrimSpace(plainText) != "" {
+		_, _ = s.ResolvePendingLinksForNote(ctx, noteID)
+	}
+
 	s.publish("note", noteID, "upsert")
 	return s.GetNote(ctx, noteID)
 }
@@ -1524,6 +1546,9 @@ func (s *Service) UpdateNote(ctx context.Context, idOrPrefix string, in UpdateNo
 				return err
 			}
 		}
+		if err := s.maybeSnapshotRevisionTx(ctx, tx, *existing, updated, nowMs); err != nil {
+			return err
+		}
 		if err := tx.UpsertNote(ctx, updated); err != nil {
 			return err
 		}
@@ -1550,6 +1575,12 @@ func (s *Service) UpdateNote(ctx context.Context, idOrPrefix string, in UpdateNo
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	if updated.DeletedAt == nil && (effectiveNoteTitle(*existing) != effectiveNoteTitle(updated) ||
+		!ptrEqual(existing.FolderID, updated.FolderID) ||
+		!ptrEqual(existing.DatabaseID, updated.DatabaseID)) {
+		_, _ = s.ResolvePendingLinksForNote(ctx, updated.ID)
 	}
 
 	s.publish("note", updated.ID, "upsert")
@@ -1594,6 +1625,9 @@ func (s *Service) AppendNote(ctx context.Context, idOrPrefix, content string) (*
 	updated.UpdatedAt = nowMs
 
 	err = s.store.WithTx(ctx, func(tx db.Tx) error {
+		if err := s.maybeSnapshotRevisionTx(ctx, tx, *existing, updated, nowMs); err != nil {
+			return err
+		}
 		if err := tx.UpsertNote(ctx, updated); err != nil {
 			return err
 		}
@@ -1609,6 +1643,10 @@ func (s *Service) AppendNote(ctx context.Context, idOrPrefix, content string) (*
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	if existing.DeletedAt != nil || effectiveNoteTitle(*existing) != effectiveNoteTitle(updated) {
+		_, _ = s.ResolvePendingLinksForNote(ctx, updated.ID)
 	}
 
 	s.publish("note", updated.ID, "upsert")
@@ -1634,6 +1672,9 @@ func (s *Service) DeleteNote(ctx context.Context, idOrPrefix string, permanent b
 		}
 		err = s.store.WithTx(ctx, func(tx db.Tx) error {
 			if err := tx.DeleteNoteLinksByNote(ctx, existing.ID); err != nil {
+				return err
+			}
+			if err := tx.DeleteNoteRevisionsByNote(ctx, existing.ID); err != nil {
 				return err
 			}
 			if err := tx.DeleteNotePropertyValuesByNote(ctx, existing.ID); err != nil {
@@ -1697,6 +1738,10 @@ func (s *Service) RestoreNote(ctx context.Context, idOrPrefix string) (*NoteDeta
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	if effectiveNoteTitle(updated) != "" {
+		_, _ = s.ResolvePendingLinksForNote(ctx, updated.ID)
 	}
 
 	s.publish("note", updated.ID, "upsert")

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -90,6 +91,39 @@ func (s *Server) handleBlobUpload(w http.ResponseWriter, r *http.Request) {
 			writeErrorJSON(w, http.StatusBadRequest, "empty_payload", err.Error())
 		default:
 			writeErrorJSON(w, http.StatusInternalServerError, "blob_upload_failed", err.Error())
+		}
+		return
+	}
+	writeJSON(w, http.StatusCreated, res)
+}
+
+func (s *Server) handleBlobFetchURL(w http.ResponseWriter, r *http.Request) {
+	if s.blobSvc == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "blob service unavailable")
+		return
+	}
+	var req struct {
+		URL string `json:"url"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	res, err := s.blobSvc.FetchURL(r.Context(), req.URL)
+	if err != nil {
+		switch {
+		case errors.Is(err, blob.ErrInvalidURL):
+			writeErrorJSON(w, http.StatusBadRequest, "invalid_url", err.Error())
+		case errors.Is(err, blob.ErrUnsupportedImageType):
+			writeErrorJSON(w, http.StatusUnsupportedMediaType, "unsupported_media_type", err.Error())
+		case errors.Is(err, blob.ErrPayloadTooLarge):
+			writeErrorJSON(w, http.StatusRequestEntityTooLarge, "payload_too_large", err.Error())
+		case errors.Is(err, blob.ErrEmptyPayload):
+			writeErrorJSON(w, http.StatusBadRequest, "empty_payload", err.Error())
+		case errors.Is(err, blob.ErrFetchFailed):
+			writeErrorJSON(w, http.StatusBadGateway, "fetch_failed", err.Error())
+		default:
+			writeErrorJSON(w, http.StatusInternalServerError, "blob_fetch_failed", err.Error())
 		}
 		return
 	}

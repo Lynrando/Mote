@@ -6,6 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/color"
+	"image/png"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -592,5 +595,315 @@ func TestBidirectionalLinksResolutionPriorityBacklinksAndLifecycle(t *testing.T)
 	blWorkFromTpl, err := ops.GetBacklinks(ctx, workSpec.ID)
 	if err != nil || len(blWorkFromTpl.Backlinks) != 1 || blWorkFromTpl.Backlinks[0].NoteID != instNote.ID {
 		t.Fatalf("expected backlink from instantiated template note, got %+v err=%v", blWorkFromTpl, err)
+	}
+}
+
+func TestResolvePendingLinksOnCreateAndRename(t *testing.T) {
+	ctx := context.Background()
+	ops, _, broker := setupNoteOps(t)
+
+	workDir, err := ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "Work"})
+	if err != nil {
+		t.Fatalf("CreateFolder Work: %v", err)
+	}
+	otherDir, err := ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "Other"})
+	if err != nil {
+		t.Fatalf("CreateFolder Other: %v", err)
+	}
+
+	// Create source notes referencing not-yet-existing notes (dashed/unresolved links).
+	srcInWork, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:    "Index",
+		FolderID: &workDir.ID,
+		Content:  "参考 [[future spec]] 以及 [[Work/Design Guide#Storage]]",
+	})
+	if err != nil {
+		t.Fatalf("CreateNote srcInWork: %v", err)
+	}
+	if len(srcInWork.Outlinks) != 2 || srcInWork.Outlinks[0].Exists || srcInWork.Outlinks[1].Exists {
+		t.Fatalf("expected 2 unresolved outlinks initially, got %+v", srcInWork.Outlinks)
+	}
+
+	evCh, unsub := broker.Subscribe()
+	defer unsub()
+
+	// 1. Creating "Future Spec" (case-insensitive) in Work automatically resolves srcInWork's pending link!
+	futureSpec, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:    "Future Spec",
+		FolderID: &workDir.ID,
+		Content:  "Newly created spec",
+	})
+	if err != nil {
+		t.Fatalf("CreateNote futureSpec: %v", err)
+	}
+	if len(futureSpec.Backlinks) != 1 || futureSpec.Backlinks[0].NoteID != srcInWork.ID {
+		t.Fatalf("expected immediate backlink from srcInWork on CreateNote, got %+v", futureSpec.Backlinks)
+	}
+
+	// Verify srcInWork's content_json has targetId backfilled and SSE event was emitted for srcInWork.
+	reloadedSrc, err := ops.GetNote(ctx, srcInWork.ID)
+	if err != nil {
+		t.Fatalf("GetNote srcInWork: %v", err)
+	}
+	if !strings.Contains(string(reloadedSrc.ContentJSON), `"targetId":"`+futureSpec.ID+`"`) {
+		t.Fatalf("expected backfilled targetId in srcInWork content_json: %s", string(reloadedSrc.ContentJSON))
+	}
+
+	sawSrcSSE := false
+	for drained := 0; drained < 8; drained++ {
+		select {
+		case ev := <-evCh:
+			if ev.Entity == "note" && ev.ID == srcInWork.ID && ev.Action == "upsert" {
+				sawSrcSSE = true
+			}
+		default:
+			drained = 8
+		}
+	}
+	if !sawSrcSSE {
+		t.Fatal("expected SSE upsert broadcast for backfilled source note")
+	}
+
+	// 2. Rename an existing note in Work to "Design Guide" -> lights up [[Work/Design Guide#Storage]]!
+	draft, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:    "Untitled Draft",
+		FolderID: &workDir.ID,
+		Content:  "## Storage\nDetails",
+	})
+	if err != nil {
+		t.Fatalf("CreateNote draft: %v", err)
+	}
+	// Also create a note in Other with same title later to ensure path-qualified link targets Work.
+	_, err = ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:    "Design Guide",
+		FolderID: &otherDir.ID,
+		Content:  "Other dir guide",
+	})
+	if err != nil {
+		t.Fatalf("CreateNote otherGuide: %v", err)
+	}
+	newTitle := "Design Guide"
+	renamed, err := ops.UpdateNote(ctx, draft.ID, noteops.UpdateNoteInput{Title: &newTitle})
+	if err != nil {
+		t.Fatalf("UpdateNote rename: %v", err)
+	}
+	if len(renamed.Backlinks) != 1 || renamed.Backlinks[0].NoteID != srcInWork.ID || renamed.Backlinks[0].Heading != "Storage" {
+		t.Fatalf("expected backlink with heading Storage after rename, got %+v", renamed.Backlinks)
+	}
+}
+
+func TestNoteRevisionsThrottlePruneAndRestore(t *testing.T) {
+	ctx := context.Background()
+	ops, _, _ := setupNoteOps(t)
+
+	curTime := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	ops.SetNowFunc(func() time.Time { return curTime })
+	ops.SetRevisionInterval(5 * time.Minute)
+
+	note, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "V1 Title",
+		Content: "Initial version body",
+	})
+	if err != nil {
+		t.Fatalf("CreateNote: %v", err)
+	}
+
+	// Pin-only update (no title/content change) must NOT create a revision.
+	pinTrue := model.FlexBool(true)
+	if _, err := ops.UpdateNote(ctx, note.ID, noteops.UpdateNoteInput{Pinned: &pinTrue}); err != nil {
+		t.Fatalf("pin update: %v", err)
+	}
+	revs, err := ops.ListNoteRevisions(ctx, note.ID)
+	if err != nil || len(revs) != 0 {
+		t.Fatalf("expected 0 revisions on pin-only update, got %d err=%v", len(revs), err)
+	}
+
+	// First substantive edit creates a snapshot of V1 immediately.
+	curTime = curTime.Add(1 * time.Minute)
+	v2Title := "V2 Title"
+	v2Doc := json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Second version"}]}]}`)
+	if _, err := ops.UpdateNote(ctx, note.ID, noteops.UpdateNoteInput{Title: &v2Title, ContentJSON: &v2Doc}); err != nil {
+		t.Fatalf("update to V2: %v", err)
+	}
+	revs, err = ops.ListNoteRevisions(ctx, note.ID)
+	if err != nil || len(revs) != 1 || revs[0].Title != "V1 Title" || revs[0].Reason != "auto" || !strings.Contains(revs[0].Excerpt, "Initial version") {
+		t.Fatalf("expected 1 auto revision of V1, got %+v err=%v", revs, err)
+	}
+	revV1ID := revs[0].ID
+
+	// Edit 2 minutes later (< 5m throttle) must NOT create a new snapshot.
+	curTime = curTime.Add(2 * time.Minute)
+	v3Title := "V3 Title"
+	if _, err := ops.UpdateNote(ctx, note.ID, noteops.UpdateNoteInput{Title: &v3Title}); err != nil {
+		t.Fatalf("update to V3: %v", err)
+	}
+	revs, err = ops.ListNoteRevisions(ctx, note.ID)
+	if err != nil || len(revs) != 1 {
+		t.Fatalf("expected throttle to keep 1 revision within 5m, got %d", len(revs))
+	}
+
+	// AppendNote 6 minutes after last snapshot (>= 5m) snapshots V3 before appending.
+	curTime = curTime.Add(4 * time.Minute) // total 6m since revV1
+	if _, err := ops.AppendNote(ctx, note.ID, "Appended paragraph"); err != nil {
+		t.Fatalf("AppendNote: %v", err)
+	}
+	revs, err = ops.ListNoteRevisions(ctx, note.ID)
+	if err != nil || len(revs) != 2 || revs[0].Title != "V3 Title" {
+		t.Fatalf("expected 2 revisions after AppendNote >=5m, got %+v err=%v", revs, err)
+	}
+
+	// GetNoteRevision returns full content_json.
+	detailRev, err := ops.GetNoteRevision(ctx, note.ID, revV1ID)
+	if err != nil || detailRev.Title != "V1 Title" || !strings.Contains(string(detailRev.ContentJSON), "Initial version body") {
+		t.Fatalf("unexpected GetNoteRevision: %+v err=%v", detailRev, err)
+	}
+
+	// RestoreNoteRevision saves current state as before_restore and restores V1!
+	curTime = curTime.Add(1 * time.Minute)
+	restored, err := ops.RestoreNoteRevision(ctx, note.ID, revV1ID)
+	if err != nil {
+		t.Fatalf("RestoreNoteRevision: %v", err)
+	}
+	if restored.Title != "V1 Title" || !strings.Contains(restored.PlainText, "Initial version body") {
+		t.Fatalf("unexpected restored note: %+v", restored)
+	}
+	revsAfterRestore, err := ops.ListNoteRevisions(ctx, note.ID)
+	if err != nil || len(revsAfterRestore) != 3 || revsAfterRestore[0].Reason != "before_restore" || revsAfterRestore[0].Title != "V3 Title" {
+		t.Fatalf("expected before_restore snapshot at head, got %+v err=%v", revsAfterRestore, err)
+	}
+
+	// Prune cap at 40 snapshots.
+	ops.SetRevisionInterval(0)
+	for i := 0; i < 45; i++ {
+		curTime = curTime.Add(time.Second)
+		tStr := "Loop " + string(rune('A'+(i%26))) + strings.Repeat("!", i%5)
+		if _, err := ops.UpdateNote(ctx, note.ID, noteops.UpdateNoteInput{Title: &tStr}); err != nil {
+			t.Fatalf("loop update %d: %v", i, err)
+		}
+	}
+	prunedRevs, err := ops.ListNoteRevisions(ctx, note.ID)
+	if err != nil || len(prunedRevs) != 40 {
+		t.Fatalf("expected 40 pruned revisions, got %d err=%v", len(prunedRevs), err)
+	}
+}
+
+func makeSmallPNGBytes(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 16, 12))
+	img.Set(0, 0, color.RGBA{R: 10, G: 20, B: 30, A: 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestImportMarkdownAndZipObsidianVault(t *testing.T) {
+	ctx := context.Background()
+	ops, blobSvc, _ := setupNoteOps(t)
+
+	// Pre-existing note with a pending link to a note that will be imported.
+	existingNote, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "Existing Hub",
+		Content: "等待导入 [[Engineering/Architecture]]",
+	})
+	if err != nil {
+		t.Fatalf("CreateNote existing: %v", err)
+	}
+
+	// 1. ImportMarkdown with frontmatter + forward cross-note wikilink.
+	mdRes, err := ops.ImportMarkdown(ctx, noteops.ImportMarkdownInput{
+		Files: []noteops.ImportMarkdownFile{
+			{
+				Path: "Engineering/Overview.md",
+				Content: strings.Join([]string{
+					"---",
+					"title: System Overview",
+					"tags:",
+					"  - go",
+					"  - \"backend\"",
+					"pinned: true",
+					"---",
+					"参见 [[Architecture#Database]] 与 [[Existing Hub]] #imported",
+				}, "\n"),
+			},
+			{
+				Path: "Engineering/Architecture.md",
+				Content: "---\ntags: [sqlite, cas]\n---\n## Database\n\n回链到 [[System Overview]]。",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ImportMarkdown: %v", err)
+	}
+	if mdRes.FoldersCreated != 1 || mdRes.NotesCreated != 2 || len(mdRes.NoteIDs) != 2 {
+		t.Fatalf("unexpected ImportMarkdown result: %+v", mdRes)
+	}
+	// Overview -> Architecture, Overview -> Existing Hub, Architecture -> Overview, Existing Hub -> Architecture = 4 resolved links!
+	if mdRes.LinksResolved != 4 {
+		t.Fatalf("expected 4 resolved links across imported + existing notes, got %+v", mdRes)
+	}
+
+	overview, err := ops.GetNote(ctx, mdRes.NoteIDs[0])
+	if err != nil {
+		t.Fatalf("GetNote overview: %v", err)
+	}
+	if overview.Title != "System Overview" || !overview.Pinned || overview.FolderPath != "Engineering" || len(overview.Tags) != 3 {
+		t.Fatalf("unexpected imported overview note: %+v", overview)
+	}
+	arch, err := ops.GetNote(ctx, mdRes.NoteIDs[1])
+	if err != nil {
+		t.Fatalf("GetNote arch: %v", err)
+	}
+	if arch.Title != "Architecture" || len(arch.Backlinks) != 2 {
+		t.Fatalf("expected Architecture with 2 backlinks (Overview + Existing Hub), got title=%q backlinks=%+v", arch.Title, arch.Backlinks)
+	}
+	_ = existingNote
+
+	// 2. ImportZipBytes simulating an Obsidian vault with local images (.png + .svg), hidden .obsidian dir, and folder reuse.
+	pngData := makeSmallPNGBytes(t)
+	svgData := []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="10"/></svg>`)
+
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	addZip := func(name string, data []byte) {
+		fw, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("zip create %s: %v", name, err)
+		}
+		if _, err := fw.Write(data); err != nil {
+			t.Fatalf("zip write %s: %v", name, err)
+		}
+	}
+	addZip(".obsidian/app.json", []byte(`{"ignored":true}`))
+	addZip("__MACOSX/._Guide.md", []byte("junk"))
+	addZip("assets/arch.png", pngData)
+	addZip("attachments/badge.svg", svgData)
+	addZip("Engineering/Guide.md", []byte("---\ntitle: \"Guide: Local First\"\ntags: [guide]\n---\n![架构图](../assets/arch.png)\n\n![[badge.svg|200]]\n\n链接到 [[Architecture]]"))
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip close: %v", err)
+	}
+
+	zipRes, err := ops.ImportZipBytes(ctx, blobSvc, zipBuf.Bytes(), "")
+	if err != nil {
+		t.Fatalf("ImportZipBytes: %v", err)
+	}
+	// Engineering folder already exists -> FoldersCreated == 0; 1 note; 2 unique blobs; 1 link resolved!
+	if zipRes.FoldersCreated != 0 || zipRes.NotesCreated != 1 || zipRes.BlobsCreated != 2 || zipRes.LinksResolved != 1 {
+		t.Fatalf("unexpected ImportZipBytes result: %+v", zipRes)
+	}
+
+	guide, err := ops.GetNote(ctx, zipRes.NoteIDs[0])
+	if err != nil {
+		t.Fatalf("GetNote guide: %v", err)
+	}
+	if guide.Title != "Guide: Local First" || guide.FolderPath != "Engineering" {
+		t.Fatalf("unexpected guide metadata: title=%q folder=%q", guide.Title, guide.FolderPath)
+	}
+	if guide.CoverBlobHash == "" || len(guide.BlobHashes) != 2 {
+		t.Fatalf("expected 2 localized CAS blobs + cover hash, got cover=%q blobs=%v content=%s", guide.CoverBlobHash, guide.BlobHashes, string(guide.ContentJSON))
+	}
+	if !strings.Contains(string(guide.ContentJSON), `"type":"moteImage"`) {
+		t.Fatalf("expected moteImage nodes in content_json: %s", string(guide.ContentJSON))
 	}
 }

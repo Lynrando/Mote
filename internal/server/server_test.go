@@ -566,6 +566,223 @@ func TestBacklinksRESTEndpointAndWorkspaceCounts(t *testing.T) {
 	_ = missResp.Body.Close()
 }
 
+func TestPhase1EndpointsHeadingsRevisionsImportFetchAndDesktopSettings(t *testing.T) {
+	_, ts := setupTestServer(t)
+
+	// 1. Create a note with multi-column headings + toggleHeading and fetch GET /api/v1/notes/{id}/headings
+	multiColDoc := json.RawMessage(`{
+		"type": "doc",
+		"content": [
+			{"type": "heading", "attrs": {"level": 1}, "content": [{"type": "text", "text": "顶层标题"}]},
+			{"type": "toggleHeading", "attrs": {"level": 2, "open": false}, "content": [
+				{"type": "toggleHeadingSummary", "content": [{"type": "text", "text": "折叠小节"}]},
+				{"type": "toggleHeadingContent", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "正文"}]}]}
+			]},
+			{"type": "columnList", "attrs": {"columns": 2}, "content": [
+				{"type": "column", "attrs": {"width": 50}, "content": [
+					{"type": "heading", "attrs": {"level": 3}, "content": [{"type": "text", "text": "左栏小节"}]}
+				]},
+				{"type": "column", "attrs": {"width": 50}, "content": [
+					{"type": "paragraph", "content": [{"type": "text", "text": "右栏"}]}
+				]}
+			]}
+		]
+	}`)
+	createResp := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/notes", map[string]any{
+		"title":        "Phase1 Note",
+		"content_json": multiColDoc,
+	})
+	if createResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create note status=%d", createResp.StatusCode)
+	}
+	var note noteops.NoteDetail
+	_ = json.NewDecoder(createResp.Body).Decode(&note)
+	_ = createResp.Body.Close()
+
+	hResp, err := http.Get(ts.URL + "/api/v1/notes/" + note.ID + "/headings")
+	if err != nil || hResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET headings failed: err=%v status=%d", err, hResp.StatusCode)
+	}
+	var hPayload struct {
+		Headings []struct {
+			Text  string `json:"text"`
+			Level int    `json:"level"`
+			Kind  string `json:"kind"`
+		} `json:"headings"`
+	}
+	_ = json.NewDecoder(hResp.Body).Decode(&hPayload)
+	_ = hResp.Body.Close()
+	if len(hPayload.Headings) != 3 ||
+		hPayload.Headings[0].Text != "顶层标题" ||
+		hPayload.Headings[1].Kind != "toggleHeading" ||
+		hPayload.Headings[2].Text != "左栏小节" {
+		t.Fatalf("unexpected headings payload: %+v", hPayload)
+	}
+
+	// 2. Revisions: PATCH note -> GET /revisions -> GET /revisions/{revId} -> POST /revisions/{revId}/restore
+	patchResp := doJSONReq(t, ts.Client(), http.MethodPatch, ts.URL+"/api/v1/notes/"+note.ID, map[string]any{
+		"title": "Phase1 Note Updated",
+	})
+	if patchResp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH note status=%d", patchResp.StatusCode)
+	}
+	_ = patchResp.Body.Close()
+
+	revsResp, err := http.Get(ts.URL + "/api/v1/notes/" + note.ID + "/revisions")
+	if err != nil || revsResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET revisions failed: err=%v status=%d", err, revsResp.StatusCode)
+	}
+	var revsPayload struct {
+		Revisions []noteops.NoteRevisionSummary `json:"revisions"`
+	}
+	_ = json.NewDecoder(revsResp.Body).Decode(&revsPayload)
+	_ = revsResp.Body.Close()
+	if len(revsPayload.Revisions) != 1 || revsPayload.Revisions[0].Title != "Phase1 Note" {
+		t.Fatalf("unexpected revisions list: %+v", revsPayload)
+	}
+	revID := revsPayload.Revisions[0].ID
+
+	revDetailResp, err := http.Get(ts.URL + "/api/v1/notes/" + note.ID + "/revisions/" + revID)
+	if err != nil || revDetailResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET revision detail failed: err=%v status=%d", err, revDetailResp.StatusCode)
+	}
+	var revDetail noteops.NoteRevisionDetail
+	_ = json.NewDecoder(revDetailResp.Body).Decode(&revDetail)
+	_ = revDetailResp.Body.Close()
+	if len(revDetail.ContentJSON) == 0 || !strings.Contains(string(revDetail.ContentJSON), "columnList") {
+		t.Fatalf("expected full content_json in revision detail: %+v", revDetail)
+	}
+
+	restoreResp, err := ts.Client().Post(ts.URL+"/api/v1/notes/"+note.ID+"/revisions/"+revID+"/restore", "application/json", nil)
+	if err != nil || restoreResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST restore revision failed: err=%v status=%d", err, restoreResp.StatusCode)
+	}
+	var restoredNote noteops.NoteDetail
+	_ = json.NewDecoder(restoreResp.Body).Decode(&restoredNote)
+	_ = restoreResp.Body.Close()
+	if restoredNote.Title != "Phase1 Note" {
+		t.Fatalf("expected restored title 'Phase1 Note', got %q", restoredNote.Title)
+	}
+
+	// 3. POST /api/v1/import/markdown & POST /api/v1/import/zip (multipart)
+	impMDResp := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/import/markdown", map[string]any{
+		"files": []map[string]any{
+			{"path": "Vault/Alpha.md", "content": "---\ntags: [obsidian]\n---\nLink to [[Beta]]"},
+			{"path": "Vault/Beta.md", "content": "Back to [[Alpha]]"},
+		},
+	})
+	if impMDResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST import/markdown status=%d", impMDResp.StatusCode)
+	}
+	var impMDRes noteops.ImportResult
+	_ = json.NewDecoder(impMDResp.Body).Decode(&impMDRes)
+	_ = impMDResp.Body.Close()
+	if impMDRes.FoldersCreated != 1 || impMDRes.NotesCreated != 2 || impMDRes.LinksResolved != 2 {
+		t.Fatalf("unexpected import/markdown result: %+v", impMDRes)
+	}
+
+	// Build a zip with an image + markdown and upload via multipart/form-data
+	img := image.NewRGBA(image.Rect(0, 0, 12, 12))
+	img.Set(0, 0, color.RGBA{R: 100, G: 150, B: 200, A: 255})
+	var pngBuf bytes.Buffer
+	_ = png.Encode(&pngBuf, img)
+
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	fwImg, _ := zw.Create("assets/pic.png")
+	_, _ = fwImg.Write(pngBuf.Bytes())
+	fwMD, _ := zw.Create("Docs/PicNote.md")
+	_, _ = fwMD.Write([]byte("![图](../assets/pic.png)\n\nSee [[Alpha]]"))
+	_ = zw.Close()
+
+	var mpBuf bytes.Buffer
+	mw := multipart.NewWriter(&mpBuf)
+	part, _ := mw.CreateFormFile("file", "vault.zip")
+	_, _ = part.Write(zipBuf.Bytes())
+	_ = mw.Close()
+
+	impZipReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/import/zip", &mpBuf)
+	impZipReq.Header.Set("Content-Type", mw.FormDataContentType())
+	impZipResp, err := ts.Client().Do(impZipReq)
+	if err != nil || impZipResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST import/zip failed: err=%v status=%d", err, impZipResp.StatusCode)
+	}
+	var impZipRes noteops.ImportResult
+	_ = json.NewDecoder(impZipResp.Body).Decode(&impZipRes)
+	_ = impZipResp.Body.Close()
+	if impZipRes.NotesCreated != 1 || impZipRes.BlobsCreated != 1 || impZipRes.LinksResolved != 1 {
+		t.Fatalf("unexpected import/zip result: %+v", impZipRes)
+	}
+
+	// 4. POST /api/v1/blobs/fetch-url
+	remoteImgServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/img.png" {
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(pngBuf.Bytes())
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<html>nope</html>"))
+	}))
+	defer remoteImgServer.Close()
+
+	fetchOK := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/blobs/fetch-url", map[string]string{
+		"url": remoteImgServer.URL + "/img.png",
+	})
+	if fetchOK.StatusCode != http.StatusCreated {
+		t.Fatalf("POST blobs/fetch-url status=%d", fetchOK.StatusCode)
+	}
+	var fetchedBlob blob.UploadResult
+	_ = json.NewDecoder(fetchOK.Body).Decode(&fetchedBlob)
+	_ = fetchOK.Body.Close()
+	if fetchedBlob.SHA256 == "" || fetchedBlob.MimeType != "image/png" || fetchedBlob.Width == nil || *fetchedBlob.Width != 12 {
+		t.Fatalf("unexpected fetched blob: %+v", fetchedBlob)
+	}
+
+	fetchBadScheme := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/blobs/fetch-url", map[string]string{
+		"url": "file:///etc/hosts",
+	})
+	if fetchBadScheme.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for file:// scheme, got %d", fetchBadScheme.StatusCode)
+	}
+	_ = fetchBadScheme.Body.Close()
+
+	fetchHTML := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/blobs/fetch-url", map[string]string{
+		"url": remoteImgServer.URL + "/not-image",
+	})
+	if fetchHTML.StatusCode != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for text/html, got %d", fetchHTML.StatusCode)
+	}
+	_ = fetchHTML.Body.Close()
+
+	// 5. GET / PATCH /api/v1/desktop/settings
+	dsGet, err := http.Get(ts.URL + "/api/v1/desktop/settings")
+	if err != nil || dsGet.StatusCode != http.StatusOK {
+		t.Fatalf("GET desktop/settings failed: err=%v status=%d", err, dsGet.StatusCode)
+	}
+	var ds config.DesktopSettings
+	_ = json.NewDecoder(dsGet.Body).Decode(&ds)
+	_ = dsGet.Body.Close()
+	if ds.QuickNoteHotkey != "Alt+Space" || !ds.HideOnClose || !ds.AutoLocalizeImages {
+		t.Fatalf("unexpected default desktop settings: %+v", ds)
+	}
+
+	dsPatch := doJSONReq(t, ts.Client(), http.MethodPatch, ts.URL+"/api/v1/desktop/settings", map[string]any{
+		"quicknote_hotkey":     "CmdOrCtrl+Shift+K",
+		"hide_on_close":        false,
+		"auto_localize_images": false,
+	})
+	if dsPatch.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH desktop/settings status=%d", dsPatch.StatusCode)
+	}
+	var dsUpdated config.DesktopSettings
+	_ = json.NewDecoder(dsPatch.Body).Decode(&dsUpdated)
+	_ = dsPatch.Body.Close()
+	if dsUpdated.QuickNoteHotkey != "CmdOrCtrl+Shift+K" || dsUpdated.HideOnClose || dsUpdated.AutoLocalizeImages {
+		t.Fatalf("unexpected updated desktop settings: %+v", dsUpdated)
+	}
+}
+
 func doJSONReq(t *testing.T, client *http.Client, method, url string, body any) *http.Response {
 	t.Helper()
 	raw, _ := json.Marshal(body)

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Lynrando/Mote/internal/tiptap"
 )
@@ -454,5 +455,193 @@ func TestNoteLinksMarkdownProjectionExtractAndResolve(t *testing.T) {
 	}
 	if !strings.Contains(string(resolvedJSON), `"type":"blockMath"`) || !strings.Contains(string(resolvedJSON), `"type":"codeBlock"`) {
 		t.Fatalf("expected sibling nodes preserved after ResolveNoteLinks: %s", string(resolvedJSON))
+	}
+}
+
+func TestMultiColumnProjectionMarkdownLinksAndTemplateVars(t *testing.T) {
+	shaImg := strings.Repeat("c", 64)
+	docJSON := []byte(`{
+		"type": "doc",
+		"content": [
+			{
+				"type": "heading",
+				"attrs": {"level": 1},
+				"content": [{"type": "text", "text": "多栏文档 {{date}}"}]
+			},
+			{
+				"type": "columnList",
+				"attrs": {"columns": 2},
+				"content": [
+					{
+						"type": "column",
+						"attrs": {"width": 50},
+						"content": [
+							{"type": "heading", "attrs": {"level": 2}, "content": [{"type": "text", "text": "左栏标题"}]},
+							{"type": "paragraph", "content": [
+								{"type": "text", "text": "今日 {{weekday}} 参考 "},
+								{"type": "noteLink", "attrs": {"targetId": null, "label": "架构设计", "rawTarget": "Work/架构设计", "heading": "核心"}}
+							]}
+						]
+					},
+					{
+						"type": "column",
+						"attrs": {"width": 50},
+						"content": [
+							{"type": "moteImage", "attrs": {"sha256": "` + shaImg + `", "caption": "右栏插图 {{time}}"}},
+							{"type": "paragraph", "content": [{"type": "text", "text": "右栏正文 {{datetime}}"}]}
+						]
+					}
+				]
+			}
+		]
+	}`)
+
+	// 1. ApplyTemplateVariables traverses columnList/column, headings, paragraphs, captions.
+	fixed := time.Date(2026, 5, 14, 9, 30, 0, 0, time.UTC) // Thursday -> 周四
+	expanded, err := tiptap.ApplyTemplateVariables(docJSON, fixed)
+	if err != nil {
+		t.Fatalf("ApplyTemplateVariables: %v", err)
+	}
+	if !strings.Contains(string(expanded), "多栏文档 2026-05-14") ||
+		!strings.Contains(string(expanded), "今日 周四 参考") ||
+		!strings.Contains(string(expanded), "右栏插图 09:30") ||
+		!strings.Contains(string(expanded), "右栏正文 2026-05-14 09:30") {
+		t.Fatalf("template variables not expanded inside columns: %s", string(expanded))
+	}
+	if !strings.Contains(string(expanded), `"columns":2`) || !strings.Contains(string(expanded), `"width":50`) {
+		t.Fatalf("columnList/column attrs not preserved: %s", string(expanded))
+	}
+
+	// 2. ExtractProjection extracts text, cover & blob hashes inside columns.
+	plain, excerpt, cover, blobs := tiptap.ExtractProjection(expanded)
+	if !strings.Contains(plain, "左栏标题") || !strings.Contains(plain, "架构设计") || !strings.Contains(plain, "右栏正文 2026-05-14 09:30") {
+		t.Fatalf("unexpected plainText: %q", plain)
+	}
+	if excerpt == "" || cover != shaImg || len(blobs) != 1 || blobs[0] != shaImg {
+		t.Fatalf("unexpected projection: excerpt=%q cover=%q blobs=%v", excerpt, cover, blobs)
+	}
+
+	// 3. ExtractNoteLinks & ResolveNoteLinks penetrate columnList/column losslessly.
+	links := tiptap.ExtractNoteLinks(expanded)
+	if len(links) != 1 || links[0].RawTarget != "Work/架构设计" || links[0].Heading != "核心" {
+		t.Fatalf("unexpected extracted links: %+v", links)
+	}
+	resolved, resLinks, changed, err := tiptap.ResolveNoteLinks(expanded, func(l tiptap.ExtractedNoteLink) (string, bool) {
+		return "target-col-1", true
+	})
+	if err != nil || !changed || len(resLinks) != 1 || resLinks[0].TargetID != "target-col-1" {
+		t.Fatalf("ResolveNoteLinks in columnList failed: changed=%v links=%+v err=%v", changed, resLinks, err)
+	}
+	if !strings.Contains(string(resolved), `"type":"columnList"`) || !strings.Contains(string(resolved), `"targetId":"target-col-1"`) {
+		t.Fatalf("expected columnList preserved and targetId backfilled: %s", string(resolved))
+	}
+
+	// 4. DocToMarkdown renders all columns cleanly.
+	md := tiptap.DocToMarkdown(resolved)
+	for _, want := range []string{
+		"# 多栏文档 2026-05-14",
+		"## 左栏标题",
+		"[[架构设计#核心]]",
+		"![右栏插图 09:30](assets/" + shaImg + ")",
+		"右栏正文 2026-05-14 09:30",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("expected DocToMarkdown to contain %q, got:\n%s", want, md)
+		}
+	}
+}
+
+func TestExtractHeadingsDocumentOrder(t *testing.T) {
+	docJSON := []byte(`{
+		"type": "doc",
+		"content": [
+			{"type": "heading", "attrs": {"level": 1}, "content": [{"type": "text", "text": "总览"}]},
+			{"type": "heading", "attrs": {"level": 2}, "content": [{"type": "text", "text": "   "}]},
+			{
+				"type": "toggleHeading",
+				"attrs": {"level": 2, "open": false},
+				"content": [
+					{"type": "toggleHeadingSummary", "content": [{"type": "text", "text": "索引策略"}]},
+					{"type": "toggleHeadingContent", "content": [
+						{"type": "heading", "attrs": {"level": 3}, "content": [{"type": "text", "text": "二级索引"}]}
+					]}
+				]
+			},
+			{
+				"type": "toggleBlock",
+				"attrs": {"open": true},
+				"content": [
+					{"type": "toggleHeadingSummary", "content": [{"type": "text", "text": "普通折叠块不是标题"}]},
+					{"type": "toggleHeadingContent", "content": [{"type": "paragraph"}]}
+				]
+			},
+			{
+				"type": "columnList",
+				"attrs": {"columns": 2},
+				"content": [
+					{"type": "column", "attrs": {"width": 50}, "content": [
+						{"type": "heading", "attrs": {"level": 4}, "content": [{"type": "text", "text": "左栏细节"}]}
+					]},
+					{"type": "column", "attrs": {"width": 50}, "content": [
+						{"type": "toggleHeading", "attrs": {"level": 3, "open": true}, "content": [
+							{"type": "toggleHeadingSummary", "content": [{"type": "text", "text": "右栏折叠"}]},
+							{"type": "toggleHeadingContent", "content": [{"type": "paragraph"}]}
+						]}
+					]}
+				]
+			}
+		]
+	}`)
+
+	got := tiptap.ExtractHeadings(docJSON)
+	want := []tiptap.HeadingItem{
+		{Text: "总览", Level: 1, Kind: "heading"},
+		{Text: "索引策略", Level: 2, Kind: "toggleHeading"},
+		{Text: "二级索引", Level: 3, Kind: "heading"},
+		{Text: "左栏细节", Level: 4, Kind: "heading"},
+		{Text: "右栏折叠", Level: 3, Kind: "toggleHeading"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("ExtractHeadings count = %d, want %d: %+v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("heading[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+
+	empty := tiptap.ExtractHeadings(tiptap.EmptyDocBytes())
+	if empty == nil || len(empty) != 0 {
+		t.Fatalf("expected empty non-nil slice, got %#v", empty)
+	}
+}
+
+func TestMarkdownToDocWithImages(t *testing.T) {
+	sha1 := strings.Repeat("1", 64)
+	sha2 := strings.Repeat("2", 64)
+	w := 800
+	h := 600
+	md := "前文 ![架构图](assets/arch.png) 后文\n\n![[photo.webp|240]]\n\n代码中的 `![ignore](assets/arch.png)` 不替换"
+
+	raw := tiptap.MarkdownToDocBytesWithImages(md, func(target, alt string) *tiptap.ImageNodeAttrs {
+		switch target {
+		case "assets/arch.png":
+			return &tiptap.ImageNodeAttrs{SHA256: sha1, Caption: alt, Width: &w, Height: &h}
+		case "photo.webp":
+			return &tiptap.ImageNodeAttrs{SHA256: sha2, Caption: ""}
+		default:
+			return nil
+		}
+	})
+
+	_, _, cover, blobs := tiptap.ExtractProjection(raw)
+	if cover != sha1 || len(blobs) != 2 || blobs[0] != sha1 || blobs[1] != sha2 {
+		t.Fatalf("unexpected image projection: cover=%q blobs=%v raw=%s", cover, blobs, string(raw))
+	}
+	rendered := tiptap.DocToMarkdown(raw)
+	if !strings.Contains(rendered, "![架构图](assets/"+sha1+")") ||
+		!strings.Contains(rendered, "![](assets/"+sha2+")") ||
+		!strings.Contains(rendered, "`![ignore](assets/arch.png)`") {
+		t.Fatalf("unexpected markdown roundtrip:\n%s", rendered)
 	}
 }

@@ -2,9 +2,13 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/Lynrando/Mote/internal/config"
+	"github.com/Lynrando/Mote/internal/model"
 )
 
 const readyCheckTimeout = 3 * time.Second
@@ -84,4 +88,36 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, ws)
+}
+
+func (s *Server) handleGetDesktopSettings(w http.ResponseWriter, _ *http.Request) {
+	if s.desktopSettings == nil {
+		writeJSON(w, http.StatusOK, config.DefaultDesktopSettings())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.desktopSettings.Get())
+}
+
+func (s *Server) handlePatchDesktopSettings(w http.ResponseWriter, r *http.Request) {
+	if s.desktopSettings == nil {
+		s.desktopSettings = config.NewDesktopSettingsStore(s.cfg)
+	}
+	var patch config.DesktopSettingsPatch
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&patch); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	updated, err := s.desktopSettings.Update(patch)
+	if err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_desktop_settings", err.Error())
+		return
+	}
+	if s.broker != nil {
+		s.broker.Publish(model.ChangeEvent{
+			Entity: "desktop_settings",
+			ID:     "default",
+			Action: "upsert",
+		})
+	}
+	writeJSON(w, http.StatusOK, updated)
 }

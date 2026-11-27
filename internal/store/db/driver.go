@@ -57,6 +57,11 @@ type Store interface {
 	ListBacklinks(ctx context.Context, targetNoteID string) ([]model.NoteLink, error)
 	ListOutlinks(ctx context.Context, sourceNoteID string) ([]model.NoteLink, error)
 	GetBacklinkCounts(ctx context.Context) (map[string]int, error)
+
+	// Note Revisions (Local Version History)
+	ListNoteRevisions(ctx context.Context, noteID string, limit int) ([]model.NoteRevision, error)
+	GetNoteRevision(ctx context.Context, noteID, revID string) (*model.NoteRevision, error)
+	GetLatestNoteRevision(ctx context.Context, noteID string) (*model.NoteRevision, error)
 }
 
 // Tx represents a single immediate write transaction on SQLite.
@@ -110,4 +115,10 @@ type Tx interface {
 	// Note Links
 	ReplaceNoteLinks(ctx context.Context, sourceNoteID string, links []model.NoteLink) error
 	DeleteNoteLinksByNote(ctx context.Context, noteID string) error
+
+	// Note Revisions
+	GetLatestNoteRevision(ctx context.Context, noteID string) (*model.NoteRevision, error)
+	InsertNoteRevision(ctx context.Context, rev model.NoteRevision) error
+	PruneNoteRevisions(ctx context.Context, noteID string, keep int) error
+	DeleteNoteRevisionsByNote(ctx context.Context, noteID string) error
 }

@@ -11,7 +11,7 @@ Mote is a calm, pure-Go local personal notes app combining a native **MyGo WebVi
 - **Native MyGo Desktop Shell (`github.com/egoist/mygo`)**:
   - Zero-CGO native WebView window (`1240×820`, transparent/inset macOS title bar).
   - Auto-detects an already-running local Mote server on `--addr`, or automatically boots an embedded local Go HTTP server in-process (falling back to an ephemeral loopback port if `5230` is busy) and shuts it down cleanly on exit.
-  - Global **`⌥ Space` (`Alt+Space`)** hotkey toggles a distraction-free **Quick Note** floating window (`/?desktop=1&quicknote=1`) that saves straight into SQLite and updates the main window live via SSE.
+  - Native system tray / macOS menu bar icon («打开 Mote / Quick Note / 退出») with configurable close-to-hide (`hide_on_close`), plus customizable global **Quick Note** hotkey (default **`⌥ Space` / `Alt+Space`**, persisted in `~/.mote/desktop.json` or overridden via `MOTE_QUICKNOTE_HOTKEY` / `--quicknote-hotkey`) that saves straight into SQLite and updates open windows live via SSE.
 - **Loopback Security Guardrails**:
   - Listens on `127.0.0.1:5230` by default with loopback `Host` header DNS-rebinding protection, strict `Origin` allowlist (same-origin + local `localhost` / `127.0.0.1` dev origins), and `Content-Type: application/json` enforcement on `POST /mcp`.
 
@@ -69,21 +69,27 @@ mote add --template "技术方案" --db --title "缓存架构方案"
 
 # Export full workspace (Markdown + YAML Frontmatter + assets/) to .zip
 mote export --out ./mote-backup.zip
+
+# Import Markdown files, Obsidian vaults, or exported .zip archives (auto-resolves folders, local images & [[wikilinks]])
+mote import ./my-obsidian-vault --folder "Archive" [--json]
+mote import ./notes-backup.zip [--json]
+mote import ./meeting.md --folder "Work" [--json]
 ```
 
 ## REST API & SSE Overview
 
 - `GET /healthz` / `GET /readyz` / `GET /api/v1/meta`
+- `GET / PATCH /api/v1/desktop/settings` — persisted desktop & editor preferences (`quicknote_hotkey`, `hide_on_close`, `auto_localize_images`)
 - `GET /api/v1/workspace` — fast workspace snapshot (folders, database, properties, views, note summaries, tags, templates, backlink_counts)
-- `GET / POST /api/v1/notes`, `GET / PATCH / DELETE /api/v1/notes/{id}`, `POST /api/v1/notes/{id}/append`, `POST /api/v1/notes/{id}/restore`, `GET /api/v1/notes/{id}/backlinks`, `GET /api/v1/notes/{id}/export/md`
+- `GET / POST /api/v1/notes`, `GET / PATCH / DELETE /api/v1/notes/{id}`, `POST /api/v1/notes/{id}/append`, `POST /api/v1/notes/{id}/restore`, `GET /api/v1/notes/{id}/backlinks`, `GET /api/v1/notes/{id}/headings`, `GET /api/v1/notes/{id}/revisions`, `GET /api/v1/notes/{id}/revisions/{revId}`, `POST /api/v1/notes/{id}/revisions/{revId}/restore`, `GET /api/v1/notes/{id}/export/md`
 - `GET / POST /api/v1/folders`, `PATCH / DELETE /api/v1/folders/{id}`, `POST /api/v1/folders/{id}/restore`
 - `POST /api/v1/database/enable`, `PATCH / DELETE /api/v1/database`
 - `POST /api/v1/properties`, `PATCH / DELETE /api/v1/properties/{id}`, `PUT / DELETE /api/v1/notes/{id}/properties/{propId}`
 - `POST /api/v1/views`, `PATCH / DELETE /api/v1/views/{id}`
 - `GET / POST /api/v1/templates`, `GET / PATCH / DELETE /api/v1/templates/{id}`, `POST /api/v1/templates/{id}/instantiate`
-- `GET /api/v1/search?q=&limit=`, `GET /api/v1/tags`, `GET /api/v1/export/zip`
-- `POST /api/v1/blobs` (multipart `file` or raw binary), `GET /api/v1/blobs/{sha256}` (`Range`, `immutable`, `?thumb=w400|w800`)
-- `GET /api/v1/events` — Server-Sent Events (`event: change`, including `entity: "template"`)
+- `GET /api/v1/search?q=&limit=`, `GET /api/v1/tags`, `GET /api/v1/export/zip`, `POST /api/v1/import/zip`, `POST /api/v1/import/markdown`
+- `POST /api/v1/blobs` (multipart `file` or raw binary), `POST /api/v1/blobs/fetch-url` (localize external `http(s)` image to local CAS), `GET /api/v1/blobs/{sha256}` (`Range`, `immutable`, `?thumb=w400|w800`)
+- `GET /api/v1/events` — Server-Sent Events (`event: change`, including `entity: "template"` and `entity: "desktop_settings"`)
 
 ## MCP Integration (AI Assistants & Agents)
 
@@ -123,3 +129,4 @@ Precedence: `CLI Flags > MOTE_* Environment Variables > Defaults`
 - `MOTE_CORS_ORIGINS` / `--cors-origins` (optional extra comma-separated allowed origins)
 - `MOTE_MAX_BLOB_MB` / `--max-blob-mb` (default `50`)
 - `MOTE_THUMB_CACHE_MB` / `--thumb-cache-mb` (default `256`)
+- `MOTE_QUICKNOTE_HOTKEY` / `--quicknote-hotkey` (default `Alt+Space`; persisted settings live in `~/.mote/desktop.json`)

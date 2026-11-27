@@ -5,9 +5,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"log/slog"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -261,5 +265,71 @@ func TestCLIBacklinksAndWikilinks(t *testing.T) {
 	restoredText := runCLI(t, ts, "", "backlinks", targetPrefix)
 	if !strings.Contains(restoredText, "Backlinks (1):") {
 		t.Fatalf("expected backlink restored after restore, got:\n%s", restoredText)
+	}
+}
+
+func TestCLIImportMarkdownDirAndZip(t *testing.T) {
+	ts := setupCLIServer(t)
+
+	// 1. Create a target folder and import a single .md file into it.
+	runCLI(t, ts, "", "folder", "create", "Imported")
+	tmpDir := t.TempDir()
+	singleMD := filepath.Join(tmpDir, "Standalone.md")
+	if err := os.WriteFile(singleMD, []byte("---\ntitle: Single Note\ntags: [cli]\n---\nHello single import"), 0o644); err != nil {
+		t.Fatalf("write singleMD: %v", err)
+	}
+
+	singleJSON := runCLI(t, ts, "", "import", singleMD, "--folder", "Imported", "--json")
+	var singleRes noteops.ImportResult
+	if err := json.Unmarshal([]byte(singleJSON), &singleRes); err != nil {
+		t.Fatalf("decode single import JSON: %v raw=%s", err, singleJSON)
+	}
+	if singleRes.NotesCreated != 1 || len(singleRes.NoteIDs) != 1 {
+		t.Fatalf("unexpected single import result: %+v", singleRes)
+	}
+
+	// 2. Import an Obsidian-style local directory with nested .md, local .png, hidden .obsidian/, and wikilinks.
+	vaultDir := filepath.Join(tmpDir, "vault")
+	if err := os.MkdirAll(filepath.Join(vaultDir, "Team"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(vaultDir, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(vaultDir, ".obsidian"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	img.Set(0, 0, color.RGBA{R: 50, G: 100, B: 200, A: 255})
+	var pngBuf bytes.Buffer
+	_ = png.Encode(&pngBuf, img)
+	_ = os.WriteFile(filepath.Join(vaultDir, "assets", "cover.png"), pngBuf.Bytes(), 0o644)
+	_ = os.WriteFile(filepath.Join(vaultDir, ".obsidian", "skip.md"), []byte("ignored"), 0o644)
+	_ = os.WriteFile(filepath.Join(vaultDir, "Team", "Plan.md"), []byte("![Cover](../assets/cover.png)\n\n参见 [[Spec]]"), 0o644)
+	_ = os.WriteFile(filepath.Join(vaultDir, "Team", "Spec.md"), []byte("Spec details linking [[Single Note]]"), 0o644)
+
+	dirJSON := runCLI(t, ts, "", "import", vaultDir, "--json")
+	var dirRes noteops.ImportResult
+	if err := json.Unmarshal([]byte(dirJSON), &dirRes); err != nil {
+		t.Fatalf("decode dir import JSON: %v raw=%s", err, dirJSON)
+	}
+	if dirRes.FoldersCreated != 1 || dirRes.NotesCreated != 2 || dirRes.BlobsCreated != 1 || dirRes.LinksResolved != 2 {
+		t.Fatalf("unexpected dir import result: %+v", dirRes)
+	}
+
+	// 3. Import a .zip file (human output)
+	zipPath := filepath.Join(tmpDir, "archive.zip")
+	var zBuf bytes.Buffer
+	zw := zip.NewWriter(&zBuf)
+	fw, _ := zw.Create("Notes/FromZip.md")
+	_, _ = fw.Write([]byte("Zip note referencing [[Plan]]"))
+	_ = zw.Close()
+	if err := os.WriteFile(zipPath, zBuf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	zipText := runCLI(t, ts, "", "import", zipPath)
+	if !strings.Contains(zipText, "Imported 1 notes") || !strings.Contains(zipText, "1 links resolved") {
+		t.Fatalf("unexpected human import output: %q", zipText)
 	}
 }

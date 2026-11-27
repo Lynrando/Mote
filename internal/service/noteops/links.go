@@ -1,11 +1,14 @@
 package noteops
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"sort"
 	"strings"
 
 	"github.com/Lynrando/Mote/internal/model"
+	"github.com/Lynrando/Mote/internal/store/db"
 	"github.com/Lynrando/Mote/internal/tiptap"
 )
 
@@ -49,6 +52,120 @@ func (s *Service) GetBacklinks(ctx context.Context, idOrPrefix string) (*NoteBac
 		return nil, err
 	}
 	return s.buildNoteLinksResult(ctx, ws, *note)
+}
+
+// GetNoteHeadings extracts all non-empty H1-H4 and Toggle H1-H4 headings from a note in document order.
+func (s *Service) GetNoteHeadings(ctx context.Context, idOrPrefix string) ([]tiptap.HeadingItem, error) {
+	ws, err := s.loadWorkspace(ctx)
+	if err != nil {
+		return nil, err
+	}
+	note, err := ws.resolveNoteRef(idOrPrefix)
+	if err != nil {
+		return nil, err
+	}
+	headings := tiptap.ExtractHeadings(note.ContentJSON)
+	if headings == nil {
+		return []tiptap.HeadingItem{}, nil
+	}
+	return headings, nil
+}
+
+// ResolvePendingLinksForNote scans all active notes for unresolved noteLink nodes (targetId == "")
+// whose rawTarget/label now resolves to noteID (case-insensitive, path-aware, same-folder priority),
+// backfills targetId into each matching source note's content_json, refreshes note_links, and broadcasts SSE.
+func (s *Service) ResolvePendingLinksForNote(ctx context.Context, noteID string) (int, error) {
+	ws, err := s.loadWorkspace(ctx)
+	if err != nil {
+		return 0, err
+	}
+	target, ok := ws.noteByID[noteID]
+	if !ok || target.DeletedAt != nil {
+		return 0, nil
+	}
+	if effectiveNoteTitle(target) == "" {
+		return 0, nil
+	}
+
+	nowMs := s.nowMs()
+	type pendingPatch struct {
+		note    model.Note
+		dbLinks []model.NoteLink
+	}
+	var (
+		patches       []pendingPatch
+		resolvedCount int
+	)
+
+	for _, src := range ws.notes {
+		if src.DeletedAt != nil || src.ID == target.ID {
+			continue
+		}
+		if !bytes.Contains(src.ContentJSON, []byte(`"noteLink"`)) {
+			continue
+		}
+		var srcEffFolder *string
+		if src.DatabaseID == nil {
+			srcEffFolder = ws.resolveNoteFolder(src.FolderID)
+		}
+
+		matchedHere := 0
+		updatedDoc, extracted, changed, err := tiptap.ResolveNoteLinks(src.ContentJSON, func(link tiptap.ExtractedNoteLink) (string, bool) {
+			// Only backfill currently unresolved links so intentional links to other/trashed notes stay intact.
+			if link.TargetID != "" {
+				return link.TargetID, false
+			}
+			query := strings.TrimSpace(link.RawTarget)
+			if query == "" {
+				query = strings.TrimSpace(link.Label)
+			}
+			if query == "" {
+				return "", false
+			}
+			matchedID := ws.resolveNoteLinkByTarget(query, srcEffFolder, src.DatabaseID)
+			if matchedID != target.ID {
+				return "", false
+			}
+			matchedHere++
+			return target.ID, true
+		})
+		if err != nil || !changed || matchedHere == 0 {
+			continue
+		}
+
+		updatedNote := src
+		updatedNote.ContentJSON = json.RawMessage(updatedDoc)
+		dbLinks := ws.buildDBLinksFromExtracted(src.ID, extracted, nowMs)
+		patches = append(patches, pendingPatch{
+			note:    updatedNote,
+			dbLinks: dbLinks,
+		})
+		resolvedCount += matchedHere
+	}
+
+	if len(patches) == 0 {
+		return 0, nil
+	}
+
+	err = s.store.WithTx(ctx, func(tx db.Tx) error {
+		for _, p := range patches {
+			if err := tx.UpsertNote(ctx, p.note); err != nil {
+				return err
+			}
+			if err := tx.ReplaceNoteLinks(ctx, p.note.ID, p.dbLinks); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	for _, p := range patches {
+		s.publish("note", p.note.ID, "upsert")
+	}
+	return resolvedCount, nil
 }
 
 func (s *Service) buildNoteDetailWithLinks(ctx context.Context, ws *workspaceSnapshot, n model.Note) (*NoteDetail, error) {
@@ -283,12 +400,17 @@ func (ws *workspaceSnapshot) resolveAndBuildNoteLinks(
 		return nil, nil, false, err
 	}
 
+	dbLinks = ws.buildDBLinksFromExtracted(sourceNoteID, extracted, nowMs)
+	return resolvedDoc, dbLinks, changed, nil
+}
+
+func (ws *workspaceSnapshot) buildDBLinksFromExtracted(sourceNoteID string, extracted []tiptap.ExtractedNoteLink, nowMs int64) []model.NoteLink {
 	type edgeKey struct {
 		targetID string
 		heading  string
 	}
 	seen := make(map[edgeKey]struct{}, len(extracted))
-	dbLinks = make([]model.NoteLink, 0, len(extracted))
+	dbLinks := make([]model.NoteLink, 0, len(extracted))
 	for _, link := range extracted {
 		targetID := strings.TrimSpace(link.TargetID)
 		if targetID == "" || targetID == sourceNoteID {
@@ -311,8 +433,7 @@ func (ws *workspaceSnapshot) resolveAndBuildNoteLinks(
 			CreatedAt:    nowMs,
 		})
 	}
-
-	return resolvedDoc, dbLinks, changed, nil
+	return dbLinks
 }
 
 type linkCandidate struct {

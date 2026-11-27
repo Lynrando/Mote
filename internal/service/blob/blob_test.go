@@ -3,9 +3,12 @@ package blob_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 
@@ -82,5 +85,101 @@ func TestBlobUploadDedupeAndThumbnails(t *testing.T) {
 	tinySvc := blob.NewService(store, ls, 16, filepath.Join(dataDir, "cache", "thumbs"), 10)
 	if _, err := tinySvc.Upload(ctx, "text/plain", bytes.NewReader(make([]byte, 64)), nil, nil); err != blob.ErrPayloadTooLarge {
 		t.Fatalf("expected ErrPayloadTooLarge, got %v", err)
+	}
+}
+
+func TestFetchURLValidationSniffingAndLimits(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	store, err := sqlite.Open(ctx, filepath.Join(dataDir, "mote.db"))
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	defer store.Close()
+
+	ls, err := local.New(dataDir)
+	if err != nil {
+		t.Fatalf("local.New: %v", err)
+	}
+
+	rawPNG := makePNG(t, 64, 32)
+	rawSVG := []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>`)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ok.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(rawPNG)
+		case "/sniff.bin":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(rawPNG)
+		case "/vector.svg":
+			w.Header().Set("Content-Type", "image/svg+xml")
+			_, _ = w.Write(rawSVG)
+		case "/page.html":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<html><body>not an image</body></html>"))
+		case "/spoofed.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write([]byte("<html><body>spoofed html</body></html>"))
+		case "/big.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(rawPNG)
+			_, _ = w.Write(make([]byte, 4096))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	svc := blob.NewService(store, ls, 1024*1024, filepath.Join(dataDir, "cache", "thumbs"), 10)
+	svc.SetHTTPClient(ts.Client())
+
+	// 1. Valid PNG fetch
+	res, err := svc.FetchURL(ctx, ts.URL+"/ok.png")
+	if err != nil {
+		t.Fatalf("FetchURL ok.png: %v", err)
+	}
+	if res.MimeType != "image/png" || res.Width == nil || *res.Width != 64 || res.Height == nil || *res.Height != 32 {
+		t.Fatalf("unexpected fetch result: %+v", res)
+	}
+
+	// 2. Octet-stream sniffed as image/png and deduplicated to same SHA256
+	sniffed, err := svc.FetchURL(ctx, ts.URL+"/sniff.bin")
+	if err != nil || sniffed.SHA256 != res.SHA256 || sniffed.MimeType != "image/png" {
+		t.Fatalf("expected sniffed dedupe match, got %+v err=%v", sniffed, err)
+	}
+
+	// 3. Valid SVG fetch
+	svgRes, err := svc.FetchURL(ctx, ts.URL+"/vector.svg")
+	if err != nil || svgRes.MimeType != "image/svg+xml" {
+		t.Fatalf("FetchURL vector.svg: res=%+v err=%v", svgRes, err)
+	}
+
+	// 4. Reject non-http(s) URL schemes
+	for _, bad := range []string{"", "file:///etc/passwd", "ftp://example.com/a.png", "javascript:alert(1)"} {
+		if _, err := svc.FetchURL(ctx, bad); !errors.Is(err, blob.ErrInvalidURL) {
+			t.Fatalf("expected ErrInvalidURL for %q, got %v", bad, err)
+		}
+	}
+
+	// 5. Reject HTML & spoofed image/png HTML
+	if _, err := svc.FetchURL(ctx, ts.URL+"/page.html"); !errors.Is(err, blob.ErrUnsupportedImageType) {
+		t.Fatalf("expected ErrUnsupportedImageType for page.html, got %v", err)
+	}
+	if _, err := svc.FetchURL(ctx, ts.URL+"/spoofed.png"); !errors.Is(err, blob.ErrUnsupportedImageType) {
+		t.Fatalf("expected ErrUnsupportedImageType for spoofed.png, got %v", err)
+	}
+
+	// 6. Non-2xx returns ErrFetchFailed
+	if _, err := svc.FetchURL(ctx, ts.URL+"/missing.png"); !errors.Is(err, blob.ErrFetchFailed) {
+		t.Fatalf("expected ErrFetchFailed for 404, got %v", err)
+	}
+
+	// 7. Oversized image rejected with ErrPayloadTooLarge
+	smallSvc := blob.NewService(store, ls, 1024, filepath.Join(dataDir, "cache", "thumbs"), 10)
+	smallSvc.SetHTTPClient(ts.Client())
+	if _, err := smallSvc.FetchURL(ctx, ts.URL+"/big.png"); !errors.Is(err, blob.ErrPayloadTooLarge) {
+		t.Fatalf("expected ErrPayloadTooLarge for big.png, got %v", err)
 	}
 }

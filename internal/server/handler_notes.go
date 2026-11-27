@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -219,6 +220,58 @@ func (s *Server) handleGetNoteBacklinks(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleGetNoteHeadings(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	headings, err := s.noteOps.GetNoteHeadings(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"headings": headings})
+}
+
+func (s *Server) handleListNoteRevisions(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	revs, err := s.noteOps.ListNoteRevisions(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"revisions": revs})
+}
+
+func (s *Server) handleGetNoteRevision(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	rev, err := s.noteOps.GetNoteRevision(r.Context(), r.PathValue("id"), r.PathValue("revId"))
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rev)
+}
+
+func (s *Server) handleRestoreNoteRevision(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	note, err := s.noteOps.RestoreNoteRevision(r.Context(), r.PathValue("id"), r.PathValue("revId"))
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, note)
 }
 
 // --- Folders ---
@@ -597,6 +650,119 @@ func (s *Server) handleExportZip(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(buf.Bytes())
+}
+
+func (s *Server) handleImportMarkdown(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<20))
+	if err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			writeErrorJSON(w, http.StatusRequestEntityTooLarge, "payload_too_large", "import payload exceeds limit")
+			return
+		}
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_body", err.Error())
+		return
+	}
+	var req noteops.ImportMarkdownInput
+	if err := json.Unmarshal(raw, &req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	res, err := s.noteOps.ImportMarkdown(r.Context(), req)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleImportZip(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+
+	const maxZipUploadBytes = 128 << 20 // 128 MiB
+	folderRef := strings.TrimSpace(r.URL.Query().Get("folder_id"))
+	if folderRef == "" {
+		folderRef = strings.TrimSpace(r.URL.Query().Get("folder"))
+	}
+
+	var rawZip []byte
+	ctHeader := r.Header.Get("Content-Type")
+	mediaType, _, _ := mime.ParseMediaType(ctHeader)
+
+	if strings.EqualFold(mediaType, "multipart/form-data") {
+		r.Body = http.MaxBytesReader(w, r.Body, maxZipUploadBytes+(1<<20))
+		mr, err := r.MultipartReader()
+		if err != nil {
+			writeErrorJSON(w, http.StatusBadRequest, "invalid_multipart", err.Error())
+			return
+		}
+		for {
+			part, err := mr.NextPart()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				var maxBytesErr *http.MaxBytesError
+				if errors.As(err, &maxBytesErr) {
+					writeErrorJSON(w, http.StatusRequestEntityTooLarge, "payload_too_large", "zip archive exceeds upload limit")
+					return
+				}
+				writeErrorJSON(w, http.StatusBadRequest, "invalid_multipart", err.Error())
+				return
+			}
+			name := part.FormName()
+			switch {
+			case name == "folder_id" || name == "folder":
+				if val, readErr := io.ReadAll(io.LimitReader(part, 4096)); readErr == nil && folderRef == "" {
+					folderRef = strings.TrimSpace(string(val))
+				}
+			case (name == "file" || part.FileName() != "") && rawZip == nil:
+				data, readErr := io.ReadAll(io.LimitReader(part, maxZipUploadBytes+1))
+				if readErr != nil {
+					_ = part.Close()
+					writeErrorJSON(w, http.StatusBadRequest, "invalid_multipart", readErr.Error())
+					return
+				}
+				if int64(len(data)) > maxZipUploadBytes {
+					_ = part.Close()
+					writeErrorJSON(w, http.StatusRequestEntityTooLarge, "payload_too_large", "zip archive exceeds upload limit")
+					return
+				}
+				rawZip = data
+			}
+			_ = part.Close()
+		}
+		if len(rawZip) == 0 {
+			writeErrorJSON(w, http.StatusBadRequest, "missing_file", "multipart form must include a zip \"file\" field")
+			return
+		}
+	} else {
+		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxZipUploadBytes))
+		if err != nil {
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(err, &maxBytesErr) {
+				writeErrorJSON(w, http.StatusRequestEntityTooLarge, "payload_too_large", "zip archive exceeds upload limit")
+				return
+			}
+			writeErrorJSON(w, http.StatusBadRequest, "invalid_body", err.Error())
+			return
+		}
+		rawZip = data
+	}
+
+	res, err := s.noteOps.ImportZipBytes(r.Context(), s.blobSvc, rawZip, folderRef)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func writeNoteOpsError(w http.ResponseWriter, err error) {
