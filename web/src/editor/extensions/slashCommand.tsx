@@ -17,6 +17,7 @@ import {
   ImagePlus,
   LayoutTemplate,
   Lightbulb,
+  Link2,
   List,
   ListCollapse,
   ListOrdered,
@@ -36,6 +37,7 @@ import {
 import type { EditorTemplateSummary, SlashCommandEvent } from '../types';
 import { getImeGuardStorage, isEditorComposing } from './imeGuard';
 import { insertBlockMath, insertInlineMath } from './math';
+import { NoteLinkMentionPluginKey, NoteLinkWikiPluginKey } from './noteLink';
 import { setToggleBlock, setToggleHeading } from './toggleHeading';
 
 export interface SlashCommandExtensionOptions {
@@ -414,6 +416,21 @@ export function buildSlashMenuItems(deps: SlashCommandExtensionOptions): SlashMe
       },
     },
     {
+      id: 'noteLink',
+      title: '双链 / 提及笔记',
+      description: '插入 [[双链]] 或 @提及 关联其他笔记',
+      group: '媒体与高级',
+      primaryPinyin: ['sl', 'link', 'mention', '双链'],
+      pinyin: ['sl', 'tj', 'shuanglian', 'tiji', 'biji', 'wikilink'],
+      keywords: ['link', 'mention', 'wikilink', 'notelink', '双链', '提及', '笔记', '引用笔记'],
+      shortcut: '[[',
+      icon: Link2,
+      action: ({ editor, range }) => {
+        clearSlash(editor, range).run();
+        editor.chain().focus().insertContent('[[').run();
+      },
+    },
+    {
       id: 'horizontalRule',
       title: '分割线',
       description: '分隔不同段落主题',
@@ -591,6 +608,13 @@ export const SlashCommand = Extension.create<SlashCommandExtensionOptions>({
         allow: ({ editor, state, range }) => {
           if (!editor.isEditable) return false;
           if (isEditorComposing(editor)) return false;
+          const wikiState = NoteLinkWikiPluginKey.getState(state) as
+            | { active?: boolean }
+            | undefined;
+          const mentionState = NoteLinkMentionPluginKey.getState(state) as
+            | { active?: boolean }
+            | undefined;
+          if (wikiState?.active || mentionState?.active) return false;
           const $from = state.doc.resolve(range.from);
           for (let d = $from.depth; d > 0; d -= 1) {
             if ($from.node(d).type.name === 'codeBlock') return false;

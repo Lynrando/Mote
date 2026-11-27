@@ -2418,3 +2418,432 @@
   max-width: 84vw;
   height: auto;
 }
+
+/* ============================================================================
+ * Quiet.md Inline NoteLink (`[[wikilink]]` & `@mention`), Hover Preview Card,
+ * Dual-Trigger Autocomplete Menu & Heading Anchor Pulse
+ * ============================================================================ */
+
+.mote-note-link {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  padding: 0 2px;
+  margin: 0 1px;
+  border-radius: 4px;
+  color: var(--mote-ed-link);
+  cursor: pointer;
+  user-select: none;
+  vertical-align: baseline;
+  transition:
+    background-color 130ms ease,
+    color 130ms ease,
+    opacity 130ms ease;
+}
+
+.mote-note-link-icon {
+  flex: 0 0 auto;
+  width: 13px;
+  height: 13px;
+  transform: translateY(1.5px);
+  opacity: 0.7;
+  transition: opacity 130ms ease;
+}
+
+.mote-note-link-label {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, var(--mote-ed-link) 32%, transparent);
+  transition: text-decoration-color 130ms ease;
+}
+
+.mote-note-link-heading {
+  font-size: 0.91em;
+  color: var(--mote-ed-muted);
+  text-decoration: none;
+  margin-left: 1px;
+}
+
+.mote-note-link:hover {
+  background: color-mix(in srgb, var(--mote-ed-link) 7%, transparent);
+  color: var(--mote-ed-link-hover);
+}
+
+.mote-note-link:hover .mote-note-link-icon {
+  opacity: 0.96;
+}
+
+.mote-note-link:hover .mote-note-link-label {
+  text-decoration-color: color-mix(in srgb, var(--mote-ed-link-hover) 72%, transparent);
+}
+
+.mote-note-link.is-selected {
+  background: var(--mote-ed-accent-soft);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--mote-ed-accent) 28%, transparent);
+}
+
+/* Unresolved (`targetId === null`) — soft dashed ink underline, clickable to create */
+.mote-note-link--unresolved {
+  color: var(--mote-ed-text-secondary);
+}
+
+.mote-note-link--unresolved .mote-note-link-icon {
+  opacity: 0.52;
+}
+
+.mote-note-link--unresolved .mote-note-link-label {
+  text-decoration-style: dashed;
+  text-decoration-color: color-mix(in srgb, var(--mote-ed-text-secondary) 48%, transparent);
+}
+
+.mote-note-link--unresolved:hover {
+  background: var(--mote-ed-hover-bg);
+  color: var(--mote-ed-text);
+}
+
+.mote-note-link--unresolved:hover .mote-note-link-label {
+  text-decoration-color: color-mix(in srgb, var(--mote-ed-text) 62%, transparent);
+}
+
+/* Missing / trashed target — subtle muted dashed fallback */
+.mote-note-link--missing {
+  color: var(--mote-ed-muted);
+  opacity: 0.78;
+}
+
+.mote-note-link--missing .mote-note-link-icon {
+  opacity: 0.45;
+}
+
+.mote-note-link--missing .mote-note-link-label {
+  text-decoration-style: dashed;
+  text-decoration-color: color-mix(in srgb, var(--mote-ed-muted) 56%, transparent);
+}
+
+.mote-note-link--missing:hover {
+  background: var(--mote-ed-hover-bg);
+  color: var(--mote-ed-text-secondary);
+  opacity: 0.95;
+}
+
+.dark .mote-note-link:hover,
+[data-theme="dark"] .mote-note-link:hover {
+  background: color-mix(in srgb, var(--mote-ed-link) 14%, transparent);
+}
+
+/* Inline active trigger decoration while typing `[[` or `@` */
+.mote-notelink-trigger--wiki,
+.mote-notelink-trigger--mention {
+  color: var(--mote-ed-link);
+  background: color-mix(in srgb, var(--mote-ed-link) 8%, transparent);
+  border-radius: 4px;
+  padding: 0 2px;
+}
+
+/* 250ms Hover Preview Card (affectUI 0.5px ring, quiet paper surface) */
+.mote-notelink-preview {
+  position: fixed;
+  z-index: 68;
+  width: 276px;
+  max-width: calc(100vw - 16px);
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: none;
+  background: var(--mote-ed-popup-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: var(--mote-ed-popup-shadow);
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  animation: mote-slash-pop-in 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.mote-notelink-preview.is-above {
+  animation-name: mote-slash-pop-in-up;
+}
+
+.mote-notelink-preview-crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--mote-ed-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mote-notelink-preview-title {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--mote-ed-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mote-notelink-preview-heading {
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--mote-ed-muted);
+  margin-left: 4px;
+}
+
+.mote-notelink-preview-excerpt {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--mote-ed-text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.mote-notelink-preview-hint {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--mote-ed-muted);
+}
+
+/* Dual-Trigger Autocomplete Menu (`[[` & `@`) */
+.mote-notelink-popup-portal {
+  z-index: 52;
+}
+
+.mote-notelink-menu {
+  width: 304px;
+  max-width: calc(100vw - 16px);
+  padding: 6px;
+  border-radius: 12px;
+  border: none;
+  background: var(--mote-ed-popup-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: var(--mote-ed-popup-shadow);
+  animation: mote-slash-pop-in 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.mote-notelink-popup-portal[data-placement^="top"] .mote-notelink-menu {
+  animation-name: mote-slash-pop-in-up;
+}
+
+.mote-notelink-menu-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 8px 5px;
+}
+
+.mote-notelink-menu-title {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--mote-ed-muted);
+  letter-spacing: 0.02em;
+}
+
+.mote-notelink-menu-trigger-badge {
+  font-family: var(--mote-ed-font-mono);
+  font-size: 10.5px;
+  color: var(--mote-ed-muted);
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--mote-ed-subtle-bg);
+}
+
+.mote-notelink-menu-list {
+  max-height: 276px;
+  overflow-y: auto;
+}
+
+.mote-notelink-item {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--mote-ed-text);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+.mote-notelink-item.is-active {
+  background: var(--mote-ed-hover-bg);
+}
+
+.mote-notelink-item-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin-top: 1px;
+  border-radius: 6px;
+  background: var(--mote-ed-subtle-bg);
+  color: var(--mote-ed-text-secondary);
+  flex: 0 0 auto;
+  transition: color 110ms ease, background-color 110ms ease;
+}
+
+.mote-notelink-item.is-active .mote-notelink-item-icon {
+  color: var(--mote-ed-link);
+  background: var(--mote-ed-surface);
+}
+
+.mote-notelink-item-icon.is-create {
+  color: var(--mote-ed-link);
+  background: color-mix(in srgb, var(--mote-ed-link) 10%, transparent);
+}
+
+.mote-notelink-item-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.mote-notelink-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mote-notelink-item-name {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--mote-ed-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mote-notelink-item--create .mote-notelink-item-name {
+  color: var(--mote-ed-link);
+  font-weight: 500;
+}
+
+.mote-notelink-item-heading {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--mote-ed-muted);
+  margin-left: 3px;
+}
+
+.mote-notelink-same-folder {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  line-height: 1.3;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--mote-ed-subtle-bg);
+  color: var(--mote-ed-text-secondary);
+}
+
+.mote-notelink-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--mote-ed-muted);
+}
+
+.mote-notelink-item-folder {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 55%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mote-notelink-item-excerpt {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0.85;
+}
+
+.mote-notelink-create-divider {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 0.5px solid var(--mote-ed-border);
+}
+
+.mote-notelink-menu-empty {
+  padding: 14px 10px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--mote-ed-muted);
+}
+
+.mote-notelink-menu-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 5px;
+  padding: 5px 8px 2px;
+  border-top: 0.5px solid var(--mote-ed-border);
+  font-size: 10.5px;
+  color: var(--mote-ed-muted);
+}
+
+/* Heading Anchor Smooth-Scroll 1.5s Subtle Highlight Pulse */
+@keyframes mote-heading-anchor-pulse {
+  0% {
+    background-color: color-mix(in srgb, var(--mote-ed-accent) 16%, transparent);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--mote-ed-accent) 9%, transparent);
+  }
+  55% {
+    background-color: color-mix(in srgb, var(--mote-ed-accent) 9%, transparent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--mote-ed-accent) 5%, transparent);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.mote-heading-anchor-highlight {
+  border-radius: 6px;
+  animation: mote-heading-anchor-pulse 1500ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.dark .mote-heading-anchor-highlight,
+[data-theme="dark"] .mote-heading-anchor-highlight {
+  animation-name: mote-heading-anchor-pulse-dark;
+}
+
+@keyframes mote-heading-anchor-pulse-dark {
+  0% {
+    background-color: color-mix(in srgb, var(--mote-ed-accent) 24%, transparent);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--mote-ed-accent) 13%, transparent);
+  }
+  55% {
+    background-color: color-mix(in srgb, var(--mote-ed-accent) 14%, transparent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--mote-ed-accent) 7%, transparent);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
