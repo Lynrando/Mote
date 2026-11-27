@@ -116,9 +116,9 @@ func drawCompactNoteCardGPU(
 	accentBar := ui.Rect{X: rect.X + 12, Y: rect.Y + 13, W: 3, H: 16}
 	p.Fill(accentBar, ApplyOpacity(pal.Primary, op), 1.5)
 
-	// Header title
-	titleMaxW := math.Max(40, el.Width-86)
-	titleText := truncateByWidth(title, titleMaxW, 13.5)
+	// Header title (measured via real Painter text shaper so CJK titles never collide with action pills)
+	titleMaxW := float32(math.Max(40, el.Width-86))
+	titleText, _ := fitTextToPainterWidth(p, title, titleMaxW, 13.5)
 	p.Text(rect.X+22, rect.Y+12, titleText, 13.5, ApplyOpacity(pal.Text, op))
 
 	// Compact action pills: Expand & Open
@@ -139,34 +139,70 @@ func drawCompactNoteCardGPU(
 	// Hairline divider under header
 	p.Line(rect.X+12, rect.Y+38, rect.X+rect.W-12, rect.Y+38, 0.75, ApplyOpacity(pal.BorderSubtle, op))
 
-	// Metadata micro-badges (folder path + up to 2 tags)
+	// Metadata micro-badges (folder path + up to 2 tags) sized via exact Painter.MeasureText
+	// so full-width CJK folder paths and #tags never overflow or collide.
+	const (
+		badgeFontSize = float32(10.5)
+		badgeHeight   = float32(18)
+		badgePadX     = float32(6)
+		badgeGap      = float32(6)
+	)
 	curY := rect.Y + 45
 	curX := rect.X + 12
 	maxRight := rect.X + rect.W - 12
 	hasMeta := false
-	if folderPath != "" {
-		badgeLabel := truncateRunes(folderPath, 18)
-		bw := float32(math.Min(float64(maxRight-curX), float64(len([]rune(badgeLabel)))*7.5+14))
-		if bw > 20 {
-			p.Fill(ui.Rect{X: curX, Y: curY, W: bw, H: 18}, ApplyOpacity(pal.BgSubtle, op), 4)
-			p.Text(curX+6, curY+2.5, badgeLabel, 10.5, ApplyOpacity(pal.TextTertiary, op))
-			curX += bw + 6
-			hasMeta = true
+
+	// Collect non-empty tags first so folder badge reserves room when tags exist.
+	cleanTags := make([]string, 0, 2)
+	for i := 0; i < len(tags) && len(cleanTags) < 2; i++ {
+		if t := strings.TrimSpace(tags[i]); t != "" {
+			cleanTags = append(cleanTags, t)
 		}
 	}
-	for i := 0; i < len(tags) && i < 2; i++ {
-		t := strings.TrimSpace(tags[i])
-		if t == "" {
-			continue
+
+	if folderPath != "" {
+		availW := maxRight - curX
+		maxBadgeW := availW
+		if len(cleanTags) > 0 && availW > 130 {
+			// Reserve comfortable space for at least one #tag pill beside the folder badge.
+			maxBadgeW = min(availW, max(96, availW*0.58))
 		}
-		chip := "#" + truncateRunes(t, 10)
-		cw := float32(len([]rune(chip))*7 + 12)
-		if curX+cw > maxRight {
+		maxTextW := maxBadgeW - badgePadX*2
+		if maxTextW >= 16 {
+			badgeLabel, textW := fitTextToPainterWidth(p, folderPath, maxTextW, badgeFontSize)
+			bw := min(maxBadgeW, textW+badgePadX*2)
+			if bw >= 20 {
+				badgeRect := ui.Rect{X: curX, Y: curY, W: bw, H: badgeHeight}
+				p.Fill(badgeRect, ApplyOpacity(pal.BgSubtle, op), 4)
+				p.Clip(badgeRect, 4, func() {
+					p.Text(curX+badgePadX, curY+2.5, badgeLabel, badgeFontSize, ApplyOpacity(pal.TextTertiary, op))
+				})
+				curX += bw + badgeGap
+				hasMeta = true
+			}
+		}
+	}
+	for i, t := range cleanTags {
+		remW := maxRight - curX
+		if remW < 34 {
 			break
 		}
-		p.Fill(ui.Rect{X: curX, Y: curY, W: cw, H: 18}, ApplyOpacity(pal.PrimarySoft, op), 4)
-		p.Text(curX+6, curY+2.5, chip, 10.5, ApplyOpacity(pal.Primary, op))
-		curX += cw + 5
+		chipRaw := "#" + t
+		chipLabel, textW := fitTextToPainterWidth(p, chipRaw, remW-badgePadX*2, badgeFontSize)
+		// Only render a second tag if it fits cleanly without excessive truncation.
+		if i > 0 && chipLabel != chipRaw && remW < 56 {
+			break
+		}
+		cw := min(remW, textW+badgePadX*2)
+		if curX+cw > maxRight+0.5 {
+			break
+		}
+		chipRect := ui.Rect{X: curX, Y: curY, W: cw, H: badgeHeight}
+		p.Fill(chipRect, ApplyOpacity(pal.PrimarySoft, op), 4)
+		p.Clip(chipRect, 4, func() {
+			p.Text(curX+badgePadX, curY+2.5, chipLabel, badgeFontSize, ApplyOpacity(pal.Primary, op))
+		})
+		curX += cw + badgeGap
 		hasMeta = true
 	}
 	if hasMeta {
@@ -182,7 +218,7 @@ func drawCompactNoteCardGPU(
 			maxLines := max(1, int(math.Floor(availH/17.5)))
 			if len(lines) > maxLines {
 				lines = lines[:maxLines]
-				lines[maxLines-1] = truncateRunes(lines[maxLines-1], max(4, len([]rune(lines[maxLines-1]))-1)) + "…"
+				lines[maxLines-1] = appendSingleEllipsis(lines[maxLines-1])
 			}
 			for i, ln := range lines {
 				p.Text(rect.X+12, curY+float32(i)*17.5, ln, 12, ApplyOpacity(pal.TextSecondary, op))
@@ -896,6 +932,39 @@ func (cv *Canvas) createAndAttachNote(rawTitle string, preferred *Point) {
 	cv.attachNotesBatch([]noteops.NoteSummary{*summary}, preferred)
 }
 
+// fitTextToPainterWidth measures s using the GPU text shaper and truncates cleanly
+// with a single ellipsis if its real shaped width exceeds maxW.
+func fitTextToPainterWidth(p *ui.Painter, s string, maxW, fontSize float32) (string, float32) {
+	if s == "" || maxW <= 0 {
+		return "", 0
+	}
+	if p == nil {
+		tr := truncateByWidth(s, float64(maxW), float64(fontSize))
+		return tr, float32(MeasureApproxTextWidth(tr, float64(fontSize)))
+	}
+	w, _ := p.MeasureText(0, ui.Span{Text: s, Size: fontSize})
+	if w <= maxW {
+		return s, w
+	}
+	runes := []rune(s)
+	lo, hi := 0, len(runes)
+	best := "…"
+	bestW, _ := p.MeasureText(0, ui.Span{Text: best, Size: fontSize})
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		cand := strings.TrimRight(string(runes[:mid]), " \t.…") + "…"
+		cw, _ := p.MeasureText(0, ui.Span{Text: cand, Size: fontSize})
+		if cw <= maxW {
+			best = cand
+			bestW = cw
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	return best, bestW
+}
+
 func truncateByWidth(s string, maxW, fontSize float64) string {
 	var b strings.Builder
 	var w float64
@@ -903,8 +972,7 @@ func truncateByWidth(s string, maxW, fontSize float64) string {
 	for i, r := range runes {
 		rw := approxRuneWidth(r, fontSize)
 		if w+rw > maxW-fontSize && i < len(runes)-1 {
-			b.WriteRune('…')
-			return b.String()
+			return strings.TrimRight(b.String(), " \t.…") + "…"
 		}
 		b.WriteRune(r)
 		w += rw
