@@ -1137,4 +1137,102 @@ describe('Whiteboard First-Class Note Attachment (Drag & Drop, Compact↔Expande
     expect(collapsed.width).toBe(NOTE_CARD_COMPACT_WIDTH);
     expect(collapsed.height).toBe(NOTE_CARD_COMPACT_HEIGHT);
   });
+
+  it('passes pointer events through expanded NoteCard body when arrow/drawing/hand tool or Space is active, and auto-offsets overlapping cards on picker attach', async () => {
+    const canvasRef = createRef<WhiteboardCanvasHandle>();
+    const notes: WhiteboardNoteItem[] = [
+      {
+        id: 'n-center-1',
+        title: '中心卡片 1',
+        excerpt: '第一张展开卡',
+        folderPath: '',
+        updatedAt: Date.now(),
+      },
+      {
+        id: 'n-center-2',
+        title: '中心卡片 2',
+        excerpt: '第二张避免重叠',
+        folderPath: '',
+        updatedAt: Date.now() - 1000,
+      },
+    ];
+    const initialExpanded: NoteCardElement = {
+      id: 'nc-exp-1',
+      type: 'noteCard',
+      x: 480 - NOTE_CARD_EXPANDED_DEFAULT_WIDTH / 2,
+      y: 320 - NOTE_CARD_EXPANDED_DEFAULT_HEIGHT / 2,
+      width: NOTE_CARD_EXPANDED_DEFAULT_WIDTH,
+      height: NOTE_CARD_EXPANDED_DEFAULT_HEIGHT,
+      strokeColor: 'ink',
+      fillColor: 'paper',
+      strokeWidth: 1,
+      strokeStyle: 'solid',
+      opacity: 1,
+      noteId: 'n-center-1',
+      title: '中心卡片 1',
+      folderPath: '',
+      excerpt: '第一张展开卡',
+      displayMode: 'expanded',
+    };
+
+    render(
+      <div style={{ width: 960, height: 640 }}>
+        <WhiteboardCanvas
+          ref={canvasRef}
+          whiteboardId="wb-p2-p3"
+          initialScene={{ version: 1, viewport: { x: 0, y: 0, zoom: 1 }, elements: [initialExpanded] }}
+          notes={notes}
+        />
+      </div>,
+    );
+
+    const canvas = screen.getByTestId('whiteboard-canvas');
+    mockCanvasRect(canvas);
+
+    // 1) In 'select' mode, expanded editor is interactive with data-wb-overlay
+    const editorZone = screen.getByTestId('wb-notecard-editor-n-center-1');
+    expect(editorZone.getAttribute('data-wb-overlay')).toBe('notecard-editor');
+    expect(editorZone.className).toContain('pointer-events-auto');
+
+    // Switch to Arrow tool ('a') -> expanded body switches to pointer-events-none so arrows can start right from its edge!
+    fireEvent.click(screen.getByTestId('wb-tool-arrow'));
+    expect(editorZone.getAttribute('data-wb-overlay')).toBeNull();
+    expect(editorZone.className).toContain('pointer-events-none');
+
+    // Start arrow drag from 2px inside the right edge of the expanded card (right anchor is x=690, y=320)
+    fireEvent.pointerDown(editorZone, { button: 0, clientX: 688, clientY: 320, pointerId: 11 });
+    fireEvent.pointerMove(canvas, { button: 0, clientX: 820, clientY: 320, pointerId: 11 });
+    fireEvent.pointerUp(canvas, { button: 0, clientX: 820, clientY: 320, pointerId: 11 });
+
+    const createdArrow = canvasRef.current!
+      .getScene()
+      .elements.find((el) => el.type === 'arrow') as ConnectorElement | undefined;
+    expect(createdArrow).toBeTruthy();
+    expect(createdArrow?.startBinding).toEqual({ elementId: 'nc-exp-1', anchor: 'right' });
+
+    // Holding Space in Select mode also disables editor pointer capture for smooth panning
+    expect(editorZone.getAttribute('data-wb-overlay')).toBe('notecard-editor');
+    fireEvent.keyDown(window, { code: 'Space', key: ' ' });
+    expect(editorZone.className).toContain('pointer-events-none');
+    fireEvent.keyUp(window, { code: 'Space', key: ' ' });
+    expect(editorZone.className).toContain('pointer-events-auto');
+
+    // 2) Attach n-center-2 via picker without explicit drop point -> auto-offsets away from initialExpanded at center!
+    act(() => {
+      canvasRef.current!.openNotePicker();
+    });
+    fireEvent.click(screen.getByTestId('whiteboard-notecard-option-n-center-2'));
+
+    const secondCard = canvasRef.current!
+      .getScene()
+      .elements.find((el) => el.type === 'noteCard' && el.noteId === 'n-center-2') as NoteCardElement;
+    expect(secondCard).toBeTruthy();
+    // Must not overlap the existing expanded card at viewport center
+    const overlaps =
+      secondCard.x < initialExpanded.x + initialExpanded.width - 16 &&
+      secondCard.x + secondCard.width > initialExpanded.x + 16 &&
+      secondCard.y < initialExpanded.y + initialExpanded.height - 16 &&
+      secondCard.y + secondCard.height > initialExpanded.y + 16;
+    expect(overlaps).toBe(false);
+  });
 });
