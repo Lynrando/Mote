@@ -8,33 +8,25 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/service/crdt"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 )
 
-// Client is a lightweight HTTP client for talking to a self-hosted Mote server.
+// Client is a lightweight HTTP client for talking to the local Mote HTTP server.
 type Client struct {
 	BaseURL    string
 	Token      string
-	DeviceID   string
 	HTTPClient *http.Client
 }
 
-// NewClient constructs a Client with normalized server URL and persistent/ephemeral device ID.
-func NewClient(baseURL, token, deviceID string, httpClient *http.Client) *Client {
+// NewClient constructs a Client targeting baseURL (default http://127.0.0.1:5230).
+func NewClient(baseURL, token string, httpClient *http.Client) *Client {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if baseURL == "" {
 		baseURL = "http://127.0.0.1:5230"
-	}
-	if strings.TrimSpace(deviceID) == "" {
-		deviceID = LoadOrCreateDeviceID()
 	}
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 30 * time.Second}
@@ -42,40 +34,8 @@ func NewClient(baseURL, token, deviceID string, httpClient *http.Client) *Client
 	return &Client{
 		BaseURL:    baseURL,
 		Token:      strings.TrimSpace(token),
-		DeviceID:   deviceID,
 		HTTPClient: httpClient,
 	}
-}
-
-// LoadOrCreateDeviceID loads a stable UUIDv7 from ~/.config/mote/device_id, creating and persisting
-// it on first run. Falls back cleanly to a temporary UUIDv7 if the config path is not writable.
-func LoadOrCreateDeviceID() string {
-	dir := configDir()
-	if dir != "" {
-		p := filepath.Join(dir, "device_id")
-		if raw, err := os.ReadFile(p); err == nil {
-			if id := strings.TrimSpace(string(raw)); id != "" {
-				return id
-			}
-		}
-		id := model.NewUUIDv7()
-		if err := os.MkdirAll(dir, 0o700); err == nil {
-			_ = os.WriteFile(p, []byte(id+"\n"), 0o600)
-		}
-		return id
-	}
-	return model.NewUUIDv7()
-}
-
-func configDir() string {
-	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
-		return filepath.Join(xdg, "mote")
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || strings.TrimSpace(home) == "" {
-		return ""
-	}
-	return filepath.Join(home, ".config", "mote")
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, body any, out any) error {
@@ -95,7 +55,6 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body any, out 
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("X-Mote-Device-Id", c.DeviceID)
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
@@ -136,10 +95,10 @@ func (c *Client) CreateNote(ctx context.Context, in noteops.CreateNoteInput) (*n
 	return &out, nil
 }
 
-func (c *Client) AppendNote(ctx context.Context, idOrPrefix, text string) (*noteops.NoteDetail, error) {
+func (c *Client) AppendNote(ctx context.Context, idOrPrefix, content string) (*noteops.NoteDetail, error) {
 	var out noteops.NoteDetail
 	path := "/api/v1/notes/" + url.PathEscape(idOrPrefix) + "/append"
-	if err := c.doJSON(ctx, http.MethodPost, path, map[string]string{"text": text}, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, map[string]string{"content": content}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -154,7 +113,7 @@ func (c *Client) ListOrSearchNotes(ctx context.Context, q, scope, folder, tag st
 		vals.Set("scope", scope)
 	}
 	if folder != "" {
-		vals.Set("folder", folder)
+		vals.Set("folder_id", folder)
 	}
 	if tag != "" {
 		vals.Set("tag", tag)
@@ -184,7 +143,7 @@ func (c *Client) GetNote(ctx context.Context, idOrPrefix string) (*noteops.NoteD
 	return &out, nil
 }
 
-func (c *Client) UpdateNoteMeta(ctx context.Context, idOrPrefix string, in noteops.UpdateNoteMetaInput) (*noteops.NoteDetail, error) {
+func (c *Client) UpdateNote(ctx context.Context, idOrPrefix string, in noteops.UpdateNoteInput) (*noteops.NoteDetail, error) {
 	var out noteops.NoteDetail
 	if err := c.doJSON(ctx, http.MethodPatch, "/api/v1/notes/"+url.PathEscape(idOrPrefix), in, &out); err != nil {
 		return nil, err
@@ -246,65 +205,31 @@ func (c *Client) ListTags(ctx context.Context) ([]noteops.TagInfo, error) {
 	return resp.Tags, nil
 }
 
-type bootstrapPage struct {
-	BootstrapSeq int64           `json:"bootstrap_seq"`
-	Stage        string          `json:"stage"`
-	Items        json.RawMessage `json:"items"`
-	NextAfterID  string          `json:"next_after_id"`
-	NextStage    string          `json:"next_stage"`
-	HasMore      bool            `json:"has_more"`
-}
-
-func (c *Client) FetchBootstrapPage(ctx context.Context, stage, afterID string, limit int) (*bootstrapPage, error) {
-	vals := url.Values{}
-	if stage != "" {
-		vals.Set("stage", stage)
+// DownloadExportZip downloads the server-generated workspace .zip archive.
+func (c *Client) DownloadExportZip(ctx context.Context, includeTrash bool) ([]byte, error) {
+	path := "/api/v1/export/zip"
+	if includeTrash {
+		path += "?include_trash=true"
 	}
-	if afterID != "" {
-		vals.Set("after_id", afterID)
-	}
-	if limit > 0 {
-		vals.Set("limit", strconv.Itoa(limit))
-	}
-	var out bootstrapPage
-	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/sync/bootstrap?"+vals.Encode(), nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-func (c *Client) GetCRDTState(ctx context.Context, noteID string) (*crdt.StateResponse, error) {
-	var out crdt.StateResponse
-	path := "/api/v1/notes/" + url.PathEscape(noteID) + "/crdt/state?after_seq=0"
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-func (c *Client) DownloadBlob(ctx context.Context, sha256 string) ([]byte, string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/api/v1/blobs/"+url.PathEscape(sha256), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+path, nil)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	req.Header.Set("X-Mote-Device-Id", c.DeviceID)
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
 	resp, err := c.HTTPClient.Do(req)
 	if err != nil {
-		return nil, "", err
+		return nil, fmt.Errorf("request GET %s failed: %w", c.BaseURL+path, err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, "", nil
-	}
-	if resp.StatusCode >= 400 {
-		return nil, "", fmt.Errorf("download blob %s: HTTP %d", sha256, resp.StatusCode)
-	}
+
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	return data, resp.Header.Get("Content-Type"), nil
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("export zip failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(data)))
+	}
+	return data, nil
 }

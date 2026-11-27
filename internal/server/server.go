@@ -5,66 +5,60 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"time"
 
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/mcp"
 	"github.com/Lynrando/Mote/internal/service/blob"
-	"github.com/Lynrando/Mote/internal/service/crdt"
-	"github.com/Lynrando/Mote/internal/service/hub"
+	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
-	syncsvc "github.com/Lynrando/Mote/internal/service/sync"
 	"github.com/Lynrando/Mote/internal/store/db"
-	"github.com/Lynrando/Mote/internal/store/storage"
 )
 
-// Dependencies bundles all services required to assemble the HTTP server.
+// Dependencies bundles all services required to assemble the local Mote HTTP server.
 type Dependencies struct {
-	Config        *config.Config
-	Store         db.Store
-	Registry      *storage.StorageRegistry
-	Hub           *hub.Hub
-	SyncService   *syncsvc.Service
-	CRDTService   *crdt.Service
-	BlobService   *blob.Service
-	NoteOps       *noteops.Service
-	Authenticator Authenticator
-	DistFS        fs.FS
-	Logger        *slog.Logger
-	Version       string
+	Config      *config.Config
+	Store       db.Store
+	Broker      *events.Broker
+	BlobService *blob.Service
+	NoteOps     *noteops.Service
+	DistFS      fs.FS
+	Logger      *slog.Logger
+	Version     string
 }
 
 // Server wraps the standard net/http server, routing mux, and middleware chain.
 type Server struct {
 	cfg        *config.Config
 	store      db.Store
-	registry   *storage.StorageRegistry
-	hub        *hub.Hub
-	syncSvc    *syncsvc.Service
-	crdtSvc    *crdt.Service
+	broker     *events.Broker
 	blobSvc    *blob.Service
 	noteOps    *noteops.Service
 	mcpHandler *mcp.HTTPHandler
-	auth       Authenticator
 	distFS     fs.FS
 	logger     *slog.Logger
+	version    string
 
 	sseKeepaliveInterval time.Duration
 	handler              http.Handler
 }
 
-// New constructs a configured Server using Go 1.22+ standard net/http ServeMux.
+// New constructs a configured local Server using Go 1.22+ standard net/http ServeMux.
 func New(deps Dependencies) *Server {
+	if deps.Config == nil {
+		deps.Config = config.Defaults()
+	}
 	if deps.Logger == nil {
 		deps.Logger = slog.Default()
 	}
-	if deps.Authenticator == nil {
-		deps.Authenticator = NoopAuthenticator{}
+	if deps.Broker == nil {
+		deps.Broker = events.NewBroker()
 	}
 	ops := deps.NoteOps
-	if ops == nil && deps.Store != nil && deps.SyncService != nil && deps.CRDTService != nil {
-		ops = noteops.NewService(deps.Store, deps.SyncService, deps.CRDTService)
+	if ops == nil && deps.Store != nil {
+		ops = noteops.NewService(deps.Store, deps.Broker)
 	}
 	var mcpHandler *mcp.HTTPHandler
 	if ops != nil {
@@ -73,16 +67,13 @@ func New(deps Dependencies) *Server {
 	s := &Server{
 		cfg:                  deps.Config,
 		store:                deps.Store,
-		registry:             deps.Registry,
-		hub:                  deps.Hub,
-		syncSvc:              deps.SyncService,
-		crdtSvc:              deps.CRDTService,
+		broker:               deps.Broker,
 		blobSvc:              deps.BlobService,
 		noteOps:              ops,
 		mcpHandler:           mcpHandler,
-		auth:                 deps.Authenticator,
 		distFS:               deps.DistFS,
 		logger:               deps.Logger,
+		version:              deps.Version,
 		sseKeepaliveInterval: 25 * time.Second,
 	}
 	s.handler = s.buildHandler()
@@ -104,56 +95,70 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) buildHandler() http.Handler {
 	mux := http.NewServeMux()
 
-	// Health & readiness probes
+	// Health & local meta
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /readyz", s.handleReadyz)
-
-	// Meta & devices
 	mux.HandleFunc("GET /api/v1/meta", s.handleMeta)
-	mux.HandleFunc("POST /api/v1/devices/register", s.handleDeviceRegister)
 
-	// Structured sync & SSE
-	mux.HandleFunc("GET /api/v1/sync/bootstrap", s.handleSyncBootstrap)
-	mux.HandleFunc("POST /api/v1/sync/push", s.handleSyncPush)
-	mux.HandleFunc("GET /api/v1/sync/pull", s.handleSyncPull)
-	mux.HandleFunc("GET /api/v1/sync/stream", s.handleSyncStream)
+	// Workspace snapshot & real-time SSE
+	mux.HandleFunc("GET /api/v1/workspace", s.handleWorkspace)
+	mux.HandleFunc("GET /api/v1/events", s.handleEventsSSE)
 
-	// Opaque CRDT endpoints
-	mux.HandleFunc("POST /api/v1/notes/{id}/crdt/updates", s.handleCRDTAppendUpdate)
-	mux.HandleFunc("GET /api/v1/notes/{id}/crdt/state", s.handleCRDTGetState)
-	mux.HandleFunc("POST /api/v1/notes/{id}/crdt/snapshot", s.handleCRDTSaveSnapshot)
-
-	// High-level REST endpoints for CLI, shortcuts, and third-party scripts (zero conflict with /crdt/*)
+	// Notes CRUD + append + restore + single-note markdown export
 	mux.HandleFunc("GET /api/v1/notes", s.handleListOrSearchNotes)
 	mux.HandleFunc("POST /api/v1/notes", s.handleCreateNote)
 	mux.HandleFunc("GET /api/v1/notes/{id}", s.handleGetNote)
-	mux.HandleFunc("PATCH /api/v1/notes/{id}", s.handleUpdateNoteMeta)
+	mux.HandleFunc("PATCH /api/v1/notes/{id}", s.handleUpdateNote)
 	mux.HandleFunc("DELETE /api/v1/notes/{id}", s.handleDeleteNote)
 	mux.HandleFunc("POST /api/v1/notes/{id}/append", s.handleAppendNote)
 	mux.HandleFunc("POST /api/v1/notes/{id}/restore", s.handleRestoreNote)
+	mux.HandleFunc("GET /api/v1/notes/{id}/export/md", s.handleExportNoteMD)
+
+	// Folders
 	mux.HandleFunc("GET /api/v1/folders", s.handleListFolders)
 	mux.HandleFunc("POST /api/v1/folders", s.handleCreateFolder)
+	mux.HandleFunc("PATCH /api/v1/folders/{id}", s.handleUpdateFolder)
 	mux.HandleFunc("DELETE /api/v1/folders/{id}", s.handleDeleteFolder)
+	mux.HandleFunc("POST /api/v1/folders/{id}/restore", s.handleRestoreFolder)
+
+	// Single optional database
+	mux.HandleFunc("POST /api/v1/database/enable", s.handleEnableDatabase)
+	mux.HandleFunc("PATCH /api/v1/database", s.handleUpdateDatabase)
+	mux.HandleFunc("DELETE /api/v1/database", s.handleDisableDatabase)
+
+	// Properties & note property values
+	mux.HandleFunc("POST /api/v1/properties", s.handleCreateProperty)
+	mux.HandleFunc("PATCH /api/v1/properties/{id}", s.handleUpdateProperty)
+	mux.HandleFunc("DELETE /api/v1/properties/{id}", s.handleDeleteProperty)
+	mux.HandleFunc("PUT /api/v1/notes/{id}/properties/{propId}", s.handleSetNotePropertyValue)
+	mux.HandleFunc("DELETE /api/v1/notes/{id}/properties/{propId}", s.handleDeleteNotePropertyValue)
+
+	// Views
+	mux.HandleFunc("POST /api/v1/views", s.handleCreateView)
+	mux.HandleFunc("PATCH /api/v1/views/{id}", s.handleUpdateView)
+	mux.HandleFunc("DELETE /api/v1/views/{id}", s.handleDeleteView)
+
+	// Search, tags & full-workspace zip export
+	mux.HandleFunc("GET /api/v1/search", s.handleSearch)
 	mux.HandleFunc("GET /api/v1/tags", s.handleListTags)
+	mux.HandleFunc("GET /api/v1/export/zip", s.handleExportZip)
+
+	// Content-addressed local blobs
+	mux.HandleFunc("POST /api/v1/blobs", s.handleBlobUpload)
+	mux.HandleFunc("GET /api/v1/blobs/{sha256}", s.handleBlobGet)
 
 	// Streamable HTTP MCP endpoint
 	if s.mcpHandler != nil {
 		mux.Handle("/mcp", s.mcpHandler)
 	}
 
-	// Content-addressed blob endpoints
-	mux.HandleFunc("POST /api/v1/blobs/exists", s.handleBlobsExists)
-	mux.HandleFunc("PUT /api/v1/blobs/{sha256}", s.handleBlobPut)
-	mux.HandleFunc("GET /api/v1/blobs/{sha256}", s.handleBlobGet)
-
 	// Embedded SPA static & fallback handler
 	mux.Handle("/", NewSPAHandler(s.distFS))
 
 	// Assemble middleware stack (outermost executes first):
-	// Recover -> RequestID -> Logging -> HostGuard -> CORS -> CSRFDeviceHeader -> AuthMiddleware -> mux
+	// Recover -> RequestID -> Logging -> HostGuard -> CORS -> MCPContentType -> mux
 	var h http.Handler = mux
-	h = AuthMiddleware(s.auth)(h)
-	h = CSRFDeviceHeaderMiddleware(h)
+	h = MCPContentTypeMiddleware(h)
 	h = CORSMiddleware(s.cfg.CORSOrigins)(h)
 	h = HostGuardMiddleware(s.cfg.IsLoopbackAddr())(h)
 	h = LoggingMiddleware(s.logger)(h)
@@ -162,27 +167,26 @@ func (s *Server) buildHandler() http.Handler {
 	return h
 }
 
-// ListenAndServe runs the HTTP server until ctx is cancelled, then shuts down gracefully.
-func (s *Server) ListenAndServe(ctx context.Context) error {
-	LogSecurityWarningIfNeeded(s.logger, s.cfg)
-
-	httpSrv := &http.Server{
-		Addr:              s.cfg.Addr,
+// NewHTTPServer builds an *http.Server wired to s.handler (WriteTimeout=0 for SSE).
+func (s *Server) NewHTTPServer(addr string) *http.Server {
+	return &http.Server{
+		Addr:              addr,
 		Handler:           s.handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
-		// WriteTimeout is intentionally 0 so long-lived SSE streams are not terminated.
 	}
+}
 
+// ServeListener serves on an already-bound net.Listener until ctx is cancelled, then shuts down gracefully.
+func (s *Server) ServeListener(ctx context.Context, ln net.Listener) error {
+	httpSrv := s.NewHTTPServer(ln.Addr().String())
 	errCh := make(chan error, 1)
 	go func() {
-		s.logger.Info("mote server starting",
-			"addr", s.cfg.Addr,
-			"db_driver", s.cfg.DB.Driver,
-			"storage_default", s.cfg.Storage.Default,
-			"auth_mode", s.cfg.AuthMode,
+		s.logger.Info("mote local server listening",
+			"addr", ln.Addr().String(),
+			"data_dir", s.cfg.DataDir,
 		)
-		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 		close(errCh)
@@ -190,11 +194,20 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 
 	select {
 	case <-ctx.Done():
-		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		s.logger.Info("mote server shutting down gracefully")
+		s.logger.Info("mote local server shutting down gracefully")
 		return httpSrv.Shutdown(shutCtx)
 	case err := <-errCh:
 		return err
 	}
+}
+
+// ListenAndServe binds s.cfg.Addr and runs until ctx is cancelled.
+func (s *Server) ListenAndServe(ctx context.Context) error {
+	ln, err := net.Listen("tcp", s.cfg.Addr)
+	if err != nil {
+		return err
+	}
+	return s.ServeListener(ctx, ln)
 }

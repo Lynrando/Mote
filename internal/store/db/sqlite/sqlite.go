@@ -40,6 +40,7 @@ func BuildReaderDSN(dbPath string) string {
 // Open initializes SQLite in strict order:
 // 1. Writer Pool (MaxOpenConns=1, WAL, _txlock=immediate) -> auto-create DB, enable WAL, run goose migrations.
 // 2. Reader Pool (MaxOpenConns=4, mode=ro, busy_timeout=5000, NO _txlock=immediate).
+// 3. Ensure built-in global Tags property (SYS_PROP_TAGS_ID) exists.
 func Open(ctx context.Context, dsnPath string) (*db.SQLStore, error) {
 	if !strings.HasPrefix(dsnPath, "file:") && dsnPath != ":memory:" {
 		if dir := filepath.Dir(dsnPath); dir != "" && dir != "." {
@@ -70,13 +71,11 @@ func Open(ctx context.Context, dsnPath string) (*db.SQLStore, error) {
 		return nil, fmt.Errorf("enable sqlite WAL: %w", err)
 	}
 
-	// Run embedded goose migrations on the writer pool before opening reader pool.
-	if err := db.RunMigrations(ctx, writer, db.DialectSQLite); err != nil {
+	if err := db.RunMigrations(ctx, writer); err != nil {
 		_ = writer.Close()
 		return nil, err
 	}
 
-	// Now open the separate Reader Pool (strictly after writer initialized DB & WAL).
 	readerDSN := BuildReaderDSN(dsnPath)
 	reader, err := sql.Open("sqlite", readerDSN)
 	if err != nil {
@@ -93,10 +92,10 @@ func Open(ctx context.Context, dsnPath string) (*db.SQLStore, error) {
 		return nil, fmt.Errorf("ping sqlite reader: %w", err)
 	}
 
-	store := db.NewSQLStore(writer, reader, db.DialectSQLite)
-	if _, err := store.EnsureInstanceMeta(ctx, time.Now().UnixMilli()); err != nil {
+	store := db.NewSQLStore(writer, reader)
+	if err := store.EnsureBuiltinTagsProperty(ctx, time.Now().UnixMilli()); err != nil {
 		_ = store.Close()
-		return nil, fmt.Errorf("ensure instance_meta: %w", err)
+		return nil, fmt.Errorf("ensure builtin tags property: %w", err)
 	}
 	return store, nil
 }

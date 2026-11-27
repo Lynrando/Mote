@@ -12,6 +12,8 @@ import (
 	"image/jpeg"
 	_ "image/png"
 	"io"
+	"mime"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -26,11 +28,10 @@ import (
 	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/store/db"
 	"github.com/Lynrando/Mote/internal/store/storage"
+	"github.com/Lynrando/Mote/internal/store/storage/local"
 )
 
 const (
-	// PendingBlobExpiry is 24 hours for abandoned pending uploads.
-	PendingBlobExpiry = 24 * time.Hour
 	// MaxThumbConcurrency caps simultaneous image decode/resize operations to prevent OOM.
 	MaxThumbConcurrency = 3
 )
@@ -38,10 +39,10 @@ const (
 var (
 	// ErrInvalidHash indicates a malformed SHA-256 parameter.
 	ErrInvalidHash = errors.New("invalid sha256 digest")
-	// ErrHashMismatch indicates the uploaded stream SHA-256 did not match the URL digest.
-	ErrHashMismatch = errors.New("uploaded content sha256 mismatch")
 	// ErrPayloadTooLarge indicates the upload exceeded max_blob_bytes.
 	ErrPayloadTooLarge = errors.New("blob exceeds maximum allowed size")
+	// ErrEmptyPayload indicates an empty upload body.
+	ErrEmptyPayload = errors.New("blob upload cannot be empty")
 	// ErrInvalidThumbSpec indicates a thumb parameter outside the w400|w800 whitelist.
 	ErrInvalidThumbSpec = errors.New("unsupported thumb spec (allowed: w400, w800)")
 	// ErrNotImage indicates thumbnail generation was requested for a non-image blob.
@@ -54,13 +55,23 @@ var ThumbWhitelist = map[string]int{
 	"w800": 800,
 }
 
-// Service handles CAS blob deduplication, streaming SHA-256 upload, Range reads,
-// singleflight+semaphore thumbnail generation, and safe tombstone GC.
+// UploadResult matches POST /api/v1/blobs response.
+type UploadResult struct {
+	SHA256    string `json:"sha256"`
+	URL       string `json:"url"`
+	MimeType  string `json:"mime_type"`
+	SizeBytes int64  `json:"size_bytes"`
+	Width     *int   `json:"width"`
+	Height    *int   `json:"height"`
+}
+
+// Service handles local CAS blob upload (streaming SHA-256), Range reads,
+// and singleflight+semaphore thumbnail generation with bounded LRU disk cache.
 type Service struct {
 	store           db.Store
-	registry        *storage.StorageRegistry
+	localStore      *local.Store
+	blobStore       storage.BlobStorage
 	maxBlobBytes    int64
-	graceDays       int
 	thumbCacheDir   string
 	thumbCacheBytes int64
 
@@ -69,22 +80,19 @@ type Service struct {
 	nowFn    func() time.Time
 }
 
-// NewService constructs a Blob Service.
-func NewService(store db.Store, registry *storage.StorageRegistry, maxBlobBytes int64, graceDays int, thumbCacheDir string, thumbCacheMB int64) *Service {
+// NewService constructs a local Blob Service backed by SQLite + local filesystem CAS.
+func NewService(store db.Store, localStore *local.Store, maxBlobBytes int64, thumbCacheDir string, thumbCacheMB int64) *Service {
 	if maxBlobBytes <= 0 {
 		maxBlobBytes = 50 * 1024 * 1024
-	}
-	if graceDays < 0 {
-		graceDays = 30
 	}
 	if thumbCacheMB <= 0 {
 		thumbCacheMB = 256
 	}
 	return &Service{
 		store:           store,
-		registry:        registry,
+		localStore:      localStore,
+		blobStore:       localStore,
 		maxBlobBytes:    maxBlobBytes,
-		graceDays:       graceDays,
 		thumbCacheDir:   thumbCacheDir,
 		thumbCacheBytes: thumbCacheMB * 1024 * 1024,
 		thumbSem:        semaphore.NewWeighted(MaxThumbConcurrency),
@@ -92,90 +100,7 @@ func NewService(store db.Store, registry *storage.StorageRegistry, maxBlobBytes 
 	}
 }
 
-// SetNowFunc overrides the clock for deterministic GC tests.
-func (s *Service) SetNowFunc(fn func() time.Time) {
-	if fn != nil {
-		s.nowFn = fn
-	}
-}
-
 func (s *Service) nowMs() int64 { return s.nowFn().UnixMilli() }
-
-func (s *Service) graceMs() int64 {
-	return int64(s.graceDays) * 24 * int64(time.Hour/time.Millisecond)
-}
-
-// ExistsResult matches POST /api/v1/blobs/exists response.
-type ExistsResult struct {
-	Existing []string `json:"existing"`
-	Missing  []string `json:"missing"`
-}
-
-// Exists checks which CAS hashes already exist in ready state and extends their protection window
-// by clearing gc_eligible_at on hits.
-func (s *Service) Exists(ctx context.Context, hashes []string) (*ExistsResult, error) {
-	res := &ExistsResult{
-		Existing: []string{},
-		Missing:  []string{},
-	}
-	if len(hashes) == 0 {
-		return res, nil
-	}
-
-	seen := make(map[string]struct{}, len(hashes))
-	unique := make([]string, 0, len(hashes))
-	for _, raw := range hashes {
-		h := strings.ToLower(strings.TrimSpace(raw))
-		if !storage.ValidateSHA256(h) {
-			continue
-		}
-		if _, dup := seen[h]; dup {
-			continue
-		}
-		seen[h] = struct{}{}
-		unique = append(unique, h)
-	}
-	if len(unique) == 0 {
-		return res, nil
-	}
-
-	blobs, err := s.store.GetBlobsByHashes(ctx, unique)
-	if err != nil {
-		return nil, err
-	}
-	readyMap := make(map[string]bool, len(blobs))
-	for _, b := range blobs {
-		if b.State == "ready" {
-			readyMap[b.SHA256] = true
-		}
-	}
-
-	for _, h := range unique {
-		if readyMap[h] {
-			res.Existing = append(res.Existing, h)
-		} else {
-			res.Missing = append(res.Missing, h)
-		}
-	}
-
-	// Extend GC protection window on existing hits so offline clients uploading notes don't race GC.
-	if len(res.Existing) > 0 {
-		if err := s.store.ClearBlobsGCEligible(ctx, res.Existing); err != nil {
-			return nil, err
-		}
-	}
-	return res, nil
-}
-
-// PutResponse matches PUT /api/v1/blobs/{sha256} response.
-type PutResponse struct {
-	SHA256    string `json:"sha256"`
-	SizeBytes int64  `json:"size_bytes"`
-	MimeType  string `json:"mime_type"`
-	Width     *int   `json:"width"`
-	Height    *int   `json:"height"`
-	StorageID string `json:"storage_id"`
-}
 
 type countingLimitedReader struct {
 	r       io.Reader
@@ -194,143 +119,149 @@ func (c *countingLimitedReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// PutStream streams an upload through io.TeeReader to compute & verify real SHA-256 on the fly.
-// On mismatch or oversize, the temporary/uploaded object is immediately deleted and an error returned.
-func (s *Service) PutStream(ctx context.Context, expectedSHA, contentType string, body io.Reader, contentLength int64, width, height *int) (*PutResponse, error) {
-	expectedSHA = strings.ToLower(strings.TrimSpace(expectedSHA))
-	if !storage.ValidateSHA256(expectedSHA) {
-		return nil, ErrInvalidHash
-	}
-	if contentLength > s.maxBlobBytes {
-		return nil, ErrPayloadTooLarge
-	}
-	if strings.TrimSpace(contentType) == "" {
-		contentType = "application/octet-stream"
-	}
-
-	key, err := storage.KeyForSHA256(expectedSHA)
-	if err != nil {
-		return nil, ErrInvalidHash
-	}
-
-	// If blob is already ready in DB, still stream-verify SHA-256 to reject corrupted PUTs cleanly,
-	// without touching existing CAS storage object.
-	existing, err := s.store.GetBlob(ctx, expectedSHA)
-	if err != nil {
+// Upload streams body to a temporary file while computing SHA-256 on the fly,
+// auto-detects MIME type and image dimensions when missing, commits atomically into assets/,
+// and persists the blobs row in SQLite.
+func (s *Service) Upload(ctx context.Context, contentType string, body io.Reader, width, height *int) (*UploadResult, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if existing != nil && existing.State == "ready" {
-		hasher := sha256.New()
-		lr := &countingLimitedReader{r: io.TeeReader(body, hasher), maxSize: s.maxBlobBytes}
-		if _, copyErr := io.Copy(io.Discard, lr); copyErr != nil {
-			if lr.tooBig || errors.Is(copyErr, ErrPayloadTooLarge) {
-				return nil, ErrPayloadTooLarge
-			}
-			return nil, copyErr
+	tmpFile, err := s.localStore.CreateTemp()
+	if err != nil {
+		return nil, fmt.Errorf("create temp upload file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
 		}
-		if hex.EncodeToString(hasher.Sum(nil)) != expectedSHA {
-			return nil, ErrHashMismatch
-		}
-		_ = s.store.ClearBlobsGCEligible(ctx, []string{expectedSHA})
-		return &PutResponse{
-			SHA256:    existing.SHA256,
-			SizeBytes: existing.SizeBytes,
-			MimeType:  existing.MimeType,
-			Width:     existing.Width,
-			Height:    existing.Height,
-			StorageID: existing.StorageID,
-		}, nil
-	}
+	}()
 
-	dst := s.registry.Default()
-	if dst == nil {
-		return nil, errors.New("no default storage backend configured")
-	}
-
-	nowMs := s.nowMs()
-	// Record pending state first so crashed uploads are reaped after 24h.
-	if err := s.store.WithTx(ctx, func(tx db.Tx) error {
-		return tx.UpsertBlob(ctx, model.Blob{
-			SHA256:    expectedSHA,
-			StorageID: dst.ID(),
-			ObjectKey: key,
-			SizeBytes: 0,
-			MimeType:  contentType,
-			Width:     width,
-			Height:    height,
-			State:     "pending",
-			CreatedAt: nowMs,
-		})
-	}); err != nil {
-		return nil, err
-	}
-
-	// Stream through TeeReader -> sha256 directly into storage backend.
 	hasher := sha256.New()
 	limited := &countingLimitedReader{
 		r:       io.TeeReader(body, hasher),
 		maxSize: s.maxBlobBytes,
 	}
 
-	cleanupOnFailure := func() {
-		_ = dst.Delete(context.Background(), key)
-		_ = s.store.WithTx(context.Background(), func(tx db.Tx) error {
-			cur, err := tx.GetBlob(context.Background(), expectedSHA)
-			if err == nil && cur != nil && cur.State == "pending" {
-				return tx.DeleteBlobRow(context.Background(), expectedSHA)
+	var sniffBuf [512]byte
+	sniffed := 0
+	buf := make([]byte, 32*1024)
+	for {
+		n, rErr := limited.Read(buf)
+		if n > 0 {
+			if sniffed < len(sniffBuf) {
+				copied := copy(sniffBuf[sniffed:], buf[:n])
+				sniffed += copied
 			}
-			return nil
-		})
-	}
-
-	_, putErr := dst.Put(ctx, key, limited, contentLength, storage.PutOptions{
-		ContentType: contentType,
-		SHA256Hex:   expectedSHA,
-	})
-	if putErr != nil {
-		cleanupOnFailure()
-		if limited.tooBig || errors.Is(putErr, ErrPayloadTooLarge) {
-			return nil, ErrPayloadTooLarge
+			if _, wErr := tmpFile.Write(buf[:n]); wErr != nil {
+				_ = tmpFile.Close()
+				return nil, fmt.Errorf("write upload temp file: %w", wErr)
+			}
 		}
-		return nil, putErr
+		if rErr != nil {
+			if errors.Is(rErr, io.EOF) {
+				break
+			}
+			_ = tmpFile.Close()
+			if limited.tooBig || errors.Is(rErr, ErrPayloadTooLarge) {
+				return nil, ErrPayloadTooLarge
+			}
+			return nil, rErr
+		}
 	}
 
-	actualSHA := hex.EncodeToString(hasher.Sum(nil))
-	if actualSHA != expectedSHA {
-		cleanupOnFailure()
-		return nil, ErrHashMismatch
+	if limited.read == 0 {
+		_ = tmpFile.Close()
+		return nil, ErrEmptyPayload
 	}
 
-	finalBlob := model.Blob{
-		SHA256:       expectedSHA,
-		StorageID:    dst.ID(),
-		ObjectKey:    key,
-		SizeBytes:    limited.read,
-		MimeType:     contentType,
-		Width:        width,
-		Height:       height,
-		State:        "ready",
-		GCEligibleAt: nil,
-		CreatedAt:    nowMs,
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return nil, fmt.Errorf("sync upload temp file: %w", err)
 	}
-	if err := s.store.WithTx(ctx, func(tx db.Tx) error {
-		return tx.UpsertBlob(ctx, finalBlob)
-	}); err != nil {
-		cleanupOnFailure()
+
+	mimeType := normalizeContentType(contentType, sniffBuf[:sniffed])
+
+	// Auto-detect image width & height if not explicitly supplied.
+	if (width == nil || height == nil) && strings.HasPrefix(mimeType, "image/") {
+		if _, seekErr := tmpFile.Seek(0, io.SeekStart); seekErr == nil {
+			if cfg, _, decErr := image.DecodeConfig(tmpFile); decErr == nil && cfg.Width > 0 && cfg.Height > 0 {
+				wVal, hVal := cfg.Width, cfg.Height
+				if width == nil {
+					width = &wVal
+				}
+				if height == nil {
+					height = &hVal
+				}
+			}
+		}
+	}
+
+	if err := tmpFile.Close(); err != nil {
+		return nil, fmt.Errorf("close upload temp file: %w", err)
+	}
+
+	digest := hex.EncodeToString(hasher.Sum(nil))
+	key, err := storage.KeyForSHA256(digest)
+	if err != nil {
 		return nil, err
 	}
 
-	return &PutResponse{
-		SHA256:    finalBlob.SHA256,
-		SizeBytes: finalBlob.SizeBytes,
-		MimeType:  finalBlob.MimeType,
-		Width:     finalBlob.Width,
-		Height:    finalBlob.Height,
-		StorageID: finalBlob.StorageID,
+	// Deduplicate: if object already exists on disk, drop temp file; otherwise move atomically.
+	if _, statErr := s.blobStore.Stat(ctx, key); statErr == nil {
+		_ = os.Remove(tmpPath)
+		cleanupTmp = false
+	} else {
+		if err := s.localStore.CommitTemp(tmpPath, key); err != nil {
+			return nil, err
+		}
+		cleanupTmp = false
+	}
+
+	nowMs := s.nowMs()
+	var saved model.Blob
+	err = s.store.WithTx(ctx, func(tx db.Tx) error {
+		existing, err := tx.GetBlob(ctx, digest)
+		if err != nil {
+			return err
+		}
+		if existing != nil {
+			saved = *existing
+			if saved.Width == nil && width != nil {
+				saved.Width = width
+			}
+			if saved.Height == nil && height != nil {
+				saved.Height = height
+			}
+			return tx.UpsertBlob(ctx, saved)
+		}
+		saved = model.Blob{
+			SHA256:    digest,
+			ObjectKey: key,
+			SizeBytes: limited.read,
+			MimeType:  mimeType,
+			Width:     width,
+			Height:    height,
+			CreatedAt: nowMs,
+		}
+		return tx.UpsertBlob(ctx, saved)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return &UploadResult{
+		SHA256:    saved.SHA256,
+		URL:       "/api/v1/blobs/" + saved.SHA256,
+		MimeType:  saved.MimeType,
+		SizeBytes: saved.SizeBytes,
+		Width:     saved.Width,
+		Height:    saved.Height,
 	}, nil
 }
 
-// GetMetadata fetches ready blob metadata by sha256.
+// GetMetadata fetches blob metadata by sha256.
 func (s *Service) GetMetadata(ctx context.Context, sha string) (*model.Blob, error) {
 	sha = strings.ToLower(strings.TrimSpace(sha))
 	if !storage.ValidateSHA256(sha) {
@@ -340,28 +271,43 @@ func (s *Service) GetMetadata(ctx context.Context, sha string) (*model.Blob, err
 	if err != nil {
 		return nil, err
 	}
-	if b == nil || b.State != "ready" {
+	if b == nil {
 		return nil, storage.ErrNotFound
 	}
 	return b, nil
 }
 
-// Open opens the full blob stream routed by blobs.storage_id.
+// Open opens the full blob stream.
 func (s *Service) Open(ctx context.Context, b *model.Blob) (io.ReadCloser, storage.ObjectInfo, error) {
-	backend, ok := s.registry.Get(b.StorageID)
-	if !ok {
-		return nil, storage.ObjectInfo{}, fmt.Errorf("storage backend %q for blob %s not configured", b.StorageID, b.SHA256)
-	}
-	return backend.Get(ctx, b.ObjectKey)
+	return s.blobStore.Get(ctx, b.ObjectKey)
 }
 
-// OpenRange opens a byte range [offset, offset+length) routed by blobs.storage_id.
+// OpenRange opens a byte range [offset, offset+length).
 func (s *Service) OpenRange(ctx context.Context, b *model.Blob, offset, length int64) (io.ReadCloser, storage.ObjectInfo, error) {
-	backend, ok := s.registry.Get(b.StorageID)
-	if !ok {
-		return nil, storage.ObjectInfo{}, fmt.Errorf("storage backend %q for blob %s not configured", b.StorageID, b.SHA256)
+	return s.blobStore.OpenRange(ctx, b.ObjectKey, offset, length)
+}
+
+// ReadBytes reads an entire blob into memory (used by Zip export).
+func (s *Service) ReadBytes(ctx context.Context, sha string) ([]byte, string, error) {
+	meta, err := s.GetMetadata(ctx, sha)
+	if err != nil {
+		return nil, "", err
 	}
-	return backend.OpenRange(ctx, b.ObjectKey, offset, length)
+	rc, _, err := s.Open(ctx, meta)
+	if err != nil {
+		return nil, "", err
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		return nil, "", err
+	}
+	return data, meta.MimeType, nil
+}
+
+// HealthCheck verifies local attachment directory is writable.
+func (s *Service) HealthCheck(ctx context.Context) error {
+	return s.blobStore.HealthCheck(ctx)
 }
 
 // GetThumbnail returns a cached or freshly generated thumbnail for whitelisted specs (w400|w800),
@@ -381,7 +327,6 @@ func (s *Service) GetThumbnail(ctx context.Context, b *model.Blob, spec string) 
 
 	sfKey := b.SHA256 + "_" + spec
 	v, err, _ := s.thumbSF.Do(sfKey, func() (any, error) {
-		// Double-check cache after entering singleflight.
 		if data, err := os.ReadFile(cachePath); err == nil && len(data) > 0 {
 			return data, nil
 		}
@@ -510,107 +455,23 @@ func (s *Service) evictThumbCacheLRU() {
 	}
 }
 
-// GCStats reports blobs cleaned during one GC sweep.
-type GCStats struct {
-	PendingDeleted int
-	ReadyDeleted   int
-	RetriedDeleted int
-}
-
-// RunGC executes safe two-phase blob garbage collection:
-//  1. Pending uploads older than 24h are deleted (storage + DB).
-//  2. Ready blobs older than grace_days with no active blob_refs and expired/null gc_eligible_at
-//     are marked deleting -> deleted from storage -> deleted from DB.
-//  3. Any previously stuck deleting blobs are retried.
-func (s *Service) RunGC(ctx context.Context) (GCStats, error) {
-	nowMs := s.nowMs()
-	pendingCutoff := nowMs - int64(PendingBlobExpiry/time.Millisecond)
-	readyCreatedCutoff := nowMs - s.graceMs()
-
-	var (
-		stats          GCStats
-		pendingTargets []model.Blob
-		readyTargets   []model.Blob
-		retryTargets   []model.Blob
-	)
-
-	// Step 1: Collect candidates & mark ready targets as 'deleting' inside a transaction.
-	err := s.store.WithTx(ctx, func(tx db.Tx) error {
-		var err error
-		pendingTargets, err = tx.ListExpiredPendingBlobs(ctx, pendingCutoff)
-		if err != nil {
-			return err
+func normalizeContentType(header string, sniff []byte) string {
+	mediaType := ""
+	if strings.TrimSpace(header) != "" {
+		if mt, _, err := mime.ParseMediaType(header); err == nil {
+			mediaType = strings.ToLower(strings.TrimSpace(mt))
 		}
-		readyTargets, err = tx.ListGCEligibleReadyBlobs(ctx, nowMs, readyCreatedCutoff)
-		if err != nil {
-			return err
-		}
-		retryTargets, err = tx.ListDeletingBlobs(ctx)
-		if err != nil {
-			return err
-		}
-
-		// Transition ready targets on writable backends to 'deleting'.
-		filtered := make([]model.Blob, 0, len(readyTargets))
-		for _, b := range readyTargets {
-			if s.registry.IsReadOnly(b.StorageID) {
-				continue
-			}
-			if err := tx.MarkBlobDeleting(ctx, b.SHA256); err != nil {
-				return err
-			}
-			filtered = append(filtered, b)
-		}
-		readyTargets = filtered
-		return nil
-	})
-	if err != nil {
-		return stats, err
 	}
-
-	deleteBlob := func(b model.Blob) error {
-		if s.registry.IsReadOnly(b.StorageID) {
-			return nil
-		}
-		backend, ok := s.registry.Get(b.StorageID)
-		if !ok {
-			return fmt.Errorf("storage backend %q unavailable for GC", b.StorageID)
-		}
-		if err := backend.Delete(ctx, b.ObjectKey); err != nil {
-			return err
-		}
-		return s.store.WithTx(ctx, func(tx db.Tx) error {
-			return tx.DeleteBlobRow(ctx, b.SHA256)
-		})
-	}
-
-	var firstErr error
-	for _, b := range pendingTargets {
-		if err := deleteBlob(b); err != nil {
-			if firstErr == nil {
-				firstErr = err
+	if mediaType == "" || mediaType == "application/octet-stream" {
+		if len(sniff) > 0 {
+			detected := http.DetectContentType(sniff)
+			if mt, _, err := mime.ParseMediaType(detected); err == nil {
+				mediaType = strings.ToLower(strings.TrimSpace(mt))
 			}
-			continue
 		}
-		stats.PendingDeleted++
 	}
-	for _, b := range readyTargets {
-		if err := deleteBlob(b); err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		stats.ReadyDeleted++
+	if mediaType == "" {
+		return "application/octet-stream"
 	}
-	for _, b := range retryTargets {
-		if err := deleteBlob(b); err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		stats.RetriedDeleted++
-	}
-	return stats, firstErr
+	return mediaType
 }

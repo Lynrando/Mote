@@ -17,13 +17,11 @@ import (
 type StdioConfig struct {
 	ServerURL  string
 	Token      string
-	DeviceID   string
 	HTTPClient *http.Client
 }
 
 // RunStdioBridge reads newline-delimited JSON-RPC 2.0 messages from in, forwards them to
 // `<ServerURL>/mcp`, and writes single-line JSON-RPC responses to out.
-// Diagnostics (if any) are written strictly to errOut so stdout stays clean JSON-RPC.
 func RunStdioBridge(ctx context.Context, cfg StdioConfig, in io.Reader, out io.Writer, errOut io.Writer) error {
 	serverURL := strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/")
 	if serverURL == "" {
@@ -53,9 +51,6 @@ func RunStdioBridge(ctx context.Context, cfg StdioConfig, in io.Reader, out io.W
 		if cfg.Token != "" {
 			req.Header.Set("Authorization", "Bearer "+cfg.Token)
 		}
-		if cfg.DeviceID != "" {
-			req.Header.Set("X-Mote-Device-Id", cfg.DeviceID)
-		}
 		resp, err := client.Do(req)
 		if err == nil {
 			_, _ = io.Copy(io.Discard, resp.Body)
@@ -73,7 +68,7 @@ func RunStdioBridge(ctx context.Context, cfg StdioConfig, in io.Reader, out io.W
 		line, readErr := reader.ReadBytes('\n')
 		trimmed := bytes.TrimSpace(line)
 		if len(trimmed) > 0 {
-			respLine, newSID, fwdErr := forwardLine(ctx, client, endpoint, cfg.Token, cfg.DeviceID, sessionID, trimmed)
+			respLine, newSID, fwdErr := forwardLine(ctx, client, endpoint, cfg.Token, sessionID, trimmed)
 			if newSID != "" {
 				sessionID = newSID
 			}
@@ -81,7 +76,6 @@ func RunStdioBridge(ctx context.Context, cfg StdioConfig, in io.Reader, out io.W
 				if errOut != nil {
 					_, _ = fmt.Fprintf(errOut, "mote mcp: %v\n", fwdErr)
 				}
-				// If incoming message had a JSON-RPC id, reply with JSON-RPC internal error so client doesn't stall.
 				var probe struct {
 					ID json.RawMessage `json:"id"`
 				}
@@ -114,7 +108,7 @@ func RunStdioBridge(ctx context.Context, cfg StdioConfig, in io.Reader, out io.W
 func forwardLine(
 	ctx context.Context,
 	client *http.Client,
-	endpoint, token, deviceID, sessionID string,
+	endpoint, token, sessionID string,
 	payload []byte,
 ) (respBody []byte, nextSessionID string, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
@@ -125,9 +119,6 @@ func forwardLine(
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	if deviceID != "" {
-		req.Header.Set("X-Mote-Device-Id", deviceID)
 	}
 	if sessionID != "" {
 		req.Header.Set(HeaderSessionID, sessionID)
@@ -150,7 +141,6 @@ func forwardLine(
 	}
 	if resp.StatusCode >= 400 {
 		trimmed := bytes.TrimSpace(body)
-		// If server already returned a valid JSON-RPC error object, pass it through cleanly.
 		if len(trimmed) > 0 && trimmed[0] == '{' && bytes.Contains(trimmed, []byte(`"jsonrpc"`)) {
 			return trimmed, nextSessionID, nil
 		}

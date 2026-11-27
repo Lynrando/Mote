@@ -1,71 +1,47 @@
 # Mote
 
-Mote is a **local-first**, lightweight, self-hostable note-taking & multi-device sync platform packaged as a single pure-Go binary with an embedded web SPA.
+Mote is a calm, pure-Go local personal notes app combining a native **MyGo WebView desktop shell**, an embedded **local Go HTTP/REST/SSE/MCP server**, and a **full-featured CLI**, packaged into a single zero-CGO binary.
 
 ## Architecture Highlights
 
-- **Single Binary, Zero CGO**: Standard library `net/http` (Go 1.22+ `http.ServeMux`), `//go:embed` SPA hosting, pure-Go SQLite (`modernc.org/sqlite`) + PostgreSQL (`pgx/v5/stdlib`), and embedded `goose/v3` migrations.
-- **Local-First Sync Engine**:
-  - Monotonic transaction-ordered `server_seq` (`sync_cursor` counter row — immune to PostgreSQL sequence visibility inversion).
-  - Field-level HLC LWW, atomic container placement (`placement_hlc` enforcing `Inbox` / `Folder` / `Database` mutual exclusion), two-phase `ResolveFolderTree` cycle breaking across alive + soft-deleted folders, and Add-Wins LWW-Element-Set for `multi_select` tags.
-  - **Opaque CRDT Relay** for per-note Yjs updates, Edit-Wins dual-event revival, verified snapshot compaction with >80% shrink guard and 72-hour delayed update pruning.
-  - **Real-time SSE Wake Stream** (`/api/v1/sync/stream`) with `X-Accel-Buffering: no` and 25-second `: keepalive` heartbeats.
-- **Multi-Storage Content-Addressed Blobs (CAS)**:
-  - Coexisting `local` and S3-compatible (`AWS S3`, `Cloudflare R2`, `MinIO`, `Aliyun OSS`) backends routed per blob via `blobs.storage_id`, with `read_only` historical backend support and zero-downtime `mote storage migrate`.
-  - Streaming SHA-256 verification on `PUT /api/v1/blobs/{sha256}`, HTTP `Range` support, whitelisted `?thumb=w400|w800` thumbnails (`singleflight` + `semaphore(3)` + LRU disk cache), and grace-window tombstone GC.
-- **Loopback-First Security Guardrails**:
-  - Binds to `127.0.0.1:5230` by default with loopback `Host` DNS-rebinding guard, strict `Origin` allowlist (never `*`), mandatory `X-Mote-Device-Id` CSRF preflight header on all write requests, and prominent `[SECURITY WARNING]` banner when `MOTE_AUTH_MODE=none` on non-loopback addresses.
+- **Clean Local Client–Server Separation**:
+  - Frontend Web UI communicates solely over a clean REST API (`/api/v1/*`) + real-time SSE (`/api/v1/events`) against the local Go server — keeping the architecture cleanly decoupled for future remote hosting.
+  - Pure-Go SQLite WAL dual-pool (`modernc.org/sqlite`) stored at `~/.mote` (or `--data`): `mote.db`, `assets/` content-addressed attachments, and `cache/thumbs/` bounded LRU thumbnail cache.
+  - Native **Tiptap ProseMirror JSON** (`content_json`) stored directly in SQLite — zero CRDT/Yjs binary overhead.
+- **Native MyGo Desktop Shell (`github.com/egoist/mygo`)**:
+  - Zero-CGO native WebView window (`1240×820`, transparent/inset macOS title bar).
+  - Auto-detects an already-running local Mote server on `--addr`, or automatically boots an embedded local Go HTTP server in-process (falling back to an ephemeral loopback port if `5230` is busy) and shuts it down cleanly on exit.
+  - Global **`⌥ Space` (`Alt+Space`)** hotkey toggles a distraction-free **Quick Note** floating window (`/?desktop=1&quicknote=1`) that saves straight into SQLite and updates the main window live via SSE.
+- **Loopback Security Guardrails**:
+  - Listens on `127.0.0.1:5230` by default with loopback `Host` header DNS-rebinding protection, strict `Origin` allowlist (same-origin + local `localhost` / `127.0.0.1` dev origins), and `Content-Type: application/json` enforcement on `POST /mcp`.
 
 ## Quick Start
 
-### Local Binary
-
 ```bash
-# Build frontend (optional) and backend binary
+# Build frontend (embedded into the Go binary) and compile zero-CGO binary
 make build-web
 make build
 
-# Run locally (binds 127.0.0.1:5230, stores SQLite + blobs in ./data)
-./bin/mote serve
-```
+# Launch native desktop app (default command; auto-starts local server)
+./bin/mote
+# or explicitly:
+./bin/mote desktop --data ~/.mote --addr 127.0.0.1:5230
 
-### Docker Compose (SQLite + Local)
-
-```bash
-docker compose up -d
-```
-
-### Docker Compose (PostgreSQL + Multi-Storage S3/R2)
-
-```bash
-cp config.example.yaml config.yaml
-# Edit config.yaml and docker-compose.pg-s3.yml credentials
-docker compose -f docker-compose.pg-s3.yml up -d
+# Or run the headless local server (great for Vite dev, browser, CLI & MCP)
+./bin/mote serve --data ~/.mote --addr 127.0.0.1:5230
 ```
 
 ## CLI Commands
 
-All CLI commands share the same single `mote` binary and connect to `MOTE_SERVER` / `--server` (default `http://127.0.0.1:5230`, optional `--token` / `MOTE_TOKEN`, `--json` for machine-readable output). Every CLI write generates real Tiptap v3-compatible Yjs v1 `Y.XmlFragment("content")` updates and broadcasts SSE events so open browser tabs refresh immediately.
-
-### Server & Operations
+All CLI commands share the single `mote` binary and talk to `MOTE_SERVER` / `--server` (default `http://127.0.0.1:5230`, `--json` for machine-readable output). Every CLI write updates SQLite and broadcasts `/api/v1/events` so open desktop/browser windows refresh immediately.
 
 ```bash
-mote serve [flags]                                    # Start HTTP, sync & Streamable HTTP /mcp server
-mote storage migrate --from local --to r2-prod \
-  --concurrency 4 --verify-sha256 [--delete-source]   # Zero-downtime blob migration
-mote healthcheck                                      # Probe local /readyz
-mote version                                          # Print version info
-```
-
-### User Notes CLI
-
-```bash
-# Quick capture (positional args, inline #tags, or stdin pipe)
+# Quick capture (positional args, inline #tags, file, or stdin pipe)
 mote add "Buy milk & coffee #todo" --pin
 mote add --title "Sprint Plan" --folder "Work/Backend" --tag go,mcp --file ./plan.md
-echo "Captured from pipe #inbox" | mote add
+echo "Captured from pipe #ideas" | mote add
 
-# Append paragraphs or Markdown blocks to an existing note (accepts short UUID prefix)
+# Append Markdown/plain-text blocks to an existing note (accepts short UUID prefix)
 mote append 0195a3bc "Follow-up item #done"
 echo "- Extra checklist item" | mote append 0195a3bc
 
@@ -84,40 +60,28 @@ mote folder ls [--json]
 mote folder create "Backend" --parent "Work" --icon "💻"
 mote folder rm "Work/Backend"               # Non-cascading soft delete
 
-# Export full workspace (Markdown + YAML Frontmatter + CAS attachments) to .zip
+# Export full workspace (Markdown + YAML Frontmatter + assets/) to .zip
 mote export --out ./mote-backup.zip
 ```
 
-## REST Quick-Capture API (Scripts & iOS Shortcuts)
+## REST API & SSE Overview
 
-All write requests require an `X-Mote-Device-Id` header (CSRF guard).
-
-```bash
-# Create a quick note in Inbox (auto-extracts inline #tags & initializes real Yjs content)
-curl -X POST http://127.0.0.1:5230/api/v1/notes \
-  -H "Content-Type: application/json" \
-  -H "X-Mote-Device-Id: ios-shortcut-01" \
-  -d '{"title":"Quick Idea","content":"Build a CLI & MCP server #mote","tags":["idea"]}'
-
-# Append to a note by full ID or unique short prefix
-curl -X POST http://127.0.0.1:5230/api/v1/notes/0195a3bc/append \
-  -H "Content-Type: application/json" \
-  -H "X-Mote-Device-Id: ios-shortcut-01" \
-  -d '{"text":"- Shipped Streamable HTTP /mcp"}'
-
-# Search & list notes, folders, tags
-curl "http://127.0.0.1:5230/api/v1/notes?q=mcp&limit=10"
-curl "http://127.0.0.1:5230/api/v1/folders"
-curl "http://127.0.0.1:5230/api/v1/tags"
-```
+- `GET /healthz` / `GET /readyz` / `GET /api/v1/meta`
+- `GET /api/v1/workspace` — fast workspace snapshot (folders, database, properties, views, note summaries, tags)
+- `GET / POST /api/v1/notes`, `GET / PATCH / DELETE /api/v1/notes/{id}`, `POST /api/v1/notes/{id}/append`, `POST /api/v1/notes/{id}/restore`, `GET /api/v1/notes/{id}/export/md`
+- `GET / POST /api/v1/folders`, `PATCH / DELETE /api/v1/folders/{id}`, `POST /api/v1/folders/{id}/restore`
+- `POST /api/v1/database/enable`, `PATCH / DELETE /api/v1/database`
+- `POST /api/v1/properties`, `PATCH / DELETE /api/v1/properties/{id}`, `PUT / DELETE /api/v1/notes/{id}/properties/{propId}`
+- `POST /api/v1/views`, `PATCH / DELETE /api/v1/views/{id}`
+- `GET /api/v1/search?q=&limit=`, `GET /api/v1/tags`, `GET /api/v1/export/zip`
+- `POST /api/v1/blobs` (multipart `file` or raw binary), `GET /api/v1/blobs/{sha256}` (`Range`, `immutable`, `?thumb=w400|w800`)
+- `GET /api/v1/events` — Server-Sent Events (`event: change`)
 
 ## MCP Integration (AI Assistants & Agents)
 
 Mote exposes a standards-compliant **Model Context Protocol (2025-03-26 / 2025-06-18)** server with **10 tools** (`search_notes`, `list_notes`, `get_note`, `create_note`, `append_note`, `update_note_meta`, `delete_note`, `list_folders`, `create_folder`, `list_tags`) and **4 resource endpoints** (`mote://notes/recent`, `mote://folders`, `mote://tags`, `mote://notes/{id}`).
 
-### Option 1: Streamable HTTP (`/mcp`)
-
-Point MCP clients that support Streamable HTTP directly to `http://127.0.0.1:5230/mcp` (advertised as `mcp_endpoint` in `GET /api/v1/meta`):
+### Streamable HTTP (`/mcp`)
 
 ```json
 {
@@ -129,9 +93,7 @@ Point MCP clients that support Streamable HTTP directly to `http://127.0.0.1:523
 }
 ```
 
-### Option 2: Stdio Bridge (`mote mcp`)
-
-For stdio-based clients (Claude Desktop, Cursor, Antigravity, etc.), use `mote mcp`, which bridges newline-delimited JSON-RPC 2.0 over stdin/stdout to your running Mote server's `/mcp` endpoint (zero SQLite lock contention, works with local or remote instances):
+### Stdio Bridge (`mote mcp`)
 
 ```json
 {
@@ -144,19 +106,12 @@ For stdio-based clients (Claude Desktop, Cursor, Antigravity, etc.), use `mote m
 }
 ```
 
-## Configuration Precedence
+## Configuration
 
-`CLI Flags > MOTE_* Environment Variables > config.yaml > Defaults`
+Precedence: `CLI Flags > MOTE_* Environment Variables > Defaults`
 
-Key environment variables:
-- `MOTE_ADDR` (default `127.0.0.1:5230`; `0.0.0.0:5230` in Docker)
-- `MOTE_DATA` (default `./data`; `/var/opt/mote` in Docker)
-- `MOTE_DB_DRIVER` (`sqlite` | `postgres`, default `sqlite`)
-- `MOTE_DB_DSN`
-- `MOTE_STORAGE_DEFAULT` (default `local`)
-- `MOTE_S3_ENDPOINT`, `MOTE_S3_BUCKET`, `MOTE_S3_REGION`, `MOTE_S3_ACCESS_KEY`, `MOTE_S3_SECRET_KEY`, `MOTE_S3_PATH_STYLE`
-- `MOTE_CONFIG` (optional YAML path for multiple named storage backends)
-- `MOTE_AUTH_MODE` (`none` in MVP)
-- `MOTE_CORS_ORIGINS` (comma-separated allowed origins)
-- `MOTE_MAX_BLOB_MB` (default `50`)
-- `MOTE_GC_GRACE_DAYS` (default `30`)
+- `MOTE_ADDR` / `--addr` (default `127.0.0.1:5230`)
+- `MOTE_DATA` / `--data` (default `~/.mote`)
+- `MOTE_CORS_ORIGINS` / `--cors-origins` (optional extra comma-separated allowed origins)
+- `MOTE_MAX_BLOB_MB` / `--max-blob-mb` (default `50`)
+- `MOTE_THUMB_CACHE_MB` / `--thumb-cache-mb` (default `256`)
