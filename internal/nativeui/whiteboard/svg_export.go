@@ -319,19 +319,23 @@ func writeElementSVG(b *strings.Builder, el Element, opts SVGExportOptions, byID
 			writeSVGArrowhead(b, end, tan, sw, stroke)
 		}
 		if strings.TrimSpace(el.Label) != "" {
-			mid := ConnectorMidpoint(start, end, el.Routing)
 			pillBg := ColorToHex(pal.BgPaper)
 			pillBorder := "#d4d7de"
 			if opts.Dark {
 				pillBorder = "#3a3a40"
 			}
 			labelText := strings.TrimSpace(el.Label)
-			estW := math.Max(36, float64(len([]rune(labelText)))*9.5+16)
+			estW := math.Max(36, MeasureApproxTextWidth(labelText, 11.5)+16)
 			estH := 24.0
+			center := ConnectorLabelPosition(
+				start, end, el.Routing, estW, estH,
+				el.StartArrowhead == ArrowheadArrow,
+				el.EndArrowhead == ArrowheadArrow,
+			)
 			fmt.Fprintf(b, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="6" fill="%s" stroke="%s" stroke-width="1"/>`,
-				mid.X-estW/2, mid.Y-estH/2, estW, estH, pillBg, pillBorder)
-			fmt.Fprintf(b, `<text x="%.1f" y="%.1f" text-anchor="middle" dominant-baseline="central" font-family="%s" font-size="12" fill="%s">%s</text>`,
-				mid.X, mid.Y, escapeSVGAttr(fontFamily), inkHex, escapeSVGText(labelText))
+				center.X-estW/2, center.Y-estH/2, estW, estH, pillBg, pillBorder)
+			fmt.Fprintf(b, `<text x="%.1f" y="%.1f" text-anchor="middle" dominant-baseline="central" font-family="%s" font-size="11.5" fill="%s">%s</text>`,
+				center.X, center.Y, escapeSVGAttr(fontFamily), inkHex, escapeSVGText(labelText))
 		}
 		b.WriteString(`</g>`)
 
@@ -436,7 +440,7 @@ func writeTopLeftMultilineSVGText(b *strings.Builder, text string, x, y, maxW, m
 	maxLines := max(1, int(math.Floor(maxH/lineH)))
 	if len(lines) > maxLines {
 		lines = lines[:maxLines]
-		lines[maxLines-1] = truncateRunes(lines[maxLines-1], max(4, len([]rune(lines[maxLines-1]))-1)) + "…"
+		lines[maxLines-1] = appendSingleEllipsis(lines[maxLines-1])
 	}
 	for i, line := range lines {
 		ly := y + fontSize + float64(i)*lineH
@@ -478,12 +482,12 @@ func wrapTextLines(text string, maxW, fontSize float64) []string {
 
 func approxRuneWidth(r rune, fontSize float64) float64 {
 	if r >= 0x2E80 {
-		return fontSize * 1.02
+		return fontSize * 1.10
 	}
-	if r == ' ' || r == 'i' || r == 'l' || r == '1' || r == '.' || r == ',' {
-		return fontSize * 0.38
+	if r == ' ' || r == 'i' || r == 'l' || r == '1' || r == '.' || r == ',' || r == '/' || r == ':' {
+		return fontSize * 0.40
 	}
-	return fontSize * 0.58
+	return fontSize * 0.62
 }
 
 func elementFontSize(el Element, fallback float64) float64 {
@@ -501,7 +505,21 @@ func truncateRunes(s string, maxRunes int) string {
 	if maxRunes <= 1 {
 		return "…"
 	}
-	return string(r[:maxRunes-1]) + "…"
+	return strings.TrimRight(string(r[:maxRunes-1]), " \t.…") + "…"
+}
+
+// appendSingleEllipsis cleanly trims any trailing punctuation/ellipsis on an overflowed line
+// and appends exactly one "…", preventing doubled "……" or ".…" artifacts.
+func appendSingleEllipsis(line string) string {
+	clean := strings.TrimRight(line, " \t.…")
+	r := []rune(clean)
+	if len(r) > 4 {
+		clean = strings.TrimRight(string(r[:len(r)-1]), " \t.…")
+	}
+	if clean == "" {
+		return "…"
+	}
+	return clean + "…"
 }
 
 var svgSchemeTextRe = regexp.MustCompile(`(?i)\b(javascript|vbscript)(\s*:)`)
