@@ -7,6 +7,7 @@ import {
   FolderPlus,
   Hash,
   Home,
+  LayoutTemplate,
   List,
   MoreHorizontal,
   PanelLeftClose,
@@ -1079,6 +1080,30 @@ export function Sidebar({
 
         {/* Bottom utility entries — exact same 30px quiet row geometry, ZERO sync indicator */}
         <div className="shrink-0 space-y-[1px] px-[14px] pb-3 pt-1">
+          <button
+            type="button"
+            onClick={() => onNavigate({ kind: 'templates' })}
+            data-testid="nav-templates"
+            className={`flex h-[30px] w-full items-center justify-between rounded-[9px] px-2 text-[13px] transition-colors ${
+              !activeNoteId && navTarget.kind === 'templates'
+                ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
+                : 'text-[var(--text-sidebar)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <span className="flex items-center gap-2">
+              <LayoutTemplate
+                className="h-4 w-4 text-[var(--icon-primary)] opacity-65"
+                strokeWidth={1.65}
+              />
+              <span>模板</span>
+            </span>
+            {workspace.counts.templates > 0 && (
+              <span className="text-[11px] tabular-nums text-[var(--text-muted)]">
+                {workspace.counts.templates}
+              </span>
+            )}
+          </button>
+
           <button
             type="button"
             onClick={() => onNavigate({ kind: 'trash' })}

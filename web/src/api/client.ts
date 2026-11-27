@@ -12,6 +12,9 @@ import type {
   ServerChangeEvent,
   ServerMeta,
   TagSummary,
+  TemplatePropertyDraft,
+  TemplateRecord,
+  TemplateScope,
   UploadedBlobResponse,
   ViewFilter,
   ViewRecord,
@@ -94,6 +97,49 @@ export interface PatchViewInput {
   sort?: ViewSort[];
   visible_props?: string[];
   sort_order?: string;
+}
+
+export interface CreateTemplateInput {
+  name: string;
+  icon?: string;
+  description?: string;
+  scope?: TemplateScope;
+  title_pattern?: string;
+  content_json?: JSONContent | Record<string, unknown> | null;
+  content?: string;
+  tags?: string[];
+  properties?: Record<string, TemplatePropertyDraft>;
+  sort_order?: string;
+}
+
+export interface SaveNoteAsTemplateInput {
+  from_note_id: string;
+  name?: string;
+  icon?: string;
+  description?: string;
+  scope?: TemplateScope;
+  title_pattern?: string;
+}
+
+export interface PatchTemplateInput {
+  name?: string;
+  icon?: string;
+  description?: string;
+  scope?: TemplateScope;
+  title_pattern?: string;
+  content_json?: JSONContent | Record<string, unknown> | null;
+  content?: string;
+  tags?: string[];
+  properties?: Record<string, TemplatePropertyDraft>;
+  sort_order?: string;
+}
+
+export interface InstantiateTemplateInput {
+  target: 'note' | 'database';
+  folder_id?: string | null;
+  title?: string;
+  extra_tags?: string[];
+  extra_properties?: Record<string, TemplatePropertyDraft>;
 }
 
 export class ApiError extends Error {
@@ -229,6 +275,86 @@ function normalizeView(raw: Record<string, unknown>): ViewRecord {
   };
 }
 
+function normalizeTemplateScope(raw: unknown): TemplateScope {
+  if (raw === 'note' || raw === 'database' || raw === 'any') return raw;
+  return 'any';
+}
+
+function normalizeTemplateProperties(
+  rawProps: unknown,
+  fallbackJson?: unknown,
+): Record<string, TemplatePropertyDraft> {
+  let source: unknown = rawProps;
+  if (!source && typeof fallbackJson === 'string' && fallbackJson.trim()) {
+    try {
+      source = JSON.parse(fallbackJson) as unknown;
+    } catch {
+      source = null;
+    }
+  } else if (typeof source === 'string' && source.trim()) {
+    try {
+      source = JSON.parse(source) as unknown;
+    } catch {
+      source = null;
+    }
+  }
+  if (!source || typeof source !== 'object' || Array.isArray(source)) {
+    return {};
+  }
+  const out: Record<string, TemplatePropertyDraft> = {};
+  for (const [propId, val] of Object.entries(source as Record<string, unknown>)) {
+    if (!propId || !val || typeof val !== 'object') continue;
+    const entry = val as Record<string, unknown>;
+    const valueType = (typeof entry.value_type === 'string' ? entry.value_type : 'text') as PropertyType;
+    const rawValueJson = entry.value_json;
+    const valueJson =
+      typeof rawValueJson === 'string'
+        ? rawValueJson
+        : rawValueJson !== undefined
+          ? JSON.stringify(rawValueJson)
+          : 'null';
+    out[propId] = { value_type: valueType, value_json: valueJson };
+  }
+  return out;
+}
+
+function normalizeTemplateTags(rawTags: unknown, fallbackJson?: unknown): string[] {
+  if (Array.isArray(rawTags)) return normalizeTags(rawTags);
+  if (typeof fallbackJson === 'string' && fallbackJson.trim()) {
+    try {
+      const parsed = JSON.parse(fallbackJson) as unknown;
+      return normalizeTags(parsed);
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function normalizeTemplate(raw: Record<string, unknown>): TemplateRecord {
+  const parsedDoc = normalizeContentJson(raw.content_json);
+  const contentJson: Record<string, unknown> =
+    parsedDoc && typeof parsedDoc === 'object'
+      ? (parsedDoc as Record<string, unknown>)
+      : { type: 'doc', content: [{ type: 'paragraph' }] };
+
+  return {
+    id: String(raw.id ?? ''),
+    name: typeof raw.name === 'string' ? raw.name : '未命名模板',
+    icon: typeof raw.icon === 'string' ? raw.icon : '',
+    description: typeof raw.description === 'string' ? raw.description : '',
+    scope: normalizeTemplateScope(raw.scope),
+    title_pattern: typeof raw.title_pattern === 'string' ? raw.title_pattern : '',
+    content_json: contentJson,
+    tags: normalizeTemplateTags(raw.tags, raw.tags_json),
+    properties: normalizeTemplateProperties(raw.properties, raw.properties_json),
+    sort_order: typeof raw.sort_order === 'string' ? raw.sort_order : '',
+    created_at: typeof raw.created_at === 'number' ? raw.created_at : Date.now(),
+    updated_at: typeof raw.updated_at === 'number' ? raw.updated_at : Date.now(),
+    deleted_at: typeof raw.deleted_at === 'number' ? raw.deleted_at : null,
+  };
+}
+
 export interface MoteApi {
   readonly baseUrl: string;
   getMeta(): Promise<ServerMeta>;
@@ -259,6 +385,13 @@ export interface MoteApi {
   createView(input: CreateViewInput): Promise<ViewRecord>;
   patchView(id: string, input: PatchViewInput): Promise<ViewRecord>;
   deleteView(id: string): Promise<void>;
+  listTemplates(scope?: TemplateScope): Promise<TemplateRecord[]>;
+  getTemplate(id: string): Promise<TemplateRecord>;
+  createTemplate(input: CreateTemplateInput): Promise<TemplateRecord>;
+  saveNoteAsTemplate(input: SaveNoteAsTemplateInput): Promise<TemplateRecord>;
+  updateTemplate(id: string, input: PatchTemplateInput): Promise<TemplateRecord>;
+  deleteTemplate(id: string): Promise<void>;
+  instantiateTemplate(id: string, input: InstantiateTemplateInput): Promise<NoteDetail>;
   searchNotes(q: string, limit?: number): Promise<SearchResult[]>;
   uploadBlob(file: File | Blob): Promise<UploadedBlobResponse>;
   getBlobUrl(sha256: string, opts?: { thumb?: 'w400' | 'w800' }): string;
@@ -335,6 +468,9 @@ export class MoteApiClient implements MoteApi {
         ? (raw.property_values as Record<string, unknown>[]).map(normalizePropertyValue)
         : [],
       tags: Array.isArray(raw.tags) ? (raw.tags as TagSummary[]) : [],
+      templates: Array.isArray(raw.templates)
+        ? (raw.templates as Record<string, unknown>[]).map(normalizeTemplate)
+        : [],
     };
   }
 
@@ -552,6 +688,70 @@ export class MoteApiClient implements MoteApi {
     await this.request<void>(`/api/v1/views/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     });
+  }
+
+  async listTemplates(scope?: TemplateScope): Promise<TemplateRecord[]> {
+    const q = scope ? `?scope=${encodeURIComponent(scope)}` : '';
+    const raw = await this.request<{ templates?: Record<string, unknown>[] } | Record<string, unknown>[]>(
+      `/api/v1/templates${q}`,
+    );
+    const list = Array.isArray(raw)
+      ? raw
+      : Array.isArray(raw?.templates)
+        ? raw.templates
+        : [];
+    return list.map(normalizeTemplate);
+  }
+
+  async getTemplate(id: string): Promise<TemplateRecord> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/templates/${encodeURIComponent(id)}`,
+    );
+    return normalizeTemplate(raw);
+  }
+
+  async createTemplate(input: CreateTemplateInput): Promise<TemplateRecord> {
+    const raw = await this.request<Record<string, unknown>>('/api/v1/templates', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return normalizeTemplate(raw);
+  }
+
+  async saveNoteAsTemplate(input: SaveNoteAsTemplateInput): Promise<TemplateRecord> {
+    const raw = await this.request<Record<string, unknown>>('/api/v1/templates', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return normalizeTemplate(raw);
+  }
+
+  async updateTemplate(id: string, input: PatchTemplateInput): Promise<TemplateRecord> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/templates/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      },
+    );
+    return normalizeTemplate(raw);
+  }
+
+  async deleteTemplate(id: string): Promise<void> {
+    await this.request<void>(`/api/v1/templates/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async instantiateTemplate(id: string, input: InstantiateTemplateInput): Promise<NoteDetail> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/templates/${encodeURIComponent(id)}/instantiate`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+    return normalizeNoteDetail(raw);
   }
 
   async searchNotes(q: string, limit = 30): Promise<SearchResult[]> {
