@@ -149,3 +149,33 @@ func TestNormalizeDocJSONAcceptsObjectOrString(t *testing.T) {
 		t.Fatal("expected error for non-doc root type")
 	}
 }
+
+func TestExtractProjectionExcerptPreservesParagraphNewlines(t *testing.T) {
+	docJSON := []byte(`{
+		"type": "doc",
+		"content": [
+			{"type":"paragraph","content":[{"type":"text","text":"  这是一行   无标题的\t随手记录  "}]},
+			{"type":"paragraph"},
+			{"type":"paragraph","content":[{"type":"text","text":"第二行\t\t补充说明   正文预览"}]},
+			{"type":"paragraph","content":[{"type":"text","text":"第三行细节"}]}
+		]
+	}`)
+
+	_, excerpt, _, _ := tiptap.ExtractProjection(docJSON)
+	want := "这是一行 无标题的 随手记录\n第二行 补充说明 正文预览\n第三行细节"
+	if excerpt != want {
+		t.Fatalf("excerpt mismatch:\ngot:  %q\nwant: %q", excerpt, want)
+	}
+
+	// Verify rune-safe 200-char truncation while preserving line breaks.
+	longLine1 := strings.Repeat("中", 120)
+	longLine2 := strings.Repeat("文", 120)
+	longDoc := tiptap.MarkdownToDocBytes(longLine1 + "\n\n" + longLine2)
+	_, longExcerpt, _, _ := tiptap.ExtractProjection(longDoc)
+	if len([]rune(longExcerpt)) != 200 {
+		t.Fatalf("expected excerpt truncated to 200 runes, got %d", len([]rune(longExcerpt)))
+	}
+	if !strings.Contains(longExcerpt, "\n") {
+		t.Fatalf("expected newline preserved inside truncated excerpt: %q", longExcerpt)
+	}
+}
