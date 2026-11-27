@@ -196,6 +196,15 @@ func (c *Client) CreateFolder(ctx context.Context, in noteops.CreateFolderInput)
 	return &out, nil
 }
 
+func (c *Client) UpdateFolder(ctx context.Context, ref string, in noteops.UpdateFolderInput) (*noteops.FolderInfo, error) {
+	var out noteops.FolderInfo
+	path := "/api/v1/folders/_?ref=" + url.QueryEscape(ref)
+	if err := c.doJSON(ctx, http.MethodPatch, path, in, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *Client) DeleteFolder(ctx context.Context, ref string) (*noteops.FolderInfo, error) {
 	var out noteops.FolderInfo
 	path := "/api/v1/folders/_?ref=" + url.QueryEscape(ref)
@@ -295,6 +304,24 @@ func (c *Client) RestoreWhiteboard(ctx context.Context, idOrPrefix string) (*mod
 	var out model.Whiteboard
 	path := "/api/v1/whiteboards/" + url.PathEscape(strings.TrimSpace(idOrPrefix)) + "/restore"
 	if err := c.doJSON(ctx, http.MethodPost, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) AttachNoteToWhiteboard(ctx context.Context, boardIDOrPrefix string, in noteops.AttachNoteToWhiteboardInput) (*model.Whiteboard, error) {
+	var out model.Whiteboard
+	path := "/api/v1/whiteboards/" + url.PathEscape(strings.TrimSpace(boardIDOrPrefix)) + "/attach-note"
+	if err := c.doJSON(ctx, http.MethodPost, path, in, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) DetachNoteFromWhiteboard(ctx context.Context, boardIDOrPrefix, noteIDOrPrefix string) (*model.Whiteboard, error) {
+	var out model.Whiteboard
+	path := "/api/v1/whiteboards/" + url.PathEscape(strings.TrimSpace(boardIDOrPrefix)) + "/attach-note/" + url.PathEscape(strings.TrimSpace(noteIDOrPrefix))
+	if err := c.doJSON(ctx, http.MethodDelete, path, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

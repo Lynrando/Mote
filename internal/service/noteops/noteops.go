@@ -240,6 +240,7 @@ type CreateNoteInput struct {
 type UpdateNoteInput struct {
 	Title         *string          `json:"title,omitempty"`
 	ContentJSON   *json.RawMessage `json:"content_json,omitempty"`
+	Content       *string          `json:"content,omitempty"`
 	PlainText     *string          `json:"plain_text,omitempty"`
 	Excerpt       *string          `json:"excerpt,omitempty"`
 	CoverBlobHash *string          `json:"cover_blob_hash,omitempty"`
@@ -969,6 +970,9 @@ func (s *Service) GetWorkspace(ctx context.Context) (*WorkspaceSnapshotResponse,
 		if whiteboards[i].FolderID != nil {
 			whiteboards[i].FolderID = ws.resolveNoteFolder(whiteboards[i].FolderID)
 		}
+		if whiteboards[i].AttachedNoteIDs == nil {
+			whiteboards[i].AttachedNoteIDs = []string{}
+		}
 	}
 
 	return &WorkspaceSnapshotResponse{
@@ -1441,6 +1445,7 @@ func (s *Service) UpdateNote(ctx context.Context, idOrPrefix string, in UpdateNo
 	if in.Pinned != nil {
 		updated.Pinned = *in.Pinned
 	}
+	var inlineTags []string
 	if in.ContentJSON != nil {
 		norm, err := tiptap.NormalizeDocJSON(*in.ContentJSON)
 		if err != nil {
@@ -1451,6 +1456,14 @@ func (s *Service) UpdateNote(ctx context.Context, idOrPrefix string, in UpdateNo
 		updated.PlainText = plainText
 		updated.Excerpt = excerpt
 		updated.CoverBlobHash = coverHash
+	} else if in.Content != nil {
+		docJSON := tiptap.MarkdownToDocBytes(*in.Content)
+		updated.ContentJSON = json.RawMessage(docJSON)
+		plainText, excerpt, coverHash, _ := tiptap.ExtractProjection(docJSON)
+		updated.PlainText = plainText
+		updated.Excerpt = excerpt
+		updated.CoverBlobHash = coverHash
+		inlineTags = ExtractInlineTags(*in.Content)
 	}
 	if in.PlainText != nil {
 		updated.PlainText = *in.PlainText
@@ -1541,7 +1554,7 @@ func (s *Service) UpdateNote(ctx context.Context, idOrPrefix string, in UpdateNo
 	}
 	if docChanged {
 		updated.ContentJSON = json.RawMessage(resolvedDoc)
-		if in.ContentJSON != nil {
+		if in.ContentJSON != nil || in.Content != nil {
 			plainText, excerpt, coverHash, _ := tiptap.ExtractProjection(resolvedDoc)
 			if in.PlainText == nil {
 				updated.PlainText = plainText
@@ -1575,9 +1588,15 @@ func (s *Service) UpdateNote(ctx context.Context, idOrPrefix string, in UpdateNo
 			if err := setNoteTagsTx(ctx, tx, updated.ID, *in.Tags, nowMs); err != nil {
 				return err
 			}
-		} else if len(in.AddTags) > 0 || len(in.RemoveTags) > 0 {
-			if err := mutateNoteTagsTx(ctx, tx, updated.ID, in.AddTags, in.RemoveTags, nowMs); err != nil {
-				return err
+		} else {
+			addTags := in.AddTags
+			if len(inlineTags) > 0 {
+				addTags = MergeTagLists(addTags, inlineTags)
+			}
+			if len(addTags) > 0 || len(in.RemoveTags) > 0 {
+				if err := mutateNoteTagsTx(ctx, tx, updated.ID, addTags, in.RemoveTags, nowMs); err != nil {
+					return err
+				}
 			}
 		}
 

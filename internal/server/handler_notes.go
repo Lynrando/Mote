@@ -329,7 +329,16 @@ func (s *Server) handleUpdateFolder(w http.ResponseWriter, r *http.Request) {
 			req.HasParentID = true
 		}
 	}
-	folder, err := s.noteOps.UpdateFolder(r.Context(), r.PathValue("id"), req)
+	ref := strings.TrimSpace(r.URL.Query().Get("ref"))
+	if ref == "" {
+		rawID := r.PathValue("id")
+		if decoded, err := url.PathUnescape(rawID); err == nil {
+			ref = decoded
+		} else {
+			ref = rawID
+		}
+	}
+	folder, err := s.noteOps.UpdateFolder(r.Context(), ref, req)
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return

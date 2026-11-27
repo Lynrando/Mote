@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
+	"math"
 	"regexp"
 	"strings"
 
@@ -52,6 +54,14 @@ type UpdateWhiteboardInput struct {
 	IsEmbedded   *model.FlexBool  `json:"is_embedded,omitempty"`
 }
 
+// AttachNoteToWhiteboardInput configures attaching a Mote note as a noteCard on a whiteboard.
+type AttachNoteToWhiteboardInput struct {
+	NoteID      string   `json:"note_id"`
+	X           *float64 `json:"x,omitempty"`
+	Y           *float64 `json:"y,omitempty"`
+	DisplayMode string   `json:"display_mode,omitempty"` // compact (default) | expanded
+}
+
 // ListWhiteboards returns lightweight whiteboard summaries (without scene_json),
 // filtered by includeDeleted and includeEmbedded.
 func (s *Service) ListWhiteboards(ctx context.Context, includeDeleted, includeEmbedded bool) ([]model.WhiteboardSummary, error) {
@@ -61,6 +71,11 @@ func (s *Service) ListWhiteboards(ctx context.Context, includeDeleted, includeEm
 	}
 	if items == nil {
 		return []model.WhiteboardSummary{}, nil
+	}
+	for i := range items {
+		if items[i].AttachedNoteIDs == nil {
+			items[i].AttachedNoteIDs = []string{}
+		}
 	}
 	return items, nil
 }
@@ -103,17 +118,18 @@ func (s *Service) CreateWhiteboard(ctx context.Context, in CreateWhiteboardInput
 
 	nowMs := s.nowMs()
 	wb := model.Whiteboard{
-		ID:           model.NewUUIDv7(),
-		FolderID:     folderID,
-		Title:        strings.TrimSpace(in.Title),
-		SceneJSON:    sceneJSON,
-		ThumbnailSVG: thumbSVG,
-		Pinned:       bool(in.Pinned),
-		IsEmbedded:   bool(in.IsEmbedded),
-		ElementCount: elemCount,
-		CreatedAt:    nowMs,
-		UpdatedAt:    nowMs,
-		DeletedAt:    nil,
+		ID:              model.NewUUIDv7(),
+		FolderID:        folderID,
+		Title:           strings.TrimSpace(in.Title),
+		SceneJSON:       sceneJSON,
+		ThumbnailSVG:    thumbSVG,
+		Pinned:          bool(in.Pinned),
+		IsEmbedded:      bool(in.IsEmbedded),
+		ElementCount:    elemCount,
+		AttachedNoteIDs: model.ExtractWhiteboardAttachedNoteIDs(sceneJSON),
+		CreatedAt:       nowMs,
+		UpdatedAt:       nowMs,
+		DeletedAt:       nil,
 	}
 
 	err = s.store.WithTx(ctx, func(tx db.Tx) error {
@@ -153,6 +169,10 @@ func (s *Service) UpdateWhiteboard(ctx context.Context, idOrPrefix string, in Up
 		}
 		updated.SceneJSON = sceneJSON
 		updated.ElementCount = elemCount
+		updated.AttachedNoteIDs = model.ExtractWhiteboardAttachedNoteIDs(sceneJSON)
+	}
+	if updated.AttachedNoteIDs == nil {
+		updated.AttachedNoteIDs = model.ExtractWhiteboardAttachedNoteIDs(updated.SceneJSON)
 	}
 	if in.ThumbnailSVG != nil {
 		thumbSVG, err := validateWhiteboardThumbnailSVG(*in.ThumbnailSVG)
@@ -266,6 +286,402 @@ func (s *Service) RestoreWhiteboard(ctx context.Context, idOrPrefix string) (*mo
 
 	s.publish("whiteboard", updated.ID, "upsert")
 	return &updated, nil
+}
+
+const (
+	noteCardCompactWidth   = 280.0
+	noteCardCompactHeight  = 160.0
+	noteCardExpandedWidth  = 420.0
+	noteCardExpandedHeight = 360.0
+)
+
+// AttachNoteToWhiteboard idempotently attaches a note as a NoteCardElement onto a whiteboard's
+// scene_json, auto-placing it without overlapping existing elements when x/y are omitted, and
+// broadcasts an SSE whiteboard upsert event.
+func (s *Service) AttachNoteToWhiteboard(ctx context.Context, boardIDOrPrefix string, in AttachNoteToWhiteboardInput) (*model.Whiteboard, error) {
+	existing, err := s.resolveWhiteboardRef(ctx, boardIDOrPrefix)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(in.NoteID) == "" {
+		return nil, &BadRequestError{Message: "note_id is required"}
+	}
+
+	rawMode := strings.ToLower(strings.TrimSpace(in.DisplayMode))
+	modeExplicit := rawMode != ""
+	mode := "compact"
+	switch rawMode {
+	case "", "compact":
+		mode = "compact"
+	case "expanded":
+		mode = "expanded"
+	default:
+		return nil, &BadRequestError{
+			Code:    "invalid_display_mode",
+			Message: fmt.Sprintf("display_mode must be \"compact\" or \"expanded\", got %q", in.DisplayMode),
+		}
+	}
+
+	cardW, cardH := noteCardDimensions(mode)
+
+	ws, err := s.loadWorkspace(ctx)
+	if err != nil {
+		return nil, err
+	}
+	note, err := ws.resolveNoteRef(in.NoteID)
+	if err != nil {
+		return nil, err
+	}
+	summary := ws.buildNoteSummary(*note)
+	cardTitle := strings.TrimSpace(summary.Title)
+	if cardTitle == "" {
+		cardTitle = "无标题"
+	}
+
+	sceneObj, elements, err := decodeWhiteboardSceneEnvelope(existing.SceneJSON)
+	if err != nil {
+		return nil, err
+	}
+
+	foundIdx := -1
+	for i, rawEl := range elements {
+		var probe struct {
+			Type   string `json:"type"`
+			NoteID string `json:"noteId"`
+		}
+		if json.Unmarshal(rawEl, &probe) == nil && probe.Type == "noteCard" && strings.TrimSpace(probe.NoteID) == summary.ID {
+			foundIdx = i
+			break
+		}
+	}
+
+	if foundIdx >= 0 {
+		var card map[string]any
+		if err := json.Unmarshal(elements[foundIdx], &card); err != nil || card == nil {
+			card = map[string]any{}
+		}
+		card["type"] = "noteCard"
+		card["noteId"] = summary.ID
+		card["title"] = cardTitle
+		card["folderPath"] = summary.FolderPath
+		card["excerpt"] = summary.Excerpt
+		if in.X != nil && !math.IsNaN(*in.X) && !math.IsInf(*in.X, 0) {
+			card["x"] = *in.X
+		}
+		if in.Y != nil && !math.IsNaN(*in.Y) && !math.IsInf(*in.Y, 0) {
+			card["y"] = *in.Y
+		}
+		if modeExplicit {
+			card["displayMode"] = mode
+			card["width"] = cardW
+			card["height"] = cardH
+		} else if _, hasMode := card["displayMode"]; !hasMode {
+			card["displayMode"] = mode
+		}
+		encoded, err := json.Marshal(card)
+		if err != nil {
+			return nil, err
+		}
+		elements[foundIdx] = encoded
+	} else {
+		x, y := computeNoteCardPosition(elements, cardW, cardH, in.X, in.Y)
+		idHex := strings.ReplaceAll(model.NewUUIDv7(), "-", "")
+		if len(idHex) > 12 {
+			idHex = idHex[:12]
+		}
+		card := map[string]any{
+			"id":          "note_" + idHex,
+			"type":        "noteCard",
+			"x":           x,
+			"y":           y,
+			"width":       cardW,
+			"height":      cardH,
+			"strokeColor": "ink",
+			"fillColor":   "paper",
+			"strokeWidth": 1,
+			"strokeStyle": "solid",
+			"opacity":     1,
+			"noteId":      summary.ID,
+			"title":       cardTitle,
+			"folderPath":  summary.FolderPath,
+			"excerpt":     summary.Excerpt,
+			"displayMode": mode,
+		}
+		encoded, err := json.Marshal(card)
+		if err != nil {
+			return nil, err
+		}
+		elements = append(elements, encoded)
+	}
+
+	newScene, elemCount, err := encodeWhiteboardSceneEnvelope(sceneObj, elements)
+	if err != nil {
+		return nil, err
+	}
+
+	nowMs := s.nowMs()
+	updated := *existing
+	updated.SceneJSON = newScene
+	updated.ElementCount = elemCount
+	updated.AttachedNoteIDs = model.ExtractWhiteboardAttachedNoteIDs(newScene)
+	updated.UpdatedAt = nowMs
+
+	err = s.store.WithTx(ctx, func(tx db.Tx) error {
+		return tx.UpsertWhiteboard(ctx, updated)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	s.publish("whiteboard", updated.ID, "upsert")
+	return &updated, nil
+}
+
+// DetachNoteFromWhiteboard removes all noteCard elements referencing noteIDOrPrefix from a whiteboard
+// and broadcasts an SSE whiteboard upsert event when modified.
+func (s *Service) DetachNoteFromWhiteboard(ctx context.Context, boardIDOrPrefix, noteIDOrPrefix string) (*model.Whiteboard, error) {
+	existing, err := s.resolveWhiteboardRef(ctx, boardIDOrPrefix)
+	if err != nil {
+		return nil, err
+	}
+	trimmedNote := strings.TrimSpace(noteIDOrPrefix)
+	if trimmedNote == "" {
+		return nil, &BadRequestError{Message: "note id is required"}
+	}
+
+	targetNoteID := ""
+	ws, err := s.loadWorkspace(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if note, resolveErr := ws.resolveNoteRef(trimmedNote); resolveErr == nil {
+		targetNoteID = note.ID
+	} else if errors.Is(resolveErr, ErrNotFound) {
+		// Allow detaching orphaned noteCards whose note was permanently deleted.
+		lower := strings.ToLower(trimmedNote)
+		var matches []string
+		for _, attachedID := range existing.AttachedNoteIDs {
+			if attachedID == trimmedNote {
+				matches = []string{attachedID}
+				break
+			}
+			if strings.HasPrefix(strings.ToLower(attachedID), lower) {
+				matches = append(matches, attachedID)
+			}
+		}
+		if len(matches) == 1 {
+			targetNoteID = matches[0]
+		} else if len(matches) > 1 {
+			return nil, fmt.Errorf("%w: note prefix %q matched %d attached notes", ErrAmbiguousID, noteIDOrPrefix, len(matches))
+		} else {
+			return nil, resolveErr
+		}
+	} else {
+		return nil, resolveErr
+	}
+
+	sceneObj, elements, err := decodeWhiteboardSceneEnvelope(existing.SceneJSON)
+	if err != nil {
+		return nil, err
+	}
+
+	filtered := make([]json.RawMessage, 0, len(elements))
+	removed := 0
+	for _, rawEl := range elements {
+		var probe struct {
+			Type   string `json:"type"`
+			NoteID string `json:"noteId"`
+		}
+		if json.Unmarshal(rawEl, &probe) == nil && probe.Type == "noteCard" && strings.TrimSpace(probe.NoteID) == targetNoteID {
+			removed++
+			continue
+		}
+		filtered = append(filtered, rawEl)
+	}
+
+	if removed == 0 {
+		res := *existing
+		if res.AttachedNoteIDs == nil {
+			res.AttachedNoteIDs = model.ExtractWhiteboardAttachedNoteIDs(res.SceneJSON)
+		}
+		return &res, nil
+	}
+
+	newScene, elemCount, err := encodeWhiteboardSceneEnvelope(sceneObj, filtered)
+	if err != nil {
+		return nil, err
+	}
+
+	nowMs := s.nowMs()
+	updated := *existing
+	updated.SceneJSON = newScene
+	updated.ElementCount = elemCount
+	updated.AttachedNoteIDs = model.ExtractWhiteboardAttachedNoteIDs(newScene)
+	updated.UpdatedAt = nowMs
+
+	err = s.store.WithTx(ctx, func(tx db.Tx) error {
+		return tx.UpsertWhiteboard(ctx, updated)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	s.publish("whiteboard", updated.ID, "upsert")
+	return &updated, nil
+}
+
+func noteCardDimensions(mode string) (float64, float64) {
+	if mode == "expanded" {
+		return noteCardExpandedWidth, noteCardExpandedHeight
+	}
+	return noteCardCompactWidth, noteCardCompactHeight
+}
+
+func decodeWhiteboardSceneEnvelope(raw json.RawMessage) (map[string]json.RawMessage, []json.RawMessage, error) {
+	norm, _, err := normalizeWhiteboardSceneJSON(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(norm, &obj); err != nil {
+		return nil, nil, &BadRequestError{Code: "invalid_scene_json", Message: "invalid scene_json: " + err.Error()}
+	}
+	if obj == nil {
+		obj = make(map[string]json.RawMessage)
+	}
+	if _, ok := obj["version"]; !ok {
+		obj["version"] = json.RawMessage(`1`)
+	}
+	if _, ok := obj["viewport"]; !ok {
+		obj["viewport"] = json.RawMessage(`{"x":0,"y":0,"zoom":1}`)
+	}
+	var elems []json.RawMessage
+	if rawElems, ok := obj["elements"]; ok {
+		et := bytes.TrimSpace(rawElems)
+		if len(et) > 0 && string(et) != "null" {
+			if err := json.Unmarshal(et, &elems); err != nil {
+				return nil, nil, &BadRequestError{Code: "invalid_scene_json", Message: "scene_json.elements must be a JSON array"}
+			}
+		}
+	}
+	if elems == nil {
+		elems = make([]json.RawMessage, 0)
+	}
+	return obj, elems, nil
+}
+
+func encodeWhiteboardSceneEnvelope(obj map[string]json.RawMessage, elems []json.RawMessage) (json.RawMessage, int, error) {
+	if elems == nil {
+		elems = make([]json.RawMessage, 0)
+	}
+	rawElems, err := json.Marshal(elems)
+	if err != nil {
+		return nil, 0, err
+	}
+	obj["elements"] = json.RawMessage(rawElems)
+	rawScene, err := json.Marshal(obj)
+	if err != nil {
+		return nil, 0, err
+	}
+	return normalizeWhiteboardSceneJSON(rawScene)
+}
+
+type rectBox struct {
+	x, y, w, h float64
+}
+
+func rectsOverlapWithMargin(a, b rectBox, margin float64) bool {
+	return a.x < b.x+b.w+margin &&
+		a.x+a.w+margin > b.x &&
+		a.y < b.y+b.h+margin &&
+		a.y+a.h+margin > b.y
+}
+
+func computeNoteCardPosition(elements []json.RawMessage, width, height float64, optX, optY *float64) (float64, float64) {
+	hasX := optX != nil && !math.IsNaN(*optX) && !math.IsInf(*optX, 0)
+	hasY := optY != nil && !math.IsNaN(*optY) && !math.IsInf(*optY, 0)
+	if hasX && hasY {
+		return *optX, *optY
+	}
+
+	boxes := make([]rectBox, 0, len(elements))
+	for _, raw := range elements {
+		var b struct {
+			X      float64 `json:"x"`
+			Y      float64 `json:"y"`
+			Width  float64 `json:"width"`
+			Height float64 `json:"height"`
+		}
+		if json.Unmarshal(raw, &b) == nil {
+			if b.Width <= 0 {
+				b.Width = 160
+			}
+			if b.Height <= 0 {
+				b.Height = 96
+			}
+			boxes = append(boxes, rectBox{x: b.X, y: b.Y, w: b.Width, h: b.Height})
+		}
+	}
+
+	const (
+		startX = 80.0
+		startY = 80.0
+		gap    = 32.0
+		margin = 16.0
+		cols   = 4
+	)
+
+	stepX := math.Ceil((width+gap)/16.0) * 16.0
+	stepY := math.Ceil((height+gap)/16.0) * 16.0
+
+	overlapsAny := func(cx, cy float64) bool {
+		cand := rectBox{x: cx, y: cy, w: width, h: height}
+		for _, b := range boxes {
+			if rectsOverlapWithMargin(cand, b, margin) {
+				return true
+			}
+		}
+		return false
+	}
+
+	if hasX {
+		cx := *optX
+		for row := 0; row < 200; row++ {
+			cy := startY + float64(row)*stepY
+			if !overlapsAny(cx, cy) {
+				return cx, cy
+			}
+		}
+		return cx, startY
+	}
+	if hasY {
+		cy := *optY
+		for col := 0; col < 200; col++ {
+			cx := startX + float64(col)*stepX
+			if !overlapsAny(cx, cy) {
+				return cx, cy
+			}
+		}
+		return startX, cy
+	}
+
+	for row := 0; row < 200; row++ {
+		for col := 0; col < cols; col++ {
+			cx := startX + float64(col)*stepX
+			cy := startY + float64(row)*stepY
+			if !overlapsAny(cx, cy) {
+				return cx, cy
+			}
+		}
+	}
+	// Fallback below all existing elements
+	maxBottom := startY
+	for _, b := range boxes {
+		if bottom := b.y + b.h + gap; bottom > maxBottom {
+			maxBottom = bottom
+		}
+	}
+	return startX, math.Ceil(maxBottom/16.0) * 16.0
 }
 
 func (s *Service) resolveWhiteboardRef(ctx context.Context, idOrPrefix string) (*model.Whiteboard, error) {

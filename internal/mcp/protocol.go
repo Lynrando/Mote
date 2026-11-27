@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -99,6 +100,49 @@ func NewEngine(ops *noteops.Service, serverVersion string) *Engine {
 		ops:           ops,
 		serverVersion: serverVersion,
 	}
+}
+
+// HandleMessage processes one raw JSON-RPC 2.0 message (single request/notification or batch array)
+// and returns compact JSON bytes, or nil when the message produces no response (notifications).
+func (e *Engine) HandleMessage(ctx context.Context, payload []byte) []byte {
+	trimmed := bytes.TrimSpace(payload)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	if trimmed[0] == '[' {
+		var batch []RPCRequest
+		if err := json.Unmarshal(trimmed, &batch); err != nil {
+			out, _ := json.Marshal(errorResp(nil, ErrCodeParseError, "invalid JSON batch: "+err.Error()))
+			return out
+		}
+		if len(batch) == 0 {
+			out, _ := json.Marshal(errorResp(nil, ErrCodeInvalidRequest, "empty JSON-RPC batch"))
+			return out
+		}
+		responses := make([]*RPCResponse, 0, len(batch))
+		for _, req := range batch {
+			if resp := e.HandleRequest(ctx, req); resp != nil {
+				responses = append(responses, resp)
+			}
+		}
+		if len(responses) == 0 {
+			return nil
+		}
+		out, _ := json.Marshal(responses)
+		return out
+	}
+
+	var req RPCRequest
+	if err := json.Unmarshal(trimmed, &req); err != nil {
+		out, _ := json.Marshal(errorResp(nil, ErrCodeParseError, "invalid JSON: "+err.Error()))
+		return out
+	}
+	resp := e.HandleRequest(ctx, req)
+	if resp == nil {
+		return nil
+	}
+	out, _ := json.Marshal(resp)
+	return out
 }
 
 // HandleRequest processes a single JSON-RPC 2.0 request.
@@ -247,12 +291,13 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "update_note_meta",
-			Description: "Update a note's title, pinned state, container placement (root/folder/database), or add/remove tags.",
+			Description: "Update a note's title, Markdown body content, pinned state, container placement (root/folder/database), or add/remove tags.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"id":          map[string]any{"type": "string", "description": "Full note UUID or unique prefix"},
-					"title":       map[string]any{"type": "string", "description": "New note title"},
+					"title":       map[string]any{"type": "string", "description": "New note title (pass empty string to clear)"},
+					"content":     map[string]any{"type": "string", "description": "Optional replacement Markdown body (updates projections, [[wikilinks]], inline #tags, and auto-snapshot)"},
 					"pinned":      map[string]any{"type": "boolean", "description": "Pin or unpin note"},
 					"inbox":       map[string]any{"type": "boolean", "description": "Move note to root (unfoldered)"},
 					"folder":      map[string]any{"type": "string", "description": "Move note to folder path or ID"},
@@ -361,6 +406,21 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 				},
 			},
 		},
+		{
+			Name:        "attach_note_to_whiteboard",
+			Description: "Idempotently attach a Mote note onto a whiteboard as a noteCard element (auto-placing without overlapping existing elements when x/y are omitted).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"whiteboard_id": map[string]any{"type": "string", "description": "Target whiteboard UUID or unique prefix"},
+					"note_id":       map[string]any{"type": "string", "description": "Note UUID or unique prefix to attach"},
+					"x":             map[string]any{"type": "number", "description": "Optional canvas X coordinate"},
+					"y":             map[string]any{"type": "number", "description": "Optional canvas Y coordinate"},
+					"display_mode":  map[string]any{"type": "string", "enum": []string{"compact", "expanded"}, "default": "compact", "description": "Card display mode (compact=280x160 or expanded=420x360)"},
+				},
+				"required": []string{"whiteboard_id", "note_id"},
+			},
+		},
 	}
 }
 
@@ -467,10 +527,11 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 		res, err := e.ops.AppendNote(ctx, args.ID, body)
 		return toolResp(req.ID, res, err)
 
-	case "update_note_meta":
+	case "update_note_meta", "update_note":
 		var args struct {
 			ID         string          `json:"id"`
 			Title      *string         `json:"title"`
+			Content    *string         `json:"content"`
 			Pinned     *model.FlexBool `json:"pinned"`
 			Inbox      bool            `json:"inbox"`
 			Folder     *string         `json:"folder"`
@@ -483,6 +544,7 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 		}
 		res, err := e.ops.UpdateNote(ctx, args.ID, noteops.UpdateNoteInput{
 			Title:      args.Title,
+			Content:    args.Content,
 			Pinned:     args.Pinned,
 			ToInbox:    args.Inbox,
 			Folder:     args.Folder,
@@ -580,6 +642,39 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
 		}
 		res, err := e.ops.CreateWhiteboard(ctx, args)
+		return toolResp(req.ID, res, err)
+
+	case "attach_note_to_whiteboard":
+		var args struct {
+			WhiteboardID string   `json:"whiteboard_id"`
+			BoardID      string   `json:"board_id"`
+			ID           string   `json:"id"`
+			NoteID       string   `json:"note_id"`
+			X            *float64 `json:"x"`
+			Y            *float64 `json:"y"`
+			DisplayMode  string   `json:"display_mode"`
+			Mode         string   `json:"mode"`
+		}
+		if err := json.Unmarshal(params.Arguments, &args); err != nil {
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
+		boardID := strings.TrimSpace(args.WhiteboardID)
+		if boardID == "" {
+			boardID = strings.TrimSpace(args.BoardID)
+		}
+		if boardID == "" {
+			boardID = strings.TrimSpace(args.ID)
+		}
+		mode := strings.TrimSpace(args.DisplayMode)
+		if mode == "" {
+			mode = strings.TrimSpace(args.Mode)
+		}
+		res, err := e.ops.AttachNoteToWhiteboard(ctx, boardID, noteops.AttachNoteToWhiteboardInput{
+			NoteID:      args.NoteID,
+			X:           args.X,
+			Y:           args.Y,
+			DisplayMode: mode,
+		})
 		return toolResp(req.ID, res, err)
 
 	default:
