@@ -52,6 +52,27 @@ const (
 	WidthWide     = 1120
 )
 
+// Quiet.md geometry, corner radius, hairline border, and spacing constants (in logical DIPs).
+const (
+	RadiusCard          = 12
+	RadiusFolder        = 14
+	RadiusPill          = 8
+	RadiusSettingsGroup = 12
+	RadiusToast         = 999
+	RadiusControl       = 7
+
+	BorderHairline = 0.5
+
+	SpacingXS = 4
+	SpacingSM = 8
+	SpacingMD = 12
+	SpacingLG = 16
+	SpacingXL = 24
+
+	// ToastTopOffset places Quiet.md's centered capsule toast directly beneath the search bar.
+	ToastTopOffset = 52
+)
+
 // NormalizePaperWidth clamps/snaps a persisted width to one of the supported presets.
 func NormalizePaperWidth(w int) int {
 	if w >= (WidthStandard+WidthWide)/2 {
@@ -142,6 +163,24 @@ type Palette struct {
 	BgHover      ui.Color
 	BgActive     ui.Color
 
+	// Quiet.md card, pill, and search surfaces
+	BgCard       ui.Color
+	BgCardHover  ui.Color
+	BgPillActive ui.Color
+	BgSearchPill ui.Color
+
+	// Quiet.md frosted pocket folder surfaces
+	FolderBack   ui.Color
+	FolderFront  ui.Color
+	FolderBorder ui.Color
+
+	// Quiet.md floating capsule toast colors
+	ToastBg      ui.Color
+	ToastText    ui.Color
+	ToastSuccess ui.Color
+	ToastError   ui.Color
+	ToastInfo    ui.Color
+
 	// Ink
 	Text          ui.Color
 	TextSecondary ui.Color
@@ -149,11 +188,13 @@ type Palette struct {
 	TextFaint     ui.Color
 	IconPrimary   ui.Color
 
-	// Hairline borders (0.5px affectUI rings)
-	Border       ui.Color
-	BorderSubtle ui.Color
-	BorderStrong ui.Color
-	BorderCode   ui.Color
+	// Hairline borders & rings (0.5px Quiet rings)
+	Border          ui.Color
+	BorderSubtle    ui.Color
+	BorderStrong    ui.Color
+	BorderCode      ui.Color
+	DividerHairline ui.Color
+	RingHairline    ui.Color
 
 	// Accents & status
 	Primary           ui.Color
@@ -184,6 +225,31 @@ type Palette struct {
 	WhiteboardDot     ui.Color              // Canvas dot-grid color
 	WhiteboardStrokes []ColorSwatch         // Whiteboard stroke swatches
 	WhiteboardFills   []ColorSwatch         // Whiteboard fill swatches
+}
+
+// ApplyHairlineRing applies the standard 0.5px Quiet.md border ring to e.
+func (p Palette) ApplyHairlineRing(e ui.Element) ui.Element {
+	return e.Border(BorderHairline, p.RingHairline)
+}
+
+// ApplyCardShadow applies a restrained, low-noise elevation shadow suited for Quiet.md cards.
+func (p Palette) ApplyCardShadow(e ui.Element) ui.Element {
+	if p.Dark {
+		return e.Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.28)).
+			Shadow(0, 4, 12, -2, ui.RGBA(0, 0, 0, 0.22))
+	}
+	return e.Shadow(0, 1, 2, 0, ui.RGBA(15, 23, 42, 0.04)).
+		Shadow(0, 4, 10, -2, ui.RGBA(15, 23, 42, 0.035))
+}
+
+// ApplyFloatingShadow applies a smooth floating shadow suited for Quiet.md capsules and popovers.
+func (p Palette) ApplyFloatingShadow(e ui.Element) ui.Element {
+	if p.Dark {
+		return e.Shadow(0, 8, 24, -4, ui.RGBA(0, 0, 0, 0.42)).
+			Shadow(0, 2, 6, 0, ui.RGBA(0, 0, 0, 0.24))
+	}
+	return e.Shadow(0, 8, 22, -4, ui.RGBA(15, 23, 42, 0.18)).
+		Shadow(0, 2, 6, 0, ui.RGBA(15, 23, 42, 0.10))
 }
 
 // StickyTone looks up one of the 5 sticky note tones (defaults to "sun").
@@ -251,15 +317,19 @@ func buildQuietLightTokens() lobetheme.Tokens {
 	t := *lobetheme.Light()
 	t.Dark = false
 
-	// Quiet.md Light Paper core tokens
-	t.BgLayout = ui.Hex("#eff0f1")
+	// Quiet.md Light Paper core surfaces: warm soft-gray sidebar (#eceeef) paired with crisp white paper (#ffffff)
+	t.BgLayout = ui.Hex("#eceeef")
 	t.BgBase = ui.Hex("#ffffff")
 	t.BgContainer = ui.Hex("#ffffff")
-	t.BgContainerSecondary = ui.Hex("#f7f7f7")
+	t.BgContainerSecondary = ui.Hex("#f7f7f8")
 	t.BgElevated = ui.Hex("#ffffff")
+	t.BgMask = ui.RGBA(15, 23, 42, 0.28)
+	t.BgSolid = ui.Hex("#1f2329")
+	t.BgSpotlight = ui.RGBA(31, 35, 41, 0.92)
 	t.BgTextHover = ui.RGBA(15, 23, 42, 0.045)
 	t.BgTextActive = ui.RGBA(15, 23, 42, 0.075)
 
+	// Ink hierarchy
 	t.Text = ui.Hex("#1f2329")
 	t.TextBase = ui.Hex("#1f2329")
 	t.TextHeading = ui.Hex("#1f2329")
@@ -269,46 +339,50 @@ func buildQuietLightTokens() lobetheme.Tokens {
 	t.TextTertiary = ui.Hex("#8c939f")
 	t.TextPlaceholder = ui.Hex("#8c939f")
 	t.TextQuaternary = ui.RGBA(31, 35, 41, 0.28)
+	t.TextDisabled = ui.RGBA(31, 35, 41, 0.34)
 	t.TextLightSolid = ui.Hex("#ffffff")
 	t.Icon = ui.Hex("#5c6370")
 	t.IconHover = ui.Hex("#1f2329")
 
+	// 0.5px hairline borders & low-noise neutral fills
 	t.Border = ui.RGBA(15, 23, 42, 0.08)
-	t.BorderSecondary = ui.RGBA(15, 23, 42, 0.17)
+	t.BorderSecondary = ui.RGBA(15, 23, 42, 0.06)
 	t.Split = ui.RGBA(15, 23, 42, 0.07)
-	t.Fill = ui.RGBA(15, 23, 42, 0.08)
+	t.Fill = ui.RGBA(15, 23, 42, 0.085)
 	t.FillSecondary = ui.RGBA(15, 23, 42, 0.055)
 	t.FillTertiary = ui.RGBA(15, 23, 42, 0.035)
 	t.FillQuaternary = ui.RGBA(15, 23, 42, 0.02)
 
-	t.Primary = ui.Hex("#2f6fed")
-	t.PrimaryHover = ui.Hex("#255dd6")
-	t.PrimaryActive = ui.Hex("#1e4fc0")
+	// Restrained low-saturation neutral primary for everyday buttons, switches, and focus states
+	t.Primary = ui.Hex("#2c2f36")
+	t.PrimaryHover = ui.Hex("#3d414a")
+	t.PrimaryActive = ui.Hex("#1e2026")
 	t.PrimaryForeground = ui.Hex("#ffffff")
-	t.PrimaryText = ui.Hex("#2f6fed")
-	t.PrimaryTextHover = ui.Hex("#255dd6")
-	t.PrimaryTextActive = ui.Hex("#1e4fc0")
-	t.PrimaryBg = ui.RGBA(47, 111, 237, 0.10)
-	t.PrimaryBgHover = ui.RGBA(47, 111, 237, 0.16)
-	t.PrimaryBorder = ui.RGBA(47, 111, 237, 0.28)
-	t.PrimaryBorderHover = ui.RGBA(47, 111, 237, 0.42)
+	t.PrimaryText = ui.Hex("#2c2f36")
+	t.PrimaryTextHover = ui.Hex("#3d414a")
+	t.PrimaryTextActive = ui.Hex("#1e2026")
+	t.PrimaryBg = ui.RGBA(15, 23, 42, 0.07)
+	t.PrimaryBgHover = ui.RGBA(15, 23, 42, 0.11)
+	t.PrimaryBorder = ui.RGBA(15, 23, 42, 0.20)
+	t.PrimaryBorderHover = ui.RGBA(15, 23, 42, 0.32)
 
-	t.Info = ui.Hex("#2f6fed")
-	t.Link = ui.Hex("#105592")
-	t.LinkHover = ui.Hex("#144571")
-	t.LinkActive = ui.Hex("#0d385c")
+	// Calm blue reserved for links, info accents, and text selection
+	t.Info = ui.Hex("#3b78e7")
+	t.Link = ui.Hex("#2b6ce6")
+	t.LinkHover = ui.Hex("#1f59c9")
+	t.LinkActive = ui.Hex("#1949a8")
 	t.Error = ui.Hex("#d93025")
 	t.ErrorBg = ui.RGBA(217, 48, 37, 0.09)
 	t.Success = ui.Hex("#16a34a")
 	t.Warning = ui.Hex("#d97706")
-	t.Yellow9 = ui.RGBA(47, 111, 237, 0.20) // text selection highlight
+	t.Yellow9 = ui.RGBA(59, 120, 231, 0.18) // text selection highlight
 
 	t.FontSize = 14
-	t.BorderRadius = 8
-	t.BorderRadiusLG = 12
+	t.BorderRadius = RadiusPill
+	t.BorderRadiusLG = RadiusCard
 	t.BorderRadiusSM = 6
 	t.BorderRadiusXS = 4
-	t.LineWidth = 0.5
+	t.LineWidth = BorderHairline
 	return t
 }
 
@@ -316,64 +390,75 @@ func buildQuietDarkTokens() lobetheme.Tokens {
 	t := *lobetheme.Dark()
 	t.Dark = true
 
-	// Quiet.md Dark Paper core tokens
-	t.BgLayout = ui.Hex("#181819")
-	t.BgBase = ui.Hex("#181819")
+	// Quiet.md Dark Paper core surfaces:
+	// Warm frosted charcoal sidebar (#343436) clearly elevated over deep matte charcoal canvas (#1c1c1c),
+	// with #242426 group/card panels.
+	t.BgLayout = ui.Hex("#343436")
+	t.BgBase = ui.Hex("#1c1c1c")
 	t.BgContainer = ui.Hex("#1c1c1c")
 	t.BgContainerSecondary = ui.Hex("#242426")
-	t.BgElevated = ui.Hex("#232325")
+	t.BgElevated = ui.Hex("#242426")
+	t.BgMask = ui.RGBA(0, 0, 0, 0.48)
+	t.BgSolid = ui.Hex("#f0f0f2")
+	t.BgSpotlight = ui.RGBA(40, 40, 43, 0.92)
 	t.BgTextHover = ui.RGBA(255, 255, 255, 0.06)
-	t.BgTextActive = ui.RGBA(255, 255, 255, 0.10)
+	t.BgTextActive = ui.RGBA(255, 255, 255, 0.11)
 
-	t.Text = ui.Hex("#ececed")
-	t.TextBase = ui.Hex("#ececed")
-	t.TextHeading = ui.Hex("#ececed")
-	t.TextLabel = ui.Hex("#a1a1aa")
-	t.TextSecondary = ui.Hex("#a1a1aa")
-	t.TextDescription = ui.Hex("#a1a1aa")
-	t.TextTertiary = ui.Hex("#71717a")
-	t.TextPlaceholder = ui.Hex("#71717a")
-	t.TextQuaternary = ui.RGBA(236, 236, 237, 0.26)
+	// Quiet.md Dark text hierarchy
+	t.Text = ui.Hex("#f0f0f2")
+	t.TextBase = ui.Hex("#f0f0f2")
+	t.TextHeading = ui.Hex("#f0f0f2")
+	t.TextLabel = ui.Hex("#9d9da3")
+	t.TextSecondary = ui.Hex("#9d9da3")
+	t.TextDescription = ui.Hex("#9d9da3")
+	t.TextTertiary = ui.Hex("#6e6e75")
+	t.TextPlaceholder = ui.Hex("#6e6e75")
+	t.TextQuaternary = ui.RGBA(240, 240, 242, 0.26)
+	t.TextDisabled = ui.RGBA(240, 240, 242, 0.32)
 	t.TextLightSolid = ui.Hex("#ffffff")
-	t.Icon = ui.Hex("#a1a1aa")
-	t.IconHover = ui.Hex("#ececed")
+	t.Icon = ui.Hex("#9d9da3")
+	t.IconHover = ui.Hex("#f0f0f2")
 
-	t.Border = ui.RGBA(255, 255, 255, 0.09)
-	t.BorderSecondary = ui.RGBA(255, 255, 255, 0.21)
-	t.Split = ui.RGBA(255, 255, 255, 0.08)
-	t.Fill = ui.RGBA(255, 255, 255, 0.12)
+	// 0.5px hairline borders & quiet translucent neutral fills
+	t.Border = ui.RGBA(255, 255, 255, 0.10)
+	t.BorderSecondary = ui.RGBA(255, 255, 255, 0.07)
+	t.Split = ui.RGBA(255, 255, 255, 0.07)
+	t.Fill = ui.RGBA(255, 255, 255, 0.13)
 	t.FillSecondary = ui.RGBA(255, 255, 255, 0.08)
 	t.FillTertiary = ui.RGBA(255, 255, 255, 0.05)
 	t.FillQuaternary = ui.RGBA(255, 255, 255, 0.03)
 
-	t.Primary = ui.Hex("#5b8ff9")
-	t.PrimaryHover = ui.Hex("#74a2fb")
-	t.PrimaryActive = ui.Hex("#447be8")
-	t.PrimaryForeground = ui.Hex("#ffffff")
-	t.PrimaryText = ui.Hex("#5b8ff9")
-	t.PrimaryTextHover = ui.Hex("#74a2fb")
-	t.PrimaryTextActive = ui.Hex("#447be8")
-	t.PrimaryBg = ui.RGBA(91, 143, 249, 0.16)
-	t.PrimaryBgHover = ui.RGBA(91, 143, 249, 0.24)
-	t.PrimaryBorder = ui.RGBA(91, 143, 249, 0.34)
-	t.PrimaryBorderHover = ui.RGBA(91, 143, 249, 0.48)
+	// Restrained low-saturation monochrome primary for controls (eliminates garish saturated blue slabs;
+	// keeps high-contrast matte silver thumb contrast on switches with #1c1c1c BgContainer thumb)
+	t.Primary = ui.Hex("#d8d8dc")
+	t.PrimaryHover = ui.Hex("#e8e8ec")
+	t.PrimaryActive = ui.Hex("#c4c4ca")
+	t.PrimaryForeground = ui.Hex("#1c1c1c")
+	t.PrimaryText = ui.Hex("#e4e4e7")
+	t.PrimaryTextHover = ui.Hex("#f0f0f2")
+	t.PrimaryTextActive = ui.Hex("#c4c4ca")
+	t.PrimaryBg = ui.RGBA(255, 255, 255, 0.10)
+	t.PrimaryBgHover = ui.RGBA(255, 255, 255, 0.15)
+	t.PrimaryBorder = ui.RGBA(255, 255, 255, 0.20)
+	t.PrimaryBorderHover = ui.RGBA(255, 255, 255, 0.32)
 
-	t.Info = ui.Hex("#5b8ff9")
-	t.Link = ui.Hex("#7ab8f5")
-	t.LinkHover = ui.Hex("#a1cdfa")
-	t.LinkActive = ui.Hex("#5b8ff9")
+	// Quiet.md crisp blue link & semantic statuses
+	t.Info = ui.Hex("#4e8ef7")
+	t.Link = ui.Hex("#4e8ef7")
+	t.LinkHover = ui.Hex("#74a8fa")
+	t.LinkActive = ui.Hex("#3a7be8")
 	t.Error = ui.Hex("#f87171")
 	t.ErrorBg = ui.RGBA(248, 113, 113, 0.14)
-	t.Success = ui.Hex("#34d399")
+	t.Success = ui.Hex("#34c759")
 	t.Warning = ui.Hex("#fbbf24")
-	t.Yellow9 = ui.RGBA(91, 143, 249, 0.28) // text selection highlight
+	t.Yellow9 = ui.RGBA(78, 142, 247, 0.26) // text selection highlight
 
 	t.FontSize = 14
-	t.BorderRadius = 8
-	t.BorderRadiusLG = 12
+	t.BorderRadius = RadiusPill
+	t.BorderRadiusLG = RadiusCard
 	t.BorderRadiusSM = 6
 	t.BorderRadiusXS = 4
-	t.LineWidth = 0.5
+	t.LineWidth = BorderHairline
 	return t
 }
 
@@ -416,37 +501,54 @@ func buildLightPalette() Palette {
 	return Palette{
 		Dark: false,
 
-		BgLayout:     ui.Hex("#eff0f1"),
-		BgSidebar:    ui.Hex("#eff0f1"),
+		BgLayout:     ui.Hex("#eceeef"),
+		BgSidebar:    ui.Hex("#eceeef"),
 		BgContainer:  ui.Hex("#ffffff"),
 		BgPaper:      ui.Hex("#ffffff"),
 		BgElevated:   ui.Hex("#ffffff"),
-		BgSubtle:     ui.Hex("#f7f7f7"),
-		BgCode:       ui.Hex("#fbfbfb"),
-		BgCodeHeader: ui.Hex("#f8f8f8"),
-		BgInlineCode: ui.Hex("#f8f8f8"),
+		BgSubtle:     ui.Hex("#f7f7f8"),
+		BgCode:       ui.Hex("#fbfbfc"),
+		BgCodeHeader: ui.Hex("#f7f7f8"),
+		BgInlineCode: ui.Hex("#f4f5f7"),
 		BgHover:      ui.RGBA(15, 23, 42, 0.045),
-		BgActive:     ui.RGBA(15, 23, 42, 0.072),
+		BgActive:     ui.RGBA(15, 23, 42, 0.075),
+
+		BgCard:       ui.Hex("#f7f7f8"),
+		BgCardHover:  ui.Hex("#eff0f2"),
+		BgPillActive: ui.Hex("#e3e5e8"),
+		BgSearchPill: ui.Hex("#f2f3f5"),
+
+		FolderBack:   ui.Hex("#e5e7eb"),
+		FolderFront:  ui.RGBA(244, 245, 247, 0.88),
+		FolderBorder: ui.RGBA(15, 23, 42, 0.09),
+
+		ToastBg:      ui.RGBA(31, 35, 41, 0.92),
+		ToastText:    ui.Hex("#f5f6f8"),
+		ToastSuccess: ui.Hex("#34c759"),
+		ToastError:   ui.Hex("#ff6961"),
+		ToastInfo:    ui.Hex("#5c9aff"),
 
 		Text:          ui.Hex("#1f2329"),
 		TextSecondary: ui.Hex("#5c6370"),
 		TextTertiary:  ui.Hex("#8c939f"),
 		TextFaint:     ui.RGBA(31, 35, 41, 0.28),
-		IconPrimary:   ui.Hex("#191919"),
+		IconPrimary:   ui.Hex("#262930"),
 
-		Border:       ui.RGBA(15, 23, 42, 0.08),
-		BorderSubtle: ui.RGBA(15, 23, 42, 0.06),
-		BorderStrong: ui.RGBA(15, 23, 42, 0.16),
-		BorderCode:   ui.Hex("#eaebeb"),
+		Border:          ui.RGBA(15, 23, 42, 0.08),
+		BorderSubtle:    ui.RGBA(15, 23, 42, 0.06),
+		BorderStrong:    ui.RGBA(15, 23, 42, 0.15),
+		BorderCode:      ui.Hex("#eaebeb"),
+		DividerHairline: ui.RGBA(15, 23, 42, 0.07),
+		RingHairline:    ui.RGBA(15, 23, 42, 0.08),
 
-		Primary:           ui.Hex("#2f6fed"),
-		PrimaryHover:      ui.Hex("#255dd6"),
-		PrimaryActive:     ui.Hex("#1e4fc0"),
-		PrimarySoft:       ui.RGBA(47, 111, 237, 0.10),
+		Primary:           ui.Hex("#3b78e7"),
+		PrimaryHover:      ui.Hex("#2b6ce6"),
+		PrimaryActive:     ui.Hex("#1f59c9"),
+		PrimarySoft:       ui.RGBA(59, 120, 231, 0.10),
 		PrimaryForeground: ui.Hex("#ffffff"),
-		Selection:         ui.RGBA(47, 111, 237, 0.20),
-		Link:              ui.Hex("#105592"),
-		LinkHover:         ui.Hex("#144571"),
+		Selection:         ui.RGBA(59, 120, 231, 0.18),
+		Link:              ui.Hex("#2b6ce6"),
+		LinkHover:         ui.Hex("#1f59c9"),
 		Danger:            ui.Hex("#d93025"),
 		DangerSoft:        ui.RGBA(217, 48, 37, 0.09),
 		Success:           ui.Hex("#16a34a"),
@@ -463,16 +565,16 @@ func buildLightPalette() Palette {
 		StickyTones: map[string]ToneColors{
 			"sun":  {Name: "sun", Label: "暖阳", Bg: ui.Hex("#fdf4cf"), Border: ui.Hex("#e8d896"), Text: ui.Hex("#3f3415"), Accent: ui.Hex("#cb912f")},
 			"mint": {Name: "mint", Label: "薄荷", Bg: ui.Hex("#dff5e8"), Border: ui.Hex("#b2dfc6"), Text: ui.Hex("#193b29"), Accent: ui.Hex("#16a34a")},
-			"sky":  {Name: "sky", Label: "天青", Bg: ui.Hex("#e1effd"), Border: ui.Hex("#b5d4f5"), Text: ui.Hex("#1a3454"), Accent: ui.Hex("#2f6fed")},
+			"sky":  {Name: "sky", Label: "天青", Bg: ui.Hex("#e1effd"), Border: ui.Hex("#b5d4f5"), Text: ui.Hex("#1a3454"), Accent: ui.Hex("#3b78e7")},
 			"rose": {Name: "rose", Label: "柔雾", Bg: ui.Hex("#fce6ea"), Border: ui.Hex("#efc0c9"), Text: ui.Hex("#4c1d28"), Accent: ui.Hex("#e11d48")},
 			"sand": {Name: "sand", Label: "米纸", Bg: ui.Hex("#f3efe6"), Border: ui.Hex("#dcd5c6"), Text: ui.Hex("#332f28"), Accent: ui.Hex("#8c7a5b")},
 		},
 
 		Callouts: map[string]ToneColors{
-			"info": {Name: "info", Label: "信息", Bg: ui.Hex("#f4f7fc"), Border: ui.RGBA(47, 111, 237, 0.16), Text: ui.Hex("#1f2329"), Accent: ui.Hex("#2f6fed")},
+			"info": {Name: "info", Label: "信息", Bg: ui.Hex("#f4f7fc"), Border: ui.RGBA(59, 120, 231, 0.16), Text: ui.Hex("#1f2329"), Accent: ui.Hex("#3b78e7")},
 			"tip":  {Name: "tip", Label: "提示", Bg: ui.Hex("#f3faf6"), Border: ui.RGBA(22, 163, 74, 0.16), Text: ui.Hex("#1f2329"), Accent: ui.Hex("#22c55e")},
 			"warn": {Name: "warn", Label: "注意", Bg: ui.Hex("#fcf8ef"), Border: ui.RGBA(217, 119, 6, 0.18), Text: ui.Hex("#1f2329"), Accent: ui.Hex("#d97706")},
-			"note": {Name: "note", Label: "随记", Bg: ui.Hex("#f7f7f7"), Border: ui.RGBA(15, 23, 42, 0.08), Text: ui.Hex("#1f2329"), Accent: ui.Hex("#5c6370")},
+			"note": {Name: "note", Label: "随记", Bg: ui.Hex("#f7f7f8"), Border: ui.RGBA(15, 23, 42, 0.08), Text: ui.Hex("#1f2329"), Accent: ui.Hex("#5c6370")},
 		},
 
 		WhiteboardBg:  ui.Hex("#f7f7f8"),
@@ -504,40 +606,57 @@ func buildDarkPalette() Palette {
 	return Palette{
 		Dark: true,
 
-		BgLayout:     ui.Hex("#181819"),
-		BgSidebar:    ui.Hex("#181819"),
+		BgLayout:     ui.Hex("#343436"),
+		BgSidebar:    ui.Hex("#343436"),
 		BgContainer:  ui.Hex("#1c1c1c"),
 		BgPaper:      ui.Hex("#1c1c1c"),
-		BgElevated:   ui.Hex("#232325"),
+		BgElevated:   ui.Hex("#242426"),
 		BgSubtle:     ui.Hex("#242426"),
-		BgCode:       ui.Hex("#212123"),
-		BgCodeHeader: ui.Hex("#262629"),
+		BgCode:       ui.Hex("#222225"),
+		BgCodeHeader: ui.Hex("#28282b"),
 		BgInlineCode: ui.RGBA(255, 255, 255, 0.08),
 		BgHover:      ui.RGBA(255, 255, 255, 0.06),
-		BgActive:     ui.RGBA(255, 255, 255, 0.10),
+		BgActive:     ui.RGBA(255, 255, 255, 0.11),
 
-		Text:          ui.Hex("#ececed"),
-		TextSecondary: ui.Hex("#a1a1aa"),
-		TextTertiary:  ui.Hex("#71717a"),
-		TextFaint:     ui.RGBA(236, 236, 237, 0.26),
+		BgCard:       ui.Hex("#242426"),
+		BgCardHover:  ui.Hex("#2b2b2e"),
+		BgPillActive: ui.Hex("#3c3c40"),
+		BgSearchPill: ui.Hex("#28282b"),
+
+		FolderBack:   ui.Hex("#2d2d30"),
+		FolderFront:  ui.RGBA(62, 62, 66, 0.82),
+		FolderBorder: ui.RGBA(255, 255, 255, 0.10),
+
+		ToastBg:      ui.RGBA(40, 40, 43, 0.92),
+		ToastText:    ui.Hex("#f0f0f2"),
+		ToastSuccess: ui.Hex("#34c759"),
+		ToastError:   ui.Hex("#ff5f57"),
+		ToastInfo:    ui.Hex("#4e8ef7"),
+
+		Text:          ui.Hex("#f0f0f2"),
+		TextSecondary: ui.Hex("#9d9da3"),
+		TextTertiary:  ui.Hex("#6e6e75"),
+		TextFaint:     ui.RGBA(240, 240, 242, 0.26),
 		IconPrimary:   ui.Hex("#e4e4e7"),
 
-		Border:       ui.RGBA(255, 255, 255, 0.09),
-		BorderSubtle: ui.RGBA(255, 255, 255, 0.07),
-		BorderStrong: ui.RGBA(255, 255, 255, 0.18),
-		BorderCode:   ui.RGBA(255, 255, 255, 0.09),
+		Border:          ui.RGBA(255, 255, 255, 0.09),
+		BorderSubtle:    ui.RGBA(255, 255, 255, 0.06),
+		BorderStrong:    ui.RGBA(255, 255, 255, 0.16),
+		BorderCode:      ui.RGBA(255, 255, 255, 0.08),
+		DividerHairline: ui.RGBA(255, 255, 255, 0.07),
+		RingHairline:    ui.RGBA(255, 255, 255, 0.10),
 
-		Primary:           ui.Hex("#5b8ff9"),
-		PrimaryHover:      ui.Hex("#74a2fb"),
-		PrimaryActive:     ui.Hex("#447be8"),
-		PrimarySoft:       ui.RGBA(91, 143, 249, 0.16),
+		Primary:           ui.Hex("#4e8ef7"),
+		PrimaryHover:      ui.Hex("#74a8fa"),
+		PrimaryActive:     ui.Hex("#3a7be8"),
+		PrimarySoft:       ui.RGBA(78, 142, 247, 0.14),
 		PrimaryForeground: ui.Hex("#ffffff"),
-		Selection:         ui.RGBA(91, 143, 249, 0.28),
-		Link:              ui.Hex("#7ab8f5"),
-		LinkHover:         ui.Hex("#a1cdfa"),
+		Selection:         ui.RGBA(78, 142, 247, 0.26),
+		Link:              ui.Hex("#4e8ef7"),
+		LinkHover:         ui.Hex("#74a8fa"),
 		Danger:            ui.Hex("#f87171"),
 		DangerSoft:        ui.RGBA(248, 113, 113, 0.14),
-		Success:           ui.Hex("#34d399"),
+		Success:           ui.Hex("#34c759"),
 		Warning:           ui.Hex("#fbbf24"),
 
 		DiffAddBg:   ui.RGBA(34, 197, 94, 0.16),
@@ -545,32 +664,32 @@ func buildDarkPalette() Palette {
 		DiffDelBg:   ui.RGBA(248, 113, 113, 0.16),
 		DiffDelText: ui.Hex("#fca5a5"),
 
-		TextColors:      quietTextColors(ui.Hex("#ececed")),
+		TextColors:      quietTextColors(ui.Hex("#f0f0f2")),
 		HighlightColors: quietHighlightColors(true),
 
 		StickyTones: map[string]ToneColors{
 			"sun":  {Name: "sun", Label: "暖阳", Bg: ui.Hex("#3c341d"), Border: ui.Hex("#5d502b"), Text: ui.Hex("#f5e7b5"), Accent: ui.Hex("#fbbf24")},
-			"mint": {Name: "mint", Label: "薄荷", Bg: ui.Hex("#1e362a"), Border: ui.Hex("#315744"), Text: ui.Hex("#c5edd6"), Accent: ui.Hex("#34d399")},
-			"sky":  {Name: "sky", Label: "天青", Bg: ui.Hex("#1d2f45"), Border: ui.Hex("#314f73"), Text: ui.Hex("#c7e0fc"), Accent: ui.Hex("#6096fb")},
+			"mint": {Name: "mint", Label: "薄荷", Bg: ui.Hex("#1e362a"), Border: ui.Hex("#315744"), Text: ui.Hex("#c5edd6"), Accent: ui.Hex("#34c759")},
+			"sky":  {Name: "sky", Label: "天青", Bg: ui.Hex("#1d2f45"), Border: ui.Hex("#314f73"), Text: ui.Hex("#c7e0fc"), Accent: ui.Hex("#4e8ef7")},
 			"rose": {Name: "rose", Label: "柔雾", Bg: ui.Hex("#3e222a"), Border: ui.Hex("#633743"), Text: ui.Hex("#f7cad3"), Accent: ui.Hex("#fb7185")},
 			"sand": {Name: "sand", Label: "米纸", Bg: ui.Hex("#312e29"), Border: ui.Hex("#4e4941"), Text: ui.Hex("#e6dfd3"), Accent: ui.Hex("#b8a88a")},
 		},
 
 		Callouts: map[string]ToneColors{
-			"info": {Name: "info", Label: "信息", Bg: ui.RGBA(91, 143, 249, 0.10), Border: ui.RGBA(91, 143, 249, 0.22), Text: ui.Hex("#ececed"), Accent: ui.Hex("#5b8ff9")},
-			"tip":  {Name: "tip", Label: "提示", Bg: ui.RGBA(52, 211, 153, 0.09), Border: ui.RGBA(52, 211, 153, 0.20), Text: ui.Hex("#ececed"), Accent: ui.Hex("#34d399")},
-			"warn": {Name: "warn", Label: "注意", Bg: ui.RGBA(251, 191, 36, 0.10), Border: ui.RGBA(251, 191, 36, 0.22), Text: ui.Hex("#ececed"), Accent: ui.Hex("#fbbf24")},
-			"note": {Name: "note", Label: "随记", Bg: ui.RGBA(255, 255, 255, 0.045), Border: ui.RGBA(255, 255, 255, 0.10), Text: ui.Hex("#ececed"), Accent: ui.Hex("#a1a1aa")},
+			"info": {Name: "info", Label: "信息", Bg: ui.RGBA(78, 142, 247, 0.10), Border: ui.RGBA(78, 142, 247, 0.22), Text: ui.Hex("#f0f0f2"), Accent: ui.Hex("#4e8ef7")},
+			"tip":  {Name: "tip", Label: "提示", Bg: ui.RGBA(52, 199, 89, 0.09), Border: ui.RGBA(52, 199, 89, 0.20), Text: ui.Hex("#f0f0f2"), Accent: ui.Hex("#34c759")},
+			"warn": {Name: "warn", Label: "注意", Bg: ui.RGBA(251, 191, 36, 0.10), Border: ui.RGBA(251, 191, 36, 0.22), Text: ui.Hex("#f0f0f2"), Accent: ui.Hex("#fbbf24")},
+			"note": {Name: "note", Label: "随记", Bg: ui.RGBA(255, 255, 255, 0.045), Border: ui.RGBA(255, 255, 255, 0.10), Text: ui.Hex("#f0f0f2"), Accent: ui.Hex("#9d9da3")},
 		},
 
-		WhiteboardBg:  ui.Hex("#161617"),
+		WhiteboardBg:  ui.Hex("#171718"),
 		WhiteboardDot: ui.RGBA(255, 255, 255, 0.11),
 
 		WhiteboardStrokes: []ColorSwatch{
-			{Name: "ink", Label: "墨黑", Hex: "#ececed", Color: ui.Hex("#ececed")},
+			{Name: "ink", Label: "墨黑", Hex: "#f0f0f2", Color: ui.Hex("#f0f0f2")},
 			{Name: "#64748b", Label: "石板灰", Hex: "#94a3b8", Color: ui.Hex("#94a3b8")},
-			{Name: "#336df4", Label: "靛蓝", Hex: "#6096fb", Color: ui.Hex("#6096fb")},
-			{Name: "#10b981", Label: "松绿", Hex: "#34d399", Color: ui.Hex("#34d399")},
+			{Name: "#336df4", Label: "靛蓝", Hex: "#4e8ef7", Color: ui.Hex("#4e8ef7")},
+			{Name: "#10b981", Label: "松绿", Hex: "#34c759", Color: ui.Hex("#34c759")},
 			{Name: "#d97706", Label: "琥珀", Hex: "#fbbf24", Color: ui.Hex("#fbbf24")},
 			{Name: "#e11d48", Label: "朱红", Hex: "#fb7185", Color: ui.Hex("#fb7185")},
 			{Name: "#7c3aed", Label: "雅紫", Hex: "#a78bfa", Color: ui.Hex("#a78bfa")},
