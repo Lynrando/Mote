@@ -104,7 +104,7 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("GET /api/v1/workspace", s.handleWorkspace)
 	mux.HandleFunc("GET /api/v1/events", s.handleEventsSSE)
 
-	// Notes CRUD + append + restore + single-note markdown export
+	// Notes CRUD + append + restore + backlinks + single-note markdown export
 	mux.HandleFunc("GET /api/v1/notes", s.handleListOrSearchNotes)
 	mux.HandleFunc("POST /api/v1/notes", s.handleCreateNote)
 	mux.HandleFunc("GET /api/v1/notes/{id}", s.handleGetNote)
@@ -112,6 +112,7 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/notes/{id}", s.handleDeleteNote)
 	mux.HandleFunc("POST /api/v1/notes/{id}/append", s.handleAppendNote)
 	mux.HandleFunc("POST /api/v1/notes/{id}/restore", s.handleRestoreNote)
+	mux.HandleFunc("GET /api/v1/notes/{id}/backlinks", s.handleGetNoteBacklinks)
 	mux.HandleFunc("GET /api/v1/notes/{id}/export/md", s.handleExportNoteMD)
 
 	// Folders

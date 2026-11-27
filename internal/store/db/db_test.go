@@ -185,3 +185,98 @@ func TestBuiltinTemplatesSeedingAndRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected custom template round-trip: %+v", got)
 	}
 }
+
+func TestNoteLinksRepositoryLifecycleAndTrashFiltering(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "mote.db")
+	store, err := sqlite.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	defer store.Close()
+
+	now := time.Now().UnixMilli()
+	noteA := model.NewUUIDv7()
+	noteB := model.NewUUIDv7()
+	noteC := model.NewUUIDv7()
+
+	err = store.WithTx(ctx, func(tx db.Tx) error {
+		for _, n := range []model.Note{
+			{ID: noteA, Title: "Source A", ContentJSON: json.RawMessage(`{"type":"doc","content":[{"type":"paragraph"}]}`), CreatedAt: now, UpdatedAt: now + 10},
+			{ID: noteB, Title: "Target B", ContentJSON: json.RawMessage(`{"type":"doc","content":[{"type":"paragraph"}]}`), CreatedAt: now, UpdatedAt: now + 20},
+			{ID: noteC, Title: "Source C", ContentJSON: json.RawMessage(`{"type":"doc","content":[{"type":"paragraph"}]}`), CreatedAt: now, UpdatedAt: now + 30},
+		} {
+			if err := tx.UpsertNote(ctx, n); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("seed notes: %v", err)
+	}
+
+	// ReplaceNoteLinks: supports multiple headings, deduplicates duplicate (source, target, heading), skips self-links.
+	if err := store.ReplaceNoteLinks(ctx, noteA, []model.NoteLink{
+		{TargetNoteID: noteB, Heading: "Intro", Context: "See B#Intro", CreatedAt: now},
+		{TargetNoteID: noteB, Heading: "Intro", Context: "Duplicate ignored", CreatedAt: now},
+		{TargetNoteID: noteB, Heading: "Summary", Context: "See B#Summary", CreatedAt: now},
+		{TargetNoteID: noteA, Heading: "", Context: "Self link ignored", CreatedAt: now},
+	}); err != nil {
+		t.Fatalf("ReplaceNoteLinks A: %v", err)
+	}
+	if err := store.ReplaceNoteLinks(ctx, noteC, []model.NoteLink{
+		{TargetNoteID: noteB, Heading: "", Context: "C references B", CreatedAt: now},
+	}); err != nil {
+		t.Fatalf("ReplaceNoteLinks C: %v", err)
+	}
+
+	outA, err := store.ListOutlinks(ctx, noteA)
+	if err != nil || len(outA) != 2 {
+		t.Fatalf("expected 2 outlinks for A, got %+v err=%v", outA, err)
+	}
+	blB, err := store.ListBacklinks(ctx, noteB)
+	if err != nil || len(blB) != 3 {
+		t.Fatalf("expected 3 backlinks for B, got %+v err=%v", blB, err)
+	}
+	// Source C has newer UpdatedAt than Source A so C comes first.
+	if blB[0].SourceNoteID != noteC {
+		t.Fatalf("expected newest source C first, got %+v", blB)
+	}
+	counts, err := store.GetBacklinkCounts(ctx)
+	if err != nil || counts[noteB] != 3 {
+		t.Fatalf("expected backlink count 3 for B, got %v err=%v", counts, err)
+	}
+
+	// Soft-delete Source A -> ListBacklinks & GetBacklinkCounts immediately hide A's links.
+	delAt := now + 100
+	if err := store.WithTx(ctx, func(tx db.Tx) error {
+		n, err := tx.GetNote(ctx, noteA)
+		if err != nil {
+			return err
+		}
+		n.DeletedAt = &delAt
+		return tx.UpsertNote(ctx, *n)
+	}); err != nil {
+		t.Fatalf("soft-delete A: %v", err)
+	}
+	blB, err = store.ListBacklinks(ctx, noteB)
+	if err != nil || len(blB) != 1 || blB[0].SourceNoteID != noteC {
+		t.Fatalf("expected only C backlink after soft-deleting A, got %+v err=%v", blB, err)
+	}
+	counts, err = store.GetBacklinkCounts(ctx)
+	if err != nil || counts[noteB] != 1 {
+		t.Fatalf("expected backlink count 1 after soft-deleting A, got %v err=%v", counts, err)
+	}
+
+	// Permanently delete Target B -> all note_links referencing B are physically removed.
+	if err := store.WithTx(ctx, func(tx db.Tx) error {
+		return tx.DeleteNoteRow(ctx, noteB)
+	}); err != nil {
+		t.Fatalf("DeleteNoteRow B: %v", err)
+	}
+	outC, err := store.ListOutlinks(ctx, noteC)
+	if err != nil || len(outC) != 0 {
+		t.Fatalf("expected 0 outlinks on C after permanently deleting B, got %+v err=%v", outC, err)
+	}
+}

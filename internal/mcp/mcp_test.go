@@ -66,7 +66,7 @@ func TestMCPStreamableHTTPAllToolsAndResources(t *testing.T) {
 		t.Fatal("expected Mcp-Session-Id header")
 	}
 
-	// 2. tools/list -> 12 tools (including list_templates & create_note_from_template)
+	// 2. tools/list -> 13 tools (including get_backlinks, list_templates & create_note_from_template)
 	_, listResp := postMCP(t, h, sid, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      2,
@@ -79,15 +79,15 @@ func TestMCPStreamableHTTPAllToolsAndResources(t *testing.T) {
 		} `json:"tools"`
 	}
 	_ = json.Unmarshal(rawTools, &toolsPayload)
-	if len(toolsPayload.Tools) != 12 {
-		t.Fatalf("expected 12 MCP tools, got %d", len(toolsPayload.Tools))
+	if len(toolsPayload.Tools) != 13 {
+		t.Fatalf("expected 13 MCP tools, got %d", len(toolsPayload.Tools))
 	}
 	toolNames := make(map[string]bool, len(toolsPayload.Tools))
 	for _, tl := range toolsPayload.Tools {
 		toolNames[tl.Name] = true
 	}
-	if !toolNames["list_templates"] || !toolNames["create_note_from_template"] {
-		t.Fatalf("expected template tools in tools/list, got %v", toolNames)
+	if !toolNames["list_templates"] || !toolNames["create_note_from_template"] || !toolNames["get_backlinks"] {
+		t.Fatalf("expected template & backlink tools in tools/list, got %v", toolNames)
 	}
 
 	// 3. create_folder -> create_note -> append_note -> get_note -> resources/read
@@ -152,6 +152,56 @@ func TestMCPStreamableHTTPAllToolsAndResources(t *testing.T) {
 	rawRes, _ := json.Marshal(resResp.Result)
 	if !strings.Contains(string(rawRes), "Added via MCP") {
 		t.Fatalf("expected appended markdown in resource read, got %s", string(rawRes))
+	}
+
+	// Create a second note linking to "MCP Spec" and verify get_backlinks + get_note backlinks/outlinks.
+	_, cn2Resp := postMCP(t, h, sid, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      51,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "create_note",
+			"arguments": map[string]any{
+				"title":   "MCP Follow-up",
+				"content": "Referencing [[Projects/Mote/MCP Spec#Overview]] from MCP.",
+			},
+		},
+	})
+	if cn2Resp.Error != nil {
+		t.Fatalf("create_note link source error: %+v", cn2Resp.Error)
+	}
+	_, gbResp := postMCP(t, h, sid, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      52,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "get_backlinks",
+			"arguments": map[string]any{"id": cnTool.StructuredContent.ID[:18]},
+		},
+	})
+	if gbResp.Error != nil {
+		t.Fatalf("get_backlinks error: %+v", gbResp.Error)
+	}
+	rawGB, _ := json.Marshal(gbResp.Result)
+	if !strings.Contains(string(rawGB), "MCP Follow-up") || !strings.Contains(string(rawGB), "Overview") {
+		t.Fatalf("unexpected get_backlinks output: %s", string(rawGB))
+	}
+
+	_, gnResp := postMCP(t, h, sid, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      53,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "get_note",
+			"arguments": map[string]any{"id": cnTool.StructuredContent.ID[:18]},
+		},
+	})
+	if gnResp.Error != nil {
+		t.Fatalf("get_note error: %+v", gnResp.Error)
+	}
+	rawGN, _ := json.Marshal(gnResp.Result)
+	if !strings.Contains(string(rawGN), `"backlinks"`) || !strings.Contains(string(rawGN), `"outlinks"`) || !strings.Contains(string(rawGN), "MCP Follow-up") {
+		t.Fatalf("expected get_note to include backlinks & outlinks: %s", string(rawGN))
 	}
 
 	// list_templates -> 3 seeded built-in templates

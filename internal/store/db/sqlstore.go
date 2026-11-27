@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/Lynrando/Mote/internal/model"
 )
@@ -205,6 +206,72 @@ func (s *SQLStore) GetTemplate(ctx context.Context, id string) (*model.Template,
 	return getTemplate(ctx, s.reader, id)
 }
 
+func (s *SQLStore) ReplaceNoteLinks(ctx context.Context, sourceNoteID string, links []model.NoteLink) error {
+	return s.WithTx(ctx, func(tx Tx) error {
+		return tx.ReplaceNoteLinks(ctx, sourceNoteID, links)
+	})
+}
+
+func (s *SQLStore) ListBacklinks(ctx context.Context, targetNoteID string) ([]model.NoteLink, error) {
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT l.source_note_id, l.target_note_id, l.heading, l.context, l.created_at
+		FROM note_links l
+		INNER JOIN notes src ON src.id = l.source_note_id
+		WHERE l.target_note_id = ?
+		  AND src.deleted_at IS NULL
+		ORDER BY src.updated_at DESC, l.source_note_id DESC, l.heading ASC
+	`, targetNoteID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanNoteLinks(rows)
+}
+
+func (s *SQLStore) ListOutlinks(ctx context.Context, sourceNoteID string) ([]model.NoteLink, error) {
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT source_note_id, target_note_id, heading, context, created_at
+		FROM note_links
+		WHERE source_note_id = ?
+		ORDER BY created_at ASC, target_note_id ASC, heading ASC
+	`, sourceNoteID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanNoteLinks(rows)
+}
+
+func (s *SQLStore) GetBacklinkCounts(ctx context.Context) (map[string]int, error) {
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT l.target_note_id, COUNT(*)
+		FROM note_links l
+		INNER JOIN notes src ON src.id = l.source_note_id
+		INNER JOIN notes dst ON dst.id = l.target_note_id
+		WHERE src.deleted_at IS NULL
+		  AND dst.deleted_at IS NULL
+		GROUP BY l.target_note_id
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := make(map[string]int)
+	for rows.Next() {
+		var (
+			targetID string
+			cnt      int
+		)
+		if err := rows.Scan(&targetID, &cnt); err != nil {
+			return nil, err
+		}
+		if cnt > 0 {
+			counts[targetID] = cnt
+		}
+	}
+	return counts, rows.Err()
+}
+
 // --- Transaction implementation ---
 
 type sqlTx struct {
@@ -373,6 +440,9 @@ func (t *sqlTx) UpsertNote(ctx context.Context, n model.Note) error {
 }
 
 func (t *sqlTx) DeleteNoteRow(ctx context.Context, id string) error {
+	if _, err := t.tx.ExecContext(ctx, `DELETE FROM note_links WHERE source_note_id = ? OR target_note_id = ?`, id, id); err != nil {
+		return err
+	}
 	_, err := t.tx.ExecContext(ctx, `DELETE FROM notes WHERE id = ?`, id)
 	return err
 }
@@ -493,6 +563,59 @@ func (t *sqlTx) UpsertTemplate(ctx context.Context, tpl model.Template) error {
 func (t *sqlTx) DeleteTemplateRow(ctx context.Context, id string) error {
 	_, err := t.tx.ExecContext(ctx, `DELETE FROM templates WHERE id = ?`, id)
 	return err
+}
+
+func (t *sqlTx) ReplaceNoteLinks(ctx context.Context, sourceNoteID string, links []model.NoteLink) error {
+	if _, err := t.tx.ExecContext(ctx, `DELETE FROM note_links WHERE source_note_id = ?`, sourceNoteID); err != nil {
+		return err
+	}
+	if len(links) == 0 {
+		return nil
+	}
+	type linkKey struct {
+		targetID string
+		heading  string
+	}
+	seen := make(map[linkKey]struct{}, len(links))
+	for _, l := range links {
+		targetID := strings.TrimSpace(l.TargetNoteID)
+		if targetID == "" || targetID == sourceNoteID {
+			continue
+		}
+		heading := strings.TrimSpace(l.Heading)
+		key := linkKey{targetID: targetID, heading: heading}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		if _, err := t.tx.ExecContext(ctx, `
+			INSERT INTO note_links (source_note_id, target_note_id, heading, context, created_at)
+			VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT (source_note_id, target_note_id, heading) DO UPDATE SET
+				context    = excluded.context,
+				created_at = excluded.created_at
+		`, sourceNoteID, targetID, heading, l.Context, l.CreatedAt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (t *sqlTx) DeleteNoteLinksByNote(ctx context.Context, noteID string) error {
+	_, err := t.tx.ExecContext(ctx, `DELETE FROM note_links WHERE source_note_id = ? OR target_note_id = ?`, noteID, noteID)
+	return err
+}
+
+func scanNoteLinks(rows *sql.Rows) ([]model.NoteLink, error) {
+	var out []model.NoteLink
+	for rows.Next() {
+		var l model.NoteLink
+		if err := rows.Scan(&l.SourceNoteID, &l.TargetNoteID, &l.Heading, &l.Context, &l.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
 }
 
 // --- Shared query helpers ---

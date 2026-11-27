@@ -130,10 +130,34 @@ func ExtractInlineTags(text string) []string {
 		if inFence {
 			continue
 		}
-		cleaned := stripInlineCode(line)
+		cleaned := stripInlineCodeAndWikilinks(line)
 		scanLineForTags(cleaned, seen, &tags)
 	}
 	return tags
+}
+
+func stripInlineCodeAndWikilinks(line string) string {
+	cleaned := stripInlineCode(line)
+	if !strings.Contains(cleaned, "[[") {
+		return cleaned
+	}
+	var b strings.Builder
+	b.Grow(len(cleaned))
+	for i := 0; i < len(cleaned); {
+		if i+1 < len(cleaned) && cleaned[i] == '[' && cleaned[i+1] == '[' {
+			if closeRel := strings.Index(cleaned[i+2:], "]]"); closeRel > 0 {
+				inner := cleaned[i+2 : i+2+closeRel]
+				if !strings.ContainsAny(inner, "[]") {
+					b.WriteByte(' ')
+					i += 2 + closeRel + 2
+					continue
+				}
+			}
+		}
+		b.WriteByte(cleaned[i])
+		i++
+	}
+	return b.String()
 }
 
 func stripInlineCode(line string) string {

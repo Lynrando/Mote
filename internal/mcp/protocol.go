@@ -156,7 +156,7 @@ func (e *Engine) handleInitialize(req RPCRequest) *RPCResponse {
 			"name":    "mote",
 			"version": e.serverVersion,
 		},
-		"instructions": "Mote local personal notes server. Use tools to search, list, read, create, append, tag, organize, instantiate templates, and delete notes and folders.",
+		"instructions": "Mote local personal notes server. Use tools to search, list, read, inspect backlinks/outlinks, create, append, tag, organize, instantiate templates, and delete notes and folders.",
 	})
 }
 
@@ -196,7 +196,18 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "get_note",
-			Description: "Get full metadata, Tiptap content_json, plain_text, rendered Markdown, folder path, tags, and custom properties of a note by UUID or unique short prefix.",
+			Description: "Get full metadata, Tiptap content_json, plain_text, rendered Markdown, folder path, tags, custom properties, backlinks, and outlinks of a note by UUID or unique short prefix.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id": map[string]any{"type": "string", "description": "Full note UUID or unique prefix"},
+				},
+				"required": []string{"id"},
+			},
+		},
+		{
+			Name:        "get_backlinks",
+			Description: "Get incoming backlinks (with context snippets from active referring notes) and outgoing wikilinks/mentions for a note by UUID or unique short prefix.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -207,7 +218,7 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "create_note",
-			Description: "Create a new note with native Tiptap ProseMirror JSON content, automatic inline #tag extraction, optional explicit tags, and container placement (root, folder, or database).",
+			Description: "Create a new note with native Tiptap ProseMirror JSON content, automatic inline #tag and [[wikilink]] extraction, optional explicit tags, and container placement (root, folder, or database).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -394,6 +405,16 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
 		}
 		res, err := e.ops.GetNote(ctx, args.ID)
+		return toolResp(req.ID, res, err)
+
+	case "get_backlinks":
+		var args struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(params.Arguments, &args); err != nil {
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
+		res, err := e.ops.GetBacklinks(ctx, args.ID)
 		return toolResp(req.ID, res, err)
 
 	case "create_note":
