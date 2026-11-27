@@ -81,10 +81,32 @@ export interface NoteSummary {
   deleted_at: number | null;
 }
 
+export interface BacklinkItem {
+  note_id: string;
+  title: string;
+  excerpt: string;
+  folder_id: string | null;
+  folder_path: string;
+  heading: string;
+  context: string;
+  updated_at: number;
+}
+
+export interface OutlinkItem {
+  note_id: string;
+  title: string;
+  folder_id: string | null;
+  folder_path: string;
+  heading: string;
+  exists: boolean;
+}
+
 export interface NoteDetail extends NoteSummary {
   content_json: JSONContent | null;
   plain_text: string;
   properties?: NotePropertyValueRecord[];
+  backlinks?: BacklinkItem[];
+  outlinks?: OutlinkItem[];
 }
 
 export interface ViewRecord {
@@ -140,6 +162,7 @@ export interface WorkspaceSnapshot {
   property_values: NotePropertyValueRecord[];
   tags: TagSummary[];
   templates?: TemplateRecord[];
+  backlink_counts?: Record<string, number>;
 }
 
 export interface ServerMeta {
