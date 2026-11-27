@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -843,6 +844,43 @@ func TestHomeHoverMoreMenuAndBatchManagementWithToasts(t *testing.T) {
 	}
 	if !tt.HasText("删除成功") {
 		t.Fatalf("expected Quiet capsule Toast '删除成功' after batch delete")
+	}
+	saveHomeShot(t, "home-toast-aligned-dark", tt)
+}
+
+func TestDarkWhiteboardThumbnailStickyNoteContrast(t *testing.T) {
+	scene := whiteboard.Scene{
+		Version:  whiteboard.SceneVersion,
+		Viewport: whiteboard.Viewport{X: 0, Y: 0, Zoom: 1},
+		Elements: []whiteboard.Element{
+			{ID: "s_sun", Type: whiteboard.ElementSticky, X: 10, Y: 10, Width: 120, Height: 70, Tone: whiteboard.StickySun, Text: "Zero WebView"},
+			{ID: "s_mint", Type: whiteboard.ElementSticky, X: 140, Y: 10, Width: 120, Height: 70, Tone: whiteboard.StickyMint, Text: "Mint Note"},
+			{ID: "s_sky", Type: whiteboard.ElementSticky, X: 270, Y: 10, Width: 120, Height: 70, Tone: whiteboard.StickySky, Text: "Sky Note"},
+			{ID: "s_rose", Type: whiteboard.ElementSticky, X: 10, Y: 90, Width: 120, Height: 70, Tone: whiteboard.StickyRose, Text: "Rose Note"},
+			{ID: "s_sand", Type: whiteboard.ElementSticky, X: 140, Y: 90, Width: 120, Height: 70, Tone: whiteboard.StickySand, Text: "Sand Note"},
+		},
+	}
+	lightSVG := whiteboard.SceneToThumbnailSVG(scene, nil)
+	darkSVG := adaptSVGForDarkSurface(lightSVG)
+
+	// Every light sticky note ink color must be remapped to its luminous dark-mode foreground.
+	for _, tc := range []struct {
+		lightInk string
+		darkInk  string
+		darkFill string
+	}{
+		{"#3f3415", "#f5e7b5", "#3c341d"},
+		{"#193b29", "#c5edd6", "#1e362a"},
+		{"#1a3454", "#c7e0fc", "#1d2f45"},
+		{"#4c1d28", "#f7cad3", "#3e222a"},
+		{"#332f28", "#e6dfd3", "#312e29"},
+	} {
+		if strings.Contains(darkSVG, tc.lightInk) {
+			t.Errorf("dark whiteboard SVG still contains low-contrast light sticky ink %s", tc.lightInk)
+		}
+		if !strings.Contains(darkSVG, tc.darkInk) || !strings.Contains(darkSVG, tc.darkFill) {
+			t.Errorf("dark whiteboard SVG missing remapped sticky colors fill=%s ink=%s", tc.darkFill, tc.darkInk)
+		}
 	}
 }
 

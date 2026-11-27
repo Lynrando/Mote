@@ -653,7 +653,8 @@ func (a *App) MainView(c *ui.Context) {
 		c.Root().Background(pal.BgPaper)
 	}
 
-	if !a.renderFullPageSettings(c, pal, snap, prefs) {
+	settingsRendered := a.renderFullPageSettings(c, pal, snap, prefs)
+	if !settingsRendered {
 		ui.Row(c).Key("mote-main-shell").Fill().AlignItems(ui.Stretch).Children(func() {
 			// Left frameless sidebar (completely hidden when collapsed or in focus mode — zero leftover strip)
 			if !prefs.SidebarCollapsed && !a.focusMode {
@@ -725,8 +726,19 @@ func (a *App) MainView(c *ui.Context) {
 	// First-run / replayed full-screen Onboarding overlay hook (#8)
 	a.renderOnboardingOverlay(c, pal, snap, prefs)
 
+	// Center floating Quiet.md capsule toasts over the active content pane whenever a left
+	// sidebar is visible, while keeping full-window centering during collapsed sidebar, Focus Mode, or Onboarding.
+	var toastLeftOffset float32
+	if !a.OnboardingOpen() {
+		if settingsRendered {
+			toastLeftOffset = settingsSidebarWidth
+		} else if !prefs.SidebarCollapsed && !a.focusMode {
+			toastLeftOffset = a.sidebarWidth + 4
+		}
+	}
+
 	// Top-center frosted Quiet.md capsule toast host (Top: 52, directly below search bar)
-	QuietToastHost(c, pal, a.quietToasts)
+	QuietToastHost(c, pal, a.quietToasts, toastLeftOffset)
 }
 
 func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot, prefs state.UIPrefs, target state.NavTarget) {

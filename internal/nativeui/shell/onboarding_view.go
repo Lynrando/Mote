@@ -454,15 +454,15 @@ func (a *App) renderOnboardingStep1(
 						FontWeight(700).
 						LetterSpacing(-0.5).
 						TextColor(ui.Hex("#ffffff")).
-						TextShadow(0, 2, 12, ui.RGBA(0, 0, 0, 0.36)).
+						TextShadow(0, 2, 10, ui.RGBA(10, 24, 44, 0.56)).
 						SingleLine()
 
 					ui.Text(c, "一个又快又安静的本地笔记应用。").
 						Key("onboarding-subtitle").
 						FontSize(15).
-						FontWeight(400).
-						TextColor(ui.RGBA(255, 255, 255, 0.94)).
-						TextShadow(0, 1, 8, ui.RGBA(0, 0, 0, 0.40)).
+						FontWeight(500).
+						TextColor(ui.RGBA(255, 255, 255, 0.97)).
+						TextShadow(0, 1, 4, ui.RGBA(10, 24, 44, 0.72)).
 						SingleLine()
 				})
 
@@ -926,15 +926,16 @@ func (a *App) renderOnboardingStep2(
 						FontWeight(700).
 						LetterSpacing(-0.4).
 						TextColor(ui.Hex("#ffffff")).
-						TextShadow(0, 2, 12, ui.RGBA(0, 0, 0, 0.36)).
+						TextShadow(0, 2, 10, ui.RGBA(10, 24, 44, 0.56)).
 						TextAlign(ui.Center)
 
 					ui.Text(c, "导入的是副本，原来的文件不会被改动。也可以跳过，以后从菜单导入。").
 						Key("onboarding-step2-subtitle").
 						FontSize(14.5).
+						FontWeight(500).
 						LineHeight(1.55).
-						TextColor(ui.RGBA(255, 255, 255, 0.92)).
-						TextShadow(0, 1, 8, ui.RGBA(0, 0, 0, 0.42)).
+						TextColor(ui.RGBA(255, 255, 255, 0.97)).
+						TextShadow(0, 1, 4, ui.RGBA(10, 24, 44, 0.74)).
 						TextAlign(ui.Center)
 				})
 

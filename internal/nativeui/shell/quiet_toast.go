@@ -325,14 +325,16 @@ func (q *QuietToastQueue) setHovered(hovered map[string]bool) {
 }
 
 // QuietToastHost is an ergonomic alias for RenderQuietToastHost.
-func QuietToastHost(c *ui.Context, pal theme.Palette, q *QuietToastQueue) {
-	RenderQuietToastHost(c, pal, q)
+// An optional leftOffset shifts the horizontal centering band past a visible left sidebar.
+func QuietToastHost(c *ui.Context, pal theme.Palette, q *QuietToastQueue, leftOffset ...float32) {
+	RenderQuietToastHost(c, pal, q, leftOffset...)
 }
 
 // RenderQuietToastHost renders active Quiet.md floating capsule toasts centered at the top
-// of the window (Top: 52, directly beneath the search bar) via ui.Overlay.
+// of the active content pane (Top: 52, directly beneath the search bar) via ui.Overlay.
+// An optional leftOffset shifts the horizontal centering band past a visible left sidebar.
 // Empty areas around the capsules pass pointer events through to the workspace beneath.
-func RenderQuietToastHost(c *ui.Context, pal theme.Palette, q *QuietToastQueue) {
+func RenderQuietToastHost(c *ui.Context, pal theme.Palette, q *QuietToastQueue, leftOffset ...float32) {
 	if c == nil || q == nil {
 		return
 	}
@@ -340,6 +342,11 @@ func RenderQuietToastHost(c *ui.Context, pal theme.Palette, q *QuietToastQueue) 
 	visible := q.syncAt(now)
 	if len(visible) == 0 {
 		return
+	}
+
+	var offsetLeft float32
+	if len(leftOffset) > 0 && leftOffset[0] > 0 {
+		offsetLeft = leftOffset[0]
 	}
 
 	reduceMotion := c.Preferences().ReduceMotion
@@ -356,7 +363,7 @@ func RenderQuietToastHost(c *ui.Context, pal theme.Palette, q *QuietToastQueue) 
 			Key("quiet-toast-host").
 			Absolute().
 			Top(QuietToastTopOffset).
-			Left(0).
+			Left(offsetLeft).
 			Right(0).
 			AlignItems(ui.Center).
 			Gap(theme.SpacingSM).
