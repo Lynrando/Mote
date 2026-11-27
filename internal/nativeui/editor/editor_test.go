@@ -1201,3 +1201,130 @@ func TestVisualLayoutPolishRegressions(t *testing.T) {
 		}
 	}
 }
+
+func TestSlashMenuClickBlankPaperFocusAndNoCrossFrameElementPanic(t *testing.T) {
+	deps := contracts.BlockEditorDeps{
+		Renderer: contracts.NoopMathMermaidRenderer{},
+		ListLinkableNotes: func() []contracts.LinkableNote {
+			return []contracts.LinkableNote{
+				{ID: "n_ref", Title: "架构参考手册", FolderPath: "工程", Excerpt: "双链测试目标"},
+			}
+		},
+	}
+	ed := New(deps)
+	ed.SetDocument("n_stab", tiptap.EmptyDocBytes())
+	props := contracts.BlockEditorProps{
+		NoteID:     "n_stab",
+		PaperWidth: theme.WidthStandard,
+	}
+
+	var outsideText string
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		theme.Apply(c, theme.ThemeLight)
+		ui.Column(c).Fill().Children(func() {
+			// Sibling external input to force focus away from the editor across frames.
+			ui.TextInputBase(c.Key("ext-focus-stealer"), &outsideText).
+				Label("外部输入框").
+				Height(28).FillWidth().Placeholder("外部输入框")
+			ui.Box(c).Grow(1).Shrink(1).MinHeight(0).FillWidth().Children(func() {
+				ed.Render(c, props)
+			})
+		})
+	}, 960, 720, ui.TesterOptions{})
+
+	tt.Frame()
+	tt.Frame()
+
+	// 1. Click blank paper surface below the empty paragraph -> must focus paragraph 0!
+	tt.ClickAt(480, 520)
+	tt.Frame()
+	tt.Frame()
+	tt.Type("alpha /")
+	tt.Frame()
+	if !tt.HasText("标题 1") {
+		t.Fatalf("expected slash menu open with '标题 1', texts=%v", tt.Texts())
+	}
+
+	// 2. Deliberately click external input while slash menu is open across multiple passes:
+	// previously this panicked with "ui: element from pass N used in pass M" via focusedAnchorEl.Bounds().
+	if err := tt.Click("外部输入框"); err != nil {
+		t.Fatalf("Click 外部输入框: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+
+	// 3. Re-click slash menu item "标题 1" directly while menu is visible -> must convert without panic!
+	if err := tt.Click("标题 1"); err != nil {
+		t.Fatalf("Click 标题 1: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	tt.Type("beta")
+	tt.Frame()
+
+	if len(ed.doc.Blocks) == 0 || ed.doc.Blocks[0].Type != "heading" || ed.doc.Blocks[0].HeadingLevel() != 1 {
+		t.Fatalf("expected block 0 to be H1 heading, got %+v", ed.doc.Blocks[0])
+	}
+	if got := ed.doc.Blocks[0].PlainText(); !strings.Contains(got, "alpha ") || !strings.Contains(got, "beta") {
+		t.Fatalf("expected H1 text to preserve 'alpha ' and append 'beta', got %q", got)
+	}
+
+	// 4. Open InlineMath popover and BubbleMenu LinkInput across passes (focus moves to popover inputs) -> zero panic!
+	blkID := ed.doc.Blocks[0].ID
+	if st, ok := ed.richStates[blkID]; ok {
+		st.doc.SetSelection(0, 5)
+	}
+	tt.Frame()
+	ed.linkInputOpen = true
+	ed.linkInputBlockID = blkID
+	tt.Frame()
+	tt.Frame()
+	ed.linkInputOpen = false
+	ed.openInlineMathPopover(blkID, "im_test", "a^2+b^2=c^2")
+	tt.Frame()
+	tt.Frame()
+	ed.inlineMathEditBlockID = ""
+	tt.Frame()
+
+	// 5. Enter -> "/双栏" -> click "双栏布局" -> click blank paper below columnList -> auto-appends empty paragraph!
+	if st, ok := ed.richStates[blkID]; ok {
+		end := st.doc.Text().Len()
+		st.doc.SetSelection(end, end)
+	}
+	ed.Focus()
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	tt.Type("/双栏")
+	tt.Frame()
+	if err := tt.Click("双栏布局"); err != nil {
+		t.Fatalf("Click 双栏布局: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+
+	if len(ed.doc.Blocks) < 2 || ed.doc.Blocks[1].Type != "columnList" {
+		t.Fatalf("expected block 1 to be columnList, got %+v", ed.doc.Blocks)
+	}
+
+	// Click blank area below the trailing columnList -> must append a new paragraph and focus it.
+	blocksBefore := len(ed.doc.Blocks)
+	tt.ClickAt(480, 620)
+	tt.Frame()
+	tt.Frame()
+	if len(ed.doc.Blocks) != blocksBefore+1 || ed.doc.Blocks[len(ed.doc.Blocks)-1].Type != "paragraph" {
+		t.Fatalf("expected blank-paper click below columnList to append trailing paragraph, got %d blocks (last=%v)",
+			len(ed.doc.Blocks), ed.doc.Blocks[len(ed.doc.Blocks)-1].Type)
+	}
+
+	// 6. Type "[[" in the newly appended trailing paragraph and real-click "架构参考手册".
+	tt.Type("[[架构")
+	tt.Frame()
+	if err := tt.Click("架构参考手册"); err != nil {
+		t.Fatalf("Click 架构参考手册: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	if !strings.Contains(string(ed.GetDocumentJSON()), `"type":"noteLink"`) {
+		t.Fatalf("expected noteLink in JSON after clicking link menu item, got %s", string(ed.GetDocumentJSON()))
+	}
+}

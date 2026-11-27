@@ -38,7 +38,7 @@ type BlockEditor struct {
 	// Focus & anchor tracking
 	focusedBlockID      string
 	requestFocusBlockID string
-	focusedAnchorEl     ui.Element
+	focusedAnchorBounds ui.Rect
 	focusedCaretRect    ui.Rect
 	anyEditorFocused    bool
 	wasFocused          bool
@@ -149,6 +149,8 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.scrollTargetBlockID = ""
 	e.pulseBlockID = ""
 	e.focusedBlockID = ""
+	e.focusedAnchorBounds = ui.Rect{}
+	e.focusedCaretRect = ui.Rect{}
 	if e.find.open {
 		e.recomputeFindMatches()
 	}
@@ -214,6 +216,48 @@ func firstFocusableBlockID(blocks []*BlockNode) string {
 		}
 	}
 	return ""
+}
+
+// focusTrailingEditableBlock focuses the last directly editable block (paragraph/heading)
+// when clicking the blank paper surface below the content, or appends a new empty paragraph
+// if the trailing block is non-editable (e.g. divider, image, math, whiteboard, columns, table).
+func (e *BlockEditor) focusTrailingEditableBlock(props contracts.BlockEditorProps) {
+	if props.ReadOnly {
+		return
+	}
+	e.closeInlineMenus()
+	e.blockMenuID = ""
+	e.calloutMenuID = ""
+	if e.doc == nil {
+		e.doc = NewEmptyDocumentAST()
+	}
+	if len(e.doc.Blocks) == 0 {
+		newP := NewParagraphBlock("")
+		e.doc.Blocks = []*BlockNode{newP}
+		e.focusedBlockID = newP.ID
+		e.requestFocusBlockID = newP.ID
+		e.emitChange(props)
+		e.invalidate()
+		return
+	}
+	last := e.doc.Blocks[len(e.doc.Blocks)-1]
+	if last != nil && isInlineBearingBlock(last.Type) {
+		if st, ok := e.richStates[last.ID]; ok {
+			end := st.doc.Text().Len()
+			st.doc.SetSelection(end, end)
+		}
+		e.focusedBlockID = last.ID
+		e.requestFocusBlockID = last.ID
+		e.invalidate()
+		return
+	}
+	e.mutateStructural(props, func() bool {
+		newP := NewParagraphBlock("")
+		e.doc.Blocks = append(e.doc.Blocks, newP)
+		e.focusedBlockID = newP.ID
+		e.requestFocusBlockID = newP.ID
+		return true
+	})
 }
 
 // OpenFindReplace opens the Quiet in-page Find / Replace overlay bar.
@@ -390,16 +434,58 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	root.Children(func() {
 		// Main scrollable paper viewport
 		sc := ui.Scroll(c).Grow(1).Shrink(1).TrackScroll(&e.scroll)
+		minOuterH := float32(120)
+		tailMinH := float32(24)
+		if !props.Compact {
+			tailMinH = 120
+			if sb := sc.Bounds(); sb.H > minOuterH {
+				minOuterH = sb.H - 2
+			} else if _, winH := c.Size(); winH > 180 {
+				minOuterH = max(minOuterH, winH-180)
+			} else {
+				minOuterH = 360
+			}
+		}
 		sc.Children(func() {
-			outer := ui.Column(c).AlignItems(ui.Center).Padding(padY, padX).MinHeight(120)
+			outer := ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(padY, padX).MinHeight(minOuterH)
 			outer.Children(func() {
-				paper := ui.Column(c).AlignSelf(ui.Center).WidthPercent(100)
-				if !props.Compact {
-					paper.MaxWidth(paperW)
+				bindBlankClick := func(el ui.Element) {
+					el.Cursor(ui.CursorText).HandleInput(func(ev ui.InputEvent) bool {
+						if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
+							e.focusTrailingEditableBlock(props)
+							return true
+						}
+						return false
+					})
 				}
-				paper.Children(func() {
-					e.renderBlockList(c, &e.doc.Blocks, props, p, 0)
+
+				sideW := float32(0)
+				if !props.Compact {
+					if availW := sc.Bounds().W - 2*padX; availW > paperW+8 {
+						sideW = (availW - paperW) / 2
+					}
+				}
+
+				contentRow := ui.Row(c).Key("editor-content-row").FillWidth().Justify(ui.Center).AlignItems(ui.Stretch)
+				contentRow.Children(func() {
+					if !props.ReadOnly && sideW > 4 {
+						bindBlankClick(ui.Box(c).Key("editor-blank-left").Width(sideW).Shrink(0))
+					}
+					paper := ui.Column(c).Key("editor-paper").Grow(1).Shrink(1).MinWidth(0)
+					if !props.Compact {
+						paper.MaxWidth(paperW)
+					}
+					paper.Children(func() {
+						e.renderBlockList(c, &e.doc.Blocks, props, p, 0)
+					})
+					if !props.ReadOnly && sideW > 4 {
+						bindBlankClick(ui.Box(c).Key("editor-blank-right").Width(sideW).Shrink(0))
+					}
 				})
+
+				if !props.ReadOnly {
+					bindBlankClick(ui.Box(c).Key("editor-blank-tail").FillWidth().Grow(1).MinHeight(tailMinH))
+				}
 			})
 		})
 

@@ -69,8 +69,12 @@ func (a *App) loadNoteDetailIntoEditor(detail *noteops.NoteDetail) {
 	a.noteLastSavedJSON = append(json.RawMessage(nil), rawJSON...)
 	a.notePendingTitle = detail.Title
 	a.notePendingJSON = append(json.RawMessage(nil), rawJSON...)
+	a.noteSavingTitle = ""
+	a.noteSavingJSON = nil
 	a.noteDirty = false
 	a.noteSaving = false
+	a.noteSavingCount = 0
+	a.extReloadNote = nil
 	a.noteBacklinks = append([]noteops.BacklinkItem{}, detail.Backlinks...)
 	a.noteBacklinksID = detail.ID
 	a.mu.Unlock()
@@ -117,15 +121,18 @@ func (a *App) persistPendingNote(noteID string) {
 	}
 	title := a.notePendingTitle
 	rawJSON := append(json.RawMessage(nil), a.notePendingJSON...)
+	if len(bytes.TrimSpace(rawJSON)) == 0 {
+		rawJSON = tiptap.EmptyDocBytes()
+	}
 	a.noteDirty = false
+	a.noteSavingCount++
 	a.noteSaving = true
+	a.noteSavingTitle = title
+	a.noteSavingJSON = append(json.RawMessage(nil), rawJSON...)
 	a.noteSaveTimer = nil
 	a.mu.Unlock()
 	a.st.Invalidate()
 
-	if len(bytes.TrimSpace(rawJSON)) == 0 {
-		rawJSON = tiptap.EmptyDocBytes()
-	}
 	titleVal := title
 	jsonVal := json.RawMessage(rawJSON)
 	updated, err := ops.UpdateNote(context.Background(), noteID, noteops.UpdateNoteInput{
@@ -134,13 +141,30 @@ func (a *App) persistPendingNote(noteID string) {
 	})
 
 	a.mu.Lock()
-	a.noteSaving = false
 	if err == nil && updated != nil && a.activeNoteID == noteID {
+		savedJSON := updated.ContentJSON
+		if len(bytes.TrimSpace(savedJSON)) == 0 {
+			savedJSON = tiptap.EmptyDocBytes()
+		}
 		a.activeNote = updated
 		a.noteLastSavedTitle = updated.Title
-		a.noteLastSavedJSON = append(json.RawMessage(nil), updated.ContentJSON...)
+		a.noteLastSavedJSON = append(json.RawMessage(nil), savedJSON...)
 		a.noteBacklinks = append([]noteops.BacklinkItem{}, updated.Backlinks...)
 		a.noteBacklinksID = updated.ID
+		if !a.noteDirty {
+			a.notePendingTitle = updated.Title
+			a.notePendingJSON = append(json.RawMessage(nil), savedJSON...)
+		}
+		if a.extReloadNote != nil && a.extReloadNote.ID == noteID {
+			a.extReloadNote = nil
+		}
+	}
+	a.noteSavingCount--
+	if a.noteSavingCount <= 0 {
+		a.noteSavingCount = 0
+		a.noteSaving = false
+		a.noteSavingTitle = ""
+		a.noteSavingJSON = nil
 	}
 	a.mu.Unlock()
 
@@ -175,33 +199,64 @@ func (a *App) flushActiveNote() {
 			rawJSON = a.noteEditor.GetDocumentJSON()
 		}
 	}
-	a.noteDirty = false
-	a.mu.Unlock()
-
 	if !dirty || noteID == "" {
-		return
-	}
-	ops := a.st.NoteOps()
-	if ops == nil {
+		a.mu.Unlock()
 		return
 	}
 	if len(bytes.TrimSpace(rawJSON)) == 0 {
 		rawJSON = tiptap.EmptyDocBytes()
 	}
-	titleVal := title
-	jsonVal := json.RawMessage(rawJSON)
-	if updated, err := ops.UpdateNote(context.Background(), noteID, noteops.UpdateNoteInput{
-		Title:       &titleVal,
-		ContentJSON: &jsonVal,
-	}); err == nil && updated != nil {
+	a.noteDirty = false
+	a.noteSavingCount++
+	a.noteSaving = true
+	a.noteSavingTitle = title
+	a.noteSavingJSON = append(json.RawMessage(nil), rawJSON...)
+	a.mu.Unlock()
+
+	ops := a.st.NoteOps()
+	if ops == nil {
 		a.mu.Lock()
-		if a.activeNoteID == noteID {
-			a.activeNote = updated
-			a.noteLastSavedTitle = updated.Title
-			a.noteLastSavedJSON = append(json.RawMessage(nil), updated.ContentJSON...)
+		a.noteSavingCount--
+		if a.noteSavingCount <= 0 {
+			a.noteSavingCount = 0
+			a.noteSaving = false
+			a.noteSavingTitle = ""
+			a.noteSavingJSON = nil
 		}
 		a.mu.Unlock()
+		return
 	}
+	titleVal := title
+	jsonVal := json.RawMessage(rawJSON)
+	updated, err := ops.UpdateNote(context.Background(), noteID, noteops.UpdateNoteInput{
+		Title:       &titleVal,
+		ContentJSON: &jsonVal,
+	})
+	a.mu.Lock()
+	if err == nil && updated != nil && a.activeNoteID == noteID {
+		savedJSON := updated.ContentJSON
+		if len(bytes.TrimSpace(savedJSON)) == 0 {
+			savedJSON = tiptap.EmptyDocBytes()
+		}
+		a.activeNote = updated
+		a.noteLastSavedTitle = updated.Title
+		a.noteLastSavedJSON = append(json.RawMessage(nil), savedJSON...)
+		if !a.noteDirty {
+			a.notePendingTitle = updated.Title
+			a.notePendingJSON = append(json.RawMessage(nil), savedJSON...)
+		}
+		if a.extReloadNote != nil && a.extReloadNote.ID == noteID {
+			a.extReloadNote = nil
+		}
+	}
+	a.noteSavingCount--
+	if a.noteSavingCount <= 0 {
+		a.noteSavingCount = 0
+		a.noteSaving = false
+		a.noteSavingTitle = ""
+		a.noteSavingJSON = nil
+	}
+	a.mu.Unlock()
 }
 
 func (a *App) currentActiveNote() (string, *noteops.NoteDetail) {

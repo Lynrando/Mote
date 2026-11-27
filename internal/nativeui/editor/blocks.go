@@ -138,6 +138,7 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, list *[]*BlockNode, idx int
 	}
 
 	isHovered := row.Hovered()
+	isFocused := e.focusedBlockID == blk.ID || row.FocusWithin()
 	menuOpen := e.blockMenuID == blk.ID
 
 	row.Children(func() {
@@ -149,7 +150,7 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, list *[]*BlockNode, idx int
 				if props.Compact {
 					gutterW = 16
 				}
-				handle := ui.ButtonBase(c).
+				handle := ui.ButtonBase(c.Key("blk-handle-"+blk.ID)).
 					Size(gutterW, 24).
 					Shrink(0).
 					Radius(4).
@@ -157,17 +158,23 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, list *[]*BlockNode, idx int
 					AlignItems(ui.Center).
 					Cursor(ui.CursorGrab).
 					Padding(2, 0, 0, 0).
+					KeepFocus().
 					Drag(state.DragBlockPayload{NoteID: e.noteID, BlockIndex: idx})
 				if handle.Dragging() {
 					e.draggingBlockID = blk.ID
 				}
-				showHandle := isHovered || menuOpen || handle.Hovered() || handle.Dragging()
+				handleHovered := handle.Hovered()
+				showHandle := isHovered || isFocused || menuOpen || handleHovered || handle.Dragging()
+				if handleHovered || menuOpen {
+					handle.Background(p.BgHover)
+				}
 				if showHandle {
-					if handle.Hovered() || menuOpen {
-						handle.Background(p.BgHover)
+					gripCol := p.TextTertiary
+					if !isHovered && !handleHovered && !menuOpen && !handle.Dragging() {
+						gripCol = p.TextFaint
 					}
 					handle.Children(func() {
-						ui.Icon(c, lucide.GripVertical()).Size(13, 13).TextColor(p.TextTertiary)
+						ui.Icon(c, lucide.GripVertical()).Size(13, 13).TextColor(gripCol)
 					})
 				}
 				if handle.Clicked() {
@@ -183,7 +190,7 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, list *[]*BlockNode, idx int
 			}
 
 			// Main block body
-			body := ui.Column(c).Grow(1).Shrink(1).MinWidth(0)
+			body := ui.Column(c).Key("blk-body").Grow(1).Shrink(1).MinWidth(0)
 			body.Children(func() {
 				e.renderBlockContent(c, blk, props, p, depth)
 			})
@@ -201,7 +208,8 @@ func (e *BlockEditor) renderBlockActionPopover(c *ui.Context, anchor ui.Element,
 			Radius(10).
 			Background(p.BgElevated).
 			Border(0.5, p.Border).
-			Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.12))
+			Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.12)).
+			KeepFocus()
 		panel.Children(func() {
 			col := ui.Column(c).Gap(2)
 			col.Children(func() {
@@ -226,9 +234,9 @@ func (e *BlockEditor) renderBlockActionPopover(c *ui.Context, anchor ui.Element,
 				convRow := ui.Row(c).Wrap().Gap(3).Padding(2, 4)
 				convRow.Children(func() {
 					for _, cv := range conversions {
-						item := ui.ButtonBase(c).
+						item := ui.ButtonBase(c.Key("conv-"+cv.kind)).
 							Padding(3, 6).Radius(5).Cursor(ui.CursorPointer).
-							Background(p.BgSubtle)
+							Background(p.BgSubtle).KeepFocus()
 						if item.Hovered() {
 							item.Background(p.BgHover)
 						}
@@ -241,6 +249,8 @@ func (e *BlockEditor) renderBlockActionPopover(c *ui.Context, anchor ui.Element,
 							e.mutateStructural(props, func() bool {
 								nextID, ok := e.doc.ConvertBlock(blk.ID, kind)
 								if ok {
+									delete(e.richStates, blk.ID)
+									e.focusedBlockID = nextID
 									e.requestFocusBlockID = nextID
 								}
 								return ok
@@ -252,11 +262,12 @@ func (e *BlockEditor) renderBlockActionPopover(c *ui.Context, anchor ui.Element,
 				ui.Box(c).Height(1).Background(p.BorderSubtle).MarginY(4)
 
 				menuAction := func(icon *ui.SVG, label string, danger bool, fn func()) {
-					btn := ui.ButtonBase(c).
+					btn := ui.ButtonBase(c.Key("blkact-"+label)).
 						WidthPercent(100).
 						Padding(5, 8).Radius(6).Gap(8).
 						Justify(ui.Start).
-						AlignItems(ui.Center).Cursor(ui.CursorPointer)
+						AlignItems(ui.Center).Cursor(ui.CursorPointer).
+						KeepFocus()
 					if btn.Hovered() {
 						if danger {
 							btn.Background(p.DangerSoft)
@@ -562,7 +573,7 @@ func (e *BlockEditor) renderRichTextBlockWithPad(
 
 	wrap := ui.Column(c).Padding(topPad, 0, bottomPad, 0).Gap(4)
 	wrap.Children(func() {
-		ed := richtext.EditorBase(c, st.doc, opts)
+		ed := richtext.EditorBase(c.Key("rt-"+blk.ID), st.doc, opts)
 		minH := max(22, fontSize*lineHeight+4)
 		if h, ok := st.doc.ContentHeight(); ok && h > 0 {
 			ed.Height(max(minH, h+4))
@@ -572,16 +583,31 @@ func (e *BlockEditor) renderRichTextBlockWithPad(
 
 		if e.requestFocusBlockID == blk.ID {
 			ed.Focus()
+			e.focusedBlockID = blk.ID
 			e.requestFocusBlockID = ""
 		}
 
 		if ed.Focused() {
+			if e.focusedBlockID != "" && e.focusedBlockID != blk.ID {
+				if e.slashMenu.open && e.slashMenu.blockID != blk.ID {
+					e.slashMenu.open = false
+				}
+				if e.linkMenu.open && e.linkMenu.blockID != blk.ID {
+					e.linkMenu.open = false
+				}
+			}
 			e.focusedBlockID = blk.ID
-			e.focusedAnchorEl = ed
+			if b := ed.Bounds(); b.W > 0 || b.H > 0 {
+				e.focusedAnchorBounds = b
+			}
 			if r, ok := st.doc.CaretRect(); ok {
 				e.focusedCaretRect = r
 			}
 			e.anyEditorFocused = true
+		} else if e.focusedBlockID == blk.ID {
+			if b := ed.Bounds(); b.W > 0 || b.H > 0 {
+				e.focusedAnchorBounds = b
+			}
 		}
 
 		// Sync changes from richtext.Document back into AST.
@@ -1162,7 +1188,7 @@ func (e *BlockEditor) renderCallout(c *ui.Context, blk *BlockNode, props contrac
 		emojiBtn := ui.ButtonBase(c).
 			Size(26, 26).Radius(6).Shrink(0).
 			Justify(ui.Center).AlignItems(ui.Center).
-			Cursor(ui.CursorPointer)
+			Cursor(ui.CursorPointer).KeepFocus()
 		if emojiBtn.Hovered() && !props.ReadOnly {
 			emojiBtn.Background(p.BgHover)
 		}
@@ -1182,7 +1208,8 @@ func (e *BlockEditor) renderCallout(c *ui.Context, blk *BlockNode, props contrac
 				panel.AttachTo(emojiBtn, ui.AnchorBottomStart, ui.AnchorTopStart).
 					Margin(4, 0, 0, 0).Padding(8).Radius(10).
 					Background(p.BgElevated).Border(0.5, p.Border).
-					Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.12))
+					Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.12)).
+					KeepFocus()
 				panel.Children(func() {
 					col := ui.Column(c).Gap(8)
 					col.Children(func() {
@@ -1193,7 +1220,7 @@ func (e *BlockEditor) renderCallout(c *ui.Context, blk *BlockNode, props contrac
 								vt := p.CalloutTone(vName)
 								pill := ui.ButtonBase(c).
 									Padding(4, 8).Radius(6).Cursor(ui.CursorPointer).
-									Background(vt.Bg).Border(0.5, vt.Border)
+									Background(vt.Bg).Border(0.5, vt.Border).KeepFocus()
 								if vName == variant {
 									pill.Border(1, vt.Accent)
 								}
@@ -1215,7 +1242,7 @@ func (e *BlockEditor) renderCallout(c *ui.Context, blk *BlockNode, props contrac
 						eRow := ui.Row(c).Gap(4)
 						eRow.Children(func() {
 							for _, em := range calloutQuickEmojis {
-								eb := ui.ButtonBase(c).Size(26, 26).Radius(5).Justify(ui.Center).AlignItems(ui.Center).Cursor(ui.CursorPointer)
+								eb := ui.ButtonBase(c).Size(26, 26).Radius(5).Justify(ui.Center).AlignItems(ui.Center).Cursor(ui.CursorPointer).KeepFocus()
 								if eb.Hovered() {
 									eb.Background(p.BgHover)
 								}
@@ -1581,7 +1608,7 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 			if showControls {
 				ctrlRow.Children(func() {
 					miniBtn := func(label string, fn func()) {
-						b := ui.ButtonBase(c).Padding(2, 6).Radius(4).Background(p.BgSubtle).Border(0.5, p.Border).Cursor(ui.CursorPointer)
+						b := ui.ButtonBase(c).Padding(2, 6).Radius(4).Background(p.BgSubtle).Border(0.5, p.Border).Cursor(ui.CursorPointer).KeepFocus()
 						if b.Hovered() {
 							b.Background(p.BgHover)
 						}
@@ -2118,6 +2145,17 @@ func (e *BlockEditor) renderNoteLinkHoverOverlay(c *ui.Context, p theme.Palette)
 	ui.Overlay(c, func() {
 		left := max(float32(12), e.hoverNoteRect.X)
 		top := max(float32(12), e.hoverNoteRect.Y+e.hoverNoteRect.H+6)
+		winW, winH := c.Size()
+		if winW > 0 && left+320 > winW-12 {
+			left = max(float32(12), winW-320-12)
+		}
+		if winH > 0 && top+110 > winH-12 {
+			if above := e.hoverNoteRect.Y - 110 - 6; above >= 12 {
+				top = above
+			} else {
+				top = max(float32(12), winH-110-12)
+			}
+		}
 		panel := ui.Column(c).
 			Absolute().
 			Left(left).
