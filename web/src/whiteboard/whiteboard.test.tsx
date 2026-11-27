@@ -1,13 +1,17 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { useState } from 'react';
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { createRef, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MoteApi, PatchWhiteboardInput } from '../api/client';
 import { WhiteboardEditorModal } from '../components/WhiteboardEditorModal';
-import type { WhiteboardRecord } from '../core';
+import { DRAG_MIME_FOLDER, DRAG_MIME_NOTE, type NoteDetail, type WhiteboardRecord } from '../core';
 import { MoteContext, type MoteContextValue } from '../hooks/moteContext';
 import { buildWorkspaceData } from '../hooks/useWorkspaceData';
 import {
   MAX_HISTORY_STEPS,
+  NOTE_CARD_COMPACT_HEIGHT,
+  NOTE_CARD_COMPACT_WIDTH,
+  NOTE_CARD_EXPANDED_DEFAULT_HEIGHT,
+  NOTE_CARD_EXPANDED_DEFAULT_WIDTH,
   WhiteboardCanvas,
   canRedo,
   canUndo,
@@ -43,6 +47,7 @@ import {
   type PenElement,
   type RectElement,
   type StickyElement,
+  type WhiteboardCanvasHandle,
   type WhiteboardElement,
   type WhiteboardNoteItem,
   type WhiteboardScene,
@@ -702,5 +707,434 @@ describe('WhiteboardCanvas Interactive Component & Shortcut Guards', () => {
     expect(screen.getByTestId('whiteboard-canvas')).toBe(canvasBefore);
     expect(getWhiteboard).toHaveBeenCalledTimes(1);
     expect(container.querySelectorAll('[data-wb-id]').length).toBe(1);
+  });
+});
+
+describe('Whiteboard First-Class Note Attachment (Drag & Drop, Compact↔Expanded, Picker & Context Menu)', () => {
+  function mockCanvasRect(canvas: HTMLElement) {
+    vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 960,
+      height: 640,
+      right: 960,
+      bottom: 640,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+  }
+
+  function makeDataTransfer(entries: Record<string, string>) {
+    const types = Object.keys(entries);
+    return {
+      types,
+      files: [],
+      dropEffect: 'none',
+      getData: (mime: string) => entries[mime] ?? '',
+    };
+  }
+
+  function dispatchDragEvent(
+    target: HTMLElement,
+    kind: 'dragOver' | 'drop',
+    entries: Record<string, string>,
+    clientX: number,
+    clientY: number,
+  ) {
+    const dt = makeDataTransfer(entries);
+    const ev = createEvent[kind](target);
+    Object.defineProperties(ev, {
+      dataTransfer: { value: dt },
+      clientX: { value: clientX },
+      clientY: { value: clientY },
+    });
+    fireEvent(target, ev);
+  }
+
+  it('supports drag-and-drop attach of a single note and an entire folder (with 2-column Frame & 12-note cap)', () => {
+    const onNotify = vi.fn();
+    const canvasRef = createRef<WhiteboardCanvasHandle>();
+    const manyNotes: WhiteboardNoteItem[] = Array.from({ length: 14 }, (_, idx) => ({
+      id: `n-${idx + 1}`,
+      title: `专题笔记 ${idx + 1}`,
+      excerpt: `第 ${idx + 1} 篇内容摘要`,
+      folderPath: '架构专题',
+      folderId: 'f-arch',
+      tags: ['架构', '核心'],
+      updatedAt: 1700000000000 + idx * 1000,
+    }));
+    const folderNotesMap = new Map<string, WhiteboardNoteItem[]>([['f-arch', manyNotes]]);
+
+    render(
+      <div style={{ width: 960, height: 640 }}>
+        <WhiteboardCanvas
+          ref={canvasRef}
+          whiteboardId="wb-dnd"
+          initialScene={createEmptyScene()}
+          notes={manyNotes}
+          folders={[{ id: 'f-arch', name: '架构专题', path: '架构专题' }]}
+          folderNotesMap={folderNotesMap}
+          onNotify={onNotify}
+        />
+      </div>,
+    );
+
+    const canvas = screen.getByTestId('whiteboard-canvas');
+    mockCanvasRect(canvas);
+
+    // 1) Drag single note over canvas -> shows Quiet hint pill -> drop inserts 280x160 compact NoteCard
+    dispatchDragEvent(canvas, 'dragOver', { [DRAG_MIME_NOTE]: 'n-1' }, 300, 220);
+    expect(screen.getByTestId('wb-drop-hint').textContent).toContain('松开将笔记附加到此处');
+
+    dispatchDragEvent(canvas, 'drop', { [DRAG_MIME_NOTE]: 'n-1' }, 300, 220);
+    expect(screen.queryByTestId('wb-drop-hint')).toBeNull();
+
+    const sceneAfterNote = canvasRef.current!.getScene();
+    expect(sceneAfterNote.elements).toHaveLength(1);
+    const droppedCard = sceneAfterNote.elements[0] as NoteCardElement;
+    expect(droppedCard.type).toBe('noteCard');
+    expect(droppedCard.noteId).toBe('n-1');
+    expect(droppedCard.width).toBe(NOTE_CARD_COMPACT_WIDTH);
+    expect(droppedCard.height).toBe(NOTE_CARD_COMPACT_HEIGHT);
+    expect(droppedCard.x).toBe(300 - NOTE_CARD_COMPACT_WIDTH / 2);
+    expect(droppedCard.y).toBe(220 - NOTE_CARD_COMPACT_HEIGHT / 2);
+
+    // 2) Drag entire folder (14 active notes) to open area -> shows folder hint -> drop creates named Frame + 12 NoteCards in 2 cols
+    dispatchDragEvent(canvas, 'dragOver', { [DRAG_MIME_FOLDER]: 'f-arch' }, 1400, 600);
+    expect(screen.getByTestId('wb-drop-hint').textContent).toContain('松开将目录内笔记附加到此处');
+
+    dispatchDragEvent(canvas, 'drop', { [DRAG_MIME_FOLDER]: 'f-arch' }, 1400, 600);
+    const sceneAfterFolder = canvasRef.current!.getScene();
+    // 1 previous noteCard + 1 Frame + 12 NoteCards (capped from 14) = 14 elements
+    expect(sceneAfterFolder.elements).toHaveLength(14);
+    const frame = sceneAfterFolder.elements.find((e) => e.type === 'frame') as FrameElement;
+    expect(frame).toBeTruthy();
+    expect(frame.title).toBe('架构专题');
+
+    const insideIds = getElementsInsideFrame(frame, sceneAfterFolder.elements);
+    expect(insideIds).toHaveLength(12);
+    expect(onNotify).toHaveBeenCalledWith(expect.stringContaining('共 14 篇笔记'), 'info');
+  });
+
+  it('supports batch multi-select attach, attached badge, and "+ 新建笔记并附加" in NoteCardPickerModal', async () => {
+    const canvasRef = createRef<WhiteboardCanvasHandle>();
+    const notes: WhiteboardNoteItem[] = [
+      {
+        id: 'n-existing',
+        title: '已有笔记',
+        excerpt: '已在画布上的文档',
+        folderPath: '研发',
+        tags: ['设计'],
+        updatedAt: Date.now(),
+      },
+      {
+        id: 'n-2',
+        title: '第二篇笔记',
+        excerpt: '待批量附加',
+        folderPath: '研发',
+        updatedAt: Date.now() - 1000,
+      },
+      {
+        id: 'n-3',
+        title: '第三篇笔记',
+        excerpt: '待批量附加 2',
+        folderPath: '产品',
+        updatedAt: Date.now() - 2000,
+      },
+    ];
+    const onCreateNoteForAttach = vi.fn(async (title?: string): Promise<WhiteboardNoteItem> => ({
+      id: 'n-created',
+      title: title || '无标题',
+      excerpt: '',
+      folderPath: '',
+      updatedAt: Date.now(),
+    }));
+
+    const existingCard: NoteCardElement = {
+      id: 'nc-existing',
+      type: 'noteCard',
+      x: 40,
+      y: 40,
+      width: NOTE_CARD_COMPACT_WIDTH,
+      height: NOTE_CARD_COMPACT_HEIGHT,
+      strokeColor: 'ink',
+      fillColor: 'paper',
+      strokeWidth: 1,
+      strokeStyle: 'solid',
+      opacity: 1,
+      noteId: 'n-existing',
+      title: '已有笔记',
+      folderPath: '研发',
+      excerpt: '已在画布上的文档',
+      displayMode: 'compact',
+    };
+
+    render(
+      <div style={{ width: 960, height: 640 }}>
+        <WhiteboardCanvas
+          ref={canvasRef}
+          whiteboardId="wb-picker"
+          initialScene={{ version: 1, viewport: { x: 0, y: 0, zoom: 1 }, elements: [existingCard] }}
+          notes={notes}
+          onCreateNoteForAttach={onCreateNoteForAttach}
+        />
+      </div>,
+    );
+
+    // Open picker imperatively (same path as topbar "附加笔记" button)
+    act(() => {
+      canvasRef.current!.openNotePicker();
+    });
+    expect(screen.getByTestId('whiteboard-notecard-picker')).toBeTruthy();
+    // Already-attached badge is shown for n-existing
+    expect(screen.getByTestId('wb-picker-attached-badge-n-existing').textContent).toContain('已附加');
+
+    // Multi-select n-2 and n-3 via checkboxes -> batch attach 2 cards in grid without overlap
+    fireEvent.click(screen.getByTestId('whiteboard-notecard-check-n-2'));
+    fireEvent.click(screen.getByTestId('whiteboard-notecard-check-n-3'));
+    const batchBtn = screen.getByTestId('whiteboard-notecard-batch-attach');
+    expect(batchBtn.textContent).toContain('批量附加 2 篇笔记');
+    fireEvent.click(batchBtn);
+
+    const afterBatch = canvasRef.current!.getScene().elements.filter((e) => e.type === 'noteCard') as NoteCardElement[];
+    expect(afterBatch).toHaveLength(3);
+    const c2 = afterBatch.find((c) => c.noteId === 'n-2')!;
+    const c3 = afterBatch.find((c) => c.noteId === 'n-3')!;
+    expect(c2.x).not.toBe(c3.x); // laid out side-by-side without overlap
+
+    // Re-open picker, type a fresh title, click "+ 新建「...」并附加到白板"
+    act(() => {
+      canvasRef.current!.openNotePicker();
+    });
+    const searchInput = screen.getByTestId('whiteboard-notecard-search-input');
+    fireEvent.change(searchInput, { target: { value: '全新头脑风暴' } });
+    const createBtn = screen.getByTestId('whiteboard-notecard-create-attach');
+    expect(createBtn.textContent).toContain('新建「全新头脑风暴」并附加到白板');
+    fireEvent.click(createBtn);
+
+    await waitFor(() => {
+      expect(onCreateNoteForAttach).toHaveBeenCalledWith('全新头脑风暴');
+      const cards = canvasRef.current!.getScene().elements.filter((e) => e.type === 'noteCard') as NoteCardElement[];
+      const created = cards.find((c) => c.noteId === 'n-created');
+      expect(created).toBeTruthy();
+      expect(created?.displayMode).toBe('expanded');
+    });
+  });
+
+  it('opens blank-canvas right-click context menu to attach existing or create new note at cursor position', async () => {
+    const canvasRef = createRef<WhiteboardCanvasHandle>();
+    const onCreateNoteForAttach = vi.fn(async (): Promise<WhiteboardNoteItem> => ({
+      id: 'n-ctx-new',
+      title: '右键新建笔记',
+      excerpt: '',
+      folderPath: '',
+      updatedAt: Date.now(),
+    }));
+    const notes: WhiteboardNoteItem[] = [
+      {
+        id: 'n-ctx-existing',
+        title: '待附加文档',
+        excerpt: '摘要',
+        folderPath: '',
+        updatedAt: Date.now(),
+      },
+    ];
+
+    render(
+      <div style={{ width: 960, height: 640 }}>
+        <WhiteboardCanvas
+          ref={canvasRef}
+          whiteboardId="wb-blank-ctx"
+          initialScene={createEmptyScene()}
+          notes={notes}
+          onCreateNoteForAttach={onCreateNoteForAttach}
+        />
+      </div>,
+    );
+
+    const canvas = screen.getByTestId('whiteboard-canvas');
+    mockCanvasRect(canvas);
+
+    // 1) Right-click blank area -> "附加已有笔记到此处…" -> pick note -> inserted at right-click coordinate!
+    fireEvent.contextMenu(canvas, { clientX: 400, clientY: 300 });
+    expect(screen.getByTestId('whiteboard-canvas-context-menu')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('wb-ctx-attach-note'));
+    fireEvent.click(screen.getByTestId('whiteboard-notecard-option-n-ctx-existing'));
+
+    const inserted = canvasRef.current!.getScene().elements[0] as NoteCardElement;
+    expect(inserted.noteId).toBe('n-ctx-existing');
+    expect(inserted.x).toBe(400 - NOTE_CARD_COMPACT_WIDTH / 2);
+    expect(inserted.y).toBe(300 - NOTE_CARD_COMPACT_HEIGHT / 2);
+
+    // 2) Right-click another blank coordinate -> "新建笔记并附加到此处"
+    fireEvent.contextMenu(canvas, { clientX: 700, clientY: 450 });
+    fireEvent.click(screen.getByTestId('wb-ctx-create-note'));
+
+    await waitFor(() => {
+      expect(onCreateNoteForAttach).toHaveBeenCalledTimes(1);
+      const cards = canvasRef.current!.getScene().elements as NoteCardElement[];
+      const created = cards.find((c) => c.noteId === 'n-ctx-new');
+      expect(created).toBeTruthy();
+      expect(created?.displayMode).toBe('expanded');
+      expect(created?.x).toBe(700 - NOTE_CARD_EXPANDED_DEFAULT_WIDTH / 2);
+      expect(created?.y).toBe(450 - NOTE_CARD_EXPANDED_DEFAULT_HEIGHT / 2);
+    });
+  });
+
+  it('toggles NoteCard compact ↔ expanded with size memory, renders live NoteEditor, isolates events/shortcuts, and exports cleanly', async () => {
+    const canvasRef = createRef<WhiteboardCanvasHandle>();
+    const onOpenNote = vi.fn();
+    const onUpdateNoteContent = vi.fn();
+    const fetchNoteDetail = vi.fn(async (noteId: string): Promise<NoteDetail> => ({
+      id: noteId,
+      folder_id: null,
+      database_id: null,
+      title: '深度研究笔记',
+      excerpt: '初始研究段落',
+      plain_text: '初始研究段落',
+      content_json: {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: '初始研究段落' }] }],
+      },
+      cover_blob_hash: '',
+      pinned: false,
+      tags: ['研究', '架构', '重点', '隐藏第四枚'],
+      created_at: 100,
+      updated_at: 200,
+      deleted_at: null,
+    }));
+
+    const noteCard: NoteCardElement = {
+      id: 'nc-live-1',
+      type: 'noteCard',
+      x: 100,
+      y: 100,
+      width: NOTE_CARD_COMPACT_WIDTH,
+      height: NOTE_CARD_COMPACT_HEIGHT,
+      strokeColor: 'ink',
+      fillColor: 'paper',
+      strokeWidth: 1,
+      strokeStyle: 'solid',
+      opacity: 1,
+      noteId: 'note-live',
+      title: '深度研究笔记',
+      folderPath: '研究/专题',
+      excerpt: '初始研究段落',
+      displayMode: 'compact',
+    };
+
+    const noteItem: WhiteboardNoteItem = {
+      id: 'note-live',
+      title: '深度研究笔记',
+      excerpt: '初始研究段落',
+      folderPath: '研究/专题',
+      tags: ['研究', '架构', '重点', '隐藏第四枚'],
+      updatedAt: 200,
+    };
+
+    render(
+      <div style={{ width: 960, height: 640 }}>
+        <WhiteboardCanvas
+          ref={canvasRef}
+          whiteboardId="wb-live-card"
+          initialScene={{ version: 1, viewport: { x: 0, y: 0, zoom: 1 }, elements: [noteCard] }}
+          notes={[noteItem]}
+          onOpenNote={onOpenNote}
+          fetchNoteDetail={fetchNoteDetail}
+          onUpdateNoteContent={onUpdateNoteContent}
+        />
+      </div>,
+    );
+
+    const canvas = screen.getByTestId('whiteboard-canvas');
+    mockCanvasRect(canvas);
+
+    // Compact mode renders at most 3 tag micro-badges + "+1"
+    expect(screen.getByTestId('wb-notecard-tag-研究')).toBeTruthy();
+    expect(screen.getByTestId('wb-notecard-tag-架构')).toBeTruthy();
+    expect(screen.getByTestId('wb-notecard-tag-重点')).toBeTruthy();
+    expect(screen.queryByTestId('wb-notecard-tag-隐藏第四枚')).toBeNull();
+
+    // 1) Click Expand button -> smoothly expands to 420x360 and loads NoteDetail into real NoteEditor
+    fireEvent.click(screen.getByTestId('wb-notecard-toggle-nc-live-1'));
+    expect(fetchNoteDetail).toHaveBeenCalledWith('note-live');
+
+    const expandedCard = canvasRef.current!.getScene().elements[0] as NoteCardElement;
+    expect(expandedCard.displayMode).toBe('expanded');
+    expect(expandedCard.width).toBe(NOTE_CARD_EXPANDED_DEFAULT_WIDTH);
+    expect(expandedCard.height).toBe(NOTE_CARD_EXPANDED_DEFAULT_HEIGHT);
+
+    const editorZone = await screen.findByTestId('wb-notecard-editor-note-live');
+    await waitFor(() => {
+      expect(editorZone.textContent).toContain('初始研究段落');
+    });
+
+    // 2) Event isolation: pointerDown + doubleClick inside expanded editor MUST NOT open full note or drag card
+    fireEvent.pointerDown(editorZone, { button: 0, clientX: 200, clientY: 220, pointerId: 1 });
+    fireEvent.doubleClick(editorZone, { clientX: 200, clientY: 220 });
+    expect(onOpenNote).not.toHaveBeenCalled();
+
+    // PropertyBar appears for selected NoteCard with Compact/Expanded toggle & border accent tones
+    expect(screen.getByTestId('wb-prop-notecard-compact')).toBeTruthy();
+    expect(screen.getByTestId('wb-prop-notecard-expanded')).toBeTruthy();
+    expect(screen.getByTestId('wb-prop-notecard-open')).toBeTruthy();
+
+    // 3) Keyboard isolation: typing 'r', 's', 'Delete' inside ProseMirror editor MUST NOT switch tools or delete card!
+    const pm = editorZone.querySelector('.mote-prosemirror') as HTMLElement;
+    expect(pm).toBeTruthy();
+    act(() => {
+      pm.focus();
+    });
+    fireEvent.keyDown(pm, { key: 'r' });
+    fireEvent.keyDown(pm, { key: 's' });
+    fireEvent.keyDown(pm, { key: 'Delete' });
+    expect(screen.getByTestId('wb-tool-select').getAttribute('data-active')).toBe('true');
+    expect(canvasRef.current!.getScene().elements).toHaveLength(1);
+
+    // 3b) Editing inside the expanded NoteEditor fires onUpdateNoteContent and updates compact preview
+    const pasteEv = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(pasteEv, 'clipboardData', {
+      value: {
+        getData: (type: string) => (type === 'text/plain' ? ' · 卡片内实时补充' : ''),
+        types: ['text/plain'],
+        files: [],
+        items: [],
+      },
+    });
+    act(() => {
+      pm.dispatchEvent(pasteEv);
+    });
+    await waitFor(() => {
+      expect(onUpdateNoteContent).toHaveBeenCalledWith(
+        'note-live',
+        expect.objectContaining({
+          plain_text: expect.stringContaining('卡片内实时补充'),
+        }),
+      );
+    });
+
+    // 4) Wheel isolation: normal wheel over editor does NOT pan/zoom canvas; Cmd+wheel DOES zoom canvas!
+    const vpBefore = canvasRef.current!.getScene().viewport;
+    fireEvent.wheel(editorZone, { deltaY: 120, clientX: 200, clientY: 220 });
+    expect(screen.getByTestId('wb-zoom-percent').textContent).toBe(`${Math.round(vpBefore.zoom * 100)}%`);
+    fireEvent.wheel(editorZone, { deltaY: -120, metaKey: true, clientX: 200, clientY: 220 });
+    expect(screen.getByTestId('wb-zoom-percent').textContent).not.toBe('100%');
+
+    // 5) Export SVG renders expanded noteCard with tags & clipPath cleanly
+    const expandedSvg = sceneToSvgString(canvasRef.current!.getScene(), {
+      theme: 'light',
+      notesById: new Map([['note-live', noteItem]]),
+    });
+    expect(expandedSvg).toContain('clipPath');
+    expect(expandedSvg).toContain('#研究');
+    expect(expandedSvg).toContain('深度研究笔记');
+
+    // 6) Toggle back to compact via PropertyBar -> restores remembered 280x160 size!
+    fireEvent.click(screen.getByTestId('wb-prop-notecard-compact'));
+    const collapsed = canvasRef.current!.getScene().elements[0] as NoteCardElement;
+    expect(collapsed.displayMode).toBe('compact');
+    expect(collapsed.width).toBe(NOTE_CARD_COMPACT_WIDTH);
+    expect(collapsed.height).toBe(NOTE_CARD_COMPACT_HEIGHT);
   });
 });

@@ -10,3 +10,4 @@ export {
   type WhiteboardPropertyBarProps,
 } from './WhiteboardPropertyBar';
 export { NoteCardPickerModal, type NoteCardPickerModalProps } from './NoteCardPickerModal';
+export { WhiteboardNoteCard, type WhiteboardNoteCardProps } from './WhiteboardNoteCard';

@@ -735,4 +735,87 @@ describe('MoteApiClient & Core Helpers', () => {
     await client.deleteWhiteboard('wb-new', true);
     expect(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('?permanent=true'))).toBe(true);
   });
+
+  it('normalizes attached_note_ids on WhiteboardSummary and extracts fallback noteCard IDs from WhiteboardRecord scene_json', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/api/v1/workspace')) {
+        return new Response(
+          JSON.stringify({
+            folders: [],
+            databases: [],
+            property_definitions: [],
+            views: [],
+            notes: [],
+            property_values: [],
+            tags: [],
+            whiteboards: [
+              {
+                id: 'wb-1',
+                folder_id: null,
+                title: '架构图',
+                thumbnail_svg: '',
+                pinned: false,
+                is_embedded: false,
+                element_count: 2,
+                attached_note_ids: ['n-1', 'n-2', 'n-1', ''],
+                created_at: 100,
+                updated_at: 200,
+                deleted_at: null,
+              },
+              {
+                id: 'wb-2',
+                folder_id: null,
+                title: '空板',
+                thumbnail_svg: '',
+                pinned: false,
+                is_embedded: false,
+                element_count: 0,
+                created_at: 100,
+                updated_at: 200,
+                deleted_at: null,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/whiteboards/wb-fallback')) {
+        return new Response(
+          JSON.stringify({
+            id: 'wb-fallback',
+            folder_id: null,
+            title: '旧记录',
+            thumbnail_svg: '',
+            pinned: false,
+            is_embedded: false,
+            element_count: 2,
+            scene_json: {
+              version: 1,
+              viewport: { x: 0, y: 0, zoom: 1 },
+              elements: [
+                { id: 'c1', type: 'noteCard', noteId: 'note-a' },
+                { id: 'c2', type: 'rect' },
+                { id: 'c3', type: 'noteCard', noteId: 'note-b' },
+                { id: 'c4', type: 'noteCard', noteId: 'note-a' },
+              ],
+            },
+            created_at: 100,
+            updated_at: 200,
+            deleted_at: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    const client = new MoteApiClient('http://127.0.0.1:5230');
+    const ws = await client.getWorkspace();
+    expect(ws.whiteboards?.[0]?.attached_note_ids).toEqual(['n-1', 'n-2']);
+    expect(ws.whiteboards?.[1]?.attached_note_ids).toEqual([]);
+
+    const rec = await client.getWhiteboard('wb-fallback');
+    expect(rec.attached_note_ids).toEqual(['note-a', 'note-b']);
+  });
 });

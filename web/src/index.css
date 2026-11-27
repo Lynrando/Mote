@@ -315,3 +315,35 @@ mark.mote-highlight {
   line-height: 1;
   color: var(--text-secondary);
 }
+
+/* Compact live NoteEditor inside expanded whiteboard NoteCard */
+.wb-notecard-editor .mote-prosemirror--compact {
+  min-height: 120px;
+  font-size: 13px;
+  line-height: 1.58;
+}
+
+.wb-notecard-editor .mote-prosemirror h1 {
+  font-size: 17px;
+  margin-top: 14px;
+  margin-bottom: 6px;
+}
+
+.wb-notecard-editor .mote-prosemirror h2 {
+  font-size: 15.5px;
+  margin-top: 12px;
+  margin-bottom: 5px;
+}
+
+.wb-notecard-editor .mote-prosemirror h3 {
+  font-size: 14px;
+  margin-top: 10px;
+  margin-bottom: 4px;
+}
+
+.wb-notecard-editor .mote-prosemirror h4 {
+  font-size: 13.5px;
+  line-height: 1.45;
+  margin-top: 8px;
+  margin-bottom: 3px;
+}

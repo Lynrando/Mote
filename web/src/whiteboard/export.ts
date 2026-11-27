@@ -8,6 +8,7 @@ import {
 import {
   getStickyStyle,
   resolveFillColor,
+  resolveNoteCardAccent,
   resolveStrokeColor,
   type ConnectorElement,
   type WhiteboardElement,
@@ -301,39 +302,103 @@ function renderElementSvg(
       const liveNote = notesById?.get(el.noteId);
       const title = (liveNote?.title || el.title || '无标题').trim();
       const folderPath = (liveNote?.folderPath ?? el.folderPath ?? '').trim();
+      const tags = (liveNote?.tags ?? []).slice(0, 3);
       const excerpt = (liveNote?.excerpt ?? el.excerpt ?? '').trim();
+      const isExpanded = el.displayMode === 'expanded';
       const cardBg = theme === 'dark' ? '#232325' : '#ffffff';
-      const cardBorder = theme === 'dark' ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.12)';
+      const headerBg = theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.018)';
+      const dividerCol = theme === 'dark' ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)';
       const badgeBg = theme === 'dark' ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.05)';
-      const accentColor = theme === 'dark' ? '#5b8ff9' : '#336df4';
-      const titleLines = wrapTextLines(title, Math.max(40, el.width - 42), 14, 2);
-      const excerptLines = excerpt
-        ? wrapTextLines(excerpt, Math.max(40, el.width - 28), 12, 3)
-        : [];
-      const contentStartY = el.y + 18 + titleLines.length * 20 + (folderPath ? 22 : 6);
+      const tagBg = theme === 'dark' ? 'rgba(91,143,249,0.16)' : 'rgba(51,109,244,0.09)';
+      const tagText = theme === 'dark' ? '#93c5fd' : '#2563eb';
+      const noteAccent = resolveNoteCardAccent(el.strokeColor, theme);
+      const safeClipId = `nc-clip-${el.id.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+
+      const titleMaxLines = isExpanded ? 1 : 2;
+      const titleLines = wrapTextLines(title, Math.max(48, el.width - 44), 14, titleMaxLines);
+      const headerBottomY = el.y + 16 + titleLines.length * 20;
+
+      // Render folder & tag chips horizontally within card bounds
+      const metaPills: string[] = [];
+      let metaCursorX = el.x + 14;
+      const metaY = headerBottomY + (isExpanded ? 10 : 2);
+      const maxMetaRight = el.x + el.width - 14;
+      let hasMetaRow = false;
+
+      const estimateBadgeWidth = (text: string) => {
+        let units = 0;
+        for (const ch of Array.from(text)) units += estimateCharUnits(ch);
+        return Math.ceil(units * 10) + 14;
+      };
+
+      if (folderPath) {
+        const label = folderPath.slice(0, 22);
+        const w = Math.min(maxMetaRight - metaCursorX, estimateBadgeWidth(label));
+        if (w >= 26) {
+          hasMetaRow = true;
+          metaPills.push(
+            `<rect x="${metaCursorX.toFixed(1)}" y="${metaY.toFixed(1)}" width="${w.toFixed(1)}" height="17" rx="5" fill="${badgeBg}"/>`,
+            `<text x="${(metaCursorX + 7).toFixed(1)}" y="${(metaY + 12).toFixed(1)}" font-family='${FONT_STACK}' font-size="10" fill="${mutedText}">${escapeXml(label)}</text>`,
+          );
+          metaCursorX += w + 6;
+        }
+      }
+
+      for (const rawTag of tags) {
+        const label = `#${rawTag.slice(0, 14)}`;
+        const w = estimateBadgeWidth(label);
+        if (metaCursorX + w > maxMetaRight) break;
+        hasMetaRow = true;
+        metaPills.push(
+          `<rect x="${metaCursorX.toFixed(1)}" y="${metaY.toFixed(1)}" width="${w.toFixed(1)}" height="17" rx="8.5" fill="${tagBg}"/>`,
+          `<text x="${(metaCursorX + 7).toFixed(1)}" y="${(metaY + 12).toFixed(1)}" font-family='${FONT_STACK}' font-size="10" fill="${tagText}">${escapeXml(label)}</text>`,
+        );
+        metaCursorX += w + 5;
+      }
+
+      const contentStartY = hasMetaRow
+        ? metaY + 25
+        : headerBottomY + (isExpanded ? 12 : 8);
+      const bodyFontSize = isExpanded ? 12.5 : 12;
+      const bodyLineHeight = isExpanded ? 18.5 : 17;
+      const availHeight = el.y + el.height - contentStartY - 12;
+      const maxExcerptLines = Math.max(
+        0,
+        Math.min(isExpanded ? 18 : 6, Math.floor(availHeight / bodyLineHeight)),
+      );
+      const excerptLines =
+        excerpt && maxExcerptLines > 0
+          ? wrapTextLines(excerpt, Math.max(40, el.width - 28), bodyFontSize, maxExcerptLines)
+          : [];
 
       return [
         `<g${opacityAttr}>`,
+        `<defs><clipPath id="${safeClipId}"><rect x="${el.x.toFixed(1)}" y="${el.y.toFixed(1)}" width="${el.width.toFixed(1)}" height="${el.height.toFixed(1)}" rx="12" ry="12"/></clipPath></defs>`,
         `<rect x="${(el.x + 1).toFixed(1)}" y="${(el.y + 3).toFixed(1)}" width="${el.width.toFixed(1)}" height="${el.height.toFixed(1)}" rx="12" ry="12" fill="${theme === 'dark' ? 'rgba(0,0,0,0.34)' : 'rgba(0,0,0,0.05)'}"/>`,
-        `<rect x="${el.x.toFixed(1)}" y="${el.y.toFixed(1)}" width="${el.width.toFixed(1)}" height="${el.height.toFixed(1)}" rx="12" ry="12" fill="${cardBg}" stroke="${cardBorder}" stroke-width="1"/>`,
-        `<rect x="${(el.x + 14).toFixed(1)}" y="${(el.y + 14).toFixed(1)}" width="3" height="14" rx="1.5" fill="${accentColor}"/>`,
+        `<rect x="${el.x.toFixed(1)}" y="${el.y.toFixed(1)}" width="${el.width.toFixed(1)}" height="${el.height.toFixed(1)}" rx="12" ry="12" fill="${cardBg}" stroke="${noteAccent.border}" stroke-width="${noteAccent.isCustom ? '1.5' : '1'}"/>`,
+        `<g clip-path="url(#${safeClipId})">`,
+        isExpanded
+          ? `<rect x="${el.x.toFixed(1)}" y="${el.y.toFixed(1)}" width="${el.width.toFixed(1)}" height="${(headerBottomY - el.y + 4).toFixed(1)}" fill="${headerBg}"/>` +
+            `<line x1="${el.x.toFixed(1)}" y1="${(headerBottomY + 4).toFixed(1)}" x2="${(el.x + el.width).toFixed(1)}" y2="${(headerBottomY + 4).toFixed(1)}" stroke="${dividerCol}" stroke-width="1"/>`
+          : '',
+        `<rect x="${(el.x + 14).toFixed(1)}" y="${(el.y + 14).toFixed(1)}" width="3" height="14" rx="1.5" fill="${noteAccent.accent}"/>`,
         renderMultilineSvgText(titleLines, el.x + 24, el.y + 11, {
           fontSize: 14,
           fill: textColor,
           weight: 600,
           lineHeight: 20,
         }),
-        folderPath
-          ? `<rect x="${(el.x + 14).toFixed(1)}" y="${(el.y + 16 + titleLines.length * 20).toFixed(1)}" width="${Math.min(el.width - 28, folderPath.length * 9 + 14).toFixed(1)}" height="17" rx="5" fill="${badgeBg}"/>` +
-            `<text x="${(el.x + 21).toFixed(1)}" y="${(el.y + 28 + titleLines.length * 20).toFixed(1)}" font-family='${FONT_STACK}' font-size="10" fill="${mutedText}">${escapeXml(folderPath.slice(0, 26))}</text>`
-          : '',
-        excerptLines.length > 0 && contentStartY < el.y + el.height - 14
+        metaPills.join(''),
+        excerptLines.length > 0
           ? renderMultilineSvgText(excerptLines, el.x + 14, contentStartY, {
-              fontSize: 12,
-              fill: mutedText,
-              lineHeight: 17,
+              fontSize: bodyFontSize,
+              fill: isExpanded ? textColor : mutedText,
+              lineHeight: bodyLineHeight,
             })
-          : '',
+          : maxExcerptLines > 0
+            ? `<text x="${(el.x + 14).toFixed(1)}" y="${(contentStartY + 12).toFixed(1)}" font-family='${FONT_STACK}' font-size="11" fill="${mutedText}" opacity="0.65">${isExpanded ? '空白笔记' : '点击展开或双击打开笔记'}</text>`
+            : '',
+        '</g>',
         '</g>',
       ].join('');
     }

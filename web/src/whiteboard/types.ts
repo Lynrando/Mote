@@ -138,12 +138,22 @@ export interface ImageElement extends WhiteboardElementBase {
   naturalHeight?: number;
 }
 
+export type NoteCardDisplayMode = 'compact' | 'expanded';
+
+export const NOTE_CARD_COMPACT_WIDTH = 280;
+export const NOTE_CARD_COMPACT_HEIGHT = 160;
+export const NOTE_CARD_EXPANDED_MIN_WIDTH = 400;
+export const NOTE_CARD_EXPANDED_MIN_HEIGHT = 320;
+export const NOTE_CARD_EXPANDED_DEFAULT_WIDTH = 420;
+export const NOTE_CARD_EXPANDED_DEFAULT_HEIGHT = 360;
+
 export interface NoteCardElement extends WhiteboardElementBase {
   type: 'noteCard';
   noteId: string;
   title: string;
   folderPath?: string;
   excerpt?: string;
+  displayMode?: NoteCardDisplayMode;
 }
 
 export type WhiteboardElement =
@@ -169,7 +179,15 @@ export interface WhiteboardNoteItem {
   title: string;
   excerpt: string;
   folderPath: string;
+  folderId?: string | null;
+  tags?: string[];
   updatedAt: number;
+}
+
+export interface WhiteboardFolderInfo {
+  id: string;
+  name: string;
+  path?: string;
 }
 
 export interface StickyToneStyle {
@@ -312,6 +330,76 @@ export function getStickyStyle(tone: StickyTone, theme: WhiteboardTheme): {
   return theme === 'dark'
     ? { bg: entry.darkBg, border: entry.darkBorder, text: entry.darkText }
     : { bg: entry.lightBg, border: entry.lightBorder, text: entry.lightText };
+}
+
+const NOTE_CARD_BORDER_TONES: Record<
+  string,
+  { lightBorder: string; darkBorder: string; lightAccent: string; darkAccent: string }
+> = {
+  '#64748b': {
+    lightBorder: 'rgba(100, 116, 139, 0.36)',
+    darkBorder: 'rgba(148, 163, 184, 0.36)',
+    lightAccent: '#64748b',
+    darkAccent: '#94a3b8',
+  },
+  '#336df4': {
+    lightBorder: 'rgba(51, 109, 244, 0.36)',
+    darkBorder: 'rgba(96, 150, 251, 0.42)',
+    lightAccent: '#336df4',
+    darkAccent: '#6096fb',
+  },
+  '#10b981': {
+    lightBorder: 'rgba(16, 185, 129, 0.38)',
+    darkBorder: 'rgba(52, 211, 153, 0.40)',
+    lightAccent: '#10b981',
+    darkAccent: '#34d399',
+  },
+  '#d97706': {
+    lightBorder: 'rgba(217, 119, 6, 0.38)',
+    darkBorder: 'rgba(251, 191, 36, 0.40)',
+    lightAccent: '#d97706',
+    darkAccent: '#fbbf24',
+  },
+  '#e11d48': {
+    lightBorder: 'rgba(225, 29, 72, 0.36)',
+    darkBorder: 'rgba(251, 113, 133, 0.40)',
+    lightAccent: '#e11d48',
+    darkAccent: '#fb7185',
+  },
+  '#7c3aed': {
+    lightBorder: 'rgba(124, 58, 237, 0.36)',
+    darkBorder: 'rgba(167, 139, 250, 0.40)',
+    lightAccent: '#7c3aed',
+    darkAccent: '#a78bfa',
+  },
+};
+
+export function resolveNoteCardAccent(
+  strokeColor: string,
+  theme: WhiteboardTheme,
+): { border: string; accent: string; isCustom: boolean } {
+  const c = (strokeColor || 'ink').trim();
+  if (!c || c === 'ink' || c === '#1f2329' || c === '#191919' || c === '#000000') {
+    return {
+      border: theme === 'dark' ? 'rgba(255,255,255,0.13)' : 'rgba(0,0,0,0.11)',
+      accent: theme === 'dark' ? '#5b8ff9' : '#336df4',
+      isCustom: false,
+    };
+  }
+  const preset = NOTE_CARD_BORDER_TONES[c];
+  if (preset) {
+    return {
+      border: theme === 'dark' ? preset.darkBorder : preset.lightBorder,
+      accent: theme === 'dark' ? preset.darkAccent : preset.lightAccent,
+      isCustom: true,
+    };
+  }
+  const resolved = resolveStrokeColor(c, theme);
+  return {
+    border: resolved,
+    accent: resolved,
+    isCustom: true,
+  };
 }
 
 let idCounter = 0;
@@ -524,6 +612,7 @@ function normalizeElement(raw: unknown): WhiteboardElement | null {
         title: typeof rec.title === 'string' ? rec.title : '无标题',
         folderPath: typeof rec.folderPath === 'string' ? rec.folderPath : '',
         excerpt: typeof rec.excerpt === 'string' ? rec.excerpt : '',
+        displayMode: rec.displayMode === 'expanded' ? 'expanded' : 'compact',
       };
   }
 }

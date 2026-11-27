@@ -161,6 +161,7 @@ export interface WhiteboardSummary {
   pinned: boolean;
   is_embedded: boolean;
   element_count: number;
+  attached_note_ids?: string[];
   created_at: number;
   updated_at: number;
   deleted_at: number | null;

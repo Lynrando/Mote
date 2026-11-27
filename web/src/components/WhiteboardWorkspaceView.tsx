@@ -1,8 +1,9 @@
 import {
   ChevronRight,
   Download,
-  FileImage,
   FileCode2,
+  FileImage,
+  FilePlus2,
   PanelLeftOpen,
   Redo2,
   RotateCcw,
@@ -12,7 +13,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PatchWhiteboardInput } from '../api/client';
-import { SYS_DEFAULT_DATABASE_ID, type WhiteboardRecord } from '../core';
+import type { WhiteboardRecord } from '../core';
 import { useMote } from '../hooks/moteContext';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
 import {
@@ -23,12 +24,11 @@ import {
   normalizeScene,
   sceneToThumbnailSvg,
   type WhiteboardCanvasHandle,
-  type WhiteboardNoteItem,
   type WhiteboardScene,
 } from '../whiteboard';
 import type { NavTarget } from './types';
 import { NavHistoryButtons, type NavHistoryButtonsProps } from './ui/NavHistoryButtons';
-import { getNoteDisplayTitle } from './ui/utils';
+import { useWhiteboardNoteBridge } from './useWhiteboardNoteBridge';
 
 const WHITEBOARD_SAVE_DEBOUNCE_MS = 600;
 
@@ -83,30 +83,19 @@ export function WhiteboardWorkspaceView({
   const activeIdRef = useRef(whiteboardId);
   activeIdRef.current = whiteboardId;
 
-  const noteItems = useMemo<WhiteboardNoteItem[]>(() => {
-    return workspace.liveNotes.map((n) => {
-      const effFolder = workspace.folderTree.resolveNoteFolder(n);
-      const folderPath =
-        n.database_id === SYS_DEFAULT_DATABASE_ID
-          ? workspace.defaultDatabase?.name ?? '数据表'
-          : effFolder
-            ? workspace.folderPathById.get(effFolder) ?? ''
-            : '';
-      return {
-        id: n.id,
-        title: getNoteDisplayTitle(n),
-        excerpt: n.excerpt,
-        folderPath,
-        updatedAt: n.updated_at,
-      };
-    });
-  }, [workspace.liveNotes, workspace.folderTree, workspace.folderPathById, workspace.defaultDatabase]);
-
-  const notesById = useMemo(() => {
-    const m = new Map<string, WhiteboardNoteItem>();
-    for (const item of noteItems) m.set(item.id, item);
-    return m;
-  }, [noteItems]);
+  const {
+    noteItems,
+    notesById,
+    folders,
+    folderNotesMap,
+    fetchNoteDetail,
+    onUpdateNoteContent,
+    onCreateNoteForAttach,
+    flushNoteSaves,
+  } = useWhiteboardNoteBridge({
+    workspace,
+    defaultFolderId: record?.folder_id ?? null,
+  });
 
   const flushSave = useCallback(async () => {
     if (saveTimerRef.current !== null) {
@@ -268,7 +257,7 @@ export function WhiteboardWorkspaceView({
   };
 
   const handleDelete = async () => {
-    await flushSave();
+    await Promise.all([flushSave(), flushNoteSaves()]);
     await api.deleteWhiteboard(whiteboardId);
     await refreshWorkspace();
     onBack();
@@ -282,10 +271,10 @@ export function WhiteboardWorkspaceView({
 
   const handleOpenNoteFromCard = useCallback(
     async (targetNoteId: string) => {
-      await flushSave();
+      await Promise.all([flushSave(), flushNoteSaves()]);
       onOpenNote(targetNoteId);
     },
-    [flushSave, onOpenNote],
+    [flushSave, flushNoteSaves, onOpenNote],
   );
 
   const currentTheme =
@@ -359,7 +348,7 @@ export function WhiteboardWorkspaceView({
           <button
             type="button"
             onClick={async () => {
-              await flushSave();
+              await Promise.all([flushSave(), flushNoteSaves()]);
               onNavigate({ kind: 'whiteboards' });
             }}
             className="shrink-0 rounded-[6px] px-1.5 py-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -390,6 +379,19 @@ export function WhiteboardWorkspaceView({
         <div className="mote-no-drag flex shrink-0 items-center gap-1">
           {!isDeleted && (
             <>
+              {/* Prominent Quiet Attach Note Entry */}
+              <button
+                type="button"
+                onClick={() => canvasRef.current?.openNotePicker()}
+                title="附加笔记到白板 (N)"
+                aria-label="附加笔记"
+                data-testid="wb-attach-note-btn"
+                className="mr-1 inline-flex h-7 items-center gap-1.5 rounded-[8px] bg-[var(--bg-subtle)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] mote-frame"
+              >
+                <FilePlus2 className="h-3.5 w-3.5 text-[var(--accent)]" strokeWidth={1.8} />
+                <span>附加笔记</span>
+              </button>
+
               {/* Undo / Redo */}
               <button
                 type="button"
@@ -540,12 +542,18 @@ export function WhiteboardWorkspaceView({
             externalScene={externalScene}
             externalVersion={externalVersion}
             notes={noteItems}
+            folders={folders}
+            folderNotesMap={folderNotesMap}
+            attachedNoteIds={record?.attached_note_ids}
             readOnly={isDeleted}
             onSceneChange={handleSceneChange}
             onHistoryChange={setHistoryStatus}
             onUploadBlob={(file) => api.uploadBlob(file)}
             getBlobUrl={(sha, opts) => api.getBlobUrl(sha, opts)}
             onOpenNote={handleOpenNoteFromCard}
+            fetchNoteDetail={fetchNoteDetail}
+            onUpdateNoteContent={onUpdateNoteContent}
+            onCreateNoteForAttach={onCreateNoteForAttach}
             onNotify={(message, tone) => pushToast({ tone: tone ?? 'info', title: message })}
           />
         )}

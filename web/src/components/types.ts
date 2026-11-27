@@ -18,8 +18,7 @@ export interface InstantiateTemplateOptions {
   extraProperties?: Record<string, TemplatePropertyDraft>;
 }
 
-export const DRAG_MIME_NOTE = 'application/x-mote-note-id';
-export const DRAG_MIME_FOLDER = 'application/x-mote-folder-id';
+export { DRAG_MIME_FOLDER, DRAG_MIME_NOTE } from '../core/dragMime';
 
 export function navTargetEquals(a: NavTarget, b: NavTarget): boolean {
   if (a.kind !== b.kind) return false;
