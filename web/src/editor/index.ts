@@ -3,7 +3,11 @@ export { NoteEditor } from './NoteEditor';
 export { docToMarkdown } from './markdown';
 export { extractEditorProjection } from './projection';
 export { buildSlashMenuItems, filterSlashMenuItems } from './extensions/slashCommand';
-export { CODE_LANGUAGES, normalizeCodeLanguage } from './extensions/codeBlock';
+export {
+  CODE_LANGUAGES,
+  isMermaidSvgSupported,
+  normalizeCodeLanguage,
+} from './extensions/codeBlock';
 export {
   BlockMath,
   InlineMath,

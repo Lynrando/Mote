@@ -61,6 +61,7 @@ export function normalizeCodeLanguage(raw: unknown): string {
 type MermaidViewMode = 'preview' | 'split' | 'code';
 
 let mermaidRenderCounter = 0;
+let mermaidRenderQueue: Promise<unknown> = Promise.resolve();
 
 function detectDarkTheme(): boolean {
   if (typeof document === 'undefined') return false;
@@ -72,13 +73,34 @@ function detectDarkTheme(): boolean {
   );
 }
 
-function isJsdomEnvironment(): boolean {
-  if (typeof navigator === 'undefined') return true;
-  if (/jsdom/i.test(navigator.userAgent)) return true;
-  if (typeof SVGElement === 'undefined') return true;
-  // jsdom lacks SVG getBBox layout engine required by mermaid
-  const proto = SVGElement.prototype as unknown as { getBBox?: unknown };
-  return typeof proto.getBBox !== 'function';
+/**
+ * Per W3C SVG 2, real browsers expose `getBBox` on `SVGGraphicsElement.prototype`
+ * (and `SVGSVGElement.prototype`), NOT `SVGElement.prototype`.
+ */
+export function isMermaidSvgSupported(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  if (/jsdom/i.test(navigator.userAgent ?? '')) return false;
+  if (
+    typeof SVGGraphicsElement !== 'undefined' &&
+    typeof SVGGraphicsElement.prototype?.getBBox === 'function'
+  ) {
+    return true;
+  }
+  if (
+    typeof SVGSVGElement !== 'undefined' &&
+    typeof SVGSVGElement.prototype?.getBBox === 'function'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function enqueueMermaidRender<T>(task: () => Promise<T>): Promise<T> {
+  const next = mermaidRenderQueue.then(task, task);
+  mermaidRenderQueue = next.catch(() => {
+    // Keep queue alive after a syntax error
+  });
+  return next;
 }
 
 function cleanupMermaidTempDom(renderId: string): void {
@@ -114,7 +136,7 @@ function useMermaidDiagram(source: string, enabled: boolean, isDark: boolean): M
       return;
     }
 
-    if (isJsdomEnvironment()) {
+    if (!isMermaidSvgSupported()) {
       setState({ svg: '', error: null, unsupported: true, loading: false });
       return;
     }
@@ -123,7 +145,8 @@ function useMermaidDiagram(source: string, enabled: boolean, isDark: boolean): M
     setState((prev) => ({ ...prev, loading: true, unsupported: false }));
 
     const timer = setTimeout(() => {
-      void (async () => {
+      void enqueueMermaidRender(async () => {
+        if (cancelled) return;
         const renderId = `mote-mmd-${++mermaidRenderCounter}`;
         try {
           const mod = await import('mermaid');
@@ -151,7 +174,7 @@ function useMermaidDiagram(source: string, enabled: boolean, isDark: boolean): M
         } finally {
           cleanupMermaidTempDom(renderId);
         }
-      })();
+      });
     }, 160);
 
     return () => {
