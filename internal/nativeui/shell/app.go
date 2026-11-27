@@ -67,8 +67,11 @@ type App struct {
 	noteLastSavedJSON  json.RawMessage
 	notePendingTitle   string
 	notePendingJSON    json.RawMessage
+	noteSavingTitle    string
+	noteSavingJSON     json.RawMessage
 	noteDirty          bool
 	noteSaving         bool
+	noteSavingCount    int
 	noteSaveTimer      *time.Timer
 	noteExtVer         uint64
 	noteScrollHeading  string
@@ -429,13 +432,50 @@ func (a *App) drainToasts(c *ui.Context) {
 	}
 }
 
+func normalizedNoteJSON(raw json.RawMessage) []byte {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		trimmed = tiptap.EmptyDocBytes()
+	}
+	if norm, err := tiptap.NormalizeDocJSON(trimmed); err == nil && len(norm) > 0 {
+		return bytes.TrimSpace(norm)
+	}
+	return trimmed
+}
+
+func sameNoteContent(detail *noteops.NoteDetail, title string, rawJSON json.RawMessage) bool {
+	if detail == nil {
+		return false
+	}
+	if strings.TrimSpace(detail.Title) != strings.TrimSpace(title) {
+		return false
+	}
+	detailTrim := bytes.TrimSpace(detail.ContentJSON)
+	if len(detailTrim) == 0 {
+		detailTrim = tiptap.EmptyDocBytes()
+	}
+	rawTrim := bytes.TrimSpace(rawJSON)
+	if len(rawTrim) == 0 {
+		rawTrim = tiptap.EmptyDocBytes()
+	}
+	if bytes.Equal(detailTrim, rawTrim) {
+		return true
+	}
+	return bytes.Equal(normalizedNoteJSON(detailTrim), normalizedNoteJSON(rawTrim))
+}
+
 func (a *App) onWorkspaceChangeEvent(ev model.ChangeEvent) {
 	if ev.Entity == "note" {
 		a.mu.Lock()
 		activeID := a.activeNoteID
 		dirty := a.noteDirty
+		saving := a.noteSaving || a.noteSavingCount > 0
 		lastSavedJSON := append(json.RawMessage(nil), a.noteLastSavedJSON...)
 		lastSavedTitle := a.noteLastSavedTitle
+		pendingJSON := append(json.RawMessage(nil), a.notePendingJSON...)
+		pendingTitle := a.notePendingTitle
+		savingJSON := append(json.RawMessage(nil), a.noteSavingJSON...)
+		savingTitle := a.noteSavingTitle
 		closed := a.closed
 		a.mu.Unlock()
 
@@ -446,15 +486,32 @@ func (a *App) onWorkspaceChangeEvent(ev model.ChangeEvent) {
 		if ops == nil {
 			return
 		}
-		// Refresh backlinks whenever any note changes, and refresh active note content on external edits.
-		if ev.ID == activeID && ev.Action == "upsert" && !dirty {
+		// Refresh backlinks whenever any note changes, and refresh active note content only on true external edits.
+		// Never reload while a local save is pending or in flight, or when the fetched content matches our own
+		// saved / pending / saving snapshot (prevents autosave self-trigger from resetting editor state).
+		if ev.ID == activeID && ev.Action == "upsert" && !dirty && !saving {
 			detail, err := ops.GetNote(context.Background(), activeID)
 			if err == nil && detail != nil {
-				if detail.Title != lastSavedTitle || !bytes.Equal(bytes.TrimSpace(detail.ContentJSON), bytes.TrimSpace(lastSavedJSON)) {
+				matchesLocal := sameNoteContent(detail, lastSavedTitle, lastSavedJSON) ||
+					sameNoteContent(detail, pendingTitle, pendingJSON) ||
+					(len(savingJSON) > 0 && sameNoteContent(detail, savingTitle, savingJSON))
+				if !matchesLocal {
 					a.mu.Lock()
-					a.extReloadNote = detail
+					stillExternal := !a.closed &&
+						a.activeNoteID == activeID &&
+						!a.noteDirty &&
+						!a.noteSaving &&
+						a.noteSavingCount == 0 &&
+						!sameNoteContent(detail, a.noteLastSavedTitle, a.noteLastSavedJSON) &&
+						!sameNoteContent(detail, a.notePendingTitle, a.notePendingJSON) &&
+						!(len(a.noteSavingJSON) > 0 && sameNoteContent(detail, a.noteSavingTitle, a.noteSavingJSON))
+					if stillExternal {
+						a.extReloadNote = detail
+					}
 					a.mu.Unlock()
-					a.st.Invalidate()
+					if stillExternal {
+						a.st.Invalidate()
+					}
 				}
 			}
 		} else if ev.ID != activeID {
@@ -493,14 +550,25 @@ func (a *App) applyPendingExternalNoteReload() {
 	a.mu.Lock()
 	incoming := a.extReloadNote
 	a.extReloadNote = nil
-	if incoming == nil || incoming.ID != a.activeNoteID {
+	if incoming == nil || incoming.ID != a.activeNoteID || a.noteDirty || a.noteSaving || a.noteSavingCount > 0 {
 		a.mu.Unlock()
 		return
+	}
+	if sameNoteContent(incoming, a.noteLastSavedTitle, a.noteLastSavedJSON) ||
+		sameNoteContent(incoming, a.notePendingTitle, a.notePendingJSON) {
+		a.mu.Unlock()
+		return
+	}
+	rawJSON := incoming.ContentJSON
+	if len(bytes.TrimSpace(rawJSON)) == 0 {
+		rawJSON = tiptap.EmptyDocBytes()
 	}
 	a.activeNote = incoming
 	a.noteTitle = incoming.Title
 	a.noteLastSavedTitle = incoming.Title
-	a.noteLastSavedJSON = append(json.RawMessage(nil), incoming.ContentJSON...)
+	a.noteLastSavedJSON = append(json.RawMessage(nil), rawJSON...)
+	a.notePendingTitle = incoming.Title
+	a.notePendingJSON = append(json.RawMessage(nil), rawJSON...)
 	a.noteBacklinks = append([]noteops.BacklinkItem{}, incoming.Backlinks...)
 	a.noteBacklinksID = incoming.ID
 	a.mu.Unlock()
