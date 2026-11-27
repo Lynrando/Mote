@@ -2945,9 +2945,11 @@
  * Multi-Column Layout (2–4 Columns, Drag Resize Dividers & Hover Micro-Bar)
  * ============================================================================ */
 
-.mote-column-list {
+.mote-column-list,
+.mote-prosemirror > .mote-column-list,
+[data-typography="craft"] .mote-prosemirror > .mote-column-list {
   position: relative;
-  margin: 1em 0;
+  margin: 30px 0 1em;
   border-radius: 10px;
 }
 
@@ -2961,7 +2963,7 @@
 
 .mote-column-toolbar {
   position: absolute;
-  top: -14px;
+  bottom: calc(100% + 4px);
   right: 4px;
   z-index: 24;
   display: inline-flex;
@@ -2978,6 +2980,16 @@
   pointer-events: none;
   transform: translateY(2px);
   transition: opacity 140ms ease, transform 140ms ease;
+}
+
+/* Transparent hover bridge so moving pointer from column up to toolbar never drops :hover */
+.mote-column-toolbar::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  height: 10px;
 }
 
 .mote-column-list:hover > .mote-column-toolbar,
