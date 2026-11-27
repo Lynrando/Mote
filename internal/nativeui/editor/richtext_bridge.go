@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/richtext"
@@ -20,6 +19,7 @@ const (
 	inlineMathScheme = "mote-inlinemath:"
 	noteLinkTagRes   = "nl:res:"
 	noteLinkTagUnres = "nl:unres:"
+	inlineMathTag    = "im:"
 )
 
 // inlineRegistry preserves rich metadata (noteLink attrs, inlineMath latex, extra mark attrs,
@@ -120,6 +120,7 @@ func InlinesToRichText(inlines []InlineNode, p theme.Palette, reg *inlineRegistr
 			runs = append(runs, richtext.Run{
 				Text: string(richtext.ObjectReplacement),
 				Attributes: richtext.Attributes{
+					Tag:        inlineMathTag + key,
 					Link:       inlineMathScheme + key,
 					Attachment: att,
 				},
@@ -152,24 +153,47 @@ func InlinesToRichText(inlines []InlineNode, p theme.Palette, reg *inlineRegistr
 	return richtext.TextOf(richtext.Paragraph{Runs: runs})
 }
 
-func makeInlineMathAttachment(key, latex string, p theme.Palette) *richtext.Attachment {
-	label := latex
-	if label == "" {
-		label = "f(x)"
+var inlineMathPrettyReplacer = strings.NewReplacer(
+	`\alpha`, "α", `\beta`, "β", `\gamma`, "γ", `\delta`, "δ",
+	`\epsilon`, "ε", `\theta`, "θ", `\lambda`, "λ", `\mu`, "μ",
+	`\pi`, "π", `\sigma`, "σ", `\phi`, "φ", `\omega`, "ω",
+	`\Delta`, "Δ", `\Sigma`, "Σ", `\Omega`, "Ω",
+	`\infty`, "∞", `\pm`, "±", `\times`, "×", `\div`, "÷",
+	`\cdot`, "·", `\leq`, "≤", `\geq`, "≥", `\neq`, "≠",
+	`\approx`, "≈", `\to`, "→", `\rightarrow`, "→", `\leftarrow`, "←",
+	`\sum`, "∑", `\int`, "∫", `\sqrt`, "√",
+	`^0`, "⁰", `^1`, "¹", `^2`, "²", `^3`, "³", `^4`, "⁴",
+	`^5`, "⁵", `^6`, "⁶", `^7`, "⁷", `^8`, "⁸", `^9`, "⁹",
+	`^n`, "ⁿ", `^i`, "ⁱ",
+	`_0`, "₀", `_1`, "₁", `_2`, "₂", `_3`, "₃", `_i`, "ᵢ", `_n`, "ₙ",
+)
+
+func formatInlineMathDisplay(latex string) string {
+	s := strings.TrimSpace(latex)
+	if s == "" {
+		return "f(x)"
 	}
-	// Estimate chip width cleanly (characters * 7.4 + padding).
-	runeLen := utf8.RuneCountInString(label)
-	w := float32(max(36, min(260, runeLen*8+18)))
-	h := float32(22)
+	return inlineMathPrettyReplacer.Replace(s)
+}
+
+func makeInlineMathAttachment(key, latex string, p theme.Palette) *richtext.Attachment {
+	displayText := formatInlineMathDisplay(latex)
+	font := ui.Font{Size: 13.5, Italic: true}
+	tl := ui.ShapeText(displayText, font, 0)
+	tw, th := tl.Size()
+	w := max(float32(28), min(float32(320), tw+14))
+	h := max(float32(20), th+4)
 	return &richtext.Attachment{
 		Width:  w,
 		Height: h,
-		Name:   "$" + label + "$",
+		Name:   "$" + strings.TrimSpace(latex) + "$",
 		Data:   key,
 		Draw: func(pt *ui.Painter, r ui.Rect) {
-			pt.Fill(r, p.BgInlineCode, 5)
-			pt.Stroke(r, p.BorderCode, 5, 0.5)
-			pt.Text(r.X+7, r.Y+3, label, 12.5, p.Text)
+			pt.Fill(r, p.BgInlineCode, 4)
+			pt.Stroke(r, p.BorderCode, 4, 0.5)
+			dx := r.X + max(float32(4), (r.W-tw)/2)
+			dy := r.Y + max(float32(1), (r.H-th)/2)
+			pt.TextLayout(tl, dx, dy, p.Text)
 		},
 	}
 }
@@ -454,11 +478,15 @@ func noteLinkDisplayLabel(attrs map[string]any) string {
 	return label
 }
 
-// StyleNoteLinkSpan styles a richtext Tag span for [[wikilink]] / @mention pills:
-// resolved links render as a solid quiet blue-gray pill; unresolved links render as a subtle
-// pill with a dotted underline.
+// StyleNoteLinkSpan styles a richtext Tag span for [[wikilink]] / @mention pills and
+// suppresses link underlines on inlineMath attachments.
 func StyleNoteLinkSpan(tag string, s *ui.Span, p theme.Palette) {
 	switch {
+	case strings.HasPrefix(tag, inlineMathTag):
+		s.Underline = false
+		s.DottedUnderline = false
+		s.Color = p.Text
+		s.Background = ui.Transparent
 	case strings.HasPrefix(tag, noteLinkTagRes):
 		s.Underline = false
 		s.Color = p.Link

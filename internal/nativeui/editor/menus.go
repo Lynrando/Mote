@@ -756,8 +756,9 @@ func (e *BlockEditor) renderNoteLinkMenuOverlay(c *ui.Context, props contracts.B
 						for idx, h := range headings {
 							selected := idx == e.linkMenu.selectedIdx
 							row := ui.ButtonBase(c).
+								WidthPercent(100).
 								Padding(6, 8).Radius(6).Gap(6).
-								AlignItems(ui.Center).Cursor(ui.CursorPointer)
+								Justify(ui.Start).AlignItems(ui.Center).Cursor(ui.CursorPointer)
 							if selected {
 								row.Background(p.PrimarySoft)
 							} else if row.Hovered() {
@@ -794,8 +795,9 @@ func (e *BlockEditor) renderNoteLinkMenuOverlay(c *ui.Context, props contracts.B
 					for idx, n := range notes {
 						selected := idx == e.linkMenu.selectedIdx
 						row := ui.ButtonBase(c).
+							WidthPercent(100).
 							Padding(6, 8).Radius(6).Gap(8).
-							AlignItems(ui.Center).Cursor(ui.CursorPointer)
+							Justify(ui.Start).AlignItems(ui.Center).Cursor(ui.CursorPointer)
 						if selected {
 							row.Background(p.PrimarySoft)
 						} else if row.Hovered() {
@@ -823,8 +825,9 @@ func (e *BlockEditor) renderNoteLinkMenuOverlay(c *ui.Context, props contracts.B
 					if q := strings.TrimSpace(e.linkMenu.notePart); q != "" && e.deps.OnCreateAndLink != nil {
 						createIdx := len(notes)
 						row := ui.ButtonBase(c).
+							WidthPercent(100).
 							Padding(6, 8).Radius(6).Gap(6).
-							AlignItems(ui.Center).Cursor(ui.CursorPointer)
+							Justify(ui.Start).AlignItems(ui.Center).Cursor(ui.CursorPointer)
 						if e.linkMenu.selectedIdx == createIdx {
 							row.Background(p.PrimarySoft)
 						} else if row.Hovered() {
