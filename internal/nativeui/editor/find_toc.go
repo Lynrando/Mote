@@ -541,92 +541,125 @@ func (e *BlockEditor) closeFindReplace() {
 	}
 }
 
-// --- 2. Right-Edge Minimal Tick-Mark FloatingToc ---
+// --- 2. Left-Edge Minimal ≡ Outline Trigger & Floating Outline Popover ---
 
 func (e *BlockEditor) renderFloatingToc(c *ui.Context, props contracts.BlockEditorProps, p theme.Palette) {
 	if !props.ShowTOC || props.Compact {
 		return
 	}
 	refs := ExtractHeadingRefs(e.doc)
-	if len(refs) < 2 {
+	if len(refs) == 0 {
 		return
 	}
 
-	tocRoot := ui.Box(c).
+	tocRoot := ui.Row(c).Key("editor-toc-root").
 		Absolute().
-		Right(12).
-		Top(56).
+		Left(12).
+		Top(26).
+		AlignItems(ui.Start).
+		Gap(6).
 		ZIndex(20)
-	expanded := tocRoot.Hovered() || e.tocHoverSticky
+	expanded := e.tocOpen || tocRoot.Hovered() || e.tocHoverSticky
 
 	tocRoot.Children(func() {
+		// Minimal left-edge ≡ outline icon trigger (zero paper width taken).
+		trig := ui.ButtonBase(c.Key("editor-toc-trigger")).
+			Label("文档大纲").
+			Size(28, 28).
+			Radius(6).
+			Justify(ui.Center).
+			AlignItems(ui.Center).
+			Cursor(ui.CursorPointer).
+			KeepFocus()
+		if e.tocOpen || trig.Hovered() {
+			trig.Background(p.BgHover)
+		}
+		trigCol := p.TextTertiary
+		if expanded || trig.Hovered() {
+			trigCol = p.Text
+		}
+		trig.Children(func() {
+			ui.Icon(c, lucide.AlignLeft()).Size(15, 15).TextColor(trigCol)
+		})
+		if trig.Clicked() {
+			e.tocOpen = !e.tocOpen
+		}
+
 		if !expanded {
-			// Resting state: ultra-faint horizontal tick marks along the right margin.
-			ticks := ui.Column(c).AlignItems(ui.End).Gap(6).Padding(8, 6).Cursor(ui.CursorPointer)
-			ticks.Children(func() {
-				for _, ref := range refs {
-					w := float32(18)
-					switch ref.Item.Level {
-					case 2:
-						w = 14
-					case 3:
-						w = 10
-					case 4:
-						w = 7
-					}
-					tickCol := p.TextFaint
-					if e.activeHeadingBlockID == ref.BlockID || e.pulseBlockID == ref.BlockID {
-						tickCol = p.Primary
-					}
-					ui.Box(c).Width(w).Height(2).Radius(1).Background(tickCol)
-				}
-			})
 			return
 		}
 
-		// Expanded state: Quiet floating outline card
-		card := ui.Column(c).
-			Width(220).
+		// Expanded state: Quiet.md floating outline card anchored cleanly beside ≡.
+		card := ui.Column(c).Key("editor-toc-card").
+			Width(228).
 			MaxHeight(360).
 			Background(p.BgElevated).
-			Border(0.5, p.Border).
-			Radius(10).
+			Radius(theme.RadiusCard).
 			Padding(8).
-			Gap(2).
-			Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.12))
+			Gap(3).
+			KeepFocus()
+		p.ApplyHairlineRing(card)
+		p.ApplyFloatingShadow(card)
 		card.Children(func() {
-			ui.Text(c, "目录大纲").FontSize(10.5).FontWeight(600).TextColor(p.TextTertiary).Padding(2, 8, 4, 8)
+			hdr := ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(2, 8, 4, 8)
+			hdr.Children(func() {
+				ui.Text(c, "目录大纲").FontSize(11).FontWeight(600).TextColor(p.TextTertiary).Grow(1).SingleLine()
+				if e.tocOpen {
+					closeBtn := ui.ButtonBase(c.Key("editor-toc-close")).
+						Label("关闭大纲").
+						Size(20, 20).
+						Radius(4).
+						Justify(ui.Center).
+						AlignItems(ui.Center).
+						Cursor(ui.CursorPointer).
+						KeepFocus()
+					if closeBtn.Hovered() {
+						closeBtn.Background(p.BgHover)
+					}
+					closeBtn.Children(func() {
+						ui.Icon(c, lucide.X()).Size(12, 12).TextColor(p.TextTertiary)
+					})
+					if closeBtn.Clicked() {
+						e.tocOpen = false
+					}
+				}
+			})
+
 			sc := ui.Scroll(c).MaxHeight(316)
 			sc.Children(func() {
 				list := ui.Column(c).Gap(1)
 				list.Children(func() {
-					for _, ref := range refs {
+					for idx, ref := range refs {
 						indent := float32(max(0, ref.Item.Level-1) * 10)
 						active := e.activeHeadingBlockID == ref.BlockID
-						btn := ui.ButtonBase(c).
+						btn := ui.ButtonBase(c.Key("toc-item-" + itoa(idx) + "-" + ref.BlockID)).
 							WidthPercent(100).
-							Padding(4, 8).PaddingStart(8 + indent).
-							Radius(5).Gap(4).
+							Padding(5, 8).PaddingStart(8 + indent).
+							Radius(6).Gap(4).
 							Justify(ui.Start).
 							AlignItems(ui.Center).
-							Cursor(ui.CursorPointer)
+							Cursor(ui.CursorPointer).
+							KeepFocus()
 						if active {
-							btn.Background(p.PrimarySoft)
+							btn.Background(p.BgHover)
 						} else if btn.Hovered() {
 							btn.Background(p.BgHover)
 						}
 						btn.Children(func() {
 							fg := p.TextSecondary
+							weight := 400
 							if active {
-								fg = p.Primary
+								fg = p.Link
+								weight = 500
 							}
 							if ref.Item.Kind == "toggleHeading" {
 								ui.Text(c, "▸").FontSize(10).TextColor(p.TextTertiary)
 							}
-							ui.Text(c, ref.Item.Text).FontSize(12).TextColor(fg).SingleLine()
+							ui.Text(c, ref.Item.Text).FontSize(12).FontWeight(weight).TextColor(fg).SingleLine()
 						})
 						if btn.Clicked() {
 							target := ref
+							e.tocOpen = false
 							e.scrollToHeadingRef(target, props)
 						}
 					}

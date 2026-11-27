@@ -220,8 +220,8 @@ func TestUnifiedDocsCreateMoveCmdKTrashAndEmbeddedCompatibility(t *testing.T) {
 	// 5. Embedded /whiteboard block inside note continues working without regression.
 	fx.app.NavigateTo(state.NavTarget{Kind: state.NavNote, ID: fx.richNoteID})
 	tt.Frame()
-	if !tt.HasText("所在白板 (1)") {
-		t.Fatal("expected note backlinks section to preserve '所在白板 (1)'")
+	if !tt.HasText("反向引用 (2)") || !tt.HasText("系统全景白板") {
+		t.Fatal("expected note references card to include attached whiteboard '系统全景白板' inside '反向引用 (2)'")
 	}
 	fx.app.openWhiteboardModal(fx.embeddedWBID)
 	tt.Frame()
