@@ -754,7 +754,9 @@ func (cv *Canvas) renderInlineTextEditor(c *ui.Context, pal theme.Palette) {
 	case ElementArrow, ElementLine:
 		byID := indexElements(cv.scene.Elements)
 		start, end := ResolveConnectorEndpoints(el, byID)
-		mid := WorldToScreen(ConnectorMidpoint(start, end, el.Routing), vp)
+		lw := math.Max(36, MeasureApproxTextWidth(strings.TrimSpace(el.Label), 11.5)+16)
+		lc := ConnectorLabelPosition(start, end, el.Routing, lw, 24, el.StartArrowhead == ArrowheadArrow, el.EndArrowhead == ArrowheadArrow)
+		mid := WorldToScreen(lc, vp)
 		w := 160.0
 		h := 34.0
 		box = RectBounds{X: mid.X - w/2, Y: mid.Y - h/2, Width: w, Height: h}
@@ -2448,14 +2450,27 @@ func drawConnectorGPU(
 	}
 
 	if strings.TrimSpace(label) != "" {
-		mid := ConnectorMidpoint(start, end, routing)
 		txt := strings.TrimSpace(label)
-		tw := float32(math.Max(36, float64(len([]rune(txt)))*9.2+16))
-		th := float32(24)
-		pill := ui.Rect{X: float32(mid.X) - tw/2, Y: float32(mid.Y) - th/2, W: tw, H: th}
+		const labelFontSize = float32(11.5)
+		textW, textH := p.MeasureText(0, ui.Span{Text: txt, Size: labelFontSize})
+		if textW <= 0 {
+			textW = float32(MeasureApproxTextWidth(txt, float64(labelFontSize)))
+		}
+		if textH <= 0 {
+			textH = labelFontSize * 1.25
+		}
+		tw := max(36, textW+16)
+		th := max(22, textH+8)
+		center := ConnectorLabelPosition(
+			start, end, routing,
+			float64(tw), float64(th),
+			startHead == ArrowheadArrow,
+			endHead == ArrowheadArrow,
+		)
+		pill := ui.Rect{X: float32(center.X) - tw/2, Y: float32(center.Y) - th/2, W: tw, H: th}
 		p.Fill(pill, ApplyOpacity(pal.BgPaper, op), 6)
 		p.Stroke(pill, ApplyOpacity(pal.BorderStrong, op), 6, 0.75)
-		p.Text(pill.X+8, pill.Y+4.5, txt, 12, ApplyOpacity(pal.Text, op))
+		p.Text(pill.X+(pill.W-textW)/2, pill.Y+(pill.H-textH)/2, txt, labelFontSize, ApplyOpacity(pal.Text, op))
 	}
 }
 
@@ -2576,9 +2591,9 @@ func drawCenteredTextGPU(p *ui.Painter, text string, rect ui.Rect, fontSize floa
 	totalH := float32(len(lines)) * lineH
 	startY := rect.Y + (rect.H-totalH)/2
 	for i, ln := range lines {
-		estW := float32(0)
-		for _, r := range ln {
-			estW += float32(approxRuneWidth(r, fontSize))
+		estW, _ := p.MeasureText(0, ui.Span{Text: ln, Size: float32(fontSize)})
+		if estW <= 0 {
+			estW = float32(MeasureApproxTextWidth(ln, fontSize))
 		}
 		x := rect.X + max(6, (rect.W-estW)/2)
 		y := startY + float32(i)*lineH
