@@ -28,12 +28,25 @@ vi.mock('mermaid', () => ({
   },
 }));
 import { buildSlashMenuItems, filterSlashMenuItems } from './extensions/slashCommand';
+import {
+  NoteLink,
+  NoteLinkMentionPluginKey,
+  NoteLinkWikiPluginKey,
+  buildNoteLinkMenuEntries,
+  filterLinkableNotes,
+  parseWikiLinkRaw,
+  resolveLinkableNote,
+} from './extensions/noteLink';
 import { createToggleExtensions } from './extensions/toggleHeading';
+import { NoteLinkMenu, type NoteLinkMenuHandle } from './components/NoteLinkMenu';
 import { docToMarkdown } from './markdown';
+import { extractEditorProjection } from './projection';
 import {
   HIGHLIGHT_SWATCHES,
   TEXT_COLOR_SWATCHES,
   type EditorContentChange,
+  type LinkableNoteItem,
+  type NoteLinkTarget,
   type UploadedBlobInfo,
 } from './types';
 
@@ -1201,5 +1214,635 @@ describe('NoteEditor (Native Tiptap ProseMirror JSON)', () => {
       expect(container.querySelector('[data-type="blockMath"]')).not.toBeNull();
       expect(screen.getByLabelText('块级公式 LaTeX 源码')).toBeTruthy();
     });
+  });
+
+  it('parses & resolves [[...]] InputRule with same-folder priority, folder/title, case-insensitivity, and #heading anchors', () => {
+    const typeChar = (ed: Editor, ch: string) => {
+      const { from, to } = ed.state.selection;
+      let handled = false;
+      ed.view.someProp('handleTextInput', (fn) => {
+        if (fn(ed.view, from, to, ch, () => ed.state.tr.insertText(ch, from, to))) {
+          handled = true;
+          return true;
+        }
+        return false;
+      });
+      if (!handled) {
+        ed.view.dispatch(ed.state.tr.insertText(ch, from, to));
+      }
+    };
+
+    const notes: LinkableNoteItem[] = [
+      {
+        id: 'note-other-newer',
+        title: 'Design Spec',
+        excerpt: '其他目录更新较新的版本',
+        folderId: 'folder-product',
+        folderPath: '产品',
+        updatedAt: 5000,
+      },
+      {
+        id: 'note-same-folder',
+        title: 'Design Spec',
+        excerpt: '当前研发目录版本',
+        folderId: 'folder-eng',
+        folderPath: '研发',
+        updatedAt: 2000,
+      },
+      {
+        id: 'note-arch',
+        title: '架构总览',
+        excerpt: '系统核心存储与同步设计',
+        folderId: 'folder-eng',
+        folderPath: '研发/后端',
+        updatedAt: 3000,
+      },
+    ];
+
+    // Pure parser & resolver checks
+    const parsed = parseWikiLinkRaw('研发/后端/架构总览#存储层');
+    expect(parsed).toEqual({
+      notePath: '研发/后端/架构总览',
+      folderHint: '研发/后端',
+      title: '架构总览',
+      heading: '存储层',
+      alias: '',
+    });
+    expect(resolveLinkableNote(parsed!, notes, 'folder-product')?.id).toBe('note-arch');
+
+    const ed = new Editor({
+      extensions: [
+        StarterKit,
+        NoteLink.configure({
+          getNoteId: () => 'note-current',
+          getLinkableNotes: () => notes,
+          getCurrentFolderId: () => 'folder-eng',
+          getOnOpenNoteLink: () => undefined,
+          getOnCreateAndLinkNote: () => undefined,
+        }),
+      ],
+      content: { type: 'doc', content: [{ type: 'paragraph' }] },
+    });
+
+    try {
+      // 1) Case-insensitive [[design spec]] prefers same-folder note despite older updatedAt
+      for (const ch of '参考 [[design spec]]') typeChar(ed, ch);
+      const nodes1 = (ed.getJSON().content?.[0]?.content ?? []) as JSONContent[];
+      const link1 = nodes1.find((n) => n.type === 'noteLink');
+      expect(link1?.attrs).toEqual({
+        targetId: 'note-same-folder',
+        label: 'Design Spec',
+        heading: '',
+        trigger: 'wikilink',
+      });
+
+      // 2) Folder-qualified [[产品/design spec#目标]] selects other folder explicitly + keeps heading
+      ed.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }] });
+      ed.commands.focus('end');
+      for (const ch of '查看 [[产品/design spec#目标]]') typeChar(ed, ch);
+      const nodes2 = (ed.getJSON().content?.[0]?.content ?? []) as JSONContent[];
+      const link2 = nodes2.find((n) => n.type === 'noteLink');
+      expect(link2?.attrs).toEqual({
+        targetId: 'note-other-newer',
+        label: 'Design Spec',
+        heading: '目标',
+        trigger: 'wikilink',
+      });
+
+      // 3) Unresolved [[待建笔记#提纲]] sets targetId: null
+      ed.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }] });
+      ed.commands.focus('end');
+      for (const ch of '[[待建笔记#提纲]]') typeChar(ed, ch);
+      const nodes3 = (ed.getJSON().content?.[0]?.content ?? []) as JSONContent[];
+      const link3 = nodes3.find((n) => n.type === 'noteLink');
+      expect(link3?.attrs).toEqual({
+        targetId: null,
+        label: '待建笔记',
+        heading: '提纲',
+        trigger: 'wikilink',
+      });
+
+      // 4) Inside codeBlock, [[design spec]] stays plain text
+      ed.commands.setContent({
+        type: 'doc',
+        content: [{ type: 'codeBlock', content: [{ type: 'text', text: '// ' }] }],
+      });
+      ed.commands.setTextSelection(4);
+      for (const ch of '[[design spec]]') typeChar(ed, ch);
+      const codeBlockNode = ed.getJSON().content?.[0] as JSONContent | undefined;
+      expect(codeBlockNode?.type).toBe('codeBlock');
+      expect(codeBlockNode?.content?.[0]?.text).toBe('// [[design spec]]');
+    } finally {
+      ed.destroy();
+    }
+  });
+
+  it('guards @ mention trigger against email addresses like a@b.com while activating at line start and after whitespace', () => {
+    const notes: LinkableNoteItem[] = [
+      {
+        id: 'n1',
+        title: '会议纪要',
+        excerpt: '周会讨论结论',
+        folderId: 'f1',
+        folderPath: '工作',
+        updatedAt: 1000,
+      },
+    ];
+
+    const ed = new Editor({
+      extensions: [
+        StarterKit,
+        NoteLink.configure({
+          getNoteId: () => 'curr',
+          getLinkableNotes: () => notes,
+          getCurrentFolderId: () => 'f1',
+          getOnOpenNoteLink: () => undefined,
+          getOnCreateAndLinkNote: () => undefined,
+        }),
+      ],
+      content: { type: 'doc', content: [{ type: 'paragraph' }] },
+    });
+
+    try {
+      // Email address must NOT trigger mention suggestion
+      ed.commands.insertContent('联系 a@b.com');
+      const emailState = NoteLinkMentionPluginKey.getState(ed.state) as
+        | { active?: boolean }
+        | undefined;
+      expect(emailState?.active).toBe(false);
+
+      // No space before @ (e.g. 中文@会议) must NOT trigger
+      ed.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }] });
+      ed.commands.focus('end');
+      ed.commands.insertContent('中文@会议');
+      const noSpaceState = NoteLinkMentionPluginKey.getState(ed.state) as
+        | { active?: boolean }
+        | undefined;
+      expect(noSpaceState?.active).toBe(false);
+
+      // Start of line `@会议` triggers mention suggestion
+      ed.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }] });
+      ed.commands.focus('end');
+      ed.commands.insertContent('@会议');
+      const startLineState = NoteLinkMentionPluginKey.getState(ed.state) as
+        | { active?: boolean; query?: string }
+        | undefined;
+      expect(startLineState?.active).toBe(true);
+      expect(startLineState?.query).toBe('会议');
+
+      // After whitespace `参考 @会` triggers mention suggestion
+      ed.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }] });
+      ed.commands.focus('end');
+      ed.commands.insertContent('参考 @会');
+      const afterSpaceState = NoteLinkMentionPluginKey.getState(ed.state) as
+        | { active?: boolean; query?: string }
+        | undefined;
+      expect(afterSpaceState?.active).toBe(true);
+      expect(afterSpaceState?.query).toBe('会');
+
+      // `[[` triggers wikilink anywhere (including directly after CJK characters without space)
+      ed.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }] });
+      ed.commands.focus('end');
+      ed.commands.insertContent('参考[[工作/会议#议程');
+      const wikiState = NoteLinkWikiPluginKey.getState(ed.state) as
+        | { active?: boolean; query?: string }
+        | undefined;
+      expect(wikiState?.active).toBe(true);
+      expect(wikiState?.query).toBe('工作/会议#议程');
+    } finally {
+      ed.destroy();
+    }
+  });
+
+  it('syncs noteLink title live on rename, degrades missing/unresolved links cleanly, shows 250ms hover preview, and fires click callbacks', async () => {
+    vi.useFakeTimers();
+    try {
+      const notesV1: LinkableNoteItem[] = [
+        {
+          id: 'note-alpha',
+          title: '旧架构方案',
+          excerpt: '核心数据同步与双链索引架构说明',
+          folderId: 'f-eng',
+          folderPath: '研发/架构',
+          updatedAt: 2000,
+        },
+        {
+          id: 'note-beta',
+          title: '即将删除的笔记',
+          excerpt: '临时草稿内容',
+          folderId: 'f-eng',
+          folderPath: '研发',
+          updatedAt: 1500,
+        },
+      ];
+
+      const docWithLinks: JSONContent = {
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              { type: 'text', text: '详见 ' },
+              {
+                type: 'noteLink',
+                attrs: {
+                  targetId: 'note-alpha',
+                  label: '旧架构方案',
+                  heading: '索引层',
+                  trigger: 'wikilink',
+                },
+              },
+              { type: 'text', text: '、' },
+              {
+                type: 'noteLink',
+                attrs: {
+                  targetId: 'note-beta',
+                  label: '即将删除的笔记',
+                  heading: '',
+                  trigger: 'mention',
+                },
+              },
+              { type: 'text', text: ' 与 ' },
+              {
+                type: 'noteLink',
+                attrs: {
+                  targetId: null,
+                  label: '待建里程碑',
+                  heading: 'Q4',
+                  trigger: 'wikilink',
+                },
+              },
+            ],
+          },
+        ],
+      };
+
+      const openedTargets: NoteLinkTarget[] = [];
+      const onOpenNoteLink = vi.fn((target: NoteLinkTarget) => {
+        openedTargets.push(target);
+      });
+
+      const { container, rerender } = render(
+        <NoteEditor
+          noteId="note-host"
+          initialContent={docWithLinks}
+          linkableNotes={notesV1}
+          currentFolderId="f-eng"
+          onOpenNoteLink={onOpenNoteLink}
+        />,
+      );
+
+      // Flush ReactNodeView mount
+      await act(async () => {
+        vi.advanceTimersByTime(10);
+      });
+
+      const links = container.querySelectorAll<HTMLElement>('[data-type="noteLink"]');
+      expect(links).toHaveLength(3);
+      expect(links[0]?.getAttribute('data-link-state')).toBe('resolved');
+      expect(links[0]?.textContent).toContain('旧架构方案');
+      expect(links[0]?.textContent).toContain('#索引层');
+      expect(links[2]?.getAttribute('data-link-state')).toBe('unresolved');
+      expect(links[2]?.textContent).toContain('待建里程碑');
+
+      // Live rename & trash update via linkableNotes prop rerender
+      const notesV2: LinkableNoteItem[] = [
+        {
+          ...notesV1[0]!,
+          title: '新架构方案 v2',
+        },
+        // note-beta removed (moved to Trash)
+      ];
+
+      rerender(
+        <NoteEditor
+          noteId="note-host"
+          initialContent={docWithLinks}
+          linkableNotes={notesV2}
+          currentFolderId="f-eng"
+          onOpenNoteLink={onOpenNoteLink}
+        />,
+      );
+
+      const updatedLinks = container.querySelectorAll<HTMLElement>('[data-type="noteLink"]');
+      expect(updatedLinks[0]?.textContent).toContain('新架构方案 v2');
+      expect(updatedLinks[0]?.getAttribute('data-link-state')).toBe('resolved');
+      expect(updatedLinks[1]?.textContent).toContain('即将删除的笔记');
+      expect(updatedLinks[1]?.getAttribute('data-link-state')).toBe('missing');
+
+      // Hover preview appears ONLY after 250ms and hides immediately on mouseLeave
+      fireEvent.mouseEnter(updatedLinks[0]!);
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+      expect(screen.queryByTestId('notelink-preview-card')).toBeNull();
+
+      act(() => {
+        vi.advanceTimersByTime(60);
+      });
+      const previewCard = screen.getByTestId('notelink-preview-card');
+      expect(previewCard.textContent).toContain('研发/架构');
+      expect(previewCard.textContent).toContain('核心数据同步与双链索引架构说明');
+
+      fireEvent.mouseLeave(updatedLinks[0]!);
+      expect(screen.queryByTestId('notelink-preview-card')).toBeNull();
+
+      // Clicking resolved and unresolved links both invoke onOpenNoteLink with latest label & heading
+      fireEvent.click(updatedLinks[0]!);
+      fireEvent.click(updatedLinks[2]!);
+      expect(openedTargets).toEqual([
+        { targetId: 'note-alpha', label: '新架构方案 v2', heading: '索引层' },
+        { targetId: null, label: '待建里程碑', heading: 'Q4' },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ranks same-folder notes first, supports "+ 创建并链接" with real targetId, IME guard, and slash /sl trigger', async () => {
+    const notes: LinkableNoteItem[] = [
+      {
+        id: 'n-other-new',
+        title: '迭代计划 A',
+        excerpt: '其他目录最新',
+        folderId: 'f-other',
+        folderPath: '产品',
+        updatedAt: 9000,
+      },
+      {
+        id: 'n-same-old',
+        title: '迭代计划 B',
+        excerpt: '同目录较早',
+        folderId: 'f-cur',
+        folderPath: '研发',
+        updatedAt: 1000,
+      },
+      {
+        id: 'n-same-new',
+        title: '迭代计划 C',
+        excerpt: '同目录较新',
+        folderId: 'f-cur',
+        folderPath: '研发',
+        updatedAt: 3000,
+      },
+    ];
+
+    // Verify sorting: same-folder (desc by updatedAt) BEFORE other-folder
+    const filtered = filterLinkableNotes(notes, '迭代计划', { currentFolderId: 'f-cur' });
+    expect(filtered.items.map((n) => n.id)).toEqual(['n-same-new', 'n-same-old', 'n-other-new']);
+    expect(filtered.hasExactMatch).toBe(false);
+
+    // Exact title match hides "+ 创建并链接"
+    const exactEntries = buildNoteLinkMenuEntries(notes, '迭代计划 a', {
+      currentFolderId: 'f-cur',
+      canCreate: true,
+    });
+    expect(exactEntries.some((e) => e.kind === 'create')).toBe(false);
+
+    // Non-exact query appends "+ 创建并链接"
+    const entriesWithCreate = buildNoteLinkMenuEntries(notes, '全新主题', {
+      currentFolderId: 'f-cur',
+      canCreate: true,
+    });
+    expect(entriesWithCreate).toEqual([
+      { kind: 'create', title: '全新主题', heading: '' },
+    ]);
+
+    // NoteLinkMenu keyboard navigation & IME guard
+    const menuRef = createRef<NoteLinkMenuHandle>();
+    const onSelect = vi.fn();
+    render(
+      <NoteLinkMenu
+        ref={menuRef}
+        items={entriesWithCreate}
+        query="全新主题"
+        trigger="wikilink"
+        command={onSelect}
+      />,
+    );
+    expect(screen.getByText('+ 创建并链接 "全新主题"')).toBeTruthy();
+
+    // IME composing Enter is ignored
+    expect(
+      menuRef.current?.onKeyDown(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true })),
+    ).toBe(false);
+    expect(onSelect).not.toHaveBeenCalled();
+
+    // Normal Enter selects the create entry
+    act(() => {
+      menuRef.current?.onKeyDown(new KeyboardEvent('keydown', { key: 'Enter' }));
+    });
+    expect(onSelect).toHaveBeenCalledWith({ kind: 'create', title: '全新主题', heading: '' });
+
+    // Full integration: "+ 创建并链接" inside live Editor replaces `[[全新主题` with real targetId
+    const onCreateAndLinkNote = vi.fn(async (title: string) => ({
+      id: 'created-note-99',
+      title,
+    }));
+
+    const ed = new Editor({
+      extensions: [
+        StarterKit,
+        NoteLink.configure({
+          getNoteId: () => 'host-note',
+          getLinkableNotes: () => notes,
+          getCurrentFolderId: () => 'f-cur',
+          getOnOpenNoteLink: () => undefined,
+          getOnCreateAndLinkNote: () => onCreateAndLinkNote,
+        }),
+      ],
+      content: { type: 'doc', content: [{ type: 'paragraph' }] },
+    });
+
+    const mounted = render(<EditorContent editor={ed} />);
+
+    try {
+      act(() => {
+        ed.commands.insertContent('参考 [[全新双链目标');
+      });
+
+      const createBtn = await screen.findByRole('option', {
+        name: /\+ 创建并链接 "全新双链目标"/,
+      });
+      fireEvent.click(createBtn);
+
+      await waitFor(() => {
+        expect(onCreateAndLinkNote).toHaveBeenCalledWith('全新双链目标');
+        const inlineNodes = (ed.getJSON().content?.[0]?.content ?? []) as JSONContent[];
+        const inserted = inlineNodes.find((n) => n.type === 'noteLink');
+        expect(inserted?.attrs).toEqual({
+          targetId: 'created-note-99',
+          label: '全新双链目标',
+          heading: '',
+          trigger: 'wikilink',
+        });
+      });
+    } finally {
+      mounted.unmount();
+      ed.destroy();
+    }
+
+    // Slash command `/sl`, `/link`, `/mention`, `/双链` match `noteLink` and its action inserts `[[` to open wiki menu
+    const slashItems = buildSlashMenuItems({
+      getNoteId: () => 'host-note',
+      getOnSlashCommand: () => undefined,
+      getOnPickFile: () => undefined,
+    });
+    expect(filterSlashMenuItems(slashItems, 'sl')[0]?.id).toBe('noteLink');
+    expect(filterSlashMenuItems(slashItems, 'link')[0]?.id).toBe('noteLink');
+    expect(filterSlashMenuItems(slashItems, 'mention')[0]?.id).toBe('noteLink');
+    expect(filterSlashMenuItems(slashItems, '双链')[0]?.id).toBe('noteLink');
+
+    const slashActionEditor = new Editor({
+      extensions: [
+        StarterKit,
+        NoteLink.configure({
+          getNoteId: () => 'host-note',
+          getLinkableNotes: () => notes,
+          getCurrentFolderId: () => 'f-cur',
+          getOnOpenNoteLink: () => undefined,
+          getOnCreateAndLinkNote: () => undefined,
+        }),
+      ],
+      content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '/sl' }] }] },
+    });
+    try {
+      const noteLinkSlash = slashItems.find((i) => i.id === 'noteLink')!;
+      act(() => {
+        noteLinkSlash.action({
+          editor: slashActionEditor,
+          range: { from: 1, to: 4 },
+          query: 'sl',
+        });
+      });
+      expect(slashActionEditor.getText()).toBe('[[');
+      const wikiAfterSlash = NoteLinkWikiPluginKey.getState(slashActionEditor.state) as
+        | { active?: boolean }
+        | undefined;
+      expect(wikiAfterSlash?.active).toBe(true);
+    } finally {
+      slashActionEditor.destroy();
+    }
+  });
+
+  it('auto-expands collapsed toggle headings on scrollToHeading, smooth-scrolls, and applies 1.5s highlight pulse', async () => {
+    const scrollIntoViewMock = vi.fn();
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
+
+    try {
+      const docWithCollapsedToggle: JSONContent = {
+        type: 'doc',
+        content: [
+          {
+            type: 'toggleHeading',
+            attrs: { level: 2, open: false },
+            content: [
+              { type: 'toggleHeadingSummary', content: [{ type: 'text', text: '架构细节' }] },
+              {
+                type: 'toggleHeadingContent',
+                content: [
+                  {
+                    type: 'heading',
+                    attrs: { level: 3 },
+                    content: [{ type: 'text', text: '索引协议' }],
+                  },
+                  { type: 'paragraph', content: [{ type: 'text', text: 'SQLite FTS 与反链' }] },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+
+      const { container, rerender } = render(
+        <NoteEditor
+          noteId="note-scroll-1"
+          initialContent={docWithCollapsedToggle}
+          scrollToHeading="索引协议"
+        />,
+      );
+
+      await waitFor(() => {
+        const toggleEl = container.querySelector('[data-type="toggleHeading"]');
+        expect(toggleEl?.getAttribute('data-open')).toBe('true');
+        expect(scrollIntoViewMock).toHaveBeenCalledWith({
+          behavior: 'smooth',
+          block: 'center',
+        });
+        const h3 = container.querySelector('.mote-prosemirror h3');
+        expect(h3?.classList.contains('mote-heading-anchor-highlight')).toBe(true);
+      });
+
+      // Also verify direct scrollToHeading targeting a collapsed toggleHeading itself
+      scrollIntoViewMock.mockClear();
+      rerender(
+        <NoteEditor
+          noteId="note-scroll-2"
+          initialContent={docWithCollapsedToggle}
+          scrollToHeading="架构细节"
+        />,
+      );
+      await waitFor(() => {
+        const toggleEl = container.querySelector('[data-type="toggleHeading"]');
+        expect(toggleEl?.getAttribute('data-open')).toBe('true');
+        expect(scrollIntoViewMock).toHaveBeenCalledWith({
+          behavior: 'smooth',
+          block: 'center',
+        });
+        const summary = container.querySelector('[data-type="toggleHeadingSummary"]');
+        expect(summary?.classList.contains('mote-heading-anchor-highlight')).toBe(true);
+      });
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+    }
+  });
+
+  it('exports noteLink to [[label]] / [[label#heading]] in Markdown and includes noteLink text in projection', () => {
+    const docWithNoteLinks: JSONContent = {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'text', text: '参见 ' },
+            {
+              type: 'noteLink',
+              attrs: {
+                targetId: 'id-1',
+                label: '系统设计',
+                heading: '',
+                trigger: 'wikilink',
+              },
+            },
+            { type: 'text', text: ' 与 ' },
+            {
+              type: 'noteLink',
+              attrs: {
+                targetId: 'id-2',
+                label: 'API 规范',
+                heading: '认证',
+                trigger: 'mention',
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const md = docToMarkdown(docWithNoteLinks);
+    expect(md).toBe('参见 [[系统设计]] 与 [[API 规范#认证]]');
+
+    const ed = new Editor({
+      extensions: [StarterKit, NoteLink],
+      content: docWithNoteLinks,
+    });
+    try {
+      const projection = extractEditorProjection(ed.state.doc);
+      expect(projection.plain_text).toBe('参见 系统设计 与 API 规范#认证');
+      expect(projection.excerpt).toBe('参见 系统设计 与 API 规范#认证');
+    } finally {
+      ed.destroy();
+    }
   });
 });

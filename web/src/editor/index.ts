@@ -27,3 +27,16 @@ export {
   setToggleHeading,
   toggleActiveToggleOpen,
 } from './extensions/toggleHeading';
+export {
+  NoteLink,
+  NoteLinkMentionPluginKey,
+  NoteLinkRuntimeContext,
+  NoteLinkWikiPluginKey,
+  buildNoteLinkMenuEntries,
+  filterLinkableNotes,
+  findMentionSuggestionMatch,
+  findWikiLinkSuggestionMatch,
+  parseLinkQuery,
+  parseWikiLinkRaw,
+  resolveLinkableNote,
+} from './extensions/noteLink';

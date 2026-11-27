@@ -106,6 +106,12 @@ function serializeInline(nodes: JSONContent[] | undefined): string {
       if (latex) {
         out += `$${latex}$`;
       }
+    } else if (node.type === 'noteLink') {
+      const label = typeof node.attrs?.label === 'string' ? node.attrs.label.trim() : '';
+      const heading = typeof node.attrs?.heading === 'string' ? node.attrs.heading.trim() : '';
+      if (label) {
+        out += heading ? `[[${label}#${heading}]]` : `[[${label}]]`;
+      }
     } else if (node.type === 'hardBreak') {
       out += '  \n';
     } else if (node.content) {

@@ -14,6 +14,13 @@ function extractInlineText(node: PMNode): string {
     if (leafNode.type.name === 'inlineMath') {
       return typeof leafNode.attrs.latex === 'string' ? leafNode.attrs.latex.trim() : '';
     }
+    if (leafNode.type.name === 'noteLink') {
+      const label = typeof leafNode.attrs.label === 'string' ? leafNode.attrs.label.trim() : '';
+      const heading =
+        typeof leafNode.attrs.heading === 'string' ? leafNode.attrs.heading.trim() : '';
+      if (!label) return '';
+      return heading ? `${label}#${heading}` : label;
+    }
     if (leafNode.type.name === 'hardBreak') {
       return '\n';
     }

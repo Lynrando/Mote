@@ -34,6 +34,30 @@ export interface EditorTemplateSummary {
   description?: string;
 }
 
+export interface LinkableNoteItem {
+  id: string;
+  title: string;
+  excerpt: string;
+  folderId: string | null;
+  folderPath: string;
+  updatedAt: number;
+}
+
+export interface NoteLinkTarget {
+  targetId: string | null;
+  label: string;
+  heading?: string;
+}
+
+export type NoteLinkTrigger = 'wikilink' | 'mention';
+
+export interface NoteLinkAttrs {
+  targetId: string | null;
+  label: string;
+  heading: string;
+  trigger: NoteLinkTrigger;
+}
+
 export interface NoteEditorProps {
   /** Active note ID. */
   noteId: string;
@@ -80,6 +104,16 @@ export interface NoteEditorProps {
   onFocusChange?: (focused: boolean) => void;
   /** Fired when CJK IME composition state toggles. */
   onComposingChange?: (composing: boolean) => void;
+  /** Active notes available for `[[` wikilink / `@` mention autocomplete and live title sync. */
+  linkableNotes?: LinkableNoteItem[];
+  /** Folder ID of the current note (prioritizes same-folder matches during link lookup). */
+  currentFolderId?: string | null;
+  /** Invoked when the user clicks an inline `noteLink` node (including unresolved links). */
+  onOpenNoteLink?: (target: NoteLinkTarget) => void;
+  /** Invoked when the user chooses "+ 创建并链接" from the link autocomplete menu. */
+  onCreateAndLinkNote?: (title: string) => Promise<{ id: string; title: string } | null>;
+  /** Target heading text to scroll to, auto-expand if collapsed, and pulse-highlight. */
+  scrollToHeading?: string | null;
 }
 
 export type CalloutVariant = 'info' | 'tip' | 'warn' | 'note';

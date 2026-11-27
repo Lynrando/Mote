@@ -23,6 +23,11 @@ import { MediaPasteDrop, uploadAndInsertFiles } from './extensions/mediaPasteDro
 import { MoteAttachment } from './extensions/moteAttachment';
 import { MoteImage } from './extensions/moteImage';
 import { createMoteTableExtensions } from './extensions/moteTable';
+import {
+  HeadingHighlightPluginKey,
+  NoteLink,
+  NoteLinkRuntimeContext,
+} from './extensions/noteLink';
 import { SlashCommand } from './extensions/slashCommand';
 import { createToggleExtensions } from './extensions/toggleHeading';
 import { extractEditorProjection } from './projection';
@@ -42,6 +47,11 @@ function normalizeDocContent(doc: JSONContent | null | undefined): JSONContent {
 }
 
 const EMIT_DEBOUNCE_MS = 120;
+const HEADING_HIGHLIGHT_MS = 1500;
+
+function normalizeHeadingAnchor(raw: string): string {
+  return raw.replace(/^#+\s*/, '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
 
 export function NoteEditor({
   noteId,
@@ -65,6 +75,11 @@ export function NoteEditor({
   onEscape,
   onFocusChange,
   onComposingChange,
+  linkableNotes,
+  currentFolderId,
+  onOpenNoteLink,
+  onCreateAndLinkNote,
+  scrollToHeading,
 }: NoteEditorProps) {
   const [focused, setFocused] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -90,6 +105,10 @@ export function NoteEditor({
     onEscape,
     onFocusChange,
     onComposingChange,
+    linkableNotes,
+    currentFolderId,
+    onOpenNoteLink,
+    onCreateAndLinkNote,
   });
   propsRef.current = {
     noteId,
@@ -106,7 +125,21 @@ export function NoteEditor({
     onEscape,
     onFocusChange,
     onComposingChange,
+    linkableNotes,
+    currentFolderId,
+    onOpenNoteLink,
+    onCreateAndLinkNote,
   };
+
+  const noteLinkRuntimeValue = useMemo(
+    () => ({
+      linkableNotes,
+      currentFolderId,
+      onOpenNoteLink,
+      onCreateAndLinkNote,
+    }),
+    [linkableNotes, currentFolderId, onOpenNoteLink, onCreateAndLinkNote],
+  );
 
   const showNotice = useCallback((message: string) => {
     setNotice(message);
@@ -228,6 +261,13 @@ export function NoteEditor({
       }),
       ...createToggleExtensions(),
       ...createMathExtensions(),
+      NoteLink.configure({
+        getNoteId: () => propsRef.current.noteId,
+        getLinkableNotes: () => propsRef.current.linkableNotes,
+        getCurrentFolderId: () => propsRef.current.currentFolderId,
+        getOnOpenNoteLink: () => propsRef.current.onOpenNoteLink,
+        getOnCreateAndLinkNote: () => propsRef.current.onCreateAndLinkNote,
+      }),
       Callout,
       MoteCodeBlock,
       ...createMoteTableExtensions(),
@@ -366,6 +406,194 @@ export function NoteEditor({
     }
   }, [editor, readOnly]);
 
+  // Scroll to matching H1-H4 or Toggle Heading (auto-expanding collapsed toggles) with 1.5s pulse
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    if (!scrollToHeading || !scrollToHeading.trim()) return;
+
+    const wanted = normalizeHeadingAnchor(scrollToHeading);
+    if (!wanted) return;
+
+    const { doc } = editor.state;
+    let exactMatch: { pos: number; isToggle: boolean } | null = null;
+    let slugMatch: { pos: number; isToggle: boolean } | null = null;
+
+    doc.descendants((node, pos) => {
+      if (exactMatch) return false;
+      if (node.type.name === 'heading') {
+        const text = normalizeHeadingAnchor(node.textContent);
+        if (text === wanted) {
+          exactMatch = { pos, isToggle: false };
+          return false;
+        }
+        if (!slugMatch && text.replace(/\s+/g, '-') === wanted) {
+          slugMatch = { pos, isToggle: false };
+        }
+      } else if (node.type.name === 'toggleHeading') {
+        const summary = node.firstChild;
+        const text = normalizeHeadingAnchor(summary?.textContent ?? '');
+        if (text === wanted) {
+          exactMatch = { pos, isToggle: true };
+          return false;
+        }
+        if (!slugMatch && text.replace(/\s+/g, '-') === wanted) {
+          slugMatch = { pos, isToggle: true };
+        }
+      }
+      return true;
+    });
+
+    const match = (exactMatch ?? slugMatch) as { pos: number; isToggle: boolean } | null;
+    if (!match) return;
+
+    // Auto-expand matched toggleHeading and any collapsed toggle ancestors, and apply ProseMirror
+    // node decoration for the 1.5s highlight pulse so ProseMirror / Placeholder never strips it.
+    const collapsedToggles: Array<{ pos: number; attrs: Record<string, unknown> }> = [];
+    const matchedNode = doc.nodeAt(match.pos);
+    if (!matchedNode) return;
+
+    if (
+      match.isToggle &&
+      matchedNode.type.name === 'toggleHeading' &&
+      matchedNode.attrs.open === false
+    ) {
+      collapsedToggles.push({ pos: match.pos, attrs: matchedNode.attrs });
+    }
+
+    const $resolved = doc.resolve(match.pos);
+    for (let depth = $resolved.depth; depth > 0; depth -= 1) {
+      const ancestor = $resolved.node(depth);
+      if (
+        (ancestor.type.name === 'toggleHeading' || ancestor.type.name === 'toggleBlock') &&
+        ancestor.attrs.open === false
+      ) {
+        collapsedToggles.push({ pos: $resolved.before(depth), attrs: ancestor.attrs });
+      }
+    }
+
+    const highlightRange =
+      match.isToggle && matchedNode.firstChild
+        ? { from: match.pos + 1, to: match.pos + 1 + matchedNode.firstChild.nodeSize }
+        : { from: match.pos, to: match.pos + matchedNode.nodeSize };
+
+    const tr = editor.state.tr
+      .setMeta('addToHistory', false)
+      .setMeta(HeadingHighlightPluginKey, highlightRange);
+    for (const toggle of collapsedToggles) {
+      tr.setNodeMarkup(toggle.pos, undefined, {
+        ...toggle.attrs,
+        open: true,
+      });
+    }
+    editor.view.dispatch(tr);
+
+    let raf1 = 0;
+    let raf2 = 0;
+    const highlightTimer = setTimeout(() => {
+      if (!editor.isDestroyed) {
+        editor.view.dispatch(
+          editor.state.tr
+            .setMeta('addToHistory', false)
+            .setMeta(HeadingHighlightPluginKey, null),
+        );
+      }
+    }, HEADING_HIGHLIGHT_MS);
+
+    const resolveTargetElement = (): HTMLElement | null => {
+      if (editor.isDestroyed) return null;
+
+      if (!match.isToggle) {
+        const rawDom = editor.view.nodeDOM(match.pos);
+        if (rawDom instanceof HTMLElement && /^H[1-4]$/.test(rawDom.tagName)) {
+          return rawDom;
+        }
+        try {
+          const domAt = editor.view.domAtPos(
+            Math.min(match.pos + 1, editor.state.doc.content.size),
+          );
+          const baseNode = domAt.node;
+          if (baseNode instanceof HTMLElement) {
+            const child = baseNode.childNodes[domAt.offset];
+            if (child instanceof HTMLElement && /^H[1-4]$/.test(child.tagName)) {
+              return child;
+            }
+          }
+          const baseEl = baseNode instanceof HTMLElement ? baseNode : baseNode.parentElement;
+          const headingEl = baseEl?.closest<HTMLElement>('h1, h2, h3, h4');
+          if (headingEl) return headingEl;
+        } catch {
+          // Fall through to DOM query fallback
+        }
+        const headings = editor.view.dom.querySelectorAll<HTMLElement>('h1, h2, h3, h4');
+        for (const el of headings) {
+          const normalized = normalizeHeadingAnchor(el.textContent ?? '');
+          if (normalized === wanted || normalized.replace(/\s+/g, '-') === wanted) {
+            return el;
+          }
+        }
+        return null;
+      }
+
+      const rawDom = editor.view.nodeDOM(match.pos);
+      if (rawDom instanceof HTMLElement) {
+        const summary = rawDom.matches('[data-type="toggleHeadingSummary"]')
+          ? rawDom
+          : rawDom.querySelector<HTMLElement>('[data-type="toggleHeadingSummary"]');
+        if (summary) return summary;
+      }
+      try {
+        const domAt = editor.view.domAtPos(
+          Math.min(match.pos + 2, editor.state.doc.content.size),
+        );
+        const baseNode = domAt.node;
+        const baseEl = baseNode instanceof HTMLElement ? baseNode : baseNode.parentElement;
+        const summaryEl = baseEl?.closest<HTMLElement>('[data-type="toggleHeadingSummary"]');
+        if (summaryEl) return summaryEl;
+      } catch {
+        // Fall through to DOM query fallback
+      }
+      const summaries = editor.view.dom.querySelectorAll<HTMLElement>(
+        '[data-type="toggleHeadingSummary"]',
+      );
+      for (const el of summaries) {
+        const normalized = normalizeHeadingAnchor(el.textContent ?? '');
+        if (normalized === wanted || normalized.replace(/\s+/g, '-') === wanted) {
+          return el;
+        }
+      }
+      return null;
+    };
+
+    const scrollTargetIntoView = (allowRetry: boolean) => {
+      if (editor.isDestroyed) return;
+      const targetEl = resolveTargetElement();
+      if (!targetEl) {
+        if (allowRetry) {
+          raf2 = requestAnimationFrame(() => scrollTargetIntoView(false));
+        }
+        return;
+      }
+      if (typeof targetEl.scrollIntoView === 'function') {
+        targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    };
+
+    raf1 = requestAnimationFrame(() => scrollTargetIntoView(true));
+
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+      clearTimeout(highlightTimer);
+      if (!editor.isDestroyed) {
+        editor.view.dispatch(
+          editor.state.tr
+            .setMeta('addToHistory', false)
+            .setMeta(HeadingHighlightPluginKey, null),
+        );
+      }
+    };
+  }, [editor, noteId, scrollToHeading]);
+
   // Honor autoFocus on mount/note switch without stealing focus from other active inputs
   useEffect(() => {
     if (!editor || editor.isDestroyed || !autoFocus || readOnly) return;
@@ -452,7 +680,9 @@ export function NoteEditor({
       <div className="mote-editor-surface">
         {editor && !compact && !readOnly && <ScopedDragHandle editor={editor} />}
         {editor && !readOnly && <EditorBubbleMenu editor={editor} />}
-        <EditorContent editor={editor} className="mote-editor-content" />
+        <NoteLinkRuntimeContext.Provider value={noteLinkRuntimeValue}>
+          <EditorContent editor={editor} className="mote-editor-content" />
+        </NoteLinkRuntimeContext.Provider>
       </div>
 
       {editor && !disableMobileBar && (
