@@ -26,6 +26,7 @@ export interface WhiteboardNoteCardProps {
   zIndex: number;
   readOnly?: boolean;
   isInteracting?: boolean;
+  allowInteractiveBody?: boolean;
   fetchNoteDetail?: (noteId: string) => Promise<NoteDetail | null>;
   onUpdateNoteContent?: (noteId: string, change: EditorContentChange) => void;
   onLocalExcerptUpdate?: (noteId: string, excerpt: string) => void;
@@ -59,6 +60,7 @@ export const WhiteboardNoteCard = memo(function WhiteboardNoteCard({
   zIndex,
   readOnly = false,
   isInteracting = false,
+  allowInteractiveBody = true,
   fetchNoteDetail,
   onUpdateNoteContent,
   onLocalExcerptUpdate,
@@ -207,7 +209,7 @@ export const WhiteboardNoteCard = memo(function WhiteboardNoteCard({
         data-testid={`wb-notecard-header-${element.id}`}
         className={`flex shrink-0 items-center justify-between gap-2 ${
           isExpanded
-            ? 'pointer-events-auto cursor-grab active:cursor-grabbing border-b border-[var(--border-faint)] bg-[var(--bg-subtle)]/55 px-3 py-2'
+            ? `${allowInteractiveBody ? 'pointer-events-auto cursor-grab active:cursor-grabbing' : 'pointer-events-none'} border-b border-[var(--border-faint)] bg-[var(--bg-subtle)]/55 px-3 py-2`
             : 'px-3.5 pt-3 pb-1'
         }`}
       >
@@ -240,11 +242,17 @@ export const WhiteboardNoteCard = memo(function WhiteboardNoteCard({
 
         {/* Action buttons: Expand/Collapse + Open full-screen note */}
         <div
-          data-wb-overlay="notecard-action"
-          onPointerDown={(ev) => ev.stopPropagation()}
-          onDoubleClick={(ev) => ev.stopPropagation()}
-          onContextMenu={(ev) => ev.stopPropagation()}
-          className="pointer-events-auto flex shrink-0 items-center gap-0.5"
+          data-wb-overlay={allowInteractiveBody ? 'notecard-action' : undefined}
+          onPointerDown={(ev) => {
+            if (allowInteractiveBody) ev.stopPropagation();
+          }}
+          onDoubleClick={(ev) => {
+            if (allowInteractiveBody) ev.stopPropagation();
+          }}
+          onContextMenu={(ev) => {
+            if (allowInteractiveBody) ev.stopPropagation();
+          }}
+          className={`${allowInteractiveBody ? 'pointer-events-auto' : 'pointer-events-none'} flex shrink-0 items-center gap-0.5`}
         >
           {!readOnly && (
             <button
@@ -336,21 +344,31 @@ export const WhiteboardNoteCard = memo(function WhiteboardNoteCard({
       ) : (
         /* Expanded interactive mode: real scrollable <NoteEditor /> with strict event isolation */
         <div
-          data-wb-overlay="notecard-editor"
+          data-wb-overlay={allowInteractiveBody ? 'notecard-editor' : undefined}
           data-testid={`wb-notecard-editor-${element.noteId}`}
           onPointerDown={(ev) => {
+            if (!allowInteractiveBody) return;
             ev.stopPropagation();
             onFocusSelect?.(element.id);
           }}
-          onDoubleClick={(ev) => ev.stopPropagation()}
-          onContextMenu={(ev) => ev.stopPropagation()}
+          onDoubleClick={(ev) => {
+            if (allowInteractiveBody) ev.stopPropagation();
+          }}
+          onContextMenu={(ev) => {
+            if (allowInteractiveBody) ev.stopPropagation();
+          }}
           onWheel={(ev) => {
+            if (!allowInteractiveBody) return;
             // Normal wheel scrolls note content; Cmd/Ctrl+wheel bubbles to canvas for zooming
             if (!ev.ctrlKey && !ev.metaKey) {
               ev.stopPropagation();
             }
           }}
-          className="pointer-events-auto flex min-h-0 flex-1 flex-col overflow-y-auto px-3.5 py-2.5 select-text cursor-text mote-scroll"
+          className={`${
+            allowInteractiveBody
+              ? 'pointer-events-auto select-text cursor-text'
+              : 'pointer-events-none select-none'
+          } flex min-h-0 flex-1 flex-col overflow-y-auto px-3.5 py-2.5 mote-scroll`}
         >
           {(folderPath || visibleTags.length > 0) && (
             <div className="mb-2 flex flex-wrap items-center gap-1 pb-1.5 border-b border-[var(--border-faint)]">
