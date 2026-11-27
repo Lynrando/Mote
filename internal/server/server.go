@@ -160,6 +160,14 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/templates/{id}", s.handleDeleteTemplate)
 	mux.HandleFunc("POST /api/v1/templates/{id}/instantiate", s.handleInstantiateTemplate)
 
+	// Whiteboards
+	mux.HandleFunc("GET /api/v1/whiteboards", s.handleListWhiteboards)
+	mux.HandleFunc("POST /api/v1/whiteboards", s.handleCreateWhiteboard)
+	mux.HandleFunc("GET /api/v1/whiteboards/{id}", s.handleGetWhiteboard)
+	mux.HandleFunc("PATCH /api/v1/whiteboards/{id}", s.handleUpdateWhiteboard)
+	mux.HandleFunc("DELETE /api/v1/whiteboards/{id}", s.handleDeleteWhiteboard)
+	mux.HandleFunc("POST /api/v1/whiteboards/{id}/restore", s.handleRestoreWhiteboard)
+
 	// Search, tags, export & import
 	mux.HandleFunc("GET /api/v1/search", s.handleSearch)
 	mux.HandleFunc("GET /api/v1/tags", s.handleListTags)

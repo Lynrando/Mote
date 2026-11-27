@@ -333,3 +333,76 @@ func TestCLIImportMarkdownDirAndZip(t *testing.T) {
 		t.Fatalf("unexpected human import output: %q", zipText)
 	}
 }
+
+func TestCLIBoardCommands(t *testing.T) {
+	ts := setupCLIServer(t)
+
+	// 1. Empty board ls
+	emptyOut := runCLI(t, ts, "", "board", "ls")
+	if !strings.Contains(emptyOut, "(no whiteboards)") {
+		t.Fatalf("expected (no whiteboards), got %q", emptyOut)
+	}
+
+	// 2. Create folder & whiteboard via `mote board new`
+	runCLI(t, ts, "", "folder", "create", "Design")
+	newJSON := runCLI(t, ts, "", "board", "new", "System Architecture", "--folder", "Design", "--json")
+	var created struct {
+		ID       string  `json:"id"`
+		Title    string  `json:"title"`
+		FolderID *string `json:"folder_id"`
+	}
+	if err := json.Unmarshal([]byte(newJSON), &created); err != nil || created.ID == "" {
+		t.Fatalf("decode board new JSON: err=%v raw=%s", err, newJSON)
+	}
+	if created.Title != "System Architecture" || created.FolderID == nil {
+		t.Fatalf("unexpected created board: %+v", created)
+	}
+
+	// 3. `mote board ls` human + --json
+	lsText := runCLI(t, ts, "", "board", "ls")
+	if !strings.Contains(lsText, "System Architecture") || !strings.Contains(lsText, "(0 elements)") {
+		t.Fatalf("unexpected board ls text:\n%s", lsText)
+	}
+	lsJSON := runCLI(t, ts, "", "board", "ls", "--json")
+	var lsPayload struct {
+		Whiteboards []map[string]any `json:"whiteboards"`
+	}
+	if err := json.Unmarshal([]byte(lsJSON), &lsPayload); err != nil || len(lsPayload.Whiteboards) != 1 {
+		t.Fatalf("decode board ls --json: err=%v raw=%s", err, lsJSON)
+	}
+	if _, hasScene := lsPayload.Whiteboards[0]["scene_json"]; hasScene {
+		t.Fatal("board ls --json summaries should omit scene_json")
+	}
+
+	// 4. `mote board show <prefix>` human + --json
+	prefix := created.ID[:16]
+	showText := runCLI(t, ts, "", "board", "show", prefix)
+	if !strings.Contains(showText, created.ID) || !strings.Contains(showText, "System Architecture") {
+		t.Fatalf("unexpected board show text:\n%s", showText)
+	}
+	showJSON := runCLI(t, ts, "", "board", "show", prefix, "--json")
+	var shown map[string]any
+	if err := json.Unmarshal([]byte(showJSON), &shown); err != nil {
+		t.Fatalf("decode board show --json: %v", err)
+	}
+	if _, hasScene := shown["scene_json"]; !hasScene {
+		t.Fatalf("expected scene_json in board show --json: %s", showJSON)
+	}
+
+	// 5. Soft delete, restore, then permanent delete
+	rmOut := runCLI(t, ts, "", "board", "rm", prefix)
+	if !strings.Contains(rmOut, "Deleted whiteboard") {
+		t.Fatalf("unexpected board rm output: %q", rmOut)
+	}
+	if afterSoft := runCLI(t, ts, "", "board", "ls"); !strings.Contains(afterSoft, "(no whiteboards)") {
+		t.Fatalf("expected board hidden after soft rm, got:\n%s", afterSoft)
+	}
+	restoreOut := runCLI(t, ts, "", "board", "restore", prefix)
+	if !strings.Contains(restoreOut, "Restored whiteboard") {
+		t.Fatalf("unexpected board restore output: %q", restoreOut)
+	}
+	permOut := runCLI(t, ts, "", "board", "rm", prefix, "--permanent")
+	if !strings.Contains(permOut, "Permanently deleted whiteboard") {
+		t.Fatalf("unexpected board rm --permanent output: %q", permOut)
+	}
+}

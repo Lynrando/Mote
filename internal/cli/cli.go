@@ -49,7 +49,7 @@ func DefaultRunner() *Runner {
 // IsCLISubcommand reports whether cmd is a user-facing note/MCP CLI subcommand.
 func IsCLISubcommand(cmd string) bool {
 	switch cmd {
-	case "add", "append", "ls", "show", "backlinks", "search", "mv", "tag", "pin", "unpin", "rm", "restore", "folder", "template", "export", "import", "mcp":
+	case "add", "append", "ls", "show", "backlinks", "search", "mv", "tag", "pin", "unpin", "rm", "restore", "folder", "template", "board", "export", "import", "mcp":
 		return true
 	default:
 		return false
@@ -145,6 +145,8 @@ func (r *Runner) Run(ctx context.Context, args []string) error {
 		return r.runFolder(ctx, opts, rest)
 	case "template":
 		return r.runTemplate(ctx, opts, rest)
+	case "board":
+		return r.runBoard(ctx, opts, rest)
 	case "export":
 		return r.runExport(ctx, opts, rest)
 	case "import":
@@ -858,6 +860,197 @@ func (r *Runner) runTemplate(ctx context.Context, opts GlobalOptions, args []str
 		return nil
 	default:
 		return fmt.Errorf("unknown template subcommand %q (expected ls)", sub)
+	}
+}
+
+func (r *Runner) runBoard(ctx context.Context, opts GlobalOptions, args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("usage: mote board <ls|new|show|rm|restore> [args...]")
+	}
+	sub := args[0]
+	rest := args[1:]
+	switch sub {
+	case "ls":
+		fs := flag.NewFlagSet("board ls", flag.ContinueOnError)
+		fs.SetOutput(r.ErrOut)
+		bindGlobalFlags(fs, &opts)
+		var (
+			includeEmbedded bool
+			includeDeleted  bool
+		)
+		fs.BoolVar(&includeEmbedded, "include-embedded", false, "Include whiteboards embedded inside notes")
+		fs.BoolVar(&includeDeleted, "include-deleted", false, "Include soft-deleted whiteboards in Trash")
+		if err := parseInterspersed(fs, rest); err != nil {
+			return err
+		}
+		boards, err := r.clientFor(opts).ListWhiteboards(ctx, includeDeleted, includeEmbedded)
+		if err != nil {
+			return err
+		}
+		if opts.JSONOut {
+			return r.writeJSON(map[string]any{"whiteboards": boards})
+		}
+		if len(boards) == 0 {
+			fmt.Fprintln(r.Out, "(no whiteboards)")
+			return nil
+		}
+		for _, wb := range boards {
+			pinMark := " "
+			if wb.Pinned {
+				pinMark = "*"
+			}
+			title := strings.TrimSpace(wb.Title)
+			if title == "" {
+				title = "(untitled)"
+			}
+			extra := fmt.Sprintf("(%d elements)", wb.ElementCount)
+			if wb.IsEmbedded {
+				extra += " [embedded]"
+			}
+			if wb.DeletedAt != nil {
+				extra += " [trash]"
+			}
+			fmt.Fprintf(r.Out, "%s %s  %s  %s\n", pinMark, shortID(wb.ID), title, extra)
+		}
+		return nil
+
+	case "new":
+		fs := flag.NewFlagSet("board new", flag.ContinueOnError)
+		fs.SetOutput(r.ErrOut)
+		bindGlobalFlags(fs, &opts)
+		var (
+			folder   string
+			pin      bool
+			embedded bool
+		)
+		fs.StringVar(&folder, "folder", "", "Target folder path or ID")
+		fs.BoolVar(&pin, "pin", false, "Pin the created whiteboard")
+		fs.BoolVar(&embedded, "embedded", false, "Mark whiteboard as embedded")
+		if err := parseInterspersed(fs, rest); err != nil {
+			return err
+		}
+		if fs.NArg() < 1 {
+			return fmt.Errorf("usage: mote board new <title> [--folder <ref>] [--json]")
+		}
+		title := strings.TrimSpace(strings.Join(fs.Args(), " "))
+		wb, err := r.clientFor(opts).CreateWhiteboard(ctx, noteops.CreateWhiteboardInput{
+			Title:      title,
+			Folder:     folder,
+			Pinned:     model.FlexBool(pin),
+			IsEmbedded: model.FlexBool(embedded),
+		})
+		if err != nil {
+			return err
+		}
+		if opts.JSONOut {
+			return r.writeJSON(wb)
+		}
+		display := wb.Title
+		if display == "" {
+			display = "(untitled)"
+		}
+		fmt.Fprintf(r.Out, "Created whiteboard %s  %s\n", shortID(wb.ID), display)
+		return nil
+
+	case "show":
+		fs := flag.NewFlagSet("board show", flag.ContinueOnError)
+		fs.SetOutput(r.ErrOut)
+		bindGlobalFlags(fs, &opts)
+		if err := parseInterspersed(fs, rest); err != nil {
+			return err
+		}
+		if fs.NArg() < 1 {
+			return fmt.Errorf("usage: mote board show <id> [--json]")
+		}
+		wb, err := r.clientFor(opts).GetWhiteboard(ctx, fs.Arg(0))
+		if err != nil {
+			return err
+		}
+		if opts.JSONOut {
+			return r.writeJSON(wb)
+		}
+		fmt.Fprintf(r.Out, "ID:        %s\n", wb.ID)
+		title := wb.Title
+		if title == "" {
+			title = "(untitled)"
+		}
+		fmt.Fprintf(r.Out, "Title:     %s\n", title)
+		if wb.FolderID != nil {
+			fmt.Fprintf(r.Out, "FolderID:  %s\n", *wb.FolderID)
+		}
+		if wb.Pinned {
+			fmt.Fprintf(r.Out, "Pinned:    yes\n")
+		}
+		if wb.IsEmbedded {
+			fmt.Fprintf(r.Out, "Embedded:  yes\n")
+		}
+		fmt.Fprintf(r.Out, "Elements:  %d\n", wb.ElementCount)
+		fmt.Fprintf(r.Out, "Created:   %s\n", time.UnixMilli(wb.CreatedAt).Local().Format(time.RFC3339))
+		fmt.Fprintf(r.Out, "Updated:   %s\n", time.UnixMilli(wb.UpdatedAt).Local().Format(time.RFC3339))
+		if wb.DeletedAt != nil {
+			fmt.Fprintf(r.Out, "Deleted:   %s\n", time.UnixMilli(*wb.DeletedAt).Local().Format(time.RFC3339))
+		}
+		return nil
+
+	case "rm":
+		fs := flag.NewFlagSet("board rm", flag.ContinueOnError)
+		fs.SetOutput(r.ErrOut)
+		bindGlobalFlags(fs, &opts)
+		var permanent bool
+		fs.BoolVar(&permanent, "permanent", false, "Permanently delete the whiteboard instead of moving to Trash")
+		if err := parseInterspersed(fs, rest); err != nil {
+			return err
+		}
+		if fs.NArg() < 1 {
+			return fmt.Errorf("usage: mote board rm <id> [--permanent] [--json]")
+		}
+		wb, err := r.clientFor(opts).DeleteWhiteboard(ctx, fs.Arg(0), permanent)
+		if err != nil {
+			return err
+		}
+		if opts.JSONOut {
+			if permanent {
+				return r.writeJSON(map[string]any{"deleted": true, "id": wb.ID})
+			}
+			return r.writeJSON(wb)
+		}
+		if permanent {
+			fmt.Fprintf(r.Out, "Permanently deleted whiteboard %s\n", shortID(wb.ID))
+			return nil
+		}
+		display := wb.Title
+		if display == "" {
+			display = "(untitled)"
+		}
+		fmt.Fprintf(r.Out, "Deleted whiteboard %s  %s\n", shortID(wb.ID), display)
+		return nil
+
+	case "restore":
+		fs := flag.NewFlagSet("board restore", flag.ContinueOnError)
+		fs.SetOutput(r.ErrOut)
+		bindGlobalFlags(fs, &opts)
+		if err := parseInterspersed(fs, rest); err != nil {
+			return err
+		}
+		if fs.NArg() < 1 {
+			return fmt.Errorf("usage: mote board restore <id> [--json]")
+		}
+		wb, err := r.clientFor(opts).RestoreWhiteboard(ctx, fs.Arg(0))
+		if err != nil {
+			return err
+		}
+		if opts.JSONOut {
+			return r.writeJSON(wb)
+		}
+		display := wb.Title
+		if display == "" {
+			display = "(untitled)"
+		}
+		fmt.Fprintf(r.Out, "Restored whiteboard %s  %s\n", shortID(wb.ID), display)
+		return nil
+
+	default:
+		return fmt.Errorf("unknown board subcommand %q (expected ls, new, show, rm, or restore)", sub)
 	}
 }
 

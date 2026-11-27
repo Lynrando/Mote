@@ -783,6 +783,294 @@ func TestPhase1EndpointsHeadingsRevisionsImportFetchAndDesktopSettings(t *testin
 	}
 }
 
+func TestWhiteboardRESTWorkspaceSSEAndZipExport(t *testing.T) {
+	_, ts := setupTestServer(t)
+
+	// 1. Empty workspace and list endpoints return [] (never null).
+	wsResp0, err := http.Get(ts.URL + "/api/v1/workspace")
+	if err != nil || wsResp0.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/workspace failed: err=%v", err)
+	}
+	var ws0 map[string]any
+	_ = json.NewDecoder(wsResp0.Body).Decode(&ws0)
+	_ = wsResp0.Body.Close()
+	if wbs, ok := ws0["whiteboards"].([]any); !ok || len(wbs) != 0 {
+		t.Fatalf("expected non-null empty whiteboards array in workspace, got %#v", ws0["whiteboards"])
+	}
+
+	listResp0, err := http.Get(ts.URL + "/api/v1/whiteboards")
+	if err != nil || listResp0.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/whiteboards failed: err=%v", err)
+	}
+	var list0 map[string]any
+	_ = json.NewDecoder(listResp0.Body).Decode(&list0)
+	_ = listResp0.Body.Close()
+	if wbs, ok := list0["whiteboards"].([]any); !ok || len(wbs) != 0 {
+		t.Fatalf("expected non-null empty whiteboards array, got %#v", list0["whiteboards"])
+	}
+
+	// Open SSE stream to verify real-time whiteboard change events.
+	sseCtx, cancelSSE := context.WithCancel(context.Background())
+	defer cancelSSE()
+	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, ts.URL+"/api/v1/events", nil)
+	sseResp, err := ts.Client().Do(sseReq)
+	if err != nil || sseResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/events failed: err=%v", err)
+	}
+	defer sseResp.Body.Close()
+
+	sseEvents := make(chan map[string]string, 16)
+	go func() {
+		scanner := bufio.NewScanner(sseResp.Body)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if strings.HasPrefix(line, "data: ") {
+				var ev map[string]string
+				if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev) == nil {
+					sseEvents <- ev
+				}
+			}
+		}
+	}()
+	waitSSE := func(entity, id, action string) {
+		t.Helper()
+		deadline := time.After(2 * time.Second)
+		for {
+			select {
+			case ev := <-sseEvents:
+				if ev["entity"] == entity && ev["id"] == id && ev["action"] == action {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for SSE entity=%s id=%s action=%s", entity, id, action)
+			}
+		}
+	}
+
+	// Create folder for placement test.
+	fResp := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/folders", map[string]any{"name": "Diagrams"})
+	if fResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create folder status=%d", fResp.StatusCode)
+	}
+	var folder struct {
+		ID string `json:"id"`
+	}
+	_ = json.NewDecoder(fResp.Body).Decode(&folder)
+	_ = fResp.Body.Close()
+
+	// 2. Reject invalid scene_json & XSS thumbnail_svg with 400.
+	badSceneResp := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/whiteboards", map[string]any{
+		"title":      "Bad",
+		"scene_json": []int{1, 2},
+	})
+	if badSceneResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for array scene_json, got %d", badSceneResp.StatusCode)
+	}
+	_ = badSceneResp.Body.Close()
+
+	badSVGResp := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/whiteboards", map[string]any{
+		"title":         "XSS",
+		"thumbnail_svg": `<svg onload="alert(1)"></svg>`,
+	})
+	if badSVGResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for XSS thumbnail_svg, got %d", badSVGResp.StatusCode)
+	}
+	_ = badSVGResp.Body.Close()
+
+	// 3. POST /api/v1/whiteboards (standalone + embedded)
+	thumbSVG := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80"><rect width="60" height="40"/></svg>`
+	cResp := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/whiteboards", map[string]any{
+		"title":         "API Board",
+		"folder_id":     folder.ID,
+		"thumbnail_svg": thumbSVG,
+		"pinned":        true,
+		"scene_json": map[string]any{
+			"version":  1,
+			"viewport": map[string]any{"x": 0, "y": 0, "zoom": 1},
+			"elements": []any{map[string]any{"id": "n1", "type": "rect"}},
+		},
+	})
+	if cResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/v1/whiteboards status=%d", cResp.StatusCode)
+	}
+	var wb struct {
+		ID           string          `json:"id"`
+		FolderID     *string         `json:"folder_id"`
+		Title        string          `json:"title"`
+		SceneJSON    json.RawMessage `json:"scene_json"`
+		ThumbnailSVG string          `json:"thumbnail_svg"`
+		Pinned       bool            `json:"pinned"`
+		IsEmbedded   bool            `json:"is_embedded"`
+		ElementCount int             `json:"element_count"`
+		DeletedAt    *int64          `json:"deleted_at"`
+	}
+	_ = json.NewDecoder(cResp.Body).Decode(&wb)
+	_ = cResp.Body.Close()
+	if wb.ID == "" || wb.ElementCount != 1 || !wb.Pinned || wb.FolderID == nil || *wb.FolderID != folder.ID {
+		t.Fatalf("unexpected created whiteboard: %+v", wb)
+	}
+	waitSSE("whiteboard", wb.ID, "upsert")
+
+	embResp := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/whiteboards", map[string]any{
+		"title":       "Embedded Board",
+		"is_embedded": true,
+	})
+	if embResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST embedded whiteboard status=%d", embResp.StatusCode)
+	}
+	var embWB struct {
+		ID string `json:"id"`
+	}
+	_ = json.NewDecoder(embResp.Body).Decode(&embWB)
+	_ = embResp.Body.Close()
+	waitSSE("whiteboard", embWB.ID, "upsert")
+
+	// 4. GET /api/v1/whiteboards default omits embedded and omits scene_json; include_embedded=true returns both.
+	l1, _ := http.Get(ts.URL + "/api/v1/whiteboards")
+	var l1Body struct {
+		Whiteboards []map[string]any `json:"whiteboards"`
+	}
+	_ = json.NewDecoder(l1.Body).Decode(&l1Body)
+	_ = l1.Body.Close()
+	if len(l1Body.Whiteboards) != 1 {
+		t.Fatalf("expected 1 standalone whiteboard, got %d", len(l1Body.Whiteboards))
+	}
+	if _, hasScene := l1Body.Whiteboards[0]["scene_json"]; hasScene {
+		t.Fatal("GET /api/v1/whiteboards summaries must omit scene_json")
+	}
+	if l1Body.Whiteboards[0]["thumbnail_svg"] != thumbSVG {
+		t.Fatalf("expected thumbnail_svg in summary, got %v", l1Body.Whiteboards[0]["thumbnail_svg"])
+	}
+
+	l2, _ := http.Get(ts.URL + "/api/v1/whiteboards?include_embedded=true")
+	var l2Body struct {
+		Whiteboards []map[string]any `json:"whiteboards"`
+	}
+	_ = json.NewDecoder(l2.Body).Decode(&l2Body)
+	_ = l2.Body.Close()
+	if len(l2Body.Whiteboards) != 2 {
+		t.Fatalf("expected 2 whiteboards with include_embedded=true, got %d", len(l2Body.Whiteboards))
+	}
+
+	// Workspace snapshot returns both active whiteboards (standalone & embedded) without scene_json.
+	wsResp1, _ := http.Get(ts.URL + "/api/v1/workspace")
+	var ws1 map[string]any
+	_ = json.NewDecoder(wsResp1.Body).Decode(&ws1)
+	_ = wsResp1.Body.Close()
+	wsBoards := ws1["whiteboards"].([]any)
+	if len(wsBoards) != 2 {
+		t.Fatalf("expected 2 whiteboards in workspace snapshot, got %d", len(wsBoards))
+	}
+	if _, hasScene := wsBoards[0].(map[string]any)["scene_json"]; hasScene {
+		t.Fatal("workspace whiteboards must omit scene_json")
+	}
+
+	// 5. GET /api/v1/whiteboards/{prefix} returns full scene_json.
+	gResp, err := http.Get(ts.URL + "/api/v1/whiteboards/" + wb.ID[:16])
+	if err != nil || gResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/whiteboards/{prefix} failed: err=%v", err)
+	}
+	var gotFull map[string]any
+	_ = json.NewDecoder(gResp.Body).Decode(&gotFull)
+	_ = gResp.Body.Close()
+	if _, hasScene := gotFull["scene_json"]; !hasScene {
+		t.Fatal("GET /api/v1/whiteboards/{id} must include scene_json")
+	}
+
+	// 6. PATCH omitting folder_id keeps it; PATCH with explicit folder_id: null clears it.
+	p1 := doJSONReq(t, ts.Client(), http.MethodPatch, ts.URL+"/api/v1/whiteboards/"+wb.ID, map[string]any{
+		"title": "API Board Updated",
+	})
+	if p1.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH title status=%d", p1.StatusCode)
+	}
+	var p1Body map[string]any
+	_ = json.NewDecoder(p1.Body).Decode(&p1Body)
+	_ = p1.Body.Close()
+	if p1Body["folder_id"] != folder.ID || p1Body["title"] != "API Board Updated" {
+		t.Fatalf("expected folder_id preserved, got %+v", p1Body)
+	}
+	waitSSE("whiteboard", wb.ID, "upsert")
+
+	p2 := doJSONReq(t, ts.Client(), http.MethodPatch, ts.URL+"/api/v1/whiteboards/"+wb.ID, map[string]any{
+		"folder_id": nil,
+	})
+	if p2.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH clear folder_id status=%d", p2.StatusCode)
+	}
+	var p2Body map[string]any
+	_ = json.NewDecoder(p2.Body).Decode(&p2Body)
+	_ = p2.Body.Close()
+	if p2Body["folder_id"] != nil {
+		t.Fatalf("expected folder_id cleared to nil, got %+v", p2Body["folder_id"])
+	}
+	waitSSE("whiteboard", wb.ID, "upsert")
+
+	// 7. Export ZIP includes _whiteboards/*.mote-board.json and .svg
+	zipResp, err := http.Get(ts.URL + "/api/v1/export/zip")
+	if err != nil || zipResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/export/zip failed: err=%v", err)
+	}
+	zipRaw, _ := io.ReadAll(zipResp.Body)
+	_ = zipResp.Body.Close()
+	zr, err := zip.NewReader(bytes.NewReader(zipRaw), int64(len(zipRaw)))
+	if err != nil {
+		t.Fatalf("zip.NewReader: %v", err)
+	}
+	boardJSONs, boardSVGs := 0, 0
+	for _, f := range zr.File {
+		if strings.HasPrefix(f.Name, "_whiteboards/") && strings.HasSuffix(f.Name, ".mote-board.json") {
+			boardJSONs++
+		}
+		if strings.HasPrefix(f.Name, "_whiteboards/") && strings.HasSuffix(f.Name, ".svg") {
+			boardSVGs++
+		}
+	}
+	if boardJSONs != 2 || boardSVGs != 1 {
+		t.Fatalf("expected 2 board JSONs and 1 SVG in zip, got json=%d svg=%d", boardJSONs, boardSVGs)
+	}
+
+	// 8. Soft delete -> restore -> permanent delete
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/whiteboards/"+wb.ID, nil)
+	delResp, err := ts.Client().Do(delReq)
+	if err != nil || delResp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE soft failed: err=%v", err)
+	}
+	var delBody map[string]any
+	_ = json.NewDecoder(delResp.Body).Decode(&delBody)
+	_ = delResp.Body.Close()
+	if delBody["deleted_at"] == nil {
+		t.Fatalf("expected deleted_at set on soft delete, got %+v", delBody)
+	}
+	waitSSE("whiteboard", wb.ID, "delete")
+
+	resResp, err := http.Post(ts.URL+"/api/v1/whiteboards/"+wb.ID+"/restore", "application/json", nil)
+	if err != nil || resResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST restore failed: err=%v", err)
+	}
+	var resBody map[string]any
+	_ = json.NewDecoder(resResp.Body).Decode(&resBody)
+	_ = resResp.Body.Close()
+	if resBody["deleted_at"] != nil {
+		t.Fatalf("expected deleted_at nil after restore, got %+v", resBody)
+	}
+	waitSSE("whiteboard", wb.ID, "upsert")
+
+	permReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/whiteboards/"+wb.ID+"?permanent=true", nil)
+	permResp, err := ts.Client().Do(permReq)
+	if err != nil || permResp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE permanent failed: err=%v", err)
+	}
+	_ = permResp.Body.Close()
+	waitSSE("whiteboard", wb.ID, "delete")
+
+	afterGone, _ := http.Get(ts.URL + "/api/v1/whiteboards/" + wb.ID)
+	if afterGone.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 after permanent delete, got %d", afterGone.StatusCode)
+	}
+	_ = afterGone.Body.Close()
+}
+
 func doJSONReq(t *testing.T, client *http.Client, method, url string, body any) *http.Response {
 	t.Helper()
 	raw, _ := json.Marshal(body)
