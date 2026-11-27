@@ -15,7 +15,6 @@ import (
 	mygoeditor "github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/richtext"
 	"github.com/lobehub/lobe-mygo/pkg/action"
-	"github.com/lobehub/lobe-mygo/pkg/choice"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/field"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
@@ -1253,10 +1252,7 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 					cbVal := checked
 					cbBox := ui.Box(c).Padding(4, 0, 0, 0).Shrink(0)
 					cbBox.Children(func() {
-						cb := choice.Checkbox(c, &cbVal, "", choice.CheckboxProps{
-							Shape: choice.CheckboxSquare,
-							Size:  15,
-						})
+						cb := renderTaskCheckbox(c, &cbVal, p)
 						if cb.Changed() && !props.ReadOnly {
 							nextChecked := cbVal
 							e.mutateStructural(props, func() bool {
@@ -1287,6 +1283,50 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 			})
 		}
 	})
+}
+
+func renderTaskCheckbox(c *ui.Context, checked *bool, p theme.Palette) ui.Element {
+	tk := lobetheme.TokensOf(c)
+	st := ui.CheckOff
+	if *checked {
+		st = ui.CheckOn
+	}
+	row := ui.CheckboxStateBase(c, &st).Cursor(ui.CursorPointer)
+	if row.Changed() {
+		*checked = st == ui.CheckOn
+	}
+
+	filled := st != ui.CheckOff
+	border, bg := ui.Hex("#b8b8c0"), p.BgPaper
+	if p.Dark {
+		border = ui.RGBA(255, 255, 255, 0.28)
+	}
+	switch {
+	case filled:
+		border, bg = tk.Primary, tk.Primary
+	case row.Hovered():
+		if p.Dark {
+			border = ui.RGBA(255, 255, 255, 0.45)
+		} else {
+			border = p.TextTertiary
+		}
+	}
+
+	row.Children(func() {
+		box := ui.Box(c).
+			Size(15, 15).
+			Radius(4).
+			Border(1, border).
+			Background(bg).
+			TextColor(tk.PrimaryForeground).
+			Center()
+		box.Children(func() {
+			if filled {
+				ui.Icon(c, lucide.Check()).FontSize(11)
+			}
+		})
+	})
+	return row
 }
 
 // --- Blockquote & Callout ---

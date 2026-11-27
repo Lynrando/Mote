@@ -109,23 +109,23 @@ func drawOnboardingBackdrop(p *ui.Painter, r ui.Rect) {
 		p.Fill(r, ui.Hex("#3a88d8"), 0)
 	}
 
-	// Gentle vertical atmospheric balance (keeps sky luminous while anchoring top & bottom pills).
+	// Gentle vertical atmospheric balance (keeps sky luminous while grounding hero copy & pills).
 	p.FillGradient(r, ui.LinearGradient{
 		Angle: 180,
 		Stops: []ui.GradientStop{
-			{Color: ui.RGBA(10, 20, 32, 0.14), At: 0.0},
-			{Color: ui.RGBA(12, 22, 34, 0.05), At: 0.38},
-			{Color: ui.RGBA(10, 20, 30, 0.09), At: 0.70},
+			{Color: ui.RGBA(10, 22, 38, 0.14), At: 0.0},
+			{Color: ui.RGBA(12, 28, 50, 0.12), At: 0.42},
+			{Color: ui.RGBA(10, 24, 42, 0.14), At: 0.68},
 			{Color: ui.RGBA(8, 16, 26, 0.28), At: 1.0},
 		},
 	}, 0)
 
-	// Soft radial vignette to gently lift centered white typography and cards.
+	// Soft radial vignette + gentle cerulean mid-sky cushion behind centered hero text over clouds.
 	p.FillRadialGradient(r, ui.RadialGradient{
-		Center: ui.Point{X: 0.50, Y: 0.46},
+		Center: ui.Point{X: 0.50, Y: 0.44},
 		Stops: []ui.GradientStop{
-			{Color: ui.RGBA(10, 18, 28, 0.05), At: 0.0},
-			{Color: ui.RGBA(10, 18, 28, 0.12), At: 0.58},
+			{Color: ui.RGBA(14, 38, 72, 0.18), At: 0.0},
+			{Color: ui.RGBA(12, 26, 46, 0.11), At: 0.48},
 			{Color: ui.RGBA(8, 14, 24, 0.30), At: 1.0},
 		},
 	}, 0)

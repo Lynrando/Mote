@@ -467,10 +467,24 @@ func TestQuietChromeCmdNQuickCreateDefaultNavFallbackAndToastHost(t *testing.T) 
 		t.Errorf("toast Y=%v, expected centered capsule at Top=%v", rect.Y, QuietToastTopOffset)
 	}
 	toastCenterX := float64(rect.X + rect.W/2)
-	if math.Abs(toastCenterX-640) > 36 {
-		t.Errorf("toast centerX=%.1f, expected horizontally centered near 640", toastCenterX)
+	workspaceCenterX := float64(fx.app.sidebarWidth+4) + float64(1280-(fx.app.sidebarWidth+4))/2
+	if math.Abs(toastCenterX-workspaceCenterX) > 36 {
+		t.Errorf("toast centerX=%.1f with sidebar open, expected centered over workspace near %.1f", toastCenterX, workspaceCenterX)
 	}
 	if !strings.Contains(fx.app.QuietToasts().Snapshot()[0].Message, "删除成功") {
 		t.Errorf("expected QuietToasts queue to hold '删除成功', got %+v", fx.app.QuietToasts().Snapshot())
 	}
+
+	// When sidebar is collapsed, QuietToastHost switches smoothly back to full-window centering (640).
+	fx.app.ToggleSidebar()
+	tt.Frame()
+	if rectCol, ok := tt.Find("删除成功"); !ok {
+		t.Fatal("Find('删除成功') failed with collapsed sidebar")
+	} else {
+		collapsedCenterX := float64(rectCol.X + rectCol.W/2)
+		if math.Abs(collapsedCenterX-640) > 36 {
+			t.Errorf("toast centerX=%.1f with collapsed sidebar, expected full-window centered near 640", collapsedCenterX)
+		}
+	}
+	fx.app.ToggleSidebar()
 }

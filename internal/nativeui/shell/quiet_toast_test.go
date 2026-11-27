@@ -322,3 +322,57 @@ func TestQuietToastVariantsAndMaxVisibleCap(t *testing.T) {
 		}
 	}
 }
+
+func TestQuietToastHostSidebarOffsetCenteringAndPassThrough(t *testing.T) {
+	q := NewQuietToastQueue()
+	q.Success("删除成功")
+	sidebarClicked := false
+	const sidebarOffset float32 = 244
+
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		theme.Apply(c, theme.ThemeDark)
+		pal := theme.PaletteOf(c)
+		ui.Box(c).Fill().Background(pal.BgPaper).Children(func() {
+			sbBtn := ui.ButtonBase(c.Key("sb-under-btn")).
+				Label("侧栏按钮").
+				Absolute().
+				Left(24).
+				Top(QuietToastTopOffset).
+				Size(100, 34).
+				Background(pal.BgSidebar)
+			sbBtn.Children(func() {
+				ui.Text(c, "侧栏按钮").FontSize(12).TextColor(pal.Text)
+			})
+			if sbBtn.Clicked() {
+				sidebarClicked = true
+			}
+		})
+		QuietToastHost(c, pal, q, sidebarOffset)
+	}, 1200, 260, ui.TesterOptions{
+		Dark:        true,
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+
+	tt.Frame()
+	rect, ok := tt.Find("删除成功")
+	if !ok {
+		t.Fatal("Find('删除成功') failed")
+	}
+	// Content pane spans [244..1200] -> center = 722.
+	wantCenterX := float64(sidebarOffset) + float64(1200-sidebarOffset)/2
+	gotCenterX := float64(rect.X + rect.W/2)
+	if math.Abs(gotCenterX-wantCenterX) > 28 {
+		t.Errorf("offset toast centerX=%.1f, want near %.1f", gotCenterX, wantCenterX)
+	}
+
+	// Clicking sidebar area to the left of the offset host passes through cleanly.
+	sbNode, ok := tt.AccessByRole(ui.RoleButton, "侧栏按钮")
+	if !ok {
+		t.Fatal("could not find sidebar button")
+	}
+	tt.ClickAt(sbNode.Bounds.X+sbNode.Bounds.W/2, sbNode.Bounds.Y+sbNode.Bounds.H/2)
+	tt.Frame()
+	if !sidebarClicked {
+		t.Fatal("expected sidebar click to remain interactive when QuietToastHost uses leftOffset")
+	}
+}

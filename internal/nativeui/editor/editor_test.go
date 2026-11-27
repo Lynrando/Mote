@@ -1427,3 +1427,84 @@ func TestQuietEditorInlineLinkStyleLeftTOCBlockHandleAndBackspaceToTitle(t *test
 		t.Fatalf("expected clicking [T ::] handle to open block action menu, texts=%v", tt.Texts())
 	}
 }
+
+func TestLightModeUncheckedTaskCheckboxBorderVisibilityAndToggle(t *testing.T) {
+	ed := New(contracts.BlockEditorDeps{})
+	taskDoc := map[string]any{
+		"type": "doc",
+		"content": []any{
+			map[string]any{
+				"type": "taskList",
+				"content": []any{
+					map[string]any{
+						"type":  "taskItem",
+						"attrs": map[string]any{"checked": false},
+						"content": []any{
+							map[string]any{"type": "paragraph", "content": []any{map[string]any{"type": "text", "text": "可见边框待办项"}}},
+						},
+					},
+				},
+			},
+		},
+	}
+	raw, _ := json.Marshal(taskDoc)
+	ed.SetDocument("n_task_cb", raw)
+
+	var lastSaved []byte
+	props := contracts.BlockEditorProps{
+		NoteID:     "n_task_cb",
+		PaperWidth: theme.WidthStandard,
+		OnChange: func(ch contracts.EditorChange) {
+			lastSaved = append([]byte(nil), ch.ContentJSON...)
+		},
+	}
+
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		theme.Apply(c, theme.ThemeLight)
+		ed.Render(c, props)
+	}, 900, 320, ui.TesterOptions{Dark: false})
+	tt.Frame()
+
+	var cbBounds ui.Rect
+	found := false
+	for _, acc := range tt.AccessAll() {
+		if acc.Role == ui.RoleCheckBox {
+			cbBounds = acc.Bounds
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("expected accessible task checkbox node")
+	}
+
+	// Verify the unchecked square border in Light mode is clearly distinct from pure #ffffff paper.
+	img := tt.Image()
+	if img == nil {
+		t.Fatal("nil rendered image")
+	}
+	minLuma := 255
+	x0 := max(0, int(cbBounds.X)-1)
+	y0 := max(0, int(cbBounds.Y)-1)
+	x1 := min(img.Bounds().Dx()-1, int(cbBounds.X+cbBounds.W)+1)
+	y1 := min(img.Bounds().Dy()-1, int(cbBounds.Y+cbBounds.H)+1)
+	for y := y0; y <= y1; y++ {
+		for x := x0; x <= x1; x++ {
+			px := img.RGBAAt(x, y)
+			luma := (int(px.R) + int(px.G) + int(px.B)) / 3
+			if luma < minLuma {
+				minLuma = luma
+			}
+		}
+	}
+	if minLuma > 210 {
+		t.Fatalf("unchecked Light-mode task checkbox border too faint on white paper: darkest pixel luma=%d (want <= 210)", minLuma)
+	}
+
+	// Clicking the checkbox toggles checked=true and fires OnChange.
+	tt.ClickAt(cbBounds.X+cbBounds.W/2, cbBounds.Y+cbBounds.H/2)
+	tt.Frame()
+	if !strings.Contains(string(lastSaved), `"checked":true`) {
+		t.Fatalf("expected clicking task checkbox to persist checked=true, got %s", string(lastSaved))
+	}
+}
