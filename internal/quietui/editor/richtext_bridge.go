@@ -98,7 +98,7 @@ func InlinesToRichText(inlines []InlineNode, reg *inlineRegistry) richtext.Text 
 			reg.noteLinks[key] = in.Clone()
 			display := noteLinkDisplayLabel(in.Attrs)
 			if display == "" {
-				display = "未命名笔记"
+				display = "Untitled"
 			}
 			resolved := strings.TrimSpace(attrStr(in.Attrs, "targetId")) != ""
 			tag := noteLinkTagUnres + key

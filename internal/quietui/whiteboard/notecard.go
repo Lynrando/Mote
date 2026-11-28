@@ -38,7 +38,7 @@ type expandedNoteCache struct {
 }
 
 // compactNoteCardActionRects returns world-coordinate hit rects for the three header quick actions
-// on a compact noteCard: ("展开编辑" expand, "全屏打开" open, and "从画板移除" detach).
+// on a compact noteCard: ("Expand to edit", "Open note", and "Remove from canvas").
 func compactNoteCardActionRects(el Element) (expandRect, openRect, detachRect RectBounds) {
 	const btnW, btnH, gap, padRight, padTop = 22.0, 22.0, 4.0, 10.0, 9.0
 	detachRect = RectBounds{
@@ -94,7 +94,7 @@ func drawCompactNoteCardGPU(
 		}
 	}
 	if title == "" {
-		title = "无标题"
+		title = "Untitled"
 	}
 
 	op := clampFloat(el.Opacity, 0.05, 1)
@@ -227,7 +227,7 @@ func drawCompactNoteCardGPU(
 			}
 		}
 	} else {
-		p.Text(rect.X+12, curY+2, "空白笔记 · 点击右上角展开编辑", 11.5, ApplyOpacity(pal.TextSubtle, op))
+		p.Text(rect.X+12, curY+2, "Empty note · Click expand to edit", 11.5, ApplyOpacity(pal.TextSubtle, op))
 	}
 }
 
@@ -471,7 +471,7 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 			}
 		}
 		if title == "" {
-			title = "无标题"
+			title = "Untitled"
 		}
 
 		isSelected := cv.selected[elID]
@@ -556,30 +556,30 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 								Size(design.ButtonXs).
 								Icon("minimize").
 								Disabled(readOnly || locked).
-								Tooltip("收起为摘要卡").
+								Tooltip("Collapse to compact card").
 								OnClick(func() {
 									cv.toggleNoteCardDisplayMode(elID)
 								}).
 								Render(c).
-								Label("收起为摘要卡")
+								Label("Collapse to compact card")
 
 							if cv.deps.OpenNote != nil {
 								design.GhostButton("nc-open-"+elID).
 									Size(design.ButtonXs).
 									Icon("external-link").
-									Tooltip("全屏打开笔记").
+									Tooltip("Open note").
 									OnClick(func() {
 										cv.deps.OpenNote(noteID)
 									}).
 									Render(c).
-									Label("全屏打开笔记")
+									Label("Open note")
 							}
 
 							design.GhostButton("nc-more-"+elID).
 								Size(design.ButtonXs).
 								Icon("ellipsis").
 								Selected(menuOpen).
-								Tooltip("更多操作").
+								Tooltip("More options").
 								OnClick(func() {
 									if cv.noteCardMenuID == elID {
 										cv.noteCardMenuID = ""
@@ -589,7 +589,7 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 									}
 								}).
 								Render(c).
-								Label("笔记卡更多操作")
+								Label("More options")
 						})
 					}
 				})
@@ -619,14 +619,14 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 					cv.mu.Unlock()
 
 					if entry == nil || entry.loading {
-						ui.Text(c, "正在加载笔记内容…").
+						ui.Text(c, "Loading note…").
 							Font(theme.UIFamily()).
 							FontSize(12.5).
 							TextColor(design.ColorMutedForeground())
 						return
 					}
 					if entry.errMsg != "" {
-						ui.Text(c, "加载失败："+entry.errMsg).
+						ui.Text(c, "Failed to load note: "+entry.errMsg).
 							Font(theme.UIFamily()).
 							FontSize(12.5).
 							TextColor(design.ColorDestructive())
@@ -646,7 +646,7 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 					} else {
 						fallback := strings.TrimSpace(el.Excerpt)
 						if fallback == "" {
-							fallback = "笔记正文已就绪（只读预览）"
+							fallback = "Note content ready (read-only preview)"
 						}
 						ui.Text(c, fallback).
 							Font(theme.UIFamily()).
@@ -659,7 +659,7 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 				if menuOpen {
 					pop := design.NewPopover("nc-menu-" + elID).
 						Menu().
-						Width(176).
+						Width(208).
 						OnClickOutside(func() {
 							if cv.noteCardMenuID == elID {
 								cv.noteCardMenuID = ""
@@ -668,7 +668,7 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 						Render(c, func(c *ui.Context) {
 							design.NewMenuItem("nc-menu-collapse-" + elID).
 								Icon("minimize").
-								Label("收起为摘要卡").
+								Label("Collapse to compact card").
 								Disabled(readOnly || locked).
 								OnClick(func() {
 									cv.toggleNoteCardDisplayMode(elID)
@@ -678,7 +678,7 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 							if cv.deps.OpenNote != nil {
 								design.NewMenuItem("nc-menu-open-" + elID).
 									Icon("external-link").
-									Label("全屏打开笔记").
+									Label("Open note").
 									OnClick(func() {
 										cv.noteCardMenuID = ""
 										cv.deps.OpenNote(noteID)
@@ -690,7 +690,7 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 
 							design.NewMenuItem("nc-menu-detach-" + elID).
 								Icon("unlink").
-								Label("从画板移除").
+								Label("Remove from canvas").
 								Destructive(true).
 								Disabled(readOnly || locked).
 								OnClick(func() {
@@ -820,7 +820,7 @@ func (cv *Canvas) handleDropNote(payload state.DragNotePayload, localPt Point) {
 		}
 	}
 	if title == "" {
-		title = "无标题"
+		title = "Untitled"
 	}
 
 	for i := range cv.scene.Elements {
@@ -925,7 +925,7 @@ func (cv *Canvas) handleDropFolder(payload state.DragFolderPayload, localPt Poin
 
 	title := strings.TrimSpace(payload.Name)
 	if title == "" {
-		title = "目录画框"
+		title = "Folder frame"
 	}
 
 	cv.pushHistory()
@@ -953,7 +953,7 @@ func (cv *Canvas) handleDropFolder(payload state.DragFolderPayload, localPt Poin
 		cy := fy + padTop + float64(row)*(NoteCardCompactHeight+gapY)
 		nt := strings.TrimSpace(n.Title)
 		if nt == "" {
-			nt = "无标题"
+			nt = "Untitled"
 		}
 		card := Element{
 			ID:          NewElementID("note"),
@@ -1005,7 +1005,7 @@ func (cv *Canvas) attachNotesBatch(notes []noteops.NoteSummary, preferred *Point
 		pos := FindNonOverlappingPosition(cv.scene.Elements, NoteCardCompactWidth, NoteCardCompactHeight, hint)
 		title := strings.TrimSpace(n.Title)
 		if title == "" {
-			title = "无标题"
+			title = "Untitled"
 		}
 		card := Element{
 			ID:          NewElementID("note"),
@@ -1039,7 +1039,7 @@ func (cv *Canvas) createAndAttachNote(rawTitle string, preferred *Point) {
 	}
 	title := strings.TrimSpace(rawTitle)
 	if title == "" {
-		title = "新建笔记"
+		title = "New note"
 	}
 	summary, err := cv.deps.CreateNoteForAttach(title, nil)
 	if err != nil || summary == nil {

@@ -367,7 +367,7 @@ func (cv *Canvas) AttachNote(noteID string, x, y float64, mode string) error {
 		return fmt.Errorf("invalid display mode %q", mode)
 	}
 
-	title := "无标题"
+	title := "Untitled"
 	folderPath := ""
 	excerpt := ""
 	if notes := buildNotesIndex(cv.deps); notes != nil {
@@ -493,9 +493,9 @@ func (cv *Canvas) Render(c *ui.Context, props contracts.WhiteboardProps) {
 			if folderPayload, ok := ui.DragOver[state.DragFolderPayload](folderDrop); ok {
 				name := strings.TrimSpace(folderPayload.Name)
 				if name == "" {
-					name = "目录"
+					name = "Folder"
 				}
-				dragOverLabel = fmt.Sprintf("松开将目录「%s」附加为画框", truncateRunes(name, 18))
+				dragOverLabel = fmt.Sprintf("Drop to attach folder \"%s\" as frame", truncateRunes(name, 18))
 			}
 			if folderPayload, ok := ui.Drop[state.DragFolderPayload](folderDrop); ok {
 				dropPt := cv.currentDropLocalPoint(folderDrop)
@@ -511,9 +511,9 @@ func (cv *Canvas) Render(c *ui.Context, props contracts.WhiteboardProps) {
 				if notePayload, ok := ui.DragOver[state.DragNotePayload](noteDrop); ok {
 					title := strings.TrimSpace(notePayload.Title)
 					if title == "" {
-						title = "笔记"
+						title = "Untitled"
 					}
-					dragOverLabel = fmt.Sprintf("松开将笔记「%s」附加到此处", truncateRunes(title, 20))
+					dragOverLabel = fmt.Sprintf("Drop to attach note \"%s\"", truncateRunes(title, 20))
 				}
 				if notePayload, ok := ui.Drop[state.DragNotePayload](noteDrop); ok {
 					dropPt := cv.currentDropLocalPoint(noteDrop)
@@ -539,7 +539,7 @@ func (cv *Canvas) Render(c *ui.Context, props contracts.WhiteboardProps) {
 						cv.handleDroppedFiles(files, dropPt)
 					}
 					if surface.FileDragOver() && dragOverLabel == "" {
-						dragOverLabel = "松开将图片插入画布"
+						dragOverLabel = "Drop to insert image"
 					}
 				}
 
@@ -627,7 +627,7 @@ func (cv *Canvas) renderEmbeddedPreview(
 				BorderStyle(ui.BorderDashed).
 				AlignItems(ui.Center).Justify(ui.Center).Gap(6).PassThrough().Children(func() {
 				design.Icon(c, "board", 20, design.ColorMutedForeground())
-				ui.Text(c, "空白白板 · 悬停右上角编辑").
+				ui.Text(c, "Empty canvas · Click to edit").
 					Font(theme.UIFamily()).
 					FontSize(12).
 					TextColor(design.ColorMutedForeground())
@@ -713,7 +713,7 @@ func (cv *Canvas) commitInlineEdit() {
 	case ElementFrame:
 		v := strings.TrimSpace(ed.value)
 		if v == "" {
-			v = "画框"
+			v = "Frame"
 		}
 		if el.Title != v {
 			el.Title = v
@@ -810,7 +810,7 @@ func (cv *Canvas) renderInlineTextEditor(c *ui.Context, pal BoardPalette) {
 			Font(theme.UIFamily()).
 			FontSize(fontSize).
 			TextColor(fgCol).
-			Placeholder("输入文字…").
+			Placeholder("Type something…").
 			PlaceholderColor(design.ColorPlaceholder()).
 			CaretColor(theme.Caret()).
 			SelectionColor(theme.Selection()).
@@ -1163,7 +1163,7 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 
 		// 3. Check element hit test.
 		if hit := HitTestTopmost(world, cv.scene.Elements, tol); hit != nil {
-			// Check compact NoteCard header buttons ("展开编辑", "全屏打开", "从画板移除") first.
+			// Check compact NoteCard header buttons ("Expand to edit", "Open note", "Remove from canvas") first.
 			if hit.Type == ElementNoteCard && hit.DisplayMode != NoteCardExpanded {
 				expandR, openR, detachR := compactNoteCardActionRects(*hit)
 				if pointInBounds(world, expandR) {
@@ -1715,7 +1715,7 @@ func (cv *Canvas) buildNewShapeElement(t ElementType, x, y, w, h float64) Elemen
 		el.Tone = cv.defaultTone
 		el.StrokeWidth = 1
 	case ElementFrame:
-		el.Title = "画框"
+		el.Title = "Frame"
 		el.StrokeWidth = 1.5
 		el.StrokeStyle = StrokeDashed
 		el.FillColor = "transparent"
@@ -2144,10 +2144,10 @@ func (cv *Canvas) triggerImageInsert() {
 	}
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Title:    "插入图片到画板",
+			Title:    "Insert image",
 			Multiple: true,
 			Filters: []mygo.FileFilter{{
-				Name:       "图片文件",
+				Name:       "Images",
 				MIMETypes:  []string{"image/*"},
 				Extensions: []string{"png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"},
 			}},
@@ -2413,7 +2413,7 @@ func drawElementGPU(
 		p.StrokeDashed(rect, ApplyOpacity(borderCol, op), 12, 1.25)
 		title := strings.TrimSpace(el.Title)
 		if title == "" {
-			title = "画框"
+			title = "Frame"
 		}
 		p.Text(rect.X+6, rect.Y-20, title, 12, ApplyOpacity(pal.TextMuted, op))
 
@@ -2540,7 +2540,7 @@ func drawElementGPU(
 			}, ApplyOpacity(pal.TextSubtle, op))
 			caption := strings.TrimSpace(el.Alt)
 			if caption == "" {
-				caption = "图片加载中…"
+				caption = "Loading image…"
 			}
 			p.Text(rect.X+12, rect.Y+rect.H/2+12, truncateByWidth(caption, el.Width-24, 11.5), 11.5, ApplyOpacity(pal.TextSubtle, op))
 		}

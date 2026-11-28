@@ -9,7 +9,7 @@ import (
 )
 
 // renderDocMenu renders Quiet.md's floating "…" document menu (1:1 port of quiet-md/src/docmenu.rs)
-// with the floating 3-card Page Width submenu (默认 / 较宽 / 全宽).
+// with the floating 3-card Page Width submenu (Standard / Wide / Full).
 func (a *App) renderDocMenu(
 	c *ui.Context,
 	_ state.WorkspaceSnapshot,
@@ -51,10 +51,10 @@ func (a *App) renderDocMenu(
 			Width(design.MenuWSM).
 			Fit(fitH).
 			Render(c, func(c *ui.Context) {
-				// 1. 页内查找 (⌘F)
+				// 1. Find in page (⌘F)
 				design.NewMenuItem("dm-find").
 					Icon("search").
-					Label("页内查找").
+					Label("Find in page").
 					Shortcut("⌘F").
 					OnClick(func() {
 						a.docMenuOpen = false
@@ -65,10 +65,10 @@ func (a *App) renderDocMenu(
 					}).
 					Render(c)
 
-				// 2. 版本历史
+				// 2. Version history
 				design.NewMenuItem("dm-history").
 					Icon("restore").
-					Label("版本历史").
+					Label("Version history").
 					OnClick(func() {
 						a.docMenuOpen = false
 						a.docMenuSubWidth = false
@@ -78,10 +78,10 @@ func (a *App) renderDocMenu(
 
 				design.MenuSeparator(c)
 
-				// 3. 移入回收站 (Destructive)
+				// 3. Move to Trash (Destructive)
 				design.NewMenuItem("dm-trash").
 					Icon("bin").
-					Label("移入回收站").
+					Label("Move to Trash").
 					Destructive(true).
 					OnClick(func() {
 						a.docMenuOpen = false
@@ -175,16 +175,16 @@ func (a *App) renderPageWidthSubmenu(c *ui.Context, prefs state.UIPrefs, menuLef
 		Padded().
 		Width(subW).
 		Render(c, func(c *ui.Context) {
-			ui.Text(c, "为当前窗口选择合适页宽").
+			ui.Text(c, "Page width").
 				SingleLine().
 				Font(theme.UIFamily()).
 				FontSize(design.TextXS).
 				FixedLineHeight(18).
 				TextColor(design.ColorMutedForeground())
 			ui.Row(c).FillWidth().Gap(10).Children(func() {
-				renderCard("pw-standard", "默认", state.PageWidthStandard, 20)
-				renderCard("pw-wide", "较宽", state.PageWidthWide, 28)
-				renderCard("pw-full", "全宽", state.PageWidthFull, 38)
+				renderCard("pw-standard", "Standard", state.PageWidthStandard, 20)
+				renderCard("pw-wide", "Wide", state.PageWidthWide, 28)
+				renderCard("pw-full", "Full", state.PageWidthFull, 38)
 			})
 		}).
 		Absolute().
@@ -200,10 +200,10 @@ func (a *App) renderWhiteboardDocMenu(c *ui.Context, wbID string) {
 	canUndo := a.wbHandle != nil && a.wbHandle.CanUndo()
 	canRedo := a.wbHandle != nil && a.wbHandle.CanRedo()
 
-	pinLabel := "收藏"
+	pinLabel := "Add to Favorites"
 	pinIcon := "star"
 	if a.wbPinned {
-		pinLabel = "取消收藏"
+		pinLabel = "Remove from Favorites"
 		pinIcon = "pin-off"
 	}
 
@@ -215,19 +215,19 @@ func (a *App) renderWhiteboardDocMenu(c *ui.Context, wbID string) {
 			Fit(fitH).
 			OnClickOutside(func() { a.docMenuOpen = false }).
 			Render(c, func(c *ui.Context) {
-				design.NewMenuItem("wbm-attach").Icon("file-plus").Label("附加笔记").OnClick(func() {
+				design.NewMenuItem("wbm-attach").Icon("file-plus").Label("Attach Note").OnClick(func() {
 					a.docMenuOpen = false
 					if a.wbHandle != nil {
 						a.wbHandle.OpenNotePicker()
 					}
 				}).Render(c)
-				design.NewMenuItem("wbm-undo").Icon("undo-2").Label("撤销").Shortcut("⌘Z").Disabled(!canUndo).OnClick(func() {
+				design.NewMenuItem("wbm-undo").Icon("undo-2").Label("Undo").Shortcut("⌘Z").Disabled(!canUndo).OnClick(func() {
 					a.docMenuOpen = false
 					if a.wbHandle != nil {
 						a.wbHandle.Undo()
 					}
 				}).Render(c)
-				design.NewMenuItem("wbm-redo").Icon("redo-2").Label("重做").Shortcut("⌘⇧Z").Disabled(!canRedo).OnClick(func() {
+				design.NewMenuItem("wbm-redo").Icon("redo-2").Label("Redo").Shortcut("⌘⇧Z").Disabled(!canRedo).OnClick(func() {
 					a.docMenuOpen = false
 					if a.wbHandle != nil {
 						a.wbHandle.Redo()
@@ -238,18 +238,18 @@ func (a *App) renderWhiteboardDocMenu(c *ui.Context, wbID string) {
 					a.docMenuOpen = false
 					a.ToggleWhiteboardPin(wbID, a.wbPinned)
 				}).Render(c)
-				design.NewMenuItem("wbm-move").Icon("folder-input").Label("移动到").OnClick(func() {
+				design.NewMenuItem("wbm-move").Icon("folder-input").Label("Move to…").OnClick(func() {
 					a.OpenMoveDialog(state.DocKindWhiteboard, wbID)
 				}).Render(c)
-				design.NewMenuItem("wbm-copy").Icon("copy").Label("创建副本").OnClick(func() {
+				design.NewMenuItem("wbm-copy").Icon("copy").Label("Duplicate").OnClick(func() {
 					a.docMenuOpen = false
 					a.DuplicateWhiteboard(wbID)
 				}).Render(c)
-				design.NewMenuItem("wbm-focus").Icon("maximize").Label("专注模式").Switch(a.focusMode).OnClick(func() {
+				design.NewMenuItem("wbm-focus").Icon("maximize").Label("Focus mode").Switch(a.focusMode).OnClick(func() {
 					a.ToggleFocusMode()
 				}).Render(c)
 				design.MenuSeparator(c)
-				design.NewMenuItem("wbm-trash").Icon("bin").Label("移入回收站").Destructive(true).OnClick(func() {
+				design.NewMenuItem("wbm-trash").Icon("bin").Label("Move to Trash").Destructive(true).OnClick(func() {
 					a.docMenuOpen = false
 					a.DeleteWhiteboardToTrash(wbID)
 				}).Render(c)

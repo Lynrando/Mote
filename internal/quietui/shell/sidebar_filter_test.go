@@ -29,12 +29,12 @@ func TestSidebarFilterDecoupledAndHidesEmptyFolders(t *testing.T) {
 	}
 
 	// Changing sidebar sort mode must NOT mutate HomeSortMode in UIPrefs!
-	if err := tt.Click("排序与筛选"); err != nil {
-		t.Fatalf("click 排序与筛选 failed: %v", err)
+	if err := tt.Click("Sort & Filter"); err != nil {
+		t.Fatalf("click Sort & Filter failed: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("按标题排序"); err != nil {
-		t.Fatalf("click 按标题排序 failed: %v", err)
+	if err := tt.Click("Title"); err != nil {
+		t.Fatalf("click Title failed: %v", err)
 	}
 	tt.Frame()
 	if fx.app.sidebarSortMode() != state.SortModeTitle {
@@ -44,13 +44,13 @@ func TestSidebarFilterDecoupledAndHidesEmptyFolders(t *testing.T) {
 		t.Fatalf("sidebar sort leaked into HomeSortMode: got %q, want %q", fx.st.Prefs().HomeSortMode, state.SortModeUpdated)
 	}
 
-	// Filtering by "仅显示白板" must show Active Filter Pill and hide folders with 0 whiteboards ("空白目录").
-	if err := tt.Click("排序与筛选"); err != nil {
-		t.Fatalf("re-open 排序与筛选 failed: %v", err)
+	// Filtering by "Canvases only" must show Active Filter Pill and hide folders with 0 whiteboards ("空白目录").
+	if err := tt.Click("Sort & Filter"); err != nil {
+		t.Fatalf("re-open Sort & Filter failed: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("仅显示白板"); err != nil {
-		t.Fatalf("click 仅显示白板 failed: %v", err)
+	if err := tt.Click("Canvases only"); err != nil {
+		t.Fatalf("click Canvases only failed: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
@@ -58,13 +58,13 @@ func TestSidebarFilterDecoupledAndHidesEmptyFolders(t *testing.T) {
 	if fx.app.sbTreeFilter != "whiteboard" {
 		t.Fatalf("expected sbTreeFilter=whiteboard, got %q", fx.app.sbTreeFilter)
 	}
-	if !tt.HasText("仅显示白板") {
-		t.Fatalf("expected active filter pill 仅显示白板, texts=%v", tt.Texts())
+	if !tt.HasText("Canvases only") {
+		t.Fatalf("expected active filter pill Canvases only, texts=%v", tt.Texts())
 	}
 
-	// Clear filter via pill "清除筛选" button.
-	if err := tt.Click("清除筛选"); err != nil {
-		t.Fatalf("click 清除筛选 failed: %v", err)
+	// Clear filter via pill "Clear filter" button.
+	if err := tt.Click("Clear filter"); err != nil {
+		t.Fatalf("click Clear filter failed: %v", err)
 	}
 	tt.Frame()
 	if fx.app.sbTreeFilter != "" {

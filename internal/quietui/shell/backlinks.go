@@ -19,8 +19,8 @@ import (
 )
 
 const (
-	linksTabBacklinks = 0 // 反向引用 (N): incoming note backlinks + attached standalone whiteboards
-	linksTabOutgoing  = 1 // 本文引用 (M): outgoing noteLink references extracted from ContentJSON
+	linksTabBacklinks = 0 // Backlinks (N): incoming note backlinks + attached standalone whiteboards
+	linksTabOutgoing  = 1 // References (M): outgoing noteLink references extracted from ContentJSON
 )
 
 type refItemKind uint8
@@ -235,7 +235,7 @@ func extractOutgoingRefItems(contentJSON []byte, snap state.WorkspaceSnapshot) [
 
 // renderBacklinksCard renders the same-width smoothly collapsible bottom references card:
 //   - Always keeps 100% identical width, position, and 40pt header height in expanded & collapsed states
-//   - Two quiet tabs ("反向引用 (N)" + "本文引用 (M)"); clicking either while collapsed auto-expands
+//   - Two quiet tabs ("Backlinks (N)" + "References (M)"); clicking either while collapsed auto-expands
 //   - Right-side chevron collapse/expand toggle (zero "?" help icon, zero "×" close icon)
 //   - Strictly zero footprint when N==0 && M==0.
 func (a *App) renderBacklinksCard(
@@ -373,17 +373,17 @@ func (a *App) renderBacklinksCard(
 						})
 					}
 
-					renderTab("links-tab-in", fmt.Sprintf("反向引用 (%d)", inCount), linksTabBacklinks)
-					renderTab("links-tab-out", fmt.Sprintf("本文引用 (%d)", outCount), linksTabOutgoing)
+					renderTab("links-tab-in", fmt.Sprintf("Backlinks (%d)", inCount), linksTabBacklinks)
+					renderTab("links-tab-out", fmt.Sprintf("References (%d)", outCount), linksTabOutgoing)
 
 					ui.Spacer(c)
 
 					// Right chevron toggle (same width, smooth expand/collapse, zero "?" or "×").
 					parts = ui.CollapsibleBase(c.Key("links-collapse-btn"), &expanded)
-					toggleLabel := "收起引用面板"
+					toggleLabel := "Collapse references"
 					toggleIcon := "chevron-up"
 					if !expanded {
-						toggleLabel = "展开引用面板"
+						toggleLabel = "Expand references"
 						toggleIcon = "chevron-down"
 					}
 					trig := parts.Trigger.
@@ -412,10 +412,10 @@ func (a *App) renderBacklinksCard(
 				// Smooth collapsible body (exact same card width).
 				if panel := parts.Panel(func() {
 					activeList := incoming
-					emptyHint := "本文暂未被其他文档引用"
+					emptyHint := "No backlinks yet"
 					if activeTab == linksTabOutgoing {
 						activeList = outgoing
-						emptyHint = "本文暂未引用其他文档"
+						emptyHint = "No outgoing references"
 					}
 
 					if len(activeList) == 0 {
@@ -478,7 +478,7 @@ func (a *App) renderBacklinksCard(
 									}
 									if item.Kind == refKindWhiteboard {
 										ui.Spacer(c)
-										design.NewBadge("白板").Render(c)
+										design.NewBadge("Canvas").Render(c)
 									}
 								})
 							}

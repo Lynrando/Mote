@@ -31,11 +31,11 @@ func TestSettingsThreeSpecTabsRenderLightAndDark(t *testing.T) {
 		t.Fatalf("expected default Settings section %q, got %q", settingsSecAppear, fx.app.SettingsSection())
 	}
 
-	// Main workspace sidebar remains visible inside the unified two-island shell (no separate "← 返回" sidebar!).
-	if !tt.HasText("工作区") || !tt.HasText("主页") {
+	// Main workspace sidebar remains visible inside the unified two-island shell (no separate "← Back" sidebar!).
+	if !tt.HasText("Workspace") || !tt.HasText("Home") {
 		t.Fatalf("expected main workspace sidebar to remain visible in Settings, texts=%v", tt.Texts())
 	}
-	for _, removed := range []string{"通用", "文档库", "关于", "界面语言", "退格键回到标题", "自动下载网络图片"} {
+	for _, removed := range []string{"通用", "文档库", "关于", "界面语言", "退格键回到标题", "自动下载网络图片", "General", "About", "Language"} {
 		if tt.HasText(removed) {
 			t.Fatalf("expected non-spec legacy Settings item %q to be removed, texts=%v", removed, tt.Texts())
 		}
@@ -48,18 +48,18 @@ func TestSettingsThreeSpecTabsRenderLightAndDark(t *testing.T) {
 	}{
 		{
 			key:       settingsSecAppear,
-			label:     "外观",
-			mustTexts: []string{"表面材质", "Apple Glass", "Crafted Minimal", "主题", "浅色", "深色"},
+			label:     "Appearance",
+			mustTexts: []string{"Surface style", "Apple Glass", "Crafted Minimal", "Theme", "Light", "Dark", "System", "Page width", "Standard", "Wide", "Full"},
 		},
 		{
 			key:       settingsSecShortcuts,
-			label:     "快捷键",
-			mustTexts: []string{"命令搜索", "页内查找", "切换侧边栏", "快捷新建", "删除选中块"},
+			label:     "Shortcuts",
+			mustTexts: []string{"Navigation & Editing", "Global Quick Note", "Command Search", "Find in Page", "Toggle Sidebar", "Delete Selected Block"},
 		},
 		{
 			key:       settingsSecTrash,
-			label:     "回收站",
-			mustTexts: []string{"恢复", "清空回收站"},
+			label:     "Trash",
+			mustTexts: []string{"Restore", "Empty Trash"},
 		},
 	}
 
@@ -127,16 +127,16 @@ func TestSettingsAppearanceSurfaceAndThemePersistence(t *testing.T) {
 	}
 
 	// Switch Theme Light -> Dark -> Light
-	if err := tt.Click("深色"); err != nil {
-		t.Fatalf("click 深色 failed: %v", err)
+	if err := tt.Click("Dark"); err != nil {
+		t.Fatalf("click Dark failed: %v", err)
 	}
 	tt.Frame()
 	if !theme.Dark() || fx.st.Prefs().ThemeMode != contracts.ThemeDark {
 		t.Fatalf("expected dark mode persisted, dark=%v mode=%q", theme.Dark(), fx.st.Prefs().ThemeMode)
 	}
 
-	if err := tt.Click("浅色"); err != nil {
-		t.Fatalf("click 浅色 failed: %v", err)
+	if err := tt.Click("Light"); err != nil {
+		t.Fatalf("click Light failed: %v", err)
 	}
 	tt.Frame()
 	if theme.Dark() || fx.st.Prefs().ThemeMode != contracts.ThemeLight {
@@ -156,14 +156,14 @@ func TestSettingsTrashRestoreAndEmpty(t *testing.T) {
 	})
 	tt.Frame()
 
-	if !tt.HasText("恢复") {
+	if !tt.HasText("Restore") {
 		t.Fatalf("expected Restore button in Trash, texts=%v", tt.Texts())
 	}
-	if err := tt.Click("恢复"); err != nil {
-		t.Fatalf("click 恢复 failed: %v", err)
+	if err := tt.Click("Restore"); err != nil {
+		t.Fatalf("click Restore failed: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("回收站为空") {
+	if !tt.HasText("Trash is empty") {
 		t.Fatalf("expected empty Trash after restoring last item, texts=%v", tt.Texts())
 	}
 }

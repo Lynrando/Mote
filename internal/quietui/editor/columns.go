@@ -312,7 +312,7 @@ func (e *BlockEditor) renderColumnList(c *ui.Context, cl *BlockNode, props contr
 								design.GhostButton("col-add-"+cl.ID).
 									Size(design.ButtonXs).
 									Icon("plus").
-									Label("加一栏").
+									Label("Add column").
 									KeepFocus().
 									OnClick(func() {
 										e.mutateStructural(props, func() bool {
@@ -324,7 +324,7 @@ func (e *BlockEditor) renderColumnList(c *ui.Context, cl *BlockNode, props contr
 							design.GhostButton("col-eq-"+cl.ID).
 								Size(design.ButtonXs).
 								Icon("distribute-cols").
-								Label("均分宽度").
+								Label("Equalize widths").
 								KeepFocus().
 								OnClick(func() {
 									e.mutateStructural(props, func() bool {
@@ -335,7 +335,7 @@ func (e *BlockEditor) renderColumnList(c *ui.Context, cl *BlockNode, props contr
 							design.GhostButton("col-split-"+cl.ID).
 								Size(design.ButtonXs).
 								Icon("table-cells-split").
-								Label("拆分为单栏").
+								Label("Unwrap columns").
 								KeepFocus().
 								OnClick(func() {
 									e.mutateStructural(props, func() bool {

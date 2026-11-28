@@ -251,7 +251,7 @@ func (s *Service) CreateTemplate(ctx context.Context, in CreateTemplateInput) (*
 			name = strings.TrimSpace(srcNote.Title)
 		}
 		if name == "" {
-			name = "未命名模板"
+			name = "Untitled template"
 		}
 		if titlePattern == "" {
 			titlePattern = strings.TrimSpace(srcNote.Title)

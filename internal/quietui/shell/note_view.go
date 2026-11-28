@@ -169,7 +169,7 @@ func (a *App) persistPendingNote(noteID string) {
 	a.mu.Unlock()
 
 	if err != nil {
-		a.ToastError("自动保存失败", err.Error())
+		a.ToastError("Autosave failed", err.Error())
 		return
 	}
 	a.st.RefreshAsync()
@@ -285,15 +285,15 @@ func (a *App) renderNoteView(
 	if note == nil {
 		ui.Column(c).Fill().Center().Gap(10).Background(design.ColorBackground()).Children(func() {
 			design.Icon(c, "doc", 28, design.ColorMutedForeground())
-			ui.Text(c, "未找到该笔记").
+			ui.Text(c, "Note not found").
 				Font(theme.UIFamily()).
 				FontSize(design.TextSM).
 				FontWeight(500).
 				TextColor(design.ColorForeground())
-			design.MutedLabel(c, "该文档可能已被删除或移入回收站。")
+			design.MutedLabel(c, "This document may have been deleted or moved to Trash.")
 			design.OutlineButton("note-missing-home").
 				Size(design.ButtonSm).
-				Label("返回主页").
+				Label("Back to Home").
 				OnClick(func() { a.OpenHome() }).
 				Render(c)
 		})
@@ -304,7 +304,7 @@ func (a *App) renderNoteView(
 	colMaxW := NoteColumnMaxWidth(pageWidth)
 	fullWidth := colMaxW <= 0
 
-	// Standalone whiteboards attaching this note are aggregated into the bottom "反向引用" card.
+	// Standalone whiteboards attaching this note are aggregated into the bottom Backlinks card.
 	var attachedBoards []model.WhiteboardSummary
 	for _, wb := range snap.Whiteboards {
 		if wb.DeletedAt == nil && !wb.IsEmbedded && slices.Contains(wb.AttachedNoteIDs, note.ID) {
@@ -367,14 +367,14 @@ func (a *App) renderNoteView(
 
 						prevTitle := a.noteTitle
 						titleInp := ui.TextInputBase(c.Key("note-title-input-"+note.ID), &a.noteTitle).
-							Label("文档标题").
+							Label("Document title").
 							FillWidth().
 							Font(theme.UIFamily()).
 							FontSize(theme.TitleMetrics.Size).
 							FixedLineHeight(theme.TitleMetrics.LineHeight).
 							FontWeight(700).
 							TextColor(design.ColorForeground()).
-							Placeholder("无标题").
+							Placeholder("Untitled").
 							PlaceholderColor(theme.BlockPlaceholder()).
 							CaretColor(theme.Caret()).
 							SelectionColor(theme.Selection()).
@@ -457,7 +457,7 @@ func (a *App) renderNoteView(
 					Compact:         false,
 					ReadOnly:        false,
 					ShowTOC:         false,
-					Placeholder:     "开始书写，输入 / 插入块，输入 [[ 链接笔记…",
+					Placeholder:     "Write something, type / for commands, or [[ to link…",
 					ScrollToHeading: a.noteScrollHeading,
 					Typography:      prefs.Typography,
 					PageWidth:       pageWidth,
@@ -473,7 +473,7 @@ func (a *App) renderNoteView(
 				}
 			})
 
-			// Centered collapsible bottom "反向引用 (N)" / "本文引用 (M)" card (0 footprint when empty).
+			// Centered collapsible bottom "Backlinks (N)" / "References (M)" card (0 footprint when empty).
 			if !a.focusMode && !previewingHistory {
 				a.renderBacklinksCard(c, snap, colMaxW, note, attachedBoards)
 			}

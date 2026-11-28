@@ -85,9 +85,11 @@ func (cv *Canvas) renderNoteCardPickerModal(c *ui.Context) {
 		}
 	}
 
-	okLabel := "附加所选"
-	if selectedCount > 0 {
-		okLabel = fmt.Sprintf("附加选中的 %d 篇笔记", selectedCount)
+	okLabel := "Attach selected"
+	if selectedCount == 1 {
+		okLabel = "Attach 1 note"
+	} else if selectedCount > 1 {
+		okLabel = fmt.Sprintf("Attach %d notes", selectedCount)
 	}
 
 	closePicker := func() {
@@ -114,15 +116,15 @@ func (cv *Canvas) renderNoteCardPickerModal(c *ui.Context) {
 		theme.WithDark(dark, func() {
 			design.Scrim(c, "wb-note-picker-scrim", closePicker, func(c *ui.Context) {
 				design.NewDialog("wb-note-picker").
-					Title("附加笔记到白板").
-					Description("勾选一篇或多篇笔记批量附加为画布卡片，或直接点击右侧按钮快速附加。").
+					Title("Attach note").
+					Description("Select one or more notes to place on the canvas, or attach one directly.").
 					Width(560).
 					Closable(closePicker).
 					OnEscape(closePicker).
 					Footer(func(c *ui.Context) {
 						ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
 							design.OutlineButton("wb-picker-cancel").
-								Label("取消").
+								Label("Cancel").
 								OnClick(closePicker).
 								Render(c)
 							design.PrimaryButton("wb-picker-confirm").
@@ -135,17 +137,17 @@ func (cv *Canvas) renderNoteCardPickerModal(c *ui.Context) {
 					Render(c, func(c *ui.Context) {
 						ui.Column(c).FillWidth().Gap(12).Children(func() {
 							// Search input
-							design.TextField(c, "wb-picker-search", &cv.picker.query, "搜索笔记标题、目录、标签或摘要…",
+							design.TextField(c, "wb-picker-search", &cv.picker.query, "Search notes…",
 								design.WithFieldSize(design.FieldSm),
 								design.WithLeadingIcon("search"),
 							)
 
-							// Quick one-click "+ 新建笔记并附加到白板" action button
+							// Quick one-click "+ Create & attach note" action button
 							if cv.deps.CreateNoteForAttach != nil {
 								createTitle := strings.TrimSpace(cv.picker.query)
-								createLabel := "新建笔记并附加到白板"
+								createLabel := "Create & attach note"
 								if createTitle != "" {
-									createLabel = fmt.Sprintf("新建「%s」并附加到白板", truncateRunes(createTitle, 24))
+									createLabel = fmt.Sprintf("Create \"%s\" & attach", truncateRunes(createTitle, 24))
 								}
 								design.OutlineButton("wb-picker-create-attach").
 									Size(design.ButtonSm).
@@ -177,11 +179,11 @@ func (cv *Canvas) renderNoteCardPickerModal(c *ui.Context) {
 										if len(filtered) == 0 {
 											ui.Column(c).FillWidth().Padding(28, 16).AlignItems(ui.Center).Gap(6).Children(func() {
 												design.Icon(c, "file-text", 20, design.ColorMutedForeground())
-												ui.Text(c, "没有匹配的笔记").
+												ui.Text(c, "No matching notes").
 													Font(theme.UIFamily()).
 													FontSize(design.TextSM).
 													TextColor(design.ColorForeground())
-												ui.Text(c, "可以尝试其他关键词，或直接点击上方按钮新建并附加。").
+												ui.Text(c, "Try another keyword, or create a new note above.").
 													Font(theme.UIFamily()).
 													FontSize(design.TextXS).
 													TextColor(design.ColorMutedForeground())
@@ -196,7 +198,7 @@ func (cv *Canvas) renderNoteCardPickerModal(c *ui.Context) {
 
 											title := strings.TrimSpace(n.Title)
 											if title == "" {
-												title = "无标题"
+												title = "Untitled"
 											}
 
 											metaLine := strings.TrimSpace(n.FolderPath)
@@ -232,14 +234,14 @@ func (cv *Canvas) renderNoteCardPickerModal(c *ui.Context) {
 													}
 													if isAttached {
 														mi.Extra(func(c *ui.Context) {
-															design.ChipBadge("已附加", 1).Render(c)
+															design.ChipBadge("Attached", 1).Render(c)
 														})
 													}
 													mi.Render(c).Grow(1).MinWidth(0)
 
 													design.OutlineButton("wb-picker-add-" + n.ID).
 														Size(design.ButtonXs).
-														Label("附加").
+														Label("Attach").
 														OnClick(func() {
 															pref := cv.pickerTargetPoint()
 															cv.attachNotesBatch([]noteops.NoteSummary{n}, pref)

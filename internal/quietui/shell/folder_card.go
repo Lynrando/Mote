@@ -687,7 +687,7 @@ func (a *App) renderFolderCard(
 							paintFolderFrostedFront(p, r, pose, dark, dropOver, selected)
 						})
 
-					// Layer 4: Bottom-left bold folder name + muted "N 项" count, plus silent hover "…" button.
+					// Layer 4: Bottom-left bold folder name + muted item count, plus silent hover "…" button.
 					bottomInset := max(float32(10), 14-pose.lift)
 					ui.Row(c).Key("home-folder-meta-" + f.ID).
 						Absolute().
@@ -707,7 +707,7 @@ func (a *App) renderFolderCard(
 									FontWeight(600).
 									FixedLineHeight(20).
 									TextColor(design.ColorForeground())
-								ui.Text(c, fmt.Sprintf("%d 项", totalItems)).
+								ui.Text(c, formatItemCount(totalItems)).
 									SingleLine().
 									Font(theme.UIFamily()).
 									FontSize(design.TextXS).
@@ -721,13 +721,13 @@ func (a *App) renderFolderCard(
 									Size(design.ButtonXs).
 									Icon("ellipsis").
 									Selected(menuOpen).
-									Tooltip("文件夹操作").
+									Tooltip("Folder actions").
 									OnClick(func() {
 										actionClicked = true
 										a.openHomeFolderMenu(f, moreBtn.Bounds())
 									}).
 									Render(c).
-									Label("文件夹操作")
+									Label("Folder actions")
 							}
 						})
 

@@ -331,10 +331,10 @@ func TestHomeGalleryLightAndDarkRenders(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	// Verify Quiet.md Top Action Row (icon-button-first Select & Sort) and unified mixed gallery contents.
+	// Verify Quiet.md Top Action Row (icon-button-first Select & Grid/List) and unified mixed gallery contents.
 	for _, want := range []string{
-		"我的文档", "收藏",
-		"产品研发", "空白目录", "4 项", "0 项",
+		"All", "Favorites",
+		"产品研发", "空白目录", "4 items", "0 items",
 		"Beta 架构演进日志", "季度目标拆解", "完成弹簧文件夹动效",
 		"Alpha 置顶设计规范",
 		"Gamma 系统拓扑白板",
@@ -343,11 +343,11 @@ func TestHomeGalleryLightAndDarkRenders(t *testing.T) {
 			t.Fatalf("expected Light Home gallery to render %q, texts=%v", want, tt.Texts())
 		}
 	}
-	if _, ok := tt.Find("批量管理"); !ok {
-		t.Fatal("expected icon-only button '批量管理' to be accessible on Home action row")
+	if _, ok := tt.Find("Select"); !ok {
+		t.Fatal("expected icon-only button 'Select' to be accessible on Home action row")
 	}
 	// Home topbar must be minimal (zero Import / Export / redundant Home topbar actions).
-	for _, forbidden := range []string{"导入", "导出"} {
+	for _, forbidden := range []string{"Import", "Export", "导入", "导出"} {
 		if tt.HasText(forbidden) {
 			t.Fatalf("expected Home UI to omit import/export text %q, texts=%v", forbidden, tt.Texts())
 		}
@@ -463,35 +463,35 @@ func TestHomeFavoritesTabSubfolderAndEmptyStates(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	// Switch to 收藏 tab via design.Segmented.
+	// Switch to Favorites tab via design.Segmented.
 	fx.app.preloadHomePreviewSync(fx.rootNoteID)
 	tt.Frame()
-	if err := tt.Click("收藏"); err != nil {
-		t.Fatalf("click 收藏 segment failed: %v", err)
+	if err := tt.Click("Favorites"); err != nil {
+		t.Fatalf("click Favorites segment failed: %v", err)
 	}
 	tt.Frame()
 	if !tt.HasText("Alpha 置顶设计规范") || !tt.HasText("保持界面克制，卡片底部零元数据噪音。") {
-		t.Fatalf("expected pinned note card in 收藏 tab, texts=%v", tt.Texts())
+		t.Fatalf("expected pinned note card in Favorites tab, texts=%v", tt.Texts())
 	}
 	// Unpinned note preview & folder cards must be hidden from the Favorites gallery pane.
-	if tt.HasText("季度目标拆解") || tt.HasText("4 项") {
-		t.Fatalf("expected unpinned note and folders to be hidden in 收藏 tab, texts=%v", tt.Texts())
+	if tt.HasText("季度目标拆解") || tt.HasText("4 items") {
+		t.Fatalf("expected unpinned note and folders to be hidden in Favorites tab, texts=%v", tt.Texts())
 	}
 
 	// Unpin the only favorited note to verify calm empty Favorites state.
 	fx.app.ToggleNotePin(fx.pinnedNoteID, true)
 	tt.Frame()
-	if !tt.HasText("暂无收藏") || !tt.HasText("查看我的文档") {
+	if !tt.HasText("No favorites yet") || !tt.HasText("View all") {
 		t.Fatalf("expected calm empty Favorites state, texts=%v", tt.Texts())
 	}
 
-	// Click "查看我的文档" to return to all docs.
-	if err := tt.Click("查看我的文档"); err != nil {
-		t.Fatalf("click 查看我的文档 failed: %v", err)
+	// Click "View all" to return to all docs.
+	if err := tt.Click("View all"); err != nil {
+		t.Fatalf("click View all failed: %v", err)
 	}
 	tt.Frame()
 	if !tt.HasText("Beta 架构演进日志") {
-		t.Fatalf("expected return to 我的文档 gallery, texts=%v", tt.Texts())
+		t.Fatalf("expected return to All gallery, texts=%v", tt.Texts())
 	}
 
 	// Enter subfolder (RouteFolder): top action row shows folder title + sub-count.
@@ -501,14 +501,14 @@ func TestHomeFavoritesTabSubfolderAndEmptyStates(t *testing.T) {
 	if fx.app.CurrentRoute() != RouteFolder {
 		t.Fatalf("expected RouteFolder, got %v", fx.app.CurrentRoute())
 	}
-	if !tt.HasText("产品研发") || !tt.HasText("4 项") || !tt.HasText("架构方案") || !tt.HasText("渲染管线调研") || !tt.HasText("实时矢量草图") {
+	if !tt.HasText("产品研发") || !tt.HasText("4 items") || !tt.HasText("架构方案") || !tt.HasText("渲染管线调研") || !tt.HasText("实时矢量草图") {
 		t.Fatalf("expected subfolder header + mixed subfolder/note/whiteboard cards, texts=%v", tt.Texts())
 	}
 
 	// Enter empty folder -> calm empty state with primary & outline actions.
 	fx.app.OpenFolder(fx.folderEmptyID)
 	tt.Frame()
-	if !tt.HasText("文件夹为空") || !tt.HasText("新建笔记") || !tt.HasText("新建白板") {
+	if !tt.HasText("Folder is empty") || !tt.HasText("New Note") || !tt.HasText("New Canvas") {
 		t.Fatalf("expected calm empty folder state, texts=%v", tt.Texts())
 	}
 }
@@ -536,27 +536,27 @@ func TestHomeSortMenuAndFinderListView(t *testing.T) {
 	if got := fx.st.Prefs().HomeViewMode; got != state.HomeViewList {
 		t.Fatalf("expected HomeViewMode=list, got %q", got)
 	}
-	for _, col := range []string{"标题", "修改时间", "创建时间", "产品研发", "Beta 架构演进日志", "Gamma 系统拓扑白板"} {
+	for _, col := range []string{"Name", "Updated", "Created", "产品研发", "Beta 架构演进日志", "Gamma 系统拓扑白板"} {
 		if !tt.HasText(col) {
 			t.Fatalf("expected Finder list view text %q, texts=%v", col, tt.Texts())
 		}
 	}
 
-	// Clicking active "标题" column header flips sort direction Asc -> Desc.
+	// Clicking active "Name" column header flips sort direction Asc -> Desc.
 	if fx.app.homeState().sortDir != sortDirAsc {
 		t.Fatalf("expected initial title sortDir=Asc, got %v", fx.app.homeState().sortDir)
 	}
-	if err := tt.Click("标题"); err != nil {
-		t.Fatalf("click list column header 标题 failed: %v", err)
+	if err := tt.Click("Name"); err != nil {
+		t.Fatalf("click list column header Name failed: %v", err)
 	}
 	tt.Frame()
 	if fx.app.homeState().sortDir != sortDirDesc {
-		t.Fatalf("expected second click on 标题 to flip sortDir=Desc, got %v", fx.app.homeState().sortDir)
+		t.Fatalf("expected second click on Name to flip sortDir=Desc, got %v", fx.app.homeState().sortDir)
 	}
 
-	// Clicking "创建时间" switches sort mode to created.
-	if err := tt.Click("创建时间"); err != nil {
-		t.Fatalf("click list column header 创建时间 failed: %v", err)
+	// Clicking "Created" switches sort mode to created.
+	if err := tt.Click("Created"); err != nil {
+		t.Fatalf("click list column header Created failed: %v", err)
 	}
 	tt.Frame()
 	if got := fx.st.Prefs().HomeSortMode; got != state.SortModeCreated {
@@ -566,18 +566,17 @@ func TestHomeSortMenuAndFinderListView(t *testing.T) {
 	// Render List View in Dark mode cleanly.
 	fx.app.SetThemeMode(contracts.ThemeDark)
 	tt.Frame()
-	if !tt.HasText("修改时间") || !tt.HasText("Gamma 系统拓扑白板") {
+	if !tt.HasText("Updated") || !tt.HasText("Gamma 系统拓扑白板") {
 		t.Fatalf("expected Dark list view to render cleanly, texts=%v", tt.Texts())
 	}
 
-	// Click icon-only Grid segment inside the view switcher (just right of 排序 button) to return to Grid view.
-	if sortRect, ok := tt.Find("排序"); ok {
-		// View switcher sits 8pt to the right of the 排序 button; first segment is view-grid.
-		tt.ClickAt(sortRect.X+sortRect.W+24, sortRect.Y+sortRect.H/2)
-		tt.Frame()
-		if got := fx.st.Prefs().HomeViewMode; got != state.HomeViewGrid {
-			t.Fatalf("expected clicking view-grid segment to persist grid mode, got %q", got)
-		}
+	// Click icon-only Grid view button inside the view switcher to return to Grid view.
+	if err := tt.Click("Grid view"); err != nil {
+		t.Fatalf("click Grid view button failed: %v", err)
+	}
+	tt.Frame()
+	if got := fx.st.Prefs().HomeViewMode; got != state.HomeViewGrid {
+		t.Fatalf("expected clicking Grid view button to persist grid mode, got %q", got)
 	}
 }
 
@@ -599,39 +598,39 @@ func TestHomeCardAndFolderContextMenus(t *testing.T) {
 		t.Fatalf("RightClick note card failed: %v", err)
 	}
 	tt.Frame()
-	for _, want := range []string{"打开", "收藏", "重命名", "移动到", "创建副本", "删除"} {
+	for _, want := range []string{"Open", "Add to Favorites", "Rename", "Move to…", "Duplicate", "Move to Trash"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected doc context menu item %q, texts=%v", want, tt.Texts())
 		}
 	}
-	// Trigger "创建副本" from the menu -> creates a duplicate and opens it.
-	if err := tt.Click("创建副本"); err != nil {
-		t.Fatalf("click 创建副本 failed: %v", err)
+	// Trigger "Duplicate" from the menu -> creates a duplicate and opens it.
+	if err := tt.Click("Duplicate"); err != nil {
+		t.Fatalf("click Duplicate failed: %v", err)
 	}
 	tt.Frame()
 	if fx.app.CurrentRoute() != RouteNote {
 		t.Fatalf("expected DuplicateNote to open copied note, got route=%v", fx.app.CurrentRoute())
 	}
 
-	// Return Home and right-click the pocket folder card's "4 项" count label -> opens folder design.Popover.Menu.
+	// Return Home and right-click the pocket folder card's "4 items" count label -> opens folder design.Popover.Menu.
 	fx.app.OpenHome()
 	tt.Frame()
 	tt.Frame()
-	if err := tt.RightClick("4 项"); err != nil {
+	if err := tt.RightClick("4 items"); err != nil {
 		t.Fatalf("RightClick folder card failed: %v", err)
 	}
 	tt.Frame()
-	for _, want := range []string{"打开", "重命名", "新建子文档", "删除"} {
+	for _, want := range []string{"Open", "Rename", "New Note", "New Canvas", "Move to Trash"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected folder context menu item %q, texts=%v", want, tt.Texts())
 		}
 	}
-	if err := tt.Click("打开"); err != nil {
-		t.Fatalf("click folder menu 打开 failed: %v", err)
+	if err := tt.Click("Open"); err != nil {
+		t.Fatalf("click folder menu Open failed: %v", err)
 	}
 	tt.Frame()
 	if fx.app.CurrentRoute() != RouteFolder || fx.app.CurrentTarget().ID != fx.folderMainID {
-		t.Fatalf("expected folder menu 打开 to navigate to %s, got route=%v target=%+v",
+		t.Fatalf("expected folder menu Open to navigate to %s, got route=%v target=%+v",
 			fx.folderMainID, fx.app.CurrentRoute(), fx.app.CurrentTarget())
 	}
 }
@@ -650,15 +649,15 @@ func TestHomeBatchSelectAndDeleteWithUndoToast(t *testing.T) {
 	tt.Frame()
 
 	// Enter batch mode via top action row button.
-	if err := tt.Click("批量管理"); err != nil {
-		t.Fatalf("click 批量管理 failed: %v", err)
+	if err := tt.Click("Select"); err != nil {
+		t.Fatalf("click Select failed: %v", err)
 	}
 	tt.Frame()
 	if !fx.app.homeState().batchMode {
-		t.Fatal("expected batchMode=true after clicking 批量管理")
+		t.Fatal("expected batchMode=true after clicking Select")
 	}
 	// Floating toolbar should NOT appear while 0 items are selected.
-	if tt.HasText("已选 0 项") {
+	if tt.HasText("0 selected") {
 		t.Fatal("expected floating batch toolbar to appear only when >= 1 item is selected")
 	}
 
@@ -667,23 +666,23 @@ func TestHomeBatchSelectAndDeleteWithUndoToast(t *testing.T) {
 		t.Fatalf("select note card in batch mode failed: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("已选 1 项") {
-		t.Fatalf("expected floating toolbar '已选 1 项', texts=%v", tt.Texts())
+	if !tt.HasText("1 selected") {
+		t.Fatalf("expected floating toolbar '1 selected', texts=%v", tt.Texts())
 	}
 
-	if err := tt.Click("0 项"); err != nil {
+	if err := tt.Click("0 items"); err != nil {
 		t.Fatalf("select folder card in batch mode failed: %v", err)
 	}
 	tt.Frame()
-	for _, want := range []string{"已选 2 项", "收藏", "移动到", "删除", "全选", "取消"} {
+	for _, want := range []string{"2 selected", "Add to Favorites", "Move", "Delete", "Select all", "Cancel"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected floating batch toolbar control %q, texts=%v", want, tt.Texts())
 		}
 	}
 
-	// Trigger batch delete -> soft-deletes both items and shows ToastUndo with "撤销".
-	if err := tt.Click("删除"); err != nil {
-		t.Fatalf("click batch 删除 failed: %v", err)
+	// Trigger batch delete -> soft-deletes both items and shows ToastUndo with "Undo".
+	if err := tt.Click("Delete"); err != nil {
+		t.Fatalf("click batch Delete failed: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
@@ -697,13 +696,13 @@ func TestHomeBatchSelectAndDeleteWithUndoToast(t *testing.T) {
 	if _, ok := fx.st.FindFolder(fx.folderEmptyID); ok {
 		t.Fatal("expected emptyFolder to be soft-deleted after batch delete")
 	}
-	if !tt.HasText("撤销") {
-		t.Fatalf("expected Undo toast with '撤销' action after batch delete, texts=%v", tt.Texts())
+	if !tt.HasText("Undo") {
+		t.Fatalf("expected Undo toast with 'Undo' action after batch delete, texts=%v", tt.Texts())
 	}
 
-	// Click "撤销" on the ToastUndo -> restores BOTH deleted items!
-	if err := tt.Click("撤销"); err != nil {
-		t.Fatalf("click ToastUndo 撤销 failed: %v", err)
+	// Click "Undo" on the ToastUndo -> restores BOTH deleted items!
+	if err := tt.Click("Undo"); err != nil {
+		t.Fatalf("click ToastUndo Undo failed: %v", err)
 	}
 	tt.Frame()
 	if _, ok := fx.st.FindNote(fx.rootNoteID); !ok {
@@ -714,22 +713,22 @@ func TestHomeBatchSelectAndDeleteWithUndoToast(t *testing.T) {
 	}
 
 	// Verify batch Move dialog works cleanly too.
-	if err := tt.Click("批量管理"); err != nil {
-		t.Fatalf("re-enter 批量管理 failed: %v", err)
+	if err := tt.Click("Select"); err != nil {
+		t.Fatalf("re-enter Select failed: %v", err)
 	}
 	tt.Frame()
 	if err := tt.Click("季度目标拆解"); err != nil {
 		t.Fatalf("select note for batch move failed: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("移动到"); err != nil {
-		t.Fatalf("click batch 移动到 failed: %v", err)
+	if err := tt.Click("Move"); err != nil {
+		t.Fatalf("click batch Move failed: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("移动 1 项到") || !tt.HasText("我的文档（根目录）") {
+	if !tt.HasText("Move to…") || !tt.HasText("Workspace (Root)") {
 		t.Fatalf("expected batch move dialog, texts=%v", tt.Texts())
 	}
-	if err := tt.Click("取消"); err != nil {
+	if err := tt.Click("Cancel"); err != nil {
 		t.Fatalf("close batch move dialog failed: %v", err)
 	}
 	tt.Frame()

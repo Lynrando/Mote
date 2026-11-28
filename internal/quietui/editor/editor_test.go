@@ -547,18 +547,23 @@ func TestNotionSlashMenuGroupsFuzzyFilteringAndTemplates(t *testing.T) {
 	for _, it := range all {
 		groups[it.Group] = true
 	}
-	for _, g := range []string{"基础块", "列表与引用", "排版与数据", "图表与白板", "模板片段"} {
+	for _, g := range []string{"Basic", "Lists & Quotes", "Layout & Data", "Diagrams & Media", "Templates"} {
 		if !groups[g] {
 			t.Fatalf("missing Notion slash group %q", g)
 		}
 	}
 
-	// Verify exact fuzzy queries requested by spec: /h1, /双栏, /白板, /table, plus markdown triggers & pinyin.
+	// Verify exact fuzzy queries across English labels, CJK keywords, markdown triggers & pinyin.
 	queries := []struct {
 		q      string
 		wantID string
 	}{
 		{"h1", "h1"},
+		{"heading 1", "h1"},
+		{"two columns", "columns2"},
+		{"canvas", "whiteboard"},
+		{"to-do", "taskList"},
+		{"divider", "horizontalRule"},
 		{"双栏", "columns2"},
 		{"白板", "whiteboard"},
 		{"table", "table"},
@@ -759,8 +764,8 @@ func TestNotionSlashMenuClickFocusStabilityAndHangFlip(t *testing.T) {
 	tt.Frame()
 	tt.Type("alpha /")
 	tt.Frame()
-	if !tt.HasText("基础块") || !tt.HasText("一级标题") || !tt.HasText("列表与引用") {
-		t.Fatalf("expected Notion grouped slash menu open with groups & '一级标题', texts=%v", tt.Texts())
+	if !tt.HasText("Basic") || !tt.HasText("Heading 1") || !tt.HasText("Lists & Quotes") {
+		t.Fatalf("expected Notion grouped slash menu open with groups & 'Heading 1', texts=%v", tt.Texts())
 	}
 
 	// 2. Click external input while slash menu is open across frames -> ZERO cross-frame ui.Element panic!
@@ -770,9 +775,9 @@ func TestNotionSlashMenuClickFocusStabilityAndHangFlip(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	// 3. Real mouse click on Notion slash row "一级标题" -> converts to H1 & keeps focus!
-	if err := tt.Click("一级标题"); err != nil {
-		t.Fatalf("Click 一级标题: %v (texts=%v)", err, tt.Texts())
+	// 3. Real mouse click on Notion slash row "Heading 1" -> converts to H1 & keeps focus!
+	if err := tt.Click("Heading 1"); err != nil {
+		t.Fatalf("Click Heading 1: %v (texts=%v)", err, tt.Texts())
 	}
 	tt.Frame()
 	tt.Frame()
@@ -786,7 +791,7 @@ func TestNotionSlashMenuClickFocusStabilityAndHangFlip(t *testing.T) {
 		t.Fatalf("expected H1 text to preserve 'alpha ' and append 'beta', got %q", got)
 	}
 
-	// 4. Enter -> "/双栏" -> click "双栏布局" -> click blank paper below columnList -> appends paragraph!
+	// 4. Enter -> "/双栏" -> click "Two columns" -> click blank paper below columnList -> appends paragraph!
 	blkID := ed.doc.Blocks[0].ID
 	if st, ok := ed.richStates[blkID]; ok {
 		end := st.doc.Text().Len()
@@ -798,8 +803,8 @@ func TestNotionSlashMenuClickFocusStabilityAndHangFlip(t *testing.T) {
 	tt.Frame()
 	tt.Type("/双栏")
 	tt.Frame()
-	if err := tt.Click("双栏布局"); err != nil {
-		t.Fatalf("Click 双栏布局: %v (texts=%v)", err, tt.Texts())
+	if err := tt.Click("Two columns"); err != nil {
+		t.Fatalf("Click Two columns: %v (texts=%v)", err, tt.Texts())
 	}
 	tt.Frame()
 	tt.Frame()
@@ -816,11 +821,11 @@ func TestNotionSlashMenuClickFocusStabilityAndHangFlip(t *testing.T) {
 		t.Fatalf("expected blank-paper click below columnList to append trailing paragraph")
 	}
 
-	// 5. Type "/白板" and click "白板画布" -> calls OnCreateWhiteboard & inserts moteWhiteboard!
+	// 5. Type "/白板" and click "Canvas" -> calls OnCreateWhiteboard & inserts moteWhiteboard!
 	tt.Type("/白板")
 	tt.Frame()
-	if err := tt.Click("白板画布"); err != nil {
-		t.Fatalf("Click 白板画布: %v (texts=%v)", err, tt.Texts())
+	if err := tt.Click("Canvas"); err != nil {
+		t.Fatalf("Click Canvas: %v (texts=%v)", err, tt.Texts())
 	}
 	tt.Frame()
 	if wbCreated != 1 || !strings.Contains(string(ed.GetDocumentJSON()), `"moteWhiteboard"`) {
@@ -908,19 +913,19 @@ func TestSelectionToolbarBlockHandleTOCTaskCheckboxAndBackspaceToTitle(t *testin
 		st.doc.SetSelection(0, 3)
 	}
 	tt.Frame()
-	if err := tt.Click("粗体"); err != nil {
-		t.Fatalf("Click floating toolbar 粗体 failed: %v", err)
+	if err := tt.Click("Bold"); err != nil {
+		t.Fatalf("Click floating toolbar Bold failed: %v", err)
 	}
 	tt.Frame()
 	if !strings.Contains(string(ed.GetDocumentJSON()), `"type":"bold"`) {
 		t.Fatalf("expected floating selection toolbar Bold to persist bold mark, got %s", string(ed.GetDocumentJSON()))
 	}
-	if err := tt.Click("颜色"); err != nil {
-		t.Fatalf("Click floating toolbar 颜色 failed: %v", err)
+	if err := tt.Click("Color"); err != nil {
+		t.Fatalf("Click floating toolbar Color failed: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("字体颜色") || !tt.HasText("背景颜色") {
-		t.Fatalf("expected color swatch popover with 字体颜色 & 背景颜色, texts=%v", tt.Texts())
+	if !tt.HasText("Text color") || !tt.HasText("Background color") {
+		t.Fatalf("expected color swatch popover with Text color & Background color, texts=%v", tt.Texts())
 	}
 	// Collapse selection to hide selection toolbar before testing handle/TOC
 	if st, ok := ed.richStates[firstID]; ok {
@@ -929,15 +934,15 @@ func TestSelectionToolbarBlockHandleTOCTaskCheckboxAndBackspaceToTitle(t *testin
 	tt.Frame()
 
 	// 4. Verify left-edge ≡ TOC trigger opens floating design.Popover and auto-expands collapsed Toggle H2!
-	tocNode, ok := tt.Access("文档大纲")
+	tocNode, ok := tt.Access("Outline")
 	if !ok || tocNode.Bounds.X > 48 {
-		t.Fatalf("expected left-edge '文档大纲' trigger at X<=48, ok=%v bounds=%+v", ok, tocNode.Bounds)
+		t.Fatalf("expected left-edge 'Outline' trigger at X<=48, ok=%v bounds=%+v", ok, tocNode.Bounds)
 	}
-	if err := tt.Click("文档大纲"); err != nil {
-		t.Fatalf("click '文档大纲' failed: %v", err)
+	if err := tt.Click("Outline"); err != nil {
+		t.Fatalf("click 'Outline' failed: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("目录大纲") || !tt.HasText("可折叠二级章节") {
+	if !tt.HasText("Outline") || !tt.HasText("可折叠二级章节") {
 		t.Fatalf("expected TOC popover with headings, texts=%v", tt.Texts())
 	}
 	if err := tt.Click("可折叠二级章节"); err != nil {
@@ -948,24 +953,24 @@ func TestSelectionToolbarBlockHandleTOCTaskCheckboxAndBackspaceToTitle(t *testin
 		t.Fatalf("expected clicking collapsed Toggle H2 in TOC to auto-expand it")
 	}
 
-	// 5. Verify design.BlockHandle click opens Quiet.md block action popover (转换为/上移/下移/创建副本/复制链接/删除)
+	// 5. Verify design.BlockHandle click opens Quiet.md block action popover (Turn into / Move up / Move down / Duplicate / Copy link / Delete)
 	ed.focusedBlockID = firstID
 	ed.requestFocusBlockID = firstID
 	tt.Frame()
-	if err := tt.Click("块操作手柄"); err != nil {
+	if err := tt.Click("Drag or click for options"); err != nil {
 		t.Fatalf("click design.BlockHandle failed: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("转换为") || !tt.HasText("创建副本") || !tt.HasText("删除") {
+	if !tt.HasText("Turn into") || !tt.HasText("Duplicate") || !tt.HasText("Delete") {
 		t.Fatalf("expected block action popover rows, texts=%v", tt.Texts())
 	}
-	// Click "转换为" submenu and convert paragraph -> "提示框"
-	if err := tt.Click("转换为"); err != nil {
-		t.Fatalf("click 转换为 failed: %v", err)
+	// Click "Turn into" submenu and convert paragraph -> "Callout"
+	if err := tt.Click("Turn into"); err != nil {
+		t.Fatalf("click Turn into failed: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("提示框"); err != nil {
-		t.Fatalf("click 提示框 in turn-into submenu failed: %v (texts=%v)", err, tt.Texts())
+	if err := tt.Click("Callout"); err != nil {
+		t.Fatalf("click Callout in turn-into submenu failed: %v (texts=%v)", err, tt.Texts())
 	}
 	tt.Frame()
 	if ed.doc.Blocks[0].Type != "callout" {
@@ -1065,7 +1070,7 @@ func TestLightAndDarkPNGSanityWithOpenNotionSlashMenu(t *testing.T) {
 			}
 			tt.Frame()
 
-			if !tt.HasText("基础块") || !tt.HasText("一级标题") || !tt.HasText("待办清单") {
+			if !tt.HasText("Basic") || !tt.HasText("Heading 1") || !tt.HasText("To-do list") {
 				t.Fatalf("%s: expected open Notion slash menu text, got %v", tc.name, tt.Texts())
 			}
 
@@ -1156,11 +1161,11 @@ func TestRendererDelegationCallbacksFileDropAndClipboard(t *testing.T) {
 		})
 	}, 960, 720, ui.TesterOptions{})
 
-	// Select whiteboard block to reveal hover/active concentric icon bar ("预览白板" + "编辑白板").
+	// Select whiteboard block to reveal hover/active concentric icon bar ("Preview canvas" + "Edit canvas").
 	ed.selectedBlockID = ed.doc.Blocks[1].ID
 	tt.Frame()
-	if err := tt.Click("编辑白板"); err != nil {
-		t.Fatalf("Click 编辑白板: %v (texts=%v)", err, tt.Texts())
+	if err := tt.Click("Edit canvas"); err != nil {
+		t.Fatalf("Click Edit canvas: %v (texts=%v)", err, tt.Texts())
 	}
 	if openedWB != "wb_click_test" {
 		t.Fatalf("expected OnOpenWhiteboardModal('wb_click_test'), got %q", openedWB)
@@ -1266,10 +1271,10 @@ func TestSlashAndWikilinkMenuSingleLitRowAndScrollbarLane(t *testing.T) {
 		return img.RGBAAt(px, py)
 	}
 
-	r0, ok0 := findLabel("正文")
-	r1, ok1 := findLabel("一级标题")
-	r2, ok2 := findLabel("二级标题")
-	r3, ok3 := findLabel("三级标题")
+	r0, ok0 := findLabel("Text")
+	r1, ok1 := findLabel("Heading 1")
+	r2, ok2 := findLabel("Heading 2")
+	r3, ok3 := findLabel("Heading 3")
 	if !ok0 || !ok1 || !ok2 || !ok3 {
 		t.Fatalf("expected slash menu rows accessible: ok0=%v ok1=%v ok2=%v ok3=%v", ok0, ok1, ok2, ok3)
 	}

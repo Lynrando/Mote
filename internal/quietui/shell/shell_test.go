@@ -347,14 +347,14 @@ func TestEditorSlashMenuAutosaveAndFocusStability(t *testing.T) {
 		t.Fatalf("expected uninterrupted typing after autosave to yield 'hello world', got JSON: %s", gotJSON)
 	}
 
-	// 3. Type " /" to open Notion slash menu and REAL-CLICK "一级标题" -> zero panic & converts to H1!
+	// 3. Type " /" to open Notion slash menu and REAL-CLICK "Heading 1" -> zero panic & converts to H1!
 	tt.Type(" /")
 	tt.Frame()
-	if !tt.HasText("一级标题") {
-		t.Fatalf("expected SlashMenu to open and render '一级标题' (texts=%v)", tt.Texts())
+	if !tt.HasText("Heading 1") {
+		t.Fatalf("expected SlashMenu to open and render 'Heading 1' (texts=%v)", tt.Texts())
 	}
-	if err := tt.Click("一级标题"); err != nil {
-		t.Fatalf("Click SlashMenu '一级标题' failed: %v", err)
+	if err := tt.Click("Heading 1"); err != nil {
+		t.Fatalf("Click SlashMenu 'Heading 1' failed: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
@@ -364,22 +364,22 @@ func TestEditorSlashMenuAutosaveAndFocusStability(t *testing.T) {
 
 	gotJSON = string(fx.app.noteEditor.GetDocumentJSON())
 	if !strings.Contains(gotJSON, `"type":"heading"`) || !strings.Contains(gotJSON, `"level":1`) {
-		t.Fatalf("expected block to convert to H1 heading after clicking '一级标题', got JSON: %s", gotJSON)
+		t.Fatalf("expected block to convert to H1 heading after clicking 'Heading 1', got JSON: %s", gotJSON)
 	}
 	if !strings.Contains(gotJSON, "hello world") || !strings.Contains(gotJSON, "核心标题") {
 		t.Fatalf("expected H1 heading to keep existing + newly typed text, got JSON: %s", gotJSON)
 	}
 
-	// Press Enter -> insert "/双栏" -> click "双栏布局" -> type inside left column.
+	// Press Enter -> insert "/Two" -> click "Two columns" -> type inside left column.
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
-	tt.Type("/双栏")
+	tt.Type("/Two")
 	tt.Frame()
-	if !tt.HasText("双栏布局") {
-		t.Fatalf("expected filtered SlashMenu to show '双栏布局' (texts=%v)", tt.Texts())
+	if !tt.HasText("Two columns") {
+		t.Fatalf("expected filtered SlashMenu to show 'Two columns' (texts=%v)", tt.Texts())
 	}
-	if err := tt.Click("双栏布局"); err != nil {
-		t.Fatalf("Click SlashMenu '双栏布局' failed: %v", err)
+	if err := tt.Click("Two columns"); err != nil {
+		t.Fatalf("Click SlashMenu 'Two columns' failed: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
@@ -487,8 +487,8 @@ func TestSidebarToggleUnifiedWhiteboardAndDarkMode(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	if !tt.HasText("主页") || !tt.HasText("工作区") || !tt.HasText("设置") {
-		t.Fatalf("expected Unified Workspace sidebar rows (主页, 工作区, 设置), texts=%v", tt.Texts())
+	if !tt.HasText("Home") || !tt.HasText("Workspace") || !tt.HasText("Settings") {
+		t.Fatalf("expected Unified Workspace sidebar rows (Home, Workspace, Settings), texts=%v", tt.Texts())
 	}
 	if !tt.HasText("系统架构白板") || !tt.HasText("GPU 渲染引擎说明") {
 		t.Fatalf("expected unified folder tree with both whiteboard and note, texts=%v", tt.Texts())
@@ -620,16 +620,16 @@ func TestBacklinksAndOutlinksCard(t *testing.T) {
 	tt.Frame()
 
 	// richNote has 2 incoming references (周会讨论记录 + 系统架构白板) and 1 outgoing reference (GPU 渲染引擎说明).
-	if !tt.HasText("反向引用 (2)") || !tt.HasText("本文引用 (1)") {
-		t.Fatalf("expected backlinks card tabs '反向引用 (2)' and '本文引用 (1)', texts=%v", tt.Texts())
+	if !tt.HasText("Backlinks (2)") || !tt.HasText("References (1)") {
+		t.Fatalf("expected backlinks card tabs 'Backlinks (2)' and 'References (1)', texts=%v", tt.Texts())
 	}
-	if !tt.HasText("周会讨论记录") || !tt.HasText("系统架构白板") || !tt.HasText("白板") {
-		t.Fatalf("expected incoming note and whiteboard with '白板' badge, texts=%v", tt.Texts())
+	if !tt.HasText("周会讨论记录") || !tt.HasText("系统架构白板") || !tt.HasText("Canvas") {
+		t.Fatalf("expected incoming note and whiteboard with 'Canvas' badge, texts=%v", tt.Texts())
 	}
 
-	// Switch to 本文引用 (1)
-	if err := tt.Click("本文引用 (1)"); err != nil {
-		t.Fatalf("click 本文引用 tab failed: %v", err)
+	// Switch to References (1)
+	if err := tt.Click("References (1)"); err != nil {
+		t.Fatalf("click References tab failed: %v", err)
 	}
 	tt.Frame()
 	if !tt.HasText("GPU 渲染引擎说明") {
@@ -637,11 +637,11 @@ func TestBacklinksAndOutlinksCard(t *testing.T) {
 	}
 
 	// Collapse backlinks card -> stays full-width with header tabs intact, hides body items.
-	if err := tt.Click("收起引用面板"); err != nil {
+	if err := tt.Click("Collapse references"); err != nil {
 		t.Fatalf("click collapse backlinks button failed: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("反向引用 (2)") || !tt.HasText("本文引用 (1)") {
+	if !tt.HasText("Backlinks (2)") || !tt.HasText("References (1)") {
 		t.Fatalf("expected same-width collapsed header tabs to remain visible, texts=%v", tt.Texts())
 	}
 	if tt.HasText("GPU 渲染引擎说明") {
@@ -649,7 +649,7 @@ func TestBacklinksAndOutlinksCard(t *testing.T) {
 	}
 
 	// Clicking a tab while collapsed auto-expands and switches to that tab.
-	if err := tt.Click("反向引用 (2)"); err != nil {
+	if err := tt.Click("Backlinks (2)"); err != nil {
 		t.Fatalf("click tab while collapsed failed: %v", err)
 	}
 	tt.Frame()
@@ -658,11 +658,11 @@ func TestBacklinksAndOutlinksCard(t *testing.T) {
 	}
 
 	// Collapse again and expand via chevron toggle.
-	if err := tt.Click("收起引用面板"); err != nil {
+	if err := tt.Click("Collapse references"); err != nil {
 		t.Fatalf("click collapse again failed: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("展开引用面板"); err != nil {
+	if err := tt.Click("Expand references"); err != nil {
 		t.Fatalf("click expand chevron failed: %v", err)
 	}
 	tt.Frame()
@@ -684,31 +684,31 @@ func TestDocMenuDocInfoAndHistoryDrawer(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	// Open docmenu via topbar "…" button (spec-aligned: Find in page, Version history, Delete only)
-	if err := tt.Click("更多操作"); err != nil {
-		t.Fatalf("click topbar 更多操作 failed: %v", err)
+	// Open docmenu via topbar "…" button
+	if err := tt.Click("More actions"); err != nil {
+		t.Fatalf("click topbar More actions failed: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("页内查找") || !tt.HasText("版本历史") || !tt.HasText("移入回收站") {
+	if !tt.HasText("Find in page") || !tt.HasText("Version history") || !tt.HasText("Move to Trash") {
 		t.Fatalf("expected streamlined docmenu items, texts=%v", tt.Texts())
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 
-	// Open 版本历史 right-docked drawer
+	// Open Version history right-docked drawer
 	fx.app.OpenHistory(fx.richNoteID)
 	tt.Frame()
 	tt.Frame()
 	if !fx.app.HistoryOpen() {
 		t.Fatal("expected History drawer to be open")
 	}
-	if !tt.HasText("版本历史") || !tt.HasText("恢复此版本") || !tt.HasText("返回当前") {
+	if !tt.HasText("Version history") || !tt.HasText("Restore this version") || !tt.HasText("Back to current") {
 		t.Fatalf("expected history drawer + in-place preview banner, texts=%v", tt.Texts())
 	}
 
 	// Restore selected historical version (reverts title back to pre-revision title!)
-	if err := tt.Click("恢复此版本"); err != nil {
-		t.Fatalf("click 恢复此版本 failed: %v", err)
+	if err := tt.Click("Restore this version"); err != nil {
+		t.Fatalf("click Restore this version failed: %v", err)
 	}
 	tt.Frame()
 	if fx.app.HistoryOpen() {
@@ -757,7 +757,7 @@ func TestQuickNoteViewSavesAndCloses(t *testing.T) {
 	})
 	tt.Frame()
 
-	if !tt.HasText("Quick Note") || !tt.HasText("保存并关闭") {
+	if !tt.HasText("Quick Note") || !tt.HasText("Save & Close") {
 		t.Fatalf("expected QuickNoteView chrome, texts=%v", tt.Texts())
 	}
 
@@ -766,9 +766,9 @@ func TestQuickNoteViewSavesAndCloses(t *testing.T) {
 	fx.app.qnTagDraft = "灵感, 随手记"
 	tt.Frame()
 
-	// Commit tags via "添加" button so design.Badge renders them.
-	if err := tt.Click("添加"); err != nil {
-		t.Fatalf("click Quick Note 添加 tag failed: %v", err)
+	// Commit tags via "Add" button so design.Badge renders them.
+	if err := tt.Click("Add"); err != nil {
+		t.Fatalf("click Quick Note Add tag failed: %v", err)
 	}
 	tt.Frame()
 	if !tt.HasText("#灵感") || !tt.HasText("#随手记") {
@@ -779,8 +779,8 @@ func TestQuickNoteViewSavesAndCloses(t *testing.T) {
 	fx.app.SetThemeMode(contracts.ThemeDark)
 	tt.Frame()
 
-	if err := tt.Click("保存并关闭"); err != nil {
-		t.Fatalf("click Quick Note 保存并关闭 failed: %v", err)
+	if err := tt.Click("Save & Close"); err != nil {
+		t.Fatalf("click Quick Note Save & Close failed: %v", err)
 	}
 	tt.Frame()
 
@@ -825,20 +825,20 @@ func TestOnboardingHookAndReplay(t *testing.T) {
 	})
 	tt.Frame()
 
-	if !app.shouldShowOnboarding() || !tt.HasText("Mote") || !tt.HasText("下一步 ↵") {
+	if !app.shouldShowOnboarding() || !tt.HasText("Mote") || !tt.HasText("Next ↵") {
 		t.Fatalf("expected fresh empty workspace to show onboarding Step 1, texts=%v", tt.Texts())
 	}
 
-	if err := tt.Click("下一步 ↵"); err != nil {
-		t.Fatalf("click 下一步 ↵ failed: %v", err)
+	if err := tt.Click("Next ↵"); err != nil {
+		t.Fatalf("click Next ↵ failed: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("带上已有的笔记") || !tt.HasText("开始使用 ↵") {
-		t.Fatalf("expected onboarding Step 2 after 下一步 ↵, texts=%v", tt.Texts())
+	if !tt.HasText("Bring your existing notes") || !tt.HasText("Get started ↵") {
+		t.Fatalf("expected onboarding Step 2 after Next ↵, texts=%v", tt.Texts())
 	}
 
-	if err := tt.Click("开始使用 ↵"); err != nil {
-		t.Fatalf("click 开始使用 ↵ failed: %v", err)
+	if err := tt.Click("Get started ↵"); err != nil {
+		t.Fatalf("click Get started ↵ failed: %v", err)
 	}
 	tt.Frame()
 	if app.shouldShowOnboarding() || !st.Prefs().OnboardingCompleted {
@@ -848,7 +848,7 @@ func TestOnboardingHookAndReplay(t *testing.T) {
 	// ReplayOnboarding triggers onboarding again at Step 1
 	app.ReplayOnboarding()
 	tt.Frame()
-	if !app.shouldShowOnboarding() || !tt.HasText("Mote") || !tt.HasText("下一步 ↵") {
+	if !app.shouldShowOnboarding() || !tt.HasText("Mote") || !tt.HasText("Next ↵") {
 		t.Fatalf("expected ReplayOnboarding to display onboarding Step 1, texts=%v", tt.Texts())
 	}
 }
@@ -889,7 +889,7 @@ func TestNoteTitleBodyAndBacklinksColumnAlignment(t *testing.T) {
 			)
 			for _, node := range tt.AccessAll() {
 				switch {
-				case !foundTitle && node.Name == "文档标题":
+				case !foundTitle && node.Name == "Document title":
 					titleRect = node.Bounds
 					foundTitle = true
 				case !foundHeading && node.Name == "heading":
@@ -898,7 +898,7 @@ func TestNoteTitleBodyAndBacklinksColumnAlignment(t *testing.T) {
 				case !foundPara && node.Name == "paragraph":
 					paraRect = node.Bounds
 					foundPara = true
-				case !foundBackTab && strings.HasPrefix(node.Name, "反向引用 ("):
+				case !foundBackTab && strings.HasPrefix(node.Name, "Backlinks ("):
 					backTabRect = node.Bounds
 					foundBackTab = true
 				}

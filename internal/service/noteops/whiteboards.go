@@ -335,7 +335,7 @@ func (s *Service) AttachNoteToWhiteboard(ctx context.Context, boardIDOrPrefix st
 	summary := ws.buildNoteSummary(*note)
 	cardTitle := strings.TrimSpace(summary.Title)
 	if cardTitle == "" {
-		cardTitle = "无标题"
+		cardTitle = "Untitled"
 	}
 
 	sceneObj, elements, err := decodeWhiteboardSceneEnvelope(existing.SceneJSON)

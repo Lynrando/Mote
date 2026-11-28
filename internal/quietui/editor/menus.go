@@ -46,37 +46,37 @@ type slashMenuState struct {
 }
 
 var baseSlashCommands = []SlashCommandItem{
-	// Group 1: 基础块
-	{ID: "paragraph", Group: "基础块", Label: "正文", Description: "文本段落", Shortcut: "p", Keywords: []string{"p", "text", "paragraph", "zw", "dl", "正文", "文本", "段落"}, IconName: "type", IconHue: "blue"},
-	{ID: "h1", Group: "基础块", Label: "一级标题", Description: "大节标题", Shortcut: "#", Keywords: []string{"#", "h1", "heading1", "bt1", "yjbt", "标题1", "一级标题", "大标题"}, IconName: "heading-1", IconHue: "blue"},
-	{ID: "h2", Group: "基础块", Label: "二级标题", Description: "中节标题", Shortcut: "##", Keywords: []string{"##", "h2", "heading2", "bt2", "ejbt", "标题2", "二级标题", "中标题"}, IconName: "heading-2", IconHue: "blue"},
-	{ID: "h3", Group: "基础块", Label: "三级标题", Description: "小节标题", Shortcut: "###", Keywords: []string{"###", "h3", "heading3", "bt3", "sjbt", "标题3", "三级标题", "小标题"}, IconName: "heading-3", IconHue: "blue"},
-	{ID: "toggleBlock", Group: "基础块", Label: "折叠块", Description: "可展开收起的内容区", Shortcut: ">", Keywords: []string{">", "toggle", "collapse", "zdk", "zd", "折叠", "折叠块", "展开", "收起"}, IconName: "chevron-right", IconHue: "blue"},
+	// Group 1: Basic
+	{ID: "paragraph", Group: "Basic", Label: "Text", Description: "Plain body paragraph", Shortcut: "p", Keywords: []string{"p", "text", "paragraph", "zw", "dl", "正文", "文本", "段落"}, IconName: "type", IconHue: "blue"},
+	{ID: "h1", Group: "Basic", Label: "Heading 1", Description: "Large section heading", Shortcut: "#", Keywords: []string{"#", "h1", "heading1", "bt1", "yjbt", "标题1", "一级标题", "大标题"}, IconName: "heading-1", IconHue: "blue"},
+	{ID: "h2", Group: "Basic", Label: "Heading 2", Description: "Medium section heading", Shortcut: "##", Keywords: []string{"##", "h2", "heading2", "bt2", "ejbt", "标题2", "二级标题", "中标题"}, IconName: "heading-2", IconHue: "blue"},
+	{ID: "h3", Group: "Basic", Label: "Heading 3", Description: "Small section heading", Shortcut: "###", Keywords: []string{"###", "h3", "heading3", "bt3", "sjbt", "标题3", "三级标题", "小标题"}, IconName: "heading-3", IconHue: "blue"},
+	{ID: "toggleBlock", Group: "Basic", Label: "Toggle heading", Description: "Collapsible heading section", Shortcut: ">", Keywords: []string{">", "toggle", "toggleheading", "collapse", "zdk", "zd", "折叠", "折叠块", "折叠标题", "展开", "收起"}, IconName: "chevron-right", IconHue: "blue"},
 
-	// Group 2: 列表与引用
-	{ID: "taskList", Group: "列表与引用", Label: "待办清单", Description: "跟踪任务完成状态", Shortcut: "[]", Keywords: []string{"[]", "todo", "task", "check", "db", "rw", "待办", "任务", "清单"}, IconName: "todo", IconHue: "purple"},
-	{ID: "bulletList", Group: "列表与引用", Label: "无序列表", Description: "创建项目符号列表", Shortcut: "-", Keywords: []string{"-", "ul", "bullet", "list", "wxlb", "lb", "无序", "列表"}, IconName: "list", IconHue: "purple"},
-	{ID: "orderedList", Group: "列表与引用", Label: "有序列表", Description: "创建数字编号列表", Shortcut: "1.", Keywords: []string{"1.", "ol", "ordered", "number", "yxlb", "lb", "有序", "编号", "列表"}, IconName: "list-ordered", IconHue: "purple"},
-	{ID: "blockquote", Group: "列表与引用", Label: "引用", Description: "突出显示引文或摘录", Shortcut: "\"", Keywords: []string{"\"", "quote", "blockquote", "yy", "引用", "引文", "摘录"}, IconName: "quote", IconHue: "blue"},
-	{ID: "callout", Group: "列表与引用", Label: "提示框", Description: "带图标的高亮提示块", Shortcut: "callout", Keywords: []string{"callout", "alert", "info", "tip", "warn", "ts", "glk", "提示", "提示框", "高亮块"}, IconName: "callout", IconHue: "orange"},
-	{ID: "horizontalRule", Group: "列表与引用", Label: "分隔线", Description: "视觉分隔内容段落", Shortcut: "---", Keywords: []string{"---", "hr", "divider", "line", "fgx", "分隔线", "分割线"}, IconName: "divider", IconHue: "orange"},
+	// Group 2: Lists & Quotes
+	{ID: "taskList", Group: "Lists & Quotes", Label: "To-do list", Description: "Track tasks with checkboxes", Shortcut: "[]", Keywords: []string{"[]", "todo", "to-do", "task", "check", "db", "rw", "待办", "任务", "清单"}, IconName: "todo", IconHue: "purple"},
+	{ID: "bulletList", Group: "Lists & Quotes", Label: "Bulleted list", Description: "Simple bulleted list", Shortcut: "-", Keywords: []string{"-", "ul", "bullet", "list", "wxlb", "lb", "无序", "列表"}, IconName: "list", IconHue: "purple"},
+	{ID: "orderedList", Group: "Lists & Quotes", Label: "Numbered list", Description: "Ordered numbered list", Shortcut: "1.", Keywords: []string{"1.", "ol", "ordered", "number", "numbered", "yxlb", "lb", "有序", "编号", "列表"}, IconName: "list-ordered", IconHue: "purple"},
+	{ID: "blockquote", Group: "Lists & Quotes", Label: "Quote", Description: "Capture a quotation", Shortcut: "\"", Keywords: []string{"\"", "quote", "blockquote", "yy", "引用", "引文", "摘录"}, IconName: "quote", IconHue: "blue"},
+	{ID: "callout", Group: "Lists & Quotes", Label: "Callout", Description: "Highlighted callout block", Shortcut: "callout", Keywords: []string{"callout", "alert", "info", "tip", "warn", "ts", "glk", "提示", "提示框", "高亮块"}, IconName: "callout", IconHue: "orange"},
+	{ID: "horizontalRule", Group: "Lists & Quotes", Label: "Divider", Description: "Visual horizontal divider", Shortcut: "---", Keywords: []string{"---", "hr", "divider", "line", "fgx", "分隔线", "分割线"}, IconName: "divider", IconHue: "orange"},
 
-	// Group 3: 排版与数据
-	{ID: "columns2", Group: "排版与数据", Label: "双栏布局", Description: "左右并排两栏内容", Shortcut: "2col", Keywords: []string{"2col", "col2", "columns", "ml", "fl", "sl", "两栏", "双栏", "分栏", "多栏"}, IconName: "columns-2", IconHue: "purple"},
-	{ID: "columns3", Group: "排版与数据", Label: "三栏布局", Description: "三栏并排排版", Shortcut: "3col", Keywords: []string{"3col", "col3", "columns", "ml", "fl", "sanlan", "三栏", "分栏", "多栏"}, IconName: "columns-2", IconHue: "purple"},
-	{ID: "table", Group: "排版与数据", Label: "表格", Description: "插入结构化数据表格", Shortcut: "table", Keywords: []string{"table", "grid", "bg", "表格", "数据"}, IconName: "table", IconHue: "blue"},
-	{ID: "collection", Group: "排版与数据", Label: "内嵌集合视图", Description: "在文内嵌入实时多视图集合", Shortcut: "col", Keywords: []string{"col", "collection", "db", "database", "jh", "sjk", "集合", "数据库", "内嵌视图"}, IconName: "layers", IconHue: "blue"},
-	{ID: "codeBlock", Group: "排版与数据", Label: "代码块", Description: "带语法高亮的代码片段", Shortcut: "```", Keywords: []string{"```", "code", "codeblock", "dm", "dmk", "代码", "代码块"}, IconName: "braces", IconHue: "green"},
+	// Group 3: Layout & Data
+	{ID: "columns2", Group: "Layout & Data", Label: "Two columns", Description: "Side-by-side 2-column layout", Shortcut: "2col", Keywords: []string{"2col", "col2", "columns", "two", "ml", "fl", "sl", "两栏", "双栏", "分栏", "多栏"}, IconName: "columns-2", IconHue: "purple"},
+	{ID: "columns3", Group: "Layout & Data", Label: "Three columns", Description: "Side-by-side 3-column layout", Shortcut: "3col", Keywords: []string{"3col", "col3", "columns", "three", "ml", "fl", "sanlan", "三栏", "分栏", "多栏"}, IconName: "columns-2", IconHue: "purple"},
+	{ID: "table", Group: "Layout & Data", Label: "Table", Description: "Structured data table", Shortcut: "table", Keywords: []string{"table", "grid", "bg", "表格", "数据"}, IconName: "table", IconHue: "blue"},
+	{ID: "collection", Group: "Layout & Data", Label: "Collection", Description: "Embed a live Collection view", Shortcut: "col", Keywords: []string{"col", "collection", "db", "database", "jh", "sjk", "集合", "数据库", "内嵌视图"}, IconName: "layers", IconHue: "blue"},
+	{ID: "codeBlock", Group: "Layout & Data", Label: "Code block", Description: "Syntax-highlighted code snippet", Shortcut: "```", Keywords: []string{"```", "code", "codeblock", "dm", "dmk", "代码", "代码块"}, IconName: "braces", IconHue: "green"},
 
-	// Group 4: 图表与白板
-	{ID: "whiteboard", Group: "图表与白板", Label: "白板画布", Description: "在文内嵌入矢量白板", Shortcut: "board", Keywords: []string{"board", "wb", "whiteboard", "canvas", "bb", "hb", "白板", "画板", "画布"}, IconName: "board", IconHue: "green"},
-	{ID: "blockMath", Group: "图表与白板", Label: "数学公式", Description: "LaTeX 块级数学公式", Shortcut: "$$", Keywords: []string{"$$", "math", "latex", "formula", "equation", "gs", "sx", "公式", "数学", "数学公式"}, IconName: "sigma", IconHue: ""},
-	{ID: "mermaid", Group: "图表与白板", Label: "Mermaid 图表", Description: "流程图、时序图与架构图", Shortcut: "mermaid", Keywords: []string{"mermaid", "mmd", "diagram", "chart", "lct", "tb", "图表", "流程图", "时序图", "架构图"}, IconName: "sparkles", IconHue: "green"},
-	{ID: "image", Group: "图表与白板", Label: "图片", Description: "插入本地或剪贴板图片", Shortcut: "img", Keywords: []string{"img", "image", "pic", "photo", "tp", "图片", "插图"}, IconName: "image", IconHue: "yellow"},
+	// Group 4: Diagrams & Media
+	{ID: "whiteboard", Group: "Diagrams & Media", Label: "Canvas", Description: "Embed an infinite vector canvas", Shortcut: "board", Keywords: []string{"board", "wb", "whiteboard", "canvas", "bb", "hb", "白板", "画板", "画布"}, IconName: "board", IconHue: "green"},
+	{ID: "blockMath", Group: "Diagrams & Media", Label: "Math equation", Description: "Display LaTeX math block", Shortcut: "$$", Keywords: []string{"$$", "math", "latex", "formula", "equation", "gs", "sx", "公式", "数学", "数学公式"}, IconName: "sigma", IconHue: ""},
+	{ID: "mermaid", Group: "Diagrams & Media", Label: "Mermaid diagram", Description: "Flowchart, sequence, or diagram", Shortcut: "mermaid", Keywords: []string{"mermaid", "mmd", "diagram", "chart", "lct", "tb", "图表", "流程图", "时序图", "架构图"}, IconName: "sparkles", IconHue: "green"},
+	{ID: "image", Group: "Diagrams & Media", Label: "Image", Description: "Insert local or clipboard image", Shortcut: "img", Keywords: []string{"img", "image", "pic", "photo", "tp", "图片", "插图"}, IconName: "image", IconHue: "yellow"},
 }
 
 // FilterSlashCommands returns slash commands across all Notion-style groups matching query
-// across Chinese title, subtitle, English alias, pinyin initials, and markdown trigger.
+// across English title, subtitle, alias, Chinese/pinyin keywords, and markdown trigger.
 func FilterSlashCommands(query string, templates []contracts.TemplateSummary) []SlashCommandItem {
 	q := strings.ToLower(strings.TrimSpace(query))
 	all := make([]SlashCommandItem, 0, len(baseSlashCommands)+len(templates))
@@ -84,7 +84,7 @@ func FilterSlashCommands(query string, templates []contracts.TemplateSummary) []
 	for _, tpl := range templates {
 		all = append(all, SlashCommandItem{
 			ID:          "tpl:" + tpl.ID,
-			Group:       "模板片段",
+			Group:       "Templates",
 			Label:       tpl.Name,
 			Description: tpl.Description,
 			Shortcut:    "tpl",
@@ -400,7 +400,7 @@ func (e *BlockEditor) executeSlashCommand(c *ui.Context, cmd SlashCommandItem, p
 
 	// Embedded Collection View insertion via deps.ListCollections / deps.OnCreateCollection.
 	if cmd.ID == "collection" {
-		dbID, dbTitle := "", "未命名集合"
+		dbID, dbTitle := "", "Untitled"
 		if e.deps.ListCollections != nil {
 			if cols := e.deps.ListCollections(); len(cols) > 0 {
 				dbID, dbTitle = cols[0].ID, cols[0].Name
@@ -433,7 +433,7 @@ func (e *BlockEditor) executeSlashCommand(c *ui.Context, cmd SlashCommandItem, p
 
 	// Embedded whiteboard creation via deps.OnCreateWhiteboard.
 	if cmd.ID == "whiteboard" {
-		wbID, wbTitle := "wb_local", "未命名白板"
+		wbID, wbTitle := "wb_local", "Untitled"
 		if e.deps.OnCreateWhiteboard != nil {
 			id, title, err := e.deps.OnCreateWhiteboard()
 			if err != nil {
@@ -832,7 +832,7 @@ func (e *BlockEditor) renderSlashMenuOverlay(c *ui.Context, props contracts.Bloc
 						Padding(0, 12).
 						AlignItems(ui.Center).
 						Children(func() {
-							ui.Text(c, "未能找到相关块类型").
+							ui.Text(c, "No matching commands").
 								Font(theme.UIFamily()).
 								FontSize(design.TextXS).
 								TextColor(design.ColorMutedForeground())
@@ -988,14 +988,14 @@ func (e *BlockEditor) renderNoteLinkMenuOverlay(c *ui.Context, props contracts.B
 		entries      []linkMenuEntry
 	)
 	if e.linkMenu.hasHeading {
-		sectionTitle = "跳转到标题"
+		sectionTitle = "Headings"
 		note, ok := e.resolveHeadingTargetNote()
 		if !ok {
-			emptyText = "未找到匹配笔记"
+			emptyText = "No matching notes"
 		} else {
 			headings := FilterHeadings(e.headingsForNote(note.ID), e.linkMenu.headingPart)
 			if len(headings) == 0 {
-				emptyText = "该笔记暂无匹配标题"
+				emptyText = "No matching headings"
 			} else {
 				for idx, h := range headings {
 					headingText := h.Text
@@ -1016,7 +1016,7 @@ func (e *BlockEditor) renderNoteLinkMenuOverlay(c *ui.Context, props contracts.B
 			}
 		}
 	} else {
-		sectionTitle = "引用笔记（输入 # 选择标题）"
+		sectionTitle = "Link to note"
 		var notes []contracts.LinkableNote
 		if e.deps.ListLinkableNotes != nil {
 			notes = FilterLinkableNotes(e.deps.ListLinkableNotes(), e.currentNoteFolderID(), e.linkMenu.notePart)
@@ -1025,7 +1025,7 @@ func (e *BlockEditor) renderNoteLinkMenuOverlay(c *ui.Context, props contracts.B
 			chosen := n
 			title := chosen.Title
 			if strings.TrimSpace(title) == "" {
-				title = "无标题笔记"
+				title = "Untitled"
 			}
 			entries = append(entries, linkMenuEntry{
 				key:         "nl-note-" + chosen.ID,
@@ -1043,14 +1043,14 @@ func (e *BlockEditor) renderNoteLinkMenuOverlay(c *ui.Context, props contracts.B
 				key:         "nl-create",
 				leadingIcon: "plus",
 				leadingCol:  theme.Link(),
-				label:       "创建并链接 \"" + q + "\"",
+				label:       "Create \"" + q + "\"",
 				sepBefore:   len(notes) > 0,
 				onClick: func() {
 					e.createAndInsertNoteLink(q, props)
 				},
 			})
 		} else if len(notes) == 0 {
-			emptyText = "暂无可链接笔记"
+			emptyText = "No matching notes"
 		}
 	}
 
@@ -1283,7 +1283,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 					Icon(blockKindIcon(blk)).
 					IconEnd("chevron-down").
 					Selected(e.toolbarDropdown == tbDropTurn).
-					Tooltip("切换块类型").
+					Tooltip("Turn into").
 					KeepFocus().
 					OnClick(func() {
 						if e.toolbarDropdown == tbDropTurn {
@@ -1301,67 +1301,67 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 				design.NewToggle("tb-bold").
 					Icon("bold").
 					Pressed(fmtState.Bold == richtext.FormatOn).
-					Tooltip("粗体 (⌘B)").
+					Tooltip("Bold (⌘B)").
 					KeepFocus().
 					OnClick(func() {
 						e.toolbarDropdown = tbDropNone
 						st.doc.ToggleBold()
 						syncAfterFormat()
 					}).
-					Render(c).Label("粗体")
+					Render(c).Label("Bold")
 
 				design.NewToggle("tb-italic").
 					Icon("italic").
 					Pressed(fmtState.Italic == richtext.FormatOn).
-					Tooltip("斜体 (⌘I)").
+					Tooltip("Italic (⌘I)").
 					KeepFocus().
 					OnClick(func() {
 						e.toolbarDropdown = tbDropNone
 						st.doc.ToggleItalic()
 						syncAfterFormat()
 					}).
-					Render(c).Label("斜体")
+					Render(c).Label("Italic")
 
 				design.NewToggle("tb-underline").
 					Icon("underline").
 					Pressed(fmtState.Underline == richtext.FormatOn).
-					Tooltip("下划线 (⌘U)").
+					Tooltip("Underline (⌘U)").
 					KeepFocus().
 					OnClick(func() {
 						e.toolbarDropdown = tbDropNone
 						st.doc.ToggleUnderline()
 						syncAfterFormat()
 					}).
-					Render(c).Label("下划线")
+					Render(c).Label("Underline")
 
 				design.NewToggle("tb-strike").
 					Icon("strikethrough").
 					Pressed(fmtState.Strikethrough == richtext.FormatOn).
-					Tooltip("删除线").
+					Tooltip("Strikethrough").
 					KeepFocus().
 					OnClick(func() {
 						e.toolbarDropdown = tbDropNone
 						st.doc.ToggleStrikethrough()
 						syncAfterFormat()
 					}).
-					Render(c).Label("删除线")
+					Render(c).Label("Strikethrough")
 
 				design.NewToggle("tb-code").
 					Icon("code").
 					Pressed(fmtState.Code == richtext.FormatOn).
-					Tooltip("行内代码").
+					Tooltip("Inline code").
 					KeepFocus().
 					OnClick(func() {
 						e.toolbarDropdown = tbDropNone
 						st.doc.ToggleCode()
 						syncAfterFormat()
 					}).
-					Render(c).Label("行内代码")
+					Render(c).Label("Inline code")
 
 				design.NewToggle("tb-link").
 					Icon("link").
 					Pressed(fmtState.Link != "" || e.toolbarDropdown == tbDropLink).
-					Tooltip("链接 (⌘K)").
+					Tooltip("Link (⌘K)").
 					KeepFocus().
 					OnClick(func() {
 						if e.toolbarDropdown == tbDropLink {
@@ -1373,7 +1373,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 						}
 						e.invalidate()
 					}).
-					Render(c).Label("链接")
+					Render(c).Label("Link")
 
 				design.ButtonGroupSeparator(c)
 
@@ -1388,7 +1388,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 					Radius(btnR).
 					IconEnd("chevron-down").
 					Selected(e.toolbarDropdown == tbDropColor).
-					Tooltip("文字与背景颜色").
+					Tooltip("Text & background color").
 					KeepFocus().
 					Child(func(c *ui.Context) {
 						chip := ui.Box(c).Size(18, 18).Radius(4).Center()
@@ -1408,7 +1408,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 						e.invalidate()
 					}).
 					Render(c)
-				colorBtn.Label("颜色")
+				colorBtn.Label("Color")
 			})
 			tb.KeepFocus()
 
@@ -1460,7 +1460,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 					}).
 					Render(c, func(c *ui.Context) {
 						ui.Column(c).Padding(10, 12).Gap(8).Children(func() {
-							ui.Text(c, "字体颜色").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
+							ui.Text(c, "Text color").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
 							ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
 								for i, fc := range theme.FontColors {
 									swatch := fc
@@ -1489,7 +1489,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 								}
 							})
 
-							ui.Text(c, "背景颜色").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
+							ui.Text(c, "Background color").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
 							for rowIdx := 0; rowIdx < 2; rowIdx++ {
 								ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
 									for colIdx := 0; colIdx < 8; colIdx++ {
@@ -1530,7 +1530,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 
 							design.OutlineButton("tb-color-reset").
 								Size(design.ButtonXs).
-								Label("恢复默认").
+								Label("Reset to default").
 								KeepFocus().
 								OnClick(func() {
 									st.doc.Format(func(at *richtext.Attributes) {
@@ -1570,7 +1570,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 							)
 							design.PrimaryButton("tb-link-ok").
 								Size(design.ButtonSm).
-								Label("应用").
+								Label("Apply").
 								OnClick(func() {
 									st.doc.SetLink(strings.TrimSpace(e.linkInputText))
 									e.toolbarDropdown = tbDropNone
@@ -1580,7 +1580,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 							if fmtState.Link != "" {
 								design.GhostButton("tb-link-rm").
 									Size(design.ButtonSm).
-									Label("移除").
+									Label("Remove").
 									OnClick(func() {
 										st.doc.SetLink("")
 										e.toolbarDropdown = tbDropNone
@@ -1621,12 +1621,12 @@ func (e *BlockEditor) renderInlineMathPopoverOverlay(c *ui.Context, props contra
 			}).
 			Render(c, func(c *ui.Context) {
 				ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "编辑行内公式 (LaTeX)").
+					ui.Text(c, "Inline math (LaTeX)").
 						Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(500).
 						TextColor(design.ColorMutedForeground())
 					design.PrimaryButton("imath-done").
 						Size(design.ButtonXs).
-						Label("完成").
+						Label("Done").
 						OnClick(func() {
 							e.inlineMathEditBlockID = ""
 						}).

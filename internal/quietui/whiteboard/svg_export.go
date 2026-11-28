@@ -221,7 +221,7 @@ func writeElementSVG(b *strings.Builder, el Element, opts SVGExportOptions, pal 
 			el.X, el.Y, el.Width, el.Height, frameBg, borderHex)
 		title := strings.TrimSpace(el.Title)
 		if title == "" {
-			title = "画框"
+			title = "Frame"
 		}
 		fmt.Fprintf(b, `<text x="%.1f" y="%.1f" font-family="%s" font-size="12" font-weight="600" fill="%s">%s</text>`,
 			el.X+6, el.Y-8, escapeSVGAttr(fontFamily), mutedHex, escapeSVGText(title))
@@ -345,7 +345,7 @@ func writeElementSVG(b *strings.Builder, el Element, opts SVGExportOptions, pal 
 			el.X, el.Y, el.Width, el.Height, cardBg, cardBorderHex)
 		caption := strings.TrimSpace(el.Alt)
 		if caption == "" {
-			caption = "图片"
+			caption = "Image"
 		}
 		fmt.Fprintf(b, `<text x="%.1f" y="%.1f" text-anchor="middle" dominant-baseline="central" font-family="%s" font-size="12" fill="%s">%s</text>`,
 			el.X+el.Width/2, el.Y+el.Height/2, escapeSVGAttr(fontFamily), subtleHex, escapeSVGText(truncateRunes(caption, 24)))
@@ -369,7 +369,7 @@ func writeElementSVG(b *strings.Builder, el Element, opts SVGExportOptions, pal 
 			}
 		}
 		if title == "" {
-			title = "无标题"
+			title = "Untitled"
 		}
 		cardBg := ColorToHex(pal.CardBg)
 		accentHex := ColorToHex(pal.Primary)

@@ -22,20 +22,20 @@ type dockToolSpec struct {
 // dockTools defines the top-centered Quiet.md board toolbar in canonical order.
 // Every icon name resolves to a verified embedded ISC Lucide SVG in internal/assets.
 var dockTools = []dockToolSpec{
-	{tool: ToolHand, label: "抓手", shortcut: "H", icon: "hand"},
-	{tool: ToolSelect, label: "选择", shortcut: "V", icon: "mouse-pointer-2", sepAfter: true},
-	{tool: ToolRect, label: "矩形", shortcut: "R", icon: "square"},
-	{tool: ToolDiamond, label: "菱形", shortcut: "D", icon: "diamond"},
-	{tool: ToolEllipse, label: "椭圆", shortcut: "O", icon: "circle"},
-	{tool: ToolArrow, label: "智能箭头", shortcut: "A", icon: "arrow-right"},
-	{tool: ToolLine, label: "线条", shortcut: "L", icon: "minus"},
-	{tool: ToolPen, label: "压感画笔", shortcut: "P", icon: "pencil"},
-	{tool: ToolText, label: "文本", shortcut: "T", icon: "type"},
-	{tool: ToolSticky, label: "便签", shortcut: "S", icon: "sticky-note"},
-	{tool: ToolFrame, label: "画框", shortcut: "F", icon: "frame", sepAfter: true},
-	{tool: ToolImage, label: "图片", shortcut: "I", icon: "image"},
-	{tool: ToolNoteCard, label: "附加笔记", shortcut: "N", icon: "file-text"},
-	{tool: ToolEraser, label: "橡皮擦", shortcut: "E", icon: "eraser"},
+	{tool: ToolHand, label: "Pan", shortcut: "H", icon: "hand"},
+	{tool: ToolSelect, label: "Select", shortcut: "V", icon: "mouse-pointer-2", sepAfter: true},
+	{tool: ToolRect, label: "Rectangle", shortcut: "R", icon: "square"},
+	{tool: ToolDiamond, label: "Diamond", shortcut: "D", icon: "diamond"},
+	{tool: ToolEllipse, label: "Ellipse", shortcut: "O", icon: "circle"},
+	{tool: ToolArrow, label: "Connector", shortcut: "A", icon: "arrow-right"},
+	{tool: ToolLine, label: "Line", shortcut: "L", icon: "minus"},
+	{tool: ToolPen, label: "Draw", shortcut: "P", icon: "pencil"},
+	{tool: ToolText, label: "Text", shortcut: "T", icon: "type"},
+	{tool: ToolSticky, label: "Sticky note", shortcut: "S", icon: "sticky-note"},
+	{tool: ToolFrame, label: "Frame", shortcut: "F", icon: "frame", sepAfter: true},
+	{tool: ToolImage, label: "Image", shortcut: "I", icon: "image"},
+	{tool: ToolNoteCard, label: "Attach note", shortcut: "N", icon: "file-text"},
+	{tool: ToolEraser, label: "Eraser", shortcut: "E", icon: "eraser"},
 }
 
 // contextMenuState tracks right-click menu coordinates and optional target element.
@@ -230,19 +230,19 @@ func (cv *Canvas) renderPropertiesPanel(c *ui.Context, pal BoardPalette, readOnl
 
 	panel := design.NewPopover("wb-props-panel").
 		Padded().
-		Width(208).
+		Width(224).
 		Fit(maxH).
 		Render(c, func(c *ui.Context) {
 			ui.Column(c).FillWidth().Gap(12).Children(func() {
 				// 1. Sticky 5-tone palette
 				if hasSticky {
-					propSection(c, "便签颜色", func(c *ui.Context) {
+					propSection(c, "Sticky color", func(c *ui.Context) {
 						ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
 							for _, name := range StickyToneOrder {
 								toneName := name
 								tc := pal.StickyTone(toneName)
 								selected := curStickyTone == StickyTone(toneName)
-								title := "便签·" + tc.Label
+								title := "Sticky: " + tc.Label
 								design.Swatch(c, "wb-swatch-sticky-"+toneName, tc.Bg, 24, selected, func() {
 									cv.applyStickyTone(StickyTone(toneName))
 								}, nil).Label(title).Tooltip(title)
@@ -254,12 +254,12 @@ func (cv *Canvas) renderPropertiesPanel(c *ui.Context, pal BoardPalette, readOnl
 				// 2. Stroke color grid (single balanced row of 7 swatches)
 				if showStrokeColor {
 					curStrokeCol := ResolveStrokeColor(pal, curStrokeToken)
-					propSection(c, "描边", func(c *ui.Context) {
+					propSection(c, "Stroke", func(c *ui.Context) {
 						ui.Row(c).FillWidth().Wrap().Gap(5).Children(func() {
 							for _, sw := range pal.Strokes {
 								swatch := sw
 								selected := strings.EqualFold(curStrokeToken, swatch.Name) || swatch.Color == curStrokeCol
-								title := "描边·" + swatch.Label
+								title := "Stroke: " + swatch.Label
 								design.Swatch(c, "wb-swatch-stroke-"+swatch.Name, swatch.Color, 20, selected, func() {
 									cv.applyStrokeColor(swatch.Name)
 								}, nil).Label(title).Tooltip(title)
@@ -271,13 +271,13 @@ func (cv *Canvas) renderPropertiesPanel(c *ui.Context, pal BoardPalette, readOnl
 				// 3. Fill color grid (2 symmetric rows of 4 swatches)
 				if showFillColor {
 					curFillCol := ResolveFillColor(pal, curFillToken)
-					propSection(c, "填充", func(c *ui.Context) {
+					propSection(c, "Fill", func(c *ui.Context) {
 						renderFillRow := func(items []ColorSwatch) {
 							ui.Row(c).FillWidth().Gap(6).Children(func() {
 								for _, sw := range items {
 									swatch := sw
 									selected := strings.EqualFold(curFillToken, swatch.Name) || swatch.Color == curFillCol
-									title := "填充·" + swatch.Label
+									title := "Fill: " + swatch.Label
 									var childFn func(c *ui.Context)
 									bg := swatch.Color
 									if swatch.Name == "transparent" {
@@ -305,17 +305,17 @@ func (cv *Canvas) renderPropertiesPanel(c *ui.Context, pal BoardPalette, readOnl
 
 				// 4. Stroke width presets (ButtonGroup of outline Toggles)
 				if showStrokeColor {
-					propSection(c, "描边宽度", func(c *ui.Context) {
+					propSection(c, "Stroke width", func(c *ui.Context) {
 						presets := []struct {
 							id    string
 							label string
 							tip   string
 							val   float64
 						}{
-							{"thin", "细", "细 (1px)", 1},
-							{"med", "中", "标准 (2px)", 2},
-							{"bold", "粗", "粗 (4px)", 4},
-							{"xl", "特粗", "特粗 (8px)", 8},
+							{"thin", "Thin", "Thin (1px)", 1},
+							{"med", "Medium", "Medium (2px)", 2},
+							{"bold", "Bold", "Bold (4px)", 4},
+							{"xl", "Extra bold", "Extra bold (8px)", 8},
 						}
 						bg := design.NewButtonGroup("wb-prop-stroke-width")
 						for _, pr := range presets {
@@ -338,16 +338,16 @@ func (cv *Canvas) renderPropertiesPanel(c *ui.Context, pal BoardPalette, readOnl
 
 				// 5. Stroke style (solid / dashed)
 				if showStrokeStyle {
-					propSection(c, "线条样式", func(c *ui.Context) {
+					propSection(c, "Stroke style", func(c *ui.Context) {
 						design.NewButtonGroup("wb-prop-stroke-style").
 							Toggle(design.NewToggle("wb-ss-solid").
 								Outline().
-								Label("实线").
+								Label("Solid").
 								Pressed(curStrokeStyle != StrokeDashed).
 								OnClick(func() { cv.applyStrokeStyle(StrokeSolid) })).
 							Toggle(design.NewToggle("wb-ss-dashed").
 								Outline().
-								Label("虚线").
+								Label("Dashed").
 								Pressed(curStrokeStyle == StrokeDashed).
 								OnClick(func() { cv.applyStrokeStyle(StrokeDashed) })).
 							Render(c)
@@ -356,16 +356,16 @@ func (cv *Canvas) renderPropertiesPanel(c *ui.Context, pal BoardPalette, readOnl
 
 				// 6. Edge style for rectangles (sharp / rounded)
 				if hasRect {
-					propSection(c, "边角", func(c *ui.Context) {
+					propSection(c, "Corners", func(c *ui.Context) {
 						design.NewButtonGroup("wb-prop-edge-style").
 							Toggle(design.NewToggle("wb-edge-sharp").
 								Outline().
-								Label("直角").
+								Label("Sharp").
 								Pressed(curCornerRadius < 1).
 								OnClick(func() { cv.applyCornerRadius(0) })).
 							Toggle(design.NewToggle("wb-edge-round").
 								Outline().
-								Label("圆角").
+								Label("Rounded").
 								Pressed(curCornerRadius >= 1).
 								OnClick(func() { cv.applyCornerRadius(12) })).
 							Render(c)
@@ -374,39 +374,39 @@ func (cv *Canvas) renderPropertiesPanel(c *ui.Context, pal BoardPalette, readOnl
 
 				// 7. Connector routing & arrowheads
 				if hasConnector {
-					propSection(c, "连线风格", func(c *ui.Context) {
+					propSection(c, "Routing", func(c *ui.Context) {
 						design.NewButtonGroup("wb-prop-routing").
 							Toggle(design.NewToggle("wb-route-straight").
 								Outline().
-								Label("直线").
+								Label("Straight").
 								Pressed(curRouting != RoutingCurved).
 								OnClick(func() { cv.applyConnectorRouting(RoutingStraight) })).
 							Toggle(design.NewToggle("wb-route-curved").
 								Outline().
-								Label("曲线").
+								Label("Curved").
 								Pressed(curRouting == RoutingCurved).
 								OnClick(func() { cv.applyConnectorRouting(RoutingCurved) })).
 							Render(c)
 					})
 
-					propSection(c, "箭头端点", func(c *ui.Context) {
+					propSection(c, "Arrowheads", func(c *ui.Context) {
 						noneOn := curStartHead == ArrowheadNone && curEndHead == ArrowheadNone
 						bothOn := curStartHead == ArrowheadArrow && curEndHead == ArrowheadArrow
 						singleOn := !noneOn && !bothOn
 						design.NewButtonGroup("wb-prop-arrowheads").
 							Toggle(design.NewToggle("wb-head-none").
 								Outline().
-								Label("无").
+								Label("None").
 								Pressed(noneOn).
 								OnClick(func() { cv.applyConnectorArrowheads(ArrowheadNone, ArrowheadNone) })).
 							Toggle(design.NewToggle("wb-head-single").
 								Outline().
-								Label("单向").
+								Label("Single").
 								Pressed(singleOn).
 								OnClick(func() { cv.applyConnectorArrowheads(ArrowheadNone, ArrowheadArrow) })).
 							Toggle(design.NewToggle("wb-head-both").
 								Outline().
-								Label("双向").
+								Label("Both").
 								Pressed(bothOn).
 								OnClick(func() { cv.applyConnectorArrowheads(ArrowheadArrow, ArrowheadArrow) })).
 							Render(c)
@@ -418,11 +418,11 @@ func (cv *Canvas) renderPropertiesPanel(c *ui.Context, pal BoardPalette, readOnl
 					ncID := singleNoteCard.ID
 					ncNoteID := singleNoteCard.NoteID
 					isExpanded := singleNoteCard.DisplayMode == NoteCardExpanded
-					propSection(c, "笔记卡片", func(c *ui.Context) {
+					propSection(c, "Note card", func(c *ui.Context) {
 						design.NewButtonGroup("wb-prop-nc-mode").
 							Toggle(design.NewToggle("wb-nc-compact").
 								Outline().
-								Label("摘要卡").
+								Label("Compact").
 								Pressed(!isExpanded).
 								OnClick(func() {
 									if isExpanded {
@@ -431,7 +431,7 @@ func (cv *Canvas) renderPropertiesPanel(c *ui.Context, pal BoardPalette, readOnl
 								})).
 							Toggle(design.NewToggle("wb-nc-expanded").
 								Outline().
-								Label("展开").
+								Label("Expanded").
 								Pressed(isExpanded).
 								OnClick(func() {
 									if !isExpanded {
@@ -445,16 +445,16 @@ func (cv *Canvas) renderPropertiesPanel(c *ui.Context, pal BoardPalette, readOnl
 								design.OutlineButton("wb-prop-nc-open").
 									Size(design.ButtonSm).
 									Icon("external-link").
-									Label("打开").
-									Tooltip("全屏打开笔记").
+									Label("Open note").
+									Tooltip("Open note").
 									OnClick(func() { cv.deps.OpenNote(ncNoteID) }).
 									Render(c)
 							}
 							design.OutlineButton("wb-prop-nc-detach").
 								Size(design.ButtonSm).
 								Icon("unlink").
-								Label("移除").
-								Tooltip("从画板移除此笔记卡").
+								Label("Remove").
+								Tooltip("Remove from canvas").
 								OnClick(func() { cv.detachNoteCard(ncID) }).
 								Render(c)
 						})
@@ -464,7 +464,7 @@ func (cv *Canvas) renderPropertiesPanel(c *ui.Context, pal BoardPalette, readOnl
 				// 9. Opacity slider
 				ui.Column(c).FillWidth().Gap(6).Children(func() {
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-						design.Label(c, "透明度").
+						design.Label(c, "Opacity").
 							FontSize(design.TextXS).
 							FixedLineHeight(design.TextXSLine).
 							TextColor(design.ColorMutedForeground())
@@ -486,29 +486,29 @@ func (cv *Canvas) renderPropertiesPanel(c *ui.Context, pal BoardPalette, readOnl
 				// 10. Layer & Element actions (front / back / duplicate / lock / delete)
 				if len(selectedElems) > 0 {
 					design.Separator(c)
-					propSection(c, "操作", func(c *ui.Context) {
+					propSection(c, "Actions", func(c *ui.Context) {
 						lockIcon := "lock-open"
-						lockLabel := "锁定"
+						lockLabel := "Lock"
 						if allLocked {
 							lockIcon = "lock"
-							lockLabel = "解锁"
+							lockLabel = "Unlock"
 						}
 						ui.Column(c).FillWidth().Gap(6).Children(func() {
 							design.NewButtonGroup("wb-prop-actions").
 								Button(design.OutlineButton("wb-prop-front").
 									Size(design.ButtonSm).
 									Icon("arrow-up").
-									Tooltip("置于顶层").
+									Tooltip("Bring to front").
 									OnClick(cv.bringSelectedToFront)).
 								Button(design.OutlineButton("wb-prop-back").
 									Size(design.ButtonSm).
 									Icon("arrow-down").
-									Tooltip("置于底层").
+									Tooltip("Send to back").
 									OnClick(cv.sendSelectedToBack)).
 								Button(design.OutlineButton("wb-prop-dup").
 									Size(design.ButtonSm).
 									Icon("copy").
-									Tooltip("创建副本 (⌘D)").
+									Tooltip("Duplicate (⌘D)").
 									OnClick(cv.duplicateSelected)).
 								Button(design.OutlineButton("wb-prop-lock").
 									Size(design.ButtonSm).
@@ -519,7 +519,7 @@ func (cv *Canvas) renderPropertiesPanel(c *ui.Context, pal BoardPalette, readOnl
 								Button(design.OutlineButton("wb-prop-del").
 									Size(design.ButtonSm).
 									Icon("trash-2").
-									Tooltip("删除 (⌫)").
+									Tooltip("Delete (⌫)").
 									OnClick(cv.deleteSelected)).
 								Render(c)
 						})
@@ -545,46 +545,46 @@ func (cv *Canvas) renderBottomControls(c *ui.Context, readOnly bool) {
 				design.GhostButton("wb-zoom-out").
 					Size(design.ButtonSm).
 					Icon("minus").
-					Tooltip("缩小 (⌘-)").
+					Tooltip("Zoom out (⌘-)").
 					OnClick(cv.ZoomOut).
 					Render(c).
-					Label("缩小")
+					Label("Zoom out")
 
 				design.GhostButton("wb-zoom-reset").
 					Size(design.ButtonSm).
 					Width(58).
 					PaddingX(4).
 					Label(fmt.Sprintf("%d%%", cv.ZoomPercent())).
-					Tooltip("重置缩放 100% (⌘0)").
+					Tooltip("Reset zoom (⌘0)").
 					OnClick(cv.ResetZoom).
 					Render(c)
 
 				design.GhostButton("wb-zoom-in").
 					Size(design.ButtonSm).
 					Icon("plus").
-					Tooltip("放大 (⌘+)").
+					Tooltip("Zoom in (⌘+)").
 					OnClick(cv.ZoomIn).
 					Render(c).
-					Label("放大")
+					Label("Zoom in")
 
 				design.ButtonGroupSeparator(c)
 
 				design.GhostButton("wb-zoom-fit").
 					Size(design.ButtonSm).
 					Icon("maximize").
-					Tooltip("适应画布 (⇧1)").
+					Tooltip("Fit to content (⇧1)").
 					OnClick(cv.ZoomFit).
 					Render(c).
-					Label("适应画布")
+					Label("Fit to content")
 
 				design.GhostButton("wb-grid-snap").
 					Size(design.ButtonSm).
 					Icon("layout-grid").
 					Selected(cv.gridSnap).
-					Tooltip("16px 网格吸附").
+					Tooltip("Snap to 16px grid").
 					OnClick(func() { cv.gridSnap = !cv.gridSnap }).
 					Render(c).
-					Label("网格吸附")
+					Label("Snap to grid")
 			})
 			blockCanvasScroll(zoomBar)
 
@@ -594,19 +594,19 @@ func (cv *Canvas) renderBottomControls(c *ui.Context, readOnly bool) {
 						Size(design.ButtonSm).
 						Icon("undo").
 						Disabled(!cv.CanUndo()).
-						Tooltip("撤销 (⌘Z)").
+						Tooltip("Undo (⌘Z)").
 						OnClick(cv.Undo).
 						Render(c).
-						Label("撤销")
+						Label("Undo")
 
 					design.GhostButton("wb-redo").
 						Size(design.ButtonSm).
 						Icon("redo").
 						Disabled(!cv.CanRedo()).
-						Tooltip("重做 (⌘⇧Z)").
+						Tooltip("Redo (⌘⇧Z)").
 						OnClick(cv.Redo).
 						Render(c).
-						Label("重做")
+						Label("Redo")
 				})
 				blockCanvasScroll(histBar)
 			}
@@ -638,13 +638,13 @@ func (cv *Canvas) renderHelpControls(c *ui.Context) {
 					Size(design.ButtonSm).
 					Icon("circle-help").
 					Selected(cv.helpOpen).
-					Tooltip("快捷键与帮助 (?)").
+					Tooltip("Canvas shortcuts (?)").
 					OnClick(func() {
 						cv.closeContextMenu()
 						cv.helpOpen = !cv.helpOpen
 					}).
 					Render(c).
-					Label("快捷键帮助")
+					Label("Canvas shortcuts")
 			})
 			blockCanvasScroll(helpBar)
 		})
@@ -653,17 +653,17 @@ func (cv *Canvas) renderHelpControls(c *ui.Context) {
 func (cv *Canvas) subtleCanvasHint() string {
 	switch cv.tool {
 	case ToolHand:
-		return "拖动画布平移 · 滚轮缩放"
+		return "Drag to pan · Scroll to zoom"
 	case ToolEraser:
-		return "点击或拖过元素即可擦除"
+		return "Click or drag across elements to erase"
 	case ToolArrow, ToolLine:
-		return "靠近元素边缘自动磁吸绑定"
+		return "Snap to element edges to connect"
 	case ToolPen:
-		return "支持压感画笔与平滑墨迹"
+		return "Draw with pressure-sensitive ink"
 	case ToolText:
-		return "点击画布任意位置输入文字"
+		return "Click anywhere on canvas to add text"
 	default:
-		return "空格平移 · 双击编辑 · N 附加笔记"
+		return "Space to pan · Double-click to edit · N to attach note"
 	}
 }
 
@@ -736,26 +736,26 @@ func (cv *Canvas) renderHelpDialog(c *ui.Context) {
 	}
 
 	toolRows := []helpShortcutRow{
-		{label: "选择 / 抓手", chords: [][]string{{"V"}, {"H"}}},
-		{label: "矩形 / 菱形 / 椭圆", chords: [][]string{{"R"}, {"D"}, {"O"}}},
-		{label: "智能箭头 / 线条", chords: [][]string{{"A"}, {"L"}}},
-		{label: "压感画笔 / 文本 / 便签", chords: [][]string{{"P"}, {"T"}, {"S"}}},
-		{label: "画框 / 图片 / 橡皮擦", chords: [][]string{{"F"}, {"I"}, {"E"}}},
-		{label: "附加笔记卡片", chords: [][]string{{"N"}}},
+		{label: "Select / Pan", chords: [][]string{{"V"}, {"H"}}},
+		{label: "Rectangle / Diamond / Ellipse", chords: [][]string{{"R"}, {"D"}, {"O"}}},
+		{label: "Connector / Line", chords: [][]string{{"A"}, {"L"}}},
+		{label: "Draw / Text / Sticky note", chords: [][]string{{"P"}, {"T"}, {"S"}}},
+		{label: "Frame / Image / Eraser", chords: [][]string{{"F"}, {"I"}, {"E"}}},
+		{label: "Attach note", chords: [][]string{{"N"}}},
 	}
 	viewRows := []helpShortcutRow{
-		{label: "放大 / 缩小", chords: [][]string{{"⌘", "+"}, {"⌘", "-"}}},
-		{label: "重置 100% 缩放", chords: [][]string{{"⌘", "0"}}},
-		{label: "适应全部元素", chords: [][]string{{"⇧", "1"}}},
-		{label: "临时抓手平移", chords: [][]string{{"Space", "拖动"}}},
+		{label: "Zoom in / Zoom out", chords: [][]string{{"⌘", "+"}, {"⌘", "-"}}},
+		{label: "Reset zoom (100%)", chords: [][]string{{"⌘", "0"}}},
+		{label: "Fit to content", chords: [][]string{{"⇧", "1"}}},
+		{label: "Temporary pan", chords: [][]string{{"Space", "Drag"}}},
 	}
 	editRows := []helpShortcutRow{
-		{label: "撤销 / 重做", chords: [][]string{{"⌘", "Z"}, {"⌘", "⇧", "Z"}}},
-		{label: "创建副本", chords: [][]string{{"⌘", "D"}}},
-		{label: "复制 / 粘贴 / 全选", chords: [][]string{{"⌘", "C"}, {"V"}, {"A"}}},
-		{label: "锁定 / 解锁选中", chords: [][]string{{"⌘", "⇧", "L"}}},
-		{label: "删除选中元素", chords: [][]string{{"⌫"}}},
-		{label: "打开 / 关闭帮助", chords: [][]string{{"?"}}},
+		{label: "Undo / Redo", chords: [][]string{{"⌘", "Z"}, {"⌘", "⇧", "Z"}}},
+		{label: "Duplicate", chords: [][]string{{"⌘", "D"}}},
+		{label: "Copy / Paste / Select all", chords: [][]string{{"⌘", "C"}, {"V"}, {"A"}}},
+		{label: "Lock / Unlock selection", chords: [][]string{{"⌘", "⇧", "L"}}},
+		{label: "Delete selection", chords: [][]string{{"⌫"}}},
+		{label: "Toggle shortcuts", chords: [][]string{{"?"}}},
 	}
 
 	dark := theme.Dark()
@@ -763,8 +763,8 @@ func (cv *Canvas) renderHelpDialog(c *ui.Context) {
 		theme.WithDark(dark, func() {
 			design.Scrim(c, "wb-help-scrim", closeHelp, func(c *ui.Context) {
 				design.NewDialog("wb-help-dialog").
-					Title("画板快捷键").
-					Description("常用绘图工具、画布缩放与笔记卡片操作快捷键").
+					Title("Canvas shortcuts").
+					Description("Keyboard shortcuts for drawing tools, viewport navigation, and note cards.").
 					Width(660).
 					Closable(closeHelp).
 					OnEscape(closeHelp).
@@ -772,7 +772,7 @@ func (cv *Canvas) renderHelpDialog(c *ui.Context) {
 						ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
 							design.PrimaryButton("wb-help-close-ok").
 								Size(design.ButtonSm).
-								Label("知道了").
+								Label("Got it").
 								OnClick(closeHelp).
 								Render(c)
 						})
@@ -783,11 +783,11 @@ func (cv *Canvas) renderHelpDialog(c *ui.Context) {
 						scroll.Children(func() {
 							ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(16).Children(func() {
 								ui.Column(c).Grow(1).MinWidth(0).Gap(16).Children(func() {
-									renderHelpCardGroup(c, "wb-help-tools", "工具", toolRows)
-									renderHelpCardGroup(c, "wb-help-view", "画布与视图", viewRows)
+									renderHelpCardGroup(c, "wb-help-tools", "Tools", toolRows)
+									renderHelpCardGroup(c, "wb-help-view", "Canvas & view", viewRows)
 								})
 								ui.Column(c).Grow(1).MinWidth(0).Gap(16).Children(func() {
-									renderHelpCardGroup(c, "wb-help-edit", "编辑与操作", editRows)
+									renderHelpCardGroup(c, "wb-help-edit", "Editing & actions", editRows)
 								})
 							})
 						})
@@ -821,7 +821,7 @@ func (cv *Canvas) renderContextMenu(c *ui.Context, readOnly bool) {
 		rows = []menuRow{
 			{
 				key:      "attach-note",
-				label:    "附加已有笔记到此处…",
+				label:    "Attach existing note…",
 				hotkey:   "N",
 				icon:     "file-text",
 				disabled: readOnly,
@@ -831,17 +831,17 @@ func (cv *Canvas) renderContextMenu(c *ui.Context, readOnly bool) {
 			},
 			{
 				key:      "create-note",
-				label:    "新建笔记并附加到此处",
+				label:    "Create & attach note",
 				icon:     "plus",
 				disabled: readOnly || cv.deps.CreateNoteForAttach == nil,
 				action: func() {
-					cv.createAndAttachNote("新建笔记", &pt)
+					cv.createAndAttachNote("New note", &pt)
 				},
 			},
 			{divider: true},
 			{
 				key:      "paste",
-				label:    "粘贴",
+				label:    "Paste",
 				hotkey:   "⌘V",
 				icon:     "clipboard",
 				disabled: readOnly || len(cv.clipboard) == 0,
@@ -851,7 +851,7 @@ func (cv *Canvas) renderContextMenu(c *ui.Context, readOnly bool) {
 			},
 			{
 				key:    "fit",
-				label:  "适应画布",
+				label:  "Fit to canvas",
 				hotkey: "⇧1",
 				icon:   "maximize",
 				action: func() {
@@ -867,10 +867,10 @@ func (cv *Canvas) renderContextMenu(c *ui.Context, readOnly bool) {
 			el := cv.scene.Elements[idx]
 			isLocked = el.Locked
 			if el.Type == ElementNoteCard {
-				toggleLabel := "展开实时编辑"
+				toggleLabel := "Expand to edit"
 				toggleIcon := "maximize"
 				if el.DisplayMode == NoteCardExpanded {
-					toggleLabel = "收起为摘要卡"
+					toggleLabel = "Collapse to compact card"
 					toggleIcon = "minimize"
 				}
 				rows = append(rows, menuRow{
@@ -886,7 +886,7 @@ func (cv *Canvas) renderContextMenu(c *ui.Context, readOnly bool) {
 					noteID := el.NoteID
 					rows = append(rows, menuRow{
 						key:   "open-note",
-						label: "全屏打开笔记",
+						label: "Open note",
 						icon:  "external-link",
 						action: func() {
 							cv.deps.OpenNote(noteID)
@@ -895,7 +895,7 @@ func (cv *Canvas) renderContextMenu(c *ui.Context, readOnly bool) {
 				}
 				rows = append(rows, menuRow{
 					key:      "detach-notecard",
-					label:    "从画板移除",
+					label:    "Remove from canvas",
 					icon:     "unlink",
 					danger:   true,
 					disabled: readOnly || isLocked,
@@ -907,17 +907,17 @@ func (cv *Canvas) renderContextMenu(c *ui.Context, readOnly bool) {
 			}
 		}
 
-		lockLabel := "锁定"
+		lockLabel := "Lock"
 		lockIcon := "lock"
 		if isLocked {
-			lockLabel = "解锁"
+			lockLabel = "Unlock"
 			lockIcon = "lock-open"
 		}
 
 		rows = append(rows,
 			menuRow{
 				key:      "duplicate",
-				label:    "创建副本",
+				label:    "Duplicate",
 				hotkey:   "⌘D",
 				icon:     "copy",
 				disabled: readOnly,
@@ -927,7 +927,7 @@ func (cv *Canvas) renderContextMenu(c *ui.Context, readOnly bool) {
 			},
 			menuRow{
 				key:      "front",
-				label:    "置于顶层",
+				label:    "Bring to front",
 				icon:     "arrow-up",
 				disabled: readOnly,
 				action: func() {
@@ -936,7 +936,7 @@ func (cv *Canvas) renderContextMenu(c *ui.Context, readOnly bool) {
 			},
 			menuRow{
 				key:      "back",
-				label:    "置于底层",
+				label:    "Send to back",
 				icon:     "arrow-down",
 				disabled: readOnly,
 				action: func() {
@@ -956,7 +956,7 @@ func (cv *Canvas) renderContextMenu(c *ui.Context, readOnly bool) {
 			menuRow{divider: true},
 			menuRow{
 				key:      "delete",
-				label:    "删除",
+				label:    "Delete",
 				hotkey:   "⌫",
 				icon:     "trash-2",
 				danger:   true,
@@ -969,7 +969,7 @@ func (cv *Canvas) renderContextMenu(c *ui.Context, readOnly bool) {
 	}
 
 	// Clamp menu coordinates inside canvas container so it never clips off-screen.
-	menuW := design.MenuWSM
+	menuW := max(design.MenuWSM, float32(216))
 	menuH := float32(len(rows)*34 + 12)
 	mx := float32(cv.ctxMenu.screenPt.X)
 	my := float32(cv.ctxMenu.screenPt.Y)

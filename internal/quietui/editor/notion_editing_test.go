@@ -86,8 +86,8 @@ func TestNotionBackspaceUnwrapMergeAndNonTextBlockDelete(t *testing.T) {
 	if len(ed.doc.Blocks) != 1 || ed.doc.Blocks[0].ID != after.ID {
 		t.Fatalf("expected HR deleted; remaining blocks=%d", len(ed.doc.Blocks))
 	}
-	if len(deletedLabels) != 1 || deletedLabels[0] != "分割线" || lastUndo == nil {
-		t.Fatalf("expected OnBlockDeleted('分割线', undo), got labels=%v undo=%v", deletedLabels, lastUndo != nil)
+	if len(deletedLabels) != 1 || deletedLabels[0] != "Divider" || lastUndo == nil {
+		t.Fatalf("expected OnBlockDeleted('Divider', undo), got labels=%v undo=%v", deletedLabels, lastUndo != nil)
 	}
 	// Undo restores the HR block!
 	lastUndo()

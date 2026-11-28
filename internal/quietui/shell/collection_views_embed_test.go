@@ -17,7 +17,7 @@ func TestCollectionDynamicViewsBoardGroupingGalleryAndFilter(t *testing.T) {
 	ctx := context.Background()
 	col, err := fx.ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{
 		Name:     "迭代看板",
-		Template: "tasks", // Has 2 Select properties: "状态" and "优先级" + "截止日期" + "已完成"
+		Template: "tasks", // Has 2 Select properties: "Status" and "Priority" + "Due Date" + "Completed"
 	})
 	if err != nil {
 		t.Fatalf("CreateDatabase failed: %v", err)
@@ -37,10 +37,10 @@ func TestCollectionDynamicViewsBoardGroupingGalleryAndFilter(t *testing.T) {
 	props := collectionPropsForDB(fx.st.Snapshot(), col.ID)
 	var statusPropID, prioPropID string
 	for _, p := range props {
-		if p.Name == "状态" {
+		if p.Name == "Status" {
 			statusPropID = p.ID
 		}
-		if p.Name == "优先级" {
+		if p.Name == "Priority" {
 			prioPropID = p.ID
 		}
 	}
@@ -65,41 +65,41 @@ func TestCollectionDynamicViewsBoardGroupingGalleryAndFilter(t *testing.T) {
 		t.Fatalf("expected 1 initial table view, got %+v", views)
 	}
 
-	// 2. Click "+" ("添加视图") -> add a Board view ("看板视图")!
-	if err := tt.Click("添加视图"); err != nil {
-		t.Fatalf("click 添加视图 failed: %v", err)
+	// 2. Click "+" ("Add view") -> add a Board view ("Board view")!
+	if err := tt.Click("Add view"); err != nil {
+		t.Fatalf("click Add view failed: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("看板视图"); err != nil {
-		t.Fatalf("click 看板视图 failed: %v (texts=%v)", err, tt.Texts())
+	if err := tt.Click("Board view"); err != nil {
+		t.Fatalf("click Board view failed: %v (texts=%v)", err, tt.Texts())
 	}
 	tt.Frame()
 
-	// Board defaults to grouping by first Select property ("状态"), and offers Group by switcher since there are 2 Select props!
-	if !tt.HasText("按「状态」分组") || !tt.HasText("进行中") || !tt.HasText("已完成") {
-		t.Fatalf("expected Board grouped by 状态 with switcher; texts=%v", tt.Texts())
+	// Board defaults to grouping by first Select property ("Status"), and offers Group by switcher since there are 2 Select props!
+	if !tt.HasText("Group by: Status") || !tt.HasText("In Progress") || !tt.HasText("Done") {
+		t.Fatalf("expected Board grouped by Status with switcher; texts=%v", tt.Texts())
 	}
 
-	// 3. Switch Board groupBy from "状态" -> "优先级"!
-	if err := tt.Click("切换分组属性"); err != nil {
-		t.Fatalf("click 切换分组属性 failed: %v", err)
+	// 3. Switch Board groupBy from "Status" -> "Priority"!
+	if err := tt.Click("Group by"); err != nil {
+		t.Fatalf("click Group by failed: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("分组-优先级"); err != nil {
-		t.Fatalf("click 分组-优先级 failed: %v (texts=%v)", err, tt.Texts())
+	if err := tt.Click("Group by: Priority"); err != nil {
+		t.Fatalf("click Group by: Priority failed: %v (texts=%v)", err, tt.Texts())
 	}
 	tt.Frame()
-	if !tt.HasText("按「优先级」分组") || !tt.HasText("高") || !tt.HasText("低") {
-		t.Fatalf("expected Board dynamically regrouped by 优先级; texts=%v", tt.Texts())
+	if !tt.HasText("Group by: Priority") || !tt.HasText("High") || !tt.HasText("Low") {
+		t.Fatalf("expected Board dynamically regrouped by Priority; texts=%v", tt.Texts())
 	}
 
-	// 4. Add a Gallery view ("画廊视图") and verify cards render cleanly!
-	if err := tt.Click("添加视图"); err != nil {
-		t.Fatalf("click 添加视图 for gallery failed: %v", err)
+	// 4. Add a Gallery view ("Gallery view") and verify cards render cleanly!
+	if err := tt.Click("Add view"); err != nil {
+		t.Fatalf("click Add view for gallery failed: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("画廊视图"); err != nil {
-		t.Fatalf("click 画廊视图 failed: %v", err)
+	if err := tt.Click("Gallery view"); err != nil {
+		t.Fatalf("click Gallery view failed: %v", err)
 	}
 	tt.Frame()
 	if !tt.HasText("任务 A") || !tt.HasText("任务 B") {
@@ -111,11 +111,11 @@ func TestCollectionDynamicViewsBoardGroupingGalleryAndFilter(t *testing.T) {
 	cs.filterPropID = statusPropID
 	cs.filterValue = "opt_doing"
 	tt.Frame()
-	if !tt.HasText("状态: 进行中") || !tt.HasText("任务 A") || tt.HasText("任务 B") {
-		t.Fatalf("expected active filter chip '状态: 进行中' showing only 任务 A; texts=%v", tt.Texts())
+	if !tt.HasText("Status: In Progress") || !tt.HasText("任务 A") || tt.HasText("任务 B") {
+		t.Fatalf("expected active filter chip 'Status: In Progress' showing only 任务 A; texts=%v", tt.Texts())
 	}
-	if err := tt.Click("清除集合筛选"); err != nil {
-		t.Fatalf("click 清除集合筛选 failed: %v", err)
+	if err := tt.Click("Clear filter"); err != nil {
+		t.Fatalf("click Clear filter failed: %v", err)
 	}
 	tt.Frame()
 	if !tt.HasText("任务 B") {
@@ -123,8 +123,8 @@ func TestCollectionDynamicViewsBoardGroupingGalleryAndFilter(t *testing.T) {
 	}
 
 	// 6. Remove Gallery view when > 1 views exist -> persists deletion while keeping remaining views!
-	if err := tt.Click("移除视图-画廊"); err != nil {
-		t.Fatalf("click 移除视图-画廊 failed: %v (texts=%v)", err, tt.Texts())
+	if err := tt.Click("Remove view: Gallery"); err != nil {
+		t.Fatalf("click Remove view: Gallery failed: %v (texts=%v)", err, tt.Texts())
 	}
 	tt.Frame()
 	if views := collectionViewsForDB(fx.st.Snapshot(), col.ID); len(views) != 2 {
@@ -137,7 +137,7 @@ func TestCollectionBoardZeroSelectGuidanceAndDocumentEmbeddedCollection(t *testi
 	defer fx.cleanup()
 
 	ctx := context.Background()
-	// Blank Collection has 0 Select properties -> Board shows 1-click "添加单选属性" prompt!
+	// Blank Collection has 0 Select properties -> Board shows 1-click "Add a property" prompt!
 	blankCol, err := fx.ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{
 		Name:     "空白台账",
 		Template: "blank",
@@ -147,7 +147,7 @@ func TestCollectionBoardZeroSelectGuidanceAndDocumentEmbeddedCollection(t *testi
 	}
 	bID := blankCol.ID
 	_, _ = fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "条目 1", DatabaseID: &bID})
-	boardV, err := fx.ops.CreateView(ctx, noteops.CreateViewInput{DatabaseID: &bID, Name: "看板", ViewType: "board"})
+	boardV, err := fx.ops.CreateView(ctx, noteops.CreateViewInput{DatabaseID: &bID, Name: "Board", ViewType: "board"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,12 +158,12 @@ func TestCollectionBoardZeroSelectGuidanceAndDocumentEmbeddedCollection(t *testi
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
 	tt.Frame()
-	if err := tt.Click("看板"); err != nil {
-		t.Fatalf("click 看板 tab failed: %v", err)
+	if err := tt.Click("Board"); err != nil {
+		t.Fatalf("click Board tab failed: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("添加单选属性") {
-		t.Fatalf("expected zero-Select Board guidance with '添加单选属性' button; texts=%v", tt.Texts())
+	if !tt.HasText("Board view requires a Select property to group records") || !tt.HasText("Add a property") {
+		t.Fatalf("expected zero-Select Board guidance with 'Add a property' button; texts=%v", tt.Texts())
 	}
 	_ = boardV
 
@@ -191,9 +191,9 @@ func TestCollectionBoardZeroSelectGuidanceAndDocumentEmbeddedCollection(t *testi
 		t.Fatalf("expected embedded Collection block '空白台账' and live record '条目 1' inside Document; texts=%v", tt.Texts())
 	}
 
-	// Click ↗ ("打开完整集合-空白台账") -> navigates straight to RouteCollection!
-	if err := tt.Click("打开完整集合-空白台账"); err != nil {
-		t.Fatalf("click 打开完整集合-空白台账 failed: %v (texts=%v)", err, tt.Texts())
+	// Click ↗ ("Open collection") -> navigates straight to RouteCollection!
+	if err := tt.Click("Open collection"); err != nil {
+		t.Fatalf("click Open collection failed: %v (texts=%v)", err, tt.Texts())
 	}
 	tt.Frame()
 	if fx.app.CurrentRoute() != RouteCollection || fx.app.CurrentTarget().ID != blankCol.ID {

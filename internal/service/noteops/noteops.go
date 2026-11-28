@@ -2108,58 +2108,58 @@ func starterPropsForTemplate(tpl string) []collectionStarterProp {
 	case "tasks":
 		return []collectionStarterProp{
 			{
-				Name: "状态", Type: "select",
+				Name: "Status", Type: "select",
 				Options: []PropertyOption{
-					{ID: "opt_todo", Label: "待处理", Color: "slate"},
-					{ID: "opt_doing", Label: "进行中", Color: "blue"},
-					{ID: "opt_done", Label: "已完成", Color: "green"},
+					{ID: "opt_todo", Label: "Todo", Color: "slate"},
+					{ID: "opt_doing", Label: "In Progress", Color: "blue"},
+					{ID: "opt_done", Label: "Done", Color: "green"},
 				},
 			},
 			{
-				Name: "优先级", Type: "select",
+				Name: "Priority", Type: "select",
 				Options: []PropertyOption{
-					{ID: "opt_low", Label: "低", Color: "slate"},
-					{ID: "opt_med", Label: "中", Color: "amber"},
-					{ID: "opt_high", Label: "高", Color: "rose"},
+					{ID: "opt_low", Label: "Low", Color: "slate"},
+					{ID: "opt_med", Label: "Medium", Color: "amber"},
+					{ID: "opt_high", Label: "High", Color: "rose"},
 				},
 			},
-			{Name: "截止日期", Type: "date"},
-			{Name: "已完成", Type: "checkbox"},
+			{Name: "Due Date", Type: "date"},
+			{Name: "Completed", Type: "checkbox"},
 		}
 	case "reading":
 		return []collectionStarterProp{
 			{
-				Name: "状态", Type: "select",
+				Name: "Status", Type: "select",
 				Options: []PropertyOption{
-					{ID: "opt_want", Label: "想读", Color: "slate"},
-					{ID: "opt_reading", Label: "在读", Color: "blue"},
-					{ID: "opt_finished", Label: "已读", Color: "green"},
+					{ID: "opt_want", Label: "To Read", Color: "slate"},
+					{ID: "opt_reading", Label: "Reading", Color: "blue"},
+					{ID: "opt_finished", Label: "Finished", Color: "green"},
 				},
 			},
 			{
-				Name: "类型", Type: "select",
+				Name: "Type", Type: "select",
 				Options: []PropertyOption{
-					{ID: "opt_book", Label: "书籍", Color: "purple"},
-					{ID: "opt_paper", Label: "论文", Color: "blue"},
-					{ID: "opt_article", Label: "文章", Color: "amber"},
+					{ID: "opt_book", Label: "Book", Color: "purple"},
+					{ID: "opt_paper", Label: "Paper", Color: "blue"},
+					{ID: "opt_article", Label: "Article", Color: "amber"},
 				},
 			},
-			{Name: "评分", Type: "number"},
-			{Name: "链接", Type: "url"},
+			{Name: "Rating", Type: "number"},
+			{Name: "URL", Type: "url"},
 		}
 	case "tracker":
 		return []collectionStarterProp{
 			{
-				Name: "分类", Type: "select",
+				Name: "Category", Type: "select",
 				Options: []PropertyOption{
-					{ID: "opt_prod", Label: "产品", Color: "blue"},
-					{ID: "opt_eng", Label: "工程", Color: "purple"},
-					{ID: "opt_design", Label: "设计", Color: "amber"},
+					{ID: "opt_prod", Label: "Product", Color: "blue"},
+					{ID: "opt_eng", Label: "Engineering", Color: "purple"},
+					{ID: "opt_design", Label: "Design", Color: "amber"},
 				},
 			},
-			{Name: "负责人", Type: "text"},
-			{Name: "数值", Type: "number"},
-			{Name: "日期", Type: "date"},
+			{Name: "Owner", Type: "text"},
+			{Name: "Amount", Type: "number"},
+			{Name: "Date", Type: "date"},
 		}
 	default:
 		return nil
@@ -2171,7 +2171,7 @@ func starterPropsForTemplate(tpl string) []collectionStarterProp {
 func (s *Service) CreateDatabase(ctx context.Context, in CreateDatabaseInput) (*model.Database, error) {
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
-		name = "未命名集合"
+		name = "Untitled"
 	}
 	nowMs := s.nowMs()
 	sp := model.DefaultCollectionSystemProps()
@@ -2242,7 +2242,7 @@ func (s *Service) CreateDatabase(ctx context.Context, in CreateDatabaseInput) (*
 		return tx.UpsertView(ctx, model.View{
 			ID:               model.NewUUIDv7(),
 			DatabaseID:       &dbID,
-			Name:             "表格",
+			Name:             "Table",
 			ViewType:         "table",
 			FilterJSON:       "{}",
 			SortJSON:         "[]",
@@ -2349,9 +2349,9 @@ func (s *Service) DuplicateNote(ctx context.Context, idOrPrefix string) (*NoteDe
 	}
 	title := strings.TrimSpace(src.Title)
 	if title == "" {
-		title = "未命名"
+		title = "Untitled"
 	}
-	title += " (副本)"
+	title += " (Copy)"
 	content := append(json.RawMessage(nil), src.ContentJSON...)
 	created, err := s.CreateNote(ctx, CreateNoteInput{
 		Title:       title,
@@ -2507,7 +2507,7 @@ func ensureDefaultDatabaseTx(ctx context.Context, tx db.Tx, nowMs int64, in Enab
 		if err := tx.UpsertView(ctx, model.View{
 			ID:               model.NewUUIDv7(),
 			DatabaseID:       &dbID,
-			Name:             "表格",
+			Name:             "Table",
 			ViewType:         "table",
 			FilterJSON:       "{}",
 			SortJSON:         "[]",

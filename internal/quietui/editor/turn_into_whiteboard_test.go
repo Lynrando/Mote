@@ -153,8 +153,8 @@ func TestEmbeddedWhiteboardTransparentAndLightboxPreview(t *testing.T) {
 	})
 	tt.Frame()
 
-	// Must NOT render old redundant height preset buttons or "编辑画板" text in resting state.
-	if tt.HasText("240") || tt.HasText("360") || tt.HasText("480") || tt.HasText("编辑画板") {
+	// Must NOT render old redundant height preset buttons or "Edit canvas" text in resting state.
+	if tt.HasText("240") || tt.HasText("360") || tt.HasText("480") || tt.HasText("Edit canvas") {
 		t.Fatalf("expected clean transparent embedded whiteboard with no Expand buttons or duplicate Edit text; texts=%v", tt.Texts())
 	}
 	if embeddedCalls == 0 {
@@ -168,7 +168,7 @@ func TestEmbeddedWhiteboardTransparentAndLightboxPreview(t *testing.T) {
 	if !tt.HasText("架构图") {
 		t.Fatalf("expected whiteboard lightbox preview header '架构图'; texts=%v", tt.Texts())
 	}
-	if err := tt.Click("全屏编辑白板"); err != nil {
+	if err := tt.Click("Edit canvas"); err != nil {
 		t.Fatalf("click lightbox edit failed: %v", err)
 	}
 	tt.Frame()

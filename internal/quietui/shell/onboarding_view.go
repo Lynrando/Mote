@@ -55,11 +55,7 @@ type onboardingImportSummary struct {
 type onboardingUIState struct {
 	step           int  // 0 = Step 1 (Welcome & Core Preferences), 1 = Step 2 (Bring Existing Notes)
 	autoLatched    bool // latches true once auto-shown on fresh empty workspace so Step 2 imports don't dismiss mid-flow
-	needsStepFocus bool // focuses primary pill ("下一步 ↵" / "开始使用 ↵") once on step entry
-
-	// Step 1: Language selector popover (pure-value Rect anchor)
-	langMenuOpen    bool
-	langTriggerRect ui.Rect
+	needsStepFocus bool // focuses primary pill ("Next ↵" / "Get started ↵") once on step entry
 
 	// Step 1: Data directory display & inline fallback editor
 	dataDirOverride string
@@ -147,7 +143,7 @@ func (a *App) OnboardingStep() int {
 	return 1
 }
 
-// ReplayOnboarding opens the full-screen onboarding flow from Settings -> About -> 重新查看首次引导.
+// ReplayOnboarding opens the full-screen onboarding flow from step 1.
 func (a *App) ReplayOnboarding() {
 	a.closeAllMenus()
 	a.onboardingReplay = true
@@ -157,7 +153,6 @@ func (a *App) ReplayOnboarding() {
 	onboardingStateMu.Lock()
 	st.step = 0
 	st.needsStepFocus = true
-	st.langMenuOpen = false
 	st.editingDataDir = false
 	st.hotkeyRecording = false
 	st.hotkeyNeedFocus = false
@@ -173,7 +168,7 @@ func (a *App) ReplayOnboarding() {
 	a.st.Invalidate()
 }
 
-// SetOnboardingDataDirPicker overrides the native directory picker used by Step 1 "更改..."
+// SetOnboardingDataDirPicker overrides the native directory picker used by Step 1 "Change…"
 // (primarily for deterministic headless tests).
 func (a *App) SetOnboardingDataDirPicker(fn func() (string, error)) {
 	st := a.onboardingUI()
@@ -182,7 +177,7 @@ func (a *App) SetOnboardingDataDirPicker(fn func() (string, error)) {
 	onboardingStateMu.Unlock()
 }
 
-// SetOnboardingImportPicker overrides the native directory/file picker used by Step 2 "选择..."
+// SetOnboardingImportPicker overrides the native directory/file picker used by Step 2 "Import folder…"
 // (primarily for deterministic headless tests).
 func (a *App) SetOnboardingImportPicker(fn func() (string, error)) {
 	st := a.onboardingUI()
@@ -200,7 +195,6 @@ func (a *App) finishOnboarding(navigateHome bool) {
 	st.autoLatched = false
 	st.step = 0
 	st.needsStepFocus = false
-	st.langMenuOpen = false
 	st.editingDataDir = false
 	st.hotkeyRecording = false
 	st.hotkeyNeedFocus = false
@@ -238,8 +232,6 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 	step := st.step
 	wantPrimaryFocus := st.needsStepFocus
 	st.needsStepFocus = false
-	langMenuOpen := st.langMenuOpen
-	langTriggerRect := st.langTriggerRect
 	dataDirOverride := st.dataDirOverride
 	dataDirSaved := st.dataDirSaved
 	editingDataDir := st.editingDataDir
@@ -267,12 +259,12 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 		renderOnboardingBackdropLayer(c)
 
 		// Focus-order invariant:
-		//   1) primary CTA ("下一步 ↵" / "开始使用 ↵") first so auto-focus + Enter advances cleanly;
+		//   1) primary CTA ("Next ↵" / "Get started ↵") first so auto-focus + Enter advances cleanly;
 		//   2) centered step hero & dark frosted preference/import cards;
-		//   3) bottom-left "‹ 上一步" (Step 2);
-		//   4) top-bar "跳过" last so bare Enter never accidentally skips onboarding.
+		//   3) bottom-left "Back" (Step 2);
+		//   4) top-bar "Skip" last so bare Enter never accidentally skips onboarding.
 
-		// 1. Bottom-right primary light pill ("下一步 ↵" / "开始使用 ↵")
+		// 1. Bottom-right primary light pill ("Next ↵" / "Get started ↵")
 		ui.Row(c).Key("onboarding-footer-right").
 			Absolute().
 			Bottom(28).
@@ -280,12 +272,11 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 			AlignItems(ui.Center).
 			Children(func() {
 				if step == 0 {
-					if renderOnboardingPrimaryPill(c, "onboarding-next-btn", "下一步 ↵", wantPrimaryFocus) {
+					if renderOnboardingPrimaryPill(c, "onboarding-next-btn", "Next ↵", wantPrimaryFocus) {
 						actionHandledThisFrame = true
 						onboardingStateMu.Lock()
 						st.step = 1
 						st.needsStepFocus = true
-						st.langMenuOpen = false
 						st.editingDataDir = false
 						st.hotkeyRecording = false
 						st.hotkeyNeedFocus = false
@@ -293,7 +284,7 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 						a.st.Invalidate()
 					}
 				} else {
-					if renderOnboardingPrimaryPill(c, "onboarding-finish-btn", "开始使用 ↵", wantPrimaryFocus) {
+					if renderOnboardingPrimaryPill(c, "onboarding-finish-btn", "Get started ↵", wantPrimaryFocus) {
 						actionHandledThisFrame = true
 						a.finishOnboarding(true)
 					}
@@ -312,7 +303,7 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 			Padding(0, 32).
 			Children(func() {
 				if step == 0 {
-					a.renderOnboardingStep1(c, snap, prefs, st, langMenuOpen, dataDirOverride, dataDirSaved, editingDataDir)
+					a.renderOnboardingStep1(c, snap, st, dataDirOverride, dataDirSaved, editingDataDir)
 				} else {
 					a.renderOnboardingStep2(c, st, importing, importRes, importErr)
 				}
@@ -348,7 +339,7 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 				}
 			})
 
-		// 3. Bottom-left dark translucent "‹ 上一步" pill on Step 2
+		// 3. Bottom-left dark translucent "Back" pill on Step 2
 		if step == 1 {
 			ui.Row(c).Key("onboarding-footer-left").
 				Absolute().
@@ -356,19 +347,18 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 				Left(32).
 				AlignItems(ui.Center).
 				Children(func() {
-					if renderOnboardingGlassPill(c, "onboarding-prev-btn", "‹ 上一步", true) {
+					if renderOnboardingGlassPill(c, "onboarding-prev-btn", "Back", true) {
 						actionHandledThisFrame = true
 						onboardingStateMu.Lock()
 						st.step = 0
 						st.needsStepFocus = true
-						st.langMenuOpen = false
 						onboardingStateMu.Unlock()
 						a.st.Invalidate()
 					}
 				})
 		}
 
-		// 4. Top frameless draggable strip + top-right translucent "跳过" pill
+		// 4. Top frameless draggable strip + top-right translucent "Skip" pill
 		ui.Row(c).Key("onboarding-top-bar").
 			Absolute().
 			Top(topPad).
@@ -382,34 +372,23 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 					Height(34).
 					DragWindow()
 
-				if renderOnboardingGlassPill(c, "onboarding-skip-btn", "跳过", false) {
+				if renderOnboardingGlassPill(c, "onboarding-skip-btn", "Skip", false) {
 					actionHandledThisFrame = true
 					a.finishOnboarding(false)
 				}
 			})
 	})
 
-	// 5. Floating Language Popover Menu (overlay above onboarding cards, below Toaster)
-	if step == 0 && langMenuOpen {
-		a.renderOnboardingLanguagePopover(c, prefs, st, langTriggerRect)
-	}
-
 	// Keyboard shortcuts scoped to Onboarding
 	if !actionHandledThisFrame {
 		onboardingStateMu.Lock()
-		menuOpenNow := st.langMenuOpen
 		editingDirNow := st.editingDataDir
 		recordingNow := st.hotkeyRecording
 		curStep := st.step
 		onboardingStateMu.Unlock()
 
 		if c.Shortcut(0, ui.KeyEscape) {
-			if menuOpenNow {
-				onboardingStateMu.Lock()
-				st.langMenuOpen = false
-				onboardingStateMu.Unlock()
-				a.st.Invalidate()
-			} else if editingDirNow {
+			if editingDirNow {
 				onboardingStateMu.Lock()
 				st.editingDataDir = false
 				onboardingStateMu.Unlock()
@@ -422,7 +401,7 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 				onboardingStateMu.Unlock()
 				a.st.Invalidate()
 			}
-		} else if !menuOpenNow && !editingDirNow && !recordingNow && !hotkeyRecording && !c.FocusTakesText() &&
+		} else if !editingDirNow && !recordingNow && !hotkeyRecording && !c.FocusTakesText() &&
 			c.Shortcut(0, ui.KeyEnter) {
 			if curStep == 0 {
 				onboardingStateMu.Lock()
@@ -442,9 +421,7 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 func (a *App) renderOnboardingStep1(
 	c *ui.Context,
 	snap state.WorkspaceSnapshot,
-	prefs state.UIPrefs,
 	st *onboardingUIState,
-	langMenuOpen bool,
 	dataDirOverride string,
 	dataDirSaved bool,
 	editingDataDir bool,
@@ -470,7 +447,7 @@ func (a *App) renderOnboardingStep1(
 						TextShadow(0, 2, 10, theme.RGBF(10, 24, 44, 0.58)).
 						SingleLine()
 
-					ui.Text(c, "一个又快又安静的本地笔记应用。").
+					ui.Text(c, "A fast, quiet local workspace for your notes.").
 						Key("onboarding-subtitle").
 						Font(theme.UIFamily()).
 						FontSize(14).
@@ -480,138 +457,17 @@ func (a *App) renderOnboardingStep1(
 						SingleLine()
 				})
 
-			// 3 stacked frosted dark glass preference cards (w=520, Radius 16, dark design tokens).
+			// 2 stacked frosted dark glass preference cards (w=520, Radius 16, dark design tokens).
 			theme.WithDark(true, func() {
 				ui.Column(c).Key("onboarding-step1-cards").
 					Width(onboardingCardWidth).
 					Gap(10).
 					Children(func() {
-						a.renderOnboardingLanguageCard(c, prefs, st, langMenuOpen)
 						a.renderOnboardingDataDirCard(c, st, dataDirOverride, dataDirSaved, editingDataDir)
 						a.renderOnboardingHotkeyCard(c, snap, st)
 					})
 			})
 		})
-}
-
-func (a *App) renderOnboardingLanguageCard(
-	c *ui.Context,
-	prefs state.UIPrefs,
-	st *onboardingUIState,
-	langMenuOpen bool,
-) {
-	lang := state.NormalizeLanguage(prefs.Language)
-	langLabel := "简体中文"
-	if lang == "en-US" {
-		langLabel = "English"
-	}
-
-	renderOnboardingGlassCard(
-		c,
-		"onboarding-card-lang",
-		"globe",
-		"界面语言",
-		nil,
-		"默认跟随系统，之后可以在设置里更改",
-		func() {
-			trigger := design.SelectValueField("onboarding-lang-select", langLabel).
-				Width(116).
-				Open(langMenuOpen).
-				OnClick(func() {
-					onboardingStateMu.Lock()
-					st.langMenuOpen = !st.langMenuOpen
-					st.hotkeyRecording = false
-					onboardingStateMu.Unlock()
-					a.st.Invalidate()
-				}).
-				Render(c, nil)
-			if b := trigger.Bounds(); b.W > 0 {
-				onboardingStateMu.Lock()
-				st.langTriggerRect = b
-				onboardingStateMu.Unlock()
-			}
-		},
-		nil,
-	)
-}
-
-func (a *App) renderOnboardingLanguagePopover(
-	c *ui.Context,
-	prefs state.UIPrefs,
-	st *onboardingUIState,
-	anchor ui.Rect,
-) {
-	lang := state.NormalizeLanguage(prefs.Language)
-	const menuW float32 = 148
-	left, top, fitH, _ := placePopover(c, anchor, design.AlignEnd, menuW, 84, 180)
-	if anchor.W <= 0 {
-		winW, winH := c.Size()
-		if winW <= 0 {
-			winW = 1440
-		}
-		if winH <= 0 {
-			winH = 900
-		}
-		left = (winW+onboardingCardWidth)/2 - menuW - 18
-		top = winH/2 - 20
-	}
-
-	ui.Overlay(c, func() {
-		theme.WithDark(true, func() {
-			// Transparent backdrop to dismiss popover when clicking outside.
-			ui.Box(c).Key("onboarding-lang-backdrop").
-				Absolute().
-				Top(0).
-				Left(0).
-				Right(0).
-				Bottom(0).
-				OnClick(func() {
-					onboardingStateMu.Lock()
-					st.langMenuOpen = false
-					onboardingStateMu.Unlock()
-					a.st.Invalidate()
-				})
-
-			pop := design.NewPopover("onboarding-lang-popover").
-				Menu().
-				Width(menuW).
-				Fit(fitH).
-				Render(c, func(c *ui.Context) {
-					options := []struct {
-						code  string
-						label string
-					}{
-						{"zh-CN", "简体中文"},
-						{"en-US", "English"},
-					}
-					for _, opt := range options {
-						o := opt
-						design.NewMenuItem("onboarding-lang-opt-" + o.code).
-							Label(o.label).
-							Checked(lang == o.code).
-							OnClick(func() {
-								onboardingStateMu.Lock()
-								st.langMenuOpen = false
-								onboardingStateMu.Unlock()
-								_ = a.st.UpdatePrefs(func(p *state.UIPrefs) {
-									p.Language = o.code
-								})
-							}).
-							Render(c)
-					}
-				}).
-				Absolute().
-				Left(left).
-				Top(top)
-
-			if pop.OverlayShortcut(0, ui.KeyEscape) {
-				onboardingStateMu.Lock()
-				st.langMenuOpen = false
-				onboardingStateMu.Unlock()
-				a.st.Invalidate()
-			}
-		})
-	})
 }
 
 func (a *App) renderOnboardingDataDirCard(
@@ -661,7 +517,7 @@ func (a *App) renderOnboardingDataDirCard(
 
 						design.PrimaryButton("onboarding-datadir-confirm").
 							Size(design.ButtonSm).
-							Label("保存").
+							Label("Save").
 							OnClick(func() {
 								onboardingStateMu.Lock()
 								cur := st.dataDirDraft
@@ -672,7 +528,7 @@ func (a *App) renderOnboardingDataDirCard(
 
 						design.OutlineButton("onboarding-datadir-cancel").
 							Size(design.ButtonSm).
-							Label("取消").
+							Label("Cancel").
 							OnClick(func() {
 								onboardingStateMu.Lock()
 								st.editingDataDir = false
@@ -694,7 +550,7 @@ func (a *App) renderOnboardingDataDirCard(
 				AlignItems(ui.Center).
 				Children(func() {
 					design.Icon(c, "check", 13, theme.Hex(0x4ade80))
-					ui.Text(c, "已记录新目录（重启或使用 --data 启动时生效）").
+					ui.Text(c, "New data folder saved (takes effect on restart or with --data)").
 						Font(theme.UIFamily()).
 						FontSize(design.TextXS).
 						TextColor(design.ColorMutedForeground()).
@@ -726,16 +582,15 @@ func (a *App) renderOnboardingDataDirCard(
 		c,
 		"onboarding-card-datadir",
 		"folder",
-		"数据目录",
+		"Data folder",
 		badgeFn,
-		"笔记与白板保存在这里，支持 CLI 与 AI Agent 离线直连",
+		"Notes and canvases live locally here, ready for CLI and AI agents",
 		func() {
 			design.OutlineButton("onboarding-datadir-change").
 				Size(design.ButtonSm).
-				Label("更改...").
+				Label("Change…").
 				OnClick(func() {
 					onboardingStateMu.Lock()
-					st.langMenuOpen = false
 					st.hotkeyRecording = false
 					onboardingStateMu.Unlock()
 					a.triggerOnboardingDataDirPick(rawDir)
@@ -755,7 +610,7 @@ func (a *App) triggerOnboardingDataDirPick(currentDir string) {
 	if custom != nil {
 		dir, err := custom()
 		if err != nil {
-			a.ToastError("选择数据目录失败", err.Error())
+			a.ToastError("Failed to select data folder", err.Error())
 			return
 		}
 		if strings.TrimSpace(dir) != "" {
@@ -777,7 +632,7 @@ func (a *App) triggerOnboardingDataDirPick(currentDir string) {
 				}
 			}()
 			paths, err = mygo.Dialog.Open(mygo.OpenDialogOptions{
-				Title:             "选择 Mote 数据目录",
+				Title:             "Choose Mote Data Folder",
 				DefaultPath:       currentDir,
 				Directory:         true,
 				Multiple:          false,
@@ -813,7 +668,7 @@ func (a *App) applyOnboardingDataDir(raw string) {
 	st.dataDirSaved = true
 	onboardingStateMu.Unlock()
 
-	a.ToastSuccess("已设置数据目录", compactOnboardingPath(clean))
+	a.ToastSuccess("Data folder updated", compactOnboardingPath(clean))
 }
 
 func (a *App) renderOnboardingHotkeyCard(
@@ -843,7 +698,7 @@ func (a *App) renderOnboardingHotkeyCard(
 			onboardingStateMu.Lock()
 			st.hotkeyErr = ""
 			onboardingStateMu.Unlock()
-			a.ToastSuccess("随手记热键已更新", formatOnboardingAccelerator(acc))
+			a.ToastSuccess("Quick Note shortcut updated", formatOnboardingAccelerator(acc))
 		}
 	}
 
@@ -885,13 +740,13 @@ func (a *App) renderOnboardingHotkeyCard(
 				Gap(6).
 				AlignItems(ui.Center).
 				Children(func() {
-					ui.Text(c, "请直接按下新的组合键，或按").
+					ui.Text(c, "Press a new shortcut combination, or press").
 						Font(theme.UIFamily()).
 						FontSize(design.TextXS).
 						TextColor(design.ColorMutedForeground()).
 						SingleLine()
 					design.Kbd(c, "Esc")
-					ui.Text(c, "取消").
+					ui.Text(c, "to cancel").
 						Font(theme.UIFamily()).
 						FontSize(design.TextXS).
 						TextColor(design.ColorMutedForeground()).
@@ -902,16 +757,16 @@ func (a *App) renderOnboardingHotkeyCard(
 
 	labelText := formatOnboardingAccelerator(curAcc)
 	if recording {
-		labelText = "按下热键..."
+		labelText = "Press shortcut…"
 	}
 
 	renderOnboardingGlassCard(
 		c,
 		"onboarding-card-hotkey",
 		"keyboard",
-		"随手记",
+		"Quick Note",
 		nil,
-		"在任何应用里按下，打开一个小窗口记下想法",
+		"Press from any app to capture a quick thought in a floating window",
 		func() {
 			hkEl := design.OutlineButton("onboarding-qn-hotkey-btn").
 				Size(design.ButtonSm).
@@ -920,7 +775,6 @@ func (a *App) renderOnboardingHotkeyCard(
 				PaddingX(12).
 				OnClick(func() {
 					onboardingStateMu.Lock()
-					st.langMenuOpen = false
 					st.hotkeyRecording = !st.hotkeyRecording
 					st.hotkeyNeedFocus = st.hotkeyRecording
 					st.hotkeyErr = ""
@@ -972,14 +826,14 @@ func (a *App) renderOnboardingHotkeyCard(
 				}
 				if ev.Mods == 0 {
 					onboardingStateMu.Lock()
-					st.hotkeyErr = "请包含至少一个修饰键（如 ⌥ / ⌘ / ⌃）"
+					st.hotkeyErr = "Include at least one modifier key (⌥, ⌘, or ⌃)"
 					onboardingStateMu.Unlock()
 					return true
 				}
 				acc := formatUIModsAndKeyAccelerator(ev.Mods, keyTok)
 				if slices.Contains(onboardingHotkeyConflicts, acc) && acc != config.DefaultQuickNoteHotkey {
 					onboardingStateMu.Lock()
-					st.hotkeyErr = fmt.Sprintf("热键 %s 与应用内快捷键冲突，请换一个组合键", formatOnboardingAccelerator(acc))
+					st.hotkeyErr = fmt.Sprintf("Shortcut %s conflicts with an in-app shortcut", formatOnboardingAccelerator(acc))
 					onboardingStateMu.Unlock()
 					return true
 				}
@@ -1091,13 +945,13 @@ func (a *App) renderOnboardingStep2(
 		AlignItems(ui.Center).
 		Gap(26).
 		Children(func() {
-			// Centered hero: bold white "带上已有的笔记" (30pt) + reassuring copy-import subtitle (13.5pt).
+			// Centered hero: bold white "Bring your existing notes" (30pt) + reassuring copy-import subtitle (13.5pt).
 			ui.Column(c).Key("onboarding-hero-2").
 				AlignItems(ui.Center).
 				MaxWidth(onboardingCardWidth).
 				Gap(10).
 				Children(func() {
-					ui.Text(c, "带上已有的笔记").
+					ui.Text(c, "Bring your existing notes").
 						Key("onboarding-step2-title").
 						Font(theme.UIFamily()).
 						FontSize(30).
@@ -1107,7 +961,7 @@ func (a *App) renderOnboardingStep2(
 						TextShadow(0, 2, 10, theme.RGBF(10, 24, 44, 0.58)).
 						TextAlign(ui.Center)
 
-					ui.Text(c, "导入的是副本，原来的文件不会被改动。也可以跳过，以后从菜单导入。").
+					ui.Text(c, "Imports a copy without modifying your original files. You can also skip and import later.").
 						Key("onboarding-step2-subtitle").
 						Font(theme.UIFamily()).
 						FontSize(13.5).
@@ -1124,17 +978,17 @@ func (a *App) renderOnboardingStep2(
 				var footerFn func()
 
 				if importRes != nil {
-					countLabel := fmt.Sprintf("已导入 %d 篇", importRes.NotesCreated)
+					countLabel := fmt.Sprintf("%d imported", importRes.NotesCreated)
 					badgeFn = func() {
 						design.ColoredBadge(countLabel, theme.RGBF(52, 199, 89, 0.22), theme.Hex(0x86efac)).
 							ID("onboarding-import-count-badge").
 							Render(c)
 					}
 
-					summary := fmt.Sprintf("已导入 %d 篇笔记、%d 个目录、%d 张图片",
+					summary := fmt.Sprintf("Imported %d notes, %d folders, %d images",
 						importRes.NotesCreated, importRes.FoldersCreated, importRes.BlobsCreated)
 					if importRes.LinksResolved > 0 {
-						summary += fmt.Sprintf("，解析 %d 条双链", importRes.LinksResolved)
+						summary += fmt.Sprintf(", %d links resolved", importRes.LinksResolved)
 					}
 					srcName := importRes.SourceName
 					footerFn = func() {
@@ -1162,7 +1016,7 @@ func (a *App) renderOnboardingStep2(
 										FontWeight(500).
 										TextColor(design.ColorForeground())
 									if srcName != "" {
-										ui.Text(c, "来源："+srcName+"（原文件未作任何改动）").
+										ui.Text(c, "Source: "+srcName+" (original files untouched)").
 											Font(theme.UIFamily()).
 											FontSize(11).
 											TextColor(design.ColorMutedForeground()).
@@ -1193,18 +1047,18 @@ func (a *App) renderOnboardingStep2(
 					}
 				}
 
-				btnLabel := "选择..."
+				btnLabel := "Import folder…"
 				if importing {
-					btnLabel = "导入中..."
+					btnLabel = "Importing…"
 				}
 
 				renderOnboardingGlassCard(
 					c,
 					"onboarding-card-import",
 					"folder-input",
-					"导入文件夹",
+					"Markdown folder",
 					badgeFn,
-					"Obsidian、Typora 或任何放着 Markdown 的文件夹",
+					"Obsidian, Typora, or any folder of Markdown files",
 					func() {
 						design.OutlineButton("onboarding-import-choose").
 							Size(design.ButtonSm).
@@ -1232,7 +1086,7 @@ func (a *App) triggerOnboardingImport(st *onboardingUIState) {
 			onboardingStateMu.Lock()
 			st.importErr = err.Error()
 			onboardingStateMu.Unlock()
-			a.ToastError("选择导入目录失败", err.Error())
+			a.ToastError("Failed to select import folder", err.Error())
 			return
 		}
 		if strings.TrimSpace(chosen) != "" {
@@ -1254,13 +1108,13 @@ func (a *App) triggerOnboardingImport(st *onboardingUIState) {
 				}
 			}()
 			paths, err = mygo.Dialog.Open(mygo.OpenDialogOptions{
-				Title:     "选择 Markdown / Obsidian 文件夹",
+				Title:     "Choose Markdown or Obsidian Folder",
 				Directory: true,
 				Multiple:  false,
 			})
 		}()
 		if panicHit || err != nil {
-			a.ToastInfo("无法打开系统目录选择器", "跳过后可随时从设置 → 文档库导入 .md / .zip")
+			a.ToastInfo("Could not open folder picker", "You can import .md or .zip files later from the workspace menu.")
 			return
 		}
 		if len(paths) == 0 || strings.TrimSpace(paths[0]) == "" {
@@ -1296,7 +1150,7 @@ func (a *App) importOnboardingSourcePath(st *onboardingUIState, rawPath string) 
 
 		info, err := os.Stat(cleaned)
 		if err != nil {
-			a.setOnboardingImportError(st, "无法读取所选路径："+err.Error())
+			a.setOnboardingImportError(st, "Could not read selected path: "+err.Error())
 			return
 		}
 
@@ -1304,12 +1158,12 @@ func (a *App) importOnboardingSourcePath(st *onboardingUIState, rawPath string) 
 		if info.IsDir() {
 			zipBytes, mdCount, zipErr := packDirectoryMarkdownToZipCopy(cleaned)
 			if zipErr != nil {
-				a.setOnboardingImportError(st, "扫描文件夹失败："+zipErr.Error())
+				a.setOnboardingImportError(st, "Failed to scan folder: "+zipErr.Error())
 				return
 			}
 			if mdCount == 0 {
-				a.setOnboardingImportError(st, "该目录中没有找到可导入的 Markdown (.md) 文件")
-				a.ToastInfo("未找到可导入的 Markdown 文件", filepath.Base(cleaned))
+				a.setOnboardingImportError(st, "No Markdown (.md) files found in the selected folder")
+				a.ToastInfo("No Markdown files found", filepath.Base(cleaned))
 				return
 			}
 			res, err = ops.ImportZipBytes(context.Background(), a.st.BlobService(), zipBytes, "")
@@ -1317,7 +1171,7 @@ func (a *App) importOnboardingSourcePath(st *onboardingUIState, rawPath string) 
 			ext := strings.ToLower(filepath.Ext(cleaned))
 			data, readErr := os.ReadFile(cleaned)
 			if readErr != nil {
-				a.setOnboardingImportError(st, "读取文件失败："+readErr.Error())
+				a.setOnboardingImportError(st, "Failed to read file: "+readErr.Error())
 				return
 			}
 			switch ext {
@@ -1331,14 +1185,14 @@ func (a *App) importOnboardingSourcePath(st *onboardingUIState, rawPath string) 
 					}},
 				})
 			default:
-				a.setOnboardingImportError(st, "仅支持导入 Markdown 文件夹、.md 文件或 .zip 归档")
+				a.setOnboardingImportError(st, "Only Markdown folders, .md files, and .zip archives are supported")
 				return
 			}
 		}
 
 		if err != nil {
-			a.setOnboardingImportError(st, "导入失败："+err.Error())
-			a.ToastError("导入失败", err.Error())
+			a.setOnboardingImportError(st, "Import failed: "+err.Error())
+			a.ToastError("Import failed", err.Error())
 			return
 		}
 
@@ -1359,9 +1213,9 @@ func (a *App) importOnboardingSourcePath(st *onboardingUIState, rawPath string) 
 		st.importErr = ""
 		onboardingStateMu.Unlock()
 
-		desc := fmt.Sprintf("已导入 %d 篇笔记、%d 个目录、%d 张图片",
+		desc := fmt.Sprintf("Imported %d notes, %d folders, %d images",
 			summary.NotesCreated, summary.FoldersCreated, summary.BlobsCreated)
-		a.ToastSuccess("导入完成", desc)
+		a.ToastSuccess("Import complete", desc)
 	}()
 }
 

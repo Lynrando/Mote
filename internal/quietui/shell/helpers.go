@@ -138,14 +138,28 @@ func noteDisplayTitle(title, excerpt string) string {
 			}
 		}
 	}
-	return "无标题"
+	return "Untitled"
 }
 
 func whiteboardDisplayTitle(title string) string {
 	if t := strings.TrimSpace(title); t != "" {
 		return t
 	}
-	return "未命名白板"
+	return "Untitled"
+}
+
+func formatItemCount(n int) string {
+	if n == 1 {
+		return "1 item"
+	}
+	return fmt.Sprintf("%d items", n)
+}
+
+func formatElementCount(n int) string {
+	if n == 1 {
+		return "1 element"
+	}
+	return fmt.Sprintf("%d elements", n)
 }
 
 func formatRelativeTime(ms int64) string {
@@ -159,15 +173,17 @@ func formatRelativeTime(ms int64) string {
 	}
 	switch {
 	case diff < time.Minute:
-		return "刚刚"
+		return "Just now"
 	case diff < time.Hour:
-		return fmt.Sprintf("%d 分钟前", int(diff.Minutes()))
+		return fmt.Sprintf("%dm ago", int(diff.Minutes()))
 	case diff < 24*time.Hour:
-		return fmt.Sprintf("%d 小时前", int(diff.Hours()))
+		return fmt.Sprintf("%dh ago", int(diff.Hours()))
+	case diff < 48*time.Hour:
+		return "Yesterday"
 	case diff < 7*24*time.Hour:
-		return fmt.Sprintf("%d 天前", int(diff.Hours()/24))
+		return fmt.Sprintf("%dd ago", int(diff.Hours()/24))
 	default:
-		return t.Format("2006/01/02")
+		return t.Format("2006-01-02")
 	}
 }
 
@@ -201,7 +217,7 @@ func formatDayKey(ms int64) string {
 
 func formatDayLabel(ms int64, now time.Time) string {
 	if ms <= 0 {
-		return "未知日期"
+		return "Unknown date"
 	}
 	t := time.UnixMilli(ms)
 	today := now.Format("2006-01-02")
@@ -209,9 +225,9 @@ func formatDayLabel(ms int64, now time.Time) string {
 	key := t.Format("2006-01-02")
 	switch key {
 	case today:
-		return "今天"
+		return "Today"
 	case yesterday:
-		return "昨天"
+		return "Yesterday"
 	default:
 		return key
 	}

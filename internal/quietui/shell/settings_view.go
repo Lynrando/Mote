@@ -85,14 +85,14 @@ func (a *App) renderSettingsView(c *ui.Context) {
 					MaxWidth(settingsContentMaxW).
 					Gap(24).
 					Children(func() {
-						// Header row: "设置" (24pt bold) on left + 3 clean pill tabs on right
+						// Header row: "Settings" (24pt bold) on left + 3 clean pill tabs on right
 						ui.Row(c).Key("settings-header").
 							FillWidth().
 							AlignItems(ui.Center).
 							Justify(ui.SpaceBetween).
 							Gap(16).
 							Children(func() {
-								ui.Text(c, "设置").
+								ui.Text(c, "Settings").
 									SingleLine().
 									Font(theme.UIFamily()).
 									FontSize(24).
@@ -105,9 +105,9 @@ func (a *App) renderSettingsView(c *ui.Context) {
 									label string
 								}
 								tabs := []tabSpec{
-									{key: settingsSecAppear, label: "外观"},
-									{key: settingsSecShortcuts, label: "快捷键"},
-									{key: settingsSecTrash, label: "回收站"},
+									{key: settingsSecAppear, label: "Appearance"},
+									{key: settingsSecShortcuts, label: "Shortcuts"},
+									{key: settingsSecTrash, label: "Trash"},
 								}
 								ui.Row(c).Key("settings-tabs").Gap(4).AlignItems(ui.Center).Children(func() {
 									for _, tab := range tabs {
@@ -249,7 +249,7 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs) {
 	}
 
 	renderSettingsCardShell(c, "settings-card-appearance", func() {
-		// Row 1: Surface Material (Apple Glass | Crafted Minimal)
+		// Row 1: Surface style (Apple Glass | Crafted Minimal)
 		ui.Row(c).Key("settings-row-surface").
 			FillWidth().
 			Padding(16, 18).
@@ -257,7 +257,7 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs) {
 			Justify(ui.SpaceBetween).
 			Gap(16).
 			Children(func() {
-				ui.Text(c, "表面材质").
+				ui.Text(c, "Surface style").
 					SingleLine().
 					Font(theme.UIFamily()).
 					FontSize(13.5).
@@ -287,7 +287,9 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs) {
 
 		design.Separator(c)
 
-		// Row 2: Theme (浅色 | 深色)
+		// Row 2: Theme (Light | Dark | System)
+		sysMode := contracts.ParseThemeMode("system")
+		curMode := contracts.ParseThemeMode(string(prefs.ThemeMode))
 		ui.Row(c).Key("settings-row-theme").
 			FillWidth().
 			Padding(16, 18).
@@ -295,7 +297,7 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs) {
 			Justify(ui.SpaceBetween).
 			Gap(16).
 			Children(func() {
-				ui.Text(c, "主题").
+				ui.Text(c, "Theme").
 					SingleLine().
 					Font(theme.UIFamily()).
 					FontSize(13.5).
@@ -310,20 +312,70 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs) {
 				}{
 					{
 						key:   "settings-theme-light",
-						label: "浅色",
-						on:    !isDark,
+						label: "Light",
+						on:    curMode == contracts.ThemeLight || (curMode != contracts.ThemeDark && curMode != sysMode && !isDark),
 						click: func() { a.SetThemeMode(contracts.ThemeLight) },
 					},
 					{
 						key:   "settings-theme-dark",
-						label: "深色",
-						on:    isDark,
+						label: "Dark",
+						on:    curMode == contracts.ThemeDark || (curMode != contracts.ThemeLight && curMode != sysMode && isDark),
 						click: func() { a.SetThemeMode(contracts.ThemeDark) },
+					},
+					{
+						key:   "settings-theme-system",
+						label: "System",
+						on:    curMode == sysMode,
+						click: func() { a.SetThemeMode(sysMode) },
+					},
+				})
+			})
+
+		design.Separator(c)
+
+		// Row 3: Page width (Standard | Wide | Full)
+		curWidth := state.NormalizePageWidth(prefs.PageWidth)
+		ui.Row(c).Key("settings-row-width").
+			FillWidth().
+			Padding(16, 18).
+			AlignItems(ui.Center).
+			Justify(ui.SpaceBetween).
+			Gap(16).
+			Children(func() {
+				ui.Text(c, "Page width").
+					SingleLine().
+					Font(theme.UIFamily()).
+					FontSize(13.5).
+					FontWeight(500).
+					TextColor(design.ColorForeground())
+
+				renderToggleSeg("settings-width-seg", []struct {
+					key   string
+					label string
+					on    bool
+					click func()
+				}{
+					{
+						key:   "settings-width-standard",
+						label: "Standard",
+						on:    curWidth == state.PageWidthStandard,
+						click: func() { a.SetPageWidth(state.PageWidthStandard) },
+					},
+					{
+						key:   "settings-width-wide",
+						label: "Wide",
+						on:    curWidth == state.PageWidthWide,
+						click: func() { a.SetPageWidth(state.PageWidthWide) },
+					},
+					{
+						key:   "settings-width-full",
+						label: "Full",
+						on:    curWidth == state.PageWidthFull,
+						click: func() { a.SetPageWidth(state.PageWidthFull) },
 					},
 				})
 			})
 	})
-	_ = prefs
 }
 
 func (a *App) renderSettingsShortcutsCard(c *ui.Context) {
@@ -331,14 +383,22 @@ func (a *App) renderSettingsShortcutsCard(c *ui.Context) {
 		label string
 		kbd   string
 	}{
-		{"命令搜索", "⌘ K"},
-		{"页内查找", "⌘ F"},
-		{"切换侧边栏", "⌘ \\"},
-		{"快捷新建", "⌥ Space"},
-		{"删除选中块", "Delete / ⌫"},
+		{"Global Quick Note", "⌥ Space"},
+		{"Command Search", "⌘ K"},
+		{"Find in Page", "⌘ F"},
+		{"Toggle Sidebar", "⌘ \\"},
+		{"Delete Selected Block", "Delete / ⌫"},
 	}
 
 	renderSettingsCardShell(c, "settings-card-shortcuts", func() {
+		ui.Row(c).FillWidth().Padding(12, 18, 4, 18).Children(func() {
+			ui.Text(c, "Navigation & Editing").
+				SingleLine().
+				Font(theme.UIFamily()).
+				FontSize(design.TextXS).
+				FontWeight(600).
+				TextColor(design.ColorMutedForeground())
+		})
 		for i, item := range items {
 			if i > 0 {
 				design.Separator(c)
@@ -385,7 +445,7 @@ func (a *App) renderSettingsTrashCard(
 				Padding(32, 18).
 				Center().
 				Children(func() {
-					ui.Text(c, "回收站为空").
+					ui.Text(c, "Trash is empty").
 						SingleLine().
 						Font(theme.UIFamily()).
 						FontSize(design.TextXS).
@@ -401,9 +461,9 @@ func (a *App) renderSettingsTrashCard(
 				design.Separator(c)
 			}
 			idx++
-			kindLabel := "笔记"
+			kindLabel := "Note"
 			if doc.Kind == state.DocKindWhiteboard {
-				kindLabel = "白板"
+				kindLabel = "Canvas"
 			}
 			ui.Row(c).Key("settings-trash-doc-"+string(doc.Kind)+"-"+doc.ID).
 				FillWidth().
@@ -421,7 +481,7 @@ func (a *App) renderSettingsTrashCard(
 							TextColor(design.ColorForeground())
 						sub := kindLabel
 						if doc.UpdatedAt > 0 {
-							sub = fmt.Sprintf("%s · 删除于 %s", kindLabel, formatRelativeTime(doc.UpdatedAt))
+							sub = fmt.Sprintf("%s · Deleted %s", kindLabel, formatRelativeTime(doc.UpdatedAt))
 						}
 						ui.Text(c, sub).
 							SingleLine().
@@ -431,7 +491,7 @@ func (a *App) renderSettingsTrashCard(
 					})
 					design.GhostButton("trash-restore-doc-"+doc.ID).
 						Size(design.ButtonXs).
-						Label("恢复").
+						Label("Restore").
 						OnClick(func() {
 							if doc.Kind == state.DocKindWhiteboard {
 								a.RestoreWhiteboard(doc.ID)
@@ -463,7 +523,7 @@ func (a *App) renderSettingsTrashCard(
 							FontSize(13).
 							FontWeight(500).
 							TextColor(design.ColorForeground())
-						ui.Text(c, "文件夹").
+						ui.Text(c, "Folder").
 							SingleLine().
 							Font(theme.UIFamily()).
 							FontSize(11).
@@ -471,7 +531,7 @@ func (a *App) renderSettingsTrashCard(
 					})
 					design.GhostButton("trash-restore-folder-"+fld.ID).
 						Size(design.ButtonXs).
-						Label("恢复").
+						Label("Restore").
 						OnClick(func() {
 							a.RestoreFolder(fld.ID)
 						}).
@@ -483,7 +543,7 @@ func (a *App) renderSettingsTrashCard(
 		ui.Row(c).FillWidth().Padding(10, 18).Justify(ui.End).Children(func() {
 			design.DestructiveButton("settings-empty-trash-btn").
 				Size(design.ButtonXs).
-				Label("清空回收站").
+				Label("Empty Trash").
 				OnClick(func() {
 					st.confirmEmptyTrash = true
 				}).
@@ -521,26 +581,26 @@ func (a *App) renderSettingsEmptyTrashDialog(
 			_, _ = ops.DeleteFolder(ctx, fld.ID, true)
 		}
 		_ = a.st.Refresh(ctx)
-		a.ToastSuccess("已清空回收站")
+		a.ToastSuccess("Trash emptied")
 	}
 
 	ui.Overlay(c, func() {
 		design.Scrim(c, "settings-empty-trash-scrim", closeDlg, func(c *ui.Context) {
 			design.NewAlertDialog("settings-empty-trash-dlg").
-				Title("清空回收站？").
-				Description(fmt.Sprintf("将永久删除回收站中的 %d 个项目，此操作无法撤销。", totalTrash)).
+				Title("Empty Trash?").
+				Description(fmt.Sprintf("Permanently delete %s in Trash? This action cannot be undone.", formatItemCount(totalTrash))).
 				OnEscape(closeDlg).
 				OnEnter(confirm).
 				Footer(func(c *ui.Context) {
 					ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
 						design.OutlineButton("settings-empty-cancel").
 							Size(design.ButtonSm).
-							Label("取消").
+							Label("Cancel").
 							OnClick(closeDlg).
 							Render(c)
 						design.DestructiveButton("settings-empty-confirm").
 							Size(design.ButtonSm).
-							Label("永久清空").
+							Label("Delete permanently").
 							OnClick(confirm).
 							Render(c)
 					})

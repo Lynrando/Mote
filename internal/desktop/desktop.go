@@ -356,19 +356,19 @@ func RenderDefaultMainView(c *ui.Context, app *state.AppState) {
 					FontWeight(600).
 					TextColor(theme.SidebarTextOn())
 			})
-			ui.Text(c, fmt.Sprintf("笔记  %d", len(snap.Notes))).
+			ui.Text(c, fmt.Sprintf("Notes  %d", len(snap.Notes))).
 				Font(theme.UIFamily()).
 				FontSize(theme.UIFont()).
 				TextColor(theme.TextCaption())
-			ui.Text(c, fmt.Sprintf("文件夹  %d", len(snap.Folders))).
+			ui.Text(c, fmt.Sprintf("Folders  %d", len(snap.Folders))).
 				Font(theme.UIFamily()).
 				FontSize(theme.UIFont()).
 				TextColor(theme.TextCaption())
-			ui.Text(c, fmt.Sprintf("白板  %d", len(snap.Whiteboards))).
+			ui.Text(c, fmt.Sprintf("Canvases  %d", len(snap.Whiteboards))).
 				Font(theme.UIFamily()).
 				FontSize(theme.UIFont()).
 				TextColor(theme.TextCaption())
-			ui.Text(c, fmt.Sprintf("模板  %d", len(snap.Templates))).
+			ui.Text(c, fmt.Sprintf("Templates  %d", len(snap.Templates))).
 				Font(theme.UIFamily()).
 				FontSize(theme.UIFont()).
 				TextColor(theme.TextCaption())
@@ -430,7 +430,7 @@ func RenderDefaultQuickNoteView(c *ui.Context, app *state.AppState, closeWin fun
 					FontWeight(500).
 					TextColor(theme.Text())
 				ui.Spacer(c)
-				if closeWin != nil && ui.Button(c, "关闭").Clicked() {
+				if closeWin != nil && ui.Button(c, "Close").Clicked() {
 					closeWin()
 				}
 			})
@@ -440,7 +440,7 @@ func RenderDefaultQuickNoteView(c *ui.Context, app *state.AppState, closeWin fun
 			Padding(20).
 			Gap(8).
 			Children(func() {
-				ui.Text(c, "快速记录（原生 GPU 窗口）").
+				ui.Text(c, "Quick Note (Native GPU Window)").
 					Font(theme.UIFamily()).
 					FontSize(15).
 					TextColor(theme.TextCaption())
@@ -655,7 +655,7 @@ func Run(opts Options) error {
 		trayMenu := mygo.NewMenu([]*mygo.MenuItem{
 			{
 				ID:    "open-main",
-				Label: "打开 Mote",
+				Label: "Open Mote",
 				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 					openMainWindow()
 				},
@@ -670,7 +670,7 @@ func Run(opts Options) error {
 			mygo.Separator(),
 			{
 				ID:    "quit",
-				Label: "退出",
+				Label: "Quit",
 				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 					requestQuit()
 				},
