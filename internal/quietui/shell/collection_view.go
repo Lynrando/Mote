@@ -88,13 +88,19 @@ type collectionViewState struct {
 	createContent  bool
 	createFocus    bool
 
-	// Add View popover (#15 hook)
-	addViewOpen bool
-	addViewRect ui.Rect
+	// Add View popover (#15)
+	addViewOpen        bool
+	addViewRect        ui.Rect
+	addViewTargetDB    string
+	addViewTargetBlock string
 
-	// Board groupBy override per view (#15 hook)
-	groupByMenuOpen bool
-	groupByMenuRect ui.Rect
+	// Board groupBy override per view (#15)
+	groupByMenuOpen   bool
+	groupByMenuRect   ui.Rect
+	groupByTargetView string
+
+	// Per-embed independent active view ID (blockID -> viewID)
+	embedActiveViews map[string]string
 }
 
 var (
@@ -108,12 +114,16 @@ func (a *App) colState() *collectionViewState {
 	st, ok := colStates[a]
 	if !ok {
 		st = &collectionViewState{
-			selectedRows:   make(map[string]bool),
-			hiddenPropIDs:  make(map[string]bool),
-			createTemplate: "tasks",
-			createContent:  true,
+			selectedRows:     make(map[string]bool),
+			hiddenPropIDs:    make(map[string]bool),
+			embedActiveViews: make(map[string]string),
+			createTemplate:   "tasks",
+			createContent:    true,
 		}
 		colStates[a] = st
+	}
+	if st.embedActiveViews == nil {
+		st.embedActiveViews = make(map[string]string)
 	}
 	return st
 }
@@ -783,6 +793,8 @@ func (a *App) renderCollectionView(
 	// Floating Popovers & Modals for Collection
 	a.renderCollectionPropsPopover(c, db, sysProps, props)
 	a.renderCollectionFilterPopover(c, props)
+	a.renderAddViewPopover(c, db)
+	a.renderBoardGroupByPopover(c, db, views, props)
 	a.renderPropertyEditorDialog(c, db)
 	a.renderSelectCellPopover(c, db, props, valMap)
 	a.renderBatchEditPropertyPopover(c, db, props)
@@ -825,33 +837,62 @@ func (a *App) renderCollectionHeaderAndToolbar(
 			BorderColor(design.ColorBorder()).
 			Padding(0, 0, 6, 0).
 			Children(func() {
-				// View tabs
+				// View tabs + hover "×" remove (when > 1 view) + "+" dynamic Add View button
 				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 					if len(views) == 0 {
 						views = []model.View{activeView}
 					}
+					canRemove := len(views) > 1
 					for _, v := range views {
 						vw := v
 						active := vw.ID == activeView.ID
-						icon := "table"
-						switch vw.ViewType {
-						case "board":
-							icon = "layout-dashboard"
-						case "gallery":
-							icon = "layout-grid"
-						}
-						btn := design.GhostButton("col-vtab-" + vw.ID).
-							Size(design.ButtonXs).
-							Icon(icon).
-							Label(vw.Name).
-							Selected(active).
-							OnClick(func() {
-								cs.activeViewID = vw.ID
-								a.st.Invalidate()
-							}).
-							Render(c)
-						_ = btn
+						icon := viewTypeIcon(vw.ViewType)
+						tabWrap := ui.Row(c).Key("col-vtab-wrap-" + vw.ID).AlignItems(ui.Center).Gap(1).Radius(design.SurfaceRadiusControl())
+						tabHovered := tabWrap.Hovered()
+						tabWrap.Children(func() {
+							design.GhostButton("col-vtab-" + vw.ID).
+								Size(design.ButtonXs).
+								Icon(icon).
+								Label(vw.Name).
+								Selected(active).
+								OnClick(func() {
+									cs.activeViewID = vw.ID
+									a.st.Invalidate()
+								}).
+								Render(c)
+							if canRemove && (tabHovered || active) {
+								design.GhostButton("col-rm-view-" + vw.ID).
+									Size(design.ButtonXs).
+									Width(18).Height(18).PaddingX(0).
+									Icon("x").
+									Tooltip("移除视图").
+									OnClick(func() {
+										a.deleteCollectionView(vw.ID)
+									}).
+									Render(c).
+									Label("移除视图-" + vw.Name)
+							}
+						})
 					}
+
+					var addViewBtn ui.Element
+					addViewBtn = design.GhostButton("col-add-view-btn").
+						Size(design.ButtonXs).
+						Icon("plus").
+						Tooltip("添加视图").
+						Selected(cs.addViewOpen && cs.addViewTargetBlock == "").
+						OnClick(func() {
+							was := cs.addViewOpen && cs.addViewTargetBlock == ""
+							a.closeCollectionPopovers()
+							if !was {
+								cs.addViewOpen = true
+								cs.addViewTargetDB = db.ID
+								cs.addViewTargetBlock = ""
+								cs.addViewRect = addViewBtn.Bounds()
+							}
+						}).
+						Render(c).
+						Label("添加视图")
 				})
 
 				// Right toolbar: Filter icon, Properties icon, and SINGLE canonical "+ 新建" button
@@ -1097,8 +1138,19 @@ func (a *App) renderCollectionTable(
 
 		// Data Rows
 		if len(rows) == 0 {
-			ui.Row(c).FillWidth().Padding(24, 16).Justify(ui.Center).Children(func() {
+			ui.Column(c).FillWidth().Padding(24, 16).Center().Gap(8).Children(func() {
 				design.MutedLabel(c, "当前筛选条件下没有匹配的记录。")
+				if cs.filterPropID != "" {
+					design.OutlineButton("col-table-clear-flt").
+						Size(design.ButtonXs).
+						Label("清除筛选").
+						OnClick(func() {
+							cs.filterPropID = ""
+							cs.filterValue = ""
+							a.st.Invalidate()
+						}).
+						Render(c)
+				}
 			})
 			return
 		}
@@ -1387,7 +1439,172 @@ func renderSemanticPill(c *ui.Context, label, colorName string) {
 		})
 }
 
-// --- Placeholder dispatchers extended cleanly in #15 ---
+// --- Dynamic Multi-Views: Board View (Any Select GroupBy), Gallery View & Document Embeds (#15) ---
+
+func viewTypeIcon(vt string) string {
+	switch vt {
+	case "board":
+		return "layout-dashboard"
+	case "gallery":
+		return "layout-grid"
+	default:
+		return "table"
+	}
+}
+
+func parseViewGroupByPropID(view model.View) string {
+	raw := strings.TrimSpace(view.FilterJSON)
+	if raw == "" || raw == "{}" {
+		return ""
+	}
+	var cfg struct {
+		GroupBy string `json:"groupBy"`
+	}
+	if json.Unmarshal([]byte(raw), &cfg) == nil {
+		return strings.TrimSpace(cfg.GroupBy)
+	}
+	return ""
+}
+
+func (a *App) addCollectionView(dbID, viewType, name, embedBlockID string) {
+	ops := a.st.NoteOps()
+	if ops == nil || dbID == "" {
+		return
+	}
+	dbCopy := dbID
+	created, err := ops.CreateView(context.Background(), noteops.CreateViewInput{
+		DatabaseID: &dbCopy,
+		Name:       name,
+		ViewType:   viewType,
+	})
+	if err != nil {
+		a.ToastError("添加视图失败", err.Error())
+		return
+	}
+	cs := a.colState()
+	cs.addViewOpen = false
+	if created != nil {
+		if embedBlockID != "" {
+			cs.embedActiveViews[embedBlockID] = created.ID
+		} else {
+			cs.activeViewID = created.ID
+		}
+	}
+	_ = a.st.Refresh(context.Background())
+}
+
+func (a *App) deleteCollectionView(viewID string) {
+	ops := a.st.NoteOps()
+	if ops == nil || viewID == "" {
+		return
+	}
+	if err := ops.DeleteView(context.Background(), viewID, false); err != nil {
+		a.ToastError("移除视图失败", err.Error())
+		return
+	}
+	cs := a.colState()
+	if cs.activeViewID == viewID {
+		cs.activeViewID = ""
+	}
+	for k, vid := range cs.embedActiveViews {
+		if vid == viewID {
+			delete(cs.embedActiveViews, k)
+		}
+	}
+	_ = a.st.Refresh(context.Background())
+}
+
+func (a *App) setViewGroupByProp(view model.View, propID string) {
+	ops := a.st.NoteOps()
+	if ops == nil || view.ID == "" {
+		return
+	}
+	raw, _ := json.Marshal(map[string]any{"groupBy": propID})
+	cfg := json.RawMessage(raw)
+	if _, err := ops.UpdateView(context.Background(), view.ID, noteops.UpdateViewInput{
+		FilterJSON: &cfg,
+	}); err != nil {
+		a.ToastError("切换分组属性失败", err.Error())
+		return
+	}
+	a.colState().groupByMenuOpen = false
+	_ = a.st.Refresh(context.Background())
+}
+
+func (a *App) renderAddViewPopover(c *ui.Context, db model.Database) {
+	cs := a.colState()
+	if !cs.addViewOpen || cs.addViewTargetDB != db.ID {
+		return
+	}
+	left, top, fitH, _ := placePopover(c, cs.addViewRect, design.AlignStart, 204, 150, 220)
+	targetBlock := cs.addViewTargetBlock
+	ui.Overlay(c, func() {
+		design.NewPopover("col-add-view-popover").
+			Menu().
+			Width(204).
+			Fit(fitH).
+			OnClickOutside(func() { cs.addViewOpen = false }).
+			Render(c, func(c *ui.Context) {
+				design.MenuLabel(c, "添加视图")
+				design.NewMenuItem("add-v-table").Icon("table").Label("表格视图").OnClick(func() {
+					a.addCollectionView(db.ID, "table", "表格", targetBlock)
+				}).Render(c)
+				design.NewMenuItem("add-v-board").Icon("layout-dashboard").Label("看板视图").OnClick(func() {
+					a.addCollectionView(db.ID, "board", "看板", targetBlock)
+				}).Render(c)
+				design.NewMenuItem("add-v-gallery").Icon("layout-grid").Label("画廊视图").OnClick(func() {
+					a.addCollectionView(db.ID, "gallery", "画廊", targetBlock)
+				}).Render(c)
+			}).
+			Absolute().Left(left).Top(top)
+	})
+}
+
+func (a *App) renderBoardGroupByPopover(c *ui.Context, _ model.Database, views []model.View, props []model.PropertyDefinition) {
+	cs := a.colState()
+	if !cs.groupByMenuOpen {
+		return
+	}
+	var targetView model.View
+	for _, v := range views {
+		if v.ID == cs.groupByTargetView {
+			targetView = v
+			break
+		}
+	}
+	if targetView.ID == "" {
+		cs.groupByMenuOpen = false
+		return
+	}
+	curGroupBy := parseViewGroupByPropID(targetView)
+	left, top, fitH, _ := placePopover(c, cs.groupByMenuRect, design.AlignStart, 212, 180, 280)
+	ui.Overlay(c, func() {
+		design.NewPopover("col-groupby-popover").
+			Menu().
+			Width(212).
+			Fit(fitH).
+			OnClickOutside(func() { cs.groupByMenuOpen = false }).
+			Render(c, func(c *ui.Context) {
+				design.MenuLabel(c, "看板分组属性")
+				for _, p := range props {
+					if p.Type != "select" {
+						continue
+					}
+					prop := p
+					design.NewMenuItem("gb-prop-"+prop.ID).
+						Icon("tag").
+						Label(prop.Name).
+						Checked(curGroupBy == prop.ID).
+						OnClick(func() {
+							a.setViewGroupByProp(targetView, prop.ID)
+						}).
+						Render(c).
+						Label("分组-" + prop.Name)
+				}
+			}).
+			Absolute().Left(left).Top(top)
+	})
+}
 
 func (a *App) renderCollectionBoardPlaceholderOrView(
 	c *ui.Context,
@@ -1399,9 +1616,220 @@ func (a *App) renderCollectionBoardPlaceholderOrView(
 	rows []noteops.NoteSummary,
 	valMap map[string]map[string]model.NotePropertyValue,
 ) {
-	// Default fallback delegates to Table until #15 mounts full Board view.
-	a.renderCollectionTable(c, snap, db, db.ParseSystemProps(), props, visibleProps, rows, valMap)
-	_ = activeView
+	a.renderCollectionBoardView(c, snap, db, activeView, db.ParseSystemProps(), props, visibleProps, rows, valMap, false)
+}
+
+func (a *App) renderCollectionBoardView(
+	c *ui.Context,
+	_ state.WorkspaceSnapshot,
+	db model.Database,
+	activeView model.View,
+	sysProps model.CollectionSystemProps,
+	allProps []model.PropertyDefinition,
+	visibleProps []model.PropertyDefinition,
+	rows []noteops.NoteSummary,
+	valMap map[string]map[string]model.NotePropertyValue,
+	isEmbedded bool,
+) {
+	cs := a.colState()
+	var selectProps []model.PropertyDefinition
+	for _, p := range allProps {
+		if p.Type == "select" {
+			selectProps = append(selectProps, p)
+		}
+	}
+
+	// Zero Select properties: crisp 1-click guidance prompt to create a Select property!
+	if len(selectProps) == 0 {
+		ui.Column(c).FillWidth().Padding(36, 20).Center().Gap(10).
+			Radius(design.SurfaceRadiusCard()).
+			Background(design.ColorSurfaceSubtle()).
+			Border(1, design.ColorBorder()).
+			Children(func() {
+				design.Icon(c, "layout-dashboard", 24, design.ColorMutedForeground())
+				ui.Text(c, "看板视图需要至少一个单选 (Select) 属性用于分组").
+					Font(theme.UIFamily()).FontSize(design.TextSM).FontWeight(500).TextColor(design.ColorForeground())
+				design.MutedLabel(c, "添加一个如「状态」或「分类」的单选属性即可自动按列展示。")
+				design.PrimaryButton("board-add-select-prop").
+					Size(design.ButtonSm).
+					Icon("plus").
+					Label("添加单选属性").
+					OnClick(func() {
+						a.openNewPropertyDialog(db.ID)
+						cs.propEditorType = "select"
+					}).
+					Render(c)
+			})
+		return
+	}
+
+	// Pick active grouping Select property (persisted in activeView.FilterJSON, fallback first Select prop).
+	groupProp := selectProps[0]
+	if wantID := parseViewGroupByPropID(activeView); wantID != "" {
+		for _, sp := range selectProps {
+			if sp.ID == wantID {
+				groupProp = sp
+				break
+			}
+		}
+	}
+
+	opts := parsePropertyOptionsOrdered(groupProp.ConfigJSON)
+
+	ui.Column(c).Key("col-board-"+activeView.ID).FillWidth().Gap(10).Children(func() {
+		// Group by switcher bar when > 1 Select properties exist!
+		if len(selectProps) > 1 {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+				var gbBtn ui.Element
+				gbBtn = design.OutlineButton("board-groupby-"+activeView.ID).
+					Size(design.ButtonXs).
+					Icon("tag").
+					Label("按「" + groupProp.Name + "」分组").
+					IconEnd("chevron-down").
+					OnClick(func() {
+						was := cs.groupByMenuOpen && cs.groupByTargetView == activeView.ID
+						a.closeCollectionPopovers()
+						if !was {
+							cs.groupByMenuOpen = true
+							cs.groupByTargetView = activeView.ID
+							cs.groupByMenuRect = gbBtn.Bounds()
+						}
+					}).
+					Render(c).
+					Label("切换分组属性")
+			})
+		}
+
+		if len(rows) == 0 && cs.filterPropID != "" {
+			ui.Column(c).FillWidth().Padding(28, 16).Center().Gap(8).
+				Radius(design.SurfaceRadiusCard()).Border(1, design.ColorBorder()).
+				Children(func() {
+					design.MutedLabel(c, "当前筛选条件下没有匹配的记录。")
+					design.OutlineButton("board-clear-flt").
+						Size(design.ButtonXs).
+						Label("清除筛选").
+						OnClick(func() {
+							cs.filterPropID = ""
+							cs.filterValue = ""
+							a.st.Invalidate()
+						}).
+						Render(c)
+				})
+			return
+		}
+
+		// Bucket rows by groupProp value.
+		buckets := make(map[string][]noteops.NoteSummary, len(opts)+1)
+		optIDByVal := make(map[string]string, len(opts)*2)
+		for _, o := range opts {
+			optIDByVal[o.ID] = o.ID
+			optIDByVal[o.Label] = o.ID
+		}
+		var ungrouped []noteops.NoteSummary
+		for _, r := range rows {
+			val, _ := decodeCellRawValue("select", valMap[r.ID][groupProp.ID].ValueJSON)
+			if oid, ok := optIDByVal[val]; ok {
+				buckets[oid] = append(buckets[oid], r)
+			} else {
+				ungrouped = append(ungrouped, r)
+			}
+		}
+
+		// Horizontal columns layout
+		colScroll := ui.ScrollHorizontal(c).Key("board-hscroll-" + activeView.ID).FillWidth()
+		colScroll.Children(func() {
+			ui.Row(c).Gap(12).AlignItems(ui.Start).Padding(2, 2, 8, 2).Children(func() {
+				renderColumn := func(colKey, optID, label, colorName string, colRows []noteops.NoteSummary) {
+					colBox := ui.Column(c).Key("board-col-"+colKey).
+						Width(256).
+						Shrink(0).
+						Padding(10).
+						Gap(8).
+						Radius(design.SurfaceRadiusCard()).
+						Background(design.ColorSurfaceSubtle()).
+						Border(1, design.ColorBorder())
+					colHovered := colBox.Hovered()
+					colBox.Children(func() {
+						// Column Header + hover "+" quick-create into this group!
+						ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).Children(func() {
+							ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+								if optID != "" {
+									renderSemanticPill(c, label, colorName)
+								} else {
+									ui.Text(c, label).Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(600).TextColor(design.ColorMutedForeground())
+								}
+								ui.Text(c, strconv.Itoa(len(colRows))).Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorMutedForeground())
+							})
+
+							if colHovered || len(colRows) == 0 {
+								design.GhostButton("board-add-"+colKey).
+									Size(design.ButtonXs).
+									Icon("plus").
+									Tooltip("在此分组新建记录").
+									OnClick(func() {
+										a.createCollectionRecordAndPeek(db.ID, allProps, groupProp.ID, optID)
+									}).
+									Render(c).
+									Label("新建到-" + label)
+							}
+						})
+
+						// Cards in column
+						for _, r := range colRows {
+							row := r
+							cardR := design.InnerRadius(design.SurfaceRadiusCard(), 6)
+							card := ui.ButtonBase(c.Key("board-card-"+row.ID)).
+								Label("卡片-"+noteDisplayTitle(row.Title, row.Excerpt)).
+								FillWidth().
+								Padding(10, 12).
+								Radius(cardR).
+								Column().Gap(6).AlignItems(ui.Start).
+								Background(design.ColorCard()).
+								Border(1, design.ColorBorder()).
+								FocusRing(false).
+								Cursor(ui.CursorPointer).
+								OnClick(func() {
+									if isEmbedded {
+										a.OpenCollection(db.ID)
+									}
+									a.openCollectionSidePeek(row.ID, false)
+								})
+							if card.Hovered() {
+								design.ApplyShadows(card, design.ShadowCardHover())
+							}
+							card.Children(func() {
+								ui.Text(c, noteDisplayTitle(row.Title, row.Excerpt)).
+									Font(theme.UIFamily()).FontSize(design.TextSM).FontWeight(600).
+									TextColor(design.ColorForeground()).SingleLine()
+
+								if sysProps.Content && strings.TrimSpace(row.Excerpt) != "" {
+									ui.Text(c, truncateRunes(row.Excerpt, 72)).
+										Font(theme.UIFamily()).FontSize(11.5).
+										TextColor(design.ColorMutedForeground())
+								}
+
+								// Render visible non-groupBy custom properties
+								a.renderCardPropSummaryChips(c, visibleProps, groupProp.ID, valMap[row.ID])
+
+								if sysProps.Edited {
+									ui.Text(c, formatRelativeTime(row.UpdatedAt)).
+										Font(theme.UIFamily()).FontSize(10.5).
+										TextColor(design.ColorMutedForeground()).SingleLine()
+								}
+							})
+						}
+					})
+				}
+
+				for _, o := range opts {
+					renderColumn(o.ID, o.ID, o.Label, o.Color, buckets[o.ID])
+				}
+				if len(ungrouped) > 0 || len(opts) == 0 {
+					renderColumn("ungrouped", "", "未分组", "slate", ungrouped)
+				}
+			})
+		})
+	})
 }
 
 func (a *App) renderCollectionGalleryPlaceholderOrView(
@@ -1414,7 +1842,328 @@ func (a *App) renderCollectionGalleryPlaceholderOrView(
 	rows []noteops.NoteSummary,
 	valMap map[string]map[string]model.NotePropertyValue,
 ) {
-	a.renderCollectionTable(c, snap, db, sysProps, props, visibleProps, rows, valMap)
+	a.renderCollectionGalleryView(c, snap, db, sysProps, props, visibleProps, rows, valMap, false)
+}
+
+func (a *App) renderCollectionGalleryView(
+	c *ui.Context,
+	_ state.WorkspaceSnapshot,
+	db model.Database,
+	sysProps model.CollectionSystemProps,
+	_ []model.PropertyDefinition,
+	visibleProps []model.PropertyDefinition,
+	rows []noteops.NoteSummary,
+	valMap map[string]map[string]model.NotePropertyValue,
+	isEmbedded bool,
+) {
+	cs := a.colState()
+	if len(rows) == 0 && cs.filterPropID != "" {
+		ui.Column(c).FillWidth().Padding(28, 16).Center().Gap(8).
+			Radius(design.SurfaceRadiusCard()).Border(1, design.ColorBorder()).
+			Children(func() {
+				design.MutedLabel(c, "当前筛选条件下没有匹配的记录。")
+				design.OutlineButton("gallery-clear-flt").
+					Size(design.ButtonXs).
+					Label("清除筛选").
+					OnClick(func() {
+						cs.filterPropID = ""
+						cs.filterValue = ""
+						a.st.Invalidate()
+					}).
+					Render(c)
+			})
+		return
+	}
+
+	cols := 3
+	if cs.peekNoteID != "" || isEmbedded {
+		cols = 2
+	}
+
+	// Find first visible Select property for top tag badge.
+	var firstSelect *model.PropertyDefinition
+	for i := range visibleProps {
+		if visibleProps[i].Type == "select" {
+			firstSelect = &visibleProps[i]
+			break
+		}
+	}
+
+	ui.Column(c).Key("col-gallery-"+db.ID).FillWidth().Gap(12).Children(func() {
+		for start := 0; start < len(rows); start += cols {
+			end := min(len(rows), start+cols)
+			ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Stretch).Children(func() {
+				for i := start; i < end; i++ {
+					row := rows[i]
+					rowVals := valMap[row.ID]
+					card := ui.ButtonBase(c.Key("gal-card-"+row.ID)).
+						Label("画廊卡片-"+noteDisplayTitle(row.Title, row.Excerpt)).
+						Grow(1).Shrink(1).Basis(0).MinWidth(0).
+						Padding(14, 16).
+						Radius(design.SurfaceRadiusCard()).
+						Column().Gap(8).AlignItems(ui.Start).
+						Background(design.ColorCard()).
+						Border(1, design.ColorBorder()).
+						FocusRing(false).
+						Cursor(ui.CursorPointer).
+						OnClick(func() {
+							if isEmbedded {
+								a.OpenCollection(db.ID)
+							}
+							a.openCollectionSidePeek(row.ID, false)
+						})
+					if card.Hovered() {
+						design.ApplyShadows(card, design.ShadowCardHover())
+					}
+					card.Children(func() {
+						// Title + first visible Select pill
+						ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+							ui.Text(c, noteDisplayTitle(row.Title, row.Excerpt)).
+								Font(theme.UIFamily()).FontSize(14).FontWeight(600).
+								TextColor(design.ColorForeground()).SingleLine().Shrink(1)
+							if firstSelect != nil {
+								v, _ := decodeCellRawValue("select", rowVals[firstSelect.ID].ValueJSON)
+								if lbl, col := resolveSelectOptionDisplay(parsePropertyOptionsOrdered(firstSelect.ConfigJSON), v); lbl != "" {
+									renderSemanticPill(c, lbl, col)
+								}
+							}
+						})
+
+						if sysProps.Content && strings.TrimSpace(row.Excerpt) != "" {
+							ui.Text(c, truncateRunes(row.Excerpt, 96)).
+								Font(theme.UIFamily()).FontSize(12).
+								TextColor(design.ColorMutedForeground())
+						}
+
+						excludeID := ""
+						if firstSelect != nil {
+							excludeID = firstSelect.ID
+						}
+						a.renderCardPropSummaryChips(c, visibleProps, excludeID, rowVals)
+
+						if sysProps.Edited {
+							ui.Row(c).FillWidth().Padding(4, 0, 0, 0).AlignItems(ui.Center).Gap(4).Children(func() {
+								design.Icon(c, "clock", 11, design.ColorMutedForeground())
+								ui.Text(c, "编辑于 "+formatRelativeTime(row.UpdatedAt)).
+									Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorMutedForeground()).SingleLine()
+							})
+						}
+					})
+				}
+				// Pad incomplete final row so cards keep uniform column width
+				for pad := end - start; pad < cols; pad++ {
+					ui.Box(c).Grow(1).Shrink(1).Basis(0)
+				}
+			})
+		}
+	})
+}
+
+func (a *App) renderCardPropSummaryChips(
+	c *ui.Context,
+	visibleProps []model.PropertyDefinition,
+	excludePropID string,
+	rowVals map[string]model.NotePropertyValue,
+) {
+	hasAny := false
+	for _, p := range visibleProps {
+		if p.ID == excludePropID {
+			continue
+		}
+		txt, b := decodeCellRawValue(p.Type, rowVals[p.ID].ValueJSON)
+		if (p.Type == "checkbox" && b) || (p.Type != "checkbox" && strings.TrimSpace(txt) != "") {
+			hasAny = true
+			break
+		}
+	}
+	if !hasAny {
+		return
+	}
+	ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
+		for _, p := range visibleProps {
+			if p.ID == excludePropID {
+				continue
+			}
+			txt, b := decodeCellRawValue(p.Type, rowVals[p.ID].ValueJSON)
+			switch p.Type {
+			case "select":
+				if lbl, col := resolveSelectOptionDisplay(parsePropertyOptionsOrdered(p.ConfigJSON), txt); lbl != "" {
+					renderSemanticPill(c, lbl, col)
+				}
+			case "checkbox":
+				if b {
+					ui.Row(c).Padding(2, 6).Radius(4).Background(design.ColorSurfaceSubtle()).Gap(4).AlignItems(ui.Center).Children(func() {
+						design.Icon(c, "check", 11, design.ColorBrandAccent())
+						ui.Text(c, p.Name).Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorForeground()).SingleLine()
+					})
+				}
+			default:
+				if strings.TrimSpace(txt) != "" {
+					ui.Row(c).Padding(2, 6).Radius(4).Background(design.ColorSurfaceSubtle()).Gap(4).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, p.Name+":").Font(theme.UIFamily()).FontSize(10.5).TextColor(design.ColorMutedForeground()).SingleLine()
+						ui.Text(c, truncateRunes(txt, 20)).Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorForeground()).SingleLine()
+					})
+				}
+			}
+		}
+	})
+}
+
+// --- Document Embedded Live Collection View Block (moteCollection) ---
+
+func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string) {
+	snap := a.st.Snapshot()
+	db, found := a.st.FindDatabase(dbID)
+	if !found {
+		ui.Row(c).Key("embed-col-missing-"+blockID).
+			FillWidth().Padding(12, 16).
+			Radius(design.SurfaceRadiusCard()).
+			Background(design.ColorSurfaceSubtle()).
+			Border(1, design.ColorBorder()).
+			AlignItems(ui.Center).Gap(8).
+			Children(func() {
+				design.Icon(c, "database", 15, design.ColorMutedForeground())
+				design.MutedLabel(c, "关联的集合已被删除或不存在")
+			})
+		return
+	}
+
+	cs := a.colState()
+	sysProps := db.ParseSystemProps()
+	props := collectionPropsForDB(snap, db.ID)
+	views := collectionViewsForDB(snap, db.ID)
+	rows := collectionRowsForDB(snap, db.ID)
+	valMap := buildPropValueMap(snap)
+
+	var activeView model.View
+	if len(views) > 0 {
+		wantVID := cs.embedActiveViews[blockID]
+		activeView = views[0]
+		for _, v := range views {
+			if v.ID == wantVID {
+				activeView = v
+				break
+			}
+		}
+		cs.embedActiveViews[blockID] = activeView.ID
+	} else {
+		activeView = model.View{ID: "embed-default-" + blockID, Name: "表格", ViewType: "table"}
+	}
+
+	title := strings.TrimSpace(db.Name)
+	if title == "" {
+		title = "未命名集合"
+	}
+
+	card := ui.Column(c).Key("embed-col-card-"+blockID).
+		FillWidth().
+		Radius(design.SurfaceRadiusCard()).
+		Background(design.ColorCard()).
+		Border(1, design.ColorBorder()).
+		Clip()
+
+	card.Children(func() {
+		// Embedded header: Collection name + independent view tabs + "+" add view + "+ 新建" + "↗" open full Collection
+		ui.Row(c).
+			FillWidth().
+			Padding(8, 12).
+			Gap(8).
+			AlignItems(ui.Center).
+			Justify(ui.SpaceBetween).
+			Background(design.ColorSurfaceSubtle()).
+			BorderWidth(0, 0, 1, 0).
+			BorderColor(design.ColorBorder()).
+			Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(1).MinWidth(0).Children(func() {
+					design.Icon(c, "database", 14, design.ColorBrandAccent())
+					ui.Text(c, title).
+						Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(600).
+						TextColor(design.ColorForeground()).SingleLine()
+
+					ui.Box(c).Height(12).Margin(0, 2).Children(func() { design.VerticalSeparator(c) })
+
+					for _, v := range views {
+						vw := v
+						design.GhostButton("embed-vtab-"+blockID+"-"+vw.ID).
+							Size(design.ButtonXs).
+							Icon(viewTypeIcon(vw.ViewType)).
+							Label(vw.Name).
+							Selected(vw.ID == activeView.ID).
+							OnClick(func() {
+								cs.embedActiveViews[blockID] = vw.ID
+								a.st.Invalidate()
+							}).
+							Render(c).
+							Label("内嵌视图-" + vw.Name)
+					}
+
+					var addVBtn ui.Element
+					addVBtn = design.GhostButton("embed-add-v-"+blockID).
+						Size(design.ButtonXs).
+						Icon("plus").
+						Tooltip("添加视图").
+						OnClick(func() {
+							was := cs.addViewOpen && cs.addViewTargetBlock == blockID
+							a.closeCollectionPopovers()
+							if !was {
+								cs.addViewOpen = true
+								cs.addViewTargetDB = db.ID
+								cs.addViewTargetBlock = blockID
+								cs.addViewRect = addVBtn.Bounds()
+							}
+						}).
+						Render(c).
+						Label("内嵌添加视图")
+				})
+
+				ui.Row(c).AlignItems(ui.Center).Gap(4).Shrink(0).Children(func() {
+					design.GhostButton("embed-new-"+blockID).
+						Size(design.ButtonXs).
+						Icon("plus").
+						Tooltip("新建记录").
+						OnClick(func() {
+							a.OpenCollection(db.ID)
+							a.createCollectionRecordAndPeek(db.ID, props, "", "")
+						}).
+						Render(c).
+						Label("内嵌新建记录")
+
+					design.GhostButton("embed-open-full-"+blockID).
+						Size(design.ButtonXs).
+						Icon("external-link").
+						Tooltip("打开完整集合").
+						OnClick(func() {
+							a.OpenCollection(db.ID)
+						}).
+						Render(c).
+						Label("打开完整集合-" + title)
+				})
+			})
+
+		// Embedded live view body
+		ui.Column(c).FillWidth().Padding(10, 12).Children(func() {
+			if len(rows) == 0 {
+				ui.Row(c).FillWidth().Padding(16, 12).Center().Gap(8).Children(func() {
+					design.MutedLabel(c, "暂无记录")
+				})
+				return
+			}
+			switch activeView.ViewType {
+			case "board":
+				a.renderCollectionBoardView(c, snap, db, activeView, sysProps, props, props, rows, valMap, true)
+			case "gallery":
+				a.renderCollectionGalleryView(c, snap, db, sysProps, props, props, rows, valMap, true)
+			default:
+				a.renderCollectionTable(c, snap, db, sysProps, props, props, rows, valMap)
+			}
+		})
+	})
+
+	// Ensure interactive popovers (add view, select cell, property edit, board groupBy) render inside RouteNote too!
+	a.renderAddViewPopover(c, db)
+	a.renderBoardGroupByPopover(c, db, views, props)
+	a.renderSelectCellPopover(c, db, props, valMap)
+	a.renderPropertyEditorDialog(c, db)
 }
 
 // --- Side-Peek Drawer (Mounts Exact Same editor.BlockEditor as Standalone Documents!) ---

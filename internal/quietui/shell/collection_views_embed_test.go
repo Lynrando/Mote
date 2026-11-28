@@ -1,0 +1,202 @@
+package shell
+
+import (
+	"context"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/Lynrando/Mote/internal/quietui/editor"
+	"github.com/Lynrando/Mote/internal/service/noteops"
+)
+
+func TestCollectionDynamicViewsBoardGroupingGalleryAndFilter(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+
+	ctx := context.Background()
+	col, err := fx.ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{
+		Name:     "迭代看板",
+		Template: "tasks", // Has 2 Select properties: "状态" and "优先级" + "截止日期" + "已完成"
+	})
+	if err != nil {
+		t.Fatalf("CreateDatabase failed: %v", err)
+	}
+	dbID := col.ID
+	r1, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "任务 A", DatabaseID: &dbID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "任务 B", DatabaseID: &dbID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = fx.st.Refresh(ctx)
+
+	// Assign distinct Status & Priority values
+	props := collectionPropsForDB(fx.st.Snapshot(), col.ID)
+	var statusPropID, prioPropID string
+	for _, p := range props {
+		if p.Name == "状态" {
+			statusPropID = p.ID
+		}
+		if p.Name == "优先级" {
+			prioPropID = p.ID
+		}
+	}
+	vDoing := `"opt_doing"`
+	vDone := `"opt_done"`
+	vHigh := `"opt_high"`
+	vLow := `"opt_low"`
+	_, _ = fx.ops.SetNotePropertyValue(ctx, r1.ID, statusPropID, noteops.SetPropertyValueInput{ValueType: "select", ValueJSON: &vDoing})
+	_, _ = fx.ops.SetNotePropertyValue(ctx, r2.ID, statusPropID, noteops.SetPropertyValueInput{ValueType: "select", ValueJSON: &vDone})
+	_, _ = fx.ops.SetNotePropertyValue(ctx, r1.ID, prioPropID, noteops.SetPropertyValueInput{ValueType: "select", ValueJSON: &vHigh})
+	_, _ = fx.ops.SetNotePropertyValue(ctx, r2.ID, prioPropID, noteops.SetPropertyValueInput{ValueType: "select", ValueJSON: &vLow})
+	_ = fx.st.Refresh(ctx)
+
+	fx.app.OpenCollection(col.ID)
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+
+	// 1. Starts with exactly 1 default Table view.
+	if views := collectionViewsForDB(fx.st.Snapshot(), col.ID); len(views) != 1 || views[0].ViewType != "table" {
+		t.Fatalf("expected 1 initial table view, got %+v", views)
+	}
+
+	// 2. Click "+" ("添加视图") -> add a Board view ("看板视图")!
+	if err := tt.Click("添加视图"); err != nil {
+		t.Fatalf("click 添加视图 failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("看板视图"); err != nil {
+		t.Fatalf("click 看板视图 failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+
+	// Board defaults to grouping by first Select property ("状态"), and offers Group by switcher since there are 2 Select props!
+	if !tt.HasText("按「状态」分组") || !tt.HasText("进行中") || !tt.HasText("已完成") {
+		t.Fatalf("expected Board grouped by 状态 with switcher; texts=%v", tt.Texts())
+	}
+
+	// 3. Switch Board groupBy from "状态" -> "优先级"!
+	if err := tt.Click("切换分组属性"); err != nil {
+		t.Fatalf("click 切换分组属性 failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("分组-优先级"); err != nil {
+		t.Fatalf("click 分组-优先级 failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	if !tt.HasText("按「优先级」分组") || !tt.HasText("高") || !tt.HasText("低") {
+		t.Fatalf("expected Board dynamically regrouped by 优先级; texts=%v", tt.Texts())
+	}
+
+	// 4. Add a Gallery view ("画廊视图") and verify cards render cleanly!
+	if err := tt.Click("添加视图"); err != nil {
+		t.Fatalf("click 添加视图 for gallery failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("画廊视图"); err != nil {
+		t.Fatalf("click 画廊视图 failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("任务 A") || !tt.HasText("任务 B") {
+		t.Fatalf("expected Gallery cards for 任务 A & 任务 B; texts=%v", tt.Texts())
+	}
+
+	// 5. Generic 2-step property filter persists across views & clears cleanly!
+	cs := fx.app.colState()
+	cs.filterPropID = statusPropID
+	cs.filterValue = "opt_doing"
+	tt.Frame()
+	if !tt.HasText("状态: 进行中") || !tt.HasText("任务 A") || tt.HasText("任务 B") {
+		t.Fatalf("expected active filter chip '状态: 进行中' showing only 任务 A; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("清除集合筛选"); err != nil {
+		t.Fatalf("click 清除集合筛选 failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("任务 B") {
+		t.Fatalf("expected 任务 B visible after clearing filter")
+	}
+
+	// 6. Remove Gallery view when > 1 views exist -> persists deletion while keeping remaining views!
+	if err := tt.Click("移除视图-画廊"); err != nil {
+		t.Fatalf("click 移除视图-画廊 failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	if views := collectionViewsForDB(fx.st.Snapshot(), col.ID); len(views) != 2 {
+		t.Fatalf("expected 2 views left after deleting Gallery, got %d", len(views))
+	}
+}
+
+func TestCollectionBoardZeroSelectGuidanceAndDocumentEmbeddedCollection(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+
+	ctx := context.Background()
+	// Blank Collection has 0 Select properties -> Board shows 1-click "添加单选属性" prompt!
+	blankCol, err := fx.ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{
+		Name:     "空白台账",
+		Template: "blank",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bID := blankCol.ID
+	_, _ = fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "条目 1", DatabaseID: &bID})
+	boardV, err := fx.ops.CreateView(ctx, noteops.CreateViewInput{DatabaseID: &bID, Name: "看板", ViewType: "board"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = fx.st.Refresh(ctx)
+
+	fx.app.OpenCollection(blankCol.ID)
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+	if err := tt.Click("看板"); err != nil {
+		t.Fatalf("click 看板 tab failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("添加单选属性") {
+		t.Fatalf("expected zero-Select Board guidance with '添加单选属性' button; texts=%v", tt.Texts())
+	}
+	_ = boardV
+
+	// Embed the Collection inside a standalone Document (moteCollection block) -> renders live view + ↗ jump to full Collection!
+	embedDoc := &editor.DocumentAST{
+		Blocks: []*editor.BlockNode{
+			editor.NewParagraphBlock("项目总览正文"),
+			editor.NewCollectionBlock(blankCol.ID, blankCol.Name),
+		},
+	}
+	rawJSON := editor.EncodeDocument(embedDoc)
+	docNote, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:       "季度总结文档",
+		ContentJSON: rawJSON,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = fx.st.Refresh(ctx)
+
+	fx.app.OpenNote(docNote.ID)
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("空白台账") || !tt.HasText("条目 1") {
+		t.Fatalf("expected embedded Collection block '空白台账' and live record '条目 1' inside Document; texts=%v", tt.Texts())
+	}
+
+	// Click ↗ ("打开完整集合-空白台账") -> navigates straight to RouteCollection!
+	if err := tt.Click("打开完整集合-空白台账"); err != nil {
+		t.Fatalf("click 打开完整集合-空白台账 failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	if fx.app.CurrentRoute() != RouteCollection || fx.app.CurrentTarget().ID != blankCol.ID {
+		t.Fatalf("expected jump to full RouteCollection(%s), got route=%v id=%q", blankCol.ID, fx.app.CurrentRoute(), fx.app.CurrentTarget().ID)
+	}
+}

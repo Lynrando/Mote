@@ -371,7 +371,7 @@ func NewAttachmentBlock(sha256, filename string, sizeBytes int64, mimeType strin
 
 func NewWhiteboardBlock(wbID, title string, height int) *BlockNode {
 	if height <= 0 {
-		height = 360
+		height = 280
 	}
 	return &BlockNode{
 		ID:   nextBlockID(),
@@ -380,6 +380,18 @@ func NewWhiteboardBlock(wbID, title string, height int) *BlockNode {
 			"whiteboardId": wbID,
 			"title":        title,
 			"height":       height,
+		},
+	}
+}
+
+// NewCollectionBlock creates a document-embedded live Collection view block.
+func NewCollectionBlock(databaseID, title string) *BlockNode {
+	return &BlockNode{
+		ID:   nextBlockID(),
+		Type: "moteCollection",
+		Attrs: map[string]any{
+			"databaseId": databaseID,
+			"title":      title,
 		},
 	}
 }
@@ -401,7 +413,7 @@ func isKnownBlockType(t string) bool {
 		"bulletList", "orderedList", "listItem", "taskList", "taskItem",
 		"blockquote", "callout", "codeBlock", "horizontalRule",
 		"table", "tableRow", "tableHeader", "tableCell",
-		"blockMath", "moteImage", "moteAttachment", "moteWhiteboard",
+		"blockMath", "moteImage", "moteAttachment", "moteWhiteboard", "moteCollection",
 		"columnList", "column":
 		return true
 	default:
@@ -897,6 +909,8 @@ func (b *BlockNode) PlainText() string {
 	case "moteAttachment":
 		return b.AttrString("filename")
 	case "moteWhiteboard":
+		return b.AttrString("title")
+	case "moteCollection":
 		return b.AttrString("title")
 	}
 	var parts []string

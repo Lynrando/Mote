@@ -124,6 +124,8 @@ func blockKindIcon(blk *BlockNode) string {
 		return "paperclip"
 	case "moteWhiteboard":
 		return "board"
+	case "moteCollection":
+		return "database"
 	default:
 		return "file-text"
 	}
@@ -710,6 +712,8 @@ func (e *BlockEditor) renderBlockContent(c *ui.Context, blk *BlockNode, props co
 		e.renderAttachmentBlock(c, blk, props)
 	case "moteWhiteboard":
 		e.renderWhiteboardBlock(c, blk, props)
+	case "moteCollection":
+		e.renderCollectionBlock(c, blk, props)
 	case "columnList":
 		e.renderColumnList(c, blk, props, depth)
 	default:
@@ -3351,6 +3355,45 @@ func (e *BlockEditor) renderWhiteboardLightboxOverlay(c *ui.Context) {
 			_ = card
 		})
 	})
+}
+
+// --- Embedded Collection View Block ---
+
+func (e *BlockEditor) renderCollectionBlock(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps) {
+	dbID := blk.AttrString("databaseId")
+	title := blk.AttrString("title")
+	if strings.TrimSpace(title) == "" {
+		title = "集合视图"
+	}
+	if e.deps.RenderEmbeddedCollection != nil && dbID != "" {
+		e.deps.RenderEmbeddedCollection(c, blk.ID, dbID)
+		return
+	}
+	card := ui.Row(c).Key("col-embed-fallback-"+blk.ID).
+		FillWidth().
+		Padding(14, 16).
+		Radius(design.SurfaceRadiusCard()).
+		Background(design.ColorCard()).
+		Border(1, design.ColorBorder()).
+		AlignItems(ui.Center).
+		Justify(ui.SpaceBetween).
+		Gap(10)
+	card.Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+			design.Icon(c, "database", 16, design.ColorBrandAccent())
+			ui.Text(c, title).Font(theme.UIFamily()).FontSize(design.TextSM).FontWeight(600).TextColor(design.ColorForeground())
+		})
+		if e.deps.OnOpenCollection != nil && dbID != "" {
+			design.GhostButton("col-embed-open-"+blk.ID).
+				Size(design.ButtonXs).
+				Icon("external-link").
+				Tooltip("打开完整集合").
+				OnClick(func() { e.deps.OnOpenCollection(dbID) }).
+				Render(c).
+				Label("打开完整集合")
+		}
+	})
+	_ = props
 }
 
 // --- Inline Math & Clean Inline [[Wikilink]] Micro-Icon / Hover Preview ---
