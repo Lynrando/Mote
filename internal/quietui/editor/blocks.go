@@ -1181,6 +1181,13 @@ func (e *BlockEditor) renderRichTextBlockWithPad(
 	tightVertical bool,
 ) {
 	st := e.getOrSyncRichState(blk)
+	if st.reg != nil {
+		if e.inlineMathEditBlockID == blk.ID {
+			st.reg.activeMathKey = e.inlineMathEditKey
+		} else {
+			st.reg.activeMathKey = ""
+		}
+	}
 	metrics := contracts.MetricsFor(props.Typography)
 
 	fontSize := metrics.BodySize
@@ -3743,27 +3750,53 @@ func (e *BlockEditor) renderBlockMath(c *ui.Context, blk *BlockNode, props contr
 	renderer := e.activeRenderer(props)
 	empty := strings.TrimSpace(latex) == ""
 	dark := theme.Dark()
+	active := !props.ReadOnly && e.mathEditBlockID == blk.ID
 
 	box := ui.ButtonBase(c.Key("bmath-"+blk.ID)).
 		WidthPercent(100).
-		Radius(design.GeoOf().MenuRowR).
-		Justify(ui.Center).
-		AlignItems(ui.Center).
-		FocusRing(false).
-		Cursor(ui.CursorPointer)
+		Radius(6).
+		FocusRing(false)
+	if !props.ReadOnly {
+		box.Cursor(ui.CursorPointer)
+	}
+	hovered := !props.ReadOnly && box.Hovered()
+
 	if empty {
-		box.Background(theme.CodeBg()).Border(1, theme.CodeBorder()).Padding(12, 16)
+		box.Padding(10, 14).
+			Justify(ui.Start).
+			AlignItems(ui.Center).
+			Gap(10).
+			Label("Add a TeX equation")
+		if hovered || active {
+			box.Background(design.ColorWashHover())
+		} else {
+			box.Background(design.ColorWashSubtle())
+		}
+	} else {
+		box.Justify(ui.Center).
+			AlignItems(ui.Center)
+		if hovered || active {
+			box.Background(design.ColorWashHover())
+		}
 	}
-	if (box.Hovered() || e.mathEditBlockID == blk.ID) && !props.ReadOnly {
-		box.Background(design.ColorMuted())
-	}
+
 	maxW := box.Bounds().W
 	if maxW <= 0 {
 		maxW = float32(max(360, props.PaperWidth-64))
 	}
 	box.Children(func() {
 		if empty {
-			ui.Text(c, "Enter LaTeX formula…").Font(theme.UIFamily()).FontSize(13).TextColor(design.ColorMutedForeground())
+			muted := design.ColorMutedForeground()
+			ui.Text(c, "TeX").
+				SingleLine().
+				Font("Times New Roman, Georgia, serif").
+				FontSize(13).
+				TextColor(muted)
+			ui.Text(c, "Add a TeX equation").
+				SingleLine().
+				Font(theme.UIFamily()).
+				FontSize(13.5).
+				TextColor(muted)
 		} else {
 			renderer.RenderBlockMath(c, latex, maxW, dark)
 		}
@@ -3779,6 +3812,34 @@ func (e *BlockEditor) renderBlockMath(c *ui.Context, blk *BlockNode, props contr
 	if e.mathEditBlockID == blk.ID && (boxRect.W > 0 || boxRect.H > 0) {
 		e.mathEditAnchorRect = boxRect
 	}
+}
+
+func renderEquationDoneButton(c *ui.Context, id string, onClick func()) ui.Element {
+	fg := design.ColorBrandAccentForeground()
+	btn := design.AccentButton(id).
+		Height(28).
+		Radius(6).
+		PaddingX(10).
+		Tooltip("Done (Enter)").
+		OnClick(onClick).
+		Child(func(c *ui.Context) {
+			ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+				ui.Text(c, "Done").
+					SingleLine().
+					Font(theme.UIFamily()).
+					FontSize(13).
+					FontWeight(500).
+					TextColor(fg)
+				ui.Text(c, "↵").
+					SingleLine().
+					Font(theme.MonoFamily()).
+					FontSize(12).
+					TextColor(design.Alpha(fg, 0.78))
+			})
+		}).
+		Render(c)
+	btn.Label("Done")
+	return btn
 }
 
 func (e *BlockEditor) renderBlockMathPopoverOverlay(c *ui.Context, props contracts.BlockEditorProps) {
@@ -3800,103 +3861,82 @@ func (e *BlockEditor) renderBlockMathPopoverOverlay(c *ui.Context, props contrac
 		anchor = ui.Rect{X: 120, Y: 160, W: 360, H: 44}
 	}
 
+	const popW float32 = 420
+	lineCount := 1 + strings.Count(e.mathEditLatex, "\n")
+	visLines := min(max(lineCount, 1), 8)
+	taH := float32(visLines)*19 + 2
+	estH := max(48, taH+20)
+
 	ui.Overlay(c, func() {
-		left, top, _, _ := placePopover(c, anchor, design.AlignStart, 380, 56, 200)
+		left, top, _, _ := placePopover(c, anchor, design.AlignStart, popW, estH, 240)
 		pop := design.NewPopover("block-math-popover").
-			Width(380).
+			Width(popW).
 			OnClickOutside(func() {
 				e.mathEditBlockID = ""
 			}).
 			Render(c, func(c *ui.Context) {
-				lineCount := 1 + strings.Count(e.mathEditLatex, "\n")
-				taH := float32(min(max(lineCount, 1), 6))*18 + 2
 				rowAlign := ui.Center
 				if lineCount > 1 {
 					rowAlign = ui.Start
 				}
-				ui.Row(c).Padding(6, 8).Gap(6).AlignItems(rowAlign).Children(func() {
+				ui.Row(c).Padding(10, 12).Gap(10).AlignItems(rowAlign).Children(func() {
 					ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-						design.NewTextarea("bmath-input-" + blk.ID).
-							MinHeight(taH + 14).
-							Render(c, func(c *ui.Context) {
-								ta := ui.TextAreaBase(c.Key("bmath-input-"+blk.ID+":textarea"), &e.mathEditLatex).
-									FillWidth().
-									Height(taH).
-									Font(theme.MonoFamily()).
-									FontSize(13).
-									FixedLineHeight(18).
-									TextColor(design.ColorForeground()).
-									Placeholder(`E = mc^2`).
-									PlaceholderColor(design.ColorPlaceholder()).
-									CaretColor(theme.Caret()).
-									SelectionColor(theme.Selection()).
-									FocusRing(false).
-									Label("LaTeX equation").
-									OnChange(func() {
-										nextLatex := e.mathEditLatex
+						ta := ui.TextAreaBase(c.Key("bmath-input-"+blk.ID+":textarea"), &e.mathEditLatex).
+							FillWidth().
+							Height(taH).
+							Font(theme.MonoFamily()).
+							FontSize(13).
+							FixedLineHeight(19).
+							TextColor(design.ColorForeground()).
+							Placeholder(`E = mc^2`).
+							PlaceholderColor(design.ColorPlaceholder()).
+							CaretColor(theme.Caret()).
+							SelectionColor(theme.Selection()).
+							FocusRing(false).
+							Label("LaTeX equation").
+							OnChange(func() {
+								nextLatex := e.mathEditLatex
+								e.mutateCoalesced(props, "math:"+blk.ID, func() bool {
+									blk.SetAttr("latex", nextLatex)
+									return true
+								})
+							}).
+							OnTextKey(func(k ui.TextKey) bool {
+								if k.Key == ui.KeyEscape {
+									e.mathEditLatex = k.Text()
+									e.mathEditBlockID = ""
+									e.invalidate()
+									return true
+								}
+								if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
+									nextLatex := k.Text()
+									if nextLatex != blk.AttrString("latex") {
+										e.mathEditLatex = nextLatex
 										e.mutateCoalesced(props, "math:"+blk.ID, func() bool {
 											blk.SetAttr("latex", nextLatex)
 											return true
 										})
-									}).
-									OnTextKey(func(k ui.TextKey) bool {
-										if k.Key == ui.KeyEscape {
-											e.mathEditLatex = k.Text()
-											e.mathEditBlockID = ""
-											e.invalidate()
-											return true
-										}
-										if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
-											nextLatex := k.Text()
-											if nextLatex != blk.AttrString("latex") {
-												e.mathEditLatex = nextLatex
-												e.mutateCoalesced(props, "math:"+blk.ID, func() bool {
-													blk.SetAttr("latex", nextLatex)
-													return true
-												})
-											}
-											e.mathEditBlockID = ""
-											e.invalidate()
-											return true
-										}
-										return false
-									})
-								design.ApplyScrollbar(ta, 0)
-								if e.mathEditFocusInput {
-									ta.Focus()
-									e.mathEditFocusInput = false
+									}
+									e.mathEditBlockID = ""
+									e.invalidate()
+									return true
 								}
+								return false
 							})
+						design.ApplyScrollbar(ta, 0)
+						if e.mathEditFocusInput {
+							ta.Focus()
+							e.mathEditFocusInput = false
+						}
 					})
 
-					doneBtn := design.PrimaryButton("bmath-done").
-						Size(design.ButtonSm).
-						Height(34).
-						Tooltip("Done (Enter)").
-						OnClick(func() {
-							e.mathEditBlockID = ""
-							e.invalidate()
-						}).
-						Child(func(c *ui.Context) {
-							ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
-								ui.Text(c, "Done").
-									SingleLine().
-									Font(theme.UIFamily()).
-									FontSize(design.GeoOf().Text).
-									FontWeight(500).
-									TextColor(design.ColorPrimaryForeground())
-								ui.Text(c, "↵").
-									SingleLine().
-									Font(theme.MonoFamily()).
-									FontSize(12).
-									TextColor(design.Alpha(design.ColorPrimaryForeground(), 0.72))
-							})
-						}).
-						Render(c)
-					doneBtn.Label("Done")
+					renderEquationDoneButton(c, "bmath-done", func() {
+						e.mathEditBlockID = ""
+						e.invalidate()
+					})
 				})
 			})
-		pop.Absolute().Left(left).Top(top)
+		pop.Border(1, design.ColorBorder()).Absolute().Left(left).Top(top)
 	})
 }
 
@@ -4701,11 +4741,32 @@ func findInlineMathASTIndex(blk *BlockNode, st *blockRichState, key string) int 
 	return -1
 }
 
+func findInlineMathRuneOffset(st *blockRichState, key string) int {
+	if st == nil || st.doc == nil || key == "" {
+		return -1
+	}
+	txt := st.doc.Text()
+	for start, r := range txt.Runs(0, txt.Len()) {
+		if r.Attributes.Attachment != nil {
+			if k, ok := r.Attributes.Attachment.Data.(string); ok && k == key {
+				return start
+			}
+		}
+	}
+	return -1
+}
+
 func (e *BlockEditor) openInlineMathPopover(blockID, key, latex string) {
 	idx := -1
+	anchor := e.caretAnchorRect(64, 120)
 	if loc, ok := e.doc.FindBlock(blockID); ok {
 		if st, has := e.richStates[blockID]; has {
 			idx = findInlineMathASTIndex(loc.Block, st, key)
+			if st.reg != nil {
+				if r, okRect := st.reg.mathRects[key]; okRect && (r.W > 0 || r.H > 0) {
+					anchor = r
+				}
+			}
 		}
 	}
 	e.inlineMathEditBlockID = blockID
@@ -4713,6 +4774,7 @@ func (e *BlockEditor) openInlineMathPopover(blockID, key, latex string) {
 	e.inlineMathEditIndex = idx
 	e.inlineMathEditLatex = latex
 	e.inlineMathEditFocus = true
+	e.inlineMathAnchorRect = anchor
 }
 
 func (e *BlockEditor) convertSelectionToInlineMath(blk *BlockNode, st *blockRichState, props contracts.BlockEditorProps) {
@@ -4726,6 +4788,7 @@ func (e *BlockEditor) convertSelectionToInlineMath(blk *BlockNode, st *blockRich
 		selInlines := RichTextToInlines(st.doc.Text().Slice(lo, hi), st.reg)
 		selectedText = strings.ReplaceAll(InlinesPlainText(selInlines), "\n", " ")
 	}
+	initialAnchor := e.caretAnchorRect(64, 120)
 
 	before := e.doc.Clone()
 	imNode := InlineNode{
@@ -4734,7 +4797,7 @@ func (e *BlockEditor) convertSelectionToInlineMath(blk *BlockNode, st *blockRich
 	}
 	key := st.reg.nextKey("im_")
 	st.reg.inlineMaths[key] = imNode.Clone()
-	att := makeInlineMathAttachment(key, selectedText)
+	att := makeInlineMathAttachmentWithReg(st.reg, key, selectedText)
 
 	textLen := st.doc.Text().Len()
 	s := clampInt(lo, 0, textLen)
@@ -4752,6 +4815,9 @@ func (e *BlockEditor) convertSelectionToInlineMath(blk *BlockNode, st *blockRich
 
 	e.history.Push(before, blk.ID, a, z, "", e.now())
 	e.openInlineMathPopover(blk.ID, key, selectedText)
+	if e.inlineMathAnchorRect.W == 0 && e.inlineMathAnchorRect.H == 0 {
+		e.inlineMathAnchorRect = initialAnchor
+	}
 	if e.find.open {
 		e.recomputeFindMatches()
 	}
