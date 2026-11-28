@@ -24,15 +24,16 @@ func (a *App) renderTopBar(
 		padRight = 24
 	}
 	if prefs.SidebarCollapsed || a.focusMode {
-		padLeft = trafficLightsInset(c)
-		if isGlass && padLeft > 10 {
-			padLeft -= 10
+		if isGlass {
+			padLeft = max(trafficLightsInset(c)+4, 82)
+		} else {
+			padLeft = max(trafficLightsInset(c)+14, 92)
 		}
 	}
 
 	barH := HeaderH
 	if isGlass {
-		barH = 52
+		barH = 44
 	}
 
 	ui.Row(c).Key("quiet-topbar").
@@ -368,14 +369,15 @@ func (a *App) renderCollectionTopBar(
 			a.renderExpandSidebarBtn(c)
 		}
 		wrapGlassPill(c, "tb-col-crumb-pill", 12, func() {
-			ui.Row(c).Key("tb-col-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+			ui.Row(c).Key("tb-col-crumbs").Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 				if found && db.FolderID != nil && strings.TrimSpace(*db.FolderID) != "" {
 					for _, f := range folderBreadcrumbChain(snap.Folders, *db.FolderID) {
 						fid := f.ID
 						a.renderCrumbBtn(c, "tb-col-f-"+fid, truncateRunes(f.Name, 18), func() { a.OpenFolder(fid) })
-						design.Icon(c, "chevron-right", 12, design.ColorMutedForeground())
+						ui.Text(c, "/").Font(theme.UIFamily()).FontSize(12).TextColor(design.ColorMutedForeground())
 					}
 				}
+				design.Icon(c, "layers", 13.5, design.ColorBrandAccent())
 				name := "未命名集合"
 				if found && strings.TrimSpace(db.Name) != "" {
 					name = db.Name

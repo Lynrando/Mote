@@ -934,3 +934,32 @@ func TestNoteTitleBodyAndBacklinksColumnAlignment(t *testing.T) {
 		})
 	}
 }
+
+func TestCollapsedSidebarTopbarTrafficLightClearance(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+
+	// Collapse sidebar and verify expand button sits cleanly past macOS traffic lights (window X >= 90).
+	fx.app.ToggleSidebar()
+	tt := ui.NewTesterWith(fx.app.MainView, 1240, 820, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+	tt.Frame()
+
+	var expandBounds ui.Rect
+	found := false
+	for _, n := range tt.AccessAll() {
+		if strings.Contains(n.Name, "侧栏") || strings.Contains(strings.ToLower(n.Name), "sidebar") {
+			expandBounds = n.Bounds
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected expand-sidebar button when sidebar is collapsed, nodes=%v", tt.Texts())
+	}
+	if expandBounds.X < 90 {
+		t.Fatalf("expected expand-sidebar button X >= 90 (clear of macOS traffic lights), got %.1f", expandBounds.X)
+	}
+}

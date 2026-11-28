@@ -1246,7 +1246,7 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 			H: 36,
 		}
 		p.Fill(sheetRect, backFill, sheetR)
-		p.Stroke(sheetRect, backStroke, 0.75, sheetR)
+		p.Stroke(sheetRect, backStroke, sheetR, 0.75)
 	})
 
 	// Resolve live schema Select & Date properties for 3-column miniature table preview (matching prototype!).
@@ -1291,7 +1291,7 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 						ui.Row(c).Size(20, 20).Radius(6).Center().Shrink(0).
 							Background(design.ColorBrandAccentSoft()).
 							Children(func() {
-								design.Icon(c, "table", 12, design.ColorBrandAccent())
+								design.Icon(c, "layers", 12.5, design.ColorBrandAccent())
 							})
 						ui.Text(c, truncateRunes(title, 20)).
 							SingleLine().
@@ -1610,7 +1610,7 @@ func (a *App) renderHomeListView(
 					iconCol := theme.IconColor()
 					switch item.Kind {
 					case homeItemCollection:
-						iconName = "database"
+						iconName = "layers"
 						iconCol = design.ColorBrandAccent()
 					case homeItemDoc:
 						iconName = docKindIconName(item.Doc.Kind)

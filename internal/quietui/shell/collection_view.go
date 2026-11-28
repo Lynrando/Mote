@@ -562,7 +562,7 @@ func (a *App) renderCreateCollectionDialog(c *ui.Context, snap state.WorkspaceSn
 						ui.Column(c).FillWidth().Gap(6).Children(func() {
 							design.Label(c, "集合名称")
 							fieldEl := design.TextField(c, "cc-name-field", &cs.createName, "例如：产品路线图、阅读清单、研发台账…",
-								design.WithLeadingIcon("database"),
+								design.WithLeadingIcon("layers"),
 								design.WithOnSubmit(func(string) { submit() }),
 							)
 							if cs.createFocus {
@@ -677,7 +677,7 @@ func (a *App) renderCollectionView(
 	db, found := a.st.FindDatabase(dbID)
 	if !found {
 		ui.Column(c).Fill().Center().Gap(10).Background(design.ColorSurfaceCanvas()).Children(func() {
-			design.Icon(c, "database", 28, design.ColorMutedForeground())
+			design.Icon(c, "layers", 28, design.ColorMutedForeground())
 			ui.Text(c, "未找到该集合").Font(theme.UIFamily()).FontSize(design.TextSM).FontWeight(500).TextColor(design.ColorForeground())
 			design.OutlineButton("col-missing-home").Size(design.ButtonSm).Label("返回主页").OnClick(func() { a.OpenHome() }).Render(c)
 		})
@@ -1079,7 +1079,7 @@ func (a *App) renderCollectionActiveFilterChip(c *ui.Context, props []model.Prop
 func (a *App) renderCollectionEmptyState(c *ui.Context, db model.Database, props []model.PropertyDefinition) {
 	cs := a.colState()
 	ui.Column(c).FillWidth().Padding(48, 24).Center().Gap(10).Children(func() {
-		design.Icon(c, "database", 28, design.ColorMutedForeground())
+		design.Icon(c, "layers", 28, design.ColorMutedForeground())
 		ui.Text(c, "此集合还没有记录").Font(theme.UIFamily()).FontSize(design.TextSM).FontWeight(600).TextColor(design.ColorForeground())
 		design.MutedLabel(c, "点击上方或下方按钮添加第一条记录，随时按需扩展属性字段。")
 		design.AccentButton("col-empty-new").
@@ -2119,7 +2119,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 			Border(1, design.ColorBorder()).
 			AlignItems(ui.Center).Gap(8).
 			Children(func() {
-				design.Icon(c, "database", 15, design.ColorMutedForeground())
+				design.Icon(c, "layers", 15, design.ColorMutedForeground())
 				design.MutedLabel(c, "关联的集合已被删除或不存在")
 			})
 		return
@@ -2172,7 +2172,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 			BorderColor(design.ColorBorder()).
 			Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(1).MinWidth(0).Children(func() {
-					design.Icon(c, "database", 14, design.ColorBrandAccent())
+					design.Icon(c, "layers", 14, design.ColorBrandAccent())
 					ui.Text(c, title).
 						Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(600).
 						TextColor(design.ColorForeground()).SingleLine()
@@ -2368,7 +2368,7 @@ func (a *App) renderCollectionSidePeek(
 			Shrink(0).
 			Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
-					design.Icon(c, "table", 13.5, design.ColorMutedForeground())
+					design.Icon(c, "layers", 13.5, design.ColorBrandAccent())
 					ui.Text(c, truncateRunes(colLabel, 24)).
 						SingleLine().
 						Shrink(1).

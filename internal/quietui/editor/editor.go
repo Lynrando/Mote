@@ -98,10 +98,12 @@ type BlockEditor struct {
 	previewWhiteboardTitle string
 
 	// NoteLink 250ms hover preview card
-	hoverNoteKey      string
-	hoverNoteTargetID string
-	hoverNoteSince    time.Time
-	hoverNoteRect     ui.Rect
+	hoverNoteKey              string
+	hoverNoteTargetID         string
+	hoverNoteSince            time.Time
+	hoverNoteRect             ui.Rect
+	hoverNoteMatchedThisFrame bool
+	lastHoverScrollY          float32
 
 	// Find & Replace
 	find        findReplaceState
@@ -195,6 +197,7 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.history.Clear()
 	e.resetAllRichStates()
 	e.closeInlineMenus()
+	e.clearNoteLinkHover()
 	e.blockMenuID = ""
 	e.blockMenuSubTurn = false
 	e.calloutMenuID = ""
@@ -469,6 +472,11 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	}
 
 	e.anyEditorFocused = false
+	e.hoverNoteMatchedThisFrame = false
+	if e.scroll.Y != e.lastHoverScrollY || e.scroll.Scrolling() {
+		e.lastHoverScrollY = e.scroll.Y
+		e.clearNoteLinkHover()
+	}
 
 	// 3. Root container with Finder file drop + keyboard shortcuts
 	root := ui.Box(c).Grow(1).Shrink(1).MinHeight(0).Background(design.ColorBackground())
@@ -610,6 +618,9 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	e.renderNoteLinkMenuOverlay(c, props)
 	e.renderSelectionToolbarOverlay(c, props)
 	e.renderInlineMathPopoverOverlay(c, props)
+	if !e.hoverNoteMatchedThisFrame {
+		e.clearNoteLinkHover()
+	}
 	e.renderNoteLinkHoverOverlay(c)
 	e.renderImageLightboxOverlay(c)
 	e.renderWhiteboardLightboxOverlay(c)
@@ -721,6 +732,10 @@ func (e *BlockEditor) emitChange(props contracts.BlockEditorProps) {
 
 func (e *BlockEditor) dismissOverlays() bool {
 	dismissed := false
+	if e.hoverNoteKey != "" || e.hoverNoteTargetID != "" {
+		e.clearNoteLinkHover()
+		dismissed = true
+	}
 	if e.selectedBlockID != "" {
 		e.selectedBlockID = ""
 		dismissed = true

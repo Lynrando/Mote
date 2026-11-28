@@ -125,7 +125,7 @@ func blockKindIcon(blk *BlockNode) string {
 	case "moteWhiteboard":
 		return "board"
 	case "moteCollection":
-		return "database"
+		return "layers"
 	default:
 		return "file-text"
 	}
@@ -885,6 +885,7 @@ func (e *BlockEditor) renderRichTextBlockWithPad(
 			if strings.HasPrefix(rawURL, noteLinkScheme) {
 				key := strings.TrimPrefix(rawURL, noteLinkScheme)
 				if nl, ok := st.reg.noteLinks[key]; ok && e.deps.OnOpenNoteLink != nil {
+					e.clearNoteLinkHover()
 					e.deps.OnOpenNoteLink(
 						attrStr(nl.Attrs, "targetId"),
 						attrStr(nl.Attrs, "label"),
@@ -3381,7 +3382,7 @@ func (e *BlockEditor) renderCollectionBlock(c *ui.Context, blk *BlockNode, props
 		Gap(10)
 	card.Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-			design.Icon(c, "database", 16, design.ColorBrandAccent())
+			design.Icon(c, "layers", 16, design.ColorBrandAccent())
 			ui.Text(c, title).Font(theme.UIFamily()).FontSize(design.TextSM).FontWeight(600).TextColor(design.ColorForeground())
 		})
 		if e.deps.OnOpenCollection != nil && dbID != "" {
@@ -3544,12 +3545,19 @@ func (e *BlockEditor) drawInlineNoteLinkIcons(pt *ui.Painter, r ui.Rect, st *blo
 	}
 }
 
+func (e *BlockEditor) clearNoteLinkHover() {
+	e.hoverNoteKey = ""
+	e.hoverNoteTargetID = ""
+	e.hoverNoteSince = time.Time{}
+	e.hoverNoteRect = ui.Rect{}
+	e.hoverNoteMatchedThisFrame = false
+}
+
 func (e *BlockEditor) trackInlineNoteLinkHover(c *ui.Context, blk *BlockNode, st *blockRichState, ed ui.Element, font ui.Font) {
 	prefix := blk.ID + ":"
 	if !ed.Hovered() {
 		if strings.HasPrefix(e.hoverNoteKey, prefix) {
-			e.hoverNoteKey = ""
-			e.hoverNoteTargetID = ""
+			e.clearNoteLinkHover()
 		}
 		return
 	}
@@ -3576,6 +3584,7 @@ func (e *BlockEditor) trackInlineNoteLinkHover(c *ui.Context, blk *BlockNode, st
 				hoverKey := prefix + h.key
 				winRect := ui.Rect{X: bounds.X + rect.X - leftPad, Y: bounds.Y + rect.Y, W: rect.W + leftPad, H: rect.H}
 				e.hoverNoteRect = winRect
+				e.hoverNoteMatchedThisFrame = true
 				if e.hoverNoteKey != hoverKey {
 					e.hoverNoteKey = hoverKey
 					e.hoverNoteTargetID = h.targetID
@@ -3589,8 +3598,7 @@ func (e *BlockEditor) trackInlineNoteLinkHover(c *ui.Context, blk *BlockNode, st
 		}
 	}
 	if strings.HasPrefix(e.hoverNoteKey, prefix) {
-		e.hoverNoteKey = ""
-		e.hoverNoteTargetID = ""
+		e.clearNoteLinkHover()
 	}
 }
 
@@ -3603,6 +3611,7 @@ func (e *BlockEditor) renderNoteLinkHoverOverlay(c *ui.Context) {
 	}
 	note, ok := e.findLinkableNoteByID(e.hoverNoteTargetID)
 	if !ok {
+		e.clearNoteLinkHover()
 		return
 	}
 	ui.Overlay(c, func() {
@@ -3623,6 +3632,6 @@ func (e *BlockEditor) renderNoteLinkHoverOverlay(c *ui.Context) {
 					}
 				})
 			})
-		pop.Absolute().Left(left).Top(top)
+		pop.Absolute().Left(left).Top(top).IgnoreInput(true).PassThrough()
 	})
 }
