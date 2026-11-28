@@ -264,7 +264,7 @@ func (a *App) renderHomeView(c *ui.Context) {
 			fid := node.Info.ID
 			curFolder = &fid
 		} else {
-			folderTitle = "目录不存在"
+			folderTitle = "Folder not found"
 			folderMiss = true
 		}
 	} else {
@@ -434,7 +434,7 @@ func buildHomeMixedItems(
 	for _, db := range collections {
 		title := strings.TrimSpace(db.Name)
 		if title == "" {
-			title = "未命名集合"
+			title = "Untitled"
 		}
 		items = append(items, homeGalleryItem{
 			Kind:       homeItemCollection,
@@ -559,7 +559,7 @@ func (a *App) renderHomeActionRow(
 		Gap(12).
 		Wrap().
 		Children(func() {
-			// Left cluster: auto-width design.Segmented ("我的文档" | "收藏") on Home,
+			// Left cluster: auto-width design.Segmented ("All" | "Favorites") on Home,
 			// or folder title + muted sub-count when inside a subfolder (RouteFolder).
 			ui.Row(c).Key("home-action-left").AlignItems(ui.Center).Gap(10).Children(func() {
 				if isFolderView {
@@ -570,7 +570,7 @@ func (a *App) renderHomeActionRow(
 						FontWeight(600).
 						FixedLineHeight(26).
 						TextColor(design.ColorForeground())
-					ui.Text(c, fmt.Sprintf("%d 项", folderCount)).
+					ui.Text(c, formatItemCount(folderCount)).
 						SingleLine().
 						Font(theme.UIFamily()).
 						FontSize(design.TextXS).
@@ -620,8 +620,8 @@ func (a *App) renderHomeActionRow(
 						})
 					}
 					ui.Row(c).Key("home-tab-minimal").Gap(18).AlignItems(ui.Center).Children(func() {
-						renderMinimalTab("home-tab-all", "我的文档", homeTabAll)
-						renderMinimalTab("home-tab-fav", "收藏", homeTabFavorites)
+						renderMinimalTab("home-tab-all", "All", homeTabAll)
+						renderMinimalTab("home-tab-fav", "Favorites", homeTabFavorites)
 					})
 				} else {
 					// Apple Glass: floating frosted white pill segmented bar (g-pill concentric-pill-bar).
@@ -671,13 +671,13 @@ func (a *App) renderHomeActionRow(
 						})
 					}
 					tabBar.Children(func() {
-						renderGlassTab("home-tab-all", "我的文档", homeTabAll)
-						renderGlassTab("home-tab-fav", "收藏", homeTabFavorites)
+						renderGlassTab("home-tab-all", "All", homeTabAll)
+						renderGlassTab("home-tab-fav", "Favorites", homeTabFavorites)
 					})
 				}
 			})
 
-			// Right cluster: Icon-Button-First ("批量管理" square-check + Grid/List toggle — 1:1 to prototype).
+			// Right cluster: Icon-Button-First ("Select" square-check + Grid/List toggle — 1:1 to prototype).
 			isGlass := theme.IsGlassSurface()
 			ui.Row(c).Key("home-action-right").AlignItems(ui.Center).Gap(8).Children(func() {
 				batchR := design.SurfaceRadiusControl()
@@ -702,7 +702,7 @@ func (a *App) renderHomeActionRow(
 						Icon("square-check").
 						Selected(hs.batchMode).
 						Disabled(itemCount == 0 && !hs.batchMode).
-						Tooltip("批量管理").
+						Tooltip("Select").
 						OnClick(func() {
 							hs.closeMenus()
 							if hs.batchMode {
@@ -712,7 +712,7 @@ func (a *App) renderHomeActionRow(
 							}
 						}).
 						Render(c).
-						Label("批量管理")
+						Label("Select")
 				})
 
 				if isGlass {
@@ -724,9 +724,11 @@ func (a *App) renderHomeActionRow(
 						Border(0.5, design.ColorCardBorder()).
 						AlignItems(ui.Center)
 					design.ApplyShadows(vBar, design.ShadowGlassPill())
-					renderViewBtn := func(id, iconName, targetMode string) {
+					renderViewBtn := func(id, label, iconName, targetMode string) {
 						active := viewMode == targetMode
 						b := ui.ButtonBase(c.Key(id)).
+							Label(label).
+							Tooltip(label).
 							Size(28, 26).
 							Radius(design.RadiusPill).
 							Center().
@@ -748,8 +750,8 @@ func (a *App) renderHomeActionRow(
 						})
 					}
 					vBar.Children(func() {
-						renderViewBtn("home-view-grid", "view-grid", state.HomeViewGrid)
-						renderViewBtn("home-view-list", "view-list", state.HomeViewList)
+						renderViewBtn("home-view-grid", "Grid view", "view-grid", state.HomeViewGrid)
+						renderViewBtn("home-view-list", "List view", "view-list", state.HomeViewList)
 					})
 				} else {
 					design.NewSegmented("home-view-seg").
@@ -956,7 +958,7 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 						} else {
 							lines := splitHomeExcerptLines(doc.Excerpt, 8)
 							if len(lines) == 0 {
-								ui.Text(c, "空白文档").
+								ui.Text(c, "Empty note").
 									Font(theme.UIFamily()).
 									FontSize(9).
 									FixedLineHeight(13).
@@ -982,7 +984,7 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 						AlignItems(ui.Center).
 						Children(func() {
 							if (hovered || menuOpen) && doc.UpdatedAt > 0 {
-								ui.Text(c, "编辑于 "+formatRelativeTime(doc.UpdatedAt)).
+								ui.Text(c, "Edited "+formatRelativeTime(doc.UpdatedAt)).
 									SingleLine().
 									Font(theme.UIFamily()).
 									FontSize(10).
@@ -1132,13 +1134,20 @@ func (a *App) renderHomeWhiteboardCard(c *ui.Context, doc state.DocItem, cardW, 
 						if thumbSVG != nil {
 							ui.Image(c, thumbSVG).Fill().Fit(ui.Contain)
 						} else {
-							ui.Box(c).Size(68, 46).
-								Radius(design.G.MenuRowR).
-								Border(0.75, design.ColorBorder()).
-								Center().
-								Children(func() {
-									design.Icon(c, "board", 18, design.ColorMutedForeground())
-								})
+							ui.Column(c).AlignItems(ui.Center).Gap(6).Children(func() {
+								ui.Box(c).Size(68, 46).
+									Radius(design.G.MenuRowR).
+									Border(0.75, design.ColorBorder()).
+									Center().
+									Children(func() {
+										design.Icon(c, "board", 18, design.ColorMutedForeground())
+									})
+								ui.Text(c, "Empty canvas").
+									SingleLine().
+									Font(theme.UIFamily()).
+									FontSize(9.5).
+									TextColor(design.ColorPlaceholder())
+							})
 						}
 					})
 
@@ -1150,7 +1159,7 @@ func (a *App) renderHomeWhiteboardCard(c *ui.Context, doc state.DocItem, cardW, 
 						AlignItems(ui.Center).
 						Children(func() {
 							if (hovered || menuOpen) && doc.UpdatedAt > 0 {
-								ui.Text(c, "编辑于 "+formatRelativeTime(doc.UpdatedAt)).
+								ui.Text(c, "Edited "+formatRelativeTime(doc.UpdatedAt)).
 									SingleLine().
 									Font(theme.UIFamily()).
 									FontSize(10).
@@ -1204,7 +1213,7 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 	cardR := design.SurfaceRadiusCard()
 	title := strings.TrimSpace(db.Name)
 	if title == "" {
-		title = "未命名集合"
+		title = "Untitled"
 	}
 	var dbNotes []noteops.NoteSummary
 	for _, n := range snap.Notes {
@@ -1310,14 +1319,14 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 							TextColor(design.ColorMutedForeground())
 					})
 
-				// Miniature 3-column schema table preview (Title | Select status dot+label | Date/Updated)
+				// Miniature 3-column schema table preview (Name | Select status dot+label | Date/Updated)
 				ui.Column(c).FillWidth().Grow(1).Shrink(1).MinHeight(0).Padding(8, 12, 8, 12).Gap(3).Clip().Children(func() {
 					ui.Row(c).FillWidth().Gap(4).Padding(0, 0, 4, 0).BorderWidth(0, 0, 0.5, 0).BorderColor(design.ColorSurfaceRim()).Children(func() {
-						ui.Text(c, "标题").SingleLine().Grow(1).Font(theme.UIFamily()).FontSize(8).TextColor(design.ColorPlaceholder())
+						ui.Text(c, "Name").SingleLine().Grow(1).Font(theme.UIFamily()).FontSize(8).TextColor(design.ColorPlaceholder())
 						if selProp != nil {
 							ui.Text(c, truncateRunes(selProp.Name, 6)).SingleLine().Width(46).Shrink(0).Font(theme.UIFamily()).FontSize(8).TextColor(design.ColorPlaceholder())
 						}
-						rightHdr := "更新"
+						rightHdr := "Updated"
 						if dateProp != nil {
 							rightHdr = truncateRunes(dateProp.Name, 4)
 						}
@@ -1345,7 +1354,7 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 							rowVals := valMap[n.ID]
 							rowTitle := strings.TrimSpace(n.Title)
 							if rowTitle == "" {
-								rowTitle = "未命名记录"
+								rowTitle = "Untitled"
 							}
 							ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Padding(3.5, 0).
 								BorderWidth(0, 0, 0.5, 0).BorderColor(design.ColorSurfaceRim()).
@@ -1422,12 +1431,12 @@ func (a *App) renderCardCornerMoreButton(c *ui.Context, id string, open bool, on
 			Size(design.ButtonXs).
 			Icon("ellipsis").
 			Selected(open).
-			Tooltip("更多操作").
+			Tooltip("More actions").
 			OnClick(func() {
 				onOpen(btn.Bounds())
 			}).
 			Render(c).
-			Label("更多操作")
+			Label("More actions")
 	})
 }
 
@@ -1499,7 +1508,7 @@ func (a *App) renderHomeListView(
 	}
 
 	ui.Column(c).Key("home-list-view").FillWidth().Children(func() {
-		// Sortable header row: 标题 / 修改时间 / 创建时间
+		// Sortable header row: Name / Updated / Created
 		ui.Row(c).Key("home-list-header").
 			FillWidth().
 			Height(34).
@@ -1524,13 +1533,13 @@ func (a *App) renderHomeListView(
 							}),
 						)
 					}
-					renderColHead("home-col-title", "标题", state.SortModeTitle)
+					renderColHead("home-col-title", "Name", state.SortModeTitle)
 				})
 				ui.Row(c).Width(156).Shrink(0).AlignItems(ui.Center).Children(func() {
-					renderColHead("home-col-updated", "修改时间", state.SortModeUpdated)
+					renderColHead("home-col-updated", "Updated", state.SortModeUpdated)
 				})
 				ui.Row(c).Width(156).Shrink(0).AlignItems(ui.Center).Children(func() {
-					renderColHead("home-col-created", "创建时间", state.SortModeCreated)
+					renderColHead("home-col-created", "Created", state.SortModeCreated)
 				})
 				ui.Box(c).Width(40).Shrink(0)
 			})
@@ -1629,7 +1638,7 @@ func (a *App) renderHomeListView(
 
 					switch item.Kind {
 					case homeItemFolder:
-						ui.Text(c, fmt.Sprintf("%d 项", state.FolderItemCount(snap, item.Folder.Info.ID))).
+						ui.Text(c, formatItemCount(state.FolderItemCount(snap, item.Folder.Info.ID))).
 							SingleLine().
 							Shrink(0).
 							Font(theme.UIFamily()).
@@ -1637,7 +1646,7 @@ func (a *App) renderHomeListView(
 							TextColor(design.ColorMutedForeground())
 					case homeItemCollection:
 						recCount := len(collectionRowsForDB(snap, item.Collection.ID))
-						ui.Text(c, fmt.Sprintf("%d 条记录", recCount)).
+						ui.Text(c, formatItemCount(recCount)).
 							SingleLine().
 							Shrink(0).
 							Font(theme.UIFamily()).
@@ -1676,7 +1685,7 @@ func (a *App) renderHomeListView(
 							Size(design.ButtonXs).
 							Icon("ellipsis").
 							Selected(menuOpen).
-							Tooltip("更多操作").
+							Tooltip("More actions").
 							OnClick(func() {
 								actionClicked = true
 								switch item.Kind {
@@ -1690,7 +1699,7 @@ func (a *App) renderHomeListView(
 								}
 							}).
 							Render(c).
-							Label("更多操作")
+							Label("More actions")
 					}
 				})
 			})
@@ -1755,15 +1764,15 @@ func (a *App) renderHomeBatchToolbar(
 		allDocsPinned = false
 	}
 
-	favLabel := "收藏"
+	favLabel := "Add to Favorites"
 	targetPin := true
 	if allDocsPinned {
-		favLabel = "取消收藏"
+		favLabel = "Remove from Favorites"
 		targetPin = false
 	}
-	selAllLabel := "全选"
+	selAllLabel := "Select all"
 	if allSelected {
-		selAllLabel = "取消全选"
+		selAllLabel = "Deselect all"
 	}
 
 	ui.Row(c).Key("home-batch-float-wrap").
@@ -1776,7 +1785,7 @@ func (a *App) renderHomeBatchToolbar(
 		PassThrough().
 		Children(func() {
 			design.NewToolbar("home-batch-toolbar").Render(c, func(c *ui.Context) {
-				ui.Text(c, fmt.Sprintf("已选 %d 项", selCount)).
+				ui.Text(c, fmt.Sprintf("%d selected", selCount)).
 					SingleLine().
 					Padding(0, 8).
 					Font(theme.UIFamily()).
@@ -1797,7 +1806,7 @@ func (a *App) renderHomeBatchToolbar(
 				design.GhostButton("home-batch-move").
 					Size(design.ButtonTool).
 					Icon("folder-input").
-					Label("移动到").
+					Label("Move").
 					OnClick(func() {
 						hs.closeMenus()
 						hs.batchMoveOpen = true
@@ -1807,7 +1816,7 @@ func (a *App) renderHomeBatchToolbar(
 				design.DestructiveButton("home-batch-delete").
 					Size(design.ButtonTool).
 					Icon("bin").
-					Label("删除").
+					Label("Delete").
 					OnClick(func() { a.batchDeleteHomeItemsToTrash(selectedItems) }).
 					Render(c)
 
@@ -1829,7 +1838,7 @@ func (a *App) renderHomeBatchToolbar(
 
 				design.OutlineButton("home-batch-cancel").
 					Size(design.ButtonTool).
-					Label("取消").
+					Label("Cancel").
 					OnClick(func() { hs.exitBatchMode() }).
 					Render(c)
 			})
@@ -1863,9 +1872,9 @@ func (a *App) batchSetHomePinned(items []homeGalleryItem, pin bool) {
 	_ = a.st.Refresh(context.Background())
 	if updated > 0 {
 		if pin {
-			a.ToastSuccess(fmt.Sprintf("已收藏 %d 篇文档", updated))
+			a.ToastSuccess(fmt.Sprintf("Added %s to Favorites", formatItemCount(updated)))
 		} else {
-			a.ToastSuccess(fmt.Sprintf("已取消收藏 %d 篇文档", updated))
+			a.ToastSuccess(fmt.Sprintf("Removed %s from Favorites", formatItemCount(updated)))
 		}
 	}
 }
@@ -1915,7 +1924,7 @@ func (a *App) batchDeleteHomeItemsToTrash(items []homeGalleryItem) {
 		return
 	}
 
-	a.ToastUndo(fmt.Sprintf("已将 %d 项移入回收站", total), func() {
+	a.ToastUndo(fmt.Sprintf("Moved %s to Trash", formatItemCount(total)), func() {
 		a.batchRestoreHomeItems(deletedFolders, deletedNotes, deletedBoards)
 	})
 }
@@ -1943,7 +1952,7 @@ func (a *App) batchRestoreHomeItems(folderIDs, noteIDs, wbIDs []string) {
 	}
 	_ = a.st.Refresh(context.Background())
 	if restored > 0 {
-		a.ToastSuccess(fmt.Sprintf("已恢复 %d 项", restored))
+		a.ToastSuccess(fmt.Sprintf("Restored %s", formatItemCount(restored)))
 	}
 }
 
@@ -2004,7 +2013,7 @@ func (a *App) batchMoveHomeItemsToFolder(items []homeGalleryItem, targetFolderID
 	a.homeState().exitBatchMode()
 	_ = a.st.Refresh(context.Background())
 	if moved > 0 {
-		a.ToastSuccess(fmt.Sprintf("已移动 %d 项", moved))
+		a.ToastSuccess(fmt.Sprintf("Moved %s", formatItemCount(moved)))
 	}
 }
 
@@ -2018,16 +2027,16 @@ func (a *App) renderHomeFolderMissingState(c *ui.Context) {
 		Gap(12).
 		Children(func() {
 			design.Icon(c, "folder", 32, design.ColorMutedForeground())
-			ui.Text(c, "目录不存在").
+			ui.Text(c, "Folder not found").
 				Font(theme.UIFamily()).
 				FontSize(16).
 				FontWeight(600).
 				TextColor(design.ColorForeground())
-			design.MutedLabel(c, "该文件夹可能已被移动或移入回收站。")
+			design.MutedLabel(c, "This folder may have been moved or moved to Trash.")
 			design.PrimaryButton("home-missing-back").
 				Size(design.ButtonSm).
 				Icon("home").
-				Label("返回我的文档").
+				Label("Back to Home").
 				OnClick(func() { a.OpenHome() }).
 				Render(c)
 		})
@@ -2035,16 +2044,16 @@ func (a *App) renderHomeFolderMissingState(c *ui.Context) {
 
 func (a *App) renderHomeEmptyState(c *ui.Context, isFolderView bool, tab homeTabMode, curFolder *string) {
 	iconName := "doc"
-	title := "暂无文档"
-	desc := "新建笔记、白板或文件夹，开始整理你的想法。"
+	title := "No documents yet"
+	desc := "Create a note, canvas, or folder to start organizing your thoughts."
 	if !isFolderView && tab == homeTabFavorites {
 		iconName = "star"
-		title = "暂无收藏"
-		desc = "在卡片或文档菜单中点击「收藏」，重要内容会集中显示在这里。"
+		title = "No favorites yet"
+		desc = "Add notes or canvases to Favorites to keep important work handy here."
 	} else if isFolderView {
 		iconName = "folder-open"
-		title = "文件夹为空"
-		desc = "在这里新建笔记或白板，或将已有文档拖拽进来。"
+		title = "Folder is empty"
+		desc = "Create a note or canvas here, or drag existing documents into this folder."
 	}
 
 	ui.Column(c).Key("home-empty-state").
@@ -2065,7 +2074,7 @@ func (a *App) renderHomeEmptyState(c *ui.Context, isFolderView bool, tab homeTab
 				if !isFolderView && tab == homeTabFavorites {
 					design.OutlineButton("home-empty-all").
 						Size(design.ButtonSm).
-						Label("查看我的文档").
+						Label("View all").
 						OnClick(func() { a.homeState().tab = homeTabAll }).
 						Render(c)
 					return
@@ -2073,13 +2082,13 @@ func (a *App) renderHomeEmptyState(c *ui.Context, isFolderView bool, tab homeTab
 				design.PrimaryButton("home-empty-new-note").
 					Size(design.ButtonSm).
 					Icon("file-plus").
-					Label("新建笔记").
+					Label("New Note").
 					OnClick(func() { a.CreateNoteAndOpen(curFolder) }).
 					Render(c)
 				design.OutlineButton("home-empty-new-wb").
 					Size(design.ButtonSm).
 					Icon("board").
-					Label("新建白板").
+					Label("New Canvas").
 					OnClick(func() { a.CreateWhiteboardAndOpen(curFolder) }).
 					Render(c)
 			})
@@ -2138,22 +2147,22 @@ func (a *App) renderHomeSortMenuOverlay(c *ui.Context, sortMode string) {
 					a.setHomeSortMode(mode, nil)
 				}
 				design.NewMenuItem("hsort-manual").
-					Label("手动排序").
+					Label("Manual").
 					Checked(sortMode == state.SortModeManual).
 					OnClick(func() { pick(state.SortModeManual) }).
 					Render(c)
 				design.NewMenuItem("hsort-updated").
-					Label("最近修改").
+					Label("Last edited").
 					Checked(sortMode == state.SortModeUpdated).
 					OnClick(func() { pick(state.SortModeUpdated) }).
 					Render(c)
 				design.NewMenuItem("hsort-created").
-					Label("最近创建").
+					Label("Date created").
 					Checked(sortMode == state.SortModeCreated).
 					OnClick(func() { pick(state.SortModeCreated) }).
 					Render(c)
 				design.NewMenuItem("hsort-title").
-					Label("标题 A→Z").
+					Label("Title").
 					Checked(sortMode == state.SortModeTitle).
 					OnClick(func() { pick(state.SortModeTitle) }).
 					Render(c)
@@ -2161,7 +2170,7 @@ func (a *App) renderHomeSortMenuOverlay(c *ui.Context, sortMode string) {
 				if sortMode != state.SortModeManual {
 					design.MenuSeparator(c)
 					design.NewMenuItem("hsort-desc").
-						Label("降序").
+						Label("Descending").
 						Checked(hs.sortDir == sortDirDesc).
 						OnClick(func() {
 							d := sortDirDesc
@@ -2170,7 +2179,7 @@ func (a *App) renderHomeSortMenuOverlay(c *ui.Context, sortMode string) {
 						}).
 						Render(c)
 					design.NewMenuItem("hsort-asc").
-						Label("升序").
+						Label("Ascending").
 						Checked(hs.sortDir == sortDirAsc).
 						OnClick(func() {
 							d := sortDirAsc
@@ -2209,37 +2218,37 @@ func (a *App) renderHomeCardMenuOverlay(c *ui.Context) {
 			Render(c, func(c *ui.Context) {
 				if kind == homeItemFolder {
 					fid := folder.ID
-					design.NewMenuItem("hfm-open").Icon("folder-open").Label("打开").OnClick(func() {
+					design.NewMenuItem("hfm-open").Icon("folder-open").Label("Open").OnClick(func() {
 						hs.closeMenus()
 						a.OpenFolder(fid)
 					}).Render(c)
-					design.NewMenuItem("hfm-rename").Icon("pencil").Label("重命名").OnClick(func() {
+					design.NewMenuItem("hfm-rename").Icon("pencil").Label("Rename").OnClick(func() {
 						hs.closeMenus()
 						a.OpenRenameDialog("folder", fid, folder.Name)
 					}).Render(c)
-					design.NewMenuItem("hfm-new-doc").Icon("file-plus").Label("新建子文档").OnClick(func() {
+					design.NewMenuItem("hfm-new-doc").Icon("file-plus").Label("New Note").OnClick(func() {
 						hs.closeMenus()
 						id := fid
 						a.CreateNoteAndOpen(&id)
 					}).Render(c)
-					design.NewMenuItem("hfm-new-wb").Icon("board").Label("新建子白板").OnClick(func() {
+					design.NewMenuItem("hfm-new-wb").Icon("board").Label("New Canvas").OnClick(func() {
 						hs.closeMenus()
 						id := fid
 						a.CreateWhiteboardAndOpen(&id)
 					}).Render(c)
 					design.MenuSeparator(c)
-					design.NewMenuItem("hfm-delete").Icon("bin").Label("删除").Destructive(true).OnClick(func() {
+					design.NewMenuItem("hfm-delete").Icon("bin").Label("Move to Trash").Destructive(true).OnClick(func() {
 						hs.closeMenus()
 						a.DeleteFolderToTrash(fid)
 					}).Render(c)
 					return
 				}
 
-				pinLabel := "收藏"
+				pinLabel := "Add to Favorites"
 				if doc.Pinned {
-					pinLabel = "取消收藏"
+					pinLabel = "Remove from Favorites"
 				}
-				design.NewMenuItem("hdm-open").Icon(docKindIconName(doc.Kind)).Label("打开").OnClick(func() {
+				design.NewMenuItem("hdm-open").Icon(docKindIconName(doc.Kind)).Label("Open").OnClick(func() {
 					hs.closeMenus()
 					if doc.Kind == state.DocKindWhiteboard {
 						a.OpenWhiteboard(doc.ID)
@@ -2255,7 +2264,7 @@ func (a *App) renderHomeCardMenuOverlay(c *ui.Context) {
 						a.ToggleNotePin(doc.ID, doc.Pinned)
 					}
 				}).Render(c)
-				design.NewMenuItem("hdm-rename").Icon("pencil").Label("重命名").OnClick(func() {
+				design.NewMenuItem("hdm-rename").Icon("pencil").Label("Rename").OnClick(func() {
 					hs.closeMenus()
 					if doc.Kind == state.DocKindWhiteboard {
 						a.OpenRenameDialog("whiteboard", doc.ID, doc.DisplayTitle())
@@ -2263,11 +2272,11 @@ func (a *App) renderHomeCardMenuOverlay(c *ui.Context) {
 						a.OpenRenameDialog("note", doc.ID, doc.DisplayTitle())
 					}
 				}).Render(c)
-				design.NewMenuItem("hdm-move").Icon("folder-input").Label("移动到").OnClick(func() {
+				design.NewMenuItem("hdm-move").Icon("folder-input").Label("Move to…").OnClick(func() {
 					hs.closeMenus()
 					a.OpenMoveDialog(doc.Kind, doc.ID)
 				}).Render(c)
-				design.NewMenuItem("hdm-dup").Icon("copy").Label("创建副本").OnClick(func() {
+				design.NewMenuItem("hdm-dup").Icon("copy").Label("Duplicate").OnClick(func() {
 					hs.closeMenus()
 					if doc.Kind == state.DocKindWhiteboard {
 						a.DuplicateWhiteboard(doc.ID)
@@ -2276,7 +2285,7 @@ func (a *App) renderHomeCardMenuOverlay(c *ui.Context) {
 					}
 				}).Render(c)
 				design.MenuSeparator(c)
-				design.NewMenuItem("hdm-delete").Icon("bin").Label("删除").Destructive(true).OnClick(func() {
+				design.NewMenuItem("hdm-delete").Icon("bin").Label("Move to Trash").Destructive(true).OnClick(func() {
 					hs.closeMenus()
 					if doc.Kind == state.DocKindWhiteboard {
 						a.DeleteWhiteboardToTrash(doc.ID)
@@ -2334,15 +2343,15 @@ func (a *App) renderHomeBatchMoveDialog(
 		design.Scrim(c, "home-bmove-scrim", closeDlg, func(c *ui.Context) {
 			design.NewDialog("home-bmove-dialog").
 				Width(420).
-				Title(fmt.Sprintf("移动 %d 项到", len(selectedItems))).
-				Description("选择目标文件夹位置。").
+				Title("Move to…").
+				Description(fmt.Sprintf("Choose a destination folder for %s.", formatItemCount(len(selectedItems)))).
 				Closable(closeDlg).
 				OnEscape(closeDlg).
 				Footer(func(c *ui.Context) {
 					ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
 						design.OutlineButton("home-bmove-cancel").
 							Size(design.ButtonSm).
-							Label("取消").
+							Label("Cancel").
 							OnClick(closeDlg).
 							Render(c)
 					})
@@ -2354,7 +2363,7 @@ func (a *App) renderHomeBatchMoveDialog(
 						ui.Column(c).FillWidth().Gap(2).Children(func() {
 							design.NewMenuItem("home-bmove-root").
 								Icon("home").
-								Label("我的文档（根目录）").
+								Label("Workspace (Root)").
 								OnClick(func() { pickDest(nil) }).
 								Render(c)
 							for _, f := range snap.Folders {
@@ -2605,7 +2614,7 @@ func collectHomeMiniBlocks(nodes []rawPreviewNode, out *[]miniBlock, firstImg *s
 				variant = "info"
 			}
 			if txt == "" {
-				txt = "提示"
+				txt = "Note"
 			}
 			*out = append(*out, miniBlock{Kind: miniCallout, Variant: variant, Text: truncateRunes(txt, 64)})
 
@@ -2674,7 +2683,7 @@ func collectHomeMiniBlocks(nodes []rawPreviewNode, out *[]miniBlock, firstImg *s
 		case "moteWhiteboard":
 			wbTitle, _ := n.Attrs["title"].(string)
 			if strings.TrimSpace(wbTitle) == "" {
-				wbTitle = "内嵌白板"
+				wbTitle = "Embedded Canvas"
 			}
 			*out = append(*out, miniBlock{Kind: miniWhiteboard, Text: truncateRunes(wbTitle, 28)})
 

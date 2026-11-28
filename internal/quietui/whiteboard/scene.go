@@ -456,7 +456,7 @@ func (e Element) MarshalJSON() ([]byte, error) {
 	case ElementFrame:
 		title := e.Title
 		if title == "" {
-			title = "画框"
+			title = "Frame"
 		}
 		out["title"] = title
 	case ElementSticky:
@@ -513,7 +513,7 @@ func (e Element) MarshalJSON() ([]byte, error) {
 		}
 		title := e.Title
 		if title == "" {
-			title = "无标题"
+			title = "Untitled"
 		}
 		out["noteId"] = e.NoteID
 		out["title"] = title
@@ -589,7 +589,7 @@ func (e *Element) UnmarshalJSON(data []byte) error {
 	case ElementEllipse, ElementDiamond:
 		el.Text = readStringField(rawMap, "text", "")
 	case ElementFrame:
-		el.Title = readStringField(rawMap, "title", "画框")
+		el.Title = readStringField(rawMap, "title", "Frame")
 	case ElementSticky:
 		el.Tone = normalizeStickyTone(StickyTone(readStringField(rawMap, "tone", "sun")))
 		el.Text = readStringField(rawMap, "text", "")
@@ -645,7 +645,7 @@ func (e *Element) UnmarshalJSON(data []byte) error {
 		}
 	case ElementNoteCard:
 		el.NoteID = readStringField(rawMap, "noteId", "")
-		el.Title = readStringField(rawMap, "title", "无标题")
+		el.Title = readStringField(rawMap, "title", "Untitled")
 		el.FolderPath = readStringField(rawMap, "folderPath", "")
 		el.Excerpt = readStringField(rawMap, "excerpt", "")
 		if readStringField(rawMap, "displayMode", "compact") == "expanded" {

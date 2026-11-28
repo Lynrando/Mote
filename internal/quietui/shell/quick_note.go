@@ -55,9 +55,9 @@ func (a *App) QuickNoteView(c *ui.Context) {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 					design.Kbd(c, "⌘")
 					design.Kbd(c, "↵")
-					ui.Text(c, "保存").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
+					ui.Text(c, "Save").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
 					design.Kbd(c, "Esc")
-					ui.Text(c, "关闭").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
+					ui.Text(c, "Close").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
 				})
 			})
 
@@ -70,11 +70,11 @@ func (a *App) QuickNoteView(c *ui.Context) {
 			Padding(16, 18).
 			Gap(12).
 			Children(func() {
-				design.TextField(c, fmt.Sprintf("qn-title-%d", a.qnDraftSeq), &a.qnTitle, "快速记录标题（可选）…",
+				design.TextField(c, fmt.Sprintf("qn-title-%d", a.qnDraftSeq), &a.qnTitle, "Untitled",
 					design.WithOnSubmit(func(string) { a.qnFocusBody = true }),
 				)
 
-				bodyEl := design.TextAreaField(c, fmt.Sprintf("qn-body-%d", a.qnDraftSeq), &a.qnBody, "直接输入内容，支持 Markdown 语法…",
+				bodyEl := design.TextAreaField(c, fmt.Sprintf("qn-body-%d", a.qnDraftSeq), &a.qnBody, "Write a quick note…",
 					design.WithFieldMinHeight(240),
 				)
 				bodyEl.Grow(1).Shrink(1)
@@ -98,7 +98,7 @@ func (a *App) QuickNoteView(c *ui.Context) {
 						})
 					}
 					ui.Row(c).Key("qn-tag-input-row").FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-						design.TextField(c, "qn-tag-input", &a.qnTagDraft, "添加标签后按回车（逗号分隔）…",
+						design.TextField(c, "qn-tag-input", &a.qnTagDraft, "Add tag…",
 							design.WithFieldSize(design.FieldSm),
 							design.WithLeadingIcon("hash"),
 							design.WithOnSubmit(func(string) { a.commitQuickNoteTagDraft() }),
@@ -106,7 +106,7 @@ func (a *App) QuickNoteView(c *ui.Context) {
 						design.GhostButton("qn-tag-add").
 							Size(design.ButtonSm).
 							Icon("plus").
-							Label("添加").
+							Label("Add").
 							Disabled(strings.TrimSpace(a.qnTagDraft) == "").
 							OnClick(func() { a.commitQuickNoteTagDraft() }).
 							Render(c)
@@ -127,20 +127,20 @@ func (a *App) QuickNoteView(c *ui.Context) {
 			Children(func() {
 				design.GhostButton("qn-close-btn").
 					Size(design.ButtonSm).
-					Label("关闭").
+					Label("Cancel").
 					OnClick(func() { a.closeQuickNoteWindow() }).
 					Render(c)
 
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					design.OutlineButton("qn-save-new-btn").
 						Size(design.ButtonSm).
-						Label("保存并新建").
+						Label("Save & New").
 						OnClick(func() { a.saveQuickNote(false) }).
 						Render(c)
 					design.PrimaryButton("qn-save-btn").
 						Size(design.ButtonSm).
 						Icon("check").
-						Label("保存并关闭").
+						Label("Save & Close").
 						OnClick(func() { a.saveQuickNote(true) }).
 						Render(c)
 				})
@@ -196,7 +196,7 @@ func (a *App) saveQuickNote(closeAfter bool) {
 	title := strings.TrimSpace(a.qnTitle)
 	body := strings.TrimSpace(a.qnBody)
 	if title == "" && body == "" {
-		a.ToastInfo("请输入内容后再保存")
+		a.ToastInfo("Enter content before saving")
 		return
 	}
 
@@ -207,7 +207,7 @@ func (a *App) saveQuickNote(closeAfter bool) {
 		Tags:    tags,
 	})
 	if err != nil {
-		a.ToastError("保存 Quick Note 失败", err.Error())
+		a.ToastError("Failed to save Quick Note", err.Error())
 		return
 	}
 
@@ -218,7 +218,7 @@ func (a *App) saveQuickNote(closeAfter bool) {
 	a.qnDraftSeq++
 
 	a.st.RefreshAsync()
-	a.ToastSuccess("已保存到 Mote", noteDisplayTitle(created.Title, created.Excerpt))
+	a.ToastSuccess("Saved to Mote", noteDisplayTitle(created.Title, created.Excerpt))
 	if closeAfter {
 		a.closeQuickNoteWindow()
 	}

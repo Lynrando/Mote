@@ -193,15 +193,13 @@ func TestOnboardingAutoTriggerAndNonEmptyGuard(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Mote",
-		"一个又快又安静的本地笔记应用。",
-		"界面语言",
-		"简体中文",
-		"数据目录",
-		"更改...",
-		"随手记",
+		"A fast, quiet local workspace for your notes.",
+		"Data folder",
+		"Change…",
+		"Quick Note",
 		defaultHK,
-		"跳过",
-		"下一步 ↵",
+		"Skip",
+		"Next ↵",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("Step 1 missing expected text %q; texts=%v", want, tt.Texts())
@@ -237,58 +235,27 @@ func TestOnboardingStep1PreferencesAndNavigation(t *testing.T) {
 
 	tt := newOnboardingTester(fx.app, false)
 
-	// 1. Language SelectField opens design.Popover.Menu and persists UIPrefs.Language.
-	clickOnboardingButton(t, tt, "简体中文")
-	if !tt.HasText("English") {
-		t.Fatalf("expected language popover menu showing 'English'; texts=%v", tt.Texts())
-	}
-	clickOnboardingButton(t, tt, "English")
-	if got := fx.st.Prefs().Language; got != "en-US" {
-		t.Fatalf("UIPrefs.Language = %q, want en-US", got)
-	}
-	if disk := state.LoadUIPrefs(fx.dir); disk.Language != "en-US" {
-		t.Fatalf("persisted Language = %q, want en-US", disk.Language)
-	}
-
-	// Open again and press Esc to dismiss cleanly without exiting onboarding.
-	clickOnboardingButton(t, tt, "English")
-	if !tt.HasText("简体中文") {
-		t.Fatalf("expected language popover menu showing '简体中文'; texts=%v", tt.Texts())
-	}
-	tt.Key(0, ui.KeyEscape)
-	tt.Frame()
-	if !fx.app.shouldShowOnboarding() || fx.app.OnboardingStep() != 1 {
-		t.Fatal("pressing Esc with language popover open must close only popover and stay on Step 1")
-	}
-
-	// Switch back to 简体中文.
-	clickOnboardingButton(t, tt, "English")
-	clickOnboardingButton(t, tt, "简体中文")
-	if got := fx.st.Prefs().Language; got != "zh-CN" {
-		t.Fatalf("UIPrefs.Language = %q, want zh-CN", got)
-	}
-
-	// 2. Data directory picker updates path pill and fires ToastSuccess.
+	// 1. Data directory picker updates path pill and fires ToastSuccess.
 	customDir := filepath.Join(t.TempDir(), "custom-mote-vault")
 	fx.app.SetOnboardingDataDirPicker(func() (string, error) {
 		return customDir, nil
 	})
-	clickOnboardingButton(t, tt, "更改...")
+	clickOnboardingButton(t, tt, "Change…")
 	if !tt.HasText("custom-mote-vault") {
 		t.Fatalf("expected updated data directory pill 'custom-mote-vault'; texts=%v", tt.Texts())
 	}
-	if !tt.HasText("已设置数据目录") {
-		t.Errorf("expected ToastSuccess '已设置数据目录'; texts=%v", tt.Texts())
+	if !tt.HasText("Data folder updated") {
+		t.Errorf("expected ToastSuccess 'Data folder updated'; texts=%v", tt.Texts())
 	}
 
-	// 3. Hotkey pill records & persists DesktopSettings.QuickNoteHotkey; Enter while recording does NOT advance.
+	// 2. Hotkey pill records & persists DesktopSettings.QuickNoteHotkey; Enter while recording does NOT advance.
 	defaultHK := "⌥ Space"
 	if runtime.GOOS != "darwin" {
 		defaultHK = "Alt Space"
 	}
 	clickOnboardingButton(t, tt, defaultHK)
-	if !tt.HasText("按下热键...") {
-		t.Fatalf("expected hotkey recording state '按下热键...'; texts=%v", tt.Texts())
+	if !tt.HasText("Press shortcut…") {
+		t.Fatalf("expected hotkey recording state 'Press shortcut…'; texts=%v", tt.Texts())
 	}
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
@@ -301,35 +268,35 @@ func TestOnboardingStep1PreferencesAndNavigation(t *testing.T) {
 	if got := fx.settings.Get().QuickNoteHotkey; got != "Alt+Shift+Q" {
 		t.Fatalf("DesktopSettings.QuickNoteHotkey = %q, want Alt+Shift+Q", got)
 	}
-	if !tt.HasText("随手记热键已更新") {
-		t.Errorf("expected ToastSuccess '随手记热键已更新'; texts=%v", tt.Texts())
+	if !tt.HasText("Quick Note shortcut updated") {
+		t.Errorf("expected ToastSuccess 'Quick Note shortcut updated'; texts=%v", tt.Texts())
 	}
 
-	// 4. Click "下一步 ↵" -> Step 2; click "‹ 上一步" -> Step 1.
-	clickOnboardingButton(t, tt, "下一步 ↵")
+	// 3. Click "Next ↵" -> Step 2; click "Back" -> Step 1.
+	clickOnboardingButton(t, tt, "Next ↵")
 	if fx.app.OnboardingStep() != 2 {
-		t.Fatalf("expected Step 2 after clicking 下一步 ↵, got %d", fx.app.OnboardingStep())
+		t.Fatalf("expected Step 2 after clicking Next ↵, got %d", fx.app.OnboardingStep())
 	}
 	for _, want := range []string{
-		"带上已有的笔记",
-		"导入的是副本，原来的文件不会被改动。也可以跳过，以后从菜单导入。",
-		"导入文件夹",
-		"Obsidian、Typora 或任何放着 Markdown 的文件夹",
-		"选择...",
-		"‹ 上一步",
-		"开始使用 ↵",
+		"Bring your existing notes",
+		"Imports a copy without modifying your original files. You can also skip and import later.",
+		"Markdown folder",
+		"Obsidian, Typora, or any folder of Markdown files",
+		"Import folder…",
+		"Back",
+		"Get started ↵",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("Step 2 missing expected text %q; texts=%v", want, tt.Texts())
 		}
 	}
 
-	clickOnboardingButton(t, tt, "‹ 上一步")
+	clickOnboardingButton(t, tt, "Back")
 	if fx.app.OnboardingStep() != 1 {
-		t.Fatalf("expected Step 1 after clicking ‹ 上一步, got %d", fx.app.OnboardingStep())
+		t.Fatalf("expected Step 1 after clicking Back, got %d", fx.app.OnboardingStep())
 	}
 
-	// 5. Pressing Enter on Step 1 advances to Step 2.
+	// 4. Pressing Enter on Step 1 advances to Step 2.
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
 	if fx.app.OnboardingStep() != 2 {
@@ -366,12 +333,12 @@ func TestOnboardingStep2CopyOnlyImportAndFinish(t *testing.T) {
 	beforeImg := hashFileSHA256(t, nestedImg)
 
 	tt := newOnboardingTester(fx.app, true)
-	clickOnboardingButton(t, tt, "下一步 ↵")
+	clickOnboardingButton(t, tt, "Next ↵")
 
 	fx.app.SetOnboardingImportPicker(func() (string, error) {
 		return srcDir, nil
 	})
-	clickOnboardingButton(t, tt, "选择...")
+	clickOnboardingButton(t, tt, "Import folder…")
 
 	waitUntil(t, 4*time.Second, "copy-only folder import to finish", func() bool {
 		st := fx.app.onboardingUI()
@@ -383,19 +350,19 @@ func TestOnboardingStep2CopyOnlyImportAndFinish(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	// Must remain latched on Step 2 so user sees the live imported count badge before clicking 开始使用 ↵.
+	// Must remain latched on Step 2 so user sees the live imported count badge before clicking Get started ↵.
 	if !fx.app.shouldShowOnboarding() || fx.app.OnboardingStep() != 2 {
 		t.Fatalf("expected onboarding latched on Step 2 after import, show=%v step=%d",
 			fx.app.shouldShowOnboarding(), fx.app.OnboardingStep())
 	}
-	if !tt.HasText("已导入 2 篇") {
-		t.Errorf("expected live imported count badge '已导入 2 篇'; texts=%v", tt.Texts())
+	if !tt.HasText("2 imported") {
+		t.Errorf("expected live imported count badge '2 imported'; texts=%v", tt.Texts())
 	}
-	if !tt.HasText("已导入 2 篇笔记") {
-		t.Errorf("expected detailed import summary '已导入 2 篇笔记'; texts=%v", tt.Texts())
+	if !tt.HasText("Imported 2 notes") {
+		t.Errorf("expected detailed import summary 'Imported 2 notes'; texts=%v", tt.Texts())
 	}
-	if !tt.HasText("导入完成") {
-		t.Errorf("expected ToastSuccess '导入完成'; texts=%v", tt.Texts())
+	if !tt.HasText("Import complete") {
+		t.Errorf("expected ToastSuccess 'Import complete'; texts=%v", tt.Texts())
 	}
 
 	// Verify source files are 100% untouched.
@@ -423,7 +390,7 @@ func TestOnboardingStep2CopyOnlyImportAndFinish(t *testing.T) {
 	fx.app.SetOnboardingImportPicker(func() (string, error) {
 		return zipPath, nil
 	})
-	clickOnboardingButton(t, tt, "选择...")
+	clickOnboardingButton(t, tt, "Import folder…")
 	waitUntil(t, 4*time.Second, "zip archive import to finish", func() bool {
 		return len(fx.st.Snapshot().Notes) >= 3
 	})
@@ -433,9 +400,9 @@ func TestOnboardingStep2CopyOnlyImportAndFinish(t *testing.T) {
 	}
 
 	// Finish onboarding -> persists OnboardingCompleted=true and transitions smoothly into Home.
-	clickOnboardingButton(t, tt, "开始使用 ↵")
+	clickOnboardingButton(t, tt, "Get started ↵")
 	if fx.app.shouldShowOnboarding() {
-		t.Fatal("expected onboarding to close after clicking 开始使用 ↵")
+		t.Fatal("expected onboarding to close after clicking Get started ↵")
 	}
 	if !fx.st.Prefs().OnboardingCompleted {
 		t.Fatal("expected UIPrefs.OnboardingCompleted=true in memory")
@@ -450,17 +417,17 @@ func TestOnboardingStep2CopyOnlyImportAndFinish(t *testing.T) {
 }
 
 func TestOnboardingSkipAndReplayOnNonEmptyWorkspace(t *testing.T) {
-	// 1. Clicking "跳过" immediately dismisses onboarding and persists OnboardingCompleted=true.
+	// 1. Clicking "Skip" immediately dismisses onboarding and persists OnboardingCompleted=true.
 	empty := newEmptyOnboardingFixture(t)
 	defer empty.cleanup()
 
 	ttEmpty := newOnboardingTester(empty.app, true)
-	clickOnboardingButton(t, ttEmpty, "跳过")
+	clickOnboardingButton(t, ttEmpty, "Skip")
 	if empty.app.shouldShowOnboarding() {
-		t.Fatal("expected 跳过 to close onboarding")
+		t.Fatal("expected Skip to close onboarding")
 	}
 	if !empty.st.Prefs().OnboardingCompleted {
-		t.Fatal("expected 跳过 to persist OnboardingCompleted=true")
+		t.Fatal("expected Skip to persist OnboardingCompleted=true")
 	}
 	if disk := state.LoadUIPrefs(empty.dir); !disk.OnboardingCompleted {
 		t.Fatal("expected OnboardingCompleted=true written to ui_prefs.json on skip")
@@ -488,7 +455,7 @@ func TestOnboardingSkipAndReplayOnNonEmptyWorkspace(t *testing.T) {
 		t.Fatalf("expected ReplayOnboarding on non-empty workspace to show Step 1, show=%v step=%d",
 			fx.app.shouldShowOnboarding(), fx.app.OnboardingStep())
 	}
-	if !tt.HasText("一个又快又安静的本地笔记应用。") {
+	if !tt.HasText("A fast, quiet local workspace for your notes.") {
 		t.Fatalf("expected Step 1 hero on replay; texts=%v", tt.Texts())
 	}
 
@@ -540,17 +507,11 @@ func TestOnboardingHeadless1440x900Renders(t *testing.T) {
 		t.Errorf("expected dark frosted glass card at (720,500), got %+v", cardSample)
 	}
 
-	// 2. Step 1 with language popover menu open.
-	clickOnboardingButton(t, ttLight, "简体中文")
-	saveOnboardingShot(t, "quiet-onboarding-step1-lang-menu", ttLight)
-	ttLight.Key(0, ui.KeyEscape)
-	ttLight.Frame()
-
-	// 3. Step 2 idle render.
-	clickOnboardingButton(t, ttLight, "下一步 ↵")
+	// 2. Step 2 idle render.
+	clickOnboardingButton(t, ttLight, "Next ↵")
 	saveOnboardingShot(t, "quiet-onboarding-step2-idle", ttLight)
 
-	// 4. Step 2 post-import render with live count badge + summary + Toast.
+	// 3. Step 2 post-import render with live count badge + summary + Toast.
 	srcDir := t.TempDir()
 	vaultDir := filepath.Join(srcDir, "MyVault")
 	subDir := filepath.Join(vaultDir, "Notes")
@@ -559,7 +520,7 @@ func TestOnboardingHeadless1440x900Renders(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(subDir, "cover.png"), makeSamplePNG(t, 20, 20, color.RGBA{R: 52, G: 199, B: 89, A: 255}), 0o644)
 
 	fx.app.SetOnboardingImportPicker(func() (string, error) { return vaultDir, nil })
-	clickOnboardingButton(t, ttLight, "选择...")
+	clickOnboardingButton(t, ttLight, "Import folder…")
 	waitUntil(t, 4*time.Second, "snapshot import complete", func() bool {
 		st := fx.app.onboardingUI()
 		onboardingStateMu.Lock()
@@ -568,8 +529,8 @@ func TestOnboardingHeadless1440x900Renders(t *testing.T) {
 		return ready
 	})
 	ttLight.Frame()
-	if !ttLight.HasText("导入完成") {
-		t.Errorf("expected Toaster '导入完成' visible above onboarding; texts=%v", ttLight.Texts())
+	if !ttLight.HasText("Import complete") {
+		t.Errorf("expected Toaster 'Import complete' visible above onboarding; texts=%v", ttLight.Texts())
 	}
 	saveOnboardingShot(t, "quiet-onboarding-step2-imported", ttLight)
 }

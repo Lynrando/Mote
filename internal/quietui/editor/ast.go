@@ -1452,7 +1452,7 @@ func (d *DocumentAST) ConvertBlock(blockID, targetKind string) (newFocusID strin
 	case "mermaid":
 		src := plain
 		if strings.TrimSpace(src) == "" {
-			src = "flowchart TD\n  A[开始] --> B[完成]"
+			src = "flowchart TD\n  A[Start] --> B[Done]"
 		}
 		next := NewCodeBlock("mermaid", src)
 		replacements = []*BlockNode{next}

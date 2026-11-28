@@ -30,52 +30,52 @@ func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs
 
 	quickActions := []searchItem{
 		{
-			key: "act-new-note", section: "快捷操作", title: "新建空白笔记", subtitle: "在当前位置创建新笔记",
+			key: "act-new-note", section: "Quick actions", title: "New Note", subtitle: "Create a blank note in the current location",
 			icon: "file-plus", keys: []string{"⌘", "N"},
 			run: func() { a.CreateNoteAndOpen(curFolder) },
 		},
 		{
-			key: "act-new-wb", section: "快捷操作", title: "新建白板", subtitle: "原生无限思维画布",
+			key: "act-new-wb", section: "Quick actions", title: "New Canvas", subtitle: "Create an infinite canvas",
 			icon: "board",
 			run:  func() { a.CreateWhiteboardAndOpen(curFolder) },
 		},
 		{
-			key: "act-new-col", section: "快捷操作", title: "新建集合", subtitle: "多视图结构化数据与文档集合",
+			key: "act-new-col", section: "Quick actions", title: "New Collection", subtitle: "Create a multi-view structured collection",
 			icon: "layers",
 			run:  func() { a.OpenCreateCollectionDialog(curFolder) },
 		},
 		{
-			key: "act-new-folder", section: "快捷操作", title: "新建文件夹", subtitle: "整理笔记、白板与集合",
+			key: "act-new-folder", section: "Quick actions", title: "New Folder", subtitle: "Organize notes, canvases, and collections",
 			icon: "folder-plus",
 			run:  func() { a.OpenCreateFolderDialog(curFolder) },
 		},
 		{
-			key: "act-dark", section: "快捷操作", title: "切换深色 / 浅色外观",
+			key: "act-dark", section: "Quick actions", title: "Toggle Dark / Light Mode",
 			icon: "moon", keys: []string{"⌃", "⌘", "D"},
 			run: func() { a.ToggleDarkMode() },
 		},
 		{
-			key: "act-sidebar", section: "快捷操作", title: "收起 / 展开侧边栏",
+			key: "act-sidebar", section: "Quick actions", title: "Toggle Sidebar",
 			icon: "sidebar", keys: []string{"⌘", "\\"},
 			run: func() { a.ToggleSidebar() },
 		},
 		{
-			key: "act-focus", section: "快捷操作", title: "切换专注模式",
+			key: "act-focus", section: "Quick actions", title: "Toggle Focus Mode",
 			icon: "maximize", keys: []string{"⌘", "."},
 			run: func() { a.ToggleFocusMode() },
 		},
 		{
-			key: "act-home", section: "快捷操作", title: "返回主页",
+			key: "act-home", section: "Quick actions", title: "Go to Home",
 			icon: "home",
 			run:  func() { a.OpenHome() },
 		},
 		{
-			key: "act-settings", section: "快捷操作", title: "打开设置",
+			key: "act-settings", section: "Quick actions", title: "Open Settings",
 			icon: "settings", keys: []string{"⌘", ","},
 			run: func() { a.OpenSettings() },
 		},
 		{
-			key: "act-shortcuts", section: "快捷操作", title: "快捷键速查",
+			key: "act-shortcuts", section: "Quick actions", title: "Keyboard Shortcuts",
 			icon: "keyboard", keys: []string{"⌘", "/"},
 			run: func() { a.OpenShortcuts() },
 		},
@@ -89,7 +89,7 @@ func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs
 			d := doc
 			sub := d.FolderPath
 			if d.Kind == state.DocKindWhiteboard {
-				meta := fmt.Sprintf("%d 元素", d.ElementCount)
+				meta := formatElementCount(d.ElementCount)
 				if sub != "" {
 					sub += " · " + meta
 				} else {
@@ -100,7 +100,7 @@ func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs
 			}
 			items = append(items, searchItem{
 				key:      "recent-" + string(d.Kind) + "-" + d.ID,
-				section:  "最近浏览",
+				section:  "Recent",
 				title:    d.DisplayTitle(),
 				subtitle: sub,
 				icon:     docKindIconName(d.Kind),
@@ -140,7 +140,7 @@ func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs
 				}
 				items = append(items, searchItem{
 					key:      "fts-note-" + nid,
-					section:  "文档",
+					section:  "Documents",
 					title:    title,
 					subtitle: sub,
 					icon:     "doc",
@@ -168,7 +168,7 @@ func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs
 			seenNote[d.ID] = true
 			items = append(items, searchItem{
 				key:      "doc-note-" + d.ID,
-				section:  "文档",
+				section:  "Documents",
 				title:    d.DisplayTitle(),
 				subtitle: d.FolderPath,
 				icon:     "doc",
@@ -182,13 +182,13 @@ func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs
 			}
 			continue
 		}
-		sub := fmt.Sprintf("%d 元素", d.ElementCount)
+		sub := formatElementCount(d.ElementCount)
 		if d.FolderPath != "" {
 			sub = d.FolderPath + " · " + sub
 		}
 		items = append(items, searchItem{
 			key:      "doc-wb-" + d.ID,
-			section:  "文档",
+			section:  "Documents",
 			title:    d.DisplayTitle(),
 			subtitle: sub,
 			icon:     "board",
@@ -206,11 +206,11 @@ func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs
 			fid := f.ID
 			sub := f.Path
 			if sub == "" || sub == f.Name {
-				sub = fmt.Sprintf("%d 项", state.FolderItemCount(snap, fid))
+				sub = formatItemCount(state.FolderItemCount(snap, fid))
 			}
 			items = append(items, searchItem{
 				key:      "folder-" + fid,
-				section:  "文件夹",
+				section:  "Folders",
 				title:    f.Name,
 				subtitle: sub,
 				icon:     "folder",
@@ -240,7 +240,7 @@ func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs
 				headingText := ht
 				items = append(items, searchItem{
 					key:      fmt.Sprintf("heading-%s-%d", nid, hi),
-					section:  "标题",
+					section:  "Headings",
 					title:    headingText,
 					subtitle: noteTitle,
 					icon:     "hash",
@@ -325,7 +325,7 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 				Render(c, func(c *ui.Context) {
 					// Top search input
 					prevQ := a.searchQuery
-					fieldEl := design.TextField(c, "search-input", &a.searchQuery, "搜索笔记、白板、文件夹、标题或快捷操作…",
+					fieldEl := design.TextField(c, "search-input", &a.searchQuery, "Search notes, canvases, folders, or commands…",
 						design.WithLeadingIcon("search"),
 						design.WithOnSubmit(func(string) { runSelected() }),
 					)
@@ -346,14 +346,14 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 						ui.Column(c).FillWidth().Gap(2).Children(func() {
 							if len(items) == 0 {
 								ui.Column(c).FillWidth().Padding(28, 12).Center().Gap(10).Children(func() {
-									design.MutedLabel(c, "没有找到匹配结果")
+									design.MutedLabel(c, "No matching results")
 									if q := strings.TrimSpace(a.searchQuery); q != "" {
 										curFolder := currentTargetFolderID(a.CurrentTarget())
 										ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 											design.PrimaryButton("search-create-note").
 												Size(design.ButtonSm).
 												Icon("file-plus").
-												Label(fmt.Sprintf("新建笔记「%s」", truncateRunes(q, 16))).
+												Label(fmt.Sprintf("New Note \"%s\"", truncateRunes(q, 16))).
 												OnClick(func() {
 													a.searchOpen = false
 													if ops := a.st.NoteOps(); ops != nil {
@@ -372,7 +372,7 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 											design.OutlineButton("search-create-wb").
 												Size(design.ButtonSm).
 												Icon("board").
-												Label(fmt.Sprintf("新建白板「%s」", truncateRunes(q, 16))).
+												Label(fmt.Sprintf("New Canvas \"%s\"", truncateRunes(q, 16))).
 												OnClick(func() {
 													a.searchOpen = false
 													if ops := a.st.NoteOps(); ops != nil {
@@ -463,15 +463,15 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 							design.Kbd(c, "↑")
 							design.Kbd(c, "↓")
-							ui.Text(c, "选择").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
+							ui.Text(c, "Select").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
 						})
 						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 							design.Kbd(c, "↵")
-							ui.Text(c, "打开").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
+							ui.Text(c, "Open").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
 						})
 						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 							design.Kbd(c, "Esc")
-							ui.Text(c, "关闭").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
+							ui.Text(c, "Close").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
 						})
 					})
 				})

@@ -88,7 +88,7 @@ func (a *App) renderSettingsTopBar(c *ui.Context, prefs state.UIPrefs) {
 			a.renderExpandSidebarBtn(c)
 		}
 		wrapGlassPill(c, "tb-settings-crumb", 14, func() {
-			ui.Text(c, "设置").
+			ui.Text(c, "Settings").
 				SingleLine().
 				Font(theme.UIFamily()).
 				FontSize(12.5).
@@ -104,8 +104,8 @@ func (a *App) renderFocusTopBar(c *ui.Context) {
 	design.OutlineButton("tb-exit-focus").
 		Size(design.ButtonTool).
 		Icon("minimize").
-		Label("退出专注").
-		Tooltip("退出专注模式 (⌘.)").
+		Label("Exit focus").
+		Tooltip("Exit focus mode (⌘.)").
 		OnClick(func() { a.ToggleFocusMode() }).
 		Render(c)
 }
@@ -113,10 +113,10 @@ func (a *App) renderFocusTopBar(c *ui.Context) {
 func (a *App) renderExpandSidebarBtn(c *ui.Context) {
 	design.GhostButton("tb-expand-sb").
 		Icon("sidebar").
-		Tooltip("展开侧栏 (⌘\\)").
+		Tooltip("Expand sidebar (⌘\\)").
 		OnClick(func() { a.ToggleSidebar() }).
 		Render(c).
-		Label("展开侧栏")
+		Label("Expand sidebar")
 }
 
 // renderBrowseTopBar renders Quiet.md's single-row 48pt borderless topbar for Home and Folder views:
@@ -144,7 +144,7 @@ func (a *App) renderBrowseTopBar(
 			ui.Box(c).Key("tb-drag-left").Grow(1).Shrink(1).MinWidth(8).FillHeight().DragWindow()
 		})
 
-	// Centered quiet search pill ("搜索文档..." + ⌘ K)
+	// Centered quiet search pill ("Search…" + ⌘K)
 	a.renderSearchPill(c)
 
 	// Right cluster: keep Home topbar minimal (no redundant "..." / "import" / "+" buttons).
@@ -174,7 +174,7 @@ func (a *App) renderSearchPill(c *ui.Context) {
 	}
 
 	pill := ui.ButtonBase(c.Key("tb-search-pill")).
-		Label("搜索文档").
+		Label("Search").
 		Width(264).
 		MaxWidth(320).
 		MinWidth(180).
@@ -200,7 +200,7 @@ func (a *App) renderSearchPill(c *ui.Context) {
 
 	pill.Children(func() {
 		design.Icon(c, "search", 13.5, design.ColorMutedForeground())
-		ui.Text(c, "搜索…").
+		ui.Text(c, "Search…").
 			SingleLine().
 			Grow(1).
 			MinWidth(0).
@@ -220,7 +220,7 @@ func (a *App) renderSearchPill(c *ui.Context) {
 func (a *App) renderBrowseBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot, target state.NavTarget) {
 	wrapGlassPill(c, "tb-browse-crumb-pill", 14, func() {
 		if target.Kind != state.NavFolder {
-			ui.Text(c, "主页").
+			ui.Text(c, "Home").
 				SingleLine().
 				Font(theme.UIFamily()).
 				FontSize(12.5).
@@ -231,7 +231,7 @@ func (a *App) renderBrowseBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot
 
 		chain := folderBreadcrumbChain(snap.Folders, target.ID)
 		ui.Row(c).Key("tb-folder-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
-			a.renderCrumbBtn(c, "tb-crumb-home", "主页", func() { a.OpenHome() })
+			a.renderCrumbBtn(c, "tb-crumb-home", "Home", func() { a.OpenHome() })
 			for i, f := range chain {
 				design.Icon(c, "chevron-right", 12, design.ColorMutedForeground())
 				if i == len(chain)-1 {
@@ -288,23 +288,23 @@ func (a *App) renderDocTopBar(
 				Size(design.ButtonXs).
 				Width(26).Height(26).Radius(btnR).
 				Icon("search").
-				Tooltip("页内查找 (⌘F)").
+				Tooltip("Find in page (⌘F)").
 				OnClick(func() {
 					if a.noteEditor != nil {
 						a.noteEditor.OpenFindReplace(false)
 					}
 				}).
 				Render(c).
-				Label("查找")
+				Label("Find in page")
 		} else {
 			design.GhostButton("tb-doc-search").
 				Size(design.ButtonXs).
 				Width(26).Height(26).Radius(btnR).
 				Icon("search").
-				Tooltip("搜索文档 (⌘K)").
+				Tooltip("Search (⌘K)").
 				OnClick(func() { a.OpenCommandSearch() }).
 				Render(c).
-				Label("搜索")
+				Label("Search")
 		}
 
 		var moreBtn ui.Element
@@ -313,7 +313,7 @@ func (a *App) renderDocTopBar(
 			Width(26).Height(26).Radius(btnR).
 			Icon("ellipsis").
 			Selected(a.docMenuOpen).
-			Tooltip("更多操作").
+			Tooltip("More actions").
 			OnClick(func() {
 				wasOpen := a.docMenuOpen
 				a.closeAllMenus()
@@ -324,7 +324,7 @@ func (a *App) renderDocTopBar(
 				}
 			}).
 			Render(c).
-			Label("更多操作")
+			Label("More actions")
 	})
 }
 
@@ -378,7 +378,7 @@ func (a *App) renderCollectionTopBar(
 					}
 				}
 				design.Icon(c, "layers", 13.5, design.ColorBrandAccent())
-				name := "未命名集合"
+				name := "Untitled"
 				if found && strings.TrimSpace(db.Name) != "" {
 					name = db.Name
 				}
@@ -404,10 +404,10 @@ func (a *App) renderCollectionTopBar(
 			Size(design.ButtonXs).
 			Width(26).Height(26).Radius(btnR).
 			Icon("search").
-			Tooltip("搜索文档 (⌘K)").
+			Tooltip("Search (⌘K)").
 			OnClick(func() { a.OpenCommandSearch() }).
 			Render(c).
-			Label("搜索")
+			Label("Search")
 	})
 }
 
@@ -431,7 +431,7 @@ func (a *App) renderNoteBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot, 
 				}
 				colName := strings.TrimSpace(db.Name)
 				if colName == "" {
-					colName = "未命名集合"
+					colName = "Untitled"
 				}
 				cid := db.ID
 				a.renderCrumbBtn(c, "tb-note-col-"+cid, truncateRunes(colName, 20), func() { a.OpenCollection(cid) })
@@ -487,7 +487,7 @@ func (a *App) renderWhiteboardBreadcrumb(c *ui.Context, snap state.WorkspaceSnap
 
 		prevTitle := a.wbTitle
 		inp := ui.TextInputBase(c.Key("tb-wb-title-"+wbID), &a.wbTitle).
-			Label("白板标题").
+			Label("Canvas title").
 			Width(196).
 			Height(26).
 			Padding(0, 6).
@@ -496,7 +496,7 @@ func (a *App) renderWhiteboardBreadcrumb(c *ui.Context, snap state.WorkspaceSnap
 			FontSize(design.TextSM).
 			FontWeight(500).
 			TextColor(design.ColorForeground()).
-			Placeholder("未命名白板").
+			Placeholder("Untitled").
 			PlaceholderColor(design.ColorPlaceholder()).
 			CaretColor(theme.Caret()).
 			SelectionColor(theme.Selection()).
@@ -531,10 +531,10 @@ func (a *App) renderTopBarMenus(
 				Fit(fitH).
 				OnClickOutside(func() { a.topHomeMoreOpen = false }).
 				Render(c, func(c *ui.Context) {
-					darkLabel := "切换深色外观"
+					darkLabel := "Switch to Dark"
 					darkIcon := "moon"
 					if theme.Dark() {
-						darkLabel = "切换浅色外观"
+						darkLabel = "Switch to Light"
 						darkIcon = "sun"
 					}
 					design.NewMenuItem("thm-dark").Icon(darkIcon).Label(darkLabel).Shortcut("⌃⌘D").OnClick(func() {
@@ -542,20 +542,16 @@ func (a *App) renderTopBarMenus(
 						a.ToggleDarkMode()
 					}).Render(c)
 					design.MenuSeparator(c)
-					trashCnt := len(snap.DeletedNotes) + len(snap.DeletedFolders) + len(snap.DeletedWhiteboards)
-					trashLabel := "回收站"
-					if trashCnt > 0 {
-						trashLabel = "回收站"
-					}
-					design.NewMenuItem("thm-trash").Icon("bin").Label(trashLabel).OnClick(func() {
+					_ = snap
+					design.NewMenuItem("thm-trash").Icon("bin").Label("Trash").OnClick(func() {
 						a.topHomeMoreOpen = false
 						a.OpenSettingsSection("trash")
 					}).Render(c)
-					design.NewMenuItem("thm-shortcuts").Icon("keyboard").Label("快捷键").Shortcut("⌘/").OnClick(func() {
+					design.NewMenuItem("thm-shortcuts").Icon("keyboard").Label("Shortcuts").Shortcut("⌘/").OnClick(func() {
 						a.topHomeMoreOpen = false
 						a.OpenShortcuts()
 					}).Render(c)
-					design.NewMenuItem("thm-settings").Icon("settings").Label("设置").Shortcut("⌘,").OnClick(func() {
+					design.NewMenuItem("thm-settings").Icon("settings").Label("Settings").Shortcut("⌘,").OnClick(func() {
 						a.topHomeMoreOpen = false
 						a.OpenSettings()
 					}).Render(c)
@@ -577,16 +573,16 @@ func (a *App) renderTopBarMenus(
 				Fit(fitH).
 				OnClickOutside(func() { a.topNewMenuOpen = false }).
 				Render(c, func(c *ui.Context) {
-					design.NewMenuItem("tbn-note").Icon("file-plus").Label("新建笔记").Shortcut("⌘N").OnClick(func() {
+					design.NewMenuItem("tbn-note").Icon("file-plus").Label("New Note").Shortcut("⌘N").OnClick(func() {
 						a.topNewMenuOpen = false
 						a.CreateNoteAndOpen(folderID)
 					}).Render(c)
-					design.NewMenuItem("tbn-wb").Icon("board").Label("新建白板").OnClick(func() {
+					design.NewMenuItem("tbn-wb").Icon("board").Label("New Canvas").OnClick(func() {
 						a.topNewMenuOpen = false
 						a.CreateWhiteboardAndOpen(folderID)
 					}).Render(c)
 					if a.topNewAllowDir {
-						design.NewMenuItem("tbn-folder").Icon("folder-plus").Label("新建文件夹").OnClick(func() {
+						design.NewMenuItem("tbn-folder").Icon("folder-plus").Label("New Folder").OnClick(func() {
 							a.topNewMenuOpen = false
 							a.OpenCreateFolderDialog(folderID)
 						}).Render(c)

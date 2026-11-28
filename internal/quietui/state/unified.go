@@ -76,7 +76,7 @@ func (d DocItem) DisplayTitle() string {
 		return t
 	}
 	if d.Kind == DocKindWhiteboard {
-		return "未命名白板"
+		return "Untitled"
 	}
 	if ex := strings.TrimSpace(d.Excerpt); ex != "" {
 		for _, line := range strings.Split(strings.ReplaceAll(ex, "\r\n", "\n"), "\n") {
@@ -85,7 +85,7 @@ func (d DocItem) DisplayTitle() string {
 			}
 		}
 	}
-	return "无标题"
+	return "Untitled"
 }
 
 // NavTarget returns the workspace navigation destination for opening this document.

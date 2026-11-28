@@ -26,7 +26,7 @@ import (
 // codeBlockState caches the mygo/ui/editor.State and Mermaid view mode for a codeBlock node.
 type codeBlockState struct {
 	edState     *mygoeditor.State
-	mermaidMode int // 0 = 分栏, 1 = 预览, 2 = 代码
+	mermaidMode int // 0 = Split, 1 = Preview, 2 = Code
 	lastCode    string
 	lastLang    string
 	copiedUntil time.Time
@@ -74,10 +74,10 @@ var calloutVariantMeta = []struct {
 	Label string
 	Hue   string
 }{
-	{Key: "info", Label: "信息", Hue: "blue"},
-	{Key: "tip", Label: "提示", Hue: "green"},
-	{Key: "warn", Label: "注意", Hue: "orange"},
-	{Key: "note", Label: "随记", Hue: "purple"},
+	{Key: "info", Label: "Info", Hue: "blue"},
+	{Key: "tip", Label: "Tip", Hue: "green"},
+	{Key: "warn", Label: "Warning", Hue: "orange"},
+	{Key: "note", Label: "Note", Hue: "purple"},
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
@@ -204,23 +204,23 @@ func isNonTextSelectableBlock(t string) bool {
 func blockDisplayName(t string) string {
 	switch t {
 	case "moteImage":
-		return "图片"
+		return "Image"
 	case "moteWhiteboard":
-		return "白板"
+		return "Canvas"
 	case "horizontalRule":
-		return "分割线"
+		return "Divider"
 	case "blockMath":
-		return "公式块"
+		return "Math equation"
 	case "moteAttachment":
-		return "附件"
+		return "Attachment"
 	case "codeBlock":
-		return "代码块"
+		return "Code block"
 	case "table":
-		return "表格"
+		return "Table"
 	case "moteCollection":
-		return "集合视图"
+		return "Collection"
 	default:
-		return "块"
+		return "Block"
 	}
 }
 
@@ -414,9 +414,9 @@ func (e *BlockEditor) renderBlockHandle(
 
 		el := design.BlockHandle(c, "blk-handle-"+blk.ID, glyphName, glyphColor, menuOpen, onClick)
 		if isEmptyLine {
-			el.Label("添加块")
+			el.Label("Add block below")
 		} else {
-			el.Label("块操作手柄").Drag(state.DragBlockPayload{NoteID: e.noteID, BlockIndex: idx})
+			el.Label("Drag or click for options").Drag(state.DragBlockPayload{NoteID: e.noteID, BlockIndex: idx})
 			if el.Dragging() {
 				e.draggingBlockID = blk.ID
 			}
@@ -445,18 +445,18 @@ func blockTurnIntoItems() []struct {
 		Icon  string
 		Label string
 	}{
-		{Kind: "paragraph", Icon: "type", Label: "正文"},
-		{Kind: "h1", Icon: "heading-1", Label: "一级标题"},
-		{Kind: "h2", Icon: "heading-2", Label: "二级标题"},
-		{Kind: "h3", Icon: "heading-3", Label: "三级标题"},
-		{Kind: "toggleBlock", Icon: "chevron-right", Label: "折叠块"},
-		{Kind: "taskList", Icon: "todo", Label: "待办清单"},
-		{Kind: "bulletList", Icon: "list", Label: "无序列表"},
-		{Kind: "orderedList", Icon: "list-ordered", Label: "有序列表"},
-		{Kind: "blockquote", Icon: "quote", Label: "引用"},
-		{Kind: "callout", Icon: "callout", Label: "提示框"},
-		{Kind: "codeBlock", Icon: "braces", Label: "代码块"},
-		{Kind: "columns2", Icon: "columns-2", Label: "双栏布局"},
+		{Kind: "paragraph", Icon: "type", Label: "Text"},
+		{Kind: "h1", Icon: "heading-1", Label: "Heading 1"},
+		{Kind: "h2", Icon: "heading-2", Label: "Heading 2"},
+		{Kind: "h3", Icon: "heading-3", Label: "Heading 3"},
+		{Kind: "toggleBlock", Icon: "chevron-right", Label: "Toggle heading"},
+		{Kind: "taskList", Icon: "todo", Label: "To-do list"},
+		{Kind: "bulletList", Icon: "list", Label: "Bulleted list"},
+		{Kind: "orderedList", Icon: "list-ordered", Label: "Numbered list"},
+		{Kind: "blockquote", Icon: "quote", Label: "Quote"},
+		{Kind: "callout", Icon: "callout", Label: "Callout"},
+		{Kind: "codeBlock", Icon: "braces", Label: "Code block"},
+		{Kind: "columns2", Icon: "columns-2", Label: "Two columns"},
 	}
 }
 
@@ -514,7 +514,7 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 				Render(c, func(c *ui.Context) {
 					turnEl := design.NewMenuItem("bm-turn").
 						Icon("chevrons-left-right").
-						Label("转换为").
+						Label("Turn into").
 						Submenu(true).
 						Open(e.blockMenuSubTurn).
 						KeepFocus().
@@ -532,7 +532,7 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 
 					upEl := design.NewMenuItem("bm-up").
 						Icon("arrow-up").
-						Label("上移").
+						Label("Move up").
 						Disabled(loc.Index <= 0).
 						KeepFocus().
 						OnClick(func() {
@@ -546,7 +546,7 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 
 					downEl := design.NewMenuItem("bm-down").
 						Icon("arrow-down").
-						Label("下移").
+						Label("Move down").
 						Disabled(loc.List == nil || loc.Index >= len(*loc.List)-1).
 						KeepFocus().
 						OnClick(func() {
@@ -560,7 +560,7 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 
 					dupEl := design.NewMenuItem("bm-dup").
 						Icon("copy").
-						Label("创建副本").
+						Label("Duplicate").
 						KeepFocus().
 						OnClick(func() {
 							e.blockMenuID = ""
@@ -577,7 +577,7 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 
 					linkEl := design.NewMenuItem("bm-copy-link").
 						Icon("link").
-						Label("复制链接").
+						Label("Copy link").
 						KeepFocus().
 						OnClick(func() {
 							linkRef := "mote://note/" + e.noteID + "#" + blk.ID
@@ -596,7 +596,7 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 
 					delEl := design.NewMenuItem("bm-del").
 						Icon("trash-2").
-						Label("删除").
+						Label("Delete").
 						Destructive(true).
 						KeepFocus().
 						OnClick(func() {
@@ -632,7 +632,7 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 					Width(design.MenuWSM).
 					Fit(subMaxH).
 					Render(c, func(c *ui.Context) {
-						design.MenuLabel(c, "转换为")
+						design.MenuLabel(c, "Turn into")
 						for _, cv := range blockTurnIntoItems() {
 							kind := cv.Kind
 							design.NewMenuItem("bm-turn-"+kind).
@@ -675,15 +675,27 @@ func (e *BlockEditor) renderBlockContent(c *ui.Context, blk *BlockNode, props co
 		if depth == 0 && len(e.doc.Blocks) == 1 && e.doc.Blocks[0].ID == blk.ID {
 			placeholder = props.Placeholder
 			if placeholder == "" {
-				placeholder = "开始写作，输入 / 插入块，[[ 链接笔记…"
+				placeholder = "Press '/' for commands, or start writing…"
 			}
-		} else if e.focusedBlockID == blk.ID && len(blk.Inlines) == 0 && !e.slashMenu.open {
-			placeholder = "输入 / 插入内容…"
+		} else if len(blk.Inlines) == 0 && !e.slashMenu.open {
+			if depth > 0 {
+				if loc, ok := e.doc.FindBlock(blk.ID); ok && loc.Parent != nil && len(*loc.List) == 1 {
+					switch loc.Parent.Type {
+					case "blockquote":
+						placeholder = "Empty quote"
+					case "callout":
+						placeholder = "Callout…"
+					}
+				}
+			}
+			if placeholder == "" && e.focusedBlockID == blk.ID {
+				placeholder = "Press '/' for commands…"
+			}
 		}
 		e.renderRichTextBlock(c, blk, props, placeholder, 0, false)
 	case "heading":
 		lvl := blk.HeadingLevel()
-		e.renderRichTextBlock(c, blk, props, fmt.Sprintf("H%d", lvl), lvl, false)
+		e.renderRichTextBlock(c, blk, props, fmt.Sprintf("Heading %d", lvl), lvl, false)
 	case "toggleHeading":
 		e.renderToggleContainer(c, blk, props, depth, true)
 	case "toggleBlock":
@@ -725,7 +737,7 @@ func (e *BlockEditor) renderBlockContent(c *ui.Context, blk *BlockNode, props co
 			Gap(6).
 			AlignItems(ui.Center)
 		box.Children(func() {
-			ui.Text(c, "未识别块").Font(theme.UIFamily()).FontSize(11.5).TextColor(design.ColorMutedForeground())
+			ui.Text(c, "Unsupported block").Font(theme.UIFamily()).FontSize(11.5).TextColor(design.ColorMutedForeground())
 			ui.Text(c, blk.Type).Font(theme.MonoFamily()).FontSize(11.5).TextColor(design.ColorForeground())
 		})
 	}
@@ -1865,10 +1877,10 @@ func (e *BlockEditor) renderToggleContainer(c *ui.Context, blk *BlockNode, props
 			sumBox := ui.Column(c).Grow(1).Shrink(1).MinWidth(0)
 			sumBox.Children(func() {
 				lvl := 0
-				ph := "折叠块标题"
+				ph := "Toggle"
 				if isHeading {
 					lvl = blk.HeadingLevel()
-					ph = fmt.Sprintf("折叠标题 %d", lvl)
+					ph = fmt.Sprintf("Toggle heading %d", lvl)
 				}
 				e.renderRichTextBlockWithPad(c, summary, props, ph, lvl, false, true)
 			})
@@ -2280,7 +2292,7 @@ func (e *BlockEditor) getOrSyncCodeState(blk *BlockNode, readOnly bool) *codeBlo
 				ReadOnly:     readOnly,
 				LineNumbers:  mygoeditor.LineNumbersOff,
 				Theme:        quietCodeTheme(),
-				Placeholder:  "输入代码…",
+				Placeholder:  "Write code…",
 			},
 			mermaidMode: 0,
 			lastCode:    src,
@@ -2358,16 +2370,16 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 
 			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 				if isMermaid {
-					design.SegmentedOf(c, "mmd-mode-"+blk.ID, []string{"分栏", "预览", "代码"}, st.mermaidMode, func(idx int) {
+					design.SegmentedOf(c, "mmd-mode-"+blk.ID, []string{"Split", "Preview", "Code"}, st.mermaidMode, func(idx int) {
 						st.mermaidMode = idx
 						e.invalidate()
 					})
 				}
 				copied := c.Now().Before(st.copiedUntil)
-				copyLabel := "复制"
+				copyLabel := "Copy"
 				copyIcon := "copy"
 				if copied {
-					copyLabel = "已复制"
+					copyLabel = "Copied"
 					copyIcon = "check"
 					c.After(st.copiedUntil.Sub(c.Now()))
 				}
@@ -2486,7 +2498,7 @@ func (e *BlockEditor) renderCodeLangPopoverOverlay(c *ui.Context, props contract
 								Grow(1).MinWidth(0).
 								Font(theme.UIFamily()).FontSize(design.GeoOf().Text).
 								TextColor(design.ColorForeground()).
-								Placeholder("搜索语言…").PlaceholderColor(design.ColorPlaceholder()).
+								Placeholder("Search languages…").PlaceholderColor(design.ColorPlaceholder()).
 								CaretColor(theme.Caret()).SelectionColor(theme.Selection()).
 								FocusRing(false)
 							if e.codeLangFocusSearch {
@@ -2506,7 +2518,7 @@ func (e *BlockEditor) renderCodeLangPopoverOverlay(c *ui.Context, props contract
 					ui.Column(c).Children(func() {
 						if len(filtered) == 0 {
 							ui.Row(c).Height(design.MenuRowH).Padding(0, 12).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, "无匹配语言").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
+								ui.Text(c, "No matching languages").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
 							})
 							return
 						}
@@ -2571,7 +2583,7 @@ func (e *BlockEditor) renderBlockMath(c *ui.Context, blk *BlockNode, props contr
 	}
 	box.Children(func() {
 		if empty {
-			ui.Text(c, "点击输入 LaTeX 块级公式…").Font(theme.UIFamily()).FontSize(13).TextColor(design.ColorMutedForeground())
+			ui.Text(c, "Enter LaTeX formula…").Font(theme.UIFamily()).FontSize(13).TextColor(design.ColorMutedForeground())
 		} else {
 			renderer.RenderBlockMath(c, latex, maxW, dark)
 		}
@@ -2619,12 +2631,12 @@ func (e *BlockEditor) renderBlockMathPopoverOverlay(c *ui.Context, props contrac
 			}).
 			Render(c, func(c *ui.Context) {
 				ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "编辑块级公式 (LaTeX)").
+					ui.Text(c, "Math equation (LaTeX)").
 						Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(500).
 						TextColor(design.ColorMutedForeground())
 					design.PrimaryButton("bmath-done").
 						Size(design.ButtonXs).
-						Label("完成").
+						Label("Done").
 						OnClick(func() {
 							e.mathEditBlockID = ""
 						}).
@@ -2679,7 +2691,7 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 					design.GhostButton("tbl-add-row-"+blk.ID).
 						Size(design.ButtonXs).
 						Icon("row-add").
-						Label("加行").
+						Label("Add row").
 						KeepFocus().
 						OnClick(func() {
 							e.mutateStructural(props, func() bool {
@@ -2692,7 +2704,7 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 					design.GhostButton("tbl-add-col-"+blk.ID).
 						Size(design.ButtonXs).
 						Icon("column-add").
-						Label("加列").
+						Label("Add column").
 						KeepFocus().
 						OnClick(func() {
 							e.mutateStructural(props, func() bool {
@@ -2805,7 +2817,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 			Render(c, func(c *ui.Context) {
 				design.NewMenuItem("tbl-hdr-toggle").
 					Icon("header-row").
-					Label("表头行").
+					Label("Header row").
 					Switch(hasHeaderRow).
 					KeepFocus().
 					OnClick(func() {
@@ -2820,7 +2832,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 
 				design.NewMenuItem("tbl-m-add-row").
 					Icon("row-add").
-					Label("添加行").
+					Label("Add row").
 					KeepFocus().
 					OnClick(func() {
 						e.tableMenuID = ""
@@ -2833,7 +2845,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 
 				design.NewMenuItem("tbl-m-add-col").
 					Icon("column-add").
-					Label("添加列").
+					Label("Add column").
 					KeepFocus().
 					OnClick(func() {
 						e.tableMenuID = ""
@@ -2848,7 +2860,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 
 				design.NewMenuItem("tbl-m-del-row").
 					Icon("trash-2").
-					Label("删除末行").
+					Label("Delete last row").
 					Disabled(len(blk.Children) <= 1).
 					Destructive(true).
 					KeepFocus().
@@ -2863,7 +2875,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 
 				design.NewMenuItem("tbl-m-del-col").
 					Icon("trash-2").
-					Label("删除末列").
+					Label("Delete last column").
 					Disabled(len(blk.Children) == 0 || len(blk.Children[0].Children) <= 1).
 					Destructive(true).
 					KeepFocus().
@@ -3018,9 +3030,9 @@ func (e *BlockEditor) renderImageBlock(c *ui.Context, blk *BlockNode, props cont
 				Gap(8).PaddingX(16).
 				Children(func() {
 					design.Icon(c, "image", 18, design.ColorMutedForeground())
-					label := "图片加载中…"
+					label := "Loading image…"
 					if sha == "" {
-						label = "拖拽或粘贴图片到此处"
+						label = "Drop or paste an image here"
 					}
 					ui.Text(c, label).Font(theme.UIFamily()).FontSize(12.5).TextColor(design.ColorMutedForeground())
 				})
@@ -3036,7 +3048,7 @@ func (e *BlockEditor) renderImageBlock(c *ui.Context, blk *BlockNode, props cont
 				Font(theme.UIFamily()).
 				FontSize(design.TextXS).
 				TextColor(design.ColorMutedForeground()).
-				Placeholder("添加图片说明…").
+				Placeholder("Write a caption…").
 				PlaceholderColor(design.ColorPlaceholder()).
 				CaretColor(theme.Caret()).
 				SelectionColor(theme.Selection()).
@@ -3089,17 +3101,19 @@ func (e *BlockEditor) renderImageLightboxOverlay(c *ui.Context) {
 					ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
 						title := e.lightboxImageCaption
 						if strings.TrimSpace(title) == "" {
-							title = "图片预览"
+							title = "Image preview"
 						}
 						ui.Text(c, title).Font(theme.UIFamily()).FontSize(design.TextSM).TextColor(design.ColorForeground()).SingleLine()
 						design.GhostButton("img-lightbox-close").
 							Size(design.ButtonXs).
 							Icon("x").
+							Tooltip("Close").
 							OnClick(func() {
 								e.lightboxImageSHA = ""
 								e.lightboxImageCaption = ""
 							}).
-							Render(c)
+							Render(c).
+							Label("Close")
 					})
 					ui.Image(c, bmp).Fit(ui.Contain).MaxWidth(max(280, winW-120)).MaxHeight(max(220, winH-160))
 				})
@@ -3113,7 +3127,7 @@ func (e *BlockEditor) renderImageLightboxOverlay(c *ui.Context) {
 func (e *BlockEditor) renderAttachmentBlock(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps) {
 	filename := blk.AttrString("filename")
 	if filename == "" {
-		filename = "未命名附件"
+		filename = "Untitled attachment"
 	}
 	sizeBytes := blk.AttrInt64("sizeBytes", 0)
 	mimeType := blk.AttrString("mimeType")
@@ -3174,7 +3188,7 @@ func (e *BlockEditor) renderWhiteboardBlock(c *ui.Context, blk *BlockNode, props
 		}
 	}
 	if strings.TrimSpace(summaryTitle) == "" {
-		summaryTitle = "白板"
+		summaryTitle = "Untitled"
 	}
 
 	isSelected := e.selectedBlockID == blk.ID
@@ -3212,7 +3226,11 @@ func (e *BlockEditor) renderWhiteboardBlock(c *ui.Context, blk *BlockNode, props
 			body.Children(func() {
 				ui.Column(c).Center().Gap(6).Children(func() {
 					design.Icon(c, "board", 22, design.ColorMutedForeground())
-					ui.Text(c, summaryTitle).
+					emptyLabel := summaryTitle
+					if wbID == "" || emptyLabel == "Untitled" {
+						emptyLabel = "Empty canvas"
+					}
+					ui.Text(c, emptyLabel).
 						Font(theme.UIFamily()).
 						FontSize(design.TextSM).
 						TextColor(design.ColorMutedForeground())
@@ -3221,7 +3239,7 @@ func (e *BlockEditor) renderWhiteboardBlock(c *ui.Context, blk *BlockNode, props
 		}
 
 		// Hover-only concentric floating icon action bar in top-right (Preview + Edit).
-		if wbID != "" && (hovered || isSelected) {
+		if wbID != "" && e.previewWhiteboardID == "" && (hovered || isSelected) {
 			pillR := design.SurfaceRadiusPopover()
 			btnR := design.InnerRadius(pillR, 4)
 			bar := ui.Row(c).Key("wb-hover-bar-"+blk.ID).
@@ -3239,7 +3257,7 @@ func (e *BlockEditor) renderWhiteboardBlock(c *ui.Context, blk *BlockNode, props
 						Size(design.ButtonXs).
 						Radius(btnR).
 						Icon("eye").
-						Tooltip("浮窗预览").
+						Tooltip("Preview canvas").
 						KeepFocus().
 						OnClick(func() {
 							e.previewWhiteboardID = wbID
@@ -3247,20 +3265,20 @@ func (e *BlockEditor) renderWhiteboardBlock(c *ui.Context, blk *BlockNode, props
 							e.invalidate()
 						}).
 						Render(c).
-						Label("预览白板")
+						Label("Preview canvas")
 
 					if !props.ReadOnly && e.deps.OnOpenWhiteboardModal != nil {
 						design.GhostButton("wb-edit-"+blk.ID).
 							Size(design.ButtonXs).
 							Radius(btnR).
 							Icon("pencil").
-							Tooltip("编辑白板").
+							Tooltip("Edit canvas").
 							KeepFocus().
 							OnClick(func() {
 								e.deps.OnOpenWhiteboardModal(wbID)
 							}).
 							Render(c).
-							Label("编辑白板")
+							Label("Edit canvas")
 					}
 				})
 			})
@@ -3275,7 +3293,7 @@ func (e *BlockEditor) renderWhiteboardLightboxOverlay(c *ui.Context) {
 	wbID := e.previewWhiteboardID
 	title := e.previewWhiteboardTitle
 	if strings.TrimSpace(title) == "" {
-		title = "白板预览"
+		title = "Untitled"
 	}
 
 	ui.Overlay(c, func() {
@@ -3325,7 +3343,7 @@ func (e *BlockEditor) renderWhiteboardLightboxOverlay(c *ui.Context) {
 									design.GhostButton("wb-lightbox-edit").
 										Size(design.ButtonXs).
 										Icon("pencil").
-										Tooltip("全屏编辑").
+										Tooltip("Edit canvas").
 										OnClick(func() {
 											target := wbID
 											e.previewWhiteboardID = ""
@@ -3333,18 +3351,18 @@ func (e *BlockEditor) renderWhiteboardLightboxOverlay(c *ui.Context) {
 											e.deps.OnOpenWhiteboardModal(target)
 										}).
 										Render(c).
-										Label("全屏编辑白板")
+										Label("Edit canvas")
 								}
 								design.GhostButton("wb-lightbox-close").
 									Size(design.ButtonXs).
 									Icon("x").
-									Tooltip("关闭").
+									Tooltip("Done").
 									OnClick(func() {
 										e.previewWhiteboardID = ""
 										e.previewWhiteboardTitle = ""
 									}).
 									Render(c).
-									Label("关闭白板预览")
+									Label("Done")
 							})
 						})
 
@@ -3365,7 +3383,7 @@ func (e *BlockEditor) renderCollectionBlock(c *ui.Context, blk *BlockNode, props
 	dbID := blk.AttrString("databaseId")
 	title := blk.AttrString("title")
 	if strings.TrimSpace(title) == "" {
-		title = "集合视图"
+		title = "Untitled"
 	}
 	if e.deps.RenderEmbeddedCollection != nil && dbID != "" {
 		e.deps.RenderEmbeddedCollection(c, blk.ID, dbID)
@@ -3389,10 +3407,10 @@ func (e *BlockEditor) renderCollectionBlock(c *ui.Context, blk *BlockNode, props
 			design.GhostButton("col-embed-open-"+blk.ID).
 				Size(design.ButtonXs).
 				Icon("external-link").
-				Tooltip("打开完整集合").
+				Tooltip("Open collection").
 				OnClick(func() { e.deps.OnOpenCollection(dbID) }).
 				Render(c).
-				Label("打开完整集合")
+				Label("Open collection")
 		}
 	})
 	_ = props

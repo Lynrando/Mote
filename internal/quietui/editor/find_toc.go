@@ -391,7 +391,7 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 										Font(theme.UIFamily()).
 										FontSize(design.GeoOf().Text).
 										TextColor(design.ColorForeground()).
-										Placeholder("页内查找…").
+										Placeholder("Find in page…").
 										PlaceholderColor(design.ColorPlaceholder()).
 										CaretColor(theme.Caret()).
 										SelectionColor(theme.Selection()).
@@ -419,7 +419,7 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 									countLabel := "0 / 0"
 									countCol := design.ColorMutedForeground()
 									if e.find.regexError != "" {
-										countLabel = "正则有误"
+										countLabel = "Invalid"
 										countCol = design.ColorDestructive()
 									} else if len(e.find.matches) > 0 {
 										countLabel = fmt.Sprintf("%d / %d", e.find.Current+1, len(e.find.matches))
@@ -436,6 +436,7 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 						design.GhostButton("find-case").
 							Size(design.ButtonXs).
 							Label("Aa").
+							Tooltip("Match case").
 							Selected(e.find.caseSensitive).
 							KeepFocus().
 							OnClick(func() {
@@ -447,6 +448,7 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 						design.GhostButton("find-regex").
 							Size(design.ButtonXs).
 							Label(".*").
+							Tooltip("Use regular expression").
 							Selected(e.find.useRegex).
 							KeepFocus().
 							OnClick(func() {
@@ -458,6 +460,7 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 						design.GhostButton("find-prev").
 							Size(design.ButtonXs).
 							Icon("chevron-up").
+							Tooltip("Previous match").
 							Disabled(len(e.find.matches) == 0).
 							KeepFocus().
 							OnClick(func() {
@@ -468,6 +471,7 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 						design.GhostButton("find-next").
 							Size(design.ButtonXs).
 							Icon("chevron-down").
+							Tooltip("Next match").
 							Disabled(len(e.find.matches) == 0).
 							KeepFocus().
 							OnClick(func() {
@@ -478,6 +482,7 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 						design.GhostButton("find-close").
 							Size(design.ButtonXs).
 							Icon("x").
+							Tooltip("Close").
 							KeepFocus().
 							OnClick(func() {
 								e.closeFindReplace()
@@ -486,7 +491,7 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 					})
 
 					if e.find.regexError != "" {
-						ui.Text(c, "正则无效: "+e.find.regexError).
+						ui.Text(c, "Invalid regular expression: "+e.find.regexError).
 							Font(theme.UIFamily()).
 							FontSize(11).
 							TextColor(design.ColorDestructive()).
@@ -501,13 +506,13 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 									c,
 									"find-replace-field",
 									&e.find.replaceWith,
-									"替换为…",
+									"Replace with…",
 									design.WithFieldSize(design.FieldSm),
 								)
 							})
 							design.OutlineButton("find-replace-one").
 								Size(design.ButtonSm).
-								Label("替换").
+								Label("Replace").
 								Disabled(len(e.find.matches) == 0).
 								KeepFocus().
 								OnClick(func() {
@@ -516,7 +521,7 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 								Render(c)
 							design.PrimaryButton("find-replace-all").
 								Size(design.ButtonSm).
-								Label("全部").
+								Label("Replace all").
 								Disabled(len(e.find.matches) == 0).
 								KeepFocus().
 								OnClick(func() {
@@ -570,14 +575,14 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, props contracts.BlockEdit
 			Size(design.ButtonTool).
 			Icon(trigIcon).
 			Selected(e.tocOpen).
-			Tooltip("文档大纲").
+			Tooltip("Outline").
 			KeepFocus().
 			OnClick(func() {
 				e.tocOpen = !e.tocOpen
 				e.invalidate()
 			}).
 			Render(c)
-		trig.Label("文档大纲")
+		trig.Label("Outline")
 
 		if !expanded {
 			return
@@ -594,7 +599,7 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, props contracts.BlockEdit
 		}
 		pop := popBuilder.Render(c, func(c *ui.Context) {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Padding(0, 8, 0, 12).Height(design.MenuLabelH).Children(func() {
-					ui.Text(c, "目录大纲").
+					ui.Text(c, "Outline").
 						SingleLine().
 						Font(theme.UIFamily()).
 						FontSize(design.TextXS).
@@ -609,7 +614,7 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, props contracts.BlockEdit
 								e.tocOpen = false
 								e.invalidate()
 							}).
-							Render(c).Label("关闭大纲")
+							Render(c).Label("Close outline")
 					}
 				})
 

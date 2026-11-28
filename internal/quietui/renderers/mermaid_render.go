@@ -90,7 +90,7 @@ func (r *Renderer) RenderMermaid(c *ui.Context, source string, maxWidth float32,
 				})
 				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 					design.Icon(c, "zoom-in", 12, muted)
-					ui.Text(c, "点击放大").
+					ui.Text(c, "Click to zoom").
 						Font(theme.UIFamily()).
 						FontSize(11).
 						TextColor(muted)
@@ -179,14 +179,14 @@ func (r *Renderer) renderMermaidLightboxIfOwner(c *ui.Context, cardID uint64, fa
 					Render(c, func(c *ui.Context) {
 						ui.Column(c).Gap(12).Children(func() {
 							ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(12).Children(func() {
-								ui.Text(c, "矢量高清预览 · 按 Esc 或点击背景关闭").
+								ui.Text(c, "Vector preview · Press Esc or click outside to close").
 									Font(theme.UIFamily()).
 									FontSize(12).
 									TextColor(design.ColorMutedForeground())
 								design.SegmentedOf(
 									c,
 									fmt.Sprintf("mermaid-zoom:%d", cardID),
-									[]string{"适应宽度", "100%", "150%"},
+									[]string{"Fit width", "100%", "150%"},
 									zoomIdx,
 									setZoom,
 								)

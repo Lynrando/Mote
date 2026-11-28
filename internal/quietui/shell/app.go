@@ -272,11 +272,11 @@ func (a *App) ToastInfo(title string, desc ...string) {
 	a.st.Invalidate()
 }
 
-// ToastUndo pushes an actionable toast with a one-click "撤销" button.
+// ToastUndo pushes an actionable toast with a one-click "Undo" button.
 func (a *App) ToastUndo(title string, undoFn func()) {
 	t := design.NewToast(design.ToastInfo, title)
 	if undoFn != nil {
-		t.Action("撤销", undoFn)
+		t.Action("Undo", undoFn)
 	}
 	a.toaster.Show(t)
 	a.st.Invalidate()
@@ -1071,7 +1071,7 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 	// ⌘S forces immediate synchronous flush of active note / whiteboard.
 	if c.Shortcut(ui.Cmd, ui.KeyS) {
 		a.FlushAll()
-		a.ToastInfo("已保存")
+		a.ToastInfo("Saved")
 		return
 	}
 
@@ -1187,7 +1187,7 @@ func (a *App) createBlankNoteAndOpen(folderID *string, databaseID *string) {
 	}
 	created, err := ops.CreateNote(context.Background(), in)
 	if err != nil {
-		a.ToastError("创建笔记失败", err.Error())
+		a.ToastError("Failed to create note", err.Error())
 		return
 	}
 	if folderID != nil && *folderID != "" {
@@ -1209,11 +1209,11 @@ func (a *App) CreateWhiteboardAndOpen(folderID *string) {
 	}
 	a.flushActiveWork()
 	wb, err := ops.CreateWhiteboard(context.Background(), noteops.CreateWhiteboardInput{
-		Title:    "未命名白板",
+		Title:    "Untitled",
 		FolderID: folderID,
 	})
 	if err != nil {
-		a.ToastError("创建白板失败", err.Error())
+		a.ToastError("Failed to create canvas", err.Error())
 		return
 	}
 	if folderID != nil && *folderID != "" {
@@ -1240,7 +1240,7 @@ func (a *App) CreateFolder(name string, parentID *string) {
 		ParentID: parentID,
 	})
 	if err != nil {
-		a.ToastError("创建文件夹失败", err.Error())
+		a.ToastError("Failed to create folder", err.Error())
 		return
 	}
 	if parentID != nil && *parentID != "" {
@@ -1248,7 +1248,7 @@ func (a *App) CreateFolder(name string, parentID *string) {
 	}
 	_ = a.st.Refresh(context.Background())
 	a.selectedFolderID = created.ID
-	a.ToastSuccess("已创建文件夹", created.Name)
+	a.ToastSuccess("Folder created", created.Name)
 }
 
 // RenameFolder updates a folder's display name.
@@ -1259,7 +1259,7 @@ func (a *App) RenameFolder(folderID, nextName string) {
 		return
 	}
 	if _, err := ops.UpdateFolder(context.Background(), folderID, noteops.UpdateFolderInput{Name: &clean}); err != nil {
-		a.ToastError("重命名文件夹失败", err.Error())
+		a.ToastError("Failed to rename folder", err.Error())
 		return
 	}
 	_ = a.st.Refresh(context.Background())
@@ -1284,7 +1284,7 @@ func (a *App) RenameNote(noteID, nextTitle string) {
 		return
 	}
 	if _, err := ops.UpdateNote(context.Background(), noteID, noteops.UpdateNoteInput{Title: &clean}); err != nil {
-		a.ToastError("重命名笔记失败", err.Error())
+		a.ToastError("Failed to rename note", err.Error())
 		return
 	}
 	_ = a.st.Refresh(context.Background())
@@ -1304,7 +1304,7 @@ func (a *App) MoveNoteToFolder(noteID string, folderID *string) {
 		HasDatabaseID: true,
 	}
 	if _, err := ops.UpdateNote(context.Background(), noteID, in); err != nil {
-		a.ToastError("移动笔记失败", err.Error())
+		a.ToastError("Failed to move note", err.Error())
 		return
 	}
 	if folderID != nil && *folderID != "" {
@@ -1320,7 +1320,7 @@ func (a *App) MoveNoteToFolder(noteID string, folderID *string) {
 		}
 		a.mu.Unlock()
 	}
-	a.ToastSuccess("已移动笔记")
+	a.ToastSuccess("Note moved")
 }
 
 // MoveWhiteboardToFolder moves wbID into folderID (nil moves to root).
@@ -1334,14 +1334,14 @@ func (a *App) MoveWhiteboardToFolder(wbID string, folderID *string) {
 		HasFolderID: true,
 	}
 	if _, err := ops.UpdateWhiteboard(context.Background(), wbID, in); err != nil {
-		a.ToastError("移动白板失败", err.Error())
+		a.ToastError("Failed to move canvas", err.Error())
 		return
 	}
 	if folderID != nil && *folderID != "" {
 		a.folderOpen[*folderID] = true
 	}
 	_ = a.st.Refresh(context.Background())
-	a.ToastSuccess("已移动白板")
+	a.ToastSuccess("Canvas moved")
 }
 
 // MoveFolderToParent moves folderID under parentID (nil moves to root).
@@ -1358,14 +1358,14 @@ func (a *App) MoveFolderToParent(folderID string, parentID *string) {
 		SetParent:   true,
 		HasParentID: true,
 	}); err != nil {
-		a.ToastError("移动文件夹失败", err.Error())
+		a.ToastError("Failed to move folder", err.Error())
 		return
 	}
 	if parentID != nil && *parentID != "" {
 		a.folderOpen[*parentID] = true
 	}
 	_ = a.st.Refresh(context.Background())
-	a.ToastSuccess("已移动文件夹")
+	a.ToastSuccess("Folder moved")
 }
 
 // ToggleNotePin toggles the favorite/pinned flag on noteID.
@@ -1376,7 +1376,7 @@ func (a *App) ToggleNotePin(noteID string, currentlyPinned bool) {
 	}
 	next := model.FlexBool(!currentlyPinned)
 	if _, err := ops.UpdateNote(context.Background(), noteID, noteops.UpdateNoteInput{Pinned: &next}); err != nil {
-		a.ToastError("更新收藏状态失败", err.Error())
+		a.ToastError("Failed to update favorites", err.Error())
 		return
 	}
 	_ = a.st.Refresh(context.Background())
@@ -1397,7 +1397,7 @@ func (a *App) ToggleWhiteboardPin(wbID string, currentlyPinned bool) {
 	}
 	next := model.FlexBool(!currentlyPinned)
 	if _, err := ops.UpdateWhiteboard(context.Background(), wbID, noteops.UpdateWhiteboardInput{Pinned: &next}); err != nil {
-		a.ToastError("更新收藏状态失败", err.Error())
+		a.ToastError("Failed to update favorites", err.Error())
 		return
 	}
 	if a.wbID == wbID {
@@ -1406,7 +1406,7 @@ func (a *App) ToggleWhiteboardPin(wbID string, currentlyPinned bool) {
 	_ = a.st.Refresh(context.Background())
 }
 
-// DuplicateNote creates a "<title> 副本" copy of noteID in the same folder and opens it.
+// DuplicateNote creates a "<title> (Copy)" copy of noteID in the same folder and opens it.
 func (a *App) DuplicateNote(noteID string) {
 	ops := a.st.NoteOps()
 	if ops == nil || strings.TrimSpace(noteID) == "" {
@@ -1417,10 +1417,10 @@ func (a *App) DuplicateNote(noteID string) {
 	}
 	src, err := ops.GetNote(context.Background(), noteID)
 	if err != nil || src == nil {
-		a.ToastError("创建副本失败", "读取原笔记失败")
+		a.ToastError("Failed to duplicate note", "Could not read source note")
 		return
 	}
-	copyTitle := noteDisplayTitle(src.Title, src.Excerpt) + " 副本"
+	copyTitle := noteDisplayTitle(src.Title, src.Excerpt) + " (Copy)"
 	created, err := ops.CreateNote(context.Background(), noteops.CreateNoteInput{
 		Title:       copyTitle,
 		ContentJSON: src.ContentJSON,
@@ -1428,16 +1428,16 @@ func (a *App) DuplicateNote(noteID string) {
 		Tags:        src.Tags,
 	})
 	if err != nil {
-		a.ToastError("创建副本失败", err.Error())
+		a.ToastError("Failed to duplicate note", err.Error())
 		return
 	}
 	_ = a.st.Refresh(context.Background())
 	a.loadNoteDetailIntoEditor(created)
 	a.NavigateTo(state.NavTarget{Kind: state.NavNote, ID: created.ID})
-	a.ToastSuccess("已创建副本", copyTitle)
+	a.ToastSuccess("Note duplicated", copyTitle)
 }
 
-// DuplicateWhiteboard creates a "<title> 副本" copy of wbID in the same folder and opens it.
+// DuplicateWhiteboard creates a "<title> (Copy)" copy of wbID in the same folder and opens it.
 func (a *App) DuplicateWhiteboard(wbID string) {
 	ops := a.st.NoteOps()
 	if ops == nil || strings.TrimSpace(wbID) == "" {
@@ -1448,10 +1448,10 @@ func (a *App) DuplicateWhiteboard(wbID string) {
 	}
 	src, err := ops.GetWhiteboard(context.Background(), wbID)
 	if err != nil || src == nil {
-		a.ToastError("创建副本失败", "读取原白板失败")
+		a.ToastError("Failed to duplicate canvas", "Could not read source canvas")
 		return
 	}
-	copyTitle := whiteboardDisplayTitle(src.Title) + " 副本"
+	copyTitle := whiteboardDisplayTitle(src.Title) + " (Copy)"
 	created, err := ops.CreateWhiteboard(context.Background(), noteops.CreateWhiteboardInput{
 		Title:        copyTitle,
 		FolderID:     src.FolderID,
@@ -1459,13 +1459,13 @@ func (a *App) DuplicateWhiteboard(wbID string) {
 		ThumbnailSVG: src.ThumbnailSVG,
 	})
 	if err != nil {
-		a.ToastError("创建副本失败", err.Error())
+		a.ToastError("Failed to duplicate canvas", err.Error())
 		return
 	}
 	_ = a.st.Refresh(context.Background())
 	a.syncWhiteboardHeader(created.ID)
 	a.NavigateTo(state.NavTarget{Kind: state.NavWhiteboard, ID: created.ID})
-	a.ToastSuccess("已创建副本", copyTitle)
+	a.ToastSuccess("Canvas duplicated", copyTitle)
 }
 
 // DeleteNoteToTrash soft-deletes noteID and offers a one-click Undo toast.
@@ -1478,7 +1478,7 @@ func (a *App) DeleteNoteToTrash(noteID string) {
 		a.flushActiveNote()
 	}
 	if _, err := ops.DeleteNote(context.Background(), noteID, false); err != nil {
-		a.ToastError("移入回收站失败", err.Error())
+		a.ToastError("Failed to move to Trash", err.Error())
 		return
 	}
 	_ = a.st.Refresh(context.Background())
@@ -1486,7 +1486,7 @@ func (a *App) DeleteNoteToTrash(noteID string) {
 		a.NavigateTo(state.NavTarget{Kind: state.NavHome})
 	}
 	id := noteID
-	a.ToastUndo("已移入回收站", func() { a.RestoreNote(id) })
+	a.ToastUndo("Moved to Trash", func() { a.RestoreNote(id) })
 }
 
 // RestoreNote restores a soft-deleted note from Trash.
@@ -1496,11 +1496,11 @@ func (a *App) RestoreNote(noteID string) {
 		return
 	}
 	if _, err := ops.RestoreNote(context.Background(), noteID); err != nil {
-		a.ToastError("恢复笔记失败", err.Error())
+		a.ToastError("Failed to restore note", err.Error())
 		return
 	}
 	_ = a.st.Refresh(context.Background())
-	a.ToastSuccess("已恢复笔记")
+	a.ToastSuccess("Note restored")
 }
 
 // DeleteWhiteboardToTrash soft-deletes wbID and offers a one-click Undo toast.
@@ -1517,7 +1517,7 @@ func (a *App) DeleteWhiteboardToTrash(wbID string) {
 		_ = a.wbHandle.FlushSave()
 	}
 	if _, err := ops.DeleteWhiteboard(context.Background(), wbID, false); err != nil {
-		a.ToastError("移入回收站失败", err.Error())
+		a.ToastError("Failed to move to Trash", err.Error())
 		return
 	}
 	_ = a.st.Refresh(context.Background())
@@ -1533,7 +1533,7 @@ func (a *App) DeleteWhiteboardToTrash(wbID string) {
 		}
 	}
 	id := wbID
-	a.ToastUndo("白板已移入回收站", func() { a.RestoreWhiteboard(id) })
+	a.ToastUndo("Canvas moved to Trash", func() { a.RestoreWhiteboard(id) })
 }
 
 // RestoreWhiteboard restores a soft-deleted whiteboard from Trash.
@@ -1543,11 +1543,11 @@ func (a *App) RestoreWhiteboard(wbID string) {
 		return
 	}
 	if _, err := ops.RestoreWhiteboard(context.Background(), wbID); err != nil {
-		a.ToastError("恢复白板失败", err.Error())
+		a.ToastError("Failed to restore canvas", err.Error())
 		return
 	}
 	_ = a.st.Refresh(context.Background())
-	a.ToastSuccess("已恢复白板")
+	a.ToastSuccess("Canvas restored")
 }
 
 // DeleteFolderToTrash soft-deletes folderID and offers a one-click Undo toast.
@@ -1557,7 +1557,7 @@ func (a *App) DeleteFolderToTrash(folderID string) {
 		return
 	}
 	if _, err := ops.DeleteFolder(context.Background(), folderID, false); err != nil {
-		a.ToastError("移入回收站失败", err.Error())
+		a.ToastError("Failed to move to Trash", err.Error())
 		return
 	}
 	_ = a.st.Refresh(context.Background())
@@ -1565,7 +1565,7 @@ func (a *App) DeleteFolderToTrash(folderID string) {
 		a.NavigateTo(state.NavTarget{Kind: state.NavHome})
 	}
 	id := folderID
-	a.ToastUndo("文件夹已移入回收站", func() { a.RestoreFolder(id) })
+	a.ToastUndo("Folder moved to Trash", func() { a.RestoreFolder(id) })
 }
 
 // RestoreFolder restores a soft-deleted folder from Trash.
@@ -1575,11 +1575,11 @@ func (a *App) RestoreFolder(folderID string) {
 		return
 	}
 	if _, err := ops.RestoreFolder(context.Background(), folderID); err != nil {
-		a.ToastError("恢复文件夹失败", err.Error())
+		a.ToastError("Failed to restore folder", err.Error())
 		return
 	}
 	_ = a.st.Refresh(context.Background())
-	a.ToastSuccess("已恢复文件夹")
+	a.ToastSuccess("Folder restored")
 }
 
 // UpdateDesktopSettings persists a patch to DesktopSettingsStore and refreshes state.
@@ -1589,7 +1589,7 @@ func (a *App) UpdateDesktopSettings(patch config.DesktopSettingsPatch) error {
 		return nil
 	}
 	if _, err := store.Update(patch); err != nil {
-		a.ToastError("更新桌面设置失败", err.Error())
+		a.ToastError("Failed to update settings", err.Error())
 		return err
 	}
 	_ = a.st.Refresh(context.Background())
@@ -1607,13 +1607,13 @@ func (a *App) CopyNoteMarkdown(c *ui.Context, noteID string) {
 	}
 	_, md, err := ops.ExportNoteMarkdown(context.Background(), noteID)
 	if err != nil {
-		a.ToastError("复制 Markdown 失败", err.Error())
+		a.ToastError("Failed to copy Markdown", err.Error())
 		return
 	}
 	if c != nil {
 		c.WriteClipboard(md)
 	}
-	a.ToastSuccess("已复制为 Markdown")
+	a.ToastSuccess("Copied Markdown")
 }
 
 // ExportNoteMarkdown exports noteID as a .md file using the native save dialog.
@@ -1627,7 +1627,7 @@ func (a *App) ExportNoteMarkdown(noteID string) {
 	}
 	filename, md, err := ops.ExportNoteMarkdown(context.Background(), noteID)
 	if err != nil {
-		a.ToastError("导出 Markdown 失败", err.Error())
+		a.ToastError("Failed to export Markdown", err.Error())
 		return
 	}
 	a.saveFileWithDialog(filename, []byte(md), "Markdown", []string{"md"})
@@ -1642,7 +1642,7 @@ func (a *App) ExportWorkspaceZip() {
 	a.FlushAll()
 	var buf bytes.Buffer
 	if err := ops.ExportWorkspaceZip(context.Background(), a.st.BlobService(), &buf, false); err != nil {
-		a.ToastError("导出全库失败", err.Error())
+		a.ToastError("Failed to export workspace", err.Error())
 		return
 	}
 	name := fmt.Sprintf("mote-backup-%s.zip", time.Now().Format("20060102-1504"))
@@ -1657,7 +1657,7 @@ func (a *App) TriggerImport() {
 	if custom != nil {
 		files, err := custom()
 		if err != nil {
-			a.ToastError("选择导入文件失败", err.Error())
+			a.ToastError("Failed to select import files", err.Error())
 			return
 		}
 		if len(files) > 0 {
@@ -1679,7 +1679,7 @@ func (a *App) TriggerImport() {
 				}
 			}()
 			paths, err = mygo.Dialog.Open(mygo.OpenDialogOptions{
-				Title:    "导入 Markdown 或 Zip 归档",
+				Title:    "Import Markdown or Zip Archive",
 				Multiple: true,
 				Filters: []mygo.FileFilter{
 					{Name: "Markdown / Zip", Extensions: []string{"md", "markdown", "zip"}},
@@ -1698,7 +1698,7 @@ func (a *App) TriggerImport() {
 		for _, p := range paths {
 			data, readErr := os.ReadFile(p)
 			if readErr != nil {
-				a.ToastError("读取文件失败", filepath.Base(p)+": "+readErr.Error())
+				a.ToastError("Failed to read file", filepath.Base(p)+": "+readErr.Error())
 				continue
 			}
 			files = append(files, ImportFile{Name: filepath.Base(p), Path: p, Data: data})
@@ -1726,7 +1726,7 @@ func (a *App) ImportFiles(files []ImportFile) {
 		for _, f := range files {
 			data, err := f.ReadAll()
 			if err != nil {
-				a.ToastError("读取文件失败", f.Name+": "+err.Error())
+				a.ToastError("Failed to read file", f.Name+": "+err.Error())
 				continue
 			}
 			ext := strings.ToLower(filepath.Ext(f.Name))
@@ -1734,7 +1734,7 @@ func (a *App) ImportFiles(files []ImportFile) {
 			case ".zip":
 				res, err := ops.ImportZipBytes(context.Background(), a.st.BlobService(), data, "")
 				if err != nil {
-					a.ToastError("导入 Zip 失败", err.Error())
+					a.ToastError("Failed to import Zip", err.Error())
 					continue
 				}
 				totalNotes += res.NotesCreated
@@ -1751,7 +1751,7 @@ func (a *App) ImportFiles(files []ImportFile) {
 		if len(mdFiles) > 0 {
 			res, err := ops.ImportMarkdown(context.Background(), noteops.ImportMarkdownInput{Files: mdFiles})
 			if err != nil {
-				a.ToastError("导入 Markdown 失败", err.Error())
+				a.ToastError("Failed to import Markdown", err.Error())
 			} else if res != nil {
 				totalNotes += res.NotesCreated
 				totalFolders += res.FoldersCreated
@@ -1761,7 +1761,7 @@ func (a *App) ImportFiles(files []ImportFile) {
 		}
 		_ = a.st.Refresh(context.Background())
 		if totalNotes > 0 || totalFolders > 0 {
-			a.ToastSuccess("导入完成", fmt.Sprintf("新增 %d 篇笔记、%d 个文件夹、%d 张图片，解析 %d 条双链",
+			a.ToastSuccess("Import complete", fmt.Sprintf("Imported %d notes, %d folders, %d images, %d links resolved",
 				totalNotes, totalFolders, totalBlobs, totalLinks))
 		}
 	}()
@@ -1774,11 +1774,11 @@ func (a *App) saveFileWithDialog(defaultName string, data []byte, filterName str
 	if custom != nil {
 		path, err := custom(defaultName, data, filterName, exts)
 		if err != nil {
-			a.ToastError("导出失败", err.Error())
+			a.ToastError("Export failed", err.Error())
 			return
 		}
 		if path != "" {
-			a.ToastSuccess("已导出", path)
+			a.ToastSuccess("Exported", path)
 		}
 		return
 	}
@@ -1795,7 +1795,7 @@ func (a *App) saveFileWithDialog(defaultName string, data []byte, filterName str
 				}
 			}()
 			chosen, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
-				Title:       "导出文件",
+				Title:       "Export File",
 				DefaultPath: defaultPath,
 				Filters:     []mygo.FileFilter{{Name: filterName, Extensions: exts}},
 			})
@@ -1816,10 +1816,10 @@ func (a *App) saveFileWithDialog(defaultName string, data []byte, filterName str
 			saveErr = os.WriteFile(outPath, data, 0o644)
 		}
 		if saveErr != nil {
-			a.ToastError("导出失败", saveErr.Error())
+			a.ToastError("Export failed", saveErr.Error())
 			return
 		}
-		a.ToastSuccess("导出成功", outPath)
+		a.ToastSuccess("Exported", outPath)
 	}()
 }
 
@@ -1920,7 +1920,7 @@ func (a *App) buildEditorDeps() contracts.BlockEditorDeps {
 		OnFetchExternalImage: func(rawURL string) (*contracts.UploadedBlob, error) {
 			snap := a.st.Snapshot()
 			if !snap.DesktopSettings.AutoLocalizeImages {
-				return nil, fmt.Errorf("外链图片自动本地化已在设置中关闭")
+				return nil, fmt.Errorf("automatic external image localization is disabled in settings")
 			}
 			blobSvc := a.st.BlobService()
 			if blobSvc == nil {
@@ -1945,7 +1945,7 @@ func (a *App) buildEditorDeps() contracts.BlockEditorDeps {
 				return "", "", fmt.Errorf("noteops unavailable")
 			}
 			wb, err := ops.CreateWhiteboard(context.Background(), noteops.CreateWhiteboardInput{
-				Title:      "内嵌白板",
+				Title:      "Embedded Canvas",
 				IsEmbedded: model.FlexBool(true),
 			})
 			if err != nil {
@@ -1983,7 +1983,7 @@ func (a *App) buildEditorDeps() contracts.BlockEditorDeps {
 				}
 				name := strings.TrimSpace(db.Name)
 				if name == "" {
-					name = "未命名集合"
+					name = "Untitled"
 				}
 				out = append(out, contracts.CollectionSummary{
 					ID:          db.ID,
@@ -1999,7 +1999,7 @@ func (a *App) buildEditorDeps() contracts.BlockEditorDeps {
 				return "", "", fmt.Errorf("noteops unavailable")
 			}
 			created, err := ops.CreateDatabase(context.Background(), noteops.CreateDatabaseInput{
-				Name:     "内嵌集合",
+				Name:     "Untitled",
 				Template: "tasks",
 			})
 			if err != nil {
@@ -2016,9 +2016,9 @@ func (a *App) buildEditorDeps() contracts.BlockEditorDeps {
 		},
 		OnBlockDeleted: func(label string, undo func()) {
 			if strings.TrimSpace(label) == "" {
-				label = "块"
+				label = "block"
 			}
-			a.ToastUndo("已删除"+label, undo)
+			a.ToastUndo("Deleted "+label, undo)
 		},
 		Invalidate: a.st.Invalidate,
 	}
@@ -2078,7 +2078,7 @@ func (a *App) handleOpenNoteLink(targetID, label, heading string) {
 		FolderID: folderID,
 	})
 	if err != nil {
-		a.ToastError("创建目标笔记失败", err.Error())
+		a.ToastError("Failed to create linked note", err.Error())
 		return
 	}
 	_ = a.st.Refresh(context.Background())

@@ -17,7 +17,7 @@ import (
 func (a *App) OpenConfirmDialog(title, description, confirmLabel string, destructive bool, onConfirm func()) {
 	a.closeAllMenus()
 	if strings.TrimSpace(confirmLabel) == "" {
-		confirmLabel = "确认"
+		confirmLabel = "Confirm"
 	}
 	a.confirmDlg = confirmDialogState{
 		open:         true,
@@ -94,15 +94,15 @@ func (a *App) OpenDocInfo(noteID string) {
 		body = detail.PlainText
 	}
 	fullText := detail.Title + "\n" + body
-	loc := "我的文档（根目录）"
+	loc := "Workspace (Root)"
 	if strings.TrimSpace(detail.FolderPath) != "" {
-		loc = "我的文档 / " + detail.FolderPath
+		loc = "Workspace / " + detail.FolderPath
 	} else if detail.FolderID != nil && *detail.FolderID != "" {
 		if f, ok := a.st.FindFolder(*detail.FolderID); ok {
 			if strings.TrimSpace(f.Path) != "" {
-				loc = "我的文档 / " + f.Path
+				loc = "Workspace / " + f.Path
 			} else {
-				loc = "我的文档 / " + f.Name
+				loc = "Workspace / " + f.Name
 			}
 		}
 	}
@@ -156,7 +156,7 @@ func (a *App) renderConfirmDialog(c *ui.Context) {
 					ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
 						design.OutlineButton("confirm-cancel").
 							Size(design.ButtonSm).
-							Label("取消").
+							Label("Cancel").
 							OnClick(closeDlg).
 							Render(c)
 						if a.confirmDlg.destructive {
@@ -183,12 +183,12 @@ func (a *App) renderCreateFolderDialog(c *ui.Context) {
 	if !a.createFolderOpen {
 		return
 	}
-	title := "新建文件夹"
-	desc := "在根目录创建一个新文件夹来整理笔记与白板。"
+	title := "New Folder"
+	desc := "Create a new folder at the workspace root to organize notes and canvases."
 	if a.createFolderParentID != nil && *a.createFolderParentID != "" {
 		if f, ok := a.st.FindFolder(*a.createFolderParentID); ok {
-			title = fmt.Sprintf("在「%s」下新建子文件夹", f.Name)
-			desc = "新文件夹将嵌套在当前文件夹内部。"
+			title = fmt.Sprintf("New Subfolder in \"%s\"", f.Name)
+			desc = "The new folder will be nested inside the current folder."
 		}
 	}
 	closeDlg := func() {
@@ -219,12 +219,12 @@ func (a *App) renderCreateFolderDialog(c *ui.Context) {
 					ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
 						design.OutlineButton("cf-cancel").
 							Size(design.ButtonSm).
-							Label("取消").
+							Label("Cancel").
 							OnClick(closeDlg).
 							Render(c)
 						design.PrimaryButton("cf-submit").
 							Size(design.ButtonSm).
-							Label("创建").
+							Label("Create").
 							Disabled(strings.TrimSpace(a.createFolderName) == "").
 							OnClick(submit).
 							Render(c)
@@ -232,8 +232,8 @@ func (a *App) renderCreateFolderDialog(c *ui.Context) {
 				}).
 				Render(c, func(c *ui.Context) {
 					ui.Column(c).FillWidth().Gap(8).Children(func() {
-						design.Label(c, "文件夹名称")
-						fieldEl := design.TextField(c, "cf-name-field", &a.createFolderName, "例如：工作、阅读笔记…",
+						design.Label(c, "Folder name")
+						fieldEl := design.TextField(c, "cf-name-field", &a.createFolderName, "e.g. Work, Reading Notes…",
 							design.WithLeadingIcon("folder"),
 							design.WithOnSubmit(func(string) { submit() }),
 						)
@@ -251,17 +251,13 @@ func (a *App) renderRenameDialog(c *ui.Context) {
 	if !a.renameDlgOpen {
 		return
 	}
-	title := "重命名"
+	title := "Rename"
 	iconName := "doc"
 	switch a.renameDlgKind {
 	case rowMenuFolder:
-		title = "重命名文件夹"
 		iconName = "folder"
 	case rowMenuWhiteboard:
-		title = "重命名白板"
 		iconName = "board"
-	default:
-		title = "重命名笔记"
 	}
 	closeDlg := func() {
 		a.renameDlgOpen = false
@@ -298,12 +294,12 @@ func (a *App) renderRenameDialog(c *ui.Context) {
 					ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
 						design.OutlineButton("ren-cancel").
 							Size(design.ButtonSm).
-							Label("取消").
+							Label("Cancel").
 							OnClick(closeDlg).
 							Render(c)
 						design.PrimaryButton("ren-submit").
 							Size(design.ButtonSm).
-							Label("保存").
+							Label("Save").
 							Disabled(strings.TrimSpace(a.renameDlgText) == "").
 							OnClick(submit).
 							Render(c)
@@ -311,8 +307,8 @@ func (a *App) renderRenameDialog(c *ui.Context) {
 				}).
 				Render(c, func(c *ui.Context) {
 					ui.Column(c).FillWidth().Gap(8).Children(func() {
-						design.Label(c, "新名称")
-						fieldEl := design.TextField(c, "ren-name-field", &a.renameDlgText, "输入名称…",
+						design.Label(c, "Name")
+						fieldEl := design.TextField(c, "ren-name-field", &a.renameDlgText, "Enter name…",
 							design.WithLeadingIcon(iconName),
 							design.WithOnSubmit(func(string) { submit() }),
 						)
@@ -362,15 +358,15 @@ func (a *App) renderMoveDialog(c *ui.Context, snap state.WorkspaceSnapshot) {
 		design.Scrim(c, "move-scrim", closeDlg, func(c *ui.Context) {
 			design.NewDialog("move-dialog").
 				Width(420).
-				Title("移动到").
-				Description("选择目标文件夹位置。").
+				Title("Move to…").
+				Description("Choose a destination folder.").
 				Closable(closeDlg).
 				OnEscape(closeDlg).
 				Footer(func(c *ui.Context) {
 					ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
 						design.OutlineButton("move-cancel").
 							Size(design.ButtonSm).
-							Label("关闭").
+							Label("Cancel").
 							OnClick(closeDlg).
 							Render(c)
 					})
@@ -382,7 +378,7 @@ func (a *App) renderMoveDialog(c *ui.Context, snap state.WorkspaceSnapshot) {
 						ui.Column(c).FillWidth().Gap(2).Children(func() {
 							design.NewMenuItem("move-root").
 								Icon("home").
-								Label("我的文档（根目录）").
+								Label("Workspace (Root)").
 								Checked(currentFolderID == "").
 								OnClick(func() { pickFolder(nil) }).
 								Render(c)
@@ -455,29 +451,29 @@ func (a *App) renderDocInfoDialog(c *ui.Context) {
 		design.Scrim(c, "docinfo-scrim", closeDlg, func(c *ui.Context) {
 			design.NewDialog("docinfo-dialog").
 				Width(520).
-				Title("文档信息").
+				Title("Document Info").
 				Description(info.title).
 				Closable(closeDlg).
 				OnEscape(closeDlg).
 				Render(c, func(c *ui.Context) {
 					ui.Column(c).FillWidth().Gap(16).Children(func() {
 						ui.Column(c).FillWidth().Gap(8).Children(func() {
-							design.Label(c, "概览")
+							design.Label(c, "Overview")
 							ui.Row(c).FillWidth().Gap(10).Children(func() {
-								renderTile("创建时间", formatDate(info.created), false)
-								renderTile("最近修改", formatRelativeTime(info.modified), false)
+								renderTile("Created", formatDate(info.created), false)
+								renderTile("Last edited", formatRelativeTime(info.modified), false)
 							})
 						})
 
 						ui.Column(c).FillWidth().Gap(8).Children(func() {
-							design.Label(c, "文档统计")
+							design.Label(c, "Statistics")
 							ui.Row(c).FillWidth().Gap(10).Children(func() {
-								renderTile("总字数", fmt.Sprintf("%d", info.words), true)
-								renderTile("总字符数", fmt.Sprintf("%d", info.chars), true)
+								renderTile("Words", fmt.Sprintf("%d", info.words), true)
+								renderTile("Characters", fmt.Sprintf("%d", info.chars), true)
 							})
 							ui.Row(c).FillWidth().Gap(10).Children(func() {
-								renderTile("存储大小", formatByteSize(info.size), true)
-								renderTile("所在位置", truncateRunes(info.location, 18), false)
+								renderTile("Size", formatByteSize(info.size), true)
+								renderTile("Location", truncateRunes(info.location, 18), false)
 							})
 						})
 					})
@@ -501,27 +497,27 @@ func (a *App) renderShortcutsDialog(c *ui.Context) {
 		items []scEntry
 	}{
 		{
-			title: "全局与导航",
+			title: "Global & Navigation",
 			items: []scEntry{
-				{"快速搜索与命令", []string{"⌘", "K"}},
-				{"快速搜索（备用）", []string{"⌘", "J"}},
-				{"新建文档", []string{"⌘", "N"}},
-				{"收起 / 展开侧边栏", []string{"⌘", "\\"}},
-				{"专注模式", []string{"⌘", "."}},
-				{"立即保存", []string{"⌘", "S"}},
-				{"切换深色模式", []string{"⌃", "⌘", "D"}},
-				{"打开设置", []string{"⌘", ","}},
-				{"历史后退 / 前进", []string{"⌘", "["}},
+				{"Search & Commands", []string{"⌘", "K"}},
+				{"Search (Alternate)", []string{"⌘", "J"}},
+				{"New Document", []string{"⌘", "N"}},
+				{"Toggle Sidebar", []string{"⌘", "\\"}},
+				{"Focus Mode", []string{"⌘", "."}},
+				{"Save Now", []string{"⌘", "S"}},
+				{"Toggle Dark Mode", []string{"⌃", "⌘", "D"}},
+				{"Open Settings", []string{"⌘", ","}},
+				{"Navigate Back / Forward", []string{"⌘", "["}},
 			},
 		},
 		{
-			title: "编辑与白板",
+			title: "Editing & Canvas",
 			items: []scEntry{
-				{"页内查找", []string{"⌘", "F"}},
-				{"页内查找与替换", []string{"⌘", "⌥", "F"}},
-				{"斜杠块菜单", []string{"/"}},
-				{"双向链接", []string{"[["}},
-				{"撤销 / 重做", []string{"⌘", "Z"}},
+				{"Find in Page", []string{"⌘", "F"}},
+				{"Find & Replace", []string{"⌘", "⌥", "F"}},
+				{"Slash Commands", []string{"/"}},
+				{"Note Link", []string{"[["}},
+				{"Undo / Redo", []string{"⌘", "Z"}},
 			},
 		},
 	}
@@ -530,7 +526,7 @@ func (a *App) renderShortcutsDialog(c *ui.Context) {
 		design.Scrim(c, "shortcuts-scrim", closeDlg, func(c *ui.Context) {
 			design.NewDialog("shortcuts-dialog").
 				Width(520).
-				Title("快捷键").
+				Title("Shortcuts").
 				Closable(closeDlg).
 				OnEscape(closeDlg).
 				Render(c, func(c *ui.Context) {

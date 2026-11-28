@@ -861,16 +861,16 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 		label string
 		want  Tool
 	}{
-		{"抓手 (H)", ToolHand},
-		{"矩形 (R)", ToolRect},
-		{"菱形 (D)", ToolDiamond},
-		{"椭圆 (O)", ToolEllipse},
-		{"便签 (S)", ToolSticky},
-		{"压感画笔 (P)", ToolPen},
-		{"智能箭头 (A)", ToolArrow},
-		{"线条 (L)", ToolLine},
-		{"橡皮擦 (E)", ToolEraser},
-		{"选择 (V)", ToolSelect},
+		{"Pan (H)", ToolHand},
+		{"Rectangle (R)", ToolRect},
+		{"Diamond (D)", ToolDiamond},
+		{"Ellipse (O)", ToolEllipse},
+		{"Sticky note (S)", ToolSticky},
+		{"Draw (P)", ToolPen},
+		{"Connector (A)", ToolArrow},
+		{"Line (L)", ToolLine},
+		{"Eraser (E)", ToolEraser},
+		{"Select (V)", ToolSelect},
 	} {
 		if err := tt.Click(tc.label); err != nil {
 			t.Fatalf("click top toolbar tool %q failed: %v", tc.label, err)
@@ -884,11 +884,11 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 	}
 
 	// --- 3. Draw a new rectangle on blank area & verify Undo/Redo via bottom-left design.Toolbar ---
-	if err := tt.Click("矩形 (R)"); err != nil {
+	if err := tt.Click("Rectangle (R)"); err != nil {
 		t.Fatalf("select rect tool: %v", err)
 	}
 	// Verify left-side properties Popover is rendered when a creation tool is active!
-	if !tt.HasText("描边") || !tt.HasText("填充") || !tt.HasText("透明度") {
+	if !tt.HasText("Stroke") || !tt.HasText("Fill") || !tt.HasText("Opacity") {
 		t.Fatalf("expected left properties Popover when ToolRect is active; texts=%v", tt.Texts())
 	}
 	tt.Press(300, 560)
@@ -901,13 +901,13 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 		t.Fatalf("expected CanUndo() after creating rect")
 	}
 	// Use the bottom-left Undo / Redo toolbar buttons!
-	if err := tt.Click("撤销"); err != nil {
+	if err := tt.Click("Undo"); err != nil {
 		t.Fatalf("click bottom-left Undo button failed: %v", err)
 	}
 	if len(cv.Scene().Elements) != initialCount {
 		t.Fatalf("expected Undo button to restore %d elements, got %d", initialCount, len(cv.Scene().Elements))
 	}
-	if err := tt.Click("重做"); err != nil {
+	if err := tt.Click("Redo"); err != nil {
 		t.Fatalf("click bottom-left Redo button failed: %v", err)
 	}
 	if len(cv.Scene().Elements) != initialCount+1 {
@@ -920,7 +920,7 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 	tt.Frame()
 	cv.toggleLockSelected()
 	tt.Frame()
-	if err := tt.Click("橡皮擦 (E)"); err != nil {
+	if err := tt.Click("Eraser (E)"); err != nil {
 		t.Fatalf("select eraser tool: %v", err)
 	}
 	// Sweep across locked createdRect -> must NOT erase!
@@ -947,7 +947,7 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 	}
 
 	// --- 5. Draw pressure-sensitive stylus pen stroke ---
-	if err := tt.Click("压感画笔 (P)"); err != nil {
+	if err := tt.Click("Draw (P)"); err != nil {
 		t.Fatalf("select pen tool: %v", err)
 	}
 	beforePenCount := len(cv.Scene().Elements)
@@ -970,7 +970,7 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 	// --- 6. Expanded NoteCard pointer pass-through while drawing arrow! ---
 	// Expanded noteCard is at (980, 80, 420x360). With ToolArrow active, press-drag over its interior
 	// MUST pass through to the canvas surface and draw an arrow!
-	if err := tt.Click("智能箭头 (A)"); err != nil {
+	if err := tt.Click("Connector (A)"); err != nil {
 		t.Fatalf("select arrow tool: %v", err)
 	}
 	beforeArrowCount := len(cv.Scene().Elements)
@@ -982,7 +982,7 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 	}
 
 	// --- 7. Left-side Properties Panel click isolation + Marquee + Frame lockstep move ---
-	if err := tt.Click("选择 (V)"); err != nil {
+	if err := tt.Click("Select (V)"); err != nil {
 		t.Fatalf("select Select tool: %v", err)
 	}
 	// Arrow is selected, so left-side properties Popover is visible at Left(12), Top(64), Width(208).
@@ -1047,7 +1047,7 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 	if !cv.selected["sticky_1"] {
 		t.Fatalf("expected sticky_1 selected, selected=%v", cv.SelectedIDs())
 	}
-	if err := tt.Click("便签·薄荷"); err != nil {
+	if err := tt.Click("Sticky: Green"); err != nil {
 		t.Fatalf("click mint sticky tone in left properties Popover failed: %v", err)
 	}
 	if len(cv.Scene().Elements) != countBeforeProp {
@@ -1068,7 +1068,7 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 	if !cv.ContextMenuOpen() {
 		t.Fatalf("expected blank canvas context menu to open")
 	}
-	if err := tt.Click("新建笔记并附加到此处"); err != nil {
+	if err := tt.Click("Create & attach note"); err != nil {
 		t.Fatalf("click blank context menu item failed: %v", err)
 	}
 	if cv.ContextMenuOpen() {
@@ -1084,7 +1084,7 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 	if !cv.ContextMenuOpen() {
 		t.Fatalf("expected element context menu to open")
 	}
-	if err := tt.Click("创建副本"); err != nil {
+	if err := tt.Click("Duplicate"); err != nil {
 		t.Fatalf("click duplicate in element context menu failed: %v", err)
 	}
 	if len(cv.Scene().Elements) != countBeforeDup+1 {
@@ -1093,19 +1093,19 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 
 	// --- 11. Open NoteCardPickerModal (design.Dialog) -> search & attach note-3 ---
 	countBeforePick := len(cv.Scene().Elements)
-	if err := tt.Click("附加笔记 (N)"); err != nil {
+	if err := tt.Click("Attach note (N)"); err != nil {
 		t.Fatalf("click Attach Note toolbar button failed: %v", err)
 	}
 	if !cv.PickerOpen() {
 		t.Fatalf("expected NoteCardPickerModal to be open")
 	}
-	if !tt.HasText("附加笔记到白板") || !tt.HasText("已附加") || !tt.HasText("待附加的产品想法") {
-		t.Fatalf("expected picker Dialog to show title, '已附加' badge, and '待附加的产品想法'; texts=%v", tt.Texts())
+	if !tt.HasText("Attach note") || !tt.HasText("Attached") || !tt.HasText("待附加的产品想法") {
+		t.Fatalf("expected picker Dialog to show title, 'Attached' badge, and '待附加的产品想法'; texts=%v", tt.Texts())
 	}
 	if err := tt.Click("待附加的产品想法"); err != nil {
 		t.Fatalf("select note row in picker Dialog failed: %v", err)
 	}
-	if err := tt.Click("附加选中的 1 篇笔记"); err != nil {
+	if err := tt.Click("Attach 1 note"); err != nil {
 		t.Fatalf("confirm batch attach in picker Dialog failed: %v", err)
 	}
 	if cv.PickerOpen() {
@@ -1116,16 +1116,16 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 	}
 
 	// --- 12. Help shortcut Dialog via bottom-right "?" button ---
-	if err := tt.Click("快捷键帮助"); err != nil {
+	if err := tt.Click("Canvas shortcuts"); err != nil {
 		t.Fatalf("click bottom-right help button failed: %v", err)
 	}
 	if !cv.HelpOpen() {
 		t.Fatalf("expected Help shortcut Dialog to be open")
 	}
-	if !tt.HasText("画板快捷键") || !tt.HasText("工具") || !tt.HasText("画布与视图") {
+	if !tt.HasText("Canvas shortcuts") || !tt.HasText("Tools") || !tt.HasText("Canvas & view") {
 		t.Fatalf("expected Help shortcut Dialog sections; texts=%v", tt.Texts())
 	}
-	if err := tt.Click("知道了"); err != nil {
+	if err := tt.Click("Got it"); err != nil {
 		t.Fatalf("close Help Dialog failed: %v", err)
 	}
 	if cv.HelpOpen() {
@@ -1254,7 +1254,7 @@ func TestQuietChromeLightAndDarkOverlays(t *testing.T) {
 			})
 			tt.SetDark(dark)
 			tt.Frame()
-			if !tt.HasText("描边") || !tt.HasText("填充") || !tt.HasText("边角") || !tt.HasText("操作") {
+			if !tt.HasText("Stroke") || !tt.HasText("Fill") || !tt.HasText("Corners") || !tt.HasText("Actions") {
 				t.Fatalf("missing properties Popover sections in %s mode: %v", mode, tt.Texts())
 			}
 			var mainBuf bytes.Buffer
@@ -1265,7 +1265,7 @@ func TestQuietChromeLightAndDarkOverlays(t *testing.T) {
 			// 2. Render open Note Card Picker Dialog.
 			cv.OpenNotePicker()
 			tt.Frame()
-			if !tt.HasText("附加笔记到白板") || !tt.HasText("产品需求评审") {
+			if !tt.HasText("Attach note") || !tt.HasText("产品需求评审") {
 				t.Fatalf("missing Note Card Picker Dialog in %s mode: %v", mode, tt.Texts())
 			}
 			var pickerBuf bytes.Buffer
@@ -1277,7 +1277,7 @@ func TestQuietChromeLightAndDarkOverlays(t *testing.T) {
 			// 3. Render open Help Shortcuts Dialog.
 			cv.SetHelpOpen(true)
 			tt.Frame()
-			if !tt.HasText("画板快捷键") || !tt.HasText("编辑与操作") {
+			if !tt.HasText("Canvas shortcuts") || !tt.HasText("Editing & actions") {
 				t.Fatalf("missing Help Shortcuts Dialog in %s mode: %v", mode, tt.Texts())
 			}
 			var helpBuf bytes.Buffer
@@ -1313,7 +1313,7 @@ func TestEmbeddedPreviewModeAndOpenModal(t *testing.T) {
 	if tt.Image() == nil {
 		t.Fatalf("expected non-nil rendered image for embedded preview")
 	}
-	if tt.HasText("编辑画板") || tt.HasText("元素") {
+	if tt.HasText("Edit whiteboard") || tt.HasText("Elements") {
 		t.Fatalf("expected seamless embedded preview without duplicate Edit button or element count badge; texts=%v", tt.Texts())
 	}
 	_ = openedID

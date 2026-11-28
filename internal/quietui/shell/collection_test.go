@@ -65,8 +65,8 @@ func TestMultiCollectionCreatePlaceAndSwitch(t *testing.T) {
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
 	tt.Frame()
-	if !tt.HasText("产品路线图") || !tt.HasText("0 条记录") {
-		t.Fatalf("expected root collection '产品路线图' with '0 条记录' in Home List View; texts=%v", tt.Texts())
+	if !tt.HasText("产品路线图") || !tt.HasText("0 items") {
+		t.Fatalf("expected root collection '产品路线图' with '0 items' in Home List View; texts=%v", tt.Texts())
 	}
 
 	// Open folder-nested Collection -> verifies RouteCollection and real folder breadcrumb!
@@ -102,9 +102,9 @@ func TestCollectionVisualNewPropertySidePeekBlockEditorAndExpandFullPage(t *test
 	})
 	tt.Frame()
 
-	// 1. Click canonical "+ 新建" button -> creates record and opens Side-Peek drawer!
-	if err := tt.Click("新建记录"); err != nil {
-		t.Fatalf("click 新建记录 failed: %v (texts=%v)", err, tt.Texts())
+	// 1. Click canonical "+ New" button -> creates record and opens Side-Peek drawer!
+	if err := tt.Click("New record"); err != nil {
+		t.Fatalf("click New record failed: %v (texts=%v)", err, tt.Texts())
 	}
 	tt.Frame()
 	cs := fx.app.colState()
@@ -118,22 +118,22 @@ func TestCollectionVisualNewPropertySidePeekBlockEditorAndExpandFullPage(t *test
 		t.Fatalf("must not render duplicate bottom + New item row; texts=%v", tt.Texts())
 	}
 
-	// 2. Open Visual 2x3 New Property dialog from Side-Peek "+ 添加属性".
-	if err := tt.Click("添加属性"); err != nil {
-		t.Fatalf("click 添加属性 failed: %v", err)
+	// 2. Open Visual 2x3 New Property dialog from Side-Peek "+ Add a property".
+	if err := tt.Click("Add a property"); err != nil {
+		t.Fatalf("click Add a property failed: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("属性类型") || !tt.HasText("单选") || !tt.HasText("复选框") {
+	if !tt.HasText("Property type") || !tt.HasText("Select") || !tt.HasText("Checkbox") {
 		t.Fatalf("expected visual 2x3 property type grid in New Property dialog; texts=%v", tt.Texts())
 	}
-	// Click "类型-单选" in the 2x3 visual type grid -> expands live Options builder!
-	if err := tt.Click("类型-单选"); err != nil {
-		t.Fatalf("click 类型-单选 failed: %v", err)
+	// Click "Type: Select" in the 2x3 visual type grid -> expands live Options builder!
+	if err := tt.Click("Type: Select"); err != nil {
+		t.Fatalf("click Type: Select failed: %v", err)
 	}
 	cs.propEditorName = "渠道"
 	cs.propEditorNewOpt = "桌面端"
 	tt.Frame()
-	if err := tt.Click("保存"); err != nil {
+	if err := tt.Click("Save"); err != nil {
 		t.Fatalf("save new select property failed: %v", err)
 	}
 	tt.Frame()
@@ -141,9 +141,9 @@ func TestCollectionVisualNewPropertySidePeekBlockEditorAndExpandFullPage(t *test
 		t.Fatalf("expected newly created property '渠道' visible; texts=%v", tt.Texts())
 	}
 
-	// 3. Click "全屏打开" (⤢) in Side-Peek -> expands exact same record to full-page RouteNote with live Properties header + Collection breadcrumb!
-	if err := tt.Click("全屏打开"); err != nil {
-		t.Fatalf("click 全屏打开 failed: %v", err)
+	// 3. Click "Open in full page" (⤢) in Side-Peek -> expands exact same record to full-page RouteNote with live Properties header + Collection breadcrumb!
+	if err := tt.Click("Open in full page"); err != nil {
+		t.Fatalf("click Open in full page failed: %v", err)
 	}
 	tt.Frame()
 	if fx.app.CurrentRoute() != RouteNote || fx.app.CurrentTarget().ID != recID {
@@ -183,35 +183,35 @@ func TestCollectionSchemaAgnosticBatchBarAndUndo(t *testing.T) {
 	})
 	tt.Frame()
 
-	// Select both rows -> Floating Batch Bar appears with schema-agnostic "批量编辑属性" (no hardcoded "In Progress" / "Done")!
+	// Select both rows -> Floating Batch Bar appears with schema-agnostic "Edit property" (no hardcoded "In Progress" / "Done")!
 	cs := fx.app.colState()
 	cs.selectedRows[n1.ID] = true
 	cs.selectedRows[n2.ID] = true
 	tt.Frame()
 
-	if !tt.HasText("已选 2 项") || !tt.HasText("批量编辑属性") {
-		t.Fatalf("expected floating batch bar '已选 2 项' + '批量编辑属性'; texts=%v", tt.Texts())
+	if !tt.HasText("2 selected") || !tt.HasText("Edit property") {
+		t.Fatalf("expected floating batch bar '2 selected' + 'Edit property'; texts=%v", tt.Texts())
 	}
 	if tt.HasText("In Progress") || tt.HasText("Done") {
 		t.Fatalf("batch bar must NOT contain hardcoded In Progress / Done buttons; texts=%v", tt.Texts())
 	}
 
-	// Open 2-step "批量编辑属性" -> lists tracker's real properties ("分类", "负责人", "数值", "日期")!
-	if err := tt.Click("批量编辑属性"); err != nil {
-		t.Fatalf("click 批量编辑属性 failed: %v", err)
+	// Open 2-step "Edit property" -> lists tracker's real properties ("Category", "Owner", "Amount", "Date")!
+	if err := tt.Click("Edit property"); err != nil {
+		t.Fatalf("click Edit property failed: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("选择要修改的属性") || !tt.HasText("分类") || !tt.HasText("负责人") {
+	if !tt.HasText("Select property to edit") || !tt.HasText("Category") || !tt.HasText("Owner") {
 		t.Fatalf("expected dynamic schema properties in batch edit popover; texts=%v", tt.Texts())
 	}
 
-	// Pick "分类" -> Step 2 shows real options ("产品", "工程", "设计") and updates both rows!
-	if err := tt.Click("批量修改-分类"); err != nil {
-		t.Fatalf("click 批量修改-分类 in batch edit failed: %v", err)
+	// Pick "Category" -> Step 2 shows real options ("Product", "Engineering", "Design") and updates both rows!
+	if err := tt.Click("Batch edit: Category"); err != nil {
+		t.Fatalf("click Batch edit: Category in batch edit failed: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("批量设为-工程"); err != nil {
-		t.Fatalf("click 批量设为-工程 failed: %v (texts=%v)", err, tt.Texts())
+	if err := tt.Click("Set to: Engineering"); err != nil {
+		t.Fatalf("click Set to: Engineering failed: %v (texts=%v)", err, tt.Texts())
 	}
 	tt.Frame()
 
@@ -221,30 +221,30 @@ func TestCollectionSchemaAgnosticBatchBarAndUndo(t *testing.T) {
 	props := collectionPropsForDB(snap, col.ID)
 	var catPropID string
 	for _, p := range props {
-		if p.Name == "分类" {
+		if p.Name == "Category" {
 			catPropID = p.ID
 		}
 	}
 	if v1, _ := decodeCellRawValue("select", vals[n1.ID][catPropID].ValueJSON); v1 != "opt_eng" {
-		t.Fatalf("expected n1 分类 = opt_eng, got %q", v1)
+		t.Fatalf("expected n1 Category = opt_eng, got %q", v1)
 	}
 	if v2, _ := decodeCellRawValue("select", vals[n2.ID][catPropID].ValueJSON); v2 != "opt_eng" {
-		t.Fatalf("expected n2 分类 = opt_eng, got %q", v2)
+		t.Fatalf("expected n2 Category = opt_eng, got %q", v2)
 	}
 
 	// Batch Delete + Undo Toast restores both deleted records!
 	cs.selectedRows[n1.ID] = true
 	cs.selectedRows[n2.ID] = true
 	tt.Frame()
-	if err := tt.Click("批量删除"); err != nil {
-		t.Fatalf("click 批量删除 failed: %v", err)
+	if err := tt.Click("Delete"); err != nil {
+		t.Fatalf("click Delete failed: %v", err)
 	}
 	tt.Frame()
 	if rows := collectionRowsForDB(fx.st.Snapshot(), col.ID); len(rows) != 0 {
 		t.Fatalf("expected 0 active rows after batch delete, got %d", len(rows))
 	}
-	if err := tt.Click("撤销"); err != nil {
-		t.Fatalf("click ToastUndo 撤销 failed: %v (texts=%v)", err, tt.Texts())
+	if err := tt.Click("Undo"); err != nil {
+		t.Fatalf("click ToastUndo Undo failed: %v (texts=%v)", err, tt.Texts())
 	}
 	tt.Frame()
 	if rows := collectionRowsForDB(fx.st.Snapshot(), col.ID); len(rows) != 2 {

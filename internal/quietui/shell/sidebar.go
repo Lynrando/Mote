@@ -80,13 +80,13 @@ func (a *App) renderSidebar(
 				design.GhostButton("sb-toggle").
 					Icon("sidebar").
 					OnWash().
-					Tooltip("收起侧栏 (⌘\\)").
+					Tooltip("Collapse sidebar (⌘\\)").
 					OnClick(func() { a.ToggleSidebar() }).
 					Render(c).
-					Label("收起侧栏")
+					Label("Collapse sidebar")
 			})
 
-		// 2. Single "主页" navigation row (h=30, r=10/8, 18pt home icon, root drop target).
+		// 2. Single "Home" navigation row (h=30, r=10/8, 18pt home icon, root drop target).
 		ui.Column(c).Key("sb-nav-wrap").FillWidth().Padding(0, SBX).Gap(SBRowGap).Shrink(0).Children(func() {
 			homeActive := a.route != RouteSettings && (target.Kind == state.NavHome || target.Kind == state.NavWhiteboards)
 			a.renderSidebarHomeRow(c, homeActive)
@@ -108,7 +108,7 @@ func (a *App) renderSidebar(
 				})
 		})
 
-		// 4. Bottom-pinned single "设置" footer row (42pt height matching approved prototype).
+		// 4. Bottom-pinned single "Settings" footer row (42pt height matching approved prototype).
 		ui.Row(c).Key("sb-footer").
 			FillWidth().
 			Height(42).
@@ -126,7 +126,7 @@ func (a *App) renderSidebar(
 func (a *App) renderSidebarFooterRow(c *ui.Context) {
 	active := a.route == RouteSettings
 	btn := ui.ButtonBase(c.Key("sb-settings-btn")).
-		Label("设置").
+		Label("Settings").
 		FillWidth().
 		Height(SBRowH).
 		Padding(0, 6, 0, 6).
@@ -150,7 +150,7 @@ func (a *App) renderSidebarFooterRow(c *ui.Context) {
 		ui.Row(c).Size(18, 18).Center().Shrink(0).Children(func() {
 			design.Icon(c, "settings", sbCrispIcon, theme.IconColor())
 		})
-		ui.Text(c, "设置").
+		ui.Text(c, "Settings").
 			SingleLine().
 			Grow(1).
 			MinWidth(0).
@@ -261,7 +261,7 @@ func (a *App) wrapSidebarRootDropTarget(c *ui.Context, prefix string, child func
 func (a *App) renderSidebarHomeRow(c *ui.Context, active bool) {
 	a.wrapSidebarRootDropTarget(c, "sb-root-home", func() {
 		row := ui.ButtonBase(c.Key("sb-nav-home")).
-			Label("主页").
+			Label("Home").
 			FillWidth().
 			Height(SBRowH).
 			Padding(0, 6, 0, 6).
@@ -287,7 +287,7 @@ func (a *App) renderSidebarHomeRow(c *ui.Context, active bool) {
 			ui.Row(c).Size(18, 18).Center().Shrink(0).Children(func() {
 				design.Icon(c, "home", sbCrispIcon, theme.IconColor())
 			})
-			ui.Text(c, "主页").
+			ui.Text(c, "Home").
 				SingleLine().
 				Grow(1).
 				MinWidth(0).
@@ -303,15 +303,15 @@ func (a *App) renderSidebarHomeRow(c *ui.Context, active bool) {
 func (a *App) sidebarFilterLabel(filter string) string {
 	switch filter {
 	case "note":
-		return "仅显示笔记"
+		return "Notes only"
 	case "whiteboard":
-		return "仅显示白板"
+		return "Canvases only"
 	case "collection":
-		return "仅显示集合"
+		return "Collections only"
 	case "favorites":
-		return "仅显示收藏"
+		return "Favorites only"
 	default:
-		return "全部项目"
+		return "All items"
 	}
 }
 
@@ -341,7 +341,7 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs) {
 			}
 
 			hdr.Children(func() {
-				ui.Text(c, "工作区").
+				ui.Text(c, "Workspace").
 					SingleLine().
 					Font(theme.UIFamily()).
 					FontSize(11.5).
@@ -361,7 +361,7 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs) {
 							OnWash().
 							Icon("list-filter").
 							Selected(a.sbSortMenuOpen || filterActive).
-							Tooltip("筛选与排序").
+							Tooltip("Sort & Filter").
 							OnClick(func() {
 								wasOpen := a.sbSortMenuOpen
 								a.closeAllMenus()
@@ -371,7 +371,7 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs) {
 								}
 							}).
 							Render(c).
-							Label("排序与筛选")
+							Label("Sort & Filter")
 
 						var addBtn ui.Element
 						addBtn = design.GhostButton("sb-add-btn").
@@ -381,7 +381,7 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs) {
 							OnWash().
 							Icon("plus").
 							Selected(a.sbAddMenuOpen).
-							Tooltip("新建笔记、白板、集合或文件夹").
+							Tooltip("New Note, Canvas, Collection, or Folder").
 							OnClick(func() {
 								wasOpen := a.sbAddMenuOpen
 								a.closeAllMenus()
@@ -391,7 +391,7 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs) {
 								}
 							}).
 							Render(c).
-							Label("新建")
+							Label("New")
 					})
 			})
 		})
@@ -414,7 +414,7 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs) {
 						FontWeight(500).
 						TextColor(design.ColorBrandAccent())
 					clearBtn := ui.ButtonBase(c.Key("sb-filter-clear")).
-						Label("清除筛选").
+						Label("Clear filter").
 						Size(18, 18).
 						Radius(design.RadiusPill).
 						Center().
@@ -592,7 +592,7 @@ func (a *App) renderSidebarTree(
 					row.Children(func() {
 						// Expand/collapse chevron
 						chev := ui.ButtonBase(c.Key("sb-ftog-" + f.ID)).
-							Label("展开或收起文件夹").
+							Label("Toggle folder").
 							Size(18, 18).
 							Radius(4).
 							Center().
@@ -656,7 +656,7 @@ func (a *App) renderSidebarTree(
 											a.openSidebarRowMenu(rowMenuFolder, f.ID, f.Name, false, f.ParentID != nil && *f.ParentID != "", moreBtn.Bounds())
 										}).
 										Render(c).
-										Label("文件夹操作")
+										Label("Folder actions")
 								} else if filteredCnt > 0 {
 									ui.Text(c, fmt.Sprintf("%d", filteredCnt)).
 										SingleLine().
@@ -710,9 +710,9 @@ func (a *App) renderSidebarTree(
 
 	if visibleCount == 0 {
 		ui.Column(c).FillWidth().Padding(14, 8).Gap(6).AlignItems(ui.Center).Children(func() {
-			hint := "暂无项目"
+			hint := "No items yet"
 			if filterActive {
-				hint = "无匹配项目"
+				hint = "No matching items"
 			}
 			ui.Text(c, hint).
 				Font(theme.UIFamily()).
@@ -721,7 +721,7 @@ func (a *App) renderSidebarTree(
 			if filterActive {
 				design.LinkButton("sb-empty-clear-filter").
 					Size(design.ButtonXs).
-					Label("清除筛选").
+					Label("Clear filter").
 					OnClick(func() { a.sbTreeFilter = "" }).
 					Render(c)
 			}
@@ -738,7 +738,7 @@ func (a *App) renderSidebarCollectionRow(
 ) {
 	title := strings.TrimSpace(db.Name)
 	if title == "" {
-		title = "未命名集合"
+		title = "Untitled"
 	}
 	indent := 6 + float32(depth)*SBIndent
 	hasFolder := db.FolderID != nil && strings.TrimSpace(*db.FolderID) != ""
@@ -797,7 +797,7 @@ func (a *App) renderSidebarCollectionRow(
 						a.openSidebarRowMenu(rowMenuCollection, db.ID, title, false, hasFolder, moreBtn.Bounds())
 					}).
 					Render(c).
-					Label("集合操作")
+					Label("Collection actions")
 			} else {
 				cnt := countCollectionRows(snap, db.ID)
 				ui.Text(c, fmt.Sprintf("%d", cnt)).
@@ -907,7 +907,7 @@ func (a *App) renderSidebarDocRow(
 							a.openSidebarRowMenu(targetKind, doc.ID, title, doc.Pinned, hasFolder, moreBtn.Bounds())
 						}).
 						Render(c).
-						Label("文档操作")
+						Label("Document actions")
 				} else if doc.Pinned {
 					design.Icon(c, "pin", 12, theme.Pinned())
 				}
@@ -966,7 +966,7 @@ func (a *App) cancelInlineRename() {
 }
 
 func (a *App) renderSidebarInlineRenameInput(c *ui.Context, id string) {
-	fieldEl := design.TextField(c, id, &a.inlineRenameText, "输入名称…",
+	fieldEl := design.TextField(c, id, &a.inlineRenameText, "Enter name…",
 		design.WithFieldSize(design.FieldSm),
 		design.WithOnSubmit(func(string) { a.commitInlineRename() }),
 	)
@@ -1009,26 +1009,26 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ sta
 				Fit(fitH).
 				OnClickOutside(func() { a.sbSortMenuOpen = false }).
 				Render(c, func(c *ui.Context) {
-					design.MenuLabel(c, "排序方式")
+					design.MenuLabel(c, "Sort by")
 					setSort := func(mode string) {
 						a.sbSortMode = state.NormalizeHomeSortMode(mode)
 						a.sbSortMenuOpen = false
 					}
-					design.NewMenuItem("sbs-updated").Label("最近更新").Checked(sortMode == state.SortModeUpdated).OnClick(func() { setSort(state.SortModeUpdated) }).Render(c)
-					design.NewMenuItem("sbs-created").Label("创建时间").Checked(sortMode == state.SortModeCreated).OnClick(func() { setSort(state.SortModeCreated) }).Render(c)
-					design.NewMenuItem("sbs-title").Label("按标题排序").Checked(sortMode == state.SortModeTitle).OnClick(func() { setSort(state.SortModeTitle) }).Render(c)
-					design.NewMenuItem("sbs-manual").Label("手动排序").Checked(sortMode == state.SortModeManual).OnClick(func() { setSort(state.SortModeManual) }).Render(c)
+					design.NewMenuItem("sbs-updated").Label("Last edited").Checked(sortMode == state.SortModeUpdated).OnClick(func() { setSort(state.SortModeUpdated) }).Render(c)
+					design.NewMenuItem("sbs-created").Label("Date created").Checked(sortMode == state.SortModeCreated).OnClick(func() { setSort(state.SortModeCreated) }).Render(c)
+					design.NewMenuItem("sbs-title").Label("Title").Checked(sortMode == state.SortModeTitle).OnClick(func() { setSort(state.SortModeTitle) }).Render(c)
+					design.NewMenuItem("sbs-manual").Label("Manual").Checked(sortMode == state.SortModeManual).OnClick(func() { setSort(state.SortModeManual) }).Render(c)
 					design.MenuSeparator(c)
-					design.MenuLabel(c, "筛选类型")
+					design.MenuLabel(c, "Filter")
 					setFilter := func(f string) {
 						a.sbTreeFilter = f
 						a.sbSortMenuOpen = false
 					}
-					design.NewMenuItem("sbf-all").Icon("list-filter").Label("全部项目").Checked(a.sbTreeFilter == "").OnClick(func() { setFilter("") }).Render(c)
-					design.NewMenuItem("sbf-note").Icon("doc").Label("仅显示笔记").Checked(a.sbTreeFilter == "note").OnClick(func() { setFilter("note") }).Render(c)
-					design.NewMenuItem("sbf-wb").Icon("board").Label("仅显示白板").Checked(a.sbTreeFilter == "whiteboard").OnClick(func() { setFilter("whiteboard") }).Render(c)
-					design.NewMenuItem("sbf-col").Icon("layers").Label("仅显示集合").Checked(a.sbTreeFilter == "collection").OnClick(func() { setFilter("collection") }).Render(c)
-					design.NewMenuItem("sbf-fav").Icon("star").Label("仅显示收藏").Checked(a.sbTreeFilter == "favorites").OnClick(func() { setFilter("favorites") }).Render(c)
+					design.NewMenuItem("sbf-all").Icon("list-filter").Label("All items").Checked(a.sbTreeFilter == "").OnClick(func() { setFilter("") }).Render(c)
+					design.NewMenuItem("sbf-note").Icon("doc").Label("Notes only").Checked(a.sbTreeFilter == "note").OnClick(func() { setFilter("note") }).Render(c)
+					design.NewMenuItem("sbf-wb").Icon("board").Label("Canvases only").Checked(a.sbTreeFilter == "whiteboard").OnClick(func() { setFilter("whiteboard") }).Render(c)
+					design.NewMenuItem("sbf-col").Icon("layers").Label("Collections only").Checked(a.sbTreeFilter == "collection").OnClick(func() { setFilter("collection") }).Render(c)
+					design.NewMenuItem("sbf-fav").Icon("star").Label("Favorites only").Checked(a.sbTreeFilter == "favorites").OnClick(func() { setFilter("favorites") }).Render(c)
 				}).
 				Absolute().
 				Left(left).
@@ -1036,9 +1036,9 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ sta
 		})
 	}
 
-	// 2. Unified "+" Create Popover Menu (新建笔记 / 新建白板 / 新建集合 / 新建文件夹)
+	// 2. Unified "+" Create Popover Menu (New Note / New Canvas / New Collection / New Folder / Import)
 	if a.sbAddMenuOpen {
-		left, top, fitH, _ := placePopover(c, a.sbAddMenuRect, design.AlignStart, design.MenuWSM, 190, 320)
+		left, top, fitH, _ := placePopover(c, a.sbAddMenuRect, design.AlignStart, design.MenuWSM, 220, 320)
 		ui.Overlay(c, func() {
 			design.NewPopover("sb-add-popover").
 				Menu().
@@ -1046,22 +1046,26 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ sta
 				Fit(fitH).
 				OnClickOutside(func() { a.sbAddMenuOpen = false }).
 				Render(c, func(c *ui.Context) {
-					design.NewMenuItem("sba-note").Icon("file-plus").Label("新建笔记").Shortcut("⌘N").OnClick(func() {
+					design.NewMenuItem("sba-note").Icon("file-plus").Label("New Note").Shortcut("⌘N").OnClick(func() {
 						a.sbAddMenuOpen = false
 						a.CreateNoteAndOpen(nil)
 					}).Render(c)
-					design.NewMenuItem("sba-wb").Icon("board").Label("新建白板").OnClick(func() {
+					design.NewMenuItem("sba-wb").Icon("board").Label("New Canvas").OnClick(func() {
 						a.sbAddMenuOpen = false
 						a.CreateWhiteboardAndOpen(nil)
 					}).Render(c)
-					design.NewMenuItem("sba-col").Icon("layers").Label("新建集合").OnClick(func() {
+					design.NewMenuItem("sba-col").Icon("layers").Label("New Collection").OnClick(func() {
 						a.sbAddMenuOpen = false
 						a.OpenCreateCollectionDialog(nil)
 					}).Render(c)
 					design.MenuSeparator(c)
-					design.NewMenuItem("sba-folder").Icon("folder-plus").Label("新建文件夹").OnClick(func() {
+					design.NewMenuItem("sba-folder").Icon("folder-plus").Label("New Folder").OnClick(func() {
 						a.sbAddMenuOpen = false
 						a.OpenCreateFolderDialog(nil)
+					}).Render(c)
+					design.NewMenuItem("sba-import").Icon("folder-input").Label("Import").OnClick(func() {
+						a.sbAddMenuOpen = false
+						a.TriggerImport()
 					}).Render(c)
 				}).
 				Absolute().
@@ -1076,7 +1080,8 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ sta
 		id := a.rowMenuID
 		title := a.rowMenuTitle
 		pinned := a.rowMenuPinned
-		left, top, fitH, _ := placePopover(c, a.rowMenuAnchorRect, design.AlignStart, design.MenuWSM, 210, 360)
+		hasParent := a.rowMenuHasParent
+		left, top, fitH, _ := placePopover(c, a.rowMenuAnchorRect, design.AlignStart, design.MenuWSM, 220, 360)
 		ui.Overlay(c, func() {
 			design.NewPopover("sb-row-popover").
 				Menu().
@@ -1088,32 +1093,38 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ sta
 				}).
 				Render(c, func(c *ui.Context) {
 					if kind == rowMenuFolder {
-						design.NewMenuItem("rm-f-note").Icon("file-plus").Label("新建笔记").OnClick(func() {
+						design.NewMenuItem("rm-f-note").Icon("file-plus").Label("New Note").OnClick(func() {
 							a.closeAllMenus()
 							fid := id
 							a.CreateNoteAndOpen(&fid)
 						}).Render(c)
-						design.NewMenuItem("rm-f-wb").Icon("board").Label("新建白板").OnClick(func() {
+						design.NewMenuItem("rm-f-wb").Icon("board").Label("New Canvas").OnClick(func() {
 							a.closeAllMenus()
 							fid := id
 							a.CreateWhiteboardAndOpen(&fid)
 						}).Render(c)
-						design.NewMenuItem("rm-f-col").Icon("layers").Label("新建集合").OnClick(func() {
+						design.NewMenuItem("rm-f-col").Icon("layers").Label("New Collection").OnClick(func() {
 							a.closeAllMenus()
 							fid := id
 							a.OpenCreateCollectionDialog(&fid)
 						}).Render(c)
-						design.NewMenuItem("rm-f-sub").Icon("folder-plus").Label("新建子文件夹").OnClick(func() {
+						design.NewMenuItem("rm-f-sub").Icon("folder-plus").Label("New Subfolder").OnClick(func() {
 							a.closeAllMenus()
 							fid := id
 							a.OpenCreateFolderDialog(&fid)
 						}).Render(c)
 						design.MenuSeparator(c)
-						design.NewMenuItem("rm-f-rename").Icon("pencil").Label("重命名").Shortcut("F2").OnClick(func() {
+						design.NewMenuItem("rm-f-rename").Icon("pencil").Label("Rename").Shortcut("F2").OnClick(func() {
 							a.startInlineRename(rowMenuFolder, id, title)
 						}).Render(c)
+						if hasParent {
+							design.NewMenuItem("rm-f-root").Icon("home").Label("Move to root").OnClick(func() {
+								a.closeAllMenus()
+								a.MoveFolderToParent(id, nil)
+							}).Render(c)
+						}
 						design.MenuSeparator(c)
-						design.NewMenuItem("rm-f-del").Icon("bin").Label("删除").Destructive(true).OnClick(func() {
+						design.NewMenuItem("rm-f-del").Icon("bin").Label("Move to Trash").Destructive(true).OnClick(func() {
 							a.closeAllMenus()
 							a.DeleteFolderToTrash(id)
 						}).Render(c)
@@ -1121,21 +1132,27 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ sta
 					}
 
 					if kind == rowMenuCollection {
-						design.NewMenuItem("rm-col-rename").Icon("pencil").Label("重命名").OnClick(func() {
+						design.NewMenuItem("rm-col-rename").Icon("pencil").Label("Rename").OnClick(func() {
 							a.startInlineRename(rowMenuCollection, id, title)
 						}).Render(c)
+						if hasParent {
+							design.NewMenuItem("rm-col-root").Icon("home").Label("Move to root").OnClick(func() {
+								a.closeAllMenus()
+								a.MoveCollectionToFolder(id, nil)
+							}).Render(c)
+						}
 						design.MenuSeparator(c)
-						design.NewMenuItem("rm-col-del").Icon("bin").Label("删除集合").Destructive(true).OnClick(func() {
+						design.NewMenuItem("rm-col-del").Icon("bin").Label("Move to Trash").Destructive(true).OnClick(func() {
 							a.closeAllMenus()
 							a.DeleteCollection(id)
 						}).Render(c)
 						return
 					}
 
-					pinLabel := "收藏"
+					pinLabel := "Add to Favorites"
 					pinIcon := "star"
 					if pinned {
-						pinLabel = "取消收藏"
+						pinLabel = "Remove from Favorites"
 						pinIcon = "pin-off"
 					}
 					docKind := state.DocKindNote
@@ -1143,7 +1160,7 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ sta
 						docKind = state.DocKindWhiteboard
 					}
 
-					design.NewMenuItem("rm-rename").Icon("pencil").Label("重命名").OnClick(func() {
+					design.NewMenuItem("rm-rename").Icon("pencil").Label("Rename").OnClick(func() {
 						a.startInlineRename(kind, id, title)
 					}).Render(c)
 					design.NewMenuItem("rm-pin").Icon(pinIcon).Label(pinLabel).OnClick(func() {
@@ -1154,10 +1171,20 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ sta
 							a.ToggleNotePin(id, pinned)
 						}
 					}).Render(c)
-					design.NewMenuItem("rm-move").Icon("folder-input").Label("移动到").OnClick(func() {
+					design.NewMenuItem("rm-move").Icon("folder-input").Label("Move to…").OnClick(func() {
 						a.OpenMoveDialog(docKind, id)
 					}).Render(c)
-					design.NewMenuItem("rm-copy").Icon("copy").Label("创建副本").OnClick(func() {
+					if hasParent {
+						design.NewMenuItem("rm-move-root").Icon("home").Label("Move to root").OnClick(func() {
+							a.closeAllMenus()
+							if kind == rowMenuWhiteboard {
+								a.MoveWhiteboardToFolder(id, nil)
+							} else {
+								a.MoveNoteToFolder(id, nil)
+							}
+						}).Render(c)
+					}
+					design.NewMenuItem("rm-copy").Icon("copy").Label("Duplicate").OnClick(func() {
 						a.closeAllMenus()
 						if kind == rowMenuWhiteboard {
 							a.DuplicateWhiteboard(id)
@@ -1166,7 +1193,7 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ sta
 						}
 					}).Render(c)
 					design.MenuSeparator(c)
-					design.NewMenuItem("rm-del").Icon("bin").Label("删除").Destructive(true).OnClick(func() {
+					design.NewMenuItem("rm-del").Icon("bin").Label("Move to Trash").Destructive(true).OnClick(func() {
 						a.closeAllMenus()
 						if kind == rowMenuWhiteboard {
 							a.DeleteWhiteboardToTrash(id)

@@ -138,7 +138,7 @@ func (a *App) renderWhiteboardExpandedNoteEditor(c *ui.Context, params contracts
 		Compact:         true,
 		ReadOnly:        params.ReadOnly,
 		ShowTOC:         false,
-		Placeholder:     "在白板卡片内直接书写…",
+		Placeholder:     "Write inside canvas card…",
 		Typography:      prefs.Typography,
 		Renderer:        a.renderer,
 		OnChange:        params.OnChange,
@@ -160,7 +160,7 @@ func (a *App) syncWhiteboardHeader(wbID string) {
 			return
 		}
 	}
-	a.wbTitle = "未命名白板"
+	a.wbTitle = "Untitled"
 	a.wbPinned = false
 }
 
@@ -171,13 +171,13 @@ func (a *App) saveWhiteboardTitle(wbID, nextTitle string) {
 	}
 	clean := strings.TrimSpace(nextTitle)
 	if clean == "" {
-		clean = "未命名白板"
+		clean = "Untitled"
 	}
 	if sum, ok := a.st.FindWhiteboard(wbID); ok && strings.TrimSpace(sum.Title) == clean {
 		return
 	}
 	if _, err := ops.UpdateWhiteboard(context.Background(), wbID, noteops.UpdateWhiteboardInput{Title: &clean}); err != nil {
-		a.ToastError("更新白板标题失败", err.Error())
+		a.ToastError("Failed to update canvas title", err.Error())
 		return
 	}
 	if a.wbID == wbID {
@@ -201,7 +201,7 @@ func (a *App) exportWhiteboardPNG(h interface{ ExportPNG() ([]byte, error) }, ti
 	}
 	pngBytes, err := h.ExportPNG()
 	if err != nil {
-		a.ToastError("导出 PNG 失败", err.Error())
+		a.ToastError("Failed to export PNG", err.Error())
 		return
 	}
 	name := sanitizeFilename(title, "whiteboard") + ".png"
@@ -225,7 +225,7 @@ func (a *App) renderWhiteboardView(c *ui.Context, _ state.WorkspaceSnapshot, wbI
 	})
 }
 
-// renderEmbeddedWhiteboardBlock renders an inline /白板 block preview inside a note's BlockEditor.
+// renderEmbeddedWhiteboardBlock renders an inline /canvas block preview inside a note's BlockEditor.
 func (a *App) renderEmbeddedWhiteboardBlock(c *ui.Context, wbID string, height float32) {
 	h, ok := a.embeddedWBs[wbID]
 	if !ok || h == nil {
@@ -249,7 +249,7 @@ func (a *App) openWhiteboardModal(wbID string) {
 		return
 	}
 	a.wbModalID = id
-	a.wbModalTitle = "内嵌白板"
+	a.wbModalTitle = "Embedded Canvas"
 	if ops := a.st.NoteOps(); ops != nil {
 		if wb, err := ops.GetWhiteboard(context.Background(), id); err == nil && wb != nil {
 			a.wbModalTitle = whiteboardDisplayTitle(wb.Title)
@@ -317,24 +317,24 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 							design.OutlineButton("wb-modal-attach").
 								Size(design.ButtonSm).
 								Icon("file-plus").
-								Label("附加笔记").
+								Label("Attach Note").
 								OnClick(func() { a.wbModalHandle.OpenNotePicker() }).
 								Render(c)
 							design.GhostButton("wb-modal-undo").
 								Icon("undo-2").
-								Tooltip("撤销").
+								Tooltip("Undo").
 								Disabled(!a.wbModalHandle.CanUndo()).
 								OnClick(func() { a.wbModalHandle.Undo() }).
 								Render(c)
 							design.GhostButton("wb-modal-redo").
 								Icon("redo-2").
-								Tooltip("重做").
+								Tooltip("Redo").
 								Disabled(!a.wbModalHandle.CanRedo()).
 								OnClick(func() { a.wbModalHandle.Redo() }).
 								Render(c)
 							design.PrimaryButton("wb-modal-done").
 								Size(design.ButtonSm).
-								Label("完成").
+								Label("Done").
 								OnClick(func() { a.closeWhiteboardModal() }).
 								Render(c)
 						})

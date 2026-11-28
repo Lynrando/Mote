@@ -24,7 +24,7 @@ func (a *App) OpenHistory(noteID string) {
 	}
 	revs, err := ops.ListNoteRevisions(context.Background(), noteID)
 	if err != nil {
-		a.ToastError("加载版本历史失败", err.Error())
+		a.ToastError("Failed to load version history", err.Error())
 		return
 	}
 	a.closeAllMenus()
@@ -67,7 +67,7 @@ func (a *App) selectHistoryRevision(noteID, revID string) {
 	}
 	detail, err := ops.GetNoteRevision(context.Background(), noteID, revID)
 	if err != nil {
-		a.ToastError("读取历史快照失败", err.Error())
+		a.ToastError("Failed to load version snapshot", err.Error())
 		return
 	}
 	a.historySelectedID = revID
@@ -83,7 +83,7 @@ func (a *App) restoreSelectedHistoryRevision() {
 	}
 	restored, err := ops.RestoreNoteRevision(context.Background(), a.historyNoteID, a.historySelectedID)
 	if err != nil {
-		a.ToastError("恢复历史版本失败", err.Error())
+		a.ToastError("Failed to restore version", err.Error())
 		return
 	}
 	a.closeHistory()
@@ -92,17 +92,19 @@ func (a *App) restoreSelectedHistoryRevision() {
 		a.noteExtVer++
 	}
 	_ = a.st.Refresh(context.Background())
-	a.ToastSuccess("已恢复历史版本", "恢复前的版本已自动保存为「恢复前备份」。")
+	a.ToastSuccess("Version restored", "Previous version was backed up automatically before restoring.")
 }
 
 func revisionReasonLabel(reason string) string {
 	switch strings.ToLower(strings.TrimSpace(reason)) {
 	case "before_restore":
-		return "恢复前备份"
+		return "Before restore"
 	case "manual":
-		return "手动快照"
+		return "Manual"
+	case "current":
+		return "Current"
 	default:
-		return "自动快照"
+		return "Autosave"
 	}
 }
 
@@ -113,7 +115,7 @@ func (a *App) renderHistoryPreviewBanner(c *ui.Context) {
 		return
 	}
 	when := formatDateTime(a.historyDetail.CreatedAt)
-	label := fmt.Sprintf("正在预览 %s 的历史快照（只读）", when)
+	label := fmt.Sprintf("Previewing snapshot from %s (read-only)", when)
 
 	ui.Row(c).Key("history-preview-banner").
 		FillWidth().
@@ -138,13 +140,13 @@ func (a *App) renderHistoryPreviewBanner(c *ui.Context) {
 
 			design.OutlineButton("history-banner-back").
 				Size(design.ButtonSm).
-				Label("返回当前").
+				Label("Back to current").
 				OnClick(func() { a.exitHistoryPreview() }).
 				Render(c)
 
 			design.PrimaryButton("history-banner-restore").
 				Size(design.ButtonSm).
-				Label("恢复此版本").
+				Label("Restore this version").
 				OnClick(func() { a.restoreSelectedHistoryRevision() }).
 				Render(c)
 		})
@@ -173,7 +175,7 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 					Shrink(0).
 					Children(func() {
 						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, "版本历史").
+							ui.Text(c, "Version history").
 								SingleLine().
 								Font(theme.UIFamily()).
 								FontSize(15).
@@ -186,10 +188,10 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 						design.GhostButton("history-close").
 							Size(design.ButtonXs).
 							Icon("x").
-							Tooltip("关闭版本历史 (Esc)").
+							Tooltip("Close version history (Esc)").
 							OnClick(func() { a.closeHistory() }).
 							Render(c).
-							Label("关闭版本历史")
+							Label("Close")
 					})
 
 				// Snapshot timeline grouped by day
@@ -202,12 +204,12 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 						Gap(8).
 						Children(func() {
 							design.Icon(c, "restore", 26, design.ColorMutedForeground())
-							ui.Text(c, "还没有历史版本").
+							ui.Text(c, "No saved versions yet").
 								Font(theme.UIFamily()).
 								FontSize(design.TextSM).
 								FontWeight(500).
 								TextColor(design.ColorForeground())
-							ui.Text(c, "编辑文档时系统会自动定时保存快照，可随时在此预览并一键恢复。").
+							ui.Text(c, "Snapshots are saved automatically as you edit so you can preview and restore them anytime.").
 								Font(theme.UIFamily()).
 								FontSize(design.TextXS).
 								FixedLineHeight(18).
@@ -301,18 +303,18 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 						if a.historyDetail != nil {
 							design.OutlineButton("history-ft-back").
 								Size(design.ButtonSm).
-								Label("返回当前").
+								Label("Back to current").
 								OnClick(func() { a.exitHistoryPreview() }).
 								Render(c)
 							design.PrimaryButton("history-ft-restore").
 								Size(design.ButtonSm).
-								Label("恢复此版本").
+								Label("Restore this version").
 								OnClick(func() { a.restoreSelectedHistoryRevision() }).
 								Render(c)
 						} else {
 							design.OutlineButton("history-ft-close").
 								Size(design.ButtonSm).
-								Label("关闭").
+								Label("Close").
 								OnClick(func() { a.closeHistory() }).
 								Render(c)
 						}

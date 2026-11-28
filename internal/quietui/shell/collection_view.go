@@ -36,7 +36,7 @@ type collectionViewState struct {
 	selectedRows  map[string]bool
 	hiddenPropIDs map[string]bool
 
-	// Generic property filter (consumed by #14 + #15; active filter is inherited by "+ 新建")
+	// Generic property filter (consumed by #14 + #15; active filter is inherited by "+ New")
 	filterPropID string
 	filterValue  string
 	filterOpen   bool
@@ -148,12 +148,12 @@ type propTypeMeta struct {
 }
 
 var collectionPropTypes = []propTypeMeta{
-	{Key: "text", Label: "文本", Icon: "type"},
-	{Key: "select", Label: "单选", Icon: "tag"},
-	{Key: "number", Label: "数字", Icon: "hash"},
-	{Key: "date", Label: "日期", Icon: "calendar"},
-	{Key: "checkbox", Label: "复选框", Icon: "square-check"},
-	{Key: "url", Label: "链接", Icon: "link"},
+	{Key: "text", Label: "Text", Icon: "type"},
+	{Key: "select", Label: "Select", Icon: "tag"},
+	{Key: "number", Label: "Number", Icon: "hash"},
+	{Key: "date", Label: "Date", Icon: "calendar"},
+	{Key: "checkbox", Label: "Checkbox", Icon: "square-check"},
+	{Key: "url", Label: "URL", Icon: "link"},
 }
 
 func propTypeIcon(t string) string {
@@ -171,7 +171,7 @@ func propTypeLabel(t string) string {
 			return m.Label
 		}
 	}
-	return "文本"
+	return "Text"
 }
 
 func parsePropertyOptionsOrdered(cfgJSON string) []collectionPropDraftOption {
@@ -309,10 +309,30 @@ func (a *App) RenameCollection(dbID, newName string) {
 		return
 	}
 	if _, err := ops.UpdateDatabaseByID(context.Background(), dbID, noteops.UpdateDatabaseInput{Name: &name}); err != nil {
-		a.ToastError("重命名集合失败", err.Error())
+		a.ToastError("Failed to rename collection", err.Error())
 		return
 	}
 	_ = a.st.Refresh(context.Background())
+}
+
+// MoveCollectionToFolder moves a Collection into folderID (nil moves to workspace root).
+func (a *App) MoveCollectionToFolder(dbID string, folderID *string) {
+	ops := a.st.NoteOps()
+	if ops == nil || strings.TrimSpace(dbID) == "" {
+		return
+	}
+	if _, err := ops.UpdateDatabaseByID(context.Background(), dbID, noteops.UpdateDatabaseInput{
+		FolderID:    folderID,
+		HasFolderID: true,
+	}); err != nil {
+		a.ToastError("Failed to move collection", err.Error())
+		return
+	}
+	if folderID != nil && *folderID != "" {
+		a.folderOpen[*folderID] = true
+	}
+	_ = a.st.Refresh(context.Background())
+	a.ToastSuccess("Collection moved")
 }
 
 // DeleteCollection soft-deletes a Collection by ID and navigates Home if currently viewing it.
@@ -322,14 +342,14 @@ func (a *App) DeleteCollection(dbID string) {
 		return
 	}
 	if _, err := ops.DeleteDatabaseByID(context.Background(), dbID, false); err != nil {
-		a.ToastError("删除集合失败", err.Error())
+		a.ToastError("Failed to move collection to Trash", err.Error())
 		return
 	}
 	_ = a.st.Refresh(context.Background())
 	if cur := a.CurrentTarget(); cur.Kind == state.NavDatabase && cur.ID == dbID {
 		a.OpenHome()
 	}
-	a.ToastSuccess("已删除集合")
+	a.ToastSuccess("Collection moved to Trash")
 }
 
 func (a *App) closeCollectionPopovers() bool {
@@ -512,7 +532,7 @@ func (a *App) renderCreateCollectionDialog(c *ui.Context, snap state.WorkspaceSn
 		}
 		name := strings.TrimSpace(cs.createName)
 		if name == "" {
-			name = "未命名集合"
+			name = "Untitled"
 		}
 		contentOn := cs.createContent
 		created, err := ops.CreateDatabase(context.Background(), noteops.CreateDatabaseInput{
@@ -523,22 +543,22 @@ func (a *App) renderCreateCollectionDialog(c *ui.Context, snap state.WorkspaceSn
 		})
 		closeDlg()
 		if err != nil {
-			a.ToastError("创建集合失败", err.Error())
+			a.ToastError("Failed to create collection", err.Error())
 			return
 		}
 		_ = a.st.Refresh(context.Background())
 		if created != nil {
 			a.OpenCollection(created.ID)
 		}
-		a.ToastSuccess("已创建集合", name)
+		a.ToastSuccess("Collection created", name)
 	}
 
 	ui.Overlay(c, func() {
 		design.Scrim(c, "create-col-scrim", closeDlg, func(c *ui.Context) {
 			design.NewDialog("create-col-dialog").
 				Width(480).
-				Title("新建集合").
-				Description("创建独立的结构化集合，可选附带与文档一致的块编辑器正文。").
+				Title("New Collection").
+				Description("Create a structured multi-view collection with optional rich-text page bodies.").
 				Closable(closeDlg).
 				OnEscape(closeDlg).
 				OnEnter(submit).
@@ -546,12 +566,12 @@ func (a *App) renderCreateCollectionDialog(c *ui.Context, snap state.WorkspaceSn
 					ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
 						design.OutlineButton("cc-cancel").
 							Size(design.ButtonSm).
-							Label("取消").
+							Label("Cancel").
 							OnClick(closeDlg).
 							Render(c)
 						design.AccentButton("cc-submit").
 							Size(design.ButtonSm).
-							Label("创建集合").
+							Label("Create").
 							OnClick(submit).
 							Render(c)
 					})
@@ -560,8 +580,8 @@ func (a *App) renderCreateCollectionDialog(c *ui.Context, snap state.WorkspaceSn
 					ui.Column(c).FillWidth().Gap(14).Children(func() {
 						// 1. Name
 						ui.Column(c).FillWidth().Gap(6).Children(func() {
-							design.Label(c, "集合名称")
-							fieldEl := design.TextField(c, "cc-name-field", &cs.createName, "例如：产品路线图、阅读清单、研发台账…",
+							design.Label(c, "Collection name")
+							fieldEl := design.TextField(c, "cc-name-field", &cs.createName, "e.g. Product Roadmap, Reading List, Issue Tracker…",
 								design.WithLeadingIcon("layers"),
 								design.WithOnSubmit(func(string) { submit() }),
 							)
@@ -573,13 +593,13 @@ func (a *App) renderCreateCollectionDialog(c *ui.Context, snap state.WorkspaceSn
 
 						// 2. Location (Workspace root or any Folder)
 						ui.Column(c).FillWidth().Gap(6).Children(func() {
-							design.Label(c, "所属位置")
+							design.Label(c, "Location")
 							ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
 								isRoot := cs.createFolderID == nil || strings.TrimSpace(*cs.createFolderID) == ""
 								design.OutlineButton("cc-loc-root").
 									Size(design.ButtonXs).
 									Icon("home").
-									Label("工作区根目录").
+									Label("Workspace (Root)").
 									Selected(isRoot).
 									OnClick(func() { cs.createFolderID = nil }).
 									Render(c)
@@ -605,23 +625,23 @@ func (a *App) renderCreateCollectionDialog(c *ui.Context, snap state.WorkspaceSn
 
 						// 3. Starting schema template
 						ui.Column(c).FillWidth().Gap(6).Children(func() {
-							design.Label(c, "起始模板")
+							design.Label(c, "Starter template")
 							templates := []struct {
 								Key  string
 								Name string
 								Desc string
 							}{
-								{"blank", "空白", "仅含标题"},
-								{"tasks", "任务", "状态·优先级·截止日"},
-								{"reading", "阅读", "状态·类型·评分·链接"},
-								{"tracker", "台账", "分类·负责人·数值·日期"},
+								{"blank", "Blank", "Title only"},
+								{"tasks", "Tasks", "Status · Priority · Due Date"},
+								{"reading", "Reading", "Status · Type · Rating · URL"},
+								{"tracker", "Tracker", "Category · Owner · Amount · Date"},
 							}
 							ui.Row(c).FillWidth().Gap(6).Children(func() {
 								for _, tpl := range templates {
 									t := tpl
 									active := cs.createTemplate == t.Key
 									btn := ui.ButtonBase(c.Key("cc-tpl-" + t.Key)).
-										Label("模板-" + t.Name).
+										Label("Template: " + t.Name).
 										Grow(1).Shrink(1).Basis(0).
 										Padding(8, 8).
 										Radius(design.SurfaceRadiusControl()).
@@ -653,12 +673,12 @@ func (a *App) renderCreateCollectionDialog(c *ui.Context, snap state.WorkspaceSn
 							Gap(12).
 							Children(func() {
 								ui.Column(c).Grow(1).Shrink(1).Gap(2).Children(func() {
-									ui.Text(c, "包含正文文档 (Content)").Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(600).TextColor(design.ColorForeground())
-									ui.Text(c, "开启后每条记录拥有完整的块编辑器正文；关闭后作为纯结构化表格台账。").Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorMutedForeground())
+									ui.Text(c, "Content").Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(600).TextColor(design.ColorForeground())
+									ui.Text(c, "Give every record a full block-editor document body, or turn off for a pure table ledger.").Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorMutedForeground())
 								})
 								design.Switch(c, "cc-content-switch", cs.createContent,
 									design.WithSwitchOnClick(func() { cs.createContent = !cs.createContent }),
-								).Label("包含正文文档")
+								).Label("Content")
 							})
 					})
 				})
@@ -678,8 +698,8 @@ func (a *App) renderCollectionView(
 	if !found {
 		ui.Column(c).Fill().Center().Gap(10).Background(design.ColorSurfaceCanvas()).Children(func() {
 			design.Icon(c, "layers", 28, design.ColorMutedForeground())
-			ui.Text(c, "未找到该集合").Font(theme.UIFamily()).FontSize(design.TextSM).FontWeight(500).TextColor(design.ColorForeground())
-			design.OutlineButton("col-missing-home").Size(design.ButtonSm).Label("返回主页").OnClick(func() { a.OpenHome() }).Render(c)
+			ui.Text(c, "Collection not found").Font(theme.UIFamily()).FontSize(design.TextSM).FontWeight(500).TextColor(design.ColorForeground())
+			design.OutlineButton("col-missing-home").Size(design.ButtonSm).Label("Back to Home").OnClick(func() { a.OpenHome() }).Render(c)
 		})
 		return
 	}
@@ -714,7 +734,7 @@ func (a *App) renderCollectionView(
 		}
 		cs.activeViewID = activeView.ID
 	} else {
-		activeView = model.View{ID: "default-table", Name: "表格", ViewType: "table"}
+		activeView = model.View{ID: "default-table", Name: "Table", ViewType: "table"}
 	}
 
 	rows := filterCollectionRows(allRows, props, valMap, cs.filterPropID, cs.filterValue)
@@ -744,7 +764,7 @@ func (a *App) renderCollectionView(
 		// Primary Collection surface
 		mainCol := ui.Column(c).Fill()
 		mainCol.Children(func() {
-			// 1. Collection Header + View Tabs + Toolbar (Single canonical "+ 新建" button!)
+			// 1. Collection Header + View Tabs + Toolbar (Single canonical "+ New" button!)
 			a.renderCollectionHeaderAndToolbar(c, snap, db, views, activeView, props, len(allRows))
 
 			// 2. Active Filter Chip (when filtering)
@@ -810,7 +830,7 @@ func (a *App) renderCollectionHeaderAndToolbar(
 	cs := a.colState()
 	title := strings.TrimSpace(db.Name)
 	if title == "" {
-		title = "未命名集合"
+		title = "Untitled"
 	}
 
 	_ = totalCount
@@ -824,7 +844,7 @@ func (a *App) renderCollectionHeaderAndToolbar(
 			TextColor(design.ColorForeground()).
 			SingleLine()
 
-		// View tabs + "+" inside ONE unified pill track (left) + circular glass icons & single "+ 新建" (right)
+		// View tabs + "+" inside ONE unified pill track (left) + circular glass icons & single "+ New" (right)
 		isGlass := theme.IsGlassSurface()
 		ui.Row(c).
 			FillWidth().
@@ -906,8 +926,8 @@ func (a *App) renderCollectionHeaderAndToolbar(
 							})
 							if canRemove && (tabHovered || active) {
 								rmBtn := ui.ButtonBase(c.Key("col-rm-view-" + vw.ID)).
-									Label("移除视图-" + vw.Name).
-									Tooltip("移除视图").
+									Label("Remove view: " + vw.Name).
+									Tooltip("Remove view").
 									Size(16, 16).
 									Radius(design.RadiusPill).
 									Center().
@@ -933,7 +953,7 @@ func (a *App) renderCollectionHeaderAndToolbar(
 						Size(design.ButtonXs).
 						Width(26).Height(26).Radius(tabR).
 						Icon("plus").
-						Tooltip("添加视图").
+						Tooltip("Add view").
 						Selected(cs.addViewOpen && cs.addViewTargetBlock == "").
 						OnClick(func() {
 							was := cs.addViewOpen && cs.addViewTargetBlock == ""
@@ -946,10 +966,10 @@ func (a *App) renderCollectionHeaderAndToolbar(
 							}
 						}).
 						Render(c).
-						Label("添加视图")
+						Label("Add view")
 				})
 
-				// Right toolbar: Filter icon, Properties icon (circular glass pills in Glass), and SINGLE canonical "+ 新建" button
+				// Right toolbar: Filter icon, Properties icon (circular glass pills in Glass), and SINGLE canonical "+ New" button
 				toolR := design.SurfaceRadiusControl()
 				toolBg := design.ColorSurfaceSubtle()
 				if isGlass {
@@ -972,7 +992,7 @@ func (a *App) renderCollectionHeaderAndToolbar(
 							Width(28).Height(28).Radius(toolR).
 							Icon("list-filter").
 							Selected(cs.filterOpen || cs.filterPropID != "").
-							Tooltip("按属性筛选").
+							Tooltip("Filter").
 							OnClick(func() {
 								was := cs.filterOpen
 								a.closeCollectionPopovers()
@@ -983,7 +1003,7 @@ func (a *App) renderCollectionHeaderAndToolbar(
 								}
 							}).
 							Render(c).
-							Label("筛选")
+							Label("Filter")
 					})
 
 					wrapTool("col-props-wrap", func() {
@@ -993,7 +1013,7 @@ func (a *App) renderCollectionHeaderAndToolbar(
 							Width(28).Height(28).Radius(toolR).
 							Icon("sliders-horizontal").
 							Selected(cs.propsMenuOpen).
-							Tooltip("属性与字段设置").
+							Tooltip("Properties").
 							OnClick(func() {
 								was := cs.propsMenuOpen
 								a.closeCollectionPopovers()
@@ -1003,18 +1023,18 @@ func (a *App) renderCollectionHeaderAndToolbar(
 								}
 							}).
 							Render(c).
-							Label("属性设置")
+							Label("Properties")
 					})
 
 					design.AccentButton("col-new-record-btn").
 						Size(design.ButtonSm).
 						Icon("plus").
-						Label("新建").
+						Label("New").
 						OnClick(func() {
 							a.createCollectionRecordAndPeek(db.ID, props, cs.filterPropID, cs.filterValue)
 						}).
 						Render(c).
-						Label("新建记录")
+						Label("New record")
 				})
 			})
 	})
@@ -1022,7 +1042,7 @@ func (a *App) renderCollectionHeaderAndToolbar(
 
 func (a *App) renderCollectionActiveFilterChip(c *ui.Context, props []model.PropertyDefinition) {
 	cs := a.colState()
-	propName := "属性"
+	propName := "Property"
 	valLabel := cs.filterValue
 	for _, p := range props {
 		if p.ID == cs.filterPropID {
@@ -1036,9 +1056,9 @@ func (a *App) renderCollectionActiveFilterChip(c *ui.Context, props []model.Prop
 				}
 			} else if p.Type == "checkbox" {
 				if cs.filterValue == "true" {
-					valLabel = "已勾选"
+					valLabel = "Checked"
 				} else {
-					valLabel = "未勾选"
+					valLabel = "Unchecked"
 				}
 			}
 			break
@@ -1064,14 +1084,14 @@ func (a *App) renderCollectionActiveFilterChip(c *ui.Context, props []model.Prop
 				Size(design.ButtonXs).
 				Width(18).Height(18).PaddingX(0).
 				Icon("x").
-				Tooltip("清除筛选").
+				Tooltip("Clear filter").
 				OnClick(func() {
 					cs.filterPropID = ""
 					cs.filterValue = ""
 					a.st.Invalidate()
 				}).
 				Render(c).
-				Label("清除集合筛选")
+				Label("Clear filter")
 		})
 	})
 }
@@ -1080,12 +1100,12 @@ func (a *App) renderCollectionEmptyState(c *ui.Context, db model.Database, props
 	cs := a.colState()
 	ui.Column(c).FillWidth().Padding(48, 24).Center().Gap(10).Children(func() {
 		design.Icon(c, "layers", 28, design.ColorMutedForeground())
-		ui.Text(c, "此集合还没有记录").Font(theme.UIFamily()).FontSize(design.TextSM).FontWeight(600).TextColor(design.ColorForeground())
-		design.MutedLabel(c, "点击上方或下方按钮添加第一条记录，随时按需扩展属性字段。")
+		ui.Text(c, "No records yet").Font(theme.UIFamily()).FontSize(design.TextSM).FontWeight(600).TextColor(design.ColorForeground())
+		design.MutedLabel(c, "Create your first record and add custom properties anytime.")
 		design.AccentButton("col-empty-new").
 			Size(design.ButtonSm).
 			Icon("plus").
-			Label("新建第一条记录").
+			Label("New record").
 			OnClick(func() {
 				a.createCollectionRecordAndPeek(db.ID, props, cs.filterPropID, cs.filterValue)
 			}).
@@ -1175,14 +1195,14 @@ func (a *App) renderCollectionTable(
 						ui.Row(c).MinWidth(220).Grow(2).Shrink(1).Basis(0).FillHeight().Padding(0, 10).Gap(6).AlignItems(ui.Center).
 							Children(func() {
 								design.Icon(c, "file-text", 13, design.ColorMutedForeground())
-								ui.Text(c, "标题").Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(600).TextColor(design.ColorMutedForeground()).SingleLine()
+								ui.Text(c, "Title").Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(600).TextColor(design.ColorMutedForeground()).SingleLine()
 							})
 
 						// Custom Property Column Headers (click to open Edit Property panel!)
 						for _, p := range visibleProps {
 							prop := p
 							hdr := ui.ButtonBase(c.Key("col-hdr-"+prop.ID)).
-								Label("编辑属性-" + prop.Name).
+								Label("Edit property: " + prop.Name).
 								MinWidth(136).Grow(1).Shrink(1).Basis(0).FillHeight().
 								Padding(0, 10).
 								Row().Gap(6).Justify(ui.Start).AlignItems(ui.Center).
@@ -1204,14 +1224,14 @@ func (a *App) renderCollectionTable(
 							ui.Row(c).Width(104).FillHeight().Padding(0, 10).Gap(5).AlignItems(ui.Center).Shrink(0).
 								Children(func() {
 									design.Icon(c, "clock", 12, design.ColorMutedForeground())
-									ui.Text(c, "最近编辑").Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(500).TextColor(design.ColorMutedForeground()).SingleLine()
+									ui.Text(c, "Last edited").Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(500).TextColor(design.ColorMutedForeground()).SingleLine()
 								})
 						}
 						if sysProps.Created {
 							ui.Row(c).Width(104).FillHeight().Padding(0, 10).Gap(5).AlignItems(ui.Center).Shrink(0).
 								Children(func() {
 									design.Icon(c, "calendar", 12, design.ColorMutedForeground())
-									ui.Text(c, "创建时间").Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(500).TextColor(design.ColorMutedForeground()).SingleLine()
+									ui.Text(c, "Created").Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(500).TextColor(design.ColorMutedForeground()).SingleLine()
 								})
 						}
 
@@ -1220,23 +1240,23 @@ func (a *App) renderCollectionTable(
 							design.GhostButton("col-hdr-add-prop").
 								Size(design.ButtonXs).
 								Icon("plus").
-								Tooltip("新建属性").
+								Tooltip("New property").
 								OnClick(func() {
 									a.openNewPropertyDialog(db.ID)
 								}).
 								Render(c).
-								Label("新建属性")
+								Label("New property")
 						})
 					})
 
 				// Data Rows
 				if len(rows) == 0 {
 					ui.Column(c).FillWidth().Padding(24, 16).Center().Gap(8).Children(func() {
-						design.MutedLabel(c, "当前筛选条件下没有匹配的记录。")
+						design.MutedLabel(c, "No records match the current filter.")
 						if cs.filterPropID != "" {
 							design.OutlineButton("col-table-clear-flt").
 								Size(design.ButtonXs).
-								Label("清除筛选").
+								Label("Clear filter").
 								OnClick(func() {
 									cs.filterPropID = ""
 									cs.filterValue = ""
@@ -1347,12 +1367,12 @@ func (a *App) renderCollectionTable(
 									design.OutlineButton("col-open-peek-"+row.ID).
 										Size(design.ButtonXs).
 										Icon("panel-left-open").
-										Tooltip("侧边打开记录").
+										Tooltip("Open record").
 										OnClick(func() {
 											a.openCollectionSidePeek(row.ID, false)
 										}).
 										Render(c).
-										Label("打开-" + disp)
+										Label("Open: " + disp)
 								}
 							}
 						})
@@ -1420,7 +1440,7 @@ func (a *App) renderCollectionTableCell(
 			optLabel, optColor := resolveSelectOptionDisplay(opts, textVal)
 			var btn ui.Element
 			btn = ui.ButtonBase(c.Key("cell-sel-"+row.ID+"-"+prop.ID)).
-				Label("选择-"+prop.Name+"-"+row.ID).
+				Label("Select "+prop.Name+" "+row.ID).
 				FillWidth().FillHeight().
 				Row().Justify(ui.Start).AlignItems(ui.Center).
 				FocusRing(false).
@@ -1446,7 +1466,7 @@ func (a *App) renderCollectionTableCell(
 		default:
 			// text, number, date, url: click for inline edit
 			if cs.editingRowID == row.ID && cs.editingPropID == prop.ID {
-				ph := "输入文本…"
+				ph := "Enter text…"
 				switch prop.Type {
 				case "number":
 					ph = "0"
@@ -1479,7 +1499,7 @@ func (a *App) renderCollectionTableCell(
 			}
 
 			btn := ui.ButtonBase(c.Key("cell-btn-"+row.ID+"-"+prop.ID)).
-				Label("编辑-"+prop.Name+"-"+row.ID).
+				Label("Edit "+prop.Name+" "+row.ID).
 				FillWidth().FillHeight().
 				Row().Justify(ui.Start).AlignItems(ui.Center).Gap(4).
 				FocusRing(false).
@@ -1575,7 +1595,7 @@ func (a *App) addCollectionView(dbID, viewType, name, embedBlockID string) {
 		ViewType:   viewType,
 	})
 	if err != nil {
-		a.ToastError("添加视图失败", err.Error())
+		a.ToastError("Failed to add view", err.Error())
 		return
 	}
 	cs := a.colState()
@@ -1596,7 +1616,7 @@ func (a *App) deleteCollectionView(viewID string) {
 		return
 	}
 	if err := ops.DeleteView(context.Background(), viewID, false); err != nil {
-		a.ToastError("移除视图失败", err.Error())
+		a.ToastError("Failed to remove view", err.Error())
 		return
 	}
 	cs := a.colState()
@@ -1621,7 +1641,7 @@ func (a *App) setViewGroupByProp(view model.View, propID string) {
 	if _, err := ops.UpdateView(context.Background(), view.ID, noteops.UpdateViewInput{
 		FilterJSON: &cfg,
 	}); err != nil {
-		a.ToastError("切换分组属性失败", err.Error())
+		a.ToastError("Failed to update group property", err.Error())
 		return
 	}
 	a.colState().groupByMenuOpen = false
@@ -1642,15 +1662,15 @@ func (a *App) renderAddViewPopover(c *ui.Context, db model.Database) {
 			Fit(fitH).
 			OnClickOutside(func() { cs.addViewOpen = false }).
 			Render(c, func(c *ui.Context) {
-				design.MenuLabel(c, "添加视图")
-				design.NewMenuItem("add-v-table").Icon("table").Label("表格视图").OnClick(func() {
-					a.addCollectionView(db.ID, "table", "表格", targetBlock)
+				design.MenuLabel(c, "Add view")
+				design.NewMenuItem("add-v-table").Icon("table").Label("Table view").OnClick(func() {
+					a.addCollectionView(db.ID, "table", "Table", targetBlock)
 				}).Render(c)
-				design.NewMenuItem("add-v-board").Icon("layout-dashboard").Label("看板视图").OnClick(func() {
-					a.addCollectionView(db.ID, "board", "看板", targetBlock)
+				design.NewMenuItem("add-v-board").Icon("layout-dashboard").Label("Board view").OnClick(func() {
+					a.addCollectionView(db.ID, "board", "Board", targetBlock)
 				}).Render(c)
-				design.NewMenuItem("add-v-gallery").Icon("layout-grid").Label("画廊视图").OnClick(func() {
-					a.addCollectionView(db.ID, "gallery", "画廊", targetBlock)
+				design.NewMenuItem("add-v-gallery").Icon("layout-grid").Label("Gallery view").OnClick(func() {
+					a.addCollectionView(db.ID, "gallery", "Gallery", targetBlock)
 				}).Render(c)
 			}).
 			Absolute().Left(left).Top(top)
@@ -1682,7 +1702,7 @@ func (a *App) renderBoardGroupByPopover(c *ui.Context, _ model.Database, views [
 			Fit(fitH).
 			OnClickOutside(func() { cs.groupByMenuOpen = false }).
 			Render(c, func(c *ui.Context) {
-				design.MenuLabel(c, "看板分组属性")
+				design.MenuLabel(c, "Group by")
 				for _, p := range props {
 					if p.Type != "select" {
 						continue
@@ -1696,7 +1716,7 @@ func (a *App) renderBoardGroupByPopover(c *ui.Context, _ model.Database, views [
 							a.setViewGroupByProp(targetView, prop.ID)
 						}).
 						Render(c).
-						Label("分组-" + prop.Name)
+						Label("Group by: " + prop.Name)
 				}
 			}).
 			Absolute().Left(left).Top(top)
@@ -1744,13 +1764,13 @@ func (a *App) renderCollectionBoardView(
 			Border(1, design.ColorBorder()).
 			Children(func() {
 				design.Icon(c, "layout-dashboard", 24, design.ColorMutedForeground())
-				ui.Text(c, "看板视图需要至少一个单选 (Select) 属性用于分组").
+				ui.Text(c, "Board view requires a Select property to group records").
 					Font(theme.UIFamily()).FontSize(design.TextSM).FontWeight(500).TextColor(design.ColorForeground())
-				design.MutedLabel(c, "添加一个如「状态」或「分类」的单选属性即可自动按列展示。")
+				design.MutedLabel(c, "Add a Select property such as Status or Category to display records in columns.")
 				design.PrimaryButton("board-add-select-prop").
 					Size(design.ButtonSm).
 					Icon("plus").
-					Label("添加单选属性").
+					Label("Add a property").
 					OnClick(func() {
 						a.openNewPropertyDialog(db.ID)
 						cs.propEditorType = "select"
@@ -1781,7 +1801,7 @@ func (a *App) renderCollectionBoardView(
 				gbBtn = design.OutlineButton("board-groupby-"+activeView.ID).
 					Size(design.ButtonXs).
 					Icon("tag").
-					Label("按「" + groupProp.Name + "」分组").
+					Label("Group by: " + groupProp.Name).
 					IconEnd("chevron-down").
 					OnClick(func() {
 						was := cs.groupByMenuOpen && cs.groupByTargetView == activeView.ID
@@ -1793,7 +1813,7 @@ func (a *App) renderCollectionBoardView(
 						}
 					}).
 					Render(c).
-					Label("切换分组属性")
+					Label("Group by")
 			})
 		}
 
@@ -1801,10 +1821,10 @@ func (a *App) renderCollectionBoardView(
 			ui.Column(c).FillWidth().Padding(28, 16).Center().Gap(8).
 				Radius(design.SurfaceRadiusCard()).Border(1, design.ColorBorder()).
 				Children(func() {
-					design.MutedLabel(c, "当前筛选条件下没有匹配的记录。")
+					design.MutedLabel(c, "No records match the current filter.")
 					design.OutlineButton("board-clear-flt").
 						Size(design.ButtonXs).
-						Label("清除筛选").
+						Label("Clear filter").
 						OnClick(func() {
 							cs.filterPropID = ""
 							cs.filterValue = ""
@@ -1862,12 +1882,12 @@ func (a *App) renderCollectionBoardView(
 								design.GhostButton("board-add-"+colKey).
 									Size(design.ButtonXs).
 									Icon("plus").
-									Tooltip("在此分组新建记录").
+									Tooltip("New record in group").
 									OnClick(func() {
 										a.createCollectionRecordAndPeek(db.ID, allProps, groupProp.ID, optID)
 									}).
 									Render(c).
-									Label("新建到-" + label)
+									Label("New in " + label)
 							}
 						})
 
@@ -1876,7 +1896,7 @@ func (a *App) renderCollectionBoardView(
 							row := r
 							cardR := design.InnerRadius(design.SurfaceRadiusCard(), 6)
 							card := ui.ButtonBase(c.Key("board-card-"+row.ID)).
-								Label("卡片-"+noteDisplayTitle(row.Title, row.Excerpt)).
+								Label("Card: "+noteDisplayTitle(row.Title, row.Excerpt)).
 								FillWidth().
 								Padding(10, 12).
 								Radius(cardR).
@@ -1922,7 +1942,7 @@ func (a *App) renderCollectionBoardView(
 					renderColumn(o.ID, o.ID, o.Label, o.Color, buckets[o.ID])
 				}
 				if len(ungrouped) > 0 || len(opts) == 0 {
-					renderColumn("ungrouped", "", "未分组", "slate", ungrouped)
+					renderColumn("ungrouped", "", "Ungrouped", "slate", ungrouped)
 				}
 			})
 		})
@@ -1958,10 +1978,10 @@ func (a *App) renderCollectionGalleryView(
 		ui.Column(c).FillWidth().Padding(28, 16).Center().Gap(8).
 			Radius(design.SurfaceRadiusCard()).Border(1, design.ColorBorder()).
 			Children(func() {
-				design.MutedLabel(c, "当前筛选条件下没有匹配的记录。")
+				design.MutedLabel(c, "No records match the current filter.")
 				design.OutlineButton("gallery-clear-flt").
 					Size(design.ButtonXs).
-					Label("清除筛选").
+					Label("Clear filter").
 					OnClick(func() {
 						cs.filterPropID = ""
 						cs.filterValue = ""
@@ -1994,7 +2014,7 @@ func (a *App) renderCollectionGalleryView(
 					row := rows[i]
 					rowVals := valMap[row.ID]
 					card := ui.ButtonBase(c.Key("gal-card-"+row.ID)).
-						Label("画廊卡片-"+noteDisplayTitle(row.Title, row.Excerpt)).
+						Label("Gallery card: "+noteDisplayTitle(row.Title, row.Excerpt)).
 						Grow(1).Shrink(1).Basis(0).MinWidth(0).
 						Padding(14, 16).
 						Radius(design.SurfaceRadiusCard()).
@@ -2041,7 +2061,7 @@ func (a *App) renderCollectionGalleryView(
 						if sysProps.Edited {
 							ui.Row(c).FillWidth().Padding(4, 0, 0, 0).AlignItems(ui.Center).Gap(4).Children(func() {
 								design.Icon(c, "clock", 11, design.ColorMutedForeground())
-								ui.Text(c, "编辑于 "+formatRelativeTime(row.UpdatedAt)).
+								ui.Text(c, "Edited "+formatRelativeTime(row.UpdatedAt)).
 									Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorMutedForeground()).SingleLine()
 							})
 						}
@@ -2120,7 +2140,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 			AlignItems(ui.Center).Gap(8).
 			Children(func() {
 				design.Icon(c, "layers", 15, design.ColorMutedForeground())
-				design.MutedLabel(c, "关联的集合已被删除或不存在")
+				design.MutedLabel(c, "Linked collection was deleted or could not be found")
 			})
 		return
 	}
@@ -2144,12 +2164,12 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 		}
 		cs.embedActiveViews[blockID] = activeView.ID
 	} else {
-		activeView = model.View{ID: "embed-default-" + blockID, Name: "表格", ViewType: "table"}
+		activeView = model.View{ID: "embed-default-" + blockID, Name: "Table", ViewType: "table"}
 	}
 
 	title := strings.TrimSpace(db.Name)
 	if title == "" {
-		title = "未命名集合"
+		title = "Untitled"
 	}
 
 	card := ui.Column(c).Key("embed-col-card-"+blockID).
@@ -2160,7 +2180,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 		Clip()
 
 	card.Children(func() {
-		// Embedded header: Collection name + independent view tabs + "+" add view + "+ 新建" + "↗" open full Collection
+		// Embedded header: Collection name + independent view tabs + "+" add view + "+ New" + "↗" Open collection
 		ui.Row(c).
 			FillWidth().
 			Padding(8, 12).
@@ -2191,14 +2211,14 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 								a.st.Invalidate()
 							}).
 							Render(c).
-							Label("内嵌视图-" + vw.Name)
+							Label("Embedded view: " + vw.Name)
 					}
 
 					var addVBtn ui.Element
 					addVBtn = design.GhostButton("embed-add-v-"+blockID).
 						Size(design.ButtonXs).
 						Icon("plus").
-						Tooltip("添加视图").
+						Tooltip("Add view").
 						OnClick(func() {
 							was := cs.addViewOpen && cs.addViewTargetBlock == blockID
 							a.closeCollectionPopovers()
@@ -2210,30 +2230,30 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 							}
 						}).
 						Render(c).
-						Label("内嵌添加视图")
+						Label("Add embedded view")
 				})
 
 				ui.Row(c).AlignItems(ui.Center).Gap(4).Shrink(0).Children(func() {
 					design.GhostButton("embed-new-"+blockID).
 						Size(design.ButtonXs).
 						Icon("plus").
-						Tooltip("新建记录").
+						Tooltip("New record").
 						OnClick(func() {
 							a.OpenCollection(db.ID)
 							a.createCollectionRecordAndPeek(db.ID, props, "", "")
 						}).
 						Render(c).
-						Label("内嵌新建记录")
+						Label("New embedded record")
 
 					design.GhostButton("embed-open-full-"+blockID).
 						Size(design.ButtonXs).
 						Icon("external-link").
-						Tooltip("打开完整集合").
+						Tooltip("Open collection").
 						OnClick(func() {
 							a.OpenCollection(db.ID)
 						}).
 						Render(c).
-						Label("打开完整集合-" + title)
+						Label("Open collection")
 				})
 			})
 
@@ -2241,7 +2261,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 		ui.Column(c).FillWidth().Padding(10, 12).Children(func() {
 			if len(rows) == 0 {
 				ui.Row(c).FillWidth().Padding(16, 12).Center().Gap(8).Children(func() {
-					design.MutedLabel(c, "暂无记录")
+					design.MutedLabel(c, "No records yet")
 				})
 				return
 			}
@@ -2355,7 +2375,7 @@ func (a *App) renderCollectionSidePeek(
 		// Top action bar: Collection Name (left) + Expand (⤢), Delete (🗑), Close (×) (right — 1:1 to prototype!)
 		colLabel := strings.TrimSpace(db.Name)
 		if colLabel == "" {
-			colLabel = "未命名集合"
+			colLabel = "Untitled"
 		}
 		ui.Row(c).
 			FillWidth().
@@ -2384,7 +2404,7 @@ func (a *App) renderCollectionSidePeek(
 					design.GhostButton("peek-expand-full").
 						Size(design.ButtonXs).
 						Icon("maximize").
-						Tooltip("全屏打开文档").
+						Tooltip("Open in full page").
 						OnClick(func() {
 							a.flushPeekNote()
 							targetID := rowID
@@ -2394,12 +2414,12 @@ func (a *App) renderCollectionSidePeek(
 							a.OpenNote(targetID)
 						}).
 						Render(c).
-						Label("全屏打开")
+						Label("Open in full page")
 				}
 
 				delBtn := ui.ButtonBase(c.Key("peek-delete-rec")).
-					Label("删除记录").
-					Tooltip("删除记录").
+					Label("Move to Trash").
+					Tooltip("Move to Trash").
 					Size(26, 26).
 					Radius(design.SurfaceRadiusControl()).
 					Center().
@@ -2421,7 +2441,7 @@ func (a *App) renderCollectionSidePeek(
 				design.GhostButton("peek-close").
 					Size(design.ButtonXs).
 					Icon("x").
-					Tooltip("关闭侧边抽屉").
+					Tooltip("Close").
 					OnClick(func() {
 						a.flushPeekNote()
 						cs.peekNoteID = ""
@@ -2430,20 +2450,20 @@ func (a *App) renderCollectionSidePeek(
 						a.st.Invalidate()
 					}).
 					Render(c).
-					Label("关闭侧边预览")
+					Label("Close")
 			})
 
 		// Title + Properties Key-Value List (aligned at X=50 with BlockEditor body column)
 		ui.Column(c).FillWidth().Padding(18, 28, 12, 50).Gap(12).Shrink(0).Children(func() {
 			prevTitle := cs.peekTitle
 			titleInp := ui.TextInputBase(c.Key("peek-title-"+rowID), &cs.peekTitle).
-				Label("记录标题").
+				Label("Record title").
 				FillWidth().
 				Font(theme.UIFamily()).
 				FontSize(23).
 				FontWeight(700).
 				TextColor(design.ColorForeground()).
-				Placeholder("无标题").
+				Placeholder("Untitled").
 				PlaceholderColor(theme.BlockPlaceholder()).
 				CaretColor(theme.Caret()).
 				SelectionColor(theme.Selection()).
@@ -2478,7 +2498,7 @@ func (a *App) renderCollectionSidePeek(
 					ShowTOC:     false,
 					Typography:  prefs.Typography,
 					PageWidth:   "full",
-					Placeholder: "开始写作，输入 / 插入块，[[ 链接笔记…",
+					Placeholder: "Write something, type / for commands, or [[ to link…",
 					Renderer:    a.renderer,
 					OnChange: func(ch contracts.EditorChange) {
 						cs.peekContentJSON = append(json.RawMessage(nil), ch.ContentJSON...)
@@ -2493,11 +2513,11 @@ func (a *App) renderCollectionSidePeek(
 			})
 		} else {
 			ui.Column(c).FillWidth().Padding(24, 20).Center().Gap(8).Children(func() {
-				design.MutedLabel(c, "此集合已关闭正文文档（纯结构化台账模式）。")
+				design.MutedLabel(c, "Document body is turned off for this collection.")
 				design.OutlineButton("peek-enable-content").
 					Size(design.ButtonXs).
 					Icon("file-text").
-					Label("开启正文文档").
+					Label("Enable Content").
 					OnClick(func() {
 						a.toggleCollectionSystemProp(db, "content")
 					}).
@@ -2545,7 +2565,7 @@ func (a *App) renderFullPageRecordProperties(
 			})
 		})
 
-	// Also render popovers if user clicks a Select cell or "+ 添加属性" in full-page record view!
+	// Also render popovers if user clicks a Select cell or "+ Add a property" in full-page record view!
 	a.renderSelectCellPopover(c, db, props, valMap)
 	a.renderPropertyEditorDialog(c, db)
 }
@@ -2571,7 +2591,7 @@ func (a *App) renderRecordPropertiesList(
 			ui.Row(c).Key(prefix+"-prop-row-"+prop.ID).FillWidth().MinHeight(28).AlignItems(ui.Center).Gap(8).Children(func() {
 				// Property label (click to edit property schema)
 				lblBtn := ui.ButtonBase(c.Key(prefix+"-prop-lbl-"+prop.ID)).
-					Label("属性-" + prop.Name).
+					Label("Property: " + prop.Name).
 					Width(116).Height(26).Padding(0, 6).Radius(6).Shrink(0).
 					Row().Gap(6).Justify(ui.Start).AlignItems(ui.Center).
 					FocusRing(false).Cursor(ui.CursorPointer).
@@ -2599,7 +2619,7 @@ func (a *App) renderRecordPropertiesList(
 						optLabel, optColor := resolveSelectOptionDisplay(opts, textVal)
 						var selBtn ui.Element
 						selBtn = ui.ButtonBase(c.Key(prefix+"-sel-"+rowID+"-"+prop.ID)).
-							Label(prefix+"-选择-"+prop.Name).
+							Label(prefix+"-select-"+prop.Name).
 							Height(26).Padding(0, 6).Radius(6).
 							Row().AlignItems(ui.Center).
 							FocusRing(false).Cursor(ui.CursorPointer).
@@ -2617,7 +2637,7 @@ func (a *App) renderRecordPropertiesList(
 							if optLabel != "" {
 								renderSemanticPill(c, optLabel, optColor)
 							} else {
-								ui.Text(c, "空").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorPlaceholder())
+								ui.Text(c, "Empty").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorPlaceholder())
 							}
 						})
 					default:
@@ -2641,7 +2661,7 @@ func (a *App) renderRecordPropertiesList(
 							}
 						} else {
 							vBtn := ui.ButtonBase(c.Key(prefix+"-val-"+rowID+"-"+prop.ID)).
-								Label(prefix+"-编辑-"+prop.Name).
+								Label(prefix+"-edit-"+prop.Name).
 								Grow(1).Height(26).Padding(0, 6).Radius(6).
 								Row().Justify(ui.Start).AlignItems(ui.Center).
 								FocusRing(false).Cursor(ui.CursorText).
@@ -2657,7 +2677,7 @@ func (a *App) renderRecordPropertiesList(
 							}
 							vBtn.Children(func() {
 								if textVal == "" {
-									ui.Text(c, "空").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorPlaceholder())
+									ui.Text(c, "Empty").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorPlaceholder())
 								} else if prop.Type == "url" {
 									ui.Text(c, textVal).Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(theme.Link()).SingleLine().Shrink(1)
 								} else {
@@ -2670,19 +2690,19 @@ func (a *App) renderRecordPropertiesList(
 			})
 		}
 
-		// Bottom "+ 添加属性" button
+		// Bottom "+ Add a property" button
 		ui.Row(c).Padding(2, 0, 0, 0).Children(func() {
 			design.GhostButton(prefix + "-add-prop").
 				Size(design.ButtonXs).
 				Icon("plus").
-				Label("添加属性").
+				Label("Add a property").
 				OnClick(func() { a.openNewPropertyDialog(db.ID) }).
 				Render(c)
 		})
 	})
 }
 
-// --- Properties Visibility Popover (System + Custom + "+ 新建属性") ---
+// --- Properties Visibility Popover (System + Custom + "+ New property") ---
 
 func (a *App) renderCollectionPropsPopover(
 	c *ui.Context,
@@ -2703,13 +2723,13 @@ func (a *App) renderCollectionPropsPopover(
 			OnClickOutside(func() { cs.propsMenuOpen = false }).
 			Render(c, func(c *ui.Context) {
 				ui.Column(c).FillWidth().Gap(6).Children(func() {
-					ui.Text(c, "系统属性").Font(theme.UIFamily()).FontSize(11).FontWeight(600).TextColor(design.ColorMutedForeground())
+					ui.Text(c, "System properties").Font(theme.UIFamily()).FontSize(11).FontWeight(600).TextColor(design.ColorMutedForeground())
 
 					// Title (locked)
 					ui.Row(c).FillWidth().Height(28).AlignItems(ui.Center).Justify(ui.SpaceBetween).Padding(0, 4).Children(func() {
 						ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 							design.Icon(c, "file-text", 13, design.ColorMutedForeground())
-							ui.Text(c, "标题 (Title)").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorForeground())
+							ui.Text(c, "Title").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorForeground())
 						})
 						design.Icon(c, "lock", 12, design.ColorMutedForeground())
 					})
@@ -2725,22 +2745,22 @@ func (a *App) renderCollectionPropsPopover(
 							).Label(label)
 						})
 					}
-					renderSysRow("sys-prop-content", "book-open", "正文 (Content)", sysProps.Content, "content")
-					renderSysRow("sys-prop-edited", "clock", "最近编辑 (Edited)", sysProps.Edited, "edited")
-					renderSysRow("sys-prop-created", "calendar", "创建时间 (Created)", sysProps.Created, "created")
+					renderSysRow("sys-prop-content", "book-open", "Content", sysProps.Content, "content")
+					renderSysRow("sys-prop-edited", "clock", "Last edited", sysProps.Edited, "edited")
+					renderSysRow("sys-prop-created", "calendar", "Created", sysProps.Created, "created")
 
 					design.Separator(c)
-					ui.Text(c, "自定义属性").Font(theme.UIFamily()).FontSize(11).FontWeight(600).TextColor(design.ColorMutedForeground())
+					ui.Text(c, "Custom properties").Font(theme.UIFamily()).FontSize(11).FontWeight(600).TextColor(design.ColorMutedForeground())
 
 					if len(props) == 0 {
-						design.MutedLabel(c, "暂无自定义属性")
+						design.MutedLabel(c, "No custom properties")
 					}
 					for _, p := range props {
 						prop := p
 						hidden := cs.hiddenPropIDs[prop.ID]
 						ui.Row(c).FillWidth().Height(28).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(4).Children(func() {
 							btn := ui.ButtonBase(c.Key("pm-edit-"+prop.ID)).
-								Label("配置-"+prop.Name).
+								Label("Edit property: " + prop.Name).
 								Grow(1).FillHeight().Padding(0, 6).Radius(6).
 								Row().Gap(6).Justify(ui.Start).AlignItems(ui.Center).
 								FocusRing(false).Cursor(ui.CursorPointer).
@@ -2763,7 +2783,7 @@ func (a *App) renderCollectionPropsPopover(
 							design.GhostButton("pm-vis-"+prop.ID).
 								Size(design.ButtonXs).
 								Icon(eyeIcon).
-								Tooltip("切换列显示").
+								Tooltip("Toggle visibility").
 								OnClick(func() {
 									if cs.hiddenPropIDs[prop.ID] {
 										delete(cs.hiddenPropIDs, prop.ID)
@@ -2773,7 +2793,7 @@ func (a *App) renderCollectionPropsPopover(
 									a.st.Invalidate()
 								}).
 								Render(c).
-								Label("显隐-" + prop.Name)
+								Label("Visibility: " + prop.Name)
 						})
 					}
 
@@ -2781,7 +2801,7 @@ func (a *App) renderCollectionPropsPopover(
 					design.OutlineButton("pm-new-prop").
 						Size(design.ButtonXs).
 						Icon("plus").
-						Label("新建属性").
+						Label("New property").
 						OnClick(func() {
 							cs.propsMenuOpen = false
 							a.openNewPropertyDialog(db.ID)
@@ -2830,9 +2850,9 @@ func (a *App) renderPropertyEditorDialog(c *ui.Context, db model.Database) {
 		return
 	}
 	isEdit := cs.propEditorPropID != ""
-	title := "新建属性"
+	title := "New property"
 	if isEdit {
-		title = "编辑属性"
+		title = "Edit property"
 	}
 	closeDlg := func() {
 		cs.propEditorOpen = false
@@ -2877,7 +2897,7 @@ func (a *App) renderPropertyEditorDialog(c *ui.Context, db model.Database) {
 				ConfigJSON: &cfgJSON,
 			})
 			if err != nil {
-				a.ToastError("更新属性失败", err.Error())
+				a.ToastError("Failed to update property", err.Error())
 				return
 			}
 		} else {
@@ -2889,7 +2909,7 @@ func (a *App) renderPropertyEditorDialog(c *ui.Context, db model.Database) {
 				ConfigJSON: cfgJSON,
 			})
 			if err != nil {
-				a.ToastError("创建属性失败", err.Error())
+				a.ToastError("Failed to create property", err.Error())
 				return
 			}
 		}
@@ -2910,18 +2930,18 @@ func (a *App) renderPropertyEditorDialog(c *ui.Context, db model.Database) {
 							design.DestructiveButton("pe-delete").
 								Size(design.ButtonSm).
 								Icon("trash-2").
-								Label("删除属性").
+								Label("Delete").
 								OnClick(func() {
 									ops := a.st.NoteOps()
 									pid := cs.propEditorPropID
 									closeDlg()
 									if ops != nil {
 										if err := ops.DeleteProperty(context.Background(), pid, false); err != nil {
-											a.ToastError("删除属性失败", err.Error())
+											a.ToastError("Failed to delete property", err.Error())
 											return
 										}
 										_ = a.st.Refresh(context.Background())
-										a.ToastSuccess("已删除属性")
+										a.ToastSuccess("Property deleted")
 									}
 								}).
 								Render(c)
@@ -2930,8 +2950,8 @@ func (a *App) renderPropertyEditorDialog(c *ui.Context, db model.Database) {
 						}
 
 						ui.Row(c).Gap(8).Children(func() {
-							design.OutlineButton("pe-cancel").Size(design.ButtonSm).Label("取消").OnClick(closeDlg).Render(c)
-							design.PrimaryButton("pe-save").Size(design.ButtonSm).Label("保存").OnClick(save).Render(c)
+							design.OutlineButton("pe-cancel").Size(design.ButtonSm).Label("Cancel").OnClick(closeDlg).Render(c)
+							design.PrimaryButton("pe-save").Size(design.ButtonSm).Label("Save").OnClick(save).Render(c)
 						})
 					})
 				}).
@@ -2939,8 +2959,8 @@ func (a *App) renderPropertyEditorDialog(c *ui.Context, db model.Database) {
 					ui.Column(c).FillWidth().Gap(14).Children(func() {
 						// 1. Property Name
 						ui.Column(c).FillWidth().Gap(6).Children(func() {
-							design.Label(c, "属性名称")
-							f := design.TextField(c, "pe-name-field", &cs.propEditorName, "例如：状态、优先级、评分、链接…",
+							design.Label(c, "Property name")
+							f := design.TextField(c, "pe-name-field", &cs.propEditorName, "e.g. Status, Priority, Rating, URL…",
 								design.WithOnSubmit(func(string) { save() }),
 							)
 							if cs.propEditorFocus {
@@ -2951,14 +2971,14 @@ func (a *App) renderPropertyEditorDialog(c *ui.Context, db model.Database) {
 
 						// 2. Visual 2×3 Icon Type Grid (NO native <select>!)
 						ui.Column(c).FillWidth().Gap(6).Children(func() {
-							design.Label(c, "属性类型")
+							design.Label(c, "Property type")
 							for rowIdx := 0; rowIdx < 2; rowIdx++ {
 								ui.Row(c).FillWidth().Gap(6).Children(func() {
 									for colIdx := 0; colIdx < 3; colIdx++ {
 										m := collectionPropTypes[rowIdx*3+colIdx]
 										selected := cs.propEditorType == m.Key
 										tile := ui.ButtonBase(c.Key("pe-type-"+m.Key)).
-											Label("类型-"+m.Label).
+											Label("Type: " + m.Label).
 											Grow(1).Shrink(1).Basis(0).
 											Height(40).
 											Padding(0, 10).
@@ -2996,7 +3016,7 @@ func (a *App) renderPropertyEditorDialog(c *ui.Context, db model.Database) {
 								Background(design.ColorSurfaceSubtle()).
 								Border(1, design.ColorBorder()).
 								Children(func() {
-									ui.Text(c, "选项列表（点击色点切换颜色）").Font(theme.UIFamily()).FontSize(11.5).FontWeight(600).TextColor(design.ColorMutedForeground())
+									ui.Text(c, "Options (click dot to change color)").Font(theme.UIFamily()).FontSize(11.5).FontWeight(600).TextColor(design.ColorMutedForeground())
 
 									for idx := range cs.propEditorOpts {
 										i := idx
@@ -3004,7 +3024,7 @@ func (a *App) renderPropertyEditorDialog(c *ui.Context, db model.Database) {
 										_, _, dotFg := design.SemanticTagColors(opt.Color)
 										ui.Row(c).Key("pe-opt-"+opt.ID).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 											dot := ui.ButtonBase(c.Key("pe-opt-col-"+opt.ID)).
-												Label("切换颜色-" + opt.Label).
+												Label("Change color: " + opt.Label).
 												Size(20, 20).Radius(10).Center().
 												FocusRing(false).Cursor(ui.CursorPointer).
 												OnClick(func() {
@@ -3024,25 +3044,25 @@ func (a *App) renderPropertyEditorDialog(c *ui.Context, db model.Database) {
 											design.GhostButton("pe-opt-rm-"+opt.ID).
 												Size(design.ButtonXs).
 												Icon("x").
-												Tooltip("移除选项").
+												Tooltip("Remove option").
 												OnClick(func() {
 													cs.propEditorOpts = append(cs.propEditorOpts[:i], cs.propEditorOpts[i+1:]...)
 													a.st.Invalidate()
 												}).
 												Render(c).
-												Label("移除选项-" + opt.Label)
+												Label("Remove option: " + opt.Label)
 										})
 									}
 
 									ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-										design.TextField(c, "pe-new-opt", &cs.propEditorNewOpt, "添加选项…",
+										design.TextField(c, "pe-new-opt", &cs.propEditorNewOpt, "Add option…",
 											design.WithFieldSize(design.FieldSm),
 											design.WithOnSubmit(func(string) { addDraftOpt() }),
 										).Grow(1).MinWidth(0)
 										design.OutlineButton("pe-add-opt-btn").
 											Size(design.ButtonSm).
 											Icon("plus").
-											Label("添加").
+											Label("Add").
 											OnClick(addDraftOpt).
 											Render(c)
 									})
@@ -3054,7 +3074,7 @@ func (a *App) renderPropertyEditorDialog(c *ui.Context, db model.Database) {
 	})
 }
 
-// --- Inline Select Cell Popover (with instant "添加选项…"!) ---
+// --- Inline Select Cell Popover (with instant "Add option…"!) ---
 
 func (a *App) renderSelectCellPopover(
 	c *ui.Context,
@@ -3102,7 +3122,7 @@ func (a *App) renderSelectCellPopover(
 		if _, err := ops.UpdateProperty(context.Background(), propCopy.ID, noteops.UpdatePropertyInput{
 			ConfigJSON: &cfg,
 		}); err != nil {
-			a.ToastError("添加选项失败", err.Error())
+			a.ToastError("Failed to add option", err.Error())
 			return
 		}
 		a.saveCollectionCellValue(rowID, propCopy, newOpt.ID, false)
@@ -3128,7 +3148,7 @@ func (a *App) renderSelectCellPopover(
 						opt := o
 						active := curVal == opt.ID || curVal == opt.Label
 						rowBtn := ui.ButtonBase(c.Key("sel-opt-"+opt.ID)).
-							Label("选项-" + opt.Label).
+							Label("Option: " + opt.Label).
 							FillWidth().Height(28).Padding(0, 6).Radius(design.InnerRadius(design.SurfaceRadiusPopover(), 6)).
 							Row().Justify(ui.SpaceBetween).AlignItems(ui.Center).
 							FocusRing(false).Cursor(ui.CursorPointer).
@@ -3150,7 +3170,7 @@ func (a *App) renderSelectCellPopover(
 					if curVal != "" {
 						design.GhostButton("sel-opt-clear").
 							Size(design.ButtonXs).
-							Label("清空选项").
+							Label("Clear").
 							OnClick(func() {
 								a.saveCollectionCellValue(rowID, propCopy, "", false)
 								cs.selectCellRow = ""
@@ -3160,7 +3180,7 @@ func (a *App) renderSelectCellPopover(
 					}
 					design.Separator(c)
 					ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
-						design.TextField(c, "sel-new-opt-in", &cs.selectNewOpt, "添加选项…",
+						design.TextField(c, "sel-new-opt-in", &cs.selectNewOpt, "Add option…",
 							design.WithFieldSize(design.FieldSm),
 							design.WithOnSubmit(func(string) { addAndSelectOption() }),
 						).Grow(1).MinWidth(0)
@@ -3169,7 +3189,7 @@ func (a *App) renderSelectCellPopover(
 							Icon("plus").
 							OnClick(addAndSelectOption).
 							Render(c).
-							Label("确认添加选项")
+							Label("Add option")
 					})
 				})
 			}).
@@ -3205,9 +3225,9 @@ func (a *App) renderCollectionFilterPopover(c *ui.Context, props []model.Propert
 			Render(c, func(c *ui.Context) {
 				ui.Column(c).FillWidth().Gap(6).Children(func() {
 					if cs.filterStep == 0 || cs.filterPropID == "" {
-						ui.Text(c, "选择筛选属性").Font(theme.UIFamily()).FontSize(11.5).FontWeight(600).TextColor(design.ColorMutedForeground())
+						ui.Text(c, "Filter by property").Font(theme.UIFamily()).FontSize(11.5).FontWeight(600).TextColor(design.ColorMutedForeground())
 						if len(filterable) == 0 {
-							design.MutedLabel(c, "请先添加一个单选或复选框属性。")
+							design.MutedLabel(c, "Add a Select or Checkbox property first.")
 							return
 						}
 						for _, p := range filterable {
@@ -3246,16 +3266,16 @@ func (a *App) renderCollectionFilterPopover(c *ui.Context, props []model.Propert
 								a.st.Invalidate()
 							}).
 							Render(c).
-							Label("返回属性列表")
+							Label("Back to properties")
 						ui.Text(c, activeProp.Name).Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(600).TextColor(design.ColorForeground())
 					})
 					if activeProp.Type == "checkbox" {
-						design.NewMenuItem("flt-cb-true").Label("已勾选").Checked(cs.filterValue == "true").OnClick(func() {
+						design.NewMenuItem("flt-cb-true").Label("Checked").Checked(cs.filterValue == "true").OnClick(func() {
 							cs.filterValue = "true"
 							cs.filterOpen = false
 							a.st.Invalidate()
 						}).Render(c)
-						design.NewMenuItem("flt-cb-false").Label("未勾选").Checked(cs.filterValue == "false").OnClick(func() {
+						design.NewMenuItem("flt-cb-false").Label("Unchecked").Checked(cs.filterValue == "false").OnClick(func() {
 							cs.filterValue = "false"
 							cs.filterOpen = false
 							a.st.Invalidate()
@@ -3310,7 +3330,7 @@ func (a *App) renderCollectionBatchBar(
 			design.ApplyShadows(bar, design.ShadowPopover())
 			bar.Children(func() {
 				design.InRaised(func() {
-					ui.Text(c, fmt.Sprintf("已选 %d 项", count)).
+					ui.Text(c, fmt.Sprintf("%d selected", count)).
 						Font(theme.UIFamily()).
 						FontSize(design.TextXS).
 						FontWeight(600).
@@ -3325,7 +3345,7 @@ func (a *App) renderCollectionBatchBar(
 						Size(design.ButtonXs).
 						Radius(btnR).
 						Icon("sliders-horizontal").
-						Label("批量编辑属性").
+						Label("Edit property").
 						Disabled(len(props) == 0).
 						OnClick(func() {
 							was := cs.batchEditOpen
@@ -3343,23 +3363,23 @@ func (a *App) renderCollectionBatchBar(
 						Size(design.ButtonXs).
 						Radius(btnR).
 						Icon("copy").
-						Tooltip("复制所选记录").
+						Tooltip("Duplicate").
 						OnClick(func() {
 							a.batchDuplicateCollectionRows()
 						}).
 						Render(c).
-						Label("批量复制")
+						Label("Duplicate")
 
 					design.GhostButton("col-batch-del").
 						Size(design.ButtonXs).
 						Radius(btnR).
 						Icon("trash-2").
-						Tooltip("删除所选记录").
+						Tooltip("Delete").
 						OnClick(func() {
 							a.batchDeleteCollectionRows()
 						}).
 						Render(c).
-						Label("批量删除")
+						Label("Delete")
 
 					design.ButtonGroupSeparator(c)
 
@@ -3367,14 +3387,14 @@ func (a *App) renderCollectionBatchBar(
 						Size(design.ButtonXs).
 						Radius(btnR).
 						Icon("x").
-						Tooltip("取消选择").
+						Tooltip("Cancel").
 						OnClick(func() {
 							clear(cs.selectedRows)
 							cs.batchEditOpen = false
 							a.st.Invalidate()
 						}).
 						Render(c).
-						Label("取消选择")
+						Label("Cancel")
 				})
 			})
 		})
@@ -3406,7 +3426,7 @@ func (a *App) renderBatchEditPropertyPopover(
 				ui.Column(c).FillWidth().Gap(6).Children(func() {
 					// Step 1: Dynamically list THIS Collection's real custom properties!
 					if cs.batchEditPropID == "" {
-						ui.Text(c, "选择要修改的属性").Font(theme.UIFamily()).FontSize(11.5).FontWeight(600).TextColor(design.ColorMutedForeground())
+						ui.Text(c, "Select property to edit").Font(theme.UIFamily()).FontSize(11.5).FontWeight(600).TextColor(design.ColorMutedForeground())
 						for _, p := range props {
 							prop := p
 							design.NewMenuItem("be-pick-"+prop.ID).
@@ -3419,7 +3439,7 @@ func (a *App) renderBatchEditPropertyPopover(
 									a.st.Invalidate()
 								}).
 								Render(c).
-								Label("批量修改-" + prop.Name)
+								Label("Batch edit: " + prop.Name)
 						}
 						return
 					}
@@ -3447,8 +3467,8 @@ func (a *App) renderBatchEditPropertyPopover(
 								a.st.Invalidate()
 							}).
 							Render(c).
-							Label("返回属性选择")
-						ui.Text(c, fmt.Sprintf("设置「%s」", propCopy.Name)).
+							Label("Back to properties")
+						ui.Text(c, fmt.Sprintf("Set %s", propCopy.Name)).
 							Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(600).TextColor(design.ColorForeground())
 					})
 
@@ -3458,7 +3478,7 @@ func (a *App) renderBatchEditPropertyPopover(
 						for _, o := range opts {
 							opt := o
 							rowBtn := ui.ButtonBase(c.Key("be-opt-"+opt.ID)).
-								Label("批量设为-" + opt.Label).
+								Label("Set to: " + opt.Label).
 								FillWidth().Height(28).Padding(0, 6).Radius(6).
 								Row().AlignItems(ui.Center).
 								FocusRing(false).Cursor(ui.CursorPointer).
@@ -3474,7 +3494,7 @@ func (a *App) renderBatchEditPropertyPopover(
 						}
 						design.GhostButton("be-opt-clear").
 							Size(design.ButtonXs).
-							Label("清空该属性").
+							Label("Clear property").
 							OnClick(func() { a.applyBatchPropertyValue(propCopy, "", false) }).
 							Render(c).FillWidth()
 
@@ -3482,24 +3502,24 @@ func (a *App) renderBatchEditPropertyPopover(
 						design.OutlineButton("be-cb-true").
 							Size(design.ButtonXs).
 							Icon("check").
-							Label("全部勾选").
+							Label("Check all").
 							OnClick(func() { a.applyBatchPropertyValue(propCopy, "", true) }).
 							Render(c).FillWidth()
 						design.OutlineButton("be-cb-false").
 							Size(design.ButtonXs).
 							Icon("x").
-							Label("全部取消勾选").
+							Label("Uncheck all").
 							OnClick(func() { a.applyBatchPropertyValue(propCopy, "", false) }).
 							Render(c).FillWidth()
 
 					default:
-						design.TextField(c, "be-val-input", &cs.batchEditValue, "输入新值…",
+						design.TextField(c, "be-val-input", &cs.batchEditValue, "Enter new value…",
 							design.WithFieldSize(design.FieldSm),
 							design.WithOnSubmit(func(v string) { a.applyBatchPropertyValue(propCopy, v, false) }),
 						)
 						design.PrimaryButton("be-val-apply").
 							Size(design.ButtonXs).
-							Label(fmt.Sprintf("应用到 %d 项", count)).
+							Label(fmt.Sprintf("Apply to %d", count)).
 							OnClick(func() { a.applyBatchPropertyValue(propCopy, cs.batchEditValue, false) }).
 							Render(c).FillWidth()
 					}
@@ -3523,7 +3543,7 @@ func (a *App) createCollectionRecordAndPeek(dbID string, props []model.PropertyD
 	})
 	if err != nil || created == nil {
 		if err != nil {
-			a.ToastError("新建记录失败", err.Error())
+			a.ToastError("Failed to create record", err.Error())
 		}
 		return
 	}
@@ -3551,7 +3571,7 @@ func (a *App) saveCollectionCellValue(noteID string, prop model.PropertyDefiniti
 		ValueType: prop.Type,
 		ValueJSON: &vj,
 	}); err != nil {
-		a.ToastError("保存属性失败", err.Error())
+		a.ToastError("Failed to save property", err.Error())
 		return
 	}
 	_ = a.st.Refresh(context.Background())
@@ -3575,7 +3595,7 @@ func (a *App) toggleCollectionSystemProp(db model.Database, key string) {
 	if _, err := ops.UpdateDatabaseByID(context.Background(), db.ID, noteops.UpdateDatabaseInput{
 		SystemPropsJSON: &encoded,
 	}); err != nil {
-		a.ToastError("更新系统属性失败", err.Error())
+		a.ToastError("Failed to update system property", err.Error())
 		return
 	}
 	_ = a.st.Refresh(context.Background())
@@ -3600,7 +3620,7 @@ func (a *App) applyBatchPropertyValue(prop model.PropertyDefinition, rawVal stri
 	cs.batchEditOpen = false
 	cs.batchEditPropID = ""
 	_ = a.st.Refresh(context.Background())
-	a.ToastSuccess(fmt.Sprintf("已批量更新 %d 项「%s」", updated, prop.Name))
+	a.ToastSuccess(fmt.Sprintf("Updated %s on %s", prop.Name, formatItemCount(updated)))
 }
 
 func (a *App) batchDuplicateCollectionRows() {
@@ -3621,7 +3641,7 @@ func (a *App) batchDuplicateCollectionRows() {
 	}
 	clear(cs.selectedRows)
 	_ = a.st.Refresh(context.Background())
-	a.ToastSuccess(fmt.Sprintf("已复制 %d 条记录", copied))
+	a.ToastSuccess(fmt.Sprintf("Duplicated %s", formatItemCount(copied)))
 }
 
 func (a *App) batchDeleteCollectionRows() {
@@ -3648,12 +3668,12 @@ func (a *App) batchDeleteCollectionRows() {
 	_ = a.st.Refresh(context.Background())
 	if len(deletedIDs) > 0 {
 		restoreIDs := append([]string(nil), deletedIDs...)
-		a.ToastUndo(fmt.Sprintf("已删除 %d 条记录", len(restoreIDs)), func() {
+		a.ToastUndo(fmt.Sprintf("Moved %s to Trash", formatItemCount(len(restoreIDs))), func() {
 			for _, rid := range restoreIDs {
 				_, _ = ops.RestoreNote(context.Background(), rid)
 			}
 			_ = a.st.Refresh(context.Background())
-			a.ToastSuccess(fmt.Sprintf("已恢复 %d 条记录", len(restoreIDs)))
+			a.ToastSuccess(fmt.Sprintf("Restored %s", formatItemCount(len(restoreIDs))))
 		})
 	}
 }
