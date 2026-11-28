@@ -2,6 +2,9 @@ package shell
 
 import (
 	"context"
+	"encoding/json"
+	"math"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -466,5 +469,192 @@ func TestCollectionRecordLayoutAndThreeStatePropertyVisibility(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("Shaw") || !tt.HasText("1 hidden property") {
 		t.Fatalf("expected Top inline properties visible immediately on Full-Page record; texts=%v", tt.Texts())
+	}
+}
+
+func TestCollectionZeroPropsFullWidthTableAndColumnResize(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+
+	ctx := context.Background()
+	blankCol, err := fx.ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{
+		Name:     "Zero Props Table",
+		Template: "blank", // 0 custom properties!
+	})
+	if err != nil {
+		t.Fatalf("CreateDatabase blank failed: %v", err)
+	}
+	dbID := blankCol.ID
+	_, err = fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "First Item", DatabaseID: &dbID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = fx.st.Refresh(ctx)
+
+	if props := collectionPropsForDB(fx.st.Snapshot(), blankCol.ID); len(props) != 0 {
+		t.Fatalf("expected 0 custom properties on blank collection, got %d", len(props))
+	}
+
+	fx.app.OpenCollection(blankCol.ID)
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	// Frame 1 (fallback availW) & Frame 2 (measured tableOuter.Bounds().W)
+	tt.Frame()
+	newRowFrame1, ok := tt.Find("New record")
+	if !ok || newRowFrame1.W < 900 {
+		t.Fatalf("frame 1: expected full-width table (>= 900pt) even before layout settles, got ok=%v rect=%+v", ok, newRowFrame1)
+	}
+
+	tt.Frame()
+	tt.Frame()
+	tableRect := fx.app.colState().lastTableRect[blankCol.ID]
+	if tableRect.W < 900 {
+		t.Fatalf("expected col-table-%s Bounds().W >= 900 with 0 custom properties, got %.2f", blankCol.ID, tableRect.W)
+	}
+
+	// Hide "Last edited" too so ONLY Name + "+" remain -> table STILL stretches 100% (>= 900pt)!
+	views := collectionViewsForDB(fx.st.Snapshot(), blankCol.ID)
+	fx.app.toggleViewPropertyVisibility(*blankCol, views[0], blankCol.ParseSystemProps(), nil, viewSysPropEdited)
+	tt.Frame()
+	tt.Frame()
+	tableRectZeroSys := fx.app.colState().lastTableRect[blankCol.ID]
+	if tableRectZeroSys.W < 900 {
+		t.Fatalf("expected col-table-%s Bounds().W >= 900 even with 0 custom + 0 system columns, got %.2f", blankCol.ID, tableRectZeroSys.W)
+	}
+
+	// Verify "+" ("Add a property") sits right next to the Name column (not marooned at far right edge)
+	addPropRect, ok := tt.Find("Add a property")
+	if !ok {
+		t.Fatalf("missing 'Add a property' button in table header")
+	}
+	resizeNameRect, ok := tt.Find("Resize column: Name")
+	if !ok {
+		t.Fatalf("missing 'Resize column: Name' handle")
+	}
+	if gap := addPropRect.X - (resizeNameRect.X + resizeNameRect.W); gap < 0 || gap > 24 {
+		t.Fatalf("expected '+' button right next to Name column, got gap=%.2f (addProp=%+v resize=%+v)", gap, addPropRect, resizeNameRect)
+	}
+
+	// Interactive drag-to-resize on Name column (+80pt: default 300 -> 380) and verify persistence!
+	sx := resizeNameRect.X + resizeNameRect.W/2
+	sy := resizeNameRect.Y + resizeNameRect.H/2
+	tt.Press(sx, sy)
+	tt.Frame()
+	tt.Move(sx+80, sy)
+	tt.Frame()
+	tt.Release(sx+80, sy)
+	tt.Frame()
+	tt.Frame()
+
+	viewsAfter := collectionViewsForDB(fx.st.Snapshot(), blankCol.ID)
+	var persisted viewVisiblePropsConfig
+	if err := json.Unmarshal([]byte(viewsAfter[0].VisiblePropsJSON), &persisted); err != nil {
+		t.Fatalf("unmarshal persisted VisiblePropsJSON (%q): %v", viewsAfter[0].VisiblePropsJSON, err)
+	}
+	if diff := math.Abs(float64(persisted.ColumnWidths[viewSysPropTitle] - 380)); diff > 1.5 {
+		t.Fatalf("expected persisted Name column width ~380, got %.2f (json=%s)", persisted.ColumnWidths[viewSysPropTitle], viewsAfter[0].VisiblePropsJSON)
+	}
+}
+
+func TestCollectionZeroWarningBoardViewAddGroupAndCardDragDrop(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+
+	ctx := context.Background()
+	blankCol, err := fx.ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{
+		Name:     "Zero Props Board",
+		Template: "blank", // 0 custom properties!
+	})
+	if err != nil {
+		t.Fatalf("CreateDatabase blank failed: %v", err)
+	}
+	dbID := blankCol.ID
+	cardAlpha, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Alpha Task", DatabaseID: &dbID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Beta Task", DatabaseID: &dbID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = fx.st.Refresh(ctx)
+
+	fx.app.OpenCollection(blankCol.ID)
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+
+	// Switch to a new Board view on a 0-property Collection
+	if err := tt.Click("Add view"); err != nil {
+		t.Fatalf("click Add view failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Board view"); err != nil {
+		t.Fatalf("click Board view failed: %v", err)
+	}
+	tt.Frame()
+
+	// 1. Must NOT contain "Board view requires" warning text; MUST render "No status", cards, and "Add group"!
+	for _, txt := range tt.Texts() {
+		if strings.Contains(txt, "Board view requires") {
+			t.Fatalf("zero-property Board must NOT render warning text, got %q", txt)
+		}
+	}
+	if !tt.HasText("No status") || !tt.HasText("Add group") || !tt.HasText("Alpha Task") || !tt.HasText("Beta Task") {
+		t.Fatalf("expected 'No status', 'Add group', and existing cards on 0-property Board; texts=%v", tt.Texts())
+	}
+
+	// 2. Click "+ Add group", type "In Progress", and submit -> creates "Status" Select property & column!
+	if err := tt.Click("Add group"); err != nil {
+		t.Fatalf("click Add group failed: %v", err)
+	}
+	tt.Frame()
+	tt.Type("In Progress")
+	tt.Frame()
+	if err := tt.Click("Create"); err != nil {
+		t.Fatalf("click Create group failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	tt.Frame()
+
+	props := collectionPropsForDB(fx.st.Snapshot(), blankCol.ID)
+	if len(props) != 1 || props[0].Name != "Status" || props[0].Type != "select" {
+		t.Fatalf("expected 'Add group' to create 'Status' select property, got %+v", props)
+	}
+	opts := parsePropertyOptionsOrdered(props[0].ConfigJSON)
+	if len(opts) != 1 || opts[0].Label != "In Progress" {
+		t.Fatalf("expected 'In Progress' option on Status property, got %+v", opts)
+	}
+	if !tt.HasText("In Progress") || !tt.HasText("No status") || !tt.HasText("Add group") {
+		t.Fatalf("expected 'In Progress' column, 'No status' column, and 'Add group' button; texts=%v", tt.Texts())
+	}
+
+	// 3. Drag "Card: Alpha Task" from "No status" onto "In Progress" column -> updates Status value immediately!
+	cardRect, ok := tt.Find("Card: Alpha Task")
+	if !ok {
+		t.Fatalf("missing 'Card: Alpha Task'")
+	}
+	targetColHdr, ok := tt.Find("In Progress")
+	if !ok {
+		t.Fatalf("missing 'In Progress' column pill")
+	}
+
+	cx, cy := cardRect.X+cardRect.W/2, cardRect.Y+cardRect.H/2
+	tx, ty := targetColHdr.X+20, targetColHdr.Y+40
+	tt.Press(cx, cy)
+	tt.Frame()
+	tt.Move(cx+16, cy)
+	tt.Frame()
+	tt.Move(tx, ty)
+	tt.Frame()
+	tt.Release(tx, ty)
+	tt.Frame()
+
+	vals := buildPropValueMap(fx.st.Snapshot())
+	gotVal, _ := decodeCellRawValue("select", vals[cardAlpha.ID][props[0].ID].ValueJSON)
+	if gotVal != opts[0].ID {
+		t.Fatalf("expected dragged card Alpha Task Status updated to %q, got %q", opts[0].ID, gotVal)
 	}
 }

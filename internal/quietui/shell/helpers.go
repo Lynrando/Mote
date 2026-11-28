@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -37,7 +38,7 @@ const (
 	HeaderActionsGap float32 = 4
 
 	SBX       float32 = 10
-	SBRowH    float32 = 30
+	SBRowH    float32 = 32
 	SBRowR    float32 = 9
 	SBRowGap  float32 = 2
 	SBIndent  float32 = 14
@@ -523,4 +524,28 @@ func trafficLightsInset(c *ui.Context) float32 {
 		return max(bar.Left+12, theme.TrafficLightsW)
 	}
 	return theme.TrafficLightsW
+}
+
+// shellLayoutMetrics stores pure-value geometry snapshots from the latest frame for layout verification.
+type shellLayoutMetrics struct {
+	sbHeaderRect   ui.Rect
+	sbDocsHdrRect  ui.Rect
+	sbFooterRect   ui.Rect
+	topBarRect     ui.Rect
+}
+
+var (
+	shellMetricsMu sync.Mutex
+	shellMetricsBy = make(map[*App]*shellLayoutMetrics)
+)
+
+func (a *App) layoutMetrics() *shellLayoutMetrics {
+	shellMetricsMu.Lock()
+	defer shellMetricsMu.Unlock()
+	m, ok := shellMetricsBy[a]
+	if !ok {
+		m = &shellLayoutMetrics{}
+		shellMetricsBy[a] = m
+	}
+	return m
 }

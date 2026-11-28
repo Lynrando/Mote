@@ -227,7 +227,7 @@ func TestCollectionBoardZeroSelectGuidanceAndDocumentEmbeddedCollection(t *testi
 	defer fx.cleanup()
 
 	ctx := context.Background()
-	// Blank Collection has 0 Select properties -> Board shows 1-click "Add a property" prompt!
+	// Blank Collection has 0 Select properties -> Board renders "No status" + "Add group" with zero warning card!
 	blankCol, err := fx.ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{
 		Name:     "空白台账",
 		Template: "blank",
@@ -252,8 +252,11 @@ func TestCollectionBoardZeroSelectGuidanceAndDocumentEmbeddedCollection(t *testi
 		t.Fatalf("click Board tab failed: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Board view requires a Select property to group records") || !tt.HasText("Add a property") {
-		t.Fatalf("expected zero-Select Board guidance with 'Add a property' button; texts=%v", tt.Texts())
+	if tt.HasText("Board view requires a Select property to group records") {
+		t.Fatalf("Board must NOT render legacy warning box; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("No status") || !tt.HasText("Add group") || !tt.HasText("条目 1") {
+		t.Fatalf("expected zero-Select Board to render 'No status', 'Add group', and '条目 1'; texts=%v", tt.Texts())
 	}
 	_ = boardV
 

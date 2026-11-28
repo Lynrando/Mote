@@ -33,8 +33,8 @@ func TestNativeWindowOptionsZeroWebView(t *testing.T) {
 	if mainOpts.TitleBarStyle != mygo.TitleBarHidden {
 		t.Errorf("TitleBarStyle = %q, want %q", mainOpts.TitleBarStyle, mygo.TitleBarHidden)
 	}
-	if mainOpts.TrafficLightPosition == nil || mainOpts.TrafficLightPosition.X <= 0 || mainOpts.TrafficLightPosition.Y <= 0 {
-		t.Errorf("expected positive TrafficLightPosition, got %+v", mainOpts.TrafficLightPosition)
+	if mainOpts.TrafficLightPosition == nil || mainOpts.TrafficLightPosition.X != 26 || mainOpts.TrafficLightPosition.Y != 28 {
+		t.Errorf("TrafficLightPosition = %+v, want {X:26 Y:28}", mainOpts.TrafficLightPosition)
 	}
 	if mainOpts.Vibrancy != mygo.VibrancySidebar {
 		t.Errorf("Vibrancy = %q, want %q", mainOpts.Vibrancy, mygo.VibrancySidebar)

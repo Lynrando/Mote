@@ -57,36 +57,36 @@ func (a *App) renderSidebar(
 			BorderColor(design.ColorSurfaceRim())
 	}
 
-	headerH := HeaderH
 	leftInset := trafficLightsInset(c)
-	if isGlass {
-		headerH = 42
-		if leftInset > 10 {
-			leftInset -= 10
-		}
+	if isGlass && leftInset > 10 {
+		leftInset -= 10
 	}
+	metrics := a.layoutMetrics()
 
 	sb.Children(func() {
-		// 1. Top header row (clear of macOS traffic lights): draggable gap + single sidebar collapse toggle.
-		ui.Row(c).Key("sb-header").
+		// 1. Top 48pt header row (clear of macOS traffic lights): draggable gap + single sidebar collapse toggle.
+		sbHdr := ui.Row(c).Key("sb-header").
 			FillWidth().
-			Height(headerH).
-			Padding(0, SBX+2, 0, leftInset).
+			Height(HeaderH).
+			Padding(0, 12, 0, leftInset).
 			AlignItems(ui.Center).
-			Shrink(0).
-			Children(func() {
-				ui.Box(c).Key("sb-drag-gap").Grow(1).FillHeight().DragWindow()
+			Shrink(0)
+		metrics.sbHeaderRect = sbHdr.Bounds()
+		sbHdr.Children(func() {
+			ui.Box(c).Key("sb-drag-gap").Grow(1).FillHeight().DragWindow()
 
-				design.GhostButton("sb-toggle").
-					Icon("sidebar").
-					OnWash().
-					Tooltip("Collapse sidebar (⌘\\)").
-					OnClick(func() { a.ToggleSidebar() }).
-					Render(c).
-					Label("Collapse sidebar")
-			})
+			design.GhostButton("sb-toggle").
+				Width(28).
+				Height(28).
+				Icon("sidebar").
+				OnWash().
+				Tooltip("Collapse sidebar (⌘\\)").
+				OnClick(func() { a.ToggleSidebar() }).
+				Render(c).
+				Label("Collapse sidebar")
+		})
 
-		// 2. Single "Home" navigation row (h=30, r=10/8, 18pt home icon, root drop target).
+		// 2. Single "Home" navigation row (h=32, r=10/9, 18pt home icon, root drop target).
 		ui.Column(c).Key("sb-nav-wrap").FillWidth().Padding(0, SBX).Gap(SBRowGap).Shrink(0).Children(func() {
 			homeActive := a.route != RouteSettings && (target.Kind == state.NavHome || target.Kind == state.NavWhiteboards)
 			a.renderSidebarHomeRow(c, homeActive)
@@ -108,18 +108,19 @@ func (a *App) renderSidebar(
 				})
 		})
 
-		// 4. Bottom-pinned single "Settings" footer row (42pt height matching approved prototype).
-		ui.Row(c).Key("sb-footer").
+		// 4. Bottom-pinned single "Settings" footer row (46pt height matching approved prototype).
+		sbFooter := ui.Row(c).Key("sb-footer").
 			FillWidth().
-			Height(42).
+			Height(46).
 			Padding(0, SBX).
 			AlignItems(ui.Center).
 			BorderWidth(0.5, 0, 0, 0).
 			BorderColor(design.ColorSurfaceRim()).
-			Shrink(0).
-			Children(func() {
-				a.renderSidebarFooterRow(c)
-			})
+			Shrink(0)
+		metrics.sbFooterRect = sbFooter.Bounds()
+		sbFooter.Children(func() {
+			a.renderSidebarFooterRow(c)
+		})
 	})
 }
 
@@ -324,14 +325,16 @@ func (a *App) sidebarSortMode() string {
 
 func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs) {
 	filterActive := a.sbTreeFilter != ""
-	ui.Column(c).FillWidth().Margin(10, 0, 1, 0).Gap(4).Children(func() {
+	ui.Column(c).FillWidth().Gap(4).Children(func() {
 		a.wrapSidebarRootDropTarget(c, "sb-root-docs", func() {
 			hdr := ui.Row(c).Key("sb-docs-header").
 				FillWidth().
-				Height(26).
+				Margin(14, 0, 2, 0).
+				Height(28).
 				Padding(0, 4, 0, 8).
 				AlignItems(ui.Center).
 				Justify(ui.SpaceBetween)
+			a.layoutMetrics().sbDocsHdrRect = hdr.Bounds()
 
 			// Hover-revealed section actions (both filter and '+' hidden at rest, matching approved prototype).
 			showActions := hdr.Hovered() || a.sbSortMenuOpen || a.sbAddMenuOpen || filterActive
