@@ -86,7 +86,14 @@ func (a *App) QuickNoteView(c *ui.Context) {
 				// Interactive tags row (design.Badge + compact design.TextField)
 				ui.Column(c).Key("qn-tags-section").FillWidth().Gap(8).Shrink(0).Children(func() {
 					if len(a.qnTags) > 0 {
-						ui.Row(c).Key("qn-tags-list").FillWidth().Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
+						ui.Row(c).
+							Key("qn-tags-list").
+							FillWidth().
+							Gap(6).
+							Wrap().
+							AlignItems(ui.Center).
+							Transition(design.WithMotion(c, design.TransitionCollapse())).
+							Children(func() {
 							for idx, tg := range a.qnTags {
 								tagName := tg
 								design.NewBadge("#"+tagName).

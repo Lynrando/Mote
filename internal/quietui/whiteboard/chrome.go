@@ -132,7 +132,8 @@ func renderDockIconButton(
 		Justify(ui.Center).
 		Label(label).
 		Tooltip(tooltip).
-		Disabled(disabled)
+		Disabled(disabled).
+		Transition(design.WithMotion(c, design.TransitionColors()))
 	if !disabled {
 		btn.Cursor(ui.CursorPointer)
 		if onClick != nil {
@@ -144,7 +145,6 @@ func renderDockIconButton(
 	if disabled {
 		iconCol = design.ColorDisabled()
 	} else if active {
-		btn.Background(design.ColorBrandAccent())
 		iconCol = design.ColorBrandAccentForeground()
 	} else if btn.Pressed() {
 		btn.Background(design.ColorWashActive())
@@ -155,6 +155,14 @@ func renderDockIconButton(
 	}
 
 	btn.Children(func() {
+		if !disabled && active {
+			ui.Box(c).Key("wb-dock-active-pill").
+				Absolute().Top(0).Right(0).Bottom(0).Left(0).
+				Radius(btnRadius).
+				PassThrough().
+				Background(design.ColorBrandAccent()).
+				Transition(design.WithMotion(c, design.TransitionMatchedIndicator("wb-dock")))
+		}
 		design.Icon(c, icon, 15, iconCol)
 	})
 }
@@ -175,25 +183,28 @@ func (cv *Canvas) renderBottomDock(c *ui.Context, readOnly bool) {
 	}
 
 	// Consolidated Shapes popover floating 10pt ABOVE the 44pt dock (16 + 44 + 10 = 70).
-	if cv.shapesMenuOpen {
-		popWrap := ui.Row(c).Key("wb-shapes-popover-wrap").
-			Absolute().
-			Bottom(70).
-			Left(0).
-			Right(0).
-			Justify(ui.Center).
-			PassThrough().
-			ZIndex(35)
+	popWrap := ui.Row(c).Key("wb-shapes-popover-wrap").
+		Absolute().
+		Bottom(70).
+		Left(0).
+		Right(0).
+		Justify(ui.Center).
+		PassThrough().
+		ZIndex(35)
 
-		popWrap.Children(func() {
-			pop := ui.Row(c).Key("wb-shapes-popover").
+	popWrap.Children(func() {
+		if !cv.shapesMenuOpen {
+			return
+		}
+		pop := ui.Row(c).Key("wb-shapes-popover").
 				Height(38).
 				Padding(0, 6).
 				Gap(2).
 				AlignItems(ui.Center).
 				Radius(dockRadius).
 				Background(design.ColorPopover()).
-				Border(0.5, design.ColorSurfaceRim())
+				Border(0.5, design.ColorSurfaceRim()).
+				Transition(design.WithMotion(c, design.TransitionFloatingToolbar()))
 			design.ApplyShadows(pop, design.ShadowPopover())
 			blockCanvasScroll(pop)
 
@@ -242,8 +253,7 @@ func (cv *Canvas) renderBottomDock(c *ui.Context, readOnly bool) {
 					})
 				}
 			})
-		})
-	}
+	})
 
 	wrapper := ui.Row(c).Key("wb-dock-wrap").
 		Absolute().
@@ -675,8 +685,12 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 		}
 	}
 
-	topLeft := WorldToScreen(Point{X: selWorld.X, Y: selWorld.Y}, cv.scene.Viewport)
-	botRight := WorldToScreen(Point{X: selWorld.X + selWorld.Width, Y: selWorld.Y + selWorld.Height}, cv.scene.Viewport)
+	activeVP := cv.displayVP
+	if activeVP.Zoom <= 0 {
+		activeVP = cv.scene.Viewport
+	}
+	topLeft := WorldToScreen(Point{X: selWorld.X, Y: selWorld.Y}, activeVP)
+	botRight := WorldToScreen(Point{X: selWorld.X + selWorld.Width, Y: selWorld.Y + selWorld.Height}, activeVP)
 	selCenterX := float32((topLeft.X + botRight.X) * 0.5)
 	selTopY := float32(topLeft.Y)
 	selBotY := float32(botRight.Y)
@@ -719,7 +733,8 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 		Radius(barRadius).
 		Background(design.ColorPopover()).
 		Border(0.5, design.ColorSurfaceRim()).
-		ZIndex(28)
+		ZIndex(28).
+		Transition(design.WithMotion(c, design.TransitionFloatingToolbar()))
 	design.ApplyShadows(bar, design.ShadowPopover())
 	blockCanvasScroll(bar)
 

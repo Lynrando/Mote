@@ -430,7 +430,10 @@ func (cv *Canvas) flushExpandedNotes() {
 //   - When activeTool != ToolSelect || spaceHeld (pen/arrow/shapes/hand/eraser): the card sets IgnoreInput(true)
 //     so pointer gestures pass seamlessly through to the canvas surface underneath!
 func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]noteops.NoteSummary, readOnly bool) {
-	vp := cv.scene.Viewport
+	vp := cv.displayVP
+	if vp.Zoom <= 0 {
+		vp = cv.scene.Viewport
+	}
 	passThroughToCanvas := cv.tool != ToolSelect || cv.spaceHeld || cv.isDraggingOrDrawing()
 	if cv.cardDrag != nil {
 		passThroughToCanvas = false
@@ -486,7 +489,8 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 			Background(design.ColorCard()).
 			Radius(float32(noteCardRadius)).
 			Clip().
-			ZIndex(10)
+			ZIndex(10).
+			Transition(design.WithMotion(c, design.TransitionDialogCard()))
 
 		design.ApplyShadows(card, design.ShadowFrame())
 		if isSelected {

@@ -139,6 +139,7 @@ type Popover struct {
 	width          float32
 	minWidth       float32
 	maxWidth       float32
+	customTrans    *ui.ElementTransition
 	onClickOutside func()
 }
 
@@ -147,13 +148,14 @@ func NewPopover(id string) *Popover {
 	return &Popover{id: id}
 }
 
-func (p *Popover) Menu() *Popover                 { p.menu = true; return p }
-func (p *Popover) Padded() *Popover               { p.padded = true; return p }
-func (p *Popover) Fit(maxH float32) *Popover      { p.fitMaxH = maxH; return p }
-func (p *Popover) Width(w float32) *Popover       { p.width = w; return p }
-func (p *Popover) MinWidth(w float32) *Popover    { p.minWidth = w; return p }
-func (p *Popover) MaxWidth(w float32) *Popover    { p.maxWidth = w; return p }
-func (p *Popover) OnClickOutside(fn func()) *Popover { p.onClickOutside = fn; return p }
+func (p *Popover) Menu() *Popover                              { p.menu = true; return p }
+func (p *Popover) Padded() *Popover                            { p.padded = true; return p }
+func (p *Popover) Fit(maxH float32) *Popover                   { p.fitMaxH = maxH; return p }
+func (p *Popover) Width(w float32) *Popover                    { p.width = w; return p }
+func (p *Popover) MinWidth(w float32) *Popover                 { p.minWidth = w; return p }
+func (p *Popover) MaxWidth(w float32) *Popover                 { p.maxWidth = w; return p }
+func (p *Popover) Transition(t ui.ElementTransition) *Popover  { p.customTrans = &t; return p }
+func (p *Popover) OnClickOutside(fn func()) *Popover           { p.onClickOutside = fn; return p }
 
 // Render builds the Popover surface (ColorPopover, MenuR=10, ShadowPopover) and
 // runs fn inside InRaised.
@@ -171,12 +173,17 @@ func (p *Popover) Render(c *ui.Context, fn func(c *ui.Context)) ui.Element {
 		el.Key(p.id)
 	}
 
+	trans := TransitionPopover()
+	if p.customTrans != nil {
+		trans = *p.customTrans
+	}
 	el.Background(ColorPopover()).
 		Radius(SurfaceRadiusPopover()).
 		Font(theme.UIFamily()).
 		FontSize(g.Text).
 		FixedLineHeight(TextSMLine).
-		TextColor(ColorForeground())
+		TextColor(ColorForeground()).
+		Transition(WithMotion(c, trans))
 	ApplyShadows(el, ShadowPopover())
 
 	if p.menu {
@@ -276,7 +283,8 @@ func (m *MenuItem) Render(c *ui.Context) ui.Element {
 		FocusRing(false).
 		Font(theme.UIFamily()).
 		FontSize(g.Text).
-		FixedLineHeight(TextSMLine)
+		FixedLineHeight(TextSMLine).
+		Transition(WithMotion(c, TransitionColors()))
 
 	if twoLines {
 		el.MinHeight(g.MenuRowH).Padding(6, g.MenuRowPx)

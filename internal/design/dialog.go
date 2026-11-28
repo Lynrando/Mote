@@ -20,7 +20,8 @@ func Scrim(c *ui.Context, id string, onClickOutside func(), contentFn func(c *ui
 		Left(0).
 		Background(ColorOverlay()).
 		Center().
-		Modal()
+		Modal().
+		Transition(WithMotion(c, TransitionScrim()))
 
 	if onClickOutside != nil {
 		el.OnClick(onClickOutside)
@@ -92,6 +93,7 @@ func (d *Dialog) Render(c *ui.Context, bodyFn func(c *ui.Context)) ui.Element {
 		FontSize(g.Text).
 		FixedLineHeight(TextSMLine).
 		TextColor(ColorForeground()).
+		Transition(WithMotion(c, TransitionDialogCard())).
 		// Consume clicks on the dialog card so they do not bubble to Scrim's onClickOutside.
 		OnClick(func() {})
 

@@ -128,7 +128,8 @@ func (a *App) renderHistoryPreviewBanner(c *ui.Context) {
 		Background(design.ColorMuted()).
 		BorderWidth(0, 0, 1, 0).
 		BorderColor(design.ColorBorder()).
-		Shrink(0)
+		Shrink(0).
+		Transition(design.WithMotion(c, design.TransitionCollapse()))
 	banner.Children(func() {
 		design.Icon(c, "restore", 15, design.ColorMutedForeground())
 		ui.Text(c, label).
@@ -169,6 +170,7 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 	ui.Overlay(c, func() {
 		drawer := design.NewPopover("history-drawer").
 			Width(HistoryDrawerW).
+			Transition(design.TransitionDrawerRight()).
 			OnClickOutside(func() {
 				if !a.historyBannerPressed {
 					a.closeHistory()

@@ -107,7 +107,8 @@ func (f *Field) Render(c *ui.Context, childFn func(c *ui.Context)) ui.Element {
 		FocusRing(false).
 		Font(theme.UIFamily()).
 		FontSize(g.Text).
-		TextColor(ColorForeground())
+		TextColor(ColorForeground()).
+		Transition(WithMotion(c, TransitionColors()))
 
 	if f.width > 0 {
 		el.Width(f.width)
@@ -167,6 +168,7 @@ type FieldOption func(*fieldOpts)
 type fieldOpts struct {
 	size        FieldSize
 	focused     bool
+	autoFocus   bool
 	disabled    bool
 	invalid     bool
 	readOnly    bool
@@ -181,6 +183,7 @@ type fieldOpts struct {
 
 func WithFieldSize(sz FieldSize) FieldOption  { return func(o *fieldOpts) { o.size = sz } }
 func WithFieldFocused(on bool) FieldOption    { return func(o *fieldOpts) { o.focused = on } }
+func WithAutoFocus(on bool) FieldOption       { return func(o *fieldOpts) { o.autoFocus = on } }
 func WithFieldDisabled(on bool) FieldOption   { return func(o *fieldOpts) { o.disabled = on } }
 func WithFieldInvalid(on bool) FieldOption    { return func(o *fieldOpts) { o.invalid = on } }
 func WithFieldReadOnly(on bool) FieldOption   { return func(o *fieldOpts) { o.readOnly = on } }
@@ -245,6 +248,9 @@ func TextField(c *ui.Context, id string, value *string, placeholder string, opts
 		if cfg.onSubmit != nil {
 			in.OnSubmit(func() { cfg.onSubmit(*value) })
 		}
+		if cfg.autoFocus {
+			in.Focus()
+		}
 	})
 }
 
@@ -284,7 +290,8 @@ func (t *Textarea) Render(c *ui.Context, childFn func(c *ui.Context)) ui.Element
 		Background(ColorField()).
 		Font(theme.UIFamily()).
 		FontSize(g.Text).
-		TextColor(ColorForeground())
+		TextColor(ColorForeground()).
+		Transition(WithMotion(c, TransitionColors()))
 
 	if t.width > 0 {
 		el.Width(t.width)

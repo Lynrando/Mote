@@ -232,7 +232,8 @@ func (b *Button) Render(c *ui.Context) ui.Element {
 		FocusRing(false).
 		Font(theme.UIFamily()).
 		FontSize(textSize).
-		TextColor(fg)
+		TextColor(fg).
+		Transition(WithMotion(c, TransitionColors()))
 
 	if b.hasRadii {
 		el.Radius(b.radii[0], b.radii[1], b.radii[2], b.radii[3])

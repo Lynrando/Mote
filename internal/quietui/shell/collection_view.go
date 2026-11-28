@@ -2042,7 +2042,12 @@ func (a *App) renderCollectionView(
 				if len(cs.selectedRows) > 0 {
 					bottomPad = 92
 				}
-				ui.Column(c).FillWidth().Padding(0, 28, bottomPad, 28).Children(func() {
+				ui.Column(c).
+					Key("col-view-stage:"+activeView.ID+":"+activeView.ViewType).
+					FillWidth().
+					Padding(0, 28, bottomPad, 28).
+					Transition(design.WithMotion(c, design.TransitionRouteFade())).
+					Children(func() {
 					switch activeView.ViewType {
 					case "board":
 						a.renderCollectionBoardPlaceholderOrView(c, snap, db, activeView, props, visibleProps, showEdited, rows, len(allRows), valMap)
@@ -2066,10 +2071,16 @@ func (a *App) renderCollectionView(
 			a.renderCollectionSidePeek(c, snap, prefs, db, sysProps, props, valMap)
 		}
 
-		// Schema-agnostic Floating Batch Bar (bottom centered)
-		if len(cs.selectedRows) > 0 {
-			a.renderCollectionBatchBar(c, db, props)
-		}
+		// Schema-agnostic Floating Batch Bar (always-mounted wrapper so Enter & Exit play cleanly)
+		ui.Row(c).Key("col-batch-bar-wrap").
+			Absolute().Left(0).Right(0).Bottom(20).
+			Justify(ui.Center).
+			PassThrough().
+			Children(func() {
+				if len(cs.selectedRows) > 0 {
+					a.renderCollectionBatchBar(c, db, props)
+				}
+			})
 	})
 
 	// Floating Anchored Popovers for Collection (Zero heavy blocking modals!)
@@ -2204,9 +2215,10 @@ func (a *App) renderCollectionHeaderAndToolbar(
 							Radius(tabR).
 							Row().Gap(5).AlignItems(ui.Center).
 							FocusRing(false).
-							Cursor(ui.CursorPointer)
+							Cursor(ui.CursorPointer).
+							Transition(design.WithMotion(c, design.TransitionColors()))
 						tabHovered := tBtn.Hovered()
-						if active || tabHovered || menuOpenForTab {
+						if !active && (tabHovered || menuOpenForTab) {
 							tBtn.Background(design.ColorWashHover())
 						}
 						if active {
@@ -2234,6 +2246,14 @@ func (a *App) renderCollectionHeaderAndToolbar(
 							a.openViewOptionsPopover(db, vw, tBtn.Bounds(), "")
 						}
 						tBtn.Children(func() {
+							if active {
+								ui.Box(c).Key("col-vtab-pill:" + db.ID).
+									Absolute().Top(0).Right(0).Bottom(0).Left(0).
+									Radius(tabR).
+									PassThrough().
+									Background(design.ColorWashHover()).
+									Transition(design.WithMotion(c, design.TransitionMatchedIndicator("col-vtab:"+db.ID)))
+							}
 							design.Icon(c, icon, 13, fg)
 							ui.Text(c, vw.Name).
 								SingleLine().
@@ -2392,7 +2412,14 @@ func (a *App) renderCollectionActiveFilterChips(
 		joinText = "OR"
 	}
 
-	ui.Row(c).FillWidth().Padding(8, 28, 2, 28).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).Key("col-flt-chips-row-"+activeView.ID).
+		FillWidth().
+		Padding(8, 28, 2, 28).
+		Wrap().
+		Gap(6).
+		AlignItems(ui.Center).
+		Transition(design.WithMotion(c, design.TransitionCollapse())).
+		Children(func() {
 		for idx, r := range cfg.Rules {
 			rule := r
 			ruleIdx := idx
@@ -4339,7 +4366,8 @@ func (a *App) renderCollectionBoardView(
 						Gap(8).
 						Radius(design.SurfaceRadiusCard()).
 						Background(design.ColorSurfaceSubtle()).
-						Border(1, design.ColorBorder())
+						Border(1, design.ColorBorder()).
+						Transition(design.WithMotion(c, design.TransitionColors()))
 
 					if hasGroupProp {
 						dragOver := false
@@ -4614,6 +4642,7 @@ func (a *App) renderCollectionGalleryView(
 						Border(1, design.ColorBorder()).
 						FocusRing(false).
 						Cursor(ui.CursorPointer).
+						Transition(design.WithMotion(c, design.TransitionCardHover())).
 						OnClick(func() {
 							if isEmbedded {
 								a.OpenCollection(db.ID)
@@ -5069,7 +5098,8 @@ func (a *App) renderCollectionSidePeek(
 		Radius(design.SurfaceRadiusPopover()).
 		Background(design.ColorSurfaceCard()).
 		Border(0.75, design.ColorCardBorder()).
-		Clip()
+		Clip().
+		Transition(design.WithMotion(c, design.TransitionDrawerRight()))
 	design.ApplyShadows(drawer, design.ShadowDialog())
 
 	drawer.Children(func() {
@@ -5398,6 +5428,7 @@ func (a *App) renderRecordRightDetailsPanel(
 		Shrink(0).
 		FillHeight().
 		Background(design.ColorSurfaceSubtle()).
+		Transition(design.WithMotion(c, design.TransitionCollapse())).
 		BorderWidth(0, 0, 0, 0.5).
 		BorderColor(design.ColorSurfaceRim())
 
@@ -7560,20 +7591,16 @@ func (a *App) renderCollectionBatchBar(
 	pillR := design.SurfaceRadiusPopover()
 	btnR := design.InnerRadius(pillR, 6)
 
-	ui.Row(c).Key("col-batch-bar-wrap").
-		Absolute().Left(0).Right(0).Bottom(20).
-		Justify(ui.Center).
-		PassThrough().
-		Children(func() {
-			bar := ui.Row(c).Key("col-batch-bar").
-				Padding(6, 10).
-				Gap(6).
-				Radius(pillR).
-				Background(design.ColorPopover()).
-				Border(1, design.ColorBorder()).
-				AlignItems(ui.Center)
-			design.ApplyShadows(bar, design.ShadowPopover())
-			bar.Children(func() {
+	bar := ui.Row(c).Key("col-batch-bar").
+		Padding(6, 10).
+		Gap(6).
+		Radius(pillR).
+		Background(design.ColorPopover()).
+		Border(1, design.ColorBorder()).
+		AlignItems(ui.Center).
+		Transition(design.WithMotion(c, design.TransitionBatchBar()))
+	design.ApplyShadows(bar, design.ShadowPopover())
+	bar.Children(func() {
 				design.InRaised(func() {
 					ui.Text(c, fmt.Sprintf("%d selected", count)).
 						Font(theme.UIFamily()).
@@ -7644,7 +7671,6 @@ func (a *App) renderCollectionBatchBar(
 						Label("Cancel")
 				})
 			})
-		})
 	_ = db
 }
 

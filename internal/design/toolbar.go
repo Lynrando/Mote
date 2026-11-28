@@ -150,7 +150,8 @@ func (t *Toggle) Render(c *ui.Context) ui.Element {
 		Font(theme.UIFamily()).
 		FontSize(g.Text).
 		TextColor(fg).
-		Selected(t.pressed)
+		Selected(t.pressed).
+		Transition(WithMotion(c, TransitionColors()))
 
 	if t.hasRadii {
 		el.Radius(t.radii[0], t.radii[1], t.radii[2], t.radii[3])
@@ -295,13 +296,20 @@ func ButtonGroupSeparator(c *ui.Context) ui.Element {
 // ShadowPopover, 4pt padding, 4pt gap, 40pt total height, InRaised context,
 // and optional dropdown overlays.
 type Toolbar struct {
-	id       string
-	overlays []func(c *ui.Context)
+	id          string
+	customTrans *ui.ElementTransition
+	overlays    []func(c *ui.Context)
 }
 
 // NewToolbar starts a floating Toolbar builder.
 func NewToolbar(id string) *Toolbar {
 	return &Toolbar{id: id}
+}
+
+// Transition overrides the default floating toolbar enter/exit transition.
+func (tb *Toolbar) Transition(t ui.ElementTransition) *Toolbar {
+	tb.customTrans = &t
+	return tb
 }
 
 // Overlay attaches a dropdown/floating child rendered inside the Toolbar container.
@@ -319,6 +327,10 @@ func (tb *Toolbar) Render(c *ui.Context, itemsFn func(c *ui.Context)) ui.Element
 	if tb.id != "" {
 		el.Key(tb.id)
 	}
+	trans := TransitionFloatingToolbar()
+	if tb.customTrans != nil {
+		trans = *tb.customTrans
+	}
 	el.Padding(ToolbarPad).
 		Radius(SurfaceRadiusPopover()).
 		Background(ColorPopover()).
@@ -326,7 +338,8 @@ func (tb *Toolbar) Render(c *ui.Context, itemsFn func(c *ui.Context)) ui.Element
 		FontSize(g.Text).
 		FixedLineHeight(TextSMLine).
 		TextColor(ColorForeground()).
-		Shrink(0)
+		Shrink(0).
+		Transition(WithMotion(c, trans))
 	ApplyShadows(el, ShadowPopover())
 
 	el.Children(func() {

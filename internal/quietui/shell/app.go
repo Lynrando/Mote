@@ -1005,6 +1005,14 @@ func (a *App) MainView(c *ui.Context) {
 			MinWidth(0).
 			FillHeight().
 			Background(workspaceBg)
+		if !a.sidebarResizing {
+			workspace.Transition(design.WithMotion(c, ui.ElementTransition{
+				Animation: &design.AnimPanel,
+				Position:  true,
+				Width:     true,
+				Colors:    true,
+			}))
+		}
 		if isGlass {
 			workspace.Radius(18).
 				Border(0.75, design.ColorSurfaceIslandRim()).
@@ -1020,20 +1028,32 @@ func (a *App) MainView(c *ui.Context) {
 				Shrink(1).
 				MinHeight(0).
 				FillWidth()
+			routeStageKey := string(a.route)
+			switch a.route {
+			case RouteNote, RouteWhiteboard, RouteCollection:
+				routeStageKey += ":" + target.ID
+			default:
+				routeStageKey += ":" + string(target.Kind) + ":" + target.ID
+			}
 			content.Children(func() {
-				switch a.route {
-				case RouteNote:
-					a.renderNoteView(c, snap, prefs, target.ID)
-				case RouteWhiteboard:
-					a.renderWhiteboardView(c, snap, target.ID)
-				case RouteCollection:
-					a.renderCollectionView(c, snap, prefs, target.ID)
-				case RouteSettings:
-					a.renderSettingsView(c)
-				default:
-					// RouteHome, RouteFolder
-					a.renderHomeView(c)
-				}
+				ui.Box(c).Key("route-stage:" + routeStageKey).
+					Fill().
+					Transition(design.WithMotion(c, design.TransitionRouteFade())).
+					Children(func() {
+						switch a.route {
+						case RouteNote:
+							a.renderNoteView(c, snap, prefs, target.ID)
+						case RouteWhiteboard:
+							a.renderWhiteboardView(c, snap, target.ID)
+						case RouteCollection:
+							a.renderCollectionView(c, snap, prefs, target.ID)
+						case RouteSettings:
+							a.renderSettingsView(c)
+						default:
+							// RouteHome, RouteFolder
+							a.renderHomeView(c)
+						}
+					})
 			})
 		})
 

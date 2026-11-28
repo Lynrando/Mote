@@ -1,0 +1,211 @@
+package design
+
+import (
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// Canonical calm-motion timing tiers across Mote.
+// Durations are intentionally restrained and zero-overshoot ("不要喧宾夺主")
+// so interactions feel fluid and physical without ever slowing down reading or writing.
+const (
+	MotionMicro         = 100 * time.Millisecond
+	MotionCardHover     = 120 * time.Millisecond
+	MotionRouteFade     = 120 * time.Millisecond
+	MotionOverlayIn     = 140 * time.Millisecond
+	MotionOverlayOut    = 100 * time.Millisecond
+	MotionDisclosure    = 150 * time.Millisecond
+	MotionDisclosureOut = 120 * time.Millisecond
+	MotionPanelIn       = 200 * time.Millisecond
+	MotionPanelOut      = 150 * time.Millisecond
+	MotionSmoothScroll  = 180 * time.Millisecond
+)
+
+var (
+	// AnimMicro eases micro-control properties over 100ms with zero bounce.
+	AnimMicro = ui.Animation{Duration: MotionMicro, Ease: ui.EaseOut}
+
+	// AnimDisclosure eases inline disclosures and chevron rotations over 150ms.
+	AnimDisclosure = ui.Animation{Duration: MotionDisclosure, Ease: ui.EaseOut}
+
+	// AnimIndicator glides active segmented pills and tab underlines with a critically damped spring.
+	AnimIndicator = ui.Animation{Spring: ui.SpringOptions{Duration: 160 * time.Millisecond, Bounce: 0}}
+
+	// AnimPanel drives structural panels (sidebar collapse, drawers, side-peek width, batch bars)
+	// with a critically damped spring that preserves velocity if reversed mid-flight.
+	AnimPanel = ui.Animation{Spring: ui.SpringOptions{Duration: MotionPanelIn, Bounce: 0}}
+
+	// AnimSmoothScroll glides programmatic scroll-to-block / TOC / comment jumps.
+	AnimSmoothScroll = ui.Animation{Duration: MotionSmoothScroll, Ease: ui.EaseOut}
+)
+
+type indicatorMatchKey struct {
+	scope string
+}
+
+// WithMotion returns an instant transition (Duration: -1, ExitDuration: -1) when
+// system ReduceMotion or frame Instant mode is active, settling all enter, exit,
+// opacity, color, and geometry changes on the first frame.
+func WithMotion(c *ui.Context, t ui.ElementTransition) ui.ElementTransition {
+	if c != nil && (c.Preferences().ReduceMotion || c.Instant()) {
+		return ui.ElementTransition{Duration: -1, ExitDuration: -1}
+	}
+	return t
+}
+
+// TransitionColors smoothly transitions background and border colors on interactive controls
+// without animating layout position or size.
+func TransitionColors() ui.ElementTransition {
+	return ui.ElementTransition{
+		Duration: MotionMicro,
+		Ease:     ui.EaseOut,
+		Colors:   true,
+	}
+}
+
+// TransitionCardHover smoothly transitions resting-to-hovered card border, fill, and elevation shadow.
+func TransitionCardHover() ui.ElementTransition {
+	return ui.ElementTransition{
+		Duration: MotionCardHover,
+		Ease:     ui.EaseOut,
+		Colors:   true,
+		Shadows:  true,
+	}
+}
+
+// TransitionPopover animates anchored menus and popovers with flip-aware directional micro-offset,
+// subtle 0.97 -> 1.0 scale, and a crisp non-blocking out-of-flow exit ghost.
+// Position and Size are intentionally omitted so live typing / anchor tracking stays 0ms locked.
+func TransitionPopover() ui.ElementTransition {
+	return ui.ElementTransition{
+		Duration:     MotionOverlayIn,
+		ExitDuration: MotionOverlayOut,
+		Ease:         ui.EaseOut,
+		Colors:       true,
+		Shadows:      true,
+		Enter:        &ui.Motion{Y: -4, Scale: 0.97, Opacity: 0, Flip: true},
+		Exit:         &ui.Motion{Y: -3, Scale: 0.98, Opacity: 0, Flip: true},
+	}
+}
+
+// TransitionFloatingToolbar animates floating selection / canvas toolbars.
+func TransitionFloatingToolbar() ui.ElementTransition {
+	return ui.ElementTransition{
+		Duration:     130 * time.Millisecond,
+		ExitDuration: 95 * time.Millisecond,
+		Ease:         ui.EaseOut,
+		Colors:       true,
+		Shadows:      true,
+		Enter:        &ui.Motion{Y: 4, Scale: 0.97, Opacity: 0, Flip: true},
+		Exit:         &ui.Motion{Y: 3, Scale: 0.98, Opacity: 0, Flip: true},
+	}
+}
+
+// TransitionScrim fades modal backdrops in and out smoothly without blocking clicks once dismissed.
+func TransitionScrim() ui.ElementTransition {
+	return ui.ElementTransition{
+		Duration:     MotionOverlayIn,
+		ExitDuration: MotionOverlayOut,
+		Ease:         ui.EaseOut,
+		Colors:       true,
+		Enter:        &ui.Motion{Opacity: 0},
+		Exit:         &ui.Motion{Opacity: 0},
+	}
+}
+
+// TransitionDialogCard settles modal dialog cards from a subtle 0.97 scale and 6pt vertical offset.
+func TransitionDialogCard() ui.ElementTransition {
+	return ui.ElementTransition{
+		Duration:     150 * time.Millisecond,
+		ExitDuration: 110 * time.Millisecond,
+		Ease:         ui.EaseOut,
+		Colors:       true,
+		Shadows:      true,
+		Enter:        &ui.Motion{Y: 6, Scale: 0.97, Opacity: 0},
+		Exit:         &ui.Motion{Y: 4, Scale: 0.98, Opacity: 0},
+	}
+}
+
+// TransitionCollapse expands and collapses vertical or horizontal disclosures while keeping
+// inner layout intact and clipped only during the transition.
+func TransitionCollapse() ui.ElementTransition {
+	return ui.ElementTransition{
+		Duration:     MotionDisclosure,
+		ExitDuration: MotionDisclosureOut,
+		Ease:         ui.EaseOut,
+		Colors:       true,
+		Enter:        &ui.Motion{Collapse: true, Opacity: 0},
+		Exit:         &ui.Motion{Collapse: true, Opacity: 0},
+	}
+}
+
+// TransitionDrawerRight slides right-docked drawers (Comments, Version History, Side-Peek)
+// horizontally from the trailing edge and smoothly animates width + X position in lockstep
+// (e.g. Side-Peek Details toggle) so the trailing edge stays flush at Right(10).
+func TransitionDrawerRight() ui.ElementTransition {
+	return ui.ElementTransition{
+		Animation:    &AnimPanel,
+		ExitDuration: MotionPanelOut,
+		ExitEase:     ui.EaseOut,
+		Position:     true,
+		Width:        true,
+		Colors:       true,
+		Shadows:      true,
+		Enter:        &ui.Motion{XPercent: 100, Opacity: 0},
+		Exit:         &ui.Motion{XPercent: 100, Opacity: 0},
+	}
+}
+
+// TransitionBatchBar slides floating multi-select action bars up from the bottom edge.
+func TransitionBatchBar() ui.ElementTransition {
+	return ui.ElementTransition{
+		Animation:    &AnimPanel,
+		ExitDuration: 130 * time.Millisecond,
+		ExitEase:     ui.EaseOut,
+		Colors:       true,
+		Shadows:      true,
+		Enter:        &ui.Motion{Y: 14, Scale: 0.97, Opacity: 0},
+		Exit:         &ui.Motion{Y: 12, Scale: 0.98, Opacity: 0},
+	}
+}
+
+// TransitionRouteFade applies an understated opacity settle on route and view switches
+// without overlapping exit text ghosts or delaying pointer/keyboard input.
+func TransitionRouteFade() ui.ElementTransition {
+	return ui.ElementTransition{
+		Duration:     MotionRouteFade,
+		ExitDuration: -1,
+		Ease:         ui.EaseOut,
+		Colors:       true,
+		Enter:        &ui.Motion{Opacity: 0},
+	}
+}
+
+// TransitionOnboardingStep crossfades onboarding steps with a subtle directional horizontal cue.
+func TransitionOnboardingStep(forward bool) ui.ElementTransition {
+	dx := float32(14)
+	if !forward {
+		dx = -14
+	}
+	return ui.ElementTransition{
+		Duration:     160 * time.Millisecond,
+		ExitDuration: -1,
+		Ease:         ui.EaseOut,
+		Enter:        &ui.Motion{X: dx, Opacity: 0},
+	}
+}
+
+// TransitionMatchedIndicator creates a matched-geometry sliding pill / tab bar underline transition
+// scoped strictly to scope so separate tab groups never cross-match.
+func TransitionMatchedIndicator(scope string) ui.ElementTransition {
+	return ui.ElementTransition{
+		Animation:    &AnimIndicator,
+		ExitDuration: -1,
+		Position:     true,
+		Size:         true,
+		Colors:       true,
+		Shadows:      true,
+		Match:        indicatorMatchKey{scope: scope},
+	}
+}
