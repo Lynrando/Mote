@@ -665,8 +665,8 @@ func applyTemplatePropertiesTx(ctx context.Context, tx db.Tx, noteID string, pro
 		if !ok {
 			def, ok = defByName[strings.ToLower(key)]
 		}
-		if !ok || def.DeletedAt != nil || def.ID == model.SysPropTagsID {
-			// Skip deleted or unknown property definitions cleanly without failing instantiation.
+		if !ok || def.DeletedAt != nil || def.ID == model.SysPropTagsID || model.IsComputedTimestampPropType(def.Type) {
+			// Skip deleted, unknown, or read-only computed timestamp property definitions cleanly without failing instantiation.
 			continue
 		}
 

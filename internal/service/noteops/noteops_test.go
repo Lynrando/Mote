@@ -1354,3 +1354,156 @@ func TestUpdateNoteMarkdownContentLinksAndAutoSnapshot(t *testing.T) {
 		t.Fatalf("expected automatic revision snapshot of prior Draft state, got revs=%+v err=%v", revs, err)
 	}
 }
+
+func TestExpandedCollectionPropertyTypesAndStatusDefaults(t *testing.T) {
+	ctx := context.Background()
+	ops, _, _ := setupNoteOps(t)
+
+	fixedTime := time.Date(2026, 11, 28, 9, 41, 0, 0, time.UTC)
+	ops.SetNowFunc(func() time.Time { return fixedTime })
+
+	col, err := ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{
+		Name:     "CRM & Tasks",
+		Template: "blank",
+	})
+	if err != nil {
+		t.Fatalf("CreateDatabase: %v", err)
+	}
+	dbID := col.ID
+
+	// 1. Create Status property with empty ConfigJSON -> auto-populates Not started / In progress / Done lifecycle options!
+	statusProp, err := ops.CreateProperty(ctx, noteops.CreatePropertyInput{
+		DatabaseID: &dbID,
+		Name:       "Status",
+		Type:       "status",
+	})
+	if err != nil {
+		t.Fatalf("CreateProperty status: %v", err)
+	}
+	var statusCfg struct {
+		Options []noteops.PropertyOption `json:"options"`
+	}
+	if err := json.Unmarshal([]byte(statusProp.ConfigJSON), &statusCfg); err != nil {
+		t.Fatalf("unmarshal status ConfigJSON (%s): %v", statusProp.ConfigJSON, err)
+	}
+	if len(statusCfg.Options) != 3 ||
+		statusCfg.Options[0].Label != "Not started" || statusCfg.Options[0].Color != "slate" || statusCfg.Options[0].Group != "todo" ||
+		statusCfg.Options[1].Label != "In progress" || statusCfg.Options[1].Color != "blue" || statusCfg.Options[1].Group != "in_progress" ||
+		statusCfg.Options[2].Label != "Done" || statusCfg.Options[2].Color != "green" || statusCfg.Options[2].Group != "complete" {
+		t.Fatalf("unexpected default status options: %+v", statusCfg.Options)
+	}
+
+	// 2. Create Multi-select, Email, Phone, Created time, and Last edited time properties (plus remaining Notion types).
+	msProp, err := ops.CreateProperty(ctx, noteops.CreatePropertyInput{
+		DatabaseID: &dbID,
+		Name:       "Skills",
+		Type:       "multi_select",
+		ConfigJSON: json.RawMessage(`{"options":[{"id":"opt_go","label":"Go","color":"blue"},{"id":"opt_ui","label":"UI","color":"purple"},{"id":"opt_sql","label":"SQLite","color":"green"}]}`),
+	})
+	if err != nil {
+		t.Fatalf("CreateProperty multi_select: %v", err)
+	}
+	emailProp, err := ops.CreateProperty(ctx, noteops.CreatePropertyInput{
+		DatabaseID: &dbID,
+		Name:       "Email",
+		Type:       "email",
+	})
+	if err != nil {
+		t.Fatalf("CreateProperty email: %v", err)
+	}
+	phoneProp, err := ops.CreateProperty(ctx, noteops.CreatePropertyInput{
+		DatabaseID: &dbID,
+		Name:       "Phone",
+		Type:       "phone",
+	})
+	if err != nil {
+		t.Fatalf("CreateProperty phone: %v", err)
+	}
+	createdProp, err := ops.CreateProperty(ctx, noteops.CreatePropertyInput{
+		DatabaseID: &dbID,
+		Name:       "Created time",
+		Type:       "created_time",
+	})
+	if err != nil {
+		t.Fatalf("CreateProperty created_time: %v", err)
+	}
+	updatedProp, err := ops.CreateProperty(ctx, noteops.CreatePropertyInput{
+		DatabaseID: &dbID,
+		Name:       "Last edited time",
+		Type:       "updated_time",
+	})
+	if err != nil {
+		t.Fatalf("CreateProperty updated_time: %v", err)
+	}
+	for _, extraType := range []string{"text", "number", "select", "date", "checkbox", "url"} {
+		if _, err := ops.CreateProperty(ctx, noteops.CreatePropertyInput{
+			DatabaseID: &dbID,
+			Name:       "Prop " + extraType,
+			Type:       extraType,
+		}); err != nil {
+			t.Fatalf("CreateProperty %s: %v", extraType, err)
+		}
+	}
+
+	// 3. Create record and set Status, Multi-select (canonical array), Email, and Phone values.
+	rec, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:      "Ada Lovelace",
+		DatabaseID: &dbID,
+	})
+	if err != nil {
+		t.Fatalf("CreateNote: %v", err)
+	}
+
+	statusValJSON := `"opt_in_progress"`
+	pvStatus, err := ops.SetNotePropertyValue(ctx, rec.ID, statusProp.ID, noteops.SetPropertyValueInput{
+		ValueJSON: &statusValJSON,
+	})
+	if err != nil || pvStatus.ValueType != "status" || pvStatus.ValueJSON != `"opt_in_progress"` {
+		t.Fatalf("SetNotePropertyValue status: pv=%+v err=%v", pvStatus, err)
+	}
+
+	msRaw := `["opt_go", "opt_ui", "opt_go"]`
+	pvMS, err := ops.SetNotePropertyValue(ctx, rec.ID, msProp.ID, noteops.SetPropertyValueInput{
+		ValueJSON: &msRaw,
+	})
+	if err != nil || pvMS.ValueType != "multi_select" || pvMS.ValueJSON != `["opt_go","opt_ui"]` {
+		t.Fatalf("expected deduplicated canonical multi_select JSON array, got pv=%+v err=%v", pvMS, err)
+	}
+
+	emailJSON := `"ada@example.com"`
+	if _, err := ops.SetNotePropertyValue(ctx, rec.ID, emailProp.ID, noteops.SetPropertyValueInput{
+		ValueJSON: &emailJSON,
+	}); err != nil {
+		t.Fatalf("SetNotePropertyValue email: %v", err)
+	}
+	phoneJSON := `"+1 (555) 010-2026"`
+	if _, err := ops.SetNotePropertyValue(ctx, rec.ID, phoneProp.ID, noteops.SetPropertyValueInput{
+		ValueJSON: &phoneJSON,
+	}); err != nil {
+		t.Fatalf("SetNotePropertyValue phone: %v", err)
+	}
+
+	detail, err := ops.GetNote(ctx, rec.ID)
+	if err != nil {
+		t.Fatalf("GetNote: %v", err)
+	}
+	if detail.Properties["Status"] != "In progress" {
+		t.Fatalf("expected Status resolved to 'In progress', got %#v", detail.Properties["Status"])
+	}
+	if !reflect.DeepEqual(detail.Properties["Skills"], []string{"Go", "UI"}) {
+		t.Fatalf("expected Skills=['Go','UI'], got %#v", detail.Properties["Skills"])
+	}
+	if detail.Properties["Email"] != "ada@example.com" || detail.Properties["Phone"] != "+1 (555) 010-2026" {
+		t.Fatalf("unexpected Email/Phone properties: %#v", detail.Properties)
+	}
+
+	_, md, err := ops.ExportNoteMarkdown(ctx, rec.ID)
+	if err != nil {
+		t.Fatalf("ExportNoteMarkdown: %v", err)
+	}
+	if !strings.Contains(md, "Status: In progress") || !strings.Contains(md, "Skills: [Go, UI]") {
+		t.Fatalf("expected Status & Multi-select labels in exported frontmatter:\n%s", md)
+	}
+	_ = createdProp
+	_ = updatedProp
+}

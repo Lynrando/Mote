@@ -21,12 +21,13 @@ var tagPalette = []string{
 	"orange",
 }
 
-// PropertyOption describes a select or multi_select option inside property_definitions.config_json.
+// PropertyOption describes a select, multi_select, or status option inside property_definitions.config_json.
 type PropertyOption struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
 	Color string `json:"color"`
-	Order string `json:"order"`
+	Order string `json:"order,omitempty"`
+	Group string `json:"group,omitempty"`
 }
 
 // PropertyConfig describes property_definitions.config_json.
@@ -103,6 +104,14 @@ func extractActiveMultiSelectIDs(raw string) []string {
 			sort.Strings(ids)
 			return ids
 		}
+	}
+	// Single JSON string fallback: "\"opt_1\""
+	var single string
+	if err := json.Unmarshal([]byte(trimmed), &single); err == nil {
+		if s := strings.TrimSpace(single); s != "" {
+			return []string{s}
+		}
+		return []string{}
 	}
 	return nil
 }

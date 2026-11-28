@@ -45,7 +45,7 @@ type Folder struct {
 // DefaultDatabaseID aliases SysDefaultDatabaseID for unified workspace Collection handling.
 const DefaultDatabaseID = SysDefaultDatabaseID
 
-// Collection record layout & per-property visibility constants.
+// Collection record layout, per-property visibility, property type, and Status group constants.
 const (
 	RecordLayoutRightDetails = "right_details"
 	RecordLayoutTopInline    = "top_inline"
@@ -53,7 +53,29 @@ const (
 	PropVisibilityAlwaysShow    = "always_show"
 	PropVisibilityHideWhenEmpty = "hide_when_empty"
 	PropVisibilityAlwaysHide    = "always_hide"
+
+	PropTypeText        = "text"
+	PropTypeNumber      = "number"
+	PropTypeSelect      = "select"
+	PropTypeMultiSelect = "multi_select"
+	PropTypeStatus      = "status"
+	PropTypeDate        = "date"
+	PropTypeCheckbox    = "checkbox"
+	PropTypeURL         = "url"
+	PropTypeEmail       = "email"
+	PropTypePhone       = "phone"
+	PropTypeCreatedTime = "created_time"
+	PropTypeUpdatedTime = "updated_time"
+
+	StatusGroupTodo       = "todo"
+	StatusGroupInProgress = "in_progress"
+	StatusGroupComplete   = "complete"
 )
+
+// IsComputedTimestampPropType reports whether t is a read-only system timestamp property ("created_time" or "updated_time").
+func IsComputedTimestampPropType(t string) bool {
+	return t == PropTypeCreatedTime || t == PropTypeUpdatedTime
+}
 
 // CollectionSystemProps toggles optional built-in system properties and record page layout on a Collection.
 // Title is always locked on; Content toggles the full Block Editor note body per record.
