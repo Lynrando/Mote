@@ -571,6 +571,199 @@ func ShadowDialog() []ShadowSpec {
 	}
 }
 
+// InnerRadius enforces the global Concentric Radius Law:
+// R_inner = max(4, R_outer - pad).
+func InnerRadius(outer, pad float32) float32 {
+	r := outer - pad
+	if r < 4 {
+		return 4
+	}
+	return r
+}
+
+// SurfaceRadiusCard returns the card corner radius for the active surface preset
+// (16pt in Apple Glass, 12pt in Crafted Minimal).
+func SurfaceRadiusCard() float32 {
+	if theme.IsMinimalSurface() {
+		return 12
+	}
+	return 16
+}
+
+// SurfaceRadiusPopover returns the floating popover/menu/toolbar outer radius
+// (14pt in Apple Glass, 12pt in Crafted Minimal).
+func SurfaceRadiusPopover() float32 {
+	if theme.IsMinimalSurface() {
+		return 12
+	}
+	return 14
+}
+
+// SurfaceRadiusControl returns the standard nested control radius inside a 4pt-padded surface.
+func SurfaceRadiusControl() float32 {
+	return InnerRadius(SurfaceRadiusPopover(), MenuPad)
+}
+
+// ColorBrandAccent returns Mote's surface-aware primary brand accent
+// (#007aff / #409cff in Apple Glass; #18181b / #f1f1f3 in Crafted Minimal).
+func ColorBrandAccent() ui.Color {
+	if theme.IsMinimalSurface() {
+		return Pick(0x18181b, 0xf1f1f3)
+	}
+	return Pick(0x007aff, 0x409cff)
+}
+
+// ColorBrandAccentSoft returns the soft tinted fill paired with ColorBrandAccent.
+func ColorBrandAccentSoft() ui.Color {
+	if theme.IsMinimalSurface() {
+		if theme.Dark() {
+			return Alpha(theme.Hex(N0), 0.09)
+		}
+		return Alpha(theme.Hex(0x18181b), 0.065)
+	}
+	if theme.Dark() {
+		return Alpha(theme.Hex(0x409cff), 0.20)
+	}
+	return Alpha(theme.Hex(0x007aff), 0.11)
+}
+
+// ColorBrandAccentForeground returns readable ink over ColorBrandAccent.
+func ColorBrandAccentForeground() ui.Color {
+	if theme.IsMinimalSurface() && theme.Dark() {
+		return theme.Hex(0x141416)
+	}
+	return theme.Hex(N0)
+}
+
+// ColorSurfaceSidebar returns the sidebar fill for the active surface preset
+// (subtle glass wash in Apple Glass; warm off-white #f7f7f5 / #141416 in Crafted Minimal).
+func ColorSurfaceSidebar() ui.Color {
+	if theme.IsMinimalSurface() {
+		return Pick(0xf7f7f5, 0x141416)
+	}
+	if theme.Dark() {
+		return theme.RGBF(24, 28, 38, 0.86)
+	}
+	return theme.RGBF(242, 245, 250, 0.90)
+}
+
+// ColorSurfaceCanvas returns the main workspace/document paper background.
+func ColorSurfaceCanvas() ui.Color {
+	if theme.IsMinimalSurface() {
+		return Pick(0xffffff, 0x19191b)
+	}
+	if theme.Dark() {
+		return theme.Hex(0x161922)
+	}
+	return theme.Hex(0xfdfeff)
+}
+
+// ColorSurfaceSubtle returns a quiet recessed fill for chips, inputs, and subtle callouts.
+func ColorSurfaceSubtle() ui.Color {
+	if theme.IsMinimalSurface() {
+		return Pick(0xf4f4f2, 0x252529)
+	}
+	if theme.Dark() {
+		return Alpha(theme.Hex(N0), 0.055)
+	}
+	return theme.RGBF(15, 25, 45, 0.042)
+}
+
+// ColorSurfaceRim returns the subtle 1px specular rim in Apple Glass or crisp hairline border in Minimal.
+func ColorSurfaceRim() ui.Color {
+	if theme.IsMinimalSurface() {
+		if theme.Dark() {
+			return Alpha(theme.Hex(N0), 0.08)
+		}
+		return Alpha(theme.Hex(0x18181b), 0.08)
+	}
+	if theme.Dark() {
+		return Alpha(theme.Hex(N0), 0.13)
+	}
+	return theme.RGBF(15, 25, 45, 0.08)
+}
+
+// ColorWashHover returns the subtle translucent hover fill for ghost controls sitting on the sidebar wash.
+func ColorWashHover() ui.Color {
+	if theme.Dark() {
+		return Alpha(theme.Hex(N0), 0.075)
+	}
+	return theme.RGBF(15, 25, 45, 0.055)
+}
+
+// ColorWashActive returns the active/selected fill for ghost controls sitting on the sidebar wash.
+func ColorWashActive() ui.Color {
+	if theme.Dark() {
+		return Alpha(theme.Hex(N0), 0.13)
+	}
+	return theme.RGBF(15, 25, 45, 0.09)
+}
+
+// ShadowCardHover returns the 360-degree uninterrupted hover ring & lift shadow for gallery cards.
+func ShadowCardHover() []ShadowSpec {
+	if theme.IsMinimalSurface() {
+		if theme.Dark() {
+			return []ShadowSpec{
+				ShadowRing(Alpha(theme.Hex(N0), 0.20), 1),
+				ShadowRing(Alpha(theme.Hex(N0), 0.05), 4),
+				shadowLayer(theme.RGBF(0, 0, 0, 0.48), 10, 26, -8),
+			}
+		}
+		return []ShadowSpec{
+			ShadowRing(Alpha(theme.Hex(0x18181b), 0.16), 1),
+			ShadowRing(Alpha(theme.Hex(0x18181b), 0.04), 4),
+			shadowLayer(theme.RGBF(0, 0, 0, 0.10), 10, 24, -8),
+		}
+	}
+	if theme.Dark() {
+		return []ShadowSpec{
+			ShadowRing(Alpha(theme.Hex(0x409cff), 0.52), 1.5),
+			ShadowRing(Alpha(theme.Hex(0x409cff), 0.14), 4.5),
+			shadowLayer(theme.RGBF(0, 0, 0, 0.48), 14, 34, -8),
+		}
+	}
+	return []ShadowSpec{
+		ShadowRing(Alpha(theme.Hex(0x007aff), 0.34), 1.5),
+		ShadowRing(Alpha(theme.Hex(0x007aff), 0.09), 4.5),
+		shadowLayer(theme.RGBF(15, 25, 45, 0.15), 14, 32, -8),
+	}
+}
+
+// SemanticTagColors returns (bg, fg, dot) colors for Collection select tag color keys
+// ("blue", "green", "amber", "purple", "rose", "gray") with Light/Dark contrast.
+func SemanticTagColors(name string) (bg, fg, dot ui.Color) {
+	dark := theme.Dark()
+	switch name {
+	case "blue":
+		if dark {
+			return Alpha(theme.Hex(0x409cff), 0.20), theme.Hex(0x7cc0ff), theme.Hex(0x409cff)
+		}
+		return Alpha(theme.Hex(0x007aff), 0.12), theme.Hex(0x0066d6), theme.Hex(0x007aff)
+	case "green":
+		if dark {
+			return Alpha(theme.Hex(0x34d399), 0.18), theme.Hex(0x6ee7b7), theme.Hex(0x34d399)
+		}
+		return Alpha(theme.Hex(0x10b981), 0.12), theme.Hex(0x047857), theme.Hex(0x10b981)
+	case "amber":
+		if dark {
+			return Alpha(theme.Hex(0xfbbf24), 0.18), theme.Hex(0xfcd34d), theme.Hex(0xfbbf24)
+		}
+		return Alpha(theme.Hex(0xf59e0b), 0.13), theme.Hex(0xb45309), theme.Hex(0xf59e0b)
+	case "purple":
+		if dark {
+			return Alpha(theme.Hex(0xa78bfa), 0.20), theme.Hex(0xc4b5fd), theme.Hex(0xa78bfa)
+		}
+		return Alpha(theme.Hex(0x8b5cf6), 0.13), theme.Hex(0x6d28d9), theme.Hex(0x8b5cf6)
+	case "rose":
+		if dark {
+			return Alpha(theme.Hex(0xfb7185), 0.20), theme.Hex(0xfda4af), theme.Hex(0xfb7185)
+		}
+		return Alpha(theme.Hex(0xf43f5e), 0.13), theme.Hex(0xbe123c), theme.Hex(0xf43f5e)
+	default:
+		return ColorSurfaceSubtle(), ColorMutedForeground(), ColorMutedForeground()
+	}
+}
+
 // ShadowSticky is the rightward shadow-sm cast by frozen table columns.
 func ShadowSticky() []ShadowSpec {
 	side := func(a, x, blur, spread float32) ShadowSpec {

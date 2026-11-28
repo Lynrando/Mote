@@ -650,6 +650,11 @@ func (a *App) renderSettingsAppearance(c *ui.Context, prefs state.UIPrefs) {
 	renderSettingsHeading(c, "外观", nil)
 
 	// Card 1: 主题与窗口
+	surfaceIdx := 0
+	if state.NormalizeSurfaceMaterial(prefs.SurfaceMaterial) == state.SurfaceMaterialMinimal {
+		surfaceIdx = 1
+	}
+
 	themeIdx := 0
 	switch contracts.ParseThemeMode(string(prefs.ThemeMode)) {
 	case contracts.ThemeLight:
@@ -659,6 +664,20 @@ func (a *App) renderSettingsAppearance(c *ui.Context, prefs state.UIPrefs) {
 	}
 
 	renderSettingsGroup(c, "settings-card-appear-theme", "主题与窗口", []func(c *ui.Context){
+		func(c *ui.Context) {
+			design.Item(c, "表面材质", "在 Apple Glass 磨砂玻璃与 Crafted Minimal 极简纸面两套预设间实时切换", func(c *ui.Context) {
+				design.SegmentedOf(c, "settings-surface-seg", []string{"Apple Glass", "Crafted Minimal"}, surfaceIdx, func(idx int) {
+					next := state.SurfaceMaterialGlass
+					if idx == 1 {
+						next = state.SurfaceMaterialMinimal
+					}
+					theme.SetSurface(theme.NormalizeSurface(next))
+					_ = a.st.UpdatePrefs(func(p *state.UIPrefs) {
+						p.SurfaceMaterial = next
+					})
+				})
+			})
+		},
 		func(c *ui.Context) {
 			design.Item(c, "外观模式", "跟随系统外观，或固定使用静谧浅色 / 深色模式", func(c *ui.Context) {
 				design.SegmentedOf(c, "settings-theme-seg", []string{"跟随系统", "浅色", "深色"}, themeIdx, func(idx int) {

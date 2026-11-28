@@ -292,7 +292,7 @@ func (s *Segment) render(c *ui.Context, equalWidth bool) ui.Element {
 		Padding(0, padX).
 		Center().
 		Gap(6).
-		Radius(g.ButtonR).
+		Radius(InnerRadius(g.SegR, g.SegPad)).
 		FocusRing(false).
 		Font(theme.UIFamily()).
 		FontSize(g.Text).

@@ -847,10 +847,10 @@ func (a *App) MainView(c *ui.Context) {
 	}
 
 	if a.route == RouteSettings {
-		if c.Vibrancy() && !theme.OpaqueWindow() {
+		if c.Vibrancy() && !theme.OpaqueWindow() && theme.IsGlassSurface() {
 			c.Root().Background(ui.Transparent)
 		} else {
-			c.Root().Background(theme.WindowBg())
+			c.Root().Background(design.ColorSurfaceSidebar())
 		}
 		a.renderSettingsView(c)
 		a.toaster.Render(c)
@@ -859,17 +859,17 @@ func (a *App) MainView(c *ui.Context) {
 
 	showSidebar := !prefs.SidebarCollapsed && !a.focusMode
 	if showSidebar {
-		if c.Vibrancy() && !theme.OpaqueWindow() {
+		if c.Vibrancy() && !theme.OpaqueWindow() && theme.IsGlassSurface() {
 			c.Root().Background(ui.Transparent)
 		} else {
-			c.Root().Background(theme.WindowBg())
+			c.Root().Background(design.ColorSurfaceSidebar())
 		}
 	} else {
-		c.Root().Background(design.ColorBackground())
+		c.Root().Background(design.ColorSurfaceCanvas())
 	}
 
 	ui.Row(c).Key("quiet-shell").Fill().AlignItems(ui.Stretch).Children(func() {
-		// Left sunken frosted glass sidebar
+		// Left sunken frosted glass (Apple Glass) or warm flat (Crafted Minimal) sidebar
 		if showSidebar {
 			a.renderSidebar(c, snap, prefs, target)
 		}
@@ -880,9 +880,13 @@ func (a *App) MainView(c *ui.Context) {
 			Shrink(1).
 			MinWidth(0).
 			FillHeight().
-			Background(design.ColorBackground())
+			Background(design.ColorSurfaceCanvas())
 		if showSidebar {
-			design.ApplyShadows(workspace, design.ShadowPlane())
+			if theme.IsMinimalSurface() {
+				workspace.BorderWidth(0, 0, 0, 0.5).BorderColor(design.ColorSurfaceRim())
+			} else {
+				design.ApplyShadows(workspace, design.ShadowPlane())
+			}
 		}
 
 		workspace.Children(func() {

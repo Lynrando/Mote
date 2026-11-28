@@ -5,6 +5,24 @@ import (
 	"sync"
 )
 
+// SurfacePreset selects Mote's visual surface material (sharing one semantic token system).
+type SurfacePreset string
+
+const (
+	// SurfaceGlass is the default macOS Tahoe translucent frosted glass aesthetic.
+	SurfaceGlass SurfacePreset = "glass"
+	// SurfaceMinimal is the warm Things 3 / Linear / Quiet.md minimal surface aesthetic.
+	SurfaceMinimal SurfacePreset = "minimal"
+)
+
+// NormalizeSurface validates and normalizes a surface preset string, defaulting to SurfaceGlass.
+func NormalizeSurface(raw string) SurfacePreset {
+	if strings.EqualFold(strings.TrimSpace(raw), string(SurfaceMinimal)) {
+		return SurfaceMinimal
+	}
+	return SurfaceGlass
+}
+
 var (
 	stateMu               sync.RWMutex
 	darkMode              bool
@@ -13,6 +31,7 @@ var (
 	fullscreen            bool
 	opaqueWindow          bool
 	nativeHeaderSupported bool
+	surfacePreset         = SurfaceGlass
 	uiFontScale           string
 	uiFamily              string
 )
@@ -126,6 +145,32 @@ func SetNativeHeaderSupported(on bool) {
 	nativeHeaderSupported = on
 	stateMu.Unlock()
 }
+
+// Surface returns the active Mote surface material preset (SurfaceGlass or SurfaceMinimal).
+func Surface() SurfacePreset {
+	stateMu.RLock()
+	defer stateMu.RUnlock()
+	if surfacePreset == "" {
+		return SurfaceGlass
+	}
+	return surfacePreset
+}
+
+// SetSurface switches the active surface preset; returns true when it changed.
+func SetSurface(preset SurfacePreset) bool {
+	norm := NormalizeSurface(string(preset))
+	stateMu.Lock()
+	defer stateMu.Unlock()
+	changed := surfacePreset != norm
+	surfacePreset = norm
+	return changed
+}
+
+// IsGlassSurface reports whether Apple Glass is the active surface preset.
+func IsGlassSurface() bool { return Surface() == SurfaceGlass }
+
+// IsMinimalSurface reports whether Crafted Minimal is the active surface preset.
+func IsMinimalSurface() bool { return Surface() == SurfaceMinimal }
 
 // UIFont returns the active UI font size in points ("small" -> 12, default -> 13, "large" -> 15).
 func UIFont() float32 {

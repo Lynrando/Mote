@@ -172,7 +172,7 @@ func (p *Popover) Render(c *ui.Context, fn func(c *ui.Context)) ui.Element {
 	}
 
 	el.Background(ColorPopover()).
-		Radius(g.MenuR).
+		Radius(SurfaceRadiusPopover()).
 		Font(theme.UIFamily()).
 		FontSize(g.Text).
 		FixedLineHeight(TextSMLine).
@@ -271,7 +271,7 @@ func (m *MenuItem) Render(c *ui.Context) ui.Element {
 		AlignItems(ui.Center).
 		Justify(ui.Start).
 		Gap(g.MenuGap).
-		Radius(g.MenuRowR).
+		Radius(InnerRadius(SurfaceRadiusPopover(), g.MenuPad)).
 		Shrink(0).
 		FocusRing(false).
 		Font(theme.UIFamily()).

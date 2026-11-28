@@ -272,7 +272,7 @@ func (b *Button) Render(c *ui.Context) ui.Element {
 
 	var ghostHover, ghostOn ui.Color
 	if b.onWash {
-		ghostHover, ghostOn = ColorBackground(), ColorBackground()
+		ghostHover, ghostOn = ColorWashHover(), ColorWashActive()
 	} else {
 		ghostHover, ghostOn = ghostFills(false)
 	}
