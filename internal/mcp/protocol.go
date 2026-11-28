@@ -428,6 +428,7 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 	base = append(base, e.whiteboardToolDefinitions()...)
 	base = append(base, e.commentToolDefinitions()...)
 	base = append(base, e.blocksAndHistoryToolDefinitions()...)
+	base = append(base, e.demoToolDefinitions()...)
 	return base
 }
 
@@ -696,6 +697,9 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 			return resp
 		}
 		if resp, handled := e.handleCommentToolCall(ctx, req.ID, params.Name, params.Arguments); handled {
+			return resp
+		}
+		if resp, handled := e.handleDemoToolCall(ctx, req.ID, params.Name, params.Arguments); handled {
 			return resp
 		}
 		return errorResp(req.ID, ErrCodeInvalidParams, fmt.Sprintf("unknown tool: %s", params.Name))

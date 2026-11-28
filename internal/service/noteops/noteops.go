@@ -226,6 +226,7 @@ type SearchNotesInput struct {
 }
 
 type CreateNoteInput struct {
+	ID          string          `json:"id,omitempty"`
 	Title       string          `json:"title"`
 	ContentJSON json.RawMessage `json:"content_json,omitempty"`
 	Content     string          `json:"content,omitempty"`
@@ -262,6 +263,7 @@ type UpdateNoteInput struct {
 }
 
 type CreateFolderInput struct {
+	ID        string  `json:"id,omitempty"`
 	Name      string  `json:"name"`
 	ParentID  *string `json:"parent_id,omitempty"`
 	Parent    string  `json:"parent,omitempty"`
@@ -1390,7 +1392,10 @@ func (s *Service) CreateNote(ctx context.Context, in CreateNoteInput) (*NoteDeta
 	}
 
 	nowMs := s.nowMs()
-	noteID := model.NewUUIDv7()
+	noteID := strings.TrimSpace(in.ID)
+	if noteID == "" {
+		noteID = model.NewUUIDv7()
+	}
 
 	resolvedDoc, noteLinks, _, err := ws.resolveAndBuildNoteLinks(noteID, folderID, databaseID, docJSON, nowMs)
 	if err != nil {
@@ -1902,8 +1907,12 @@ func (s *Service) CreateFolder(ctx context.Context, in CreateFolderInput) (*Fold
 				icon = strings.TrimSpace(in.Icon)
 			}
 
+			folderID := model.NewUUIDv7()
+			if idx == len(segments)-1 && strings.TrimSpace(in.ID) != "" {
+				folderID = strings.TrimSpace(in.ID)
+			}
 			f := model.Folder{
-				ID:        model.NewUUIDv7(),
+				ID:        folderID,
 				ParentID:  curParent,
 				Name:      seg,
 				Icon:      icon,

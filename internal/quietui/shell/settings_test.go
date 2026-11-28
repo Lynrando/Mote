@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/quietui/contracts"
+	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
 )
 
@@ -49,7 +50,7 @@ func TestSettingsThreeSpecTabsRenderLightAndDark(t *testing.T) {
 		{
 			key:       settingsSecAppear,
 			label:     "Appearance",
-			mustTexts: []string{"Surface style", "Apple Glass", "Crafted Minimal", "Theme", "Light", "Dark", "System", "Page width", "Standard", "Wide", "Full"},
+			mustTexts: []string{"Surface style", "Apple Glass", "Crafted Minimal", "Theme", "Light", "Dark", "System", "Page width", "Standard", "Wide", "Full", "Demo workspace", "Load demo"},
 		},
 		{
 			key:       settingsSecShortcuts,
@@ -166,4 +167,80 @@ func TestSettingsTrashRestoreAndEmpty(t *testing.T) {
 	if !tt.HasText("Trash is empty") {
 		t.Fatalf("expected empty Trash after restoring last item, texts=%v", tt.Texts())
 	}
+}
+
+func TestSettingsLoadDemoWorkspaceButton(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+
+	fx.app.OpenSettingsSection(settingsSecAppear)
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+
+	if !tt.HasText("Demo workspace") || !tt.HasText("Load demo") {
+		t.Fatalf("expected Demo workspace row in Appearance settings, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Load demo"); err != nil {
+		t.Fatalf("click Load demo failed: %v", err)
+	}
+	tt.Frame()
+
+	if !fx.st.Prefs().DemoSeeded {
+		t.Fatal("expected DemoSeeded=true after clicking Load demo")
+	}
+	snap := fx.st.Snapshot()
+	hasWelcome := false
+	for _, n := range snap.Notes {
+		if n.Title == "Welcome to Mote" {
+			hasWelcome = true
+			break
+		}
+	}
+	if !hasWelcome {
+		t.Fatalf("expected Welcome to Mote in workspace snapshot after Load demo, notes=%+v", snap.Notes)
+	}
+
+	// Smoke-render every showcase surface (Home, Welcome to Mote + Comments Drawer, Embedded Canvas note,
+	// 4-view Product Roadmap Collection, and System Architecture Canvas) with zero panics.
+	fx.app.OpenHome()
+	tt.Frame()
+	if !tt.HasText("Welcome to Mote") || !tt.HasText("System Architecture") {
+		t.Fatalf("expected pinned showcase note and canvas on Home, texts=%v", tt.Texts())
+	}
+
+	fx.app.OpenNote(noteops.DemoNoteWelcomeID)
+	tt.Frame()
+	tt.Frame()
+	for _, want := range []string{"Comments (2)", "Mermaid", "Product Roadmap", "Backlinks (7)", "References (3)"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q rendered in Welcome to Mote, texts=%v", want, tt.Texts())
+		}
+	}
+	fx.app.OpenCommentsDrawer()
+	tt.Frame()
+	if !tt.HasText("Maya") || !tt.HasText("Alex") {
+		t.Fatalf("expected seeded comment authors in Comments drawer, texts=%v", tt.Texts())
+	}
+
+	fx.app.OpenNote(noteops.DemoNoteCanvasDesignID)
+	tt.Frame()
+	tt.Frame()
+
+	fx.app.OpenCollection(noteops.DemoCollectionRoadmapID)
+	tt.Frame()
+	for _, viewTab := range []string{"All Specs", "By Status", "Feature Cards", "Active Sprint"} {
+		if !tt.HasText(viewTab) {
+			t.Fatalf("expected custom view tab %q in Product Roadmap, texts=%v", viewTab, tt.Texts())
+		}
+		if err := tt.Click(viewTab); err != nil {
+			t.Fatalf("click view tab %q failed: %v", viewTab, err)
+		}
+		tt.Frame()
+	}
+
+	fx.app.OpenWhiteboard(noteops.DemoWhiteboardArchID)
+	tt.Frame()
+	tt.Frame()
 }

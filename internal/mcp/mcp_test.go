@@ -80,15 +80,15 @@ func TestMCPStreamableHTTPAllToolsAndResources(t *testing.T) {
 		} `json:"tools"`
 	}
 	_ = json.Unmarshal(rawTools, &toolsPayload)
-	if len(toolsPayload.Tools) != 69 {
-		t.Fatalf("expected 69 MCP tools, got %d", len(toolsPayload.Tools))
+	if len(toolsPayload.Tools) != 70 {
+		t.Fatalf("expected 70 MCP tools, got %d", len(toolsPayload.Tools))
 	}
 	toolNames := make(map[string]bool, len(toolsPayload.Tools))
 	for _, tl := range toolsPayload.Tools {
 		toolNames[tl.Name] = true
 	}
-	if !toolNames["list_templates"] || !toolNames["create_note_from_template"] || !toolNames["get_backlinks"] || !toolNames["list_whiteboards"] || !toolNames["create_whiteboard"] || !toolNames["attach_note_to_whiteboard"] {
-		t.Fatalf("expected template, backlink, and whiteboard tools in tools/list, got %v", toolNames)
+	if !toolNames["list_templates"] || !toolNames["create_note_from_template"] || !toolNames["get_backlinks"] || !toolNames["list_whiteboards"] || !toolNames["create_whiteboard"] || !toolNames["attach_note_to_whiteboard"] || !toolNames["seed_demo_workspace"] {
+		t.Fatalf("expected template, backlink, whiteboard, and demo tools in tools/list, got %v", toolNames)
 	}
 
 	// 3. create_folder -> create_note -> append_note -> get_note -> resources/read
@@ -426,8 +426,8 @@ func TestMCPStdioDirectZeroServerWorkflow(t *testing.T) {
 		} `json:"tools"`
 	}
 	_ = json.Unmarshal(rawTools, &toolList)
-	if len(toolList.Tools) != 69 {
-		t.Fatalf("expected 69 tools in RunStdioDirect, got %d", len(toolList.Tools))
+	if len(toolList.Tools) != 70 {
+		t.Fatalf("expected 70 tools in RunStdioDirect, got %d", len(toolList.Tools))
 	}
 
 	// Extract created note ID and whiteboard ID

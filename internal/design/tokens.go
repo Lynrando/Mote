@@ -922,7 +922,7 @@ func SemanticTagColors(name string) (bg, fg, dot ui.Color) {
 			return Alpha(theme.Hex(0x34d399), 0.18), theme.Hex(0x6ee7b7), theme.Hex(0x34d399)
 		}
 		return Alpha(theme.Hex(0x10b981), 0.12), theme.Hex(0x047857), theme.Hex(0x10b981)
-	case "amber":
+	case "amber", "orange":
 		if dark {
 			return Alpha(theme.Hex(0xfbbf24), 0.18), theme.Hex(0xfcd34d), theme.Hex(0xfbbf24)
 		}
@@ -932,7 +932,7 @@ func SemanticTagColors(name string) (bg, fg, dot ui.Color) {
 			return Alpha(theme.Hex(0xa78bfa), 0.20), theme.Hex(0xc4b5fd), theme.Hex(0xa78bfa)
 		}
 		return Alpha(theme.Hex(0x8b5cf6), 0.13), theme.Hex(0x6d28d9), theme.Hex(0x8b5cf6)
-	case "rose":
+	case "rose", "red":
 		if dark {
 			return Alpha(theme.Hex(0xfb7185), 0.20), theme.Hex(0xfda4af), theme.Hex(0xfb7185)
 		}

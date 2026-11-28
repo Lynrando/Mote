@@ -215,12 +215,13 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("POST /api/v1/whiteboards/{id}/connect", s.handleConnectWhiteboardElements)
 	mux.HandleFunc("POST /api/v1/whiteboards/{id}/clear", s.handleClearWhiteboardElements)
 
-	// Search, tags, export & import
+	// Search, tags, export, import & demo workspace seeder
 	mux.HandleFunc("GET /api/v1/search", s.handleSearch)
 	mux.HandleFunc("GET /api/v1/tags", s.handleListTags)
 	mux.HandleFunc("GET /api/v1/export/zip", s.handleExportZip)
 	mux.HandleFunc("POST /api/v1/import/zip", s.handleImportZip)
 	mux.HandleFunc("POST /api/v1/import/markdown", s.handleImportMarkdown)
+	mux.HandleFunc("POST /api/v1/demo/seed", s.handleSeedDemo)
 
 	// Content-addressed local blobs & external image localization
 	mux.HandleFunc("POST /api/v1/blobs", s.handleBlobUpload)

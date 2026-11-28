@@ -160,6 +160,7 @@ Notes CLI (works with or without the desktop app running!):
     mote comment <ls|show|add|reply|edit|resolve|reopen|rm> ... [--json]
     mote export --out <backup.zip> [--include-trash] [--json]
     mote import <path-to-md-or-dir-or-zip> [--folder <path|id>] [--json]
+    mote demo|seed [--reset] [--json]
 
 MCP Stdio Server (works with or without the desktop app running!):
   mote mcp [--direct] [--data <dir>] [--server <url>] [--token <token>]`)
@@ -305,6 +306,16 @@ func runDesktop(args []string) error {
 		ExternalSSEURL: externalSSEURL,
 		Logger:         logger,
 	})
+	if !appState.Prefs().DemoSeeded {
+		if _, err := stack.noteOps.SeedDemoWorkspace(srvCtx, noteops.SeedDemoInput{}); err != nil {
+			logger.Warn("failed to seed demo workspace on launch", "error", err)
+		} else {
+			_ = appState.UpdatePrefs(func(p *state.UIPrefs) {
+				p.DemoSeeded = true
+				p.OnboardingCompleted = true
+			})
+		}
+	}
 	nativeApp := shell.NewApp(appState)
 
 	// 4. Launch pure native MyGo GPU desktop shell (must run on main goroutine).
