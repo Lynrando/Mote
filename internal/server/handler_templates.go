@@ -5,11 +5,23 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
 	"github.com/Lynrando/Mote/internal/service/noteops"
 )
+
+func templateRefFromRequest(r *http.Request) string {
+	if qRef := strings.TrimSpace(r.URL.Query().Get("ref")); qRef != "" {
+		return qRef
+	}
+	raw := r.PathValue("id")
+	if decoded, err := url.PathUnescape(raw); err == nil {
+		return decoded
+	}
+	return raw
+}
 
 func (s *Server) handleListTemplates(w http.ResponseWriter, r *http.Request) {
 	if s.noteOps == nil {
@@ -55,7 +67,7 @@ func (s *Server) handleGetTemplate(w http.ResponseWriter, r *http.Request) {
 		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
 		return
 	}
-	tpl, err := s.noteOps.GetTemplate(r.Context(), r.PathValue("id"))
+	tpl, err := s.noteOps.GetTemplateDetail(r.Context(), templateRefFromRequest(r))
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return
@@ -78,12 +90,12 @@ func (s *Server) handleUpdateTemplate(w http.ResponseWriter, r *http.Request) {
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	tpl, err := s.noteOps.UpdateTemplate(r.Context(), r.PathValue("id"), req)
+	tpl, err := s.noteOps.UpdateTemplate(r.Context(), templateRefFromRequest(r), req)
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, tpl)
+	writeJSON(w, http.StatusOK, noteops.BuildTemplateDetail(*tpl))
 }
 
 func (s *Server) handleDeleteTemplate(w http.ResponseWriter, r *http.Request) {
@@ -92,7 +104,7 @@ func (s *Server) handleDeleteTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	permanent, _ := strconv.ParseBool(strings.TrimSpace(r.URL.Query().Get("permanent")))
-	tpl, err := s.noteOps.DeleteTemplate(r.Context(), r.PathValue("id"), permanent)
+	tpl, err := s.noteOps.DeleteTemplate(r.Context(), templateRefFromRequest(r), permanent)
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return
@@ -117,7 +129,7 @@ func (s *Server) handleInstantiateTemplate(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
-	note, err := s.noteOps.InstantiateTemplate(r.Context(), r.PathValue("id"), req)
+	note, err := s.noteOps.InstantiateTemplate(r.Context(), templateRefFromRequest(r), req)
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return

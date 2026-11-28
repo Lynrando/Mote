@@ -240,7 +240,7 @@ func (s *Server) handleListNoteRevisions(w http.ResponseWriter, r *http.Request)
 		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
 		return
 	}
-	revs, err := s.noteOps.ListNoteRevisions(r.Context(), r.PathValue("id"))
+	revs, err := s.noteOps.ListNoteRevisions(r.Context(), noteRefFromRequest(r))
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return
@@ -253,7 +253,11 @@ func (s *Server) handleGetNoteRevision(w http.ResponseWriter, r *http.Request) {
 		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
 		return
 	}
-	rev, err := s.noteOps.GetNoteRevision(r.Context(), r.PathValue("id"), r.PathValue("revId"))
+	revID := r.PathValue("revId")
+	if decoded, err := url.PathUnescape(revID); err == nil {
+		revID = decoded
+	}
+	rev, err := s.noteOps.GetNoteRevision(r.Context(), noteRefFromRequest(r), revID)
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return
@@ -266,7 +270,11 @@ func (s *Server) handleRestoreNoteRevision(w http.ResponseWriter, r *http.Reques
 		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
 		return
 	}
-	note, err := s.noteOps.RestoreNoteRevision(r.Context(), r.PathValue("id"), r.PathValue("revId"))
+	revID := r.PathValue("revId")
+	if decoded, err := url.PathUnescape(revID); err == nil {
+		revID = decoded
+	}
+	note, err := s.noteOps.RestoreNoteRevision(r.Context(), noteRefFromRequest(r), revID)
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return
@@ -374,7 +382,16 @@ func (s *Server) handleRestoreFolder(w http.ResponseWriter, r *http.Request) {
 		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
 		return
 	}
-	folder, err := s.noteOps.RestoreFolder(r.Context(), r.PathValue("id"))
+	ref := strings.TrimSpace(r.URL.Query().Get("ref"))
+	if ref == "" {
+		rawID := r.PathValue("id")
+		if decoded, err := url.PathUnescape(rawID); err == nil {
+			ref = decoded
+		} else {
+			ref = rawID
+		}
+	}
+	folder, err := s.noteOps.RestoreFolder(r.Context(), ref)
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return

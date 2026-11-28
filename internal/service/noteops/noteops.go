@@ -273,6 +273,8 @@ type UpdateFolderInput struct {
 	Name        *string `json:"name,omitempty"`
 	Icon        *string `json:"icon,omitempty"`
 	ParentID    *string `json:"parent_id,omitempty"`
+	Parent      *string `json:"parent,omitempty"`
+	MoveToRoot  bool    `json:"root,omitempty"`
 	SetParent   bool    `json:"set_parent,omitempty"`
 	HasParentID bool    `json:"-"`
 	SortOrder   *string `json:"sort_order,omitempty"`
@@ -1956,7 +1958,26 @@ func (s *Service) UpdateFolder(ctx context.Context, idOrRef string, in UpdateFol
 		updated.SortOrder = strings.TrimSpace(*in.SortOrder)
 	}
 
-	if in.SetParent || in.HasParentID {
+	if in.MoveToRoot {
+		updated.ParentID = nil
+	} else if in.Parent != nil {
+		if strings.TrimSpace(*in.Parent) == "" {
+			updated.ParentID = nil
+		} else {
+			targetParent, err := ws.resolveFolderRef(*in.Parent, false)
+			if err != nil {
+				return nil, err
+			}
+			if targetParent.ID == updated.ID {
+				return nil, &BadRequestError{Code: "folder_cycle", Message: ErrFolderCycle.Error()}
+			}
+			if wouldCreateFolderCycle(ws.folderByID, updated.ID, targetParent.ID) {
+				return nil, &BadRequestError{Code: "folder_cycle", Message: ErrFolderCycle.Error()}
+			}
+			pid := targetParent.ID
+			updated.ParentID = &pid
+		}
+	} else if in.SetParent || in.HasParentID {
 		if in.ParentID == nil || strings.TrimSpace(*in.ParentID) == "" {
 			updated.ParentID = nil
 		} else {
@@ -2074,7 +2095,7 @@ func (s *Service) RestoreFolder(ctx context.Context, idOrRef string) (*FolderInf
 	if err != nil {
 		return nil, err
 	}
-	existing, err := ws.resolveFolderRef(idOrRef, true)
+	existing, err := ws.resolveFolderRefForRestore(idOrRef)
 	if err != nil {
 		return nil, err
 	}
