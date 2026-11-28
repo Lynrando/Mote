@@ -94,6 +94,8 @@ type BlockEditor struct {
 	toolbarDropdown toolbarDropdownKind
 	linkInputBlock  string
 	linkInputText   string
+	linkInputFocus  bool
+	linkSelectedIdx int
 
 	// Formula editing popovers
 	mathEditBlockID       string
@@ -232,6 +234,10 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.lastDropSide = dropNone
 	e.colDrag = columnDragState{}
 	e.toolbarDropdown = tbDropNone
+	e.linkInputBlock = ""
+	e.linkInputText = ""
+	e.linkInputFocus = false
+	e.linkSelectedIdx = 0
 	e.lightboxImageSHA = ""
 	e.previewWhiteboardID = ""
 	e.previewWhiteboardTitle = ""
@@ -380,7 +386,11 @@ func (e *BlockEditor) CanRedo() bool {
 
 // Undo restores the previous immutable document snapshot.
 func (e *BlockEditor) Undo() {
-	entry, ok := e.history.Undo(e.doc, e.focusedBlockID, 0, 0)
+	curA, curZ := 0, 0
+	if st, exists := e.richStates[e.focusedBlockID]; exists && st != nil && st.doc != nil {
+		curA, curZ = st.doc.Selection()
+	}
+	entry, ok := e.history.Undo(e.doc, e.focusedBlockID, curA, curZ)
 	if !ok {
 		return
 	}
@@ -390,6 +400,11 @@ func (e *BlockEditor) Undo() {
 	if entry.FocusBlockID != "" {
 		e.focusedBlockID = entry.FocusBlockID
 		e.requestFocusBlockID = entry.FocusBlockID
+		if loc, found := e.doc.FindBlock(entry.FocusBlockID); found && isInlineBearingBlock(loc.Block.Type) {
+			st := e.getOrSyncRichState(loc.Block)
+			n := st.doc.Text().Len()
+			st.doc.SetSelection(clampInt(entry.SelAnchor, 0, n), clampInt(entry.SelCaret, 0, n))
+		}
 	}
 	if e.find.open {
 		e.recomputeFindMatches()
@@ -402,7 +417,11 @@ func (e *BlockEditor) Undo() {
 
 // Redo re-applies the latest undone document snapshot.
 func (e *BlockEditor) Redo() {
-	entry, ok := e.history.Redo(e.doc, e.focusedBlockID, 0, 0)
+	curA, curZ := 0, 0
+	if st, exists := e.richStates[e.focusedBlockID]; exists && st != nil && st.doc != nil {
+		curA, curZ = st.doc.Selection()
+	}
+	entry, ok := e.history.Redo(e.doc, e.focusedBlockID, curA, curZ)
 	if !ok {
 		return
 	}
@@ -412,6 +431,11 @@ func (e *BlockEditor) Redo() {
 	if entry.FocusBlockID != "" {
 		e.focusedBlockID = entry.FocusBlockID
 		e.requestFocusBlockID = entry.FocusBlockID
+		if loc, found := e.doc.FindBlock(entry.FocusBlockID); found && isInlineBearingBlock(loc.Block.Type) {
+			st := e.getOrSyncRichState(loc.Block)
+			n := st.doc.Text().Len()
+			st.doc.SetSelection(clampInt(entry.SelAnchor, 0, n), clampInt(entry.SelCaret, 0, n))
+		}
 	}
 	if e.find.open {
 		e.recomputeFindMatches()
@@ -512,7 +536,10 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	}
 
 	// 3. Root container with Finder file drop + keyboard shortcuts + pointer-move handle reveal
-	root := ui.Box(c).Grow(1).Shrink(1).MinHeight(0).Background(design.ColorBackground())
+	root := ui.Box(c).Grow(1).Shrink(1).MinHeight(0)
+	if !props.SidePeek && !theme.IsGlassSurface() {
+		root.Background(design.ColorBackground())
+	}
 	root.HandleInput(func(ev ui.InputEvent) bool {
 		if ev.Kind == ui.InputPointerMove && e.typingHideHandles {
 			e.typingHideHandles = false

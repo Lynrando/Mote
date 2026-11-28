@@ -1335,6 +1335,18 @@ func (d *DocumentAST) ConvertBlock(blockID, targetKind string) (newFocusID strin
 	if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") && loc.Parent != nil {
 		return d.ConvertBlock(loc.Parent.ID, targetKind)
 	}
+	// Converting a listItem / taskItem (or the primary paragraph inside it) cleanly converts
+	// that single item and splits surrounding list items so ProseMirror list invariants hold.
+	if blk.Type == "listItem" || blk.Type == "taskItem" ||
+		(loc.Parent != nil && (loc.Parent.Type == "listItem" || loc.Parent.Type == "taskItem") && loc.Index == 0) {
+		item := blk
+		if item.Type != "listItem" && item.Type != "taskItem" {
+			item = loc.Parent
+		}
+		if focusID, did := d.convertSingleListItem(item, targetKind); did {
+			return focusID, true
+		}
+	}
 	if blk.Type == "toggleBlock" || blk.Type == "toggleHeading" {
 		switch targetKind {
 		case "toggleBlock":
@@ -1356,6 +1368,36 @@ func (d *DocumentAST) ConvertBlock(blockID, targetKind string) (newFocusID strin
 				return sum.ID, true
 			}
 			return blk.ID, true
+		case "paragraph", "h1", "h2", "h3", "h4", "h5", "h6":
+			ensureToggleChildren(blk)
+			sum, body := blk.ToggleParts()
+			headID := blk.ID
+			var headInlines []InlineNode
+			if sum != nil {
+				headID = sum.ID
+				headInlines = cloneInlineSlice(sum.Inlines)
+			}
+			var headBlk *BlockNode
+			if targetKind == "paragraph" {
+				headBlk = &BlockNode{ID: headID, Type: "paragraph", Inlines: headInlines}
+			} else {
+				lvl := int(targetKind[1] - '0')
+				headBlk = &BlockNode{ID: headID, Type: "heading", Attrs: map[string]any{"level": lvl}, Inlines: headInlines}
+			}
+			reps := []*BlockNode{headBlk}
+			if body != nil {
+				for i, ch := range body.Children {
+					if ch == nil {
+						continue
+					}
+					if len(body.Children) == 1 && i == 0 && ch.IsEmptyParagraph() {
+						continue
+					}
+					reps = append(reps, ch)
+				}
+			}
+			*loc.List = slices.Replace(*loc.List, loc.Index, loc.Index+1, reps...)
+			return headBlk.ID, true
 		}
 	}
 	lines := extractRichLines(blk)
@@ -1539,6 +1581,96 @@ func (d *DocumentAST) ConvertBlock(blockID, targetKind string) (newFocusID strin
 	}
 	*loc.List = slices.Replace(*loc.List, loc.Index, loc.Index+1, replacements...)
 	return newFocusID, true
+}
+
+func (d *DocumentAST) convertSingleListItem(item *BlockNode, targetKind string) (string, bool) {
+	if item == nil {
+		return "", false
+	}
+	itemLoc, okItem := d.FindBlock(item.ID)
+	if !okItem || itemLoc.List == nil || itemLoc.Parent == nil {
+		return "", false
+	}
+	listNode := itemLoc.Parent
+	listLoc, okList := d.FindBlock(listNode.ID)
+	if !okList || listLoc.List == nil {
+		return "", false
+	}
+	var primary *BlockNode
+	var extraChildren []*BlockNode
+	for i, ch := range item.Children {
+		if i == 0 && ch != nil && isInlineBearingBlock(ch.Type) {
+			primary = ch
+		} else if ch != nil {
+			extraChildren = append(extraChildren, ch)
+		}
+	}
+	if primary == nil {
+		primary = NewParagraphBlock("")
+	}
+	if targetKind == listNode.Type {
+		return primary.ID, true
+	}
+
+	seed := &BlockNode{
+		ID:      primary.ID,
+		Type:    "paragraph",
+		Inlines: cloneInlineSlice(primary.Inlines),
+	}
+	tmpDoc := &DocumentAST{Blocks: []*BlockNode{seed}}
+	focusID, ok := tmpDoc.ConvertBlock(seed.ID, targetKind)
+	if !ok || len(tmpDoc.Blocks) == 0 {
+		return "", false
+	}
+
+	converted := tmpDoc.Blocks
+	if len(extraChildren) > 0 {
+		first := converted[0]
+		switch first.Type {
+		case "bulletList", "orderedList", "taskList":
+			if len(first.Children) > 0 {
+				first.Children[0].Children = append(first.Children[0].Children, extraChildren...)
+				extraChildren = nil
+			}
+		case "toggleBlock", "toggleHeading":
+			if _, body := first.ToggleParts(); body != nil {
+				body.Children = append(body.Children, extraChildren...)
+				extraChildren = nil
+			}
+		case "blockquote", "callout":
+			first.Children = append(first.Children, extraChildren...)
+			extraChildren = nil
+		}
+	}
+
+	items := *itemLoc.List
+	idx := itemLoc.Index
+	var reps []*BlockNode
+	if idx > 0 {
+		beforeList := &BlockNode{
+			ID:       nextBlockID(),
+			Type:     listNode.Type,
+			Attrs:    cloneAttrMap(listNode.Attrs),
+			Children: slices.Clone(items[:idx]),
+		}
+		reps = append(reps, beforeList)
+	}
+	reps = append(reps, converted...)
+	if len(extraChildren) > 0 {
+		reps = append(reps, extraChildren...)
+	}
+	if idx+1 < len(items) {
+		afterAttrs := cloneAttrMap(listNode.Attrs)
+		afterList := &BlockNode{
+			ID:       nextBlockID(),
+			Type:     listNode.Type,
+			Attrs:    afterAttrs,
+			Children: slices.Clone(items[idx+1:]),
+		}
+		reps = append(reps, afterList)
+	}
+	*listLoc.List = slices.Replace(*listLoc.List, listLoc.Index, listLoc.Index+1, reps...)
+	return focusID, true
 }
 
 // --- Immutable 200-step Undo/Redo History Stack ---
