@@ -487,8 +487,8 @@ func TestSidebarToggleUnifiedWhiteboardAndDarkMode(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	if !tt.HasText("主页") || !tt.HasText("我的文档") || !tt.HasText("设置") {
-		t.Fatalf("expected Quiet.md sidebar rows (主页, 我的文档, 设置), texts=%v", tt.Texts())
+	if !tt.HasText("主页") || !tt.HasText("工作区") || !tt.HasText("设置") {
+		t.Fatalf("expected Unified Workspace sidebar rows (主页, 工作区, 设置), texts=%v", tt.Texts())
 	}
 	if !tt.HasText("系统架构白板") || !tt.HasText("GPU 渲染引擎说明") {
 		t.Fatalf("expected unified folder tree with both whiteboard and note, texts=%v", tt.Texts())

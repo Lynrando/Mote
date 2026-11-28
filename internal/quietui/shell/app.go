@@ -36,6 +36,7 @@ const (
 	rowMenuFolder
 	rowMenuNote
 	rowMenuWhiteboard
+	rowMenuCollection
 )
 
 type confirmDialogState struct {
@@ -80,8 +81,9 @@ type App struct {
 	onboardingDismissed bool
 
 	// Pluggable file-save and file-import handlers (for tests & native dialogs)
-	saveFileFn        func(defaultName string, data []byte, filterName string, exts []string) (string, error)
-	openImportFilesFn func() ([]ImportFile, error)
+	saveFileFn             func(defaultName string, data []byte, filterName string, exts []string) (string, error)
+	openImportFilesFn      func() ([]ImportFile, error)
+	onOpenCreateCollection func(folderID *string)
 
 	// --- Active Note Editor State & P0 Autosave/SSE Guard ---
 	noteEditor         contracts.BlockEditorHandle
@@ -128,7 +130,8 @@ type App struct {
 	sidebarResizeStartW  float32
 	folderOpen           map[string]bool
 	selectedFolderID     string
-	sbTreeFilter         string // "" | "note" | "whiteboard" | "favorites"
+	sbTreeFilter         string // "" | "note" | "whiteboard" | "collection" | "favorites"
+	sbSortMode           string // independent from prefs.HomeSortMode
 	sbSortMenuOpen       bool
 	sbSortMenuRect       ui.Rect
 	sbAddMenuOpen        bool
@@ -394,6 +397,16 @@ func (a *App) OpenCollection(dbID string) {
 		return
 	}
 	a.NavigateTo(state.NavTarget{Kind: state.NavDatabase, ID: id})
+}
+
+// OpenCreateCollectionDialog opens the New Collection modal (wired to full Collection UI in #14).
+func (a *App) OpenCreateCollectionDialog(folderID *string) {
+	a.closeAllMenus()
+	if a.onOpenCreateCollection != nil {
+		a.onOpenCreateCollection(folderID)
+		return
+	}
+	a.ToastInfo("新建集合", "请升级至多 Collection 视图以管理集合")
 }
 
 // OpenSettings navigates to the full-page Settings view (RouteSettings).
