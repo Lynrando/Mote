@@ -200,6 +200,7 @@ type WorkspaceSnapshotResponse struct {
 	Tags                []TagInfo                  `json:"tags"`
 	Templates           []model.Template           `json:"templates"`
 	BacklinkCounts      map[string]int             `json:"backlink_counts"`
+	CommentCounts       map[string]int             `json:"comment_counts"`
 	Whiteboards         []model.WhiteboardSummary  `json:"whiteboards"`
 }
 
@@ -977,6 +978,14 @@ func (s *Service) GetWorkspace(ctx context.Context) (*WorkspaceSnapshotResponse,
 		backlinkCounts = map[string]int{}
 	}
 
+	commentCounts, err := s.store.ListAllOpenCommentCounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if commentCounts == nil {
+		commentCounts = map[string]int{}
+	}
+
 	whiteboards, err := s.store.ListWhiteboardSummaries(ctx, false, true)
 	if err != nil {
 		return nil, err
@@ -1003,6 +1012,7 @@ func (s *Service) GetWorkspace(ctx context.Context) (*WorkspaceSnapshotResponse,
 		Tags:                ws.buildTags(),
 		Templates:           templates,
 		BacklinkCounts:      backlinkCounts,
+		CommentCounts:       commentCounts,
 		Whiteboards:         whiteboards,
 	}, nil
 }

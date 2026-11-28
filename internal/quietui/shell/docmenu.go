@@ -65,7 +65,18 @@ func (a *App) renderDocMenu(
 					}).
 					Render(c)
 
-				// 2. Version history
+				// 2. Comments
+				design.NewMenuItem("dm-comments").
+					Icon("message-square").
+					Label("Comments").
+					OnClick(func() {
+						a.docMenuOpen = false
+						a.docMenuSubWidth = false
+						a.OpenCommentsDrawer()
+					}).
+					Render(c)
+
+				// 3. Version history
 				design.NewMenuItem("dm-history").
 					Icon("restore").
 					Label("Version history").

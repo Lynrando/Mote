@@ -344,6 +344,8 @@ func (a *App) renderDocTopBar(
 				}).
 				Render(c).
 				Label("Find in page")
+
+			renderTopBarCommentsBtn(c, a, snap, target.ID, btnR)
 		} else {
 			design.GhostButton("tb-doc-search").
 				Size(design.ButtonXs).

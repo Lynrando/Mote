@@ -257,6 +257,12 @@ type BlockEditorDeps struct {
 	OnOpenCollection         func(dbID string)
 	RenderEmbeddedCollection func(c *ui.Context, blockID, dbID string)
 	OnBlockDeleted           func(label string, undo func())
+	OnCreateComment          func(noteID string, in noteops.CreateCommentInput) (*model.CommentThread, error)
+	OnReplyComment           func(threadID, body string) (*model.CommentThread, error)
+	OnEditCommentMessage     func(messageID, body string) (*model.CommentThread, error)
+	OnResolveComment         func(threadID string, resolved bool) (*model.CommentThread, error)
+	OnDeleteComment          func(id string) error
+	OnActiveCommentChange    func(threadID string)
 	Invalidate               func()
 }
 
@@ -275,8 +281,11 @@ type BlockEditorProps struct {
 	Typography       TypographyPreset
 	PaperWidth       int
 	PageWidth        string // "standard" | "wide" | "full" (optional; falls back to PaperWidth)
-	Templates        []TemplateSummary
-	Renderer         MathMermaidRenderer
+	Templates             []TemplateSummary
+	CommentThreads        []model.CommentThread
+	OpenCommentThreads    map[string]bool
+	ActiveCommentThreadID string
+	Renderer              MathMermaidRenderer
 	Header           func(c *ui.Context)
 	Footer           func(c *ui.Context)
 	OnChange         func(change EditorChange)
@@ -299,6 +308,7 @@ type BlockEditorHandle interface {
 	CanUndo() bool
 	CanRedo() bool
 	ScrollToHeading(heading string)
+	ScrollToCommentThread(threadID, blockID string, openPopover bool)
 }
 
 // BlockEditorFactory constructs a new BlockEditorHandle wired to deps.

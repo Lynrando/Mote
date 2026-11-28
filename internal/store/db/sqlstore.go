@@ -494,6 +494,9 @@ func (t *sqlTx) DeleteNoteRow(ctx context.Context, id string) error {
 	if _, err := t.tx.ExecContext(ctx, `DELETE FROM note_revisions WHERE note_id = ?`, id); err != nil {
 		return err
 	}
+	if err := t.DeleteCommentThreadsByNote(ctx, id); err != nil {
+		return err
+	}
 	_, err := t.tx.ExecContext(ctx, `DELETE FROM notes WHERE id = ?`, id)
 	return err
 }

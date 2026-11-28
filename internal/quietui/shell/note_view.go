@@ -95,10 +95,15 @@ func (a *App) loadNoteDetailIntoEditor(detail *noteops.NoteDetail) {
 	a.noteBacklinksID = detail.ID
 	a.mu.Unlock()
 
+	a.reloadNoteComments(detail.ID)
+
 	if a.noteEditor != nil {
 		a.noteEditor.SetDocument(detail.ID, rawJSON)
 	}
 	if prevLoadedID != detail.ID {
+		a.activeCommentThreadID = ""
+		a.pageCommentComposerOpen = false
+		a.pageReplyOpenID = ""
 		cs := a.colState()
 		cs.rightDetailsOpen = false
 		cs.showHiddenRecordProps = false
@@ -378,72 +383,78 @@ func (a *App) renderNoteView(
 		}
 	}
 
+	noteComments := a.commentsForNote(note.ID)
+
 	renderNoteHeader := func(c *ui.Context) {
 		// Quiet.md 34pt Bold frameless title header (pt=40, ZERO metadata bar underneath!),
 		// mounted inside BlockEditor's unified scroll flow so Title + Inline Props + Body + Backlinks scroll together.
-		ui.Column(c).Key("note-title-outer").
+		hdrOuter := ui.Column(c).Key("note-title-outer").
 			FillWidth().
 			AlignItems(ui.Center).
 			Padding(40, 0, 8, 0).
-			Shrink(0).
-			Children(func() {
-				hdrCol := ui.Column(c).Key("note-title-col").FillWidth()
-				if previewingHistory {
-					if !fullWidth {
-						hdrCol.MaxWidth(colMaxW)
-					}
-				} else {
-					hdrCol.Padding(0, editor.EditorTopHandleGutterWidth)
-					if !fullWidth {
-						hdrCol.MaxWidth(colMaxW + 2*editor.EditorTopHandleGutterWidth)
-					}
+			Shrink(0)
+		hdrHovered := hdrOuter.Hovered()
+		hdrOuter.Children(func() {
+			hdrCol := ui.Column(c).Key("note-title-col").FillWidth()
+			if previewingHistory {
+				if !fullWidth {
+					hdrCol.MaxWidth(colMaxW)
 				}
-				hdrCol.Children(func() {
-					if previewingHistory {
-						previewTitle := noteDisplayTitle(a.historyDetail.Title, a.historyDetail.Excerpt)
-						ui.Text(c, previewTitle).
-							Font(theme.UIFamily()).
-							FontSize(theme.TitleMetrics.Size).
-							FixedLineHeight(theme.TitleMetrics.LineHeight).
-							FontWeight(700).
-							TextColor(design.ColorForeground())
-						return
-					}
-
-					prevTitle := a.noteTitle
-					titleInp := ui.TextInputBase(c.Key("note-title-input-"+note.ID), &a.noteTitle).
-						Label("Document title").
-						FillWidth().
+			} else {
+				hdrCol.Padding(0, editor.EditorTopHandleGutterWidth)
+				if !fullWidth {
+					hdrCol.MaxWidth(colMaxW + 2*editor.EditorTopHandleGutterWidth)
+				}
+			}
+			hdrCol.Children(func() {
+				if previewingHistory {
+					previewTitle := noteDisplayTitle(a.historyDetail.Title, a.historyDetail.Excerpt)
+					ui.Text(c, previewTitle).
 						Font(theme.UIFamily()).
 						FontSize(theme.TitleMetrics.Size).
 						FixedLineHeight(theme.TitleMetrics.LineHeight).
 						FontWeight(700).
-						TextColor(design.ColorForeground()).
-						Placeholder("Untitled").
-						PlaceholderColor(theme.BlockPlaceholder()).
-						CaretColor(theme.Caret()).
-						SelectionColor(theme.Selection()).
-						FocusRing(false)
+						TextColor(design.ColorForeground())
+					return
+				}
 
-					if a.noteFocusRequest {
-						titleInp.Focus()
-						a.noteFocusRequest = false
+				prevTitle := a.noteTitle
+				titleInp := ui.TextInputBase(c.Key("note-title-input-"+note.ID), &a.noteTitle).
+					Label("Document title").
+					FillWidth().
+					Font(theme.UIFamily()).
+					FontSize(theme.TitleMetrics.Size).
+					FixedLineHeight(theme.TitleMetrics.LineHeight).
+					FontWeight(700).
+					TextColor(design.ColorForeground()).
+					Placeholder("Untitled").
+					PlaceholderColor(theme.BlockPlaceholder()).
+					CaretColor(theme.Caret()).
+					SelectionColor(theme.Selection()).
+					FocusRing(false)
+
+				if a.noteFocusRequest {
+					titleInp.Focus()
+					a.noteFocusRequest = false
+				}
+				if a.noteTitle != prevTitle {
+					var curJSON json.RawMessage
+					if a.noteEditor != nil {
+						curJSON = a.noteEditor.GetDocumentJSON()
+					} else {
+						curJSON = note.ContentJSON
 					}
-					if a.noteTitle != prevTitle {
-						var curJSON json.RawMessage
-						if a.noteEditor != nil {
-							curJSON = a.noteEditor.GetDocumentJSON()
-						} else {
-							curJSON = note.ContentJSON
-						}
-						a.scheduleNoteSave(note.ID, a.noteTitle, curJSON)
-					}
-					// Pressing Enter or Down arrow in the frameless title jumps straight to offset 0 of block 0.
-					if (titleInp.Submitted() || titleInp.Shortcut(0, ui.KeyDown)) && a.noteEditor != nil {
-						focusEditorStart(a.noteEditor)
-					}
-				})
+					a.scheduleNoteSave(note.ID, a.noteTitle, curJSON)
+				}
+				// Pressing Enter or Down arrow in the frameless title jumps straight to offset 0 of block 0.
+				if (titleInp.Submitted() || titleInp.Shortcut(0, ui.KeyDown)) && a.noteEditor != nil {
+					focusEditorStart(a.noteEditor)
+				}
+
+				// Notion-style quiet "Add comment" control + compact page discussion rows below Title.
+				a.renderPageCommentsSection(c, note.ID, noteComments, hdrHovered)
 			})
+		})
 
 		// Only render inline properties above content when layout == "top_inline"!
 		// In default "right_details" layout, the page body is a pure distraction-free note.
@@ -512,22 +523,24 @@ func (a *App) renderNoteView(
 					}
 
 					a.noteEditor.Render(c, contracts.BlockEditorProps{
-						NoteID:          note.ID,
-						InitialJSON:     note.ContentJSON,
-						ExternalJSON:    note.ContentJSON,
-						ExternalVersion: a.noteExtVer,
-						Compact:         false,
-						ReadOnly:        false,
-						ShowTOC:         false,
-						Placeholder:     "Press '/' for commands, or start writing…",
-						ScrollToHeading: a.noteScrollHeading,
-						Typography:      prefs.Typography,
-						PageWidth:       pageWidth,
-						PaperWidth:      int(colMaxW),
-						Templates:       tplSummaries,
-						Renderer:        a.renderer,
-						Header:          renderNoteHeader,
-						Footer:          footerFn,
+						NoteID:                note.ID,
+						InitialJSON:           note.ContentJSON,
+						ExternalJSON:          note.ContentJSON,
+						ExternalVersion:       a.noteExtVer,
+						Compact:               false,
+						ReadOnly:              false,
+						ShowTOC:               false,
+						Placeholder:           "Press '/' for commands, or start writing…",
+						ScrollToHeading:       a.noteScrollHeading,
+						Typography:            prefs.Typography,
+						PageWidth:             pageWidth,
+						PaperWidth:            int(colMaxW),
+						Templates:             tplSummaries,
+						CommentThreads:        noteComments,
+						ActiveCommentThreadID: a.activeCommentThreadID,
+						Renderer:              a.renderer,
+						Header:                renderNoteHeader,
+						Footer:                footerFn,
 						OnUpAtDocStart: func() {
 							a.noteFocusRequest = true
 							a.st.Invalidate()

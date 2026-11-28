@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/design"
+	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/quietui/contracts"
 	"github.com/Lynrando/Mote/internal/quietui/renderers"
 	"github.com/Lynrando/Mote/internal/theme"
@@ -93,13 +94,16 @@ type BlockEditor struct {
 	colDrag columnDragState
 
 	// Inline menus & selection toolbar popovers
-	slashMenu       slashMenuState
-	linkMenu        noteLinkMenuState
-	toolbarDropdown toolbarDropdownKind
-	linkInputBlock  string
-	linkInputText   string
-	linkInputFocus  bool
-	linkSelectedIdx int
+	slashMenu        slashMenuState
+	linkMenu         noteLinkMenuState
+	toolbarDropdown  toolbarDropdownKind
+	linkInputBlock   string
+	linkInputText    string
+	linkInputFocus   bool
+	linkSelectedIdx  int
+	commentPop       commentPopoverState
+	commentSpanRects map[string]ui.Rect
+	localComments    []model.CommentThread
 
 	// Formula editing popovers
 	mathEditBlockID       string
@@ -162,6 +166,7 @@ func New(deps contracts.BlockEditorDeps) *BlockEditor {
 		richStates:       make(map[string]*blockRichState),
 		codeStates:       make(map[string]*codeBlockState),
 		selectedBlockIDs: make(map[string]bool),
+		commentSpanRects: make(map[string]ui.Rect),
 		clock:            time.Now,
 	}
 }
@@ -246,6 +251,9 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.linkInputText = ""
 	e.linkInputFocus = false
 	e.linkSelectedIdx = 0
+	e.commentPop = commentPopoverState{}
+	clear(e.commentSpanRects)
+	e.localComments = nil
 	e.lightboxImageSHA = ""
 	e.previewWhiteboardID = ""
 	e.previewWhiteboardTitle = ""
@@ -570,6 +578,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	e.renderingColList = nil
 	e.renderingColIdx = -1
 	e.hoverNoteMatchedThisFrame = false
+	clear(e.commentSpanRects)
 	if e.scroll.Y != e.lastHoverScrollY || e.scroll.Scrolling() {
 		e.lastHoverScrollY = e.scroll.Y
 		e.clearNoteLinkHover()
@@ -616,6 +625,9 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 		}
 		if root.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ) {
 			e.Redo()
+		}
+		if root.Shortcut(ui.Cmd|ui.Shift, ui.KeyM) {
+			e.OpenSelectionOrBlockComment(props)
 		}
 		if len(e.selectedBlockIDs) > 0 {
 			if root.Shortcut(0, ui.KeyBackspace) || root.Shortcut(0, ui.KeyDelete) {
@@ -771,6 +783,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	e.renderSlashMenuOverlay(c, props)
 	e.renderNoteLinkMenuOverlay(c, props)
 	e.renderSelectionToolbarOverlay(c, props)
+	e.renderCommentPopoverOverlay(c, props)
 	e.renderInlineMathPopoverOverlay(c, props)
 	if !e.hoverNoteMatchedThisFrame {
 		e.clearNoteLinkHover()
@@ -977,6 +990,10 @@ func (e *BlockEditor) dismissOverlays() bool {
 	}
 	if e.toolbarDropdown != tbDropNone {
 		e.toolbarDropdown = tbDropNone
+		dismissed = true
+	}
+	if e.commentPop.mode != commentPopNone {
+		e.closeCommentPopover()
 		dismissed = true
 	}
 	if e.find.open {
