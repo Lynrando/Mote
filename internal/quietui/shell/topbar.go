@@ -420,7 +420,7 @@ func (a *App) renderNoteBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot, 
 
 func (a *App) renderWhiteboardBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot, wbID string) {
 	ui.Row(c).Key("tb-wb-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
-		a.renderCrumbBtn(c, "tb-wb-root", "我的文档", func() { a.OpenHome() })
+		a.renderCrumbBtn(c, "tb-wb-root", "工作区", func() { a.OpenHome() })
 
 		var fid string
 		if sum, ok := a.st.FindWhiteboard(wbID); ok && sum.FolderID != nil {

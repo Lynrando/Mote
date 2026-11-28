@@ -1377,6 +1377,8 @@ func (a *App) renderHomeListView(
 				switch item.Kind {
 				case homeItemFolder:
 					row.Drag(state.DragFolderPayload{FolderID: item.Folder.Info.ID, Name: item.Folder.Info.Name})
+				case homeItemCollection:
+					// Collections open directly into RouteCollection.
 				default:
 					if item.Doc.Kind == state.DocKindWhiteboard {
 						row.Drag(state.DragWhiteboardPayload{
@@ -1412,7 +1414,11 @@ func (a *App) renderHomeListView(
 
 					iconName := "folder"
 					iconCol := theme.IconColor()
-					if item.Kind == homeItemDoc {
+					switch item.Kind {
+					case homeItemCollection:
+						iconName = "database"
+						iconCol = design.ColorBrandAccent()
+					case homeItemDoc:
 						iconName = docKindIconName(item.Doc.Kind)
 						iconCol = theme.IconMuted()
 					}
@@ -1427,15 +1433,26 @@ func (a *App) renderHomeListView(
 						FontWeight(500).
 						TextColor(design.ColorForeground())
 
-					if item.Kind == homeItemFolder {
+					switch item.Kind {
+					case homeItemFolder:
 						ui.Text(c, fmt.Sprintf("%d 项", state.FolderItemCount(snap, item.Folder.Info.ID))).
 							SingleLine().
 							Shrink(0).
 							Font(theme.UIFamily()).
 							FontSize(design.TextXS).
 							TextColor(design.ColorMutedForeground())
-					} else if item.Doc.Pinned {
-						design.Icon(c, "pin", 13, theme.Pinned())
+					case homeItemCollection:
+						recCount := len(collectionRowsForDB(snap, item.Collection.ID))
+						ui.Text(c, fmt.Sprintf("%d 条记录", recCount)).
+							SingleLine().
+							Shrink(0).
+							Font(theme.UIFamily()).
+							FontSize(design.TextXS).
+							TextColor(design.ColorMutedForeground())
+					case homeItemDoc:
+						if item.Doc.Pinned {
+							design.Icon(c, "pin", 13, theme.Pinned())
+						}
 					}
 				})
 
@@ -1468,9 +1485,13 @@ func (a *App) renderHomeListView(
 							Tooltip("更多操作").
 							OnClick(func() {
 								actionClicked = true
-								if item.Kind == homeItemFolder {
+								switch item.Kind {
+								case homeItemFolder:
 									a.openHomeFolderMenu(item.Folder.Info, moreBtn.Bounds())
-								} else {
+								case homeItemCollection:
+									hasFolder := item.Collection.FolderID != nil && strings.TrimSpace(*item.Collection.FolderID) != ""
+									a.openSidebarRowMenu(rowMenuCollection, item.Collection.ID, item.Title, false, hasFolder, moreBtn.Bounds())
+								default:
 									a.openHomeDocMenu(item.Doc, moreBtn.Bounds())
 								}
 							}).
@@ -1482,9 +1503,13 @@ func (a *App) renderHomeListView(
 
 			if !batchMode && row.RightClicked() {
 				actionClicked = true
-				if item.Kind == homeItemFolder {
+				switch item.Kind {
+				case homeItemFolder:
 					a.openHomeFolderMenu(item.Folder.Info, row.Bounds())
-				} else {
+				case homeItemCollection:
+					hasFolder := item.Collection.FolderID != nil && strings.TrimSpace(*item.Collection.FolderID) != ""
+					a.openSidebarRowMenu(rowMenuCollection, item.Collection.ID, item.Title, false, hasFolder, row.Bounds())
+				default:
 					a.openHomeDocMenu(item.Doc, row.Bounds())
 				}
 			}
@@ -1492,12 +1517,19 @@ func (a *App) renderHomeListView(
 			if !actionClicked && row.Clicked() {
 				if batchMode {
 					hs.toggleSelected(rowKey)
-				} else if item.Kind == homeItemFolder {
-					a.OpenFolder(item.Folder.Info.ID)
-				} else if item.Doc.Kind == state.DocKindWhiteboard {
-					a.OpenWhiteboard(item.Doc.ID)
 				} else {
-					a.OpenNote(item.Doc.ID)
+					switch item.Kind {
+					case homeItemFolder:
+						a.OpenFolder(item.Folder.Info.ID)
+					case homeItemCollection:
+						a.OpenCollection(item.Collection.ID)
+					default:
+						if item.Doc.Kind == state.DocKindWhiteboard {
+							a.OpenWhiteboard(item.Doc.ID)
+						} else {
+							a.OpenNote(item.Doc.ID)
+						}
+					}
 				}
 			}
 		}
@@ -1741,6 +1773,13 @@ func (a *App) batchMoveHomeItemsToFolder(items []homeGalleryItem, targetFolderID
 				ParentID:    targetFolderID,
 				SetParent:   true,
 				HasParentID: true,
+			}); err == nil {
+				moved++
+			}
+		case homeItemCollection:
+			if _, err := ops.UpdateDatabaseByID(context.Background(), it.Collection.ID, noteops.UpdateDatabaseInput{
+				FolderID:    targetFolderID,
+				HasFolderID: true,
 			}); err == nil {
 				moved++
 			}
