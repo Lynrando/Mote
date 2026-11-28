@@ -14,6 +14,21 @@ import (
 
 const sbRightRailW float32 = 24
 
+// applySidebarRowStyle styles active and hovered sidebar navigation rows distinctly
+// per surface preset: floating luminous white pill in Apple Glass Light, frosted
+// highlight in Glass Dark, and understated warm wash in Crafted Minimal.
+func applySidebarRowStyle(el ui.Element, active, hovered bool) {
+	if active {
+		el.Background(design.ColorSidebarActivePill())
+		if theme.IsGlassSurface() && !theme.Dark() {
+			el.Border(0.5, design.ColorCardBorder())
+			design.ApplyShadows(el, design.ShadowXs())
+		}
+	} else if hovered {
+		el.Background(design.ColorWashHover())
+	}
+}
+
 func (a *App) renderSidebar(
 	c *ui.Context,
 	snap state.WorkspaceSnapshot,
@@ -97,11 +112,7 @@ func (a *App) renderSidebarFooterRow(c *ui.Context) {
 		Cursor(ui.CursorPointer).
 		OnClick(func() { a.OpenSettings() })
 
-	if active {
-		btn.Background(theme.SidebarSelected())
-	} else if btn.Hovered() {
-		btn.Background(theme.SidebarHover())
-	}
+	applySidebarRowStyle(btn, active, btn.Hovered())
 
 	fg := theme.SidebarText()
 	if active {
@@ -232,11 +243,7 @@ func (a *App) renderSidebarHomeRow(c *ui.Context, active bool) {
 			Cursor(ui.CursorPointer).
 			OnClick(func() { a.OpenHome() })
 
-		if active {
-			row.Background(theme.SidebarSelected())
-		} else if row.Hovered() {
-			row.Background(theme.SidebarHover())
-		}
+		applySidebarRowStyle(row, active, row.Hovered())
 
 		fg := theme.SidebarText()
 		weight := 400
@@ -295,11 +302,15 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs) {
 				AlignItems(ui.Center).
 				Justify(ui.SpaceBetween)
 
-			// Hover-revealed section actions aligned strictly on the 24pt right rail.
-			showActions := hdr.Hovered() || a.sbSortMenuOpen || a.sbAddMenuOpen || filterActive
-			actOpacity := float32(0)
-			if showActions {
-				actOpacity = 1
+			// Keep "+" subtly visible at rest for instant discoverability; reveal filter/sort on hover.
+			showSort := hdr.Hovered() || a.sbSortMenuOpen || filterActive
+			sortOpacity := float32(0)
+			if showSort {
+				sortOpacity = 1
+			}
+			addOpacity := float32(0.68)
+			if hdr.Hovered() || a.sbAddMenuOpen {
+				addOpacity = 1
 			}
 
 			hdr.Children(func() {
@@ -313,47 +324,50 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs) {
 				ui.Row(c).Key("sb-docs-actions").
 					Gap(2).
 					AlignItems(ui.Center).
-					Opacity(actOpacity).
 					Children(func() {
-						var sortBtn ui.Element
-						sortBtn = design.GhostButton("sb-sort-btn").
-							Size(design.ButtonXs).
-							Width(sbRightRailW).
-							Height(sbRightRailW).
-							OnWash().
-							Icon("list-filter").
-							Selected(a.sbSortMenuOpen || filterActive).
-							Tooltip("筛选与排序").
-							OnClick(func() {
-								wasOpen := a.sbSortMenuOpen
-								a.closeAllMenus()
-								if !wasOpen {
-									a.sbSortMenuRect = sortBtn.Bounds()
-									a.sbSortMenuOpen = true
-								}
-							}).
-							Render(c).
-							Label("排序与筛选")
+						ui.Box(c).Opacity(sortOpacity).Children(func() {
+							var sortBtn ui.Element
+							sortBtn = design.GhostButton("sb-sort-btn").
+								Size(design.ButtonXs).
+								Width(sbRightRailW).
+								Height(sbRightRailW).
+								OnWash().
+								Icon("list-filter").
+								Selected(a.sbSortMenuOpen || filterActive).
+								Tooltip("筛选与排序").
+								OnClick(func() {
+									wasOpen := a.sbSortMenuOpen
+									a.closeAllMenus()
+									if !wasOpen {
+										a.sbSortMenuRect = sortBtn.Bounds()
+										a.sbSortMenuOpen = true
+									}
+								}).
+								Render(c).
+								Label("排序与筛选")
+						})
 
-						var addBtn ui.Element
-						addBtn = design.GhostButton("sb-add-btn").
-							Size(design.ButtonXs).
-							Width(sbRightRailW).
-							Height(sbRightRailW).
-							OnWash().
-							Icon("plus").
-							Selected(a.sbAddMenuOpen).
-							Tooltip("新建笔记、白板、集合或文件夹").
-							OnClick(func() {
-								wasOpen := a.sbAddMenuOpen
-								a.closeAllMenus()
-								if !wasOpen {
-									a.sbAddMenuRect = addBtn.Bounds()
-									a.sbAddMenuOpen = true
-								}
-							}).
-							Render(c).
-							Label("新建")
+						ui.Box(c).Opacity(addOpacity).Children(func() {
+							var addBtn ui.Element
+							addBtn = design.GhostButton("sb-add-btn").
+								Size(design.ButtonXs).
+								Width(sbRightRailW).
+								Height(sbRightRailW).
+								OnWash().
+								Icon("plus").
+								Selected(a.sbAddMenuOpen).
+								Tooltip("新建笔记、白板、集合或文件夹").
+								OnClick(func() {
+									wasOpen := a.sbAddMenuOpen
+									a.closeAllMenus()
+									if !wasOpen {
+										a.sbAddMenuRect = addBtn.Bounds()
+										a.sbAddMenuOpen = true
+									}
+								}).
+								Render(c).
+								Label("新建")
+						})
 					})
 			})
 		})
@@ -548,11 +562,7 @@ func (a *App) renderSidebarTree(
 
 					hovered := row.Hovered()
 					menuOpen := a.rowMenuKind == rowMenuFolder && a.rowMenuID == f.ID
-					if isActive {
-						row.Background(theme.SidebarSelected())
-					} else if hovered || menuOpen {
-						row.Background(theme.SidebarHover())
-					}
+					applySidebarRowStyle(row, isActive, hovered || menuOpen)
 
 					var childAction bool
 					row.Children(func() {
@@ -720,11 +730,7 @@ func (a *App) renderSidebarCollectionRow(
 
 	hovered := row.Hovered()
 	menuOpen := a.rowMenuKind == rowMenuCollection && a.rowMenuID == db.ID
-	if active {
-		row.Background(theme.SidebarSelected())
-	} else if hovered || menuOpen {
-		row.Background(theme.SidebarHover())
-	}
+	applySidebarRowStyle(row, active, hovered || menuOpen)
 
 	var childAction bool
 	row.Children(func() {
@@ -830,11 +836,7 @@ func (a *App) renderSidebarDocRow(
 
 	hovered := row.Hovered()
 	menuOpen := a.rowMenuKind == targetKind && a.rowMenuID == doc.ID
-	if active {
-		row.Background(theme.SidebarSelected())
-	} else if hovered || menuOpen {
-		row.Background(theme.SidebarHover())
-	}
+	applySidebarRowStyle(row, active, hovered || menuOpen)
 
 	var childAction bool
 	row.Children(func() {

@@ -288,11 +288,15 @@ func (s *Segment) render(c *ui.Context, equalWidth bool) ui.Element {
 			padX = g.ButtonPx
 		}
 	}
+	segR := InnerRadius(g.SegR, g.SegPad)
+	if theme.IsGlassSurface() {
+		segR = RadiusPill
+	}
 	el.Height(segH).
 		Padding(0, padX).
 		Center().
 		Gap(6).
-		Radius(InnerRadius(g.SegR, g.SegPad)).
+		Radius(segR).
 		FocusRing(false).
 		Font(theme.UIFamily()).
 		FontSize(g.Text).
@@ -321,13 +325,17 @@ func (s *Segment) render(c *ui.Context, equalWidth bool) ui.Element {
 
 	if s.selected {
 		if dark {
-			el.Background(Alpha(ColorInput(), 0.3)).Border(1, ColorInput())
+			if theme.IsGlassSurface() {
+				el.Background(Alpha(theme.Hex(N0), 0.16)).Border(0.5, Alpha(theme.Hex(N0), 0.14))
+			} else {
+				el.Background(Alpha(ColorInput(), 0.3)).Border(1, ColorInput())
+			}
 		} else {
-			el.Background(ColorBackground()).Border(1, ui.Transparent)
-			ApplyShadows(el, ShadowSm())
+			el.Background(theme.Hex(N0)).Border(0.5, ColorSurfaceRim())
+			ApplyShadows(el, ShadowXs())
 		}
 	} else {
-		el.Border(1, ui.Transparent)
+		el.Border(0.5, ui.Transparent)
 	}
 
 	if !s.disabled && s.onClick != nil {
@@ -390,12 +398,19 @@ func (sg *Segmented) Render(c *ui.Context) ui.Element {
 	if sg.id != "" {
 		el.Key(sg.id)
 	}
+	trackR := g.SegR
+	if theme.IsGlassSurface() {
+		trackR = RadiusPill
+	}
 	el.Height(g.SegH).
 		Padding(g.SegPad).
-		Radius(g.SegR).
+		Radius(trackR).
 		Background(segmentedTrackBg()).
 		AlignItems(ui.Center).
 		Shrink(0)
+	if theme.IsGlassSurface() {
+		el.Border(0.5, ColorSurfaceRim())
+	}
 	equalWidth := sg.width > 0 || sg.fillWidth
 	if sg.width > 0 {
 		el.Width(sg.width)

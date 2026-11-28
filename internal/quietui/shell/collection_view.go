@@ -549,7 +549,7 @@ func (a *App) renderCreateCollectionDialog(c *ui.Context, snap state.WorkspaceSn
 							Label("取消").
 							OnClick(closeDlg).
 							Render(c)
-						design.PrimaryButton("cc-submit").
+						design.AccentButton("cc-submit").
 							Size(design.ButtonSm).
 							Label("创建集合").
 							OnClick(submit).
@@ -843,34 +843,79 @@ func (a *App) renderCollectionHeaderAndToolbar(
 						views = []model.View{activeView}
 					}
 					canRemove := len(views) > 1
+					tabR := design.SurfaceRadiusControl()
+					if theme.IsGlassSurface() {
+						tabR = design.RadiusPill
+					}
 					for _, v := range views {
 						vw := v
 						active := vw.ID == activeView.ID
 						icon := viewTypeIcon(vw.ViewType)
-						tabWrap := ui.Row(c).Key("col-vtab-wrap-" + vw.ID).AlignItems(ui.Center).Gap(1).Radius(design.SurfaceRadiusControl())
+						tabWrap := ui.Row(c).Key("col-vtab-wrap-"+vw.ID).
+							Height(28).
+							Padding(0, 6, 0, 10).
+							AlignItems(ui.Center).
+							Gap(4).
+							Radius(tabR)
 						tabHovered := tabWrap.Hovered()
+						if active {
+							if theme.IsGlassSurface() && !theme.Dark() {
+								tabWrap.Background(design.ColorCard()).Border(0.5, design.ColorCardBorder())
+								design.ApplyShadows(tabWrap, design.ShadowXs())
+							} else {
+								tabWrap.Background(design.ColorWashActive())
+							}
+						} else if tabHovered {
+							tabWrap.Background(design.ColorWashHover())
+						}
 						tabWrap.Children(func() {
-							design.GhostButton("col-vtab-" + vw.ID).
-								Size(design.ButtonXs).
-								Icon(icon).
+							fg := design.ColorMutedForeground()
+							weight := 400
+							if active {
+								fg = design.ColorForeground()
+								weight = 600
+							} else if tabHovered {
+								fg = design.ColorForeground()
+							}
+							tBtn := ui.ButtonBase(c.Key("col-vtab-" + vw.ID)).
 								Label(vw.Name).
-								Selected(active).
+								FillHeight().
+								Row().Gap(5).AlignItems(ui.Center).
+								FocusRing(false).
+								Cursor(ui.CursorPointer).
 								OnClick(func() {
 									cs.activeViewID = vw.ID
 									a.st.Invalidate()
-								}).
-								Render(c)
+								})
+							tBtn.Children(func() {
+								design.Icon(c, icon, 13, fg)
+								ui.Text(c, vw.Name).
+									SingleLine().
+									Font(theme.UIFamily()).
+									FontSize(design.TextXS).
+									FontWeight(weight).
+									TextColor(fg)
+							})
 							if canRemove && (tabHovered || active) {
-								design.GhostButton("col-rm-view-" + vw.ID).
-									Size(design.ButtonXs).
-									Width(18).Height(18).PaddingX(0).
-									Icon("x").
+								rmBtn := ui.ButtonBase(c.Key("col-rm-view-" + vw.ID)).
+									Label("移除视图-" + vw.Name).
 									Tooltip("移除视图").
+									Size(16, 16).
+									Radius(design.RadiusPill).
+									Center().
+									FocusRing(false).
+									Cursor(ui.CursorPointer).
 									OnClick(func() {
 										a.deleteCollectionView(vw.ID)
-									}).
-									Render(c).
-									Label("移除视图-" + vw.Name)
+									})
+								if rmBtn.Hovered() {
+									rmBtn.Background(design.ColorWashActive())
+								}
+								rmBtn.Children(func() {
+									design.Icon(c, "x", 10, design.ColorMutedForeground())
+								})
+							} else {
+								ui.Box(c).Width(4)
 							}
 						})
 					}
@@ -932,7 +977,7 @@ func (a *App) renderCollectionHeaderAndToolbar(
 						Render(c).
 						Label("属性设置")
 
-					design.PrimaryButton("col-new-record-btn").
+					design.AccentButton("col-new-record-btn").
 						Size(design.ButtonSm).
 						Icon("plus").
 						Label("新建").
@@ -1008,7 +1053,7 @@ func (a *App) renderCollectionEmptyState(c *ui.Context, db model.Database, props
 		design.Icon(c, "database", 28, design.ColorMutedForeground())
 		ui.Text(c, "此集合还没有记录").Font(theme.UIFamily()).FontSize(design.TextSM).FontWeight(600).TextColor(design.ColorForeground())
 		design.MutedLabel(c, "点击上方或下方按钮添加第一条记录，随时按需扩展属性字段。")
-		design.PrimaryButton("col-empty-new").
+		design.AccentButton("col-empty-new").
 			Size(design.ButtonSm).
 			Icon("plus").
 			Label("新建第一条记录").
@@ -1040,255 +1085,267 @@ func (a *App) renderCollectionTable(
 		}
 	}
 
-	tableBox := ui.Column(c).Key("col-table-"+db.ID).
+	// Compute minimum natural table width so horizontal scroll prevents column clipping when Side-Peek opens.
+	minTableW := float32(36 + 220 + len(visibleProps)*136 + 36)
+	if sysProps.Edited {
+		minTableW += 104
+	}
+	if sysProps.Created {
+		minTableW += 104
+	}
+
+	tableOuter := ui.Box(c).Key("col-table-wrap-"+db.ID).
 		FillWidth().
 		Radius(design.SurfaceRadiusCard()).
-		Border(1, design.ColorBorder()).
+		Border(1, design.ColorCardBorder()).
 		Background(design.ColorCard()).
 		Clip()
+	design.ApplyShadows(tableOuter, design.ShadowCardRest())
 
-	tableBox.Children(func() {
-		// Header Row
-		ui.Row(c).Key("col-table-hdr").
-			FillWidth().
-			Height(36).
-			Background(design.ColorSurfaceSubtle()).
-			BorderWidth(0, 0, 1, 0).
-			BorderColor(design.ColorBorder()).
-			AlignItems(ui.Center).
-			Children(func() {
-				// Select All Checkbox
-				ui.Row(c).Width(36).FillHeight().Center().Shrink(0).Children(func() {
-					design.Checkbox(c, allSelected,
-						design.WithCheckboxID("col-select-all"),
-						design.WithCheckboxOnClick(func() {
-							if allSelected {
-								clear(cs.selectedRows)
-							} else {
-								for _, r := range rows {
-									cs.selectedRows[r.ID] = true
-								}
-							}
-							a.st.Invalidate()
-						}),
-					)
-				})
-
-				// Title Column Header (Locked System Property)
-				ui.Row(c).MinWidth(220).Grow(2).Shrink(1).Basis(0).FillHeight().Padding(0, 10).Gap(6).AlignItems(ui.Center).
-					BorderWidth(0, 1, 0, 0).BorderColor(design.ColorBorder()).
-					Children(func() {
-						design.Icon(c, "file-text", 13, design.ColorMutedForeground())
-						ui.Text(c, "标题").Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(600).TextColor(design.ColorMutedForeground()).SingleLine()
-					})
-
-				// Custom Property Column Headers (click to open Edit Property panel!)
-				for _, p := range visibleProps {
-					prop := p
-					hdr := ui.ButtonBase(c.Key("col-hdr-"+prop.ID)).
-						Label("编辑属性-" + prop.Name).
-						MinWidth(120).Grow(1).Shrink(1).Basis(0).FillHeight().
-						Padding(0, 10).
-						Row().Gap(6).Justify(ui.Start).AlignItems(ui.Center).
-						BorderWidth(0, 1, 0, 0).BorderColor(design.ColorBorder()).
-						FocusRing(false).
-						Cursor(ui.CursorPointer).
-						OnClick(func() {
-							a.openEditPropertyDialog(db.ID, prop)
-						})
-					if hdr.Hovered() {
-						hdr.Background(design.ColorWashHover())
-					}
-					hdr.Children(func() {
-						design.Icon(c, propTypeIcon(prop.Type), 13, design.ColorMutedForeground())
-						ui.Text(c, prop.Name).Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(600).TextColor(design.ColorMutedForeground()).SingleLine().Shrink(1)
-					})
-				}
-
-				if sysProps.Edited {
-					ui.Row(c).Width(104).FillHeight().Padding(0, 10).Gap(5).AlignItems(ui.Center).Shrink(0).
-						BorderWidth(0, 1, 0, 0).BorderColor(design.ColorBorder()).
-						Children(func() {
-							design.Icon(c, "clock", 12, design.ColorMutedForeground())
-							ui.Text(c, "最近编辑").Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(500).TextColor(design.ColorMutedForeground()).SingleLine()
-						})
-				}
-				if sysProps.Created {
-					ui.Row(c).Width(104).FillHeight().Padding(0, 10).Gap(5).AlignItems(ui.Center).Shrink(0).
-						BorderWidth(0, 1, 0, 0).BorderColor(design.ColorBorder()).
-						Children(func() {
-							design.Icon(c, "calendar", 12, design.ColorMutedForeground())
-							ui.Text(c, "创建时间").Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(500).TextColor(design.ColorMutedForeground()).SingleLine()
-						})
-				}
-
-				// Rightmost "+" Column Header -> Visual New Property Panel
-				ui.Row(c).Width(36).FillHeight().Center().Shrink(0).Children(func() {
-					design.GhostButton("col-hdr-add-prop").
-						Size(design.ButtonXs).
-						Icon("plus").
-						Tooltip("新建属性").
-						OnClick(func() {
-							a.openNewPropertyDialog(db.ID)
-						}).
-						Render(c).
-						Label("新建属性")
-				})
-			})
-
-		// Data Rows
-		if len(rows) == 0 {
-			ui.Column(c).FillWidth().Padding(24, 16).Center().Gap(8).Children(func() {
-				design.MutedLabel(c, "当前筛选条件下没有匹配的记录。")
-				if cs.filterPropID != "" {
-					design.OutlineButton("col-table-clear-flt").
-						Size(design.ButtonXs).
-						Label("清除筛选").
-						OnClick(func() {
-							cs.filterPropID = ""
-							cs.filterValue = ""
-							a.st.Invalidate()
-						}).
-						Render(c)
-				}
-			})
-			return
-		}
-
-		for idx, r := range rows {
-			row := r
-			isSel := cs.selectedRows[row.ID]
-			isPeek := cs.peekNoteID == row.ID
-			tr := ui.Row(c).Key("col-row-"+row.ID).
+	tableOuter.Children(func() {
+		hsc := ui.ScrollHorizontal(c).Key("col-table-hscroll-" + db.ID).FillWidth()
+		hsc.Children(func() {
+			tableBox := ui.Column(c).Key("col-table-" + db.ID).
 				FillWidth().
-				Height(40).
-				AlignItems(ui.Center)
-			if idx < len(rows)-1 {
-				tr.BorderWidth(0, 0, 1, 0).BorderColor(design.ColorBorder())
-			}
-			hovered := tr.Hovered()
-			if isSel {
-				tr.Background(design.ColorWashActive())
-			} else if isPeek {
-				tr.Background(design.Alpha(design.ColorBrandAccent(), 0.06))
-			} else if hovered {
-				tr.Background(design.ColorWashHover())
-			}
+				MinWidth(minTableW)
 
-			tr.Children(func() {
-				// 1. Row Selection Checkbox (ONLY selects row for Batch Bar, never modifies business fields!)
-				ui.Row(c).Width(36).FillHeight().Center().Shrink(0).Children(func() {
-					design.Checkbox(c, isSel,
-						design.WithCheckboxID("col-sel-"+row.ID),
-						design.WithCheckboxOnClick(func() {
-							if cs.selectedRows[row.ID] {
-								delete(cs.selectedRows, row.ID)
-							} else {
-								cs.selectedRows[row.ID] = true
-							}
-							a.st.Invalidate()
-						}),
-					)
-				})
-
-				// 2. Title Cell (inline rename on click + right-side hover Open Side-Peek button)
-				titleCell := ui.Row(c).Key("col-title-cell-"+row.ID).
-					MinWidth(220).Grow(2).Shrink(1).Basis(0).FillHeight().
-					Padding(0, 8, 0, 10).Gap(6).
+			tableBox.Children(func() {
+				// Header Row (clean Notion/Linear horizontal hairline, zero vertical Excel borders)
+				ui.Row(c).Key("col-table-hdr").
+					FillWidth().
+					Height(36).
+					Background(design.ColorSurfaceSubtle()).
+					BorderWidth(0, 0, 1, 0).
+					BorderColor(design.ColorBorder()).
 					AlignItems(ui.Center).
-					BorderWidth(0, 1, 0, 0).BorderColor(design.ColorBorder())
-				titleCell.Children(func() {
-					if cs.editingRowID == row.ID && cs.editingPropID == "__title__" {
-						inp := ui.TextInputBase(c.Key("col-title-inp-"+row.ID), &cs.editingText).
-							Grow(1).MinWidth(0).
-							Font(theme.UIFamily()).FontSize(design.TextSM).FontWeight(500).
-							TextColor(design.ColorForeground()).
-							CaretColor(theme.Caret()).SelectionColor(theme.Selection()).
-							FocusRing(false)
-						if cs.editingFocus {
-							inp.Focus()
-							cs.editingFocus = false
-						}
-						if inp.Submitted() || inp.FocusLeft() {
-							nextTitle := strings.TrimSpace(cs.editingText)
-							cs.editingRowID = ""
-							cs.editingPropID = ""
-							if nextTitle != "" && nextTitle != row.Title {
-								a.RenameNote(row.ID, nextTitle)
-							}
-						} else if inp.Shortcut(0, ui.KeyEscape) {
-							cs.editingRowID = ""
-							cs.editingPropID = ""
-						}
-					} else {
-						disp := noteDisplayTitle(row.Title, row.Excerpt)
-						tBtn := ui.ButtonBase(c.Key("col-title-btn-"+row.ID)).
-							Label(disp).
-							Grow(1).Shrink(1).MinWidth(0).FillHeight().
-							Row().Justify(ui.Start).AlignItems(ui.Center).
-							FocusRing(false).
-							Cursor(ui.CursorText).
-							OnClick(func() {
-								cs.editingRowID = row.ID
-								cs.editingPropID = "__title__"
-								cs.editingText = row.Title
-								cs.editingFocus = true
-								a.st.Invalidate()
-							})
-						tBtn.Children(func() {
-							ui.Text(c, disp).
-								Font(theme.UIFamily()).
-								FontSize(design.TextSM).
-								FontWeight(500).
-								TextColor(design.ColorForeground()).
-								SingleLine().
-								Shrink(1)
+					Children(func() {
+						// Select All Checkbox
+						ui.Row(c).Width(36).FillHeight().Center().Shrink(0).Children(func() {
+							design.Checkbox(c, allSelected,
+								design.WithCheckboxID("col-select-all"),
+								design.WithCheckboxOnClick(func() {
+									if allSelected {
+										clear(cs.selectedRows)
+									} else {
+										for _, r := range rows {
+											cs.selectedRows[r.ID] = true
+										}
+									}
+									a.st.Invalidate()
+								}),
+							)
 						})
 
-						// Open Side-Peek button (visible on row hover or when active)
-						if hovered || isPeek {
-							design.OutlineButton("col-open-peek-"+row.ID).
-								Size(design.ButtonXs).
-								Icon("panel-left-open").
-								Tooltip("侧边打开记录").
+						// Title Column Header (Locked System Property)
+						ui.Row(c).MinWidth(220).Grow(2).Shrink(1).Basis(0).FillHeight().Padding(0, 10).Gap(6).AlignItems(ui.Center).
+							Children(func() {
+								design.Icon(c, "file-text", 13, design.ColorMutedForeground())
+								ui.Text(c, "标题").Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(600).TextColor(design.ColorMutedForeground()).SingleLine()
+							})
+
+						// Custom Property Column Headers (click to open Edit Property panel!)
+						for _, p := range visibleProps {
+							prop := p
+							hdr := ui.ButtonBase(c.Key("col-hdr-"+prop.ID)).
+								Label("编辑属性-" + prop.Name).
+								MinWidth(136).Grow(1).Shrink(1).Basis(0).FillHeight().
+								Padding(0, 10).
+								Row().Gap(6).Justify(ui.Start).AlignItems(ui.Center).
+								FocusRing(false).
+								Cursor(ui.CursorPointer).
 								OnClick(func() {
-									a.openCollectionSidePeek(row.ID, false)
+									a.openEditPropertyDialog(db.ID, prop)
+								})
+							if hdr.Hovered() {
+								hdr.Background(design.ColorWashHover())
+							}
+							hdr.Children(func() {
+								design.Icon(c, propTypeIcon(prop.Type), 13, design.ColorMutedForeground())
+								ui.Text(c, prop.Name).Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(600).TextColor(design.ColorMutedForeground()).SingleLine().Shrink(1)
+							})
+						}
+
+						if sysProps.Edited {
+							ui.Row(c).Width(104).FillHeight().Padding(0, 10).Gap(5).AlignItems(ui.Center).Shrink(0).
+								Children(func() {
+									design.Icon(c, "clock", 12, design.ColorMutedForeground())
+									ui.Text(c, "最近编辑").Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(500).TextColor(design.ColorMutedForeground()).SingleLine()
+								})
+						}
+						if sysProps.Created {
+							ui.Row(c).Width(104).FillHeight().Padding(0, 10).Gap(5).AlignItems(ui.Center).Shrink(0).
+								Children(func() {
+									design.Icon(c, "calendar", 12, design.ColorMutedForeground())
+									ui.Text(c, "创建时间").Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(500).TextColor(design.ColorMutedForeground()).SingleLine()
+								})
+						}
+
+						// Rightmost "+" Column Header -> Visual New Property Panel
+						ui.Row(c).Width(36).FillHeight().Center().Shrink(0).Children(func() {
+							design.GhostButton("col-hdr-add-prop").
+								Size(design.ButtonXs).
+								Icon("plus").
+								Tooltip("新建属性").
+								OnClick(func() {
+									a.openNewPropertyDialog(db.ID)
 								}).
 								Render(c).
-								Label("打开-" + disp)
+								Label("新建属性")
+						})
+					})
+
+				// Data Rows
+				if len(rows) == 0 {
+					ui.Column(c).FillWidth().Padding(24, 16).Center().Gap(8).Children(func() {
+						design.MutedLabel(c, "当前筛选条件下没有匹配的记录。")
+						if cs.filterPropID != "" {
+							design.OutlineButton("col-table-clear-flt").
+								Size(design.ButtonXs).
+								Label("清除筛选").
+								OnClick(func() {
+									cs.filterPropID = ""
+									cs.filterValue = ""
+									a.st.Invalidate()
+								}).
+								Render(c)
 						}
+					})
+					return
+				}
+
+				for idx, r := range rows {
+					row := r
+					isSel := cs.selectedRows[row.ID]
+					isPeek := cs.peekNoteID == row.ID
+					tr := ui.Row(c).Key("col-row-"+row.ID).
+						FillWidth().
+						Height(42).
+						AlignItems(ui.Center)
+					if idx < len(rows)-1 {
+						tr.BorderWidth(0, 0, 0.75, 0).BorderColor(design.ColorBorder())
 					}
-				})
+					hovered := tr.Hovered()
+					if isSel {
+						tr.Background(design.ColorWashActive())
+					} else if isPeek {
+						tr.Background(design.Alpha(design.ColorBrandAccent(), 0.06))
+					} else if hovered {
+						tr.Background(design.ColorWashHover())
+					}
 
-				// 3. Custom Property Cells (all 6 types editable inline!)
-				rowVals := valMap[row.ID]
-				for _, p := range visibleProps {
-					a.renderCollectionTableCell(c, db, row, p, rowVals[p.ID])
-				}
-
-				// 4. Optional System Columns (Edited / Created)
-				if sysProps.Edited {
-					ui.Row(c).Width(104).FillHeight().Padding(0, 10).AlignItems(ui.Center).Shrink(0).
-						BorderWidth(0, 1, 0, 0).BorderColor(design.ColorBorder()).
-						Children(func() {
-							ui.Text(c, formatRelativeTime(row.UpdatedAt)).
-								Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground()).SingleLine()
+					tr.Children(func() {
+						// 1. Row Selection Checkbox (ONLY selects row for Batch Bar, never modifies business fields!)
+						ui.Row(c).Width(36).FillHeight().Center().Shrink(0).Children(func() {
+							design.Checkbox(c, isSel,
+								design.WithCheckboxID("col-sel-"+row.ID),
+								design.WithCheckboxOnClick(func() {
+									if cs.selectedRows[row.ID] {
+										delete(cs.selectedRows, row.ID)
+									} else {
+										cs.selectedRows[row.ID] = true
+									}
+									a.st.Invalidate()
+								}),
+							)
 						})
-				}
-				if sysProps.Created {
-					ui.Row(c).Width(104).FillHeight().Padding(0, 10).AlignItems(ui.Center).Shrink(0).
-						BorderWidth(0, 1, 0, 0).BorderColor(design.ColorBorder()).
-						Children(func() {
-							ui.Text(c, formatRelativeTime(row.CreatedAt)).
-								Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground()).SingleLine()
-						})
-				}
 
-				// Right spacer matching "+" header width
-				ui.Box(c).Width(36).FillHeight().Shrink(0)
+						// 2. Title Cell (inline rename on click + right-side hover Open Side-Peek button)
+						titleCell := ui.Row(c).Key("col-title-cell-"+row.ID).
+							MinWidth(220).Grow(2).Shrink(1).Basis(0).FillHeight().
+							Padding(0, 8, 0, 10).Gap(6).
+							AlignItems(ui.Center)
+						titleCell.Children(func() {
+							if cs.editingRowID == row.ID && cs.editingPropID == "__title__" {
+								inp := ui.TextInputBase(c.Key("col-title-inp-"+row.ID), &cs.editingText).
+									Grow(1).MinWidth(0).
+									Font(theme.UIFamily()).FontSize(design.TextSM).FontWeight(500).
+									TextColor(design.ColorForeground()).
+									CaretColor(theme.Caret()).SelectionColor(theme.Selection()).
+									FocusRing(false)
+								if cs.editingFocus {
+									inp.Focus()
+									cs.editingFocus = false
+								}
+								if inp.Submitted() || inp.FocusLeft() {
+									nextTitle := strings.TrimSpace(cs.editingText)
+									cs.editingRowID = ""
+									cs.editingPropID = ""
+									if nextTitle != "" && nextTitle != row.Title {
+										a.RenameNote(row.ID, nextTitle)
+									}
+								} else if inp.Shortcut(0, ui.KeyEscape) {
+									cs.editingRowID = ""
+									cs.editingPropID = ""
+								}
+							} else {
+								disp := noteDisplayTitle(row.Title, row.Excerpt)
+								tBtn := ui.ButtonBase(c.Key("col-title-btn-"+row.ID)).
+									Label(disp).
+									Grow(1).Shrink(1).MinWidth(0).FillHeight().
+									Row().Justify(ui.Start).AlignItems(ui.Center).
+									FocusRing(false).
+									Cursor(ui.CursorText).
+									OnClick(func() {
+										cs.editingRowID = row.ID
+										cs.editingPropID = "__title__"
+										cs.editingText = row.Title
+										cs.editingFocus = true
+										a.st.Invalidate()
+									})
+								tBtn.Children(func() {
+									ui.Text(c, disp).
+										Font(theme.UIFamily()).
+										FontSize(design.TextSM).
+										FontWeight(500).
+										TextColor(design.ColorForeground()).
+										SingleLine().
+										Shrink(1)
+								})
+
+								// Open Side-Peek button (visible on row hover or when active)
+								if hovered || isPeek {
+									design.OutlineButton("col-open-peek-"+row.ID).
+										Size(design.ButtonXs).
+										Icon("panel-left-open").
+										Tooltip("侧边打开记录").
+										OnClick(func() {
+											a.openCollectionSidePeek(row.ID, false)
+										}).
+										Render(c).
+										Label("打开-" + disp)
+								}
+							}
+						})
+
+						// 3. Custom Property Cells (all 6 types editable inline!)
+						rowVals := valMap[row.ID]
+						for _, p := range visibleProps {
+							a.renderCollectionTableCell(c, db, row, p, rowVals[p.ID])
+						}
+
+						// 4. Optional System Columns (Edited / Created)
+						if sysProps.Edited {
+							ui.Row(c).Width(104).FillHeight().Padding(0, 10).AlignItems(ui.Center).Shrink(0).
+								Children(func() {
+									ui.Text(c, formatRelativeTime(row.UpdatedAt)).
+										Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground()).SingleLine()
+								})
+						}
+						if sysProps.Created {
+							ui.Row(c).Width(104).FillHeight().Padding(0, 10).AlignItems(ui.Center).Shrink(0).
+								Children(func() {
+									ui.Text(c, formatRelativeTime(row.CreatedAt)).
+										Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground()).SingleLine()
+								})
+						}
+
+						// Right spacer matching "+" header width
+						ui.Box(c).Width(36).FillHeight().Shrink(0)
+					})
+				}
+				_ = allProps
 			})
-		}
-		_ = allProps
+		})
 	})
 }
 
@@ -1301,9 +1358,8 @@ func (a *App) renderCollectionTableCell(
 ) {
 	cs := a.colState()
 	cell := ui.Row(c).Key("cell-"+row.ID+"-"+prop.ID).
-		MinWidth(120).Grow(1).Shrink(1).Basis(0).FillHeight().
-		Padding(0, 10).AlignItems(ui.Center).
-		BorderWidth(0, 1, 0, 0).BorderColor(design.ColorBorder())
+		MinWidth(136).Grow(1).Shrink(1).Basis(0).FillHeight().
+		Padding(0, 10).AlignItems(ui.Center)
 
 	textVal, boolVal := decodeCellRawValue(prop.Type, pv.ValueJSON)
 
@@ -2294,8 +2350,8 @@ func (a *App) renderCollectionSidePeek(
 					Label("关闭侧边预览")
 			})
 
-		// Title + Properties Key-Value List
-		ui.Column(c).FillWidth().Padding(16, 20, 10, 20).Gap(12).Shrink(0).Children(func() {
+		// Title + Properties Key-Value List (aligned at X=50 with BlockEditor body column)
+		ui.Column(c).FillWidth().Padding(16, 28, 10, 50).Gap(12).Shrink(0).Children(func() {
 			prevTitle := cs.peekTitle
 			titleInp := ui.TextInputBase(c.Key("peek-title-"+rowID), &cs.peekTitle).
 				Label("记录标题").
@@ -2333,6 +2389,7 @@ func (a *App) renderCollectionSidePeek(
 					NoteID:      rowID,
 					InitialJSON: cs.peekContentJSON,
 					Compact:     false,
+					SidePeek:    true,
 					ReadOnly:    false,
 					ShowTOC:     false,
 					Typography:  prefs.Typography,

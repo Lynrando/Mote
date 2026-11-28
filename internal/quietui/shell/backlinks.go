@@ -367,7 +367,7 @@ func (a *App) renderBacklinksCard(
 								TextColor(fg)
 							barCol := ui.Transparent
 							if active {
-								barCol = theme.Primary()
+								barCol = design.ColorBrandAccent()
 							}
 							ui.Box(c).FillWidth().Height(2).Radius(1).Background(barCol)
 						})

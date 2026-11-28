@@ -509,18 +509,26 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	}
 
 	paperW, fullBleed := resolvePaperWidth(props)
-	padX := EditorHorizontalPadding
+	padLeft := EditorHorizontalPadding
+	padRight := EditorHorizontalPadding
 	padTop := float32(10)
 	padBottom := float32(24)
-	useBalancedGutter := !props.Compact && !props.ReadOnly
+	useBalancedGutter := !props.Compact && !props.SidePeek && !props.ReadOnly
 	paperOuterW := paperW
 	if !fullBleed && useBalancedGutter {
 		paperOuterW = paperW + 2*EditorTopHandleGutterWidth
 	}
 	if props.Compact {
-		padX = 10
+		padLeft = 10
+		padRight = 10
 		padTop = 8
 		padBottom = 8
+	} else if props.SidePeek {
+		// Align block body text (4 + 42 handle + 4 gap = 50) directly with Side-Peek Title & Properties.
+		padLeft = 4
+		padRight = 28
+		padTop = 10
+		padBottom = 24
 	}
 
 	root.Children(func() {
@@ -541,7 +549,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 		}
 
 		sc.Children(func() {
-			outer := ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(padTop, padX, padBottom, padX).MinHeight(minOuterH)
+			outer := ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(padTop, padRight, padBottom, padLeft).MinHeight(minOuterH)
 			outer.Children(func() {
 				bindBlankClick := func(el ui.Element) {
 					el.Cursor(ui.CursorText).HandleInput(func(ev ui.InputEvent) bool {
@@ -554,8 +562,8 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 				}
 
 				sideW := float32(0)
-				if !props.Compact && !fullBleed {
-					if availW := sc.Bounds().W - 2*padX; availW > paperOuterW+8 {
+				if !props.Compact && !props.SidePeek && !fullBleed {
+					if availW := sc.Bounds().W - padLeft - padRight; availW > paperOuterW+8 {
 						sideW = (availW - paperOuterW) / 2
 					}
 				}

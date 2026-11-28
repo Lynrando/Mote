@@ -627,6 +627,14 @@ func ColorBrandAccentSoft() ui.Color {
 	return Alpha(theme.Hex(0x007aff), 0.11)
 }
 
+// ColorBrandAccentHover returns the hover fill for ColorBrandAccent.
+func ColorBrandAccentHover() ui.Color {
+	if theme.IsMinimalSurface() {
+		return Pick(0x27272a, 0xe4e4e7)
+	}
+	return Pick(0x0066d6, 0x5cacff)
+}
+
 // ColorBrandAccentForeground returns readable ink over ColorBrandAccent.
 func ColorBrandAccentForeground() ui.Color {
 	if theme.IsMinimalSurface() && theme.Dark() {
@@ -635,16 +643,41 @@ func ColorBrandAccentForeground() ui.Color {
 	return theme.Hex(N0)
 }
 
+// ColorSurfaceWindowBackdrop returns the outer window chrome backdrop behind the floating
+// workspace canvas in Apple Glass, or the warm stone paper backdrop in Crafted Minimal.
+func ColorSurfaceWindowBackdrop() ui.Color {
+	if theme.IsMinimalSurface() {
+		return Pick(0xf7f7f5, 0x141416)
+	}
+	return Pick(0xe8eef6, 0x0d111a)
+}
+
 // ColorSurfaceSidebar returns the sidebar fill for the active surface preset
-// (subtle glass wash in Apple Glass; warm off-white #f7f7f5 / #141416 in Crafted Minimal).
+// (cool atmospheric glass tint in Apple Glass; warm off-white #f7f7f5 / #141416 in Crafted Minimal).
 func ColorSurfaceSidebar() ui.Color {
 	if theme.IsMinimalSurface() {
 		return Pick(0xf7f7f5, 0x141416)
 	}
 	if theme.Dark() {
-		return theme.RGBF(24, 28, 38, 0.86)
+		return theme.RGBF(17, 22, 32, 0.88)
 	}
-	return theme.RGBF(242, 245, 250, 0.90)
+	return theme.RGBF(232, 238, 246, 0.92)
+}
+
+// ColorSidebarActivePill returns the selected navigation row fill in the sidebar:
+// elevated crisp white pill in Apple Glass Light, frosted highlight in Glass Dark,
+// and understated stone wash in Crafted Minimal.
+func ColorSidebarActivePill() ui.Color {
+	if theme.IsMinimalSurface() {
+		if theme.Dark() {
+			return Alpha(theme.Hex(N0), 0.09)
+		}
+		return Alpha(theme.Hex(0x18181b), 0.068)
+	}
+	if theme.Dark() {
+		return Alpha(theme.Hex(N0), 0.14)
+	}
+	return theme.Hex(N0)
 }
 
 // ColorSurfaceCanvas returns the main workspace/document paper background.
@@ -653,9 +686,57 @@ func ColorSurfaceCanvas() ui.Color {
 		return Pick(0xffffff, 0x19191b)
 	}
 	if theme.Dark() {
-		return theme.Hex(0x161922)
+		return theme.Hex(0x161a24)
 	}
-	return theme.Hex(0xfdfeff)
+	return theme.Hex(0xffffff)
+}
+
+// ColorSurfaceHomeCanvas returns the Home gallery backdrop: soft cool glass mist in Apple Glass
+// so pure-white floating glass cards pop with clear figure-ground depth, and pure editorial paper
+// in Crafted Minimal.
+func ColorSurfaceHomeCanvas() ui.Color {
+	if theme.IsMinimalSurface() {
+		return Pick(0xffffff, 0x19191b)
+	}
+	return Pick(0xf4f7fb, 0x131722)
+}
+
+// ColorCardBorder returns a crisp resting card border calibrated for both surface presets
+// so cards never dissolve invisibly into the canvas.
+func ColorCardBorder() ui.Color {
+	if theme.IsMinimalSurface() {
+		if theme.Dark() {
+			return Alpha(theme.Hex(N0), 0.11)
+		}
+		return Alpha(theme.Hex(0x18181b), 0.11)
+	}
+	if theme.Dark() {
+		return Alpha(theme.Hex(N0), 0.12)
+	}
+	return theme.RGBF(15, 25, 45, 0.09)
+}
+
+// ShadowCardRest returns the resting elevation shadow for gallery cards.
+func ShadowCardRest() []ShadowSpec {
+	if theme.IsMinimalSurface() {
+		if theme.Dark() {
+			return []ShadowSpec{
+				shadowLayer(theme.RGBF(0, 0, 0, 0.34), 1, 3, 0),
+			}
+		}
+		return []ShadowSpec{
+			shadowLayer(theme.RGBF(24, 24, 27, 0.045), 1, 2, 0),
+		}
+	}
+	if theme.Dark() {
+		return []ShadowSpec{
+			shadowLayer(theme.RGBF(0, 0, 0, 0.44), 4, 14, -4),
+		}
+	}
+	return []ShadowSpec{
+		shadowLayer(theme.RGBF(15, 25, 45, 0.045), 1, 2, 0),
+		shadowLayer(theme.RGBF(15, 25, 45, 0.065), 6, 16, -4),
+	}
 }
 
 // ColorSurfaceSubtle returns a quiet recessed fill for chips, inputs, and subtle callouts.

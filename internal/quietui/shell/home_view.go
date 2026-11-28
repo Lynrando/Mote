@@ -576,6 +576,53 @@ func (a *App) renderHomeActionRow(
 						FontSize(design.TextXS).
 						FixedLineHeight(design.TextXSLine).
 						TextColor(design.ColorMutedForeground())
+				} else if theme.IsMinimalSurface() {
+					// Crafted Minimal: bare editorial underline tabs (zero segmented pill chrome).
+					renderMinimalTab := func(id, label string, targetTab homeTabMode) {
+						active := hs.tab == targetTab
+						btn := ui.ButtonBase(c.Key(id)).
+							Label(label).
+							Height(32).
+							Padding(0, 2).
+							Column().
+							Justify(ui.SpaceBetween).
+							AlignItems(ui.Stretch).
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
+							OnClick(func() {
+								if hs.tab != targetTab {
+									hs.tab = targetTab
+									hs.exitBatchMode()
+									hs.closeMenus()
+								}
+							})
+						fg := design.ColorMutedForeground()
+						weight := 400
+						if active {
+							fg = design.ColorForeground()
+							weight = 600
+						} else if btn.Hovered() {
+							fg = design.ColorForeground()
+						}
+						btn.Children(func() {
+							ui.Box(c).Height(2)
+							ui.Text(c, label).
+								SingleLine().
+								Font(theme.UIFamily()).
+								FontSize(design.TextSM).
+								FontWeight(weight).
+								TextColor(fg)
+							barCol := ui.Transparent
+							if active {
+								barCol = design.ColorForeground()
+							}
+							ui.Box(c).FillWidth().Height(2).Radius(1).Background(barCol)
+						})
+					}
+					ui.Row(c).Key("home-tab-minimal").Gap(18).AlignItems(ui.Center).Children(func() {
+						renderMinimalTab("home-tab-all", "我的文档", homeTabAll)
+						renderMinimalTab("home-tab-fav", "收藏", homeTabFavorites)
+					})
 				} else {
 					design.NewSegmented("home-tab-seg").
 						Add(design.NewSegment("home-tab-all", "我的文档").
@@ -742,7 +789,7 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 		Height(cardH).
 		Radius(cardR).
 		Background(cardBg).
-		Border(0.5, design.ColorSurfaceRim()).
+		Border(1, design.ColorCardBorder()).
 		Clip().
 		Cursor(ui.CursorPointer)
 
@@ -754,7 +801,7 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 		hs.hoveredCardKey = ""
 	}
 
-	design.ApplyShadows(card, design.ShadowSheet())
+	design.ApplyShadows(card, design.ShadowCardRest())
 	if selected {
 		card.Border(1.5, design.ColorBrandAccent())
 		card.Shadow(0, 0, 0, 3, design.ColorBrandAccentSoft())
@@ -934,7 +981,7 @@ func (a *App) renderHomeWhiteboardCard(c *ui.Context, doc state.DocItem, cardW, 
 		Height(cardH).
 		Radius(design.SurfaceRadiusCard()).
 		Background(design.ColorCard()).
-		Border(0.5, design.ColorSurfaceRim()).
+		Border(1, design.ColorCardBorder()).
 		Clip().
 		Cursor(ui.CursorPointer)
 
@@ -946,7 +993,7 @@ func (a *App) renderHomeWhiteboardCard(c *ui.Context, doc state.DocItem, cardW, 
 		hs.hoveredCardKey = ""
 	}
 
-	design.ApplyShadows(card, design.ShadowSheet())
+	design.ApplyShadows(card, design.ShadowCardRest())
 	if selected {
 		card.Border(1.5, design.ColorBrandAccent())
 		card.Shadow(0, 0, 0, 3, design.ColorBrandAccentSoft())
@@ -1104,34 +1151,47 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 	outer := ui.Box(c).Key("home-col-wrap-"+db.ID).
 		Width(cardW).
 		Height(cardH).
-		Padding(10, 0, 0, 0).
+		Padding(7, 0, 0, 0).
 		Cursor(ui.CursorPointer)
 
 	hovered := outer.Hovered()
 
-	// Offset top stacked ledger sheet peeking behind the main Collection card.
-	backY := float32(2)
+	// Paint offset stacked back-sheet strictly BEHIND the main card via Draw (never overlapping header!).
+	backY := float32(1)
 	if hovered {
 		backY = 0
 	}
-	outer.Children(func() {
-		ui.Box(c).Key("home-col-back-"+db.ID).
-			Absolute().
-			Top(backY).
-			Left(10).
-			Right(10).
-			Height(24).
-			Radius(cardR).
-			Background(design.ColorBrandAccentSoft()).
-			Border(0.5, design.ColorSurfaceRim())
+	var backFill, backStroke ui.Color
+	if theme.IsMinimalSurface() {
+		backFill = design.Pick(0xebeae6, 0x26262a)
+		backStroke = design.ColorCardBorder()
+	} else if theme.Dark() {
+		backFill = design.Alpha(theme.Hex(0x60a5fa), 0.16)
+		backStroke = design.Alpha(theme.Hex(0x93c5fd), 0.22)
+	} else {
+		backFill = theme.RGBF(214, 226, 246, 0.72)
+		backStroke = theme.RGBF(96, 130, 190, 0.22)
+	}
+	outer.Draw(func(p *ui.Painter, r ui.Rect) {
+		sheetR := max(8, cardR-3)
+		sheetRect := ui.Rect{
+			X: r.X + 12,
+			Y: r.Y + backY,
+			W: max(16, r.W-24),
+			H: 36,
+		}
+		p.Fill(sheetRect, backFill, sheetR)
+		p.Stroke(sheetRect, backStroke, 0.75, sheetR)
+	})
 
+	outer.Children(func() {
 		card := ui.Column(c).Key("home-col-card-"+db.ID).
 			Fill().
 			Radius(cardR).
 			Background(design.ColorCard()).
-			Border(0.5, design.ColorSurfaceRim()).
+			Border(1, design.ColorCardBorder()).
 			Clip()
-		design.ApplyShadows(card, design.ShadowSheet())
+		design.ApplyShadows(card, design.ShadowCardRest())
 		if hovered {
 			design.ApplyShadows(card, design.ShadowCardHover())
 		}
@@ -1144,7 +1204,7 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 					Gap(8).
 					AlignItems(ui.Center).
 					Background(design.ColorSurfaceSubtle()).
-					BorderWidth(0, 0, 0.5, 0).
+					BorderWidth(0, 0, 0.75, 0).
 					BorderColor(design.ColorSurfaceRim()).
 					Shrink(0).
 					Children(func() {
@@ -1170,14 +1230,29 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 							TextColor(design.ColorMutedForeground())
 					})
 
-				// Miniature table rows preview
+				// Miniature table rows preview (Chinese headers + live timestamps + quiet skeleton when empty)
 				ui.Column(c).FillWidth().Grow(1).Shrink(1).MinHeight(0).Padding(8, 12, 8, 12).Gap(4).Clip().Children(func() {
 					ui.Row(c).FillWidth().Padding(0, 0, 4, 0).BorderWidth(0, 0, 0.5, 0).BorderColor(design.ColorSurfaceRim()).Children(func() {
-						ui.Text(c, "Title").SingleLine().Grow(1).Font(theme.UIFamily()).FontSize(8.5).TextColor(design.ColorPlaceholder())
-						ui.Text(c, "Updated").SingleLine().Shrink(0).Font(theme.UIFamily()).FontSize(8.5).TextColor(design.ColorPlaceholder())
+						ui.Text(c, "标题").SingleLine().Grow(1).Font(theme.UIFamily()).FontSize(8.5).TextColor(design.ColorPlaceholder())
+						ui.Text(c, "更新").SingleLine().Shrink(0).Font(theme.UIFamily()).FontSize(8.5).TextColor(design.ColorPlaceholder())
 					})
 					if len(dbNotes) == 0 {
-						ui.Text(c, "暂无记录").Font(theme.UIFamily()).FontSize(9.5).TextColor(design.ColorPlaceholder())
+						skelCol := design.ColorSurfaceSubtle()
+						widths := []float32{0.62, 0.48, 0.54}
+						for idx, wf := range widths {
+							ui.Row(c).Key(fmt.Sprintf("col-skel-%s-%d", db.ID, idx)).
+								FillWidth().Gap(6).AlignItems(ui.Center).Padding(5, 0).
+								BorderWidth(0, 0, 0.5, 0).BorderColor(design.ColorSurfaceRim()).
+								Children(func() {
+									ui.Box(c).Size(5, 5).Radius(3).Shrink(0).Background(skelCol)
+									ui.Box(c).Height(5).Width((cardW - 60) * wf).Radius(2.5).Background(skelCol)
+									ui.Spacer(c)
+									ui.Box(c).Height(5).Width(22).Radius(2.5).Shrink(0).Background(skelCol)
+								})
+						}
+						ui.Row(c).FillWidth().Padding(6, 0, 0, 0).Children(func() {
+							ui.Text(c, "点击添加第一条记录").Font(theme.UIFamily()).FontSize(9.5).TextColor(design.ColorPlaceholder())
+						})
 					} else {
 						limit := min(len(dbNotes), 5)
 						hues := []string{"blue", "green", "amber", "purple", "rose"}
@@ -1188,17 +1263,25 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 							if rowTitle == "" {
 								rowTitle = "未命名记录"
 							}
-							ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Padding(2, 0).
+							ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Padding(3, 0).
 								BorderWidth(0, 0, 0.5, 0).BorderColor(design.ColorSurfaceRim()).
 								Children(func() {
 									ui.Box(c).Size(5, 5).Radius(3).Shrink(0).Background(dot)
-									ui.Text(c, truncateRunes(rowTitle, 18)).
+									ui.Text(c, truncateRunes(rowTitle, 16)).
 										SingleLine().
 										Grow(1).
 										MinWidth(0).
 										Font(theme.UIFamily()).
-										FontSize(9).
+										FontSize(9.5).
 										TextColor(design.ColorForeground())
+									if n.UpdatedAt > 0 {
+										ui.Text(c, formatRelativeTime(n.UpdatedAt)).
+											SingleLine().
+											Shrink(0).
+											Font(theme.UIFamily()).
+											FontSize(8.5).
+											TextColor(design.ColorPlaceholder())
+									}
 								})
 						}
 					}
