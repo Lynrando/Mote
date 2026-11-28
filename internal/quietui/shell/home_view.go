@@ -647,46 +647,43 @@ func (a *App) renderHomeActionRow(
 				}
 			})
 
-			// Right cluster: Icon-Button-First ("批量管理", "排序", and grid/list design.Segmented).
-			ui.Row(c).Key("home-action-right").AlignItems(ui.Center).Gap(6).Children(func() {
-				design.GhostButton("home-batch-btn").
-					Size(design.ButtonTool).
-					Icon("batch").
-					Selected(hs.batchMode).
-					Disabled(itemCount == 0 && !hs.batchMode).
-					Tooltip("批量管理").
-					OnClick(func() {
-						hs.closeMenus()
-						if hs.batchMode {
-							hs.exitBatchMode()
-						} else {
-							hs.batchMode = true
-						}
-					}).
-					Render(c).
-					Label("批量管理")
-
-				sortIcon := "sort-down"
-				if sortMode != state.SortModeManual && hs.sortDir == sortDirAsc {
-					sortIcon = "sort-up"
+			// Right cluster: Icon-Button-First ("批量管理" + Grid/List toggle — matching approved prototype).
+			isGlass := theme.IsGlassSurface()
+			ui.Row(c).Key("home-action-right").AlignItems(ui.Center).Gap(8).Children(func() {
+				batchR := design.SurfaceRadiusControl()
+				batchBg := design.ColorSurfaceSubtle()
+				if isGlass {
+					batchR = design.RadiusPill
+					batchBg = design.ColorSurfaceGlassPill()
 				}
-				var sortBtn ui.Element
-				sortBtn = design.GhostButton("home-sort-btn").
-					Size(design.ButtonTool).
-					Icon(sortIcon).
-					Selected(hs.sortMenuOpen).
-					Tooltip("更改排序方式").
-					OnClick(func() {
-						wasOpen := hs.sortMenuOpen
-						a.closeAllMenus()
-						hs.closeMenus()
-						if !wasOpen {
-							hs.sortMenuRect = sortBtn.Bounds()
-							hs.sortMenuOpen = true
-						}
-					}).
-					Render(c).
-					Label("排序")
+				batchWrap := ui.Row(c).Key("home-batch-wrap").
+					Size(32, 32).
+					Radius(batchR).
+					Background(batchBg).
+					Center()
+				if isGlass {
+					batchWrap.Border(0.5, design.ColorCardBorder())
+					design.ApplyShadows(batchWrap, design.ShadowGlassPill())
+				}
+				batchWrap.Children(func() {
+					design.GhostButton("home-batch-btn").
+						Size(design.ButtonXs).
+						Width(28).Height(28).Radius(batchR).
+						Icon("batch").
+						Selected(hs.batchMode).
+						Disabled(itemCount == 0 && !hs.batchMode).
+						Tooltip("批量管理").
+						OnClick(func() {
+							hs.closeMenus()
+							if hs.batchMode {
+								hs.exitBatchMode()
+							} else {
+								hs.batchMode = true
+							}
+						}).
+						Render(c).
+						Label("批量管理")
+				})
 
 				design.NewSegmented("home-view-seg").
 					Add(design.NewSegment("home-view-grid", "").

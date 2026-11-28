@@ -684,38 +684,13 @@ func TestDocMenuDocInfoAndHistoryDrawer(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	// Open docmenu via topbar "…" button
+	// Open docmenu via topbar "…" button (spec-aligned: Find in page, Version history, Delete only)
 	if err := tt.Click("更多操作"); err != nil {
 		t.Fatalf("click topbar 更多操作 failed: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("页面宽度") || !tt.HasText("版本历史") || !tt.HasText("文档信息") || !tt.HasText("移入回收站") {
-		t.Fatalf("expected docmenu items, texts=%v", tt.Texts())
-	}
-
-	// Open Page Width submenu and select "较宽"
-	if err := tt.Click("页面宽度"); err != nil {
-		t.Fatalf("click 页面宽度 failed: %v", err)
-	}
-	tt.Frame()
-	if !tt.HasText("较宽") || !tt.HasText("全宽") {
-		t.Fatalf("expected Page Width submenu cards, texts=%v", tt.Texts())
-	}
-	if err := tt.Click("较宽"); err != nil {
-		t.Fatalf("click 较宽 failed: %v", err)
-	}
-	tt.Frame()
-	if fx.st.Prefs().PageWidth != state.PageWidthWide {
-		t.Fatalf("expected PageWidth=wide, got %q", fx.st.Prefs().PageWidth)
-	}
-
-	// Open 文档信息 dialog from docmenu
-	if err := tt.Click("文档信息"); err != nil {
-		t.Fatalf("click 文档信息 failed: %v", err)
-	}
-	tt.Frame()
-	if !tt.HasText("总字数") || !tt.HasText("总字符数") || !tt.HasText("存储大小") {
-		t.Fatalf("expected DocInfo stats dialog, texts=%v", tt.Texts())
+	if !tt.HasText("页内查找") || !tt.HasText("版本历史") || !tt.HasText("移入回收站") {
+		t.Fatalf("expected streamlined docmenu items, texts=%v", tt.Texts())
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
@@ -884,7 +859,7 @@ func TestNoteTitleBodyAndBacklinksColumnAlignment(t *testing.T) {
 
 	fx.app.OpenNote(fx.richNoteID)
 
-	tt := ui.NewTesterWith(fx.app.MainView, 1440, 900, ui.TesterOptions{
+	tt := ui.NewTesterWith(fx.app.MainView, 1480, 900, ui.TesterOptions{
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
 

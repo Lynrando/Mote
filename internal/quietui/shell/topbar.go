@@ -16,23 +16,31 @@ func (a *App) renderTopBar(
 	prefs state.UIPrefs,
 	target state.NavTarget,
 ) {
-	padLeft := float32(16)
+	isGlass := theme.IsGlassSurface()
+	padLeft := float32(20)
+	padRight := float32(20)
+	if !isGlass {
+		padLeft = 28
+		padRight = 24
+	}
 	if prefs.SidebarCollapsed || a.focusMode {
 		padLeft = trafficLightsInset(c)
+		if isGlass && padLeft > 10 {
+			padLeft -= 10
+		}
 	}
 
-	barBg := design.ColorSurfaceCanvas()
-	if a.route == RouteHome || a.route == RouteFolder {
-		barBg = design.ColorSurfaceHomeCanvas()
+	barH := HeaderH
+	if isGlass {
+		barH = 52
 	}
 
 	ui.Row(c).Key("quiet-topbar").
 		FillWidth().
-		Height(HeaderH).
-		Padding(0, 14, 0, padLeft).
-		Gap(8).
+		Height(barH).
+		Padding(0, padRight, 0, padLeft).
+		Gap(10).
 		AlignItems(ui.Center).
-		Background(barBg).
 		Shrink(0).
 		Children(func() {
 			if a.focusMode {
@@ -44,10 +52,50 @@ func (a *App) renderTopBar(
 				a.renderDocTopBar(c, snap, prefs, target)
 			case RouteCollection:
 				a.renderCollectionTopBar(c, snap, prefs, target)
+			case RouteSettings:
+				a.renderSettingsTopBar(c, prefs)
 			default:
 				a.renderBrowseTopBar(c, snap, prefs, target)
 			}
 		})
+}
+
+// wrapGlassPill wraps topbar breadcrumbs or tool clusters in a floating frosted capsule
+// in Apple Glass, or renders them bare in Crafted Minimal.
+func wrapGlassPill(c *ui.Context, key string, padX float32, child func()) {
+	if !theme.IsGlassSurface() {
+		ui.Row(c).Key(key).AlignItems(ui.Center).Gap(4).Shrink(1).MinWidth(0).Children(child)
+		return
+	}
+	pill := ui.Row(c).Key(key).
+		Height(32).
+		Padding(0, padX).
+		Radius(design.RadiusPill).
+		Background(design.ColorSurfaceGlassPill()).
+		Border(0.5, design.ColorCardBorder()).
+		AlignItems(ui.Center).
+		Gap(4).
+		Shrink(1).
+		MinWidth(0)
+	design.ApplyShadows(pill, design.ShadowGlassPill())
+	pill.Children(child)
+}
+
+func (a *App) renderSettingsTopBar(c *ui.Context, prefs state.UIPrefs) {
+	ui.Row(c).Key("tb-settings-left").Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+		if prefs.SidebarCollapsed {
+			a.renderExpandSidebarBtn(c)
+		}
+		wrapGlassPill(c, "tb-settings-crumb", 14, func() {
+			ui.Text(c, "设置").
+				SingleLine().
+				Font(theme.UIFamily()).
+				FontSize(12.5).
+				FontWeight(500).
+				TextColor(design.ColorForeground())
+		})
+	})
+	ui.Box(c).Key("tb-settings-drag").Grow(1).FillHeight().DragWindow()
 }
 
 func (a *App) renderFocusTopBar(c *ui.Context) {
@@ -115,132 +163,153 @@ func (a *App) renderBrowseTopBar(
 
 func (a *App) renderSearchPill(c *ui.Context) {
 	isGlass := theme.IsGlassSurface()
-	pillR := design.G.FieldSmR
+	pillR := design.SurfaceRadiusControl()
 	pillBg := design.ColorSurfaceSubtle()
-	pillBorder := design.ColorBorder()
+	pillBorder := ui.Transparent
 	if isGlass {
 		pillR = design.RadiusPill
-		if theme.Dark() {
-			pillBg = design.Alpha(theme.Hex(design.N0), 0.075)
-		} else {
-			pillBg = design.Alpha(theme.Hex(design.N0), 0.88)
-		}
+		pillBg = design.ColorSurfaceGlassPill()
 		pillBorder = design.ColorCardBorder()
 	}
 
 	pill := ui.ButtonBase(c.Key("tb-search-pill")).
 		Label("搜索文档").
-		Width(308).
-		MaxWidth(360).
+		Width(264).
+		MaxWidth(320).
 		MinWidth(180).
 		Shrink(1).
-		Height(30).
-		Padding(0, 8, 0, 12).
+		Height(32).
+		Padding(0, 10, 0, 12).
 		Radius(pillR).
 		Row().
 		Gap(6).
 		AlignItems(ui.Center).
 		Background(pillBg).
-		Border(0.75, pillBorder).
+		Border(0.5, pillBorder).
 		FocusRing(false).
 		Cursor(ui.CursorPointer).
 		OnClick(func() { a.OpenCommandSearch() })
 
 	if isGlass {
-		design.ApplyShadows(pill, design.ShadowXs())
+		design.ApplyShadows(pill, design.ShadowGlassPill())
 	}
 	if pill.Hovered() {
-		pill.Background(design.ColorCard()).Border(0.75, design.ColorRing())
+		pill.Background(design.ColorCard()).Border(0.5, design.ColorRing())
 	}
 
 	pill.Children(func() {
-		design.Icon(c, "search", 14, design.ColorMutedForeground())
-		ui.Text(c, "搜索文档...").
+		design.Icon(c, "search", 13.5, design.ColorMutedForeground())
+		ui.Text(c, "搜索…").
 			SingleLine().
 			Grow(1).
 			MinWidth(0).
 			Font(theme.UIFamily()).
 			FontSize(design.TextXS).
 			TextColor(design.ColorMutedForeground())
-		ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(0).Children(func() {
-			design.Kbd(c, "⌘")
-			design.Kbd(c, "K")
-		})
+		ui.Text(c, "⌘K").
+			SingleLine().
+			Shrink(0).
+			Font(theme.UIFamily()).
+			FontSize(11).
+			FontWeight(500).
+			TextColor(design.ColorMutedForeground())
 	})
 }
 
 func (a *App) renderBrowseBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot, target state.NavTarget) {
-	if target.Kind != state.NavFolder {
-		ui.Text(c, "主页").
-			SingleLine().
-			Font(theme.UIFamily()).
-			FontSize(design.TextSM).
-			FontWeight(500).
-			TextColor(design.ColorForeground())
-		return
-	}
-
-	chain := folderBreadcrumbChain(snap.Folders, target.ID)
-	ui.Row(c).Key("tb-folder-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
-		a.renderCrumbBtn(c, "tb-crumb-home", "主页", func() { a.OpenHome() })
-		for i, f := range chain {
-			design.Icon(c, "chevron-right", 13, design.ColorMutedForeground())
-			if i == len(chain)-1 {
-				ui.Text(c, truncateRunes(f.Name, 24)).
-					SingleLine().
-					Shrink(1).
-					Font(theme.UIFamily()).
-					FontSize(design.TextSM).
-					FontWeight(600).
-					TextColor(design.ColorForeground())
-			} else {
-				fid := f.ID
-				a.renderCrumbBtn(c, "tb-crumb-f-"+fid, truncateRunes(f.Name, 16), func() { a.OpenFolder(fid) })
-			}
+	wrapGlassPill(c, "tb-browse-crumb-pill", 14, func() {
+		if target.Kind != state.NavFolder {
+			ui.Text(c, "主页").
+				SingleLine().
+				Font(theme.UIFamily()).
+				FontSize(12.5).
+				FontWeight(500).
+				TextColor(design.ColorForeground())
+			return
 		}
+
+		chain := folderBreadcrumbChain(snap.Folders, target.ID)
+		ui.Row(c).Key("tb-folder-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+			a.renderCrumbBtn(c, "tb-crumb-home", "主页", func() { a.OpenHome() })
+			for i, f := range chain {
+				design.Icon(c, "chevron-right", 12, design.ColorMutedForeground())
+				if i == len(chain)-1 {
+					ui.Text(c, truncateRunes(f.Name, 24)).
+						SingleLine().
+						Shrink(1).
+						Font(theme.UIFamily()).
+						FontSize(12.5).
+						FontWeight(600).
+						TextColor(design.ColorForeground())
+				} else {
+					fid := f.ID
+					a.renderCrumbBtn(c, "tb-crumb-f-"+fid, truncateRunes(f.Name, 16), func() { a.OpenFolder(fid) })
+				}
+			}
+		})
 	})
 }
 
-// renderDocTopBar renders Quiet.md's single-row 48pt document/whiteboard topbar:
-// left sidebar toggle (when collapsed) + Home button + VerticalSeparator + clickable breadcrumbs;
-// right 3 quiet GhostButtons (ellipsis docmenu / search / plus).
+// renderDocTopBar renders the clean document/whiteboard topbar matching the approved prototype:
+// left glass breadcrumb pill; right single glass capsule with Search + More (no extra '+').
 func (a *App) renderDocTopBar(
 	c *ui.Context,
 	snap state.WorkspaceSnapshot,
 	prefs state.UIPrefs,
 	target state.NavTarget,
 ) {
+	isGlass := theme.IsGlassSurface()
 	// Left cluster
-	ui.Row(c).Key("tb-doc-left").Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+	ui.Row(c).Key("tb-doc-left").Gap(8).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 		if prefs.SidebarCollapsed {
 			a.renderExpandSidebarBtn(c)
 		}
-
-		design.GhostButton("tb-doc-home").
-			Icon("home").
-			Tooltip("返回主页").
-			OnClick(func() { a.OpenHome() }).
-			Render(c).
-			Label("主页")
-
-		ui.Box(c).Height(14).Margin(0, 4).Shrink(0).Children(func() {
-			design.VerticalSeparator(c)
+		wrapGlassPill(c, "tb-doc-crumb-pill", 12, func() {
+			if a.route == RouteWhiteboard {
+				a.renderWhiteboardBreadcrumb(c, snap, target.ID)
+			} else {
+				a.renderNoteBreadcrumb(c, snap, target.ID)
+			}
 		})
-
-		if a.route == RouteWhiteboard {
-			a.renderWhiteboardBreadcrumb(c, snap, target.ID)
-		} else {
-			a.renderNoteBreadcrumb(c, snap, target.ID)
-		}
 	})
 
 	// Draggable window spacer
 	ui.Box(c).Key("tb-doc-drag").Grow(1).Shrink(1).MinWidth(24).FillHeight().DragWindow()
 
-	// Right cluster: ellipsis (docmenu) / search / plus
-	ui.Row(c).Key("tb-doc-right").Gap(HeaderActionsGap).AlignItems(ui.Center).Shrink(0).Children(func() {
+	// Right cluster: Search (⌘K/⌘F) + More (⋯) inside a concentric glass pill in Apple Glass
+	btnR := design.SurfaceRadiusControl()
+	if isGlass {
+		btnR = design.RadiusPill
+	}
+	wrapGlassPill(c, "tb-doc-right", 4, func() {
+		if a.route == RouteNote {
+			design.GhostButton("tb-doc-find").
+				Size(design.ButtonXs).
+				Width(26).Height(26).Radius(btnR).
+				Icon("search").
+				Tooltip("页内查找 (⌘F)").
+				OnClick(func() {
+					if a.noteEditor != nil {
+						a.noteEditor.OpenFindReplace(false)
+					}
+				}).
+				Render(c).
+				Label("查找")
+		} else {
+			design.GhostButton("tb-doc-search").
+				Size(design.ButtonXs).
+				Width(26).Height(26).Radius(btnR).
+				Icon("search").
+				Tooltip("搜索文档 (⌘K)").
+				OnClick(func() { a.OpenCommandSearch() }).
+				Render(c).
+				Label("搜索")
+		}
+
 		var moreBtn ui.Element
 		moreBtn = design.GhostButton("tb-doc-more").
+			Size(design.ButtonXs).
+			Width(26).Height(26).Radius(btnR).
 			Icon("ellipsis").
 			Selected(a.docMenuOpen).
 			Tooltip("更多操作").
@@ -255,43 +324,6 @@ func (a *App) renderDocTopBar(
 			}).
 			Render(c).
 			Label("更多操作")
-
-		if a.route == RouteNote {
-			design.GhostButton("tb-doc-find").
-				Icon("search").
-				Tooltip("页内查找 (⌘F)").
-				OnClick(func() {
-					if a.noteEditor != nil {
-						a.noteEditor.OpenFindReplace(false)
-					}
-				}).
-				Render(c).
-				Label("查找")
-		} else {
-			design.GhostButton("tb-doc-search").
-				Icon("search").
-				Tooltip("搜索文档 (⌘K)").
-				OnClick(func() { a.OpenCommandSearch() }).
-				Render(c).
-				Label("搜索")
-		}
-
-		var newBtn ui.Element
-		newBtn = design.GhostButton("tb-doc-new").
-			Icon("plus").
-			Selected(a.topNewMenuOpen).
-			Tooltip("新建文档").
-			OnClick(func() {
-				wasOpen := a.topNewMenuOpen
-				a.closeAllMenus()
-				if !wasOpen {
-					a.topNewMenuRect = newBtn.Bounds()
-					a.topNewAllowDir = false
-					a.topNewMenuOpen = true
-				}
-			}).
-			Render(c).
-			Label("新建")
 	})
 }
 
@@ -329,50 +361,46 @@ func (a *App) renderCollectionTopBar(
 	prefs state.UIPrefs,
 	target state.NavTarget,
 ) {
+	isGlass := theme.IsGlassSurface()
 	db, found := a.st.FindDatabase(target.ID)
-	ui.Row(c).Key("tb-col-left").Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+	ui.Row(c).Key("tb-col-left").Gap(8).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 		if prefs.SidebarCollapsed {
 			a.renderExpandSidebarBtn(c)
 		}
-		design.GhostButton("tb-col-home").
-			Icon("home").
-			Tooltip("返回主页").
-			OnClick(func() { a.OpenHome() }).
-			Render(c).
-			Label("主页")
-
-		ui.Box(c).Height(14).Margin(0, 4).Shrink(0).Children(func() {
-			design.VerticalSeparator(c)
-		})
-
-		ui.Row(c).Key("tb-col-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
-			a.renderCrumbBtn(c, "tb-col-root", "工作区", func() { a.OpenHome() })
-			if found && db.FolderID != nil && strings.TrimSpace(*db.FolderID) != "" {
-				for _, f := range folderBreadcrumbChain(snap.Folders, *db.FolderID) {
-					fid := f.ID
-					design.Icon(c, "chevron-right", 13, design.ColorMutedForeground())
-					a.renderCrumbBtn(c, "tb-col-f-"+fid, truncateRunes(f.Name, 18), func() { a.OpenFolder(fid) })
+		wrapGlassPill(c, "tb-col-crumb-pill", 12, func() {
+			ui.Row(c).Key("tb-col-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+				if found && db.FolderID != nil && strings.TrimSpace(*db.FolderID) != "" {
+					for _, f := range folderBreadcrumbChain(snap.Folders, *db.FolderID) {
+						fid := f.ID
+						a.renderCrumbBtn(c, "tb-col-f-"+fid, truncateRunes(f.Name, 18), func() { a.OpenFolder(fid) })
+						design.Icon(c, "chevron-right", 12, design.ColorMutedForeground())
+					}
 				}
-			}
-			design.Icon(c, "chevron-right", 13, design.ColorMutedForeground())
-			name := "未命名集合"
-			if found && strings.TrimSpace(db.Name) != "" {
-				name = db.Name
-			}
-			ui.Text(c, truncateRunes(name, 32)).
-				SingleLine().
-				Shrink(1).
-				Font(theme.UIFamily()).
-				FontSize(design.TextSM).
-				FontWeight(600).
-				TextColor(design.ColorForeground())
+				name := "未命名集合"
+				if found && strings.TrimSpace(db.Name) != "" {
+					name = db.Name
+				}
+				ui.Text(c, truncateRunes(name, 32)).
+					SingleLine().
+					Shrink(1).
+					Font(theme.UIFamily()).
+					FontSize(12.5).
+					FontWeight(600).
+					TextColor(design.ColorForeground())
+			})
 		})
 	})
 
 	ui.Box(c).Key("tb-col-drag").Grow(1).Shrink(1).MinWidth(24).FillHeight().DragWindow()
 
-	ui.Row(c).Key("tb-col-right").Gap(HeaderActionsGap).AlignItems(ui.Center).Shrink(0).Children(func() {
+	btnR := design.SurfaceRadiusControl()
+	if isGlass {
+		btnR = design.RadiusPill
+	}
+	wrapGlassPill(c, "tb-col-right", 4, func() {
 		design.GhostButton("tb-col-search").
+			Size(design.ButtonXs).
+			Width(26).Height(26).Radius(btnR).
 			Icon("search").
 			Tooltip("搜索文档 (⌘K)").
 			OnClick(func() { a.OpenCommandSearch() }).

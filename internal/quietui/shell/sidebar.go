@@ -35,21 +35,40 @@ func (a *App) renderSidebar(
 	prefs state.UIPrefs,
 	target state.NavTarget,
 ) {
+	isGlass := theme.IsGlassSurface()
 	sb := ui.Column(c).Key("quiet-sidebar").
 		Width(a.sidebarWidth).
 		Shrink(0).
 		FillHeight()
 
-	if !c.Vibrancy() || theme.OpaqueWindow() || theme.IsMinimalSurface() {
-		sb.Background(design.ColorSurfaceSidebar())
+	if isGlass {
+		// Standalone floating 18pt frosted glass island (matching approved Apple Glass spec).
+		sb.Radius(18).
+			Background(design.ColorSurfaceIslandSidebar()).
+			Border(0.75, design.ColorSurfaceIslandRim()).
+			Clip()
+		design.ApplyShadows(sb, design.ShadowIsland())
+	} else {
+		sb.Background(design.ColorSurfaceSidebar()).
+			BorderWidth(0, 0.5, 0, 0).
+			BorderColor(design.ColorSurfaceRim())
+	}
+
+	headerH := HeaderH
+	leftInset := trafficLightsInset(c)
+	if isGlass {
+		headerH = 44
+		if leftInset > 10 {
+			leftInset -= 10
+		}
 	}
 
 	sb.Children(func() {
-		// 1. Top header row (h=48, clear of macOS traffic lights): draggable gap + single sidebar collapse toggle.
+		// 1. Top header row (clear of macOS traffic lights): draggable gap + single sidebar collapse toggle.
 		ui.Row(c).Key("sb-header").
 			FillWidth().
-			Height(HeaderH).
-			Padding(0, SBX+4, 0, trafficLightsInset(c)).
+			Height(headerH).
+			Padding(0, SBX+2, 0, leftInset).
 			AlignItems(ui.Center).
 			Shrink(0).
 			Children(func() {
@@ -64,13 +83,14 @@ func (a *App) renderSidebar(
 					Label("收起侧栏")
 			})
 
-		// 2. Single "主页" navigation row (h=30, r=9, 18pt home icon, root drop target).
+		// 2. Single "主页" navigation row (h=30, r=10/8, 18pt home icon, root drop target).
 		ui.Column(c).Key("sb-nav-wrap").FillWidth().Padding(0, SBX).Gap(SBRowGap).Shrink(0).Children(func() {
-			a.renderSidebarHomeRow(c, target.Kind == state.NavHome || target.Kind == state.NavWhiteboards)
+			homeActive := a.route != RouteSettings && (target.Kind == state.NavHome || target.Kind == state.NavWhiteboards)
+			a.renderSidebarHomeRow(c, homeActive)
 			a.renderSidebarDocsHeader(c, prefs)
 		})
 
-		// 3. Unified collapsible multi-level Folder + Note + Whiteboard tree.
+		// 3. Unified collapsible multi-level Folder + Collection + Note + Whiteboard tree.
 		sc := ui.Scroll(c).Key("sb-tree-scroll").Grow(1).Shrink(1).MinHeight(0).FillWidth()
 		design.ApplyScrollbar(sc, 0)
 		sc.Children(func() {
@@ -85,10 +105,12 @@ func (a *App) renderSidebar(
 				})
 		})
 
-		// 4. Bottom-pinned single "设置" footer row (px=14, pt=6, pb=10, h=30, r=9, zero banners).
+		// 4. Bottom-pinned single "设置" footer row separated by a hairline divider.
 		ui.Box(c).Key("sb-footer").
 			FillWidth().
-			Padding(6, SBX, 10, SBX).
+			Padding(8, SBX, 10, SBX).
+			BorderWidth(0.5, 0, 0, 0).
+			BorderColor(design.ColorSurfaceRim()).
 			Shrink(0).
 			Children(func() {
 				a.renderSidebarFooterRow(c)
@@ -136,11 +158,15 @@ func (a *App) renderSidebarFooterRow(c *ui.Context) {
 
 func (a *App) renderSidebarResizer(c *ui.Context) {
 	winW, _ := c.Size()
+	resizerLeft := a.sidebarWidth - 6
+	if theme.IsGlassSurface() {
+		resizerLeft = a.sidebarWidth + 8
+	}
 	handle := ui.Box(c).Key("sb-resizer").
 		Absolute().
 		Top(0).
 		Bottom(0).
-		Left(a.sidebarWidth - 6).
+		Left(resizerLeft).
 		Width(15).
 		Cursor(ui.CursorResizeEW).
 		HandleInput(func(ev ui.InputEvent) bool {
