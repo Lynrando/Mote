@@ -740,49 +740,47 @@ func (a *App) renderCollectionView(
 		}
 	}
 
-	ui.Box(c).Key("quiet-collection-root-" + db.ID).Fill().Background(design.ColorSurfaceCanvas()).Children(func() {
-		ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-			// Left primary Collection surface
-			mainCol := ui.Column(c).Grow(1).Shrink(1).MinWidth(0).FillHeight()
-			mainCol.Children(func() {
-				// 1. Collection Header + View Tabs + Toolbar (Single canonical "+ 新建" button!)
-				a.renderCollectionHeaderAndToolbar(c, snap, db, views, activeView, props, len(allRows))
+	ui.Box(c).Key("quiet-collection-root-" + db.ID).Fill().Children(func() {
+		// Primary Collection surface
+		mainCol := ui.Column(c).Fill()
+		mainCol.Children(func() {
+			// 1. Collection Header + View Tabs + Toolbar (Single canonical "+ 新建" button!)
+			a.renderCollectionHeaderAndToolbar(c, snap, db, views, activeView, props, len(allRows))
 
-				// 2. Active Filter Chip (when filtering)
-				if cs.filterPropID != "" && cs.filterValue != "" {
-					a.renderCollectionActiveFilterChip(c, props)
+			// 2. Active Filter Chip (when filtering)
+			if cs.filterPropID != "" && cs.filterValue != "" {
+				a.renderCollectionActiveFilterChip(c, props)
+			}
+
+			// 3. Body (Empty State or Active View)
+			sc := ui.Scroll(c).Key("col-scroll-" + db.ID).Grow(1).Shrink(1).MinHeight(0).FillWidth()
+			design.ApplyScrollbar(sc, 0)
+			sc.Children(func() {
+				bottomPad := float32(48)
+				if len(cs.selectedRows) > 0 {
+					bottomPad = 92
 				}
-
-				// 3. Body (Empty State or Active View)
-				sc := ui.Scroll(c).Key("col-scroll-" + db.ID).Grow(1).Shrink(1).MinHeight(0).FillWidth()
-				design.ApplyScrollbar(sc, 0)
-				sc.Children(func() {
-					bottomPad := float32(48)
-					if len(cs.selectedRows) > 0 {
-						bottomPad = 92
+				ui.Column(c).FillWidth().Padding(8, 28, bottomPad, 28).Children(func() {
+					if len(allRows) == 0 {
+						a.renderCollectionEmptyState(c, db, props)
+						return
 					}
-					ui.Column(c).FillWidth().Padding(8, 28, bottomPad, 28).Children(func() {
-						if len(allRows) == 0 {
-							a.renderCollectionEmptyState(c, db, props)
-							return
-						}
-						switch activeView.ViewType {
-						case "board":
-							a.renderCollectionBoardPlaceholderOrView(c, snap, db, activeView, props, visibleProps, rows, valMap)
-						case "gallery":
-							a.renderCollectionGalleryPlaceholderOrView(c, snap, db, sysProps, props, visibleProps, rows, valMap)
-						default:
-							a.renderCollectionTable(c, snap, db, sysProps, props, visibleProps, rows, valMap)
-						}
-					})
+					switch activeView.ViewType {
+					case "board":
+						a.renderCollectionBoardPlaceholderOrView(c, snap, db, activeView, props, visibleProps, rows, valMap)
+					case "gallery":
+						a.renderCollectionGalleryPlaceholderOrView(c, snap, db, sysProps, props, visibleProps, rows, valMap)
+					default:
+						a.renderCollectionTable(c, snap, db, sysProps, props, visibleProps, rows, valMap)
+					}
 				})
 			})
-
-			// Right Notion-Style Side-Peek Drawer (mounts live editor.BlockEditor identical to standalone Documents!)
-			if cs.peekNoteID != "" {
-				a.renderCollectionSidePeek(c, snap, prefs, db, sysProps, props, valMap)
-			}
 		})
+
+		// Floating Notion-Style Side-Peek Overlay Drawer (matches approved prototype!)
+		if cs.peekNoteID != "" {
+			a.renderCollectionSidePeek(c, snap, prefs, db, sysProps, props, valMap)
+		}
 
 		// Schema-agnostic Floating Batch Bar (bottom centered)
 		if len(cs.selectedRows) > 0 {
@@ -828,42 +826,54 @@ func (a *App) renderCollectionHeaderAndToolbar(
 			design.NewBadge(fmt.Sprintf("%d 条记录", totalCount)).Render(c)
 		})
 
-		// View tabs (left) + Icon tools & Single "+ 新建" button (right)
+		// View tabs + "+" inside ONE unified pill track (left) + circular glass icons & single "+ 新建" (right)
+		isGlass := theme.IsGlassSurface()
 		ui.Row(c).
 			FillWidth().
 			AlignItems(ui.Center).
 			Justify(ui.SpaceBetween).
-			BorderWidth(0, 0, 1, 0).
-			BorderColor(design.ColorBorder()).
-			Padding(0, 0, 6, 0).
+			Padding(0, 0, 4, 0).
 			Children(func() {
-				// View tabs + hover "×" remove (when > 1 view) + "+" dynamic Add View button
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+				trackR := design.SurfaceRadiusControl() + 3
+				tabR := design.SurfaceRadiusControl()
+				trackBg := design.ColorSurfaceSubtle()
+				if isGlass {
+					trackR = design.RadiusPill
+					tabR = design.RadiusPill
+					trackBg = design.ColorSurfaceGlassPill()
+				}
+				track := ui.Row(c).Key("col-vtabs-track").
+					Padding(3).
+					Gap(2).
+					Radius(trackR).
+					Background(trackBg).
+					AlignItems(ui.Center)
+				if isGlass {
+					track.Border(0.5, design.ColorCardBorder())
+					design.ApplyShadows(track, design.ShadowGlassPill())
+				}
+
+				track.Children(func() {
 					if len(views) == 0 {
 						views = []model.View{activeView}
 					}
 					canRemove := len(views) > 1
-					tabR := design.SurfaceRadiusControl()
-					if theme.IsGlassSurface() {
-						tabR = design.RadiusPill
-					}
 					for _, v := range views {
 						vw := v
 						active := vw.ID == activeView.ID
 						icon := viewTypeIcon(vw.ViewType)
 						tabWrap := ui.Row(c).Key("col-vtab-wrap-"+vw.ID).
-							Height(28).
+							Height(26).
 							Padding(0, 6, 0, 10).
 							AlignItems(ui.Center).
 							Gap(4).
 							Radius(tabR)
 						tabHovered := tabWrap.Hovered()
 						if active {
-							if theme.IsGlassSurface() && !theme.Dark() {
-								tabWrap.Background(design.ColorCard()).Border(0.5, design.ColorCardBorder())
+							tabWrap.Background(design.ColorSidebarActivePill())
+							if isGlass && !theme.Dark() {
+								tabWrap.Border(0.5, design.ColorCardBorder())
 								design.ApplyShadows(tabWrap, design.ShadowXs())
-							} else {
-								tabWrap.Background(design.ColorWashActive())
 							}
 						} else if tabHovered {
 							tabWrap.Background(design.ColorWashHover())
@@ -923,6 +933,7 @@ func (a *App) renderCollectionHeaderAndToolbar(
 					var addViewBtn ui.Element
 					addViewBtn = design.GhostButton("col-add-view-btn").
 						Size(design.ButtonXs).
+						Width(26).Height(26).Radius(tabR).
 						Icon("plus").
 						Tooltip("添加视图").
 						Selected(cs.addViewOpen && cs.addViewTargetBlock == "").
@@ -940,42 +951,62 @@ func (a *App) renderCollectionHeaderAndToolbar(
 						Label("添加视图")
 				})
 
-				// Right toolbar: Filter icon, Properties icon, and SINGLE canonical "+ 新建" button
+				// Right toolbar: Filter icon, Properties icon (circular glass pills in Glass), and SINGLE canonical "+ 新建" button
+				toolR := design.SurfaceRadiusControl()
+				toolBg := design.ColorSurfaceSubtle()
+				if isGlass {
+					toolR = design.RadiusPill
+					toolBg = design.ColorSurfaceGlassPill()
+				}
+				wrapTool := func(k string, child func()) {
+					w := ui.Row(c).Key(k).Size(32, 32).Radius(toolR).Background(toolBg).Center()
+					if isGlass {
+						w.Border(0.5, design.ColorCardBorder())
+						design.ApplyShadows(w, design.ShadowGlassPill())
+					}
+					w.Children(child)
+				}
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					var filterBtn ui.Element
-					filterBtn = design.GhostButton("col-filter-btn").
-						Size(design.ButtonSm).
-						Icon("list-filter").
-						Selected(cs.filterOpen || cs.filterPropID != "").
-						Tooltip("按属性筛选").
-						OnClick(func() {
-							was := cs.filterOpen
-							a.closeCollectionPopovers()
-							if !was {
-								cs.filterOpen = true
-								cs.filterStep = 0
-								cs.filterRect = filterBtn.Bounds()
-							}
-						}).
-						Render(c).
-						Label("筛选")
+					wrapTool("col-filter-wrap", func() {
+						var filterBtn ui.Element
+						filterBtn = design.GhostButton("col-filter-btn").
+							Size(design.ButtonXs).
+							Width(28).Height(28).Radius(toolR).
+							Icon("list-filter").
+							Selected(cs.filterOpen || cs.filterPropID != "").
+							Tooltip("按属性筛选").
+							OnClick(func() {
+								was := cs.filterOpen
+								a.closeCollectionPopovers()
+								if !was {
+									cs.filterOpen = true
+									cs.filterStep = 0
+									cs.filterRect = filterBtn.Bounds()
+								}
+							}).
+							Render(c).
+							Label("筛选")
+					})
 
-					var propsBtn ui.Element
-					propsBtn = design.GhostButton("col-props-btn").
-						Size(design.ButtonSm).
-						Icon("sliders-horizontal").
-						Selected(cs.propsMenuOpen).
-						Tooltip("属性与字段设置").
-						OnClick(func() {
-							was := cs.propsMenuOpen
-							a.closeCollectionPopovers()
-							if !was {
-								cs.propsMenuOpen = true
-								cs.propsMenuRect = propsBtn.Bounds()
-							}
-						}).
-						Render(c).
-						Label("属性设置")
+					wrapTool("col-props-wrap", func() {
+						var propsBtn ui.Element
+						propsBtn = design.GhostButton("col-props-btn").
+							Size(design.ButtonXs).
+							Width(28).Height(28).Radius(toolR).
+							Icon("sliders-horizontal").
+							Selected(cs.propsMenuOpen).
+							Tooltip("属性与字段设置").
+							OnClick(func() {
+								was := cs.propsMenuOpen
+								a.closeCollectionPopovers()
+								if !was {
+									cs.propsMenuOpen = true
+									cs.propsMenuRect = propsBtn.Bounds()
+								}
+							}).
+							Render(c).
+							Label("属性设置")
+					})
 
 					design.AccentButton("col-new-record-btn").
 						Size(design.ButtonSm).
@@ -2298,12 +2329,16 @@ func (a *App) renderCollectionSidePeek(
 	rowID := cs.peekNoteID
 
 	drawer := ui.Column(c).Key("col-side-peek-"+rowID).
+		Absolute().
+		Top(10).
+		Right(10).
+		Bottom(10).
 		Width(520).
-		FillHeight().
-		Shrink(0).
-		Background(design.ColorBackground()).
-		BorderWidth(0, 0, 0, 1).
-		BorderColor(design.ColorBorder())
+		ZIndex(20).
+		Radius(design.SurfaceRadiusPopover()).
+		Background(design.ColorPopover()).
+		Border(0.75, design.ColorCardBorder()).
+		Clip()
 	design.ApplyShadows(drawer, design.ShadowDialog())
 
 	drawer.Children(func() {

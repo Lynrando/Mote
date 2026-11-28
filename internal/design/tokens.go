@@ -643,13 +643,92 @@ func ColorBrandAccentForeground() ui.Color {
 	return theme.Hex(N0)
 }
 
-// ColorSurfaceWindowBackdrop returns the outer window chrome backdrop behind the floating
-// workspace canvas in Apple Glass, or the warm stone paper backdrop in Crafted Minimal.
+// ColorSurfaceWindowBackdrop returns the outer window stage backdrop behind the two floating
+// glass islands in Apple Glass, or the warm stone paper backdrop in Crafted Minimal.
 func ColorSurfaceWindowBackdrop() ui.Color {
 	if theme.IsMinimalSurface() {
 		return Pick(0xf7f7f5, 0x141416)
 	}
-	return Pick(0xe8eef6, 0x0d111a)
+	return Pick(0xdce5f1, 0x0d111a)
+}
+
+// ColorSurfaceIslandSidebar returns the floating frosted glass sidebar island fill in Apple Glass,
+// or the warm stone flat sidebar fill in Crafted Minimal.
+func ColorSurfaceIslandSidebar() ui.Color {
+	if theme.IsMinimalSurface() {
+		return Pick(0xf7f7f5, 0x141416)
+	}
+	if theme.Dark() {
+		return theme.RGBF(28, 33, 46, 0.80)
+	}
+	return theme.RGBF(250, 252, 255, 0.72)
+}
+
+// ColorSurfaceIslandCanvas returns the floating glass workspace canvas fill in Apple Glass,
+// or pure paper in Crafted Minimal.
+func ColorSurfaceIslandCanvas() ui.Color {
+	if theme.IsMinimalSurface() {
+		return Pick(0xffffff, 0x19191b)
+	}
+	if theme.Dark() {
+		return theme.RGBF(24, 28, 38, 0.90)
+	}
+	return theme.RGBF(255, 255, 255, 0.88)
+}
+
+// ColorSurfaceIslandRim returns the crisp specular edge border for floating glass islands.
+func ColorSurfaceIslandRim() ui.Color {
+	if theme.IsMinimalSurface() {
+		return ColorSurfaceRim()
+	}
+	if theme.Dark() {
+		return Alpha(theme.Hex(N0), 0.14)
+	}
+	return theme.RGBF(255, 255, 255, 0.92)
+}
+
+// ColorSurfaceGlassPill returns the floating glass pill fill used by Apple Glass breadcrumbs,
+// search bars, and icon tool capsules.
+func ColorSurfaceGlassPill() ui.Color {
+	if theme.IsMinimalSurface() {
+		return ColorSurfaceSubtle()
+	}
+	if theme.Dark() {
+		return Alpha(theme.Hex(N0), 0.09)
+	}
+	return theme.RGBF(255, 255, 255, 0.86)
+}
+
+// ShadowIsland returns the atmospheric elevation shadow for floating Apple Glass islands.
+func ShadowIsland() []ShadowSpec {
+	if theme.IsMinimalSurface() {
+		return nil
+	}
+	if theme.Dark() {
+		return []ShadowSpec{
+			shadowLayer(theme.RGBF(0, 0, 0, 0.48), 10, 28, -10),
+		}
+	}
+	return []ShadowSpec{
+		shadowLayer(theme.RGBF(15, 25, 45, 0.07), 0, 1, 0),
+		shadowLayer(theme.RGBF(15, 25, 45, 0.10), 8, 24, -10),
+	}
+}
+
+// ShadowGlassPill returns the soft elevation shadow for floating Apple Glass pill controls.
+func ShadowGlassPill() []ShadowSpec {
+	if theme.IsMinimalSurface() {
+		return nil
+	}
+	if theme.Dark() {
+		return []ShadowSpec{
+			shadowLayer(theme.RGBF(0, 0, 0, 0.34), 4, 14, -4),
+		}
+	}
+	return []ShadowSpec{
+		shadowLayer(theme.RGBF(15, 25, 45, 0.055), 0, 1, 0),
+		shadowLayer(theme.RGBF(15, 25, 45, 0.085), 4, 14, -4),
+	}
 }
 
 // ColorSurfaceSidebar returns the sidebar fill for the active surface preset

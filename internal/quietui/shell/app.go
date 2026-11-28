@@ -219,7 +219,7 @@ func NewApp(st *state.AppState) *App {
 		renderer:          renderers.New(),
 		toaster:           design.NewToaster(),
 		route:             RouteHome,
-		settingsSection:   "general",
+		settingsSection:   "appearance",
 		sidebarWidth:      initSB,
 		sidebarPrefSynced: prefs.SidebarWidth,
 		folderOpen:        make(map[string]bool),
@@ -430,7 +430,7 @@ func (a *App) OpenSettingsSection(section string) {
 // SettingsSection returns the active Settings section key.
 func (a *App) SettingsSection() string {
 	if a.settingsSection == "" {
-		return "general"
+		return "appearance"
 	}
 	return a.settingsSection
 }
@@ -874,7 +874,7 @@ func (a *App) MainView(c *ui.Context) {
 	// Global keyboard shortcuts.
 	a.handleGlobalShortcuts(c, snap, prefs, target)
 
-	// Full-screen mode routing: Onboarding -> Settings -> Two-Pane Quiet.md Shell.
+	// Full-screen mode routing: Onboarding -> Unified Two-Pane Shell (Home / Doc / Whiteboard / Collection / Settings).
 	if a.shouldShowOnboarding() {
 		c.Root().Background(design.ColorBackground())
 		a.renderOnboardingView(c)
@@ -882,39 +882,68 @@ func (a *App) MainView(c *ui.Context) {
 		return
 	}
 
-	if a.route == RouteSettings {
-		if c.Vibrancy() && !theme.OpaqueWindow() && theme.IsGlassSurface() {
-			c.Root().Background(ui.Transparent)
-		} else {
-			c.Root().Background(design.ColorSurfaceSidebar())
-		}
-		a.renderSettingsView(c)
-		a.toaster.Render(c)
-		return
-	}
-
+	isGlass := theme.IsGlassSurface()
 	showSidebar := !prefs.SidebarCollapsed && !a.focusMode
-	if showSidebar {
-		if c.Vibrancy() && !theme.OpaqueWindow() && theme.IsGlassSurface() {
+	if isGlass {
+		if c.Vibrancy() && !theme.OpaqueWindow() {
 			c.Root().Background(ui.Transparent)
 		} else {
 			c.Root().Background(design.ColorSurfaceWindowBackdrop())
 		}
+	} else if showSidebar {
+		c.Root().Background(design.ColorSurfaceSidebar())
 	} else {
 		c.Root().Background(design.ColorSurfaceCanvas())
 	}
 
-	ui.Row(c).Key("quiet-shell").Fill().AlignItems(ui.Stretch).Children(func() {
-		// Left sunken frosted glass (Apple Glass) or warm flat (Crafted Minimal) sidebar
+	shellRow := ui.Row(c).Key("quiet-shell").Fill().AlignItems(ui.Stretch)
+	if isGlass {
+		// Apple Glass: atmospheric gradient stage with 10pt outer inset + 10pt gap between
+		// two separate floating 18pt-rounded glass islands (Sidebar island + Canvas island).
+		shellRow.Padding(10).Gap(10)
+		useVibrant := c.Vibrancy() && !theme.OpaqueWindow()
+		dark := theme.Dark()
+		shellRow.Draw(func(p *ui.Painter, r ui.Rect) {
+			if useVibrant {
+				veil := theme.RGBF(220, 230, 244, 0.28)
+				if dark {
+					veil = theme.RGBF(14, 18, 28, 0.36)
+				}
+				p.Fill(r, veil, 0)
+				return
+			}
+			if dark {
+				p.FillGradient(r, ui.LinearGradient{
+					Angle: 145,
+					Stops: []ui.GradientStop{
+						{Color: theme.Hex(0x0d111a), At: 0.0},
+						{Color: theme.Hex(0x131624), At: 0.52},
+						{Color: theme.Hex(0x0d151b), At: 1.0},
+					},
+				}, 0)
+			} else {
+				p.FillGradient(r, ui.LinearGradient{
+					Angle: 145,
+					Stops: []ui.GradientStop{
+						{Color: theme.Hex(0xdbe4f1), At: 0.0},
+						{Color: theme.Hex(0xe5e2ee), At: 0.52},
+						{Color: theme.Hex(0xdbe7e7), At: 1.0},
+					},
+				}, 0)
+			}
+		})
+	}
+
+	shellRow.Children(func() {
+		// Left pane: standalone floating 18pt frosted glass island (Apple Glass) or warm flush rail (Crafted Minimal)
 		if showSidebar {
 			a.renderSidebar(c, snap, prefs, target)
 		}
 
-		// Right workspace surface: floating elevated 16pt rounded glass sheet in Apple Glass,
-		// or flush edge-to-edge pure editorial canvas in Crafted Minimal.
-		workspaceBg := design.ColorSurfaceCanvas()
-		if a.route == RouteHome || a.route == RouteFolder {
-			workspaceBg = design.ColorSurfaceHomeCanvas()
+		// Right pane: standalone floating 18pt glass canvas (Apple Glass) or flush pure paper (Crafted Minimal)
+		workspaceBg := design.ColorSurfaceIslandCanvas()
+		if !isGlass {
+			workspaceBg = design.ColorSurfaceCanvas()
 		}
 		workspace := ui.Column(c).Key("quiet-workspace").
 			Grow(1).
@@ -922,16 +951,11 @@ func (a *App) MainView(c *ui.Context) {
 			MinWidth(0).
 			FillHeight().
 			Background(workspaceBg)
-		if showSidebar {
-			if theme.IsMinimalSurface() {
-				workspace.BorderWidth(0, 0, 0, 0.5).BorderColor(design.ColorSurfaceRim())
-			} else {
-				workspace.Margin(8, 8, 8, 0).
-					Radius(16).
-					Border(0.5, design.ColorCardBorder()).
-					Clip()
-				design.ApplyShadows(workspace, design.ShadowPlane())
-			}
+		if isGlass {
+			workspace.Radius(18).
+				Border(0.75, design.ColorSurfaceIslandRim()).
+				Clip()
+			design.ApplyShadows(workspace, design.ShadowIsland())
 		}
 
 		workspace.Children(func() {
@@ -950,14 +974,16 @@ func (a *App) MainView(c *ui.Context) {
 					a.renderWhiteboardView(c, snap, target.ID)
 				case RouteCollection:
 					a.renderCollectionView(c, snap, prefs, target.ID)
+				case RouteSettings:
+					a.renderSettingsView(c)
 				default:
-					// RouteHome, RouteFolder (delegate cleanly to Wave 3B home_view.go)
+					// RouteHome, RouteFolder
 					a.renderHomeView(c)
 				}
 			})
 		})
 
-		// Sidebar resize hit-strip straddling the boundary between frosted sidebar and right plane
+		// Sidebar resize hit-strip straddling the boundary between sidebar and canvas
 		if showSidebar {
 			a.renderSidebarResizer(c)
 		}

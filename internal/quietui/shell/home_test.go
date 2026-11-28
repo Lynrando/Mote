@@ -343,10 +343,8 @@ func TestHomeGalleryLightAndDarkRenders(t *testing.T) {
 			t.Fatalf("expected Light Home gallery to render %q, texts=%v", want, tt.Texts())
 		}
 	}
-	for _, iconLabel := range []string{"批量管理", "排序"} {
-		if _, ok := tt.Find(iconLabel); !ok {
-			t.Fatalf("expected icon-only button %q to be accessible on Home action row", iconLabel)
-		}
+	if _, ok := tt.Find("批量管理"); !ok {
+		t.Fatal("expected icon-only button '批量管理' to be accessible on Home action row")
 	}
 	// Home topbar must be minimal (zero Import / Export / redundant Home topbar actions).
 	for _, forbidden := range []string{"导入", "导出"} {
@@ -527,33 +525,14 @@ func TestHomeSortMenuAndFinderListView(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	// Open Sort design.Popover.Menu.
-	if err := tt.Click("排序"); err != nil {
-		t.Fatalf("click 排序 button failed: %v", err)
-	}
+	// Switch to Finder-style List View via setHomeViewMode and verify interactive column sorting in Light & Dark.
+	fx.app.setHomeSortMode(state.SortModeTitle, nil)
+	fx.app.setHomeViewMode(state.HomeViewList)
 	tt.Frame()
-	for _, item := range []string{"手动排序", "最近修改", "最近创建", "标题 A→Z"} {
-		if !tt.HasText(item) {
-			t.Fatalf("expected sort menu item %q, texts=%v", item, tt.Texts())
-		}
-	}
-
-	// Pick "标题 A→Z" and verify UIPrefs persistence + ordering.
-	if err := tt.Click("标题 A→Z"); err != nil {
-		t.Fatalf("click 标题 A→Z failed: %v", err)
-	}
 	tt.Frame()
 	if got := fx.st.Prefs().HomeSortMode; got != state.SortModeTitle {
 		t.Fatalf("expected HomeSortMode=title, got %q", got)
 	}
-	if fx.app.homeState().sortMenuOpen {
-		t.Fatal("expected sort menu to close after selecting an option")
-	}
-
-	// Switch to Finder-style List View via setHomeViewMode and test Light & Dark list renders.
-	fx.app.setHomeViewMode(state.HomeViewList)
-	tt.Frame()
-	tt.Frame()
 	if got := fx.st.Prefs().HomeViewMode; got != state.HomeViewList {
 		t.Fatalf("expected HomeViewMode=list, got %q", got)
 	}

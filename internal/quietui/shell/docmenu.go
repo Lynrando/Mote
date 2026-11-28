@@ -29,21 +29,9 @@ func (a *App) renderDocMenu(
 	}
 
 	noteID := target.ID
-	pinned := false
-	if _, active := a.currentActiveNote(); active != nil && active.ID == noteID {
-		pinned = active.Pinned
-	} else if sum, ok := a.st.FindNote(noteID); ok {
-		pinned = sum.Pinned
-	}
+	_ = prefs
 
-	pinLabel := "收藏"
-	pinIcon := "star"
-	if pinned {
-		pinLabel = "取消收藏"
-		pinIcon = "pin-off"
-	}
-
-	left, top, fitH, _ := placePopover(c, a.docMenuRect, design.AlignEnd, design.MenuWMD, 420, 560)
+	left, top, fitH, _ := placePopover(c, a.docMenuRect, design.AlignEnd, design.MenuWSM, 160, 260)
 
 	ui.Overlay(c, func() {
 		// Transparent backdrop to close menu when clicking outside both main menu and width submenu.
@@ -60,50 +48,24 @@ func (a *App) renderDocMenu(
 
 		design.NewPopover("docmenu-popover").
 			Menu().
-			Width(design.MenuWMD).
+			Width(design.MenuWSM).
 			Fit(fitH).
 			Render(c, func(c *ui.Context) {
-				// 1. 收藏 / 取消收藏
-				design.NewMenuItem("dm-pin").
-					Icon(pinIcon).
-					Label(pinLabel).
+				// 1. 页内查找 (⌘F)
+				design.NewMenuItem("dm-find").
+					Icon("search").
+					Label("页内查找").
+					Shortcut("⌘F").
 					OnClick(func() {
 						a.docMenuOpen = false
 						a.docMenuSubWidth = false
-						a.ToggleNotePin(noteID, pinned)
+						if a.noteEditor != nil {
+							a.noteEditor.OpenFindReplace(false)
+						}
 					}).
 					Render(c)
 
-				// 2. 专注模式 (Switch keeps menu open, matching Quiet.md!)
-				design.NewMenuItem("dm-focus").
-					Icon("maximize").
-					Label("专注模式").
-					Switch(a.focusMode).
-					OnClick(func() {
-						a.ToggleFocusMode()
-					}).
-					Render(c)
-
-				// 3. 页面宽度 (Submenu trigger)
-				widthRow := design.NewMenuItem("dm-width").
-					Icon("page-width").
-					Label("页面宽度").
-					Submenu(true).
-					Open(a.docMenuSubWidth).
-					OnClick(func() {
-						a.docMenuSubWidth = !a.docMenuSubWidth
-					}).
-					Render(c)
-				if widthRow.Hovered() && !a.docMenuSubWidth {
-					a.docMenuSubWidth = true
-				}
-				if b := widthRow.Bounds(); b.W > 0 {
-					a.docMenuWidthRow = b
-				}
-
-				design.MenuSeparator(c)
-
-				// 4. 版本历史 & 文档信息
+				// 2. 版本历史
 				design.NewMenuItem("dm-history").
 					Icon("restore").
 					Label("版本历史").
@@ -114,50 +76,9 @@ func (a *App) renderDocMenu(
 					}).
 					Render(c)
 
-				design.NewMenuItem("dm-info").
-					Icon("info").
-					Label("文档信息").
-					OnClick(func() {
-						a.docMenuOpen = false
-						a.docMenuSubWidth = false
-						a.OpenDocInfo(noteID)
-					}).
-					Render(c)
-
 				design.MenuSeparator(c)
 
-				// 5. 移动到 / 创建副本 / 复制 Markdown / 导出 Markdown
-				design.NewMenuItem("dm-move").
-					Icon("folder-input").
-					Label("移动到").
-					OnClick(func() {
-						a.OpenMoveDialog(state.DocKindNote, noteID)
-					}).
-					Render(c)
-
-				design.NewMenuItem("dm-copy").
-					Icon("copy").
-					Label("创建副本").
-					OnClick(func() {
-						a.docMenuOpen = false
-						a.docMenuSubWidth = false
-						a.DuplicateNote(noteID)
-					}).
-					Render(c)
-
-				design.NewMenuItem("dm-copy-md").
-					Icon("doc-md").
-					Label("复制 Markdown").
-					OnClick(func() {
-						a.docMenuOpen = false
-						a.docMenuSubWidth = false
-						a.CopyNoteMarkdown(c, noteID)
-					}).
-					Render(c)
-
-				design.MenuSeparator(c)
-
-				// 6. 移入回收站 (Destructive)
+				// 3. 移入回收站 (Destructive)
 				design.NewMenuItem("dm-trash").
 					Icon("bin").
 					Label("移入回收站").
@@ -172,11 +93,6 @@ func (a *App) renderDocMenu(
 			Absolute().
 			Left(left).
 			Top(top)
-
-		// Floating Page Width 3-card submenu (默认 / 较宽 / 全宽) to the left of main menu
-		if a.docMenuSubWidth {
-			a.renderPageWidthSubmenu(c, prefs, left, top)
-		}
 	})
 }
 
