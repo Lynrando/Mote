@@ -536,7 +536,7 @@ func TestCollectionZeroPropsFullWidthTableAndColumnResize(t *testing.T) {
 		t.Fatalf("expected '+' button right next to Name column, got gap=%.2f (addProp=%+v resize=%+v)", gap, addPropRect, resizeNameRect)
 	}
 
-	// Interactive drag-to-resize on Name column (+80pt: default 300 -> 380) and verify persistence!
+	// Interactive drag-to-resize on Name column (+80pt: default 276 -> 356) and verify persistence!
 	sx := resizeNameRect.X + resizeNameRect.W/2
 	sy := resizeNameRect.Y + resizeNameRect.H/2
 	tt.Press(sx, sy)
@@ -552,8 +552,8 @@ func TestCollectionZeroPropsFullWidthTableAndColumnResize(t *testing.T) {
 	if err := json.Unmarshal([]byte(viewsAfter[0].VisiblePropsJSON), &persisted); err != nil {
 		t.Fatalf("unmarshal persisted VisiblePropsJSON (%q): %v", viewsAfter[0].VisiblePropsJSON, err)
 	}
-	if diff := math.Abs(float64(persisted.ColumnWidths[viewSysPropTitle] - 380)); diff > 1.5 {
-		t.Fatalf("expected persisted Name column width ~380, got %.2f (json=%s)", persisted.ColumnWidths[viewSysPropTitle], viewsAfter[0].VisiblePropsJSON)
+	if diff := math.Abs(float64(persisted.ColumnWidths[viewSysPropTitle] - 356)); diff > 1.5 {
+		t.Fatalf("expected persisted Name column width ~356, got %.2f (json=%s)", persisted.ColumnWidths[viewSysPropTitle], viewsAfter[0].VisiblePropsJSON)
 	}
 }
 
@@ -895,7 +895,7 @@ func TestCollectionExpandedPropertyTypesMultiSelectVisibilityAndStatusBoard(t *t
 	}
 	tt.Frame()
 
-	// 5. Switch to Board view -> automatically groups columns by Status ("Not started", "In progress", "Done") and renders Multi-select pills on cards!
+	// 5. Switch to Board view -> automatically groups columns by Status ("Not started", "In progress", "Done") and renders Multi-select 'Frontend' chip on card!
 	clear(cs.selectedRows)
 	tt.Frame()
 	if err := tt.Click("Add view"); err != nil {
@@ -908,5 +908,128 @@ func TestCollectionExpandedPropertyTypesMultiSelectVisibilityAndStatusBoard(t *t
 	tt.Frame()
 	if !tt.HasText("Not started") || !tt.HasText("In progress") || !tt.HasText("Done") || !tt.HasText("Frontend") {
 		t.Fatalf("expected Board view grouped by Status [Not started, In progress, Done] with Multi-select 'Frontend' chip on card; texts=%v", tt.Texts())
+	}
+}
+
+func TestCollectionAllFilterOperatorsDefaultViewMaterializeAndEmbeddedListView(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+
+	ctx := context.Background()
+	col, err := fx.ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{
+		Name:     "Universal Ops Matrix",
+		Template: "tasks", // Status, Priority, Due Date, Completed
+	})
+	if err != nil {
+		t.Fatalf("CreateDatabase failed: %v", err)
+	}
+	dbID := col.ID
+	urlProp, err := fx.ops.CreateProperty(ctx, noteops.CreatePropertyInput{
+		DatabaseID: &dbID,
+		Name:       "Spec URL",
+		Type:       "url",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Delete the initial view so the Collection falls back to synthetic "default-table" —
+	// verifying that customizing "default-table" (rename / filter / layout switch) materializes a real View!
+	for _, v := range collectionViewsForDB(fx.st.Snapshot(), col.ID) {
+		_ = fx.ops.DeleteView(ctx, v.ID, true)
+	}
+	_ = fx.st.Refresh(ctx)
+	for _, v := range collectionViewsForDB(fx.st.Snapshot(), col.ID) {
+		_ = fx.ops.DeleteView(ctx, v.ID, true)
+	}
+	_ = fx.st.Refresh(ctx)
+	if vs := collectionViewsForDB(fx.st.Snapshot(), col.ID); len(vs) != 0 {
+		t.Fatalf("expected 0 persisted views to test default-table materialization, got %d", len(vs))
+	}
+
+	rEarly, _ := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Spec: Auth", DatabaseID: &dbID})
+	rLate, _ := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Doc: Billing", DatabaseID: &dbID})
+
+	props := collectionPropsForDB(fx.st.Snapshot(), col.ID)
+	var duePropID, donePropID string
+	for _, p := range props {
+		switch p.Name {
+		case "Due Date":
+			duePropID = p.ID
+		case "Completed":
+			donePropID = p.ID
+		}
+	}
+	setRaw := func(noteID, propID, vt, raw string) {
+		if _, err := fx.ops.SetNotePropertyValue(ctx, noteID, propID, noteops.SetPropertyValueInput{
+			ValueType: vt,
+			ValueJSON: &raw,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setRaw(rEarly.ID, duePropID, "date", `"2026-05-01"`)
+	setRaw(rEarly.ID, donePropID, "checkbox", `true`)
+	setRaw(rEarly.ID, urlProp.ID, "url", `"https://mote.dev/auth"`)
+
+	setRaw(rLate.ID, duePropID, "date", `"2026-12-15"`)
+	setRaw(rLate.ID, donePropID, "checkbox", `false`)
+	setRaw(rLate.ID, urlProp.ID, "url", `"https://example.org/billing"`)
+	_ = fx.st.Refresh(ctx)
+
+	// Verify pure evaluation across Date (before/after/is), Checkbox (checked/unchecked), URL (starts_with/not_contains), Created time:
+	snap := fx.st.Snapshot()
+	allProps := collectionPropsForDB(snap, col.ID)
+	allRows := collectionRowsForDB(snap, col.ID)
+	valMap := buildPropValueMap(snap)
+
+	gotBefore := filterCollectionRows(allRows, allProps, valMap, viewFilterConfig{
+		MatchMode: "and",
+		Rules: []viewFilterRule{
+			{ID: "1", PropID: duePropID, Op: "before", Value: "2026-06-01"},
+			{ID: "2", PropID: donePropID, Op: "checked"},
+			{ID: "3", PropID: urlProp.ID, Op: "starts_with", Value: "https://mote.dev"},
+		},
+	})
+	if len(gotBefore) != 1 || gotBefore[0].ID != rEarly.ID {
+		t.Fatalf("expected rEarly matched by before+checked+starts_with, got %+v", gotBefore)
+	}
+
+	gotAfter := filterCollectionRows(allRows, allProps, valMap, viewFilterConfig{
+		MatchMode: "and",
+		Rules: []viewFilterRule{
+			{ID: "1", PropID: duePropID, Op: "after", Value: "2026-06-01"},
+			{ID: "2", PropID: donePropID, Op: "unchecked"},
+			{ID: "3", PropID: viewSysPropCreated, Op: "is_not_empty"},
+		},
+	})
+	if len(gotAfter) != 1 || gotAfter[0].ID != rLate.ID {
+		t.Fatalf("expected rLate matched by after+unchecked+created is_not_empty, got %+v", gotAfter)
+	}
+
+	// Open Collection in UI with 0 persisted views ("default-table") -> switch layout to List & filter -> materializes real View!
+	fx.app.OpenCollection(col.ID)
+	tt := ui.NewTesterWith(fx.app.MainView, 1360, 860, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+
+	if err := tt.Click("Table"); err != nil {
+		t.Fatalf("click default-table tab failed: %v", err)
+	}
+	tt.Frame()
+	fx.app.colState().viewMenuName = "Compact Specs"
+	tt.Frame()
+	if err := tt.Click("Layout: List"); err != nil {
+		t.Fatalf("switch default-table to List failed: %v", err)
+	}
+	tt.Frame()
+
+	matViews := collectionViewsForDB(fx.st.Snapshot(), col.ID)
+	if len(matViews) != 1 || matViews[0].Name != "Compact Specs" || matViews[0].ViewType != "list" {
+		t.Fatalf("expected default-table materialized into List view 'Compact Specs', got %+v", matViews)
+	}
+	if !tt.HasText("Spec: Auth") || !tt.HasText("Doc: Billing") {
+		t.Fatalf("expected both records rendered in List view; texts=%v", tt.Texts())
 	}
 }
