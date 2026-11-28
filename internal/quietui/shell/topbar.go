@@ -411,9 +411,7 @@ func (a *App) renderCollectionTopBar(
 
 func (a *App) renderNoteBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot, noteID string) {
 	_, activeNote := a.currentActiveNote()
-	ui.Row(c).Key("tb-note-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
-		a.renderCrumbBtn(c, "tb-note-root", "工作区", func() { a.OpenHome() })
-
+	ui.Row(c).Key("tb-note-crumbs").Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 		var dbID string
 		if activeNote != nil && activeNote.DatabaseID != nil {
 			dbID = strings.TrimSpace(*activeNote.DatabaseID)
@@ -425,17 +423,17 @@ func (a *App) renderNoteBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot, 
 				if db.FolderID != nil && strings.TrimSpace(*db.FolderID) != "" {
 					for _, f := range folderBreadcrumbChain(snap.Folders, *db.FolderID) {
 						fid := f.ID
-						design.Icon(c, "chevron-right", 13, design.ColorMutedForeground())
 						a.renderCrumbBtn(c, "tb-note-f-"+fid, truncateRunes(f.Name, 18), func() { a.OpenFolder(fid) })
+						ui.Text(c, "/").Font(theme.UIFamily()).FontSize(12).TextColor(design.ColorMutedForeground())
 					}
 				}
-				design.Icon(c, "chevron-right", 13, design.ColorMutedForeground())
 				colName := strings.TrimSpace(db.Name)
 				if colName == "" {
 					colName = "未命名集合"
 				}
 				cid := db.ID
 				a.renderCrumbBtn(c, "tb-note-col-"+cid, truncateRunes(colName, 20), func() { a.OpenCollection(cid) })
+				ui.Text(c, "/").Font(theme.UIFamily()).FontSize(12).TextColor(design.ColorMutedForeground())
 			}
 		} else {
 			var fid string
@@ -447,13 +445,12 @@ func (a *App) renderNoteBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot, 
 			if fid != "" {
 				for _, f := range folderBreadcrumbChain(snap.Folders, fid) {
 					id := f.ID
-					design.Icon(c, "chevron-right", 13, design.ColorMutedForeground())
 					a.renderCrumbBtn(c, "tb-note-f-"+id, truncateRunes(f.Name, 18), func() { a.OpenFolder(id) })
+					ui.Text(c, "/").Font(theme.UIFamily()).FontSize(12).TextColor(design.ColorMutedForeground())
 				}
 			}
 		}
 
-		design.Icon(c, "chevron-right", 13, design.ColorMutedForeground())
 		title := noteDisplayTitle(a.noteTitle, "")
 		if activeNote != nil {
 			title = noteDisplayTitle(a.noteTitle, activeNote.Excerpt)
@@ -462,16 +459,14 @@ func (a *App) renderNoteBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot, 
 			SingleLine().
 			Shrink(1).
 			Font(theme.UIFamily()).
-			FontSize(design.TextSM).
-			FontWeight(500).
+			FontSize(12.5).
+			FontWeight(600).
 			TextColor(design.ColorForeground())
 	})
 }
 
 func (a *App) renderWhiteboardBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot, wbID string) {
-	ui.Row(c).Key("tb-wb-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
-		a.renderCrumbBtn(c, "tb-wb-root", "工作区", func() { a.OpenHome() })
-
+	ui.Row(c).Key("tb-wb-crumbs").Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 		var fid string
 		if sum, ok := a.st.FindWhiteboard(wbID); ok && sum.FolderID != nil {
 			fid = *sum.FolderID
@@ -479,14 +474,13 @@ func (a *App) renderWhiteboardBreadcrumb(c *ui.Context, snap state.WorkspaceSnap
 		if fid != "" {
 			for _, f := range folderBreadcrumbChain(snap.Folders, fid) {
 				id := f.ID
-				design.Icon(c, "chevron-right", 13, design.ColorMutedForeground())
 				a.renderCrumbBtn(c, "tb-wb-f-"+id, truncateRunes(f.Name, 18), func() { a.OpenFolder(id) })
+				ui.Text(c, "/").Font(theme.UIFamily()).FontSize(12).TextColor(design.ColorMutedForeground())
 			}
 		}
 
-		design.Icon(c, "chevron-right", 13, design.ColorMutedForeground())
-		ui.Row(c).Padding(0, 4).AlignItems(ui.Center).Shrink(0).Children(func() {
-			design.Icon(c, "board", 14, design.ColorMutedForeground())
+		ui.Row(c).Padding(0, 2).AlignItems(ui.Center).Shrink(0).Children(func() {
+			design.Icon(c, "board", 13.5, design.ColorMutedForeground())
 		})
 
 		prevTitle := a.wbTitle

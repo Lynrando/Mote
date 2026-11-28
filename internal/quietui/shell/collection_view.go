@@ -813,18 +813,16 @@ func (a *App) renderCollectionHeaderAndToolbar(
 		title = "未命名集合"
 	}
 
-	ui.Column(c).FillWidth().Padding(14, 28, 8, 28).Gap(10).Shrink(0).Children(func() {
-		// Title row
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-			design.Icon(c, "database", 20, design.ColorBrandAccent())
-			ui.Text(c, title).
-				Font(theme.UIFamily()).
-				FontSize(22).
-				FontWeight(700).
-				TextColor(design.ColorForeground()).
-				SingleLine()
-			design.NewBadge(fmt.Sprintf("%d 条记录", totalCount)).Render(c)
-		})
+	_ = totalCount
+	ui.Column(c).FillWidth().Padding(10, 28, 8, 28).Gap(12).Shrink(0).Children(func() {
+		// Clean bold Collection Title (1:1 to approved prototype — zero icon/badge clutter)
+		ui.Text(c, title).
+			Font(theme.UIFamily()).
+			FontSize(26).
+			FontWeight(700).
+			FixedLineHeight(32).
+			TextColor(design.ColorForeground()).
+			SingleLine()
 
 		// View tabs + "+" inside ONE unified pill track (left) + circular glass icons & single "+ 新建" (right)
 		isGlass := theme.IsGlassSurface()
@@ -1128,8 +1126,8 @@ func (a *App) renderCollectionTable(
 	tableOuter := ui.Box(c).Key("col-table-wrap-"+db.ID).
 		FillWidth().
 		Radius(design.SurfaceRadiusCard()).
-		Border(1, design.ColorCardBorder()).
-		Background(design.ColorCard()).
+		Border(0.75, design.ColorCardBorder()).
+		Background(design.ColorSurfaceCard()).
 		Clip()
 	design.ApplyShadows(tableOuter, design.ShadowCardRest())
 
@@ -1141,31 +1139,37 @@ func (a *App) renderCollectionTable(
 				MinWidth(minTableW)
 
 			tableBox.Children(func() {
-				// Header Row (clean Notion/Linear horizontal hairline, zero vertical Excel borders)
-				ui.Row(c).Key("col-table-hdr").
+				// Header Row (transparent glass/paper header with 0.5px bottom hairline — 1:1 to prototype)
+				hasSelection := len(cs.selectedRows) > 0
+				hdrRow := ui.Row(c).Key("col-table-hdr").
 					FillWidth().
 					Height(36).
-					Background(design.ColorSurfaceSubtle()).
-					BorderWidth(0, 0, 1, 0).
-					BorderColor(design.ColorBorder()).
-					AlignItems(ui.Center).
-					Children(func() {
-						// Select All Checkbox
-						ui.Row(c).Width(36).FillHeight().Center().Shrink(0).Children(func() {
-							design.Checkbox(c, allSelected,
-								design.WithCheckboxID("col-select-all"),
-								design.WithCheckboxOnClick(func() {
-									if allSelected {
-										clear(cs.selectedRows)
-									} else {
-										for _, r := range rows {
-											cs.selectedRows[r.ID] = true
-										}
+					BorderWidth(0, 0, 0.5, 0).
+					BorderColor(design.ColorSurfaceRim()).
+					AlignItems(ui.Center)
+				hdrHovered := hdrRow.Hovered()
+				hdrRow.Children(func() {
+					// Select All Checkbox (circular in Glass, subtle at rest)
+					hdrCbOpacity := float32(0.45)
+					if allSelected || hasSelection || hdrHovered {
+						hdrCbOpacity = 1
+					}
+					ui.Row(c).Width(36).FillHeight().Center().Shrink(0).Opacity(hdrCbOpacity).Children(func() {
+						design.Checkbox(c, allSelected,
+							design.WithCheckboxID("col-select-all"),
+							design.WithSurfaceStyle(),
+							design.WithCheckboxOnClick(func() {
+								if allSelected {
+									clear(cs.selectedRows)
+								} else {
+									for _, r := range rows {
+										cs.selectedRows[r.ID] = true
 									}
-									a.st.Invalidate()
-								}),
-							)
-						})
+								}
+								a.st.Invalidate()
+							}),
+						)
+					})
 
 						// Title Column Header (Locked System Property)
 						ui.Row(c).MinWidth(220).Grow(2).Shrink(1).Basis(0).FillHeight().Padding(0, 10).Gap(6).AlignItems(ui.Center).
@@ -1265,10 +1269,15 @@ func (a *App) renderCollectionTable(
 					}
 
 					tr.Children(func() {
-						// 1. Row Selection Checkbox (ONLY selects row for Batch Bar, never modifies business fields!)
-						ui.Row(c).Width(36).FillHeight().Center().Shrink(0).Children(func() {
+						// 1. Row Selection Checkbox (hover/selection revealed, circular in Glass — 1:1 to prototype!)
+						cbOpacity := float32(0)
+						if isSel || hovered || hasSelection {
+							cbOpacity = 1
+						}
+						ui.Row(c).Width(36).FillHeight().Center().Shrink(0).Opacity(cbOpacity).Children(func() {
 							design.Checkbox(c, isSel,
 								design.WithCheckboxID("col-sel-"+row.ID),
+								design.WithSurfaceStyle(),
 								design.WithCheckboxOnClick(func() {
 									if cs.selectedRows[row.ID] {
 										delete(cs.selectedRows, row.ID)
@@ -1400,6 +1409,7 @@ func (a *App) renderCollectionTableCell(
 			next := !boolVal
 			design.Checkbox(c, boolVal,
 				design.WithCheckboxID("cell-cb-"+row.ID+"-"+prop.ID),
+				design.WithSurfaceStyle(),
 				design.WithCheckboxOnClick(func() {
 					a.saveCollectionCellValue(row.ID, prop, "", next)
 				}),
@@ -2336,39 +2346,77 @@ func (a *App) renderCollectionSidePeek(
 		Width(520).
 		ZIndex(20).
 		Radius(design.SurfaceRadiusPopover()).
-		Background(design.ColorPopover()).
+		Background(design.ColorSurfaceCard()).
 		Border(0.75, design.ColorCardBorder()).
 		Clip()
 	design.ApplyShadows(drawer, design.ShadowDialog())
 
 	drawer.Children(func() {
-		// Top action bar: Expand to Full Page (⤢) + Close (×)
+		// Top action bar: Collection Name (left) + Expand (⤢), Delete (🗑), Close (×) (right — 1:1 to prototype!)
+		colLabel := strings.TrimSpace(db.Name)
+		if colLabel == "" {
+			colLabel = "未命名集合"
+		}
 		ui.Row(c).
 			FillWidth().
 			Height(42).
-			Padding(0, 12).
+			Padding(0, 14).
 			Gap(4).
 			AlignItems(ui.Center).
-			BorderWidth(0, 0, 1, 0).
-			BorderColor(design.ColorBorder()).
+			BorderWidth(0, 0, 0.5, 0).
+			BorderColor(design.ColorSurfaceRim()).
 			Shrink(0).
 			Children(func() {
-				design.GhostButton("peek-expand-full").
-					Size(design.ButtonXs).
-					Icon("maximize").
-					Tooltip("全屏打开文档").
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+					design.Icon(c, "table", 13.5, design.ColorMutedForeground())
+					ui.Text(c, truncateRunes(colLabel, 24)).
+						SingleLine().
+						Shrink(1).
+						Font(theme.UIFamily()).
+						FontSize(design.TextXS).
+						FontWeight(500).
+						TextColor(design.ColorMutedForeground())
+				})
+
+				ui.Spacer(c)
+
+				if sysProps.Content {
+					design.GhostButton("peek-expand-full").
+						Size(design.ButtonXs).
+						Icon("maximize").
+						Tooltip("全屏打开文档").
+						OnClick(func() {
+							a.flushPeekNote()
+							targetID := rowID
+							cs.peekNoteID = ""
+							cs.peekLoadedID = ""
+							_ = a.st.Refresh(context.Background())
+							a.OpenNote(targetID)
+						}).
+						Render(c).
+						Label("全屏打开")
+				}
+
+				delBtn := ui.ButtonBase(c.Key("peek-delete-rec")).
+					Label("删除记录").
+					Tooltip("删除记录").
+					Size(26, 26).
+					Radius(design.SurfaceRadiusControl()).
+					Center().
+					FocusRing(false).
+					Cursor(ui.CursorPointer).
 					OnClick(func() {
-						a.flushPeekNote()
 						targetID := rowID
 						cs.peekNoteID = ""
 						cs.peekLoadedID = ""
-						_ = a.st.Refresh(context.Background())
-						a.OpenNote(targetID)
-					}).
-					Render(c).
-					Label("全屏打开")
-
-				ui.Spacer(c)
+						a.DeleteNoteToTrash(targetID)
+					})
+				if delBtn.Hovered() {
+					delBtn.Background(design.ColorDestructiveSoft())
+				}
+				delBtn.Children(func() {
+					design.Icon(c, "bin", 13.5, design.ColorDestructive())
+				})
 
 				design.GhostButton("peek-close").
 					Size(design.ButtonXs).
@@ -2386,13 +2434,13 @@ func (a *App) renderCollectionSidePeek(
 			})
 
 		// Title + Properties Key-Value List (aligned at X=50 with BlockEditor body column)
-		ui.Column(c).FillWidth().Padding(16, 28, 10, 50).Gap(12).Shrink(0).Children(func() {
+		ui.Column(c).FillWidth().Padding(18, 28, 12, 50).Gap(12).Shrink(0).Children(func() {
 			prevTitle := cs.peekTitle
 			titleInp := ui.TextInputBase(c.Key("peek-title-"+rowID), &cs.peekTitle).
 				Label("记录标题").
 				FillWidth().
 				Font(theme.UIFamily()).
-				FontSize(22).
+				FontSize(23).
 				FontWeight(700).
 				TextColor(design.ColorForeground()).
 				Placeholder("无标题").
@@ -2410,9 +2458,10 @@ func (a *App) renderCollectionSidePeek(
 
 			// Key-Value Schema Properties
 			a.renderRecordPropertiesList(c, db, rowID, props, valMap[rowID], true)
-		})
 
-		design.Separator(c)
+			// Inset hairline divider aligned with Title & BlockEditor column
+			ui.Box(c).FillWidth().Height(0.5).Margin(4, 0, 0, 0).Background(design.ColorSurfaceRim())
+		})
 
 		// Content Area: EXACT SAME BlockEditor engine as standalone Documents when Content is enabled!
 		if sysProps.Content {
@@ -2542,6 +2591,7 @@ func (a *App) renderRecordPropertiesList(
 						next := !boolVal
 						design.Checkbox(c, boolVal,
 							design.WithCheckboxID(prefix+"-cb-"+rowID+"-"+prop.ID),
+							design.WithSurfaceStyle(),
 							design.WithCheckboxOnClick(func() { a.saveCollectionCellValue(rowID, prop, "", next) }),
 						)
 					case "select":

@@ -456,7 +456,7 @@ func (a *App) renderNoteView(
 					ExternalVersion: a.noteExtVer,
 					Compact:         false,
 					ReadOnly:        false,
-					ShowTOC:         !a.focusMode,
+					ShowTOC:         false,
 					Placeholder:     "开始书写，输入 / 插入块，输入 [[ 链接笔记…",
 					ScrollToHeading: a.noteScrollHeading,
 					Typography:      prefs.Typography,

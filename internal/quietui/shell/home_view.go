@@ -624,30 +624,60 @@ func (a *App) renderHomeActionRow(
 						renderMinimalTab("home-tab-fav", "收藏", homeTabFavorites)
 					})
 				} else {
-					design.NewSegmented("home-tab-seg").
-						Add(design.NewSegment("home-tab-all", "我的文档").
-							Selected(hs.tab == homeTabAll).
+					// Apple Glass: floating frosted white pill segmented bar (g-pill concentric-pill-bar).
+					tabBar := ui.Row(c).Key("home-tab-seg").
+						Padding(3).
+						Gap(2).
+						Radius(design.RadiusPill).
+						Background(design.ColorSurfaceGlassPill()).
+						Border(0.5, design.ColorCardBorder()).
+						AlignItems(ui.Center)
+					design.ApplyShadows(tabBar, design.ShadowGlassPill())
+					renderGlassTab := func(id, label string, targetTab homeTabMode) {
+						active := hs.tab == targetTab
+						btn := ui.ButtonBase(c.Key(id)).
+							Label(label).
+							Height(26).
+							Padding(0, 14).
+							Radius(design.RadiusPill).
+							Row().Center().
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
 							OnClick(func() {
-								if hs.tab != homeTabAll {
-									hs.tab = homeTabAll
+								if hs.tab != targetTab {
+									hs.tab = targetTab
 									hs.exitBatchMode()
 									hs.closeMenus()
 								}
-							})).
-						Add(design.NewSegment("home-tab-fav", "收藏").
-							Selected(hs.tab == homeTabFavorites).
-							OnClick(func() {
-								if hs.tab != homeTabFavorites {
-									hs.tab = homeTabFavorites
-									hs.exitBatchMode()
-									hs.closeMenus()
-								}
-							})).
-						Render(c)
+							})
+						fg := design.ColorMutedForeground()
+						weight := 500
+						if active {
+							fg = design.ColorForeground()
+							btn.Background(design.ColorSidebarActivePill())
+							if !theme.Dark() {
+								design.ApplyShadows(btn, design.ShadowXs())
+							}
+						} else if btn.Hovered() {
+							fg = design.ColorForeground()
+						}
+						btn.Children(func() {
+							ui.Text(c, label).
+								SingleLine().
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								FontWeight(weight).
+								TextColor(fg)
+						})
+					}
+					tabBar.Children(func() {
+						renderGlassTab("home-tab-all", "我的文档", homeTabAll)
+						renderGlassTab("home-tab-fav", "收藏", homeTabFavorites)
+					})
 				}
 			})
 
-			// Right cluster: Icon-Button-First ("批量管理" + Grid/List toggle — matching approved prototype).
+			// Right cluster: Icon-Button-First ("批量管理" square-check + Grid/List toggle — 1:1 to prototype).
 			isGlass := theme.IsGlassSurface()
 			ui.Row(c).Key("home-action-right").AlignItems(ui.Center).Gap(8).Children(func() {
 				batchR := design.SurfaceRadiusControl()
@@ -669,7 +699,7 @@ func (a *App) renderHomeActionRow(
 					design.GhostButton("home-batch-btn").
 						Size(design.ButtonXs).
 						Width(28).Height(28).Radius(batchR).
-						Icon("batch").
+						Icon("square-check").
 						Selected(hs.batchMode).
 						Disabled(itemCount == 0 && !hs.batchMode).
 						Tooltip("批量管理").
@@ -685,16 +715,54 @@ func (a *App) renderHomeActionRow(
 						Label("批量管理")
 				})
 
-				design.NewSegmented("home-view-seg").
-					Add(design.NewSegment("home-view-grid", "").
-						Icon("view-grid").
-						Selected(viewMode == state.HomeViewGrid).
-						OnClick(func() { a.setHomeViewMode(state.HomeViewGrid) })).
-					Add(design.NewSegment("home-view-list", "").
-						Icon("view-list").
-						Selected(viewMode == state.HomeViewList).
-						OnClick(func() { a.setHomeViewMode(state.HomeViewList) })).
-					Render(c)
+				if isGlass {
+					vBar := ui.Row(c).Key("home-view-seg").
+						Padding(3).
+						Gap(2).
+						Radius(design.RadiusPill).
+						Background(design.ColorSurfaceGlassPill()).
+						Border(0.5, design.ColorCardBorder()).
+						AlignItems(ui.Center)
+					design.ApplyShadows(vBar, design.ShadowGlassPill())
+					renderViewBtn := func(id, iconName, targetMode string) {
+						active := viewMode == targetMode
+						b := ui.ButtonBase(c.Key(id)).
+							Size(28, 26).
+							Radius(design.RadiusPill).
+							Center().
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
+							OnClick(func() { a.setHomeViewMode(targetMode) })
+						icCol := design.ColorMutedForeground()
+						if active {
+							icCol = design.ColorForeground()
+							b.Background(design.ColorSidebarActivePill())
+							if !theme.Dark() {
+								design.ApplyShadows(b, design.ShadowXs())
+							}
+						} else if b.Hovered() {
+							icCol = design.ColorForeground()
+						}
+						b.Children(func() {
+							design.Icon(c, iconName, 14, icCol)
+						})
+					}
+					vBar.Children(func() {
+						renderViewBtn("home-view-grid", "view-grid", state.HomeViewGrid)
+						renderViewBtn("home-view-list", "view-list", state.HomeViewList)
+					})
+				} else {
+					design.NewSegmented("home-view-seg").
+						Add(design.NewSegment("home-view-grid", "").
+							Icon("view-grid").
+							Selected(viewMode == state.HomeViewGrid).
+							OnClick(func() { a.setHomeViewMode(state.HomeViewGrid) })).
+						Add(design.NewSegment("home-view-list", "").
+							Icon("view-list").
+							Selected(viewMode == state.HomeViewList).
+							OnClick(func() { a.setHomeViewMode(state.HomeViewList) })).
+						Render(c)
+				}
 			})
 		})
 }
@@ -779,7 +847,7 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 
 	preview := a.getOrLoadHomeNotePreview(doc.ID, doc.UpdatedAt)
 
-	cardBg := design.ColorCard()
+	cardBg := design.ColorSurfaceCard()
 	cardR := design.SurfaceRadiusCard()
 	card := ui.Box(c).Key("home-note-card-"+doc.ID).
 		Width(cardW).
@@ -977,7 +1045,7 @@ func (a *App) renderHomeWhiteboardCard(c *ui.Context, doc state.DocItem, cardW, 
 		Width(cardW).
 		Height(cardH).
 		Radius(design.SurfaceRadiusCard()).
-		Background(design.ColorCard()).
+		Background(design.ColorSurfaceCard()).
 		Border(1, design.ColorCardBorder()).
 		Clip().
 		Cursor(ui.CursorPointer)
@@ -1153,21 +1221,21 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 
 	hovered := outer.Hovered()
 
-	// Paint offset stacked back-sheet strictly BEHIND the main card via Draw (never overlapping header!).
+	// Paint offset lavender-glass (Glass) or warm-stone (Minimal) stacked sheet strictly BEHIND card!
 	backY := float32(1)
 	if hovered {
 		backY = 0
 	}
 	var backFill, backStroke ui.Color
 	if theme.IsMinimalSurface() {
-		backFill = design.Pick(0xebeae6, 0x26262a)
+		backFill = design.Pick(0xecebe7, 0x27272d)
 		backStroke = design.ColorCardBorder()
 	} else if theme.Dark() {
-		backFill = design.Alpha(theme.Hex(0x60a5fa), 0.16)
-		backStroke = design.Alpha(theme.Hex(0x93c5fd), 0.22)
+		backFill = theme.RGBF(114, 92, 184, 0.28)
+		backStroke = design.Alpha(theme.Hex(0xc4b5fd), 0.18)
 	} else {
-		backFill = theme.RGBF(214, 226, 246, 0.72)
-		backStroke = theme.RGBF(96, 130, 190, 0.22)
+		backFill = theme.RGBF(164, 146, 228, 0.26)
+		backStroke = theme.RGBF(124, 104, 198, 0.18)
 	}
 	outer.Draw(func(p *ui.Painter, r ui.Rect) {
 		sheetR := max(8, cardR-3)
@@ -1181,12 +1249,27 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 		p.Stroke(sheetRect, backStroke, 0.75, sheetR)
 	})
 
+	// Resolve live schema Select & Date properties for 3-column miniature table preview (matching prototype!).
+	dbProps := collectionPropsForDB(snap, db.ID)
+	valMap := buildPropValueMap(snap)
+	var selProp *model.PropertyDefinition
+	var selOpts []collectionPropDraftOption
+	var dateProp *model.PropertyDefinition
+	for i := range dbProps {
+		if selProp == nil && dbProps[i].Type == "select" {
+			selProp = &dbProps[i]
+			selOpts = parsePropertyOptionsOrdered(selProp.ConfigJSON)
+		} else if dateProp == nil && dbProps[i].Type == "date" {
+			dateProp = &dbProps[i]
+		}
+	}
+
 	outer.Children(func() {
 		card := ui.Column(c).Key("home-col-card-"+db.ID).
 			Fill().
 			Radius(cardR).
-			Background(design.ColorCard()).
-			Border(1, design.ColorCardBorder()).
+			Background(design.ColorSurfaceCard()).
+			Border(0.75, design.ColorCardBorder()).
 			Clip()
 		design.ApplyShadows(card, design.ShadowCardRest())
 		if hovered {
@@ -1195,29 +1278,29 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 
 		card.Children(func() {
 			design.InRaised(func() {
-				// Header band with accented DB badge + Collection title + record count
+				// Header band with accented table badge + Collection title + record count
 				ui.Row(c).FillWidth().
-					Padding(10, 12).
+					Padding(10, 14).
 					Gap(8).
 					AlignItems(ui.Center).
 					Background(design.ColorSurfaceSubtle()).
-					BorderWidth(0, 0, 0.75, 0).
+					BorderWidth(0, 0, 0.5, 0).
 					BorderColor(design.ColorSurfaceRim()).
 					Shrink(0).
 					Children(func() {
 						ui.Row(c).Size(20, 20).Radius(6).Center().Shrink(0).
 							Background(design.ColorBrandAccentSoft()).
 							Children(func() {
-								design.Icon(c, "database", 12, design.ColorBrandAccent())
+								design.Icon(c, "table", 12, design.ColorBrandAccent())
 							})
 						ui.Text(c, truncateRunes(title, 20)).
 							SingleLine().
 							Grow(1).
 							MinWidth(0).
 							Font(theme.UIFamily()).
-							FontSize(13).
+							FontSize(13.5).
 							FontWeight(600).
-							FixedLineHeight(17).
+							FixedLineHeight(18).
 							TextColor(design.ColorForeground())
 						ui.Text(c, fmt.Sprintf("%d", len(dbNotes))).
 							SingleLine().
@@ -1227,56 +1310,87 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 							TextColor(design.ColorMutedForeground())
 					})
 
-				// Miniature table rows preview (Chinese headers + live timestamps + quiet skeleton when empty)
-				ui.Column(c).FillWidth().Grow(1).Shrink(1).MinHeight(0).Padding(8, 12, 8, 12).Gap(4).Clip().Children(func() {
-					ui.Row(c).FillWidth().Padding(0, 0, 4, 0).BorderWidth(0, 0, 0.5, 0).BorderColor(design.ColorSurfaceRim()).Children(func() {
-						ui.Text(c, "标题").SingleLine().Grow(1).Font(theme.UIFamily()).FontSize(8.5).TextColor(design.ColorPlaceholder())
-						ui.Text(c, "更新").SingleLine().Shrink(0).Font(theme.UIFamily()).FontSize(8.5).TextColor(design.ColorPlaceholder())
+				// Miniature 3-column schema table preview (Title | Select status dot+label | Date/Updated)
+				ui.Column(c).FillWidth().Grow(1).Shrink(1).MinHeight(0).Padding(8, 12, 8, 12).Gap(3).Clip().Children(func() {
+					ui.Row(c).FillWidth().Gap(4).Padding(0, 0, 4, 0).BorderWidth(0, 0, 0.5, 0).BorderColor(design.ColorSurfaceRim()).Children(func() {
+						ui.Text(c, "标题").SingleLine().Grow(1).Font(theme.UIFamily()).FontSize(8).TextColor(design.ColorPlaceholder())
+						if selProp != nil {
+							ui.Text(c, truncateRunes(selProp.Name, 6)).SingleLine().Width(46).Shrink(0).Font(theme.UIFamily()).FontSize(8).TextColor(design.ColorPlaceholder())
+						}
+						rightHdr := "更新"
+						if dateProp != nil {
+							rightHdr = truncateRunes(dateProp.Name, 4)
+						}
+						ui.Text(c, rightHdr).SingleLine().Shrink(0).Font(theme.UIFamily()).FontSize(8).TextColor(design.ColorPlaceholder())
 					})
 					if len(dbNotes) == 0 {
 						skelCol := design.ColorSurfaceSubtle()
-						widths := []float32{0.62, 0.48, 0.54}
+						widths := []float32{0.58, 0.44, 0.52}
 						for idx, wf := range widths {
 							ui.Row(c).Key(fmt.Sprintf("col-skel-%s-%d", db.ID, idx)).
 								FillWidth().Gap(6).AlignItems(ui.Center).Padding(5, 0).
 								BorderWidth(0, 0, 0.5, 0).BorderColor(design.ColorSurfaceRim()).
 								Children(func() {
-									ui.Box(c).Size(5, 5).Radius(3).Shrink(0).Background(skelCol)
-									ui.Box(c).Height(5).Width((cardW - 60) * wf).Radius(2.5).Background(skelCol)
+									ui.Box(c).Height(5).Width((cardW - 64) * wf).Radius(2.5).Background(skelCol)
 									ui.Spacer(c)
-									ui.Box(c).Height(5).Width(22).Radius(2.5).Shrink(0).Background(skelCol)
+									ui.Box(c).Size(5, 5).Radius(3).Shrink(0).Background(skelCol)
+									ui.Box(c).Height(5).Width(24).Radius(2.5).Shrink(0).Background(skelCol)
 								})
 						}
-						ui.Row(c).FillWidth().Padding(6, 0, 0, 0).Children(func() {
-							ui.Text(c, "点击添加第一条记录").Font(theme.UIFamily()).FontSize(9.5).TextColor(design.ColorPlaceholder())
-						})
 					} else {
 						limit := min(len(dbNotes), 5)
 						hues := []string{"blue", "green", "amber", "purple", "rose"}
 						for i := 0; i < limit; i++ {
 							n := dbNotes[i]
-							_, _, dot := design.SemanticTagColors(hues[i%len(hues)])
+							rowVals := valMap[n.ID]
 							rowTitle := strings.TrimSpace(n.Title)
 							if rowTitle == "" {
 								rowTitle = "未命名记录"
 							}
-							ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Padding(3, 0).
+							ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Padding(3.5, 0).
 								BorderWidth(0, 0, 0.5, 0).BorderColor(design.ColorSurfaceRim()).
 								Children(func() {
-									ui.Box(c).Size(5, 5).Radius(3).Shrink(0).Background(dot)
-									ui.Text(c, truncateRunes(rowTitle, 16)).
+									ui.Text(c, truncateRunes(rowTitle, 14)).
 										SingleLine().
 										Grow(1).
 										MinWidth(0).
 										Font(theme.UIFamily()).
-										FontSize(9.5).
+										FontSize(8.5).
+										FontWeight(500).
 										TextColor(design.ColorForeground())
-									if n.UpdatedAt > 0 {
-										ui.Text(c, formatRelativeTime(n.UpdatedAt)).
+
+									if selProp != nil {
+										rawSel, _ := decodeCellRawValue("select", rowVals[selProp.ID].ValueJSON)
+										lbl, colName := resolveSelectOptionDisplay(selOpts, rawSel)
+										if lbl == "" && len(selOpts) > 0 {
+											lbl = selOpts[i%len(selOpts)].Label
+											colName = selOpts[i%len(selOpts)].Color
+										}
+										if colName == "" {
+											colName = hues[i%len(hues)]
+										}
+										_, _, dot := design.SemanticTagColors(colName)
+										ui.Row(c).Width(46).Shrink(0).Gap(3).AlignItems(ui.Center).Children(func() {
+											if lbl != "" {
+												ui.Box(c).Size(5, 5).Radius(3).Shrink(0).Background(dot)
+												ui.Text(c, truncateRunes(lbl, 4)).SingleLine().Shrink(1).Font(theme.UIFamily()).FontSize(8).TextColor(design.ColorMutedForeground())
+											}
+										})
+									}
+
+									rightTxt := ""
+									if dateProp != nil {
+										rightTxt, _ = decodeCellRawValue("date", rowVals[dateProp.ID].ValueJSON)
+									}
+									if rightTxt == "" && n.UpdatedAt > 0 {
+										rightTxt = formatRelativeTime(n.UpdatedAt)
+									}
+									if rightTxt != "" {
+										ui.Text(c, truncateRunes(rightTxt, 6)).
 											SingleLine().
 											Shrink(0).
 											Font(theme.UIFamily()).
-											FontSize(8.5).
+											FontSize(8).
 											TextColor(design.ColorPlaceholder())
 									}
 								})

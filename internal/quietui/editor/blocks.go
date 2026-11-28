@@ -1986,6 +1986,7 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 							c,
 							checked,
 							design.WithCheckboxID("task-cb-"+it.ID),
+							design.WithSurfaceStyle(),
 							design.WithCheckboxDisabled(props.ReadOnly),
 							design.WithCheckboxOnClick(func() {
 								if props.ReadOnly {
