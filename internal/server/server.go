@@ -125,6 +125,13 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("GET /api/v1/notes/{id}/revisions", s.handleListNoteRevisions)
 	mux.HandleFunc("GET /api/v1/notes/{id}/revisions/{revId}", s.handleGetNoteRevision)
 	mux.HandleFunc("POST /api/v1/notes/{id}/revisions/{revId}/restore", s.handleRestoreNoteRevision)
+	mux.HandleFunc("GET /api/v1/notes/{id}/blocks", s.handleListNoteBlocks)
+	mux.HandleFunc("POST /api/v1/notes/{id}/blocks", s.handleInsertNoteBlocks)
+	mux.HandleFunc("GET /api/v1/notes/{id}/blocks/{blockRef}", s.handleGetNoteBlock)
+	mux.HandleFunc("PATCH /api/v1/notes/{id}/blocks/{blockRef}", s.handleUpdateNoteBlock)
+	mux.HandleFunc("POST /api/v1/notes/{id}/blocks/{blockRef}/convert", s.handleConvertNoteBlock)
+	mux.HandleFunc("POST /api/v1/notes/{id}/blocks/{blockRef}/move", s.handleMoveNoteBlock)
+	mux.HandleFunc("DELETE /api/v1/notes/{id}/blocks/{blockRef}", s.handleDeleteNoteBlock)
 	mux.HandleFunc("GET /api/v1/notes/{id}/export/md", s.handleExportNoteMD)
 
 	// Folders

@@ -426,6 +426,7 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 		},
 	}...)
 	base = append(base, e.whiteboardToolDefinitions()...)
+	base = append(base, e.blocksAndHistoryToolDefinitions()...)
 	return base
 }
 
@@ -442,6 +443,9 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 	}
 
 	if resp, handled := e.handleCollectionToolsCall(ctx, req.ID, params.Name, params.Arguments); handled {
+		return resp
+	}
+	if resp, handled := e.handleBlocksAndHistoryToolCall(ctx, req.ID, params.Name, params.Arguments); handled {
 		return resp
 	}
 

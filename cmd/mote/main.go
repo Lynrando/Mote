@@ -142,12 +142,14 @@ Notes CLI (works with or without the desktop app running!):
     mote tag <id-prefix> [--add t1,t2] [--rm t3]
     mote pin <id-prefix> | unpin <id-prefix>
     mote rm <id-prefix> | restore <id-prefix>
-    mote folder ls [--json] | create <name> [--parent <path|id>] [--icon ...] | rename <path|id> <new-name> | rm <path|id>
+    mote block <ls|get|append|insert|update|convert|move|rm> <note-ref> [args...] [--json]
+    mote history <ls|show|restore> <note-ref> [rev-id-or-prefix] [--json]
+    mote folder ls [--json] | create <name> [--parent <path|id>] [--icon ...] | rename <path|id> <new-name> | mv <ref> (--parent <ref> | --root) | rm <path|id> | restore <ref>
     mote collection|db <ls|create|show|update|rm|restore> ... [--json]
     mote collection|db prop <ls|add|update|rm> <col-ref> ... [--json]
     mote collection|db view <ls|add|update|duplicate|reorder|rm> <col-ref> ... [--json]
     mote collection|db row <ls|show|add|set|unset|rm> <col-ref> ... [--json]
-    mote template ls [--scope note|database|any] [--json]
+    mote template <ls|show|create|update|rm|use> ... [--json]
     mote board|canvas ls [--json] | new <title> [--folder <ref>] [--json] | show <board-ref> [--json]
     mote board|canvas rename <board-ref> <new-title> | mv <board-ref> (--folder <ref> | --root) | pin <board-ref> | unpin <board-ref>
     mote board|canvas svg <board-ref> [--out <file.svg>] | clear <board-ref>
