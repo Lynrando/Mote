@@ -442,18 +442,24 @@ func (s *Service) ReplyCommentThread(ctx context.Context, threadRef string, auth
 		if cur == nil || cur.DeletedAt != nil {
 			return fmt.Errorf("%w: comment thread %q", ErrNotFound, target.ID)
 		}
+		msgAt := nowMs
+		for _, existing := range cur.Messages {
+			if existing.CreatedAt >= msgAt {
+				msgAt = existing.CreatedAt + 1
+			}
+		}
 		msg := model.CommentMessage{
 			ID:        msgID,
 			ThreadID:  cur.ID,
 			Author:    cleanAuthor,
 			Body:      cleanBody,
-			CreatedAt: nowMs,
-			UpdatedAt: nowMs,
+			CreatedAt: msgAt,
+			UpdatedAt: msgAt,
 		}
 		if err := tx.UpsertCommentMessage(ctx, msg); err != nil {
 			return err
 		}
-		cur.UpdatedAt = nowMs
+		cur.UpdatedAt = msgAt
 		if err := tx.UpsertCommentThread(ctx, *cur); err != nil {
 			return err
 		}

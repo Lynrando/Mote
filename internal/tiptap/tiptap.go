@@ -39,7 +39,7 @@ var codeLanguageAliases = map[string]string{
 }
 
 var calloutGFMTags = map[string]string{
-	"info": "NOTE",
+	"info": "INFO",
 	"tip":  "TIP",
 	"warn": "WARNING",
 	"note": "NOTE",
@@ -374,28 +374,8 @@ func parseMarkdownBlocksWithImages(text string, resolveImage ImageResolver) []an
 
 		// Notion-style toggle heading: ># / >## / >### / >#### (checked before generic blockquote)
 		if level, summaryText, ok := parseToggleHeadingLine(trimmed); ok {
-			i++
-			var bodyLines []string
-			for i < len(lines) {
-				nextLine := lines[i]
-				if strings.HasPrefix(nextLine, "  ") {
-					bodyLines = append(bodyLines, nextLine[2:])
-					i++
-					continue
-				}
-				if strings.HasPrefix(nextLine, "\t") {
-					bodyLines = append(bodyLines, nextLine[1:])
-					i++
-					continue
-				}
-				if strings.TrimSpace(nextLine) == "" && i+1 < len(lines) &&
-					(strings.HasPrefix(lines[i+1], "  ") || strings.HasPrefix(lines[i+1], "\t")) {
-					bodyLines = append(bodyLines, "")
-					i++
-					continue
-				}
-				break
-			}
+			bodyLines, nextIdx := consumeIndentedToggleBody(lines, i+1)
+			i = nextIdx
 			bodyBlocks := parseMarkdownBlocksWithImages(strings.Join(bodyLines, "\n"), resolveImage)
 			if len(bodyBlocks) == 0 {
 				bodyBlocks = []any{map[string]any{"type": "paragraph"}}
@@ -415,6 +395,14 @@ func parseMarkdownBlocksWithImages(text string, resolveImage ImageResolver) []an
 					},
 				},
 			})
+			continue
+		}
+
+		// Rich blocks: container directives (columns/toggle/collection/whiteboard), <details> toggles,
+		// callouts (> [!INFO/TIP/WARNING/NOTE]), embedded quotes, GFM pipe tables, nested lists, CAS media.
+		if richBlocks, nextIdx, ok := tryParseRichBlock(lines, i, resolveImage); ok {
+			blocks = append(blocks, richBlocks...)
+			i = nextIdx
 			continue
 		}
 
@@ -816,10 +804,19 @@ func parseInlineNodes(s string) []any {
 			}
 		}
 
+		// Extra inline tokens: hardBreak, unknown marks (<!-- mote:mark ... -->), <u>underline</u>, ==highlight==
+		if extraNodes, nextIdx, ok := tryParseExtraInline(s, i); ok {
+			flushPlain()
+			nodes = append(nodes, extraNodes...)
+			i = nextIdx
+			continue
+		}
+
 		// Wikilink: [[note]], [[dir/note]], [[note#heading]], [[dir/note#heading]], [[note|alias]]
 		if i+1 < n && s[i] == '[' && s[i+1] == '[' && (i == 0 || s[i-1] != '\\') {
 			if node, nextIdx, ok := parseWikilinkAt(s, i); ok {
 				flushPlain()
+				nextIdx = consumeOptionalNoteLinkComment(s, nextIdx, node)
 				nodes = append(nodes, node)
 				i = nextIdx
 				continue
@@ -837,14 +834,11 @@ func parseInlineNodes(s string) []any {
 					href := strings.TrimSpace(s[urlStart : urlStart+closeParen])
 					if strings.HasPrefix(href, "http://") || strings.HasPrefix(href, "https://") || strings.HasPrefix(href, "mailto:") {
 						flushPlain()
-						nodes = append(nodes, map[string]any{
-							"type": "text",
-							"text": label,
-							"marks": []any{map[string]any{
-								"type":  "link",
-								"attrs": map[string]any{"href": href},
-							}},
-						})
+						inner := parseInlineNodes(label)
+						nodes = append(nodes, addMarkToInlineNodes(inner, map[string]any{
+							"type":  "link",
+							"attrs": map[string]any{"href": href},
+						})...)
 						i = urlStart + closeParen + 1
 						continue
 					}
@@ -857,11 +851,8 @@ func parseInlineNodes(s string) []any {
 			end := strings.Index(s[i+2:], "**")
 			if end > 0 {
 				flushPlain()
-				nodes = append(nodes, map[string]any{
-					"type":  "text",
-					"text":  s[i+2 : i+2+end],
-					"marks": []any{map[string]any{"type": "bold"}},
-				})
+				inner := parseInlineNodes(s[i+2 : i+2+end])
+				nodes = append(nodes, addMarkToInlineNodes(inner, map[string]any{"type": "bold"})...)
 				i += end + 4
 				continue
 			}
@@ -872,11 +863,8 @@ func parseInlineNodes(s string) []any {
 			end := strings.Index(s[i+2:], "~~")
 			if end > 0 {
 				flushPlain()
-				nodes = append(nodes, map[string]any{
-					"type":  "text",
-					"text":  s[i+2 : i+2+end],
-					"marks": []any{map[string]any{"type": "strike"}},
-				})
+				inner := parseInlineNodes(s[i+2 : i+2+end])
+				nodes = append(nodes, addMarkToInlineNodes(inner, map[string]any{"type": "strike"})...)
 				i += end + 4
 				continue
 			}
@@ -887,11 +875,8 @@ func parseInlineNodes(s string) []any {
 			end := strings.IndexByte(s[i+1:], '*')
 			if end > 0 && s[i+end] != ' ' {
 				flushPlain()
-				nodes = append(nodes, map[string]any{
-					"type":  "text",
-					"text":  s[i+1 : i+1+end],
-					"marks": []any{map[string]any{"type": "italic"}},
-				})
+				inner := parseInlineNodes(s[i+1 : i+1+end])
+				nodes = append(nodes, addMarkToInlineNodes(inner, map[string]any{"type": "italic"})...)
 				i += end + 2
 				continue
 			}
@@ -1005,8 +990,23 @@ func findInlineMathClose(s string, start int) int {
 // --- Typed AST for projection & Markdown serialization ---
 
 type pmMark struct {
-	Type  string         `json:"type"`
-	Attrs map[string]any `json:"attrs,omitempty"`
+	Type  string          `json:"type"`
+	Attrs map[string]any  `json:"attrs,omitempty"`
+	Raw   json.RawMessage `json:"-"`
+}
+
+func (m *pmMark) UnmarshalJSON(data []byte) error {
+	var tmp struct {
+		Type  string         `json:"type"`
+		Attrs map[string]any `json:"attrs,omitempty"`
+	}
+	if err := json.Unmarshal(data, &tmp); err != nil {
+		return err
+	}
+	m.Type = tmp.Type
+	m.Attrs = tmp.Attrs
+	m.Raw = bytes.Clone(bytes.TrimSpace(data))
+	return nil
 }
 
 type pmNode struct {
@@ -1072,7 +1072,7 @@ func collectBlobs(node *pmNode, cover *string, seen map[string]struct{}, out *[]
 			}
 		}
 		return
-	case "moteWhiteboard":
+	case "moteWhiteboard", "moteCollection":
 		return
 	case "columnList", "column":
 		// Recurse into multi-column containers below.
@@ -1106,7 +1106,7 @@ func collectBlockText(node *pmNode, lines *[]string) {
 			}
 		}
 		return
-	case "moteWhiteboard":
+	case "moteWhiteboard", "moteCollection":
 		if title, ok := node.Attrs["title"].(string); ok {
 			if t := strings.TrimSpace(title); t != "" {
 				*lines = append(*lines, t)
@@ -1321,7 +1321,7 @@ func walkApplyTemplateVars(v any, replacer *strings.Replacer) {
 					attrs["caption"] = replacer.Replace(s)
 				}
 			}
-		case "moteWhiteboard":
+		case "moteWhiteboard", "moteCollection":
 			return
 		}
 		if content, ok := node["content"].([]any); ok {
@@ -1578,14 +1578,7 @@ func serializeBlock(node *pmNode, indent string, assetURL func(sha string) strin
 	}
 	switch node.Type {
 	case "columnList":
-		var parts []string
-		for _, col := range node.Content {
-			rendered := serializeBlock(col, indent, assetURL)
-			if strings.TrimSpace(rendered) != "" {
-				parts = append(parts, rendered)
-			}
-		}
-		return strings.Join(parts, "\n\n")
+		return serializeColumnList(node, assetURL)
 	case "column":
 		return serializeBlocks(node.Content, assetURL)
 	case "paragraph":
@@ -1597,22 +1590,10 @@ func serializeBlock(node *pmNode, indent string, assetURL func(sha string) strin
 		}
 		return strings.Repeat("#", level) + " " + serializeInline(node.Content)
 	case "toggleHeading", "toggleBlock":
-		var summary, body string
-		for _, child := range node.Content {
-			switch child.Type {
-			case "toggleHeadingSummary":
-				summary = strings.TrimSpace(serializeInline(child.Content))
-			case "toggleHeadingContent":
-				body = serializeBlocks(child.Content, assetURL)
-			}
-		}
-		if body == "" {
-			return fmt.Sprintf("<details><summary>%s</summary></details>", summary)
-		}
-		return fmt.Sprintf("<details><summary>%s</summary>\n\n%s\n\n</details>", summary, body)
-	case "toggleHeadingSummary":
+		return serializeToggleNode(node, assetURL)
+	case "toggleHeadingSummary", "toggleBlockSummary":
 		return serializeInline(node.Content)
-	case "toggleHeadingContent":
+	case "toggleHeadingContent", "toggleBlockContent":
 		return serializeBlocks(node.Content, assetURL)
 	case "blockMath":
 		latex, _ := node.Attrs["latex"].(string)
@@ -1643,13 +1624,17 @@ func serializeBlock(node *pmNode, indent string, assetURL func(sha string) strin
 			variant = "info"
 		}
 		emoji, _ := node.Attrs["emoji"].(string)
+		hue, _ := node.Attrs["hue"].(string)
 		tag, ok := calloutGFMTags[variant]
 		if !ok {
-			tag = "NOTE"
+			tag = "INFO"
 		}
 		header := "> [!" + tag + "]"
 		if emoji != "" {
 			header += " " + emoji
+		}
+		if strings.TrimSpace(hue) != "" {
+			header += " <!-- hue:" + strings.TrimSpace(hue) + " -->"
 		}
 		inner := serializeBlocks(node.Content, assetURL)
 		if inner == "" {
@@ -1710,16 +1695,9 @@ func serializeBlock(node *pmNode, indent string, assetURL func(sha string) strin
 		}
 		return fmt.Sprintf("[%s](%s)", safeLabel, assetURL(sha))
 	case "moteWhiteboard":
-		label, _ := node.Attrs["title"].(string)
-		label = strings.TrimSpace(label)
-		if label == "" {
-			id, _ := node.Attrs["whiteboardId"].(string)
-			label = strings.TrimSpace(id)
-		}
-		if label == "" {
-			label = "未命名白板"
-		}
-		return fmt.Sprintf("> [白板: %s]", label)
+		return serializeMoteWhiteboard(node)
+	case "moteCollection":
+		return serializeMoteCollection(node)
 	default:
 		if len(node.Content) > 0 {
 			return serializeBlocks(node.Content, assetURL)
@@ -1856,23 +1834,7 @@ func serializeInline(nodes []*pmNode) string {
 				}
 			}
 		case "noteLink":
-			label, _ := n.Attrs["label"].(string)
-			label = strings.TrimSpace(label)
-			if label == "" {
-				rawTarget, _ := n.Attrs["rawTarget"].(string)
-				label = strings.TrimSpace(rawTarget)
-			}
-			if label != "" {
-				heading, _ := n.Attrs["heading"].(string)
-				heading = strings.TrimSpace(heading)
-				b.WriteString("[[")
-				b.WriteString(label)
-				if heading != "" {
-					b.WriteString("#")
-					b.WriteString(heading)
-				}
-				b.WriteString("]]")
-			}
+			b.WriteString(serializeNoteLinkInline(n))
 		default:
 			if len(n.Content) > 0 {
 				b.WriteString(serializeInline(n.Content))
@@ -1913,7 +1875,7 @@ func applyMarks(raw string, marks []pmMark) string {
 			}
 		}
 	}
-	return out
+	return wrapUnknownMarks(out, marks)
 }
 
 func wrapInlineCode(s string) string {

@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
-	"strings"
 	"time"
 
 	"github.com/Lynrando/Mote/internal/model"
@@ -21,6 +19,7 @@ const (
 // NoteRevisionSummary is the compact snapshot metadata returned by GET /api/v1/notes/{id}/revisions.
 type NoteRevisionSummary struct {
 	ID        string `json:"id"`
+	ShortID   string `json:"short_id"`
 	NoteID    string `json:"note_id"`
 	Title     string `json:"title"`
 	Excerpt   string `json:"excerpt"`
@@ -35,6 +34,7 @@ type NoteRevisionDetail struct {
 	NoteID      string          `json:"note_id"`
 	Title       string          `json:"title"`
 	ContentJSON json.RawMessage `json:"content_json"`
+	Markdown    string          `json:"markdown"`
 	PlainText   string          `json:"plain_text"`
 	Excerpt     string          `json:"excerpt"`
 	Reason      string          `json:"reason"`
@@ -100,7 +100,7 @@ func (s *Service) ListNoteRevisions(ctx context.Context, idOrPrefix string) ([]N
 	if err != nil {
 		return nil, err
 	}
-	note, err := ws.resolveNoteRef(idOrPrefix)
+	note, err := ws.resolveNoteRefOrTitle(idOrPrefix)
 	if err != nil {
 		return nil, err
 	}
@@ -116,6 +116,7 @@ func (s *Service) ListNoteRevisions(ctx context.Context, idOrPrefix string) ([]N
 	for _, r := range rows {
 		out = append(out, NoteRevisionSummary{
 			ID:        r.ID,
+			ShortID:   uniqueRevisionPrefix(rows, r.ID),
 			NoteID:    r.NoteID,
 			Title:     r.Title,
 			Excerpt:   tiptap.BuildExcerpt(r.PlainText, 200),
@@ -127,36 +128,34 @@ func (s *Service) ListNoteRevisions(ctx context.Context, idOrPrefix string) ([]N
 	return out, nil
 }
 
-// GetNoteRevision returns a single full revision snapshot (including content_json).
+// GetNoteRevision returns a single full revision snapshot (including content_json and markdown) by ID or unique prefix.
 func (s *Service) GetNoteRevision(ctx context.Context, idOrPrefix, revID string) (*NoteRevisionDetail, error) {
 	ws, err := s.loadWorkspace(ctx)
 	if err != nil {
 		return nil, err
 	}
-	note, err := ws.resolveNoteRef(idOrPrefix)
+	note, err := ws.resolveNoteRefOrTitle(idOrPrefix)
 	if err != nil {
 		return nil, err
 	}
-	revID = strings.TrimSpace(revID)
-	if revID == "" {
-		return nil, &BadRequestError{Message: "revision id is required"}
-	}
-	rev, err := s.store.GetNoteRevision(ctx, note.ID, revID)
+	rev, err := s.resolveNoteRevisionRef(ctx, note.ID, revID)
 	if err != nil {
 		return nil, err
-	}
-	if rev == nil {
-		return nil, fmt.Errorf("%w: revision %q", ErrNotFound, revID)
 	}
 	content := rev.ContentJSON
 	if len(bytes.TrimSpace(content)) == 0 {
 		content = json.RawMessage(tiptap.EmptyDocBytes())
+	}
+	md := tiptap.DocToMarkdown(content)
+	if md == "" && rev.PlainText != "" {
+		md = rev.PlainText
 	}
 	return &NoteRevisionDetail{
 		ID:          rev.ID,
 		NoteID:      rev.NoteID,
 		Title:       rev.Title,
 		ContentJSON: content,
+		Markdown:    md,
 		PlainText:   rev.PlainText,
 		Excerpt:     tiptap.BuildExcerpt(rev.PlainText, 200),
 		Reason:      rev.Reason,
@@ -165,27 +164,20 @@ func (s *Service) GetNoteRevision(ctx context.Context, idOrPrefix, revID string)
 }
 
 // RestoreNoteRevision saves the note's current state as a "before_restore" revision,
-// restores title & content_json from revID, recalculates projections & note_links,
+// restores title & content_json from revID (or unique prefix), recalculates projections & note_links,
 // broadcasts SSE, and returns the latest NoteDetail.
 func (s *Service) RestoreNoteRevision(ctx context.Context, idOrPrefix, revID string) (*NoteDetail, error) {
 	ws, err := s.loadWorkspace(ctx)
 	if err != nil {
 		return nil, err
 	}
-	existing, err := ws.resolveNoteRef(idOrPrefix)
+	existing, err := ws.resolveNoteRefOrTitle(idOrPrefix)
 	if err != nil {
 		return nil, err
 	}
-	revID = strings.TrimSpace(revID)
-	if revID == "" {
-		return nil, &BadRequestError{Message: "revision id is required"}
-	}
-	rev, err := s.store.GetNoteRevision(ctx, existing.ID, revID)
+	rev, err := s.resolveNoteRevisionRef(ctx, existing.ID, revID)
 	if err != nil {
 		return nil, err
-	}
-	if rev == nil {
-		return nil, fmt.Errorf("%w: revision %q", ErrNotFound, revID)
 	}
 
 	normDoc, err := tiptap.NormalizeDocJSON(rev.ContentJSON)
