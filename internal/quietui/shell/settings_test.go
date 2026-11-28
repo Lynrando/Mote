@@ -1,11 +1,8 @@
 package shell
 
 import (
-	"archive/zip"
-	"bytes"
 	"context"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +41,7 @@ func TestSettingsAllSixTabsRenderLightAndDark(t *testing.T) {
 		{
 			key:       settingsSecAppear,
 			navLabel:  "外观",
-			mustTexts: []string{"主题与窗口", "外观模式", "不透明窗口背景", "排版与画布", "界面字号", "正文页宽"},
+			mustTexts: []string{"主题与窗口", "表面材质", "Apple Glass", "Crafted Minimal", "外观模式", "不透明窗口背景", "排版与画布", "界面字号", "正文页宽"},
 		},
 		{
 			key:       settingsSecShortcuts,
@@ -54,7 +51,7 @@ func TestSettingsAllSixTabsRenderLightAndDark(t *testing.T) {
 		{
 			key:       settingsSecLibrary,
 			navLabel:  "文档库",
-			mustTexts: []string{"本地数据与 CLI/MCP", "数据目录", "离线直连说明", "导入与备份", "导入 Markdown 文件或文件夹", "导出全库为 ZIP 备份", "内容模板"},
+			mustTexts: []string{"本地数据与 CLI/MCP", "数据目录", "离线直连说明", "内容模板"},
 		},
 		{
 			key:       settingsSecTrash,
@@ -393,67 +390,14 @@ func TestSettingsLibraryImportExportAndTemplates(t *testing.T) {
 	for fx.app.Toaster().DismissFront() {
 	}
 
-	// 2. Import Markdown file via button
-	fx.app.SetOpenImportFilesFunc(func() ([]ImportFile, error) {
-		return []ImportFile{
-			{Name: "settings-imported.md", Data: []byte("# 设置导入测试\n\n来自设置页导入。")},
-		}, nil
-	})
-	if err := tt.Click("导入文件"); err != nil {
-		t.Fatalf("click 导入文件 failed: %v", err)
-	}
-	waitUntil(t, 2*time.Second, "imported markdown note to appear in workspace", func() bool {
-		for _, n := range fx.st.Snapshot().Notes {
-			if strings.Contains(n.Title, "设置导入测试") || strings.Contains(n.Title, "settings-imported") {
-				return true
-			}
+	// 2. Import / Export UI entries are intentionally omitted per UI/UX Spec §2.4.
+	for _, removed := range []string{"导入文件", "导入文件夹", "导出 ZIP"} {
+		if tt.HasText(removed) {
+			t.Fatalf("expected Settings Library to omit import/export control %q, texts=%v", removed, tt.Texts())
 		}
-		return false
-	})
-
-	// 3. Import Markdown directory via button
-	srcDir := t.TempDir()
-	subDir := filepath.Join(srcDir, "导入目录")
-	if err := os.MkdirAll(subDir, 0o755); err != nil {
-		t.Fatalf("mkdir srcDir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(subDir, "dir-note.md"), []byte("# 目录导入笔记\n\n内容正文"), 0o644); err != nil {
-		t.Fatalf("write dir-note.md: %v", err)
-	}
-	fx.app.SetOpenImportDirFunc(func() (string, error) { return srcDir, nil })
-	if err := tt.Click("导入文件夹"); err != nil {
-		t.Fatalf("click 导入文件夹 failed: %v", err)
-	}
-	waitUntil(t, 2*time.Second, "directory imported note to appear in workspace", func() bool {
-		for _, n := range fx.st.Snapshot().Notes {
-			if strings.Contains(n.Title, "目录导入笔记") || strings.Contains(n.Title, "dir-note") {
-				return true
-			}
-		}
-		return false
-	})
-
-	// 4. Export full workspace ZIP via button
-	var exportedName string
-	var exportedBytes []byte
-	fx.app.SetSaveFileFunc(func(defaultName string, data []byte, _ string, _ []string) (string, error) {
-		exportedName = defaultName
-		exportedBytes = append([]byte(nil), data...)
-		return filepath.Join(t.TempDir(), defaultName), nil
-	})
-	if err := tt.Click("导出 ZIP"); err != nil {
-		t.Fatalf("click 导出 ZIP failed: %v", err)
-	}
-	tt.Frame()
-	if !strings.HasSuffix(exportedName, ".zip") || len(exportedBytes) == 0 {
-		t.Fatalf("expected non-empty .zip export, name=%q bytes=%d", exportedName, len(exportedBytes))
-	}
-	zr, err := zip.NewReader(bytes.NewReader(exportedBytes), int64(len(exportedBytes)))
-	if err != nil || len(zr.File) == 0 {
-		t.Fatalf("expected valid non-empty zip archive, err=%v files=%d", err, len(zr.File))
 	}
 
-	// 5. Create & Delete template
+	// 3. Create & Delete template
 	if err := tt.Click("新建模板"); err != nil {
 		t.Fatalf("click 新建模板 failed: %v", err)
 	}

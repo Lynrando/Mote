@@ -50,17 +50,19 @@ type homeItemKind uint8
 
 const (
 	homeItemFolder homeItemKind = iota
+	homeItemCollection
 	homeItemDoc
 )
 
 type homeGalleryItem struct {
-	Kind      homeItemKind
-	Key       string // "folder:<id>" | "note:<id>" | "wb:<id>"
-	Folder    *folderTreeNode
-	Doc       state.DocItem
-	Title     string
-	CreatedAt int64
-	UpdatedAt int64
+	Kind       homeItemKind
+	Key        string // "folder:<id>" | "col:<id>" | "note:<id>" | "wb:<id>"
+	Folder     *folderTreeNode
+	Collection model.Database
+	Doc        state.DocItem
+	Title      string
+	CreatedAt  int64
+	UpdatedAt  int64
 }
 
 // --- Miniature Note Preview AST (TipTap ContentJSON -> Quiet Card Blocks) ---
@@ -315,7 +317,7 @@ func (a *App) renderHomeView(c *ui.Context) {
 				Children(func() {
 					ui.Column(c).Key("quiet-home-inner").
 						FillWidth().
-						MaxWidth(1360).
+						MaxWidth(1120).
 						Gap(20).
 						Children(func() {
 							// 1. Clean Quiet.md Top Action Row (no hero banner, no dashed card)
@@ -361,19 +363,17 @@ func (a *App) computeHomeGridMetrics(c *ui.Context, prefs state.UIPrefs) (cols i
 		availW -= a.sidebarWidth
 	}
 	contentW := availW - 64 // 32pt left + 32pt right horizontal padding
-	if contentW > 1360 {
-		contentW = 1360
+	if contentW > 1120 {
+		contentW = 1120
 	}
 	if contentW < 220 {
 		contentW = 220
 	}
 
 	switch {
-	case contentW >= 1200:
-		cols = 5
-	case contentW >= 860:
+	case contentW >= 820:
 		cols = 4
-	case contentW >= 600:
+	case contentW >= 580:
 		cols = 3
 	case contentW >= 360:
 		cols = 2
@@ -565,15 +565,14 @@ func (a *App) renderHomeActionRow(
 				}
 			})
 
-			// Right cluster: "批量管理", "排序", and icon-only grid/list design.Segmented.
-			ui.Row(c).Key("home-action-right").AlignItems(ui.Center).Gap(8).Children(func() {
+			// Right cluster: Icon-Button-First ("批量管理", "排序", and grid/list design.Segmented).
+			ui.Row(c).Key("home-action-right").AlignItems(ui.Center).Gap(6).Children(func() {
 				design.GhostButton("home-batch-btn").
 					Size(design.ButtonTool).
 					Icon("batch").
-					Label("批量管理").
 					Selected(hs.batchMode).
 					Disabled(itemCount == 0 && !hs.batchMode).
-					Tooltip("批量选择并管理项目").
+					Tooltip("批量管理").
 					OnClick(func() {
 						hs.closeMenus()
 						if hs.batchMode {
@@ -582,7 +581,8 @@ func (a *App) renderHomeActionRow(
 							hs.batchMode = true
 						}
 					}).
-					Render(c)
+					Render(c).
+					Label("批量管理")
 
 				sortIcon := "sort-down"
 				if sortMode != state.SortModeManual && hs.sortDir == sortDirAsc {
@@ -592,7 +592,6 @@ func (a *App) renderHomeActionRow(
 				sortBtn = design.GhostButton("home-sort-btn").
 					Size(design.ButtonTool).
 					Icon(sortIcon).
-					Label("排序").
 					Selected(hs.sortMenuOpen).
 					Tooltip("更改排序方式").
 					OnClick(func() {
@@ -604,7 +603,8 @@ func (a *App) renderHomeActionRow(
 							hs.sortMenuOpen = true
 						}
 					}).
-					Render(c)
+					Render(c).
+					Label("排序")
 
 				design.NewSegmented("home-view-seg").
 					Add(design.NewSegment("home-view-grid", "").
@@ -676,6 +676,8 @@ func (a *App) renderHomeMixedGrid(
 				switch it.Kind {
 				case homeItemFolder:
 					a.renderFolderCard(c, snap, it.Folder, cardW, cardH)
+				case homeItemCollection:
+					a.renderHomeCollectionCard(c, snap, it.Collection, cardW, cardH)
 				default:
 					if it.Doc.Kind == state.DocKindWhiteboard {
 						a.renderHomeWhiteboardCard(c, it.Doc, cardW, cardH)
@@ -699,12 +701,13 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 	preview := a.getOrLoadHomeNotePreview(doc.ID, doc.UpdatedAt)
 
 	cardBg := design.ColorCard()
+	cardR := design.SurfaceRadiusCard()
 	card := ui.Box(c).Key("home-note-card-"+doc.ID).
 		Width(cardW).
 		Height(cardH).
-		Radius(design.G.CardR).
+		Radius(cardR).
 		Background(cardBg).
-		Border(0.5, theme.LineSheet()).
+		Border(0.5, design.ColorSurfaceRim()).
 		Clip().
 		Cursor(ui.CursorPointer)
 
@@ -718,10 +721,11 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 
 	design.ApplyShadows(card, design.ShadowSheet())
 	if selected {
-		card.Border(1.5, theme.Primary())
-		card.Shadow(0, 0, 0, 2.5, design.Alpha(theme.Primary(), 0.20))
+		card.Border(1.5, design.ColorBrandAccent())
+		card.Shadow(0, 0, 0, 3, design.ColorBrandAccentSoft())
 	} else if hovered || menuOpen {
-		card.Shadow(0, 0, 0, 3, theme.RingSheet())
+		// 360-degree uninterrupted hover ring with zero bottom-corner clipping.
+		design.ApplyShadows(card, design.ShadowCardHover())
 	}
 
 	if !batchMode {
@@ -733,33 +737,19 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 		})
 	}
 
-	// Smooth bottom fade-out so overflowing miniature content tapers gently with zero footer clutter.
 	fadeBg := cardBg
-	card.DrawOver(func(p *ui.Painter, r ui.Rect) {
-		const fadeH float32 = 28
-		if r.H <= fadeH {
-			return
-		}
-		fadeRect := ui.Rect{X: r.X + 0.5, Y: r.Y + r.H - fadeH, W: r.W - 1, H: fadeH}
-		p.FillGradient(fadeRect, ui.LinearGradient{
-			From:  design.Alpha(fadeBg, 0),
-			To:    fadeBg,
-			Angle: 180,
-		}, 0)
-	})
-
 	var actionClicked bool
 
 	card.Children(func() {
 		design.InRaised(func() {
 			ui.Column(c).Key("home-note-page-"+doc.ID).
 				Fill().
-				Padding(16, 16, 14, 16).
-				Gap(6).
+				Padding(14, 15, 8, 15).
+				Gap(5).
 				Clip().
 				Children(func() {
 					// Bold document title; steps right cleanly past checkbox in batch mode.
-					titleRow := ui.Row(c).FillWidth().AlignItems(ui.Start)
+					titleRow := ui.Row(c).FillWidth().AlignItems(ui.Start).Shrink(0)
 					if batchMode {
 						titleRow.Padding(0, 0, 0, 24)
 					}
@@ -769,52 +759,90 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 							Grow(1).
 							MinWidth(0).
 							Font(theme.UIFamily()).
-							FontSize(14).
+							FontSize(13.5).
 							FontWeight(600).
-							FixedLineHeight(19).
+							FixedLineHeight(18).
 							TextColor(design.ColorForeground())
 					})
 
-					// Optional cover image thumbnail when not already rendered inline as a miniImage block.
-					coverHash := strings.TrimSpace(doc.CoverBlobHash)
-					if preview != nil && strings.TrimSpace(preview.CoverBlobHash) != "" {
-						coverHash = strings.TrimSpace(preview.CoverBlobHash)
-					}
-					blocksHaveImage := false
-					if preview != nil {
-						for _, b := range preview.Blocks {
-							if b.Kind == miniImage {
-								blocksHaveImage = true
-								break
+					// Miniature content body box: fade sits STRICTLY inside this box above the
+					// dedicated footer strip so bottom rounded corners & metadata NEVER collide.
+					bodyBox := ui.Column(c).Key("home-note-body-"+doc.ID).
+						FillWidth().
+						Grow(1).
+						Shrink(1).
+						MinHeight(0).
+						Gap(4).
+						Clip()
+					bodyBox.DrawOver(func(p *ui.Painter, r ui.Rect) {
+						const fadeH float32 = 22
+						if r.H <= fadeH {
+							return
+						}
+						fadeRect := ui.Rect{X: r.X, Y: r.Y + r.H - fadeH, W: r.W, H: fadeH}
+						p.FillGradient(fadeRect, ui.LinearGradient{
+							From:  design.Alpha(fadeBg, 0),
+							To:    fadeBg,
+							Angle: 180,
+						}, 0)
+					})
+					bodyBox.Children(func() {
+						coverHash := strings.TrimSpace(doc.CoverBlobHash)
+						if preview != nil && strings.TrimSpace(preview.CoverBlobHash) != "" {
+							coverHash = strings.TrimSpace(preview.CoverBlobHash)
+						}
+						blocksHaveImage := false
+						if preview != nil {
+							for _, b := range preview.Blocks {
+								if b.Kind == miniImage {
+									blocksHaveImage = true
+									break
+								}
 							}
 						}
-					}
-					if coverHash != "" && !blocksHaveImage {
-						a.renderMiniImageThumb(c, "note-cov-"+doc.ID, coverHash, 58)
-					}
+						if coverHash != "" && !blocksHaveImage {
+							a.renderMiniImageThumb(c, "note-cov-"+doc.ID, coverHash, 54)
+						}
 
-					// Structured TipTap miniature blocks or graceful first-frame excerpt fallback.
-					if preview != nil && len(preview.Blocks) > 0 {
-						a.renderMiniNoteBlocks(c, "note-blk-"+doc.ID, preview.Blocks, 8, false)
-					} else {
-						lines := splitHomeExcerptLines(doc.Excerpt, 8)
-						if len(lines) == 0 {
-							ui.Text(c, "空白文档").
-								Font(theme.UIFamily()).
-								FontSize(10).
-								FixedLineHeight(15).
-								TextColor(design.ColorPlaceholder())
+						if preview != nil && len(preview.Blocks) > 0 {
+							a.renderMiniNoteBlocks(c, "note-blk-"+doc.ID, preview.Blocks, 9, false)
 						} else {
-							for idx, ln := range lines {
-								ui.Text(c, ln).Key(fmt.Sprintf("note-ex-%s-%d", doc.ID, idx)).
-									MaxLines(2).
+							lines := splitHomeExcerptLines(doc.Excerpt, 8)
+							if len(lines) == 0 {
+								ui.Text(c, "空白文档").
+									Font(theme.UIFamily()).
+									FontSize(9).
+									FixedLineHeight(13).
+									TextColor(design.ColorPlaceholder())
+							} else {
+								for idx, ln := range lines {
+									ui.Text(c, ln).Key(fmt.Sprintf("note-ex-%s-%d", doc.ID, idx)).
+										MaxLines(2).
+										Font(theme.UIFamily()).
+										FontSize(9).
+										FixedLineHeight(13.5).
+										TextColor(design.ColorMutedForeground())
+								}
+							}
+						}
+					})
+
+					// Dedicated non-overlapping footer strip: Hover timestamp NEVER overlaps body text.
+					ui.Row(c).Key("home-note-footer-"+doc.ID).
+						FillWidth().
+						Height(16).
+						Shrink(0).
+						AlignItems(ui.Center).
+						Children(func() {
+							if (hovered || menuOpen) && doc.UpdatedAt > 0 {
+								ui.Text(c, "编辑于 "+formatRelativeTime(doc.UpdatedAt)).
+									SingleLine().
 									Font(theme.UIFamily()).
 									FontSize(10).
-									FixedLineHeight(15).
-									TextColor(design.ColorMutedForeground())
+									FixedLineHeight(14).
+									TextColor(design.ColorPlaceholder())
 							}
-						}
-					}
+						})
 				})
 
 			if batchMode {
@@ -869,9 +897,9 @@ func (a *App) renderHomeWhiteboardCard(c *ui.Context, doc state.DocItem, cardW, 
 	card := ui.Box(c).Key("home-wb-card-"+doc.ID).
 		Width(cardW).
 		Height(cardH).
-		Radius(design.G.CardR).
+		Radius(design.SurfaceRadiusCard()).
 		Background(design.ColorCard()).
-		Border(0.5, theme.LineSheet()).
+		Border(0.5, design.ColorSurfaceRim()).
 		Clip().
 		Cursor(ui.CursorPointer)
 
@@ -885,10 +913,10 @@ func (a *App) renderHomeWhiteboardCard(c *ui.Context, doc state.DocItem, cardW, 
 
 	design.ApplyShadows(card, design.ShadowSheet())
 	if selected {
-		card.Border(1.5, theme.Primary())
-		card.Shadow(0, 0, 0, 2.5, design.Alpha(theme.Primary(), 0.20))
+		card.Border(1.5, design.ColorBrandAccent())
+		card.Shadow(0, 0, 0, 3, design.ColorBrandAccentSoft())
 	} else if hovered || menuOpen {
-		card.Shadow(0, 0, 0, 3, theme.RingSheet())
+		design.ApplyShadows(card, design.ShadowCardHover())
 	}
 
 	if !batchMode {
@@ -899,48 +927,61 @@ func (a *App) renderHomeWhiteboardCard(c *ui.Context, doc state.DocItem, cardW, 
 		})
 	}
 
-	// Calm whiteboard miniature dot-grid surface.
-	dotCol := design.Alpha(design.ColorBorder(), 0.85)
-	if dark {
-		dotCol = design.Alpha(design.ColorForeground(), 0.11)
-	}
-	card.Draw(func(p *ui.Painter, r ui.Rect) {
-		const step float32 = 14
-		for y := r.Y + 12; y < r.Y+r.H-8; y += step {
-			for x := r.X + 12; x < r.X+r.W-8; x += step {
-				p.Fill(ui.Rect{X: x, Y: y, W: 1.25, H: 1.25}, dotCol, 1)
-			}
-		}
-	})
-
 	var actionClicked bool
+	cropCol := design.Alpha(design.ColorMutedForeground(), 0.45)
 
 	card.Children(func() {
 		design.InRaised(func() {
 			ui.Column(c).Key("home-wb-page-"+doc.ID).
 				Fill().
-				Padding(15, 15, 14, 15).
+				Padding(14, 15, 8, 15).
 				Gap(8).
 				Children(func() {
-					hdr := ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center)
+					hdr := ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Shrink(0)
 					if batchMode {
 						hdr.Padding(0, 0, 0, 24)
 					}
 					hdr.Children(func() {
-						design.Icon(c, "board", 13, design.ColorMutedForeground())
 						ui.Text(c, title).
 							SingleLine().
 							Grow(1).
 							MinWidth(0).
 							Font(theme.UIFamily()).
-							FontSize(14).
+							FontSize(13.5).
 							FontWeight(600).
-							FixedLineHeight(19).
+							FixedLineHeight(18).
 							TextColor(design.ColorForeground())
+						design.Icon(c, "board", 13, design.ColorMutedForeground())
 					})
 
-					ui.Box(c).FillWidth().Grow(1).Shrink(1).MinHeight(0).
-						Center().Clip().Children(func() {
+					// Studio artboard preview frame with crisp corner crop ticks (distinct from Note & Collection).
+					stage := ui.Box(c).
+						FillWidth().
+						Grow(1).
+						Shrink(1).
+						MinHeight(0).
+						Radius(design.InnerRadius(design.SurfaceRadiusCard(), 6)).
+						Background(design.ColorSurfaceSubtle()).
+						Padding(8).
+						Center().
+						Clip()
+					stage.DrawOver(func(p *ui.Painter, r ui.Rect) {
+						const tick float32 = 6
+						const pad float32 = 6
+						// Top-left crop mark
+						p.Fill(ui.Rect{X: r.X + pad, Y: r.Y + pad, W: tick, H: 1}, cropCol, 0)
+						p.Fill(ui.Rect{X: r.X + pad, Y: r.Y + pad, W: 1, H: tick}, cropCol, 0)
+						// Top-right crop mark
+						p.Fill(ui.Rect{X: r.X + r.W - pad - tick, Y: r.Y + pad, W: tick, H: 1}, cropCol, 0)
+						p.Fill(ui.Rect{X: r.X + r.W - pad - 1, Y: r.Y + pad, W: 1, H: tick}, cropCol, 0)
+						// Bottom-left crop mark
+						p.Fill(ui.Rect{X: r.X + pad, Y: r.Y + r.H - pad - 1, W: tick, H: 1}, cropCol, 0)
+						p.Fill(ui.Rect{X: r.X + pad, Y: r.Y + r.H - pad - tick, W: 1, H: tick}, cropCol, 0)
+						// Bottom-right crop mark
+						p.Fill(ui.Rect{X: r.X + r.W - pad - tick, Y: r.Y + r.H - pad - 1, W: tick, H: 1}, cropCol, 0)
+						p.Fill(ui.Rect{X: r.X + r.W - pad - 1, Y: r.Y + r.H - pad - tick, W: 1, H: tick}, cropCol, 0)
+					})
+					stage.Children(func() {
 						if thumbSVG != nil {
 							ui.Image(c, thumbSVG).Fill().Fit(ui.Contain)
 						} else {
@@ -953,6 +994,23 @@ func (a *App) renderHomeWhiteboardCard(c *ui.Context, doc state.DocItem, cardW, 
 								})
 						}
 					})
+
+					// Dedicated non-overlapping footer strip
+					ui.Row(c).Key("home-wb-footer-"+doc.ID).
+						FillWidth().
+						Height(16).
+						Shrink(0).
+						AlignItems(ui.Center).
+						Children(func() {
+							if (hovered || menuOpen) && doc.UpdatedAt > 0 {
+								ui.Text(c, "编辑于 "+formatRelativeTime(doc.UpdatedAt)).
+									SingleLine().
+									Font(theme.UIFamily()).
+									FontSize(10).
+									FixedLineHeight(14).
+									TextColor(design.ColorPlaceholder())
+							}
+						})
 				})
 
 			if batchMode {
@@ -990,6 +1048,132 @@ func (a *App) renderHomeWhiteboardCard(c *ui.Context, doc state.DocItem, cardW, 
 		} else {
 			a.OpenWhiteboard(doc.ID)
 		}
+	}
+}
+
+// --- 3C. 5:6 Layered Ledger Collection Card (Distinct signature from Folder / Note / Whiteboard) ---
+
+func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapshot, db model.Database, cardW, cardH float32) {
+	cardR := design.SurfaceRadiusCard()
+	title := strings.TrimSpace(db.Name)
+	if title == "" {
+		title = "未命名集合"
+	}
+	var dbNotes []noteops.NoteSummary
+	for _, n := range snap.Notes {
+		if n.DatabaseID != nil && *n.DatabaseID == db.ID {
+			dbNotes = append(dbNotes, n)
+		}
+	}
+
+	outer := ui.Box(c).Key("home-col-wrap-"+db.ID).
+		Width(cardW).
+		Height(cardH).
+		Padding(10, 0, 0, 0).
+		Cursor(ui.CursorPointer)
+
+	hovered := outer.Hovered()
+
+	// Offset top stacked ledger sheet peeking behind the main Collection card.
+	backY := float32(2)
+	if hovered {
+		backY = 0
+	}
+	outer.Children(func() {
+		ui.Box(c).Key("home-col-back-"+db.ID).
+			Absolute().
+			Top(backY).
+			Left(10).
+			Right(10).
+			Height(24).
+			Radius(cardR).
+			Background(design.ColorBrandAccentSoft()).
+			Border(0.5, design.ColorSurfaceRim())
+
+		card := ui.Column(c).Key("home-col-card-"+db.ID).
+			Fill().
+			Radius(cardR).
+			Background(design.ColorCard()).
+			Border(0.5, design.ColorSurfaceRim()).
+			Clip()
+		design.ApplyShadows(card, design.ShadowSheet())
+		if hovered {
+			design.ApplyShadows(card, design.ShadowCardHover())
+		}
+
+		card.Children(func() {
+			design.InRaised(func() {
+				// Header band with accented DB badge + Collection title + record count
+				ui.Row(c).FillWidth().
+					Padding(10, 12).
+					Gap(8).
+					AlignItems(ui.Center).
+					Background(design.ColorSurfaceSubtle()).
+					BorderWidth(0, 0, 0.5, 0).
+					BorderColor(design.ColorSurfaceRim()).
+					Shrink(0).
+					Children(func() {
+						ui.Row(c).Size(20, 20).Radius(6).Center().Shrink(0).
+							Background(design.ColorBrandAccentSoft()).
+							Children(func() {
+								design.Icon(c, "database", 12, design.ColorBrandAccent())
+							})
+						ui.Text(c, truncateRunes(title, 20)).
+							SingleLine().
+							Grow(1).
+							MinWidth(0).
+							Font(theme.UIFamily()).
+							FontSize(13).
+							FontWeight(600).
+							FixedLineHeight(17).
+							TextColor(design.ColorForeground())
+						ui.Text(c, fmt.Sprintf("%d", len(dbNotes))).
+							SingleLine().
+							Shrink(0).
+							Font(theme.UIFamily()).
+							FontSize(11).
+							TextColor(design.ColorMutedForeground())
+					})
+
+				// Miniature table rows preview
+				ui.Column(c).FillWidth().Grow(1).Shrink(1).MinHeight(0).Padding(8, 12, 8, 12).Gap(4).Clip().Children(func() {
+					ui.Row(c).FillWidth().Padding(0, 0, 4, 0).BorderWidth(0, 0, 0.5, 0).BorderColor(design.ColorSurfaceRim()).Children(func() {
+						ui.Text(c, "Title").SingleLine().Grow(1).Font(theme.UIFamily()).FontSize(8.5).TextColor(design.ColorPlaceholder())
+						ui.Text(c, "Updated").SingleLine().Shrink(0).Font(theme.UIFamily()).FontSize(8.5).TextColor(design.ColorPlaceholder())
+					})
+					if len(dbNotes) == 0 {
+						ui.Text(c, "暂无记录").Font(theme.UIFamily()).FontSize(9.5).TextColor(design.ColorPlaceholder())
+					} else {
+						limit := min(len(dbNotes), 5)
+						hues := []string{"blue", "green", "amber", "purple", "rose"}
+						for i := 0; i < limit; i++ {
+							n := dbNotes[i]
+							_, _, dot := design.SemanticTagColors(hues[i%len(hues)])
+							rowTitle := strings.TrimSpace(n.Title)
+							if rowTitle == "" {
+								rowTitle = "未命名记录"
+							}
+							ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Padding(2, 0).
+								BorderWidth(0, 0, 0.5, 0).BorderColor(design.ColorSurfaceRim()).
+								Children(func() {
+									ui.Box(c).Size(5, 5).Radius(3).Shrink(0).Background(dot)
+									ui.Text(c, truncateRunes(rowTitle, 18)).
+										SingleLine().
+										Grow(1).
+										MinWidth(0).
+										Font(theme.UIFamily()).
+										FontSize(9).
+										TextColor(design.ColorForeground())
+								})
+						}
+					}
+				})
+			})
+		})
+	})
+
+	if outer.Clicked() {
+		a.OpenCollection(db.ID)
 	}
 }
 

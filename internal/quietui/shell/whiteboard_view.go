@@ -332,11 +332,6 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 								Disabled(!a.wbModalHandle.CanRedo()).
 								OnClick(func() { a.wbModalHandle.Redo() }).
 								Render(c)
-							design.OutlineButton("wb-modal-svg").
-								Size(design.ButtonSm).
-								Label("导出 SVG").
-								OnClick(func() { a.exportWhiteboardSVG(a.wbModalHandle, a.wbModalTitle) }).
-								Render(c)
 							design.PrimaryButton("wb-modal-done").
 								Size(design.ButtonSm).
 								Label("完成").

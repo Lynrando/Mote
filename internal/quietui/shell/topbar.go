@@ -27,7 +27,7 @@ func (a *App) renderTopBar(
 		Padding(0, 14, 0, padLeft).
 		Gap(8).
 		AlignItems(ui.Center).
-		Background(design.ColorBackground()).
+		Background(design.ColorSurfaceCanvas()).
 		Shrink(0).
 		Children(func() {
 			if a.focusMode {
@@ -91,58 +91,18 @@ func (a *App) renderBrowseTopBar(
 	// Centered quiet search pill ("搜索文档..." + ⌘ K)
 	a.renderSearchPill(c)
 
-	// Right cluster: draggable gap + 3 quiet GhostButtons (ellipsis / import / plus)
+	// Right cluster: keep Home topbar minimal (no redundant "..." / "import" / "+" buttons).
 	ui.Row(c).Key("tb-browse-right").
 		Grow(1).
 		Shrink(1).
 		Basis(0).
-		MinWidth(96).
+		MinWidth(88).
 		FillHeight().
 		Gap(HeaderActionsGap).
 		AlignItems(ui.Center).
 		Justify(ui.End).
 		Children(func() {
 			ui.Box(c).Key("tb-drag-right").Grow(1).Shrink(1).MinWidth(8).FillHeight().DragWindow()
-
-			var moreBtn ui.Element
-			moreBtn = design.GhostButton("tb-home-more").
-				Icon("ellipsis").
-				Selected(a.topHomeMoreOpen).
-				Tooltip("更多").
-				OnClick(func() {
-					wasOpen := a.topHomeMoreOpen
-					a.closeAllMenus()
-					if !wasOpen {
-						a.topHomeMoreRect = moreBtn.Bounds()
-						a.topHomeMoreOpen = true
-					}
-				}).
-				Render(c).
-				Label("更多")
-
-			design.GhostButton("tb-home-import").
-				Icon("import").
-				Tooltip("导入文档 (.md / .zip)").
-				OnClick(func() { a.TriggerImport() }).
-				Render(c).
-				Label("导入")
-
-			var newBtn ui.Element
-			newBtn = design.GhostButton("tb-home-new").
-				Icon("plus").
-				Selected(a.topNewMenuOpen).
-				Tooltip("新建 (⌘N)").
-				OnClick(func() {
-					wasOpen := a.topNewMenuOpen
-					a.closeAllMenus()
-					if !wasOpen {
-						a.topNewMenuRect = newBtn.Bounds()
-						a.topNewAllowDir = true
-						a.topNewMenuOpen = true
-					}
-				}).
-				Render(c).
-				Label("新建")
 		})
 }
 
@@ -450,10 +410,6 @@ func (a *App) renderTopBarMenus(
 						a.topHomeMoreOpen = false
 						a.ToggleDarkMode()
 					}).Render(c)
-					design.NewMenuItem("thm-export").Icon("download").Label("全库备份导出 (.zip)").OnClick(func() {
-						a.topHomeMoreOpen = false
-						a.ExportWorkspaceZip()
-					}).Render(c)
 					design.MenuSeparator(c)
 					trashCnt := len(snap.DeletedNotes) + len(snap.DeletedFolders) + len(snap.DeletedWhiteboards)
 					trashLabel := "回收站"
@@ -504,11 +460,6 @@ func (a *App) renderTopBarMenus(
 							a.OpenCreateFolderDialog(folderID)
 						}).Render(c)
 					}
-					design.MenuSeparator(c)
-					design.NewMenuItem("tbn-import").Icon("import").Label("导入").OnClick(func() {
-						a.topNewMenuOpen = false
-						a.TriggerImport()
-					}).Render(c)
 				}).
 				Absolute().
 				Left(left).
