@@ -1215,7 +1215,9 @@ func (e *BlockEditor) renderPopoverCommentMessage(
 		})
 
 		if e.commentPop.editingMsgID == m.ID {
-			ui.Column(c).FillWidth().Padding(2, 0, 0, 29).Gap(6).Children(func() {
+			editCol := ui.Column(c).Key("cmsg-edit-box-"+m.ID).FillWidth().Padding(2, 0, 0, 29).Gap(6)
+			var editBlur bool
+			editCol.Children(func() {
 				ta := ui.TextAreaBase(c.Key("cmsg-edit-ta-"+m.ID), &e.commentPop.editingMsgText).
 					FillWidth().
 					Height(44).
@@ -1249,6 +1251,9 @@ func (e *BlockEditor) renderPopoverCommentMessage(
 					ta.Focus()
 					e.commentPop.focusEditMsg = false
 				}
+				if ta.FocusLeft() {
+					editBlur = true
+				}
 				ui.Row(c).Gap(6).Justify(ui.End).FillWidth().Children(func() {
 					design.GhostButton("cmsg-edit-cancel-" + m.ID).
 						Size(design.ButtonXs).
@@ -1268,6 +1273,11 @@ func (e *BlockEditor) renderPopoverCommentMessage(
 						Render(c)
 				})
 			})
+			if editCol.PressedOutside() || (editBlur && strings.TrimSpace(e.commentPop.editingMsgText) == strings.TrimSpace(m.Body)) {
+				e.commentPop.editingMsgID = ""
+				e.commentPop.editingMsgText = ""
+				e.invalidate()
+			}
 		} else {
 			ui.Box(c).FillWidth().Padding(0, 0, 0, 29).Children(func() {
 				ui.Text(c, m.Body).

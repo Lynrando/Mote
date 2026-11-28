@@ -12,14 +12,14 @@ import (
 )
 
 // RenderMermaid renders a Mermaid diagram (Flowchart, Sequence, State, or Class)
-// purely in Go onto the GPU using offscreen ui.Canvas caching, proportional
-// fitting within maxWidth, and a click-to-open Quiet.md design.Dialog lightbox.
+// purely in Go directly onto the live GPU Painter using cached 2D graph layouts,
+// proportional fitting within maxWidth, and a click-to-open Quiet.md design.Dialog lightbox.
 func (r *Renderer) RenderMermaid(c *ui.Context, source string, maxWidth float32, dark bool) {
 	if c == nil {
 		return
 	}
 	trimmed := strings.TrimSpace(source)
-	layout := LayoutMermaid(trimmed)
+	layout := r.LayoutMermaidCached(trimmed)
 
 	theme.WithDark(dark, func() {
 		// Invalid / empty syntax -> graceful Quiet diagnostic card (never panics).
@@ -97,13 +97,12 @@ func (r *Renderer) RenderMermaid(c *ui.Context, source string, maxWidth float32,
 				})
 			})
 
-			// Centered GPU canvas surface.
-			buildSeq := r.nextDrawSeq()
+			// Centered direct GPU vector surface (zero offscreen FBO corruption).
 			ui.Row(c).Justify(ui.Center).Children(func() {
 				ui.Box(c).
 					Size(displayW, displayH).
 					Draw(func(p *ui.Painter, rect ui.Rect) {
-						r.paintCachedMermaid(p, buildSeq, rect, trimmed, maxWidth, dark, layout)
+						paintDirectMermaid(p, rect, dark, layout)
 					})
 			})
 		})
@@ -138,7 +137,7 @@ func (r *Renderer) renderMermaidLightboxIfOwner(c *ui.Context, cardID uint64, fa
 		return
 	}
 	_ = fallbackDark
-	layout := LayoutMermaid(src)
+	layout := r.LayoutMermaidCached(src)
 	title := layout.Diagram.Kind.Label() + " Preview"
 
 	// Modal width & scroll height comfortably fit inside the window.
@@ -218,11 +217,10 @@ func (r *Renderer) renderMermaidLightboxIfOwner(c *ui.Context, cardID uint64, fa
 								Padding(12)
 							design.ApplyScrollbar(scrollEl, 8)
 							scrollEl.Children(func() {
-								modalBuildSeq := r.nextDrawSeq()
 								ui.Box(c).
 									Size(viewW, viewH).
 									Draw(func(p *ui.Painter, rect ui.Rect) {
-										r.paintCachedMermaid(p, modalBuildSeq, rect, src, viewW, dark, layout)
+										paintDirectMermaid(p, rect, dark, layout)
 									})
 							})
 						})
@@ -232,52 +230,23 @@ func (r *Renderer) renderMermaidLightboxIfOwner(c *ui.Context, cardID uint64, fa
 	})
 }
 
-func (r *Renderer) paintCachedMermaid(
+func paintDirectMermaid(
 	p *ui.Painter,
-	buildSeq uint64,
 	dst ui.Rect,
-	source string,
-	maxWidth float32,
 	dark bool,
 	layout *MermaidLayout,
 ) {
-	mp := buildMermaidPalette(dark)
-	if r == nil || r.mermaidCache == nil {
-		p.Transform(ui.Scaling(dst.W/max(1, layout.Width), dst.H/max(1, layout.Height)), dst.X, dst.Y, func() {
-			p.Transform(ui.Translation(dst.X, dst.Y), 0, 0, func() {
-				paintMermaidLayout(p, layout, mp)
-			})
-		})
+	if p == nil || layout == nil || layout.Diagram == nil {
 		return
 	}
-
-	logicalW := max(1, dst.W)
-	logicalH := max(1, dst.H)
-	fitRatio := logicalW / max(1, layout.Width)
-	scale := computeCanvasScale(p, logicalW, logicalH)
-	key := mermaidCacheKey{
-		source:   source,
-		maxWidth: int32(math.Round(float64(maxWidth))),
-		dark:     dark,
-		scale:    quantizeScale(scale),
-	}
-	entry, _ := r.mermaidCache.GetOrInsert(key, func() *cachedCanvas {
-		return &cachedCanvas{
-			logicalW: logicalW,
-			logicalH: logicalH,
-		}
-	})
-	entry.ensureDrawn(p, buildSeq, scale, func(cp *ui.Painter) {
-		if fitRatio != 1 {
-			cp.Transform(ui.Scaling(fitRatio, fitRatio), 0, 0, func() {
-				paintMermaidLayout(cp, layout, mp)
-			})
-		} else {
-			paintMermaidLayout(cp, layout, mp)
-		}
-	})
-	if entry.canvas != nil {
-		p.Image(entry.canvas.Bitmap(), dst, ui.FillBox)
+	mp := buildMermaidPalette(dark)
+	fitRatio := max(1, dst.W) / max(1, layout.Width)
+	if math.Abs(float64(fitRatio-1)) > 1e-3 {
+		p.Transform(ui.Scaling(fitRatio, fitRatio), dst.X, dst.Y, func() {
+			paintMermaidLayout(p, layout, dst.X, dst.Y, mp)
+		})
+	} else {
+		paintMermaidLayout(p, layout, dst.X, dst.Y, mp)
 	}
 }
 
@@ -364,38 +333,37 @@ func buildMermaidPalette(dark bool) mermaidPalette {
 	return mp
 }
 
-func paintMermaidLayout(p *ui.Painter, layout *MermaidLayout, mp mermaidPalette) {
+func paintMermaidLayout(p *ui.Painter, layout *MermaidLayout, ox, oy float32, mp mermaidPalette) {
 	if layout == nil || layout.Diagram == nil {
 		return
 	}
-	// Clean Quiet background fill inside offscreen texture.
-	p.Fill(ui.Rect{X: 0, Y: 0, W: layout.Width, H: layout.Height}, mp.canvasBg, 6)
+	p.Fill(ui.Rect{X: ox, Y: oy, W: layout.Width, H: layout.Height}, mp.canvasBg, 6)
 
 	if layout.Diagram.Kind == MermaidSequence {
-		paintSequenceDiagram(p, layout, mp)
+		paintSequenceDiagram(p, layout, ox, oy, mp)
 		return
 	}
-	paintLayeredGraph(p, layout, mp)
+	paintLayeredGraph(p, layout, ox, oy, mp)
 }
 
-func paintLayeredGraph(p *ui.Painter, layout *MermaidLayout, mp mermaidPalette) {
+func paintLayeredGraph(p *ui.Painter, layout *MermaidLayout, ox, oy float32, mp mermaidPalette) {
 	// 1. Subgraph containers underneath edges and nodes.
 	titleFont := mermaidLabelFont(11.5, 600)
 	for _, sg := range layout.Subgraphs {
-		r := ui.Rect{X: sg.X, Y: sg.Y, W: sg.W, H: sg.H}
+		r := ui.Rect{X: ox + sg.X, Y: oy + sg.Y, W: sg.W, H: sg.H}
 		p.Fill(r, mp.subgraphBg, 10)
 		p.StrokeDashed(r, mp.subgraphStrk, 10, 1.0)
-		drawLeftText(p, sg.Subgraph.Title, sg.X+12, sg.Y+18, titleFont, mp.mutedText)
+		drawLeftText(p, sg.Subgraph.Title, r.X+12, r.Y+18, titleFont, mp.mutedText)
 	}
 
 	// 2. Connector edges (curves + arrowheads + edge labels).
 	for _, el := range layout.Edges {
-		paintGraphEdge(p, el, mp)
+		paintGraphEdge(p, el, ox, oy, mp)
 	}
 
 	// 3. Nodes on top for crisp intersections.
 	for _, nl := range layout.Nodes {
-		paintGraphNode(p, nl, mp)
+		paintGraphNode(p, nl, ox, oy, mp)
 	}
 
 	// 4. Edge label pills painted last so labels stay crisp and legible above connectors.
@@ -405,8 +373,8 @@ func paintLayeredGraph(p *ui.Painter, layout *MermaidLayout, mp mermaidPalette) 
 			continue
 		}
 		pill := ui.Rect{
-			X: el.LabelPos[0] - el.LabelW/2,
-			Y: el.LabelPos[1] - el.LabelH/2,
+			X: ox + el.LabelPos[0] - el.LabelW/2,
+			Y: oy + el.LabelPos[1] - el.LabelH/2,
 			W: el.LabelW,
 			H: el.LabelH,
 		}
@@ -417,9 +385,10 @@ func paintLayeredGraph(p *ui.Painter, layout *MermaidLayout, mp mermaidPalette) 
 	}
 }
 
-func paintGraphNode(p *ui.Painter, nl MermaidNodeLayout, mp mermaidPalette) {
-	r := ui.Rect{X: nl.X, Y: nl.Y, W: nl.W, H: nl.H}
-	cx, cy := nl.X+nl.W/2, nl.Y+nl.H/2
+func paintGraphNode(p *ui.Painter, nl MermaidNodeLayout, ox, oy float32, mp mermaidPalette) {
+	nx, ny := ox+nl.X, oy+nl.Y
+	r := ui.Rect{X: nx, Y: ny, W: nl.W, H: nl.H}
+	cx, cy := nx+nl.W/2, ny+nl.H/2
 	labelFont := mermaidLabelFont(13, 500)
 
 	switch nl.Node.Shape {
@@ -455,16 +424,16 @@ func paintGraphNode(p *ui.Painter, nl MermaidNodeLayout, mp mermaidPalette) {
 	case ShapeSubroutine:
 		p.Fill(r, mp.nodeBg, 4)
 		p.Stroke(r, mp.nodeStroke, 4, 1.25)
-		p.Line(nl.X+8, nl.Y, nl.X+8, nl.Y+nl.H, 1.1, mp.nodeStroke)
-		p.Line(nl.X+nl.W-8, nl.Y, nl.X+nl.W-8, nl.Y+nl.H, 1.1, mp.nodeStroke)
+		p.Line(nx+8, ny, nx+8, ny+nl.H, 1.1, mp.nodeStroke)
+		p.Line(nx+nl.W-8, ny, nx+nl.W-8, ny+nl.H, 1.1, mp.nodeStroke)
 		drawCenteredLines(p, nl.Lines, r, labelFont, 3, mp.nodeText)
 
 	case ShapeDiamond:
 		var path ui.Path
-		path.MoveTo(cx, nl.Y)
-		path.LineTo(nl.X+nl.W, cy)
-		path.LineTo(cx, nl.Y+nl.H)
-		path.LineTo(nl.X, cy)
+		path.MoveTo(cx, ny)
+		path.LineTo(nx+nl.W, cy)
+		path.LineTo(cx, ny+nl.H)
+		path.LineTo(nx, cy)
 		path.Close()
 		p.FillPath(&path, mp.decisionBg)
 		p.StrokePath(&path, 1.25, mp.decisionStrk)
@@ -473,12 +442,12 @@ func paintGraphNode(p *ui.Painter, nl MermaidNodeLayout, mp mermaidPalette) {
 	case ShapeHexagon:
 		dx := min(16, nl.W*0.18)
 		var path ui.Path
-		path.MoveTo(nl.X+dx, nl.Y)
-		path.LineTo(nl.X+nl.W-dx, nl.Y)
-		path.LineTo(nl.X+nl.W, cy)
-		path.LineTo(nl.X+nl.W-dx, nl.Y+nl.H)
-		path.LineTo(nl.X+dx, nl.Y+nl.H)
-		path.LineTo(nl.X, cy)
+		path.MoveTo(nx+dx, ny)
+		path.LineTo(nx+nl.W-dx, ny)
+		path.LineTo(nx+nl.W, cy)
+		path.LineTo(nx+nl.W-dx, ny+nl.H)
+		path.LineTo(nx+dx, ny+nl.H)
+		path.LineTo(nx, cy)
 		path.Close()
 		p.FillPath(&path, mp.accentBg)
 		p.StrokePath(&path, 1.25, mp.accentStroke)
@@ -493,61 +462,63 @@ func paintGraphNode(p *ui.Painter, nl MermaidNodeLayout, mp mermaidPalette) {
 		drawCenteredLines(p, nl.Lines, r, labelFont, 3, mp.nodeText)
 
 	case ShapeCylinder:
-		paintCylinderNode(p, nl, mp, labelFont)
+		paintCylinderNode(p, nl, ox, oy, mp, labelFont)
 
 	case ShapeState:
 		p.Fill(r, mp.nodeBg, 10)
 		p.Stroke(r, mp.accentStroke, 10, 1.25)
-		hdrRect := ui.Rect{X: nl.X, Y: nl.Y, W: nl.W, H: nl.HeaderH}
+		hdrRect := ui.Rect{X: nx, Y: ny, W: nl.W, H: nl.HeaderH}
 		drawCenteredLines(p, nl.Lines, hdrRect, mermaidLabelFont(13, 600), 3, mp.nodeText)
 		if len(nl.Node.Details) > 0 {
-			divY := nl.Y + nl.HeaderH
-			p.Line(nl.X+1, divY, nl.X+nl.W-1, divY, 0.8, mp.labelBorder)
-			bodyRect := ui.Rect{X: nl.X + 10, Y: divY + 4, W: nl.W - 20, H: nl.FieldsH - 8}
+			divY := ny + nl.HeaderH
+			p.Line(nx+1, divY, nx+nl.W-1, divY, 0.8, mp.labelBorder)
+			bodyRect := ui.Rect{X: nx + 10, Y: divY + 4, W: nl.W - 20, H: nl.FieldsH - 8}
 			drawLeftLines(p, nl.Node.Details, bodyRect, mermaidLabelFont(11.5, 400), 3, mp.mutedText)
 		}
 
 	case ShapeClass:
-		paintClassBox(p, nl, mp)
+		paintClassBox(p, nl, ox, oy, mp)
 	}
 }
 
-func paintCylinderNode(p *ui.Painter, nl MermaidNodeLayout, mp mermaidPalette, labelFont ui.Font) {
+func paintCylinderNode(p *ui.Painter, nl MermaidNodeLayout, ox, oy float32, mp mermaidPalette, labelFont ui.Font) {
+	nx, ny := ox+nl.X, oy+nl.Y
 	rx := nl.W / 2
 	ry := min(10.0, nl.H*0.18)
-	topY := nl.Y + ry
-	botY := nl.Y + nl.H - ry
-	cx := nl.X + rx
+	topY := ny + ry
+	botY := ny + nl.H - ry
+	cx := nx + rx
 	const k = 0.55228475
 
 	// Cylinder body silhouette
 	var body ui.Path
-	body.MoveTo(nl.X, topY)
-	body.CubeTo(nl.X, topY-ry*k, cx-rx*k, nl.Y, cx, nl.Y)
-	body.CubeTo(cx+rx*k, nl.Y, nl.X+nl.W, topY-ry*k, nl.X+nl.W, topY)
-	body.LineTo(nl.X+nl.W, botY)
-	body.CubeTo(nl.X+nl.W, botY+ry*k, cx+rx*k, nl.Y+nl.H, cx, nl.Y+nl.H)
-	body.CubeTo(cx-rx*k, nl.Y+nl.H, nl.X, botY+ry*k, nl.X, botY)
+	body.MoveTo(nx, topY)
+	body.CubeTo(nx, topY-ry*k, cx-rx*k, ny, cx, ny)
+	body.CubeTo(cx+rx*k, ny, nx+nl.W, topY-ry*k, nx+nl.W, topY)
+	body.LineTo(nx+nl.W, botY)
+	body.CubeTo(nx+nl.W, botY+ry*k, cx+rx*k, ny+nl.H, cx, ny+nl.H)
+	body.CubeTo(cx-rx*k, ny+nl.H, nx, botY+ry*k, nx, botY)
 	body.Close()
 	p.FillPath(&body, mp.dbBg)
 	p.StrokePath(&body, 1.25, mp.dbStroke)
 
 	// Front lower rim of the top ellipse cap
 	var rim ui.Path
-	rim.MoveTo(nl.X, topY)
-	rim.CubeTo(nl.X, topY+ry*k, cx-rx*k, topY+ry, cx, topY+ry)
-	rim.CubeTo(cx+rx*k, topY+ry, nl.X+nl.W, topY+ry*k, nl.X+nl.W, topY)
+	rim.MoveTo(nx, topY)
+	rim.CubeTo(nx, topY+ry*k, cx-rx*k, topY+ry, cx, topY+ry)
+	rim.CubeTo(cx+rx*k, topY+ry, nx+nl.W, topY+ry*k, nx+nl.W, topY)
 	p.StrokePath(&rim, 1.1, mp.dbStroke)
 
-	textRect := ui.Rect{X: nl.X + 8, Y: topY + ry*0.6, W: nl.W - 16, H: botY - topY}
+	textRect := ui.Rect{X: nx + 8, Y: topY + ry*0.6, W: nl.W - 16, H: botY - topY}
 	drawCenteredLines(p, nl.Lines, textRect, labelFont, 3, mp.nodeText)
 }
 
-func paintClassBox(p *ui.Painter, nl MermaidNodeLayout, mp mermaidPalette) {
-	r := ui.Rect{X: nl.X, Y: nl.Y, W: nl.W, H: nl.H}
+func paintClassBox(p *ui.Painter, nl MermaidNodeLayout, ox, oy float32, mp mermaidPalette) {
+	nx, ny := ox+nl.X, oy+nl.Y
+	r := ui.Rect{X: nx, Y: ny, W: nl.W, H: nl.H}
 	p.Fill(r, mp.nodeBg, 8)
 	// Subtle tinted header compartment
-	p.FillRadii(ui.Rect{X: nl.X, Y: nl.Y, W: nl.W, H: nl.HeaderH}, [4]float32{8, 8, 0, 0}, mp.accentBg)
+	p.FillRadii(ui.Rect{X: nx, Y: ny, W: nl.W, H: nl.HeaderH}, [4]float32{8, 8, 0, 0}, mp.accentBg)
 	p.Stroke(r, mp.accentStroke, 8, 1.25)
 
 	titleFont := mermaidLabelFont(13, 600)
@@ -555,65 +526,69 @@ func paintClassBox(p *ui.Painter, nl MermaidNodeLayout, mp mermaidPalette) {
 	memberFont := mermaidLabelFont(11.5, 400)
 
 	if nl.Node.Stereotype != "" {
-		drawCenteredLines(p, []string{nl.Node.Stereotype}, ui.Rect{X: nl.X, Y: nl.Y + 4, W: nl.W, H: 16}, stereoFont, 0, mp.mutedText)
-		drawCenteredLines(p, []string{nl.Node.Label}, ui.Rect{X: nl.X, Y: nl.Y + 18, W: nl.W, H: nl.HeaderH - 18}, titleFont, 0, mp.nodeText)
+		drawCenteredLines(p, []string{nl.Node.Stereotype}, ui.Rect{X: nx, Y: ny + 4, W: nl.W, H: 16}, stereoFont, 0, mp.mutedText)
+		drawCenteredLines(p, []string{nl.Node.Label}, ui.Rect{X: nx, Y: ny + 18, W: nl.W, H: nl.HeaderH - 18}, titleFont, 0, mp.nodeText)
 	} else {
-		drawCenteredLines(p, []string{nl.Node.Label}, ui.Rect{X: nl.X, Y: nl.Y, W: nl.W, H: nl.HeaderH}, titleFont, 0, mp.nodeText)
+		drawCenteredLines(p, []string{nl.Node.Label}, ui.Rect{X: nx, Y: ny, W: nl.W, H: nl.HeaderH}, titleFont, 0, mp.nodeText)
 	}
 
 	// Divider 1: Header -> Fields (only when fields compartment exists)
-	curY := nl.Y + nl.HeaderH
+	curY := ny + nl.HeaderH
 	if nl.FieldsH > 0 {
-		p.Line(nl.X+1, curY, nl.X+nl.W-1, curY, 0.85, design.Alpha(mp.accentStroke, 0.6))
+		p.Line(nx+1, curY, nx+nl.W-1, curY, 0.85, design.Alpha(mp.accentStroke, 0.6))
 		if len(nl.Node.Fields) > 0 {
-			drawLeftLines(p, nl.Node.Fields, ui.Rect{X: nl.X + 10, Y: curY + 5, W: nl.W - 20, H: nl.FieldsH - 8}, memberFont, 4, mp.nodeText)
+			drawLeftLines(p, nl.Node.Fields, ui.Rect{X: nx + 10, Y: curY + 5, W: nl.W - 20, H: nl.FieldsH - 8}, memberFont, 4, mp.nodeText)
 		}
 		curY += nl.FieldsH
 	}
 
 	// Divider 2: -> Methods (only when methods compartment exists)
 	if nl.MethodsH > 0 {
-		p.Line(nl.X+1, curY, nl.X+nl.W-1, curY, 0.85, design.Alpha(mp.accentStroke, 0.6))
+		p.Line(nx+1, curY, nx+nl.W-1, curY, 0.85, design.Alpha(mp.accentStroke, 0.6))
 		if len(nl.Node.Methods) > 0 {
-			drawLeftLines(p, nl.Node.Methods, ui.Rect{X: nl.X + 10, Y: curY + 5, W: nl.W - 20, H: nl.MethodsH - 8}, memberFont, 4, mp.nodeText)
+			drawLeftLines(p, nl.Node.Methods, ui.Rect{X: nx + 10, Y: curY + 5, W: nl.W - 20, H: nl.MethodsH - 8}, memberFont, 4, mp.nodeText)
 		}
 	}
 }
 
-func paintGraphEdge(p *ui.Painter, el MermaidEdgeLayout, mp mermaidPalette) {
+func paintGraphEdge(p *ui.Painter, el MermaidEdgeLayout, ox, oy float32, mp mermaidPalette) {
 	strokeW := float32(1.45)
 	if el.Edge.Line == EdgeLineThick {
 		strokeW = 2.6
 	}
+	p0 := [2]float32{ox + el.P0[0], oy + el.P0[1]}
+	c1 := [2]float32{ox + el.C1[0], oy + el.C1[1]}
+	c2 := [2]float32{ox + el.C2[0], oy + el.C2[1]}
+	p3 := [2]float32{ox + el.P3[0], oy + el.P3[1]}
 
 	var curve ui.Path
 	curve.Cap(ui.RoundCap).Join(ui.RoundJoin)
 	if el.Edge.Line == EdgeLineDotted {
 		curve.Dash(0, 5, 4)
 	}
-	curve.MoveTo(el.P0[0], el.P0[1])
-	curve.CubeTo(el.C1[0], el.C1[1], el.C2[0], el.C2[1], el.P3[0], el.P3[1])
+	curve.MoveTo(p0[0], p0[1])
+	curve.CubeTo(c1[0], c1[1], c2[0], c2[1], p3[0], p3[1])
 	p.StrokePath(&curve, strokeW, mp.edgeColor)
 
 	// Compute tangents at endpoints for accurate marker orientation.
 	if el.Edge.EndMarker != MarkerNone {
-		dir := tangentAtEnd(el.P0, el.C1, el.C2, el.P3)
-		paintEdgeMarker(p, el.P3, dir, el.Edge.EndMarker, mp.edgeColor, mp.canvasBg)
+		dir := tangentAtEnd(p0, c1, c2, p3)
+		paintEdgeMarker(p, p3, dir, el.Edge.EndMarker, mp.edgeColor, mp.canvasBg)
 	}
 	if el.Edge.StartMarker != MarkerNone {
-		dir := tangentAtStart(el.P0, el.C1, el.C2, el.P3)
-		paintEdgeMarker(p, el.P0, dir, el.Edge.StartMarker, mp.edgeColor, mp.canvasBg)
+		dir := tangentAtStart(p0, c1, c2, p3)
+		paintEdgeMarker(p, p0, dir, el.Edge.StartMarker, mp.edgeColor, mp.canvasBg)
 	}
 
 	// Optional multiplicity annotations near endpoints (Class diagram).
 	if el.Edge.StartMult != "" || el.Edge.EndMult != "" {
 		mf := mermaidLabelFont(10.5, 500)
 		if el.Edge.StartMult != "" {
-			pt := evalCubic(el.P0, el.C1, el.C2, el.P3, 0.14)
+			pt := evalCubic(p0, c1, c2, p3, 0.14)
 			drawLeftText(p, el.Edge.StartMult, pt[0]+6, pt[1]-4, mf, mp.mutedText)
 		}
 		if el.Edge.EndMult != "" {
-			pt := evalCubic(el.P0, el.C1, el.C2, el.P3, 0.86)
+			pt := evalCubic(p0, c1, c2, p3, 0.86)
 			drawLeftText(p, el.Edge.EndMult, pt[0]+6, pt[1]-4, mf, mp.mutedText)
 		}
 	}
@@ -719,7 +694,7 @@ func paintEdgeMarker(p *ui.Painter, tip, dir [2]float32, marker MermaidMarker, s
 
 // --- Sequence Diagram Painter ---
 
-func paintSequenceDiagram(p *ui.Painter, layout *MermaidLayout, mp mermaidPalette) {
+func paintSequenceDiagram(p *ui.Painter, layout *MermaidLayout, ox, oy float32, mp mermaidPalette) {
 	partFont := mermaidLabelFont(13, 600)
 	msgFont := mermaidLabelFont(12, 400)
 	noteFont := mermaidLabelFont(11.5, 400)
@@ -727,68 +702,75 @@ func paintSequenceDiagram(p *ui.Painter, layout *MermaidLayout, mp mermaidPalett
 
 	// 1. Loop / Alt / Opt blocks behind lifelines & messages.
 	for _, blk := range layout.SeqBlocks {
-		r := ui.Rect{X: blk.X, Y: blk.Y, W: blk.W, H: blk.H}
+		bx, by := ox+blk.X, oy+blk.Y
+		r := ui.Rect{X: bx, Y: by, W: blk.W, H: blk.H}
 		p.Fill(r, mp.blockBg, 6)
 		p.Stroke(r, mp.blockBorder, 6, 1.0)
 
 		// Corner pentagon/badge tag for block kind (loop/alt/opt)
 		tagText := strings.ToUpper(blk.Block.Kind)
 		tagW := max(42, measureSingleLineWidth(tagText, tagFont)+16)
-		tagRect := ui.Rect{X: blk.X, Y: blk.Y, W: tagW, H: 20}
+		tagRect := ui.Rect{X: bx, Y: by, W: tagW, H: 20}
 		p.FillRadii(tagRect, [4]float32{6, 0, 6, 0}, mp.blockTagBg)
 		p.Stroke(tagRect, mp.blockBorder, 0, 0.8)
 		drawCenteredLines(p, []string{tagText}, tagRect, tagFont, 0, mp.mutedText)
 
 		if blk.Block.Label != "" {
-			drawLeftText(p, "["+blk.Block.Label+"]", blk.X+tagW+8, blk.Y+14, noteFont, mp.mutedText)
+			drawLeftText(p, "["+blk.Block.Label+"]", bx+tagW+8, by+14, noteFont, mp.mutedText)
 		}
 
 		// Dashed dividers for else / and branches
 		for idx, dy := range blk.DivYs {
+			divY := oy + dy
 			var div ui.Path
 			div.Dash(0, 4, 4)
-			div.MoveTo(blk.X, dy)
-			div.LineTo(blk.X+blk.W, dy)
+			div.MoveTo(bx, divY)
+			div.LineTo(bx+blk.W, divY)
 			p.StrokePath(&div, 1.0, mp.blockBorder)
 			if idx < len(blk.DivTexts) && blk.DivTexts[idx] != "" {
-				drawLeftText(p, "["+blk.DivTexts[idx]+"]", blk.X+10, dy+15, noteFont, mp.mutedText)
+				drawLeftText(p, "["+blk.DivTexts[idx]+"]", bx+10, divY+15, noteFont, mp.mutedText)
 			}
 		}
 	}
 
 	// 2. Vertical dashed lifelines
 	for _, pl := range layout.Participants {
+		cx := ox + pl.CenterX
 		var life ui.Path
 		life.Dash(0, 5, 4)
-		life.MoveTo(pl.CenterX, pl.LifelineY0)
-		life.LineTo(pl.CenterX, pl.LifelineY1)
+		life.MoveTo(cx, oy+pl.LifelineY0)
+		life.LineTo(cx, oy+pl.LifelineY1)
 		p.StrokePath(&life, 1.15, mp.nodeStroke)
 	}
 
 	// 3. Top & bottom participant headers
 	for _, pl := range layout.Participants {
-		paintSeqParticipant(p, pl.Participant, pl.CenterX, pl.TopY, pl.BoxW, pl.BoxH, partFont, mp)
-		paintSeqParticipant(p, pl.Participant, pl.CenterX, pl.BottomY, pl.BoxW, pl.BoxH, partFont, mp)
+		cx := ox + pl.CenterX
+		paintSeqParticipant(p, pl.Participant, cx, oy+pl.TopY, pl.BoxW, pl.BoxH, partFont, mp)
+		paintSeqParticipant(p, pl.Participant, cx, oy+pl.BottomY, pl.BoxW, pl.BoxH, partFont, mp)
 	}
 
 	// 4. Messages & notes chronologically
 	for _, it := range layout.SeqItems {
 		if it.Item.Kind == SeqNote {
-			p.Fill(it.NoteRect, mp.noteBg, 6)
-			p.Stroke(it.NoteRect, mp.noteBorder, 6, 1.0)
-			drawCenteredLines(p, it.NoteLines, it.NoteRect, noteFont, 2, mp.noteText)
+			nr := ui.Rect{X: ox + it.NoteRect.X, Y: oy + it.NoteRect.Y, W: it.NoteRect.W, H: it.NoteRect.H}
+			p.Fill(nr, mp.noteBg, 6)
+			p.Stroke(nr, mp.noteBorder, 6, 1.0)
+			drawCenteredLines(p, it.NoteLines, nr, noteFont, 2, mp.noteText)
 			continue
 		}
 
+		fromX, toX, msgY := ox+it.FromX, ox+it.ToX, oy+it.Y
+
 		// Optional small activation highlight bar at target when + shorthand is used
 		if it.Item.Activate {
-			p.Fill(ui.Rect{X: it.ToX - 4, Y: it.Y, W: 8, H: 20}, mp.accentBg, 2)
-			p.Stroke(ui.Rect{X: it.ToX - 4, Y: it.Y, W: 8, H: 20}, mp.accentStroke, 2, 1.0)
+			p.Fill(ui.Rect{X: toX - 4, Y: msgY, W: 8, H: 20}, mp.accentBg, 2)
+			p.Stroke(ui.Rect{X: toX - 4, Y: msgY, W: 8, H: 20}, mp.accentStroke, 2, 1.0)
 		}
 
 		if it.IsSelf {
 			const loopW float32 = 34
-			x0, y0 := it.FromX, it.Y
+			x0, y0 := fromX, msgY
 			y1 := y0 + it.SelfLoopH
 			var lp ui.Path
 			if it.Item.Line == EdgeLineDotted {
@@ -810,21 +792,21 @@ func paintSequenceDiagram(p *ui.Painter, layout *MermaidLayout, mp mermaidPalett
 		if it.Item.Line == EdgeLineDotted {
 			linePath.Dash(0, 5, 4)
 		}
-		linePath.MoveTo(it.FromX, it.Y)
-		linePath.LineTo(it.ToX, it.Y)
+		linePath.MoveTo(fromX, msgY)
+		linePath.LineTo(toX, msgY)
 		p.StrokePath(&linePath, 1.45, mp.edgeColor)
 
 		dir := [2]float32{1, 0}
-		if it.ToX < it.FromX {
+		if toX < fromX {
 			dir = [2]float32{-1, 0}
 		}
-		paintEdgeMarker(p, [2]float32{it.ToX, it.Y}, dir, it.Item.EndMarker, mp.edgeColor, mp.canvasBg)
+		paintEdgeMarker(p, [2]float32{toX, msgY}, dir, it.Item.EndMarker, mp.edgeColor, mp.canvasBg)
 
 		if it.Item.Label != "" {
 			lines := strings.Split(it.Item.Label, "\n")
-			midX := (it.FromX + it.ToX) / 2
+			midX := (fromX + toX) / 2
 			_, lw, lh := measureMultilineText(it.Item.Label, msgFont, 2)
-			labelRect := ui.Rect{X: midX - lw/2 - 6, Y: it.Y - lh - 6, W: lw + 12, H: lh + 4}
+			labelRect := ui.Rect{X: midX - lw/2 - 6, Y: msgY - lh - 6, W: lw + 12, H: lh + 4}
 			p.Fill(labelRect, design.Alpha(mp.canvasBg, 0.88), 3)
 			drawCenteredLines(p, lines, labelRect, msgFont, 2, mp.nodeText)
 		}
@@ -853,18 +835,22 @@ func paintSeqParticipant(p *ui.Painter, part *SequenceParticipant, cx, topY, w, 
 	drawCenteredLines(p, strings.Split(part.Label, "\n"), r, font, 2, mp.nodeText)
 }
 
-// --- Crisp Baseline-Aligned Text Drawing Helpers ---
+// --- Crisp Live GPU TextLayout Helpers (with CJK fallback & zero offscreen FBO corruption) ---
 
 func drawLeftText(p *ui.Painter, s string, x, baselineY float32, font ui.Font, c ui.Color) {
 	if s == "" {
 		return
 	}
-	glyphs := ui.Shape(s, font)
-	if len(glyphs) > 0 {
-		p.Glyphs(glyphs, x, baselineY, c)
-	} else {
-		p.Text(x, baselineY-font.Size*0.8, s, font.Size, c)
+	tl := ui.ShapeText(s, font, 0)
+	if tl != nil {
+		baseOff := font.Size * 0.8
+		if lines := tl.Lines(); len(lines) > 0 && lines[0].Baseline > 0 {
+			baseOff = lines[0].Baseline
+		}
+		p.TextLayout(tl, x, baselineY-baseOff, c)
+		return
 	}
+	p.Text(x, baselineY-font.Size*0.8, s, font.Size, c)
 }
 
 func drawCenteredLines(p *ui.Painter, lines []string, box ui.Rect, font ui.Font, lineGap float32, c ui.Color) {
@@ -872,30 +858,22 @@ func drawCenteredLines(p *ui.Painter, lines []string, box ui.Rect, font ui.Font,
 		return
 	}
 	m := font.Metrics()
-	asc := m.Ascent
-	desc := m.Descent
-	if asc <= 0 {
-		asc = font.Size * 0.8
-		desc = font.Size * 0.22
+	lineH := m.Ascent + m.Descent
+	if lineH <= 0 {
+		lineH = font.Size * 1.05
 	}
-	lineH := asc + desc
 	totalH := float32(len(lines))*lineH + float32(len(lines)-1)*lineGap
 	curTop := box.Y + (box.H-totalH)/2
 
 	for _, ln := range lines {
 		if ln != "" {
-			glyphs := ui.Shape(ln, font)
-			var lw float32
-			for _, g := range glyphs {
-				if end := g.X + g.Advance; end > lw {
-					lw = end
-				}
-			}
-			lx := box.X + (box.W-lw)/2
-			if len(glyphs) > 0 {
-				p.Glyphs(glyphs, lx, curTop+asc, c)
+			tl := ui.ShapeText(ln, font, 0)
+			if tl != nil {
+				lw := measureSingleLineWidth(ln, font)
+				lx := box.X + (box.W-lw)/2
+				p.TextLayout(tl, lx, curTop, c)
 			} else {
-				p.Text(lx, curTop, ln, font.Size, c)
+				p.Text(box.X, curTop, ln, font.Size, c)
 			}
 		}
 		curTop += lineH + lineGap
@@ -907,20 +885,16 @@ func drawLeftLines(p *ui.Painter, lines []string, box ui.Rect, font ui.Font, lin
 		return
 	}
 	m := font.Metrics()
-	asc := m.Ascent
-	desc := m.Descent
-	if asc <= 0 {
-		asc = font.Size * 0.8
-		desc = font.Size * 0.22
+	lineH := m.Ascent + m.Descent
+	if lineH <= 0 {
+		lineH = font.Size * 1.05
 	}
-	lineH := asc + desc
 	curTop := box.Y
 
 	for _, ln := range lines {
 		if ln != "" {
-			glyphs := ui.Shape(ln, font)
-			if len(glyphs) > 0 {
-				p.Glyphs(glyphs, box.X, curTop+asc, c)
+			if tl := ui.ShapeText(ln, font, 0); tl != nil {
+				p.TextLayout(tl, box.X, curTop, c)
 			} else {
 				p.Text(box.X, curTop, ln, font.Size, c)
 			}

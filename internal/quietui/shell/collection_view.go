@@ -102,9 +102,13 @@ type collectionViewState struct {
 	// Side-Peek Drawer & Notion Record Layout / Property Visibility state
 	peekNoteID            string
 	peekTitle             string
+	peekOrigTitle         string
 	peekFocusTitle        bool
 	peekContentJSON       json.RawMessage
+	peekOrigJSON          json.RawMessage
+	peekDirty             bool
 	peekLoadedID          string
+	peekTriggerPressed    bool
 	rightDetailsOpen      bool
 	showHiddenRecordProps bool
 	recPropMenuOpen       bool
@@ -757,6 +761,23 @@ func (a *App) closeCollectionPopovers() bool {
 	return closed
 }
 
+func (a *App) hasOpenCollectionPopover() bool {
+	cs := a.colState()
+	return cs.propsMenuOpen ||
+		cs.recPropMenuOpen ||
+		cs.layoutMenuOpen ||
+		cs.propEditorOpen ||
+		cs.selectCellRow != "" ||
+		cs.multiSelectRow != "" ||
+		cs.batchEditOpen ||
+		cs.filterOpen ||
+		cs.sortOpen ||
+		cs.viewMenuOpen ||
+		cs.addViewOpen ||
+		cs.groupByMenuOpen ||
+		cs.boardAddGroupOpen
+}
+
 func (a *App) closeCollectionDialogsOrPeek() bool {
 	cs := a.colState()
 	if cs.peekNoteID != "" {
@@ -1143,7 +1164,10 @@ func collectionRowsForDB(snap state.WorkspaceSnapshot, dbID string) []noteops.No
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {
-		return out[i].UpdatedAt > out[j].UpdatedAt
+		if out[i].CreatedAt != out[j].CreatedAt {
+			return out[i].CreatedAt < out[j].CreatedAt
+		}
+		return out[i].ID < out[j].ID
 	})
 	return out
 }
@@ -1711,10 +1735,10 @@ func sortCollectionRows(
 	out := append([]noteops.NoteSummary(nil), rows...)
 	if len(sortRules) == 0 {
 		sort.SliceStable(out, func(i, j int) bool {
-			if out[i].UpdatedAt != out[j].UpdatedAt {
-				return out[i].UpdatedAt > out[j].UpdatedAt
+			if out[i].CreatedAt != out[j].CreatedAt {
+				return out[i].CreatedAt < out[j].CreatedAt
 			}
-			return out[i].CreatedAt > out[j].CreatedAt
+			return out[i].ID < out[j].ID
 		})
 		return out
 	}
@@ -1861,8 +1885,8 @@ func sortCollectionRows(
 				return cmp < 0
 			}
 		}
-		if a.UpdatedAt != b.UpdatedAt {
-			return a.UpdatedAt > b.UpdatedAt
+		if a.CreatedAt != b.CreatedAt {
+			return a.CreatedAt < b.CreatedAt
 		}
 		return a.ID < b.ID
 	})
@@ -1996,6 +2020,7 @@ func (a *App) renderCollectionView(
 
 	// Resolve per-view visible custom properties & system columns from activeView.VisiblePropsJSON.
 	visibleProps, _, showEdited, showCreated := parseViewVisibleState(activeView, sysProps, props)
+	cs.peekTriggerPressed = false
 
 	ui.Box(c).Key("quiet-collection-root-" + db.ID).Fill().Children(func() {
 		// Primary Collection surface
@@ -2313,7 +2338,7 @@ func (a *App) renderCollectionHeaderAndToolbar(
 						Render(c).
 						Label("Properties")
 
-					design.AccentButton("col-new-record-btn").
+					newRecBtn := design.AccentButton("col-new-record-btn").
 						Size(design.ButtonSm).
 						Radius(newBtnR).
 						Icon("plus").
@@ -2322,8 +2347,11 @@ func (a *App) renderCollectionHeaderAndToolbar(
 						OnClick(func() {
 							a.createCollectionRecordFromView(db.ID, props, activeView, "", "")
 						}).
-						Render(c).
-						Label("Create record")
+						Render(c)
+					newRecBtn.Label("Create record")
+					if newRecBtn.Pressed() {
+						cs.peekTriggerPressed = true
+					}
 				})
 			})
 	})
@@ -2909,6 +2937,9 @@ func (a *App) renderCollectionTable(
 									OnClick(func() {
 										a.openCollectionSidePeek(row.ID, false)
 									})
+								if openBtn.Pressed() {
+									cs.peekTriggerPressed = true
+								}
 								if openBtn.Hovered() {
 									openBtn.Background(design.ColorWashHover())
 								}
@@ -2966,6 +2997,9 @@ func (a *App) renderCollectionTable(
 					}
 					a.createCollectionRecordFromView(db.ID, allProps, activeView, "", "")
 				})
+			if newRowBtn.Pressed() {
+				cs.peekTriggerPressed = true
+			}
 			if newRowBtn.Hovered() {
 				newRowBtn.Background(design.ColorWashHover())
 			}
@@ -3886,6 +3920,9 @@ func (a *App) renderCollectionListView(
 					}
 					a.openCollectionSidePeek(row.ID, false)
 				})
+			if rowBtn.Pressed() {
+				cs.peekTriggerPressed = true
+			}
 			if isPeek || isSel {
 				rowBtn.Background(design.ColorBrandAccentSoft())
 			} else if rowBtn.Hovered() {
@@ -3978,6 +4015,9 @@ func (a *App) renderCollectionListView(
 				}
 				a.createCollectionRecordFromView(db.ID, allProps, activeView, "", "")
 			})
+		if newBtn.Pressed() {
+			cs.peekTriggerPressed = true
+		}
 		if newBtn.Hovered() {
 			newBtn.Background(design.ColorWashHover())
 		}
@@ -4378,6 +4418,9 @@ func (a *App) renderCollectionBoardView(
 									}
 									a.openCollectionSidePeek(row.ID, false)
 								})
+							if card.Pressed() {
+								cs.peekTriggerPressed = true
+							}
 							if card.Hovered() {
 								design.ApplyShadows(card, design.ShadowCardHover())
 							}
@@ -4935,7 +4978,10 @@ func (a *App) ensurePeekNoteLoaded(noteID string) {
 	}
 	cs.peekLoadedID = detail.ID
 	cs.peekTitle = detail.Title
+	cs.peekOrigTitle = detail.Title
 	cs.peekContentJSON = append(json.RawMessage(nil), raw...)
+	cs.peekOrigJSON = append(json.RawMessage(nil), raw...)
+	cs.peekDirty = false
 	if a.peekEditor != nil {
 		a.peekEditor.SetDocument(detail.ID, raw)
 	}
@@ -4948,7 +4994,16 @@ func (a *App) flushPeekNote() {
 	}
 	if a.peekEditor != nil {
 		a.peekEditor.Flush()
+	}
+	if !cs.peekDirty && cs.peekTitle == cs.peekOrigTitle {
+		return
+	}
+	if a.peekEditor != nil {
 		cs.peekContentJSON = a.peekEditor.GetDocumentJSON()
+	}
+	if cs.peekTitle == cs.peekOrigTitle && bytes.Equal(bytes.TrimSpace(cs.peekContentJSON), bytes.TrimSpace(cs.peekOrigJSON)) {
+		cs.peekDirty = false
+		return
 	}
 	ops := a.st.NoteOps()
 	if ops == nil {
@@ -4956,10 +5011,14 @@ func (a *App) flushPeekNote() {
 	}
 	title := cs.peekTitle
 	raw := cs.peekContentJSON
-	_, _ = ops.UpdateNote(context.Background(), cs.peekLoadedID, noteops.UpdateNoteInput{
+	if updated, err := ops.UpdateNote(context.Background(), cs.peekLoadedID, noteops.UpdateNoteInput{
 		Title:       &title,
 		ContentJSON: &raw,
-	})
+	}); err == nil && updated != nil {
+		cs.peekOrigTitle = updated.Title
+		cs.peekOrigJSON = append(json.RawMessage(nil), updated.ContentJSON...)
+		cs.peekDirty = false
+	}
 }
 
 func (a *App) renderCollectionSidePeek(
@@ -5168,7 +5227,10 @@ func (a *App) renderCollectionSidePeek(
 							cs.peekFocusTitle = false
 						}
 						if cs.peekTitle != prevTitle {
+							cs.peekDirty = true
 							a.RenameNote(rowID, cs.peekTitle)
+							cs.peekOrigTitle = strings.TrimSpace(cs.peekTitle)
+							cs.peekDirty = false
 						}
 						if sysProps.Content && (titleInp.Submitted() || titleInp.Shortcut(0, ui.KeyDown)) && a.peekEditor != nil {
 							focusEditorStart(a.peekEditor)
@@ -5220,12 +5282,19 @@ func (a *App) renderCollectionSidePeek(
 								a.st.Invalidate()
 							},
 							OnChange: func(ch contracts.EditorChange) {
+								if bytes.Equal(bytes.TrimSpace(ch.ContentJSON), bytes.TrimSpace(cs.peekOrigJSON)) {
+									return
+								}
 								cs.peekContentJSON = append(json.RawMessage(nil), ch.ContentJSON...)
+								cs.peekDirty = true
 								if ops := a.st.NoteOps(); ops != nil {
 									raw := ch.ContentJSON
-									_, _ = ops.UpdateNote(context.Background(), rowID, noteops.UpdateNoteInput{
+									if updated, err := ops.UpdateNote(context.Background(), rowID, noteops.UpdateNoteInput{
 										ContentJSON: &raw,
-									})
+									}); err == nil && updated != nil {
+										cs.peekOrigJSON = append(json.RawMessage(nil), updated.ContentJSON...)
+										cs.peekDirty = false
+									}
 								}
 							},
 						})
@@ -5255,6 +5324,12 @@ func (a *App) renderCollectionSidePeek(
 			}
 		})
 	})
+	if drawer.PressedOutside() && !cs.peekTriggerPressed && !a.hasOpenCollectionPopover() {
+		a.flushPeekNote()
+		cs.peekNoteID = ""
+		cs.peekLoadedID = ""
+		a.st.Invalidate()
+	}
 }
 
 // renderFullPageRecordProperties mounts clean borderless Notion property rows inside RouteNote

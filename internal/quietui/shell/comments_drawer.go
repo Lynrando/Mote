@@ -358,8 +358,15 @@ func (a *App) renderPageCommentsSection(c *ui.Context, noteID string, threads []
 				})
 			}
 
-			// 2. Inline page comment composer when open
+			// 2. Inline page comment composer when open (auto-dismisses when empty on blur / outside click)
 			if composerOpen {
+				closePageComposer := func() {
+					a.pageCommentComposerOpen = false
+					a.pageCommentNoteID = ""
+					a.pageCommentDraft = ""
+					a.pageCommentFocus = false
+					a.st.Invalidate()
+				}
 				submitPageComment := func() {
 					body := strings.TrimSpace(a.pageCommentDraft)
 					if body == "" {
@@ -376,64 +383,66 @@ func (a *App) renderPageCommentsSection(c *ui.Context, noteID string, threads []
 					}
 				}
 
-				ui.Row(c).Key("page-comment-composer-" + noteID).
+				hasDraft := strings.TrimSpace(a.pageCommentDraft) != ""
+				var focusLeft bool
+				composerRow := ui.Row(c).Key("page-comment-composer-" + noteID).
 					FillWidth().
 					Padding(8, 10).
 					Radius(8).
 					Background(design.ColorSurfaceSubtle()).
 					Border(1, design.ColorBorder()).
 					Gap(8).
-					AlignItems(ui.Center).
-					Children(func() {
-						shellAuthorAvatar(c, "You", 22)
-						ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-							ta := ui.TextAreaBase(c.Key("page-comment-input-"+noteID), &a.pageCommentDraft).
-								FillWidth().
-								Height(22).
-								Font(theme.UIFamily()).
-								FontSize(13.5).
-								FixedLineHeight(19).
-								TextColor(design.ColorForeground()).
-								Placeholder("Add a comment…").
-								PlaceholderColor(design.ColorPlaceholder()).
-								CaretColor(theme.Caret()).
-								SelectionColor(theme.Selection()).
-								FocusRing(false).
-								Label("Add a page comment").
-								OnTextKey(func(k ui.TextKey) bool {
-									if k.Key == ui.KeyEscape {
-										a.pageCommentComposerOpen = false
-										a.pageCommentNoteID = ""
-										a.pageCommentDraft = ""
-										a.st.Invalidate()
-										return true
-									}
-									if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
-										a.pageCommentDraft = k.Text()
-										submitPageComment()
-										return true
-									}
-									return false
-								})
-							if a.pageCommentFocus {
-								ta.Focus()
-								a.pageCommentFocus = false
-							}
-						})
+					AlignItems(ui.Center)
+				composerRow.Children(func() {
+					shellAuthorAvatar(c, "You", 22)
+					ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+						ta := ui.TextAreaBase(c.Key("page-comment-input-"+noteID), &a.pageCommentDraft).
+							FillWidth().
+							Height(22).
+							Font(theme.UIFamily()).
+							FontSize(13.5).
+							FixedLineHeight(19).
+							TextColor(design.ColorForeground()).
+							Placeholder("Add a comment…").
+							PlaceholderColor(design.ColorPlaceholder()).
+							CaretColor(theme.Caret()).
+							SelectionColor(theme.Selection()).
+							FocusRing(false).
+							Label("Add a page comment").
+							OnTextKey(func(k ui.TextKey) bool {
+								if k.Key == ui.KeyEscape {
+									closePageComposer()
+									return true
+								}
+								if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
+									a.pageCommentDraft = k.Text()
+									submitPageComment()
+									return true
+								}
+								return false
+							})
+						if a.pageCommentFocus {
+							ta.Focus()
+							a.pageCommentFocus = false
+						}
+						if ta.FocusLeft() {
+							focusLeft = true
+						}
+					})
 
+					if hasDraft {
 						design.GhostButton("page-comment-cancel-" + noteID).
 							Size(design.ButtonXs).
 							Label("Cancel").
-							OnClick(func() {
-								a.pageCommentComposerOpen = false
-								a.pageCommentNoteID = ""
-								a.pageCommentDraft = ""
-								a.st.Invalidate()
-							}).
+							OnClick(closePageComposer).
 							Render(c)
+					}
 
-						shellCommentSubmitBtn(c, "page-comment-submit-"+noteID, strings.TrimSpace(a.pageCommentDraft) != "", submitPageComment)
-					})
+					shellCommentSubmitBtn(c, "page-comment-submit-"+noteID, hasDraft, submitPageComment)
+				})
+				if !hasDraft && (focusLeft || composerRow.PressedOutside()) {
+					closePageComposer()
+				}
 			}
 
 			// 3. Compact Notion page discussion rows for open page-level comment threads
@@ -552,6 +561,12 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 		})
 
 		if replyOpen {
+			closeReply := func() {
+				a.pageReplyOpenID = ""
+				a.pageReplyDraft = ""
+				a.pageReplyFocus = false
+				a.st.Invalidate()
+			}
 			submitReply := func() {
 				body := strings.TrimSpace(a.pageReplyDraft)
 				if body == "" {
@@ -562,47 +577,53 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 					a.pageReplyOpenID = ""
 				}
 			}
-			ui.Row(c).Key("page-thread-reply-box-" + th.ID).
+			hasReplyDraft := strings.TrimSpace(a.pageReplyDraft) != ""
+			var replyFocusLeft bool
+			replyRow := ui.Row(c).Key("page-thread-reply-box-" + th.ID).
 				FillWidth().
 				Padding(4, 4, 2, 30).
 				Gap(6).
-				AlignItems(ui.Center).
-				Children(func() {
-					ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-						ta := ui.TextAreaBase(c.Key("page-thread-reply-input-"+th.ID), &a.pageReplyDraft).
-							FillWidth().
-							Height(22).
-							Font(theme.UIFamily()).
-							FontSize(13).
-							FixedLineHeight(18).
-							TextColor(design.ColorForeground()).
-							Placeholder("Reply…").
-							PlaceholderColor(design.ColorPlaceholder()).
-							CaretColor(theme.Caret()).
-							SelectionColor(theme.Selection()).
-							FocusRing(false).
-							Label("Reply").
-							OnTextKey(func(k ui.TextKey) bool {
-								if k.Key == ui.KeyEscape {
-									a.pageReplyOpenID = ""
-									a.pageReplyDraft = ""
-									a.st.Invalidate()
-									return true
-								}
-								if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
-									a.pageReplyDraft = k.Text()
-									submitReply()
-									return true
-								}
-								return false
-							})
-						if a.pageReplyFocus {
-							ta.Focus()
-							a.pageReplyFocus = false
-						}
-					})
-					shellCommentSubmitBtn(c, "page-thread-reply-submit-"+th.ID, strings.TrimSpace(a.pageReplyDraft) != "", submitReply)
+				AlignItems(ui.Center)
+			replyRow.Children(func() {
+				ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+					ta := ui.TextAreaBase(c.Key("page-thread-reply-input-"+th.ID), &a.pageReplyDraft).
+						FillWidth().
+						Height(22).
+						Font(theme.UIFamily()).
+						FontSize(13).
+						FixedLineHeight(18).
+						TextColor(design.ColorForeground()).
+						Placeholder("Reply…").
+						PlaceholderColor(design.ColorPlaceholder()).
+						CaretColor(theme.Caret()).
+						SelectionColor(theme.Selection()).
+						FocusRing(false).
+						Label("Reply").
+						OnTextKey(func(k ui.TextKey) bool {
+							if k.Key == ui.KeyEscape {
+								closeReply()
+								return true
+							}
+							if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
+								a.pageReplyDraft = k.Text()
+								submitReply()
+								return true
+							}
+							return false
+						})
+					if a.pageReplyFocus {
+						ta.Focus()
+						a.pageReplyFocus = false
+					}
+					if ta.FocusLeft() {
+						replyFocusLeft = true
+					}
 				})
+				shellCommentSubmitBtn(c, "page-thread-reply-submit-"+th.ID, hasReplyDraft, submitReply)
+			})
+			if !hasReplyDraft && (replyFocusLeft || replyRow.PressedOutside()) {
+				closeReply()
+			}
 		}
 	})
 }
@@ -641,6 +662,11 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 	ui.Overlay(c, func() {
 		drawer := design.NewPopover("comments-drawer").
 			Width(CommentsDrawerW).
+			OnClickOutside(func() {
+				if !a.tbCommentsBtnPressed {
+					a.CloseCommentsDrawer()
+				}
+			}).
 			Render(c, func(c *ui.Context) {
 				// 1. Header: "Comments" + segmented Open (N) / Resolved (M) + × close
 				ui.Column(c).Key("comments-drawer-hdr").
@@ -966,6 +992,7 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread, isRe
 									OnClick(func() {
 										a.drawerEditMsgID = m.ID
 										a.drawerEditMsgDraft = m.Body
+										a.drawerEditMsgFocus = true
 										a.st.Invalidate()
 									}).
 									Render(c).
@@ -986,8 +1013,10 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread, isRe
 					})
 
 					if a.drawerEditMsgID == m.ID {
-						ui.Column(c).FillWidth().Padding(2, 0, 0, 26).Gap(4).Children(func() {
-							ui.TextAreaBase(c.Key("drawer-msg-edit-ta-"+m.ID), &a.drawerEditMsgDraft).
+						editBox := ui.Column(c).Key("drawer-msg-edit-box-"+m.ID).FillWidth().Padding(2, 0, 0, 26).Gap(4)
+						var editBlur bool
+						editBox.Children(func() {
+							ta := ui.TextAreaBase(c.Key("drawer-msg-edit-ta-"+m.ID), &a.drawerEditMsgDraft).
 								FillWidth().
 								Height(40).
 								Padding(4, 6).
@@ -1020,6 +1049,13 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread, isRe
 									}
 									return false
 								})
+							if a.drawerEditMsgFocus {
+								ta.Focus()
+								a.drawerEditMsgFocus = false
+							}
+							if ta.FocusLeft() {
+								editBlur = true
+							}
 							ui.Row(c).FillWidth().Justify(ui.End).Gap(4).Children(func() {
 								design.GhostButton("drawer-msg-cancel-" + m.ID).Size(design.ButtonXs).Label("Cancel").OnClick(func() {
 									a.drawerEditMsgID = ""
@@ -1035,6 +1071,11 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread, isRe
 								}).Render(c)
 							})
 						})
+						if editBox.PressedOutside() || (editBlur && strings.TrimSpace(a.drawerEditMsgDraft) == strings.TrimSpace(m.Body)) {
+							a.drawerEditMsgID = ""
+							a.drawerEditMsgDraft = ""
+							a.st.Invalidate()
+						}
 					} else {
 						ui.Box(c).FillWidth().Padding(0, 0, 0, 26).Children(func() {
 							ui.Text(c, m.Body).
@@ -1175,6 +1216,7 @@ func renderTopBarCommentsBtn(c *ui.Context, a *App, snap state.WorkspaceSnapshot
 			OnClick(func() {
 				a.ToggleCommentsDrawer()
 			})
+		a.tbCommentsBtnPressed = btn.Pressed()
 		fg := design.ColorMutedForeground()
 		if a.commentsDrawerOpen {
 			btn.Background(design.ColorBrandAccentSoft())
@@ -1195,7 +1237,7 @@ func renderTopBarCommentsBtn(c *ui.Context, a *App, snap state.WorkspaceSnapshot
 		return
 	}
 
-	design.GhostButton("tb-doc-comments").
+	el := design.GhostButton("tb-doc-comments").
 		Size(design.ButtonXs).
 		Width(26).
 		Height(26).
@@ -1206,6 +1248,7 @@ func renderTopBarCommentsBtn(c *ui.Context, a *App, snap state.WorkspaceSnapshot
 		OnClick(func() {
 			a.ToggleCommentsDrawer()
 		}).
-		Render(c).
-		Label("Comments")
+		Render(c)
+	el.Label("Comments")
+	a.tbCommentsBtnPressed = el.Pressed()
 }

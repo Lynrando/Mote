@@ -1210,17 +1210,17 @@ func (a *App) renderHomeWhiteboardCard(c *ui.Context, doc state.DocItem, cardW, 
 // --- 3C. 5:6 Layered Ledger Collection Card (Distinct signature from Folder / Note / Whiteboard) ---
 
 func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapshot, db model.Database, cardW, cardH float32) {
+	hs := a.homeState()
+	itemKey := "col:" + db.ID
+	batchMode := hs.batchMode
+	selected := batchMode && hs.selectedKeys[itemKey]
 	cardR := design.SurfaceRadiusCard()
 	title := strings.TrimSpace(db.Name)
 	if title == "" {
 		title = "Untitled"
 	}
-	var dbNotes []noteops.NoteSummary
-	for _, n := range snap.Notes {
-		if n.DatabaseID != nil && *n.DatabaseID == db.ID {
-			dbNotes = append(dbNotes, n)
-		}
-	}
+	hasFolder := db.FolderID != nil && strings.TrimSpace(*db.FolderID) != ""
+	dbNotes := collectionRowsForDB(snap, db.ID)
 
 	outer := ui.Box(c).Key("home-col-wrap-"+db.ID).
 		Width(cardW).
@@ -1229,10 +1229,16 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 		Cursor(ui.CursorPointer)
 
 	hovered := outer.Hovered()
+	menuOpen := a.rowMenuKind == rowMenuCollection && a.rowMenuID == db.ID
+	if hovered {
+		hs.hoveredCardKey = itemKey
+	} else if hs.hoveredCardKey == itemKey {
+		hs.hoveredCardKey = ""
+	}
 
 	// Paint offset lavender-glass (Glass) or warm-stone (Minimal) stacked sheet strictly BEHIND card!
 	backY := float32(1)
-	if hovered {
+	if hovered || selected {
 		backY = 0
 	}
 	var backFill, backStroke ui.Color
@@ -1273,54 +1279,68 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 		}
 	}
 
+	var actionClicked bool
+
 	outer.Children(func() {
-		card := ui.Column(c).Key("home-col-card-"+db.ID).
+		card := ui.Box(c).Key("home-col-card-"+db.ID).
 			Fill().
 			Radius(cardR).
 			Background(design.ColorSurfaceCard()).
-			Border(0.75, design.ColorCardBorder()).
+			Border(1, design.ColorCardBorder()).
 			Clip()
 		design.ApplyShadows(card, design.ShadowCardRest())
-		if hovered {
+		if selected {
+			card.Border(1.5, design.ColorBrandAccent())
+			card.Shadow(0, 0, 0, 3, design.ColorBrandAccentSoft())
+		} else if hovered || menuOpen {
 			design.ApplyShadows(card, design.ShadowCardHover())
 		}
 
 		card.Children(func() {
 			design.InRaised(func() {
-				// Header band with accented table badge + Collection title + record count
-				ui.Row(c).FillWidth().
-					Padding(10, 14).
-					Gap(8).
-					AlignItems(ui.Center).
-					Background(design.ColorSurfaceSubtle()).
-					BorderWidth(0, 0, 0.5, 0).
-					BorderColor(design.ColorSurfaceRim()).
-					Shrink(0).
-					Children(func() {
-						ui.Row(c).Size(20, 20).Radius(6).Center().Shrink(0).
-							Background(design.ColorBrandAccentSoft()).
-							Children(func() {
-								design.Icon(c, "layers", 12.5, design.ColorBrandAccent())
-							})
-						ui.Text(c, truncateRunes(title, 20)).
-							SingleLine().
-							Grow(1).
-							MinWidth(0).
-							Font(theme.UIFamily()).
-							FontSize(13.5).
-							FontWeight(600).
-							FixedLineHeight(18).
-							TextColor(design.ColorForeground())
-						ui.Text(c, fmt.Sprintf("%d", len(dbNotes))).
-							SingleLine().
-							Shrink(0).
-							Font(theme.UIFamily()).
-							FontSize(11).
-							TextColor(design.ColorMutedForeground())
-					})
+				ui.Column(c).Fill().Children(func() {
+					// Header band with accented table badge + Collection title + record count
+					hdrLeftPad := float32(14)
+					if batchMode {
+						hdrLeftPad = 36
+					}
+					hdrRightPad := float32(14)
+					if !batchMode && (hovered || menuOpen) {
+						hdrRightPad = 36
+					}
+					ui.Row(c).FillWidth().
+						Padding(10, hdrRightPad, 10, hdrLeftPad).
+						Gap(8).
+						AlignItems(ui.Center).
+						Background(design.ColorSurfaceSubtle()).
+						BorderWidth(0, 0, 0.5, 0).
+						BorderColor(design.ColorSurfaceRim()).
+						Shrink(0).
+						Children(func() {
+							ui.Row(c).Size(20, 20).Radius(6).Center().Shrink(0).
+								Background(design.ColorBrandAccentSoft()).
+								Children(func() {
+									design.Icon(c, "layers", 12.5, design.ColorBrandAccent())
+								})
+							ui.Text(c, truncateRunes(title, 20)).
+								SingleLine().
+								Grow(1).
+								MinWidth(0).
+								Font(theme.UIFamily()).
+								FontSize(13.5).
+								FontWeight(600).
+								FixedLineHeight(18).
+								TextColor(design.ColorForeground())
+							ui.Text(c, fmt.Sprintf("%d", len(dbNotes))).
+								SingleLine().
+								Shrink(0).
+								Font(theme.UIFamily()).
+								FontSize(11).
+								TextColor(design.ColorMutedForeground())
+						})
 
-				// Miniature 3-column schema table preview (Name | Select status dot+label | Date/Updated)
-				ui.Column(c).FillWidth().Grow(1).Shrink(1).MinHeight(0).Padding(8, 12, 8, 12).Gap(3).Clip().Children(func() {
+					// Miniature 3-column schema table preview (Name | Select status dot+label | Date/Updated)
+					ui.Column(c).FillWidth().Grow(1).Shrink(1).MinHeight(0).Padding(8, 12, 8, 12).Gap(3).Clip().Children(func() {
 					ui.Row(c).FillWidth().Gap(4).Padding(0, 0, 4, 0).BorderWidth(0, 0, 0.5, 0).BorderColor(design.ColorSurfaceRim()).Children(func() {
 						ui.Text(c, "Name").SingleLine().Grow(1).Font(theme.UIFamily()).FontSize(8).TextColor(design.ColorPlaceholder())
 						if selProp != nil {
@@ -1405,13 +1425,47 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 								})
 						}
 					}
+					})
 				})
+
+				if batchMode {
+					ui.Box(c).Key("home-col-chk-wrap-" + db.ID).
+						Absolute().
+						Top(12).
+						Left(12).
+						ZIndex(5).
+						Children(func() {
+							design.Checkbox(c, selected,
+								design.WithCheckboxID("home-chk-"+itemKey),
+								design.WithCheckboxOnClick(func() {
+									actionClicked = true
+									hs.toggleSelected(itemKey)
+								}),
+							).Label("Select " + title)
+						})
+				} else if hovered || menuOpen {
+					a.renderCardCornerMoreButton(c, "home-col-more-"+db.ID, menuOpen, func(rect ui.Rect) {
+						actionClicked = true
+						hs.closeMenus()
+						a.openSidebarRowMenu(rowMenuCollection, db.ID, title, false, hasFolder, rect)
+					})
+				}
 			})
 		})
 	})
 
-	if outer.Clicked() {
-		a.OpenCollection(db.ID)
+	if !batchMode && outer.RightClicked() {
+		actionClicked = true
+		hs.closeMenus()
+		a.openSidebarRowMenu(rowMenuCollection, db.ID, title, false, hasFolder, outer.Bounds())
+	}
+
+	if !actionClicked && outer.Clicked() {
+		if batchMode {
+			hs.toggleSelected(itemKey)
+		} else {
+			a.OpenCollection(db.ID)
+		}
 	}
 }
 
@@ -1885,9 +1939,10 @@ func (a *App) batchDeleteHomeItemsToTrash(items []homeGalleryItem) {
 		return
 	}
 	var (
-		deletedFolders []string
-		deletedNotes   []string
-		deletedBoards  []string
+		deletedFolders     []string
+		deletedCollections []string
+		deletedNotes       []string
+		deletedBoards      []string
 	)
 	for _, it := range items {
 		switch it.Kind {
@@ -1897,6 +1952,13 @@ func (a *App) batchDeleteHomeItemsToTrash(items []homeGalleryItem) {
 			}
 			if _, err := ops.DeleteFolder(context.Background(), it.Folder.Info.ID, false); err == nil {
 				deletedFolders = append(deletedFolders, it.Folder.Info.ID)
+			}
+		case homeItemCollection:
+			if it.Collection.ID == "" {
+				continue
+			}
+			if _, err := ops.DeleteDatabaseByID(context.Background(), it.Collection.ID, false); err == nil {
+				deletedCollections = append(deletedCollections, it.Collection.ID)
 			}
 		default:
 			if it.Doc.Kind == state.DocKindWhiteboard {
@@ -1917,7 +1979,7 @@ func (a *App) batchDeleteHomeItemsToTrash(items []homeGalleryItem) {
 		}
 	}
 
-	total := len(deletedFolders) + len(deletedNotes) + len(deletedBoards)
+	total := len(deletedFolders) + len(deletedCollections) + len(deletedNotes) + len(deletedBoards)
 	a.homeState().exitBatchMode()
 	_ = a.st.Refresh(context.Background())
 	if total == 0 {
@@ -1925,11 +1987,11 @@ func (a *App) batchDeleteHomeItemsToTrash(items []homeGalleryItem) {
 	}
 
 	a.ToastUndo(fmt.Sprintf("Moved %s to Trash", formatItemCount(total)), func() {
-		a.batchRestoreHomeItems(deletedFolders, deletedNotes, deletedBoards)
+		a.batchRestoreHomeItems(deletedFolders, deletedCollections, deletedNotes, deletedBoards)
 	})
 }
 
-func (a *App) batchRestoreHomeItems(folderIDs, noteIDs, wbIDs []string) {
+func (a *App) batchRestoreHomeItems(folderIDs, collectionIDs, noteIDs, wbIDs []string) {
 	ops := a.st.NoteOps()
 	if ops == nil {
 		return
@@ -1937,6 +1999,11 @@ func (a *App) batchRestoreHomeItems(folderIDs, noteIDs, wbIDs []string) {
 	restored := 0
 	for _, fid := range folderIDs {
 		if _, err := ops.RestoreFolder(context.Background(), fid); err == nil {
+			restored++
+		}
+	}
+	for _, cid := range collectionIDs {
+		if _, err := ops.RestoreCollection(context.Background(), cid); err == nil {
 			restored++
 		}
 	}

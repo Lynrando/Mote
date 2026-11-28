@@ -6,9 +6,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
-
-	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/quietui/contracts"
 )
@@ -16,20 +13,22 @@ import (
 const (
 	defaultMathCacheCap    = 128
 	defaultMermaidCacheCap = 128
-	maxCanvasPixels        = 2048
 )
 
-var defaultMathLayoutCache = newLRUCache[mathCacheKey, *cachedMathLayout](defaultMathCacheCap)
+var (
+	defaultMathLayoutCache    = newLRUCache[mathCacheKey, *cachedMathLayout](defaultMathCacheCap)
+	defaultMermaidLayoutCache = newLRUCache[mermaidCacheKey, *cachedMermaidLayout](defaultMermaidCacheCap)
+)
 
 // Compile-time check that *Renderer satisfies contracts.MathMermaidRenderer.
 var _ contracts.MathMermaidRenderer = (*Renderer)(nil)
 
 // Renderer is a pure Go, zero-WebView GPU vector renderer for LaTeX math
-// formulas (painted directly onto ui.Painter with cached 2D MathBox layouts)
-// and Mermaid diagrams.
+// formulas and Mermaid diagrams (both painted directly onto ui.Painter with
+// bounded LRU layout caches and zero offscreen FBO corruption).
 type Renderer struct {
 	mathCache    *lruCache[mathCacheKey, *cachedMathLayout]
-	mermaidCache *lruCache[mermaidCacheKey, *cachedCanvas]
+	mermaidCache *lruCache[mermaidCacheKey, *cachedMermaidLayout]
 	drawSeq      atomic.Uint64
 
 	lightboxMu     sync.Mutex
@@ -48,11 +47,11 @@ func (r *Renderer) nextDrawSeq() uint64 {
 }
 
 // New constructs a new native GPU Math & Mermaid Renderer with bounded LRU
-// caches for laid-out MathBox trees and offscreen Mermaid diagram canvases.
+// caches for laid-out MathBox trees and Mermaid graph layouts.
 func New() *Renderer {
 	return &Renderer{
 		mathCache:    newLRUCache[mathCacheKey, *cachedMathLayout](defaultMathCacheCap),
-		mermaidCache: newLRUCache[mermaidCacheKey, *cachedCanvas](defaultMermaidCacheCap),
+		mermaidCache: newLRUCache[mermaidCacheKey, *cachedMermaidLayout](defaultMermaidCacheCap),
 	}
 }
 
@@ -95,7 +94,25 @@ func (r *Renderer) LayoutMathCached(latex string, fontSize float32, display bool
 	return entry.box
 }
 
-// MermaidCacheLen returns the number of cached offscreen Mermaid diagram textures.
+// LayoutMermaidCached returns a cached 2D MermaidLayout for source, parsing
+// and running graph/sequence layout at most once per LRU entry.
+func (r *Renderer) LayoutMermaidCached(source string) *MermaidLayout {
+	trimmed := strings.TrimSpace(source)
+	cache := defaultMermaidLayoutCache
+	if r != nil && r.mermaidCache != nil {
+		cache = r.mermaidCache
+	}
+	key := mermaidCacheKey{source: trimmed}
+	entry, _ := cache.GetOrInsert(key, func() *cachedMermaidLayout {
+		return &cachedMermaidLayout{
+			layout:    LayoutMermaid(trimmed),
+			layoutCnt: 1,
+		}
+	})
+	return entry.layout
+}
+
+// MermaidCacheLen returns the number of cached Mermaid diagram layouts.
 func (r *Renderer) MermaidCacheLen() int {
 	if r == nil || r.mermaidCache == nil {
 		return 0
@@ -115,83 +132,16 @@ type cachedMathLayout struct {
 }
 
 type mermaidCacheKey struct {
-	source   string
-	maxWidth int32 // quantized logical width in DIPs
-	dark     bool
-	scale    int32 // quantized canvas pixel scale (x100)
+	source string
 }
 
-type cachedCanvas struct {
-	mu           sync.Mutex
-	canvas       *ui.Canvas
-	logicalW     float32
-	logicalH     float32
-	drawn        bool
-	drawnInBuild uint64
-	drawnAt      time.Time
-	drawCnt      int
-}
-
-func (cc *cachedCanvas) ensureDrawn(p *ui.Painter, buildSeq uint64, scale float32, drawFn func(cp *ui.Painter)) {
-	cc.mu.Lock()
-	defer cc.mu.Unlock()
-	now := p.Now()
-	// Redraw when uninitialized, or when mygo/ui retries painting the exact same
-	// frame after MaskAtlas MakeRoom() compacted/grew the shared glyph/path atlas.
-	sameFrameRetry := cc.drawn && buildSeq != 0 && cc.drawnInBuild == buildSeq && cc.drawnAt.Equal(now)
-	if cc.drawn && cc.canvas != nil && !sameFrameRetry {
-		return
-	}
-	pw := max(1, int(math.Ceil(float64(cc.logicalW*scale))))
-	ph := max(1, int(math.Ceil(float64(cc.logicalH*scale))))
-	if cc.canvas == nil {
-		cc.canvas = ui.NewCanvas(pw, ph)
-	}
-	cc.canvas.Draw(p, func(cp *ui.Painter) {
-		if scale != 1 {
-			cp.Transform(ui.Scaling(scale, scale), 0, 0, func() {
-				drawFn(cp)
-			})
-		} else {
-			drawFn(cp)
-		}
-	})
-	cc.drawn = true
-	cc.drawnInBuild = buildSeq
-	cc.drawnAt = now
-	if !sameFrameRetry {
-		cc.drawCnt++
-	}
-}
-
-func computeCanvasScale(p *ui.Painter, logicalW, logicalH float32) float32 {
-	scale := float32(1)
-	if p != nil && p.Scale() > 0 {
-		scale = p.Scale()
-	}
-	if scale < 1 {
-		scale = 1
-	}
-	if scale > 3 {
-		scale = 3
-	}
-	// Cap total pixel dimensions to avoid oversized offscreen textures.
-	maxSide := max(logicalW, logicalH)
-	if maxSide > 0 && maxSide*scale > maxCanvasPixels {
-		scale = maxCanvasPixels / maxSide
-		if scale < 0.5 {
-			scale = 0.5
-		}
-	}
-	return scale
+type cachedMermaidLayout struct {
+	layout    *MermaidLayout
+	layoutCnt int
 }
 
 func quantizeHalf(v float32) int32 {
 	return int32(math.Round(float64(v * 2)))
-}
-
-func quantizeScale(s float32) int32 {
-	return int32(math.Round(float64(s * 100)))
 }
 
 // lruCache is a concurrency-safe bounded LRU cache.
