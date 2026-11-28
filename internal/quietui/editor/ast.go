@@ -1058,6 +1058,9 @@ func (d *DocumentAST) DeleteBlock(targetID string) (nextFocusID string, ok bool)
 		if loc.Parent != nil && loc.Parent.Type == "column" {
 			return d.CleanupColumnAfterRemoval(loc.Parent.ID), true
 		}
+		if loc.Parent != nil && (loc.Parent.Type == "bulletList" || loc.Parent.Type == "orderedList" || loc.Parent.Type == "taskList") {
+			return d.DeleteBlock(loc.Parent.ID)
+		}
 		if loc.Parent != nil && (loc.Parent.Type == "toggleHeadingContent" || loc.Parent.Type == "toggleBlockContent") {
 			if toggleLoc, okT := d.FindBlock(loc.Parent.ID); okT && toggleLoc.Parent != nil {
 				if sum, _ := toggleLoc.Parent.ToggleParts(); sum != nil {
@@ -1943,4 +1946,183 @@ func formatBytes(n int64) string {
 		exp = len(suffixes) - 1
 	}
 	return fmt.Sprintf("%.1f %s", float64(n)/float64(div), suffixes[exp])
+}
+
+// EnclosingTableCell walks loc (and its ancestor chain) to find the nearest enclosing
+// tableCell / tableHeader, returning its parent table BlockNode and (rowIdx, colIdx).
+func EnclosingTableCell(loc *BlockLocation) (tbl *BlockNode, rowIdx, colIdx int, ok bool) {
+	if loc == nil {
+		return nil, -1, -1, false
+	}
+	chain := make([]*BlockNode, 0, len(loc.Ancestors)+1)
+	chain = append(chain, loc.Ancestors...)
+	if loc.Block != nil {
+		chain = append(chain, loc.Block)
+	}
+	for i := len(chain) - 1; i >= 2; i-- {
+		cell := chain[i]
+		row := chain[i-1]
+		table := chain[i-2]
+		if (cell.Type == "tableCell" || cell.Type == "tableHeader") && row.Type == "tableRow" && table.Type == "table" {
+			rIdx := slices.Index(table.Children, row)
+			cIdx := slices.Index(row.Children, cell)
+			if rIdx >= 0 && cIdx >= 0 {
+				return table, rIdx, cIdx, true
+			}
+		}
+	}
+	return nil, -1, -1, false
+}
+
+// ParseMarkdownBlocks converts Markdown text (including GFM pipe tables, headings, lists,
+// code blocks, blockquotes, math, horizontal rules, and inline marks) into AST BlockNodes.
+func ParseMarkdownBlocks(md string) []*BlockNode {
+	normalized := strings.ReplaceAll(strings.ReplaceAll(md, "\r\n", "\n"), "\r", "\n")
+	if strings.TrimSpace(normalized) == "" {
+		return nil
+	}
+	lines := strings.Split(normalized, "\n")
+	var out []*BlockNode
+	var chunk []string
+	flushChunk := func() {
+		if len(chunk) == 0 {
+			return
+		}
+		seg := strings.Join(chunk, "\n")
+		chunk = chunk[:0]
+		if strings.TrimSpace(seg) == "" {
+			return
+		}
+		parsed := DecodeDocument(tiptap.MarkdownToDocBytes(seg))
+		if parsed != nil {
+			out = append(out, parsed.Blocks...)
+		}
+	}
+
+	inFence := false
+	fenceTicks := 0
+	for i := 0; i < len(lines); {
+		trimmed := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(trimmed, "```") {
+			ticks := 0
+			for ticks < len(trimmed) && trimmed[ticks] == '`' {
+				ticks++
+			}
+			if !inFence {
+				inFence = true
+				fenceTicks = ticks
+			} else if ticks >= fenceTicks && strings.Trim(trimmed, "`") == "" {
+				inFence = false
+				fenceTicks = 0
+			}
+			chunk = append(chunk, lines[i])
+			i++
+			continue
+		}
+		if !inFence && i+1 < len(lines) && isGFMTableRowLine(lines[i]) && isGFMTableSeparatorLine(lines[i+1]) {
+			flushChunk()
+			hdrCells := splitGFMTableCells(lines[i])
+			sepCells := splitGFMTableCells(lines[i+1])
+			cols := max(len(hdrCells), len(sepCells))
+			if cols >= 1 {
+				var rowNodes []*BlockNode
+				rowNodes = append(rowNodes, buildParsedTableRow(hdrCells, cols, true))
+				i += 2
+				for i < len(lines) && isGFMTableRowLine(lines[i]) && !isGFMTableSeparatorLine(lines[i]) {
+					rowNodes = append(rowNodes, buildParsedTableRow(splitGFMTableCells(lines[i]), cols, false))
+					i++
+				}
+				out = append(out, &BlockNode{
+					ID:       nextBlockID(),
+					Type:     "table",
+					Children: rowNodes,
+				})
+				continue
+			}
+		}
+		chunk = append(chunk, lines[i])
+		i++
+	}
+	flushChunk()
+	return out
+}
+
+func isGFMTableRowLine(line string) bool {
+	t := strings.TrimSpace(line)
+	return t != "" && strings.Contains(t, "|")
+}
+
+func isGFMTableSeparatorLine(line string) bool {
+	t := strings.TrimSpace(line)
+	if t == "" || !strings.Contains(t, "|") {
+		return false
+	}
+	cells := splitGFMTableCells(t)
+	if len(cells) == 0 {
+		return false
+	}
+	for _, cell := range cells {
+		c := strings.TrimSpace(cell)
+		c = strings.TrimPrefix(c, ":")
+		c = strings.TrimSuffix(c, ":")
+		if len(c) < 3 || strings.Trim(c, "-") != "" {
+			return false
+		}
+	}
+	return true
+}
+
+func splitGFMTableCells(line string) []string {
+	t := strings.TrimSpace(line)
+	t = strings.TrimPrefix(t, "|")
+	t = strings.TrimSuffix(t, "|")
+	var cells []string
+	var cur strings.Builder
+	for i := 0; i < len(t); i++ {
+		if t[i] == '\\' && i+1 < len(t) && t[i+1] == '|' {
+			cur.WriteByte('|')
+			i++
+			continue
+		}
+		if t[i] == '|' {
+			cells = append(cells, strings.TrimSpace(cur.String()))
+			cur.Reset()
+			continue
+		}
+		cur.WriteByte(t[i])
+	}
+	cells = append(cells, strings.TrimSpace(cur.String()))
+	return cells
+}
+
+func buildParsedTableRow(rawCells []string, cols int, header bool) *BlockNode {
+	cellType := "tableCell"
+	if header {
+		cellType = "tableHeader"
+	}
+	cells := make([]*BlockNode, cols)
+	for c := 0; c < cols; c++ {
+		txt := ""
+		if c < len(rawCells) {
+			txt = strings.ReplaceAll(rawCells[c], "<br>", "\n")
+		}
+		p := NewParagraphBlock("")
+		if txt != "" {
+			if sub := DecodeDocument(tiptap.MarkdownToDocBytes(txt)); sub != nil && len(sub.Blocks) > 0 && len(sub.Blocks[0].Inlines) > 0 {
+				p.Inlines = sub.Blocks[0].Inlines
+			} else {
+				p.Inlines = []InlineNode{{Type: "text", Text: txt}}
+			}
+		}
+		cells[c] = &BlockNode{
+			ID:       nextBlockID(),
+			Type:     cellType,
+			Children: []*BlockNode{p},
+		}
+	}
+	return &BlockNode{
+		ID:       nextBlockID(),
+		Type:     "tableRow",
+		Children: cells,
+	}
 }
