@@ -331,9 +331,9 @@ func TestHomeGalleryLightAndDarkRenders(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	// Verify Quiet.md Top Action Row and unified mixed gallery contents.
+	// Verify Quiet.md Top Action Row (icon-button-first Select & Sort) and unified mixed gallery contents.
 	for _, want := range []string{
-		"我的文档", "收藏", "批量管理", "排序",
+		"我的文档", "收藏",
 		"产品研发", "空白目录", "4 项", "0 项",
 		"Beta 架构演进日志", "季度目标拆解", "完成弹簧文件夹动效",
 		"Alpha 置顶设计规范",
@@ -341,6 +341,17 @@ func TestHomeGalleryLightAndDarkRenders(t *testing.T) {
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected Light Home gallery to render %q, texts=%v", want, tt.Texts())
+		}
+	}
+	for _, iconLabel := range []string{"批量管理", "排序"} {
+		if _, ok := tt.Find(iconLabel); !ok {
+			t.Fatalf("expected icon-only button %q to be accessible on Home action row", iconLabel)
+		}
+	}
+	// Home topbar must be minimal (zero Import / Export / redundant Home topbar actions).
+	for _, forbidden := range []string{"导入", "导出"} {
+		if tt.HasText(forbidden) {
+			t.Fatalf("expected Home UI to omit import/export text %q, texts=%v", forbidden, tt.Texts())
 		}
 	}
 
@@ -764,7 +775,7 @@ func TestHomeResponsiveGridMetrics(t *testing.T) {
 		{560, 2},
 		{760, 3},
 		{1080, 4},
-		{1440, 5},
+		{1440, 4},
 	}
 	for _, tc := range cases {
 		var gotCols int

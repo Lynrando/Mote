@@ -155,16 +155,6 @@ func (a *App) renderDocMenu(
 					}).
 					Render(c)
 
-				design.NewMenuItem("dm-export-md").
-					Icon("export").
-					Label("导出 Markdown").
-					OnClick(func() {
-						a.docMenuOpen = false
-						a.docMenuSubWidth = false
-						a.ExportNoteMarkdown(noteID)
-					}).
-					Render(c)
-
 				design.MenuSeparator(c)
 
 				// 6. 移入回收站 (Destructive)
@@ -326,15 +316,6 @@ func (a *App) renderWhiteboardDocMenu(c *ui.Context, wbID string) {
 					if a.wbHandle != nil {
 						a.wbHandle.Redo()
 					}
-				}).Render(c)
-				design.MenuSeparator(c)
-				design.NewMenuItem("wbm-svg").Icon("download").Label("导出 SVG 矢量图").OnClick(func() {
-					a.docMenuOpen = false
-					a.exportWhiteboardSVG(a.wbHandle, a.wbTitle)
-				}).Render(c)
-				design.NewMenuItem("wbm-png").Icon("export").Label("导出 PNG 高清图").OnClick(func() {
-					a.docMenuOpen = false
-					a.exportWhiteboardPNG(a.wbHandle, a.wbTitle)
 				}).Render(c)
 				design.MenuSeparator(c)
 				design.NewMenuItem("wbm-pin").Icon(pinIcon).Label(pinLabel).OnClick(func() {

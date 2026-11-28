@@ -1163,49 +1163,8 @@ func (a *App) renderSettingsLibrary(
 		},
 	})
 
-	// Card 2: 导入与备份
-	renderSettingsGroup(c, "settings-card-lib-io", "导入与备份", []func(c *ui.Context){
-		func(c *ui.Context) {
-			dirBtnLabel := "导入文件夹"
-			if importingDir {
-				dirBtnLabel = "导入中…"
-			}
-			design.Item(c, "导入 Markdown 文件或文件夹", "自动解析 YAML Frontmatter、多级目录、本地图片与 [[双链]]", func(c *ui.Context) {
-				design.OutlineButton("settings-import-files").
-					Size(design.ButtonSm).
-					Icon("upload").
-					Label("导入文件").
-					Disabled(importingDir).
-					OnClick(func() {
-						a.TriggerImport()
-					}).
-					Render(c)
-				design.OutlineButton("settings-import-dir").
-					Size(design.ButtonSm).
-					Icon("folder-open").
-					Label(dirBtnLabel).
-					Disabled(importingDir).
-					OnClick(func() {
-						a.triggerSettingsImportDir()
-					}).
-					Render(c)
-			})
-		},
-		func(c *ui.Context) {
-			design.Item(c, "导出全库为 ZIP 备份", "打包全部笔记 Markdown、YAML Frontmatter、CAS 附件与白板数据", func(c *ui.Context) {
-				design.OutlineButton("settings-export-zip").
-					Size(design.ButtonSm).
-					Icon("download").
-					Label("导出 ZIP").
-					OnClick(func() {
-						a.ExportWorkspaceZip()
-					}).
-					Render(c)
-			})
-		},
-	})
-
-	// Card 3: 内容模板
+	// Card 2: 内容模板 (Import/Export UI intentionally omitted per UI/UX Spec §2.4)
+	_ = importingDir
 	var activeTemplates []model.Template
 	for _, tpl := range snap.Templates {
 		if tpl.DeletedAt == nil {

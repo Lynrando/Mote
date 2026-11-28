@@ -387,6 +387,15 @@ func (a *App) SetPageWidth(width string) {
 	})
 }
 
+// OpenCollection navigates to a specific Collection (Database) view.
+func (a *App) OpenCollection(dbID string) {
+	id := strings.TrimSpace(dbID)
+	if id == "" {
+		return
+	}
+	a.NavigateTo(state.NavTarget{Kind: state.NavDatabase, ID: id})
+}
+
 // OpenSettings navigates to the full-page Settings view (RouteSettings).
 func (a *App) OpenSettings() {
 	a.closeAllMenus()

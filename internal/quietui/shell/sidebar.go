@@ -763,11 +763,6 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, prefs
 						a.sbAddMenuOpen = false
 						a.OpenCreateFolderDialog(nil)
 					}).Render(c)
-					design.MenuSeparator(c)
-					design.NewMenuItem("sba-import").Icon("import").Label("导入").OnClick(func() {
-						a.sbAddMenuOpen = false
-						a.TriggerImport()
-					}).Render(c)
 				}).
 				Absolute().
 				Left(left).
