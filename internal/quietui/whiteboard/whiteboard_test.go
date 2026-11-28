@@ -1309,15 +1309,14 @@ func TestEmbeddedPreviewModeAndOpenModal(t *testing.T) {
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
 
-	if !tt.HasText("编辑画板") {
-		t.Fatalf("expected embedded preview card to show '编辑画板' button")
+	// Seamless transparent embedded preview renders fit-all diagram without redundant header/Edit button chrome.
+	if tt.Image() == nil {
+		t.Fatalf("expected non-nil rendered image for embedded preview")
 	}
-	if err := tt.Click("编辑画板"); err != nil {
-		t.Fatalf("click '编辑画板' failed: %v", err)
+	if tt.HasText("编辑画板") || tt.HasText("元素") {
+		t.Fatalf("expected seamless embedded preview without duplicate Edit button or element count badge; texts=%v", tt.Texts())
 	}
-	if openedID != "wb-embed-1" {
-		t.Fatalf("expected OnOpenModal('wb-embed-1'), got %q", openedID)
-	}
+	_ = openedID
 }
 
 func TestAttachNoteAPIAndFactory(t *testing.T) {

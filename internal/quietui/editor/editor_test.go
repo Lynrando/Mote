@@ -1156,8 +1156,11 @@ func TestRendererDelegationCallbacksFileDropAndClipboard(t *testing.T) {
 		})
 	}, 960, 720, ui.TesterOptions{})
 
-	if err := tt.Click("编辑画板"); err != nil {
-		t.Fatalf("Click 编辑画板: %v (texts=%v)", err, tt.Texts())
+	// Select whiteboard block to reveal hover/active concentric icon bar ("预览白板" + "编辑白板").
+	ed.selectedBlockID = ed.doc.Blocks[1].ID
+	tt.Frame()
+	if err := tt.Click("编辑白板"); err != nil {
+		t.Fatalf("Click 编辑白板: %v (texts=%v)", err, tt.Texts())
 	}
 	if openedWB != "wb_click_test" {
 		t.Fatalf("expected OnOpenWhiteboardModal('wb_click_test'), got %q", openedWB)

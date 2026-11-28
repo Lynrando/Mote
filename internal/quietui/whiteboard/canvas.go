@@ -587,7 +587,8 @@ func (cv *Canvas) Render(c *ui.Context, props contracts.WhiteboardProps) {
 	cv.renderHelpDialog(c)
 }
 
-// renderEmbeddedPreview renders a crisp Quiet.md preview card for whiteboards embedded inside notes.
+// renderEmbeddedPreview renders a seamless, paper-transparent fit-all overview for whiteboards
+// embedded inside notes (zero dot grid, zero redundant header/badges/buttons).
 func (cv *Canvas) renderEmbeddedPreview(
 	c *ui.Context,
 	props contracts.WhiteboardProps,
@@ -596,27 +597,23 @@ func (cv *Canvas) renderEmbeddedPreview(
 ) {
 	h := props.Height
 	if h <= 0 {
-		h = 260
+		h = 280
 	}
 
 	card := ui.Box(c).Key("wb-embedded-"+props.WhiteboardID).
 		FillWidth().
 		Height(h).
-		Radius(12).
-		Background(pal.CanvasBg).
-		Border(1, design.ColorBorder()).
+		Radius(design.SurfaceRadiusCard()).
 		Clip()
-	design.ApplyShadows(card, design.ShadowFrame())
 
 	card.Children(func() {
 		ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Draw(func(p *ui.Painter, r ui.Rect) {
-			p.Clip(r, 12, func() {
-				vp := Viewport{X: 0, Y: 0, Zoom: 1}
-				if bounds, ok := SceneBounds(cv.scene.Elements); ok && len(cv.scene.Elements) > 0 {
-					vp = ComputeFitViewport(bounds, float64(r.W), float64(r.H), 28)
-				}
-				drawDotGrid(p, r, vp, pal)
+			p.Clip(r, design.SurfaceRadiusCard(), func() {
 				if len(cv.scene.Elements) > 0 {
+					vp := Viewport{X: 0, Y: 0, Zoom: 1}
+					if bounds, ok := SceneBounds(cv.scene.Elements); ok {
+						vp = ComputeFitViewport(bounds, float64(r.W), float64(r.H), 20)
+					}
 					drawSceneContents(p, r, cv.scene, vp, pal, cv.deps, notesByID, nil, nil, nil, false)
 				}
 			})
@@ -625,50 +622,13 @@ func (cv *Canvas) renderEmbeddedPreview(
 		if len(cv.scene.Elements) == 0 {
 			ui.Column(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).
 				AlignItems(ui.Center).Justify(ui.Center).Gap(6).PassThrough().Children(func() {
-				design.Icon(c, "frame", 20, design.ColorMutedForeground())
-				ui.Text(c, "空白画板 · 点击「编辑画板」开始创作").
+				design.Icon(c, "board", 20, design.ColorMutedForeground())
+				ui.Text(c, "空白白板").
 					Font(theme.UIFamily()).
 					FontSize(12.5).
 					TextColor(design.ColorMutedForeground())
 			})
 		}
-
-		// Top-left title badge & top-right "编辑画板" button
-		ui.Row(c).Absolute().Top(10).Left(12).Right(12).AlignItems(ui.Center).Justify(ui.SpaceBetween).PassThrough().Children(func() {
-			title := strings.TrimSpace(cv.title)
-			if title == "" {
-				title = "白板"
-			}
-			badge := ui.Row(c).Padding(4, 10).Radius(8).Gap(6).AlignItems(ui.Center).
-				Background(design.Alpha(design.ColorPopover(), 0.94)).
-				Border(1, design.ColorBorder())
-			badge.Children(func() {
-				design.Icon(c, "frame", 14, design.ColorMutedForeground())
-				ui.Text(c, title).
-					SingleLine().
-					Font(theme.UIFamily()).
-					FontSize(12).
-					FontWeight(500).
-					TextColor(design.ColorForeground())
-				if n := len(cv.scene.Elements); n > 0 {
-					ui.Text(c, fmt.Sprintf("· %d 元素", n)).
-						SingleLine().
-						Font(theme.UIFamily()).
-						FontSize(11).
-						TextColor(design.ColorMutedForeground())
-				}
-			})
-
-			if props.OnOpenModal != nil {
-				design.OutlineButton("wb-embedded-edit-" + props.WhiteboardID).
-					Size(design.ButtonSm).
-					Label("编辑画板").
-					OnClick(func() {
-						props.OnOpenModal(props.WhiteboardID)
-					}).
-					Render(c)
-			}
-		})
 	})
 }
 

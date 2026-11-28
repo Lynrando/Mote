@@ -636,22 +636,38 @@ func TestBacklinksAndOutlinksCard(t *testing.T) {
 		t.Fatalf("expected outgoing link 'GPU 渲染引擎说明', texts=%v", tt.Texts())
 	}
 
-	// Collapse backlinks card -> shows minimal centered restore pill
+	// Collapse backlinks card -> stays full-width with header tabs intact, hides body items.
 	if err := tt.Click("收起引用面板"); err != nil {
 		t.Fatalf("click collapse backlinks button failed: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("反向引用 (2) · 本文引用 (1)") {
-		t.Fatalf("expected collapsed restore pill, texts=%v", tt.Texts())
+	if !tt.HasText("反向引用 (2)") || !tt.HasText("本文引用 (1)") {
+		t.Fatalf("expected same-width collapsed header tabs to remain visible, texts=%v", tt.Texts())
+	}
+	if tt.HasText("GPU 渲染引擎说明") {
+		t.Fatalf("expected body list hidden when collapsed, texts=%v", tt.Texts())
 	}
 
-	// Expand again
-	if err := tt.Click("展开引用面板"); err != nil {
-		t.Fatalf("click restore pill failed: %v", err)
+	// Clicking a tab while collapsed auto-expands and switches to that tab.
+	if err := tt.Click("反向引用 (2)"); err != nil {
+		t.Fatalf("click tab while collapsed failed: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("GPU 渲染引擎说明") {
-		t.Fatalf("expected expanded outlinks list after restoring pill, texts=%v", tt.Texts())
+	if !tt.HasText("周会讨论记录") {
+		t.Fatalf("expected clicking tab while collapsed to auto-expand backlinks list, texts=%v", tt.Texts())
+	}
+
+	// Collapse again and expand via chevron toggle.
+	if err := tt.Click("收起引用面板"); err != nil {
+		t.Fatalf("click collapse again failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("展开引用面板"); err != nil {
+		t.Fatalf("click expand chevron failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("周会讨论记录") {
+		t.Fatalf("expected expanded backlinks list after clicking chevron, texts=%v", tt.Texts())
 	}
 }
 

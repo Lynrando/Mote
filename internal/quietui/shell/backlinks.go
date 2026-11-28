@@ -233,12 +233,11 @@ func extractOutgoingRefItems(contentJSON []byte, snap state.WorkspaceSnapshot) [
 	return out
 }
 
-// renderBacklinksCard renders Quiet.md's centered collapsible bottom references card:
-//   - design.Card (CardR=16, ShadowFrame)
-//   - Two quiet tabs ("反向引用 (N)" + "本文引用 (M)") with crisp 2px theme.Primary() active underline
-//   - "?" help icon (circle-help) with hover tooltip + right "×" collapse toggle
-//   - Clean blue links (theme.Link) with doc-blue-lines / board micro icon and design.Badge("白板")
-//   - Minimal centered restore pill when collapsed; strictly zero footprint when N==0 && M==0.
+// renderBacklinksCard renders the same-width smoothly collapsible bottom references card:
+//   - Always keeps 100% identical width, position, and 40pt header height in expanded & collapsed states
+//   - Two quiet tabs ("反向引用 (N)" + "本文引用 (M)"); clicking either while collapsed auto-expands
+//   - Right-side chevron collapse/expand toggle (zero "?" help icon, zero "×" close icon)
+//   - Strictly zero footprint when N==0 && M==0.
 func (a *App) renderBacklinksCard(
 	c *ui.Context,
 	snap state.WorkspaceSnapshot,
@@ -309,206 +308,185 @@ func (a *App) renderBacklinksCard(
 		col := ui.Column(c).Key("note-links-col-"+noteID).
 			FillWidth().
 			Padding(0, editor.EditorTopHandleGutterWidth).
-			AlignItems(ui.Center)
+			AlignItems(ui.Stretch)
 		if colMaxW > 0 {
 			col.MaxWidth(colMaxW + 2*editor.EditorTopHandleGutterWidth)
 		}
 
 		col.Children(func() {
-			if collapsed {
-				// Minimal centered restore pill ("反向引用 (N) · 本文引用 (M)").
-				label := fmt.Sprintf("反向引用 (%d) · 本文引用 (%d)", inCount, outCount)
-				pill := ui.ButtonBase(c.Key("links-restore-pill-"+noteID)).
-					Label("展开引用面板").
-					Height(30).
-					Padding(0, 14).
-					Radius(design.RadiusPill).
-					Row().
-					Gap(6).
-					AlignItems(ui.Center).
-					Background(design.ColorCard()).
-					Border(1, design.ColorBorder()).
-					FocusRing(false).
-					Cursor(ui.CursorPointer).
-					OnClick(func() {
-						linksPanelMu.Lock()
-						st.collapsed = false
-						st.userToggled = true
-						linksPanelMu.Unlock()
-					})
-				design.ApplyShadows(pill, design.ShadowXs())
-				if pill.Hovered() {
-					pill.Background(design.ColorMuted())
-				}
-				pill.Children(func() {
-					design.Icon(c, "link", 13, design.ColorMutedForeground())
-					ui.Text(c, label).
-						SingleLine().
-						Font(theme.UIFamily()).
-						FontSize(design.TextXS).
-						FontWeight(500).
-						TextColor(design.ColorMutedForeground())
-					design.Icon(c, "chevron-up", 13, design.ColorMutedForeground())
-				})
-				return
-			}
-
-			// Expanded Quiet.md design.Card (CardR=16, ShadowFrame).
+			expanded := !collapsed
 			card := design.Card(c, "note-links-card-"+noteID, func(c *ui.Context) {
-				// Header tab bar
-				ui.Row(c).Key("links-tab-bar").
+				var parts ui.CollapsibleParts
+				// Fixed 40pt header bar (identical width & position in both expanded and collapsed states).
+				hdr := ui.Row(c).Key("links-tab-bar").
 					FillWidth().
-					Padding(4, 14, 0, 16).
-					AlignItems(ui.Center).
-					BorderWidth(0, 0, 1, 0).
-					BorderColor(design.ColorBorder()).
-					Children(func() {
-						renderTab := func(key, label string, tabIdx int) {
-							active := activeTab == tabIdx
-							btn := ui.ButtonBase(c.Key(key)).
-								Label(label).
-								Padding(10, 2, 0, 2).
-								Margin(0, 20, 0, 0).
-								Column().
-								Gap(8).
-								AlignItems(ui.Stretch).
-								FocusRing(false).
-								Cursor(ui.CursorPointer).
-								OnClick(func() {
-									linksPanelMu.Lock()
-									st.activeTab = tabIdx
-									st.userSetTab = true
-									linksPanelMu.Unlock()
-								})
-							fg := design.ColorMutedForeground()
-							weight := 400
-							if active {
-								fg = design.ColorForeground()
-								weight = 600
-							} else if btn.Hovered() {
-								fg = design.ColorForeground()
-							}
-							btn.Children(func() {
-								ui.Text(c, label).
-									SingleLine().
-									Font(theme.UIFamily()).
-									FontSize(design.TextXS).
-									FontWeight(weight).
-									TextColor(fg)
-								barCol := ui.Transparent
-								if active {
-									barCol = theme.Primary()
-								}
-								ui.Box(c).FillWidth().Height(2).Radius(1).Background(barCol)
-							})
-						}
-
-						renderTab("links-tab-in", fmt.Sprintf("反向引用 (%d)", inCount), linksTabBacklinks)
-						renderTab("links-tab-out", fmt.Sprintf("本文引用 (%d)", outCount), linksTabOutgoing)
-
-						// Subtle "?" help icon with hover Tooltip
-						helpIcon := ui.Row(c).Key("links-help-icon").
-							Size(22, 22).
-							Center().
-							Radius(6).
-							Margin(0, 0, 4, 0).
-							Tooltip("反向引用汇总引用本笔记的文档及附加本笔记的白板；本文引用展示本文中的 [[双链]] 出链。").
-							Children(func() {
-								design.Icon(c, "circle-help", 14, design.ColorMutedForeground())
-							})
-						_ = helpIcon
-
-						ui.Spacer(c)
-
-						// Right "×" collapse toggle
-						design.GhostButton("links-collapse-btn").
-							Size(design.ButtonXs).
-							Icon("x").
-							Tooltip("隐藏引用列表").
+					Height(40).
+					Padding(0, 12, 0, 16).
+					AlignItems(ui.Center)
+				if expanded {
+					hdr.BorderWidth(0, 0, 1, 0).BorderColor(design.ColorBorder())
+				}
+				hdr.Children(func() {
+					renderTab := func(key, label string, tabIdx int) {
+						active := activeTab == tabIdx && expanded
+						btn := ui.ButtonBase(c.Key(key)).
+							Label(label).
+							FillHeight().
+							Padding(0, 2).
+							Margin(0, 20, 0, 0).
+							Column().
+							Justify(ui.SpaceBetween).
+							AlignItems(ui.Stretch).
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
 							OnClick(func() {
 								linksPanelMu.Lock()
-								st.collapsed = true
-								st.userToggled = true
-								linksPanelMu.Unlock()
-							}).
-							Render(c).
-							Label("收起引用面板")
-					})
-
-				// Clean blue links list
-				activeList := incoming
-				emptyHint := "本文暂未被其他文档引用"
-				if activeTab == linksTabOutgoing {
-					activeList = outgoing
-					emptyHint = "本文暂未引用其他文档"
-				}
-
-				if len(activeList) == 0 {
-					ui.Row(c).FillWidth().Padding(16, 16).Children(func() {
-						ui.Text(c, emptyHint).
-							Font(theme.UIFamily()).
-							FontSize(design.TextXS).
-							TextColor(design.ColorMutedForeground())
-					})
-					return
-				}
-
-				sc := ui.Scroll(c).Key("links-list-scroll").FillWidth().MaxHeight(164)
-				design.ApplyScrollbar(sc, 0)
-				sc.Children(func() {
-					ui.Column(c).FillWidth().Padding(8, 10, 10, 10).Gap(2).Children(func() {
-						for idx, ref := range activeList {
-							item := ref
-							rowKey := fmt.Sprintf("links-row-%d-%d-%s", activeTab, idx, item.TargetID)
-							row := ui.ButtonBase(c.Key(rowKey)).
-								Label(item.Title).
-								FillWidth().
-								Height(30).
-								Padding(0, 8).
-								Radius(design.G.MenuRowR).
-								Row().
-								Gap(8).
-								Justify(ui.Start).
-								AlignItems(ui.Center).
-								FocusRing(false).
-								Cursor(ui.CursorPointer).
-								OnClick(func() { a.openReferenceLink(noteID, item) })
-
-							hovered := row.Hovered()
-							linkCol := theme.Link()
-							if hovered {
-								row.Background(design.ColorAccentHover())
-								linkCol = theme.LinkHover()
-							}
-							row.Children(func() {
-								iconName := "doc-blue-lines"
-								if item.Kind == refKindWhiteboard {
-									iconName = "board"
+								st.activeTab = tabIdx
+								st.userSetTab = true
+								if st.collapsed {
+									st.collapsed = false
+									st.userToggled = true
 								}
-								design.Icon(c, iconName, 14, linkCol)
-								ui.Text(c, item.Title).
-									SingleLine().
-									Shrink(1).
-									MinWidth(0).
-									Font(theme.UIFamily()).
-									FontSize(design.TextSM).
-									TextColor(linkCol)
-								if item.Heading != "" {
-									ui.Text(c, "#"+item.Heading).
+								linksPanelMu.Unlock()
+							})
+						fg := design.ColorMutedForeground()
+						weight := 400
+						if active {
+							fg = design.ColorForeground()
+							weight = 600
+						} else if btn.Hovered() {
+							fg = design.ColorForeground()
+						}
+						btn.Children(func() {
+							ui.Box(c).Height(2)
+							ui.Text(c, label).
+								SingleLine().
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								FontWeight(weight).
+								TextColor(fg)
+							barCol := ui.Transparent
+							if active {
+								barCol = theme.Primary()
+							}
+							ui.Box(c).FillWidth().Height(2).Radius(1).Background(barCol)
+						})
+					}
+
+					renderTab("links-tab-in", fmt.Sprintf("反向引用 (%d)", inCount), linksTabBacklinks)
+					renderTab("links-tab-out", fmt.Sprintf("本文引用 (%d)", outCount), linksTabOutgoing)
+
+					ui.Spacer(c)
+
+					// Right chevron toggle (same width, smooth expand/collapse, zero "?" or "×").
+					parts = ui.CollapsibleBase(c.Key("links-collapse-btn"), &expanded)
+					toggleLabel := "收起引用面板"
+					toggleIcon := "chevron-up"
+					if !expanded {
+						toggleLabel = "展开引用面板"
+						toggleIcon = "chevron-down"
+					}
+					trig := parts.Trigger.
+						Label(toggleLabel).
+						Tooltip(toggleLabel).
+						Size(26, 26).
+						Radius(design.InnerRadius(design.SurfaceRadiusCard(), 8)).
+						Center().
+						FocusRing(false).
+						Cursor(ui.CursorPointer)
+					if trig.Hovered() {
+						trig.Background(design.ColorWashHover())
+					}
+					trig.Children(func() {
+						design.Icon(c, toggleIcon, 14, design.ColorMutedForeground())
+					})
+					if trig.Changed() {
+						nextCollapsed := !expanded
+						linksPanelMu.Lock()
+						st.collapsed = nextCollapsed
+						st.userToggled = true
+						linksPanelMu.Unlock()
+					}
+				})
+
+				// Smooth collapsible body (exact same card width).
+				if panel := parts.Panel(func() {
+					activeList := incoming
+					emptyHint := "本文暂未被其他文档引用"
+					if activeTab == linksTabOutgoing {
+						activeList = outgoing
+						emptyHint = "本文暂未引用其他文档"
+					}
+
+					if len(activeList) == 0 {
+						ui.Row(c).FillWidth().Padding(14, 16).Children(func() {
+							ui.Text(c, emptyHint).
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								TextColor(design.ColorMutedForeground())
+						})
+						return
+					}
+
+					sc := ui.Scroll(c).Key("links-list-scroll").FillWidth().MaxHeight(164)
+					design.ApplyScrollbar(sc, 0)
+					sc.Children(func() {
+						ui.Column(c).FillWidth().Padding(8, 10, 10, 10).Gap(2).Children(func() {
+							for idx, ref := range activeList {
+								item := ref
+								rowKey := fmt.Sprintf("links-row-%d-%d-%s", activeTab, idx, item.TargetID)
+								row := ui.ButtonBase(c.Key(rowKey)).
+									Label(item.Title).
+									FillWidth().
+									Height(30).
+									Padding(0, 8).
+									Radius(design.InnerRadius(design.SurfaceRadiusCard(), 8)).
+									Row().
+									Gap(8).
+									Justify(ui.Start).
+									AlignItems(ui.Center).
+									FocusRing(false).
+									Cursor(ui.CursorPointer).
+									OnClick(func() { a.openReferenceLink(noteID, item) })
+
+								hovered := row.Hovered()
+								linkCol := theme.Link()
+								if hovered {
+									row.Background(design.ColorAccentHover())
+									linkCol = theme.LinkHover()
+								}
+								row.Children(func() {
+									iconName := "doc-blue-lines"
+									if item.Kind == refKindWhiteboard {
+										iconName = "board"
+									}
+									design.Icon(c, iconName, 14, linkCol)
+									ui.Text(c, item.Title).
 										SingleLine().
 										Shrink(1).
+										MinWidth(0).
 										Font(theme.UIFamily()).
-										FontSize(design.TextXS).
-										TextColor(design.Alpha(linkCol, 0.78))
-								}
-								if item.Kind == refKindWhiteboard {
-									ui.Spacer(c)
-									design.NewBadge("白板").Render(c)
-								}
-							})
-						}
+										FontSize(design.TextSM).
+										TextColor(linkCol)
+									if item.Heading != "" {
+										ui.Text(c, "#"+item.Heading).
+											SingleLine().
+											Shrink(1).
+											Font(theme.UIFamily()).
+											FontSize(design.TextXS).
+											TextColor(design.Alpha(linkCol, 0.78))
+									}
+									if item.Kind == refKindWhiteboard {
+										ui.Spacer(c)
+										design.NewBadge("白板").Render(c)
+									}
+								})
+							}
+						})
 					})
-				})
+				}); panel != (ui.Element{}) {
+					panel.FillWidth()
+				}
 			})
 			card.FillWidth()
 		})
