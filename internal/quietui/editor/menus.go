@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/transfer"
@@ -1213,10 +1214,182 @@ func (e *BlockEditor) renderNoteLinkMenuOverlay(c *ui.Context, props contracts.B
 	})
 }
 
-// --- 5. Quiet.md Floating Selection design.Toolbar ---
+// --- 5. Quiet.md Notion-Parity Floating Selection Bubble Menu ---
+
+func blockTurnShortLabel(blk *BlockNode) string {
+	if blk == nil {
+		return "Text"
+	}
+	switch blk.Type {
+	case "paragraph":
+		return "Text"
+	case "heading":
+		return fmt.Sprintf("Heading %d", clampInt(blk.HeadingLevel(), 1, 6))
+	case "toggleBlock":
+		return "Toggle list"
+	case "toggleHeading":
+		return fmt.Sprintf("Toggle H%d", clampInt(blk.HeadingLevel(), 1, 6))
+	case "taskList", "taskItem":
+		return "To-do"
+	case "bulletList":
+		return "Bulleted list"
+	case "orderedList":
+		return "Numbered list"
+	case "blockquote":
+		return "Quote"
+	case "callout":
+		return "Callout"
+	case "codeBlock":
+		return "Code"
+	case "columnList":
+		return "Columns"
+	default:
+		return "Text"
+	}
+}
+
+func resolveSelectionTurnTarget(loc *BlockLocation) (displayBlk *BlockNode, convertTargetID string) {
+	if loc == nil || loc.Block == nil {
+		return nil, ""
+	}
+	blk := loc.Block
+	if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") && loc.Parent != nil {
+		return loc.Parent, loc.Parent.ID
+	}
+	if loc.Parent != nil && (loc.Parent.Type == "listItem" || loc.Parent.Type == "taskItem") && loc.Index == 0 {
+		for i := len(loc.Ancestors) - 1; i >= 0; i-- {
+			anc := loc.Ancestors[i]
+			if anc.Type == "bulletList" || anc.Type == "orderedList" || anc.Type == "taskList" {
+				return anc, loc.Parent.ID
+			}
+		}
+		return loc.Parent, loc.Parent.ID
+	}
+	if loc.Parent != nil && (loc.Parent.Type == "blockquote" || loc.Parent.Type == "callout") &&
+		loc.List != nil && len(*loc.List) == 1 {
+		return loc.Parent, loc.Parent.ID
+	}
+	return blk, blk.ID
+}
+
+func looksLikeLinkURL(raw string) bool {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	return strings.HasPrefix(s, "http://") ||
+		strings.HasPrefix(s, "https://") ||
+		strings.HasPrefix(s, "mailto:") ||
+		strings.HasPrefix(s, "mote://") ||
+		strings.HasPrefix(s, "#")
+}
+
+func runeRangeToUTF16(s string, loRune, hiRune int) (startU16, endU16 int) {
+	if loRune < 0 {
+		loRune = 0
+	}
+	if hiRune < loRune {
+		hiRune = loRune
+	}
+	runeIdx := 0
+	u16Pos := 0
+	foundLo := false
+	for _, r := range s {
+		if runeIdx == loRune {
+			startU16 = u16Pos
+			foundLo = true
+		}
+		if runeIdx == hiRune {
+			endU16 = u16Pos
+			return startU16, endU16
+		}
+		u16Pos += utf16.RuneLen(r)
+		runeIdx++
+	}
+	if !foundLo {
+		startU16 = u16Pos
+	}
+	endU16 = u16Pos
+	return startU16, endU16
+}
+
+func (e *BlockEditor) blockSelectionFont(blk *BlockNode, loc *BlockLocation, props contracts.BlockEditorProps) ui.Font {
+	metrics := contracts.MetricsFor(props.Typography)
+	fontSize := metrics.BodySize
+	fontWeight := 400
+	lineHeight := metrics.LineHeight
+	lvl := 0
+	if blk != nil && blk.Type == "heading" {
+		lvl = blk.HeadingLevel()
+	} else if blk != nil && (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") &&
+		loc != nil && loc.Parent != nil && loc.Parent.Type == "toggleHeading" {
+		lvl = loc.Parent.HeadingLevel()
+	}
+	switch lvl {
+	case 1:
+		fontSize = metrics.H1Size
+		fontWeight = int(metrics.HeadingWeight)
+		lineHeight = 1.32
+	case 2:
+		fontSize = metrics.H2Size
+		fontWeight = int(metrics.HeadingWeight)
+		lineHeight = 1.35
+	case 3:
+		fontSize = metrics.H3Size
+		fontWeight = int(metrics.HeadingWeight)
+		lineHeight = 1.38
+	case 4:
+		fontSize = metrics.H4Size
+		fontWeight = int(metrics.HeadingWeight)
+		lineHeight = 1.4
+	case 5, 6:
+		hm := theme.HeadingMetrics(lvl)
+		fontSize = hm.Size
+		fontWeight = theme.HeadingWeight(lvl)
+		lineHeight = 1.44
+	}
+	return ui.Font{Family: theme.UIFamily(), Size: fontSize, Weight: fontWeight, LineHeight: lineHeight}
+}
+
+func (e *BlockEditor) selectionAnchorBounds(blk *BlockNode, loc *BlockLocation, st *blockRichState, props contracts.BlockEditorProps) (selTopY, selBottomY, selCenterX float32) {
+	a, z := st.doc.Selection()
+	lo, hi := min(a, z), max(a, z)
+	b := e.focusedAnchorBounds
+	if b.W > 16 && lo < hi {
+		plain := st.doc.Text().String()
+		font := e.blockSelectionFont(blk, loc, props)
+		if tl := ui.ShapeText(plain, font, b.W); tl != nil {
+			startU16, endU16 := runeRangeToUTF16(plain, lo, hi)
+			rects := tl.SelectionRects(ui.TextInputRange{Start: startU16, End: endU16})
+			if len(rects) > 0 {
+				minX := rects[0].X
+				maxX := rects[0].X + max(1, rects[0].W)
+				minY := rects[0].Y
+				maxY := rects[0].Y + max(18, rects[0].H)
+				for _, r := range rects[1:] {
+					if r.H <= 0 && r.W <= 0 {
+						continue
+					}
+					if r.X < minX {
+						minX = r.X
+					}
+					if r.X+r.W > maxX {
+						maxX = r.X + r.W
+					}
+					if r.Y < minY {
+						minY = r.Y
+					}
+					if r.Y+r.H > maxY {
+						maxY = r.Y + r.H
+					}
+				}
+				return b.Y + minY, b.Y + maxY, b.X + (minX+maxX)/2
+			}
+		}
+	}
+	ca := e.caretAnchorRect(64, 80)
+	return ca.Y, ca.Y + max(20, ca.H), ca.X + max(1, ca.W)/2
+}
 
 func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contracts.BlockEditorProps) {
-	if props.ReadOnly || e.focusedBlockID == "" || e.slashMenu.open || e.linkMenu.open {
+	if props.ReadOnly || e.focusedBlockID == "" || e.slashMenu.open || e.linkMenu.open || e.inlineMathEditBlockID != "" {
 		return
 	}
 	st, ok := e.richStates[e.focusedBlockID]
@@ -1233,10 +1406,8 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 		return
 	}
 	blk := loc.Block
-	turnTarget := blk
-	if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") && loc.Parent != nil {
-		turnTarget = loc.Parent
-	}
+	turnTarget, convertTargetID := resolveSelectionTurnTarget(loc)
+	turnLabel := blockTurnShortLabel(turnTarget)
 	fmtState := st.doc.Formatting()
 
 	syncAfterFormat := func() {
@@ -1247,8 +1418,8 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 		e.emitChange(props)
 	}
 
-	const barEstW float32 = 340
-	anchor := e.caretAnchorRect(64, 80)
+	barEstW := max(float32(430), 368+float32(utf8.RuneCountInString(turnLabel))*6.5)
+	selTopY, selBottomY, selCenterX := e.selectionAnchorBounds(blk, loc, st, props)
 
 	ui.Overlay(c, func() {
 		winW, winH := c.Size()
@@ -1258,16 +1429,16 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 		if winH <= 0 {
 			winH = 700
 		}
-		left := anchor.X
+		left := selCenterX - barEstW/2
 		if left+barEstW > winW-design.MenuEdge {
 			left = winW - barEstW - design.MenuEdge
 		}
 		if left < design.MenuEdge {
 			left = design.MenuEdge
 		}
-		top := anchor.Y - design.ToolbarH - 6
+		top := selTopY - design.ToolbarH - 8
 		if top < design.MenuEdge {
-			top = anchor.Y + anchor.H + 6
+			top = selBottomY + 8
 		}
 		if top+design.ToolbarH > winH-design.MenuEdge {
 			top = max(design.MenuEdge, winH-design.ToolbarH-design.MenuEdge)
@@ -1284,11 +1455,11 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 		wrap.Children(func() {
 			btnR := design.InnerRadius(design.SurfaceRadiusPopover(), design.ToolbarPad)
 			tb := design.NewToolbar("selection-toolbar").Render(c, func(c *ui.Context) {
-				// 1. Turn-into dropdown trigger (GhostButton Sm + chevron-down, concentric radius)
+				// 1. Notion-parity Turn-into dropdown trigger showing current block label + chevron-down
 				design.GhostButton("tb-turn").
 					Size(design.ButtonSm).
 					Radius(btnR).
-					Icon(blockKindIcon(turnTarget)).
+					Label(turnLabel).
 					IconEnd("chevron-down").
 					Selected(e.toolbarDropdown == tbDropTurn).
 					Tooltip("Turn into").
@@ -1305,7 +1476,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 
 				design.ButtonGroupSeparator(c)
 
-				// 2. Six inline formatting Toggle buttons
+				// 2. Seven inline formatting & equation/link Toggle buttons
 				design.NewToggle("tb-bold").
 					Icon("bold").
 					Pressed(fmtState.Bold == richtext.FormatOn).
@@ -1345,7 +1516,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 				design.NewToggle("tb-strike").
 					Icon("strikethrough").
 					Pressed(fmtState.Strikethrough == richtext.FormatOn).
-					Tooltip("Strikethrough").
+					Tooltip("Strikethrough (⌘⇧S)").
 					KeepFocus().
 					OnClick(func() {
 						e.toolbarDropdown = tbDropNone
@@ -1357,7 +1528,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 				design.NewToggle("tb-code").
 					Icon("code").
 					Pressed(fmtState.Code == richtext.FormatOn).
-					Tooltip("Inline code").
+					Tooltip("Inline code (⌘E)").
 					KeepFocus().
 					OnClick(func() {
 						e.toolbarDropdown = tbDropNone
@@ -1365,6 +1536,17 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 						syncAfterFormat()
 					}).
 					Render(c).Label("Inline code")
+
+				design.NewToggle("tb-equation").
+					Icon("sigma").
+					Pressed(e.inlineMathEditBlockID == blk.ID).
+					Tooltip("Create equation (⌘⇧E)").
+					KeepFocus().
+					OnClick(func() {
+						e.toolbarDropdown = tbDropNone
+						e.convertSelectionToInlineMath(blk, st, props)
+					}).
+					Render(c).Label("Inline equation")
 
 				design.NewToggle("tb-link").
 					Icon("link").
@@ -1377,7 +1559,13 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 						} else {
 							e.toolbarDropdown = tbDropLink
 							e.linkInputBlock = blk.ID
-							e.linkInputText = fmtState.Link
+							if fmtState.Link != "" && !strings.HasPrefix(fmtState.Link, noteLinkScheme) && !strings.HasPrefix(fmtState.Link, inlineMathScheme) {
+								e.linkInputText = fmtState.Link
+							} else {
+								e.linkInputText = ""
+							}
+							e.linkInputFocus = true
+							e.linkSelectedIdx = 0
 						}
 						e.invalidate()
 					}).
@@ -1443,15 +1631,25 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 								KeepFocus().
 								OnClick(func() {
 									e.toolbarDropdown = tbDropNone
-									e.mutateStructural(props, func() bool {
-										nextID, ok := e.doc.ConvertBlock(turnTarget.ID, kind)
-										if ok {
-											delete(e.richStates, blk.ID)
-											e.focusedBlockID = nextID
-											e.requestFocusBlockID = nextID
+									before := e.doc.Clone()
+									nextID, ok := e.doc.ConvertBlock(convertTargetID, kind)
+									if ok {
+										delete(e.richStates, blk.ID)
+										delete(e.richStates, nextID)
+										if targetLoc, found := e.doc.FindBlock(nextID); found && isInlineBearingBlock(targetLoc.Block.Type) {
+											stNext := e.getOrSyncRichState(targetLoc.Block)
+											n := stNext.doc.Text().Len()
+											stNext.doc.SetSelection(clampInt(a, 0, n), clampInt(z, 0, n))
 										}
-										return ok
-									})
+										e.focusedBlockID = nextID
+										e.requestFocusBlockID = nextID
+										e.history.Push(before, blk.ID, a, z, "", e.now())
+										if e.find.open {
+											e.recomputeFindMatches()
+										}
+										e.emitChange(props)
+										e.invalidate()
+									}
 								}).
 								Render(c)
 						}
@@ -1554,50 +1752,236 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 				colPop.KeepFocus()
 			}
 
-			// Link URL editor popover
+			// Unified URL + Internal Note Link Picker popover
 			if e.toolbarDropdown == tbDropLink && e.linkInputBlock == blk.ID {
-				design.NewPopover("tb-link-menu").
-					Width(328).
+				isURL := looksLikeLinkURL(e.linkInputText)
+				var filteredNotes []contracts.LinkableNote
+				if !isURL && e.deps.ListLinkableNotes != nil {
+					filteredNotes = FilterLinkableNotes(e.deps.ListLinkableNotes(), e.currentNoteFolderID(), e.linkInputText)
+				}
+
+				applyURL := func(raw string) {
+					url := strings.TrimSpace(raw)
+					if url == "" {
+						e.toolbarDropdown = tbDropNone
+						e.requestFocusBlockID = blk.ID
+						e.invalidate()
+						return
+					}
+					before := e.doc.Clone()
+					lo, hi := min(a, z), max(a, z)
+					if lo == hi {
+						st.doc.Edit(func(ed *richtext.Edit) {
+							ed.ReplaceString(lo, hi, url, richtext.Attributes{Link: url})
+							end := lo + utf8.RuneCountInString(url)
+							ed.Select(end, end)
+						})
+					} else {
+						st.doc.SetLink(url)
+					}
+					blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+					st.syncedVer = st.doc.Version()
+					e.history.Push(before, blk.ID, a, z, "", e.now())
+					e.toolbarDropdown = tbDropNone
+					e.focusedBlockID = blk.ID
+					e.requestFocusBlockID = blk.ID
+					e.emitChange(props)
+					e.invalidate()
+				}
+
+				applyNoteLink := func(chosen contracts.LinkableNote) {
+					before := e.doc.Clone()
+					title := strings.TrimSpace(chosen.Title)
+					if title == "" {
+						title = "Untitled"
+					}
+					attrs := map[string]any{
+						"targetId": chosen.ID,
+						"label":    title,
+						"heading":  "",
+						"trigger":  "wikilink",
+					}
+					if chosen.ID == "" {
+						attrs["targetId"] = nil
+					}
+					nlNode := InlineNode{Type: "noteLink", Attrs: attrs}
+					key := st.reg.nextKey("nl_")
+					st.reg.noteLinks[key] = nlNode
+					displayText := noteLinkDisplayLabel(attrs)
+					tag := noteLinkTagUnres + key
+					if chosen.ID != "" {
+						tag = noteLinkTagRes + key
+					}
+					textLen := st.doc.Text().Len()
+					lo := clampInt(min(a, z), 0, textLen)
+					hi := clampInt(max(a, z), lo, textLen)
+					st.doc.Edit(func(ed *richtext.Edit) {
+						ed.ReplaceString(lo, hi, displayText, richtext.Attributes{
+							Tag:  tag,
+							Link: noteLinkScheme + key,
+						})
+						end := lo + utf8.RuneCountInString(displayText)
+						ed.Select(end, end)
+					})
+					blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+					st.syncedVer = st.doc.Version()
+					e.history.Push(before, blk.ID, a, z, "", e.now())
+					e.toolbarDropdown = tbDropNone
+					e.focusedBlockID = blk.ID
+					e.requestFocusBlockID = blk.ID
+					e.emitChange(props)
+					e.invalidate()
+				}
+
+				removeLink := func() {
+					before := e.doc.Clone()
+					if strings.HasPrefix(fmtState.Link, noteLinkScheme) {
+						st.doc.Format(func(at *richtext.Attributes) {
+							at.Link = ""
+							at.Tag = ""
+						})
+					} else {
+						st.doc.SetLink("")
+					}
+					blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+					st.syncedVer = st.doc.Version()
+					e.history.Push(before, blk.ID, a, z, "", e.now())
+					e.toolbarDropdown = tbDropNone
+					e.focusedBlockID = blk.ID
+					e.requestFocusBlockID = blk.ID
+					e.emitChange(props)
+					e.invalidate()
+				}
+
+				linkPop := design.NewPopover("tb-link-menu").
+					Width(320).
 					OnClickOutside(func() {
 						e.toolbarDropdown = tbDropNone
 					}).
 					Render(c, func(c *ui.Context) {
-						ui.Row(c).Padding(8, 10).Gap(6).AlignItems(ui.Center).Children(func() {
-							design.TextField(
-								c,
-								"tb-link-url",
-								&e.linkInputText,
-								"https://example.com",
-								design.WithFieldSize(design.FieldSm),
-								design.WithFieldWidth(196),
-								design.WithOnSubmit(func(url string) {
-									st.doc.SetLink(strings.TrimSpace(url))
-									e.toolbarDropdown = tbDropNone
-									syncAfterFormat()
-								}),
-							)
-							design.PrimaryButton("tb-link-ok").
-								Size(design.ButtonSm).
-								Label("Apply").
-								OnClick(func() {
-									st.doc.SetLink(strings.TrimSpace(e.linkInputText))
-									e.toolbarDropdown = tbDropNone
-									syncAfterFormat()
-								}).
-								Render(c)
-							if fmtState.Link != "" {
-								design.GhostButton("tb-link-rm").
+						ui.Column(c).Padding(4, 0).Children(func() {
+							ui.Row(c).Padding(4, 8).Gap(6).AlignItems(ui.Center).Children(func() {
+								ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+									design.NewField("tb-link-url").
+										Size(design.FieldSm).
+										Render(c, func(c *ui.Context) {
+											inp := ui.TextInputBase(c.Key("tb-link-url:input"), &e.linkInputText).
+												Grow(1).
+												MinWidth(0).
+												Font(theme.UIFamily()).
+												FontSize(design.GeoOf().Text).
+												TextColor(design.ColorForeground()).
+												Placeholder("Paste link or search notes…").
+												PlaceholderColor(design.ColorPlaceholder()).
+												CaretColor(theme.Caret()).
+												SelectionColor(theme.Selection()).
+												FocusRing(false).
+												Label("Paste link or search notes…")
+											if e.linkInputFocus {
+												inp.Focus()
+												e.linkInputFocus = false
+											}
+											if inp.Changed() {
+												e.linkSelectedIdx = 0
+											}
+											if inp.Shortcut(0, ui.KeyEscape) {
+												e.toolbarDropdown = tbDropNone
+												e.requestFocusBlockID = blk.ID
+												e.invalidate()
+											}
+											if len(filteredNotes) > 0 && inp.Shortcut(0, ui.KeyDown) {
+												e.linkSelectedIdx = (e.linkSelectedIdx + 1) % len(filteredNotes)
+												e.invalidate()
+											}
+											if len(filteredNotes) > 0 && inp.Shortcut(0, ui.KeyUp) {
+												e.linkSelectedIdx = (e.linkSelectedIdx - 1 + len(filteredNotes)) % len(filteredNotes)
+												e.invalidate()
+											}
+											if inp.Submitted() {
+												trimmed := strings.TrimSpace(e.linkInputText)
+												if looksLikeLinkURL(trimmed) {
+													applyURL(trimmed)
+												} else if len(filteredNotes) > 0 {
+													idx := clampInt(e.linkSelectedIdx, 0, len(filteredNotes)-1)
+													applyNoteLink(filteredNotes[idx])
+												} else if trimmed != "" {
+													applyURL(trimmed)
+												} else if fmtState.Link != "" {
+													removeLink()
+												} else {
+													e.toolbarDropdown = tbDropNone
+													e.requestFocusBlockID = blk.ID
+													e.invalidate()
+												}
+											}
+										})
+								})
+								design.PrimaryButton("tb-link-ok").
 									Size(design.ButtonSm).
-									Label("Remove").
+									Label("Apply").
+									KeepFocus().
 									OnClick(func() {
-										st.doc.SetLink("")
-										e.toolbarDropdown = tbDropNone
-										syncAfterFormat()
+										trimmed := strings.TrimSpace(e.linkInputText)
+										if trimmed == "" && fmtState.Link != "" {
+											removeLink()
+										} else {
+											applyURL(trimmed)
+										}
 									}).
 									Render(c)
+							})
+
+							if fmtState.Link != "" {
+								design.MenuSeparator(c)
+								design.NewMenuItem("tb-link-rm").
+									Icon("unlink").
+									Label("Remove link").
+									Destructive(true).
+									KeepFocus().
+									OnClick(removeLink).
+									Render(c)
+							}
+
+							if !isURL && e.deps.ListLinkableNotes != nil {
+								design.MenuSeparator(c)
+								design.MenuLabel(c, "Link to note")
+								if len(filteredNotes) == 0 {
+									ui.Row(c).Height(design.MenuRowH).Padding(0, 12).AlignItems(ui.Center).Children(func() {
+										ui.Text(c, "No matching notes").
+											Font(theme.UIFamily()).
+											FontSize(design.TextXS).
+											TextColor(design.ColorMutedForeground())
+									})
+								} else {
+									activeIdx := clampInt(e.linkSelectedIdx, 0, len(filteredNotes)-1)
+									sc := ui.Scroll(c).MaxHeight(196)
+									design.ApplyScrollbar(sc, design.GeoOf().MenuR)
+									sc.Children(func() {
+										ui.Column(c).Children(func() {
+											for idx, n := range filteredNotes {
+												chosen := n
+												title := strings.TrimSpace(chosen.Title)
+												if title == "" {
+													title = "Untitled"
+												}
+												item := design.NewMenuItem("tb-link-note-" + chosen.ID).
+													Icon("doc-blue-lines").
+													Label(title).
+													Description(chosen.FolderPath).
+													Selected(idx == activeIdx && strings.TrimSpace(e.linkInputText) != "").
+													KeepFocus().
+													OnClick(func() {
+														applyNoteLink(chosen)
+													})
+												item.Render(c)
+											}
+										})
+									})
+								}
 							}
 						})
 					})
+				linkPop.KeepFocus()
 			}
 		})
 	})
@@ -1673,10 +2057,14 @@ func (e *BlockEditor) renderInlineMathPopoverOverlay(c *ui.Context, props contra
 								}
 								if inp.Submitted() {
 									e.inlineMathEditBlockID = ""
+									e.focusedBlockID = blk.ID
+									e.requestFocusBlockID = blk.ID
 									e.invalidate()
 								}
 								if inp.Shortcut(0, ui.KeyEscape) {
 									e.inlineMathEditBlockID = ""
+									e.focusedBlockID = blk.ID
+									e.requestFocusBlockID = blk.ID
 									e.invalidate()
 								}
 							})
@@ -1686,6 +2074,8 @@ func (e *BlockEditor) renderInlineMathPopoverOverlay(c *ui.Context, props contra
 						Label("Done").
 						OnClick(func() {
 							e.inlineMathEditBlockID = ""
+							e.focusedBlockID = blk.ID
+							e.requestFocusBlockID = blk.ID
 							e.invalidate()
 						}).
 						Render(c)
