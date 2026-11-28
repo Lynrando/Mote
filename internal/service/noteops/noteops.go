@@ -289,7 +289,7 @@ type CreateDatabaseInput struct {
 	Name           string  `json:"name"`
 	Icon           string  `json:"icon,omitempty"`
 	Description    string  `json:"description,omitempty"`
-	Template       string  `json:"template,omitempty"` // blank | tasks | reading | tracker
+	Template       string  `json:"template,omitempty"` // instant | blank | tasks | reading | tracker
 	ContentEnabled *bool   `json:"content_enabled,omitempty"`
 }
 
@@ -2105,6 +2105,16 @@ type collectionStarterProp struct {
 
 func starterPropsForTemplate(tpl string) []collectionStarterProp {
 	switch strings.ToLower(strings.TrimSpace(tpl)) {
+	case "instant":
+		return []collectionStarterProp{
+			{
+				Name: "Tags", Type: "select",
+				Options: []PropertyOption{
+					{ID: "opt_idea", Label: "Idea", Color: "purple"},
+					{ID: "opt_active", Label: "Active", Color: "blue"},
+				},
+			},
+		}
 	case "tasks":
 		return []collectionStarterProp{
 			{
@@ -2277,8 +2287,12 @@ func (s *Service) UpdateDatabaseByID(ctx context.Context, id string, in UpdateDa
 			return fmt.Errorf("%w: database %q", ErrNotFound, id)
 		}
 		updated = *existing
-		if in.Name != nil && strings.TrimSpace(*in.Name) != "" {
-			updated.Name = strings.TrimSpace(*in.Name)
+		if in.Name != nil {
+			n := strings.TrimSpace(*in.Name)
+			if n == "" {
+				n = "Untitled"
+			}
+			updated.Name = n
 		}
 		if in.Icon != nil {
 			updated.Icon = strings.TrimSpace(*in.Icon)
@@ -2303,6 +2317,11 @@ func (s *Service) UpdateDatabaseByID(ctx context.Context, id string, in UpdateDa
 	}
 	s.publish("database", updated.ID, "upsert")
 	return &updated, nil
+}
+
+// UpdateCollection updates metadata, folder assignment, or system properties on a Collection by ID.
+func (s *Service) UpdateCollection(ctx context.Context, id string, in UpdateDatabaseInput) (*model.Database, error) {
+	return s.UpdateDatabaseByID(ctx, id, in)
 }
 
 // DeleteDatabaseByID soft-deletes (or permanently deletes) a Collection by ID.
@@ -2402,8 +2421,12 @@ func (s *Service) UpdateDatabase(ctx context.Context, in UpdateDatabaseInput) (*
 			return fmt.Errorf("%w: default database is not enabled", ErrNotFound)
 		}
 		updated = *existing
-		if in.Name != nil && strings.TrimSpace(*in.Name) != "" {
-			updated.Name = strings.TrimSpace(*in.Name)
+		if in.Name != nil {
+			n := strings.TrimSpace(*in.Name)
+			if n == "" {
+				n = "Untitled"
+			}
+			updated.Name = n
 		}
 		if in.Icon != nil {
 			updated.Icon = strings.TrimSpace(*in.Icon)
@@ -2883,6 +2906,23 @@ func (s *Service) UpdateView(ctx context.Context, id string, in UpdateViewInput)
 	}
 	s.publish("view", updated.ID, "upsert")
 	return &updated, nil
+}
+
+// UpdateViewVisibleProps persists per-view property visibility JSON onto views.visible_props_json
+// and publishes a database change event so active Collection views reload cleanly.
+func (s *Service) UpdateViewVisibleProps(ctx context.Context, viewID string, visiblePropsJSON json.RawMessage) (*model.View, error) {
+	updated, err := s.UpdateView(ctx, viewID, UpdateViewInput{
+		VisiblePropsJSON: &visiblePropsJSON,
+	})
+	if err != nil {
+		return nil, err
+	}
+	dbID := updated.ID
+	if updated.DatabaseID != nil && strings.TrimSpace(*updated.DatabaseID) != "" {
+		dbID = strings.TrimSpace(*updated.DatabaseID)
+	}
+	s.publish("database", dbID, "upsert")
+	return updated, nil
 }
 
 func (s *Service) DeleteView(ctx context.Context, id string, permanent bool) error {

@@ -402,14 +402,14 @@ func (a *App) OpenCollection(dbID string) {
 	a.NavigateTo(state.NavTarget{Kind: state.NavDatabase, ID: id})
 }
 
-// OpenCreateCollectionDialog opens the New Collection modal (allowing name, folder location, template, and Content toggle).
+// OpenCreateCollectionDialog immediately creates a blank Collection in folderID and opens it.
 func (a *App) OpenCreateCollectionDialog(folderID *string) {
 	a.closeAllMenus()
 	if a.onOpenCreateCollection != nil {
 		a.onOpenCreateCollection(folderID)
 		return
 	}
-	a.openCreateCollectionModal(folderID)
+	a.createInstantCollectionAndOpen(folderID)
 }
 
 // OpenSettings navigates to the full-page Settings view (RouteSettings).
@@ -776,7 +776,6 @@ func (a *App) closeAllMenus() bool {
 }
 
 func (a *App) hasBlockingDialog() bool {
-	cs := a.colState()
 	return a.searchOpen ||
 		a.confirmDlg.open ||
 		a.createFolderOpen ||
@@ -784,9 +783,7 @@ func (a *App) hasBlockingDialog() bool {
 		a.moveDlgOpen ||
 		a.docInfoOpen ||
 		a.shortcutsOpen ||
-		a.wbModalOpen ||
-		cs.createOpen ||
-		cs.propEditorOpen
+		a.wbModalOpen
 }
 
 func (a *App) closeActiveDialog() bool {
