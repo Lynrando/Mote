@@ -74,7 +74,7 @@ const (
 
 // IsComputedTimestampPropType reports whether t is a read-only system timestamp property ("created_time" or "updated_time").
 func IsComputedTimestampPropType(t string) bool {
-	return t == PropTypeCreatedTime || t == PropTypeUpdatedTime
+	return t == PropTypeCreatedTime || t == PropTypeUpdatedTime || t == "last_edited_time"
 }
 
 // CollectionSystemProps toggles optional built-in system properties and record page layout on a Collection.
@@ -84,6 +84,7 @@ type CollectionSystemProps struct {
 	Edited       bool   `json:"edited"`
 	Created      bool   `json:"created"`
 	RecordLayout string `json:"record_layout,omitempty"`
+	IsEmbedded   bool   `json:"is_embedded,omitempty"`
 }
 
 // EffectiveRecordLayout returns the normalized record page layout ("right_details" default or "top_inline").

@@ -143,6 +143,10 @@ Notes CLI (works with or without the desktop app running!):
     mote pin <id-prefix> | unpin <id-prefix>
     mote rm <id-prefix> | restore <id-prefix>
     mote folder ls [--json] | create <name> [--parent <path|id>] [--icon ...] | rename <path|id> <new-name> | rm <path|id>
+    mote collection|db <ls|create|show|update|rm|restore> ... [--json]
+    mote collection|db prop <ls|add|update|rm> <col-ref> ... [--json]
+    mote collection|db view <ls|add|update|duplicate|reorder|rm> <col-ref> ... [--json]
+    mote collection|db row <ls|show|add|set|unset|rm> <col-ref> ... [--json]
     mote template ls [--scope note|database|any] [--json]
     mote board|canvas ls [--json] | new <title> [--folder <ref>] [--json] | show <board-ref> [--json]
     mote board|canvas rename <board-ref> <new-title> | mv <board-ref> (--folder <ref> | --root) | pin <board-ref> | unpin <board-ref>
