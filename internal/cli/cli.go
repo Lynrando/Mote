@@ -58,7 +58,7 @@ func DefaultRunner() *Runner {
 // IsCLISubcommand reports whether cmd is a user-facing note/MCP CLI subcommand.
 func IsCLISubcommand(cmd string) bool {
 	switch cmd {
-	case "add", "update", "edit", "append", "ls", "show", "backlinks", "search", "mv", "tag", "pin", "unpin", "rm", "restore", "folder", "collection", "db", "template", "board", "canvas", "export", "import", "mcp":
+	case "add", "update", "edit", "append", "ls", "show", "backlinks", "search", "mv", "tag", "pin", "unpin", "rm", "restore", "block", "blocks", "history", "revisions", "folder", "collection", "db", "template", "board", "canvas", "export", "import", "mcp":
 		return true
 	default:
 		return false
@@ -205,6 +205,10 @@ func (r *Runner) Run(ctx context.Context, args []string) error {
 		return r.runDelete(ctx, opts, rest)
 	case "restore":
 		return r.runRestore(ctx, opts, rest)
+	case "block", "blocks":
+		return r.runBlock(ctx, opts, rest)
+	case "history", "revisions":
+		return r.runHistory(ctx, opts, rest)
 	case "folder":
 		return r.runFolder(ctx, opts, rest)
 	case "collection", "db":
@@ -963,11 +967,15 @@ func (r *Runner) runRestore(ctx context.Context, opts GlobalOptions, args []stri
 
 func (r *Runner) runFolder(ctx context.Context, opts GlobalOptions, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: mote folder <ls|create|rename|rm> [args...]")
+		return fmt.Errorf("usage: mote folder <ls|create|rename|mv|rm|restore> [args...]")
 	}
 	sub := args[0]
 	rest := args[1:]
 	switch sub {
+	case "mv", "move":
+		return r.runFolderMove(ctx, opts, rest)
+	case "restore":
+		return r.runFolderRestore(ctx, opts, rest)
 	case "ls":
 		fs := flag.NewFlagSet("folder ls", flag.ContinueOnError)
 		fs.SetOutput(r.ErrOut)
@@ -1090,17 +1098,27 @@ func (r *Runner) runFolder(ctx context.Context, opts GlobalOptions, args []strin
 		return nil
 
 	default:
-		return fmt.Errorf("unknown folder subcommand %q (expected ls, create, rename, or rm)", sub)
+		return fmt.Errorf("unknown folder subcommand %q (expected ls, create, rename, mv, rm, or restore)", sub)
 	}
 }
 
 func (r *Runner) runTemplate(ctx context.Context, opts GlobalOptions, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: mote template ls [--scope note|database|any] [--json]")
+		return fmt.Errorf("usage: mote template <ls|show|create|update|rm|use> [args...]")
 	}
 	sub := args[0]
 	rest := args[1:]
 	switch sub {
+	case "show", "get":
+		return r.runTemplateShow(ctx, opts, rest)
+	case "create", "new":
+		return r.runTemplateCreate(ctx, opts, rest)
+	case "update", "edit":
+		return r.runTemplateUpdate(ctx, opts, rest)
+	case "rm", "delete":
+		return r.runTemplateDelete(ctx, opts, rest)
+	case "use", "instantiate":
+		return r.runTemplateUse(ctx, opts, rest)
 	case "ls":
 		fs := flag.NewFlagSet("template ls", flag.ContinueOnError)
 		fs.SetOutput(r.ErrOut)
@@ -1139,7 +1157,7 @@ func (r *Runner) runTemplate(ctx context.Context, opts GlobalOptions, args []str
 		}
 		return nil
 	default:
-		return fmt.Errorf("unknown template subcommand %q (expected ls)", sub)
+		return fmt.Errorf("unknown template subcommand %q (expected ls, show, create, update, rm, or use)", sub)
 	}
 }
 
