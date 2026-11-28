@@ -107,9 +107,11 @@ type Button struct {
 	childFn      func(c *ui.Context)
 
 	// Group edge overrides (used by ButtonGroup).
-	hasRadii     bool
-	radii        [4]float32
-	noLeftBorder bool
+	hasRadii        bool
+	radii           [4]float32
+	customRadius    bool
+	customRadiusVal float32
+	noLeftBorder    bool
 }
 
 // NewButton starts a Button with the given id and variant (ButtonDefault size).
@@ -142,6 +144,7 @@ func (b *Button) Cursor(cur ui.Cursor) *Button         { b.customCursor = true; 
 func (b *Button) JustifyStart() *Button                { b.justifyStart = true; return b }
 func (b *Button) HoverPreview(on bool) *Button         { b.hoverPreview = on; return b }
 func (b *Button) Tooltip(s string) *Button             { b.tooltip = s; return b }
+func (b *Button) Radius(r float32) *Button             { b.customRadius = true; b.customRadiusVal = r; return b }
 func (b *Button) OnClick(fn func()) *Button            { b.onClick = fn; return b }
 func (b *Button) Child(fn func(c *ui.Context)) *Button { b.childFn = fn; return b }
 
@@ -160,6 +163,9 @@ func (b *Button) applyGroupEdges(first, last bool) {
 }
 
 func (b *Button) cornerRadius() float32 {
+	if b.customRadius {
+		return b.customRadiusVal
+	}
 	r := GeoOf().ButtonR
 	limit := float32(10)
 	if b.size == ButtonXs {

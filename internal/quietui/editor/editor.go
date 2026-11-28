@@ -51,6 +51,7 @@ type BlockEditor struct {
 
 	// Pure-value focus & anchor geometry (NEVER store ui.Element across frames!)
 	focusedBlockID      string
+	selectedBlockID     string
 	requestFocusBlockID string
 	focusedAnchorBounds ui.Rect
 	focusedCaretRect    ui.Rect
@@ -207,6 +208,7 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.pulseBlockID = ""
 	e.tocOpen = false
 	e.focusedBlockID = ""
+	e.selectedBlockID = ""
 	e.focusedAnchorBounds = ui.Rect{}
 	e.focusedCaretRect = ui.Rect{}
 	if e.find.open {
@@ -290,6 +292,7 @@ func (e *BlockEditor) focusTrailingEditableBlock(props contracts.BlockEditorProp
 	e.codeLangMenuID = ""
 	e.tableMenuID = ""
 	e.toolbarDropdown = tbDropNone
+	e.selectedBlockID = ""
 	if e.doc == nil {
 		e.doc = NewEmptyDocumentAST()
 	}
@@ -478,6 +481,9 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 		}
 		if root.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ) {
 			e.Redo()
+		}
+		if e.selectedBlockID != "" && (root.Shortcut(0, ui.KeyBackspace) || root.Shortcut(0, ui.KeyDelete)) {
+			e.deleteSelectedBlock(props)
 		}
 	}
 	if root.Shortcut(ui.Cmd, ui.KeyEnter) && props.OnSubmitShortcut != nil {
@@ -702,6 +708,10 @@ func (e *BlockEditor) emitChange(props contracts.BlockEditorProps) {
 
 func (e *BlockEditor) dismissOverlays() bool {
 	dismissed := false
+	if e.selectedBlockID != "" {
+		e.selectedBlockID = ""
+		dismissed = true
+	}
 	if e.lightboxImageSHA != "" {
 		e.lightboxImageSHA = ""
 		e.lightboxImageCaption = ""

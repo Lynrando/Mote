@@ -51,11 +51,11 @@ func TestThemeAndTypographyParsers(t *testing.T) {
 		t.Fatalf("ParseTypographyPreset(other) = %q, want %q", got, contracts.TypographyFeishu)
 	}
 
-	if contracts.WidthStandard != 720 || contracts.WidthWide != 960 {
-		t.Fatalf("paper width constants = (%d, %d), want (720, 960)", contracts.WidthStandard, contracts.WidthWide)
+	if contracts.WidthStandard != 740 || contracts.WidthWide != 960 {
+		t.Fatalf("paper width constants = (%d, %d), want (740, 960)", contracts.WidthStandard, contracts.WidthWide)
 	}
-	if contracts.NormalizePaperWidth(720) != contracts.WidthStandard {
-		t.Fatalf("NormalizePaperWidth(720) != %d", contracts.WidthStandard)
+	if contracts.NormalizePaperWidth(740) != contracts.WidthStandard {
+		t.Fatalf("NormalizePaperWidth(740) != %d", contracts.WidthStandard)
 	}
 	if contracts.NormalizePaperWidth(800) != contracts.WidthStandard {
 		t.Fatalf("NormalizePaperWidth(800) != %d", contracts.WidthStandard)
@@ -69,7 +69,7 @@ func TestThemeAndTypographyParsers(t *testing.T) {
 
 	feishu := contracts.MetricsFor(contracts.TypographyFeishu)
 	craft := contracts.MetricsFor(contracts.TypographyCraft)
-	if feishu.BodySize != 16 || craft.BodySize != 15 {
+	if feishu.BodySize != 15 || feishu.LineHeight != 1.72 || feishu.ParagraphGap != 14 || craft.BodySize != 15 {
 		t.Fatalf("unexpected typography metrics: feishu=%+v craft=%+v", feishu, craft)
 	}
 }

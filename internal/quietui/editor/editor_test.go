@@ -1189,8 +1189,8 @@ func TestRendererDelegationCallbacksFileDropAndClipboard(t *testing.T) {
 
 func TestResolvePaperWidthHonorsExplicitPaperWidth(t *testing.T) {
 	w, full := resolvePaperWidth(contracts.BlockEditorProps{PageWidth: "standard"})
-	if full || w != 720 {
-		t.Fatalf("standard = (%.1f, %v), want (720, false)", w, full)
+	if full || w != 740 {
+		t.Fatalf("standard = (%.1f, %v), want (740, false)", w, full)
 	}
 	w, full = resolvePaperWidth(contracts.BlockEditorProps{PageWidth: "wide"})
 	if full || w != 960 {
