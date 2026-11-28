@@ -177,7 +177,7 @@ func (e *BlockEditor) renderBlockListIn(c *ui.Context, parent *BlockNode, list *
 	}
 	col := ui.Column(c).Gap(gap)
 	col.Children(func() {
-		blocks := *list
+		blocks := slices.Clone(*list)
 		for idx, blk := range blocks {
 			if blk == nil {
 				continue
@@ -189,7 +189,7 @@ func (e *BlockEditor) renderBlockListIn(c *ui.Context, parent *BlockNode, list *
 
 func isVisualBreathingBlock(t string) bool {
 	switch t {
-	case "moteImage", "moteWhiteboard", "callout", "codeBlock", "table", "blockMath", "moteAttachment", "columnList", "moteCollection":
+	case "moteImage", "moteWhiteboard", "callout", "codeBlock", "table", "blockMath", "moteAttachment", "moteCollection":
 		return true
 	default:
 		return false
@@ -254,19 +254,81 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 		}
 	}
 
-	if !props.ReadOnly {
-		if _, over := ui.DragOver[state.DragBlockPayload](row); over && e.draggingBlockID != "" && e.draggingBlockID != blk.ID {
-			row.BorderWidth(2, 0, 0, 0).BorderColor(theme.Primary())
+	isColList := blk.Type == "columnList"
+	showGutter := !props.ReadOnly && !props.Compact && !isColList
+	if showGutter && depth > 0 && parent != nil &&
+		(parent.Type == "blockquote" || parent.Type == "callout") &&
+		len(*list) == 1 && blk.Type == "paragraph" {
+		// Single-paragraph Quote / Callout behaves as one top-level block for handle actions.
+		showGutter = false
+	}
+
+	inCol := parent != nil && parent.Type == "column" && e.renderingColList != nil
+	colIdx := -1
+	if inCol {
+		colIdx = e.renderingColIdx
+	}
+
+	lineLeftPad := float32(0)
+	if showGutter {
+		if depth == 0 || (inCol && colIdx == 0) {
+			lineLeftPad = EditorTopHandleGutterWidth
+		} else if inCol && colIdx > 0 {
+			lineLeftPad = columnInnerGutterW
+		}
+	}
+
+	if !props.ReadOnly && !isColList {
+		activeDragID := e.draggingBlockID
+		if activeDragID == "" {
+			activeDragID = e.pressedHandleBlockID
+		}
+		var overSide blockDropSide
+		if _, over := ui.DragOver[state.DragBlockPayload](row); over && activeDragID != "" && activeDragID != blk.ID {
+			overSide = e.computeBlockDropSide(row, parent, list, idx, blk, depth, lineLeftPad, activeDragID)
+			if overSide != dropNone {
+				e.lastDropTargetID = blk.ID
+				e.lastDropSide = overSide
+			}
+		}
+		if overSide != dropNone {
+			indicatorCol := design.ColorBrandAccent()
+			padL := lineLeftPad
+			sideSnap := overSide
+			row.DrawOver(func(pt *ui.Painter, r ui.Rect) {
+				switch sideSnap {
+				case dropColumnLeft:
+					ix := r.X + max(0, padL-3)
+					pt.Fill(ui.Rect{X: ix, Y: r.Y + 1, W: 2.5, H: max(4, r.H-2)}, indicatorCol, 1.25)
+				case dropColumnRight:
+					ix := max(r.X, r.X+r.W-2.5)
+					pt.Fill(ui.Rect{X: ix, Y: r.Y + 1, W: 2.5, H: max(4, r.H-2)}, indicatorCol, 1.25)
+				case dropBefore:
+					pt.Fill(ui.Rect{X: r.X + padL, Y: r.Y, W: max(0, r.W-padL), H: 2}, indicatorCol, 1)
+				case dropAfter:
+					pt.Fill(ui.Rect{X: r.X + padL, Y: max(r.Y, r.Y+r.H-2), W: max(0, r.W-padL), H: 2}, indicatorCol, 1)
+				}
+			})
 		}
 		if payload, dropped := ui.Drop[state.DragBlockPayload](row); dropped {
-			srcID := e.draggingBlockID
-			e.draggingBlockID = ""
+			srcID := activeDragID
 			if srcID == "" && payload.NoteID == e.noteID && payload.BlockIndex >= 0 && payload.BlockIndex < len(*list) {
 				srcID = (*list)[payload.BlockIndex].ID
 			}
+			dropSide := e.computeBlockDropSide(row, parent, list, idx, blk, depth, lineLeftPad, srcID)
+			if dropSide == dropNone && e.lastDropTargetID == blk.ID && e.lastDropSide != dropNone {
+				dropSide = e.lastDropSide
+			}
+			if dropSide == dropNone {
+				dropSide = dropBefore
+			}
+			e.draggingBlockID = ""
+			e.pressedHandleBlockID = ""
+			e.lastDropTargetID = ""
+			e.lastDropSide = dropNone
 			if srcID != "" && srcID != blk.ID {
 				e.mutateStructural(props, func() bool {
-					return e.doc.ReorderSiblingByID(srcID, blk.ID)
+					return e.doc.MoveBlockToTarget(srcID, blk.ID, dropSide)
 				})
 			}
 		}
@@ -283,18 +345,10 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 		row.Background(theme.BlockHover())
 	}
 
-	showGutter := !props.ReadOnly && !props.Compact
-	if showGutter && depth > 0 && parent != nil &&
-		(parent.Type == "blockquote" || parent.Type == "callout") &&
-		len(*list) == 1 && blk.Type == "paragraph" {
-		// Single-paragraph Quote / Callout behaves as one top-level block for handle actions.
-		showGutter = false
-	}
-
 	row.Children(func() {
 		line := ui.Row(c).AlignItems(ui.Start)
-		if showGutter && depth == 0 {
-			line.Padding(0, 0, 0, EditorTopHandleGutterWidth)
+		if lineLeftPad > 0 {
+			line.Padding(0, 0, 0, lineLeftPad)
 		}
 		line.Children(func() {
 			savedInner := e.innerHoveredThisFrame
@@ -317,11 +371,83 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 
 			thisClaimed := false
 			if showGutter {
-				thisClaimed = e.renderBlockHandle(c, parent, idx, blk, props, depth, isHovered && !childClaimedHover, blockMenuOpen)
+				thisClaimed = e.renderBlockHandle(c, parent, idx, blk, props, depth, inCol, colIdx, isHovered && !childClaimedHover, blockMenuOpen)
 			}
 			e.innerHoveredThisFrame = savedInner || childClaimedHover || thisClaimed
 		})
 	})
+}
+
+func (e *BlockEditor) computeBlockDropSide(
+	row ui.Element,
+	parent *BlockNode,
+	list *[]*BlockNode,
+	idx int,
+	blk *BlockNode,
+	depth int,
+	lineLeftPad float32,
+	srcID string,
+) blockDropSide {
+	if blk == nil || blk.Type == "columnList" || srcID == "" || srcID == blk.ID {
+		return dropNone
+	}
+	b := row.Bounds()
+	px, py, ok := row.PointerPosition()
+	if !ok {
+		return dropNone
+	}
+	w := b.W
+	h := b.H
+	if w <= 0 {
+		w = 400
+	}
+	if h <= 0 {
+		h = 26
+	}
+
+	// 1. Top-level block: left/right 28pt edge creates a 2-column columnList.
+	if depth == 0 && parent == nil {
+		if px <= lineLeftPad+topLevelColDropEdgeW {
+			return dropColumnLeft
+		}
+		if px >= w-topLevelColDropEdgeW {
+			return dropColumnRight
+		}
+	} else if parent != nil && parent.Type == "column" && e.renderingColList != nil {
+		// 2. Block inside a column: far left/right 24pt edge inserts a sibling column (up to maxColumns = 4).
+		cl := e.renderingColList
+		canAddCol := len(cl.Children) < maxColumns
+		if !canAddCol {
+			if srcLoc, okS := e.doc.FindBlock(srcID); okS && srcLoc.Parent != nil && srcLoc.Parent.Type == "column" &&
+				len(srcLoc.Parent.Children) == 1 && slices.Contains(cl.Children, srcLoc.Parent) {
+				canAddCol = true
+			}
+		}
+		if canAddCol {
+			if px <= lineLeftPad+nestedColDropEdgeW {
+				return dropColumnLeft
+			}
+			if px >= w-nestedColDropEdgeW {
+				return dropColumnRight
+			}
+		}
+	}
+
+	// 3. Normal body region: vertical before/after reorder or move across columns/containers.
+	if list != nil {
+		if srcLoc, okS := e.doc.FindBlock(srcID); okS && srcLoc.List == list {
+			if srcLoc.Index < idx && py >= h*0.35 {
+				return dropAfter
+			}
+			if srcLoc.Index > idx && py <= h*0.65 {
+				return dropBefore
+			}
+		}
+	}
+	if py < h*0.5 {
+		return dropBefore
+	}
+	return dropAfter
 }
 
 func handleTopMargin(blk *BlockNode, compact bool) float32 {
@@ -384,17 +510,30 @@ func (e *BlockEditor) renderBlockHandle(
 	blk *BlockNode,
 	props contracts.BlockEditorProps,
 	depth int,
+	inCol bool,
+	colIdx int,
 	isHovered bool,
 	menuOpen bool,
 ) bool {
 	const gutterW float32 = 44
 	topM := handleTopMargin(blk, props.Compact)
-	leftOff := nestedGutterLeftOffset(parent, depth)
+	leftOff := float32(0)
 	slotW := gutterW
 	rightBridge := float32(0)
-	if depth > 0 && leftOff == -46 {
-		slotW = 46
-		rightBridge = 2
+	slotGap := float32(1)
+	if inCol && colIdx == 0 {
+		leftOff = 0
+		slotW = gutterW
+	} else if inCol && colIdx > 0 {
+		leftOff = 0
+		slotW = columnInnerSlotW
+		slotGap = 0
+	} else if depth > 0 {
+		leftOff = nestedGutterLeftOffset(parent, depth)
+		if leftOff == -46 {
+			slotW = 46
+			rightBridge = 2
+		}
 	}
 
 	slot := ui.Row(c).
@@ -405,14 +544,14 @@ func (e *BlockEditor) renderBlockHandle(
 		Width(slotW).
 		Height(design.HandleH).
 		Padding(0, rightBridge, 0, 0).
-		Gap(1).
+		Gap(slotGap).
 		Justify(ui.End).
 		AlignItems(ui.Center).
 		Shrink(0)
 
 	slotHovered := slot.Hovered()
 	slashFromHandle := e.slashMenu.open && e.slashMenu.fromHandle && e.slashMenu.blockID == blk.ID
-	showHandle := ((isHovered || slotHovered) && !e.typingHideHandles) || menuOpen || e.draggingBlockID == blk.ID || slashFromHandle
+	showHandle := ((isHovered || slotHovered) && !e.typingHideHandles) || menuOpen || e.draggingBlockID == blk.ID || e.pressedHandleBlockID == blk.ID || slashFromHandle
 	if !showHandle {
 		return false
 	}
@@ -519,8 +658,13 @@ func (e *BlockEditor) renderBlockHandle(
 		if gripBtn.Hovered() || menuOpen {
 			gripBtn.Background(design.ColorWashHover())
 		}
+		if gripBtn.Pressed() {
+			e.pressedHandleBlockID = blk.ID
+			e.handlePressedThisFrame = true
+		}
 		if gripBtn.Dragging() {
 			e.draggingBlockID = blk.ID
+			e.dragActiveThisFrame = true
 		}
 		gripBtn.OnClick(func() {
 			if e.blockMenuID == blk.ID {
@@ -620,13 +764,20 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 		return
 	}
 	blk := loc.Block
+	encColList, _, encColIdx, inColumn := EnclosingColumn(loc)
 	anchor := e.blockMenuAnchorRect
 	if anchor.W == 0 && anchor.H == 0 {
 		anchor = ui.Rect{X: 48, Y: 100, W: 42, H: design.HandleH}
 	}
 
 	ui.Overlay(c, func() {
-		left, top, _, _ := placePopover(c, anchor, design.AlignStart, design.MenuWSM, 236, 360)
+		estH := float32(236)
+		maxH := float32(360)
+		if inColumn {
+			estH = 388
+			maxH = 440
+		}
+		left, top, fitH, _ := placePopover(c, anchor, design.AlignStart, design.MenuWSM, estH, maxH)
 
 		wrap := ui.Row(c).
 			Key("block-menu-wrap").
@@ -641,6 +792,7 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 			pop := design.NewPopover("block-action-menu").
 				Menu().
 				Width(design.MenuWSM).
+				Fit(fitH).
 				Render(c, func(c *ui.Context) {
 					turnEl := design.NewMenuItem("bm-turn").
 						Icon("chevrons-left-right").
@@ -722,6 +874,97 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 						}).
 						Render(c)
 
+					var colMenuHovered bool
+					if inColumn && encColList != nil {
+						cl := encColList
+						colAt := encColIdx
+						atMaxCols := len(cl.Children) >= maxColumns
+						design.MenuSeparator(c)
+						design.MenuLabel(c, "Columns")
+
+						insLeftEl := design.NewMenuItem("bm-col-insert-left").
+							Icon("plus").
+							Label("Insert column left").
+							Disabled(atMaxCols).
+							KeepFocus().
+							OnClick(func() {
+								e.blockMenuID = ""
+								e.blockMenuSubTurn = false
+								var focusID string
+								e.mutateStructural(props, func() bool {
+									newCol, ok := InsertColumnAt(cl, colAt)
+									if !ok || len(newCol.Children) == 0 {
+										return false
+									}
+									p := newCol.Children[0]
+									e.rebuildRichStateFromAST(p, 0)
+									focusID = p.ID
+									return true
+								})
+								if focusID != "" {
+									e.focusedBlockID = focusID
+									e.requestFocusBlockID = focusID
+									e.invalidate()
+								}
+							}).
+							Render(c)
+
+						insRightEl := design.NewMenuItem("bm-col-insert-right").
+							Icon("plus").
+							Label("Insert column right").
+							Disabled(atMaxCols).
+							KeepFocus().
+							OnClick(func() {
+								e.blockMenuID = ""
+								e.blockMenuSubTurn = false
+								var focusID string
+								e.mutateStructural(props, func() bool {
+									newCol, ok := InsertColumnAt(cl, colAt+1)
+									if !ok || len(newCol.Children) == 0 {
+										return false
+									}
+									p := newCol.Children[0]
+									e.rebuildRichStateFromAST(p, 0)
+									focusID = p.ID
+									return true
+								})
+								if focusID != "" {
+									e.focusedBlockID = focusID
+									e.requestFocusBlockID = focusID
+									e.invalidate()
+								}
+							}).
+							Render(c)
+
+						eqColsEl := design.NewMenuItem("bm-col-equalize").
+							Icon("distribute-cols").
+							Label("Equalize widths").
+							KeepFocus().
+							OnClick(func() {
+								e.blockMenuID = ""
+								e.blockMenuSubTurn = false
+								e.mutateStructural(props, func() bool {
+									return EqualizeColumnWidths(cl)
+								})
+							}).
+							Render(c)
+
+						unwrapColsEl := design.NewMenuItem("bm-col-unwrap").
+							Icon("table-cells-split").
+							Label("Unwrap columns").
+							KeepFocus().
+							OnClick(func() {
+								e.blockMenuID = ""
+								e.blockMenuSubTurn = false
+								e.mutateStructural(props, func() bool {
+									return SplitColumnsToSingleColumn(e.doc, cl.ID)
+								})
+							}).
+							Render(c)
+
+						colMenuHovered = insLeftEl.Hovered() || insRightEl.Hovered() || eqColsEl.Hovered() || unwrapColsEl.Hovered()
+					}
+
 					design.MenuSeparator(c)
 
 					delEl := design.NewMenuItem("bm-del").
@@ -732,17 +975,26 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 						OnClick(func() {
 							e.blockMenuID = ""
 							e.blockMenuSubTurn = false
+							var nextID string
 							e.mutateStructural(props, func() bool {
-								nextID, ok := e.doc.DeleteBlock(blk.ID)
-								if ok && nextID != "" {
-									e.requestFocusBlockID = nextID
-								}
+								var ok bool
+								nextID, ok = e.doc.DeleteBlock(blk.ID)
+								delete(e.richStates, blk.ID)
+								delete(e.codeStates, blk.ID)
 								return ok
 							})
+							if nextID != "" {
+								if nextLoc, found := e.doc.FindBlock(nextID); found {
+									e.focusBlockWithCaret(nextLoc.Block, true)
+								} else {
+									e.focusedBlockID = nextID
+									e.requestFocusBlockID = nextID
+								}
+							}
 						}).
 						Render(c)
 
-					if e.blockMenuSubTurn && (upEl.Hovered() || downEl.Hovered() || dupEl.Hovered() || linkEl.Hovered() || delEl.Hovered()) {
+					if e.blockMenuSubTurn && (upEl.Hovered() || downEl.Hovered() || dupEl.Hovered() || linkEl.Hovered() || colMenuHovered || delEl.Hovered()) {
 						e.blockMenuSubTurn = false
 						e.invalidate()
 					}
@@ -1871,6 +2123,62 @@ func (e *BlockEditor) handleBackspaceAtStart(blk *BlockNode, props contracts.Blo
 				return true
 			})
 			return true
+		}
+	}
+
+	// 3b. Inside column at first child: delete empty paragraph (auto-cleaning empty column / unwrapping <= 1 col),
+	// merge into previous column if non-empty, or unwrap columnList at start of Column 0.
+	if loc.Parent != nil && loc.Parent.Type == "column" && loc.Index == 0 {
+		col := loc.Parent
+		if blk.IsEmptyParagraph() {
+			var nextID string
+			changed := e.mutateStructural(props, func() bool {
+				var delOK bool
+				nextID, delOK = e.doc.DeleteBlock(blk.ID)
+				delete(e.richStates, blk.ID)
+				return delOK
+			})
+			if changed && nextID != "" {
+				if nextLoc, found := e.doc.FindBlock(nextID); found {
+					e.focusBlockWithCaret(nextLoc.Block, true)
+				}
+			}
+			return changed
+		}
+		if colLoc, okCol := e.doc.FindBlock(col.ID); okCol && colLoc.Parent != nil && colLoc.Parent.Type == "columnList" {
+			cl := colLoc.Parent
+			if colLoc.Index > 0 {
+				prevCol := cl.Children[colLoc.Index-1]
+				if prevTarget := lastInlineBearingBlock(prevCol); prevTarget != nil {
+					e.mutateStructural(props, func() bool {
+						joinAt := utf8.RuneCountInString(InlinesPlainText(prevTarget.Inlines))
+						prevTarget.Inlines = append(prevTarget.Inlines, blk.Inlines...)
+						*loc.List = slices.Delete(*loc.List, 0, 1)
+						delete(e.richStates, blk.ID)
+						if len(*loc.List) == 0 {
+							e.doc.CleanupColumnAfterRemoval(col.ID)
+						}
+						e.rebuildRichStateFromAST(prevTarget, joinAt)
+						e.focusedBlockID = prevTarget.ID
+						e.requestFocusBlockID = prevTarget.ID
+						return true
+					})
+					return true
+				}
+			} else {
+				e.mutateStructural(props, func() bool {
+					if !SplitColumnsToSingleColumn(e.doc, cl.ID) {
+						return false
+					}
+					if _, stillExists := e.doc.FindBlock(blk.ID); stillExists {
+						e.rebuildRichStateFromAST(blk, 0)
+						e.focusedBlockID = blk.ID
+						e.requestFocusBlockID = blk.ID
+					}
+					return true
+				})
+				return true
+			}
 		}
 	}
 
