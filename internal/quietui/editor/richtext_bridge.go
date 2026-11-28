@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/richtext"
@@ -766,6 +767,256 @@ func cloneMarks(ms []Mark) []Mark {
 		out[i] = m.Clone()
 	}
 	return out
+}
+
+func hasMarkType(marks []Mark, typ string) bool {
+	for _, m := range marks {
+		if m.Type == typ {
+			return true
+		}
+	}
+	return false
+}
+
+func inlineRichRuneLen(in InlineNode) int {
+	switch in.Type {
+	case "text":
+		return utf8.RuneCountInString(in.Text)
+	case "hardBreak":
+		return 1
+	case "noteLink":
+		display := noteLinkDisplayLabel(in.Attrs)
+		if display == "" {
+			display = "Untitled"
+		}
+		return utf8.RuneCountInString(display)
+	case "inlineMath":
+		return 1
+	default:
+		if len(in.RawJSON) > 0 {
+			return 1
+		}
+		return 0
+	}
+}
+
+type inlineDelimMatch struct {
+	openByte   int
+	openBytes  int
+	closeByte  int
+	closeBytes int
+	markType   string
+}
+
+func isInlineMDSpaceByte(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+func isASCIIWordByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+func findFirstInlineMarkdownMatch(s string, marks []Mark) (inlineDelimMatch, bool) {
+	if hasMarkType(marks, "code") {
+		return inlineDelimMatch{}, false
+	}
+	isLink := hasMarkType(marks, "link")
+	n := len(s)
+	for i := 0; i < n; i++ {
+		// 1. Inline code: `code` (strictly single backtick so ``` code fence is never intercepted)
+		if s[i] == '`' && (i == 0 || (s[i-1] != '`' && s[i-1] != '\\')) && i+1 < n && s[i+1] != '`' && s[i+1] != '\n' {
+			for j := i + 1; j < n; j++ {
+				if s[j] == '\n' {
+					break
+				}
+				if s[j] == '`' {
+					if s[j-1] != '`' && (j+1 >= n || s[j+1] != '`') && j > i+1 {
+						return inlineDelimMatch{
+							openByte:   i,
+							openBytes:  1,
+							closeByte:  j,
+							closeBytes: 1,
+							markType:   "code",
+						}, true
+					}
+					break
+				}
+			}
+		}
+
+		if isLink {
+			continue
+		}
+
+		// 2. Bold: **text**
+		if !hasMarkType(marks, "bold") && i+2 < n && s[i] == '*' && s[i+1] == '*' &&
+			(i == 0 || (s[i-1] != '*' && s[i-1] != '\\')) &&
+			s[i+2] != '*' && !isInlineMDSpaceByte(s[i+2]) {
+			for j := i + 3; j+1 < n; j++ {
+				if s[j] == '\n' {
+					break
+				}
+				if s[j] == '*' && s[j+1] == '*' {
+					if !isInlineMDSpaceByte(s[j-1]) && s[j-1] != '\\' && s[j-1] != '*' && (j+2 >= n || s[j+2] != '*') {
+						return inlineDelimMatch{
+							openByte:   i,
+							openBytes:  2,
+							closeByte:  j,
+							closeBytes: 2,
+							markType:   "bold",
+						}, true
+					}
+					break
+				}
+			}
+		}
+
+		// 3. Bold: __text__
+		if !hasMarkType(marks, "bold") && i+2 < n && s[i] == '_' && s[i+1] == '_' &&
+			(i == 0 || (s[i-1] != '_' && s[i-1] != '\\' && !isASCIIWordByte(s[i-1]))) &&
+			s[i+2] != '_' && !isInlineMDSpaceByte(s[i+2]) {
+			for j := i + 3; j+1 < n; j++ {
+				if s[j] == '\n' {
+					break
+				}
+				if s[j] == '_' && s[j+1] == '_' {
+					if !isInlineMDSpaceByte(s[j-1]) && s[j-1] != '\\' && s[j-1] != '_' &&
+						(j+2 >= n || (s[j+2] != '_' && !isASCIIWordByte(s[j+2]))) {
+						return inlineDelimMatch{
+							openByte:   i,
+							openBytes:  2,
+							closeByte:  j,
+							closeBytes: 2,
+							markType:   "bold",
+						}, true
+					}
+					break
+				}
+			}
+		}
+
+		// 4. Strikethrough: ~~text~~
+		if !hasMarkType(marks, "strike") && i+2 < n && s[i] == '~' && s[i+1] == '~' &&
+			(i == 0 || (s[i-1] != '~' && s[i-1] != '\\')) &&
+			s[i+2] != '~' && !isInlineMDSpaceByte(s[i+2]) {
+			for j := i + 3; j+1 < n; j++ {
+				if s[j] == '\n' {
+					break
+				}
+				if s[j] == '~' && s[j+1] == '~' {
+					if !isInlineMDSpaceByte(s[j-1]) && s[j-1] != '\\' && s[j-1] != '~' && (j+2 >= n || s[j+2] != '~') {
+						return inlineDelimMatch{
+							openByte:   i,
+							openBytes:  2,
+							closeByte:  j,
+							closeBytes: 2,
+							markType:   "strike",
+						}, true
+					}
+					break
+				}
+			}
+		}
+
+		// 5. Italic: *text* (strictly single '*', NOT preceded or followed by '*', so '**bold*' never misfires!)
+		if !hasMarkType(marks, "italic") && s[i] == '*' &&
+			(i == 0 || (s[i-1] != '*' && s[i-1] != '\\')) &&
+			i+1 < n && s[i+1] != '*' && !isInlineMDSpaceByte(s[i+1]) {
+			for j := i + 2; j < n; j++ {
+				if s[j] == '\n' {
+					break
+				}
+				if s[j] == '*' {
+					if j+1 < n && s[j+1] == '*' {
+						break
+					}
+					if !isInlineMDSpaceByte(s[j-1]) && s[j-1] != '\\' && s[j-1] != '*' {
+						return inlineDelimMatch{
+							openByte:   i,
+							openBytes:  1,
+							closeByte:  j,
+							closeBytes: 1,
+							markType:   "italic",
+						}, true
+					}
+					break
+				}
+			}
+		}
+	}
+	return inlineDelimMatch{}, false
+}
+
+// ConvertInlineMarkdownShortcut detects completed live inline Markdown delimiters (**bold**, __bold__,
+// *italic*, `code`, ~~strike~~) outside existing code marks, strips the delimiters, applies the mark,
+// computes the adjusted caret offset right after the formatted text, and returns baseMarks so typing
+// attributes after the closing delimiter do not inherit the closed mark.
+func ConvertInlineMarkdownShortcut(inlines []InlineNode, caret int) (out []InlineNode, newCaret int, baseMarks []Mark, changed bool) {
+	newCaret = caret
+	runeBase := 0
+	for idx, in := range inlines {
+		rLen := inlineRichRuneLen(in)
+		if in.Type != "text" || hasCodeMark(in.Marks) {
+			runeBase += rLen
+			continue
+		}
+		m, ok := findFirstInlineMarkdownMatch(in.Text, in.Marks)
+		if !ok {
+			runeBase += rLen
+			continue
+		}
+
+		prefix := in.Text[:m.openByte]
+		inner := in.Text[m.openByte+m.openBytes : m.closeByte]
+		suffix := in.Text[m.closeByte+m.closeBytes:]
+
+		openStartRune := runeBase + utf8.RuneCountInString(prefix)
+		openRunes := m.openBytes // ASCII delimiters ('*', '_', '`', '~') are 1 byte per rune
+		innerRunes := utf8.RuneCountInString(inner)
+		closeRunes := m.closeBytes
+		closeEndRune := openStartRune + openRunes + innerRunes + closeRunes
+
+		switch {
+		case caret <= openStartRune:
+			newCaret = caret
+		case caret <= openStartRune+openRunes:
+			newCaret = openStartRune
+		case caret <= openStartRune+openRunes+innerRunes:
+			newCaret = caret - openRunes
+		case caret <= closeEndRune:
+			newCaret = openStartRune + innerRunes
+		default:
+			newCaret = caret - openRunes - closeRunes
+		}
+
+		baseMarks = cloneMarks(in.Marks)
+		innerMarks := append(cloneMarks(in.Marks), Mark{Type: m.markType})
+
+		out = make([]InlineNode, 0, len(inlines)+2)
+		out = append(out, inlines[:idx]...)
+		appendTextNode := func(txt string, ms []Mark) {
+			if txt == "" {
+				return
+			}
+			if n := len(out); n > 0 && out[n-1].Type == "text" && marksEqual(out[n-1].Marks, ms) {
+				out[n-1].Text += txt
+				return
+			}
+			out = append(out, InlineNode{Type: "text", Text: txt, Marks: ms})
+		}
+		appendTextNode(prefix, cloneMarks(in.Marks))
+		appendTextNode(inner, innerMarks)
+		appendTextNode(suffix, cloneMarks(in.Marks))
+		for _, tail := range inlines[idx+1:] {
+			if tail.Type == "text" && len(out) > 0 && out[len(out)-1].Type == "text" && marksEqual(out[len(out)-1].Marks, tail.Marks) {
+				out[len(out)-1].Text += tail.Text
+				continue
+			}
+			out = append(out, tail)
+		}
+		return out, newCaret, baseMarks, true
+	}
+	return inlines, caret, nil, false
 }
 
 // --- Trigger detection for "/", "[[", and "@" ---

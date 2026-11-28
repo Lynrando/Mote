@@ -52,9 +52,13 @@ type BlockEditor struct {
 	// Pure-value focus & anchor geometry (NEVER store ui.Element across frames!)
 	focusedBlockID      string
 	selectedBlockID     string
+	selectedBlockIDs    map[string]bool
 	requestFocusBlockID string
 	focusedAnchorBounds ui.Rect
 	focusedCaretRect    ui.Rect
+	focusedTableID      string
+	focusedTableRow     int
+	focusedTableCol     int
 	anyEditorFocused    bool
 	wasFocused          bool
 
@@ -153,11 +157,12 @@ const EditorHorizontalPadding float32 = 48
 // New creates a new pure-MyGo Quiet.md BlockEditor wired to deps.
 func New(deps contracts.BlockEditorDeps) *BlockEditor {
 	return &BlockEditor{
-		deps:       deps,
-		doc:        NewEmptyDocumentAST(),
-		richStates: make(map[string]*blockRichState),
-		codeStates: make(map[string]*codeBlockState),
-		clock:      time.Now,
+		deps:             deps,
+		doc:              NewEmptyDocumentAST(),
+		richStates:       make(map[string]*blockRichState),
+		codeStates:       make(map[string]*codeBlockState),
+		selectedBlockIDs: make(map[string]bool),
+		clock:            time.Now,
 	}
 }
 
@@ -250,6 +255,10 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.tocOpen = false
 	e.focusedBlockID = ""
 	e.selectedBlockID = ""
+	clear(e.selectedBlockIDs)
+	e.focusedTableID = ""
+	e.focusedTableRow = 0
+	e.focusedTableCol = 0
 	e.focusedAnchorBounds = ui.Rect{}
 	e.focusedCaretRect = ui.Rect{}
 	if e.find.open {
@@ -360,6 +369,7 @@ func (e *BlockEditor) focusTrailingEditableBlock(props contracts.BlockEditorProp
 	e.tableMenuID = ""
 	e.toolbarDropdown = tbDropNone
 	e.selectedBlockID = ""
+	clear(e.selectedBlockIDs)
 	if e.doc == nil {
 		e.doc = NewEmptyDocumentAST()
 	}
@@ -426,6 +436,8 @@ func (e *BlockEditor) Undo() {
 	e.doc = entry.Doc
 	e.resetAllRichStates()
 	e.closeInlineMenus()
+	e.selectedBlockID = ""
+	clear(e.selectedBlockIDs)
 	if entry.FocusBlockID != "" {
 		e.focusedBlockID = entry.FocusBlockID
 		e.requestFocusBlockID = entry.FocusBlockID
@@ -457,6 +469,8 @@ func (e *BlockEditor) Redo() {
 	e.doc = entry.Doc
 	e.resetAllRichStates()
 	e.closeInlineMenus()
+	e.selectedBlockID = ""
+	clear(e.selectedBlockIDs)
 	if entry.FocusBlockID != "" {
 		e.focusedBlockID = entry.FocusBlockID
 		e.requestFocusBlockID = entry.FocusBlockID
@@ -603,11 +617,27 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 		if root.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ) {
 			e.Redo()
 		}
-		if e.selectedBlockID != "" && (root.Shortcut(0, ui.KeyBackspace) || root.Shortcut(0, ui.KeyDelete)) {
-			e.deleteSelectedBlock(props)
+		if len(e.selectedBlockIDs) > 0 {
+			if root.Shortcut(0, ui.KeyBackspace) || root.Shortcut(0, ui.KeyDelete) {
+				e.deleteSelectedBlocks(props)
+			}
+			if root.Shortcut(ui.Cmd, ui.KeyC) {
+				e.copySelectedBlocks(c)
+			}
+			if root.Shortcut(ui.Cmd, ui.KeyX) {
+				e.copySelectedBlocks(c)
+				e.deleteSelectedBlocks(props)
+			}
+		} else if e.selectedBlockID != "" {
+			if root.Shortcut(0, ui.KeyBackspace) || root.Shortcut(0, ui.KeyDelete) {
+				e.deleteSelectedBlock(props)
+			}
+			if root.Shortcut(ui.Cmd, ui.KeyA) {
+				e.selectAllBlocks()
+			}
 		}
 	}
-	if root.Shortcut(ui.Cmd, ui.KeyEnter) && props.OnSubmitShortcut != nil {
+	if props.OnSubmitShortcut != nil && root.Shortcut(ui.Cmd, ui.KeyEnter) {
 		props.OnSubmitShortcut()
 	}
 	if root.Shortcut(0, ui.KeyEscape) {
@@ -628,7 +658,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	paperW, fullBleed := resolvePaperWidth(props)
 	padLeft := EditorHorizontalPadding
 	padRight := EditorHorizontalPadding
-	padTop := float32(10)
+	padTop := float32(18)
 	padBottom := float32(24)
 	useBalancedGutter := !props.Compact && !props.SidePeek && !props.ReadOnly
 	paperOuterW := paperW
@@ -644,7 +674,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 		// Align block body text (2 + 44 handle + 4 gap = 50) directly with Side-Peek Title & Properties.
 		padLeft = 2
 		padRight = 28
-		padTop = 10
+		padTop = 18
 		padBottom = 24
 	}
 	if props.Header != nil && !props.Compact {
@@ -893,6 +923,10 @@ func (e *BlockEditor) dismissOverlays() bool {
 	}
 	if e.selectedBlockID != "" {
 		e.selectedBlockID = ""
+		dismissed = true
+	}
+	if len(e.selectedBlockIDs) > 0 {
+		clear(e.selectedBlockIDs)
 		dismissed = true
 	}
 	if e.lightboxImageSHA != "" {
