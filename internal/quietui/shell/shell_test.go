@@ -924,12 +924,10 @@ func TestNoteTitleBodyAndBacklinksColumnAlignment(t *testing.T) {
 				t.Fatalf("%s: title width = %.2f, want %.2f", tc.name, titleRect.W, tc.wantColW)
 			}
 
-			// The backlinks tab bar uses Padding(4, 14, 0, 16) inside the Card (1px border or 0px),
-			// so cardX == backTabRect.X - 16.
-			backlinksCardX := backTabRect.X - 16
-			if diff := math.Abs(float64(titleRect.X - backlinksCardX)); diff > 1.0 {
-				t.Fatalf("%s: title left edge (%.2f) misaligned with backlinks card left edge (%.2f, tabX=%.2f), diff=%.2f",
-					tc.name, titleRect.X, backlinksCardX, backTabRect.X, diff)
+			// Transparent Notion-style in-flow backlinks section aligns its left edge directly with Title & Body (0.0pt delta).
+			if diff := math.Abs(float64(titleRect.X - backTabRect.X)); diff > 1.0 {
+				t.Fatalf("%s: title left edge (%.2f) misaligned with backlinks section left edge (%.2f), diff=%.2f",
+					tc.name, titleRect.X, backTabRect.X, diff)
 			}
 		})
 	}
@@ -991,11 +989,15 @@ func TestUnified48ptSidebarAndTopBarHeaderAlignment(t *testing.T) {
 			tt.Frame()
 
 			metrics := fx.app.layoutMetrics()
-			if diff := math.Abs(float64(metrics.sbHeaderRect.H - 48)); diff > 0.01 {
-				t.Fatalf("%s: sb-header height = %.2f, want 48", preset.name, metrics.sbHeaderRect.H)
+			if diff := math.Abs(float64(metrics.sbHeaderRect.H - 54)); diff > 0.01 {
+				t.Fatalf("%s: sb-header height = %.2f, want 54", preset.name, metrics.sbHeaderRect.H)
 			}
-			if diff := math.Abs(float64(metrics.topBarRect.H - 48)); diff > 0.01 {
-				t.Fatalf("%s: quiet-topbar height = %.2f, want 48", preset.name, metrics.topBarRect.H)
+			if diff := math.Abs(float64(metrics.topBarRect.H - 54)); diff > 0.01 {
+				t.Fatalf("%s: quiet-topbar height = %.2f, want 54", preset.name, metrics.topBarRect.H)
+			}
+			if diff := math.Abs(float64(metrics.sbHeaderRect.Y - metrics.topBarRect.Y)); diff > 0.01 {
+				t.Fatalf("%s: sb-header Y (%.2f) != quiet-topbar Y (%.2f), diff=%.2f",
+					preset.name, metrics.sbHeaderRect.Y, metrics.topBarRect.Y, diff)
 			}
 			if diff := math.Abs(float64(metrics.sbDocsHdrRect.H - 28)); diff > 0.01 {
 				t.Fatalf("%s: sb-docs-header height = %.2f, want 28", preset.name, metrics.sbDocsHdrRect.H)
@@ -1032,5 +1034,249 @@ func TestUnified48ptSidebarAndTopBarHeaderAlignment(t *testing.T) {
 				t.Fatalf("%s: sidebar Home row height = %.2f, want 32 (SBRowH)", preset.name, homeRowRect.H)
 			}
 		})
+	}
+}
+
+func TestIssue27CompactSidebarDefaultMinAndPersistedWidths(t *testing.T) {
+	// 1. Fresh workspace opens at compact 220pt sidebar width.
+	dir := t.TempDir()
+	stFresh := state.New(state.Deps{DataDir: dir})
+	defer stFresh.Close()
+	_ = stFresh.UpdatePrefs(func(p *state.UIPrefs) {
+		p.OnboardingCompleted = true
+	})
+
+	appFresh := NewApp(stFresh)
+	defer appFresh.Close()
+	if appFresh.sidebarWidth != 220 {
+		t.Fatalf("fresh NewApp sidebarWidth = %.1f, want 220", appFresh.sidebarWidth)
+	}
+
+	ttFresh := ui.NewTesterWith(appFresh.MainView, 1280, 840, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	ttFresh.Frame()
+	ttFresh.Frame()
+	if diff := math.Abs(float64(appFresh.layoutMetrics().sbHeaderRect.W - 220)); diff > 1.5 {
+		t.Fatalf("fresh rendered sb-header width = %.2f, want ~220", appFresh.layoutMetrics().sbHeaderRect.W)
+	}
+
+	// 2. Minimum resize clamp is 180pt (never snaps back to 240 or 280).
+	if got := clampSidebarWidthForWindow(120, 1280); got != 180 {
+		t.Fatalf("clampSidebarWidthForWindow(120, 1280) = %.1f, want 180", got)
+	}
+	if got := clampSidebarWidthForWindow(180, 1280); got != 180 {
+		t.Fatalf("clampSidebarWidthForWindow(180, 1280) = %.1f, want 180", got)
+	}
+
+	// 3. Persisted custom widths (e.g. 195pt, 180pt, 260pt) are respected on NewApp and across frames.
+	for _, customW := range []float32{195, 180, 260} {
+		customDir := t.TempDir()
+		prefs := state.DefaultUIPrefs()
+		prefs.OnboardingCompleted = true
+		prefs.SidebarWidth = customW
+		if err := state.SaveUIPrefs(customDir, prefs); err != nil {
+			t.Fatalf("SaveUIPrefs(%.0f): %v", customW, err)
+		}
+		stCustom := state.New(state.Deps{DataDir: customDir})
+		appCustom := NewApp(stCustom)
+		if appCustom.sidebarWidth != customW {
+			appCustom.Close()
+			stCustom.Close()
+			t.Fatalf("persisted SidebarWidth %.0f overridden on NewApp: got %.1f", customW, appCustom.sidebarWidth)
+		}
+		ttCustom := ui.NewTesterWith(appCustom.MainView, 1280, 840, ui.TesterOptions{
+			Preferences: ui.Preferences{ReduceMotion: true},
+		})
+		ttCustom.Frame()
+		ttCustom.Frame()
+		if appCustom.sidebarWidth != customW {
+			appCustom.Close()
+			stCustom.Close()
+			t.Fatalf("persisted SidebarWidth %.0f drifted after MainView frames: got %.1f", customW, appCustom.sidebarWidth)
+		}
+		appCustom.Close()
+		stCustom.Close()
+	}
+}
+
+func TestIssue27UnifiedPageScrollTransparentBacklinksAndTitleFocusHandoff(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+	defer func() {
+		theme.SetSurface(theme.SurfaceGlass)
+		theme.SetDark(false)
+	}()
+
+	// Create a long multi-paragraph note with outgoing + incoming links so we can verify:
+	// (a) Title, body blocks, and Backlinks all live inside the unified full-page scroll flow
+	// (b) Backlinks is NOT sticky/docked to the bottom on long notes, and scrolls cleanly into view
+	// (c) Backlinks background is 100% transparent (zero strip/box mismatch in Glass/Minimal Light/Dark)
+	// (d) Enter/Down in Title <-> Up at block 0 line 1 focus handoff works seamlessly.
+	var blocks []any
+	for i := 1; i <= 32; i++ {
+		text := "Paragraph line content for unified scroll verification."
+		if i == 1 {
+			text = "FirstLineText"
+		}
+		if i == 2 {
+			blocks = append(blocks, map[string]any{
+				"type": "paragraph",
+				"content": []any{
+					map[string]any{"type": "text", "text": "Outgoing reference to "},
+					map[string]any{"type": "noteLink", "attrs": map[string]any{
+						"targetId":  fx.otherNoteID,
+						"label":     "GPU 渲染引擎说明",
+						"rawTarget": "GPU 渲染引擎说明",
+					}},
+				},
+			})
+			continue
+		}
+		blocks = append(blocks, map[string]any{
+			"type":    "paragraph",
+			"content": []any{map[string]any{"type": "text", "text": text}},
+		})
+	}
+	longJSON, _ := json.Marshal(map[string]any{"type": "doc", "content": blocks})
+	longNote, err := fx.ops.CreateNote(context.Background(), noteops.CreateNoteInput{
+		Title:       "UnifiedScrollTitle",
+		ContentJSON: longJSON,
+	})
+	if err != nil {
+		t.Fatalf("create long note: %v", err)
+	}
+	// Create an incoming backlink to longNote
+	inJSON, _ := json.Marshal(map[string]any{
+		"type": "doc",
+		"content": []any{
+			map[string]any{
+				"type": "paragraph",
+				"content": []any{
+					map[string]any{"type": "noteLink", "attrs": map[string]any{
+						"targetId":  longNote.ID,
+						"label":     longNote.Title,
+						"rawTarget": longNote.Title,
+					}},
+				},
+			},
+		},
+	})
+	if _, err := fx.ops.CreateNote(context.Background(), noteops.CreateNoteInput{
+		Title:       "IncomingRefSource",
+		ContentJSON: inJSON,
+	}); err != nil {
+		t.Fatalf("create incoming ref note: %v", err)
+	}
+	if err := fx.st.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	fx.app.OpenNote(longNote.ID)
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 760, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+	tt.Frame()
+
+	findNode := func(pred func(name string) bool) (ui.Rect, bool) {
+		for _, n := range tt.AccessAll() {
+			if pred(n.Name) {
+				return n.Bounds, true
+			}
+		}
+		return ui.Rect{}, false
+	}
+
+	titleBefore, okTitle := findNode(func(name string) bool { return name == "Document title" })
+	if !okTitle {
+		t.Fatal("expected Document title node")
+	}
+	backTabBefore, okBack := findNode(func(name string) bool { return strings.HasPrefix(name, "Backlinks (") })
+	if !okBack {
+		t.Fatal("expected Backlinks tab node in accessibility tree")
+	}
+	// Because the note has 32 paragraphs on a 760pt window, Backlinks MUST sit in-flow below the fold (>760pt),
+	// NOT docked/sticky inside the visible viewport!
+	if backTabBefore.Y < 760 {
+		t.Fatalf("expected Backlinks section to sit in-flow below 760pt viewport on long note, got Y=%.1f", backTabBefore.Y)
+	}
+
+	// Scroll down inside the note canvas -> Title MUST scroll UP with the document, and Backlinks MUST scroll UP into view!
+	tt.Scroll(760, 420, 0, 1400)
+	tt.Frame()
+	tt.Frame()
+
+	titleAfter, okTitleAfter := findNode(func(name string) bool { return name == "Document title" })
+	if okTitleAfter && titleAfter.Y >= titleBefore.Y-100 {
+		t.Fatalf("expected Document title to scroll up with document body: before Y=%.1f, after Y=%.1f", titleBefore.Y, titleAfter.Y)
+	}
+	backTabAfter, okBackAfter := findNode(func(name string) bool { return strings.HasPrefix(name, "Backlinks (") })
+	if !okBackAfter || backTabAfter.Y >= backTabBefore.Y-200 || backTabAfter.Y > 720 {
+		t.Fatalf("expected Backlinks section to scroll into viewport at bottom of document: before Y=%.1f, after Y=%.1f",
+			backTabBefore.Y, backTabAfter.Y)
+	}
+
+	// Scroll back to top and test Title <-> Block 0 focus handoff (Down, Up, Enter).
+	tt.Scroll(760, 420, 0, -2000)
+	fx.app.noteFocusRequest = true
+	tt.Frame()
+	tt.Frame()
+
+	// Press Down arrow in Document title -> focus lands at offset 0 of block 0!
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	tt.Type("A")
+	tt.Frame()
+	if gotJSON := string(fx.app.noteEditor.GetDocumentJSON()); !strings.Contains(gotJSON, "AFirstLineText") {
+		t.Fatalf("expected Down from Title + typing 'A' to insert at offset 0 of first block, got JSON: %s", gotJSON)
+	}
+
+	// Move caret back to offset 0 (Left arrow) and press Up arrow -> jumps straight back into Document title!
+	tt.Key(0, ui.KeyLeft)
+	tt.Frame()
+	tt.Key(0, ui.KeyUp)
+	tt.Frame()
+	tt.Frame()
+	tt.Type("!")
+	tt.Frame()
+	if !strings.Contains(fx.app.noteTitle, "!") {
+		t.Fatalf("expected Up at block 0 line 1 to focus Document title and accept '!', got noteTitle=%q", fx.app.noteTitle)
+	}
+
+	// Press Enter in Document title -> focus lands at offset 0 of block 0 again!
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	tt.Type("B")
+	tt.Frame()
+	if gotJSON := string(fx.app.noteEditor.GetDocumentJSON()); !strings.Contains(gotJSON, "BAFirstLineText") {
+		t.Fatalf("expected Enter from Title + typing 'B' to insert at offset 0 of first block, got JSON: %s", gotJSON)
+	}
+
+	// Verify pixel-level transparency (zero opaque card/strip mismatch) on short note `richNoteID`
+	// across Minimal Light & Dark modes (uniform canvas surface).
+	fx.app.OpenNote(fx.richNoteID)
+	fx.app.SetSurfaceMaterial(theme.SurfaceMinimal)
+	for _, mode := range []contracts.ThemeMode{contracts.ThemeLight, contracts.ThemeDark} {
+		fx.app.SetThemeMode(mode)
+		tt.Frame()
+		tt.Frame()
+
+		btRect, ok := findNode(func(name string) bool { return strings.HasPrefix(name, "Backlinks (") })
+		if !ok {
+			t.Fatalf("minimal/%s: missing Backlinks tab", mode)
+		}
+		img := tt.Image()
+		// Sample a background pixel inside the empty gap of links-tab-bar (to the right of tabs, left of chevron)
+		// and compare against the editor canvas background pixel 40pt above the backlinks divider.
+		sampleX := int(btRect.X) + 320
+		aboveY := int(btRect.Y) - 40
+		insideBarY := int(btRect.Y + btRect.H/2)
+		cAbove := img.RGBAAt(sampleX, aboveY)
+		cInside := img.RGBAAt(sampleX, insideBarY)
+		if cAbove != cInside {
+			t.Fatalf("minimal/%s: backlinks background pixel (%+v at %d,%d) != canvas pixel (%+v at %d,%d) — expected 100%% transparent!",
+				mode, cInside, sampleX, insideBarY, cAbove, sampleX, aboveY)
+		}
 	}
 }

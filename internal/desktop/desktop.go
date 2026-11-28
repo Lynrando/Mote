@@ -63,7 +63,7 @@ func BuildMainWindowOptions(content mygo.Content) mygo.WindowOptions {
 		MinWidth:             780,
 		MinHeight:            540,
 		TitleBarStyle:        mygo.TitleBarHidden,
-		TrafficLightPosition: &mygo.Point{X: 26, Y: 28},
+		TrafficLightPosition: &mygo.Point{X: 26, Y: 31},
 		Vibrancy:             mygo.VibrancySidebar,
 		BackgroundColor:      "light-dark(#eff0f1, #1c1c1c)",
 		StateKey:             "main",

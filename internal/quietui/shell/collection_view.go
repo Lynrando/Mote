@@ -5144,42 +5144,54 @@ func (a *App) renderCollectionSidePeek(
 		// Body: Pure Distraction-Free Document Column + Optional Click-to-Show Right Details Panel
 		ui.Row(c).FillWidth().Grow(1).Shrink(1).MinHeight(0).Children(func() {
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).FillHeight().Children(func() {
-				// Title (+ Top Inline properties ONLY when layout == top_inline!)
-				ui.Column(c).FillWidth().Padding(18, 28, 10, 50).Gap(10).Shrink(0).Children(func() {
-					prevTitle := cs.peekTitle
-					titleInp := ui.TextInputBase(c.Key("peek-title-"+rowID), &cs.peekTitle).
-						Label("Record title").
-						FillWidth().
-						Font(theme.UIFamily()).
-						FontSize(24).
-						FontWeight(700).
-						TextColor(design.ColorForeground()).
-						Placeholder("Untitled").
-						PlaceholderColor(theme.BlockPlaceholder()).
-						CaretColor(theme.Caret()).
-						SelectionColor(theme.Selection()).
-						FocusRing(false)
-					if cs.peekFocusTitle {
-						titleInp.Focus()
-						cs.peekFocusTitle = false
-					}
-					if cs.peekTitle != prevTitle {
-						a.RenameNote(rowID, cs.peekTitle)
-					}
-					if titleInp.Submitted() && a.peekEditor != nil {
-						a.peekEditor.Focus()
-					}
+				renderPeekHeader := func(c *ui.Context, padLeft, padRight float32) {
+					// Title (+ Top Inline properties ONLY when layout == top_inline!)
+					ui.Column(c).FillWidth().Padding(18, padRight, 10, padLeft).Gap(10).Shrink(0).Children(func() {
+						prevTitle := cs.peekTitle
+						titleInp := ui.TextInputBase(c.Key("peek-title-"+rowID), &cs.peekTitle).
+							Label("Record title").
+							FillWidth().
+							Font(theme.UIFamily()).
+							FontSize(24).
+							FontWeight(700).
+							TextColor(design.ColorForeground()).
+							Placeholder("Untitled").
+							PlaceholderColor(theme.BlockPlaceholder()).
+							CaretColor(theme.Caret()).
+							SelectionColor(theme.Selection()).
+							FocusRing(false)
+						if cs.peekFocusTitle {
+							titleInp.Focus()
+							cs.peekFocusTitle = false
+						}
+						if cs.peekTitle != prevTitle {
+							a.RenameNote(rowID, cs.peekTitle)
+						}
+						if sysProps.Content && (titleInp.Submitted() || titleInp.Shortcut(0, ui.KeyDown)) && a.peekEditor != nil {
+							focusEditorStart(a.peekEditor)
+						}
 
-					if !isRightLayout {
-						a.renderRecordPropertiesList(c, db, rowID, updatedAt, createdAt, props, valMap[rowID], true, false)
-						ui.Box(c).FillWidth().Height(0.5).Margin(4, 0, 0, 0).Background(design.ColorSurfaceRim())
-					}
-				})
+						if !isRightLayout {
+							a.renderRecordPropertiesList(c, db, rowID, updatedAt, createdAt, props, valMap[rowID], true, false)
+							ui.Box(c).FillWidth().Height(0.5).Margin(4, 0, 0, 0).Background(design.ColorSurfaceRim())
+						}
+					})
+				}
 
 				if sysProps.Content {
-					ui.Box(c).Key("peek-editor-host-"+rowID).FillWidth().Grow(1).Shrink(1).MinHeight(180).Children(func() {
+					ui.Box(c).Key("peek-editor-host-"+rowID).FillWidth().Grow(1).Shrink(1).MinHeight(0).Children(func() {
 						if a.peekEditor == nil {
 							a.peekEditor = editor.New(a.buildEditorDeps())
+						}
+						if setter, ok := a.peekEditor.(backspaceToTitleSetter); ok {
+							if prefs.BackspaceToTitle {
+								setter.SetOnBackspaceToTitle(func() {
+									cs.peekFocusTitle = true
+									a.st.Invalidate()
+								})
+							} else {
+								setter.SetOnBackspaceToTitle(nil)
+							}
 						}
 						a.peekEditor.Render(c, contracts.BlockEditorProps{
 							NoteID:      rowID,
@@ -5192,6 +5204,14 @@ func (a *App) renderCollectionSidePeek(
 							PageWidth:   "full",
 							Placeholder: "Press '/' for commands, or start writing…",
 							Renderer:    a.renderer,
+							Header: func(c *ui.Context) {
+								// SidePeek outer has padLeft=2, padRight=28 -> 2+48=50 left, 28+0=28 right.
+								renderPeekHeader(c, 48, 0)
+							},
+							OnUpAtDocStart: func() {
+								cs.peekFocusTitle = true
+								a.st.Invalidate()
+							},
 							OnChange: func(ch contracts.EditorChange) {
 								cs.peekContentJSON = append(json.RawMessage(nil), ch.ContentJSON...)
 								if ops := a.st.NoteOps(); ops != nil {
@@ -5204,16 +5224,21 @@ func (a *App) renderCollectionSidePeek(
 						})
 					})
 				} else {
-					ui.Column(c).FillWidth().Padding(24, 20).Center().Gap(8).Children(func() {
-						design.MutedLabel(c, "Document body is turned off for this collection.")
-						design.OutlineButton("peek-enable-content").
-							Size(design.ButtonXs).
-							Icon("file-text").
-							Label("Enable Content").
-							OnClick(func() {
-								a.toggleCollectionSystemProp(db, "content")
-							}).
-							Render(c)
+					sc := ui.Scroll(c).Key("peek-props-scroll-"+rowID).Grow(1).Shrink(1).MinHeight(0).FillWidth()
+					design.ApplyScrollbar(sc, 0)
+					sc.Children(func() {
+						renderPeekHeader(c, 50, 28)
+						ui.Column(c).FillWidth().Padding(24, 20).Center().Gap(8).Children(func() {
+							design.MutedLabel(c, "Document body is turned off for this collection.")
+							design.OutlineButton("peek-enable-content").
+								Size(design.ButtonXs).
+								Icon("file-text").
+								Label("Enable Content").
+								OnClick(func() {
+									a.toggleCollectionSystemProp(db, "content")
+								}).
+								Render(c)
+						})
 					})
 				}
 			})
@@ -5241,7 +5266,7 @@ func (a *App) renderFullPageRecordProperties(
 	ui.Column(c).Key("fullpage-rec-props-"+note.ID).
 		FillWidth().
 		AlignItems(ui.Center).
-		Padding(2, editor.EditorHorizontalPadding, 8, editor.EditorHorizontalPadding).
+		Padding(2, 0, 12, 0).
 		Shrink(0).
 		Children(func() {
 			col := ui.Column(c).FillWidth().Padding(0, editor.EditorTopHandleGutterWidth).Gap(8)

@@ -509,7 +509,7 @@ func TestDocumentHuesAndMetrics(t *testing.T) {
 	}
 
 	// Layout & Typography metrics.
-	if theme.SidebarWidth != 280 || theme.SidebarMin != 240 || theme.SidebarMax != 800 || theme.SidebarMinContent != 540 {
+	if theme.SidebarWidth != 220 || theme.SidebarMin != 180 || theme.SidebarMax != 800 || theme.SidebarMinContent != 540 {
 		t.Error("sidebar layout constants mismatch")
 	}
 	if runtime.GOOS == "darwin" && theme.TrafficLightsW != 92 {
