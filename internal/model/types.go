@@ -42,8 +42,8 @@ type Folder struct {
 }
 
 // Database represents a flat database collection (0 or 1 optional database in local mode).
-// DefaultDatabaseID is the legacy system default database identifier.
-const DefaultDatabaseID = "SYS_DEFAULT_DATABASE_ID"
+// DefaultDatabaseID aliases SysDefaultDatabaseID for unified workspace Collection handling.
+const DefaultDatabaseID = SysDefaultDatabaseID
 
 // CollectionSystemProps toggles optional built-in system properties on a Collection.
 // Title is always locked on; Content toggles the full Block Editor note body per record.

@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/Lynrando/Mote/internal/quietui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 )
 
@@ -55,14 +56,17 @@ func TestMultiCollectionCreatePlaceAndSwitch(t *testing.T) {
 		t.Fatalf("expected new collection to start with 1 table view, got %+v", views1)
 	}
 
-	// Open Home -> root Collection card renders cleanly.
+	// Open Home in List mode -> verifies root Collection row displays record count and opens RouteCollection on click!
+	_ = fx.st.UpdatePrefs(func(p *state.UIPrefs) {
+		p.HomeViewMode = state.HomeViewList
+	})
 	fx.app.OpenHome()
 	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
 	tt.Frame()
-	if !tt.HasText("产品路线图") {
-		t.Fatalf("expected root collection '产品路线图' visible in Home/Sidebar; texts=%v", tt.Texts())
+	if !tt.HasText("产品路线图") || !tt.HasText("0 条记录") {
+		t.Fatalf("expected root collection '产品路线图' with '0 条记录' in Home List View; texts=%v", tt.Texts())
 	}
 
 	// Open folder-nested Collection -> verifies RouteCollection and real folder breadcrumb!
