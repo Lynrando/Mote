@@ -818,7 +818,7 @@ func (ws *workspaceSnapshot) buildNoteProperties(noteID string) map[string]any {
 		if val == nil {
 			continue
 		}
-		if hasDef && def.Type == "select" {
+		if hasDef && (def.Type == "select" || def.Type == "status") {
 			if s, ok := val.(string); ok {
 				opts := parsePropertyConfig(def.ConfigJSON).Options
 				if opt, ok := opts[s]; ok && opt.Label != "" {
@@ -2553,9 +2553,44 @@ var validPropertyTypes = map[string]bool{
 	"number":       true,
 	"select":       true,
 	"multi_select": true,
+	"status":       true,
 	"date":         true,
 	"checkbox":     true,
 	"url":          true,
+	"email":        true,
+	"phone":        true,
+	"created_time": true,
+	"updated_time": true,
+}
+
+func defaultStatusOptions() []PropertyOption {
+	return []PropertyOption{
+		{ID: "opt_not_started", Label: "Not started", Color: "slate", Group: model.StatusGroupTodo},
+		{ID: "opt_in_progress", Label: "In progress", Color: "blue", Group: model.StatusGroupInProgress},
+		{ID: "opt_done", Label: "Done", Color: "green", Group: model.StatusGroupComplete},
+	}
+}
+
+func ensureDefaultStatusConfigJSON(cfgStr string) string {
+	trimmed := strings.TrimSpace(cfgStr)
+	if trimmed == "" || trimmed == "{}" {
+		raw, err := json.Marshal(map[string]any{"options": defaultStatusOptions()})
+		if err == nil {
+			return string(raw)
+		}
+		return cfgStr
+	}
+	if len(parsePropertyConfig(trimmed).Options) > 0 {
+		return cfgStr
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err == nil && obj != nil {
+		obj["options"] = defaultStatusOptions()
+		if raw, err := json.Marshal(obj); err == nil {
+			return string(raw)
+		}
+	}
+	return cfgStr
 }
 
 func (s *Service) CreateProperty(ctx context.Context, in CreatePropertyInput) (*model.PropertyDefinition, error) {
@@ -2570,6 +2605,9 @@ func (s *Service) CreateProperty(ctx context.Context, in CreatePropertyInput) (*
 	cfgStr, err := normalizeJSONStringField(in.ConfigJSON, "{}")
 	if err != nil {
 		return nil, &BadRequestError{Message: "invalid config_json: " + err.Error()}
+	}
+	if propType == "status" {
+		cfgStr = ensureDefaultStatusConfigJSON(cfgStr)
 	}
 
 	nowMs := s.nowMs()
@@ -2732,6 +2770,11 @@ func (s *Service) SetNotePropertyValue(ctx context.Context, noteIDOrPrefix, prop
 				}
 				raw, _ := json.Marshal(ids)
 				valueJSON = string(raw)
+			} else if trimmed := strings.TrimSpace(valueJSON); trimmed == "" {
+				valueJSON = `""`
+			} else if !json.Valid([]byte(trimmed)) {
+				raw, _ := json.Marshal(trimmed)
+				valueJSON = string(raw)
 			}
 		case in.HasValue:
 			if valueType == "multi_select" {
@@ -2746,6 +2789,9 @@ func (s *Service) SetNotePropertyValue(ctx context.Context, noteIDOrPrefix, prop
 				trimmed := strings.TrimSpace(string(in.Value))
 				if trimmed == "" {
 					trimmed = "null"
+				} else if !json.Valid([]byte(trimmed)) {
+					raw, _ := json.Marshal(trimmed)
+					trimmed = string(raw)
 				}
 				valueJSON = trimmed
 			}
@@ -3118,6 +3164,9 @@ func applyPropertiesMapTx(ctx context.Context, tx db.Tx, noteID string, props ma
 		if def == nil || def.DeletedAt != nil {
 			continue
 		}
+		if model.IsComputedTimestampPropType(def.Type) {
+			continue
+		}
 		if rawVal == nil {
 			if err := tx.DeleteNotePropertyValueRow(ctx, noteID, propID); err != nil {
 				return err
@@ -3125,7 +3174,31 @@ func applyPropertiesMapTx(ctx context.Context, tx db.Tx, noteID string, props ma
 			continue
 		}
 		var valJSON string
-		if s, ok := rawVal.(string); ok && def.Type != "text" && def.Type != "url" && def.Type != "date" && def.Type != "select" && json.Valid([]byte(s)) {
+		if def.Type == "multi_select" {
+			switch v := rawVal.(type) {
+			case string:
+				ids := extractActiveMultiSelectIDs(v)
+				if ids == nil {
+					ids = []string{}
+				}
+				b, _ := json.Marshal(ids)
+				valJSON = string(b)
+			default:
+				b, err := json.Marshal(rawVal)
+				if err != nil {
+					return err
+				}
+				ids := extractActiveMultiSelectIDs(string(b))
+				if ids == nil {
+					ids = []string{}
+				}
+				enc, _ := json.Marshal(ids)
+				valJSON = string(enc)
+			}
+		} else if s, ok := rawVal.(string); ok &&
+			def.Type != "text" && def.Type != "url" && def.Type != "email" && def.Type != "phone" &&
+			def.Type != "date" && def.Type != "select" && def.Type != "status" &&
+			json.Valid([]byte(s)) {
 			valJSON = s
 		} else {
 			b, err := json.Marshal(rawVal)

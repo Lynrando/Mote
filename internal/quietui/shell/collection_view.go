@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,6 +30,7 @@ type collectionPropDraftOption struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
 	Color string `json:"color"`
+	Group string `json:"group,omitempty"`
 }
 
 type collectionViewState struct {
@@ -59,21 +61,26 @@ type collectionViewState struct {
 	propEditorDBID       string
 	propEditorPropID     string // empty when creating a new property
 	propEditorName       string
-	propEditorType       string // text | select | number | date | checkbox | url
+	propEditorType       string // text | number | select | multi_select | status | date | checkbox | url | email | phone | created_time | updated_time
 	propEditorVisibility string // always_show | hide_when_empty | always_hide
 	propEditorOpts       []collectionPropDraftOption
 	propEditorNewOpt     string
 	propEditorFocus      bool
 
-	// Inline Table cell editing
-	editingRowID   string
-	editingPropID  string // "__title__" for Title, or property ID
-	editingText    string
-	editingFocus   bool
-	selectCellRow  string
-	selectCellProp string
-	selectCellRect ui.Rect
-	selectNewOpt   string
+	// Inline Table cell editing & Select / Status / Multi-select popovers
+	editingRowID     string
+	editingPropID    string // "__title__" for Title, or property ID
+	editingText      string
+	editingFocus     bool
+	selectCellRow    string
+	selectCellProp   string
+	selectCellRect   ui.Rect
+	selectNewOpt     string
+	multiSelectRow   string
+	multiSelectProp  string
+	multiSelectRect  ui.Rect
+	multiSelectQuery string
+	multiSelectFocus bool
 
 	// Side-Peek Drawer & Notion Record Layout / Property Visibility state
 	peekNoteID            string
@@ -92,10 +99,11 @@ type collectionViewState struct {
 	layoutMenuRect        ui.Rect
 
 	// Schema-agnostic Floating Batch Bar -> 2-step "Edit property" popover
-	batchEditOpen   bool
-	batchEditPropID string // empty = Step 1 (pick property), non-empty = Step 2 (pick/enter value)
-	batchEditValue  string
-	batchEditRect   ui.Rect
+	batchEditOpen     bool
+	batchEditPropID   string // empty = Step 1 (pick property), non-empty = Step 2 (pick/enter value)
+	batchEditValue    string
+	batchEditMultiIDs []string
+	batchEditRect     ui.Rect
 
 	// Add View popover (#15)
 	addViewOpen        bool
@@ -172,6 +180,14 @@ func nextSemanticColor(cur string) string {
 	return collectionSemanticPalette[0]
 }
 
+func newOptionID() string {
+	raw := strings.ReplaceAll(model.NewUUIDv7(), "-", "")
+	if len(raw) >= 16 {
+		return "opt_" + raw[len(raw)-12:]
+	}
+	return "opt_" + raw
+}
+
 type propTypeMeta struct {
 	Key   string
 	Label string
@@ -180,11 +196,50 @@ type propTypeMeta struct {
 
 var collectionPropTypes = []propTypeMeta{
 	{Key: "text", Label: "Text", Icon: "type"},
-	{Key: "select", Label: "Select", Icon: "tag"},
 	{Key: "number", Label: "Number", Icon: "hash"},
+	{Key: "select", Label: "Select", Icon: "tag"},
+	{Key: "multi_select", Label: "Multi-select", Icon: "tags"},
+	{Key: "status", Label: "Status", Icon: "circle-dashed"},
 	{Key: "date", Label: "Date", Icon: "calendar"},
 	{Key: "checkbox", Label: "Checkbox", Icon: "square-check"},
 	{Key: "url", Label: "URL", Icon: "link"},
+	{Key: "email", Label: "Email", Icon: "mail"},
+	{Key: "phone", Label: "Phone", Icon: "phone"},
+	{Key: "created_time", Label: "Created time", Icon: "clock"},
+	{Key: "updated_time", Label: "Last edited time", Icon: "history"},
+}
+
+func isOptionBasedPropType(t string) bool {
+	return t == "select" || t == "multi_select" || t == "status"
+}
+
+func defaultStatusDraftOptions() []collectionPropDraftOption {
+	return []collectionPropDraftOption{
+		{ID: "opt_not_started", Label: "Not started", Color: "slate", Group: model.StatusGroupTodo},
+		{ID: "opt_in_progress", Label: "In progress", Color: "blue", Group: model.StatusGroupInProgress},
+		{ID: "opt_done", Label: "Done", Color: "green", Group: model.StatusGroupComplete},
+	}
+}
+
+func inferStatusGroup(label string) string {
+	l := strings.ToLower(strings.TrimSpace(label))
+	switch {
+	case strings.Contains(l, "done") || strings.Contains(l, "complete") || strings.Contains(l, "finish") || strings.Contains(l, "closed"):
+		return model.StatusGroupComplete
+	case strings.Contains(l, "not started") || strings.Contains(l, "todo") || strings.Contains(l, "to-do") || strings.Contains(l, "to do") || strings.Contains(l, "backlog"):
+		return model.StatusGroupTodo
+	default:
+		return model.StatusGroupInProgress
+	}
+}
+
+func effectiveStatusGroup(opt collectionPropDraftOption) string {
+	switch strings.TrimSpace(opt.Group) {
+	case model.StatusGroupTodo, model.StatusGroupInProgress, model.StatusGroupComplete:
+		return strings.TrimSpace(opt.Group)
+	default:
+		return inferStatusGroup(opt.Label)
+	}
 }
 
 func propTypeIcon(t string) string {
@@ -307,17 +362,140 @@ func encodePropertyOptionsConfig(opts []collectionPropDraftOption) json.RawMessa
 	return encodePropertyConfig(opts, model.PropVisibilityAlwaysShow, true)
 }
 
+func decodeMultiSelectIDs(valueJSON string) []string {
+	raw := strings.TrimSpace(valueJSON)
+	if raw == "" || raw == "null" {
+		return nil
+	}
+	if strings.HasPrefix(raw, "[") {
+		var ids []string
+		if json.Unmarshal([]byte(raw), &ids) == nil {
+			out := make([]string, 0, len(ids))
+			seen := make(map[string]struct{}, len(ids))
+			for _, id := range ids {
+				id = strings.TrimSpace(id)
+				if id == "" {
+					continue
+				}
+				if _, dup := seen[id]; dup {
+					continue
+				}
+				seen[id] = struct{}{}
+				out = append(out, id)
+			}
+			return out
+		}
+	}
+	if strings.HasPrefix(raw, "{") {
+		var m map[string]struct {
+			Present bool `json:"present"`
+		}
+		if json.Unmarshal([]byte(raw), &m) == nil {
+			var ids []string
+			for id, entry := range m {
+				if entry.Present && strings.TrimSpace(id) != "" {
+					ids = append(ids, strings.TrimSpace(id))
+				}
+			}
+			sort.Strings(ids)
+			return ids
+		}
+	}
+	var single string
+	if json.Unmarshal([]byte(raw), &single) == nil {
+		if s := strings.TrimSpace(single); s != "" {
+			return []string{s}
+		}
+	}
+	return nil
+}
+
+func encodeMultiSelectJSON(ids []string) string {
+	clean := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" {
+			continue
+		}
+		if _, dup := seen[trimmed]; dup {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		clean = append(clean, trimmed)
+	}
+	b, err := json.Marshal(clean)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+func formatPropertyTimestamp(ms int64) string {
+	if ms <= 0 {
+		return "—"
+	}
+	return formatDateTime(ms)
+}
+
+func placeholderForPropType(propType string) string {
+	switch propType {
+	case "number":
+		return "0"
+	case "date":
+		return "YYYY-MM-DD"
+	case "url":
+		return "https://…"
+	case "email":
+		return "name@example.com"
+	case "phone":
+		return "+1 (555) 000-0000"
+	default:
+		return "Enter text…"
+	}
+}
+
+func normalizeOpenableURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.Contains(lower, "://") || strings.HasPrefix(lower, "mailto:") || strings.HasPrefix(lower, "tel:") {
+		return trimmed
+	}
+	return "https://" + trimmed
+}
+
+func editableBatchProps(props []model.PropertyDefinition) []model.PropertyDefinition {
+	var out []model.PropertyDefinition
+	for _, p := range props {
+		if model.IsComputedTimestampPropType(p.Type) {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
 func isPropertyVisibleOnRecord(prop model.PropertyDefinition, rowVals map[string]model.NotePropertyValue) bool {
 	vis := parsePropertyRecordVisibility(prop.ConfigJSON)
 	switch vis {
 	case model.PropVisibilityAlwaysHide:
 		return false
 	case model.PropVisibilityHideWhenEmpty:
-		txt, b := decodeCellRawValue(prop.Type, rowVals[prop.ID].ValueJSON)
-		if prop.Type == "checkbox" {
+		switch prop.Type {
+		case "created_time", "updated_time":
+			return true
+		case "multi_select":
+			return len(decodeMultiSelectIDs(rowVals[prop.ID].ValueJSON)) > 0
+		case "checkbox":
+			_, b := decodeCellRawValue(prop.Type, rowVals[prop.ID].ValueJSON)
 			return b
+		default:
+			txt, _ := decodeCellRawValue(prop.Type, rowVals[prop.ID].ValueJSON)
+			return strings.TrimSpace(txt) != ""
 		}
-		return strings.TrimSpace(txt) != ""
 	default:
 		return true
 	}
@@ -508,9 +686,17 @@ func (a *App) closeCollectionPopovers() bool {
 		cs.selectNewOpt = ""
 		closed = true
 	}
+	if cs.multiSelectRow != "" {
+		cs.multiSelectRow = ""
+		cs.multiSelectProp = ""
+		cs.multiSelectQuery = ""
+		cs.multiSelectFocus = false
+		closed = true
+	}
 	if cs.batchEditOpen {
 		cs.batchEditOpen = false
 		cs.batchEditPropID = ""
+		cs.batchEditMultiIDs = nil
 		closed = true
 	}
 	if cs.filterOpen {
@@ -565,10 +751,16 @@ func defaultCollectionColumnWidth(colKey, propType string) float32 {
 	case viewSysPropEdited, viewSysPropCreated:
 		return 132
 	default:
-		if propType == "checkbox" {
+		switch propType {
+		case "checkbox":
 			return 120
+		case "multi_select":
+			return 184
+		case "created_time", "updated_time":
+			return 148
+		default:
+			return 160
 		}
-		return 160
 	}
 }
 
@@ -918,6 +1110,11 @@ func filterCollectionRows(
 			if (filterVal == "true" && b) || (filterVal == "false" && !b) {
 				out = append(out, r)
 			}
+		case "multi_select":
+			ids := decodeMultiSelectIDs(pv.ValueJSON)
+			if slices.Contains(ids, filterVal) {
+				out = append(out, r)
+			}
 		default:
 			if txt == filterVal {
 				out = append(out, r)
@@ -1056,6 +1253,7 @@ func (a *App) renderCollectionView(
 	a.renderBoardAddGroupPopover(c, db, views, props)
 	a.renderPropertyEditorPopover(c, db)
 	a.renderSelectCellPopover(c, db, props, valMap)
+	a.renderMultiSelectCellPopover(c, db, props, valMap)
 	a.renderBatchEditPropertyPopover(c, db, props)
 	a.renderRecordPropVisibilityPopover(c, db, props)
 	a.renderRecordLayoutPopover(c, db)
@@ -1312,7 +1510,7 @@ func (a *App) renderCollectionActiveFilterChip(c *ui.Context, props []model.Prop
 	for _, p := range props {
 		if p.ID == cs.filterPropID {
 			propName = p.Name
-			if p.Type == "select" {
+			if isOptionBasedPropType(p.Type) {
 				for _, opt := range parsePropertyOptionsOrdered(p.ConfigJSON) {
 					if opt.ID == cs.filterValue || opt.Label == cs.filterValue {
 						valLabel = opt.Label
@@ -1897,6 +2095,67 @@ func (a *App) renderCollectionTable(
 	})
 }
 
+func (a *App) renderCellTrailingActionBtn(
+	c *ui.Context,
+	key string,
+	prop model.PropertyDefinition,
+	textVal string,
+	parentHovered bool,
+) {
+	if strings.TrimSpace(textVal) == "" {
+		return
+	}
+	if prop.Type != "url" && prop.Type != "email" && prop.Type != "phone" {
+		return
+	}
+	iconName := "copy"
+	tooltip := "Copy"
+	label := "Copy " + prop.Name
+	if prop.Type == "url" {
+		iconName = "external-link"
+		tooltip = "Open link"
+		label = "Open link: " + prop.Name
+	}
+	valCopy := textVal
+	propType := prop.Type
+
+	actBtn := ui.ButtonBase(c.Key(key)).
+		Label(label).
+		Tooltip(tooltip).
+		Size(20, 20).
+		Shrink(0).
+		Radius(design.SurfaceRadiusControl()).
+		Center().
+		FocusRing(false).
+		Cursor(ui.CursorPointer).
+		OnClick(func() {
+			if propType == "url" {
+				if target := normalizeOpenableURL(valCopy); target != "" {
+					c.OpenURL(target)
+				}
+			} else {
+				c.WriteClipboard(valCopy)
+				a.ToastSuccess("Copied")
+			}
+		})
+	btnHovered := actBtn.Hovered()
+	if btnHovered {
+		actBtn.Background(design.ColorWashHover())
+	}
+	opacity := float32(0)
+	if parentHovered || btnHovered {
+		opacity = 1
+	}
+	actBtn.Opacity(opacity)
+	actBtn.Children(func() {
+		fg := design.ColorMutedForeground()
+		if btnHovered {
+			fg = design.ColorForeground()
+		}
+		design.Icon(c, iconName, 12, fg)
+	})
+}
+
 func (a *App) renderCollectionTableCell(
 	c *ui.Context,
 	db model.Database,
@@ -1908,7 +2167,8 @@ func (a *App) renderCollectionTableCell(
 	cs := a.colState()
 	cell := ui.Row(c).Key("cell-"+row.ID+"-"+prop.ID).
 		Width(colW).Shrink(0).FillHeight().
-		Padding(0, 10).AlignItems(ui.Center)
+		Padding(0, 10).AlignItems(ui.Center).Gap(4)
+	cellHovered := cell.Hovered()
 
 	textVal, boolVal := decodeCellRawValue(prop.Type, pv.ValueJSON)
 
@@ -1951,18 +2211,50 @@ func (a *App) renderCollectionTableCell(
 				}
 			})
 
-		default:
-			// text, number, date, url: click for inline edit
-			if cs.editingRowID == row.ID && cs.editingPropID == prop.ID {
-				ph := "Enter text…"
-				switch prop.Type {
-				case "number":
-					ph = "0"
-				case "date":
-					ph = "YYYY-MM-DD"
-				case "url":
-					ph = "https://…"
+		case "multi_select":
+			ids := decodeMultiSelectIDs(pv.ValueJSON)
+			opts := parsePropertyOptionsOrdered(prop.ConfigJSON)
+			btn := ui.ButtonBase(c.Key("cell-ms-" + row.ID + "-" + prop.ID)).
+				Label("Select " + prop.Name + " " + row.ID).
+				FillWidth().FillHeight().
+				Row().Justify(ui.Start).AlignItems(ui.Center).Gap(4).Clip().
+				FocusRing(false).
+				Cursor(ui.CursorPointer)
+			btn.OnClick(func() {
+				wasSame := cs.multiSelectRow == row.ID && cs.multiSelectProp == prop.ID
+				a.closeCollectionPopovers()
+				if !wasSame {
+					cs.multiSelectRow = row.ID
+					cs.multiSelectProp = prop.ID
+					cs.multiSelectRect = btn.Bounds()
+					cs.multiSelectQuery = ""
+					cs.multiSelectFocus = true
 				}
+			})
+			btn.Children(func() {
+				if len(ids) == 0 {
+					ui.Text(c, "—").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorPlaceholder()).SingleLine()
+					return
+				}
+				for _, id := range ids {
+					if lbl, col := resolveSelectOptionDisplay(opts, id); lbl != "" {
+						renderSemanticPill(c, lbl, col)
+					}
+				}
+			})
+
+		case "created_time":
+			ui.Text(c, formatPropertyTimestamp(row.CreatedAt)).
+				Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground()).SingleLine().Shrink(1)
+
+		case "updated_time":
+			ui.Text(c, formatPropertyTimestamp(row.UpdatedAt)).
+				Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground()).SingleLine().Shrink(1)
+
+		default:
+			// text, number, date, url, email, phone: click for inline edit + hover trailing 20x20 action icon button
+			if cs.editingRowID == row.ID && cs.editingPropID == prop.ID {
+				ph := placeholderForPropType(prop.Type)
 				inp := ui.TextInputBase(c.Key("cell-inp-"+row.ID+"-"+prop.ID), &cs.editingText).
 					Grow(1).MinWidth(0).
 					Font(theme.UIFamily()).FontSize(design.TextXS).
@@ -1988,7 +2280,7 @@ func (a *App) renderCollectionTableCell(
 
 			btn := ui.ButtonBase(c.Key("cell-btn-"+row.ID+"-"+prop.ID)).
 				Label("Edit "+prop.Name+" "+row.ID).
-				FillWidth().FillHeight().
+				Grow(1).Shrink(1).MinWidth(0).FillHeight().
 				Row().Justify(ui.Start).AlignItems(ui.Center).Gap(4).
 				FocusRing(false).
 				Cursor(ui.CursorText).
@@ -2003,7 +2295,6 @@ func (a *App) renderCollectionTableCell(
 				if textVal == "" {
 					ui.Text(c, "—").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorPlaceholder()).SingleLine()
 				} else if prop.Type == "url" {
-					design.Icon(c, "external-link", 11, theme.Link())
 					ui.Text(c, textVal).Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(theme.Link()).SingleLine().Shrink(1)
 				} else if prop.Type == "number" {
 					ui.Text(c, textVal).Font(theme.MonoFamily()).FontSize(design.TextXS).TextColor(design.ColorForeground()).SingleLine().Shrink(1)
@@ -2011,6 +2302,8 @@ func (a *App) renderCollectionTableCell(
 					ui.Text(c, textVal).Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorForeground()).SingleLine().Shrink(1)
 				}
 			})
+
+			a.renderCellTrailingActionBtn(c, "cell-act-"+row.ID+"-"+prop.ID, prop, textVal, cellHovered)
 		}
 		_ = db
 	})
@@ -2197,7 +2490,7 @@ func (a *App) renderBoardGroupByPopover(c *ui.Context, _ model.Database, views [
 					}
 					prop := p
 					design.NewMenuItem("gb-prop-"+prop.ID).
-						Icon("tag").
+						Icon(propTypeIcon(prop.Type)).
 						Label(prop.Name).
 						Checked(curGroupBy == prop.ID).
 						OnClick(func() {
@@ -2238,16 +2531,17 @@ func (a *App) renderBoardAddGroupPopover(c *ui.Context, db model.Database, views
 		}
 		if len(groupable) == 0 {
 			newOpt := collectionPropDraftOption{
-				ID:    "opt_" + model.NewUUIDv7()[:8],
+				ID:    newOptionID(),
 				Label: lbl,
 				Color: "blue",
+				Group: inferStatusGroup(lbl),
 			}
 			cfgJSON := encodePropertyConfig([]collectionPropDraftOption{newOpt}, model.PropVisibilityAlwaysShow, true)
 			dbIDCopy := db.ID
 			if _, err := ops.CreateProperty(context.Background(), noteops.CreatePropertyInput{
 				DatabaseID: &dbIDCopy,
 				Name:       "Status",
-				Type:       "select",
+				Type:       "status",
 				ConfigJSON: cfgJSON,
 			}); err != nil {
 				a.ToastError("Failed to create Status property", err.Error())
@@ -2270,10 +2564,15 @@ func (a *App) renderBoardAddGroupPopover(c *ui.Context, db model.Database, views
 			}
 			existingOpts := parsePropertyOptionsOrdered(groupProp.ConfigJSON)
 			color := collectionSemanticPalette[len(existingOpts)%len(collectionSemanticPalette)]
+			grp := ""
+			if groupProp.Type == "status" {
+				grp = inferStatusGroup(lbl)
+			}
 			newOpt := collectionPropDraftOption{
-				ID:    "opt_" + model.NewUUIDv7()[:8],
+				ID:    newOptionID(),
 				Label: lbl,
 				Color: color,
+				Group: grp,
 			}
 			updatedOpts := append(existingOpts, newOpt)
 			cfgJSON := encodePropertyConfig(updatedOpts, parsePropertyRecordVisibility(groupProp.ConfigJSON), true)
@@ -2397,7 +2696,7 @@ func (a *App) renderCollectionBoardView(
 				var gbBtn ui.Element
 				gbBtn = design.OutlineButton("board-groupby-"+activeView.ID).
 					Size(design.ButtonXs).
-					Icon("tag").
+					Icon(propTypeIcon(groupProp.Type)).
 					Label("Group by: " + groupProp.Name).
 					IconEnd("chevron-down").
 					OnClick(func() {
@@ -2559,7 +2858,7 @@ func (a *App) renderCollectionBoardView(
 								if hasGroupProp {
 									excludeID = groupProp.ID
 								}
-								a.renderCardPropSummaryChips(c, visibleProps, excludeID, valMap[row.ID])
+								a.renderCardPropSummaryChips(c, row, visibleProps, excludeID, valMap[row.ID])
 
 								if showEdited {
 									ui.Text(c, formatRelativeTime(row.UpdatedAt)).
@@ -2692,10 +2991,10 @@ func (a *App) renderCollectionGalleryView(
 		cols = 2
 	}
 
-	// Find first visible Select property for top tag badge.
+	// Find first visible Select / Status property for top tag badge.
 	var firstSelect *model.PropertyDefinition
 	for i := range visibleProps {
-		if visibleProps[i].Type == "select" {
+		if isSelectLikePropType(visibleProps[i].Type) {
 			firstSelect = &visibleProps[i]
 			break
 		}
@@ -2751,7 +3050,7 @@ func (a *App) renderCollectionGalleryView(
 						if firstSelect != nil {
 							excludeID = firstSelect.ID
 						}
-						a.renderCardPropSummaryChips(c, visibleProps, excludeID, rowVals)
+						a.renderCardPropSummaryChips(c, row, visibleProps, excludeID, rowVals)
 
 						if showEdited {
 							ui.Row(c).FillWidth().Padding(4, 0, 0, 0).AlignItems(ui.Center).Gap(4).Children(func() {
@@ -2773,6 +3072,7 @@ func (a *App) renderCollectionGalleryView(
 
 func (a *App) renderCardPropSummaryChips(
 	c *ui.Context,
+	row noteops.NoteSummary,
 	visibleProps []model.PropertyDefinition,
 	excludePropID string,
 	rowVals map[string]model.NotePropertyValue,
@@ -2782,9 +3082,29 @@ func (a *App) renderCardPropSummaryChips(
 		if p.ID == excludePropID {
 			continue
 		}
-		txt, b := decodeCellRawValue(p.Type, rowVals[p.ID].ValueJSON)
-		if (p.Type == "checkbox" && b) || (p.Type != "checkbox" && strings.TrimSpace(txt) != "") {
-			hasAny = true
+		switch p.Type {
+		case "checkbox":
+			if _, b := decodeCellRawValue(p.Type, rowVals[p.ID].ValueJSON); b {
+				hasAny = true
+			}
+		case "multi_select":
+			if len(decodeMultiSelectIDs(rowVals[p.ID].ValueJSON)) > 0 {
+				hasAny = true
+			}
+		case "created_time":
+			if row.CreatedAt > 0 {
+				hasAny = true
+			}
+		case "updated_time":
+			if row.UpdatedAt > 0 {
+				hasAny = true
+			}
+		default:
+			if txt, _ := decodeCellRawValue(p.Type, rowVals[p.ID].ValueJSON); strings.TrimSpace(txt) != "" {
+				hasAny = true
+			}
+		}
+		if hasAny {
 			break
 		}
 	}
@@ -2798,15 +3118,36 @@ func (a *App) renderCardPropSummaryChips(
 			}
 			txt, b := decodeCellRawValue(p.Type, rowVals[p.ID].ValueJSON)
 			switch p.Type {
-			case "select":
+			case "select", "status":
 				if lbl, col := resolveSelectOptionDisplay(parsePropertyOptionsOrdered(p.ConfigJSON), txt); lbl != "" {
 					renderSemanticPill(c, lbl, col)
+				}
+			case "multi_select":
+				opts := parsePropertyOptionsOrdered(p.ConfigJSON)
+				for _, id := range decodeMultiSelectIDs(rowVals[p.ID].ValueJSON) {
+					if lbl, col := resolveSelectOptionDisplay(opts, id); lbl != "" {
+						renderSemanticPill(c, lbl, col)
+					}
 				}
 			case "checkbox":
 				if b {
 					ui.Row(c).Padding(2, 6).Radius(4).Background(design.ColorSurfaceSubtle()).Gap(4).AlignItems(ui.Center).Children(func() {
 						design.Icon(c, "check", 11, design.ColorBrandAccent())
 						ui.Text(c, p.Name).Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorForeground()).SingleLine()
+					})
+				}
+			case "created_time":
+				if row.CreatedAt > 0 {
+					ui.Row(c).Padding(2, 6).Radius(4).Background(design.ColorSurfaceSubtle()).Gap(4).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, p.Name+":").Font(theme.UIFamily()).FontSize(10.5).TextColor(design.ColorMutedForeground()).SingleLine()
+						ui.Text(c, formatPropertyTimestamp(row.CreatedAt)).Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorForeground()).SingleLine()
+					})
+				}
+			case "updated_time":
+				if row.UpdatedAt > 0 {
+					ui.Row(c).Padding(2, 6).Radius(4).Background(design.ColorSurfaceSubtle()).Gap(4).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, p.Name+":").Font(theme.UIFamily()).FontSize(10.5).TextColor(design.ColorMutedForeground()).SingleLine()
+						ui.Text(c, formatPropertyTimestamp(row.UpdatedAt)).Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorForeground()).SingleLine()
 					})
 				}
 			default:
@@ -2977,6 +3318,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 	a.renderBoardGroupByPopover(c, db, views, props)
 	a.renderBoardAddGroupPopover(c, db, views, props)
 	a.renderSelectCellPopover(c, db, props, valMap)
+	a.renderMultiSelectCellPopover(c, db, props, valMap)
 	a.renderPropertyEditorPopover(c, db)
 }
 
@@ -3074,6 +3416,14 @@ func (a *App) renderCollectionSidePeek(
 			rowSummary = &snap.Notes[i]
 			break
 		}
+	}
+	var updatedAt, createdAt int64
+	if rowSummary != nil {
+		updatedAt = rowSummary.UpdatedAt
+		createdAt = rowSummary.CreatedAt
+	} else if sum, ok := a.st.FindNote(rowID); ok {
+		updatedAt = sum.UpdatedAt
+		createdAt = sum.CreatedAt
 	}
 
 	drawer := ui.Column(c).Key("col-side-peek-"+rowID).
@@ -3247,7 +3597,7 @@ func (a *App) renderCollectionSidePeek(
 					}
 
 					if !isRightLayout {
-						a.renderRecordPropertiesList(c, db, rowID, props, valMap[rowID], true, false)
+						a.renderRecordPropertiesList(c, db, rowID, updatedAt, createdAt, props, valMap[rowID], true, false)
 						ui.Box(c).FillWidth().Height(0.5).Margin(4, 0, 0, 0).Background(design.ColorSurfaceRim())
 					}
 				})
@@ -3295,11 +3645,6 @@ func (a *App) renderCollectionSidePeek(
 			})
 
 			if isRightLayout && cs.rightDetailsOpen {
-				var updatedAt, createdAt int64
-				if rowSummary != nil {
-					updatedAt = rowSummary.UpdatedAt
-					createdAt = rowSummary.CreatedAt
-				}
 				a.renderRecordRightDetailsPanel(c, db, sysProps, rowID, updatedAt, createdAt, props, valMap[rowID], true)
 			}
 		})
@@ -3330,7 +3675,7 @@ func (a *App) renderFullPageRecordProperties(
 				col.MaxWidth(colMaxW + 2*editor.EditorTopHandleGutterWidth)
 			}
 			col.Children(func() {
-				a.renderRecordPropertiesList(c, db, note.ID, props, valMap[note.ID], false, false)
+				a.renderRecordPropertiesList(c, db, note.ID, note.UpdatedAt, note.CreatedAt, props, valMap[note.ID], false, false)
 				ui.Box(c).FillWidth().Height(0.5).Margin(2, 0, 0, 0).Background(design.ColorSurfaceRim())
 			})
 		})
@@ -3342,6 +3687,7 @@ func (a *App) renderCollectionRecordOverlays(c *ui.Context, snap state.Workspace
 	props := collectionPropsForDB(snap, db.ID)
 	valMap := buildPropValueMap(snap)
 	a.renderSelectCellPopover(c, db, props, valMap)
+	a.renderMultiSelectCellPopover(c, db, props, valMap)
 	a.renderPropertyEditorPopover(c, db)
 	a.renderRecordPropVisibilityPopover(c, db, props)
 	a.renderRecordLayoutPopover(c, db)
@@ -3402,7 +3748,7 @@ func (a *App) renderRecordRightDetailsPanel(
 					})
 				})
 
-				a.renderRecordPropertiesList(c, db, rowID, props, rowVals, inPeek, true)
+				a.renderRecordPropertiesList(c, db, rowID, updatedAt, createdAt, props, rowVals, inPeek, true)
 
 				if (sysProps.Edited && updatedAt > 0) || (sysProps.Created && createdAt > 0) {
 					ui.Box(c).FillWidth().Height(0.5).Background(design.ColorSurfaceRim())
@@ -3430,6 +3776,8 @@ func (a *App) renderRecordPropertiesList(
 	c *ui.Context,
 	db model.Database,
 	rowID string,
+	updatedAt int64,
+	createdAt int64,
 	props []model.PropertyDefinition,
 	rowVals map[string]model.NotePropertyValue,
 	inPeek bool,
@@ -3496,7 +3844,7 @@ func (a *App) renderRecordPropertiesList(
 			})
 		}
 
-		renderValueControl := func() {
+		renderValueControl := func(rowHovered bool) {
 			switch prop.Type {
 			case "checkbox":
 				next := !boolVal
@@ -3505,7 +3853,7 @@ func (a *App) renderRecordPropertiesList(
 					design.WithSurfaceStyle(),
 					design.WithCheckboxOnClick(func() { a.saveCollectionCellValue(rowID, prop, "", next) }),
 				)
-			case "select":
+			case "select", "status":
 				opts := parsePropertyOptionsOrdered(prop.ConfigJSON)
 				optLabel, optColor := resolveSelectOptionDisplay(opts, textVal)
 				selBtn := ui.ButtonBase(c.Key(prefix + "-sel-" + rowID + "-" + prop.ID)).
@@ -3514,11 +3862,15 @@ func (a *App) renderRecordPropertiesList(
 					Row().AlignItems(ui.Center).
 					FocusRing(false).Cursor(ui.CursorPointer)
 				selBtn.OnClick(func() {
-					cs.selectCellRow = rowID
-					cs.selectCellProp = prop.ID
-					cs.selectCellRect = selBtn.Bounds()
-					cs.selectNewOpt = ""
-					a.st.Invalidate()
+					wasSame := cs.selectCellRow == rowID && cs.selectCellProp == prop.ID
+					a.closeCollectionPopovers()
+					if !wasSame {
+						cs.selectCellRow = rowID
+						cs.selectCellProp = prop.ID
+						cs.selectCellRect = selBtn.Bounds()
+						cs.selectNewOpt = ""
+						a.st.Invalidate()
+					}
 				})
 				if selBtn.Hovered() {
 					selBtn.Background(design.ColorWashHover())
@@ -3530,6 +3882,48 @@ func (a *App) renderRecordPropertiesList(
 						ui.Text(c, "Empty").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorPlaceholder())
 					}
 				})
+			case "multi_select":
+				ids := decodeMultiSelectIDs(pv.ValueJSON)
+				opts := parsePropertyOptionsOrdered(prop.ConfigJSON)
+				msBtn := ui.ButtonBase(c.Key(prefix + "-ms-" + rowID + "-" + prop.ID)).
+					Label(prefix + "-select-" + prop.Name).
+					Grow(1).MinHeight(26).Padding(3, 6).Radius(6).
+					Row().Wrap().Gap(4).Justify(ui.Start).AlignItems(ui.Center).
+					FocusRing(false).Cursor(ui.CursorPointer)
+				msBtn.OnClick(func() {
+					wasSame := cs.multiSelectRow == rowID && cs.multiSelectProp == prop.ID
+					a.closeCollectionPopovers()
+					if !wasSame {
+						cs.multiSelectRow = rowID
+						cs.multiSelectProp = prop.ID
+						cs.multiSelectRect = msBtn.Bounds()
+						cs.multiSelectQuery = ""
+						cs.multiSelectFocus = true
+						a.st.Invalidate()
+					}
+				})
+				if msBtn.Hovered() {
+					msBtn.Background(design.ColorWashHover())
+				}
+				msBtn.Children(func() {
+					if len(ids) == 0 {
+						ui.Text(c, "Empty").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorPlaceholder())
+						return
+					}
+					for _, id := range ids {
+						if lbl, col := resolveSelectOptionDisplay(opts, id); lbl != "" {
+							renderSemanticPill(c, lbl, col)
+						}
+					}
+				})
+			case "created_time":
+				ui.Row(c).Height(26).Padding(0, 6).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, formatPropertyTimestamp(createdAt)).Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground()).SingleLine()
+				})
+			case "updated_time":
+				ui.Row(c).Height(26).Padding(0, 6).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, formatPropertyTimestamp(updatedAt)).Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground()).SingleLine()
+				})
 			default:
 				editKey := prefix + ":" + rowID
 				if cs.editingRowID == editKey && cs.editingPropID == prop.ID {
@@ -3537,6 +3931,7 @@ func (a *App) renderRecordPropertiesList(
 						Grow(1).MinWidth(0).
 						Font(theme.UIFamily()).FontSize(design.TextXS).
 						TextColor(design.ColorForeground()).
+						Placeholder(placeholderForPropType(prop.Type)).PlaceholderColor(design.ColorPlaceholder()).
 						CaretColor(theme.Caret()).SelectionColor(theme.Selection()).
 						FocusRing(false)
 					if cs.editingFocus {
@@ -3548,11 +3943,14 @@ func (a *App) renderRecordPropertiesList(
 						cs.editingRowID = ""
 						cs.editingPropID = ""
 						a.saveCollectionCellValue(rowID, prop, v, false)
+					} else if inp.Shortcut(0, ui.KeyEscape) {
+						cs.editingRowID = ""
+						cs.editingPropID = ""
 					}
 				} else {
 					vBtn := ui.ButtonBase(c.Key(prefix+"-val-"+rowID+"-"+prop.ID)).
 						Label(prefix+"-edit-"+prop.Name).
-						Grow(1).Height(26).Padding(0, 6).Radius(6).
+						Grow(1).Shrink(1).MinWidth(0).Height(26).Padding(0, 6).Radius(6).
 						Row().Justify(ui.Start).AlignItems(ui.Center).
 						FocusRing(false).Cursor(ui.CursorText).
 						OnClick(func() {
@@ -3562,7 +3960,8 @@ func (a *App) renderRecordPropertiesList(
 							cs.editingFocus = true
 							a.st.Invalidate()
 						})
-					if vBtn.Hovered() {
+					vHovered := vBtn.Hovered()
+					if vHovered {
 						vBtn.Background(design.ColorWashHover())
 					}
 					vBtn.Children(func() {
@@ -3570,23 +3969,34 @@ func (a *App) renderRecordPropertiesList(
 							ui.Text(c, "Empty").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorPlaceholder())
 						} else if prop.Type == "url" {
 							ui.Text(c, textVal).Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(theme.Link()).SingleLine().Shrink(1)
+						} else if prop.Type == "number" {
+							ui.Text(c, textVal).Font(theme.MonoFamily()).FontSize(design.TextXS).TextColor(design.ColorForeground()).SingleLine().Shrink(1)
 						} else {
 							ui.Text(c, textVal).Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorForeground()).SingleLine().Shrink(1)
 						}
 					})
+					a.renderCellTrailingActionBtn(c, prefix+"-act-"+rowID+"-"+prop.ID, prop, textVal, rowHovered || vHovered)
 				}
 			}
 		}
 
 		if compactStack {
-			ui.Column(c).Key(prefix+"-prop-row-"+prop.ID).FillWidth().Gap(2).Padding(2, 0).Children(func() {
+			itemBox := ui.Column(c).Key(prefix+"-prop-row-"+prop.ID).FillWidth().Gap(2).Padding(2, 0)
+			itemHovered := itemBox.Hovered()
+			itemBox.Children(func() {
 				renderLabelBtn(true)
-				ui.Row(c).FillWidth().MinHeight(26).AlignItems(ui.Center).Children(renderValueControl)
+				valRow := ui.Row(c).FillWidth().MinHeight(26).AlignItems(ui.Center).Gap(4)
+				valHovered := valRow.Hovered()
+				valRow.Children(func() { renderValueControl(itemHovered || valHovered) })
 			})
 		} else {
-			ui.Row(c).Key(prefix+"-prop-row-"+prop.ID).FillWidth().MinHeight(30).AlignItems(ui.Center).Gap(8).Children(func() {
+			itemRow := ui.Row(c).Key(prefix+"-prop-row-"+prop.ID).FillWidth().MinHeight(30).AlignItems(ui.Center).Gap(8)
+			itemHovered := itemRow.Hovered()
+			itemRow.Children(func() {
 				renderLabelBtn(false)
-				ui.Row(c).Grow(1).Shrink(1).MinWidth(0).AlignItems(ui.Center).Children(renderValueControl)
+				valRow := ui.Row(c).Grow(1).Shrink(1).MinWidth(0).AlignItems(ui.Center).Gap(4)
+				valHovered := valRow.Hovered()
+				valRow.Children(func() { renderValueControl(itemHovered || valHovered) })
 			})
 		}
 	}
@@ -3747,7 +4157,7 @@ func (a *App) setPropertyRecordVisibility(prop model.PropertyDefinition, visibil
 		return
 	}
 	opts := parsePropertyOptionsOrdered(prop.ConfigJSON)
-	cfg := encodePropertyConfig(opts, visibility, prop.Type == "select")
+	cfg := encodePropertyConfig(opts, visibility, isOptionBasedPropType(prop.Type))
 	if _, err := ops.UpdateProperty(context.Background(), prop.ID, noteops.UpdatePropertyInput{
 		ConfigJSON: &cfg,
 	}); err != nil {
@@ -3927,10 +4337,15 @@ func (a *App) renderPropertyEditorPopover(c *ui.Context, db model.Database) {
 			return
 		}
 		col := collectionSemanticPalette[len(cs.propEditorOpts)%len(collectionSemanticPalette)]
+		grp := ""
+		if cs.propEditorType == "status" {
+			grp = inferStatusGroup(lbl)
+		}
 		cs.propEditorOpts = append(cs.propEditorOpts, collectionPropDraftOption{
-			ID:    "opt_" + model.NewUUIDv7()[:8],
+			ID:    newOptionID(),
 			Label: lbl,
 			Color: col,
+			Group: grp,
 		})
 		cs.propEditorNewOpt = ""
 		a.st.Invalidate()
@@ -3945,11 +4360,15 @@ func (a *App) renderPropertyEditorPopover(c *ui.Context, db model.Database) {
 		if name == "" {
 			name = propTypeLabel(cs.propEditorType)
 		}
+		hasOptions := isOptionBasedPropType(cs.propEditorType)
 		// Auto-commit pending option draft if user typed one before hitting Save.
-		if cs.propEditorType == "select" && strings.TrimSpace(cs.propEditorNewOpt) != "" {
+		if hasOptions && strings.TrimSpace(cs.propEditorNewOpt) != "" {
 			addDraftOpt()
 		}
-		cfgJSON := encodePropertyConfig(cs.propEditorOpts, cs.propEditorVisibility, cs.propEditorType == "select")
+		if cs.propEditorType == "status" && len(cs.propEditorOpts) == 0 {
+			cs.propEditorOpts = defaultStatusDraftOptions()
+		}
+		cfgJSON := encodePropertyConfig(cs.propEditorOpts, cs.propEditorVisibility, hasOptions)
 		if isEdit {
 			t := cs.propEditorType
 			_, err := ops.UpdateProperty(context.Background(), cs.propEditorPropID, noteops.UpdatePropertyInput{
@@ -3986,12 +4405,16 @@ func (a *App) renderPropertyEditorPopover(c *ui.Context, db model.Database) {
 		}
 		anchor = ui.Rect{X: winW - 64, Y: 132, W: 28, H: 28}
 	}
-	left, top, fitH, _ := placePopover(c, anchor, design.AlignStart, 280, 340, 500)
+	estH := float32(340)
+	if isOptionBasedPropType(cs.propEditorType) {
+		estH = 500
+	}
+	left, top, fitH, _ := placePopover(c, anchor, design.AlignStart, 324, estH, 660)
 
 	ui.Overlay(c, func() {
 		design.NewPopover("col-prop-editor-popover").
 			Padded().
-			Width(280).
+			Width(324).
 			Fit(fitH).
 			OnClickOutside(closePop).
 			Render(c, func(c *ui.Context) {
@@ -4004,66 +4427,88 @@ func (a *App) renderPropertyEditorPopover(c *ui.Context, db model.Database) {
 						TextColor(design.ColorMutedForeground())
 
 					// 2. Auto-focused Property Name TextField (submits on Enter!)
-					f := design.TextField(c, "pe-name-field", &cs.propEditorName, "Property name…",
-						design.WithFieldSize(design.FieldSm),
-						design.WithOnSubmit(func(string) { save() }),
-					)
-					if cs.propEditorFocus {
-						f.Focus()
-						cs.propEditorFocus = false
-					}
+					design.NewField("pe-name-field").
+						Size(design.FieldSm).
+						Render(c, func(c *ui.Context) {
+							in := ui.TextInputBase(c.Key("pe-name-field:input"), &cs.propEditorName).
+								Label("Property name…").
+								Grow(1).
+								MinWidth(0).
+								Font(theme.UIFamily()).
+								FontSize(design.TextSM).
+								TextColor(design.ColorForeground()).
+								Placeholder("Property name…").
+								PlaceholderColor(design.ColorPlaceholder()).
+								CaretColor(theme.Caret()).
+								SelectionColor(theme.Selection()).
+								FocusRing(false).
+								OnSubmit(func() { save() })
+							if cs.propEditorFocus {
+								in.Focus()
+								cs.propEditorFocus = false
+							}
+						})
 
-					// 3. Compact Notion-style list of the 6 property types with icons & active checkmark
-					ui.Column(c).FillWidth().Gap(2).Children(func() {
+					// 3. Compact Notion-style 2-column grid of all 12 property types with icons & active checkmark
+					ui.Column(c).FillWidth().Gap(3).Children(func() {
 						ui.Text(c, "Type").
 							Font(theme.UIFamily()).
 							FontSize(10.5).
 							FontWeight(500).
 							TextColor(design.ColorMutedForeground())
-						for _, meta := range collectionPropTypes {
-							m := meta
-							selected := cs.propEditorType == m.Key
-							rowBtn := ui.ButtonBase(c.Key("pe-type-" + m.Key)).
-								Label("Type: " + m.Label).
-								FillWidth().
-								Height(28).
-								Padding(0, 8).
-								Radius(design.InnerRadius(design.SurfaceRadiusPopover(), 6)).
-								Row().Justify(ui.SpaceBetween).AlignItems(ui.Center).
-								FocusRing(false).
-								Cursor(ui.CursorPointer).
-								OnClick(func() {
-									cs.propEditorType = m.Key
-									a.st.Invalidate()
-								})
-							if selected {
-								rowBtn.Background(design.ColorWashActive())
-							} else if rowBtn.Hovered() {
-								rowBtn.Background(design.ColorWashHover())
-							}
-							rowBtn.Children(func() {
-								icCol := design.ColorMutedForeground()
-								if selected {
-									icCol = design.ColorBrandAccent()
-								}
-								ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-									design.Icon(c, m.Icon, 13.5, icCol)
-									ui.Text(c, m.Label).
-										Font(theme.UIFamily()).
-										FontSize(design.TextXS).
-										FontWeight(500).
-										TextColor(design.ColorForeground()).
-										SingleLine()
-								})
-								if selected {
-									design.Icon(c, "check", 13, design.ColorBrandAccent())
+						for start := 0; start < len(collectionPropTypes); start += 2 {
+							end := min(len(collectionPropTypes), start+2)
+							ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
+								for idx := start; idx < end; idx++ {
+									m := collectionPropTypes[idx]
+									selected := cs.propEditorType == m.Key
+									rowBtn := ui.ButtonBase(c.Key("pe-type-" + m.Key)).
+										Label("Type: " + m.Label).
+										Grow(1).Shrink(1).Basis(0).MinWidth(0).
+										Height(27).
+										Padding(0, 7).
+										Radius(design.InnerRadius(design.SurfaceRadiusPopover(), 6)).
+										Row().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(4).
+										FocusRing(false).
+										Cursor(ui.CursorPointer).
+										OnClick(func() {
+											cs.propEditorType = m.Key
+											if m.Key == "status" && len(cs.propEditorOpts) == 0 {
+												cs.propEditorOpts = defaultStatusDraftOptions()
+											}
+											a.st.Invalidate()
+										})
+									if selected {
+										rowBtn.Background(design.ColorWashActive())
+									} else if rowBtn.Hovered() {
+										rowBtn.Background(design.ColorWashHover())
+									}
+									rowBtn.Children(func() {
+										icCol := design.ColorMutedForeground()
+										if selected {
+											icCol = design.ColorBrandAccent()
+										}
+										ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(1).MinWidth(0).Children(func() {
+											design.Icon(c, m.Icon, 13, icCol)
+											ui.Text(c, m.Label).
+												Font(theme.UIFamily()).
+												FontSize(11.5).
+												FontWeight(500).
+												TextColor(design.ColorForeground()).
+												SingleLine().
+												Shrink(1)
+										})
+										if selected {
+											design.Icon(c, "check", 12, design.ColorBrandAccent())
+										}
+									})
 								}
 							})
 						}
 					})
 
-					// 4. Inline Select Options Builder (when type == "select")
-					if cs.propEditorType == "select" {
+					// 4. Inline Options Builder (when type == "select" | "multi_select" | "status")
+					if isOptionBasedPropType(cs.propEditorType) {
 						design.Separator(c)
 						ui.Column(c).FillWidth().Gap(6).Children(func() {
 							ui.Text(c, "Options").
@@ -4199,7 +4644,7 @@ func (a *App) renderSelectCellPopover(
 		return
 	}
 	opts := parsePropertyOptionsOrdered(prop.ConfigJSON)
-	curVal, _ := decodeCellRawValue("select", valMap[cs.selectCellRow][prop.ID].ValueJSON)
+	curVal, _ := decodeCellRawValue(prop.Type, valMap[cs.selectCellRow][prop.ID].ValueJSON)
 	rowID := cs.selectCellRow
 	propCopy := *prop
 
@@ -4212,10 +4657,15 @@ func (a *App) renderSelectCellPopover(
 		if ops == nil {
 			return
 		}
+		grp := ""
+		if propCopy.Type == "status" {
+			grp = inferStatusGroup(lbl)
+		}
 		newOpt := collectionPropDraftOption{
-			ID:    "opt_" + model.NewUUIDv7()[:8],
+			ID:    newOptionID(),
 			Label: lbl,
 			Color: collectionSemanticPalette[len(opts)%len(collectionSemanticPalette)],
+			Group: grp,
 		}
 		updatedOpts := append(opts, newOpt)
 		cfg := encodePropertyConfig(updatedOpts, parsePropertyRecordVisibility(propCopy.ConfigJSON), true)
@@ -4231,11 +4681,34 @@ func (a *App) renderSelectCellPopover(
 		cs.selectNewOpt = ""
 	}
 
-	left, top, fitH, _ := placePopover(c, cs.selectCellRect, design.AlignStart, 224, 240, 320)
+	renderOptRow := func(c *ui.Context, opt collectionPropDraftOption) {
+		active := curVal == opt.ID || curVal == opt.Label
+		rowBtn := ui.ButtonBase(c.Key("sel-opt-"+opt.ID)).
+			Label("Option: " + opt.Label).
+			FillWidth().Height(28).Padding(0, 6).Radius(design.InnerRadius(design.SurfaceRadiusPopover(), 6)).
+			Row().Justify(ui.SpaceBetween).AlignItems(ui.Center).
+			FocusRing(false).Cursor(ui.CursorPointer).
+			OnClick(func() {
+				a.saveCollectionCellValue(rowID, propCopy, opt.ID, false)
+				cs.selectCellRow = ""
+				cs.selectCellProp = ""
+			})
+		if rowBtn.Hovered() || active {
+			rowBtn.Background(design.ColorWashHover())
+		}
+		rowBtn.Children(func() {
+			renderSemanticPill(c, opt.Label, opt.Color)
+			if active {
+				design.Icon(c, "check", 13, design.ColorBrandAccent())
+			}
+		})
+	}
+
+	left, top, fitH, _ := placePopover(c, cs.selectCellRect, design.AlignStart, 232, 260, 360)
 	ui.Overlay(c, func() {
 		design.NewPopover("col-select-cell-pop").
 			Padded().
-			Width(224).
+			Width(232).
 			Fit(fitH).
 			OnClickOutside(func() {
 				cs.selectCellRow = ""
@@ -4244,28 +4717,39 @@ func (a *App) renderSelectCellPopover(
 			}).
 			Render(c, func(c *ui.Context) {
 				ui.Column(c).FillWidth().Gap(4).Children(func() {
-					for _, o := range opts {
-						opt := o
-						active := curVal == opt.ID || curVal == opt.Label
-						rowBtn := ui.ButtonBase(c.Key("sel-opt-"+opt.ID)).
-							Label("Option: " + opt.Label).
-							FillWidth().Height(28).Padding(0, 6).Radius(design.InnerRadius(design.SurfaceRadiusPopover(), 6)).
-							Row().Justify(ui.SpaceBetween).AlignItems(ui.Center).
-							FocusRing(false).Cursor(ui.CursorPointer).
-							OnClick(func() {
-								a.saveCollectionCellValue(rowID, propCopy, opt.ID, false)
-								cs.selectCellRow = ""
-								cs.selectCellProp = ""
-							})
-						if rowBtn.Hovered() || active {
-							rowBtn.Background(design.ColorWashHover())
+					if propCopy.Type == "status" {
+						groups := []struct {
+							key   string
+							label string
+						}{
+							{model.StatusGroupTodo, "To-do"},
+							{model.StatusGroupInProgress, "In progress"},
+							{model.StatusGroupComplete, "Complete"},
 						}
-						rowBtn.Children(func() {
-							renderSemanticPill(c, opt.Label, opt.Color)
-							if active {
-								design.Icon(c, "check", 13, design.ColorBrandAccent())
+						for _, g := range groups {
+							var groupOpts []collectionPropDraftOption
+							for _, o := range opts {
+								if effectiveStatusGroup(o) == g.key {
+									groupOpts = append(groupOpts, o)
+								}
 							}
-						})
+							if len(groupOpts) == 0 {
+								continue
+							}
+							ui.Text(c, g.label).
+								Font(theme.UIFamily()).
+								FontSize(10.5).
+								FontWeight(600).
+								TextColor(design.ColorMutedForeground()).
+								Padding(2, 6, 0, 6)
+							for _, o := range groupOpts {
+								renderOptRow(c, o)
+							}
+						}
+					} else {
+						for _, o := range opts {
+							renderOptRow(c, o)
+						}
 					}
 					if curVal != "" {
 						design.GhostButton("sel-opt-clear").
@@ -4298,6 +4782,246 @@ func (a *App) renderSelectCellPopover(
 	_ = db
 }
 
+// --- Inline Multi-select Cell Popover (selected pills with × removal + search/create on Enter + rapid checkmark toggle!) ---
+
+func (a *App) renderMultiSelectCellPopover(
+	c *ui.Context,
+	db model.Database,
+	props []model.PropertyDefinition,
+	valMap map[string]map[string]model.NotePropertyValue,
+) {
+	cs := a.colState()
+	if cs.multiSelectRow == "" || cs.multiSelectProp == "" {
+		return
+	}
+	var prop *model.PropertyDefinition
+	for i := range props {
+		if props[i].ID == cs.multiSelectProp {
+			prop = &props[i]
+			break
+		}
+	}
+	if prop == nil || prop.Type != "multi_select" {
+		cs.multiSelectRow = ""
+		cs.multiSelectProp = ""
+		return
+	}
+
+	rowID := cs.multiSelectRow
+	propCopy := *prop
+	opts := parsePropertyOptionsOrdered(propCopy.ConfigJSON)
+	selectedIDs := decodeMultiSelectIDs(valMap[rowID][propCopy.ID].ValueJSON)
+	selectedSet := make(map[string]bool, len(selectedIDs))
+	for _, id := range selectedIDs {
+		selectedSet[id] = true
+	}
+
+	removeOption := func(targetID string) {
+		next := make([]string, 0, len(selectedIDs))
+		for _, id := range selectedIDs {
+			if id != targetID {
+				next = append(next, id)
+			}
+		}
+		cs.multiSelectFocus = true
+		a.saveMultiSelectCellValue(rowID, propCopy, next)
+	}
+
+	toggleOption := func(targetID string) {
+		if selectedSet[targetID] {
+			removeOption(targetID)
+			return
+		}
+		cs.multiSelectFocus = true
+		next := append(append([]string(nil), selectedIDs...), targetID)
+		a.saveMultiSelectCellValue(rowID, propCopy, next)
+	}
+
+	submitSearchOrCreate := func() {
+		q := strings.TrimSpace(cs.multiSelectQuery)
+		if q == "" {
+			return
+		}
+		for _, o := range opts {
+			if strings.EqualFold(strings.TrimSpace(o.Label), q) {
+				if !selectedSet[o.ID] {
+					next := append(append([]string(nil), selectedIDs...), o.ID)
+					a.saveMultiSelectCellValue(rowID, propCopy, next)
+				}
+				cs.multiSelectQuery = ""
+				cs.multiSelectFocus = true
+				a.st.Invalidate()
+				return
+			}
+		}
+		ops := a.st.NoteOps()
+		if ops == nil {
+			return
+		}
+		newOpt := collectionPropDraftOption{
+			ID:    newOptionID(),
+			Label: q,
+			Color: collectionSemanticPalette[len(opts)%len(collectionSemanticPalette)],
+		}
+		updatedOpts := append(opts, newOpt)
+		cfg := encodePropertyConfig(updatedOpts, parsePropertyRecordVisibility(propCopy.ConfigJSON), true)
+		if _, err := ops.UpdateProperty(context.Background(), propCopy.ID, noteops.UpdatePropertyInput{
+			ConfigJSON: &cfg,
+		}); err != nil {
+			a.ToastError("Failed to add option", err.Error())
+			return
+		}
+		next := append(append([]string(nil), selectedIDs...), newOpt.ID)
+		a.saveMultiSelectCellValue(rowID, propCopy, next)
+		cs.multiSelectQuery = ""
+		cs.multiSelectFocus = true
+	}
+
+	queryTrim := strings.TrimSpace(cs.multiSelectQuery)
+	queryLower := strings.ToLower(queryTrim)
+	var filteredOpts []collectionPropDraftOption
+	exactMatchExists := false
+	for _, o := range opts {
+		if strings.EqualFold(strings.TrimSpace(o.Label), queryTrim) {
+			exactMatchExists = true
+		}
+		if queryLower == "" || strings.Contains(strings.ToLower(o.Label), queryLower) {
+			filteredOpts = append(filteredOpts, o)
+		}
+	}
+
+	left, top, fitH, _ := placePopover(c, cs.multiSelectRect, design.AlignStart, 268, 280, 380)
+	ui.Overlay(c, func() {
+		design.NewPopover("col-multiselect-cell-pop").
+			Padded().
+			Width(268).
+			Fit(fitH).
+			OnClickOutside(func() {
+				cs.multiSelectRow = ""
+				cs.multiSelectProp = ""
+				cs.multiSelectQuery = ""
+				cs.multiSelectFocus = false
+			}).
+			Render(c, func(c *ui.Context) {
+				ui.Column(c).FillWidth().Gap(6).Children(func() {
+					// Top area: currently selected pills with × remove button + search/create input
+					if len(selectedIDs) > 0 {
+						ui.Row(c).FillWidth().Wrap().Gap(4).AlignItems(ui.Center).Children(func() {
+							for _, sid := range selectedIDs {
+								id := sid
+								lbl, colName := resolveSelectOptionDisplay(opts, id)
+								if lbl == "" {
+									continue
+								}
+								bg, fg, dot := design.SemanticTagColors(colName)
+								ui.Row(c).Key("ms-sel-pill-"+id).
+									Padding(2, 4, 2, 8).
+									Radius(design.RadiusPill).
+									Background(bg).
+									AlignItems(ui.Center).
+									Gap(4).
+									Shrink(0).
+									Children(func() {
+										ui.Box(c).Size(6, 6).Radius(3).Background(dot).Shrink(0)
+										ui.Text(c, lbl).Font(theme.UIFamily()).FontSize(11.5).FontWeight(500).TextColor(fg).SingleLine()
+										rmBtn := ui.ButtonBase(c.Key("ms-rm-" + id)).
+											Label("Remove option: " + lbl).
+											Tooltip("Remove " + lbl).
+											Size(16, 16).
+											Radius(design.RadiusPill).
+											Center().
+											KeepFocus().
+											FocusRing(false).
+											Cursor(ui.CursorPointer).
+											OnClick(func() {
+												removeOption(id)
+											})
+										if rmBtn.Hovered() {
+											rmBtn.Background(design.ColorWashActive())
+										}
+										rmBtn.Children(func() {
+											design.Icon(c, "x", 10, fg)
+										})
+									})
+							}
+						})
+					}
+
+					design.NewField("ms-search-in").
+						Size(design.FieldSm).
+						Render(c, func(c *ui.Context) {
+							in := ui.TextInputBase(c.Key("ms-search-in:input"), &cs.multiSelectQuery).
+								Label("Search or create option…").
+								Grow(1).
+								MinWidth(0).
+								Font(theme.UIFamily()).
+								FontSize(design.TextSM).
+								TextColor(design.ColorForeground()).
+								Placeholder("Search or create option…").
+								PlaceholderColor(design.ColorPlaceholder()).
+								CaretColor(theme.Caret()).
+								SelectionColor(theme.Selection()).
+								FocusRing(false).
+								OnSubmit(func() { submitSearchOrCreate() })
+							if cs.multiSelectFocus {
+								in.Focus()
+								cs.multiSelectFocus = false
+							}
+						})
+
+					design.Separator(c)
+
+					// Below: filtered list of all options with checkmarks (✓) for rapid toggling without closing
+					if len(filteredOpts) == 0 && queryTrim == "" {
+						design.MutedLabel(c, "Type an option name and press Enter to create.")
+					}
+					for _, o := range filteredOpts {
+						opt := o
+						active := selectedSet[opt.ID]
+						rowBtn := ui.ButtonBase(c.Key("ms-opt-" + opt.ID)).
+							Label("Toggle option: " + opt.Label).
+							FillWidth().Height(28).Padding(0, 6).Radius(design.InnerRadius(design.SurfaceRadiusPopover(), 6)).
+							Row().Justify(ui.SpaceBetween).AlignItems(ui.Center).
+							KeepFocus().
+							FocusRing(false).Cursor(ui.CursorPointer).
+							OnClick(func() {
+								toggleOption(opt.ID)
+							})
+						if rowBtn.Hovered() || active {
+							rowBtn.Background(design.ColorWashHover())
+						}
+						rowBtn.Children(func() {
+							renderSemanticPill(c, opt.Label, opt.Color)
+							if active {
+								design.Icon(c, "check", 13, design.ColorBrandAccent())
+							}
+						})
+					}
+
+					if queryTrim != "" && !exactMatchExists {
+						createBtn := ui.ButtonBase(c.Key("ms-create-opt")).
+							Label("Create option: " + queryTrim).
+							FillWidth().Height(28).Padding(0, 6).Radius(design.InnerRadius(design.SurfaceRadiusPopover(), 6)).
+							Row().Gap(6).Justify(ui.Start).AlignItems(ui.Center).
+							KeepFocus().
+							FocusRing(false).Cursor(ui.CursorPointer).
+							OnClick(submitSearchOrCreate)
+						if createBtn.Hovered() {
+							createBtn.Background(design.ColorWashHover())
+						}
+						createBtn.Children(func() {
+							design.Icon(c, "plus", 12.5, design.ColorBrandAccent())
+							ui.Text(c, fmt.Sprintf("Create %q", queryTrim)).
+								Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(500).TextColor(design.ColorForeground()).SingleLine()
+						})
+					}
+				})
+			}).
+			Absolute().Left(left).Top(top)
+	})
+	_ = db
+}
+
 // --- Generic 2-Step Filter Popover ---
 
 func (a *App) renderCollectionFilterPopover(c *ui.Context, props []model.PropertyDefinition) {
@@ -4307,7 +5031,7 @@ func (a *App) renderCollectionFilterPopover(c *ui.Context, props []model.Propert
 	}
 	var filterable []model.PropertyDefinition
 	for _, p := range props {
-		if p.Type == "select" || p.Type == "checkbox" {
+		if isOptionBasedPropType(p.Type) || p.Type == "checkbox" {
 			filterable = append(filterable, p)
 		}
 	}
@@ -4441,12 +5165,13 @@ func (a *App) renderCollectionBatchBar(
 					design.ButtonGroupSeparator(c)
 
 					var editPropBtn ui.Element
+					editableProps := editableBatchProps(props)
 					editPropBtn = design.OutlineButton("col-batch-edit-prop").
 						Size(design.ButtonXs).
 						Radius(btnR).
 						Icon("sliders-horizontal").
 						Label("Edit property").
-						Disabled(len(props) == 0).
+						Disabled(len(editableProps) == 0).
 						OnClick(func() {
 							was := cs.batchEditOpen
 							a.closeCollectionPopovers()
@@ -4454,6 +5179,7 @@ func (a *App) renderCollectionBatchBar(
 								cs.batchEditOpen = true
 								cs.batchEditPropID = ""
 								cs.batchEditValue = ""
+								cs.batchEditMultiIDs = nil
 								cs.batchEditRect = editPropBtn.Bounds()
 							}
 						}).
@@ -4510,24 +5236,30 @@ func (a *App) renderBatchEditPropertyPopover(
 	if !cs.batchEditOpen || len(cs.selectedRows) == 0 {
 		return
 	}
+	editableProps := editableBatchProps(props)
+	if len(editableProps) == 0 {
+		cs.batchEditOpen = false
+		return
+	}
 	count := len(cs.selectedRows)
-	left, top, fitH, _ := placePopover(c, cs.batchEditRect, design.AlignStart, 252, 260, 340)
+	left, top, fitH, _ := placePopover(c, cs.batchEditRect, design.AlignStart, 256, 280, 360)
 
 	ui.Overlay(c, func() {
 		design.NewPopover("col-batch-edit-pop").
 			Padded().
-			Width(252).
+			Width(256).
 			Fit(fitH).
 			OnClickOutside(func() {
 				cs.batchEditOpen = false
 				cs.batchEditPropID = ""
+				cs.batchEditMultiIDs = nil
 			}).
 			Render(c, func(c *ui.Context) {
 				ui.Column(c).FillWidth().Gap(6).Children(func() {
-					// Step 1: Dynamically list THIS Collection's real custom properties!
+					// Step 1: Dynamically list THIS Collection's editable custom properties (skipping read-only created_time / updated_time)!
 					if cs.batchEditPropID == "" {
 						ui.Text(c, "Select property to edit").Font(theme.UIFamily()).FontSize(11.5).FontWeight(600).TextColor(design.ColorMutedForeground())
-						for _, p := range props {
+						for _, p := range editableProps {
 							prop := p
 							design.NewMenuItem("be-pick-"+prop.ID).
 								Icon(propTypeIcon(prop.Type)).
@@ -4536,6 +5268,7 @@ func (a *App) renderBatchEditPropertyPopover(
 								OnClick(func() {
 									cs.batchEditPropID = prop.ID
 									cs.batchEditValue = ""
+									cs.batchEditMultiIDs = nil
 									a.st.Invalidate()
 								}).
 								Render(c).
@@ -4546,9 +5279,9 @@ func (a *App) renderBatchEditPropertyPopover(
 
 					// Step 2: Type-appropriate value editor for the chosen property
 					var prop *model.PropertyDefinition
-					for i := range props {
-						if props[i].ID == cs.batchEditPropID {
-							prop = &props[i]
+					for i := range editableProps {
+						if editableProps[i].ID == cs.batchEditPropID {
+							prop = &editableProps[i]
 							break
 						}
 					}
@@ -4564,6 +5297,7 @@ func (a *App) renderBatchEditPropertyPopover(
 							Icon("chevron-left").
 							OnClick(func() {
 								cs.batchEditPropID = ""
+								cs.batchEditMultiIDs = nil
 								a.st.Invalidate()
 							}).
 							Render(c).
@@ -4573,7 +5307,7 @@ func (a *App) renderBatchEditPropertyPopover(
 					})
 
 					switch propCopy.Type {
-					case "select":
+					case "select", "status":
 						opts := parsePropertyOptionsOrdered(propCopy.ConfigJSON)
 						for _, o := range opts {
 							opt := o
@@ -4598,6 +5332,51 @@ func (a *App) renderBatchEditPropertyPopover(
 							OnClick(func() { a.applyBatchPropertyValue(propCopy, "", false) }).
 							Render(c).FillWidth()
 
+					case "multi_select":
+						opts := parsePropertyOptionsOrdered(propCopy.ConfigJSON)
+						for _, o := range opts {
+							opt := o
+							checked := slices.Contains(cs.batchEditMultiIDs, opt.ID)
+							rowBtn := ui.ButtonBase(c.Key("be-ms-opt-"+opt.ID)).
+								Label("Toggle batch option: " + opt.Label).
+								FillWidth().Height(28).Padding(0, 6).Radius(6).
+								Row().Justify(ui.SpaceBetween).AlignItems(ui.Center).
+								FocusRing(false).Cursor(ui.CursorPointer).
+								OnClick(func() {
+									if slices.Contains(cs.batchEditMultiIDs, opt.ID) {
+										next := make([]string, 0, len(cs.batchEditMultiIDs))
+										for _, id := range cs.batchEditMultiIDs {
+											if id != opt.ID {
+												next = append(next, id)
+											}
+										}
+										cs.batchEditMultiIDs = next
+									} else {
+										cs.batchEditMultiIDs = append(cs.batchEditMultiIDs, opt.ID)
+									}
+									a.st.Invalidate()
+								})
+							if rowBtn.Hovered() || checked {
+								rowBtn.Background(design.ColorWashHover())
+							}
+							rowBtn.Children(func() {
+								renderSemanticPill(c, opt.Label, opt.Color)
+								if checked {
+									design.Icon(c, "check", 13, design.ColorBrandAccent())
+								}
+							})
+						}
+						design.PrimaryButton("be-ms-apply").
+							Size(design.ButtonXs).
+							Label(fmt.Sprintf("Apply to %d", count)).
+							OnClick(func() { a.applyBatchMultiSelectValue(propCopy, cs.batchEditMultiIDs) }).
+							Render(c).FillWidth()
+						design.GhostButton("be-opt-clear").
+							Size(design.ButtonXs).
+							Label("Clear property").
+							OnClick(func() { a.applyBatchMultiSelectValue(propCopy, nil) }).
+							Render(c).FillWidth()
+
 					case "checkbox":
 						design.OutlineButton("be-cb-true").
 							Size(design.ButtonXs).
@@ -4613,7 +5392,7 @@ func (a *App) renderBatchEditPropertyPopover(
 							Render(c).FillWidth()
 
 					default:
-						design.TextField(c, "be-val-input", &cs.batchEditValue, "Enter new value…",
+						design.TextField(c, "be-val-input", &cs.batchEditValue, placeholderForPropType(propCopy.Type),
 							design.WithFieldSize(design.FieldSm),
 							design.WithOnSubmit(func(v string) { a.applyBatchPropertyValue(propCopy, v, false) }),
 						)
@@ -4651,14 +5430,57 @@ func (a *App) createCollectionRecordAndPeek(dbID string, props []model.PropertyD
 	if inheritPropID != "" && inheritVal != "" {
 		for _, p := range props {
 			if p.ID == inheritPropID {
-				bVal := inheritVal == "true"
-				a.saveCollectionCellValue(created.ID, p, inheritVal, bVal)
+				if p.Type == "multi_select" {
+					a.saveMultiSelectCellValue(created.ID, p, []string{inheritVal})
+				} else {
+					bVal := inheritVal == "true"
+					a.saveCollectionCellValue(created.ID, p, inheritVal, bVal)
+				}
 				break
 			}
 		}
 	}
 	_ = a.st.Refresh(context.Background())
 	a.openCollectionSidePeek(created.ID, true)
+}
+
+func (a *App) saveMultiSelectCellValue(noteID string, prop model.PropertyDefinition, ids []string) {
+	ops := a.st.NoteOps()
+	if ops == nil || noteID == "" || prop.ID == "" {
+		return
+	}
+	vj := encodeMultiSelectJSON(ids)
+	if _, err := ops.SetNotePropertyValue(context.Background(), noteID, prop.ID, noteops.SetPropertyValueInput{
+		ValueType: "multi_select",
+		ValueJSON: &vj,
+	}); err != nil {
+		a.ToastError("Failed to save property", err.Error())
+		return
+	}
+	_ = a.st.Refresh(context.Background())
+}
+
+func (a *App) applyBatchMultiSelectValue(prop model.PropertyDefinition, ids []string) {
+	cs := a.colState()
+	ops := a.st.NoteOps()
+	if ops == nil || len(cs.selectedRows) == 0 {
+		return
+	}
+	vj := encodeMultiSelectJSON(ids)
+	updated := 0
+	for rowID := range cs.selectedRows {
+		if _, err := ops.SetNotePropertyValue(context.Background(), rowID, prop.ID, noteops.SetPropertyValueInput{
+			ValueType: "multi_select",
+			ValueJSON: &vj,
+		}); err == nil {
+			updated++
+		}
+	}
+	cs.batchEditOpen = false
+	cs.batchEditPropID = ""
+	cs.batchEditMultiIDs = nil
+	_ = a.st.Refresh(context.Background())
+	a.ToastSuccess(fmt.Sprintf("Updated %s on %s", prop.Name, formatItemCount(updated)))
 }
 
 func (a *App) saveCollectionCellValue(noteID string, prop model.PropertyDefinition, rawVal string, boolVal bool) {

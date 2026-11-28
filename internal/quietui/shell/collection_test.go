@@ -620,8 +620,8 @@ func TestCollectionZeroWarningBoardViewAddGroupAndCardDragDrop(t *testing.T) {
 	tt.Frame()
 
 	props := collectionPropsForDB(fx.st.Snapshot(), blankCol.ID)
-	if len(props) != 1 || props[0].Name != "Status" || props[0].Type != "select" {
-		t.Fatalf("expected 'Add group' to create 'Status' select property, got %+v", props)
+	if len(props) != 1 || props[0].Name != "Status" || props[0].Type != "status" {
+		t.Fatalf("expected 'Add group' to create 'Status' status property, got %+v", props)
 	}
 	opts := parsePropertyOptionsOrdered(props[0].ConfigJSON)
 	if len(opts) != 1 || opts[0].Label != "In Progress" {
@@ -653,8 +653,260 @@ func TestCollectionZeroWarningBoardViewAddGroupAndCardDragDrop(t *testing.T) {
 	tt.Frame()
 
 	vals := buildPropValueMap(fx.st.Snapshot())
-	gotVal, _ := decodeCellRawValue("select", vals[cardAlpha.ID][props[0].ID].ValueJSON)
+	gotVal, _ := decodeCellRawValue("status", vals[cardAlpha.ID][props[0].ID].ValueJSON)
 	if gotVal != opts[0].ID {
 		t.Fatalf("expected dragged card Alpha Task Status updated to %q, got %q", opts[0].ID, gotVal)
+	}
+}
+
+func TestCollectionExpandedPropertyTypesMultiSelectVisibilityAndStatusBoard(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+
+	ctx := context.Background()
+	contentOn := true
+	col, err := fx.ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{
+		Name:           "Launch Tracker",
+		Template:       "blank",
+		ContentEnabled: &contentOn,
+	})
+	if err != nil {
+		t.Fatalf("CreateDatabase failed: %v", err)
+	}
+	dbID := col.ID
+	rec1, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Ship Property Types", DatabaseID: &dbID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec2, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Write Release Notes", DatabaseID: &dbID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = fx.st.Refresh(ctx)
+
+	fx.app.OpenCollection(col.ID)
+	tt := ui.NewTesterWith(fx.app.MainView, 1840, 900, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+
+	// 1. Create Status, Multi-select, Email, Phone, Created time, and Last edited time via the UI Property Editor popover!
+	addUIProperty := func(typeLabel, customName string, extraOpts ...string) {
+		t.Helper()
+		if err := tt.Click("Add a property"); err != nil {
+			t.Fatalf("click Add a property for %s failed: %v (texts=%v)", typeLabel, err, tt.Texts())
+		}
+		tt.Frame()
+		if err := tt.Click("Type: " + typeLabel); err != nil {
+			t.Fatalf("click Type: %s failed: %v (texts=%v)", typeLabel, err, tt.Texts())
+		}
+		tt.Frame()
+		cs := fx.app.colState()
+		cs.propEditorName = customName
+		for _, optLbl := range extraOpts {
+			cs.propEditorNewOpt = optLbl
+			tt.Frame()
+			if err := tt.Click("Add"); err != nil {
+				t.Fatalf("click Add option %q for %s failed: %v", optLbl, typeLabel, err)
+			}
+			tt.Frame()
+		}
+		if err := tt.Click("Save"); err != nil {
+			t.Fatalf("click Save for %s failed: %v (texts=%v)", typeLabel, err, tt.Texts())
+		}
+		tt.Frame()
+	}
+
+	// Status with empty name -> defaults to "Status" and pre-seeds Not started / In progress / Done!
+	addUIProperty("Status", "")
+	// Multi-select named "Tags" with initial option "Frontend"
+	addUIProperty("Multi-select", "Tags", "Frontend")
+	// Email, Phone, Created time, Last edited time with default names
+	addUIProperty("Email", "")
+	addUIProperty("Phone", "")
+	addUIProperty("Created time", "")
+	addUIProperty("Last edited time", "")
+
+	props := collectionPropsForDB(fx.st.Snapshot(), col.ID)
+	if len(props) != 6 {
+		t.Fatalf("expected 6 created properties, got %d (%+v)", len(props), props)
+	}
+	propByType := make(map[string]model.PropertyDefinition, len(props))
+	for _, p := range props {
+		propByType[p.Type] = p
+	}
+	statusProp := propByType["status"]
+	msProp := propByType["multi_select"]
+	emailProp := propByType["email"]
+	phoneProp := propByType["phone"]
+	if statusProp.Name != "Status" || emailProp.Name != "Email" || phoneProp.Name != "Phone" ||
+		propByType["created_time"].Name != "Created time" || propByType["updated_time"].Name != "Last edited time" {
+		t.Fatalf("unexpected default property names: %+v", props)
+	}
+	statusOpts := parsePropertyOptionsOrdered(statusProp.ConfigJSON)
+	if len(statusOpts) != 3 || statusOpts[0].Label != "Not started" || statusOpts[1].Label != "In progress" || statusOpts[2].Label != "Done" {
+		t.Fatalf("expected pre-populated Status options [Not started, In progress, Done], got %+v", statusOpts)
+	}
+
+	// Verify Created time / Last edited time formatted timestamps render in Table!
+	wantTimestamp := formatPropertyTimestamp(rec1.CreatedAt)
+	if !tt.HasText(wantTimestamp) {
+		t.Fatalf("expected formatted timestamp %q rendered in Table; texts=%v", wantTimestamp, tt.Texts())
+	}
+
+	// 2. Click Status cell on rec1 -> grouped lifecycle popover (To-do / In progress / Complete) -> pick "In progress"!
+	if err := tt.Click("Select Status " + rec1.ID); err != nil {
+		t.Fatalf("click Status cell failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("To-do") || !tt.HasText("In progress") || !tt.HasText("Complete") {
+		t.Fatalf("expected Status lifecycle groups in cell popover; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Option: In progress"); err != nil {
+		t.Fatalf("select Status 'In progress' failed: %v", err)
+	}
+	tt.Frame()
+
+	// 3. Click Multi-select cell on rec1 -> toggle "Frontend" AND create "Backend" on the fly with Enter without closing!
+	if err := tt.Click("Select Tags " + rec1.ID); err != nil {
+		t.Fatalf("click Multi-select cell failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Toggle option: Frontend"); err != nil {
+		t.Fatalf("toggle Frontend option failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	// Popover stays open for rapid multi-tag selection; type "Backend" and press Enter to create & select!
+	if fx.app.colState().multiSelectRow != rec1.ID {
+		t.Fatalf("expected multi-select popover to stay open after toggling an option")
+	}
+	tt.Type("Backend")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+
+	// Close popover by clicking outside or closing popovers, then verify both pills render in Table!
+	fx.app.closeCollectionPopovers()
+	tt.Frame()
+	if !tt.HasText("Frontend") || !tt.HasText("Backend") {
+		t.Fatalf("expected both 'Frontend' and 'Backend' pills rendered in Table; texts=%v", tt.Texts())
+	}
+	savedIDs := decodeMultiSelectIDs(buildPropValueMap(fx.st.Snapshot())[rec1.ID][msProp.ID].ValueJSON)
+	if len(savedIDs) != 2 {
+		t.Fatalf("expected 2 selected option IDs in multi_select, got %v", savedIDs)
+	}
+
+	// 4. Open Side-Peek -> Details -> verify both Multi-select pills & Status pill & timestamps render, and test Hide when empty!
+	fx.app.openCollectionSidePeek(rec1.ID, false)
+	fx.app.colState().rightDetailsOpen = true
+	tt.Frame()
+	if !tt.HasText("Frontend") || !tt.HasText("Backend") || !tt.HasText("In progress") {
+		t.Fatalf("expected Multi-select pills & Status pill in Record Details; texts=%v", tt.Texts())
+	}
+
+	// Set Multi-select "Tags" to "Hide when empty" -> currently has 2 tags, so it stays visible (0 hidden properties)!
+	if err := tt.Click("Property: Tags"); err != nil {
+		t.Fatalf("click Property: Tags failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Hide when empty"); err != nil {
+		t.Fatalf("click Hide when empty failed: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("1 hidden property") {
+		t.Fatalf("non-empty multi_select must remain visible when Hide when empty is set; texts=%v", tt.Texts())
+	}
+
+	// Open Multi-select popover in Details and remove both tags via clickable × -> immediately hides into "1 hidden property"!
+	if err := tt.Click("peek-select-Tags"); err != nil {
+		t.Fatalf("click peek-select-Tags failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Remove option: Frontend"); err != nil {
+		t.Fatalf("remove Frontend pill via × failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Remove option: Backend"); err != nil {
+		t.Fatalf("remove Backend pill via × failed: %v", err)
+	}
+	tt.Frame()
+	fx.app.closeCollectionPopovers()
+	tt.Frame()
+	if !tt.HasText("1 hidden property") || tt.HasText("Property: Tags") {
+		t.Fatalf("expected empty multi_select hidden under '1 hidden property'; texts=%v", tt.Texts())
+	}
+
+	// Expand hidden property, select 1 tag ("Frontend"), collapse hidden -> "Tags" automatically reveals itself in primary list!
+	if err := tt.Click("1 hidden property"); err != nil {
+		t.Fatalf("expand '1 hidden property' failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("peek-select-Tags"); err != nil {
+		t.Fatalf("open empty Tags multi-select popover failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Toggle option: Frontend"); err != nil {
+		t.Fatalf("re-select Frontend failed: %v", err)
+	}
+	tt.Frame()
+	fx.app.closeCollectionPopovers()
+	fx.app.colState().showHiddenRecordProps = false
+	tt.Frame()
+	if !tt.HasText("Property: Tags") || !tt.HasText("Frontend") || tt.HasText("1 hidden property") {
+		t.Fatalf("expected multi_select with 1 tag revealed in primary Record Details; texts=%v", tt.Texts())
+	}
+
+	// Close Side-Peek and test Email copy action + Batch Edit (skips Created time / Last edited time, edits Status & Multi-select)!
+	fx.app.colState().peekNoteID = ""
+	fx.app.colState().peekLoadedID = ""
+	fx.app.saveCollectionCellValue(rec1.ID, emailProp, "team@mote.dev", false)
+	fx.app.saveCollectionCellValue(rec1.ID, phoneProp, "+1 (555) 123-4567", false)
+	tt.Frame()
+
+	if err := tt.Click("Copy Email"); err != nil {
+		t.Fatalf("click hover action Copy Email failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Copied") {
+		t.Fatalf("expected 'Copied' toast after clicking Copy Email; texts=%v", tt.Texts())
+	}
+
+	// Batch Edit both records: must list Status, Tags, Email, Phone, and skip read-only Created time & Last edited time!
+	cs := fx.app.colState()
+	cs.selectedRows[rec1.ID] = true
+	cs.selectedRows[rec2.ID] = true
+	tt.Frame()
+	if err := tt.Click("Edit property"); err != nil {
+		t.Fatalf("click batch Edit property failed: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Batch edit: Created time"); ok {
+		t.Fatalf("read-only Created time must not appear in Batch Edit")
+	}
+	if _, ok := tt.Find("Batch edit: Last edited time"); ok {
+		t.Fatalf("read-only Last edited time must not appear in Batch Edit")
+	}
+	if err := tt.Click("Batch edit: Status"); err != nil {
+		t.Fatalf("click Batch edit: Status failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Set to: Done"); err != nil {
+		t.Fatalf("click Set to: Done in Batch Edit failed: %v", err)
+	}
+	tt.Frame()
+
+	// 5. Switch to Board view -> automatically groups columns by Status ("Not started", "In progress", "Done") and renders Multi-select pills on cards!
+	clear(cs.selectedRows)
+	tt.Frame()
+	if err := tt.Click("Add view"); err != nil {
+		t.Fatalf("click Add view failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Board view"); err != nil {
+		t.Fatalf("click Board view failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Not started") || !tt.HasText("In progress") || !tt.HasText("Done") || !tt.HasText("Frontend") {
+		t.Fatalf("expected Board view grouped by Status [Not started, In progress, Done] with Multi-select 'Frontend' chip on card; texts=%v", tt.Texts())
 	}
 }

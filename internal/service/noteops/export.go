@@ -395,7 +395,7 @@ func buildExportYAMLFrontmatter(
 		if parsed == nil {
 			continue
 		}
-		if def.Type == "select" {
+		if def.Type == "select" || def.Type == "status" {
 			if s, ok := parsed.(string); ok {
 				if opt, exists := cfg.Options[s]; exists && opt.Label != "" {
 					parsed = opt.Label
