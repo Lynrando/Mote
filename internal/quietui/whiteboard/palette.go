@@ -51,9 +51,10 @@ type BoardPalette struct {
 	Danger       ui.Color
 	DangerSoft   ui.Color
 
-	Strokes     []ColorSwatch
-	Fills       []ColorSwatch
-	StickyTones map[string]ToneColors
+	Strokes        []ColorSwatch
+	StrokeSwatches []ColorSwatch
+	Fills          []ColorSwatch
+	StickyTones    map[string]ToneColors
 }
 
 // PaletteFor resolves the Quiet.md whiteboard palette for light (dark=false) or dark (dark=true).
@@ -107,6 +108,14 @@ func PaletteFor(dark bool) BoardPalette {
 				{Name: "#e11d48", Label: "Rose", Hex: "#fb7185", Color: ui.Hex("#fb7185")},
 				{Name: "#7c3aed", Label: "Violet", Hex: "#a78bfa", Color: ui.Hex("#a78bfa")},
 			}
+			pal.StrokeSwatches = []ColorSwatch{
+				pal.Strokes[0],
+				pal.Strokes[2],
+				pal.Strokes[3],
+				pal.Strokes[4],
+				pal.Strokes[5],
+				pal.Strokes[6],
+			}
 			pal.Fills = []ColorSwatch{
 				{Name: "transparent", Label: "Transparent", Hex: "transparent", Color: ui.Transparent},
 				{Name: "paper", Label: "Paper", Hex: ColorToHex(card), Color: card},
@@ -133,6 +142,14 @@ func PaletteFor(dark bool) BoardPalette {
 				{Name: "#d97706", Label: "Amber", Hex: "#d97706", Color: ui.Hex("#d97706")},
 				{Name: "#e11d48", Label: "Rose", Hex: "#e11d48", Color: ui.Hex("#e11d48")},
 				{Name: "#7c3aed", Label: "Violet", Hex: "#7c3aed", Color: ui.Hex("#7c3aed")},
+			}
+			pal.StrokeSwatches = []ColorSwatch{
+				pal.Strokes[0],
+				pal.Strokes[2],
+				pal.Strokes[3],
+				pal.Strokes[4],
+				pal.Strokes[5],
+				pal.Strokes[6],
 			}
 			pal.Fills = []ColorSwatch{
 				{Name: "transparent", Label: "Transparent", Hex: "transparent", Color: ui.Transparent},

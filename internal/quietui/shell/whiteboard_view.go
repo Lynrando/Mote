@@ -264,6 +264,7 @@ func (a *App) closeWhiteboardModal() {
 	if !a.wbModalOpen {
 		return
 	}
+	a.saveWhiteboardTitle(a.wbModalID, a.wbModalTitle)
 	if a.wbModalHandle != nil {
 		_ = a.wbModalHandle.FlushSave()
 	}
@@ -278,74 +279,102 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 	if !a.wbModalOpen || a.wbModalHandle == nil {
 		return
 	}
+	isGlass := theme.Surface() == theme.SurfaceGlass
+	panelRadius := design.G.DialogR
+	pillRadius := float32(8)
+	pillBg := design.ColorPopover()
+	if isGlass {
+		panelRadius = 18
+		pillRadius = design.RadiusPill
+		pillBg = design.ColorSurfaceGlassPill()
+	}
+
 	ui.Overlay(c, func() {
 		design.Scrim(c, "wb-modal-scrim", func() { a.closeWhiteboardModal() }, func(c *ui.Context) {
-			panel := ui.Column(c).Key("wb-modal-panel").
+			panel := ui.Box(c).Key("wb-modal-panel").
 				Fill().
 				MaxWidth(1320).
 				MaxHeight(840).
 				Margin(24).
-				Radius(design.G.DialogR).
+				Radius(panelRadius).
 				Background(design.ColorBackground()).
 				Clip().
 				OnClick(func() {})
 			design.ApplyShadows(panel, design.ShadowDialog())
 
 			panel.Children(func() {
-				// Modal topbar
-				ui.Row(c).Key("wb-modal-hdr").
-					FillWidth().
-					Height(HeaderH).
-					Padding(0, 16).
-					Gap(8).
-					AlignItems(ui.Center).
-					Background(design.ColorPopover()).
-					BorderWidth(0, 0, 1, 0).
-					BorderColor(design.ColorBorder()).
-					Shrink(0).
-					Children(func() {
-						design.InRaised(func() {
-							design.Icon(c, "board", 16, design.ColorForeground())
-							ui.Text(c, a.wbModalTitle).
-								SingleLine().
-								Font(theme.UIFamily()).
-								FontSize(design.TextSM).
-								FontWeight(600).
-								TextColor(design.ColorForeground())
-							ui.Spacer(c)
-
-							design.OutlineButton("wb-modal-attach").
-								Size(design.ButtonSm).
-								Icon("file-plus").
-								Label("Attach Note").
-								OnClick(func() { a.wbModalHandle.OpenNotePicker() }).
-								Render(c)
-							design.GhostButton("wb-modal-undo").
-								Icon("undo-2").
-								Tooltip("Undo").
-								Disabled(!a.wbModalHandle.CanUndo()).
-								OnClick(func() { a.wbModalHandle.Undo() }).
-								Render(c)
-							design.GhostButton("wb-modal-redo").
-								Icon("redo-2").
-								Tooltip("Redo").
-								Disabled(!a.wbModalHandle.CanRedo()).
-								OnClick(func() { a.wbModalHandle.Redo() }).
-								Render(c)
-							design.PrimaryButton("wb-modal-done").
-								Size(design.ButtonSm).
-								Label("Done").
-								OnClick(func() { a.closeWhiteboardModal() }).
-								Render(c)
-						})
-					})
-
-				ui.Box(c).FillWidth().Grow(1).Shrink(1).MinHeight(0).Children(func() {
+				// 100% edge-to-edge frameless canvas surface
+				ui.Box(c).Fill().Children(func() {
 					a.wbModalHandle.Render(c, contracts.WhiteboardProps{
 						WhiteboardID: a.wbModalID,
 						ReadOnly:     false,
 						Embedded:     false,
+						OnTitleChange: func(nextTitle string) {
+							a.wbModalTitle = whiteboardDisplayTitle(nextTitle)
+						},
 					})
+				})
+
+				// Top-left floating frosted title pill
+				titlePill := ui.Row(c).Key("wb-modal-title-pill").
+					Absolute().
+					Left(16).
+					Top(14).
+					Height(32).
+					Padding(0, 12).
+					Gap(7).
+					AlignItems(ui.Center).
+					Radius(pillRadius).
+					Background(pillBg).
+					Border(0.5, design.ColorSurfaceRim()).
+					ZIndex(35).
+					OnClick(func() {}).
+					HandleInput(func(ev ui.InputEvent) bool {
+						return ev.Kind == ui.InputScroll || ev.Kind == ui.InputZoom
+					})
+				design.ApplyShadows(titlePill, design.ShadowGlassPill())
+				titlePill.Children(func() {
+					design.Icon(c, "board", 14, design.ColorBrandAccent())
+					runeCount := len([]rune(strings.TrimSpace(a.wbModalTitle)))
+					inpW := max(float32(96), min(float32(260), float32(runeCount)*7.6+14))
+					inp := ui.TextInputBase(c.Key("wb-modal-title-input"), &a.wbModalTitle).
+						Width(inpW).
+						Font(theme.UIFamily()).
+						FontSize(12.5).
+						FontWeight(500).
+						TextColor(design.ColorForeground()).
+						Placeholder("Untitled").
+						PlaceholderColor(design.ColorPlaceholder()).
+						CaretColor(theme.Caret()).
+						SelectionColor(theme.Selection()).
+						FocusRing(false).
+						OnSubmit(func() {
+							a.saveWhiteboardTitle(a.wbModalID, a.wbModalTitle)
+						})
+					if inp.FocusLeft() {
+						a.saveWhiteboardTitle(a.wbModalID, a.wbModalTitle)
+					}
+				})
+
+				// Top-right compact [Done] pill button
+				doneWrap := ui.Box(c).Key("wb-modal-done-wrap").
+					Absolute().
+					Right(16).
+					Top(14).
+					ZIndex(35).
+					OnClick(func() {}).
+					HandleInput(func(ev ui.InputEvent) bool {
+						return ev.Kind == ui.InputScroll || ev.Kind == ui.InputZoom
+					})
+				doneWrap.Children(func() {
+					design.PrimaryButton("wb-modal-done").
+						Size(design.ButtonSm).
+						Height(32).
+						Radius(pillRadius).
+						PaddingX(14).
+						Label("Done").
+						OnClick(func() { a.closeWhiteboardModal() }).
+						Render(c)
 				})
 			})
 		})

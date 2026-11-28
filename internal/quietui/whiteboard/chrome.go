@@ -2,11 +2,11 @@ package whiteboard
 
 import (
 	"fmt"
-	"math"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/Lynrando/Mote/internal/assets"
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/theme"
 )
@@ -16,26 +16,65 @@ type dockToolSpec struct {
 	label    string
 	shortcut string
 	icon     string
-	sepAfter bool
 }
 
-// dockTools defines the top-centered Quiet.md board toolbar in canonical order.
-// Every icon name resolves to a verified embedded ISC Lucide SVG in internal/assets.
-var dockTools = []dockToolSpec{
-	{tool: ToolHand, label: "Pan", shortcut: "H", icon: "hand"},
-	{tool: ToolSelect, label: "Select", shortcut: "V", icon: "mouse-pointer-2", sepAfter: true},
+// shapePopoverTools defines the 5 consolidated shape tools inside the floating Shapes pill popover.
+var shapePopoverTools = []dockToolSpec{
 	{tool: ToolRect, label: "Rectangle", shortcut: "R", icon: "square"},
-	{tool: ToolDiamond, label: "Diamond", shortcut: "D", icon: "diamond"},
 	{tool: ToolEllipse, label: "Ellipse", shortcut: "O", icon: "circle"},
-	{tool: ToolArrow, label: "Connector", shortcut: "A", icon: "arrow-right"},
+	{tool: ToolDiamond, label: "Diamond", shortcut: "D", icon: "diamond"},
 	{tool: ToolLine, label: "Line", shortcut: "L", icon: "minus"},
+	{tool: ToolFrame, label: "Frame", shortcut: "F", icon: "frame"},
+}
+
+// dockTools defines the primary tools in the single bottom-centered floating dock
+// (excluding the consolidated Shapes button, which is placed between Pan and Connector).
+var dockTools = []dockToolSpec{
+	{tool: ToolSelect, label: "Select", shortcut: "V", icon: "mouse-pointer-2"},
+	{tool: ToolHand, label: "Pan", shortcut: "H", icon: "hand"},
+	{tool: ToolArrow, label: "Connector", shortcut: "A", icon: "arrow-up-right"},
 	{tool: ToolPen, label: "Draw", shortcut: "P", icon: "pencil"},
 	{tool: ToolText, label: "Text", shortcut: "T", icon: "type"},
 	{tool: ToolSticky, label: "Sticky note", shortcut: "S", icon: "sticky-note"},
-	{tool: ToolFrame, label: "Frame", shortcut: "F", icon: "frame", sepAfter: true},
-	{tool: ToolImage, label: "Image", shortcut: "I", icon: "image"},
 	{tool: ToolNoteCard, label: "Attach note", shortcut: "N", icon: "file-text"},
+	{tool: ToolImage, label: "Image", shortcut: "I", icon: "image"},
 	{tool: ToolEraser, label: "Eraser", shortcut: "E", icon: "eraser"},
+}
+
+func isConsolidatedShapeTool(t Tool) bool {
+	switch t {
+	case ToolRect, ToolEllipse, ToolDiamond, ToolLine, ToolFrame:
+		return true
+	default:
+		return false
+	}
+}
+
+func activeShapeIcon(t Tool) string {
+	switch t {
+	case ToolRect:
+		return "square"
+	case ToolEllipse:
+		return "circle"
+	case ToolDiamond:
+		return "diamond"
+	case ToolLine:
+		return "minus"
+	case ToolFrame:
+		return "frame"
+	default:
+		if assets.Has("shapes") {
+			return "shapes"
+		}
+		return "board"
+	}
+}
+
+func resolveIconFallback(primary, fallback string) string {
+	if assets.Has(primary) {
+		return primary
+	}
+	return fallback
 }
 
 // contextMenuState tracks right-click menu coordinates and optional target element.
@@ -48,6 +87,7 @@ type contextMenuState struct {
 
 func (cv *Canvas) openContextMenu(screenPt Point, elementID string) {
 	cv.commitInlineEdit()
+	cv.shapesMenuOpen = false
 	cv.noteCardMenuID = ""
 	cv.ctxMenu = contextMenuState{
 		open:      true,
@@ -69,17 +109,145 @@ func blockCanvasScroll(el ui.Element) ui.Element {
 	})
 }
 
-// renderToolbar renders the top-centered Quiet.md floating design.Toolbar.
-// Outer centering wrapper uses PassThrough so margins stay interactive on canvas,
-// while the toolbar itself is an opaque sibling blocking clicks from leaking to canvas.
-func (cv *Canvas) renderToolbar(c *ui.Context, readOnly bool) {
+func renderHairlineDivider(c *ui.Context, height, marginX float32) {
+	ui.Box(c).
+		Width(0.5).
+		Height(height).
+		Margin(0, marginX).
+		Background(design.ColorSurfaceRim()).
+		Shrink(0)
+}
+
+func renderDockIconButton(
+	c *ui.Context,
+	key, icon, label, tooltip string,
+	btnRadius float32,
+	active, disabled bool,
+	onClick func(),
+) {
+	btn := ui.ButtonBase(c.Key(key)).
+		Size(32, 32).
+		Radius(btnRadius).
+		AlignItems(ui.Center).
+		Justify(ui.Center).
+		Label(label).
+		Tooltip(tooltip).
+		Disabled(disabled)
+	if !disabled {
+		btn.Cursor(ui.CursorPointer)
+		if onClick != nil {
+			btn.OnClick(onClick)
+		}
+	}
+
+	iconCol := design.ColorMutedForeground()
+	if disabled {
+		iconCol = design.ColorDisabled()
+	} else if active {
+		btn.Background(design.ColorBrandAccent())
+		iconCol = design.ColorBrandAccentForeground()
+	} else if btn.Pressed() {
+		btn.Background(design.ColorWashActive())
+		iconCol = design.ColorForeground()
+	} else if btn.Hovered() {
+		btn.Background(design.ColorWashHover())
+		iconCol = design.ColorForeground()
+	}
+
+	btn.Children(func() {
+		design.Icon(c, icon, 15, iconCol)
+	})
+}
+
+// renderBottomDock renders the single bottom-centered floating tool dock (and its floating
+// Shapes popover 10pt above the dock when toggled).
+func (cv *Canvas) renderBottomDock(c *ui.Context, readOnly bool) {
 	if readOnly {
 		return
 	}
 
-	wrapper := ui.Row(c).Key("wb-toolbar-wrap").
+	isGlass := theme.Surface() == theme.SurfaceGlass
+	dockRadius := float32(14)
+	btnRadius := float32(10)
+	if isGlass {
+		dockRadius = design.RadiusPill
+		btnRadius = design.RadiusPill
+	}
+
+	// Consolidated Shapes popover floating 10pt ABOVE the 44pt dock (16 + 44 + 10 = 70).
+	if cv.shapesMenuOpen {
+		popWrap := ui.Row(c).Key("wb-shapes-popover-wrap").
+			Absolute().
+			Bottom(70).
+			Left(0).
+			Right(0).
+			Justify(ui.Center).
+			PassThrough().
+			ZIndex(35)
+
+		popWrap.Children(func() {
+			pop := ui.Row(c).Key("wb-shapes-popover").
+				Height(38).
+				Padding(0, 6).
+				Gap(2).
+				AlignItems(ui.Center).
+				Radius(dockRadius).
+				Background(design.ColorPopover()).
+				Border(0.5, design.ColorSurfaceRim())
+			design.ApplyShadows(pop, design.ShadowPopover())
+			blockCanvasScroll(pop)
+
+			pop.Children(func() {
+				for _, spec := range shapePopoverTools {
+					sp := spec
+					active := cv.tool == sp.tool
+					tip := fmt.Sprintf("%s (%s)", sp.label, sp.shortcut)
+					item := ui.ButtonBase(c.Key("wb-shape-" + string(sp.tool))).
+						Height(28).
+						Padding(0, 10).
+						Gap(6).
+						Radius(btnRadius).
+						AlignItems(ui.Center).
+						Cursor(ui.CursorPointer).
+						Label(sp.label).
+						Tooltip(tip).
+						OnClick(func() {
+							cv.closeContextMenu()
+							cv.noteCardMenuID = ""
+							cv.commitInlineEdit()
+							cv.tool = sp.tool
+							cv.shapesMenuOpen = false
+						})
+
+					fg := design.ColorForeground()
+					iconCol := design.ColorMutedForeground()
+					if active {
+						item.Background(design.ColorBrandAccent())
+						fg = design.ColorBrandAccentForeground()
+						iconCol = design.ColorBrandAccentForeground()
+					} else if item.Pressed() {
+						item.Background(design.ColorWashActive())
+					} else if item.Hovered() {
+						item.Background(design.ColorWashHover())
+					}
+
+					item.Children(func() {
+						design.Icon(c, sp.icon, 14, iconCol)
+						ui.Text(c, sp.label).
+							SingleLine().
+							Font(theme.UIFamily()).
+							FontSize(12).
+							FontWeight(500).
+							TextColor(fg)
+					})
+				}
+			})
+		})
+	}
+
+	wrapper := ui.Row(c).Key("wb-dock-wrap").
 		Absolute().
-		Top(12).
+		Bottom(16).
 		Left(0).
 		Right(0).
 		Justify(ui.Center).
@@ -87,584 +255,725 @@ func (cv *Canvas) renderToolbar(c *ui.Context, readOnly bool) {
 		ZIndex(30)
 
 	wrapper.Children(func() {
-		tb := design.NewToolbar("wb-toolbar").Render(c, func(c *ui.Context) {
-			for _, spec := range dockTools {
-				sp := spec
-				active := cv.tool == sp.tool && sp.tool != ToolNoteCard && sp.tool != ToolImage
-				if sp.tool == ToolNoteCard && cv.picker.open {
-					active = true
-				}
-				btnLabel := fmt.Sprintf("%s (%s)", sp.label, sp.shortcut)
+		dock := ui.Row(c).Key("wb-dock").
+			Height(44).
+			Padding(0, 8).
+			Gap(3).
+			AlignItems(ui.Center).
+			Radius(dockRadius).
+			Background(design.ColorPopover()).
+			Border(0.5, design.ColorSurfaceRim())
+		design.ApplyShadows(dock, design.ShadowPopover())
+		blockCanvasScroll(dock)
 
-				design.NewToggle("wb-tool-" + string(sp.tool)).
-					Icon(sp.icon).
-					Pressed(active).
-					Tooltip(btnLabel).
-					OnClick(func() {
-						cv.closeContextMenu()
-						cv.noteCardMenuID = ""
-						cv.commitInlineEdit()
-						switch sp.tool {
-						case ToolNoteCard:
-							cv.OpenNotePicker()
-						case ToolImage:
-							cv.triggerImageInsert()
-						default:
-							cv.tool = sp.tool
-						}
-					}).
-					Render(c).
-					Label(btnLabel)
-
-				if sp.sepAfter {
-					design.ButtonGroupSeparator(c)
+		dock.Children(func() {
+			activateTool := func(sp dockToolSpec) {
+				cv.closeContextMenu()
+				cv.shapesMenuOpen = false
+				cv.noteCardMenuID = ""
+				cv.commitInlineEdit()
+				switch sp.tool {
+				case ToolNoteCard:
+					cv.OpenNotePicker()
+				case ToolImage:
+					cv.triggerImageInsert()
+				default:
+					cv.tool = sp.tool
 				}
 			}
+
+			// 1. Select & Pan
+			for _, sp := range dockTools[:2] {
+				spec := sp
+				renderDockIconButton(
+					c,
+					"wb-tool-"+string(spec.tool),
+					spec.icon,
+					spec.label,
+					fmt.Sprintf("%s (%s)", spec.label, spec.shortcut),
+					btnRadius,
+					cv.tool == spec.tool,
+					false,
+					func() { activateTool(spec) },
+				)
+			}
+
+			// 2. Consolidated Shapes button
+			shapesActive := isConsolidatedShapeTool(cv.tool) || cv.shapesMenuOpen
+			renderDockIconButton(
+				c,
+				"wb-tool-shapes",
+				activeShapeIcon(cv.tool),
+				"Shapes",
+				"Shapes (R / O / D / L / F)",
+				btnRadius,
+				shapesActive,
+				false,
+				func() {
+					cv.closeContextMenu()
+					cv.noteCardMenuID = ""
+					cv.commitInlineEdit()
+					cv.shapesMenuOpen = !cv.shapesMenuOpen
+				},
+			)
+
+			// 3. Connector, Draw, Text, Sticky note, Attach note, Image, Eraser
+			for _, sp := range dockTools[2:] {
+				spec := sp
+				iconName := spec.icon
+				if spec.tool == ToolArrow {
+					iconName = resolveIconFallback("arrow-up-right", "arrow-right")
+				}
+				active := cv.tool == spec.tool && spec.tool != ToolNoteCard && spec.tool != ToolImage
+				if spec.tool == ToolNoteCard && cv.picker.open {
+					active = true
+				}
+				renderDockIconButton(
+					c,
+					"wb-tool-"+string(spec.tool),
+					iconName,
+					spec.label,
+					fmt.Sprintf("%s (%s)", spec.label, spec.shortcut),
+					btnRadius,
+					active,
+					false,
+					func() { activateTool(spec) },
+				)
+			}
+
+			// 4. Hairline separator + Single Undo / Redo
+			renderHairlineDivider(c, 20, 4)
+
+			renderDockIconButton(
+				c,
+				"wb-dock-undo",
+				resolveIconFallback("undo-2", "undo"),
+				"Undo",
+				"Undo (⌘Z)",
+				btnRadius,
+				false,
+				!cv.CanUndo(),
+				cv.Undo,
+			)
+			renderDockIconButton(
+				c,
+				"wb-dock-redo",
+				resolveIconFallback("redo-2", "redo"),
+				"Redo",
+				"Redo (⇧⌘Z)",
+				btnRadius,
+				false,
+				!cv.CanRedo(),
+				cv.Redo,
+			)
 		})
-		blockCanvasScroll(tb)
 	})
 }
 
-func propSection(c *ui.Context, title string, contentFn func(c *ui.Context)) {
-	ui.Column(c).FillWidth().Gap(6).Children(func() {
-		design.Label(c, title).
-			FontSize(design.TextXS).
-			FixedLineHeight(design.TextXSLine).
-			TextColor(design.ColorMutedForeground())
-		if contentFn != nil {
-			contentFn(c)
+// renderZoomPill renders ONLY the quiet bottom-left zoom pill (−, 100%, +).
+func (cv *Canvas) renderZoomPill(c *ui.Context) {
+	isGlass := theme.Surface() == theme.SurfaceGlass
+	pillRadius := float32(8)
+	pillBg := design.ColorPopover()
+	btnRadius := float32(6)
+	if isGlass {
+		pillRadius = design.RadiusPill
+		pillBg = design.ColorSurfaceGlassPill()
+		btnRadius = design.RadiusPill
+	}
+
+	pill := ui.Row(c).Key("wb-zoom-pill").
+		Absolute().
+		Bottom(16).
+		Left(18).
+		Height(32).
+		Padding(0, 4).
+		Gap(2).
+		AlignItems(ui.Center).
+		Radius(pillRadius).
+		Background(pillBg).
+		Border(0.5, design.ColorSurfaceRim()).
+		ZIndex(25)
+	design.ApplyShadows(pill, design.ShadowGlassPill())
+	blockCanvasScroll(pill)
+
+	pill.Children(func() {
+		renderZoomIconBtn := func(key, icon, label, tip string, onClick func()) {
+			b := ui.ButtonBase(c.Key(key)).
+				Size(24, 24).
+				Radius(btnRadius).
+				AlignItems(ui.Center).
+				Justify(ui.Center).
+				Cursor(ui.CursorPointer).
+				Label(label).
+				Tooltip(tip).
+				OnClick(onClick)
+			col := design.ColorMutedForeground()
+			if b.Pressed() {
+				b.Background(design.ColorWashActive())
+				col = design.ColorForeground()
+			} else if b.Hovered() {
+				b.Background(design.ColorWashHover())
+				col = design.ColorForeground()
+			}
+			b.Children(func() {
+				design.Icon(c, icon, 13, col)
+			})
+		}
+
+		renderZoomIconBtn("wb-zoom-out", "minus", "Zoom out", "Zoom out (⌘-)", cv.ZoomOut)
+
+		resetBtn := ui.ButtonBase(c.Key("wb-zoom-reset")).
+			Height(24).
+			MinWidth(44).
+			Padding(0, 6).
+			Radius(btnRadius).
+			AlignItems(ui.Center).
+			Justify(ui.Center).
+			Cursor(ui.CursorPointer).
+			Label("Reset zoom").
+			Tooltip("Reset zoom (⌘0)").
+			OnClick(cv.ResetZoom)
+		if resetBtn.Pressed() {
+			resetBtn.Background(design.ColorWashActive())
+		} else if resetBtn.Hovered() {
+			resetBtn.Background(design.ColorWashHover())
+		}
+		resetBtn.Children(func() {
+			ui.Text(c, fmt.Sprintf("%d%%", cv.ZoomPercent())).
+				SingleLine().
+				Font(theme.UIFamily()).
+				FontSize(11.5).
+				FontWeight(500).
+				FontFeatures("tnum").
+				TextColor(design.ColorForeground())
+		})
+
+		renderZoomIconBtn("wb-zoom-in", "plus", "Zoom in", "Zoom in (⌘+)", cv.ZoomIn)
+	})
+}
+
+func renderMiniBarColorDot(
+	c *ui.Context,
+	key, label string,
+	fillCol, borderCol ui.Color,
+	size float32,
+	selected, disabled bool,
+	onClick func(),
+) {
+	outer := size + 6
+	btn := ui.ButtonBase(c.Key(key)).
+		Size(outer, outer).
+		Radius(design.RadiusPill).
+		AlignItems(ui.Center).
+		Justify(ui.Center).
+		Label(label).
+		Tooltip(label).
+		Disabled(disabled)
+	if !disabled {
+		btn.Cursor(ui.CursorPointer)
+		if onClick != nil {
+			btn.OnClick(onClick)
+		}
+	}
+	if selected {
+		btn.Border(1.75, design.ColorBrandAccent())
+	} else if !disabled && btn.Hovered() {
+		btn.Background(design.ColorWashHover())
+	}
+	btn.Children(func() {
+		dot := ui.Box(c).
+			Size(size, size).
+			Radius(design.RadiusPill).
+			Background(fillCol)
+		if borderCol.A > 0 {
+			dot.Border(0.75, borderCol)
 		}
 	})
 }
 
-// renderPropertiesPanel renders the left-side floating Quiet.md properties design.Popover
-// (padded, width 208, ShadowPopover) whenever a creation tool or canvas element is active.
-func (cv *Canvas) renderPropertiesPanel(c *ui.Context, pal BoardPalette, readOnly bool) {
-	if readOnly {
+func renderMiniBarActionIcon(
+	c *ui.Context,
+	key, icon, label, tip string,
+	btnRadius float32,
+	danger, active, disabled bool,
+	onClick func(),
+) {
+	btn := ui.ButtonBase(c.Key(key)).
+		Size(26, 26).
+		Radius(btnRadius).
+		AlignItems(ui.Center).
+		Justify(ui.Center).
+		Label(label).
+		Tooltip(tip).
+		Disabled(disabled)
+	if !disabled {
+		btn.Cursor(ui.CursorPointer)
+		if onClick != nil {
+			btn.OnClick(onClick)
+		}
+	}
+
+	col := design.ColorMutedForeground()
+	if disabled {
+		col = design.ColorDisabled()
+	} else if danger {
+		col = design.ColorDestructive()
+		if btn.Pressed() || btn.Hovered() {
+			btn.Background(design.ColorDestructiveSoft())
+		}
+	} else if active {
+		btn.Background(design.ColorBrandAccentSoft())
+		col = design.ColorBrandAccent()
+	} else if btn.Pressed() {
+		btn.Background(design.ColorWashActive())
+		col = design.ColorForeground()
+	} else if btn.Hovered() {
+		btn.Background(design.ColorWashHover())
+		col = design.ColorForeground()
+	}
+
+	btn.Children(func() {
+		design.Icon(c, icon, 13.5, col)
+	})
+}
+
+func renderMiniBarPillBtn(
+	c *ui.Context,
+	key, text, label, tip string,
+	btnRadius float32,
+	active, accentText, disabled bool,
+	onClick func(),
+) {
+	btn := ui.ButtonBase(c.Key(key)).
+		Height(24).
+		Padding(0, 8).
+		Radius(btnRadius).
+		AlignItems(ui.Center).
+		Justify(ui.Center).
+		Label(label).
+		Tooltip(tip).
+		Disabled(disabled)
+	if !disabled {
+		btn.Cursor(ui.CursorPointer)
+		if onClick != nil {
+			btn.OnClick(onClick)
+		}
+	}
+
+	fg := design.ColorMutedForeground()
+	weight := 500
+	if disabled {
+		fg = design.ColorDisabled()
+	} else if accentText {
+		fg = design.ColorBrandAccent()
+		if btn.Pressed() {
+			btn.Background(design.ColorWashActive())
+		} else if btn.Hovered() {
+			btn.Background(design.ColorWashHover())
+		}
+	} else if active {
+		btn.Background(design.ColorWashActive())
+		fg = design.ColorForeground()
+		weight = 600
+	} else if btn.Pressed() {
+		btn.Background(design.ColorWashActive())
+		fg = design.ColorForeground()
+	} else if btn.Hovered() {
+		btn.Background(design.ColorWashHover())
+		fg = design.ColorForeground()
+	}
+
+	btn.Children(func() {
+		ui.Text(c, text).
+			SingleLine().
+			Font(theme.UIFamily()).
+			FontSize(11.5).
+			FontWeight(weight).
+			TextColor(fg)
+	})
+}
+
+func matchingTintForStroke(strokeToken string) string {
+	switch strings.ToLower(strings.TrimSpace(strokeToken)) {
+	case "#336df4":
+		return "tint-blue"
+	case "#10b981":
+		return "tint-green"
+	case "#d97706":
+		return "tint-amber"
+	case "#e11d48":
+		return "tint-rose"
+	case "#7c3aed":
+		return "tint-violet"
+	case "#64748b":
+		return "tint-gray"
+	default:
+		return "paper"
+	}
+}
+
+// renderSelectionMiniBar renders a contextual floating mini-bar directly above the selected
+// element(s) whenever !readOnly && len(cv.selected) > 0 && cv.drag == nil && cv.inlineEdit == nil.
+func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOnly bool) {
+	if readOnly || len(cv.selected) == 0 || cv.drag != nil || cv.cardDrag != nil || cv.inlineEdit != nil {
 		return
 	}
 	selectedElems := cv.selectedElements()
-	showForTool := isStyleCreationTool(cv.tool)
-	if len(selectedElems) == 0 && !showForTool {
+	if len(selectedElems) == 0 {
+		return
+	}
+	selWorld, ok := SelectionBounds(cv.scene.Elements, cv.selected)
+	if !ok {
 		return
 	}
 
-	hasSticky := cv.tool == ToolSticky
-	hasConnector := cv.tool == ToolArrow || cv.tool == ToolLine
-	hasRect := cv.tool == ToolRect
-	hasNoteCard := false
-	onlyPenOrText := len(selectedElems) > 0
-	allLocked := len(selectedElems) > 0
-	var singleNoteCard *Element
+	allSticky := true
+	allImage := true
+	allLocked := true
+	hasFillable := false
+	hasStrokeWidth := false
 
-	for i := range selectedElems {
-		el := selectedElems[i]
+	for _, el := range selectedElems {
 		if !el.Locked {
 			allLocked = false
 		}
-		if el.Type != ElementPen && el.Type != ElementText {
-			onlyPenOrText = false
+		if el.Type != ElementSticky {
+			allSticky = false
+		}
+		if el.Type != ElementImage {
+			allImage = false
 		}
 		switch el.Type {
-		case ElementSticky:
-			hasSticky = true
-		case ElementArrow, ElementLine:
-			hasConnector = true
-		case ElementRect:
-			hasRect = true
-		case ElementNoteCard:
-			hasNoteCard = true
-			if len(selectedElems) == 1 {
-				cp := el
-				singleNoteCard = &cp
-			}
+		case ElementRect, ElementEllipse, ElementDiamond:
+			hasFillable = true
+			hasStrokeWidth = true
+		case ElementArrow, ElementLine, ElementPen:
+			hasStrokeWidth = true
 		}
 	}
 
-	curStrokeToken := cv.defaultStroke
-	curFillToken := cv.defaultFill
-	curStickyTone := cv.defaultTone
-	curStrokeWidth := cv.defaultStrokeWidth
-	curStrokeStyle := cv.defaultStrokeStyle
-	curRouting := cv.defaultRouting
-	curOpacity := cv.defaultOpacity
-	curCornerRadius := cv.defaultCornerRadius
-	curStartHead := ArrowheadNone
-	curEndHead := ArrowheadArrow
-	if cv.tool == ToolLine {
-		curEndHead = ArrowheadNone
-	}
+	singleNoteCard := len(selectedElems) == 1 && selectedElems[0].Type == ElementNoteCard
 
-	if len(selectedElems) > 0 {
-		first := selectedElems[0]
-		curStrokeToken = first.StrokeColor
-		curFillToken = first.FillColor
-		if first.Type == ElementSticky {
-			curStickyTone = normalizeStickyTone(first.Tone)
-		}
-		curStrokeWidth = first.StrokeWidth
-		curStrokeStyle = first.StrokeStyle
-		if first.Type == ElementArrow || first.Type == ElementLine {
-			curRouting = first.Routing
-			curStartHead = first.StartArrowhead
-			curEndHead = first.EndArrowhead
-		}
-		if first.Type == ElementRect {
-			if first.CornerRadius != nil {
-				curCornerRadius = *first.CornerRadius
-			} else {
-				curCornerRadius = 12
-			}
-		}
-		curOpacity = first.Opacity
-	}
-
-	showStrokeColor := !hasSticky && !hasNoteCard
-	showFillColor := !hasSticky && !hasNoteCard && !hasConnector && !onlyPenOrText && cv.tool != ToolPen && cv.tool != ToolText
-	showStrokeStyle := !hasSticky && !hasNoteCard && !onlyPenOrText && cv.tool != ToolPen && cv.tool != ToolText
-
-	maxH := float32(520)
-	if cv.canvasH > 0 {
-		maxH = max(180, cv.canvasH-136)
-	}
-
-	panel := design.NewPopover("wb-props-panel").
-		Padded().
-		Width(224).
-		Fit(maxH).
-		Render(c, func(c *ui.Context) {
-			ui.Column(c).FillWidth().Gap(12).Children(func() {
-				// 1. Sticky 5-tone palette
-				if hasSticky {
-					propSection(c, "Sticky color", func(c *ui.Context) {
-						ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
-							for _, name := range StickyToneOrder {
-								toneName := name
-								tc := pal.StickyTone(toneName)
-								selected := curStickyTone == StickyTone(toneName)
-								title := "Sticky: " + tc.Label
-								design.Swatch(c, "wb-swatch-sticky-"+toneName, tc.Bg, 24, selected, func() {
-									cv.applyStickyTone(StickyTone(toneName))
-								}, nil).Label(title).Tooltip(title)
-							}
-						})
-					})
-				}
-
-				// 2. Stroke color grid (single balanced row of 7 swatches)
-				if showStrokeColor {
-					curStrokeCol := ResolveStrokeColor(pal, curStrokeToken)
-					propSection(c, "Stroke", func(c *ui.Context) {
-						ui.Row(c).FillWidth().Wrap().Gap(5).Children(func() {
-							for _, sw := range pal.Strokes {
-								swatch := sw
-								selected := strings.EqualFold(curStrokeToken, swatch.Name) || swatch.Color == curStrokeCol
-								title := "Stroke: " + swatch.Label
-								design.Swatch(c, "wb-swatch-stroke-"+swatch.Name, swatch.Color, 20, selected, func() {
-									cv.applyStrokeColor(swatch.Name)
-								}, nil).Label(title).Tooltip(title)
-							}
-						})
-					})
-				}
-
-				// 3. Fill color grid (2 symmetric rows of 4 swatches)
-				if showFillColor {
-					curFillCol := ResolveFillColor(pal, curFillToken)
-					propSection(c, "Fill", func(c *ui.Context) {
-						renderFillRow := func(items []ColorSwatch) {
-							ui.Row(c).FillWidth().Gap(6).Children(func() {
-								for _, sw := range items {
-									swatch := sw
-									selected := strings.EqualFold(curFillToken, swatch.Name) || swatch.Color == curFillCol
-									title := "Fill: " + swatch.Label
-									var childFn func(c *ui.Context)
-									bg := swatch.Color
-									if swatch.Name == "transparent" {
-										bg = design.ColorBackground()
-										childFn = func(c *ui.Context) {
-											design.Icon(c, "swatch-none", 12, design.ColorMutedForeground())
-										}
-									}
-									design.Swatch(c, "wb-swatch-fill-"+swatch.Name, bg, 22, selected, func() {
-										cv.applyFillColor(swatch.Name)
-									}, childFn).Label(title).Tooltip(title)
-								}
-							})
-						}
-						ui.Column(c).FillWidth().Gap(6).Children(func() {
-							if len(pal.Fills) > 4 {
-								renderFillRow(pal.Fills[:4])
-								renderFillRow(pal.Fills[4:])
-							} else {
-								renderFillRow(pal.Fills)
-							}
-						})
-					})
-				}
-
-				// 4. Stroke width presets (ButtonGroup of outline Toggles)
-				if showStrokeColor {
-					propSection(c, "Stroke width", func(c *ui.Context) {
-						presets := []struct {
-							id    string
-							label string
-							tip   string
-							val   float64
-						}{
-							{"thin", "Thin", "Thin (1px)", 1},
-							{"med", "Medium", "Medium (2px)", 2},
-							{"bold", "Bold", "Bold (4px)", 4},
-							{"xl", "Extra bold", "Extra bold (8px)", 8},
-						}
-						bg := design.NewButtonGroup("wb-prop-stroke-width")
-						for _, pr := range presets {
-							p := pr
-							pressed := math.Abs(curStrokeWidth-p.val) < 0.75 ||
-								(p.val == 8 && curStrokeWidth >= 6) ||
-								(p.val == 4 && curStrokeWidth >= 3 && curStrokeWidth < 6)
-							bg.Toggle(design.NewToggle("wb-sw-" + p.id).
-								Outline().
-								Label(p.label).
-								Pressed(pressed).
-								Tooltip(p.tip).
-								OnClick(func() {
-									cv.applyStrokeWidth(p.val)
-								}))
-						}
-						bg.Render(c)
-					})
-				}
-
-				// 5. Stroke style (solid / dashed)
-				if showStrokeStyle {
-					propSection(c, "Stroke style", func(c *ui.Context) {
-						design.NewButtonGroup("wb-prop-stroke-style").
-							Toggle(design.NewToggle("wb-ss-solid").
-								Outline().
-								Label("Solid").
-								Pressed(curStrokeStyle != StrokeDashed).
-								OnClick(func() { cv.applyStrokeStyle(StrokeSolid) })).
-							Toggle(design.NewToggle("wb-ss-dashed").
-								Outline().
-								Label("Dashed").
-								Pressed(curStrokeStyle == StrokeDashed).
-								OnClick(func() { cv.applyStrokeStyle(StrokeDashed) })).
-							Render(c)
-					})
-				}
-
-				// 6. Edge style for rectangles (sharp / rounded)
-				if hasRect {
-					propSection(c, "Corners", func(c *ui.Context) {
-						design.NewButtonGroup("wb-prop-edge-style").
-							Toggle(design.NewToggle("wb-edge-sharp").
-								Outline().
-								Label("Sharp").
-								Pressed(curCornerRadius < 1).
-								OnClick(func() { cv.applyCornerRadius(0) })).
-							Toggle(design.NewToggle("wb-edge-round").
-								Outline().
-								Label("Rounded").
-								Pressed(curCornerRadius >= 1).
-								OnClick(func() { cv.applyCornerRadius(12) })).
-							Render(c)
-					})
-				}
-
-				// 7. Connector routing & arrowheads
-				if hasConnector {
-					propSection(c, "Routing", func(c *ui.Context) {
-						design.NewButtonGroup("wb-prop-routing").
-							Toggle(design.NewToggle("wb-route-straight").
-								Outline().
-								Label("Straight").
-								Pressed(curRouting != RoutingCurved).
-								OnClick(func() { cv.applyConnectorRouting(RoutingStraight) })).
-							Toggle(design.NewToggle("wb-route-curved").
-								Outline().
-								Label("Curved").
-								Pressed(curRouting == RoutingCurved).
-								OnClick(func() { cv.applyConnectorRouting(RoutingCurved) })).
-							Render(c)
-					})
-
-					propSection(c, "Arrowheads", func(c *ui.Context) {
-						noneOn := curStartHead == ArrowheadNone && curEndHead == ArrowheadNone
-						bothOn := curStartHead == ArrowheadArrow && curEndHead == ArrowheadArrow
-						singleOn := !noneOn && !bothOn
-						design.NewButtonGroup("wb-prop-arrowheads").
-							Toggle(design.NewToggle("wb-head-none").
-								Outline().
-								Label("None").
-								Pressed(noneOn).
-								OnClick(func() { cv.applyConnectorArrowheads(ArrowheadNone, ArrowheadNone) })).
-							Toggle(design.NewToggle("wb-head-single").
-								Outline().
-								Label("Single").
-								Pressed(singleOn).
-								OnClick(func() { cv.applyConnectorArrowheads(ArrowheadNone, ArrowheadArrow) })).
-							Toggle(design.NewToggle("wb-head-both").
-								Outline().
-								Label("Both").
-								Pressed(bothOn).
-								OnClick(func() { cv.applyConnectorArrowheads(ArrowheadArrow, ArrowheadArrow) })).
-							Render(c)
-					})
-				}
-
-				// 8. NoteCard display mode & quick actions
-				if singleNoteCard != nil {
-					ncID := singleNoteCard.ID
-					ncNoteID := singleNoteCard.NoteID
-					isExpanded := singleNoteCard.DisplayMode == NoteCardExpanded
-					propSection(c, "Note card", func(c *ui.Context) {
-						design.NewButtonGroup("wb-prop-nc-mode").
-							Toggle(design.NewToggle("wb-nc-compact").
-								Outline().
-								Label("Compact").
-								Pressed(!isExpanded).
-								OnClick(func() {
-									if isExpanded {
-										cv.toggleNoteCardDisplayMode(ncID)
-									}
-								})).
-							Toggle(design.NewToggle("wb-nc-expanded").
-								Outline().
-								Label("Expanded").
-								Pressed(isExpanded).
-								OnClick(func() {
-									if !isExpanded {
-										cv.toggleNoteCardDisplayMode(ncID)
-									}
-								})).
-							Render(c)
-
-						ui.Row(c).FillWidth().Gap(6).Children(func() {
-							if cv.deps.OpenNote != nil {
-								design.OutlineButton("wb-prop-nc-open").
-									Size(design.ButtonSm).
-									Icon("external-link").
-									Label("Open note").
-									Tooltip("Open note").
-									OnClick(func() { cv.deps.OpenNote(ncNoteID) }).
-									Render(c)
-							}
-							design.OutlineButton("wb-prop-nc-detach").
-								Size(design.ButtonSm).
-								Icon("unlink").
-								Label("Remove").
-								Tooltip("Remove from canvas").
-								OnClick(func() { cv.detachNoteCard(ncID) }).
-								Render(c)
-						})
-					})
-				}
-
-				// 9. Opacity slider
-				ui.Column(c).FillWidth().Gap(6).Children(func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-						design.Label(c, "Opacity").
-							FontSize(design.TextXS).
-							FixedLineHeight(design.TextXSLine).
-							TextColor(design.ColorMutedForeground())
-						ui.Text(c, fmt.Sprintf("%d%%", int(math.Round(curOpacity*100)))).
-							SingleLine().
-							Font(theme.UIFamily()).
-							FontSize(design.TextXS).
-							FixedLineHeight(design.TextXSLine).
-							TextColor(design.ColorMutedForeground())
-					})
-					design.Slider(c, "wb-prop-opacity", float32(curOpacity),
-						design.WithSliderStep(0.05),
-						design.WithSliderOnChange(func(v float32) {
-							cv.applyOpacity(clampFloat(float64(v), 0.10, 1.0))
-						}),
-					)
-				})
-
-				// 10. Layer & Element actions (front / back / duplicate / lock / delete)
-				if len(selectedElems) > 0 {
-					design.Separator(c)
-					propSection(c, "Actions", func(c *ui.Context) {
-						lockIcon := "lock-open"
-						lockLabel := "Lock"
-						if allLocked {
-							lockIcon = "lock"
-							lockLabel = "Unlock"
-						}
-						ui.Column(c).FillWidth().Gap(6).Children(func() {
-							design.NewButtonGroup("wb-prop-actions").
-								Button(design.OutlineButton("wb-prop-front").
-									Size(design.ButtonSm).
-									Icon("arrow-up").
-									Tooltip("Bring to front").
-									OnClick(cv.bringSelectedToFront)).
-								Button(design.OutlineButton("wb-prop-back").
-									Size(design.ButtonSm).
-									Icon("arrow-down").
-									Tooltip("Send to back").
-									OnClick(cv.sendSelectedToBack)).
-								Button(design.OutlineButton("wb-prop-dup").
-									Size(design.ButtonSm).
-									Icon("copy").
-									Tooltip("Duplicate (⌘D)").
-									OnClick(cv.duplicateSelected)).
-								Button(design.OutlineButton("wb-prop-lock").
-									Size(design.ButtonSm).
-									Icon(lockIcon).
-									Selected(allLocked).
-									Tooltip(lockLabel + " (⌘⇧L)").
-									OnClick(cv.toggleLockSelected)).
-								Button(design.OutlineButton("wb-prop-del").
-									Size(design.ButtonSm).
-									Icon("trash-2").
-									Tooltip("Delete (⌫)").
-									OnClick(cv.deleteSelected)).
-								Render(c)
-						})
-					})
-				}
-			})
-		})
-
-	blockCanvasScroll(panel.Absolute().Left(12).Top(64).ZIndex(30))
-}
-
-// renderBottomControls renders the bottom-left floating Zoom + Undo/Redo design.Toolbars.
-func (cv *Canvas) renderBottomControls(c *ui.Context, readOnly bool) {
-	ui.Row(c).Key("wb-bottom-left").
-		Absolute().
-		Left(12).
-		Bottom(12).
-		Gap(8).
-		AlignItems(ui.Center).
-		ZIndex(30).
-		Children(func() {
-			zoomBar := design.NewToolbar("wb-zoom-toolbar").Render(c, func(c *ui.Context) {
-				design.GhostButton("wb-zoom-out").
-					Size(design.ButtonSm).
-					Icon("minus").
-					Tooltip("Zoom out (⌘-)").
-					OnClick(cv.ZoomOut).
-					Render(c).
-					Label("Zoom out")
-
-				design.GhostButton("wb-zoom-reset").
-					Size(design.ButtonSm).
-					Width(58).
-					PaddingX(4).
-					Label(fmt.Sprintf("%d%%", cv.ZoomPercent())).
-					Tooltip("Reset zoom (⌘0)").
-					OnClick(cv.ResetZoom).
-					Render(c)
-
-				design.GhostButton("wb-zoom-in").
-					Size(design.ButtonSm).
-					Icon("plus").
-					Tooltip("Zoom in (⌘+)").
-					OnClick(cv.ZoomIn).
-					Render(c).
-					Label("Zoom in")
-
-				design.ButtonGroupSeparator(c)
-
-				design.GhostButton("wb-zoom-fit").
-					Size(design.ButtonSm).
-					Icon("maximize").
-					Tooltip("Fit to content (⇧1)").
-					OnClick(cv.ZoomFit).
-					Render(c).
-					Label("Fit to content")
-
-				design.GhostButton("wb-grid-snap").
-					Size(design.ButtonSm).
-					Icon("layout-grid").
-					Selected(cv.gridSnap).
-					Tooltip("Snap to 16px grid").
-					OnClick(func() { cv.gridSnap = !cv.gridSnap }).
-					Render(c).
-					Label("Snap to grid")
-			})
-			blockCanvasScroll(zoomBar)
-
-			if !readOnly {
-				histBar := design.NewToolbar("wb-history-toolbar").Render(c, func(c *ui.Context) {
-					design.GhostButton("wb-undo").
-						Size(design.ButtonSm).
-						Icon("undo").
-						Disabled(!cv.CanUndo()).
-						Tooltip("Undo (⌘Z)").
-						OnClick(cv.Undo).
-						Render(c).
-						Label("Undo")
-
-					design.GhostButton("wb-redo").
-						Size(design.ButtonSm).
-						Icon("redo").
-						Disabled(!cv.CanRedo()).
-						Tooltip("Redo (⌘⇧Z)").
-						OnClick(cv.Redo).
-						Render(c).
-						Label("Redo")
-				})
-				blockCanvasScroll(histBar)
-			}
-		})
-}
-
-// renderHelpControls renders the bottom-right subtle hint + "?" help design.Toolbar.
-func (cv *Canvas) renderHelpControls(c *ui.Context) {
-	hint := cv.subtleCanvasHint()
-	ui.Row(c).Key("wb-bottom-right").
-		Absolute().
-		Right(12).
-		Bottom(12).
-		AlignItems(ui.Center).
-		ZIndex(30).
-		Children(func() {
-			helpBar := design.NewToolbar("wb-help-toolbar").Render(c, func(c *ui.Context) {
-				if hint != "" {
-					ui.Text(c, hint).
-						SingleLine().
-						Padding(0, 8).
-						Font(theme.UIFamily()).
-						FontSize(design.TextXS).
-						FixedLineHeight(design.TextXSLine).
-						TextColor(design.ColorMutedForeground())
-					design.ButtonGroupSeparator(c)
-				}
-				design.GhostButton("wb-help-btn").
-					Size(design.ButtonSm).
-					Icon("circle-help").
-					Selected(cv.helpOpen).
-					Tooltip("Canvas shortcuts (?)").
-					OnClick(func() {
-						cv.closeContextMenu()
-						cv.helpOpen = !cv.helpOpen
-					}).
-					Render(c).
-					Label("Canvas shortcuts")
-			})
-			blockCanvasScroll(helpBar)
-		})
-}
-
-func (cv *Canvas) subtleCanvasHint() string {
-	switch cv.tool {
-	case ToolHand:
-		return "Drag to pan · Scroll to zoom"
-	case ToolEraser:
-		return "Click or drag across elements to erase"
-	case ToolArrow, ToolLine:
-		return "Snap to element edges to connect"
-	case ToolPen:
-		return "Draw with pressure-sensitive ink"
-	case ToolText:
-		return "Click anywhere on canvas to add text"
+	// Estimate bar width for horizontal edge clamping inside [12, canvasW - barW - 12].
+	var estW float32
+	switch {
+	case singleNoteCard:
+		estW = 216
+	case allSticky:
+		estW = 204
 	default:
-		return "Space to pan · Double-click to edit · N to attach note"
+		estW = 86 // Duplicate + Lock + Delete + paddings
+		if !allImage {
+			estW += 148 // 6 stroke color dots
+		}
+		if hasFillable {
+			estW += 50 // Fill toggle
+		}
+		if hasStrokeWidth {
+			estW += 146 // Thin / Medium / Bold
+		}
 	}
+
+	topLeft := WorldToScreen(Point{X: selWorld.X, Y: selWorld.Y}, cv.scene.Viewport)
+	botRight := WorldToScreen(Point{X: selWorld.X + selWorld.Width, Y: selWorld.Y + selWorld.Height}, cv.scene.Viewport)
+	selCenterX := float32((topLeft.X + botRight.X) * 0.5)
+	selTopY := float32(topLeft.Y)
+	selBotY := float32(botRight.Y)
+
+	left := selCenterX - estW*0.5
+	if cv.canvasW > estW+24 {
+		left = max(12, min(cv.canvasW-estW-12, left))
+	} else {
+		left = 12
+	}
+
+	top := selTopY - 44
+	if selTopY < 60 {
+		if cv.canvasH <= 0 || selBotY+44 <= cv.canvasH-72 {
+			top = max(54, selBotY+10)
+		} else {
+			top = 54
+		}
+	} else if cv.canvasH > 160 && top > cv.canvasH-106 {
+		top = max(54, cv.canvasH-106)
+	}
+
+	isGlass := theme.Surface() == theme.SurfaceGlass
+	barRadius := float32(10)
+	btnRadius := float32(7)
+	if isGlass {
+		barRadius = design.RadiusPill
+		btnRadius = design.RadiusPill
+	}
+
+	bar := ui.Row(c).Key("wb-selection-bar").
+		Absolute().
+		Left(left).
+		Top(top).
+		Height(34).
+		Padding(0, 8).
+		Gap(3).
+		NoWrap().
+		AlignItems(ui.Center).
+		Radius(barRadius).
+		Background(design.ColorPopover()).
+		Border(0.5, design.ColorSurfaceRim()).
+		ZIndex(28)
+	design.ApplyShadows(bar, design.ShadowPopover())
+	blockCanvasScroll(bar)
+
+	bar.Children(func() {
+		if singleNoteCard {
+			nc := selectedElems[0]
+			isExpanded := nc.DisplayMode == NoteCardExpanded
+			modeText := "Compact"
+			modeTip := "Expand note card"
+			if isExpanded {
+				modeText = "Expanded"
+				modeTip = "Collapse to compact card"
+			}
+			renderMiniBarPillBtn(
+				c,
+				"wb-sel-nc-mode",
+				modeText,
+				modeText,
+				modeTip,
+				btnRadius,
+				false,
+				false,
+				nc.Locked,
+				func() { cv.toggleNoteCardDisplayMode(nc.ID) },
+			)
+
+			renderHairlineDivider(c, 16, 3)
+
+			if cv.deps.OpenNote != nil {
+				noteID := nc.NoteID
+				renderMiniBarPillBtn(
+					c,
+					"wb-sel-nc-open",
+					"Open ↗",
+					"Open note",
+					"Open note",
+					btnRadius,
+					false,
+					true,
+					false,
+					func() { cv.deps.OpenNote(noteID) },
+				)
+				renderHairlineDivider(c, 16, 3)
+			}
+
+			renderMiniBarActionIcon(
+				c,
+				"wb-sel-dup",
+				"copy",
+				"Duplicate",
+				"Duplicate (⌘D)",
+				btnRadius,
+				false,
+				false,
+				false,
+				cv.duplicateSelected,
+			)
+			renderMiniBarActionIcon(
+				c,
+				"wb-sel-del",
+				"trash-2",
+				"Delete",
+				"Remove from canvas",
+				btnRadius,
+				true,
+				false,
+				nc.Locked,
+				func() { cv.detachNoteCard(nc.ID) },
+			)
+			return
+		}
+
+		if allSticky {
+			curTone := normalizeStickyTone(selectedElems[0].Tone)
+			ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
+				for _, name := range StickyToneOrder {
+					toneName := name
+					tc := pal.StickyTone(toneName)
+					selected := curTone == StickyTone(toneName)
+					title := "Sticky: " + tc.Label
+					renderMiniBarColorDot(
+						c,
+						"wb-sel-sticky-"+toneName,
+						title,
+						tc.Bg,
+						tc.Border,
+						16,
+						selected,
+						allLocked,
+						func() { cv.applyStickyTone(StickyTone(toneName)) },
+					)
+				}
+			})
+
+			renderHairlineDivider(c, 16, 3)
+
+			renderMiniBarActionIcon(
+				c,
+				"wb-sel-dup",
+				"copy",
+				"Duplicate",
+				"Duplicate (⌘D)",
+				btnRadius,
+				false,
+				false,
+				false,
+				cv.duplicateSelected,
+			)
+			renderMiniBarActionIcon(
+				c,
+				"wb-sel-del",
+				"trash-2",
+				"Delete",
+				"Delete (⌫)",
+				btnRadius,
+				true,
+				false,
+				allLocked,
+				cv.deleteSelected,
+			)
+			return
+		}
+
+		first := selectedElems[0]
+		if !allImage {
+			curStrokeCol := ResolveStrokeColor(pal, first.StrokeColor)
+			swatches := pal.StrokeSwatches
+			if len(swatches) == 0 {
+				swatches = pal.Strokes
+			}
+			ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
+				for _, sw := range swatches {
+					swatch := sw
+					selected := strings.EqualFold(first.StrokeColor, swatch.Name) || swatch.Color == curStrokeCol
+					title := "Stroke: " + swatch.Label
+					renderMiniBarColorDot(
+						c,
+						"wb-sel-stroke-"+swatch.Name,
+						title,
+						swatch.Color,
+						design.Alpha(design.ColorForeground(), 0.14),
+						14,
+						selected,
+						allLocked,
+						func() { cv.applyStrokeColor(swatch.Name) },
+					)
+				}
+			})
+		}
+
+		if hasFillable {
+			renderHairlineDivider(c, 16, 3)
+			curFill := strings.ToLower(strings.TrimSpace(first.FillColor))
+			isFilled := curFill != "" && curFill != "transparent" && curFill != "none"
+			renderMiniBarPillBtn(
+				c,
+				"wb-sel-fill",
+				"Fill",
+				"Fill",
+				"Toggle shape fill",
+				btnRadius,
+				isFilled,
+				false,
+				allLocked,
+				func() {
+					if isFilled {
+						cv.applyFillColor("transparent")
+					} else {
+						cv.applyFillColor(matchingTintForStroke(first.StrokeColor))
+					}
+				},
+			)
+		}
+
+		if hasStrokeWidth {
+			renderHairlineDivider(c, 16, 3)
+			curSW := first.StrokeWidth
+			widths := []struct {
+				id     string
+				label  string
+				val    float64
+				active bool
+			}{
+				{"thin", "Thin", 1, curSW < 1.6},
+				{"med", "Medium", 2, curSW >= 1.6 && curSW < 3},
+				{"bold", "Bold", 4, curSW >= 3},
+			}
+			ui.Row(c).Gap(1).AlignItems(ui.Center).Children(func() {
+				for _, w := range widths {
+					spec := w
+					renderMiniBarPillBtn(
+						c,
+						"wb-sel-sw-"+spec.id,
+						spec.label,
+						spec.label,
+						spec.label+" stroke",
+						btnRadius,
+						spec.active,
+						false,
+						allLocked,
+						func() { cv.applyStrokeWidth(spec.val) },
+					)
+				}
+			})
+		}
+
+		if !allImage || hasFillable || hasStrokeWidth {
+			renderHairlineDivider(c, 16, 3)
+		}
+
+		lockIcon := "lock"
+		lockLabel := "Lock"
+		if allLocked {
+			lockIcon = resolveIconFallback("unlock", "lock-open")
+			lockLabel = "Unlock"
+		}
+
+		renderMiniBarActionIcon(
+			c,
+			"wb-sel-dup",
+			"copy",
+			"Duplicate",
+			"Duplicate (⌘D)",
+			btnRadius,
+			false,
+			false,
+			false,
+			cv.duplicateSelected,
+		)
+		renderMiniBarActionIcon(
+			c,
+			"wb-sel-lock",
+			lockIcon,
+			lockLabel,
+			lockLabel+" (⌘⇧L)",
+			btnRadius,
+			false,
+			allLocked,
+			false,
+			cv.toggleLockSelected,
+		)
+		renderMiniBarActionIcon(
+			c,
+			"wb-sel-del",
+			"trash-2",
+			"Delete",
+			"Delete (⌫)",
+			btnRadius,
+			true,
+			false,
+			allLocked,
+			cv.deleteSelected,
+		)
+	})
 }
 
 type helpShortcutRow struct {
@@ -725,8 +1034,7 @@ func renderHelpCardGroup(c *ui.Context, id, caption string, rows []helpShortcutR
 	})
 }
 
-// renderHelpDialog renders the Quiet.md keyboard shortcut help modal using
-// design.Scrim + design.NewDialog + design.Card + design.Separator + design.Kbd.
+// renderHelpDialog renders the Quiet.md keyboard shortcut help modal when '?' is pressed.
 func (cv *Canvas) renderHelpDialog(c *ui.Context) {
 	if !cv.helpOpen {
 		return
@@ -911,7 +1219,7 @@ func (cv *Canvas) renderContextMenu(c *ui.Context, readOnly bool) {
 		lockIcon := "lock"
 		if isLocked {
 			lockLabel = "Unlock"
-			lockIcon = "lock-open"
+			lockIcon = resolveIconFallback("unlock", "lock-open")
 		}
 
 		rows = append(rows,
@@ -1030,13 +1338,4 @@ func (cv *Canvas) renderContextMenu(c *ui.Context, readOnly bool) {
 		})
 
 	blockCanvasScroll(pop.Absolute().Left(mx).Top(my).ZIndex(45))
-}
-
-func isStyleCreationTool(t Tool) bool {
-	switch t {
-	case ToolPen, ToolRect, ToolEllipse, ToolDiamond, ToolSticky, ToolArrow, ToolLine, ToolText, ToolFrame:
-		return true
-	default:
-		return false
-	}
 }

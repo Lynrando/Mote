@@ -275,14 +275,29 @@ func makeRichSampleScene(noteID1, noteID2 string) Scene {
 
 func TestAllChromeIconsExistInEmbeddedAssets(t *testing.T) {
 	for _, spec := range dockTools {
-		if !assets.Has(spec.icon) {
-			t.Errorf("dockTool %s references missing icon %q", spec.tool, spec.icon)
+		icon := spec.icon
+		if spec.tool == ToolArrow {
+			icon = resolveIconFallback("arrow-up-right", "arrow-right")
+		}
+		if !assets.Has(icon) {
+			t.Errorf("dockTool %s references missing icon %q", spec.tool, icon)
 		}
 	}
+	for _, spec := range shapePopoverTools {
+		if !assets.Has(spec.icon) {
+			t.Errorf("shapePopoverTool %s references missing icon %q", spec.tool, spec.icon)
+		}
+	}
+	if ic := activeShapeIcon(ToolSelect); !assets.Has(ic) {
+		t.Errorf("default Shapes dock icon %q missing from assets", ic)
+	}
 	extraIcons := []string{
-		"swatch-none", "arrow-up", "arrow-down", "copy", "lock", "lock-open",
-		"trash-2", "minus", "plus", "maximize", "minimize", "layout-grid",
-		"undo", "redo", "circle-help", "external-link", "unlink", "ellipsis",
+		"board", "arrow-up", "arrow-down", "copy", "lock",
+		resolveIconFallback("unlock", "lock-open"),
+		"trash-2", "minus", "plus", "maximize", "minimize",
+		resolveIconFallback("undo-2", "undo"),
+		resolveIconFallback("redo-2", "redo"),
+		"external-link", "unlink", "ellipsis",
 		"file-text", "file-plus", "search", "clipboard", "frame", "image", "x",
 	}
 	for _, name := range extraIcons {
@@ -855,41 +870,122 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 	tt.SetDark(false)
 	tt.Frame()
 
-	// --- 2. Click top-centered Quiet design.Toolbar tools -> verify 0 click-through! ---
+	// --- 2. Verify zero clutter (no left form panel, no bottom-right hint banner, single Undo/Redo) ---
+	for _, legacyText := range []string{
+		"Sticky color", "Arrowheads", "Opacity", "Corners", "Routing",
+		"Space to pan · Double-click to edit · N to attach note",
+		"Canvas shortcuts",
+	} {
+		if tt.HasText(legacyText) {
+			t.Fatalf("legacy clutter text %q must not appear on minimalist canvas; texts=%v", legacyText, tt.Texts())
+		}
+	}
+	undoCount, redoCount := 0, 0
+	for _, acc := range tt.AccessAll() {
+		switch acc.Name {
+		case "Undo":
+			undoCount++
+		case "Redo":
+			redoCount++
+		}
+	}
+	if undoCount != 1 || redoCount != 1 {
+		t.Fatalf("expected exactly 1 Undo and 1 Redo control in bottom dock, got undo=%d redo=%d", undoCount, redoCount)
+	}
+
+	// Click bottom-centered dock tools & consolidated Shapes popover -> verify 0 click-through!
 	initialCount := len(cv.Scene().Elements)
+	for _, shapeCase := range []struct {
+		label string
+		want  Tool
+	}{
+		{"Rectangle", ToolRect},
+		{"Ellipse", ToolEllipse},
+		{"Diamond", ToolDiamond},
+		{"Line", ToolLine},
+		{"Frame", ToolFrame},
+	} {
+		if err := tt.Click("Shapes"); err != nil {
+			t.Fatalf("click bottom dock Shapes button failed: %v", err)
+		}
+		if !cv.ShapesMenuOpen() {
+			t.Fatalf("expected Shapes popover to open on clicking Shapes")
+		}
+		for _, item := range []string{"Rectangle", "Ellipse", "Diamond", "Line", "Frame"} {
+			if !tt.HasText(item) {
+				t.Fatalf("Shapes popover missing %q; texts=%v", item, tt.Texts())
+			}
+		}
+		if err := tt.Click(shapeCase.label); err != nil {
+			t.Fatalf("click shape item %q in Shapes popover failed: %v", shapeCase.label, err)
+		}
+		if cv.ShapesMenuOpen() {
+			t.Fatalf("expected Shapes popover to close after selecting %q", shapeCase.label)
+		}
+		if cv.ActiveTool() != shapeCase.want {
+			t.Fatalf("after selecting shape %q: ActiveTool()=%s, want %s", shapeCase.label, cv.ActiveTool(), shapeCase.want)
+		}
+		if len(cv.Scene().Elements) != initialCount {
+			t.Fatalf("click-through bug! clicking Shapes/%q created element", shapeCase.label)
+		}
+	}
+
 	for _, tc := range []struct {
 		label string
 		want  Tool
 	}{
-		{"Pan (H)", ToolHand},
-		{"Rectangle (R)", ToolRect},
-		{"Diamond (D)", ToolDiamond},
-		{"Ellipse (O)", ToolEllipse},
-		{"Sticky note (S)", ToolSticky},
-		{"Draw (P)", ToolPen},
-		{"Connector (A)", ToolArrow},
-		{"Line (L)", ToolLine},
-		{"Eraser (E)", ToolEraser},
-		{"Select (V)", ToolSelect},
+		{"Pan", ToolHand},
+		{"Sticky note", ToolSticky},
+		{"Draw", ToolPen},
+		{"Connector", ToolArrow},
+		{"Text", ToolText},
+		{"Eraser", ToolEraser},
+		{"Select", ToolSelect},
 	} {
 		if err := tt.Click(tc.label); err != nil {
-			t.Fatalf("click top toolbar tool %q failed: %v", tc.label, err)
+			t.Fatalf("click bottom dock tool %q failed: %v", tc.label, err)
 		}
 		if cv.ActiveTool() != tc.want {
 			t.Fatalf("after clicking %q: ActiveTool()=%s, want %s", tc.label, cv.ActiveTool(), tc.want)
 		}
 		if len(cv.Scene().Elements) != initialCount {
-			t.Fatalf("click-through bug! clicking toolbar %q created element (count %d -> %d)", tc.label, initialCount, len(cv.Scene().Elements))
+			t.Fatalf("click-through bug! clicking dock %q created element (count %d -> %d)", tc.label, initialCount, len(cv.Scene().Elements))
 		}
 	}
 
-	// --- 3. Draw a new rectangle on blank area & verify Undo/Redo via bottom-left design.Toolbar ---
-	if err := tt.Click("Rectangle (R)"); err != nil {
-		t.Fatalf("select rect tool: %v", err)
+	// Verify single-key tool shortcuts (V, H, R, D, O, A, L, P, T, S, F, E) still work seamlessly.
+	for _, kc := range []struct {
+		key  ui.Key
+		want Tool
+	}{
+		{ui.KeyH, ToolHand},
+		{ui.KeyR, ToolRect},
+		{ui.KeyD, ToolDiamond},
+		{ui.KeyO, ToolEllipse},
+		{ui.KeyA, ToolArrow},
+		{ui.KeyL, ToolLine},
+		{ui.KeyP, ToolPen},
+		{ui.KeyT, ToolText},
+		{ui.KeyS, ToolSticky},
+		{ui.KeyF, ToolFrame},
+		{ui.KeyE, ToolEraser},
+		{ui.KeyV, ToolSelect},
+	} {
+		tt.Key(0, kc.key)
+		if cv.ActiveTool() != kc.want {
+			t.Fatalf("shortcut key %v: ActiveTool()=%s, want %s", kc.key, cv.ActiveTool(), kc.want)
+		}
 	}
-	// Verify left-side properties Popover is rendered when a creation tool is active!
-	if !tt.HasText("Stroke") || !tt.HasText("Fill") || !tt.HasText("Opacity") {
-		t.Fatalf("expected left properties Popover when ToolRect is active; texts=%v", tt.Texts())
+
+	// --- 3. Draw a new rectangle & verify Contextual Selection Mini-Bar + Undo/Redo in bottom dock ---
+	if err := tt.Click("Shapes"); err != nil {
+		t.Fatalf("open Shapes popover: %v", err)
+	}
+	if err := tt.Click("Rectangle"); err != nil {
+		t.Fatalf("select Rectangle in Shapes popover: %v", err)
+	}
+	if tt.HasText("Opacity") || tt.HasText("Corners") {
+		t.Fatalf("left-side properties panel must not appear when ToolRect is active; texts=%v", tt.Texts())
 	}
 	tt.Press(300, 560)
 	tt.Move(440, 660)
@@ -900,27 +996,48 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 	if !cv.CanUndo() {
 		t.Fatalf("expected CanUndo() after creating rect")
 	}
-	// Use the bottom-left Undo / Redo toolbar buttons!
-	if err := tt.Click("Undo"); err != nil {
-		t.Fatalf("click bottom-left Undo button failed: %v", err)
+	// Newly drawn rect is selected -> verify Contextual Floating Selection Mini-Bar appears above it!
+	if !tt.HasText("Fill") || !tt.HasText("Thin") || !tt.HasText("Medium") || !tt.HasText("Bold") {
+		t.Fatalf("expected contextual floating selection mini-bar for selected rect; texts=%v", tt.Texts())
 	}
-	if len(cv.Scene().Elements) != initialCount {
-		t.Fatalf("expected Undo button to restore %d elements, got %d", initialCount, len(cv.Scene().Elements))
+	if err := tt.Click("Stroke: Emerald"); err != nil {
+		t.Fatalf("click stroke color dot in selection mini-bar failed: %v", err)
 	}
-	if err := tt.Click("Redo"); err != nil {
-		t.Fatalf("click bottom-left Redo button failed: %v", err)
+	if err := tt.Click("Fill"); err != nil {
+		t.Fatalf("click Fill toggle in selection mini-bar failed: %v", err)
 	}
-	if len(cv.Scene().Elements) != initialCount+1 {
-		t.Fatalf("expected Redo button to restore %d elements, got %d", initialCount+1, len(cv.Scene().Elements))
+	if err := tt.Click("Bold"); err != nil {
+		t.Fatalf("click Bold stroke width in selection mini-bar failed: %v", err)
+	}
+	styledRect := cv.Scene().Elements[len(cv.Scene().Elements)-1]
+	if styledRect.StrokeColor != "#10b981" || styledRect.FillColor != "tint-green" || styledRect.StrokeWidth != 4 {
+		t.Fatalf("selection mini-bar style updates did not apply: stroke=%q fill=%q width=%.1f",
+			styledRect.StrokeColor, styledRect.FillColor, styledRect.StrokeWidth)
 	}
 
-	// --- 4. Test Lock + Eraser tool (locked element survives, unlocked element erased + undoable!) ---
+	// Use the single Undo / Redo buttons in the bottom-centered dock!
+	countAfterStyle := len(cv.Scene().Elements)
+	if err := tt.Click("Undo"); err != nil {
+		t.Fatalf("click dock Undo button failed: %v", err)
+	}
+	if cv.Scene().Elements[len(cv.Scene().Elements)-1].StrokeWidth != 2 {
+		t.Fatalf("expected Undo to revert Bold stroke width back to 2")
+	}
+	if err := tt.Click("Redo"); err != nil {
+		t.Fatalf("click dock Redo button failed: %v", err)
+	}
+	if len(cv.Scene().Elements) != countAfterStyle || cv.Scene().Elements[len(cv.Scene().Elements)-1].StrokeWidth != 4 {
+		t.Fatalf("expected Redo to restore Bold stroke width")
+	}
+
+	// --- 4. Test Lock/Unlock via Contextual Selection Mini-Bar + Eraser tool ---
 	createdRectID := cv.Scene().Elements[len(cv.Scene().Elements)-1].ID
 	cv.selected = map[string]bool{createdRectID: true}
 	tt.Frame()
-	cv.toggleLockSelected()
-	tt.Frame()
-	if err := tt.Click("Eraser (E)"); err != nil {
+	if err := tt.Click("Lock"); err != nil {
+		t.Fatalf("click Lock in contextual selection mini-bar failed: %v", err)
+	}
+	if err := tt.Click("Eraser"); err != nil {
 		t.Fatalf("select eraser tool: %v", err)
 	}
 	// Sweep across locked createdRect -> must NOT erase!
@@ -931,10 +1048,16 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 	if len(cv.Scene().Elements) != countBeforeLockedErase {
 		t.Fatalf("eraser erased a locked element! count %d -> %d", countBeforeLockedErase, len(cv.Scene().Elements))
 	}
-	// Unlock and erase!
+	// Unlock via selection mini-bar and erase!
+	cv.SetTool(ToolSelect)
 	cv.selected = map[string]bool{createdRectID: true}
-	cv.toggleLockSelected()
 	tt.Frame()
+	if err := tt.Click("Unlock"); err != nil {
+		t.Fatalf("click Unlock in contextual selection mini-bar failed: %v", err)
+	}
+	if err := tt.Click("Eraser"); err != nil {
+		t.Fatalf("reselect eraser tool: %v", err)
+	}
 	tt.Press(360, 600)
 	tt.Move(380, 620)
 	tt.Release(380, 620)
@@ -947,7 +1070,7 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 	}
 
 	// --- 5. Draw pressure-sensitive stylus pen stroke ---
-	if err := tt.Click("Draw (P)"); err != nil {
+	if err := tt.Click("Draw"); err != nil {
 		t.Fatalf("select pen tool: %v", err)
 	}
 	beforePenCount := len(cv.Scene().Elements)
@@ -970,7 +1093,7 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 	// --- 6. Expanded NoteCard pointer pass-through while drawing arrow! ---
 	// Expanded noteCard is at (980, 80, 420x360). With ToolArrow active, press-drag over its interior
 	// MUST pass through to the canvas surface and draw an arrow!
-	if err := tt.Click("Connector (A)"); err != nil {
+	if err := tt.Click("Connector"); err != nil {
 		t.Fatalf("select arrow tool: %v", err)
 	}
 	beforeArrowCount := len(cv.Scene().Elements)
@@ -981,18 +1104,10 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 		t.Fatalf("expected arrow drawing to pass through expanded NoteCard body; count remained %d", len(cv.Scene().Elements))
 	}
 
-	// --- 7. Left-side Properties Panel click isolation + Marquee + Frame lockstep move ---
-	if err := tt.Click("Select (V)"); err != nil {
+	// --- 7. Marquee + Frame lockstep move ---
+	if err := tt.Click("Select"); err != nil {
 		t.Fatalf("select Select tool: %v", err)
 	}
-	// Arrow is selected, so left-side properties Popover is visible at Left(12), Top(64), Width(208).
-	// Clicking inside the properties panel padding must NOT leak to canvas and deselect the arrow!
-	selectedBeforePanelClick := cv.SelectedIDs()
-	tt.ClickAt(32, 80)
-	if len(cv.SelectedIDs()) != len(selectedBeforePanelClick) {
-		t.Fatalf("clicking left properties panel leaked to canvas and cleared selection")
-	}
-
 	// Marquee around pen_1 (740, 140) and img_1 (740, 220).
 	tt.Press(725, 130)
 	tt.Move(920, 340)
@@ -1041,25 +1156,68 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 		t.Fatalf("bound arrow_1 did not follow moved frame child in lockstep: frameDelta=%.2f arrowDelta=%.2f", frameDelta, afterArrowStartX-origArrowStartX)
 	}
 
-	// --- 8. Select sticky note & click left properties panel tone Swatch (0 click-through!) ---
+	// --- 8. Select sticky note & click contextual mini-bar sticky tone dot (0 click-through!) ---
 	countBeforeProp := len(cv.Scene().Elements)
 	tt.ClickAt(float32(stickyCenter.X), float32(stickyCenter.Y))
 	if !cv.selected["sticky_1"] {
 		t.Fatalf("expected sticky_1 selected, selected=%v", cv.SelectedIDs())
 	}
 	if err := tt.Click("Sticky: Green"); err != nil {
-		t.Fatalf("click mint sticky tone in left properties Popover failed: %v", err)
+		t.Fatalf("click mint sticky tone in contextual selection mini-bar failed: %v", err)
 	}
 	if len(cv.Scene().Elements) != countBeforeProp {
-		t.Fatalf("clicking properties Popover caused accidental element creation")
+		t.Fatalf("clicking contextual selection mini-bar caused accidental element creation")
 	}
 	if !cv.selected["sticky_1"] {
-		t.Fatalf("clicking properties Popover deselected sticky_1")
+		t.Fatalf("clicking contextual selection mini-bar deselected sticky_1")
 	}
 	for _, el := range cv.Scene().Elements {
 		if el.ID == "sticky_1" && el.Tone != StickyMint {
 			t.Fatalf("expected sticky_1 tone to switch to mint, got %s", el.Tone)
 		}
+	}
+
+	// --- 8b. Select NoteCard & test Contextual Selection Mini-Bar (Compact/Expanded, Open note, Delete) ---
+	cv.selected = map[string]bool{"note_compact_1": true}
+	tt.Frame()
+	if !tt.HasText("Compact") || !tt.HasText("Open ↗") {
+		t.Fatalf("expected NoteCard contextual selection mini-bar with Compact & Open ↗; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Open note"); err != nil {
+		t.Fatalf("click Open note in NoteCard selection mini-bar failed: %v", err)
+	}
+	mu.Lock()
+	gotOpened := append([]string(nil), openedNotes...)
+	mu.Unlock()
+	if len(gotOpened) == 0 || gotOpened[len(gotOpened)-1] != "note-1" {
+		t.Fatalf("expected Open note to call deps.OpenNote('note-1'), got %v", gotOpened)
+	}
+	if err := tt.Click("Compact"); err != nil {
+		t.Fatalf("click Compact mode toggle in NoteCard selection mini-bar failed: %v", err)
+	}
+	for _, el := range cv.Scene().Elements {
+		if el.ID == "note_compact_1" && el.DisplayMode != NoteCardExpanded {
+			t.Fatalf("expected NoteCard mode toggle to switch to NoteCardExpanded, got %s", el.DisplayMode)
+		}
+	}
+	if !tt.HasText("Expanded") {
+		t.Fatalf("expected NoteCard mini-bar toggle label to update to Expanded; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Expanded"); err != nil {
+		t.Fatalf("click Expanded mode toggle in NoteCard selection mini-bar failed: %v", err)
+	}
+	countBeforeMiniBarDel := len(cv.Scene().Elements)
+	if err := tt.Click("Delete"); err != nil {
+		t.Fatalf("click Delete in NoteCard selection mini-bar failed: %v", err)
+	}
+	if len(cv.Scene().Elements) != countBeforeMiniBarDel-1 {
+		t.Fatalf("expected NoteCard Delete in mini-bar to detach card; count %d -> %d", countBeforeMiniBarDel, len(cv.Scene().Elements))
+	}
+	if err := tt.Click("Undo"); err != nil {
+		t.Fatalf("click Undo after NoteCard mini-bar delete failed: %v", err)
+	}
+	if len(cv.Scene().Elements) != countBeforeMiniBarDel {
+		t.Fatalf("expected Undo to restore deleted NoteCard")
 	}
 
 	// --- 9. Right-click blank canvas -> Quiet Popover context menu -> create note & attach ---
@@ -1091,10 +1249,10 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 		t.Fatalf("expected duplicate to add +1 element; count %d -> %d", countBeforeDup, len(cv.Scene().Elements))
 	}
 
-	// --- 11. Open NoteCardPickerModal (design.Dialog) -> search & attach note-3 ---
+	// --- 11. Open NoteCardPickerModal (design.Dialog) via bottom dock -> search & attach note-3 ---
 	countBeforePick := len(cv.Scene().Elements)
-	if err := tt.Click("Attach note (N)"); err != nil {
-		t.Fatalf("click Attach Note toolbar button failed: %v", err)
+	if err := tt.Click("Attach note"); err != nil {
+		t.Fatalf("click Attach note dock button failed: %v", err)
 	}
 	if !cv.PickerOpen() {
 		t.Fatalf("expected NoteCardPickerModal to be open")
@@ -1115,12 +1273,10 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 		t.Fatalf("expected picker attach to add +1 noteCard; count %d -> %d", countBeforePick, len(cv.Scene().Elements))
 	}
 
-	// --- 12. Help shortcut Dialog via bottom-right "?" button ---
-	if err := tt.Click("Canvas shortcuts"); err != nil {
-		t.Fatalf("click bottom-right help button failed: %v", err)
-	}
+	// --- 12. Help shortcut Dialog via '?' keyboard shortcut ---
+	tt.Key(ui.Shift, ui.KeySlash)
 	if !cv.HelpOpen() {
-		t.Fatalf("expected Help shortcut Dialog to be open")
+		t.Fatalf("expected Help shortcut Dialog to open on '?' shortcut")
 	}
 	if !tt.HasText("Canvas shortcuts") || !tt.HasText("Tools") || !tt.HasText("Canvas & view") {
 		t.Fatalf("expected Help shortcut Dialog sections; texts=%v", tt.Texts())
@@ -1143,15 +1299,26 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 		t.Fatalf("expected Undo to restore detached noteCard")
 	}
 
-	// --- 14. Pinch zoom & ResetZoom ---
+	// --- 14. Pinch zoom & Quiet Bottom-Left Zoom Pill ---
 	prevZoom := cv.ZoomPercent()
 	tt.Pinch(720, 450, 1.5)
 	if cv.ZoomPercent() <= prevZoom {
 		t.Fatalf("expected InputZoom pinch to increase zoom: before=%d after=%d", prevZoom, cv.ZoomPercent())
 	}
-	cv.ResetZoom()
+	if err := tt.Click("Reset zoom"); err != nil {
+		t.Fatalf("click bottom-left Reset zoom pill failed: %v", err)
+	}
 	if cv.ZoomPercent() != 100 {
-		t.Fatalf("expected ResetZoom -> 100%%, got %d%%", cv.ZoomPercent())
+		t.Fatalf("expected Reset zoom -> 100%%, got %d%%", cv.ZoomPercent())
+	}
+	if err := tt.Click("Zoom in"); err != nil {
+		t.Fatalf("click Zoom in failed: %v", err)
+	}
+	if cv.ZoomPercent() <= 100 {
+		t.Fatalf("expected Zoom in to increase above 100%%, got %d%%", cv.ZoomPercent())
+	}
+	if err := tt.Click("Zoom out"); err != nil {
+		t.Fatalf("click Zoom out failed: %v", err)
 	}
 
 	// --- 15. Native sidebar note/folder drop & Finder image file drop ---
@@ -1244,7 +1411,7 @@ func TestQuietChromeLightAndDarkOverlays(t *testing.T) {
 			mode = "dark"
 		}
 		t.Run(mode, func(t *testing.T) {
-			// 1. Render main canvas + top Toolbar + left Properties Popover + bottom Toolbars.
+			// 1. Render main canvas + bottom Dock + contextual Selection Mini-Bar + bottom-left Zoom Pill.
 			tt := ui.NewTesterWith(func(c *ui.Context) {
 				theme.WithDark(dark, func() {
 					cv.Render(c, contracts.WhiteboardProps{WhiteboardID: "wb-chrome"})
@@ -1254,13 +1421,22 @@ func TestQuietChromeLightAndDarkOverlays(t *testing.T) {
 			})
 			tt.SetDark(dark)
 			tt.Frame()
-			if !tt.HasText("Stroke") || !tt.HasText("Fill") || !tt.HasText("Corners") || !tt.HasText("Actions") {
-				t.Fatalf("missing properties Popover sections in %s mode: %v", mode, tt.Texts())
+			if !tt.HasText("Fill") || !tt.HasText("Thin") || !tt.HasText("Medium") || !tt.HasText("Bold") {
+				t.Fatalf("missing contextual selection mini-bar controls in %s mode: %v", mode, tt.Texts())
+			}
+			if tt.HasText("Opacity") || tt.HasText("Corners") || tt.HasText("Actions") || tt.HasText("Space to pan") {
+				t.Fatalf("legacy left panel or hint banner appeared in %s mode: %v", mode, tt.Texts())
+			}
+			cv.shapesMenuOpen = true
+			tt.Frame()
+			if !tt.HasText("Rectangle") || !tt.HasText("Ellipse") || !tt.HasText("Diamond") || !tt.HasText("Line") || !tt.HasText("Frame") {
+				t.Fatalf("missing Shapes popover options in %s mode: %v", mode, tt.Texts())
 			}
 			var mainBuf bytes.Buffer
 			if err := png.Encode(&mainBuf, tt.Image()); err != nil || mainBuf.Len() < 1000 {
 				t.Fatalf("main board %s PNG encode failed: err=%v len=%d", mode, err, mainBuf.Len())
 			}
+			cv.shapesMenuOpen = false
 
 			// 2. Render open Note Card Picker Dialog.
 			cv.OpenNotePicker()
