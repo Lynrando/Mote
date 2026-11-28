@@ -168,6 +168,13 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("POST /api/v1/whiteboards/{id}/restore", s.handleRestoreWhiteboard)
 	mux.HandleFunc("POST /api/v1/whiteboards/{id}/attach-note", s.handleAttachNoteToWhiteboard)
 	mux.HandleFunc("DELETE /api/v1/whiteboards/{id}/attach-note/{noteId}", s.handleDetachNoteFromWhiteboard)
+	mux.HandleFunc("GET /api/v1/whiteboards/{id}/svg", s.handleExportWhiteboardSVG)
+	mux.HandleFunc("GET /api/v1/whiteboards/{id}/elements", s.handleListWhiteboardElements)
+	mux.HandleFunc("POST /api/v1/whiteboards/{id}/elements", s.handleAddWhiteboardElement)
+	mux.HandleFunc("PATCH /api/v1/whiteboards/{id}/elements/{elemId}", s.handleUpdateWhiteboardElement)
+	mux.HandleFunc("DELETE /api/v1/whiteboards/{id}/elements/{elemId}", s.handleDeleteWhiteboardElement)
+	mux.HandleFunc("POST /api/v1/whiteboards/{id}/connect", s.handleConnectWhiteboardElements)
+	mux.HandleFunc("POST /api/v1/whiteboards/{id}/clear", s.handleClearWhiteboardElements)
 
 	// Search, tags, export & import
 	mux.HandleFunc("GET /api/v1/search", s.handleSearch)
