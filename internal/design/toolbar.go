@@ -107,7 +107,7 @@ func (t *Toggle) Tooltip(s string) *Toggle   { t.tooltip = s; return t }
 func (t *Toggle) OnClick(fn func()) *Toggle  { t.onClick = fn; return t }
 
 func (t *Toggle) applyGroupEdges(first, last bool) {
-	r := GeoOf().ButtonR
+	r := InnerRadius(SurfaceRadiusPopover(), ToolbarPad)
 	tl, tr, br, bl := r, r, r, r
 	if !first {
 		tl, bl = 0, 0
@@ -155,7 +155,7 @@ func (t *Toggle) Render(c *ui.Context) ui.Element {
 	if t.hasRadii {
 		el.Radius(t.radii[0], t.radii[1], t.radii[2], t.radii[3])
 	} else {
-		el.Radius(g.ButtonR)
+		el.Radius(InnerRadius(SurfaceRadiusPopover(), ToolbarPad))
 	}
 	if t.label != "" {
 		el.Label(t.label)
@@ -320,7 +320,7 @@ func (tb *Toolbar) Render(c *ui.Context, itemsFn func(c *ui.Context)) ui.Element
 		el.Key(tb.id)
 	}
 	el.Padding(ToolbarPad).
-		Radius(g.MenuR).
+		Radius(SurfaceRadiusPopover()).
 		Background(ColorPopover()).
 		Font(theme.UIFamily()).
 		FontSize(g.Text).

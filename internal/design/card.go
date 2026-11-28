@@ -15,7 +15,7 @@ func Card(c *ui.Context, id string, fn func(c *ui.Context)) ui.Element {
 		el.Key(id)
 	}
 	el.Background(ColorCard()).
-		Radius(g.CardR).
+		Radius(SurfaceRadiusCard()).
 		Font(theme.UIFamily()).
 		FontSize(g.Text).
 		TextColor(ColorForeground())
