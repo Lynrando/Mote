@@ -64,6 +64,7 @@ type WorkspaceSnapshot struct {
 	Views          []model.View
 	Tags           []noteops.TagInfo
 	BacklinkCounts map[string]int
+	CommentCounts  map[string]int
 
 	// Trash / soft-deleted items (DeletedAt != nil)
 	DeletedNotes       []noteops.NoteSummary
@@ -154,6 +155,7 @@ func New(deps Deps) *AppState {
 			Views:              []model.View{},
 			Tags:               []noteops.TagInfo{},
 			BacklinkCounts:     map[string]int{},
+			CommentCounts:      map[string]int{},
 			DeletedNotes:       []noteops.NoteSummary{},
 			DeletedFolders:     []noteops.FolderInfo{},
 			DeletedWhiteboards: []model.WhiteboardSummary{},
@@ -565,6 +567,10 @@ func (s *AppState) Refresh(ctx context.Context) error {
 	if backlinks == nil {
 		backlinks = map[string]int{}
 	}
+	commentCounts := ws.CommentCounts
+	if commentCounts == nil {
+		commentCounts = map[string]int{}
+	}
 
 	s.mu.Lock()
 	nextVer := s.snapshot.Version + 1
@@ -580,6 +586,7 @@ func (s *AppState) Refresh(ctx context.Context) error {
 		Views:              activeViews,
 		Tags:               tags,
 		BacklinkCounts:     backlinks,
+		CommentCounts:      commentCounts,
 		DeletedNotes:       deletedNotes,
 		DeletedFolders:     deletedFolders,
 		DeletedWhiteboards: deletedBoards,
@@ -616,6 +623,10 @@ func (s *AppState) Snapshot() WorkspaceSnapshot {
 	snap.BacklinkCounts = make(map[string]int, len(s.snapshot.BacklinkCounts))
 	for k, v := range s.snapshot.BacklinkCounts {
 		snap.BacklinkCounts[k] = v
+	}
+	snap.CommentCounts = make(map[string]int, len(s.snapshot.CommentCounts))
+	for k, v := range s.snapshot.CommentCounts {
+		snap.CommentCounts[k] = v
 	}
 	snap.DeletedNotes = append([]noteops.NoteSummary{}, s.snapshot.DeletedNotes...)
 	snap.DeletedFolders = append([]noteops.FolderInfo{}, s.snapshot.DeletedFolders...)

@@ -490,8 +490,15 @@ func decodeBlockNode(raw json.RawMessage) *BlockNode {
 			RawJSON: bytes.Clone(trimmed),
 		}
 	}
+	blkID := ""
+	if s, ok := n.Attrs["id"].(string); ok && strings.TrimSpace(s) != "" {
+		blkID = strings.TrimSpace(s)
+	}
+	if blkID == "" {
+		blkID = nextBlockID()
+	}
 	blk := &BlockNode{
-		ID:    nextBlockID(),
+		ID:    blkID,
 		Type:  n.Type,
 		Attrs: n.Attrs,
 	}
@@ -590,7 +597,7 @@ func decodeMark(raw json.RawMessage) Mark {
 		return Mark{RawJSON: bytes.Clone(trimmed)}
 	}
 	switch m.Type {
-	case "bold", "italic", "strike", "underline", "code", "link", "textStyle", "highlight":
+	case "bold", "italic", "strike", "underline", "code", "link", "textStyle", "highlight", "comment":
 		return Mark{Type: m.Type, Attrs: m.Attrs}
 	default:
 		return Mark{Type: m.Type, Attrs: m.Attrs, RawJSON: bytes.Clone(trimmed)}

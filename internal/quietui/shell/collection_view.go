@@ -5144,9 +5144,12 @@ func (a *App) renderCollectionSidePeek(
 		// Body: Pure Distraction-Free Document Column + Optional Click-to-Show Right Details Panel
 		ui.Row(c).FillWidth().Grow(1).Shrink(1).MinHeight(0).Children(func() {
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).FillHeight().Children(func() {
+				peekComments := a.commentsForNote(rowID)
 				renderPeekHeader := func(c *ui.Context, padLeft, padRight float32) {
-					// Title (+ Top Inline properties ONLY when layout == top_inline!)
-					ui.Column(c).FillWidth().Padding(18, padRight, 10, padLeft).Gap(10).Shrink(0).Children(func() {
+					// Title (+ page comments + Top Inline properties ONLY when layout == top_inline!)
+					peekHdrCol := ui.Column(c).Key("peek-hdr-col-"+rowID).FillWidth().Padding(18, padRight, 10, padLeft).Gap(10).Shrink(0)
+					peekHdrHovered := peekHdrCol.Hovered()
+					peekHdrCol.Children(func() {
 						prevTitle := cs.peekTitle
 						titleInp := ui.TextInputBase(c.Key("peek-title-"+rowID), &cs.peekTitle).
 							Label("Record title").
@@ -5171,6 +5174,8 @@ func (a *App) renderCollectionSidePeek(
 							focusEditorStart(a.peekEditor)
 						}
 
+						a.renderPageCommentsSection(c, rowID, peekComments, peekHdrHovered)
+
 						if !isRightLayout {
 							a.renderRecordPropertiesList(c, db, rowID, updatedAt, createdAt, props, valMap[rowID], true, false)
 							ui.Box(c).FillWidth().Height(0.5).Margin(4, 0, 0, 0).Background(design.ColorSurfaceRim())
@@ -5194,16 +5199,18 @@ func (a *App) renderCollectionSidePeek(
 							}
 						}
 						a.peekEditor.Render(c, contracts.BlockEditorProps{
-							NoteID:      rowID,
-							InitialJSON: cs.peekContentJSON,
-							Compact:     false,
-							SidePeek:    true,
-							ReadOnly:    false,
-							ShowTOC:     false,
-							Typography:  prefs.Typography,
-							PageWidth:   "full",
-							Placeholder: "Press '/' for commands, or start writing…",
-							Renderer:    a.renderer,
+							NoteID:                rowID,
+							InitialJSON:           cs.peekContentJSON,
+							Compact:               false,
+							SidePeek:              true,
+							ReadOnly:              false,
+							ShowTOC:               false,
+							Typography:            prefs.Typography,
+							PageWidth:             "full",
+							Placeholder:           "Press '/' for commands, or start writing…",
+							CommentThreads:        peekComments,
+							ActiveCommentThreadID: a.activeCommentThreadID,
+							Renderer:              a.renderer,
 							Header: func(c *ui.Context) {
 								// SidePeek outer has padLeft=2, padRight=28 -> 2+48=50 left, 28+0=28 right.
 								renderPeekHeader(c, 48, 0)

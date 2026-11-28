@@ -168,6 +168,26 @@ type App struct {
 	historyPreviewEditor contracts.BlockEditorHandle
 	historyPreviewVer    uint64
 
+	// --- Notion-Style Comments & 320pt Right-Side Comments Drawer ---
+	commentsDrawerOpen      bool
+	commentsDrawerTab       string
+	activeNoteComments      []model.CommentThread
+	activeNoteCommentsID    string
+	peekNoteComments        []model.CommentThread
+	peekNoteCommentsID      string
+	activeCommentThreadID   string
+	pageCommentComposerOpen bool
+	pageCommentNoteID       string
+	pageCommentDraft        string
+	pageCommentFocus        bool
+	pageReplyOpenID         string
+	pageReplyDraft          string
+	pageReplyFocus          bool
+	drawerNewCommentDraft   string
+	drawerReplyDrafts       map[string]*string
+	drawerEditMsgID         string
+	drawerEditMsgDraft      string
+
 	// --- Command & Search Dialog (⌘K / ⌘J) ---
 	searchOpen  bool
 	searchQuery string
@@ -533,6 +553,7 @@ func (a *App) NavigateTo(target state.NavTarget) {
 	a.flushActiveWork()
 	a.closeAllMenus()
 	a.closeHistory()
+	a.CloseCommentsDrawer()
 	a.route = routeForTarget(target)
 	a.st.Navigate(target)
 	a.syncAfterNav(target)
@@ -546,6 +567,7 @@ func (a *App) NavigateBack() bool {
 	a.flushActiveWork()
 	a.closeAllMenus()
 	a.closeHistory()
+	a.CloseCommentsDrawer()
 	target, ok := a.st.NavigateBack()
 	if ok {
 		a.route = routeForTarget(target)
@@ -562,6 +584,7 @@ func (a *App) NavigateForward() bool {
 	a.flushActiveWork()
 	a.closeAllMenus()
 	a.closeHistory()
+	a.CloseCommentsDrawer()
 	target, ok := a.st.NavigateForward()
 	if ok {
 		a.route = routeForTarget(target)
@@ -708,6 +731,16 @@ func (a *App) onWorkspaceChangeEvent(ev model.ChangeEvent) {
 		}
 		a.mu.Unlock()
 	}
+	if ev.Entity == "comment" {
+		a.mu.Lock()
+		activeID := a.activeNoteID
+		closed := a.closed
+		a.mu.Unlock()
+		if !closed && activeID != "" {
+			a.reloadNoteComments(activeID)
+			a.st.Invalidate()
+		}
+	}
 }
 
 func (a *App) applyPendingExternalNoteReload() {
@@ -825,6 +858,10 @@ func (a *App) closeActiveDialog() bool {
 	}
 	if a.historyOpen {
 		a.closeHistory()
+		return true
+	}
+	if a.commentsDrawerOpen {
+		a.CloseCommentsDrawer()
 		return true
 	}
 	return false
@@ -1008,6 +1045,7 @@ func (a *App) MainView(c *ui.Context) {
 	a.renderTopBarMenus(c, snap, prefs, target)
 	a.renderDocMenu(c, snap, prefs, target)
 	a.renderHistoryDrawer(c, snap)
+	a.renderCommentsDrawer(c, snap, target)
 	a.renderSearchDialog(c, snap, prefs)
 	a.renderDialogs(c, snap)
 	a.renderWhiteboardEditorModal(c)
@@ -2016,6 +2054,25 @@ func (a *App) buildEditorDeps() contracts.BlockEditorDeps {
 				label = "block"
 			}
 			a.ToastUndo("Deleted "+label, undo)
+		},
+		OnCreateComment: func(noteID string, in noteops.CreateCommentInput) (*model.CommentThread, error) {
+			return a.createCommentForNote(noteID, in)
+		},
+		OnReplyComment: func(threadID, body string) (*model.CommentThread, error) {
+			return a.replyCommentThread(threadID, body)
+		},
+		OnEditCommentMessage: func(messageID, body string) (*model.CommentThread, error) {
+			return a.editCommentMessage(messageID, body)
+		},
+		OnResolveComment: func(threadID string, resolved bool) (*model.CommentThread, error) {
+			return a.resolveCommentThread(threadID, resolved)
+		},
+		OnDeleteComment: func(id string) error {
+			return a.deleteCommentItem(id)
+		},
+		OnActiveCommentChange: func(threadID string) {
+			a.activeCommentThreadID = threadID
+			a.st.Invalidate()
 		},
 		Invalidate: a.st.Invalidate,
 	}

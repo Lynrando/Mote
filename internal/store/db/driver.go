@@ -67,6 +67,14 @@ type Store interface {
 	ListWhiteboards(ctx context.Context, includeDeleted, includeEmbedded bool) ([]model.Whiteboard, error)
 	ListWhiteboardSummaries(ctx context.Context, includeDeleted, includeEmbedded bool) ([]model.WhiteboardSummary, error)
 	GetWhiteboard(ctx context.Context, id string) (*model.Whiteboard, error)
+
+	// Comments
+	ListCommentThreadsByNote(ctx context.Context, noteID string, includeDeleted bool) ([]model.CommentThread, error)
+	ListCommentThreads(ctx context.Context, includeDeleted bool) ([]model.CommentThread, error)
+	GetCommentThread(ctx context.Context, id string) (*model.CommentThread, error)
+	ListCommentMessages(ctx context.Context, includeDeleted bool) ([]model.CommentMessage, error)
+	GetCommentMessage(ctx context.Context, id string) (*model.CommentMessage, error)
+	ListAllOpenCommentCounts(ctx context.Context) (map[string]int, error)
 }
 
 // Tx represents a single immediate write transaction on SQLite.
@@ -137,4 +145,16 @@ type Tx interface {
 	DeleteWhiteboardRow(ctx context.Context, id string) error
 	ReparentActiveWhiteboardsInFolder(ctx context.Context, oldFolderID string, newFolderID *string, nowMs int64) error
 	ClearWhiteboardsFolder(ctx context.Context, oldFolderID string, nowMs int64) error
+
+	// Comments
+	ListCommentThreadsByNote(ctx context.Context, noteID string, includeDeleted bool) ([]model.CommentThread, error)
+	ListCommentThreads(ctx context.Context, includeDeleted bool) ([]model.CommentThread, error)
+	GetCommentThread(ctx context.Context, id string) (*model.CommentThread, error)
+	UpsertCommentThread(ctx context.Context, th model.CommentThread) error
+	DeleteCommentThreadRow(ctx context.Context, id string) error
+	DeleteCommentThreadsByNote(ctx context.Context, noteID string) error
+	ListCommentMessages(ctx context.Context, includeDeleted bool) ([]model.CommentMessage, error)
+	GetCommentMessage(ctx context.Context, id string) (*model.CommentMessage, error)
+	UpsertCommentMessage(ctx context.Context, msg model.CommentMessage) error
+	DeleteCommentMessageRow(ctx context.Context, id string) error
 }

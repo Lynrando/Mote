@@ -155,6 +155,7 @@ Notes CLI (works with or without the desktop app running!):
     mote board|canvas attach <board-ref> <note-ref> [--x N] [--y N] [--mode compact|expanded] [--json]
     mote board|canvas detach <board-ref> <note-ref> [--json]
     mote board|canvas rm <board-ref> [--permanent] | restore <board-ref>
+    mote comment <ls|show|add|reply|edit|resolve|reopen|rm> ... [--json]
     mote export --out <backup.zip> [--include-trash] [--json]
     mote import <path-to-md-or-dir-or-zip> [--folder <path|id>] [--json]
 

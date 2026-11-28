@@ -1425,7 +1425,7 @@ func (e *BlockEditor) selectionAnchorBounds(blk *BlockNode, loc *BlockLocation, 
 }
 
 func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contracts.BlockEditorProps) {
-	if props.ReadOnly || e.focusedBlockID == "" || len(e.selectedBlockIDs) > 0 || e.slashMenu.open || e.linkMenu.open || e.inlineMathEditBlockID != "" {
+	if props.ReadOnly || e.focusedBlockID == "" || len(e.selectedBlockIDs) > 0 || e.slashMenu.open || e.linkMenu.open || e.inlineMathEditBlockID != "" || e.commentPop.mode != commentPopNone {
 		return
 	}
 	st, ok := e.richStates[e.focusedBlockID]
@@ -1454,7 +1454,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 		e.emitChange(props)
 	}
 
-	barEstW := max(float32(430), 368+float32(utf8.RuneCountInString(turnLabel))*6.5)
+	barEstW := max(float32(516), 454+float32(utf8.RuneCountInString(turnLabel))*6.5)
 	selTopY, selBottomY, selCenterX := e.selectionAnchorBounds(blk, loc, st, props)
 
 	ui.Overlay(c, func() {
@@ -1606,6 +1606,19 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 						e.invalidate()
 					}).
 					Render(c).Label("Link")
+
+				design.GhostButton("tb-comment").
+					Size(design.ButtonSm).
+					Radius(btnR).
+					Icon("message-square").
+					Label("Comment").
+					Tooltip("Comment (⌘⇧M)").
+					KeepFocus().
+					OnClick(func() {
+						e.toolbarDropdown = tbDropNone
+						e.openInlineCommentComposer(blk, loc, st, props)
+					}).
+					Render(c)
 
 				design.ButtonGroupSeparator(c)
 

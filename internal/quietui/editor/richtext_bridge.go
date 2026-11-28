@@ -23,6 +23,7 @@ const (
 	noteLinkTagRes       = "nl:res:"
 	noteLinkTagUnres     = "nl:unres:"
 	inlineMathTag        = "im:"
+	commentTagPrefix     = "cm:"
 	noteLinkIconPadStart = float32(15)
 )
 
@@ -33,6 +34,7 @@ type inlineRegistry struct {
 	inlineMaths   map[string]InlineNode
 	unknownNodes  map[string]InlineNode
 	linkExtra     map[string]map[string]any // href -> extra attrs
+	commentExtra  map[string]map[string]any // threadId -> extra attrs
 	colorSpec     map[ui.Color]string       // rendered ui.Color -> canonical persisted color
 	bgSpec        map[ui.Color]string       // rendered highlight ui.Color -> canonical persisted color
 	mathRects     map[string]ui.Rect        // key -> live window-space attachment rect
@@ -46,6 +48,7 @@ func newInlineRegistry() *inlineRegistry {
 		inlineMaths:  make(map[string]InlineNode),
 		unknownNodes: make(map[string]InlineNode),
 		linkExtra:    make(map[string]map[string]any),
+		commentExtra: make(map[string]map[string]any),
 		colorSpec:    make(map[ui.Color]string),
 		bgSpec:       make(map[ui.Color]string),
 		mathRects:    make(map[string]ui.Rect),
@@ -294,7 +297,10 @@ func RichTextToInlines(t richtext.Text, reg *inlineRegistry) []InlineNode {
 }
 
 func marksToRichAttrs(marks []Mark, reg *inlineRegistry) richtext.Attributes {
-	var a richtext.Attributes
+	var (
+		a          richtext.Attributes
+		commentIDs []string
+	)
 	for _, m := range marks {
 		switch m.Type {
 		case "bold":
@@ -333,7 +339,27 @@ func marksToRichAttrs(marks []Mark, reg *inlineRegistry) richtext.Attributes {
 			if reg != nil {
 				reg.bgSpec[col] = spec
 			}
+		case "comment":
+			tid := strings.TrimSpace(attrStr(m.Attrs, "threadId"))
+			if tid != "" {
+				dup := false
+				for _, ex := range commentIDs {
+					if ex == tid {
+						dup = true
+						break
+					}
+				}
+				if !dup {
+					commentIDs = append(commentIDs, tid)
+				}
+				if len(m.Attrs) > 1 && reg != nil {
+					reg.commentExtra[tid] = cloneAttrMap(m.Attrs)
+				}
+			}
 		}
+	}
+	if len(commentIDs) > 0 {
+		a.Tag = commentTagPrefix + strings.Join(commentIDs, ",")
 	}
 	return a
 }
@@ -377,7 +403,124 @@ func richAttrsToMarks(a richtext.Attributes, reg *inlineRegistry) []Mark {
 			marks = append(marks, Mark{Type: "highlight", Attrs: map[string]any{"color": spec}})
 		}
 	}
+	for _, tid := range ParseCommentTagIDs(a.Tag) {
+		attrs := map[string]any{"threadId": tid}
+		if reg != nil {
+			if extra, ok := reg.commentExtra[tid]; ok {
+				attrs = cloneAttrMap(extra)
+				attrs["threadId"] = tid
+			}
+		}
+		marks = append(marks, Mark{Type: "comment", Attrs: attrs})
+	}
 	return marks
+}
+
+// ParseCommentTagIDs extracts ordered thread IDs from a richtext Tag prefixed with "cm:".
+func ParseCommentTagIDs(tag string) []string {
+	if !strings.HasPrefix(tag, commentTagPrefix) {
+		return nil
+	}
+	rest := strings.TrimPrefix(tag, commentTagPrefix)
+	if rest == "" {
+		return nil
+	}
+	parts := strings.Split(rest, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		t := strings.TrimSpace(p)
+		if t == "" {
+			continue
+		}
+		dup := false
+		for _, ex := range out {
+			if ex == t {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func appendCommentTag(existingTag, threadID string) string {
+	tid := strings.TrimSpace(threadID)
+	if tid == "" {
+		return existingTag
+	}
+	if strings.HasPrefix(existingTag, noteLinkTagRes) ||
+		strings.HasPrefix(existingTag, noteLinkTagUnres) ||
+		strings.HasPrefix(existingTag, inlineMathTag) {
+		return existingTag
+	}
+	ids := ParseCommentTagIDs(existingTag)
+	for _, id := range ids {
+		if id == tid {
+			return commentTagPrefix + strings.Join(ids, ",")
+		}
+	}
+	ids = append(ids, tid)
+	return commentTagPrefix + strings.Join(ids, ",")
+}
+
+// CommentAmberWashColor returns Notion's signature warm amber/yellow translucent wash for open comments:
+// Light mode: rgba(255, 212, 0, 0.18) normal / rgba(255, 212, 0, 0.32) active.
+// Dark mode:  rgba(255, 204, 0, 0.22) normal / rgba(255, 204, 0, 0.32) active.
+func CommentAmberWashColor(active bool) ui.Color {
+	if theme.Dark() {
+		if active {
+			return ui.Color{R: 255, G: 204, B: 0, A: 82}
+		}
+		return ui.Color{R: 255, G: 204, B: 0, A: 56}
+	}
+	if active {
+		return ui.Color{R: 255, G: 212, B: 0, A: 82}
+	}
+	return ui.Color{R: 255, G: 212, B: 0, A: 46}
+}
+
+// CommentAmberUnderlineColor returns Notion's crisp warm amber bottom underline color (#EAB308 / #CA8A04).
+func CommentAmberUnderlineColor(active bool) ui.Color {
+	if theme.Dark() {
+		if active {
+			return theme.Hex(0xEAB308)
+		}
+		return theme.Hex(0xCA8A04)
+	}
+	if active {
+		return theme.Hex(0xCA8A04)
+	}
+	return theme.Hex(0xEAB308)
+}
+
+// StyleCommentSpan applies Notion's warm amber highlight wash to spans belonging to an OPEN comment thread,
+// while leaving resolved or deleted comment spans 100% clean (zero wash, zero underline).
+func StyleCommentSpan(tag string, s *ui.Span, isOpen func(threadID string) bool, activeThreadID string) {
+	if isOpen == nil {
+		return
+	}
+	ids := ParseCommentTagIDs(tag)
+	if len(ids) == 0 {
+		return
+	}
+	anyOpen := false
+	isActive := false
+	for _, id := range ids {
+		if isOpen(id) {
+			anyOpen = true
+			if activeThreadID != "" && id == activeThreadID {
+				isActive = true
+			}
+		}
+	}
+	if !anyOpen {
+		return
+	}
+	s.Background = CommentAmberWashColor(isActive)
+	s.Radius = 2
 }
 
 func canonicalColorSpec(c ui.Color, reg *inlineRegistry, isBg bool) string {

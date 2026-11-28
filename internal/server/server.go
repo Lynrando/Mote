@@ -127,6 +127,15 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("POST /api/v1/notes/{id}/revisions/{revId}/restore", s.handleRestoreNoteRevision)
 	mux.HandleFunc("GET /api/v1/notes/{id}/export/md", s.handleExportNoteMD)
 
+	// Comments (inline selection threads, block comments, page comments)
+	mux.HandleFunc("GET /api/v1/notes/{id}/comments", s.handleListNoteComments)
+	mux.HandleFunc("POST /api/v1/notes/{id}/comments", s.handleCreateNoteComment)
+	mux.HandleFunc("GET /api/v1/comments/{threadId}", s.handleGetCommentThread)
+	mux.HandleFunc("POST /api/v1/comments/{threadId}/replies", s.handleReplyCommentThread)
+	mux.HandleFunc("POST /api/v1/comments/{threadId}/resolve", s.handleResolveCommentThread)
+	mux.HandleFunc("PATCH /api/v1/comments/messages/{msgId}", s.handleEditCommentMessage)
+	mux.HandleFunc("DELETE /api/v1/comments/{id}", s.handleDeleteComment)
+
 	// Folders
 	mux.HandleFunc("GET /api/v1/folders", s.handleListFolders)
 	mux.HandleFunc("POST /api/v1/folders", s.handleCreateFolder)

@@ -28,6 +28,7 @@ func (a *App) OpenHistory(noteID string) {
 		return
 	}
 	a.closeAllMenus()
+	a.CloseCommentsDrawer()
 	a.historyOpen = true
 	a.historyNoteID = noteID
 	a.historyList = revs

@@ -398,6 +398,7 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 			if showGutter {
 				thisClaimed = e.renderBlockHandle(c, parent, idx, blk, props, depth, inCol, colIdx, isHovered && !childClaimedHover, blockMenuOpen)
 			}
+			e.renderBlockCommentGutterPill(c, blk, props, handleTopMargin(blk, props.Compact), depth, inCol)
 			e.innerHoveredThisFrame = savedInner || childClaimedHover || thisClaimed
 		})
 	})
@@ -895,11 +896,11 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 	}
 
 	ui.Overlay(c, func() {
-		estH := float32(236)
-		maxH := float32(360)
+		estH := float32(268)
+		maxH := float32(392)
 		if inColumn {
-			estH = 388
-			maxH = 440
+			estH = 420
+			maxH = 468
 		}
 		left, top, fitH, _ := placePopover(c, anchor, design.AlignStart, design.MenuWSM, estH, maxH)
 
@@ -1001,6 +1002,19 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 							c.WriteClipboard(linkRef)
 							e.blockMenuID = ""
 							e.blockMenuSubTurn = false
+						}).
+						Render(c)
+
+					commentEl := design.NewMenuItem("bm-comment").
+						Icon("message-square").
+						Label("Comment").
+						Shortcut("⌘⇧M").
+						KeepFocus().
+						OnClick(func() {
+							rect := e.blockMenuAnchorRect
+							e.blockMenuID = ""
+							e.blockMenuSubTurn = false
+							e.openBlockCommentComposer(blk.ID, rect)
 						}).
 						Render(c)
 
@@ -1123,7 +1137,7 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 						}).
 						Render(c)
 
-					if e.blockMenuSubTurn && (upEl.Hovered() || downEl.Hovered() || dupEl.Hovered() || linkEl.Hovered() || colMenuHovered || delEl.Hovered()) {
+					if e.blockMenuSubTurn && (upEl.Hovered() || downEl.Hovered() || dupEl.Hovered() || linkEl.Hovered() || commentEl.Hovered() || colMenuHovered || delEl.Hovered()) {
 						e.blockMenuSubTurn = false
 						e.invalidate()
 					}
@@ -1388,7 +1402,8 @@ func (e *BlockEditor) renderRichTextBlockWithPad(
 	}
 
 	blockMatches := e.matchesForBlock(blk.ID)
-	spansVer := e.findVersion*100000 + e.find.Current + 1
+	spansVer := e.findVersion*100000 + e.find.Current + 1 + e.commentStyleVersion(props)*17
+	activeCommentTID := e.activeCommentThreadID(props)
 
 	opts := richtext.EditorOptions{
 		Label:        blk.Type,
@@ -1401,6 +1416,9 @@ func (e *BlockEditor) renderRichTextBlockWithPad(
 		SpansVersion: spansVer,
 		TagStyle: func(tag string, s *ui.Span) {
 			StyleNoteLinkSpan(tag, s)
+			StyleCommentSpan(tag, s, func(tid string) bool {
+				return e.isOpenCommentThread(tid, props)
+			}, activeCommentTID)
 		},
 		Spans: func(paraIdx int, _ richtext.ParagraphStyle, spans []ui.Span) []ui.Span {
 			// Note: checkedStrike uses an optically centered DrawOver line instead of
@@ -1522,7 +1540,17 @@ func (e *BlockEditor) renderRichTextBlockWithPad(
 		}
 
 		hasLinks := hasAnyNoteLink(blk.Inlines)
-		if hasLinks || checkedStrike {
+		hasOpenComments := hasAnyOpenCommentInlines(blk.Inlines, func(tid string) bool {
+			return e.isOpenCommentThread(tid, props)
+		})
+		if hasOpenComments {
+			edFont := opts.Font
+			wrap.HandleInput(func(ev ui.InputEvent) bool {
+				e.checkInlineCommentClick(blk, st, ed, edFont, ev, props)
+				return false
+			})
+		}
+		if hasLinks || checkedStrike || hasOpenComments {
 			drawFont := opts.Font
 			plainForStrike := ""
 			if checkedStrike {
@@ -1530,6 +1558,9 @@ func (e *BlockEditor) renderRichTextBlockWithPad(
 			}
 			strikeCol := design.Alpha(theme.TodoDone(), 0.85)
 			ed.DrawOver(func(pt *ui.Painter, r ui.Rect) {
+				if hasOpenComments {
+					e.drawInlineCommentUnderlines(pt, r, st, drawFont, props)
+				}
 				if checkedStrike && strings.TrimSpace(plainForStrike) != "" {
 					for _, lr := range computeTodoStrikeLines(plainForStrike, drawFont, r.W) {
 						pt.Fill(ui.Rect{
@@ -2139,6 +2170,14 @@ func (e *BlockEditor) handleRichBlockKey(c *ui.Context, blk *BlockNode, st *bloc
 	if mods == (ui.Cmd|ui.Shift) && key == ui.KeyE {
 		e.toolbarDropdown = tbDropNone
 		e.convertSelectionToInlineMath(blk, st, props)
+		return true
+	}
+	if mods == (ui.Cmd|ui.Shift) && key == ui.KeyM {
+		var loc *BlockLocation
+		if foundLoc, ok := e.doc.FindBlock(blk.ID); ok {
+			loc = foundLoc
+		}
+		e.handleCommentShortcutInBlock(blk, loc, st, props)
 		return true
 	}
 
