@@ -1922,6 +1922,46 @@ func (a *App) buildEditorDeps() contracts.BlockEditorDeps {
 		RenderEmbeddedWhiteboard: func(c *ui.Context, wbID string, height float32) {
 			a.renderEmbeddedWhiteboardBlock(c, wbID, height)
 		},
+		ListCollections: func() []contracts.CollectionSummary {
+			snap := a.st.Snapshot()
+			out := make([]contracts.CollectionSummary, 0, len(snap.Databases))
+			for _, db := range snap.Databases {
+				if db.DeletedAt != nil {
+					continue
+				}
+				name := strings.TrimSpace(db.Name)
+				if name == "" {
+					name = "未命名集合"
+				}
+				out = append(out, contracts.CollectionSummary{
+					ID:          db.ID,
+					Name:        name,
+					RecordCount: len(collectionRowsForDB(snap, db.ID)),
+				})
+			}
+			return out
+		},
+		OnCreateCollection: func() (string, string, error) {
+			ops := a.st.NoteOps()
+			if ops == nil {
+				return "", "", fmt.Errorf("noteops unavailable")
+			}
+			created, err := ops.CreateDatabase(context.Background(), noteops.CreateDatabaseInput{
+				Name:     "内嵌集合",
+				Template: "tasks",
+			})
+			if err != nil {
+				return "", "", err
+			}
+			_ = a.st.Refresh(context.Background())
+			return created.ID, created.Name, nil
+		},
+		OnOpenCollection: func(dbID string) {
+			a.OpenCollection(dbID)
+		},
+		RenderEmbeddedCollection: func(c *ui.Context, blockID, dbID string) {
+			a.renderEmbeddedCollectionBlock(c, blockID, dbID)
+		},
 		OnBlockDeleted: func(label string, undo func()) {
 			if strings.TrimSpace(label) == "" {
 				label = "块"

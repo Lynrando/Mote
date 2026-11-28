@@ -226,6 +226,13 @@ type TemplateSummary struct {
 	Scope       string
 }
 
+// CollectionSummary describes an active Collection offered for document embedded views.
+type CollectionSummary struct {
+	ID          string
+	Name        string
+	RecordCount int
+}
+
 // --- Native Block Editor Contracts ---
 
 // BlockEditorDeps injects host services and callbacks into a native block editor instance.
@@ -245,6 +252,10 @@ type BlockEditorDeps struct {
 	OnOpenWhiteboardModal    func(wbID string)
 	GetWhiteboardSummary     func(wbID string) (*model.WhiteboardSummary, bool)
 	RenderEmbeddedWhiteboard func(c *ui.Context, wbID string, height float32)
+	ListCollections          func() []CollectionSummary
+	OnCreateCollection       func() (id, title string, err error)
+	OnOpenCollection         func(dbID string)
+	RenderEmbeddedCollection func(c *ui.Context, blockID, dbID string)
 	OnBlockDeleted           func(label string, undo func())
 	Invalidate               func()
 }
