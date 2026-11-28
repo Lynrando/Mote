@@ -294,13 +294,18 @@ type CreateDatabaseInput struct {
 }
 
 type UpdateDatabaseInput struct {
-	Name            *string `json:"name,omitempty"`
-	Icon            *string `json:"icon,omitempty"`
-	Description     *string `json:"description,omitempty"`
-	FolderID        *string `json:"folder_id,omitempty"`
-	HasFolderID     bool    `json:"-"`
-	SystemPropsJSON *string `json:"system_props_json,omitempty"`
-	SortOrder       *string `json:"sort_order,omitempty"`
+	Name            *string         `json:"name,omitempty"`
+	Icon            *string         `json:"icon,omitempty"`
+	Description     *string         `json:"description,omitempty"`
+	FolderID        *string         `json:"folder_id,omitempty"`
+	Folder          *string         `json:"folder,omitempty"`
+	MoveToRoot      bool            `json:"move_to_root,omitempty"`
+	HasFolderID     bool            `json:"-"`
+	RecordLayout    *string         `json:"record_layout,omitempty"`
+	IsEmbedded      *model.FlexBool `json:"is_embedded,omitempty"`
+	ContentEnabled  *model.FlexBool `json:"content_enabled,omitempty"`
+	SystemPropsJSON *string         `json:"system_props_json,omitempty"`
+	SortOrder       *string         `json:"sort_order,omitempty"`
 }
 
 type CreatePropertyInput struct {
@@ -2319,11 +2324,6 @@ func (s *Service) UpdateDatabaseByID(ctx context.Context, id string, in UpdateDa
 	return &updated, nil
 }
 
-// UpdateCollection updates metadata, folder assignment, or system properties on a Collection by ID.
-func (s *Service) UpdateCollection(ctx context.Context, id string, in UpdateDatabaseInput) (*model.Database, error) {
-	return s.UpdateDatabaseByID(ctx, id, in)
-}
-
 // DeleteDatabaseByID soft-deletes (or permanently deletes) a Collection by ID.
 func (s *Service) DeleteDatabaseByID(ctx context.Context, id string, permanent bool) (*model.Database, error) {
 	id = strings.TrimSpace(id)
@@ -2559,8 +2559,17 @@ var validPropertyTypes = map[string]bool{
 	"url":          true,
 	"email":        true,
 	"phone":        true,
-	"created_time": true,
-	"updated_time": true,
+	"created_time":     true,
+	"updated_time":     true,
+	"last_edited_time": true,
+}
+
+func normalizePropertyTypeKey(raw string) string {
+	t := strings.ToLower(strings.TrimSpace(raw))
+	if t == "last_edited_time" {
+		return model.PropTypeUpdatedTime
+	}
+	return t
 }
 
 func defaultStatusOptions() []PropertyOption {
@@ -2598,7 +2607,7 @@ func (s *Service) CreateProperty(ctx context.Context, in CreatePropertyInput) (*
 	if name == "" {
 		return nil, &BadRequestError{Message: "property name is required"}
 	}
-	propType := strings.TrimSpace(in.Type)
+	propType := normalizePropertyTypeKey(in.Type)
 	if !validPropertyTypes[propType] {
 		return nil, &BadRequestError{Message: fmt.Sprintf("unsupported property type %q", in.Type)}
 	}
@@ -2671,9 +2680,9 @@ func (s *Service) UpdateProperty(ctx context.Context, id string, in UpdateProper
 			updated.Name = n
 		}
 		if in.Type != nil {
-			t := strings.TrimSpace(*in.Type)
+			t := normalizePropertyTypeKey(*in.Type)
 			if !validPropertyTypes[t] {
-				return &BadRequestError{Message: fmt.Sprintf("unsupported property type %q", t)}
+				return &BadRequestError{Message: fmt.Sprintf("unsupported property type %q", *in.Type)}
 			}
 			updated.Type = t
 		}
