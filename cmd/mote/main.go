@@ -306,17 +306,22 @@ func runDesktop(args []string) error {
 		ExternalSSEURL: externalSSEURL,
 		Logger:         logger,
 	})
-	if !appState.Prefs().DemoSeeded {
+	initPrefs := appState.Prefs()
+	if initPrefs.OnboardingCompleted && !initPrefs.DemoSeeded {
+		// Existing workspace that already completed onboarding: seed starter demo once without re-triggering onboarding.
 		if _, err := stack.noteOps.SeedDemoWorkspace(srvCtx, noteops.SeedDemoInput{}); err != nil {
 			logger.Warn("failed to seed demo workspace on launch", "error", err)
 		} else {
 			_ = appState.UpdatePrefs(func(p *state.UIPrefs) {
 				p.DemoSeeded = true
-				p.OnboardingCompleted = true
 			})
+			_ = appState.Refresh(srvCtx)
 		}
 	}
 	nativeApp := shell.NewApp(appState)
+	if !initPrefs.OnboardingCompleted && !initPrefs.DemoSeeded {
+		nativeApp.SetSeedDemoOnFirstOnboarding(true)
+	}
 
 	// 4. Launch pure native MyGo GPU desktop shell (must run on main goroutine).
 	return desktop.Run(desktop.Options{

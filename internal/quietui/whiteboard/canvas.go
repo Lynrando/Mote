@@ -808,6 +808,7 @@ func (cv *Canvas) renderInlineTextEditor(c *ui.Context, pal BoardPalette) {
 		ZIndex(20)
 	design.ApplyShadows(wrap, design.ShadowPopover())
 
+	var textFocusLeft bool
 	wrap.Children(func() {
 		ta := ui.TextAreaBase(c.Key("wb-inline-ta-"+ed.elementID), &ed.value).
 			FillWidth().
@@ -837,8 +838,13 @@ func (cv *Canvas) renderInlineTextEditor(c *ui.Context, pal BoardPalette) {
 		if !ed.focused {
 			ta.AutoFocus()
 			ed.focused = true
+		} else if ta.FocusLeft() {
+			textFocusLeft = true
 		}
 	})
+	if textFocusLeft || wrap.PressedOutside() {
+		cv.commitInlineEdit()
+	}
 }
 
 // --- Keyboard shortcuts (100% suppressed while editing text or in modal!) ---

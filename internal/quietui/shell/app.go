@@ -167,6 +167,7 @@ type App struct {
 	historyDetail        *noteops.NoteRevisionDetail
 	historyPreviewEditor contracts.BlockEditorHandle
 	historyPreviewVer    uint64
+	historyBannerPressed bool
 
 	// --- Notion-Style Comments & 320pt Right-Side Comments Drawer ---
 	commentsDrawerOpen      bool
@@ -187,6 +188,8 @@ type App struct {
 	drawerReplyDrafts       map[string]*string
 	drawerEditMsgID         string
 	drawerEditMsgDraft      string
+	drawerEditMsgFocus      bool
+	tbCommentsBtnPressed    bool
 
 	// --- Command & Search Dialog (⌘K / ⌘J) ---
 	searchOpen  bool

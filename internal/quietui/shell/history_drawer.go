@@ -112,13 +112,14 @@ func revisionReasonLabel(reason string) string {
 // renderHistoryPreviewBanner renders the in-place read-only mode bar at the top of NoteView
 // while a historical snapshot is being previewed.
 func (a *App) renderHistoryPreviewBanner(c *ui.Context) {
+	a.historyBannerPressed = false
 	if !a.historyOpen || a.historyDetail == nil {
 		return
 	}
 	when := formatDateTime(a.historyDetail.CreatedAt)
 	label := fmt.Sprintf("Previewing snapshot from %s (read-only)", when)
 
-	ui.Row(c).Key("history-preview-banner").
+	banner := ui.Row(c).Key("history-preview-banner").
 		FillWidth().
 		Height(HistoryBannerH).
 		Padding(0, HistoryDrawerW+20, 0, 16).
@@ -127,30 +128,34 @@ func (a *App) renderHistoryPreviewBanner(c *ui.Context) {
 		Background(design.ColorMuted()).
 		BorderWidth(0, 0, 1, 0).
 		BorderColor(design.ColorBorder()).
-		Shrink(0).
-		Children(func() {
-			design.Icon(c, "restore", 15, design.ColorMutedForeground())
-			ui.Text(c, label).
-				SingleLine().
-				Grow(1).
-				MinWidth(0).
-				Font(theme.UIFamily()).
-				FontSize(design.TextXS).
-				FontWeight(500).
-				TextColor(design.ColorForeground())
+		Shrink(0)
+	banner.Children(func() {
+		design.Icon(c, "restore", 15, design.ColorMutedForeground())
+		ui.Text(c, label).
+			SingleLine().
+			Grow(1).
+			MinWidth(0).
+			Font(theme.UIFamily()).
+			FontSize(design.TextXS).
+			FontWeight(500).
+			TextColor(design.ColorForeground())
 
-			design.OutlineButton("history-banner-back").
-				Size(design.ButtonSm).
-				Label("Back to current").
-				OnClick(func() { a.exitHistoryPreview() }).
-				Render(c)
+		backEl := design.OutlineButton("history-banner-back").
+			Size(design.ButtonSm).
+			Label("Back to current").
+			OnClick(func() { a.exitHistoryPreview() }).
+			Render(c)
 
-			design.PrimaryButton("history-banner-restore").
-				Size(design.ButtonSm).
-				Label("Restore this version").
-				OnClick(func() { a.restoreSelectedHistoryRevision() }).
-				Render(c)
-		})
+		restEl := design.PrimaryButton("history-banner-restore").
+			Size(design.ButtonSm).
+			Label("Restore this version").
+			OnClick(func() { a.restoreSelectedHistoryRevision() }).
+			Render(c)
+
+		if backEl.Pressed() || restEl.Pressed() {
+			a.historyBannerPressed = true
+		}
+	})
 }
 
 // renderHistoryDrawer renders Quiet.md's right-docked 320pt floating Version History panel
@@ -164,6 +169,11 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 	ui.Overlay(c, func() {
 		drawer := design.NewPopover("history-drawer").
 			Width(HistoryDrawerW).
+			OnClickOutside(func() {
+				if !a.historyBannerPressed {
+					a.closeHistory()
+				}
+			}).
 			Render(c, func(c *ui.Context) {
 				// Header
 				ui.Row(c).Key("history-hdr").

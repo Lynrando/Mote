@@ -143,34 +143,31 @@ func saveOnboardingShot(t *testing.T, name string, tt *ui.Tester) {
 	}
 }
 
-func TestOnboardingBackdropGenerationAndDeterminism(t *testing.T) {
-	img1 := generateOnboardingBackdropImage(onboardingBackdropW, onboardingBackdropH)
-	img2 := generateOnboardingBackdropImage(onboardingBackdropW, onboardingBackdropH)
-	if img1.Bounds().Dx() != onboardingBackdropW || img1.Bounds().Dy() != onboardingBackdropH {
-		t.Fatalf("unexpected backdrop bounds: %v", img1.Bounds())
-	}
-	if !bytes.Equal(img1.Pix, img2.Pix) {
-		t.Fatal("expected deterministic offline Bayer 4x4 pixel-art backdrop")
+func TestOnboardingFirstRunDemoWorkspaceSeedingOnFinish(t *testing.T) {
+	fx := newEmptyOnboardingFixture(t)
+	defer fx.cleanup()
+
+	fx.app.SetSeedDemoOnFirstOnboarding(true)
+	tt := newOnboardingTester(fx.app, false)
+	if !fx.app.shouldShowOnboarding() || fx.app.OnboardingStep() != 1 {
+		t.Fatalf("expected fresh first-run workspace to show Onboarding Step 1 even with demo seeding armed")
 	}
 
-	// Verify sunlit blue sky, verdant meadow, and dark framing foliage canopy regions.
-	skyPx := img1.RGBAAt(160, 20)
-	meadowPx := img1.RGBAAt(160, 165)
-	canopyPx := img1.RGBAAt(8, 8)
-	if skyPx.B <= skyPx.R {
-		t.Errorf("expected sunlit blue sky at (160,20), got %+v", skyPx)
-	}
-	if meadowPx.G <= meadowPx.R || meadowPx.G <= meadowPx.B {
-		t.Errorf("expected green meadow at (160,165), got %+v", meadowPx)
-	}
-	if canopyPx.G <= canopyPx.R || canopyPx.G > 130 {
-		t.Errorf("expected deep leafy canopy silhouette at (8,8), got %+v", canopyPx)
+	clickOnboardingButton(t, tt, "Next ↵")
+	if !tt.HasText("Sample workspace") {
+		t.Fatalf("expected 'Sample workspace' card on Step 2; texts=%v", tt.Texts())
 	}
 
-	b1 := onboardingBackdropBitmap()
-	b2 := onboardingBackdropBitmap()
-	if b1 == nil || b1 != b2 {
-		t.Fatal("expected onboardingBackdropBitmap() to return a cached singleton *ui.Bitmap")
+	clickOnboardingButton(t, tt, "Get started ↵")
+	if fx.app.shouldShowOnboarding() {
+		t.Fatal("expected onboarding to finish after Get started ↵")
+	}
+	if !fx.st.Prefs().OnboardingCompleted || !fx.st.Prefs().DemoSeeded {
+		t.Fatalf("expected OnboardingCompleted=true and DemoSeeded=true, got %+v", fx.st.Prefs())
+	}
+	if len(fx.st.Snapshot().Notes) == 0 || len(fx.st.Snapshot().Databases) == 0 {
+		t.Fatalf("expected demo notes and collection seeded on finish, got notes=%d dbs=%d",
+			len(fx.st.Snapshot().Notes), len(fx.st.Snapshot().Databases))
 	}
 }
 
@@ -490,7 +487,7 @@ func TestOnboardingHeadless1440x900Renders(t *testing.T) {
 	// Use clean "~/.mote" path display for authentic visual verification.
 	fx.app.onboardingUI().dataDirOverride = "~/.mote"
 
-	// 1. Step 1 under Light host theme (frosted cards MUST stay cohesive dark glass).
+	// 1. Step 1 under Light Apple Glass theme (airy frost backdrop + pure white glass cards).
 	ttLight := newOnboardingTester(fx.app, false)
 	saveOnboardingShot(t, "quiet-onboarding-step1-light-host", ttLight)
 
@@ -500,11 +497,11 @@ func TestOnboardingHeadless1440x900Renders(t *testing.T) {
 	}
 	skySample := img1.RGBAAt(720, 64)
 	cardSample := img1.RGBAAt(720, 500)
-	if skySample.B < 90 || skySample.B <= skySample.R {
-		t.Errorf("expected sunlit blue sky at (720,64), got %+v", skySample)
+	if skySample.R < 200 || skySample.G < 210 || skySample.B < 225 {
+		t.Errorf("expected airy light frost backdrop at (720,64), got %+v", skySample)
 	}
-	if cardSample.R > 95 || cardSample.G > 95 || cardSample.B > 105 {
-		t.Errorf("expected dark frosted glass card at (720,500), got %+v", cardSample)
+	if cardSample.R < 230 || cardSample.G < 230 || cardSample.B < 235 {
+		t.Errorf("expected luminous white glass card at (720,500), got %+v", cardSample)
 	}
 
 	// 2. Step 2 idle render.
