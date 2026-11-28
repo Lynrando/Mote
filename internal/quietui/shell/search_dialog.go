@@ -325,14 +325,13 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 				Render(c, func(c *ui.Context) {
 					// Top search input
 					prevQ := a.searchQuery
-					fieldEl := design.TextField(c, "search-input", &a.searchQuery, "Search notes, canvases, folders, or commands…",
+					wantFocus := a.searchFocus
+					a.searchFocus = false
+					design.TextField(c, "search-input", &a.searchQuery, "Search notes, canvases, folders, or commands…",
 						design.WithLeadingIcon("search"),
+						design.WithAutoFocus(wantFocus),
 						design.WithOnSubmit(func(string) { runSelected() }),
 					)
-					if a.searchFocus {
-						fieldEl.Focus()
-						a.searchFocus = false
-					}
 					if a.searchQuery != prevQ {
 						a.searchIndex = 0
 					}
@@ -412,6 +411,7 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 									AlignItems(ui.Center).
 									FocusRing(false).
 									Cursor(ui.CursorPointer).
+									Transition(design.WithMotion(c, design.TransitionColors())).
 									OnClick(func() {
 										a.searchOpen = false
 										if item.run != nil {

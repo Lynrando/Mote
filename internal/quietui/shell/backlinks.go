@@ -373,11 +373,16 @@ func (a *App) renderBacklinksCard(
 								FontSize(design.TextXS).
 								FontWeight(weight).
 								TextColor(fg)
-							barCol := ui.Transparent
-							if active {
-								barCol = design.ColorBrandAccent()
-							}
-							ui.Box(c).FillWidth().Height(1.5).Radius(1).Background(barCol)
+							ui.Box(c).FillWidth().Height(1.5).Children(func() {
+								if active {
+									ui.Box(c).Key("links-active-bar-"+noteID).
+										Fill().
+										Radius(1).
+										PassThrough().
+										Background(design.ColorBrandAccent()).
+										Transition(design.WithMotion(c, design.TransitionMatchedIndicator("links-tab:"+noteID)))
+								}
+							})
 						})
 					}
 
@@ -493,7 +498,7 @@ func (a *App) renderBacklinksCard(
 						}
 					})
 				}); panel != (ui.Element{}) {
-					panel.FillWidth().Background(ui.Transparent)
+					panel.FillWidth().Background(ui.Transparent).Transition(design.WithMotion(c, design.TransitionCollapse()))
 				}
 			})
 		})

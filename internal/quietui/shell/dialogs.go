@@ -233,14 +233,13 @@ func (a *App) renderCreateFolderDialog(c *ui.Context) {
 				Render(c, func(c *ui.Context) {
 					ui.Column(c).FillWidth().Gap(8).Children(func() {
 						design.Label(c, "Folder name")
-						fieldEl := design.TextField(c, "cf-name-field", &a.createFolderName, "e.g. Work, Reading Notes…",
+						wantFocus := a.createFolderFocus
+						a.createFolderFocus = false
+						design.TextField(c, "cf-name-field", &a.createFolderName, "e.g. Work, Reading Notes…",
 							design.WithLeadingIcon("folder"),
+							design.WithAutoFocus(wantFocus),
 							design.WithOnSubmit(func(string) { submit() }),
 						)
-						if a.createFolderFocus {
-							fieldEl.Focus()
-							a.createFolderFocus = false
-						}
 					})
 				})
 		})

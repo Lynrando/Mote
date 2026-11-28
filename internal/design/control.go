@@ -63,7 +63,8 @@ func Checkbox(c *ui.Context, on bool, opts ...CheckboxOption) ui.Element {
 	el.Size(g.Checkbox, g.Checkbox).
 		Shrink(0).
 		Center().
-		Radius(cbR)
+		Radius(cbR).
+		Transition(WithMotion(c, TransitionColors()))
 
 	if cfg.disabled {
 		el.Disabled(true).DimDisabled(false).Opacity(0.5)
@@ -143,7 +144,8 @@ func Radio(c *ui.Context, on bool, opts ...RadioOption) ui.Element {
 	el.Size(g.Checkbox, g.Checkbox).
 		Shrink(0).
 		Center().
-		Radius(RadiusPill)
+		Radius(RadiusPill).
+		Transition(WithMotion(c, TransitionColors()))
 
 	if cfg.disabled {
 		el.Disabled(true).DimDisabled(false).Opacity(0.5)
@@ -284,10 +286,10 @@ func (s *Segment) OnClick(fn func()) *Segment { s.onClick = fn; return s }
 
 // Render builds the Segment button element sized naturally to its content.
 func (s *Segment) Render(c *ui.Context) ui.Element {
-	return s.render(c, false)
+	return s.render(c, false, "")
 }
 
-func (s *Segment) render(c *ui.Context, equalWidth bool) ui.Element {
+func (s *Segment) render(c *ui.Context, equalWidth bool, groupID string) ui.Element {
 	g := GeoOf()
 	dark := theme.Dark()
 	segH := g.SegH - 2*g.SegPad - 1
@@ -317,7 +319,8 @@ func (s *Segment) render(c *ui.Context, equalWidth bool) ui.Element {
 		FocusRing(false).
 		Font(theme.UIFamily()).
 		FontSize(g.Text).
-		Selected(s.selected)
+		Selected(s.selected).
+		Transition(WithMotion(c, TransitionColors()))
 
 	if s.label != "" {
 		el.Label(s.label)
@@ -340,19 +343,22 @@ func (s *Segment) render(c *ui.Context, equalWidth bool) ui.Element {
 	}
 	el.TextColor(fg)
 
-	if s.selected {
-		if dark {
-			if theme.IsGlassSurface() {
-				el.Background(Alpha(theme.Hex(N0), 0.16)).Border(0.5, Alpha(theme.Hex(N0), 0.14))
+	useMatchedPill := groupID != ""
+	if !useMatchedPill {
+		if s.selected {
+			if dark {
+				if theme.IsGlassSurface() {
+					el.Background(Alpha(theme.Hex(N0), 0.16)).Border(0.5, Alpha(theme.Hex(N0), 0.14))
+				} else {
+					el.Background(Alpha(ColorInput(), 0.3)).Border(1, ColorInput())
+				}
 			} else {
-				el.Background(Alpha(ColorInput(), 0.3)).Border(1, ColorInput())
+				el.Background(theme.Hex(N0)).Border(0.5, ColorSurfaceRim())
+				ApplyShadows(el, ShadowXs())
 			}
 		} else {
-			el.Background(theme.Hex(N0)).Border(0.5, ColorSurfaceRim())
-			ApplyShadows(el, ShadowXs())
+			el.Border(0.5, ui.Transparent)
 		}
-	} else {
-		el.Border(0.5, ui.Transparent)
 	}
 
 	if !s.disabled && s.onClick != nil {
@@ -360,6 +366,27 @@ func (s *Segment) render(c *ui.Context, equalWidth bool) ui.Element {
 	}
 
 	el.Children(func() {
+		if useMatchedPill && s.selected {
+			pill := ui.Box(c).Key("seg-pill:" + groupID).
+				Absolute().
+				Top(0).
+				Right(0).
+				Bottom(0).
+				Left(0).
+				Radius(segR).
+				PassThrough().
+				Transition(WithMotion(c, TransitionMatchedIndicator("seg:"+groupID)))
+			if dark {
+				if theme.IsGlassSurface() {
+					pill.Background(Alpha(theme.Hex(N0), 0.16)).Border(0.5, Alpha(theme.Hex(N0), 0.14))
+				} else {
+					pill.Background(Alpha(ColorInput(), 0.3)).Border(1, ColorInput())
+				}
+			} else {
+				pill.Background(theme.Hex(N0)).Border(0.5, ColorSurfaceRim())
+				ApplyShadows(pill, ShadowXs())
+			}
+		}
 		if s.icon != "" {
 			Icon(c, s.icon, 16, fg)
 		}
@@ -437,7 +464,7 @@ func (sg *Segmented) Render(c *ui.Context) ui.Element {
 	el.Children(func() {
 		for _, seg := range sg.segments {
 			if seg != nil {
-				seg.render(c, equalWidth)
+				seg.render(c, equalWidth, sg.id)
 			}
 		}
 	})
@@ -477,7 +504,8 @@ func Swatch(c *ui.Context, id string, fill ui.Color, size float32, selected bool
 		Radius(g.MenuRowR).
 		Background(fill).
 		Cursor(ui.CursorPointer).
-		FocusRing(false)
+		FocusRing(false).
+		Transition(WithMotion(c, TransitionColors()))
 
 	if selected {
 		el.Border(2, ColorRing())

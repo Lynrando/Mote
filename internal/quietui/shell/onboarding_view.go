@@ -380,7 +380,13 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 						Key(fmt.Sprintf("onboarding-prog-%d", i)).
 						Size(segW, 4).
 						Radius(2).
-						Background(segBg)
+						Background(segBg).
+						Transition(design.WithMotion(c, ui.ElementTransition{
+							Duration: design.MotionDisclosure,
+							Ease:     ui.EaseOut,
+							Width:    true,
+							Colors:   true,
+						}))
 				}
 			})
 
@@ -391,6 +397,7 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 				Bottom(28).
 				Left(32).
 				AlignItems(ui.Center).
+				Transition(design.WithMotion(c, design.TransitionRouteFade())).
 				Children(func() {
 					if renderOnboardingGlassPill(c, "onboarding-prev-btn", "Back", true) {
 						actionHandledThisFrame = true
@@ -474,6 +481,7 @@ func (a *App) renderOnboardingStep1(
 	ui.Column(c).Key("onboarding-step-1").
 		AlignItems(ui.Center).
 		Gap(26).
+		Transition(design.WithMotion(c, design.TransitionOnboardingStep(false))).
 		Children(func() {
 			// Centered hero: 56x56 Mote monogram tile + bold "Mote" (34pt) + calm subtitle (14pt).
 			ui.Column(c).Key("onboarding-hero-1").
@@ -541,7 +549,8 @@ func (a *App) renderOnboardingDataDirCard(
 				Padding(10, 0, 0, 0).
 				BorderWidth(0.5, 0, 0, 0).
 				BorderColor(design.ColorSurfaceRim()).
-				Gap(8)
+				Gap(8).
+				Transition(design.WithMotion(c, design.TransitionCollapse()))
 			edCol.Children(func() {
 				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 					var fieldEl ui.Element
@@ -996,6 +1005,7 @@ func (a *App) renderOnboardingStep2(
 	ui.Column(c).Key("onboarding-step-2").
 		AlignItems(ui.Center).
 		Gap(26).
+		Transition(design.WithMotion(c, design.TransitionOnboardingStep(true))).
 		Children(func() {
 			// Centered hero: bold "Bring your existing notes" (30pt) + reassuring copy-import subtitle (13.5pt).
 			ui.Column(c).Key("onboarding-hero-2").

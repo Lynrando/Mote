@@ -500,7 +500,14 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 
 					// Row 2: Replace controls
 					if e.find.withReplace && !props.ReadOnly {
-						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).PaddingStart(28).Children(func() {
+						ui.Row(c).
+							Key("find-replace-row").
+							FillWidth().
+							AlignItems(ui.Center).
+							Gap(6).
+							PaddingStart(28).
+							Transition(design.WithMotion(c, design.TransitionCollapse())).
+							Children(func() {
 							ui.Box(c).Grow(1).MinWidth(100).Children(func() {
 								design.TextField(
 									c,
@@ -635,7 +642,8 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, props contracts.BlockEdit
 							AlignItems(ui.Center).
 							FocusRing(false).
 							Cursor(ui.CursorPointer).
-							KeepFocus()
+							KeepFocus().
+							Transition(design.WithMotion(c, design.TransitionColors()))
 						if active || btn.Hovered() {
 							btn.Background(design.ColorAccent())
 						}

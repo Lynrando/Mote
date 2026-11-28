@@ -353,18 +353,38 @@ func (a *App) renderHomeView(c *ui.Context) {
 								return
 							}
 							if viewMode == state.HomeViewList {
-								a.renderHomeListView(c, snap, items, sortMode)
+								ui.Box(c).Key(fmt.Sprintf("home-stage:list:%d", hs.tab)).
+									FillWidth().
+									Transition(design.WithMotion(c, design.TransitionRouteFade())).
+									Children(func() {
+										a.renderHomeListView(c, snap, items, sortMode)
+									})
 							} else {
-								a.renderHomeMixedGrid(c, snap, items, cols, cardW, cardH)
+								ui.Box(c).Key(fmt.Sprintf("home-stage:grid:%d", hs.tab)).
+									FillWidth().
+									Transition(design.WithMotion(c, design.TransitionRouteFade())).
+									Children(func() {
+										a.renderHomeMixedGrid(c, snap, items, cols, cardW, cardH)
+									})
 							}
 						})
 				})
 		})
 
-		// 3. Centered bottom floating Batch Action design.Toolbar (when batchMode has >= 1 selected)
-		if showBatchBar {
-			a.renderHomeBatchToolbar(c, items, selectedList)
-		}
+		// 3. Centered bottom floating Batch Action design.Toolbar (always-mounted wrapper so Enter & Exit play cleanly)
+		ui.Row(c).Key("home-batch-float-wrap").
+			Absolute().
+			Left(0).
+			Right(0).
+			Bottom(20).
+			ZIndex(20).
+			Justify(ui.Center).
+			PassThrough().
+			Children(func() {
+				if showBatchBar {
+					a.renderHomeBatchToolbar(c, items, selectedList)
+				}
+			})
 	})
 
 	// 4. Floating design.Popover menus & Batch Move design.Dialog
@@ -612,11 +632,16 @@ func (a *App) renderHomeActionRow(
 								FontSize(design.TextSM).
 								FontWeight(weight).
 								TextColor(fg)
-							barCol := ui.Transparent
-							if active {
-								barCol = design.ColorForeground()
-							}
-							ui.Box(c).FillWidth().Height(2).Radius(1).Background(barCol)
+							ui.Box(c).FillWidth().Height(2).Children(func() {
+								if active {
+									ui.Box(c).Key("home-min-tab-bar").
+										Fill().
+										Radius(1).
+										PassThrough().
+										Background(design.ColorForeground()).
+										Transition(design.WithMotion(c, design.TransitionMatchedIndicator("home-min-tabs")))
+								}
+							})
 						})
 					}
 					ui.Row(c).Key("home-tab-minimal").Gap(18).AlignItems(ui.Center).Children(func() {
@@ -858,7 +883,8 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 		Background(cardBg).
 		Border(1, design.ColorCardBorder()).
 		Clip().
-		Cursor(ui.CursorPointer)
+		Cursor(ui.CursorPointer).
+		Transition(design.WithMotion(c, design.TransitionCardHover()))
 
 	hovered := card.Hovered()
 	menuOpen := hs.cardMenuOpen && hs.cardMenuKey == itemKey
@@ -1050,7 +1076,8 @@ func (a *App) renderHomeWhiteboardCard(c *ui.Context, doc state.DocItem, cardW, 
 		Background(design.ColorSurfaceCard()).
 		Border(1, design.ColorCardBorder()).
 		Clip().
-		Cursor(ui.CursorPointer)
+		Cursor(ui.CursorPointer).
+		Transition(design.WithMotion(c, design.TransitionCardHover()))
 
 	hovered := card.Hovered()
 	menuOpen := hs.cardMenuOpen && hs.cardMenuKey == itemKey
@@ -1287,7 +1314,8 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 			Radius(cardR).
 			Background(design.ColorSurfaceCard()).
 			Border(1, design.ColorCardBorder()).
-			Clip()
+			Clip().
+			Transition(design.WithMotion(c, design.TransitionCardHover()))
 		design.ApplyShadows(card, design.ShadowCardRest())
 		if selected {
 			card.Border(1.5, design.ColorBrandAccent())
@@ -1829,17 +1857,10 @@ func (a *App) renderHomeBatchToolbar(
 		selAllLabel = "Deselect all"
 	}
 
-	ui.Row(c).Key("home-batch-float-wrap").
-		Absolute().
-		Left(0).
-		Right(0).
-		Bottom(20).
-		ZIndex(20).
-		Justify(ui.Center).
-		PassThrough().
-		Children(func() {
-			design.NewToolbar("home-batch-toolbar").Render(c, func(c *ui.Context) {
-				ui.Text(c, fmt.Sprintf("%d selected", selCount)).
+	design.NewToolbar("home-batch-toolbar").
+		Transition(design.TransitionBatchBar()).
+		Render(c, func(c *ui.Context) {
+			ui.Text(c, fmt.Sprintf("%d selected", selCount)).
 					SingleLine().
 					Padding(0, 8).
 					Font(theme.UIFamily()).
@@ -1896,7 +1917,6 @@ func (a *App) renderHomeBatchToolbar(
 					OnClick(func() { hs.exitBatchMode() }).
 					Render(c)
 			})
-		})
 }
 
 func (a *App) batchSetHomePinned(items []homeGalleryItem, pin bool) {

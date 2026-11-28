@@ -20,7 +20,8 @@ const (
 // applySidebarRowStyle styles active and hovered sidebar navigation rows distinctly
 // per surface preset: floating luminous white pill in Apple Glass Light, frosted
 // highlight in Glass Dark, and understated warm wash in Crafted Minimal.
-func applySidebarRowStyle(el ui.Element, active, hovered bool) {
+func applySidebarRowStyle(c *ui.Context, el ui.Element, active, hovered bool) {
+	el.Transition(design.WithMotion(c, design.TransitionColors()))
 	if active {
 		el.Background(design.ColorSidebarActivePill())
 		if theme.IsGlassSurface() && !theme.Dark() {
@@ -43,6 +44,18 @@ func (a *App) renderSidebar(
 		Width(a.sidebarWidth).
 		Shrink(0).
 		FillHeight()
+	if !a.sidebarResizing {
+		sb.Transition(design.WithMotion(c, ui.ElementTransition{
+			Animation:    &design.AnimPanel,
+			ExitDuration: design.MotionPanelOut,
+			ExitEase:     ui.EaseOut,
+			Width:        true,
+			Colors:       true,
+			Shadows:      true,
+			Enter:        &ui.Motion{Collapse: true, Opacity: 0},
+			Exit:         &ui.Motion{Collapse: true, Opacity: 0},
+		}))
+	}
 
 	if isGlass {
 		// Standalone floating 18pt frosted glass island (matching approved Apple Glass spec).
@@ -140,7 +153,7 @@ func (a *App) renderSidebarFooterRow(c *ui.Context) {
 		Cursor(ui.CursorPointer).
 		OnClick(func() { a.OpenSettings() })
 
-	applySidebarRowStyle(btn, active, btn.Hovered())
+	applySidebarRowStyle(c, btn, active, btn.Hovered())
 
 	fg := theme.SidebarText()
 	if active {
@@ -275,7 +288,7 @@ func (a *App) renderSidebarHomeRow(c *ui.Context, active bool) {
 			Cursor(ui.CursorPointer).
 			OnClick(func() { a.OpenHome() })
 
-		applySidebarRowStyle(row, active, row.Hovered())
+		applySidebarRowStyle(c, row, active, row.Hovered())
 
 		fg := theme.SidebarText()
 		weight := 400
@@ -589,11 +602,11 @@ func (a *App) renderSidebarTree(
 
 					hovered := row.Hovered()
 					menuOpen := a.rowMenuKind == rowMenuFolder && a.rowMenuID == f.ID
-					applySidebarRowStyle(row, isActive, hovered || menuOpen)
+					applySidebarRowStyle(c, row, isActive, hovered || menuOpen)
 
 					var childAction bool
 					row.Children(func() {
-						// Expand/collapse chevron
+						// Expand/collapse chevron with smooth 0° -> 90° rotation
 						chev := ui.ButtonBase(c.Key("sb-ftog-" + f.ID)).
 							Label("Toggle folder").
 							Size(18, 18).
@@ -602,12 +615,15 @@ func (a *App) renderSidebarTree(
 							FocusRing(false).
 							Cursor(ui.CursorPointer).
 							Shrink(0)
-						chevIcon := "chevron-right"
+						targetDeg := float32(0)
 						if openVal {
-							chevIcon = "chevron-down"
+							targetDeg = 90
 						}
+						rotDeg := chev.AnimateTo("chev-rot", targetDeg, design.AnimDisclosure)
 						chev.Children(func() {
-							design.Icon(c, chevIcon, 12, theme.SidebarChevron())
+							ui.Box(c).Size(12, 12).Center().TransformOrigin(0.5, 0.5).Rotate(rotDeg).Children(func() {
+								design.Icon(c, "chevron-right", 12, theme.SidebarChevron())
+							})
 						})
 						if chev.Clicked() {
 							childAction = true
@@ -681,16 +697,22 @@ func (a *App) renderSidebarTree(
 		})
 
 		if openVal {
-			for _, child := range node.Children {
-				walkFolder(child, depth+1)
-			}
-			for _, db := range collectionsInFolder(f.ID) {
-				a.renderSidebarCollectionRow(c, snap, db, depth+1, target.Kind == state.NavDatabase && target.ID == db.ID)
-			}
-			folderDocs := unifiedDocsInFolder(filteredAll, f.ID, sortMode, prefs.ManualOrder)
-			for _, doc := range folderDocs {
-				a.renderSidebarDocRow(c, "sb-fdoc-"+string(doc.Kind)+"-"+doc.ID, doc, depth+1, target.Equal(doc.NavTarget()))
-			}
+			ui.Column(c).Key("sb-fsub-" + f.ID).
+				FillWidth().
+				Gap(SBRowGap).
+				Transition(design.WithMotion(c, design.TransitionCollapse())).
+				Children(func() {
+					for _, child := range node.Children {
+						walkFolder(child, depth+1)
+					}
+					for _, db := range collectionsInFolder(f.ID) {
+						a.renderSidebarCollectionRow(c, snap, db, depth+1, target.Kind == state.NavDatabase && target.ID == db.ID)
+					}
+					folderDocs := unifiedDocsInFolder(filteredAll, f.ID, sortMode, prefs.ManualOrder)
+					for _, doc := range folderDocs {
+						a.renderSidebarDocRow(c, "sb-fdoc-"+string(doc.Kind)+"-"+doc.ID, doc, depth+1, target.Equal(doc.NavTarget()))
+					}
+				})
 		}
 	}
 
@@ -757,7 +779,7 @@ func (a *App) renderSidebarCollectionRow(
 
 	hovered := row.Hovered()
 	menuOpen := a.rowMenuKind == rowMenuCollection && a.rowMenuID == db.ID
-	applySidebarRowStyle(row, active, hovered || menuOpen)
+	applySidebarRowStyle(c, row, active, hovered || menuOpen)
 
 	var childAction bool
 	row.Children(func() {
@@ -863,7 +885,7 @@ func (a *App) renderSidebarDocRow(
 
 	hovered := row.Hovered()
 	menuOpen := a.rowMenuKind == targetKind && a.rowMenuID == doc.ID
-	applySidebarRowStyle(row, active, hovered || menuOpen)
+	applySidebarRowStyle(c, row, active, hovered || menuOpen)
 
 	var childAction bool
 	row.Children(func() {

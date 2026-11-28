@@ -392,7 +392,8 @@ func (a *App) renderPageCommentsSection(c *ui.Context, noteID string, threads []
 					Background(design.ColorSurfaceSubtle()).
 					Border(1, design.ColorBorder()).
 					Gap(8).
-					AlignItems(ui.Center)
+					AlignItems(ui.Center).
+					Transition(design.WithMotion(c, design.TransitionCollapse()))
 				composerRow.Children(func() {
 					shellAuthorAvatar(c, "You", 22)
 					ui.Box(c).Grow(1).MinWidth(0).Children(func() {
@@ -473,7 +474,8 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 		FillWidth().
 		Padding(6, 8).
 		Radius(8).
-		Gap(6)
+		Gap(6).
+		Transition(design.WithMotion(c, design.TransitionColors()))
 	hovered := rowCard.Hovered()
 	if hovered || replyOpen {
 		rowCard.Background(design.ColorSurfaceSubtle())
@@ -583,7 +585,8 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 				FillWidth().
 				Padding(4, 4, 2, 30).
 				Gap(6).
-				AlignItems(ui.Center)
+				AlignItems(ui.Center).
+				Transition(design.WithMotion(c, design.TransitionCollapse()))
 			replyRow.Children(func() {
 				ui.Box(c).Grow(1).MinWidth(0).Children(func() {
 					ta := ui.TextAreaBase(c.Key("page-thread-reply-input-"+th.ID), &a.pageReplyDraft).
@@ -662,6 +665,7 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 	ui.Overlay(c, func() {
 		drawer := design.NewPopover("comments-drawer").
 			Width(CommentsDrawerW).
+			Transition(design.TransitionDrawerRight()).
 			OnClickOutside(func() {
 				if !a.tbCommentsBtnPressed {
 					a.CloseCommentsDrawer()
@@ -715,18 +719,26 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 										Center().
 										FocusRing(false).
 										Cursor(ui.CursorPointer).
+										Transition(design.WithMotion(c, design.TransitionColors())).
 										OnClick(onClick)
 									fg := design.ColorMutedForeground()
 									weight := 500
 									if active {
-										btn.Background(design.ColorBackground())
-										design.ApplyShadows(btn, design.ShadowPopover()[:min(1, len(design.ShadowPopover()))])
 										fg = design.ColorForeground()
 										weight = 600
 									} else if btn.Hovered() {
 										fg = design.ColorForeground()
 									}
 									btn.Children(func() {
+										if active {
+											pill := ui.Box(c).Key("comments-drawer-tab-pill").
+												Absolute().Top(0).Right(0).Bottom(0).Left(0).
+												Radius(5).
+												PassThrough().
+												Background(design.ColorBackground()).
+												Transition(design.WithMotion(c, design.TransitionMatchedIndicator("comments-drawer-tabs")))
+											design.ApplyShadows(pill, design.ShadowPopover()[:min(1, len(design.ShadowPopover()))])
+										}
 										ui.Text(c, label).
 											SingleLine().
 											Font(theme.UIFamily()).
@@ -854,7 +866,8 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread, isRe
 		Radius(9).
 		Gap(8).
 		Background(design.ColorSurfaceSubtle()).
-		Border(1, design.ColorBorder())
+		Border(1, design.ColorBorder()).
+		Transition(design.WithMotion(c, design.TransitionColors()))
 	if isSelected {
 		card.Border(1, theme.Hex(0xEAB308))
 	}

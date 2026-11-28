@@ -138,6 +138,10 @@ type Canvas struct {
 	canvasH float32
 	// Track last frame's readOnly prop for key/pointer guards.
 	readOnly bool
+	// Epoch counter bumped on direct pan/wheel/pinch/scene-load so discrete zoom actions
+	// (ZoomFit, ZoomIn, ZoomOut, ResetZoom) interpolate smoothly while manual gestures stay 0ms.
+	vpSnapEpoch uint64
+	displayVP   Viewport
 
 	// Async image pick result handoff (protected by mu).
 	pendingUploads []Element
@@ -161,6 +165,7 @@ func New(deps contracts.WhiteboardDeps) *Canvas {
 		defaultOpacity:      1,
 		defaultCornerRadius: 12,
 		expandedNotes:       make(map[string]*expandedNoteCache),
+		vpSnapEpoch:         1,
 	}
 }
 
@@ -184,6 +189,8 @@ func (cv *Canvas) LoadScene(wbID string, scene Scene) {
 		cv.scene.Version = SceneVersion
 	}
 	cv.scene.Viewport.Zoom = ClampZoom(cv.scene.Viewport.Zoom)
+	cv.vpSnapEpoch++
+	cv.displayVP = cv.scene.Viewport
 	cv.history.Reset()
 	cv.selected = make(map[string]bool)
 	cv.drag = nil
@@ -289,6 +296,8 @@ func (cv *Canvas) Undo() {
 		return
 	}
 	cv.scene = prev
+	cv.vpSnapEpoch++
+	cv.displayVP = cv.scene.Viewport
 	cv.pruneSelection()
 	cv.markDirty()
 }
@@ -300,6 +309,8 @@ func (cv *Canvas) Redo() {
 		return
 	}
 	cv.scene = next
+	cv.vpSnapEpoch++
+	cv.displayVP = cv.scene.Viewport
 	cv.pruneSelection()
 	cv.markDirty()
 }
@@ -488,6 +499,26 @@ func (cv *Canvas) Render(c *ui.Context, props contracts.WhiteboardProps) {
 		root.Height(props.Height)
 	}
 
+	if cv.drag != nil || c.Preferences().ReduceMotion || c.Instant() {
+		cv.vpSnapEpoch++
+		cv.displayVP = cv.scene.Viewport
+	} else {
+		type vpAnimKey struct {
+			axis  uint8
+			epoch uint64
+		}
+		vpAnim := ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}
+		zx := root.AnimateTo(vpAnimKey{0, cv.vpSnapEpoch}, float32(cv.scene.Viewport.X), vpAnim)
+		zy := root.AnimateTo(vpAnimKey{1, cv.vpSnapEpoch}, float32(cv.scene.Viewport.Y), vpAnim)
+		zz := root.AnimateTo(vpAnimKey{2, cv.vpSnapEpoch}, float32(cv.scene.Viewport.Zoom), vpAnim)
+		cv.displayVP = Viewport{
+			X:    float64(zx),
+			Y:    float64(zy),
+			Zoom: ClampZoom(float64(zz)),
+		}
+	}
+	drawVP := cv.displayVP
+
 	root.Children(func() {
 		// Two nested drop targets so MyGo's hitChain supports BOTH DragNotePayload AND DragFolderPayload
 		// without one overwriting the other's accepts predicate.
@@ -553,14 +584,14 @@ func (cv *Canvas) Render(c *ui.Context, props contracts.WhiteboardProps) {
 					cv.canvasW = r.W
 					cv.canvasH = r.H
 					p.Clip(r, 0, func() {
-						drawDotGrid(p, r, cv.scene.Viewport, pal)
+						drawDotGrid(p, r, drawVP, pal)
 						drawSceneContents(
-							p, r, cv.scene, cv.scene.Viewport, pal, cv.deps, notesByID,
+							p, r, cv.scene, drawVP, pal, cv.deps, notesByID,
 							cv.selected, cv.drag, cv.guides, !props.ReadOnly,
 						)
 						if cv.hoverAnchor != nil && (cv.tool == ToolArrow || cv.tool == ToolLine ||
 							(cv.drag != nil && (cv.drag.mode == dragCreateConnector || cv.drag.mode == dragConnectorEndpoint))) {
-							drawAnchorHighlight(p, r, cv.scene.Viewport, *cv.hoverAnchor, pal)
+							drawAnchorHighlight(p, r, drawVP, *cv.hoverAnchor, pal)
 						}
 					})
 				})
@@ -995,6 +1026,7 @@ func (cv *Canvas) handleCanvasInput(ev ui.InputEvent) bool {
 
 	switch ev.Kind {
 	case ui.InputScroll:
+		cv.vpSnapEpoch++
 		if ev.Mods&(ui.Cmd|ui.Ctrl) != 0 {
 			factor := math.Exp(-float64(ev.DY) * 0.008)
 			if !ev.Precise {
@@ -1005,16 +1037,20 @@ func (cv *Canvas) handleCanvasInput(ev ui.InputEvent) bool {
 				}
 			}
 			cv.scene.Viewport = ZoomAroundPoint(cv.scene.Viewport, cv.scene.Viewport.Zoom*factor, local)
+			cv.displayVP = cv.scene.Viewport
 			return true
 		}
 		cv.scene.Viewport.X -= float64(ev.DX)
 		cv.scene.Viewport.Y -= float64(ev.DY)
+		cv.displayVP = cv.scene.Viewport
 		return true
 
 	case ui.InputZoom:
+		cv.vpSnapEpoch++
 		scale := float64(ev.Scale)
 		if scale > 0 && !math.IsNaN(scale) && !math.IsInf(scale, 0) {
 			cv.scene.Viewport = ZoomAroundPoint(cv.scene.Viewport, cv.scene.Viewport.Zoom*scale, local)
+			cv.displayVP = cv.scene.Viewport
 		}
 		return true
 
@@ -2861,6 +2897,8 @@ func (cv *Canvas) ensureWhiteboardLoaded(wbID string) {
 	if err == nil && wb != nil {
 		cv.title = wb.Title
 		cv.scene = ParseScene(wb.SceneJSON)
+		cv.vpSnapEpoch++
+		cv.displayVP = cv.scene.Viewport
 		cv.history.Reset()
 		cv.selected = make(map[string]bool)
 		cv.dirty = false

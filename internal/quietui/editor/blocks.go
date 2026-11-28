@@ -247,7 +247,7 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 	}
 
 	if e.scrollTargetBlockID == blk.ID {
-		row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollCenter, Animation: &ui.Smooth})
+		row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollCenter, Animation: &design.AnimSmoothScroll})
 		e.scrollTargetBlockID = ""
 	}
 
@@ -604,6 +604,14 @@ func (e *BlockEditor) renderBlockHandleSlot(
 
 	slot.Children(func() {
 		var addRect, gripRect ui.Rect
+		gutterFade := design.WithMotion(c, ui.ElementTransition{
+			Duration:     90 * time.Millisecond,
+			ExitDuration: 75 * time.Millisecond,
+			Ease:         ui.EaseOut,
+			Colors:       true,
+			Enter:        &ui.Motion{Opacity: 0},
+			Exit:         &ui.Motion{Opacity: 0},
+		})
 
 		// 1. Quiet borderless "+" button (20x22, Radius 5, muted foreground, wash hover only)
 		addBtn := ui.ButtonBase(c.Key("blk-add-" + blk.ID)).
@@ -616,7 +624,8 @@ func (e *BlockEditor) renderBlockHandleSlot(
 			KeepFocus().
 			Cursor(ui.CursorPointer).
 			Label("Add block below").
-			Tooltip("Click to add below")
+			Tooltip("Click to add below").
+			Transition(gutterFade)
 		if addBtn.Hovered() || slashFromHandle {
 			addBtn.Background(design.ColorWashHover())
 		}
@@ -758,6 +767,7 @@ func (e *BlockEditor) renderBlockHandleSlot(
 			Width(18).
 			Height(22).
 			Radius(5).
+			Transition(gutterFade).
 			Center().
 			Shrink(0).
 			FocusRing(false).
@@ -3732,6 +3742,9 @@ func (e *BlockEditor) renderToggleContainer(c *ui.Context, blk *BlockNode, props
 			e.renderBlockListIn(c, content, &content.Children, props, depth+1)
 		}); panel != (ui.Element{}) {
 			panel.Padding(2, 0, 2, 26)
+			if p := parts.Progress(); p < 1 {
+				panel.Opacity(p)
+			}
 		}
 	})
 }
@@ -4671,29 +4684,35 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 			renderer := e.activeRenderer(props)
 			src := blk.CodeText()
 			dark := theme.Dark()
-			switch st.mermaidMode {
-			case 0:
-				ui.Row(c).AlignItems(ui.Stretch).Children(func() {
-					ui.Column(c).Grow(1).Shrink(1).Basis(0).Padding(10).
-						BorderWidth(0, 1, 0, 0).BorderColor(theme.CodeBorder()).
-						Children(func() {
+			ui.Column(c).
+				Key(fmt.Sprintf("mmd-stage-%s-%d", blk.ID, st.mermaidMode)).
+				FillWidth().
+				Transition(design.WithMotion(c, design.TransitionRouteFade())).
+				Children(func() {
+					switch st.mermaidMode {
+					case 0:
+						ui.Row(c).FillWidth().AlignItems(ui.Stretch).Children(func() {
+							ui.Column(c).Grow(1).Shrink(1).Basis(0).Padding(10).
+								BorderWidth(0, 1, 0, 0).BorderColor(theme.CodeBorder()).
+								Children(func() {
+									renderCodeEditor()
+								})
+							ui.Column(c).Grow(1).Shrink(1).Basis(0).Padding(12).
+								Background(design.ColorBackground()).AlignItems(ui.Center).Justify(ui.Center).
+								Children(func() {
+									renderer.RenderMermaid(c, src, max(180, cardW/2-28), dark)
+								})
+						})
+					case 1:
+						ui.Column(c).FillWidth().Padding(14).Background(design.ColorBackground()).AlignItems(ui.Center).Children(func() {
+							renderer.RenderMermaid(c, src, max(240, cardW-28), dark)
+						})
+					default:
+						ui.Column(c).FillWidth().Padding(10).Children(func() {
 							renderCodeEditor()
 						})
-					ui.Column(c).Grow(1).Shrink(1).Basis(0).Padding(12).
-						Background(design.ColorBackground()).AlignItems(ui.Center).Justify(ui.Center).
-						Children(func() {
-							renderer.RenderMermaid(c, src, max(180, cardW/2-28), dark)
-						})
+					}
 				})
-			case 1:
-				ui.Column(c).Padding(14).Background(design.ColorBackground()).AlignItems(ui.Center).Children(func() {
-					renderer.RenderMermaid(c, src, max(240, cardW-28), dark)
-				})
-			default:
-				ui.Column(c).Padding(10).Children(func() {
-					renderCodeEditor()
-				})
-			}
 		} else {
 			ui.Column(c).Padding(10).Children(func() {
 				renderCodeEditor()
@@ -5562,11 +5581,13 @@ func (e *BlockEditor) renderImageLightboxOverlay(c *ui.Context) {
 			Absolute().Left(0).Top(0).Width(winW).Height(winH).
 			Background(design.ColorOverlay()).
 			Center().
-			Gap(12)
+			Gap(12).
+			Transition(design.WithMotion(c, design.TransitionScrim()))
 		veil.Children(func() {
 			card := design.NewPopover("img-lightbox-card").
 				Padded().
 				MaxWidth(max(320, winW-80)).
+				Transition(design.TransitionDialogCard()).
 				OnClickOutside(func() {
 					e.lightboxImageSHA = ""
 					e.lightboxImageCaption = ""
@@ -5785,10 +5806,12 @@ func (e *BlockEditor) renderWhiteboardLightboxOverlay(c *ui.Context) {
 			Key("wb-lightbox-veil").
 			Absolute().Left(0).Top(0).Width(winW).Height(winH).
 			Background(design.ColorOverlay()).
-			Center()
+			Center().
+			Transition(design.WithMotion(c, design.TransitionScrim()))
 		veil.Children(func() {
 			card := design.NewPopover("wb-lightbox-card").
 				Width(cardW).
+				Transition(design.TransitionDialogCard()).
 				OnClickOutside(func() {
 					e.previewWhiteboardID = ""
 					e.previewWhiteboardTitle = ""
