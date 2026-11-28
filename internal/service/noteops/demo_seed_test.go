@@ -202,7 +202,7 @@ func TestSeedDemoWorkspaceRichContentAndIdempotency(t *testing.T) {
 		t.Fatalf("expected attached NoteCard for Rendering & Math Spec, got %+v", wb.AttachedNoteIDs)
 	}
 	svgOut, err := ops.ExportWhiteboardSVG(ctx, noteops.DemoWhiteboardArchID)
-	if err != nil || !strings.Contains(svgOut, "NoteOps Service") {
+	if err != nil || !strings.Contains(svgOut, "NoteOps") || !strings.Contains(svgOut, "CAS Blob Store") {
 		t.Fatalf("ExportWhiteboardSVG failed: err=%v svg=%s", err, svgOut)
 	}
 
