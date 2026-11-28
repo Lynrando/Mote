@@ -402,6 +402,18 @@ func (e *BlockEditor) executeSlashCommand(c *ui.Context, cmd SlashCommandItem, p
 		}
 	}
 
+	unwrapListItemTarget := func() *BlockNode {
+		if curLoc, found := e.doc.FindBlock(blk.ID); found && curLoc.Parent != nil &&
+			(curLoc.Parent.Type == "listItem" || curLoc.Parent.Type == "taskItem") {
+			if nextID, did := e.doc.ConvertBlock(blk.ID, "paragraph"); did {
+				if uLoc, okU := e.doc.FindBlock(nextID); okU {
+					return uLoc.Block
+				}
+			}
+		}
+		return blk
+	}
+
 	// Embedded Collection View insertion via deps.ListCollections / deps.OnCreateCollection.
 	if cmd.ID == "collection" {
 		dbID, dbTitle := "", "Untitled"
@@ -420,16 +432,18 @@ func (e *BlockEditor) executeSlashCommand(c *ui.Context, cmd SlashCommandItem, p
 		}
 		e.mutateStructural(props, func() bool {
 			removeTrigger()
+			target := unwrapListItemTarget()
 			cb := NewCollectionBlock(dbID, dbTitle)
-			if strings.TrimSpace(InlinesPlainText(blk.Inlines)) == "" {
+			if strings.TrimSpace(InlinesPlainText(target.Inlines)) == "" {
 				after := NewParagraphBlock("")
-				e.doc.ReplaceBlock(blk.ID, cb, after)
+				e.doc.ReplaceBlock(target.ID, cb, after)
 				e.focusedBlockID = after.ID
 				e.requestFocusBlockID = after.ID
 			} else {
-				e.doc.InsertBlockAfter(blk.ID, cb)
+				e.doc.InsertBlockAfter(target.ID, cb)
 			}
 			delete(e.richStates, blk.ID)
+			delete(e.richStates, target.ID)
 			return true
 		})
 		return
@@ -447,16 +461,18 @@ func (e *BlockEditor) executeSlashCommand(c *ui.Context, cmd SlashCommandItem, p
 		}
 		e.mutateStructural(props, func() bool {
 			removeTrigger()
+			target := unwrapListItemTarget()
 			wb := NewWhiteboardBlock(wbID, wbTitle, 340)
-			if strings.TrimSpace(InlinesPlainText(blk.Inlines)) == "" {
+			if strings.TrimSpace(InlinesPlainText(target.Inlines)) == "" {
 				after := NewParagraphBlock("")
-				e.doc.ReplaceBlock(blk.ID, wb, after)
+				e.doc.ReplaceBlock(target.ID, wb, after)
 				e.focusedBlockID = after.ID
 				e.requestFocusBlockID = after.ID
 			} else {
-				e.doc.InsertBlockAfter(blk.ID, wb)
+				e.doc.InsertBlockAfter(target.ID, wb)
 			}
 			delete(e.richStates, blk.ID)
+			delete(e.richStates, target.ID)
 			return true
 		})
 		return
@@ -478,15 +494,17 @@ func (e *BlockEditor) executeSlashCommand(c *ui.Context, cmd SlashCommandItem, p
 		}
 		e.mutateStructural(props, func() bool {
 			removeTrigger()
-			if strings.TrimSpace(InlinesPlainText(blk.Inlines)) == "" {
+			target := unwrapListItemTarget()
+			if strings.TrimSpace(InlinesPlainText(target.Inlines)) == "" {
 				after := NewParagraphBlock("")
-				e.doc.ReplaceBlock(blk.ID, imgBlk, after)
+				e.doc.ReplaceBlock(target.ID, imgBlk, after)
 				e.focusedBlockID = after.ID
 				e.requestFocusBlockID = after.ID
 			} else {
-				e.doc.InsertBlockAfter(blk.ID, imgBlk)
+				e.doc.InsertBlockAfter(target.ID, imgBlk)
 			}
 			delete(e.richStates, blk.ID)
+			delete(e.richStates, target.ID)
 			return true
 		})
 		return
@@ -510,11 +528,13 @@ func (e *BlockEditor) executeSlashCommand(c *ui.Context, cmd SlashCommandItem, p
 		}
 		e.mutateStructural(props, func() bool {
 			removeTrigger()
-			if strings.TrimSpace(InlinesPlainText(blk.Inlines)) == "" {
-				e.doc.ReplaceBlock(blk.ID, tplDoc.Blocks...)
+			target := unwrapListItemTarget()
+			if strings.TrimSpace(InlinesPlainText(target.Inlines)) == "" {
+				e.doc.ReplaceBlock(target.ID, tplDoc.Blocks...)
 				delete(e.richStates, blk.ID)
+				delete(e.richStates, target.ID)
 			} else {
-				prevID := blk.ID
+				prevID := target.ID
 				for _, tb := range tplDoc.Blocks {
 					e.doc.InsertBlockAfter(prevID, tb)
 					prevID = tb.ID
@@ -530,6 +550,7 @@ func (e *BlockEditor) executeSlashCommand(c *ui.Context, cmd SlashCommandItem, p
 	// Standard block conversion / insertion.
 	e.mutateStructural(props, func() bool {
 		removeTrigger()
+		wasEmpty := strings.TrimSpace(InlinesPlainText(blk.Inlines)) == ""
 		nextID, converted := e.doc.ConvertBlock(blk.ID, cmd.ID)
 		if converted {
 			delete(e.richStates, blk.ID)
@@ -548,8 +569,20 @@ func (e *BlockEditor) executeSlashCommand(c *ui.Context, cmd SlashCommandItem, p
 				e.mathEditFocusInput = true
 				e.mathEditAnchorRect = e.focusedAnchorBounds
 			default:
-				if targetLoc, found := e.doc.FindBlock(nextID); found && isInlineBearingBlock(targetLoc.Block.Type) {
-					e.rebuildRichStateFromAST(targetLoc.Block, startRune)
+				if targetLoc, found := e.doc.FindBlock(nextID); found {
+					if cmd.ID == "mermaid" && wasEmpty && targetLoc.Block.Type == "codeBlock" {
+						cs := e.getOrSyncCodeState(targetLoc.Block, props.ReadOnly)
+						cs.mermaidMode = 0
+					} else if targetLoc.Block.Type == "codeBlock" {
+						e.getOrSyncCodeState(targetLoc.Block, props.ReadOnly)
+					} else if isInlineBearingBlock(targetLoc.Block.Type) {
+						e.rebuildRichStateFromAST(targetLoc.Block, startRune)
+					}
+					if tbl, rI, cI, inT := EnclosingTableCell(targetLoc); inT {
+						e.focusedTableID = tbl.ID
+						e.focusedTableRow = rI
+						e.focusedTableCol = cI
+					}
 				}
 				e.focusedBlockID = nextID
 				e.requestFocusBlockID = nextID
@@ -1392,7 +1425,7 @@ func (e *BlockEditor) selectionAnchorBounds(blk *BlockNode, loc *BlockLocation, 
 }
 
 func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contracts.BlockEditorProps) {
-	if props.ReadOnly || e.focusedBlockID == "" || e.slashMenu.open || e.linkMenu.open || e.inlineMathEditBlockID != "" {
+	if props.ReadOnly || e.focusedBlockID == "" || len(e.selectedBlockIDs) > 0 || e.slashMenu.open || e.linkMenu.open || e.inlineMathEditBlockID != "" {
 		return
 	}
 	st, ok := e.richStates[e.focusedBlockID]

@@ -418,11 +418,108 @@ func (d *DocumentAST) MoveBlockToTarget(srcID, dstID string, side blockDropSide)
 		oldColID = oldParent.ID
 	}
 
+	srcIsListItem := srcLoc.Block.Type == "listItem" || srcLoc.Block.Type == "taskItem"
+	dstIsListItem := dstLoc.Block.Type == "listItem" || dstLoc.Block.Type == "taskItem"
+
+	// 0a. Both source and target are list items: reorder within the same list or move across lists.
+	if srcIsListItem && dstIsListItem {
+		if side == dropColumnLeft {
+			side = dropBefore
+		} else if side == dropColumnRight {
+			side = dropAfter
+		}
+		if srcLoc.List == dstLoc.List {
+			if (side == dropBefore && srcLoc.Index == dstLoc.Index-1) ||
+				(side == dropAfter && srcLoc.Index == dstLoc.Index+1) {
+				return false
+			}
+		}
+		movedItem := srcLoc.Block
+		*srcLoc.List = slices.Delete(*srcLoc.List, srcLoc.Index, srcLoc.Index+1)
+		dstAfter, okAfter := d.FindBlock(dstID)
+		if !okAfter || dstAfter.List == nil {
+			return false
+		}
+		if dstAfter.Parent != nil {
+			if dstAfter.Parent.Type == "taskList" && movedItem.Type != "taskItem" {
+				movedItem.Type = "taskItem"
+				movedItem.SetAttr("checked", false)
+			} else if dstAfter.Parent.Type != "taskList" && movedItem.Type == "taskItem" {
+				movedItem.Type = "listItem"
+				movedItem.Attrs = nil
+			}
+		}
+		insertIdx := dstAfter.Index
+		if side == dropAfter {
+			insertIdx++
+		}
+		*dstAfter.List = slices.Insert(*dstAfter.List, insertIdx, movedItem)
+		d.cleanupNonColumnParent(oldParent)
+		if len(d.Blocks) == 0 {
+			d.Blocks = []*BlockNode{NewParagraphBlock("")}
+		}
+		return true
+	}
+
+	// 0b. Non-list block dropped onto a listItem: join list if paragraph on vertical drop, else target parent list.
+	if !srcIsListItem && dstIsListItem {
+		if srcLoc.Block.Type == "paragraph" && (side == dropBefore || side == dropAfter) && dstLoc.Parent != nil {
+			movedP := srcLoc.Block
+			*srcLoc.List = slices.Delete(*srcLoc.List, srcLoc.Index, srcLoc.Index+1)
+			dstAfter, okAfter := d.FindBlock(dstID)
+			if !okAfter || dstAfter.List == nil || dstAfter.Parent == nil {
+				return false
+			}
+			itemType := "listItem"
+			var itemAttrs map[string]any
+			if dstAfter.Parent.Type == "taskList" {
+				itemType = "taskItem"
+				itemAttrs = map[string]any{"checked": false}
+			}
+			newItem := &BlockNode{
+				ID:       nextBlockID(),
+				Type:     itemType,
+				Attrs:    itemAttrs,
+				Children: []*BlockNode{movedP},
+			}
+			insertIdx := dstAfter.Index
+			if side == dropAfter {
+				insertIdx++
+			}
+			*dstAfter.List = slices.Insert(*dstAfter.List, insertIdx, newItem)
+			if oldColID != "" {
+				d.CleanupColumnAfterRemoval(oldColID)
+			} else {
+				d.cleanupNonColumnParent(oldParent)
+			}
+			if len(d.Blocks) == 0 {
+				d.Blocks = []*BlockNode{NewParagraphBlock("")}
+			}
+			return true
+		}
+		if dstLoc.Parent != nil {
+			return d.MoveBlockToTarget(srcID, dstLoc.Parent.ID, side)
+		}
+		return false
+	}
+
+	wrapMovedBlock := func(raw *BlockNode) *BlockNode {
+		if !srcIsListItem || oldParent == nil {
+			return raw
+		}
+		return &BlockNode{
+			ID:       nextBlockID(),
+			Type:     oldParent.Type,
+			Attrs:    cloneAttrMap(oldParent.Attrs),
+			Children: []*BlockNode{raw},
+		}
+	}
+
 	// 1. Side-by-side column creation / joining
 	if side == dropColumnLeft || side == dropColumnRight {
 		// 1a. Target is a top-level non-columnList block -> wrap into new 2-column columnList.
 		if dstLoc.Parent == nil && dstLoc.Block.Type != "columnList" {
-			moved := srcLoc.Block
+			moved := wrapMovedBlock(srcLoc.Block)
 			*srcLoc.List = slices.Delete(*srcLoc.List, srcLoc.Index, srcLoc.Index+1)
 			dstAfter, okAfter := d.FindBlock(dstID)
 			if !okAfter || dstAfter.List == nil {
@@ -454,7 +551,7 @@ func (d *DocumentAST) MoveBlockToTarget(srcID, dstID string, side blockDropSide)
 			sameCLSingleSrc := oldParent != nil && oldParent.Type == "column" &&
 				len(oldParent.Children) == 1 && slices.Contains(dstCl.Children, oldParent)
 			if len(dstCl.Children) < maxColumns || sameCLSingleSrc {
-				moved := srcLoc.Block
+				moved := wrapMovedBlock(srcLoc.Block)
 				*srcLoc.List = slices.Delete(*srcLoc.List, srcLoc.Index, srcLoc.Index+1)
 				if oldColID != "" && sameCLSingleSrc {
 					// Free the emptied slot in dstCl first so InsertColumnWithBlocksAt stays <= maxColumns.
@@ -506,7 +603,7 @@ func (d *DocumentAST) MoveBlockToTarget(srcID, dstID string, side blockDropSide)
 			return false
 		}
 	}
-	moved := srcLoc.Block
+	moved := wrapMovedBlock(srcLoc.Block)
 	*srcLoc.List = slices.Delete(*srcLoc.List, srcLoc.Index, srcLoc.Index+1)
 
 	dstAfter, okAfter := d.FindBlock(dstID)
@@ -535,7 +632,7 @@ func (d *DocumentAST) cleanupNonColumnParent(parent *BlockNode) {
 		return
 	}
 	switch parent.Type {
-	case "blockquote", "callout":
+	case "blockquote", "callout", "bulletList", "orderedList", "taskList":
 		d.DeleteBlock(parent.ID)
 	}
 }
