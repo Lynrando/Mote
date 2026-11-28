@@ -37,6 +37,8 @@ func (a *App) renderTopBar(
 			switch a.route {
 			case RouteNote, RouteWhiteboard:
 				a.renderDocTopBar(c, snap, prefs, target)
+			case RouteCollection:
+				a.renderCollectionTopBar(c, snap, prefs, target)
 			default:
 				a.renderBrowseTopBar(c, snap, prefs, target)
 			}
@@ -299,22 +301,105 @@ func (a *App) renderCrumbBtn(c *ui.Context, id, label string, onClick func()) {
 	})
 }
 
+func (a *App) renderCollectionTopBar(
+	c *ui.Context,
+	snap state.WorkspaceSnapshot,
+	prefs state.UIPrefs,
+	target state.NavTarget,
+) {
+	db, found := a.st.FindDatabase(target.ID)
+	ui.Row(c).Key("tb-col-left").Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+		if prefs.SidebarCollapsed {
+			a.renderExpandSidebarBtn(c)
+		}
+		design.GhostButton("tb-col-home").
+			Icon("home").
+			Tooltip("返回主页").
+			OnClick(func() { a.OpenHome() }).
+			Render(c).
+			Label("主页")
+
+		ui.Box(c).Height(14).Margin(0, 4).Shrink(0).Children(func() {
+			design.VerticalSeparator(c)
+		})
+
+		ui.Row(c).Key("tb-col-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+			a.renderCrumbBtn(c, "tb-col-root", "工作区", func() { a.OpenHome() })
+			if found && db.FolderID != nil && strings.TrimSpace(*db.FolderID) != "" {
+				for _, f := range folderBreadcrumbChain(snap.Folders, *db.FolderID) {
+					fid := f.ID
+					design.Icon(c, "chevron-right", 13, design.ColorMutedForeground())
+					a.renderCrumbBtn(c, "tb-col-f-"+fid, truncateRunes(f.Name, 18), func() { a.OpenFolder(fid) })
+				}
+			}
+			design.Icon(c, "chevron-right", 13, design.ColorMutedForeground())
+			name := "未命名集合"
+			if found && strings.TrimSpace(db.Name) != "" {
+				name = db.Name
+			}
+			ui.Text(c, truncateRunes(name, 32)).
+				SingleLine().
+				Shrink(1).
+				Font(theme.UIFamily()).
+				FontSize(design.TextSM).
+				FontWeight(600).
+				TextColor(design.ColorForeground())
+		})
+	})
+
+	ui.Box(c).Key("tb-col-drag").Grow(1).Shrink(1).MinWidth(24).FillHeight().DragWindow()
+
+	ui.Row(c).Key("tb-col-right").Gap(HeaderActionsGap).AlignItems(ui.Center).Shrink(0).Children(func() {
+		design.GhostButton("tb-col-search").
+			Icon("search").
+			Tooltip("搜索文档 (⌘K)").
+			OnClick(func() { a.OpenCommandSearch() }).
+			Render(c).
+			Label("搜索")
+	})
+}
+
 func (a *App) renderNoteBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot, noteID string) {
 	_, activeNote := a.currentActiveNote()
 	ui.Row(c).Key("tb-note-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
-		a.renderCrumbBtn(c, "tb-note-root", "我的文档", func() { a.OpenHome() })
+		a.renderCrumbBtn(c, "tb-note-root", "工作区", func() { a.OpenHome() })
 
-		var fid string
-		if activeNote != nil && activeNote.FolderID != nil {
-			fid = *activeNote.FolderID
-		} else if sum, ok := a.st.FindNote(noteID); ok && sum.FolderID != nil {
-			fid = *sum.FolderID
+		var dbID string
+		if activeNote != nil && activeNote.DatabaseID != nil {
+			dbID = strings.TrimSpace(*activeNote.DatabaseID)
+		} else if sum, ok := a.st.FindNote(noteID); ok && sum.DatabaseID != nil {
+			dbID = strings.TrimSpace(*sum.DatabaseID)
 		}
-		if fid != "" {
-			for _, f := range folderBreadcrumbChain(snap.Folders, fid) {
-				id := f.ID
+		if dbID != "" {
+			if db, ok := a.st.FindDatabase(dbID); ok {
+				if db.FolderID != nil && strings.TrimSpace(*db.FolderID) != "" {
+					for _, f := range folderBreadcrumbChain(snap.Folders, *db.FolderID) {
+						fid := f.ID
+						design.Icon(c, "chevron-right", 13, design.ColorMutedForeground())
+						a.renderCrumbBtn(c, "tb-note-f-"+fid, truncateRunes(f.Name, 18), func() { a.OpenFolder(fid) })
+					}
+				}
 				design.Icon(c, "chevron-right", 13, design.ColorMutedForeground())
-				a.renderCrumbBtn(c, "tb-note-f-"+id, truncateRunes(f.Name, 18), func() { a.OpenFolder(id) })
+				colName := strings.TrimSpace(db.Name)
+				if colName == "" {
+					colName = "未命名集合"
+				}
+				cid := db.ID
+				a.renderCrumbBtn(c, "tb-note-col-"+cid, truncateRunes(colName, 20), func() { a.OpenCollection(cid) })
+			}
+		} else {
+			var fid string
+			if activeNote != nil && activeNote.FolderID != nil {
+				fid = *activeNote.FolderID
+			} else if sum, ok := a.st.FindNote(noteID); ok && sum.FolderID != nil {
+				fid = *sum.FolderID
+			}
+			if fid != "" {
+				for _, f := range folderBreadcrumbChain(snap.Folders, fid) {
+					id := f.ID
+					design.Icon(c, "chevron-right", 13, design.ColorMutedForeground())
+					a.renderCrumbBtn(c, "tb-note-f-"+id, truncateRunes(f.Name, 18), func() { a.OpenFolder(id) })
+				}
 			}
 		}
 

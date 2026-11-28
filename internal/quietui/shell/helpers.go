@@ -27,6 +27,7 @@ const (
 	RouteFolder
 	RouteNote
 	RouteWhiteboard
+	RouteCollection
 	RouteSettings
 )
 

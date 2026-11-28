@@ -87,6 +87,7 @@ type App struct {
 
 	// --- Active Note Editor State & P0 Autosave/SSE Guard ---
 	noteEditor         contracts.BlockEditorHandle
+	peekEditor         contracts.BlockEditorHandle
 	activeNoteID       string
 	activeNote         *noteops.NoteDetail
 	noteTitle          string
@@ -228,6 +229,7 @@ func NewApp(st *state.AppState) *App {
 		wbThumbFailed:     make(map[string]bool),
 	}
 	a.noteEditor = editor.New(a.buildEditorDeps())
+	a.peekEditor = editor.New(a.buildEditorDeps())
 	a.historyPreviewEditor = editor.New(a.buildEditorDeps())
 	a.wbHandle = whiteboard.New(a.buildWhiteboardDeps())
 	a.unsubChanges = st.SubscribeChanges(a.onWorkspaceChangeEvent)
@@ -325,6 +327,7 @@ func (a *App) Close() {
 // FlushAll synchronously persists pending edits in the active note and whiteboards.
 func (a *App) FlushAll() {
 	a.flushActiveNote()
+	a.flushPeekNote()
 	if a.wbHandle != nil {
 		_ = a.wbHandle.FlushSave()
 	}
@@ -399,14 +402,14 @@ func (a *App) OpenCollection(dbID string) {
 	a.NavigateTo(state.NavTarget{Kind: state.NavDatabase, ID: id})
 }
 
-// OpenCreateCollectionDialog opens the New Collection modal (wired to full Collection UI in #14).
+// OpenCreateCollectionDialog opens the New Collection modal (allowing name, folder location, template, and Content toggle).
 func (a *App) OpenCreateCollectionDialog(folderID *string) {
 	a.closeAllMenus()
 	if a.onOpenCreateCollection != nil {
 		a.onOpenCreateCollection(folderID)
 		return
 	}
-	a.ToastInfo("新建集合", "请升级至多 Collection 视图以管理集合")
+	a.openCreateCollectionModal(folderID)
 }
 
 // OpenSettings navigates to the full-page Settings view (RouteSettings).
@@ -503,6 +506,8 @@ func routeForTarget(target state.NavTarget) Route {
 		return RouteNote
 	case state.NavWhiteboard:
 		return RouteWhiteboard
+	case state.NavDatabase:
+		return RouteCollection
 	default:
 		return RouteHome
 	}
@@ -764,10 +769,14 @@ func (a *App) closeAllMenus() bool {
 		a.topNewMenuOpen = false
 		closed = true
 	}
+	if a.closeCollectionPopovers() {
+		closed = true
+	}
 	return closed
 }
 
 func (a *App) hasBlockingDialog() bool {
+	cs := a.colState()
 	return a.searchOpen ||
 		a.confirmDlg.open ||
 		a.createFolderOpen ||
@@ -775,13 +784,18 @@ func (a *App) hasBlockingDialog() bool {
 		a.moveDlgOpen ||
 		a.docInfoOpen ||
 		a.shortcutsOpen ||
-		a.wbModalOpen
+		a.wbModalOpen ||
+		cs.createOpen ||
+		cs.propEditorOpen
 }
 
 func (a *App) closeActiveDialog() bool {
 	if a.confirmDlg.open {
 		a.confirmDlg.open = false
 		a.confirmDlg.onConfirm = nil
+		return true
+	}
+	if a.closeCollectionDialogsOrPeek() {
 		return true
 	}
 	if a.searchOpen {
@@ -925,6 +939,8 @@ func (a *App) MainView(c *ui.Context) {
 					a.renderNoteView(c, snap, prefs, target.ID)
 				case RouteWhiteboard:
 					a.renderWhiteboardView(c, snap, target.ID)
+				case RouteCollection:
+					a.renderCollectionView(c, snap, prefs, target.ID)
 				default:
 					// RouteHome, RouteFolder (delegate cleanly to Wave 3B home_view.go)
 					a.renderHomeView(c)

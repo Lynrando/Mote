@@ -283,11 +283,24 @@ type EnableDatabaseInput struct {
 	Description string `json:"description,omitempty"`
 }
 
+type CreateDatabaseInput struct {
+	ID             string  `json:"id,omitempty"`
+	FolderID       *string `json:"folder_id,omitempty"`
+	Name           string  `json:"name"`
+	Icon           string  `json:"icon,omitempty"`
+	Description    string  `json:"description,omitempty"`
+	Template       string  `json:"template,omitempty"` // blank | tasks | reading | tracker
+	ContentEnabled *bool   `json:"content_enabled,omitempty"`
+}
+
 type UpdateDatabaseInput struct {
-	Name        *string `json:"name,omitempty"`
-	Icon        *string `json:"icon,omitempty"`
-	Description *string `json:"description,omitempty"`
-	SortOrder   *string `json:"sort_order,omitempty"`
+	Name            *string `json:"name,omitempty"`
+	Icon            *string `json:"icon,omitempty"`
+	Description     *string `json:"description,omitempty"`
+	FolderID        *string `json:"folder_id,omitempty"`
+	HasFolderID     bool    `json:"-"`
+	SystemPropsJSON *string `json:"system_props_json,omitempty"`
+	SortOrder       *string `json:"sort_order,omitempty"`
 }
 
 type CreatePropertyInput struct {
@@ -2001,6 +2014,9 @@ func (s *Service) DeleteFolder(ctx context.Context, ref string, permanent bool) 
 		if err := tx.ReparentActiveNotesInFolder(ctx, existing.ID, fallbackParent, nowMs); err != nil {
 			return err
 		}
+		if err := tx.ReparentActiveDatabasesInFolder(ctx, existing.ID, fallbackParent, nowMs); err != nil {
+			return err
+		}
 		if permanent {
 			if err := tx.ClearWhiteboardsFolder(ctx, existing.ID, nowMs); err != nil {
 				return err
@@ -2079,7 +2095,286 @@ func (s *Service) getFolderInfo(ctx context.Context, id string) (*FolderInfo, er
 	return nil, fmt.Errorf("%w: folder %q", ErrNotFound, id)
 }
 
-// --- Write Operations: Single Optional Database ---
+// --- Write Operations: Multi-Collection (Databases) ---
+
+type collectionStarterProp struct {
+	Name    string
+	Type    string
+	Options []PropertyOption
+}
+
+func starterPropsForTemplate(tpl string) []collectionStarterProp {
+	switch strings.ToLower(strings.TrimSpace(tpl)) {
+	case "tasks":
+		return []collectionStarterProp{
+			{
+				Name: "状态", Type: "select",
+				Options: []PropertyOption{
+					{ID: "opt_todo", Label: "待处理", Color: "slate"},
+					{ID: "opt_doing", Label: "进行中", Color: "blue"},
+					{ID: "opt_done", Label: "已完成", Color: "green"},
+				},
+			},
+			{
+				Name: "优先级", Type: "select",
+				Options: []PropertyOption{
+					{ID: "opt_low", Label: "低", Color: "slate"},
+					{ID: "opt_med", Label: "中", Color: "amber"},
+					{ID: "opt_high", Label: "高", Color: "rose"},
+				},
+			},
+			{Name: "截止日期", Type: "date"},
+			{Name: "已完成", Type: "checkbox"},
+		}
+	case "reading":
+		return []collectionStarterProp{
+			{
+				Name: "状态", Type: "select",
+				Options: []PropertyOption{
+					{ID: "opt_want", Label: "想读", Color: "slate"},
+					{ID: "opt_reading", Label: "在读", Color: "blue"},
+					{ID: "opt_finished", Label: "已读", Color: "green"},
+				},
+			},
+			{
+				Name: "类型", Type: "select",
+				Options: []PropertyOption{
+					{ID: "opt_book", Label: "书籍", Color: "purple"},
+					{ID: "opt_paper", Label: "论文", Color: "blue"},
+					{ID: "opt_article", Label: "文章", Color: "amber"},
+				},
+			},
+			{Name: "评分", Type: "number"},
+			{Name: "链接", Type: "url"},
+		}
+	case "tracker":
+		return []collectionStarterProp{
+			{
+				Name: "分类", Type: "select",
+				Options: []PropertyOption{
+					{ID: "opt_prod", Label: "产品", Color: "blue"},
+					{ID: "opt_eng", Label: "工程", Color: "purple"},
+					{ID: "opt_design", Label: "设计", Color: "amber"},
+				},
+			},
+			{Name: "负责人", Type: "text"},
+			{Name: "数值", Type: "number"},
+			{Name: "日期", Type: "date"},
+		}
+	default:
+		return nil
+	}
+}
+
+// CreateDatabase creates a new independent Collection with optional folder placement,
+// system properties config, starter schema properties, and one initial Table view.
+func (s *Service) CreateDatabase(ctx context.Context, in CreateDatabaseInput) (*model.Database, error) {
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		name = "未命名集合"
+	}
+	nowMs := s.nowMs()
+	sp := model.DefaultCollectionSystemProps()
+	if in.ContentEnabled != nil {
+		sp.Content = *in.ContentEnabled
+	}
+	sysJSON := model.EncodeCollectionSystemProps(sp)
+
+	var created model.Database
+	err := s.store.WithTx(ctx, func(tx db.Tx) error {
+		dbs, err := tx.ListDatabases(ctx)
+		if err != nil {
+			return err
+		}
+		var orders []string
+		for _, d := range dbs {
+			if d.DeletedAt == nil {
+				orders = append(orders, d.SortOrder)
+			}
+		}
+		id := strings.TrimSpace(in.ID)
+		if id == "" {
+			id = model.NewUUIDv7()
+		}
+		created = model.Database{
+			ID:              id,
+			FolderID:        trimStrPtr(in.FolderID),
+			Name:            name,
+			Icon:            strings.TrimSpace(in.Icon),
+			Description:     strings.TrimSpace(in.Description),
+			SystemPropsJSON: sysJSON,
+			SortOrder:       nextSortOrder(orders),
+			CreatedAt:       nowMs,
+			UpdatedAt:       nowMs,
+			DeletedAt:       nil,
+		}
+		if err := tx.UpsertDatabase(ctx, created); err != nil {
+			return err
+		}
+
+		// Seed starter properties for the chosen template (none for "blank").
+		dbID := created.ID
+		var propOrders []string
+		for _, spDef := range starterPropsForTemplate(in.Template) {
+			cfgJSON := "{}"
+			if len(spDef.Options) > 0 {
+				raw, _ := json.Marshal(map[string]any{"options": spDef.Options})
+				cfgJSON = string(raw)
+			}
+			so := nextSortOrder(propOrders)
+			propOrders = append(propOrders, so)
+			if err := tx.UpsertPropertyDef(ctx, model.PropertyDefinition{
+				ID:         model.NewUUIDv7(),
+				DatabaseID: &dbID,
+				Name:       spDef.Name,
+				Type:       spDef.Type,
+				ConfigJSON: cfgJSON,
+				SortOrder:  so,
+				CreatedAt:  nowMs,
+				UpdatedAt:  nowMs,
+				DeletedAt:  nil,
+			}); err != nil {
+				return err
+			}
+		}
+
+		// Always start with 1 default Table view (additional Board/Gallery views are added on demand).
+		return tx.UpsertView(ctx, model.View{
+			ID:               model.NewUUIDv7(),
+			DatabaseID:       &dbID,
+			Name:             "表格",
+			ViewType:         "table",
+			FilterJSON:       "{}",
+			SortJSON:         "[]",
+			VisiblePropsJSON: "[]",
+			SortOrder:        "a0",
+			CreatedAt:        nowMs,
+			UpdatedAt:        nowMs,
+			DeletedAt:        nil,
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.publish("database", created.ID, "upsert")
+	return &created, nil
+}
+
+// UpdateDatabaseByID updates metadata, folder assignment, or system properties on any Collection.
+func (s *Service) UpdateDatabaseByID(ctx context.Context, id string, in UpdateDatabaseInput) (*model.Database, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, &BadRequestError{Message: "database id is required"}
+	}
+	nowMs := s.nowMs()
+	var updated model.Database
+	err := s.store.WithTx(ctx, func(tx db.Tx) error {
+		existing, err := tx.GetDatabase(ctx, id)
+		if err != nil {
+			return err
+		}
+		if existing == nil || existing.DeletedAt != nil {
+			return fmt.Errorf("%w: database %q", ErrNotFound, id)
+		}
+		updated = *existing
+		if in.Name != nil && strings.TrimSpace(*in.Name) != "" {
+			updated.Name = strings.TrimSpace(*in.Name)
+		}
+		if in.Icon != nil {
+			updated.Icon = strings.TrimSpace(*in.Icon)
+		}
+		if in.Description != nil {
+			updated.Description = strings.TrimSpace(*in.Description)
+		}
+		if in.HasFolderID {
+			updated.FolderID = trimStrPtr(in.FolderID)
+		}
+		if in.SystemPropsJSON != nil {
+			updated.SystemPropsJSON = strings.TrimSpace(*in.SystemPropsJSON)
+		}
+		if in.SortOrder != nil && strings.TrimSpace(*in.SortOrder) != "" {
+			updated.SortOrder = strings.TrimSpace(*in.SortOrder)
+		}
+		updated.UpdatedAt = nowMs
+		return tx.UpsertDatabase(ctx, updated)
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.publish("database", updated.ID, "upsert")
+	return &updated, nil
+}
+
+// DeleteDatabaseByID soft-deletes (or permanently deletes) a Collection by ID.
+func (s *Service) DeleteDatabaseByID(ctx context.Context, id string, permanent bool) (*model.Database, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, &BadRequestError{Message: "database id is required"}
+	}
+	nowMs := s.nowMs()
+	var updated model.Database
+	err := s.store.WithTx(ctx, func(tx db.Tx) error {
+		existing, err := tx.GetDatabase(ctx, id)
+		if err != nil {
+			return err
+		}
+		if existing == nil {
+			return fmt.Errorf("%w: database %q", ErrNotFound, id)
+		}
+		updated = *existing
+		if permanent {
+			return tx.DeleteDatabaseRow(ctx, id)
+		}
+		updated.DeletedAt = &nowMs
+		updated.UpdatedAt = nowMs
+		return tx.UpsertDatabase(ctx, updated)
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.publish("database", id, "delete")
+	return &updated, nil
+}
+
+// DuplicateNote creates a complete copy of a note (including DatabaseID/FolderID, ContentJSON,
+// and all active custom property values).
+func (s *Service) DuplicateNote(ctx context.Context, idOrPrefix string) (*NoteDetail, error) {
+	ws, err := s.loadWorkspace(ctx)
+	if err != nil {
+		return nil, err
+	}
+	src, err := ws.resolveNoteRef(idOrPrefix)
+	if err != nil {
+		return nil, err
+	}
+	title := strings.TrimSpace(src.Title)
+	if title == "" {
+		title = "未命名"
+	}
+	title += " (副本)"
+	content := append(json.RawMessage(nil), src.ContentJSON...)
+	created, err := s.CreateNote(ctx, CreateNoteInput{
+		Title:       title,
+		ContentJSON: content,
+		FolderID:    src.FolderID,
+		DatabaseID:  src.DatabaseID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	vals := ws.valsByNote[src.ID]
+	for _, pv := range vals {
+		if pv.DeletedAt != nil {
+			continue
+		}
+		vj := pv.ValueJSON
+		_, _ = s.SetNotePropertyValue(ctx, created.ID, pv.PropertyID, SetPropertyValueInput{
+			ValueType: pv.ValueType,
+			ValueJSON: &vj,
+		})
+	}
+	return s.GetNote(ctx, created.ID)
+}
 
 // EnableDatabase idempotently enables or restores SYS_DEFAULT_DATABASE_ID.
 func (s *Service) EnableDatabase(ctx context.Context, in EnableDatabaseInput) (*model.Database, error) {

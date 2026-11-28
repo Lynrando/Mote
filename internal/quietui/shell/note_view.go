@@ -400,6 +400,13 @@ func (a *App) renderNoteView(
 					})
 				})
 
+			// When viewing a Collection record expanded (⤢) to full page, render its live Schema Properties header right below the Title!
+			if !previewingHistory && note.DatabaseID != nil && strings.TrimSpace(*note.DatabaseID) != "" {
+				if colDB, ok := a.st.FindDatabase(strings.TrimSpace(*note.DatabaseID)); ok {
+					a.renderFullPageRecordProperties(c, snap, colDB, note, colMaxW, fullWidth)
+				}
+			}
+
 			// Embedded pure-MyGo BlockEditor (or read-only snapshot preview editor when browsing history).
 			editorWrap := ui.Box(c).Key("note-editor-wrap").
 				FillWidth().

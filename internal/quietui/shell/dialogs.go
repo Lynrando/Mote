@@ -121,6 +121,7 @@ func (a *App) OpenDocInfo(noteID string) {
 
 func (a *App) renderDialogs(c *ui.Context, snap state.WorkspaceSnapshot) {
 	a.renderCreateFolderDialog(c)
+	a.renderCreateCollectionDialog(c, snap)
 	a.renderRenameDialog(c)
 	a.renderMoveDialog(c, snap)
 	a.renderDocInfoDialog(c)

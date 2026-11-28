@@ -709,7 +709,15 @@ func (s *AppState) IsNavTargetValid(target NavTarget) bool {
 	case NavHome, NavWhiteboards, NavTemplates, NavTrash, NavTag:
 		return true
 	case NavDatabase:
-		return s.snapshot.Database != nil
+		if strings.TrimSpace(target.ID) != "" {
+			for _, db := range s.snapshot.Databases {
+				if db.ID == target.ID && db.DeletedAt == nil {
+					return true
+				}
+			}
+			return false
+		}
+		return s.snapshot.Database != nil || len(s.snapshot.Databases) > 0
 	case NavNote:
 		for _, n := range s.snapshot.Notes {
 			if n.ID == target.ID && n.DeletedAt == nil {
@@ -770,6 +778,18 @@ func (s *AppState) FindWhiteboard(id string) (model.WhiteboardSummary, bool) {
 		}
 	}
 	return model.WhiteboardSummary{}, false
+}
+
+// FindDatabase looks up an active Collection (Database) by ID.
+func (s *AppState) FindDatabase(id string) (model.Database, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, db := range s.snapshot.Databases {
+		if db.ID == id && db.DeletedAt == nil {
+			return db, true
+		}
+	}
+	return model.Database{}, false
 }
 
 // FindTemplate looks up a workspace template by ID.

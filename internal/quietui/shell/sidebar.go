@@ -925,6 +925,8 @@ func (a *App) commitInlineRename() {
 		a.RenameFolder(id, next)
 	case rowMenuWhiteboard:
 		a.saveWhiteboardTitle(id, next)
+	case rowMenuCollection:
+		a.RenameCollection(id, next)
 	case rowMenuNote:
 		a.RenameNote(id, next)
 	}
@@ -1070,6 +1072,11 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ sta
 							fid := id
 							a.CreateWhiteboardAndOpen(&fid)
 						}).Render(c)
+						design.NewMenuItem("rm-f-col").Icon("database").Label("新建集合").OnClick(func() {
+							a.closeAllMenus()
+							fid := id
+							a.OpenCreateCollectionDialog(&fid)
+						}).Render(c)
 						design.NewMenuItem("rm-f-sub").Icon("folder-plus").Label("新建子文件夹").OnClick(func() {
 							a.closeAllMenus()
 							fid := id
@@ -1083,6 +1090,18 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ sta
 						design.NewMenuItem("rm-f-del").Icon("bin").Label("删除").Destructive(true).OnClick(func() {
 							a.closeAllMenus()
 							a.DeleteFolderToTrash(id)
+						}).Render(c)
+						return
+					}
+
+					if kind == rowMenuCollection {
+						design.NewMenuItem("rm-col-rename").Icon("pencil").Label("重命名").OnClick(func() {
+							a.startInlineRename(rowMenuCollection, id, title)
+						}).Render(c)
+						design.MenuSeparator(c)
+						design.NewMenuItem("rm-col-del").Icon("bin").Label("删除集合").Destructive(true).OnClick(func() {
+							a.closeAllMenus()
+							a.DeleteCollection(id)
 						}).Render(c)
 						return
 					}

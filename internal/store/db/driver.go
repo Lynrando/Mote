@@ -80,8 +80,11 @@ type Tx interface {
 	ReparentActiveNotesInFolder(ctx context.Context, oldFolderID string, newFolderID *string, nowMs int64) error
 
 	// Databases
+	ListDatabases(ctx context.Context) ([]model.Database, error)
 	GetDatabase(ctx context.Context, id string) (*model.Database, error)
 	UpsertDatabase(ctx context.Context, d model.Database) error
+	DeleteDatabaseRow(ctx context.Context, id string) error
+	ReparentActiveDatabasesInFolder(ctx context.Context, oldFolderID string, newFolderID *string, nowMs int64) error
 
 	// Property Definitions
 	ListPropertyDefs(ctx context.Context) ([]model.PropertyDefinition, error)
