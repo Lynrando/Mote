@@ -898,37 +898,54 @@ func (a *App) MainView(c *ui.Context) {
 
 	shellRow := ui.Row(c).Key("quiet-shell").Fill().AlignItems(ui.Stretch)
 	if isGlass {
-		// Apple Glass: atmospheric gradient stage with 10pt outer inset + 10pt gap between
-		// two separate floating 18pt-rounded glass islands (Sidebar island + Canvas island).
+		// Apple Glass: atmospheric mesh backdrop (sky-blue + lavender + mint radial blooms)
+		// rendered identically on real macOS vibrancy AND headless GPU so the two floating
+		// 18pt islands always have authentic translucent sky-glass depth.
 		shellRow.Padding(10).Gap(10)
 		useVibrant := c.Vibrancy() && !theme.OpaqueWindow()
 		dark := theme.Dark()
+		alphaMul := float32(1.0)
+		if useVibrant {
+			alphaMul = 0.88
+		}
 		shellRow.Draw(func(p *ui.Painter, r ui.Rect) {
-			if useVibrant {
-				veil := theme.RGBF(220, 230, 244, 0.28)
-				if dark {
-					veil = theme.RGBF(14, 18, 28, 0.36)
-				}
-				p.Fill(r, veil, 0)
-				return
-			}
 			if dark {
 				p.FillGradient(r, ui.LinearGradient{
-					Angle: 145,
+					Angle: 140,
 					Stops: []ui.GradientStop{
-						{Color: theme.Hex(0x0d111a), At: 0.0},
-						{Color: theme.Hex(0x131624), At: 0.52},
-						{Color: theme.Hex(0x0d151b), At: 1.0},
+						{Color: design.Alpha(theme.Hex(0x131d33), alphaMul), At: 0.0},
+						{Color: design.Alpha(theme.Hex(0x131524), alphaMul), At: 0.52},
+						{Color: design.Alpha(theme.Hex(0x0e1920), alphaMul), At: 1.0},
 					},
+				}, 0)
+				p.FillGradient(r, ui.LinearGradient{
+					From:  theme.RGBF(58, 98, 176, 0.28),
+					To:    ui.Transparent,
+					Angle: 130,
+				}, 0)
+				p.FillGradient(r, ui.LinearGradient{
+					From:  theme.RGBF(108, 78, 162, 0.20),
+					To:    ui.Transparent,
+					Angle: 225,
 				}, 0)
 			} else {
 				p.FillGradient(r, ui.LinearGradient{
-					Angle: 145,
+					Angle: 140,
 					Stops: []ui.GradientStop{
-						{Color: theme.Hex(0xdbe4f1), At: 0.0},
-						{Color: theme.Hex(0xe5e2ee), At: 0.52},
-						{Color: theme.Hex(0xdbe7e7), At: 1.0},
+						{Color: design.Alpha(theme.Hex(0xd4e2f4), alphaMul), At: 0.0},
+						{Color: design.Alpha(theme.Hex(0xe5e1f0), alphaMul), At: 0.52},
+						{Color: design.Alpha(theme.Hex(0xd7eae8), alphaMul), At: 1.0},
 					},
+				}, 0)
+				p.FillGradient(r, ui.LinearGradient{
+					From:  theme.RGBF(152, 192, 238, 0.36),
+					To:    ui.Transparent,
+					Angle: 130,
+				}, 0)
+				p.FillGradient(r, ui.LinearGradient{
+					From:  theme.RGBF(206, 190, 234, 0.28),
+					To:    ui.Transparent,
+					Angle: 225,
 				}, 0)
 			}
 		})

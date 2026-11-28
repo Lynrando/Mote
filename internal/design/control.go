@@ -14,21 +14,23 @@ import (
 type CheckboxOption func(*checkboxOpts)
 
 type checkboxOpts struct {
-	id       string
-	partial  bool
-	disabled bool
-	onClick  func()
+	id           string
+	partial      bool
+	disabled     bool
+	surfaceStyle bool
+	onClick      func()
 }
 
 func WithPartial(on bool) CheckboxOption          { return func(o *checkboxOpts) { o.partial = on } }
 func WithCheckboxDisabled(on bool) CheckboxOption { return func(o *checkboxOpts) { o.disabled = on } }
 func WithCheckboxID(id string) CheckboxOption     { return func(o *checkboxOpts) { o.id = id } }
+func WithSurfaceStyle() CheckboxOption            { return func(o *checkboxOpts) { o.surfaceStyle = true } }
 func WithCheckboxOnClick(fn func()) CheckboxOption {
 	return func(o *checkboxOpts) { o.onClick = fn }
 }
 
-// Checkbox renders shadcn's 16x16 checkbox (Radius 4, partial indeterminate dash,
-// crisp 14pt todo-check tick on primary when checked).
+// Checkbox renders shadcn's 16x16 checkbox (Radius 4 by default; circular RadiusPill + BrandAccent
+// in Apple Glass when WithSurfaceStyle() is passed).
 func Checkbox(c *ui.Context, on bool, opts ...CheckboxOption) ui.Element {
 	var cfg checkboxOpts
 	for _, opt := range opts {
@@ -54,27 +56,42 @@ func Checkbox(c *ui.Context, on bool, opts ...CheckboxOption) ui.Element {
 		}
 	}
 
+	cbR := g.CheckboxR
+	if cfg.surfaceStyle && theme.IsGlassSurface() {
+		cbR = RadiusPill
+	}
 	el.Size(g.Checkbox, g.Checkbox).
 		Shrink(0).
 		Center().
-		Radius(g.CheckboxR)
+		Radius(cbR)
 
 	if cfg.disabled {
 		el.Disabled(true).DimDisabled(false).Opacity(0.5)
 	}
 
+	activeBg := ColorPrimary()
+	activeFg := ColorPrimaryForeground()
+	if cfg.surfaceStyle {
+		activeBg = ColorBrandAccent()
+		activeFg = ColorBrandAccentForeground()
+	}
+
 	switch {
 	case on:
-		el.Background(ColorPrimary()).Children(func() {
-			Icon(c, "todo-check", 14, ColorPrimaryForeground())
+		el.Background(activeBg).Children(func() {
+			Icon(c, "todo-check", 12, activeFg)
 		})
 	case cfg.partial:
-		el.Background(ColorPrimary()).Children(func() {
-			ui.Box(c).Size(8, 2).Radius(1).Background(ColorPrimaryForeground())
+		el.Background(activeBg).Children(func() {
+			ui.Box(c).Size(8, 2).Radius(1).Background(activeFg)
 		})
 	default:
-		el.Border(1, ColorInput()).Background(ColorField())
-		ApplyShadows(el, ShadowXs())
+		if cfg.surfaceStyle {
+			el.Border(1.25, Alpha(ColorMutedForeground(), 0.55)).Background(ui.Transparent)
+		} else {
+			el.Border(1, ColorInput()).Background(ColorField())
+			ApplyShadows(el, ShadowXs())
+		}
 	}
 
 	return el

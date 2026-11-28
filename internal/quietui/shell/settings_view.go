@@ -179,8 +179,8 @@ func renderSettingsCardShell(c *ui.Context, id string, body func()) {
 	card := ui.Column(c).Key(id).
 		FillWidth().
 		Radius(design.SurfaceRadiusCard()).
-		Background(design.ColorCard()).
-		Border(1, design.ColorCardBorder()).
+		Background(design.ColorSurfaceCard()).
+		Border(0.75, design.ColorCardBorder()).
 		Clip()
 	design.ApplyShadows(card, design.ShadowCardRest())
 	card.Children(func() {

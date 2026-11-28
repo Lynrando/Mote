@@ -12,7 +12,10 @@ import (
 	"github.com/Lynrando/Mote/internal/theme"
 )
 
-const sbRightRailW float32 = 24
+const (
+	sbRightRailW float32 = 24
+	sbCrispIcon  float32 = 14.5
+)
 
 // applySidebarRowStyle styles active and hovered sidebar navigation rows distinctly
 // per surface preset: floating luminous white pill in Apple Glass Light, frosted
@@ -142,8 +145,8 @@ func (a *App) renderSidebarFooterRow(c *ui.Context) {
 	}
 
 	btn.Children(func() {
-		ui.Row(c).Size(20, 20).Center().Shrink(0).Children(func() {
-			design.Icon(c, "settings", SBRowIcon, theme.IconColor())
+		ui.Row(c).Size(18, 18).Center().Shrink(0).Children(func() {
+			design.Icon(c, "settings", sbCrispIcon, theme.IconColor())
 		})
 		ui.Text(c, "设置").
 			SingleLine().
@@ -279,8 +282,8 @@ func (a *App) renderSidebarHomeRow(c *ui.Context, active bool) {
 		}
 
 		row.Children(func() {
-			ui.Row(c).Size(20, 20).Center().Shrink(0).Children(func() {
-				design.Icon(c, "home", SBRowIcon, theme.IconColor())
+			ui.Row(c).Size(18, 18).Center().Shrink(0).Children(func() {
+				design.Icon(c, "home", sbCrispIcon, theme.IconColor())
 			})
 			ui.Text(c, "主页").
 				SingleLine().
@@ -328,72 +331,65 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs) {
 				AlignItems(ui.Center).
 				Justify(ui.SpaceBetween)
 
-			// Keep "+" subtly visible at rest for instant discoverability; reveal filter/sort on hover.
-			showSort := hdr.Hovered() || a.sbSortMenuOpen || filterActive
-			sortOpacity := float32(0)
-			if showSort {
-				sortOpacity = 1
-			}
-			addOpacity := float32(0.68)
-			if hdr.Hovered() || a.sbAddMenuOpen {
-				addOpacity = 1
+			// Hover-revealed section actions (both filter and '+' hidden at rest, matching approved prototype).
+			showActions := hdr.Hovered() || a.sbSortMenuOpen || a.sbAddMenuOpen || filterActive
+			actOpacity := float32(0)
+			if showActions {
+				actOpacity = 1
 			}
 
 			hdr.Children(func() {
 				ui.Text(c, "工作区").
 					SingleLine().
 					Font(theme.UIFamily()).
-					FontSize(theme.UIFontSmall()).
+					FontSize(11.5).
 					FontWeight(500).
 					TextColor(theme.SidebarSection())
 
 				ui.Row(c).Key("sb-docs-actions").
 					Gap(2).
 					AlignItems(ui.Center).
+					Opacity(actOpacity).
 					Children(func() {
-						ui.Box(c).Opacity(sortOpacity).Children(func() {
-							var sortBtn ui.Element
-							sortBtn = design.GhostButton("sb-sort-btn").
-								Size(design.ButtonXs).
-								Width(sbRightRailW).
-								Height(sbRightRailW).
-								OnWash().
-								Icon("list-filter").
-								Selected(a.sbSortMenuOpen || filterActive).
-								Tooltip("筛选与排序").
-								OnClick(func() {
-									wasOpen := a.sbSortMenuOpen
-									a.closeAllMenus()
-									if !wasOpen {
-										a.sbSortMenuRect = sortBtn.Bounds()
-										a.sbSortMenuOpen = true
-									}
-								}).
-								Render(c).
-								Label("排序与筛选")
-						})
+						var sortBtn ui.Element
+						sortBtn = design.GhostButton("sb-sort-btn").
+							Size(design.ButtonXs).
+							Width(sbRightRailW).
+							Height(sbRightRailW).
+							OnWash().
+							Icon("list-filter").
+							Selected(a.sbSortMenuOpen || filterActive).
+							Tooltip("筛选与排序").
+							OnClick(func() {
+								wasOpen := a.sbSortMenuOpen
+								a.closeAllMenus()
+								if !wasOpen {
+									a.sbSortMenuRect = sortBtn.Bounds()
+									a.sbSortMenuOpen = true
+								}
+							}).
+							Render(c).
+							Label("排序与筛选")
 
-						ui.Box(c).Opacity(addOpacity).Children(func() {
-							var addBtn ui.Element
-							addBtn = design.GhostButton("sb-add-btn").
-								Size(design.ButtonXs).
-								Width(sbRightRailW).
-								Height(sbRightRailW).
-								OnWash().
-								Icon("plus").
-								Selected(a.sbAddMenuOpen).
-								Tooltip("新建笔记、白板、集合或文件夹").
-								OnClick(func() {
-									wasOpen := a.sbAddMenuOpen
-									a.closeAllMenus()
-									if !wasOpen {
-										a.sbAddMenuRect = addBtn.Bounds()
-										a.sbAddMenuOpen = true
-									}
-								}).
-								Render(c).
-								Label("新建")
-						})
+						var addBtn ui.Element
+						addBtn = design.GhostButton("sb-add-btn").
+							Size(design.ButtonXs).
+							Width(sbRightRailW).
+							Height(sbRightRailW).
+							OnWash().
+							Icon("plus").
+							Selected(a.sbAddMenuOpen).
+							Tooltip("新建笔记、白板、集合或文件夹").
+							OnClick(func() {
+								wasOpen := a.sbAddMenuOpen
+								a.closeAllMenus()
+								if !wasOpen {
+									a.sbAddMenuRect = addBtn.Bounds()
+									a.sbAddMenuOpen = true
+								}
+							}).
+							Render(c).
+							Label("新建")
 					})
 			})
 		})
@@ -618,8 +614,8 @@ func (a *App) renderSidebarTree(
 						if openVal {
 							folderIcon = "folder-open"
 						}
-						ui.Row(c).Size(20, 20).Center().Shrink(0).Children(func() {
-							design.Icon(c, folderIcon, SBRowIcon, theme.IconColor())
+						ui.Row(c).Size(18, 18).Center().Shrink(0).Children(func() {
+							design.Icon(c, folderIcon, sbCrispIcon, theme.IconMuted())
 						})
 
 						if renaming {
@@ -769,8 +765,8 @@ func (a *App) renderSidebarCollectionRow(
 			weight = 500
 		}
 
-		ui.Row(c).Size(20, 20).Center().Shrink(0).Children(func() {
-			design.Icon(c, "database", SBRowIcon-2, iconCol)
+		ui.Row(c).Size(18, 18).Center().Shrink(0).Children(func() {
+			design.Icon(c, "table", sbCrispIcon, iconCol)
 		})
 
 		ui.Text(c, title).
@@ -875,8 +871,8 @@ func (a *App) renderSidebarDocRow(
 			weight = 500
 		}
 
-		ui.Row(c).Size(20, 20).Center().Shrink(0).Children(func() {
-			design.Icon(c, docKindIconName(doc.Kind), SBRowIcon, iconCol)
+		ui.Row(c).Size(18, 18).Center().Shrink(0).Children(func() {
+			design.Icon(c, docKindIconName(doc.Kind), sbCrispIcon, iconCol)
 		})
 
 		if renaming {

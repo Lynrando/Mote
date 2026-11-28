@@ -652,16 +652,16 @@ func ColorSurfaceWindowBackdrop() ui.Color {
 	return Pick(0xdce5f1, 0x0d111a)
 }
 
-// ColorSurfaceIslandSidebar returns the floating frosted glass sidebar island fill in Apple Glass,
+// ColorSurfaceIslandSidebar returns the floating frosted sky-glass sidebar island fill in Apple Glass,
 // or the warm stone flat sidebar fill in Crafted Minimal.
 func ColorSurfaceIslandSidebar() ui.Color {
 	if theme.IsMinimalSurface() {
 		return Pick(0xf7f7f5, 0x141416)
 	}
 	if theme.Dark() {
-		return theme.RGBF(28, 33, 46, 0.80)
+		return theme.RGBF(28, 39, 64, 0.72)
 	}
-	return theme.RGBF(250, 252, 255, 0.72)
+	return theme.RGBF(236, 243, 253, 0.62)
 }
 
 // ColorSurfaceIslandCanvas returns the floating glass workspace canvas fill in Apple Glass,
@@ -671,9 +671,9 @@ func ColorSurfaceIslandCanvas() ui.Color {
 		return Pick(0xffffff, 0x19191b)
 	}
 	if theme.Dark() {
-		return theme.RGBF(24, 28, 38, 0.90)
+		return theme.RGBF(21, 25, 35, 0.90)
 	}
-	return theme.RGBF(255, 255, 255, 0.88)
+	return theme.RGBF(253, 254, 255, 0.91)
 }
 
 // ColorSurfaceIslandRim returns the crisp specular edge border for floating glass islands.
@@ -684,7 +684,7 @@ func ColorSurfaceIslandRim() ui.Color {
 	if theme.Dark() {
 		return Alpha(theme.Hex(N0), 0.14)
 	}
-	return theme.RGBF(255, 255, 255, 0.92)
+	return theme.RGBF(255, 255, 255, 0.90)
 }
 
 // ColorSurfaceGlassPill returns the floating glass pill fill used by Apple Glass breadcrumbs,
@@ -694,9 +694,9 @@ func ColorSurfaceGlassPill() ui.Color {
 		return ColorSurfaceSubtle()
 	}
 	if theme.Dark() {
-		return Alpha(theme.Hex(N0), 0.09)
+		return Alpha(theme.Hex(N0), 0.10)
 	}
-	return theme.RGBF(255, 255, 255, 0.86)
+	return theme.RGBF(255, 255, 255, 0.82)
 }
 
 // ShadowIsland returns the atmospheric elevation shadow for floating Apple Glass islands.
@@ -780,19 +780,31 @@ func ColorSurfaceHomeCanvas() ui.Color {
 	return Pick(0xf4f7fb, 0x131722)
 }
 
+// ColorSurfaceCard returns the elevated card fill for the active surface preset:
+// crisp white / cool slate-indigo glass in Apple Glass, and neutral card paper in Crafted Minimal.
+func ColorSurfaceCard() ui.Color {
+	if theme.IsMinimalSurface() {
+		return Pick(0xffffff, 0x1f1f22)
+	}
+	if theme.Dark() {
+		return theme.Hex(0x202636)
+	}
+	return theme.Hex(0xffffff)
+}
+
 // ColorCardBorder returns a crisp resting card border calibrated for both surface presets
 // so cards never dissolve invisibly into the canvas.
 func ColorCardBorder() ui.Color {
 	if theme.IsMinimalSurface() {
 		if theme.Dark() {
-			return Alpha(theme.Hex(N0), 0.11)
+			return Alpha(theme.Hex(N0), 0.09)
 		}
-		return Alpha(theme.Hex(0x18181b), 0.11)
+		return Alpha(theme.Hex(0x18181b), 0.085)
 	}
 	if theme.Dark() {
 		return Alpha(theme.Hex(N0), 0.12)
 	}
-	return theme.RGBF(15, 25, 45, 0.09)
+	return theme.RGBF(15, 25, 45, 0.06)
 }
 
 // ShadowCardRest returns the resting elevation shadow for gallery cards.
