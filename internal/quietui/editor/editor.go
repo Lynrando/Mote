@@ -295,8 +295,34 @@ func (e *BlockEditor) Focus() {
 	}
 	if e.doc != nil {
 		if id := firstFocusableBlockID(e.doc.Blocks); id != "" {
+			if loc, ok := e.doc.FindBlock(id); ok {
+				e.focusBlockWithCaret(loc.Block, false)
+				return
+			}
 			e.requestFocusBlockID = id
 		}
+	}
+	e.invalidate()
+}
+
+// FocusStart directs keyboard focus to the first focusable block in the document with caret at offset 0.
+func (e *BlockEditor) FocusStart() {
+	if e.doc == nil {
+		e.doc = NewEmptyDocumentAST()
+	}
+	if len(e.doc.Blocks) == 0 {
+		newP := NewParagraphBlock("")
+		e.doc.Blocks = []*BlockNode{newP}
+	}
+	var focusables []*BlockNode
+	collectFocusableBlocks(e.doc.Blocks, &focusables)
+	if len(focusables) > 0 {
+		e.focusBlockWithCaret(focusables[0], false)
+		return
+	}
+	if len(e.doc.Blocks) > 0 {
+		e.focusBlockWithCaret(e.doc.Blocks[0], false)
+		return
 	}
 	e.invalidate()
 }
@@ -618,9 +644,12 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 		padTop = 10
 		padBottom = 24
 	}
+	if props.Header != nil && !props.Compact {
+		padTop = 0
+	}
 
 	root.Children(func() {
-		sc := ui.Scroll(c).Grow(1).Shrink(1).TrackScroll(&e.scroll)
+		sc := ui.Scroll(c).Grow(1).Shrink(1).MinHeight(0).FillWidth().TrackScroll(&e.scroll)
 		design.ApplyScrollbar(sc, 0)
 
 		minOuterH := float32(120)
@@ -639,6 +668,12 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 		sc.Children(func() {
 			outer := ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(padTop, padRight, padBottom, padLeft).MinHeight(minOuterH)
 			outer.Children(func() {
+				if props.Header != nil {
+					ui.Column(c).Key("editor-header-slot").FillWidth().AlignItems(ui.Center).Shrink(0).Children(func() {
+						props.Header(c)
+					})
+				}
+
 				bindBlankClick := func(el ui.Element) {
 					el.Cursor(ui.CursorText).HandleInput(func(ev ui.InputEvent) bool {
 						if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
@@ -680,6 +715,12 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 
 				if !props.ReadOnly {
 					bindBlankClick(ui.Box(c).Key("editor-blank-tail").FillWidth().Grow(1).MinHeight(tailMinH))
+				}
+
+				if props.Footer != nil {
+					ui.Column(c).Key("editor-footer-slot").FillWidth().AlignItems(ui.Center).Shrink(0).Children(func() {
+						props.Footer(c)
+					})
 				}
 			})
 		})

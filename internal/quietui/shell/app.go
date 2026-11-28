@@ -209,8 +209,8 @@ func NewApp(st *state.AppState) *App {
 	}
 	prefs := st.Prefs()
 	initSB := prefs.SidebarWidth
-	if initSB <= 0 || initSB == state.DefaultSidebarWidth {
-		initSB = theme.SidebarWidth
+	if initSB <= 0 {
+		initSB = state.DefaultSidebarWidth
 	}
 	initSB = clampSidebarWidthForWindow(initSB, 0)
 

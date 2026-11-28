@@ -2865,6 +2865,13 @@ func (e *BlockEditor) handleUpDownCrossBlock(blk *BlockNode, st *blockRichState,
 					e.focusBlockWithCaret(focusables[clFirstIdx-1], true)
 					return true
 				}
+				if clFirstIdx == 0 && props.OnUpAtDocStart != nil {
+					e.closeInlineMenus()
+					e.selectedBlockID = ""
+					e.focusedBlockID = ""
+					props.OnUpAtDocStart()
+					return true
+				}
 				return false
 			}
 			if key == ui.KeyDown {
@@ -2881,9 +2888,18 @@ func (e *BlockEditor) handleUpDownCrossBlock(blk *BlockNode, st *blockRichState,
 		}
 	}
 
-	if key == ui.KeyUp && idx > 0 {
-		e.focusBlockWithCaret(focusables[idx-1], true)
-		return true
+	if key == ui.KeyUp {
+		if idx > 0 {
+			e.focusBlockWithCaret(focusables[idx-1], true)
+			return true
+		}
+		if idx == 0 && props.OnUpAtDocStart != nil {
+			e.closeInlineMenus()
+			e.selectedBlockID = ""
+			e.focusedBlockID = ""
+			props.OnUpAtDocStart()
+			return true
+		}
 	}
 	if key == ui.KeyDown && idx+1 < len(focusables) {
 		e.focusBlockWithCaret(focusables[idx+1], false)

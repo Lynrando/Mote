@@ -233,8 +233,9 @@ func extractOutgoingRefItems(contentJSON []byte, snap state.WorkspaceSnapshot) [
 	return out
 }
 
-// renderBacklinksCard renders the same-width smoothly collapsible bottom references card:
-//   - Always keeps 100% identical width, position, and 40pt header height in expanded & collapsed states
+// renderBacklinksCard renders the Notion-style transparent in-flow bottom references section:
+//   - Mounted inside BlockEditor's scroll container below the document body (never sticky/docked)
+//   - Completely transparent (ui.Transparent) with a subtle 0.5pt top divider, aligned 0.0pt flush with colMaxW
 //   - Two quiet tabs ("Backlinks (N)" + "References (M)"); clicking either while collapsed auto-expands
 //   - Right-side chevron collapse/expand toggle (zero "?" help icon, zero "×" close icon)
 //   - Strictly zero footprint when N==0 && M==0.
@@ -242,6 +243,7 @@ func (a *App) renderBacklinksCard(
 	c *ui.Context,
 	snap state.WorkspaceSnapshot,
 	colMaxW float32,
+	fullWidth bool,
 	note *noteops.NoteDetail,
 	attachedBoards []model.WhiteboardSummary,
 ) {
@@ -299,40 +301,46 @@ func (a *App) renderBacklinksCard(
 
 	outer := ui.Column(c).Key("note-backlinks-sec-"+noteID).
 		FillWidth().
-		Background(design.ColorBackground()).
+		Background(ui.Transparent).
 		AlignItems(ui.Center).
-		Padding(8, editor.EditorHorizontalPadding, 28, editor.EditorHorizontalPadding).
+		Padding(16, 0, 8, 0).
 		Shrink(0)
 
 	outer.Children(func() {
 		col := ui.Column(c).Key("note-links-col-"+noteID).
 			FillWidth().
+			Background(ui.Transparent).
 			Padding(0, editor.EditorTopHandleGutterWidth).
 			AlignItems(ui.Stretch)
-		if colMaxW > 0 {
+		if !fullWidth && colMaxW > 0 {
 			col.MaxWidth(colMaxW + 2*editor.EditorTopHandleGutterWidth)
 		}
 
 		col.Children(func() {
 			expanded := !collapsed
-			card := design.Card(c, "note-links-card-"+noteID, func(c *ui.Context) {
+			sec := ui.Column(c).Key("note-links-inner-"+noteID).
+				FillWidth().
+				Background(ui.Transparent).
+				BorderWidth(0.5, 0, 0, 0).
+				BorderColor(design.ColorSurfaceRim()).
+				AlignItems(ui.Stretch)
+
+			sec.Children(func() {
 				var parts ui.CollapsibleParts
-				// Fixed 40pt header bar (identical width & position in both expanded and collapsed states).
+				// Quiet 38pt transparent header bar aligned 0.0pt flush with the reading column.
 				hdr := ui.Row(c).Key("links-tab-bar").
 					FillWidth().
-					Height(40).
-					Padding(0, 12, 0, 16).
+					Height(38).
+					Background(ui.Transparent).
 					AlignItems(ui.Center)
-				if expanded {
-					hdr.BorderWidth(0, 0, 1, 0).BorderColor(design.ColorBorder())
-				}
 				hdr.Children(func() {
 					renderTab := func(key, label string, tabIdx int) {
 						active := activeTab == tabIdx && expanded
 						btn := ui.ButtonBase(c.Key(key)).
 							Label(label).
 							FillHeight().
-							Padding(0, 2).
+							Background(ui.Transparent).
+							Padding(0, 0).
 							Margin(0, 20, 0, 0).
 							Column().
 							Justify(ui.SpaceBetween).
@@ -358,7 +366,7 @@ func (a *App) renderBacklinksCard(
 							fg = design.ColorForeground()
 						}
 						btn.Children(func() {
-							ui.Box(c).Height(2)
+							ui.Box(c).Height(1.5)
 							ui.Text(c, label).
 								SingleLine().
 								Font(theme.UIFamily()).
@@ -369,7 +377,7 @@ func (a *App) renderBacklinksCard(
 							if active {
 								barCol = design.ColorBrandAccent()
 							}
-							ui.Box(c).FillWidth().Height(2).Radius(1).Background(barCol)
+							ui.Box(c).FillWidth().Height(1.5).Radius(1).Background(barCol)
 						})
 					}
 
@@ -390,12 +398,14 @@ func (a *App) renderBacklinksCard(
 						Label(toggleLabel).
 						Tooltip(toggleLabel).
 						Size(26, 26).
-						Radius(design.InnerRadius(design.SurfaceRadiusCard(), 8)).
+						Radius(design.SurfaceRadiusControl()).
 						Center().
 						FocusRing(false).
 						Cursor(ui.CursorPointer)
 					if trig.Hovered() {
 						trig.Background(design.ColorWashHover())
+					} else {
+						trig.Background(ui.Transparent)
 					}
 					trig.Children(func() {
 						design.Icon(c, toggleIcon, 14, design.ColorMutedForeground())
@@ -409,7 +419,7 @@ func (a *App) renderBacklinksCard(
 					}
 				})
 
-				// Smooth collapsible body (exact same card width).
+				// Smooth collapsible transparent body flowing naturally inside the page scroll.
 				if panel := parts.Panel(func() {
 					activeList := incoming
 					emptyHint := "No backlinks yet"
@@ -419,7 +429,7 @@ func (a *App) renderBacklinksCard(
 					}
 
 					if len(activeList) == 0 {
-						ui.Row(c).FillWidth().Padding(14, 16).Children(func() {
+						ui.Row(c).FillWidth().Background(ui.Transparent).Padding(8, 0).Children(func() {
 							ui.Text(c, emptyHint).
 								Font(theme.UIFamily()).
 								FontSize(design.TextXS).
@@ -428,67 +438,64 @@ func (a *App) renderBacklinksCard(
 						return
 					}
 
-					sc := ui.Scroll(c).Key("links-list-scroll").FillWidth().MaxHeight(164)
-					design.ApplyScrollbar(sc, 0)
-					sc.Children(func() {
-						ui.Column(c).FillWidth().Padding(8, 10, 10, 10).Gap(2).Children(func() {
-							for idx, ref := range activeList {
-								item := ref
-								rowKey := fmt.Sprintf("links-row-%d-%d-%s", activeTab, idx, item.TargetID)
-								row := ui.ButtonBase(c.Key(rowKey)).
-									Label(item.Title).
-									FillWidth().
-									Height(30).
-									Padding(0, 8).
-									Radius(design.InnerRadius(design.SurfaceRadiusCard(), 8)).
-									Row().
-									Gap(8).
-									Justify(ui.Start).
-									AlignItems(ui.Center).
-									FocusRing(false).
-									Cursor(ui.CursorPointer).
-									OnClick(func() { a.openReferenceLink(noteID, item) })
+					ui.Column(c).Key("links-list-items").FillWidth().Background(ui.Transparent).Padding(4, 0, 4, 0).Gap(2).Children(func() {
+						for idx, ref := range activeList {
+							item := ref
+							rowKey := fmt.Sprintf("links-row-%d-%d-%s", activeTab, idx, item.TargetID)
+							row := ui.ButtonBase(c.Key(rowKey)).
+								Label(item.Title).
+								FillWidth().
+								Height(30).
+								Padding(0, 8).
+								Radius(design.SurfaceRadiusControl()).
+								Row().
+								Gap(8).
+								Justify(ui.Start).
+								AlignItems(ui.Center).
+								FocusRing(false).
+								Cursor(ui.CursorPointer).
+								OnClick(func() { a.openReferenceLink(noteID, item) })
 
-								hovered := row.Hovered()
-								linkCol := theme.Link()
-								if hovered {
-									row.Background(design.ColorAccentHover())
-									linkCol = theme.LinkHover()
+							hovered := row.Hovered()
+							linkCol := theme.Link()
+							if hovered {
+								row.Background(design.ColorWashHover())
+								linkCol = theme.LinkHover()
+							} else {
+								row.Background(ui.Transparent)
+							}
+							row.Children(func() {
+								iconName := "doc-blue-lines"
+								if item.Kind == refKindWhiteboard {
+									iconName = "board"
 								}
-								row.Children(func() {
-									iconName := "doc-blue-lines"
-									if item.Kind == refKindWhiteboard {
-										iconName = "board"
-									}
-									design.Icon(c, iconName, 14, linkCol)
-									ui.Text(c, item.Title).
+								design.Icon(c, iconName, 14, linkCol)
+								ui.Text(c, item.Title).
+									SingleLine().
+									Shrink(1).
+									MinWidth(0).
+									Font(theme.UIFamily()).
+									FontSize(design.TextSM).
+									TextColor(linkCol)
+								if item.Heading != "" {
+									ui.Text(c, "#"+item.Heading).
 										SingleLine().
 										Shrink(1).
-										MinWidth(0).
 										Font(theme.UIFamily()).
-										FontSize(design.TextSM).
-										TextColor(linkCol)
-									if item.Heading != "" {
-										ui.Text(c, "#"+item.Heading).
-											SingleLine().
-											Shrink(1).
-											Font(theme.UIFamily()).
-											FontSize(design.TextXS).
-											TextColor(design.Alpha(linkCol, 0.78))
-									}
-									if item.Kind == refKindWhiteboard {
-										ui.Spacer(c)
-										design.NewBadge("Canvas").Render(c)
-									}
-								})
-							}
-						})
+										FontSize(design.TextXS).
+										TextColor(design.Alpha(linkCol, 0.78))
+								}
+								if item.Kind == refKindWhiteboard {
+									ui.Spacer(c)
+									design.NewBadge("Canvas").Render(c)
+								}
+							})
+						}
 					})
 				}); panel != (ui.Element{}) {
-					panel.FillWidth()
+					panel.FillWidth().Background(ui.Transparent)
 				}
 			})
-			card.FillWidth()
 		})
 	})
 }

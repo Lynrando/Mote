@@ -24,6 +24,21 @@ type backspaceToTitleSetter interface {
 	SetOnBackspaceToTitle(fn func())
 }
 
+type startFocuser interface {
+	FocusStart()
+}
+
+func focusEditorStart(ed contracts.BlockEditorHandle) {
+	if ed == nil {
+		return
+	}
+	if sf, ok := ed.(startFocuser); ok {
+		sf.FocusStart()
+		return
+	}
+	ed.Focus()
+}
+
 func (a *App) ensureNoteLoaded(noteID string, forceReload bool) {
 	id := strings.TrimSpace(noteID)
 	if id == "" {
@@ -363,92 +378,95 @@ func (a *App) renderNoteView(
 		}
 	}
 
+	renderNoteHeader := func(c *ui.Context) {
+		// Quiet.md 34pt Bold frameless title header (pt=40, ZERO metadata bar underneath!),
+		// mounted inside BlockEditor's unified scroll flow so Title + Inline Props + Body + Backlinks scroll together.
+		ui.Column(c).Key("note-title-outer").
+			FillWidth().
+			AlignItems(ui.Center).
+			Padding(40, 0, 8, 0).
+			Shrink(0).
+			Children(func() {
+				hdrCol := ui.Column(c).Key("note-title-col").FillWidth()
+				if previewingHistory {
+					if !fullWidth {
+						hdrCol.MaxWidth(colMaxW)
+					}
+				} else {
+					hdrCol.Padding(0, editor.EditorTopHandleGutterWidth)
+					if !fullWidth {
+						hdrCol.MaxWidth(colMaxW + 2*editor.EditorTopHandleGutterWidth)
+					}
+				}
+				hdrCol.Children(func() {
+					if previewingHistory {
+						previewTitle := noteDisplayTitle(a.historyDetail.Title, a.historyDetail.Excerpt)
+						ui.Text(c, previewTitle).
+							Font(theme.UIFamily()).
+							FontSize(theme.TitleMetrics.Size).
+							FixedLineHeight(theme.TitleMetrics.LineHeight).
+							FontWeight(700).
+							TextColor(design.ColorForeground())
+						return
+					}
+
+					prevTitle := a.noteTitle
+					titleInp := ui.TextInputBase(c.Key("note-title-input-"+note.ID), &a.noteTitle).
+						Label("Document title").
+						FillWidth().
+						Font(theme.UIFamily()).
+						FontSize(theme.TitleMetrics.Size).
+						FixedLineHeight(theme.TitleMetrics.LineHeight).
+						FontWeight(700).
+						TextColor(design.ColorForeground()).
+						Placeholder("Untitled").
+						PlaceholderColor(theme.BlockPlaceholder()).
+						CaretColor(theme.Caret()).
+						SelectionColor(theme.Selection()).
+						FocusRing(false)
+
+					if a.noteFocusRequest {
+						titleInp.Focus()
+						a.noteFocusRequest = false
+					}
+					if a.noteTitle != prevTitle {
+						var curJSON json.RawMessage
+						if a.noteEditor != nil {
+							curJSON = a.noteEditor.GetDocumentJSON()
+						} else {
+							curJSON = note.ContentJSON
+						}
+						a.scheduleNoteSave(note.ID, a.noteTitle, curJSON)
+					}
+					// Pressing Enter or Down arrow in the frameless title jumps straight to offset 0 of block 0.
+					if (titleInp.Submitted() || titleInp.Shortcut(0, ui.KeyDown)) && a.noteEditor != nil {
+						focusEditorStart(a.noteEditor)
+					}
+				})
+			})
+
+		// Only render inline properties above content when layout == "top_inline"!
+		// In default "right_details" layout, the page body is a pure distraction-free note.
+		if isRecord && !isRightLayout {
+			a.renderFullPageRecordProperties(c, snap, colDB, note, colMaxW, fullWidth)
+		}
+	}
+
 	renderMainCanvas := func() {
 		ui.Column(c).Key("quiet-note-canvas-"+note.ID).
 			Grow(1).Shrink(1).MinWidth(0).FillHeight().
 			Children(func() {
-				// In-place read-only version preview banner when browsing Version History.
+				// In-place read-only version preview banner stays pinned above scroll when browsing Version History.
 				if previewingHistory {
 					a.renderHistoryPreviewBanner(c)
 				}
 
-				// Quiet.md 34pt Bold frameless title header (pt=40, ZERO metadata bar underneath!).
-				ui.Column(c).Key("note-title-outer").
-					FillWidth().
-					AlignItems(ui.Center).
-					Padding(40, editor.EditorHorizontalPadding, 8, editor.EditorHorizontalPadding).
-					Shrink(0).
-					Children(func() {
-						hdrCol := ui.Column(c).Key("note-title-col").FillWidth()
-						if previewingHistory {
-							if !fullWidth {
-								hdrCol.MaxWidth(colMaxW)
-							}
-						} else {
-							hdrCol.Padding(0, editor.EditorTopHandleGutterWidth)
-							if !fullWidth {
-								hdrCol.MaxWidth(colMaxW + 2*editor.EditorTopHandleGutterWidth)
-							}
-						}
-						hdrCol.Children(func() {
-							if previewingHistory {
-								previewTitle := noteDisplayTitle(a.historyDetail.Title, a.historyDetail.Excerpt)
-								ui.Text(c, previewTitle).
-									Font(theme.UIFamily()).
-									FontSize(theme.TitleMetrics.Size).
-									FixedLineHeight(theme.TitleMetrics.LineHeight).
-									FontWeight(700).
-									TextColor(design.ColorForeground())
-								return
-							}
-
-							prevTitle := a.noteTitle
-							titleInp := ui.TextInputBase(c.Key("note-title-input-"+note.ID), &a.noteTitle).
-								Label("Document title").
-								FillWidth().
-								Font(theme.UIFamily()).
-								FontSize(theme.TitleMetrics.Size).
-								FixedLineHeight(theme.TitleMetrics.LineHeight).
-								FontWeight(700).
-								TextColor(design.ColorForeground()).
-								Placeholder("Untitled").
-								PlaceholderColor(theme.BlockPlaceholder()).
-								CaretColor(theme.Caret()).
-								SelectionColor(theme.Selection()).
-								FocusRing(false)
-
-							if a.noteFocusRequest {
-								titleInp.Focus()
-								a.noteFocusRequest = false
-							}
-							if a.noteTitle != prevTitle {
-								var curJSON json.RawMessage
-								if a.noteEditor != nil {
-									curJSON = a.noteEditor.GetDocumentJSON()
-								} else {
-									curJSON = note.ContentJSON
-								}
-								a.scheduleNoteSave(note.ID, a.noteTitle, curJSON)
-							}
-							// Pressing Enter in the frameless title jumps straight into the block editor body.
-							if titleInp.Submitted() && a.noteEditor != nil {
-								a.noteEditor.Focus()
-							}
-						})
-					})
-
-				// Only render inline properties above content when layout == "top_inline"!
-				// In default "right_details" layout, the page body is a pure distraction-free note.
-				if isRecord && !isRightLayout {
-					a.renderFullPageRecordProperties(c, snap, colDB, note, colMaxW, fullWidth)
-				}
-
-				// Embedded pure-MyGo BlockEditor (or read-only snapshot preview editor when browsing history).
+				// Embedded pure-MyGo BlockEditor (unified full-page scroll: Title + Inline Props + Body + Backlinks).
 				editorWrap := ui.Box(c).Key("note-editor-wrap").
 					FillWidth().
 					Grow(1).
 					Shrink(1).
-					MinHeight(180)
+					MinHeight(0)
 				editorWrap.Children(func() {
 					if previewingHistory && a.historyPreviewEditor != nil {
 						previewJSON := a.historyDetail.ContentJSON
@@ -467,6 +485,7 @@ func (a *App) renderNoteView(
 							PageWidth:       pageWidth,
 							PaperWidth:      int(colMaxW),
 							Renderer:        a.renderer,
+							Header:          renderNoteHeader,
 						})
 						return
 					}
@@ -485,6 +504,13 @@ func (a *App) renderNoteView(
 						})
 					}
 
+					var footerFn func(c *ui.Context)
+					if !a.focusMode && !previewingHistory {
+						footerFn = func(c *ui.Context) {
+							a.renderBacklinksCard(c, snap, colMaxW, fullWidth, note, attachedBoards)
+						}
+					}
+
 					a.noteEditor.Render(c, contracts.BlockEditorProps{
 						NoteID:          note.ID,
 						InitialJSON:     note.ContentJSON,
@@ -500,6 +526,12 @@ func (a *App) renderNoteView(
 						PaperWidth:      int(colMaxW),
 						Templates:       tplSummaries,
 						Renderer:        a.renderer,
+						Header:          renderNoteHeader,
+						Footer:          footerFn,
+						OnUpAtDocStart: func() {
+							a.noteFocusRequest = true
+							a.st.Invalidate()
+						},
 						OnChange: func(ch contracts.EditorChange) {
 							a.scheduleNoteSave(note.ID, a.noteTitle, ch.ContentJSON)
 						},
@@ -508,11 +540,6 @@ func (a *App) renderNoteView(
 						a.noteScrollHeading = ""
 					}
 				})
-
-				// Centered collapsible bottom "Backlinks (N)" / "References (M)" card (0 footprint when empty).
-				if !a.focusMode && !previewingHistory {
-					a.renderBacklinksCard(c, snap, colMaxW, note, attachedBoards)
-				}
 			})
 	}
 

@@ -56,6 +56,10 @@ func TestUIPrefsPersistenceAndRecentNotes(t *testing.T) {
 	dataDir := t.TempDir()
 
 	// 1. Defaults when ui_prefs.json does not exist
+	if state.DefaultSidebarWidth != 220 || state.MinSidebarWidth != 180 {
+		t.Fatalf("DefaultSidebarWidth=%.1f MinSidebarWidth=%.1f, want 220 and 180",
+			state.DefaultSidebarWidth, state.MinSidebarWidth)
+	}
 	def := state.LoadUIPrefs(dataDir)
 	if def.ThemeMode != state.ThemeSystem ||
 		def.Typography != state.TypographyFeishu ||
@@ -63,7 +67,7 @@ func TestUIPrefsPersistenceAndRecentNotes(t *testing.T) {
 		def.PageWidth != state.PageWidthStandard ||
 		def.UIFontScale != state.UIFontScaleDefault ||
 		def.OpaqueWindow ||
-		def.SidebarWidth != state.DefaultSidebarWidth ||
+		def.SidebarWidth != 220 ||
 		def.SidebarCollapsed ||
 		len(def.RecentNoteIDs) != 0 {
 		t.Fatalf("unexpected default prefs: %+v", def)

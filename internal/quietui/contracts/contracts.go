@@ -277,10 +277,13 @@ type BlockEditorProps struct {
 	PageWidth        string // "standard" | "wide" | "full" (optional; falls back to PaperWidth)
 	Templates        []TemplateSummary
 	Renderer         MathMermaidRenderer
+	Header           func(c *ui.Context)
+	Footer           func(c *ui.Context)
 	OnChange         func(change EditorChange)
 	OnFocusChange    func(focused bool)
 	OnSubmitShortcut func()
 	OnEscape         func()
+	OnUpAtDocStart   func()
 }
 
 // BlockEditorHandle is the stateful controller interface for a native Tiptap-compatible block editor.

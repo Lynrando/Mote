@@ -34,7 +34,7 @@ const (
 
 // Quiet.md shell geometry constants (matching quiet-md/src/app.rs & sidebar.rs).
 const (
-	HeaderH          float32 = 48
+	HeaderH          float32 = 54
 	HeaderActionsGap float32 = 4
 
 	SBX       float32 = 10

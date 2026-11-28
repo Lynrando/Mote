@@ -36,7 +36,7 @@ const (
 	UIPrefsFilename = "ui_prefs.json"
 
 	// DefaultSidebarWidth is the default Quiet.md frameless sidebar width in DIPs.
-	DefaultSidebarWidth float32 = 240
+	DefaultSidebarWidth float32 = 220
 	// MinSidebarWidth is the minimum resizable sidebar width in DIPs.
 	MinSidebarWidth float32 = 180
 	// MaxSidebarWidth is the maximum resizable sidebar width in DIPs.
@@ -88,7 +88,7 @@ type UIPrefs struct {
 	SurfaceMaterial     string           `json:"surface_material,omitempty"` // glass | minimal (default glass)
 	Typography          TypographyPreset `json:"typography"`                 // feishu | craft
 	PaperWidth          int              `json:"paper_width"`                // 720 | 960 (backward-compatible numeric width)
-	SidebarWidth        float32          `json:"sidebar_width"`              // default 240
+	SidebarWidth        float32          `json:"sidebar_width"`              // default 220
 	SidebarCollapsed    bool             `json:"sidebar_collapsed"`          // sidebar collapse state
 	RecentNoteIDs       []string         `json:"recent_note_ids"`            // most recent first, max 8 (notes & whiteboards)
 	Language            string           `json:"language"`                   // default "zh-CN"

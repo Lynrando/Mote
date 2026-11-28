@@ -447,8 +447,8 @@ func CalloutBorderSwatch(name string) (ui.Color, bool) {
 // ---- Layout & Typography metrics (pt) ----
 
 const (
-	SidebarWidth      float32 = 280.0
-	SidebarMin        float32 = 240.0
+	SidebarWidth      float32 = 220.0
+	SidebarMin        float32 = 180.0
 	SidebarMax        float32 = 800.0
 	SidebarMinContent float32 = 540.0
 
