@@ -144,10 +144,13 @@ Notes CLI (works with or without the desktop app running!):
     mote rm <id-prefix> | restore <id-prefix>
     mote folder ls [--json] | create <name> [--parent <path|id>] [--icon ...] | rename <path|id> <new-name> | rm <path|id>
     mote template ls [--scope note|database|any] [--json]
-    mote board ls [--json] | new <title> [--folder <ref>] [--json] | show <id> [--json]
-    mote board attach <board-id> <note-id> [--x N] [--y N] [--mode compact|expanded] [--json]
-    mote board detach <board-id> <note-id> [--json]
-    mote board rm <id> [--permanent] | restore <id>
+    mote board|canvas ls [--json] | new <title> [--folder <ref>] [--json] | show <board-ref> [--json]
+    mote board|canvas rename <board-ref> <new-title> | mv <board-ref> (--folder <ref> | --root) | pin <board-ref> | unpin <board-ref>
+    mote board|canvas svg <board-ref> [--out <file.svg>] | clear <board-ref>
+    mote board|canvas element <ls|add|update|connect|rm> <board-ref> [args...] [--json]
+    mote board|canvas attach <board-ref> <note-ref> [--x N] [--y N] [--mode compact|expanded] [--json]
+    mote board|canvas detach <board-ref> <note-ref> [--json]
+    mote board|canvas rm <board-ref> [--permanent] | restore <board-ref>
     mote export --out <backup.zip> [--include-trash] [--json]
     mote import <path-to-md-or-dir-or-zip> [--folder <path|id>] [--json]
 

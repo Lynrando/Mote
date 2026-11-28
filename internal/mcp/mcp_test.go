@@ -67,7 +67,7 @@ func TestMCPStreamableHTTPAllToolsAndResources(t *testing.T) {
 		t.Fatal("expected Mcp-Session-Id header")
 	}
 
-	// 2. tools/list -> 16 tools (including get_backlinks, list_templates, create_note_from_template, list_whiteboards, create_whiteboard, attach_note_to_whiteboard)
+	// 2. tools/list -> 27 tools (including templates, backlinks, and full whiteboard & element tools)
 	_, listResp := postMCP(t, h, sid, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      2,
@@ -80,8 +80,8 @@ func TestMCPStreamableHTTPAllToolsAndResources(t *testing.T) {
 		} `json:"tools"`
 	}
 	_ = json.Unmarshal(rawTools, &toolsPayload)
-	if len(toolsPayload.Tools) != 16 {
-		t.Fatalf("expected 16 MCP tools, got %d", len(toolsPayload.Tools))
+	if len(toolsPayload.Tools) != 27 {
+		t.Fatalf("expected 27 MCP tools, got %d", len(toolsPayload.Tools))
 	}
 	toolNames := make(map[string]bool, len(toolsPayload.Tools))
 	for _, tl := range toolsPayload.Tools {
@@ -426,8 +426,8 @@ func TestMCPStdioDirectZeroServerWorkflow(t *testing.T) {
 		} `json:"tools"`
 	}
 	_ = json.Unmarshal(rawTools, &toolList)
-	if len(toolList.Tools) != 16 {
-		t.Fatalf("expected 16 tools in RunStdioDirect, got %d", len(toolList.Tools))
+	if len(toolList.Tools) != 27 {
+		t.Fatalf("expected 27 tools in RunStdioDirect, got %d", len(toolList.Tools))
 	}
 
 	// Extract created note ID and whiteboard ID

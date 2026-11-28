@@ -95,6 +95,9 @@ func (s *Service) CreateWhiteboard(ctx context.Context, in CreateWhiteboardInput
 	if err != nil {
 		return nil, err
 	}
+	if thumbSVG == "" && elemCount > 0 {
+		thumbSVG = s.renderSceneThumbnailSVG(ctx, sceneJSON)
+	}
 
 	var folderID *string
 	folderRef := ""
@@ -180,6 +183,8 @@ func (s *Service) UpdateWhiteboard(ctx context.Context, idOrPrefix string, in Up
 			return nil, err
 		}
 		updated.ThumbnailSVG = thumbSVG
+	} else if in.SceneJSON != nil {
+		updated.ThumbnailSVG = s.renderSceneThumbnailSVG(ctx, updated.SceneJSON)
 	}
 
 	if in.HasFolderID || in.FolderID != nil || in.Folder != nil {
@@ -328,7 +333,7 @@ func (s *Service) AttachNoteToWhiteboard(ctx context.Context, boardIDOrPrefix st
 	if err != nil {
 		return nil, err
 	}
-	note, err := ws.resolveNoteRef(in.NoteID)
+	note, err := resolveNoteForWhiteboard(ws, in.NoteID)
 	if err != nil {
 		return nil, err
 	}
@@ -424,6 +429,7 @@ func (s *Service) AttachNoteToWhiteboard(ctx context.Context, boardIDOrPrefix st
 	updated.SceneJSON = newScene
 	updated.ElementCount = elemCount
 	updated.AttachedNoteIDs = model.ExtractWhiteboardAttachedNoteIDs(newScene)
+	updated.ThumbnailSVG = s.renderSceneThumbnailSVG(ctx, newScene)
 	updated.UpdatedAt = nowMs
 
 	err = s.store.WithTx(ctx, func(tx db.Tx) error {
@@ -454,7 +460,7 @@ func (s *Service) DetachNoteFromWhiteboard(ctx context.Context, boardIDOrPrefix,
 	if err != nil {
 		return nil, err
 	}
-	if note, resolveErr := ws.resolveNoteRef(trimmedNote); resolveErr == nil {
+	if note, resolveErr := resolveNoteForWhiteboard(ws, trimmedNote); resolveErr == nil {
 		targetNoteID = note.ID
 	} else if errors.Is(resolveErr, ErrNotFound) {
 		// Allow detaching orphaned noteCards whose note was permanently deleted.
@@ -480,26 +486,18 @@ func (s *Service) DetachNoteFromWhiteboard(ctx context.Context, boardIDOrPrefix,
 		return nil, resolveErr
 	}
 
-	sceneObj, elements, err := decodeWhiteboardSceneEnvelope(existing.SceneJSON)
+	doc, err := parseWhiteboardSceneDoc(existing.SceneJSON)
 	if err != nil {
 		return nil, err
 	}
 
-	filtered := make([]json.RawMessage, 0, len(elements))
-	removed := 0
-	for _, rawEl := range elements {
-		var probe struct {
-			Type   string `json:"type"`
-			NoteID string `json:"noteId"`
+	removedIDs := make(map[string]bool)
+	for _, el := range doc.Elements {
+		if el.Type == "noteCard" && strings.TrimSpace(el.NoteID) == targetNoteID {
+			removedIDs[el.ID] = true
 		}
-		if json.Unmarshal(rawEl, &probe) == nil && probe.Type == "noteCard" && strings.TrimSpace(probe.NoteID) == targetNoteID {
-			removed++
-			continue
-		}
-		filtered = append(filtered, rawEl)
 	}
-
-	if removed == 0 {
+	if len(removedIDs) == 0 {
 		res := *existing
 		if res.AttachedNoteIDs == nil {
 			res.AttachedNoteIDs = model.ExtractWhiteboardAttachedNoteIDs(res.SceneJSON)
@@ -507,27 +505,33 @@ func (s *Service) DetachNoteFromWhiteboard(ctx context.Context, boardIDOrPrefix,
 		return &res, nil
 	}
 
-	newScene, elemCount, err := encodeWhiteboardSceneEnvelope(sceneObj, filtered)
-	if err != nil {
-		return nil, err
+	byID := indexWBElements(doc.Elements)
+	filtered := make([]WhiteboardElement, 0, len(doc.Elements)-len(removedIDs))
+	for _, el := range doc.Elements {
+		if removedIDs[el.ID] {
+			continue
+		}
+		if el.Type == "arrow" || el.Type == "line" {
+			if el.StartBinding != nil && removedIDs[el.StartBinding.ElementID] {
+				if target, ok := byID[el.StartBinding.ElementID]; ok {
+					pt := getWBElementAnchorPoint(target, el.StartBinding.Anchor)
+					el.StartPoint = &pt
+				}
+				el.StartBinding = nil
+			}
+			if el.EndBinding != nil && removedIDs[el.EndBinding.ElementID] {
+				if target, ok := byID[el.EndBinding.ElementID]; ok {
+					pt := getWBElementAnchorPoint(target, el.EndBinding.Anchor)
+					el.EndPoint = &pt
+				}
+				el.EndBinding = nil
+			}
+		}
+		filtered = append(filtered, el)
 	}
-
-	nowMs := s.nowMs()
-	updated := *existing
-	updated.SceneJSON = newScene
-	updated.ElementCount = elemCount
-	updated.AttachedNoteIDs = model.ExtractWhiteboardAttachedNoteIDs(newScene)
-	updated.UpdatedAt = nowMs
-
-	err = s.store.WithTx(ctx, func(tx db.Tx) error {
-		return tx.UpsertWhiteboard(ctx, updated)
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	s.publish("whiteboard", updated.ID, "upsert")
-	return &updated, nil
+	doc.Elements = filtered
+	recomputeZIndices(doc.Elements)
+	return s.persistWhiteboardSceneDoc(ctx, *existing, doc)
 }
 
 func noteCardDimensions(mode string) (float64, float64) {
@@ -704,11 +708,20 @@ func (s *Service) resolveWhiteboardRef(ctx context.Context, idOrPrefix string) (
 		return nil, err
 	}
 	lower := strings.ToLower(trimmed)
-	var matches []string
+	var activeMatches []string
+	var deletedMatches []string
 	for _, wb := range summaries {
 		if strings.HasPrefix(strings.ToLower(wb.ID), lower) {
-			matches = append(matches, wb.ID)
+			if wb.DeletedAt == nil {
+				activeMatches = append(activeMatches, wb.ID)
+			} else {
+				deletedMatches = append(deletedMatches, wb.ID)
+			}
 		}
+	}
+	matches := activeMatches
+	if len(matches) == 0 {
+		matches = deletedMatches
 	}
 	if len(matches) == 1 {
 		wb, err := s.store.GetWhiteboard(ctx, matches[0])
@@ -726,6 +739,40 @@ func (s *Service) resolveWhiteboardRef(ctx context.Context, idOrPrefix string) (
 			sample = sample[:5]
 		}
 		return nil, fmt.Errorf("%w: whiteboard prefix %q matched %d whiteboards (%s)", ErrAmbiguousID, idOrPrefix, len(matches), strings.Join(sample, ", "))
+	}
+
+	// Case-insensitive title match (prefer active whiteboards first, then deleted whiteboards).
+	var activeTitleMatches []string
+	var deletedTitleMatches []string
+	for _, wb := range summaries {
+		if strings.EqualFold(strings.TrimSpace(wb.Title), trimmed) {
+			if wb.DeletedAt == nil {
+				activeTitleMatches = append(activeTitleMatches, wb.ID)
+			} else {
+				deletedTitleMatches = append(deletedTitleMatches, wb.ID)
+			}
+		}
+	}
+	titleMatches := activeTitleMatches
+	if len(titleMatches) == 0 {
+		titleMatches = deletedTitleMatches
+	}
+	if len(titleMatches) == 1 {
+		wb, err := s.store.GetWhiteboard(ctx, titleMatches[0])
+		if err != nil {
+			return nil, err
+		}
+		if wb == nil {
+			return nil, fmt.Errorf("%w: whiteboard %q", ErrNotFound, idOrPrefix)
+		}
+		return wb, nil
+	}
+	if len(titleMatches) > 1 {
+		sample := titleMatches
+		if len(sample) > 5 {
+			sample = sample[:5]
+		}
+		return nil, fmt.Errorf("%w: whiteboard title %q matched %d whiteboards (%s)", ErrAmbiguousID, idOrPrefix, len(titleMatches), strings.Join(sample, ", "))
 	}
 	return nil, fmt.Errorf("%w: whiteboard %q", ErrNotFound, idOrPrefix)
 }
