@@ -59,8 +59,15 @@ type BlockEditor struct {
 	wasFocused          bool
 
 	// Block drag & floating popovers (anchored exclusively via pure ui.Rect)
-	draggingBlockID       string
-	typingHideHandles     bool
+	draggingBlockID        string
+	pressedHandleBlockID   string
+	dragActiveThisFrame    bool
+	handlePressedThisFrame bool
+	lastDropTargetID       string
+	lastDropSide           blockDropSide
+	renderingColList       *BlockNode
+	renderingColIdx        int
+	typingHideHandles      bool
 	hidePtrRecorded       bool
 	hidePtrWasOver        bool
 	hidePtrX              float32
@@ -219,6 +226,11 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.typingHideHandles = false
 	e.hidePtrRecorded = false
 	e.innerHoveredThisFrame = false
+	e.draggingBlockID = ""
+	e.pressedHandleBlockID = ""
+	e.lastDropTargetID = ""
+	e.lastDropSide = dropNone
+	e.colDrag = columnDragState{}
 	e.toolbarDropdown = tbDropNone
 	e.lightboxImageSHA = ""
 	e.previewWhiteboardID = ""
@@ -486,6 +498,10 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 
 	e.anyEditorFocused = false
 	e.innerHoveredThisFrame = false
+	e.dragActiveThisFrame = false
+	e.handlePressedThisFrame = false
+	e.renderingColList = nil
+	e.renderingColIdx = -1
 	e.hoverNoteMatchedThisFrame = false
 	if e.scroll.Y != e.lastHoverScrollY || e.scroll.Scrolling() {
 		e.lastHoverScrollY = e.scroll.Y
@@ -663,7 +679,19 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	e.renderWhiteboardLightboxOverlay(c)
 	e.renderFindReplaceOverlay(c, props)
 
-	// 5. Focus-change edge notification
+	// 5. Sweep ended block-drag transient state
+	if !e.handlePressedThisFrame {
+		e.pressedHandleBlockID = ""
+	}
+	if !e.dragActiveThisFrame {
+		e.draggingBlockID = ""
+		if !e.handlePressedThisFrame {
+			e.lastDropTargetID = ""
+			e.lastDropSide = dropNone
+		}
+	}
+
+	// 6. Focus-change edge notification
 	focusedNow := e.anyEditorFocused || root.FocusWithin()
 	if focusedNow != e.wasFocused {
 		e.wasFocused = focusedNow

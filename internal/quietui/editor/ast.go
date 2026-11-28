@@ -1048,10 +1048,16 @@ func (d *DocumentAST) DeleteBlock(targetID string) (nextFocusID string, ok bool)
 		}
 		return "", false
 	}
+	if loc.Block.Type == "column" && loc.Parent != nil && loc.Parent.Type == "columnList" {
+		return d.deleteColumnNode(loc.Parent, loc.Index), true
+	}
 	list := *loc.List
 	idx := loc.Index
 	*loc.List = slices.Delete(list, idx, idx+1)
 	if len(*loc.List) == 0 {
+		if loc.Parent != nil && loc.Parent.Type == "column" {
+			return d.CleanupColumnAfterRemoval(loc.Parent.ID), true
+		}
 		if loc.Parent != nil && (loc.Parent.Type == "toggleHeadingContent" || loc.Parent.Type == "toggleBlockContent") {
 			if toggleLoc, okT := d.FindBlock(loc.Parent.ID); okT && toggleLoc.Parent != nil {
 				if sum, _ := toggleLoc.Parent.ToggleParts(); sum != nil {
@@ -1060,7 +1066,7 @@ func (d *DocumentAST) DeleteBlock(targetID string) (nextFocusID string, ok bool)
 			}
 			return "", true
 		}
-		if loc.Parent == nil || loc.Parent.Type == "column" || loc.Parent.Type == "blockquote" ||
+		if loc.Parent == nil || loc.Parent.Type == "blockquote" ||
 			loc.Parent.Type == "callout" || loc.Parent.Type == "listItem" || loc.Parent.Type == "taskItem" ||
 			loc.Parent.Type == "tableCell" || loc.Parent.Type == "tableHeader" {
 			p := NewParagraphBlock("")
