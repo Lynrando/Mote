@@ -346,7 +346,7 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 	}
 
 	isHovered := row.Hovered()
-	isSelected := e.selectedBlockID == blk.ID
+	isSelected := e.selectedBlockID == blk.ID && e.mathEditBlockID != blk.ID
 	isMultiSelected := e.selectedBlockIDs[blk.ID]
 	blockMenuOpen := e.blockMenuID == blk.ID
 
@@ -3821,8 +3821,26 @@ func (e *BlockEditor) listItemGutterSpec(listBlk *BlockNode, depth int) (showGut
 	return true, leftOff, slotW, rightBridge, slotGap
 }
 
+func (e *BlockEditor) listNestingDepth(listBlk *BlockNode) int {
+	if listBlk == nil || e.doc == nil {
+		return 0
+	}
+	loc, ok := e.doc.FindBlock(listBlk.ID)
+	if !ok {
+		return 0
+	}
+	n := 0
+	for _, anc := range loc.Ancestors {
+		if anc != nil && (anc.Type == "listItem" || anc.Type == "taskItem") {
+			n++
+		}
+	}
+	return n
+}
+
 func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps, depth int, kind string) {
 	start := blk.AttrInt("start", 1)
+	listDepth := e.listNestingDepth(blk)
 	padY := float32(2)
 	if props.Compact {
 		padY = 1
@@ -3936,7 +3954,7 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 					switch kind {
 					case "bullet":
 						ui.Box(c).Width(18).Height(24).Shrink(0).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-							switch depth % 3 {
+							switch listDepth % 3 {
 							case 0:
 								ui.Box(c).Size(5, 5).Radius(3).Background(theme.Text())
 							case 1:
@@ -4905,8 +4923,15 @@ func (e *BlockEditor) renderBlockMathPopoverOverlay(c *ui.Context, props contrac
 
 	const popW float32 = 420
 	lineCount := 1 + strings.Count(e.mathEditLatex, "\n")
+	if strings.TrimSpace(e.mathEditLatex) != "" {
+		if tl := ui.ShapeText(e.mathEditLatex, ui.Font{Family: theme.MonoFamily(), Size: 13}, 312); tl != nil {
+			if n := len(tl.Lines()); n > lineCount {
+				lineCount = n
+			}
+		}
+	}
 	visLines := min(max(lineCount, 1), 8)
-	taH := float32(visLines)*19 + 2
+	taH := float32(visLines)*19 + 4
 	estH := max(48, taH+20)
 
 	ui.Overlay(c, func() {
