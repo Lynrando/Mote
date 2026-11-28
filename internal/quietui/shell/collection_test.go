@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/quietui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 )
@@ -163,7 +164,7 @@ func TestCollectionAnchoredPropertyPopoverFlushNewRecordAndExpandFullPage(t *tes
 	_ = fx.st.Refresh(ctx)
 
 	fx.app.OpenCollection(col.ID)
-	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
+	tt := ui.NewTesterWith(fx.app.MainView, 1480, 840, ui.TesterOptions{
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
 	tt.Frame()
@@ -179,7 +180,11 @@ func TestCollectionAnchoredPropertyPopoverFlushNewRecordAndExpandFullPage(t *tes
 	}
 	recID := cs.peekNoteID
 
-	// 2. Open anchored inline New Property popover from "+" ("Add a property") — NOT a blocking modal!
+	// 2. Click "Details" in Side-Peek to slide open the Right Details drawer, then open anchored inline New Property popover from "+ Add a property"!
+	if err := tt.Click("Details"); err != nil {
+		t.Fatalf("click Side-Peek Details failed: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("Add a property"); err != nil {
 		t.Fatalf("click Add a property failed: %v", err)
 	}
@@ -205,7 +210,10 @@ func TestCollectionAnchoredPropertyPopoverFlushNewRecordAndExpandFullPage(t *tes
 		t.Fatalf("expected newly created property '渠道' visible in flush table & Side-Peek; texts=%v", tt.Texts())
 	}
 
-	// 3. Click "Open in full page" (⤢) in Side-Peek -> expands exact same record to full-page RouteNote with live Properties header + Collection breadcrumb!
+	// 3. Click "Open in full page" (⤢) in Side-Peek -> expands exact same record to full-page RouteNote!
+	// Close Details first so we verify opening Full-Page starts pure & distraction-free until Details is clicked.
+	cs.rightDetailsOpen = false
+	tt.Frame()
 	if err := tt.Click("Open in full page"); err != nil {
 		t.Fatalf("click Open in full page failed: %v", err)
 	}
@@ -213,8 +221,15 @@ func TestCollectionAnchoredPropertyPopoverFlushNewRecordAndExpandFullPage(t *tes
 	if fx.app.CurrentRoute() != RouteNote || fx.app.CurrentTarget().ID != recID {
 		t.Fatalf("expected expanded full-page RouteNote(%s), got route=%v id=%q", recID, fx.app.CurrentRoute(), fx.app.CurrentTarget().ID)
 	}
-	if !tt.HasText("研发任务") || !tt.HasText("渠道") {
-		t.Fatalf("expected Collection breadcrumb '研发任务' and record properties header '渠道' in full-page document view; texts=%v", tt.Texts())
+	if !tt.HasText("研发任务") || !tt.HasText("Details") || tt.HasText("渠道") {
+		t.Fatalf("expected pure note layout with 'Details' button and hidden fields before clicking Details; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Details"); err != nil {
+		t.Fatalf("click Details in full-page record topbar failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("渠道") {
+		t.Fatalf("expected Right Details panel to show '渠道' after clicking Details; texts=%v", tt.Texts())
 	}
 
 	// 4. Return to Collection and click the flush table column header "Edit property: 渠道" -> opens anchored Edit property popover beneath header!
@@ -260,7 +275,7 @@ func TestCollectionSchemaAgnosticBatchBarAndUndo(t *testing.T) {
 	_ = fx.st.Refresh(ctx)
 
 	fx.app.OpenCollection(col.ID)
-	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
+	tt := ui.NewTesterWith(fx.app.MainView, 1480, 840, ui.TesterOptions{
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
 	tt.Frame()
@@ -331,5 +346,125 @@ func TestCollectionSchemaAgnosticBatchBarAndUndo(t *testing.T) {
 	tt.Frame()
 	if rows := collectionRowsForDB(fx.st.Snapshot(), col.ID); len(rows) != 2 {
 		t.Fatalf("expected 2 rows restored after Undo, got %d", len(rows))
+	}
+}
+
+func TestCollectionRecordLayoutAndThreeStatePropertyVisibility(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+
+	ctx := context.Background()
+	contentOn := true
+	col, err := fx.ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{
+		Name:           "Roadmap",
+		Template:       "tracker", // Category, Owner, Amount, Date
+		ContentEnabled: &contentOn,
+	})
+	if err != nil {
+		t.Fatalf("CreateDatabase failed: %v", err)
+	}
+	dbID := col.ID
+	rec, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Launch v9", DatabaseID: &dbID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = fx.st.Refresh(ctx)
+
+	fx.app.OpenCollection(col.ID)
+	tt := ui.NewTesterWith(fx.app.MainView, 1480, 840, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+
+	// Open Side-Peek in default Right panel layout -> inline properties NOT rendered until "Details" is clicked!
+	fx.app.openCollectionSidePeek(rec.ID, false)
+	tt.Frame()
+	if fx.app.colState().rightDetailsOpen {
+		t.Fatalf("expected Right Details drawer closed initially")
+	}
+	if err := tt.Click("Details"); err != nil {
+		t.Fatalf("click Side-Peek Details failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	if !fx.app.colState().rightDetailsOpen {
+		t.Fatalf("expected Right Details drawer opened after clicking Details")
+	}
+
+	// Configure "Owner" as "Hide when empty" (currently empty -> collapses into "1 hidden property")!
+	if err := tt.Click("Property: Owner"); err != nil {
+		t.Fatalf("click Property: Owner failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Hide when empty"); err != nil {
+		t.Fatalf("click Hide when empty failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	if !tt.HasText("1 hidden property") {
+		t.Fatalf("expected empty 'Owner' collapsed into '1 hidden property'; texts=%v", tt.Texts())
+	}
+
+	// Configure "Amount" as "Always hide" -> now 2 hidden properties!
+	if err := tt.Click("Property: Amount"); err != nil {
+		t.Fatalf("click Property: Amount failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Always hide"); err != nil {
+		t.Fatalf("click Always hide failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("2 hidden properties") {
+		t.Fatalf("expected '2 hidden properties' after hiding Owner(empty) and Amount(always_hide); texts=%v", tt.Texts())
+	}
+
+	// Expand hidden properties inline -> reveals both Owner ("Empty") and Amount ("Hidden")!
+	if err := tt.Click("2 hidden properties"); err != nil {
+		t.Fatalf("click '2 hidden properties' failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Hide 2 properties") || !tt.HasText("Hidden") {
+		t.Fatalf("expected expanded hidden properties with 'Hide 2 properties' and 'Hidden' badge; texts=%v", tt.Texts())
+	}
+
+	// Populate a value on "Owner" (hide_when_empty) and collapse hidden properties -> "Owner" automatically promotes to primary visible list, leaving only 1 hidden property ("Amount")!
+	var ownerProp, amountProp model.PropertyDefinition
+	for _, p := range collectionPropsForDB(fx.st.Snapshot(), col.ID) {
+		if p.Name == "Owner" {
+			ownerProp = p
+		} else if p.Name == "Amount" {
+			amountProp = p
+		}
+	}
+	fx.app.saveCollectionCellValue(rec.ID, ownerProp, "Shaw", false)
+	fx.app.saveCollectionCellValue(rec.ID, amountProp, "42", false)
+	tt.Frame()
+	if err := tt.Click("Hide 1 property"); err != nil {
+		t.Fatalf("collapse remaining 1 hidden property failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	if !tt.HasText("Shaw") || !tt.HasText("1 hidden property") || tt.HasText("Property: Amount") {
+		t.Fatalf("expected populated Owner ('Shaw') visible and populated always_hide Amount still hidden in record Details; texts=%v", tt.Texts())
+	}
+
+	// Switch Layout -> "Top inline (above content)" and verify persistence & Full-Page rendering!
+	if err := tt.Click("Layout"); err != nil {
+		t.Fatalf("click Layout failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Top inline (above content)"); err != nil {
+		t.Fatalf("click Top inline failed: %v", err)
+	}
+	tt.Frame()
+	updatedCol, _ := fx.st.FindDatabase(col.ID)
+	if updatedCol.ParseSystemProps().EffectiveRecordLayout() != model.RecordLayoutTopInline {
+		t.Fatalf("expected RecordLayoutTopInline persisted, got %+v", updatedCol.ParseSystemProps())
+	}
+
+	// Expand to Full-Page -> in Top inline mode, "Shaw" and "1 hidden property" appear directly above content without clicking Details!
+	if err := tt.Click("Open in full page"); err != nil {
+		t.Fatalf("click Open in full page failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Shaw") || !tt.HasText("1 hidden property") {
+		t.Fatalf("expected Top inline properties visible immediately on Full-Page record; texts=%v", tt.Texts())
 	}
 }

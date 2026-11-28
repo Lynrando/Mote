@@ -45,20 +45,40 @@ type Folder struct {
 // DefaultDatabaseID aliases SysDefaultDatabaseID for unified workspace Collection handling.
 const DefaultDatabaseID = SysDefaultDatabaseID
 
-// CollectionSystemProps toggles optional built-in system properties on a Collection.
+// Collection record layout & per-property visibility constants.
+const (
+	RecordLayoutRightDetails = "right_details"
+	RecordLayoutTopInline    = "top_inline"
+
+	PropVisibilityAlwaysShow    = "always_show"
+	PropVisibilityHideWhenEmpty = "hide_when_empty"
+	PropVisibilityAlwaysHide    = "always_hide"
+)
+
+// CollectionSystemProps toggles optional built-in system properties and record page layout on a Collection.
 // Title is always locked on; Content toggles the full Block Editor note body per record.
 type CollectionSystemProps struct {
-	Content bool `json:"content"`
-	Edited  bool `json:"edited"`
-	Created bool `json:"created"`
+	Content      bool   `json:"content"`
+	Edited       bool   `json:"edited"`
+	Created      bool   `json:"created"`
+	RecordLayout string `json:"record_layout,omitempty"`
+}
+
+// EffectiveRecordLayout returns the normalized record page layout ("right_details" default or "top_inline").
+func (sp CollectionSystemProps) EffectiveRecordLayout() string {
+	if strings.TrimSpace(sp.RecordLayout) == RecordLayoutTopInline {
+		return RecordLayoutTopInline
+	}
+	return RecordLayoutRightDetails
 }
 
 // DefaultCollectionSystemProps returns the default system property visibility for a new Collection.
 func DefaultCollectionSystemProps() CollectionSystemProps {
 	return CollectionSystemProps{
-		Content: true,
-		Edited:  true,
-		Created: false,
+		Content:      true,
+		Edited:       true,
+		Created:      false,
+		RecordLayout: RecordLayoutRightDetails,
 	}
 }
 

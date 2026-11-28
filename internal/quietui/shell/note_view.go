@@ -58,6 +58,7 @@ func (a *App) loadNoteDetailIntoEditor(detail *noteops.NoteDetail) {
 	}
 
 	a.mu.Lock()
+	prevLoadedID := a.activeNoteID
 	if a.noteSaveTimer != nil {
 		a.noteSaveTimer.Stop()
 		a.noteSaveTimer = nil
@@ -82,6 +83,27 @@ func (a *App) loadNoteDetailIntoEditor(detail *noteops.NoteDetail) {
 	if a.noteEditor != nil {
 		a.noteEditor.SetDocument(detail.ID, rawJSON)
 	}
+	if prevLoadedID != detail.ID {
+		cs := a.colState()
+		cs.rightDetailsOpen = false
+		cs.showHiddenRecordProps = false
+	}
+}
+
+func (a *App) activeNoteCollectionDB() (model.Database, bool) {
+	noteID, activeNote := a.currentActiveNote()
+	var dbID string
+	if activeNote != nil && activeNote.DatabaseID != nil {
+		dbID = strings.TrimSpace(*activeNote.DatabaseID)
+	} else if noteID != "" {
+		if sum, ok := a.st.FindNote(noteID); ok && sum.DatabaseID != nil {
+			dbID = strings.TrimSpace(*sum.DatabaseID)
+		}
+	}
+	if dbID == "" {
+		return model.Database{}, false
+	}
+	return a.st.FindDatabase(dbID)
 }
 
 func (a *App) scheduleNoteSave(noteID, title string, contentJSON json.RawMessage) {
@@ -326,156 +348,187 @@ func (a *App) renderNoteView(
 
 	previewingHistory := a.historyOpen && a.historyNoteID == note.ID && a.historyDetail != nil
 
-	ui.Column(c).Key("quiet-note-canvas-"+note.ID).
-		Fill().
-		Background(design.ColorBackground()).
-		Children(func() {
-			// In-place read-only version preview banner when browsing Version History.
-			if previewingHistory {
-				a.renderHistoryPreviewBanner(c)
-			}
+	var (
+		colDB         model.Database
+		isRecord      bool
+		recSysProps   model.CollectionSystemProps
+		isRightLayout bool
+	)
+	if !previewingHistory && note.DatabaseID != nil && strings.TrimSpace(*note.DatabaseID) != "" {
+		if foundDB, ok := a.st.FindDatabase(strings.TrimSpace(*note.DatabaseID)); ok {
+			colDB = foundDB
+			isRecord = true
+			recSysProps = colDB.ParseSystemProps()
+			isRightLayout = recSysProps.EffectiveRecordLayout() == model.RecordLayoutRightDetails
+		}
+	}
 
-			// Quiet.md 34pt Bold frameless title header (pt=40, ZERO metadata bar underneath!).
-			ui.Column(c).Key("note-title-outer").
-				FillWidth().
-				AlignItems(ui.Center).
-				Padding(40, editor.EditorHorizontalPadding, 8, editor.EditorHorizontalPadding).
-				Shrink(0).
-				Children(func() {
-					hdrCol := ui.Column(c).Key("note-title-col").FillWidth()
-					if previewingHistory {
-						if !fullWidth {
-							hdrCol.MaxWidth(colMaxW)
-						}
-					} else {
-						hdrCol.Padding(0, editor.EditorTopHandleGutterWidth)
-						if !fullWidth {
-							hdrCol.MaxWidth(colMaxW + 2*editor.EditorTopHandleGutterWidth)
-						}
-					}
-					hdrCol.Children(func() {
+	renderMainCanvas := func() {
+		ui.Column(c).Key("quiet-note-canvas-"+note.ID).
+			Grow(1).Shrink(1).MinWidth(0).FillHeight().
+			Background(design.ColorBackground()).
+			Children(func() {
+				// In-place read-only version preview banner when browsing Version History.
+				if previewingHistory {
+					a.renderHistoryPreviewBanner(c)
+				}
+
+				// Quiet.md 34pt Bold frameless title header (pt=40, ZERO metadata bar underneath!).
+				ui.Column(c).Key("note-title-outer").
+					FillWidth().
+					AlignItems(ui.Center).
+					Padding(40, editor.EditorHorizontalPadding, 8, editor.EditorHorizontalPadding).
+					Shrink(0).
+					Children(func() {
+						hdrCol := ui.Column(c).Key("note-title-col").FillWidth()
 						if previewingHistory {
-							previewTitle := noteDisplayTitle(a.historyDetail.Title, a.historyDetail.Excerpt)
-							ui.Text(c, previewTitle).
+							if !fullWidth {
+								hdrCol.MaxWidth(colMaxW)
+							}
+						} else {
+							hdrCol.Padding(0, editor.EditorTopHandleGutterWidth)
+							if !fullWidth {
+								hdrCol.MaxWidth(colMaxW + 2*editor.EditorTopHandleGutterWidth)
+							}
+						}
+						hdrCol.Children(func() {
+							if previewingHistory {
+								previewTitle := noteDisplayTitle(a.historyDetail.Title, a.historyDetail.Excerpt)
+								ui.Text(c, previewTitle).
+									Font(theme.UIFamily()).
+									FontSize(theme.TitleMetrics.Size).
+									FixedLineHeight(theme.TitleMetrics.LineHeight).
+									FontWeight(700).
+									TextColor(design.ColorForeground())
+								return
+							}
+
+							prevTitle := a.noteTitle
+							titleInp := ui.TextInputBase(c.Key("note-title-input-"+note.ID), &a.noteTitle).
+								Label("Document title").
+								FillWidth().
 								Font(theme.UIFamily()).
 								FontSize(theme.TitleMetrics.Size).
 								FixedLineHeight(theme.TitleMetrics.LineHeight).
 								FontWeight(700).
-								TextColor(design.ColorForeground())
-							return
-						}
+								TextColor(design.ColorForeground()).
+								Placeholder("Untitled").
+								PlaceholderColor(theme.BlockPlaceholder()).
+								CaretColor(theme.Caret()).
+								SelectionColor(theme.Selection()).
+								FocusRing(false)
 
-						prevTitle := a.noteTitle
-						titleInp := ui.TextInputBase(c.Key("note-title-input-"+note.ID), &a.noteTitle).
-							Label("Document title").
-							FillWidth().
-							Font(theme.UIFamily()).
-							FontSize(theme.TitleMetrics.Size).
-							FixedLineHeight(theme.TitleMetrics.LineHeight).
-							FontWeight(700).
-							TextColor(design.ColorForeground()).
-							Placeholder("Untitled").
-							PlaceholderColor(theme.BlockPlaceholder()).
-							CaretColor(theme.Caret()).
-							SelectionColor(theme.Selection()).
-							FocusRing(false)
-
-						if a.noteFocusRequest {
-							titleInp.Focus()
-							a.noteFocusRequest = false
-						}
-						if a.noteTitle != prevTitle {
-							var curJSON json.RawMessage
-							if a.noteEditor != nil {
-								curJSON = a.noteEditor.GetDocumentJSON()
-							} else {
-								curJSON = note.ContentJSON
+							if a.noteFocusRequest {
+								titleInp.Focus()
+								a.noteFocusRequest = false
 							}
-							a.scheduleNoteSave(note.ID, a.noteTitle, curJSON)
-						}
-						// Pressing Enter in the frameless title jumps straight into the block editor body.
-						if titleInp.Submitted() && a.noteEditor != nil {
-							a.noteEditor.Focus()
-						}
+							if a.noteTitle != prevTitle {
+								var curJSON json.RawMessage
+								if a.noteEditor != nil {
+									curJSON = a.noteEditor.GetDocumentJSON()
+								} else {
+									curJSON = note.ContentJSON
+								}
+								a.scheduleNoteSave(note.ID, a.noteTitle, curJSON)
+							}
+							// Pressing Enter in the frameless title jumps straight into the block editor body.
+							if titleInp.Submitted() && a.noteEditor != nil {
+								a.noteEditor.Focus()
+							}
+						})
 					})
-				})
 
-			// When viewing a Collection record expanded (⤢) to full page, render its live Schema Properties header right below the Title!
-			if !previewingHistory && note.DatabaseID != nil && strings.TrimSpace(*note.DatabaseID) != "" {
-				if colDB, ok := a.st.FindDatabase(strings.TrimSpace(*note.DatabaseID)); ok {
+				// Only render inline properties above content when layout == "top_inline"!
+				// In default "right_details" layout, the page body is a pure distraction-free note.
+				if isRecord && !isRightLayout {
 					a.renderFullPageRecordProperties(c, snap, colDB, note, colMaxW, fullWidth)
 				}
-			}
 
-			// Embedded pure-MyGo BlockEditor (or read-only snapshot preview editor when browsing history).
-			editorWrap := ui.Box(c).Key("note-editor-wrap").
-				FillWidth().
-				Grow(1).
-				Shrink(1).
-				MinHeight(180)
-			editorWrap.Children(func() {
-				if previewingHistory && a.historyPreviewEditor != nil {
-					previewJSON := a.historyDetail.ContentJSON
-					if len(bytes.TrimSpace(previewJSON)) == 0 {
-						previewJSON = tiptap.EmptyDocBytes()
+				// Embedded pure-MyGo BlockEditor (or read-only snapshot preview editor when browsing history).
+				editorWrap := ui.Box(c).Key("note-editor-wrap").
+					FillWidth().
+					Grow(1).
+					Shrink(1).
+					MinHeight(180)
+				editorWrap.Children(func() {
+					if previewingHistory && a.historyPreviewEditor != nil {
+						previewJSON := a.historyDetail.ContentJSON
+						if len(bytes.TrimSpace(previewJSON)) == 0 {
+							previewJSON = tiptap.EmptyDocBytes()
+						}
+						a.historyPreviewEditor.Render(c, contracts.BlockEditorProps{
+							NoteID:          "rev:" + a.historyDetail.ID,
+							InitialJSON:     previewJSON,
+							ExternalJSON:    previewJSON,
+							ExternalVersion: a.historyPreviewVer,
+							Compact:         false,
+							ReadOnly:        true,
+							ShowTOC:         false,
+							Typography:      prefs.Typography,
+							PageWidth:       pageWidth,
+							PaperWidth:      int(colMaxW),
+							Renderer:        a.renderer,
+						})
+						return
 					}
-					a.historyPreviewEditor.Render(c, contracts.BlockEditorProps{
-						NoteID:          "rev:" + a.historyDetail.ID,
-						InitialJSON:     previewJSON,
-						ExternalJSON:    previewJSON,
-						ExternalVersion: a.historyPreviewVer,
+
+					tplSummaries := make([]contracts.TemplateSummary, 0, len(snap.Templates))
+					for _, tpl := range snap.Templates {
+						if tpl.DeletedAt != nil {
+							continue
+						}
+						tplSummaries = append(tplSummaries, contracts.TemplateSummary{
+							ID:          tpl.ID,
+							Name:        tpl.Name,
+							Icon:        tpl.Icon,
+							Description: tpl.Description,
+							Scope:       tpl.Scope,
+						})
+					}
+
+					a.noteEditor.Render(c, contracts.BlockEditorProps{
+						NoteID:          note.ID,
+						InitialJSON:     note.ContentJSON,
+						ExternalJSON:    note.ContentJSON,
+						ExternalVersion: a.noteExtVer,
 						Compact:         false,
-						ReadOnly:        true,
+						ReadOnly:        false,
 						ShowTOC:         false,
+						Placeholder:     "Press '/' for commands, or start writing…",
+						ScrollToHeading: a.noteScrollHeading,
 						Typography:      prefs.Typography,
 						PageWidth:       pageWidth,
 						PaperWidth:      int(colMaxW),
+						Templates:       tplSummaries,
 						Renderer:        a.renderer,
+						OnChange: func(ch contracts.EditorChange) {
+							a.scheduleNoteSave(note.ID, a.noteTitle, ch.ContentJSON)
+						},
 					})
-					return
-				}
-
-				tplSummaries := make([]contracts.TemplateSummary, 0, len(snap.Templates))
-				for _, tpl := range snap.Templates {
-					if tpl.DeletedAt != nil {
-						continue
+					if a.noteScrollHeading != "" {
+						a.noteScrollHeading = ""
 					}
-					tplSummaries = append(tplSummaries, contracts.TemplateSummary{
-						ID:          tpl.ID,
-						Name:        tpl.Name,
-						Icon:        tpl.Icon,
-						Description: tpl.Description,
-						Scope:       tpl.Scope,
-					})
-				}
-
-				a.noteEditor.Render(c, contracts.BlockEditorProps{
-					NoteID:          note.ID,
-					InitialJSON:     note.ContentJSON,
-					ExternalJSON:    note.ContentJSON,
-					ExternalVersion: a.noteExtVer,
-					Compact:         false,
-					ReadOnly:        false,
-					ShowTOC:         false,
-					Placeholder:     "Write something, type / for commands, or [[ to link…",
-					ScrollToHeading: a.noteScrollHeading,
-					Typography:      prefs.Typography,
-					PageWidth:       pageWidth,
-					PaperWidth:      int(colMaxW),
-					Templates:       tplSummaries,
-					Renderer:        a.renderer,
-					OnChange: func(ch contracts.EditorChange) {
-						a.scheduleNoteSave(note.ID, a.noteTitle, ch.ContentJSON)
-					},
 				})
-				if a.noteScrollHeading != "" {
-					a.noteScrollHeading = ""
+
+				// Centered collapsible bottom "Backlinks (N)" / "References (M)" card (0 footprint when empty).
+				if !a.focusMode && !previewingHistory {
+					a.renderBacklinksCard(c, snap, colMaxW, note, attachedBoards)
 				}
 			})
+	}
 
-			// Centered collapsible bottom "Backlinks (N)" / "References (M)" card (0 footprint when empty).
-			if !a.focusMode && !previewingHistory {
-				a.renderBacklinksCard(c, snap, colMaxW, note, attachedBoards)
+	if isRecord {
+		ui.Row(c).Key("quiet-record-page-split-"+note.ID).Fill().Children(func() {
+			renderMainCanvas()
+			if isRightLayout && a.colState().rightDetailsOpen {
+				props := collectionPropsForDB(snap, colDB.ID)
+				valMap := buildPropValueMap(snap)
+				a.renderRecordRightDetailsPanel(c, colDB, recSysProps, note.ID, note.UpdatedAt, note.CreatedAt, props, valMap[note.ID], false)
 			}
 		})
+		a.renderCollectionRecordOverlays(c, snap, colDB)
+		return
+	}
+
+	renderMainCanvas()
 }

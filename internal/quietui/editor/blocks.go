@@ -360,7 +360,11 @@ func (e *BlockEditor) renderBlockHandle(
 		AlignItems(ui.Center).
 		Shrink(0)
 
-	showHandle := isHovered || isFocused || menuOpen || slot.Hovered() || e.draggingBlockID == blk.ID
+	slashFromHandle := isEmptyLine && e.slashMenu.open && e.slashMenu.fromHandle && e.slashMenu.blockID == blk.ID
+	showHandle := isHovered || slot.Hovered() || menuOpen || e.draggingBlockID == blk.ID || slashFromHandle
+	if !isEmptyLine && isFocused {
+		showHandle = true
+	}
 	if !showHandle {
 		return
 	}
@@ -412,10 +416,22 @@ func (e *BlockEditor) renderBlockHandle(
 			e.invalidate()
 		}
 
-		el := design.BlockHandle(c, "blk-handle-"+blk.ID, glyphName, glyphColor, menuOpen, onClick)
+		var el ui.Element
 		if isEmptyLine {
-			el.Label("Add block below")
+			el = design.GhostButton("blk-handle-" + blk.ID).
+				Size(design.ButtonXs).
+				Width(26).
+				Height(design.HandleH).
+				PaddingX(0).
+				Icon("plus").
+				Selected(slashFromHandle).
+				Still().
+				KeepFocus().
+				OnClick(onClick).
+				Render(c).
+				Label("Add block below")
 		} else {
+			el = design.BlockHandle(c, "blk-handle-"+blk.ID, glyphName, glyphColor, menuOpen, onClick)
 			el.Label("Drag or click for options").Drag(state.DragBlockPayload{NoteID: e.noteID, BlockIndex: idx})
 			if el.Dragging() {
 				e.draggingBlockID = blk.ID
