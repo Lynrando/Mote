@@ -541,7 +541,10 @@ func (e *BlockEditor) executeSlashCommand(c *ui.Context, cmd SlashCommandItem, p
 				e.requestFocusBlockID = after.ID
 			case "blockMath":
 				e.mathEditBlockID = nextID
-				e.mathEditLatex = `E = mc^2`
+				e.mathEditLatex = ""
+				if targetLoc, found := e.doc.FindBlock(nextID); found {
+					e.mathEditLatex = targetLoc.Block.AttrString("latex")
+				}
 				e.mathEditFocusInput = true
 				e.mathEditAnchorRect = e.focusedAnchorBounds
 			default:
@@ -1996,91 +1999,123 @@ func (e *BlockEditor) renderInlineMathPopoverOverlay(c *ui.Context, props contra
 	loc, ok := e.doc.FindBlock(e.inlineMathEditBlockID)
 	if !ok {
 		e.inlineMathEditBlockID = ""
+		e.inlineMathEditKey = ""
 		return
 	}
 	blk := loc.Block
-	anchor := e.caretAnchorRect(64, 120)
+
+	anchor := e.inlineMathAnchorRect
+	if st, has := e.richStates[blk.ID]; has && st.reg != nil && e.inlineMathEditKey != "" {
+		if r, okRect := st.reg.mathRects[e.inlineMathEditKey]; okRect && (r.W > 0 || r.H > 0) {
+			anchor = r
+			e.inlineMathAnchorRect = r
+		}
+	}
+	if anchor.W == 0 && anchor.H == 0 {
+		anchor = e.caretAnchorRect(64, 120)
+	}
 
 	commitInlineLatex := func(nextLatex string) {
 		e.mutateCoalesced(props, "imath:"+blk.ID+":"+e.inlineMathEditKey, func() bool {
-			if e.inlineMathEditIndex >= 0 && e.inlineMathEditIndex < len(blk.Inlines) && blk.Inlines[e.inlineMathEditIndex].Type == "inlineMath" {
-				if blk.Inlines[e.inlineMathEditIndex].Attrs == nil {
-					blk.Inlines[e.inlineMathEditIndex].Attrs = map[string]any{}
-				}
-				blk.Inlines[e.inlineMathEditIndex].Attrs["latex"] = nextLatex
-			} else if st, exists := e.richStates[blk.ID]; exists && e.inlineMathEditKey != "" {
+			if st, exists := e.richStates[blk.ID]; exists && st != nil && st.reg != nil && e.inlineMathEditKey != "" {
 				if im, has := st.reg.inlineMaths[e.inlineMathEditKey]; has {
 					if im.Attrs == nil {
 						im.Attrs = map[string]any{}
 					}
 					im.Attrs["latex"] = nextLatex
 					st.reg.inlineMaths[e.inlineMathEditKey] = im
-					blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+					if pos := findInlineMathRuneOffset(st, e.inlineMathEditKey); pos >= 0 {
+						newAtt := makeInlineMathAttachmentWithReg(st.reg, e.inlineMathEditKey, nextLatex)
+						st.doc.Edit(func(ed *richtext.Edit) {
+							ed.Format(pos, pos+1, func(a *richtext.Attributes) {
+								a.Attachment = newAtt
+							})
+						})
+						blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+						st.syncedVer = st.doc.Version()
+						e.inlineMathEditIndex = findInlineMathASTIndex(blk, st, e.inlineMathEditKey)
+						return true
+					}
 				}
 			}
-			e.rebuildRichStateFromAST(blk, -1)
-			return true
+			if e.inlineMathEditIndex >= 0 && e.inlineMathEditIndex < len(blk.Inlines) && blk.Inlines[e.inlineMathEditIndex].Type == "inlineMath" {
+				if blk.Inlines[e.inlineMathEditIndex].Attrs == nil {
+					blk.Inlines[e.inlineMathEditIndex].Attrs = map[string]any{}
+				}
+				blk.Inlines[e.inlineMathEditIndex].Attrs["latex"] = nextLatex
+				e.rebuildRichStateFromAST(blk, -1)
+				if st, exists := e.richStates[blk.ID]; exists && st != nil && st.reg != nil {
+					for k := range st.reg.inlineMaths {
+						if findInlineMathASTIndex(blk, st, k) == e.inlineMathEditIndex {
+							e.inlineMathEditKey = k
+							break
+						}
+					}
+				}
+				return true
+			}
+			return false
 		})
 	}
 
+	closePopover := func(focusAfter bool) {
+		if focusAfter {
+			if st, exists := e.richStates[blk.ID]; exists && st != nil && e.inlineMathEditKey != "" {
+				if pos := findInlineMathRuneOffset(st, e.inlineMathEditKey); pos >= 0 {
+					after := min(pos+1, st.doc.Text().Len())
+					st.doc.SetSelection(after, after)
+				}
+			}
+			e.focusedBlockID = blk.ID
+			e.requestFocusBlockID = blk.ID
+		}
+		e.inlineMathEditBlockID = ""
+		e.inlineMathEditKey = ""
+		e.inlineMathAnchorRect = ui.Rect{}
+		e.invalidate()
+	}
+
+	const popW float32 = 360
 	ui.Overlay(c, func() {
-		left, top, _, _ := placePopover(c, anchor, design.AlignStart, 360, 52, 120)
+		left, top, _, _ := placePopover(c, anchor, design.AlignStart, popW, 48, 120)
 		pop := design.NewPopover("inline-math-popover").
-			Width(360).
+			Width(popW).
 			OnClickOutside(func() {
-				e.inlineMathEditBlockID = ""
+				closePopover(false)
 			}).
 			Render(c, func(c *ui.Context) {
-				ui.Row(c).Padding(8).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-						design.NewField("imath-input-" + blk.ID).
-							Size(design.FieldSm).
-							Render(c, func(c *ui.Context) {
-								inp := ui.TextInputBase(c.Key("imath-input-"+blk.ID+":input"), &e.inlineMathEditLatex).
-									Grow(1).
-									MinWidth(0).
-									Font(theme.MonoFamily()).
-									FontSize(13).
-									TextColor(design.ColorForeground()).
-									Placeholder(`E = mc^2`).
-									PlaceholderColor(design.ColorPlaceholder()).
-									CaretColor(theme.Caret()).
-									SelectionColor(theme.Selection()).
-									FocusRing(false).
-									Label("Inline LaTeX equation")
-								if e.inlineMathEditFocus {
-									inp.Focus()
-									e.inlineMathEditFocus = false
-								}
-								if inp.Changed() {
-									commitInlineLatex(e.inlineMathEditLatex)
-								}
-								if inp.Submitted() {
-									e.inlineMathEditBlockID = ""
-									e.focusedBlockID = blk.ID
-									e.requestFocusBlockID = blk.ID
-									e.invalidate()
-								}
-								if inp.Shortcut(0, ui.KeyEscape) {
-									e.inlineMathEditBlockID = ""
-									e.focusedBlockID = blk.ID
-									e.requestFocusBlockID = blk.ID
-									e.invalidate()
-								}
-							})
+				ui.Row(c).Padding(10, 12).Gap(10).AlignItems(ui.Center).Children(func() {
+					inp := ui.TextInputBase(c.Key("imath-input-"+blk.ID+":input"), &e.inlineMathEditLatex).
+						Grow(1).
+						MinWidth(0).
+						Font(theme.MonoFamily()).
+						FontSize(13).
+						TextColor(design.ColorForeground()).
+						Placeholder(`E = mc^2`).
+						PlaceholderColor(design.ColorPlaceholder()).
+						CaretColor(theme.Caret()).
+						SelectionColor(theme.Selection()).
+						FocusRing(false).
+						Label("Inline LaTeX equation")
+					if e.inlineMathEditFocus {
+						inp.Focus()
+						e.inlineMathEditFocus = false
+					}
+					if inp.Changed() {
+						commitInlineLatex(e.inlineMathEditLatex)
+					}
+					if inp.Submitted() {
+						closePopover(true)
+					}
+					if inp.Shortcut(0, ui.KeyEscape) {
+						closePopover(true)
+					}
+
+					renderEquationDoneButton(c, "imath-done", func() {
+						closePopover(true)
 					})
-					design.PrimaryButton("imath-done").
-						Size(design.ButtonSm).
-						Label("Done").
-						OnClick(func() {
-							e.inlineMathEditBlockID = ""
-							e.focusedBlockID = blk.ID
-							e.requestFocusBlockID = blk.ID
-							e.invalidate()
-						}).
-						Render(c)
 				})
 			})
-		pop.Absolute().Left(left).Top(top)
+		pop.Border(1, design.ColorBorder()).Absolute().Left(left).Top(top)
 	})
 }

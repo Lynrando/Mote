@@ -107,6 +107,7 @@ type BlockEditor struct {
 	inlineMathEditIndex   int
 	inlineMathEditLatex   string
 	inlineMathEditFocus   bool
+	inlineMathAnchorRect  ui.Rect
 
 	// Image & Whiteboard lightbox state
 	lightboxImageSHA       string
@@ -224,7 +225,9 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.mathEditBlockID = ""
 	e.mathEditFocusInput = false
 	e.inlineMathEditBlockID = ""
+	e.inlineMathEditKey = ""
 	e.inlineMathEditFocus = false
+	e.inlineMathAnchorRect = ui.Rect{}
 	e.typingHideHandles = false
 	e.hidePtrRecorded = false
 	e.innerHoveredThisFrame = false
@@ -893,6 +896,8 @@ func (e *BlockEditor) dismissOverlays() bool {
 	}
 	if e.inlineMathEditBlockID != "" {
 		e.inlineMathEditBlockID = ""
+		e.inlineMathEditKey = ""
+		e.inlineMathAnchorRect = ui.Rect{}
 		dismissed = true
 	}
 	if e.toolbarDropdown != tbDropNone {

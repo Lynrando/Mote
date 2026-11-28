@@ -1540,9 +1540,6 @@ func (d *DocumentAST) ConvertBlock(blockID, targetKind string) (newFocusID strin
 		newFocusID = next.ID
 	case "blockMath":
 		latex := strings.TrimSpace(plain)
-		if latex == "" {
-			latex = `E = mc^2`
-		}
 		next := NewBlockMathBlock(latex)
 		replacements = []*BlockNode{next}
 		newFocusID = next.ID

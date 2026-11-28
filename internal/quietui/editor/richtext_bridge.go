@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui/richtext"
 
 	"github.com/Lynrando/Mote/internal/design"
+	"github.com/Lynrando/Mote/internal/quietui/renderers"
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/tiptap"
 )
@@ -27,13 +28,15 @@ const (
 // inlineRegistry preserves rich metadata (noteLink attrs, inlineMath latex, extra mark attrs,
 // unknown inline nodes, and canonical persisted color strings) across richtext.Document round-trips.
 type inlineRegistry struct {
-	noteLinks    map[string]InlineNode
-	inlineMaths  map[string]InlineNode
-	unknownNodes map[string]InlineNode
-	linkExtra    map[string]map[string]any // href -> extra attrs
-	colorSpec    map[ui.Color]string       // rendered ui.Color -> canonical persisted color
-	bgSpec       map[ui.Color]string       // rendered highlight ui.Color -> canonical persisted color
-	seq          int
+	noteLinks     map[string]InlineNode
+	inlineMaths   map[string]InlineNode
+	unknownNodes  map[string]InlineNode
+	linkExtra     map[string]map[string]any // href -> extra attrs
+	colorSpec     map[ui.Color]string       // rendered ui.Color -> canonical persisted color
+	bgSpec        map[ui.Color]string       // rendered highlight ui.Color -> canonical persisted color
+	mathRects     map[string]ui.Rect        // key -> live window-space attachment rect
+	activeMathKey string                    // key currently open in inline-math-popover
+	seq           int
 }
 
 func newInlineRegistry() *inlineRegistry {
@@ -44,6 +47,7 @@ func newInlineRegistry() *inlineRegistry {
 		linkExtra:    make(map[string]map[string]any),
 		colorSpec:    make(map[ui.Color]string),
 		bgSpec:       make(map[ui.Color]string),
+		mathRects:    make(map[string]ui.Rect),
 	}
 }
 
@@ -117,7 +121,7 @@ func InlinesToRichText(inlines []InlineNode, reg *inlineRegistry) richtext.Text 
 			cp := in.Clone()
 			reg.inlineMaths[key] = cp
 			latex := strings.TrimSpace(attrStr(cp.Attrs, "latex"))
-			att := makeInlineMathAttachment(key, latex)
+			att := makeInlineMathAttachmentWithReg(reg, key, latex)
 			runs = append(runs, richtext.Run{
 				Text: string(richtext.ObjectReplacement),
 				Attributes: richtext.Attributes{
@@ -161,50 +165,67 @@ func InlinesToRichText(inlines []InlineNode, reg *inlineRegistry) richtext.Text 
 	return richtext.TextOf(richtext.Paragraph{Runs: runs})
 }
 
-var inlineMathPrettyReplacer = strings.NewReplacer(
-	`\alpha`, "α", `\beta`, "β", `\gamma`, "γ", `\delta`, "δ",
-	`\epsilon`, "ε", `\theta`, "θ", `\lambda`, "λ", `\mu`, "μ",
-	`\pi`, "π", `\sigma`, "σ", `\phi`, "φ", `\omega`, "ω",
-	`\Delta`, "Δ", `\Sigma`, "Σ", `\Omega`, "Ω",
-	`\infty`, "∞", `\pm`, "±", `\times`, "×", `\div`, "÷",
-	`\cdot`, "·", `\leq`, "≤", `\geq`, "≥", `\neq`, "≠",
-	`\approx`, "≈", `\to`, "→", `\rightarrow`, "→", `\leftarrow`, "←",
-	`\sum`, "∑", `\int`, "∫", `\sqrt`, "√",
-	`^0`, "⁰", `^1`, "¹", `^2`, "²", `^3`, "³", `^4`, "⁴",
-	`^5`, "⁵", `^6`, "⁶", `^7`, "⁷", `^8`, "⁸", `^9`, "⁹",
-	`^n`, "ⁿ", `^i`, "ⁱ",
-	`_0`, "₀", `_1`, "₁", `_2`, "₂", `_3`, "₃", `_i`, "ᵢ", `_n`, "ₙ",
-)
-
-func formatInlineMathDisplay(latex string) string {
-	s := strings.TrimSpace(latex)
-	if s == "" {
-		return "f(x)"
-	}
-	return inlineMathPrettyReplacer.Replace(s)
+func makeInlineMathAttachment(key, latex string) *richtext.Attachment {
+	return makeInlineMathAttachmentWithReg(nil, key, latex)
 }
 
-func makeInlineMathAttachment(key, latex string) *richtext.Attachment {
-	displayText := formatInlineMathDisplay(latex)
-	font := ui.Font{Size: 13.5, Italic: true}
-	tl := ui.ShapeText(displayText, font, 0)
-	tw, th := tl.Size()
-	w := max(float32(28), min(float32(320), tw+14))
-	h := max(float32(20), th+4)
-	chipBg := theme.CodeChip()
-	chipBorder := theme.CodeChipBorder()
-	ink := theme.Text()
+func makeInlineMathAttachmentWithReg(reg *inlineRegistry, key, latex string) *richtext.Attachment {
+	trimmed := strings.TrimSpace(latex)
+	if trimmed == "" {
+		const pillLabel = "√x New equation"
+		measureFont := ui.Font{Family: theme.UIFamily(), Size: 12.5}
+		tl := ui.ShapeText(pillLabel, measureFont, 0)
+		tw, th := tl.Size()
+		w := max(float32(36), min(float32(220), tw+12))
+		h := max(float32(20), th+4)
+		return &richtext.Attachment{
+			Width:  w,
+			Height: h,
+			Name:   "New equation",
+			Data:   key,
+			Draw: func(pt *ui.Painter, r ui.Rect) {
+				if reg != nil {
+					reg.mathRects[key] = r
+				}
+				fill := design.ColorWashHover()
+				if reg != nil && reg.activeMathKey == key {
+					fill = design.Alpha(design.ColorBrandAccent(), 0.12)
+				}
+				pt.Fill(r, fill, 4)
+				curTL := ui.ShapeText(pillLabel, ui.Font{Family: theme.UIFamily(), Size: 12.5}, 0)
+				cw, ch := curTL.Size()
+				dx := r.X + max(float32(4), (r.W-cw)/2)
+				dy := r.Y + (r.H-ch)/2
+				pt.TextLayout(curTL, dx, dy, design.ColorMutedForeground())
+			},
+		}
+	}
+
+	box, _ := renderers.LayoutMath(trimmed, 15, false)
+	w := max(float32(12), min(float32(420), box.Width+6))
+	h := max(float32(20), box.Height()+4)
 	return &richtext.Attachment{
 		Width:  w,
 		Height: h,
-		Name:   "$" + strings.TrimSpace(latex) + "$",
+		Name:   "$" + trimmed + "$",
 		Data:   key,
 		Draw: func(pt *ui.Painter, r ui.Rect) {
-			pt.Fill(r, chipBg, 4)
-			pt.Stroke(r, chipBorder, 4, 0.5)
-			dx := r.X + max(float32(4), (r.W-tw)/2)
-			dy := r.Y + max(float32(1), (r.H-th)/2)
-			pt.TextLayout(tl, dx, dy, ink)
+			if reg != nil {
+				reg.mathRects[key] = r
+			}
+			if reg != nil && reg.activeMathKey == key {
+				pt.Fill(r, design.Alpha(design.ColorBrandAccent(), 0.10), 4)
+			}
+			ink := theme.Text()
+			baselineY := r.Y + (r.H-box.Height())/2 + box.Ascent
+			if box.Width > r.W-4 {
+				pt.Clip(r, 0, func() {
+					renderers.PaintMathBox(pt, box, r.X+3, baselineY, ink)
+				})
+			} else {
+				dx := r.X + max(float32(3), (r.W-box.Width)/2)
+				renderers.PaintMathBox(pt, box, dx, baselineY, ink)
+			}
 		},
 	}
 }

@@ -10,8 +10,8 @@ import (
 	"github.com/Lynrando/Mote/internal/theme"
 )
 
-// RenderInlineMath renders an inline LaTeX formula directly on the GPU using
-// an offscreen ui.Canvas LRU cache (up to 128 items).
+// RenderInlineMath renders an inline LaTeX formula directly onto the GPU Painter
+// with a 100% transparent background and zero border.
 func (r *Renderer) RenderInlineMath(c *ui.Context, latex string, fontSize float32, dark bool) {
 	if c == nil {
 		return
@@ -28,23 +28,23 @@ func (r *Renderer) RenderInlineMath(c *ui.Context, latex string, fontSize float3
 			return
 		}
 
-		box, _ := LayoutMath(trimmed, fontSize, false)
-		const padX float32 = 3
-		const padY float32 = 2
+		box := r.LayoutMathCached(trimmed, fontSize, false)
+		const padX float32 = 2
+		const padY float32 = 1
 		logicalW := max(1, box.Width+2*padX)
 		logicalH := max(fontSize, box.Height()+2*padY)
+		baselineOff := (logicalH-box.Height())/2 + box.Ascent
 
-		buildSeq := r.nextDrawSeq()
 		ui.Box(c).
 			Size(logicalW, logicalH).
 			Draw(func(p *ui.Painter, rect ui.Rect) {
-				r.paintCachedMath(p, buildSeq, rect, trimmed, fontSize, false, dark, box, logicalW, logicalH, padX, padY+box.Ascent, ink)
+				PaintMathBox(p, box, rect.X+padX, rect.Y+baselineOff, ink)
 			})
 	})
 }
 
-// RenderBlockMath renders a centered display-style LaTeX formula inside a
-// Quiet.md paper frame using an offscreen ui.Canvas LRU cache.
+// RenderBlockMath renders a centered display-style LaTeX formula directly onto
+// the GPU Painter with a 100% transparent background and zero border at rest.
 func (r *Renderer) RenderBlockMath(c *ui.Context, latex string, maxWidth float32, dark bool) {
 	if c == nil {
 		return
@@ -54,14 +54,9 @@ func (r *Renderer) RenderBlockMath(c *ui.Context, latex string, maxWidth float32
 	theme.WithDark(dark, func() {
 		ink := theme.Text()
 		muted := design.ColorMutedForeground()
-		bg := theme.CodeBg()
-		border := theme.CodeBorder()
 
 		frame := ui.Column(c).
-			Background(bg).
-			Border(0.5, border).
-			Radius(8).
-			Padding(14, 18).
+			Padding(10, 16).
 			AlignItems(ui.Center)
 		if maxWidth > 0 {
 			frame.MaxWidth(maxWidth).Width(maxWidth)
@@ -69,41 +64,48 @@ func (r *Renderer) RenderBlockMath(c *ui.Context, latex string, maxWidth float32
 
 		if trimmed == "" {
 			frame.Children(func() {
-				ui.Text(c, "Empty math block").
+				ui.Text(c, "Add a TeX equation").
 					Font(theme.UIFamily()).
-					FontSize(12.5).
+					FontSize(13).
 					TextColor(muted)
 			})
 			return
 		}
 
 		const baseFontSize float32 = 18
-		box, _ := LayoutMath(trimmed, baseFontSize, true)
+		box := r.LayoutMathCached(trimmed, baseFontSize, true)
 
-		const padX float32 = 8
-		const padY float32 = 6
+		const padX float32 = 6
+		const padY float32 = 4
 		naturalW := max(1, box.Width+2*padX)
 		naturalH := max(baseFontSize*1.4, box.Height()+2*padY)
 
-		// Fit cleanly within maxWidth - horizontal padding (36 DIPs) by scaling down smoothly.
-		availW := maxWidth - 36
+		// Fit cleanly within maxWidth - horizontal padding (32 DIPs) by scaling down smoothly.
+		availW := maxWidth - 32
+		ratio := float32(1)
 		displayW, displayH := naturalW, naturalH
 		if maxWidth > 0 && availW > 40 && naturalW > availW {
-			ratio := availW / naturalW
+			ratio = availW / naturalW
 			if ratio < 0.65 {
 				ratio = 0.65
 			}
 			displayW = naturalW * ratio
 			displayH = naturalH * ratio
 		}
+		baselineOff := (naturalH-box.Height())/2 + box.Ascent
 
 		frame.Children(func() {
-			buildSeq := r.nextDrawSeq()
 			drawFormula := func() {
 				ui.Box(c).
 					Size(displayW, displayH).
 					Draw(func(p *ui.Painter, rect ui.Rect) {
-						r.paintCachedMath(p, buildSeq, rect, trimmed, baseFontSize, true, dark, box, naturalW, naturalH, padX, padY+box.Ascent, ink)
+						if ratio != 1 {
+							p.Transform(ui.Scaling(ratio, ratio), rect.X, rect.Y, func() {
+								PaintMathBox(p, box, rect.X+padX, rect.Y+baselineOff, ink)
+							})
+						} else {
+							PaintMathBox(p, box, rect.X+padX, rect.Y+baselineOff, ink)
+						}
 					})
 			}
 			if maxWidth > 0 && availW > 40 && displayW > availW {
@@ -115,48 +117,24 @@ func (r *Renderer) RenderBlockMath(c *ui.Context, latex string, maxWidth float32
 	})
 }
 
-func (r *Renderer) paintCachedMath(
-	p *ui.Painter,
-	buildSeq uint64,
-	dst ui.Rect,
-	latex string,
-	fontSize float32,
-	block bool,
-	dark bool,
-	box *MathBox,
-	logicalW, logicalH float32,
-	originX, baselineY float32,
-	ink ui.Color,
-) {
-	if r == nil || r.mathCache == nil {
-		paintMathBox(p, box, dst.X+originX, dst.Y+baselineY, ink)
+// PaintMath lays out (via bounded LRU layout cache) and directly paints latex
+// onto p at (originX, baselineY) with zero offscreen bitmap allocation.
+func PaintMath(p *ui.Painter, latex string, fontSize float32, display bool, originX, baselineY float32, ink ui.Color) {
+	if p == nil || strings.TrimSpace(latex) == "" {
 		return
 	}
-	scale := computeCanvasScale(p, logicalW, logicalH)
-	key := mathCacheKey{
-		latex:    latex,
-		fontSize: quantizeHalf(fontSize),
-		block:    block,
-		dark:     dark,
-		scale:    quantizeScale(scale),
-	}
-	entry, _ := r.mathCache.GetOrInsert(key, func() *cachedCanvas {
-		return &cachedCanvas{
-			logicalW: logicalW,
-			logicalH: logicalH,
-		}
-	})
-	entry.ensureDrawn(p, buildSeq, scale, func(cp *ui.Painter) {
-		paintMathBox(cp, box, originX, baselineY, ink)
-	})
-	if entry.canvas != nil {
-		p.Image(entry.canvas.Bitmap(), dst, ui.FillBox)
-	}
+	box := (*Renderer)(nil).LayoutMathCached(latex, fontSize, display)
+	PaintMathBox(p, box, originX, baselineY, ink)
+}
+
+// PaintMathBox recursively renders a laid-out MathBox directly onto p at (originX, baselineY).
+func PaintMathBox(p *ui.Painter, box *MathBox, originX, baselineY float32, ink ui.Color) {
+	paintMathBox(p, box, originX, baselineY, ink)
 }
 
 // paintMathBox recursively renders a laid-out MathBox onto p at (x, baselineY).
 func paintMathBox(p *ui.Painter, box *MathBox, x, baselineY float32, ink ui.Color) {
-	if box == nil {
+	if p == nil || box == nil {
 		return
 	}
 	switch box.Kind {
@@ -165,10 +143,13 @@ func paintMathBox(p *ui.Painter, box *MathBox, x, baselineY float32, ink ui.Colo
 			paintMathBox(p, ch.Box, x+ch.X, baselineY+ch.Y, ink)
 		}
 	case BoxGlyphs:
-		if len(box.Glyphs) > 0 {
-			p.Glyphs(box.Glyphs, x, baselineY, ink)
-		} else if box.Text != "" {
-			p.Text(x, baselineY-box.Ascent, box.Text, box.Font.Size, ink)
+		if box.Text != "" {
+			tl := ui.ShapeText(box.Text, box.Font, 0)
+			baseOff := box.Ascent
+			if lines := tl.Lines(); len(lines) > 0 && lines[0].Baseline > 0 {
+				baseOff = lines[0].Baseline
+			}
+			p.TextLayout(tl, x, baselineY-baseOff, ink)
 		}
 	case BoxRule:
 		thick := max(1.0, box.RuleThickness)
@@ -329,8 +310,13 @@ func paintScaledDelim(p *ui.Painter, box *MathBox, x, baselineY float32, ink ui.
 		p.StrokePath(&path, sw, ink)
 	default:
 		font := mathFontFor(min(h*0.85, 36), MathStyleRoman, false)
-		gb := shapeMathText(box.DelimChar, font)
-		p.Glyphs(gb.Glyphs, x+(w-gb.Width)/2, baselineY, ink)
+		tl := ui.ShapeText(box.DelimChar, font, 0)
+		tw, _ := tl.Size()
+		baseOff := box.Ascent
+		if lines := tl.Lines(); len(lines) > 0 && lines[0].Baseline > 0 {
+			baseOff = lines[0].Baseline
+		}
+		p.TextLayout(tl, x+(w-tw)/2, baselineY-baseOff, ink)
 	}
 }
 

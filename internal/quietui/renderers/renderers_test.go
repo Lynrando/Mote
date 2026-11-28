@@ -706,15 +706,15 @@ func TestMathLRUCacheEvictionAndZeroDuplicateRedraw(t *testing.T) {
 	tt2.Frame()
 	tt2.Frame()
 
-	// Inspect cachedCanvas draw count directly.
+	// Inspect cachedMathLayout layout count directly (zero duplicate re-layout, zero offscreen Canvas).
 	r2.mathCache.mu.Lock()
 	defer r2.mathCache.mu.Unlock()
 	if r2.mathCache.ll.Len() != 1 {
 		t.Fatalf("expected 1 entry in mathCache, got %d", r2.mathCache.ll.Len())
 	}
-	entry := r2.mathCache.ll.Front().Value.(*lruEntry[mathCacheKey, *cachedCanvas]).val
-	if entry.drawCnt != 1 {
-		t.Errorf("expected Canvas.Draw called exactly once across 4 frames, got %d", entry.drawCnt)
+	entry := r2.mathCache.ll.Front().Value.(*lruEntry[mathCacheKey, *cachedMathLayout]).val
+	if entry.box == nil || entry.layoutCnt != 1 {
+		t.Errorf("expected LayoutMath called exactly once across 4 frames, got box=%v layoutCnt=%d", entry.box != nil, entry.layoutCnt)
 	}
 }
 
@@ -734,4 +734,138 @@ func TestGracefulRenderInvalidInputsNoPanic(t *testing.T) {
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
 	assertValidNonBlankPNG(t, "graceful_invalid", tt.Image())
+}
+
+func TestDirectVectorMath1xAnd2xTransparentBackgroundAndNoGlyphCorruption(t *testing.T) {
+	formulas := []struct {
+		name  string
+		latex string
+	}{
+		{"piecewise_cases", `|x| = \begin{cases} x, &\quad x \geq 0 \\ -x, &\quad x < 0 \end{cases}`},
+		{"quadratic", `\frac{-b \pm \sqrt{b^2 - 4ac}}{2a}`},
+		{"sum_squares", `\sum_{i=1}^{n} x_i^2`},
+		{"einstein", `E = mc^2`},
+	}
+
+	for _, f := range formulas {
+		for _, scale := range []float32{1.0, 2.0} {
+			for _, dark := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/scale=%.0fx/dark=%v", f.name, scale, dark), func(t *testing.T) {
+					r := New()
+					sentinel := ui.Color{R: 236, G: 244, B: 252, A: 255}
+					if dark {
+						sentinel = ui.Color{R: 20, G: 26, B: 40, A: 255}
+					}
+					churnIdx := 0
+
+					const logicalW, logicalH = 640, 280
+					tt := ui.NewTesterWith(func(c *ui.Context) {
+						theme.WithDark(dark, func() {
+							ui.Column(c).
+								Fill().
+								Background(sentinel).
+								Padding(16).
+								Gap(10).
+								Children(func() {
+									r.RenderBlockMath(c, f.latex, 600, dark)
+									ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+										r.RenderInlineMath(c, f.latex, 15, dark)
+										ui.Box(c).Size(120, 28).Draw(func(p *ui.Painter, rect ui.Rect) {
+											PaintMath(p, `E = mc^2`, 15, false, rect.X+4, rect.Y+20, theme.Text())
+										})
+									})
+									ui.Spacer(c)
+									if churnIdx > 0 {
+										ui.Text(c, fmt.Sprintf("Atlas churn frame %d 中文测试程αβγ∑∫√x_%d", churnIdx, churnIdx)).
+											Font(theme.UIFamily()).
+											FontSize(14).
+											TextColor(theme.Text())
+									}
+								})
+						})
+					}, logicalW, logicalH, ui.TesterOptions{
+						Dark:        dark,
+						Preferences: ui.Preferences{ReduceMotion: true},
+					})
+					if scale != 1.0 {
+						tt.SetScale(scale)
+						tt.Frame()
+					}
+
+					imgBefore := tt.Image()
+					wantPxW := int(float32(logicalW) * scale)
+					wantPxH := int(float32(logicalH) * scale)
+					if imgBefore.Bounds().Dx() != wantPxW || imgBefore.Bounds().Dy() != wantPxH {
+						t.Fatalf("expected %dx%d pixel image at %.0fx scale, got %dx%d",
+							wantPxW, wantPxH, scale, imgBefore.Bounds().Dx(), imgBefore.Bounds().Dy())
+					}
+					assertValidNonBlankPNG(t, fmt.Sprintf("direct_math/%s_%.0fx_dark=%v", f.name, scale, dark), imgBefore)
+
+					// Verify 100% transparent background around the centered block formula:
+					// Left padding interior of RenderBlockMath (x=24 DIPs, y=24 DIPs) must equal sentinel, NEVER CodeBg!
+					sampleX := int(24 * scale)
+					sampleY := int(24 * scale)
+					gotBg := imgBefore.RGBAAt(sampleX, sampleY)
+					if gotBg.R != sentinel.R || gotBg.G != sentinel.G || gotBg.B != sentinel.B {
+						t.Fatalf("expected 100%% transparent math background matching sentinel %+v at (%d,%d), got %+v",
+							sentinel, sampleX, sampleY, gotBg)
+					}
+
+					// Count ink pixels inside the isolated upper math band (above bottom ui.Spacer + churn text).
+					mathBandMaxY := int(190 * scale)
+					inkBefore := 0
+					for y := int(16 * scale); y < mathBandMaxY && y < imgBefore.Bounds().Dy(); y++ {
+						for x := int(16 * scale); x < imgBefore.Bounds().Dx()-int(16*scale); x++ {
+							px := imgBefore.RGBAAt(x, y)
+							if px.R != sentinel.R || px.G != sentinel.G || px.B != sentinel.B {
+								inkBefore++
+							}
+						}
+					}
+					if inkBefore < int(40*scale*scale) {
+						t.Fatalf("expected crisp math ink pixels in math band, got only %d", inkBefore)
+					}
+
+					// Churn shared glyph/mask atlas across 25 frames and verify pixel-exact stability in the math band!
+					for i := 1; i <= 25; i++ {
+						churnIdx = i
+						tt.Frame()
+					}
+					imgAfter := tt.Image()
+					mismatches := 0
+					for y := int(16 * scale); y < mathBandMaxY && y < imgAfter.Bounds().Dy(); y++ {
+						for x := int(16 * scale); x < imgAfter.Bounds().Dx()-int(16*scale); x++ {
+							if imgAfter.RGBAAt(x, y) != imgBefore.RGBAAt(x, y) {
+								mismatches++
+							}
+						}
+					}
+					if mismatches != 0 {
+						t.Fatalf("math pixels drifted at %d coordinates across 25 atlas-churn frames; possible glyph corruption",
+							mismatches)
+					}
+				})
+			}
+		}
+	}
+
+	// Standalone empty RenderBlockMath shows "Add a TeX equation" with transparent background.
+	rEmpty := New()
+	sentinel := ui.Color{R: 245, G: 247, B: 250, A: 255}
+	ttEmpty := ui.NewTesterWith(func(c *ui.Context) {
+		theme.WithDark(false, func() {
+			ui.Column(c).Fill().Background(sentinel).Padding(12).Children(func() {
+				rEmpty.RenderBlockMath(c, "   ", 480, false)
+			})
+		})
+	}, 520, 100, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	if !ttEmpty.HasText("Add a TeX equation") {
+		t.Fatalf("expected standalone empty RenderBlockMath to display 'Add a TeX equation', texts=%v", ttEmpty.Texts())
+	}
+	bgPx := ttEmpty.Image().RGBAAt(20, 20)
+	if bgPx.R != sentinel.R || bgPx.G != sentinel.G || bgPx.B != sentinel.B {
+		t.Fatalf("expected standalone empty RenderBlockMath to have transparent background %+v, got %+v", sentinel, bgPx)
+	}
 }

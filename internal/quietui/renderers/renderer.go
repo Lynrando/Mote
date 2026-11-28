@@ -3,6 +3,7 @@ package renderers
 import (
 	"container/list"
 	"math"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,14 +19,16 @@ const (
 	maxCanvasPixels        = 2048
 )
 
+var defaultMathLayoutCache = newLRUCache[mathCacheKey, *cachedMathLayout](defaultMathCacheCap)
+
 // Compile-time check that *Renderer satisfies contracts.MathMermaidRenderer.
 var _ contracts.MathMermaidRenderer = (*Renderer)(nil)
 
 // Renderer is a pure Go, zero-WebView GPU vector renderer for LaTeX math
-// formulas and Mermaid diagrams built directly on mygo/ui Painter, Path, and
-// offscreen Canvas textures.
+// formulas (painted directly onto ui.Painter with cached 2D MathBox layouts)
+// and Mermaid diagrams.
 type Renderer struct {
-	mathCache    *lruCache[mathCacheKey, *cachedCanvas]
+	mathCache    *lruCache[mathCacheKey, *cachedMathLayout]
 	mermaidCache *lruCache[mermaidCacheKey, *cachedCanvas]
 	drawSeq      atomic.Uint64
 
@@ -45,20 +48,51 @@ func (r *Renderer) nextDrawSeq() uint64 {
 }
 
 // New constructs a new native GPU Math & Mermaid Renderer with bounded LRU
-// offscreen ui.Canvas texture caches.
+// caches for laid-out MathBox trees and offscreen Mermaid diagram canvases.
 func New() *Renderer {
 	return &Renderer{
-		mathCache:    newLRUCache[mathCacheKey, *cachedCanvas](defaultMathCacheCap),
+		mathCache:    newLRUCache[mathCacheKey, *cachedMathLayout](defaultMathCacheCap),
 		mermaidCache: newLRUCache[mermaidCacheKey, *cachedCanvas](defaultMermaidCacheCap),
 	}
 }
 
-// MathCacheLen returns the number of cached offscreen math formula textures.
+// MathCacheLen returns the number of cached laid-out math formula boxes.
 func (r *Renderer) MathCacheLen() int {
 	if r == nil || r.mathCache == nil {
 		return 0
 	}
 	return r.mathCache.Len()
+}
+
+// LayoutMathCached returns a cached 2D baseline-aligned MathBox for latex at
+// fontSize (quantized to 0.5pt increments) and display style, parsing and
+// laying out at most once per LRU entry.
+func (r *Renderer) LayoutMathCached(latex string, fontSize float32, display bool) *MathBox {
+	if fontSize <= 0 {
+		if display {
+			fontSize = 18
+		} else {
+			fontSize = 15
+		}
+	}
+	trimmed := strings.TrimSpace(latex)
+	cache := defaultMathLayoutCache
+	if r != nil && r.mathCache != nil {
+		cache = r.mathCache
+	}
+	key := mathCacheKey{
+		latex:    trimmed,
+		fontSize: quantizeHalf(fontSize),
+		display:  display,
+	}
+	entry, _ := cache.GetOrInsert(key, func() *cachedMathLayout {
+		box, _ := LayoutMath(trimmed, fontSize, display)
+		return &cachedMathLayout{
+			box:       box,
+			layoutCnt: 1,
+		}
+	})
+	return entry.box
 }
 
 // MermaidCacheLen returns the number of cached offscreen Mermaid diagram textures.
@@ -72,9 +106,12 @@ func (r *Renderer) MermaidCacheLen() int {
 type mathCacheKey struct {
 	latex    string
 	fontSize int32 // quantized to 0.5pt increments
-	block    bool
-	dark     bool
-	scale    int32 // quantized canvas pixel scale (x100)
+	display  bool
+}
+
+type cachedMathLayout struct {
+	box       *MathBox
+	layoutCnt int
 }
 
 type mermaidCacheKey struct {
