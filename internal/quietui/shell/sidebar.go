@@ -7,9 +7,12 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/design"
+	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/quietui/state"
 	"github.com/Lynrando/Mote/internal/theme"
 )
+
+const sbRightRailW float32 = 24
 
 func (a *App) renderSidebar(
 	c *ui.Context,
@@ -22,8 +25,8 @@ func (a *App) renderSidebar(
 		Shrink(0).
 		FillHeight()
 
-	if !c.Vibrancy() || theme.OpaqueWindow() {
-		sb.Background(theme.WindowBg())
+	if !c.Vibrancy() || theme.OpaqueWindow() || theme.IsMinimalSurface() {
+		sb.Background(design.ColorSurfaceSidebar())
 	}
 
 	sb.Children(func() {
@@ -259,31 +262,68 @@ func (a *App) renderSidebarHomeRow(c *ui.Context, active bool) {
 	})
 }
 
+func (a *App) sidebarFilterLabel(filter string) string {
+	switch filter {
+	case "note":
+		return "仅显示笔记"
+	case "whiteboard":
+		return "仅显示白板"
+	case "collection":
+		return "仅显示集合"
+	case "favorites":
+		return "仅显示收藏"
+	default:
+		return "全部项目"
+	}
+}
+
+func (a *App) sidebarSortMode() string {
+	if strings.TrimSpace(a.sbSortMode) == "" {
+		return state.SortModeUpdated
+	}
+	return state.NormalizeHomeSortMode(a.sbSortMode)
+}
+
 func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs) {
-	ui.Box(c).FillWidth().Margin(10, 0, 2, 0).Children(func() {
+	filterActive := a.sbTreeFilter != ""
+	ui.Column(c).FillWidth().Margin(10, 0, 2, 0).Gap(4).Children(func() {
 		a.wrapSidebarRootDropTarget(c, "sb-root-docs", func() {
-			ui.Row(c).Key("sb-docs-header").
+			hdr := ui.Row(c).Key("sb-docs-header").
 				FillWidth().
 				Height(SBRowH).
-				Padding(0, 2, 0, 8).
+				Padding(0, 4, 0, 8).
 				AlignItems(ui.Center).
-				Justify(ui.SpaceBetween).
-				Children(func() {
-					ui.Text(c, "我的文档").
-						SingleLine().
-						Font(theme.UIFamily()).
-						FontSize(theme.UIFontSmall()).
-						FontWeight(500).
-						TextColor(theme.SidebarSection())
+				Justify(ui.SpaceBetween)
 
-					ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
+			// Hover-revealed section actions aligned strictly on the 24pt right rail.
+			showActions := hdr.Hovered() || a.sbSortMenuOpen || a.sbAddMenuOpen || filterActive
+			actOpacity := float32(0)
+			if showActions {
+				actOpacity = 1
+			}
+
+			hdr.Children(func() {
+				ui.Text(c, "工作区").
+					SingleLine().
+					Font(theme.UIFamily()).
+					FontSize(theme.UIFontSmall()).
+					FontWeight(500).
+					TextColor(theme.SidebarSection())
+
+				ui.Row(c).Key("sb-docs-actions").
+					Gap(2).
+					AlignItems(ui.Center).
+					Opacity(actOpacity).
+					Children(func() {
 						var sortBtn ui.Element
 						sortBtn = design.GhostButton("sb-sort-btn").
 							Size(design.ButtonXs).
+							Width(sbRightRailW).
+							Height(sbRightRailW).
 							OnWash().
 							Icon("list-filter").
-							Selected(a.sbSortMenuOpen || a.sbTreeFilter != "").
-							Tooltip("排序与筛选").
+							Selected(a.sbSortMenuOpen || filterActive).
+							Tooltip("筛选与排序").
 							OnClick(func() {
 								wasOpen := a.sbSortMenuOpen
 								a.closeAllMenus()
@@ -298,10 +338,12 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs) {
 						var addBtn ui.Element
 						addBtn = design.GhostButton("sb-add-btn").
 							Size(design.ButtonXs).
+							Width(sbRightRailW).
+							Height(sbRightRailW).
 							OnWash().
 							Icon("plus").
 							Selected(a.sbAddMenuOpen).
-							Tooltip("新建笔记、白板或文件夹").
+							Tooltip("新建笔记、白板、集合或文件夹").
 							OnClick(func() {
 								wasOpen := a.sbAddMenuOpen
 								a.closeAllMenus()
@@ -313,8 +355,39 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs) {
 							Render(c).
 							Label("新建")
 					})
-				})
+			})
 		})
+
+		// Active filter pill with one-click clear button.
+		if filterActive {
+			ui.Row(c).Key("sb-filter-pill").
+				FillWidth().
+				Height(24).
+				Padding(0, 6, 0, 10).
+				Radius(design.RadiusPill).
+				Background(design.ColorBrandAccentSoft()).
+				AlignItems(ui.Center).
+				Justify(ui.SpaceBetween).
+				Children(func() {
+					ui.Text(c, a.sidebarFilterLabel(a.sbTreeFilter)).
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(11).
+						FontWeight(500).
+						TextColor(design.ColorBrandAccent())
+					clearBtn := ui.ButtonBase(c.Key("sb-filter-clear")).
+						Label("清除筛选").
+						Size(18, 18).
+						Radius(design.RadiusPill).
+						Center().
+						FocusRing(false).
+						Cursor(ui.CursorPointer).
+						OnClick(func() { a.sbTreeFilter = "" })
+					clearBtn.Children(func() {
+						design.Icon(c, "x", 11, design.ColorBrandAccent())
+					})
+				})
+		}
 	})
 }
 
@@ -324,11 +397,61 @@ func filterSidebarDocs(docs []state.DocItem, filter string) []state.DocItem {
 		return state.FilterUnifiedDocs(docs, state.DocFilterOptions{Kind: state.DocKindNote})
 	case "whiteboard":
 		return state.FilterUnifiedDocs(docs, state.DocFilterOptions{Kind: state.DocKindWhiteboard})
+	case "collection":
+		return nil
 	case "favorites":
 		return state.FilterUnifiedDocs(docs, state.DocFilterOptions{FavoritesOnly: true})
 	default:
 		return docs
 	}
+}
+
+func sidebarVisibleCollections(snap state.WorkspaceSnapshot, filter string) []model.Database {
+	if filter == "note" || filter == "whiteboard" || filter == "favorites" {
+		return nil
+	}
+	out := make([]model.Database, 0, len(snap.Databases))
+	for _, db := range snap.Databases {
+		if db.DeletedAt != nil {
+			continue
+		}
+		if db.ID == model.DefaultDatabaseID && strings.TrimSpace(db.Name) == "" {
+			continue
+		}
+		out = append(out, db)
+	}
+	return out
+}
+
+func countCollectionRows(snap state.WorkspaceSnapshot, dbID string) int {
+	n := 0
+	for _, note := range snap.Notes {
+		if note.DatabaseID != nil && *note.DatabaseID == dbID {
+			n++
+		}
+	}
+	return n
+}
+
+func countFilteredFolderItems(node *folderTreeNode, filteredDocs []state.DocItem, filteredCols []model.Database) int {
+	if node == nil {
+		return 0
+	}
+	total := 0
+	for _, doc := range filteredDocs {
+		if doc.FolderID != nil && *doc.FolderID == node.Info.ID {
+			total++
+		}
+	}
+	for _, db := range filteredCols {
+		if db.FolderID != nil && *db.FolderID == node.Info.ID {
+			total++
+		}
+	}
+	for _, child := range node.Children {
+		total += countFilteredFolderItems(child, filteredDocs, filteredCols)
+	}
+	return total
 }
 
 func (a *App) renderSidebarTree(
@@ -339,13 +462,40 @@ func (a *App) renderSidebarTree(
 	allDocs []state.DocItem,
 	target state.NavTarget,
 ) {
-	sortMode := state.NormalizeHomeSortMode(prefs.HomeSortMode)
+	// Sidebar sort is completely decoupled from Home sort mode.
+	sortMode := a.sidebarSortMode()
+	filterActive := a.sbTreeFilter != ""
 	filteredAll := filterSidebarDocs(allDocs, a.sbTreeFilter)
+	filteredCols := sidebarVisibleCollections(snap, a.sbTreeFilter)
+	visibleCount := 0
+
+	collectionsInFolder := func(folderID string) []model.Database {
+		var out []model.Database
+		for _, db := range filteredCols {
+			fid := ""
+			if db.FolderID != nil {
+				fid = strings.TrimSpace(*db.FolderID)
+			}
+			if fid == folderID {
+				out = append(out, db)
+			}
+		}
+		return out
+	}
 
 	var walkFolder func(node *folderTreeNode, depth int)
 	walkFolder = func(node *folderTreeNode, depth int) {
 		f := node.Info
+		filteredCnt := countFilteredFolderItems(node, filteredAll, filteredCols)
+		if filterActive && filteredCnt == 0 {
+			// Auto-hide empty folders when filtering is active.
+			return
+		}
+		visibleCount++
 		openVal := a.folderOpen[f.ID]
+		if filterActive && filteredCnt > 0 {
+			openVal = true
+		}
 		isActive := target.Kind == state.NavFolder && target.ID == f.ID
 		renaming := a.inlineRenameKind == rowMenuFolder && a.inlineRenameID == f.ID
 
@@ -456,28 +606,31 @@ func (a *App) renderSidebarTree(
 								FixedLineHeight(20).
 								TextColor(fg)
 
-							if hovered || menuOpen {
-								var moreBtn ui.Element
-								moreBtn = design.GhostButton("sb-fmore-" + f.ID).
-									Size(design.ButtonXs).
-									OnWash().
-									Icon("ellipsis").
-									Selected(menuOpen).
-									OnClick(func() {
-										childAction = true
-										a.openSidebarRowMenu(rowMenuFolder, f.ID, f.Name, false, f.ParentID != nil && *f.ParentID != "", moreBtn.Bounds())
-									}).
-									Render(c).
-									Label("文件夹操作")
-							} else if cnt := state.FolderItemCount(snap, f.ID); cnt > 0 {
-								ui.Text(c, fmt.Sprintf("%d", cnt)).
-									SingleLine().
-									Shrink(0).
-									Padding(0, 4).
-									Font(theme.UIFamily()).
-									FontSize(design.TextXS).
-									TextColor(design.ColorMutedForeground())
-							}
+							// Fixed 24pt right rail: count at rest, "..." in exact same slot on hover.
+							ui.Row(c).Size(sbRightRailW, sbRightRailW).Center().Shrink(0).Children(func() {
+								if hovered || menuOpen {
+									var moreBtn ui.Element
+									moreBtn = design.GhostButton("sb-fmore-" + f.ID).
+										Size(design.ButtonXs).
+										Width(sbRightRailW).
+										Height(sbRightRailW).
+										OnWash().
+										Icon("ellipsis").
+										Selected(menuOpen).
+										OnClick(func() {
+											childAction = true
+											a.openSidebarRowMenu(rowMenuFolder, f.ID, f.Name, false, f.ParentID != nil && *f.ParentID != "", moreBtn.Bounds())
+										}).
+										Render(c).
+										Label("文件夹操作")
+								} else if filteredCnt > 0 {
+									ui.Text(c, fmt.Sprintf("%d", filteredCnt)).
+										SingleLine().
+										Font(theme.UIFamily()).
+										FontSize(design.TextXS).
+										TextColor(design.ColorMutedForeground())
+								}
+							})
 						}
 					})
 
@@ -490,9 +643,12 @@ func (a *App) renderSidebarTree(
 			})
 		})
 
-		if a.folderOpen[f.ID] {
+		if openVal {
 			for _, child := range node.Children {
 				walkFolder(child, depth+1)
+			}
+			for _, db := range collectionsInFolder(f.ID) {
+				a.renderSidebarCollectionRow(c, snap, db, depth+1, target.Kind == state.NavDatabase && target.ID == db.ID)
 			}
 			folderDocs := unifiedDocsInFolder(filteredAll, f.ID, sortMode, prefs.ManualOrder)
 			for _, doc := range folderDocs {
@@ -505,21 +661,128 @@ func (a *App) renderSidebarTree(
 		walkFolder(rootF, 0)
 	}
 
+	// Root-level Collections, Notes, and Whiteboards coexist calmly in the unified Workspace tree.
+	rootCols := collectionsInFolder("")
+	for _, db := range rootCols {
+		visibleCount++
+		a.renderSidebarCollectionRow(c, snap, db, 0, target.Kind == state.NavDatabase && target.ID == db.ID)
+	}
+
 	rootDocs := unifiedDocsInFolder(filteredAll, "", sortMode, prefs.ManualOrder)
 	for _, doc := range rootDocs {
+		visibleCount++
 		a.renderSidebarDocRow(c, "sb-rdoc-"+string(doc.Kind)+"-"+doc.ID, doc, 0, target.Equal(doc.NavTarget()))
 	}
 
-	if len(tree.RootFolders) == 0 && len(rootDocs) == 0 {
-		hint := "暂无文档"
-		if a.sbTreeFilter != "" {
-			hint = "无匹配文档"
+	if visibleCount == 0 {
+		ui.Column(c).FillWidth().Padding(14, 8).Gap(6).AlignItems(ui.Center).Children(func() {
+			hint := "暂无项目"
+			if filterActive {
+				hint = "无匹配项目"
+			}
+			ui.Text(c, hint).
+				Font(theme.UIFamily()).
+				FontSize(design.TextXS).
+				TextColor(design.ColorMutedForeground())
+			if filterActive {
+				design.LinkButton("sb-empty-clear-filter").
+					Size(design.ButtonXs).
+					Label("清除筛选").
+					OnClick(func() { a.sbTreeFilter = "" }).
+					Render(c)
+			}
+		})
+	}
+}
+
+func (a *App) renderSidebarCollectionRow(
+	c *ui.Context,
+	snap state.WorkspaceSnapshot,
+	db model.Database,
+	depth int,
+	active bool,
+) {
+	title := strings.TrimSpace(db.Name)
+	if title == "" {
+		title = "未命名集合"
+	}
+	indent := 6 + float32(depth)*SBIndent
+	hasFolder := db.FolderID != nil && strings.TrimSpace(*db.FolderID) != ""
+
+	row := ui.Row(c).Key("sb-col-" + db.ID).
+		FillWidth().
+		Height(SBRowH).
+		Padding(0, 4, 0, indent+18).
+		Gap(6).
+		Radius(SBRowR).
+		AlignItems(ui.Center).
+		Cursor(ui.CursorPointer)
+
+	hovered := row.Hovered()
+	menuOpen := a.rowMenuKind == rowMenuCollection && a.rowMenuID == db.ID
+	if active {
+		row.Background(theme.SidebarSelected())
+	} else if hovered || menuOpen {
+		row.Background(theme.SidebarHover())
+	}
+
+	var childAction bool
+	row.Children(func() {
+		iconCol := theme.IconMuted()
+		fg := theme.SidebarText()
+		weight := 400
+		if active {
+			iconCol = design.ColorBrandAccent()
+			fg = theme.SidebarTextOn()
+			weight = 500
 		}
-		ui.Text(c, hint).
+
+		ui.Row(c).Size(20, 20).Center().Shrink(0).Children(func() {
+			design.Icon(c, "database", SBRowIcon-2, iconCol)
+		})
+
+		ui.Text(c, title).
+			SingleLine().
+			Grow(1).
+			MinWidth(0).
 			Font(theme.UIFamily()).
-			FontSize(design.TextXS).
-			TextColor(design.ColorMutedForeground()).
-			Padding(10, 8)
+			FontSize(theme.UIFont()).
+			FontWeight(weight).
+			FixedLineHeight(20).
+			TextColor(fg)
+
+		// Fixed 24pt right rail: live record count at rest, "..." on hover.
+		ui.Row(c).Size(sbRightRailW, sbRightRailW).Center().Shrink(0).Children(func() {
+			if hovered || menuOpen {
+				var moreBtn ui.Element
+				moreBtn = design.GhostButton("sb-cmore-" + db.ID).
+					Size(design.ButtonXs).
+					Width(sbRightRailW).
+					Height(sbRightRailW).
+					OnWash().
+					Icon("ellipsis").
+					Selected(menuOpen).
+					OnClick(func() {
+						childAction = true
+						a.openSidebarRowMenu(rowMenuCollection, db.ID, title, false, hasFolder, moreBtn.Bounds())
+					}).
+					Render(c).
+					Label("集合操作")
+			} else {
+				cnt := countCollectionRows(snap, db.ID)
+				ui.Text(c, fmt.Sprintf("%d", cnt)).
+					SingleLine().
+					Font(theme.UIFamily()).
+					FontSize(design.TextXS).
+					TextColor(design.ColorMutedForeground())
+			}
+		})
+	})
+
+	if row.RightClicked() {
+		a.openSidebarRowMenu(rowMenuCollection, db.ID, title, false, hasFolder, row.Bounds())
+	} else if !childAction && row.Clicked() {
+		a.OpenCollection(db.ID)
 	}
 }
 
@@ -602,24 +865,27 @@ func (a *App) renderSidebarDocRow(
 				FixedLineHeight(20).
 				TextColor(fg)
 
-			if hovered || menuOpen {
-				var moreBtn ui.Element
-				moreBtn = design.GhostButton(key + ":more").
-					Size(design.ButtonXs).
-					OnWash().
-					Icon("ellipsis").
-					Selected(menuOpen).
-					OnClick(func() {
-						childAction = true
-						a.openSidebarRowMenu(targetKind, doc.ID, title, doc.Pinned, hasFolder, moreBtn.Bounds())
-					}).
-					Render(c).
-					Label("文档操作")
-			} else if doc.Pinned {
-				ui.Row(c).Size(18, 18).Center().Shrink(0).Children(func() {
+			// Fixed 24pt right rail for hover "..." or pin indicator.
+			ui.Row(c).Size(sbRightRailW, sbRightRailW).Center().Shrink(0).Children(func() {
+				if hovered || menuOpen {
+					var moreBtn ui.Element
+					moreBtn = design.GhostButton(key + ":more").
+						Size(design.ButtonXs).
+						Width(sbRightRailW).
+						Height(sbRightRailW).
+						OnWash().
+						Icon("ellipsis").
+						Selected(menuOpen).
+						OnClick(func() {
+							childAction = true
+							a.openSidebarRowMenu(targetKind, doc.ID, title, doc.Pinned, hasFolder, moreBtn.Bounds())
+						}).
+						Render(c).
+						Label("文档操作")
+				} else if doc.Pinned {
 					design.Icon(c, "pin", 12, theme.Pinned())
-				})
-			}
+				}
+			})
 		}
 	})
 
@@ -703,11 +969,11 @@ func (a *App) openSidebarRowMenu(kind rowMenuTargetKind, id, title string, pinne
 	a.st.Invalidate()
 }
 
-func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, prefs state.UIPrefs) {
-	// 1. Sort & Filter Popover Menu
+func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ state.UIPrefs) {
+	// 1. Sort & Filter Popover Menu (decoupled from prefs.HomeSortMode!)
 	if a.sbSortMenuOpen {
-		sortMode := state.NormalizeHomeSortMode(prefs.HomeSortMode)
-		left, top, fitH, _ := placePopover(c, a.sbSortMenuRect, design.AlignStart, design.MenuWSM, 320, 420)
+		sortMode := a.sidebarSortMode()
+		left, top, fitH, _ := placePopover(c, a.sbSortMenuRect, design.AlignStart, design.MenuWSM, 350, 440)
 		ui.Overlay(c, func() {
 			design.NewPopover("sb-sort-popover").
 				Menu().
@@ -717,8 +983,8 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, prefs
 				Render(c, func(c *ui.Context) {
 					design.MenuLabel(c, "排序方式")
 					setSort := func(mode string) {
+						a.sbSortMode = state.NormalizeHomeSortMode(mode)
 						a.sbSortMenuOpen = false
-						_ = a.st.UpdatePrefs(func(p *state.UIPrefs) { p.HomeSortMode = mode })
 					}
 					design.NewMenuItem("sbs-updated").Label("最近更新").Checked(sortMode == state.SortModeUpdated).OnClick(func() { setSort(state.SortModeUpdated) }).Render(c)
 					design.NewMenuItem("sbs-created").Label("创建时间").Checked(sortMode == state.SortModeCreated).OnClick(func() { setSort(state.SortModeCreated) }).Render(c)
@@ -730,9 +996,10 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, prefs
 						a.sbTreeFilter = f
 						a.sbSortMenuOpen = false
 					}
-					design.NewMenuItem("sbf-all").Icon("list-filter").Label("全部文档").Checked(a.sbTreeFilter == "").OnClick(func() { setFilter("") }).Render(c)
+					design.NewMenuItem("sbf-all").Icon("list-filter").Label("全部项目").Checked(a.sbTreeFilter == "").OnClick(func() { setFilter("") }).Render(c)
 					design.NewMenuItem("sbf-note").Icon("doc").Label("仅显示笔记").Checked(a.sbTreeFilter == "note").OnClick(func() { setFilter("note") }).Render(c)
 					design.NewMenuItem("sbf-wb").Icon("board").Label("仅显示白板").Checked(a.sbTreeFilter == "whiteboard").OnClick(func() { setFilter("whiteboard") }).Render(c)
+					design.NewMenuItem("sbf-col").Icon("database").Label("仅显示集合").Checked(a.sbTreeFilter == "collection").OnClick(func() { setFilter("collection") }).Render(c)
 					design.NewMenuItem("sbf-fav").Icon("star").Label("仅显示收藏").Checked(a.sbTreeFilter == "favorites").OnClick(func() { setFilter("favorites") }).Render(c)
 				}).
 				Absolute().
@@ -741,9 +1008,9 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, prefs
 		})
 	}
 
-	// 2. "+" Create Popover Menu (新建笔记 / 新建白板 / 新建文件夹 / 导入)
+	// 2. Unified "+" Create Popover Menu (新建笔记 / 新建白板 / 新建集合 / 新建文件夹)
 	if a.sbAddMenuOpen {
-		left, top, fitH, _ := placePopover(c, a.sbAddMenuRect, design.AlignStart, design.MenuWSM, 160, 320)
+		left, top, fitH, _ := placePopover(c, a.sbAddMenuRect, design.AlignStart, design.MenuWSM, 190, 320)
 		ui.Overlay(c, func() {
 			design.NewPopover("sb-add-popover").
 				Menu().
@@ -759,6 +1026,11 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, prefs
 						a.sbAddMenuOpen = false
 						a.CreateWhiteboardAndOpen(nil)
 					}).Render(c)
+					design.NewMenuItem("sba-col").Icon("database").Label("新建集合").OnClick(func() {
+						a.sbAddMenuOpen = false
+						a.OpenCreateCollectionDialog(nil)
+					}).Render(c)
+					design.MenuSeparator(c)
 					design.NewMenuItem("sba-folder").Icon("folder-plus").Label("新建文件夹").OnClick(func() {
 						a.sbAddMenuOpen = false
 						a.OpenCreateFolderDialog(nil)

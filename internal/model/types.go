@@ -42,15 +42,19 @@ type Folder struct {
 }
 
 // Database represents a flat database collection (0 or 1 optional database in local mode).
+// DefaultDatabaseID is the legacy system default database identifier.
+const DefaultDatabaseID = "SYS_DEFAULT_DATABASE_ID"
+
 type Database struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Icon        string `json:"icon"`
-	Description string `json:"description"`
-	SortOrder   string `json:"sort_order"`
-	CreatedAt   int64  `json:"created_at"`
-	UpdatedAt   int64  `json:"updated_at"`
-	DeletedAt   *int64 `json:"deleted_at"`
+	ID          string  `json:"id"`
+	FolderID    *string `json:"folder_id,omitempty"`
+	Name        string  `json:"name"`
+	Icon        string  `json:"icon"`
+	Description string  `json:"description"`
+	SortOrder   string  `json:"sort_order"`
+	CreatedAt   int64   `json:"created_at"`
+	UpdatedAt   int64   `json:"updated_at"`
+	DeletedAt   *int64  `json:"deleted_at"`
 }
 
 // PropertyDefinition defines a global (DatabaseID == nil) or database-scoped property.
