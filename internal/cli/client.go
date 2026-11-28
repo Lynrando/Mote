@@ -281,7 +281,7 @@ func (c *Client) CreateWhiteboard(ctx context.Context, in noteops.CreateWhiteboa
 
 func (c *Client) GetWhiteboard(ctx context.Context, idOrPrefix string) (*model.Whiteboard, error) {
 	var out model.Whiteboard
-	path := "/api/v1/whiteboards/" + url.PathEscape(strings.TrimSpace(idOrPrefix))
+	path := whiteboardAPIPath(idOrPrefix, "", nil)
 	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
 		return nil, err
 	}
@@ -289,10 +289,11 @@ func (c *Client) GetWhiteboard(ctx context.Context, idOrPrefix string) (*model.W
 }
 
 func (c *Client) DeleteWhiteboard(ctx context.Context, idOrPrefix string, permanent bool) (*model.Whiteboard, error) {
-	path := "/api/v1/whiteboards/" + url.PathEscape(strings.TrimSpace(idOrPrefix))
+	q := url.Values{}
 	if permanent {
-		path += "?permanent=true"
+		q.Set("permanent", "true")
 	}
+	path := whiteboardAPIPath(idOrPrefix, "", q)
 	var out model.Whiteboard
 	if err := c.doJSON(ctx, http.MethodDelete, path, nil, &out); err != nil {
 		return nil, err
@@ -302,7 +303,7 @@ func (c *Client) DeleteWhiteboard(ctx context.Context, idOrPrefix string, perman
 
 func (c *Client) RestoreWhiteboard(ctx context.Context, idOrPrefix string) (*model.Whiteboard, error) {
 	var out model.Whiteboard
-	path := "/api/v1/whiteboards/" + url.PathEscape(strings.TrimSpace(idOrPrefix)) + "/restore"
+	path := whiteboardAPIPath(idOrPrefix, "/restore", nil)
 	if err := c.doJSON(ctx, http.MethodPost, path, nil, &out); err != nil {
 		return nil, err
 	}
@@ -311,7 +312,7 @@ func (c *Client) RestoreWhiteboard(ctx context.Context, idOrPrefix string) (*mod
 
 func (c *Client) AttachNoteToWhiteboard(ctx context.Context, boardIDOrPrefix string, in noteops.AttachNoteToWhiteboardInput) (*model.Whiteboard, error) {
 	var out model.Whiteboard
-	path := "/api/v1/whiteboards/" + url.PathEscape(strings.TrimSpace(boardIDOrPrefix)) + "/attach-note"
+	path := whiteboardAPIPath(boardIDOrPrefix, "/attach-note", nil)
 	if err := c.doJSON(ctx, http.MethodPost, path, in, &out); err != nil {
 		return nil, err
 	}
@@ -320,7 +321,14 @@ func (c *Client) AttachNoteToWhiteboard(ctx context.Context, boardIDOrPrefix str
 
 func (c *Client) DetachNoteFromWhiteboard(ctx context.Context, boardIDOrPrefix, noteIDOrPrefix string) (*model.Whiteboard, error) {
 	var out model.Whiteboard
-	path := "/api/v1/whiteboards/" + url.PathEscape(strings.TrimSpace(boardIDOrPrefix)) + "/attach-note/" + url.PathEscape(strings.TrimSpace(noteIDOrPrefix))
+	trimmedNote := strings.TrimSpace(noteIDOrPrefix)
+	q := url.Values{}
+	noteSeg := url.PathEscape(trimmedNote)
+	if strings.Contains(trimmedNote, "/") || trimmedNote == "." || trimmedNote == ".." {
+		noteSeg = "_"
+		q.Set("note_ref", trimmedNote)
+	}
+	path := whiteboardAPIPath(boardIDOrPrefix, "/attach-note/"+noteSeg, q)
 	if err := c.doJSON(ctx, http.MethodDelete, path, nil, &out); err != nil {
 		return nil, err
 	}

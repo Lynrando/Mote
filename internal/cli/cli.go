@@ -58,7 +58,7 @@ func DefaultRunner() *Runner {
 // IsCLISubcommand reports whether cmd is a user-facing note/MCP CLI subcommand.
 func IsCLISubcommand(cmd string) bool {
 	switch cmd {
-	case "add", "update", "edit", "append", "ls", "show", "backlinks", "search", "mv", "tag", "pin", "unpin", "rm", "restore", "folder", "template", "board", "export", "import", "mcp":
+	case "add", "update", "edit", "append", "ls", "show", "backlinks", "search", "mv", "tag", "pin", "unpin", "rm", "restore", "folder", "template", "board", "canvas", "export", "import", "mcp":
 		return true
 	default:
 		return false
@@ -209,7 +209,7 @@ func (r *Runner) Run(ctx context.Context, args []string) error {
 		return r.runFolder(ctx, opts, rest)
 	case "template":
 		return r.runTemplate(ctx, opts, rest)
-	case "board":
+	case "board", "canvas":
 		return r.runBoard(ctx, opts, rest)
 	case "export":
 		return r.runExport(ctx, opts, rest)
@@ -1143,11 +1143,25 @@ func (r *Runner) runTemplate(ctx context.Context, opts GlobalOptions, args []str
 
 func (r *Runner) runBoard(ctx context.Context, opts GlobalOptions, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: mote board <ls|new|show|attach|detach|rm|restore> [args...]")
+		return fmt.Errorf("usage: mote board <ls|new|show|rename|mv|pin|unpin|svg|clear|element|attach|detach|rm|restore> [args...]")
 	}
 	sub := args[0]
 	rest := args[1:]
 	switch sub {
+	case "rename":
+		return r.runBoardRename(ctx, opts, rest)
+	case "mv", "move":
+		return r.runBoardMove(ctx, opts, rest)
+	case "pin":
+		return r.runBoardPin(ctx, opts, rest, true)
+	case "unpin":
+		return r.runBoardPin(ctx, opts, rest, false)
+	case "svg":
+		return r.runBoardSVG(ctx, opts, rest)
+	case "clear":
+		return r.runBoardClear(ctx, opts, rest)
+	case "element", "elements", "el":
+		return r.runBoardElement(ctx, opts, rest)
 	case "ls":
 		fs := flag.NewFlagSet("board ls", flag.ContinueOnError)
 		fs.SetOutput(r.ErrOut)
@@ -1434,7 +1448,7 @@ func (r *Runner) runBoard(ctx context.Context, opts GlobalOptions, args []string
 		return nil
 
 	default:
-		return fmt.Errorf("unknown board subcommand %q (expected ls, new, show, attach, detach, rm, or restore)", sub)
+		return fmt.Errorf("unknown board subcommand %q (expected ls, new, show, rename, mv, pin, unpin, svg, clear, element, attach, detach, rm, or restore)", sub)
 	}
 }
 
