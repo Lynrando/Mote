@@ -855,6 +855,12 @@ func ColorSurfaceRim() ui.Color {
 	return theme.RGBF(15, 25, 45, 0.08)
 }
 
+// ColorWashSubtle returns an ultra-quiet translucent wash fill (foreground 4%)
+// for empty Notion-style equation bars and subtle surface placeholders.
+func ColorWashSubtle() ui.Color {
+	return Alpha(ColorForeground(), 0.04)
+}
+
 // ColorWashHover returns the subtle translucent hover fill for ghost controls sitting on the sidebar wash.
 func ColorWashHover() ui.Color {
 	if theme.Dark() {

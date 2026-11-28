@@ -198,12 +198,12 @@ func shapeMathText(txt string, font ui.Font) *MathBox {
 		m := font.Metrics()
 		return &MathBox{Kind: BoxGroup, Width: 0, Ascent: m.Ascent * 0.8, Descent: m.Descent * 0.5}
 	}
-	glyphs := ui.Shape(txt, font)
-	var w float32
-	for _, g := range glyphs {
-		if end := g.X + g.Advance; end > w {
-			w = end
-		}
+	tl := ui.ShapeText(txt, font, 0)
+	w, _ := tl.Size()
+	var asc, desc float32
+	if lines := tl.Lines(); len(lines) > 0 {
+		asc = lines[0].Ascent
+		desc = lines[0].Descent
 	}
 	if w == 0 {
 		w = float32(len([]rune(txt))) * font.Size * 0.52
@@ -213,8 +213,12 @@ func shapeMathText(txt string, font ui.Font) *MathBox {
 		w += font.Size * 0.05
 	}
 	m := font.Metrics()
-	asc := m.Ascent
-	desc := m.Descent
+	if asc <= 0 {
+		asc = m.Ascent
+	}
+	if desc <= 0 {
+		desc = m.Descent
+	}
 	if asc <= 0 {
 		asc = font.Size * 0.78
 	}
@@ -227,7 +231,6 @@ func shapeMathText(txt string, font ui.Font) *MathBox {
 		Ascent:  asc,
 		Descent: desc,
 		Text:    txt,
-		Glyphs:  glyphs,
 		Font:    font,
 	}
 }
