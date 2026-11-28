@@ -130,6 +130,7 @@ type Canvas struct {
 	picker         pickerState
 	ctxMenu        contextMenuState
 	helpOpen       bool
+	shapesMenuOpen bool
 	noteCardMenuID string
 
 	// Last measured canvas surface dimensions (in DIPs).
@@ -190,6 +191,7 @@ func (cv *Canvas) LoadScene(wbID string, scene Scene) {
 	cv.inlineEdit = nil
 	cv.guides = nil
 	cv.helpOpen = false
+	cv.shapesMenuOpen = false
 	cv.noteCardMenuID = ""
 	cv.closeContextMenu()
 }
@@ -204,11 +206,15 @@ func (cv *Canvas) ActiveTool() Tool { return cv.tool }
 
 // SetTool switches the active tool programmatically.
 func (cv *Canvas) SetTool(t Tool) {
+	cv.shapesMenuOpen = false
 	cv.tool = t
 	if t == ToolNoteCard {
 		cv.OpenNotePicker()
 	}
 }
+
+// ShapesMenuOpen reports whether the bottom dock's consolidated Shapes popover is open.
+func (cv *Canvas) ShapesMenuOpen() bool { return cv.shapesMenuOpen }
 
 // SelectedIDs returns a sorted slice of currently selected element IDs.
 func (cv *Canvas) SelectedIDs() []string {
@@ -572,11 +578,10 @@ func (cv *Canvas) Render(c *ui.Context, props contracts.WhiteboardProps) {
 		// --- Layer 4: Inline Text Editor Overlay (pure ui.TextAreaBase with full CJK IME support) ---
 		cv.renderInlineTextEditor(c, pal)
 
-		// --- Layer 5: Quiet.md Floating Chrome (siblings -> 0 click-through to canvas!) ---
-		cv.renderToolbar(c, props.ReadOnly)
-		cv.renderPropertiesPanel(c, pal, props.ReadOnly)
-		cv.renderBottomControls(c, props.ReadOnly)
-		cv.renderHelpControls(c)
+		// --- Layer 5: Minimalist Floating Chrome (siblings -> 0 click-through to canvas!) ---
+		cv.renderSelectionMiniBar(c, pal, props.ReadOnly)
+		cv.renderBottomDock(c, props.ReadOnly)
+		cv.renderZoomPill(c)
 
 		// --- Layer 6: Context Menu ---
 		cv.renderContextMenu(c, props.ReadOnly)
@@ -850,6 +855,10 @@ func (cv *Canvas) handleWindowShortcuts(c *ui.Context, readOnly bool) {
 		cv.noteCardMenuID = ""
 		return
 	}
+	if cv.shapesMenuOpen && c.Shortcut(0, ui.KeyEscape) {
+		cv.shapesMenuOpen = false
+		return
+	}
 	textEditing := cv.inlineEdit != nil || c.FocusTakesText()
 
 	if !textEditing {
@@ -926,32 +935,46 @@ func (cv *Canvas) handleWindowShortcuts(c *ui.Context, readOnly bool) {
 		if !readOnly {
 			switch {
 			case c.Shortcut(0, ui.KeyV):
+				cv.shapesMenuOpen = false
 				cv.tool = ToolSelect
 			case c.Shortcut(0, ui.KeyH):
+				cv.shapesMenuOpen = false
 				cv.tool = ToolHand
 			case c.Shortcut(0, ui.KeyP):
+				cv.shapesMenuOpen = false
 				cv.tool = ToolPen
 			case c.Shortcut(0, ui.KeyR):
+				cv.shapesMenuOpen = false
 				cv.tool = ToolRect
 			case c.Shortcut(0, ui.KeyO):
+				cv.shapesMenuOpen = false
 				cv.tool = ToolEllipse
 			case c.Shortcut(0, ui.KeyD):
+				cv.shapesMenuOpen = false
 				cv.tool = ToolDiamond
 			case c.Shortcut(0, ui.KeyS):
+				cv.shapesMenuOpen = false
 				cv.tool = ToolSticky
 			case c.Shortcut(0, ui.KeyA):
+				cv.shapesMenuOpen = false
 				cv.tool = ToolArrow
 			case c.Shortcut(0, ui.KeyL):
+				cv.shapesMenuOpen = false
 				cv.tool = ToolLine
 			case c.Shortcut(0, ui.KeyT):
+				cv.shapesMenuOpen = false
 				cv.tool = ToolText
 			case c.Shortcut(0, ui.KeyF):
+				cv.shapesMenuOpen = false
 				cv.tool = ToolFrame
 			case c.Shortcut(0, ui.KeyE):
+				cv.shapesMenuOpen = false
 				cv.tool = ToolEraser
 			case c.Shortcut(0, ui.KeyI):
+				cv.shapesMenuOpen = false
 				cv.triggerImageInsert()
 			case c.Shortcut(0, ui.KeyN):
+				cv.shapesMenuOpen = false
 				cv.OpenNotePicker()
 			}
 		}
@@ -1015,6 +1038,7 @@ func (cv *Canvas) handleCanvasInput(ev ui.InputEvent) bool {
 		if cv.ctxMenu.open {
 			cv.closeContextMenu()
 		}
+		cv.shapesMenuOpen = false
 		cv.noteCardMenuID = ""
 
 		if ev.Button == 1 {

@@ -572,7 +572,7 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 										cv.deps.OpenNote(noteID)
 									}).
 									Render(c).
-									Label("Open note")
+									Label("Open note: " + title)
 							}
 
 							design.GhostButton("nc-more-"+elID).
