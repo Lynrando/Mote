@@ -282,7 +282,27 @@ func (a *App) renderHomeView(c *ui.Context) {
 		state.SortUnifiedDocs(docs, sortMode, prefs.ManualOrder)
 	}
 
-	items := buildHomeMixedItems(subFolders, docs, sortMode, hs.sortDir, prefs.ManualOrder)
+	var colsList []model.Database
+	if !folderMiss && (isFolderView || hs.tab == homeTabAll) {
+		for _, db := range snap.Databases {
+			if db.DeletedAt != nil {
+				continue
+			}
+			fid := ""
+			if db.FolderID != nil {
+				fid = strings.TrimSpace(*db.FolderID)
+			}
+			if isFolderView {
+				if curFolder != nil && fid == *curFolder {
+					colsList = append(colsList, db)
+				}
+			} else if fid == "" {
+				colsList = append(colsList, db)
+			}
+		}
+	}
+
+	items := buildHomeMixedItems(subFolders, colsList, docs, sortMode, hs.sortDir, prefs.ManualOrder)
 
 	// Prune batch selections that disappeared due to deletes or folder switches.
 	if len(hs.selectedKeys) > 0 {
@@ -392,6 +412,7 @@ func (a *App) computeHomeGridMetrics(c *ui.Context, prefs state.UIPrefs) (cols i
 
 func buildHomeMixedItems(
 	folders []*folderTreeNode,
+	collections []model.Database,
 	docs []state.DocItem,
 	sortMode string,
 	dir homeSortDir,
@@ -399,7 +420,7 @@ func buildHomeMixedItems(
 ) []homeGalleryItem {
 	normSort := state.NormalizeHomeSortMode(sortMode)
 
-	items := make([]homeGalleryItem, 0, len(folders)+len(docs))
+	items := make([]homeGalleryItem, 0, len(folders)+len(collections)+len(docs))
 	for _, fn := range folders {
 		items = append(items, homeGalleryItem{
 			Kind:      homeItemFolder,
@@ -408,6 +429,20 @@ func buildHomeMixedItems(
 			Title:     fn.Info.Name,
 			CreatedAt: fn.Info.CreatedAt,
 			UpdatedAt: fn.Info.UpdatedAt,
+		})
+	}
+	for _, db := range collections {
+		title := strings.TrimSpace(db.Name)
+		if title == "" {
+			title = "未命名集合"
+		}
+		items = append(items, homeGalleryItem{
+			Kind:       homeItemCollection,
+			Key:        "col:" + db.ID,
+			Collection: db,
+			Title:      title,
+			CreatedAt:  db.CreatedAt,
+			UpdatedAt:  db.UpdatedAt,
 		})
 	}
 	for _, doc := range docs {

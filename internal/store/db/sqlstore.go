@@ -348,22 +348,46 @@ func (t *sqlTx) ReparentActiveNotesInFolder(ctx context.Context, oldFolderID str
 	return err
 }
 
+func (t *sqlTx) ListDatabases(ctx context.Context) ([]model.Database, error) {
+	return listDatabases(ctx, t.tx)
+}
+
 func (t *sqlTx) GetDatabase(ctx context.Context, id string) (*model.Database, error) {
 	return getDatabase(ctx, t.tx, id)
 }
 
 func (t *sqlTx) UpsertDatabase(ctx context.Context, d model.Database) error {
+	sysJSON := strings.TrimSpace(d.SystemPropsJSON)
+	if sysJSON == "" {
+		sysJSON = `{"content":true,"edited":true,"created":false}`
+	}
 	_, err := t.tx.ExecContext(ctx, `
-		INSERT INTO databases (id, name, icon, description, sort_order, created_at, updated_at, deleted_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO databases (id, folder_id, name, icon, description, system_props_json, sort_order, created_at, updated_at, deleted_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
-			name        = excluded.name,
-			icon        = excluded.icon,
-			description = excluded.description,
-			sort_order  = excluded.sort_order,
-			updated_at  = excluded.updated_at,
-			deleted_at  = excluded.deleted_at
-	`, d.ID, d.Name, d.Icon, d.Description, d.SortOrder, d.CreatedAt, d.UpdatedAt, int64PtrArg(d.DeletedAt))
+			folder_id         = excluded.folder_id,
+			name              = excluded.name,
+			icon              = excluded.icon,
+			description       = excluded.description,
+			system_props_json = excluded.system_props_json,
+			sort_order        = excluded.sort_order,
+			updated_at        = excluded.updated_at,
+			deleted_at        = excluded.deleted_at
+	`, d.ID, strPtrArg(d.FolderID), d.Name, d.Icon, d.Description, sysJSON, d.SortOrder, d.CreatedAt, d.UpdatedAt, int64PtrArg(d.DeletedAt))
+	return err
+}
+
+func (t *sqlTx) DeleteDatabaseRow(ctx context.Context, id string) error {
+	_, err := t.tx.ExecContext(ctx, `DELETE FROM databases WHERE id = ?`, id)
+	return err
+}
+
+func (t *sqlTx) ReparentActiveDatabasesInFolder(ctx context.Context, oldFolderID string, newFolderID *string, nowMs int64) error {
+	_, err := t.tx.ExecContext(ctx, `
+		UPDATE databases
+		SET folder_id = ?, updated_at = ?
+		WHERE folder_id = ? AND deleted_at IS NULL
+	`, strPtrArg(newFolderID), nowMs, oldFolderID)
 	return err
 }
 
@@ -872,7 +896,7 @@ func getFolder(ctx context.Context, q queryable, id string) (*model.Folder, erro
 
 func listDatabases(ctx context.Context, q queryable) ([]model.Database, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT id, name, icon, description, sort_order, created_at, updated_at, deleted_at
+		SELECT id, folder_id, name, icon, description, system_props_json, sort_order, created_at, updated_at, deleted_at
 		FROM databases
 		ORDER BY sort_order ASC, id ASC
 	`)
@@ -883,11 +907,17 @@ func listDatabases(ctx context.Context, q queryable) ([]model.Database, error) {
 	var out []model.Database
 	for rows.Next() {
 		var (
-			d     model.Database
-			delAt sql.NullInt64
+			d        model.Database
+			folderID sql.NullString
+			sysJSON  sql.NullString
+			delAt    sql.NullInt64
 		)
-		if err := rows.Scan(&d.ID, &d.Name, &d.Icon, &d.Description, &d.SortOrder, &d.CreatedAt, &d.UpdatedAt, &delAt); err != nil {
+		if err := rows.Scan(&d.ID, &folderID, &d.Name, &d.Icon, &d.Description, &sysJSON, &d.SortOrder, &d.CreatedAt, &d.UpdatedAt, &delAt); err != nil {
 			return nil, err
+		}
+		d.FolderID = nullStrPtr(folderID)
+		if sysJSON.Valid {
+			d.SystemPropsJSON = sysJSON.String
 		}
 		d.DeletedAt = nullInt64Ptr(delAt)
 		out = append(out, d)
@@ -897,19 +927,25 @@ func listDatabases(ctx context.Context, q queryable) ([]model.Database, error) {
 
 func getDatabase(ctx context.Context, q queryable, id string) (*model.Database, error) {
 	var (
-		d     model.Database
-		delAt sql.NullInt64
+		d        model.Database
+		folderID sql.NullString
+		sysJSON  sql.NullString
+		delAt    sql.NullInt64
 	)
 	err := q.QueryRowContext(ctx, `
-		SELECT id, name, icon, description, sort_order, created_at, updated_at, deleted_at
+		SELECT id, folder_id, name, icon, description, system_props_json, sort_order, created_at, updated_at, deleted_at
 		FROM databases
 		WHERE id = ?
-	`, id).Scan(&d.ID, &d.Name, &d.Icon, &d.Description, &d.SortOrder, &d.CreatedAt, &d.UpdatedAt, &delAt)
+	`, id).Scan(&d.ID, &folderID, &d.Name, &d.Icon, &d.Description, &sysJSON, &d.SortOrder, &d.CreatedAt, &d.UpdatedAt, &delAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	d.FolderID = nullStrPtr(folderID)
+	if sysJSON.Valid {
+		d.SystemPropsJSON = sysJSON.String
 	}
 	d.DeletedAt = nullInt64Ptr(delAt)
 	return &d, nil

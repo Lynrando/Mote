@@ -40,7 +40,12 @@ func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs
 			run:  func() { a.CreateWhiteboardAndOpen(curFolder) },
 		},
 		{
-			key: "act-new-folder", section: "快捷操作", title: "新建文件夹", subtitle: "整理笔记与白板",
+			key: "act-new-col", section: "快捷操作", title: "新建集合", subtitle: "多视图结构化数据与文档集合",
+			icon: "database",
+			run:  func() { a.OpenCreateCollectionDialog(curFolder) },
+		},
+		{
+			key: "act-new-folder", section: "快捷操作", title: "新建文件夹", subtitle: "整理笔记、白板与集合",
 			icon: "folder-plus",
 			run:  func() { a.OpenCreateFolderDialog(curFolder) },
 		},

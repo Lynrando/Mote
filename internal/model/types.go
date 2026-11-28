@@ -45,16 +45,54 @@ type Folder struct {
 // DefaultDatabaseID is the legacy system default database identifier.
 const DefaultDatabaseID = "SYS_DEFAULT_DATABASE_ID"
 
+// CollectionSystemProps toggles optional built-in system properties on a Collection.
+// Title is always locked on; Content toggles the full Block Editor note body per record.
+type CollectionSystemProps struct {
+	Content bool `json:"content"`
+	Edited  bool `json:"edited"`
+	Created bool `json:"created"`
+}
+
+// DefaultCollectionSystemProps returns the default system property visibility for a new Collection.
+func DefaultCollectionSystemProps() CollectionSystemProps {
+	return CollectionSystemProps{
+		Content: true,
+		Edited:  true,
+		Created: false,
+	}
+}
+
 type Database struct {
-	ID          string  `json:"id"`
-	FolderID    *string `json:"folder_id,omitempty"`
-	Name        string  `json:"name"`
-	Icon        string  `json:"icon"`
-	Description string  `json:"description"`
-	SortOrder   string  `json:"sort_order"`
-	CreatedAt   int64   `json:"created_at"`
-	UpdatedAt   int64   `json:"updated_at"`
-	DeletedAt   *int64  `json:"deleted_at"`
+	ID              string  `json:"id"`
+	FolderID        *string `json:"folder_id,omitempty"`
+	Name            string  `json:"name"`
+	Icon            string  `json:"icon"`
+	Description     string  `json:"description"`
+	SystemPropsJSON string  `json:"system_props_json,omitempty"`
+	SortOrder       string  `json:"sort_order"`
+	CreatedAt       int64   `json:"created_at"`
+	UpdatedAt       int64   `json:"updated_at"`
+	DeletedAt       *int64  `json:"deleted_at"`
+}
+
+// ParseSystemProps parses SystemPropsJSON with safe defaults when empty or invalid.
+func (d Database) ParseSystemProps() CollectionSystemProps {
+	sp := DefaultCollectionSystemProps()
+	raw := strings.TrimSpace(d.SystemPropsJSON)
+	if raw == "" || raw == "{}" {
+		return sp
+	}
+	_ = json.Unmarshal([]byte(raw), &sp)
+	return sp
+}
+
+// EncodeCollectionSystemProps marshals sp into canonical JSON for databases.system_props_json.
+func EncodeCollectionSystemProps(sp CollectionSystemProps) string {
+	b, err := json.Marshal(sp)
+	if err != nil {
+		return `{"content":true,"edited":true,"created":false}`
+	}
+	return string(b)
 }
 
 // PropertyDefinition defines a global (DatabaseID == nil) or database-scoped property.
