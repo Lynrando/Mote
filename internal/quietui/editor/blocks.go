@@ -93,8 +93,11 @@ func blockKindIcon(blk *BlockNode) string {
 	case "heading":
 		lvl := clampInt(blk.HeadingLevel(), 1, 6)
 		return fmt.Sprintf("heading-%d", lvl)
-	case "toggleHeading", "toggleBlock":
-		return "chevron-right"
+	case "toggleHeading":
+		lvl := clampInt(blk.HeadingLevel(), 1, 6)
+		return fmt.Sprintf("heading-%d", lvl)
+	case "toggleBlock":
+		return "book-open"
 	case "bulletList":
 		return "list"
 	case "orderedList":
@@ -106,9 +109,6 @@ func blockKindIcon(blk *BlockNode) string {
 	case "callout":
 		return "callout"
 	case "codeBlock":
-		if strings.EqualFold(tiptap.NormalizeCodeLanguage(blk.AttrString("language")), "mermaid") {
-			return "sparkles"
-		}
 		return "braces"
 	case "horizontalRule":
 		return "divider"
@@ -510,8 +510,8 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 				Menu().
 				Width(design.MenuWSM).
 				Render(c, func(c *ui.Context) {
-					design.NewMenuItem("bm-turn").
-						Icon("sparkles").
+					turnEl := design.NewMenuItem("bm-turn").
+						Icon("chevrons-left-right").
 						Label("转换为").
 						Submenu(true).
 						Open(e.blockMenuSubTurn).
@@ -521,10 +521,14 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 							e.invalidate()
 						}).
 						Render(c)
+					if turnEl.Hovered() && !e.blockMenuSubTurn {
+						e.blockMenuSubTurn = true
+						e.invalidate()
+					}
 
 					design.MenuSeparator(c)
 
-					design.NewMenuItem("bm-up").
+					upEl := design.NewMenuItem("bm-up").
 						Icon("arrow-up").
 						Label("上移").
 						Disabled(loc.Index <= 0).
@@ -538,7 +542,7 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 						}).
 						Render(c)
 
-					design.NewMenuItem("bm-down").
+					downEl := design.NewMenuItem("bm-down").
 						Icon("arrow-down").
 						Label("下移").
 						Disabled(loc.List == nil || loc.Index >= len(*loc.List)-1).
@@ -552,7 +556,7 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 						}).
 						Render(c)
 
-					design.NewMenuItem("bm-dup").
+					dupEl := design.NewMenuItem("bm-dup").
 						Icon("copy").
 						Label("创建副本").
 						KeepFocus().
@@ -569,7 +573,7 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 						}).
 						Render(c)
 
-					design.NewMenuItem("bm-copy-link").
+					linkEl := design.NewMenuItem("bm-copy-link").
 						Icon("link").
 						Label("复制链接").
 						KeepFocus().
@@ -588,7 +592,7 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 
 					design.MenuSeparator(c)
 
-					design.NewMenuItem("bm-del").
+					delEl := design.NewMenuItem("bm-del").
 						Icon("trash-2").
 						Label("删除").
 						Destructive(true).
@@ -605,6 +609,11 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 							})
 						}).
 						Render(c)
+
+					if e.blockMenuSubTurn && (upEl.Hovered() || downEl.Hovered() || dupEl.Hovered() || linkEl.Hovered() || delEl.Hovered()) {
+						e.blockMenuSubTurn = false
+						e.invalidate()
+					}
 				})
 			pop.KeepFocus()
 
@@ -3145,129 +3154,202 @@ func (e *BlockEditor) renderAttachmentBlock(c *ui.Context, blk *BlockNode, props
 		})
 }
 
-// --- Embedded Whiteboard Block ---
+// --- Seamless Transparent Embedded Whiteboard Block + Lightbox Preview ---
 
 func (e *BlockEditor) renderWhiteboardBlock(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps) {
 	wbID := blk.AttrString("whiteboardId")
 	title := blk.AttrString("title")
-	height := float32(clampInt(blk.AttrInt("height", 320), 180, 720))
+	height := float32(clampInt(blk.AttrInt("height", 280), 200, 420))
 
 	summaryTitle := title
-	elemCount := 0
-	attachedCount := 0
 	if wbID != "" && e.deps.GetWhiteboardSummary != nil {
-		if sum, ok := e.deps.GetWhiteboardSummary(wbID); ok && sum != nil {
-			if strings.TrimSpace(sum.Title) != "" {
-				summaryTitle = sum.Title
-			}
-			elemCount = sum.ElementCount
-			attachedCount = len(sum.AttachedNoteIDs)
+		if sum, ok := e.deps.GetWhiteboardSummary(wbID); ok && sum != nil && strings.TrimSpace(sum.Title) != "" {
+			summaryTitle = sum.Title
 		}
 	}
 	if strings.TrimSpace(summaryTitle) == "" {
-		summaryTitle = "未命名白板"
+		summaryTitle = "白板"
 	}
 
-	card := ui.Column(c).
-		Background(design.ColorCard()).
-		Border(1, design.ColorBorder()).
-		Radius(design.GeoOf().MenuR).
+	isSelected := e.selectedBlockID == blk.ID
+	frame := ui.Box(c).Key("wb-blk-"+blk.ID).
+		FillWidth().
+		Height(height).
+		Radius(design.SurfaceRadiusCard()).
 		Clip()
-	hovered := card.Hovered() || card.FocusWithin()
+	hovered := frame.Hovered() || frame.FocusWithin()
+	if hovered || isSelected {
+		frame.Border(1, design.ColorSurfaceRim())
+	}
 
-	card.Children(func() {
-		ui.Row(c).
-			Background(design.ColorPopover()).
-			BorderWidth(0, 0, 1, 0).
-			BorderColor(design.ColorBorder()).
-			Padding(6, 12).
-			AlignItems(ui.Center).
-			Justify(ui.SpaceBetween).
-			Gap(8).
-			Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-					design.Icon(c, "board", 14, themeHueOrText("green"))
-					ui.Text(c, summaryTitle).Font(theme.UIFamily()).FontSize(13).FontWeight(500).TextColor(design.ColorForeground()).SingleLine()
-					if elemCount > 0 || attachedCount > 0 {
-						ui.Text(c, fmt.Sprintf("%d 元素 · %d 关联笔记", elemCount, attachedCount)).
-							Font(theme.UIFamily()).FontSize(11.5).TextColor(design.ColorMutedForeground()).SingleLine()
-					}
-				})
+	// Double-click opens floating lightbox preview.
+	if wbID != "" {
+		frame.HandleInput(func(ev ui.InputEvent) bool {
+			if ev.Kind == ui.InputPointerDown && ev.Button == 0 && ev.Clicks >= 2 {
+				e.previewWhiteboardID = wbID
+				e.previewWhiteboardTitle = summaryTitle
+				e.invalidate()
+				return true
+			}
+			return false
+		})
+	}
 
-				ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
-					if !props.ReadOnly && hovered {
-						for _, presetH := range []int{240, 360, 480} {
-							hVal := presetH
-							design.GhostButton("wb-h-"+blk.ID+"-"+itoa(hVal)).
-								Size(design.ButtonXs).
-								Label(itoa(hVal)).
-								Selected(int(height) == hVal).
-								KeepFocus().
-								OnClick(func() {
-									e.mutateStructural(props, func() bool {
-										blk.SetAttr("height", hVal)
-										return true
-									})
-								}).
-								Render(c)
-						}
-						design.GhostButton("wb-rm-"+blk.ID).
-							Size(design.ButtonXs).
-							Icon("trash-2").
-							KeepFocus().
-							OnClick(func() {
-								e.mutateStructural(props, func() bool {
-									_, ok := e.doc.DeleteBlock(blk.ID)
-									return ok
-								})
-							}).
-							Render(c)
-					}
-					if e.deps.OnOpenWhiteboardModal != nil && wbID != "" {
-						design.SecondaryButton("wb-edit-"+blk.ID).
-							Size(design.ButtonXs).
-							Icon("maximize").
-							Label("编辑画板").
-							KeepFocus().
-							OnClick(func() {
-								e.deps.OnOpenWhiteboardModal(wbID)
-							}).
-							Render(c)
-					}
-				})
-			})
-
-		body := ui.Box(c).Height(height).Justify(ui.Center).AlignItems(ui.Center)
+	frame.Children(func() {
+		// Transparent fit-all whiteboard overview (no dot grid, no redundant header/badges).
+		body := ui.Box(c).Fill().Justify(ui.Center).AlignItems(ui.Center)
 		if e.deps.RenderEmbeddedWhiteboard != nil && wbID != "" {
 			body.Children(func() {
 				e.deps.RenderEmbeddedWhiteboard(c, wbID, height)
 			})
 		} else {
-			dotCol := design.ColorBorder()
-			body.Draw(func(pt *ui.Painter, r ui.Rect) {
-				const step = float32(20)
-				for y := r.Y + 12; y < r.Y+r.H-6; y += step {
-					for x := r.X + 12; x < r.X+r.W-6; x += step {
-						pt.Fill(ui.Rect{X: x, Y: y, W: 1.5, H: 1.5}, dotCol, 1)
-					}
-				}
-			})
 			body.Children(func() {
-				inner := ui.Column(c).
-					Background(design.ColorPopover()).
-					Border(1, design.ColorBorder()).
-					Radius(design.GeoOf().MenuRowR).
-					Padding(12, 18).
-					Gap(6).
-					AlignItems(ui.Center)
-				design.ApplyShadows(inner, design.ShadowRest())
-				inner.Children(func() {
-					design.Icon(c, "board", 20, themeHueOrText("green"))
-					ui.Text(c, summaryTitle).Font(theme.UIFamily()).FontSize(14).FontWeight(500).TextColor(design.ColorForeground())
-					ui.Text(c, fmt.Sprintf("原生白板 · %d 个画布元素", elemCount)).Font(theme.UIFamily()).FontSize(12).TextColor(design.ColorMutedForeground())
+				ui.Column(c).Center().Gap(6).Children(func() {
+					design.Icon(c, "board", 22, design.ColorMutedForeground())
+					ui.Text(c, summaryTitle).
+						Font(theme.UIFamily()).
+						FontSize(design.TextSM).
+						TextColor(design.ColorMutedForeground())
 				})
 			})
 		}
+
+		// Hover-only concentric floating icon action bar in top-right (Preview + Edit).
+		if wbID != "" && (hovered || isSelected) {
+			pillR := design.SurfaceRadiusPopover()
+			btnR := design.InnerRadius(pillR, 4)
+			bar := ui.Row(c).Key("wb-hover-bar-"+blk.ID).
+				Absolute().Top(10).Right(10).
+				Padding(4).
+				Gap(2).
+				Radius(pillR).
+				Background(design.ColorPopover()).
+				Border(1, design.ColorBorder()).
+				AlignItems(ui.Center)
+			design.ApplyShadows(bar, design.ShadowPopover())
+			bar.Children(func() {
+				design.InRaised(func() {
+					design.GhostButton("wb-preview-"+blk.ID).
+						Size(design.ButtonXs).
+						Radius(btnR).
+						Icon("eye").
+						Tooltip("浮窗预览").
+						KeepFocus().
+						OnClick(func() {
+							e.previewWhiteboardID = wbID
+							e.previewWhiteboardTitle = summaryTitle
+							e.invalidate()
+						}).
+						Render(c).
+						Label("预览白板")
+
+					if !props.ReadOnly && e.deps.OnOpenWhiteboardModal != nil {
+						design.GhostButton("wb-edit-"+blk.ID).
+							Size(design.ButtonXs).
+							Radius(btnR).
+							Icon("pencil").
+							Tooltip("编辑白板").
+							KeepFocus().
+							OnClick(func() {
+								e.deps.OnOpenWhiteboardModal(wbID)
+							}).
+							Render(c).
+							Label("编辑白板")
+					}
+				})
+			})
+		}
+	})
+}
+
+func (e *BlockEditor) renderWhiteboardLightboxOverlay(c *ui.Context) {
+	if e.previewWhiteboardID == "" {
+		return
+	}
+	wbID := e.previewWhiteboardID
+	title := e.previewWhiteboardTitle
+	if strings.TrimSpace(title) == "" {
+		title = "白板预览"
+	}
+
+	ui.Overlay(c, func() {
+		winW, winH := c.Size()
+		if winW <= 0 {
+			winW = 1040
+		}
+		if winH <= 0 {
+			winH = 740
+		}
+		cardW := max(480, min(1160, winW-96))
+		canvasH := max(320, min(680, winH-168))
+
+		veil := ui.Column(c).
+			Key("wb-lightbox-veil").
+			Absolute().Left(0).Top(0).Width(winW).Height(winH).
+			Background(design.ColorOverlay()).
+			Center()
+		veil.Children(func() {
+			card := design.NewPopover("wb-lightbox-card").
+				Width(cardW).
+				OnClickOutside(func() {
+					e.previewWhiteboardID = ""
+					e.previewWhiteboardTitle = ""
+				}).
+				Render(c, func(c *ui.Context) {
+					ui.Row(c).
+						FillWidth().
+						Height(44).
+						Padding(0, 14).
+						AlignItems(ui.Center).
+						Justify(ui.SpaceBetween).
+						BorderWidth(0, 0, 1, 0).
+						BorderColor(design.ColorBorder()).
+						Children(func() {
+							ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+								design.Icon(c, "board", 15, design.ColorMutedForeground())
+								ui.Text(c, title).
+									Font(theme.UIFamily()).
+									FontSize(design.TextSM).
+									FontWeight(500).
+									TextColor(design.ColorForeground()).
+									SingleLine()
+							})
+							ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+								if e.deps.OnOpenWhiteboardModal != nil {
+									design.GhostButton("wb-lightbox-edit").
+										Size(design.ButtonXs).
+										Icon("pencil").
+										Tooltip("全屏编辑").
+										OnClick(func() {
+											target := wbID
+											e.previewWhiteboardID = ""
+											e.previewWhiteboardTitle = ""
+											e.deps.OnOpenWhiteboardModal(target)
+										}).
+										Render(c).
+										Label("全屏编辑白板")
+								}
+								design.GhostButton("wb-lightbox-close").
+									Size(design.ButtonXs).
+									Icon("x").
+									Tooltip("关闭").
+									OnClick(func() {
+										e.previewWhiteboardID = ""
+										e.previewWhiteboardTitle = ""
+									}).
+									Render(c).
+									Label("关闭白板预览")
+							})
+						})
+
+					ui.Box(c).FillWidth().Height(canvasH).Background(design.ColorBackground()).Center().Children(func() {
+						if e.deps.RenderEmbeddedWhiteboard != nil {
+							e.deps.RenderEmbeddedWhiteboard(c, wbID, canvasH)
+						}
+					})
+				})
+			_ = card
+		})
 	})
 }
 

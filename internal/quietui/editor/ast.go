@@ -1109,109 +1109,382 @@ func (d *DocumentAST) DuplicateBlock(blockID string) (string, bool) {
 	return dup.ID, true
 }
 
-// ConvertBlock converts a text-bearing block into another block kind while preserving its text/inlines.
+// extractRichLines collects every text-bearing line's rich inline runs from blk in reading order,
+// preserving inline marks (bold, italic, color, highlight, links, code, noteLinks, inlineMath).
+func extractRichLines(blk *BlockNode) [][]InlineNode {
+	if blk == nil {
+		return nil
+	}
+	switch blk.Type {
+	case "paragraph", "heading", "toggleHeadingSummary", "toggleBlockSummary":
+		return [][]InlineNode{cloneInlineSlice(blk.Inlines)}
+	case "codeBlock":
+		src := blk.CodeText()
+		if src == "" {
+			return [][]InlineNode{nil}
+		}
+		parts := strings.Split(src, "\n")
+		out := make([][]InlineNode, 0, len(parts))
+		for _, line := range parts {
+			if line == "" {
+				out = append(out, nil)
+			} else {
+				out = append(out, []InlineNode{{Type: "text", Text: line}})
+			}
+		}
+		return out
+	case "toggleHeading", "toggleBlock":
+		var out [][]InlineNode
+		sum, body := blk.ToggleParts()
+		if sum != nil {
+			out = append(out, cloneInlineSlice(sum.Inlines))
+		}
+		if body != nil {
+			for _, ch := range body.Children {
+				out = append(out, extractRichLines(ch)...)
+			}
+		}
+		if len(out) == 0 {
+			return [][]InlineNode{nil}
+		}
+		return out
+	case "bulletList", "orderedList", "taskList", "listItem", "taskItem", "blockquote", "callout", "columnList", "column":
+		var out [][]InlineNode
+		for _, ch := range blk.Children {
+			out = append(out, extractRichLines(ch)...)
+		}
+		if len(out) == 0 {
+			return [][]InlineNode{nil}
+		}
+		return out
+	default:
+		if plain := blk.PlainText(); plain != "" {
+			return [][]InlineNode{{{Type: "text", Text: plain}}}
+		}
+		return [][]InlineNode{nil}
+	}
+}
+
+func cloneInlineSlice(inlines []InlineNode) []InlineNode {
+	if len(inlines) == 0 {
+		return nil
+	}
+	out := make([]InlineNode, len(inlines))
+	for i, in := range inlines {
+		out[i] = in.Clone()
+	}
+	return out
+}
+
+// extractContainerBlocks preserves full nested block structure when converting between
+// container types (blockquote, callout, toggle, columns, lists).
+func extractContainerBlocks(blk *BlockNode) []*BlockNode {
+	if blk == nil {
+		return []*BlockNode{NewParagraphBlock("")}
+	}
+	switch blk.Type {
+	case "blockquote", "callout":
+		if len(blk.Children) == 0 {
+			return []*BlockNode{NewParagraphBlock("")}
+		}
+		out := make([]*BlockNode, 0, len(blk.Children))
+		for _, ch := range blk.Children {
+			if ch != nil {
+				out = append(out, ch.CloneWithNewIDs())
+			}
+		}
+		if len(out) == 0 {
+			return []*BlockNode{NewParagraphBlock("")}
+		}
+		return out
+	case "toggleHeading", "toggleBlock":
+		var out []*BlockNode
+		sum, body := blk.ToggleParts()
+		if sum != nil && (len(sum.Inlines) > 0 || body == nil || len(body.Children) == 0) {
+			out = append(out, &BlockNode{ID: nextBlockID(), Type: "paragraph", Inlines: cloneInlineSlice(sum.Inlines)})
+		}
+		if body != nil {
+			for _, ch := range body.Children {
+				if ch != nil {
+					out = append(out, ch.CloneWithNewIDs())
+				}
+			}
+		}
+		if len(out) == 0 {
+			return []*BlockNode{NewParagraphBlock("")}
+		}
+		return out
+	case "bulletList", "orderedList", "taskList":
+		var out []*BlockNode
+		for _, item := range blk.Children {
+			if item == nil {
+				continue
+			}
+			for _, ch := range item.Children {
+				if ch != nil {
+					out = append(out, ch.CloneWithNewIDs())
+				}
+			}
+		}
+		if len(out) == 0 {
+			return []*BlockNode{NewParagraphBlock("")}
+		}
+		return out
+	default:
+		lines := extractRichLines(blk)
+		out := make([]*BlockNode, 0, max(1, len(lines)))
+		for _, ln := range lines {
+			out = append(out, &BlockNode{ID: nextBlockID(), Type: "paragraph", Inlines: ln})
+		}
+		if len(out) == 0 {
+			return []*BlockNode{NewParagraphBlock("")}
+		}
+		return out
+	}
+}
+
+func extractListItemsForTarget(blk *BlockNode, itemType string) []*BlockNode {
+	if blk == nil {
+		p := NewParagraphBlock("")
+		item := &BlockNode{ID: nextBlockID(), Type: itemType, Children: []*BlockNode{p}}
+		if itemType == "taskItem" {
+			item.Attrs = map[string]any{"checked": false}
+		}
+		return []*BlockNode{item}
+	}
+	if blk.Type == "bulletList" || blk.Type == "orderedList" || blk.Type == "taskList" {
+		items := make([]*BlockNode, 0, max(1, len(blk.Children)))
+		for _, ch := range blk.Children {
+			if ch == nil {
+				continue
+			}
+			cp := ch.CloneWithNewIDs()
+			cp.Type = itemType
+			if itemType == "taskItem" {
+				checked := ch.AttrBool("checked", false)
+				cp.Attrs = map[string]any{"checked": checked}
+			} else {
+				cp.Attrs = nil
+			}
+			if len(cp.Children) == 0 {
+				cp.Children = []*BlockNode{NewParagraphBlock("")}
+			}
+			items = append(items, cp)
+		}
+		if len(items) > 0 {
+			return items
+		}
+	}
+	lines := extractRichLines(blk)
+	items := make([]*BlockNode, 0, max(1, len(lines)))
+	for _, ln := range lines {
+		p := &BlockNode{ID: nextBlockID(), Type: "paragraph", Inlines: ln}
+		item := &BlockNode{ID: nextBlockID(), Type: itemType, Children: []*BlockNode{p}}
+		if itemType == "taskItem" {
+			item.Attrs = map[string]any{"checked": false}
+		}
+		items = append(items, item)
+	}
+	if len(items) == 0 {
+		p := NewParagraphBlock("")
+		item := &BlockNode{ID: nextBlockID(), Type: itemType, Children: []*BlockNode{p}}
+		if itemType == "taskItem" {
+			item.Attrs = map[string]any{"checked": false}
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
+func linesToPlainCode(lines [][]InlineNode) string {
+	parts := make([]string, len(lines))
+	for i, ln := range lines {
+		parts[i] = InlinesPlainText(ln)
+	}
+	return strings.Join(parts, "\n")
+}
+
+// ConvertBlock losslessly converts a block into another block kind while preserving
+// rich inline marks, multi-item list structures, and nested container children.
 func (d *DocumentAST) ConvertBlock(blockID, targetKind string) (newFocusID string, ok bool) {
 	loc, found := d.FindBlock(blockID)
 	if !found || loc.List == nil {
 		return "", false
 	}
 	blk := loc.Block
-	plain := blk.PlainText()
-	var inlines []InlineNode
-	if isInlineBearingBlock(blk.Type) && len(blk.Inlines) > 0 {
-		inlines = make([]InlineNode, len(blk.Inlines))
-		for i, in := range blk.Inlines {
-			inlines[i] = in.Clone()
-		}
-	} else if plain != "" {
-		inlines = []InlineNode{{Type: "text", Text: plain}}
+	lines := extractRichLines(blk)
+	firstInlines := []InlineNode(nil)
+	if len(lines) > 0 {
+		firstInlines = lines[0]
 	}
+	plain := linesToPlainCode(lines)
 
-	var next *BlockNode
+	var replacements []*BlockNode
 	switch targetKind {
 	case "paragraph":
-		next = &BlockNode{ID: blk.ID, Type: "paragraph", Inlines: inlines}
+		if len(lines) <= 1 {
+			p := &BlockNode{ID: blk.ID, Type: "paragraph", Inlines: firstInlines}
+			replacements = []*BlockNode{p}
+			newFocusID = p.ID
+		} else {
+			for i, ln := range lines {
+				id := nextBlockID()
+				if i == 0 {
+					id = blk.ID
+				}
+				replacements = append(replacements, &BlockNode{ID: id, Type: "paragraph", Inlines: ln})
+			}
+			newFocusID = replacements[0].ID
+		}
 	case "h1", "h2", "h3", "h4", "h5", "h6":
 		lvl := int(targetKind[1] - '0')
-		next = &BlockNode{ID: blk.ID, Type: "heading", Attrs: map[string]any{"level": lvl}, Inlines: inlines}
+		h := &BlockNode{ID: blk.ID, Type: "heading", Attrs: map[string]any{"level": lvl}, Inlines: firstInlines}
+		replacements = append(replacements, h)
+		for _, ln := range lines[1:] {
+			replacements = append(replacements, &BlockNode{ID: nextBlockID(), Type: "paragraph", Inlines: ln})
+		}
+		newFocusID = h.ID
 	case "toggleH1", "toggleH2", "toggleH3", "toggleH4":
 		lvl := int(targetKind[7] - '0')
-		next = NewToggleHeadingBlock(lvl, "", true)
-		sum, _ := next.ToggleParts()
+		next := NewToggleHeadingBlock(lvl, "", true)
+		sum, body := next.ToggleParts()
 		if sum != nil {
-			sum.Inlines = inlines
+			sum.Inlines = firstInlines
 			newFocusID = sum.ID
 		}
+		if body != nil && len(lines) > 1 {
+			body.Children = nil
+			for _, ln := range lines[1:] {
+				body.Children = append(body.Children, &BlockNode{ID: nextBlockID(), Type: "paragraph", Inlines: ln})
+			}
+		}
+		replacements = []*BlockNode{next}
 	case "toggleBlock":
-		next = NewToggleBlock("", true)
-		sum, _ := next.ToggleParts()
+		next := NewToggleBlock("", true)
+		sum, body := next.ToggleParts()
 		if sum != nil {
-			sum.Inlines = inlines
+			sum.Inlines = firstInlines
 			newFocusID = sum.ID
 		}
+		if body != nil {
+			if blk.Type == "blockquote" || blk.Type == "callout" {
+				children := extractContainerBlocks(blk)
+				if len(children) > 1 {
+					body.Children = children[1:]
+				}
+			} else if len(lines) > 1 {
+				body.Children = nil
+				for _, ln := range lines[1:] {
+					body.Children = append(body.Children, &BlockNode{ID: nextBlockID(), Type: "paragraph", Inlines: ln})
+				}
+			}
+		}
+		replacements = []*BlockNode{next}
 	case "bulletList":
-		next = NewBulletListBlock("")
-		next.Children[0].Children[0].Inlines = inlines
-		newFocusID = next.Children[0].Children[0].ID
+		items := extractListItemsForTarget(blk, "listItem")
+		next := &BlockNode{ID: nextBlockID(), Type: "bulletList", Children: items}
+		replacements = []*BlockNode{next}
+		if len(items) > 0 && len(items[0].Children) > 0 {
+			newFocusID = items[0].Children[0].ID
+		}
 	case "orderedList":
-		next = NewOrderedListBlock(1, "")
-		next.Children[0].Children[0].Inlines = inlines
-		newFocusID = next.Children[0].Children[0].ID
+		items := extractListItemsForTarget(blk, "listItem")
+		start := blk.AttrInt("start", 1)
+		next := &BlockNode{ID: nextBlockID(), Type: "orderedList", Attrs: map[string]any{"start": start}, Children: items}
+		replacements = []*BlockNode{next}
+		if len(items) > 0 && len(items[0].Children) > 0 {
+			newFocusID = items[0].Children[0].ID
+		}
 	case "taskList":
-		next = NewTaskListBlock(false, "")
-		next.Children[0].Children[0].Inlines = inlines
-		newFocusID = next.Children[0].Children[0].ID
+		items := extractListItemsForTarget(blk, "taskItem")
+		next := &BlockNode{ID: nextBlockID(), Type: "taskList", Children: items}
+		replacements = []*BlockNode{next}
+		if len(items) > 0 && len(items[0].Children) > 0 {
+			newFocusID = items[0].Children[0].ID
+		}
 	case "blockquote":
-		next = NewBlockquoteBlock("")
-		next.Children[0].Inlines = inlines
-		newFocusID = next.Children[0].ID
+		children := extractContainerBlocks(blk)
+		next := &BlockNode{ID: nextBlockID(), Type: "blockquote", Children: children}
+		replacements = []*BlockNode{next}
+		if len(children) > 0 {
+			newFocusID = children[0].ID
+		}
 	case "callout":
-		next = NewCalloutBlock("info", "", "")
-		next.Children[0].Inlines = inlines
-		newFocusID = next.Children[0].ID
+		children := extractContainerBlocks(blk)
+		variant := "info"
+		emoji := defaultCalloutEmoji(variant)
+		if blk.Type == "callout" {
+			if v := blk.AttrString("variant"); v != "" {
+				variant = v
+			}
+			if em := blk.AttrString("emoji"); em != "" {
+				emoji = em
+			}
+		}
+		next := &BlockNode{
+			ID:       nextBlockID(),
+			Type:     "callout",
+			Attrs:    map[string]any{"variant": variant, "emoji": emoji},
+			Children: children,
+		}
+		replacements = []*BlockNode{next}
+		if len(children) > 0 {
+			newFocusID = children[0].ID
+		}
 	case "codeBlock":
-		next = NewCodeBlock("plaintext", plain)
+		next := NewCodeBlock("plaintext", plain)
+		replacements = []*BlockNode{next}
 		newFocusID = next.ID
 	case "mermaid":
 		src := plain
 		if strings.TrimSpace(src) == "" {
 			src = "flowchart TD\n  A[开始] --> B[完成]"
 		}
-		next = NewCodeBlock("mermaid", src)
+		next := NewCodeBlock("mermaid", src)
+		replacements = []*BlockNode{next}
 		newFocusID = next.ID
 	case "blockMath":
 		latex := strings.TrimSpace(plain)
 		if latex == "" {
 			latex = `E = mc^2`
 		}
-		next = NewBlockMathBlock(latex)
+		next := NewBlockMathBlock(latex)
+		replacements = []*BlockNode{next}
 		newFocusID = next.ID
 	case "horizontalRule":
-		next = NewHorizontalRuleBlock()
+		next := NewHorizontalRuleBlock()
+		replacements = []*BlockNode{next}
 		newFocusID = next.ID
 	case "table":
-		next = NewTableBlock(3, 3)
-		if plain != "" {
-			next.Children[0].Children[0].Children[0].Inlines = inlines
+		next := NewTableBlock(3, 3)
+		if len(firstInlines) > 0 {
+			next.Children[0].Children[0].Children[0].Inlines = firstInlines
 		}
+		replacements = []*BlockNode{next}
 		newFocusID = next.Children[0].Children[0].Children[0].ID
 	case "columns2", "columns3", "columns4":
 		cols := int(targetKind[7] - '0')
-		next = NewColumnList(cols)
-		if len(inlines) > 0 {
-			next.Children[0].Children[0].Inlines = inlines
+		next := NewColumnList(cols)
+		children := extractContainerBlocks(blk)
+		if len(children) > 0 {
+			next.Children[0].Children = children
 		}
+		replacements = []*BlockNode{next}
 		newFocusID = next.Children[0].Children[0].ID
 	case "image":
-		next = NewImageBlock("", nil, nil, plain)
+		next := NewImageBlock("", nil, nil, plain)
+		replacements = []*BlockNode{next}
 		newFocusID = next.ID
 	default:
 		return "", false
 	}
-	if newFocusID == "" {
-		newFocusID = next.ID
+	if len(replacements) == 0 {
+		return "", false
 	}
-	(*loc.List)[loc.Index] = next
+	if newFocusID == "" {
+		newFocusID = replacements[0].ID
+	}
+	*loc.List = slices.Replace(*loc.List, loc.Index, loc.Index+1, replacements...)
 	return newFocusID, true
 }
 

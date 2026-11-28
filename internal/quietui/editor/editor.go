@@ -91,9 +91,11 @@ type BlockEditor struct {
 	inlineMathEditIndex   int
 	inlineMathEditLatex   string
 
-	// Image lightbox state
-	lightboxImageSHA     string
-	lightboxImageCaption string
+	// Image & Whiteboard lightbox state
+	lightboxImageSHA       string
+	lightboxImageCaption   string
+	previewWhiteboardID    string
+	previewWhiteboardTitle string
 
 	// NoteLink 250ms hover preview card
 	hoverNoteKey      string
@@ -203,6 +205,8 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.inlineMathEditBlockID = ""
 	e.toolbarDropdown = tbDropNone
 	e.lightboxImageSHA = ""
+	e.previewWhiteboardID = ""
+	e.previewWhiteboardTitle = ""
 	e.activeHeadingBlockID = ""
 	e.scrollTargetBlockID = ""
 	e.pulseBlockID = ""
@@ -600,6 +604,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	e.renderInlineMathPopoverOverlay(c, props)
 	e.renderNoteLinkHoverOverlay(c)
 	e.renderImageLightboxOverlay(c)
+	e.renderWhiteboardLightboxOverlay(c)
 	e.renderFindReplaceOverlay(c, props)
 
 	// 5. Focus-change edge notification
@@ -715,6 +720,11 @@ func (e *BlockEditor) dismissOverlays() bool {
 	if e.lightboxImageSHA != "" {
 		e.lightboxImageSHA = ""
 		e.lightboxImageCaption = ""
+		dismissed = true
+	}
+	if e.previewWhiteboardID != "" {
+		e.previewWhiteboardID = ""
+		e.previewWhiteboardTitle = ""
 		dismissed = true
 	}
 	if e.slashMenu.open {
