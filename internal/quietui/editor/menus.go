@@ -51,7 +51,10 @@ var baseSlashCommands = []SlashCommandItem{
 	{ID: "h1", Group: "Basic", Label: "Heading 1", Description: "Large section heading", Shortcut: "#", Keywords: []string{"#", "h1", "heading1", "bt1", "yjbt", "标题1", "一级标题", "大标题"}, IconName: "heading-1", IconHue: "blue"},
 	{ID: "h2", Group: "Basic", Label: "Heading 2", Description: "Medium section heading", Shortcut: "##", Keywords: []string{"##", "h2", "heading2", "bt2", "ejbt", "标题2", "二级标题", "中标题"}, IconName: "heading-2", IconHue: "blue"},
 	{ID: "h3", Group: "Basic", Label: "Heading 3", Description: "Small section heading", Shortcut: "###", Keywords: []string{"###", "h3", "heading3", "bt3", "sjbt", "标题3", "三级标题", "小标题"}, IconName: "heading-3", IconHue: "blue"},
-	{ID: "toggleBlock", Group: "Basic", Label: "Toggle heading", Description: "Collapsible heading section", Shortcut: ">", Keywords: []string{">", "toggle", "toggleheading", "collapse", "zdk", "zd", "折叠", "折叠块", "折叠标题", "展开", "收起"}, IconName: "chevron-right", IconHue: "blue"},
+	{ID: "toggleBlock", Group: "Basic", Label: "Toggle list", Description: "Collapsible toggle list", Shortcut: ">", Keywords: []string{">", "toggle", "togglelist", "collapse", "zdlb", "zdk", "zd", "折叠", "折叠列表", "折叠块", "展开", "收起"}, IconName: "chevron-right", IconHue: "blue"},
+	{ID: "toggleH1", Group: "Basic", Label: "Toggle heading 1", Description: "Collapsible large heading", Shortcut: ">#", Keywords: []string{">#", "toggleh1", "toggle heading 1", "zdbt1", "折叠标题1", "折叠一级标题"}, IconName: "heading-1", IconHue: "blue"},
+	{ID: "toggleH2", Group: "Basic", Label: "Toggle heading 2", Description: "Collapsible medium heading", Shortcut: ">##", Keywords: []string{">##", "toggleh2", "toggle heading 2", "zdbt2", "折叠标题2", "折叠二级标题"}, IconName: "heading-2", IconHue: "blue"},
+	{ID: "toggleH3", Group: "Basic", Label: "Toggle heading 3", Description: "Collapsible small heading", Shortcut: ">###", Keywords: []string{">###", "toggleh3", "toggle heading 3", "zdbt3", "折叠标题3", "折叠三级标题"}, IconName: "heading-3", IconHue: "blue"},
 
 	// Group 2: Lists & Quotes
 	{ID: "taskList", Group: "Lists & Quotes", Label: "To-do list", Description: "Track tasks with checkboxes", Shortcut: "[]", Keywords: []string{"[]", "todo", "to-do", "task", "check", "db", "rw", "待办", "任务", "清单"}, IconName: "todo", IconHue: "purple"},
@@ -538,6 +541,7 @@ func (e *BlockEditor) executeSlashCommand(c *ui.Context, cmd SlashCommandItem, p
 			case "blockMath":
 				e.mathEditBlockID = nextID
 				e.mathEditLatex = `E = mc^2`
+				e.mathEditFocusInput = true
 				e.mathEditAnchorRect = e.focusedAnchorBounds
 			default:
 				if targetLoc, found := e.doc.FindBlock(nextID); found && isInlineBearingBlock(targetLoc.Block.Type) {
@@ -1229,6 +1233,10 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 		return
 	}
 	blk := loc.Block
+	turnTarget := blk
+	if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") && loc.Parent != nil {
+		turnTarget = loc.Parent
+	}
 	fmtState := st.doc.Formatting()
 
 	syncAfterFormat := func() {
@@ -1280,7 +1288,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 				design.GhostButton("tb-turn").
 					Size(design.ButtonSm).
 					Radius(btnR).
-					Icon(blockKindIcon(blk)).
+					Icon(blockKindIcon(turnTarget)).
 					IconEnd("chevron-down").
 					Selected(e.toolbarDropdown == tbDropTurn).
 					Tooltip("Turn into").
@@ -1414,7 +1422,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 
 			// Turn-into dropdown popover
 			if e.toolbarDropdown == tbDropTurn {
-				turnMaxH := float32(420)
+				turnMaxH := float32(540)
 				if avail := winH - (top + design.ToolbarH + 4) - design.MenuEdge; avail > design.MenuRowHMin && avail < turnMaxH {
 					turnMaxH = avail
 				}
@@ -1431,12 +1439,12 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 							design.NewMenuItem("tb-turn-"+kind).
 								Icon(cv.Icon).
 								Label(cv.Label).
-								Checked(blockMatchesTurnKind(blk, kind)).
+								Checked(blockMatchesTurnKind(turnTarget, kind)).
 								KeepFocus().
 								OnClick(func() {
 									e.toolbarDropdown = tbDropNone
 									e.mutateStructural(props, func() bool {
-										nextID, ok := e.doc.ConvertBlock(blk.ID, kind)
+										nextID, ok := e.doc.ConvertBlock(turnTarget.ID, kind)
 										if ok {
 											delete(e.richStates, blk.ID)
 											e.focusedBlockID = nextID
@@ -1595,7 +1603,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 	})
 }
 
-// --- 6. Inline Math Popover (design.Popover + design.TextField) ---
+// --- 6. Streamlined Inline Math Popover (Notion-style compact LaTeX input + Done) ---
 
 func (e *BlockEditor) renderInlineMathPopoverOverlay(c *ui.Context, props contracts.BlockEditorProps) {
 	if e.inlineMathEditBlockID == "" || props.ReadOnly {
@@ -1607,71 +1615,81 @@ func (e *BlockEditor) renderInlineMathPopoverOverlay(c *ui.Context, props contra
 		return
 	}
 	blk := loc.Block
-	renderer := e.activeRenderer(props)
-	dark := theme.Dark()
 	anchor := e.caretAnchorRect(64, 120)
 
+	commitInlineLatex := func(nextLatex string) {
+		e.mutateCoalesced(props, "imath:"+blk.ID+":"+e.inlineMathEditKey, func() bool {
+			if e.inlineMathEditIndex >= 0 && e.inlineMathEditIndex < len(blk.Inlines) && blk.Inlines[e.inlineMathEditIndex].Type == "inlineMath" {
+				if blk.Inlines[e.inlineMathEditIndex].Attrs == nil {
+					blk.Inlines[e.inlineMathEditIndex].Attrs = map[string]any{}
+				}
+				blk.Inlines[e.inlineMathEditIndex].Attrs["latex"] = nextLatex
+			} else if st, exists := e.richStates[blk.ID]; exists && e.inlineMathEditKey != "" {
+				if im, has := st.reg.inlineMaths[e.inlineMathEditKey]; has {
+					if im.Attrs == nil {
+						im.Attrs = map[string]any{}
+					}
+					im.Attrs["latex"] = nextLatex
+					st.reg.inlineMaths[e.inlineMathEditKey] = im
+					blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+				}
+			}
+			e.rebuildRichStateFromAST(blk, -1)
+			return true
+		})
+	}
+
 	ui.Overlay(c, func() {
-		left, top, _, _ := placePopover(c, anchor, design.AlignStart, 340, 176, 240)
+		left, top, _, _ := placePopover(c, anchor, design.AlignStart, 360, 52, 120)
 		pop := design.NewPopover("inline-math-popover").
-			Padded().
-			Width(340).
+			Width(360).
 			OnClickOutside(func() {
 				e.inlineMathEditBlockID = ""
 			}).
 			Render(c, func(c *ui.Context) {
-				ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "Inline math (LaTeX)").
-						Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(500).
-						TextColor(design.ColorMutedForeground())
+				ui.Row(c).Padding(8).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+						design.NewField("imath-input-" + blk.ID).
+							Size(design.FieldSm).
+							Render(c, func(c *ui.Context) {
+								inp := ui.TextInputBase(c.Key("imath-input-"+blk.ID+":input"), &e.inlineMathEditLatex).
+									Grow(1).
+									MinWidth(0).
+									Font(theme.MonoFamily()).
+									FontSize(13).
+									TextColor(design.ColorForeground()).
+									Placeholder(`E = mc^2`).
+									PlaceholderColor(design.ColorPlaceholder()).
+									CaretColor(theme.Caret()).
+									SelectionColor(theme.Selection()).
+									FocusRing(false).
+									Label("Inline LaTeX equation")
+								if e.inlineMathEditFocus {
+									inp.Focus()
+									e.inlineMathEditFocus = false
+								}
+								if inp.Changed() {
+									commitInlineLatex(e.inlineMathEditLatex)
+								}
+								if inp.Submitted() {
+									e.inlineMathEditBlockID = ""
+									e.invalidate()
+								}
+								if inp.Shortcut(0, ui.KeyEscape) {
+									e.inlineMathEditBlockID = ""
+									e.invalidate()
+								}
+							})
+					})
 					design.PrimaryButton("imath-done").
-						Size(design.ButtonXs).
+						Size(design.ButtonSm).
 						Label("Done").
 						OnClick(func() {
 							e.inlineMathEditBlockID = ""
+							e.invalidate()
 						}).
 						Render(c)
 				})
-
-				design.TextField(
-					c,
-					"imath-input-"+blk.ID,
-					&e.inlineMathEditLatex,
-					`\alpha + \beta`,
-					design.WithFieldSize(design.FieldSm),
-					design.WithOnChange(func(nextLatex string) {
-						e.mutateCoalesced(props, "imath:"+blk.ID+":"+e.inlineMathEditKey, func() bool {
-							if e.inlineMathEditIndex >= 0 && e.inlineMathEditIndex < len(blk.Inlines) && blk.Inlines[e.inlineMathEditIndex].Type == "inlineMath" {
-								if blk.Inlines[e.inlineMathEditIndex].Attrs == nil {
-									blk.Inlines[e.inlineMathEditIndex].Attrs = map[string]any{}
-								}
-								blk.Inlines[e.inlineMathEditIndex].Attrs["latex"] = nextLatex
-							} else if st, exists := e.richStates[blk.ID]; exists && e.inlineMathEditKey != "" {
-								if im, has := st.reg.inlineMaths[e.inlineMathEditKey]; has {
-									if im.Attrs == nil {
-										im.Attrs = map[string]any{}
-									}
-									im.Attrs["latex"] = nextLatex
-									st.reg.inlineMaths[e.inlineMathEditKey] = im
-									blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
-								}
-							}
-							e.rebuildRichStateFromAST(blk, -1)
-							return true
-						})
-					}),
-				)
-
-				ui.Row(c).
-					FillWidth().
-					Padding(8, 10).
-					Radius(design.GeoOf().MenuRowR).
-					Background(design.ColorBackground()).
-					Border(1, design.ColorBorder()).
-					AlignItems(ui.Center).
-					Children(func() {
-						renderer.RenderInlineMath(c, e.inlineMathEditLatex, 15, dark)
-					})
 			})
 		pop.Absolute().Left(left).Top(top)
 	})

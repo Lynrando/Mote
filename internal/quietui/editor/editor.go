@@ -60,6 +60,12 @@ type BlockEditor struct {
 
 	// Block drag & floating popovers (anchored exclusively via pure ui.Rect)
 	draggingBlockID       string
+	typingHideHandles     bool
+	hidePtrRecorded       bool
+	hidePtrWasOver        bool
+	hidePtrX              float32
+	hidePtrY              float32
+	innerHoveredThisFrame bool
 	blockMenuID           string
 	blockMenuSubTurn      bool
 	blockMenuAnchorRect   ui.Rect
@@ -85,11 +91,13 @@ type BlockEditor struct {
 	// Formula editing popovers
 	mathEditBlockID       string
 	mathEditLatex         string
+	mathEditFocusInput    bool
 	mathEditAnchorRect    ui.Rect
 	inlineMathEditBlockID string
 	inlineMathEditKey     string
 	inlineMathEditIndex   int
 	inlineMathEditLatex   string
+	inlineMathEditFocus   bool
 
 	// Image & Whiteboard lightbox state
 	lightboxImageSHA       string
@@ -125,8 +133,8 @@ type BlockEditor struct {
 }
 
 // EditorTopHandleGutterWidth is the horizontal width (in DIPs) reserved to the left of top-level blocks
-// for Quiet.md's 42x26 design.BlockHandle capsule, exported so shell views align title and cards cleanly.
-const EditorTopHandleGutterWidth float32 = 46
+// for Notion-style 44pt hover gutter controls (+ / ⋮⋮) plus 4pt gap, exported so shell views align title and cards cleanly.
+const EditorTopHandleGutterWidth float32 = 48
 
 // EditorHorizontalPadding is the outer horizontal padding (in DIPs) of the non-compact editor canvas,
 // keeping the left-edge ≡ outline trigger completely clear of the block handle at every viewport width.
@@ -205,7 +213,12 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.codeLangQuery = ""
 	e.tableMenuID = ""
 	e.mathEditBlockID = ""
+	e.mathEditFocusInput = false
 	e.inlineMathEditBlockID = ""
+	e.inlineMathEditFocus = false
+	e.typingHideHandles = false
+	e.hidePtrRecorded = false
+	e.innerHoveredThisFrame = false
 	e.toolbarDropdown = tbDropNone
 	e.lightboxImageSHA = ""
 	e.previewWhiteboardID = ""
@@ -472,14 +485,38 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	}
 
 	e.anyEditorFocused = false
+	e.innerHoveredThisFrame = false
 	e.hoverNoteMatchedThisFrame = false
 	if e.scroll.Y != e.lastHoverScrollY || e.scroll.Scrolling() {
 		e.lastHoverScrollY = e.scroll.Y
 		e.clearNoteLinkHover()
 	}
+	if !props.ReadOnly && e.hasPendingBufferEdits() {
+		e.markTypingHideHandles()
+	}
 
-	// 3. Root container with Finder file drop + keyboard shortcuts
+	// 3. Root container with Finder file drop + keyboard shortcuts + pointer-move handle reveal
 	root := ui.Box(c).Grow(1).Shrink(1).MinHeight(0).Background(design.ColorBackground())
+	root.HandleInput(func(ev ui.InputEvent) bool {
+		if ev.Kind == ui.InputPointerMove && e.typingHideHandles {
+			e.typingHideHandles = false
+			e.hidePtrRecorded = false
+			e.invalidate()
+		}
+		return false
+	})
+	if e.typingHideHandles {
+		px, py, over := root.PointerPosition()
+		if !e.hidePtrRecorded {
+			e.hidePtrRecorded = true
+			e.hidePtrWasOver = over
+			e.hidePtrX = px
+			e.hidePtrY = py
+		} else if over && (!e.hidePtrWasOver || px != e.hidePtrX || py != e.hidePtrY) {
+			e.typingHideHandles = false
+			e.hidePtrRecorded = false
+		}
+	}
 
 	if root.Shortcut(ui.Cmd, ui.KeyF) {
 		e.OpenFindReplace(false)
@@ -532,8 +569,8 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 		padTop = 8
 		padBottom = 8
 	} else if props.SidePeek {
-		// Align block body text (4 + 42 handle + 4 gap = 50) directly with Side-Peek Title & Properties.
-		padLeft = 4
+		// Align block body text (2 + 44 handle + 4 gap = 50) directly with Side-Peek Title & Properties.
+		padLeft = 2
 		padRight = 28
 		padTop = 10
 		padBottom = 24
@@ -684,6 +721,25 @@ func placePopover(c *ui.Context, anchor ui.Rect, align design.MenuAlign, menuW, 
 		}
 	}
 	return left, top, fitH, isAbove
+}
+
+func (e *BlockEditor) markTypingHideHandles() {
+	e.typingHideHandles = true
+	e.hidePtrRecorded = false
+}
+
+func (e *BlockEditor) hasPendingBufferEdits() bool {
+	for _, st := range e.richStates {
+		if st != nil && st.doc != nil && st.doc.Version() != st.syncedVer {
+			return true
+		}
+	}
+	for _, cs := range e.codeStates {
+		if cs != nil && cs.edState != nil && cs.edState.Buffer != nil && cs.edState.Buffer.String() != cs.lastCode {
+			return true
+		}
+	}
+	return false
 }
 
 // --- Internal Mutation & File Upload Helpers ---

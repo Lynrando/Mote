@@ -351,50 +351,36 @@ func (tb *Toolbar) Render(c *ui.Context, itemsFn func(c *ui.Context)) ui.Element
 
 // ---- BlockHandle ----
 
-// BlockHandle renders Quiet.md's editor block handle:
-//   - With glyphName != "": 42x26 outline Xs Still button containing the 12pt
-//     type glyph (24pt left slot) + 12pt grip-vertical in ColorMutedForeground
-//     with ZERO divider seam, using CursorGrab.
-//   - With glyphName == "": 28x26 outline Xs Still button containing a 12pt "+"
-//     icon for empty lines, using CursorPointer.
-func BlockHandle(c *ui.Context, key string, glyphName string, glyphColor ui.Color, open bool, onClick func()) ui.Element {
+// BlockHandle renders a quiet, borderless, shadowless Notion-style block gutter button:
+//   - With glyphName != "": compact 18x22 muted grip-vertical ghost button using CursorGrab.
+//   - With glyphName == "": compact 20x22 muted "+" ghost button using CursorPointer.
+func BlockHandle(c *ui.Context, key string, glyphName string, _ ui.Color, open bool, onClick func()) ui.Element {
 	add := glyphName == ""
-	w := float32(42)
+	w := float32(18)
 	cur := ui.CursorGrab
+	iconName := "grip-vertical"
 	if add {
-		w = 28
+		w = 20
 		cur = ui.CursorPointer
-	}
-	if glyphColor == (ui.Color{}) {
-		glyphColor = ColorForeground()
+		iconName = "plus"
 	}
 
-	btn := OutlineButton(key).
+	btn := GhostButton(key).
 		Size(ButtonXs).
+		OnWash().
 		Selected(open).
 		Width(w).
-		Height(HandleH).
+		Height(22).
+		Radius(5).
 		PaddingX(0).
 		Gap(0).
 		Cursor(cur).
 		Still().
 		KeepFocus().
-		OnClick(onClick)
-
-	if add {
-		btn.Child(func(c *ui.Context) {
-			Icon(c, "plus", 12, ColorForeground())
+		OnClick(onClick).
+		Child(func(c *ui.Context) {
+			Icon(c, iconName, 13, ColorMutedForeground())
 		})
-	} else {
-		btn.Child(func(c *ui.Context) {
-			ui.Row(c).Width(HandleGlyphW).FillHeight().Shrink(0).Center().Children(func() {
-				Icon(c, glyphName, 12, glyphColor)
-			})
-			ui.Row(c).Grow(1).FillHeight().Center().Children(func() {
-				Icon(c, "grip-vertical", 12, ColorMutedForeground())
-			})
-		})
-	}
 
 	return btn.Render(c)
 }
