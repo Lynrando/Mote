@@ -2,11 +2,13 @@ package shell
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/quietui/editor"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 )
@@ -107,12 +109,23 @@ func TestCollectionDynamicViewsBoardGroupingGalleryAndFilter(t *testing.T) {
 		t.Fatalf("expected Gallery cards for 任务 A & 任务 B; texts=%v", tt.Texts())
 	}
 
-	// 5. Generic 2-step property filter persists across views & clears cleanly!
-	cs := fx.app.colState()
-	cs.filterPropID = statusPropID
-	cs.filterValue = "opt_doing"
+	// 5. Per-view multi-property Filter persists on Gallery view (without leaking to Table view) & clears cleanly!
+	if err := tt.Click("Filter"); err != nil {
+		t.Fatalf("click Filter failed: %v", err)
+	}
 	tt.Frame()
-	if !tt.HasText("Status: In Progress") || !tt.HasText("任务 A") || tt.HasText("任务 B") {
+	if err := tt.Click("Filter by: Status"); err != nil {
+		t.Fatalf("click Filter by: Status failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	if err := tt.Click("Filter option: In Progress"); err != nil {
+		t.Fatalf("click Filter option: In Progress failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	fx.app.closeCollectionPopovers()
+	tt.Frame()
+
+	if !tt.HasText("Filter (1)") || !tt.HasText("Status: In Progress") || !tt.HasText("任务 A") || tt.HasText("任务 B") {
 		t.Fatalf("expected active filter chip 'Status: In Progress' showing only 任务 A; texts=%v", tt.Texts())
 	}
 	if err := tt.Click("Clear filter"); err != nil {
@@ -123,9 +136,16 @@ func TestCollectionDynamicViewsBoardGroupingGalleryAndFilter(t *testing.T) {
 		t.Fatalf("expected 任务 B visible after clearing filter")
 	}
 
-	// 6. Remove Gallery view when > 1 views exist -> persists deletion while keeping remaining views!
-	if err := tt.Click("Remove view: Gallery"); err != nil {
-		t.Fatalf("click Remove view: Gallery failed: %v (texts=%v)", err, tt.Texts())
+	// 6. Clicking active "Gallery" view tab opens View Options popover -> Delete view removes Gallery while keeping remaining views!
+	if _, hasInlineClose := tt.Find("Remove view: Gallery"); hasInlineClose {
+		t.Fatalf("must NOT render cluttered inline × button inside view tabs")
+	}
+	if err := tt.Click("Gallery"); err != nil {
+		t.Fatalf("click active Gallery view tab failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	if err := tt.Click("Delete view"); err != nil {
+		t.Fatalf("click Delete view in View Options popover failed: %v (texts=%v)", err, tt.Texts())
 	}
 	tt.Frame()
 	if views := collectionViewsForDB(fx.st.Snapshot(), col.ID); len(views) != 2 {
@@ -291,5 +311,621 @@ func TestCollectionBoardZeroSelectGuidanceAndDocumentEmbeddedCollection(t *testi
 	tt.Frame()
 	if fx.app.CurrentRoute() != RouteCollection || fx.app.CurrentTarget().ID != blankCol.ID {
 		t.Fatalf("expected jump to full RouteCollection(%s), got route=%v id=%q", blankCol.ID, fx.app.CurrentRoute(), fx.app.CurrentTarget().ID)
+	}
+}
+
+func TestCollectionCustomViewRenameLayoutSwitchListDuplicateReorderAndDelete(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+
+	ctx := context.Background()
+	col, err := fx.ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{
+		Name:     "Engineering Tracker",
+		Template: "tasks",
+	})
+	if err != nil {
+		t.Fatalf("CreateDatabase failed: %v", err)
+	}
+	dbID := col.ID
+
+	// Verify newly created Collection always starts with English "Table" view (never leftover Chinese "表格").
+	initViews := collectionViewsForDB(fx.st.Snapshot(), col.ID)
+	if err := fx.st.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	initViews = collectionViewsForDB(fx.st.Snapshot(), col.ID)
+	if len(initViews) != 1 || initViews[0].Name != "Table" || initViews[0].ViewType != "table" {
+		t.Fatalf("expected default view named 'Table', got %+v", initViews)
+	}
+
+	// Simulate an existing/imported view named "表格" so we verify renaming "表格" -> "Sprint Backlog" via UI!
+	legacyName := "表格"
+	if _, err := fx.ops.UpdateView(ctx, initViews[0].ID, noteops.UpdateViewInput{Name: &legacyName}); err != nil {
+		t.Fatalf("UpdateView legacy name: %v", err)
+	}
+	r1, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Implement List View", DatabaseID: &dbID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Polish Popover", DatabaseID: &dbID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = fx.st.Refresh(ctx)
+
+	fx.app.OpenCollection(col.ID)
+	tt := ui.NewTesterWith(fx.app.MainView, 1360, 860, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+
+	// 1. Click already-active "表格" tab -> opens View Options Popover; rename to "Sprint Backlog" and press Enter!
+	if err := tt.Click("表格"); err != nil {
+		t.Fatalf("click active view tab '表格' failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	if !tt.HasText("Layout") || !tt.HasText("Duplicate view") || !tt.HasText("Delete view") {
+		t.Fatalf("expected View Options popover opened on active tab click; texts=%v", tt.Texts())
+	}
+	fx.app.colState().viewMenuName = "Sprint Backlog"
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+
+	viewsAfterRename := collectionViewsForDB(fx.st.Snapshot(), col.ID)
+	if len(viewsAfterRename) != 1 || viewsAfterRename[0].Name != "Sprint Backlog" {
+		t.Fatalf("expected view renamed to 'Sprint Backlog', got %+v", viewsAfterRename)
+	}
+	if tt.HasText("表格") || !tt.HasText("Sprint Backlog") {
+		t.Fatalf("expected tab updated from '表格' to 'Sprint Backlog'; texts=%v", tt.Texts())
+	}
+
+	// 2. Right-click "Sprint Backlog" tab -> opens View Options Popover -> switch layout to "List"!
+	if err := tt.RightClick("Sprint Backlog"); err != nil {
+		t.Fatalf("RightClick 'Sprint Backlog' tab failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Layout: List"); err != nil {
+		t.Fatalf("click Layout: List failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+
+	viewsAfterList := collectionViewsForDB(fx.st.Snapshot(), col.ID)
+	if viewsAfterList[0].ViewType != "list" {
+		t.Fatalf("expected ViewType switched to 'list', got %q", viewsAfterList[0].ViewType)
+	}
+	// Verify List view row opens Side-Peek when clicked!
+	if err := tt.Click("List item: Implement List View"); err != nil {
+		t.Fatalf("click List view item failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	if fx.app.colState().peekNoteID != r1.ID {
+		t.Fatalf("expected clicking List item to open Side-Peek for %s, got %q", r1.ID, fx.app.colState().peekNoteID)
+	}
+	fx.app.colState().peekNoteID = ""
+	fx.app.colState().peekLoadedID = ""
+	tt.Frame()
+
+	// 3. Switch "Sprint Backlog" layout in place to "Board" and change Group by inside View Options Popover!
+	if err := tt.Click("Sprint Backlog"); err != nil {
+		t.Fatalf("click 'Sprint Backlog' tab failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Layout: Board"); err != nil {
+		t.Fatalf("click Layout: Board failed: %v", err)
+	}
+	tt.Frame()
+	if views := collectionViewsForDB(fx.st.Snapshot(), col.ID); views[0].ViewType != "board" {
+		t.Fatalf("expected ViewType switched to 'board', got %+v", views)
+	}
+
+	// Set a filter on Sprint Backlog BEFORE duplicating so we verify Duplicate copies ViewType + FilterJSON + SortJSON!
+	var prioProp model.PropertyDefinition
+	for _, p := range collectionPropsForDB(fx.st.Snapshot(), col.ID) {
+		if p.Name == "Priority" {
+			prioProp = p
+		}
+	}
+	if err := tt.Click("Sprint Backlog"); err != nil {
+		t.Fatalf("open View Options for Group by failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Group by: Priority"); err != nil {
+		t.Fatalf("click Group by: Priority in View Options failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+
+	if err := tt.Click("Filter"); err != nil {
+		t.Fatalf("click Filter failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Add filter"); err != nil {
+		t.Fatalf("click Add filter failed: %v", err)
+	}
+	tt.Frame()
+	tt.Type("List")
+	tt.Frame()
+	fx.app.closeCollectionPopovers()
+	tt.Frame()
+
+	// Verify GroupBy and Rules coexist in FilterJSON without overwriting each other!
+	vBeforeDup := collectionViewsForDB(fx.st.Snapshot(), col.ID)[0]
+	parsedBeforeDup := parseViewFilterConfig(vBeforeDup.FilterJSON)
+	if parsedBeforeDup.GroupBy != prioProp.ID || len(parsedBeforeDup.Rules) != 1 || parsedBeforeDup.Rules[0].Value != "List" {
+		t.Fatalf("expected both GroupBy=%s and Filter rule preserved in FilterJSON, got %+v (raw=%s)", prioProp.ID, parsedBeforeDup, vBeforeDup.FilterJSON)
+	}
+
+	// 4. Duplicate "Sprint Backlog" -> creates and activates "Sprint Backlog copy" copying ViewType & FilterJSON!
+	if err := tt.Click("Sprint Backlog"); err != nil {
+		t.Fatalf("click 'Sprint Backlog' tab for duplicate failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Duplicate view"); err != nil {
+		t.Fatalf("click Duplicate view failed: %v", err)
+	}
+	tt.Frame()
+
+	viewsAfterDup := collectionViewsForDB(fx.st.Snapshot(), col.ID)
+	if len(viewsAfterDup) != 2 || viewsAfterDup[1].Name != "Sprint Backlog copy" || viewsAfterDup[1].ViewType != "board" {
+		t.Fatalf("expected duplicated board view 'Sprint Backlog copy' at index 1, got %+v", viewsAfterDup)
+	}
+	if fx.app.colState().activeViewID != viewsAfterDup[1].ID {
+		t.Fatalf("expected duplicated view to become active")
+	}
+	if dupCfg := parseViewFilterConfig(viewsAfterDup[1].FilterJSON); dupCfg.GroupBy != prioProp.ID || len(dupCfg.Rules) != 1 {
+		t.Fatalf("expected duplicated view to copy FilterJSON, got %+v", dupCfg)
+	}
+
+	// 5. Reorder views: Move "Sprint Backlog copy" left -> swaps SortOrder with "Sprint Backlog"!
+	if err := tt.Click("Sprint Backlog copy"); err != nil {
+		t.Fatalf("click 'Sprint Backlog copy' tab for reorder failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Move left"); err != nil {
+		t.Fatalf("click Move left failed: %v", err)
+	}
+	tt.Frame()
+
+	viewsAfterMove := collectionViewsForDB(fx.st.Snapshot(), col.ID)
+	if viewsAfterMove[0].Name != "Sprint Backlog copy" || viewsAfterMove[1].Name != "Sprint Backlog" {
+		t.Fatalf("expected 'Sprint Backlog copy' moved to index 0, got [%q, %q]", viewsAfterMove[0].Name, viewsAfterMove[1].Name)
+	}
+
+	// 6. Delete the duplicate -> removes "Sprint Backlog copy" and switches back to "Sprint Backlog"!
+	if err := tt.Click("Sprint Backlog copy"); err != nil {
+		t.Fatalf("click 'Sprint Backlog copy' tab for delete failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Delete view"); err != nil {
+		t.Fatalf("click Delete view failed: %v", err)
+	}
+	tt.Frame()
+
+	viewsFinal := collectionViewsForDB(fx.st.Snapshot(), col.ID)
+	if len(viewsFinal) != 1 || viewsFinal[0].Name != "Sprint Backlog" || fx.app.colState().activeViewID != viewsFinal[0].ID {
+		t.Fatalf("expected only 'Sprint Backlog' remaining & active, got %+v active=%q", viewsFinal, fx.app.colState().activeViewID)
+	}
+
+	// 7. Add a named List view via "+" ("Add view") popover with custom name input!
+	if err := tt.Click("Add view"); err != nil {
+		t.Fatalf("click Add view failed: %v", err)
+	}
+	tt.Frame()
+	tt.Type("Quick Reading List")
+	tt.Frame()
+	if err := tt.Click("List view"); err != nil {
+		t.Fatalf("click List view failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+
+	viewsWithList := collectionViewsForDB(fx.st.Snapshot(), col.ID)
+	if len(viewsWithList) != 2 || viewsWithList[1].Name != "Quick Reading List" || viewsWithList[1].ViewType != "list" {
+		t.Fatalf("expected custom-named List view 'Quick Reading List', got %+v", viewsWithList)
+	}
+}
+
+func TestCollectionUniversalZeroPropAndMultiPropertyFilterSortAndPerViewPersistence(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+
+	ctx := context.Background()
+
+	// Part A: Collection with ZERO custom properties -> Filter works immediately on "Name contains"!
+	zeroCol, err := fx.ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{
+		Name:     "Plain Notes DB",
+		Template: "blank", // 0 custom properties!
+	})
+	if err != nil {
+		t.Fatalf("CreateDatabase blank failed: %v", err)
+	}
+	zID := zeroCol.ID
+	_, _ = fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Alpha Proposal", DatabaseID: &zID})
+	_, _ = fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Beta Retrospective", DatabaseID: &zID})
+	_ = fx.st.Refresh(ctx)
+
+	fx.app.OpenCollection(zeroCol.ID)
+	tt := ui.NewTesterWith(fx.app.MainView, 1440, 880, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+
+	if err := tt.Click("Filter"); err != nil {
+		t.Fatalf("click Filter on 0-prop collection failed: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("Add a Select or Checkbox property first.") {
+		t.Fatalf("must NEVER render legacy 'Add a Select or Checkbox property first.' blocker; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("No filters applied to this view") || !tt.HasText("Name") {
+		t.Fatalf("expected 0-prop Filter popover to offer built-in Name filter immediately; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Add filter"); err != nil {
+		t.Fatalf("click Add filter on 0-prop collection failed: %v", err)
+	}
+	tt.Frame()
+	tt.Type("Alpha")
+	tt.Frame()
+	fx.app.closeCollectionPopovers()
+	tt.Frame()
+
+	if !tt.HasText("Name contains Alpha") || !tt.HasText("Alpha Proposal") || tt.HasText("Beta Retrospective") {
+		t.Fatalf("expected 0-prop Name contains 'Alpha' filter to keep Alpha Proposal and hide Beta Retrospective; texts=%v", tt.Texts())
+	}
+
+	// Part B: Multi-rule AND/OR filtering across Text, Number (>), Multi-select (contains), Status (is), and is empty,
+	// persisted independently per view + "+ New" inheriting positive equality rules + Per-View Sort!
+	richCol, err := fx.ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{
+		Name:     "Release Matrix",
+		Template: "blank",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rDB := richCol.ID
+	ownerProp, err := fx.ops.CreateProperty(ctx, noteops.CreatePropertyInput{
+		DatabaseID: &rDB,
+		Name:       "Owner",
+		Type:       "text",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scoreProp, err := fx.ops.CreateProperty(ctx, noteops.CreatePropertyInput{
+		DatabaseID: &rDB,
+		Name:       "Score",
+		Type:       "number",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tagsProp, err := fx.ops.CreateProperty(ctx, noteops.CreatePropertyInput{
+		DatabaseID: &rDB,
+		Name:       "Tags",
+		Type:       "multi_select",
+		ConfigJSON: json.RawMessage(`{"options":[{"id":"opt_core","label":"Core","color":"blue"},{"id":"opt_ui","label":"UI","color":"purple"}]}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	statusProp, err := fx.ops.CreateProperty(ctx, noteops.CreatePropertyInput{
+		DatabaseID: &rDB,
+		Name:       "Status",
+		Type:       "status",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Second view ("All Unfiltered") to verify per-view independent Filter & Sort persistence!
+	allView, err := fx.ops.CreateView(ctx, noteops.CreateViewInput{
+		DatabaseID: &rDB,
+		Name:       "All Items",
+		ViewType:   "table",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = allView
+
+	n1, _ := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Charlie Engine", DatabaseID: &rDB})
+	n2, _ := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Alpha Shell", DatabaseID: &rDB})
+	n3, _ := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Bravo Sync", DatabaseID: &rDB})
+
+	setVal := func(noteID, propID, valType, raw string) {
+		_, err := fx.ops.SetNotePropertyValue(ctx, noteID, propID, noteops.SetPropertyValueInput{
+			ValueType: valType,
+			ValueJSON: &raw,
+		})
+		if err != nil {
+			t.Fatalf("SetNotePropertyValue(%s,%s): %v", noteID, propID, err)
+		}
+	}
+	// n1: Owner="Shaw", Score=95, Tags=["opt_core","opt_ui"], Status="opt_in_progress"
+	setVal(n1.ID, ownerProp.ID, "text", `"Shaw"`)
+	setVal(n1.ID, scoreProp.ID, "number", `95`)
+	setVal(n1.ID, tagsProp.ID, "multi_select", `["opt_core","opt_ui"]`)
+	setVal(n1.ID, statusProp.ID, "status", `"opt_in_progress"`)
+
+	// n2: Owner="Shaw", Score=40, Tags=["opt_ui"], Status="opt_in_progress"
+	setVal(n2.ID, ownerProp.ID, "text", `"Shaw"`)
+	setVal(n2.ID, scoreProp.ID, "number", `40`)
+	setVal(n2.ID, tagsProp.ID, "multi_select", `["opt_ui"]`)
+	setVal(n2.ID, statusProp.ID, "status", `"opt_in_progress"`)
+
+	// n3: Owner="" (empty!), Score=10, Tags=["opt_core"], Status="opt_done"
+	setVal(n3.ID, scoreProp.ID, "number", `10`)
+	setVal(n3.ID, tagsProp.ID, "multi_select", `["opt_core"]`)
+	setVal(n3.ID, statusProp.ID, "status", `"opt_done"`)
+	_ = fx.st.Refresh(ctx)
+
+	fx.app.OpenCollection(richCol.ID)
+	tt.Frame()
+
+	// Build 4 AND rules on "Table" view via Filter UI:
+	// Rule 1: Owner contains "Shaw"
+	if err := tt.Click("Filter"); err != nil {
+		t.Fatalf("open Filter failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Filter by: Owner"); err != nil {
+		t.Fatalf("click Filter by: Owner failed: %v", err)
+	}
+	tt.Frame()
+	tt.Type("Shaw")
+	tt.Frame()
+
+	// Rule 2: Score > 50
+	if err := tt.Click("Add filter"); err != nil {
+		t.Fatalf("add rule 2 failed: %v", err)
+	}
+	tt.Frame()
+	// pickNextDefaultField picks Name first -> switch Rule 2 field to Score, operator to ">", value to "50"
+	if err := tt.Click("Filter field: Name"); err != nil {
+		t.Fatalf("click Filter field: Name failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	if err := tt.Click("Select filter field: Score"); err != nil {
+		t.Fatalf("select Score field failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Operator for Score: ="); err != nil {
+		t.Fatalf("click Score operator failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Select operator: >"); err != nil {
+		t.Fatalf("select '>' operator failed: %v", err)
+	}
+	tt.Frame()
+	tt.Type("50")
+	tt.Frame()
+
+	// Rule 3: Tags contains Core
+	if err := tt.Click("Add filter"); err != nil {
+		t.Fatalf("add rule 3 failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Filter field: Name"); err != nil {
+		t.Fatalf("click Filter field: Name for Tags failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Select filter field: Tags"); err != nil {
+		t.Fatalf("select Tags field failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Filter option: Core"); err != nil {
+		t.Fatalf("pick Core option failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+
+	// Rule 4: Status is In progress
+	if err := tt.Click("Add filter"); err != nil {
+		t.Fatalf("add rule 4 failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Filter field: Name"); err != nil {
+		t.Fatalf("click Filter field: Name for Status failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Select filter field: Status"); err != nil {
+		t.Fatalf("select Status field failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Filter option: In progress"); err != nil {
+		t.Fatalf("pick In progress option failed: %v", err)
+	}
+	tt.Frame()
+	fx.app.closeCollectionPopovers()
+	tt.Frame()
+
+	// Under All (AND): ONLY n1 ("Charlie Engine") satisfies all 4 conditions!
+	if !tt.HasText("Filter (4)") || !tt.HasText("Charlie Engine") || tt.HasText("Alpha Shell") || tt.HasText("Bravo Sync") {
+		t.Fatalf("expected AND of 4 rules to match only Charlie Engine; texts=%v", tt.Texts())
+	}
+
+	// Test "+ New" inheriting positive equality rules (Status="opt_in_progress", Tags=["opt_core"])!
+	if err := tt.Click("Create record"); err != nil {
+		t.Fatalf("click + New (Create record) failed: %v", err)
+	}
+	tt.Frame()
+	inheritedID := fx.app.colState().peekNoteID
+	if inheritedID == "" {
+		t.Fatalf("expected new record created and opened in Side-Peek")
+	}
+	inhVals := buildPropValueMap(fx.st.Snapshot())[inheritedID]
+	if gotStatus, _ := decodeCellRawValue("status", inhVals[statusProp.ID].ValueJSON); gotStatus != "opt_in_progress" {
+		t.Fatalf("expected new record to inherit Status=opt_in_progress, got %q", gotStatus)
+	}
+	if gotTags := decodeMultiSelectIDs(inhVals[tagsProp.ID].ValueJSON); len(gotTags) != 1 || gotTags[0] != "opt_core" {
+		t.Fatalf("expected new record to inherit Tags=[opt_core], got %v", gotTags)
+	}
+	// Delete the test newly-created record so we continue testing exact 3 rows n1, n2, n3.
+	_, _ = fx.ops.DeleteNote(ctx, inheritedID, true)
+	fx.app.colState().peekNoteID = ""
+	fx.app.colState().peekLoadedID = ""
+	_ = fx.st.Refresh(ctx)
+	tt.Frame()
+
+	// Switch to second view "All Items" -> has 0 filters, so ALL 3 rows render!
+	if err := tt.Click("All Items"); err != nil {
+		t.Fatalf("switch to All Items view failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Charlie Engine") || !tt.HasText("Alpha Shell") || !tt.HasText("Bravo Sync") {
+		t.Fatalf("expected All Items view to show all 3 unfiltered rows; texts=%v", tt.Texts())
+	}
+
+	// Add an "Owner is empty" filter on "All Items" view, then switch to OR with "Score > 90":
+	if err := tt.Click("Filter"); err != nil {
+		t.Fatalf("open Filter on All Items failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Filter by: Owner"); err != nil {
+		t.Fatalf("click Filter by: Owner failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Operator for Owner: contains"); err != nil {
+		t.Fatalf("click Operator for Owner failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Select operator: is empty"); err != nil {
+		t.Fatalf("select 'is empty' failed: %v", err)
+	}
+	tt.Frame()
+	fx.app.closeCollectionPopovers()
+	tt.Frame()
+
+	// Only Bravo Sync has empty Owner!
+	if !tt.HasText("Bravo Sync") || tt.HasText("Charlie Engine") || tt.HasText("Alpha Shell") {
+		t.Fatalf("expected 'Owner is empty' to match only Bravo Sync; texts=%v", tt.Texts())
+	}
+
+	// Add second rule (Score > 90) and toggle Match to "Any (OR)" -> matches Bravo Sync (empty Owner) AND Charlie Engine (Score 95)!
+	if err := tt.Click("Filter"); err != nil {
+		t.Fatalf("re-open Filter on All Items failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Add filter"); err != nil {
+		t.Fatalf("click Add filter failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Filter field: Name"); err != nil {
+		t.Fatalf("click Filter field: Name failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Select filter field: Score"); err != nil {
+		t.Fatalf("select Score failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Operator for Score: ="); err != nil {
+		t.Fatalf("click Operator for Score failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Select operator: >"); err != nil {
+		t.Fatalf("select '>' failed: %v", err)
+	}
+	tt.Frame()
+	tt.Type("90")
+	tt.Frame()
+	if err := tt.Click("Any (OR)"); err != nil {
+		t.Fatalf("click Any (OR) failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	fx.app.closeCollectionPopovers()
+	tt.Frame()
+
+	if !tt.HasText("Bravo Sync") || !tt.HasText("Charlie Engine") || tt.HasText("Alpha Shell") {
+		t.Fatalf("expected OR filter (Owner is empty OR Score > 90) to match Bravo Sync & Charlie Engine; texts=%v", tt.Texts())
+	}
+
+	// Switch back to first "Table" view -> restores its own independent 4-rule AND filter (only Charlie Engine)!
+	if err := tt.Click("Table"); err != nil {
+		t.Fatalf("switch back to Table view failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Filter (4)") || !tt.HasText("Charlie Engine") || tt.HasText("Bravo Sync") {
+		t.Fatalf("expected Table view to restore its persisted 4-rule filter; texts=%v", tt.Texts())
+	}
+
+	// Part C: Per-view Sort (Number ascending, Name ascending, Name descending) persisted in SortJSON!
+	if err := tt.Click("All Items"); err != nil {
+		t.Fatalf("switch to All Items for Sort test failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Clear filter"); err != nil {
+		t.Fatalf("clear filter on All Items failed: %v", err)
+	}
+	tt.Frame()
+
+	// 1. Sort by Score ascending: Bravo Sync (10) -> Alpha Shell (40) -> Charlie Engine (95)
+	if err := tt.Click("Sort"); err != nil {
+		t.Fatalf("click Sort failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Sort by: Score"); err != nil {
+		t.Fatalf("click Sort by: Score failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	fx.app.closeCollectionPopovers()
+	tt.Frame()
+
+	rBravo, ok1 := tt.Find("Bravo Sync")
+	rAlpha, ok2 := tt.Find("Alpha Shell")
+	rCharlie, ok3 := tt.Find("Charlie Engine")
+	if !ok1 || !ok2 || !ok3 || !(rBravo.Y < rAlpha.Y && rAlpha.Y < rCharlie.Y) {
+		t.Fatalf("expected Score ASC order Bravo(10) < Alpha(40) < Charlie(95), got Y=[%.1f, %.1f, %.1f]", rBravo.Y, rAlpha.Y, rCharlie.Y)
+	}
+
+	// 2. Switch Sort field to Name ascending: Alpha Shell -> Bravo Sync -> Charlie Engine
+	if err := tt.Click("Sort"); err != nil {
+		t.Fatalf("re-open Sort failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Sort field: Score"); err != nil {
+		t.Fatalf("click Sort field: Score failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Select sort field: Name"); err != nil {
+		t.Fatalf("select Name sort field failed: %v", err)
+	}
+	tt.Frame()
+	fx.app.closeCollectionPopovers()
+	tt.Frame()
+
+	rAlpha, _ = tt.Find("Alpha Shell")
+	rBravo, _ = tt.Find("Bravo Sync")
+	rCharlie, _ = tt.Find("Charlie Engine")
+	if !(rAlpha.Y < rBravo.Y && rBravo.Y < rCharlie.Y) {
+		t.Fatalf("expected Name ASC order Alpha < Bravo < Charlie, got Y=[%.1f, %.1f, %.1f]", rAlpha.Y, rBravo.Y, rCharlie.Y)
+	}
+
+	// 3. Toggle direction to Descending ↓: Charlie Engine -> Bravo Sync -> Alpha Shell, persisted in SortJSON!
+	if err := tt.Click("Sort"); err != nil {
+		t.Fatalf("open Sort for DESC toggle failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Ascending ↑"); err != nil {
+		t.Fatalf("click Ascending ↑ to toggle DESC failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	fx.app.closeCollectionPopovers()
+	tt.Frame()
+
+	rAlpha, _ = tt.Find("Alpha Shell")
+	rBravo, _ = tt.Find("Bravo Sync")
+	rCharlie, _ = tt.Find("Charlie Engine")
+	if !(rCharlie.Y < rBravo.Y && rBravo.Y < rAlpha.Y) {
+		t.Fatalf("expected Name DESC order Charlie < Bravo < Alpha, got Y=[%.1f, %.1f, %.1f]", rCharlie.Y, rBravo.Y, rAlpha.Y)
+	}
+
+	viewsAfterSort := collectionViewsForDB(fx.st.Snapshot(), richCol.ID)
+	var allItemsReloaded model.View
+	for _, v := range viewsAfterSort {
+		if v.Name == "All Items" {
+			allItemsReloaded = v
+		}
+	}
+	persistedSorts := parseViewSortRules(allItemsReloaded.SortJSON)
+	if len(persistedSorts) != 1 || persistedSorts[0].PropID != viewSysPropTitle || persistedSorts[0].Dir != "desc" {
+		t.Fatalf("expected SortJSON persisted as [__title__ desc], got %+v (raw=%s)", persistedSorts, allItemsReloaded.SortJSON)
 	}
 }

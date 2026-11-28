@@ -366,7 +366,6 @@ func (a *App) renderNoteView(
 	renderMainCanvas := func() {
 		ui.Column(c).Key("quiet-note-canvas-"+note.ID).
 			Grow(1).Shrink(1).MinWidth(0).FillHeight().
-			Background(design.ColorBackground()).
 			Children(func() {
 				// In-place read-only version preview banner when browsing Version History.
 				if previewingHistory {
