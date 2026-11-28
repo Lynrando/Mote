@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -129,6 +130,95 @@ func TestCollectionDynamicViewsBoardGroupingGalleryAndFilter(t *testing.T) {
 	tt.Frame()
 	if views := collectionViewsForDB(fx.st.Snapshot(), col.ID); len(views) != 2 {
 		t.Fatalf("expected 2 views left after deleting Gallery, got %d", len(views))
+	}
+}
+
+func TestCollectionPerViewPropertyColumnTogglesPersistence(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+
+	ctx := context.Background()
+	col, err := fx.ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{
+		Name:     "Roadmap Views",
+		Template: "tasks",
+	})
+	if err != nil {
+		t.Fatalf("CreateDatabase failed: %v", err)
+	}
+	dbID := col.ID
+	_, err = fx.ops.CreateView(ctx, noteops.CreateViewInput{
+		DatabaseID: &dbID,
+		Name:       "All Fields",
+		ViewType:   "table",
+	})
+	if err != nil {
+		t.Fatalf("CreateView failed: %v", err)
+	}
+	_ = fx.st.Refresh(ctx)
+
+	fx.app.OpenCollection(col.ID)
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+
+	// Default first Table view shows all custom properties + "Last edited", and hides "Created".
+	if !tt.HasText("Due Date") || !tt.HasText("Last edited") || tt.HasText("Created") {
+		t.Fatalf("expected default Table view to show 'Due Date' and 'Last edited' and hide 'Created'; texts=%v", tt.Texts())
+	}
+
+	// Open "Properties" ("Shown in view") popover and toggle "Due Date" OFF, "Last edited" OFF, and "Created" ON!
+	if err := tt.Click("Properties"); err != nil {
+		t.Fatalf("click Properties failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Shown in view") {
+		t.Fatalf("expected 'Shown in view' popover; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Toggle in view: Due Date"); err != nil {
+		t.Fatalf("toggle Due Date failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Toggle in view: Last edited"); err != nil {
+		t.Fatalf("toggle Last edited failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Toggle in view: Created"); err != nil {
+		t.Fatalf("toggle Created failed: %v", err)
+	}
+	tt.Frame()
+
+	// Close the Properties popover so only the table headers are in tt.Texts().
+	fx.app.colState().propsMenuOpen = false
+	tt.Frame()
+
+	if tt.HasText("Due Date") || tt.HasText("Last edited") || !tt.HasText("Created") {
+		t.Fatalf("expected first Table view to hide 'Due Date' & 'Last edited' and show 'Created'; texts=%v", tt.Texts())
+	}
+
+	// Switch to second view ("All Fields") -> independent VisiblePropsJSON keeps "Due Date" & "Last edited" visible and "Created" hidden!
+	if err := tt.Click("All Fields"); err != nil {
+		t.Fatalf("click 'All Fields' view tab failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Due Date") || !tt.HasText("Last edited") || tt.HasText("Created") {
+		t.Fatalf("expected 'All Fields' view to preserve its own independent column visibility; texts=%v", tt.Texts())
+	}
+
+	// Reload from database & switch back to first "Table" view -> persisted VisiblePropsJSON restores exact visibility!
+	if err := fx.st.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh failed: %v", err)
+	}
+	views := collectionViewsForDB(fx.st.Snapshot(), col.ID)
+	if !strings.Contains(views[0].VisiblePropsJSON, "__edited__") || !strings.Contains(views[0].VisiblePropsJSON, "__created__") {
+		t.Fatalf("expected persisted VisiblePropsJSON on first view, got %q", views[0].VisiblePropsJSON)
+	}
+	if err := tt.Click("Table"); err != nil {
+		t.Fatalf("click 'Table' view tab failed: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("Due Date") || tt.HasText("Last edited") || !tt.HasText("Created") {
+		t.Fatalf("expected persisted visibility restored on 'Table' view after reload; texts=%v", tt.Texts())
 	}
 }
 

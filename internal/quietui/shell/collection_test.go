@@ -10,6 +10,72 @@ import (
 	"github.com/Lynrando/Mote/internal/service/noteops"
 )
 
+func TestCollectionInstantZeroModalCreationAndInPageH1Rename(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+
+	folderID := fx.rootFolderID
+	folderInfo, _ := fx.st.FindFolder(folderID)
+
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+
+	// Trigger New Collection in folder -> immediately creates Collection with zero modal & zero template picker!
+	fx.app.OpenCreateCollectionDialog(&folderID)
+	if fx.app.hasBlockingDialog() {
+		t.Fatalf("expected zero blocking modal on instant Collection creation")
+	}
+	if fx.app.CurrentRoute() != RouteCollection {
+		t.Fatalf("expected immediate navigation to RouteCollection, got %v", fx.app.CurrentRoute())
+	}
+	createdID := fx.app.CurrentTarget().ID
+	if createdID == "" {
+		t.Fatalf("expected non-empty created Collection ID")
+	}
+	cs := fx.app.colState()
+	if !cs.focusCollectionTitle {
+		t.Fatalf("expected focusCollectionTitle=true right after instant Collection creation")
+	}
+
+	// Render frame -> H1 title input receives focus, and flush full-width table + "+ New record" bottom row render even with 0 records!
+	tt.Frame()
+	if tt.HasText("Starter template") || tt.HasText("New Collection") {
+		t.Fatalf("must NOT render legacy Create Collection modal or starter templates; texts=%v", tt.Texts())
+	}
+	if !tt.HasText(folderInfo.Name) || !tt.HasText("Name") || !tt.HasText("Tags") || !tt.HasText("Last edited") || !tt.HasText("New record") {
+		t.Fatalf("expected folder breadcrumb + flush table columns (Name, Tags, Last edited) + 'New record' bottom row on empty instant Collection; texts=%v", tt.Texts())
+	}
+
+	// Verify single clean default "Tags" select property with options Idea (purple) and Active (blue) & ContentEnabled=true.
+	snap := fx.st.Snapshot()
+	db, ok := fx.st.FindDatabase(createdID)
+	if !ok {
+		t.Fatalf("expected created database %s in snapshot", createdID)
+	}
+	if !db.ParseSystemProps().Content {
+		t.Fatalf("expected ContentEnabled=true on instant Collection")
+	}
+	props := collectionPropsForDB(snap, createdID)
+	if len(props) != 1 || props[0].Name != "Tags" || props[0].Type != "select" {
+		t.Fatalf("expected 1 default 'Tags' select property on instant Collection, got %+v", props)
+	}
+	opts := parsePropertyOptionsOrdered(props[0].ConfigJSON)
+	if len(opts) != 2 || opts[0].Label != "Idea" || opts[0].Color != "purple" || opts[1].Label != "Active" || opts[1].Color != "blue" {
+		t.Fatalf("expected Idea(purple) and Active(blue) options on Tags property, got %+v", opts)
+	}
+
+	// Type directly into the focused in-page H1 title input -> persists db.Name via ops.UpdateCollection!
+	tt.Type("Product Roadmap")
+	tt.Frame()
+
+	updatedDB, ok := fx.st.FindDatabase(createdID)
+	if !ok || updatedDB.Name != "Product Roadmap" {
+		t.Fatalf("expected in-page H1 rename persisted as 'Product Roadmap', got %+v", updatedDB)
+	}
+}
+
 func TestMultiCollectionCreatePlaceAndSwitch(t *testing.T) {
 	fx := newShellFixture(t)
 	defer fx.cleanup()
@@ -80,7 +146,7 @@ func TestMultiCollectionCreatePlaceAndSwitch(t *testing.T) {
 	}
 }
 
-func TestCollectionVisualNewPropertySidePeekBlockEditorAndExpandFullPage(t *testing.T) {
+func TestCollectionAnchoredPropertyPopoverFlushNewRecordAndExpandFullPage(t *testing.T) {
 	fx := newShellFixture(t)
 	defer fx.cleanup()
 
@@ -102,9 +168,9 @@ func TestCollectionVisualNewPropertySidePeekBlockEditorAndExpandFullPage(t *test
 	})
 	tt.Frame()
 
-	// 1. Click canonical "+ New" button -> creates record and opens Side-Peek drawer!
+	// 1. Click quiet bottom "+ New record" row in flush table -> creates record and opens Side-Peek drawer!
 	if err := tt.Click("New record"); err != nil {
-		t.Fatalf("click New record failed: %v (texts=%v)", err, tt.Texts())
+		t.Fatalf("click bottom New record row failed: %v (texts=%v)", err, tt.Texts())
 	}
 	tt.Frame()
 	cs := fx.app.colState()
@@ -113,20 +179,18 @@ func TestCollectionVisualNewPropertySidePeekBlockEditorAndExpandFullPage(t *test
 	}
 	recID := cs.peekNoteID
 
-	// Verify NO duplicate "+ New item" row exists in the table!
-	if tt.HasText("+ New item") || tt.HasText("新建项目") {
-		t.Fatalf("must not render duplicate bottom + New item row; texts=%v", tt.Texts())
-	}
-
-	// 2. Open Visual 2x3 New Property dialog from Side-Peek "+ Add a property".
+	// 2. Open anchored inline New Property popover from "+" ("Add a property") — NOT a blocking modal!
 	if err := tt.Click("Add a property"); err != nil {
 		t.Fatalf("click Add a property failed: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Property type") || !tt.HasText("Select") || !tt.HasText("Checkbox") {
-		t.Fatalf("expected visual 2x3 property type grid in New Property dialog; texts=%v", tt.Texts())
+	if fx.app.hasBlockingDialog() {
+		t.Fatalf("expected inline anchored property popover to be non-blocking")
 	}
-	// Click "Type: Select" in the 2x3 visual type grid -> expands live Options builder!
+	if !tt.HasText("New property") || !tt.HasText("Type") || !tt.HasText("Select") || !tt.HasText("Checkbox") {
+		t.Fatalf("expected anchored inline property popover with 6 property types; texts=%v", tt.Texts())
+	}
+	// Click "Type: Select" -> reveals inline Select options builder!
 	if err := tt.Click("Type: Select"); err != nil {
 		t.Fatalf("click Type: Select failed: %v", err)
 	}
@@ -138,7 +202,7 @@ func TestCollectionVisualNewPropertySidePeekBlockEditorAndExpandFullPage(t *test
 	}
 	tt.Frame()
 	if !tt.HasText("渠道") {
-		t.Fatalf("expected newly created property '渠道' visible; texts=%v", tt.Texts())
+		t.Fatalf("expected newly created property '渠道' visible in flush table & Side-Peek; texts=%v", tt.Texts())
 	}
 
 	// 3. Click "Open in full page" (⤢) in Side-Peek -> expands exact same record to full-page RouteNote with live Properties header + Collection breadcrumb!
@@ -152,6 +216,24 @@ func TestCollectionVisualNewPropertySidePeekBlockEditorAndExpandFullPage(t *test
 	if !tt.HasText("研发任务") || !tt.HasText("渠道") {
 		t.Fatalf("expected Collection breadcrumb '研发任务' and record properties header '渠道' in full-page document view; texts=%v", tt.Texts())
 	}
+
+	// 4. Return to Collection and click the flush table column header "Edit property: 渠道" -> opens anchored Edit property popover beneath header!
+	fx.app.OpenCollection(col.ID)
+	tt.Frame()
+	if err := tt.Click("Edit property: 渠道"); err != nil {
+		t.Fatalf("click column header 'Edit property: 渠道' failed: %v", err)
+	}
+	tt.Frame()
+	if cs.propEditorRect.W <= 0 {
+		t.Fatalf("expected anchored propEditorRect captured from column header bounds, got %+v", cs.propEditorRect)
+	}
+	if !tt.HasText("Edit property") || !tt.HasText("Delete") {
+		t.Fatalf("expected Edit property popover with Delete action; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Cancel"); err != nil {
+		t.Fatalf("click Cancel on Edit property popover failed: %v", err)
+	}
+	tt.Frame()
 }
 
 func TestCollectionSchemaAgnosticBatchBarAndUndo(t *testing.T) {

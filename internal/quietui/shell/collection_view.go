@@ -31,10 +31,15 @@ type collectionPropDraftOption struct {
 }
 
 type collectionViewState struct {
-	activeDBID    string
-	activeViewID  string
-	selectedRows  map[string]bool
-	hiddenPropIDs map[string]bool
+	activeDBID   string
+	activeViewID string
+	selectedRows map[string]bool
+
+	// Editable in-page Collection H1 title state
+	titleDBID            string
+	collectionTitle      string
+	lastSavedTitle       string
+	focusCollectionTitle bool
 
 	// Generic property filter (consumed by #14 + #15; active filter is inherited by "+ New")
 	filterPropID string
@@ -43,12 +48,13 @@ type collectionViewState struct {
 	filterRect   ui.Rect
 	filterStep   int // 0 = pick property, 1 = pick value
 
-	// Properties visibility popover
+	// Properties visibility popover (persisted per-view in model.View.VisiblePropsJSON)
 	propsMenuOpen bool
 	propsMenuRect ui.Rect
 
-	// Visual New / Edit Property modal/popover
+	// Inline anchored New / Edit Property popover
 	propEditorOpen   bool
+	propEditorRect   ui.Rect
 	propEditorDBID   string
 	propEditorPropID string // empty when creating a new property
 	propEditorName   string
@@ -80,14 +86,6 @@ type collectionViewState struct {
 	batchEditValue  string
 	batchEditRect   ui.Rect
 
-	// Create Collection Modal
-	createOpen     bool
-	createName     string
-	createFolderID *string
-	createTemplate string // blank | tasks | reading | tracker
-	createContent  bool
-	createFocus    bool
-
 	// Add View popover (#15)
 	addViewOpen        bool
 	addViewRect        ui.Rect
@@ -115,10 +113,7 @@ func (a *App) colState() *collectionViewState {
 	if !ok {
 		st = &collectionViewState{
 			selectedRows:     make(map[string]bool),
-			hiddenPropIDs:    make(map[string]bool),
 			embedActiveViews: make(map[string]string),
-			createTemplate:   "tasks",
-			createContent:    true,
 		}
 		colStates[a] = st
 	}
@@ -285,20 +280,47 @@ func encodeCellValueJSON(propType, rawInput string, boolVal bool) string {
 
 // --- Public App Collection Actions ---
 
-func (a *App) openCreateCollectionModal(folderID *string) {
-	cs := a.colState()
-	cs.createOpen = true
-	cs.createName = ""
+func (a *App) createInstantCollectionAndOpen(folderID *string) {
+	ops := a.st.NoteOps()
+	if ops == nil {
+		return
+	}
+	a.flushActiveWork()
+	var cleanFolderID *string
 	if folderID != nil && strings.TrimSpace(*folderID) != "" {
 		id := strings.TrimSpace(*folderID)
-		cs.createFolderID = &id
-	} else {
-		cs.createFolderID = nil
+		cleanFolderID = &id
 	}
-	cs.createTemplate = "tasks"
-	cs.createContent = true
-	cs.createFocus = true
-	a.st.Invalidate()
+	contentOn := true
+	created, err := ops.CreateDatabase(context.Background(), noteops.CreateDatabaseInput{
+		Name:           "Untitled",
+		FolderID:       cleanFolderID,
+		Template:       "instant",
+		ContentEnabled: &contentOn,
+	})
+	if err != nil {
+		a.ToastError("Failed to create collection", err.Error())
+		return
+	}
+	if cleanFolderID != nil && *cleanFolderID != "" {
+		a.folderOpen[*cleanFolderID] = true
+	}
+	_ = a.st.Refresh(context.Background())
+	if created != nil {
+		cs := a.colState()
+		cs.activeDBID = created.ID
+		cs.activeViewID = ""
+		clear(cs.selectedRows)
+		cs.filterPropID = ""
+		cs.filterValue = ""
+		cs.peekNoteID = ""
+		cs.peekLoadedID = ""
+		cs.titleDBID = created.ID
+		cs.collectionTitle = ""
+		cs.lastSavedTitle = created.Name
+		cs.focusCollectionTitle = true
+		a.OpenCollection(created.ID)
+	}
 }
 
 // RenameCollection renames a Collection by ID.
@@ -308,9 +330,18 @@ func (a *App) RenameCollection(dbID, newName string) {
 	if ops == nil || strings.TrimSpace(dbID) == "" || name == "" {
 		return
 	}
-	if _, err := ops.UpdateDatabaseByID(context.Background(), dbID, noteops.UpdateDatabaseInput{Name: &name}); err != nil {
+	if _, err := ops.UpdateCollection(context.Background(), dbID, noteops.UpdateDatabaseInput{Name: &name}); err != nil {
 		a.ToastError("Failed to rename collection", err.Error())
 		return
+	}
+	cs := a.colState()
+	if cs.titleDBID == dbID {
+		cs.lastSavedTitle = name
+		if name == "Untitled" {
+			cs.collectionTitle = ""
+		} else {
+			cs.collectionTitle = name
+		}
 	}
 	_ = a.st.Refresh(context.Background())
 }
@@ -392,10 +423,6 @@ func (a *App) closeCollectionPopovers() bool {
 
 func (a *App) closeCollectionDialogsOrPeek() bool {
 	cs := a.colState()
-	if cs.createOpen {
-		cs.createOpen = false
-		return true
-	}
 	if cs.peekNoteID != "" {
 		a.flushPeekNote()
 		cs.peekNoteID = ""
@@ -403,6 +430,163 @@ func (a *App) closeCollectionDialogsOrPeek() bool {
 		return true
 	}
 	return false
+}
+
+// --- Per-View Property Visibility Config (Persisted on model.View.VisiblePropsJSON) ---
+
+const (
+	viewSysPropEdited  = "__edited__"
+	viewSysPropCreated = "__created__"
+)
+
+type viewVisibleConfig struct {
+	Hidden []string `json:"hidden,omitempty"`
+	Shown  []string `json:"shown,omitempty"`
+}
+
+func parseViewVisibleState(
+	view model.View,
+	sysProps model.CollectionSystemProps,
+	allProps []model.PropertyDefinition,
+) (visibleProps []model.PropertyDefinition, hiddenSet map[string]bool, showEdited bool, showCreated bool) {
+	hiddenSet = make(map[string]bool)
+	showEdited = sysProps.Edited
+	showCreated = sysProps.Created
+
+	raw := strings.TrimSpace(view.VisiblePropsJSON)
+	if raw == "" || raw == "[]" || raw == "{}" || raw == "null" {
+		visibleProps = append(visibleProps, allProps...)
+		return visibleProps, hiddenSet, showEdited, showCreated
+	}
+
+	if strings.HasPrefix(raw, "{") {
+		var cfg viewVisibleConfig
+		if json.Unmarshal([]byte(raw), &cfg) == nil {
+			for _, id := range cfg.Hidden {
+				hiddenSet[id] = true
+			}
+			shownSet := make(map[string]bool, len(cfg.Shown))
+			for _, id := range cfg.Shown {
+				shownSet[id] = true
+			}
+			for _, p := range allProps {
+				if !hiddenSet[p.ID] {
+					visibleProps = append(visibleProps, p)
+				}
+			}
+			if hiddenSet[viewSysPropEdited] {
+				showEdited = false
+			} else if shownSet[viewSysPropEdited] {
+				showEdited = true
+			}
+			if hiddenSet[viewSysPropCreated] {
+				showCreated = false
+			} else if shownSet[viewSysPropCreated] {
+				showCreated = true
+			}
+			return visibleProps, hiddenSet, showEdited, showCreated
+		}
+	}
+
+	if strings.HasPrefix(raw, "[") {
+		var legacyIDs []string
+		if json.Unmarshal([]byte(raw), &legacyIDs) == nil {
+			if len(legacyIDs) == 0 {
+				visibleProps = append(visibleProps, allProps...)
+				return visibleProps, hiddenSet, showEdited, showCreated
+			}
+			allow := make(map[string]bool, len(legacyIDs))
+			for _, id := range legacyIDs {
+				allow[id] = true
+			}
+			for _, p := range allProps {
+				if allow[p.ID] {
+					visibleProps = append(visibleProps, p)
+				} else {
+					hiddenSet[p.ID] = true
+				}
+			}
+			showEdited = allow[viewSysPropEdited]
+			showCreated = allow[viewSysPropCreated]
+			return visibleProps, hiddenSet, showEdited, showCreated
+		}
+	}
+
+	visibleProps = append(visibleProps, allProps...)
+	return visibleProps, hiddenSet, showEdited, showCreated
+}
+
+func (a *App) toggleViewPropertyVisibility(
+	db model.Database,
+	view model.View,
+	sysProps model.CollectionSystemProps,
+	allProps []model.PropertyDefinition,
+	propKey string,
+) {
+	ops := a.st.NoteOps()
+	if ops == nil || view.ID == "" {
+		return
+	}
+	_, hiddenSet, showEdited, showCreated := parseViewVisibleState(view, sysProps, allProps)
+	switch propKey {
+	case viewSysPropEdited:
+		showEdited = !showEdited
+	case viewSysPropCreated:
+		showCreated = !showCreated
+	default:
+		if hiddenSet[propKey] {
+			delete(hiddenSet, propKey)
+		} else {
+			hiddenSet[propKey] = true
+		}
+	}
+
+	var cfg viewVisibleConfig
+	for _, p := range allProps {
+		if hiddenSet[p.ID] {
+			cfg.Hidden = append(cfg.Hidden, p.ID)
+		}
+	}
+	if !showEdited && sysProps.Edited {
+		cfg.Hidden = append(cfg.Hidden, viewSysPropEdited)
+	} else if showEdited && !sysProps.Edited {
+		cfg.Shown = append(cfg.Shown, viewSysPropEdited)
+	}
+	if !showCreated && sysProps.Created {
+		cfg.Hidden = append(cfg.Hidden, viewSysPropCreated)
+	} else if showCreated && !sysProps.Created {
+		cfg.Shown = append(cfg.Shown, viewSysPropCreated)
+	}
+
+	rawJSON := json.RawMessage(`[]`)
+	if len(cfg.Hidden) > 0 || len(cfg.Shown) > 0 {
+		if b, err := json.Marshal(cfg); err == nil {
+			rawJSON = json.RawMessage(b)
+		}
+	}
+
+	if view.ID == "default-table" {
+		dbCopy := db.ID
+		created, err := ops.CreateView(context.Background(), noteops.CreateViewInput{
+			DatabaseID:       &dbCopy,
+			Name:             "Table",
+			ViewType:         "table",
+			VisiblePropsJSON: rawJSON,
+		})
+		if err != nil {
+			a.ToastError("Failed to update view properties", err.Error())
+			return
+		}
+		if created != nil {
+			a.colState().activeViewID = created.ID
+		}
+	} else {
+		if _, err := ops.UpdateViewVisibleProps(context.Background(), view.ID, rawJSON); err != nil {
+			a.ToastError("Failed to update view properties", err.Error())
+			return
+		}
+	}
+	_ = a.st.Refresh(context.Background())
 }
 
 // --- Data Query Helpers for Active Collection ---
@@ -514,177 +698,9 @@ func filterCollectionRows(
 	return out
 }
 
-// --- Create Collection Modal ---
-
-func (a *App) renderCreateCollectionDialog(c *ui.Context, snap state.WorkspaceSnapshot) {
-	cs := a.colState()
-	if !cs.createOpen {
-		return
-	}
-	closeDlg := func() {
-		cs.createOpen = false
-	}
-	submit := func() {
-		ops := a.st.NoteOps()
-		if ops == nil {
-			closeDlg()
-			return
-		}
-		name := strings.TrimSpace(cs.createName)
-		if name == "" {
-			name = "Untitled"
-		}
-		contentOn := cs.createContent
-		created, err := ops.CreateDatabase(context.Background(), noteops.CreateDatabaseInput{
-			Name:           name,
-			FolderID:       cs.createFolderID,
-			Template:       cs.createTemplate,
-			ContentEnabled: &contentOn,
-		})
-		closeDlg()
-		if err != nil {
-			a.ToastError("Failed to create collection", err.Error())
-			return
-		}
-		_ = a.st.Refresh(context.Background())
-		if created != nil {
-			a.OpenCollection(created.ID)
-		}
-		a.ToastSuccess("Collection created", name)
-	}
-
-	ui.Overlay(c, func() {
-		design.Scrim(c, "create-col-scrim", closeDlg, func(c *ui.Context) {
-			design.NewDialog("create-col-dialog").
-				Width(480).
-				Title("New Collection").
-				Description("Create a structured multi-view collection with optional rich-text page bodies.").
-				Closable(closeDlg).
-				OnEscape(closeDlg).
-				OnEnter(submit).
-				Footer(func(c *ui.Context) {
-					ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-						design.OutlineButton("cc-cancel").
-							Size(design.ButtonSm).
-							Label("Cancel").
-							OnClick(closeDlg).
-							Render(c)
-						design.AccentButton("cc-submit").
-							Size(design.ButtonSm).
-							Label("Create").
-							OnClick(submit).
-							Render(c)
-					})
-				}).
-				Render(c, func(c *ui.Context) {
-					ui.Column(c).FillWidth().Gap(14).Children(func() {
-						// 1. Name
-						ui.Column(c).FillWidth().Gap(6).Children(func() {
-							design.Label(c, "Collection name")
-							fieldEl := design.TextField(c, "cc-name-field", &cs.createName, "e.g. Product Roadmap, Reading List, Issue Tracker…",
-								design.WithLeadingIcon("layers"),
-								design.WithOnSubmit(func(string) { submit() }),
-							)
-							if cs.createFocus {
-								fieldEl.Focus()
-								cs.createFocus = false
-							}
-						})
-
-						// 2. Location (Workspace root or any Folder)
-						ui.Column(c).FillWidth().Gap(6).Children(func() {
-							design.Label(c, "Location")
-							ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
-								isRoot := cs.createFolderID == nil || strings.TrimSpace(*cs.createFolderID) == ""
-								design.OutlineButton("cc-loc-root").
-									Size(design.ButtonXs).
-									Icon("home").
-									Label("Workspace (Root)").
-									Selected(isRoot).
-									OnClick(func() { cs.createFolderID = nil }).
-									Render(c)
-								for _, f := range snap.Folders {
-									if f.DeletedAt != nil {
-										continue
-									}
-									fid := f.ID
-									sel := cs.createFolderID != nil && *cs.createFolderID == fid
-									design.OutlineButton("cc-loc-"+fid).
-										Size(design.ButtonXs).
-										Icon("folder").
-										Label(truncateRunes(f.Name, 16)).
-										Selected(sel).
-										OnClick(func() {
-											id := fid
-											cs.createFolderID = &id
-										}).
-										Render(c)
-								}
-							})
-						})
-
-						// 3. Starting schema template
-						ui.Column(c).FillWidth().Gap(6).Children(func() {
-							design.Label(c, "Starter template")
-							templates := []struct {
-								Key  string
-								Name string
-								Desc string
-							}{
-								{"blank", "Blank", "Title only"},
-								{"tasks", "Tasks", "Status · Priority · Due Date"},
-								{"reading", "Reading", "Status · Type · Rating · URL"},
-								{"tracker", "Tracker", "Category · Owner · Amount · Date"},
-							}
-							ui.Row(c).FillWidth().Gap(6).Children(func() {
-								for _, tpl := range templates {
-									t := tpl
-									active := cs.createTemplate == t.Key
-									btn := ui.ButtonBase(c.Key("cc-tpl-" + t.Key)).
-										Label("Template: " + t.Name).
-										Grow(1).Shrink(1).Basis(0).
-										Padding(8, 8).
-										Radius(design.SurfaceRadiusControl()).
-										Column().Gap(2).AlignItems(ui.Start).
-										FocusRing(false).
-										Cursor(ui.CursorPointer).
-										OnClick(func() { cs.createTemplate = t.Key })
-									if active {
-										btn.Background(design.ColorWashActive()).Border(1.5, design.ColorBrandAccent())
-									} else {
-										btn.Background(design.ColorSurfaceSubtle()).Border(1, design.ColorBorder())
-									}
-									btn.Children(func() {
-										ui.Text(c, t.Name).Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(600).TextColor(design.ColorForeground()).SingleLine()
-										ui.Text(c, t.Desc).Font(theme.UIFamily()).FontSize(10.5).TextColor(design.ColorMutedForeground()).SingleLine()
-									})
-								}
-							})
-						})
-
-						// 4. Include note body (Content) toggle
-						ui.Row(c).FillWidth().
-							Padding(10, 12).
-							Radius(design.SurfaceRadiusControl()).
-							Background(design.ColorSurfaceSubtle()).
-							Border(1, design.ColorBorder()).
-							AlignItems(ui.Center).
-							Justify(ui.SpaceBetween).
-							Gap(12).
-							Children(func() {
-								ui.Column(c).Grow(1).Shrink(1).Gap(2).Children(func() {
-									ui.Text(c, "Content").Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(600).TextColor(design.ColorForeground())
-									ui.Text(c, "Give every record a full block-editor document body, or turn off for a pure table ledger.").Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorMutedForeground())
-								})
-								design.Switch(c, "cc-content-switch", cs.createContent,
-									design.WithSwitchOnClick(func() { cs.createContent = !cs.createContent }),
-								).Label("Content")
-							})
-					})
-				})
-		})
-	})
-}
+// renderCreateCollectionDialog is a no-op stub retained for dialogs.go compatibility;
+// Collection creation is instant and zero-modal (#18).
+func (a *App) renderCreateCollectionDialog(*ui.Context, state.WorkspaceSnapshot) {}
 
 // --- Main Collection View (RouteCollection) ---
 
@@ -752,19 +768,14 @@ func (a *App) renderCollectionView(
 		}
 	}
 
-	// Visible custom properties for current Collection.
-	var visibleProps []model.PropertyDefinition
-	for _, p := range props {
-		if !cs.hiddenPropIDs[p.ID] {
-			visibleProps = append(visibleProps, p)
-		}
-	}
+	// Resolve per-view visible custom properties & system columns from activeView.VisiblePropsJSON.
+	visibleProps, _, showEdited, showCreated := parseViewVisibleState(activeView, sysProps, props)
 
 	ui.Box(c).Key("quiet-collection-root-" + db.ID).Fill().Children(func() {
 		// Primary Collection surface
 		mainCol := ui.Column(c).Fill()
 		mainCol.Children(func() {
-			// 1. Collection Header + View Tabs + Toolbar (Single canonical "+ New" button!)
+			// 1. Editable H1 Title + Flush Notion View Bar (Tabs + Filter + Properties + "+ New")
 			a.renderCollectionHeaderAndToolbar(c, snap, db, views, activeView, props, len(allRows))
 
 			// 2. Active Filter Chip (when filtering)
@@ -772,7 +783,7 @@ func (a *App) renderCollectionView(
 				a.renderCollectionActiveFilterChip(c, props)
 			}
 
-			// 3. Body (Empty State or Active View)
+			// 3. Body (Flush full-width Table even when 0 records, or Board / Gallery)
 			sc := ui.Scroll(c).Key("col-scroll-" + db.ID).Grow(1).Shrink(1).MinHeight(0).FillWidth()
 			design.ApplyScrollbar(sc, 0)
 			sc.Children(func() {
@@ -780,24 +791,24 @@ func (a *App) renderCollectionView(
 				if len(cs.selectedRows) > 0 {
 					bottomPad = 92
 				}
-				ui.Column(c).FillWidth().Padding(8, 28, bottomPad, 28).Children(func() {
-					if len(allRows) == 0 {
-						a.renderCollectionEmptyState(c, db, props)
-						return
-					}
+				ui.Column(c).FillWidth().Padding(0, 28, bottomPad, 28).Children(func() {
 					switch activeView.ViewType {
 					case "board":
-						a.renderCollectionBoardPlaceholderOrView(c, snap, db, activeView, props, visibleProps, rows, valMap)
+						a.renderCollectionBoardPlaceholderOrView(c, snap, db, activeView, props, visibleProps, showEdited, rows, valMap)
 					case "gallery":
-						a.renderCollectionGalleryPlaceholderOrView(c, snap, db, sysProps, props, visibleProps, rows, valMap)
+						if len(allRows) == 0 {
+							a.renderCollectionEmptyState(c, db, props)
+							return
+						}
+						a.renderCollectionGalleryPlaceholderOrView(c, snap, db, sysProps, props, visibleProps, showEdited, rows, valMap)
 					default:
-						a.renderCollectionTable(c, snap, db, sysProps, props, visibleProps, rows, valMap)
+						a.renderCollectionTable(c, snap, db, showEdited, showCreated, props, visibleProps, rows, len(allRows), valMap)
 					}
 				})
 			})
 		})
 
-		// Floating Notion-Style Side-Peek Overlay Drawer (matches approved prototype!)
+		// Floating Notion-Style Side-Peek Overlay Drawer
 		if cs.peekNoteID != "" {
 			a.renderCollectionSidePeek(c, snap, prefs, db, sysProps, props, valMap)
 		}
@@ -808,12 +819,12 @@ func (a *App) renderCollectionView(
 		}
 	})
 
-	// Floating Popovers & Modals for Collection
-	a.renderCollectionPropsPopover(c, db, sysProps, props)
+	// Floating Anchored Popovers for Collection (Zero heavy blocking modals!)
+	a.renderCollectionPropsPopover(c, db, activeView, sysProps, props)
 	a.renderCollectionFilterPopover(c, props)
 	a.renderAddViewPopover(c, db)
 	a.renderBoardGroupByPopover(c, db, views, props)
-	a.renderPropertyEditorDialog(c, db)
+	a.renderPropertyEditorPopover(c, db)
 	a.renderSelectCellPopover(c, db, props, valMap)
 	a.renderBatchEditPropertyPopover(c, db, props)
 }
@@ -828,50 +839,95 @@ func (a *App) renderCollectionHeaderAndToolbar(
 	totalCount int,
 ) {
 	cs := a.colState()
-	title := strings.TrimSpace(db.Name)
-	if title == "" {
-		title = "Untitled"
+	dbName := strings.TrimSpace(db.Name)
+	if dbName == "" {
+		dbName = "Untitled"
+	}
+	if cs.titleDBID != db.ID {
+		cs.titleDBID = db.ID
+		cs.lastSavedTitle = dbName
+		if dbName == "Untitled" {
+			cs.collectionTitle = ""
+		} else {
+			cs.collectionTitle = dbName
+		}
+	} else if dbName != cs.lastSavedTitle {
+		cs.lastSavedTitle = dbName
+		if dbName == "Untitled" {
+			cs.collectionTitle = ""
+		} else {
+			cs.collectionTitle = dbName
+		}
+	}
+
+	persistTitle := func(trimInput bool) {
+		ops := a.st.NoteOps()
+		if ops == nil {
+			return
+		}
+		desired := strings.TrimSpace(cs.collectionTitle)
+		if trimInput {
+			cs.collectionTitle = desired
+		}
+		if desired == "" {
+			desired = "Untitled"
+		}
+		if desired == cs.lastSavedTitle && desired == dbName {
+			return
+		}
+		cs.lastSavedTitle = desired
+		if _, err := ops.UpdateCollection(context.Background(), db.ID, noteops.UpdateDatabaseInput{Name: &desired}); err != nil {
+			a.ToastError("Failed to rename collection", err.Error())
+			return
+		}
+		_ = a.st.Refresh(context.Background())
 	}
 
 	_ = totalCount
-	ui.Column(c).FillWidth().Padding(10, 28, 8, 28).Gap(12).Shrink(0).Children(func() {
-		// Clean bold Collection Title (1:1 to approved prototype — zero icon/badge clutter)
-		ui.Text(c, title).
+	ui.Column(c).FillWidth().Padding(14, 28, 0, 28).Gap(10).Shrink(0).Children(func() {
+		// Clean borderless Notion-style in-page H1 title input
+		prevTitle := cs.collectionTitle
+		titleInp := ui.TextInputBase(c.Key("col-h1-title-"+db.ID), &cs.collectionTitle).
+			Label("Collection title").
+			FillWidth().
 			Font(theme.UIFamily()).
-			FontSize(26).
+			FontSize(28).
 			FontWeight(700).
-			FixedLineHeight(32).
 			TextColor(design.ColorForeground()).
-			SingleLine()
+			Placeholder("Untitled").
+			PlaceholderColor(theme.BlockPlaceholder()).
+			CaretColor(theme.Caret()).
+			SelectionColor(theme.Selection()).
+			FocusRing(false)
+		if cs.focusCollectionTitle {
+			titleInp.Focus()
+			cs.focusCollectionTitle = false
+		}
+		if titleInp.Submitted() || titleInp.FocusLeft() {
+			persistTitle(true)
+		} else if cs.collectionTitle != prevTitle {
+			persistTitle(false)
+		}
 
-		// View tabs + "+" inside ONE unified pill track (left) + circular glass icons & single "+ New" (right)
+		// Clean horizontal View Bar with 1px bottom hairline (Zero "+ Collection" button inside active Collection!)
 		isGlass := theme.IsGlassSurface()
+		tabR := design.SurfaceRadiusControl()
+		newBtnR := design.SurfaceRadiusControl()
+		if isGlass {
+			newBtnR = design.RadiusPill
+		}
+
 		ui.Row(c).
+			Key("col-view-toolbar-"+db.ID).
 			FillWidth().
 			AlignItems(ui.Center).
 			Justify(ui.SpaceBetween).
-			Padding(0, 0, 4, 0).
+			Padding(0, 0, 6, 0).
+			BorderWidth(0, 0, 1, 0).
+			BorderColor(design.ColorSurfaceRim()).
 			Children(func() {
-				trackR := design.SurfaceRadiusControl() + 3
-				tabR := design.SurfaceRadiusControl()
-				trackBg := design.ColorSurfaceSubtle()
-				if isGlass {
-					trackR = design.RadiusPill
-					tabR = design.RadiusPill
-					trackBg = design.ColorSurfaceGlassPill()
-				}
-				track := ui.Row(c).Key("col-vtabs-track").
-					Padding(3).
-					Gap(2).
-					Radius(trackR).
-					Background(trackBg).
-					AlignItems(ui.Center)
-				if isGlass {
-					track.Border(0.5, design.ColorCardBorder())
-					design.ApplyShadows(track, design.ShadowGlassPill())
-				}
-
-				track.Children(func() {
+				// Left: View Tabs + "+" Add View button
+				ui.Row(c).Key("col-vtabs-track").Gap(2).AlignItems(ui.Center).Children(func() {
 					if len(views) == 0 {
 						views = []model.View{activeView}
 					}
@@ -881,19 +937,13 @@ func (a *App) renderCollectionHeaderAndToolbar(
 						active := vw.ID == activeView.ID
 						icon := viewTypeIcon(vw.ViewType)
 						tabWrap := ui.Row(c).Key("col-vtab-wrap-"+vw.ID).
-							Height(26).
+							Height(28).
 							Padding(0, 6, 0, 10).
 							AlignItems(ui.Center).
 							Gap(4).
 							Radius(tabR)
 						tabHovered := tabWrap.Hovered()
-						if active {
-							tabWrap.Background(design.ColorSidebarActivePill())
-							if isGlass && !theme.Dark() {
-								tabWrap.Border(0.5, design.ColorCardBorder())
-								design.ApplyShadows(tabWrap, design.ShadowXs())
-							}
-						} else if tabHovered {
+						if active || tabHovered {
 							tabWrap.Background(design.ColorWashHover())
 						}
 						tabWrap.Children(func() {
@@ -969,72 +1019,55 @@ func (a *App) renderCollectionHeaderAndToolbar(
 						Label("Add view")
 				})
 
-				// Right toolbar: Filter icon, Properties icon (circular glass pills in Glass), and SINGLE canonical "+ New" button
-				toolR := design.SurfaceRadiusControl()
-				toolBg := design.ColorSurfaceSubtle()
-				if isGlass {
-					toolR = design.RadiusPill
-					toolBg = design.ColorSurfaceGlassPill()
-				}
-				wrapTool := func(k string, child func()) {
-					w := ui.Row(c).Key(k).Size(32, 32).Radius(toolR).Background(toolBg).Center()
-					if isGlass {
-						w.Border(0.5, design.ColorCardBorder())
-						design.ApplyShadows(w, design.ShadowGlassPill())
-					}
-					w.Children(child)
-				}
+				// Right: Filter, Properties, and "+ New" accent pill button
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					wrapTool("col-filter-wrap", func() {
-						var filterBtn ui.Element
-						filterBtn = design.GhostButton("col-filter-btn").
-							Size(design.ButtonXs).
-							Width(28).Height(28).Radius(toolR).
-							Icon("list-filter").
-							Selected(cs.filterOpen || cs.filterPropID != "").
-							Tooltip("Filter").
-							OnClick(func() {
-								was := cs.filterOpen
-								a.closeCollectionPopovers()
-								if !was {
-									cs.filterOpen = true
-									cs.filterStep = 0
-									cs.filterRect = filterBtn.Bounds()
-								}
-							}).
-							Render(c).
-							Label("Filter")
-					})
+					var filterBtn ui.Element
+					filterBtn = design.GhostButton("col-filter-btn").
+						Size(design.ButtonXs).
+						Icon("list-filter").
+						Label("Filter").
+						Selected(cs.filterOpen || cs.filterPropID != "").
+						Tooltip("Filter").
+						OnClick(func() {
+							was := cs.filterOpen
+							a.closeCollectionPopovers()
+							if !was {
+								cs.filterOpen = true
+								cs.filterStep = 0
+								cs.filterRect = filterBtn.Bounds()
+							}
+						}).
+						Render(c).
+						Label("Filter")
 
-					wrapTool("col-props-wrap", func() {
-						var propsBtn ui.Element
-						propsBtn = design.GhostButton("col-props-btn").
-							Size(design.ButtonXs).
-							Width(28).Height(28).Radius(toolR).
-							Icon("sliders-horizontal").
-							Selected(cs.propsMenuOpen).
-							Tooltip("Properties").
-							OnClick(func() {
-								was := cs.propsMenuOpen
-								a.closeCollectionPopovers()
-								if !was {
-									cs.propsMenuOpen = true
-									cs.propsMenuRect = propsBtn.Bounds()
-								}
-							}).
-							Render(c).
-							Label("Properties")
-					})
+					var propsBtn ui.Element
+					propsBtn = design.GhostButton("col-props-btn").
+						Size(design.ButtonXs).
+						Icon("eye").
+						Label("Properties").
+						Selected(cs.propsMenuOpen).
+						Tooltip("Properties").
+						OnClick(func() {
+							was := cs.propsMenuOpen
+							a.closeCollectionPopovers()
+							if !was {
+								cs.propsMenuOpen = true
+								cs.propsMenuRect = propsBtn.Bounds()
+							}
+						}).
+						Render(c).
+						Label("Properties")
 
 					design.AccentButton("col-new-record-btn").
 						Size(design.ButtonSm).
+						Radius(newBtnR).
 						Icon("plus").
 						Label("New").
 						OnClick(func() {
 							a.createCollectionRecordAndPeek(db.ID, props, cs.filterPropID, cs.filterValue)
 						}).
 						Render(c).
-						Label("New record")
+						Label("New")
 				})
 			})
 	})
@@ -1064,7 +1097,7 @@ func (a *App) renderCollectionActiveFilterChip(c *ui.Context, props []model.Prop
 			break
 		}
 	}
-	ui.Row(c).FillWidth().Padding(0, 28, 4, 28).Children(func() {
+	ui.Row(c).FillWidth().Padding(8, 28, 2, 28).Children(func() {
 		chip := ui.Row(c).
 			Padding(3, 8, 3, 10).
 			Gap(6).
@@ -1113,16 +1146,18 @@ func (a *App) renderCollectionEmptyState(c *ui.Context, db model.Database, props
 	})
 }
 
-// --- Table View with Full Inline Editing (Zero duplicate "+ New item" bottom row!) ---
+// --- Flush Full-Width Notion Table (Zero outer card box, flexing Name column, "+ New record" bottom row) ---
 
 func (a *App) renderCollectionTable(
 	c *ui.Context,
 	_ state.WorkspaceSnapshot,
 	db model.Database,
-	sysProps model.CollectionSystemProps,
+	showEdited bool,
+	showCreated bool,
 	allProps []model.PropertyDefinition,
 	visibleProps []model.PropertyDefinition,
 	rows []noteops.NoteSummary,
+	totalRows int,
 	valMap map[string]map[string]model.NotePropertyValue,
 ) {
 	cs := a.colState()
@@ -1134,278 +1169,360 @@ func (a *App) renderCollectionTable(
 		}
 	}
 
-	// Compute minimum natural table width so horizontal scroll prevents column clipping when Side-Peek opens.
-	minTableW := float32(36 + 220 + len(visibleProps)*136 + 36)
-	if sysProps.Edited {
-		minTableW += 104
+	minTableW := float32(32 + 200 + len(visibleProps)*148 + 36)
+	if showEdited {
+		minTableW += 116
 	}
-	if sysProps.Created {
-		minTableW += 104
+	if showCreated {
+		minTableW += 116
 	}
 
-	tableOuter := ui.Box(c).Key("col-table-wrap-"+db.ID).
-		FillWidth().
-		Radius(design.SurfaceRadiusCard()).
-		Border(0.75, design.ColorCardBorder()).
-		Background(design.ColorSurfaceCard()).
-		Clip()
-	design.ApplyShadows(tableOuter, design.ShadowCardRest())
+	tableOuter := ui.Box(c).Key("col-table-wrap-" + db.ID).FillWidth()
+	outerW := tableOuter.Bounds().W
+	needHScroll := outerW > 0 && minTableW > outerW
 
-	tableOuter.Children(func() {
-		hsc := ui.ScrollHorizontal(c).Key("col-table-hscroll-" + db.ID).FillWidth()
-		hsc.Children(func() {
-			tableBox := ui.Column(c).Key("col-table-" + db.ID).
+	renderTableColumns := func() {
+		tableBox := ui.Column(c).Key("col-table-" + db.ID).FillWidth()
+		if needHScroll {
+			tableBox.MinWidth(minTableW)
+		}
+
+		tableBox.Children(func() {
+			// Header Row (Height 36, 1px bottom hairline, zero outer box)
+			hasSelection := len(cs.selectedRows) > 0
+			hdrRow := ui.Row(c).Key("col-table-hdr").
 				FillWidth().
-				MinWidth(minTableW)
+				Height(36).
+				BorderWidth(0, 0, 1, 0).
+				BorderColor(design.ColorSurfaceRim()).
+				AlignItems(ui.Center)
+			hdrHovered := hdrRow.Hovered()
+			hdrRow.Children(func() {
+				// Leading 32pt hover-revealed Select-All Checkbox
+				hdrCbOpacity := float32(0)
+				if allSelected || hasSelection || hdrHovered {
+					hdrCbOpacity = 1
+				}
+				ui.Row(c).Width(32).FillHeight().Center().Shrink(0).Opacity(hdrCbOpacity).Children(func() {
+					design.Checkbox(c, allSelected,
+						design.WithCheckboxID("col-select-all"),
+						design.WithSurfaceStyle(),
+						design.WithCheckboxOnClick(func() {
+							if allSelected {
+								clear(cs.selectedRows)
+							} else {
+								for _, r := range rows {
+									cs.selectedRows[r.ID] = true
+								}
+							}
+							a.st.Invalidate()
+						}),
+					)
+				})
 
-			tableBox.Children(func() {
-				// Header Row (transparent glass/paper header with 0.5px bottom hairline — 1:1 to prototype)
-				hasSelection := len(cs.selectedRows) > 0
-				hdrRow := ui.Row(c).Key("col-table-hdr").
+				// Name Column Header — FLEXES to fill remaining width!
+				ui.Row(c).
+					Grow(1).Shrink(1).Basis(240).MinWidth(200).
+					FillHeight().
+					Padding(0, 10, 0, 6).
+					Gap(6).
+					AlignItems(ui.Center).
+					Children(func() {
+						ui.Text(c, "Name").
+							Font(theme.UIFamily()).
+							FontSize(design.TextXS).
+							FontWeight(500).
+							TextColor(design.ColorMutedForeground()).
+							SingleLine()
+					})
+
+				// Visible Custom Property Column Headers (Width 148, clickable -> inline anchored property popover!)
+				for _, p := range visibleProps {
+					prop := p
+					var hdrBtn ui.Element
+					hdrBtn = ui.ButtonBase(c.Key("col-hdr-" + prop.ID)).
+						Label("Edit property: " + prop.Name).
+						Width(148).Shrink(0).FillHeight().
+						Padding(0, 10).
+						Row().Gap(6).Justify(ui.Start).AlignItems(ui.Center).
+						FocusRing(false).
+						Cursor(ui.CursorPointer).
+						OnClick(func() {
+							a.openEditPropertyPopover(db.ID, prop, hdrBtn.Bounds())
+						})
+					if hdrBtn.Hovered() {
+						hdrBtn.Background(design.ColorWashHover())
+					}
+					hdrBtn.Children(func() {
+						design.Icon(c, propTypeIcon(prop.Type), 13, design.ColorMutedForeground())
+						ui.Text(c, prop.Name).
+							Font(theme.UIFamily()).
+							FontSize(design.TextXS).
+							FontWeight(500).
+							TextColor(design.ColorMutedForeground()).
+							SingleLine().
+							Shrink(1)
+					})
+				}
+
+				if showEdited {
+					ui.Row(c).Width(116).Shrink(0).FillHeight().Padding(0, 10).Gap(5).AlignItems(ui.Center).
+						Children(func() {
+							ui.Text(c, "Last edited").
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								FontWeight(500).
+								TextColor(design.ColorMutedForeground()).
+								SingleLine()
+						})
+				}
+				if showCreated {
+					ui.Row(c).Width(116).Shrink(0).FillHeight().Padding(0, 10).Gap(5).AlignItems(ui.Center).
+						Children(func() {
+							ui.Text(c, "Created").
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								FontWeight(500).
+								TextColor(design.ColorMutedForeground()).
+								SingleLine()
+						})
+				}
+
+				// Trailing "+" Column (Width 36 aligned right -> inline anchored property popover!)
+				ui.Row(c).Width(36).Shrink(0).FillHeight().Justify(ui.End).AlignItems(ui.Center).Padding(0, 2, 0, 0).Children(func() {
+					var addPropBtn ui.Element
+					addPropBtn = design.GhostButton("col-hdr-add-prop").
+						Size(design.ButtonXs).
+						Icon("plus").
+						Tooltip("Add a property").
+						Selected(cs.propEditorOpen && cs.propEditorPropID == "" && cs.propEditorDBID == db.ID).
+						OnClick(func() {
+							a.openNewPropertyPopover(db.ID, addPropBtn.Bounds())
+						}).
+						Render(c).
+						Label("Add a property")
+				})
+			})
+
+			// Filtered-out notice when records exist in Collection but none match active filter
+			if len(rows) == 0 && totalRows > 0 && cs.filterPropID != "" {
+				ui.Row(c).
 					FillWidth().
-					Height(36).
+					Height(40).
+					Padding(0, 10, 0, 38).
+					Gap(10).
+					BorderWidth(0, 0, 0.5, 0).
+					BorderColor(design.ColorSurfaceRim()).
+					AlignItems(ui.Center).
+					Children(func() {
+						design.MutedLabel(c, "No records match the current filter.")
+						design.OutlineButton("col-table-clear-flt").
+							Size(design.ButtonXs).
+							Label("Clear filter").
+							OnClick(func() {
+								cs.filterPropID = ""
+								cs.filterValue = ""
+								a.st.Invalidate()
+							}).
+							Render(c)
+					})
+			}
+
+			// Data Rows (Height 40, 0.5px edge-to-edge hairline, hover & selected wash)
+			for _, r := range rows {
+				row := r
+				isSel := cs.selectedRows[row.ID]
+				isPeek := cs.peekNoteID == row.ID
+				tr := ui.Row(c).Key("col-row-" + row.ID).
+					FillWidth().
+					Height(40).
 					BorderWidth(0, 0, 0.5, 0).
 					BorderColor(design.ColorSurfaceRim()).
 					AlignItems(ui.Center)
-				hdrHovered := hdrRow.Hovered()
-				hdrRow.Children(func() {
-					// Select All Checkbox (circular in Glass, subtle at rest)
-					hdrCbOpacity := float32(0.45)
-					if allSelected || hasSelection || hdrHovered {
-						hdrCbOpacity = 1
+				hovered := tr.Hovered()
+				if isSel || isPeek {
+					tr.Background(design.ColorBrandAccentSoft())
+				} else if hovered {
+					tr.Background(design.ColorWashHover())
+				}
+
+				tr.Children(func() {
+					// 1. Leading 32pt Row Selection Checkbox (strictly for batch row selection!)
+					cbOpacity := float32(0)
+					if isSel || hovered || hasSelection {
+						cbOpacity = 1
 					}
-					ui.Row(c).Width(36).FillHeight().Center().Shrink(0).Opacity(hdrCbOpacity).Children(func() {
-						design.Checkbox(c, allSelected,
-							design.WithCheckboxID("col-select-all"),
+					ui.Row(c).Width(32).FillHeight().Center().Shrink(0).Opacity(cbOpacity).Children(func() {
+						design.Checkbox(c, isSel,
+							design.WithCheckboxID("col-sel-"+row.ID),
 							design.WithSurfaceStyle(),
 							design.WithCheckboxOnClick(func() {
-								if allSelected {
-									clear(cs.selectedRows)
+								if cs.selectedRows[row.ID] {
+									delete(cs.selectedRows, row.ID)
 								} else {
-									for _, r := range rows {
-										cs.selectedRows[r.ID] = true
-									}
+									cs.selectedRows[row.ID] = true
 								}
 								a.st.Invalidate()
 							}),
 						)
 					})
 
-						// Title Column Header (Locked System Property)
-						ui.Row(c).MinWidth(220).Grow(2).Shrink(1).Basis(0).FillHeight().Padding(0, 10).Gap(6).AlignItems(ui.Center).
-							Children(func() {
-								design.Icon(c, "file-text", 13, design.ColorMutedForeground())
-								ui.Text(c, "Title").Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(600).TextColor(design.ColorMutedForeground()).SingleLine()
-							})
-
-						// Custom Property Column Headers (click to open Edit Property panel!)
-						for _, p := range visibleProps {
-							prop := p
-							hdr := ui.ButtonBase(c.Key("col-hdr-"+prop.ID)).
-								Label("Edit property: " + prop.Name).
-								MinWidth(136).Grow(1).Shrink(1).Basis(0).FillHeight().
-								Padding(0, 10).
-								Row().Gap(6).Justify(ui.Start).AlignItems(ui.Center).
-								FocusRing(false).
-								Cursor(ui.CursorPointer).
-								OnClick(func() {
-									a.openEditPropertyDialog(db.ID, prop)
-								})
-							if hdr.Hovered() {
-								hdr.Background(design.ColorWashHover())
-							}
-							hdr.Children(func() {
-								design.Icon(c, propTypeIcon(prop.Type), 13, design.ColorMutedForeground())
-								ui.Text(c, prop.Name).Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(600).TextColor(design.ColorMutedForeground()).SingleLine().Shrink(1)
-							})
-						}
-
-						if sysProps.Edited {
-							ui.Row(c).Width(104).FillHeight().Padding(0, 10).Gap(5).AlignItems(ui.Center).Shrink(0).
-								Children(func() {
-									design.Icon(c, "clock", 12, design.ColorMutedForeground())
-									ui.Text(c, "Last edited").Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(500).TextColor(design.ColorMutedForeground()).SingleLine()
-								})
-						}
-						if sysProps.Created {
-							ui.Row(c).Width(104).FillHeight().Padding(0, 10).Gap(5).AlignItems(ui.Center).Shrink(0).
-								Children(func() {
-									design.Icon(c, "calendar", 12, design.ColorMutedForeground())
-									ui.Text(c, "Created").Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(500).TextColor(design.ColorMutedForeground()).SingleLine()
-								})
-						}
-
-						// Rightmost "+" Column Header -> Visual New Property Panel
-						ui.Row(c).Width(36).FillHeight().Center().Shrink(0).Children(func() {
-							design.GhostButton("col-hdr-add-prop").
-								Size(design.ButtonXs).
-								Icon("plus").
-								Tooltip("New property").
-								OnClick(func() {
-									a.openNewPropertyDialog(db.ID)
-								}).
-								Render(c).
-								Label("New property")
-						})
-					})
-
-				// Data Rows
-				if len(rows) == 0 {
-					ui.Column(c).FillWidth().Padding(24, 16).Center().Gap(8).Children(func() {
-						design.MutedLabel(c, "No records match the current filter.")
-						if cs.filterPropID != "" {
-							design.OutlineButton("col-table-clear-flt").
-								Size(design.ButtonXs).
-								Label("Clear filter").
-								OnClick(func() {
-									cs.filterPropID = ""
-									cs.filterValue = ""
-									a.st.Invalidate()
-								}).
-								Render(c)
-						}
-					})
-					return
-				}
-
-				for idx, r := range rows {
-					row := r
-					isSel := cs.selectedRows[row.ID]
-					isPeek := cs.peekNoteID == row.ID
-					tr := ui.Row(c).Key("col-row-"+row.ID).
-						FillWidth().
-						Height(42).
+					// 2. Name Cell (Grow 1, Basis 240, MinWidth 200): inline edit title + hover-revealed "Open" chip button
+					titleCell := ui.Row(c).Key("col-title-cell-" + row.ID).
+						Grow(1).Shrink(1).Basis(240).MinWidth(200).
+						FillHeight().
+						Padding(0, 8, 0, 6).
+						Gap(8).
 						AlignItems(ui.Center)
-					if idx < len(rows)-1 {
-						tr.BorderWidth(0, 0, 0.75, 0).BorderColor(design.ColorBorder())
-					}
-					hovered := tr.Hovered()
-					if isSel {
-						tr.Background(design.ColorWashActive())
-					} else if isPeek {
-						tr.Background(design.Alpha(design.ColorBrandAccent(), 0.06))
-					} else if hovered {
-						tr.Background(design.ColorWashHover())
-					}
-
-					tr.Children(func() {
-						// 1. Row Selection Checkbox (hover/selection revealed, circular in Glass — 1:1 to prototype!)
-						cbOpacity := float32(0)
-						if isSel || hovered || hasSelection {
-							cbOpacity = 1
-						}
-						ui.Row(c).Width(36).FillHeight().Center().Shrink(0).Opacity(cbOpacity).Children(func() {
-							design.Checkbox(c, isSel,
-								design.WithCheckboxID("col-sel-"+row.ID),
-								design.WithSurfaceStyle(),
-								design.WithCheckboxOnClick(func() {
-									if cs.selectedRows[row.ID] {
-										delete(cs.selectedRows, row.ID)
-									} else {
-										cs.selectedRows[row.ID] = true
-									}
-									a.st.Invalidate()
-								}),
-							)
-						})
-
-						// 2. Title Cell (inline rename on click + right-side hover Open Side-Peek button)
-						titleCell := ui.Row(c).Key("col-title-cell-"+row.ID).
-							MinWidth(220).Grow(2).Shrink(1).Basis(0).FillHeight().
-							Padding(0, 8, 0, 10).Gap(6).
-							AlignItems(ui.Center)
-						titleCell.Children(func() {
-							if cs.editingRowID == row.ID && cs.editingPropID == "__title__" {
-								inp := ui.TextInputBase(c.Key("col-title-inp-"+row.ID), &cs.editingText).
-									Grow(1).MinWidth(0).
-									Font(theme.UIFamily()).FontSize(design.TextSM).FontWeight(500).
-									TextColor(design.ColorForeground()).
-									CaretColor(theme.Caret()).SelectionColor(theme.Selection()).
-									FocusRing(false)
-								if cs.editingFocus {
-									inp.Focus()
-									cs.editingFocus = false
-								}
-								if inp.Submitted() || inp.FocusLeft() {
-									nextTitle := strings.TrimSpace(cs.editingText)
-									cs.editingRowID = ""
-									cs.editingPropID = ""
-									if nextTitle != "" && nextTitle != row.Title {
-										a.RenameNote(row.ID, nextTitle)
-									}
-								} else if inp.Shortcut(0, ui.KeyEscape) {
-									cs.editingRowID = ""
-									cs.editingPropID = ""
-								}
-							} else {
-								disp := noteDisplayTitle(row.Title, row.Excerpt)
-								tBtn := ui.ButtonBase(c.Key("col-title-btn-"+row.ID)).
-									Label(disp).
-									Grow(1).Shrink(1).MinWidth(0).FillHeight().
-									Row().Justify(ui.Start).AlignItems(ui.Center).
-									FocusRing(false).
-									Cursor(ui.CursorText).
-									OnClick(func() {
-										cs.editingRowID = row.ID
-										cs.editingPropID = "__title__"
-										cs.editingText = row.Title
-										cs.editingFocus = true
-										a.st.Invalidate()
-									})
-								tBtn.Children(func() {
-									ui.Text(c, disp).
-										Font(theme.UIFamily()).
-										FontSize(design.TextSM).
-										FontWeight(500).
-										TextColor(design.ColorForeground()).
-										SingleLine().
-										Shrink(1)
-								})
-
-								// Open Side-Peek button (visible on row hover or when active)
-								if hovered || isPeek {
-									design.OutlineButton("col-open-peek-"+row.ID).
-										Size(design.ButtonXs).
-										Icon("panel-left-open").
-										Tooltip("Open record").
-										OnClick(func() {
-											a.openCollectionSidePeek(row.ID, false)
-										}).
-										Render(c).
-										Label("Open: " + disp)
-								}
+					titleCell.Children(func() {
+						if cs.editingRowID == row.ID && cs.editingPropID == "__title__" {
+							inp := ui.TextInputBase(c.Key("col-title-inp-"+row.ID), &cs.editingText).
+								Grow(1).MinWidth(0).
+								Font(theme.UIFamily()).FontSize(design.TextSM).FontWeight(500).
+								TextColor(design.ColorForeground()).
+								Placeholder("Untitled").PlaceholderColor(design.ColorPlaceholder()).
+								CaretColor(theme.Caret()).SelectionColor(theme.Selection()).
+								FocusRing(false)
+							if cs.editingFocus {
+								inp.Focus()
+								cs.editingFocus = false
 							}
-						})
-
-						// 3. Custom Property Cells (all 6 types editable inline!)
-						rowVals := valMap[row.ID]
-						for _, p := range visibleProps {
-							a.renderCollectionTableCell(c, db, row, p, rowVals[p.ID])
-						}
-
-						// 4. Optional System Columns (Edited / Created)
-						if sysProps.Edited {
-							ui.Row(c).Width(104).FillHeight().Padding(0, 10).AlignItems(ui.Center).Shrink(0).
-								Children(func() {
-									ui.Text(c, formatRelativeTime(row.UpdatedAt)).
-										Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground()).SingleLine()
+							if inp.Submitted() || inp.FocusLeft() {
+								nextTitle := strings.TrimSpace(cs.editingText)
+								cs.editingRowID = ""
+								cs.editingPropID = ""
+								if nextTitle != row.Title {
+									a.RenameNote(row.ID, nextTitle)
+								}
+							} else if inp.Shortcut(0, ui.KeyEscape) {
+								cs.editingRowID = ""
+								cs.editingPropID = ""
+							}
+						} else {
+							disp := noteDisplayTitle(row.Title, row.Excerpt)
+							isEmptyTitle := strings.TrimSpace(row.Title) == "" && strings.TrimSpace(row.Excerpt) == ""
+							fg := design.ColorForeground()
+							if isEmptyTitle {
+								fg = design.ColorMutedForeground()
+							}
+							tBtn := ui.ButtonBase(c.Key("col-title-btn-" + row.ID)).
+								Label(disp).
+								Grow(1).Shrink(1).MinWidth(0).FillHeight().
+								Row().Justify(ui.Start).AlignItems(ui.Center).
+								FocusRing(false).
+								Cursor(ui.CursorText).
+								OnClick(func() {
+									cs.editingRowID = row.ID
+									cs.editingPropID = "__title__"
+									cs.editingText = row.Title
+									cs.editingFocus = true
+									a.st.Invalidate()
 								})
-						}
-						if sysProps.Created {
-							ui.Row(c).Width(104).FillHeight().Padding(0, 10).AlignItems(ui.Center).Shrink(0).
-								Children(func() {
-									ui.Text(c, formatRelativeTime(row.CreatedAt)).
-										Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground()).SingleLine()
-								})
-						}
+							tBtn.Children(func() {
+								ui.Text(c, disp).
+									Font(theme.UIFamily()).
+									FontSize(design.TextSM).
+									FontWeight(500).
+									TextColor(fg).
+									SingleLine().
+									Shrink(1)
+							})
 
-						// Right spacer matching "+" header width
-						ui.Box(c).Width(36).FillHeight().Shrink(0)
+							openOpacity := float32(0)
+							if hovered || isPeek {
+								openOpacity = 1
+							}
+							ui.Box(c).Shrink(0).Opacity(openOpacity).Children(func() {
+								openBtn := ui.ButtonBase(c.Key("col-open-peek-" + row.ID)).
+									Label("Open: " + disp).
+									Tooltip("Open record").
+									Height(22).
+									Padding(0, 8).
+									Radius(design.SurfaceRadiusControl()).
+									Background(design.ColorSurfaceCard()).
+									Border(0.5, design.ColorCardBorder()).
+									Row().Center().
+									FocusRing(false).
+									Cursor(ui.CursorPointer).
+									OnClick(func() {
+										a.openCollectionSidePeek(row.ID, false)
+									})
+								if openBtn.Hovered() {
+									openBtn.Background(design.ColorWashHover())
+								}
+								openBtn.Children(func() {
+									ui.Text(c, "Open").
+										Font(theme.UIFamily()).
+										FontSize(11).
+										FontWeight(500).
+										TextColor(design.ColorMutedForeground()).
+										SingleLine()
+								})
+							})
+						}
 					})
-				}
-				_ = allProps
+
+					// 3. Custom Property Cells (Width 148, Shrink 0)
+					rowVals := valMap[row.ID]
+					for _, p := range visibleProps {
+						a.renderCollectionTableCell(c, db, row, p, rowVals[p.ID])
+					}
+
+					// 4. Optional System Columns (Last edited / Created, Width 116)
+					if showEdited {
+						ui.Row(c).Width(116).Shrink(0).FillHeight().Padding(0, 10).AlignItems(ui.Center).
+							Children(func() {
+								ui.Text(c, formatRelativeTime(row.UpdatedAt)).
+									Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground()).SingleLine()
+							})
+					}
+					if showCreated {
+						ui.Row(c).Width(116).Shrink(0).FillHeight().Padding(0, 10).AlignItems(ui.Center).
+							Children(func() {
+								ui.Text(c, formatRelativeTime(row.CreatedAt)).
+									Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground()).SingleLine()
+							})
+					}
+
+					// Trailing 36pt spacer matching "+" header column so hairlines span 100% edge-to-edge!
+					ui.Box(c).Width(36).FillHeight().Shrink(0)
+				})
+			}
+
+			// Bottom "+ New record" Row (Height 36, quiet Notion-style full-width row)
+			newRowBtn := ui.ButtonBase(c.Key("col-table-new-row-" + db.ID)).
+				Label("New record").
+				FillWidth().
+				Height(36).
+				Padding(0, 10, 0, 38).
+				Row().Gap(6).Justify(ui.Start).AlignItems(ui.Center).
+				FocusRing(false).
+				Cursor(ui.CursorPointer).
+				OnClick(func() {
+					a.createCollectionRecordAndPeek(db.ID, allProps, cs.filterPropID, cs.filterValue)
+				})
+			if newRowBtn.Hovered() {
+				newRowBtn.Background(design.ColorWashHover())
+			}
+			newRowBtn.Children(func() {
+				design.Icon(c, "plus", 13.5, design.ColorMutedForeground())
+				ui.Text(c, "New record").
+					Font(theme.UIFamily()).
+					FontSize(design.TextXS).
+					FontWeight(400).
+					TextColor(design.ColorMutedForeground()).
+					SingleLine()
 			})
 		})
+	}
+
+	tableOuter.Children(func() {
+		if needHScroll {
+			hsc := ui.ScrollHorizontal(c).Key("col-table-hscroll-" + db.ID).FillWidth()
+			hsc.Children(renderTableColumns)
+		} else {
+			renderTableColumns()
+		}
 	})
 }
 
@@ -1418,7 +1535,7 @@ func (a *App) renderCollectionTableCell(
 ) {
 	cs := a.colState()
 	cell := ui.Row(c).Key("cell-"+row.ID+"-"+prop.ID).
-		MinWidth(136).Grow(1).Shrink(1).Basis(0).FillHeight().
+		Width(148).Shrink(0).FillHeight().
 		Padding(0, 10).AlignItems(ui.Center)
 
 	textVal, boolVal := decodeCellRawValue(prop.Type, pv.ValueJSON)
@@ -1730,10 +1847,11 @@ func (a *App) renderCollectionBoardPlaceholderOrView(
 	activeView model.View,
 	props []model.PropertyDefinition,
 	visibleProps []model.PropertyDefinition,
+	showEdited bool,
 	rows []noteops.NoteSummary,
 	valMap map[string]map[string]model.NotePropertyValue,
 ) {
-	a.renderCollectionBoardView(c, snap, db, activeView, db.ParseSystemProps(), props, visibleProps, rows, valMap, false)
+	a.renderCollectionBoardView(c, snap, db, activeView, db.ParseSystemProps(), props, visibleProps, showEdited, rows, valMap, false)
 }
 
 func (a *App) renderCollectionBoardView(
@@ -1744,6 +1862,7 @@ func (a *App) renderCollectionBoardView(
 	sysProps model.CollectionSystemProps,
 	allProps []model.PropertyDefinition,
 	visibleProps []model.PropertyDefinition,
+	showEdited bool,
 	rows []noteops.NoteSummary,
 	valMap map[string]map[string]model.NotePropertyValue,
 	isEmbedded bool,
@@ -1767,12 +1886,13 @@ func (a *App) renderCollectionBoardView(
 				ui.Text(c, "Board view requires a Select property to group records").
 					Font(theme.UIFamily()).FontSize(design.TextSM).FontWeight(500).TextColor(design.ColorForeground())
 				design.MutedLabel(c, "Add a Select property such as Status or Category to display records in columns.")
-				design.PrimaryButton("board-add-select-prop").
+				var addSelectBtn ui.Element
+				addSelectBtn = design.PrimaryButton("board-add-select-prop").
 					Size(design.ButtonSm).
 					Icon("plus").
 					Label("Add a property").
 					OnClick(func() {
-						a.openNewPropertyDialog(db.ID)
+						a.openNewPropertyPopover(db.ID, addSelectBtn.Bounds())
 						cs.propEditorType = "select"
 					}).
 					Render(c)
@@ -1928,7 +2048,7 @@ func (a *App) renderCollectionBoardView(
 								// Render visible non-groupBy custom properties
 								a.renderCardPropSummaryChips(c, visibleProps, groupProp.ID, valMap[row.ID])
 
-								if sysProps.Edited {
+								if showEdited {
 									ui.Text(c, formatRelativeTime(row.UpdatedAt)).
 										Font(theme.UIFamily()).FontSize(10.5).
 										TextColor(design.ColorMutedForeground()).SingleLine()
@@ -1956,10 +2076,11 @@ func (a *App) renderCollectionGalleryPlaceholderOrView(
 	sysProps model.CollectionSystemProps,
 	props []model.PropertyDefinition,
 	visibleProps []model.PropertyDefinition,
+	showEdited bool,
 	rows []noteops.NoteSummary,
 	valMap map[string]map[string]model.NotePropertyValue,
 ) {
-	a.renderCollectionGalleryView(c, snap, db, sysProps, props, visibleProps, rows, valMap, false)
+	a.renderCollectionGalleryView(c, snap, db, sysProps, props, visibleProps, showEdited, rows, valMap, false)
 }
 
 func (a *App) renderCollectionGalleryView(
@@ -1969,6 +2090,7 @@ func (a *App) renderCollectionGalleryView(
 	sysProps model.CollectionSystemProps,
 	_ []model.PropertyDefinition,
 	visibleProps []model.PropertyDefinition,
+	showEdited bool,
 	rows []noteops.NoteSummary,
 	valMap map[string]map[string]model.NotePropertyValue,
 	isEmbedded bool,
@@ -2058,7 +2180,7 @@ func (a *App) renderCollectionGalleryView(
 						}
 						a.renderCardPropSummaryChips(c, visibleProps, excludeID, rowVals)
 
-						if sysProps.Edited {
+						if showEdited {
 							ui.Row(c).FillWidth().Padding(4, 0, 0, 0).AlignItems(ui.Center).Gap(4).Children(func() {
 								design.Icon(c, "clock", 11, design.ColorMutedForeground())
 								ui.Text(c, "Edited "+formatRelativeTime(row.UpdatedAt)).
@@ -2258,20 +2380,21 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 			})
 
 		// Embedded live view body
-		ui.Column(c).FillWidth().Padding(10, 12).Children(func() {
-			if len(rows) == 0 {
-				ui.Row(c).FillWidth().Padding(16, 12).Center().Gap(8).Children(func() {
-					design.MutedLabel(c, "No records yet")
-				})
-				return
-			}
+		embedVisProps, _, embedShowEdited, embedShowCreated := parseViewVisibleState(activeView, sysProps, props)
+		ui.Column(c).FillWidth().Padding(6, 12, 10, 12).Children(func() {
 			switch activeView.ViewType {
 			case "board":
-				a.renderCollectionBoardView(c, snap, db, activeView, sysProps, props, props, rows, valMap, true)
+				a.renderCollectionBoardView(c, snap, db, activeView, sysProps, props, embedVisProps, embedShowEdited, rows, valMap, true)
 			case "gallery":
-				a.renderCollectionGalleryView(c, snap, db, sysProps, props, props, rows, valMap, true)
+				if len(rows) == 0 {
+					ui.Row(c).FillWidth().Padding(16, 12).Center().Gap(8).Children(func() {
+						design.MutedLabel(c, "No records yet")
+					})
+					return
+				}
+				a.renderCollectionGalleryView(c, snap, db, sysProps, props, embedVisProps, embedShowEdited, rows, valMap, true)
 			default:
-				a.renderCollectionTable(c, snap, db, sysProps, props, props, rows, valMap)
+				a.renderCollectionTable(c, snap, db, embedShowEdited, embedShowCreated, props, embedVisProps, rows, len(rows), valMap)
 			}
 		})
 	})
@@ -2280,7 +2403,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 	a.renderAddViewPopover(c, db)
 	a.renderBoardGroupByPopover(c, db, views, props)
 	a.renderSelectCellPopover(c, db, props, valMap)
-	a.renderPropertyEditorDialog(c, db)
+	a.renderPropertyEditorPopover(c, db)
 }
 
 // --- Side-Peek Drawer (Mounts Exact Same editor.BlockEditor as Standalone Documents!) ---
@@ -2567,7 +2690,7 @@ func (a *App) renderFullPageRecordProperties(
 
 	// Also render popovers if user clicks a Select cell or "+ Add a property" in full-page record view!
 	a.renderSelectCellPopover(c, db, props, valMap)
-	a.renderPropertyEditorDialog(c, db)
+	a.renderPropertyEditorPopover(c, db)
 }
 
 func (a *App) renderRecordPropertiesList(
@@ -2589,13 +2712,14 @@ func (a *App) renderRecordPropertiesList(
 			pv := rowVals[prop.ID]
 			textVal, boolVal := decodeCellRawValue(prop.Type, pv.ValueJSON)
 			ui.Row(c).Key(prefix+"-prop-row-"+prop.ID).FillWidth().MinHeight(28).AlignItems(ui.Center).Gap(8).Children(func() {
-				// Property label (click to edit property schema)
-				lblBtn := ui.ButtonBase(c.Key(prefix+"-prop-lbl-"+prop.ID)).
+				// Property label (click to open inline anchored Edit Property popover)
+				var lblBtn ui.Element
+				lblBtn = ui.ButtonBase(c.Key(prefix+"-prop-lbl-"+prop.ID)).
 					Label("Property: " + prop.Name).
 					Width(116).Height(26).Padding(0, 6).Radius(6).Shrink(0).
 					Row().Gap(6).Justify(ui.Start).AlignItems(ui.Center).
 					FocusRing(false).Cursor(ui.CursorPointer).
-					OnClick(func() { a.openEditPropertyDialog(db.ID, prop) })
+					OnClick(func() { a.openEditPropertyPopover(db.ID, prop, lblBtn.Bounds()) })
 				if lblBtn.Hovered() {
 					lblBtn.Background(design.ColorWashHover())
 				}
@@ -2692,21 +2816,23 @@ func (a *App) renderRecordPropertiesList(
 
 		// Bottom "+ Add a property" button
 		ui.Row(c).Padding(2, 0, 0, 0).Children(func() {
-			design.GhostButton(prefix + "-add-prop").
+			var addBtn ui.Element
+			addBtn = design.GhostButton(prefix + "-add-prop").
 				Size(design.ButtonXs).
 				Icon("plus").
 				Label("Add a property").
-				OnClick(func() { a.openNewPropertyDialog(db.ID) }).
+				OnClick(func() { a.openNewPropertyPopover(db.ID, addBtn.Bounds()) }).
 				Render(c)
 		})
 	})
 }
 
-// --- Properties Visibility Popover (System + Custom + "+ New property") ---
+// --- Per-View Properties Column Toggles Popover ("Shown in view") ---
 
 func (a *App) renderCollectionPropsPopover(
 	c *ui.Context,
 	db model.Database,
+	activeView model.View,
 	sysProps model.CollectionSystemProps,
 	props []model.PropertyDefinition,
 ) {
@@ -2714,97 +2840,79 @@ func (a *App) renderCollectionPropsPopover(
 	if !cs.propsMenuOpen {
 		return
 	}
-	left, top, fitH, _ := placePopover(c, cs.propsMenuRect, design.AlignEnd, 268, 340, 440)
+	_, hiddenSet, showEdited, showCreated := parseViewVisibleState(activeView, sysProps, props)
+	left, top, fitH, _ := placePopover(c, cs.propsMenuRect, design.AlignEnd, 248, 280, 420)
+
 	ui.Overlay(c, func() {
 		design.NewPopover("col-props-popover").
 			Padded().
-			Width(268).
+			Width(248).
 			Fit(fitH).
 			OnClickOutside(func() { cs.propsMenuOpen = false }).
 			Render(c, func(c *ui.Context) {
-				ui.Column(c).FillWidth().Gap(6).Children(func() {
-					ui.Text(c, "System properties").Font(theme.UIFamily()).FontSize(11).FontWeight(600).TextColor(design.ColorMutedForeground())
-
-					// Title (locked)
-					ui.Row(c).FillWidth().Height(28).AlignItems(ui.Center).Justify(ui.SpaceBetween).Padding(0, 4).Children(func() {
-						ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-							design.Icon(c, "file-text", 13, design.ColorMutedForeground())
-							ui.Text(c, "Title").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorForeground())
-						})
-						design.Icon(c, "lock", 12, design.ColorMutedForeground())
+				ui.Column(c).FillWidth().Gap(4).Children(func() {
+					ui.Row(c).FillWidth().Padding(2, 6, 4, 6).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+						ui.Text(c, "Shown in view").
+							Font(theme.UIFamily()).
+							FontSize(11).
+							FontWeight(600).
+							TextColor(design.ColorMutedForeground())
 					})
 
-					renderSysRow := func(id, icon, label string, on bool, key string) {
-						ui.Row(c).FillWidth().Height(28).AlignItems(ui.Center).Justify(ui.SpaceBetween).Padding(0, 4).Children(func() {
-							ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-								design.Icon(c, icon, 13, design.ColorMutedForeground())
-								ui.Text(c, label).Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorForeground())
+					renderToggleRow := func(key, label, icon string, shown bool, propKey string) {
+						rowBtn := ui.ButtonBase(c.Key(key)).
+							Label("Toggle in view: " + label).
+							FillWidth().
+							Height(30).
+							Padding(0, 8).
+							Radius(design.InnerRadius(design.SurfaceRadiusPopover(), 6)).
+							Row().Justify(ui.SpaceBetween).AlignItems(ui.Center).
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
+							OnClick(func() {
+								a.toggleViewPropertyVisibility(db, activeView, sysProps, props, propKey)
 							})
-							design.Switch(c, id, on,
-								design.WithSwitchOnClick(func() { a.toggleCollectionSystemProp(db, key) }),
-							).Label(label)
+						if rowBtn.Hovered() {
+							rowBtn.Background(design.ColorWashHover())
+						}
+						rowBtn.Children(func() {
+							ui.Row(c).AlignItems(ui.Center).Gap(8).Shrink(1).MinWidth(0).Children(func() {
+								design.Icon(c, icon, 13, design.ColorMutedForeground())
+								ui.Text(c, label).
+									Font(theme.UIFamily()).
+									FontSize(design.TextXS).
+									TextColor(design.ColorForeground()).
+									SingleLine().
+									Shrink(1)
+							})
+							if shown {
+								design.Icon(c, "eye", 13.5, design.ColorBrandAccent())
+							} else {
+								design.Icon(c, "eye-off", 13.5, design.ColorMutedForeground())
+							}
 						})
 					}
-					renderSysRow("sys-prop-content", "book-open", "Content", sysProps.Content, "content")
-					renderSysRow("sys-prop-edited", "clock", "Last edited", sysProps.Edited, "edited")
-					renderSysRow("sys-prop-created", "calendar", "Created", sysProps.Created, "created")
 
-					design.Separator(c)
-					ui.Text(c, "Custom properties").Font(theme.UIFamily()).FontSize(11).FontWeight(600).TextColor(design.ColorMutedForeground())
-
-					if len(props) == 0 {
-						design.MutedLabel(c, "No custom properties")
-					}
 					for _, p := range props {
 						prop := p
-						hidden := cs.hiddenPropIDs[prop.ID]
-						ui.Row(c).FillWidth().Height(28).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(4).Children(func() {
-							btn := ui.ButtonBase(c.Key("pm-edit-"+prop.ID)).
-								Label("Edit property: " + prop.Name).
-								Grow(1).FillHeight().Padding(0, 6).Radius(6).
-								Row().Gap(6).Justify(ui.Start).AlignItems(ui.Center).
-								FocusRing(false).Cursor(ui.CursorPointer).
-								OnClick(func() {
-									cs.propsMenuOpen = false
-									a.openEditPropertyDialog(db.ID, prop)
-								})
-							if btn.Hovered() {
-								btn.Background(design.ColorWashHover())
-							}
-							btn.Children(func() {
-								design.Icon(c, propTypeIcon(prop.Type), 13, design.ColorMutedForeground())
-								ui.Text(c, prop.Name).Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorForeground()).SingleLine().Shrink(1)
-							})
-
-							eyeIcon := "eye"
-							if hidden {
-								eyeIcon = "eye-off"
-							}
-							design.GhostButton("pm-vis-"+prop.ID).
-								Size(design.ButtonXs).
-								Icon(eyeIcon).
-								Tooltip("Toggle visibility").
-								OnClick(func() {
-									if cs.hiddenPropIDs[prop.ID] {
-										delete(cs.hiddenPropIDs, prop.ID)
-									} else {
-										cs.hiddenPropIDs[prop.ID] = true
-									}
-									a.st.Invalidate()
-								}).
-								Render(c).
-								Label("Visibility: " + prop.Name)
-						})
+						renderToggleRow("pm-vis-"+prop.ID, prop.Name, propTypeIcon(prop.Type), !hiddenSet[prop.ID], prop.ID)
 					}
 
+					if len(props) > 0 {
+						design.Separator(c)
+					}
+					renderToggleRow("pm-vis-edited", "Last edited", "clock", showEdited, viewSysPropEdited)
+					renderToggleRow("pm-vis-created", "Created", "calendar", showCreated, viewSysPropCreated)
+
 					design.Separator(c)
-					design.OutlineButton("pm-new-prop").
+					design.GhostButton("pm-new-prop").
 						Size(design.ButtonXs).
 						Icon("plus").
 						Label("New property").
 						OnClick(func() {
+							anchor := cs.propsMenuRect
 							cs.propsMenuOpen = false
-							a.openNewPropertyDialog(db.ID)
+							a.openNewPropertyPopover(db.ID, anchor)
 						}).
 						Render(c).
 						FillWidth()
@@ -2814,12 +2922,13 @@ func (a *App) renderCollectionPropsPopover(
 	})
 }
 
-// --- Visual 2×3 New Property / Edit Property Dialog (ZERO cramped native <select>!) ---
+// --- Inline Anchored Property Popover (Replaces heavy centered modal!) ---
 
-func (a *App) openNewPropertyDialog(dbID string) {
+func (a *App) openNewPropertyPopover(dbID string, anchor ui.Rect) {
 	cs := a.colState()
 	a.closeCollectionPopovers()
 	cs.propEditorOpen = true
+	cs.propEditorRect = anchor
 	cs.propEditorDBID = dbID
 	cs.propEditorPropID = ""
 	cs.propEditorName = ""
@@ -2830,10 +2939,11 @@ func (a *App) openNewPropertyDialog(dbID string) {
 	a.st.Invalidate()
 }
 
-func (a *App) openEditPropertyDialog(dbID string, prop model.PropertyDefinition) {
+func (a *App) openEditPropertyPopover(dbID string, prop model.PropertyDefinition, anchor ui.Rect) {
 	cs := a.colState()
 	a.closeCollectionPopovers()
 	cs.propEditorOpen = true
+	cs.propEditorRect = anchor
 	cs.propEditorDBID = dbID
 	cs.propEditorPropID = prop.ID
 	cs.propEditorName = prop.Name
@@ -2844,7 +2954,7 @@ func (a *App) openEditPropertyDialog(dbID string, prop model.PropertyDefinition)
 	a.st.Invalidate()
 }
 
-func (a *App) renderPropertyEditorDialog(c *ui.Context, db model.Database) {
+func (a *App) renderPropertyEditorPopover(c *ui.Context, db model.Database) {
 	cs := a.colState()
 	if !cs.propEditorOpen || cs.propEditorDBID != db.ID {
 		return
@@ -2854,7 +2964,7 @@ func (a *App) renderPropertyEditorDialog(c *ui.Context, db model.Database) {
 	if isEdit {
 		title = "Edit property"
 	}
-	closeDlg := func() {
+	closePop := func() {
 		cs.propEditorOpen = false
 	}
 	addDraftOpt := func() {
@@ -2874,7 +2984,7 @@ func (a *App) renderPropertyEditorDialog(c *ui.Context, db model.Database) {
 	save := func() {
 		ops := a.st.NoteOps()
 		if ops == nil {
-			closeDlg()
+			closePop()
 			return
 		}
 		name := strings.TrimSpace(cs.propEditorName)
@@ -2913,28 +3023,170 @@ func (a *App) renderPropertyEditorDialog(c *ui.Context, db model.Database) {
 				return
 			}
 		}
-		closeDlg()
+		closePop()
 		_ = a.st.Refresh(context.Background())
 	}
 
+	anchor := cs.propEditorRect
+	if anchor.W <= 0 {
+		winW, _ := c.Size()
+		if winW <= 0 {
+			winW = 1024
+		}
+		anchor = ui.Rect{X: winW - 64, Y: 132, W: 28, H: 28}
+	}
+	left, top, fitH, _ := placePopover(c, anchor, design.AlignEnd, 280, 340, 500)
+
 	ui.Overlay(c, func() {
-		design.Scrim(c, "prop-editor-scrim", closeDlg, func(c *ui.Context) {
-			design.NewDialog("prop-editor-dialog").
-				Width(440).
-				Title(title).
-				Closable(closeDlg).
-				OnEscape(closeDlg).
-				Footer(func(c *ui.Context) {
+		design.NewPopover("col-prop-editor-popover").
+			Padded().
+			Width(280).
+			Fit(fitH).
+			OnClickOutside(closePop).
+			Render(c, func(c *ui.Context) {
+				ui.Column(c).FillWidth().Gap(8).Children(func() {
+					// 1. Header label ("New property" or "Edit property")
+					ui.Text(c, title).
+						Font(theme.UIFamily()).
+						FontSize(11.5).
+						FontWeight(600).
+						TextColor(design.ColorMutedForeground())
+
+					// 2. Auto-focused Property Name TextField (submits on Enter!)
+					f := design.TextField(c, "pe-name-field", &cs.propEditorName, "Property name…",
+						design.WithFieldSize(design.FieldSm),
+						design.WithOnSubmit(func(string) { save() }),
+					)
+					if cs.propEditorFocus {
+						f.Focus()
+						cs.propEditorFocus = false
+					}
+
+					// 3. Compact Notion-style list of the 6 property types with icons & active checkmark
+					ui.Column(c).FillWidth().Gap(2).Children(func() {
+						ui.Text(c, "Type").
+							Font(theme.UIFamily()).
+							FontSize(10.5).
+							FontWeight(500).
+							TextColor(design.ColorMutedForeground())
+						for _, meta := range collectionPropTypes {
+							m := meta
+							selected := cs.propEditorType == m.Key
+							rowBtn := ui.ButtonBase(c.Key("pe-type-" + m.Key)).
+								Label("Type: " + m.Label).
+								FillWidth().
+								Height(28).
+								Padding(0, 8).
+								Radius(design.InnerRadius(design.SurfaceRadiusPopover(), 6)).
+								Row().Justify(ui.SpaceBetween).AlignItems(ui.Center).
+								FocusRing(false).
+								Cursor(ui.CursorPointer).
+								OnClick(func() {
+									cs.propEditorType = m.Key
+									a.st.Invalidate()
+								})
+							if selected {
+								rowBtn.Background(design.ColorWashActive())
+							} else if rowBtn.Hovered() {
+								rowBtn.Background(design.ColorWashHover())
+							}
+							rowBtn.Children(func() {
+								icCol := design.ColorMutedForeground()
+								if selected {
+									icCol = design.ColorBrandAccent()
+								}
+								ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+									design.Icon(c, m.Icon, 13.5, icCol)
+									ui.Text(c, m.Label).
+										Font(theme.UIFamily()).
+										FontSize(design.TextXS).
+										FontWeight(500).
+										TextColor(design.ColorForeground()).
+										SingleLine()
+								})
+								if selected {
+									design.Icon(c, "check", 13, design.ColorBrandAccent())
+								}
+							})
+						}
+					})
+
+					// 4. Inline Select Options Builder (when type == "select")
+					if cs.propEditorType == "select" {
+						design.Separator(c)
+						ui.Column(c).FillWidth().Gap(6).Children(func() {
+							ui.Text(c, "Options").
+								Font(theme.UIFamily()).
+								FontSize(10.5).
+								FontWeight(500).
+								TextColor(design.ColorMutedForeground())
+
+							for idx := range cs.propEditorOpts {
+								i := idx
+								opt := cs.propEditorOpts[i]
+								_, _, dotFg := design.SemanticTagColors(opt.Color)
+								ui.Row(c).Key("pe-opt-"+opt.ID).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+									dot := ui.ButtonBase(c.Key("pe-opt-col-" + opt.ID)).
+										Label("Change color: " + opt.Label).
+										Size(18, 18).Radius(9).Center().
+										FocusRing(false).Cursor(ui.CursorPointer).
+										OnClick(func() {
+											cs.propEditorOpts[i].Color = nextSemanticColor(cs.propEditorOpts[i].Color)
+											a.st.Invalidate()
+										})
+									if dot.Hovered() {
+										dot.Background(design.ColorWashHover())
+									}
+									dot.Children(func() {
+										ui.Box(c).Size(9, 9).Radius(4.5).Background(dotFg)
+									})
+
+									renderSemanticPill(c, opt.Label, opt.Color)
+									ui.Spacer(c)
+
+									design.GhostButton("pe-opt-rm-" + opt.ID).
+										Size(design.ButtonXs).
+										Icon("x").
+										Tooltip("Remove option").
+										OnClick(func() {
+											cs.propEditorOpts = append(cs.propEditorOpts[:i], cs.propEditorOpts[i+1:]...)
+											a.st.Invalidate()
+										}).
+										Render(c).
+										Label("Remove option: " + opt.Label)
+								})
+							}
+
+							ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
+								design.TextField(c, "pe-new-opt", &cs.propEditorNewOpt, "Add option…",
+									design.WithFieldSize(design.FieldSm),
+									design.WithOnSubmit(func(string) { addDraftOpt() }),
+								).Grow(1).MinWidth(0)
+								design.OutlineButton("pe-add-opt-btn").
+									Size(design.ButtonXs).
+									Icon("plus").
+									Label("Add").
+									OnClick(addDraftOpt).
+									Render(c)
+							})
+						})
+					}
+
+					// 5. Action footer: Delete (when editing) + Cancel + Save
+					design.Separator(c)
 					ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
 						if isEdit {
-							design.DestructiveButton("pe-delete").
-								Size(design.ButtonSm).
-								Icon("trash-2").
+							delBtn := ui.ButtonBase(c.Key("pe-delete")).
 								Label("Delete").
+								Height(26).Padding(0, 8).
+								Radius(design.SurfaceRadiusControl()).
+								Row().Gap(5).AlignItems(ui.Center).
+								FocusRing(false).
+								Cursor(ui.CursorPointer).
 								OnClick(func() {
 									ops := a.st.NoteOps()
 									pid := cs.propEditorPropID
-									closeDlg()
+									closePop()
 									if ops != nil {
 										if err := ops.DeleteProperty(context.Background(), pid, false); err != nil {
 											a.ToastError("Failed to delete property", err.Error())
@@ -2943,134 +3195,31 @@ func (a *App) renderPropertyEditorDialog(c *ui.Context, db model.Database) {
 										_ = a.st.Refresh(context.Background())
 										a.ToastSuccess("Property deleted")
 									}
-								}).
-								Render(c)
+								})
+							if delBtn.Hovered() {
+								delBtn.Background(design.ColorDestructiveSoft())
+							}
+							delBtn.Children(func() {
+								design.Icon(c, "trash-2", 12.5, design.ColorDestructive())
+								ui.Text(c, "Delete").
+									Font(theme.UIFamily()).
+									FontSize(design.TextXS).
+									FontWeight(500).
+									TextColor(design.ColorDestructive()).
+									SingleLine()
+							})
 						} else {
 							ui.Box(c).Width(1)
 						}
 
-						ui.Row(c).Gap(8).Children(func() {
-							design.OutlineButton("pe-cancel").Size(design.ButtonSm).Label("Cancel").OnClick(closeDlg).Render(c)
-							design.PrimaryButton("pe-save").Size(design.ButtonSm).Label("Save").OnClick(save).Render(c)
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+							design.GhostButton("pe-cancel").Size(design.ButtonXs).Label("Cancel").OnClick(closePop).Render(c)
+							design.PrimaryButton("pe-save").Size(design.ButtonXs).Label("Save").OnClick(save).Render(c)
 						})
-					})
-				}).
-				Render(c, func(c *ui.Context) {
-					ui.Column(c).FillWidth().Gap(14).Children(func() {
-						// 1. Property Name
-						ui.Column(c).FillWidth().Gap(6).Children(func() {
-							design.Label(c, "Property name")
-							f := design.TextField(c, "pe-name-field", &cs.propEditorName, "e.g. Status, Priority, Rating, URL…",
-								design.WithOnSubmit(func(string) { save() }),
-							)
-							if cs.propEditorFocus {
-								f.Focus()
-								cs.propEditorFocus = false
-							}
-						})
-
-						// 2. Visual 2×3 Icon Type Grid (NO native <select>!)
-						ui.Column(c).FillWidth().Gap(6).Children(func() {
-							design.Label(c, "Property type")
-							for rowIdx := 0; rowIdx < 2; rowIdx++ {
-								ui.Row(c).FillWidth().Gap(6).Children(func() {
-									for colIdx := 0; colIdx < 3; colIdx++ {
-										m := collectionPropTypes[rowIdx*3+colIdx]
-										selected := cs.propEditorType == m.Key
-										tile := ui.ButtonBase(c.Key("pe-type-"+m.Key)).
-											Label("Type: " + m.Label).
-											Grow(1).Shrink(1).Basis(0).
-											Height(40).
-											Padding(0, 10).
-											Radius(design.SurfaceRadiusControl()).
-											Row().Gap(8).Justify(ui.Start).AlignItems(ui.Center).
-											FocusRing(false).
-											Cursor(ui.CursorPointer).
-											OnClick(func() {
-												cs.propEditorType = m.Key
-												a.st.Invalidate()
-											})
-										if selected {
-											tile.Background(design.ColorWashActive()).Border(1.5, design.ColorBrandAccent())
-										} else {
-											tile.Background(design.ColorSurfaceSubtle()).Border(1, design.ColorBorder())
-										}
-										tile.Children(func() {
-											icCol := design.ColorMutedForeground()
-											if selected {
-												icCol = design.ColorBrandAccent()
-											}
-											design.Icon(c, m.Icon, 15, icCol)
-											ui.Text(c, m.Label).Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(500).TextColor(design.ColorForeground()).SingleLine()
-										})
-									}
-								})
-							}
-						})
-
-						// 3. Live Select Options Builder (when type == "select")
-						if cs.propEditorType == "select" {
-							ui.Column(c).FillWidth().Gap(8).
-								Padding(10, 12).
-								Radius(design.SurfaceRadiusControl()).
-								Background(design.ColorSurfaceSubtle()).
-								Border(1, design.ColorBorder()).
-								Children(func() {
-									ui.Text(c, "Options (click dot to change color)").Font(theme.UIFamily()).FontSize(11.5).FontWeight(600).TextColor(design.ColorMutedForeground())
-
-									for idx := range cs.propEditorOpts {
-										i := idx
-										opt := cs.propEditorOpts[i]
-										_, _, dotFg := design.SemanticTagColors(opt.Color)
-										ui.Row(c).Key("pe-opt-"+opt.ID).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-											dot := ui.ButtonBase(c.Key("pe-opt-col-"+opt.ID)).
-												Label("Change color: " + opt.Label).
-												Size(20, 20).Radius(10).Center().
-												FocusRing(false).Cursor(ui.CursorPointer).
-												OnClick(func() {
-													cs.propEditorOpts[i].Color = nextSemanticColor(cs.propEditorOpts[i].Color)
-													a.st.Invalidate()
-												})
-											if dot.Hovered() {
-												dot.Background(design.ColorWashHover())
-											}
-											dot.Children(func() {
-												ui.Box(c).Size(10, 10).Radius(5).Background(dotFg)
-											})
-
-											renderSemanticPill(c, opt.Label, opt.Color)
-											ui.Spacer(c)
-
-											design.GhostButton("pe-opt-rm-"+opt.ID).
-												Size(design.ButtonXs).
-												Icon("x").
-												Tooltip("Remove option").
-												OnClick(func() {
-													cs.propEditorOpts = append(cs.propEditorOpts[:i], cs.propEditorOpts[i+1:]...)
-													a.st.Invalidate()
-												}).
-												Render(c).
-												Label("Remove option: " + opt.Label)
-										})
-									}
-
-									ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-										design.TextField(c, "pe-new-opt", &cs.propEditorNewOpt, "Add option…",
-											design.WithFieldSize(design.FieldSm),
-											design.WithOnSubmit(func(string) { addDraftOpt() }),
-										).Grow(1).MinWidth(0)
-										design.OutlineButton("pe-add-opt-btn").
-											Size(design.ButtonSm).
-											Icon("plus").
-											Label("Add").
-											OnClick(addDraftOpt).
-											Render(c)
-									})
-								})
-						}
 					})
 				})
-		})
+			}).
+			Absolute().Left(left).Top(top)
 	})
 }
 
