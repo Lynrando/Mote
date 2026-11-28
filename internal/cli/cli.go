@@ -58,7 +58,7 @@ func DefaultRunner() *Runner {
 // IsCLISubcommand reports whether cmd is a user-facing note/MCP CLI subcommand.
 func IsCLISubcommand(cmd string) bool {
 	switch cmd {
-	case "add", "update", "edit", "append", "ls", "show", "backlinks", "search", "mv", "tag", "pin", "unpin", "rm", "restore", "folder", "template", "board", "export", "import", "mcp":
+	case "add", "update", "edit", "append", "ls", "show", "backlinks", "search", "mv", "tag", "pin", "unpin", "rm", "restore", "folder", "collection", "db", "template", "board", "export", "import", "mcp":
 		return true
 	default:
 		return false
@@ -207,6 +207,8 @@ func (r *Runner) Run(ctx context.Context, args []string) error {
 		return r.runRestore(ctx, opts, rest)
 	case "folder":
 		return r.runFolder(ctx, opts, rest)
+	case "collection", "db":
+		return r.runCollection(ctx, opts, rest)
 	case "template":
 		return r.runTemplate(ctx, opts, rest)
 	case "board":

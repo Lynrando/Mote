@@ -205,7 +205,7 @@ func (e *Engine) handleInitialize(req RPCRequest) *RPCResponse {
 }
 
 func (e *Engine) toolDefinitions() []toolDefinition {
-	return []toolDefinition{
+	base := []toolDefinition{
 		{
 			Name:        "search_notes",
 			Description: "Search active notes across title, content, tags, and folder paths with relevance ranking.",
@@ -380,6 +380,9 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 				"required": []string{"template"},
 			},
 		},
+	}
+	base = append(base, e.collectionToolDefinitions()...)
+	base = append(base, []toolDefinition{
 		{
 			Name:        "list_whiteboards",
 			Description: "List local whiteboards (compact summaries with element counts and optional thumbnail_svg, omitting heavy scene_json).",
@@ -421,7 +424,8 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 				"required": []string{"whiteboard_id", "note_id"},
 			},
 		},
-	}
+	}...)
+	return base
 }
 
 func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCResponse {
@@ -434,6 +438,10 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 	}
 	if len(params.Arguments) == 0 {
 		params.Arguments = json.RawMessage("{}")
+	}
+
+	if resp, handled := e.handleCollectionToolsCall(ctx, req.ID, params.Name, params.Arguments); handled {
+		return resp
 	}
 
 	switch params.Name {
@@ -683,7 +691,7 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 }
 
 func (e *Engine) resourceDefinitions() []resourceDefinition {
-	return []resourceDefinition{
+	res := []resourceDefinition{
 		{
 			URI:         "mote://notes/recent",
 			Name:        "Recent Notes",
@@ -703,10 +711,12 @@ func (e *Engine) resourceDefinitions() []resourceDefinition {
 			MimeType:    "application/json",
 		},
 	}
+	res = append(res, e.collectionResourceDefinitions()...)
+	return res
 }
 
 func (e *Engine) resourceTemplateDefinitions() []resourceTemplateDefinition {
-	return []resourceTemplateDefinition{
+	tpls := []resourceTemplateDefinition{
 		{
 			URITemplate: "mote://notes/{id}",
 			Name:        "Note by ID",
@@ -714,6 +724,8 @@ func (e *Engine) resourceTemplateDefinitions() []resourceTemplateDefinition {
 			MimeType:    "text/markdown",
 		},
 	}
+	tpls = append(tpls, e.collectionResourceTemplateDefinitions()...)
+	return tpls
 }
 
 func (e *Engine) handleResourcesRead(ctx context.Context, req RPCRequest) *RPCResponse {
@@ -725,6 +737,9 @@ func (e *Engine) handleResourcesRead(ctx context.Context, req RPCRequest) *RPCRe
 	}
 
 	uri := strings.TrimSpace(params.URI)
+	if resp, handled := e.handleCollectionResourceRead(ctx, req.ID, uri); handled {
+		return resp
+	}
 	switch {
 	case uri == "mote://notes/recent":
 		res, err := e.ops.ListNotes(ctx, noteops.ListNotesInput{Scope: "all", Limit: 20})
