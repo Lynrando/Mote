@@ -205,7 +205,7 @@ func (e *Engine) handleInitialize(req RPCRequest) *RPCResponse {
 }
 
 func (e *Engine) toolDefinitions() []toolDefinition {
-	return []toolDefinition{
+	defs := []toolDefinition{
 		{
 			Name:        "search_notes",
 			Description: "Search active notes across title, content, tags, and folder paths with relevance ranking.",
@@ -422,6 +422,7 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 			},
 		},
 	}
+	return append(defs, e.whiteboardToolDefinitions()...)
 }
 
 func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCResponse {
@@ -678,12 +679,15 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 		return toolResp(req.ID, res, err)
 
 	default:
+		if resp, handled := e.handleWhiteboardToolCall(ctx, req.ID, params.Name, params.Arguments); handled {
+			return resp
+		}
 		return errorResp(req.ID, ErrCodeInvalidParams, fmt.Sprintf("unknown tool: %s", params.Name))
 	}
 }
 
 func (e *Engine) resourceDefinitions() []resourceDefinition {
-	return []resourceDefinition{
+	defs := []resourceDefinition{
 		{
 			URI:         "mote://notes/recent",
 			Name:        "Recent Notes",
@@ -703,10 +707,11 @@ func (e *Engine) resourceDefinitions() []resourceDefinition {
 			MimeType:    "application/json",
 		},
 	}
+	return append(defs, e.whiteboardResourceDefinitions()...)
 }
 
 func (e *Engine) resourceTemplateDefinitions() []resourceTemplateDefinition {
-	return []resourceTemplateDefinition{
+	defs := []resourceTemplateDefinition{
 		{
 			URITemplate: "mote://notes/{id}",
 			Name:        "Note by ID",
@@ -714,6 +719,7 @@ func (e *Engine) resourceTemplateDefinitions() []resourceTemplateDefinition {
 			MimeType:    "text/markdown",
 		},
 	}
+	return append(defs, e.whiteboardResourceTemplateDefinitions()...)
 }
 
 func (e *Engine) handleResourcesRead(ctx context.Context, req RPCRequest) *RPCResponse {
@@ -789,6 +795,9 @@ func (e *Engine) handleResourcesRead(ctx context.Context, req RPCRequest) *RPCRe
 		})
 
 	default:
+		if resp, handled := e.handleWhiteboardResourceRead(ctx, req.ID, uri); handled {
+			return resp
+		}
 		return errorResp(req.ID, ErrCodeResourceNotFound, fmt.Sprintf("unknown resource URI: %s", uri))
 	}
 }
