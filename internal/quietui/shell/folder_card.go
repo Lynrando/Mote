@@ -411,17 +411,30 @@ func paintFolderBackAndPapers(
 ) {
 	backPath := buildQuietFolderBackPath(r.X, r.Y, pose.w, pose.h, pose.lift)
 
-	// Calibrated back-plate gradient for Light (#e8eaee -> #f1f2f4) and Dark (#2d2d30 -> #252528).
+	// Calibrated back-plate gradient per surface preset:
+	// Apple Glass uses cool frosted slate-blue tint; Crafted Minimal uses warm architectural stone.
 	var backFrom, backTo, backStroke ui.Color
 	var strokeW float32 = 0.75
 	if dark {
-		backFrom = theme.Hex(0x323236)
-		backTo = theme.Hex(0x28282b)
-		backStroke = design.Alpha(theme.Hex(theme.N00), 0.11)
+		if theme.IsGlassSurface() {
+			backFrom = theme.Hex(0x283244)
+			backTo = theme.Hex(0x1e2534)
+			backStroke = design.Alpha(theme.Hex(0x93c5fd), 0.16)
+		} else {
+			backFrom = theme.Hex(0x303034)
+			backTo = theme.Hex(0x26262a)
+			backStroke = design.Alpha(theme.Hex(theme.N00), 0.11)
+		}
 	} else {
-		backFrom = theme.Hex(0xe5e7eb)
-		backTo = theme.Hex(0xf1f2f4)
-		backStroke = theme.CA(theme.N1000, 0.08)
+		if theme.IsGlassSurface() {
+			backFrom = theme.Hex(0xdce6f4)
+			backTo = theme.Hex(0xeaf0f9)
+			backStroke = theme.RGBF(85, 118, 170, 0.16)
+		} else {
+			backFrom = theme.Hex(0xe9e8e3)
+			backTo = theme.Hex(0xf2f1ed)
+			backStroke = theme.CA(theme.N1000, 0.09)
+		}
 	}
 	if dropOver {
 		backFrom = theme.BlockHover()
@@ -479,19 +492,31 @@ func paintFolderFrostedFront(
 	}
 	p.Shadow(shadowRect, 18, 0, 8+5*liftAmt, 22+8*liftAmt, -2, theme.RGBF(0, 0, 0, shadowAlpha))
 
-	// Frosted translucent glass pocket: milky translucent at top so papers peek through,
-	// settling into crisp near-opaque Light #f1f2f4 / Dark #2d2d30 where the folder title sits.
+	// Frosted translucent glass pocket: airy cool-tinted frosted white in Apple Glass,
+	// warm architectural paper pocket in Crafted Minimal.
 	var topGlass, midGlass, botGlass ui.Color
 	if dark {
-		base := theme.Hex(0x2d2d30)
-		topGlass = design.Alpha(base, 0.80)
-		midGlass = design.Alpha(base, 0.96)
-		botGlass = design.Alpha(theme.Hex(0x29292c), 0.98)
+		if theme.IsGlassSurface() {
+			base := theme.Hex(0x252e40)
+			topGlass = design.Alpha(theme.Hex(0x323e54), 0.78)
+			midGlass = design.Alpha(base, 0.94)
+			botGlass = design.Alpha(theme.Hex(0x1f2736), 0.98)
+		} else {
+			base := theme.Hex(0x2d2d30)
+			topGlass = design.Alpha(base, 0.84)
+			midGlass = design.Alpha(base, 0.96)
+			botGlass = design.Alpha(theme.Hex(0x29292c), 0.99)
+		}
 	} else {
-		base := theme.Hex(0xf1f2f4)
-		topGlass = design.Alpha(theme.Hex(0xf7f8fa), 0.80)
-		midGlass = design.Alpha(base, 0.96)
-		botGlass = design.Alpha(base, 0.985)
+		if theme.IsGlassSurface() {
+			topGlass = design.Alpha(theme.Hex(0xf6f9ff), 0.76)
+			midGlass = design.Alpha(theme.Hex(0xedf3fb), 0.93)
+			botGlass = design.Alpha(theme.Hex(0xe6eef9), 0.97)
+		} else {
+			topGlass = design.Alpha(theme.Hex(0xf7f6f2), 0.86)
+			midGlass = design.Alpha(theme.Hex(0xf2f1ed), 0.97)
+			botGlass = design.Alpha(theme.Hex(0xeeede8), 0.99)
+		}
 	}
 	p.FillPathGradient(frontPath, ui.LinearGradient{
 		Angle: 180,

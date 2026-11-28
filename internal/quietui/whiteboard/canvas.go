@@ -621,11 +621,15 @@ func (cv *Canvas) renderEmbeddedPreview(
 
 		if len(cv.scene.Elements) == 0 {
 			ui.Column(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).
+				Radius(design.SurfaceRadiusCard()).
+				Background(design.ColorSurfaceSubtle()).
+				Border(1, design.ColorBorder()).
+				BorderStyle(ui.BorderDashed).
 				AlignItems(ui.Center).Justify(ui.Center).Gap(6).PassThrough().Children(func() {
 				design.Icon(c, "board", 20, design.ColorMutedForeground())
-				ui.Text(c, "空白白板").
+				ui.Text(c, "空白白板 · 悬停右上角编辑").
 					Font(theme.UIFamily()).
-					FontSize(12.5).
+					FontSize(12).
 					TextColor(design.ColorMutedForeground())
 			})
 		}

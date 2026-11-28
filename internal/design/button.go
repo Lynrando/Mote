@@ -90,6 +90,7 @@ type Button struct {
 	selected     bool
 	disabled     bool
 	onWash       bool
+	accent       bool
 	still        bool
 	keepFocus    bool
 	width        float32
@@ -120,6 +121,7 @@ func NewButton(id string, variant ButtonVariant) *Button {
 }
 
 func PrimaryButton(id string) *Button     { return NewButton(id, ButtonPrimary) }
+func AccentButton(id string) *Button      { return NewButton(id, ButtonPrimary).Accent() }
 func OutlineButton(id string) *Button     { return NewButton(id, ButtonOutline) }
 func SecondaryButton(id string) *Button   { return NewButton(id, ButtonSecondary) }
 func GhostButton(id string) *Button       { return NewButton(id, ButtonGhost).Size(ButtonTool) }
@@ -134,6 +136,7 @@ func (b *Button) IconEnd(name string) *Button          { b.iconEnd = name; retur
 func (b *Button) Selected(on bool) *Button             { b.selected = on; return b }
 func (b *Button) Disabled(on bool) *Button             { b.disabled = on; return b }
 func (b *Button) OnWash() *Button                      { b.onWash = true; return b }
+func (b *Button) Accent() *Button                      { b.accent = true; return b }
 func (b *Button) Still() *Button                       { b.still = true; return b }
 func (b *Button) KeepFocus() *Button                   { b.keepFocus = true; return b }
 func (b *Button) Width(w float32) *Button              { b.width = w; return b }
@@ -166,6 +169,12 @@ func (b *Button) cornerRadius() float32 {
 	if b.customRadius {
 		return b.customRadiusVal
 	}
+	if b.accent {
+		if theme.IsGlassSurface() {
+			return RadiusPill
+		}
+		return SurfaceRadiusControl()
+	}
 	r := GeoOf().ButtonR
 	limit := float32(10)
 	if b.size == ButtonXs {
@@ -191,7 +200,11 @@ func (b *Button) Render(c *ui.Context) ui.Element {
 	var fg ui.Color
 	switch b.variant {
 	case ButtonPrimary:
-		fg = ColorPrimaryForeground()
+		if b.accent {
+			fg = ColorBrandAccentForeground()
+		} else {
+			fg = ColorPrimaryForeground()
+		}
 	case ButtonDestructive:
 		fg = ColorDestructive()
 	case ButtonLink:
@@ -285,7 +298,16 @@ func (b *Button) Render(c *ui.Context) ui.Element {
 
 	switch b.variant {
 	case ButtonPrimary:
-		if hovered {
+		if b.accent {
+			if hovered {
+				el.Background(ColorBrandAccentHover())
+			} else {
+				el.Background(ColorBrandAccent())
+			}
+			if theme.IsGlassSurface() {
+				ApplyShadows(el, ShadowXs())
+			}
+		} else if hovered {
 			el.Background(ColorPrimaryHover())
 		} else {
 			el.Background(ColorPrimary())

@@ -898,7 +898,7 @@ func (a *App) MainView(c *ui.Context) {
 		if c.Vibrancy() && !theme.OpaqueWindow() && theme.IsGlassSurface() {
 			c.Root().Background(ui.Transparent)
 		} else {
-			c.Root().Background(design.ColorSurfaceSidebar())
+			c.Root().Background(design.ColorSurfaceWindowBackdrop())
 		}
 	} else {
 		c.Root().Background(design.ColorSurfaceCanvas())
@@ -910,17 +910,26 @@ func (a *App) MainView(c *ui.Context) {
 			a.renderSidebar(c, snap, prefs, target)
 		}
 
-		// Right opaque full-bleed workspace plane casting ShadowPlane() leftward onto the sidebar
+		// Right workspace surface: floating elevated 16pt rounded glass sheet in Apple Glass,
+		// or flush edge-to-edge pure editorial canvas in Crafted Minimal.
+		workspaceBg := design.ColorSurfaceCanvas()
+		if a.route == RouteHome || a.route == RouteFolder {
+			workspaceBg = design.ColorSurfaceHomeCanvas()
+		}
 		workspace := ui.Column(c).Key("quiet-workspace").
 			Grow(1).
 			Shrink(1).
 			MinWidth(0).
 			FillHeight().
-			Background(design.ColorSurfaceCanvas())
+			Background(workspaceBg)
 		if showSidebar {
 			if theme.IsMinimalSurface() {
 				workspace.BorderWidth(0, 0, 0, 0.5).BorderColor(design.ColorSurfaceRim())
 			} else {
+				workspace.Margin(8, 8, 8, 0).
+					Radius(16).
+					Border(0.5, design.ColorCardBorder()).
+					Clip()
 				design.ApplyShadows(workspace, design.ShadowPlane())
 			}
 		}

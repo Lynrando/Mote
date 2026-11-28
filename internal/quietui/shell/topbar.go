@@ -21,13 +21,18 @@ func (a *App) renderTopBar(
 		padLeft = trafficLightsInset(c)
 	}
 
+	barBg := design.ColorSurfaceCanvas()
+	if a.route == RouteHome || a.route == RouteFolder {
+		barBg = design.ColorSurfaceHomeCanvas()
+	}
+
 	ui.Row(c).Key("quiet-topbar").
 		FillWidth().
 		Height(HeaderH).
 		Padding(0, 14, 0, padLeft).
 		Gap(8).
 		AlignItems(ui.Center).
-		Background(design.ColorSurfaceCanvas()).
+		Background(barBg).
 		Shrink(0).
 		Children(func() {
 			if a.focusMode {
@@ -109,6 +114,20 @@ func (a *App) renderBrowseTopBar(
 }
 
 func (a *App) renderSearchPill(c *ui.Context) {
+	isGlass := theme.IsGlassSurface()
+	pillR := design.G.FieldSmR
+	pillBg := design.ColorSurfaceSubtle()
+	pillBorder := design.ColorBorder()
+	if isGlass {
+		pillR = design.RadiusPill
+		if theme.Dark() {
+			pillBg = design.Alpha(theme.Hex(design.N0), 0.075)
+		} else {
+			pillBg = design.Alpha(theme.Hex(design.N0), 0.88)
+		}
+		pillBorder = design.ColorCardBorder()
+	}
+
 	pill := ui.ButtonBase(c.Key("tb-search-pill")).
 		Label("搜索文档").
 		Width(308).
@@ -116,19 +135,22 @@ func (a *App) renderSearchPill(c *ui.Context) {
 		MinWidth(180).
 		Shrink(1).
 		Height(30).
-		Padding(0, 8, 0, 10).
-		Radius(design.G.FieldSmR).
+		Padding(0, 8, 0, 12).
+		Radius(pillR).
 		Row().
 		Gap(6).
 		AlignItems(ui.Center).
-		Background(design.ColorField()).
-		Border(1, design.ColorBorder()).
+		Background(pillBg).
+		Border(0.75, pillBorder).
 		FocusRing(false).
 		Cursor(ui.CursorPointer).
 		OnClick(func() { a.OpenCommandSearch() })
 
+	if isGlass {
+		design.ApplyShadows(pill, design.ShadowXs())
+	}
 	if pill.Hovered() {
-		pill.Background(design.ColorMuted()).Border(1, design.ColorRing())
+		pill.Background(design.ColorCard()).Border(0.75, design.ColorRing())
 	}
 
 	pill.Children(func() {

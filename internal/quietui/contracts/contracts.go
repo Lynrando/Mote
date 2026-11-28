@@ -267,6 +267,7 @@ type BlockEditorProps struct {
 	ExternalJSON     json.RawMessage
 	ExternalVersion  uint64
 	Compact          bool
+	SidePeek         bool
 	ReadOnly         bool
 	ShowTOC          bool
 	Placeholder      string
