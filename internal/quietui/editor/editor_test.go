@@ -953,12 +953,19 @@ func TestSelectionToolbarBlockHandleTOCTaskCheckboxAndBackspaceToTitle(t *testin
 		t.Fatalf("expected clicking collapsed Toggle H2 in TOC to auto-expand it")
 	}
 
-	// 5. Verify design.BlockHandle click opens Quiet.md block action popover (Turn into / Move up / Move down / Duplicate / Copy link / Delete)
+	// 5. Verify hover-revealed quiet block handle click opens block action popover (Turn into / Move up / Move down / Duplicate / Copy link / Delete)
 	ed.focusedBlockID = firstID
 	ed.requestFocusBlockID = firstID
 	tt.Frame()
+	for _, acc := range tt.AccessAll() {
+		if acc.Name == "paragraph" {
+			tt.Move(acc.Bounds.X+20, acc.Bounds.Y+8)
+			break
+		}
+	}
+	tt.Frame()
 	if err := tt.Click("Drag or click for options"); err != nil {
-		t.Fatalf("click design.BlockHandle failed: %v", err)
+		t.Fatalf("click block handle failed: %v", err)
 	}
 	tt.Frame()
 	if !tt.HasText("Turn into") || !tt.HasText("Duplicate") || !tt.HasText("Delete") {

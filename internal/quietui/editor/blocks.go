@@ -163,6 +163,10 @@ func themeHueOrText(hue string) ui.Color {
 
 // renderBlockList renders a vertical sequence of sibling blocks (top-level or nested).
 func (e *BlockEditor) renderBlockList(c *ui.Context, list *[]*BlockNode, props contracts.BlockEditorProps, depth int) {
+	e.renderBlockListIn(c, nil, list, props, depth)
+}
+
+func (e *BlockEditor) renderBlockListIn(c *ui.Context, parent *BlockNode, list *[]*BlockNode, props contracts.BlockEditorProps, depth int) {
 	if list == nil {
 		return
 	}
@@ -178,7 +182,7 @@ func (e *BlockEditor) renderBlockList(c *ui.Context, list *[]*BlockNode, props c
 			if blk == nil {
 				continue
 			}
-			e.renderBlockItem(c, list, idx, blk, props, depth)
+			e.renderBlockItem(c, parent, list, idx, blk, props, depth)
 		}
 	})
 }
@@ -224,9 +228,9 @@ func blockDisplayName(t string) string {
 	}
 }
 
-// renderBlockItem wraps a block with Quiet.md's design.BlockHandle, drag-and-drop reorder target,
-// scroll-into-view, visual-block breathing rhythm, non-text selection ring, and TOC/Find pulse.
-func (e *BlockEditor) renderBlockItem(c *ui.Context, list *[]*BlockNode, idx int, blk *BlockNode, props contracts.BlockEditorProps, depth int) {
+// renderBlockItem wraps a block with Notion-style quiet hover gutter handles (+ / ⋮⋮), drag-and-drop
+// reorder target, scroll-into-view, visual-block breathing rhythm, non-text selection ring, and TOC/Find pulse.
+func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]*BlockNode, idx int, blk *BlockNode, props contracts.BlockEditorProps, depth int) {
 	c.Key(blk.ID)
 	row := ui.Column(c).Radius(design.SurfaceRadiusControl())
 	if !props.Compact && depth == 0 && isVisualBreathingBlock(blk.Type) {
@@ -269,27 +273,32 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, list *[]*BlockNode, idx int
 	}
 
 	isHovered := row.Hovered()
-	isFocused := e.focusedBlockID == blk.ID || row.FocusWithin()
 	isSelected := e.selectedBlockID == blk.ID
-	menuOpen := e.blockMenuID == blk.ID || (e.slashMenu.open && e.slashMenu.fromHandle && e.slashMenu.blockID == blk.ID)
+	blockMenuOpen := e.blockMenuID == blk.ID
 
 	if isSelected {
 		row.Background(design.Alpha(design.ColorBrandAccent(), 0.08)).
 			Border(1.5, design.ColorBrandAccent())
-	} else if e.blockMenuID == blk.ID {
+	} else if blockMenuOpen {
 		row.Background(theme.BlockHover())
 	}
 
+	showGutter := !props.ReadOnly && !props.Compact
+	if showGutter && depth > 0 && parent != nil &&
+		(parent.Type == "blockquote" || parent.Type == "callout") &&
+		len(*list) == 1 && blk.Type == "paragraph" {
+		// Single-paragraph Quote / Callout behaves as one top-level block for handle actions.
+		showGutter = false
+	}
+
 	row.Children(func() {
-		lineGap := float32(4)
-		if props.Compact {
-			lineGap = 2
+		line := ui.Row(c).AlignItems(ui.Start)
+		if showGutter && depth == 0 {
+			line.Padding(0, 0, 0, EditorTopHandleGutterWidth)
 		}
-		line := ui.Row(c).AlignItems(ui.Start).Gap(lineGap)
 		line.Children(func() {
-			if !props.ReadOnly && !props.Compact && depth == 0 {
-				e.renderBlockHandle(c, idx, blk, props, depth, isHovered, isFocused || isSelected, menuOpen)
-			}
+			savedInner := e.innerHoveredThisFrame
+			e.innerHoveredThisFrame = false
 
 			body := ui.Column(c).Key("blk-body").Grow(1).Shrink(1).MinWidth(0)
 			if !props.ReadOnly && isNonTextSelectableBlock(blk.Type) {
@@ -304,6 +313,13 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, list *[]*BlockNode, idx int
 			body.Children(func() {
 				e.renderBlockContent(c, blk, props, depth)
 			})
+			childClaimedHover := e.innerHoveredThisFrame
+
+			thisClaimed := false
+			if showGutter {
+				thisClaimed = e.renderBlockHandle(c, parent, idx, blk, props, depth, isHovered && !childClaimedHover, blockMenuOpen)
+			}
+			e.innerHoveredThisFrame = savedInner || childClaimedHover || thisClaimed
 		})
 	})
 }
@@ -326,7 +342,15 @@ func handleTopMargin(blk *BlockNode, compact bool) float32 {
 			m = 6
 		}
 	case "toggleHeading":
-		m = toggleHeadingTopPad(blk, true, compact) + 1
+		base := toggleHeadingTopPad(blk, true, compact)
+		switch blk.HeadingLevel() {
+		case 1:
+			return base + 4
+		case 2:
+			return base + 2
+		default:
+			return base
+		}
 	}
 	if compact {
 		return m * 0.5
@@ -334,59 +358,97 @@ func handleTopMargin(blk *BlockNode, compact bool) float32 {
 	return m
 }
 
+func nestedGutterLeftOffset(parent *BlockNode, depth int) float32 {
+	if depth <= 0 {
+		return 0
+	}
+	if parent != nil {
+		switch parent.Type {
+		case "callout":
+			if depth == 1 {
+				return -99
+			}
+		case "blockquote":
+			if depth == 1 {
+				return -65
+			}
+		}
+	}
+	return -46
+}
+
 func (e *BlockEditor) renderBlockHandle(
 	c *ui.Context,
+	parent *BlockNode,
 	idx int,
 	blk *BlockNode,
 	props contracts.BlockEditorProps,
 	depth int,
 	isHovered bool,
-	isFocused bool,
 	menuOpen bool,
-) {
-	gutterW := float32(42)
-	if depth > 0 {
-		gutterW = 42
-	}
+) bool {
+	const gutterW float32 = 44
 	topM := handleTopMargin(blk, props.Compact)
-	isEmptyLine := blk.IsEmptyParagraph()
+	leftOff := nestedGutterLeftOffset(parent, depth)
+	slotW := gutterW
+	rightBridge := float32(0)
+	if depth > 0 && leftOff == -46 {
+		slotW = 46
+		rightBridge = 2
+	}
 
 	slot := ui.Row(c).
 		Key("blk-gutter-"+blk.ID).
-		Width(gutterW).
+		Absolute().
+		Left(leftOff).
+		Top(topM).
+		Width(slotW).
 		Height(design.HandleH).
-		Margin(topM, 0, 0, 0).
+		Padding(0, rightBridge, 0, 0).
+		Gap(1).
 		Justify(ui.End).
 		AlignItems(ui.Center).
 		Shrink(0)
 
-	slashFromHandle := isEmptyLine && e.slashMenu.open && e.slashMenu.fromHandle && e.slashMenu.blockID == blk.ID
-	showHandle := isHovered || slot.Hovered() || menuOpen || e.draggingBlockID == blk.ID || slashFromHandle
-	if !isEmptyLine && isFocused {
-		showHandle = true
-	}
+	slotHovered := slot.Hovered()
+	slashFromHandle := e.slashMenu.open && e.slashMenu.fromHandle && e.slashMenu.blockID == blk.ID
+	showHandle := ((isHovered || slotHovered) && !e.typingHideHandles) || menuOpen || e.draggingBlockID == blk.ID || slashFromHandle
 	if !showHandle {
-		return
+		return false
 	}
 
 	slot.Children(func() {
-		glyphName := ""
-		var glyphColor ui.Color
-		if !isEmptyLine {
-			glyphName = blockKindIcon(blk)
-			glyphColor = blockKindColor(blk)
-		}
+		var addRect, gripRect ui.Rect
 
-		// Record the gutter rect safely as pure value for popover anchoring (never store ui.Element).
-		var handleRect ui.Rect
-		onClick := func() {
-			if isEmptyLine {
+		// 1. Quiet borderless "+" button (20x22, Radius 5, muted foreground, wash hover only)
+		addBtn := ui.ButtonBase(c.Key("blk-add-" + blk.ID)).
+			Width(20).
+			Height(22).
+			Radius(5).
+			Center().
+			Shrink(0).
+			FocusRing(false).
+			KeepFocus().
+			Cursor(ui.CursorPointer).
+			Label("Add block below").
+			Tooltip("Click to add below")
+		if addBtn.Hovered() || slashFromHandle {
+			addBtn.Background(design.ColorWashHover())
+		}
+		addBtn.OnClick(func() {
+			e.blockMenuID = ""
+			e.blockMenuSubTurn = false
+			e.calloutMenuID = ""
+			e.codeLangMenuID = ""
+			e.tableMenuID = ""
+
+			if blk.IsEmptyParagraph() {
 				if e.slashMenu.open && e.slashMenu.fromHandle && e.slashMenu.blockID == blk.ID {
 					e.slashMenu.open = false
+					e.slashMenu.fromHandle = false
+					e.invalidate()
 					return
 				}
-				e.blockMenuID = ""
-				e.blockMenuSubTurn = false
 				e.slashMenu = slashMenuState{
 					open:             true,
 					blockID:          blk.ID,
@@ -395,60 +457,107 @@ func (e *BlockEditor) renderBlockHandle(
 					query:            "",
 					selectedIdx:      0,
 					fromHandle:       true,
-					handleAnchorRect: handleRect,
+					handleAnchorRect: addRect,
 				}
 				e.focusedBlockID = blk.ID
+				e.requestFocusBlockID = blk.ID
 				e.invalidate()
 				return
 			}
+
+			var newP *BlockNode
+			e.mutateStructural(props, func() bool {
+				newP = NewParagraphBlock("")
+				if (blk.Type == "toggleHeading" || blk.Type == "toggleBlock") && blk.IsToggleOpen() {
+					ensureToggleChildren(blk)
+					if _, content := blk.ToggleParts(); content != nil {
+						content.Children = append([]*BlockNode{newP}, content.Children...)
+						return true
+					}
+				}
+				e.doc.InsertBlockAfter(blk.ID, newP)
+				return true
+			})
+			if newP != nil {
+				e.rebuildRichStateFromAST(newP, 0)
+				anchor := addRect
+				if anchor.H > 0 {
+					anchor.Y += anchor.H + 4
+				}
+				e.slashMenu = slashMenuState{
+					open:             true,
+					blockID:          newP.ID,
+					startRune:        0,
+					endRune:          0,
+					query:            "",
+					selectedIdx:      0,
+					fromHandle:       true,
+					handleAnchorRect: anchor,
+				}
+				e.focusedBlockID = newP.ID
+				e.requestFocusBlockID = newP.ID
+				e.invalidate()
+			}
+		})
+		addBtn.Children(func() {
+			design.Icon(c, "plus", 13, design.ColorMutedForeground())
+		})
+
+		// 2. Quiet borderless "⋮⋮" drag & options handle (18x22, Radius 5, muted foreground, wash hover only)
+		gripBtn := ui.ButtonBase(c.Key("blk-handle-" + blk.ID)).
+			Width(18).
+			Height(22).
+			Radius(5).
+			Center().
+			Shrink(0).
+			FocusRing(false).
+			KeepFocus().
+			Cursor(ui.CursorGrab).
+			Label("Drag or click for options").
+			Tooltip("Drag to move · Click for options").
+			Drag(state.DragBlockPayload{NoteID: e.noteID, BlockIndex: idx})
+		if gripBtn.Hovered() || menuOpen {
+			gripBtn.Background(design.ColorWashHover())
+		}
+		if gripBtn.Dragging() {
+			e.draggingBlockID = blk.ID
+		}
+		gripBtn.OnClick(func() {
 			if e.blockMenuID == blk.ID {
 				e.blockMenuID = ""
 				e.blockMenuSubTurn = false
 			} else {
 				e.slashMenu.open = false
+				e.slashMenu.fromHandle = false
 				e.calloutMenuID = ""
 				e.codeLangMenuID = ""
 				e.tableMenuID = ""
 				e.blockMenuID = blk.ID
 				e.blockMenuSubTurn = false
-				e.blockMenuAnchorRect = handleRect
+				e.blockMenuAnchorRect = gripRect
 			}
 			e.invalidate()
-		}
+		})
+		gripBtn.Children(func() {
+			design.Icon(c, "grip-vertical", 13, design.ColorMutedForeground())
+		})
 
-		var el ui.Element
-		if isEmptyLine {
-			el = design.GhostButton("blk-handle-" + blk.ID).
-				Size(design.ButtonXs).
-				Width(26).
-				Height(design.HandleH).
-				PaddingX(0).
-				Icon("plus").
-				Selected(slashFromHandle).
-				Still().
-				KeepFocus().
-				OnClick(onClick).
-				Render(c).
-				Label("Add block below")
-		} else {
-			el = design.BlockHandle(c, "blk-handle-"+blk.ID, glyphName, glyphColor, menuOpen, onClick)
-			el.Label("Drag or click for options").Drag(state.DragBlockPayload{NoteID: e.noteID, BlockIndex: idx})
-			if el.Dragging() {
-				e.draggingBlockID = blk.ID
-			}
+		addRect = addBtn.Bounds()
+		if addRect.W == 0 && addRect.H == 0 {
+			addRect = slot.Bounds()
 		}
-
-		handleRect = el.Bounds()
-		if handleRect.W == 0 && handleRect.H == 0 {
-			handleRect = slot.Bounds()
+		gripRect = gripBtn.Bounds()
+		if gripRect.W == 0 && gripRect.H == 0 {
+			gripRect = slot.Bounds()
 		}
-		if e.blockMenuID == blk.ID && (handleRect.W > 0 || handleRect.H > 0) {
-			e.blockMenuAnchorRect = handleRect
+		if e.blockMenuID == blk.ID && (gripRect.W > 0 || gripRect.H > 0) {
+			e.blockMenuAnchorRect = gripRect
 		}
-		if e.slashMenu.open && e.slashMenu.fromHandle && e.slashMenu.blockID == blk.ID && (handleRect.W > 0 || handleRect.H > 0) {
-			e.slashMenu.handleAnchorRect = handleRect
+		if e.slashMenu.open && e.slashMenu.fromHandle && e.slashMenu.blockID == blk.ID && (addRect.W > 0 || addRect.H > 0) {
+			e.slashMenu.handleAnchorRect = addRect
 		}
 	})
+	return true
 }
 
 func blockTurnIntoItems() []struct {
@@ -465,7 +574,10 @@ func blockTurnIntoItems() []struct {
 		{Kind: "h1", Icon: "heading-1", Label: "Heading 1"},
 		{Kind: "h2", Icon: "heading-2", Label: "Heading 2"},
 		{Kind: "h3", Icon: "heading-3", Label: "Heading 3"},
-		{Kind: "toggleBlock", Icon: "chevron-right", Label: "Toggle heading"},
+		{Kind: "toggleBlock", Icon: "chevron-right", Label: "Toggle list"},
+		{Kind: "toggleH1", Icon: "heading-1", Label: "Toggle heading 1"},
+		{Kind: "toggleH2", Icon: "heading-2", Label: "Toggle heading 2"},
+		{Kind: "toggleH3", Icon: "heading-3", Label: "Toggle heading 3"},
 		{Kind: "taskList", Icon: "todo", Label: "To-do list"},
 		{Kind: "bulletList", Icon: "list", Label: "Bulleted list"},
 		{Kind: "orderedList", Icon: "list-ordered", Label: "Numbered list"},
@@ -486,7 +598,9 @@ func blockMatchesTurnKind(blk *BlockNode, kind string) bool {
 	case "h1", "h2", "h3", "h4", "h5", "h6":
 		return blk.Type == "heading" && blk.HeadingLevel() == int(kind[1]-'0')
 	case "toggleBlock":
-		return blk.Type == "toggleBlock" || blk.Type == "toggleHeading"
+		return blk.Type == "toggleBlock"
+	case "toggleH1", "toggleH2", "toggleH3", "toggleH4":
+		return blk.Type == "toggleHeading" && blk.HeadingLevel() == int(kind[7]-'0')
 	case "columns2":
 		return blk.Type == "columnList"
 	default:
@@ -637,7 +751,7 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 
 			if e.blockMenuSubTurn {
 				_, winH := c.Size()
-				subMaxH := float32(432)
+				subMaxH := float32(540)
 				if winH > 0 {
 					if avail := winH - top - design.MenuEdge; avail > design.MenuRowHMin && avail < subMaxH {
 						subMaxH = avail
@@ -964,7 +1078,7 @@ func (e *BlockEditor) renderRichTextBlockWithPad(
 			e.requestFocusBlockID = ""
 		}
 
-		if ed.Focused() {
+		if ed.Focused() && (e.requestFocusBlockID == "" || e.requestFocusBlockID == blk.ID) {
 			if e.selectedBlockID != "" {
 				e.selectedBlockID = ""
 			}
@@ -983,6 +1097,8 @@ func (e *BlockEditor) renderRichTextBlockWithPad(
 			if r, ok := st.doc.CaretRect(); ok {
 				e.focusedCaretRect = r
 			}
+			e.anyEditorFocused = true
+		} else if ed.Focused() {
 			e.anyEditorFocused = true
 		} else if e.focusedBlockID == blk.ID {
 			if b := ed.Bounds(); b.W > 0 || b.H > 0 {
@@ -1025,7 +1141,42 @@ func (e *BlockEditor) renderRichTextBlockWithPad(
 	})
 }
 
+func trimLeadingRunesFromInlines(inlines []InlineNode, dropRunes int) []InlineNode {
+	if dropRunes <= 0 {
+		return cloneInlines(inlines)
+	}
+	var out []InlineNode
+	rem := dropRunes
+	for _, in := range inlines {
+		if rem <= 0 {
+			out = append(out, in.Clone())
+			continue
+		}
+		if in.Type != "text" {
+			n := utf8.RuneCountInString(InlinesPlainText([]InlineNode{in}))
+			if n <= rem {
+				rem -= n
+			} else {
+				rem = 0
+				out = append(out, in.Clone())
+			}
+			continue
+		}
+		rs := []rune(in.Text)
+		if len(rs) <= rem {
+			rem -= len(rs)
+			continue
+		}
+		cp := in.Clone()
+		cp.Text = string(rs[rem:])
+		rem = 0
+		out = append(out, cp)
+	}
+	return out
+}
+
 func (e *BlockEditor) syncRichDocToAST(blk *BlockNode, st *blockRichState, props contracts.BlockEditorProps) {
+	e.markTypingHideHandles()
 	before := e.doc.Clone()
 	anchor, caret := st.doc.Selection()
 	newInlines := RichTextToInlines(st.doc.Text(), st.reg)
@@ -1042,7 +1193,48 @@ func (e *BlockEditor) syncRichDocToAST(blk *BlockNode, st *blockRichState, props
 	blk.Inlines = newInlines
 	st.syncedVer = st.doc.Version()
 
-	// 2. Check instant Markdown block shortcuts when editing a paragraph
+	// 2a. Check instant Markdown heading shortcuts (# .. ####) inside any Toggle summary!
+	if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") && len(blk.Inlines) > 0 {
+		plain := InlinesPlainText(blk.Inlines)
+		if !strings.Contains(plain, "\n") {
+			matchedLvl := 0
+			prefixRunes := 0
+			for lvl := 4; lvl >= 1; lvl-- {
+				p1 := strings.Repeat("#", lvl) + " "
+				p2 := ">" + p1
+				if strings.HasPrefix(plain, p1) {
+					matchedLvl = lvl
+					prefixRunes = utf8.RuneCountInString(p1)
+					break
+				}
+				if strings.HasPrefix(plain, p2) {
+					matchedLvl = lvl
+					prefixRunes = utf8.RuneCountInString(p2)
+					break
+				}
+			}
+			if matchedLvl > 0 {
+				if loc, ok := e.doc.FindBlock(blk.ID); ok && loc.Parent != nil &&
+					(loc.Parent.Type == "toggleBlock" || loc.Parent.Type == "toggleHeading") {
+					parent := loc.Parent
+					open := parent.IsToggleOpen()
+					parent.Type = "toggleHeading"
+					parent.SetAttr("level", matchedLvl)
+					parent.SetAttr("open", open)
+					blk.Inlines = trimLeadingRunesFromInlines(blk.Inlines, prefixRunes)
+					newCaret := max(0, caret-prefixRunes)
+					e.history.Push(before, blk.ID, anchor, caret, "", e.now())
+					e.rebuildRichStateFromAST(blk, newCaret)
+					e.closeInlineMenus()
+					e.emitChange(props)
+					e.invalidate()
+					return
+				}
+			}
+		}
+	}
+
+	// 2b. Check instant Markdown block shortcuts when editing a paragraph
 	if blk.Type == "paragraph" && len(blk.Inlines) > 0 {
 		plain := InlinesPlainText(blk.Inlines)
 		if !strings.Contains(plain, "\n") {
@@ -1109,6 +1301,7 @@ func (e *BlockEditor) applyMarkdownShortcut(blk *BlockNode, sc MarkdownShortcutR
 		focusID = next.ID
 		e.mathEditBlockID = next.ID
 		e.mathEditLatex = ""
+		e.mathEditFocusInput = true
 		e.mathEditAnchorRect = e.focusedAnchorBounds
 	default:
 		return
@@ -1187,6 +1380,7 @@ func (e *BlockEditor) handleRichBlockKey(blk *BlockNode, st *blockRichState, key
 	if props.ReadOnly {
 		return false
 	}
+	e.markTypingHideHandles()
 
 	if key == ui.KeyEnter && mods == 0 {
 		e.splitRichBlockAtCaret(blk, st, props)
@@ -1297,6 +1491,44 @@ func (e *BlockEditor) splitRichBlockAtCaret(blk *BlockNode, st *blockRichState, 
 	rightInlines := RichTextToInlines(rightText, st.reg)
 
 	if loc, ok := e.doc.FindBlock(blk.ID); ok && loc.Parent != nil {
+		// Pressing Enter inside a Toggle summary keeps leftInlines in summary and never corrupts [summary, content]:
+		// - Open toggle: inserts/focuses at index 0 inside toggleHeadingContent.
+		// - Closed toggle: inserts a sibling paragraph immediately after the parent toggle.
+		if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") &&
+			(loc.Parent.Type == "toggleBlock" || loc.Parent.Type == "toggleHeading") {
+			e.history.Push(before, blk.ID, a, z, "", e.now())
+			blk.Inlines = leftInlines
+			e.rebuildRichStateFromAST(blk, lo)
+
+			toggle := loc.Parent
+			ensureToggleChildren(toggle)
+			_, content := toggle.ToggleParts()
+			if toggle.IsToggleOpen() && content != nil {
+				if len(rightInlines) == 0 && len(content.Children) == 1 && content.Children[0].IsEmptyParagraph() {
+					target := content.Children[0]
+					e.rebuildRichStateFromAST(target, 0)
+					e.focusedBlockID = target.ID
+					e.requestFocusBlockID = target.ID
+				} else {
+					newP := &BlockNode{ID: nextBlockID(), Type: "paragraph", Inlines: rightInlines}
+					content.Children = append([]*BlockNode{newP}, content.Children...)
+					e.rebuildRichStateFromAST(newP, 0)
+					e.focusedBlockID = newP.ID
+					e.requestFocusBlockID = newP.ID
+				}
+			} else {
+				newP := &BlockNode{ID: nextBlockID(), Type: "paragraph", Inlines: rightInlines}
+				e.doc.InsertBlockAfter(toggle.ID, newP)
+				e.rebuildRichStateFromAST(newP, 0)
+				e.focusedBlockID = newP.ID
+				e.requestFocusBlockID = newP.ID
+			}
+			e.closeInlineMenus()
+			e.emitChange(props)
+			e.invalidate()
+			return
+		}
+
 		if loc.Parent.Type == "listItem" || loc.Parent.Type == "taskItem" {
 			itemLoc, okItem := e.doc.FindBlock(loc.Parent.ID)
 			if okItem && itemLoc.List != nil && itemLoc.Parent != nil {
@@ -1496,6 +1728,69 @@ func (e *BlockEditor) handleBackspaceAtStart(blk *BlockNode, props contracts.Blo
 			return true
 		})
 		return true
+	}
+
+	// 1b. Toggle summary at (0, 0) unwraps toggle cleanly into heading/paragraph while preserving children below it.
+	if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") &&
+		loc.Parent != nil && (loc.Parent.Type == "toggleHeading" || loc.Parent.Type == "toggleBlock") {
+		toggle := loc.Parent
+		toggleLoc, okT := e.doc.FindBlock(toggle.ID)
+		if okT && toggleLoc.List != nil {
+			e.mutateStructural(props, func() bool {
+				var unwrapped *BlockNode
+				if toggle.Type == "toggleHeading" {
+					unwrapped = &BlockNode{
+						ID:      blk.ID,
+						Type:    "heading",
+						Attrs:   map[string]any{"level": toggle.HeadingLevel()},
+						Inlines: cloneInlines(blk.Inlines),
+					}
+				} else {
+					unwrapped = &BlockNode{
+						ID:      blk.ID,
+						Type:    "paragraph",
+						Inlines: cloneInlines(blk.Inlines),
+					}
+				}
+				replacements := []*BlockNode{unwrapped}
+				if _, content := toggle.ToggleParts(); content != nil {
+					for i, ch := range content.Children {
+						if ch == nil {
+							continue
+						}
+						if len(content.Children) == 1 && i == 0 && ch.IsEmptyParagraph() {
+							continue
+						}
+						replacements = append(replacements, ch)
+					}
+				}
+				*toggleLoc.List = slices.Replace(*toggleLoc.List, toggleLoc.Index, toggleLoc.Index+1, replacements...)
+				e.rebuildRichStateFromAST(unwrapped, 0)
+				e.focusedBlockID = unwrapped.ID
+				e.requestFocusBlockID = unwrapped.ID
+				return true
+			})
+			return true
+		}
+	}
+
+	// 1c. First child inside toggleHeadingContent at (0, 0) merges back into the toggle summary.
+	if loc.Parent != nil && (loc.Parent.Type == "toggleHeadingContent" || loc.Parent.Type == "toggleBlockContent") && loc.Index == 0 {
+		if contentLoc, okC := e.doc.FindBlock(loc.Parent.ID); okC && contentLoc.Parent != nil {
+			if sum, _ := contentLoc.Parent.ToggleParts(); sum != nil {
+				e.mutateStructural(props, func() bool {
+					joinAt := utf8.RuneCountInString(InlinesPlainText(sum.Inlines))
+					sum.Inlines = append(sum.Inlines, blk.Inlines...)
+					*loc.List = slices.Delete(*loc.List, 0, 1)
+					delete(e.richStates, blk.ID)
+					e.rebuildRichStateFromAST(sum, joinAt)
+					e.focusedBlockID = sum.ID
+					e.requestFocusBlockID = sum.ID
+					return true
+				})
+				return true
+			}
+		}
 	}
 
 	// 2. Inside listItem / taskItem: unwrap to paragraph or merge with previous sibling item.
@@ -1853,28 +2148,47 @@ func cloneInlines(in []InlineNode) []InlineNode {
 
 // --- Toggle Heading & Toggle Block ---
 
+func toggleChevronTopMargin(blk *BlockNode, isHeading bool) float32 {
+	if !isHeading || blk == nil {
+		return 1
+	}
+	switch blk.HeadingLevel() {
+	case 1:
+		return 6
+	case 2:
+		return 4
+	case 3:
+		return 2
+	default:
+		return 1
+	}
+}
+
 func (e *BlockEditor) renderToggleContainer(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps, depth int, isHeading bool) {
 	ensureToggleChildren(blk)
 	summary, content := blk.ToggleParts()
 	open := blk.IsToggleOpen()
 
 	topPad := toggleHeadingTopPad(blk, isHeading, props.Compact)
+	chevronTopM := toggleChevronTopMargin(blk, isHeading)
 	col := ui.Column(c).Gap(2).Padding(topPad, 0, 0, 0)
 	col.Children(func() {
 		var parts ui.CollapsibleParts
-		header := ui.Row(c).AlignItems(ui.Center).Gap(6)
+		header := ui.Row(c).AlignItems(ui.Start).Gap(4)
 		header.Children(func() {
 			parts = ui.CollapsibleBase(c, &open)
 			trig := parts.Trigger.
-				Size(24, 24).
-				Radius(design.GeoOf().MenuRowR).
+				Size(22, 22).
+				Margin(chevronTopM, 0, 0, 0).
+				Shrink(0).
+				Radius(5).
 				Justify(ui.Center).
 				AlignItems(ui.Center).
 				Cursor(ui.CursorPointer).
 				FocusRing(false).
 				KeepFocus()
 			if trig.Hovered() {
-				trig.Background(design.ColorAccent())
+				trig.Background(design.ColorWashHover())
 			}
 			deg := 90 * parts.Progress()
 			trig.Children(func() {
@@ -1903,12 +2217,75 @@ func (e *BlockEditor) renderToggleContainer(c *ui.Context, blk *BlockNode, props
 		})
 
 		if panel := parts.Panel(func() {
-			if content != nil {
-				e.renderBlockList(c, &content.Children, props, depth+1)
+			if content == nil {
+				return
 			}
+			if len(content.Children) == 0 {
+				if !props.ReadOnly {
+					emptyRow := ui.ButtonBase(c.Key("toggle-empty-" + blk.ID)).
+						FillWidth().
+						MinHeight(26).
+						Padding(3, 6).
+						Radius(5).
+						AlignItems(ui.Center).
+						Justify(ui.Start).
+						FocusRing(false).
+						Cursor(ui.CursorPointer).
+						Label("Empty toggle. Click or drop blocks inside.").
+						KeepFocus()
+					if emptyRow.Hovered() {
+						emptyRow.Background(design.ColorWashHover())
+					}
+					if _, over := ui.DragOver[state.DragBlockPayload](emptyRow); over && e.draggingBlockID != "" && e.draggingBlockID != blk.ID {
+						emptyRow.Background(design.ColorBrandAccentSoft())
+					}
+					if _, dropped := ui.Drop[state.DragBlockPayload](emptyRow); dropped && e.draggingBlockID != "" && e.draggingBlockID != blk.ID {
+						srcID := e.draggingBlockID
+						e.draggingBlockID = ""
+						e.mutateStructural(props, func() bool {
+							srcLoc, okS := e.doc.FindBlock(srcID)
+							if !okS || srcLoc.List == nil {
+								return false
+							}
+							if toggleLoc, okT := e.doc.FindBlock(blk.ID); okT {
+								for _, anc := range toggleLoc.Ancestors {
+									if anc.ID == srcID {
+										return false
+									}
+								}
+							}
+							moved := srcLoc.Block
+							*srcLoc.List = slices.Delete(*srcLoc.List, srcLoc.Index, srcLoc.Index+1)
+							if len(e.doc.Blocks) == 0 {
+								e.doc.Blocks = []*BlockNode{NewParagraphBlock("")}
+							}
+							content.Children = append(content.Children, moved)
+							return true
+						})
+					}
+					emptyRow.Children(func() {
+						ui.Text(c, "Empty toggle. Click or drop blocks inside.").
+							SingleLine().
+							Font(theme.UIFamily()).
+							FontSize(contracts.MetricsFor(props.Typography).BodySize).
+							TextColor(design.ColorPlaceholder())
+					})
+					if emptyRow.Clicked() {
+						e.mutateStructural(props, func() bool {
+							newP := NewParagraphBlock("")
+							content.Children = append(content.Children, newP)
+							e.rebuildRichStateFromAST(newP, 0)
+							e.focusedBlockID = newP.ID
+							e.requestFocusBlockID = newP.ID
+							return true
+						})
+					}
+				}
+				return
+			}
+			e.renderBlockListIn(c, content, &content.Children, props, depth+1)
 		}); panel != (ui.Element{}) {
-			panel.Padding(2, 0, 4, 0).PaddingStart(10).
-				BorderWidth(0, 0, 0, 1).BorderColor(design.ColorBorder()).MarginStart(11)
+			panel.Padding(2, 0, 2, 26)
 		}
 	})
 }
@@ -2065,7 +2442,7 @@ func (e *BlockEditor) renderBlockquote(c *ui.Context, blk *BlockNode, props cont
 		if len(blk.Children) == 0 {
 			blk.Children = []*BlockNode{NewParagraphBlock("")}
 		}
-		e.renderBlockList(c, &blk.Children, props, depth+1)
+		e.renderBlockListIn(c, blk, &blk.Children, props, depth+1)
 	})
 }
 
@@ -2140,7 +2517,7 @@ func (e *BlockEditor) renderCallout(c *ui.Context, blk *BlockNode, props contrac
 			if len(blk.Children) == 0 {
 				blk.Children = []*BlockNode{NewParagraphBlock("")}
 			}
-			e.renderBlockList(c, &blk.Children, props, depth+1)
+			e.renderBlockListIn(c, blk, &blk.Children, props, depth+1)
 		})
 	})
 }
@@ -2572,7 +2949,7 @@ func (e *BlockEditor) renderHorizontalRule(c *ui.Context, blk *BlockNode) {
 	})
 }
 
-// --- Block Math & Quiet Edit Popover (design.Popover + design.TextAreaField) ---
+// --- Block Math & Streamlined Notion Equation Bar (Single Live Preview on Canvas) ---
 
 func (e *BlockEditor) renderBlockMath(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps) {
 	latex := blk.AttrString("latex")
@@ -2590,7 +2967,7 @@ func (e *BlockEditor) renderBlockMath(c *ui.Context, blk *BlockNode, props contr
 	if empty {
 		box.Background(theme.CodeBg()).Border(1, theme.CodeBorder()).Padding(12, 16)
 	}
-	if box.Hovered() && !props.ReadOnly {
+	if (box.Hovered() || e.mathEditBlockID == blk.ID) && !props.ReadOnly {
 		box.Background(design.ColorMuted())
 	}
 	maxW := box.Bounds().W
@@ -2609,6 +2986,7 @@ func (e *BlockEditor) renderBlockMath(c *ui.Context, blk *BlockNode, props contr
 	if box.Clicked() && !props.ReadOnly {
 		e.mathEditBlockID = blk.ID
 		e.mathEditLatex = latex
+		e.mathEditFocusInput = true
 		e.mathEditAnchorRect = boxRect
 	}
 	if e.mathEditBlockID == blk.ID && (boxRect.W > 0 || boxRect.H > 0) {
@@ -2626,8 +3004,6 @@ func (e *BlockEditor) renderBlockMathPopoverOverlay(c *ui.Context, props contrac
 		return
 	}
 	blk := loc.Block
-	renderer := e.activeRenderer(props)
-	dark := theme.Dark()
 
 	anchor := e.mathEditAnchorRect
 	if anchor.W == 0 && anchor.H == 0 {
@@ -2638,53 +3014,96 @@ func (e *BlockEditor) renderBlockMathPopoverOverlay(c *ui.Context, props contrac
 	}
 
 	ui.Overlay(c, func() {
-		left, top, _, _ := placePopover(c, anchor, design.AlignStart, 420, 230, 340)
+		left, top, _, _ := placePopover(c, anchor, design.AlignStart, 380, 56, 200)
 		pop := design.NewPopover("block-math-popover").
-			Padded().
-			Width(420).
+			Width(380).
 			OnClickOutside(func() {
 				e.mathEditBlockID = ""
 			}).
 			Render(c, func(c *ui.Context) {
-				ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "Math equation (LaTeX)").
-						Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(500).
-						TextColor(design.ColorMutedForeground())
-					design.PrimaryButton("bmath-done").
-						Size(design.ButtonXs).
-						Label("Done").
+				ui.Row(c).Padding(8).Gap(6).AlignItems(ui.Start).Children(func() {
+					ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+						design.NewTextarea("bmath-input-" + blk.ID).
+							MinHeight(34).
+							Render(c, func(c *ui.Context) {
+								ta := ui.TextAreaBase(c.Key("bmath-input-"+blk.ID+":textarea"), &e.mathEditLatex).
+									FillWidth().
+									Grow(1).
+									MinHeight(18).
+									MaxHeight(132).
+									Font(theme.MonoFamily()).
+									FontSize(13).
+									FixedLineHeight(18).
+									TextColor(design.ColorForeground()).
+									Placeholder(`E = mc^2`).
+									PlaceholderColor(design.ColorPlaceholder()).
+									CaretColor(theme.Caret()).
+									SelectionColor(theme.Selection()).
+									FocusRing(false).
+									Label("LaTeX equation").
+									OnChange(func() {
+										nextLatex := e.mathEditLatex
+										e.mutateCoalesced(props, "math:"+blk.ID, func() bool {
+											blk.SetAttr("latex", nextLatex)
+											return true
+										})
+									}).
+									OnTextKey(func(k ui.TextKey) bool {
+										if k.Key == ui.KeyEscape {
+											e.mathEditLatex = k.Text()
+											e.mathEditBlockID = ""
+											e.invalidate()
+											return true
+										}
+										if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
+											nextLatex := k.Text()
+											if nextLatex != blk.AttrString("latex") {
+												e.mathEditLatex = nextLatex
+												e.mutateCoalesced(props, "math:"+blk.ID, func() bool {
+													blk.SetAttr("latex", nextLatex)
+													return true
+												})
+											}
+											e.mathEditBlockID = ""
+											e.invalidate()
+											return true
+										}
+										return false
+									})
+								design.ApplyScrollbar(ta, 0)
+								if e.mathEditFocusInput {
+									ta.Focus()
+									e.mathEditFocusInput = false
+								}
+							})
+					})
+
+					doneBtn := design.PrimaryButton("bmath-done").
+						Size(design.ButtonSm).
+						Height(34).
+						Tooltip("Done (Enter)").
 						OnClick(func() {
 							e.mathEditBlockID = ""
+							e.invalidate()
+						}).
+						Child(func(c *ui.Context) {
+							ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+								ui.Text(c, "Done").
+									SingleLine().
+									Font(theme.UIFamily()).
+									FontSize(design.GeoOf().Text).
+									FontWeight(500).
+									TextColor(design.ColorPrimaryForeground())
+								ui.Text(c, "↵").
+									SingleLine().
+									Font(theme.MonoFamily()).
+									FontSize(12).
+									TextColor(design.Alpha(design.ColorPrimaryForeground(), 0.72))
+							})
 						}).
 						Render(c)
+					doneBtn.Label("Done")
 				})
-
-				design.TextAreaField(
-					c,
-					"bmath-input-"+blk.ID,
-					&e.mathEditLatex,
-					`\int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}`,
-					design.WithFieldMinHeight(72),
-					design.WithOnChange(func(nextLatex string) {
-						e.mutateCoalesced(props, "math:"+blk.ID, func() bool {
-							blk.SetAttr("latex", nextLatex)
-							return true
-						})
-					}),
-				)
-
-				if strings.TrimSpace(e.mathEditLatex) != "" {
-					ui.Column(c).
-						FillWidth().
-						Padding(10).
-						Radius(design.GeoOf().MenuRowR).
-						Background(design.ColorBackground()).
-						Border(1, design.ColorBorder()).
-						AlignItems(ui.Center).
-						Children(func() {
-							renderer.RenderBlockMath(c, e.mathEditLatex, 376, dark)
-						})
-				}
 			})
 		pop.Absolute().Left(left).Top(top)
 	})
@@ -3457,6 +3876,7 @@ func (e *BlockEditor) openInlineMathPopover(blockID, key, latex string) {
 	e.inlineMathEditKey = key
 	e.inlineMathEditIndex = -1
 	e.inlineMathEditLatex = latex
+	e.inlineMathEditFocus = true
 }
 
 type inlineNoteLinkHit struct {

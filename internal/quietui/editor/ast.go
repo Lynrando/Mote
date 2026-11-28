@@ -191,9 +191,8 @@ func NewToggleHeadingBlock(level int, summary string, open bool) *BlockNode {
 		sum.Inlines = []InlineNode{{Type: "text", Text: summary}}
 	}
 	content := &BlockNode{
-		ID:       nextBlockID(),
-		Type:     "toggleHeadingContent",
-		Children: []*BlockNode{NewParagraphBlock("")},
+		ID:   nextBlockID(),
+		Type: "toggleHeadingContent",
 	}
 	return &BlockNode{
 		ID:       nextBlockID(),
@@ -209,9 +208,8 @@ func NewToggleBlock(summary string, open bool) *BlockNode {
 		sum.Inlines = []InlineNode{{Type: "text", Text: summary}}
 	}
 	content := &BlockNode{
-		ID:       nextBlockID(),
-		Type:     "toggleHeadingContent",
-		Children: []*BlockNode{NewParagraphBlock("")},
+		ID:   nextBlockID(),
+		Type: "toggleHeadingContent",
 	}
 	return &BlockNode{
 		ID:       nextBlockID(),
@@ -554,13 +552,8 @@ func ensureToggleChildren(blk *BlockNode) {
 				extra = append(extra, ch)
 			}
 		}
-		if len(extra) == 0 {
-			extra = []*BlockNode{NewParagraphBlock("")}
-		}
 		body = &BlockNode{ID: nextBlockID(), Type: "toggleHeadingContent", Children: extra}
 		blk.Children = []*BlockNode{summary, body}
-	} else if len(body.Children) == 0 {
-		body.Children = []*BlockNode{NewParagraphBlock("")}
 	}
 }
 
@@ -1059,8 +1052,15 @@ func (d *DocumentAST) DeleteBlock(targetID string) (nextFocusID string, ok bool)
 	idx := loc.Index
 	*loc.List = slices.Delete(list, idx, idx+1)
 	if len(*loc.List) == 0 {
-		if loc.Parent == nil || loc.Parent.Type == "column" || loc.Parent.Type == "toggleHeadingContent" ||
-			loc.Parent.Type == "toggleBlockContent" || loc.Parent.Type == "blockquote" ||
+		if loc.Parent != nil && (loc.Parent.Type == "toggleHeadingContent" || loc.Parent.Type == "toggleBlockContent") {
+			if toggleLoc, okT := d.FindBlock(loc.Parent.ID); okT && toggleLoc.Parent != nil {
+				if sum, _ := toggleLoc.Parent.ToggleParts(); sum != nil {
+					return sum.ID, true
+				}
+			}
+			return "", true
+		}
+		if loc.Parent == nil || loc.Parent.Type == "column" || loc.Parent.Type == "blockquote" ||
 			loc.Parent.Type == "callout" || loc.Parent.Type == "listItem" || loc.Parent.Type == "taskItem" ||
 			loc.Parent.Type == "tableCell" || loc.Parent.Type == "tableHeader" {
 			p := NewParagraphBlock("")
@@ -1326,6 +1326,32 @@ func (d *DocumentAST) ConvertBlock(blockID, targetKind string) (newFocusID strin
 		return "", false
 	}
 	blk := loc.Block
+	if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") && loc.Parent != nil {
+		return d.ConvertBlock(loc.Parent.ID, targetKind)
+	}
+	if blk.Type == "toggleBlock" || blk.Type == "toggleHeading" {
+		switch targetKind {
+		case "toggleBlock":
+			ensureToggleChildren(blk)
+			open := blk.IsToggleOpen()
+			blk.Type = "toggleBlock"
+			blk.Attrs = map[string]any{"open": open}
+			if sum, _ := blk.ToggleParts(); sum != nil {
+				return sum.ID, true
+			}
+			return blk.ID, true
+		case "toggleH1", "toggleH2", "toggleH3", "toggleH4":
+			lvl := int(targetKind[7] - '0')
+			ensureToggleChildren(blk)
+			open := blk.IsToggleOpen()
+			blk.Type = "toggleHeading"
+			blk.Attrs = map[string]any{"level": lvl, "open": open}
+			if sum, _ := blk.ToggleParts(); sum != nil {
+				return sum.ID, true
+			}
+			return blk.ID, true
+		}
+	}
 	lines := extractRichLines(blk)
 	firstInlines := []InlineNode(nil)
 	if len(lines) > 0 {
@@ -1366,10 +1392,17 @@ func (d *DocumentAST) ConvertBlock(blockID, targetKind string) (newFocusID strin
 			sum.Inlines = firstInlines
 			newFocusID = sum.ID
 		}
-		if body != nil && len(lines) > 1 {
-			body.Children = nil
-			for _, ln := range lines[1:] {
-				body.Children = append(body.Children, &BlockNode{ID: nextBlockID(), Type: "paragraph", Inlines: ln})
+		if body != nil {
+			if blk.Type == "blockquote" || blk.Type == "callout" {
+				children := extractContainerBlocks(blk)
+				if len(children) > 1 {
+					body.Children = children[1:]
+				}
+			} else if len(lines) > 1 {
+				body.Children = nil
+				for _, ln := range lines[1:] {
+					body.Children = append(body.Children, &BlockNode{ID: nextBlockID(), Type: "paragraph", Inlines: ln})
+				}
 			}
 		}
 		replacements = []*BlockNode{next}
