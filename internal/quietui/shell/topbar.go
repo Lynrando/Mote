@@ -32,19 +32,15 @@ func (a *App) renderTopBar(
 		}
 	}
 
-	barH := HeaderH
-	if isGlass {
-		barH = 44
-	}
-
-	ui.Row(c).Key("quiet-topbar").
+	topBar := ui.Row(c).Key("quiet-topbar").
 		FillWidth().
-		Height(barH).
+		Height(HeaderH).
 		Padding(0, padRight, 0, padLeft).
 		Gap(10).
 		AlignItems(ui.Center).
-		Shrink(0).
-		Children(func() {
+		Shrink(0)
+	a.layoutMetrics().topBarRect = topBar.Bounds()
+	topBar.Children(func() {
 			if a.focusMode {
 				a.renderFocusTopBar(c)
 				return

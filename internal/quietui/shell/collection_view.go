@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -107,8 +108,29 @@ type collectionViewState struct {
 	groupByMenuRect   ui.Rect
 	groupByTargetView string
 
+	// Board "+ Add group" inline anchored popover (#21)
+	boardAddGroupOpen  bool
+	boardAddGroupRect  ui.Rect
+	boardAddGroupDBID  string
+	boardAddGroupView  string
+	boardAddGroupName  string
+	boardAddGroupFocus bool
+
+	// Per-view interactive Table column resizing (#21)
+	resizingViewID string
+	resizingColKey string
+	resizingStartX float32
+	resizingStartW float32
+	resizingLiveW  float32
+	lastTableRect  map[string]ui.Rect
+
 	// Per-embed independent active view ID (blockID -> viewID)
 	embedActiveViews map[string]string
+}
+
+type boardCardDragPayload struct {
+	NoteID string
+	DBID   string
 }
 
 var (
@@ -124,11 +146,15 @@ func (a *App) colState() *collectionViewState {
 		st = &collectionViewState{
 			selectedRows:     make(map[string]bool),
 			embedActiveViews: make(map[string]string),
+			lastTableRect:    make(map[string]ui.Rect),
 		}
 		colStates[a] = st
 	}
 	if st.embedActiveViews == nil {
 		st.embedActiveViews = make(map[string]string)
+	}
+	if st.lastTableRect == nil {
+		st.lastTableRect = make(map[string]ui.Rect)
 	}
 	return st
 }
@@ -500,6 +526,10 @@ func (a *App) closeCollectionPopovers() bool {
 		cs.groupByMenuOpen = false
 		closed = true
 	}
+	if cs.boardAddGroupOpen {
+		cs.boardAddGroupOpen = false
+		closed = true
+	}
 	return closed
 }
 
@@ -514,16 +544,78 @@ func (a *App) closeCollectionDialogsOrPeek() bool {
 	return false
 }
 
-// --- Per-View Property Visibility Config (Persisted on model.View.VisiblePropsJSON) ---
+// --- Per-View Property Visibility & Column Width Config (Persisted on model.View.VisiblePropsJSON) ---
 
 const (
+	viewSysPropTitle   = "__title__"
 	viewSysPropEdited  = "__edited__"
 	viewSysPropCreated = "__created__"
 )
 
-type viewVisibleConfig struct {
-	Hidden []string `json:"hidden,omitempty"`
-	Shown  []string `json:"shown,omitempty"`
+type viewVisiblePropsConfig struct {
+	Hidden       []string           `json:"hidden,omitempty"`
+	Shown        []string           `json:"shown,omitempty"`
+	ColumnWidths map[string]float32 `json:"columnWidths,omitempty"`
+}
+
+func defaultCollectionColumnWidth(colKey, propType string) float32 {
+	switch colKey {
+	case viewSysPropTitle:
+		return 300
+	case viewSysPropEdited, viewSysPropCreated:
+		return 132
+	default:
+		if propType == "checkbox" {
+			return 120
+		}
+		return 160
+	}
+}
+
+func clampCollectionColumnWidth(colKey, propType string, w float32) float32 {
+	if w <= 0 {
+		return defaultCollectionColumnWidth(colKey, propType)
+	}
+	switch colKey {
+	case viewSysPropTitle:
+		return min(max(w, 180), 680)
+	case viewSysPropEdited, viewSysPropCreated:
+		return min(max(w, 100), 320)
+	default:
+		return min(max(w, 100), 520)
+	}
+}
+
+func parseViewVisiblePropsConfig(rawJSON string) viewVisiblePropsConfig {
+	raw := strings.TrimSpace(rawJSON)
+	if !strings.HasPrefix(raw, "{") {
+		return viewVisiblePropsConfig{}
+	}
+	var cfg viewVisiblePropsConfig
+	if json.Unmarshal([]byte(raw), &cfg) != nil {
+		return viewVisiblePropsConfig{}
+	}
+	return cfg
+}
+
+func resolveCollectionColumnWidth(
+	cs *collectionViewState,
+	view model.View,
+	colWidths map[string]float32,
+	colKey string,
+	propType string,
+) float32 {
+	if cs != nil && view.ID != "" && cs.resizingViewID == view.ID && cs.resizingColKey == colKey {
+		return clampCollectionColumnWidth(colKey, propType, cs.resizingLiveW)
+	}
+	if w, ok := colWidths[colKey]; ok && w > 0 {
+		return clampCollectionColumnWidth(colKey, propType, w)
+	}
+	return defaultCollectionColumnWidth(colKey, propType)
+}
+
+func isSelectLikePropType(t string) bool {
+	return t == "select" || t == "status"
 }
 
 func parseViewVisibleState(
@@ -542,7 +634,7 @@ func parseViewVisibleState(
 	}
 
 	if strings.HasPrefix(raw, "{") {
-		var cfg viewVisibleConfig
+		var cfg viewVisiblePropsConfig
 		if json.Unmarshal([]byte(raw), &cfg) == nil {
 			for _, id := range cfg.Hidden {
 				hiddenSet[id] = true
@@ -598,32 +690,15 @@ func parseViewVisibleState(
 	return visibleProps, hiddenSet, showEdited, showCreated
 }
 
-func (a *App) toggleViewPropertyVisibility(
-	db model.Database,
-	view model.View,
+func buildViewVisiblePropsCfg(
 	sysProps model.CollectionSystemProps,
 	allProps []model.PropertyDefinition,
-	propKey string,
-) {
-	ops := a.st.NoteOps()
-	if ops == nil || view.ID == "" {
-		return
-	}
-	_, hiddenSet, showEdited, showCreated := parseViewVisibleState(view, sysProps, allProps)
-	switch propKey {
-	case viewSysPropEdited:
-		showEdited = !showEdited
-	case viewSysPropCreated:
-		showCreated = !showCreated
-	default:
-		if hiddenSet[propKey] {
-			delete(hiddenSet, propKey)
-		} else {
-			hiddenSet[propKey] = true
-		}
-	}
-
-	var cfg viewVisibleConfig
+	hiddenSet map[string]bool,
+	showEdited bool,
+	showCreated bool,
+	colWidths map[string]float32,
+) json.RawMessage {
+	var cfg viewVisiblePropsConfig
 	for _, p := range allProps {
 		if hiddenSet[p.ID] {
 			cfg.Hidden = append(cfg.Hidden, p.ID)
@@ -639,15 +714,30 @@ func (a *App) toggleViewPropertyVisibility(
 	} else if showCreated && !sysProps.Created {
 		cfg.Shown = append(cfg.Shown, viewSysPropCreated)
 	}
-
-	rawJSON := json.RawMessage(`[]`)
-	if len(cfg.Hidden) > 0 || len(cfg.Shown) > 0 {
-		if b, err := json.Marshal(cfg); err == nil {
-			rawJSON = json.RawMessage(b)
+	if len(colWidths) > 0 {
+		cfg.ColumnWidths = make(map[string]float32, len(colWidths))
+		for k, v := range colWidths {
+			if v > 0 {
+				cfg.ColumnWidths[k] = float32(math.Round(float64(v)))
+			}
 		}
 	}
+	if len(cfg.Hidden) == 0 && len(cfg.Shown) == 0 && len(cfg.ColumnWidths) == 0 {
+		return json.RawMessage(`[]`)
+	}
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		return json.RawMessage(`[]`)
+	}
+	return json.RawMessage(b)
+}
 
-	if view.ID == "default-table" {
+func (a *App) saveViewVisiblePropsJSON(db model.Database, view model.View, rawJSON json.RawMessage) {
+	ops := a.st.NoteOps()
+	if ops == nil || view.ID == "" {
+		return
+	}
+	if view.ID == "default-table" || strings.HasPrefix(view.ID, "embed-default-") {
 		dbCopy := db.ID
 		created, err := ops.CreateView(context.Background(), noteops.CreateViewInput{
 			DatabaseID:       &dbCopy,
@@ -660,7 +750,11 @@ func (a *App) toggleViewPropertyVisibility(
 			return
 		}
 		if created != nil {
-			a.colState().activeViewID = created.ID
+			if blockID, ok := strings.CutPrefix(view.ID, "embed-default-"); ok && blockID != "" {
+				a.colState().embedActiveViews[blockID] = created.ID
+			} else {
+				a.colState().activeViewID = created.ID
+			}
 		}
 	} else {
 		if _, err := ops.UpdateViewVisibleProps(context.Background(), view.ID, rawJSON); err != nil {
@@ -669,6 +763,59 @@ func (a *App) toggleViewPropertyVisibility(
 		}
 	}
 	_ = a.st.Refresh(context.Background())
+}
+
+func (a *App) toggleViewPropertyVisibility(
+	db model.Database,
+	view model.View,
+	sysProps model.CollectionSystemProps,
+	allProps []model.PropertyDefinition,
+	propKey string,
+) {
+	if a.st.NoteOps() == nil || view.ID == "" {
+		return
+	}
+	_, hiddenSet, showEdited, showCreated := parseViewVisibleState(view, sysProps, allProps)
+	existingCfg := parseViewVisiblePropsConfig(view.VisiblePropsJSON)
+	switch propKey {
+	case viewSysPropEdited:
+		showEdited = !showEdited
+	case viewSysPropCreated:
+		showCreated = !showCreated
+	default:
+		if hiddenSet[propKey] {
+			delete(hiddenSet, propKey)
+		} else {
+			hiddenSet[propKey] = true
+		}
+	}
+	rawJSON := buildViewVisiblePropsCfg(sysProps, allProps, hiddenSet, showEdited, showCreated, existingCfg.ColumnWidths)
+	a.saveViewVisiblePropsJSON(db, view, rawJSON)
+}
+
+func (a *App) persistViewColumnWidth(
+	db model.Database,
+	view model.View,
+	sysProps model.CollectionSystemProps,
+	allProps []model.PropertyDefinition,
+	colKey string,
+	propType string,
+	width float32,
+) {
+	if a.st.NoteOps() == nil || view.ID == "" || colKey == "" {
+		return
+	}
+	_, hiddenSet, showEdited, showCreated := parseViewVisibleState(view, sysProps, allProps)
+	existingCfg := parseViewVisiblePropsConfig(view.VisiblePropsJSON)
+	widths := make(map[string]float32, len(existingCfg.ColumnWidths)+1)
+	for k, v := range existingCfg.ColumnWidths {
+		if v > 0 {
+			widths[k] = v
+		}
+	}
+	widths[colKey] = clampCollectionColumnWidth(colKey, propType, width)
+	rawJSON := buildViewVisiblePropsCfg(sysProps, allProps, hiddenSet, showEdited, showCreated, widths)
+	a.saveViewVisiblePropsJSON(db, view, rawJSON)
 }
 
 // --- Data Query Helpers for Active Collection ---
@@ -884,7 +1031,7 @@ func (a *App) renderCollectionView(
 						}
 						a.renderCollectionGalleryPlaceholderOrView(c, snap, db, sysProps, props, visibleProps, showEdited, rows, valMap)
 					default:
-						a.renderCollectionTable(c, snap, db, showEdited, showCreated, props, visibleProps, rows, len(allRows), valMap)
+						a.renderCollectionTable(c, snap, prefs, db, activeView, sysProps, showEdited, showCreated, props, visibleProps, rows, len(allRows), valMap, false)
 					}
 				})
 			})
@@ -906,6 +1053,7 @@ func (a *App) renderCollectionView(
 	a.renderCollectionFilterPopover(c, props)
 	a.renderAddViewPopover(c, db)
 	a.renderBoardGroupByPopover(c, db, views, props)
+	a.renderBoardAddGroupPopover(c, db, views, props)
 	a.renderPropertyEditorPopover(c, db)
 	a.renderSelectCellPopover(c, db, props, valMap)
 	a.renderBatchEditPropertyPopover(c, db, props)
@@ -1230,12 +1378,90 @@ func (a *App) renderCollectionEmptyState(c *ui.Context, db model.Database, props
 	})
 }
 
-// --- Flush Full-Width Notion Table (Zero outer card box, flexing Name column, "+ New record" bottom row) ---
+// --- Flush Full-Width Resizable Notion Table (100% width even with 0 properties, per-view column widths) ---
+
+func (a *App) renderColumnResizeHandle(
+	c *ui.Context,
+	db model.Database,
+	activeView model.View,
+	sysProps model.CollectionSystemProps,
+	allProps []model.PropertyDefinition,
+	colKey string,
+	colLabel string,
+	propType string,
+	curW float32,
+	showAffordance bool,
+) {
+	cs := a.colState()
+	handle := ui.Box(c).Key("col-resize-" + colKey).
+		Label("Resize column: " + colLabel).
+		Width(6).
+		Shrink(0).
+		FillHeight().
+		Cursor(ui.CursorResizeEW)
+	hBounds := handle.Bounds()
+	handle.HandleInput(func(ev ui.InputEvent) bool {
+		switch ev.Kind {
+		case ui.InputPointerDown:
+			if ev.Button != 0 {
+				return false
+			}
+			cs.resizingViewID = activeView.ID
+			cs.resizingColKey = colKey
+			cs.resizingStartX = hBounds.X + ev.X
+			cs.resizingStartW = curW
+			cs.resizingLiveW = curW
+			a.st.Invalidate()
+			return true
+		case ui.InputPointerMove:
+			if cs.resizingViewID != activeView.ID || cs.resizingColKey != colKey {
+				return false
+			}
+			winX := hBounds.X + ev.X
+			nextW := clampCollectionColumnWidth(colKey, propType, cs.resizingStartW+(winX-cs.resizingStartX))
+			if nextW != cs.resizingLiveW {
+				cs.resizingLiveW = nextW
+				a.st.Invalidate()
+			}
+			return true
+		case ui.InputPointerUp:
+			if cs.resizingViewID != activeView.ID || cs.resizingColKey != colKey {
+				return false
+			}
+			finalW := clampCollectionColumnWidth(colKey, propType, cs.resizingLiveW)
+			cs.resizingViewID = ""
+			cs.resizingColKey = ""
+			if !ev.Canceled {
+				a.persistViewColumnWidth(db, activeView, sysProps, allProps, colKey, propType, finalW)
+			}
+			a.st.Invalidate()
+			return true
+		}
+		return false
+	})
+
+	activeDrag := cs.resizingViewID == activeView.ID && cs.resizingColKey == colKey
+	hovered := handle.Hovered()
+	handle.Children(func() {
+		if activeDrag || hovered {
+			ui.Row(c).Fill().Center().Children(func() {
+				ui.Box(c).Width(2).FillHeight().Radius(1).Background(design.ColorBrandAccent())
+			})
+		} else if showAffordance {
+			ui.Row(c).Fill().Center().Children(func() {
+				ui.Box(c).Width(1).Height(16).Background(design.ColorBorder())
+			})
+		}
+	})
+}
 
 func (a *App) renderCollectionTable(
 	c *ui.Context,
 	_ state.WorkspaceSnapshot,
+	prefs state.UIPrefs,
 	db model.Database,
+	activeView model.View,
+	sysProps model.CollectionSystemProps,
 	showEdited bool,
 	showCreated bool,
 	allProps []model.PropertyDefinition,
@@ -1243,6 +1469,7 @@ func (a *App) renderCollectionTable(
 	rows []noteops.NoteSummary,
 	totalRows int,
 	valMap map[string]map[string]model.NotePropertyValue,
+	isEmbedded bool,
 ) {
 	cs := a.colState()
 	allSelected := len(rows) > 0
@@ -1253,18 +1480,55 @@ func (a *App) renderCollectionTable(
 		}
 	}
 
-	minTableW := float32(32 + 200 + len(visibleProps)*148 + 36)
+	viewCfg := parseViewVisiblePropsConfig(activeView.VisiblePropsJSON)
+	nameColW := resolveCollectionColumnWidth(cs, activeView, viewCfg.ColumnWidths, viewSysPropTitle, "title")
+	propColWidths := make([]float32, len(visibleProps))
+	var sumCustomW float32
+	for i, p := range visibleProps {
+		w := resolveCollectionColumnWidth(cs, activeView, viewCfg.ColumnWidths, p.ID, p.Type)
+		propColWidths[i] = w
+		sumCustomW += w
+	}
+	editedColW := resolveCollectionColumnWidth(cs, activeView, viewCfg.ColumnWidths, viewSysPropEdited, "date")
+	createdColW := resolveCollectionColumnWidth(cs, activeView, viewCfg.ColumnWidths, viewSysPropCreated, "date")
+
+	minTableW := float32(32) + nameColW + sumCustomW + 44
 	if showEdited {
-		minTableW += 116
+		minTableW += editedColW
 	}
 	if showCreated {
-		minTableW += 116
+		minTableW += createdColW
 	}
 
 	tableOuter := ui.Box(c).Key("col-table-wrap-" + db.ID).FillWidth()
+	availW := tableOuter.Bounds().W
+	if availW <= 0 {
+		winW, _ := c.Size()
+		if winW <= 0 {
+			winW = 1280
+		}
+		shellPad := float32(0)
+		if theme.IsGlassSurface() {
+			shellPad = 30
+			if prefs.SidebarCollapsed || a.focusMode {
+				shellPad = 20
+			}
+		}
+		sbW := float32(0)
+		if !prefs.SidebarCollapsed && !a.focusMode {
+			sbW = a.sidebarWidth
+		}
+		scrollPad := float32(56)
+		if isEmbedded {
+			scrollPad = 120
+		}
+		availW = max(320, winW-shellPad-sbW-scrollPad)
+	}
+	targetTableW := max(minTableW, availW)
 
 	renderTableColumns := func() {
-		tableBox := ui.Column(c).Key("col-table-" + db.ID).FillWidth().MinWidth(minTableW)
+		tableBox := ui.Column(c).Key("col-table-" + db.ID).FillWidth().MinWidth(targetTableW)
+		cs.lastTableRect[db.ID] = tableBox.Bounds()
 
 		tableBox.Children(func() {
 			// Header Row (Height 36, 1px bottom hairline, zero outer box)
@@ -1299,87 +1563,120 @@ func (a *App) renderCollectionTable(
 					)
 				})
 
-				// Name Column Header — FLEXES to fill remaining width!
-				ui.Row(c).
-					Grow(1).Shrink(1).Basis(240).MinWidth(200).
-					FillHeight().
-					Padding(0, 10, 0, 6).
-					Gap(6).
-					AlignItems(ui.Center).
-					Children(func() {
-						ui.Text(c, "Name").
-							Font(theme.UIFamily()).
-							FontSize(design.TextXS).
-							FontWeight(500).
-							TextColor(design.ColorMutedForeground()).
-							SingleLine()
-					})
+				// Name Column Header — explicit resizable width with 6pt right-edge drag handle
+				nameHdrCell := ui.Row(c).Key("col-hdr-cell-title").
+					Width(nameColW).Shrink(0).FillHeight().
+					AlignItems(ui.Center)
+				nameHdrHovered := nameHdrCell.Hovered()
+				nameHdrCell.Children(func() {
+					ui.Row(c).
+						Grow(1).Shrink(1).MinWidth(0).FillHeight().
+						Padding(0, 4, 0, 6).
+						Gap(6).
+						AlignItems(ui.Center).
+						Children(func() {
+							ui.Text(c, "Name").
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								FontWeight(500).
+								TextColor(design.ColorMutedForeground()).
+								SingleLine()
+						})
+					a.renderColumnResizeHandle(c, db, activeView, sysProps, allProps, viewSysPropTitle, "Name", "title", nameColW, hdrHovered || nameHdrHovered)
+				})
 
-				// Visible Custom Property Column Headers (Width 148, clickable -> inline anchored property popover!)
-				for _, p := range visibleProps {
+				// Visible Custom Property Column Headers (explicit resizable width + non-overlapping 6pt drag handle!)
+				for i, p := range visibleProps {
 					prop := p
-					hdrBtn := ui.ButtonBase(c.Key("col-hdr-" + prop.ID)).
-						Label("Edit property: " + prop.Name).
-						Width(148).Shrink(0).FillHeight().
-						Padding(0, 10).
-						Row().Gap(6).Justify(ui.Start).AlignItems(ui.Center).
-						FocusRing(false).
-						Cursor(ui.CursorPointer)
-					hdrBtn.OnClick(func() {
-						a.openEditPropertyPopover(db.ID, prop, hdrBtn.Bounds())
-					})
-					if hdrBtn.Hovered() {
-						hdrBtn.Background(design.ColorWashHover())
-					}
-					hdrBtn.Children(func() {
-						design.Icon(c, propTypeIcon(prop.Type), 13, design.ColorMutedForeground())
-						ui.Text(c, prop.Name).
-							Font(theme.UIFamily()).
-							FontSize(design.TextXS).
-							FontWeight(500).
-							TextColor(design.ColorMutedForeground()).
-							SingleLine().
-							Shrink(1)
+					colW := propColWidths[i]
+					hdrCell := ui.Row(c).Key("col-hdr-cell-" + prop.ID).
+						Width(colW).Shrink(0).FillHeight().
+						AlignItems(ui.Center)
+					hdrCellHovered := hdrCell.Hovered()
+					hdrCell.Children(func() {
+						hdrBtn := ui.ButtonBase(c.Key("col-hdr-" + prop.ID)).
+							Label("Edit property: " + prop.Name).
+							Grow(1).Shrink(1).MinWidth(0).FillHeight().
+							Padding(0, 4, 0, 10).
+							Row().Gap(6).Justify(ui.Start).AlignItems(ui.Center).
+							FocusRing(false).
+							Cursor(ui.CursorPointer)
+						hdrBtn.OnClick(func() {
+							a.openEditPropertyPopover(db.ID, prop, hdrCell.Bounds())
+						})
+						if hdrBtn.Hovered() {
+							hdrBtn.Background(design.ColorWashHover())
+						}
+						hdrBtn.Children(func() {
+							design.Icon(c, propTypeIcon(prop.Type), 13, design.ColorMutedForeground())
+							ui.Text(c, prop.Name).
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								FontWeight(500).
+								TextColor(design.ColorMutedForeground()).
+								SingleLine().
+								Shrink(1)
+						})
+
+						a.renderColumnResizeHandle(c, db, activeView, sysProps, allProps, prop.ID, prop.Name, prop.Type, colW, hdrHovered || hdrCellHovered)
 					})
 				}
 
 				if showEdited {
-					ui.Row(c).Width(116).Shrink(0).FillHeight().Padding(0, 10).Gap(5).AlignItems(ui.Center).
-						Children(func() {
-							ui.Text(c, "Last edited").
-								Font(theme.UIFamily()).
-								FontSize(design.TextXS).
-								FontWeight(500).
-								TextColor(design.ColorMutedForeground()).
-								SingleLine()
-						})
+					edHdr := ui.Row(c).Key("col-hdr-cell-edited").
+						Width(editedColW).Shrink(0).FillHeight().AlignItems(ui.Center)
+					edHovered := edHdr.Hovered()
+					edHdr.Children(func() {
+						ui.Row(c).Grow(1).Shrink(1).MinWidth(0).FillHeight().Padding(0, 4, 0, 10).Gap(5).AlignItems(ui.Center).
+							Children(func() {
+								ui.Text(c, "Last edited").
+									Font(theme.UIFamily()).
+									FontSize(design.TextXS).
+									FontWeight(500).
+									TextColor(design.ColorMutedForeground()).
+									SingleLine().
+									Shrink(1)
+							})
+						a.renderColumnResizeHandle(c, db, activeView, sysProps, allProps, viewSysPropEdited, "Last edited", "date", editedColW, hdrHovered || edHovered)
+					})
 				}
 				if showCreated {
-					ui.Row(c).Width(116).Shrink(0).FillHeight().Padding(0, 10).Gap(5).AlignItems(ui.Center).
-						Children(func() {
-							ui.Text(c, "Created").
-								Font(theme.UIFamily()).
-								FontSize(design.TextXS).
-								FontWeight(500).
-								TextColor(design.ColorMutedForeground()).
-								SingleLine()
-						})
+					crHdr := ui.Row(c).Key("col-hdr-cell-created").
+						Width(createdColW).Shrink(0).FillHeight().AlignItems(ui.Center)
+					crHovered := crHdr.Hovered()
+					crHdr.Children(func() {
+						ui.Row(c).Grow(1).Shrink(1).MinWidth(0).FillHeight().Padding(0, 4, 0, 10).Gap(5).AlignItems(ui.Center).
+							Children(func() {
+								ui.Text(c, "Created").
+									Font(theme.UIFamily()).
+									FontSize(design.TextXS).
+									FontWeight(500).
+									TextColor(design.ColorMutedForeground()).
+									SingleLine().
+									Shrink(1)
+							})
+						a.renderColumnResizeHandle(c, db, activeView, sysProps, allProps, viewSysPropCreated, "Created", "date", createdColW, hdrHovered || crHovered)
+					})
 				}
 
-				// Trailing "+" Column (Width 36 aligned right -> inline anchored property popover!)
-				ui.Row(c).Width(36).Shrink(0).FillHeight().Justify(ui.End).AlignItems(ui.Center).Padding(0, 2, 0, 0).Children(func() {
-					var addPropBtn ui.Element
-					addPropBtn = design.GhostButton("col-hdr-add-prop").
-						Size(design.ButtonXs).
-						Icon("plus").
-						Tooltip("Add a property").
-						Selected(cs.propEditorOpen && cs.propEditorPropID == "" && cs.propEditorDBID == db.ID).
-						OnClick(func() {
-							a.openNewPropertyPopover(db.ID, addPropBtn.Bounds())
-						}).
-						Render(c).
-						Label("Add a property")
-				})
+				// Trailing "+" Column (Grow 1, MinWidth 44 -> places "+" right beside last column while extending header hairline 100% edge-to-edge!)
+				ui.Row(c).Key("col-hdr-trailing").
+					Grow(1).MinWidth(44).FillHeight().
+					Justify(ui.Start).AlignItems(ui.Center).
+					Padding(0, 8).
+					Children(func() {
+						var addPropBtn ui.Element
+						addPropBtn = design.GhostButton("col-hdr-add-prop").
+							Size(design.ButtonXs).
+							Icon("plus").
+							Tooltip("Add a property").
+							Selected(cs.propEditorOpen && cs.propEditorPropID == "" && cs.propEditorDBID == db.ID).
+							OnClick(func() {
+								a.openNewPropertyPopover(db.ID, addPropBtn.Bounds())
+							}).
+							Render(c).
+							Label("Add a property")
+					})
 			})
 
 			// Filtered-out notice when records exist in Collection but none match active filter
@@ -1445,9 +1742,9 @@ func (a *App) renderCollectionTable(
 						)
 					})
 
-					// 2. Name Cell (Grow 1, Basis 240, MinWidth 200): inline edit title + hover-revealed "Open" chip button
+					// 2. Name Cell (explicit Width(nameColW).Shrink(0)): inline edit title + hover-revealed "Open" chip button
 					titleCell := ui.Row(c).Key("col-title-cell-" + row.ID).
-						Grow(1).Shrink(1).Basis(240).MinWidth(200).
+						Width(nameColW).Shrink(0).
 						FillHeight().
 						Padding(0, 8, 0, 6).
 						Gap(8).
@@ -1540,30 +1837,30 @@ func (a *App) renderCollectionTable(
 						}
 					})
 
-					// 3. Custom Property Cells (Width 148, Shrink 0)
+					// 3. Custom Property Cells (explicit Width(colW).Shrink(0))
 					rowVals := valMap[row.ID]
-					for _, p := range visibleProps {
-						a.renderCollectionTableCell(c, db, row, p, rowVals[p.ID])
+					for i, p := range visibleProps {
+						a.renderCollectionTableCell(c, db, row, p, rowVals[p.ID], propColWidths[i])
 					}
 
-					// 4. Optional System Columns (Last edited / Created, Width 116)
+					// 4. Optional System Columns (Last edited / Created)
 					if showEdited {
-						ui.Row(c).Width(116).Shrink(0).FillHeight().Padding(0, 10).AlignItems(ui.Center).
+						ui.Row(c).Width(editedColW).Shrink(0).FillHeight().Padding(0, 10).AlignItems(ui.Center).
 							Children(func() {
 								ui.Text(c, formatRelativeTime(row.UpdatedAt)).
-									Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground()).SingleLine()
+									Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground()).SingleLine().Shrink(1)
 							})
 					}
 					if showCreated {
-						ui.Row(c).Width(116).Shrink(0).FillHeight().Padding(0, 10).AlignItems(ui.Center).
+						ui.Row(c).Width(createdColW).Shrink(0).FillHeight().Padding(0, 10).AlignItems(ui.Center).
 							Children(func() {
 								ui.Text(c, formatRelativeTime(row.CreatedAt)).
-									Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground()).SingleLine()
+									Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground()).SingleLine().Shrink(1)
 							})
 					}
 
-					// Trailing 36pt spacer matching "+" header column so hairlines span 100% edge-to-edge!
-					ui.Box(c).Width(36).FillHeight().Shrink(0)
+					// Trailing flex cell so row hairline AND full-row hover highlight stretch 100% edge-to-edge!
+					ui.Box(c).Grow(1).MinWidth(44).FillHeight()
 				})
 			}
 
@@ -1606,10 +1903,11 @@ func (a *App) renderCollectionTableCell(
 	row noteops.NoteSummary,
 	prop model.PropertyDefinition,
 	pv model.NotePropertyValue,
+	colW float32,
 ) {
 	cs := a.colState()
 	cell := ui.Row(c).Key("cell-"+row.ID+"-"+prop.ID).
-		Width(148).Shrink(0).FillHeight().
+		Width(colW).Shrink(0).FillHeight().
 		Padding(0, 10).AlignItems(ui.Center)
 
 	textVal, boolVal := decodeCellRawValue(prop.Type, pv.ValueJSON)
@@ -1626,7 +1924,7 @@ func (a *App) renderCollectionTableCell(
 				}),
 			)
 
-		case "select":
+		case "select", "status":
 			opts := parsePropertyOptionsOrdered(prop.ConfigJSON)
 			optLabel, optColor := resolveSelectOptionDisplay(opts, textVal)
 			btn := ui.ButtonBase(c.Key("cell-sel-" + row.ID + "-" + prop.ID)).
@@ -1894,7 +2192,7 @@ func (a *App) renderBoardGroupByPopover(c *ui.Context, _ model.Database, views [
 			Render(c, func(c *ui.Context) {
 				design.MenuLabel(c, "Group by")
 				for _, p := range props {
-					if p.Type != "select" {
+					if !isSelectLikePropType(p.Type) {
 						continue
 					}
 					prop := p
@@ -1908,6 +2206,134 @@ func (a *App) renderBoardGroupByPopover(c *ui.Context, _ model.Database, views [
 						Render(c).
 						Label("Group by: " + prop.Name)
 				}
+			}).
+			Absolute().Left(left).Top(top)
+	})
+}
+
+func (a *App) renderBoardAddGroupPopover(c *ui.Context, db model.Database, views []model.View, props []model.PropertyDefinition) {
+	cs := a.colState()
+	if !cs.boardAddGroupOpen || cs.boardAddGroupDBID != db.ID {
+		return
+	}
+	closePop := func() {
+		cs.boardAddGroupOpen = false
+		cs.boardAddGroupName = ""
+	}
+	commitGroup := func() {
+		lbl := strings.TrimSpace(cs.boardAddGroupName)
+		if lbl == "" {
+			return
+		}
+		ops := a.st.NoteOps()
+		if ops == nil {
+			closePop()
+			return
+		}
+		var groupable []model.PropertyDefinition
+		for _, p := range props {
+			if isSelectLikePropType(p.Type) {
+				groupable = append(groupable, p)
+			}
+		}
+		if len(groupable) == 0 {
+			newOpt := collectionPropDraftOption{
+				ID:    "opt_" + model.NewUUIDv7()[:8],
+				Label: lbl,
+				Color: "blue",
+			}
+			cfgJSON := encodePropertyConfig([]collectionPropDraftOption{newOpt}, model.PropVisibilityAlwaysShow, true)
+			dbIDCopy := db.ID
+			if _, err := ops.CreateProperty(context.Background(), noteops.CreatePropertyInput{
+				DatabaseID: &dbIDCopy,
+				Name:       "Status",
+				Type:       "select",
+				ConfigJSON: cfgJSON,
+			}); err != nil {
+				a.ToastError("Failed to create Status property", err.Error())
+				return
+			}
+		} else {
+			groupProp := groupable[0]
+			for _, v := range views {
+				if v.ID == cs.boardAddGroupView {
+					if wantID := parseViewGroupByPropID(v); wantID != "" {
+						for _, gp := range groupable {
+							if gp.ID == wantID {
+								groupProp = gp
+								break
+							}
+						}
+					}
+					break
+				}
+			}
+			existingOpts := parsePropertyOptionsOrdered(groupProp.ConfigJSON)
+			color := collectionSemanticPalette[len(existingOpts)%len(collectionSemanticPalette)]
+			newOpt := collectionPropDraftOption{
+				ID:    "opt_" + model.NewUUIDv7()[:8],
+				Label: lbl,
+				Color: color,
+			}
+			updatedOpts := append(existingOpts, newOpt)
+			cfgJSON := encodePropertyConfig(updatedOpts, parsePropertyRecordVisibility(groupProp.ConfigJSON), true)
+			if _, err := ops.UpdateProperty(context.Background(), groupProp.ID, noteops.UpdatePropertyInput{
+				ConfigJSON: &cfgJSON,
+			}); err != nil {
+				a.ToastError("Failed to add group", err.Error())
+				return
+			}
+		}
+		closePop()
+		_ = a.st.Refresh(context.Background())
+	}
+
+	anchor := cs.boardAddGroupRect
+	if anchor.W <= 0 {
+		anchor = ui.Rect{X: 320, Y: 180, W: 220, H: 32}
+	}
+	left, top, fitH, _ := placePopover(c, anchor, design.AlignStart, 240, 120, 180)
+	ui.Overlay(c, func() {
+		design.NewPopover("col-board-add-group-popover").
+			Padded().
+			Width(240).
+			Fit(fitH).
+			OnClickOutside(closePop).
+			Render(c, func(c *ui.Context) {
+				ui.Column(c).FillWidth().Gap(8).Children(func() {
+					ui.Text(c, "New group").
+						Font(theme.UIFamily()).
+						FontSize(11.5).
+						FontWeight(600).
+						TextColor(design.ColorMutedForeground())
+
+					design.NewField("board-add-group-input").
+						Size(design.FieldSm).
+						Render(c, func(c *ui.Context) {
+							in := ui.TextInputBase(c.Key("board-add-group-input:input"), &cs.boardAddGroupName).
+								Label("Group name…").
+								Grow(1).
+								MinWidth(0).
+								Font(theme.UIFamily()).
+								FontSize(design.TextSM).
+								TextColor(design.ColorForeground()).
+								Placeholder("Group name…").
+								PlaceholderColor(design.ColorPlaceholder()).
+								CaretColor(theme.Caret()).
+								SelectionColor(theme.Selection()).
+								FocusRing(false).
+								OnSubmit(func() { commitGroup() })
+							if cs.boardAddGroupFocus {
+								in.Focus()
+								cs.boardAddGroupFocus = false
+							}
+						})
+
+					ui.Row(c).FillWidth().Justify(ui.End).Gap(6).AlignItems(ui.Center).Children(func() {
+						design.GhostButton("board-add-group-cancel").Size(design.ButtonXs).Label("Cancel").OnClick(closePop).Render(c)
+						design.PrimaryButton("board-add-group-create").Size(design.ButtonXs).Label("Create").OnClick(commitGroup).Render(c)
+					})
+				})
 			}).
 			Absolute().Left(left).Top(top)
 	})
@@ -1941,54 +2367,32 @@ func (a *App) renderCollectionBoardView(
 	isEmbedded bool,
 ) {
 	cs := a.colState()
-	var selectProps []model.PropertyDefinition
+	var groupableProps []model.PropertyDefinition
 	for _, p := range allProps {
-		if p.Type == "select" {
-			selectProps = append(selectProps, p)
+		if isSelectLikePropType(p.Type) {
+			groupableProps = append(groupableProps, p)
 		}
 	}
 
-	// Zero Select properties: crisp 1-click guidance prompt to create a Select property!
-	if len(selectProps) == 0 {
-		ui.Column(c).FillWidth().Padding(36, 20).Center().Gap(10).
-			Radius(design.SurfaceRadiusCard()).
-			Background(design.ColorSurfaceSubtle()).
-			Border(1, design.ColorBorder()).
-			Children(func() {
-				design.Icon(c, "layout-dashboard", 24, design.ColorMutedForeground())
-				ui.Text(c, "Board view requires a Select property to group records").
-					Font(theme.UIFamily()).FontSize(design.TextSM).FontWeight(500).TextColor(design.ColorForeground())
-				design.MutedLabel(c, "Add a Select property such as Status or Category to display records in columns.")
-				var addSelectBtn ui.Element
-				addSelectBtn = design.PrimaryButton("board-add-select-prop").
-					Size(design.ButtonSm).
-					Icon("plus").
-					Label("Add a property").
-					OnClick(func() {
-						a.openNewPropertyPopover(db.ID, addSelectBtn.Bounds())
-						cs.propEditorType = "select"
-					}).
-					Render(c)
-			})
-		return
-	}
-
-	// Pick active grouping Select property (persisted in activeView.FilterJSON, fallback first Select prop).
-	groupProp := selectProps[0]
-	if wantID := parseViewGroupByPropID(activeView); wantID != "" {
-		for _, sp := range selectProps {
-			if sp.ID == wantID {
-				groupProp = sp
-				break
+	hasGroupProp := len(groupableProps) > 0
+	var groupProp model.PropertyDefinition
+	var opts []collectionPropDraftOption
+	if hasGroupProp {
+		groupProp = groupableProps[0]
+		if wantID := parseViewGroupByPropID(activeView); wantID != "" {
+			for _, gp := range groupableProps {
+				if gp.ID == wantID {
+					groupProp = gp
+					break
+				}
 			}
 		}
+		opts = parsePropertyOptionsOrdered(groupProp.ConfigJSON)
 	}
 
-	opts := parsePropertyOptionsOrdered(groupProp.ConfigJSON)
-
 	ui.Column(c).Key("col-board-"+activeView.ID).FillWidth().Gap(10).Children(func() {
-		// Group by switcher bar when > 1 Select properties exist!
-		if len(selectProps) > 1 {
+		// Group by switcher bar when > 1 groupable properties exist
+		if len(groupableProps) > 1 {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 				var gbBtn ui.Element
 				gbBtn = design.OutlineButton("board-groupby-"+activeView.ID).
@@ -2028,7 +2432,7 @@ func (a *App) renderCollectionBoardView(
 			return
 		}
 
-		// Bucket rows by groupProp value.
+		// Bucket rows by groupProp value when groupable property exists, else all rows go into "No status".
 		buckets := make(map[string][]noteops.NoteSummary, len(opts)+1)
 		optIDByVal := make(map[string]string, len(opts)*2)
 		for _, o := range opts {
@@ -2036,13 +2440,17 @@ func (a *App) renderCollectionBoardView(
 			optIDByVal[o.Label] = o.ID
 		}
 		var ungrouped []noteops.NoteSummary
-		for _, r := range rows {
-			val, _ := decodeCellRawValue("select", valMap[r.ID][groupProp.ID].ValueJSON)
-			if oid, ok := optIDByVal[val]; ok {
-				buckets[oid] = append(buckets[oid], r)
-			} else {
-				ungrouped = append(ungrouped, r)
+		if hasGroupProp {
+			for _, r := range rows {
+				val, _ := decodeCellRawValue(groupProp.Type, valMap[r.ID][groupProp.ID].ValueJSON)
+				if oid, ok := optIDByVal[val]; ok {
+					buckets[oid] = append(buckets[oid], r)
+				} else {
+					ungrouped = append(ungrouped, r)
+				}
 			}
+		} else {
+			ungrouped = rows
 		}
 
 		// Horizontal columns layout
@@ -2058,9 +2466,30 @@ func (a *App) renderCollectionBoardView(
 						Radius(design.SurfaceRadiusCard()).
 						Background(design.ColorSurfaceSubtle()).
 						Border(1, design.ColorBorder())
+
+					if hasGroupProp {
+						dragOver := false
+						if p, ok := ui.DragOver[boardCardDragPayload](colBox); ok && p.NoteID != "" && p.DBID == db.ID {
+							dragOver = true
+						}
+						if p, ok := ui.Drop[boardCardDragPayload](colBox); ok && p.NoteID != "" && p.DBID == db.ID {
+							curVal, _ := decodeCellRawValue(groupProp.Type, valMap[p.NoteID][groupProp.ID].ValueJSON)
+							curOptID := optIDByVal[curVal]
+							if curOptID != optID {
+								a.saveCollectionCellValue(p.NoteID, groupProp, optID, false)
+							}
+						}
+						if dragOver {
+							colBox.Background(design.ColorBrandAccentSoft()).
+								Border(1, design.ColorBrandAccent())
+						}
+					}
+
 					colHovered := colBox.Hovered()
+					cardR := design.InnerRadius(design.SurfaceRadiusCard(), 6)
+
 					colBox.Children(func() {
-						// Column Header + hover "+" quick-create into this group!
+						// Column Header + "+" quick-create into this group
 						ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).Children(func() {
 							ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 								if optID != "" {
@@ -2071,25 +2500,32 @@ func (a *App) renderCollectionBoardView(
 								ui.Text(c, strconv.Itoa(len(colRows))).Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorMutedForeground())
 							})
 
-							if colHovered || len(colRows) == 0 {
-								design.GhostButton("board-add-"+colKey).
+							hdrPlusOpacity := float32(0)
+							if colHovered || len(colRows) == 0 || !hasGroupProp {
+								hdrPlusOpacity = 1
+							}
+							ui.Box(c).Shrink(0).Opacity(hdrPlusOpacity).Children(func() {
+								design.GhostButton("board-add-" + colKey).
 									Size(design.ButtonXs).
 									Icon("plus").
 									Tooltip("New record in group").
 									OnClick(func() {
-										a.createCollectionRecordAndPeek(db.ID, allProps, groupProp.ID, optID)
+										propID := ""
+										if hasGroupProp {
+											propID = groupProp.ID
+										}
+										a.createCollectionRecordAndPeek(db.ID, allProps, propID, optID)
 									}).
 									Render(c).
 									Label("New in " + label)
-							}
+							})
 						})
 
-						// Cards in column
+						// Cards in column (draggable across columns!)
 						for _, r := range colRows {
 							row := r
-							cardR := design.InnerRadius(design.SurfaceRadiusCard(), 6)
-							card := ui.ButtonBase(c.Key("board-card-"+row.ID)).
-								Label("Card: "+noteDisplayTitle(row.Title, row.Excerpt)).
+							card := ui.ButtonBase(c.Key("board-card-" + row.ID)).
+								Label("Card: " + noteDisplayTitle(row.Title, row.Excerpt)).
 								FillWidth().
 								Padding(10, 12).
 								Radius(cardR).
@@ -2098,6 +2534,7 @@ func (a *App) renderCollectionBoardView(
 								Border(1, design.ColorBorder()).
 								FocusRing(false).
 								Cursor(ui.CursorPointer).
+								Drag(boardCardDragPayload{NoteID: row.ID, DBID: db.ID}).
 								OnClick(func() {
 									if isEmbedded {
 										a.OpenCollection(db.ID)
@@ -2118,8 +2555,11 @@ func (a *App) renderCollectionBoardView(
 										TextColor(design.ColorMutedForeground())
 								}
 
-								// Render visible non-groupBy custom properties
-								a.renderCardPropSummaryChips(c, visibleProps, groupProp.ID, valMap[row.ID])
+								excludeID := ""
+								if hasGroupProp {
+									excludeID = groupProp.ID
+								}
+								a.renderCardPropSummaryChips(c, visibleProps, excludeID, valMap[row.ID])
 
 								if showEdited {
 									ui.Text(c, formatRelativeTime(row.UpdatedAt)).
@@ -2128,15 +2568,75 @@ func (a *App) renderCollectionBoardView(
 								}
 							})
 						}
+
+						// Quiet Notion-style bottom "+ New" button inside each column
+						newCardBtn := ui.ButtonBase(c.Key("board-new-" + colKey)).
+							Label("New card in " + label).
+							FillWidth().
+							Height(30).
+							Padding(0, 8).
+							Radius(cardR).
+							Row().Gap(6).Justify(ui.Start).AlignItems(ui.Center).
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
+							OnClick(func() {
+								propID := ""
+								if hasGroupProp {
+									propID = groupProp.ID
+								}
+								a.createCollectionRecordAndPeek(db.ID, allProps, propID, optID)
+							})
+						if newCardBtn.Hovered() {
+							newCardBtn.Background(design.ColorWashHover())
+						}
+						newCardBtn.Children(func() {
+							design.Icon(c, "plus", 13, design.ColorMutedForeground())
+							ui.Text(c, "New").
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								FontWeight(500).
+								TextColor(design.ColorMutedForeground()).
+								SingleLine()
+						})
 					})
 				}
 
-				for _, o := range opts {
-					renderColumn(o.ID, o.ID, o.Label, o.Color, buckets[o.ID])
+				if !hasGroupProp {
+					renderColumn("no-status", "", "No status", "slate", ungrouped)
+				} else {
+					for _, o := range opts {
+						renderColumn(o.ID, o.ID, o.Label, o.Color, buckets[o.ID])
+					}
+					if len(ungrouped) > 0 || len(opts) == 0 {
+						renderColumn("no-status", "", "No status", "slate", ungrouped)
+					}
 				}
-				if len(ungrouped) > 0 || len(opts) == 0 {
-					renderColumn("ungrouped", "", "Ungrouped", "slate", ungrouped)
-				}
+
+				// Trailing Notion-style "+ Add group" column button
+				ui.Column(c).Key("board-add-group-col-" + activeView.ID).Width(220).Shrink(0).Children(func() {
+					var addGroupBtn ui.Element
+					addGroupBtn = design.GhostButton("board-add-group-" + activeView.ID).
+						Size(design.ButtonSm).
+						Icon("plus").
+						Label("Add group").
+						JustifyStart().
+						Selected(cs.boardAddGroupOpen && cs.boardAddGroupDBID == db.ID && cs.boardAddGroupView == activeView.ID).
+						OnClick(func() {
+							was := cs.boardAddGroupOpen && cs.boardAddGroupDBID == db.ID && cs.boardAddGroupView == activeView.ID
+							a.closeCollectionPopovers()
+							if !was {
+								cs.boardAddGroupOpen = true
+								cs.boardAddGroupDBID = db.ID
+								cs.boardAddGroupView = activeView.ID
+								cs.boardAddGroupName = ""
+								cs.boardAddGroupFocus = true
+								cs.boardAddGroupRect = addGroupBtn.Bounds()
+								a.st.Invalidate()
+							}
+						}).
+						Render(c).
+						FillWidth()
+				})
 			})
 		})
 	})
@@ -2467,14 +2967,15 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 				}
 				a.renderCollectionGalleryView(c, snap, db, sysProps, props, embedVisProps, embedShowEdited, rows, valMap, true)
 			default:
-				a.renderCollectionTable(c, snap, db, embedShowEdited, embedShowCreated, props, embedVisProps, rows, len(rows), valMap)
+				a.renderCollectionTable(c, snap, a.st.Prefs(), db, activeView, sysProps, embedShowEdited, embedShowCreated, props, embedVisProps, rows, len(rows), valMap, true)
 			}
 		})
 	})
 
-	// Ensure interactive popovers (add view, select cell, property edit, board groupBy) render inside RouteNote too!
+	// Ensure interactive popovers (add view, select cell, property edit, board groupBy, add group) render inside RouteNote too!
 	a.renderAddViewPopover(c, db)
 	a.renderBoardGroupByPopover(c, db, views, props)
+	a.renderBoardAddGroupPopover(c, db, views, props)
 	a.renderSelectCellPopover(c, db, props, valMap)
 	a.renderPropertyEditorPopover(c, db)
 }
@@ -3485,7 +3986,7 @@ func (a *App) renderPropertyEditorPopover(c *ui.Context, db model.Database) {
 		}
 		anchor = ui.Rect{X: winW - 64, Y: 132, W: 28, H: 28}
 	}
-	left, top, fitH, _ := placePopover(c, anchor, design.AlignEnd, 280, 340, 500)
+	left, top, fitH, _ := placePopover(c, anchor, design.AlignStart, 280, 340, 500)
 
 	ui.Overlay(c, func() {
 		design.NewPopover("col-prop-editor-popover").

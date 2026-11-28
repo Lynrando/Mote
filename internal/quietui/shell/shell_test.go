@@ -963,3 +963,74 @@ func TestCollapsedSidebarTopbarTrafficLightClearance(t *testing.T) {
 		t.Fatalf("expected expand-sidebar button X >= 90 (clear of macOS traffic lights), got %.1f", expandBounds.X)
 	}
 }
+
+func TestUnified48ptSidebarAndTopBarHeaderAlignment(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+	defer theme.SetSurface(theme.SurfaceGlass)
+
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+
+	for _, preset := range []struct {
+		name string
+		mat  theme.SurfacePreset
+	}{
+		{"glass", theme.SurfaceGlass},
+		{"minimal", theme.SurfaceMinimal},
+	} {
+		t.Run(preset.name, func(t *testing.T) {
+			fx.app.SetSurfaceMaterial(preset.mat)
+			_ = fx.st.UpdatePrefs(func(p *state.UIPrefs) {
+				p.SidebarCollapsed = false
+			})
+			fx.app.OpenHome()
+			// Two frames so layoutMetrics capture settled Bounds() from the previous frame.
+			tt.Frame()
+			tt.Frame()
+
+			metrics := fx.app.layoutMetrics()
+			if diff := math.Abs(float64(metrics.sbHeaderRect.H - 48)); diff > 0.01 {
+				t.Fatalf("%s: sb-header height = %.2f, want 48", preset.name, metrics.sbHeaderRect.H)
+			}
+			if diff := math.Abs(float64(metrics.topBarRect.H - 48)); diff > 0.01 {
+				t.Fatalf("%s: quiet-topbar height = %.2f, want 48", preset.name, metrics.topBarRect.H)
+			}
+			if diff := math.Abs(float64(metrics.sbDocsHdrRect.H - 28)); diff > 0.01 {
+				t.Fatalf("%s: sb-docs-header height = %.2f, want 28", preset.name, metrics.sbDocsHdrRect.H)
+			}
+			if diff := math.Abs(float64(metrics.sbFooterRect.H - 46)); diff > 0.01 {
+				t.Fatalf("%s: sb-footer height = %.2f, want 46", preset.name, metrics.sbFooterRect.H)
+			}
+
+			sbToggleRect, ok := tt.Find("Collapse sidebar")
+			if !ok {
+				t.Fatalf("%s: missing 'Collapse sidebar' button", preset.name)
+			}
+			if diff := math.Abs(float64(sbToggleRect.W-28)) + math.Abs(float64(sbToggleRect.H-28)); diff > 0.01 {
+				t.Fatalf("%s: sb-toggle size = %.2fx%.2f, want 28x28", preset.name, sbToggleRect.W, sbToggleRect.H)
+			}
+
+			searchPillRect, ok := tt.Find("Search")
+			if !ok {
+				t.Fatalf("%s: missing topbar 'Search' pill", preset.name)
+			}
+
+			sbToggleCenterY := sbToggleRect.Y + sbToggleRect.H/2
+			topPillCenterY := searchPillRect.Y + searchPillRect.H/2
+			if diff := math.Abs(float64(sbToggleCenterY - topPillCenterY)); diff > 0.5 {
+				t.Fatalf("%s: sb-toggle centerY (%.2f) != topbar pill centerY (%.2f), diff=%.2f",
+					preset.name, sbToggleCenterY, topPillCenterY, diff)
+			}
+
+			homeRowRect, ok := tt.Find("Home")
+			if !ok {
+				t.Fatalf("%s: missing sidebar 'Home' row", preset.name)
+			}
+			if diff := math.Abs(float64(homeRowRect.H - 32)); diff > 0.01 {
+				t.Fatalf("%s: sidebar Home row height = %.2f, want 32 (SBRowH)", preset.name, homeRowRect.H)
+			}
+		})
+	}
+}
