@@ -71,4 +71,14 @@ func TestNoteLinkHoverDismissesOnLeaveAndDocumentSwitch(t *testing.T) {
 	if ed.hoverNoteKey != "" || ed.hoverNoteTargetID != "" {
 		t.Fatalf("expected SetDocument to clear sticky noteLink hover state, got key=%q target=%q", ed.hoverNoteKey, ed.hoverNoteTargetID)
 	}
+
+	// Focused empty paragraph must NOT show a permanent '+' gutter button unless hovered!
+	ed.focusedBlockID = ed.doc.Blocks[0].ID
+	tt.Move(800, 500)
+	tt.Frame()
+	for _, n := range tt.AccessAll() {
+		if n.Name == "Add block below" {
+			t.Fatalf("expected focused empty paragraph NOT to display permanent '+' gutter button when not hovered")
+		}
+	}
 }

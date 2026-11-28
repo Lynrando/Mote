@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/design"
+	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/quietui/state"
 	"github.com/Lynrando/Mote/internal/theme"
 )
@@ -277,10 +278,61 @@ func (a *App) renderDocTopBar(
 	// Draggable window spacer
 	ui.Box(c).Key("tb-doc-drag").Grow(1).Shrink(1).MinWidth(24).FillHeight().DragWindow()
 
-	// Right cluster: Search (⌘K/⌘F) + More (⋯) inside a concentric glass pill in Apple Glass
+	// Right cluster: Collection Record controls (Details / Layout when viewing a record) + Search (⌘K/⌘F) + More (⋯)
 	btnR := design.SurfaceRadiusControl()
 	if isGlass {
 		btnR = design.RadiusPill
+	}
+	if a.route == RouteNote {
+		if colDB, ok := a.activeNoteCollectionDB(); ok {
+			cs := a.colState()
+			recSys := colDB.ParseSystemProps()
+			wrapGlassPill(c, "tb-rec-controls", 4, func() {
+				if recSys.EffectiveRecordLayout() == model.RecordLayoutRightDetails {
+					detBtn := ui.ButtonBase(c.Key("tb-rec-details")).
+						Label("Details").
+						Tooltip("Toggle right properties panel").
+						Height(26).Padding(0, 9).Radius(btnR).
+						Row().Gap(5).AlignItems(ui.Center).
+						FocusRing(false).Cursor(ui.CursorPointer).
+						OnClick(func() {
+							cs.rightDetailsOpen = !cs.rightDetailsOpen
+							a.st.Invalidate()
+						})
+					if cs.rightDetailsOpen {
+						detBtn.Background(design.ColorBrandAccentSoft())
+					} else if detBtn.Hovered() {
+						detBtn.Background(design.ColorWashHover())
+					}
+					detFg := design.ColorMutedForeground()
+					if cs.rightDetailsOpen {
+						detFg = design.ColorBrandAccent()
+					}
+					detBtn.Children(func() {
+						design.Icon(c, "details-panel", 13, detFg)
+						ui.Text(c, "Details").Font(theme.UIFamily()).FontSize(11.5).FontWeight(500).TextColor(detFg).SingleLine()
+					})
+				}
+
+				var layoutBtn ui.Element
+				layoutBtn = design.GhostButton("tb-rec-layout").
+					Size(design.ButtonXs).
+					Height(26).Radius(btnR).
+					Label("Layout").
+					Tooltip("Customize record layout").
+					Selected(cs.layoutMenuOpen).
+					OnClick(func() {
+						was := cs.layoutMenuOpen
+						a.closeAllMenus()
+						if !was {
+							cs.layoutMenuOpen = true
+							cs.layoutMenuDBID = colDB.ID
+							cs.layoutMenuRect = layoutBtn.Bounds()
+						}
+					}).
+					Render(c)
+			})
+		}
 	}
 	wrapGlassPill(c, "tb-doc-right", 4, func() {
 		if a.route == RouteNote {
