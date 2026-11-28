@@ -51,9 +51,9 @@ func ParseTypographyPreset(raw string) TypographyPreset {
 	}
 }
 
-// Paper width presets in logical DIPs (matching Quiet.md .page max-width and shell column presets).
+// Paper width presets in logical DIPs (Notion-calibrated 740pt standard reading measure & 960pt wide).
 const (
-	WidthStandard = 720
+	WidthStandard = 740
 	WidthWide     = 960
 )
 
@@ -78,31 +78,31 @@ type TypographyMetrics struct {
 	TitleWeight   float32
 }
 
-// MetricsFor returns the Quiet.md typography metrics for preset.
+// MetricsFor returns the Notion/Quiet.md-calibrated document typography metrics for preset.
 func MetricsFor(preset TypographyPreset) TypographyMetrics {
 	if ParseTypographyPreset(string(preset)) == TypographyCraft {
 		return TypographyMetrics{
 			BodySize:      15,
-			LineHeight:    1.467,
-			ParagraphGap:  13,
-			H1Size:        21,
+			LineHeight:    1.62,
+			ParagraphGap:  12,
+			H1Size:        22,
 			H2Size:        19,
-			H3Size:        18,
-			H4Size:        16.5,
+			H3Size:        17.5,
+			H4Size:        16,
 			HeadingWeight: 700,
 			TitleWeight:   700,
 		}
 	}
 	return TypographyMetrics{
-		BodySize:      16,
-		LineHeight:    1.625,
-		ParagraphGap:  8,
+		BodySize:      15,
+		LineHeight:    1.72,
+		ParagraphGap:  14,
 		H1Size:        26,
 		H2Size:        22,
-		H3Size:        20,
-		H4Size:        18,
-		HeadingWeight: 500,
-		TitleWeight:   500,
+		H3Size:        18.5,
+		H4Size:        16.5,
+		HeadingWeight: 600,
+		TitleWeight:   700,
 	}
 }
 
@@ -245,6 +245,7 @@ type BlockEditorDeps struct {
 	OnOpenWhiteboardModal    func(wbID string)
 	GetWhiteboardSummary     func(wbID string) (*model.WhiteboardSummary, bool)
 	RenderEmbeddedWhiteboard func(c *ui.Context, wbID string, height float32)
+	OnBlockDeleted           func(label string, undo func())
 	Invalidate               func()
 }
 

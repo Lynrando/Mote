@@ -1906,6 +1906,12 @@ func (a *App) buildEditorDeps() contracts.BlockEditorDeps {
 		RenderEmbeddedWhiteboard: func(c *ui.Context, wbID string, height float32) {
 			a.renderEmbeddedWhiteboardBlock(c, wbID, height)
 		},
+		OnBlockDeleted: func(label string, undo func()) {
+			if strings.TrimSpace(label) == "" {
+				label = "块"
+			}
+			a.ToastUndo("已删除"+label, undo)
+		},
 		Invalidate: a.st.Invalidate,
 	}
 }

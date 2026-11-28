@@ -1240,10 +1240,12 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 			AlignItems(ui.Start)
 
 		wrap.Children(func() {
+			btnR := design.InnerRadius(design.SurfaceRadiusPopover(), design.ToolbarPad)
 			tb := design.NewToolbar("selection-toolbar").Render(c, func(c *ui.Context) {
-				// 1. Turn-into dropdown trigger (GhostButton Sm + chevron-down)
+				// 1. Turn-into dropdown trigger (GhostButton Sm + chevron-down, concentric radius)
 				design.GhostButton("tb-turn").
 					Size(design.ButtonSm).
+					Radius(btnR).
 					Icon(blockKindIcon(blk)).
 					IconEnd("chevron-down").
 					Selected(e.toolbarDropdown == tbDropTurn).
@@ -1349,12 +1351,13 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 				curBg := fmtState.Attributes.Background
 				colorBtn := design.GhostButton("tb-color").
 					Size(design.ButtonSm).
+					Radius(btnR).
 					IconEnd("chevron-down").
 					Selected(e.toolbarDropdown == tbDropColor).
-					Tooltip("字体与背景颜色").
+					Tooltip("文字与背景颜色").
 					KeepFocus().
 					Child(func(c *ui.Context) {
-						chip := ui.Box(c).Size(18, 18).Radius(3).Center()
+						chip := ui.Box(c).Size(18, 18).Radius(4).Center()
 						if curBg.A > 0 {
 							chip.Background(curBg)
 						}
