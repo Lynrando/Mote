@@ -36,10 +36,10 @@ const (
 	HeaderH          float32 = 48
 	HeaderActionsGap float32 = 4
 
-	SBX       float32 = 14
+	SBX       float32 = 10
 	SBRowH    float32 = 30
 	SBRowR    float32 = 9
-	SBRowGap  float32 = 1
+	SBRowGap  float32 = 2
 	SBIndent  float32 = 14
 	SBRowIcon float32 = 18
 

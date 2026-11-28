@@ -60,7 +60,7 @@ func (a *App) renderSidebar(
 	headerH := HeaderH
 	leftInset := trafficLightsInset(c)
 	if isGlass {
-		headerH = 44
+		headerH = 42
 		if leftInset > 10 {
 			leftInset -= 10
 		}
@@ -99,7 +99,7 @@ func (a *App) renderSidebar(
 		sc.Children(func() {
 			ui.Column(c).Key("sb-tree-list").
 				FillWidth().
-				Padding(2, SBX, 12, SBX).
+				Padding(2, SBX, 10, SBX).
 				Gap(SBRowGap).
 				Children(func() {
 					tree := buildWorkspaceTree(snap.Folders, snap.Notes, snap.Whiteboards)
@@ -108,10 +108,12 @@ func (a *App) renderSidebar(
 				})
 		})
 
-		// 4. Bottom-pinned single "设置" footer row separated by a hairline divider.
-		ui.Box(c).Key("sb-footer").
+		// 4. Bottom-pinned single "设置" footer row (42pt height matching approved prototype).
+		ui.Row(c).Key("sb-footer").
 			FillWidth().
-			Padding(8, SBX, 10, SBX).
+			Height(42).
+			Padding(0, SBX).
+			AlignItems(ui.Center).
 			BorderWidth(0.5, 0, 0, 0).
 			BorderColor(design.ColorSurfaceRim()).
 			Shrink(0).
@@ -322,11 +324,11 @@ func (a *App) sidebarSortMode() string {
 
 func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs) {
 	filterActive := a.sbTreeFilter != ""
-	ui.Column(c).FillWidth().Margin(10, 0, 2, 0).Gap(4).Children(func() {
+	ui.Column(c).FillWidth().Margin(10, 0, 1, 0).Gap(4).Children(func() {
 		a.wrapSidebarRootDropTarget(c, "sb-root-docs", func() {
 			hdr := ui.Row(c).Key("sb-docs-header").
 				FillWidth().
-				Height(SBRowH).
+				Height(26).
 				Padding(0, 4, 0, 8).
 				AlignItems(ui.Center).
 				Justify(ui.SpaceBetween)
@@ -766,7 +768,7 @@ func (a *App) renderSidebarCollectionRow(
 		}
 
 		ui.Row(c).Size(18, 18).Center().Shrink(0).Children(func() {
-			design.Icon(c, "table", sbCrispIcon, iconCol)
+			design.Icon(c, "layers", sbCrispIcon, iconCol)
 		})
 
 		ui.Text(c, title).
@@ -1025,7 +1027,7 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ sta
 					design.NewMenuItem("sbf-all").Icon("list-filter").Label("全部项目").Checked(a.sbTreeFilter == "").OnClick(func() { setFilter("") }).Render(c)
 					design.NewMenuItem("sbf-note").Icon("doc").Label("仅显示笔记").Checked(a.sbTreeFilter == "note").OnClick(func() { setFilter("note") }).Render(c)
 					design.NewMenuItem("sbf-wb").Icon("board").Label("仅显示白板").Checked(a.sbTreeFilter == "whiteboard").OnClick(func() { setFilter("whiteboard") }).Render(c)
-					design.NewMenuItem("sbf-col").Icon("database").Label("仅显示集合").Checked(a.sbTreeFilter == "collection").OnClick(func() { setFilter("collection") }).Render(c)
+					design.NewMenuItem("sbf-col").Icon("layers").Label("仅显示集合").Checked(a.sbTreeFilter == "collection").OnClick(func() { setFilter("collection") }).Render(c)
 					design.NewMenuItem("sbf-fav").Icon("star").Label("仅显示收藏").Checked(a.sbTreeFilter == "favorites").OnClick(func() { setFilter("favorites") }).Render(c)
 				}).
 				Absolute().
@@ -1052,7 +1054,7 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ sta
 						a.sbAddMenuOpen = false
 						a.CreateWhiteboardAndOpen(nil)
 					}).Render(c)
-					design.NewMenuItem("sba-col").Icon("database").Label("新建集合").OnClick(func() {
+					design.NewMenuItem("sba-col").Icon("layers").Label("新建集合").OnClick(func() {
 						a.sbAddMenuOpen = false
 						a.OpenCreateCollectionDialog(nil)
 					}).Render(c)
@@ -1096,7 +1098,7 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ sta
 							fid := id
 							a.CreateWhiteboardAndOpen(&fid)
 						}).Render(c)
-						design.NewMenuItem("rm-f-col").Icon("database").Label("新建集合").OnClick(func() {
+						design.NewMenuItem("rm-f-col").Icon("layers").Label("新建集合").OnClick(func() {
 							a.closeAllMenus()
 							fid := id
 							a.OpenCreateCollectionDialog(&fid)

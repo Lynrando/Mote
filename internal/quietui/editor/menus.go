@@ -65,7 +65,7 @@ var baseSlashCommands = []SlashCommandItem{
 	{ID: "columns2", Group: "排版与数据", Label: "双栏布局", Description: "左右并排两栏内容", Shortcut: "2col", Keywords: []string{"2col", "col2", "columns", "ml", "fl", "sl", "两栏", "双栏", "分栏", "多栏"}, IconName: "columns-2", IconHue: "purple"},
 	{ID: "columns3", Group: "排版与数据", Label: "三栏布局", Description: "三栏并排排版", Shortcut: "3col", Keywords: []string{"3col", "col3", "columns", "ml", "fl", "sanlan", "三栏", "分栏", "多栏"}, IconName: "columns-2", IconHue: "purple"},
 	{ID: "table", Group: "排版与数据", Label: "表格", Description: "插入结构化数据表格", Shortcut: "table", Keywords: []string{"table", "grid", "bg", "表格", "数据"}, IconName: "table", IconHue: "blue"},
-	{ID: "collection", Group: "排版与数据", Label: "内嵌集合视图", Description: "在文内嵌入实时多视图集合", Shortcut: "col", Keywords: []string{"col", "collection", "db", "database", "jh", "sjk", "集合", "数据库", "内嵌视图"}, IconName: "database", IconHue: "blue"},
+	{ID: "collection", Group: "排版与数据", Label: "内嵌集合视图", Description: "在文内嵌入实时多视图集合", Shortcut: "col", Keywords: []string{"col", "collection", "db", "database", "jh", "sjk", "集合", "数据库", "内嵌视图"}, IconName: "layers", IconHue: "blue"},
 	{ID: "codeBlock", Group: "排版与数据", Label: "代码块", Description: "带语法高亮的代码片段", Shortcut: "```", Keywords: []string{"```", "code", "codeblock", "dm", "dmk", "代码", "代码块"}, IconName: "braces", IconHue: "green"},
 
 	// Group 4: 图表与白板

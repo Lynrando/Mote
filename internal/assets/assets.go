@@ -126,9 +126,12 @@ var aliases = map[string]string{
 	"ft-attach": "paperclip",
 	"ft-lock":   "lock",
 
-	// Whiteboard & drawing tools
-	"board":         "pen-tool",
+	// Whiteboard, Collection & drawing tools
+	"board":         "shapes",
 	"whiteboard":    "shapes",
+	"canvas":        "shapes",
+	"collection":    "layers",
+	"details-panel": "panel-right",
 	"pointer":       "mouse-pointer-2",
 	"shape-square":  "square",
 	"shape-circle":  "circle",

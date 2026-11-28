@@ -41,7 +41,7 @@ func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs
 		},
 		{
 			key: "act-new-col", section: "快捷操作", title: "新建集合", subtitle: "多视图结构化数据与文档集合",
-			icon: "database",
+			icon: "layers",
 			run:  func() { a.OpenCreateCollectionDialog(curFolder) },
 		},
 		{

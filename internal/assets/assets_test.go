@@ -199,10 +199,16 @@ func TestHeadlessRenderTinting(t *testing.T) {
 	})
 
 	// Spot-check a representative set of icons across shell/editor/table/board.
-	sample := []string{"doc", "sidebar", "view-grid", "ft-select", "board", "search", "check", "heading-1", "table", "whiteboard"}
+	sample := []string{"doc", "sidebar", "view-grid", "ft-select", "board", "canvas", "collection", "details-panel", "search", "check", "heading-1", "table", "whiteboard"}
 	for _, name := range sample {
 		renderAndCheckTint(name, ui.RGB(0x19, 0x19, 0x19), func(r, g, b uint8) bool {
 			return r < 220 && g < 220 && b < 220
 		})
+	}
+	if got, _ := assets.Resolve("board"); got != "shapes" {
+		t.Errorf("Resolve('board') = %q, want 'shapes'", got)
+	}
+	if got, _ := assets.Resolve("collection"); got != "layers" {
+		t.Errorf("Resolve('collection') = %q, want 'layers'", got)
 	}
 }
