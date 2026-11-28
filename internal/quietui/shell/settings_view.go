@@ -11,6 +11,7 @@ import (
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/quietui/contracts"
 	"github.com/Lynrando/Mote/internal/quietui/state"
+	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
 )
 
@@ -374,6 +375,45 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs) {
 						click: func() { a.SetPageWidth(state.PageWidthFull) },
 					},
 				})
+			})
+
+		design.Separator(c)
+
+		// Row 4: Demo workspace ("Load demo")
+		ui.Row(c).Key("settings-row-demo").
+			FillWidth().
+			Padding(16, 18).
+			AlignItems(ui.Center).
+			Justify(ui.SpaceBetween).
+			Gap(16).
+			Children(func() {
+				ui.Text(c, "Demo workspace").
+					SingleLine().
+					Font(theme.UIFamily()).
+					FontSize(13.5).
+					FontWeight(500).
+					TextColor(design.ColorForeground())
+
+				design.OutlineButton("settings-load-demo").
+					Size(design.ButtonSm).
+					Label("Load demo").
+					OnClick(func() {
+						ops := a.st.NoteOps()
+						if ops == nil {
+							return
+						}
+						ctx := context.Background()
+						if _, err := ops.SeedDemoWorkspace(ctx, noteops.SeedDemoInput{}); err != nil {
+							a.ToastError("Failed to load demo workspace", err.Error())
+							return
+						}
+						_ = a.st.UpdatePrefs(func(p *state.UIPrefs) {
+							p.DemoSeeded = true
+						})
+						_ = a.st.Refresh(ctx)
+						a.ToastSuccess("Demo workspace loaded")
+					}).
+					Render(c)
 			})
 	})
 }

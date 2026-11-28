@@ -337,6 +337,7 @@ type UpdateCollectionViewInput struct {
 }
 
 type CreateCollectionRecordInput struct {
+	ID          string          `json:"id,omitempty"`
 	Title       string          `json:"title"`
 	Content     string          `json:"content,omitempty"`
 	ContentJSON json.RawMessage `json:"content_json,omitempty"`
@@ -3292,6 +3293,7 @@ func (s *Service) CreateCollectionRecord(ctx context.Context, colRef string, in 
 
 	dbID := col.ID
 	noteDetail, err := s.CreateNote(ctx, CreateNoteInput{
+		ID:          in.ID,
 		Title:       in.Title,
 		Content:     in.Content,
 		ContentJSON: in.ContentJSON,

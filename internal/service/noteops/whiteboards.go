@@ -32,6 +32,7 @@ var (
 
 // CreateWhiteboardInput defines parameters for creating a new whiteboard.
 type CreateWhiteboardInput struct {
+	ID           string          `json:"id,omitempty"`
 	Title        string          `json:"title,omitempty"`
 	FolderID     *string         `json:"folder_id,omitempty"`
 	Folder       string          `json:"folder,omitempty"`
@@ -120,8 +121,12 @@ func (s *Service) CreateWhiteboard(ctx context.Context, in CreateWhiteboardInput
 	}
 
 	nowMs := s.nowMs()
+	wbID := strings.TrimSpace(in.ID)
+	if wbID == "" {
+		wbID = model.NewUUIDv7()
+	}
 	wb := model.Whiteboard{
-		ID:              model.NewUUIDv7(),
+		ID:              wbID,
 		FolderID:        folderID,
 		Title:           strings.TrimSpace(in.Title),
 		SceneJSON:       sceneJSON,

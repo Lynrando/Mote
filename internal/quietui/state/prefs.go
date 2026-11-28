@@ -100,6 +100,7 @@ type UIPrefs struct {
 	HomeSortMode        string           `json:"home_sort_mode"`             // "manual" | "updated" | "created" | "title", default "updated"
 	ManualOrder         []string         `json:"manual_order"`               // "folder:<id>" | "note:<id>" | "wb:<id>"
 	OnboardingCompleted bool             `json:"onboarding_completed"`       // default false
+	DemoSeeded          bool             `json:"demo_seeded,omitempty"`      // true once the rich Demo Workspace has been seeded
 	OpaqueWindow        bool             `json:"opaque_window,omitempty"`    // true disables translucent glass window background
 	UIFontScale         string           `json:"ui_font_scale,omitempty"`    // "small" | "default" | "large"
 	PageWidth           string           `json:"page_width,omitempty"`       // "standard" | "wide" | "full"
