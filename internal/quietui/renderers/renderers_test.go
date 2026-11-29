@@ -643,9 +643,13 @@ func TestMermaidLightboxModalClickAndEscape(t *testing.T) {
 				t.Fatalf("lightbox modal should not be open initially")
 			}
 
-			// Click diagram header/card to open Quiet.md design.Dialog lightbox.
-			if err := tt.Click("Flowchart"); err != nil {
-				t.Fatalf("failed to click Mermaid diagram card: %v", err)
+			if tt.HasText("Click to zoom") || tt.HasText("Flowchart") {
+				t.Fatalf("mermaid diagram should render without nested Flowchart / Click to zoom chrome, texts=%v", tt.Texts())
+			}
+
+			// Click diagram canvas directly to open Quiet.md design.Dialog lightbox.
+			if err := tt.Click("Zoom diagram"); err != nil {
+				t.Fatalf("failed to click Mermaid diagram canvas: %v", err)
 			}
 			tt.Frame()
 			tt.Advance(300 * time.Millisecond)

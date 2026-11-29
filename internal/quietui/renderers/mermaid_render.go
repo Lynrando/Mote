@@ -22,21 +22,20 @@ func (r *Renderer) RenderMermaid(c *ui.Context, source string, maxWidth float32,
 	layout := r.LayoutMermaidCached(trimmed)
 
 	theme.WithDark(dark, func() {
-		// Invalid / empty syntax -> graceful Quiet diagnostic card (never panics).
+		// Invalid / empty syntax -> quiet inline diagnostic without nested box-in-box border.
 		if layout.Diagram.Error != "" {
-			card := ui.Column(c).
+			diag := ui.Column(c).
 				Background(theme.CodeBg()).
-				Border(0.5, theme.CodeBorder()).
-				Radius(10).
+				Radius(8).
 				Padding(12, 16).
-				Gap(6)
+				Gap(4)
 			if maxWidth > 0 {
-				card.MaxWidth(maxWidth).Width(maxWidth)
+				diag.MaxWidth(maxWidth).Width(maxWidth)
 			}
-			card.Children(func() {
+			diag.Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					design.Icon(c, "triangle-alert", 14, theme.C(theme.O500))
-					ui.Text(c, "Mermaid").
+					ui.Text(c, "Mermaid syntax").
 						Font(theme.UIFamily()).
 						FontSize(12).
 						FontWeight(600).
@@ -51,12 +50,12 @@ func (r *Renderer) RenderMermaid(c *ui.Context, source string, maxWidth float32,
 		}
 
 		// Calculate fitted display size preserving aspect ratio within maxWidth.
-		const cardPadX float32 = 16
+		const canvasPadX float32 = 16
 		naturalW := max(1, layout.Width)
 		naturalH := max(1, layout.Height)
 		displayW, displayH := naturalW, naturalH
 		if maxWidth > 0 {
-			availW := max(120, maxWidth-2*cardPadX)
+			availW := max(120, maxWidth-2*canvasPadX)
 			if naturalW > availW {
 				ratio := availW / naturalW
 				displayW = naturalW * ratio
@@ -64,39 +63,20 @@ func (r *Renderer) RenderMermaid(c *ui.Context, source string, maxWidth float32,
 			}
 		}
 
+		// Direct borderless diagram canvas (no redundant inner card border or "Flowchart" / "Click to zoom" chrome).
 		card := ui.Column(c).
-			Background(theme.BgBody()).
-			Border(0.5, theme.CodeBorder()).
-			Radius(10).
-			Padding(10, cardPadX, 14, cardPadX).
-			Gap(6).
-			Cursor(ui.CursorPointer)
+			Padding(12, canvasPadX, 14, canvasPadX).
+			AlignItems(ui.Center).
+			Justify(ui.Center).
+			Cursor(ui.CursorPointer).
+			Label("Zoom diagram")
 		if maxWidth > 0 {
 			card.MaxWidth(maxWidth).Width(maxWidth)
 		}
 		cardID := card.ID()
+		hovered := card.Hovered()
 
 		card.Children(func() {
-			// Subtle Quiet header bar with diagram type & zoom hint.
-			muted := design.ColorMutedForeground()
-			ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-					design.Icon(c, "shapes", 12, muted)
-					ui.Text(c, layout.Diagram.Kind.Label()).
-						Font(theme.UIFamily()).
-						FontSize(11).
-						FontWeight(500).
-						TextColor(muted)
-				})
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					design.Icon(c, "zoom-in", 12, muted)
-					ui.Text(c, "Click to zoom").
-						Font(theme.UIFamily()).
-						FontSize(11).
-						TextColor(muted)
-				})
-			})
-
 			// Centered direct GPU vector surface (zero offscreen FBO corruption).
 			ui.Row(c).Justify(ui.Center).Children(func() {
 				ui.Box(c).
@@ -105,6 +85,26 @@ func (r *Renderer) RenderMermaid(c *ui.Context, source string, maxWidth float32,
 						paintDirectMermaid(p, rect, dark, layout)
 					})
 			})
+
+			// Quiet hover-only zoom affordance (icon only, zero text noise, 0pt layout impact).
+			zoomOpacity := float32(0)
+			if hovered {
+				zoomOpacity = 0.85
+			}
+			ui.Box(c).
+				Absolute().
+				Top(4).
+				Right(6).
+				Size(24, 24).
+				Radius(6).
+				Background(design.ColorWashHover()).
+				Justify(ui.Center).
+				AlignItems(ui.Center).
+				Opacity(zoomOpacity).
+				PassThrough().
+				Children(func() {
+					design.Icon(c, "zoom-in", 13, design.ColorMutedForeground())
+				})
 		})
 
 		if card.Clicked() && r != nil {

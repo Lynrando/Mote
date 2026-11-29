@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -4851,22 +4852,138 @@ func cloneInlines(in []InlineNode) []InlineNode {
 	return out
 }
 
+// --- First-Line Optical Alignment Metrics ---
+
+type shapedLineBaseMetrics struct {
+	ascent  float32
+	descent float32
+	lineH   float32
+}
+
+var (
+	shapedLineMetricsMu sync.Mutex
+	shapedLineMetrics   = make(map[ui.Font]shapedLineBaseMetrics)
+)
+
+func baseLineMetricsForFont(font ui.Font) shapedLineBaseMetrics {
+	shapedLineMetricsMu.Lock()
+	if m, ok := shapedLineMetrics[font]; ok {
+		shapedLineMetricsMu.Unlock()
+		return m
+	}
+	shapedLineMetricsMu.Unlock()
+
+	m := shapedLineBaseMetrics{
+		ascent:  font.Size * 0.8,
+		descent: font.Size * 0.2,
+		lineH:   font.Size * max(font.LineHeight, 1.2),
+	}
+	if tl := ui.ShapeText("Ag中", font, 0); tl != nil {
+		if lines := tl.Lines(); len(lines) > 0 {
+			l := lines[0]
+			if l.Ascent > 0 {
+				m.ascent = l.Ascent
+			}
+			if l.Descent > 0 {
+				m.descent = l.Descent
+			}
+			if l.Rect.H > 0 {
+				m.lineH = l.Rect.H
+			}
+		}
+	}
+
+	shapedLineMetricsMu.Lock()
+	shapedLineMetrics[font] = m
+	shapedLineMetricsMu.Unlock()
+	return m
+}
+
+// firstLineOpticalMetrics computes the exact Y baseline and glyph optical center
+// inside richtext.EditorBase for the first line of a paragraph, matching mygo's
+// half-leading line positioning (internal/text/layout.go) even when inline math
+// attachments expand the line's ascent or descent.
+func firstLineOpticalMetrics(font ui.Font, extraAscent, extraDescent float32) (baseline, centerY float32) {
+	base := baseLineMetricsForFont(font)
+	ascent := max(base.ascent, extraAscent)
+	descent := max(base.descent, extraDescent)
+	lineH := max(base.lineH, ascent+descent)
+	baseline = (lineH-ascent-descent)/2 + ascent
+	// Optical midpoint across Latin x-height/cap-height and CJK glyphs sitting on baseline
+	// (uses base.ascent so taller superscript math still centers markers on the text glyphs).
+	centerY = baseline - base.ascent*0.35
+	return baseline, centerY
+}
+
+func (e *BlockEditor) blockInlineMathExtents(blk *BlockNode) (maxAscent, maxDescent float32) {
+	if blk == nil || !hasInlineMathNode(blk.Inlines) {
+		return 0, 0
+	}
+	st := e.getOrSyncRichState(blk)
+	if st == nil || st.reg == nil {
+		return 0, 0
+	}
+	for _, m := range st.reg.mathMetrics {
+		if m.ascent > maxAscent {
+			maxAscent = m.ascent
+		}
+		if m.descent > maxDescent {
+			maxDescent = m.descent
+		}
+	}
+	return maxAscent, maxDescent
+}
+
+func hasInlineMathNode(inlines []InlineNode) bool {
+	for _, in := range inlines {
+		if in.Type == "inlineMath" {
+			return true
+		}
+	}
+	return false
+}
+
 // --- Toggle Heading & Toggle Block ---
 
-func toggleChevronTopMargin(blk *BlockNode, isHeading bool) float32 {
-	if !isHeading || blk == nil {
-		return 1
+func toggleSummaryFont(blk *BlockNode, isHeading bool, props contracts.BlockEditorProps) ui.Font {
+	metrics := contracts.MetricsFor(props.Typography)
+	fontSize := metrics.BodySize
+	fontWeight := 400
+	lineHeight := metrics.LineHeight
+	if isHeading && blk != nil {
+		switch blk.HeadingLevel() {
+		case 1:
+			fontSize = metrics.H1Size
+			fontWeight = int(metrics.HeadingWeight)
+			lineHeight = 1.32
+		case 2:
+			fontSize = metrics.H2Size
+			fontWeight = int(metrics.HeadingWeight)
+			lineHeight = 1.35
+		case 3:
+			fontSize = metrics.H3Size
+			fontWeight = int(metrics.HeadingWeight)
+			lineHeight = 1.38
+		case 4:
+			fontSize = metrics.H4Size
+			fontWeight = int(metrics.HeadingWeight)
+			lineHeight = 1.4
+		case 5, 6:
+			hm := theme.HeadingMetrics(blk.HeadingLevel())
+			fontSize = hm.Size
+			fontWeight = theme.HeadingWeight(blk.HeadingLevel())
+			lineHeight = 1.44
+		}
 	}
-	switch blk.HeadingLevel() {
-	case 1:
-		return 6
-	case 2:
-		return 4
-	case 3:
-		return 2
-	default:
-		return 1
-	}
+	return ui.Font{Family: theme.UIFamily(), Size: fontSize, Weight: fontWeight, LineHeight: lineHeight}
+}
+
+func (e *BlockEditor) toggleChevronTopMargin(blk *BlockNode, summary *BlockNode, isHeading bool, props contracts.BlockEditorProps) float32 {
+	font := toggleSummaryFont(blk, isHeading, props)
+	extraA, extraD := e.blockInlineMathExtents(summary)
+	_, centerY := firstLineOpticalMetrics(font, extraA, extraD)
+	const summaryTopPad float32 = 2 // tightVertical=true in renderToggleContainer
+	return max(0, summaryTopPad+centerY-11) // 22×22 trigger centered on centerY
 }
 
 func (e *BlockEditor) renderToggleContainer(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps, depth int, isHeading bool) {
@@ -4875,7 +4992,7 @@ func (e *BlockEditor) renderToggleContainer(c *ui.Context, blk *BlockNode, props
 	open := blk.IsToggleOpen()
 
 	topPad := toggleHeadingTopPad(blk, isHeading, props.Compact)
-	chevronTopM := toggleChevronTopMargin(blk, isHeading)
+	chevronTopM := e.toggleChevronTopMargin(blk, summary, isHeading, props)
 	col := ui.Column(c).Gap(2).Padding(topPad, 0, 0, 0)
 	col.Children(func() {
 		var parts ui.CollapsibleParts
@@ -5213,9 +5330,30 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 
 				row := ui.Row(c).AlignItems(ui.Start).Gap(8).Padding(padY, 0, padY, 4)
 				row.Children(func() {
+					metrics := contracts.MetricsFor(props.Typography)
+					bodyFont := ui.Font{
+						Family:     theme.UIFamily(),
+						Size:       metrics.BodySize,
+						Weight:     400,
+						LineHeight: metrics.LineHeight,
+					}
+					var firstPara *BlockNode
+					if len(item.Children) > 0 && item.Children[0] != nil && item.Children[0].Type == "paragraph" {
+						firstPara = item.Children[0]
+					}
+					extraA, extraD := e.blockInlineMathExtents(firstPara)
+					textBaseline, textCenterY := firstLineOpticalMetrics(bodyFont, extraA, extraD)
+					const itemTextTopPad float32 = 2 // tightVertical=true in renderRichTextBlockWithPad
+					markerCenterY := itemTextTopPad + textCenterY
+
 					switch kind {
 					case "bullet":
-						ui.Box(c).Width(18).Height(24).Shrink(0).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+						dotSize := float32(5)
+						if listDepth%3 == 2 {
+							dotSize = 4.5
+						}
+						dotTop := max(0, markerCenterY-dotSize/2)
+						ui.Column(c).Width(18).Shrink(0).Padding(dotTop, 0, 0, 0).AlignItems(ui.Center).Children(func() {
 							switch listDepth % 3 {
 							case 0:
 								ui.Box(c).Size(5, 5).Radius(3).Background(theme.Text())
@@ -5226,19 +5364,20 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 							}
 						})
 					case "ordered":
+						numBaseline, _ := firstLineOpticalMetrics(bodyFont, 0, 0)
+						numTop := max(0, itemTextTopPad+textBaseline-numBaseline)
 						ui.Text(c, fmt.Sprintf("%d.", start+idx)).
 							Font(theme.UIFamily()).
-							FontSize(14).
+							FontSize(metrics.BodySize).
+							LineHeight(metrics.LineHeight).
 							TextColor(theme.TextCaption()).
 							MinWidth(20).
-							Padding(3, 0, 0, 0).
+							Padding(numTop, 0, 0, 0).
 							SingleLine()
 					case "task":
 						it := item
 						nextVal := !checked
-						metrics := contracts.MetricsFor(props.Typography)
-						bodyLineH := metrics.BodySize * metrics.LineHeight
-						cbTopPad := max(float32(4), 2+(bodyLineH-design.GeoOf().Checkbox)/2-0.5)
+						cbTopPad := max(0, markerCenterY-design.GeoOf().Checkbox/2)
 						cbBox := ui.Box(c).Padding(cbTopPad, 0, 0, 0).Shrink(0)
 						cbBox.Children(func() {
 							cb := design.Checkbox(
@@ -5961,15 +6100,15 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 								Children(func() {
 									renderCodeEditor()
 								})
-							ui.Column(c).Grow(1).Shrink(1).Basis(0).Padding(12).
+							ui.Column(c).Grow(1).Shrink(1).Basis(0).Padding(8, 10).
 								Background(design.ColorBackground()).AlignItems(ui.Center).Justify(ui.Center).
 								Children(func() {
-									renderer.RenderMermaid(c, src, max(180, cardW/2-28), dark)
+									renderer.RenderMermaid(c, src, max(180, cardW/2-20), dark)
 								})
 						})
 					case 1:
-						ui.Column(c).FillWidth().Padding(14).Background(design.ColorBackground()).AlignItems(ui.Center).Children(func() {
-							renderer.RenderMermaid(c, src, max(240, cardW-28), dark)
+						ui.Column(c).FillWidth().Padding(8, 10).Background(design.ColorBackground()).AlignItems(ui.Center).Children(func() {
+							renderer.RenderMermaid(c, src, max(240, cardW-20), dark)
 						})
 					default:
 						ui.Column(c).FillWidth().Padding(10).Children(func() {

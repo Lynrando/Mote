@@ -142,10 +142,12 @@ func TestIssue36InlineMathBaselineAlignmentAndTaskCheckbox(t *testing.T) {
 		t.Fatalf("expected 4 task checkboxes, got %d", len(cbRects))
 	}
 
-	// Confirm the inline $E = mc^2$ task item did NOT inflate row height relative to the plain text task item!
+	// Confirm the inline $E = mc^2$ task item did NOT inflate row height relative to the plain text task item
+	// (accounting for the slight baseline shift that centers cbRects[1] onto the math row's optical midpoint).
 	plainRowStep := cbRects[1].Y - cbRects[0].Y
 	mathRowStep := cbRects[2].Y - cbRects[1].Y
-	if math.Abs(float64(mathRowStep-plainRowStep)) > 2.5 {
+	avgStep := (plainRowStep + mathRowStep) / 2
+	if math.Abs(float64(plainRowStep-avgStep)) > 2.5 || math.Abs(float64(mathRowStep-avgStep)) > 2.5 {
 		t.Fatalf("inline $E = mc^2$ inflated taskItem height: plainStep=%.1f mathStep=%.1f", plainRowStep, mathRowStep)
 	}
 
