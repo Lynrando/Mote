@@ -40,14 +40,30 @@ const (
 type ExternalMDHooks struct {
 	// SetWindowTitle updates the native OS window title.
 	SetWindowTitle func(title string)
+	// SetDocumentEdited updates the native OS edited indicator (e.g. macOS close-button dot).
+	SetDocumentEdited func(edited bool)
 	// OpenNoteInMainWindow brings the main Mote window forward and focuses noteID.
 	OpenNoteInMainWindow func(noteID string)
-	// CloseWindow closes this standalone Markdown window.
+	// CloseWindow requests closing this standalone Markdown window through its close guard.
 	CloseWindow func()
+	// ForceCloseWindow bypasses the unsaved-changes close guard and closes the window immediately
+	// (used after Save & Close or Discard confirmation).
+	ForceCloseWindow func()
+	// RegisterCloseGuard registers a callback consulted on window close. Returning true allows
+	// immediate close; returning false prevents destruction so the session can prompt the user.
+	RegisterCloseGuard func(fn func() bool)
 	// RegisterCloseCleanup registers the session's teardown callback (invoked once on window close / shutdown).
 	RegisterCloseCleanup func(fn func())
 	// Invalidate requests a repaint of this standalone Markdown window.
 	Invalidate func()
+}
+
+type externalMDDocumentEditedSetter interface {
+	SetDocumentEdited(edited bool)
+}
+
+type externalMDRepresentedFileSetter interface {
+	SetRepresentedFile(path string)
 }
 
 // ExternalMDWindow abstracts the subset of *mygo.Window used by ExternalMDWindowManager so the
@@ -380,14 +396,16 @@ type ExternalMDWindowManagerConfig struct {
 }
 
 type externalMDWindowEntry struct {
-	canonPath   string
-	displayPath string
-	slot        int
-	lastTitle   string
-	win         ExternalMDWindow
-	cleanupFn   func()
-	unsubInv    func()
-	cleanedUp   bool
+	canonPath    string
+	displayPath  string
+	slot         int
+	lastTitle    string
+	win          ExternalMDWindow
+	closeGuardFn func() bool
+	cleanupFn    func()
+	unsubInv     func()
+	forceClosing bool
+	cleanedUp    bool
 }
 
 // ExternalMDWindowManager coordinates standalone document windows for external local Markdown files,
@@ -602,6 +620,9 @@ func (m *ExternalMDWindowManager) OpenFile(rawPath string) bool {
 	if err := w.SetIcon(assets.AppIconPNG()); err != nil {
 		m.cfg.Logger.Debug("failed to set external markdown window icon", "path", absPath, "error", err)
 	}
+	if rf, ok := w.(externalMDRepresentedFileSetter); ok {
+		rf.SetRepresentedFile(absPath)
+	}
 
 	if m.cfg.AddInvalidateSource != nil {
 		unsub := m.cfg.AddInvalidateSource(func() {
@@ -618,6 +639,24 @@ func (m *ExternalMDWindowManager) OpenFile(rawPath string) bool {
 			m.mu.Unlock()
 		}
 	}
+
+	w.OnClose(func(e *mygo.CloseEvent) {
+		m.mu.Lock()
+		allow := m.shutdown || entry.forceClosing || entry.cleanedUp
+		guard := entry.closeGuardFn
+		m.mu.Unlock()
+		if allow || guard == nil {
+			return
+		}
+		if !guard() {
+			if e != nil {
+				e.PreventDefault()
+			}
+			if !w.IsDestroyed() {
+				w.Invalidate()
+			}
+		}
+	})
 
 	w.OnClosed(func() {
 		m.handleEntryClosed(entry)
@@ -651,6 +690,16 @@ func (m *ExternalMDWindowManager) buildHooksForEntry(entry *externalMDWindowEntr
 				w.SetTitle(clean)
 			}
 		},
+		SetDocumentEdited: func(edited bool) {
+			m.mu.Lock()
+			w := entry.win
+			m.mu.Unlock()
+			if w != nil && !w.IsDestroyed() {
+				if setter, ok := w.(externalMDDocumentEditedSetter); ok {
+					setter.SetDocumentEdited(edited)
+				}
+			}
+		},
 		OpenNoteInMainWindow: func(noteID string) {
 			if m.cfg.FocusMainNote != nil {
 				m.cfg.FocusMainNote(strings.TrimSpace(noteID))
@@ -658,6 +707,16 @@ func (m *ExternalMDWindowManager) buildHooksForEntry(entry *externalMDWindowEntr
 		},
 		CloseWindow: func() {
 			m.CloseFile(canonPath)
+		},
+		ForceCloseWindow: func() {
+			m.ForceCloseFile(canonPath)
+		},
+		RegisterCloseGuard: func(fn func() bool) {
+			m.mu.Lock()
+			if !entry.cleanedUp {
+				entry.closeGuardFn = fn
+			}
+			m.mu.Unlock()
 		},
 		RegisterCloseCleanup: func(fn func()) {
 			m.mu.Lock()
@@ -723,7 +782,7 @@ func (m *ExternalMDWindowManager) OpenPaths() []string {
 	return out
 }
 
-// CloseFile closes the standalone Markdown window for rawPath and cleans up its session.
+// CloseFile requests closing the standalone Markdown window for rawPath through its close guard.
 func (m *ExternalMDWindowManager) CloseFile(rawPath string) {
 	canon := CanonicalExternalMDPath(rawPath)
 	if canon == "" {
@@ -743,6 +802,68 @@ func (m *ExternalMDWindowManager) CloseFile(rawPath string) {
 		return
 	}
 	m.handleEntryClosed(entry)
+}
+
+// ForceCloseFile bypasses any registered unsaved-changes close guard and closes the standalone
+// Markdown window for rawPath immediately.
+func (m *ExternalMDWindowManager) ForceCloseFile(rawPath string) {
+	canon := CanonicalExternalMDPath(rawPath)
+	if canon == "" {
+		return
+	}
+	m.mu.Lock()
+	entry, ok := m.windows[canon]
+	if !ok {
+		m.mu.Unlock()
+		return
+	}
+	entry.forceClosing = true
+	w := entry.win
+	m.mu.Unlock()
+
+	if w != nil && !w.IsDestroyed() {
+		w.Close()
+		return
+	}
+	m.handleEntryClosed(entry)
+}
+
+// AllowQuit checks every open standalone Markdown window's close guard before an app-level quit.
+// If any window blocks close due to unsaved edits, AllowQuit brings that window to the foreground
+// so its in-window Save / Discard / Cancel prompt is visible and returns false to cancel the quit.
+func (m *ExternalMDWindowManager) AllowQuit() bool {
+	m.mu.Lock()
+	if m.shutdown {
+		m.mu.Unlock()
+		return true
+	}
+	entries := make([]*externalMDWindowEntry, 0, len(m.windows))
+	for _, entry := range m.windows {
+		entries = append(entries, entry)
+	}
+	m.mu.Unlock()
+
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].slot < entries[j].slot
+	})
+
+	for _, entry := range entries {
+		m.mu.Lock()
+		guard := entry.closeGuardFn
+		w := entry.win
+		skip := entry.forceClosing || entry.cleanedUp
+		m.mu.Unlock()
+		if skip || guard == nil || w == nil || w.IsDestroyed() {
+			continue
+		}
+		if !guard() {
+			w.Show()
+			w.Focus()
+			w.Invalidate()
+			return false
+		}
+	}
+	return true
 }
 
 // Shutdown releases subscriptions, invokes session cleanups, and closes all open standalone
@@ -784,6 +905,7 @@ func (m *ExternalMDWindowManager) cleanupEntry(entry *externalMDWindowEntry) {
 		return
 	}
 	entry.cleanedUp = true
+	entry.closeGuardFn = nil
 	unsub := entry.unsubInv
 	entry.unsubInv = nil
 	cleanup := entry.cleanupFn

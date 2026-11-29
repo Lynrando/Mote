@@ -16,18 +16,21 @@ import (
 )
 
 type fakeExtMDWindow struct {
-	mu          sync.Mutex
-	opts        mygo.WindowOptions
-	title       string
-	destroyed   bool
-	showCount   int
-	focusCount  int
-	invCount    int
-	closeCount  int
-	iconBytes   []byte
-	titleCalls  []string
-	onCloseFns  []func(e *mygo.CloseEvent)
-	onClosedFns []func()
+	mu              sync.Mutex
+	opts            mygo.WindowOptions
+	title           string
+	destroyed       bool
+	showCount       int
+	focusCount      int
+	invCount        int
+	closeCount      int
+	preventedCount  int
+	documentEdited  bool
+	representedFile string
+	iconBytes       []byte
+	titleCalls      []string
+	onCloseFns      []func(e *mygo.CloseEvent)
+	onClosedFns     []func()
 }
 
 func (w *fakeExtMDWindow) Show() {
@@ -53,8 +56,15 @@ func (w *fakeExtMDWindow) Close() {
 	closedCbs := append([]func(){}, w.onClosedFns...)
 	w.mu.Unlock()
 
+	ev := &mygo.CloseEvent{}
 	for _, fn := range closeCbs {
-		fn(nil)
+		fn(ev)
+	}
+	if ev.DefaultPrevented() {
+		w.mu.Lock()
+		w.preventedCount++
+		w.mu.Unlock()
+		return
 	}
 
 	w.mu.Lock()
@@ -64,6 +74,18 @@ func (w *fakeExtMDWindow) Close() {
 	for _, fn := range closedCbs {
 		fn()
 	}
+}
+
+func (w *fakeExtMDWindow) SetDocumentEdited(edited bool) {
+	w.mu.Lock()
+	w.documentEdited = edited
+	w.mu.Unlock()
+}
+
+func (w *fakeExtMDWindow) SetRepresentedFile(path string) {
+	w.mu.Lock()
+	w.representedFile = path
+	w.mu.Unlock()
 }
 
 func (w *fakeExtMDWindow) Invalidate() {
@@ -424,5 +446,135 @@ func TestRenderDefaultExternalMDViewWithoutPanic(t *testing.T) {
 	}
 	if !closed {
 		t.Fatal("expected Close button to invoke CloseWindow hook")
+	}
+}
+
+func TestExternalMDWindowManagerCloseGuardForceCloseAndAllowQuit(t *testing.T) {
+	dir := t.TempDir()
+	cleanFile := filepath.Join(dir, "clean.md")
+	dirtyFile := filepath.Join(dir, "dirty.md")
+	_ = os.WriteFile(cleanFile, []byte("# Clean\n"), 0o644)
+	_ = os.WriteFile(dirtyFile, []byte("# Dirty\n"), 0o644)
+
+	driver := &fakeExtMDDriver{}
+	var (
+		mu          sync.Mutex
+		dirtyByPath = map[string]bool{
+			desktop.CanonicalExternalMDPath(cleanFile): false,
+			desktop.CanonicalExternalMDPath(dirtyFile): true,
+		}
+		guardCalls  = make(map[string]int)
+		cleanups    = make(map[string]int)
+		hooksByPath = make(map[string]desktop.ExternalMDHooks)
+	)
+
+	mgr := desktop.NewExternalMDWindowManager(desktop.ExternalMDWindowManagerConfig{
+		Driver: driver,
+		BuildView: func(filePath string, hooks desktop.ExternalMDHooks) func(c *ui.Context) {
+			canon := desktop.CanonicalExternalMDPath(filePath)
+			mu.Lock()
+			hooksByPath[canon] = hooks
+			mu.Unlock()
+			hooks.RegisterCloseGuard(func() bool {
+				mu.Lock()
+				defer mu.Unlock()
+				guardCalls[canon]++
+				return !dirtyByPath[canon]
+			})
+			hooks.RegisterCloseCleanup(func() {
+				mu.Lock()
+				cleanups[canon]++
+				mu.Unlock()
+			})
+			return func(*ui.Context) {}
+		},
+	})
+
+	if !mgr.OpenFile(cleanFile) || !mgr.OpenFile(dirtyFile) {
+		t.Fatal("expected both files to open")
+	}
+
+	canonClean := desktop.CanonicalExternalMDPath(cleanFile)
+	canonDirty := desktop.CanonicalExternalMDPath(dirtyFile)
+	wClean := driver.created[0]
+	wDirty := driver.created[1]
+
+	if wClean.representedFile != cleanFile || wDirty.representedFile != dirtyFile {
+		t.Fatalf("expected representedFile set on open, got %q and %q", wClean.representedFile, wDirty.representedFile)
+	}
+
+	hooksByPath[canonDirty].SetDocumentEdited(true)
+	if !wDirty.documentEdited {
+		t.Fatal("expected SetDocumentEdited(true) forwarded to window")
+	}
+
+	// 1. Clean close proceeds immediately without preventing default.
+	mgr.CloseFile(cleanFile)
+	if mgr.IsOpen(cleanFile) || !wClean.IsDestroyed() || wClean.preventedCount != 0 {
+		t.Fatalf("expected clean file to close immediately, isOpen=%v destroyed=%v prevented=%d",
+			mgr.IsOpen(cleanFile), wClean.IsDestroyed(), wClean.preventedCount)
+	}
+	if cleanups[canonClean] != 1 {
+		t.Fatalf("expected clean file cleanup once, got %d", cleanups[canonClean])
+	}
+
+	// 2. Dirty close is intercepted: OnClose prevents default, window stays open & alive, no cleanup yet.
+	prevInv := wDirty.invCount
+	mgr.CloseFile(dirtyFile)
+	if !mgr.IsOpen(dirtyFile) || wDirty.IsDestroyed() {
+		t.Fatalf("dirty window must stay open when guard returns false, isOpen=%v destroyed=%v",
+			mgr.IsOpen(dirtyFile), wDirty.IsDestroyed())
+	}
+	if wDirty.preventedCount != 1 || guardCalls[canonDirty] != 1 || cleanups[canonDirty] != 0 {
+		t.Fatalf("unexpected dirty guard state: prevented=%d guardCalls=%d cleanups=%d",
+			wDirty.preventedCount, guardCalls[canonDirty], cleanups[canonDirty])
+	}
+	if wDirty.invCount <= prevInv {
+		t.Fatalf("expected dirty close interception to invalidate window so prompt paints")
+	}
+
+	// 3. AllowQuit returns false and brings the dirty window forward to show its prompt.
+	prevFocus := wDirty.focusCount
+	if mgr.AllowQuit() {
+		t.Fatal("AllowQuit must return false while a standalone Markdown window is dirty")
+	}
+	if wDirty.focusCount <= prevFocus {
+		t.Fatal("AllowQuit should focus the dirty window so its close prompt is visible")
+	}
+
+	// 4. ForceCloseWindow bypasses the dirty guard cleanly (used by Discard / Save & Close).
+	hooksByPath[canonDirty].ForceCloseWindow()
+	if mgr.IsOpen(dirtyFile) || !wDirty.IsDestroyed() {
+		t.Fatalf("ForceCloseWindow must bypass guard and close window, isOpen=%v destroyed=%v",
+			mgr.IsOpen(dirtyFile), wDirty.IsDestroyed())
+	}
+	if cleanups[canonDirty] != 1 {
+		t.Fatalf("expected dirty file cleanup once after ForceCloseWindow, got %d", cleanups[canonDirty])
+	}
+	if !mgr.AllowQuit() {
+		t.Fatal("AllowQuit should return true once no dirty windows remain")
+	}
+}
+
+func TestExternalMDWindowManagerShutdownBypassesDirtyGuard(t *testing.T) {
+	dir := t.TempDir()
+	dirtyFile := filepath.Join(dir, "shutdown-dirty.md")
+	_ = os.WriteFile(dirtyFile, []byte("# Shutdown\n"), 0o644)
+
+	driver := &fakeExtMDDriver{}
+	mgr := desktop.NewExternalMDWindowManager(desktop.ExternalMDWindowManagerConfig{
+		Driver: driver,
+		BuildView: func(_ string, hooks desktop.ExternalMDHooks) func(c *ui.Context) {
+			hooks.RegisterCloseGuard(func() bool { return false })
+			return func(*ui.Context) {}
+		},
+	})
+	if !mgr.OpenFile(dirtyFile) {
+		t.Fatal("expected OpenFile to succeed")
+	}
+	w := driver.created[0]
+	mgr.Shutdown()
+	if !w.IsDestroyed() || mgr.Count() != 0 {
+		t.Fatalf("Shutdown must bypass close guard and destroy window, destroyed=%v count=%d", w.IsDestroyed(), mgr.Count())
 	}
 }
