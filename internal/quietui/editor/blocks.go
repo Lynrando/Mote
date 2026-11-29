@@ -247,7 +247,7 @@ func (e *BlockEditor) selectBlock(blkID string) {
 	e.blockMenuSubTurn = false
 	e.calloutMenuID = ""
 	e.codeLangMenuID = ""
-	e.tableMenuID = ""
+	e.closeTableMenu()
 	e.toolbarDropdown = tbDropNone
 	clear(e.selectedBlockIDs)
 	e.selectedBlockID = blkID
@@ -416,19 +416,19 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 
 			highlightRad := blockHighlightRadius(blk)
 			body := ui.Column(c).Key("blk-body").Grow(1).Shrink(1).MinWidth(0)
-			if isMultiSelected {
+			if isMultiSelected && blk.Type != "table" {
 				selWash := design.Alpha(design.ColorBrandAccent(), 0.08)
 				body.DrawOver(func(pt *ui.Painter, r ui.Rect) {
 					pt.Fill(r, selWash, highlightRad)
 				})
-			} else if isSelected {
+			} else if isSelected && blk.Type != "table" {
 				selFill := design.Alpha(design.ColorBrandAccent(), 0.06)
 				selRing := design.ColorBrandAccent()
 				body.DrawOver(func(pt *ui.Painter, r ui.Rect) {
 					pt.Fill(r, selFill, highlightRad)
 					pt.Stroke(r, selRing, highlightRad, 1.5)
 				})
-			} else if blockMenuOpen {
+			} else if blockMenuOpen && blk.Type != "table" {
 				body.Radius(highlightRad).Background(theme.BlockHover())
 			} else if pulseBg.A > 0 {
 				body.Radius(highlightRad).Background(pulseBg)
@@ -705,7 +705,7 @@ func (e *BlockEditor) renderBlockHandleSlot(
 			e.blockMenuSubTurn = false
 			e.calloutMenuID = ""
 			e.codeLangMenuID = ""
-			e.tableMenuID = ""
+			e.closeTableMenu()
 
 			if blk.Type == "listItem" || blk.Type == "taskItem" {
 				if len(blk.Children) == 1 && blk.Children[0].IsEmptyParagraph() {
@@ -867,7 +867,7 @@ func (e *BlockEditor) renderBlockHandleSlot(
 				e.slashMenu.fromHandle = false
 				e.calloutMenuID = ""
 				e.codeLangMenuID = ""
-				e.tableMenuID = ""
+				e.closeTableMenu()
 				e.blockMenuID = blk.ID
 				e.blockMenuSubTurn = false
 				e.blockMenuAnchorRect = gripRect
@@ -1386,6 +1386,15 @@ func (e *BlockEditor) resetAllRichStates() {
 	clear(e.codeStates)
 }
 
+type richBlockRenderOpts struct {
+	placeholder   string
+	headingLevel  int
+	checkedStrike bool
+	tightVertical bool
+	tableCell     bool
+	tableHeader   bool
+}
+
 func (e *BlockEditor) renderRichTextBlock(
 	c *ui.Context,
 	blk *BlockNode,
@@ -1394,7 +1403,11 @@ func (e *BlockEditor) renderRichTextBlock(
 	headingLevel int,
 	checkedStrike bool,
 ) {
-	e.renderRichTextBlockWithPad(c, blk, props, placeholder, headingLevel, checkedStrike, false)
+	e.renderRichTextBlockOpts(c, blk, props, richBlockRenderOpts{
+		placeholder:   placeholder,
+		headingLevel:  headingLevel,
+		checkedStrike: checkedStrike,
+	})
 }
 
 func (e *BlockEditor) renderRichTextBlockWithPad(
@@ -1406,6 +1419,37 @@ func (e *BlockEditor) renderRichTextBlockWithPad(
 	checkedStrike bool,
 	tightVertical bool,
 ) {
+	e.renderRichTextBlockOpts(c, blk, props, richBlockRenderOpts{
+		placeholder:   placeholder,
+		headingLevel:  headingLevel,
+		checkedStrike: checkedStrike,
+		tightVertical: tightVertical,
+	})
+}
+
+func (e *BlockEditor) renderTableCellParagraph(
+	c *ui.Context,
+	blk *BlockNode,
+	props contracts.BlockEditorProps,
+	isHeader bool,
+) {
+	e.renderRichTextBlockOpts(c, blk, props, richBlockRenderOpts{
+		tableCell:   true,
+		tableHeader: isHeader,
+	})
+}
+
+func (e *BlockEditor) renderRichTextBlockOpts(
+	c *ui.Context,
+	blk *BlockNode,
+	props contracts.BlockEditorProps,
+	ro richBlockRenderOpts,
+) {
+	placeholder := ro.placeholder
+	headingLevel := ro.headingLevel
+	checkedStrike := ro.checkedStrike
+	tightVertical := ro.tightVertical
+
 	st := e.getOrSyncRichState(blk)
 	if st.reg != nil {
 		if e.inlineMathEditBlockID == blk.ID {
@@ -1421,6 +1465,15 @@ func (e *BlockEditor) renderRichTextBlockWithPad(
 	lineHeight := metrics.LineHeight
 	topPad := float32(3)
 	bottomPad := float32(3)
+	if ro.tableCell {
+		fontSize = max(13, metrics.BodySize-1)
+		lineHeight = 1.45
+		topPad = 0
+		bottomPad = 0
+		if ro.tableHeader {
+			fontWeight = 600
+		}
+	}
 	switch headingLevel {
 	case 1:
 		fontSize = metrics.H1Size
@@ -1484,6 +1537,9 @@ func (e *BlockEditor) renderRichTextBlockWithPad(
 
 	blockMatches := e.matchesForBlock(blk.ID)
 	spansVer := e.findVersion*100000 + e.find.Current + 1 + e.commentStyleVersion(props)*17
+	if ro.tableHeader {
+		spansVer += 3
+	}
 	activeCommentTID := e.activeCommentThreadID(props)
 
 	opts := richtext.EditorOptions{
@@ -1571,8 +1627,13 @@ func (e *BlockEditor) renderRichTextBlockWithPad(
 	wrap.Children(func() {
 		ed := richtext.EditorBase(c.Key("rt-"+blk.ID), st.doc, opts)
 		minH := max(22, fontSize*lineHeight+4)
+		extraH := float32(4)
+		if ro.tableCell {
+			minH = max(20, fontSize*lineHeight)
+			extraH = 2
+		}
 		if h, ok := st.doc.ContentHeight(); ok && h > 0 {
-			ed.Height(max(minH, h+4))
+			ed.Height(max(minH, h+extraH))
 		} else {
 			ed.MinHeight(minH)
 		}
@@ -5237,7 +5298,7 @@ func (e *BlockEditor) renderCallout(c *ui.Context, blk *BlockNode, props contrac
 				} else {
 					e.blockMenuID = ""
 					e.codeLangMenuID = ""
-					e.tableMenuID = ""
+					e.closeTableMenu()
 					e.calloutMenuID = blk.ID
 					e.calloutMenuAnchorRect = emojiRect
 				}
@@ -5730,7 +5791,7 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 							} else {
 								e.blockMenuID = ""
 								e.calloutMenuID = ""
-								e.tableMenuID = ""
+								e.closeTableMenu()
 								e.codeLangMenuID = blk.ID
 								e.codeLangQuery = ""
 								e.codeLangFocusSearch = true
@@ -6164,443 +6225,7 @@ func (e *BlockEditor) renderBlockMathPopoverOverlay(c *ui.Context, props contrac
 	})
 }
 
-// --- Table Block (Editable Cells + Add/Delete Rows & Columns via design.GhostButton / design.Popover) ---
-
-func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps, depth int) {
-	if len(blk.Children) == 0 {
-		blk.Children = NewTableBlock(2, 2).Children
-	}
-	outer := ui.Column(c).Gap(4)
-	showControls := !props.ReadOnly && (outer.Hovered() || outer.FocusWithin() || e.tableMenuID == blk.ID)
-
-	outer.Children(func() {
-		if !props.ReadOnly {
-			ctrlRow := ui.Row(c).Height(26).Justify(ui.End).AlignItems(ui.Center).Gap(4)
-			if showControls {
-				ctrlRow.Children(func() {
-					design.GhostButton("tbl-add-row-"+blk.ID).
-						Size(design.ButtonXs).
-						Icon("row-add").
-						Label("Add row").
-						KeepFocus().
-						OnClick(func() {
-							e.mutateStructural(props, func() bool {
-								AddTableRow(blk)
-								return true
-							})
-						}).
-						Render(c)
-
-					design.GhostButton("tbl-add-col-"+blk.ID).
-						Size(design.ButtonXs).
-						Icon("column-add").
-						Label("Add column").
-						KeepFocus().
-						OnClick(func() {
-							e.mutateStructural(props, func() bool {
-								AddTableColumn(blk)
-								return true
-							})
-						}).
-						Render(c)
-
-					var moreRect ui.Rect
-					moreBtn := design.GhostButton("tbl-more-"+blk.ID).
-						Size(design.ButtonXs).
-						Icon("more-horizontal").
-						Selected(e.tableMenuID == blk.ID).
-						KeepFocus().
-						OnClick(func() {
-							if e.tableMenuID == blk.ID {
-								e.tableMenuID = ""
-							} else {
-								e.blockMenuID = ""
-								e.calloutMenuID = ""
-								e.codeLangMenuID = ""
-								e.tableMenuID = blk.ID
-								e.tableMenuAnchorRect = moreRect
-							}
-							e.invalidate()
-						}).
-						Render(c)
-					moreRect = moreBtn.Bounds()
-					if e.tableMenuID == blk.ID && (moreRect.W > 0 || moreRect.H > 0) {
-						e.tableMenuAnchorRect = moreRect
-					}
-				})
-			}
-		}
-
-		grid := ui.Column(c).
-			Border(1, theme.TableLine()).
-			Radius(design.GeoOf().MenuRowR).
-			Clip()
-		grid.Children(func() {
-			for rIdx, rowNode := range blk.Children {
-				if rowNode == nil {
-					continue
-				}
-				c.Key(rowNode.ID)
-				rowEl := ui.Row(c).AlignItems(ui.Stretch)
-				if rIdx > 0 {
-					rowEl.BorderWidth(1, 0, 0, 0).BorderColor(theme.TableLine())
-				}
-				rowEl.Children(func() {
-					for cIdx, cell := range rowNode.Children {
-						if cell == nil {
-							continue
-						}
-						c.Key(cell.ID)
-						isHeader := cell.Type == "tableHeader"
-						cellEl := ui.Column(c).
-							Grow(1).Shrink(1).Basis(0).MinWidth(60).
-							Padding(6, 10)
-						if isHeader {
-							cellEl.Background(theme.TableHeader())
-						}
-						if cIdx > 0 {
-							cellEl.BorderWidth(0, 0, 0, 1).BorderColor(theme.TableLine())
-						}
-						cellEl.Children(func() {
-							if len(cell.Children) == 0 {
-								cell.Children = []*BlockNode{NewParagraphBlock("")}
-							}
-							for _, ch := range cell.Children {
-								if ch.Type == "paragraph" {
-									e.renderRichTextBlock(c, ch, props, "", 0, false)
-								} else {
-									e.renderBlockContent(c, ch, props, depth+1)
-								}
-							}
-						})
-					}
-				})
-			}
-		})
-	})
-}
-
-func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.BlockEditorProps) {
-	if e.tableMenuID == "" || props.ReadOnly {
-		return
-	}
-	loc, ok := e.doc.FindBlock(e.tableMenuID)
-	if !ok || loc.Block.Type != "table" {
-		e.tableMenuID = ""
-		return
-	}
-	blk := loc.Block
-	hasHeaderRow := len(blk.Children) > 0 && len(blk.Children[0].Children) > 0 && blk.Children[0].Children[0].Type == "tableHeader"
-	anchor := e.tableMenuAnchorRect
-	if anchor.W == 0 && anchor.H == 0 {
-		anchor = ui.Rect{X: 480, Y: 140, W: 24, H: 24}
-	}
-
-	activeRow := max(0, len(blk.Children)-1)
-	activeCol := 0
-	if len(blk.Children) > 0 && len(blk.Children[0].Children) > 0 {
-		activeCol = len(blk.Children[0].Children) - 1
-	}
-	if e.focusedBlockID != "" {
-		if fLoc, okF := e.doc.FindBlock(e.focusedBlockID); okF {
-			if fTbl, rI, cI, inT := EnclosingTableCell(fLoc); inT && fTbl.ID == blk.ID {
-				activeRow, activeCol = rI, cI
-			} else if e.focusedTableID == blk.ID {
-				activeRow, activeCol = e.focusedTableRow, e.focusedTableCol
-			}
-		} else if e.focusedTableID == blk.ID {
-			activeRow, activeCol = e.focusedTableRow, e.focusedTableCol
-		}
-	} else if e.focusedTableID == blk.ID {
-		activeRow, activeCol = e.focusedTableRow, e.focusedTableCol
-	}
-	activeRow = clampInt(activeRow, 0, max(0, len(blk.Children)-1))
-	numCols := 0
-	if len(blk.Children) > 0 {
-		numCols = len(blk.Children[activeRow].Children)
-	}
-	activeCol = clampInt(activeCol, 0, max(0, numCols-1))
-
-	ui.Overlay(c, func() {
-		const menuW float32 = 216
-		left, top, fitH, _ := placePopover(c, anchor, design.AlignEnd, menuW, 316, 380)
-		pop := design.NewPopover("table-actions-popover").
-			Menu().
-			Width(menuW).
-			Fit(fitH).
-			OnClickOutside(func() {
-				e.tableMenuID = ""
-			}).
-			Render(c, func(c *ui.Context) {
-				design.NewMenuItem("tbl-hdr-toggle").
-					Icon("header-row").
-					Label("Header row").
-					Switch(hasHeaderRow).
-					KeepFocus().
-					OnClick(func() {
-						e.mutateStructural(props, func() bool {
-							ToggleTableHeaderRow(blk)
-							return true
-						})
-					}).
-					Render(c)
-
-				design.MenuSeparator(c)
-
-				design.NewMenuItem("tbl-ins-row-above").
-					Icon("row-add").
-					Label("Insert row above").
-					KeepFocus().
-					OnClick(func() {
-						e.tableMenuID = ""
-						e.mutateStructural(props, func() bool {
-							return InsertTableRowAt(blk, activeRow)
-						})
-						e.focusTableCell(blk, activeRow, activeCol, false)
-					}).
-					Render(c)
-
-				design.NewMenuItem("tbl-ins-row-below").
-					Icon("row-add").
-					Label("Insert row below").
-					KeepFocus().
-					OnClick(func() {
-						e.tableMenuID = ""
-						targetRow := activeRow + 1
-						e.mutateStructural(props, func() bool {
-							return InsertTableRowAt(blk, targetRow)
-						})
-						e.focusTableCell(blk, targetRow, activeCol, false)
-					}).
-					Render(c)
-
-				design.NewMenuItem("tbl-ins-col-left").
-					Icon("column-add").
-					Label("Insert column left").
-					KeepFocus().
-					OnClick(func() {
-						e.tableMenuID = ""
-						e.mutateStructural(props, func() bool {
-							return InsertTableColumnAt(blk, activeCol)
-						})
-						e.focusTableCell(blk, activeRow, activeCol, false)
-					}).
-					Render(c)
-
-				design.NewMenuItem("tbl-ins-col-right").
-					Icon("column-add").
-					Label("Insert column right").
-					KeepFocus().
-					OnClick(func() {
-						e.tableMenuID = ""
-						targetCol := activeCol + 1
-						e.mutateStructural(props, func() bool {
-							return InsertTableColumnAt(blk, targetCol)
-						})
-						e.focusTableCell(blk, activeRow, targetCol, false)
-					}).
-					Render(c)
-
-				design.MenuSeparator(c)
-
-				design.NewMenuItem("tbl-m-del-row").
-					Icon("trash-2").
-					Label("Delete row").
-					Disabled(len(blk.Children) <= 1).
-					Destructive(true).
-					KeepFocus().
-					OnClick(func() {
-						e.tableMenuID = ""
-						e.mutateStructural(props, func() bool {
-							if len(blk.Children) <= 1 {
-								return false
-							}
-							DeleteTableRow(blk, activeRow)
-							return true
-						})
-						survivingRow := min(activeRow, max(0, len(blk.Children)-1))
-						e.focusTableCell(blk, survivingRow, activeCol, true)
-					}).
-					Render(c)
-
-				design.NewMenuItem("tbl-m-del-col").
-					Icon("trash-2").
-					Label("Delete column").
-					Disabled(numCols <= 1).
-					Destructive(true).
-					KeepFocus().
-					OnClick(func() {
-						e.tableMenuID = ""
-						e.mutateStructural(props, func() bool {
-							if numCols <= 1 {
-								return false
-							}
-							DeleteTableColumn(blk, activeCol)
-							return true
-						})
-						remCols := 0
-						if len(blk.Children) > 0 {
-							remCols = len(blk.Children[0].Children)
-						}
-						survivingCol := min(activeCol, max(0, remCols-1))
-						e.focusTableCell(blk, activeRow, survivingCol, true)
-					}).
-					Render(c)
-
-				design.NewMenuItem("tbl-m-del-table").
-					Icon("trash-2").
-					Label("Delete table").
-					Destructive(true).
-					KeepFocus().
-					OnClick(func() {
-						e.tableMenuID = ""
-						var nextID string
-						e.mutateStructural(props, func() bool {
-							e.deleteSubtreeStates(blk)
-							var delOK bool
-							nextID, delOK = e.doc.DeleteBlock(blk.ID)
-							if delOK && e.focusedTableID == blk.ID {
-								e.focusedTableID = ""
-								e.focusedTableRow = 0
-								e.focusedTableCol = 0
-							}
-							return delOK
-						})
-						if nextID != "" {
-							if nextLoc, found := e.doc.FindBlock(nextID); found {
-								e.focusBlockWithCaret(nextLoc.Block, true)
-							}
-						}
-					}).
-					Render(c)
-			})
-		pop.Absolute().Left(left).Top(top).KeepFocus()
-	})
-}
-
-// ToggleTableHeaderRow switches the first row between tableHeader and tableCell nodes.
-func ToggleTableHeaderRow(tbl *BlockNode) {
-	if tbl == nil || tbl.Type != "table" || len(tbl.Children) == 0 {
-		return
-	}
-	first := tbl.Children[0]
-	if first == nil || len(first.Children) == 0 {
-		return
-	}
-	nextType := "tableHeader"
-	if first.Children[0].Type == "tableHeader" {
-		nextType = "tableCell"
-	}
-	for _, cell := range first.Children {
-		if cell != nil {
-			cell.Type = nextType
-		}
-	}
-}
-
-// InsertTableRowAt inserts a new row at idx (clamped to [0..len(tbl.Children)]),
-// preserving header-row cell types when inserting at index 0.
-func InsertTableRowAt(tbl *BlockNode, idx int) bool {
-	if tbl == nil || tbl.Type != "table" {
-		return false
-	}
-	idx = clampInt(idx, 0, len(tbl.Children))
-	cols := 2
-	hasHeader := false
-	if len(tbl.Children) > 0 && len(tbl.Children[0].Children) > 0 {
-		cols = len(tbl.Children[0].Children)
-		hasHeader = tbl.Children[0].Children[0].Type == "tableHeader"
-	}
-	cellType := "tableCell"
-	if idx == 0 && hasHeader {
-		cellType = "tableHeader"
-		for _, c := range tbl.Children[0].Children {
-			if c != nil {
-				c.Type = "tableCell"
-			}
-		}
-	}
-	cells := make([]*BlockNode, cols)
-	for i := 0; i < cols; i++ {
-		cells[i] = &BlockNode{
-			ID:       nextBlockID(),
-			Type:     cellType,
-			Children: []*BlockNode{NewParagraphBlock("")},
-		}
-	}
-	newRow := &BlockNode{ID: nextBlockID(), Type: "tableRow", Children: cells}
-	tbl.Children = slices.Insert(tbl.Children, idx, newRow)
-	return true
-}
-
-// AddTableRow appends a new data row matching the table's column count.
-func AddTableRow(tbl *BlockNode) {
-	if tbl == nil || tbl.Type != "table" {
-		return
-	}
-	InsertTableRowAt(tbl, len(tbl.Children))
-}
-
-// DeleteTableRow removes row at idx (keeps at least 1 row, preserving header row if row 0 was deleted).
-func DeleteTableRow(tbl *BlockNode, idx int) {
-	if tbl == nil || len(tbl.Children) <= 1 || idx < 0 || idx >= len(tbl.Children) {
-		return
-	}
-	hadHeader := len(tbl.Children[0].Children) > 0 && tbl.Children[0].Children[0].Type == "tableHeader"
-	tbl.Children = slices.Delete(tbl.Children, idx, idx+1)
-	if idx == 0 && hadHeader && len(tbl.Children) > 0 {
-		for _, c := range tbl.Children[0].Children {
-			if c != nil {
-				c.Type = "tableHeader"
-			}
-		}
-	}
-}
-
-// InsertTableColumnAt inserts a new column at colIdx across every row in tbl.
-func InsertTableColumnAt(tbl *BlockNode, colIdx int) bool {
-	if tbl == nil || tbl.Type != "table" || len(tbl.Children) == 0 {
-		return false
-	}
-	for rIdx, row := range tbl.Children {
-		if row == nil {
-			continue
-		}
-		at := clampInt(colIdx, 0, len(row.Children))
-		ct := "tableCell"
-		if rIdx == 0 && len(row.Children) > 0 && row.Children[0].Type == "tableHeader" {
-			ct = "tableHeader"
-		}
-		newCell := &BlockNode{
-			ID:       nextBlockID(),
-			Type:     ct,
-			Children: []*BlockNode{NewParagraphBlock("")},
-		}
-		row.Children = slices.Insert(row.Children, at, newCell)
-	}
-	return true
-}
-
-// AddTableColumn appends a column to every row in tbl.
-func AddTableColumn(tbl *BlockNode) {
-	if tbl == nil || tbl.Type != "table" || len(tbl.Children) == 0 {
-		return
-	}
-	InsertTableColumnAt(tbl, len(tbl.Children[0].Children))
-}
-
-// DeleteTableColumn removes column at idx from every row (keeps at least 1 column).
-func DeleteTableColumn(tbl *BlockNode, idx int) {
-	if tbl == nil || tbl.Type != "table" {
-		return
-	}
-	for _, row := range tbl.Children {
-		if len(row.Children) <= 1 || idx < 0 || idx >= len(row.Children) {
-			continue
-		}
-		row.Children = slices.Delete(row.Children, idx, idx+1)
-	}
-}
+// --- Table Block (implemented in table.go) ---
 
 // --- Image Block (Pure MyGo ui.Image + Lightbox + Caption) ---
 

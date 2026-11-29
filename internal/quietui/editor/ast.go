@@ -1835,6 +1835,10 @@ func cloneAttrValue(v any) any {
 			cp[i] = cloneAttrValue(item)
 		}
 		return cp
+	case []int:
+		return slices.Clone(tv)
+	case []float64:
+		return slices.Clone(tv)
 	case *float64:
 		if tv == nil {
 			return nil

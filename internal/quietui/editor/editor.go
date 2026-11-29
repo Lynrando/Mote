@@ -92,8 +92,18 @@ type BlockEditor struct {
 	codeLangQuery         string
 	codeLangFocusSearch   bool
 	codeLangAnchorRect    ui.Rect
-	tableMenuID           string
-	tableMenuAnchorRect   ui.Rect
+	tableMenuID         string
+	tableMenuKind       tableMenuKind
+	tableMenuRow        int
+	tableMenuCol        int
+	tableMenuAnchorRect ui.Rect
+
+	// Per-table hover, horizontal scroll, and interactive column width resize state
+	tableHoverID  string
+	tableHoverRow int
+	tableHoverCol int
+	tableResize   tableColResizeState
+	tableScrolls  map[string]*ui.ScrollState
 
 	// Multi-column divider drag state
 	colDrag columnDragState
@@ -172,6 +182,7 @@ func New(deps contracts.BlockEditorDeps) *BlockEditor {
 		codeStates:       make(map[string]*codeBlockState),
 		selectedBlockIDs: make(map[string]bool),
 		commentSpanRects: make(map[string]ui.Rect),
+		tableScrolls:     make(map[string]*ui.ScrollState),
 		clock:            time.Now,
 	}
 }
@@ -237,6 +248,15 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.codeLangMenuID = ""
 	e.codeLangQuery = ""
 	e.tableMenuID = ""
+	e.tableMenuKind = tableMenuAll
+	e.tableMenuRow = 0
+	e.tableMenuCol = 0
+	e.tableMenuAnchorRect = ui.Rect{}
+	e.tableHoverID = ""
+	e.tableHoverRow = -1
+	e.tableHoverCol = -1
+	e.tableResize = tableColResizeState{}
+	clear(e.tableScrolls)
 	e.mathEditBlockID = ""
 	e.mathEditFocusInput = false
 	e.inlineMathEditBlockID = ""
@@ -403,7 +423,7 @@ func (e *BlockEditor) focusTrailingEditableBlock(props contracts.BlockEditorProp
 	e.blockMenuSubTurn = false
 	e.calloutMenuID = ""
 	e.codeLangMenuID = ""
-	e.tableMenuID = ""
+	e.closeTableMenu()
 	e.toolbarDropdown = tbDropNone
 	e.selectedBlockID = ""
 	e.requestSelectFocusID = ""
@@ -493,6 +513,8 @@ func (e *BlockEditor) applyHistoryEntry(entry historyEntry) {
 	e.doc = entry.Doc
 	e.resetAllRichStates()
 	e.closeInlineMenus()
+	e.closeTableMenu()
+	e.tableResize = tableColResizeState{}
 	e.selectedBlockID = ""
 	e.requestSelectFocusID = ""
 	e.lastSelectedFocusedID = ""
@@ -1081,7 +1103,7 @@ func (e *BlockEditor) dismissOverlays() bool {
 		overlayDismissed = true
 	}
 	if e.tableMenuID != "" {
-		e.tableMenuID = ""
+		e.closeTableMenu()
 		overlayDismissed = true
 	}
 	if e.mathEditBlockID != "" {
