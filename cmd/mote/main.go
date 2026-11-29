@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/cli"
@@ -39,35 +40,131 @@ func main() {
 	}
 }
 
+type launchMode uint8
+
+const (
+	launchModeDesktop launchMode = iota
+	launchModeServe
+	launchModeCLI
+	launchModeVersion
+	launchModeHelp
+	launchModeUnknown
+)
+
+type classifiedLaunch struct {
+	Mode          launchMode
+	DesktopFlags  []string
+	MarkdownFiles []string
+	PassArgs      []string
+	UnknownArg    string
+}
+
+func classifyLaunchArgs(args []string, workingDir string) classifiedLaunch {
+	if len(args) == 0 {
+		return classifiedLaunch{Mode: launchModeDesktop}
+	}
+	switch args[0] {
+	case "desktop":
+		flags, mdFiles, unknown, _ := splitDesktopArgs(args[1:], workingDir)
+		if len(unknown) > 0 {
+			return classifiedLaunch{Mode: launchModeUnknown, UnknownArg: unknown[0]}
+		}
+		return classifiedLaunch{
+			Mode:          launchModeDesktop,
+			DesktopFlags:  flags,
+			MarkdownFiles: mdFiles,
+		}
+	case "serve":
+		return classifiedLaunch{Mode: launchModeServe, PassArgs: args[1:]}
+	case "version", "-v", "--version":
+		return classifiedLaunch{Mode: launchModeVersion}
+	case "help", "-h", "--help":
+		return classifiedLaunch{Mode: launchModeHelp}
+	default:
+		if cli.IsCLISubcommand(args[0]) || isLeadingCLIGlobalFlag(args) {
+			return classifiedLaunch{Mode: launchModeCLI, PassArgs: args}
+		}
+		flags, mdFiles, unknown, hadPSN := splitDesktopArgs(args, workingDir)
+		if len(unknown) > 0 {
+			return classifiedLaunch{Mode: launchModeUnknown, UnknownArg: unknown[0]}
+		}
+		if len(mdFiles) > 0 || len(flags) > 0 || hadPSN {
+			return classifiedLaunch{
+				Mode:          launchModeDesktop,
+				DesktopFlags:  flags,
+				MarkdownFiles: mdFiles,
+			}
+		}
+		return classifiedLaunch{Mode: launchModeUnknown, UnknownArg: args[0]}
+	}
+}
+
+func splitDesktopArgs(args []string, workingDir string) (flags, mdFiles, unknown []string, hadPSN bool) {
+	seen := make(map[string]struct{})
+	afterDouble := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if !afterDouble {
+			if arg == "--" {
+				afterDouble = true
+				continue
+			}
+			if strings.HasPrefix(arg, "-psn_") {
+				hadPSN = true
+				continue
+			}
+			if desktop.IsDesktopValueFlag(arg) {
+				flags = append(flags, arg)
+				if i+1 < len(args) {
+					i++
+					flags = append(flags, args[i])
+				}
+				continue
+			}
+			if strings.HasPrefix(arg, "-") {
+				flags = append(flags, arg)
+				continue
+			}
+		}
+		if !cli.IsCLISubcommand(arg) {
+			if absPath, ok := desktop.ResolveExternalMarkdownPath(arg, workingDir); ok {
+				canon := desktop.CanonicalExternalMDPath(absPath)
+				if _, dup := seen[canon]; !dup {
+					seen[canon] = struct{}{}
+					mdFiles = append(mdFiles, absPath)
+				}
+				continue
+			}
+		}
+		unknown = append(unknown, arg)
+	}
+	return flags, mdFiles, unknown, hadPSN
+}
+
 func run(args []string) error {
 	if gallery.Wanted(args) {
 		return gallery.Run()
 	}
-	if len(args) == 0 {
-		return runDesktop(nil)
-	}
-	switch args[0] {
-	case "desktop":
-		return runDesktop(args[1:])
-	case "serve":
-		return runServe(args[1:])
-	case "version", "-v", "--version":
+	wd, _ := os.Getwd()
+	launch := classifyLaunchArgs(args, wd)
+	switch launch.Mode {
+	case launchModeDesktop:
+		return runDesktop(launch.DesktopFlags, launch.MarkdownFiles)
+	case launchModeServe:
+		return runServe(launch.PassArgs)
+	case launchModeVersion:
 		fmt.Printf("mote %s (commit %s, %s %s/%s)\n", version, commit, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 		return nil
-	case "help", "-h", "--help":
+	case launchModeHelp:
 		printUsage()
 		return nil
+	case launchModeCLI:
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return cli.DefaultRunner().Run(ctx, launch.PassArgs)
 	default:
-		if cli.IsCLISubcommand(args[0]) || isLeadingCLIGlobalFlag(args) {
-			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-			defer stop()
-			return cli.DefaultRunner().Run(ctx, args)
-		}
-		if strings.HasPrefix(args[0], "-") {
-			return runDesktop(args)
-		}
 		printUsage()
-		return fmt.Errorf("unknown subcommand %q", args[0])
+		return fmt.Errorf("unknown subcommand %q", launch.UnknownArg)
 	}
 }
 
@@ -110,9 +207,10 @@ func printUsage() {
 	fmt.Println(`Mote — Local personal notes desktop app, local HTTP server, CLI & MCP
 
 Desktop & Local Server:
-  mote [desktop] [--data ~/.mote] [--addr 127.0.0.1:5230]
+  mote [desktop] [--data ~/.mote] [--addr 127.0.0.1:5230] [file.md ...]
                                      Launch native MyGo desktop window (auto-starts local server,
-                                     registers ⌥ Space / Alt+Space Quick Note window)
+                                     registers ⌥ Space / Alt+Space Quick Note window; passing
+                                     .md/.markdown file paths opens them in standalone windows)
   mote serve [--data ~/.mote] [--addr 127.0.0.1:5230]
                                      Run headless local HTTP, REST API, SSE & /mcp server
   mote --components                  Open standalone interactive component gallery window
@@ -237,11 +335,20 @@ func runServe(args []string) error {
 	return stack.server.ListenAndServe(ctx)
 }
 
-func runDesktop(args []string) error {
+func runDesktop(args []string, initialMarkdownFiles []string) error {
 	cfg, err := config.Load(args)
 	if err != nil {
 		return err
 	}
+
+	// Acquire single-instance lock BEFORE opening SQLite or binding the embedded HTTP server so
+	// running `mote /path/to/file.md` while Mote is already active forwards paths cleanly to the
+	// running instance via OnSecondInstance without spawning a second DB process.
+	mygo.App.SetName("Mote")
+	if !mygo.App.RequestSingleInstanceLock() {
+		return nil
+	}
+
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
 	// Build direct in-process SQLite WAL + CAS + noteops + broker stack for zero-latency native GPU UI.
@@ -342,9 +449,11 @@ func runDesktop(args []string) error {
 		QuickNoteView:       nativeApp.QuickNoteView,
 		BindQuickNoteCloser: nativeApp.SetQuickNoteCloser,
 		OnQuickNoteShown:    nativeApp.PrepareQuickNoteForOpen,
-		BuildPinnedNoteView: buildPinnedNoteViewFactory(nativeApp),
-		BindPinNoteOpener:   nativeApp.SetOnPinNoteToDesktop,
-		FocusMainNote:       nativeApp.FocusPinnedNoteInMain,
+		BuildPinnedNoteView:  buildPinnedNoteViewFactory(nativeApp),
+		BindPinNoteOpener:    nativeApp.SetOnPinNoteToDesktop,
+		BuildExternalMDView:  buildExternalMDViewFactory(nativeApp),
+		InitialMarkdownFiles: initialMarkdownFiles,
+		FocusMainNote:        nativeApp.FocusPinnedNoteInMain,
 		OnShutdown: func() {
 			nativeApp.Close()
 			appState.Close()
@@ -368,6 +477,21 @@ func buildPinnedNoteViewFactory(nativeApp *shell.App) func(noteID string, hooks 
 		if hooks.RegisterFlush != nil {
 			hooks.RegisterFlush(sess.Flush)
 		}
+		if hooks.RegisterCloseCleanup != nil {
+			hooks.RegisterCloseCleanup(sess.Close)
+		}
+		return sess.View
+	}
+}
+
+func buildExternalMDViewFactory(nativeApp *shell.App) func(filePath string, hooks desktop.ExternalMDHooks) func(c *ui.Context) {
+	return func(filePath string, hooks desktop.ExternalMDHooks) func(c *ui.Context) {
+		sess := nativeApp.NewExternalMDSession(filePath, shell.ExternalMDHooks{
+			SetWindowTitle:       hooks.SetWindowTitle,
+			OpenNoteInMainWindow: hooks.OpenNoteInMainWindow,
+			CloseWindow:          hooks.CloseWindow,
+			Invalidate:           hooks.Invalidate,
+		})
 		if hooks.RegisterCloseCleanup != nil {
 			hooks.RegisterCloseCleanup(sess.Close)
 		}

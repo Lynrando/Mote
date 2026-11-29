@@ -52,10 +52,12 @@ type Options struct {
 	QuickNoteView       func(c *ui.Context)
 	BindQuickNoteCloser func(closeWin func())
 	OnQuickNoteShown    func()
-	BuildPinnedNoteView func(noteID string, hooks PinnedNoteHooks) func(c *ui.Context)
-	BindPinNoteOpener   func(pinFn func(noteID string))
-	FocusMainNote       func(noteID string)
-	OnShutdown          func()
+	BuildPinnedNoteView  func(noteID string, hooks PinnedNoteHooks) func(c *ui.Context)
+	BindPinNoteOpener    func(pinFn func(noteID string))
+	BuildExternalMDView  func(filePath string, hooks ExternalMDHooks) func(c *ui.Context)
+	InitialMarkdownFiles []string
+	FocusMainNote        func(noteID string)
+	OnShutdown           func()
 }
 
 // BuildMainWindowOptions returns the canonical Quiet.md pure native GPU WindowOptions
@@ -571,9 +573,13 @@ func Run(opts Options) error {
 	var (
 		shutdownOnce sync.Once
 		pinnedMgr    *PinnedWindowManager
+		extMDMgr     *ExternalMDWindowManager
 	)
 	shutdown := func() {
 		shutdownOnce.Do(func() {
+			if extMDMgr != nil {
+				extMDMgr.Shutdown()
+			}
 			if pinnedMgr != nil {
 				pinnedMgr.Shutdown()
 			}
@@ -590,6 +596,9 @@ func Run(opts Options) error {
 	mygo.App.SetName("Mote")
 	if opts.Version != "" {
 		mygo.App.SetVersion(opts.Version)
+	}
+	if !mygo.App.RequestSingleInstanceLock() {
+		return nil
 	}
 
 	var (
@@ -750,18 +759,20 @@ func Run(opts Options) error {
 		return PinnedNoteDefaultTitle
 	}
 
+	focusMainNote := func(noteID string) {
+		if opts.FocusMainNote != nil && strings.TrimSpace(noteID) != "" {
+			opts.FocusMainNote(noteID)
+		}
+		openMainWindow()
+		appState.Invalidate()
+	}
+
 	pinnedMgr = NewPinnedWindowManager(PinnedWindowManagerConfig{
-		Driver:       mygoPinnedWindowDriver{},
-		Logger:       logger,
-		ResolveTitle: resolvePinnedNoteTitle,
-		BuildView:    opts.BuildPinnedNoteView,
-		FocusMainNote: func(noteID string) {
-			if opts.FocusMainNote != nil {
-				opts.FocusMainNote(noteID)
-			}
-			openMainWindow()
-			appState.Invalidate()
-		},
+		Driver:              mygoPinnedWindowDriver{},
+		Logger:              logger,
+		ResolveTitle:        resolvePinnedNoteTitle,
+		BuildView:           opts.BuildPinnedNoteView,
+		FocusMainNote:       focusMainNote,
 		AddInvalidateSource: appState.AddInvalidateListener,
 		OnAfterPaint:        syncNativeThemeSource,
 		OnWindowClosed: func(_ string) {
@@ -772,6 +783,44 @@ func Run(opts Options) error {
 	if opts.BindPinNoteOpener != nil {
 		opts.BindPinNoteOpener(pinnedMgr.PinNote)
 	}
+
+	extMDMgr = NewExternalMDWindowManager(ExternalMDWindowManagerConfig{
+		Driver:              mygoExternalMDWindowDriver{},
+		Logger:              logger,
+		StartDeferred:       true,
+		BuildView:           opts.BuildExternalMDView,
+		FocusMainNote:       focusMainNote,
+		AddInvalidateSource: appState.AddInvalidateListener,
+		OnAfterPaint:        syncNativeThemeSource,
+		OnFileOpened: func(path string) {
+			if mygo.App.IsReady() {
+				if err := mygo.App.AddRecentDocument(path); err != nil {
+					logger.Debug("failed to record recent markdown document", "path", path, "error", err)
+				}
+			}
+		},
+	})
+	for _, p := range opts.InitialMarkdownFiles {
+		extMDMgr.EnqueueOrOpen(p)
+	}
+
+	// Register OS open-file and single-instance listeners BEFORE mygo.App.Run() so cold macOS
+	// Finder double-clicks and warm second-instance CLI invocations are both captured cleanly.
+	mygo.App.OnOpenFile(func(path string) {
+		if extMDMgr.EnqueueOrOpen(path) && mygo.App.IsReady() {
+			mygo.App.Focus()
+		}
+	})
+	mygo.App.OnSecondInstance(func(args []string, workingDir string) {
+		if extMDMgr.HandleSecondInstance(args, workingDir) == 0 {
+			if mygo.App.IsReady() {
+				openMainWindow()
+			}
+		}
+		if mygo.App.IsReady() {
+			mygo.App.Focus()
+		}
+	})
 
 	requestQuit := func() {
 		quitting.Store(true)
@@ -840,7 +889,11 @@ func Run(opts Options) error {
 			trayAvailable.Store(true)
 		}
 
-		openMainWindow()
+		if openedExt := extMDMgr.MarkReady(); openedExt == 0 {
+			openMainWindow()
+		} else {
+			mygo.App.Focus()
+		}
 
 		initial := settingsStore.Get()
 		hotkey := initial.QuickNoteHotkey

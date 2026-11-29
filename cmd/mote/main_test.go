@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/egoist/mygo"
@@ -13,9 +15,11 @@ import (
 	"github.com/Lynrando/Mote/internal/gallery"
 	"github.com/Lynrando/Mote/internal/quietui/shell"
 	"github.com/Lynrando/Mote/internal/quietui/state"
+	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/store/db/sqlite"
+	"github.com/Lynrando/Mote/internal/store/storage/local"
 )
 
 func TestGalleryWanted(t *testing.T) {
@@ -204,5 +208,266 @@ func TestPinnedNoteMainWiringIntegration(t *testing.T) {
 	mgr.Shutdown()
 	if mgr.Count() != 0 {
 		t.Fatalf("expected 0 pinned windows after Shutdown, got %d", mgr.Count())
+	}
+}
+
+func TestClassifyLaunchArgsExternalMarkdownAndCLI(t *testing.T) {
+	workDir := t.TempDir()
+	realMD := filepath.Join(workDir, "target.md")
+	if err := os.WriteFile(realMD, []byte("# Target\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	extlessSymlink := filepath.Join(workDir, "README-LINK")
+	if err := os.Symlink(realMD, extlessSymlink); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	mdDir := filepath.Join(workDir, "folder.md")
+	if err := os.MkdirAll(mdDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+
+	cases := []struct {
+		name      string
+		args      []string
+		wantMode  launchMode
+		wantFlags []string
+		wantFiles []string
+	}{
+		{
+			name:     "empty launches desktop",
+			args:     nil,
+			wantMode: launchModeDesktop,
+		},
+		{
+			name:      "direct absolute md path",
+			args:      []string{"/tmp/foo.md"},
+			wantMode:  launchModeDesktop,
+			wantFiles: []string{"/tmp/foo.md"},
+		},
+		{
+			name:      "relative markdown paths across extensions",
+			args:      []string{"./notes/a.md", "b.markdown", "c.mdown", "d.mkd"},
+			wantMode:  launchModeDesktop,
+			wantFiles: []string{filepath.Join(workDir, "notes", "a.md"), filepath.Join(workDir, "b.markdown"), filepath.Join(workDir, "c.mdown"), filepath.Join(workDir, "d.mkd")},
+		},
+		{
+			name:      "desktop subcommand with md file",
+			args:      []string{"desktop", "/tmp/foo.md"},
+			wantMode:  launchModeDesktop,
+			wantFiles: []string{"/tmp/foo.md"},
+		},
+		{
+			name:      "desktop subcommand with data flag and md file",
+			args:      []string{"desktop", "--data", "/tmp/mote-dev", "./sub/doc.md"},
+			wantMode:  launchModeDesktop,
+			wantFlags: []string{"--data", "/tmp/mote-dev"},
+			wantFiles: []string{filepath.Join(workDir, "sub", "doc.md")},
+		},
+		{
+			name:      "leading data flag followed by md file routes to desktop not CLI",
+			args:      []string{"--data", "/tmp/mote-dev", "/tmp/foo.md"},
+			wantMode:  launchModeDesktop,
+			wantFlags: []string{"--data", "/tmp/mote-dev"},
+			wantFiles: []string{"/tmp/foo.md"},
+		},
+		{
+			name:      "md file followed by desktop flag",
+			args:      []string{"/tmp/foo.md", "--addr", "127.0.0.1:5239"},
+			wantMode:  launchModeDesktop,
+			wantFlags: []string{"--addr", "127.0.0.1:5239"},
+			wantFiles: []string{"/tmp/foo.md"},
+		},
+		{
+			name:      "extensionless symlink pointing to md file on disk",
+			args:      []string{extlessSymlink},
+			wantMode:  launchModeDesktop,
+			wantFiles: []string{extlessSymlink},
+		},
+		{
+			name:     "macOS psn launch flag ignored safely",
+			args:     []string{"-psn_0_123456"},
+			wantMode: launchModeDesktop,
+		},
+		{
+			name:     "CLI ls subcommand stays CLI",
+			args:     []string{"ls"},
+			wantMode: launchModeCLI,
+		},
+		{
+			name:     "CLI add subcommand with md argument stays CLI",
+			args:     []string{"add", "notes.md", "--title", "Quick"},
+			wantMode: launchModeCLI,
+		},
+		{
+			name:     "CLI import subcommand with md file stays CLI",
+			args:     []string{"import", "/tmp/foo.md"},
+			wantMode: launchModeCLI,
+		},
+		{
+			name:     "leading data flag with CLI subcommand stays CLI",
+			args:     []string{"--data", "/tmp/mote", "ls"},
+			wantMode: launchModeCLI,
+		},
+		{
+			name:     "directory named folder.md rejected as markdown file",
+			args:     []string{mdDir},
+			wantMode: launchModeUnknown,
+		},
+		{
+			name:     "non-markdown plain text file rejected",
+			args:     []string{"/tmp/notes.txt"},
+			wantMode: launchModeUnknown,
+		},
+		{
+			name:     "unknown subcommand rejected",
+			args:     []string{"does-not-exist"},
+			wantMode: launchModeUnknown,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classifyLaunchArgs(tc.args, workDir)
+			if got.Mode != tc.wantMode {
+				t.Fatalf("Mode = %v, want %v (got=%+v)", got.Mode, tc.wantMode, got)
+			}
+			if !reflect.DeepEqual(got.DesktopFlags, tc.wantFlags) {
+				t.Fatalf("DesktopFlags = %v, want %v", got.DesktopFlags, tc.wantFlags)
+			}
+			if !reflect.DeepEqual(got.MarkdownFiles, tc.wantFiles) {
+				t.Fatalf("MarkdownFiles = %v, want %v", got.MarkdownFiles, tc.wantFiles)
+			}
+		})
+	}
+}
+
+type mainTestExtMDWin struct {
+	opts      mygo.WindowOptions
+	destroyed bool
+	onClose   []func(*mygo.CloseEvent)
+	onClosed  []func()
+}
+
+func (w *mainTestExtMDWin) Show()                {}
+func (w *mainTestExtMDWin) Focus()               {}
+func (w *mainTestExtMDWin) Invalidate()          {}
+func (w *mainTestExtMDWin) IsDestroyed() bool    { return w.destroyed }
+func (w *mainTestExtMDWin) SetTitle(string)      {}
+func (w *mainTestExtMDWin) SetIcon([]byte) error { return nil }
+func (w *mainTestExtMDWin) OnClose(fn func(*mygo.CloseEvent)) func() {
+	w.onClose = append(w.onClose, fn)
+	return func() {}
+}
+func (w *mainTestExtMDWin) OnClosed(fn func()) func() {
+	w.onClosed = append(w.onClosed, fn)
+	return func() {}
+}
+func (w *mainTestExtMDWin) Close() {
+	if w.destroyed {
+		return
+	}
+	for _, fn := range w.onClose {
+		fn(nil)
+	}
+	w.destroyed = true
+	for _, fn := range w.onClosed {
+		fn()
+	}
+}
+
+type mainTestExtMDDriver struct {
+	created []*mainTestExtMDWin
+}
+
+func (d *mainTestExtMDDriver) NewWindow(opts mygo.WindowOptions) desktop.ExternalMDWindow {
+	w := &mainTestExtMDWin{opts: opts}
+	d.created = append(d.created, w)
+	return w
+}
+
+func (d *mainTestExtMDDriver) WorkArea() mygo.Rectangle {
+	return mygo.Rectangle{X: 0, Y: 25, Width: 1440, Height: 875}
+}
+
+func TestExternalMDMainWiringIntegration(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbStore, err := sqlite.Open(ctx, filepath.Join(dir, "mote.db"))
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	defer dbStore.Close()
+	localStore, err := local.New(dir)
+	if err != nil {
+		t.Fatalf("local.New: %v", err)
+	}
+
+	broker := events.NewBroker()
+	blobSvc := blob.NewService(dbStore, localStore, 20<<20, filepath.Join(dir, "cache", "thumbs"), 64)
+	ops := noteops.NewService(dbStore, broker)
+	cfg := config.Defaults()
+	cfg.DataDir = dir
+	st := state.New(state.Deps{
+		DataDir:     dir,
+		NoteOps:     ops,
+		BlobService: blobSvc,
+		Broker:      broker,
+		Settings:    config.NewDesktopSettingsStore(cfg),
+	})
+	defer st.Close()
+	if err := st.Refresh(ctx); err != nil {
+		t.Fatalf("st.Refresh: %v", err)
+	}
+
+	nativeApp := shell.NewApp(st)
+	defer nativeApp.Close()
+
+	mdPath := filepath.Join(t.TempDir(), "wired.md")
+	if err := os.WriteFile(mdPath, []byte("# Wired Markdown\n\nOpened via system file-open.\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	driver := &mainTestExtMDDriver{}
+	var renderedView func(c *ui.Context)
+	mgr := desktop.NewExternalMDWindowManager(desktop.ExternalMDWindowManagerConfig{
+		Driver: driver,
+		BuildView: func(filePath string, hooks desktop.ExternalMDHooks) func(c *ui.Context) {
+			renderedView = buildExternalMDViewFactory(nativeApp)(filePath, hooks)
+			return renderedView
+		},
+		FocusMainNote: nativeApp.FocusPinnedNoteInMain,
+	})
+
+	if !mgr.OpenFile(mdPath) || mgr.Count() != 1 || renderedView == nil {
+		t.Fatalf("expected 1 external MD window and non-nil view, count=%d", mgr.Count())
+	}
+
+	tt := ui.NewTester(renderedView, desktop.ExternalMDWidth, desktop.ExternalMDHeight)
+	tt.Frame()
+	tt.Frame()
+
+	// Clicking "Save to Mote" imports into SQLite, then clicking "Saved in Mote · Open" navigates main App!
+	if err := tt.Click("Save to Mote"); err != nil {
+		t.Fatalf("click Save to Mote: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+
+	listRes, err := ops.ListNotes(ctx, noteops.ListNotesInput{})
+	if err != nil || len(listRes.Notes) != 1 || listRes.Notes[0].Title != "Wired Markdown" {
+		t.Fatalf("expected 1 imported note 'Wired Markdown', got %+v err=%v", listRes, err)
+	}
+
+	if err := tt.Click("Saved in Mote · Open"); err != nil {
+		t.Fatalf("click Saved in Mote · Open: %v", err)
+	}
+	tt.Frame()
+	if nativeApp.CurrentTarget().ID != listRes.Notes[0].ID {
+		t.Fatalf("expected main app navigated to %s, got %+v", listRes.Notes[0].ID, nativeApp.CurrentTarget())
+	}
+
+	mgr.Shutdown()
+	if mgr.Count() != 0 {
+		t.Fatalf("expected 0 external MD windows after Shutdown, got %d", mgr.Count())
 	}
 }
