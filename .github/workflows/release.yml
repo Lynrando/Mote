@@ -1,0 +1,384 @@
+# Automated desktop & CLI release pipeline for Mote.
+#
+# Supported platforms (verified zero-CGO pure-Go builds via github.com/egoist/mygo@v0.10.0
+# and modernc.org/sqlite — zero external C toolchain required):
+#   - macOS (darwin/arm64, darwin/amd64):
+#       Packaged on macos-15 via scripts/package_macos.sh into a signed Mote.app bundle
+#       (with AppIcon.icns, Info.plist, and .md/.markdown/.mdown/.mkd file associations),
+#       drag-to-Applications .dmg disk image, and standalone CLI/desktop .tar.gz archive.
+#   - Linux (linux/amd64, linux/arm64):
+#       Cross-compiled with CGO_ENABLED=0 on ubuntu-latest into standalone .tar.gz archives.
+#   - Windows (windows/amd64, windows/arm64):
+#       Cross-compiled with CGO_ENABLED=0 on ubuntu-latest into standalone .zip archives.
+#
+# Optional macOS Developer ID signing secrets:
+#   - MACOS_CERTIFICATE          (base64-encoded .p12 certificate)
+#   - MACOS_CERTIFICATE_PASSWORD (password for the .p12 certificate)
+#   - APPLE_SIGNING_IDENTITY     (e.g. "Developer ID Application: ... (TEAMID)")
+# When unset, scripts/package_macos.sh cleanly falls back to ad-hoc codesigning.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version/tag (e.g. v0.2.0). Defaults to exact git tag or v0.2.0-dev.<short-sha>."
+        required: false
+        type: string
+        default: ""
+      draft:
+        description: "Create GitHub Release as a draft (recommended for manual dispatches)"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify & Resolve Release Metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      commit: ${{ steps.meta.outputs.commit }}
+      draft: ${{ steps.meta.outputs.draft }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # go.mod pins the exact Go toolchain version (e.g. go 1.27.3); setup-go fetches it automatically.
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Resolve release metadata
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+        run: |
+          set -euo pipefail
+          COMMIT="$(git rev-parse --short HEAD)"
+
+          if [[ "${EVENT_NAME}" == "push" ]]; then
+            VERSION="${REF_NAME}"
+            DRAFT="false"
+          else
+            TRIMMED_VERSION="$(printf '%s' "${INPUT_VERSION}" | xargs)"
+            if [[ -n "${TRIMMED_VERSION}" ]]; then
+              VERSION="${TRIMMED_VERSION}"
+            else
+              VERSION="$(git describe --tags --exact-match 2>/dev/null || echo "v0.2.0-dev.${COMMIT}")"
+            fi
+            if [[ "${INPUT_DRAFT}" == "false" ]]; then
+              DRAFT="false"
+            else
+              DRAFT="true"
+            fi
+          fi
+
+          if [[ "${VERSION}" == */* || -z "${VERSION}" ]]; then
+            echo "Invalid release version: '${VERSION}'" >&2
+            exit 1
+          fi
+
+          if [[ "${VERSION}" == *-* ]]; then
+            PRERELEASE="true"
+          else
+            PRERELEASE="false"
+          fi
+
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "commit=${COMMIT}" >> "${GITHUB_OUTPUT}"
+          echo "draft=${DRAFT}" >> "${GITHUB_OUTPUT}"
+          echo "prerelease=${PRERELEASE}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved release: version=${VERSION} commit=${COMMIT} draft=${DRAFT} prerelease=${PRERELEASE}"
+
+      - name: Run go vet across target platforms
+        run: |
+          set -euo pipefail
+          go vet ./...
+          for pair in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
+            GOOS="${pair%/*}"
+            GOARCH="${pair#*/}"
+            echo "Vetting ${GOOS}/${GOARCH} (CGO_ENABLED=0)..."
+            CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" go vet ./...
+          done
+
+      - name: Run unit tests
+        run: go test -count=1 ./...
+
+  package-macos:
+    name: Package macOS (${{ matrix.arch }})
+    needs: verify
+    # Both darwin/arm64 and darwin/amd64 compile cleanly on Apple Silicon macOS with CGO_ENABLED=0,
+    # and macOS-native plutil/codesign/hdiutil produce & validate Mote.app and .dmg directly.
+    runs-on: macos-15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+          - arm64
+          - amd64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Import Apple Developer ID certificate (optional)
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${MACOS_CERTIFICATE}" || -z "${MACOS_CERTIFICATE_PASSWORD}" ]]; then
+            echo "No MACOS_CERTIFICATE secret configured; scripts/package_macos.sh will use ad-hoc signing."
+            exit 0
+          fi
+
+          KEYCHAIN="${RUNNER_TEMP}/mote-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 24)"
+          CERT_FILE="${RUNNER_TEMP}/mote-certificate.p12"
+
+          security create-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN}"
+          security set-keychain-settings -lut 21600 "${KEYCHAIN}"
+          security unlock-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN}"
+          printf '%s' "${MACOS_CERTIFICATE}" | base64 --decode > "${CERT_FILE}"
+          security import "${CERT_FILE}" -k "${KEYCHAIN}" -P "${MACOS_CERTIFICATE_PASSWORD}" -T /usr/bin/codesign
+          rm -f "${CERT_FILE}"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "${KEYCHAIN_PASSWORD}" "${KEYCHAIN}"
+          security list-keychains -d user -s "${KEYCHAIN}" login.keychain
+
+      - name: Build and package macOS bundle, DMG, and archive
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+          ARCH: ${{ matrix.arch }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          ./scripts/package_macos.sh \
+            --version "${VERSION}" \
+            --commit "${COMMIT}" \
+            --arch "${ARCH}" \
+            --out-dir dist
+
+      - name: Validate Mote.app, DMG, tarball, and checksums
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          APP="dist/Mote.app"
+          DMG="dist/Mote-${VERSION}-darwin-${ARCH}.dmg"
+          TAR="dist/mote-${VERSION}-darwin-${ARCH}.tar.gz"
+          SUMS="SHA256SUMS-darwin-${ARCH}.txt"
+
+          plutil -lint "${APP}/Contents/Info.plist"
+          cmp -s build/icons/AppIcon.icns "${APP}/Contents/Resources/AppIcon.icns"
+          codesign --verify --deep --strict "${APP}"
+
+          EXPECTED_MACHO_ARCH="arm64"
+          if [[ "${ARCH}" == "amd64" ]]; then
+            EXPECTED_MACHO_ARCH="x86_64"
+          fi
+          LIPO_OUT="$(lipo -info "${APP}/Contents/MacOS/mote")"
+          echo "${LIPO_OUT}"
+          grep -q "${EXPECTED_MACHO_ARCH}" <<< "${LIPO_OUT}"
+
+          if [[ "${ARCH}" == "arm64" ]]; then
+            VER_OUT="$("${APP}/Contents/MacOS/mote" --version)"
+            echo "${VER_OUT}"
+            grep -Fq "${VERSION}" <<< "${VER_OUT}"
+            grep -Fq "${COMMIT}" <<< "${VER_OUT}"
+          fi
+
+          hdiutil verify "${DMG}"
+          MOUNT_DIR="$(mktemp -d "${RUNNER_TEMP}/mote-dmg-mount.XXXXXX")"
+          cleanup_mount() {
+            hdiutil detach "${MOUNT_DIR}" -force >/dev/null 2>&1 || true
+            rm -rf "${MOUNT_DIR}"
+          }
+          trap cleanup_mount EXIT
+          hdiutil attach "${DMG}" -readonly -nobrowse -mountpoint "${MOUNT_DIR}"
+          test -d "${MOUNT_DIR}/Mote.app"
+          test -L "${MOUNT_DIR}/Applications"
+          test "$(readlink "${MOUNT_DIR}/Applications")" = "/Applications"
+          hdiutil detach "${MOUNT_DIR}"
+          trap - EXIT
+          rm -rf "${MOUNT_DIR}"
+
+          tar -tzf "${TAR}" | grep -qx "mote"
+          (cd dist && shasum -a 256 -c "${SUMS}")
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mote-darwin-${{ matrix.arch }}
+          if-no-files-found: error
+          path: |
+            dist/Mote-*-darwin-${{ matrix.arch }}.dmg
+            dist/mote-*-darwin-${{ matrix.arch }}.tar.gz
+            dist/SHA256SUMS-darwin-${{ matrix.arch }}.txt
+
+  package-cross:
+    name: Package ${{ matrix.goos }}/${{ matrix.goarch }}
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+            ext: ""
+            archive: tar.gz
+          - goos: linux
+            goarch: arm64
+            ext: ""
+            archive: tar.gz
+          - goos: windows
+            goarch: amd64
+            ext: ".exe"
+            archive: zip
+          - goos: windows
+            goarch: arm64
+            ext: ".exe"
+            archive: zip
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build and archive binary
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+          TARGET_GOOS: ${{ matrix.goos }}
+          TARGET_GOARCH: ${{ matrix.goarch }}
+          TARGET_EXT: ${{ matrix.ext }}
+          TARGET_ARCHIVE: ${{ matrix.archive }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          STAGE="$(mktemp -d "${RUNNER_TEMP}/mote-stage.XXXXXX")"
+          trap 'rm -rf "${STAGE}"' EXIT
+
+          BIN_NAME="mote${TARGET_EXT}"
+          LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}"
+
+          CGO_ENABLED=0 GOOS="${TARGET_GOOS}" GOARCH="${TARGET_GOARCH}" go build \
+            -trimpath \
+            -ldflags "${LDFLAGS}" \
+            -o "${STAGE}/${BIN_NAME}" \
+            ./cmd/mote
+
+          if [[ "${TARGET_GOOS}" == "linux" && "${TARGET_GOARCH}" == "amd64" ]]; then
+            VER_OUT="$("${STAGE}/${BIN_NAME}" --version)"
+            echo "${VER_OUT}"
+            grep -Fq "${VERSION}" <<< "${VER_OUT}"
+            grep -Fq "${COMMIT}" <<< "${VER_OUT}"
+          fi
+
+          ENTRIES=("${BIN_NAME}")
+          for doc in README.md LICENSE; do
+            if [[ -f "${doc}" ]]; then
+              cp "${doc}" "${STAGE}/${doc}"
+              ENTRIES+=("${doc}")
+            fi
+          done
+
+          ARCHIVE_NAME="mote-${VERSION}-${TARGET_GOOS}-${TARGET_GOARCH}.${TARGET_ARCHIVE}"
+          if [[ "${TARGET_ARCHIVE}" == "tar.gz" ]]; then
+            tar -czf "dist/${ARCHIVE_NAME}" -C "${STAGE}" "${ENTRIES[@]}"
+            tar -tzf "dist/${ARCHIVE_NAME}" | grep -qx "${BIN_NAME}"
+          else
+            (cd "${STAGE}" && zip -q -r "${GITHUB_WORKSPACE}/dist/${ARCHIVE_NAME}" "${ENTRIES[@]}")
+            unzip -Z1 "dist/${ARCHIVE_NAME}" | grep -qx "${BIN_NAME}"
+          fi
+
+          SUMS="SHA256SUMS-${TARGET_GOOS}-${TARGET_GOARCH}.txt"
+          (
+            cd dist
+            sha256sum "${ARCHIVE_NAME}" > "${SUMS}"
+            sha256sum -c "${SUMS}"
+          )
+
+      - name: Upload cross-compiled release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mote-${{ matrix.goos }}-${{ matrix.goarch }}
+          if-no-files-found: error
+          path: |
+            dist/mote-*-${{ matrix.goos }}-${{ matrix.goarch }}.*
+            dist/SHA256SUMS-${{ matrix.goos }}-${{ matrix.goarch }}.txt
+
+  release:
+    name: Create GitHub Release
+    needs:
+      - verify
+      - package-macos
+      - package-cross
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Merge and verify SHA-256 checksums
+        run: |
+          set -euo pipefail
+          cd release-assets
+          cat SHA256SUMS-*.txt | LC_ALL=C sort -k2 > SHA256SUMS.txt
+          rm -f SHA256SUMS-*.txt
+          sha256sum -c SHA256SUMS.txt
+          echo "=== Final SHA256SUMS.txt ==="
+          cat SHA256SUMS.txt
+          echo "=== Release Assets ==="
+          ls -lh
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.verify.outputs.version }}
+          name: Mote ${{ needs.verify.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          draft: ${{ needs.verify.outputs.draft == 'true' }}
+          prerelease: ${{ needs.verify.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/*.dmg
+            release-assets/*.tar.gz
+            release-assets/*.zip
+            release-assets/SHA256SUMS.txt
