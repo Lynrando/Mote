@@ -158,7 +158,7 @@ func (c *Config) Finalize() error {
 		c.ThumbCacheMB = 256
 	}
 	c.QuickNoteHotkey = strings.TrimSpace(c.QuickNoteHotkey)
-	if c.QuickNoteHotkey == "" {
+	if !c.QuickNoteHotkeyExplicit && c.QuickNoteHotkey == "" {
 		c.QuickNoteHotkey = DefaultQuickNoteHotkey
 	}
 	return nil

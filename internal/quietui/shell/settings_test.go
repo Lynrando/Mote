@@ -435,6 +435,68 @@ func TestSettingsLiveHotkeyRebindingAndUnifiedShortcutsModal(t *testing.T) {
 	if got := fx.settings.Get().QuickNoteHotkey; got != config.DefaultQuickNoteHotkey {
 		t.Fatalf("expected hotkey reset to %q, got %q", config.DefaultQuickNoteHotkey, got)
 	}
+
+	// 5. Click Clear -> removes/disables the shortcut completely ("Not set"), reflected in ⌘/ too!
+	if err := tt.Click("Clear"); err != nil {
+		t.Fatalf("click Clear hotkey: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	if got := fx.settings.Get().QuickNoteHotkey; got != "" {
+		t.Fatalf("expected hotkey cleared to \"\", got %q", got)
+	}
+	if !tt.HasText("Not set") {
+		t.Fatalf("expected 'Not set' pill after clearing hotkey, texts=%v", tt.Texts())
+	}
+
+	// Verify Backspace while recording also clears/disables an active shortcut.
+	if err := tt.Click("Reset"); err != nil {
+		t.Fatalf("click Reset after Clear: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click(defaultLabel); err != nil {
+		t.Fatalf("re-enter recording: %v", err)
+	}
+	tt.Frame()
+	tt.Key(0, ui.KeyBackspace)
+	tt.Frame()
+	tt.Frame()
+	if got := fx.settings.Get().QuickNoteHotkey; got != "" {
+		t.Fatalf("expected Backspace while recording to clear hotkey, got %q", got)
+	}
+}
+
+func TestSettingsDataFolderPickerPersistsBootstrapConfig(t *testing.T) {
+	bootPath := filepath.Join(t.TempDir(), "bootstrap.json")
+	t.Setenv(config.EnvBootstrapConfig, bootPath)
+
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+
+	targetDir := filepath.Join(t.TempDir(), "MoteVault")
+	fx.app.SetSettingsDataDirPicker(func() (string, error) {
+		return targetDir, nil
+	})
+
+	fx.app.OpenSettingsSection(settingsSecAppear)
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 920, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+
+	if !tt.HasText("Data folder") || !tt.HasText("Change…") {
+		t.Fatalf("expected Data folder row and Change… button in Settings, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Change…"); err != nil {
+		t.Fatalf("click Change…: %v", err)
+	}
+	tt.Frame()
+
+	if got := config.LoadBootstrapDataDir(); got != targetDir {
+		t.Fatalf("LoadBootstrapDataDir() = %q, want %q", got, targetDir)
+	}
+	if !tt.HasText("Saved · Takes effect next time Mote opens") {
+		t.Fatalf("expected saved restart hint in Settings Data folder row, texts=%v", tt.Texts())
+	}
 }
 
 func TestSettingsTrashCollectionRecoveryAndDestructiveEnterSafety(t *testing.T) {

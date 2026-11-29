@@ -40,10 +40,18 @@ func DefaultDesktopSettings() DesktopSettings {
 }
 
 // ValidateQuickNoteHotkey trims and validates a global accelerator string.
+// An empty string ("") is valid and explicitly disables the global Quick Note shortcut.
+// Whitespace-only strings (e.g. "   ") are rejected to guard against accidental blank inputs.
 func ValidateQuickNoteHotkey(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return "", fmt.Errorf("quicknote_hotkey cannot be empty")
+		return "", fmt.Errorf("quicknote_hotkey cannot be blank whitespace")
+	}
+	if strings.EqualFold(s, "none") || strings.EqualFold(s, "disabled") || strings.EqualFold(s, "off") {
+		return "", nil
 	}
 	if len(s) > 64 {
 		return "", fmt.Errorf("quicknote_hotkey is too long (max 64 characters)")
@@ -76,16 +84,26 @@ func NewDesktopSettingsStore(cfg *Config) *DesktopSettingsStore {
 	cur := DefaultDesktopSettings()
 
 	if raw, err := os.ReadFile(path); err == nil && len(raw) > 0 {
-		var disk DesktopSettings
-		// Start from defaults so newly added boolean fields default cleanly if omitted on disk.
-		disk = cur
+		type diskDesktopSettings struct {
+			QuickNoteHotkey    *string `json:"quicknote_hotkey"`
+			HideOnClose        *bool   `json:"hide_on_close"`
+			AutoLocalizeImages *bool   `json:"auto_localize_images"`
+		}
+		var disk diskDesktopSettings
 		if json.Unmarshal(raw, &disk) == nil {
-			if hk, err := ValidateQuickNoteHotkey(disk.QuickNoteHotkey); err == nil {
-				disk.QuickNoteHotkey = hk
-			} else {
-				disk.QuickNoteHotkey = DefaultQuickNoteHotkey
+			if disk.QuickNoteHotkey != nil {
+				if hk, err := ValidateQuickNoteHotkey(*disk.QuickNoteHotkey); err == nil {
+					cur.QuickNoteHotkey = hk
+				} else {
+					cur.QuickNoteHotkey = DefaultQuickNoteHotkey
+				}
 			}
-			cur = disk
+			if disk.HideOnClose != nil {
+				cur.HideOnClose = *disk.HideOnClose
+			}
+			if disk.AutoLocalizeImages != nil {
+				cur.AutoLocalizeImages = *disk.AutoLocalizeImages
+			}
 		}
 	}
 
@@ -93,8 +111,6 @@ func NewDesktopSettingsStore(cfg *Config) *DesktopSettingsStore {
 		if hk, err := ValidateQuickNoteHotkey(cfg.QuickNoteHotkey); err == nil {
 			cur.QuickNoteHotkey = hk
 		}
-	} else if cur.QuickNoteHotkey == "" {
-		cur.QuickNoteHotkey = DefaultQuickNoteHotkey
 	}
 
 	return &DesktopSettingsStore{

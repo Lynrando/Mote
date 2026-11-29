@@ -3,11 +3,13 @@ package shell
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/config"
@@ -34,8 +36,16 @@ type settingsViewState struct {
 	confirmEmptyTrash bool
 	hotkeyRecording   bool
 	hotkeyNeedFocus   bool
+	pendingHotkeySet  bool
 	pendingHotkeyAcc  string
 	hotkeyErr         string
+
+	dataDirOverride string
+	dataDirDraft    string
+	editingDataDir  bool
+	dataDirFocus    bool
+	dataDirSaved    bool
+	pickDataDirFn   func() (string, error)
 }
 
 var (
@@ -54,6 +64,15 @@ func (a *App) settingsUI() *settingsViewState {
 	return st
 }
 
+// SetSettingsDataDirPicker overrides the native directory picker used by Settings → Data folder
+// (primarily for deterministic headless testing).
+func (a *App) SetSettingsDataDirPicker(fn func() (string, error)) {
+	st := a.settingsUI()
+	settingsStateMu.Lock()
+	st.pickDataDirFn = fn
+	settingsStateMu.Unlock()
+}
+
 func (a *App) resetSettingsTransientUI() {
 	st := a.settingsUI()
 	settingsStateMu.Lock()
@@ -61,6 +80,8 @@ func (a *App) resetSettingsTransientUI() {
 	st.hotkeyNeedFocus = false
 	st.hotkeyErr = ""
 	st.confirmEmptyTrash = false
+	st.editingDataDir = false
+	st.dataDirFocus = false
 	settingsStateMu.Unlock()
 }
 
@@ -257,7 +278,7 @@ func (a *App) renderSettingsView(c *ui.Context) {
 						case settingsSecTrash:
 							a.renderSettingsTrashCard(c, snap, deletedDocs, st, trashCount)
 						default:
-							a.renderSettingsAppearanceCard(c, prefs)
+							a.renderSettingsAppearanceCard(c, prefs, st)
 						}
 					})
 			})
@@ -281,7 +302,7 @@ func renderSettingsCardShell(c *ui.Context, id string, body func()) {
 
 // --- Appearance: Visual Preview Cards (Surface style / Theme / Page width) ---
 
-func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs) {
+func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs, st *settingsViewState) {
 	isGlass := theme.IsGlassSurface()
 	isDark := theme.Dark()
 	curMode := contracts.ParseThemeMode(string(prefs.ThemeMode))
@@ -405,7 +426,12 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs) {
 
 		design.Separator(c)
 
-		// Section 4: Demo workspace ("Load demo")
+		// Section 4: Data folder (view / reveal / change local workspace directory)
+		a.renderSettingsDataDirRow(c, st)
+
+		design.Separator(c)
+
+		// Section 5: Demo workspace ("Load demo")
 		ui.Row(c).Key("settings-row-demo").
 			FillWidth().
 			Padding(14, 20).
@@ -442,6 +468,231 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs) {
 					Render(c)
 			})
 	})
+}
+
+func (a *App) renderSettingsDataDirRow(c *ui.Context, st *settingsViewState) {
+	settingsStateMu.Lock()
+	overrideDir := st.dataDirOverride
+	editingDir := st.editingDataDir
+	draftDir := st.dataDirDraft
+	focusDir := st.dataDirFocus
+	st.dataDirFocus = false
+	savedNotice := st.dataDirSaved
+	settingsStateMu.Unlock()
+
+	activeDir := strings.TrimSpace(a.st.DataDir())
+	if activeDir == "" {
+		activeDir = config.DefaultDataDir()
+	}
+	displayDir := overrideDir
+	if displayDir == "" {
+		if bootDir := config.LoadBootstrapDataDir(); bootDir != "" {
+			displayDir = bootDir
+		} else {
+			displayDir = activeDir
+		}
+	}
+	cleanDisplay := filepath.Clean(displayDir)
+	cleanActive := filepath.Clean(activeDir)
+	pendingRestart := savedNotice || (cleanDisplay != "" && cleanActive != "" && cleanDisplay != cleanActive)
+
+	ui.Column(c).Key("settings-row-datadir").
+		FillWidth().
+		Padding(14, 20).
+		Gap(10).
+		Children(func() {
+			ui.Row(c).
+				FillWidth().
+				AlignItems(ui.Center).
+				Justify(ui.SpaceBetween).
+				Gap(16).
+				Children(func() {
+					ui.Column(c).Gap(4).AlignItems(ui.Start).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+						ui.Text(c, "Data folder").
+							SingleLine().
+							Font(theme.UIFamily()).
+							FontSize(13.5).
+							FontWeight(500).
+							TextColor(design.ColorForeground())
+
+						pathBtn := ui.ButtonBase(c.Key("settings-datadir-reveal")).
+							Label(compactOnboardingPath(displayDir)).
+							Row().
+							Justify(ui.Start).
+							AlignItems(ui.Center).
+							Gap(5).
+							Padding(2, 6, 2, 0).
+							Radius(6).
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
+							Tooltip("Reveal in Finder").
+							OnClick(func() {
+								a.revealSettingsDataDir(displayDir)
+							})
+						if pathBtn.Hovered() {
+							pathBtn.Background(design.ColorWashHover())
+						}
+						pathBtn.Children(func() {
+							design.Icon(c, "folder", 12, design.ColorMutedForeground())
+							ui.Text(c, compactOnboardingPath(displayDir)).
+								SingleLine().
+								Font(theme.MonoFamily()).
+								FontSize(11.5).
+								TextColor(design.ColorMutedForeground())
+						})
+					})
+
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+						design.OutlineButton("settings-datadir-change").
+							Size(design.ButtonSm).
+							Label("Change…").
+							OnClick(func() {
+								a.triggerSettingsDataDirPick(displayDir)
+							}).
+							Render(c)
+					})
+				})
+
+			if editingDir {
+				ui.Row(c).Key("settings-datadir-inline").
+					FillWidth().
+					Gap(8).
+					AlignItems(ui.Center).
+					Children(func() {
+						ui.Box(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+							inp := design.TextField(c, "settings-datadir-input", &draftDir, config.DefaultDataDir(),
+								design.WithFieldSize(design.FieldSm),
+								design.WithOnChange(func(v string) {
+									settingsStateMu.Lock()
+									st.dataDirDraft = v
+									settingsStateMu.Unlock()
+								}),
+								design.WithOnSubmit(func(v string) {
+									a.applySettingsDataDir(v)
+								}),
+							)
+							if focusDir {
+								inp.Focus()
+							}
+						})
+						design.PrimaryButton("settings-datadir-save").
+							Size(design.ButtonSm).
+							Label("Save").
+							OnClick(func() {
+								settingsStateMu.Lock()
+								cur := st.dataDirDraft
+								settingsStateMu.Unlock()
+								a.applySettingsDataDir(cur)
+							}).
+							Render(c)
+						design.GhostButton("settings-datadir-cancel").
+							Size(design.ButtonSm).
+							Label("Cancel").
+							OnClick(func() {
+								settingsStateMu.Lock()
+								st.editingDataDir = false
+								settingsStateMu.Unlock()
+								a.st.Invalidate()
+							}).
+							Render(c)
+					})
+			} else if pendingRestart {
+				ui.Row(c).Key("settings-datadir-saved").Gap(6).AlignItems(ui.Center).Children(func() {
+					design.Icon(c, "check", 12, theme.Hex(0x16a34a))
+					ui.Text(c, "Saved · Takes effect next time Mote opens").
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(design.TextXS).
+						TextColor(design.ColorMutedForeground())
+				})
+			}
+		})
+}
+
+func (a *App) revealSettingsDataDir(dir string) {
+	clean := strings.TrimSpace(dir)
+	if clean == "" {
+		return
+	}
+	go func() {
+		defer func() { _ = recover() }()
+		mygo.Shell.ShowItemInFolder(clean)
+	}()
+}
+
+func (a *App) triggerSettingsDataDirPick(currentDir string) {
+	st := a.settingsUI()
+	settingsStateMu.Lock()
+	custom := st.pickDataDirFn
+	settingsStateMu.Unlock()
+
+	if custom != nil {
+		dir, err := custom()
+		if err != nil {
+			a.ToastError("Failed to select data folder", err.Error())
+			return
+		}
+		if strings.TrimSpace(dir) != "" {
+			a.applySettingsDataDir(dir)
+		}
+		return
+	}
+
+	go func() {
+		var (
+			paths    []string
+			err      error
+			panicHit bool
+		)
+		func() {
+			defer func() {
+				if recover() != nil {
+					panicHit = true
+				}
+			}()
+			paths, err = mygo.Dialog.Open(mygo.OpenDialogOptions{
+				Title:             "Choose Mote Data Folder",
+				DefaultPath:       currentDir,
+				Directory:         true,
+				Multiple:          false,
+				CreateDirectories: true,
+			})
+		}()
+		if panicHit || err != nil {
+			settingsStateMu.Lock()
+			st.editingDataDir = true
+			st.dataDirDraft = currentDir
+			st.dataDirFocus = true
+			settingsStateMu.Unlock()
+			a.st.Invalidate()
+			return
+		}
+		if len(paths) == 0 || strings.TrimSpace(paths[0]) == "" {
+			return
+		}
+		a.applySettingsDataDir(paths[0])
+	}()
+}
+
+func (a *App) applySettingsDataDir(raw string) {
+	clean := strings.TrimSpace(raw)
+	if clean == "" {
+		return
+	}
+	savedDir, err := config.SaveBootstrapDataDir(clean)
+	if err != nil {
+		a.ToastError("Failed to save data folder", err.Error())
+		return
+	}
+	st := a.settingsUI()
+	settingsStateMu.Lock()
+	st.dataDirOverride = savedDir
+	st.dataDirDraft = savedDir
+	st.editingDataDir = false
+	st.dataDirSaved = true
+	settingsStateMu.Unlock()
+	a.st.Invalidate()
+	a.ToastSuccess("Data folder updated", compactOnboardingPath(savedDir))
 }
 
 // renderAppearancePreviewCard renders an Apple-style visual preview card with reserved ring
@@ -834,18 +1085,16 @@ type shortcutGroup struct {
 }
 
 func effectiveQuickNoteAccelerator(snap state.WorkspaceSnapshot) string {
-	if acc := strings.TrimSpace(snap.DesktopSettings.QuickNoteHotkey); acc != "" {
-		return acc
-	}
-	return config.DefaultQuickNoteHotkey
+	return strings.TrimSpace(snap.DesktopSettings.QuickNoteHotkey)
 }
 
 // formatAcceleratorTokens splits a global accelerator string (e.g. "Alt+Space", "CmdOrCtrl+Shift+Q")
 // into individual keycap tokens (e.g. ["⌥", "Space"] on macOS, ["Alt", "Space"] elsewhere).
+// Returns nil when the accelerator is empty/disabled.
 func formatAcceleratorTokens(acc string) []string {
 	raw := strings.TrimSpace(acc)
 	if raw == "" {
-		raw = config.DefaultQuickNoteHotkey
+		return nil
 	}
 	isMac := runtime.GOOS == "darwin"
 	parts := strings.Split(raw, "+")
@@ -896,12 +1145,6 @@ func formatAcceleratorTokens(acc string) []string {
 			}
 		}
 	}
-	if len(out) == 0 {
-		if isMac {
-			return []string{"⌥", "Space"}
-		}
-		return []string{"Alt", "Space"}
-	}
 	return out
 }
 
@@ -909,11 +1152,15 @@ func formatAcceleratorTokens(acc string) []string {
 // and the ⌘/ Shortcuts modal dialog.
 func buildUnifiedShortcutGroups(snap state.WorkspaceSnapshot) []shortcutGroup {
 	qnTokens := formatAcceleratorTokens(effectiveQuickNoteAccelerator(snap))
+	var qnGroups [][]string
+	if len(qnTokens) > 0 {
+		qnGroups = [][]string{qnTokens}
+	}
 	return []shortcutGroup{
 		{
 			title: "Global & Navigation",
 			items: []shortcutEntry{
-				{id: "quick-note", label: "Global Quick Note", keyGroups: [][]string{qnTokens}, rebindable: true},
+				{id: "quick-note", label: "Global Quick Note", keyGroups: qnGroups, rebindable: true},
 				{id: "command-palette", label: "Command Palette", keyGroups: [][]string{{"⌘", "K"}}},
 				{id: "new-note", label: "New Note", keyGroups: [][]string{{"⌘", "N"}}},
 				{id: "toggle-sidebar", label: "Toggle Sidebar", keyGroups: [][]string{{"⌘", "\\"}}},
@@ -940,6 +1187,14 @@ func buildUnifiedShortcutGroups(snap state.WorkspaceSnapshot) []shortcutGroup {
 }
 
 func renderShortcutKeyGroups(c *ui.Context, groups [][]string) {
+	if len(groups) == 0 {
+		ui.Text(c, "Not set").
+			SingleLine().
+			Font(theme.UIFamily()).
+			FontSize(design.TextXS).
+			TextColor(design.ColorMutedForeground())
+		return
+	}
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 		for gi, grp := range groups {
 			if gi > 0 {
@@ -959,13 +1214,15 @@ func renderShortcutKeyGroups(c *ui.Context, groups [][]string) {
 }
 
 func (a *App) renderSettingsShortcutsCard(c *ui.Context, snap state.WorkspaceSnapshot, st *settingsViewState) {
-	// Commit any hotkey recorded by HandleInput before building this frame.
+	// Commit any hotkey recorded or cleared by HandleInput before building this frame.
 	settingsStateMu.Lock()
+	pendingSet := st.pendingHotkeySet
 	pendingAcc := st.pendingHotkeyAcc
+	st.pendingHotkeySet = false
 	st.pendingHotkeyAcc = ""
 	settingsStateMu.Unlock()
 
-	if pendingAcc != "" {
+	if pendingSet {
 		acc := pendingAcc
 		if err := a.UpdateDesktopSettings(config.DesktopSettingsPatch{QuickNoteHotkey: &acc}); err != nil {
 			settingsStateMu.Lock()
@@ -976,7 +1233,11 @@ func (a *App) renderSettingsShortcutsCard(c *ui.Context, snap state.WorkspaceSna
 			settingsStateMu.Lock()
 			st.hotkeyErr = ""
 			settingsStateMu.Unlock()
-			a.ToastSuccess("Quick Note shortcut updated", formatOnboardingAccelerator(acc))
+			if acc == "" {
+				a.ToastSuccess("Quick Note shortcut disabled")
+			} else {
+				a.ToastSuccess("Quick Note shortcut updated", formatOnboardingAccelerator(acc))
+			}
 		}
 	}
 
@@ -1039,6 +1300,23 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 	settingsStateMu.Unlock()
 
 	isCustom := !strings.EqualFold(strings.TrimSpace(curAcc), config.DefaultQuickNoteHotkey)
+	hasShortcut := strings.TrimSpace(curAcc) != ""
+
+	clearHotkey := func() {
+		empty := ""
+		if err := a.UpdateDesktopSettings(config.DesktopSettingsPatch{QuickNoteHotkey: &empty}); err != nil {
+			settingsStateMu.Lock()
+			st.hotkeyErr = err.Error()
+			settingsStateMu.Unlock()
+			return
+		}
+		settingsStateMu.Lock()
+		st.hotkeyRecording = false
+		st.hotkeyNeedFocus = false
+		st.hotkeyErr = ""
+		settingsStateMu.Unlock()
+		a.ToastSuccess("Quick Note shortcut disabled")
+	}
 
 	ui.Column(c).Key("settings-sc-"+entry.id).
 		FillWidth().
@@ -1058,7 +1336,7 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 						FontWeight(500).
 						TextColor(design.ColorForeground())
 
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 						if isCustom && !recording {
 							design.GhostButton("settings-qn-hotkey-reset").
 								Size(design.ButtonXs).
@@ -1113,16 +1391,21 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 									TextColor(design.ColorBrandAccent())
 							})
 						} else {
+							btnLabel := "Not set"
+							if hasShortcut {
+								btnLabel = formatOnboardingAccelerator(curAcc)
+							}
 							hkEl = ui.ButtonBase(c.Key("settings-qn-hotkey-btn")).
-								Label(formatOnboardingAccelerator(curAcc)).
+								Label(btnLabel).
 								Height(28).
-								Padding(0, 7).
+								Padding(0, 8).
 								Radius(design.SurfaceRadiusControl()).
 								Row().
 								Center().
 								Gap(3).
 								FocusRing(false).
 								Cursor(ui.CursorPointer).
+								Tooltip("Click to change (⌫ to remove)").
 								OnClick(func() {
 									settingsStateMu.Lock()
 									st.hotkeyRecording = true
@@ -1142,6 +1425,16 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 							hkEl.Children(func() {
 								renderShortcutKeyGroups(c, entry.keyGroups)
 							})
+						}
+
+						if hasShortcut {
+							design.GhostButton("settings-qn-hotkey-clear").
+								Size(design.ButtonXs).
+								Icon("x").
+								Tooltip("Disable shortcut").
+								OnClick(clearHotkey).
+								Render(c).
+								Label("Clear")
 						}
 
 						if recording {
@@ -1191,6 +1484,17 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 								a.st.Invalidate()
 								return true
 							}
+							if (ev.Key == ui.KeyBackspace || ev.Key == ui.KeyDelete) && ev.Mods == 0 {
+								settingsStateMu.Lock()
+								st.pendingHotkeySet = true
+								st.pendingHotkeyAcc = ""
+								st.hotkeyRecording = false
+								st.hotkeyNeedFocus = false
+								st.hotkeyErr = ""
+								settingsStateMu.Unlock()
+								a.st.Invalidate()
+								return true
+							}
 							if ev.Key == ui.KeyEnter && ev.Mods == 0 {
 								return true
 							}
@@ -1217,6 +1521,7 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 								return true
 							}
 							settingsStateMu.Lock()
+							st.pendingHotkeySet = true
 							st.pendingHotkeyAcc = acc
 							st.hotkeyRecording = false
 							st.hotkeyNeedFocus = false

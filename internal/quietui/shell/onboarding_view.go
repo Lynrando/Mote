@@ -66,6 +66,7 @@ type onboardingUIState struct {
 	// Step 1: Quick Note hotkey recorder
 	hotkeyRecording  bool
 	hotkeyNeedFocus  bool
+	pendingHotkeySet bool
 	pendingHotkeyAcc string
 	hotkeyErr        string
 
@@ -742,17 +743,16 @@ func (a *App) renderOnboardingHotkeyCard(
 	st *onboardingUIState,
 ) {
 	curAcc := strings.TrimSpace(snap.DesktopSettings.QuickNoteHotkey)
-	if curAcc == "" {
-		curAcc = config.DefaultQuickNoteHotkey
-	}
 
-	// Commit any hotkey recorded by HandleInput before this frame built.
+	// Commit any hotkey recorded or cleared by HandleInput before this frame built.
 	onboardingStateMu.Lock()
+	pendingSet := st.pendingHotkeySet
 	pendingAcc := st.pendingHotkeyAcc
+	st.pendingHotkeySet = false
 	st.pendingHotkeyAcc = ""
 	onboardingStateMu.Unlock()
 
-	if pendingAcc != "" {
+	if pendingSet {
 		acc := pendingAcc
 		if err := a.UpdateDesktopSettings(config.DesktopSettingsPatch{QuickNoteHotkey: &acc}); err != nil {
 			onboardingStateMu.Lock()
@@ -763,7 +763,11 @@ func (a *App) renderOnboardingHotkeyCard(
 			onboardingStateMu.Lock()
 			st.hotkeyErr = ""
 			onboardingStateMu.Unlock()
-			a.ToastSuccess("Quick Note shortcut updated", formatOnboardingAccelerator(acc))
+			if acc == "" {
+				a.ToastSuccess("Quick Note shortcut disabled")
+			} else {
+				a.ToastSuccess("Quick Note shortcut updated", formatOnboardingAccelerator(acc))
+			}
 		}
 	}
 
@@ -805,7 +809,13 @@ func (a *App) renderOnboardingHotkeyCard(
 				Gap(6).
 				AlignItems(ui.Center).
 				Children(func() {
-					ui.Text(c, "Press a new shortcut combination, or press").
+					ui.Text(c, "Press a shortcut,").
+						Font(theme.UIFamily()).
+						FontSize(design.TextXS).
+						TextColor(design.ColorMutedForeground()).
+						SingleLine()
+					design.Kbd(c, "⌫")
+					ui.Text(c, "to remove, or").
 						Font(theme.UIFamily()).
 						FontSize(design.TextXS).
 						TextColor(design.ColorMutedForeground()).
@@ -885,6 +895,15 @@ func (a *App) renderOnboardingHotkeyCard(
 					onboardingStateMu.Unlock()
 					return true
 				}
+				if (ev.Key == ui.KeyBackspace || ev.Key == ui.KeyDelete) && ev.Mods == 0 {
+					onboardingStateMu.Lock()
+					st.pendingHotkeySet = true
+					st.pendingHotkeyAcc = ""
+					st.hotkeyRecording = false
+					st.hotkeyErr = ""
+					onboardingStateMu.Unlock()
+					return true
+				}
 				if ev.Key == ui.KeyEnter && ev.Mods == 0 {
 					// Absorb bare Enter while recording so Step 1 doesn't advance prematurely.
 					return true
@@ -910,6 +929,7 @@ func (a *App) renderOnboardingHotkeyCard(
 					return true
 				}
 				onboardingStateMu.Lock()
+				st.pendingHotkeySet = true
 				st.pendingHotkeyAcc = acc
 				st.hotkeyRecording = false
 				st.hotkeyErr = ""
@@ -940,9 +960,13 @@ func formatUIModsAndKeyAccelerator(mods ui.Modifiers, keyTok string) string {
 }
 
 // formatOnboardingAccelerator formats global accelerator syntax (e.g. "Alt+Space", "CmdOrCtrl+Shift+Q")
-// into Quiet.md's crisp macOS/desktop keycap label (e.g. "⌥ Space", "⌘ ⇧ Q").
+// into crisp macOS/desktop keycap labels (e.g. "⌥ Space", "⌘ ⇧ Q"), or "Not set" when disabled.
 func formatOnboardingAccelerator(acc string) string {
-	return strings.Join(formatAcceleratorTokens(acc), " ")
+	tokens := formatAcceleratorTokens(acc)
+	if len(tokens) == 0 {
+		return "Not set"
+	}
+	return strings.Join(tokens, " ")
 }
 
 // --- Step 2: Bring Existing Notes ---
