@@ -139,8 +139,8 @@ func tryParseRichBlock(lines []string, i int, resolveImage ImageResolver) ([]any
 		}
 	}
 
-	// 7. Rich multi-block blockquote (handles nested lists/code/blank > lines cleanly)
-	if strings.HasPrefix(trimmed, ">") {
+	// 7. Rich multi-block blockquote (handles nested lists/code/blank > lines cleanly, avoiding >= or >100 false positives)
+	if isBlockquoteStartLine(trimmed) {
 		if _, _, isToggle := parseToggleHeadingLine(trimmed); !isToggle {
 			blk, nextIdx := parseRichBlockquote(lines, i, resolveImage)
 			return []any{blk}, nextIdx, true
@@ -154,11 +154,9 @@ func tryParseRichBlock(lines []string, i int, resolveImage ImageResolver) ([]any
 		}
 	}
 
-	// 9. Standalone CAS moteImage / moteAttachment lines when resolveImage is nil
-	if resolveImage == nil {
-		if blk, ok := tryParseStandaloneCASMedia(trimmed); ok {
-			return []any{blk}, i + 1, true
-		}
+	// 9. Standalone CAS moteImage / moteAttachment lines (64-hex SHA-256 targets)
+	if blk, ok := tryParseStandaloneCASMedia(trimmed); ok {
+		return []any{blk}, i + 1, true
 	}
 
 	return nil, i, false
@@ -902,7 +900,7 @@ func parseCalloutBlock(lines []string, startIdx int, rawTag, headerRest string, 
 	i := startIdx + 1
 	for i < len(lines) {
 		t := strings.TrimSpace(lines[i])
-		if !strings.HasPrefix(t, ">") {
+		if !isBlockquoteContinueLine(t) {
 			break
 		}
 		if _, _, isToggle := parseToggleHeadingLine(t); isToggle {
@@ -938,12 +936,23 @@ func parseCalloutBlock(lines []string, startIdx int, rawTag, headerRest string, 
 	}, i
 }
 
+func isBlockquoteStartLine(trimmed string) bool {
+	return strings.HasPrefix(trimmed, "> ") ||
+		strings.HasPrefix(trimmed, ">\t") ||
+		strings.HasPrefix(trimmed, ">> ") ||
+		strings.HasPrefix(trimmed, ">>\t")
+}
+
+func isBlockquoteContinueLine(trimmed string) bool {
+	return trimmed == ">" || isBlockquoteStartLine(trimmed)
+}
+
 func parseRichBlockquote(lines []string, startIdx int, resolveImage ImageResolver) (map[string]any, int) {
 	var innerLines []string
 	i := startIdx
 	for i < len(lines) {
 		t := strings.TrimSpace(lines[i])
-		if !strings.HasPrefix(t, ">") {
+		if !isBlockquoteContinueLine(t) {
 			break
 		}
 		if _, _, isToggle := parseToggleHeadingLine(t); isToggle {
@@ -1042,7 +1051,7 @@ func isGFMPipeSeparator(line string) bool {
 		c := strings.TrimSpace(cell)
 		c = strings.TrimPrefix(c, ":")
 		c = strings.TrimSuffix(c, ":")
-		if len(c) < 3 || strings.Trim(c, "-") != "" {
+		if len(c) < 1 || strings.Trim(c, "-") != "" {
 			return false
 		}
 	}
@@ -1124,7 +1133,8 @@ func makeCellParagraphNode(raw string) map[string]any {
 	if raw == "" {
 		return map[string]any{"type": "paragraph"}
 	}
-	parts := strings.Split(raw, "<br>")
+	norm := strings.NewReplacer("<br/>", "<br>", "<br />", "<br>", "<BR>", "<br>", "<BR/>", "<br>", "<BR />", "<br>").Replace(raw)
+	parts := strings.Split(norm, "<br>")
 	if len(parts) == 1 {
 		return makeParagraphNode(raw)
 	}
@@ -1567,11 +1577,14 @@ func tryParseExtraInline(s string, i int) ([]any, int, bool) {
 		}
 	}
 
-	// Highlight: ==...==
-	if i+1 < n && s[i] == '=' && s[i+1] == '=' {
-		if endRel := strings.Index(s[i+2:], "=="); endRel > 0 {
-			inner := parseInlineNodes(s[i+2 : i+2+endRel])
-			return addMarkToInlineNodes(inner, map[string]any{"type": "highlight"}), i + 2 + endRel + 2, true
+	// Highlight: ==...== (strict flanking & boundary guards so `a == 1 && b == 2` never misfires)
+	if i+2 < n && s[i] == '=' && s[i+1] == '=' &&
+		(i == 0 || (s[i-1] != '=' && s[i-1] != '\\' && !isASCIIAlnum(s[i-1]))) &&
+		s[i+2] != '=' && !isInlineSpaceByte(s[i+2]) {
+		if closeIdx := findClosingDoubleDelim(s, i+2, '='); closeIdx > i+2 &&
+			(closeIdx+2 >= n || (!isASCIIAlnum(s[closeIdx+2]) && s[closeIdx+2] != '=')) {
+			inner := parseInlineNodes(s[i+2 : closeIdx])
+			return addMarkToInlineNodes(inner, map[string]any{"type": "highlight"}), closeIdx + 2, true
 		}
 	}
 

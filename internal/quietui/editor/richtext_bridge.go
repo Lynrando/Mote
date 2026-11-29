@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -855,20 +856,24 @@ func splitInlineMathText(s string, marks []Mark) ([]InlineNode, bool) {
 		if s[i] != '$' {
 			continue
 		}
-		if i > 0 && (s[i-1] == '\\' || (s[i-1] >= '0' && s[i-1] <= '9')) {
+		if i > 0 && (s[i-1] == '\\' || isASCIIWordByte(s[i-1])) {
 			continue
 		}
-		if i+1 >= n || s[i+1] == '$' || s[i+1] == ' ' || s[i+1] == '\t' {
+		if i+1 >= n || s[i+1] == '$' || isInlineMDSpaceByte(s[i+1]) {
 			continue
 		}
 		closeIdx := -1
 		for j := i + 1; j < n; j++ {
+			if s[j] == '\n' || s[j] == '\r' {
+				break
+			}
 			if s[j] == '\\' {
 				j++
 				continue
 			}
 			if s[j] == '$' {
-				if j > i+1 && s[j-1] != ' ' && s[j-1] != '\t' && (j+1 >= n || (s[j+1] != '$' && (s[j+1] < '0' || s[j+1] > '9'))) {
+				if j > i+1 && !isInlineMDSpaceByte(s[j-1]) &&
+					(j+1 >= n || (s[j+1] != '$' && !isASCIIWordByte(s[j+1]) && s[j+1] != '{')) {
 					closeIdx = j
 				}
 				break
@@ -899,6 +904,26 @@ func splitInlineMathText(s string, marks []Mark) ([]InlineNode, bool) {
 		out = append(out, InlineNode{Type: "text", Text: s[last:], Marks: cloneMarks(marks)})
 	}
 	return out, true
+}
+
+// hasStyledRichClipboard reports whether a mygo/ui/richtext clipboard payload carries
+// any inline formatting attributes or attachments (bold, color, highlight, link, math, etc.).
+func hasStyledRichClipboard(raw []byte) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var rt richtext.Text
+	if err := json.Unmarshal(raw, &rt); err != nil {
+		return false
+	}
+	for _, para := range rt.Paragraphs() {
+		for _, r := range para.Runs {
+			if r.Attributes != (richtext.Attributes{}) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func cloneMarks(ms []Mark) []Mark {
