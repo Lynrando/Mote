@@ -31,7 +31,7 @@ func (a *App) renderDocMenu(
 	noteID := target.ID
 	_ = prefs
 
-	left, top, fitH, _ := placePopover(c, a.docMenuRect, design.AlignEnd, design.MenuWSM, 160, 260)
+	left, top, fitH, _ := placePopover(c, a.docMenuRect, design.AlignEnd, design.MenuWSM, 196, 280)
 
 	ui.Overlay(c, func() {
 		// Transparent backdrop to close menu when clicking outside both main menu and width submenu.
@@ -51,7 +51,18 @@ func (a *App) renderDocMenu(
 			Width(design.MenuWSM).
 			Fit(fitH).
 			Render(c, func(c *ui.Context) {
-				// 1. Find in page (⌘F)
+				// 1. Pin to desktop
+				design.NewMenuItem("dm-pin-desktop").
+					Icon("pin").
+					Label("Pin to desktop").
+					OnClick(func() {
+						a.docMenuOpen = false
+						a.docMenuSubWidth = false
+						a.PinNoteToDesktop(noteID)
+					}).
+					Render(c)
+
+				// 2. Find in page (⌘F)
 				design.NewMenuItem("dm-find").
 					Icon("search").
 					Label("Find in page").

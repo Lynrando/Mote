@@ -52,6 +52,9 @@ type Options struct {
 	QuickNoteView       func(c *ui.Context)
 	BindQuickNoteCloser func(closeWin func())
 	OnQuickNoteShown    func()
+	BuildPinnedNoteView func(noteID string, hooks PinnedNoteHooks) func(c *ui.Context)
+	BindPinNoteOpener   func(pinFn func(noteID string))
+	FocusMainNote       func(noteID string)
 	OnShutdown          func()
 }
 
@@ -565,9 +568,15 @@ func Run(opts Options) error {
 	}
 	quickNoteViewFn := opts.QuickNoteView
 
-	var shutdownOnce sync.Once
+	var (
+		shutdownOnce sync.Once
+		pinnedMgr    *PinnedWindowManager
+	)
 	shutdown := func() {
 		shutdownOnce.Do(func() {
+			if pinnedMgr != nil {
+				pinnedMgr.Shutdown()
+			}
 			if ownsState {
 				appState.Close()
 			}
@@ -616,6 +625,7 @@ func Run(opts Options) error {
 		if existing != nil && !existing.IsDestroyed() {
 			existing.Show()
 			existing.Focus()
+			existing.Invalidate()
 			return existing
 		}
 
@@ -722,6 +732,45 @@ func Run(opts Options) error {
 		quickWin = w
 		mu.Unlock()
 		w.Focus()
+	}
+
+	resolvePinnedNoteTitle := func(noteID string) string {
+		if sum, ok := appState.FindNote(noteID); ok {
+			if t := strings.TrimSpace(sum.Title); t != "" {
+				return t
+			}
+		}
+		if ops := appState.NoteOps(); ops != nil {
+			if detail, err := ops.GetNote(context.Background(), noteID); err == nil && detail != nil {
+				if t := strings.TrimSpace(detail.Title); t != "" {
+					return t
+				}
+			}
+		}
+		return PinnedNoteDefaultTitle
+	}
+
+	pinnedMgr = NewPinnedWindowManager(PinnedWindowManagerConfig{
+		Driver:       mygoPinnedWindowDriver{},
+		Logger:       logger,
+		ResolveTitle: resolvePinnedNoteTitle,
+		BuildView:    opts.BuildPinnedNoteView,
+		FocusMainNote: func(noteID string) {
+			if opts.FocusMainNote != nil {
+				opts.FocusMainNote(noteID)
+			}
+			openMainWindow()
+			appState.Invalidate()
+		},
+		AddInvalidateSource: appState.AddInvalidateListener,
+		OnAfterPaint:        syncNativeThemeSource,
+		OnWindowClosed: func(_ string) {
+			appState.RefreshAsync()
+			appState.Invalidate()
+		},
+	})
+	if opts.BindPinNoteOpener != nil {
+		opts.BindPinNoteOpener(pinnedMgr.PinNote)
 	}
 
 	requestQuit := func() {
@@ -834,6 +883,9 @@ func Run(opts Options) error {
 
 	mygo.App.OnBeforeQuit(func(_ *mygo.QuitEvent) {
 		quitting.Store(true)
+		if pinnedMgr != nil {
+			pinnedMgr.FlushAll()
+		}
 	})
 
 	mygo.App.OnQuit(func() {

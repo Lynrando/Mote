@@ -346,6 +346,17 @@ func (a *App) renderDocTopBar(
 				Label("Find in page")
 
 			renderTopBarCommentsBtn(c, a, snap, target.ID, btnR)
+
+			design.GhostButton("tb-doc-pin-desktop").
+				Size(design.ButtonXs).
+				Width(26).Height(26).Radius(btnR).
+				Icon("pin").
+				Tooltip("Pin note to desktop").
+				OnClick(func() {
+					a.PinNoteToDesktop(target.ID)
+				}).
+				Render(c).
+				Label("Pin note to desktop")
 		} else {
 			design.GhostButton("tb-doc-search").
 				Size(design.ButtonXs).

@@ -1106,7 +1106,7 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ sta
 		title := a.rowMenuTitle
 		pinned := a.rowMenuPinned
 		hasParent := a.rowMenuHasParent
-		left, top, fitH, _ := placePopover(c, a.rowMenuAnchorRect, design.AlignStart, design.MenuWSM, 220, 360)
+		left, top, fitH, _ := placePopover(c, a.rowMenuAnchorRect, design.AlignStart, design.MenuWSM, 256, 380)
 		ui.Overlay(c, func() {
 			design.NewPopover("sb-row-popover").
 				Menu().
@@ -1185,6 +1185,12 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ sta
 						docKind = state.DocKindWhiteboard
 					}
 
+					if kind == rowMenuNote {
+						design.NewMenuItem("rm-pin-desktop").Icon("pin").Label("Pin to desktop").OnClick(func() {
+							a.closeAllMenus()
+							a.PinNoteToDesktop(id)
+						}).Render(c)
+					}
 					design.NewMenuItem("rm-rename").Icon("pencil").Label("Rename").OnClick(func() {
 						a.startInlineRename(kind, id, title)
 					}).Render(c)
