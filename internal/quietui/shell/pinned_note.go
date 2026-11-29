@@ -1,0 +1,1340 @@
+package shell
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/Lynrando/Mote/internal/design"
+	"github.com/Lynrando/Mote/internal/model"
+	"github.com/Lynrando/Mote/internal/quietui/contracts"
+	"github.com/Lynrando/Mote/internal/quietui/editor"
+	"github.com/Lynrando/Mote/internal/quietui/state"
+	"github.com/Lynrando/Mote/internal/service/noteops"
+	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/tiptap"
+)
+
+const (
+	pinnedNoteAutosaveDebounce         = 400 * time.Millisecond
+	pinnedNoteHeaderH          float32 = 42
+)
+
+// PinnedNoteHooks links an independent PinnedNoteSession to its hosting floating OS window
+// and the main Mote desktop shell.
+type PinnedNoteHooks struct {
+	IsAlwaysOnTop     func() bool
+	ToggleAlwaysOnTop func() bool
+	SetWindowTitle    func(title string)
+	OpenInMainWindow  func()
+	CloseWindow       func()
+	Invalidate        func()
+}
+
+// PinnedNoteSession owns the independent editor, title buffer, autosave timer, toaster,
+// and real-time bidirectional workspace sync for a single floating desktop sticky note window.
+type PinnedNoteSession struct {
+	app     *App
+	st      *state.AppState
+	noteID  string
+	hooks   PinnedNoteHooks
+	editor  contracts.BlockEditorHandle
+	toaster *design.Toaster
+
+	mu                sync.Mutex
+	closed            bool
+	unsubChanges      func()
+	note              *noteops.NoteDetail
+	trashed           bool
+	missing           bool
+	title             string
+	lastSavedTitle    string
+	lastSavedJSON     json.RawMessage
+	pendingTitle      string
+	pendingJSON       json.RawMessage
+	savingTitle       string
+	savingJSON        json.RawMessage
+	dirty             bool
+	saving            bool
+	savingCount       int
+	saveTimer         *time.Timer
+	lastSavedAt       time.Time
+	saveToastShow     bool
+	saveToastUntil    time.Time
+	extReloadNote     *noteops.NoteDetail
+	extReloadTrashed  bool
+	extReloadMissing  bool
+	hasExtStateUpdate bool
+	lastWindowTitle   string
+
+	// UI-thread rendering & focus state
+	extVer           uint64
+	focusTitle       bool
+	focusBody        bool
+	alwaysOnTopLocal bool
+}
+
+// NewPinnedNoteSession creates an independent floating sticky note session for noteID.
+// Each pinned note gets its own BlockEditor instance, autosave loop, and live event subscription.
+func (a *App) NewPinnedNoteSession(noteID string, hooks PinnedNoteHooks) *PinnedNoteSession {
+	id := strings.TrimSpace(noteID)
+	s := &PinnedNoteSession{
+		app:              a,
+		st:               a.st,
+		noteID:           id,
+		hooks:            hooks,
+		toaster:          design.NewToaster(),
+		alwaysOnTopLocal: true,
+	}
+	s.editor = editor.New(s.buildEditorDeps())
+	s.loadInitial()
+	if a.st != nil {
+		s.unsubChanges = a.st.SubscribeChanges(s.onWorkspaceChangeEvent)
+	}
+	a.registerPinnedSession(s)
+	return s
+}
+
+func (s *PinnedNoteSession) buildEditorDeps() contracts.BlockEditorDeps {
+	deps := s.app.buildEditorDeps()
+	deps.Invalidate = s.invalidate
+	deps.OnBlockDeleted = func(label string, undo func()) {
+		if strings.TrimSpace(label) == "" {
+			label = "block"
+		}
+		t := design.NewToast(design.ToastInfo, "Deleted "+label)
+		if undo != nil {
+			t.Action("Undo", undo)
+		}
+		s.toaster.Show(t)
+		s.invalidate()
+	}
+	deps.OnOpenNoteLink = func(targetID, label, heading string) {
+		s.Flush()
+		s.app.handleOpenNoteLink(targetID, label, heading)
+		if s.hooks.OpenInMainWindow != nil {
+			s.hooks.OpenInMainWindow()
+		}
+	}
+	return deps
+}
+
+func (s *PinnedNoteSession) loadInitial() {
+	if s.noteID == "" || s.st == nil {
+		s.mu.Lock()
+		s.missing = true
+		s.mu.Unlock()
+		return
+	}
+	ops := s.st.NoteOps()
+	if ops == nil {
+		s.mu.Lock()
+		s.missing = true
+		s.mu.Unlock()
+		return
+	}
+	detail, err := ops.GetNote(context.Background(), s.noteID)
+	if err != nil || detail == nil {
+		s.mu.Lock()
+		s.missing = true
+		s.mu.Unlock()
+		return
+	}
+	s.applyLoadedDetail(detail, true)
+}
+
+func (s *PinnedNoteSession) applyLoadedDetail(detail *noteops.NoteDetail, setEditorDoc bool) {
+	if detail == nil {
+		return
+	}
+	rawJSON := detail.ContentJSON
+	if len(bytes.TrimSpace(rawJSON)) == 0 {
+		rawJSON = tiptap.EmptyDocBytes()
+	}
+
+	s.mu.Lock()
+	if s.saveTimer != nil {
+		s.saveTimer.Stop()
+		s.saveTimer = nil
+	}
+	s.note = detail
+	s.trashed = detail.DeletedAt != nil
+	s.missing = false
+	s.title = detail.Title
+	s.lastSavedTitle = detail.Title
+	s.lastSavedJSON = append(json.RawMessage(nil), rawJSON...)
+	s.pendingTitle = detail.Title
+	s.pendingJSON = append(json.RawMessage(nil), rawJSON...)
+	s.savingTitle = ""
+	s.savingJSON = nil
+	s.dirty = false
+	s.saving = false
+	s.savingCount = 0
+	s.extReloadNote = nil
+	s.hasExtStateUpdate = false
+	s.mu.Unlock()
+
+	if setEditorDoc && s.editor != nil {
+		s.editor.SetDocument(detail.ID, rawJSON)
+	}
+	s.syncWindowTitle(detail.Title)
+}
+
+func (s *PinnedNoteSession) invalidate() {
+	if s.hooks.Invalidate != nil {
+		s.hooks.Invalidate()
+	}
+	if s.st != nil {
+		s.st.Invalidate()
+	}
+}
+
+func (s *PinnedNoteSession) syncWindowTitle(title string) {
+	if s.hooks.SetWindowTitle == nil {
+		return
+	}
+	clean := strings.TrimSpace(title)
+	s.mu.Lock()
+	if s.lastWindowTitle == clean {
+		s.mu.Unlock()
+		return
+	}
+	s.lastWindowTitle = clean
+	s.mu.Unlock()
+	s.hooks.SetWindowTitle(clean)
+}
+
+// NoteID returns the note ID bound to this pinned session.
+func (s *PinnedNoteSession) NoteID() string { return s.noteID }
+
+// Editor returns the independent BlockEditorHandle owned by this pinned session.
+func (s *PinnedNoteSession) Editor() contracts.BlockEditorHandle { return s.editor }
+
+// Title returns the current title buffer of this pinned note.
+func (s *PinnedNoteSession) Title() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.title
+}
+
+// IsDirty reports whether unsaved local edits are pending persistence.
+func (s *PinnedNoteSession) IsDirty() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dirty
+}
+
+// IsTrashed reports whether the pinned note is currently in Trash.
+func (s *PinnedNoteSession) IsTrashed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.trashed
+}
+
+// IsMissing reports whether the pinned note was permanently deleted or cannot be found.
+func (s *PinnedNoteSession) IsMissing() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.missing
+}
+
+// IsAlwaysOnTop reports whether this pinned sticky window is currently floating above other windows.
+func (s *PinnedNoteSession) IsAlwaysOnTop() bool {
+	if s.hooks.IsAlwaysOnTop != nil {
+		return s.hooks.IsAlwaysOnTop()
+	}
+	return s.alwaysOnTopLocal
+}
+
+// ToggleAlwaysOnTop toggles AlwaysOnTop on/off and returns the new state.
+func (s *PinnedNoteSession) ToggleAlwaysOnTop() bool {
+	if s.hooks.ToggleAlwaysOnTop != nil {
+		next := s.hooks.ToggleAlwaysOnTop()
+		s.alwaysOnTopLocal = next
+		s.invalidate()
+		return next
+	}
+	s.alwaysOnTopLocal = !s.alwaysOnTopLocal
+	s.invalidate()
+	return s.alwaysOnTopLocal
+}
+
+// OpenInMainWindow flushes pending edits synchronously, brings the main Mote window to the front,
+// and navigates it to this note.
+func (s *PinnedNoteSession) OpenInMainWindow() {
+	s.Flush()
+	if s.hooks.OpenInMainWindow != nil {
+		s.hooks.OpenInMainWindow()
+		return
+	}
+	if s.app != nil {
+		s.app.FocusPinnedNoteInMain(s.noteID)
+	}
+}
+
+// RequestClose flushes pending edits synchronously and requests that the hosting window close.
+func (s *PinnedNoteSession) RequestClose() {
+	s.Flush()
+	if s.hooks.CloseWindow != nil {
+		s.hooks.CloseWindow()
+	}
+}
+
+// SaveNow flushes edits synchronously and displays a subtle non-blocking "Saved" toast pill.
+func (s *PinnedNoteSession) SaveNow() {
+	s.Flush()
+	s.mu.Lock()
+	s.saveToastShow = true
+	s.saveToastUntil = time.Time{}
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+func (s *PinnedNoteSession) dismissToasts() {
+	s.mu.Lock()
+	s.saveToastShow = false
+	s.saveToastUntil = time.Time{}
+	s.mu.Unlock()
+	s.toaster.DismissFront()
+}
+
+// RestoreNote restores a soft-deleted pinned note from Trash and resumes live editing.
+func (s *PinnedNoteSession) RestoreNote() {
+	if s.st == nil || s.noteID == "" {
+		return
+	}
+	ops := s.st.NoteOps()
+	if ops == nil {
+		return
+	}
+	restored, err := ops.RestoreNote(context.Background(), s.noteID)
+	if err != nil || restored == nil {
+		msg := "Could not restore note"
+		if err != nil {
+			msg = err.Error()
+		}
+		s.toaster.Show(design.NewToast(design.ToastError, "Failed to restore note").Description(msg))
+		s.invalidate()
+		return
+	}
+	s.applyLoadedDetail(restored, true)
+	s.extVer++
+	s.toaster.Show(design.NewToast(design.ToastSuccess, "Note restored"))
+	s.st.RefreshAsync()
+	s.invalidate()
+}
+
+// Close flushes pending edits, stops timers, and unsubscribes from workspace events.
+// Safe to call multiple times.
+func (s *PinnedNoteSession) Close() {
+	s.Flush()
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	if s.saveTimer != nil {
+		s.saveTimer.Stop()
+		s.saveTimer = nil
+	}
+	unsub := s.unsubChanges
+	s.unsubChanges = nil
+	s.mu.Unlock()
+
+	if unsub != nil {
+		unsub()
+	}
+	if s.app != nil {
+		s.app.unregisterPinnedSession(s)
+	}
+}
+
+// --- Autosave, Synchronous Flush & Bidirectional Real-Time Sync ---
+
+func (s *PinnedNoteSession) scheduleSave(title string, contentJSON json.RawMessage) {
+	if s.st == nil || s.st.NoteOps() == nil || s.noteID == "" {
+		return
+	}
+	jsonCopy := append(json.RawMessage(nil), contentJSON...)
+
+	s.mu.Lock()
+	if s.closed || s.trashed || s.missing {
+		s.mu.Unlock()
+		return
+	}
+	s.title = title
+	s.pendingTitle = title
+	s.pendingJSON = jsonCopy
+	s.dirty = true
+	if s.saveTimer != nil {
+		s.saveTimer.Stop()
+	}
+	s.saveTimer = time.AfterFunc(pinnedNoteAutosaveDebounce, s.persistPending)
+	s.mu.Unlock()
+
+	s.syncWindowTitle(title)
+	s.invalidate()
+}
+
+func (s *PinnedNoteSession) persistPending() {
+	if s.st == nil {
+		return
+	}
+	ops := s.st.NoteOps()
+	if ops == nil {
+		return
+	}
+
+	s.mu.Lock()
+	if s.closed || !s.dirty || s.trashed || s.missing || s.noteID == "" {
+		s.mu.Unlock()
+		return
+	}
+	title := s.pendingTitle
+	rawJSON := append(json.RawMessage(nil), s.pendingJSON...)
+	if len(bytes.TrimSpace(rawJSON)) == 0 {
+		rawJSON = tiptap.EmptyDocBytes()
+	}
+	s.dirty = false
+	s.savingCount++
+	s.saving = true
+	s.savingTitle = title
+	s.savingJSON = append(json.RawMessage(nil), rawJSON...)
+	s.saveTimer = nil
+	s.mu.Unlock()
+	s.invalidate()
+
+	titleVal := title
+	jsonVal := json.RawMessage(rawJSON)
+	updated, err := ops.UpdateNote(context.Background(), s.noteID, noteops.UpdateNoteInput{
+		Title:       &titleVal,
+		ContentJSON: &jsonVal,
+	})
+
+	s.mu.Lock()
+	if err == nil && updated != nil {
+		savedJSON := updated.ContentJSON
+		if len(bytes.TrimSpace(savedJSON)) == 0 {
+			savedJSON = tiptap.EmptyDocBytes()
+		}
+		s.note = updated
+		s.lastSavedTitle = updated.Title
+		s.lastSavedJSON = append(json.RawMessage(nil), savedJSON...)
+		s.lastSavedAt = time.Now()
+		if !s.dirty {
+			s.pendingTitle = updated.Title
+			s.pendingJSON = append(json.RawMessage(nil), savedJSON...)
+		}
+		if s.extReloadNote != nil && s.extReloadNote.ID == s.noteID && !s.extReloadTrashed && !s.extReloadMissing {
+			s.extReloadNote = nil
+			s.hasExtStateUpdate = false
+		}
+	}
+	s.savingCount--
+	if s.savingCount <= 0 {
+		s.savingCount = 0
+		s.saving = false
+		s.savingTitle = ""
+		s.savingJSON = nil
+	}
+	s.mu.Unlock()
+
+	if err != nil {
+		s.toaster.Show(design.NewToast(design.ToastError, "Autosave failed").Description(err.Error()))
+		s.invalidate()
+		return
+	}
+	if updated != nil {
+		s.syncWindowTitle(updated.Title)
+	}
+	s.st.RefreshAsync()
+	s.invalidate()
+}
+
+// Flush synchronously flushes the block editor buffer and persists any pending changes to SQLite.
+// Idempotent and safe to call on ⌘S, Open-in-Main, window close, and application shutdown.
+func (s *PinnedNoteSession) Flush() {
+	if s.editor != nil {
+		s.editor.Flush()
+	}
+
+	s.mu.Lock()
+	if s.saveTimer != nil {
+		s.saveTimer.Stop()
+		s.saveTimer = nil
+	}
+	if s.trashed || s.missing || s.noteID == "" {
+		s.dirty = false
+		s.mu.Unlock()
+		return
+	}
+	dirty := s.dirty
+	title := s.pendingTitle
+	rawJSON := append(json.RawMessage(nil), s.pendingJSON...)
+	if s.note != nil && s.title != s.lastSavedTitle {
+		dirty = true
+		title = s.title
+		if len(rawJSON) == 0 && s.editor != nil {
+			rawJSON = s.editor.GetDocumentJSON()
+		}
+	}
+	if !dirty {
+		s.mu.Unlock()
+		return
+	}
+	if len(bytes.TrimSpace(rawJSON)) == 0 {
+		if s.editor != nil {
+			rawJSON = s.editor.GetDocumentJSON()
+		}
+		if len(bytes.TrimSpace(rawJSON)) == 0 {
+			rawJSON = tiptap.EmptyDocBytes()
+		}
+	}
+	s.dirty = false
+	s.savingCount++
+	s.saving = true
+	s.savingTitle = title
+	s.savingJSON = append(json.RawMessage(nil), rawJSON...)
+	s.mu.Unlock()
+
+	var ops *noteops.Service
+	if s.st != nil {
+		ops = s.st.NoteOps()
+	}
+	if ops == nil {
+		s.mu.Lock()
+		s.savingCount--
+		if s.savingCount <= 0 {
+			s.savingCount = 0
+			s.saving = false
+			s.savingTitle = ""
+			s.savingJSON = nil
+		}
+		s.mu.Unlock()
+		return
+	}
+
+	titleVal := title
+	jsonVal := json.RawMessage(rawJSON)
+	updated, err := ops.UpdateNote(context.Background(), s.noteID, noteops.UpdateNoteInput{
+		Title:       &titleVal,
+		ContentJSON: &jsonVal,
+	})
+
+	s.mu.Lock()
+	if err == nil && updated != nil {
+		savedJSON := updated.ContentJSON
+		if len(bytes.TrimSpace(savedJSON)) == 0 {
+			savedJSON = tiptap.EmptyDocBytes()
+		}
+		s.note = updated
+		s.lastSavedTitle = updated.Title
+		s.lastSavedJSON = append(json.RawMessage(nil), savedJSON...)
+		s.lastSavedAt = time.Now()
+		if !s.dirty {
+			s.pendingTitle = updated.Title
+			s.pendingJSON = append(json.RawMessage(nil), savedJSON...)
+		}
+		if s.extReloadNote != nil && s.extReloadNote.ID == s.noteID && !s.extReloadTrashed && !s.extReloadMissing {
+			s.extReloadNote = nil
+			s.hasExtStateUpdate = false
+		}
+	}
+	s.savingCount--
+	if s.savingCount <= 0 {
+		s.savingCount = 0
+		s.saving = false
+		s.savingTitle = ""
+		s.savingJSON = nil
+	}
+	s.mu.Unlock()
+
+	if err == nil && updated != nil {
+		s.syncWindowTitle(updated.Title)
+		s.st.RefreshAsync()
+		s.invalidate()
+	}
+}
+
+func (s *PinnedNoteSession) onWorkspaceChangeEvent(ev model.ChangeEvent) {
+	if ev.Entity != "note" || ev.ID != s.noteID || s.st == nil {
+		return
+	}
+	ops := s.st.NoteOps()
+	if ops == nil {
+		return
+	}
+
+	s.mu.Lock()
+	closed := s.closed
+	wasTrashed := s.trashed
+	wasMissing := s.missing
+	dirty := s.dirty
+	saving := s.saving || s.savingCount > 0
+	lastSavedTitle := s.lastSavedTitle
+	lastSavedJSON := append(json.RawMessage(nil), s.lastSavedJSON...)
+	pendingTitle := s.pendingTitle
+	pendingJSON := append(json.RawMessage(nil), s.pendingJSON...)
+	savingTitle := s.savingTitle
+	savingJSON := append(json.RawMessage(nil), s.savingJSON...)
+	s.mu.Unlock()
+
+	if closed {
+		return
+	}
+
+	// 1. Deletion / move-to-Trash broadcast
+	if ev.Action == "delete" {
+		detail, err := ops.GetNote(context.Background(), s.noteID)
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return
+		}
+		if s.saveTimer != nil {
+			s.saveTimer.Stop()
+			s.saveTimer = nil
+		}
+		s.dirty = false
+		if err == nil && detail != nil && detail.DeletedAt != nil {
+			s.extReloadNote = detail
+			s.extReloadTrashed = true
+			s.extReloadMissing = false
+			s.hasExtStateUpdate = true
+		} else {
+			s.extReloadNote = nil
+			s.extReloadTrashed = false
+			s.extReloadMissing = true
+			s.hasExtStateUpdate = true
+		}
+		s.mu.Unlock()
+		s.invalidate()
+		return
+	}
+
+	// 2. Upsert / Restore broadcast
+	if ev.Action != "upsert" {
+		return
+	}
+
+	// Always reload when recovering from Trash / Missing state.
+	if wasTrashed || wasMissing {
+		detail, err := ops.GetNote(context.Background(), s.noteID)
+		if err != nil || detail == nil {
+			return
+		}
+		s.mu.Lock()
+		if !s.closed {
+			s.extReloadNote = detail
+			s.extReloadTrashed = detail.DeletedAt != nil
+			s.extReloadMissing = false
+			s.hasExtStateUpdate = true
+		}
+		s.mu.Unlock()
+		s.invalidate()
+		return
+	}
+
+	// Never clobber active local typing or in-flight local save.
+	if dirty || saving {
+		return
+	}
+
+	detail, err := ops.GetNote(context.Background(), s.noteID)
+	if err != nil || detail == nil {
+		return
+	}
+	if detail.DeletedAt != nil {
+		s.mu.Lock()
+		if !s.closed {
+			if s.saveTimer != nil {
+				s.saveTimer.Stop()
+				s.saveTimer = nil
+			}
+			s.dirty = false
+			s.extReloadNote = detail
+			s.extReloadTrashed = true
+			s.extReloadMissing = false
+			s.hasExtStateUpdate = true
+		}
+		s.mu.Unlock()
+		s.invalidate()
+		return
+	}
+
+	matchesLocal := sameNoteContent(detail, lastSavedTitle, lastSavedJSON) ||
+		sameNoteContent(detail, pendingTitle, pendingJSON) ||
+		(len(savingJSON) > 0 && sameNoteContent(detail, savingTitle, savingJSON))
+	if matchesLocal {
+		return
+	}
+
+	s.mu.Lock()
+	stillExternal := !s.closed &&
+		!s.dirty &&
+		!s.saving &&
+		s.savingCount == 0 &&
+		!sameNoteContent(detail, s.lastSavedTitle, s.lastSavedJSON) &&
+		!sameNoteContent(detail, s.pendingTitle, s.pendingJSON) &&
+		!(len(s.savingJSON) > 0 && sameNoteContent(detail, s.savingTitle, s.savingJSON))
+	if stillExternal {
+		s.extReloadNote = detail
+		s.extReloadTrashed = false
+		s.extReloadMissing = false
+		s.hasExtStateUpdate = true
+	}
+	s.mu.Unlock()
+	if stillExternal {
+		s.invalidate()
+	}
+}
+
+func (s *PinnedNoteSession) applyPendingExternalReload() {
+	s.mu.Lock()
+	if !s.hasExtStateUpdate {
+		s.mu.Unlock()
+		return
+	}
+	incoming := s.extReloadNote
+	nextTrashed := s.extReloadTrashed
+	nextMissing := s.extReloadMissing
+	s.extReloadNote = nil
+	s.hasExtStateUpdate = false
+
+	if nextTrashed {
+		s.trashed = true
+		s.missing = false
+		if incoming != nil {
+			s.note = incoming
+		}
+		s.mu.Unlock()
+		return
+	}
+	if nextMissing {
+		s.trashed = false
+		s.missing = true
+		s.note = nil
+		s.mu.Unlock()
+		return
+	}
+
+	recovering := s.trashed || s.missing
+	if incoming == nil {
+		s.mu.Unlock()
+		return
+	}
+	if !recovering && (s.dirty || s.saving || s.savingCount > 0) {
+		s.mu.Unlock()
+		return
+	}
+	if !recovering && (sameNoteContent(incoming, s.lastSavedTitle, s.lastSavedJSON) ||
+		sameNoteContent(incoming, s.pendingTitle, s.pendingJSON)) {
+		s.mu.Unlock()
+		return
+	}
+
+	rawJSON := incoming.ContentJSON
+	if len(bytes.TrimSpace(rawJSON)) == 0 {
+		rawJSON = tiptap.EmptyDocBytes()
+	}
+	s.trashed = false
+	s.missing = false
+	s.note = incoming
+	s.title = incoming.Title
+	s.lastSavedTitle = incoming.Title
+	s.lastSavedJSON = append(json.RawMessage(nil), rawJSON...)
+	s.pendingTitle = incoming.Title
+	s.pendingJSON = append(json.RawMessage(nil), rawJSON...)
+	s.dirty = false
+	s.mu.Unlock()
+
+	s.extVer++
+	s.syncWindowTitle(incoming.Title)
+}
+
+func (s *PinnedNoteSession) reconcileTrashFromSnapshot(snap state.WorkspaceSnapshot) {
+	if s.noteID == "" {
+		return
+	}
+	inTrash := false
+	for _, n := range snap.DeletedNotes {
+		if n.ID == s.noteID {
+			inTrash = true
+			break
+		}
+	}
+	inActive := false
+	for _, n := range snap.Notes {
+		if n.ID == s.noteID {
+			inActive = true
+			break
+		}
+	}
+
+	s.mu.Lock()
+	curTrashed := s.trashed
+	s.mu.Unlock()
+
+	if inTrash && !curTrashed {
+		s.mu.Lock()
+		if s.saveTimer != nil {
+			s.saveTimer.Stop()
+			s.saveTimer = nil
+		}
+		s.dirty = false
+		s.trashed = true
+		s.missing = false
+		s.mu.Unlock()
+		return
+	}
+	if inActive && curTrashed && s.st != nil && s.st.NoteOps() != nil {
+		if detail, err := s.st.NoteOps().GetNote(context.Background(), s.noteID); err == nil && detail != nil && detail.DeletedAt == nil {
+			s.applyLoadedDetail(detail, true)
+			s.extVer++
+		}
+	}
+}
+
+// --- Calm Apple Glass / Crafted Minimal Sticky Window UI ---
+
+func pnHeaderLeftInset(c *ui.Context) float32 {
+	bar := c.TitleBar()
+	if bar.Left > 0 {
+		return bar.Left + 10
+	}
+	if theme.TrafficLightsW > 20 {
+		// Calibrated for compact macOS TrafficLightPosition{X: 16, Y: 18}.
+		return 78
+	}
+	return 14
+}
+
+// View renders this pinned sticky note window's complete UI frame.
+func (s *PinnedNoteSession) View(c *ui.Context) {
+	if s.st != nil {
+		s.st.ApplyTheme(c)
+	}
+	theme.SetNativeHeaderSupported(c.Vibrancy())
+
+	s.applyPendingExternalReload()
+
+	prefs := state.DefaultUIPrefs()
+	var snap state.WorkspaceSnapshot
+	if s.st != nil {
+		prefs = s.st.Prefs()
+		snap = s.st.Snapshot()
+		s.reconcileTrashFromSnapshot(snap)
+	}
+
+	isGlass := theme.IsGlassSurface()
+	dark := theme.Dark()
+
+	// Root surface background matching Quick Note's Apple Glass vibrancy / Crafted Minimal editorial paper.
+	if isGlass {
+		if c.Vibrancy() && !theme.OpaqueWindow() {
+			c.Root().Background(ui.Transparent)
+		} else {
+			c.Root().Background(design.Pick(0xfbfcfe, 0x161a24))
+		}
+	} else {
+		c.Root().Background(design.ColorBackground())
+	}
+
+	root := ui.Column(c).Key("pn-root-" + s.noteID).Fill()
+	if isGlass {
+		useVibrant := c.Vibrancy() && !theme.OpaqueWindow()
+		alphaMul := float32(1.0)
+		if useVibrant {
+			alphaMul = 0.86
+		}
+		root.Draw(func(p *ui.Painter, r ui.Rect) {
+			if dark {
+				p.Fill(r, design.Alpha(theme.Hex(0x161a24), alphaMul), 0)
+				p.FillGradient(r, ui.LinearGradient{
+					Angle: 180,
+					Stops: []ui.GradientStop{
+						{Color: theme.RGBF(58, 96, 174, 0.13*alphaMul), At: 0.0},
+						{Color: theme.RGBF(58, 96, 174, 0.03*alphaMul), At: 0.34},
+						{Color: ui.Transparent, At: 0.65},
+					},
+				}, 0)
+				p.FillGradient(r, ui.LinearGradient{
+					Angle: 225,
+					Stops: []ui.GradientStop{
+						{Color: theme.RGBF(108, 78, 162, 0.09*alphaMul), At: 0.0},
+						{Color: ui.Transparent, At: 0.55},
+					},
+				}, 0)
+			} else {
+				p.Fill(r, design.Alpha(theme.Hex(0xfbfcfe), alphaMul), 0)
+				p.FillGradient(r, ui.LinearGradient{
+					Angle: 180,
+					Stops: []ui.GradientStop{
+						{Color: theme.RGBF(214, 230, 250, 0.24*alphaMul), At: 0.0},
+						{Color: theme.RGBF(214, 230, 250, 0.05*alphaMul), At: 0.34},
+						{Color: ui.Transparent, At: 0.65},
+					},
+				}, 0)
+				p.FillGradient(r, ui.LinearGradient{
+					Angle: 225,
+					Stops: []ui.GradientStop{
+						{Color: theme.RGBF(230, 222, 246, 0.14*alphaMul), At: 0.0},
+						{Color: ui.Transparent, At: 0.55},
+					},
+				}, 0)
+			}
+		})
+	} else {
+		root.Background(design.ColorBackground())
+	}
+
+	savedThisFrame := false
+	triggerSave := func() {
+		if savedThisFrame {
+			return
+		}
+		savedThisFrame = true
+		s.SaveNow()
+	}
+
+	s.mu.Lock()
+	trashed := s.trashed
+	missing := s.missing
+	dirty := s.dirty
+	saving := s.saving || s.savingCount > 0
+	lastSavedAt := s.lastSavedAt
+	note := s.note
+	s.mu.Unlock()
+
+	root.Children(func() {
+		// 1. Minimal 42pt Draggable Topbar (traffic-light cleared)
+		s.renderHeader(c, isGlass, trashed, missing, dirty, saving, lastSavedAt)
+
+		// 2. Body: Trashed / Missing state OR Frameless Editing Canvas
+		switch {
+		case trashed:
+			s.renderTrashedState(c)
+		case missing || note == nil:
+			s.renderMissingState(c)
+		default:
+			s.renderEditorCanvas(c, snap, prefs, note, triggerSave)
+		}
+	})
+
+	// 3. Window keyboard shortcuts (⌘S immediate save, Esc dismisses active toast)
+	if !savedThisFrame && !trashed && !missing && c.Shortcut(ui.Cmd, ui.KeyS) {
+		triggerSave()
+	}
+	if c.Shortcut(0, ui.KeyEscape) {
+		s.dismissToasts()
+	}
+
+	// 4. Subtle non-blocking bottom "Saved" pill toast + per-window Toaster for undo/error actions.
+	s.renderSavedPillToast(c, isGlass)
+	s.toaster.Render(c)
+}
+
+func (s *PinnedNoteSession) renderSavedPillToast(c *ui.Context, isGlass bool) {
+	now := c.Now()
+	s.mu.Lock()
+	show := s.saveToastShow
+	until := s.saveToastUntil
+	if show && until.IsZero() {
+		until = now.Add(1800 * time.Millisecond)
+		s.saveToastUntil = until
+	}
+	if show && !now.Before(until) {
+		s.saveToastShow = false
+		s.saveToastUntil = time.Time{}
+		show = false
+	}
+	s.mu.Unlock()
+
+	if !show {
+		return
+	}
+	if rem := until.Sub(now); rem > 0 {
+		c.After(rem)
+	}
+
+	ui.Overlay(c, func() {
+		ui.Box(c).Key("pn-saved-toast-wrap").
+			Absolute().
+			Bottom(14).
+			Left(0).
+			Right(0).
+			AlignItems(ui.Center).
+			PassThrough().
+			Children(func() {
+				pillBg := design.ColorPopover()
+				if isGlass {
+					pillBg = design.ColorSurfaceGlassPill()
+				}
+				pill := ui.Row(c).Key("pn-saved-toast-pill").
+					Height(28).
+					Padding(0, 12, 0, 10).
+					Gap(6).
+					Radius(design.RadiusPill).
+					Background(pillBg).
+					Border(0.5, design.ColorCardBorder()).
+					AlignItems(ui.Center).
+					PassThrough()
+				design.ApplyShadows(pill, design.ShadowSm())
+				pill.Children(func() {
+					design.Icon(c, "check", 13, design.Pick(0x16a34a, 0x4ade80))
+					ui.Text(c, "Saved").
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(12).
+						FontWeight(500).
+						TextColor(design.ColorForeground())
+				})
+			})
+	})
+}
+
+func (s *PinnedNoteSession) renderHeader(
+	c *ui.Context,
+	isGlass bool,
+	trashed, missing, dirty, saving bool,
+	lastSavedAt time.Time,
+) {
+	alwaysOnTop := s.IsAlwaysOnTop()
+
+	// Subtle live sync/status dot & muted badge
+	dotCol := design.Alpha(design.Pick(0x16a34a, 0x4ade80), 0.72)
+	statusText := "Pinned"
+	if !alwaysOnTop {
+		dotCol = design.Alpha(design.ColorMutedForeground(), 0.55)
+		statusText = "Floating"
+	}
+	switch {
+	case trashed:
+		dotCol = design.ColorDestructive()
+		statusText = "In Trash"
+	case missing:
+		dotCol = design.ColorMutedForeground()
+		statusText = "Deleted"
+	case saving:
+		dotCol = design.ColorBrandAccent()
+		statusText = "Saving…"
+	case dirty:
+		dotCol = design.Pick(0xd97706, 0xfbbf24)
+		statusText = "Editing"
+	case !lastSavedAt.IsZero() && time.Since(lastSavedAt) < 2500*time.Millisecond:
+		dotCol = design.Pick(0x16a34a, 0x4ade80)
+		statusText = "Saved"
+	}
+
+	iconR := design.SurfaceRadiusControl()
+	if isGlass {
+		iconR = design.RadiusPill
+	}
+
+	ui.Row(c).Key("pn-header").
+		FillWidth().
+		Height(pinnedNoteHeaderH).
+		Padding(0, 10, 0, pnHeaderLeftInset(c)).
+		Gap(6).
+		AlignItems(ui.Center).
+		Shrink(0).
+		Children(func() {
+			// Left: subtle live sync/saving dot + quiet status badge (also draggable)
+			ui.Row(c).Key("pn-status").
+				Gap(6).
+				AlignItems(ui.Center).
+				Shrink(0).
+				DragWindow().
+				Children(func() {
+					ui.Box(c).Key("pn-status-dot").
+						Size(6, 6).
+						Radius(3).
+						Background(dotCol).
+						Shrink(0)
+					ui.Text(c, statusText).
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(11.5).
+						FontWeight(500).
+						TextColor(design.ColorMutedForeground())
+				})
+
+			// Middle: generous draggable handle
+			ui.Box(c).Key("pn-header-drag").Grow(1).FillHeight().DragWindow()
+
+			// Right: Always-on-top toggle + Open in main window + Close
+			ui.Row(c).Key("pn-header-actions").Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+				pinLabel := "Always on top"
+				pinIcon := "pin-off"
+				if alwaysOnTop {
+					pinLabel = "Unpin from top"
+					pinIcon = "pin"
+				}
+
+				pinBtn := ui.ButtonBase(c.Key("pn-pin-btn")).
+					Label(pinLabel).
+					Tooltip(pinLabel).
+					Size(26, 26).
+					Radius(iconR).
+					Center().
+					FocusRing(false).
+					Cursor(ui.CursorPointer).
+					Shrink(0).
+					Transition(design.WithMotion(c, design.TransitionColors())).
+					OnClick(func() { s.ToggleAlwaysOnTop() })
+
+				pinIconCol := design.ColorMutedForeground()
+				if alwaysOnTop {
+					pinBtn.Background(design.ColorBrandAccentSoft())
+					pinIconCol = design.ColorBrandAccent()
+				} else if pinBtn.Hovered() {
+					pinBtn.Background(design.ColorWashHover())
+					pinIconCol = design.ColorForeground()
+				}
+				pinBtn.Children(func() {
+					design.Icon(c, pinIcon, 13.5, pinIconCol)
+				})
+
+				openBtn := ui.ButtonBase(c.Key("pn-open-main-btn")).
+					Label("Open in main window").
+					Tooltip("Open in main window").
+					Size(26, 26).
+					Radius(iconR).
+					Center().
+					FocusRing(false).
+					Cursor(ui.CursorPointer).
+					Shrink(0).
+					Transition(design.WithMotion(c, design.TransitionColors())).
+					OnClick(func() { s.OpenInMainWindow() })
+
+				openIconCol := design.ColorMutedForeground()
+				if openBtn.Hovered() {
+					openBtn.Background(design.ColorWashHover())
+					openIconCol = design.ColorForeground()
+				}
+				openBtn.Children(func() {
+					design.Icon(c, "external-link", 13.5, openIconCol)
+				})
+
+				closeBtn := ui.ButtonBase(c.Key("pn-close-btn")).
+					Label("Close").
+					Tooltip("Close").
+					Size(26, 26).
+					Radius(iconR).
+					Center().
+					FocusRing(false).
+					Cursor(ui.CursorPointer).
+					Shrink(0).
+					Transition(design.WithMotion(c, design.TransitionColors())).
+					OnClick(func() { s.RequestClose() })
+
+				closeIconCol := design.ColorMutedForeground()
+				if closeBtn.Hovered() {
+					closeBtn.Background(design.ColorWashHover())
+					closeIconCol = design.ColorForeground()
+				}
+				closeBtn.Children(func() {
+					design.Icon(c, "x", 14, closeIconCol)
+				})
+			})
+		})
+}
+
+func (s *PinnedNoteSession) renderEditorCanvas(
+	c *ui.Context,
+	snap state.WorkspaceSnapshot,
+	prefs state.UIPrefs,
+	note *noteops.NoteDetail,
+	triggerSave func(),
+) {
+	if setter, ok := s.editor.(backspaceToTitleSetter); ok {
+		setter.SetOnBackspaceToTitle(func() {
+			s.focusTitle = true
+			s.invalidate()
+		})
+	}
+
+	tplSummaries := make([]contracts.TemplateSummary, 0, len(snap.Templates))
+	for _, tpl := range snap.Templates {
+		if tpl.DeletedAt != nil {
+			continue
+		}
+		tplSummaries = append(tplSummaries, contracts.TemplateSummary{
+			ID:          tpl.ID,
+			Name:        tpl.Name,
+			Icon:        tpl.Icon,
+			Description: tpl.Description,
+			Scope:       tpl.Scope,
+		})
+	}
+
+	renderTitleHeader := func(c *ui.Context) {
+		ui.Column(c).Key("pn-title-wrap").
+			FillWidth().
+			Padding(6, 0, 6, 0).
+			Shrink(0).
+			Children(func() {
+				prevTitle := s.title
+				titleInp := ui.TextInputBase(c.Key("pn-title-"+s.noteID), &s.title).
+					Label("Pinned note title").
+					FillWidth().
+					Font(theme.UIFamily()).
+					FontSize(22).
+					FixedLineHeight(28).
+					FontWeight(700).
+					TextColor(design.ColorForeground()).
+					Placeholder("Untitled").
+					PlaceholderColor(theme.BlockPlaceholder()).
+					CaretColor(theme.Caret()).
+					SelectionColor(theme.Selection()).
+					FocusRing(false)
+
+				if s.focusTitle {
+					titleInp.Focus()
+					s.focusTitle = false
+				}
+				if s.title != prevTitle {
+					var curJSON json.RawMessage
+					if s.editor != nil {
+						curJSON = s.editor.GetDocumentJSON()
+					} else if note != nil {
+						curJSON = note.ContentJSON
+					}
+					s.scheduleSave(s.title, curJSON)
+				}
+				if titleInp.Shortcut(ui.Cmd, ui.KeyS) {
+					triggerSave()
+					return
+				}
+				if titleInp.Shortcut(0, ui.KeyEscape) {
+					s.dismissToasts()
+					return
+				}
+				if titleInp.Submitted() || titleInp.Shortcut(0, ui.KeyDown) {
+					focusEditorStart(s.editor)
+				}
+			})
+	}
+
+	if s.focusBody && !s.focusTitle {
+		focusEditorStart(s.editor)
+		s.focusBody = false
+	}
+
+	initialJSON := note.ContentJSON
+	if len(bytes.TrimSpace(initialJSON)) == 0 {
+		initialJSON = tiptap.EmptyDocBytes()
+	}
+
+	ui.Box(c).Key("pn-canvas").
+		FillWidth().
+		Grow(1).
+		Shrink(1).
+		MinHeight(0).
+		Padding(0, 10, 8, 10).
+		Children(func() {
+			s.editor.Render(c, contracts.BlockEditorProps{
+				NoteID:          s.noteID,
+				InitialJSON:     initialJSON,
+				ExternalJSON:    initialJSON,
+				ExternalVersion: s.extVer,
+				Compact:         true,
+				ReadOnly:        false,
+				ShowTOC:         false,
+				Placeholder:     "Start writing, or press '/' for commands…",
+				Typography:      prefs.Typography,
+				Templates:       tplSummaries,
+				Renderer:        s.app.renderer,
+				Header:          renderTitleHeader,
+				OnUpAtDocStart: func() {
+					s.focusTitle = true
+					s.invalidate()
+				},
+				OnChange: func(ch contracts.EditorChange) {
+					s.scheduleSave(s.title, ch.ContentJSON)
+				},
+				OnEscape: func() {
+					s.dismissToasts()
+				},
+			})
+		})
+}
+
+func (s *PinnedNoteSession) renderTrashedState(c *ui.Context) {
+	ui.Column(c).Key("pn-trashed-state").
+		FillWidth().
+		Grow(1).
+		Center().
+		Padding(24).
+		Gap(10).
+		Children(func() {
+			design.Icon(c, "trash", 28, design.ColorMutedForeground())
+			ui.Text(c, "This note was moved to Trash").
+				Font(theme.UIFamily()).
+				FontSize(15).
+				FontWeight(600).
+				TextColor(design.ColorForeground())
+			ui.Text(c, "Restore it to keep editing, or close this pinned window.").
+				Font(theme.UIFamily()).
+				FontSize(design.TextXS).
+				TextColor(design.ColorMutedForeground())
+
+			ui.Row(c).Key("pn-trashed-actions").
+				Margin(8, 0, 0, 0).
+				Gap(8).
+				AlignItems(ui.Center).
+				Children(func() {
+					design.PrimaryButton("pn-restore-btn").
+						Size(design.ButtonSm).
+						Icon("restore").
+						Label("Restore").
+						OnClick(func() { s.RestoreNote() }).
+						Render(c)
+					design.OutlineButton("pn-trashed-close-btn").
+						Size(design.ButtonSm).
+						Label("Close").
+						OnClick(func() { s.RequestClose() }).
+						Render(c)
+				})
+		})
+}
+
+func (s *PinnedNoteSession) renderMissingState(c *ui.Context) {
+	ui.Column(c).Key("pn-missing-state").
+		FillWidth().
+		Grow(1).
+		Center().
+		Padding(24).
+		Gap(10).
+		Children(func() {
+			design.Icon(c, "doc", 28, design.ColorMutedForeground())
+			ui.Text(c, "Note not found").
+				Font(theme.UIFamily()).
+				FontSize(15).
+				FontWeight(600).
+				TextColor(design.ColorForeground())
+			ui.Text(c, "This note may have been permanently deleted.").
+				Font(theme.UIFamily()).
+				FontSize(design.TextXS).
+				TextColor(design.ColorMutedForeground())
+
+			ui.Row(c).Key("pn-missing-actions").
+				Margin(8, 0, 0, 0).
+				Gap(8).
+				AlignItems(ui.Center).
+				Children(func() {
+					design.OutlineButton("pn-missing-close-btn").
+						Size(design.ButtonSm).
+						Label("Close").
+						OnClick(func() { s.RequestClose() }).
+						Render(c)
+				})
+		})
+}

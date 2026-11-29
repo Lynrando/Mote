@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/egoist/mygo/ui"
+
 	"github.com/Lynrando/Mote/internal/cli"
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/desktop"
@@ -339,6 +341,9 @@ func runDesktop(args []string) error {
 		QuickNoteView:       nativeApp.QuickNoteView,
 		BindQuickNoteCloser: nativeApp.SetQuickNoteCloser,
 		OnQuickNoteShown:    nativeApp.PrepareQuickNoteForOpen,
+		BuildPinnedNoteView: buildPinnedNoteViewFactory(nativeApp),
+		BindPinNoteOpener:   nativeApp.SetOnPinNoteToDesktop,
+		FocusMainNote:       nativeApp.FocusPinnedNoteInMain,
 		OnShutdown: func() {
 			nativeApp.Close()
 			appState.Close()
@@ -347,4 +352,24 @@ func runDesktop(args []string) error {
 			}
 		},
 	})
+}
+
+func buildPinnedNoteViewFactory(nativeApp *shell.App) func(noteID string, hooks desktop.PinnedNoteHooks) func(c *ui.Context) {
+	return func(noteID string, hooks desktop.PinnedNoteHooks) func(c *ui.Context) {
+		sess := nativeApp.NewPinnedNoteSession(noteID, shell.PinnedNoteHooks{
+			IsAlwaysOnTop:     hooks.IsAlwaysOnTop,
+			ToggleAlwaysOnTop: hooks.ToggleAlwaysOnTop,
+			SetWindowTitle:    hooks.SetWindowTitle,
+			OpenInMainWindow:  hooks.OpenInMainWindow,
+			CloseWindow:       hooks.CloseWindow,
+			Invalidate:        hooks.Invalidate,
+		})
+		if hooks.RegisterFlush != nil {
+			hooks.RegisterFlush(sess.Flush)
+		}
+		if hooks.RegisterCloseCleanup != nil {
+			hooks.RegisterCloseCleanup(sess.Close)
+		}
+		return sess.View
+	}
 }
