@@ -381,7 +381,7 @@ func (cv *Canvas) renderBottomDock(c *ui.Context, readOnly bool) {
 	})
 }
 
-// renderZoomPill renders ONLY the quiet bottom-left zoom pill (−, 100%, +).
+// renderZoomPill renders the quiet bottom-left viewport & help cluster (−, 100%, +, Fit, Shortcuts).
 func (cv *Canvas) renderZoomPill(c *ui.Context) {
 	isGlass := theme.Surface() == theme.SurfaceGlass
 	pillRadius := float32(8)
@@ -409,7 +409,7 @@ func (cv *Canvas) renderZoomPill(c *ui.Context) {
 	blockCanvasScroll(pill)
 
 	pill.Children(func() {
-		renderZoomIconBtn := func(key, icon, label, tip string, onClick func()) {
+		renderZoomIconBtn := func(key, icon, label, tip string, active bool, onClick func()) {
 			b := ui.ButtonBase(c.Key(key)).
 				Size(24, 24).
 				Radius(btnRadius).
@@ -420,7 +420,10 @@ func (cv *Canvas) renderZoomPill(c *ui.Context) {
 				Tooltip(tip).
 				OnClick(onClick)
 			col := design.ColorMutedForeground()
-			if b.Pressed() {
+			if active {
+				b.Background(design.ColorBrandAccentSoft())
+				col = design.ColorBrandAccent()
+			} else if b.Pressed() {
 				b.Background(design.ColorWashActive())
 				col = design.ColorForeground()
 			} else if b.Hovered() {
@@ -432,7 +435,7 @@ func (cv *Canvas) renderZoomPill(c *ui.Context) {
 			})
 		}
 
-		renderZoomIconBtn("wb-zoom-out", "minus", "Zoom out", "Zoom out (⌘-)", cv.ZoomOut)
+		renderZoomIconBtn("wb-zoom-out", "minus", "Zoom out", "Zoom out (⌘-)", false, cv.ZoomOut)
 
 		resetBtn := ui.ButtonBase(c.Key("wb-zoom-reset")).
 			Height(24).
@@ -460,7 +463,26 @@ func (cv *Canvas) renderZoomPill(c *ui.Context) {
 				TextColor(design.ColorForeground())
 		})
 
-		renderZoomIconBtn("wb-zoom-in", "plus", "Zoom in", "Zoom in (⌘+)", cv.ZoomIn)
+		renderZoomIconBtn("wb-zoom-in", "plus", "Zoom in", "Zoom in (⌘+)", false, cv.ZoomIn)
+
+		renderHairlineDivider(c, 16, 2)
+
+		renderZoomIconBtn(
+			"wb-zoom-fit",
+			resolveIconFallback("scan", "maximize"),
+			"Fit to canvas",
+			"Fit to canvas (⇧1)",
+			false,
+			cv.ZoomFit,
+		)
+		renderZoomIconBtn(
+			"wb-zoom-help",
+			resolveIconFallback("help-circle", "circle-help"),
+			"Keyboard shortcuts",
+			"Keyboard shortcuts (?)",
+			cv.helpOpen,
+			func() { cv.helpOpen = !cv.helpOpen },
+		)
 	})
 }
 
@@ -549,16 +571,73 @@ func renderMiniBarActionIcon(
 	})
 }
 
-func renderMiniBarPillBtn(
+func renderMiniBarFillSwatch(
 	c *ui.Context,
-	key, text, label, tip string,
-	btnRadius float32,
-	active, accentText, disabled bool,
+	key, label, tip string,
+	fillCol ui.Color,
+	isNone, selected, disabled bool,
+	onClick func(),
+) {
+	const (
+		swatchSize = float32(14)
+		outerSize  = float32(20)
+	)
+	btn := ui.ButtonBase(c.Key(key)).
+		Size(outerSize, outerSize).
+		Radius(6).
+		AlignItems(ui.Center).
+		Justify(ui.Center).
+		Label(label).
+		Tooltip(tip).
+		Disabled(disabled)
+	if !disabled {
+		btn.Cursor(ui.CursorPointer)
+		if onClick != nil {
+			btn.OnClick(onClick)
+		}
+	}
+	if selected {
+		btn.Border(1.75, design.ColorBrandAccent())
+	} else if !disabled && btn.Hovered() {
+		btn.Background(design.ColorWashHover())
+	}
+
+	borderCol := design.Alpha(design.ColorForeground(), 0.22)
+	bgNone := design.ColorBackground()
+	slashCol := design.Alpha(design.ColorDestructive(), 0.85)
+	if disabled {
+		slashCol = design.ColorDisabled()
+	}
+
+	btn.Children(func() {
+		if isNone {
+			ui.Box(c).Size(swatchSize, swatchSize).Draw(func(p *ui.Painter, r ui.Rect) {
+				p.Fill(r, bgNone, 3.5)
+				p.Stroke(r, borderCol, 3.5, 0.9)
+				var slash ui.Path
+				slash.MoveTo(r.X+2.5, r.Y+r.H-2.5)
+				slash.LineTo(r.X+r.W-2.5, r.Y+2.5)
+				p.StrokePath(&slash, 1.35, slashCol)
+			})
+			return
+		}
+		ui.Box(c).
+			Size(swatchSize, swatchSize).
+			Radius(3.5).
+			Background(fillCol).
+			Border(0.75, borderCol)
+	})
+}
+
+func renderMiniBarStrokeWidthBtn(
+	c *ui.Context,
+	key, label, tip string,
+	barHeight, btnRadius float32,
+	active, disabled bool,
 	onClick func(),
 ) {
 	btn := ui.ButtonBase(c.Key(key)).
-		Height(24).
-		Padding(0, 8).
+		Size(26, 24).
 		Radius(btnRadius).
 		AlignItems(ui.Center).
 		Justify(ui.Center).
@@ -572,56 +651,27 @@ func renderMiniBarPillBtn(
 		}
 	}
 
-	fg := design.ColorMutedForeground()
-	weight := 500
+	barCol := design.ColorMutedForeground()
 	if disabled {
-		fg = design.ColorDisabled()
-	} else if accentText {
-		fg = design.ColorBrandAccent()
-		if btn.Pressed() {
-			btn.Background(design.ColorWashActive())
-		} else if btn.Hovered() {
-			btn.Background(design.ColorWashHover())
-		}
+		barCol = design.ColorDisabled()
 	} else if active {
-		btn.Background(design.ColorWashActive())
-		fg = design.ColorForeground()
-		weight = 600
+		btn.Background(design.ColorBrandAccentSoft())
+		barCol = design.ColorBrandAccent()
 	} else if btn.Pressed() {
 		btn.Background(design.ColorWashActive())
-		fg = design.ColorForeground()
+		barCol = design.ColorForeground()
 	} else if btn.Hovered() {
 		btn.Background(design.ColorWashHover())
-		fg = design.ColorForeground()
+		barCol = design.ColorForeground()
 	}
 
 	btn.Children(func() {
-		ui.Text(c, text).
-			SingleLine().
-			Font(theme.UIFamily()).
-			FontSize(11.5).
-			FontWeight(weight).
-			TextColor(fg)
+		ui.Box(c).
+			Width(14).
+			Height(barHeight).
+			Radius(barHeight / 2).
+			Background(barCol)
 	})
-}
-
-func matchingTintForStroke(strokeToken string) string {
-	switch strings.ToLower(strings.TrimSpace(strokeToken)) {
-	case "#336df4":
-		return "tint-blue"
-	case "#10b981":
-		return "tint-green"
-	case "#d97706":
-		return "tint-amber"
-	case "#e11d48":
-		return "tint-rose"
-	case "#7c3aed":
-		return "tint-violet"
-	case "#64748b":
-		return "tint-gray"
-	default:
-		return "paper"
-	}
 }
 
 // renderSelectionMiniBar renders a contextual floating mini-bar directly above the selected
@@ -670,19 +720,19 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 	var estW float32
 	switch {
 	case singleNoteCard:
-		estW = 216
+		estW = 186
 	case allSticky:
 		estW = 204
 	default:
-		estW = 86 // Duplicate + Lock + Delete + paddings
+		estW = 104 // Duplicate + Lock + Delete + paddings
 		if !allImage {
-			estW += 148 // 6 stroke color dots
+			estW += 136 // 6 stroke color dots
 		}
 		if hasFillable {
-			estW += 50 // Fill toggle
+			estW += 184 // No fill + 7 tinted fill swatches
 		}
 		if hasStrokeWidth {
-			estW += 146 // Thin / Medium / Bold
+			estW += 92 // 3 visual stroke width bars
 		}
 	}
 
@@ -743,18 +793,18 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 		if singleNoteCard {
 			nc := selectedElems[0]
 			isExpanded := nc.DisplayMode == NoteCardExpanded
-			modeText := "Compact"
-			modeTip := "Expand note card"
+			modeIcon := resolveIconFallback("maximize-2", "maximize")
+			modeLabel := "Expand card"
 			if isExpanded {
-				modeText = "Expanded"
-				modeTip = "Collapse to compact card"
+				modeIcon = resolveIconFallback("minimize-2", "minimize")
+				modeLabel = "Collapse card"
 			}
-			renderMiniBarPillBtn(
+			renderMiniBarActionIcon(
 				c,
 				"wb-sel-nc-mode",
-				modeText,
-				modeText,
-				modeTip,
+				modeIcon,
+				modeLabel,
+				modeLabel,
 				btnRadius,
 				false,
 				false,
@@ -762,23 +812,29 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 				func() { cv.toggleNoteCardDisplayMode(nc.ID) },
 			)
 
-			renderHairlineDivider(c, 16, 3)
-
 			if cv.deps.OpenNote != nil {
 				noteID := nc.NoteID
-				renderMiniBarPillBtn(
+				renderMiniBarActionIcon(
 					c,
 					"wb-sel-nc-open",
-					"Open ↗",
+					"external-link",
 					"Open note",
 					"Open note",
 					btnRadius,
 					false,
-					true,
+					false,
 					false,
 					func() { cv.deps.OpenNote(noteID) },
 				)
-				renderHairlineDivider(c, 16, 3)
+			}
+
+			renderHairlineDivider(c, 16, 3)
+
+			lockIcon := "lock"
+			lockLabel := "Lock"
+			if nc.Locked {
+				lockIcon = resolveIconFallback("unlock", "lock-open")
+				lockLabel = "Unlock"
 			}
 
 			renderMiniBarActionIcon(
@@ -795,9 +851,21 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 			)
 			renderMiniBarActionIcon(
 				c,
+				"wb-sel-lock",
+				lockIcon,
+				lockLabel,
+				lockLabel+" (⌘⇧L)",
+				btnRadius,
+				false,
+				nc.Locked,
+				false,
+				cv.toggleLockSelected,
+			)
+			renderMiniBarActionIcon(
+				c,
 				"wb-sel-del",
 				"trash-2",
-				"Delete",
+				"Remove from canvas",
 				"Remove from canvas",
 				btnRadius,
 				true,
@@ -886,28 +954,38 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 			})
 		}
 
-		if hasFillable {
+		if hasFillable && len(pal.Fills) > 0 {
 			renderHairlineDivider(c, 16, 3)
 			curFill := strings.ToLower(strings.TrimSpace(first.FillColor))
-			isFilled := curFill != "" && curFill != "transparent" && curFill != "none"
-			renderMiniBarPillBtn(
-				c,
-				"wb-sel-fill",
-				"Fill",
-				"Fill",
-				"Toggle shape fill",
-				btnRadius,
-				isFilled,
-				false,
-				allLocked,
-				func() {
-					if isFilled {
-						cv.applyFillColor("transparent")
-					} else {
-						cv.applyFillColor(matchingTintForStroke(first.StrokeColor))
+			curFillIsNone := curFill == "" || curFill == "transparent" || curFill == "none"
+			curFillCol := ResolveFillColor(pal, first.FillColor)
+			ui.Row(c).Gap(1.5).AlignItems(ui.Center).Children(func() {
+				for _, sw := range pal.Fills {
+					swatch := sw
+					isNone := strings.EqualFold(swatch.Name, "transparent")
+					selected := false
+					label := "Fill: " + swatch.Label
+					tip := "Fill: " + swatch.Label
+					if isNone {
+						selected = curFillIsNone
+						label = "Fill: No fill"
+						tip = "No fill"
+					} else if !curFillIsNone {
+						selected = strings.EqualFold(curFill, swatch.Name) || (swatch.Color.A > 0 && swatch.Color == curFillCol)
 					}
-				},
-			)
+					renderMiniBarFillSwatch(
+						c,
+						"wb-sel-fill-"+swatch.Name,
+						label,
+						tip,
+						swatch.Color,
+						isNone,
+						selected,
+						allLocked,
+						func() { cv.applyFillColor(swatch.Name) },
+					)
+				}
+			})
 		}
 
 		if hasStrokeWidth {
@@ -917,24 +995,24 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 				id     string
 				label  string
 				val    float64
+				barH   float32
 				active bool
 			}{
-				{"thin", "Thin", 1, curSW < 1.6},
-				{"med", "Medium", 2, curSW >= 1.6 && curSW < 3},
-				{"bold", "Bold", 4, curSW >= 3},
+				{"thin", "Thin stroke", 1, 1.5, curSW < 1.6},
+				{"med", "Medium stroke", 2, 2.5, curSW >= 1.6 && curSW < 3},
+				{"bold", "Bold stroke", 4, 4.0, curSW >= 3},
 			}
-			ui.Row(c).Gap(1).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
 				for _, w := range widths {
 					spec := w
-					renderMiniBarPillBtn(
+					renderMiniBarStrokeWidthBtn(
 						c,
 						"wb-sel-sw-"+spec.id,
 						spec.label,
 						spec.label,
-						spec.label+" stroke",
+						spec.barH,
 						btnRadius,
 						spec.active,
-						false,
 						allLocked,
 						func() { cv.applyStrokeWidth(spec.val) },
 					)
@@ -1076,9 +1154,10 @@ func (cv *Canvas) renderHelpDialog(c *ui.Context) {
 	editRows := []helpShortcutRow{
 		{label: "Undo / Redo", chords: [][]string{{"⌘", "Z"}, {"⌘", "⇧", "Z"}}},
 		{label: "Duplicate", chords: [][]string{{"⌘", "D"}}},
-		{label: "Copy / Paste / Select all", chords: [][]string{{"⌘", "C"}, {"V"}, {"A"}}},
+		{label: "Copy / Paste / Select all", chords: [][]string{{"⌘C"}, {"⌘V"}, {"⌘A"}}},
 		{label: "Lock / Unlock selection", chords: [][]string{{"⌘", "⇧", "L"}}},
 		{label: "Delete selection", chords: [][]string{{"⌫"}}},
+		{label: "Cancel / Dismiss", chords: [][]string{{"Esc"}}},
 		{label: "Toggle shortcuts", chords: [][]string{{"?"}}},
 	}
 
@@ -1086,10 +1165,14 @@ func (cv *Canvas) renderHelpDialog(c *ui.Context) {
 	ui.Overlay(c, func() {
 		theme.WithDark(dark, func() {
 			design.Scrim(c, "wb-help-scrim", closeHelp, func(c *ui.Context) {
+				if c.Shortcut(ui.Shift, ui.KeySlash) {
+					closeHelp()
+					return
+				}
 				design.NewDialog("wb-help-dialog").
 					Title("Canvas shortcuts").
 					Description("Keyboard shortcuts for drawing tools, viewport navigation, and note cards.").
-					Width(660).
+					Width(680).
 					Closable(closeHelp).
 					OnEscape(closeHelp).
 					Footer(func(c *ui.Context) {
