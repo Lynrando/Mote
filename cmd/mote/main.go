@@ -488,10 +488,15 @@ func buildExternalMDViewFactory(nativeApp *shell.App) func(filePath string, hook
 	return func(filePath string, hooks desktop.ExternalMDHooks) func(c *ui.Context) {
 		sess := nativeApp.NewExternalMDSession(filePath, shell.ExternalMDHooks{
 			SetWindowTitle:       hooks.SetWindowTitle,
+			SetDocumentEdited:    hooks.SetDocumentEdited,
 			OpenNoteInMainWindow: hooks.OpenNoteInMainWindow,
 			CloseWindow:          hooks.CloseWindow,
+			ForceCloseWindow:     hooks.ForceCloseWindow,
 			Invalidate:           hooks.Invalidate,
 		})
+		if hooks.RegisterCloseGuard != nil {
+			hooks.RegisterCloseGuard(sess.RequestClose)
+		}
 		if hooks.RegisterCloseCleanup != nil {
 			hooks.RegisterCloseCleanup(sess.Close)
 		}
