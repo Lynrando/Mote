@@ -1925,10 +1925,13 @@ func (e *BlockEditor) pasteStructuredBlocks(blk *BlockNode, st *blockRichState, 
 	if !ok || loc.List == nil {
 		return false
 	}
-	before := e.doc.Clone()
 	a, z := st.doc.Selection()
 	lo, hi := min(a, z), max(a, z)
 	full := st.doc.Text()
+	if st.doc.Version() != st.syncedVer {
+		blk.Inlines = RichTextToInlines(full, st.reg)
+	}
+	before := e.doc.Clone()
 	leftInlines := RichTextToInlines(full.Slice(0, lo), st.reg)
 	rightInlines := RichTextToInlines(full.Slice(hi, full.Len()), st.reg)
 
@@ -2010,7 +2013,7 @@ func (e *BlockEditor) focusEndOfPastedBlock(lastPasted *BlockNode, props contrac
 			e.requestFocusBlockID = lastTarget.ID
 			return
 		}
-		endRunes := utf8.RuneCountInString(InlinesPlainText(lastTarget.Inlines))
+		endRunes := inlinesRichRuneLen(lastTarget.Inlines)
 		e.rebuildRichStateFromAST(lastTarget, endRunes)
 		e.focusedBlockID = lastTarget.ID
 		e.requestFocusBlockID = lastTarget.ID
@@ -2055,7 +2058,7 @@ func (e *BlockEditor) handleRichBlockKey(c *ui.Context, blk *BlockNode, st *bloc
 		return true
 	}
 
-	// Multi-block selection shortcuts (Backspace/Delete, ⌘C, ⌘X)
+	// Multi-block selection shortcuts (Backspace/Delete, ⌘C, ⌘X, ⌘V, ⌘⇧V)
 	if len(e.selectedBlockIDs) > 0 {
 		if mods == ui.Cmd && key == ui.KeyC {
 			e.copySelectedBlocks(c)
@@ -2065,6 +2068,14 @@ func (e *BlockEditor) handleRichBlockKey(c *ui.Context, blk *BlockNode, st *bloc
 			e.copySelectedBlocks(c)
 			e.deleteSelectedBlocks(props)
 			return true
+		}
+		if !props.ReadOnly && key == ui.KeyV {
+			if mods == (ui.Cmd|ui.Shift) || mods == (ui.Cmd|ui.Shift|ui.Alt) {
+				return e.pasteOverSelectedBlocks(c, true, props)
+			}
+			if mods == ui.Cmd {
+				return e.pasteOverSelectedBlocks(c, false, props)
+			}
 		}
 		if !props.ReadOnly && mods == 0 && (key == ui.KeyBackspace || key == ui.KeyDelete) {
 			return e.deleteSelectedBlocks(props)
@@ -2145,6 +2156,19 @@ func (e *BlockEditor) handleRichBlockKey(c *ui.Context, blk *BlockNode, st *bloc
 	if props.ReadOnly {
 		return false
 	}
+
+	// Paste shortcuts (⌘V = smart Markdown paste, ⌘⇧V / ⌘⇧⌥V = raw plain-text paste).
+	// Handled here as well as OnCommand so keyboard-driven paste never bypasses OnCommand on
+	// platforms or test harnesses where richtext.view.key handles KeyV directly.
+	if key == ui.KeyV {
+		if mods == (ui.Cmd|ui.Shift) || mods == (ui.Cmd|ui.Shift|ui.Alt) {
+			return e.handleRichBlockPaste(c, blk, st, true, props)
+		}
+		if mods == ui.Cmd {
+			return e.handleRichBlockPaste(c, blk, st, false, props)
+		}
+	}
+
 	if len(e.selectedBlockIDs) > 0 && (key == ui.KeyLeft || key == ui.KeyRight || key == ui.KeyUp || key == ui.KeyDown || key == ui.KeyEnter) {
 		clear(e.selectedBlockIDs)
 	}
@@ -2316,22 +2340,87 @@ func (e *BlockEditor) handleRichBlockCommand(c *ui.Context, blk *BlockNode, st *
 		}
 		return false
 	case "paste":
-		if props.ReadOnly {
+		return e.handleRichBlockPaste(c, blk, st, false, props)
+	case "pasteAndMatchStyle":
+		return e.handleRichBlockPaste(c, blk, st, true, props)
+	}
+	return false
+}
+
+func readPlainClipboardTextFrom(svc ui.Services, data transfer.Data) string {
+	if s := svc.ReadClipboard(); s != "" {
+		return s
+	}
+	if b, err := data.Read(transfer.Text); err == nil && len(b) > 0 {
+		return string(b)
+	}
+	return ""
+}
+
+func (e *BlockEditor) pasteImageResolver() tiptap.ImageResolver {
+	if e.deps.OnFetchExternalImage == nil {
+		return nil
+	}
+	return func(rawTarget, alt string) *tiptap.ImageNodeAttrs {
+		target := strings.TrimSpace(rawTarget)
+		low := strings.ToLower(target)
+		if !strings.HasPrefix(low, "http://") && !strings.HasPrefix(low, "https://") {
+			return nil
+		}
+		uploaded, err := e.deps.OnFetchExternalImage(target)
+		if err != nil || uploaded == nil || strings.TrimSpace(uploaded.SHA256) == "" {
+			return nil
+		}
+		return &tiptap.ImageNodeAttrs{
+			SHA256:  uploaded.SHA256,
+			Caption: alt,
+			Width:   uploaded.Width,
+			Height:  uploaded.Height,
+		}
+	}
+}
+
+func (e *BlockEditor) handleRichBlockPaste(c *ui.Context, blk *BlockNode, st *blockRichState, plainOnly bool, props contracts.BlockEditorProps) bool {
+	if props.ReadOnly {
+		return true
+	}
+	if len(e.selectedBlockIDs) > 0 {
+		return e.pasteOverSelectedBlocks(c, plainOnly, props)
+	}
+	svc := c.Services()
+	if plainOnly {
+		data := svc.ReadClipboardData(transfer.Text)
+		rawClip := readPlainClipboardTextFrom(svc, data)
+		return e.pastePlainTextInBlock(blk, st, rawClip, props)
+	}
+
+	data := svc.ReadClipboardData(transfer.PNG, transfer.Markdown, richtext.Format, transfer.Text)
+	if pngBytes, err := data.Read(transfer.PNG); err == nil && len(pngBytes) > 0 && e.deps.OnUploadBlob != nil {
+		if uploaded, upErr := e.deps.OnUploadBlob("pasted-image.png", "image/png", pngBytes); upErr == nil && uploaded != nil {
+			e.mutateStructural(props, func() bool {
+				imgBlk := NewImageBlock(uploaded.SHA256, uploaded.Width, uploaded.Height, "")
+				e.doc.InsertBlockAfter(blk.ID, imgBlk)
+				return true
+			})
 			return true
 		}
-		svc := c.Services()
-		data := svc.ReadClipboardData(transfer.PNG)
-		if pngBytes, err := data.Read(transfer.PNG); err == nil && len(pngBytes) > 0 && e.deps.OnUploadBlob != nil {
-			if uploaded, upErr := e.deps.OnUploadBlob("pasted-image.png", "image/png", pngBytes); upErr == nil && uploaded != nil {
-				e.mutateStructural(props, func() bool {
-					imgBlk := NewImageBlock(uploaded.SHA256, uploaded.Width, uploaded.Height, "")
-					e.doc.InsertBlockAfter(blk.ID, imgBlk)
-					return true
-				})
-				return true
-			}
+	}
+
+	rawClip := ""
+	explicitMarkdown := false
+	if mdBytes, err := data.Read(transfer.Markdown); err == nil && len(mdBytes) > 0 {
+		rawClip = string(mdBytes)
+		explicitMarkdown = true
+	} else {
+		rawClip = readPlainClipboardTextFrom(svc, data)
+	}
+
+	if !explicitMarkdown {
+		// Preserve lossless in-app rich-text copies (colors, highlights, noteLinks, inlineMath)
+		// when the clipboard carries styled mygo/ui/richtext runs.
+		if rtBytes, err := data.Read(richtext.Format); err == nil && hasStyledRichClipboard(rtBytes) {
+			return false
 		}
-		rawClip := svc.ReadClipboard()
 		clipText := strings.TrimSpace(rawClip)
 		if looksLikeExternalImageURL(clipText) && e.deps.OnFetchExternalImage != nil {
 			if uploaded, err := e.deps.OnFetchExternalImage(clipText); err == nil && uploaded != nil {
@@ -2343,17 +2432,176 @@ func (e *BlockEditor) handleRichBlockCommand(c *ui.Context, blk *BlockNode, st *
 				return true
 			}
 		}
-		if st != nil && (strings.Contains(rawClip, "\n") || strings.Contains(rawClip, "\r")) {
-			pasted := ParseMarkdownBlocks(rawClip)
-			if len(pasted) >= 2 || (len(pasted) == 1 && pasted[0].Type != "paragraph") {
-				if e.pasteStructuredBlocks(blk, st, pasted, props) {
-					return true
-				}
-			}
+	}
+
+	if st == nil || strings.TrimSpace(rawClip) == "" {
+		return false
+	}
+
+	pasted := ParseMarkdownBlocksWithImages(rawClip, e.pasteImageResolver())
+	if len(pasted) == 0 {
+		return false
+	}
+	if len(pasted) == 1 && pasted[0].Type == "paragraph" {
+		if inlinesHaveFormatting(pasted[0].Inlines) {
+			return e.pasteInlineNodes(blk, st, pasted[0].Inlines, props)
 		}
 		return false
 	}
-	return false
+	return e.pasteStructuredBlocks(blk, st, pasted, props)
+}
+
+func (e *BlockEditor) pasteInlineNodes(blk *BlockNode, st *blockRichState, pastedInlines []InlineNode, props contracts.BlockEditorProps) bool {
+	if props.ReadOnly || blk == nil || st == nil || len(pastedInlines) == 0 {
+		return false
+	}
+	a, z := st.doc.Selection()
+	lo, hi := min(a, z), max(a, z)
+	full := st.doc.Text()
+	if st.doc.Version() != st.syncedVer {
+		blk.Inlines = RichTextToInlines(full, st.reg)
+	}
+	before := e.doc.Clone()
+	leftInlines := RichTextToInlines(full.Slice(0, lo), st.reg)
+	rightInlines := RichTextToInlines(full.Slice(hi, full.Len()), st.reg)
+
+	blk.Inlines = mergeInlineNodes(leftInlines, pastedInlines, rightInlines)
+	newCaret := lo + inlinesRichRuneLen(pastedInlines)
+	e.rebuildRichStateFromAST(blk, newCaret)
+	if len(rightInlines) == 0 {
+		if nextSt, okSt := e.richStates[blk.ID]; okSt && nextSt != nil && nextSt.doc != nil {
+			nextSt.doc.SetTypingAttributes(richtext.Attributes{})
+		}
+	}
+	e.focusedBlockID = blk.ID
+	e.requestFocusBlockID = blk.ID
+	e.history.Push(before, blk.ID, a, z, "", e.now())
+	if e.find.open {
+		e.recomputeFindMatches()
+	}
+	e.closeInlineMenus()
+	e.emitChange(props)
+	e.invalidate()
+	return true
+}
+
+func (e *BlockEditor) pastePlainTextInBlock(blk *BlockNode, st *blockRichState, rawText string, props contracts.BlockEditorProps) bool {
+	if props.ReadOnly || blk == nil || st == nil {
+		return false
+	}
+	plainInlines := plainTextToInlines(rawText)
+	if len(plainInlines) == 0 {
+		return true
+	}
+	a, z := st.doc.Selection()
+	lo, hi := min(a, z), max(a, z)
+	full := st.doc.Text()
+	if st.doc.Version() != st.syncedVer {
+		blk.Inlines = RichTextToInlines(full, st.reg)
+	}
+	before := e.doc.Clone()
+	leftInlines := RichTextToInlines(full.Slice(0, lo), st.reg)
+	rightInlines := RichTextToInlines(full.Slice(hi, full.Len()), st.reg)
+
+	blk.Inlines = mergeInlineNodes(leftInlines, plainInlines, rightInlines)
+	newCaret := lo + inlinesRichRuneLen(plainInlines)
+	e.rebuildRichStateFromAST(blk, newCaret)
+	e.focusedBlockID = blk.ID
+	e.requestFocusBlockID = blk.ID
+	e.history.Push(before, blk.ID, a, z, "", e.now())
+	if e.find.open {
+		e.recomputeFindMatches()
+	}
+	e.closeInlineMenus()
+	e.emitChange(props)
+	e.invalidate()
+	return true
+}
+
+func (e *BlockEditor) pasteOverSelectedBlocks(c *ui.Context, plainOnly bool, props contracts.BlockEditorProps) bool {
+	if props.ReadOnly || e.doc == nil || len(e.selectedBlockIDs) == 0 {
+		return false
+	}
+	svc := c.Services()
+	var pasted []*BlockNode
+	if plainOnly {
+		data := svc.ReadClipboardData(transfer.Text)
+		rawClip := readPlainClipboardTextFrom(svc, data)
+		if rawClip == "" {
+			return true
+		}
+		p := NewParagraphBlock("")
+		p.Inlines = plainTextToInlines(rawClip)
+		pasted = []*BlockNode{p}
+	} else {
+		data := svc.ReadClipboardData(transfer.PNG, transfer.Markdown, transfer.Text)
+		if pngBytes, err := data.Read(transfer.PNG); err == nil && len(pngBytes) > 0 && e.deps.OnUploadBlob != nil {
+			if uploaded, upErr := e.deps.OnUploadBlob("pasted-image.png", "image/png", pngBytes); upErr == nil && uploaded != nil {
+				pasted = []*BlockNode{NewImageBlock(uploaded.SHA256, uploaded.Width, uploaded.Height, "")}
+			}
+		}
+		if len(pasted) == 0 {
+			rawClip := ""
+			explicitMarkdown := false
+			if mdBytes, err := data.Read(transfer.Markdown); err == nil && len(mdBytes) > 0 {
+				rawClip = string(mdBytes)
+				explicitMarkdown = true
+			} else {
+				rawClip = readPlainClipboardTextFrom(svc, data)
+			}
+			clipText := strings.TrimSpace(rawClip)
+			if !explicitMarkdown && looksLikeExternalImageURL(clipText) && e.deps.OnFetchExternalImage != nil {
+				if uploaded, err := e.deps.OnFetchExternalImage(clipText); err == nil && uploaded != nil {
+					pasted = []*BlockNode{NewImageBlock(uploaded.SHA256, uploaded.Width, uploaded.Height, "")}
+				}
+			}
+			if len(pasted) == 0 {
+				if clipText != "" {
+					pasted = ParseMarkdownBlocksWithImages(rawClip, e.pasteImageResolver())
+				} else if rawClip != "" {
+					p := NewParagraphBlock("")
+					p.Inlines = plainTextToInlines(rawClip)
+					pasted = []*BlockNode{p}
+				}
+			}
+		}
+	}
+	if len(pasted) == 0 {
+		return true
+	}
+
+	before := e.doc.Clone()
+	prevFocus := e.focusedBlockID
+	insertAt := -1
+	var kept []*BlockNode
+	for _, b := range e.doc.Blocks {
+		if b == nil {
+			continue
+		}
+		if e.selectedBlockIDs[b.ID] {
+			if insertAt < 0 {
+				insertAt = len(kept)
+			}
+			e.deleteSubtreeStates(b)
+			continue
+		}
+		kept = append(kept, b)
+	}
+	if insertAt < 0 {
+		return false
+	}
+	e.doc.Blocks = slices.Insert(kept, insertAt, pasted...)
+	clear(e.selectedBlockIDs)
+	e.selectedBlockID = ""
+	e.focusEndOfPastedBlock(pasted[len(pasted)-1], props)
+	e.history.Push(before, prevFocus, 0, 0, "", e.now())
+	if e.find.open {
+		e.recomputeFindMatches()
+	}
+	e.closeInlineMenus()
+	e.emitChange(props)
+	e.invalidate()
+	return true
 }
 
 func looksLikeExternalImageURL(s string) bool {

@@ -14,7 +14,7 @@ import (
 var (
 	sha256Re       = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 	orderedItemRe  = regexp.MustCompile(`^(\d+)\.\s+(.*)$`)
-	hrRe           = regexp.MustCompile(`^(\*{3,}|-{3,}|_{3,})$`)
+	hrRe           = regexp.MustCompile(`^(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$`)
 	backtickRunRe  = regexp.MustCompile("`+")
 	fenceRunRe     = regexp.MustCompile("`{3,}")
 	multiSpaceRe   = regexp.MustCompile(`\s+`)
@@ -289,16 +289,23 @@ func parseMarkdownBlocksWithImages(text string, resolveImage ImageResolver) []an
 			continue
 		}
 
-		// Fenced code block: ```lang
-		if strings.HasPrefix(trimmed, "```") {
-			fenceLen := countLeadingChar(trimmed, '`')
-			lang := NormalizeCodeLanguage(strings.TrimSpace(trimmed[fenceLen:]))
+		// Fenced code block: ```lang or ~~~lang (CommonMark: backtick fence info string cannot contain backticks)
+		if (strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~")) &&
+			(trimmed[0] == '~' || !strings.ContainsRune(trimmed[countLeadingChar(trimmed, '`'):], '`')) {
+			fenceChar := trimmed[0]
+			fenceLen := countLeadingChar(trimmed, fenceChar)
+			info := strings.TrimSpace(trimmed[fenceLen:])
+			if fields := strings.Fields(info); len(fields) > 0 {
+				info = fields[0]
+			}
+			lang := NormalizeCodeLanguage(info)
+			closePrefix := strings.Repeat(string(fenceChar), fenceLen)
 			i++
 			var codeLines []string
 			for i < len(lines) {
 				closeTrimmed := strings.TrimSpace(lines[i])
-				if strings.HasPrefix(closeTrimmed, strings.Repeat("`", fenceLen)) &&
-					strings.Trim(closeTrimmed, "`") == "" {
+				if strings.HasPrefix(closeTrimmed, closePrefix) &&
+					strings.Trim(closeTrimmed, string(fenceChar)) == "" {
 					i++
 					break
 				}
@@ -406,12 +413,12 @@ func parseMarkdownBlocksWithImages(text string, resolveImage ImageResolver) []an
 			continue
 		}
 
-		// Blockquote: group consecutive lines starting with >
-		if strings.HasPrefix(trimmed, ">") {
+		// Blockquote: group consecutive quote lines
+		if isBlockquoteStartLine(trimmed) {
 			var quoteParas []any
 			for i < len(lines) {
 				t := strings.TrimSpace(lines[i])
-				if !strings.HasPrefix(t, ">") {
+				if !isBlockquoteContinueLine(t) {
 					break
 				}
 				if _, _, isToggle := parseToggleHeadingLine(t); isToggle {
@@ -749,8 +756,9 @@ func parseOrderedItemLine(trimmed string) (start int, body string, ok bool) {
 	return n, m[2], true
 }
 
-// parseInlineNodes parses basic inline Markdown (`code`, $math$, [[wikilink]], **bold**, ~~strike~~, *italic*, [label](url))
-// into Tiptap text and inline atomic nodes while preserving plain text unchanged when no complete delimiters match.
+// parseInlineNodes parses inline Markdown (`code`, $math$, [[wikilink]], ***bold italic***, **bold**, __bold__,
+// ~~strike~~, *italic*, _italic_, [label](url), <u>underline</u>, ==highlight==) into Tiptap text and inline
+// atomic nodes while preserving plain text, snake_case identifiers, ordinary URLs, and currency strings unchanged.
 func parseInlineNodes(s string) []any {
 	if s == "" {
 		return nil
@@ -767,8 +775,16 @@ func parseInlineNodes(s string) []any {
 	n := len(s)
 	i := 0
 	for i < n {
-		// Inline code: `...` or ``...`` (checked first so [[...]] inside code stays literal)
-		if s[i] == '`' {
+		// Bare URL protection: keep ordinary http(s):// and mailto: URLs verbatim so underscores,
+		// asterisks, tildes, or '$' inside URLs are never mangled into inline marks.
+		if endURL, ok := scanBareURLToken(s, i); ok {
+			plain.WriteString(s[i:endURL])
+			i = endURL
+			continue
+		}
+
+		// Inline code: `...` or ``...`` (checked first so [[...]] / $...$ / *...* inside code stays literal)
+		if s[i] == '`' && (i == 0 || s[i-1] != '\\') {
 			ticks := countLeadingChar(s[i:], '`')
 			delim := s[i : i+ticks]
 			if closeIdx := findInlineCodeClose(s, i+ticks, delim); closeIdx > i+ticks {
@@ -787,9 +803,9 @@ func parseInlineNodes(s string) []any {
 			}
 		}
 
-		// Inline math: $...$ (must be closed, no edge spaces, not $$ and not currency like $100 / $100-$200)
-		if s[i] == '$' && (i == 0 || (s[i-1] != '\\' && !isASCIIDigit(s[i-1]))) &&
-			i+1 < n && s[i+1] != '$' && s[i+1] != ' ' && s[i+1] != '\t' {
+		// Inline math: $...$ (must be closed on same line, no edge spaces, not $$ and not currency/shell vars)
+		if s[i] == '$' && (i == 0 || (s[i-1] != '\\' && !isASCIIAlnum(s[i-1]))) &&
+			i+1 < n && s[i+1] != '$' && !isInlineSpaceByte(s[i+1]) {
 			if closeIdx := findInlineMathClose(s, i+1); closeIdx > i+1 {
 				inner := s[i+1 : closeIdx]
 				if !pureCurrencyRe.MatchString(inner) {
@@ -813,7 +829,7 @@ func parseInlineNodes(s string) []any {
 		}
 
 		// Wikilink: [[note]], [[dir/note]], [[note#heading]], [[dir/note#heading]], [[note|alias]]
-		if i+1 < n && s[i] == '[' && s[i+1] == '[' && (i == 0 || s[i-1] != '\\') {
+		if i+1 < n && s[i] == '[' && s[i+1] == '[' && (i == 0 || (s[i-1] != '\\' && s[i-1] != '!')) {
 			if node, nextIdx, ok := parseWikilinkAt(s, i); ok {
 				flushPlain()
 				nextIdx = consumeOptionalNoteLinkComment(s, nextIdx, node)
@@ -823,15 +839,26 @@ func parseInlineNodes(s string) []any {
 			}
 		}
 
-		// Link: [label](url)
-		if s[i] == '[' {
-			closeBracket := strings.IndexByte(s[i+1:], ']')
-			if closeBracket > 0 && i+1+closeBracket+1 < n && s[i+1+closeBracket+1] == '(' {
-				urlStart := i + 1 + closeBracket + 2
-				closeParen := strings.IndexByte(s[urlStart:], ')')
-				if closeParen > 0 {
-					label := s[i+1 : i+1+closeBracket]
-					href := strings.TrimSpace(s[urlStart : urlStart+closeParen])
+		// Preserve unresolved Markdown image tokens ![alt](url) verbatim instead of splitting off [alt](url) as a link.
+		if i+1 < n && s[i] == '!' && s[i+1] == '[' && (i == 0 || s[i-1] != '\\') {
+			if closeBracket := findInlineLinkBracketClose(s, i+2); closeBracket >= i+2 &&
+				closeBracket+1 < n && s[closeBracket+1] == '(' {
+				if closeParen := findMarkdownImageParenClose(s, closeBracket+2); closeParen > closeBracket+2 {
+					plain.WriteString(s[i : closeParen+1])
+					i = closeParen + 1
+					continue
+				}
+			}
+		}
+
+		// Link: [label](url) (supports balanced parens in URL and optional title)
+		if s[i] == '[' && (i == 0 || (s[i-1] != '\\' && s[i-1] != '!')) {
+			if closeBracket := findInlineLinkBracketClose(s, i+1); closeBracket > i+1 &&
+				closeBracket+1 < n && s[closeBracket+1] == '(' {
+				urlStart := closeBracket + 2
+				if closeParen := findMarkdownImageParenClose(s, urlStart); closeParen > urlStart {
+					label := s[i+1 : closeBracket]
+					href := extractMarkdownImageTarget(s[urlStart:closeParen])
 					if strings.HasPrefix(href, "http://") || strings.HasPrefix(href, "https://") || strings.HasPrefix(href, "mailto:") {
 						flushPlain()
 						inner := parseInlineNodes(label)
@@ -839,45 +866,104 @@ func parseInlineNodes(s string) []any {
 							"type":  "link",
 							"attrs": map[string]any{"href": href},
 						})...)
-						i = urlStart + closeParen + 1
+						i = closeParen + 1
 						continue
 					}
 				}
 			}
 		}
 
-		// Bold: **...**
-		if i+1 < n && s[i] == '*' && s[i+1] == '*' {
-			end := strings.Index(s[i+2:], "**")
-			if end > 0 {
+		// Bold + Italic: ***...***
+		if i+3 < n && s[i] == '*' && s[i+1] == '*' && s[i+2] == '*' &&
+			(i == 0 || (s[i-1] != '*' && s[i-1] != '\\')) &&
+			s[i+3] != '*' && !isInlineSpaceByte(s[i+3]) {
+			if closeIdx := findClosingTripleDelim(s, i+3, '*'); closeIdx > i+3 {
 				flushPlain()
-				inner := parseInlineNodes(s[i+2 : i+2+end])
+				inner := parseInlineNodes(s[i+3 : closeIdx])
+				inner = addMarkToInlineNodes(inner, map[string]any{"type": "italic"})
+				inner = addMarkToInlineNodes(inner, map[string]any{"type": "bold"})
+				nodes = append(nodes, inner...)
+				i = closeIdx + 3
+				continue
+			}
+		}
+
+		// Bold + Italic: ___...___ (strict word-boundary guard for snake_case safety)
+		if i+3 < n && s[i] == '_' && s[i+1] == '_' && s[i+2] == '_' &&
+			(i == 0 || (s[i-1] != '_' && s[i-1] != '\\' && !isASCIIAlnum(s[i-1]))) &&
+			s[i+3] != '_' && !isInlineSpaceByte(s[i+3]) {
+			if closeIdx := findClosingTripleDelim(s, i+3, '_'); closeIdx > i+3 {
+				flushPlain()
+				inner := parseInlineNodes(s[i+3 : closeIdx])
+				inner = addMarkToInlineNodes(inner, map[string]any{"type": "italic"})
+				inner = addMarkToInlineNodes(inner, map[string]any{"type": "bold"})
+				nodes = append(nodes, inner...)
+				i = closeIdx + 3
+				continue
+			}
+		}
+
+		// Bold: **...**
+		if i+2 < n && s[i] == '*' && s[i+1] == '*' &&
+			(i == 0 || (s[i-1] != '*' && s[i-1] != '\\')) &&
+			s[i+2] != '*' && !isInlineSpaceByte(s[i+2]) {
+			if closeIdx := findClosingDoubleDelim(s, i+2, '*'); closeIdx > i+2 {
+				flushPlain()
+				inner := parseInlineNodes(s[i+2 : closeIdx])
 				nodes = append(nodes, addMarkToInlineNodes(inner, map[string]any{"type": "bold"})...)
-				i += end + 4
+				i = closeIdx + 2
+				continue
+			}
+		}
+
+		// Bold: __...__ (strict word-boundary guard so foo__bar__baz stays literal)
+		if i+2 < n && s[i] == '_' && s[i+1] == '_' &&
+			(i == 0 || (s[i-1] != '_' && s[i-1] != '\\' && !isASCIIAlnum(s[i-1]))) &&
+			s[i+2] != '_' && !isInlineSpaceByte(s[i+2]) {
+			if closeIdx := findClosingDoubleDelim(s, i+2, '_'); closeIdx > i+2 {
+				flushPlain()
+				inner := parseInlineNodes(s[i+2 : closeIdx])
+				nodes = append(nodes, addMarkToInlineNodes(inner, map[string]any{"type": "bold"})...)
+				i = closeIdx + 2
 				continue
 			}
 		}
 
 		// Strike: ~~...~~
-		if i+1 < n && s[i] == '~' && s[i+1] == '~' {
-			end := strings.Index(s[i+2:], "~~")
-			if end > 0 {
+		if i+2 < n && s[i] == '~' && s[i+1] == '~' &&
+			(i == 0 || (s[i-1] != '~' && s[i-1] != '\\')) &&
+			s[i+2] != '~' && !isInlineSpaceByte(s[i+2]) {
+			if closeIdx := findClosingDoubleDelim(s, i+2, '~'); closeIdx > i+2 {
 				flushPlain()
-				inner := parseInlineNodes(s[i+2 : i+2+end])
+				inner := parseInlineNodes(s[i+2 : closeIdx])
 				nodes = append(nodes, addMarkToInlineNodes(inner, map[string]any{"type": "strike"})...)
-				i += end + 4
+				i = closeIdx + 2
 				continue
 			}
 		}
 
-		// Italic: *...* (not ** and not leading space)
-		if s[i] == '*' && (i+1 >= n || s[i+1] != '*') && (i+1 < n && s[i+1] != ' ') {
-			end := strings.IndexByte(s[i+1:], '*')
-			if end > 0 && s[i+end] != ' ' {
+		// Italic: *...* (not **, not leading space, not preceded by *)
+		if i+1 < n && s[i] == '*' &&
+			(i == 0 || (s[i-1] != '*' && s[i-1] != '\\')) &&
+			s[i+1] != '*' && !isInlineSpaceByte(s[i+1]) {
+			if closeIdx := findClosingSingleDelim(s, i+1, '*'); closeIdx > i+1 {
 				flushPlain()
-				inner := parseInlineNodes(s[i+1 : i+1+end])
+				inner := parseInlineNodes(s[i+1 : closeIdx])
 				nodes = append(nodes, addMarkToInlineNodes(inner, map[string]any{"type": "italic"})...)
-				i += end + 2
+				i = closeIdx + 1
+				continue
+			}
+		}
+
+		// Italic: _..._ (strict CommonMark intraword guard so foo_bar_baz stays literal)
+		if i+1 < n && s[i] == '_' &&
+			(i == 0 || (s[i-1] != '_' && s[i-1] != '\\' && !isASCIIAlnum(s[i-1]))) &&
+			s[i+1] != '_' && !isInlineSpaceByte(s[i+1]) {
+			if closeIdx := findClosingSingleDelim(s, i+1, '_'); closeIdx > i+1 {
+				flushPlain()
+				inner := parseInlineNodes(s[i+1 : closeIdx])
+				nodes = append(nodes, addMarkToInlineNodes(inner, map[string]any{"type": "italic"})...)
+				i = closeIdx + 1
 				continue
 			}
 		}
@@ -891,6 +977,200 @@ func parseInlineNodes(s string) []any {
 
 func isASCIIDigit(b byte) bool {
 	return b >= '0' && b <= '9'
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func isASCIIAlnum(b byte) bool {
+	return isASCIIAlpha(b) || isASCIIDigit(b)
+}
+
+func isInlineSpaceByte(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+func scanBareURLToken(s string, i int) (int, bool) {
+	if i > 0 && (isASCIIAlnum(s[i-1]) || s[i-1] == '_' || s[i-1] == '-') {
+		return i, false
+	}
+	rest := s[i:]
+	prefixLen := 0
+	switch {
+	case strings.HasPrefix(rest, "https://"):
+		prefixLen = len("https://")
+	case strings.HasPrefix(rest, "http://"):
+		prefixLen = len("http://")
+	case strings.HasPrefix(rest, "mailto:"):
+		prefixLen = len("mailto:")
+	default:
+		return i, false
+	}
+	j := i + prefixLen
+	n := len(s)
+	parenDepth := 0
+	for j < n {
+		b := s[j]
+		if isInlineSpaceByte(b) || b == '<' || b == '>' || b == '"' || b == '\'' || b == '`' || b == '[' || b == ']' {
+			break
+		}
+		if b == '(' {
+			parenDepth++
+		} else if b == ')' {
+			if parenDepth == 0 {
+				break
+			}
+			parenDepth--
+		}
+		j++
+	}
+	for j > i+prefixLen {
+		last := s[j-1]
+		if last == '.' || last == ',' || last == ';' || last == ':' || last == '!' || last == '?' {
+			j--
+			continue
+		}
+		break
+	}
+	if j <= i+prefixLen {
+		return i, false
+	}
+	return j, true
+}
+
+func findInlineLinkBracketClose(s string, start int) int {
+	n := len(s)
+	for j := start; j < n; j++ {
+		if s[j] == '\n' || s[j] == '\r' {
+			return -1
+		}
+		if s[j] == '\\' {
+			j++
+			continue
+		}
+		if s[j] == '`' {
+			ticks := countLeadingChar(s[j:], '`')
+			if closeIdx := findInlineCodeClose(s, j+ticks, s[j:j+ticks]); closeIdx > j+ticks {
+				j = closeIdx + ticks - 1
+				continue
+			}
+		}
+		if s[j] == '[' {
+			return -1
+		}
+		if s[j] == ']' {
+			return j
+		}
+	}
+	return -1
+}
+
+func findClosingTripleDelim(s string, start int, ch byte) int {
+	n := len(s)
+	for j := start; j+2 < n; j++ {
+		if s[j] == '\n' || s[j] == '\r' {
+			return -1
+		}
+		if s[j] == '\\' {
+			j++
+			continue
+		}
+		if s[j] == '`' {
+			ticks := countLeadingChar(s[j:], '`')
+			if closeIdx := findInlineCodeClose(s, j+ticks, s[j:j+ticks]); closeIdx > j+ticks {
+				j = closeIdx + ticks - 1
+				continue
+			}
+		}
+		if s[j] == ch {
+			run := countLeadingChar(s[j:], ch)
+			if run == 3 && j > start && !isInlineSpaceByte(s[j-1]) {
+				if ch != '_' || j+3 >= n || (!isASCIIAlnum(s[j+3]) && s[j+3] != '_') {
+					return j
+				}
+			}
+			j += run - 1
+		}
+	}
+	return -1
+}
+
+func findClosingDoubleDelim(s string, start int, ch byte) int {
+	n := len(s)
+	for j := start; j+1 < n; j++ {
+		if s[j] == '\n' || s[j] == '\r' {
+			return -1
+		}
+		if s[j] == '\\' {
+			j++
+			continue
+		}
+		if s[j] == '`' {
+			ticks := countLeadingChar(s[j:], '`')
+			if closeIdx := findInlineCodeClose(s, j+ticks, s[j:j+ticks]); closeIdx > j+ticks {
+				j = closeIdx + ticks - 1
+				continue
+			}
+		}
+		if s[j] == ch {
+			run := countLeadingChar(s[j:], ch)
+			if run == 2 && j > start && !isInlineSpaceByte(s[j-1]) {
+				if ch != '_' || j+2 >= n || (!isASCIIAlnum(s[j+2]) && s[j+2] != '_') {
+					return j
+				}
+			}
+			// Support nested single-delim ending right at the double-delim close, e.g. `**bold *italic***`.
+			if run == 3 && (ch == '*' || ch == '_') && j > start && !isInlineSpaceByte(s[j-1]) {
+				closePos := j + 1
+				if ch != '_' || closePos+2 >= n || (!isASCIIAlnum(s[closePos+2]) && s[closePos+2] != '_') {
+					return closePos
+				}
+			}
+			j += run - 1
+		}
+	}
+	return -1
+}
+
+func findClosingSingleDelim(s string, start int, ch byte) int {
+	n := len(s)
+	for j := start; j < n; j++ {
+		if s[j] == '\n' || s[j] == '\r' {
+			return -1
+		}
+		if s[j] == '\\' {
+			j++
+			continue
+		}
+		if s[j] == '`' {
+			ticks := countLeadingChar(s[j:], '`')
+			if closeIdx := findInlineCodeClose(s, j+ticks, s[j:j+ticks]); closeIdx > j+ticks {
+				j = closeIdx + ticks - 1
+				continue
+			}
+		}
+		if s[j] == ch {
+			run := countLeadingChar(s[j:], ch)
+			if run == 1 {
+				if j > start && !isInlineSpaceByte(s[j-1]) {
+					if ch != '_' || j+1 >= n || (!isASCIIAlnum(s[j+1]) && s[j+1] != '_') {
+						return j
+					}
+				}
+				continue
+			}
+			// Support nested double-delim ending right at the single-delim close, e.g. `*italic **bold***`.
+			if run == 3 && j > start && !isInlineSpaceByte(s[j-1]) {
+				closePos := j + 2
+				if ch != '_' || closePos+1 >= n || (!isASCIIAlnum(s[closePos+1]) && s[closePos+1] != '_') {
+					return closePos
+				}
+			}
+			j += run - 1
+		}
+	}
+	return -1
 }
 
 func findInlineCodeClose(s string, start int, delim string) int {
@@ -965,6 +1245,9 @@ func parseWikilinkInner(inner string) (rawTarget, heading, label string, ok bool
 func findInlineMathClose(s string, start int) int {
 	n := len(s)
 	for j := start; j < n; j++ {
+		if s[j] == '\n' || s[j] == '\r' {
+			return -1
+		}
 		if s[j] == '\\' {
 			j++
 			continue
@@ -977,8 +1260,8 @@ func findInlineMathClose(s string, start int) int {
 			if s[j-1] == ' ' || s[j-1] == '\t' || (j+1 < n && s[j+1] == '$') {
 				return -1
 			}
-			// Reject currency ranges like $100-$200 where closing $ is followed by a digit
-			if j+1 < n && isASCIIDigit(s[j+1]) {
+			// Reject currency ranges ($100-$200) and shell variable patterns ($HOME/$USER, ${FOO}/${BAR})
+			if j+1 < n && (isASCIIAlnum(s[j+1]) || s[j+1] == '{') {
 				return -1
 			}
 			return j
