@@ -603,6 +603,7 @@ func (a *App) renderWhiteboardBreadcrumb(c *ui.Context, snap state.WorkspaceSnap
 		})
 
 		prevTitle := a.wbTitle
+		escCanceled := false
 		inp := ui.TextInputBase(c.Key("tb-wb-title-"+wbID), &a.wbTitle).
 			Label("Canvas title").
 			Width(196).
@@ -613,21 +614,32 @@ func (a *App) renderWhiteboardBreadcrumb(c *ui.Context, snap state.WorkspaceSnap
 			FontSize(design.TextSM).
 			FontWeight(500).
 			TextColor(design.ColorForeground()).
-			Placeholder("Untitled").
+			Placeholder("Untitled Canvas").
 			PlaceholderColor(design.ColorPlaceholder()).
 			CaretColor(theme.Caret()).
 			SelectionColor(theme.Selection()).
-			FocusRing(false)
+			FocusRing(false).
+			OnTextKey(func(k ui.TextKey) bool {
+				if k.Key == ui.KeyEscape {
+					escCanceled = true
+					if sum, ok := a.st.FindWhiteboard(wbID); ok {
+						a.wbTitle = whiteboardDisplayTitle(sum.Title)
+					}
+					return true
+				}
+				return false
+			})
 
 		if inp.Focused() {
 			inp.Background(design.ColorField()).Border(1, design.ColorRing())
 		} else if inp.Hovered() {
 			inp.Background(design.ColorMuted())
 		}
-		if inp.Submitted() || inp.FocusLeft() || (prevTitle != a.wbTitle && !inp.Focused()) {
-			if strings.TrimSpace(a.wbTitle) != "" {
-				a.saveWhiteboardTitle(wbID, a.wbTitle)
+		if !escCanceled && (inp.Submitted() || inp.FocusLeft() || (prevTitle != a.wbTitle && !inp.Focused())) {
+			if strings.TrimSpace(a.wbTitle) == "" {
+				a.wbTitle = "Untitled Canvas"
 			}
+			a.saveWhiteboardTitle(wbID, a.wbTitle)
 		}
 	})
 }
