@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -70,6 +72,7 @@ type WorkspaceSnapshot struct {
 	DeletedNotes       []noteops.NoteSummary
 	DeletedFolders     []noteops.FolderInfo
 	DeletedWhiteboards []model.WhiteboardSummary
+	DeletedDatabases   []model.Database
 
 	// Desktop runtime preferences (<data_dir>/desktop.json)
 	DesktopSettings config.DesktopSettings
@@ -159,6 +162,7 @@ func New(deps Deps) *AppState {
 			DeletedNotes:       []noteops.NoteSummary{},
 			DeletedFolders:     []noteops.FolderInfo{},
 			DeletedWhiteboards: []model.WhiteboardSummary{},
+			DeletedDatabases:   []model.Database{},
 			DesktopSettings:    desktopSettings,
 		},
 		prefs:               LoadUIPrefs(deps.DataDir),
@@ -526,6 +530,7 @@ func (s *AppState) Refresh(ctx context.Context) error {
 	}
 
 	activeDBs := make([]model.Database, 0, len(ws.Databases))
+	deletedDBs := make([]model.Database, 0)
 	var primaryDB *model.Database
 	for _, d := range ws.Databases {
 		if d.DeletedAt == nil {
@@ -534,8 +539,26 @@ func (s *AppState) Refresh(ctx context.Context) error {
 				cp := d
 				primaryDB = &cp
 			}
+		} else {
+			deletedDBs = append(deletedDBs, d)
 		}
 	}
+	sort.SliceStable(deletedDBs, func(i, j int) bool {
+		var di, dj int64
+		if deletedDBs[i].DeletedAt != nil {
+			di = *deletedDBs[i].DeletedAt
+		}
+		if deletedDBs[j].DeletedAt != nil {
+			dj = *deletedDBs[j].DeletedAt
+		}
+		if di != dj {
+			return di > dj
+		}
+		if deletedDBs[i].UpdatedAt != deletedDBs[j].UpdatedAt {
+			return deletedDBs[i].UpdatedAt > deletedDBs[j].UpdatedAt
+		}
+		return deletedDBs[i].ID < deletedDBs[j].ID
+	})
 
 	activeProps := make([]model.PropertyDefinition, 0, len(ws.PropertyDefinitions))
 	for _, p := range ws.PropertyDefinitions {
@@ -590,6 +613,7 @@ func (s *AppState) Refresh(ctx context.Context) error {
 		DeletedNotes:       deletedNotes,
 		DeletedFolders:     deletedFolders,
 		DeletedWhiteboards: deletedBoards,
+		DeletedDatabases:   deletedDBs,
 		DesktopSettings:    desktopSettings,
 		Version:            nextVer,
 		Loading:            false,
@@ -631,6 +655,7 @@ func (s *AppState) Snapshot() WorkspaceSnapshot {
 	snap.DeletedNotes = append([]noteops.NoteSummary{}, s.snapshot.DeletedNotes...)
 	snap.DeletedFolders = append([]noteops.FolderInfo{}, s.snapshot.DeletedFolders...)
 	snap.DeletedWhiteboards = append([]model.WhiteboardSummary{}, s.snapshot.DeletedWhiteboards...)
+	snap.DeletedDatabases = append([]model.Database{}, s.snapshot.DeletedDatabases...)
 	return snap
 }
 
@@ -847,11 +872,82 @@ func (s *AppState) BacklinkCount(noteID string) int {
 	return s.snapshot.BacklinkCounts[noteID]
 }
 
-// TrashCount returns the total number of soft-deleted items (notes + folders + whiteboards).
+// TrashCount returns the total number of soft-deleted items (notes + whiteboards + folders + collections).
+func (snap WorkspaceSnapshot) TrashCount() int {
+	return len(snap.DeletedNotes) + len(snap.DeletedWhiteboards) + len(snap.DeletedFolders) + len(snap.DeletedDatabases)
+}
+
+// TrashCount returns the total number of soft-deleted items (notes + folders + whiteboards + collections).
 func (s *AppState) TrashCount() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return len(s.snapshot.DeletedNotes) + len(s.snapshot.DeletedFolders) + len(s.snapshot.DeletedWhiteboards)
+	return s.snapshot.TrashCount()
+}
+
+// RestoreDatabase restores a soft-deleted Collection (Database) from Trash and refreshes the snapshot.
+func (s *AppState) RestoreDatabase(ctx context.Context, dbID string) error {
+	if s.noteOps == nil || strings.TrimSpace(dbID) == "" {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, err := s.noteOps.RestoreCollection(ctx, dbID); err != nil {
+		return err
+	}
+	return s.Refresh(ctx)
+}
+
+// PurgeDatabase permanently deletes a Collection (Database) and its dependent rows, then refreshes the snapshot.
+func (s *AppState) PurgeDatabase(ctx context.Context, dbID string) error {
+	if s.noteOps == nil || strings.TrimSpace(dbID) == "" {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, err := s.noteOps.DeleteCollection(ctx, dbID, true); err != nil {
+		return err
+	}
+	return s.Refresh(ctx)
+}
+
+// EmptyTrash permanently deletes all soft-deleted notes, whiteboards, folders, and collections,
+// then refreshes the snapshot.
+func (s *AppState) EmptyTrash(ctx context.Context) error {
+	if s.noteOps == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	snap := s.Snapshot()
+	var firstErr error
+	recordErr := func(err error) {
+		if err != nil && !errors.Is(err, noteops.ErrNotFound) && firstErr == nil {
+			firstErr = err
+		}
+	}
+	for _, db := range snap.DeletedDatabases {
+		_, err := s.noteOps.DeleteCollection(ctx, db.ID, true)
+		recordErr(err)
+	}
+	for _, n := range snap.DeletedNotes {
+		_, err := s.noteOps.DeleteNote(ctx, n.ID, true)
+		recordErr(err)
+	}
+	for _, wb := range snap.DeletedWhiteboards {
+		_, err := s.noteOps.DeleteWhiteboard(ctx, wb.ID, true)
+		recordErr(err)
+	}
+	for _, fld := range snap.DeletedFolders {
+		_, err := s.noteOps.DeleteFolder(ctx, fld.ID, true)
+		recordErr(err)
+	}
+	if err := s.Refresh(ctx); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	return firstErr
 }
 
 // GetBlobBitmap returns a cached *ui.Bitmap for the given CAS SHA-256 and maxSide (in pixels),

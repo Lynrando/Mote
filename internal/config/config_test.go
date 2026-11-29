@@ -142,3 +142,84 @@ func TestServerInfoDiscoveryAndMoteDataDirEnv(t *testing.T) {
 		t.Fatalf("expected server.json removed for matching PID, stat err=%v", err)
 	}
 }
+
+func TestBootstrapDataDirPersistenceAndPrecedence(t *testing.T) {
+	bootstrapPath := filepath.Join(t.TempDir(), "mote-cfg", "bootstrap.json")
+	t.Setenv(config.EnvBootstrapConfig, bootstrapPath)
+	t.Setenv("MOTE_DATA", "")
+	t.Setenv("MOTE_DATA_DIR", "")
+
+	// Before anything is saved, bootstrap returns empty and config.Load uses DefaultDataDir.
+	if got := config.LoadBootstrapDataDir(); got != "" {
+		t.Fatalf("expected empty bootstrap data dir initially, got %q", got)
+	}
+	cfgDefault, err := config.Load(nil)
+	if err != nil {
+		t.Fatalf("config.Load default: %v", err)
+	}
+	if cfgDefault.DataDir != config.DefaultDataDir() || cfgDefault.DataDirExplicit {
+		t.Fatalf("expected DefaultDataDir=%q explicit=false, got dir=%q explicit=%v",
+			config.DefaultDataDir(), cfgDefault.DataDir, cfgDefault.DataDirExplicit)
+	}
+
+	// Save a custom data dir (including a non-existent leaf folder that should be created).
+	chosenDir := filepath.Join(t.TempDir(), "MyMoteVault")
+	saved, err := config.SaveBootstrapDataDir(chosenDir)
+	if err != nil {
+		t.Fatalf("SaveBootstrapDataDir: %v", err)
+	}
+	if saved != chosenDir {
+		t.Fatalf("saved = %q, want %q", saved, chosenDir)
+	}
+	if st, err := os.Stat(chosenDir); err != nil || !st.IsDir() {
+		t.Fatalf("expected chosen data dir created on disk, stat err=%v", err)
+	}
+	if got := config.LoadBootstrapDataDir(); got != chosenDir {
+		t.Fatalf("LoadBootstrapDataDir() = %q, want %q", got, chosenDir)
+	}
+
+	// Reloading config without --data or env opens the saved data dir!
+	cfgSaved, err := config.Load(nil)
+	if err != nil {
+		t.Fatalf("config.Load saved: %v", err)
+	}
+	if cfgSaved.DataDir != chosenDir || cfgSaved.DataDirExplicit {
+		t.Fatalf("expected saved bootstrap dir %q (explicit=false), got %q explicit=%v",
+			chosenDir, cfgSaved.DataDir, cfgSaved.DataDirExplicit)
+	}
+
+	// Explicit --data flag overrides saved bootstrap data dir.
+	flagDir := filepath.Join(t.TempDir(), "flag-override")
+	cfgFlag, err := config.Load([]string{"--data", flagDir})
+	if err != nil {
+		t.Fatalf("config.Load with --data: %v", err)
+	}
+	if cfgFlag.DataDir != flagDir || !cfgFlag.DataDirExplicit {
+		t.Fatalf("expected --data override %q (explicit=true), got %q explicit=%v",
+			flagDir, cfgFlag.DataDir, cfgFlag.DataDirExplicit)
+	}
+
+	// Explicit MOTE_DATA_DIR env overrides saved bootstrap data dir.
+	envDir := filepath.Join(t.TempDir(), "env-override")
+	t.Setenv("MOTE_DATA_DIR", envDir)
+	cfgEnv, err := config.Load(nil)
+	if err != nil {
+		t.Fatalf("config.Load with env: %v", err)
+	}
+	if cfgEnv.DataDir != envDir || !cfgEnv.DataDirExplicit {
+		t.Fatalf("expected env override %q (explicit=true), got %q explicit=%v",
+			envDir, cfgEnv.DataDir, cfgEnv.DataDirExplicit)
+	}
+
+	// Validation: empty path and non-directory file path fail honestly.
+	if _, err := config.SaveBootstrapDataDir("   "); err == nil {
+		t.Fatal("expected error for empty data dir")
+	}
+	regFile := filepath.Join(t.TempDir(), "not-a-dir.txt")
+	if err := os.WriteFile(regFile, []byte("hi"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if _, err := config.SaveBootstrapDataDir(regFile); err == nil {
+		t.Fatal("expected error when saving a regular file path as data dir")
+	}
+}
