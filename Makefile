@@ -1,4 +1,4 @@
-.PHONY: build desktop serve test clean
+.PHONY: build desktop serve test package-macos clean
 
 BINARY := bin/mote
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "0.2.0-dev")
@@ -18,5 +18,8 @@ serve:
 test:
 	go test -race -count=1 ./...
 
+package-macos:
+	./scripts/package_macos.sh --version "$(VERSION)" --commit "$(COMMIT)"
+
 clean:
-	rm -rf bin/
+	rm -rf bin/ dist/
