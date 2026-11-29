@@ -395,7 +395,8 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 										PlaceholderColor(design.ColorPlaceholder()).
 										CaretColor(theme.Caret()).
 										SelectionColor(theme.Selection()).
-										FocusRing(false)
+										FocusRing(false).
+										Label("Find in page…")
 									if e.find.focusSearch {
 										inp.Focus()
 										e.find.focusSearch = false
@@ -509,13 +510,27 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 							Transition(design.WithMotion(c, design.TransitionCollapse())).
 							Children(func() {
 							ui.Box(c).Grow(1).MinWidth(100).Children(func() {
-								design.TextField(
-									c,
-									"find-replace-field",
-									&e.find.replaceWith,
-									"Replace with…",
-									design.WithFieldSize(design.FieldSm),
-								)
+								design.NewField("find-replace-field").
+									Size(design.FieldSm).
+									Render(c, func(c *ui.Context) {
+										repInp := ui.TextInputBase(c.Key("find-replace-input"), &e.find.replaceWith).
+											Grow(1).MinWidth(0).
+											Font(theme.UIFamily()).
+											FontSize(design.GeoOf().Text).
+											TextColor(design.ColorForeground()).
+											Placeholder("Replace with…").
+											PlaceholderColor(design.ColorPlaceholder()).
+											CaretColor(theme.Caret()).
+											SelectionColor(theme.Selection()).
+											FocusRing(false).
+											Label("Replace with…")
+										if repInp.Shortcut(0, ui.KeyEnter) || repInp.Submitted() {
+											e.ReplaceCurrentMatch(props)
+										}
+										if repInp.Shortcut(0, ui.KeyEscape) {
+											e.closeFindReplace()
+										}
+									})
 							})
 							design.OutlineButton("find-replace-one").
 								Size(design.ButtonSm).
@@ -539,7 +554,12 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 					}
 				})
 			})
-		pop.Absolute().Top(10).Right(16)
+		findTop := max(float32(62), e.rootBounds.Y+8)
+		if props.Compact {
+			findTop = max(float32(10), e.rootBounds.Y+8)
+		}
+		pop.Absolute().Top(findTop).Right(16)
+		e.trackOverlay(pop)
 	})
 }
 
@@ -676,6 +696,7 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, props contracts.BlockEdit
 				})
 			})
 		pop.KeepFocus()
+		e.trackOverlay(pop)
 	})
 }
 

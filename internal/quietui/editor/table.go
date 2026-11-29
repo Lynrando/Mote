@@ -1469,6 +1469,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 					}
 				})
 			pop.Absolute().Left(left).Top(top).KeepFocus()
+			e.trackOverlay(pop)
 		})
 
 	case tableMenuCol:
@@ -1603,6 +1604,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 					}
 				})
 			pop.Absolute().Left(left).Top(top).KeepFocus()
+			e.trackOverlay(pop)
 		})
 
 	default:
@@ -1764,6 +1766,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 						Render(c)
 				})
 			pop.Absolute().Left(left).Top(top).KeepFocus()
+			e.trackOverlay(pop)
 		})
 	}
 }
