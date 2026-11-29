@@ -216,13 +216,23 @@ type App struct {
 	shortcutsOpen        bool
 
 	// --- Floating Quick Note Window State ---
-	qnTitle     string
-	qnBody      string
-	qnTags      []string
-	qnTagDraft  string
-	qnDraftSeq  uint64
-	qnFocusBody bool
-	qnCloseFn   func()
+	qnEditor           contracts.BlockEditorHandle
+	qnTitle            string
+	qnPlainText        string
+	qnTags             []string
+	qnTagDraft         string
+	qnTagEditing       bool
+	qnTagFocus         bool
+	qnDestKind         qnDestKind
+	qnDestID           string
+	qnDestMenuOpen     bool
+	qnDestMenuRect     ui.Rect
+	qnPinned           bool
+	qnDraftSeq         uint64
+	qnFocusTitle       bool
+	qnFocusBody        bool
+	qnCloseFn          func()
+	onPinNoteToDesktop func(noteID string)
 }
 
 // NewApp constructs a Quiet.md desktop shell App bound to st.
@@ -254,6 +264,9 @@ func NewApp(st *state.AppState) *App {
 	a.noteEditor = editor.New(a.buildEditorDeps())
 	a.peekEditor = editor.New(a.buildEditorDeps())
 	a.historyPreviewEditor = editor.New(a.buildEditorDeps())
+	a.qnEditor = editor.New(a.buildEditorDeps())
+	a.qnEditor.SetDocument(a.quickNoteDraftID(), tiptap.EmptyDocBytes())
+	a.qnFocusBody = true
 	a.wbHandle = whiteboard.New(a.buildWhiteboardDeps())
 	a.unsubChanges = st.SubscribeChanges(a.onWorkspaceChangeEvent)
 	return a
@@ -310,6 +323,25 @@ func (a *App) SetQuickNoteCloser(fn func()) {
 	a.mu.Lock()
 	a.qnCloseFn = fn
 	a.mu.Unlock()
+}
+
+// SetOnPinNoteToDesktop registers a callback invoked when the user clicks "Pin to desktop"
+// from the floating Quick Note window (used by floating pinned note windows).
+func (a *App) SetOnPinNoteToDesktop(fn func(noteID string)) {
+	a.mu.Lock()
+	a.onPinNoteToDesktop = fn
+	a.mu.Unlock()
+}
+
+// PrepareQuickNoteForOpen refreshes focus and clears transient menus whenever the floating
+// Quick Note window is revealed via hotkey or menu bar.
+func (a *App) PrepareQuickNoteForOpen() {
+	a.qnDestMenuOpen = false
+	a.qnTagEditing = false
+	a.qnTagFocus = false
+	a.qnFocusTitle = false
+	a.qnFocusBody = true
+	a.st.Invalidate()
 }
 
 // SetSaveFileFunc overrides the native Save dialog handler (useful in tests).
