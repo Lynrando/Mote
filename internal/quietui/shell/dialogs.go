@@ -125,7 +125,7 @@ func (a *App) renderDialogs(c *ui.Context, snap state.WorkspaceSnapshot) {
 	a.renderRenameDialog(c)
 	a.renderMoveDialog(c, snap)
 	a.renderDocInfoDialog(c)
-	a.renderShortcutsDialog(c)
+	a.renderShortcutsDialog(c, snap)
 	a.renderConfirmDialog(c)
 }
 
@@ -147,33 +147,36 @@ func (a *App) renderConfirmDialog(c *ui.Context) {
 
 	ui.Overlay(c, func() {
 		design.Scrim(c, "confirm-scrim", closeDlg, func(c *ui.Context) {
-			design.NewAlertDialog("confirm-dialog").
+			dlg := design.NewAlertDialog("confirm-dialog").
 				Title(a.confirmDlg.title).
 				Description(a.confirmDlg.description).
-				OnEscape(closeDlg).
-				OnEnter(confirm).
-				Footer(func(c *ui.Context) {
-					ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-						design.OutlineButton("confirm-cancel").
+				OnEscape(closeDlg)
+			// Destructive safety: bare Enter must never accidentally trigger permanent deletion.
+			if !a.confirmDlg.destructive {
+				dlg.OnEnter(confirm)
+			}
+			dlg.Footer(func(c *ui.Context) {
+				ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
+					design.OutlineButton("confirm-cancel").
+						Size(design.ButtonSm).
+						Label("Cancel").
+						OnClick(closeDlg).
+						Render(c)
+					if a.confirmDlg.destructive {
+						design.DestructiveButton("confirm-ok").
 							Size(design.ButtonSm).
-							Label("Cancel").
-							OnClick(closeDlg).
+							Label(a.confirmDlg.confirmLabel).
+							OnClick(confirm).
 							Render(c)
-						if a.confirmDlg.destructive {
-							design.DestructiveButton("confirm-ok").
-								Size(design.ButtonSm).
-								Label(a.confirmDlg.confirmLabel).
-								OnClick(confirm).
-								Render(c)
-						} else {
-							design.PrimaryButton("confirm-ok").
-								Size(design.ButtonSm).
-								Label(a.confirmDlg.confirmLabel).
-								OnClick(confirm).
-								Render(c)
-						}
-					})
-				}).
+					} else {
+						design.PrimaryButton("confirm-ok").
+							Size(design.ButtonSm).
+							Label(a.confirmDlg.confirmLabel).
+							OnClick(confirm).
+							Render(c)
+					}
+				})
+			}).
 				Render(c, nil)
 		})
 	})
@@ -184,11 +187,9 @@ func (a *App) renderCreateFolderDialog(c *ui.Context) {
 		return
 	}
 	title := "New Folder"
-	desc := "Create a new folder at the workspace root to organize notes and canvases."
 	if a.createFolderParentID != nil && *a.createFolderParentID != "" {
 		if f, ok := a.st.FindFolder(*a.createFolderParentID); ok {
 			title = fmt.Sprintf("New Subfolder in \"%s\"", f.Name)
-			desc = "The new folder will be nested inside the current folder."
 		}
 	}
 	closeDlg := func() {
@@ -211,7 +212,6 @@ func (a *App) renderCreateFolderDialog(c *ui.Context) {
 			design.NewDialog("create-folder-dialog").
 				Width(420).
 				Title(title).
-				Description(desc).
 				Closable(closeDlg).
 				OnEscape(closeDlg).
 				OnEnter(submit).
@@ -321,6 +321,33 @@ func (a *App) renderRenameDialog(c *ui.Context) {
 	})
 }
 
+type moveFolderOption struct {
+	id    string
+	name  string
+	depth int
+}
+
+func collectMoveDialogFolders(snap state.WorkspaceSnapshot) []moveFolderOption {
+	tree := buildWorkspaceTree(snap.Folders, nil, nil)
+	var out []moveFolderOption
+	var walk func(nodes []*folderTreeNode, depth int)
+	walk = func(nodes []*folderTreeNode, depth int) {
+		for _, n := range nodes {
+			if n == nil {
+				continue
+			}
+			out = append(out, moveFolderOption{
+				id:    n.Info.ID,
+				name:  n.Info.Name,
+				depth: depth,
+			})
+			walk(n.Children, depth+1)
+		}
+	}
+	walk(tree.RootFolders, 0)
+	return out
+}
+
 func (a *App) renderMoveDialog(c *ui.Context, snap state.WorkspaceSnapshot) {
 	if !a.moveDlgOpen || a.moveDlgID == "" {
 		return
@@ -343,6 +370,13 @@ func (a *App) renderMoveDialog(c *ui.Context, snap state.WorkspaceSnapshot) {
 		a.moveDlgID = ""
 	}
 	pickFolder := func(targetFolderID *string) {
+		targetID := ""
+		if targetFolderID != nil {
+			targetID = strings.TrimSpace(*targetFolderID)
+		}
+		if targetID == currentFolderID {
+			return
+		}
 		kind := a.moveDlgKind
 		docID := a.moveDlgID
 		closeDlg()
@@ -353,12 +387,14 @@ func (a *App) renderMoveDialog(c *ui.Context, snap state.WorkspaceSnapshot) {
 		}
 	}
 
+	folders := collectMoveDialogFolders(snap)
+	isCurrentRoot := currentFolderID == ""
+
 	ui.Overlay(c, func() {
 		design.Scrim(c, "move-scrim", closeDlg, func(c *ui.Context) {
 			design.NewDialog("move-dialog").
 				Width(420).
 				Title("Move to…").
-				Description("Choose a destination folder.").
 				Closable(closeDlg).
 				OnEscape(closeDlg).
 				Footer(func(c *ui.Context) {
@@ -375,30 +411,38 @@ func (a *App) renderMoveDialog(c *ui.Context, snap state.WorkspaceSnapshot) {
 					design.ApplyScrollbar(sc, 0)
 					sc.Children(func() {
 						ui.Column(c).FillWidth().Gap(2).Children(func() {
-							design.NewMenuItem("move-root").
+							rootItem := design.NewMenuItem("move-root").
 								Icon("home").
 								Label("Workspace (Root)").
-								Checked(currentFolderID == "").
-								OnClick(func() { pickFolder(nil) }).
-								Render(c)
-							for _, f := range snap.Folders {
-								if f.DeletedAt != nil {
-									continue
-								}
-								fid := f.ID
-								label := strings.TrimSpace(f.Path)
-								if label == "" {
-									label = f.Name
-								}
-								design.NewMenuItem("move-f-" + fid).
-									Icon("folder").
-									Label(label).
-									Checked(currentFolderID == fid).
-									OnClick(func() {
+								Checked(isCurrentRoot).
+								Disabled(isCurrentRoot)
+							if !isCurrentRoot {
+								rootItem.OnClick(func() { pickFolder(nil) })
+							}
+							rootItem.Render(c)
+
+							for _, f := range folders {
+								fid := f.id
+								depth := f.depth
+								isCurrent := currentFolderID == fid
+								indentW := float32(min(depth, 5)) * 16
+								item := design.NewMenuItem("move-f-" + fid).
+									Leading(func(c *ui.Context) {
+										if indentW > 0 {
+											ui.Box(c).Width(indentW).Shrink(0)
+										}
+										design.Icon(c, "folder", 15, design.ColorForeground())
+									}).
+									Label(f.name).
+									Checked(isCurrent).
+									Disabled(isCurrent)
+								if !isCurrent {
+									item.OnClick(func() {
 										id := fid
 										pickFolder(&id)
-									}).
-									Render(c)
+									})
+								}
+								item.Render(c)
 							}
 						})
 					})
@@ -481,88 +525,59 @@ func (a *App) renderDocInfoDialog(c *ui.Context) {
 	})
 }
 
-func (a *App) renderShortcutsDialog(c *ui.Context) {
+func (a *App) renderShortcutsDialog(c *ui.Context, snap state.WorkspaceSnapshot) {
 	if !a.shortcutsOpen {
 		return
 	}
 	closeDlg := func() { a.shortcutsOpen = false }
-
-	type scEntry struct {
-		label string
-		keys  []string
-	}
-	groups := []struct {
-		title string
-		items []scEntry
-	}{
-		{
-			title: "Global & Navigation",
-			items: []scEntry{
-				{"Search & Commands", []string{"⌘", "K"}},
-				{"Search (Alternate)", []string{"⌘", "J"}},
-				{"New Document", []string{"⌘", "N"}},
-				{"Toggle Sidebar", []string{"⌘", "\\"}},
-				{"Focus Mode", []string{"⌘", "."}},
-				{"Save Now", []string{"⌘", "S"}},
-				{"Toggle Dark Mode", []string{"⌃", "⌘", "D"}},
-				{"Open Settings", []string{"⌘", ","}},
-				{"Navigate Back / Forward", []string{"⌘", "["}},
-			},
-		},
-		{
-			title: "Editing & Canvas",
-			items: []scEntry{
-				{"Find in Page", []string{"⌘", "F"}},
-				{"Find & Replace", []string{"⌘", "⌥", "F"}},
-				{"Slash Commands", []string{"/"}},
-				{"Note Link", []string{"[["}},
-				{"Undo / Redo", []string{"⌘", "Z"}},
-			},
-		},
-	}
+	groups := buildUnifiedShortcutGroups(snap)
 
 	ui.Overlay(c, func() {
 		design.Scrim(c, "shortcuts-scrim", closeDlg, func(c *ui.Context) {
+			// Allow ⌘/ inside the modal scope to toggle-close the Shortcuts dialog cleanly.
+			c.OnWindowShortcut(ui.Cmd, ui.KeySlash, closeDlg)
+
 			design.NewDialog("shortcuts-dialog").
 				Width(520).
 				Title("Shortcuts").
 				Closable(closeDlg).
 				OnEscape(closeDlg).
 				Render(c, func(c *ui.Context) {
-					ui.Column(c).FillWidth().Gap(16).Children(func() {
-						for gi, grp := range groups {
-							ui.Column(c).Key(fmt.Sprintf("sc-grp-%d", gi)).FillWidth().Gap(8).Children(func() {
-								design.Label(c, grp.title)
-								ui.Column(c).
-									FillWidth().
-									Radius(design.R).
-									Background(design.ColorMuted()).
-									Padding(6, 12).
-									Gap(2).
-									Children(func() {
-										for ri, item := range grp.items {
-											ui.Row(c).
-												Key(fmt.Sprintf("sc-row-%d-%d", gi, ri)).
-												FillWidth().
-												Height(28).
-												AlignItems(ui.Center).
-												Justify(ui.SpaceBetween).
-												Children(func() {
-													ui.Text(c, item.label).
-														SingleLine().
-														Font(theme.UIFamily()).
-														FontSize(design.TextSM).
-														TextColor(design.ColorForeground())
-													ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-														for _, k := range item.keys {
-															design.Kbd(c, k)
-														}
+					sc := ui.Scroll(c).Key("shortcuts-modal-scroll").FillWidth().MaxHeight(460)
+					design.ApplyScrollbar(sc, 0)
+					sc.Children(func() {
+						ui.Column(c).FillWidth().Gap(16).Children(func() {
+							for gi, grp := range groups {
+								ui.Column(c).Key(fmt.Sprintf("sc-grp-%d", gi)).FillWidth().Gap(8).Children(func() {
+									design.Label(c, grp.title)
+									ui.Column(c).
+										FillWidth().
+										Radius(design.R).
+										Background(design.ColorMuted()).
+										Padding(6, 12).
+										Gap(2).
+										Children(func() {
+											for _, item := range grp.items {
+												ui.Row(c).
+													Key("sc-row-"+item.id).
+													FillWidth().
+													Height(30).
+													AlignItems(ui.Center).
+													Justify(ui.SpaceBetween).
+													Gap(12).
+													Children(func() {
+														ui.Text(c, item.label).
+															SingleLine().
+															Font(theme.UIFamily()).
+															FontSize(design.TextSM).
+															TextColor(design.ColorForeground())
+														renderShortcutKeyGroups(c, item.keyGroups)
 													})
-												})
-										}
-									})
-							})
-						}
+											}
+										})
+								})
+							}
+						})
 					})
 				})
 		})

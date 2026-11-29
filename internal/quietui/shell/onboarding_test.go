@@ -40,6 +40,9 @@ func newEmptyOnboardingFixture(t *testing.T) *emptyOnboardingFixture {
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
+	t.Setenv(config.EnvBootstrapConfig, filepath.Join(dir, "bootstrap.json"))
+	t.Setenv("MOTE_DATA", "")
+	t.Setenv("MOTE_DATA_DIR", "")
 
 	cfg := config.Defaults()
 	cfg.DataDir = dir
@@ -232,7 +235,7 @@ func TestOnboardingStep1PreferencesAndNavigation(t *testing.T) {
 
 	tt := newOnboardingTester(fx.app, false)
 
-	// 1. Data directory picker updates path pill and fires ToastSuccess.
+	// 1. Data directory picker updates path pill, genuinely persists bootstrap config, and fires ToastSuccess.
 	customDir := filepath.Join(t.TempDir(), "custom-mote-vault")
 	fx.app.SetOnboardingDataDirPicker(func() (string, error) {
 		return customDir, nil
@@ -243,6 +246,22 @@ func TestOnboardingStep1PreferencesAndNavigation(t *testing.T) {
 	}
 	if !tt.HasText("Data folder updated") {
 		t.Errorf("expected ToastSuccess 'Data folder updated'; texts=%v", tt.Texts())
+	}
+	if got := config.LoadBootstrapDataDir(); got != customDir {
+		t.Fatalf("expected bootstrap data dir %q persisted, got %q", customDir, got)
+	}
+	loadedCfg, err := config.Load(nil)
+	if err != nil {
+		t.Fatalf("config.Load(nil) after onboarding data dir update: %v", err)
+	}
+	if loadedCfg.DataDir != customDir {
+		t.Fatalf("expected config.Load(nil).DataDir = %q, got %q", customDir, loadedCfg.DataDir)
+	}
+	// Verify zero CLI/developer jargon appears in Onboarding chrome.
+	for _, jargon := range []string{"--data", "CLI and MCP"} {
+		if tt.HasText(jargon) {
+			t.Errorf("Onboarding Step 1 must not show developer jargon %q; texts=%v", jargon, tt.Texts())
+		}
 	}
 
 	// 2. Hotkey pill records & persists DesktopSettings.QuickNoteHotkey; Enter while recording does NOT advance.
@@ -276,7 +295,7 @@ func TestOnboardingStep1PreferencesAndNavigation(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Bring your existing notes",
-		"Imports a copy without modifying your original files. You can also skip and import later.",
+		"Originals stay untouched.",
 		"Markdown folder",
 		"Obsidian, Typora, or any folder of Markdown files",
 		"Import folder…",
@@ -286,6 +305,9 @@ func TestOnboardingStep1PreferencesAndNavigation(t *testing.T) {
 		if !tt.HasText(want) {
 			t.Errorf("Step 2 missing expected text %q; texts=%v", want, tt.Texts())
 		}
+	}
+	if tt.HasText("Imports a copy without modifying your original files") {
+		t.Errorf("expected verbose Step 2 helper paragraph removed; texts=%v", tt.Texts())
 	}
 
 	clickOnboardingButton(t, tt, "Back")
@@ -360,6 +382,9 @@ func TestOnboardingStep2CopyOnlyImportAndFinish(t *testing.T) {
 	}
 	if !tt.HasText("Import complete") {
 		t.Errorf("expected ToastSuccess 'Import complete'; texts=%v", tt.Texts())
+	}
+	if tt.HasText("(original files untouched)") {
+		t.Errorf("expected duplicate '(original files untouched)' copy removed; texts=%v", tt.Texts())
 	}
 
 	// Verify source files are 100% untouched.
@@ -530,4 +555,55 @@ func TestOnboardingHeadless1440x900Renders(t *testing.T) {
 		t.Errorf("expected Toaster 'Import complete' visible above onboarding; texts=%v", ttLight.Texts())
 	}
 	saveOnboardingShot(t, "quiet-onboarding-step2-imported", ttLight)
+}
+
+func TestOnboardingStep1ZeroVerticalJumpOnInlineToggle(t *testing.T) {
+	fx := newEmptyOnboardingFixture(t)
+	defer fx.cleanup()
+
+	tt := newOnboardingTester(fx.app, false)
+
+	findBtnY := func(name string) float32 {
+		for _, acc := range tt.AccessAll() {
+			if acc.Role == ui.RoleButton && acc.Name == name {
+				return acc.Bounds.Y
+			}
+		}
+		t.Fatalf("button %q not found in accessibility tree", name)
+		return 0
+	}
+
+	changeYBefore := findBtnY("Change…")
+
+	// Toggle Quick Note hotkey recorder open -> expands footer hint inside Card 2.
+	defaultHK := "⌥ Space"
+	if runtime.GOOS != "darwin" {
+		defaultHK = "Alt Space"
+	}
+	clickOnboardingButton(t, tt, defaultHK)
+	if !tt.HasText("Press shortcut…") {
+		t.Fatalf("expected hotkey recording state open; texts=%v", tt.Texts())
+	}
+	changeYWhileRecording := findBtnY("Change…")
+	if changeYWhileRecording != changeYBefore {
+		t.Fatalf("Onboarding Step 1 jumped vertically when opening hotkey recorder: Change… Y %.2f -> %.2f",
+			changeYBefore, changeYWhileRecording)
+	}
+
+	// Cancel hotkey recording and open inline Data Folder editor -> header & top card must not jump.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	st := fx.app.onboardingUI()
+	onboardingStateMu.Lock()
+	st.editingDataDir = true
+	st.dataDirDraft = fx.dir
+	onboardingStateMu.Unlock()
+	tt.Frame()
+	tt.Frame()
+
+	changeYWhileEditingDir := findBtnY("Change…")
+	if changeYWhileEditingDir != changeYBefore {
+		t.Fatalf("Onboarding Step 1 jumped vertically when opening inline folder editor: Change… Y %.2f -> %.2f",
+			changeYBefore, changeYWhileEditingDir)
+	}
 }

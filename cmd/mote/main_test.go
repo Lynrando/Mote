@@ -471,3 +471,33 @@ func TestExternalMDMainWiringIntegration(t *testing.T) {
 		t.Fatalf("expected 0 external MD windows after Shutdown, got %d", mgr.Count())
 	}
 }
+
+func TestDesktopConfigLoadsSavedBootstrapDataDirAndFlagOverrides(t *testing.T) {
+	t.Setenv(config.EnvBootstrapConfig, filepath.Join(t.TempDir(), "bootstrap.json"))
+	t.Setenv("MOTE_DATA", "")
+	t.Setenv("MOTE_DATA_DIR", "")
+
+	chosenDir := filepath.Join(t.TempDir(), "onboarding-chosen-vault")
+	if _, err := config.SaveBootstrapDataDir(chosenDir); err != nil {
+		t.Fatalf("SaveBootstrapDataDir: %v", err)
+	}
+
+	// Restarting desktop with no --data flag opens the user's chosen directory.
+	cfg, err := loadDesktopConfig(nil)
+	if err != nil {
+		t.Fatalf("loadDesktopConfig(nil): %v", err)
+	}
+	if cfg.DataDir != chosenDir {
+		t.Fatalf("loadDesktopConfig(nil).DataDir = %q, want %q", cfg.DataDir, chosenDir)
+	}
+
+	// Explicit --data flag still overrides the persisted bootstrap directory.
+	overrideDir := filepath.Join(t.TempDir(), "explicit-cli-vault")
+	cfgFlag, err := loadDesktopConfig([]string{"--data", overrideDir})
+	if err != nil {
+		t.Fatalf("loadDesktopConfig(--data): %v", err)
+	}
+	if cfgFlag.DataDir != overrideDir {
+		t.Fatalf("loadDesktopConfig(--data).DataDir = %q, want %q", cfgFlag.DataDir, overrideDir)
+	}
+}
