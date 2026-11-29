@@ -8,10 +8,55 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/design"
+	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/quietui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
 )
+
+func isVisibleCollection(db model.Database) bool {
+	if db.DeletedAt != nil {
+		return false
+	}
+	if db.ID == model.DefaultDatabaseID && strings.TrimSpace(db.Name) == "" {
+		return false
+	}
+	return true
+}
+
+func collectionDisplayTitle(db model.Database) string {
+	if name := strings.TrimSpace(db.Name); name != "" {
+		return name
+	}
+	return "Untitled"
+}
+
+func collectionFolderPath(snap state.WorkspaceSnapshot, db model.Database) string {
+	if db.FolderID == nil {
+		return ""
+	}
+	fid := strings.TrimSpace(*db.FolderID)
+	if fid == "" {
+		return ""
+	}
+	for _, f := range snap.Folders {
+		if f.ID == fid && f.DeletedAt == nil {
+			if p := strings.TrimSpace(f.Path); p != "" {
+				return p
+			}
+			return strings.TrimSpace(f.Name)
+		}
+	}
+	return ""
+}
+
+func collectionSearchSubtitle(snap state.WorkspaceSnapshot, db model.Database) string {
+	meta := formatItemCount(countCollectionRows(snap, db.ID))
+	if fp := collectionFolderPath(snap, db); fp != "" {
+		return fp + " · " + meta
+	}
+	return meta
+}
 
 type searchItem struct {
 	key      string
@@ -84,34 +129,84 @@ func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs
 	var items []searchItem
 
 	if q == "" {
-		// Empty state: Recently viewed docs (notes & whiteboards) + quick actions.
-		for _, doc := range state.ResolveRecentDocs(snap, prefs.RecentNoteIDs) {
-			d := doc
-			sub := d.FolderPath
-			if d.Kind == state.DocKindWhiteboard {
-				meta := formatElementCount(d.ElementCount)
-				if sub != "" {
-					sub += " · " + meta
-				} else {
-					sub = meta
-				}
-			} else if sub == "" {
-				sub = formatRelativeTime(d.UpdatedAt)
+		// Empty state: Recently viewed docs (notes, whiteboards, & collections) + quick actions.
+		colByID := make(map[string]model.Database, len(snap.Databases))
+		for _, db := range snap.Databases {
+			if isVisibleCollection(db) {
+				colByID[db.ID] = db
 			}
+		}
+		seenRecent := make(map[string]bool, len(prefs.RecentNoteIDs))
+		appendRecentCol := func(db model.Database) {
+			rk := "col:" + db.ID
+			if seenRecent[rk] {
+				return
+			}
+			seenRecent[rk] = true
+			dbID := db.ID
 			items = append(items, searchItem{
-				key:      "recent-" + string(d.Kind) + "-" + d.ID,
+				key:      "recent-col-" + dbID,
 				section:  "Recent",
-				title:    d.DisplayTitle(),
-				subtitle: sub,
-				icon:     docKindIconName(d.Kind),
-				run: func() {
-					if d.Kind == state.DocKindWhiteboard {
-						a.OpenWhiteboard(d.ID)
-					} else {
-						a.OpenNote(d.ID)
-					}
-				},
+				title:    collectionDisplayTitle(db),
+				subtitle: collectionSearchSubtitle(snap, db),
+				icon:     "layers",
+				run:      func() { a.OpenCollection(dbID) },
 			})
+		}
+		for _, rawID := range prefs.RecentNoteIDs {
+			id := strings.TrimSpace(rawID)
+			if id == "" {
+				continue
+			}
+			if strings.HasPrefix(id, "col:") {
+				if db, ok := colByID[strings.TrimPrefix(id, "col:")]; ok {
+					appendRecentCol(db)
+				}
+				continue
+			}
+			if strings.HasPrefix(id, "db:") {
+				if db, ok := colByID[strings.TrimPrefix(id, "db:")]; ok {
+					appendRecentCol(db)
+				}
+				continue
+			}
+			if docs := state.ResolveRecentDocs(snap, []string{id}); len(docs) > 0 {
+				d := docs[0]
+				rk := string(d.Kind) + ":" + d.ID
+				if seenRecent[rk] {
+					continue
+				}
+				seenRecent[rk] = true
+				sub := d.FolderPath
+				if d.Kind == state.DocKindWhiteboard {
+					meta := formatElementCount(d.ElementCount)
+					if sub != "" {
+						sub += " · " + meta
+					} else {
+						sub = meta
+					}
+				} else if sub == "" {
+					sub = formatRelativeTime(d.UpdatedAt)
+				}
+				items = append(items, searchItem{
+					key:      "recent-" + string(d.Kind) + "-" + d.ID,
+					section:  "Recent",
+					title:    d.DisplayTitle(),
+					subtitle: sub,
+					icon:     docKindIconName(d.Kind),
+					run: func() {
+						if d.Kind == state.DocKindWhiteboard {
+							a.OpenWhiteboard(d.ID)
+						} else {
+							a.OpenNote(d.ID)
+						}
+					},
+				})
+				continue
+			}
+			if db, ok := colByID[id]; ok {
+				appendRecentCol(db)
+			}
 		}
 		items = append(items, quickActions...)
 		return items
@@ -196,7 +291,28 @@ func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs
 		})
 	}
 
-	// 2. Folders
+	// 2. Collections (excluding soft-deleted and unnamed DefaultDatabaseID, matching Sidebar)
+	for _, db := range snap.Databases {
+		if !isVisibleCollection(db) {
+			continue
+		}
+		title := collectionDisplayTitle(db)
+		fp := collectionFolderPath(snap, db)
+		hay := strings.ToLower(title + " " + fp + " " + db.Description)
+		if strings.Contains(hay, q) {
+			dbID := db.ID
+			items = append(items, searchItem{
+				key:      "col-" + dbID,
+				section:  "Collections",
+				title:    title,
+				subtitle: collectionSearchSubtitle(snap, db),
+				icon:     "layers",
+				run:      func() { a.OpenCollection(dbID) },
+			})
+		}
+	}
+
+	// 3. Folders
 	for _, f := range snap.Folders {
 		if f.DeletedAt != nil {
 			continue
@@ -289,6 +405,12 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 	if !a.searchOpen {
 		return
 	}
+	if a.searchQuery != a.searchLastQuery {
+		a.searchLastQuery = a.searchQuery
+		a.searchIndex = 0
+		a.searchScrollToSelected = true
+	}
+
 	items := a.buildSearchItems(snap, prefs)
 	if a.searchIndex >= len(items) {
 		a.searchIndex = max(0, len(items)-1)
@@ -297,17 +419,66 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 		a.searchIndex = 0
 	}
 
-	// Arrow-key navigation while palette is open
-	if c.Shortcut(0, ui.KeyDown) && len(items) > 0 {
-		a.searchIndex = (a.searchIndex + 1) % len(items)
-	}
-	if c.Shortcut(0, ui.KeyUp) && len(items) > 0 {
-		a.searchIndex = (a.searchIndex - 1 + len(items)) % len(items)
-	}
-
 	closeDlg := func() { a.searchOpen = false }
+	createNoteFromQuery := func(rawQuery string) {
+		q := strings.TrimSpace(rawQuery)
+		if q == "" {
+			return
+		}
+		curFolder := currentTargetFolderID(a.CurrentTarget())
+		a.searchOpen = false
+		ops := a.st.NoteOps()
+		if ops == nil {
+			a.ToastError("Failed to create note", "Workspace service unavailable")
+			return
+		}
+		a.flushActiveWork()
+		created, err := ops.CreateNote(context.Background(), noteops.CreateNoteInput{
+			Title:    q,
+			FolderID: curFolder,
+		})
+		if err != nil {
+			a.ToastError("Failed to create note", err.Error())
+			return
+		}
+		_ = a.st.Refresh(context.Background())
+		a.loadNoteDetailIntoEditor(created)
+		a.recordLastCreatedKind(state.DocKindNote)
+		a.OpenNote(created.ID)
+	}
+	createWhiteboardFromQuery := func(rawQuery string) {
+		q := strings.TrimSpace(rawQuery)
+		if q == "" {
+			return
+		}
+		curFolder := currentTargetFolderID(a.CurrentTarget())
+		a.searchOpen = false
+		ops := a.st.NoteOps()
+		if ops == nil {
+			a.ToastError("Failed to create canvas", "Workspace service unavailable")
+			return
+		}
+		a.flushActiveWork()
+		created, err := ops.CreateWhiteboard(context.Background(), noteops.CreateWhiteboardInput{
+			Title:    q,
+			FolderID: curFolder,
+		})
+		if err != nil {
+			a.ToastError("Failed to create canvas", err.Error())
+			return
+		}
+		_ = a.st.Refresh(context.Background())
+		a.recordLastCreatedKind(state.DocKindWhiteboard)
+		a.OpenWhiteboard(created.ID)
+	}
 	runSelected := func() {
-		if len(items) == 0 || a.searchIndex < 0 || a.searchIndex >= len(items) {
+		if len(items) == 0 {
+			if q := strings.TrimSpace(a.searchQuery); q != "" {
+				createNoteFromQuery(q)
+			}
+			return
+		}
+		if a.searchIndex < 0 || a.searchIndex >= len(items) {
 			return
 		}
 		chosen := items[a.searchIndex]
@@ -319,72 +490,70 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 
 	ui.Overlay(c, func() {
 		design.Scrim(c, "search-scrim", closeDlg, func(c *ui.Context) {
+			// Toggle-close and arrow-key navigation MUST live inside the .Modal() scrim scope
+			// so mygo/ui delivers them while the Command Palette modal is active.
+			toggleK := c.Shortcut(ui.Cmd, ui.KeyK)
+			toggleJ := c.Shortcut(ui.Cmd, ui.KeyJ)
+			if toggleK || toggleJ {
+				closeDlg()
+				return
+			}
+			keyDown := c.Shortcut(0, ui.KeyDown)
+			keyUp := c.Shortcut(0, ui.KeyUp)
+			if keyDown && len(items) > 0 {
+				a.searchIndex = (a.searchIndex + 1) % len(items)
+				a.searchScrollToSelected = true
+			}
+			if keyUp && len(items) > 0 {
+				a.searchIndex = (a.searchIndex - 1 + len(items)) % len(items)
+				a.searchScrollToSelected = true
+			}
+
 			dlg := design.NewDialog("search-dialog").
 				Width(560).
 				OnEscape(closeDlg).
+				OnEnter(runSelected).
 				Render(c, func(c *ui.Context) {
 					// Top search input
 					prevQ := a.searchQuery
 					wantFocus := a.searchFocus
 					a.searchFocus = false
-					design.TextField(c, "search-input", &a.searchQuery, "Search notes, canvases, folders, or commands…",
+					design.TextField(c, "search-input", &a.searchQuery, "Search notes, collections, canvases, folders, or commands…",
 						design.WithLeadingIcon("search"),
 						design.WithAutoFocus(wantFocus),
 						design.WithOnSubmit(func(string) { runSelected() }),
 					)
 					if a.searchQuery != prevQ {
+						a.searchLastQuery = a.searchQuery
 						a.searchIndex = 0
+						a.searchScrollToSelected = true
 					}
 
 					design.Separator(c)
 
 					// Scrollable results area
-					sc := ui.Scroll(c).Key("search-results-scroll").FillWidth().MaxHeight(360)
+					sc := ui.Scroll(c).Key("search-results-scroll").FillWidth().MaxHeight(360).TrackScroll(&a.searchScroll)
 					design.ApplyScrollbar(sc, 0)
 					sc.Children(func() {
 						ui.Column(c).FillWidth().Gap(2).Children(func() {
+							topAnchor := ui.Box(c).Key("search-results-top").Height(0)
 							if len(items) == 0 {
+								a.searchScrollToSelected = false
 								ui.Column(c).FillWidth().Padding(28, 12).Center().Gap(10).Children(func() {
 									design.MutedLabel(c, "No matching results")
 									if q := strings.TrimSpace(a.searchQuery); q != "" {
-										curFolder := currentTargetFolderID(a.CurrentTarget())
 										ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 											design.PrimaryButton("search-create-note").
 												Size(design.ButtonSm).
 												Icon("file-plus").
 												Label(fmt.Sprintf("New Note \"%s\"", truncateRunes(q, 16))).
-												OnClick(func() {
-													a.searchOpen = false
-													if ops := a.st.NoteOps(); ops != nil {
-														if created, err := ops.CreateNote(context.Background(), noteops.CreateNoteInput{
-															Title:    q,
-															FolderID: curFolder,
-														}); err == nil {
-															_ = a.st.Refresh(context.Background())
-															a.loadNoteDetailIntoEditor(created)
-															a.recordLastCreatedKind(state.DocKindNote)
-															a.OpenNote(created.ID)
-														}
-													}
-												}).
+												OnClick(func() { createNoteFromQuery(q) }).
 												Render(c)
 											design.OutlineButton("search-create-wb").
 												Size(design.ButtonSm).
 												Icon("board").
 												Label(fmt.Sprintf("New Canvas \"%s\"", truncateRunes(q, 16))).
-												OnClick(func() {
-													a.searchOpen = false
-													if ops := a.st.NoteOps(); ops != nil {
-														if created, err := ops.CreateWhiteboard(context.Background(), noteops.CreateWhiteboardInput{
-															Title:    q,
-															FolderID: curFolder,
-														}); err == nil {
-															_ = a.st.Refresh(context.Background())
-															a.recordLastCreatedKind(state.DocKindWhiteboard)
-															a.OpenWhiteboard(created.ID)
-														}
-													}
-												}).
+												OnClick(func() { createWhiteboardFromQuery(q) }).
 												Render(c)
 										})
 									}
@@ -420,6 +589,20 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 									})
 								if selected {
 									row.Background(design.ColorAccent())
+									if a.searchScrollToSelected {
+										if i == 0 {
+											topAnchor.ScrollIntoView(ui.ScrollIntoViewOptions{
+												Block:     ui.ScrollStart,
+												Animation: &design.AnimSmoothScroll,
+											})
+										} else {
+											row.ScrollIntoView(ui.ScrollIntoViewOptions{
+												Block:     ui.ScrollNearest,
+												Animation: &design.AnimSmoothScroll,
+											})
+										}
+										a.searchScrollToSelected = false
+									}
 								} else if row.Hovered() {
 									row.Background(design.ColorAccentHover())
 								}
@@ -459,6 +642,10 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 					design.Separator(c)
 
 					// Keyboard hints footer
+					enterHint := "Open"
+					if len(items) == 0 && strings.TrimSpace(a.searchQuery) != "" {
+						enterHint = "New Note"
+					}
 					ui.Row(c).FillWidth().Gap(16).AlignItems(ui.Center).Children(func() {
 						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 							design.Kbd(c, "↑")
@@ -467,7 +654,7 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 						})
 						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 							design.Kbd(c, "↵")
-							ui.Text(c, "Open").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
+							ui.Text(c, enterHint).Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
 						})
 						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 							design.Kbd(c, "Esc")
