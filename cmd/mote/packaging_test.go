@@ -118,9 +118,47 @@ func TestPackagingAssetsAndWorkflowPresent(t *testing.T) {
 		"softprops/action-gh-release@v2",
 		"generate_release_notes: true",
 		"SHA256SUMS.txt",
+		"package-cli:",
+		"-tags cli",
+		"skills/mote/SKILL.md",
 	} {
 		if !strings.Contains(workflowText, needle) {
 			t.Errorf("%s missing expected workflow directive %q", workflowPath, needle)
 		}
+	}
+
+	// 4. Standalone CLI installer script and bundled Agent Skill must exist and be well-formed.
+	cliInstallPath := filepath.Join(repoRoot, "scripts", "install_cli.sh")
+	cliInfo, err := os.Stat(cliInstallPath)
+	if err != nil {
+		t.Fatalf("stat %s: %v", cliInstallPath, err)
+	}
+	if runtime.GOOS != "windows" && cliInfo.Mode().Perm()&0o111 == 0 {
+		t.Errorf("%s mode = %o, want executable bit set", cliInstallPath, cliInfo.Mode().Perm())
+	}
+	cliInstallBytes, err := os.ReadFile(cliInstallPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", cliInstallPath, err)
+	}
+	cliInstallText := string(cliInstallBytes)
+	for _, needle := range []string{
+		"#!/usr/bin/env bash",
+		"set -euo pipefail",
+		"-tags cli",
+		"skill install",
+		"SHA256SUMS.txt",
+	} {
+		if !strings.Contains(cliInstallText, needle) {
+			t.Errorf("%s missing expected installer directive %q", cliInstallPath, needle)
+		}
+	}
+
+	skillPath := filepath.Join(repoRoot, "skills", "mote", "SKILL.md")
+	skillBytes, err := os.ReadFile(skillPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", skillPath, err)
+	}
+	if !strings.Contains(string(skillBytes), "name: mote") {
+		t.Errorf("%s missing 'name: mote' frontmatter", skillPath)
 	}
 }

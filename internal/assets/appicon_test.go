@@ -39,19 +39,16 @@ func assertRGBAImage(t *testing.T, label string, img image.Image, wantW, wantH i
 		}
 	}
 
-	// Center must contain rich opaque pixels (Mote monogram + tile).
+	// Center and lower-center must contain opaque pixels from Mote's Red Panda
+	// mascot (warm cream paper above, cinnamon-terracotta fur in lower center).
 	cx, cy := b.Min.X+wantW/2, b.Min.Y+wantH/2
 	radius := wantW / 8
 	opaqueCount := 0
-	vividBlueCount := 0
 	for y := cy - radius; y <= cy+radius; y++ {
 		for x := cx - radius; x <= cx+radius; x++ {
 			c := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
 			if c.A == 255 {
 				opaqueCount++
-				if int(c.B)-int(c.R) > 60 {
-					vividBlueCount++
-				}
 			}
 		}
 	}
@@ -59,8 +56,32 @@ func assertRGBAImage(t *testing.T, label string, img image.Image, wantW, wantH i
 	if opaqueCount != totalCenter {
 		t.Errorf("%s center opaque pixels = %d/%d, want all opaque", label, opaqueCount, totalCenter)
 	}
-	if vividBlueCount == 0 {
-		t.Errorf("%s center region had 0 vivid blue ribbon pixels", label)
+
+	// Verify warm cream-ivory background in upper-center and terracotta fur in lower-center.
+	creamCount := 0
+	for y := b.Min.Y + wantH/4; y <= b.Min.Y+wantH/3; y++ {
+		for x := cx - radius; x <= cx+radius; x++ {
+			c := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+			if c.A == 255 && c.R >= 225 && c.G >= 220 && c.B >= 210 {
+				creamCount++
+			}
+		}
+	}
+	if creamCount == 0 {
+		t.Errorf("%s upper-center region had 0 warm cream paper pixels", label)
+	}
+
+	terracottaCount := 0
+	for y := b.Min.Y + wantH/2; y <= b.Min.Y+(wantH*3)/4; y++ {
+		for x := cx - radius; x <= cx+radius; x++ {
+			c := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+			if c.A == 255 && int(c.R)-int(c.B) > 45 && c.R > 150 {
+				terracottaCount++
+			}
+		}
+	}
+	if terracottaCount == 0 {
+		t.Errorf("%s lower-center region had 0 terracotta red panda fur pixels", label)
 	}
 }
 

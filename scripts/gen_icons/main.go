@@ -40,6 +40,8 @@ func main() {
 	outDir := flag.String("out-dir", "build/icons", "output directory for platform icon assets")
 	embedOut := flag.String("embed-out", "internal/assets/mote_app_icon.png", "output path for compact embedded 256x256 runtime PNG (empty to skip)")
 	previewPath := flag.String("preview", "", "optional path to render a light/dark contact-sheet preview PNG")
+	fullBleed := flag.Bool("full-bleed", false, "crop centered square directly from full-bleed artwork (skip legacy blue-rim chroma detection)")
+	hairline := flag.Bool("hairline", true, "add a subtle 1.5px warm hairline border along the inner squircle edge (used with -full-bleed)")
 	flag.Parse()
 
 	if *srcPath == "" {
@@ -52,11 +54,18 @@ func main() {
 	}
 	fmt.Printf("Loaded %s (%s): %dx%d\n", *srcPath, format, srcImg.Bounds().Dx(), srcImg.Bounds().Dy())
 
-	rawBox, cropBox := detectSquircleBounds(srcImg)
-	fmt.Printf("Detected squircle chroma bbox: %v (%dx%d)\n", rawBox, rawBox.Dx(), rawBox.Dy())
-	fmt.Printf("Tightened square crop bbox:    %v (%dx%d)\n", cropBox, cropBox.Dx(), cropBox.Dy())
+	var cropBox image.Rectangle
+	if *fullBleed {
+		cropBox = centeredSquareBounds(srcImg)
+		fmt.Printf("Using full-bleed centered square crop: %v (%dx%d)\n", cropBox, cropBox.Dx(), cropBox.Dy())
+	} else {
+		rawBox, detected := detectSquircleBounds(srcImg)
+		cropBox = detected
+		fmt.Printf("Detected squircle chroma bbox: %v (%dx%d)\n", rawBox, rawBox.Dx(), rawBox.Dy())
+		fmt.Printf("Tightened square crop bbox:    %v (%dx%d)\n", cropBox, cropBox.Dx(), cropBox.Dy())
+	}
 
-	master := buildHIGMaster(srcImg, cropBox)
+	master := buildHIGMaster(srcImg, cropBox, *fullBleed && *hairline)
 	verifyMasterCorners(master)
 
 	if err := os.MkdirAll(*outDir, 0o755); err != nil {
@@ -211,11 +220,26 @@ func detectSquircleBounds(src image.Image) (raw image.Rectangle, crop image.Rect
 	return raw, crop
 }
 
+// centeredSquareBounds returns the largest centered square inside src.Bounds().
+func centeredSquareBounds(src image.Image) image.Rectangle {
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	side := w
+	if h < side {
+		side = h
+	}
+	minX := b.Min.X + (w-side)/2
+	minY := b.Min.Y + (h-side)/2
+	return image.Rect(minX, minY, minX+side, minY+side)
+}
+
 // buildHIGMaster extracts cropBox into an isolated tile, resamples it smoothly to
 // 824x824 using Catmull-Rom, masks it with an antialiased continuous n=5 macOS
 // superellipse centered at (100, 100) on a transparent 1024x1024 canvas, and
 // composites a subtle Apple HIG Dock contact shadow behind the tile.
-func buildHIGMaster(src image.Image, cropBox image.Rectangle) *image.NRGBA {
+// When addHairline is true, a delicate warm-charcoal inner border is blended
+// along the squircle edge so light cream-paper icons remain crisp on Light Docks.
+func buildHIGMaster(src image.Image, cropBox image.Rectangle, addHairline bool) *image.NRGBA {
 	// 1. Copy crop into standalone NRGBA so Catmull-Rom never samples outside cropBox.
 	cropped := image.NewNRGBA(image.Rect(0, 0, cropBox.Dx(), cropBox.Dy()))
 	draw.Copy(cropped, image.Point{}, src, cropBox, draw.Src, nil)
@@ -227,11 +251,13 @@ func buildHIGMaster(src image.Image, cropBox image.Rectangle) *image.NRGBA {
 	// Using half-size a = 412 - feather/2 keeps the entire 1.5px subpixel AA transition
 	// strictly inside [100, 924) with zero edge clamping or overflow.
 	bodyMask := make([]float64, masterSize*masterSize)
+	rimStrength := make([]float64, masterSize*masterSize)
 	const (
-		cx      = float64(masterSize) / 2.0
-		cy      = float64(masterSize) / 2.0
-		halfA   = float64(higBodySize)/2.0 - aaFeatherPx*0.5
-		halfFth = aaFeatherPx * 0.5
+		cx           = float64(masterSize) / 2.0
+		cy           = float64(masterSize) / 2.0
+		halfA        = float64(higBodySize)/2.0 - aaFeatherPx*0.5
+		halfFth      = aaFeatherPx * 0.5
+		hairlineInPx = 3.2
 	)
 	for y := 0; y < masterSize; y++ {
 		dy := math.Abs((float64(y) + 0.5) - cy)
@@ -258,6 +284,11 @@ func buildHIGMaster(src image.Image, cropBox image.Rectangle) *image.NRGBA {
 			} else {
 				t := (distPx + halfFth) / aaFeatherPx
 				bodyMask[rowOff+x] = 1.0 - t*t*(3.0-2.0*t)
+			}
+			if addHairline && distPx > -hairlineInPx && distPx < halfFth {
+				// Smooth bell curve along the inner edge for crisp Light-Dock separation.
+				t := clamp01((distPx + hairlineInPx) / hairlineInPx)
+				rimStrength[rowOff+x] = t * t * 0.085
 			}
 		}
 	}
@@ -293,6 +324,13 @@ func buildHIGMaster(src image.Image, cropBox image.Rectangle) *image.NRGBA {
 				fgR = float64(body.Pix[boff])
 				fgG = float64(body.Pix[boff+1])
 				fgB = float64(body.Pix[boff+2])
+				if rim := rimStrength[rowOff+x]; rim > 0 {
+					// Blend delicate warm-charcoal inner hairline (#26201C).
+					inv := 1.0 - rim
+					fgR = fgR*inv + 38.0*rim
+					fgG = fgG*inv + 32.0*rim
+					fgB = fgB*inv + 28.0*rim
+				}
 			}
 
 			// Shadow RGB is (0, 0, 0), so premultiplied output RGB is fgRGB * af.
