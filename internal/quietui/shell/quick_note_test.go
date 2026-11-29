@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/quietui/contracts"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
@@ -79,8 +80,14 @@ func TestQuickNoteVisualRenderAndRetinaPreviews(t *testing.T) {
 
 	// 1. Fresh empty scratchpad in Apple Glass Light
 	ttEmpty := newQNTester(false, theme.SurfaceGlass)
-	if !ttEmpty.HasText("Home") || !ttEmpty.HasText("⌘↵ Save  ·  Esc Close") || !ttEmpty.HasText("Save & New") || !ttEmpty.HasText("Save") {
+	if !ttEmpty.HasText("Home") || !ttEmpty.HasText("0 words · 0 chars") || !ttEmpty.HasText("Save & New") || !ttEmpty.HasText("Save") {
 		t.Fatalf("expected calm empty Quick Note chrome, texts=%v", ttEmpty.Texts())
+	}
+	if ttEmpty.HasText("⌘↵ Save  ·  Esc Close") || strings.Contains(strings.Join(ttEmpty.Texts(), " "), "⌘↵ Save") {
+		t.Fatalf("empty Quick Note footer must NOT repeat duplicate '⌘↵ Save' hint on the left, texts=%v", ttEmpty.Texts())
+	}
+	if err := ttEmpty.Click("Close"); err == nil {
+		t.Fatal("Quick Note topbar must NOT render a redundant custom × Close button")
 	}
 	writeQuickNotePreviewPNG(t, previewDir, "quick_note_empty_light.png", ttEmpty.Image())
 
@@ -467,5 +474,151 @@ func TestQuickNotePinToDesktopHookAndFallback(t *testing.T) {
 	floated, err := fx.ops.GetNote(ctx, desktopPinnedID)
 	if err != nil || floated == nil || floated.Title != "Float On Desktop" {
 		t.Fatalf("expected persisted note for desktop pin hook, err=%v note=%+v", err, floated)
+	}
+}
+
+func TestQuickNoteCmdSSaveLayersIconDefaultDBFilterAndNoCustomClose(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+	ctx := context.Background()
+
+	namedCol, err := fx.ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{Name: "Project Tracker"})
+	if err != nil {
+		t.Fatalf("CreateDatabase Project Tracker: %v", err)
+	}
+	if err := fx.st.Refresh(ctx); err != nil {
+		t.Fatalf("st.Refresh: %v", err)
+	}
+
+	// 1. Verify collectQuickNoteCollections & resolveQuickNoteDestination exclude unnamed DefaultDatabaseID
+	// and use the consistent "layers" icon for Collections.
+	snap := fx.st.Snapshot()
+	snapWithDefault := snap
+	snapWithDefault.Databases = append([]model.Database{
+		{ID: model.DefaultDatabaseID, Name: ""},
+	}, snap.Databases...)
+
+	cols := collectQuickNoteCollections(snapWithDefault)
+	foundNamed := false
+	for _, db := range cols {
+		if db.ID == model.DefaultDatabaseID && strings.TrimSpace(db.Name) == "" {
+			t.Fatalf("collectQuickNoteCollections must filter out unnamed DefaultDatabaseID, got %+v", cols)
+		}
+		if db.ID == namedCol.ID {
+			foundNamed = true
+		}
+	}
+	if !foundNamed {
+		t.Fatalf("expected named Collection %q in Quick Note destinations, got %+v", namedCol.Name, cols)
+	}
+
+	fx.app.qnDestKind = qnDestCollection
+	fx.app.qnDestID = model.DefaultDatabaseID
+	if info := fx.app.resolveQuickNoteDestination(snapWithDefault); info.kind != qnDestHome {
+		t.Fatalf("expected unnamed DefaultDatabaseID to fall back to Home, got %+v", info)
+	}
+
+	fx.app.qnDestKind = qnDestCollection
+	fx.app.qnDestID = namedCol.ID
+	destInfo := fx.app.resolveQuickNoteDestination(snapWithDefault)
+	if destInfo.kind != qnDestCollection || destInfo.icon != "layers" || destInfo.label != "Project Tracker" {
+		t.Fatalf("expected Collection destination with icon='layers', got %+v", destInfo)
+	}
+	fx.app.qnDestKind = qnDestHome
+	fx.app.qnDestID = ""
+
+	closeCount := 0
+	fx.app.SetQuickNoteCloser(func() { closeCount++ })
+
+	tt := ui.NewTesterWith(fx.app.QuickNoteView, 560, 480, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.SetTitleBar(ui.TitleBar{Height: 44, Left: 68, Bottom: 30})
+	tt.Frame()
+	tt.Frame()
+
+	// 2. No custom topbar × close button, and no duplicate "⌘↵ Save" hint on left footer.
+	if err := tt.Click("Close"); err == nil {
+		t.Fatal("Quick Note topbar must not render a custom × close button")
+	}
+	if strings.Contains(strings.Join(tt.Texts(), " "), "⌘↵ Save") {
+		t.Fatalf("Quick Note footer must not contain duplicate '⌘↵ Save' hint, texts=%v", tt.Texts())
+	}
+
+	// 3. ⌘S saves & closes Quick Note when body editor is focused.
+	tt.Type("Captured via Cmd+S from body")
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.KeyS)
+	tt.Frame()
+	if closeCount != 1 {
+		t.Fatalf("expected ⌘S from body editor to save and close Quick Note, closeCount=%d", closeCount)
+	}
+	foundBodyNote := false
+	for _, n := range fx.st.Snapshot().Notes {
+		if strings.Contains(n.Excerpt, "Captured via Cmd+S from body") {
+			foundBodyNote = true
+			break
+		}
+	}
+	if !foundBodyNote {
+		t.Fatalf("expected note saved via ⌘S from body in snapshot, notes=%+v", fx.st.Snapshot().Notes)
+	}
+
+	// 4. ⌘S saves & closes Quick Note when title input is focused.
+	// Clear the previous save toast so the top-center toast does not sit over the title input.
+	fx.app.toaster.DismissFront()
+	fx.app.PrepareQuickNoteForOpen()
+	tt.Frame()
+	tt.Frame()
+	// Jump from body start up into Title via KeyUp (testing both keyboard flow and title ⌘S).
+	tt.Key(0, ui.KeyUp)
+	tt.Frame()
+	tt.Frame()
+	tt.Type("Saved From Title CmdS")
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.KeyS)
+	tt.Frame()
+	if closeCount != 2 {
+		t.Fatalf("expected ⌘S from title input to save and close Quick Note, closeCount=%d", closeCount)
+	}
+	foundTitleNote := false
+	for _, n := range fx.st.Snapshot().Notes {
+		if n.Title == "Saved From Title CmdS" {
+			foundTitleNote = true
+			break
+		}
+	}
+	if !foundTitleNote {
+		t.Fatalf("expected note saved via ⌘S from title in snapshot, notes=%+v", fx.st.Snapshot().Notes)
+	}
+
+	// 5. ⌘S saves & closes Quick Note when inline Tag editor is focused (committing pending tag draft).
+	fx.app.PrepareQuickNoteForOpen()
+	fx.app.qnTitle = "Saved From Tag CmdS"
+	tt.Frame()
+	if err := tt.Click("Add tag"); err != nil {
+		t.Fatalf("click Add tag: %v", err)
+	}
+	tt.Frame()
+	tt.Type("quicktag")
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.KeyS)
+	tt.Frame()
+	if closeCount != 3 {
+		t.Fatalf("expected ⌘S from inline tag input to save and close Quick Note, closeCount=%d", closeCount)
+	}
+	var tagNoteID string
+	for _, n := range fx.st.Snapshot().Notes {
+		if n.Title == "Saved From Tag CmdS" {
+			tagNoteID = n.ID
+			break
+		}
+	}
+	if tagNoteID == "" {
+		t.Fatal("expected note saved via ⌘S from tag input in snapshot")
+	}
+	tagDetail, err := fx.ops.GetNote(ctx, tagNoteID)
+	if err != nil || tagDetail == nil || len(tagDetail.Tags) != 1 || tagDetail.Tags[0] != "quicktag" {
+		t.Fatalf("expected pending tag committed on ⌘S, got %+v err=%v", tagDetail, err)
 	}
 }

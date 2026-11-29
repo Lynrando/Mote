@@ -350,13 +350,87 @@ func TestPinnedNoteTopbarControlsOpenInMainAndTrashRestoreFlow(t *testing.T) {
 		t.Fatalf("expected note active in SQLite after Restore, got %+v err=%v", restored, err)
 	}
 
-	// 5. Click Close button in topbar -> flushes & invokes CloseWindow hook.
-	if err := tt.Click("Close"); err != nil {
-		t.Fatalf("click topbar Close: %v", err)
+	// 5. Topbar must NOT render a redundant custom × Close button (native traffic lights handle window close);
+	// RequestClose still flushes & invokes CloseWindow hook cleanly.
+	if err := tt.Click("Close"); err == nil {
+		t.Fatal("Pinned Note topbar must NOT render a redundant custom × Close button")
+	}
+	sess.RequestClose()
+	if closeCount != 1 {
+		t.Fatalf("expected CloseWindow invoked once via RequestClose, got %d", closeCount)
+	}
+}
+
+func TestPinnedNoteSingleSavedIndicatorAndNoTopbarClose(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+	ctx := context.Background()
+
+	note, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:       "Single Badge Sticky",
+		ContentJSON: tiptap.MarkdownToDocBytes("Initial body"),
+	})
+	if err != nil {
+		t.Fatalf("CreateNote: %v", err)
+	}
+	if err := fx.st.Refresh(ctx); err != nil {
+		t.Fatalf("st.Refresh: %v", err)
+	}
+
+	sess := fx.app.NewPinnedNoteSession(note.ID, PinnedNoteHooks{})
+	defer sess.Close()
+
+	tt := ui.NewTesterWith(sess.View, 460, 540, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.SetTitleBar(ui.TitleBar{Height: 42, Left: 68, Bottom: 30})
+	tt.Frame()
+	tt.Frame()
+
+	// Topbar has Pin toggle + Open in main window, and NO custom × Close button.
+	if err := tt.Click("Close"); err == nil {
+		t.Fatal("Pinned Note topbar must NOT contain a custom × Close button")
+	}
+	if !tt.HasText("Pinned") {
+		t.Fatalf("expected initial topbar status 'Pinned', texts=%v", tt.Texts())
+	}
+
+	countSaved := func(texts []string) int {
+		n := 0
+		for _, s := range texts {
+			if strings.TrimSpace(s) == "Saved" {
+				n++
+			}
+		}
+		return n
+	}
+
+	// 1. Edit title and press ⌘S -> exactly ONE "Saved" indicator in topbar (no duplicate bottom pill).
+	if err := tt.Click("Pinned note title"); err != nil {
+		t.Fatalf("click Pinned note title: %v", err)
 	}
 	tt.Frame()
-	if closeCount != 1 {
-		t.Fatalf("expected CloseWindow invoked once, got %d", closeCount)
+	tt.Type(" Edited")
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.KeyS)
+	tt.Frame()
+
+	if got := countSaved(tt.Texts()); got != 1 {
+		t.Fatalf("expected exactly 1 'Saved' badge after ⌘S on dirty note, got %d (texts=%v)", got, tt.Texts())
+	}
+
+	// 2. Esc clears the "Saved" badge back to "Pinned" without closing the window.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if got := countSaved(tt.Texts()); got != 0 || !tt.HasText("Pinned") {
+		t.Fatalf("expected Esc to clear 'Saved' status back to 'Pinned', savedCount=%d texts=%v", got, tt.Texts())
+	}
+
+	// 3. Pressing ⌘S on an already-clean note also shows exactly ONE "Saved" confirmation in topbar.
+	tt.Key(ui.Cmd, ui.KeyS)
+	tt.Frame()
+	if got := countSaved(tt.Texts()); got != 1 {
+		t.Fatalf("expected exactly 1 'Saved' badge after ⌘S on clean note, got %d (texts=%v)", got, tt.Texts())
 	}
 }
 

@@ -64,8 +64,8 @@ type PinnedNoteSession struct {
 	savingCount       int
 	saveTimer         *time.Timer
 	lastSavedAt       time.Time
-	saveToastShow     bool
-	saveToastUntil    time.Time
+	savedConfirmShow  bool
+	savedConfirmUntil time.Time
 	extReloadNote     *noteops.NoteDetail
 	extReloadTrashed  bool
 	extReloadMissing  bool
@@ -285,20 +285,23 @@ func (s *PinnedNoteSession) RequestClose() {
 	}
 }
 
-// SaveNow flushes edits synchronously and displays a subtle non-blocking "Saved" toast pill.
+// SaveNow flushes edits synchronously and shows a single calm "Saved" confirmation in the topbar status.
 func (s *PinnedNoteSession) SaveNow() {
-	s.Flush()
+	if !s.flushAndReport() {
+		return
+	}
 	s.mu.Lock()
-	s.saveToastShow = true
-	s.saveToastUntil = time.Time{}
+	s.savedConfirmShow = true
+	s.savedConfirmUntil = time.Time{}
 	s.mu.Unlock()
 	s.invalidate()
 }
 
 func (s *PinnedNoteSession) dismissToasts() {
 	s.mu.Lock()
-	s.saveToastShow = false
-	s.saveToastUntil = time.Time{}
+	s.savedConfirmShow = false
+	s.savedConfirmUntil = time.Time{}
+	s.lastSavedAt = time.Time{}
 	s.mu.Unlock()
 	s.toaster.DismissFront()
 }
@@ -461,6 +464,10 @@ func (s *PinnedNoteSession) persistPending() {
 // Flush synchronously flushes the block editor buffer and persists any pending changes to SQLite.
 // Idempotent and safe to call on ⌘S, Open-in-Main, window close, and application shutdown.
 func (s *PinnedNoteSession) Flush() {
+	_ = s.flushAndReport()
+}
+
+func (s *PinnedNoteSession) flushAndReport() bool {
 	if s.editor != nil {
 		s.editor.Flush()
 	}
@@ -473,7 +480,7 @@ func (s *PinnedNoteSession) Flush() {
 	if s.trashed || s.missing || s.noteID == "" {
 		s.dirty = false
 		s.mu.Unlock()
-		return
+		return false
 	}
 	dirty := s.dirty
 	title := s.pendingTitle
@@ -487,7 +494,7 @@ func (s *PinnedNoteSession) Flush() {
 	}
 	if !dirty {
 		s.mu.Unlock()
-		return
+		return true
 	}
 	if len(bytes.TrimSpace(rawJSON)) == 0 {
 		if s.editor != nil {
@@ -510,6 +517,7 @@ func (s *PinnedNoteSession) Flush() {
 	}
 	if ops == nil {
 		s.mu.Lock()
+		s.dirty = true
 		s.savingCount--
 		if s.savingCount <= 0 {
 			s.savingCount = 0
@@ -518,7 +526,7 @@ func (s *PinnedNoteSession) Flush() {
 			s.savingJSON = nil
 		}
 		s.mu.Unlock()
-		return
+		return false
 	}
 
 	titleVal := title
@@ -546,6 +554,8 @@ func (s *PinnedNoteSession) Flush() {
 			s.extReloadNote = nil
 			s.hasExtStateUpdate = false
 		}
+	} else if err != nil {
+		s.dirty = true
 	}
 	s.savingCount--
 	if s.savingCount <= 0 {
@@ -556,11 +566,17 @@ func (s *PinnedNoteSession) Flush() {
 	}
 	s.mu.Unlock()
 
-	if err == nil && updated != nil {
+	if err != nil {
+		s.toaster.Show(design.NewToast(design.ToastError, "Failed to save note").Description(err.Error()))
+		s.invalidate()
+		return false
+	}
+	if updated != nil {
 		s.syncWindowTitle(updated.Title)
 		s.st.RefreshAsync()
 		s.invalidate()
 	}
+	return true
 }
 
 func (s *PinnedNoteSession) onWorkspaceChangeEvent(ev model.ChangeEvent) {
@@ -936,68 +952,8 @@ func (s *PinnedNoteSession) View(c *ui.Context) {
 		s.dismissToasts()
 	}
 
-	// 4. Subtle non-blocking bottom "Saved" pill toast + per-window Toaster for undo/error actions.
-	s.renderSavedPillToast(c, isGlass)
+	// 4. Per-window Toaster for undo/error actions (save confirmation lives solely in the topbar status).
 	s.toaster.Render(c)
-}
-
-func (s *PinnedNoteSession) renderSavedPillToast(c *ui.Context, isGlass bool) {
-	now := c.Now()
-	s.mu.Lock()
-	show := s.saveToastShow
-	until := s.saveToastUntil
-	if show && until.IsZero() {
-		until = now.Add(1800 * time.Millisecond)
-		s.saveToastUntil = until
-	}
-	if show && !now.Before(until) {
-		s.saveToastShow = false
-		s.saveToastUntil = time.Time{}
-		show = false
-	}
-	s.mu.Unlock()
-
-	if !show {
-		return
-	}
-	if rem := until.Sub(now); rem > 0 {
-		c.After(rem)
-	}
-
-	ui.Overlay(c, func() {
-		ui.Box(c).Key("pn-saved-toast-wrap").
-			Absolute().
-			Bottom(14).
-			Left(0).
-			Right(0).
-			AlignItems(ui.Center).
-			PassThrough().
-			Children(func() {
-				pillBg := design.ColorPopover()
-				if isGlass {
-					pillBg = design.ColorSurfaceGlassPill()
-				}
-				pill := ui.Row(c).Key("pn-saved-toast-pill").
-					Height(28).
-					Padding(0, 12, 0, 10).
-					Gap(6).
-					Radius(design.RadiusPill).
-					Background(pillBg).
-					Border(0.5, design.ColorCardBorder()).
-					AlignItems(ui.Center).
-					PassThrough()
-				design.ApplyShadows(pill, design.ShadowSm())
-				pill.Children(func() {
-					design.Icon(c, "check", 13, design.Pick(0x16a34a, 0x4ade80))
-					ui.Text(c, "Saved").
-						SingleLine().
-						Font(theme.UIFamily()).
-						FontSize(12).
-						FontWeight(500).
-						TextColor(design.ColorForeground())
-				})
-			})
-	})
 }
 
 func (s *PinnedNoteSession) renderHeader(
@@ -1007,6 +963,35 @@ func (s *PinnedNoteSession) renderHeader(
 	lastSavedAt time.Time,
 ) {
 	alwaysOnTop := s.IsAlwaysOnTop()
+
+	now := c.Now()
+	s.mu.Lock()
+	showSavedConfirm := s.savedConfirmShow
+	confirmUntil := s.savedConfirmUntil
+	if showSavedConfirm && confirmUntil.IsZero() {
+		confirmUntil = now.Add(2200 * time.Millisecond)
+		s.savedConfirmUntil = confirmUntil
+	}
+	if showSavedConfirm && !now.Before(confirmUntil) {
+		s.savedConfirmShow = false
+		s.savedConfirmUntil = time.Time{}
+		showSavedConfirm = false
+	}
+	s.mu.Unlock()
+
+	var recentAutosaveRem time.Duration
+	if !lastSavedAt.IsZero() {
+		if rem := 2500*time.Millisecond - time.Since(lastSavedAt); rem > 0 {
+			recentAutosaveRem = rem
+		}
+	}
+	if showSavedConfirm {
+		if rem := confirmUntil.Sub(now); rem > 0 {
+			c.After(rem)
+		}
+	} else if recentAutosaveRem > 0 {
+		c.After(recentAutosaveRem)
+	}
 
 	// Subtle live sync/status dot & muted badge
 	dotCol := design.Alpha(design.Pick(0x16a34a, 0x4ade80), 0.72)
@@ -1028,7 +1013,7 @@ func (s *PinnedNoteSession) renderHeader(
 	case dirty:
 		dotCol = design.Pick(0xd97706, 0xfbbf24)
 		statusText = "Editing"
-	case !lastSavedAt.IsZero() && time.Since(lastSavedAt) < 2500*time.Millisecond:
+	case showSavedConfirm || recentAutosaveRem > 0:
 		dotCol = design.Pick(0x16a34a, 0x4ade80)
 		statusText = "Saved"
 	}
@@ -1069,7 +1054,7 @@ func (s *PinnedNoteSession) renderHeader(
 			// Middle: generous draggable handle
 			ui.Box(c).Key("pn-header-drag").Grow(1).FillHeight().DragWindow()
 
-			// Right: Always-on-top toggle + Open in main window + Close
+			// Right: Always-on-top toggle + Open in main window (native macOS traffic lights handle window close)
 			ui.Row(c).Key("pn-header-actions").Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
 				pinLabel := "Always on top"
 				pinIcon := "pin-off"
@@ -1121,27 +1106,6 @@ func (s *PinnedNoteSession) renderHeader(
 				}
 				openBtn.Children(func() {
 					design.Icon(c, "external-link", 13.5, openIconCol)
-				})
-
-				closeBtn := ui.ButtonBase(c.Key("pn-close-btn")).
-					Label("Close").
-					Tooltip("Close").
-					Size(26, 26).
-					Radius(iconR).
-					Center().
-					FocusRing(false).
-					Cursor(ui.CursorPointer).
-					Shrink(0).
-					Transition(design.WithMotion(c, design.TransitionColors())).
-					OnClick(func() { s.RequestClose() })
-
-				closeIconCol := design.ColorMutedForeground()
-				if closeBtn.Hovered() {
-					closeBtn.Background(design.ColorWashHover())
-					closeIconCol = design.ColorForeground()
-				}
-				closeBtn.Children(func() {
-					design.Icon(c, "x", 14, closeIconCol)
 				})
 			})
 		})
