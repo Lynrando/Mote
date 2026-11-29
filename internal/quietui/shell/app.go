@@ -233,6 +233,7 @@ type App struct {
 	qnFocusBody        bool
 	qnCloseFn          func()
 	onPinNoteToDesktop func(noteID string)
+	pinnedSessions     map[*PinnedNoteSession]struct{}
 }
 
 // NewApp constructs a Quiet.md desktop shell App bound to st.
@@ -260,6 +261,7 @@ func NewApp(st *state.AppState) *App {
 		wbNoteEditors:     make(map[string]contracts.BlockEditorHandle),
 		wbThumbCache:      make(map[string]*ui.SVG),
 		wbThumbFailed:     make(map[string]bool),
+		pinnedSessions:    make(map[*PinnedNoteSession]struct{}),
 	}
 	a.noteEditor = editor.New(a.buildEditorDeps())
 	a.peekEditor = editor.New(a.buildEditorDeps())
@@ -326,11 +328,89 @@ func (a *App) SetQuickNoteCloser(fn func()) {
 }
 
 // SetOnPinNoteToDesktop registers a callback invoked when the user clicks "Pin to desktop"
-// from the floating Quick Note window (used by floating pinned note windows).
+// from Quick Note, Note Topbar, Document menu, Sidebar, or Home cards.
 func (a *App) SetOnPinNoteToDesktop(fn func(noteID string)) {
 	a.mu.Lock()
 	a.onPinNoteToDesktop = fn
 	a.mu.Unlock()
+}
+
+// PinNoteToDesktop flushes any pending edits for noteID in the main editor and opens
+// (or focuses) noteID in an independent always-on-top desktop sticky window.
+func (a *App) PinNoteToDesktop(noteID string) {
+	id := strings.TrimSpace(noteID)
+	if id == "" {
+		return
+	}
+	if a.activeNoteID == id {
+		a.flushActiveNote()
+	}
+	a.mu.Lock()
+	pinFn := a.onPinNoteToDesktop
+	a.mu.Unlock()
+	if pinFn != nil {
+		pinFn(id)
+		return
+	}
+	a.ToastInfo("Desktop pinning unavailable")
+}
+
+// FocusPinnedNoteInMain brings noteID to the foreground in the main Mote shell,
+// exiting Settings/menus and reloading the latest persisted content if already open.
+func (a *App) FocusPinnedNoteInMain(noteID string) {
+	id := strings.TrimSpace(noteID)
+	if id == "" {
+		return
+	}
+	a.closeAllMenus()
+	if a.route == RouteSettings {
+		a.CloseSettings()
+	}
+	cur := a.st.History().Current()
+	if cur.Kind == state.NavNote && cur.ID == id {
+		a.mu.Lock()
+		dirty := a.noteDirty || a.noteSaving || a.noteSavingCount > 0
+		a.mu.Unlock()
+		if !dirty {
+			a.ensureNoteLoaded(id, true)
+			a.noteExtVer++
+		}
+		a.route = RouteNote
+		a.st.Invalidate()
+		return
+	}
+	a.OpenNote(id)
+}
+
+func (a *App) registerPinnedSession(s *PinnedNoteSession) {
+	if s == nil {
+		return
+	}
+	a.mu.Lock()
+	if a.pinnedSessions == nil {
+		a.pinnedSessions = make(map[*PinnedNoteSession]struct{})
+	}
+	a.pinnedSessions[s] = struct{}{}
+	a.mu.Unlock()
+}
+
+func (a *App) unregisterPinnedSession(s *PinnedNoteSession) {
+	if s == nil {
+		return
+	}
+	a.mu.Lock()
+	delete(a.pinnedSessions, s)
+	a.mu.Unlock()
+}
+
+func (a *App) snapshotPinnedSessions() []*PinnedNoteSession {
+	a.mu.Lock()
+	out := make([]*PinnedNoteSession, 0, len(a.pinnedSessions))
+	for s := range a.pinnedSessions {
+		out = append(out, s)
+	}
+	a.mu.Unlock()
+	return out
 }
 
 // PrepareQuickNoteForOpen refreshes focus and clears transient menus whenever the floating
@@ -361,6 +441,9 @@ func (a *App) SetOpenImportFilesFunc(fn func() ([]ImportFile, error)) {
 // Close flushes active work and releases timers and subscriptions.
 func (a *App) Close() {
 	a.FlushAll()
+	for _, s := range a.snapshotPinnedSessions() {
+		s.Close()
+	}
 	a.mu.Lock()
 	if a.closed {
 		a.mu.Unlock()
@@ -379,11 +462,14 @@ func (a *App) Close() {
 	}
 }
 
-// FlushAll synchronously persists pending edits in the active note and whiteboards.
+// FlushAll synchronously persists pending edits in the active note, pinned windows, and whiteboards.
 func (a *App) FlushAll() {
 	a.flushActiveNote()
 	a.flushPeekNote()
 	a.flushTemplateEditor()
+	for _, s := range a.snapshotPinnedSessions() {
+		s.Flush()
+	}
 	if a.wbHandle != nil {
 		_ = a.wbHandle.FlushSave()
 	}
