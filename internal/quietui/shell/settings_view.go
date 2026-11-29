@@ -54,6 +54,16 @@ func (a *App) settingsUI() *settingsViewState {
 	return st
 }
 
+func (a *App) resetSettingsTransientUI() {
+	st := a.settingsUI()
+	settingsStateMu.Lock()
+	st.hotkeyRecording = false
+	st.hotkeyNeedFocus = false
+	st.hotkeyErr = ""
+	st.confirmEmptyTrash = false
+	settingsStateMu.Unlock()
+}
+
 func (a *App) SetSurfaceMaterial(preset theme.SurfacePreset) {
 	theme.SetSurface(preset)
 	_ = a.st.UpdatePrefs(func(p *state.UIPrefs) {
@@ -160,38 +170,21 @@ func (a *App) renderSettingsView(c *ui.Context) {
 					MaxWidth(settingsContentMaxW).
 					Gap(22).
 					Children(func() {
-						// Header row: Back button + "Settings" (24pt bold) on left + 3 clean pill tabs on right
+						// Header row: "Settings" (24pt bold) on left + 3 clean pill tabs on right
+						// (Topbar already provides the single "← Back > Settings" navigation pill.)
 						ui.Row(c).Key("settings-header").
 							FillWidth().
 							AlignItems(ui.Center).
 							Justify(ui.SpaceBetween).
 							Gap(16).
 							Children(func() {
-								ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-									design.GhostButton("settings-back-btn").
-										Size(design.ButtonSm).
-										Icon("arrow-left").
-										Tooltip("Back to workspace (Esc)").
-										OnClick(func() {
-											settingsStateMu.Lock()
-											st.hotkeyRecording = false
-											st.hotkeyNeedFocus = false
-											st.hotkeyErr = ""
-											st.confirmEmptyTrash = false
-											settingsStateMu.Unlock()
-											a.CloseSettings()
-										}).
-										Render(c).
-										Label("Back")
-
-									ui.Text(c, "Settings").
-										SingleLine().
-										Font(theme.UIFamily()).
-										FontSize(24).
-										FontWeight(700).
-										FixedLineHeight(30).
-										TextColor(design.ColorForeground())
-								})
+								ui.Text(c, "Settings").
+									SingleLine().
+									Font(theme.UIFamily()).
+									FontSize(24).
+									FontWeight(700).
+									FixedLineHeight(30).
+									TextColor(design.ColorForeground())
 
 								type tabSpec struct {
 									key   string

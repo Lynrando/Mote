@@ -96,7 +96,10 @@ func (a *App) renderSettingsTopBar(c *ui.Context, prefs state.UIPrefs) {
 				Icon("arrow-left").
 				Label("Back").
 				Tooltip("Back to workspace (Esc)").
-				OnClick(func() { a.CloseSettings() }).
+				OnClick(func() {
+					a.resetSettingsTransientUI()
+					a.CloseSettings()
+				}).
 				Render(c)
 			renderCrumbSep(c)
 			ui.Text(c, "Settings").
