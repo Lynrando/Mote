@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -339,16 +338,25 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 				}
 			})
 
-		// 2. Centered main content stage (Hero + Apple Glass / Minimal cards)
+		// 2. Top-anchored main content stage (Hero + Apple Glass / Minimal cards).
+		// Using viewport-derived top padding instead of Justify(ui.Center) prevents the logo,
+		// title, and cards from jumping vertically whenever inline editors/recorders expand.
+		_, winH := c.Size()
+		stageTop := topPad + 36
+		availH := winH - stageTop - 78
+		stagePadTop := float32(56)
+		if availH > 380 {
+			stagePadTop = min(max((availH-380)*0.46, 56), 184)
+		}
 		ui.Column(c).Key("onboarding-stage").
 			Absolute().
-			Top(topPad+36).
+			Top(stageTop).
 			Bottom(78).
 			Left(0).
 			Right(0).
 			AlignItems(ui.Center).
-			Justify(ui.Center).
-			Padding(0, 32).
+			Justify(ui.Start).
+			Padding(stagePadTop, 32, 0, 32).
 			Children(func() {
 				if step == 0 {
 					a.renderOnboardingStep1(c, snap, st, dataDirOverride, dataDirSaved, editingDataDir)
@@ -601,7 +609,7 @@ func (a *App) renderOnboardingDataDirCard(
 				AlignItems(ui.Center).
 				Children(func() {
 					design.Icon(c, "check", 13, theme.Hex(0x16a34a))
-					ui.Text(c, "New data folder saved (takes effect on restart or with --data)").
+					ui.Text(c, "Saved — takes effect on next launch.").
 						Font(theme.UIFamily()).
 						FontSize(design.TextXS).
 						TextColor(design.ColorMutedForeground()).
@@ -635,7 +643,7 @@ func (a *App) renderOnboardingDataDirCard(
 		"folder",
 		"Data folder",
 		badgeFn,
-		"Notes, collections, and canvases live locally here, ready for CLI and MCP",
+		"Notes, collections, and canvases stored locally.",
 		func() {
 			design.OutlineButton("onboarding-datadir-change").
 				Size(design.ButtonSm).
@@ -712,15 +720,20 @@ func (a *App) applyOnboardingDataDir(raw string) {
 	if clean == "" {
 		return
 	}
+	savedDir, err := config.SaveBootstrapDataDir(clean)
+	if err != nil {
+		a.ToastError("Failed to save data folder", err.Error())
+		return
+	}
 	st := a.onboardingUI()
 	onboardingStateMu.Lock()
-	st.dataDirOverride = clean
-	st.dataDirDraft = clean
+	st.dataDirOverride = savedDir
+	st.dataDirDraft = savedDir
 	st.editingDataDir = false
 	st.dataDirSaved = true
 	onboardingStateMu.Unlock()
 
-	a.ToastSuccess("Data folder updated", compactOnboardingPath(clean))
+	a.ToastSuccess("Data folder updated", compactOnboardingPath(savedDir))
 }
 
 func (a *App) renderOnboardingHotkeyCard(
@@ -818,7 +831,7 @@ func (a *App) renderOnboardingHotkeyCard(
 		"keyboard",
 		"Quick Note",
 		nil,
-		"Press from any app to capture a quick thought in a floating window",
+		"Capture a quick thought from any app.",
 		func() {
 			hkEl := design.OutlineButton("onboarding-qn-hotkey-btn").
 				Size(design.ButtonSm).
@@ -929,66 +942,7 @@ func formatUIModsAndKeyAccelerator(mods ui.Modifiers, keyTok string) string {
 // formatOnboardingAccelerator formats global accelerator syntax (e.g. "Alt+Space", "CmdOrCtrl+Shift+Q")
 // into Quiet.md's crisp macOS/desktop keycap label (e.g. "⌥ Space", "⌘ ⇧ Q").
 func formatOnboardingAccelerator(acc string) string {
-	raw := strings.TrimSpace(acc)
-	if raw == "" {
-		raw = config.DefaultQuickNoteHotkey
-	}
-	isMac := runtime.GOOS == "darwin"
-	parts := strings.Split(raw, "+")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		tok := strings.ToLower(strings.TrimSpace(p))
-		if tok == "" {
-			continue
-		}
-		switch tok {
-		case "cmdorctrl", "commandorcontrol", "mod", "meta", "cmd", "command", "super":
-			if isMac {
-				out = append(out, "⌘")
-			} else {
-				out = append(out, "Ctrl")
-			}
-		case "alt", "option":
-			if isMac {
-				out = append(out, "⌥")
-			} else {
-				out = append(out, "Alt")
-			}
-		case "ctrl", "control":
-			if isMac {
-				out = append(out, "⌃")
-			} else {
-				out = append(out, "Ctrl")
-			}
-		case "shift":
-			if isMac {
-				out = append(out, "⇧")
-			} else {
-				out = append(out, "Shift")
-			}
-		case "space":
-			out = append(out, "Space")
-		case "enter", "return":
-			out = append(out, "↵")
-		case "escape", "esc":
-			out = append(out, "Esc")
-		case "tab":
-			out = append(out, "Tab")
-		default:
-			if len(tok) == 1 {
-				out = append(out, strings.ToUpper(tok))
-			} else {
-				out = append(out, strings.ToUpper(tok[:1])+tok[1:])
-			}
-		}
-	}
-	if len(out) == 0 {
-		if isMac {
-			return "⌥ Space"
-		}
-		return "Alt Space"
-	}
-	return strings.Join(out, " ")
+	return strings.Join(formatAcceleratorTokens(acc), " ")
 }
 
 // --- Step 2: Bring Existing Notes ---
@@ -1022,7 +976,7 @@ func (a *App) renderOnboardingStep2(
 						TextColor(design.ColorForeground()).
 						TextAlign(ui.Center)
 
-					ui.Text(c, "Imports a copy without modifying your original files. You can also skip and import later.").
+					ui.Text(c, "Originals stay untouched.").
 						Key("onboarding-step2-subtitle").
 						Font(theme.UIFamily()).
 						FontSize(13.5).
@@ -1080,7 +1034,7 @@ func (a *App) renderOnboardingStep2(
 											FontWeight(500).
 											TextColor(design.ColorForeground())
 										if srcName != "" {
-											ui.Text(c, "Source: "+srcName+" (original files untouched)").
+											ui.Text(c, "Source: "+srcName).
 												Font(theme.UIFamily()).
 												FontSize(11).
 												TextColor(design.ColorMutedForeground()).

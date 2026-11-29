@@ -632,3 +632,100 @@ func TestWhiteboardNavHistoryAndRecentDocs(t *testing.T) {
 		t.Fatal("expected NavHistory to skip soft-deleted whiteboard on CanForward")
 	}
 }
+
+func TestDeletedDatabasesSnapshotRestorePurgeAndEmptyTrash(t *testing.T) {
+	ctx := context.Background()
+	dataDir, ops, blobSvc, broker, settings := setupTestStack(t)
+
+	app := state.New(state.Deps{
+		DataDir:     dataDir,
+		NoteOps:     ops,
+		BlobService: blobSvc,
+		Broker:      broker,
+		Settings:    settings,
+		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	defer app.Close()
+
+	col1, err := ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{Name: "Roadmap", Template: "tasks"})
+	if err != nil {
+		t.Fatalf("CreateDatabase col1: %v", err)
+	}
+	col2, err := ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{Name: "Reading List"})
+	if err != nil {
+		t.Fatalf("CreateDatabase col2: %v", err)
+	}
+	col1ID := col1.ID
+	if _, err := ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Ship v2", DatabaseID: &col1ID}); err != nil {
+		t.Fatalf("CreateNote in col1: %v", err)
+	}
+	note, err := ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Standalone Note"})
+	if err != nil {
+		t.Fatalf("CreateNote standalone: %v", err)
+	}
+
+	// Soft-delete both collections and the standalone note.
+	if _, err := ops.DeleteDatabaseByID(ctx, col1.ID, false); err != nil {
+		t.Fatalf("DeleteDatabaseByID col1: %v", err)
+	}
+	if _, err := ops.DeleteCollection(ctx, col2.ID, false); err != nil {
+		t.Fatalf("DeleteCollection col2: %v", err)
+	}
+	if _, err := ops.DeleteNote(ctx, note.ID, false); err != nil {
+		t.Fatalf("DeleteNote: %v", err)
+	}
+	if err := app.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	snap := app.Snapshot()
+	if len(snap.Databases) != 0 {
+		t.Fatalf("expected 0 active Databases, got %d", len(snap.Databases))
+	}
+	if len(snap.DeletedDatabases) != 2 {
+		t.Fatalf("expected 2 DeletedDatabases, got %d (%+v)", len(snap.DeletedDatabases), snap.DeletedDatabases)
+	}
+	if snap.TrashCount() != 3 || app.TrashCount() != 3 {
+		t.Fatalf("expected TrashCount=3 (2 collections + 1 note), got snap=%d app=%d", snap.TrashCount(), app.TrashCount())
+	}
+
+	// Restore col1 -> moves back into Databases and decrements TrashCount.
+	if err := app.RestoreDatabase(ctx, col1.ID); err != nil {
+		t.Fatalf("RestoreDatabase col1: %v", err)
+	}
+	snap = app.Snapshot()
+	if len(snap.Databases) != 1 || snap.Databases[0].ID != col1.ID {
+		t.Fatalf("expected col1 restored into active Databases, got %+v", snap.Databases)
+	}
+	if len(snap.DeletedDatabases) != 1 || snap.DeletedDatabases[0].ID != col2.ID {
+		t.Fatalf("expected only col2 left in DeletedDatabases, got %+v", snap.DeletedDatabases)
+	}
+
+	// Permanently purge col2.
+	if err := app.PurgeDatabase(ctx, col2.ID); err != nil {
+		t.Fatalf("PurgeDatabase col2: %v", err)
+	}
+	snap = app.Snapshot()
+	if len(snap.DeletedDatabases) != 0 || snap.TrashCount() != 1 {
+		t.Fatalf("expected col2 purged and TrashCount=1, got deletedDBs=%d trash=%d", len(snap.DeletedDatabases), snap.TrashCount())
+	}
+
+	// Soft-delete col1 again, then EmptyTrash purges both col1 and the deleted note.
+	if _, err := ops.DeleteDatabaseByID(ctx, col1.ID, false); err != nil {
+		t.Fatalf("DeleteDatabaseByID col1 again: %v", err)
+	}
+	if err := app.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if app.TrashCount() != 2 {
+		t.Fatalf("expected TrashCount=2 before EmptyTrash, got %d", app.TrashCount())
+	}
+	if err := app.EmptyTrash(ctx); err != nil {
+		t.Fatalf("EmptyTrash: %v", err)
+	}
+	snap = app.Snapshot()
+	if snap.TrashCount() != 0 || len(snap.DeletedDatabases) != 0 || len(snap.DeletedNotes) != 0 {
+		t.Fatalf("expected Trash completely empty after EmptyTrash, got trash=%d dbs=%d notes=%d",
+			snap.TrashCount(), len(snap.DeletedDatabases), len(snap.DeletedNotes))
+	}
+}
