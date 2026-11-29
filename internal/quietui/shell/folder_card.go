@@ -715,20 +715,29 @@ func (a *App) renderFolderCard(
 									TextColor(design.ColorMutedForeground())
 							})
 
-							if !batchMode && (hovered || menuOpen) {
-								var moreBtn ui.Element
-								moreBtn = design.GhostButton("home-folder-more-" + f.ID).
-									Size(design.ButtonXs).
-									Icon("ellipsis").
-									Selected(menuOpen).
-									Tooltip("Folder actions").
-									OnClick(func() {
-										actionClicked = true
-										a.openHomeFolderMenu(f, moreBtn.Bounds())
-									}).
-									Render(c).
-									Label("Folder actions")
-							}
+							// Fixed 24pt action slot reserved at rest & on hover so hovering "…" causes 0pt title shift.
+							ui.Row(c).Key("home-folder-more-slot-" + f.ID).
+								Size(24, 24).
+								Center().
+								Shrink(0).
+								Children(func() {
+									if !batchMode && (hovered || menuOpen) {
+										var moreBtn ui.Element
+										moreBtn = design.GhostButton("home-folder-more-" + f.ID).
+											Size(design.ButtonXs).
+											Width(24).
+											Height(24).
+											Icon("ellipsis").
+											Selected(menuOpen).
+											Tooltip("Folder actions").
+											OnClick(func() {
+												actionClicked = true
+												a.openHomeFolderMenu(f, moreBtn.Bounds())
+											}).
+											Render(c).
+											Label("Folder actions")
+									}
+								})
 						})
 
 					// Layer 5: Clean top-left design.Checkbox in batch management mode.

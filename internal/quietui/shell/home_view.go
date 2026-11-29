@@ -319,7 +319,9 @@ func (a *App) renderHomeView(c *ui.Context) {
 
 	cols, cardW, cardH := a.computeHomeGridMetrics(c, prefs)
 	selectedList := hs.selectedItems(items)
-	showBatchBar := hs.batchMode && len(selectedList) > 0
+	// Always keep the floating Select toolbar visible while batch mode is active
+	// (even at 0 selected) so "Deselect all" never traps the user without Cancel.
+	showBatchBar := hs.batchMode
 
 	// Root relative frame so the floating bottom batch toolbar pins cleanly over the gallery.
 	ui.Box(c).Key("quiet-home-root").Fill().Children(func() {
@@ -702,7 +704,7 @@ func (a *App) renderHomeActionRow(
 				}
 			})
 
-			// Right cluster: Icon-Button-First ("Select" square-check + Grid/List toggle — 1:1 to prototype).
+			// Right cluster: Sort pill + Select toggle + Grid/List toggle.
 			isGlass := theme.IsGlassSurface()
 			ui.Row(c).Key("home-action-right").AlignItems(ui.Center).Gap(8).Children(func() {
 				batchR := design.SurfaceRadiusControl()
@@ -711,6 +713,58 @@ func (a *App) renderHomeActionRow(
 					batchR = design.RadiusPill
 					batchBg = design.ColorSurfaceGlassPill()
 				}
+
+				sortIcon := "sort-down"
+				if hs.sortDir == sortDirAsc {
+					sortIcon = "sort-up"
+				}
+				sortLabel := homeSortButtonLabel(sortMode)
+				var sortPill ui.Element
+				sortPill = ui.ButtonBase(c.Key("home-sort-btn")).
+					Label("Sort").
+					Tooltip("Sort by "+sortLabel).
+					Height(32).
+					Padding(0, 10, 0, 10).
+					Radius(batchR).
+					Row().
+					Gap(5).
+					AlignItems(ui.Center).
+					Background(batchBg).
+					FocusRing(false).
+					Cursor(ui.CursorPointer).
+					OnClick(func() {
+						wasOpen := hs.sortMenuOpen
+						a.closeAllMenus()
+						hs.closeMenus()
+						if !wasOpen {
+							hs.sortMenuRect = sortPill.Bounds()
+							hs.sortMenuOpen = true
+						}
+					})
+				if isGlass {
+					sortPill.Border(0.5, design.ColorCardBorder())
+					design.ApplyShadows(sortPill, design.ShadowGlassPill())
+				}
+				sortFg := design.ColorMutedForeground()
+				if hs.sortMenuOpen || sortPill.Hovered() {
+					sortFg = design.ColorForeground()
+					if isGlass {
+						sortPill.Background(design.ColorCard())
+					} else {
+						sortPill.Background(design.ColorAccent())
+					}
+				}
+				sortPill.Children(func() {
+					design.Icon(c, sortIcon, 13, sortFg)
+					ui.Text(c, sortLabel).
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(design.TextXS).
+						FontWeight(500).
+						TextColor(sortFg)
+					design.Icon(c, "chevron-down", 11, design.ColorMutedForeground())
+				})
+
 				batchWrap := ui.Row(c).Key("home-batch-wrap").
 					Size(32, 32).
 					Radius(batchR).
@@ -791,6 +845,32 @@ func (a *App) renderHomeActionRow(
 						Render(c)
 				}
 			})
+		})
+}
+
+func homeSortButtonLabel(mode string) string {
+	switch state.NormalizeHomeSortMode(mode) {
+	case state.SortModeCreated:
+		return "Date created"
+	case state.SortModeTitle:
+		return "Title"
+	default:
+		return "Last edited"
+	}
+}
+
+func renderHomeFavoriteStarBadge(c *ui.Context, key string) {
+	amberBg, _, starCol := design.SemanticTagColors("amber")
+	ui.Row(c).Key(key).
+		Label("Favorited").
+		Tooltip("Favorited").
+		Size(20, 18).
+		Radius(design.RadiusPill).
+		Background(amberBg).
+		Center().
+		Shrink(0).
+		Children(func() {
+			design.Icon(c, "star", 11, starCol)
 		})
 }
 
@@ -1002,10 +1082,11 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 						}
 					})
 
-					// Dedicated non-overlapping footer strip: Hover timestamp NEVER overlaps body text.
+					// Dedicated non-overlapping footer strip: Hover timestamp NEVER overlaps body text,
+					// and favorite star badge stays pinned to bottom-right with 0pt hover shift.
 					ui.Row(c).Key("home-note-footer-"+doc.ID).
 						FillWidth().
-						Height(16).
+						Height(18).
 						Shrink(0).
 						AlignItems(ui.Center).
 						Children(func() {
@@ -1016,6 +1097,10 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 									FontSize(10).
 									FixedLineHeight(14).
 									TextColor(design.ColorPlaceholder())
+							}
+							ui.Spacer(c)
+							if doc.Pinned {
+								renderHomeFavoriteStarBadge(c, "home-note-fav-"+doc.ID)
 							}
 						})
 				})
@@ -1178,10 +1263,10 @@ func (a *App) renderHomeWhiteboardCard(c *ui.Context, doc state.DocItem, cardW, 
 						}
 					})
 
-					// Dedicated non-overlapping footer strip
+					// Dedicated non-overlapping footer strip with 0pt-stable favorite star badge.
 					ui.Row(c).Key("home-wb-footer-"+doc.ID).
 						FillWidth().
-						Height(16).
+						Height(18).
 						Shrink(0).
 						AlignItems(ui.Center).
 						Children(func() {
@@ -1192,6 +1277,10 @@ func (a *App) renderHomeWhiteboardCard(c *ui.Context, doc state.DocItem, cardW, 
 									FontSize(10).
 									FixedLineHeight(14).
 									TextColor(design.ColorPlaceholder())
+							}
+							ui.Spacer(c)
+							if doc.Pinned {
+								renderHomeFavoriteStarBadge(c, "home-wb-fav-"+doc.ID)
 							}
 						})
 				})
@@ -1327,15 +1416,17 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 		card.Children(func() {
 			design.InRaised(func() {
 				ui.Column(c).Fill().Children(func() {
-					// Header band with accented table badge + Collection title + record count
+					// Header band with accented table badge + Collection title + record count.
+					// Constant 36pt right padding outside batch mode reserves the hover "…" slot
+					// so hovering produces 0pt horizontal title/count shift.
 					hdrLeftPad := float32(14)
+					hdrRightPad := float32(36)
 					if batchMode {
 						hdrLeftPad = 36
+						hdrRightPad = 14
 					}
-					hdrRightPad := float32(14)
-					if !batchMode && (hovered || menuOpen) {
-						hdrRightPad = 36
-					}
+					inlineColRename := (a.st.Prefs().SidebarCollapsed || a.focusMode) &&
+						a.inlineRenameKind == rowMenuCollection && a.inlineRenameID == db.ID
 					ui.Row(c).FillWidth().
 						Padding(10, hdrRightPad, 10, hdrLeftPad).
 						Gap(8).
@@ -1350,21 +1441,26 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 								Children(func() {
 									design.Icon(c, "layers", 12.5, design.ColorBrandAccent())
 								})
-							ui.Text(c, truncateRunes(title, 20)).
-								SingleLine().
-								Grow(1).
-								MinWidth(0).
-								Font(theme.UIFamily()).
-								FontSize(13.5).
-								FontWeight(600).
-								FixedLineHeight(18).
-								TextColor(design.ColorForeground())
-							ui.Text(c, fmt.Sprintf("%d", len(dbNotes))).
-								SingleLine().
-								Shrink(0).
-								Font(theme.UIFamily()).
-								FontSize(11).
-								TextColor(design.ColorMutedForeground())
+							if inlineColRename {
+								actionClicked = true
+								a.renderSidebarInlineRenameInput(c, "home-crename-"+db.ID)
+							} else {
+								ui.Text(c, truncateRunes(title, 20)).
+									SingleLine().
+									Grow(1).
+									MinWidth(0).
+									Font(theme.UIFamily()).
+									FontSize(13.5).
+									FontWeight(600).
+									FixedLineHeight(18).
+									TextColor(design.ColorForeground())
+								ui.Text(c, fmt.Sprintf("%d", len(dbNotes))).
+									SingleLine().
+									Shrink(0).
+									Font(theme.UIFamily()).
+									FontSize(11).
+									TextColor(design.ColorMutedForeground())
+							}
 						})
 
 					// Miniature 3-column schema table preview (Name | Select status dot+label | Date/Updated)
@@ -1396,7 +1492,6 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 						}
 					} else {
 						limit := min(len(dbNotes), 5)
-						hues := []string{"blue", "green", "amber", "purple", "rose"}
 						for i := 0; i < limit; i++ {
 							n := dbNotes[i]
 							rowVals := valMap[n.ID]
@@ -1419,18 +1514,13 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 									if selProp != nil {
 										rawSel, _ := decodeCellRawValue("select", rowVals[selProp.ID].ValueJSON)
 										lbl, colName := resolveSelectOptionDisplay(selOpts, rawSel)
-										if lbl == "" && len(selOpts) > 0 {
-											lbl = selOpts[i%len(selOpts)].Label
-											colName = selOpts[i%len(selOpts)].Color
-										}
-										if colName == "" {
-											colName = hues[i%len(hues)]
-										}
-										_, _, dot := design.SemanticTagColors(colName)
 										ui.Row(c).Width(46).Shrink(0).Gap(3).AlignItems(ui.Center).Children(func() {
-											if lbl != "" {
+											if strings.TrimSpace(lbl) != "" {
+												_, _, dot := design.SemanticTagColors(colName)
 												ui.Box(c).Size(5, 5).Radius(3).Shrink(0).Background(dot)
 												ui.Text(c, truncateRunes(lbl, 4)).SingleLine().Shrink(1).Font(theme.UIFamily()).FontSize(8).TextColor(design.ColorMutedForeground())
+											} else {
+												ui.Text(c, "—").SingleLine().Font(theme.UIFamily()).FontSize(8).TextColor(design.ColorPlaceholder())
 											}
 										})
 									}
@@ -1438,8 +1528,10 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 									rightTxt := ""
 									if dateProp != nil {
 										rightTxt, _ = decodeCellRawValue("date", rowVals[dateProp.ID].ValueJSON)
-									}
-									if rightTxt == "" && n.UpdatedAt > 0 {
+										if strings.TrimSpace(rightTxt) == "" {
+											rightTxt = "—"
+										}
+									} else if n.UpdatedAt > 0 {
 										rightTxt = formatRelativeTime(n.UpdatedAt)
 									}
 									if rightTxt != "" {
@@ -1709,34 +1801,46 @@ func (a *App) renderHomeListView(
 					}
 					design.Icon(c, iconName, 18, iconCol)
 
-					ui.Text(c, item.Title).
-						SingleLine().
-						Shrink(1).
-						MinWidth(0).
-						Font(theme.UIFamily()).
-						FontSize(design.TextSM).
-						FontWeight(500).
-						TextColor(design.ColorForeground())
+					inlineColRename := (a.st.Prefs().SidebarCollapsed || a.focusMode) &&
+						item.Kind == homeItemCollection &&
+						a.inlineRenameKind == rowMenuCollection &&
+						a.inlineRenameID == item.Collection.ID
 
-					switch item.Kind {
-					case homeItemFolder:
-						ui.Text(c, formatItemCount(state.FolderItemCount(snap, item.Folder.Info.ID))).
+					if inlineColRename {
+						actionClicked = true
+						a.renderSidebarInlineRenameInput(c, "home-lcrename-"+item.Collection.ID)
+					} else {
+						ui.Text(c, item.Title).
 							SingleLine().
-							Shrink(0).
+							Shrink(1).
+							MinWidth(0).
 							Font(theme.UIFamily()).
-							FontSize(design.TextXS).
-							TextColor(design.ColorMutedForeground())
-					case homeItemCollection:
-						recCount := len(collectionRowsForDB(snap, item.Collection.ID))
-						ui.Text(c, formatItemCount(recCount)).
-							SingleLine().
-							Shrink(0).
-							Font(theme.UIFamily()).
-							FontSize(design.TextXS).
-							TextColor(design.ColorMutedForeground())
-					case homeItemDoc:
-						if item.Doc.Pinned {
-							design.Icon(c, "pin", 13, theme.Pinned())
+							FontSize(design.TextSM).
+							FontWeight(500).
+							TextColor(design.ColorForeground())
+
+						switch item.Kind {
+						case homeItemFolder:
+							ui.Text(c, formatItemCount(state.FolderItemCount(snap, item.Folder.Info.ID))).
+								SingleLine().
+								Shrink(0).
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								TextColor(design.ColorMutedForeground())
+						case homeItemCollection:
+							recCount := len(collectionRowsForDB(snap, item.Collection.ID))
+							ui.Text(c, formatItemCount(recCount)).
+								SingleLine().
+								Shrink(0).
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								TextColor(design.ColorMutedForeground())
+						case homeItemDoc:
+							if item.Doc.Pinned {
+								ui.Row(c).Key("home-list-fav-" + item.Doc.ID).Label("Favorited").Shrink(0).Center().Children(func() {
+									design.Icon(c, "star", 13, favoriteStarColor())
+								})
+							}
 						}
 					}
 				})
@@ -1882,6 +1986,7 @@ func (a *App) renderHomeBatchToolbar(
 					Size(design.ButtonTool).
 					Icon("folder-input").
 					Label("Move").
+					Disabled(selCount == 0).
 					OnClick(func() {
 						hs.closeMenus()
 						hs.batchMoveOpen = true
@@ -1892,6 +1997,7 @@ func (a *App) renderHomeBatchToolbar(
 					Size(design.ButtonTool).
 					Icon("bin").
 					Label("Delete").
+					Disabled(selCount == 0).
 					OnClick(func() { a.batchDeleteHomeItemsToTrash(selectedItems) }).
 					Render(c)
 
@@ -1900,6 +2006,7 @@ func (a *App) renderHomeBatchToolbar(
 				design.GhostButton("home-batch-select-all").
 					Size(design.ButtonTool).
 					Label(selAllLabel).
+					Disabled(len(allItems) == 0).
 					OnClick(func() {
 						if allSelected {
 							clear(hs.selectedKeys)
@@ -2221,7 +2328,11 @@ func (a *App) renderHomeSortMenuOverlay(c *ui.Context, sortMode string) {
 	if !hs.sortMenuOpen {
 		return
 	}
-	left, top, fitH, _ := placePopover(c, hs.sortMenuRect, design.AlignEnd, design.MenuWSM, 224, 340)
+	effSort := sortMode
+	if effSort == state.SortModeManual {
+		effSort = state.SortModeUpdated
+	}
+	left, top, fitH, _ := placePopover(c, hs.sortMenuRect, design.AlignEnd, design.MenuWSM, 200, 340)
 	ui.Overlay(c, func() {
 		design.NewPopover("home-sort-popover").
 			Menu().
@@ -2233,48 +2344,41 @@ func (a *App) renderHomeSortMenuOverlay(c *ui.Context, sortMode string) {
 					hs.sortMenuOpen = false
 					a.setHomeSortMode(mode, nil)
 				}
-				design.NewMenuItem("hsort-manual").
-					Label("Manual").
-					Checked(sortMode == state.SortModeManual).
-					OnClick(func() { pick(state.SortModeManual) }).
-					Render(c)
 				design.NewMenuItem("hsort-updated").
 					Label("Last edited").
-					Checked(sortMode == state.SortModeUpdated).
+					Checked(effSort == state.SortModeUpdated).
 					OnClick(func() { pick(state.SortModeUpdated) }).
 					Render(c)
 				design.NewMenuItem("hsort-created").
 					Label("Date created").
-					Checked(sortMode == state.SortModeCreated).
+					Checked(effSort == state.SortModeCreated).
 					OnClick(func() { pick(state.SortModeCreated) }).
 					Render(c)
 				design.NewMenuItem("hsort-title").
 					Label("Title").
-					Checked(sortMode == state.SortModeTitle).
+					Checked(effSort == state.SortModeTitle).
 					OnClick(func() { pick(state.SortModeTitle) }).
 					Render(c)
 
-				if sortMode != state.SortModeManual {
-					design.MenuSeparator(c)
-					design.NewMenuItem("hsort-desc").
-						Label("Descending").
-						Checked(hs.sortDir == sortDirDesc).
-						OnClick(func() {
-							d := sortDirDesc
-							hs.sortMenuOpen = false
-							a.setHomeSortMode(sortMode, &d)
-						}).
-						Render(c)
-					design.NewMenuItem("hsort-asc").
-						Label("Ascending").
-						Checked(hs.sortDir == sortDirAsc).
-						OnClick(func() {
-							d := sortDirAsc
-							hs.sortMenuOpen = false
-							a.setHomeSortMode(sortMode, &d)
-						}).
-						Render(c)
-				}
+				design.MenuSeparator(c)
+				design.NewMenuItem("hsort-desc").
+					Label("Descending").
+					Checked(hs.sortDir == sortDirDesc).
+					OnClick(func() {
+						d := sortDirDesc
+						hs.sortMenuOpen = false
+						a.setHomeSortMode(effSort, &d)
+					}).
+					Render(c)
+				design.NewMenuItem("hsort-asc").
+					Label("Ascending").
+					Checked(hs.sortDir == sortDirAsc).
+					OnClick(func() {
+						d := sortDirAsc
+						hs.sortMenuOpen = false
+						a.setHomeSortMode(effSort, &d)
+					}).
+					Render(c)
 			}).
 			Absolute().
 			Left(left).
@@ -2292,9 +2396,9 @@ func (a *App) renderHomeCardMenuOverlay(c *ui.Context) {
 	doc := hs.cardMenuDoc
 	estH := float32(272)
 	if kind == homeItemFolder {
-		estH = 188
+		estH = 296
 	}
-	left, top, fitH, _ := placePopover(c, hs.cardMenuRect, design.AlignEnd, design.MenuWSM, estH, 360)
+	left, top, fitH, _ := placePopover(c, hs.cardMenuRect, design.AlignEnd, design.MenuWSM, estH, 380)
 
 	ui.Overlay(c, func() {
 		design.NewPopover("home-card-popover").
@@ -2305,14 +2409,12 @@ func (a *App) renderHomeCardMenuOverlay(c *ui.Context) {
 			Render(c, func(c *ui.Context) {
 				if kind == homeItemFolder {
 					fid := folder.ID
+					hasParent := folder.ParentID != nil && strings.TrimSpace(*folder.ParentID) != ""
 					design.NewMenuItem("hfm-open").Icon("folder-open").Label("Open").OnClick(func() {
 						hs.closeMenus()
 						a.OpenFolder(fid)
 					}).Render(c)
-					design.NewMenuItem("hfm-rename").Icon("pencil").Label("Rename").OnClick(func() {
-						hs.closeMenus()
-						a.OpenRenameDialog("folder", fid, folder.Name)
-					}).Render(c)
+					design.MenuSeparator(c)
 					design.NewMenuItem("hfm-new-doc").Icon("file-plus").Label("New Note").OnClick(func() {
 						hs.closeMenus()
 						id := fid
@@ -2323,6 +2425,27 @@ func (a *App) renderHomeCardMenuOverlay(c *ui.Context) {
 						id := fid
 						a.CreateWhiteboardAndOpen(&id)
 					}).Render(c)
+					design.NewMenuItem("hfm-new-col").Icon("layers").Label("New Collection").OnClick(func() {
+						hs.closeMenus()
+						id := fid
+						a.OpenCreateCollectionDialog(&id)
+					}).Render(c)
+					design.NewMenuItem("hfm-new-sub").Icon("folder-plus").Label("New Subfolder").OnClick(func() {
+						hs.closeMenus()
+						id := fid
+						a.OpenCreateFolderDialog(&id)
+					}).Render(c)
+					design.MenuSeparator(c)
+					design.NewMenuItem("hfm-rename").Icon("pencil").Label("Rename").OnClick(func() {
+						hs.closeMenus()
+						a.OpenRenameDialog("folder", fid, folder.Name)
+					}).Render(c)
+					if hasParent {
+						design.NewMenuItem("hfm-root").Icon("home").Label("Move to root").OnClick(func() {
+							hs.closeMenus()
+							a.MoveFolderToParent(fid, nil)
+						}).Render(c)
+					}
 					design.MenuSeparator(c)
 					design.NewMenuItem("hfm-delete").Icon("bin").Label("Move to Trash").Destructive(true).OnClick(func() {
 						hs.closeMenus()
@@ -2349,14 +2472,18 @@ func (a *App) renderHomeCardMenuOverlay(c *ui.Context) {
 						a.PinNoteToDesktop(doc.ID)
 					}).Render(c)
 				}
-				design.NewMenuItem("hdm-pin").Icon("star").Label(pinLabel).OnClick(func() {
+				favItem := design.NewMenuItem("hdm-pin").Label(pinLabel).OnClick(func() {
 					hs.closeMenus()
-					if doc.Kind == state.DocKindWhiteboard {
-						a.ToggleWhiteboardPin(doc.ID, doc.Pinned)
-					} else {
-						a.ToggleNotePin(doc.ID, doc.Pinned)
-					}
-				}).Render(c)
+					a.toggleDocFavoriteWithFeedback(doc.Kind, doc.ID, doc.Pinned)
+				})
+				if doc.Pinned {
+					favItem.Leading(func(c *ui.Context) {
+						design.Icon(c, "star", 16, favoriteStarColor())
+					})
+				} else {
+					favItem.Icon("star")
+				}
+				favItem.Render(c)
 				design.NewMenuItem("hdm-rename").Icon("pencil").Label("Rename").OnClick(func() {
 					hs.closeMenus()
 					if doc.Kind == state.DocKindWhiteboard {
@@ -2426,6 +2553,30 @@ func (a *App) renderHomeBatchMoveDialog(
 		}
 	}
 
+	// Determine if all selected items already share a common parent folder so we can skip no-op moves.
+	commonParent := ""
+	hasCommonParent := len(selectedItems) > 0
+	for i, it := range selectedItems {
+		var p string
+		switch it.Kind {
+		case homeItemFolder:
+			if it.Folder != nil {
+				p = strings.TrimSpace(ptrStr(it.Folder.Info.ParentID))
+			}
+		case homeItemCollection:
+			p = strings.TrimSpace(ptrStr(it.Collection.FolderID))
+		default:
+			p = strings.TrimSpace(ptrStr(it.Doc.FolderID))
+		}
+		if i == 0 {
+			commonParent = p
+		} else if p != commonParent {
+			hasCommonParent = false
+			break
+		}
+	}
+
+	folderTree := buildWorkspaceTree(snap.Folders, nil, nil)
 	closeDlg := func() { hs.batchMoveOpen = false }
 	pickDest := func(dest *string) {
 		hs.batchMoveOpen = false
@@ -2454,29 +2605,44 @@ func (a *App) renderHomeBatchMoveDialog(
 					design.ApplyScrollbar(sc, 0)
 					sc.Children(func() {
 						ui.Column(c).FillWidth().Gap(2).Children(func() {
+							isCurRoot := hasCommonParent && commonParent == ""
 							design.NewMenuItem("home-bmove-root").
 								Icon("home").
 								Label("Workspace (Root)").
+								Checked(isCurRoot).
+								Disabled(isCurRoot).
 								OnClick(func() { pickDest(nil) }).
 								Render(c)
-							for _, f := range snap.Folders {
-								if f.DeletedAt != nil || blocked[f.ID] {
-									continue
+
+							g := design.GeoOf()
+							var walkDest func(nodes []*folderTreeNode, depth int)
+							walkDest = func(nodes []*folderTreeNode, depth int) {
+								for _, n := range nodes {
+									if n == nil || blocked[n.Info.ID] {
+										continue
+									}
+									fid := n.Info.ID
+									isCur := hasCommonParent && commonParent == fid
+									itemEl := design.NewMenuItem("home-bmove-f-" + fid).
+										Icon("folder").
+										Label(n.Info.Name).
+										Checked(isCur).
+										Disabled(isCur).
+										OnClick(func() {
+											id := fid
+											pickDest(&id)
+										}).
+										Render(c)
+									if depth > 0 {
+										itemEl.Padding(0, g.MenuRowPx, 0, g.MenuRowPx+float32(depth)*16)
+									}
+									if pathTip := strings.TrimSpace(n.Info.Path); pathTip != "" && pathTip != n.Info.Name {
+										itemEl.Tooltip(pathTip)
+									}
+									walkDest(n.Children, depth+1)
 								}
-								fid := f.ID
-								lbl := strings.TrimSpace(f.Path)
-								if lbl == "" {
-									lbl = f.Name
-								}
-								design.NewMenuItem("home-bmove-f-" + fid).
-									Icon("folder").
-									Label(lbl).
-									OnClick(func() {
-										id := fid
-										pickDest(&id)
-									}).
-									Render(c)
 							}
+							walkDest(folderTree.RootFolders, 0)
 						})
 					})
 				})
