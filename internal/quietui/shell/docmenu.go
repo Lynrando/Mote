@@ -29,9 +29,19 @@ func (a *App) renderDocMenu(
 	}
 
 	noteID := target.ID
-	_ = prefs
+	isFav := false
+	if _, active := a.currentActiveNote(); active != nil && active.ID == noteID {
+		isFav = active.Pinned
+	} else if sum, ok := a.st.FindNote(noteID); ok {
+		isFav = sum.Pinned
+	}
 
-	left, top, fitH, _ := placePopover(c, a.docMenuRect, design.AlignEnd, design.MenuWSM, 196, 280)
+	favLabel := "Add to Favorites"
+	if isFav {
+		favLabel = "Remove from Favorites"
+	}
+
+	left, top, fitH, _ := placePopover(c, a.docMenuRect, design.AlignEnd, design.MenuWMD, 368, 480)
 
 	ui.Overlay(c, func() {
 		// Transparent backdrop to close menu when clicking outside both main menu and width submenu.
@@ -48,21 +58,40 @@ func (a *App) renderDocMenu(
 
 		design.NewPopover("docmenu-popover").
 			Menu().
-			Width(design.MenuWSM).
+			Width(design.MenuWMD).
 			Fit(fitH).
 			Render(c, func(c *ui.Context) {
-				// 1. Pin to desktop
-				design.NewMenuItem("dm-pin-desktop").
-					Icon("pin").
-					Label("Pin to desktop").
+				// 1. Add / Remove Favorites (star icon exclusively)
+				favItem := design.NewMenuItem("dm-fav").
+					Label(favLabel).
 					OnClick(func() {
 						a.docMenuOpen = false
 						a.docMenuSubWidth = false
-						a.PinNoteToDesktop(noteID)
+						a.toggleDocFavoriteWithFeedback(state.DocKindNote, noteID, isFav)
+					})
+				if isFav {
+					favItem.Leading(func(c *ui.Context) {
+						design.Icon(c, "star", 16, favoriteStarColor())
+					})
+				} else {
+					favItem.Icon("star")
+				}
+				favItem.Render(c)
+
+				// 2. Page width visual 3-card submenu (Standard / Wide / Full)
+				widthEl := design.NewMenuItem("dm-width").
+					Icon("page-width").
+					Label("Page width").
+					Submenu(true).
+					Open(a.docMenuSubWidth).
+					KeepFocus().
+					OnClick(func() {
+						a.docMenuSubWidth = !a.docMenuSubWidth
 					}).
 					Render(c)
+				a.docMenuWidthRow = widthEl.Bounds()
 
-				// 2. Find in page (⌘F)
+				// 3. Find in page (⌘F) — topbar magnifying glass is now consistently Global Search (⌘K)
 				design.NewMenuItem("dm-find").
 					Icon("search").
 					Label("Find in page").
@@ -76,20 +105,57 @@ func (a *App) renderDocMenu(
 					}).
 					Render(c)
 
-				// 2. Comments
-				design.NewMenuItem("dm-comments").
-					Icon("message-square").
-					Label("Comments").
+				design.MenuSeparator(c)
+
+				// 4. Duplicate
+				design.NewMenuItem("dm-dup").
+					Icon("copy").
+					Label("Duplicate").
 					OnClick(func() {
 						a.docMenuOpen = false
 						a.docMenuSubWidth = false
-						a.OpenCommentsDrawer()
+						a.DuplicateNote(noteID)
 					}).
 					Render(c)
 
-				// 3. Version history
+				// 5. Move to…
+				design.NewMenuItem("dm-move").
+					Icon("folder-input").
+					Label("Move to…").
+					OnClick(func() {
+						a.docMenuOpen = false
+						a.docMenuSubWidth = false
+						a.OpenMoveDialog(state.DocKindNote, noteID)
+					}).
+					Render(c)
+
+				// 6. Copy Markdown
+				design.NewMenuItem("dm-copy-md").
+					Icon("clipboard").
+					Label("Copy Markdown").
+					OnClick(func() {
+						a.docMenuOpen = false
+						a.docMenuSubWidth = false
+						a.CopyNoteMarkdown(c, noteID)
+					}).
+					Render(c)
+
+				// 7. Export Markdown…
+				design.NewMenuItem("dm-export-md").
+					Icon("download").
+					Label("Export Markdown…").
+					OnClick(func() {
+						a.docMenuOpen = false
+						a.docMenuSubWidth = false
+						a.ExportNoteMarkdown(noteID)
+					}).
+					Render(c)
+
+				design.MenuSeparator(c)
+
+				// 8. Version history
 				design.NewMenuItem("dm-history").
-					Icon("restore").
+					Icon("history").
 					Label("Version history").
 					OnClick(func() {
 						a.docMenuOpen = false
@@ -98,9 +164,20 @@ func (a *App) renderDocMenu(
 					}).
 					Render(c)
 
+				// 9. Document info
+				design.NewMenuItem("dm-info").
+					Icon("info").
+					Label("Document info").
+					OnClick(func() {
+						a.docMenuOpen = false
+						a.docMenuSubWidth = false
+						a.OpenDocInfo(noteID)
+					}).
+					Render(c)
+
 				design.MenuSeparator(c)
 
-				// 3. Move to Trash (Destructive)
+				// 10. Move to Trash (Destructive)
 				design.NewMenuItem("dm-trash").
 					Icon("bin").
 					Label("Move to Trash").
@@ -115,18 +192,26 @@ func (a *App) renderDocMenu(
 			Absolute().
 			Left(left).
 			Top(top)
+
+		if a.docMenuSubWidth {
+			a.renderPageWidthSubmenu(c, prefs, left, top)
+		}
 	})
 }
 
 func (a *App) renderPageWidthSubmenu(c *ui.Context, prefs state.UIPrefs, menuLeft, menuTop float32) {
-	const subW float32 = 248
+	const subW float32 = 272
+	const subEstH float32 = 114
 	subLeft := menuLeft - subW - 4
 	if subLeft < design.MenuEdge {
 		subLeft = design.MenuEdge
 	}
-	subTop := menuTop + 2*design.MenuRowH
+	subTop := menuTop + design.MenuRowH
 	if a.docMenuWidthRow.Y > 0 {
 		subTop = a.docMenuWidthRow.Y - design.MenuPad
+	}
+	if _, winH := c.Size(); winH > 0 && subTop+subEstH > winH-design.MenuEdge {
+		subTop = winH - subEstH - design.MenuEdge
 	}
 	if subTop < design.MenuEdge {
 		subTop = design.MenuEdge
@@ -146,9 +231,9 @@ func (a *App) renderPageWidthSubmenu(c *ui.Context, prefs state.UIPrefs, menuLef
 		card := ui.ButtonBase(c.Key(id)).
 			Label(label).
 			Grow(1).
-			MinWidth(64).
+			MinWidth(74).
 			Height(66).
-			Padding(6, 8, 4, 8).
+			Padding(6, 6, 4, 6).
 			Radius(design.G.ButtonR).
 			Column().
 			AlignItems(ui.Center).
@@ -203,7 +288,7 @@ func (a *App) renderPageWidthSubmenu(c *ui.Context, prefs state.UIPrefs, menuLef
 				FontSize(design.TextXS).
 				FixedLineHeight(18).
 				TextColor(design.ColorMutedForeground())
-			ui.Row(c).FillWidth().Gap(10).Children(func() {
+			ui.Row(c).FillWidth().Gap(8).Children(func() {
 				renderCard("pw-standard", "Standard", state.PageWidthStandard, 20)
 				renderCard("pw-wide", "Wide", state.PageWidthWide, 28)
 				renderCard("pw-full", "Full", state.PageWidthFull, 38)
@@ -222,11 +307,9 @@ func (a *App) renderWhiteboardDocMenu(c *ui.Context, wbID string) {
 	canUndo := a.wbHandle != nil && a.wbHandle.CanUndo()
 	canRedo := a.wbHandle != nil && a.wbHandle.CanRedo()
 
-	pinLabel := "Add to Favorites"
-	pinIcon := "star"
+	favLabel := "Add to Favorites"
 	if a.wbPinned {
-		pinLabel = "Remove from Favorites"
-		pinIcon = "pin-off"
+		favLabel = "Remove from Favorites"
 	}
 
 	left, top, fitH, _ := placePopover(c, a.docMenuRect, design.AlignEnd, design.MenuWMD, 360, 500)
@@ -256,10 +339,18 @@ func (a *App) renderWhiteboardDocMenu(c *ui.Context, wbID string) {
 					}
 				}).Render(c)
 				design.MenuSeparator(c)
-				design.NewMenuItem("wbm-pin").Icon(pinIcon).Label(pinLabel).OnClick(func() {
+				favItem := design.NewMenuItem("wbm-pin").Label(favLabel).OnClick(func() {
 					a.docMenuOpen = false
-					a.ToggleWhiteboardPin(wbID, a.wbPinned)
-				}).Render(c)
+					a.toggleDocFavoriteWithFeedback(state.DocKindWhiteboard, wbID, a.wbPinned)
+				})
+				if a.wbPinned {
+					favItem.Leading(func(c *ui.Context) {
+						design.Icon(c, "star", 16, favoriteStarColor())
+					})
+				} else {
+					favItem.Icon("star")
+				}
+				favItem.Render(c)
 				design.NewMenuItem("wbm-move").Icon("folder-input").Label("Move to…").OnClick(func() {
 					a.OpenMoveDialog(state.DocKindWhiteboard, wbID)
 				}).Render(c)
