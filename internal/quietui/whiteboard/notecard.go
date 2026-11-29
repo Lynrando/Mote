@@ -1,6 +1,7 @@
 package whiteboard
 
 import (
+	"bytes"
 	"encoding/json"
 	"math"
 	"strings"
@@ -37,29 +38,17 @@ type expandedNoteCache struct {
 	dirty       bool
 }
 
-// compactNoteCardActionRects returns world-coordinate hit rects for the three header quick actions
-// on a compact noteCard: ("Expand to edit", "Open note", and "Remove from canvas").
-func compactNoteCardActionRects(el Element) (expandRect, openRect, detachRect RectBounds) {
-	const btnW, btnH, gap, padRight, padTop = 22.0, 22.0, 4.0, 10.0, 9.0
-	detachRect = RectBounds{
+// compactNoteCardOpenRect returns the world-coordinate hit rect for the single subtle
+// open-note icon in a compact noteCard header. Expand/Collapse, Duplicate, Lock, and Remove
+// live in the floating Selection MiniBar to eliminate duplicated chrome.
+func compactNoteCardOpenRect(el Element) RectBounds {
+	const btnW, btnH, padRight, padTop = 22.0, 22.0, 10.0, 9.0
+	return RectBounds{
 		X:      el.X + el.Width - padRight - btnW,
 		Y:      el.Y + padTop,
 		Width:  btnW,
 		Height: btnH,
 	}
-	openRect = RectBounds{
-		X:      detachRect.X - gap - btnW,
-		Y:      el.Y + padTop,
-		Width:  btnW,
-		Height: btnH,
-	}
-	expandRect = RectBounds{
-		X:      openRect.X - gap - btnW,
-		Y:      el.Y + padTop,
-		Width:  btnW,
-		Height: btnH,
-	}
-	return expandRect, openRect, detachRect
 }
 
 func pointInBounds(pt Point, b RectBounds) bool {
@@ -125,22 +114,21 @@ func drawCompactNoteCardGPU(
 	}
 	p.Icon(assets.MustIcon("file-text"), ui.Rect{X: rect.X + 12, Y: rect.Y + 12, W: 15, H: 15}, ApplyOpacity(iconCol, op))
 
-	titleMaxW := float32(math.Max(40, el.Width-124))
+	titleMaxW := float32(math.Max(40, el.Width-70))
 	titleText, _ := fitTextToPainterWidth(p, title, titleMaxW, 13.5)
 	p.Text(rect.X+33, rect.Y+12, titleText, 13.5, ApplyOpacity(pal.Text, op))
 
-	// Compact header action buttons: Expand, Open, Detach
-	expandR, openR, detachR := compactNoteCardActionRects(el)
-	pillBg := ApplyOpacity(pal.CardSubtle, op)
-	pillBorder := ApplyOpacity(pal.Border, op)
-	actionIcons := [3]string{"maximize", "external-link", "unlink"}
-	actionRects := [3]RectBounds{expandR, openR, detachR}
-	for idx, ar := range actionRects {
-		ur := ui.Rect{X: float32(ar.X), Y: float32(ar.Y), W: float32(ar.Width), H: float32(ar.Height)}
-		p.Fill(ur, pillBg, 6)
-		p.Stroke(ur, pillBorder, 6, 0.75)
-		p.Icon(assets.MustIcon(actionIcons[idx]), ui.Rect{X: ur.X + 5, Y: ur.Y + 5, W: 12, H: 12}, ApplyOpacity(pal.TextMuted, op))
+	// Quiet header open-note affordance (Expand/Collapse & Remove live in Selection MiniBar)
+	openR := compactNoteCardOpenRect(el)
+	openIconAlpha := 0.55
+	if selected {
+		openIconAlpha = 0.9
 	}
+	p.Icon(
+		assets.MustIcon("external-link"),
+		ui.Rect{X: float32(openR.X) + 4.5, Y: float32(openR.Y) + 4.5, W: 13, H: 13},
+		ApplyOpacity(pal.TextMuted, op*openIconAlpha),
+	)
 
 	// Hairline divider under header
 	p.Line(rect.X+12, rect.Y+39, rect.X+rect.W-12, rect.Y+39, 0.75, ApplyOpacity(pal.Border, op))
@@ -227,7 +215,7 @@ func drawCompactNoteCardGPU(
 			}
 		}
 	} else {
-		p.Text(rect.X+12, curY+2, "Empty note · Click expand to edit", 11.5, ApplyOpacity(pal.TextSubtle, op))
+		p.Text(rect.X+12, curY+2, "Empty note · Double-click to edit", 11.5, ApplyOpacity(pal.TextSubtle, op))
 	}
 }
 
@@ -383,10 +371,18 @@ func (cv *Canvas) scheduleNoteJSONSave(noteID string, change contracts.EditorCha
 			return
 		}
 		payload := append(json.RawMessage(nil), e.pendingJSON...)
-		e.dirty = false
 		e.saveTimer = nil
 		cv.mu.Unlock()
-		_ = saveFn(id, payload)
+
+		if err := saveFn(id, payload); err != nil {
+			cv.reportError("Failed to save note", err)
+			return
+		}
+		cv.mu.Lock()
+		if cur, ok := cv.expandedNotes[id]; ok && bytes.Equal(cur.pendingJSON, payload) {
+			cur.dirty = false
+		}
+		cv.mu.Unlock()
 	})
 	cv.mu.Unlock()
 }
@@ -409,14 +405,21 @@ func (cv *Canvas) flushExpandedNotes() {
 		}
 		if entry.dirty && len(entry.pendingJSON) > 0 {
 			jobs = append(jobs, job{id: id, data: append(json.RawMessage(nil), entry.pendingJSON...)})
-			entry.dirty = false
 		}
 	}
 	saveFn := cv.deps.SaveNoteJSON
 	cv.mu.Unlock()
 
 	for _, j := range jobs {
-		_ = saveFn(j.id, j.data)
+		if err := saveFn(j.id, j.data); err != nil {
+			cv.reportError("Failed to save note", err)
+			continue
+		}
+		cv.mu.Lock()
+		if cur, ok := cv.expandedNotes[j.id]; ok && bytes.Equal(cur.pendingJSON, j.data) {
+			cur.dirty = false
+		}
+		cv.mu.Unlock()
 	}
 }
 
@@ -478,7 +481,6 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 		}
 
 		isSelected := cv.selected[elID]
-		menuOpen := cv.noteCardMenuID == elID && !passThroughToCanvas
 
 		card := ui.Column(c).Key("expanded-notecard-"+elID).
 			Absolute().
@@ -502,10 +504,12 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 		if passThroughToCanvas {
 			card.IgnoreInput(true)
 		}
+		cardHovered := card.Hovered()
 
 		card.Children(func() {
 			design.InRaised(func() {
-				// --- Draggable Quiet Header Bar ---
+				// --- Draggable Quiet Header Bar (title + subtle hover open-note icon;
+				// Expand/Collapse, Duplicate, Lock, and Remove live in the unclipped Selection MiniBar) ---
 				header := ui.Row(c).Key("nc-hdr-"+elID).
 					FillWidth().
 					Height(float32(noteCardHeaderHeight)).
@@ -554,46 +558,26 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 						}
 					})
 
-					if !passThroughToCanvas {
-						ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
-							design.GhostButton("nc-collapse-"+elID).
+					// Reserve 24pt geometry up front for subtle hover-revealed open-note icon (0pt reflow).
+					if cv.deps.OpenNote != nil && !passThroughToCanvas {
+						openWrap := ui.Box(c).Key("nc-open-slot-" + elID).
+							Size(24, 24).
+							AlignItems(ui.Center).
+							Justify(ui.Center).
+							Shrink(0)
+						openWrap.Children(func() {
+							openBtn := design.GhostButton("nc-open-"+elID).
 								Size(design.ButtonXs).
-								Icon("minimize").
-								Disabled(readOnly || locked).
-								Tooltip("Collapse to compact card").
+								Icon("external-link").
+								Tooltip("Open note").
 								OnClick(func() {
-									cv.toggleNoteCardDisplayMode(elID)
+									cv.deps.OpenNote(noteID)
 								}).
 								Render(c).
-								Label("Collapse to compact card")
-
-							if cv.deps.OpenNote != nil {
-								design.GhostButton("nc-open-"+elID).
-									Size(design.ButtonXs).
-									Icon("external-link").
-									Tooltip("Open note").
-									OnClick(func() {
-										cv.deps.OpenNote(noteID)
-									}).
-									Render(c).
-									Label("Open note: " + title)
+								Label("Open note: " + title)
+							if !cardHovered && !openBtn.Hovered() && !openBtn.Focused() {
+								openBtn.Opacity(0)
 							}
-
-							design.GhostButton("nc-more-"+elID).
-								Size(design.ButtonXs).
-								Icon("ellipsis").
-								Selected(menuOpen).
-								Tooltip("More options").
-								OnClick(func() {
-									if cv.noteCardMenuID == elID {
-										cv.noteCardMenuID = ""
-									} else {
-										cv.closeContextMenu()
-										cv.noteCardMenuID = elID
-									}
-								}).
-								Render(c).
-								Label("More options")
 						})
 					}
 				})
@@ -658,52 +642,6 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 							TextColor(design.ColorMutedForeground())
 					}
 				})
-
-				// --- Per-card More Actions Popover Menu ---
-				if menuOpen {
-					pop := design.NewPopover("nc-menu-" + elID).
-						Menu().
-						Width(208).
-						OnClickOutside(func() {
-							if cv.noteCardMenuID == elID {
-								cv.noteCardMenuID = ""
-							}
-						}).
-						Render(c, func(c *ui.Context) {
-							design.NewMenuItem("nc-menu-collapse-" + elID).
-								Icon("minimize").
-								Label("Collapse to compact card").
-								Disabled(readOnly || locked).
-								OnClick(func() {
-									cv.toggleNoteCardDisplayMode(elID)
-								}).
-								Render(c)
-
-							if cv.deps.OpenNote != nil {
-								design.NewMenuItem("nc-menu-open-" + elID).
-									Icon("external-link").
-									Label("Open note").
-									OnClick(func() {
-										cv.noteCardMenuID = ""
-										cv.deps.OpenNote(noteID)
-									}).
-									Render(c)
-							}
-
-							design.MenuSeparator(c)
-
-							design.NewMenuItem("nc-menu-detach-" + elID).
-								Icon("unlink").
-								Label("Remove from canvas").
-								Destructive(true).
-								Disabled(readOnly || locked).
-								OnClick(func() {
-									cv.detachNoteCard(elID)
-								}).
-								Render(c)
-						})
-					blockCanvasScroll(pop.Absolute().Top(float32(noteCardHeaderHeight) + 2).Right(8).ZIndex(25))
-				}
 			})
 		})
 	}
@@ -737,6 +675,10 @@ func (cv *Canvas) handleExpandedCardHeaderInput(elID string, ev ui.InputEvent, r
 		cv.noteCardMenuID = ""
 		cv.selected = map[string]bool{elID: true}
 		if readOnly {
+			return true
+		}
+		if ev.Clicks >= 2 {
+			cv.toggleNoteCardDisplayMode(elID)
 			return true
 		}
 		idx := cv.findElementIndex(elID)

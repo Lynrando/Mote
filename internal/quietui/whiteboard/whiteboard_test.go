@@ -996,18 +996,21 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 	if !cv.CanUndo() {
 		t.Fatalf("expected CanUndo() after creating rect")
 	}
-	// Newly drawn rect is selected -> verify Contextual Floating Selection Mini-Bar appears above it!
-	if !tt.HasText("Fill") || !tt.HasText("Thin") || !tt.HasText("Medium") || !tt.HasText("Bold") {
-		t.Fatalf("expected contextual floating selection mini-bar for selected rect; texts=%v", tt.Texts())
+	// Newly drawn rect is selected -> verify Contextual Floating Selection Mini-Bar with visual stroke bars & fill swatches appears above it!
+	if _, ok := tt.Access("Fill: No fill"); !ok {
+		t.Fatalf("expected fill swatch 'Fill: No fill' in selection mini-bar; access=%+v", tt.AccessAll())
+	}
+	if _, ok := tt.Access("Bold stroke"); !ok {
+		t.Fatalf("expected visual stroke width bar 'Bold stroke' in selection mini-bar; access=%+v", tt.AccessAll())
 	}
 	if err := tt.Click("Stroke: Emerald"); err != nil {
 		t.Fatalf("click stroke color dot in selection mini-bar failed: %v", err)
 	}
-	if err := tt.Click("Fill"); err != nil {
-		t.Fatalf("click Fill toggle in selection mini-bar failed: %v", err)
+	if err := tt.Click("Fill: Green"); err != nil {
+		t.Fatalf("click Fill: Green swatch in selection mini-bar failed: %v", err)
 	}
-	if err := tt.Click("Bold"); err != nil {
-		t.Fatalf("click Bold stroke width in selection mini-bar failed: %v", err)
+	if err := tt.Click("Bold stroke"); err != nil {
+		t.Fatalf("click Bold stroke bar in selection mini-bar failed: %v", err)
 	}
 	styledRect := cv.Scene().Elements[len(cv.Scene().Elements)-1]
 	if styledRect.StrokeColor != "#10b981" || styledRect.FillColor != "tint-green" || styledRect.StrokeWidth != 4 {
@@ -1177,11 +1180,14 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 		}
 	}
 
-	// --- 8b. Select NoteCard & test Contextual Selection Mini-Bar (Compact/Expanded, Open note, Delete) ---
+	// --- 8b. Select NoteCard & test Contextual Selection Mini-Bar (Expand/Collapse icon, Open note, Remove) ---
 	cv.selected = map[string]bool{"note_compact_1": true}
 	tt.Frame()
-	if !tt.HasText("Compact") || !tt.HasText("Open ↗") {
-		t.Fatalf("expected NoteCard contextual selection mini-bar with Compact & Open ↗; texts=%v", tt.Texts())
+	if _, ok := tt.Access("Expand card"); !ok {
+		t.Fatalf("expected NoteCard contextual selection mini-bar with 'Expand card' icon button; access=%+v", tt.AccessAll())
+	}
+	if _, ok := tt.Access("Open note"); !ok {
+		t.Fatalf("expected NoteCard contextual selection mini-bar with 'Open note' icon button; access=%+v", tt.AccessAll())
 	}
 	if err := tt.Click("Open note"); err != nil {
 		t.Fatalf("click Open note in NoteCard selection mini-bar failed: %v", err)
@@ -1192,26 +1198,26 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 	if len(gotOpened) == 0 || gotOpened[len(gotOpened)-1] != "note-1" {
 		t.Fatalf("expected Open note to call deps.OpenNote('note-1'), got %v", gotOpened)
 	}
-	if err := tt.Click("Compact"); err != nil {
-		t.Fatalf("click Compact mode toggle in NoteCard selection mini-bar failed: %v", err)
+	if err := tt.Click("Expand card"); err != nil {
+		t.Fatalf("click Expand card toggle in NoteCard selection mini-bar failed: %v", err)
 	}
 	for _, el := range cv.Scene().Elements {
 		if el.ID == "note_compact_1" && el.DisplayMode != NoteCardExpanded {
 			t.Fatalf("expected NoteCard mode toggle to switch to NoteCardExpanded, got %s", el.DisplayMode)
 		}
 	}
-	if !tt.HasText("Expanded") {
-		t.Fatalf("expected NoteCard mini-bar toggle label to update to Expanded; texts=%v", tt.Texts())
+	if _, ok := tt.Access("Collapse card"); !ok {
+		t.Fatalf("expected NoteCard mini-bar toggle label to update to 'Collapse card'; access=%+v", tt.AccessAll())
 	}
-	if err := tt.Click("Expanded"); err != nil {
-		t.Fatalf("click Expanded mode toggle in NoteCard selection mini-bar failed: %v", err)
+	if err := tt.Click("Collapse card"); err != nil {
+		t.Fatalf("click Collapse card toggle in NoteCard selection mini-bar failed: %v", err)
 	}
 	countBeforeMiniBarDel := len(cv.Scene().Elements)
-	if err := tt.Click("Delete"); err != nil {
-		t.Fatalf("click Delete in NoteCard selection mini-bar failed: %v", err)
+	if err := tt.Click("Remove from canvas"); err != nil {
+		t.Fatalf("click Remove from canvas in NoteCard selection mini-bar failed: %v", err)
 	}
 	if len(cv.Scene().Elements) != countBeforeMiniBarDel-1 {
-		t.Fatalf("expected NoteCard Delete in mini-bar to detach card; count %d -> %d", countBeforeMiniBarDel, len(cv.Scene().Elements))
+		t.Fatalf("expected NoteCard Remove from canvas in mini-bar to detach card; count %d -> %d", countBeforeMiniBarDel, len(cv.Scene().Elements))
 	}
 	if err := tt.Click("Undo"); err != nil {
 		t.Fatalf("click Undo after NoteCard mini-bar delete failed: %v", err)
@@ -1261,13 +1267,10 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 		t.Fatalf("expected picker Dialog to show title, 'Attached' badge, and '待附加的产品想法'; texts=%v", tt.Texts())
 	}
 	if err := tt.Click("待附加的产品想法"); err != nil {
-		t.Fatalf("select note row in picker Dialog failed: %v", err)
-	}
-	if err := tt.Click("Attach 1 note"); err != nil {
-		t.Fatalf("confirm batch attach in picker Dialog failed: %v", err)
+		t.Fatalf("single-click note row to attach in picker Dialog failed: %v", err)
 	}
 	if cv.PickerOpen() {
-		t.Fatalf("expected picker Dialog to close after confirming attach")
+		t.Fatalf("expected picker Dialog to close immediately after single-click attach")
 	}
 	if len(cv.Scene().Elements) != countBeforePick+1 {
 		t.Fatalf("expected picker attach to add +1 noteCard; count %d -> %d", countBeforePick, len(cv.Scene().Elements))
@@ -1421,8 +1424,11 @@ func TestQuietChromeLightAndDarkOverlays(t *testing.T) {
 			})
 			tt.SetDark(dark)
 			tt.Frame()
-			if !tt.HasText("Fill") || !tt.HasText("Thin") || !tt.HasText("Medium") || !tt.HasText("Bold") {
-				t.Fatalf("missing contextual selection mini-bar controls in %s mode: %v", mode, tt.Texts())
+			if _, ok := tt.Access("Fill: No fill"); !ok {
+				t.Fatalf("missing fill swatch control in %s mode: %+v", mode, tt.AccessAll())
+			}
+			if _, ok := tt.Access("Thin stroke"); !ok {
+				t.Fatalf("missing visual stroke width control in %s mode: %+v", mode, tt.AccessAll())
 			}
 			if tt.HasText("Opacity") || tt.HasText("Corners") || tt.HasText("Actions") || tt.HasText("Space to pan") {
 				t.Fatalf("legacy left panel or hint banner appeared in %s mode: %v", mode, tt.Texts())
