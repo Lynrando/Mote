@@ -934,7 +934,11 @@ func Run(opts Options) error {
 		})
 	}
 
-	mygo.App.OnBeforeQuit(func(_ *mygo.QuitEvent) {
+	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
+		if e != nil && !e.SessionEnding && extMDMgr != nil && !extMDMgr.AllowQuit() {
+			e.PreventDefault()
+			return
+		}
 		quitting.Store(true)
 		if pinnedMgr != nil {
 			pinnedMgr.FlushAll()
