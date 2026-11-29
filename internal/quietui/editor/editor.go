@@ -640,6 +640,12 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 				e.copySelectedBlocks(c)
 				e.deleteSelectedBlocks(props)
 			}
+			if root.Shortcut(ui.Cmd, ui.KeyV) {
+				e.pasteOverSelectedBlocks(c, false, props)
+			}
+			if root.Shortcut(ui.Cmd|ui.Shift, ui.KeyV) || root.Shortcut(ui.Cmd|ui.Shift|ui.Alt, ui.KeyV) {
+				e.pasteOverSelectedBlocks(c, true, props)
+			}
 		} else if e.selectedBlockID != "" {
 			if root.Shortcut(0, ui.KeyBackspace) || root.Shortcut(0, ui.KeyDelete) {
 				e.deleteSelectedBlock(props)
