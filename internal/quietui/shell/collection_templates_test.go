@@ -380,13 +380,13 @@ func TestDemoCollectionTemplatesAndEmbeddedCollectionDropdown(t *testing.T) {
 		t.Fatalf("expected Feature Spec & Bug Report in embedded collection templates popover; texts=%v", ttTall.Texts())
 	}
 
-	// Click "Template: Feature Spec" inside embedded popover -> instantiates Feature Spec & opens it in Collection Side-Peek!
+	// Click "Template: Feature Spec" inside embedded popover -> instantiates Feature Spec & opens Side-Peek in place over RouteNote!
 	if err := ttTall.Click("Template: Feature Spec"); err != nil {
 		t.Fatalf("click Template: Feature Spec from embedded popover: %v", err)
 	}
 	ttTall.Frame()
-	if fx.app.CurrentRoute() != RouteCollection || fx.app.colState().peekNoteID == "" {
-		t.Fatalf("expected RouteCollection + Side-Peek open after embedded template instantiation, route=%v peek=%q", fx.app.CurrentRoute(), fx.app.colState().peekNoteID)
+	if fx.app.CurrentRoute() != RouteNote || fx.app.colState().peekNoteID == "" {
+		t.Fatalf("expected RouteNote + in-place Side-Peek open after embedded template instantiation, route=%v peek=%q", fx.app.CurrentRoute(), fx.app.colState().peekNoteID)
 	}
 	embedInst, err := fx.ops.GetNote(ctx, fx.app.colState().peekNoteID)
 	if err != nil {
