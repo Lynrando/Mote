@@ -234,6 +234,7 @@ type App struct {
 	qnCloseFn          func()
 	onPinNoteToDesktop func(noteID string)
 	pinnedSessions     map[*PinnedNoteSession]struct{}
+	externalMDSessions map[*ExternalMDSession]struct{}
 }
 
 // NewApp constructs a Quiet.md desktop shell App bound to st.
@@ -260,8 +261,9 @@ func NewApp(st *state.AppState) *App {
 		embeddedWBs:       make(map[string]contracts.WhiteboardHandle),
 		wbNoteEditors:     make(map[string]contracts.BlockEditorHandle),
 		wbThumbCache:      make(map[string]*ui.SVG),
-		wbThumbFailed:     make(map[string]bool),
-		pinnedSessions:    make(map[*PinnedNoteSession]struct{}),
+		wbThumbFailed:      make(map[string]bool),
+		pinnedSessions:     make(map[*PinnedNoteSession]struct{}),
+		externalMDSessions: make(map[*ExternalMDSession]struct{}),
 	}
 	a.noteEditor = editor.New(a.buildEditorDeps())
 	a.peekEditor = editor.New(a.buildEditorDeps())
@@ -413,6 +415,37 @@ func (a *App) snapshotPinnedSessions() []*PinnedNoteSession {
 	return out
 }
 
+func (a *App) registerExternalMDSession(s *ExternalMDSession) {
+	if s == nil {
+		return
+	}
+	a.mu.Lock()
+	if a.externalMDSessions == nil {
+		a.externalMDSessions = make(map[*ExternalMDSession]struct{})
+	}
+	a.externalMDSessions[s] = struct{}{}
+	a.mu.Unlock()
+}
+
+func (a *App) unregisterExternalMDSession(s *ExternalMDSession) {
+	if s == nil {
+		return
+	}
+	a.mu.Lock()
+	delete(a.externalMDSessions, s)
+	a.mu.Unlock()
+}
+
+func (a *App) snapshotExternalMDSessions() []*ExternalMDSession {
+	a.mu.Lock()
+	out := make([]*ExternalMDSession, 0, len(a.externalMDSessions))
+	for s := range a.externalMDSessions {
+		out = append(out, s)
+	}
+	a.mu.Unlock()
+	return out
+}
+
 // PrepareQuickNoteForOpen refreshes focus and clears transient menus whenever the floating
 // Quick Note window is revealed via hotkey or menu bar.
 func (a *App) PrepareQuickNoteForOpen() {
@@ -442,6 +475,9 @@ func (a *App) SetOpenImportFilesFunc(fn func() ([]ImportFile, error)) {
 func (a *App) Close() {
 	a.FlushAll()
 	for _, s := range a.snapshotPinnedSessions() {
+		s.Close()
+	}
+	for _, s := range a.snapshotExternalMDSessions() {
 		s.Close()
 	}
 	a.mu.Lock()
