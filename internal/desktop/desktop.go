@@ -51,6 +51,7 @@ type Options struct {
 	MainView            func(c *ui.Context)
 	QuickNoteView       func(c *ui.Context)
 	BindQuickNoteCloser func(closeWin func())
+	OnQuickNoteShown    func()
 	OnShutdown          func()
 }
 
@@ -73,20 +74,22 @@ func BuildMainWindowOptions(content mygo.Content) mygo.WindowOptions {
 }
 
 // BuildQuickNoteWindowOptions returns the canonical pure native GPU WindowOptions
-// for the floating Quick Note window (zero WebView / zero URL).
+// for the floating Quick Note capture scratchpad (zero WebView / zero URL).
 func BuildQuickNoteWindowOptions(content mygo.Content) mygo.WindowOptions {
 	return mygo.WindowOptions{
 		Title:                "Quick Note — Mote",
 		Content:              content,
-		Width:                640,
-		Height:               800,
-		MinWidth:             480,
-		MinHeight:            480,
+		Width:                560,
+		Height:               480,
+		MinWidth:             420,
+		MinHeight:            340,
 		TitleBarStyle:        mygo.TitleBarHidden,
-		TrafficLightPosition: &mygo.Point{X: 14, Y: 14},
+		TrafficLightPosition: &mygo.Point{X: 16, Y: 18},
 		Vibrancy:             mygo.VibrancySidebar,
+		CornerRadius:         16,
 		AlwaysOnTop:          true,
 		BackgroundColor:      "light-dark(#ffffff, #1c1c1c)",
+		StateKey:             "quick-note",
 	}
 }
 
@@ -670,8 +673,12 @@ func Run(opts Options) error {
 				existing.Hide()
 				return
 			}
+			if opts.OnQuickNoteShown != nil {
+				opts.OnQuickNoteShown()
+			}
 			existing.Show()
 			existing.Focus()
+			existing.Invalidate()
 			return
 		}
 
@@ -683,6 +690,9 @@ func Run(opts Options) error {
 		}
 		if opts.BindQuickNoteCloser != nil {
 			opts.BindQuickNoteCloser(closeWin)
+		}
+		if opts.OnQuickNoteShown != nil {
+			opts.OnQuickNoteShown()
 		}
 		w = mygo.NewWindow(BuildQuickNoteWindowOptions(ui.View(func(c *ui.Context) {
 			if quickNoteViewFn != nil {

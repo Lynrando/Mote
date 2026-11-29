@@ -338,6 +338,7 @@ func runDesktop(args []string) error {
 		MainView:            nativeApp.MainView,
 		QuickNoteView:       nativeApp.QuickNoteView,
 		BindQuickNoteCloser: nativeApp.SetQuickNoteCloser,
+		OnQuickNoteShown:    nativeApp.PrepareQuickNoteForOpen,
 		OnShutdown: func() {
 			nativeApp.Close()
 			appState.Close()

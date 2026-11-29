@@ -752,35 +752,37 @@ func TestQuickNoteViewSavesAndCloses(t *testing.T) {
 	closed := false
 	fx.app.SetQuickNoteCloser(func() { closed = true })
 
-	tt := ui.NewTesterWith(fx.app.QuickNoteView, 640, 560, ui.TesterOptions{
+	tt := ui.NewTesterWith(fx.app.QuickNoteView, 560, 480, ui.TesterOptions{
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
 	tt.Frame()
 
-	if !tt.HasText("Quick Note") || !tt.HasText("Save & Close") {
-		t.Fatalf("expected QuickNoteView chrome, texts=%v", tt.Texts())
+	if !tt.HasText("Home") || !tt.HasText("Save") || !tt.HasText("Save & New") {
+		t.Fatalf("expected redesigned QuickNoteView chrome, texts=%v", tt.Texts())
 	}
 
 	fx.app.qnTitle = "随手记灵感"
-	fx.app.qnBody = "记录一条 **Markdown** 想法。"
-	fx.app.qnTagDraft = "灵感, 随手记"
+	fx.app.setQuickNoteBodyMarkdown("记录一条 **Markdown** 想法。")
 	tt.Frame()
 
-	// Commit tags via "Add" button so design.Badge renders them.
-	if err := tt.Click("Add"); err != nil {
-		t.Fatalf("click Quick Note Add tag failed: %v", err)
+	// Add inline tags via borderless + Tag pill trigger.
+	if err := tt.Click("Add tag"); err != nil {
+		t.Fatalf("click Quick Note Add tag trigger failed: %v", err)
 	}
 	tt.Frame()
+	tt.Type("灵感, 随手记")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
 	if !tt.HasText("#灵感") || !tt.HasText("#随手记") {
-		t.Fatalf("expected Quick Note tag badges '#灵感' and '#随手记', texts=%v", tt.Texts())
+		t.Fatalf("expected Quick Note tag chips '#灵感' and '#随手记', texts=%v", tt.Texts())
 	}
 
 	// Render in dark mode too to verify zero panics
 	fx.app.SetThemeMode(contracts.ThemeDark)
 	tt.Frame()
 
-	if err := tt.Click("Save & Close"); err != nil {
-		t.Fatalf("click Quick Note Save & Close failed: %v", err)
+	if err := tt.Click("Save"); err != nil {
+		t.Fatalf("click Quick Note Save failed: %v", err)
 	}
 	tt.Frame()
 
