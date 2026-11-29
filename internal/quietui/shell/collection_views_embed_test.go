@@ -929,3 +929,272 @@ func TestCollectionUniversalZeroPropAndMultiPropertyFilterSortAndPerViewPersiste
 		t.Fatalf("expected SortJSON persisted as [__title__ desc], got %+v (raw=%s)", persistedSorts, allItemsReloaded.SortJSON)
 	}
 }
+
+func TestIssue36EmbeddedCollectionHorizontalScrollCleanHeaderAndNoGutterBleed(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+
+	ctx := context.Background()
+	col, err := fx.ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{
+		Name:     "Mote Product Roadmap",
+		Template: "tasks", // Status, Priority, Due Date, Completed
+	})
+	if err != nil {
+		t.Fatalf("CreateDatabase failed: %v", err)
+	}
+	dbID := col.ID
+
+	// Add an "Area" select property with realistic pills ("Design", "CLI & MCP", "Desktop") and an "Owner" text property
+	// so total table width exceeds the standard embedded card width and exercises horizontal scrolling.
+	areaProp, err := fx.ops.CreateProperty(ctx, noteops.CreatePropertyInput{
+		DatabaseID: &dbID,
+		Name:       "Area",
+		Type:       "select",
+		ConfigJSON: json.RawMessage(`{"options":[{"id":"opt_design","label":"Design","color":"purple"},{"id":"opt_cli","label":"CLI & MCP","color":"blue"},{"id":"opt_desktop","label":"Desktop","color":"green"}]}`),
+	})
+	if err != nil {
+		t.Fatalf("CreateProperty Area failed: %v", err)
+	}
+	if _, err := fx.ops.CreateProperty(ctx, noteops.CreatePropertyInput{
+		DatabaseID: &dbID,
+		Name:       "Owner",
+		Type:       "text",
+	}); err != nil {
+		t.Fatalf("CreateProperty Owner failed: %v", err)
+	}
+
+	// Add Board, Gallery, and List views so the embedded header renders 4 view tabs cleanly without overlap.
+	for _, vt := range []struct{ name, typ string }{
+		{"Board", "board"},
+		{"Gallery", "gallery"},
+		{"List", "list"},
+	} {
+		if _, err := fx.ops.CreateView(ctx, noteops.CreateViewInput{
+			DatabaseID: &dbID,
+			Name:       vt.name,
+			ViewType:   vt.typ,
+		}); err != nil {
+			t.Fatalf("CreateView %s failed: %v", vt.name, err)
+		}
+	}
+
+	r1, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Design Tokens Overhaul", DatabaseID: &dbID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "MCP Tooling Bridge", DatabaseID: &dbID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vDesign := `"opt_design"`
+	vCLI := `"opt_cli"`
+	_, _ = fx.ops.SetNotePropertyValue(ctx, r1.ID, areaProp.ID, noteops.SetPropertyValueInput{ValueType: "select", ValueJSON: &vDesign})
+	_, _ = fx.ops.SetNotePropertyValue(ctx, r2.ID, areaProp.ID, noteops.SetPropertyValueInput{ValueType: "select", ValueJSON: &vCLI})
+
+	colBlk := editor.NewCollectionBlock(col.ID, col.Name)
+	embedDoc := &editor.DocumentAST{
+		Blocks: []*editor.BlockNode{
+			editor.NewParagraphBlock("Roadmap overview inside note."),
+			colBlk,
+		},
+	}
+	docNote, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:       "Product Strategy",
+		ContentJSON: editor.EncodeDocument(embedDoc),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = fx.st.Refresh(ctx)
+
+	fx.app.OpenNote(docNote.ID)
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Move(4, 4)
+	tt.Frame()
+	tt.Frame()
+
+	// 1. Clean embedded header bar: title, action buttons, and view tabs are all present and non-overlapping.
+	openAcc, okOpen := tt.Access("Open collection")
+	tableAcc, okTabTable := tt.Access("Embedded view: Table")
+	boardAcc, okTabBoard := tt.Access("Embedded view: Board")
+	galleryAcc, okTabGallery := tt.Access("Embedded view: Gallery")
+	listAcc, okTabList := tt.Access("Embedded view: List")
+	var titleRect ui.Rect
+	okTitle := false
+	for _, acc := range tt.AccessAll() {
+		if acc.Name == "Mote Product Roadmap" && acc.Bounds.X >= tableAcc.Bounds.X-20 {
+			titleRect = acc.Bounds
+			okTitle = true
+			break
+		}
+	}
+	if !okTitle || !okOpen || !okTabTable || !okTabBoard || !okTabGallery || !okTabList {
+		t.Fatalf("missing embedded header controls: title=%v open=%v tabs=[%v,%v,%v,%v] texts=%v",
+			okTitle, okOpen, okTabTable, okTabBoard, okTabGallery, okTabList, tt.Texts())
+	}
+	// Title row sits strictly above the view tabs row with zero overlap.
+	if titleRect.Y+titleRect.H > tableAcc.Bounds.Y+1 {
+		t.Fatalf("embedded title (%.1f..%.1f) overlaps view tabs row (y=%.1f)",
+			titleRect.Y, titleRect.Y+titleRect.H, tableAcc.Bounds.Y)
+	}
+	// View tabs sit strictly left-to-right without cramping/overlapping each other.
+	if tableAcc.Bounds.X+tableAcc.Bounds.W > boardAcc.Bounds.X+0.5 ||
+		boardAcc.Bounds.X+boardAcc.Bounds.W > galleryAcc.Bounds.X+0.5 ||
+		galleryAcc.Bounds.X+galleryAcc.Bounds.W > listAcc.Bounds.X+0.5 {
+		t.Fatalf("embedded view tabs overlap horizontally: table=%+v board=%+v gallery=%+v list=%+v",
+			tableAcc.Bounds, boardAcc.Bounds, galleryAcc.Bounds, listAcc.Bounds)
+	}
+	// Title does not collide with the right-hand "Open collection" button.
+	if titleRect.X+titleRect.W > openAcc.Bounds.X {
+		t.Fatalf("embedded title (right=%.1f) collides with Open collection button (x=%.1f)",
+			titleRect.X+titleRect.W, openAcc.Bounds.X)
+	}
+
+	// 2. Embedded table preserves readable column widths inside embed-col-hscroll-<blockID> and scrolls horizontally!
+	tblRect := fx.app.colState().lastTableRect[col.ID]
+	cardRight := openAcc.Bounds.X + openAcc.Bounds.W + 12
+	if tblRect.W <= cardRight-tableAcc.Bounds.X {
+		t.Fatalf("expected wide embedded table (%.1f) to exceed card viewport width (%.1f) so trailing columns keep readable widths and scroll horizontally",
+			tblRect.W, cardRight-tableAcc.Bounds.X)
+	}
+	// Verify horizontal scroll over the embedded table actually scrolls trailing columns into view.
+	nameHdrBefore, okName := tt.Find("Name")
+	if !okName {
+		t.Fatalf("expected embedded table Name header")
+	}
+	scrollX := tableAcc.Bounds.X + 80
+	scrollY := nameHdrBefore.Y + 40
+	tt.Scroll(scrollX, scrollY, 160, 0)
+	tt.Frame()
+	tt.Frame()
+	nameHdrAfter, okNameAfter := tt.Find("Name")
+	if okNameAfter && nameHdrAfter.X >= nameHdrBefore.X-10 {
+		t.Fatalf("expected horizontal scroll inside embed-col-hscroll-%s to shift table left: beforeX=%.1f afterX=%.1f",
+			colBlk.ID, nameHdrBefore.X, nameHdrAfter.X)
+	}
+	// Scroll back to 0 for clean visual check.
+	tt.Scroll(scrollX, scrollY, -200, 0)
+	tt.Frame()
+
+	// 3. Opening the ⋮⋮ block menu on the embedded Collection block must NOT bleed BlockHover() tint into the left gutter!
+	// Hover the embedded collection card so its ⋮⋮ handle ("Drag or click for options") appears, then click it.
+	tt.Move(titleRect.X+20, titleRect.Y+4)
+	tt.Frame()
+	tt.Frame()
+	var colHandle ui.Rect
+	for _, acc := range tt.AccessAll() {
+		if acc.Name == "Drag or click for options" && acc.Bounds.Y >= titleRect.Y-30 && acc.Bounds.Y <= titleRect.Y+40 {
+			colHandle = acc.Bounds
+			break
+		}
+	}
+	if colHandle.W <= 0 {
+		t.Fatalf("expected ⋮⋮ handle next to embedded collection card (titleY=%.1f)", titleRect.Y)
+	}
+	// Sample inside the 48pt left gutter (to the left of the ⋮⋮ handle/popover and below the '+' handle).
+	gutterX := int(colHandle.X - 18)
+	gutterY := int(nameHdrBefore.Y + 48)
+	paperPx := tt.Image().RGBAAt(gutterX, gutterY)
+
+	tt.ClickAt(colHandle.X+colHandle.W/2, colHandle.Y+colHandle.H/2)
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("Duplicate") || !tt.HasText("Delete") {
+		t.Fatalf("expected block action menu opened for embedded Collection block, texts=%v", tt.Texts())
+	}
+	menuGutterPx := tt.Image().RGBAAt(gutterX, gutterY)
+	diff := func(a, b uint8) int {
+		if a > b {
+			return int(a - b)
+		}
+		return int(b - a)
+	}
+	// Allow <=2 LSB ambient drop-shadow feather from the adjacent floating block menu popover;
+	// a left-gutter BlockHover() blue tint bleed shifts R by ~15 and B-R by ~15.
+	if diff(menuGutterPx.R, paperPx.R) > 2 || diff(menuGutterPx.G, paperPx.G) > 2 || diff(menuGutterPx.B, paperPx.B) > 2 {
+		t.Fatalf("opening ⋮⋮ block menu on embedded Collection bled tint into left gutter at (%d,%d): rest=%+v menu=%+v",
+			gutterX, gutterY, paperPx, menuGutterPx)
+	}
+}
+
+func TestIssue36CommentsDrawerAndCollectionViewTabMatchedPillVisibility(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+
+	ctx := context.Background()
+	col, err := fx.ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{
+		Name:     "Visibility Check",
+		Template: "tasks",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbID := col.ID
+	_, err = fx.ops.CreateView(ctx, noteops.CreateViewInput{DatabaseID: &dbID, Name: "Board", ViewType: "board"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	note, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Commented Note"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fx.ops.CreateCommentThread(ctx, noteops.CreateCommentInput{
+		NoteID: note.ID,
+		Body:   "Check matched pill text layering",
+		Scope:  model.CommentScopePage,
+	})
+	_ = fx.st.Refresh(ctx)
+
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+
+	// 1. Collection active view tab matched pill ("Table") renders dark ink label ABOVE col-vtab-pill in Light mode.
+	fx.app.OpenCollection(col.ID)
+	tt.Frame()
+	tt.Frame()
+
+	tabAcc, ok := tt.Access("Table")
+	if !ok {
+		t.Fatalf("expected active Collection Table view tab")
+	}
+	imgCol := tt.Image()
+	darkInk := 0
+	for y := int(tabAcc.Bounds.Y + 4); y < int(tabAcc.Bounds.Y+tabAcc.Bounds.H-4); y++ {
+		for x := int(tabAcc.Bounds.X + 4); x < int(tabAcc.Bounds.X+tabAcc.Bounds.W-4); x++ {
+			px := imgCol.RGBAAt(x, y)
+			if px.R < 140 && px.G < 140 && px.B < 140 {
+				darkInk++
+			}
+		}
+	}
+	if darkInk < 15 {
+		t.Fatalf("Collection active view tab 'Table' (%+v) has only %d dark ink pixels — col-vtab-pill is covering label!", tabAcc.Bounds, darkInk)
+	}
+
+	// 2. Comments Drawer active segmented tab ("Open (1)") renders dark ink label ABOVE comments-drawer-tab-pill in Light mode.
+	fx.app.OpenNote(note.ID)
+	fx.app.OpenCommentsDrawer()
+	tt.Frame()
+	tt.Frame()
+
+	openTabAcc, ok := tt.Access("Open (1)")
+	if !ok {
+		t.Fatalf("expected Comments Drawer 'Open (1)' tab, texts=%v", tt.Texts())
+	}
+	imgDrawer := tt.Image()
+	drawerInk := 0
+	for y := int(openTabAcc.Bounds.Y + 4); y < int(openTabAcc.Bounds.Y+openTabAcc.Bounds.H-4); y++ {
+		for x := int(openTabAcc.Bounds.X + 4); x < int(openTabAcc.Bounds.X+openTabAcc.Bounds.W-4); x++ {
+			px := imgDrawer.RGBAAt(x, y)
+			if px.R < 140 && px.G < 140 && px.B < 140 {
+				drawerInk++
+			}
+		}
+	}
+	if drawerInk < 15 {
+		t.Fatalf("Comments drawer active tab 'Open (1)' (%+v) has only %d dark ink pixels — comments-drawer-tab-pill is covering label!", openTabAcc.Bounds, drawerInk)
+	}
+}

@@ -823,6 +823,26 @@ func defaultCollectionColumnWidth(colKey, propType string) float32 {
 	}
 }
 
+func defaultEmbeddedCollectionColumnWidth(colKey, propType string) float32 {
+	switch colKey {
+	case viewSysPropTitle:
+		return 212
+	case viewSysPropEdited, viewSysPropCreated:
+		return 108
+	default:
+		switch propType {
+		case "checkbox":
+			return 96
+		case "multi_select":
+			return 156
+		case "created_time", "updated_time":
+			return 126
+		default:
+			return 128
+		}
+	}
+}
+
 func clampCollectionColumnWidth(colKey, propType string, w float32) float32 {
 	if w <= 0 {
 		return defaultCollectionColumnWidth(colKey, propType)
@@ -2249,6 +2269,7 @@ func (a *App) renderCollectionHeaderAndToolbar(
 							if active {
 								ui.Box(c).Key("col-vtab-pill:" + db.ID).
 									Absolute().Top(0).Right(0).Bottom(0).Left(0).
+									ZIndex(-1).
 									Radius(tabR).
 									PassThrough().
 									Background(design.ColorWashHover()).
@@ -2586,7 +2607,7 @@ func (a *App) renderColumnResizeHandle(
 
 func (a *App) renderCollectionTable(
 	c *ui.Context,
-	_ state.WorkspaceSnapshot,
+	snap state.WorkspaceSnapshot,
 	prefs state.UIPrefs,
 	db model.Database,
 	activeView model.View,
@@ -2600,6 +2621,26 @@ func (a *App) renderCollectionTable(
 	valMap map[string]map[string]model.NotePropertyValue,
 	isEmbedded bool,
 ) {
+	a.renderCollectionTableWithViewport(c, snap, prefs, db, activeView, sysProps, showEdited, showCreated, allProps, visibleProps, rows, totalRows, valMap, isEmbedded, 0)
+}
+
+func (a *App) renderCollectionTableWithViewport(
+	c *ui.Context,
+	_ state.WorkspaceSnapshot,
+	prefs state.UIPrefs,
+	db model.Database,
+	activeView model.View,
+	sysProps model.CollectionSystemProps,
+	showEdited bool,
+	showCreated bool,
+	allProps []model.PropertyDefinition,
+	visibleProps []model.PropertyDefinition,
+	rows []noteops.NoteSummary,
+	totalRows int,
+	valMap map[string]map[string]model.NotePropertyValue,
+	isEmbedded bool,
+	embedViewportW float32,
+) {
 	cs := a.colState()
 	allSelected := len(rows) > 0
 	for _, r := range rows {
@@ -2610,16 +2651,28 @@ func (a *App) renderCollectionTable(
 	}
 
 	viewCfg := parseViewVisiblePropsConfig(activeView.VisiblePropsJSON)
-	nameColW := resolveCollectionColumnWidth(cs, activeView, viewCfg.ColumnWidths, viewSysPropTitle, "title")
+	resolveColW := func(colKey, propType string) float32 {
+		if cs != nil && activeView.ID != "" && cs.resizingViewID == activeView.ID && cs.resizingColKey == colKey {
+			return clampCollectionColumnWidth(colKey, propType, cs.resizingLiveW)
+		}
+		if w, ok := viewCfg.ColumnWidths[colKey]; ok && w > 0 {
+			return clampCollectionColumnWidth(colKey, propType, w)
+		}
+		if isEmbedded {
+			return defaultEmbeddedCollectionColumnWidth(colKey, propType)
+		}
+		return defaultCollectionColumnWidth(colKey, propType)
+	}
+	nameColW := resolveColW(viewSysPropTitle, "title")
 	propColWidths := make([]float32, len(visibleProps))
 	var sumCustomW float32
 	for i, p := range visibleProps {
-		w := resolveCollectionColumnWidth(cs, activeView, viewCfg.ColumnWidths, p.ID, p.Type)
+		w := resolveColW(p.ID, p.Type)
 		propColWidths[i] = w
 		sumCustomW += w
 	}
-	editedColW := resolveCollectionColumnWidth(cs, activeView, viewCfg.ColumnWidths, viewSysPropEdited, "date")
-	createdColW := resolveCollectionColumnWidth(cs, activeView, viewCfg.ColumnWidths, viewSysPropCreated, "date")
+	editedColW := resolveColW(viewSysPropEdited, "date")
+	createdColW := resolveColW(viewSysPropCreated, "date")
 
 	minTableW := float32(32) + nameColW + sumCustomW + 44
 	if showEdited {
@@ -2629,8 +2682,12 @@ func (a *App) renderCollectionTable(
 		minTableW += createdColW
 	}
 
-	tableOuter := ui.Box(c).Key("col-table-wrap-" + db.ID).FillWidth()
-	availW := tableOuter.Bounds().W
+	var tableOuter ui.Element
+	availW := embedViewportW
+	if !isEmbedded {
+		tableOuter = ui.Box(c).Key("col-table-wrap-" + db.ID).FillWidth()
+		availW = tableOuter.Bounds().W
+	}
 	if availW <= 0 {
 		winW, _ := c.Size()
 		if winW <= 0 {
@@ -2656,7 +2713,12 @@ func (a *App) renderCollectionTable(
 	targetTableW := max(minTableW, availW)
 
 	renderTableColumns := func() {
-		tableBox := ui.Column(c).Key("col-table-" + db.ID).FillWidth().MinWidth(targetTableW)
+		tableBox := ui.Column(c).Key("col-table-" + db.ID)
+		if isEmbedded {
+			tableBox.Width(targetTableW).Shrink(0)
+		} else {
+			tableBox.FillWidth().MinWidth(targetTableW)
+		}
 		cs.lastTableRect[db.ID] = tableBox.Bounds()
 
 		tableBox.Children(func() {
@@ -3042,8 +3104,12 @@ func (a *App) renderCollectionTable(
 		})
 	}
 
+	if isEmbedded {
+		renderTableColumns()
+		return
+	}
 	tableOuter.Children(func() {
-		hsc := ui.ScrollHorizontal(c).Key("col-table-hscroll-" + db.ID).FillWidth()
+		hsc := design.ApplyScrollbar(ui.ScrollHorizontal(c).Key("col-table-hscroll-"+db.ID).FillWidth(), 0)
 		hsc.Children(renderTableColumns)
 	})
 }
@@ -4846,35 +4912,93 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 		Clip()
 
 	card.Children(func() {
-		// Embedded header: Collection name + independent view tabs + "+" add view + "+ New" + "↗" Open collection
-		ui.Row(c).
+		// Refined Notion-style inline database header:
+		// Row 1: Collection icon + title on the left, compact "+ New" and "↗ Open" actions on the right.
+		// Row 2: Horizontally scrollable compact view tabs strip + "+" add view button with zero cramped overlap.
+		tabR := design.SurfaceRadiusControl()
+		if theme.IsGlassSurface() {
+			tabR = design.RadiusPill
+		}
+		ui.Column(c).Key("embed-col-hdr-"+blockID).
 			FillWidth().
-			Padding(8, 12).
-			Gap(8).
-			AlignItems(ui.Center).
-			Justify(ui.SpaceBetween).
 			Background(design.ColorSurfaceSubtle()).
 			BorderWidth(0, 0, 1, 0).
-			BorderColor(design.ColorBorder()).
+			BorderColor(design.ColorSurfaceRim()).
 			Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(1).MinWidth(0).Children(func() {
-					design.Icon(c, "layers", 14, design.ColorBrandAccent())
-					ui.Text(c, title).
-						Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(600).
-						TextColor(design.ColorForeground()).SingleLine()
+				ui.Row(c).Key("embed-col-titlebar-"+blockID).
+					FillWidth().
+					Padding(9, 12, 5, 12).
+					Gap(8).
+					AlignItems(ui.Center).
+					Justify(ui.SpaceBetween).
+					Children(func() {
+						ui.Row(c).AlignItems(ui.Center).Gap(7).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+							design.Icon(c, "layers", 14, design.ColorBrandAccent())
+							ui.Text(c, title).
+								Font(theme.UIFamily()).FontSize(design.TextSM).FontWeight(600).
+								TextColor(design.ColorForeground()).SingleLine().Shrink(1)
+						})
 
-					ui.Box(c).Height(12).Margin(0, 2).Children(func() { design.VerticalSeparator(c) })
+						ui.Row(c).AlignItems(ui.Center).Gap(4).Shrink(0).Children(func() {
+							design.GhostButton("embed-new-"+blockID).
+								Size(design.ButtonXs).
+								Icon("plus").
+								Tooltip("New record").
+								OnClick(func() {
+									a.OpenCollection(db.ID)
+									a.createCollectionRecordFromView(db.ID, props, activeView, "", "")
+								}).
+								Render(c).
+								Label("New embedded record")
 
-					for _, v := range views {
-						vw := v
-						active := vw.ID == activeView.ID
-						var embTab ui.Element
-						embTab = design.GhostButton("embed-vtab-"+blockID+"-"+vw.ID).
-							Size(design.ButtonXs).
-							Icon(viewTypeIcon(vw.ViewType)).
-							Label(vw.Name).
-							Selected(active).
-							OnClick(func() {
+							design.GhostButton("embed-open-full-"+blockID).
+								Size(design.ButtonXs).
+								Icon("external-link").
+								Tooltip("Open collection").
+								OnClick(func() {
+									a.OpenCollection(db.ID)
+								}).
+								Render(c).
+								Label("Open collection")
+						})
+					})
+
+				ui.ScrollHorizontal(c).Key("embed-vtabs-hscroll-"+blockID).
+					Scrollbars(false).
+					FillWidth().
+					Padding(0, 10, 7, 10).
+					Gap(3).
+					AlignItems(ui.Center).
+					Children(func() {
+						for _, v := range views {
+							vw := v
+							active := vw.ID == activeView.ID
+							fg := design.ColorMutedForeground()
+							weight := 500
+							var embTab ui.Element
+							embTab = ui.ButtonBase(c.Key("embed-vtab-"+blockID+"-"+vw.ID)).
+								Label("Embedded view: " + vw.Name).
+								Height(24).
+								Padding(0, 8).
+								Radius(tabR).
+								Row().Gap(5).AlignItems(ui.Center).
+								Shrink(0).
+								FocusRing(false).
+								Cursor(ui.CursorPointer).
+								Transition(design.WithMotion(c, design.TransitionColors()))
+							tabHovered := embTab.Hovered()
+							if active {
+								fg = design.ColorForeground()
+								weight = 600
+								embTab.Background(design.ColorCard()).Border(0.5, design.ColorSurfaceRim())
+								if !theme.Dark() {
+									design.ApplyShadows(embTab, design.ShadowXs())
+								}
+							} else if tabHovered {
+								fg = design.ColorForeground()
+								embTab.Background(design.ColorWashHover())
+							}
+							embTab.OnClick(func() {
 								if !active {
 									a.closeCollectionPopovers()
 									cs.embedActiveViews[blockID] = vw.ID
@@ -4882,67 +5006,54 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 									return
 								}
 								a.openViewOptionsPopover(db, vw, embTab.Bounds(), blockID)
+							})
+							if embTab.RightClicked() {
+								cs.embedActiveViews[blockID] = vw.ID
+								a.openViewOptionsPopover(db, vw, embTab.Bounds(), blockID)
+							}
+							embTab.Children(func() {
+								design.Icon(c, viewTypeIcon(vw.ViewType), 12.5, fg)
+								ui.Text(c, vw.Name).
+									SingleLine().
+									Font(theme.UIFamily()).
+									FontSize(design.TextXS).
+									FontWeight(weight).
+									TextColor(fg)
+							})
+						}
+
+						var addVBtn ui.Element
+						addVBtn = design.GhostButton("embed-add-v-"+blockID).
+							Size(design.ButtonXs).
+							Width(24).Height(24).Radius(tabR).
+							Icon("plus").
+							Tooltip("Add view").
+							OnClick(func() {
+								was := cs.addViewOpen && cs.addViewTargetBlock == blockID
+								a.closeCollectionPopovers()
+								if !was {
+									cs.addViewOpen = true
+									cs.addViewTargetDB = db.ID
+									cs.addViewTargetBlock = blockID
+									cs.addViewName = ""
+									cs.addViewFocus = true
+									cs.addViewRect = addVBtn.Bounds()
+								}
 							}).
 							Render(c).
-							Label("Embedded view: " + vw.Name)
-						if embTab.RightClicked() {
-							cs.embedActiveViews[blockID] = vw.ID
-							a.openViewOptionsPopover(db, vw, embTab.Bounds(), blockID)
-						}
-					}
-
-					var addVBtn ui.Element
-					addVBtn = design.GhostButton("embed-add-v-"+blockID).
-						Size(design.ButtonXs).
-						Icon("plus").
-						Tooltip("Add view").
-						OnClick(func() {
-							was := cs.addViewOpen && cs.addViewTargetBlock == blockID
-							a.closeCollectionPopovers()
-							if !was {
-								cs.addViewOpen = true
-								cs.addViewTargetDB = db.ID
-								cs.addViewTargetBlock = blockID
-								cs.addViewName = ""
-								cs.addViewFocus = true
-								cs.addViewRect = addVBtn.Bounds()
-							}
-						}).
-						Render(c).
-						Label("Add embedded view")
-				})
-
-				ui.Row(c).AlignItems(ui.Center).Gap(4).Shrink(0).Children(func() {
-					design.GhostButton("embed-new-"+blockID).
-						Size(design.ButtonXs).
-						Icon("plus").
-						Tooltip("New record").
-						OnClick(func() {
-							a.OpenCollection(db.ID)
-							a.createCollectionRecordFromView(db.ID, props, activeView, "", "")
-						}).
-						Render(c).
-						Label("New embedded record")
-
-					design.GhostButton("embed-open-full-"+blockID).
-						Size(design.ButtonXs).
-						Icon("external-link").
-						Tooltip("Open collection").
-						OnClick(func() {
-							a.OpenCollection(db.ID)
-						}).
-						Render(c).
-						Label("Open collection")
-				})
+							Label("Add embedded view")
+					})
 			})
 
 		// Embedded live view body
 		embedVisProps, _, embedShowEdited, embedShowCreated := parseViewVisibleState(activeView, sysProps, props)
-		ui.Column(c).FillWidth().Padding(6, 12, 10, 12).Children(func() {
-			switch activeView.ViewType {
-			case "board":
+		switch activeView.ViewType {
+		case "board":
+			ui.Column(c).FillWidth().Padding(8, 12, 10, 12).Children(func() {
 				a.renderCollectionBoardView(c, snap, db, activeView, sysProps, props, embedVisProps, embedShowEdited, rows, len(allRows), valMap, true)
-			case "gallery":
+			})
+		case "gallery":
+			ui.Column(c).FillWidth().Padding(8, 12, 10, 12).Children(func() {
 				if len(allRows) == 0 {
 					ui.Row(c).FillWidth().Padding(16, 12).Center().Gap(8).Children(func() {
 						design.MutedLabel(c, "No records yet")
@@ -4950,12 +5061,26 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 					return
 				}
 				a.renderCollectionGalleryView(c, snap, db, activeView, sysProps, props, embedVisProps, embedShowEdited, rows, len(allRows), valMap, true)
-			case "list":
+			})
+		case "list":
+			ui.Column(c).FillWidth().Padding(6, 12, 10, 12).Children(func() {
 				a.renderCollectionListView(c, db, activeView, sysProps, embedShowEdited, embedShowCreated, props, embedVisProps, rows, len(allRows), valMap, true)
-			default:
-				a.renderCollectionTable(c, snap, a.st.Prefs(), db, activeView, sysProps, embedShowEdited, embedShowCreated, props, embedVisProps, rows, len(allRows), valMap, true)
-			}
-		})
+			})
+		default:
+			ui.Column(c).FillWidth().Padding(2, 0, 6, 0).Children(func() {
+				embedHScroll := design.ApplyScrollbar(
+					ui.ScrollHorizontal(c).Key("embed-col-hscroll-"+blockID).FillWidth(),
+					0,
+				)
+				viewportW := embedHScroll.Bounds().W
+				if viewportW <= 0 {
+					viewportW = card.Bounds().W
+				}
+				embedHScroll.Children(func() {
+					a.renderCollectionTableWithViewport(c, snap, a.st.Prefs(), db, activeView, sysProps, embedShowEdited, embedShowCreated, props, embedVisProps, rows, len(allRows), valMap, true, viewportW)
+				})
+			})
+		}
 	})
 
 	// Ensure interactive popovers (view options, add view, select cell, property edit, board groupBy, add group) render inside RouteNote too!

@@ -1342,3 +1342,108 @@ func TestToasterReduceMotionAndTopbarClearance(t *testing.T) {
 		assertNear(t, "instant reduce-motion expand", tr.ExpandProgress(), 1, 0.001)
 	})
 }
+
+func TestIssue36SegmentedMatchedPillRendersLabelAboveSurface(t *testing.T) {
+	surfaces := []struct {
+		name string
+		s    theme.SurfacePreset
+	}{
+		{"Glass", theme.SurfaceGlass},
+		{"Minimal", theme.SurfaceMinimal},
+	}
+
+	for _, sf := range surfaces {
+		for _, dark := range []bool{false, true} {
+			mode := "Light"
+			if dark {
+				mode = "Dark"
+			}
+			t.Run(sf.name+"_"+mode, func(t *testing.T) {
+				prevSurface := theme.Surface()
+				theme.SetSurface(sf.s)
+				defer theme.SetSurface(prevSurface)
+
+				theme.WithDark(dark, func() {
+					picked := 1
+					tt := ui.NewTesterWith(func(c *ui.Context) {
+						ui.Row(c).Fill().Center().Background(ColorBackground()).Children(func() {
+							SegmentedOf(c, "mmd-mode", []string{"Split", "Preview", "Code"}, picked, func(idx int) {
+								picked = idx
+							})
+						})
+					}, 400, 120, ui.TesterOptions{
+						Dark:        dark,
+						Preferences: ui.Preferences{ReduceMotion: true},
+					})
+					tt.Frame()
+					tt.Frame()
+
+					assertActiveLabelVisible := func(label string) {
+						t.Helper()
+						acc, ok := tt.Access(label)
+						if !ok {
+							t.Fatalf("expected accessible segment %q, texts=%v", label, tt.Texts())
+						}
+						r := acc.Bounds
+						if r.W < 20 || r.H < 14 {
+							t.Fatalf("segment %q bounds too small: %+v", label, r)
+						}
+						img := tt.Image()
+						// Sample the center interior band of the active segment pill.
+						x0 := max(img.Bounds().Min.X, int(r.X+4))
+						x1 := min(img.Bounds().Max.X, int(r.X+r.W-4))
+						y0 := max(img.Bounds().Min.Y, int(r.Y+4))
+						y1 := min(img.Bounds().Max.Y, int(r.Y+r.H-4))
+
+						inkPixels := 0
+						surfacePixels := 0
+						for y := y0; y < y1; y++ {
+							for x := x0; x < x1; x++ {
+								px := img.RGBAAt(x, y)
+								if !dark {
+									// Light mode: active pill is crisp #ffffff surface with dark ink text.
+									if px.R < 140 && px.G < 140 && px.B < 140 {
+										inkPixels++
+									}
+									if px.R > 240 && px.G > 240 && px.B > 240 {
+										surfacePixels++
+									}
+								} else {
+									// Dark mode: active text is bright foreground ink over muted/glass pill surface.
+									if px.R > 180 && px.G > 180 && px.B > 180 {
+										inkPixels++
+									}
+									if px.R < 90 && px.G < 90 && px.B < 90 {
+										surfacePixels++
+									}
+								}
+							}
+						}
+						if inkPixels < 20 {
+							t.Fatalf("active segment %q center region (%d..%d, %d..%d) has only %d visible ink pixels — matched pill is covering the label!",
+								label, x0, x1, y0, y1, inkPixels)
+						}
+						if surfacePixels < 20 {
+							t.Fatalf("active segment %q center region has only %d pill surface pixels (corner=%+v, mid=%+v) — expected visible active pill behind label",
+								label, surfacePixels, img.RGBAAt(x0, y0), img.RGBAAt((x0+x1)/2, (y0+y1)/2))
+						}
+					}
+
+					// 1. Initial active segment ("Preview") renders crisp text strictly ABOVE the sliding pill.
+					assertActiveLabelVisible("Preview")
+
+					// 2. Click "Code" to verify PassThrough() click-through + matched pill relocation both work.
+					if err := tt.Click("Code"); err != nil {
+						t.Fatalf("Click('Code') failed: %v", err)
+					}
+					tt.Frame()
+					tt.Frame()
+					if picked != 2 {
+						t.Fatalf("expected picked=2 after clicking 'Code', got %d", picked)
+					}
+					assertActiveLabelVisible("Code")
+				})
+			})
+		}
+	}
+}

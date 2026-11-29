@@ -204,6 +204,16 @@ func isNonTextSelectableBlock(t string) bool {
 	}
 }
 
+func blockHighlightRadius(blk *BlockNode) float32 {
+	if blk != nil {
+		switch blk.Type {
+		case "moteCollection", "moteWhiteboard", "moteImage", "moteAttachment", "callout":
+			return design.SurfaceRadiusCard()
+		}
+	}
+	return design.SurfaceRadiusControl()
+}
+
 func blockDisplayName(t string) string {
 	switch t {
 	case "moteImage":
@@ -251,11 +261,12 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 		e.scrollTargetBlockID = ""
 	}
 
+	var pulseBg ui.Color
 	if e.pulseBlockID == blk.ID {
 		elapsed := c.Now().Sub(e.pulseStart)
 		if elapsed < 1200*time.Millisecond {
 			alpha := float32(1.0 - float64(elapsed)/float64(1200*time.Millisecond))
-			row.Background(design.Alpha(theme.Primary(), 0.14*alpha))
+			pulseBg = design.Alpha(theme.Primary(), 0.14*alpha)
 			c.After(40 * time.Millisecond)
 		} else {
 			e.pulseBlockID = ""
@@ -350,10 +361,6 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 	isMultiSelected := e.selectedBlockIDs[blk.ID]
 	blockMenuOpen := e.blockMenuID == blk.ID
 
-	if blockMenuOpen && !isSelected && !isMultiSelected {
-		row.Background(theme.BlockHover())
-	}
-
 	row.Children(func() {
 		line := ui.Row(c).AlignItems(ui.Start)
 		if lineLeftPad > 0 {
@@ -363,21 +370,24 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 			savedInner := e.innerHoveredThisFrame
 			e.innerHoveredThisFrame = false
 
+			highlightRad := blockHighlightRadius(blk)
 			body := ui.Column(c).Key("blk-body").Grow(1).Shrink(1).MinWidth(0)
 			if isMultiSelected {
 				selWash := design.Alpha(design.ColorBrandAccent(), 0.08)
-				selRad := design.SurfaceRadiusControl()
 				body.DrawOver(func(pt *ui.Painter, r ui.Rect) {
-					pt.Fill(r, selWash, selRad)
+					pt.Fill(r, selWash, highlightRad)
 				})
 			} else if isSelected {
 				selFill := design.Alpha(design.ColorBrandAccent(), 0.06)
 				selRing := design.ColorBrandAccent()
-				selRad := design.SurfaceRadiusControl()
 				body.DrawOver(func(pt *ui.Painter, r ui.Rect) {
-					pt.Fill(r, selFill, selRad)
-					pt.Stroke(r, selRing, selRad, 1.5)
+					pt.Fill(r, selFill, highlightRad)
+					pt.Stroke(r, selRing, highlightRad, 1.5)
 				})
+			} else if blockMenuOpen {
+				body.Radius(highlightRad).Background(theme.BlockHover())
+			} else if pulseBg.A > 0 {
+				body.Radius(highlightRad).Background(pulseBg)
 			}
 			if !props.ReadOnly && isNonTextSelectableBlock(blk.Type) {
 				body.HandleInput(func(ev ui.InputEvent) bool {
@@ -1426,11 +1436,13 @@ func (e *BlockEditor) renderRichTextBlockWithPad(
 		SpansVersion: spansVer,
 		TagStyle: func(tag string, s *ui.Span) {
 			StyleNoteLinkSpan(tag, s)
+			StyleInlineMathSpan(tag, s, st.reg)
 			StyleCommentSpan(tag, s, func(tid string) bool {
 				return e.isOpenCommentThread(tid, props)
 			}, activeCommentTID)
 		},
 		Spans: func(paraIdx int, _ richtext.ParagraphStyle, spans []ui.Span) []ui.Span {
+			spans = NormalizeAttachmentBaselineSpans(spans)
 			// Note: checkedStrike uses an optically centered DrawOver line instead of
 			// spans[i].Strikethrough, because native baseline strikethrough sits too low on CJK glyphs.
 			if len(blockMatches) == 0 {
@@ -3987,7 +3999,10 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 					case "task":
 						it := item
 						nextVal := !checked
-						cbBox := ui.Box(c).Padding(4, 0, 0, 0).Shrink(0)
+						metrics := contracts.MetricsFor(props.Typography)
+						bodyLineH := metrics.BodySize * metrics.LineHeight
+						cbTopPad := max(float32(4), 2+(bodyLineH-design.GeoOf().Checkbox)/2-0.5)
+						cbBox := ui.Box(c).Padding(cbTopPad, 0, 0, 0).Shrink(0)
 						cbBox.Children(func() {
 							cb := design.Checkbox(
 								c,
@@ -6110,9 +6125,13 @@ func (e *BlockEditor) buildInlineNoteLinkLayout(st *blockRichState, font ui.Font
 			}
 			if r.Attributes.Tag != "" {
 				StyleNoteLinkSpan(r.Attributes.Tag, &sp)
+				StyleInlineMathSpan(r.Attributes.Tag, &sp, st.reg)
 			}
 			if at := r.Attributes.Attachment; at != nil {
 				sp.ObjectWidth, sp.ObjectHeight = at.Width, at.Height
+				if sp.ObjectDescent > 0 && sp.ObjectDescent < sp.ObjectHeight {
+					sp.ObjectHeight -= sp.ObjectDescent
+				}
 			}
 			u16Len := 0
 			for _, rn := range r.Text {

@@ -158,6 +158,7 @@ func renderDockIconButton(
 		if !disabled && active {
 			ui.Box(c).Key("wb-dock-active-pill").
 				Absolute().Top(0).Right(0).Bottom(0).Left(0).
+				ZIndex(-1).
 				Radius(btnRadius).
 				PassThrough().
 				Background(design.ColorBrandAccent()).
