@@ -33,6 +33,35 @@ func applySidebarRowStyle(c *ui.Context, el ui.Element, active, hovered bool) {
 	}
 }
 
+// favoriteStarColor returns the warm amber tint used exclusively for favorited items
+// across Sidebar rows, Home cards/list rows, and menus.
+func favoriteStarColor() ui.Color {
+	_, _, dot := design.SemanticTagColors("amber")
+	return dot
+}
+
+// toggleDocFavoriteWithFeedback toggles a note/whiteboard favorite state and shows
+// honest visual feedback only when persistence succeeds.
+func (a *App) toggleDocFavoriteWithFeedback(kind state.DocKind, id string, currentlyFav bool) {
+	want := !currentlyFav
+	if kind == state.DocKindWhiteboard {
+		a.ToggleWhiteboardPin(id, currentlyFav)
+		if wb, ok := a.st.FindWhiteboard(id); !ok || wb.Pinned != want {
+			return
+		}
+	} else {
+		a.ToggleNotePin(id, currentlyFav)
+		if n, ok := a.st.FindNote(id); !ok || n.Pinned != want {
+			return
+		}
+	}
+	if want {
+		a.ToastSuccess("Added to Favorites")
+	} else {
+		a.ToastInfo("Removed from Favorites")
+	}
+}
+
 func (a *App) renderSidebar(
 	c *ui.Context,
 	snap state.WorkspaceSnapshot,
@@ -333,7 +362,11 @@ func (a *App) sidebarSortMode() string {
 	if strings.TrimSpace(a.sbSortMode) == "" {
 		return state.SortModeUpdated
 	}
-	return state.NormalizeHomeSortMode(a.sbSortMode)
+	norm := state.NormalizeHomeSortMode(a.sbSortMode)
+	if norm == state.SortModeManual {
+		return state.SortModeUpdated
+	}
+	return norm
 }
 
 func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs) {
@@ -349,11 +382,14 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs) {
 				Justify(ui.SpaceBetween)
 			a.layoutMetrics().sbDocsHdrRect = hdr.Bounds()
 
-			// Hover-revealed section actions (both filter and '+' hidden at rest, matching approved prototype).
-			showActions := hdr.Hovered() || a.sbSortMenuOpen || a.sbAddMenuOpen || filterActive
-			actOpacity := float32(0)
-			if showActions {
-				actOpacity = 1
+			// Sort & Filter stays quiet on hover; "+" stays gently visible at rest (never invisible 0).
+			sortOpacity := float32(0)
+			if hdr.Hovered() || a.sbSortMenuOpen || filterActive {
+				sortOpacity = 1
+			}
+			addOpacity := float32(0.6)
+			if hdr.Hovered() || a.sbAddMenuOpen {
+				addOpacity = 1
 			}
 
 			hdr.Children(func() {
@@ -367,47 +403,58 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs) {
 				ui.Row(c).Key("sb-docs-actions").
 					Gap(2).
 					AlignItems(ui.Center).
-					Opacity(actOpacity).
 					Children(func() {
-						var sortBtn ui.Element
-						sortBtn = design.GhostButton("sb-sort-btn").
-							Size(design.ButtonXs).
-							Width(sbRightRailW).
-							Height(sbRightRailW).
-							OnWash().
-							Icon("list-filter").
-							Selected(a.sbSortMenuOpen || filterActive).
-							Tooltip("Sort & Filter").
-							OnClick(func() {
-								wasOpen := a.sbSortMenuOpen
-								a.closeAllMenus()
-								if !wasOpen {
-									a.sbSortMenuRect = sortBtn.Bounds()
-									a.sbSortMenuOpen = true
-								}
-							}).
-							Render(c).
-							Label("Sort & Filter")
+						ui.Box(c).Key("sb-sort-wrap").
+							Size(sbRightRailW, sbRightRailW).
+							Center().
+							Opacity(sortOpacity).
+							Children(func() {
+								var sortBtn ui.Element
+								sortBtn = design.GhostButton("sb-sort-btn").
+									Size(design.ButtonXs).
+									Width(sbRightRailW).
+									Height(sbRightRailW).
+									OnWash().
+									Icon("list-filter").
+									Selected(a.sbSortMenuOpen || filterActive).
+									Tooltip("Sort & Filter").
+									OnClick(func() {
+										wasOpen := a.sbSortMenuOpen
+										a.closeAllMenus()
+										if !wasOpen {
+											a.sbSortMenuRect = sortBtn.Bounds()
+											a.sbSortMenuOpen = true
+										}
+									}).
+									Render(c).
+									Label("Sort & Filter")
+							})
 
-						var addBtn ui.Element
-						addBtn = design.GhostButton("sb-add-btn").
-							Size(design.ButtonXs).
-							Width(sbRightRailW).
-							Height(sbRightRailW).
-							OnWash().
-							Icon("plus").
-							Selected(a.sbAddMenuOpen).
-							Tooltip("New Note, Canvas, Collection, or Folder").
-							OnClick(func() {
-								wasOpen := a.sbAddMenuOpen
-								a.closeAllMenus()
-								if !wasOpen {
-									a.sbAddMenuRect = addBtn.Bounds()
-									a.sbAddMenuOpen = true
-								}
-							}).
-							Render(c).
-							Label("New")
+						ui.Box(c).Key("sb-add-wrap").
+							Size(sbRightRailW, sbRightRailW).
+							Center().
+							Opacity(addOpacity).
+							Children(func() {
+								var addBtn ui.Element
+								addBtn = design.GhostButton("sb-add-btn").
+									Size(design.ButtonXs).
+									Width(sbRightRailW).
+									Height(sbRightRailW).
+									OnWash().
+									Icon("plus").
+									Selected(a.sbAddMenuOpen).
+									Tooltip("New Note, Canvas, Collection, or Folder").
+									OnClick(func() {
+										wasOpen := a.sbAddMenuOpen
+										a.closeAllMenus()
+										if !wasOpen {
+											a.sbAddMenuRect = addBtn.Bounds()
+											a.sbAddMenuOpen = true
+										}
+									}).
+									Render(c).
+									Label("New")
+							})
 					})
 			})
 		})
@@ -516,6 +563,26 @@ func (a *App) renderSidebarTree(
 	allDocs []state.DocItem,
 	target state.NavTarget,
 ) {
+	// Clear orphaned inline rename state if the target disappeared so F2 is never blocked.
+	if a.inlineRenameKind != rowMenuNone {
+		exists := false
+		switch a.inlineRenameKind {
+		case rowMenuFolder:
+			_, exists = tree.ByID[a.inlineRenameID]
+		case rowMenuCollection:
+			if db, ok := a.st.FindDatabase(a.inlineRenameID); ok && db.DeletedAt == nil {
+				exists = true
+			}
+		case rowMenuNote:
+			_, exists = a.st.FindNote(a.inlineRenameID)
+		case rowMenuWhiteboard:
+			_, exists = a.st.FindWhiteboard(a.inlineRenameID)
+		}
+		if !exists {
+			a.cancelInlineRename()
+		}
+	}
+
 	// Sidebar sort is completely decoupled from Home sort mode.
 	sortMode := a.sidebarSortMode()
 	filterActive := a.sbTreeFilter != ""
@@ -765,6 +832,7 @@ func (a *App) renderSidebarCollectionRow(
 	if title == "" {
 		title = "Untitled"
 	}
+	renaming := a.inlineRenameKind == rowMenuCollection && a.inlineRenameID == db.ID
 	indent := 6 + float32(depth)*SBIndent
 	hasFolder := db.FolderID != nil && strings.TrimSpace(*db.FolderID) != ""
 
@@ -796,47 +864,52 @@ func (a *App) renderSidebarCollectionRow(
 			design.Icon(c, "layers", sbCrispIcon, iconCol)
 		})
 
-		ui.Text(c, title).
-			SingleLine().
-			Grow(1).
-			MinWidth(0).
-			Font(theme.UIFamily()).
-			FontSize(theme.UIFont()).
-			FontWeight(weight).
-			FixedLineHeight(20).
-			TextColor(fg)
+		if renaming {
+			childAction = true
+			a.renderSidebarInlineRenameInput(c, "sb-crename-"+db.ID)
+		} else {
+			ui.Text(c, title).
+				SingleLine().
+				Grow(1).
+				MinWidth(0).
+				Font(theme.UIFamily()).
+				FontSize(theme.UIFont()).
+				FontWeight(weight).
+				FixedLineHeight(20).
+				TextColor(fg)
 
-		// Fixed 24pt right rail: live record count at rest, "..." on hover.
-		ui.Row(c).Size(sbRightRailW, sbRightRailW).Center().Shrink(0).Children(func() {
-			if hovered || menuOpen {
-				var moreBtn ui.Element
-				moreBtn = design.GhostButton("sb-cmore-" + db.ID).
-					Size(design.ButtonXs).
-					Width(sbRightRailW).
-					Height(sbRightRailW).
-					OnWash().
-					Icon("ellipsis").
-					Selected(menuOpen).
-					OnClick(func() {
-						childAction = true
-						a.openSidebarRowMenu(rowMenuCollection, db.ID, title, false, hasFolder, moreBtn.Bounds())
-					}).
-					Render(c).
-					Label("Collection actions")
-			} else {
-				cnt := countCollectionRows(snap, db.ID)
-				ui.Text(c, fmt.Sprintf("%d", cnt)).
-					SingleLine().
-					Font(theme.UIFamily()).
-					FontSize(design.TextXS).
-					TextColor(design.ColorMutedForeground())
-			}
-		})
+			// Fixed 24pt right rail: live record count at rest, "..." on hover.
+			ui.Row(c).Size(sbRightRailW, sbRightRailW).Center().Shrink(0).Children(func() {
+				if hovered || menuOpen {
+					var moreBtn ui.Element
+					moreBtn = design.GhostButton("sb-cmore-" + db.ID).
+						Size(design.ButtonXs).
+						Width(sbRightRailW).
+						Height(sbRightRailW).
+						OnWash().
+						Icon("ellipsis").
+						Selected(menuOpen).
+						OnClick(func() {
+							childAction = true
+							a.openSidebarRowMenu(rowMenuCollection, db.ID, title, false, hasFolder, moreBtn.Bounds())
+						}).
+						Render(c).
+						Label("Collection actions")
+				} else {
+					cnt := countCollectionRows(snap, db.ID)
+					ui.Text(c, fmt.Sprintf("%d", cnt)).
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(design.TextXS).
+						TextColor(design.ColorMutedForeground())
+				}
+			})
+		}
 	})
 
 	if row.RightClicked() {
 		a.openSidebarRowMenu(rowMenuCollection, db.ID, title, false, hasFolder, row.Bounds())
-	} else if !childAction && row.Clicked() {
+	} else if !childAction && !renaming && row.Clicked() {
 		a.OpenCollection(db.ID)
 	}
 }
@@ -916,7 +989,7 @@ func (a *App) renderSidebarDocRow(
 				FixedLineHeight(20).
 				TextColor(fg)
 
-			// Fixed 24pt right rail for hover "..." or pin indicator.
+			// Fixed 24pt right rail for hover "..." or favorite star indicator.
 			ui.Row(c).Size(sbRightRailW, sbRightRailW).Center().Shrink(0).Children(func() {
 				if hovered || menuOpen {
 					var moreBtn ui.Element
@@ -934,7 +1007,9 @@ func (a *App) renderSidebarDocRow(
 						Render(c).
 						Label("Document actions")
 				} else if doc.Pinned {
-					design.Icon(c, "pin", 12, theme.Pinned())
+					ui.Row(c).Key(key + ":fav").Label("Favorited").Center().Children(func() {
+						design.Icon(c, "star", 12, favoriteStarColor())
+					})
 				}
 			})
 		}
@@ -953,6 +1028,45 @@ func (a *App) renderSidebarDocRow(
 
 func (a *App) startInlineRename(kind rowMenuTargetKind, id, current string) {
 	a.closeAllMenus()
+	// Ensure the renamed item's ancestor folders are expanded and incompatible sidebar filters
+	// don't hide the inline rename input.
+	snap := a.st.Snapshot()
+	expandAncestors := func(folderID *string) {
+		if folderID == nil || strings.TrimSpace(*folderID) == "" {
+			return
+		}
+		for _, anc := range folderBreadcrumbChain(snap.Folders, strings.TrimSpace(*folderID)) {
+			a.folderOpen[anc.ID] = true
+		}
+	}
+	switch kind {
+	case rowMenuCollection:
+		if db, ok := a.st.FindDatabase(id); ok {
+			expandAncestors(db.FolderID)
+		}
+		if a.sbTreeFilter == "note" || a.sbTreeFilter == "whiteboard" || a.sbTreeFilter == "favorites" {
+			a.sbTreeFilter = ""
+		}
+	case rowMenuFolder:
+		if f, ok := a.st.FindFolder(id); ok {
+			expandAncestors(f.ParentID)
+		}
+	case rowMenuNote:
+		if n, ok := a.st.FindNote(id); ok {
+			expandAncestors(n.FolderID)
+		}
+		if a.sbTreeFilter == "whiteboard" || a.sbTreeFilter == "collection" {
+			a.sbTreeFilter = ""
+		}
+	case rowMenuWhiteboard:
+		if wb, ok := a.st.FindWhiteboard(id); ok {
+			expandAncestors(wb.FolderID)
+		}
+		if a.sbTreeFilter == "note" || a.sbTreeFilter == "collection" {
+			a.sbTreeFilter = ""
+		}
+	}
+
 	a.inlineRenameKind = kind
 	a.inlineRenameID = id
 	a.inlineRenameText = strings.TrimSpace(current)
@@ -991,19 +1105,52 @@ func (a *App) cancelInlineRename() {
 }
 
 func (a *App) renderSidebarInlineRenameInput(c *ui.Context, id string) {
-	fieldEl := design.TextField(c, id, &a.inlineRenameText, "Enter name…",
-		design.WithFieldSize(design.FieldSm),
-		design.WithOnSubmit(func(string) { a.commitInlineRename() }),
-	)
-	fieldEl.Grow(1).MinWidth(40).Height(24)
-	if a.inlineRenameFocus {
-		fieldEl.Focus()
+	wantFocus := a.inlineRenameFocus
+	if wantFocus {
 		a.inlineRenameFocus = false
 	}
-	if fieldEl.Shortcut(0, ui.KeyEscape) {
-		a.cancelInlineRename()
-	} else if fieldEl.FocusLeft() {
-		a.commitInlineRename()
+	canceled := false
+	submitted := false
+	var inp ui.Element
+	fieldEl := design.NewField(id).
+		Size(design.FieldSm).
+		Render(c, func(c *ui.Context) {
+			g := design.GeoOf()
+			inp = ui.TextInputBase(c.Key(id+":input"), &a.inlineRenameText).
+				Label("Enter name…").
+				Grow(1).
+				MinWidth(0).
+				Font(theme.UIFamily()).
+				FontSize(g.Text).
+				TextColor(design.ColorForeground()).
+				Placeholder("Enter name…").
+				PlaceholderColor(design.ColorPlaceholder()).
+				CaretColor(theme.Caret()).
+				SelectionColor(theme.Selection()).
+				FocusRing(false).
+				OnTextKey(func(k ui.TextKey) bool {
+					if k.Key == ui.KeyEscape {
+						canceled = true
+						a.cancelInlineRename()
+						return true
+					}
+					return false
+				}).
+				OnSubmit(func() {
+					submitted = true
+					a.commitInlineRename()
+				})
+			if wantFocus {
+				inp.Focus()
+			}
+		})
+	fieldEl.Grow(1).MinWidth(40).Height(24)
+	if !canceled && !submitted {
+		if inp.Shortcut(0, ui.KeyEscape) {
+			a.cancelInlineRename()
+		} else if !wantFocus && inp.FocusLeft() {
+			a.commitInlineRename()
+		}
 	}
 }
 
@@ -1042,7 +1189,6 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ sta
 					design.NewMenuItem("sbs-updated").Label("Last edited").Checked(sortMode == state.SortModeUpdated).OnClick(func() { setSort(state.SortModeUpdated) }).Render(c)
 					design.NewMenuItem("sbs-created").Label("Date created").Checked(sortMode == state.SortModeCreated).OnClick(func() { setSort(state.SortModeCreated) }).Render(c)
 					design.NewMenuItem("sbs-title").Label("Title").Checked(sortMode == state.SortModeTitle).OnClick(func() { setSort(state.SortModeTitle) }).Render(c)
-					design.NewMenuItem("sbs-manual").Label("Manual").Checked(sortMode == state.SortModeManual).OnClick(func() { setSort(state.SortModeManual) }).Render(c)
 					design.MenuSeparator(c)
 					design.MenuLabel(c, "Filter")
 					setFilter := func(f string) {
@@ -1174,11 +1320,9 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ sta
 						return
 					}
 
-					pinLabel := "Add to Favorites"
-					pinIcon := "star"
+					favLabel := "Add to Favorites"
 					if pinned {
-						pinLabel = "Remove from Favorites"
-						pinIcon = "pin-off"
+						favLabel = "Remove from Favorites"
 					}
 					docKind := state.DocKindNote
 					if kind == rowMenuWhiteboard {
@@ -1194,14 +1338,18 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ sta
 					design.NewMenuItem("rm-rename").Icon("pencil").Label("Rename").OnClick(func() {
 						a.startInlineRename(kind, id, title)
 					}).Render(c)
-					design.NewMenuItem("rm-pin").Icon(pinIcon).Label(pinLabel).OnClick(func() {
+					favItem := design.NewMenuItem("rm-pin").Label(favLabel).OnClick(func() {
 						a.closeAllMenus()
-						if kind == rowMenuWhiteboard {
-							a.ToggleWhiteboardPin(id, pinned)
-						} else {
-							a.ToggleNotePin(id, pinned)
-						}
-					}).Render(c)
+						a.toggleDocFavoriteWithFeedback(docKind, id, pinned)
+					})
+					if pinned {
+						favItem.Leading(func(c *ui.Context) {
+							design.Icon(c, "star", 16, favoriteStarColor())
+						})
+					} else {
+						favItem.Icon("star")
+					}
+					favItem.Render(c)
 					design.NewMenuItem("rm-move").Icon("folder-input").Label("Move to…").OnClick(func() {
 						a.OpenMoveDialog(docKind, id)
 					}).Render(c)

@@ -656,9 +656,11 @@ func TestHomeBatchSelectAndDeleteWithUndoToast(t *testing.T) {
 	if !fx.app.homeState().batchMode {
 		t.Fatal("expected batchMode=true after clicking Select")
 	}
-	// Floating toolbar should NOT appear while 0 items are selected.
-	if tt.HasText("0 selected") {
-		t.Fatal("expected floating batch toolbar to appear only when >= 1 item is selected")
+	// Floating Select toolbar stays visible even at 0 selected so users always have Select all & Cancel.
+	for _, want := range []string{"0 selected", "Select all", "Cancel"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected floating batch toolbar control %q at 0 selected, texts=%v", want, tt.Texts())
+		}
 	}
 
 	// Click two gallery cards in batch mode (note card preview + empty pocket folder card).
