@@ -267,17 +267,82 @@ func (a *App) resolveCommentThread(threadID string, resolved bool) (*model.Comme
 	return updated, nil
 }
 
+func (a *App) snapshotCommentBeforeDelete(id string) (thread *model.CommentThread, reply *model.CommentMessage, replyThreadID string, noteID string) {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		return nil, nil, "", ""
+	}
+	search := func(threads []model.CommentThread) bool {
+		for _, th := range threads {
+			if th.DeletedAt != nil {
+				continue
+			}
+			if th.ID == trimmed {
+				cp := th
+				cp.Messages = append([]model.CommentMessage(nil), th.Messages...)
+				thread = &cp
+				noteID = th.NoteID
+				return true
+			}
+			for idx, m := range th.Messages {
+				if m.ID == trimmed {
+					cpTh := th
+					cpTh.Messages = append([]model.CommentMessage(nil), th.Messages...)
+					if idx == 0 || len(th.Messages) <= 1 {
+						thread = &cpTh
+						noteID = th.NoteID
+					} else {
+						cpM := m
+						reply = &cpM
+						replyThreadID = th.ID
+						noteID = th.NoteID
+					}
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	a.mu.Lock()
+	activeCopy := cloneCommentThreads(a.activeNoteComments)
+	peekCopy := cloneCommentThreads(a.peekNoteComments)
+	activeID := a.activeNoteID
+	a.mu.Unlock()
+
+	if search(activeCopy) || search(peekCopy) {
+		return thread, reply, replyThreadID, noteID
+	}
+	if ops := a.st.NoteOps(); ops != nil {
+		if th, err := ops.GetCommentThread(context.Background(), trimmed); err == nil && th != nil {
+			cp := *th
+			cp.Messages = append([]model.CommentMessage(nil), th.Messages...)
+			return &cp, nil, "", th.NoteID
+		}
+		if activeID != "" {
+			if list, err := ops.ListComments(context.Background(), activeID, "all"); err == nil {
+				search(list)
+			}
+		}
+	}
+	return thread, reply, replyThreadID, noteID
+}
+
 func (a *App) deleteCommentItem(id string) error {
 	ops := a.st.NoteOps()
 	if ops == nil {
 		return fmt.Errorf("noteops unavailable")
 	}
+	snapThread, snapReply, snapReplyThreadID, snapNoteID := a.snapshotCommentBeforeDelete(id)
+
 	res, err := ops.DeleteComment(context.Background(), id)
 	if err != nil {
 		a.ToastError("Failed to delete comment", err.Error())
 		return err
 	}
+	targetNoteID := snapNoteID
 	if res != nil && res.NoteID != "" {
+		targetNoteID = res.NoteID
 		a.reloadNoteComments(res.NoteID)
 		if res.ThreadDeleted && a.activeCommentThreadID == res.ThreadID {
 			a.activeCommentThreadID = ""
@@ -285,7 +350,76 @@ func (a *App) deleteCommentItem(id string) error {
 	}
 	_ = a.st.Refresh(context.Background())
 	a.st.Invalidate()
+
+	if res != nil && res.ThreadDeleted && snapThread != nil && len(snapThread.Messages) > 0 {
+		thCopy := *snapThread
+		thCopy.Messages = append([]model.CommentMessage(nil), snapThread.Messages...)
+		restoreNoteID := targetNoteID
+		if restoreNoteID == "" {
+			restoreNoteID = thCopy.NoteID
+		}
+		a.ToastUndo("Comment deleted", func() {
+			first := thCopy.Messages[0]
+			restored, uErr := ops.CreateCommentThread(context.Background(), noteops.CreateCommentInput{
+				ID:      thCopy.ID,
+				NoteID:  restoreNoteID,
+				Body:    first.Body,
+				Author:  first.Author,
+				Scope:   thCopy.Scope,
+				BlockID: thCopy.BlockID,
+				Quote:   thCopy.QuoteText,
+			})
+			if uErr != nil {
+				a.ToastError("Failed to restore comment", uErr.Error())
+				return
+			}
+			tid := thCopy.ID
+			if restored != nil && restored.ID != "" {
+				tid = restored.ID
+			}
+			for _, rep := range thCopy.Messages[1:] {
+				_, _ = ops.ReplyCommentThread(context.Background(), tid, rep.Author, rep.Body)
+			}
+			if thCopy.Resolved {
+				_, _ = ops.ResolveCommentThread(context.Background(), tid, true, thCopy.ResolvedBy)
+			}
+			a.reloadNoteComments(restoreNoteID)
+			_ = a.st.Refresh(context.Background())
+			a.st.Invalidate()
+		})
+	} else if res != nil && !res.ThreadDeleted && snapReply != nil {
+		repCopy := *snapReply
+		tid := res.ThreadID
+		if tid == "" {
+			tid = snapReplyThreadID
+		}
+		restoreNoteID := targetNoteID
+		a.ToastUndo("Reply deleted", func() {
+			if _, uErr := ops.ReplyCommentThread(context.Background(), tid, repCopy.Author, repCopy.Body); uErr != nil {
+				a.ToastError("Failed to restore reply", uErr.Error())
+				return
+			}
+			if restoreNoteID != "" {
+				a.reloadNoteComments(restoreNoteID)
+			}
+			_ = a.st.Refresh(context.Background())
+			a.st.Invalidate()
+		})
+	}
 	return nil
+}
+
+func shellCommentComposerHeight(draft string, baseH, lineH float32, maxLines int, wrapW, fontSize float32) float32 {
+	lines := strings.Count(draft, "\n") + 1
+	if wrapW > 24 && strings.TrimSpace(draft) != "" {
+		if tl := ui.ShapeText(draft, ui.Font{Family: theme.UIFamily(), Size: fontSize}, wrapW); tl != nil {
+			if n := len(tl.Lines()); n > lines {
+				lines = n
+			}
+		}
+	}
+	lines = max(1, min(maxLines, lines))
+	return baseH + float32(lines-1)*lineH
 }
 
 func (a *App) focusCommentThreadInEditor(th model.CommentThread) {
@@ -385,6 +519,7 @@ func (a *App) renderPageCommentsSection(c *ui.Context, noteID string, threads []
 
 				hasDraft := strings.TrimSpace(a.pageCommentDraft) != ""
 				var focusLeft bool
+				pageComposerH := shellCommentComposerHeight(a.pageCommentDraft, 22, 19, 5, 520, 13.5)
 				composerRow := ui.Row(c).Key("page-comment-composer-" + noteID).
 					FillWidth().
 					Padding(8, 10).
@@ -392,14 +527,14 @@ func (a *App) renderPageCommentsSection(c *ui.Context, noteID string, threads []
 					Background(design.ColorSurfaceSubtle()).
 					Border(1, design.ColorBorder()).
 					Gap(8).
-					AlignItems(ui.Center).
+					AlignItems(ui.End).
 					Transition(design.WithMotion(c, design.TransitionCollapse()))
 				composerRow.Children(func() {
 					shellAuthorAvatar(c, "You", 22)
 					ui.Box(c).Grow(1).MinWidth(0).Children(func() {
 						ta := ui.TextAreaBase(c.Key("page-comment-input-"+noteID), &a.pageCommentDraft).
 							FillWidth().
-							Height(22).
+							Height(pageComposerH).
 							Font(theme.UIFamily()).
 							FontSize(13.5).
 							FixedLineHeight(19).
@@ -581,17 +716,18 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 			}
 			hasReplyDraft := strings.TrimSpace(a.pageReplyDraft) != ""
 			var replyFocusLeft bool
+			pageReplyH := shellCommentComposerHeight(a.pageReplyDraft, 22, 18, 5, 500, 13)
 			replyRow := ui.Row(c).Key("page-thread-reply-box-" + th.ID).
 				FillWidth().
 				Padding(4, 4, 2, 30).
 				Gap(6).
-				AlignItems(ui.Center).
+				AlignItems(ui.End).
 				Transition(design.WithMotion(c, design.TransitionCollapse()))
 			replyRow.Children(func() {
 				ui.Box(c).Grow(1).MinWidth(0).Children(func() {
 					ta := ui.TextAreaBase(c.Key("page-thread-reply-input-"+th.ID), &a.pageReplyDraft).
 						FillWidth().
-						Height(22).
+						Height(pageReplyH).
 						Font(theme.UIFamily()).
 						FontSize(13).
 						FixedLineHeight(18).
@@ -663,14 +799,11 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 	}
 
 	ui.Overlay(c, func() {
+		// Persistent docked right-side panel: never auto-closes when clicking/editing inside the
+		// referenced document (dismissible via explicit header ×, Topbar toggle, or Esc).
 		drawer := design.NewPopover("comments-drawer").
 			Width(CommentsDrawerW).
 			Transition(design.TransitionDrawerRight()).
-			OnClickOutside(func() {
-				if !a.tbCommentsBtnPressed {
-					a.CloseCommentsDrawer()
-				}
-			}).
 			Render(c, func(c *ui.Context) {
 				// 1. Header: "Comments" + segmented Open (N) / Resolved (M) + × close
 				ui.Column(c).Key("comments-drawer-hdr").
@@ -772,11 +905,12 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 						a.commentsDrawerTab = "open"
 					}
 				}
+				drawerAddH := shellCommentComposerHeight(a.drawerNewCommentDraft, 22, 18, 5, CommentsDrawerW-64, 13)
 				ui.Row(c).Key("comments-drawer-quick-add").
 					FillWidth().
 					Padding(10, 12).
 					Gap(8).
-					AlignItems(ui.Center).
+					AlignItems(ui.End).
 					BorderWidth(0, 0, 1, 0).
 					BorderColor(design.ColorBorder()).
 					Shrink(0).
@@ -784,7 +918,7 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 						ui.Box(c).Grow(1).MinWidth(0).Children(func() {
 							ui.TextAreaBase(c.Key("comments-drawer-add-input"), &a.drawerNewCommentDraft).
 								FillWidth().
-								Height(22).
+								Height(drawerAddH).
 								Font(theme.UIFamily()).
 								FontSize(13).
 								FixedLineHeight(18).
@@ -981,7 +1115,8 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread, isRe
 				msgCol := ui.Column(c).Key("drawer-msg-" + m.ID).FillWidth().Gap(3)
 				mHover := msgCol.Hovered()
 				msgCol.Children(func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+					// Fixed 24pt header height + reserved right action slot ensures 0pt vertical/horizontal jitter on hover.
+					ui.Row(c).FillWidth().Height(24).AlignItems(ui.Center).Gap(6).Children(func() {
 						shellAuthorAvatar(c, m.Author, 20)
 						ui.Text(c, shellAuthorName(m.Author)).
 							SingleLine().
@@ -997,8 +1132,8 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread, isRe
 							FontSize(11).
 							TextColor(design.ColorMutedForeground())
 
-						if mHover || a.drawerEditMsgID == m.ID {
-							ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
+						ui.Row(c).Height(24).MinWidth(50).Justify(ui.End).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
+							if mHover || a.drawerEditMsgID == m.ID {
 								design.GhostButton("drawer-msg-edit-" + m.ID).
 									Size(design.ButtonXs).
 									Icon("pencil").
@@ -1022,17 +1157,18 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread, isRe
 										Render(c).
 										Label("Delete reply")
 								}
-							})
-						}
+							}
+						})
 					})
 
 					if a.drawerEditMsgID == m.ID {
 						editBox := ui.Column(c).Key("drawer-msg-edit-box-"+m.ID).FillWidth().Padding(2, 0, 0, 26).Gap(4)
 						var editBlur bool
+						editH := max(float32(40), shellCommentComposerHeight(a.drawerEditMsgDraft, 28, 17, 6, CommentsDrawerW-92, 12.5))
 						editBox.Children(func() {
 							ta := ui.TextAreaBase(c.Key("drawer-msg-edit-ta-"+m.ID), &a.drawerEditMsgDraft).
 								FillWidth().
-								Height(40).
+								Height(editH).
 								Padding(4, 6).
 								Radius(5).
 								Background(design.ColorField()).
@@ -1085,7 +1221,9 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread, isRe
 								}).Render(c)
 							})
 						})
-						if editBox.PressedOutside() || (editBlur && strings.TrimSpace(a.drawerEditMsgDraft) == strings.TrimSpace(m.Body)) {
+						// Preserve modified comment edits on accidental outside click; only auto-dismiss if unchanged.
+						unchanged := strings.TrimSpace(a.drawerEditMsgDraft) == strings.TrimSpace(m.Body)
+						if unchanged && (editBox.PressedOutside() || editBlur) {
 							a.drawerEditMsgID = ""
 							a.drawerEditMsgDraft = ""
 							a.st.Invalidate()
@@ -1119,18 +1257,19 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread, isRe
 				*draftPtr = ""
 			}
 		}
+		replyH := shellCommentComposerHeight(*draftPtr, 20, 17, 5, CommentsDrawerW-86, 12.5)
 		ui.Row(c).Key("drawer-reply-row-" + th.ID).
 			FillWidth().
 			Padding(6, 0, 0, 0).
 			Gap(6).
-			AlignItems(ui.Center).
+			AlignItems(ui.End).
 			BorderWidth(0.5, 0, 0, 0).
 			BorderColor(design.ColorBorder()).
 			Children(func() {
 				ui.Box(c).Grow(1).MinWidth(0).Children(func() {
 					ui.TextAreaBase(c.Key("drawer-reply-input-"+th.ID), draftPtr).
 						FillWidth().
-						Height(20).
+						Height(replyH).
 						Font(theme.UIFamily()).
 						FontSize(12.5).
 						FixedLineHeight(17).
@@ -1142,6 +1281,10 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread, isRe
 						FocusRing(false).
 						Label("Reply…").
 						OnTextKey(func(k ui.TextKey) bool {
+							if k.Key == ui.KeyEscape {
+								a.CloseCommentsDrawer()
+								return true
+							}
 							if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
 								*draftPtr = k.Text()
 								submitReply()

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -17,6 +18,33 @@ import (
 	"github.com/Lynrando/Mote/internal/quietui/renderers"
 	"github.com/Lynrando/Mote/internal/theme"
 )
+
+// AttachmentAction selects how a host should open or reveal a document attachment block.
+type AttachmentAction string
+
+const (
+	AttachmentActionOpen   AttachmentAction = "open"
+	AttachmentActionReveal AttachmentAction = "reveal"
+)
+
+type pendingImagePick struct {
+	blockID  string
+	uploaded *contracts.UploadedBlob
+	err      error
+}
+
+type collectionPickerState struct {
+	open           bool
+	blockID        string
+	startRune      int
+	endRune        int
+	fromHandle     bool
+	anchorRect     ui.Rect
+	query          string
+	selectedIdx    int
+	lastHoveredRow int
+	focusSearch    bool
+}
 
 var _ contracts.BlockEditorHandle = (*BlockEditor)(nil)
 
@@ -91,6 +119,8 @@ type BlockEditor struct {
 	codeLangMenuID        string
 	codeLangQuery         string
 	codeLangFocusSearch   bool
+	codeLangSelectedIdx   int
+	codeLangLastHovered   int
 	codeLangAnchorRect    ui.Rect
 	tableMenuID         string
 	tableMenuKind       tableMenuKind
@@ -109,34 +139,47 @@ type BlockEditor struct {
 	colDrag columnDragState
 
 	// Inline menus & selection toolbar popovers
-	slashMenu        slashMenuState
-	linkMenu         noteLinkMenuState
-	toolbarDropdown  toolbarDropdownKind
-	linkInputBlock   string
-	linkInputText    string
-	linkInputFocus   bool
-	linkSelectedIdx  int
-	commentPop       commentPopoverState
-	commentSpanRects map[string]ui.Rect
-	localComments    []model.CommentThread
+	slashMenu         slashMenuState
+	linkMenu          noteLinkMenuState
+	collectionPicker  collectionPickerState
+	toolbarDropdown   toolbarDropdownKind
+	linkInputBlock    string
+	linkInputText     string
+	linkInputFocus    bool
+	linkSelectedIdx   int
+	linkNoteNavigated bool
+	commentPop        commentPopoverState
+	commentSpanRects  map[string]ui.Rect
+	localComments     []model.CommentThread
 
 	// Formula editing popovers
 	mathEditBlockID       string
 	mathEditLatex         string
+	mathEditOrigLatex     string
+	mathEditHadLiveMut    bool
 	mathEditFocusInput    bool
 	mathEditAnchorRect    ui.Rect
 	inlineMathEditBlockID string
 	inlineMathEditKey     string
 	inlineMathEditIndex   int
 	inlineMathEditLatex   string
+	inlineMathOrigLatex   string
+	inlineMathHadLiveMut  bool
 	inlineMathEditFocus   bool
 	inlineMathAnchorRect  ui.Rect
 
-	// Image & Whiteboard lightbox state
+	// Image loading / caption focus & Lightbox state
+	imageLoadStarted       map[string]time.Time
+	focusedCaptionBlockID  string
 	lightboxImageSHA       string
 	lightboxImageCaption   string
 	previewWhiteboardID    string
 	previewWhiteboardTitle string
+
+	// Overlay interaction tracking (for Side-Peek coordination) and root viewport rect
+	rootBounds                 ui.Rect
+	overlayInteractedThisFrame bool
+	overlayInteractedPending   bool
 
 	// NoteLink 250ms hover preview card
 	hoverNoteKey              string
@@ -159,8 +202,15 @@ type BlockEditor struct {
 	tocHoverSticky       bool
 	tocOpen              bool
 
-	// Optional host callback invoked when Backspace is pressed at offset 0 of the first top-level paragraph.
+	// Optional host callbacks wired via setters
 	onBackspaceAtDocStart func()
+	onPickImageFile       func(onPicked func(uploaded *contracts.UploadedBlob, err error))
+	onOpenAttachment      func(sha256, filename, mimeType string, action AttachmentAction) error
+	onToast               func(kind, title, detail string)
+	onCheckBlobFailed     func(sha256 string) bool
+
+	pendingImageMu    sync.Mutex
+	pendingImagePicks []pendingImagePick
 
 	clock func() time.Time
 }
@@ -183,6 +233,7 @@ func New(deps contracts.BlockEditorDeps) *BlockEditor {
 		selectedBlockIDs: make(map[string]bool),
 		commentSpanRects: make(map[string]ui.Rect),
 		tableScrolls:     make(map[string]*ui.ScrollState),
+		imageLoadStarted: make(map[string]time.Time),
 		clock:            time.Now,
 	}
 }
@@ -233,6 +284,65 @@ func (e *BlockEditor) SetOnBackspaceToTitle(fn func()) {
 	e.onBackspaceAtDocStart = fn
 }
 
+// SetOnPickImageFile registers an optional host callback that lets the user choose an image
+// file (e.g. via native file dialog) and returns the uploaded blob via onPicked.
+func (e *BlockEditor) SetOnPickImageFile(fn func(onPicked func(uploaded *contracts.UploadedBlob, err error))) {
+	e.onPickImageFile = fn
+}
+
+// SetOnOpenAttachment registers an optional host callback invoked when clicking an attachment
+// card or its Open/Reveal actions.
+func (e *BlockEditor) SetOnOpenAttachment(fn func(sha256, filename, mimeType string, action AttachmentAction) error) {
+	e.onOpenAttachment = fn
+}
+
+// SetOnToast registers an optional host toast notifier (kind: "info" | "success" | "error").
+func (e *BlockEditor) SetOnToast(fn func(kind, title, detail string)) {
+	e.onToast = fn
+}
+
+// SetOnCheckBlobFailed registers an optional non-blocking host check that reports true when
+// a CAS image blob has already failed to load or is missing on disk.
+func (e *BlockEditor) SetOnCheckBlobFailed(fn func(sha256 string) bool) {
+	e.onCheckBlobFailed = fn
+}
+
+// HasOpenOverlay reports whether ANY floating overlay/menu/popover inside BlockEditor is open.
+// Host containers (such as Record/Template Side-Peek drawers) check this alongside
+// OverlayInteractedThisFrame so clicks on editor overlays never close the host drawer.
+func (e *BlockEditor) HasOpenOverlay() bool {
+	if e == nil {
+		return false
+	}
+	return e.hasActiveOverlay()
+}
+
+// OverlayInteractedThisFrame reports whether a pointer press/click hit any BlockEditor floating
+// overlay during the current frame (even if clicking an item closed the overlay on that frame).
+func (e *BlockEditor) OverlayInteractedThisFrame() bool {
+	if e == nil {
+		return false
+	}
+	return e.overlayInteractedThisFrame
+}
+
+func (e *BlockEditor) trackOverlay(el ui.Element) {
+	if el.PressedInside() || el.Pressed() || el.Clicked() {
+		e.overlayInteractedThisFrame = true
+	}
+	el.ObserveInput(func(ev ui.InputEvent) {
+		if ev.Kind == ui.InputPointerDown || ev.Kind == ui.InputPointerUp {
+			e.overlayInteractedPending = true
+		}
+	})
+}
+
+func (e *BlockEditor) notifyToast(kind, title, detail string) {
+	if e.onToast != nil {
+		e.onToast(kind, title, detail)
+	}
+}
+
 // SetDocument loads a new Tiptap ProseMirror JSON document for noteID, clearing undo history.
 func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.noteID = noteID
@@ -247,6 +357,8 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.calloutMenuID = ""
 	e.codeLangMenuID = ""
 	e.codeLangQuery = ""
+	e.codeLangSelectedIdx = 0
+	e.codeLangLastHovered = 0
 	e.tableMenuID = ""
 	e.tableMenuKind = tableMenuAll
 	e.tableMenuRow = 0
@@ -258,9 +370,13 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.tableResize = tableColResizeState{}
 	clear(e.tableScrolls)
 	e.mathEditBlockID = ""
+	e.mathEditOrigLatex = ""
+	e.mathEditHadLiveMut = false
 	e.mathEditFocusInput = false
 	e.inlineMathEditBlockID = ""
 	e.inlineMathEditKey = ""
+	e.inlineMathOrigLatex = ""
+	e.inlineMathHadLiveMut = false
 	e.inlineMathEditFocus = false
 	e.inlineMathAnchorRect = ui.Rect{}
 	e.typingHideHandles = false
@@ -271,17 +387,26 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.lastDropTargetID = ""
 	e.lastDropSide = dropNone
 	e.colDrag = columnDragState{}
+	e.collectionPicker = collectionPickerState{}
 	e.toolbarDropdown = tbDropNone
 	e.linkInputBlock = ""
 	e.linkInputText = ""
 	e.linkInputFocus = false
 	e.linkSelectedIdx = 0
+	e.linkNoteNavigated = false
 	e.commentPop = commentPopoverState{}
 	clear(e.commentSpanRects)
 	e.localComments = nil
+	clear(e.imageLoadStarted)
+	e.focusedCaptionBlockID = ""
 	e.lightboxImageSHA = ""
 	e.previewWhiteboardID = ""
 	e.previewWhiteboardTitle = ""
+	e.overlayInteractedThisFrame = false
+	e.overlayInteractedPending = false
+	e.pendingImageMu.Lock()
+	e.pendingImagePicks = nil
+	e.pendingImageMu.Unlock()
 	e.activeHeadingBlockID = ""
 	e.scrollTargetBlockID = ""
 	e.pulseBlockID = ""
@@ -624,6 +749,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	}
 
 	e.anyEditorFocused = false
+	e.focusedCaptionBlockID = ""
 	e.selectedBodyFocusedThisFrame = false
 	e.innerHoveredThisFrame = false
 	e.dragActiveThisFrame = false
@@ -631,6 +757,9 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	e.renderingColList = nil
 	e.renderingColIdx = -1
 	e.hoverNoteMatchedThisFrame = false
+	e.overlayInteractedThisFrame = e.overlayInteractedPending
+	e.overlayInteractedPending = false
+	e.drainPendingImagePicks(props)
 	clear(e.commentSpanRects)
 	if e.scroll.Y != e.lastHoverScrollY || e.scroll.Scrolling() {
 		e.lastHoverScrollY = e.scroll.Y
@@ -642,6 +771,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 
 	// 3. Root container with Finder file drop + keyboard shortcuts + pointer-move handle reveal
 	root := ui.Box(c).Grow(1).Shrink(1).MinHeight(0)
+	e.rootBounds = root.Bounds()
 	if !props.SidePeek && !theme.IsGlassSurface() {
 		root.Background(design.ColorBackground())
 	}
@@ -841,6 +971,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	e.renderBlockMathPopoverOverlay(c, props)
 	e.renderSlashMenuOverlay(c, props)
 	e.renderNoteLinkMenuOverlay(c, props)
+	e.renderCollectionPickerOverlay(c, props)
 	e.renderSelectionToolbarOverlay(c, props)
 	e.renderCommentPopoverOverlay(c, props)
 	e.renderInlineMathPopoverOverlay(c, props)
@@ -1010,6 +1141,7 @@ func (e *BlockEditor) hasActiveOverlay() bool {
 		e.previewWhiteboardID != "" ||
 		e.slashMenu.open ||
 		e.linkMenu.open ||
+		e.collectionPicker.open ||
 		e.blockMenuID != "" ||
 		e.calloutMenuID != "" ||
 		e.codeLangMenuID != "" ||
@@ -1088,6 +1220,15 @@ func (e *BlockEditor) dismissOverlays() bool {
 		e.linkMenu.open = false
 		overlayDismissed = true
 	}
+	if e.collectionPicker.open {
+		blkID := e.collectionPicker.blockID
+		e.collectionPicker = collectionPickerState{}
+		if blkID != "" {
+			e.focusedBlockID = blkID
+			e.requestFocusBlockID = blkID
+		}
+		overlayDismissed = true
+	}
 	if e.blockMenuID != "" {
 		e.blockMenuID = ""
 		e.blockMenuSubTurn = false
@@ -1100,6 +1241,7 @@ func (e *BlockEditor) dismissOverlays() bool {
 	if e.codeLangMenuID != "" {
 		e.codeLangMenuID = ""
 		e.codeLangQuery = ""
+		e.codeLangSelectedIdx = 0
 		overlayDismissed = true
 	}
 	if e.tableMenuID != "" {
@@ -1107,21 +1249,16 @@ func (e *BlockEditor) dismissOverlays() bool {
 		overlayDismissed = true
 	}
 	if e.mathEditBlockID != "" {
-		mathID := e.mathEditBlockID
-		e.mathEditBlockID = ""
+		e.cancelBlockMathEdit(e.lastProps)
 		overlayDismissed = true
-		if _, found := e.doc.FindBlock(mathID); found {
-			e.selectBlock(mathID)
-		}
 	}
 	if e.inlineMathEditBlockID != "" {
-		e.inlineMathEditBlockID = ""
-		e.inlineMathEditKey = ""
-		e.inlineMathAnchorRect = ui.Rect{}
+		e.cancelInlineMathEdit(e.lastProps)
 		overlayDismissed = true
 	}
 	if e.toolbarDropdown != tbDropNone {
 		e.toolbarDropdown = tbDropNone
+		e.linkNoteNavigated = false
 		overlayDismissed = true
 	}
 	if e.commentPop.mode != commentPopNone {
@@ -1203,4 +1340,80 @@ func (e *BlockEditor) handleDroppedFiles(paths []string, props contracts.BlockEd
 		}
 		return true
 	})
+}
+
+func (e *BlockEditor) pickImageForBlock(blockID string, props contracts.BlockEditorProps) {
+	if props.ReadOnly || blockID == "" || e.onPickImageFile == nil {
+		return
+	}
+	inSyncCall := true
+	e.onPickImageFile(func(uploaded *contracts.UploadedBlob, err error) {
+		if inSyncCall {
+			e.applyPickedImage(blockID, uploaded, err, props)
+			return
+		}
+		e.pendingImageMu.Lock()
+		e.pendingImagePicks = append(e.pendingImagePicks, pendingImagePick{
+			blockID:  blockID,
+			uploaded: uploaded,
+			err:      err,
+		})
+		e.pendingImageMu.Unlock()
+		e.invalidate()
+	})
+	inSyncCall = false
+}
+
+func (e *BlockEditor) drainPendingImagePicks(props contracts.BlockEditorProps) {
+	e.pendingImageMu.Lock()
+	if len(e.pendingImagePicks) == 0 {
+		e.pendingImageMu.Unlock()
+		return
+	}
+	picks := append([]pendingImagePick(nil), e.pendingImagePicks...)
+	e.pendingImagePicks = nil
+	e.pendingImageMu.Unlock()
+
+	for _, p := range picks {
+		e.applyPickedImage(p.blockID, p.uploaded, p.err, props)
+	}
+}
+
+func (e *BlockEditor) applyPickedImage(blockID string, uploaded *contracts.UploadedBlob, err error, props contracts.BlockEditorProps) {
+	if err != nil {
+		e.notifyToast("error", "Failed to add image", err.Error())
+		e.invalidate()
+		return
+	}
+	if uploaded == nil || strings.TrimSpace(uploaded.SHA256) == "" || e.doc == nil {
+		return
+	}
+	loc, ok := e.doc.FindBlock(blockID)
+	if !ok || loc.Block == nil || loc.Block.Type != "moteImage" {
+		return
+	}
+	e.mutateStructural(props, func() bool {
+		loc.Block.SetAttr("sha256", uploaded.SHA256)
+		if uploaded.Width != nil && *uploaded.Width > 0 {
+			loc.Block.SetAttr("width", *uploaded.Width)
+		} else {
+			delete(loc.Block.Attrs, "width")
+		}
+		if uploaded.Height != nil && *uploaded.Height > 0 {
+			loc.Block.SetAttr("height", *uploaded.Height)
+		} else {
+			delete(loc.Block.Attrs, "height")
+		}
+		delete(e.imageLoadStarted, uploaded.SHA256)
+		return true
+	})
+}
+
+func (e *BlockEditor) openAttachment(sha, filename, mimeType string, action AttachmentAction) {
+	if strings.TrimSpace(sha) == "" || e.onOpenAttachment == nil {
+		return
+	}
+	if err := e.onOpenAttachment(sha, filename, mimeType, action); err != nil {
+		e.notifyToast("error", "Failed to open attachment", err.Error())
+	}
 }
