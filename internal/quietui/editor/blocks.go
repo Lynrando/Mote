@@ -195,6 +195,26 @@ func isVisualBreathingBlock(t string) bool {
 	}
 }
 
+func isRichTextBlock(t string) bool {
+	switch t {
+	case "paragraph", "heading", "toggleHeadingSummary", "toggleBlockSummary":
+		return true
+	default:
+		return false
+	}
+}
+
+func isLeafNonTextBlock(b *BlockNode) bool {
+	if b == nil {
+		return false
+	}
+	switch b.Type {
+	case "moteImage", "moteWhiteboard", "horizontalRule", "blockMath", "moteAttachment", "moteCollection":
+		return true
+	}
+	return !isInlineBearingBlock(b.Type) && len(b.Children) == 0
+}
+
 func isNonTextSelectableBlock(t string) bool {
 	switch t {
 	case "moteImage", "moteWhiteboard", "horizontalRule", "blockMath", "moteAttachment", "codeBlock", "table", "moteCollection":
@@ -212,6 +232,30 @@ func blockHighlightRadius(blk *BlockNode) float32 {
 		}
 	}
 	return design.SurfaceRadiusControl()
+}
+
+func isBlockSelectable(b *BlockNode) bool {
+	return b != nil && (isNonTextSelectableBlock(b.Type) || isLeafNonTextBlock(b))
+}
+
+func (e *BlockEditor) selectBlock(blkID string) {
+	if blkID == "" {
+		return
+	}
+	e.closeInlineMenus()
+	e.blockMenuID = ""
+	e.blockMenuSubTurn = false
+	e.calloutMenuID = ""
+	e.codeLangMenuID = ""
+	e.tableMenuID = ""
+	e.toolbarDropdown = tbDropNone
+	clear(e.selectedBlockIDs)
+	e.selectedBlockID = blkID
+	e.dismissedSelectedBlockID = ""
+	e.focusedBlockID = ""
+	e.requestFocusBlockID = ""
+	e.requestSelectFocusID = blkID
+	e.invalidate()
 }
 
 func blockDisplayName(t string) string {
@@ -389,14 +433,31 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 			} else if pulseBg.A > 0 {
 				body.Radius(highlightRad).Background(pulseBg)
 			}
-			if !props.ReadOnly && isNonTextSelectableBlock(blk.Type) {
-				body.HandleInput(func(ev ui.InputEvent) bool {
-					if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
-						clear(e.selectedBlockIDs)
+			if !props.ReadOnly && isBlockSelectable(blk) {
+				body.TabStop(false).FocusRing(false)
+				if e.requestSelectFocusID == blk.ID {
+					body.Focus()
+					e.requestSelectFocusID = ""
+				}
+				if body.Focused() && e.requestFocusBlockID == "" && e.requestSelectFocusID == "" {
+					e.selectedBodyFocusedThisFrame = true
+					e.lastSelectedFocusedID = blk.ID
+					if len(e.selectedBlockIDs) == 0 && e.dismissedSelectedBlockID != blk.ID && e.selectedBlockID != blk.ID {
 						e.selectedBlockID = blk.ID
-						e.invalidate()
+						e.focusedBlockID = ""
+						e.closeInlineMenus()
 					}
-					return false
+					e.anyEditorFocused = true
+				} else if !body.Focused() && e.dismissedSelectedBlockID == blk.ID {
+					e.dismissedSelectedBlockID = ""
+				}
+				if e.selectedBlockID == blk.ID {
+					if b := body.Bounds(); b.W > 0 || b.H > 0 {
+						e.selectedBlockAnchorRect = b
+					}
+				}
+				body.HandleInput(func(ev ui.InputEvent) bool {
+					return e.handleSelectedBlockInput(c, blk, ev, props)
 				})
 			}
 			body.Children(func() {
@@ -1522,10 +1583,12 @@ func (e *BlockEditor) renderRichTextBlockWithPad(
 			e.requestFocusBlockID = ""
 		}
 
-		if ed.Focused() && (e.requestFocusBlockID == "" || e.requestFocusBlockID == blk.ID) {
+		if ed.Focused() && (e.requestFocusBlockID == "" || e.requestFocusBlockID == blk.ID) && e.requestSelectFocusID == "" {
 			if e.selectedBlockID != "" {
 				e.selectedBlockID = ""
 			}
+			e.dismissedSelectedBlockID = ""
+			e.lastSelectedFocusedID = ""
 			if e.focusedBlockID != "" && e.focusedBlockID != blk.ID {
 				if e.slashMenu.open && e.slashMenu.blockID != blk.ID {
 					e.slashMenu.open = false
@@ -2043,7 +2106,7 @@ func (e *BlockEditor) focusEndOfPastedBlock(lastPasted *BlockNode, props contrac
 
 func (e *BlockEditor) handleRichBlockKey(c *ui.Context, blk *BlockNode, st *blockRichState, key ui.Key, mods ui.Modifiers, props contracts.BlockEditorProps) bool {
 	if e.slashMenu.open && e.slashMenu.blockID == blk.ID {
-		if e.handleSlashMenuKey(key, props) {
+		if e.handleSlashMenuKeyWithContext(c, key, props) {
 			return true
 		}
 	}
@@ -2150,23 +2213,41 @@ func (e *BlockEditor) handleRichBlockKey(c *ui.Context, blk *BlockNode, st *bloc
 					e.requestFocusBlockID = blk.ID
 					return true
 				}
+				if loc.Parent != nil && loc.Parent.Type == "taskItem" {
+					taskItem := loc.Parent
+					a, z := st.doc.Selection()
+					e.mutateStructural(props, func() bool {
+						blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+						st.syncedVer = st.doc.Version()
+						taskItem.SetAttr("checked", !taskItem.AttrBool("checked", false))
+						return true
+					})
+					st.doc.SetSelection(a, z)
+					e.focusedBlockID = blk.ID
+					e.requestFocusBlockID = blk.ID
+					return true
+				}
 			}
 		}
 	}
 
 	if key == ui.KeyEscape {
-		if e.dismissOverlays() {
-			return true
-		}
-		if props.OnEscape != nil {
-			props.OnEscape()
-			return true
-		}
-		return false
+		return e.handleEscape(props)
 	}
 
 	if props.ReadOnly {
 		return false
+	}
+
+	// Block-level shortcuts (⌘D duplicate, ⌘⇧↑ / ⌘⇧↓ reorder)
+	if mods == ui.Cmd && key == ui.KeyD {
+		return e.duplicateBlockByID(blk.ID, false, props)
+	}
+	if mods == (ui.Cmd|ui.Shift) && key == ui.KeyUp {
+		return e.moveBlockByShortcut(blk.ID, -1, false, props)
+	}
+	if mods == (ui.Cmd|ui.Shift) && key == ui.KeyDown {
+		return e.moveBlockByShortcut(blk.ID, +1, false, props)
 	}
 
 	// Paste shortcuts (⌘V = smart Markdown paste, ⌘⇧V / ⌘⇧⌥V = raw plain-text paste).
@@ -2852,34 +2933,99 @@ func lastInlineBearingBlock(blk *BlockNode) *BlockNode {
 	return nil
 }
 
+func firstVisibleNavigableBlock(blk *BlockNode) *BlockNode {
+	if blk == nil {
+		return nil
+	}
+	if isInlineBearingBlock(blk.Type) || isLeafNonTextBlock(blk) {
+		return blk
+	}
+	if (blk.Type == "toggleHeading" || blk.Type == "toggleBlock") && !blk.IsToggleOpen() {
+		sum, _ := blk.ToggleParts()
+		return sum
+	}
+	for _, ch := range blk.Children {
+		if found := firstVisibleNavigableBlock(ch); found != nil {
+			return found
+		}
+	}
+	return nil
+}
+
+func lastVisibleNavigableBlock(blk *BlockNode) *BlockNode {
+	if blk == nil {
+		return nil
+	}
+	if isInlineBearingBlock(blk.Type) || isLeafNonTextBlock(blk) {
+		return blk
+	}
+	if (blk.Type == "toggleHeading" || blk.Type == "toggleBlock") && !blk.IsToggleOpen() {
+		sum, _ := blk.ToggleParts()
+		return sum
+	}
+	for i := len(blk.Children) - 1; i >= 0; i-- {
+		if found := lastVisibleNavigableBlock(blk.Children[i]); found != nil {
+			return found
+		}
+	}
+	return nil
+}
+
+func (e *BlockEditor) isMermaidPreviewCodeBlock(blk *BlockNode) bool {
+	if blk == nil || blk.Type != "codeBlock" {
+		return false
+	}
+	if tiptap.NormalizeCodeLanguage(blk.AttrString("language")) != "mermaid" {
+		return false
+	}
+	readOnly := e.hasLastProps && e.lastProps.ReadOnly
+	cs := e.getOrSyncCodeState(blk, readOnly)
+	return cs != nil && cs.mermaidMode == 1
+}
+
 func (e *BlockEditor) focusBlockWithCaret(blk *BlockNode, atEnd bool) {
 	if blk == nil {
 		return
 	}
 	clear(e.selectedBlockIDs)
+	e.dismissedSelectedBlockID = ""
+	if isLeafNonTextBlock(blk) {
+		e.selectBlock(blk.ID)
+		return
+	}
 	target := blk
 	if !isInlineBearingBlock(target.Type) {
 		if atEnd {
-			target = lastInlineBearingBlock(blk)
+			target = lastVisibleNavigableBlock(blk)
 		} else {
-			target = firstInlineBearingBlock(blk)
+			target = firstVisibleNavigableBlock(blk)
 		}
 	}
 	if target == nil {
-		if isNonTextSelectableBlock(blk.Type) {
-			e.selectedBlockID = blk.ID
-			e.invalidate()
+		if isBlockSelectable(blk) {
+			e.selectBlock(blk.ID)
 		}
 		return
 	}
+	if isLeafNonTextBlock(target) {
+		e.selectBlock(target.ID)
+		return
+	}
 	if target.Type == "codeBlock" {
-		cs := e.getOrSyncCodeState(target, false)
+		if e.isMermaidPreviewCodeBlock(target) {
+			e.selectBlock(target.ID)
+			return
+		}
+		readOnly := e.hasLastProps && e.lastProps.ReadOnly
+		cs := e.getOrSyncCodeState(target, readOnly)
 		pos := 0
 		if atEnd {
 			pos = cs.edState.Buffer.Len()
 		}
 		cs.edState.Select(pos, pos)
 		e.selectedBlockID = ""
+		e.requestSelectFocusID = ""
+		e.lastSelectedFocusedID = ""
 		e.focusedBlockID = target.ID
 		e.requestFocusBlockID = target.ID
 		e.invalidate()
@@ -2892,6 +3038,8 @@ func (e *BlockEditor) focusBlockWithCaret(blk *BlockNode, atEnd bool) {
 	}
 	st.doc.SetSelection(pos, pos)
 	e.selectedBlockID = ""
+	e.requestSelectFocusID = ""
+	e.lastSelectedFocusedID = ""
 	e.focusedBlockID = target.ID
 	e.requestFocusBlockID = target.ID
 	if tLoc, okT := e.doc.FindBlock(target.ID); okT {
@@ -2904,6 +3052,623 @@ func (e *BlockEditor) focusBlockWithCaret(blk *BlockNode, atEnd bool) {
 	e.invalidate()
 }
 
+func (e *BlockEditor) flushPendingBlockText(blk *BlockNode) {
+	if blk == nil {
+		return
+	}
+	if blk.Type == "codeBlock" {
+		if cs, ok := e.codeStates[blk.ID]; ok && cs != nil && cs.edState != nil && cs.edState.Buffer != nil {
+			cur := cs.edState.Buffer.String()
+			if cur != cs.lastCode {
+				blk.SetCodeText(cur)
+				cs.lastCode = cur
+			}
+		}
+		return
+	}
+	if isRichTextBlock(blk.Type) {
+		if st, ok := e.richStates[blk.ID]; ok && st != nil && st.doc != nil && st.doc.Version() != st.syncedVer {
+			blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+			st.syncedVer = st.doc.Version()
+		}
+	}
+}
+
+func (e *BlockEditor) resolveActionBlockID(blkID string, forMove bool) string {
+	if e.doc == nil || blkID == "" {
+		return ""
+	}
+	loc, ok := e.doc.FindBlock(blkID)
+	if !ok || loc.Block == nil {
+		return blkID
+	}
+	blk := loc.Block
+	if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") && loc.Parent != nil {
+		return loc.Parent.ID
+	}
+	if tbl, _, _, inTbl := EnclosingTableCell(loc); inTbl && tbl != nil {
+		return tbl.ID
+	}
+	if loc.Parent != nil && (loc.Parent.Type == "listItem" || loc.Parent.Type == "taskItem") && loc.Index == 0 {
+		itemLoc, okItem := e.doc.FindBlock(loc.Parent.ID)
+		if okItem && itemLoc.List != nil {
+			if forMove && len(*itemLoc.List) == 1 && itemLoc.Parent != nil {
+				return itemLoc.Parent.ID
+			}
+			return loc.Parent.ID
+		}
+	}
+	if loc.Parent != nil && (loc.Parent.Type == "blockquote" || loc.Parent.Type == "callout") &&
+		loc.List != nil && len(*loc.List) == 1 && blk.Type == "paragraph" {
+		return loc.Parent.ID
+	}
+	return blk.ID
+}
+
+func (e *BlockEditor) duplicateBlockByID(blkID string, keepSelected bool, props contracts.BlockEditorProps) bool {
+	if props.ReadOnly || e.doc == nil || blkID == "" {
+		return false
+	}
+	if loc, ok := e.doc.FindBlock(blkID); ok {
+		e.flushPendingBlockText(loc.Block)
+	}
+	targetID := e.resolveActionBlockID(blkID, false)
+	var dupBlk *BlockNode
+	changed := e.mutateStructural(props, func() bool {
+		dupID, ok := e.doc.DuplicateBlock(targetID)
+		if !ok {
+			return false
+		}
+		if dupLoc, found := e.doc.FindBlock(dupID); found {
+			dupBlk = dupLoc.Block
+		}
+		return true
+	})
+	if !changed || dupBlk == nil {
+		return false
+	}
+	if keepSelected && isBlockSelectable(dupBlk) {
+		e.selectBlock(dupBlk.ID)
+	} else {
+		e.focusBlockWithCaret(dupBlk, true)
+	}
+	return true
+}
+
+func (e *BlockEditor) moveBlockByShortcut(blkID string, delta int, keepSelected bool, props contracts.BlockEditorProps) bool {
+	if props.ReadOnly || e.doc == nil || blkID == "" || delta == 0 {
+		return false
+	}
+	if loc, ok := e.doc.FindBlock(blkID); ok {
+		e.flushPendingBlockText(loc.Block)
+	}
+	targetID := e.resolveActionBlockID(blkID, true)
+	changed := e.mutateStructural(props, func() bool {
+		return e.doc.MoveBlockByID(targetID, delta)
+	})
+	if !changed {
+		return true
+	}
+	if keepSelected {
+		e.selectBlock(blkID)
+	} else {
+		e.focusedBlockID = blkID
+		e.requestFocusBlockID = blkID
+		e.invalidate()
+	}
+	return true
+}
+
+func (e *BlockEditor) insertParagraphAfterAndFocus(blkID string, props contracts.BlockEditorProps) bool {
+	if props.ReadOnly || e.doc == nil || blkID == "" {
+		return false
+	}
+	var newP *BlockNode
+	changed := e.mutateStructural(props, func() bool {
+		newP = NewParagraphBlock("")
+		e.doc.InsertBlockAfter(blkID, newP)
+		return true
+	})
+	if !changed || newP == nil {
+		return false
+	}
+	e.rebuildRichStateFromAST(newP, 0)
+	e.selectedBlockID = ""
+	e.requestSelectFocusID = ""
+	e.lastSelectedFocusedID = ""
+	e.dismissedSelectedBlockID = ""
+	e.focusedBlockID = newP.ID
+	e.requestFocusBlockID = newP.ID
+	e.invalidate()
+	return true
+}
+
+func (e *BlockEditor) openBlockMathEditor(blk *BlockNode) {
+	if blk == nil || blk.Type != "blockMath" {
+		return
+	}
+	e.closeInlineMenus()
+	e.blockMenuID = ""
+	e.selectedBlockID = ""
+	e.requestSelectFocusID = ""
+	e.lastSelectedFocusedID = ""
+	e.dismissedSelectedBlockID = ""
+	e.focusedBlockID = ""
+	e.mathEditBlockID = blk.ID
+	e.mathEditLatex = blk.AttrString("latex")
+	e.mathEditFocusInput = true
+	if e.selectedBlockAnchorRect.W > 0 || e.selectedBlockAnchorRect.H > 0 {
+		e.mathEditAnchorRect = e.selectedBlockAnchorRect
+	}
+	e.invalidate()
+}
+
+func (e *BlockEditor) openSelectedBlockSecondaryAction(blk *BlockNode, props contracts.BlockEditorProps) bool {
+	if blk == nil {
+		return false
+	}
+	switch blk.Type {
+	case "blockMath":
+		if !props.ReadOnly {
+			e.openBlockMathEditor(blk)
+			return true
+		}
+	case "moteImage":
+		if sha := blk.AttrString("sha256"); sha != "" {
+			e.lightboxImageSHA = sha
+			e.lightboxImageCaption = blk.AttrString("caption")
+			e.invalidate()
+			return true
+		}
+	case "moteWhiteboard":
+		if wbID := blk.AttrString("whiteboardId"); wbID != "" {
+			if !props.ReadOnly && e.deps.OnOpenWhiteboardModal != nil {
+				e.deps.OnOpenWhiteboardModal(wbID)
+				return true
+			}
+			title := blk.AttrString("title")
+			if e.deps.GetWhiteboardSummary != nil {
+				if sum, ok := e.deps.GetWhiteboardSummary(wbID); ok && sum != nil && strings.TrimSpace(sum.Title) != "" {
+					title = sum.Title
+				}
+			}
+			e.previewWhiteboardID = wbID
+			e.previewWhiteboardTitle = title
+			e.invalidate()
+			return true
+		}
+	case "moteCollection":
+		if dbID := blk.AttrString("databaseId"); dbID != "" && e.deps.OnOpenCollection != nil {
+			e.deps.OnOpenCollection(dbID)
+			return true
+		}
+	}
+	return false
+}
+
+func (e *BlockEditor) copySingleBlock(c *ui.Context, blk *BlockNode) bool {
+	if c == nil || blk == nil {
+		return false
+	}
+	e.flushPendingBlockText(blk)
+	md := tiptap.DocToMarkdown(EncodeDocument(&DocumentAST{Blocks: []*BlockNode{blk.Clone()}}))
+	c.WriteClipboard(md)
+	return true
+}
+
+func (e *BlockEditor) pasteAfterSelectedBlock(c *ui.Context, blk *BlockNode, plainOnly bool, props contracts.BlockEditorProps) bool {
+	if c == nil || props.ReadOnly || blk == nil || e.doc == nil {
+		return false
+	}
+	svc := c.Services()
+	var pasted []*BlockNode
+	if plainOnly {
+		data := svc.ReadClipboardData(transfer.Text)
+		rawClip := readPlainClipboardTextFrom(svc, data)
+		if rawClip == "" {
+			return true
+		}
+		p := NewParagraphBlock("")
+		p.Inlines = plainTextToInlines(rawClip)
+		pasted = []*BlockNode{p}
+	} else {
+		data := svc.ReadClipboardData(transfer.PNG, transfer.Markdown, transfer.Text)
+		if pngBytes, err := data.Read(transfer.PNG); err == nil && len(pngBytes) > 0 && e.deps.OnUploadBlob != nil {
+			if uploaded, upErr := e.deps.OnUploadBlob("pasted-image.png", "image/png", pngBytes); upErr == nil && uploaded != nil {
+				pasted = []*BlockNode{NewImageBlock(uploaded.SHA256, uploaded.Width, uploaded.Height, "")}
+			}
+		}
+		if len(pasted) == 0 {
+			rawClip := ""
+			if mdBytes, err := data.Read(transfer.Markdown); err == nil && len(mdBytes) > 0 {
+				rawClip = string(mdBytes)
+			} else {
+				rawClip = readPlainClipboardTextFrom(svc, data)
+			}
+			if strings.TrimSpace(rawClip) != "" {
+				pasted = ParseMarkdownBlocksWithImages(rawClip, e.pasteImageResolver())
+			}
+		}
+	}
+	if len(pasted) == 0 {
+		return true
+	}
+	e.mutateStructural(props, func() bool {
+		anchor := blk.ID
+		for _, pb := range pasted {
+			e.doc.InsertBlockAfter(anchor, pb)
+			anchor = pb.ID
+		}
+		return true
+	})
+	e.selectedBlockID = ""
+	e.requestSelectFocusID = ""
+	e.lastSelectedFocusedID = ""
+	e.focusEndOfPastedBlock(pasted[len(pasted)-1], props)
+	return true
+}
+
+func (e *BlockEditor) handleSelectedBlockInput(c *ui.Context, blk *BlockNode, ev ui.InputEvent, props contracts.BlockEditorProps) bool {
+	if blk == nil {
+		return false
+	}
+	if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
+		if e.dismissedSelectedBlockID == blk.ID {
+			e.dismissedSelectedBlockID = ""
+			e.selectedBlockID = blk.ID
+			e.focusedBlockID = ""
+			e.invalidate()
+		}
+		return false
+	}
+	if ev.Kind == ui.InputCommand {
+		switch ev.Text {
+		case "undo":
+			if !props.ReadOnly {
+				e.Undo()
+			}
+			return true
+		case "redo":
+			if !props.ReadOnly {
+				e.Redo()
+			}
+			return true
+		case "selectAll":
+			e.selectAllBlocks()
+			return true
+		case "delete":
+			if !props.ReadOnly {
+				if len(e.selectedBlockIDs) > 0 {
+					return e.deleteSelectedBlocks(props)
+				}
+				if e.selectedBlockID == blk.ID {
+					return e.deleteSelectedBlock(props)
+				}
+			}
+			return true
+		case "copy":
+			if len(e.selectedBlockIDs) > 0 {
+				return e.copySelectedBlocks(c)
+			}
+			if e.selectedBlockID == blk.ID {
+				return e.copySingleBlock(c, blk)
+			}
+		case "cut":
+			if !props.ReadOnly {
+				if len(e.selectedBlockIDs) > 0 {
+					e.copySelectedBlocks(c)
+					e.deleteSelectedBlocks(props)
+					return true
+				}
+				if e.selectedBlockID == blk.ID {
+					e.copySingleBlock(c, blk)
+					e.deleteSelectedBlock(props)
+					return true
+				}
+			}
+		case "paste":
+			if !props.ReadOnly {
+				if len(e.selectedBlockIDs) > 0 {
+					return e.pasteOverSelectedBlocks(c, false, props)
+				}
+				if e.selectedBlockID == blk.ID {
+					return e.pasteAfterSelectedBlock(c, blk, false, props)
+				}
+			}
+		case "pasteAndMatchStyle":
+			if !props.ReadOnly {
+				if len(e.selectedBlockIDs) > 0 {
+					return e.pasteOverSelectedBlocks(c, true, props)
+				}
+				if e.selectedBlockID == blk.ID {
+					return e.pasteAfterSelectedBlock(c, blk, true, props)
+				}
+			}
+		}
+		return false
+	}
+	if ev.Kind != ui.InputKeyDown {
+		return false
+	}
+
+	if ev.Mods == ui.Cmd && ev.Key == ui.KeyF {
+		e.OpenFindReplace(false)
+		return true
+	}
+	if ev.Mods == (ui.Cmd|ui.Alt) && ev.Key == ui.KeyF {
+		e.OpenFindReplace(true)
+		return true
+	}
+	if !props.ReadOnly && ev.Mods == ui.Cmd && ev.Key == ui.KeyZ {
+		e.Undo()
+		return true
+	}
+	if !props.ReadOnly && ev.Mods == (ui.Cmd|ui.Shift) && ev.Key == ui.KeyZ {
+		e.Redo()
+		return true
+	}
+	if !props.ReadOnly && ev.Mods == (ui.Cmd|ui.Shift) && ev.Key == ui.KeyM {
+		e.OpenSelectionOrBlockComment(props)
+		return true
+	}
+
+	if len(e.selectedBlockIDs) > 0 {
+		if ev.Mods == ui.Cmd && ev.Key == ui.KeyC {
+			e.copySelectedBlocks(c)
+			return true
+		}
+		if !props.ReadOnly && ev.Mods == ui.Cmd && ev.Key == ui.KeyX {
+			e.copySelectedBlocks(c)
+			e.deleteSelectedBlocks(props)
+			return true
+		}
+		if !props.ReadOnly && ev.Key == ui.KeyV {
+			if ev.Mods == (ui.Cmd|ui.Shift) || ev.Mods == (ui.Cmd|ui.Shift|ui.Alt) {
+				return e.pasteOverSelectedBlocks(c, true, props)
+			}
+			if ev.Mods == ui.Cmd {
+				return e.pasteOverSelectedBlocks(c, false, props)
+			}
+		}
+		if !props.ReadOnly && ev.Mods == 0 && (ev.Key == ui.KeyBackspace || ev.Key == ui.KeyDelete) {
+			return e.deleteSelectedBlocks(props)
+		}
+		if ev.Mods == ui.Cmd && ev.Key == ui.KeyA {
+			return true
+		}
+		if ev.Mods == 0 && ev.Key == ui.KeyEscape {
+			return e.handleEscape(props)
+		}
+	}
+
+	if ev.Mods == 0 && ev.Key == ui.KeyEscape {
+		return e.handleEscape(props)
+	}
+
+	// Arrow navigation works whether blk is actively selected or just deselected while keeping focus.
+	if ev.Mods == 0 && (ev.Key == ui.KeyUp || ev.Key == ui.KeyDown || ev.Key == ui.KeyLeft || ev.Key == ui.KeyRight) {
+		e.dismissedSelectedBlockID = ""
+		return e.navigateFromSelectedBlock(blk, ev.Key, props)
+	}
+
+	// If body holds native keyboard focus from a fresh click before the next frame rebuilt,
+	// promote blk to selectedBlockID unless it was explicitly dismissed via Esc.
+	if e.selectedBlockID == "" && len(e.selectedBlockIDs) == 0 && e.dismissedSelectedBlockID != blk.ID {
+		e.selectedBlockID = blk.ID
+		e.focusedBlockID = ""
+	}
+
+	if e.selectedBlockID != blk.ID {
+		return false
+	}
+
+	if !props.ReadOnly && ev.Mods == 0 && (ev.Key == ui.KeyBackspace || ev.Key == ui.KeyDelete) {
+		return e.deleteSelectedBlock(props)
+	}
+	if ev.Mods == ui.Cmd && ev.Key == ui.KeyA {
+		e.selectAllBlocks()
+		return true
+	}
+	if ev.Mods == ui.Cmd && ev.Key == ui.KeyC {
+		e.copySingleBlock(c, blk)
+		return true
+	}
+	if !props.ReadOnly && ev.Mods == ui.Cmd && ev.Key == ui.KeyX {
+		e.copySingleBlock(c, blk)
+		e.deleteSelectedBlock(props)
+		return true
+	}
+	if !props.ReadOnly && ev.Key == ui.KeyV {
+		if ev.Mods == (ui.Cmd|ui.Shift) || ev.Mods == (ui.Cmd|ui.Shift|ui.Alt) {
+			return e.pasteAfterSelectedBlock(c, blk, true, props)
+		}
+		if ev.Mods == ui.Cmd {
+			return e.pasteAfterSelectedBlock(c, blk, false, props)
+		}
+	}
+	if !props.ReadOnly && ev.Mods == ui.Cmd && ev.Key == ui.KeyD {
+		return e.duplicateBlockByID(blk.ID, true, props)
+	}
+	if !props.ReadOnly && ev.Mods == (ui.Cmd|ui.Shift) && ev.Key == ui.KeyUp {
+		return e.moveBlockByShortcut(blk.ID, -1, true, props)
+	}
+	if !props.ReadOnly && ev.Mods == (ui.Cmd|ui.Shift) && ev.Key == ui.KeyDown {
+		return e.moveBlockByShortcut(blk.ID, +1, true, props)
+	}
+
+	if ev.Mods == 0 && ev.Key == ui.KeyEnter {
+		switch blk.Type {
+		case "blockMath":
+			if !props.ReadOnly {
+				e.openBlockMathEditor(blk)
+				return true
+			}
+		case "codeBlock":
+			if !props.ReadOnly {
+				if tiptap.NormalizeCodeLanguage(blk.AttrString("language")) == "mermaid" {
+					cs := e.getOrSyncCodeState(blk, props.ReadOnly)
+					if cs != nil && cs.mermaidMode == 1 {
+						cs.mermaidMode = 0
+					}
+				}
+				e.focusBlockWithCaret(blk, false)
+				return true
+			}
+		case "table":
+			e.focusTableCell(blk, 0, 0, false)
+			return true
+		default:
+			if !props.ReadOnly {
+				return e.insertParagraphAfterAndFocus(blk.ID, props)
+			}
+		}
+		return true
+	}
+
+	if ev.Mods == ui.Cmd && ev.Key == ui.KeyEnter {
+		if props.OnSubmitShortcut != nil {
+			props.OnSubmitShortcut()
+			return true
+		}
+		switch blk.Type {
+		case "blockMath", "codeBlock", "table":
+			if !props.ReadOnly {
+				return e.insertParagraphAfterAndFocus(blk.ID, props)
+			}
+		default:
+			if e.openSelectedBlockSecondaryAction(blk, props) {
+				return true
+			}
+			if !props.ReadOnly {
+				return e.insertParagraphAfterAndFocus(blk.ID, props)
+			}
+		}
+		return true
+	}
+
+	if ev.Mods == 0 && ev.Key == ui.KeySpace {
+		e.openSelectedBlockSecondaryAction(blk, props)
+		return true
+	}
+
+	return false
+}
+
+func (e *BlockEditor) navigableSpanForBlock(navs []*BlockNode, blk *BlockNode) (firstIdx, lastIdx int) {
+	firstIdx, lastIdx = -1, -1
+	if blk == nil {
+		return -1, -1
+	}
+	for i, nb := range navs {
+		if nb != nil && nb.ID == blk.ID {
+			return i, i
+		}
+	}
+	var subNavs []*BlockNode
+	collectNavigableBlocks(blk.Children, &subNavs)
+	if len(subNavs) == 0 {
+		return -1, -1
+	}
+	firstID := subNavs[0].ID
+	lastID := subNavs[len(subNavs)-1].ID
+	for i, nb := range navs {
+		if nb == nil {
+			continue
+		}
+		if nb.ID == firstID && firstIdx < 0 {
+			firstIdx = i
+		}
+		if nb.ID == lastID {
+			lastIdx = i
+		}
+	}
+	return firstIdx, lastIdx
+}
+
+func (e *BlockEditor) navigateFromSelectedBlock(blk *BlockNode, key ui.Key, props contracts.BlockEditorProps) bool {
+	if blk == nil || e.doc == nil {
+		return false
+	}
+	var navs []*BlockNode
+	collectNavigableBlocks(e.doc.Blocks, &navs)
+	firstIdx, lastIdx := e.navigableSpanForBlock(navs, blk)
+	if firstIdx < 0 {
+		return false
+	}
+
+	// Column-aware vertical navigation when a selected non-text block lives inside a column.
+	if key == ui.KeyUp || key == ui.KeyDown {
+		if loc, hasLoc := e.doc.FindBlock(blk.ID); hasLoc {
+			if cl, col, _, inCol := EnclosingColumn(loc); inCol {
+				var colNavs []*BlockNode
+				collectNavigableBlocks(col.Children, &colNavs)
+				colFirst, colLast := e.navigableSpanForBlock(colNavs, blk)
+				clFirst, clLast := e.navigableSpanForBlock(navs, cl)
+				if key == ui.KeyUp {
+					if colFirst > 0 {
+						e.focusBlockWithCaret(colNavs[colFirst-1], true)
+						return true
+					}
+					if clFirst > 0 {
+						e.focusBlockWithCaret(navs[clFirst-1], true)
+						return true
+					}
+					if clFirst == 0 && props.OnUpAtDocStart != nil {
+						e.closeInlineMenus()
+						e.selectedBlockID = ""
+						e.requestSelectFocusID = ""
+						e.lastSelectedFocusedID = ""
+						e.dismissedSelectedBlockID = ""
+						clear(e.selectedBlockIDs)
+						e.focusedBlockID = ""
+						props.OnUpAtDocStart()
+						return true
+					}
+					return true
+				}
+				if key == ui.KeyDown {
+					if colLast >= 0 && colLast+1 < len(colNavs) {
+						e.focusBlockWithCaret(colNavs[colLast+1], false)
+						return true
+					}
+					if clLast >= 0 && clLast+1 < len(navs) {
+						e.focusBlockWithCaret(navs[clLast+1], false)
+						return true
+					}
+					return true
+				}
+			}
+		}
+	}
+
+	if key == ui.KeyUp || key == ui.KeyLeft {
+		if firstIdx > 0 {
+			e.focusBlockWithCaret(navs[firstIdx-1], true)
+			return true
+		}
+		if firstIdx == 0 && key == ui.KeyUp && props.OnUpAtDocStart != nil {
+			e.closeInlineMenus()
+			e.selectedBlockID = ""
+			e.requestSelectFocusID = ""
+			e.lastSelectedFocusedID = ""
+			e.dismissedSelectedBlockID = ""
+			clear(e.selectedBlockIDs)
+			e.focusedBlockID = ""
+			props.OnUpAtDocStart()
+			return true
+		}
+		return true
+	}
+	if key == ui.KeyDown || key == ui.KeyRight {
+		if lastIdx >= 0 && lastIdx+1 < len(navs) {
+			e.focusBlockWithCaret(navs[lastIdx+1], false)
+			return true
+		}
+		return true
+	}
+	return false
+}
+
 func (e *BlockEditor) deleteSelectedBlock(props contracts.BlockEditorProps) bool {
 	if props.ReadOnly || e.selectedBlockID == "" || e.doc == nil {
 		return false
@@ -2911,25 +3676,37 @@ func (e *BlockEditor) deleteSelectedBlock(props contracts.BlockEditorProps) bool
 	loc, ok := e.doc.FindBlock(e.selectedBlockID)
 	if !ok {
 		e.selectedBlockID = ""
+		e.requestSelectFocusID = ""
+		e.lastSelectedFocusedID = ""
+		e.dismissedSelectedBlockID = ""
 		return false
 	}
-	deletedID := loc.Block.ID
-	deletedType := loc.Block.Type
+	deletedBlk := loc.Block
+	deletedID := deletedBlk.ID
+	deletedType := deletedBlk.Type
+	hadPrev := loc.Index > 0
 	var nextID string
 	changed := e.mutateStructural(props, func() bool {
 		var delOK bool
+		e.deleteSubtreeStates(deletedBlk)
 		nextID, delOK = e.doc.DeleteBlock(deletedID)
-		delete(e.richStates, deletedID)
-		delete(e.codeStates, deletedID)
+		if delOK && e.focusedTableID == deletedID {
+			e.focusedTableID = ""
+			e.focusedTableRow = 0
+			e.focusedTableCol = 0
+		}
 		return delOK
 	})
 	e.selectedBlockID = ""
+	e.requestSelectFocusID = ""
+	e.lastSelectedFocusedID = ""
+	e.dismissedSelectedBlockID = ""
 	if !changed {
 		return false
 	}
 	if nextID != "" {
 		if nextLoc, found := e.doc.FindBlock(nextID); found {
-			e.focusBlockWithCaret(nextLoc.Block, true)
+			e.focusBlockWithCaret(nextLoc.Block, hadPrev)
 		}
 	}
 	if e.deps.OnBlockDeleted != nil {
@@ -3061,20 +3838,29 @@ func (e *BlockEditor) handleBackspaceAtStart(blk *BlockNode, props contracts.Blo
 					})
 					return true
 				}
-				// Non-empty non-first list item: merge into end of previous sibling item's paragraph.
+				// Non-empty non-first list item: merge into end of previous sibling item's trailing rich block (or select non-text block).
 				prevItem := (*itemLoc.List)[itemLoc.Index-1]
-				if prevP := lastInlineBearingBlock(prevItem); prevP != nil {
-					e.mutateStructural(props, func() bool {
-						joinAt := utf8.RuneCountInString(InlinesPlainText(prevP.Inlines))
-						prevP.Inlines = append(prevP.Inlines, blk.Inlines...)
-						*itemLoc.List = slices.Delete(*itemLoc.List, itemLoc.Index, itemLoc.Index+1)
-						delete(e.richStates, blk.ID)
-						e.rebuildRichStateFromAST(prevP, joinAt)
-						e.focusedBlockID = prevP.ID
-						e.requestFocusBlockID = prevP.ID
+				if prevTarget := lastVisibleNavigableBlock(prevItem); prevTarget != nil {
+					if isBlockSelectable(prevTarget) {
+						if e.selectedBlockID == prevTarget.ID {
+							return e.deleteSelectedBlock(props)
+						}
+						e.selectBlock(prevTarget.ID)
 						return true
-					})
-					return true
+					}
+					if isRichTextBlock(prevTarget.Type) {
+						e.mutateStructural(props, func() bool {
+							joinAt := utf8.RuneCountInString(InlinesPlainText(prevTarget.Inlines))
+							prevTarget.Inlines = append(prevTarget.Inlines, blk.Inlines...)
+							*itemLoc.List = slices.Delete(*itemLoc.List, itemLoc.Index, itemLoc.Index+1)
+							delete(e.richStates, blk.ID)
+							e.rebuildRichStateFromAST(prevTarget, joinAt)
+							e.focusedBlockID = prevTarget.ID
+							e.requestFocusBlockID = prevTarget.ID
+							return true
+						})
+						return true
+					}
 				}
 			}
 		}
@@ -3124,21 +3910,30 @@ func (e *BlockEditor) handleBackspaceAtStart(blk *BlockNode, props contracts.Blo
 			cl := colLoc.Parent
 			if colLoc.Index > 0 {
 				prevCol := cl.Children[colLoc.Index-1]
-				if prevTarget := lastInlineBearingBlock(prevCol); prevTarget != nil {
-					e.mutateStructural(props, func() bool {
-						joinAt := utf8.RuneCountInString(InlinesPlainText(prevTarget.Inlines))
-						prevTarget.Inlines = append(prevTarget.Inlines, blk.Inlines...)
-						*loc.List = slices.Delete(*loc.List, 0, 1)
-						delete(e.richStates, blk.ID)
-						if len(*loc.List) == 0 {
-							e.doc.CleanupColumnAfterRemoval(col.ID)
+				if prevTarget := lastVisibleNavigableBlock(prevCol); prevTarget != nil {
+					if isBlockSelectable(prevTarget) {
+						if e.selectedBlockID == prevTarget.ID {
+							return e.deleteSelectedBlock(props)
 						}
-						e.rebuildRichStateFromAST(prevTarget, joinAt)
-						e.focusedBlockID = prevTarget.ID
-						e.requestFocusBlockID = prevTarget.ID
+						e.selectBlock(prevTarget.ID)
 						return true
-					})
-					return true
+					}
+					if isRichTextBlock(prevTarget.Type) {
+						e.mutateStructural(props, func() bool {
+							joinAt := utf8.RuneCountInString(InlinesPlainText(prevTarget.Inlines))
+							prevTarget.Inlines = append(prevTarget.Inlines, blk.Inlines...)
+							*loc.List = slices.Delete(*loc.List, 0, 1)
+							delete(e.richStates, blk.ID)
+							if len(*loc.List) == 0 {
+								e.doc.CleanupColumnAfterRemoval(col.ID)
+							}
+							e.rebuildRichStateFromAST(prevTarget, joinAt)
+							e.focusedBlockID = prevTarget.ID
+							e.requestFocusBlockID = prevTarget.ID
+							return true
+						})
+						return true
+					}
 				}
 			} else {
 				e.mutateStructural(props, func() bool {
@@ -3177,27 +3972,35 @@ func (e *BlockEditor) handleBackspaceAtStart(blk *BlockNode, props contracts.Blo
 			}
 			// Non-text selectable block (whiteboard, image, HR, math, attachment, code, table, collection):
 			// First Backspace selects it; second Backspace deletes it (with Undo toast).
-			if isNonTextSelectableBlock(prev.Type) {
+			if isBlockSelectable(prev) {
 				if e.selectedBlockID == prev.ID {
 					return e.deleteSelectedBlock(props)
 				}
-				e.selectedBlockID = prev.ID
-				e.invalidate()
+				e.selectBlock(prev.ID)
 				return true
 			}
-			// Container with trailing inline-bearing block (list, quote, callout, toggle):
-			if prevTarget := lastInlineBearingBlock(prev); prevTarget != nil {
-				e.mutateStructural(props, func() bool {
-					joinAt := utf8.RuneCountInString(InlinesPlainText(prevTarget.Inlines))
-					prevTarget.Inlines = append(prevTarget.Inlines, blk.Inlines...)
-					*loc.List = slices.Delete(*loc.List, loc.Index, loc.Index+1)
-					delete(e.richStates, blk.ID)
-					e.rebuildRichStateFromAST(prevTarget, joinAt)
-					e.focusedBlockID = prevTarget.ID
-					e.requestFocusBlockID = prevTarget.ID
+			// Container with trailing navigable block (list, quote, callout, toggle, columns):
+			if prevTarget := lastVisibleNavigableBlock(prev); prevTarget != nil {
+				if isBlockSelectable(prevTarget) {
+					if e.selectedBlockID == prevTarget.ID {
+						return e.deleteSelectedBlock(props)
+					}
+					e.selectBlock(prevTarget.ID)
 					return true
-				})
-				return true
+				}
+				if isRichTextBlock(prevTarget.Type) {
+					e.mutateStructural(props, func() bool {
+						joinAt := utf8.RuneCountInString(InlinesPlainText(prevTarget.Inlines))
+						prevTarget.Inlines = append(prevTarget.Inlines, blk.Inlines...)
+						*loc.List = slices.Delete(*loc.List, loc.Index, loc.Index+1)
+						delete(e.richStates, blk.ID)
+						e.rebuildRichStateFromAST(prevTarget, joinAt)
+						e.focusedBlockID = prevTarget.ID
+						e.requestFocusBlockID = prevTarget.ID
+						return true
+					})
+					return true
+				}
 			}
 		}
 	}
@@ -3216,23 +4019,72 @@ func (e *BlockEditor) handleDeleteAtEnd(blk *BlockNode, props contracts.BlockEdi
 		return false
 	}
 
+	// 0. Toggle summary at end: if toggle is open with children, act on content[0];
+	//    if closed or empty content, skip content and act on the sibling after the toggle!
+	if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") &&
+		loc.Parent != nil && (loc.Parent.Type == "toggleBlock" || loc.Parent.Type == "toggleHeading") {
+		toggle := loc.Parent
+		if toggle.IsToggleOpen() {
+			if _, content := toggle.ToggleParts(); content != nil && len(content.Children) > 0 {
+				firstCh := content.Children[0]
+				if isBlockSelectable(firstCh) {
+					if e.selectedBlockID == firstCh.ID {
+						return e.deleteSelectedBlock(props)
+					}
+					e.selectBlock(firstCh.ID)
+					return true
+				}
+				if firstRich := firstVisibleNavigableBlock(firstCh); firstRich != nil && isRichTextBlock(firstRich.Type) {
+					e.mutateStructural(props, func() bool {
+						joinAt := utf8.RuneCountInString(InlinesPlainText(blk.Inlines))
+						blk.Inlines = append(blk.Inlines, firstRich.Inlines...)
+						if fLoc, found := e.doc.FindBlock(firstRich.ID); found && fLoc.List != nil {
+							*fLoc.List = slices.Delete(*fLoc.List, fLoc.Index, fLoc.Index+1)
+							if len(*fLoc.List) == 0 && fLoc.Parent != nil && fLoc.Parent != content {
+								e.doc.DeleteBlock(fLoc.Parent.ID)
+							}
+						}
+						delete(e.richStates, firstRich.ID)
+						e.rebuildRichStateFromAST(blk, joinAt)
+						e.focusedBlockID = blk.ID
+						e.requestFocusBlockID = blk.ID
+						return true
+					})
+					return true
+				}
+			}
+		}
+		if tLoc, okT := e.doc.FindBlock(toggle.ID); okT && tLoc.List != nil {
+			loc = tLoc
+		}
+	}
+
 	// 1. Inside listItem / taskItem: merge with next sibling listItem if present.
 	if loc.Parent != nil && (loc.Parent.Type == "listItem" || loc.Parent.Type == "taskItem") && loc.Index == len(*loc.List)-1 {
 		itemLoc, okItem := e.doc.FindBlock(loc.Parent.ID)
 		if okItem && itemLoc.List != nil && itemLoc.Index+1 < len(*itemLoc.List) {
 			nextItem := (*itemLoc.List)[itemLoc.Index+1]
-			if nextP := firstInlineBearingBlock(nextItem); nextP != nil {
-				e.mutateStructural(props, func() bool {
-					joinAt := utf8.RuneCountInString(InlinesPlainText(blk.Inlines))
-					blk.Inlines = append(blk.Inlines, nextP.Inlines...)
-					*itemLoc.List = slices.Delete(*itemLoc.List, itemLoc.Index+1, itemLoc.Index+2)
-					delete(e.richStates, nextP.ID)
-					e.rebuildRichStateFromAST(blk, joinAt)
-					e.focusedBlockID = blk.ID
-					e.requestFocusBlockID = blk.ID
+			if nextP := firstVisibleNavigableBlock(nextItem); nextP != nil {
+				if isBlockSelectable(nextP) {
+					if e.selectedBlockID == nextP.ID {
+						return e.deleteSelectedBlock(props)
+					}
+					e.selectBlock(nextP.ID)
 					return true
-				})
-				return true
+				}
+				if isRichTextBlock(nextP.Type) {
+					e.mutateStructural(props, func() bool {
+						joinAt := utf8.RuneCountInString(InlinesPlainText(blk.Inlines))
+						blk.Inlines = append(blk.Inlines, nextP.Inlines...)
+						*itemLoc.List = slices.Delete(*itemLoc.List, itemLoc.Index+1, itemLoc.Index+2)
+						delete(e.richStates, nextP.ID)
+						e.rebuildRichStateFromAST(blk, joinAt)
+						e.focusedBlockID = blk.ID
+						e.requestFocusBlockID = blk.ID
+						return true
+					})
+					return true
+				}
 			}
 		}
 	}
@@ -3276,41 +4128,49 @@ func (e *BlockEditor) handleDeleteAtEnd(blk *BlockNode, props contracts.BlockEdi
 		})
 		return true
 	}
-	if isNonTextSelectableBlock(next.Type) {
+	if isBlockSelectable(next) {
 		if e.selectedBlockID == next.ID {
 			return e.deleteSelectedBlock(props)
 		}
-		e.selectedBlockID = next.ID
-		e.invalidate()
+		e.selectBlock(next.ID)
 		return true
 	}
-	if nextTarget := firstInlineBearingBlock(next); nextTarget != nil {
-		e.mutateStructural(props, func() bool {
-			joinAt := utf8.RuneCountInString(InlinesPlainText(blk.Inlines))
-			blk.Inlines = append(blk.Inlines, nextTarget.Inlines...)
-			// Remove the consumed block (and empty ancestor listItem/list if needed).
-			if nextLoc, found := e.doc.FindBlock(nextTarget.ID); found && nextLoc.List != nil {
-				if nextLoc.Parent != nil && (nextLoc.Parent.Type == "listItem" || nextLoc.Parent.Type == "taskItem") && len(*nextLoc.List) <= 1 {
-					if itemLoc, okI := e.doc.FindBlock(nextLoc.Parent.ID); okI && itemLoc.List != nil {
-						*itemLoc.List = slices.Delete(*itemLoc.List, itemLoc.Index, itemLoc.Index+1)
-						if len(*itemLoc.List) == 0 && itemLoc.Parent != nil {
-							e.doc.DeleteBlock(itemLoc.Parent.ID)
+	if nextTarget := firstVisibleNavigableBlock(next); nextTarget != nil {
+		if isBlockSelectable(nextTarget) {
+			if e.selectedBlockID == nextTarget.ID {
+				return e.deleteSelectedBlock(props)
+			}
+			e.selectBlock(nextTarget.ID)
+			return true
+		}
+		if isRichTextBlock(nextTarget.Type) {
+			e.mutateStructural(props, func() bool {
+				joinAt := utf8.RuneCountInString(InlinesPlainText(blk.Inlines))
+				blk.Inlines = append(blk.Inlines, nextTarget.Inlines...)
+				// Remove the consumed block (and empty ancestor listItem/list if needed).
+				if nextLoc, found := e.doc.FindBlock(nextTarget.ID); found && nextLoc.List != nil {
+					if nextLoc.Parent != nil && (nextLoc.Parent.Type == "listItem" || nextLoc.Parent.Type == "taskItem") && len(*nextLoc.List) <= 1 {
+						if itemLoc, okI := e.doc.FindBlock(nextLoc.Parent.ID); okI && itemLoc.List != nil {
+							*itemLoc.List = slices.Delete(*itemLoc.List, itemLoc.Index, itemLoc.Index+1)
+							if len(*itemLoc.List) == 0 && itemLoc.Parent != nil {
+								e.doc.DeleteBlock(itemLoc.Parent.ID)
+							}
+						}
+					} else {
+						*nextLoc.List = slices.Delete(*nextLoc.List, nextLoc.Index, nextLoc.Index+1)
+						if len(*nextLoc.List) == 0 && nextLoc.Parent != nil {
+							e.doc.DeleteBlock(nextLoc.Parent.ID)
 						}
 					}
-				} else {
-					*nextLoc.List = slices.Delete(*nextLoc.List, nextLoc.Index, nextLoc.Index+1)
-					if len(*nextLoc.List) == 0 && nextLoc.Parent != nil {
-						e.doc.DeleteBlock(nextLoc.Parent.ID)
-					}
 				}
-			}
-			delete(e.richStates, nextTarget.ID)
-			e.rebuildRichStateFromAST(blk, joinAt)
-			e.focusedBlockID = blk.ID
-			e.requestFocusBlockID = blk.ID
+				delete(e.richStates, nextTarget.ID)
+				e.rebuildRichStateFromAST(blk, joinAt)
+				e.focusedBlockID = blk.ID
+				e.requestFocusBlockID = blk.ID
+				return true
+			})
 			return true
-		})
-		return true
+		}
 	}
 	return false
 }
@@ -3332,6 +4192,27 @@ func collectFocusableBlocks(blocks []*BlockNode, out *[]*BlockNode) {
 		}
 		if len(b.Children) > 0 {
 			collectFocusableBlocks(b.Children, out)
+		}
+	}
+}
+
+func collectNavigableBlocks(blocks []*BlockNode, out *[]*BlockNode) {
+	for _, b := range blocks {
+		if b == nil {
+			continue
+		}
+		if isInlineBearingBlock(b.Type) || isLeafNonTextBlock(b) {
+			*out = append(*out, b)
+			continue
+		}
+		if (b.Type == "toggleHeading" || b.Type == "toggleBlock") && !b.IsToggleOpen() {
+			if sum, _ := b.ToggleParts(); sum != nil {
+				*out = append(*out, sum)
+			}
+			continue
+		}
+		if len(b.Children) > 0 {
+			collectNavigableBlocks(b.Children, out)
 		}
 	}
 }
@@ -3608,12 +4489,12 @@ func (e *BlockEditor) handleLeftRightCrossBlock(blk *BlockNode, st *blockRichSta
 	}
 	total := st.doc.Text().Len()
 	if key == ui.KeyLeft && a == 0 && z == 0 {
-		var focusables []*BlockNode
-		collectFocusableBlocks(e.doc.Blocks, &focusables)
-		for i, fb := range focusables {
-			if fb.ID == blk.ID {
+		var navs []*BlockNode
+		collectNavigableBlocks(e.doc.Blocks, &navs)
+		for i, nb := range navs {
+			if nb.ID == blk.ID {
 				if i > 0 {
-					e.focusBlockWithCaret(focusables[i-1], true)
+					e.focusBlockWithCaret(navs[i-1], true)
 					return true
 				}
 				return false
@@ -3621,12 +4502,12 @@ func (e *BlockEditor) handleLeftRightCrossBlock(blk *BlockNode, st *blockRichSta
 		}
 	}
 	if key == ui.KeyRight && a == total && z == total {
-		var focusables []*BlockNode
-		collectFocusableBlocks(e.doc.Blocks, &focusables)
-		for i, fb := range focusables {
-			if fb.ID == blk.ID {
-				if i+1 < len(focusables) {
-					e.focusBlockWithCaret(focusables[i+1], false)
+		var navs []*BlockNode
+		collectNavigableBlocks(e.doc.Blocks, &navs)
+		for i, nb := range navs {
+			if nb.ID == blk.ID {
+				if i+1 < len(navs) {
+					e.focusBlockWithCaret(navs[i+1], false)
 					return true
 				}
 				return false
@@ -3680,11 +4561,11 @@ func (e *BlockEditor) handleUpDownCrossBlock(blk *BlockNode, st *blockRichState,
 		return false
 	}
 
-	var focusables []*BlockNode
-	collectFocusableBlocks(e.doc.Blocks, &focusables)
+	var navs []*BlockNode
+	collectNavigableBlocks(e.doc.Blocks, &navs)
 	idx := -1
-	for i, fb := range focusables {
-		if fb.ID == blk.ID {
+	for i, nb := range navs {
+		if nb.ID == blk.ID {
 			idx = i
 			break
 		}
@@ -3695,8 +4576,8 @@ func (e *BlockEditor) handleUpDownCrossBlock(blk *BlockNode, st *blockRichState,
 
 	// Table-cell-aware ↑ / ↓ navigation:
 	// - Move vertically in the same column (rowIdx-1 / rowIdx+1).
-	// - On row 0, Up moves to the focusable block immediately above the table (or OnUpAtDocStart).
-	// - On the final row, Down moves to the focusable block immediately below the table.
+	// - On row 0, Up moves to the navigable block immediately above the table (or OnUpAtDocStart).
+	// - On the final row, Down moves to the navigable block immediately below the table.
 	if hasLoc {
 		if tbl, rIdx, cIdx, inTbl := EnclosingTableCell(loc); inTbl {
 			if key == ui.KeyUp && loc.List != nil && loc.Index > 0 {
@@ -3707,28 +4588,14 @@ func (e *BlockEditor) handleUpDownCrossBlock(blk *BlockNode, st *blockRichState,
 				e.focusBlockWithCaret((*loc.List)[loc.Index+1], false)
 				return true
 			}
-			var tblFocusables []*BlockNode
-			collectFocusableBlocks(tbl.Children, &tblFocusables)
-			tblFirstIdx, tblLastIdx := -1, -1
-			if len(tblFocusables) > 0 {
-				firstID := tblFocusables[0].ID
-				lastID := tblFocusables[len(tblFocusables)-1].ID
-				for i, fb := range focusables {
-					if fb.ID == firstID && tblFirstIdx < 0 {
-						tblFirstIdx = i
-					}
-					if fb.ID == lastID {
-						tblLastIdx = i
-					}
-				}
-			}
+			tblFirstIdx, tblLastIdx := e.navigableSpanForBlock(navs, tbl)
 			if key == ui.KeyUp {
 				if rIdx > 0 {
 					e.focusTableCell(tbl, rIdx-1, cIdx, true)
 					return true
 				}
 				if tblFirstIdx > 0 {
-					e.focusBlockWithCaret(focusables[tblFirstIdx-1], true)
+					e.focusBlockWithCaret(navs[tblFirstIdx-1], true)
 					return true
 				}
 				if tblFirstIdx == 0 && props.OnUpAtDocStart != nil {
@@ -3746,8 +4613,8 @@ func (e *BlockEditor) handleUpDownCrossBlock(blk *BlockNode, st *blockRichState,
 					e.focusTableCell(tbl, rIdx+1, cIdx, false)
 					return true
 				}
-				if tblLastIdx >= 0 && tblLastIdx+1 < len(focusables) {
-					e.focusBlockWithCaret(focusables[tblLastIdx+1], false)
+				if tblLastIdx >= 0 && tblLastIdx+1 < len(navs) {
+					e.focusBlockWithCaret(navs[tblLastIdx+1], false)
 					return true
 				}
 				return false
@@ -3756,42 +4623,28 @@ func (e *BlockEditor) handleUpDownCrossBlock(blk *BlockNode, st *blockRichState,
 	}
 
 	// Column-aware ↑ / ↓ navigation:
-	// - Inside a column, move within that column's own focusable blocks first.
+	// - Inside a column, move within that column's own navigable blocks first.
 	// - At the top of ANY column, move to the block visually above columnList (never bottom of colIdx-1).
 	// - At the bottom of ANY column, move to the block visually below columnList (never top of colIdx+1).
 	if hasLoc {
 		if cl, col, _, inCol := EnclosingColumn(loc); inCol {
-			var colFocusables []*BlockNode
-			collectFocusableBlocks(col.Children, &colFocusables)
-			colFocusIdx := -1
-			for i, fb := range colFocusables {
-				if fb.ID == blk.ID {
-					colFocusIdx = i
+			var colNavs []*BlockNode
+			collectNavigableBlocks(col.Children, &colNavs)
+			colNavIdx := -1
+			for i, nb := range colNavs {
+				if nb.ID == blk.ID {
+					colNavIdx = i
 					break
 				}
 			}
-			var clFocusables []*BlockNode
-			collectFocusableBlocks(cl.Children, &clFocusables)
-			clFirstIdx, clLastIdx := -1, -1
-			if len(clFocusables) > 0 {
-				firstID := clFocusables[0].ID
-				lastID := clFocusables[len(clFocusables)-1].ID
-				for i, fb := range focusables {
-					if fb.ID == firstID && clFirstIdx < 0 {
-						clFirstIdx = i
-					}
-					if fb.ID == lastID {
-						clLastIdx = i
-					}
-				}
-			}
+			clFirstIdx, clLastIdx := e.navigableSpanForBlock(navs, cl)
 			if key == ui.KeyUp {
-				if colFocusIdx > 0 {
-					e.focusBlockWithCaret(colFocusables[colFocusIdx-1], true)
+				if colNavIdx > 0 {
+					e.focusBlockWithCaret(colNavs[colNavIdx-1], true)
 					return true
 				}
 				if clFirstIdx > 0 {
-					e.focusBlockWithCaret(focusables[clFirstIdx-1], true)
+					e.focusBlockWithCaret(navs[clFirstIdx-1], true)
 					return true
 				}
 				if clFirstIdx == 0 && props.OnUpAtDocStart != nil {
@@ -3804,12 +4657,12 @@ func (e *BlockEditor) handleUpDownCrossBlock(blk *BlockNode, st *blockRichState,
 				return false
 			}
 			if key == ui.KeyDown {
-				if colFocusIdx >= 0 && colFocusIdx+1 < len(colFocusables) {
-					e.focusBlockWithCaret(colFocusables[colFocusIdx+1], false)
+				if colNavIdx >= 0 && colNavIdx+1 < len(colNavs) {
+					e.focusBlockWithCaret(colNavs[colNavIdx+1], false)
 					return true
 				}
-				if clLastIdx >= 0 && clLastIdx+1 < len(focusables) {
-					e.focusBlockWithCaret(focusables[clLastIdx+1], false)
+				if clLastIdx >= 0 && clLastIdx+1 < len(navs) {
+					e.focusBlockWithCaret(navs[clLastIdx+1], false)
 					return true
 				}
 				return false
@@ -3819,7 +4672,7 @@ func (e *BlockEditor) handleUpDownCrossBlock(blk *BlockNode, st *blockRichState,
 
 	if key == ui.KeyUp {
 		if idx > 0 {
-			e.focusBlockWithCaret(focusables[idx-1], true)
+			e.focusBlockWithCaret(navs[idx-1], true)
 			return true
 		}
 		if idx == 0 && props.OnUpAtDocStart != nil {
@@ -3830,8 +4683,8 @@ func (e *BlockEditor) handleUpDownCrossBlock(blk *BlockNode, st *blockRichState,
 			return true
 		}
 	}
-	if key == ui.KeyDown && idx+1 < len(focusables) {
-		e.focusBlockWithCaret(focusables[idx+1], false)
+	if key == ui.KeyDown && idx+1 < len(navs) {
+		e.focusBlockWithCaret(navs[idx+1], false)
 		return true
 	}
 	return false
@@ -4597,11 +5450,11 @@ func (e *BlockEditor) getOrSyncCodeState(blk *BlockNode, readOnly bool) *codeBlo
 }
 
 func (e *BlockEditor) navigateFromCodeBlock(blk *BlockNode, key ui.Key, props contracts.BlockEditorProps) bool {
-	var focusables []*BlockNode
-	collectFocusableBlocks(e.doc.Blocks, &focusables)
+	var navs []*BlockNode
+	collectNavigableBlocks(e.doc.Blocks, &navs)
 	idx := -1
-	for i, fb := range focusables {
-		if fb.ID == blk.ID {
+	for i, nb := range navs {
+		if nb.ID == blk.ID {
 			idx = i
 			break
 		}
@@ -4609,70 +5462,58 @@ func (e *BlockEditor) navigateFromCodeBlock(blk *BlockNode, key ui.Key, props co
 	if idx < 0 {
 		return false
 	}
-	if loc, hasLoc := e.doc.FindBlock(blk.ID); hasLoc {
-		if cl, col, _, inCol := EnclosingColumn(loc); inCol {
-			var colFocusables []*BlockNode
-			collectFocusableBlocks(col.Children, &colFocusables)
-			colFocusIdx := -1
-			for i, fb := range colFocusables {
-				if fb.ID == blk.ID {
-					colFocusIdx = i
-					break
-				}
-			}
-			var clFocusables []*BlockNode
-			collectFocusableBlocks(cl.Children, &clFocusables)
-			clFirstIdx, clLastIdx := -1, -1
-			if len(clFocusables) > 0 {
-				firstID := clFocusables[0].ID
-				lastID := clFocusables[len(clFocusables)-1].ID
-				for i, fb := range focusables {
-					if fb.ID == firstID && clFirstIdx < 0 {
-						clFirstIdx = i
-					}
-					if fb.ID == lastID {
-						clLastIdx = i
+	if key == ui.KeyUp || key == ui.KeyDown {
+		if loc, hasLoc := e.doc.FindBlock(blk.ID); hasLoc {
+			if cl, col, _, inCol := EnclosingColumn(loc); inCol {
+				var colNavs []*BlockNode
+				collectNavigableBlocks(col.Children, &colNavs)
+				colNavIdx := -1
+				for i, nb := range colNavs {
+					if nb.ID == blk.ID {
+						colNavIdx = i
+						break
 					}
 				}
-			}
-			if key == ui.KeyUp {
-				if colFocusIdx > 0 {
-					e.focusBlockWithCaret(colFocusables[colFocusIdx-1], true)
-					return true
+				clFirstIdx, clLastIdx := e.navigableSpanForBlock(navs, cl)
+				if key == ui.KeyUp {
+					if colNavIdx > 0 {
+						e.focusBlockWithCaret(colNavs[colNavIdx-1], true)
+						return true
+					}
+					if clFirstIdx > 0 {
+						e.focusBlockWithCaret(navs[clFirstIdx-1], true)
+						return true
+					}
+					if clFirstIdx == 0 && props.OnUpAtDocStart != nil {
+						e.closeInlineMenus()
+						e.selectedBlockID = ""
+						clear(e.selectedBlockIDs)
+						e.focusedBlockID = ""
+						props.OnUpAtDocStart()
+						return true
+					}
+					return false
 				}
-				if clFirstIdx > 0 {
-					e.focusBlockWithCaret(focusables[clFirstIdx-1], true)
-					return true
+				if key == ui.KeyDown {
+					if colNavIdx >= 0 && colNavIdx+1 < len(colNavs) {
+						e.focusBlockWithCaret(colNavs[colNavIdx+1], false)
+						return true
+					}
+					if clLastIdx >= 0 && clLastIdx+1 < len(navs) {
+						e.focusBlockWithCaret(navs[clLastIdx+1], false)
+						return true
+					}
+					return false
 				}
-				if clFirstIdx == 0 && props.OnUpAtDocStart != nil {
-					e.closeInlineMenus()
-					e.selectedBlockID = ""
-					clear(e.selectedBlockIDs)
-					e.focusedBlockID = ""
-					props.OnUpAtDocStart()
-					return true
-				}
-				return false
-			}
-			if key == ui.KeyDown {
-				if colFocusIdx >= 0 && colFocusIdx+1 < len(colFocusables) {
-					e.focusBlockWithCaret(colFocusables[colFocusIdx+1], false)
-					return true
-				}
-				if clLastIdx >= 0 && clLastIdx+1 < len(focusables) {
-					e.focusBlockWithCaret(focusables[clLastIdx+1], false)
-					return true
-				}
-				return false
 			}
 		}
 	}
-	if key == ui.KeyUp {
+	if key == ui.KeyUp || key == ui.KeyLeft {
 		if idx > 0 {
-			e.focusBlockWithCaret(focusables[idx-1], true)
+			e.focusBlockWithCaret(navs[idx-1], true)
 			return true
 		}
-		if idx == 0 && props.OnUpAtDocStart != nil {
+		if idx == 0 && key == ui.KeyUp && props.OnUpAtDocStart != nil {
 			e.closeInlineMenus()
 			e.selectedBlockID = ""
 			clear(e.selectedBlockIDs)
@@ -4681,8 +5522,8 @@ func (e *BlockEditor) navigateFromCodeBlock(blk *BlockNode, key ui.Key, props co
 			return true
 		}
 	}
-	if key == ui.KeyDown && idx+1 < len(focusables) {
-		e.focusBlockWithCaret(focusables[idx+1], false)
+	if (key == ui.KeyDown || key == ui.KeyRight) && idx+1 < len(navs) {
+		e.focusBlockWithCaret(navs[idx+1], false)
 		return true
 	}
 	return false
@@ -4746,14 +5587,7 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 			}
 		}
 		if ev.Key == ui.KeyEscape && ev.Mods == 0 {
-			if e.dismissOverlays() {
-				return true
-			}
-			if props.OnEscape != nil {
-				props.OnEscape()
-				return true
-			}
-			return false
+			return e.handleEscape(props)
 		}
 		if ev.Mods == ui.Cmd && ev.Key == ui.KeyA {
 			sel := st.edState.Selection()
@@ -4763,6 +5597,15 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 			}
 			e.selectAllBlocks()
 			return true
+		}
+		if !props.ReadOnly && ev.Mods == ui.Cmd && ev.Key == ui.KeyD {
+			return e.duplicateBlockByID(blk.ID, false, props)
+		}
+		if !props.ReadOnly && ev.Mods == (ui.Cmd|ui.Shift) && ev.Key == ui.KeyUp {
+			return e.moveBlockByShortcut(blk.ID, -1, false, props)
+		}
+		if !props.ReadOnly && ev.Mods == (ui.Cmd|ui.Shift) && ev.Key == ui.KeyDown {
+			return e.moveBlockByShortcut(blk.ID, +1, false, props)
 		}
 		if ev.Mods == ui.Cmd && ev.Key == ui.KeyEnter {
 			if props.OnSubmitShortcut != nil {
@@ -4824,6 +5667,18 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 			lastLine := max(0, st.edState.Buffer.LineCount()-1)
 			if sel.Empty() && st.edState.CursorPos().Line >= lastLine {
 				return e.navigateFromCodeBlock(blk, ui.KeyDown, props)
+			}
+		}
+		if ev.Mods == 0 && ev.Key == ui.KeyLeft {
+			sel := st.edState.Selection()
+			if sel.Empty() && sel.Start() == 0 {
+				return e.navigateFromCodeBlock(blk, ui.KeyLeft, props)
+			}
+		}
+		if ev.Mods == 0 && ev.Key == ui.KeyRight {
+			sel := st.edState.Selection()
+			if sel.Empty() && sel.End() >= st.edState.Buffer.Len() {
+				return e.navigateFromCodeBlock(blk, ui.KeyRight, props)
 			}
 		}
 		return false
@@ -4929,8 +5784,15 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 				ev.Focus()
 				e.requestFocusBlockID = ""
 			}
-			if ev.Focused() {
+			if ev.Focused() && (e.requestFocusBlockID == "" || e.requestFocusBlockID == blk.ID) && e.requestSelectFocusID == "" {
+				if e.selectedBlockID != "" {
+					e.selectedBlockID = ""
+				}
+				e.dismissedSelectedBlockID = ""
+				e.lastSelectedFocusedID = ""
 				e.focusedBlockID = blk.ID
+				e.anyEditorFocused = true
+			} else if ev.Focused() {
 				e.anyEditorFocused = true
 			}
 			cur := st.edState.Buffer.String()
@@ -5037,6 +5899,19 @@ func (e *BlockEditor) renderCodeLangPopoverOverlay(c *ui.Context, props contract
 							if in.Shortcut(0, ui.KeyEscape) {
 								e.codeLangMenuID = ""
 								e.codeLangQuery = ""
+								e.focusBlockWithCaret(blk, false)
+							}
+							if in.Shortcut(0, ui.KeyEnter) && len(filtered) > 0 {
+								chosen := filtered[0]
+								e.codeLangMenuID = ""
+								e.codeLangQuery = ""
+								if chosen.Value != curLang {
+									e.mutateStructural(props, func() bool {
+										blk.SetAttr("language", chosen.Value)
+										return true
+									})
+								}
+								e.focusBlockWithCaret(blk, false)
 							}
 						})
 				})
@@ -5254,7 +6129,7 @@ func (e *BlockEditor) renderBlockMathPopoverOverlay(c *ui.Context, props contrac
 								if k.Key == ui.KeyEscape {
 									e.mathEditLatex = k.Text()
 									e.mathEditBlockID = ""
-									e.invalidate()
+									e.selectBlock(blk.ID)
 									return true
 								}
 								if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
@@ -5267,7 +6142,7 @@ func (e *BlockEditor) renderBlockMathPopoverOverlay(c *ui.Context, props contrac
 										})
 									}
 									e.mathEditBlockID = ""
-									e.invalidate()
+									e.selectBlock(blk.ID)
 									return true
 								}
 								return false
@@ -5281,7 +6156,7 @@ func (e *BlockEditor) renderBlockMathPopoverOverlay(c *ui.Context, props contrac
 
 					renderEquationDoneButton(c, "bmath-done", func() {
 						e.mathEditBlockID = ""
-						e.invalidate()
+						e.selectBlock(blk.ID)
 					})
 				})
 			})
@@ -5756,24 +6631,54 @@ func (e *BlockEditor) renderImageBlock(c *ui.Context, blk *BlockNode, props cont
 				dispW *= ratio
 				dispH *= ratio
 			}
-			imgWrap := ui.ButtonBase(c.Key("img-btn-"+blk.ID)).
-				Radius(design.GeoOf().MenuRowR).
-				Border(1, design.ColorBorder()).
-				Clip().
-				FocusRing(false).
-				Cursor(ui.CursorPointer)
-			imgWrap.Children(func() {
-				imgEl := ui.Image(c, bmp).Fit(ui.Contain)
-				if dispW > 0 {
-					imgEl.Width(dispW)
+			if props.ReadOnly {
+				imgWrap := ui.ButtonBase(c.Key("img-btn-"+blk.ID)).
+					Radius(design.GeoOf().MenuRowR).
+					Border(1, design.ColorBorder()).
+					Clip().
+					FocusRing(false).
+					Cursor(ui.CursorPointer)
+				imgWrap.Children(func() {
+					imgEl := ui.Image(c, bmp).Fit(ui.Contain)
+					if dispW > 0 {
+						imgEl.Width(dispW)
+					}
+					if dispH > 0 {
+						imgEl.Height(dispH)
+					}
+				})
+				if imgWrap.Clicked() {
+					e.lightboxImageSHA = sha
+					e.lightboxImageCaption = caption
 				}
-				if dispH > 0 {
-					imgEl.Height(dispH)
-				}
-			})
-			if imgWrap.Clicked() {
-				e.lightboxImageSHA = sha
-				e.lightboxImageCaption = caption
+			} else {
+				imgWrap := ui.Box(c).Key("img-btn-"+blk.ID).
+					Radius(design.GeoOf().MenuRowR).
+					Border(1, design.ColorBorder()).
+					Clip().
+					Cursor(ui.CursorPointer)
+				imgWrap.HandleInput(func(ev ui.InputEvent) bool {
+					if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
+						if ev.Clicks >= 2 {
+							e.lightboxImageSHA = sha
+							e.lightboxImageCaption = caption
+							e.invalidate()
+							return true
+						}
+						e.selectBlock(blk.ID)
+						return false
+					}
+					return false
+				})
+				imgWrap.Children(func() {
+					imgEl := ui.Image(c, bmp).Fit(ui.Contain)
+					if dispW > 0 {
+						imgEl.Width(dispW)
+					}
+					if dispH > 0 {
+						imgEl.Height(dispH)
+					}
+				})
 			}
 		} else {
 			ui.Row(c).
@@ -5810,7 +6715,28 @@ func (e *BlockEditor) renderImageBlock(c *ui.Context, blk *BlockNode, props cont
 				SelectionColor(theme.Selection()).
 				FocusRing(false).
 				Padding(2, 6).
-				MinWidth(180)
+				MinWidth(180).
+				OnTextKey(func(k ui.TextKey) bool {
+					if k.Key == ui.KeyEscape || (k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0) || (k.Key == ui.KeyUp && k.Mods == 0) {
+						e.selectBlock(blk.ID)
+						return true
+					}
+					if k.Key == ui.KeyDown && k.Mods == 0 {
+						return e.navigateFromSelectedBlock(blk, ui.KeyDown, props)
+					}
+					return false
+				})
+			if capIn.Focused() && e.requestSelectFocusID == "" {
+				if e.selectedBlockID != "" {
+					e.selectedBlockID = ""
+				}
+				e.dismissedSelectedBlockID = ""
+				e.lastSelectedFocusedID = ""
+				e.anyEditorFocused = true
+			}
+			if capIn.Shortcut(0, ui.KeyEscape) {
+				e.selectBlock(blk.ID)
+			}
 			if capIn.Changed() {
 				nextCap := capVal
 				e.mutateCoalesced(props, "imgcap:"+blk.ID, func() bool {
@@ -5832,6 +6758,14 @@ func (e *BlockEditor) renderImageLightboxOverlay(c *ui.Context) {
 		return
 	}
 	ui.Overlay(c, func() {
+		if c.Shortcut(0, ui.KeyEscape) {
+			e.lightboxImageSHA = ""
+			e.lightboxImageCaption = ""
+			if e.selectedBlockID != "" {
+				e.requestSelectFocusID = e.selectedBlockID
+			}
+			e.invalidate()
+		}
 		winW, winH := c.Size()
 		if winW <= 0 {
 			winW = 960
@@ -5922,10 +6856,8 @@ func (e *BlockEditor) renderAttachmentBlock(c *ui.Context, blk *BlockNode, props
 					Icon("trash-2").
 					KeepFocus().
 					OnClick(func() {
-						e.mutateStructural(props, func() bool {
-							_, ok := e.doc.DeleteBlock(blk.ID)
-							return ok
-						})
+						e.selectedBlockID = blk.ID
+						e.deleteSelectedBlock(props)
 					}).
 					Render(c)
 			}
@@ -5960,14 +6892,20 @@ func (e *BlockEditor) renderWhiteboardBlock(c *ui.Context, blk *BlockNode, props
 		frame.Border(1, design.ColorSurfaceRim())
 	}
 
-	// Double-click opens floating lightbox preview.
-	if wbID != "" {
+	// Single-click selects the canvas block; double-click opens floating lightbox preview.
+	if wbID != "" || !props.ReadOnly {
 		frame.HandleInput(func(ev ui.InputEvent) bool {
-			if ev.Kind == ui.InputPointerDown && ev.Button == 0 && ev.Clicks >= 2 {
-				e.previewWhiteboardID = wbID
-				e.previewWhiteboardTitle = summaryTitle
-				e.invalidate()
-				return true
+			if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
+				if wbID != "" && ev.Clicks >= 2 {
+					e.previewWhiteboardID = wbID
+					e.previewWhiteboardTitle = summaryTitle
+					e.invalidate()
+					return true
+				}
+				if !props.ReadOnly {
+					e.selectBlock(blk.ID)
+				}
+				return false
 			}
 			return false
 		})
@@ -6055,6 +6993,14 @@ func (e *BlockEditor) renderWhiteboardLightboxOverlay(c *ui.Context) {
 	}
 
 	ui.Overlay(c, func() {
+		if c.Shortcut(0, ui.KeyEscape) {
+			e.previewWhiteboardID = ""
+			e.previewWhiteboardTitle = ""
+			if e.selectedBlockID != "" {
+				e.requestSelectFocusID = e.selectedBlockID
+			}
+			e.invalidate()
+		}
 		winW, winH := c.Size()
 		if winW <= 0 {
 			winW = 1040
