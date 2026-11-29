@@ -51,17 +51,22 @@ type BlockEditor struct {
 	scroll     ui.ScrollState
 
 	// Pure-value focus & anchor geometry (NEVER store ui.Element across frames!)
-	focusedBlockID      string
-	selectedBlockID     string
-	selectedBlockIDs    map[string]bool
-	requestFocusBlockID string
-	focusedAnchorBounds ui.Rect
-	focusedCaretRect    ui.Rect
-	focusedTableID      string
-	focusedTableRow     int
-	focusedTableCol     int
-	anyEditorFocused    bool
-	wasFocused          bool
+	focusedBlockID               string
+	selectedBlockID              string
+	selectedBlockIDs             map[string]bool
+	requestFocusBlockID          string
+	requestSelectFocusID         string
+	lastSelectedFocusedID        string
+	dismissedSelectedBlockID     string
+	selectedBodyFocusedThisFrame bool
+	selectedBlockAnchorRect      ui.Rect
+	focusedAnchorBounds          ui.Rect
+	focusedCaretRect             ui.Rect
+	focusedTableID               string
+	focusedTableRow              int
+	focusedTableCol              int
+	anyEditorFocused             bool
+	wasFocused                   bool
 
 	// Block drag & floating popovers (anchored exclusively via pure ui.Rect)
 	draggingBlockID        string
@@ -264,6 +269,12 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.focusedBlockID = ""
 	e.selectedBlockID = ""
 	clear(e.selectedBlockIDs)
+	e.requestFocusBlockID = ""
+	e.requestSelectFocusID = ""
+	e.lastSelectedFocusedID = ""
+	e.dismissedSelectedBlockID = ""
+	e.selectedBodyFocusedThisFrame = false
+	e.selectedBlockAnchorRect = ui.Rect{}
 	e.focusedTableID = ""
 	e.focusedTableRow = 0
 	e.focusedTableCol = 0
@@ -304,11 +315,23 @@ func (e *BlockEditor) Flush() {
 	}
 }
 
-// Focus directs keyboard focus to the currently active block (or the first focusable block).
+// Focus directs keyboard focus to the currently active block (or the first navigable block),
+// preserving the existing caret/selection when re-focusing an already-active text block.
 func (e *BlockEditor) Focus() {
 	if e.focusedBlockID != "" {
-		if _, ok := e.doc.FindBlock(e.focusedBlockID); ok {
+		if loc, ok := e.doc.FindBlock(e.focusedBlockID); ok {
+			if isLeafNonTextBlock(loc.Block) || e.isMermaidPreviewCodeBlock(loc.Block) {
+				e.selectBlock(loc.Block.ID)
+				return
+			}
 			e.requestFocusBlockID = e.focusedBlockID
+			e.invalidate()
+			return
+		}
+	}
+	if e.selectedBlockID != "" {
+		if _, ok := e.doc.FindBlock(e.selectedBlockID); ok {
+			e.requestSelectFocusID = e.selectedBlockID
 			e.invalidate()
 			return
 		}
@@ -320,12 +343,18 @@ func (e *BlockEditor) Focus() {
 				return
 			}
 			e.requestFocusBlockID = id
+			e.invalidate()
+			return
+		}
+		if len(e.doc.Blocks) > 0 {
+			e.focusBlockWithCaret(e.doc.Blocks[0], false)
+			return
 		}
 	}
 	e.invalidate()
 }
 
-// FocusStart directs keyboard focus to the first focusable block in the document with caret at offset 0.
+// FocusStart directs keyboard focus to the first navigable block in the document with caret at offset 0.
 func (e *BlockEditor) FocusStart() {
 	if e.doc == nil {
 		e.doc = NewEmptyDocumentAST()
@@ -334,10 +363,10 @@ func (e *BlockEditor) FocusStart() {
 		newP := NewParagraphBlock("")
 		e.doc.Blocks = []*BlockNode{newP}
 	}
-	var focusables []*BlockNode
-	collectFocusableBlocks(e.doc.Blocks, &focusables)
-	if len(focusables) > 0 {
-		e.focusBlockWithCaret(focusables[0], false)
+	var navs []*BlockNode
+	collectNavigableBlocks(e.doc.Blocks, &navs)
+	if len(navs) > 0 {
+		e.focusBlockWithCaret(navs[0], false)
 		return
 	}
 	if len(e.doc.Blocks) > 0 {
@@ -377,6 +406,9 @@ func (e *BlockEditor) focusTrailingEditableBlock(props contracts.BlockEditorProp
 	e.tableMenuID = ""
 	e.toolbarDropdown = tbDropNone
 	e.selectedBlockID = ""
+	e.requestSelectFocusID = ""
+	e.lastSelectedFocusedID = ""
+	e.dismissedSelectedBlockID = ""
 	clear(e.selectedBlockIDs)
 	if e.doc == nil {
 		e.doc = NewEmptyDocumentAST()
@@ -437,31 +469,11 @@ func (e *BlockEditor) Undo() {
 	if st, exists := e.richStates[e.focusedBlockID]; exists && st != nil && st.doc != nil {
 		curA, curZ = st.doc.Selection()
 	}
-	entry, ok := e.history.Undo(e.doc, e.focusedBlockID, curA, curZ)
+	entry, ok := e.history.UndoWithSelection(e.doc, e.focusedBlockID, e.selectedBlockID, curA, curZ)
 	if !ok {
 		return
 	}
-	e.doc = entry.Doc
-	e.resetAllRichStates()
-	e.closeInlineMenus()
-	e.selectedBlockID = ""
-	clear(e.selectedBlockIDs)
-	if entry.FocusBlockID != "" {
-		e.focusedBlockID = entry.FocusBlockID
-		e.requestFocusBlockID = entry.FocusBlockID
-		if loc, found := e.doc.FindBlock(entry.FocusBlockID); found && isInlineBearingBlock(loc.Block.Type) {
-			st := e.getOrSyncRichState(loc.Block)
-			n := st.doc.Text().Len()
-			st.doc.SetSelection(clampInt(entry.SelAnchor, 0, n), clampInt(entry.SelCaret, 0, n))
-		}
-	}
-	if e.find.open {
-		e.recomputeFindMatches()
-	}
-	if e.hasLastProps {
-		e.emitChange(e.lastProps)
-	}
-	e.invalidate()
+	e.applyHistoryEntry(entry)
 }
 
 // Redo re-applies the latest undone document snapshot.
@@ -470,22 +482,40 @@ func (e *BlockEditor) Redo() {
 	if st, exists := e.richStates[e.focusedBlockID]; exists && st != nil && st.doc != nil {
 		curA, curZ = st.doc.Selection()
 	}
-	entry, ok := e.history.Redo(e.doc, e.focusedBlockID, curA, curZ)
+	entry, ok := e.history.RedoWithSelection(e.doc, e.focusedBlockID, e.selectedBlockID, curA, curZ)
 	if !ok {
 		return
 	}
+	e.applyHistoryEntry(entry)
+}
+
+func (e *BlockEditor) applyHistoryEntry(entry historyEntry) {
 	e.doc = entry.Doc
 	e.resetAllRichStates()
 	e.closeInlineMenus()
 	e.selectedBlockID = ""
+	e.requestSelectFocusID = ""
+	e.lastSelectedFocusedID = ""
+	e.dismissedSelectedBlockID = ""
 	clear(e.selectedBlockIDs)
 	if entry.FocusBlockID != "" {
-		e.focusedBlockID = entry.FocusBlockID
-		e.requestFocusBlockID = entry.FocusBlockID
-		if loc, found := e.doc.FindBlock(entry.FocusBlockID); found && isInlineBearingBlock(loc.Block.Type) {
-			st := e.getOrSyncRichState(loc.Block)
-			n := st.doc.Text().Len()
-			st.doc.SetSelection(clampInt(entry.SelAnchor, 0, n), clampInt(entry.SelCaret, 0, n))
+		if loc, found := e.doc.FindBlock(entry.FocusBlockID); found {
+			if isRichTextBlock(loc.Block.Type) {
+				e.focusedBlockID = entry.FocusBlockID
+				e.requestFocusBlockID = entry.FocusBlockID
+				st := e.getOrSyncRichState(loc.Block)
+				n := st.doc.Text().Len()
+				st.doc.SetSelection(clampInt(entry.SelAnchor, 0, n), clampInt(entry.SelCaret, 0, n))
+			} else {
+				e.focusBlockWithCaret(loc.Block, false)
+			}
+		} else {
+			e.focusedBlockID = entry.FocusBlockID
+			e.requestFocusBlockID = entry.FocusBlockID
+		}
+	} else if entry.SelectedBlockID != "" {
+		if _, found := e.doc.FindBlock(entry.SelectedBlockID); found {
+			e.selectBlock(entry.SelectedBlockID)
 		}
 	}
 	if e.find.open {
@@ -572,6 +602,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	}
 
 	e.anyEditorFocused = false
+	e.selectedBodyFocusedThisFrame = false
 	e.innerHoveredThisFrame = false
 	e.dragActiveThisFrame = false
 	e.handlePressedThisFrame = false
@@ -628,31 +659,6 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 		}
 		if root.Shortcut(ui.Cmd|ui.Shift, ui.KeyM) {
 			e.OpenSelectionOrBlockComment(props)
-		}
-		if len(e.selectedBlockIDs) > 0 {
-			if root.Shortcut(0, ui.KeyBackspace) || root.Shortcut(0, ui.KeyDelete) {
-				e.deleteSelectedBlocks(props)
-			}
-			if root.Shortcut(ui.Cmd, ui.KeyC) {
-				e.copySelectedBlocks(c)
-			}
-			if root.Shortcut(ui.Cmd, ui.KeyX) {
-				e.copySelectedBlocks(c)
-				e.deleteSelectedBlocks(props)
-			}
-			if root.Shortcut(ui.Cmd, ui.KeyV) {
-				e.pasteOverSelectedBlocks(c, false, props)
-			}
-			if root.Shortcut(ui.Cmd|ui.Shift, ui.KeyV) || root.Shortcut(ui.Cmd|ui.Shift|ui.Alt, ui.KeyV) {
-				e.pasteOverSelectedBlocks(c, true, props)
-			}
-		} else if e.selectedBlockID != "" {
-			if root.Shortcut(0, ui.KeyBackspace) || root.Shortcut(0, ui.KeyDelete) {
-				e.deleteSelectedBlock(props)
-			}
-			if root.Shortcut(ui.Cmd, ui.KeyA) {
-				e.selectAllBlocks()
-			}
 		}
 	}
 	if props.OnSubmitShortcut != nil && root.Shortcut(ui.Cmd, ui.KeyEnter) {
@@ -752,6 +758,27 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 						bindBlankClick(ui.Box(c).Key("editor-blank-left").Width(sideW).Shrink(0))
 					}
 					paper := ui.Column(c).Key("editor-paper").Grow(1).Shrink(1).MinWidth(0)
+					if paper.Shortcut(0, ui.KeyEscape) {
+						e.handleEscape(props)
+					}
+					if !props.ReadOnly && !e.hasActiveOverlay() && len(e.selectedBlockIDs) > 0 {
+						if paper.Shortcut(0, ui.KeyBackspace) || paper.Shortcut(0, ui.KeyDelete) {
+							e.deleteSelectedBlocks(props)
+						}
+						if paper.Shortcut(ui.Cmd, ui.KeyC) {
+							e.copySelectedBlocks(c)
+						}
+						if paper.Shortcut(ui.Cmd, ui.KeyX) {
+							e.copySelectedBlocks(c)
+							e.deleteSelectedBlocks(props)
+						}
+						if paper.Shortcut(ui.Cmd, ui.KeyV) {
+							e.pasteOverSelectedBlocks(c, false, props)
+						}
+						if paper.Shortcut(ui.Cmd|ui.Shift, ui.KeyV) || paper.Shortcut(ui.Cmd|ui.Shift|ui.Alt, ui.KeyV) {
+							e.pasteOverSelectedBlocks(c, true, props)
+						}
+					}
 					if !props.Compact {
 						if !fullBleed {
 							paper.MaxWidth(paperOuterW)
@@ -803,7 +830,13 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	e.renderWhiteboardLightboxOverlay(c)
 	e.renderFindReplaceOverlay(c, props)
 
-	// 5. Sweep ended block-drag transient state
+	// 5. Sweep ended block-drag transient state & selected-block blur cleanup
+	if e.selectedBlockID != "" && e.requestSelectFocusID == "" &&
+		e.lastSelectedFocusedID == e.selectedBlockID && !e.selectedBodyFocusedThisFrame &&
+		!e.keepSelectionOverlayOpen(e.selectedBlockID) {
+		e.selectedBlockID = ""
+		e.lastSelectedFocusedID = ""
+	}
 	if !e.handlePressedThisFrame {
 		e.pressedHandleBlockID = ""
 	}
@@ -901,10 +934,16 @@ func (e *BlockEditor) mutateStructural(props contracts.BlockEditorProps, fn func
 		return false
 	}
 	before := e.doc.Clone()
+	beforeFocus := e.focusedBlockID
+	beforeSel := e.selectedBlockID
 	if !fn() {
 		return false
 	}
-	e.history.Push(before, e.focusedBlockID, 0, 0, "", e.now())
+	if beforeFocus == "" && beforeSel == "" {
+		beforeFocus = e.focusedBlockID
+		beforeSel = e.selectedBlockID
+	}
+	e.history.PushWithSelection(before, beforeFocus, beforeSel, 0, 0, "", e.now())
 	if e.find.open {
 		e.recomputeFindMatches()
 	}
@@ -918,10 +957,16 @@ func (e *BlockEditor) mutateCoalesced(props contracts.BlockEditorProps, key stri
 		return false
 	}
 	before := e.doc.Clone()
+	beforeFocus := e.focusedBlockID
+	beforeSel := e.selectedBlockID
 	if !fn() {
 		return false
 	}
-	e.history.Push(before, e.focusedBlockID, 0, 0, key, e.now())
+	if beforeFocus == "" && beforeSel == "" {
+		beforeFocus = e.focusedBlockID
+		beforeSel = e.selectedBlockID
+	}
+	e.history.PushWithSelection(before, beforeFocus, beforeSel, 0, 0, key, e.now())
 	if e.find.open {
 		e.recomputeFindMatches()
 	}
@@ -938,83 +983,163 @@ func (e *BlockEditor) emitChange(props contracts.BlockEditorProps) {
 	}
 }
 
+func (e *BlockEditor) hasActiveOverlay() bool {
+	return e.lightboxImageSHA != "" ||
+		e.previewWhiteboardID != "" ||
+		e.slashMenu.open ||
+		e.linkMenu.open ||
+		e.blockMenuID != "" ||
+		e.calloutMenuID != "" ||
+		e.codeLangMenuID != "" ||
+		e.tableMenuID != "" ||
+		e.mathEditBlockID != "" ||
+		e.inlineMathEditBlockID != "" ||
+		e.toolbarDropdown != tbDropNone ||
+		e.commentPop.mode != commentPopNone ||
+		e.find.open ||
+		e.tocOpen
+}
+
+func (e *BlockEditor) keepSelectionOverlayOpen(blkID string) bool {
+	if blkID == "" {
+		return false
+	}
+	return e.blockMenuID == blkID ||
+		e.lightboxImageSHA != "" ||
+		e.previewWhiteboardID != "" ||
+		e.mathEditBlockID == blkID ||
+		e.commentPop.mode != commentPopNone ||
+		e.tableMenuID == blkID ||
+		e.codeLangMenuID == blkID
+}
+
+func (e *BlockEditor) handleEscape(props contracts.BlockEditorProps) bool {
+	if e.dismissOverlays() {
+		return true
+	}
+	if !props.ReadOnly && e.focusedBlockID != "" {
+		if loc, ok := e.doc.FindBlock(e.focusedBlockID); ok && loc.Block != nil {
+			if loc.Block.Type == "codeBlock" {
+				e.selectBlock(loc.Block.ID)
+				return true
+			}
+			if tbl, _, _, inTbl := EnclosingTableCell(loc); inTbl && tbl != nil {
+				e.selectBlock(tbl.ID)
+				return true
+			}
+		}
+	}
+	if props.OnEscape != nil {
+		props.OnEscape()
+		return true
+	}
+	return false
+}
+
 func (e *BlockEditor) dismissOverlays() bool {
-	dismissed := false
+	hoverDismissed := false
 	if e.hoverNoteKey != "" || e.hoverNoteTargetID != "" {
 		e.clearNoteLinkHover()
-		dismissed = true
+		hoverDismissed = true
 	}
-	if e.selectedBlockID != "" {
-		e.selectedBlockID = ""
-		dismissed = true
-	}
-	if len(e.selectedBlockIDs) > 0 {
-		clear(e.selectedBlockIDs)
-		dismissed = true
-	}
+
+	overlayDismissed := false
+	restoreSelectionFocus := false
 	if e.lightboxImageSHA != "" {
 		e.lightboxImageSHA = ""
 		e.lightboxImageCaption = ""
-		dismissed = true
+		overlayDismissed = true
+		restoreSelectionFocus = true
 	}
 	if e.previewWhiteboardID != "" {
 		e.previewWhiteboardID = ""
 		e.previewWhiteboardTitle = ""
-		dismissed = true
+		overlayDismissed = true
+		restoreSelectionFocus = true
 	}
 	if e.slashMenu.open {
 		e.slashMenu.open = false
-		dismissed = true
+		e.slashMenu.fromHandle = false
+		overlayDismissed = true
 	}
 	if e.linkMenu.open {
 		e.linkMenu.open = false
-		dismissed = true
+		overlayDismissed = true
 	}
 	if e.blockMenuID != "" {
 		e.blockMenuID = ""
 		e.blockMenuSubTurn = false
-		dismissed = true
+		overlayDismissed = true
 	}
 	if e.calloutMenuID != "" {
 		e.calloutMenuID = ""
-		dismissed = true
+		overlayDismissed = true
 	}
 	if e.codeLangMenuID != "" {
 		e.codeLangMenuID = ""
 		e.codeLangQuery = ""
-		dismissed = true
+		overlayDismissed = true
 	}
 	if e.tableMenuID != "" {
 		e.tableMenuID = ""
-		dismissed = true
+		overlayDismissed = true
 	}
 	if e.mathEditBlockID != "" {
+		mathID := e.mathEditBlockID
 		e.mathEditBlockID = ""
-		dismissed = true
+		overlayDismissed = true
+		if _, found := e.doc.FindBlock(mathID); found {
+			e.selectBlock(mathID)
+		}
 	}
 	if e.inlineMathEditBlockID != "" {
 		e.inlineMathEditBlockID = ""
 		e.inlineMathEditKey = ""
 		e.inlineMathAnchorRect = ui.Rect{}
-		dismissed = true
+		overlayDismissed = true
 	}
 	if e.toolbarDropdown != tbDropNone {
 		e.toolbarDropdown = tbDropNone
-		dismissed = true
+		overlayDismissed = true
 	}
 	if e.commentPop.mode != commentPopNone {
 		e.closeCommentPopover()
-		dismissed = true
+		overlayDismissed = true
 	}
 	if e.find.open {
 		e.closeFindReplace()
-		dismissed = true
+		overlayDismissed = true
 	}
 	if e.tocOpen {
 		e.tocOpen = false
-		dismissed = true
+		overlayDismissed = true
 	}
-	return dismissed
+	if overlayDismissed {
+		if restoreSelectionFocus && e.selectedBlockID != "" {
+			e.requestSelectFocusID = e.selectedBlockID
+		}
+		e.invalidate()
+		return true
+	}
+
+	// Only clear block selection if no floating popover/lightbox was open above it.
+	selectionDismissed := false
+	if e.selectedBlockID != "" {
+		e.dismissedSelectedBlockID = e.selectedBlockID
+		e.selectedBlockID = ""
+		e.requestSelectFocusID = ""
+		e.lastSelectedFocusedID = ""
+		selectionDismissed = true
+	}
+	if len(e.selectedBlockIDs) > 0 {
+		clear(e.selectedBlockIDs)
+		selectionDismissed = true
+	}
+	if selectionDismissed {
+		e.invalidate()
+		return true
+	}
+	return hoverDismissed
 }
 
 func (e *BlockEditor) handleDroppedFiles(paths []string, props contracts.BlockEditorProps) {
