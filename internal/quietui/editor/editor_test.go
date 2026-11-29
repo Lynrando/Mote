@@ -755,11 +755,22 @@ func TestNotionSlashMenuClickFocusStabilityAndHangFlip(t *testing.T) {
 		t.Fatalf("expected Notion grouped slash menu open with groups & 'Heading 1', texts=%v", tt.Texts())
 	}
 
-	// 2. Click external input while slash menu is open across frames -> ZERO cross-frame ui.Element panic!
+	// 2. Click external input while slash menu is open across frames -> ZERO cross-frame ui.Element panic
+	// and OnClickOutside dismisses the slash menu cleanly!
 	if err := tt.Click("外部输入框"); err != nil {
 		t.Fatalf("Click 外部输入框: %v", err)
 	}
 	tt.Frame()
+	tt.Frame()
+	if ed.slashMenu.open {
+		t.Fatalf("expected clicking outside slash menu to dismiss it")
+	}
+
+	// Re-open slash menu on paragraph 0 via '/' so step 3 clicks "Heading 1" cleanly.
+	tt.ClickAt(480, 520)
+	tt.Frame()
+	tt.Key(0, ui.KeyBackspace)
+	tt.Type("/")
 	tt.Frame()
 
 	// 3. Real mouse click on Notion slash row "Heading 1" -> converts to H1 & keeps focus!

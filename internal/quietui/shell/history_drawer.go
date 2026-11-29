@@ -79,13 +79,25 @@ func (a *App) selectHistoryRevision(noteID, revID string) {
 
 func (a *App) restoreSelectedHistoryRevision() {
 	ops := a.st.NoteOps()
-	if ops == nil || a.historyNoteID == "" || a.historySelectedID == "" {
+	noteID := a.historyNoteID
+	revID := a.historySelectedID
+	if ops == nil || noteID == "" || revID == "" {
 		return
 	}
-	restored, err := ops.RestoreNoteRevision(context.Background(), a.historyNoteID, a.historySelectedID)
+	restored, err := ops.RestoreNoteRevision(context.Background(), noteID, revID)
 	if err != nil {
 		a.ToastError("Failed to restore version", err.Error())
 		return
+	}
+	// RestoreNoteRevision records the pre-restore note as the newest "before_restore" snapshot.
+	var backupRevID string
+	if revs, listErr := ops.ListNoteRevisions(context.Background(), noteID); listErr == nil {
+		for _, r := range revs {
+			if strings.EqualFold(strings.TrimSpace(r.Reason), "before_restore") {
+				backupRevID = r.ID
+				break
+			}
+		}
 	}
 	a.closeHistory()
 	if a.activeNoteID == restored.ID {
@@ -93,7 +105,25 @@ func (a *App) restoreSelectedHistoryRevision() {
 		a.noteExtVer++
 	}
 	_ = a.st.Refresh(context.Background())
-	a.ToastSuccess("Version restored", "Previous version was backed up automatically before restoring.")
+	if backupRevID != "" {
+		targetNoteID := restored.ID
+		undoRevID := backupRevID
+		a.ToastUndo("Restored version", func() {
+			reverted, undoErr := ops.RestoreNoteRevision(context.Background(), targetNoteID, undoRevID)
+			if undoErr != nil {
+				a.ToastError("Failed to undo restore", undoErr.Error())
+				return
+			}
+			if a.activeNoteID == reverted.ID {
+				a.loadNoteDetailIntoEditor(reverted)
+				a.noteExtVer++
+			}
+			_ = a.st.Refresh(context.Background())
+			a.st.Invalidate()
+		})
+	} else {
+		a.ToastSuccess("Restored version", "")
+	}
 }
 
 func revisionReasonLabel(reason string) string {
@@ -117,7 +147,7 @@ func (a *App) renderHistoryPreviewBanner(c *ui.Context) {
 		return
 	}
 	when := formatDateTime(a.historyDetail.CreatedAt)
-	label := fmt.Sprintf("Previewing snapshot from %s (read-only)", when)
+	label := fmt.Sprintf("Viewing %s · Read-only", when)
 
 	banner := ui.Row(c).Key("history-preview-banner").
 		FillWidth().
@@ -168,14 +198,11 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 	now := time.Now()
 
 	ui.Overlay(c, func() {
+		// Persistent docked right-side panel: never auto-closes when clicking/copying inside the
+		// previewed document (explicitly dismissible via header × button or Esc).
 		drawer := design.NewPopover("history-drawer").
 			Width(HistoryDrawerW).
 			Transition(design.TransitionDrawerRight()).
-			OnClickOutside(func() {
-				if !a.historyBannerPressed {
-					a.closeHistory()
-				}
-			}).
 			Render(c, func(c *ui.Context) {
 				// Header
 				ui.Row(c).Key("history-hdr").
@@ -302,36 +329,24 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 					})
 				}
 
-				// Footer bar: Return to current + one-click Restore
-				ui.Row(c).Key("history-footer").
-					FillWidth().
-					Padding(10, 12).
-					Gap(8).
-					AlignItems(ui.Center).
-					Justify(ui.End).
-					BorderWidth(1, 0, 0, 0).
-					BorderColor(design.ColorBorder()).
-					Shrink(0).
-					Children(func() {
-						if a.historyDetail != nil {
-							design.OutlineButton("history-ft-back").
-								Size(design.ButtonSm).
-								Label("Back to current").
-								OnClick(func() { a.exitHistoryPreview() }).
-								Render(c)
-							design.PrimaryButton("history-ft-restore").
-								Size(design.ButtonSm).
-								Label("Restore this version").
-								OnClick(func() { a.restoreSelectedHistoryRevision() }).
-								Render(c)
-						} else {
-							design.OutlineButton("history-ft-close").
-								Size(design.ButtonSm).
-								Label("Close").
-								OnClick(func() { a.closeHistory() }).
-								Render(c)
-						}
-					})
+				// Quiet status footer only when no snapshot is selected (avoids duplicating the preview
+				// banner's "Back to current" / "Restore this version" buttons).
+				if len(a.historyList) > 0 && a.historyDetail == nil {
+					ui.Row(c).Key("history-footer").
+						FillWidth().
+						Padding(10, 14).
+						AlignItems(ui.Center).
+						BorderWidth(1, 0, 0, 0).
+						BorderColor(design.ColorBorder()).
+						Shrink(0).
+						Children(func() {
+							ui.Text(c, "Select a snapshot above to preview or restore.").
+								SingleLine().
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								TextColor(design.ColorMutedForeground())
+						})
+				}
 			})
 
 		drawer.Absolute().
