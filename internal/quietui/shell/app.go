@@ -109,44 +109,44 @@ type App struct {
 	noteFocusRequest   bool
 
 	// --- Active Standalone & Embedded Whiteboards ---
-	wbHandle        contracts.WhiteboardHandle
-	wbID            string
-	wbTitle         string
-	wbPinned        bool
-	wbSavingCount   int
-	embeddedWBs     map[string]contracts.WhiteboardHandle
-	wbNoteEditors   map[string]contracts.BlockEditorHandle
-	wbThumbCache    map[string]*ui.SVG
-	wbThumbFailed   map[string]bool
-	wbModalOpen     bool
-	wbModalID       string
-	wbModalTitle    string
-	wbModalHandle   contracts.WhiteboardHandle
+	wbHandle      contracts.WhiteboardHandle
+	wbID          string
+	wbTitle       string
+	wbPinned      bool
+	wbSavingCount int
+	embeddedWBs   map[string]contracts.WhiteboardHandle
+	wbNoteEditors map[string]contracts.BlockEditorHandle
+	wbThumbCache  map[string]*ui.SVG
+	wbThumbFailed map[string]bool
+	wbModalOpen   bool
+	wbModalID     string
+	wbModalTitle  string
+	wbModalHandle contracts.WhiteboardHandle
 
 	// --- Sidebar State ---
-	sidebarWidth         float32
-	sidebarPrefSynced    float32
-	sidebarResizing      bool
-	sidebarResizeStartX  float32
-	sidebarResizeStartW  float32
-	folderOpen           map[string]bool
-	selectedFolderID     string
-	sbTreeFilter         string // "" | "note" | "whiteboard" | "collection" | "favorites"
-	sbSortMode           string // independent from prefs.HomeSortMode
-	sbSortMenuOpen       bool
-	sbSortMenuRect       ui.Rect
-	sbAddMenuOpen        bool
-	sbAddMenuRect        ui.Rect
-	rowMenuKind          rowMenuTargetKind
-	rowMenuID            string
-	rowMenuTitle         string
-	rowMenuPinned        bool
-	rowMenuHasParent     bool
-	rowMenuAnchorRect    ui.Rect
-	inlineRenameKind     rowMenuTargetKind
-	inlineRenameID       string
-	inlineRenameText     string
-	inlineRenameFocus    bool
+	sidebarWidth        float32
+	sidebarPrefSynced   float32
+	sidebarResizing     bool
+	sidebarResizeStartX float32
+	sidebarResizeStartW float32
+	folderOpen          map[string]bool
+	selectedFolderID    string
+	sbTreeFilter        string // "" | "note" | "whiteboard" | "collection" | "favorites"
+	sbSortMode          string // independent from prefs.HomeSortMode
+	sbSortMenuOpen      bool
+	sbSortMenuRect      ui.Rect
+	sbAddMenuOpen       bool
+	sbAddMenuRect       ui.Rect
+	rowMenuKind         rowMenuTargetKind
+	rowMenuID           string
+	rowMenuTitle        string
+	rowMenuPinned       bool
+	rowMenuHasParent    bool
+	rowMenuAnchorRect   ui.Rect
+	inlineRenameKind    rowMenuTargetKind
+	inlineRenameID      string
+	inlineRenameText    string
+	inlineRenameFocus   bool
 
 	// --- Topbar & DocMenu State ---
 	topHomeMoreOpen bool
@@ -192,10 +192,17 @@ type App struct {
 	tbCommentsBtnPressed    bool
 
 	// --- Command & Search Dialog (⌘K / ⌘J) ---
-	searchOpen  bool
-	searchQuery string
-	searchIndex int
-	searchFocus bool
+	searchOpen             bool
+	searchQuery            string
+	searchLastQuery        string
+	searchIndex            int
+	searchFocus            bool
+	searchScrollToSelected bool
+	searchScroll           ui.ScrollState
+
+	// --- Toast Esc Dismissal Tracking (UI-thread only) ---
+	toastDismissed int
+	lastToastCount int
 
 	// --- Clean Design-System Dialogs ---
 	confirmDlg           confirmDialogState
@@ -250,17 +257,17 @@ func NewApp(st *state.AppState) *App {
 	initSB = clampSidebarWidthForWindow(initSB, 0)
 
 	a := &App{
-		st:                st,
-		renderer:          renderers.New(),
-		toaster:           design.NewToaster(),
-		route:             RouteHome,
-		settingsSection:   "appearance",
-		sidebarWidth:      initSB,
-		sidebarPrefSynced: prefs.SidebarWidth,
-		folderOpen:        make(map[string]bool),
-		embeddedWBs:       make(map[string]contracts.WhiteboardHandle),
-		wbNoteEditors:     make(map[string]contracts.BlockEditorHandle),
-		wbThumbCache:      make(map[string]*ui.SVG),
+		st:                 st,
+		renderer:           renderers.New(),
+		toaster:            design.NewToaster(),
+		route:              RouteHome,
+		settingsSection:    "appearance",
+		sidebarWidth:       initSB,
+		sidebarPrefSynced:  prefs.SidebarWidth,
+		folderOpen:         make(map[string]bool),
+		embeddedWBs:        make(map[string]contracts.WhiteboardHandle),
+		wbNoteEditors:      make(map[string]contracts.BlockEditorHandle),
+		wbThumbCache:       make(map[string]*ui.SVG),
 		wbThumbFailed:      make(map[string]bool),
 		pinnedSessions:     make(map[*PinnedNoteSession]struct{}),
 		externalMDSessions: make(map[*ExternalMDSession]struct{}),
@@ -638,8 +645,10 @@ func (a *App) OpenCommandSearch() {
 	a.closeAllMenus()
 	a.searchOpen = true
 	a.searchQuery = ""
+	a.searchLastQuery = ""
 	a.searchIndex = 0
 	a.searchFocus = true
+	a.searchScrollToSelected = true
 	a.st.Invalidate()
 }
 
@@ -774,6 +783,10 @@ func (a *App) syncAfterNav(target state.NavTarget) {
 		}
 	case state.NavFolder:
 		a.selectedFolderID = target.ID
+	case state.NavDatabase:
+		if id := strings.TrimSpace(target.ID); id != "" {
+			_ = a.st.RecordRecentNote("col:" + id)
+		}
 	}
 }
 
@@ -932,6 +945,32 @@ func (a *App) applyPendingExternalNoteReload() {
 
 // --- Menu & Dialog Lifecycle Helpers ---
 
+func (a *App) hasDismissibleToast() bool {
+	if a.toaster == nil {
+		return false
+	}
+	cur := a.toaster.Count()
+	if cur < a.lastToastCount {
+		a.toastDismissed = max(0, a.toastDismissed-(a.lastToastCount-cur))
+	}
+	if a.toastDismissed > cur {
+		a.toastDismissed = cur
+	}
+	a.lastToastCount = cur
+	return cur > a.toastDismissed
+}
+
+func (a *App) dismissFrontToast() bool {
+	if a.toaster == nil {
+		return false
+	}
+	if a.toaster.DismissFront() {
+		a.toastDismissed++
+		return true
+	}
+	return false
+}
+
 func (a *App) closeAllMenus() bool {
 	closed := false
 	if a.docMenuOpen {
@@ -960,10 +999,71 @@ func (a *App) closeAllMenus() bool {
 		a.topNewMenuOpen = false
 		closed = true
 	}
+	if hs := a.homeState(); hs.sortMenuOpen || hs.cardMenuOpen {
+		hs.closeMenus()
+		closed = true
+	}
 	if a.closeCollectionPopovers() {
 		closed = true
 	}
 	return closed
+}
+
+func (a *App) hasOpenMenus() bool {
+	if a.docMenuOpen ||
+		a.rowMenuKind != rowMenuNone ||
+		a.sbSortMenuOpen ||
+		a.sbAddMenuOpen ||
+		a.topHomeMoreOpen ||
+		a.topNewMenuOpen ||
+		a.hasOpenCollectionPopover() {
+		return true
+	}
+	hs := a.homeState()
+	return hs.sortMenuOpen || hs.cardMenuOpen
+}
+
+func (a *App) hasDismissibleDialogForEsc() bool {
+	cs := a.colState()
+	return a.confirmDlg.open ||
+		cs.editingTemplateID != "" ||
+		cs.peekNoteID != "" ||
+		a.searchOpen ||
+		a.renameDlgOpen ||
+		a.moveDlgOpen ||
+		a.createFolderOpen ||
+		a.docInfoOpen ||
+		a.shortcutsOpen ||
+		a.historyOpen ||
+		a.commentsDrawerOpen
+}
+
+func (a *App) hasShellEscTarget() bool {
+	if a.hasDismissibleToast() {
+		return true
+	}
+	if a.hasOpenMenus() {
+		return true
+	}
+	if a.hasDismissibleDialogForEsc() {
+		return true
+	}
+	if (a.route == RouteHome || a.route == RouteFolder) && a.homeState().batchMode {
+		return true
+	}
+	return a.route == RouteSettings
+}
+
+func (a *App) isEditableRouteForSave() bool {
+	switch a.route {
+	case RouteNote, RouteWhiteboard:
+		return true
+	case RouteCollection:
+		cs := a.colState()
+		return cs.peekNoteID != "" || cs.editingTemplateID != ""
+	default:
+		return false
+	}
 }
 
 func (a *App) hasBlockingDialog() bool {
@@ -1226,6 +1326,14 @@ func (a *App) MainView(c *ui.Context) {
 	a.renderCommentsDrawer(c, snap, target)
 	a.renderSearchDialog(c, snap, prefs)
 	a.renderDialogs(c, snap)
+	if a.shortcutsOpen && !a.confirmDlg.open {
+		ui.Overlay(c, func() {
+			catcher := ui.Box(c).Key("shortcuts-toggle-catcher").PassThrough()
+			if catcher.OverlayShortcut(ui.Cmd, ui.KeySlash) {
+				a.shortcutsOpen = false
+			}
+		})
+	}
 	a.renderWhiteboardEditorModal(c)
 
 	// Global Toaster mounted at window root
@@ -1233,15 +1341,21 @@ func (a *App) MainView(c *ui.Context) {
 }
 
 func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot, prefs state.UIPrefs, target state.NavTarget) {
-	// Layered Esc dismiss: front Toaster -> open menu -> dialog -> Settings return.
-	if c.Shortcut(0, ui.KeyEscape) {
-		if a.toaster.DismissFront() {
+	// Layered Esc dismiss: only consume Esc when a shell layer actually handles it,
+	// so nested surfaces (Standalone/Embedded Whiteboard, BlockEditor, inline editors)
+	// receive Esc cleanly when no shell toast/menu/dialog/batch-mode/settings is active.
+	if a.hasShellEscTarget() && c.Shortcut(0, ui.KeyEscape) {
+		if a.dismissFrontToast() {
 			return
 		}
 		if a.closeAllMenus() {
 			return
 		}
 		if a.closeActiveDialog() {
+			return
+		}
+		if (a.route == RouteHome || a.route == RouteFolder) && a.homeState().batchMode {
+			a.homeState().exitBatchMode()
 			return
 		}
 		if a.route == RouteSettings {
@@ -1271,7 +1385,7 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 		return
 	}
 
-	// ⌘K / ⌘J toggles Quick Search & Command Palette.
+	// ⌘K / ⌘J opens Quick Search & Command Palette (toggle-close lives inside its .Modal() scope).
 	if c.Shortcut(ui.Cmd, ui.KeyK) || c.Shortcut(ui.Cmd, ui.KeyJ) {
 		if a.searchOpen {
 			a.searchOpen = false
@@ -1281,10 +1395,12 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 		return
 	}
 
-	// ⌘S forces immediate synchronous flush of active note / whiteboard.
+	// ⌘S forces immediate synchronous flush on editable routes (silent on Home/Folder/Settings).
 	if c.Shortcut(ui.Cmd, ui.KeyS) {
-		a.FlushAll()
-		a.ToastInfo("Saved")
+		if a.isEditableRouteForSave() {
+			a.FlushAll()
+			a.ToastInfo("Saved")
+		}
 		return
 	}
 
@@ -1314,9 +1430,9 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 		return
 	}
 
-	// ⌘N creates a new document respecting QuickCreateDefault / LastCreatedKind.
+	// ⌘N always creates a new Note matching its "New Note" label.
 	if c.Shortcut(ui.Cmd, ui.KeyN) {
-		a.CreateQuickDocAndOpen(currentTargetFolderID(target))
+		a.CreateNoteAndOpen(currentTargetFolderID(target))
 		return
 	}
 
@@ -1900,8 +2016,12 @@ func (a *App) TriggerImport() {
 			})
 		}()
 
-		if panicHit || err != nil {
-			a.OpenSettingsSection("library")
+		if panicHit {
+			a.ToastError("Failed to select import files", "Native file picker is unavailable")
+			return
+		}
+		if err != nil {
+			a.ToastError("Failed to select import files", err.Error())
 			return
 		}
 		if len(paths) == 0 {

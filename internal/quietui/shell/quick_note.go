@@ -89,7 +89,7 @@ func (a *App) resolveQuickNoteDestination(snap state.WorkspaceSnapshot) qnDestIn
 	case qnDestCollection:
 		if id := strings.TrimSpace(a.qnDestID); id != "" {
 			for _, db := range snap.Databases {
-				if db.ID == id && db.DeletedAt == nil {
+				if db.ID == id && isVisibleCollection(db) {
 					name := strings.TrimSpace(db.Name)
 					if name == "" {
 						name = "Collection"
@@ -98,7 +98,7 @@ func (a *App) resolveQuickNoteDestination(snap state.WorkspaceSnapshot) qnDestIn
 						kind:    qnDestCollection,
 						id:      db.ID,
 						label:   truncateRunes(name, 22),
-						icon:    "database",
+						icon:    "layers",
 						tooltip: "Save to collection: " + name,
 					}
 				}
@@ -148,7 +148,7 @@ func collectQuickNoteFolderOptions(snap state.WorkspaceSnapshot) []qnFolderOptio
 func collectQuickNoteCollections(snap state.WorkspaceSnapshot) []model.Database {
 	var out []model.Database
 	for _, db := range snap.Databases {
-		if db.DeletedAt != nil {
+		if !isVisibleCollection(db) {
 			continue
 		}
 		out = append(out, db)
@@ -268,7 +268,9 @@ func (a *App) QuickNoteView(c *ui.Context) {
 	}
 
 	// 6. Root fallback keyboard shortcuts (only fires when no focused child consumed the key)
-	if !submittedThisFrame && c.Shortcut(ui.Cmd, ui.KeyEnter) {
+	saveEnter := c.Shortcut(ui.Cmd, ui.KeyEnter)
+	saveCmdS := c.Shortcut(ui.Cmd, ui.KeyS)
+	if !submittedThisFrame && (saveEnter || saveCmdS) {
 		triggerSave(true)
 	}
 	if !escapedThisFrame && c.Shortcut(0, ui.KeyEscape) {
@@ -364,7 +366,7 @@ func (a *App) renderQuickNoteHeader(c *ui.Context, isGlass bool, dest qnDestInfo
 		// Middle: Frameless draggable window handle
 		ui.Box(c).Key("qn-header-drag").Grow(1).FillHeight().DragWindow()
 
-		// Right: Compact Pin to Desktop + Close icon affordances
+		// Right: Compact Pin to Desktop affordance (native macOS traffic lights handle window close)
 		iconR := design.SurfaceRadiusControl()
 		if isGlass {
 			iconR = design.RadiusPill
@@ -401,27 +403,6 @@ func (a *App) renderQuickNoteHeader(c *ui.Context, isGlass bool, dest qnDestInfo
 			}
 			pinBtn.Children(func() {
 				design.Icon(c, "pin", 13.5, pinIconCol)
-			})
-
-			closeBtn := ui.ButtonBase(c.Key("qn-close-btn")).
-				Label("Close").
-				Tooltip("Close (Esc)").
-				Size(26, 26).
-				Radius(iconR).
-				Center().
-				FocusRing(false).
-				Cursor(ui.CursorPointer).
-				Shrink(0).
-				Transition(design.WithMotion(c, design.TransitionColors())).
-				OnClick(func() { a.closeQuickNoteWindow() })
-
-			closeIconCol := design.ColorMutedForeground()
-			if closeBtn.Hovered() {
-				closeBtn.Background(design.ColorWashHover())
-				closeIconCol = design.ColorForeground()
-			}
-			closeBtn.Children(func() {
-				design.Icon(c, "x", 14, closeIconCol)
 			})
 		})
 	})
@@ -481,7 +462,9 @@ func (a *App) renderQuickNoteEditorCanvas(
 					titleInp.Focus()
 					a.qnFocusTitle = false
 				}
-				if titleInp.Shortcut(ui.Cmd, ui.KeyEnter) {
+				saveEnter := titleInp.Shortcut(ui.Cmd, ui.KeyEnter)
+				saveCmdS := titleInp.Shortcut(ui.Cmd, ui.KeyS)
+				if saveEnter || saveCmdS {
 					triggerSave(true)
 					return
 				}
@@ -634,7 +617,9 @@ func (a *App) renderQuickNoteTagsBar(
 							a.commitQuickNoteTagDraft()
 							committedComma = true
 						}
-						if tagInp.Shortcut(ui.Cmd, ui.KeyEnter) {
+						saveEnter := tagInp.Shortcut(ui.Cmd, ui.KeyEnter)
+						saveCmdS := tagInp.Shortcut(ui.Cmd, ui.KeyS)
+						if saveEnter || saveCmdS {
 							triggerSave(true)
 							return
 						}
@@ -727,18 +712,15 @@ func (a *App) renderQuickNoteFooter(
 	words := countWords(combined)
 	chars := countChars(combined)
 
-	metaText := "⌘↵ Save  ·  Esc Close"
-	if words > 0 || chars > 0 {
-		wUnit := "words"
-		if words == 1 {
-			wUnit = "word"
-		}
-		cUnit := "chars"
-		if chars == 1 {
-			cUnit = "char"
-		}
-		metaText = fmt.Sprintf("%d %s · %d %s", words, wUnit, chars, cUnit)
+	wUnit := "words"
+	if words == 1 {
+		wUnit = "word"
 	}
+	cUnit := "chars"
+	if chars == 1 {
+		cUnit = "char"
+	}
+	metaText := fmt.Sprintf("%d %s · %d %s", words, wUnit, chars, cUnit)
 
 	ui.Row(c).Key("qn-footer").
 		FillWidth().
@@ -800,7 +782,7 @@ func (a *App) renderQuickNoteFooter(
 				saveFg := design.ColorBrandAccentForeground()
 				saveBtn := ui.ButtonBase(c.Key("qn-save-btn")).
 					Label("Save").
-					Tooltip("Save & Close (⌘↵)").
+					Tooltip("Save & Close (⌘↵ / ⌘S)").
 					Height(28).
 					Padding(0, 11, 0, 12).
 					Radius(btnRadius).
@@ -906,7 +888,7 @@ func (a *App) renderQuickNoteDestPopover(c *ui.Context, snap state.WorkspaceSnap
 							name = "Collection"
 						}
 						design.NewMenuItem("qn-dest-col-" + dbID).
-							Icon("database").
+							Icon("layers").
 							Label(truncateRunes(name, 26)).
 							Checked(active.kind == qnDestCollection && active.id == dbID).
 							OnClick(func() {
