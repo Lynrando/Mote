@@ -1318,6 +1318,16 @@ func (e *BlockEditor) blockSelectionFont(blk *BlockNode, loc *BlockLocation, pro
 	fontSize := metrics.BodySize
 	fontWeight := 400
 	lineHeight := metrics.LineHeight
+	if blk != nil && blk.Type == "paragraph" && loc != nil {
+		if _, _, _, inTbl := EnclosingTableCell(loc); inTbl {
+			fontSize = max(13, metrics.BodySize-1)
+			lineHeight = 1.45
+			if loc.Parent != nil && loc.Parent.Type == "tableHeader" {
+				fontWeight = 600
+			}
+			return ui.Font{Family: theme.UIFamily(), Size: fontSize, Weight: fontWeight, LineHeight: lineHeight}
+		}
+	}
 	lvl := 0
 	if blk != nil && blk.Type == "heading" {
 		lvl = blk.HeadingLevel()
