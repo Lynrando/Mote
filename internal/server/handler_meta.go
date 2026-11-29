@@ -24,7 +24,7 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	}
 	ver := s.version
 	if ver == "" {
-		ver = "0.2.0-dev"
+		ver = "0.0.1-dev"
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"app":     "mote",
@@ -95,7 +95,7 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleMeta(w http.ResponseWriter, _ *http.Request) {
 	ver := s.version
 	if ver == "" {
-		ver = "0.1.0-dev"
+		ver = "0.0.1-dev"
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"app":          "mote",

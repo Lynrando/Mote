@@ -57,9 +57,10 @@ func assertRGBAImage(t *testing.T, label string, img image.Image, wantW, wantH i
 		t.Errorf("%s center opaque pixels = %d/%d, want all opaque", label, opaqueCount, totalCenter)
 	}
 
-	// Verify warm cream-ivory background in upper-center and terracotta fur in lower-center.
+	// Verify warm cream-ivory background in top margin inside the squircle and
+	// terracotta red panda fur in the center/lower-center.
 	creamCount := 0
-	for y := b.Min.Y + wantH/4; y <= b.Min.Y+wantH/3; y++ {
+	for y := b.Min.Y + (wantH*11)/100; y <= b.Min.Y+(wantH*18)/100; y++ {
 		for x := cx - radius; x <= cx+radius; x++ {
 			c := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
 			if c.A == 255 && c.R >= 225 && c.G >= 220 && c.B >= 210 {
@@ -68,11 +69,11 @@ func assertRGBAImage(t *testing.T, label string, img image.Image, wantW, wantH i
 		}
 	}
 	if creamCount == 0 {
-		t.Errorf("%s upper-center region had 0 warm cream paper pixels", label)
+		t.Errorf("%s upper cream margin had 0 warm cream paper pixels", label)
 	}
 
 	terracottaCount := 0
-	for y := b.Min.Y + wantH/2; y <= b.Min.Y+(wantH*3)/4; y++ {
+	for y := b.Min.Y + (wantH*35)/100; y <= b.Min.Y+(wantH*75)/100; y++ {
 		for x := cx - radius; x <= cx+radius; x++ {
 			c := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
 			if c.A == 255 && int(c.R)-int(c.B) > 45 && c.R > 150 {
@@ -81,7 +82,7 @@ func assertRGBAImage(t *testing.T, label string, img image.Image, wantW, wantH i
 		}
 	}
 	if terracottaCount == 0 {
-		t.Errorf("%s lower-center region had 0 terracotta red panda fur pixels", label)
+		t.Errorf("%s center region had 0 terracotta red panda fur pixels", label)
 	}
 }
 

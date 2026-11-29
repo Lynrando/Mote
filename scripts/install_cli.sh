@@ -230,7 +230,7 @@ if [[ "${FROM_SOURCE}" == "true" ]]; then
   if [[ -n "${REPO_ROOT}" ]]; then
     SRC_VERSION="${VERSION}"
     if [[ "${SRC_VERSION}" == "latest" ]]; then
-      SRC_VERSION="$(git -C "${REPO_ROOT}" describe --tags --always --dirty 2>/dev/null || echo "0.2.0-dev")"
+      SRC_VERSION="$(git -C "${REPO_ROOT}" describe --tags --always --dirty 2>/dev/null || echo "0.0.1-dev")"
     fi
     SRC_COMMIT="$(git -C "${REPO_ROOT}" rev-parse --short HEAD 2>/dev/null || echo "none")"
     LDFLAGS="-s -w -X main.version=${SRC_VERSION} -X main.commit=${SRC_COMMIT}"

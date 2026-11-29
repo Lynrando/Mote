@@ -2,7 +2,7 @@
 
 BINARY     := bin/mote
 CLI_BINARY := bin/mote-cli
-VERSION    ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "0.2.0-dev")
+VERSION    ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "0.0.1-dev")
 COMMIT     ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "none")
 LDFLAGS    := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 

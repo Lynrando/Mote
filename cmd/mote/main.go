@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"syscall"
 
@@ -20,10 +21,31 @@ import (
 	"github.com/Lynrando/Mote/internal/store/storage/local"
 )
 
+const defaultDevVersion = "0.0.1-dev"
+
 var (
-	version = "0.2.0-dev"
+	version = defaultDevVersion
 	commit  = "none"
 )
+
+func resolvedVersionInfo() (ver, rev string) {
+	ver = version
+	rev = commit
+	if info, ok := debug.ReadBuildInfo(); ok && info != nil {
+		if ver == defaultDevVersion && info.Main.Version != "" && info.Main.Version != "(devel)" {
+			ver = info.Main.Version
+		}
+		if rev == "none" {
+			for _, s := range info.Settings {
+				if s.Key == "vcs.revision" && len(s.Value) >= 7 {
+					rev = s.Value[:7]
+					break
+				}
+			}
+		}
+	}
+	return ver, rev
+}
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -147,10 +169,11 @@ func run(args []string) error {
 	case launchModeServe:
 		return runServe(launch.PassArgs)
 	case launchModeVersion:
+		ver, rev := resolvedVersionInfo()
 		if isCLIOnlyBuild {
-			fmt.Printf("mote %s (cli-only, commit %s, %s %s/%s)\n", version, commit, runtime.Version(), runtime.GOOS, runtime.GOARCH)
+			fmt.Printf("mote %s (cli-only, commit %s, %s %s/%s)\n", ver, rev, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 		} else {
-			fmt.Printf("mote %s (commit %s, %s %s/%s)\n", version, commit, runtime.Version(), runtime.GOOS, runtime.GOARCH)
+			fmt.Printf("mote %s (commit %s, %s %s/%s)\n", ver, rev, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 		}
 		return nil
 	case launchModeHelp:
@@ -301,6 +324,7 @@ func buildLocalStack(ctx context.Context, cfg *config.Config, logger *slog.Logge
 	ops := noteops.NewService(store, broker)
 	desktopSettings := config.NewDesktopSettingsStore(cfg)
 
+	ver, _ := resolvedVersionInfo()
 	srv := server.New(server.Dependencies{
 		Config:          cfg,
 		Store:           store,
@@ -309,7 +333,7 @@ func buildLocalStack(ctx context.Context, cfg *config.Config, logger *slog.Logge
 		NoteOps:         ops,
 		DesktopSettings: desktopSettings,
 		Logger:          logger,
-		Version:         version,
+		Version:         ver,
 	})
 
 	return &localStack{

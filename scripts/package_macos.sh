@@ -11,7 +11,7 @@
 #
 # Options:
 #   --version <ver>       Release version injected into main.version and Info.plist
-#                         (default: exact git tag, or "0.2.0-dev")
+#                         (default: exact git tag, or "0.0.1-dev")
 #   --commit <sha>        Short commit SHA injected into main.commit
 #                         (default: git rev-parse --short HEAD, or "none")
 #   --arch <arm64|amd64>  Target macOS architecture (default: host `go env GOARCH`)
@@ -51,7 +51,7 @@ Build and package Mote for macOS (.app bundle, drag-to-Applications .dmg,
 standalone CLI/desktop .tar.gz archive, and SHA-256 checksums).
 
 Options:
-  --version <ver>       Release version (default: exact git tag, or "0.2.0-dev")
+  --version <ver>       Release version (default: exact git tag, or "0.0.1-dev")
   --commit <sha>        Git commit SHA (default: git rev-parse --short HEAD)
   --arch <arm64|amd64>  Target GOARCH (default: host `go env GOARCH`)
   --out-dir <dir>       Output directory (default: dist)
@@ -146,7 +146,7 @@ done
 command -v go >/dev/null 2>&1 || die "go toolchain not found in PATH"
 
 if [[ -z "${VERSION}" ]]; then
-  VERSION="$(git -C "${REPO_ROOT}" describe --tags --exact-match 2>/dev/null || echo "0.2.0-dev")"
+  VERSION="$(git -C "${REPO_ROOT}" describe --tags --exact-match 2>/dev/null || echo "0.0.1-dev")"
 fi
 
 if [[ -z "${COMMIT}" ]]; then
