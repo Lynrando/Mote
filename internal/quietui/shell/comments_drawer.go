@@ -733,6 +733,7 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 										if active {
 											pill := ui.Box(c).Key("comments-drawer-tab-pill").
 												Absolute().Top(0).Right(0).Bottom(0).Left(0).
+												ZIndex(-1).
 												Radius(5).
 												PassThrough().
 												Background(design.ColorBackground()).

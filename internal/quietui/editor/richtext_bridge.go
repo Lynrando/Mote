@@ -28,18 +28,26 @@ const (
 	noteLinkIconPadStart = float32(15)
 )
 
+// inlineMathMetric records baseline-relative vertical metrics for an inlineMath attachment so
+// mygo/ui/richtext places its baseline squarely on the surrounding text line baseline.
+type inlineMathMetric struct {
+	ascent  float32 // height above text baseline (Span.ObjectHeight)
+	descent float32 // depth below text baseline (Span.ObjectDescent)
+}
+
 // inlineRegistry preserves rich metadata (noteLink attrs, inlineMath latex, extra mark attrs,
 // unknown inline nodes, and canonical persisted color strings) across richtext.Document round-trips.
 type inlineRegistry struct {
 	noteLinks     map[string]InlineNode
 	inlineMaths   map[string]InlineNode
 	unknownNodes  map[string]InlineNode
-	linkExtra     map[string]map[string]any // href -> extra attrs
-	commentExtra  map[string]map[string]any // threadId -> extra attrs
-	colorSpec     map[ui.Color]string       // rendered ui.Color -> canonical persisted color
-	bgSpec        map[ui.Color]string       // rendered highlight ui.Color -> canonical persisted color
-	mathRects     map[string]ui.Rect        // key -> live window-space attachment rect
-	activeMathKey string                    // key currently open in inline-math-popover
+	linkExtra     map[string]map[string]any   // href -> extra attrs
+	commentExtra  map[string]map[string]any   // threadId -> extra attrs
+	colorSpec     map[ui.Color]string         // rendered ui.Color -> canonical persisted color
+	bgSpec        map[ui.Color]string         // rendered highlight ui.Color -> canonical persisted color
+	mathRects     map[string]ui.Rect          // key -> live window-space attachment rect
+	mathMetrics   map[string]inlineMathMetric // key -> baseline ascent/descent metrics
+	activeMathKey string                      // key currently open in inline-math-popover
 	seq           int
 }
 
@@ -53,6 +61,7 @@ func newInlineRegistry() *inlineRegistry {
 		colorSpec:    make(map[ui.Color]string),
 		bgSpec:       make(map[ui.Color]string),
 		mathRects:    make(map[string]ui.Rect),
+		mathMetrics:  make(map[string]inlineMathMetric),
 	}
 }
 
@@ -182,10 +191,23 @@ func makeInlineMathAttachmentWithReg(reg *inlineRegistry, key, latex string) *ri
 		tl := ui.ShapeText(pillLabel, measureFont, 0)
 		tw, th := tl.Size()
 		w := max(float32(36), min(float32(220), tw+12))
-		h := max(float32(20), th+4)
+		totalH := max(float32(20), th+4)
+		var textBaseline float32
+		if lines := tl.Lines(); len(lines) > 0 && lines[0].Baseline > 0 {
+			textBaseline = lines[0].Baseline
+		} else {
+			textBaseline = measureFont.Metrics().Ascent
+		}
+		dy := (totalH - th) / 2
+		ascent := dy + textBaseline
+		descent := max(float32(2), totalH-ascent)
+		ascent = max(float32(10), totalH-descent)
+		if reg != nil {
+			reg.mathMetrics[key] = inlineMathMetric{ascent: ascent, descent: descent}
+		}
 		return &richtext.Attachment{
 			Width:  w,
-			Height: h,
+			Height: totalH,
 			Name:   "New equation",
 			Data:   key,
 			Draw: func(pt *ui.Painter, r ui.Rect) {
@@ -200,18 +222,26 @@ func makeInlineMathAttachmentWithReg(reg *inlineRegistry, key, latex string) *ri
 				curTL := ui.ShapeText(pillLabel, ui.Font{Family: theme.UIFamily(), Size: 12.5}, 0)
 				cw, ch := curTL.Size()
 				dx := r.X + max(float32(4), (r.W-cw)/2)
-				dy := r.Y + (r.H-ch)/2
-				pt.TextLayout(curTL, dx, dy, design.ColorMutedForeground())
+				py := r.Y + (r.H-ch)/2
+				pt.TextLayout(curTL, dx, py, design.ColorMutedForeground())
 			},
 		}
 	}
 
 	box, _ := renderers.LayoutMath(trimmed, 15, false)
 	w := max(float32(12), min(float32(420), box.Width+6))
-	h := max(float32(20), box.Height()+4)
+	// Split total vertical extent into baseline-relative ascent (ObjectHeight) and descent
+	// (ObjectDescent) so surrounding body text and task checkboxes stay on the exact same
+	// visual baseline and line height without lifting inline equations above the baseline.
+	ascent := max(float32(10), box.Ascent+1)
+	descent := max(float32(2), box.Descent+1)
+	totalH := ascent + descent
+	if reg != nil {
+		reg.mathMetrics[key] = inlineMathMetric{ascent: ascent, descent: descent}
+	}
 	return &richtext.Attachment{
 		Width:  w,
-		Height: h,
+		Height: totalH,
 		Name:   "$" + trimmed + "$",
 		Data:   key,
 		Draw: func(pt *ui.Painter, r ui.Rect) {
@@ -222,7 +252,10 @@ func makeInlineMathAttachmentWithReg(reg *inlineRegistry, key, latex string) *ri
 				pt.Fill(r, design.Alpha(design.ColorBrandAccent(), 0.10), 4)
 			}
 			ink := theme.Text()
-			baselineY := r.Y + (r.H-box.Height())/2 + box.Ascent
+			baselineY := r.Y + ascent
+			if diff := r.H - totalH; totalH > 0 && (diff < -0.5 || diff > 0.5) {
+				baselineY = r.Y + r.H*(ascent/totalH)
+			}
 			if box.Width > r.W-4 {
 				pt.Clip(r, 0, func() {
 					renderers.PaintMathBox(pt, box, r.X+3, baselineY, ink)
@@ -705,6 +738,39 @@ func StyleNoteLinkSpan(tag string, s *ui.Span) {
 		s.PaddingY = 0
 		s.PaddingStart = noteLinkIconPadStart
 	}
+}
+
+// StyleInlineMathSpan populates ObjectDescent on inlineMath attachment spans from reg so
+// NormalizeAttachmentBaselineSpans splits Attachment.Height (= ascent + descent) into pure
+// baseline-above ObjectHeight (= ascent) and baseline-below ObjectDescent (= descent).
+func StyleInlineMathSpan(tag string, s *ui.Span, reg *inlineRegistry) {
+	if reg == nil || !strings.HasPrefix(tag, inlineMathTag) {
+		return
+	}
+	key := strings.TrimPrefix(tag, inlineMathTag)
+	if m, ok := reg.mathMetrics[key]; ok && m.descent > 0 {
+		s.ObjectDescent = m.descent
+	}
+}
+
+// NormalizeAttachmentBaselineSpans splits mygo/ui/richtext's default Attachment span metrics
+// (where Attachment.Height is assigned to ObjectHeight above the baseline) into true
+// ascent/descent pairs whenever ObjectDescent has been populated by StyleInlineMathSpan.
+func NormalizeAttachmentBaselineSpans(spans []ui.Span) []ui.Span {
+	for i := range spans {
+		sp := &spans[i]
+		if sp.ObjectWidth <= 0 || sp.ObjectDescent <= 0 {
+			continue
+		}
+		if sp.ObjectDescent < sp.ObjectHeight {
+			sp.ObjectHeight -= sp.ObjectDescent
+		} else {
+			d := sp.ObjectHeight * 0.25
+			sp.ObjectHeight -= d
+			sp.ObjectDescent = d
+		}
+	}
+	return spans
 }
 
 // --- Markdown Instant Shortcuts ---
