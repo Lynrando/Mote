@@ -448,12 +448,12 @@ func TestCollectionRecordLayoutAndThreeStatePropertyVisibility(t *testing.T) {
 		t.Fatalf("expected populated Owner ('Shaw') visible and populated always_hide Amount still hidden in record Details; texts=%v", tt.Texts())
 	}
 
-	// Switch Layout -> "Top inline (above content)" and verify persistence & Full-Page rendering!
+	// Switch Layout -> "Top inline" visual layout option and verify persistence & Full-Page rendering!
 	if err := tt.Click("Layout"); err != nil {
 		t.Fatalf("click Layout failed: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("Top inline (above content)"); err != nil {
+	if err := tt.Click("Top inline"); err != nil {
 		t.Fatalf("click Top inline failed: %v", err)
 	}
 	tt.Frame()

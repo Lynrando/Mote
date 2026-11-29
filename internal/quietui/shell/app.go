@@ -768,10 +768,23 @@ func (a *App) flushActiveWork() {
 	if cur.Kind == state.NavWhiteboard && a.wbHandle != nil {
 		_ = a.wbHandle.FlushSave()
 	}
+	a.flushPeekNote()
+	a.flushTemplateEditor()
 }
 
 func (a *App) syncAfterNav(target state.NavTarget) {
 	a.lastNavTarget = target
+	cs := a.colState()
+	if cs.peekNoteID != "" || cs.editingTemplateID != "" {
+		a.flushPeekNote()
+		a.flushTemplateEditor()
+		cs.peekNoteID = ""
+		cs.peekDBID = ""
+		cs.peekLoadedID = ""
+		cs.editingTemplateID = ""
+		cs.tplEditDBID = ""
+		cs.tplEditLoadedID = ""
+	}
 	switch target.Kind {
 	case state.NavNote:
 		if target.ID != "" {
@@ -1016,7 +1029,7 @@ func (a *App) hasOpenMenus() bool {
 		a.sbAddMenuOpen ||
 		a.topHomeMoreOpen ||
 		a.topNewMenuOpen ||
-		a.hasOpenCollectionPopover() {
+		a.hasOpenCollectionShellPopover() {
 		return true
 	}
 	hs := a.homeState()
@@ -1025,9 +1038,9 @@ func (a *App) hasOpenMenus() bool {
 
 func (a *App) hasDismissibleDialogForEsc() bool {
 	cs := a.colState()
+	peekDismissible := (cs.editingTemplateID != "" || cs.peekNoteID != "") && !a.peekEditorHasOpenOverlay()
 	return a.confirmDlg.open ||
-		cs.editingTemplateID != "" ||
-		cs.peekNoteID != "" ||
+		peekDismissible ||
 		a.searchOpen ||
 		a.renameDlgOpen ||
 		a.moveDlgOpen ||
@@ -1166,6 +1179,11 @@ func (a *App) MainView(c *ui.Context) {
 	// Global keyboard shortcuts.
 	a.handleGlobalShortcuts(c, snap, prefs, target)
 
+	// Per-frame Collection interaction tracking reset (before RouteNote / RouteCollection render).
+	csFrame := a.colState()
+	csFrame.peekTriggerPressed = false
+	csFrame.embedBlockOrder = csFrame.embedBlockOrder[:0]
+
 	// Full-screen mode routing: Onboarding -> Unified Two-Pane Shell (Home / Doc / Whiteboard / Collection / Settings).
 	if a.shouldShowOnboarding() {
 		c.Root().Background(design.ColorBackground())
@@ -1298,6 +1316,7 @@ func (a *App) MainView(c *ui.Context) {
 						switch a.route {
 						case RouteNote:
 							a.renderNoteView(c, snap, prefs, target.ID)
+							a.renderRouteNoteCollectionSidePeek(c, snap, prefs)
 						case RouteWhiteboard:
 							a.renderWhiteboardView(c, snap, target.ID)
 						case RouteCollection:
