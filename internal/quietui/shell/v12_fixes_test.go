@@ -194,40 +194,52 @@ func TestPageCommentComposerAndDrawersAutoDismissOnUnfocus(t *testing.T) {
 		t.Fatalf("empty page comment composer should not require a Cancel button; texts=%v", tt.Texts())
 	}
 
-	// Click outside onto the document canvas -> empty composer auto-disappears immediately!
-	tt.ClickAt(640, 520)
+	// Click outside onto the document prose -> empty composer auto-disappears immediately!
+	tt.ClickAt(480, 220)
 	tt.Frame()
 	tt.Frame()
 	if fx.app.pageCommentComposerOpen {
 		t.Fatal("expected empty page comment composer to auto-dismiss on outside click / unfocus")
 	}
 
-	// 2. Open right-side Comments Drawer -> click outside -> auto-closes!
+	// 2. Open right-side Comments Drawer -> clicking document text keeps it open; Esc closes it!
 	fx.app.OpenCommentsDrawer()
 	tt.Frame()
 	tt.Frame()
 	if !fx.app.CommentsDrawerOpen() {
 		t.Fatal("expected CommentsDrawerOpen() == true")
 	}
-	tt.ClickAt(420, 420)
+	tt.ClickAt(480, 220)
+	tt.Frame()
+	tt.Frame()
+	if !fx.app.CommentsDrawerOpen() {
+		t.Fatal("expected CommentsDrawer to stay open when clicking document")
+	}
+	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 	tt.Frame()
 	if fx.app.CommentsDrawerOpen() {
-		t.Fatal("expected CommentsDrawer to auto-close when clicking outside")
+		t.Fatal("expected CommentsDrawer to close on Esc")
 	}
 
-	// 3. Open right-side Version History Drawer -> click outside -> auto-closes!
+	// 3. Open right-side Version History Drawer -> clicking document text keeps it open; Esc closes it!
 	fx.app.OpenHistory(fx.richNoteID)
 	tt.Frame()
 	tt.Frame()
 	if !fx.app.historyOpen {
 		t.Fatal("expected historyOpen == true")
 	}
-	tt.ClickAt(420, 420)
+	tt.ClickAt(480, 240)
+	tt.Frame()
+	tt.Frame()
+	if !fx.app.historyOpen {
+		t.Fatal("expected History drawer to stay open when clicking document")
+	}
+	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 	tt.Frame()
 	if fx.app.historyOpen {
-		t.Fatal("expected History drawer to auto-close when clicking outside")
+		t.Fatal("expected History drawer to close on Esc")
 	}
 }
 

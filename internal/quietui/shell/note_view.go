@@ -4,10 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"mime"
+	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/design"
@@ -26,6 +33,260 @@ type backspaceToTitleSetter interface {
 
 type startFocuser interface {
 	FocusStart()
+}
+
+type imagePickerSetter interface {
+	SetOnPickImageFile(fn func(onPicked func(uploaded *contracts.UploadedBlob, err error)))
+}
+
+type attachmentOpenerSetter interface {
+	SetOnOpenAttachment(fn func(sha256, filename, mimeType string, action editor.AttachmentAction) error)
+}
+
+type editorToastSetter interface {
+	SetOnToast(fn func(kind, title, detail string))
+}
+
+type blobFailedCheckerSetter interface {
+	SetOnCheckBlobFailed(fn func(sha256 string) bool)
+}
+
+type noteViewHooks struct {
+	pickImageFn      func(onPicked func(uploaded *contracts.UploadedBlob, err error))
+	openAttachmentFn func(sha256, filename, mimeType string, action editor.AttachmentAction) error
+	blobChecked      map[string]bool
+	blobFailed       map[string]bool
+}
+
+var (
+	noteViewHooksMu sync.Mutex
+	noteViewHookMap = make(map[*App]*noteViewHooks)
+)
+
+func (a *App) noteHooks() *noteViewHooks {
+	noteViewHooksMu.Lock()
+	defer noteViewHooksMu.Unlock()
+	h := noteViewHookMap[a]
+	if h == nil {
+		h = &noteViewHooks{
+			blobChecked: make(map[string]bool),
+			blobFailed:  make(map[string]bool),
+		}
+		noteViewHookMap[a] = h
+	}
+	return h
+}
+
+// SetPickImageFunc overrides the native image file picker callback (primarily for tests).
+func (a *App) SetPickImageFunc(fn func(onPicked func(uploaded *contracts.UploadedBlob, err error))) {
+	h := a.noteHooks()
+	noteViewHooksMu.Lock()
+	h.pickImageFn = fn
+	noteViewHooksMu.Unlock()
+}
+
+// SetOpenAttachmentFunc overrides the attachment open/reveal callback (primarily for tests).
+func (a *App) SetOpenAttachmentFunc(fn func(sha256, filename, mimeType string, action editor.AttachmentAction) error) {
+	h := a.noteHooks()
+	noteViewHooksMu.Lock()
+	h.openAttachmentFn = fn
+	noteViewHooksMu.Unlock()
+}
+
+func (a *App) pickImageFileForEditor(onPicked func(uploaded *contracts.UploadedBlob, err error)) {
+	if onPicked == nil {
+		return
+	}
+	h := a.noteHooks()
+	noteViewHooksMu.Lock()
+	custom := h.pickImageFn
+	noteViewHooksMu.Unlock()
+	if custom != nil {
+		custom(onPicked)
+		return
+	}
+
+	go func() {
+		var (
+			paths    []string
+			err      error
+			panicHit bool
+		)
+		func() {
+			defer func() {
+				if recover() != nil {
+					panicHit = true
+				}
+			}()
+			paths, err = mygo.Dialog.Open(mygo.OpenDialogOptions{
+				Title:    "Choose image",
+				Multiple: false,
+				Filters: []mygo.FileFilter{{
+					Name:       "Images",
+					MIMETypes:  []string{"image/*"},
+					Extensions: []string{"png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"},
+				}},
+			})
+		}()
+		if panicHit || err != nil || len(paths) == 0 {
+			if err != nil {
+				onPicked(nil, err)
+			}
+			return
+		}
+		p := paths[0]
+		data, readErr := os.ReadFile(p)
+		if readErr != nil {
+			onPicked(nil, readErr)
+			return
+		}
+		if len(data) == 0 {
+			onPicked(nil, fmt.Errorf("selected image file is empty"))
+			return
+		}
+		name := filepath.Base(p)
+		mimeType := http.DetectContentType(data)
+		if strings.EqualFold(filepath.Ext(name), ".svg") {
+			mimeType = "image/svg+xml"
+		} else if !strings.HasPrefix(strings.ToLower(mimeType), "image/") {
+			if byExt := mime.TypeByExtension(strings.ToLower(filepath.Ext(name))); strings.HasPrefix(strings.ToLower(byExt), "image/") {
+				mimeType = byExt
+			} else {
+				onPicked(nil, fmt.Errorf("%s is not a supported image", name))
+				return
+			}
+		}
+		uploaded, upErr := a.uploadBlob(name, mimeType, data)
+		if upErr != nil {
+			onPicked(nil, upErr)
+			return
+		}
+		onPicked(uploaded, nil)
+	}()
+}
+
+func (a *App) openAttachmentForEditor(sha, filename, mimeType string, action editor.AttachmentAction) error {
+	h := a.noteHooks()
+	noteViewHooksMu.Lock()
+	custom := h.openAttachmentFn
+	noteViewHooksMu.Unlock()
+	if custom != nil {
+		return custom(sha, filename, mimeType, action)
+	}
+
+	blobSvc := a.st.BlobService()
+	if blobSvc == nil {
+		return fmt.Errorf("blob service unavailable")
+	}
+	data, _, err := blobSvc.ReadBytes(context.Background(), sha)
+	if err != nil {
+		return err
+	}
+	safeName := filepath.Base(strings.TrimSpace(filename))
+	if safeName == "" || safeName == "." || safeName == string(filepath.Separator) {
+		safeName = sha[:min(12, len(sha))]
+	}
+	outDir := filepath.Join(os.TempDir(), "mote-attachments", sha[:min(12, len(sha))])
+	if err := os.MkdirAll(outDir, 0o700); err != nil {
+		return err
+	}
+	outPath := filepath.Join(outDir, safeName)
+	if err := os.WriteFile(outPath, data, 0o644); err != nil {
+		return err
+	}
+
+	if action == editor.AttachmentActionReveal {
+		var panicHit bool
+		func() {
+			defer func() {
+				if recover() != nil {
+					panicHit = true
+				}
+			}()
+			mygo.Shell.ShowItemInFolder(outPath)
+		}()
+		if panicHit {
+			a.saveFileWithDialog(safeName, data, "Attachment", nil)
+		}
+		return nil
+	}
+
+	var openErr error
+	var panicHit bool
+	func() {
+		defer func() {
+			if recover() != nil {
+				panicHit = true
+			}
+		}()
+		openErr = mygo.Shell.OpenPath(outPath)
+	}()
+	if panicHit {
+		return fmt.Errorf("cannot open attachment in headless mode")
+	}
+	return openErr
+}
+
+func (a *App) isBlobUnavailableForEditor(sha string) bool {
+	sha = strings.TrimSpace(sha)
+	if sha == "" {
+		return false
+	}
+	h := a.noteHooks()
+	noteViewHooksMu.Lock()
+	if h.blobFailed[sha] {
+		noteViewHooksMu.Unlock()
+		return true
+	}
+	if h.blobChecked[sha] {
+		noteViewHooksMu.Unlock()
+		return false
+	}
+	blobSvc := a.st.BlobService()
+	if blobSvc == nil {
+		noteViewHooksMu.Unlock()
+		return false
+	}
+	h.blobChecked[sha] = true
+	noteViewHooksMu.Unlock()
+
+	go func() {
+		_, _, err := blobSvc.ReadBytes(context.Background(), sha)
+		if err != nil {
+			noteViewHooksMu.Lock()
+			h.blobFailed[sha] = true
+			noteViewHooksMu.Unlock()
+			a.st.Invalidate()
+		}
+	}()
+	return false
+}
+
+func (a *App) wireNoteEditorDirectActions(ed contracts.BlockEditorHandle) {
+	if ed == nil {
+		return
+	}
+	if setter, ok := ed.(imagePickerSetter); ok {
+		setter.SetOnPickImageFile(a.pickImageFileForEditor)
+	}
+	if setter, ok := ed.(attachmentOpenerSetter); ok {
+		setter.SetOnOpenAttachment(a.openAttachmentForEditor)
+	}
+	if setter, ok := ed.(editorToastSetter); ok {
+		setter.SetOnToast(func(kind, title, detail string) {
+			switch kind {
+			case "error":
+				a.ToastError(title, detail)
+			case "success":
+				a.ToastSuccess(title, detail)
+			default:
+				a.ToastInfo(title)
+			}
+		})
+	}
+	if setter, ok := ed.(blobFailedCheckerSetter); ok {
+		setter.SetOnCheckBlobFailed(a.isBlobUnavailableForEditor)
+	}
 }
 
 func focusEditorStart(ed contracts.BlockEditorHandle) {
@@ -354,7 +615,8 @@ func (a *App) renderNoteView(
 		}
 	}
 
-	// Wire UIPrefs.BackspaceToTitle cleanly onto the native block editor.
+	// Wire UIPrefs.BackspaceToTitle and direct manipulation callbacks onto the native block editor.
+	a.wireNoteEditorDirectActions(a.noteEditor)
 	if setter, ok := a.noteEditor.(backspaceToTitleSetter); ok {
 		if prefs.BackspaceToTitle {
 			setter.SetOnBackspaceToTitle(func() {
@@ -484,6 +746,7 @@ func (a *App) renderNoteView(
 						if len(bytes.TrimSpace(previewJSON)) == 0 {
 							previewJSON = tiptap.EmptyDocBytes()
 						}
+						a.wireNoteEditorDirectActions(a.historyPreviewEditor)
 						a.historyPreviewEditor.Render(c, contracts.BlockEditorProps{
 							NoteID:          "rev:" + a.historyDetail.ID,
 							InitialJSON:     previewJSON,
@@ -497,6 +760,11 @@ func (a *App) renderNoteView(
 							PaperWidth:      int(colMaxW),
 							Renderer:        a.renderer,
 							Header:          renderNoteHeader,
+							OnEscape: func() {
+								if a.historyOpen {
+									a.closeHistory()
+								}
+							},
 						})
 						return
 					}
@@ -529,6 +797,13 @@ func (a *App) renderNoteView(
 						OnUpAtDocStart: func() {
 							a.noteFocusRequest = true
 							a.st.Invalidate()
+						},
+						OnEscape: func() {
+							if a.historyOpen {
+								a.closeHistory()
+							} else if a.commentsDrawerOpen {
+								a.CloseCommentsDrawer()
+							}
 						},
 						OnChange: func(ch contracts.EditorChange) {
 							a.scheduleNoteSave(note.ID, a.noteTitle, ch.ContentJSON)
