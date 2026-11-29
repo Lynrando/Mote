@@ -209,13 +209,15 @@ type TemplatePropertyDraft struct {
 	ValueJSON string `json:"value_json"`
 }
 
-// Template represents a reusable note/database entry template stored in SQLite.
+// Template represents a reusable Collection record template stored in SQLite.
 type Template struct {
 	ID           string                           `json:"id"`
+	DatabaseID   *string                          `json:"database_id,omitempty"`
+	IsDefault    bool                             `json:"is_default"`
 	Name         string                           `json:"name"`
 	Icon         string                           `json:"icon"`
 	Description  string                           `json:"description"`
-	Scope        string                           `json:"scope"` // note | database | any
+	Scope        string                           `json:"scope"` // database (Collection-scoped) | note | any
 	TitlePattern string                           `json:"title_pattern"`
 	ContentJSON  json.RawMessage                  `json:"content_json"`
 	Tags         []string                         `json:"tags"`

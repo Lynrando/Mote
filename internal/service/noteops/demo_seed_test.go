@@ -62,6 +62,9 @@ func TestSeedDemoWorkspaceRichContentAndIdempotency(t *testing.T) {
 	if res1.ViewsCreated != 4 {
 		t.Fatalf("expected ViewsCreated=4, got %d (%+v)", res1.ViewsCreated, res1)
 	}
+	if res1.TemplatesCreated != 2 {
+		t.Fatalf("expected TemplatesCreated=2, got %d (%+v)", res1.TemplatesCreated, res1)
+	}
 	if res1.CommentsCreated != 3 {
 		t.Fatalf("expected CommentsCreated=3, got %d (%+v)", res1.CommentsCreated, res1)
 	}
@@ -175,6 +178,12 @@ func TestSeedDemoWorkspaceRichContentAndIdempotency(t *testing.T) {
 	if len(col.Views) != 4 {
 		t.Fatalf("expected 4 custom views on Product Roadmap, got %d (%+v)", len(col.Views), col.Views)
 	}
+	if len(col.Templates) != 2 {
+		t.Fatalf("expected 2 Collection templates on Product Roadmap, got %d (%+v)", len(col.Templates), col.Templates)
+	}
+	if col.Templates[0].Name != "Feature Spec" || !col.Templates[0].IsDefault || col.Templates[1].Name != "Bug Report" || col.Templates[1].IsDefault {
+		t.Fatalf("unexpected seeded Product Roadmap templates: %+v", col.Templates)
+	}
 	if col.RecordCount != 6 {
 		t.Fatalf("expected 6 records in Product Roadmap, got %d", col.RecordCount)
 	}
@@ -211,7 +220,7 @@ func TestSeedDemoWorkspaceRichContentAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SeedDemoWorkspace #2: %v", err)
 	}
-	if !res2.AlreadySeeded || res2.NotesCreated != 0 || res2.RecordsCreated != 0 || res2.ViewsCreated != 0 || res2.CommentsCreated != 0 || res2.ElementsCreated != 0 {
+	if !res2.AlreadySeeded || res2.NotesCreated != 0 || res2.RecordsCreated != 0 || res2.ViewsCreated != 0 || res2.TemplatesCreated != 0 || res2.CommentsCreated != 0 || res2.ElementsCreated != 0 {
 		t.Fatalf("expected second SeedDemoWorkspace to be a no-op, got %+v", res2)
 	}
 

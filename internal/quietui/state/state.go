@@ -815,6 +815,31 @@ func (s *AppState) FindTemplate(id string) (model.Template, bool) {
 	return model.Template{}, false
 }
 
+// CollectionTemplates returns all active templates belonging to the given Collection ID.
+func (s *AppState) CollectionTemplates(dbID string) []model.Template {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]model.Template, 0)
+	for _, tpl := range s.snapshot.Templates {
+		if tpl.DeletedAt == nil && tpl.DatabaseID != nil && *tpl.DatabaseID == dbID {
+			out = append(out, tpl)
+		}
+	}
+	return out
+}
+
+// DefaultCollectionTemplate returns the default template for dbID, if one is set.
+func (s *AppState) DefaultCollectionTemplate(dbID string) (model.Template, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, tpl := range s.snapshot.Templates {
+		if tpl.DeletedAt == nil && tpl.DatabaseID != nil && *tpl.DatabaseID == dbID && tpl.IsDefault {
+			return tpl, true
+		}
+	}
+	return model.Template{}, false
+}
+
 // BacklinkCount returns the number of incoming backlinks pointing to noteID.
 func (s *AppState) BacklinkCount(noteID string) int {
 	s.mu.RLock()

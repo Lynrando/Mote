@@ -593,12 +593,22 @@ func (t *sqlTx) UpsertTemplate(ctx context.Context, tpl model.Template) error {
 	}
 	scope := tpl.Scope
 	if scope == "" {
-		scope = "any"
+		if tpl.DatabaseID != nil && strings.TrimSpace(*tpl.DatabaseID) != "" {
+			scope = "database"
+		} else {
+			scope = "any"
+		}
+	}
+	isDefaultInt := 0
+	if tpl.IsDefault {
+		isDefaultInt = 1
 	}
 	_, err = t.tx.ExecContext(ctx, `
-		INSERT INTO templates (id, name, icon, description, scope, title_pattern, content_json, tags_json, properties_json, sort_order, created_at, updated_at, deleted_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO templates (id, database_id, is_default, name, icon, description, scope, title_pattern, content_json, tags_json, properties_json, sort_order, created_at, updated_at, deleted_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
+			database_id     = excluded.database_id,
+			is_default      = excluded.is_default,
 			name            = excluded.name,
 			icon            = excluded.icon,
 			description     = excluded.description,
@@ -610,12 +620,26 @@ func (t *sqlTx) UpsertTemplate(ctx context.Context, tpl model.Template) error {
 			sort_order      = excluded.sort_order,
 			updated_at      = excluded.updated_at,
 			deleted_at      = excluded.deleted_at
-	`, tpl.ID, tpl.Name, tpl.Icon, tpl.Description, scope, tpl.TitlePattern, contentStr, string(tagsRaw), string(propsRaw), tpl.SortOrder, tpl.CreatedAt, tpl.UpdatedAt, int64PtrArg(tpl.DeletedAt))
+	`, tpl.ID, strPtrArg(tpl.DatabaseID), isDefaultInt, tpl.Name, tpl.Icon, tpl.Description, scope, tpl.TitlePattern, contentStr, string(tagsRaw), string(propsRaw), tpl.SortOrder, tpl.CreatedAt, tpl.UpdatedAt, int64PtrArg(tpl.DeletedAt))
+	return err
+}
+
+func (t *sqlTx) ClearDefaultTemplateForDatabase(ctx context.Context, databaseID, exceptTemplateID string, nowMs int64) error {
+	_, err := t.tx.ExecContext(ctx, `
+		UPDATE templates
+		SET is_default = 0, updated_at = ?
+		WHERE database_id = ? AND is_default != 0 AND id != ?
+	`, nowMs, databaseID, exceptTemplateID)
 	return err
 }
 
 func (t *sqlTx) DeleteTemplateRow(ctx context.Context, id string) error {
 	_, err := t.tx.ExecContext(ctx, `DELETE FROM templates WHERE id = ?`, id)
+	return err
+}
+
+func (t *sqlTx) DeleteTemplatesByDatabase(ctx context.Context, databaseID string) error {
+	_, err := t.tx.ExecContext(ctx, `DELETE FROM templates WHERE database_id = ?`, databaseID)
 	return err
 }
 
@@ -1180,7 +1204,7 @@ func getBlob(ctx context.Context, q queryable, sha256 string) (*model.Blob, erro
 
 func listTemplates(ctx context.Context, q queryable) ([]model.Template, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT id, name, icon, description, scope, title_pattern, content_json, tags_json, properties_json, sort_order, created_at, updated_at, deleted_at
+		SELECT id, database_id, is_default, name, icon, description, scope, title_pattern, content_json, tags_json, properties_json, sort_order, created_at, updated_at, deleted_at
 		FROM templates
 		ORDER BY sort_order ASC, created_at ASC, id ASC
 	`)
@@ -1201,18 +1225,20 @@ func listTemplates(ctx context.Context, q queryable) ([]model.Template, error) {
 
 func getTemplate(ctx context.Context, q queryable, id string) (*model.Template, error) {
 	var (
-		tpl        model.Template
-		contentStr string
-		tagsStr    string
-		propsStr   string
-		delAt      sql.NullInt64
+		tpl          model.Template
+		dbID         sql.NullString
+		isDefaultInt int
+		contentStr   string
+		tagsStr      string
+		propsStr     string
+		delAt        sql.NullInt64
 	)
 	err := q.QueryRowContext(ctx, `
-		SELECT id, name, icon, description, scope, title_pattern, content_json, tags_json, properties_json, sort_order, created_at, updated_at, deleted_at
+		SELECT id, database_id, is_default, name, icon, description, scope, title_pattern, content_json, tags_json, properties_json, sort_order, created_at, updated_at, deleted_at
 		FROM templates
 		WHERE id = ?
 	`, id).Scan(
-		&tpl.ID, &tpl.Name, &tpl.Icon, &tpl.Description, &tpl.Scope, &tpl.TitlePattern,
+		&tpl.ID, &dbID, &isDefaultInt, &tpl.Name, &tpl.Icon, &tpl.Description, &tpl.Scope, &tpl.TitlePattern,
 		&contentStr, &tagsStr, &propsStr, &tpl.SortOrder, &tpl.CreatedAt, &tpl.UpdatedAt, &delAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1221,35 +1247,43 @@ func getTemplate(ctx context.Context, q queryable, id string) (*model.Template, 
 	if err != nil {
 		return nil, err
 	}
-	hydrateTemplateFields(&tpl, contentStr, tagsStr, propsStr, delAt)
+	hydrateTemplateFields(&tpl, dbID, isDefaultInt, contentStr, tagsStr, propsStr, delAt)
 	return &tpl, nil
 }
 
 func scanTemplateRow(rows *sql.Rows) (model.Template, error) {
 	var (
-		tpl        model.Template
-		contentStr string
-		tagsStr    string
-		propsStr   string
-		delAt      sql.NullInt64
+		tpl          model.Template
+		dbID         sql.NullString
+		isDefaultInt int
+		contentStr   string
+		tagsStr      string
+		propsStr     string
+		delAt        sql.NullInt64
 	)
 	if err := rows.Scan(
-		&tpl.ID, &tpl.Name, &tpl.Icon, &tpl.Description, &tpl.Scope, &tpl.TitlePattern,
+		&tpl.ID, &dbID, &isDefaultInt, &tpl.Name, &tpl.Icon, &tpl.Description, &tpl.Scope, &tpl.TitlePattern,
 		&contentStr, &tagsStr, &propsStr, &tpl.SortOrder, &tpl.CreatedAt, &tpl.UpdatedAt, &delAt,
 	); err != nil {
 		return model.Template{}, err
 	}
-	hydrateTemplateFields(&tpl, contentStr, tagsStr, propsStr, delAt)
+	hydrateTemplateFields(&tpl, dbID, isDefaultInt, contentStr, tagsStr, propsStr, delAt)
 	return tpl, nil
 }
 
-func hydrateTemplateFields(tpl *model.Template, contentStr, tagsStr, propsStr string, delAt sql.NullInt64) {
+func hydrateTemplateFields(tpl *model.Template, dbID sql.NullString, isDefaultInt int, contentStr, tagsStr, propsStr string, delAt sql.NullInt64) {
+	tpl.DatabaseID = nullStrPtr(dbID)
+	tpl.IsDefault = isDefaultInt != 0
 	if contentStr == "" {
 		contentStr = `{"type":"doc","content":[{"type":"paragraph"}]}`
 	}
 	tpl.ContentJSON = json.RawMessage(contentStr)
 	if tpl.Scope == "" {
-		tpl.Scope = "any"
+		if tpl.DatabaseID != nil && strings.TrimSpace(*tpl.DatabaseID) != "" {
+			tpl.Scope = "database"
+		} else {
+			tpl.Scope = "any"
+		}
 	}
 	var tags []string
 	if tagsStr != "" {

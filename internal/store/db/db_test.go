@@ -99,90 +99,122 @@ func TestBuiltinTemplatesSeedingAndRoundTrip(t *testing.T) {
 		t.Fatalf("sqlite.Open: %v", err)
 	}
 
-	// 1. Fresh DB must seed exactly 3 Chinese built-in templates.
+	// 1. Fresh DB must NOT auto-seed legacy global system templates (templates live inside Collections, #40).
 	tpls, err := store.ListTemplates(ctx)
 	if err != nil {
 		t.Fatalf("ListTemplates: %v", err)
 	}
-	if len(tpls) != 3 {
-		t.Fatalf("expected 3 seeded built-in templates, got %d", len(tpls))
-	}
-	names := []string{tpls[0].Name, tpls[1].Name, tpls[2].Name}
-	if names[0] != "会议纪要" || names[1] != "读书笔记" || names[2] != "技术方案" {
-		t.Fatalf("unexpected built-in template names: %v", names)
-	}
-	for _, tpl := range tpls {
-		if tpl.Scope != "any" || tpl.Icon == "" || len(tpl.ContentJSON) == 0 {
-			t.Fatalf("unexpected built-in template metadata: %+v", tpl)
-		}
+	if len(tpls) != 0 {
+		t.Fatalf("expected 0 legacy global templates on fresh DB, got %d", len(tpls))
 	}
 
-	// 2. Soft-delete all 3 built-in templates, close & reopen DB -> MUST NOT re-seed deleted built-ins!
+	// 2. Upsert two Collection-scoped templates (one default) and verify database_id + is_default round-trip.
 	now := time.Now().UnixMilli()
+	colID := model.NewUUIDv7()
+	tpl1ID := model.NewUUIDv7()
+	tpl2ID := model.NewUUIDv7()
 	err = store.WithTx(ctx, func(tx db.Tx) error {
-		for _, tpl := range tpls {
-			tpl.DeletedAt = &now
-			tpl.UpdatedAt = now
-			if err := tx.UpsertTemplate(ctx, tpl); err != nil {
-				return err
-			}
+		if err := tx.UpsertDatabase(ctx, model.Database{
+			ID:        colID,
+			Name:      "Roadmap",
+			SortOrder: "a0",
+			CreatedAt: now,
+			UpdatedAt: now,
+		}); err != nil {
+			return err
 		}
-		return nil
+		if err := tx.UpsertTemplate(ctx, model.Template{
+			ID:           tpl1ID,
+			DatabaseID:   &colID,
+			IsDefault:    true,
+			Name:         "Feature Spec",
+			Icon:         "📐",
+			Description:  "Structured spec",
+			Scope:        "database",
+			TitlePattern: "Feature Spec — {{date}}",
+			ContentJSON:  json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"{{weekday}}"}]}]}`),
+			Tags:         []string{"spec"},
+			Properties: map[string]model.TemplatePropertyDraft{
+				"prop-status": {ValueType: "status", ValueJSON: `"opt_todo"`},
+			},
+			SortOrder: "a0",
+			CreatedAt: now,
+			UpdatedAt: now,
+		}); err != nil {
+			return err
+		}
+		return tx.UpsertTemplate(ctx, model.Template{
+			ID:           tpl2ID,
+			DatabaseID:   &colID,
+			IsDefault:    false,
+			Name:         "Bug Report",
+			Icon:         "🐛",
+			Scope:        "database",
+			TitlePattern: "Bug — {{date}}",
+			ContentJSON:  json.RawMessage(`{"type":"doc","content":[{"type":"paragraph"}]}`),
+			Properties:   map[string]model.TemplatePropertyDraft{},
+			SortOrder:    "a1",
+			CreatedAt:    now + 1,
+			UpdatedAt:    now + 1,
+		})
 	})
 	if err != nil {
-		t.Fatalf("soft delete built-ins: %v", err)
+		t.Fatalf("UpsertTemplate collection templates: %v", err)
+	}
+
+	// ClearDefaultTemplateForDatabase keeps only tpl2ID as default when switching default.
+	err = store.WithTx(ctx, func(tx db.Tx) error {
+		if err := tx.ClearDefaultTemplateForDatabase(ctx, colID, tpl2ID, now+10); err != nil {
+			return err
+		}
+		t2, err := tx.GetTemplate(ctx, tpl2ID)
+		if err != nil || t2 == nil {
+			return err
+		}
+		t2.IsDefault = true
+		t2.UpdatedAt = now + 10
+		return tx.UpsertTemplate(ctx, *t2)
+	})
+	if err != nil {
+		t.Fatalf("switch default template: %v", err)
 	}
 	_ = store.Close()
 
+	// 3. Reopen DB and verify database_id, is_default, and properties persisted cleanly.
 	store2, err := sqlite.Open(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("reopen sqlite: %v", err)
 	}
 	defer store2.Close()
 
-	afterReopen, err := store2.ListTemplates(ctx)
-	if err != nil {
-		t.Fatalf("ListTemplates after reopen: %v", err)
+	got1, err := store2.GetTemplate(ctx, tpl1ID)
+	if err != nil || got1 == nil {
+		t.Fatalf("GetTemplate tpl1: %v", err)
 	}
-	if len(afterReopen) != 3 {
-		t.Fatalf("expected 3 soft-deleted rows (not re-seeded), got %d", len(afterReopen))
+	if got1.DatabaseID == nil || *got1.DatabaseID != colID || got1.IsDefault {
+		t.Fatalf("expected tpl1 database_id=%s is_default=false, got %+v", colID, got1)
 	}
-	for _, tpl := range afterReopen {
-		if tpl.DeletedAt == nil {
-			t.Fatalf("expected soft-deleted template %q to stay deleted after reopen", tpl.Name)
-		}
+	if got1.Properties["prop-status"].ValueJSON != `"opt_todo"` {
+		t.Fatalf("unexpected tpl1 properties: %+v", got1.Properties)
 	}
 
-	// 3. Upsert & Get custom template with tags and properties.
-	customID := model.NewUUIDv7()
-	err = store2.WithTx(ctx, func(tx db.Tx) error {
-		return tx.UpsertTemplate(ctx, model.Template{
-			ID:           customID,
-			Name:         "自定义周报",
-			Icon:         "🗓️",
-			Description:  "每周总结",
-			Scope:        "database",
-			TitlePattern: "{{date}} 周报",
-			ContentJSON:  json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"{{weekday}}"}]}]}`),
-			Tags:         []string{"周报", "复盘"},
-			Properties: map[string]model.TemplatePropertyDraft{
-				"prop-status": {ValueType: "select", ValueJSON: `"doing"`},
-			},
-			SortOrder: "a3",
-			CreatedAt: now,
-			UpdatedAt: now,
-		})
-	})
-	if err != nil {
-		t.Fatalf("UpsertTemplate custom: %v", err)
+	got2, err := store2.GetTemplate(ctx, tpl2ID)
+	if err != nil || got2 == nil {
+		t.Fatalf("GetTemplate tpl2: %v", err)
+	}
+	if got2.DatabaseID == nil || *got2.DatabaseID != colID || !got2.IsDefault {
+		t.Fatalf("expected tpl2 database_id=%s is_default=true, got %+v", colID, got2)
 	}
 
-	got, err := store2.GetTemplate(ctx, customID)
-	if err != nil || got == nil {
-		t.Fatalf("GetTemplate: %v", err)
+	// 4. DeleteTemplatesByDatabase removes all templates belonging to colID.
+	if err := store2.WithTx(ctx, func(tx db.Tx) error {
+		return tx.DeleteTemplatesByDatabase(ctx, colID)
+	}); err != nil {
+		t.Fatalf("DeleteTemplatesByDatabase: %v", err)
 	}
-	if got.Name != "自定义周报" || got.Scope != "database" || len(got.Tags) != 2 || got.Properties["prop-status"].ValueJSON != `"doing"` {
-		t.Fatalf("unexpected custom template round-trip: %+v", got)
+	remaining, err := store2.ListTemplates(ctx)
+	if err != nil || len(remaining) != 0 {
+		t.Fatalf("expected 0 templates after DeleteTemplatesByDatabase, got %d err=%v", len(remaining), err)
 	}
 }
 

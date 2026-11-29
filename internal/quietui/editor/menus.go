@@ -1,11 +1,9 @@
 package editor
 
 import (
-	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -81,23 +79,11 @@ var baseSlashCommands = []SlashCommandItem{
 
 // FilterSlashCommands returns slash commands across all Notion-style groups matching query
 // across English title, subtitle, alias, Chinese/pinyin keywords, and markdown trigger.
-func FilterSlashCommands(query string, templates []contracts.TemplateSummary) []SlashCommandItem {
+// Templates live exclusively inside Collections (see #40), so legacy global templates are omitted from "/".
+func FilterSlashCommands(query string, _ []contracts.TemplateSummary) []SlashCommandItem {
 	q := strings.ToLower(strings.TrimSpace(query))
-	all := make([]SlashCommandItem, 0, len(baseSlashCommands)+len(templates))
+	all := make([]SlashCommandItem, 0, len(baseSlashCommands))
 	all = append(all, baseSlashCommands...)
-	for _, tpl := range templates {
-		all = append(all, SlashCommandItem{
-			ID:          "tpl:" + tpl.ID,
-			Group:       "Templates",
-			Label:       tpl.Name,
-			Description: tpl.Description,
-			Shortcut:    "tpl",
-			Keywords:    []string{"mb", "tpl", "template", "snippet", "模板", "片段", strings.ToLower(tpl.Name), strings.ToLower(tpl.Description)},
-			IconName:    "sparkles",
-			IconHue:     "purple",
-			TemplateID:  tpl.ID,
-		})
-	}
 	if q == "" {
 		return all
 	}
@@ -331,18 +317,8 @@ func (e *BlockEditor) closeInlineMenus() {
 	e.linkMenu.lastHoveredRow = 0
 }
 
-func (e *BlockEditor) templatesList(props contracts.BlockEditorProps) []contracts.TemplateSummary {
-	if len(props.Templates) > 0 {
-		return props.Templates
-	}
-	if e.deps.Templates != nil {
-		return e.deps.Templates()
-	}
-	return nil
-}
-
 func (e *BlockEditor) handleSlashMenuKey(key ui.Key, props contracts.BlockEditorProps) bool {
-	items := FilterSlashCommands(e.slashMenu.query, e.templatesList(props))
+	items := FilterSlashCommands(e.slashMenu.query, nil)
 	switch key {
 	case ui.KeyEscape:
 		e.slashMenu.open = false
@@ -505,43 +481,6 @@ func (e *BlockEditor) executeSlashCommand(c *ui.Context, cmd SlashCommandItem, p
 			}
 			delete(e.richStates, blk.ID)
 			delete(e.richStates, target.ID)
-			return true
-		})
-		return
-	}
-
-	// Template snippet insertion via deps.OnInsertTemplate + tiptap.ApplyTemplateVariables.
-	if cmd.TemplateID != "" {
-		if e.deps.OnInsertTemplate == nil {
-			return
-		}
-		rawTpl, err := e.deps.OnInsertTemplate(cmd.TemplateID)
-		if err != nil || len(rawTpl) == 0 {
-			return
-		}
-		if applied, err := tiptap.ApplyTemplateVariables(rawTpl, time.Now()); err == nil {
-			rawTpl = json.RawMessage(applied)
-		}
-		tplDoc := DecodeDocument(rawTpl)
-		if len(tplDoc.Blocks) == 0 {
-			return
-		}
-		e.mutateStructural(props, func() bool {
-			removeTrigger()
-			target := unwrapListItemTarget()
-			if strings.TrimSpace(InlinesPlainText(target.Inlines)) == "" {
-				e.doc.ReplaceBlock(target.ID, tplDoc.Blocks...)
-				delete(e.richStates, blk.ID)
-				delete(e.richStates, target.ID)
-			} else {
-				prevID := target.ID
-				for _, tb := range tplDoc.Blocks {
-					e.doc.InsertBlockAfter(prevID, tb)
-					prevID = tb.ID
-				}
-			}
-			e.focusedBlockID = tplDoc.Blocks[0].ID
-			e.requestFocusBlockID = tplDoc.Blocks[0].ID
 			return true
 		})
 		return
@@ -840,7 +779,7 @@ func (e *BlockEditor) renderSlashMenuOverlay(c *ui.Context, props contracts.Bloc
 	if !e.slashMenu.open || props.ReadOnly {
 		return
 	}
-	items := FilterSlashCommands(e.slashMenu.query, e.templatesList(props))
+	items := FilterSlashCommands(e.slashMenu.query, nil)
 	anchor := e.caretAnchorRect(48, 100)
 	if e.slashMenu.fromHandle && (e.slashMenu.handleAnchorRect.W > 0 || e.slashMenu.handleAnchorRect.H > 0) {
 		anchor = e.slashMenu.handleAnchorRect

@@ -126,7 +126,9 @@ type Tx interface {
 	ListTemplates(ctx context.Context) ([]model.Template, error)
 	GetTemplate(ctx context.Context, id string) (*model.Template, error)
 	UpsertTemplate(ctx context.Context, tpl model.Template) error
+	ClearDefaultTemplateForDatabase(ctx context.Context, databaseID, exceptTemplateID string, nowMs int64) error
 	DeleteTemplateRow(ctx context.Context, id string) error
+	DeleteTemplatesByDatabase(ctx context.Context, databaseID string) error
 
 	// Note Links
 	ReplaceNoteLinks(ctx context.Context, sourceNoteID string, links []model.NoteLink) error
