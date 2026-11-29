@@ -10,6 +10,7 @@ import (
 	"image/png"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"runtime"
@@ -21,6 +22,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/Lynrando/Mote/internal/assets"
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/quietui/state"
 	"github.com/Lynrando/Mote/internal/service/blob"
@@ -186,42 +188,118 @@ func ShouldHideOnClose(hideOnClose, quitting, trayAvailable, hasDock bool) bool 
 	return trayAvailable || hasDock
 }
 
-// BuildTrayIconPNG renders a crisp 32x32 Retina monochrome template PNG icon for the system tray / menu bar.
-// macOS tints template icons (IconIsTemplate=true) automatically for light and dark menu bars.
-func BuildTrayIconPNG() []byte {
-	const size = 32
-	img := image.NewNRGBA(image.Rect(0, 0, size, size))
-	black := color.NRGBA{R: 0, G: 0, B: 0, A: 255}
+// ShouldSetRuntimeDockIcon reports whether Mote should inject its embedded PNG
+// into the macOS Dock at runtime (unpackaged `go run` / standalone binary runs).
+// Packaged .app bundles already supply the full multi-resolution AppIcon.icns.
+func ShouldSetRuntimeDockIcon(hasDock, isPackaged bool) bool {
+	return hasDock && !isPackaged
+}
 
-	// Draw a clean rounded-square border (4..27) representing a quiet notebook page.
-	for y := 4; y <= 27; y++ {
-		for x := 4; x <= 27; x++ {
-			inCorner := (x <= 5 || x >= 26) && (y <= 5 || y >= 26)
-			if inCorner {
-				continue
-			}
-			isBorder := x == 4 || x == 5 || x == 26 || x == 27 || y == 4 || y == 5 || y == 26 || y == 27
-			if isBorder {
-				img.SetNRGBA(x, y, black)
-			}
+type trayVec2 struct{ x, y float64 }
+
+func traySDRoundBox(p, c, b trayVec2, r float64) float64 {
+	qx := math.Abs(p.x-c.x) - b.x + r
+	qy := math.Abs(p.y-c.y) - b.y + r
+	return math.Hypot(math.Max(qx, 0), math.Max(qy, 0)) + math.Min(math.Max(qx, qy), 0) - r
+}
+
+func traySDSegment(p, a, b trayVec2) float64 {
+	pax, pay := p.x-a.x, p.y-a.y
+	bax, bay := b.x-a.x, b.y-a.y
+	h := (pax*bax + pay*bay) / (bax*bax + bay*bay)
+	if h < 0 {
+		h = 0
+	} else if h > 1 {
+		h = 1
+	}
+	return math.Hypot(pax-bax*h, pay-bay*h)
+}
+
+func traySDConvexPoly(p trayVec2, pts []trayVec2) float64 {
+	d := math.Inf(1)
+	s := 1.0
+	n := len(pts)
+	for i := 0; i < n; i++ {
+		a := pts[i]
+		b := pts[(i+1)%n]
+		if dist := traySDSegment(p, a, b); dist < d {
+			d = dist
+		}
+		cond1 := p.y >= a.y
+		cond2 := p.y < b.y
+		cond3 := (b.x-a.x)*(p.y-a.y) > (b.y-a.y)*(p.x-a.x)
+		if (cond1 && cond2 && cond3) || (!cond1 && !cond2 && !cond3) {
+			s = -s
 		}
 	}
+	return s * d
+}
 
-	// Draw a crisp geometric "M" monogram centered inside (x: 10..21, y: 10..21).
-	for y := 10; y <= 21; y++ {
-		img.SetNRGBA(10, y, black)
-		img.SetNRGBA(11, y, black)
-		img.SetNRGBA(20, y, black)
-		img.SetNRGBA(21, y, black)
+// BuildTrayIconPNG renders a crisp 32x32 Retina monochrome template PNG icon for the
+// system tray / menu bar matching Mote's geometric folded-ribbon "M" brand mark.
+// macOS tints template icons (IconIsTemplate=true) automatically for light and dark menu bars.
+func BuildTrayIconPNG() []byte {
+	const (
+		size        = 32
+		ss          = 4 // 4x4 supersampling for smooth Retina antialiasing
+		pillarAlpha = 0.72
+	)
+	img := image.NewNRGBA(image.Rect(0, 0, size, size))
+
+	// Folded-ribbon diagonal wings matching the official Mote monogram proportions
+	// (25x21 bounding envelope centered in 32x32, aspect ~1.19, V-apex at ~82% height).
+	leftWing := []trayVec2{
+		{3.5, 5.5},
+		{9.1, 5.5},
+		{18.3, 21.8},
+		{13.7, 21.8},
 	}
-	for step := 0; step <= 5; step++ {
-		y := 11 + step
-		lx := 11 + step
-		rx := 20 - step
-		img.SetNRGBA(lx, y, black)
-		img.SetNRGBA(lx+1, y, black)
-		img.SetNRGBA(rx, y, black)
-		img.SetNRGBA(rx-1, y, black)
+	rightWing := []trayVec2{
+		{22.9, 5.5},
+		{28.5, 5.5},
+		{18.3, 21.8},
+		{13.7, 21.8},
+	}
+
+	for y := 0; y < size; y++ {
+		for x := 0; x < size; x++ {
+			var alphaAcc float64
+			for sy := 0; sy < ss; sy++ {
+				for sx := 0; sx < ss; sx++ {
+					p := trayVec2{
+						x: float64(x) + (float64(sx)+0.5)/float64(ss),
+						y: float64(y) + (float64(sy)+0.5)/float64(ss),
+					}
+					// Clip cleanly to the outer rounded monogram envelope so top corners remain crisp.
+					if traySDRoundBox(p, trayVec2{16.0, 16.0}, trayVec2{12.5, 10.5}, 1.2) > 0 {
+						continue
+					}
+					dLP := traySDRoundBox(p, trayVec2{6.2, 16.0}, trayVec2{2.7, 10.5}, 1.35)
+					dRP := traySDRoundBox(p, trayVec2{25.8, 16.0}, trayVec2{2.7, 10.5}, 1.35)
+					dLW := traySDConvexPoly(p, leftWing) - 0.35
+					dRW := traySDConvexPoly(p, rightWing) - 0.35
+
+					inLP := dLP <= 0
+					inRP := dRP <= 0
+					inLW := dLW <= 0
+					inRW := dRW <= 0
+
+					// Crisp negative-space crease where the overlapping right ribbon crosses the left wing.
+					inFoldCrease := dRW > 0 && dRW < 1.15 && inLW
+					if inRW {
+						alphaAcc += 1.0
+					} else if inLW && !inFoldCrease {
+						alphaAcc += 1.0
+					} else if (inLP || inRP) && !inFoldCrease {
+						alphaAcc += pillarAlpha
+					}
+				}
+			}
+			a := uint8(math.Round((alphaAcc / float64(ss*ss)) * 255.0))
+			if a > 0 {
+				img.SetNRGBA(x, y, color.NRGBA{R: 0, G: 0, B: 0, A: a})
+			}
+		}
 	}
 
 	var buf bytes.Buffer
@@ -542,6 +620,9 @@ func Run(opts Options) error {
 			mainViewFn(c)
 			syncNativeThemeSource()
 		})))
+		if err := w.SetIcon(assets.AppIconPNG()); err != nil {
+			logger.Debug("failed to set main window icon", "error", err)
+		}
 		unsubInv := appState.AddInvalidateListener(func() {
 			if !w.IsDestroyed() {
 				w.Invalidate()
@@ -611,6 +692,9 @@ func Run(opts Options) error {
 			}
 			syncNativeThemeSource()
 		})))
+		if err := w.SetIcon(assets.AppIconPNG()); err != nil {
+			logger.Debug("failed to set quick note window icon", "error", err)
+		}
 		unsubInv := appState.AddInvalidateListener(func() {
 			if !w.IsDestroyed() {
 				w.Invalidate()
@@ -636,6 +720,12 @@ func Run(opts Options) error {
 	}
 
 	mygo.App.WhenReady(func() {
+		if ShouldSetRuntimeDockIcon(hasDock, mygo.App.IsPackaged()) {
+			if err := mygo.App.Dock.SetIcon(assets.AppIconPNG()); err != nil {
+				logger.Warn("failed to set macOS Dock icon", "error", err)
+			}
+		}
+
 		src := SyncThemeFromPrefs(appState.Prefs(), mygo.Theme.IsDark())
 		mu.Lock()
 		lastThemeSource = src

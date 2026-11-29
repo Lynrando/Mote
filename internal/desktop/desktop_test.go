@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"image/color"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
@@ -184,6 +185,41 @@ func TestTrayIconPNGAndHideOnCloseDecision(t *testing.T) {
 	}
 	if b := img.Bounds(); b.Dx() != 32 || b.Dy() != 32 {
 		t.Fatalf("expected 32x32 tray icon, got %dx%d", b.Dx(), b.Dy())
+	}
+
+	// Verify pure monochrome macOS template PNG invariants:
+	// transparent corners, pure black RGB on all painted pixels, and bold opaque silhouette.
+	b := img.Bounds()
+	for _, pt := range [][2]int{{0, 0}, {31, 0}, {0, 31}, {31, 31}} {
+		c := color.NRGBAModel.Convert(img.At(pt[0], pt[1])).(color.NRGBA)
+		if c.A != 0 {
+			t.Errorf("tray icon corner (%d,%d) alpha = %d, want 0", pt[0], pt[1], c.A)
+		}
+	}
+	opaquePixels := 0
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			c := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+			if c.A > 0 && (c.R != 0 || c.G != 0 || c.B != 0) {
+				t.Fatalf("tray icon template pixel (%d,%d) must be monochrome black, got RGB=(%d,%d,%d)", x, y, c.R, c.G, c.B)
+			}
+			if c.A == 255 {
+				opaquePixels++
+			}
+		}
+	}
+	if opaquePixels < 80 {
+		t.Fatalf("expected substantial opaque folded-ribbon M silhouette, got only %d opaque pixels", opaquePixels)
+	}
+
+	if !desktop.ShouldSetRuntimeDockIcon(true, false) {
+		t.Fatal("expected runtime Dock icon injection when running unpackaged on macOS")
+	}
+	if desktop.ShouldSetRuntimeDockIcon(true, true) {
+		t.Fatal("must NOT override packaged .app bundle Dock icon")
+	}
+	if desktop.ShouldSetRuntimeDockIcon(false, false) {
+		t.Fatal("must NOT call macOS Dock icon API on platforms without a Dock")
 	}
 
 	if !desktop.ShouldHideOnClose(true, false, true, false) {
