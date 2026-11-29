@@ -471,23 +471,18 @@ func TestPinToDesktopEntryPointsAcrossShellUI(t *testing.T) {
 		t.Fatalf("expected pending main editor edit flushed before pinning, got %+v err=%v", flushed, err)
 	}
 
-	// --- Entry Point 2: Document "..." Menu -> "Pin to desktop" ---
+	// --- Entry Point 2: Document "..." Menu must NOT duplicate adjacent Topbar "Pin to desktop" ---
 	if err := tt.Click("More actions"); err != nil {
 		t.Fatalf("click More actions: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Pin to desktop") {
-		t.Fatalf("expected 'Pin to desktop' in docmenu, texts=%v", tt.Texts())
+	if tt.HasText("Pin to desktop") {
+		t.Fatalf("expected docmenu NOT to duplicate adjacent Topbar 'Pin to desktop', texts=%v", tt.Texts())
 	}
-	if err := tt.Click("Pin to desktop"); err != nil {
-		t.Fatalf("click docmenu Pin to desktop: %v", err)
-	}
+	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 	if fx.app.docMenuOpen {
-		t.Fatal("expected docmenu to close after clicking Pin to desktop")
-	}
-	if len(pinnedIDs) != 2 || pinnedIDs[1] != fx.richNoteID {
-		t.Fatalf("docmenu Pin to desktop got %v, want second=%s", pinnedIDs, fx.richNoteID)
+		t.Fatal("expected docmenu to close on Escape")
 	}
 
 	// --- Entry Point 3: Sidebar Note Row context menu -> "Pin to desktop" ---
@@ -506,8 +501,8 @@ func TestPinToDesktopEntryPointsAcrossShellUI(t *testing.T) {
 		t.Fatalf("click sidebar Pin to desktop: %v", err)
 	}
 	tt.Frame()
-	if len(pinnedIDs) != 3 || pinnedIDs[2] != fx.otherNoteID {
-		t.Fatalf("sidebar Pin to desktop got %v, want third=%s", pinnedIDs, fx.otherNoteID)
+	if len(pinnedIDs) != 2 || pinnedIDs[1] != fx.otherNoteID {
+		t.Fatalf("sidebar Pin to desktop got %v, want second=%s", pinnedIDs, fx.otherNoteID)
 	}
 
 	// Verify whiteboard row context menu in sidebar does NOT show "Pin to desktop".
@@ -548,8 +543,8 @@ func TestPinToDesktopEntryPointsAcrossShellUI(t *testing.T) {
 		t.Fatalf("click Home card Pin to desktop: %v", err)
 	}
 	tt.Frame()
-	if len(pinnedIDs) != 4 || pinnedIDs[3] != rootNote.ID {
-		t.Fatalf("home card Pin to desktop got %v, want fourth=%s", pinnedIDs, rootNote.ID)
+	if len(pinnedIDs) != 3 || pinnedIDs[2] != rootNote.ID {
+		t.Fatalf("home card Pin to desktop got %v, want third=%s", pinnedIDs, rootNote.ID)
 	}
 }
 
