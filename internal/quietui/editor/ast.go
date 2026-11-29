@@ -1683,12 +1683,13 @@ func (d *DocumentAST) convertSingleListItem(item *BlockNode, targetKind string) 
 // --- Immutable 200-step Undo/Redo History Stack ---
 
 type historyEntry struct {
-	Doc          *DocumentAST
-	FocusBlockID string
-	SelAnchor    int
-	SelCaret     int
-	CoalesceKey  string
-	Timestamp    time.Time
+	Doc             *DocumentAST
+	FocusBlockID    string
+	SelectedBlockID string
+	SelAnchor       int
+	SelCaret        int
+	CoalesceKey     string
+	Timestamp       time.Time
 }
 
 // HistoryStack stores up to 200 immutable DocumentAST snapshots with typing coalescing.
@@ -1700,6 +1701,12 @@ type HistoryStack struct {
 
 // Push records the state *before* a mutation.
 func (h *HistoryStack) Push(before *DocumentAST, focusID string, anchor, caret int, coalesceKey string, now time.Time) {
+	h.PushWithSelection(before, focusID, "", anchor, caret, coalesceKey, now)
+}
+
+// PushWithSelection records the state *before* a mutation, preserving either a focused
+// text block ID or a selected non-text block ID so Undo/Redo restores keyboard focus cleanly.
+func (h *HistoryStack) PushWithSelection(before *DocumentAST, focusID, selectedID string, anchor, caret int, coalesceKey string, now time.Time) {
 	if before == nil {
 		return
 	}
@@ -1715,12 +1722,13 @@ func (h *HistoryStack) Push(before *DocumentAST, focusID string, anchor, caret i
 		}
 	}
 	h.undo = append(h.undo, historyEntry{
-		Doc:          before.Clone(),
-		FocusBlockID: focusID,
-		SelAnchor:    anchor,
-		SelCaret:     caret,
-		CoalesceKey:  coalesceKey,
-		Timestamp:    now,
+		Doc:             before.Clone(),
+		FocusBlockID:    focusID,
+		SelectedBlockID: selectedID,
+		SelAnchor:       anchor,
+		SelCaret:        caret,
+		CoalesceKey:     coalesceKey,
+		Timestamp:       now,
 	})
 	if len(h.undo) > maxHistorySteps {
 		copy(h.undo, h.undo[1:])
@@ -1750,14 +1758,20 @@ func (h *HistoryStack) RedoLen() int  { return len(h.redo) }
 
 // Undo pops the latest undo entry, pushing current onto redo.
 func (h *HistoryStack) Undo(current *DocumentAST, focusID string, anchor, caret int) (historyEntry, bool) {
+	return h.UndoWithSelection(current, focusID, "", anchor, caret)
+}
+
+// UndoWithSelection pops the latest undo entry while saving both focusID and selectedID onto redo.
+func (h *HistoryStack) UndoWithSelection(current *DocumentAST, focusID, selectedID string, anchor, caret int) (historyEntry, bool) {
 	if len(h.undo) == 0 {
 		return historyEntry{}, false
 	}
 	h.redo = append(h.redo, historyEntry{
-		Doc:          current.Clone(),
-		FocusBlockID: focusID,
-		SelAnchor:    anchor,
-		SelCaret:     caret,
+		Doc:             current.Clone(),
+		FocusBlockID:    focusID,
+		SelectedBlockID: selectedID,
+		SelAnchor:       anchor,
+		SelCaret:        caret,
 	})
 	if len(h.redo) > maxHistorySteps {
 		h.redo = h.redo[1:]
@@ -1772,14 +1786,20 @@ func (h *HistoryStack) Undo(current *DocumentAST, focusID string, anchor, caret 
 
 // Redo pops the latest redo entry, pushing current onto undo.
 func (h *HistoryStack) Redo(current *DocumentAST, focusID string, anchor, caret int) (historyEntry, bool) {
+	return h.RedoWithSelection(current, focusID, "", anchor, caret)
+}
+
+// RedoWithSelection pops the latest redo entry while saving both focusID and selectedID onto undo.
+func (h *HistoryStack) RedoWithSelection(current *DocumentAST, focusID, selectedID string, anchor, caret int) (historyEntry, bool) {
 	if len(h.redo) == 0 {
 		return historyEntry{}, false
 	}
 	h.undo = append(h.undo, historyEntry{
-		Doc:          current.Clone(),
-		FocusBlockID: focusID,
-		SelAnchor:    anchor,
-		SelCaret:     caret,
+		Doc:             current.Clone(),
+		FocusBlockID:    focusID,
+		SelectedBlockID: selectedID,
+		SelAnchor:       anchor,
+		SelCaret:        caret,
 	})
 	if len(h.undo) > maxHistorySteps {
 		h.undo = h.undo[1:]
