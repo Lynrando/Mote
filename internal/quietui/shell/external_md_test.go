@@ -453,3 +453,588 @@ func TestExternalMDMissingFileStateAndVisualRenderAllThemes(t *testing.T) {
 		}
 	}
 }
+
+func TestExternalMDCloseGuardSaveDiscardCancelAndEnterSafety(t *testing.T) {
+	fx := newEmptyWorkspaceFixture(t)
+	defer fx.cleanup()
+
+	extDir := filepath.Join(t.TempDir(), "notes")
+	if err := os.MkdirAll(extDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	mdPath := filepath.Join(extDir, "draft.md")
+	origContent := "# Draft Plan\n\nOriginal content on disk.\n"
+	if err := os.WriteFile(mdPath, []byte(origContent), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	var (
+		closeCalls      int
+		forceCloseCalls int
+		editedHistory   []bool
+	)
+	sess := fx.app.NewExternalMDSession(mdPath, ExternalMDHooks{
+		SetDocumentEdited: func(edited bool) { editedHistory = append(editedHistory, edited) },
+		CloseWindow:       func() { closeCalls++ },
+		ForceCloseWindow:  func() { forceCloseCalls++ },
+	})
+	defer sess.Close()
+
+	tt := ui.NewTesterWith(sess.View, 820, 720, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.SetTitleBar(ui.TitleBar{Height: 48, Left: 68, Bottom: 30})
+	tt.Frame()
+	tt.Frame()
+
+	// 1. Clean close proceeds immediately without opening prompt.
+	if !sess.RequestClose() {
+		t.Fatal("expected clean session RequestClose() == true")
+	}
+	if sess.IsClosePromptOpen() {
+		t.Fatal("clean close must not open unsaved close prompt")
+	}
+
+	// 2. Edit document -> dirty == true -> RequestClose() intercepts and opens Save / Discard / Cancel prompt.
+	sess.Editor().Focus()
+	tt.Frame()
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	tt.Type("Unsaved draft line. ")
+	tt.Frame()
+
+	if !sess.IsDirty() {
+		t.Fatal("expected dirty == true after editing")
+	}
+	if len(editedHistory) == 0 || !editedHistory[len(editedHistory)-1] {
+		t.Fatalf("expected SetDocumentEdited(true) notified, history=%v", editedHistory)
+	}
+
+	if sess.RequestClose() {
+		t.Fatal("expected dirty session RequestClose() == false to block immediate close")
+	}
+	tt.Frame()
+
+	if !sess.IsClosePromptOpen() {
+		t.Fatal("expected IsClosePromptOpen() == true after dirty RequestClose()")
+	}
+	if !tt.HasText("Save changes to draft.md?") || !tt.HasText("Your edits haven't been saved to disk yet.") {
+		t.Fatalf("expected calm unsaved close title & subtitle, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Save & Close") || !tt.HasText("Discard") || !tt.HasText("Cancel") {
+		t.Fatalf("expected Save & Close / Discard / Cancel buttons, texts=%v", tt.Texts())
+	}
+
+	// 3. Bare Enter MUST NOT trigger Discard, close the window, or silently touch disk!
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if !sess.IsClosePromptOpen() || forceCloseCalls != 0 || closeCalls != 0 {
+		t.Fatalf("bare Enter must not trigger Discard or close window: promptOpen=%v force=%d close=%d",
+			sess.IsClosePromptOpen(), forceCloseCalls, closeCalls)
+	}
+	diskNow, _ := os.ReadFile(mdPath)
+	if string(diskNow) != origContent {
+		t.Fatalf("bare Enter must not modify disk file, got:\n%s", string(diskNow))
+	}
+
+	// 4. Esc dismisses prompt without closing window and preserves edits.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if sess.IsClosePromptOpen() || forceCloseCalls != 0 || closeCalls != 0 || !sess.IsDirty() {
+		t.Fatalf("Esc should dismiss prompt and stay open with edits intact: prompt=%v force=%d close=%d dirty=%v",
+			sess.IsClosePromptOpen(), forceCloseCalls, closeCalls, sess.IsDirty())
+	}
+
+	// 5. Cancel button dismisses prompt without closing window.
+	if sess.RequestClose() {
+		t.Fatal("expected second dirty RequestClose() == false")
+	}
+	tt.Frame()
+	if err := tt.Click("Cancel"); err != nil {
+		t.Fatalf("click Cancel: %v", err)
+	}
+	tt.Frame()
+	if sess.IsClosePromptOpen() || forceCloseCalls != 0 || closeCalls != 0 || !sess.IsDirty() {
+		t.Fatalf("Cancel should dismiss prompt and keep editing: prompt=%v force=%d close=%d dirty=%v",
+			sess.IsClosePromptOpen(), forceCloseCalls, closeCalls, sess.IsDirty())
+	}
+
+	// 6. Discard button closes window via ForceCloseWindow WITHOUT touching disk!
+	if sess.RequestClose() {
+		t.Fatal("expected third dirty RequestClose() == false")
+	}
+	tt.Frame()
+	if err := tt.Click("Discard"); err != nil {
+		t.Fatalf("click Discard: %v", err)
+	}
+	tt.Frame()
+	if sess.IsClosePromptOpen() || forceCloseCalls != 1 {
+		t.Fatalf("Discard should close prompt and invoke ForceCloseWindow once: prompt=%v force=%d",
+			sess.IsClosePromptOpen(), forceCloseCalls)
+	}
+	diskAfterDiscard, _ := os.ReadFile(mdPath)
+	if string(diskAfterDiscard) != origContent {
+		t.Fatalf("Discard must not touch disk file, got:\n%s", string(diskAfterDiscard))
+	}
+
+	// 7. Save & Close atomically writes edits to disk, clears dirty, and closes via ForceCloseWindow!
+	forceCloseSave := 0
+	sessSave := fx.app.NewExternalMDSession(mdPath, ExternalMDHooks{
+		ForceCloseWindow: func() { forceCloseSave++ },
+	})
+	defer sessSave.Close()
+
+	ttSave := ui.NewTesterWith(sessSave.View, 820, 720, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	ttSave.SetTitleBar(ui.TitleBar{Height: 48, Left: 68, Bottom: 30})
+	ttSave.Frame()
+	ttSave.Frame()
+
+	sessSave.Editor().Focus()
+	ttSave.Frame()
+	ttSave.Key(0, ui.KeyDown)
+	ttSave.Frame()
+	ttSave.Type("Saved via close prompt. ")
+	ttSave.Frame()
+
+	if sessSave.RequestClose() {
+		t.Fatal("expected dirty sessSave RequestClose() == false")
+	}
+	ttSave.Frame()
+	if err := ttSave.Click("Save & Close"); err != nil {
+		t.Fatalf("click Save & Close: %v", err)
+	}
+	ttSave.Frame()
+	if forceCloseSave != 1 || sessSave.IsDirty() || sessSave.IsClosePromptOpen() {
+		t.Fatalf("Save & Close should save, clear dirty, and force-close: force=%d dirty=%v prompt=%v",
+			forceCloseSave, sessSave.IsDirty(), sessSave.IsClosePromptOpen())
+	}
+	diskAfterSave, err := os.ReadFile(mdPath)
+	if err != nil || !strings.Contains(string(diskAfterSave), "Saved via close prompt.") {
+		t.Fatalf("expected Save & Close edits written to disk, got %q err=%v", string(diskAfterSave), err)
+	}
+
+	// 8. Save failure inside Save & Close shows error toast and keeps window open!
+	failPath := filepath.Join(extDir, "cannot-write.md")
+	if err := os.WriteFile(failPath, []byte("# Fail Test\n\nBody.\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile failPath: %v", err)
+	}
+	forceCloseFail := 0
+	sessFail := fx.app.NewExternalMDSession(failPath, ExternalMDHooks{
+		ForceCloseWindow: func() { forceCloseFail++ },
+	})
+	defer sessFail.Close()
+
+	ttFail := ui.NewTesterWith(sessFail.View, 820, 720, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	ttFail.SetTitleBar(ui.TitleBar{Height: 48, Left: 68, Bottom: 30})
+	ttFail.Frame()
+	ttFail.Frame()
+
+	sessFail.Editor().Focus()
+	ttFail.Frame()
+	ttFail.Key(0, ui.KeyDown)
+	ttFail.Frame()
+	ttFail.Type("Blocked write. ")
+	ttFail.Frame()
+
+	// Replace failPath with a non-empty directory so atomic rename / write fails reliably on all POSIX platforms.
+	if err := os.Remove(failPath); err != nil {
+		t.Fatalf("Remove failPath: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(failPath, "nested"), 0o755); err != nil {
+		t.Fatalf("MkdirAll failPath dir: %v", err)
+	}
+
+	if sessFail.RequestClose() {
+		t.Fatal("expected dirty sessFail RequestClose() == false")
+	}
+	ttFail.Frame()
+	if err := ttFail.Click("Save & Close"); err != nil {
+		t.Fatalf("click Save & Close (failure case): %v", err)
+	}
+	ttFail.Frame()
+	if forceCloseFail != 0 {
+		t.Fatalf("Save & Close failure must keep window open, got forceClose=%d", forceCloseFail)
+	}
+	if !sessFail.IsDirty() {
+		t.Fatal("Save & Close failure must preserve dirty == true")
+	}
+	if !ttFail.HasText("Failed to save file") {
+		t.Fatalf("expected honest error toast on failed Save & Close, texts=%v", ttFail.Texts())
+	}
+}
+
+func TestExternalMDHonestPostImportSyncUpdateAndDeletedFallback(t *testing.T) {
+	fx := newEmptyWorkspaceFixture(t)
+	defer fx.cleanup()
+	ctx := context.Background()
+
+	extDir := filepath.Join(t.TempDir(), "specs")
+	assetsDir := filepath.Join(extDir, "assets")
+	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll assets: %v", err)
+	}
+	img1 := makeSamplePNG(t, 32, 24, color.RGBA{R: 59, G: 130, B: 246, A: 255})
+	img2 := makeSamplePNG(t, 28, 28, color.RGBA{R: 234, G: 88, B: 12, A: 255})
+	img2Sum := sha256.Sum256(img2)
+	img2SHA := hex.EncodeToString(img2Sum[:])
+	if err := os.WriteFile(filepath.Join(assetsDir, "first.png"), img1, 0o644); err != nil {
+		t.Fatalf("WriteFile first.png: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(assetsDir, "extra.png"), img2, 0o644); err != nil {
+		t.Fatalf("WriteFile extra.png: %v", err)
+	}
+
+	mdPath := filepath.Join(extDir, "sync-doc.md")
+	if err := os.WriteFile(mdPath, []byte("# Sync Spec\n\nVersion one.\n\n![First](assets/first.png)\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile sync-doc.md: %v", err)
+	}
+
+	sess := fx.app.NewExternalMDSession(mdPath, ExternalMDHooks{})
+	defer sess.Close()
+
+	tt := ui.NewTesterWith(sess.View, 820, 720, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.SetTitleBar(ui.TitleBar{Height: 48, Left: 68, Bottom: 30})
+	tt.Frame()
+	tt.Frame()
+
+	// 1. Initial "Save to Mote" transitions cleanly to green synced "Saved in Mote · Open".
+	if err := tt.Click("Save to Mote"); err != nil {
+		t.Fatalf("click Save to Mote: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+
+	importedID := sess.ImportedNoteID()
+	if importedID == "" || sess.IsImportedOutOfSync() {
+		t.Fatalf("expected synced post-import state, id=%q outOfSync=%v", importedID, sess.IsImportedOutOfSync())
+	}
+	if !tt.HasText("Saved in Mote · Open") || tt.HasText("Update in Mote") {
+		t.Fatalf("expected calm green 'Saved in Mote · Open' right after import, texts=%v", tt.Texts())
+	}
+
+	// 2. Further edits immediately transition header out of stale green to honest "Update in Mote"!
+	sess.Editor().Focus()
+	tt.Frame()
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	tt.Type("Revised v2 ![Extra](assets/extra.png) ")
+	tt.Frame()
+
+	if !sess.IsImportedOutOfSync() {
+		t.Fatal("expected IsImportedOutOfSync() == true immediately after editing post-import")
+	}
+	if !tt.HasText("Update in Mote") || tt.HasText("Saved in Mote · Open") {
+		t.Fatalf("expected header transitioned from stale green to 'Update in Mote', texts=%v", tt.Texts())
+	}
+
+	// 3. Saving newer edits to disk clears disk dirty state, yet keeps "Update in Mote" honest!
+	tt.Key(ui.Cmd, ui.KeyS)
+	tt.Frame()
+	if sess.IsDirty() {
+		t.Fatal("expected disk dirty cleared after ⌘S")
+	}
+	if !sess.IsImportedOutOfSync() || !tt.HasText("Update in Mote") {
+		t.Fatalf("disk save alone must NOT mark Mote copy synced; outOfSync=%v texts=%v", sess.IsImportedOutOfSync(), tt.Texts())
+	}
+
+	// 4. Clicking "Update in Mote" updates existing Mote note + uploads newly referenced local image!
+	if err := tt.Click("Update in Mote"); err != nil {
+		t.Fatalf("click Update in Mote: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+
+	if sess.IsImportedOutOfSync() {
+		t.Fatal("expected IsImportedOutOfSync() == false after clicking Update in Mote")
+	}
+	if sess.ImportedNoteID() != importedID {
+		t.Fatalf("expected existing imported note updated in place: got %q want %q", sess.ImportedNoteID(), importedID)
+	}
+	if !tt.HasText("Saved in Mote · Open") || !tt.HasText("Updated in Mote") {
+		t.Fatalf("expected synced pill and 'Updated in Mote' toast, texts=%v", tt.Texts())
+	}
+
+	updatedNote, err := fx.ops.GetNote(ctx, importedID)
+	if err != nil || updatedNote == nil {
+		t.Fatalf("GetNote after Update in Mote: %v", err)
+	}
+	if !strings.Contains(updatedNote.PlainText, "Revised v2") {
+		t.Fatalf("expected updated Mote note to contain new edits, got %q", updatedNote.PlainText)
+	}
+	if _, err := fx.blobSvc.GetMetadata(ctx, img2SHA); err != nil {
+		t.Fatalf("expected newly referenced local image extra.png uploaded to blob.Service: %v", err)
+	}
+	allNotes, _ := fx.ops.ListNotes(ctx, noteops.ListNotesInput{})
+	if len(allNotes.Notes) != 1 {
+		t.Fatalf("Update in Mote must update existing note without duplicates, got %d notes", len(allNotes.Notes))
+	}
+
+	// 5. If the imported note is trashed/deleted in Mote, "Update in Mote" gracefully creates a fresh copy!
+	if _, err := fx.ops.DeleteNote(ctx, importedID, false); err != nil {
+		t.Fatalf("DeleteNote (soft-delete/trash): %v", err)
+	}
+	_ = fx.st.Refresh(ctx)
+
+	sess.Editor().Focus()
+	tt.Frame()
+	tt.Type("Fresh copy v3. ")
+	tt.Frame()
+
+	if !sess.IsImportedOutOfSync() || !tt.HasText("Update in Mote") {
+		t.Fatalf("expected Update in Mote after editing post-trash, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Update in Mote"); err != nil {
+		t.Fatalf("click Update in Mote (trashed fallback): %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+
+	freshID := sess.ImportedNoteID()
+	if freshID == "" || freshID == importedID {
+		t.Fatalf("expected graceful fallback to create a fresh note ID distinct from trashed %q, got %q", importedID, freshID)
+	}
+	if sess.IsImportedOutOfSync() || !tt.HasText("Saved in Mote · Open") {
+		t.Fatalf("expected clean synced state after fallback fresh copy, outOfSync=%v texts=%v", sess.IsImportedOutOfSync(), tt.Texts())
+	}
+	freshNote, err := fx.ops.GetNote(ctx, freshID)
+	if err != nil || freshNote == nil || freshNote.DeletedAt != nil {
+		t.Fatalf("expected fresh note active in SQLite, got %+v err=%v", freshNote, err)
+	}
+	if !strings.Contains(freshNote.PlainText, "Fresh copy v3.") {
+		t.Fatalf("expected fresh archived copy to contain latest edits, got %q", freshNote.PlainText)
+	}
+}
+
+func TestExternalMDCompactPathHeaderPopoverAndDimmedCleanSave(t *testing.T) {
+	fx := newEmptyWorkspaceFixture(t)
+	defer fx.cleanup()
+
+	nestedDir := filepath.Join(t.TempDir(), "projects", "docs")
+	if err := os.MkdirAll(nestedDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	mdPath := filepath.Join(nestedDir, "guide.md")
+	orig := "# Compact Header Guide\n\nClean document body.\n"
+	if err := os.WriteFile(mdPath, []byte(orig), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	var (
+		closedCount  int
+		revealedPath string
+	)
+	sess := fx.app.NewExternalMDSession(mdPath, ExternalMDHooks{
+		CloseWindow: func() { closedCount++ },
+	})
+	defer sess.Close()
+	sess.SetRevealPathFunc(func(p string) error {
+		revealedPath = p
+		return nil
+	})
+
+	tt := ui.NewTesterWith(sess.View, 820, 720, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.SetTitleBar(ui.TitleBar{Height: 48, Left: 68, Bottom: 30})
+	tt.Frame()
+	tt.Frame()
+
+	// 1. Compact parent folder badge shows "docs" + "guide.md" rather than cluttering topbar with full path.
+	if sess.ParentDirName() != "docs" {
+		t.Fatalf("ParentDirName() = %q, want %q", sess.ParentDirName(), "docs")
+	}
+	if !tt.HasText("guide.md") || !tt.HasText("docs") {
+		t.Fatalf("expected crisp filename and compact parent folder badge in topbar, texts=%v", tt.Texts())
+	}
+	if tt.HasText(abbreviateHomeDir(nestedDir)) {
+		t.Fatalf("topbar must not display long full parent directory path %q at rest, texts=%v", abbreviateHomeDir(nestedDir), tt.Texts())
+	}
+
+	// 2. Clean Save button is disabled/dimmed and ⌘S is a quiet no-op (no misleading "Saved to disk" flash).
+	_ = tt.Click("Save")
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.KeyS)
+	tt.Frame()
+	if tt.HasText("Saved to disk") {
+		t.Fatalf("clean Save click / ⌘S must not flash misleading 'Saved to disk' toast, texts=%v", tt.Texts())
+	}
+
+	// 3. Clicking compact parent folder pill opens full-path popover with Reveal in Finder & Copy path.
+	if err := tt.Click("docs"); err != nil {
+		t.Fatalf("click compact parent folder pill 'docs': %v", err)
+	}
+	tt.Frame()
+	if !sess.IsPathPopoverOpen() {
+		t.Fatal("expected path info popover open after clicking parent folder badge")
+	}
+	if !tt.HasText("File location") || !tt.HasText(revealInFinderLabel()) || !tt.HasText("Copy path") {
+		t.Fatalf("expected path popover actions, texts=%v", tt.Texts())
+	}
+
+	// Esc dismisses ONLY the path popover without closing the window!
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if sess.IsPathPopoverOpen() || closedCount != 0 {
+		t.Fatalf("Esc must dismiss path popover without closing window: open=%v closed=%d", sess.IsPathPopoverOpen(), closedCount)
+	}
+
+	// Re-open popover -> Reveal in Finder invokes reveal handler cleanly.
+	if err := tt.Click("docs"); err != nil {
+		t.Fatalf("re-open parent folder popover: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click(revealInFinderLabel()); err != nil {
+		t.Fatalf("click %s: %v", revealInFinderLabel(), err)
+	}
+	tt.Frame()
+	if revealedPath != mdPath || sess.IsPathPopoverOpen() {
+		t.Fatalf("expected reveal invoked with %q and popover closed, got path=%q open=%v", mdPath, revealedPath, sess.IsPathPopoverOpen())
+	}
+
+	// Re-open popover -> Copy path writes exact disk path to clipboard and shows "Path copied" toast.
+	if err := tt.Click("docs"); err != nil {
+		t.Fatalf("re-open parent folder popover for Copy path: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Copy path"); err != nil {
+		t.Fatalf("click Copy path: %v", err)
+	}
+	tt.Frame()
+	if got := tt.Clipboard(); got != mdPath {
+		t.Fatalf("clipboard = %q, want %q", got, mdPath)
+	}
+	if !tt.HasText("Path copied") || sess.IsPathPopoverOpen() {
+		t.Fatalf("expected 'Path copied' confirmation toast and popover closed, texts=%v", tt.Texts())
+	}
+
+	// 4. Esc closes destination folder picker popover cleanly without closing the window!
+	if err := tt.Click("Choose destination folder"); err != nil {
+		t.Fatalf("open folder picker popover: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Home (Root)") {
+		t.Fatalf("expected destination folder popover open, texts=%v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if tt.HasText("Home (Root)") || closedCount != 0 {
+		t.Fatalf("Esc must dismiss folder picker popover without closing window: closed=%d texts=%v", closedCount, tt.Texts())
+	}
+}
+
+func TestExternalMDIssue47VisualStatesRetina(t *testing.T) {
+	fx := newEmptyWorkspaceFixture(t)
+	defer fx.cleanup()
+
+	docsDir := filepath.Join(t.TempDir(), "docs")
+	if err := os.MkdirAll(docsDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	mdPath := filepath.Join(docsDir, "release-notes.md")
+	content := strings.Join([]string{
+		"# Release Notes v1.4",
+		"",
+		"Calm standalone Markdown editor with **honest sync** and safe close guard.",
+		"",
+		"- [x] Compact parent folder badge with Reveal in Finder & Copy path",
+		"- [x] Honest Update in Mote re-sync after post-import edits",
+		"- [ ] Guard unsaved disk edits on window close",
+		"",
+	}, "\n")
+	if err := os.WriteFile(mdPath, []byte(content), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	outDir := os.Getenv("MOTE_EXTMD_ISSUE47_VERIFY_DIR")
+
+	renderAndCheck := func(name string, dark bool, surface theme.SurfacePreset, setup func(s *ExternalMDSession, tt *ui.Tester)) {
+		if dark {
+			fx.app.SetThemeMode(contracts.ThemeDark)
+		} else {
+			fx.app.SetThemeMode(contracts.ThemeLight)
+		}
+		fx.app.SetSurfaceMaterial(surface)
+
+		sess := fx.app.NewExternalMDSession(mdPath, ExternalMDHooks{})
+		defer sess.Close()
+
+		tt := ui.NewTesterWith(sess.View, 820, 720, ui.TesterOptions{
+			Dark:        dark,
+			Preferences: ui.Preferences{ReduceMotion: true},
+		})
+		tt.SetTitleBar(ui.TitleBar{Height: 48, Left: 68, Bottom: 30})
+		tt.SetScale(2.0)
+		tt.Frame()
+		tt.Frame()
+
+		if setup != nil {
+			setup(sess, tt)
+		}
+
+		img := tt.Image()
+		if img == nil || img.Bounds().Dx() != 1640 || img.Bounds().Dy() != 1440 {
+			t.Fatalf("%s: expected 2x Retina 1640x1440 image, got %v", name, img)
+		}
+		if outDir != "" {
+			writeTestPNG(t, outDir, name, img)
+		}
+	}
+
+	// (a) Clean compact header (Light & Dark, Glass & Minimal)
+	renderAndCheck("01_clean_header_glass_light.png", false, theme.SurfaceGlass, nil)
+	renderAndCheck("02_clean_header_glass_dark.png", true, theme.SurfaceGlass, nil)
+	renderAndCheck("03_clean_header_minimal_light.png", false, theme.SurfaceMinimal, nil)
+	renderAndCheck("04_clean_header_minimal_dark.png", true, theme.SurfaceMinimal, nil)
+
+	// (b) "Update in Mote" re-sync header + path popover (Light & Dark)
+	setupUpdateInMote := func(s *ExternalMDSession, tt *ui.Tester) {
+		if _, err := s.SaveToMote(nil); err != nil {
+			t.Fatalf("SaveToMote: %v", err)
+		}
+		tt.Frame()
+		s.Editor().Focus()
+		tt.Frame()
+		tt.Key(0, ui.KeyDown)
+		tt.Frame()
+		tt.Type("Updated paragraph after import. ")
+		tt.Frame()
+		// Dismiss Save to Mote toast so header & canvas are spotless for visual inspection.
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		tt.Frame()
+	}
+	renderAndCheck("05_update_in_mote_glass_light.png", false, theme.SurfaceGlass, setupUpdateInMote)
+	renderAndCheck("06_update_in_mote_glass_dark.png", true, theme.SurfaceGlass, setupUpdateInMote)
+
+	// (b2) Path popover open (Light & Dark)
+	setupPathPopover := func(s *ExternalMDSession, tt *ui.Tester) {
+		if err := tt.Click("docs"); err != nil {
+			t.Fatalf("click docs pill: %v", err)
+		}
+		tt.Frame()
+	}
+	renderAndCheck("07_path_popover_glass_light.png", false, theme.SurfaceGlass, setupPathPopover)
+	renderAndCheck("08_path_popover_glass_dark.png", true, theme.SurfaceGlass, setupPathPopover)
+
+	// (c) Unsaved close prompt (Save & Close / Discard / Cancel) in Light & Dark (Glass & Minimal)
+	setupClosePrompt := func(s *ExternalMDSession, tt *ui.Tester) {
+		s.Editor().Focus()
+		tt.Frame()
+		tt.Key(0, ui.KeyDown)
+		tt.Frame()
+		tt.Type("Pending local edits. ")
+		tt.Frame()
+		_ = s.RequestClose()
+		tt.Frame()
+	}
+	renderAndCheck("09_close_prompt_glass_light.png", false, theme.SurfaceGlass, setupClosePrompt)
+	renderAndCheck("10_close_prompt_glass_dark.png", true, theme.SurfaceGlass, setupClosePrompt)
+	renderAndCheck("11_close_prompt_minimal_light.png", false, theme.SurfaceMinimal, setupClosePrompt)
+	renderAndCheck("12_close_prompt_minimal_dark.png", true, theme.SurfaceMinimal, setupClosePrompt)
+}

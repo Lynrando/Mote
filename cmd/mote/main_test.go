@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo"
@@ -366,8 +367,12 @@ func (w *mainTestExtMDWin) Close() {
 	if w.destroyed {
 		return
 	}
+	ev := &mygo.CloseEvent{}
 	for _, fn := range w.onClose {
-		fn(nil)
+		fn(ev)
+	}
+	if ev.DefaultPrevented() {
+		return
 	}
 	w.destroyed = true
 	for _, fn := range w.onClosed {
@@ -464,6 +469,34 @@ func TestExternalMDMainWiringIntegration(t *testing.T) {
 	tt.Frame()
 	if nativeApp.CurrentTarget().ID != listRes.Notes[0].ID {
 		t.Fatalf("expected main app navigated to %s, got %+v", listRes.Notes[0].ID, nativeApp.CurrentTarget())
+	}
+
+	// Verify live close-guard wiring through buildExternalMDViewFactory:
+	// Editing triggers dirty state -> CloseFile is intercepted -> in-window Save & Close writes disk and closes!
+	tt.ClickAt(150, 145)
+	tt.Frame()
+	tt.Type("Unsaved edit. ")
+	tt.Frame()
+
+	mgr.CloseFile(mdPath)
+	tt.Frame()
+	if !mgr.IsOpen(mdPath) || driver.created[0].IsDestroyed() {
+		t.Fatal("expected dirty external MD window close to be intercepted by RegisterCloseGuard")
+	}
+	if !tt.HasText("Save changes to wired.md?") || !tt.HasText("Save & Close") || !tt.HasText("Discard") {
+		t.Fatalf("expected unsaved close prompt rendered after CloseFile, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Save & Close"); err != nil {
+		t.Fatalf("click Save & Close: %v", err)
+	}
+	tt.Frame()
+	if mgr.IsOpen(mdPath) || !driver.created[0].IsDestroyed() {
+		t.Fatal("expected Save & Close to write disk and force-close the standalone window")
+	}
+	savedBytes, err := os.ReadFile(mdPath)
+	if err != nil || !strings.Contains(string(savedBytes), "Unsaved edit.") {
+		t.Fatalf("expected Save & Close to persist edits to disk, got %q err=%v", string(savedBytes), err)
 	}
 
 	mgr.Shutdown()

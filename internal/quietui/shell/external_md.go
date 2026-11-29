@@ -14,7 +14,9 @@ import (
 	_ "image/png"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -51,8 +53,10 @@ var externalImageMimeByExt = map[string]string{
 // and the main Mote desktop shell.
 type ExternalMDHooks struct {
 	SetWindowTitle       func(title string)
+	SetDocumentEdited    func(edited bool)
 	OpenNoteInMainWindow func(noteID string)
 	CloseWindow          func()
+	ForceCloseWindow     func()
 	Invalidate           func()
 }
 
@@ -88,31 +92,40 @@ type ExternalMDSession struct {
 	filePath         string
 	fileName         string
 	parentDir        string
+	parentDirName    string
 	displayParentDir string
+	displayFullPath  string
 	hooks            ExternalMDHooks
 	editor           contracts.BlockEditorHandle
 	toaster          *design.Toaster
 
-	mu                  sync.Mutex
-	closed              bool
-	loadErr             string
-	useCRLF             bool
-	frontmatter         externalFrontmatter
-	initialJSON         json.RawMessage
-	lastSavedJSON       json.RawMessage
-	dirty               bool
-	lastSavedAt         time.Time
-	saveToastShow       bool
-	saveToastUntil      time.Time
-	localImages         map[string]*externalLocalImage
-	localBitmaps        map[externalBitmapKey]*ui.Bitmap
-	importedNoteID      string
-	importedFolderLabel string
-	extVer              uint64
+	mu                   sync.Mutex
+	closed               bool
+	loadErr              string
+	useCRLF              bool
+	frontmatter          externalFrontmatter
+	initialJSON          json.RawMessage
+	lastSavedJSON        json.RawMessage
+	dirty                bool
+	lastSavedAt          time.Time
+	saveToastShow        bool
+	saveToastUntil       time.Time
+	localImages          map[string]*externalLocalImage
+	localBitmaps         map[externalBitmapKey]*ui.Bitmap
+	importedNoteID       string
+	importedFolderID     *string
+	importedFolderLabel  string
+	importedSnapshotJSON json.RawMessage
+	importedOutOfSync    bool
+	closePromptOpen      bool
+	folderMenuOpen       bool
+	pathPopoverOpen      bool
+	extVer               uint64
+	revealPathFn         func(path string) error
 
-	// UI-thread popover state
-	folderMenuOpen bool
-	folderMenuRect ui.Rect
+	// UI-thread popover anchor bounds
+	folderMenuRect  ui.Rect
+	pathPopoverRect ui.Rect
 }
 
 // NewExternalMDSession creates an independent standalone document window session for filePath.
@@ -132,7 +145,9 @@ func (a *App) NewExternalMDSession(filePath string, hooks ExternalMDHooks) *Exte
 		filePath:         cleanPath,
 		fileName:         filepath.Base(cleanPath),
 		parentDir:        parent,
+		parentDirName:    compactParentDirName(parent),
 		displayParentDir: abbreviateHomeDir(parent),
+		displayFullPath:  abbreviateHomeDir(cleanPath),
 		hooks:            hooks,
 		toaster:          design.NewToaster(),
 		localImages:      make(map[string]*externalLocalImage),
@@ -243,6 +258,22 @@ func (s *ExternalMDSession) invalidate() {
 	}
 }
 
+func (s *ExternalMDSession) syncDocumentEdited(edited bool) {
+	if s.hooks.SetDocumentEdited != nil {
+		s.hooks.SetDocumentEdited(edited)
+	}
+}
+
+func (s *ExternalMDSession) forceCloseWindow() {
+	if s.hooks.ForceCloseWindow != nil {
+		s.hooks.ForceCloseWindow()
+		return
+	}
+	if s.hooks.CloseWindow != nil {
+		s.hooks.CloseWindow()
+	}
+}
+
 func (s *ExternalMDSession) loadFromDisk() {
 	if s.filePath == "" {
 		s.mu.Lock()
@@ -257,7 +288,9 @@ func (s *ExternalMDSession) loadFromDisk() {
 		s.initialJSON = tiptap.EmptyDocBytes()
 		s.lastSavedJSON = append(json.RawMessage(nil), s.initialJSON...)
 		s.dirty = false
+		s.closePromptOpen = false
 		s.mu.Unlock()
+		s.syncDocumentEdited(false)
 		if s.editor != nil {
 			s.editor.SetDocument(s.editorDocID(), tiptap.EmptyDocBytes())
 		}
@@ -275,6 +308,7 @@ func (s *ExternalMDSession) loadFromDisk() {
 	if len(bytes.TrimSpace(docJSON)) == 0 {
 		docJSON = tiptap.EmptyDocBytes()
 	}
+	normDoc := normalizedNoteJSON(docJSON)
 
 	s.mu.Lock()
 	s.loadErr = ""
@@ -285,9 +319,14 @@ func (s *ExternalMDSession) loadFromDisk() {
 	s.initialJSON = append(json.RawMessage(nil), docJSON...)
 	s.lastSavedJSON = append(json.RawMessage(nil), docJSON...)
 	s.dirty = false
+	s.closePromptOpen = false
+	if s.importedNoteID != "" {
+		s.importedOutOfSync = !bytes.Equal(normDoc, s.importedSnapshotJSON)
+	}
 	s.extVer++
 	s.mu.Unlock()
 
+	s.syncDocumentEdited(false)
 	if s.editor != nil {
 		s.editor.SetDocument(s.editorDocID(), docJSON)
 	}
@@ -305,6 +344,9 @@ func (s *ExternalMDSession) FilePath() string { return s.filePath }
 // FileName returns the base filename (e.g. "readme.md").
 func (s *ExternalMDSession) FileName() string { return s.fileName }
 
+// ParentDirName returns the compact parent directory name displayed in the topbar badge.
+func (s *ExternalMDSession) ParentDirName() string { return s.parentDirName }
+
 // Editor returns the independent BlockEditorHandle owned by this session.
 func (s *ExternalMDSession) Editor() contracts.BlockEditorHandle { return s.editor }
 
@@ -313,6 +355,20 @@ func (s *ExternalMDSession) IsDirty() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.dirty
+}
+
+// IsClosePromptOpen reports whether the unsaved-changes close confirmation dialog is open.
+func (s *ExternalMDSession) IsClosePromptOpen() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closePromptOpen
+}
+
+// IsPathPopoverOpen reports whether the compact parent folder path info popover is open.
+func (s *ExternalMDSession) IsPathPopoverOpen() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pathPopoverOpen
 }
 
 // LoadError returns any error encountered while reading the file from disk.
@@ -327,6 +383,82 @@ func (s *ExternalMDSession) ImportedNoteID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.importedNoteID
+}
+
+// IsImportedOutOfSync reports whether this document has diverged from the last copy synced to Mote.
+func (s *ExternalMDSession) IsImportedOutOfSync() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.importedNoteID != "" && s.importedOutOfSync
+}
+
+// SetRevealPathFunc overrides the OS reveal handler (used by tests to avoid opening Finder).
+func (s *ExternalMDSession) SetRevealPathFunc(fn func(path string) error) {
+	s.mu.Lock()
+	s.revealPathFn = fn
+	s.mu.Unlock()
+}
+
+// RevealInFinder reveals the bound external Markdown file in macOS Finder (or the platform file manager).
+func (s *ExternalMDSession) RevealInFinder() error {
+	if s.filePath == "" {
+		return errors.New("no file path bound to session")
+	}
+	s.mu.Lock()
+	fn := s.revealPathFn
+	s.mu.Unlock()
+	if fn == nil {
+		fn = revealFileInOS
+	}
+	if err := fn(s.filePath); err != nil {
+		s.toaster.Show(design.NewToast(design.ToastError, "Could not reveal file").Description(err.Error()))
+		s.invalidate()
+		return err
+	}
+	return nil
+}
+
+func (s *ExternalMDSession) hasUnsavedEdits() bool {
+	s.mu.Lock()
+	if s.closed || s.loadErr != "" {
+		s.mu.Unlock()
+		return false
+	}
+	s.mu.Unlock()
+
+	if s.editor != nil {
+		s.editor.Flush()
+	}
+
+	s.mu.Lock()
+	dirty := s.dirty
+	if !dirty && s.editor != nil {
+		if raw := s.editor.GetDocumentJSON(); len(bytes.TrimSpace(raw)) > 0 {
+			if !bytes.Equal(normalizedNoteJSON(raw), normalizedNoteJSON(s.lastSavedJSON)) {
+				s.dirty = true
+				dirty = true
+			}
+		}
+	}
+	s.mu.Unlock()
+	return dirty
+}
+
+// RequestClose is the OnClose guard for the standalone OS window hosting this session.
+// It returns true when the window may close immediately (no unsaved disk edits, closed, or load error).
+// When unsaved edits exist, it opens the in-window Save / Discard / Cancel prompt and returns false
+// so the host window prevents immediate destruction.
+func (s *ExternalMDSession) RequestClose() bool {
+	if !s.hasUnsavedEdits() {
+		return true
+	}
+	s.mu.Lock()
+	s.closePromptOpen = true
+	s.folderMenuOpen = false
+	s.pathPopoverOpen = false
+	s.mu.Unlock()
+	s.invalidate()
+	return false
 }
 
 // DisplayTitle resolves the human-readable title for this document:
@@ -370,17 +502,29 @@ func (s *ExternalMDSession) Close() {
 }
 
 func (s *ExternalMDSession) onEditorChange(ch contracts.EditorChange) {
+	normCur := normalizedNoteJSON(ch.ContentJSON)
+
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
 		return
 	}
-	same := bytes.Equal(normalizedNoteJSON(ch.ContentJSON), normalizedNoteJSON(s.lastSavedJSON))
-	changedDirty := s.dirty != !same
-	s.dirty = !same
+	nextDirty := !bytes.Equal(normCur, normalizedNoteJSON(s.lastSavedJSON))
+	changedDirty := s.dirty != nextDirty
+	s.dirty = nextDirty
+
+	changedSync := false
+	if s.importedNoteID != "" {
+		nextOutOfSync := !bytes.Equal(normCur, s.importedSnapshotJSON)
+		changedSync = s.importedOutOfSync != nextOutOfSync
+		s.importedOutOfSync = nextOutOfSync
+	}
 	s.mu.Unlock()
 
 	if changedDirty {
+		s.syncDocumentEdited(nextDirty)
+	}
+	if changedDirty || changedSync {
 		s.invalidate()
 	}
 }
@@ -456,6 +600,7 @@ func (s *ExternalMDSession) SaveToDisk() error {
 		return err
 	}
 
+	normDoc := normalizedNoteJSON(docJSON)
 	s.mu.Lock()
 	s.loadErr = ""
 	s.lastSavedJSON = append(json.RawMessage(nil), docJSON...)
@@ -463,31 +608,26 @@ func (s *ExternalMDSession) SaveToDisk() error {
 	s.lastSavedAt = time.Now()
 	s.saveToastShow = true
 	s.saveToastUntil = time.Time{}
+	if s.importedNoteID != "" {
+		s.importedOutOfSync = !bytes.Equal(normDoc, s.importedSnapshotJSON)
+	}
 	s.mu.Unlock()
 
+	s.syncDocumentEdited(false)
 	s.invalidate()
 	return nil
 }
 
-// SaveToMote imports the external Markdown document (including any current in-memory edits
-// and all referenced local relative images uploaded into blob.Service) into Mote's SQLite
-// workspace library, optionally into folderID (nil = Home/root). Refreshes AppState so the
-// main Mote window reflects the newly archived note immediately.
-func (s *ExternalMDSession) SaveToMote(folderID *string) (string, error) {
-	s.mu.Lock()
-	if s.importedNoteID != "" {
-		id := s.importedNoteID
-		s.mu.Unlock()
-		return id, nil
-	}
-	s.mu.Unlock()
+type preparedExternalImport struct {
+	rawDocJSON    json.RawMessage
+	importDocJSON json.RawMessage
+	title         string
+	mergedTags    []string
+	pinned        bool
+	uploadedCount int
+}
 
-	if s.st == nil || s.st.NoteOps() == nil {
-		err := errors.New("workspace note service unavailable")
-		s.toaster.Show(design.NewToast(design.ToastError, "Failed to save to Mote").Description(err.Error()))
-		s.invalidate()
-		return "", err
-	}
+func (s *ExternalMDSession) prepareImportPayload(ctx context.Context) preparedExternalImport {
 	if s.editor != nil {
 		s.editor.Flush()
 	}
@@ -507,7 +647,6 @@ func (s *ExternalMDSession) SaveToMote(folderID *string) (string, error) {
 	}
 	s.mu.Unlock()
 
-	ctx := context.Background()
 	blobSvc := s.st.BlobService()
 	uploadedSHAs := make(map[string]struct{})
 	shaRemap := make(map[string]string)
@@ -613,25 +752,79 @@ func (s *ExternalMDSession) SaveToMote(folderID *string) (string, error) {
 	inlineTags := noteops.ExtractInlineTags(tiptap.DocToMarkdown(importDocJSON))
 	mergedTags := noteops.MergeTagLists(fm.Tags, inlineTags)
 
-	var cleanFolderID *string
-	destLabel := "Home"
-	if folderID != nil {
-		if fid := strings.TrimSpace(*folderID); fid != "" {
-			cleanFolderID = &fid
-			if info, ok := s.st.FindFolder(fid); ok && strings.TrimSpace(info.Name) != "" {
-				destLabel = info.Name
-			} else {
-				destLabel = "Folder"
+	return preparedExternalImport{
+		rawDocJSON:    append(json.RawMessage(nil), docJSON...),
+		importDocJSON: importDocJSON,
+		title:         title,
+		mergedTags:    mergedTags,
+		pinned:        fm.Pinned,
+		uploadedCount: len(uploadedSHAs),
+	}
+}
+
+func copyStringPtr(in *string) *string {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	return &cp
+}
+
+func (s *ExternalMDSession) resolveTargetFolder(folderID *string) (*string, string) {
+	if folderID == nil {
+		return nil, "Home"
+	}
+	fid := strings.TrimSpace(*folderID)
+	if fid == "" {
+		return nil, "Home"
+	}
+	if s.st != nil {
+		if info, ok := s.st.FindFolder(fid); ok && info.DeletedAt == nil {
+			name := strings.TrimSpace(info.Name)
+			if name == "" {
+				name = "Folder"
 			}
+			return &fid, name
 		}
+		// Fallback gracefully to Home if the previously chosen folder was deleted.
+		return nil, "Home"
+	}
+	return &fid, "Folder"
+}
+
+// SaveToMote imports the external Markdown document (including any current in-memory edits
+// and all referenced local relative images uploaded into blob.Service) into Mote's SQLite
+// workspace library, optionally into folderID (nil = Home/root). Refreshes AppState so the
+// main Mote window reflects the newly archived note immediately.
+func (s *ExternalMDSession) SaveToMote(folderID *string) (string, error) {
+	s.mu.Lock()
+	existingID := s.importedNoteID
+	outOfSync := s.importedOutOfSync
+	s.mu.Unlock()
+	if existingID != "" {
+		if outOfSync {
+			return s.UpdateInMote()
+		}
+		return existingID, nil
 	}
 
+	if s.st == nil || s.st.NoteOps() == nil {
+		err := errors.New("workspace note service unavailable")
+		s.toaster.Show(design.NewToast(design.ToastError, "Failed to save to Mote").Description(err.Error()))
+		s.invalidate()
+		return "", err
+	}
+
+	ctx := context.Background()
+	payload := s.prepareImportPayload(ctx)
+	cleanFolderID, destLabel := s.resolveTargetFolder(folderID)
+
 	created, err := s.st.NoteOps().CreateNote(ctx, noteops.CreateNoteInput{
-		Title:       title,
-		ContentJSON: importDocJSON,
+		Title:       payload.title,
+		ContentJSON: payload.importDocJSON,
 		FolderID:    cleanFolderID,
-		Tags:        mergedTags,
-		Pinned:      model.FlexBool(fm.Pinned),
+		Tags:        payload.mergedTags,
+		Pinned:      model.FlexBool(payload.pinned),
 	})
 	if err != nil {
 		s.toaster.Show(design.NewToast(design.ToastError, "Failed to save to Mote").Description(err.Error()))
@@ -644,17 +837,123 @@ func (s *ExternalMDSession) SaveToMote(folderID *string) (string, error) {
 
 	s.mu.Lock()
 	s.importedNoteID = created.ID
+	s.importedFolderID = copyStringPtr(cleanFolderID)
 	s.importedFolderLabel = destLabel
-	s.mu.Unlock()
+	s.importedSnapshotJSON = append(json.RawMessage(nil), normalizedNoteJSON(payload.rawDocJSON)...)
+	s.importedOutOfSync = false
 	s.folderMenuOpen = false
+	s.mu.Unlock()
 
 	desc := "Archived into " + destLabel
-	if n := len(uploadedSHAs); n == 1 {
+	if n := payload.uploadedCount; n == 1 {
 		desc += " · 1 local image imported"
 	} else if n > 1 {
 		desc += fmt.Sprintf(" · %d local images imported", n)
 	}
 	t := design.NewToast(design.ToastSuccess, "Saved to Mote").
+		Description(desc).
+		Action("Open", func() { s.OpenImportedInMain() })
+	s.toaster.Show(t)
+	s.invalidate()
+	return created.ID, nil
+}
+
+// UpdateInMote re-syncs subsequent edits (and any newly referenced local images) into the
+// previously imported Mote note. If the imported note was deleted or trashed in Mote,
+// UpdateInMote gracefully creates a fresh archived copy and links the session to it.
+func (s *ExternalMDSession) UpdateInMote() (string, error) {
+	s.mu.Lock()
+	existingID := s.importedNoteID
+	prevFolderID := copyStringPtr(s.importedFolderID)
+	destLabel := s.importedFolderLabel
+	s.mu.Unlock()
+
+	if existingID == "" {
+		return s.SaveToMote(nil)
+	}
+	if s.st == nil || s.st.NoteOps() == nil {
+		err := errors.New("workspace note service unavailable")
+		s.toaster.Show(design.NewToast(design.ToastError, "Failed to update in Mote").Description(err.Error()))
+		s.invalidate()
+		return "", err
+	}
+	if destLabel == "" {
+		destLabel = "Home"
+	}
+
+	ctx := context.Background()
+	ops := s.st.NoteOps()
+	payload := s.prepareImportPayload(ctx)
+
+	existing, getErr := ops.GetNote(ctx, existingID)
+	missingOrTrashed := getErr != nil || existing == nil || existing.DeletedAt != nil
+
+	if !missingOrTrashed {
+		tags := payload.mergedTags
+		docCopy := payload.importDocJSON
+		titleCopy := payload.title
+		_, err := ops.UpdateNote(ctx, existingID, noteops.UpdateNoteInput{
+			Title:       &titleCopy,
+			ContentJSON: &docCopy,
+			Tags:        &tags,
+		})
+		if err != nil {
+			if errors.Is(err, noteops.ErrNotFound) {
+				missingOrTrashed = true
+			} else {
+				s.toaster.Show(design.NewToast(design.ToastError, "Failed to update in Mote").Description(err.Error()))
+				s.invalidate()
+				return "", err
+			}
+		} else {
+			_ = s.st.Refresh(ctx)
+			s.mu.Lock()
+			s.importedSnapshotJSON = append(json.RawMessage(nil), normalizedNoteJSON(payload.rawDocJSON)...)
+			s.importedOutOfSync = false
+			s.mu.Unlock()
+
+			desc := "Synced with " + destLabel
+			if n := payload.uploadedCount; n == 1 {
+				desc += " · 1 local image synced"
+			} else if n > 1 {
+				desc += fmt.Sprintf(" · %d local images synced", n)
+			}
+			t := design.NewToast(design.ToastSuccess, "Updated in Mote").
+				Description(desc).
+				Action("Open", func() { s.OpenImportedInMain() })
+			s.toaster.Show(t)
+			s.invalidate()
+			return existingID, nil
+		}
+	}
+
+	// Graceful fallback: the linked Mote note was deleted or trashed; create a fresh archived copy.
+	cleanFolderID, fallbackLabel := s.resolveTargetFolder(prevFolderID)
+	created, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:       payload.title,
+		ContentJSON: payload.importDocJSON,
+		FolderID:    cleanFolderID,
+		Tags:        payload.mergedTags,
+		Pinned:      model.FlexBool(payload.pinned),
+	})
+	if err != nil {
+		s.toaster.Show(design.NewToast(design.ToastError, "Failed to update in Mote").Description(err.Error()))
+		s.invalidate()
+		return "", err
+	}
+
+	_ = s.st.Refresh(ctx)
+
+	s.mu.Lock()
+	s.importedNoteID = created.ID
+	s.importedFolderID = copyStringPtr(cleanFolderID)
+	s.importedFolderLabel = fallbackLabel
+	s.importedSnapshotJSON = append(json.RawMessage(nil), normalizedNoteJSON(payload.rawDocJSON)...)
+	s.importedOutOfSync = false
+	s.mu.Unlock()
+
+	desc := "Previous copy was removed · saved fresh copy to " + fallbackLabel
+	t := design.NewToast(design.ToastSuccess, "Saved fresh copy to Mote").
 		Description(desc).
 		Action("Open", func() { s.OpenImportedInMain() })
 	s.toaster.Show(t)
@@ -721,12 +1020,25 @@ func (s *ExternalMDSession) getLocalImageBitmap(sha string, maxSide int) *ui.Bit
 }
 
 func (s *ExternalMDSession) dismissOverlaysOrToasts() {
-	if s.folderMenuOpen {
-		s.folderMenuOpen = false
+	s.mu.Lock()
+	if s.closePromptOpen {
+		s.closePromptOpen = false
+		s.mu.Unlock()
 		s.invalidate()
 		return
 	}
-	s.mu.Lock()
+	if s.folderMenuOpen {
+		s.folderMenuOpen = false
+		s.mu.Unlock()
+		s.invalidate()
+		return
+	}
+	if s.pathPopoverOpen {
+		s.pathPopoverOpen = false
+		s.mu.Unlock()
+		s.invalidate()
+		return
+	}
 	s.saveToastShow = false
 	s.saveToastUntil = time.Time{}
 	s.mu.Unlock()
@@ -816,45 +1128,72 @@ func (s *ExternalMDSession) View(c *ui.Context) {
 	dirty := s.dirty
 	importedID := s.importedNoteID
 	importedFolder := s.importedFolderLabel
+	importedOutOfSync := s.importedNoteID != "" && s.importedOutOfSync
+	closePromptOpen := s.closePromptOpen
+	folderMenuOpen := s.folderMenuOpen
+	pathPopoverOpen := s.pathPopoverOpen
 	initialJSON := append(json.RawMessage(nil), s.initialJSON...)
 	extVer := s.extVer
 	s.mu.Unlock()
 
 	savedThisFrame := false
+	escapedThisFrame := false
 	triggerDiskSave := func() {
 		if savedThisFrame || loadErr != "" {
+			return
+		}
+		if !s.hasUnsavedEdits() {
 			return
 		}
 		savedThisFrame = true
 		_ = s.SaveToDisk()
 	}
+	triggerEscape := func() {
+		if escapedThisFrame {
+			return
+		}
+		escapedThisFrame = true
+		s.dismissOverlaysOrToasts()
+	}
 
 	root.Children(func() {
 		// 1. Calm 48pt Draggable Topbar (traffic-light cleared)
-		s.renderHeader(c, isGlass, loadErr != "", dirty, importedID, importedFolder, triggerDiskSave)
+		s.renderHeader(c, isGlass, loadErr != "", dirty, importedID, importedFolder, importedOutOfSync, folderMenuOpen, pathPopoverOpen, triggerDiskSave)
 
 		// 2. Document Body: Error state OR full BlockEditor canvas (Compact: false)
 		if loadErr != "" {
 			s.renderLoadErrorState(c, loadErr)
 		} else {
-			s.renderEditorCanvas(c, snap, prefs, initialJSON, extVer)
+			s.renderEditorCanvas(c, snap, prefs, initialJSON, extVer, triggerEscape)
 		}
 	})
 
-	// 3. Optional Destination Folder Picker Popover for "Save to Mote ▾"
-	if s.folderMenuOpen && importedID == "" {
-		s.renderFolderPickerPopover(c, snap)
+	// 3. Optional Destination Folder Picker & Compact Path Info Popovers
+	if !closePromptOpen {
+		if folderMenuOpen && importedID == "" {
+			s.renderFolderPickerPopover(c, snap)
+		}
+		if pathPopoverOpen {
+			s.renderPathInfoPopover(c)
+		}
 	}
 
-	// 4. Keyboard shortcuts (⌘S writes to disk; Esc closes popover / dismisses toast)
-	if !savedThisFrame && loadErr == "" && c.Shortcut(ui.Cmd, ui.KeyS) {
-		triggerDiskSave()
-	}
-	if c.Shortcut(0, ui.KeyEscape) {
-		s.dismissOverlaysOrToasts()
+	// 4. Unsaved-Changes Close Guard Modal (Save & Close / Discard / Cancel)
+	if closePromptOpen {
+		s.renderUnsavedCloseDialog(c)
 	}
 
-	// 5. Calm bottom "Saved to disk" pill toast + per-window Toaster
+	// 5. Keyboard shortcuts (⌘S writes to disk when dirty; Esc closes popovers/toasts, never closes window)
+	if !closePromptOpen {
+		if !savedThisFrame && loadErr == "" && c.Shortcut(ui.Cmd, ui.KeyS) {
+			triggerDiskSave()
+		}
+		if !escapedThisFrame && c.Shortcut(0, ui.KeyEscape) {
+			triggerEscape()
+		}
+	}
+
+	// 6. Calm bottom "Saved to disk" pill toast + per-window Toaster
 	s.renderSavedDiskToast(c, isGlass)
 	s.toaster.Render(c)
 }
@@ -866,11 +1205,16 @@ func (s *ExternalMDSession) renderHeader(
 	dirty bool,
 	importedID string,
 	importedFolder string,
+	importedOutOfSync bool,
+	folderMenuOpen bool,
+	pathPopoverOpen bool,
 	triggerDiskSave func(),
 ) {
 	btnRadius := design.SurfaceRadiusControl()
+	pillRadius := float32(6)
 	if isGlass {
 		btnRadius = design.RadiusPill
+		pillRadius = design.RadiusPill
 	}
 
 	ui.Row(c).Key("extmd-header").
@@ -883,34 +1227,80 @@ func (s *ExternalMDSession) renderHeader(
 		BorderColor(design.ColorSurfaceRim()).
 		Shrink(0).
 		Children(func() {
-			// Left: subtle file icon + filename + muted parent folder + optional amber Unsaved dot (draggable)
+			// Left: crisp filename + compact clickable parent folder badge + optional amber Unsaved dot
 			ui.Row(c).Key("extmd-file-meta").
 				Gap(7).
 				AlignItems(ui.Center).
 				Shrink(1).
 				MinWidth(0).
-				DragWindow().
 				Children(func() {
-					design.Icon(c, "file-text", 14, design.ColorMutedForeground())
+					ui.Row(c).Key("extmd-file-title-drag").
+						Gap(6).
+						AlignItems(ui.Center).
+						Shrink(1).
+						MinWidth(0).
+						DragWindow().
+						Children(func() {
+							design.Icon(c, "file-text", 14, design.ColorMutedForeground())
 
-					ui.Text(c, s.fileName).
-						Key("extmd-filename").
-						SingleLine().
-						Shrink(0).
-						Font(theme.UIFamily()).
-						FontSize(13).
-						FontWeight(600).
-						TextColor(design.ColorForeground())
+							ui.Text(c, s.fileName).
+								Key("extmd-filename").
+								SingleLine().
+								Shrink(1).
+								MinWidth(0).
+								Font(theme.UIFamily()).
+								FontSize(13).
+								FontWeight(600).
+								TextColor(design.ColorForeground())
+						})
 
-					if s.displayParentDir != "" {
-						ui.Text(c, s.displayParentDir).
-							Key("extmd-parent-dir").
-							SingleLine().
-							Shrink(1).
-							MinWidth(0).
-							Font(theme.UIFamily()).
-							FontSize(11.5).
-							TextColor(design.ColorMutedForeground())
+					if s.parentDirName != "" {
+						parentBtn := ui.ButtonBase(c.Key("extmd-parent-pill")).
+							Label(s.parentDirName).
+							Tooltip(s.displayFullPath).
+							Height(22).
+							Padding(0, 8, 0, 7).
+							Radius(pillRadius).
+							Row().
+							Gap(4.5).
+							AlignItems(ui.Center).
+							Justify(ui.Center).
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
+							Shrink(0).
+							Transition(design.WithMotion(c, design.TransitionColors())).
+							OnClick(func() {
+								s.mu.Lock()
+								s.pathPopoverOpen = !s.pathPopoverOpen
+								if s.pathPopoverOpen {
+									s.folderMenuOpen = false
+								}
+								s.mu.Unlock()
+								s.invalidate()
+							})
+
+						pillFg := design.ColorMutedForeground()
+						if pathPopoverOpen || parentBtn.Hovered() {
+							pillFg = design.ColorForeground()
+							parentBtn.Background(design.ColorAccent()).Border(0.5, design.ColorBorder())
+						} else {
+							parentBtn.Background(design.ColorSurfaceSubtle()).Border(0.5, design.ColorCardBorder())
+						}
+						if parentBtn.Pressed() {
+							parentBtn.Translate(0, 1)
+						}
+						parentBtn.Children(func() {
+							design.Icon(c, "folder", 11.5, pillFg)
+							ui.Text(c, s.parentDirName).
+								Key("extmd-parent-dir").
+								SingleLine().
+								MaxWidth(130).
+								Font(theme.UIFamily()).
+								FontSize(11.5).
+								FontWeight(500).
+								TextColor(pillFg)
+						})
+						s.pathPopoverRect = parentBtn.Bounds()
 					}
 
 					if dirty {
@@ -941,16 +1331,20 @@ func (s *ExternalMDSession) renderHeader(
 			// Middle: generous draggable handle
 			ui.Box(c).Key("extmd-header-drag").Grow(1).FillHeight().DragWindow()
 
-			// Right: Save (⌘S) + Primary "Save to Mote" split control (or "Saved in Mote · Open" pill)
+			// Right: Honest Save (⌘S) + Mote sync control (Save to Mote / Update in Mote / Saved in Mote · Open)
 			ui.Row(c).Key("extmd-header-actions").
 				Gap(8).
 				AlignItems(ui.Center).
 				Shrink(0).
 				Children(func() {
 					if !hasLoadErr {
+						saveTip := "All changes saved to disk"
+						if dirty {
+							saveTip = "Save changes to disk (⌘S)"
+						}
 						saveBtn := ui.ButtonBase(c.Key("extmd-save-btn")).
 							Label("Save").
-							Tooltip("Save to disk (⌘S)").
+							Tooltip(saveTip).
 							Height(28).
 							Padding(0, 9, 0, 9).
 							Radius(btnRadius).
@@ -959,25 +1353,24 @@ func (s *ExternalMDSession) renderHeader(
 							AlignItems(ui.Center).
 							Justify(ui.Center).
 							FocusRing(false).
-							Cursor(ui.CursorPointer).
 							Shrink(0).
-							Transition(design.WithMotion(c, design.TransitionColors())).
-							OnClick(triggerDiskSave)
+							Transition(design.WithMotion(c, design.TransitionColors()))
 
 						saveFg := design.ColorMutedForeground()
 						if dirty {
 							saveFg = design.ColorForeground()
+							saveBtn.Cursor(ui.CursorPointer).OnClick(triggerDiskSave)
 							if saveBtn.Hovered() {
 								saveBtn.Background(design.ColorAccent()).Border(0.5, design.ColorBorder())
 							} else {
 								saveBtn.Background(design.ColorSurfaceSubtle()).Border(0.5, design.ColorCardBorder())
 							}
-						} else if saveBtn.Hovered() {
-							saveBtn.Background(design.ColorWashHover())
-							saveFg = design.ColorForeground()
-						}
-						if saveBtn.Pressed() {
-							saveBtn.Translate(0, 1)
+							if saveBtn.Pressed() {
+								saveBtn.Translate(0, 1)
+							}
+						} else {
+							// Clean state: dimmed & disabled with reserved hairline border so dirty transition causes 0pt reflow.
+							saveBtn.Disabled(true).DimDisabled(false).Opacity(0.45).Cursor(ui.CursorDefault).Border(0.5, ui.Transparent)
 						}
 						saveBtn.Children(func() {
 							design.Icon(c, "save", 13, saveFg)
@@ -995,8 +1388,95 @@ func (s *ExternalMDSession) renderHeader(
 						})
 					}
 
-					if importedID != "" {
-						// Post-import state: calm confirmation pill to jump straight to the archived note in Mote.
+					if importedID != "" && importedOutOfSync && !hasLoadErr {
+						// Post-import edited state: honest 1-click "Update in Mote" split control + open button.
+						accentFg := design.ColorBrandAccentForeground()
+						openTip := "Open current copy in Mote"
+						if importedFolder != "" {
+							openTip = "Open current copy in Mote (" + importedFolder + ")"
+						}
+						syncGroup := ui.Row(c).Key("extmd-update-in-mote-split").
+							Height(28).
+							AlignItems(ui.Center).
+							Radius(btnRadius).
+							Shrink(0)
+						if isGlass {
+							design.ApplyShadows(syncGroup, design.ShadowXs())
+						}
+						syncGroup.Children(func() {
+							updateBtn := ui.ButtonBase(c.Key("extmd-update-in-mote-btn")).
+								Label("Update in Mote").
+								Tooltip("Sync newer edits into the archived Mote note").
+								Height(28).
+								Padding(0, 10, 0, 10).
+								Radius(btnRadius, 0, 0, btnRadius).
+								Row().
+								Gap(6).
+								AlignItems(ui.Center).
+								Justify(ui.Center).
+								FocusRing(false).
+								Cursor(ui.CursorPointer).
+								Shrink(0).
+								Transition(design.WithMotion(c, design.TransitionColors())).
+								OnClick(func() {
+									_, _ = s.UpdateInMote()
+								})
+
+							if updateBtn.Hovered() {
+								updateBtn.Background(design.ColorBrandAccentHover())
+							} else {
+								updateBtn.Background(design.ColorBrandAccent())
+							}
+							if updateBtn.Pressed() {
+								updateBtn.Translate(0, 1)
+							}
+							updateBtn.Children(func() {
+								design.Icon(c, "rotate-cw", 12.5, accentFg)
+								ui.Text(c, "Update in Mote").
+									SingleLine().
+									Font(theme.UIFamily()).
+									FontSize(12.5).
+									FontWeight(500).
+									TextColor(accentFg)
+							})
+
+							ui.Box(c).Key("extmd-update-split-sep").
+								Width(1).
+								Height(28).
+								Background(design.ColorBrandAccent()).
+								Center().
+								Shrink(0).
+								Children(func() {
+									ui.Box(c).Width(1).Height(14).Background(design.Alpha(accentFg, 0.28))
+								})
+
+							openSeg := ui.ButtonBase(c.Key("extmd-open-in-mote-btn")).
+								Label("Open in Mote").
+								Tooltip(openTip).
+								Height(28).
+								Width(28).
+								Radius(0, btnRadius, btnRadius, 0).
+								Center().
+								FocusRing(false).
+								Cursor(ui.CursorPointer).
+								Shrink(0).
+								Transition(design.WithMotion(c, design.TransitionColors())).
+								OnClick(func() { s.OpenImportedInMain() })
+
+							if openSeg.Hovered() {
+								openSeg.Background(design.ColorBrandAccentHover())
+							} else {
+								openSeg.Background(design.ColorBrandAccent())
+							}
+							if openSeg.Pressed() {
+								openSeg.Translate(0, 1)
+							}
+							openSeg.Children(func() {
+								design.Icon(c, "external-link", 12, accentFg)
+							})
+						})
+					} else if importedID != "" {
+						// Post-import synced state: calm confirmation pill to jump straight to the archived note in Mote.
 						tip := "Open imported note in Mote"
 						if importedFolder != "" {
 							tip = "Open imported note in Mote (" + importedFolder + ")"
@@ -1063,7 +1543,9 @@ func (s *ExternalMDSession) renderHeader(
 								Shrink(0).
 								Transition(design.WithMotion(c, design.TransitionColors())).
 								OnClick(func() {
+									s.mu.Lock()
 									s.folderMenuOpen = false
+									s.mu.Unlock()
 									_, _ = s.SaveToMote(nil)
 								})
 
@@ -1108,10 +1590,16 @@ func (s *ExternalMDSession) renderHeader(
 								Shrink(0).
 								Transition(design.WithMotion(c, design.TransitionColors())).
 								OnClick(func() {
+									s.mu.Lock()
 									s.folderMenuOpen = !s.folderMenuOpen
+									if s.folderMenuOpen {
+										s.pathPopoverOpen = false
+									}
+									s.mu.Unlock()
+									s.invalidate()
 								})
 
-							if s.folderMenuOpen || chevBtn.Hovered() {
+							if folderMenuOpen || chevBtn.Hovered() {
 								chevBtn.Background(design.ColorBrandAccentHover())
 							} else {
 								chevBtn.Background(design.ColorBrandAccent())
@@ -1138,19 +1626,28 @@ func (s *ExternalMDSession) renderFolderPickerPopover(c *ui.Context, snap state.
 	}
 
 	left, top, fitH, _ := placePopover(c, s.folderMenuRect, design.AlignEnd, design.MenuWMD, estH, 300)
+	if minTop := extMDHeaderH + design.MenuSideOffset; top < minTop {
+		top = minTop
+	}
 	ui.Overlay(c, func() {
 		design.NewPopover("extmd-folder-popover").
 			Menu().
 			Width(design.MenuWMD).
 			Fit(fitH).
-			OnClickOutside(func() { s.folderMenuOpen = false }).
+			OnClickOutside(func() {
+				s.mu.Lock()
+				s.folderMenuOpen = false
+				s.mu.Unlock()
+			}).
 			Render(c, func(c *ui.Context) {
 				design.MenuLabel(c, "Save to Mote")
 				design.NewMenuItem("extmd-dest-home").
 					Icon("home").
 					Label("Home (Root)").
 					OnClick(func() {
+						s.mu.Lock()
 						s.folderMenuOpen = false
+						s.mu.Unlock()
 						_, _ = s.SaveToMote(nil)
 					}).
 					Render(c)
@@ -1164,7 +1661,9 @@ func (s *ExternalMDSession) renderFolderPickerPopover(c *ui.Context, snap state.
 							Icon("folder").
 							Label(f.label).
 							OnClick(func() {
+								s.mu.Lock()
 								s.folderMenuOpen = false
+								s.mu.Unlock()
 								target := fid
 								_, _ = s.SaveToMote(&target)
 							}).
@@ -1177,12 +1676,159 @@ func (s *ExternalMDSession) renderFolderPickerPopover(c *ui.Context, snap state.
 	})
 }
 
+func (s *ExternalMDSession) renderPathInfoPopover(c *ui.Context) {
+	const popW float32 = 300
+	const estH float32 = 152
+
+	closePopover := func() {
+		s.mu.Lock()
+		s.pathPopoverOpen = false
+		s.mu.Unlock()
+		s.invalidate()
+	}
+
+	left, top, fitH, _ := placePopover(c, s.pathPopoverRect, design.AlignStart, popW, estH, 240)
+	if minTop := extMDHeaderH + design.MenuSideOffset; top < minTop {
+		top = minTop
+	}
+	ui.Overlay(c, func() {
+		design.NewPopover("extmd-path-popover").
+			Menu().
+			Width(popW).
+			Fit(fitH).
+			OnClickOutside(closePopover).
+			Render(c, func(c *ui.Context) {
+				ui.Column(c).Key("extmd-path-popover-info").
+					FillWidth().
+					Padding(6, 12, 6, 12).
+					Gap(5).
+					Children(func() {
+						ui.Text(c, "File location").
+							SingleLine().
+							Font(theme.UIFamily()).
+							FontSize(11).
+							FontWeight(500).
+							TextColor(design.ColorMutedForeground())
+						ui.Box(c).Key("extmd-path-popover-full").
+							FillWidth().
+							Padding(6, 8).
+							Radius(6).
+							Background(design.Pick(0xf4f5f7, 0x1a1c22)).
+							Border(0.5, design.ColorCardBorder()).
+							Children(func() {
+								ui.Text(c, s.displayFullPath).
+									MaxLines(3).
+									Font(theme.UIFamily()).
+									FontSize(11.5).
+									FixedLineHeight(16).
+									TextColor(design.ColorForeground())
+							})
+					})
+
+				design.MenuSeparator(c)
+
+				design.NewMenuItem("extmd-reveal-in-finder").
+					Icon("folder-open").
+					Label(revealInFinderLabel()).
+					OnClick(func() {
+						closePopover()
+						_ = s.RevealInFinder()
+					}).
+					Render(c)
+
+				design.NewMenuItem("extmd-copy-path").
+					Icon("copy").
+					Label("Copy path").
+					OnClick(func() {
+						c.WriteClipboard(s.filePath)
+						closePopover()
+						s.toaster.Show(design.NewToast(design.ToastSuccess, "Path copied"))
+						s.invalidate()
+					}).
+					Render(c)
+			}).
+			Left(left).
+			Top(top)
+	})
+}
+
+func (s *ExternalMDSession) renderUnsavedCloseDialog(c *ui.Context) {
+	titleName := strings.TrimSpace(s.fileName)
+	if titleName == "" {
+		titleName = "this file"
+	}
+	title := fmt.Sprintf("Save changes to %s?", titleName)
+	desc := "Your edits haven't been saved to disk yet."
+
+	cancelClose := func() {
+		s.mu.Lock()
+		s.closePromptOpen = false
+		s.mu.Unlock()
+		s.invalidate()
+	}
+	discardAndClose := func() {
+		s.mu.Lock()
+		s.closePromptOpen = false
+		s.mu.Unlock()
+		s.forceCloseWindow()
+	}
+	saveAndClose := func() {
+		if err := s.SaveToDisk(); err != nil {
+			s.mu.Lock()
+			s.closePromptOpen = false
+			s.mu.Unlock()
+			s.invalidate()
+			return
+		}
+		s.mu.Lock()
+		s.closePromptOpen = false
+		s.mu.Unlock()
+		s.forceCloseWindow()
+	}
+
+	ui.Overlay(c, func() {
+		design.Scrim(c, "extmd-close-scrim", cancelClose, func(c *ui.Context) {
+			// Intentionally omit OnEnter and remove Discard from modal auto-focus/tab order so
+			// bare Enter NEVER triggers Discard or silently mutates disk.
+			dlg := design.NewAlertDialog("extmd-unsaved-close-dialog").
+				Width(440).
+				Title(title).
+				Description(desc).
+				OnEscape(cancelClose).
+				Footer(func(c *ui.Context) {
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+						discardBtn := design.DestructiveButton("extmd-close-discard-btn").
+							Size(design.ButtonSm).
+							Label("Discard").
+							OnClick(discardAndClose).
+							Render(c)
+						discardBtn.TabStop(false)
+						ui.Spacer(c)
+						design.OutlineButton("extmd-close-cancel-btn").
+							Size(design.ButtonSm).
+							Label("Cancel").
+							OnClick(cancelClose).
+							Render(c)
+						design.AccentButton("extmd-close-save-btn").
+							Size(design.ButtonSm).
+							Label("Save & Close").
+							OnClick(saveAndClose).
+							Render(c)
+					})
+				}).
+				Render(c, nil)
+			dlg.Focusable().FocusRing(false).AutoFocus()
+		})
+	})
+}
+
 func (s *ExternalMDSession) renderEditorCanvas(
 	c *ui.Context,
 	snap state.WorkspaceSnapshot,
 	prefs state.UIPrefs,
 	initialJSON json.RawMessage,
 	extVer uint64,
+	onEscape func(),
 ) {
 	pageWidth := state.NormalizePageWidth(prefs.PageWidth)
 	colMaxW := NoteColumnMaxWidth(pageWidth)
@@ -1229,7 +1875,11 @@ func (s *ExternalMDSession) renderEditorCanvas(
 					s.onEditorChange(ch)
 				},
 				OnEscape: func() {
-					s.dismissOverlaysOrToasts()
+					if onEscape != nil {
+						onEscape()
+					} else {
+						s.dismissOverlaysOrToasts()
+					}
 				},
 			})
 		})
@@ -1335,6 +1985,49 @@ func (s *ExternalMDSession) renderSavedDiskToast(c *ui.Context, isGlass bool) {
 }
 
 // --- Pure Helpers for External Markdown Frontmatter, Images, Titles & Atomic Save ---
+
+func compactParentDirName(parentDir string) string {
+	clean := filepath.Clean(strings.TrimSpace(parentDir))
+	if clean == "" || clean == "." {
+		return ""
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if clean == filepath.Clean(home) {
+			return "~"
+		}
+	}
+	base := filepath.Base(clean)
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		return clean
+	}
+	return base
+}
+
+func revealInFinderLabel() string {
+	switch runtime.GOOS {
+	case "darwin":
+		return "Reveal in Finder"
+	case "windows":
+		return "Show in Explorer"
+	default:
+		return "Show in Files"
+	}
+}
+
+func revealFileInOS(filePath string) error {
+	clean := strings.TrimSpace(filePath)
+	if clean == "" {
+		return errors.New("empty file path")
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		return exec.Command("open", "-R", clean).Start()
+	case "windows":
+		return exec.Command("explorer", "/select,"+clean).Start()
+	default:
+		return exec.Command("xdg-open", filepath.Dir(clean)).Start()
+	}
+}
 
 func abbreviateHomeDir(dir string) string {
 	clean := strings.TrimSpace(dir)
