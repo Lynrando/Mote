@@ -2290,11 +2290,11 @@ func (a *App) renderHomeCardMenuOverlay(c *ui.Context) {
 	kind := hs.cardMenuKind
 	folder := hs.cardMenuFolder
 	doc := hs.cardMenuDoc
-	estH := float32(236)
+	estH := float32(272)
 	if kind == homeItemFolder {
 		estH = 188
 	}
-	left, top, fitH, _ := placePopover(c, hs.cardMenuRect, design.AlignEnd, design.MenuWSM, estH, 340)
+	left, top, fitH, _ := placePopover(c, hs.cardMenuRect, design.AlignEnd, design.MenuWSM, estH, 360)
 
 	ui.Overlay(c, func() {
 		design.NewPopover("home-card-popover").
@@ -2343,6 +2343,12 @@ func (a *App) renderHomeCardMenuOverlay(c *ui.Context) {
 						a.OpenNote(doc.ID)
 					}
 				}).Render(c)
+				if doc.Kind == state.DocKindNote {
+					design.NewMenuItem("hdm-pin-desktop").Icon("pin").Label("Pin to desktop").OnClick(func() {
+						hs.closeMenus()
+						a.PinNoteToDesktop(doc.ID)
+					}).Render(c)
+				}
 				design.NewMenuItem("hdm-pin").Icon("star").Label(pinLabel).OnClick(func() {
 					hs.closeMenus()
 					if doc.Kind == state.DocKindWhiteboard {
