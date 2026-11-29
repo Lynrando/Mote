@@ -77,7 +77,9 @@ type activeDrag struct {
 
 type inlineEditState struct {
 	elementID string
+	origValue string
 	value     string
+	isNewText bool
 	snapshot  Scene
 	focused   bool
 }
@@ -93,9 +95,13 @@ type Canvas struct {
 	title         string
 	loadedID      string
 	loading       bool
+	loadErr       string
+	saveErr       string
 	dirty         bool
 	saveTimer     *time.Timer
 	saveGen       uint64
+	autosaveDelay time.Duration
+	onError       func(title, detail string)
 	lastDark      bool
 	expandedNotes map[string]*expandedNoteCache
 
@@ -177,6 +183,8 @@ func (cv *Canvas) LoadScene(wbID string, scene Scene) {
 	cv.wbID = wbID
 	cv.loadedID = wbID
 	cv.loading = false
+	cv.loadErr = ""
+	cv.saveErr = ""
 	cv.dirty = false
 	if cv.saveTimer != nil {
 		cv.saveTimer.Stop()
@@ -249,6 +257,83 @@ func (cv *Canvas) SetHelpOpen(open bool) { cv.helpOpen = open }
 
 // GridSnap reports whether 16px grid snapping is enabled.
 func (cv *Canvas) GridSnap() bool { return cv.gridSnap }
+
+// SetOnError registers an error callback (e.g., Shell ToastError) invoked when
+// whiteboard loading, autosaving, expanded note saving, or image uploading fails.
+func (cv *Canvas) SetOnError(fn func(title, detail string)) {
+	cv.mu.Lock()
+	cv.onError = fn
+	cv.mu.Unlock()
+}
+
+// Dirty reports whether the canvas currently has unpersisted edits.
+func (cv *Canvas) Dirty() bool {
+	cv.mu.Lock()
+	defer cv.mu.Unlock()
+	return cv.dirty
+}
+
+// LoadError returns the current load failure message (empty when loaded cleanly).
+func (cv *Canvas) LoadError() string {
+	cv.mu.Lock()
+	defer cv.mu.Unlock()
+	return cv.loadErr
+}
+
+// SaveError returns the most recent save failure message (cleared once a save succeeds).
+func (cv *Canvas) SaveError() string {
+	cv.mu.Lock()
+	defer cv.mu.Unlock()
+	return cv.saveErr
+}
+
+// RetryLoad clears any load failure state and reloads the current whiteboard ID.
+func (cv *Canvas) RetryLoad() {
+	cv.mu.Lock()
+	id := cv.wbID
+	cv.loadedID = ""
+	cv.loadErr = ""
+	invalidateFn := cv.deps.Invalidate
+	cv.mu.Unlock()
+	if id != "" {
+		cv.ensureWhiteboardLoaded(id)
+	}
+	if invalidateFn != nil {
+		invalidateFn()
+	}
+}
+
+// HasEscapeTarget reports whether pressing Esc will dismiss an active canvas layer
+// (nested modal, popover, context menu, inline text edit, active drag, selection, or non-select tool).
+func (cv *Canvas) HasEscapeTarget() bool {
+	return cv.picker.open ||
+		cv.helpOpen ||
+		cv.ctxMenu.open ||
+		cv.noteCardMenuID != "" ||
+		cv.shapesMenuOpen ||
+		cv.inlineEdit != nil ||
+		cv.drag != nil ||
+		cv.cardDrag != nil ||
+		len(cv.selected) > 0 ||
+		cv.tool != ToolSelect
+}
+
+func (cv *Canvas) reportError(title string, err error) {
+	cv.mu.Lock()
+	fn := cv.onError
+	invalidateFn := cv.deps.Invalidate
+	cv.mu.Unlock()
+	if fn != nil {
+		detail := ""
+		if err != nil {
+			detail = err.Error()
+		}
+		fn(title, detail)
+	}
+	if invalidateFn != nil {
+		invalidateFn()
+	}
+}
 
 // --- contracts.WhiteboardHandle implementation ---
 
@@ -348,7 +433,7 @@ func (cv *Canvas) FlushSave() error {
 	}
 	wbID := cv.wbID
 	dirty := cv.dirty
-	cv.dirty = false
+	gen := cv.saveGen
 	saveFn := cv.deps.SaveWhiteboard
 	cv.mu.Unlock()
 
@@ -357,6 +442,13 @@ func (cv *Canvas) FlushSave() error {
 	}
 	raw, err := MarshalScene(cv.scene)
 	if err != nil {
+		cv.mu.Lock()
+		if cv.wbID == wbID {
+			cv.dirty = true
+			cv.saveErr = err.Error()
+		}
+		cv.mu.Unlock()
+		cv.reportError("Failed to save canvas", err)
 		return err
 	}
 	thumb := SceneToThumbnailSVG(cv.scene, buildNotesIndex(cv.deps))
@@ -364,7 +456,23 @@ func (cv *Canvas) FlushSave() error {
 		SceneJSON:    raw,
 		ThumbnailSVG: thumb,
 	})
-	return err
+	if err != nil {
+		cv.mu.Lock()
+		if cv.wbID == wbID {
+			cv.dirty = true
+			cv.saveErr = err.Error()
+		}
+		cv.mu.Unlock()
+		cv.reportError("Failed to save canvas", err)
+		return err
+	}
+	cv.mu.Lock()
+	if cv.wbID == wbID && cv.saveGen == gen {
+		cv.dirty = false
+		cv.saveErr = ""
+	}
+	cv.mu.Unlock()
+	return nil
 }
 
 func (cv *Canvas) AttachNote(noteID string, x, y float64, mode string) error {
@@ -476,9 +584,25 @@ func (cv *Canvas) Render(c *ui.Context, props contracts.WhiteboardProps) {
 	cv.drainPendingUploads()
 
 	notesByID := buildNotesIndex(cv.deps)
+	loadErr := cv.LoadError()
 
 	if props.Embedded {
-		cv.renderEmbeddedPreview(c, props, pal, notesByID)
+		cv.renderEmbeddedPreview(c, props, pal, notesByID, loadErr)
+		return
+	}
+
+	if loadErr != "" {
+		root := ui.Box(c).Key("wb-root-" + props.WhiteboardID).
+			FillWidth().
+			FillHeight().
+			Background(pal.CanvasBg).
+			Clip()
+		if props.Height > 0 {
+			root.Height(props.Height)
+		}
+		root.Children(func() {
+			cv.renderLoadErrorState(c, pal, loadErr)
+		})
 		return
 	}
 
@@ -630,6 +754,7 @@ func (cv *Canvas) renderEmbeddedPreview(
 	props contracts.WhiteboardProps,
 	pal BoardPalette,
 	notesByID map[string]noteops.NoteSummary,
+	loadErr string,
 ) {
 	h := props.Height
 	if h <= 0 {
@@ -643,6 +768,34 @@ func (cv *Canvas) renderEmbeddedPreview(
 		Clip()
 
 	card.Children(func() {
+		if loadErr != "" {
+			ui.Column(c).Key("wb-embedded-error-"+props.WhiteboardID).
+				Absolute().Left(0).Top(0).Right(0).Bottom(0).
+				Radius(design.SurfaceRadiusCard()).
+				Background(design.ColorSurfaceSubtle()).
+				Border(1, design.Alpha(design.ColorDestructive(), 0.35)).
+				Padding(16).
+				AlignItems(ui.Center).Justify(ui.Center).Gap(8).
+				Children(func() {
+					design.Icon(c, resolveIconFallback("circle-alert", "triangle-alert"), 20, design.ColorDestructive())
+					ui.Text(c, "Unable to load canvas").
+						Font(theme.UIFamily()).
+						FontSize(13).
+						FontWeight(600).
+						TextColor(design.ColorForeground())
+					ui.Text(c, loadErr).
+						Font(theme.UIFamily()).
+						FontSize(11.5).
+						TextColor(design.ColorMutedForeground())
+					design.OutlineButton("wb-embedded-retry-"+props.WhiteboardID).
+						Size(design.ButtonXs).
+						Label("Retry").
+						OnClick(func() { cv.RetryLoad() }).
+						Render(c)
+				})
+			return
+		}
+
 		ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Draw(func(p *ui.Painter, r ui.Rect) {
 			p.Clip(r, design.SurfaceRadiusCard(), func() {
 				if len(cv.scene.Elements) > 0 {
@@ -670,6 +823,49 @@ func (cv *Canvas) renderEmbeddedPreview(
 			})
 		}
 	})
+}
+
+func (cv *Canvas) renderLoadErrorState(c *ui.Context, pal BoardPalette, loadErr string) {
+	ui.Column(c).Key("wb-load-error").
+		Absolute().Left(0).Top(0).Right(0).Bottom(0).
+		AlignItems(ui.Center).
+		Justify(ui.Center).
+		Padding(24).
+		Children(func() {
+			card := ui.Column(c).Key("wb-load-error-card").
+				Width(380).
+				Padding(22, 24).
+				Gap(10).
+				AlignItems(ui.Center).
+				Radius(14).
+				Background(design.ColorPopover()).
+				Border(1, design.Alpha(design.ColorDestructive(), 0.32))
+			design.ApplyShadows(card, design.ShadowPopover())
+			card.Children(func() {
+				ui.Box(c).Size(36, 36).Radius(design.RadiusPill).
+					Background(design.ColorDestructiveSoft()).
+					AlignItems(ui.Center).Justify(ui.Center).
+					Children(func() {
+						design.Icon(c, resolveIconFallback("circle-alert", "triangle-alert"), 18, design.ColorDestructive())
+					})
+				ui.Text(c, "Unable to load canvas").
+					Font(theme.UIFamily()).
+					FontSize(14).
+					FontWeight(600).
+					TextColor(design.ColorForeground())
+				ui.Text(c, loadErr).
+					Font(theme.UIFamily()).
+					FontSize(12.5).
+					TextColor(design.ColorMutedForeground())
+				ui.Row(c).Padding(4, 0, 0, 0).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+					design.PrimaryButton("wb-load-retry").
+						Size(design.ButtonSm).
+						Label("Retry").
+						OnClick(func() { cv.RetryLoad() }).
+						Render(c)
+				})
+			})
+		})
 }
 
 func (cv *Canvas) renderDragOverOverlay(c *ui.Context, pal BoardPalette, message string) {
@@ -723,8 +919,46 @@ func (cv *Canvas) startInlineEdit(elID string) {
 	}
 	cv.inlineEdit = &inlineEditState{
 		elementID: elID,
+		origValue: initial,
 		value:     initial,
+		isNewText: false,
 		snapshot:  CloneScene(cv.scene),
+	}
+}
+
+func (cv *Canvas) startInlineEditNew(elID string, preCreateSnap Scene) {
+	cv.inlineEdit = &inlineEditState{
+		elementID: elID,
+		origValue: "",
+		value:     "",
+		isNewText: true,
+		snapshot:  preCreateSnap,
+	}
+}
+
+func (cv *Canvas) cancelInlineEdit() {
+	ed := cv.inlineEdit
+	if ed == nil {
+		return
+	}
+	cv.inlineEdit = nil
+	if ed.isNewText {
+		cv.scene = ed.snapshot
+		cv.pruneSelection()
+		return
+	}
+	idx := cv.findElementIndex(ed.elementID)
+	if idx < 0 {
+		return
+	}
+	el := &cv.scene.Elements[idx]
+	switch el.Type {
+	case ElementRect, ElementEllipse, ElementDiamond, ElementSticky, ElementText:
+		el.Text = ed.origValue
+	case ElementFrame:
+		el.Title = ed.origValue
+	case ElementArrow, ElementLine:
+		el.Label = ed.origValue
 	}
 }
 
@@ -734,12 +968,17 @@ func (cv *Canvas) commitInlineEdit() {
 		return
 	}
 	cv.inlineEdit = nil
+	if ed.isNewText && strings.TrimSpace(ed.value) == "" {
+		cv.scene = ed.snapshot
+		cv.pruneSelection()
+		return
+	}
 	idx := cv.findElementIndex(ed.elementID)
 	if idx < 0 {
 		return
 	}
 	el := &cv.scene.Elements[idx]
-	changed := false
+	changed := ed.isNewText
 	switch el.Type {
 	case ElementRect, ElementEllipse, ElementDiamond, ElementSticky, ElementText:
 		if el.Text != ed.value {
@@ -854,8 +1093,7 @@ func (cv *Canvas) renderInlineTextEditor(c *ui.Context, pal BoardPalette) {
 			FocusRing(false).
 			OnTextKey(func(k ui.TextKey) bool {
 				if k.Key == ui.KeyEscape {
-					ed.value = k.Text()
-					cv.commitInlineEdit()
+					cv.cancelInlineEdit()
 					return true
 				}
 				if k.Key == ui.KeyEnter && (k.Mods&ui.Cmd != 0 || el.Type == ElementFrame || el.Type == ElementArrow || el.Type == ElementLine) {
@@ -894,6 +1132,10 @@ func (cv *Canvas) handleWindowShortcuts(c *ui.Context, readOnly bool) {
 	}
 	if cv.shapesMenuOpen && c.Shortcut(0, ui.KeyEscape) {
 		cv.shapesMenuOpen = false
+		return
+	}
+	if cv.inlineEdit != nil && !c.FocusTakesText() && c.Shortcut(0, ui.KeyEscape) {
+		cv.cancelInlineEdit()
 		return
 	}
 	textEditing := cv.inlineEdit != nil || c.FocusTakesText()
@@ -959,14 +1201,24 @@ func (cv *Canvas) handleWindowShortcuts(c *ui.Context, readOnly bool) {
 			}
 		}
 
-		if c.Shortcut(0, ui.KeyEscape) {
-			if cv.drag != nil {
-				cv.cancelActiveDrag()
+		if cv.drag != nil || cv.cardDrag != nil || len(cv.selected) > 0 || cv.tool != ToolSelect {
+			if c.Shortcut(0, ui.KeyEscape) {
+				if cv.drag != nil {
+					cv.cancelActiveDrag()
+					return
+				}
+				if cv.cardDrag != nil {
+					cv.scene = cv.cardDrag.snapshot
+					cv.cardDrag = nil
+					return
+				}
+				if len(cv.selected) > 0 {
+					cv.selected = make(map[string]bool)
+					return
+				}
+				cv.tool = ToolSelect
 				return
 			}
-			cv.selected = make(map[string]bool)
-			cv.tool = ToolSelect
-			return
 		}
 
 		if !readOnly {
@@ -1229,23 +1481,14 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 
 		// 3. Check element hit test.
 		if hit := HitTestTopmost(world, cv.scene.Elements, tol); hit != nil {
-			// Check compact NoteCard header buttons ("Expand to edit", "Open note", "Remove from canvas") first.
+			// Check compact NoteCard subtle open-note header icon first.
 			if hit.Type == ElementNoteCard && hit.DisplayMode != NoteCardExpanded {
-				expandR, openR, detachR := compactNoteCardActionRects(*hit)
-				if pointInBounds(world, expandR) {
-					cv.selected = map[string]bool{hit.ID: true}
-					cv.toggleNoteCardDisplayMode(hit.ID)
-					return true
-				}
+				openR := compactNoteCardOpenRect(*hit)
 				if pointInBounds(world, openR) {
 					cv.selected = map[string]bool{hit.ID: true}
 					if cv.deps.OpenNote != nil {
 						cv.deps.OpenNote(hit.NoteID)
 					}
-					return true
-				}
-				if pointInBounds(world, detachR) {
-					cv.detachNoteCard(hit.ID)
 					return true
 				}
 			}
@@ -1378,7 +1621,7 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 
 	// --- Tool: Text (single click creates and immediately starts inline editing!) ---
 	if cv.tool == ToolText {
-		cv.pushHistory()
+		preSnap := CloneScene(cv.scene)
 		el := Element{
 			ID:          NewElementID("text"),
 			Type:        ElementText,
@@ -1396,8 +1639,7 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 		cv.scene.Elements = append(cv.scene.Elements, el)
 		cv.selected = map[string]bool{el.ID: true}
 		cv.tool = ToolSelect
-		cv.startInlineEdit(el.ID)
-		cv.markDirty()
+		cv.startInlineEditNew(el.ID, preSnap)
 		return true
 	}
 
@@ -2223,20 +2465,30 @@ func (cv *Canvas) triggerImageInsert() {
 		}
 		var created []Element
 		for i, p := range paths {
+			name := filepath.Base(p)
 			data, readErr := os.ReadFile(p)
-			if readErr != nil || len(data) == 0 {
+			if readErr != nil {
+				cv.reportError("Failed to read image", fmt.Errorf("%s: %w", name, readErr))
+				continue
+			}
+			if len(data) == 0 {
+				cv.reportError("Failed to read image", fmt.Errorf("%s is empty", name))
 				continue
 			}
 			mimeType := http.DetectContentType(data)
 			if !strings.HasPrefix(mimeType, "image/") && !strings.EqualFold(filepath.Ext(p), ".svg") {
+				cv.reportError("Unsupported image format", fmt.Errorf("%s is not a supported image", name))
 				continue
 			}
 			if strings.EqualFold(filepath.Ext(p), ".svg") {
 				mimeType = "image/svg+xml"
 			}
-			name := filepath.Base(p)
 			up, upErr := uploadFn(name, mimeType, data)
 			if upErr != nil || up == nil || up.SHA256 == "" {
+				if upErr == nil {
+					upErr = fmt.Errorf("upload returned an empty image reference for %s", name)
+				}
+				cv.reportError("Failed to upload image", upErr)
 				continue
 			}
 			w, h := imageElementDimensions(up.Width, up.Height)
@@ -2277,17 +2529,30 @@ func (cv *Canvas) handleDroppedFiles(paths []string, localPt Point) {
 	worldPt := ScreenToWorld(localPt, cv.scene.Viewport)
 	var added []Element
 	for i, path := range paths {
+		name := filepath.Base(path)
 		data, err := os.ReadFile(path)
-		if err != nil || len(data) == 0 {
+		if err != nil {
+			cv.reportError("Failed to read dropped image", fmt.Errorf("%s: %w", name, err))
+			continue
+		}
+		if len(data) == 0 {
+			cv.reportError("Failed to read dropped image", fmt.Errorf("%s is empty", name))
 			continue
 		}
 		mimeType := http.DetectContentType(data)
-		if !strings.HasPrefix(mimeType, "image/") {
+		if !strings.HasPrefix(mimeType, "image/") && !strings.EqualFold(filepath.Ext(path), ".svg") {
+			cv.reportError("Unsupported image format", fmt.Errorf("%s is not a supported image", name))
 			continue
 		}
-		name := filepath.Base(path)
+		if strings.EqualFold(filepath.Ext(path), ".svg") {
+			mimeType = "image/svg+xml"
+		}
 		up, err := cv.deps.UploadBlob(name, mimeType, data)
 		if err != nil || up == nil || up.SHA256 == "" {
+			if err == nil {
+				err = fmt.Errorf("upload returned an empty image reference for %s", name)
+			}
+			cv.reportError("Failed to upload image", err)
 			continue
 		}
 		w, h := imageElementDimensions(up.Width, up.Height)
@@ -2895,6 +3160,8 @@ func (cv *Canvas) ensureWhiteboardLoaded(wbID string) {
 	cv.loading = false
 	cv.loadedID = id
 	if err == nil && wb != nil {
+		cv.loadErr = ""
+		cv.saveErr = ""
 		cv.title = wb.Title
 		cv.scene = ParseScene(wb.SceneJSON)
 		cv.vpSnapEpoch++
@@ -2902,8 +3169,21 @@ func (cv *Canvas) ensureWhiteboardLoaded(wbID string) {
 		cv.history.Reset()
 		cv.selected = make(map[string]bool)
 		cv.dirty = false
+		cv.mu.Unlock()
+		return
 	}
+	if err == nil {
+		err = fmt.Errorf("canvas %q was not found", id)
+	}
+	cv.loadErr = err.Error()
+	cv.scene = DefaultScene()
+	cv.vpSnapEpoch++
+	cv.displayVP = cv.scene.Viewport
+	cv.history.Reset()
+	cv.selected = make(map[string]bool)
+	cv.dirty = false
 	cv.mu.Unlock()
+	cv.reportError("Failed to load canvas", err)
 }
 
 func (cv *Canvas) markDirty() {
@@ -2913,6 +3193,10 @@ func (cv *Canvas) markDirty() {
 	gen := cv.saveGen
 	wbID := cv.wbID
 	saveFn := cv.deps.SaveWhiteboard
+	delay := cv.autosaveDelay
+	if delay <= 0 {
+		delay = autosaveDebounceMs * time.Millisecond
+	}
 	if cv.saveTimer != nil {
 		cv.saveTimer.Stop()
 	}
@@ -2922,25 +3206,47 @@ func (cv *Canvas) markDirty() {
 	}
 	sceneSnap := CloneScene(cv.scene)
 	notesSnap := buildNotesIndex(cv.deps)
-	cv.saveTimer = time.AfterFunc(autosaveDebounceMs*time.Millisecond, func() {
+	cv.saveTimer = time.AfterFunc(delay, func() {
 		cv.mu.Lock()
 		if !cv.dirty || cv.saveGen != gen || cv.wbID != wbID {
 			cv.mu.Unlock()
 			return
 		}
-		cv.dirty = false
 		cv.saveTimer = nil
 		cv.mu.Unlock()
 
 		raw, err := MarshalScene(sceneSnap)
 		if err != nil {
+			cv.mu.Lock()
+			if cv.wbID == wbID {
+				cv.dirty = true
+				cv.saveErr = err.Error()
+			}
+			cv.mu.Unlock()
+			cv.reportError("Failed to save canvas", err)
 			return
 		}
 		thumb := SceneToThumbnailSVG(sceneSnap, notesSnap)
-		_, _ = saveFn(wbID, contracts.WhiteboardSavePayload{
+		_, err = saveFn(wbID, contracts.WhiteboardSavePayload{
 			SceneJSON:    raw,
 			ThumbnailSVG: thumb,
 		})
+		if err != nil {
+			cv.mu.Lock()
+			if cv.wbID == wbID {
+				cv.dirty = true
+				cv.saveErr = err.Error()
+			}
+			cv.mu.Unlock()
+			cv.reportError("Failed to save canvas", err)
+			return
+		}
+		cv.mu.Lock()
+		if cv.wbID == wbID && cv.saveGen == gen {
+			cv.dirty = false
+			cv.saveErr = ""
+		}
+		cv.mu.Unlock()
 	})
 	cv.mu.Unlock()
 }

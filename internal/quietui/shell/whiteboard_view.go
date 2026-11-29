@@ -164,6 +164,20 @@ func (a *App) syncWhiteboardHeader(wbID string) {
 	a.wbPinned = false
 }
 
+func (a *App) wireWhiteboardErrorCallback(h contracts.WhiteboardHandle) {
+	if s, ok := h.(interface{ SetOnError(func(title, detail string)) }); ok {
+		s.SetOnError(func(title, detail string) {
+			a.ToastError(title, detail)
+		})
+	}
+}
+
+func (a *App) newWhiteboardCanvas() contracts.WhiteboardHandle {
+	cv := whiteboard.New(a.buildWhiteboardDeps())
+	a.wireWhiteboardErrorCallback(cv)
+	return cv
+}
+
 func (a *App) saveWhiteboardTitle(wbID, nextTitle string) {
 	ops := a.st.NoteOps()
 	if ops == nil || wbID == "" {
@@ -171,17 +185,35 @@ func (a *App) saveWhiteboardTitle(wbID, nextTitle string) {
 	}
 	clean := strings.TrimSpace(nextTitle)
 	if clean == "" {
-		clean = "Untitled"
+		clean = "Untitled Canvas"
 	}
 	if sum, ok := a.st.FindWhiteboard(wbID); ok && strings.TrimSpace(sum.Title) == clean {
+		if a.wbID == wbID {
+			a.wbTitle = clean
+		}
+		if a.wbModalOpen && a.wbModalID == wbID {
+			a.wbModalTitle = clean
+		}
 		return
 	}
 	if _, err := ops.UpdateWhiteboard(context.Background(), wbID, noteops.UpdateWhiteboardInput{Title: &clean}); err != nil {
+		if sum, ok := a.st.FindWhiteboard(wbID); ok {
+			saved := whiteboardDisplayTitle(sum.Title)
+			if a.wbID == wbID {
+				a.wbTitle = saved
+			}
+			if a.wbModalOpen && a.wbModalID == wbID {
+				a.wbModalTitle = saved
+			}
+		}
 		a.ToastError("Failed to update canvas title", err.Error())
 		return
 	}
 	if a.wbID == wbID {
 		a.wbTitle = clean
+	}
+	if a.wbModalOpen && a.wbModalID == wbID {
+		a.wbModalTitle = clean
 	}
 	_ = a.st.Refresh(context.Background())
 }
@@ -211,7 +243,9 @@ func (a *App) exportWhiteboardPNG(h interface{ ExportPNG() ([]byte, error) }, ti
 // renderWhiteboardView mounts internal/quietui/whiteboard full-bleed below the 48pt topbar.
 func (a *App) renderWhiteboardView(c *ui.Context, _ state.WorkspaceSnapshot, wbID string) {
 	if a.wbHandle == nil {
-		a.wbHandle = whiteboard.New(a.buildWhiteboardDeps())
+		a.wbHandle = a.newWhiteboardCanvas()
+	} else {
+		a.wireWhiteboardErrorCallback(a.wbHandle)
 	}
 	ui.Box(c).Key("quiet-wb-view-" + wbID).Fill().Children(func() {
 		a.wbHandle.Render(c, contracts.WhiteboardProps{
@@ -229,7 +263,7 @@ func (a *App) renderWhiteboardView(c *ui.Context, _ state.WorkspaceSnapshot, wbI
 func (a *App) renderEmbeddedWhiteboardBlock(c *ui.Context, wbID string, height float32) {
 	h, ok := a.embeddedWBs[wbID]
 	if !ok || h == nil {
-		h = whiteboard.New(a.buildWhiteboardDeps())
+		h = a.newWhiteboardCanvas()
 		a.embeddedWBs[wbID] = h
 	}
 	h.Render(c, contracts.WhiteboardProps{
@@ -255,7 +289,7 @@ func (a *App) openWhiteboardModal(wbID string) {
 			a.wbModalTitle = whiteboardDisplayTitle(wb.Title)
 		}
 	}
-	a.wbModalHandle = whiteboard.New(a.buildWhiteboardDeps())
+	a.wbModalHandle = a.newWhiteboardCanvas()
 	a.wbModalOpen = true
 	a.st.Invalidate()
 }
@@ -291,6 +325,15 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 
 	ui.Overlay(c, func() {
 		design.Scrim(c, "wb-modal-scrim", func() { a.closeWhiteboardModal() }, func(c *ui.Context) {
+			// Layered Esc inside embedded Whiteboard modal: let the canvas dismiss its own open
+			// popover, menu, inline text edit, active drag, selection, or non-select tool first.
+			// Only close the outer modal when the canvas has nothing left to dismiss.
+			hasCanvasEsc := false
+			if checker, ok := a.wbModalHandle.(interface{ HasEscapeTarget() bool }); ok {
+				hasCanvasEsc = checker.HasEscapeTarget()
+			}
+			titleFocusedBefore := c.FocusTakesText()
+
 			panel := ui.Box(c).Key("wb-modal-panel").
 				Fill().
 				MaxWidth(1320).
@@ -337,21 +380,32 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 					design.Icon(c, "board", 14, design.ColorBrandAccent())
 					runeCount := len([]rune(strings.TrimSpace(a.wbModalTitle)))
 					inpW := max(float32(96), min(float32(260), float32(runeCount)*7.6+14))
+					escCanceled := false
 					inp := ui.TextInputBase(c.Key("wb-modal-title-input"), &a.wbModalTitle).
 						Width(inpW).
 						Font(theme.UIFamily()).
 						FontSize(12.5).
 						FontWeight(500).
 						TextColor(design.ColorForeground()).
-						Placeholder("Untitled").
+						Placeholder("Untitled Canvas").
 						PlaceholderColor(design.ColorPlaceholder()).
 						CaretColor(theme.Caret()).
 						SelectionColor(theme.Selection()).
 						FocusRing(false).
+						OnTextKey(func(k ui.TextKey) bool {
+							if k.Key == ui.KeyEscape {
+								escCanceled = true
+								if sum, ok := a.st.FindWhiteboard(a.wbModalID); ok {
+									a.wbModalTitle = whiteboardDisplayTitle(sum.Title)
+								}
+								return true
+							}
+							return false
+						}).
 						OnSubmit(func() {
 							a.saveWhiteboardTitle(a.wbModalID, a.wbModalTitle)
 						})
-					if inp.FocusLeft() {
+					if !escCanceled && inp.FocusLeft() {
 						a.saveWhiteboardTitle(a.wbModalID, a.wbModalTitle)
 					}
 				})
@@ -377,6 +431,10 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 						Render(c)
 				})
 			})
+
+			if !hasCanvasEsc && !titleFocusedBefore && !c.FocusTakesText() && c.Shortcut(0, ui.KeyEscape) {
+				a.closeWhiteboardModal()
+			}
 		})
 	})
 }

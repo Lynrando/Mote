@@ -304,15 +304,13 @@ func (a *App) renderWhiteboardDocMenu(c *ui.Context, wbID string) {
 		a.docMenuOpen = false
 		return
 	}
-	canUndo := a.wbHandle != nil && a.wbHandle.CanUndo()
-	canRedo := a.wbHandle != nil && a.wbHandle.CanRedo()
 
 	favLabel := "Add to Favorites"
 	if a.wbPinned {
 		favLabel = "Remove from Favorites"
 	}
 
-	left, top, fitH, _ := placePopover(c, a.docMenuRect, design.AlignEnd, design.MenuWMD, 360, 500)
+	left, top, fitH, _ := placePopover(c, a.docMenuRect, design.AlignEnd, design.MenuWMD, 280, 460)
 	ui.Overlay(c, func() {
 		design.NewPopover("wb-docmenu-popover").
 			Menu().
@@ -320,25 +318,6 @@ func (a *App) renderWhiteboardDocMenu(c *ui.Context, wbID string) {
 			Fit(fitH).
 			OnClickOutside(func() { a.docMenuOpen = false }).
 			Render(c, func(c *ui.Context) {
-				design.NewMenuItem("wbm-attach").Icon("file-plus").Label("Attach Note").OnClick(func() {
-					a.docMenuOpen = false
-					if a.wbHandle != nil {
-						a.wbHandle.OpenNotePicker()
-					}
-				}).Render(c)
-				design.NewMenuItem("wbm-undo").Icon("undo-2").Label("Undo").Shortcut("⌘Z").Disabled(!canUndo).OnClick(func() {
-					a.docMenuOpen = false
-					if a.wbHandle != nil {
-						a.wbHandle.Undo()
-					}
-				}).Render(c)
-				design.NewMenuItem("wbm-redo").Icon("redo-2").Label("Redo").Shortcut("⌘⇧Z").Disabled(!canRedo).OnClick(func() {
-					a.docMenuOpen = false
-					if a.wbHandle != nil {
-						a.wbHandle.Redo()
-					}
-				}).Render(c)
-				design.MenuSeparator(c)
 				favItem := design.NewMenuItem("wbm-pin").Label(favLabel).OnClick(func() {
 					a.docMenuOpen = false
 					a.toggleDocFavoriteWithFeedback(state.DocKindWhiteboard, wbID, a.wbPinned)
@@ -351,13 +330,23 @@ func (a *App) renderWhiteboardDocMenu(c *ui.Context, wbID string) {
 					favItem.Icon("star")
 				}
 				favItem.Render(c)
-				design.NewMenuItem("wbm-move").Icon("folder-input").Label("Move to…").OnClick(func() {
-					a.OpenMoveDialog(state.DocKindWhiteboard, wbID)
-				}).Render(c)
 				design.NewMenuItem("wbm-copy").Icon("copy").Label("Duplicate").OnClick(func() {
 					a.docMenuOpen = false
 					a.DuplicateWhiteboard(wbID)
 				}).Render(c)
+				design.NewMenuItem("wbm-move").Icon("folder-input").Label("Move to…").OnClick(func() {
+					a.docMenuOpen = false
+					a.OpenMoveDialog(state.DocKindWhiteboard, wbID)
+				}).Render(c)
+				design.NewMenuItem("wbm-export-png").Icon("image").Label("Export PNG…").OnClick(func() {
+					a.docMenuOpen = false
+					a.exportWhiteboardPNG(a.wbHandle, a.wbTitle)
+				}).Render(c)
+				design.NewMenuItem("wbm-export-svg").Icon("download").Label("Export SVG…").OnClick(func() {
+					a.docMenuOpen = false
+					a.exportWhiteboardSVG(a.wbHandle, a.wbTitle)
+				}).Render(c)
+				design.MenuSeparator(c)
 				design.NewMenuItem("wbm-focus").Icon("maximize").Label("Focus mode").Switch(a.focusMode).OnClick(func() {
 					a.ToggleFocusMode()
 				}).Render(c)
