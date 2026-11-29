@@ -335,8 +335,12 @@ func runServe(args []string) error {
 	return stack.server.ListenAndServe(ctx)
 }
 
+func loadDesktopConfig(args []string) (*config.Config, error) {
+	return config.Load(args)
+}
+
 func runDesktop(args []string, initialMarkdownFiles []string) error {
-	cfg, err := config.Load(args)
+	cfg, err := loadDesktopConfig(args)
 	if err != nil {
 		return err
 	}

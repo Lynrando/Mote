@@ -10,10 +10,11 @@ import (
 )
 
 // Config holds the runtime configuration for the local Mote HTTP server.
-// Precedence: CLI Flags > MOTE_* Env Vars > Built-in Defaults.
+// Precedence: CLI Flags > MOTE_* Env Vars > User Bootstrap Config > Built-in Defaults.
 type Config struct {
 	Addr                    string
 	DataDir                 string
+	DataDirExplicit         bool
 	CORSOrigins             []string
 	MaxBlobMB               int64
 	ThumbCacheMB            int64
@@ -41,9 +42,12 @@ func Defaults() *Config {
 	}
 }
 
-// Load parses configuration with priority: CLI Flags > MOTE_* Env > Defaults.
+// Load parses configuration with priority: CLI Flags > MOTE_* Env > User Bootstrap Config > Defaults.
 func Load(args []string) (*Config, error) {
 	cfg := Defaults()
+	if savedDir := LoadBootstrapDataDir(); savedDir != "" {
+		cfg.DataDir = savedDir
+	}
 	applyEnv(cfg)
 	if err := applyFlags(cfg, args); err != nil {
 		return nil, err
@@ -60,9 +64,11 @@ func applyEnv(cfg *Config) {
 	}
 	if v := strings.TrimSpace(os.Getenv("MOTE_DATA")); v != "" {
 		cfg.DataDir = v
+		cfg.DataDirExplicit = true
 	}
 	if v := strings.TrimSpace(os.Getenv("MOTE_DATA_DIR")); v != "" {
 		cfg.DataDir = v
+		cfg.DataDirExplicit = true
 	}
 	if v, ok := os.LookupEnv("MOTE_CORS_ORIGINS"); ok {
 		cfg.CORSOrigins = parseCSV(v)
@@ -114,6 +120,7 @@ func applyFlags(cfg *Config, args []string) error {
 	}
 	if visited["data"] {
 		cfg.DataDir = dataDir
+		cfg.DataDirExplicit = true
 	}
 	if visited["cors-origins"] {
 		cfg.CORSOrigins = parseCSV(corsOrigins)
