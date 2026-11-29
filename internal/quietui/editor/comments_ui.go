@@ -539,12 +539,16 @@ func (e *BlockEditor) buildInlineCommentLayout(
 			}
 			if r.Attributes.Tag != "" {
 				StyleNoteLinkSpan(r.Attributes.Tag, &sp)
+				StyleInlineMathSpan(r.Attributes.Tag, &sp, st.reg)
 				StyleCommentSpan(r.Attributes.Tag, &sp, func(tid string) bool {
 					return e.isOpenCommentThread(tid, props)
 				}, activeTID)
 			}
 			if at := r.Attributes.Attachment; at != nil {
 				sp.ObjectWidth, sp.ObjectHeight = at.Width, at.Height
+				if sp.ObjectDescent > 0 && sp.ObjectDescent < sp.ObjectHeight {
+					sp.ObjectHeight -= sp.ObjectDescent
+				}
 			}
 			u16Len := 0
 			for _, rn := range r.Text {

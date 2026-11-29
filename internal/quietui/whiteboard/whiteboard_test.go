@@ -1811,3 +1811,66 @@ func TestWrapTextLinesPrefersWordBoundaries(t *testing.T) {
 		}
 	})
 }
+
+func TestIssue36DockActiveMatchedPillRendersIconAboveAccentSurface(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		mode := "Light"
+		if dark {
+			mode = "Dark"
+		}
+		t.Run(mode, func(t *testing.T) {
+			theme.WithDark(dark, func() {
+				cv := New(contracts.WhiteboardDeps{})
+				cv.SetTool(ToolSelect)
+
+				tt := ui.NewTesterWith(func(c *ui.Context) {
+					cv.Render(c, contracts.WhiteboardProps{
+						WhiteboardID: "wb-pill-zindex",
+					})
+				}, 960, 640, ui.TesterOptions{
+					Dark:        dark,
+					Preferences: ui.Preferences{ReduceMotion: true},
+				})
+				tt.Frame()
+				tt.Frame()
+
+				acc, ok := tt.Access("Select")
+				if !ok {
+					t.Fatalf("expected Select dock tool button")
+				}
+				r := acc.Bounds
+				img := tt.Image()
+				// Active dock tool uses BrandAccent pill behind white BrandAccentForeground icon.
+				// Verify BOTH pill pixels AND high-luminance icon pixels exist inside the button interior.
+				brightIconPx := 0
+				accentPillPx := 0
+				for y := int(r.Y + 4); y < int(r.Y+r.H-4); y++ {
+					for x := int(r.X + 4); x < int(r.X+r.W-4); x++ {
+						px := img.RGBAAt(x, y)
+						if px.R > 210 && px.G > 210 && px.B > 210 {
+							brightIconPx++
+						}
+						if px.B > px.R+50 || (px.R < 60 && px.G < 60 && px.B < 60) {
+							accentPillPx++
+						}
+					}
+				}
+				if brightIconPx < 10 {
+					t.Fatalf("active Select dock button (%+v) has only %d bright icon pixels — wb-dock-active-pill is covering the icon!", r, brightIconPx)
+				}
+				if accentPillPx < 20 {
+					t.Fatalf("active Select dock button (%+v) has only %d accent pill pixels", r, accentPillPx)
+				}
+
+				// Click Pan to confirm PassThrough() click-through works on dock tools too.
+				if err := tt.Click("Pan"); err != nil {
+					t.Fatalf("Click('Pan') failed: %v", err)
+				}
+				tt.Frame()
+				if cv.tool != ToolHand {
+					t.Fatalf("expected tool ToolHand after clicking Pan, got %v", cv.tool)
+				}
+			})
+		})
+	}
+}

@@ -344,7 +344,11 @@ func (s *Segment) render(c *ui.Context, equalWidth bool, groupID string) ui.Elem
 	el.TextColor(fg)
 
 	useMatchedPill := groupID != ""
-	if !useMatchedPill {
+	if useMatchedPill {
+		// Suppress ButtonBase's built-in Selected(true) accent background so only the matched
+		// sliding pill renders the active surface (critical in dark mode where the pill is translucent).
+		el.Background(ui.Transparent)
+	} else {
 		if s.selected {
 			if dark {
 				if theme.IsGlassSurface() {
@@ -373,6 +377,7 @@ func (s *Segment) render(c *ui.Context, equalWidth bool, groupID string) ui.Elem
 				Right(0).
 				Bottom(0).
 				Left(0).
+				ZIndex(-1).
 				Radius(segR).
 				PassThrough().
 				Transition(WithMotion(c, TransitionMatchedIndicator("seg:"+groupID)))
