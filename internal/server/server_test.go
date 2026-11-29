@@ -373,7 +373,7 @@ func TestSSEEventsAndSecurityGuardrails(t *testing.T) {
 func TestTemplatesRESTEndpoints(t *testing.T) {
 	_, ts := setupTestServer(t)
 
-	// 1. GET /api/v1/workspace includes 3 seeded templates with JSON object content_json.
+	// 1. Fresh GET /api/v1/workspace has 0 legacy global templates.
 	wsResp, err := http.Get(ts.URL + "/api/v1/workspace")
 	if err != nil || wsResp.StatusCode != http.StatusOK {
 		t.Fatalf("workspace failed: %v", err)
@@ -381,111 +381,150 @@ func TestTemplatesRESTEndpoints(t *testing.T) {
 	var ws map[string]any
 	_ = json.NewDecoder(wsResp.Body).Decode(&ws)
 	_ = wsResp.Body.Close()
-	tplSlice, ok := ws["templates"].([]any)
-	if !ok || len(tplSlice) != 3 {
-		t.Fatalf("expected 3 templates in workspace, got %#v", ws["templates"])
+	if tplSlice, ok := ws["templates"].([]any); !ok || len(tplSlice) != 0 {
+		t.Fatalf("expected 0 templates in fresh workspace, got %#v", ws["templates"])
+	}
+
+	// 2. Create a Collection with Status + Priority properties, then exercise Collection Template REST endpoints.
+	colResp := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/collections", map[string]any{
+		"name":     "Product Roadmap",
+		"template": "blank",
+	})
+	if colResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create collection status=%d", colResp.StatusCode)
+	}
+	var col noteops.CollectionDetail
+	_ = json.NewDecoder(colResp.Body).Decode(&col)
+	_ = colResp.Body.Close()
+
+	p1 := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/collections/"+col.ID+"/properties", map[string]any{
+		"name": "Status",
+		"type": "status",
+	})
+	_ = p1.Body.Close()
+	p2 := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/collections/"+col.ID+"/properties", map[string]any{
+		"name":    "Priority",
+		"type":    "select",
+		"options": []string{"P0", "P1"},
+	})
+	_ = p2.Body.Close()
+
+	// 3. POST /api/v1/collections/{id}/templates (with friendly properties + is_default)
+	cResp := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/collections/"+col.ID+"/templates", map[string]any{
+		"name":          "Feature Spec",
+		"icon":          "📐",
+		"description":   "Design doc",
+		"title_pattern": "Feature Spec — {{date}}",
+		"content":       "## Goals\n\n- [ ] Ship Notion templates",
+		"properties": map[string]any{
+			"Status":   "Not started",
+			"Priority": "P1",
+		},
+		"is_default": true,
+	})
+	if cResp.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(cResp.Body)
+		t.Fatalf("create collection template status=%d body=%s", cResp.StatusCode, string(body))
+	}
+	var created noteops.TemplateDetail
+	_ = json.NewDecoder(cResp.Body).Decode(&created)
+	_ = cResp.Body.Close()
+	if created.ID == "" || created.Name != "Feature Spec" || !created.IsDefault || created.DatabaseID == nil || *created.DatabaseID != col.ID {
+		t.Fatalf("unexpected created collection template: %+v", created)
+	}
+
+	// Verify GET /api/v1/workspace now includes the Collection template with JSON object content_json.
+	wsResp2, _ := http.Get(ts.URL + "/api/v1/workspace")
+	var ws2 map[string]any
+	_ = json.NewDecoder(wsResp2.Body).Decode(&ws2)
+	_ = wsResp2.Body.Close()
+	tplSlice, ok := ws2["templates"].([]any)
+	if !ok || len(tplSlice) != 1 {
+		t.Fatalf("expected 1 collection template in workspace, got %#v", ws2["templates"])
 	}
 	firstTpl := tplSlice[0].(map[string]any)
 	if _, isObj := firstTpl["content_json"].(map[string]any); !isObj {
 		t.Fatalf("expected template content_json to be JSON object, got %T", firstTpl["content_json"])
 	}
 
-	// 2. GET /api/v1/templates
-	listResp, err := http.Get(ts.URL + "/api/v1/templates?scope=note")
+	// 4. GET /api/v1/collections/{id}/templates & GET/PATCH single template
+	listResp, err := http.Get(ts.URL + "/api/v1/collections/" + col.ID + "/templates")
 	if err != nil || listResp.StatusCode != http.StatusOK {
-		t.Fatalf("list templates failed: %v", err)
+		t.Fatalf("list collection templates failed: %v", err)
 	}
 	var listBody struct {
 		Templates []map[string]any `json:"templates"`
 	}
 	_ = json.NewDecoder(listResp.Body).Decode(&listBody)
 	_ = listResp.Body.Close()
-	if len(listBody.Templates) != 3 {
-		t.Fatalf("expected 3 templates, got %d", len(listBody.Templates))
+	if len(listBody.Templates) != 1 {
+		t.Fatalf("expected 1 template, got %d", len(listBody.Templates))
 	}
 
-	// 3. POST /api/v1/templates (direct)
-	cResp := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/templates", map[string]any{
-		"name":          "周报模板",
-		"icon":          "📊",
-		"description":   "团队周报",
-		"scope":         "database",
-		"title_pattern": "{{date}} 周报",
-		"content":       "## 本周完成\n\n- [ ] 交付模板系统",
-		"tags":          []string{"周报"},
-	})
-	if cResp.StatusCode != http.StatusCreated {
-		t.Fatalf("create template status=%d", cResp.StatusCode)
-	}
-	var created struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	}
-	_ = json.NewDecoder(cResp.Body).Decode(&created)
-	_ = cResp.Body.Close()
-	if created.ID == "" || created.Name != "周报模板" {
-		t.Fatalf("unexpected created template: %+v", created)
-	}
-
-	// 4. GET /api/v1/templates/{id} & PATCH /api/v1/templates/{id}
-	gResp, err := http.Get(ts.URL + "/api/v1/templates/" + created.ID)
+	gResp, err := http.Get(ts.URL + "/api/v1/collections/" + col.ID + "/templates/" + created.ID)
 	if err != nil || gResp.StatusCode != http.StatusOK {
-		t.Fatalf("get template failed: %v", err)
+		t.Fatalf("get collection template failed: %v", err)
 	}
 	_ = gResp.Body.Close()
 
-	pResp := doJSONReq(t, ts.Client(), http.MethodPatch, ts.URL+"/api/v1/templates/"+created.ID, map[string]any{
-		"name": "团队周报 v2",
+	pResp := doJSONReq(t, ts.Client(), http.MethodPatch, ts.URL+"/api/v1/collections/"+col.ID+"/templates/"+created.ID, map[string]any{
+		"name": "Feature Spec v2",
 	})
 	if pResp.StatusCode != http.StatusOK {
-		t.Fatalf("patch template status=%d", pResp.StatusCode)
+		t.Fatalf("patch collection template status=%d", pResp.StatusCode)
 	}
 	_ = pResp.Body.Close()
 
-	// 5. POST /api/v1/templates/{id}/instantiate -> 201 NoteDetail in database
-	instResp := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/templates/"+created.ID+"/instantiate", map[string]any{
-		"target":     "database",
-		"extra_tags": []string{"研发"},
+	// 5. Duplicate + set default + clear default
+	dupResp := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/collections/"+col.ID+"/templates/"+created.ID+"/duplicate", nil)
+	if dupResp.StatusCode != http.StatusCreated {
+		t.Fatalf("duplicate collection template status=%d", dupResp.StatusCode)
+	}
+	var dupTpl noteops.TemplateDetail
+	_ = json.NewDecoder(dupResp.Body).Decode(&dupTpl)
+	_ = dupResp.Body.Close()
+	if dupTpl.IsDefault || dupTpl.Name != "Feature Spec v2 (Copy)" {
+		t.Fatalf("unexpected duplicate template: %+v", dupTpl)
+	}
+
+	setDefResp := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/collections/"+col.ID+"/templates/"+dupTpl.ID+"/default", nil)
+	if setDefResp.StatusCode != http.StatusOK {
+		t.Fatalf("set default status=%d", setDefResp.StatusCode)
+	}
+	_ = setDefResp.Body.Close()
+
+	// 6. POST /api/v1/collections/{id}/templates/instantiate (uses current default dupTpl)
+	instResp := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/collections/"+col.ID+"/templates/instantiate", map[string]any{
+		"properties": map[string]any{"Priority": "P0"},
 	})
 	if instResp.StatusCode != http.StatusCreated {
 		body, _ := io.ReadAll(instResp.Body)
-		t.Fatalf("instantiate template status=%d body=%s", instResp.StatusCode, string(body))
+		t.Fatalf("instantiate default collection template status=%d body=%s", instResp.StatusCode, string(body))
 	}
 	var instNote noteops.NoteDetail
 	_ = json.NewDecoder(instResp.Body).Decode(&instNote)
 	_ = instResp.Body.Close()
-	if instNote.ID == "" || instNote.DatabaseID == nil || !strings.Contains(instNote.Title, "周报") || len(instNote.Tags) != 2 {
+	if instNote.ID == "" || instNote.DatabaseID == nil || *instNote.DatabaseID != col.ID || !strings.Contains(instNote.Title, "Feature Spec") || instNote.Properties["Priority"] != "P0" {
 		t.Fatalf("unexpected instantiated note: %+v", instNote)
 	}
 
-	// 6. POST /api/v1/templates with from_note_id
-	fromNoteResp := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/templates", map[string]any{
-		"from_note_id": instNote.ID,
-		"name":         "从笔记保存的模板",
-		"scope":        "any",
-	})
-	if fromNoteResp.StatusCode != http.StatusCreated {
-		t.Fatalf("save note as template status=%d", fromNoteResp.StatusCode)
+	// Clear default
+	clrReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/collections/"+col.ID+"/templates/default", nil)
+	clrResp, err := ts.Client().Do(clrReq)
+	if err != nil || clrResp.StatusCode != http.StatusOK {
+		t.Fatalf("clear default failed: err=%v status=%d", err, clrResp.StatusCode)
 	}
-	var cloned struct {
-		ID   string   `json:"id"`
-		Tags []string `json:"tags"`
-	}
-	_ = json.NewDecoder(fromNoteResp.Body).Decode(&cloned)
-	_ = fromNoteResp.Body.Close()
-	if cloned.ID == "" || len(cloned.Tags) != 2 {
-		t.Fatalf("unexpected cloned template: %+v", cloned)
-	}
+	_ = clrResp.Body.Close()
 
-	// 7. DELETE /api/v1/templates/{id}
-	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/templates/"+created.ID, nil)
+	// 7. DELETE /api/v1/collections/{id}/templates/{id}
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/collections/"+col.ID+"/templates/"+created.ID, nil)
 	delResp, err := ts.Client().Do(delReq)
 	if err != nil || delResp.StatusCode != http.StatusOK {
-		t.Fatalf("delete template failed: err=%v status=%d", err, delResp.StatusCode)
+		t.Fatalf("delete collection template failed: err=%v status=%d", err, delResp.StatusCode)
 	}
 	_ = delResp.Body.Close()
 
-	afterDel, _ := http.Get(ts.URL + "/api/v1/templates/" + created.ID)
+	afterDel, _ := http.Get(ts.URL + "/api/v1/collections/" + col.ID + "/templates/" + created.ID)
 	if afterDel.StatusCode != http.StatusNotFound {
 		t.Fatalf("expected 404 after delete, got %d", afterDel.StatusCode)
 	}

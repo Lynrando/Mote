@@ -293,11 +293,32 @@ func TestAppStateLiveBrokerSyncAndBlobBitmapCache(t *testing.T) {
 	if len(snap.Whiteboards) != 1 || snap.Whiteboards[0].ID != wb.ID {
 		t.Fatalf("expected 1 active whiteboard in snapshot, got %+v", snap.Whiteboards)
 	}
-	if len(snap.Templates) == 0 {
-		t.Fatalf("expected seeded templates in snapshot")
+	if len(snap.Templates) != 0 {
+		t.Fatalf("expected 0 legacy global templates in fresh snapshot, got %d", len(snap.Templates))
 	}
-	if _, ok := app.FindTemplate(snap.Templates[0].ID); !ok {
-		t.Fatalf("FindTemplate(%s) expected true", snap.Templates[0].ID)
+	// Create a Collection + Collection Template and verify AppState live sync exposes it reactively.
+	col, err := ops.CreateCollection(ctx, noteops.CreateCollectionInput{Name: "Sprint Board"})
+	if err != nil {
+		t.Fatalf("CreateCollection: %v", err)
+	}
+	colTpl, err := ops.CreateCollectionTemplate(ctx, col.ID, noteops.CreateCollectionTemplateInput{
+		Name:      "Sprint Task",
+		IsDefault: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateCollectionTemplate: %v", err)
+	}
+	if err := app.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh after template create: %v", err)
+	}
+	if _, ok := app.FindTemplate(colTpl.ID); !ok {
+		t.Fatalf("FindTemplate(%s) expected true", colTpl.ID)
+	}
+	if colTpls := app.CollectionTemplates(col.ID); len(colTpls) != 1 || colTpls[0].ID != colTpl.ID {
+		t.Fatalf("expected 1 Collection template for %s, got %+v", col.ID, colTpls)
+	}
+	if defTpl, ok := app.DefaultCollectionTemplate(col.ID); !ok || defTpl.ID != colTpl.ID {
+		t.Fatalf("expected DefaultCollectionTemplate(%s) == %s, got %+v ok=%v", col.ID, colTpl.ID, defTpl, ok)
 	}
 
 	// Navigate to note, then soft-delete it -> DeletedNotes populates & NavHistory skips it!

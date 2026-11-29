@@ -458,3 +458,203 @@ func (s *Server) handleDeleteCollectionRecord(w http.ResponseWriter, r *http.Req
 	}
 	writeJSON(w, http.StatusOK, rec)
 }
+
+// --- Collection Templates ---
+
+func (s *Server) handleListCollectionTemplates(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	tpls, err := s.noteOps.ListCollectionTemplates(r.Context(), collectionPathRef(r, "id", "ref"))
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"templates": tpls})
+}
+
+func (s *Server) handleGetCollectionTemplate(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	colRef := collectionPathRef(r, "id", "ref")
+	tplRef := collectionPathRef(r, "tplRef", "tpl_ref")
+	tpl, err := s.noteOps.GetCollectionTemplate(r.Context(), colRef, tplRef)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, tpl)
+}
+
+func (s *Server) handleCreateCollectionTemplate(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
+	if err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_body", err.Error())
+		return
+	}
+	var req noteops.CreateCollectionTemplateInput
+	if len(bytes.TrimSpace(raw)) > 0 {
+		if err := json.Unmarshal(raw, &req); err != nil {
+			writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+			return
+		}
+	}
+	colRef := collectionPathRef(r, "id", "ref")
+	tpl, err := s.noteOps.CreateCollectionTemplate(r.Context(), colRef, req)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	if detail, err := s.noteOps.GetCollectionTemplate(r.Context(), colRef, tpl.ID); err == nil && detail != nil {
+		writeJSON(w, http.StatusCreated, detail)
+		return
+	}
+	writeJSON(w, http.StatusCreated, noteops.BuildTemplateDetail(*tpl))
+}
+
+func (s *Server) handleUpdateCollectionTemplate(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
+	if err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_body", err.Error())
+		return
+	}
+	var req noteops.UpdateCollectionTemplateInput
+	if len(bytes.TrimSpace(raw)) > 0 {
+		if err := json.Unmarshal(raw, &req); err != nil {
+			writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+			return
+		}
+	}
+	colRef := collectionPathRef(r, "id", "ref")
+	tplRef := collectionPathRef(r, "tplRef", "tpl_ref")
+	tpl, err := s.noteOps.UpdateCollectionTemplate(r.Context(), colRef, tplRef, req)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	if detail, err := s.noteOps.GetCollectionTemplate(r.Context(), colRef, tpl.ID); err == nil && detail != nil {
+		writeJSON(w, http.StatusOK, detail)
+		return
+	}
+	writeJSON(w, http.StatusOK, noteops.BuildTemplateDetail(*tpl))
+}
+
+func (s *Server) handleDuplicateCollectionTemplate(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	colRef := collectionPathRef(r, "id", "ref")
+	tplRef := collectionPathRef(r, "tplRef", "tpl_ref")
+	tpl, err := s.noteOps.DuplicateCollectionTemplate(r.Context(), colRef, tplRef)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	if detail, err := s.noteOps.GetCollectionTemplate(r.Context(), colRef, tpl.ID); err == nil && detail != nil {
+		writeJSON(w, http.StatusCreated, detail)
+		return
+	}
+	writeJSON(w, http.StatusCreated, noteops.BuildTemplateDetail(*tpl))
+}
+
+func (s *Server) handleSetDefaultCollectionTemplate(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	colRef := collectionPathRef(r, "id", "ref")
+	tplRef := collectionPathRef(r, "tplRef", "tpl_ref")
+	tpl, err := s.noteOps.SetDefaultCollectionTemplate(r.Context(), colRef, tplRef)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	if tpl == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"cleared": true})
+		return
+	}
+	if detail, err := s.noteOps.GetCollectionTemplate(r.Context(), colRef, tpl.ID); err == nil && detail != nil {
+		writeJSON(w, http.StatusOK, detail)
+		return
+	}
+	writeJSON(w, http.StatusOK, noteops.BuildTemplateDetail(*tpl))
+}
+
+func (s *Server) handleClearDefaultCollectionTemplate(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	colRef := collectionPathRef(r, "id", "ref")
+	if _, err := s.noteOps.SetDefaultCollectionTemplate(r.Context(), colRef, ""); err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cleared": true})
+}
+
+func (s *Server) handleDeleteCollectionTemplate(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	permanent, _ := strconv.ParseBool(strings.TrimSpace(r.URL.Query().Get("permanent")))
+	colRef := collectionPathRef(r, "id", "ref")
+	tplRef := collectionPathRef(r, "tplRef", "tpl_ref")
+	tpl, err := s.noteOps.DeleteCollectionTemplate(r.Context(), colRef, tplRef, permanent)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted": true,
+		"id":      tpl.ID,
+		"name":    tpl.Name,
+	})
+}
+
+func (s *Server) handleInstantiateDefaultCollectionTemplate(w http.ResponseWriter, r *http.Request) {
+	s.handleInstantiateCollectionTemplateWithRef(w, r, "")
+}
+
+func (s *Server) handleInstantiateCollectionTemplate(w http.ResponseWriter, r *http.Request) {
+	s.handleInstantiateCollectionTemplateWithRef(w, r, collectionPathRef(r, "tplRef", "tpl_ref"))
+}
+
+func (s *Server) handleInstantiateCollectionTemplateWithRef(w http.ResponseWriter, r *http.Request, tplRef string) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
+	if err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_body", err.Error())
+		return
+	}
+	var req noteops.InstantiateCollectionTemplateInput
+	if len(bytes.TrimSpace(raw)) > 0 {
+		if err := json.Unmarshal(raw, &req); err != nil {
+			writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+			return
+		}
+	}
+	colRef := collectionPathRef(r, "id", "ref")
+	note, err := s.noteOps.InstantiateCollectionTemplate(r.Context(), colRef, tplRef, req)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, note)
+}

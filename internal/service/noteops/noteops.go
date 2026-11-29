@@ -969,7 +969,7 @@ func (s *Service) GetWorkspace(ctx context.Context) (*WorkspaceSnapshotResponse,
 	}
 	templates := make([]model.Template, 0, len(ws.templates))
 	for _, tpl := range ws.templates {
-		if tpl.DeletedAt == nil {
+		if tpl.DeletedAt == nil && tpl.DatabaseID != nil && strings.TrimSpace(*tpl.DatabaseID) != "" {
 			templates = append(templates, normalizeTemplateOutput(tpl))
 		}
 	}

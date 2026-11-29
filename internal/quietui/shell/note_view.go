@@ -501,20 +501,6 @@ func (a *App) renderNoteView(
 						return
 					}
 
-					tplSummaries := make([]contracts.TemplateSummary, 0, len(snap.Templates))
-					for _, tpl := range snap.Templates {
-						if tpl.DeletedAt != nil {
-							continue
-						}
-						tplSummaries = append(tplSummaries, contracts.TemplateSummary{
-							ID:          tpl.ID,
-							Name:        tpl.Name,
-							Icon:        tpl.Icon,
-							Description: tpl.Description,
-							Scope:       tpl.Scope,
-						})
-					}
-
 					var footerFn func(c *ui.Context)
 					if !a.focusMode && !previewingHistory {
 						footerFn = func(c *ui.Context) {
@@ -535,7 +521,6 @@ func (a *App) renderNoteView(
 						Typography:            prefs.Typography,
 						PageWidth:             pageWidth,
 						PaperWidth:            int(colMaxW),
-						Templates:             tplSummaries,
 						CommentThreads:        noteComments,
 						ActiveCommentThreadID: a.activeCommentThreadID,
 						Renderer:              a.renderer,

@@ -98,10 +98,6 @@ func Open(ctx context.Context, dsnPath string) (*db.SQLStore, error) {
 		_ = store.Close()
 		return nil, fmt.Errorf("ensure builtin tags property: %w", err)
 	}
-	if err := store.EnsureBuiltinTemplates(ctx, nowMs); err != nil {
-		_ = store.Close()
-		return nil, fmt.Errorf("ensure builtin templates: %w", err)
-	}
 	return store, nil
 }
 

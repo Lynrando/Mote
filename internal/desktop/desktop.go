@@ -449,7 +449,7 @@ func RenderDefaultMainView(c *ui.Context, app *state.AppState) {
 				Font(theme.UIFamily()).
 				FontSize(theme.UIFont()).
 				TextColor(theme.TextCaption())
-			ui.Text(c, fmt.Sprintf("Templates  %d", len(snap.Templates))).
+			ui.Text(c, fmt.Sprintf("Collections  %d", len(snap.Databases))).
 				Font(theme.UIFamily()).
 				FontSize(theme.UIFont()).
 				TextColor(theme.TextCaption())

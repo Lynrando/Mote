@@ -266,161 +266,222 @@ func TestTemplatesLifecycleFromNoteVariableSubstitutionAndInstantiate(t *testing
 	evCh, unsub := broker.Subscribe()
 	defer unsub()
 
-	// 1. Workspace includes 3 seeded active built-in templates.
+	// 1. Fresh workspace starts clean with 0 legacy global templates (templates live inside Collections, #40).
 	ws, err := ops.GetWorkspace(ctx)
 	if err != nil {
 		t.Fatalf("GetWorkspace: %v", err)
 	}
-	if len(ws.Templates) != 3 {
-		t.Fatalf("expected 3 built-in templates in workspace, got %d", len(ws.Templates))
+	if len(ws.Templates) != 0 {
+		t.Fatalf("expected 0 legacy global templates in fresh workspace, got %d", len(ws.Templates))
 	}
 
-	// 2. Instantiate built-in "会议纪要" into a folder and verify {{date}}, {{time}}, {{weekday}} expansion.
-	folder, err := ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "会议记录"})
+	// 2. Create two Collections with identically-named properties to prove strict Collection-scoping.
+	colA, err := ops.CreateCollection(ctx, noteops.CreateCollectionInput{Name: "Roadmap", Template: "blank"})
 	if err != nil {
-		t.Fatalf("CreateFolder: %v", err)
+		t.Fatalf("CreateCollection A: %v", err)
 	}
-	noteFromTpl, err := ops.InstantiateTemplate(ctx, "会议纪要", noteops.InstantiateTemplateInput{
-		Target:    "note",
-		FolderID:  &folder.ID,
-		ExtraTags: []string{"周会"},
+	colB, err := ops.CreateCollection(ctx, noteops.CreateCollectionInput{Name: "Bugs", Template: "blank"})
+	if err != nil {
+		t.Fatalf("CreateCollection B: %v", err)
+	}
+	statusA, err := ops.CreateCollectionProperty(ctx, colA.ID, noteops.CreateCollectionPropertyInput{
+		Name: "Status",
+		Type: model.PropTypeStatus,
 	})
 	if err != nil {
-		t.Fatalf("InstantiateTemplate meeting: %v", err)
+		t.Fatalf("CreateCollectionProperty Status A: %v", err)
 	}
-	if noteFromTpl.Title != "2026-11-27 会议纪要" {
-		t.Fatalf("expected expanded title '2026-11-27 会议纪要', got %q", noteFromTpl.Title)
-	}
-	if noteFromTpl.FolderID == nil || *noteFromTpl.FolderID != folder.ID || noteFromTpl.DatabaseID != nil {
-		t.Fatalf("unexpected note placement: folder=%v db=%v", noteFromTpl.FolderID, noteFromTpl.DatabaseID)
-	}
-	if !strings.Contains(noteFromTpl.PlainText, "2026-11-27（周五） 09:05") {
-		t.Fatalf("expected expanded date/weekday/time in body, got: %q", noteFromTpl.PlainText)
-	}
-	if !strings.Contains(noteFromTpl.PlainText, "议程与讨论") || !strings.Contains(noteFromTpl.PlainText, "结论与待办") {
-		t.Fatalf("expected toggle headings preserved in plainText: %q", noteFromTpl.PlainText)
-	}
-	if len(noteFromTpl.Tags) != 2 {
-		t.Fatalf("expected merged tags [会议, 周会], got %v", noteFromTpl.Tags)
-	}
-
-	// 3. Instantiate built-in "技术方案" with target=database -> auto-enables SYS_DEFAULT_DATABASE_ID + expands {{datetime}}!
-	dbNote, err := ops.InstantiateTemplate(ctx, model.SysTemplateTechSpecID, noteops.InstantiateTemplateInput{
-		Target: "database",
+	priorityA, err := ops.CreateCollectionProperty(ctx, colA.ID, noteops.CreateCollectionPropertyInput{
+		Name: "Priority",
+		Type: model.PropTypeSelect,
+		Options: []noteops.CollectionPropertyOption{
+			{ID: "p0", Label: "P0", Color: "rose"},
+			{ID: "p1", Label: "P1", Color: "amber"},
+		},
 	})
 	if err != nil {
-		t.Fatalf("InstantiateTemplate tech spec to db: %v", err)
+		t.Fatalf("CreateCollectionProperty Priority A: %v", err)
 	}
-	if dbNote.DatabaseID == nil || *dbNote.DatabaseID != model.SysDefaultDatabaseID || dbNote.FolderID != nil {
-		t.Fatalf("expected database placement, got db=%v folder=%v", dbNote.DatabaseID, dbNote.FolderID)
-	}
-	if dbNote.Title != "2026-11-27 技术方案" || !strings.Contains(dbNote.PlainText, "2026-11-27 09:05") {
-		t.Fatalf("expected {{date}} and {{datetime}} expanded, title=%q plain=%q", dbNote.Title, dbNote.PlainText)
-	}
-	if !strings.Contains(dbNote.Markdown, "```mermaid") || !strings.Contains(dbNote.Markdown, "$$") {
-		t.Fatalf("expected mermaid and blockMath in markdown:\n%s", dbNote.Markdown)
-	}
-
-	// 4. Create custom property on default database, set it on a note, and clone note into template (from_note_id).
-	dbID := model.SysDefaultDatabaseID
-	statusProp, err := ops.CreateProperty(ctx, noteops.CreatePropertyInput{
-		DatabaseID: &dbID,
-		Name:       "状态",
-		Type:       "select",
-		ConfigJSON: json.RawMessage(`{"options":{"s1":{"id":"s1","label":"进行中","color":"blue","order":"a0"},"s2":{"id":"s2","label":"已完成","color":"emerald","order":"a1"}}}`),
+	areaA, err := ops.CreateCollectionProperty(ctx, colA.ID, noteops.CreateCollectionPropertyInput{
+		Name: "Area",
+		Type: model.PropTypeMultiSelect,
+		Options: []noteops.CollectionPropertyOption{
+			{ID: "a_ed", Label: "Editor", Color: "blue"},
+			{ID: "a_col", Label: "Collections", Color: "purple"},
+		},
 	})
 	if err != nil {
-		t.Fatalf("CreateProperty: %v", err)
+		t.Fatalf("CreateCollectionProperty Area A: %v", err)
 	}
-	if _, err := ops.SetNotePropertyValue(ctx, dbNote.ID, statusProp.ID, noteops.SetPropertyValueInput{
-		Value:    json.RawMessage(`"s1"`),
-		HasValue: true,
+	dueA, err := ops.CreateCollectionProperty(ctx, colA.ID, noteops.CreateCollectionPropertyInput{
+		Name: "Start Date",
+		Type: model.PropTypeDate,
+	})
+	if err != nil {
+		t.Fatalf("CreateCollectionProperty Date A: %v", err)
+	}
+	if _, err := ops.CreateCollectionProperty(ctx, colB.ID, noteops.CreateCollectionPropertyInput{
+		Name: "Status",
+		Type: model.PropTypeStatus,
 	}); err != nil {
-		t.Fatalf("SetNotePropertyValue: %v", err)
+		t.Fatalf("CreateCollectionProperty Status B: %v", err)
 	}
 
-	// Drain prior events
+	// Drain prior events.
 	for len(evCh) > 0 {
 		<-evCh
 	}
 
-	clonedTpl, err := ops.CreateTemplate(ctx, noteops.CreateTemplateInput{
-		FromNoteID:  dbNote.ID,
-		Name:        "团队技术评审",
-		Icon:        "🛠️",
-		Description: "基于现有方案保存",
-		Scope:       "database",
+	// 3. Create default Collection template "Feature Spec" with pre-filled properties & variable-substituted title/body.
+	tpl1, err := ops.CreateCollectionTemplate(ctx, colA.ID, noteops.CreateCollectionTemplateInput{
+		Name:         "Feature Spec",
+		Icon:         "📐",
+		Description:  "Structured feature design",
+		TitlePattern: "Feature Spec — {{date}}",
+		Content:      "## Summary\n\nDrafted on {{date}} ({{weekday}}) at {{time}} / {{datetime}}\n\n- [ ] Write design\n- [ ] Ship",
+		PropertyValues: map[string]any{
+			"Status":     "Not started",
+			"Priority":   "P1",
+			"Area":       []string{"Editor", "Collections"},
+			"Start Date": "{{date}}",
+		},
+		IsDefault: true,
 	})
 	if err != nil {
-		t.Fatalf("CreateTemplate from_note_id: %v", err)
+		t.Fatalf("CreateCollectionTemplate tpl1: %v", err)
 	}
-	if clonedTpl.Scope != "database" || len(clonedTpl.Tags) != 1 || clonedTpl.Tags[0] != "技术方案" {
-		t.Fatalf("unexpected cloned template: %+v", clonedTpl)
+	if tpl1.DatabaseID == nil || *tpl1.DatabaseID != colA.ID || !tpl1.IsDefault {
+		t.Fatalf("unexpected tpl1 metadata: %+v", tpl1)
 	}
-	if clonedTpl.Properties[statusProp.ID].ValueJSON != `"s1"` {
-		t.Fatalf("expected cloned property s1, got %+v", clonedTpl.Properties)
+	if tpl1.Properties[statusA.ID].ValueJSON == "" || tpl1.Properties[priorityA.ID].ValueJSON != `"p1"` || tpl1.Properties[areaA.ID].ValueJSON == "" || tpl1.Properties[dueA.ID].ValueJSON != `"{{date}}"` {
+		t.Fatalf("unexpected tpl1 properties: %+v", tpl1.Properties)
 	}
 
-	// Verify SSE event for template upsert
+	// Verify SSE event emitted for template upsert.
 	select {
 	case ev := <-evCh:
-		if ev.Entity != "template" || ev.ID != clonedTpl.ID || ev.Action != "upsert" {
+		if ev.Entity != "template" || ev.ID != tpl1.ID || ev.Action != "upsert" {
 			t.Fatalf("unexpected SSE event: %+v", ev)
 		}
 	default:
 		t.Fatal("expected template upsert SSE event")
 	}
 
-	// Scope filtering: note should exclude database-only clonedTpl; database should include it.
-	noteScoped, err := ops.ListTemplates(ctx, "note")
-	if err != nil || len(noteScoped) != 3 {
-		t.Fatalf("expected 3 note-scoped templates, got %d err=%v", len(noteScoped), err)
-	}
-	dbScoped, err := ops.ListTemplates(ctx, "database")
-	if err != nil || len(dbScoped) != 4 {
-		t.Fatalf("expected 4 database-scoped templates, got %d err=%v", len(dbScoped), err)
+	// Workspace snapshot must include Collection template reactively.
+	ws, err = ops.GetWorkspace(ctx)
+	if err != nil || len(ws.Templates) != 1 || ws.Templates[0].ID != tpl1.ID {
+		t.Fatalf("expected 1 Collection template in workspace snapshot, got %+v err=%v", ws.Templates, err)
 	}
 
-	// Instantiate cloned template overriding property via extra_properties + ignoring stale/unknown property IDs.
-	inst2, err := ops.InstantiateTemplate(ctx, clonedTpl.ID, noteops.InstantiateTemplateInput{
-		Target: "database",
-		Title:  "覆写标题 {{date}}",
-		ExtraProperties: map[string]json.RawMessage{
-			statusProp.ID: json.RawMessage(`{"value_type":"select","value_json":"\"s2\""}`),
-			"missing-id":  json.RawMessage(`{"value_type":"text","value_json":"\"ignored\""}`),
+	// 4. Create second template with IsDefault=true -> atomically clears tpl1.IsDefault!
+	tpl2, err := ops.CreateCollectionTemplate(ctx, colA.ID, noteops.CreateCollectionTemplateInput{
+		Name:         "Bug Report",
+		Icon:         "🐛",
+		TitlePattern: "Bug — {{date}}",
+		Content:      "## Steps\n\n1. Repro",
+		PropertyValues: map[string]any{
+			"Status":   "In progress",
+			"Priority": "P0",
+		},
+		IsDefault: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateCollectionTemplate tpl2: %v", err)
+	}
+	listedA, err := ops.ListCollectionTemplates(ctx, colA.ID)
+	if err != nil || len(listedA) != 2 {
+		t.Fatalf("ListCollectionTemplates A: %+v err=%v", listedA, err)
+	}
+	if listedA[0].IsDefault || !listedA[1].IsDefault {
+		t.Fatalf("expected only tpl2 to be default after atomic swap, got tpl1=%v tpl2=%v", listedA[0].IsDefault, listedA[1].IsDefault)
+	}
+	// Collection B must still have 0 templates.
+	listedB, err := ops.ListCollectionTemplates(ctx, colB.ID)
+	if err != nil || len(listedB) != 0 {
+		t.Fatalf("expected 0 templates in Collection B, got %+v err=%v", listedB, err)
+	}
+
+	// 5. Switch default back to tpl1, then instantiate default (empty tplRef) with property override.
+	if _, err := ops.SetDefaultCollectionTemplate(ctx, colA.ID, tpl1.ID); err != nil {
+		t.Fatalf("SetDefaultCollectionTemplate: %v", err)
+	}
+	inst1, err := ops.InstantiateCollectionTemplate(ctx, colA.ID, "", noteops.InstantiateCollectionTemplateInput{
+		Properties: map[string]any{
+			"Priority": "P0", // overrides template P1!
 		},
 	})
 	if err != nil {
-		t.Fatalf("InstantiateTemplate cloned: %v", err)
+		t.Fatalf("InstantiateCollectionTemplate default: %v", err)
 	}
-	if inst2.Title != "覆写标题 2026-11-27" {
-		t.Fatalf("unexpected overridden title: %q", inst2.Title)
+	if inst1.DatabaseID == nil || *inst1.DatabaseID != colA.ID {
+		t.Fatalf("expected note inside colA, got %+v", inst1.DatabaseID)
 	}
-	if inst2.Properties["状态"] != "已完成" {
-		t.Fatalf("expected overridden property '状态'='已完成', got %+v", inst2.Properties)
+	if inst1.Title != "Feature Spec — 2026-11-27" {
+		t.Fatalf("expected expanded title 'Feature Spec — 2026-11-27', got %q", inst1.Title)
+	}
+	if !strings.Contains(inst1.PlainText, "2026-11-27 (周五) at 09:05 / 2026-11-27 09:05") {
+		t.Fatalf("expected expanded template variables in body, got %q", inst1.PlainText)
+	}
+	if inst1.Properties["Status"] != "Not started" || inst1.Properties["Priority"] != "P0" || inst1.Properties["Start Date"] != "2026-11-27" {
+		t.Fatalf("unexpected instantiated properties: %+v", inst1.Properties)
 	}
 
-	// Update & soft delete template -> verify SSE delete event
-	newName := "团队评审 v2"
-	updatedTpl, err := ops.UpdateTemplate(ctx, clonedTpl.ID, noteops.UpdateTemplateInput{Name: &newName})
-	if err != nil || updatedTpl.Name != "团队评审 v2" {
-		t.Fatalf("UpdateTemplate: %+v err=%v", updatedTpl, err)
+	// 6. Clone existing record into a template (FromNoteID) & Duplicate template.
+	cloned, err := ops.CreateCollectionTemplate(ctx, colA.ID, noteops.CreateCollectionTemplateInput{
+		FromNoteID: inst1.ID,
+		Name:       "Cloned From Record",
+	})
+	if err != nil {
+		t.Fatalf("CreateCollectionTemplate FromNoteID: %v", err)
 	}
+	if cloned.Properties[priorityA.ID].ValueJSON != `"p0"` {
+		t.Fatalf("expected cloned template to preserve P0 property, got %+v", cloned.Properties)
+	}
+
+	dup, err := ops.DuplicateCollectionTemplate(ctx, colA.ID, tpl1.ID)
+	if err != nil {
+		t.Fatalf("DuplicateCollectionTemplate: %v", err)
+	}
+	if dup.Name != "Feature Spec (Copy)" || dup.IsDefault {
+		t.Fatalf("unexpected duplicated template: %+v", dup)
+	}
+
+	// 7. Clear default template back to blank record -> instantiating "" returns ErrNotFound.
+	if _, err := ops.SetDefaultCollectionTemplate(ctx, colA.ID, ""); err != nil {
+		t.Fatalf("clear default: %v", err)
+	}
+	if _, err := ops.InstantiateCollectionTemplate(ctx, colA.ID, "", noteops.InstantiateCollectionTemplateInput{}); !errors.Is(err, noteops.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound when no default template is set, got %v", err)
+	}
+
+	// 8. Update & soft-delete template -> verify SSE delete event.
+	newName := "Bug Report v2"
+	updatedTpl, err := ops.UpdateCollectionTemplate(ctx, colA.ID, tpl2.ID, noteops.UpdateCollectionTemplateInput{
+		Name:            &newName,
+		UnsetProperties: []string{"Priority"},
+	})
+	if err != nil || updatedTpl.Name != "Bug Report v2" {
+		t.Fatalf("UpdateCollectionTemplate: %+v err=%v", updatedTpl, err)
+	}
+	if _, stillHas := updatedTpl.Properties[priorityA.ID]; stillHas {
+		t.Fatalf("expected Priority unset on template, got %+v", updatedTpl.Properties)
+	}
+
 	for len(evCh) > 0 {
 		<-evCh
 	}
-	if _, err := ops.DeleteTemplate(ctx, clonedTpl.ID, false); err != nil {
-		t.Fatalf("DeleteTemplate: %v", err)
+	if _, err := ops.DeleteCollectionTemplate(ctx, colA.ID, tpl2.ID, false); err != nil {
+		t.Fatalf("DeleteCollectionTemplate: %v", err)
 	}
 	select {
 	case ev := <-evCh:
-		if ev.Entity != "template" || ev.ID != clonedTpl.ID || ev.Action != "delete" {
+		if ev.Entity != "template" || ev.ID != tpl2.ID || ev.Action != "delete" {
 			t.Fatalf("unexpected delete SSE event: %+v", ev)
 		}
 	default:
 		t.Fatal("expected template delete SSE event")
 	}
-	if _, err := ops.GetTemplate(ctx, clonedTpl.ID); !errors.Is(err, noteops.ErrNotFound) {
+	if _, err := ops.GetCollectionTemplate(ctx, colA.ID, tpl2.ID); !errors.Is(err, noteops.ErrNotFound) {
 		t.Fatalf("expected ErrNotFound for deleted template, got %v", err)
 	}
 }

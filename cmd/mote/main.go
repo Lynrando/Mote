@@ -149,6 +149,7 @@ Notes CLI (works with or without the desktop app running!):
     mote collection|db prop <ls|add|update|rm> <col-ref> ... [--json]
     mote collection|db view <ls|add|update|duplicate|reorder|rm> <col-ref> ... [--json]
     mote collection|db row <ls|show|add|set|unset|rm> <col-ref> ... [--json]
+    mote collection|db template <ls|create|get|update|duplicate|set-default|rm|new> <col-ref> ... [--json]
     mote template <ls|show|create|update|rm|use> ... [--json]
     mote board|canvas ls [--json] | new <title> [--folder <ref>] [--json] | show <board-ref> [--json]
     mote board|canvas rename <board-ref> <new-title> | mv <board-ref> (--folder <ref> | --root) | pin <board-ref> | unpin <board-ref>
