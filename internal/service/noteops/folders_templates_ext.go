@@ -9,10 +9,12 @@ import (
 	"github.com/Lynrando/Mote/internal/tiptap"
 )
 
-// TemplateDetail extends model.Template with rendered lossless Markdown for inspection in CLI and MCP.
+// TemplateDetail extends model.Template with rendered lossless Markdown and human-readable properties for CLI and MCP.
 type TemplateDetail struct {
 	model.Template
-	Markdown string `json:"markdown"`
+	ShortID            string         `json:"short_id,omitempty"`
+	Markdown           string         `json:"markdown"`
+	ResolvedProperties map[string]any `json:"resolved_properties,omitempty"`
 }
 
 // BuildTemplateDetail enriches a model.Template with its rendered Markdown body.

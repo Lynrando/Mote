@@ -157,6 +157,30 @@ type collectionViewState struct {
 
 	// Per-embed independent active view ID (blockID -> viewID)
 	embedActiveViews map[string]string
+
+	// Collection Templates Popover state (#40)
+	tplMenuOpen        bool
+	tplMenuRect        ui.Rect
+	tplMenuDBID        string
+	tplMenuBlockID     string
+	tplMenuActionTplID string
+
+	// Notion-Style Collection Template Editor in Side-Peek (#40)
+	editingTemplateID   string
+	tplEditDBID         string
+	tplEditLoadedID     string
+	tplEditName         string
+	tplEditOrigName     string
+	tplEditTitlePattern string
+	tplEditOrigPattern  string
+	tplEditIcon         string
+	tplEditIsDefault    bool
+	tplEditProps        map[string]model.TemplatePropertyDraft
+	tplEditContentJSON  json.RawMessage
+	tplEditOrigJSON     json.RawMessage
+	tplEditUpdatedAt    int64
+	tplEditDirty        bool
+	tplEditFocusName    bool
 }
 
 type boardCardDragPayload struct {
@@ -758,6 +782,13 @@ func (a *App) closeCollectionPopovers() bool {
 		cs.boardAddGroupOpen = false
 		closed = true
 	}
+	if cs.tplMenuOpen {
+		cs.tplMenuOpen = false
+		cs.tplMenuDBID = ""
+		cs.tplMenuBlockID = ""
+		cs.tplMenuActionTplID = ""
+		closed = true
+	}
 	return closed
 }
 
@@ -775,11 +806,16 @@ func (a *App) hasOpenCollectionPopover() bool {
 		cs.viewMenuOpen ||
 		cs.addViewOpen ||
 		cs.groupByMenuOpen ||
-		cs.boardAddGroupOpen
+		cs.boardAddGroupOpen ||
+		cs.tplMenuOpen
 }
 
 func (a *App) closeCollectionDialogsOrPeek() bool {
 	cs := a.colState()
+	if cs.editingTemplateID != "" {
+		a.closeCollectionTemplateEditor()
+		return true
+	}
 	if cs.peekNoteID != "" {
 		a.flushPeekNote()
 		cs.peekNoteID = ""
@@ -1991,12 +2027,17 @@ func (a *App) renderCollectionView(
 
 	cs := a.colState()
 	if cs.activeDBID != db.ID {
+		a.flushPeekNote()
+		a.flushTemplateEditor()
 		cs.activeDBID = db.ID
 		cs.activeViewID = ""
 		clear(cs.selectedRows)
 		clear(cs.filterDrafts)
 		cs.peekNoteID = ""
 		cs.peekLoadedID = ""
+		cs.editingTemplateID = ""
+		cs.tplEditDBID = ""
+		cs.tplEditLoadedID = ""
 		a.closeCollectionPopovers()
 	}
 
@@ -2086,8 +2127,10 @@ func (a *App) renderCollectionView(
 			})
 		})
 
-		// Floating Notion-Style Side-Peek Overlay Drawer
-		if cs.peekNoteID != "" {
+		// Floating Notion-Style Side-Peek Overlay Drawer (Record or Template Editor)
+		if cs.editingTemplateID != "" {
+			a.renderCollectionTemplateSidePeek(c, snap, prefs, db, props)
+		} else if cs.peekNoteID != "" {
 			a.renderCollectionSidePeek(c, snap, prefs, db, sysProps, props, valMap)
 		}
 
@@ -2103,6 +2146,12 @@ func (a *App) renderCollectionView(
 			})
 	})
 
+	// Expose template property drafts to Select / Status / Multi-select cell popovers while editing a template.
+	if cs.editingTemplateID != "" {
+		tplKey := templateEditRowKey(cs.editingTemplateID)
+		valMap[tplKey] = templateDraftsToPropValues(tplKey, cs.tplEditProps)
+	}
+
 	// Floating Anchored Popovers for Collection (Zero heavy blocking modals!)
 	a.renderCollectionPropsPopover(c, db, activeView, sysProps, props)
 	a.renderCollectionFilterPopover(c, db, activeView, props)
@@ -2117,11 +2166,12 @@ func (a *App) renderCollectionView(
 	a.renderBatchEditPropertyPopover(c, db, props)
 	a.renderRecordPropVisibilityPopover(c, db, props)
 	a.renderRecordLayoutPopover(c, db)
+	a.renderCollectionTemplatesPopover(c, snap, db, activeView, props, "")
 }
 
 func (a *App) renderCollectionHeaderAndToolbar(
 	c *ui.Context,
-	_ state.WorkspaceSnapshot,
+	snap state.WorkspaceSnapshot,
 	db model.Database,
 	views []model.View,
 	activeView model.View,
@@ -2379,20 +2429,7 @@ func (a *App) renderCollectionHeaderAndToolbar(
 						Render(c).
 						Label("Properties")
 
-					newRecBtn := design.AccentButton("col-new-record-btn").
-						Size(design.ButtonSm).
-						Radius(newBtnR).
-						Icon("plus").
-						Label("New").
-						Tooltip("Create record").
-						OnClick(func() {
-							a.createCollectionRecordFromView(db.ID, props, activeView, "", "")
-						}).
-						Render(c)
-					newRecBtn.Label("Create record")
-					if newRecBtn.Pressed() {
-						cs.peekTriggerPressed = true
-					}
+					a.renderCollectionNewSplitButton(c, snap, db, activeView, props, newBtnR)
 				})
 			})
 	})
@@ -4678,7 +4715,7 @@ func (a *App) renderCollectionGalleryView(
 	}
 
 	cols := 3
-	if cs.peekNoteID != "" || isEmbedded {
+	if cs.peekNoteID != "" || cs.editingTemplateID != "" || isEmbedded {
 		cols = 2
 	}
 
@@ -4940,16 +4977,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 						})
 
 						ui.Row(c).AlignItems(ui.Center).Gap(4).Shrink(0).Children(func() {
-							design.GhostButton("embed-new-"+blockID).
-								Size(design.ButtonXs).
-								Icon("plus").
-								Tooltip("New record").
-								OnClick(func() {
-									a.OpenCollection(db.ID)
-									a.createCollectionRecordFromView(db.ID, props, activeView, "", "")
-								}).
-								Render(c).
-								Label("New embedded record")
+							a.renderEmbeddedCollectionNewSplit(c, snap, blockID, db, activeView, props)
 
 							design.GhostButton("embed-open-full-"+blockID).
 								Size(design.ButtonXs).
@@ -5091,6 +5119,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 	a.renderSelectCellPopover(c, db, props, valMap)
 	a.renderMultiSelectCellPopover(c, db, props, valMap)
 	a.renderPropertyEditorPopover(c, db)
+	a.renderCollectionTemplatesPopover(c, snap, db, activeView, props, blockID)
 }
 
 // --- Side-Peek Drawer (Mounts Exact Same editor.BlockEditor as Standalone Documents!) ---
@@ -5100,8 +5129,12 @@ func (a *App) openCollectionSidePeek(noteID string, focusTitle bool) {
 	if id == "" {
 		return
 	}
+	a.flushTemplateEditor()
 	a.flushPeekNote()
 	cs := a.colState()
+	cs.editingTemplateID = ""
+	cs.tplEditDBID = ""
+	cs.tplEditLoadedID = ""
 	if cs.peekNoteID != id {
 		cs.rightDetailsOpen = false
 		cs.showHiddenRecordProps = false
@@ -7989,6 +8022,20 @@ func (a *App) createCollectionRecordFromView(
 	overridePropID string,
 	overrideVal string,
 ) {
+	if defaultTpl, ok := defaultCollectionTemplateForDB(a.st.Snapshot(), dbID); ok {
+		a.instantiateCollectionTemplateFromView(dbID, defaultTpl.ID, props, activeView, overridePropID, overrideVal)
+		return
+	}
+	a.createBlankCollectionRecordFromView(dbID, props, activeView, overridePropID, overrideVal)
+}
+
+func (a *App) createBlankCollectionRecordFromView(
+	dbID string,
+	props []model.PropertyDefinition,
+	activeView model.View,
+	overridePropID string,
+	overrideVal string,
+) {
 	ops := a.st.NoteOps()
 	if ops == nil || dbID == "" {
 		return
@@ -8080,6 +8127,10 @@ func (a *App) createCollectionRecordFromView(
 }
 
 func (a *App) saveMultiSelectCellValue(noteID string, prop model.PropertyDefinition, ids []string) {
+	if tplID, isTpl := parseTemplateEditRowKey(noteID); isTpl {
+		a.saveTemplateMultiSelectValue(tplID, prop, ids)
+		return
+	}
 	ops := a.st.NoteOps()
 	if ops == nil || noteID == "" || prop.ID == "" {
 		return
@@ -8119,6 +8170,10 @@ func (a *App) applyBatchMultiSelectValue(prop model.PropertyDefinition, ids []st
 }
 
 func (a *App) saveCollectionCellValue(noteID string, prop model.PropertyDefinition, rawVal string, boolVal bool) {
+	if tplID, isTpl := parseTemplateEditRowKey(noteID); isTpl {
+		a.saveTemplatePropertyValue(tplID, prop, rawVal, boolVal)
+		return
+	}
 	ops := a.st.NoteOps()
 	if ops == nil || noteID == "" || prop.ID == "" {
 		return

@@ -129,7 +129,7 @@ func parseCLIKeyValuePairs(pairs []string) (map[string]any, error) {
 
 func (r *Runner) runCollection(ctx context.Context, opts GlobalOptions, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: mote collection <ls|create|show|update|rm|restore|prop|view|row> [args...]")
+		return fmt.Errorf("usage: mote collection <ls|create|show|update|rm|restore|prop|view|row|template> [args...]")
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -153,8 +153,10 @@ func (r *Runner) runCollection(ctx context.Context, opts GlobalOptions, args []s
 		return r.runCollectionView(ctx, opts, rest)
 	case "row", "rows", "record", "records":
 		return r.runCollectionRow(ctx, opts, rest)
+	case "template", "templates", "tpl":
+		return r.runCollectionTemplate(ctx, opts, rest)
 	default:
-		return fmt.Errorf("unknown collection subcommand %q (expected ls, create, show, update, rm, restore, prop, view, or row)", sub)
+		return fmt.Errorf("unknown collection subcommand %q (expected ls, create, show, update, rm, restore, prop, view, row, or template)", sub)
 	}
 }
 
@@ -328,6 +330,14 @@ func (r *Runner) runCollectionShow(ctx context.Context, opts GlobalOptions, args
 	} else {
 		for _, v := range col.Views {
 			r.printCollectionViewLine("  ", v)
+		}
+	}
+	fmt.Fprintf(r.Out, "\nTemplates (%d):\n", len(col.Templates))
+	if len(col.Templates) == 0 {
+		fmt.Fprintln(r.Out, "  (none)")
+	} else {
+		for _, tpl := range col.Templates {
+			r.printCollectionTemplateLine("  ", tpl)
 		}
 	}
 	return nil

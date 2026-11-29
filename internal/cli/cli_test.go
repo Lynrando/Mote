@@ -147,70 +147,82 @@ func TestCLIEndToEndWorkflow(t *testing.T) {
 func TestCLITemplateCommands(t *testing.T) {
 	ts := setupCLIServer(t)
 
-	// 1. template ls (human + --json + --scope)
-	tplList := runCLI(t, ts, "", "template", "ls")
-	if !strings.Contains(tplList, "会议纪要") || !strings.Contains(tplList, "读书笔记") || !strings.Contains(tplList, "技术方案") {
-		t.Fatalf("expected 3 built-in templates in template ls:\n%s", tplList)
+	// 1. Create a Collection with typed properties and verify `mote collection template` + `mote db template` full parity.
+	runCLI(t, ts, "", "collection", "create", "Engineering Specs")
+	runCLI(t, ts, "", "collection", "prop", "add", "Engineering Specs", "Status", "--type", "status")
+	runCLI(t, ts, "", "collection", "prop", "add", "Engineering Specs", "Priority", "--type", "select", "--options", "P0:rose,P1:amber")
+	runCLI(t, ts, "", "collection", "prop", "add", "Engineering Specs", "Area", "--type", "multi_select", "--options", "Editor:blue,CLI:green")
+
+	// Create default Collection template via `mote collection template create`
+	createOut := runCLI(t, ts, "", "collection", "template", "create", "Engineering Specs", "Feature Spec",
+		"--icon", "📐",
+		"--title-pattern", "Feature Spec — {{date}}",
+		"--content", "## Goals\n\n- [ ] Complete design",
+		"--prop", "Status=Not started",
+		"--prop", "Priority=P1",
+		"--prop", "Area=Editor,CLI",
+		"--default",
+		"--json",
+	)
+	var created noteops.TemplateDetail
+	if err := json.Unmarshal([]byte(createOut), &created); err != nil || created.ID == "" || !created.IsDefault {
+		t.Fatalf("decode created collection template: err=%v raw=%s", err, createOut)
 	}
 
-	// Regression: each built-in template ID printed by `template ls` must be unique
-	// and directly usable with `mote add --template <id>` without 409 ambiguous_id.
-	lines := strings.Split(strings.TrimSpace(tplList), "\n")
-	if len(lines) != 3 {
-		t.Fatalf("expected 3 lines from template ls, got %d:\n%s", len(lines), tplList)
+	// List & Get via `mote db template` alias
+	lsOut := runCLI(t, ts, "", "db", "template", "ls", "Engineering Specs")
+	if !strings.Contains(lsOut, "Feature Spec") || !strings.Contains(lsOut, "[default]") {
+		t.Fatalf("unexpected db template ls output:\n%s", lsOut)
 	}
-	seenIDs := make(map[string]bool, len(lines))
-	printedIDs := make([]string, 0, len(lines))
-	for _, line := range lines {
-		fields := strings.Fields(line)
-		if len(fields) == 0 {
-			t.Fatalf("empty template ls line: %q", line)
-		}
-		id := fields[0]
-		if seenIDs[id] {
-			t.Fatalf("duplicate template ID %q printed by template ls:\n%s", id, tplList)
-		}
-		seenIDs[id] = true
-		printedIDs = append(printedIDs, id)
-	}
-	for _, id := range printedIDs {
-		outJSON := runCLI(t, ts, "", "add", "--template", id, "--json")
-		var created noteops.NoteDetail
-		if err := json.Unmarshal([]byte(outJSON), &created); err != nil || created.ID == "" {
-			t.Fatalf("add --template %s failed: err=%v raw=%s", id, err, outJSON)
-		}
+	getOut := runCLI(t, ts, "", "collection", "template", "get", "Engineering Specs", "Feature Spec")
+	if !strings.Contains(getOut, "Priority: P1") || !strings.Contains(getOut, "Complete design") {
+		t.Fatalf("unexpected template get output:\n%s", getOut)
 	}
 
-	tplJSON := runCLI(t, ts, "", "template", "ls", "--scope", "note", "--json")
-	var tplResp struct {
-		Templates []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"templates"`
-	}
-	if err := json.Unmarshal([]byte(tplJSON), &tplResp); err != nil || len(tplResp.Templates) != 3 {
-		t.Fatalf("decode template ls --json: err=%v raw=%s", err, tplJSON)
+	// Duplicate + Update + Set Default + Clear Default
+	dupOut := runCLI(t, ts, "", "collection", "template", "duplicate", "Engineering Specs", "Feature Spec", "--json")
+	var dupTpl noteops.TemplateDetail
+	if err := json.Unmarshal([]byte(dupOut), &dupTpl); err != nil || dupTpl.IsDefault || dupTpl.Name != "Feature Spec (Copy)" {
+		t.Fatalf("unexpected duplicate output: err=%v raw=%s", err, dupOut)
 	}
 
-	// 2. add --template into folder
-	runCLI(t, ts, "", "folder", "create", "Team")
-	addTplOut := runCLI(t, ts, "", "add", "--template", "会议纪要", "--folder", "Team", "--tag", "weekly", "--json")
-	var note1 noteops.NoteDetail
-	if err := json.Unmarshal([]byte(addTplOut), &note1); err != nil || note1.ID == "" {
-		t.Fatalf("decode add --template JSON: %v raw=%s", err, addTplOut)
-	}
-	if !strings.Contains(note1.Title, "会议纪要") || strings.Contains(note1.Title, "{{date}}") || note1.FolderPath != "Team" {
-		t.Fatalf("unexpected template note1: %+v", note1)
+	updOut := runCLI(t, ts, "", "collection", "template", "update", "Engineering Specs", dupTpl.ID,
+		"--name", "Bug Report",
+		"--title-pattern", "Bug — {{date}}",
+		"--prop", "Priority=P0",
+		"--unset", "Area",
+		"--json",
+	)
+	var updTpl noteops.TemplateDetail
+	if err := json.Unmarshal([]byte(updOut), &updTpl); err != nil || updTpl.Name != "Bug Report" || updTpl.ResolvedProperties["Priority"] != "P0" {
+		t.Fatalf("unexpected update output: err=%v raw=%s", err, updOut)
 	}
 
-	// 3. add --template --db --title
-	addDBOut := runCLI(t, ts, "", "add", "--template", "技术方案", "--db", "--title", "架构升级方案", "--json")
-	var note2 noteops.NoteDetail
-	if err := json.Unmarshal([]byte(addDBOut), &note2); err != nil || note2.ID == "" {
-		t.Fatalf("decode add --template --db JSON: %v raw=%s", err, addDBOut)
+	// Instantiate default template (omitting <tpl-ref>) via `mote collection template new`
+	instDefOut := runCLI(t, ts, "", "collection", "template", "new", "Engineering Specs", "--json")
+	var rec1 noteops.NoteDetail
+	if err := json.Unmarshal([]byte(instDefOut), &rec1); err != nil || rec1.ID == "" {
+		t.Fatalf("decode default instantiate: err=%v raw=%s", err, instDefOut)
 	}
-	if note2.Title != "架构升级方案" || note2.DatabaseID == nil || !strings.Contains(note2.Markdown, "```mermaid") {
-		t.Fatalf("unexpected template db note2: %+v", note2)
+	if !strings.HasPrefix(rec1.Title, "Feature Spec — ") || strings.Contains(rec1.Title, "{{date}}") || rec1.Properties["Priority"] != "P1" || !strings.Contains(rec1.Markdown, "Complete design") {
+		t.Fatalf("unexpected default instantiated record: %+v", rec1)
+	}
+
+	// Switch default to "Bug Report" via `set-default` and instantiate explicitly with title/prop override
+	runCLI(t, ts, "", "collection", "template", "set-default", "Engineering Specs", "Bug Report")
+	instBugOut := runCLI(t, ts, "", "db", "template", "new", "Engineering Specs", "Bug Report", "--title", "Crash on paste", "--prop", "Status=In progress", "--json")
+	var rec2 noteops.NoteDetail
+	if err := json.Unmarshal([]byte(instBugOut), &rec2); err != nil || rec2.Title != "Crash on paste" || rec2.Properties["Priority"] != "P0" || rec2.Properties["Status"] != "In progress" {
+		t.Fatalf("unexpected explicit instantiated record: err=%v rec=%+v", err, rec2)
+	}
+
+	// Clear default and delete template
+	runCLI(t, ts, "", "collection", "template", "set-default", "Engineering Specs", "--clear")
+	runCLI(t, ts, "", "collection", "template", "rm", "Engineering Specs", "Bug Report")
+
+	afterLs := runCLI(t, ts, "", "collection", "template", "ls", "Engineering Specs")
+	if strings.Contains(afterLs, "Bug Report") || strings.Contains(afterLs, "[default]") {
+		t.Fatalf("expected Bug Report removed and default cleared, got:\n%s", afterLs)
 	}
 }
 

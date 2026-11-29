@@ -2,6 +2,7 @@ package noteops
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 
 	"github.com/Lynrando/Mote/internal/model"
@@ -38,6 +39,9 @@ const (
 	demoRecordAutomationID  = "01950000-0000-7235-8000-000000000235"
 	demoRecordSnapshotID    = "01950000-0000-7236-8000-000000000236"
 
+	DemoTemplateFeatureSpecID = "01950000-0000-7241-8000-000000000241"
+	DemoTemplateBugReportID   = "01950000-0000-7242-8000-000000000242"
+
 	DemoWhiteboardArchID  = "01950000-0000-7301-8000-000000000301"
 	DemoWhiteboardEmbedID = "01950000-0000-7302-8000-000000000302"
 
@@ -61,16 +65,17 @@ type SeedDemoInput struct {
 
 // SeedDemoResult summarizes the outcome of SeedDemoWorkspace.
 type SeedDemoResult struct {
-	AlreadySeeded   bool   `json:"already_seeded"`
-	FolderID        string `json:"folder_id"`
-	CollectionID    string `json:"collection_id"`
-	WhiteboardID    string `json:"whiteboard_id"`
-	PrimaryNoteID   string `json:"primary_note_id"`
-	NotesCreated    int    `json:"notes_created"`
-	RecordsCreated  int    `json:"records_created"`
-	CommentsCreated int    `json:"comments_created"`
-	ViewsCreated    int    `json:"views_created"`
-	ElementsCreated int    `json:"elements_created"`
+	AlreadySeeded    bool   `json:"already_seeded"`
+	FolderID         string `json:"folder_id"`
+	CollectionID     string `json:"collection_id"`
+	WhiteboardID     string `json:"whiteboard_id"`
+	PrimaryNoteID    string `json:"primary_note_id"`
+	NotesCreated     int    `json:"notes_created"`
+	RecordsCreated   int    `json:"records_created"`
+	CommentsCreated  int    `json:"comments_created"`
+	ViewsCreated     int    `json:"views_created"`
+	TemplatesCreated int    `json:"templates_created,omitempty"`
+	ElementsCreated  int    `json:"elements_created"`
 }
 
 func demoFloatPtr(v float64) *float64 { return &v }
@@ -123,6 +128,16 @@ func (s *Service) SeedDemoWorkspace(ctx context.Context, in SeedDemoInput) (*See
 		mutated = true
 	}
 	res.ViewsCreated += viewsCreated
+
+	// 2b. Ensure Notion-style Collection Templates on "Product Roadmap" ("Feature Spec" [default] & "Bug Report")
+	tplsCreated, err := s.ensureDemoRoadmapTemplates(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if tplsCreated > 0 {
+		res.TemplatesCreated += tplsCreated
+		mutated = true
+	}
 
 	// 3. Ensure Embedded Canvas ("Shell & Surface Layout") used inside "Spatial Canvas & Design System"
 	embedCreated, err := s.ensureDemoEmbeddedWhiteboard(ctx)
@@ -251,6 +266,11 @@ func (s *Service) purgeDemoEntitiesForReset(ctx context.Context) error {
 	if existingCol, err := s.store.GetDatabase(ctx, DemoCollectionRoadmapID); err == nil && existingCol != nil {
 		_, _ = s.DeleteCollection(ctx, DemoCollectionRoadmapID, true)
 	}
+	_ = s.store.WithTx(ctx, func(tx db.Tx) error {
+		_ = tx.DeleteTemplateRow(ctx, DemoTemplateFeatureSpecID)
+		_ = tx.DeleteTemplateRow(ctx, DemoTemplateBugReportID)
+		return nil
+	})
 
 	for _, wid := range []string{DemoWhiteboardArchID, DemoWhiteboardEmbedID} {
 		if existingWB, err := s.store.GetWhiteboard(ctx, wid); err == nil && existingWB != nil {
@@ -1291,5 +1311,177 @@ func (s *Service) ensureDemoWelcomeComments(ctx context.Context) (int, error) {
 		created++
 	}
 
+	return created, nil
+}
+
+func demoTemplateDocJSON(nodes []any) json.RawMessage {
+	raw, err := json.Marshal(map[string]any{
+		"type":    "doc",
+		"content": nodes,
+	})
+	if err != nil {
+		return json.RawMessage(`{"type":"doc","content":[{"type":"paragraph"}]}`)
+	}
+	return json.RawMessage(raw)
+}
+
+func demoTplParagraph(s string) map[string]any {
+	if s == "" {
+		return map[string]any{"type": "paragraph"}
+	}
+	return map[string]any{
+		"type":    "paragraph",
+		"content": []any{map[string]any{"type": "text", "text": s}},
+	}
+}
+
+func demoTplHeading(level int, s string) map[string]any {
+	return map[string]any{
+		"type":    "heading",
+		"attrs":   map[string]any{"level": level},
+		"content": []any{map[string]any{"type": "text", "text": s}},
+	}
+}
+
+func demoTplBulletList(items ...string) map[string]any {
+	listItems := make([]any, 0, len(items))
+	for _, it := range items {
+		listItems = append(listItems, map[string]any{
+			"type":    "listItem",
+			"content": []any{demoTplParagraph(it)},
+		})
+	}
+	return map[string]any{"type": "bulletList", "content": listItems}
+}
+
+func demoTplOrderedList(items ...string) map[string]any {
+	listItems := make([]any, 0, len(items))
+	for _, it := range items {
+		listItems = append(listItems, map[string]any{
+			"type":    "listItem",
+			"content": []any{demoTplParagraph(it)},
+		})
+	}
+	return map[string]any{"type": "orderedList", "content": listItems}
+}
+
+func demoTplTaskList(items ...string) map[string]any {
+	taskItems := make([]any, 0, len(items))
+	for _, it := range items {
+		taskItems = append(taskItems, map[string]any{
+			"type":    "taskItem",
+			"attrs":   map[string]any{"checked": false},
+			"content": []any{demoTplParagraph(it)},
+		})
+	}
+	return map[string]any{"type": "taskList", "content": taskItems}
+}
+
+func (s *Service) ensureDemoRoadmapTemplates(ctx context.Context) (int, error) {
+	created := 0
+
+	featureSpecBody := demoTemplateDocJSON([]any{
+		map[string]any{
+			"type":  "callout",
+			"attrs": map[string]any{"variant": "info", "emoji": "📐"},
+			"content": []any{
+				demoTplParagraph("Spec drafted on {{date}} ({{weekday}}) — summarize the user problem, proposed architecture, and rollout milestones."),
+			},
+		},
+		demoTplHeading(2, "Problem & Goals"),
+		demoTplBulletList(
+			"User pain point and current workaround",
+			"Primary goal and measurable success criteria",
+			"Explicit non-goals for this iteration",
+		),
+		demoTplHeading(2, "Proposed Design"),
+		demoTplParagraph("Outline schema updates, UX interactions, and edge cases."),
+		demoTplHeading(2, "Rollout Checklist"),
+		demoTplTaskList(
+			"Architecture & UI review signed off",
+			"Unit, CLI, MCP, and UI tests passing",
+			"Documentation & release notes updated",
+		),
+	})
+
+	bugReportBody := demoTemplateDocJSON([]any{
+		map[string]any{
+			"type":  "callout",
+			"attrs": map[string]any{"variant": "warning", "emoji": "🐛"},
+			"content": []any{
+				demoTplParagraph("Reported on {{datetime}} — capture minimal reproduction steps and expected vs. actual behavior."),
+			},
+		},
+		demoTplHeading(2, "Steps to Reproduce"),
+		demoTplOrderedList(
+			"Open Mote and navigate to the affected surface",
+			"Trigger the interaction or CLI/MCP command",
+			"Observe the unexpected result",
+		),
+		demoTplHeading(2, "Expected vs. Actual"),
+		demoTplBulletList(
+			"Expected: ",
+			"Actual: ",
+		),
+		demoTplHeading(2, "Root Cause & Fix"),
+		demoTplTaskList(
+			"Add failing regression test reproducing the bug",
+			"Implement fix and verify full test suite",
+		),
+	})
+
+	specs := []CreateCollectionTemplateInput{
+		{
+			ID:           DemoTemplateFeatureSpecID,
+			Name:         "Feature Spec",
+			Icon:         "📐",
+			Description:  "Structured product & engineering specification with problem statement, design, and rollout checklist",
+			TitlePattern: "Feature Spec — {{date}}",
+			ContentJSON:  featureSpecBody,
+			PropertyValues: map[string]any{
+				"Status":   "Not started",
+				"Priority": "P1",
+				"Area":     []string{"Editor"},
+				"Shipped":  false,
+			},
+			IsDefault: true,
+			SortOrder: "a0",
+		},
+		{
+			ID:           DemoTemplateBugReportID,
+			Name:         "Bug Report",
+			Icon:         "🐛",
+			Description:  "Reproducible defect report with steps, expected vs. actual behavior, and regression checklist",
+			TitlePattern: "Bug: [Component] — {{date}}",
+			ContentJSON:  bugReportBody,
+			PropertyValues: map[string]any{
+				"Status":   "In progress",
+				"Priority": "P0",
+				"Area":     []string{"Editor"},
+				"Shipped":  false,
+			},
+			IsDefault: false,
+			SortOrder: "a1",
+		},
+	}
+
+	for _, spec := range specs {
+		existing, err := s.store.GetTemplate(ctx, spec.ID)
+		if err != nil {
+			return created, err
+		}
+		if existing != nil {
+			if existing.DeletedAt == nil {
+				continue
+			}
+			_ = s.store.WithTx(ctx, func(tx db.Tx) error {
+				return tx.DeleteTemplateRow(ctx, spec.ID)
+			})
+		}
+		if _, err := s.CreateCollectionTemplate(ctx, DemoCollectionRoadmapID, spec); err != nil {
+			return created, err
+		}
+		created++
+	}
 	return created, nil
 }

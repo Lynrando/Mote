@@ -383,6 +383,7 @@ func (a *App) Close() {
 func (a *App) FlushAll() {
 	a.flushActiveNote()
 	a.flushPeekNote()
+	a.flushTemplateEditor()
 	if a.wbHandle != nil {
 		_ = a.wbHandle.FlushSave()
 	}
@@ -1970,39 +1971,6 @@ func (a *App) buildEditorDeps() contracts.BlockEditorDeps {
 				})
 			}
 			return out
-		},
-		Templates: func() []contracts.TemplateSummary {
-			snap := a.st.Snapshot()
-			out := make([]contracts.TemplateSummary, 0, len(snap.Templates))
-			for _, tpl := range snap.Templates {
-				if tpl.DeletedAt != nil {
-					continue
-				}
-				out = append(out, contracts.TemplateSummary{
-					ID:          tpl.ID,
-					Name:        tpl.Name,
-					Icon:        tpl.Icon,
-					Description: tpl.Description,
-					Scope:       tpl.Scope,
-				})
-			}
-			return out
-		},
-		OnInsertTemplate: func(templateID string) (json.RawMessage, error) {
-			ops := a.st.NoteOps()
-			if ops == nil {
-				return nil, fmt.Errorf("noteops unavailable")
-			}
-			tpl, err := ops.GetTemplate(context.Background(), templateID)
-			if err != nil {
-				return nil, err
-			}
-			replacer := tiptap.TemplateVariableReplacer(time.Now())
-			expanded, err := tiptap.ApplyTemplateReplacer(tpl.ContentJSON, replacer)
-			if err != nil {
-				return tpl.ContentJSON, nil
-			}
-			return json.RawMessage(expanded), nil
 		},
 		OnUploadBlob: func(filename, mimeType string, data []byte) (*contracts.UploadedBlob, error) {
 			return a.uploadBlob(filename, mimeType, data)

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 )
 
@@ -300,6 +301,123 @@ func (c *Client) DeleteCollectionRecord(ctx context.Context, colRef, recordRef s
 	}
 	var out noteops.CollectionRecord
 	if err := c.doJSON(ctx, http.MethodDelete, withQuery("/api/v1/collections/"+colSeg+"/records/"+recSeg, vals), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// --- Collection Templates ---
+
+func encodeColTplSeg(ref string, q valsAdder, queryKey string) string {
+	trimmed := strings.TrimSpace(ref)
+	if trimmed == "" || trimmed == "_" || strings.EqualFold(trimmed, "default") || strings.EqualFold(trimmed, "instantiate") || strings.Contains(trimmed, "/") {
+		q.Set(queryKey, trimmed)
+		return "_"
+	}
+	return url.PathEscape(trimmed)
+}
+
+func (c *Client) ListCollectionTemplates(ctx context.Context, colRef string) ([]model.Template, error) {
+	vals := url.Values{}
+	colSeg := encodeColSeg(colRef, vals, "ref")
+	var resp struct {
+		Templates []model.Template `json:"templates"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, withQuery("/api/v1/collections/"+colSeg+"/templates", vals), nil, &resp); err != nil {
+		return nil, err
+	}
+	if resp.Templates == nil {
+		return []model.Template{}, nil
+	}
+	return resp.Templates, nil
+}
+
+func (c *Client) GetCollectionTemplate(ctx context.Context, colRef, tplRef string) (*noteops.TemplateDetail, error) {
+	vals := url.Values{}
+	colSeg := encodeColSeg(colRef, vals, "ref")
+	tplSeg := encodeColTplSeg(tplRef, vals, "tpl_ref")
+	var out noteops.TemplateDetail
+	if err := c.doJSON(ctx, http.MethodGet, withQuery("/api/v1/collections/"+colSeg+"/templates/"+tplSeg, vals), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) CreateCollectionTemplate(ctx context.Context, colRef string, in noteops.CreateCollectionTemplateInput) (*noteops.TemplateDetail, error) {
+	vals := url.Values{}
+	colSeg := encodeColSeg(colRef, vals, "ref")
+	var out noteops.TemplateDetail
+	if err := c.doJSON(ctx, http.MethodPost, withQuery("/api/v1/collections/"+colSeg+"/templates", vals), in, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) UpdateCollectionTemplate(ctx context.Context, colRef, tplRef string, in noteops.UpdateCollectionTemplateInput) (*noteops.TemplateDetail, error) {
+	vals := url.Values{}
+	colSeg := encodeColSeg(colRef, vals, "ref")
+	tplSeg := encodeColTplSeg(tplRef, vals, "tpl_ref")
+	var out noteops.TemplateDetail
+	if err := c.doJSON(ctx, http.MethodPatch, withQuery("/api/v1/collections/"+colSeg+"/templates/"+tplSeg, vals), in, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) DuplicateCollectionTemplate(ctx context.Context, colRef, tplRef string) (*noteops.TemplateDetail, error) {
+	vals := url.Values{}
+	colSeg := encodeColSeg(colRef, vals, "ref")
+	tplSeg := encodeColTplSeg(tplRef, vals, "tpl_ref")
+	var out noteops.TemplateDetail
+	if err := c.doJSON(ctx, http.MethodPost, withQuery("/api/v1/collections/"+colSeg+"/templates/"+tplSeg+"/duplicate", vals), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) SetDefaultCollectionTemplate(ctx context.Context, colRef, tplRef string) (*noteops.TemplateDetail, error) {
+	vals := url.Values{}
+	colSeg := encodeColSeg(colRef, vals, "ref")
+	if strings.TrimSpace(tplRef) == "" {
+		if err := c.doJSON(ctx, http.MethodDelete, withQuery("/api/v1/collections/"+colSeg+"/templates/default", vals), nil, nil); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+	tplSeg := encodeColTplSeg(tplRef, vals, "tpl_ref")
+	var out noteops.TemplateDetail
+	if err := c.doJSON(ctx, http.MethodPost, withQuery("/api/v1/collections/"+colSeg+"/templates/"+tplSeg+"/default", vals), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) DeleteCollectionTemplate(ctx context.Context, colRef, tplRef string, permanent bool) (map[string]any, error) {
+	vals := url.Values{}
+	colSeg := encodeColSeg(colRef, vals, "ref")
+	tplSeg := encodeColTplSeg(tplRef, vals, "tpl_ref")
+	if permanent {
+		vals.Set("permanent", "true")
+	}
+	var out map[string]any
+	if err := c.doJSON(ctx, http.MethodDelete, withQuery("/api/v1/collections/"+colSeg+"/templates/"+tplSeg, vals), nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) InstantiateCollectionTemplate(ctx context.Context, colRef, tplRef string, in noteops.InstantiateCollectionTemplateInput) (*noteops.NoteDetail, error) {
+	vals := url.Values{}
+	colSeg := encodeColSeg(colRef, vals, "ref")
+	var path string
+	if strings.TrimSpace(tplRef) == "" {
+		path = withQuery("/api/v1/collections/"+colSeg+"/templates/instantiate", vals)
+	} else {
+		tplSeg := encodeColTplSeg(tplRef, vals, "tpl_ref")
+		path = withQuery("/api/v1/collections/"+colSeg+"/templates/"+tplSeg+"/instantiate", vals)
+	}
+	var out noteops.NoteDetail
+	if err := c.doJSON(ctx, http.MethodPost, path, in, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

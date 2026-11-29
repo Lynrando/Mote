@@ -340,6 +340,121 @@ func (e *Engine) collectionToolDefinitions() []toolDefinition {
 				"required": []string{"collection", "record"},
 			},
 		},
+		{
+			Name:        "collection_template_list",
+			Description: "List all active Notion-style record templates defined on a Collection (including is_default flag, title_pattern, and pre-filled properties).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"collection": map[string]any{"type": "string", "description": "Collection UUID, short prefix, or name"},
+				},
+				"required": []string{"collection"},
+			},
+		},
+		{
+			Name:        "collection_template_get",
+			Description: "Get full details (Markdown body, resolved human-readable properties, title_pattern, is_default) for a single Collection template.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"collection": map[string]any{"type": "string", "description": "Collection UUID, short prefix, or name"},
+					"template":   map[string]any{"type": "string", "description": "Template UUID, short prefix, or name"},
+				},
+				"required": []string{"collection", "template"},
+			},
+		},
+		{
+			Name:        "collection_template_create",
+			Description: "Create a new Notion-style record template inside a Collection with optional title_pattern (supporting {{date}}, {{time}}, {{datetime}}, {{weekday}}), pre-filled property values, Markdown body (or clone from_note_id), and optional is_default flag.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"collection":    map[string]any{"type": "string", "description": "Collection UUID, short prefix, or name"},
+					"name":          map[string]any{"type": "string", "description": "Template display name"},
+					"icon":          map[string]any{"type": "string", "description": "Optional emoji/icon"},
+					"description":   map[string]any{"type": "string", "description": "Optional short description"},
+					"title_pattern": map[string]any{"type": "string", "description": "Optional record title pattern supporting {{date}}, {{time}}, {{datetime}}, {{weekday}}"},
+					"content":       map[string]any{"type": "string", "description": "Optional Markdown template body"},
+					"from_note_id":  map[string]any{"type": "string", "description": "Optional existing Collection record ID/prefix/title to clone as template"},
+					"properties":    map[string]any{"type": "object", "description": "Pre-filled Collection property values keyed by property name or ID"},
+					"is_default":    map[string]any{"type": "boolean", "default": false, "description": "Set as the Collection's single default template"},
+				},
+				"required": []string{"collection"},
+			},
+		},
+		{
+			Name:        "collection_template_update",
+			Description: "Update an existing Collection template's name, icon, description, title_pattern, Markdown body, pre-filled properties (or unset_properties), or is_default flag.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"collection":       map[string]any{"type": "string", "description": "Collection UUID, short prefix, or name"},
+					"template":         map[string]any{"type": "string", "description": "Template UUID, short prefix, or name"},
+					"name":             map[string]any{"type": "string"},
+					"icon":             map[string]any{"type": "string"},
+					"description":      map[string]any{"type": "string"},
+					"title_pattern":    map[string]any{"type": "string"},
+					"content":          map[string]any{"type": "string", "description": "Replacement Markdown body"},
+					"properties":       map[string]any{"type": "object", "description": "Pre-filled property values to set/merge (keyed by property name or ID)"},
+					"unset_properties": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Property names or IDs to remove from template pre-fills"},
+					"is_default":       map[string]any{"type": "boolean"},
+				},
+				"required": []string{"collection", "template"},
+			},
+		},
+		{
+			Name:        "collection_template_duplicate",
+			Description: "Duplicate an existing Collection template (copies title_pattern, pre-filled properties, and rich body with is_default=false).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"collection": map[string]any{"type": "string", "description": "Collection UUID, short prefix, or name"},
+					"template":   map[string]any{"type": "string", "description": "Template UUID, short prefix, or name"},
+				},
+				"required": []string{"collection", "template"},
+			},
+		},
+		{
+			Name:        "collection_template_set_default",
+			Description: "Set a Collection template as the single default template (used automatically by + New), or pass empty/omit template to clear the default back to blank record.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"collection": map[string]any{"type": "string", "description": "Collection UUID, short prefix, or name"},
+					"template":   map[string]any{"type": "string", "description": "Template UUID, short prefix, or name; omit or pass empty string to clear default"},
+				},
+				"required": []string{"collection"},
+			},
+		},
+		{
+			Name:        "collection_template_delete",
+			Description: "Delete a template from a Collection by UUID, short prefix, or name.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"collection": map[string]any{"type": "string", "description": "Collection UUID, short prefix, or name"},
+					"template":   map[string]any{"type": "string", "description": "Template UUID, short prefix, or name"},
+					"permanent":  map[string]any{"type": "boolean", "default": false},
+				},
+				"required": []string{"collection", "template"},
+			},
+		},
+		{
+			Name:        "collection_template_instantiate",
+			Description: "Create a new record inside a Collection from a template (or from the Collection's default template when template is omitted), expanding {{date}}/{{time}}/{{datetime}}/{{weekday}} and copying pre-filled properties and rich body.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"collection": map[string]any{"type": "string", "description": "Collection UUID, short prefix, or name"},
+					"template":   map[string]any{"type": "string", "description": "Template UUID, short prefix, or name (omit to use the Collection's default template)"},
+					"title":      map[string]any{"type": "string", "description": "Optional record title override"},
+					"properties": map[string]any{"type": "object", "description": "Optional property overrides keyed by property name or ID"},
+					"extra_tags": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"pinned":     map[string]any{"type": "boolean"},
+				},
+				"required": []string{"collection"},
+			},
+		},
 	}
 }
 
@@ -677,6 +792,183 @@ func (e *Engine) handleCollectionToolsCall(ctx context.Context, reqID json.RawMe
 			return toolResp(reqID, map[string]any{"deleted": true, "id": rec.ID}, nil), true
 		}
 		return toolResp(reqID, rec, err), true
+
+	case "collection_template_list":
+		var args struct {
+			Collection   string `json:"collection"`
+			CollectionID string `json:"collection_id"`
+			ID           string `json:"id"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return errorResp(reqID, ErrCodeInvalidParams, err.Error()), true
+		}
+		tpls, err := e.ops.ListCollectionTemplates(ctx, firstNonEmptyRef(args.Collection, args.CollectionID, args.ID))
+		return toolResp(reqID, map[string]any{"templates": tpls}, err), true
+
+	case "collection_template_get":
+		var args struct {
+			Collection   string `json:"collection"`
+			CollectionID string `json:"collection_id"`
+			Template     string `json:"template"`
+			TemplateID   string `json:"template_id"`
+			ID           string `json:"id"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return errorResp(reqID, ErrCodeInvalidParams, err.Error()), true
+		}
+		res, err := e.ops.GetCollectionTemplate(
+			ctx,
+			firstNonEmptyRef(args.Collection, args.CollectionID),
+			firstNonEmptyRef(args.Template, args.TemplateID, args.ID),
+		)
+		return toolResp(reqID, res, err), true
+
+	case "collection_template_create":
+		var meta struct {
+			Collection   string `json:"collection"`
+			CollectionID string `json:"collection_id"`
+		}
+		if err := json.Unmarshal(rawArgs, &meta); err != nil {
+			return errorResp(reqID, ErrCodeInvalidParams, err.Error()), true
+		}
+		var in noteops.CreateCollectionTemplateInput
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return errorResp(reqID, ErrCodeInvalidParams, err.Error()), true
+		}
+		colRef := firstNonEmptyRef(meta.Collection, meta.CollectionID)
+		tpl, err := e.ops.CreateCollectionTemplate(ctx, colRef, in)
+		if err != nil {
+			return toolResp(reqID, nil, err), true
+		}
+		if detail, dErr := e.ops.GetCollectionTemplate(ctx, colRef, tpl.ID); dErr == nil && detail != nil {
+			return toolResp(reqID, detail, nil), true
+		}
+		return toolResp(reqID, noteops.BuildTemplateDetail(*tpl), nil), true
+
+	case "collection_template_update":
+		var meta struct {
+			Collection   string `json:"collection"`
+			CollectionID string `json:"collection_id"`
+			Template     string `json:"template"`
+			TemplateID   string `json:"template_id"`
+			ID           string `json:"id"`
+		}
+		if err := json.Unmarshal(rawArgs, &meta); err != nil {
+			return errorResp(reqID, ErrCodeInvalidParams, err.Error()), true
+		}
+		var in noteops.UpdateCollectionTemplateInput
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return errorResp(reqID, ErrCodeInvalidParams, err.Error()), true
+		}
+		colRef := firstNonEmptyRef(meta.Collection, meta.CollectionID)
+		tplRef := firstNonEmptyRef(meta.Template, meta.TemplateID, meta.ID)
+		tpl, err := e.ops.UpdateCollectionTemplate(ctx, colRef, tplRef, in)
+		if err != nil {
+			return toolResp(reqID, nil, err), true
+		}
+		if detail, dErr := e.ops.GetCollectionTemplate(ctx, colRef, tpl.ID); dErr == nil && detail != nil {
+			return toolResp(reqID, detail, nil), true
+		}
+		return toolResp(reqID, noteops.BuildTemplateDetail(*tpl), nil), true
+
+	case "collection_template_duplicate":
+		var args struct {
+			Collection   string `json:"collection"`
+			CollectionID string `json:"collection_id"`
+			Template     string `json:"template"`
+			TemplateID   string `json:"template_id"`
+			ID           string `json:"id"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return errorResp(reqID, ErrCodeInvalidParams, err.Error()), true
+		}
+		colRef := firstNonEmptyRef(args.Collection, args.CollectionID)
+		tplRef := firstNonEmptyRef(args.Template, args.TemplateID, args.ID)
+		tpl, err := e.ops.DuplicateCollectionTemplate(ctx, colRef, tplRef)
+		if err != nil {
+			return toolResp(reqID, nil, err), true
+		}
+		if detail, dErr := e.ops.GetCollectionTemplate(ctx, colRef, tpl.ID); dErr == nil && detail != nil {
+			return toolResp(reqID, detail, nil), true
+		}
+		return toolResp(reqID, noteops.BuildTemplateDetail(*tpl), nil), true
+
+	case "collection_template_set_default":
+		var args struct {
+			Collection   string `json:"collection"`
+			CollectionID string `json:"collection_id"`
+			Template     string `json:"template"`
+			TemplateID   string `json:"template_id"`
+			ID           string `json:"id"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return errorResp(reqID, ErrCodeInvalidParams, err.Error()), true
+		}
+		colRef := firstNonEmptyRef(args.Collection, args.CollectionID)
+		tplRef := firstNonEmptyRef(args.Template, args.TemplateID, args.ID)
+		tpl, err := e.ops.SetDefaultCollectionTemplate(ctx, colRef, tplRef)
+		if err != nil {
+			return toolResp(reqID, nil, err), true
+		}
+		if tpl == nil {
+			return toolResp(reqID, map[string]any{"cleared": true}, nil), true
+		}
+		if detail, dErr := e.ops.GetCollectionTemplate(ctx, colRef, tpl.ID); dErr == nil && detail != nil {
+			return toolResp(reqID, detail, nil), true
+		}
+		return toolResp(reqID, noteops.BuildTemplateDetail(*tpl), nil), true
+
+	case "collection_template_delete":
+		var args struct {
+			Collection   string `json:"collection"`
+			CollectionID string `json:"collection_id"`
+			Template     string `json:"template"`
+			TemplateID   string `json:"template_id"`
+			ID           string `json:"id"`
+			Permanent    bool   `json:"permanent"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return errorResp(reqID, ErrCodeInvalidParams, err.Error()), true
+		}
+		tpl, err := e.ops.DeleteCollectionTemplate(
+			ctx,
+			firstNonEmptyRef(args.Collection, args.CollectionID),
+			firstNonEmptyRef(args.Template, args.TemplateID, args.ID),
+			args.Permanent,
+		)
+		if err != nil {
+			return toolResp(reqID, nil, err), true
+		}
+		return toolResp(reqID, map[string]any{"deleted": true, "id": tpl.ID, "name": tpl.Name}, nil), true
+
+	case "collection_template_instantiate":
+		var args struct {
+			Collection      string                     `json:"collection"`
+			CollectionID    string                     `json:"collection_id"`
+			Template        string                     `json:"template"`
+			TemplateID      string                     `json:"template_id"`
+			Title           string                     `json:"title"`
+			ExtraTags       []string                   `json:"extra_tags"`
+			ExtraProperties map[string]json.RawMessage `json:"extra_properties"`
+			Properties      map[string]any             `json:"properties"`
+			Pinned          model.FlexBool             `json:"pinned"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return errorResp(reqID, ErrCodeInvalidParams, err.Error()), true
+		}
+		note, err := e.ops.InstantiateCollectionTemplate(
+			ctx,
+			firstNonEmptyRef(args.Collection, args.CollectionID),
+			firstNonEmptyRef(args.Template, args.TemplateID),
+			noteops.InstantiateCollectionTemplateInput{
+				Title:           args.Title,
+				ExtraTags:       args.ExtraTags,
+				ExtraProperties: args.ExtraProperties,
+				Properties:      args.Properties,
+				Pinned:          args.Pinned,
+			},
+		)
+		return toolResp(reqID, note, err), true
 	}
 
 	return nil, false
