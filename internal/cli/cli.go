@@ -55,10 +55,10 @@ func DefaultRunner() *Runner {
 	}
 }
 
-// IsCLISubcommand reports whether cmd is a user-facing note/MCP CLI subcommand.
+// IsCLISubcommand reports whether cmd is a user-facing note/MCP/skill CLI subcommand.
 func IsCLISubcommand(cmd string) bool {
 	switch cmd {
-	case "add", "update", "edit", "append", "ls", "show", "backlinks", "search", "mv", "tag", "pin", "unpin", "rm", "restore", "block", "blocks", "history", "revisions", "folder", "collection", "db", "template", "board", "canvas", "comment", "comments", "export", "import", "demo", "seed", "mcp":
+	case "add", "update", "edit", "append", "ls", "show", "backlinks", "search", "mv", "tag", "pin", "unpin", "rm", "restore", "block", "blocks", "history", "revisions", "folder", "collection", "db", "template", "board", "canvas", "comment", "comments", "export", "import", "demo", "seed", "mcp", "skill", "skills":
 		return true
 	default:
 		return false
@@ -227,6 +227,8 @@ func (r *Runner) Run(ctx context.Context, args []string) error {
 		return r.runDemo(ctx, opts, rest)
 	case "mcp":
 		return r.runMCP(ctx, opts, rest)
+	case "skill", "skills":
+		return r.runSkill(ctx, opts, rest)
 	default:
 		return fmt.Errorf("unknown subcommand %q", cmd)
 	}

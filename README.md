@@ -30,6 +30,32 @@ CGO_ENABLED=0 go build -o ./bin/mote ./cmd/mote
 ./bin/mote serve --data ~/.mote --addr 127.0.0.1:5230
 ```
 
+## Standalone CLI & Bundled Agent Skill
+
+Mote CLI can be installed **independently** without the desktop GUI (`-tags cli`, zero `mygo`/GPU dependencies) and ships with a built-in **Agent Skill** (`skills/mote/SKILL.md` + `references/commands.md`) embedded right inside the binary:
+
+```bash
+# 1. One-line install from GitHub Releases (installs `mote` + Agent Skill to ~/.agents/skills/mote)
+curl -fsSL https://raw.githubusercontent.com/Lynrando/Mote/main/scripts/install_cli.sh | bash
+
+# 2. Or build & install standalone CLI + Skill from a local checkout
+./scripts/install_cli.sh --from-source
+# (or: make install-cli)
+
+# 3. Or install directly with Go (zero GUI dependencies)
+go install -tags cli github.com/Lynrando/Mote/cmd/mote@latest
+mote skill install --target agents   # supports: agents, claude, codex, cursor, agy, all
+```
+
+Manage the bundled Agent Skill anytime:
+
+```bash
+mote skill status                          # check installation & sync status across agent directories
+mote skill install --target agents,claude  # install/sync to specific agent hosts (or --dir <path>)
+mote skill show                            # print bundled SKILL.md
+mote skill uninstall --target agents       # cleanly remove installed skill
+```
+
 ## CLI Commands
 
 All CLI commands share the single `mote` binary and **work even when the desktop app and `mote serve` are NOT running** (Auto-Direct Local Mode):
