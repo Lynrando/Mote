@@ -6,7 +6,10 @@ data/
 
 # Binaries & build output
 bin/
+dist/
 /mote
+/Mote.app/
+*.dmg
 *.exe
 *.test
 *.out
