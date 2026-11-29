@@ -11,3 +11,8 @@ Uses the five default canonical triage labels (`needs-triage`, `needs-info`, `re
 ### Domain docs
 
 Single-context layout (`GLOSSARY.md` + `docs/adr/` at the repo root). See `docs/agents/domain.md`.
+
+### Desktop UX principles
+
+Read `docs/agents/ux-principles.md` before designing, implementing, or reviewing any desktop UI, interaction, window, overlay, shortcut, or empty state.
+
