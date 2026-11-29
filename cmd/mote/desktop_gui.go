@@ -144,11 +144,12 @@ func runDesktop(args []string, initialMarkdownFiles []string, _ bool) error {
 	}
 
 	// 4. Launch pure native MyGo GPU desktop shell (must run on main goroutine).
+	ver, _ := resolvedVersionInfo()
 	return desktop.Run(desktop.Options{
 		DataDir:              cfg.DataDir,
 		BaseURL:              baseURL,
 		ExternalSSEURL:       externalSSEURL,
-		Version:              version,
+		Version:              ver,
 		Logger:               logger,
 		NoteOps:              stack.noteOps,
 		BlobService:          stack.blobSvc,

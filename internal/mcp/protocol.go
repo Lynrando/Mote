@@ -94,7 +94,7 @@ type Engine struct {
 // NewEngine constructs an MCP protocol engine backed by noteops.Service.
 func NewEngine(ops *noteops.Service, serverVersion string) *Engine {
 	if strings.TrimSpace(serverVersion) == "" {
-		serverVersion = "0.1.0"
+		serverVersion = "0.0.1-dev"
 	}
 	return &Engine{
 		ops:           ops,

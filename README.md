@@ -138,7 +138,7 @@ mote import ./meeting.md --folder "Work" [--json]
 
 ## MCP Integration (AI Assistants & Agents)
 
-Mote exposes a standards-compliant **Model Context Protocol (2025-03-26 / 2025-06-18)** server with **16 tools** (`search_notes`, `list_notes`, `get_note`, `get_backlinks`, `create_note`, `append_note`, `update_note_meta`, `delete_note`, `list_folders`, `create_folder`, `list_tags`, `list_templates`, `create_note_from_template`, `list_whiteboards`, `create_whiteboard`, `attach_note_to_whiteboard`) and **4 resource endpoints** (`mote://notes/recent`, `mote://folders`, `mote://tags`, `mote://notes/{id}`).
+Mote exposes a standards-compliant **Model Context Protocol (2025-03-26 / 2025-06-18)** server with **78 tools** covering notes, block-level editing, revision history, folders, tags, Collections (properties, views, records, and templates), standalone templates, infinite whiteboards & elements, inline/page comments, and demo seeding, plus **8 resource endpoints** (`mote://notes/recent`, `mote://notes/{id}`, `mote://folders`, `mote://tags`, `mote://collections`, `mote://collections/{id}`, `mote://whiteboards`, `mote://whiteboards/{id}`).
 
 ### Stdio Zero-App Auto Mode (`mote mcp` — Recommended)
 

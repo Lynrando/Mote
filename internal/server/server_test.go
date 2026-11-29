@@ -1019,9 +1019,15 @@ func TestWhiteboardRESTWorkspaceSSEAndZipExport(t *testing.T) {
 	}
 
 	// 5. GET /api/v1/whiteboards/{prefix} returns full scene_json.
-	gResp, err := http.Get(ts.URL + "/api/v1/whiteboards/" + wb.ID[:16])
+	// Use 24-char prefix (past UUIDv7's 48-bit timestamp + version nibble) so back-to-back
+	// same-millisecond creates never collide on the single random hex digit at index 15.
+	gResp, err := http.Get(ts.URL + "/api/v1/whiteboards/" + wb.ID[:24])
 	if err != nil || gResp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /api/v1/whiteboards/{prefix} failed: err=%v", err)
+		status := 0
+		if gResp != nil {
+			status = gResp.StatusCode
+		}
+		t.Fatalf("GET /api/v1/whiteboards/{prefix} failed: status=%d err=%v", status, err)
 	}
 	var gotFull map[string]any
 	_ = json.NewDecoder(gResp.Body).Decode(&gotFull)
