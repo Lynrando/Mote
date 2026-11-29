@@ -1,7 +1,9 @@
 package shell
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -9,152 +11,948 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/design"
+	"github.com/Lynrando/Mote/internal/model"
+	"github.com/Lynrando/Mote/internal/quietui/contracts"
+	"github.com/Lynrando/Mote/internal/quietui/editor"
+	"github.com/Lynrando/Mote/internal/quietui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/tiptap"
 )
 
-// QuickNoteView renders the floating pure-MyGo Quick Note capture window built strictly on
-// design.TextField, design.TextAreaField, design.Badge, design.PrimaryButton, and design.GhostButton.
-// Saves straight into local SQLite WAL via noteops and closes cleanly.
+type qnDestKind uint8
+
+const (
+	qnDestHome qnDestKind = iota
+	qnDestFolder
+	qnDestCollection
+)
+
+const (
+	qnHeaderH float32 = 44
+	qnFooterH float32 = 44
+)
+
+func (a *App) quickNoteDraftID() string {
+	return fmt.Sprintf("quick-note-%d", a.qnDraftSeq)
+}
+
+func (a *App) ensureQuickNoteEditor() contracts.BlockEditorHandle {
+	if a.qnEditor == nil {
+		a.qnEditor = editor.New(a.buildEditorDeps())
+		a.qnEditor.SetDocument(a.quickNoteDraftID(), tiptap.EmptyDocBytes())
+		a.qnFocusBody = true
+	}
+	return a.qnEditor
+}
+
+func qnHeaderLeftInset(c *ui.Context) float32 {
+	bar := c.TitleBar()
+	if bar.Left > 0 {
+		return bar.Left + 10
+	}
+	if theme.TrafficLightsW > 20 {
+		// Calibrated for Quick Note's compact macOS TrafficLightPosition{X: 16, Y: 18}.
+		return 78
+	}
+	return 16
+}
+
+type qnDestInfo struct {
+	kind    qnDestKind
+	id      string
+	label   string
+	icon    string
+	tooltip string
+}
+
+func (a *App) resolveQuickNoteDestination(snap state.WorkspaceSnapshot) qnDestInfo {
+	switch a.qnDestKind {
+	case qnDestFolder:
+		if id := strings.TrimSpace(a.qnDestID); id != "" {
+			for _, f := range snap.Folders {
+				if f.ID == id && f.DeletedAt == nil {
+					tip := f.Name
+					if strings.TrimSpace(f.Path) != "" {
+						tip = f.Path
+					}
+					return qnDestInfo{
+						kind:    qnDestFolder,
+						id:      f.ID,
+						label:   truncateRunes(f.Name, 22),
+						icon:    "folder",
+						tooltip: "Save to folder: " + tip,
+					}
+				}
+			}
+		}
+	case qnDestCollection:
+		if id := strings.TrimSpace(a.qnDestID); id != "" {
+			for _, db := range snap.Databases {
+				if db.ID == id && db.DeletedAt == nil {
+					name := strings.TrimSpace(db.Name)
+					if name == "" {
+						name = "Collection"
+					}
+					return qnDestInfo{
+						kind:    qnDestCollection,
+						id:      db.ID,
+						label:   truncateRunes(name, 22),
+						icon:    "database",
+						tooltip: "Save to collection: " + name,
+					}
+				}
+			}
+		}
+	}
+	return qnDestInfo{
+		kind:    qnDestHome,
+		id:      "",
+		label:   "Home",
+		icon:    "home",
+		tooltip: "Save to Home (workspace root)",
+	}
+}
+
+type qnFolderOption struct {
+	id    string
+	label string
+	depth int
+}
+
+func collectQuickNoteFolderOptions(snap state.WorkspaceSnapshot) []qnFolderOption {
+	tree := buildWorkspaceTree(snap.Folders, nil, nil)
+	var out []qnFolderOption
+	var walk func(nodes []*folderTreeNode, depth int, prefix string)
+	walk = func(nodes []*folderTreeNode, depth int, prefix string) {
+		for _, n := range nodes {
+			if n == nil {
+				continue
+			}
+			label := n.Info.Name
+			if prefix != "" {
+				label = prefix + " / " + n.Info.Name
+			}
+			out = append(out, qnFolderOption{
+				id:    n.Info.ID,
+				label: truncateRunes(label, 30),
+				depth: depth,
+			})
+			walk(n.Children, depth+1, label)
+		}
+	}
+	walk(tree.RootFolders, 0, "")
+	return out
+}
+
+func collectQuickNoteCollections(snap state.WorkspaceSnapshot) []model.Database {
+	var out []model.Database
+	for _, db := range snap.Databases {
+		if db.DeletedAt != nil {
+			continue
+		}
+		out = append(out, db)
+	}
+	return out
+}
+
+// QuickNoteView renders the redesigned frameless Apple Glass / Crafted Minimal floating
+// Quick Note capture scratchpad with a borderless 22pt title, native rich BlockEditor body,
+// destination picker (Home / Folder / Collection), inline tag chips, and frosted footer.
 func (a *App) QuickNoteView(c *ui.Context) {
 	a.st.ApplyTheme(c)
 	theme.SetNativeHeaderSupported(c.Vibrancy())
 
-	if c.Shortcut(ui.Cmd, ui.KeyEnter) {
-		a.saveQuickNote(true)
-	}
-	if c.Shortcut(0, ui.KeyEscape) {
-		if !a.toaster.DismissFront() {
-			a.closeQuickNoteWindow()
+	prefs := a.st.Prefs()
+	snap := a.st.Snapshot()
+	isGlass := theme.IsGlassSurface()
+	dark := theme.Dark()
+	ed := a.ensureQuickNoteEditor()
+
+	submittedThisFrame := false
+	escapedThisFrame := false
+	triggerSave := func(closeAfter bool) {
+		if submittedThisFrame {
+			return
 		}
+		submittedThisFrame = true
+		a.saveQuickNote(closeAfter)
+	}
+	triggerEscape := func() {
+		if escapedThisFrame {
+			return
+		}
+		escapedThisFrame = true
+		a.handleQuickNoteEscape()
 	}
 
-	c.Root().Background(design.ColorBackground())
+	// Root surface background (supports translucent macOS vibrancy in Apple Glass
+	// and pure warm editorial paper in Crafted Minimal).
+	if isGlass {
+		if c.Vibrancy() && !theme.OpaqueWindow() {
+			c.Root().Background(ui.Transparent)
+		} else {
+			c.Root().Background(design.Pick(0xfbfcfe, 0x161a24))
+		}
+	} else {
+		c.Root().Background(design.ColorBackground())
+	}
 
-	ui.Column(c).Key("qn-root").Fill().Background(design.ColorBackground()).Children(func() {
-		// Frameless draggable topbar
-		ui.Row(c).Key("qn-topbar").
-			FillWidth().
-			Height(44).
-			Padding(0, 14, 0, trafficLightsInset(c)).
-			Gap(8).
-			AlignItems(ui.Center).
-			BorderWidth(0, 0, 1, 0).
-			BorderColor(design.ColorBorder()).
-			Shrink(0).
-			DragWindow().
-			Children(func() {
-				design.Icon(c, "file-plus", 16, design.ColorForeground())
-				ui.Text(c, "Quick Note").
-					SingleLine().
-					Font(theme.UIFamily()).
-					FontSize(design.TextSM).
-					FontWeight(600).
-					TextColor(design.ColorForeground())
-				ui.Spacer(c)
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-					design.Kbd(c, "⌘")
-					design.Kbd(c, "↵")
-					ui.Text(c, "Save").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
-					design.Kbd(c, "Esc")
-					ui.Text(c, "Close").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
-				})
-			})
+	root := ui.Column(c).Key("qn-root").Fill()
+	if isGlass {
+		useVibrant := c.Vibrancy() && !theme.OpaqueWindow()
+		alphaMul := float32(1.0)
+		if useVibrant {
+			alphaMul = 0.86
+		}
+		root.Draw(func(p *ui.Painter, r ui.Rect) {
+			if dark {
+				p.Fill(r, design.Alpha(theme.Hex(0x161a24), alphaMul), 0)
+				p.FillGradient(r, ui.LinearGradient{
+					Angle: 180,
+					Stops: []ui.GradientStop{
+						{Color: theme.RGBF(58, 96, 174, 0.13*alphaMul), At: 0.0},
+						{Color: theme.RGBF(58, 96, 174, 0.03*alphaMul), At: 0.34},
+						{Color: ui.Transparent, At: 0.65},
+					},
+				}, 0)
+				p.FillGradient(r, ui.LinearGradient{
+					Angle: 225,
+					Stops: []ui.GradientStop{
+						{Color: theme.RGBF(108, 78, 162, 0.09*alphaMul), At: 0.0},
+						{Color: ui.Transparent, At: 0.55},
+					},
+				}, 0)
+			} else {
+				p.Fill(r, design.Alpha(theme.Hex(0xfbfcfe), alphaMul), 0)
+				p.FillGradient(r, ui.LinearGradient{
+					Angle: 180,
+					Stops: []ui.GradientStop{
+						{Color: theme.RGBF(214, 230, 250, 0.24*alphaMul), At: 0.0},
+						{Color: theme.RGBF(214, 230, 250, 0.05*alphaMul), At: 0.34},
+						{Color: ui.Transparent, At: 0.65},
+					},
+				}, 0)
+				p.FillGradient(r, ui.LinearGradient{
+					Angle: 225,
+					Stops: []ui.GradientStop{
+						{Color: theme.RGBF(230, 222, 246, 0.14*alphaMul), At: 0.0},
+						{Color: ui.Transparent, At: 0.55},
+					},
+				}, 0)
+			}
+		})
+	} else {
+		root.Background(design.ColorBackground())
+	}
 
-		// Body capture form
-		ui.Column(c).Key("qn-form").
-			FillWidth().
-			Grow(1).
-			Shrink(1).
-			MinHeight(0).
-			Padding(16, 18).
-			Gap(12).
-			Children(func() {
-				design.TextField(c, fmt.Sprintf("qn-title-%d", a.qnDraftSeq), &a.qnTitle, "Untitled",
-					design.WithOnSubmit(func(string) { a.qnFocusBody = true }),
-				)
+	dest := a.resolveQuickNoteDestination(snap)
 
-				bodyEl := design.TextAreaField(c, fmt.Sprintf("qn-body-%d", a.qnDraftSeq), &a.qnBody, "Write a quick note…",
-					design.WithFieldMinHeight(240),
-				)
-				bodyEl.Grow(1).Shrink(1)
-				if a.qnFocusBody {
-					bodyEl.Focus()
-					a.qnFocusBody = false
-				}
+	root.Children(func() {
+		// 1. Minimal Draggable Header (44pt, hairline-free calm chrome)
+		a.renderQuickNoteHeader(c, isGlass, dest)
 
-				// Interactive tags row (design.Badge + compact design.TextField)
-				ui.Column(c).Key("qn-tags-section").FillWidth().Gap(8).Shrink(0).Children(func() {
-					if len(a.qnTags) > 0 {
-						ui.Row(c).
-							Key("qn-tags-list").
-							FillWidth().
-							Gap(6).
-							Wrap().
-							AlignItems(ui.Center).
-							Transition(design.WithMotion(c, design.TransitionCollapse())).
-							Children(func() {
-							for idx, tg := range a.qnTags {
-								tagName := tg
-								design.NewBadge("#"+tagName).
-									ID(fmt.Sprintf("qn-tag-%d", idx)).
-									Closable().
-									OnClose(func() { a.removeQuickNoteTag(tagName) }).
-									Render(c)
-							}
-						})
-					}
-					ui.Row(c).Key("qn-tag-input-row").FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-						design.TextField(c, "qn-tag-input", &a.qnTagDraft, "Add tag…",
-							design.WithFieldSize(design.FieldSm),
-							design.WithLeadingIcon("hash"),
-							design.WithOnSubmit(func(string) { a.commitQuickNoteTagDraft() }),
-						).Grow(1)
-						design.GhostButton("qn-tag-add").
-							Size(design.ButtonSm).
-							Icon("plus").
-							Label("Add").
-							Disabled(strings.TrimSpace(a.qnTagDraft) == "").
-							OnClick(func() { a.commitQuickNoteTagDraft() }).
-							Render(c)
-					})
-				})
-			})
+		// 2. Frameless Writing Surface (22pt Bold Title + Compact Rich BlockEditor in unified scroll)
+		a.renderQuickNoteEditorCanvas(c, snap, prefs, ed, triggerSave, triggerEscape)
 
-		// Footer actions
-		ui.Row(c).Key("qn-footer").
-			FillWidth().
-			Padding(10, 18).
-			Gap(8).
-			AlignItems(ui.Center).
-			Justify(ui.SpaceBetween).
-			BorderWidth(1, 0, 0, 0).
-			BorderColor(design.ColorBorder()).
-			Shrink(0).
-			Children(func() {
-				design.GhostButton("qn-close-btn").
-					Size(design.ButtonSm).
-					Label("Cancel").
-					OnClick(func() { a.closeQuickNoteWindow() }).
-					Render(c)
+		// 3. Quiet Inline Tag Bar (compact #tag pills + borderless inline + Tag trigger/input)
+		a.renderQuickNoteTagsBar(c, isGlass, triggerSave, triggerEscape)
 
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					design.OutlineButton("qn-save-new-btn").
-						Size(design.ButtonSm).
-						Label("Save & New").
-						OnClick(func() { a.saveQuickNote(false) }).
-						Render(c)
-					design.PrimaryButton("qn-save-btn").
-						Size(design.ButtonSm).
-						Icon("check").
-						Label("Save & Close").
-						OnClick(func() { a.saveQuickNote(true) }).
-						Render(c)
-				})
-			})
+		// 4. Understated Frosted Footer (44pt, 0.5pt top rim)
+		a.renderQuickNoteFooter(c, isGlass, dark, triggerSave)
 	})
 
+	// 5. Floating Destination Selector Popover (pure-value Rect anchored)
+	if a.qnDestMenuOpen {
+		a.renderQuickNoteDestPopover(c, snap, dest)
+	}
+
+	// 6. Root fallback keyboard shortcuts (only fires when no focused child consumed the key)
+	if !submittedThisFrame && c.Shortcut(ui.Cmd, ui.KeyEnter) {
+		triggerSave(true)
+	}
+	if !escapedThisFrame && c.Shortcut(0, ui.KeyEscape) {
+		triggerEscape()
+	}
+
 	a.toaster.Render(c)
+}
+
+func (a *App) renderQuickNoteHeader(c *ui.Context, isGlass bool, dest qnDestInfo) {
+	a.mu.Lock()
+	hasDesktopPin := a.onPinNoteToDesktop != nil
+	a.mu.Unlock()
+
+	header := ui.Row(c).Key("qn-header").
+		FillWidth().
+		Height(qnHeaderH).
+		Padding(0, 12, 0, qnHeaderLeftInset(c)).
+		Gap(8).
+		AlignItems(ui.Center).
+		Shrink(0)
+
+	header.Children(func() {
+		// Left: Destination Selector Pill (Home / Folder / Collection)
+		pillR := design.SurfaceRadiusControl()
+		pillBg := design.ColorSurfaceSubtle()
+		pillBorder := ui.Transparent
+		if isGlass {
+			pillR = design.RadiusPill
+			pillBg = design.ColorSurfaceGlassPill()
+			pillBorder = design.ColorCardBorder()
+		}
+
+		destBtn := ui.ButtonBase(c.Key("qn-dest-btn")).
+			Label("Destination: "+dest.label).
+			Tooltip(dest.tooltip).
+			Height(26).
+			MaxWidth(220).
+			Padding(0, 8, 0, 9).
+			Radius(pillR).
+			Row().
+			Gap(5).
+			AlignItems(ui.Center).
+			FocusRing(false).
+			Cursor(ui.CursorPointer).
+			Shrink(0).
+			Transition(design.WithMotion(c, design.TransitionColors())).
+			OnClick(func() {
+				a.qnDestMenuOpen = !a.qnDestMenuOpen
+				if a.qnDestMenuOpen {
+					a.qnTagEditing = false
+				}
+			})
+
+		destHovered := destBtn.Hovered()
+		if a.qnDestMenuOpen {
+			if isGlass {
+				destBtn.Background(design.ColorCard()).Border(0.5, design.ColorRing())
+			} else {
+				destBtn.Background(design.ColorAccent()).Border(0.5, design.ColorBorder())
+			}
+		} else if destHovered {
+			if isGlass {
+				destBtn.Background(design.ColorCard()).Border(0.5, design.ColorCardBorder())
+			} else {
+				destBtn.Background(design.ColorAccent()).Border(0.5, pillBorder)
+			}
+		} else {
+			destBtn.Background(pillBg).Border(0.5, pillBorder)
+		}
+		if isGlass {
+			design.ApplyShadows(destBtn, design.ShadowGlassPill())
+		}
+
+		iconCol := design.ColorMutedForeground()
+		if dest.kind != qnDestHome {
+			iconCol = design.ColorBrandAccent()
+		}
+		destBtn.Children(func() {
+			design.Icon(c, dest.icon, 12.5, iconCol)
+			ui.Text(c, dest.label).
+				SingleLine().
+				Shrink(1).
+				MinWidth(0).
+				Font(theme.UIFamily()).
+				FontSize(12).
+				FontWeight(500).
+				TextColor(design.ColorForeground())
+			design.Icon(c, "chevron-down", 11, design.ColorMutedForeground())
+		})
+		a.qnDestMenuRect = destBtn.Bounds()
+
+		// Middle: Frameless draggable window handle
+		ui.Box(c).Key("qn-header-drag").Grow(1).FillHeight().DragWindow()
+
+		// Right: Compact Pin to Desktop + Close icon affordances
+		iconR := design.SurfaceRadiusControl()
+		if isGlass {
+			iconR = design.RadiusPill
+		}
+
+		ui.Row(c).Key("qn-header-actions").Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+			pinTooltip := "Pin note"
+			if hasDesktopPin {
+				pinTooltip = "Save & pin to desktop"
+			} else if a.qnPinned {
+				pinTooltip = "Pinned in Mote"
+			}
+
+			pinBtn := ui.ButtonBase(c.Key("qn-pin-btn")).
+				Label("Pin to desktop").
+				Tooltip(pinTooltip).
+				Size(26, 26).
+				Radius(iconR).
+				Center().
+				FocusRing(false).
+				Cursor(ui.CursorPointer).
+				Shrink(0).
+				Transition(design.WithMotion(c, design.TransitionColors())).
+				OnClick(func() { a.handleQuickNotePinClick() })
+
+			pinHovered := pinBtn.Hovered()
+			pinIconCol := design.ColorMutedForeground()
+			if a.qnPinned {
+				pinBtn.Background(design.ColorBrandAccentSoft())
+				pinIconCol = design.ColorBrandAccent()
+			} else if pinHovered {
+				pinBtn.Background(design.ColorWashHover())
+				pinIconCol = design.ColorForeground()
+			}
+			pinBtn.Children(func() {
+				design.Icon(c, "pin", 13.5, pinIconCol)
+			})
+
+			closeBtn := ui.ButtonBase(c.Key("qn-close-btn")).
+				Label("Close").
+				Tooltip("Close (Esc)").
+				Size(26, 26).
+				Radius(iconR).
+				Center().
+				FocusRing(false).
+				Cursor(ui.CursorPointer).
+				Shrink(0).
+				Transition(design.WithMotion(c, design.TransitionColors())).
+				OnClick(func() { a.closeQuickNoteWindow() })
+
+			closeIconCol := design.ColorMutedForeground()
+			if closeBtn.Hovered() {
+				closeBtn.Background(design.ColorWashHover())
+				closeIconCol = design.ColorForeground()
+			}
+			closeBtn.Children(func() {
+				design.Icon(c, "x", 14, closeIconCol)
+			})
+		})
+	})
+}
+
+func (a *App) renderQuickNoteEditorCanvas(
+	c *ui.Context,
+	snap state.WorkspaceSnapshot,
+	prefs state.UIPrefs,
+	ed contracts.BlockEditorHandle,
+	triggerSave func(closeAfter bool),
+	triggerEscape func(),
+) {
+	// Wire Backspace at offset 0 of block 0 smoothly up to the borderless Title input.
+	if setter, ok := ed.(backspaceToTitleSetter); ok {
+		setter.SetOnBackspaceToTitle(func() {
+			a.qnFocusTitle = true
+			a.st.Invalidate()
+		})
+	}
+
+	tplSummaries := make([]contracts.TemplateSummary, 0, len(snap.Templates))
+	for _, tpl := range snap.Templates {
+		if tpl.DeletedAt != nil {
+			continue
+		}
+		tplSummaries = append(tplSummaries, contracts.TemplateSummary{
+			ID:          tpl.ID,
+			Name:        tpl.Name,
+			Icon:        tpl.Icon,
+			Description: tpl.Description,
+			Scope:       tpl.Scope,
+		})
+	}
+
+	renderTitleHeader := func(c *ui.Context) {
+		ui.Column(c).Key("qn-title-wrap").
+			FillWidth().
+			Padding(8, 0, 6, 0).
+			Shrink(0).
+			Children(func() {
+				titleInp := ui.TextInputBase(c.Key(fmt.Sprintf("qn-title-%d", a.qnDraftSeq)), &a.qnTitle).
+					Label("Note title").
+					FillWidth().
+					Font(theme.UIFamily()).
+					FontSize(22).
+					FixedLineHeight(28).
+					FontWeight(700).
+					TextColor(design.ColorForeground()).
+					Placeholder("Untitled").
+					PlaceholderColor(theme.BlockPlaceholder()).
+					CaretColor(theme.Caret()).
+					SelectionColor(theme.Selection()).
+					FocusRing(false)
+
+				if a.qnFocusTitle {
+					titleInp.Focus()
+					a.qnFocusTitle = false
+				}
+				if titleInp.Shortcut(ui.Cmd, ui.KeyEnter) {
+					triggerSave(true)
+					return
+				}
+				if titleInp.Shortcut(0, ui.KeyEscape) {
+					triggerEscape()
+					return
+				}
+				if titleInp.Submitted() || titleInp.Shortcut(0, ui.KeyDown) {
+					focusEditorStart(ed)
+				}
+			})
+	}
+
+	// Auto-focus body editor immediately on open or after Save & New.
+	if a.qnFocusBody && !a.qnFocusTitle && !a.qnTagEditing && !a.qnDestMenuOpen {
+		focusEditorStart(ed)
+		a.qnFocusBody = false
+	}
+
+	ui.Box(c).Key("qn-canvas").
+		FillWidth().
+		Grow(1).
+		Shrink(1).
+		MinHeight(0).
+		Padding(0, 12).
+		Children(func() {
+			ed.Render(c, contracts.BlockEditorProps{
+				NoteID:      a.quickNoteDraftID(),
+				InitialJSON: tiptap.EmptyDocBytes(),
+				Compact:     true,
+				ReadOnly:    false,
+				ShowTOC:     false,
+				Placeholder: "Start writing, or press '/' for commands…",
+				Typography:  prefs.Typography,
+				Templates:   tplSummaries,
+				Renderer:    a.renderer,
+				Header:      renderTitleHeader,
+				OnUpAtDocStart: func() {
+					a.qnFocusTitle = true
+					a.st.Invalidate()
+				},
+				OnChange: func(ch contracts.EditorChange) {
+					a.qnPlainText = ch.PlainText
+				},
+				OnSubmitShortcut: func() {
+					triggerSave(true)
+				},
+				OnEscape: func() {
+					triggerEscape()
+				},
+			})
+		})
+}
+
+func (a *App) renderQuickNoteTagsBar(
+	c *ui.Context,
+	isGlass bool,
+	triggerSave func(closeAfter bool),
+	triggerEscape func(),
+) {
+	ui.Row(c).Key("qn-tags-bar").
+		FillWidth().
+		Padding(4, 22, 10, 22).
+		Gap(6).
+		Wrap().
+		AlignItems(ui.Center).
+		Shrink(0).
+		Children(func() {
+			for idx, tg := range a.qnTags {
+				tagName := tg
+				chipBg := design.ColorSurfaceSubtle()
+				chipBorder := ui.Transparent
+				if isGlass {
+					chipBorder = design.ColorCardBorder()
+				}
+				chipFg := design.ColorSecondaryForeground()
+
+				ui.Row(c).Key(fmt.Sprintf("qn-tag-%d", idx)).
+					Height(22).
+					Padding(0, 4, 0, 8).
+					Radius(design.RadiusPill).
+					Background(chipBg).
+					Border(0.5, chipBorder).
+					AlignItems(ui.Center).
+					Gap(3).
+					Shrink(0).
+					Children(func() {
+						ui.Text(c, "#"+tagName).
+							SingleLine().
+							MaxWidth(150).
+							Font(theme.UIFamily()).
+							FontSize(11.5).
+							FontWeight(500).
+							TextColor(chipFg)
+
+						rmBtn := ui.ButtonBase(c.Key(fmt.Sprintf("qn-tag-%d:close", idx))).
+							Label("Remove #"+tagName).
+							Size(15, 15).
+							Radius(design.RadiusPill).
+							Center().
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
+							Shrink(0).
+							OnClick(func() { a.removeQuickNoteTag(tagName) })
+
+						rmIconCol := design.Alpha(chipFg, 0.58)
+						if rmBtn.Hovered() {
+							rmBtn.Background(design.Alpha(chipFg, 0.14))
+							rmIconCol = chipFg
+						}
+						rmBtn.Children(func() {
+							design.Icon(c, "x", 10, rmIconCol)
+						})
+					})
+			}
+
+			if a.qnTagEditing {
+				ui.Row(c).Key("qn-tag-editor").
+					Height(22).
+					Padding(0, 8, 0, 7).
+					Radius(design.RadiusPill).
+					Background(design.ColorSurfaceSubtle()).
+					Border(0.5, design.ColorRing()).
+					AlignItems(ui.Center).
+					Gap(3).
+					Shrink(0).
+					Children(func() {
+						design.Icon(c, "hash", 11, design.ColorMutedForeground())
+						tagInp := ui.TextInputBase(c.Key("qn-tag-input"), &a.qnTagDraft).
+							Label("Add tag").
+							Width(96).
+							Height(18).
+							Font(theme.UIFamily()).
+							FontSize(11.5).
+							TextColor(design.ColorForeground()).
+							Placeholder("tag…").
+							PlaceholderColor(design.ColorPlaceholder()).
+							CaretColor(theme.Caret()).
+							SelectionColor(theme.Selection()).
+							FocusRing(false)
+
+						justFocused := false
+						if a.qnTagFocus {
+							tagInp.Focus()
+							a.qnTagFocus = false
+							justFocused = true
+						}
+						committedComma := false
+						if strings.Contains(a.qnTagDraft, ",") {
+							a.commitQuickNoteTagDraft()
+							committedComma = true
+						}
+						if tagInp.Shortcut(ui.Cmd, ui.KeyEnter) {
+							triggerSave(true)
+							return
+						}
+						if tagInp.Shortcut(0, ui.KeyEscape) {
+							triggerEscape()
+							return
+						}
+						if a.qnTagDraft == "" && len(a.qnTags) > 0 && tagInp.Shortcut(0, ui.KeyBackspace) {
+							a.qnTags = a.qnTags[:len(a.qnTags)-1]
+						}
+						if tagInp.Submitted() {
+							if strings.TrimSpace(a.qnTagDraft) != "" {
+								a.commitQuickNoteTagDraft()
+							} else if !committedComma {
+								a.qnTagEditing = false
+								a.qnFocusBody = true
+							}
+						} else if !justFocused && tagInp.FocusLeft() {
+							a.commitQuickNoteTagDraft()
+							a.qnTagEditing = false
+						}
+					})
+			} else {
+				addBtn := ui.ButtonBase(c.Key("qn-tag-add-btn")).
+					Label("Add tag").
+					Tooltip("Add inline tag").
+					Height(22).
+					Padding(0, 8, 0, 6).
+					Radius(design.RadiusPill).
+					Row().
+					AlignItems(ui.Center).
+					Gap(3).
+					FocusRing(false).
+					Cursor(ui.CursorPointer).
+					Shrink(0).
+					Transition(design.WithMotion(c, design.TransitionColors())).
+					OnClick(func() {
+						a.qnDestMenuOpen = false
+						a.qnTagEditing = true
+						a.qnTagFocus = true
+					})
+
+				hovered := addBtn.Hovered()
+				fg := design.ColorMutedForeground()
+				if hovered {
+					addBtn.Background(design.ColorSurfaceSubtle())
+					fg = design.ColorForeground()
+				} else {
+					addBtn.Background(design.ColorWashSubtle())
+				}
+				addBtn.Children(func() {
+					design.Icon(c, "plus", 11, fg)
+					ui.Text(c, "Tag").
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(11.5).
+						FontWeight(500).
+						TextColor(fg)
+				})
+			}
+		})
+}
+
+func (a *App) renderQuickNoteFooter(
+	c *ui.Context,
+	isGlass bool,
+	dark bool,
+	triggerSave func(closeAfter bool),
+) {
+	var footerBg ui.Color
+	if isGlass {
+		if dark {
+			footerBg = theme.RGBF(15, 19, 29, 0.52)
+		} else {
+			footerBg = theme.RGBF(242, 246, 252, 0.58)
+		}
+	} else {
+		footerBg = design.Pick(0xfbfbfa, 0x18181a)
+	}
+
+	combined := strings.TrimSpace(a.qnTitle)
+	bodyPlain := strings.TrimSpace(a.qnPlainText)
+	if bodyPlain != "" {
+		if combined != "" {
+			combined += "\n" + bodyPlain
+		} else {
+			combined = bodyPlain
+		}
+	}
+	words := countWords(combined)
+	chars := countChars(combined)
+
+	metaText := "⌘↵ Save  ·  Esc Close"
+	if words > 0 || chars > 0 {
+		wUnit := "words"
+		if words == 1 {
+			wUnit = "word"
+		}
+		cUnit := "chars"
+		if chars == 1 {
+			cUnit = "char"
+		}
+		metaText = fmt.Sprintf("%d %s · %d %s", words, wUnit, chars, cUnit)
+	}
+
+	ui.Row(c).Key("qn-footer").
+		FillWidth().
+		Height(qnFooterH).
+		Padding(0, 14, 0, 22).
+		Gap(8).
+		AlignItems(ui.Center).
+		Justify(ui.SpaceBetween).
+		Background(footerBg).
+		BorderWidth(0.5, 0, 0, 0).
+		BorderColor(design.ColorSurfaceRim()).
+		Shrink(0).
+		Children(func() {
+			ui.Text(c, metaText).
+				Key("qn-footer-meta").
+				SingleLine().
+				Shrink(1).
+				MinWidth(0).
+				Font(theme.UIFamily()).
+				FontSize(11.5).
+				TextColor(design.ColorMutedForeground())
+
+			ui.Row(c).Key("qn-footer-actions").Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+				btnRadius := design.SurfaceRadiusControl()
+				if isGlass {
+					btnRadius = design.RadiusPill
+				}
+
+				saveNewBtn := ui.ButtonBase(c.Key("qn-save-new-btn")).
+					Label("Save & New").
+					Tooltip("Save and start another quick note").
+					Height(28).
+					Padding(0, 10).
+					Radius(btnRadius).
+					Center().
+					FocusRing(false).
+					Cursor(ui.CursorPointer).
+					Shrink(0).
+					Transition(design.WithMotion(c, design.TransitionColors())).
+					OnClick(func() { triggerSave(false) })
+
+				saveNewFg := design.ColorMutedForeground()
+				if saveNewBtn.Hovered() {
+					saveNewBtn.Background(design.ColorWashHover())
+					saveNewFg = design.ColorForeground()
+				}
+				if saveNewBtn.Pressed() {
+					saveNewBtn.Translate(0, 1)
+				}
+				saveNewBtn.Children(func() {
+					ui.Text(c, "Save & New").
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(12.5).
+						FontWeight(500).
+						TextColor(saveNewFg)
+				})
+
+				saveFg := design.ColorBrandAccentForeground()
+				saveBtn := ui.ButtonBase(c.Key("qn-save-btn")).
+					Label("Save").
+					Tooltip("Save & Close (⌘↵)").
+					Height(28).
+					Padding(0, 11, 0, 12).
+					Radius(btnRadius).
+					Row().
+					Gap(6).
+					AlignItems(ui.Center).
+					Justify(ui.Center).
+					FocusRing(false).
+					Cursor(ui.CursorPointer).
+					Shrink(0).
+					Transition(design.WithMotion(c, design.TransitionColors())).
+					OnClick(func() { triggerSave(true) })
+
+				if saveBtn.Hovered() {
+					saveBtn.Background(design.ColorBrandAccentHover())
+				} else {
+					saveBtn.Background(design.ColorBrandAccent())
+				}
+				if isGlass {
+					design.ApplyShadows(saveBtn, design.ShadowXs())
+				}
+				if saveBtn.Pressed() {
+					saveBtn.Translate(0, 1)
+				}
+				saveBtn.Children(func() {
+					ui.Text(c, "Save").
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(12.5).
+						FontWeight(500).
+						TextColor(saveFg)
+					ui.Text(c, "⌘↵").
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(11).
+						FontWeight(500).
+						TextColor(design.Alpha(saveFg, 0.76))
+				})
+			})
+		})
+}
+
+func (a *App) renderQuickNoteDestPopover(c *ui.Context, snap state.WorkspaceSnapshot, active qnDestInfo) {
+	folders := collectQuickNoteFolderOptions(snap)
+	collections := collectQuickNoteCollections(snap)
+
+	rowCount := 1 + len(folders) + len(collections)
+	if len(folders) > 0 {
+		rowCount += 1
+	}
+	if len(collections) > 0 {
+		rowCount += 1
+	}
+	estH := float32(rowCount)*design.MenuRowH + 24
+	if estH > 280 {
+		estH = 280
+	}
+
+	left, top, fitH, _ := placePopover(c, a.qnDestMenuRect, design.AlignStart, design.MenuWMD, estH, 280)
+	ui.Overlay(c, func() {
+		design.NewPopover("qn-dest-popover").
+			Menu().
+			Width(design.MenuWMD).
+			Fit(fitH).
+			OnClickOutside(func() { a.qnDestMenuOpen = false }).
+			Render(c, func(c *ui.Context) {
+				design.NewMenuItem("qn-dest-home").
+					Icon("home").
+					Label("Home (Root)").
+					Checked(active.kind == qnDestHome).
+					OnClick(func() {
+						a.qnDestKind = qnDestHome
+						a.qnDestID = ""
+						a.qnDestMenuOpen = false
+					}).
+					Render(c)
+
+				if len(folders) > 0 {
+					design.MenuSeparator(c)
+					design.MenuLabel(c, "Folders")
+					for _, f := range folders {
+						fid := f.id
+						design.NewMenuItem("qn-dest-folder-" + fid).
+							Icon("folder").
+							Label(f.label).
+							Checked(active.kind == qnDestFolder && active.id == fid).
+							OnClick(func() {
+								a.qnDestKind = qnDestFolder
+								a.qnDestID = fid
+								a.qnDestMenuOpen = false
+							}).
+							Render(c)
+					}
+				}
+
+				if len(collections) > 0 {
+					design.MenuSeparator(c)
+					design.MenuLabel(c, "Collections")
+					for _, db := range collections {
+						dbID := db.ID
+						name := strings.TrimSpace(db.Name)
+						if name == "" {
+							name = "Collection"
+						}
+						design.NewMenuItem("qn-dest-col-" + dbID).
+							Icon("database").
+							Label(truncateRunes(name, 26)).
+							Checked(active.kind == qnDestCollection && active.id == dbID).
+							OnClick(func() {
+								a.qnDestKind = qnDestCollection
+								a.qnDestID = dbID
+								a.qnDestMenuOpen = false
+							}).
+							Render(c)
+					}
+				}
+			}).
+			Absolute().
+			Left(left).
+			Top(top)
+	})
+}
+
+func (a *App) handleQuickNoteEscape() {
+	if a.qnDestMenuOpen {
+		a.qnDestMenuOpen = false
+		return
+	}
+	if a.qnTagEditing {
+		a.qnTagDraft = ""
+		a.qnTagEditing = false
+		a.qnFocusBody = true
+		return
+	}
+	if a.toaster.DismissFront() {
+		return
+	}
+	a.closeQuickNoteWindow()
+}
+
+func (a *App) handleQuickNotePinClick() {
+	a.mu.Lock()
+	pinFn := a.onPinNoteToDesktop
+	a.mu.Unlock()
+	if pinFn != nil {
+		if created, ok := a.saveQuickNote(true); ok && created != nil {
+			pinFn(created.ID)
+		}
+		return
+	}
+	a.qnPinned = !a.qnPinned
+	a.st.Invalidate()
 }
 
 func (a *App) commitQuickNoteTagDraft() {
@@ -185,6 +983,12 @@ func (a *App) removeQuickNoteTag(tag string) {
 }
 
 func (a *App) closeQuickNoteWindow() {
+	a.qnDestMenuOpen = false
+	a.qnTagEditing = false
+	a.qnTagFocus = false
+	a.qnFocusTitle = false
+	a.qnFocusBody = true
+
 	a.mu.Lock()
 	fn := a.qnCloseFn
 	a.mu.Unlock()
@@ -193,40 +997,108 @@ func (a *App) closeQuickNoteWindow() {
 	}
 }
 
-func (a *App) saveQuickNote(closeAfter bool) {
+func (a *App) setQuickNoteBodyMarkdown(md string) {
+	ed := a.ensureQuickNoteEditor()
+	docJSON := tiptap.MarkdownToDocBytes(md)
+	ed.SetDocument(a.quickNoteDraftID(), docJSON)
+	plain, _, _, _ := tiptap.ExtractProjection(docJSON)
+	a.qnPlainText = plain
+}
+
+func hasQuickNoteRichContent(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return false
+	}
+	var doc struct {
+		Content []struct {
+			Type    string          `json:"type"`
+			Content json.RawMessage `json:"content"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(trimmed, &doc); err != nil {
+		return false
+	}
+	for _, blk := range doc.Content {
+		switch blk.Type {
+		case "":
+			continue
+		case "paragraph":
+			cTrim := bytes.TrimSpace(blk.Content)
+			if len(cTrim) > 0 && string(cTrim) != "[]" && string(cTrim) != "null" {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) saveQuickNote(closeAfter bool) (*noteops.NoteDetail, bool) {
 	ops := a.st.NoteOps()
 	if ops == nil {
-		return
+		return nil, false
 	}
+	ed := a.ensureQuickNoteEditor()
+	ed.Flush()
 	a.commitQuickNoteTagDraft()
 
+	contentJSON := ed.GetDocumentJSON()
+	if len(bytes.TrimSpace(contentJSON)) == 0 {
+		contentJSON = tiptap.EmptyDocBytes()
+	}
+	plainText, _, _, _ := tiptap.ExtractProjection(contentJSON)
+
 	title := strings.TrimSpace(a.qnTitle)
-	body := strings.TrimSpace(a.qnBody)
-	if title == "" && body == "" {
+	hasBody := strings.TrimSpace(plainText) != "" || hasQuickNoteRichContent(contentJSON)
+	if title == "" && !hasBody {
 		a.ToastInfo("Enter content before saving")
-		return
+		return nil, false
 	}
 
-	tags := append([]string(nil), a.qnTags...)
-	created, err := ops.CreateNote(context.Background(), noteops.CreateNoteInput{
-		Title:   title,
-		Content: body,
-		Tags:    tags,
-	})
+	dest := a.resolveQuickNoteDestination(a.st.Snapshot())
+	in := noteops.CreateNoteInput{
+		Title:       title,
+		ContentJSON: contentJSON,
+		Tags:        append([]string(nil), a.qnTags...),
+		Pinned:      model.FlexBool(a.qnPinned),
+	}
+	switch dest.kind {
+	case qnDestFolder:
+		in.FolderID = strPtr(dest.id)
+	case qnDestCollection:
+		in.DatabaseID = strPtr(dest.id)
+	}
+
+	created, err := ops.CreateNote(context.Background(), in)
 	if err != nil {
 		a.ToastError("Failed to save Quick Note", err.Error())
-		return
+		return nil, false
 	}
 
+	if dest.kind == qnDestFolder && dest.id != "" {
+		a.folderOpen[dest.id] = true
+	}
+
+	// Reset draft cleanly for the next capture (keeping selected destination for rapid capture).
 	a.qnTitle = ""
-	a.qnBody = ""
+	a.qnPlainText = ""
 	a.qnTags = nil
 	a.qnTagDraft = ""
+	a.qnTagEditing = false
+	a.qnTagFocus = false
+	a.qnDestMenuOpen = false
+	a.qnPinned = false
 	a.qnDraftSeq++
+	ed.SetDocument(a.quickNoteDraftID(), tiptap.EmptyDocBytes())
+	a.qnFocusTitle = false
+	a.qnFocusBody = true
 
-	a.st.RefreshAsync()
+	_ = a.st.Refresh(context.Background())
 	a.ToastSuccess("Saved to Mote", noteDisplayTitle(created.Title, created.Excerpt))
 	if closeAfter {
 		a.closeQuickNoteWindow()
 	}
+	return created, true
 }

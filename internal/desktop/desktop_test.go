@@ -59,6 +59,19 @@ func TestNativeWindowOptionsZeroWebView(t *testing.T) {
 	if !quickOpts.AlwaysOnTop || quickOpts.TitleBarStyle != mygo.TitleBarHidden {
 		t.Errorf("unexpected quick note window options: %+v", quickOpts)
 	}
+	if quickOpts.Width != 560 || quickOpts.Height != 480 || quickOpts.MinWidth != 420 || quickOpts.MinHeight != 340 {
+		t.Errorf("unexpected quick note geometry: %dx%d (min %dx%d), want 560x480 (min 420x340)",
+			quickOpts.Width, quickOpts.Height, quickOpts.MinWidth, quickOpts.MinHeight)
+	}
+	if quickOpts.TrafficLightPosition == nil || quickOpts.TrafficLightPosition.X != 16 || quickOpts.TrafficLightPosition.Y != 18 {
+		t.Errorf("quick TrafficLightPosition = %+v, want {X:16 Y:18}", quickOpts.TrafficLightPosition)
+	}
+	if quickOpts.CornerRadius != 16 {
+		t.Errorf("quick CornerRadius = %d, want 16", quickOpts.CornerRadius)
+	}
+	if quickOpts.StateKey != "quick-note" {
+		t.Errorf("quick StateKey = %q, want %q", quickOpts.StateKey, "quick-note")
+	}
 	if quickOpts.Vibrancy != mygo.VibrancySidebar {
 		t.Errorf("quick Vibrancy = %q, want %q", quickOpts.Vibrancy, mygo.VibrancySidebar)
 	}
@@ -127,7 +140,7 @@ func TestDefaultNativeViewsRenderWithoutPanic(t *testing.T) {
 
 	ttQuick := ui.NewTester(func(c *ui.Context) {
 		desktop.RenderDefaultQuickNoteView(c, app, func() {})
-	}, 640, 800)
+	}, 560, 480)
 	ttQuick.SetDark(true)
 }
 

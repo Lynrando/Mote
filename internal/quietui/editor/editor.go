@@ -689,7 +689,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 		padTop = 18
 		padBottom = 24
 	}
-	if props.Header != nil && !props.Compact {
+	if props.Header != nil {
 		padTop = 0
 	}
 
@@ -707,6 +707,10 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 				minOuterH = max(minOuterH, winH-180)
 			} else {
 				minOuterH = 360
+			}
+		} else if props.Header != nil {
+			if sb := sc.Bounds(); sb.H > minOuterH {
+				minOuterH = sb.H - 2
 			}
 		}
 
