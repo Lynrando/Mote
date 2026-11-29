@@ -539,6 +539,7 @@ func TestMarkdownShortcutsAndTriggers(t *testing.T) {
 }
 
 func TestNotionSlashMenuGroupsFuzzyFilteringAndTemplates(t *testing.T) {
+	// Legacy global templates must NOT appear inside "/" slash command menu (templates live exclusively in Collections, #40).
 	tpls := []contracts.TemplateSummary{
 		{ID: "tpl_daily", Name: "每日复盘", Description: "自动填充日期与待办"},
 	}
@@ -546,11 +547,17 @@ func TestNotionSlashMenuGroupsFuzzyFilteringAndTemplates(t *testing.T) {
 	groups := map[string]bool{}
 	for _, it := range all {
 		groups[it.Group] = true
+		if it.TemplateID != "" {
+			t.Fatalf("expected zero legacy template items in slash menu, found %+v", it)
+		}
 	}
-	for _, g := range []string{"Basic", "Lists & Quotes", "Layout & Data", "Diagrams & Media", "Templates"} {
+	for _, g := range []string{"Basic", "Lists & Quotes", "Layout & Data", "Diagrams & Media"} {
 		if !groups[g] {
 			t.Fatalf("missing Notion slash group %q", g)
 		}
+	}
+	if groups["Templates"] {
+		t.Fatalf("legacy global Templates group must be retired from '/' slash menu")
 	}
 
 	// Verify exact fuzzy queries across English labels, CJK keywords, markdown triggers & pinyin.
@@ -598,26 +605,6 @@ func TestNotionSlashMenuGroupsFuzzyFilteringAndTemplates(t *testing.T) {
 	}
 	if fh := FilterHeadings(hs, "管线"); len(fh) != 1 || fh[0].Kind != "toggleHeading" {
 		t.Fatalf("unexpected heading filter result: %+v", fh)
-	}
-
-	// Execute template slash command -> verifies OnInsertTemplate + ApplyTemplateVariables
-	tplCalled := false
-	ed := New(contracts.BlockEditorDeps{
-		OnInsertTemplate: func(templateID string) (json.RawMessage, error) {
-			tplCalled = true
-			return json.RawMessage(`{"type":"doc","content":[{"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"复盘 {{date}}"}]}]}`), nil
-		},
-	})
-	ed.SetDocument("n1", tiptap.EmptyDocBytes())
-	ed.slashMenu = slashMenuState{open: true, blockID: ed.doc.Blocks[0].ID, startRune: 0, endRune: 0}
-	tplCmd := FilterSlashCommands("每日复盘", tpls)[0]
-	ed.executeSlashCommand(nil, tplCmd, contracts.BlockEditorProps{NoteID: "n1", Templates: tpls})
-	if !tplCalled {
-		t.Fatalf("expected OnInsertTemplate to be called")
-	}
-	gotTxt := ed.doc.Blocks[0].PlainText()
-	if strings.Contains(gotTxt, "{{date}}") || !strings.HasPrefix(gotTxt, "复盘 ") {
-		t.Fatalf("expected template variable substitution, got %q", gotTxt)
 	}
 }
 

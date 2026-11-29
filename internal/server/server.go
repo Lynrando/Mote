@@ -189,6 +189,16 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("GET /api/v1/collections/{id}/records/{recordRef}", s.handleGetCollectionRecord)
 	mux.HandleFunc("PATCH /api/v1/collections/{id}/records/{recordRef}", s.handleUpdateCollectionRecord)
 	mux.HandleFunc("DELETE /api/v1/collections/{id}/records/{recordRef}", s.handleDeleteCollectionRecord)
+	mux.HandleFunc("GET /api/v1/collections/{id}/templates", s.handleListCollectionTemplates)
+	mux.HandleFunc("POST /api/v1/collections/{id}/templates", s.handleCreateCollectionTemplate)
+	mux.HandleFunc("DELETE /api/v1/collections/{id}/templates/default", s.handleClearDefaultCollectionTemplate)
+	mux.HandleFunc("POST /api/v1/collections/{id}/templates/instantiate", s.handleInstantiateDefaultCollectionTemplate)
+	mux.HandleFunc("GET /api/v1/collections/{id}/templates/{tplRef}", s.handleGetCollectionTemplate)
+	mux.HandleFunc("PATCH /api/v1/collections/{id}/templates/{tplRef}", s.handleUpdateCollectionTemplate)
+	mux.HandleFunc("DELETE /api/v1/collections/{id}/templates/{tplRef}", s.handleDeleteCollectionTemplate)
+	mux.HandleFunc("POST /api/v1/collections/{id}/templates/{tplRef}/duplicate", s.handleDuplicateCollectionTemplate)
+	mux.HandleFunc("POST /api/v1/collections/{id}/templates/{tplRef}/default", s.handleSetDefaultCollectionTemplate)
+	mux.HandleFunc("POST /api/v1/collections/{id}/templates/{tplRef}/instantiate", s.handleInstantiateCollectionTemplate)
 
 	// Templates
 	mux.HandleFunc("GET /api/v1/templates", s.handleListTemplates)

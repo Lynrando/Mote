@@ -80,15 +80,15 @@ func TestMCPStreamableHTTPAllToolsAndResources(t *testing.T) {
 		} `json:"tools"`
 	}
 	_ = json.Unmarshal(rawTools, &toolsPayload)
-	if len(toolsPayload.Tools) != 70 {
-		t.Fatalf("expected 70 MCP tools, got %d", len(toolsPayload.Tools))
+	if len(toolsPayload.Tools) != 78 {
+		t.Fatalf("expected 78 MCP tools, got %d", len(toolsPayload.Tools))
 	}
 	toolNames := make(map[string]bool, len(toolsPayload.Tools))
 	for _, tl := range toolsPayload.Tools {
 		toolNames[tl.Name] = true
 	}
-	if !toolNames["list_templates"] || !toolNames["create_note_from_template"] || !toolNames["get_backlinks"] || !toolNames["list_whiteboards"] || !toolNames["create_whiteboard"] || !toolNames["attach_note_to_whiteboard"] || !toolNames["seed_demo_workspace"] {
-		t.Fatalf("expected template, backlink, whiteboard, and demo tools in tools/list, got %v", toolNames)
+	if !toolNames["collection_template_list"] || !toolNames["collection_template_create"] || !toolNames["collection_template_update"] || !toolNames["collection_template_delete"] || !toolNames["collection_template_set_default"] || !toolNames["collection_template_instantiate"] || !toolNames["get_backlinks"] || !toolNames["list_whiteboards"] || !toolNames["create_whiteboard"] || !toolNames["attach_note_to_whiteboard"] || !toolNames["seed_demo_workspace"] {
+		t.Fatalf("expected collection template, backlink, whiteboard, and demo tools in tools/list, got %v", toolNames)
 	}
 
 	// 3. create_folder -> create_note -> append_note -> get_note -> resources/read
@@ -205,64 +205,132 @@ func TestMCPStreamableHTTPAllToolsAndResources(t *testing.T) {
 		t.Fatalf("expected get_note to include backlinks & outlinks: %s", string(rawGN))
 	}
 
-	// list_templates -> 3 seeded built-in templates
-	_, ltResp := postMCP(t, h, sid, map[string]any{
+	// Collection Templates full MCP round-trip (create -> list -> update -> set_default -> instantiate -> delete)
+	_, colResp := postMCP(t, h, sid, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      60,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "create_collection",
+			"arguments": map[string]any{"name": "MCP Roadmap", "template": "tasks"},
+		},
+	})
+	if colResp.Error != nil {
+		t.Fatalf("create_collection error: %+v", colResp.Error)
+	}
+
+	_, ctcResp := postMCP(t, h, sid, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      61,
 		"method":  "tools/call",
 		"params": map[string]any{
-			"name":      "list_templates",
-			"arguments": map[string]any{"scope": "note"},
+			"name": "collection_template_create",
+			"arguments": map[string]any{
+				"collection":    "MCP Roadmap",
+				"name":          "RFC Template",
+				"icon":          "📐",
+				"title_pattern": "RFC — {{date}}",
+				"content":       "## Context\n\n- [ ] Review",
+				"properties": map[string]any{
+					"Status":   "In Progress",
+					"Priority": "High",
+				},
+				"is_default": true,
+			},
 		},
 	})
-	if ltResp.Error != nil {
-		t.Fatalf("list_templates error: %+v", ltResp.Error)
+	if ctcResp.Error != nil {
+		t.Fatalf("collection_template_create error: %+v", ctcResp.Error)
 	}
-	rawLT, _ := json.Marshal(ltResp.Result)
-	if !strings.Contains(string(rawLT), "会议纪要") || !strings.Contains(string(rawLT), "技术方案") {
-		t.Fatalf("expected built-in templates in list_templates output: %s", string(rawLT))
+	rawCTC, _ := json.Marshal(ctcResp.Result)
+	if !strings.Contains(string(rawCTC), "RFC Template") || !strings.Contains(string(rawCTC), `"is_default":true`) {
+		t.Fatalf("unexpected collection_template_create output: %s", string(rawCTC))
 	}
 
-	// create_note_from_template (by Chinese name into folder & into database)
-	_, cftResp := postMCP(t, h, sid, map[string]any{
+	_, ctlResp := postMCP(t, h, sid, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      62,
 		"method":  "tools/call",
 		"params": map[string]any{
-			"name": "create_note_from_template",
-			"arguments": map[string]any{
-				"template":   "会议纪要",
-				"folder":     "Projects/Mote",
-				"extra_tags": []string{"mcp-sync"},
-			},
+			"name":      "collection_template_list",
+			"arguments": map[string]any{"collection": "MCP Roadmap"},
 		},
 	})
-	if cftResp.Error != nil {
-		t.Fatalf("create_note_from_template error: %+v", cftResp.Error)
+	if ctlResp.Error != nil {
+		t.Fatalf("collection_template_list error: %+v", ctlResp.Error)
 	}
-	rawCFT, _ := json.Marshal(cftResp.Result)
-	if !strings.Contains(string(rawCFT), "会议纪要") || !strings.Contains(string(rawCFT), "mcp-sync") || strings.Contains(string(rawCFT), "{{date}}") {
-		t.Fatalf("unexpected create_note_from_template output: %s", string(rawCFT))
+	rawCTL, _ := json.Marshal(ctlResp.Result)
+	if !strings.Contains(string(rawCTL), "RFC Template") {
+		t.Fatalf("expected RFC Template in collection_template_list: %s", string(rawCTL))
 	}
 
-	_, cftDBResp := postMCP(t, h, sid, map[string]any{
+	_, ctiResp := postMCP(t, h, sid, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      63,
 		"method":  "tools/call",
 		"params": map[string]any{
-			"name": "create_note_from_template",
+			"name": "collection_template_instantiate",
 			"arguments": map[string]any{
-				"template": "技术方案",
-				"database": true,
+				"collection": "MCP Roadmap",
+				"extra_tags": []string{"mcp-sync"},
 			},
 		},
 	})
-	if cftDBResp.Error != nil {
-		t.Fatalf("create_note_from_template db error: %+v", cftDBResp.Error)
+	if ctiResp.Error != nil {
+		t.Fatalf("collection_template_instantiate error: %+v", ctiResp.Error)
 	}
-	rawCFTDB, _ := json.Marshal(cftDBResp.Result)
-	if !strings.Contains(string(rawCFTDB), "00000000-0000-7000-8000-000000000002") {
-		t.Fatalf("expected default database_id on instantiated db note: %s", string(rawCFTDB))
+	rawCTI, _ := json.Marshal(ctiResp.Result)
+	if !strings.Contains(string(rawCTI), "RFC — ") || strings.Contains(string(rawCTI), "{{date}}") || !strings.Contains(string(rawCTI), "mcp-sync") || !strings.Contains(string(rawCTI), "High") {
+		t.Fatalf("unexpected collection_template_instantiate output: %s", string(rawCTI))
+	}
+
+	_, ctuResp := postMCP(t, h, sid, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      64,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "collection_template_update",
+			"arguments": map[string]any{
+				"collection": "MCP Roadmap",
+				"template":   "RFC Template",
+				"name":       "RFC v2",
+			},
+		},
+	})
+	if ctuResp.Error != nil {
+		t.Fatalf("collection_template_update error: %+v", ctuResp.Error)
+	}
+
+	_, ctsdResp := postMCP(t, h, sid, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      65,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "collection_template_set_default",
+			"arguments": map[string]any{
+				"collection": "MCP Roadmap",
+				"template":   "",
+			},
+		},
+	})
+	if ctsdResp.Error != nil {
+		t.Fatalf("collection_template_set_default clear error: %+v", ctsdResp.Error)
+	}
+
+	_, ctdResp := postMCP(t, h, sid, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      66,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "collection_template_delete",
+			"arguments": map[string]any{
+				"collection": "MCP Roadmap",
+				"template":   "RFC v2",
+			},
+		},
+	})
+	if ctdResp.Error != nil {
+		t.Fatalf("collection_template_delete error: %+v", ctdResp.Error)
 	}
 
 	// create_whiteboard (standalone + embedded) & list_whiteboards
@@ -426,8 +494,8 @@ func TestMCPStdioDirectZeroServerWorkflow(t *testing.T) {
 		} `json:"tools"`
 	}
 	_ = json.Unmarshal(rawTools, &toolList)
-	if len(toolList.Tools) != 70 {
-		t.Fatalf("expected 70 tools in RunStdioDirect, got %d", len(toolList.Tools))
+	if len(toolList.Tools) != 78 {
+		t.Fatalf("expected 78 tools in RunStdioDirect, got %d", len(toolList.Tools))
 	}
 
 	// Extract created note ID and whiteboard ID

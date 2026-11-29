@@ -241,6 +241,7 @@ type CollectionDetail struct {
 	RecordCount     int                      `json:"record_count"`
 	Properties      []CollectionPropertyInfo `json:"properties"`
 	Views           []CollectionViewInfo     `json:"views"`
+	Templates       []model.Template         `json:"templates,omitempty"`
 	SystemPropsJSON string                   `json:"system_props_json,omitempty"`
 	SortOrder       string                   `json:"sort_order"`
 	CreatedAt       int64                    `json:"created_at"`
@@ -1203,6 +1204,7 @@ func (ws *workspaceSnapshot) buildCollectionDetail(d model.Database) CollectionD
 		RecordCount:     recCount,
 		Properties:      propInfos,
 		Views:           viewInfos,
+		Templates:       ws.collectionTemplates(d.ID),
 		SystemPropsJSON: d.SystemPropsJSON,
 		SortOrder:       d.SortOrder,
 		CreatedAt:       d.CreatedAt,
@@ -1648,7 +1650,7 @@ func (s *Service) DeleteCollection(ctx context.Context, ref string, permanent bo
 	snapshot := ws.buildCollectionDetail(*existing)
 
 	if permanent {
-		var deletedViewIDs, deletedPropIDs, deletedNoteIDs []string
+		var deletedViewIDs, deletedPropIDs, deletedNoteIDs, deletedTplIDs []string
 		err = s.store.WithTx(ctx, func(tx db.Tx) error {
 			for _, v := range ws.views {
 				if v.DatabaseID != nil && *v.DatabaseID == existing.ID {
@@ -1680,6 +1682,14 @@ func (s *Service) DeleteCollection(ctx context.Context, ref string, permanent bo
 					deletedNoteIDs = append(deletedNoteIDs, n.ID)
 				}
 			}
+			for _, tpl := range ws.templates {
+				if tpl.DatabaseID != nil && *tpl.DatabaseID == existing.ID {
+					deletedTplIDs = append(deletedTplIDs, tpl.ID)
+				}
+			}
+			if err := tx.DeleteTemplatesByDatabase(ctx, existing.ID); err != nil {
+				return err
+			}
 			return tx.DeleteDatabaseRow(ctx, existing.ID)
 		})
 		if err != nil {
@@ -1693,6 +1703,9 @@ func (s *Service) DeleteCollection(ctx context.Context, ref string, permanent bo
 		}
 		for _, vid := range deletedViewIDs {
 			s.publish("view", vid, "delete")
+		}
+		for _, tid := range deletedTplIDs {
+			s.publish("template", tid, "delete")
 		}
 		s.publish("database", existing.ID, "delete")
 		snapshot.DeletedAt = &nowMs
