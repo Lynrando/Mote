@@ -96,10 +96,24 @@ func TestDesktopSettingsPersistenceAndEnvPrecedence(t *testing.T) {
 		t.Fatalf("expected env hotkey override while keeping disk hide_on_close=false, got %+v", envSettings)
 	}
 
-	// Validation rejects empty/control-char hotkeys.
+	// Validation rejects blank-whitespace/control-char hotkeys.
 	badHK := "   "
 	if _, err := store.Update(config.DesktopSettingsPatch{QuickNoteHotkey: &badHK}); err == nil {
-		t.Fatal("expected error for blank hotkey")
+		t.Fatal("expected error for blank whitespace hotkey")
+	}
+
+	// Empty string ("") explicitly disables the global Quick Note hotkey and persists across reloads.
+	disabledHK := ""
+	disabledSettings, err := store.Update(config.DesktopSettingsPatch{QuickNoteHotkey: &disabledHK})
+	if err != nil {
+		t.Fatalf("disable hotkey: %v", err)
+	}
+	if disabledSettings.QuickNoteHotkey != "" {
+		t.Fatalf("expected disabled hotkey \"\", got %q", disabledSettings.QuickNoteHotkey)
+	}
+	reloadedDisabled := config.NewDesktopSettingsStore(cfg).Get()
+	if reloadedDisabled.QuickNoteHotkey != "" {
+		t.Fatalf("expected disabled hotkey to remain \"\" after reload, got %q", reloadedDisabled.QuickNoteHotkey)
 	}
 }
 

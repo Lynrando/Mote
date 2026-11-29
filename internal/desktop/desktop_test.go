@@ -303,6 +303,22 @@ func TestShortcutManagerApplyAndRollback(t *testing.T) {
 		t.Fatalf("unexpected state after hot-swap: current=%q map=%v", mgr.Current(), backend.registered)
 	}
 
+	// Disabling shortcut with "" cleanly unregisters the active shortcut.
+	if err := mgr.Apply("", nil); err != nil {
+		t.Fatalf("disable Apply(\"\"): %v", err)
+	}
+	if mgr.Current() != "" || len(backend.registered) != 0 {
+		t.Fatalf("expected disabled state after Apply(\"\"): current=%q map=%v", mgr.Current(), backend.registered)
+	}
+
+	// Re-enabling after disable works cleanly.
+	if err := mgr.Apply("Alt+Shift+Q", nil); err != nil {
+		t.Fatalf("re-enable Apply: %v", err)
+	}
+	if mgr.Current() != "Alt+Shift+Q" || !backend.registered["Alt+Shift+Q"] {
+		t.Fatalf("expected re-enabled Alt+Shift+Q: current=%q map=%v", mgr.Current(), backend.registered)
+	}
+
 	mgr.UnregisterAll()
 	if mgr.Current() != "" || len(backend.registered) != 0 {
 		t.Fatalf("expected empty state after UnregisterAll: current=%q map=%v", mgr.Current(), backend.registered)

@@ -143,6 +143,7 @@ func (m *ShortcutManager) Current() string {
 }
 
 // Apply registers accelerator with handler, replacing any previously registered accelerator.
+// Passing an empty accelerator ("") unregisters any active global shortcut and disables it.
 // If registration fails, the previous accelerator is restored automatically.
 func (m *ShortcutManager) Apply(accelerator string, handler func()) error {
 	hk, err := config.ValidateQuickNoteHotkey(accelerator)
@@ -154,6 +155,13 @@ func (m *ShortcutManager) Apply(accelerator string, handler func()) error {
 
 	if handler != nil {
 		m.handler = handler
+	}
+	if hk == "" {
+		if m.current != "" {
+			m.backend.Unregister(m.current)
+			m.current = ""
+		}
+		return nil
 	}
 	fn := m.handler
 	if fn == nil {
@@ -898,9 +906,8 @@ func Run(opts Options) error {
 		initial := settingsStore.Get()
 		hotkey := initial.QuickNoteHotkey
 		if hotkey == "" {
-			hotkey = QuickNoteShortcut
-		}
-		if err := shortcutMgr.Apply(hotkey, toggleQuickNote); err != nil {
+			logger.Info("global Quick Note shortcut is disabled")
+		} else if err := shortcutMgr.Apply(hotkey, toggleQuickNote); err != nil {
 			logger.Warn("failed to register global Quick Note shortcut",
 				"shortcut", hotkey,
 				"error", err,
@@ -920,7 +927,11 @@ func Run(opts Options) error {
 					)
 					return err
 				}
-				logger.Info("updated global Quick Note shortcut", "shortcut", next.QuickNoteHotkey)
+				if next.QuickNoteHotkey == "" {
+					logger.Info("disabled global Quick Note shortcut")
+				} else {
+					logger.Info("updated global Quick Note shortcut", "shortcut", next.QuickNoteHotkey)
+				}
 			}
 			return nil
 		})
