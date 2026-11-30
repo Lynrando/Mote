@@ -465,16 +465,13 @@ func TestSettingsLiveHotkeyRebindingAndUnifiedShortcutsModal(t *testing.T) {
 	}
 }
 
-func TestSettingsDataFolderPickerPersistsBootstrapConfig(t *testing.T) {
-	bootPath := filepath.Join(t.TempDir(), "bootstrap.json")
-	t.Setenv(config.EnvBootstrapConfig, bootPath)
-
+func TestSettingsSyncFolderPickerPersistsAndDisconnects(t *testing.T) {
 	fx := newShellFixture(t)
 	defer fx.cleanup()
 
-	targetDir := filepath.Join(t.TempDir(), "MoteVault")
-	fx.app.SetSettingsDataDirPicker(func() (string, error) {
-		return targetDir, nil
+	targetSyncDir := filepath.Join(t.TempDir(), "MoteCloudSync")
+	fx.app.SetSettingsSyncDirPicker(func() (string, error) {
+		return targetSyncDir, nil
 	})
 
 	fx.app.OpenSettingsSection(settingsSecAppear)
@@ -483,19 +480,38 @@ func TestSettingsDataFolderPickerPersistsBootstrapConfig(t *testing.T) {
 	})
 	tt.Frame()
 
-	if !tt.HasText("Data folder") || !tt.HasText("Change…") {
-		t.Fatalf("expected Data folder row and Change… button in Settings, texts=%v", tt.Texts())
+	if !tt.HasText("Sync folder") || !tt.HasText("Local only") || !tt.HasText("Choose…") || !tt.HasText("Local storage") {
+		t.Fatalf("expected Sync folder row, Local only pill, Choose… button, and Local storage metadata; texts=%v", tt.Texts())
 	}
-	if err := tt.Click("Change…"); err != nil {
-		t.Fatalf("click Change…: %v", err)
+	if err := tt.Click("Choose…"); err != nil {
+		t.Fatalf("click Choose…: %v", err)
 	}
 	tt.Frame()
+	tt.Frame()
 
-	if got := config.LoadBootstrapDataDir(); got != targetDir {
-		t.Fatalf("LoadBootstrapDataDir() = %q, want %q", got, targetDir)
+	savedCfg := config.LoadSyncConfig(fx.st.DataDir())
+	if !savedCfg.Enabled || !config.SameDataDirPath(savedCfg.SyncDir, targetSyncDir) {
+		t.Fatalf("LoadSyncConfig() = %+v, want enabled=true sync_dir=%q", savedCfg, targetSyncDir)
 	}
-	if !tt.HasText("Saved · Takes effect next time Mote opens") {
-		t.Fatalf("expected saved restart hint in Settings Data folder row, texts=%v", tt.Texts())
+	if !tt.HasText("MoteCloudSync") || !tt.HasText("Sync now") || !tt.HasText("Change…") || !tt.HasText("Disconnect") {
+		t.Fatalf("expected connected sync folder path and controls in Settings; texts=%v", tt.Texts())
+	}
+	if tt.HasText("Takes effect next time Mote opens") {
+		t.Fatalf("Settings sync folder must apply immediately without restart prompt; texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Disconnect"); err != nil {
+		t.Fatalf("click Disconnect: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+
+	afterDisconnect := config.LoadSyncConfig(fx.st.DataDir())
+	if afterDisconnect.Enabled || afterDisconnect.SyncDir != "" {
+		t.Fatalf("expected sync disabled after Disconnect, got %+v", afterDisconnect)
+	}
+	if !tt.HasText("Local only") || !tt.HasText("Choose…") {
+		t.Fatalf("expected Settings to return to Local only / Choose… after Disconnect; texts=%v", tt.Texts())
 	}
 }
 
@@ -770,7 +786,7 @@ func TestSettingsAndOnboardingIssue48RetinaVerify(t *testing.T) {
 	// 2. Onboarding Step 1 (Light & Dark)
 	ob := newEmptyOnboardingFixture(t)
 	defer ob.cleanup()
-	ob.app.onboardingUI().dataDirOverride = filepath.Join("~", ".mote")
+	ob.app.onboardingUI().syncDirOverride = ""
 	ob.app.SetSurfaceMaterial(theme.SurfaceGlass)
 
 	ttOBLight := newRetina(ob.app, false)
@@ -778,4 +794,21 @@ func TestSettingsAndOnboardingIssue48RetinaVerify(t *testing.T) {
 
 	ttOBDark := newRetina(ob.app, true)
 	saveRetinaPNG(t, outDir, "07_onboarding_step1_dark.png", ttOBDark.Image())
+
+	// 3. Connected Sync Folder states (Settings + Onboarding Step 1, Light & Dark)
+	syncDir := filepath.Join(t.TempDir(), "GoogleDrive", "MoteSync")
+	if _, _, err := fx.app.ConfigureSyncDir(syncDir); err != nil {
+		t.Fatalf("ConfigureSyncDir: %v", err)
+	}
+	fx.app.OpenSettingsSection(settingsSecAppear)
+	ttSyncLight := newRetina(fx.app, false)
+	saveRetinaPNG(t, outDir, "08_settings_sync_connected_light.png", ttSyncLight.Image())
+	ttSyncDark := newRetina(fx.app, true)
+	saveRetinaPNG(t, outDir, "09_settings_sync_connected_dark.png", ttSyncDark.Image())
+
+	ob.app.applyOnboardingSyncDir(syncDir)
+	ttOBSyncLight := newRetina(ob.app, false)
+	saveRetinaPNG(t, outDir, "10_onboarding_sync_connected_light.png", ttOBSyncLight.Image())
+	ttOBSyncDark := newRetina(ob.app, true)
+	saveRetinaPNG(t, outDir, "11_onboarding_sync_connected_dark.png", ttOBSyncDark.Image())
 }

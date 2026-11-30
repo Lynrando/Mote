@@ -23,6 +23,10 @@ type WorkspaceSwitchOptions struct {
 	// and persists it into <target>/desktop.json (used for hotkeys recorded on Step 1 before
 	// workspace materialization).
 	OverrideQuickNoteHotkey *string
+	// SyncDirSet, when true, configures (non-empty SyncDir) or disconnects (empty SyncDir)
+	// the immutable OpLog Sync Folder immediately after opening the local SQLite database.
+	SyncDirSet bool
+	SyncDir    string
 }
 
 // WorkspaceSwitcherFunc activates a deferred workspace or hot-swaps the running workspace
@@ -102,8 +106,8 @@ func (a *App) IsWorkspaceDeferred() bool {
 	return a.st.NoteOps() == nil && strings.TrimSpace(a.st.DataDir()) == ""
 }
 
-// ActiveOrProposedDataDir returns the active workspace DataDir if materialized, or the
-// staged/proposed Data Folder path when deferred.
+// ActiveOrProposedDataDir returns the active local workspace DataDir if materialized, or the
+// proposed local Data Folder path (~/.mote by default) when deferred.
 func (a *App) ActiveOrProposedDataDir() string {
 	if a != nil && a.st != nil {
 		if active := strings.TrimSpace(a.st.DataDir()); active != "" {
@@ -111,14 +115,6 @@ func (a *App) ActiveOrProposedDataDir() string {
 		}
 	}
 	if a != nil {
-		ob := a.onboardingUI()
-		onboardingStateMu.Lock()
-		override := strings.TrimSpace(ob.dataDirOverride)
-		onboardingStateMu.Unlock()
-		if override != "" {
-			return override
-		}
-
 		wc := a.workspaceCoord()
 		workspaceCoordMu.Lock()
 		proposed := strings.TrimSpace(wc.proposedDataDir)
@@ -164,15 +160,6 @@ func (a *App) applyPendingWorkspaceSwitch() {
 		a.ToastError("Failed to switch data folder", err.Error())
 		return
 	}
-	if opts.KeepOnboardingOpen {
-		ob := a.onboardingUI()
-		onboardingStateMu.Lock()
-		ob.dataDirOverride = savedDir
-		ob.dataDirDraft = savedDir
-		ob.editingDataDir = false
-		ob.dataDirSaved = true
-		onboardingStateMu.Unlock()
-	}
 	if toastTitle == "" {
 		toastTitle = "Switched data folder"
 	}
@@ -204,15 +191,20 @@ func (a *App) EnsureWorkspaceActive() error {
 		val := ob.hotkeyOverrideVal
 		hkOverride = &val
 	}
+	stagedSyncDir := strings.TrimSpace(ob.syncDirOverride)
+	syncDirSet := ob.syncDirTouched
 	onboardingStateMu.Unlock()
 
 	_, err := a.switchWorkspaceLive(a.ActiveOrProposedDataDir(), WorkspaceSwitchOptions{
 		KeepOnboardingOpen:      a.shouldShowOnboarding(),
 		OverrideQuickNoteHotkey: hkOverride,
+		SyncDirSet:              syncDirSet,
+		SyncDir:                 stagedSyncDir,
 	})
 	if err == nil {
 		onboardingStateMu.Lock()
 		ob.hotkeyModified = false
+		ob.syncDirTouched = false
 		onboardingStateMu.Unlock()
 	}
 	return err
@@ -354,29 +346,26 @@ func (a *App) ResetAfterWorkspaceSwitch(keepOnboarding bool) {
 	// Sync settings transient UI state to reflect the live active folder cleanly.
 	ss := a.settingsUI()
 	settingsStateMu.Lock()
-	ss.dataDirOverride = ""
-	ss.dataDirDraft = ""
-	ss.editingDataDir = false
-	ss.dataDirSaved = false
+	ss.syncDirDraft = ""
+	ss.editingSyncDir = false
+	ss.syncDirFocus = false
 	ss.hotkeyRecording = false
 	ss.hotkeyNeedFocus = false
 	ss.hotkeyErr = ""
 	settingsStateMu.Unlock()
 
 	ob := a.onboardingUI()
-	activeDir := ""
-	if a.st != nil {
-		activeDir = a.st.DataDir()
-	}
+	activeSyncDir := strings.TrimSpace(a.SyncStatus().SyncDir)
 
 	if keepOnboarding {
 		existingPopulated := a.st != nil && !isFirstRunEmptyWorkspace(a.st.Snapshot(), a.st.Prefs())
 		onboardingStateMu.Lock()
-		ob.dataDirOverride = activeDir
-		ob.dataDirDraft = activeDir
-		ob.editingDataDir = false
-		ob.dataDirSaved = false
-		ob.dataDirExisting = existingPopulated
+		ob.syncDirOverride = activeSyncDir
+		ob.syncDirDraft = activeSyncDir
+		ob.editingSyncDir = false
+		ob.syncDirSaved = activeSyncDir != ""
+		ob.syncDirExisting = existingPopulated && activeSyncDir != ""
+		ob.syncDirTouched = false
 		ob.hotkeyModified = false
 		ob.hotkeyOverrideVal = ""
 		if existingPopulated {
@@ -392,11 +381,12 @@ func (a *App) ResetAfterWorkspaceSwitch(keepOnboarding bool) {
 		ob.autoLatched = false
 		ob.step = 0
 		ob.needsStepFocus = false
-		ob.dataDirOverride = ""
-		ob.dataDirDraft = ""
-		ob.editingDataDir = false
-		ob.dataDirSaved = false
-		ob.dataDirExisting = false
+		ob.syncDirOverride = ""
+		ob.syncDirDraft = ""
+		ob.editingSyncDir = false
+		ob.syncDirSaved = false
+		ob.syncDirExisting = false
+		ob.syncDirTouched = false
 		ob.hotkeyModified = false
 		ob.hotkeyOverrideVal = ""
 		ob.seedDemoAllowed = false

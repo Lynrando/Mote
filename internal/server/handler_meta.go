@@ -33,6 +33,7 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		"version": ver,
 		"endpoints": map[string]string{
 			"meta":      "/api/v1/meta",
+			"sync":      "/api/v1/sync/status",
 			"workspace": "/api/v1/workspace",
 			"events":    "/api/v1/events",
 			"mcp":       "/mcp",
@@ -101,13 +102,19 @@ func (s *Server) handleMeta(w http.ResponseWriter, _ *http.Request) {
 	if ver == "" {
 		ver = "0.0.1-dev"
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	syncSt := s.currentSyncStatus()
+	payload := map[string]any{
 		"app":          "mote",
 		"mode":         "local",
 		"version":      ver,
 		"data_dir":     s.cfg.DataDir,
+		"sync_enabled": syncSt.Enabled,
 		"mcp_endpoint": "/mcp",
-	})
+	}
+	if syncSt.SyncDir != "" {
+		payload["sync_dir"] = syncSt.SyncDir
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {

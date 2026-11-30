@@ -282,7 +282,7 @@ func TestRetinaV12FiveFixesVisualAudit(t *testing.T) {
 	defer app.Close()
 	app.SetSurfaceMaterial(theme.SurfaceGlass)
 	app.SetSeedDemoOnFirstOnboarding(true)
-	app.onboardingUI().dataDirOverride = "~/.mote"
+	app.onboardingUI().syncDirOverride = ""
 
 	const winW, winH = 1280, 860
 	newRetinaTester := func(dark bool) *ui.Tester {

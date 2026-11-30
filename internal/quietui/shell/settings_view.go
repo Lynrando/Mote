@@ -4,11 +4,11 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -18,6 +18,7 @@ import (
 	"github.com/Lynrando/Mote/internal/quietui/contracts"
 	"github.com/Lynrando/Mote/internal/quietui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
+	"github.com/Lynrando/Mote/internal/syncfolder"
 	"github.com/Lynrando/Mote/internal/theme"
 )
 
@@ -41,12 +42,10 @@ type settingsViewState struct {
 	pendingHotkeyAcc  string
 	hotkeyErr         string
 
-	dataDirOverride string
-	dataDirDraft    string
-	editingDataDir  bool
-	dataDirFocus    bool
-	dataDirSaved    bool
-	pickDataDirFn   func() (string, error)
+	syncDirDraft   string
+	editingSyncDir bool
+	syncDirFocus   bool
+	pickSyncDirFn  func() (string, error)
 }
 
 var (
@@ -65,13 +64,18 @@ func (a *App) settingsUI() *settingsViewState {
 	return st
 }
 
-// SetSettingsDataDirPicker overrides the native directory picker used by Settings → Data folder
+// SetSettingsSyncDirPicker overrides the native directory picker used by Settings → Sync folder
 // (primarily for deterministic headless testing).
-func (a *App) SetSettingsDataDirPicker(fn func() (string, error)) {
+func (a *App) SetSettingsSyncDirPicker(fn func() (string, error)) {
 	st := a.settingsUI()
 	settingsStateMu.Lock()
-	st.pickDataDirFn = fn
+	st.pickSyncDirFn = fn
 	settingsStateMu.Unlock()
+}
+
+// SetSettingsDataDirPicker is an alias for SetSettingsSyncDirPicker.
+func (a *App) SetSettingsDataDirPicker(fn func() (string, error)) {
+	a.SetSettingsSyncDirPicker(fn)
 }
 
 func (a *App) resetSettingsTransientUI() {
@@ -81,8 +85,8 @@ func (a *App) resetSettingsTransientUI() {
 	st.hotkeyNeedFocus = false
 	st.hotkeyErr = ""
 	st.confirmEmptyTrash = false
-	st.editingDataDir = false
-	st.dataDirFocus = false
+	st.editingSyncDir = false
+	st.syncDirFocus = false
 	settingsStateMu.Unlock()
 }
 
@@ -427,8 +431,8 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs, s
 
 		design.Separator(c)
 
-		// Section 4: Data folder (view / reveal / change local workspace directory)
-		a.renderSettingsDataDirRow(c, st)
+		// Section 4: Sync folder (cloud-drive-safe folder sync while local SQLite stays in ~/.mote)
+		a.renderSettingsSyncDirRow(c, st)
 
 		design.Separator(c)
 
@@ -476,35 +480,38 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs, s
 	})
 }
 
-func (a *App) renderSettingsDataDirRow(c *ui.Context, st *settingsViewState) {
+func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 	settingsStateMu.Lock()
-	overrideDir := st.dataDirOverride
-	editingDir := st.editingDataDir
-	draftDir := st.dataDirDraft
-	focusDir := st.dataDirFocus
-	st.dataDirFocus = false
-	savedNotice := st.dataDirSaved
+	editingDir := st.editingSyncDir
+	draftDir := st.syncDirDraft
+	focusDir := st.syncDirFocus
+	st.syncDirFocus = false
 	settingsStateMu.Unlock()
 
-	activeDir := strings.TrimSpace(a.st.DataDir())
-	if activeDir == "" {
-		activeDir = a.ActiveOrProposedDataDir()
+	syncSt := a.SyncStatus()
+	localDir := strings.TrimSpace(a.st.DataDir())
+	if localDir == "" {
+		localDir = a.ActiveOrProposedDataDir()
 	}
-	displayDir := overrideDir
-	if displayDir == "" {
-		if a.HasWorkspaceSwitcher() {
-			displayDir = activeDir
-		} else if bootDir := config.LoadBootstrapDataDir(); bootDir != "" {
-			displayDir = bootDir
-		} else {
-			displayDir = activeDir
-		}
+	if localDir == "" {
+		localDir = config.DefaultDataDir()
 	}
-	cleanDisplay := filepath.Clean(displayDir)
-	cleanActive := filepath.Clean(activeDir)
-	pendingRestart := !a.HasWorkspaceSwitcher() && (savedNotice || (cleanDisplay != "" && cleanActive != "" && cleanDisplay != cleanActive))
+	syncEnabled := syncSt.Enabled && strings.TrimSpace(syncSt.SyncDir) != ""
+	statusLabel := formatSyncStatusLabel(syncSt, time.Now())
 
-	ui.Column(c).Key("settings-row-datadir").
+	dotCol := design.ColorMutedForeground()
+	switch {
+	case !syncEnabled:
+		dotCol = design.Alpha(design.ColorMutedForeground(), 0.55)
+	case syncSt.State == syncfolder.StateError:
+		dotCol = design.ColorDestructive()
+	case syncSt.State == syncfolder.StateSyncing:
+		dotCol = design.ColorBrandAccent()
+	default:
+		dotCol = theme.Hex(0x16a34a)
+	}
+
+	ui.Column(c).Key("settings-row-syncdir").
 		FillWidth().
 		Padding(14, 20).
 		Gap(10).
@@ -516,108 +523,210 @@ func (a *App) renderSettingsDataDirRow(c *ui.Context, st *settingsViewState) {
 				Gap(16).
 				Children(func() {
 					ui.Column(c).Gap(4).AlignItems(ui.Start).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-						ui.Text(c, "Data folder").
-							SingleLine().
-							Font(theme.UIFamily()).
-							FontSize(13.5).
-							FontWeight(500).
-							TextColor(design.ColorForeground())
-
-						pathBtn := ui.ButtonBase(c.Key("settings-datadir-reveal")).
-							Label(compactOnboardingPath(displayDir)).
-							Row().
-							Justify(ui.Start).
-							AlignItems(ui.Center).
-							Gap(5).
-							Padding(2, 6, 2, 0).
-							Radius(6).
-							FocusRing(false).
-							Cursor(ui.CursorPointer).
-							Tooltip("Reveal in Finder").
-							OnClick(func() {
-								a.revealSettingsDataDir(displayDir)
-							})
-						if pathBtn.Hovered() {
-							pathBtn.Background(design.ColorWashHover())
-						}
-						pathBtn.Children(func() {
-							design.Icon(c, "folder", 12, design.ColorMutedForeground())
-							ui.Text(c, compactOnboardingPath(displayDir)).
+						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, "Sync folder").
 								SingleLine().
-								Font(theme.MonoFamily()).
-								FontSize(11.5).
-								TextColor(design.ColorMutedForeground())
+								Font(theme.UIFamily()).
+								FontSize(13.5).
+								FontWeight(500).
+								TextColor(design.ColorForeground())
+
+							ui.Row(c).Key("settings-sync-status-pill").
+								Height(20).
+								Padding(0, 8).
+								Radius(design.RadiusPill).
+								Background(design.ColorSurfaceSubtle()).
+								Border(0.5, design.ColorBorder()).
+								AlignItems(ui.Center).
+								Gap(5).
+								Children(func() {
+									ui.Box(c).Size(6, 6).Radius(3).Background(dotCol)
+									ui.Text(c, statusLabel).
+										SingleLine().
+										Font(theme.UIFamily()).
+										FontSize(11).
+										FontWeight(500).
+										TextColor(design.ColorMutedForeground())
+								})
 						})
+
+						if syncEnabled {
+							pathBtn := ui.ButtonBase(c.Key("settings-syncdir-reveal")).
+								Label(compactOnboardingPath(syncSt.SyncDir)).
+								Row().
+								Justify(ui.Start).
+								AlignItems(ui.Center).
+								Gap(5).
+								Padding(2, 6, 2, 0).
+								Radius(6).
+								FocusRing(false).
+								Cursor(ui.CursorPointer).
+								Tooltip("Reveal in Finder").
+								OnClick(func() {
+									a.revealSettingsFolder(syncSt.SyncDir)
+								})
+							if pathBtn.Hovered() {
+								pathBtn.Background(design.ColorWashHover())
+							}
+							pathBtn.Children(func() {
+								design.Icon(c, "folder", 12, design.ColorMutedForeground())
+								ui.Text(c, compactOnboardingPath(syncSt.SyncDir)).
+									SingleLine().
+									Font(theme.MonoFamily()).
+									FontSize(11.5).
+									TextColor(design.ColorMutedForeground())
+							})
+						} else {
+							ui.Text(c, "Sync across devices via Google Drive, iCloud, Dropbox, or any folder.").
+								Font(theme.UIFamily()).
+								FontSize(12).
+								TextColor(design.ColorMutedForeground())
+						}
 					})
 
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-						design.OutlineButton("settings-datadir-change").
-							Size(design.ButtonSm).
-							Label("Change…").
-							OnClick(func() {
-								a.triggerSettingsDataDirPick(displayDir)
-							}).
-							Render(c)
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+						if syncEnabled {
+							syncNowBtn := design.GhostButton("settings-sync-now").
+								Size(design.ButtonSm).
+								Label("Sync now").
+								Disabled(syncSt.State == syncfolder.StateSyncing).
+								OnClick(func() {
+									a.TriggerSyncNow()
+								})
+							syncNowBtn.Render(c)
+
+							design.OutlineButton("settings-syncdir-change").
+								Size(design.ButtonSm).
+								Label("Change…").
+								OnClick(func() {
+									a.triggerSettingsSyncDirPick(syncSt.SyncDir)
+								}).
+								Render(c)
+
+							design.GhostButton("settings-sync-disconnect").
+								Size(design.ButtonSm).
+								Label("Disconnect").
+								OnClick(func() {
+									if err := a.DisconnectSync(); err != nil {
+										a.ToastError("Failed to disconnect sync folder", err.Error())
+										return
+									}
+									a.ToastSuccess("Sync folder disconnected", "Notes stay stored locally.")
+								}).
+								Render(c)
+						} else {
+							design.OutlineButton("settings-syncdir-choose").
+								Size(design.ButtonSm).
+								Label("Choose…").
+								OnClick(func() {
+									a.triggerSettingsSyncDirPick("")
+								}).
+								Render(c)
+						}
 					})
 				})
 
+			if strings.TrimSpace(syncSt.LastError) != "" {
+				ui.Row(c).Key("settings-sync-error").
+					FillWidth().
+					Gap(6).
+					AlignItems(ui.Center).
+					Children(func() {
+						design.Icon(c, "triangle-alert", 13, design.ColorDestructive())
+						ui.Text(c, syncSt.LastError).
+							Font(theme.UIFamily()).
+							FontSize(design.TextXS).
+							TextColor(design.ColorDestructive()).
+							Grow(1).
+							Shrink(1)
+					})
+			}
+
 			if editingDir {
-				ui.Row(c).Key("settings-datadir-inline").
+				ui.Row(c).Key("settings-syncdir-inline").
 					FillWidth().
 					Gap(8).
 					AlignItems(ui.Center).
 					Children(func() {
 						ui.Box(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-							inp := design.TextField(c, "settings-datadir-input", &draftDir, config.DefaultDataDir(),
+							inp := design.TextField(c, "settings-syncdir-input", &draftDir, "~/Library/CloudStorage/GoogleDrive/Mote",
 								design.WithFieldSize(design.FieldSm),
 								design.WithOnChange(func(v string) {
 									settingsStateMu.Lock()
-									st.dataDirDraft = v
+									st.syncDirDraft = v
 									settingsStateMu.Unlock()
 								}),
 								design.WithOnSubmit(func(v string) {
-									a.applySettingsDataDir(v)
+									a.applySettingsSyncDir(v, "Sync folder updated")
 								}),
 							)
 							if focusDir {
 								inp.Focus()
 							}
 						})
-						design.PrimaryButton("settings-datadir-save").
+						design.PrimaryButton("settings-syncdir-save").
 							Size(design.ButtonSm).
 							Label("Save").
 							OnClick(func() {
 								settingsStateMu.Lock()
-								cur := st.dataDirDraft
+								cur := st.syncDirDraft
 								settingsStateMu.Unlock()
-								a.applySettingsDataDir(cur)
+								a.applySettingsSyncDir(cur, "Sync folder updated")
 							}).
 							Render(c)
-						design.GhostButton("settings-datadir-cancel").
+						design.GhostButton("settings-syncdir-cancel").
 							Size(design.ButtonSm).
 							Label("Cancel").
 							OnClick(func() {
 								settingsStateMu.Lock()
-								st.editingDataDir = false
+								st.editingSyncDir = false
 								settingsStateMu.Unlock()
 								a.st.Invalidate()
 							}).
 							Render(c)
 					})
-			} else if pendingRestart {
-				ui.Row(c).Key("settings-datadir-saved").Gap(6).AlignItems(ui.Center).Children(func() {
-					design.Icon(c, "check", 12, theme.Hex(0x16a34a))
-					ui.Text(c, "Saved · Takes effect next time Mote opens").
+			}
+
+			// Quiet secondary row showing where the local database always lives (~/.mote).
+			ui.Row(c).Key("settings-local-storage-meta").
+				FillWidth().
+				AlignItems(ui.Center).
+				Gap(8).
+				Children(func() {
+					ui.Text(c, "Local storage").
 						SingleLine().
 						Font(theme.UIFamily()).
-						FontSize(design.TextXS).
+						FontSize(11.5).
 						TextColor(design.ColorMutedForeground())
+
+					localBtn := ui.ButtonBase(c.Key("settings-localdir-reveal")).
+						Label(compactOnboardingPath(localDir)).
+						Row().
+						AlignItems(ui.Center).
+						Gap(4).
+						Padding(1, 5).
+						Radius(5).
+						FocusRing(false).
+						Cursor(ui.CursorPointer).
+						Tooltip("Reveal local database folder in Finder").
+						OnClick(func() {
+							a.revealSettingsFolder(localDir)
+						})
+					if localBtn.Hovered() {
+						localBtn.Background(design.ColorWashHover())
+					}
+					localBtn.Children(func() {
+						ui.Text(c, compactOnboardingPath(localDir)).
+							SingleLine().
+							Font(theme.MonoFamily()).
+							FontSize(11).
+							TextColor(design.ColorMutedForeground())
+					})
 				})
-			}
 		})
 }
 
-func (a *App) revealSettingsDataDir(dir string) {
+func (a *App) revealSettingsFolder(dir string) {
 	clean := strings.TrimSpace(dir)
 	if clean == "" {
 		return
@@ -628,20 +737,20 @@ func (a *App) revealSettingsDataDir(dir string) {
 	}()
 }
 
-func (a *App) triggerSettingsDataDirPick(currentDir string) {
+func (a *App) triggerSettingsSyncDirPick(currentDir string) {
 	st := a.settingsUI()
 	settingsStateMu.Lock()
-	custom := st.pickDataDirFn
+	custom := st.pickSyncDirFn
 	settingsStateMu.Unlock()
 
 	if custom != nil {
 		dir, err := custom()
 		if err != nil {
-			a.ToastError("Failed to select data folder", err.Error())
+			a.ToastError("Failed to select sync folder", err.Error())
 			return
 		}
 		if strings.TrimSpace(dir) != "" {
-			a.applySettingsDataDir(dir)
+			a.applySettingsSyncDir(dir, "Sync folder updated")
 		}
 		return
 	}
@@ -659,13 +768,17 @@ func (a *App) triggerSettingsDataDirPick(currentDir string) {
 				}
 			}()
 			dialogStart := currentDir
-			if _, statErr := os.Stat(dialogStart); statErr != nil {
+			if dialogStart == "" {
+				if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
+					dialogStart = home
+				}
+			} else if _, statErr := os.Stat(dialogStart); statErr != nil {
 				if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
 					dialogStart = home
 				}
 			}
 			paths, err = mygo.Dialog.Open(mygo.OpenDialogOptions{
-				Title:             "Choose Mote Data Folder",
+				Title:             "Choose Mote Sync Folder",
 				DefaultPath:       dialogStart,
 				Directory:         true,
 				Multiple:          false,
@@ -674,9 +787,9 @@ func (a *App) triggerSettingsDataDirPick(currentDir string) {
 		}()
 		if panicHit || err != nil {
 			settingsStateMu.Lock()
-			st.editingDataDir = true
-			st.dataDirDraft = currentDir
-			st.dataDirFocus = true
+			st.editingSyncDir = true
+			st.syncDirDraft = currentDir
+			st.syncDirFocus = true
 			settingsStateMu.Unlock()
 			a.st.Invalidate()
 			return
@@ -684,51 +797,29 @@ func (a *App) triggerSettingsDataDirPick(currentDir string) {
 		if len(paths) == 0 || strings.TrimSpace(paths[0]) == "" {
 			return
 		}
-		if a.HasWorkspaceSwitcher() {
-			a.queueWorkspaceSwitchFromBackground(paths[0], WorkspaceSwitchOptions{
-				MarkOnboardingCompleted: true,
-				KeepOnboardingOpen:      false,
-			}, "Switched data folder")
-			return
-		}
-		a.applySettingsDataDir(paths[0])
+		a.queueSyncConfigureFromBackground(paths[0], false, "Sync folder updated")
 	}()
 }
 
-func (a *App) applySettingsDataDir(raw string) {
+func (a *App) applySettingsSyncDir(raw string, toastTitle string) {
 	clean := strings.TrimSpace(raw)
 	if clean == "" {
 		return
 	}
-
-	// Live hot-swap when connected to the desktop workspace coordinator (zero restart required).
-	if a.HasWorkspaceSwitcher() {
-		savedDir, err := a.switchWorkspaceLive(clean, WorkspaceSwitchOptions{
-			MarkOnboardingCompleted: true,
-			KeepOnboardingOpen:      false,
-		})
-		if err != nil {
-			a.ToastError("Failed to switch data folder", err.Error())
-			return
-		}
-		a.ToastSuccess("Switched data folder", compactOnboardingPath(savedDir))
-		return
-	}
-
-	savedDir, err := config.SaveBootstrapDataDir(clean)
+	savedDir, _, err := a.ConfigureSyncDir(clean)
 	if err != nil {
-		a.ToastError("Failed to save data folder", err.Error())
+		a.ToastError("Failed to update sync folder", err.Error())
 		return
 	}
 	st := a.settingsUI()
 	settingsStateMu.Lock()
-	st.dataDirOverride = savedDir
-	st.dataDirDraft = savedDir
-	st.editingDataDir = false
-	st.dataDirSaved = true
+	st.syncDirDraft = savedDir
+	st.editingSyncDir = false
 	settingsStateMu.Unlock()
-	a.st.Invalidate()
-	a.ToastSuccess("Data folder updated", compactOnboardingPath(savedDir))
+	if toastTitle == "" {
+		toastTitle = "Sync folder updated"
+	}
+	a.ToastSuccess(toastTitle, compactOnboardingPath(savedDir))
 }
 
 // renderAppearancePreviewCard renders an Apple-style visual preview card with reserved ring

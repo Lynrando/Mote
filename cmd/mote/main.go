@@ -13,12 +13,14 @@ import (
 
 	"github.com/Lynrando/Mote/internal/cli"
 	"github.com/Lynrando/Mote/internal/config"
+	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/server"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/store/db/sqlite"
 	"github.com/Lynrando/Mote/internal/store/storage/local"
+	"github.com/Lynrando/Mote/internal/syncfolder"
 )
 
 const defaultDevVersion = "0.0.1-dev"
@@ -296,6 +298,7 @@ Notes CLI (works with or without the desktop app running!):
     mote export --out <backup.zip> [--include-trash] [--json]
     mote import <path-to-md-or-dir-or-zip> [--folder <path|id>] [--json]
     mote demo|seed [--reset] [--json]
+    mote sync [status | now | set <folder> | off] [--json]
     mote skill <show|install|status|uninstall> [--target agents|claude|codex|cursor|agy|all] [--dir <path>] [--force] [--json]
     mote upgrade [--check] [--version <vX.Y.Z>] [--no-skill-sync] [--force] [--json]
 
@@ -309,6 +312,7 @@ type localStack struct {
 	blobSvc         *blob.Service
 	noteOps         *noteops.Service
 	desktopSettings *config.DesktopSettingsStore
+	syncMgr         *syncfolder.Manager
 	close           func()
 }
 
@@ -335,6 +339,37 @@ func buildLocalStackWithSettings(ctx context.Context, cfg *config.Config, deskto
 		desktopSettings = config.NewDesktopSettingsStore(cfg)
 	}
 
+	syncCfg := config.LoadSyncConfig(cfg.DataDir)
+	syncDir := ""
+	if syncCfg.Enabled {
+		syncDir = syncCfg.SyncDir
+	}
+	syncMgr, err := syncfolder.New(syncfolder.Options{
+		Store:   store,
+		DataDir: cfg.DataDir,
+		SyncDir: syncDir,
+		OnRemoteApplied: func(rep syncfolder.SyncReport) {
+			if logger != nil {
+				logger.Info("applied remote sync folder changes",
+					"sync_dir", rep.SyncDir,
+					"pulled_ops", rep.PulledOps,
+					"pulled_blobs", rep.BlobsPulled,
+					"conflicts_saved", rep.ConflictsSaved,
+				)
+			}
+			broker.Publish(model.ChangeEvent{
+				Entity: "workspace",
+				ID:     "sync",
+				Action: "sync",
+			})
+		},
+	})
+	if err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("init sync folder manager: %w", err)
+	}
+	syncMgr.Start(ctx)
+
 	ver, _ := resolvedVersionInfo()
 	srv := server.New(server.Dependencies{
 		Config:          cfg,
@@ -343,6 +378,7 @@ func buildLocalStackWithSettings(ctx context.Context, cfg *config.Config, deskto
 		BlobService:     blobSvc,
 		NoteOps:         ops,
 		DesktopSettings: desktopSettings,
+		SyncManager:     syncMgr,
 		Logger:          logger,
 		Version:         ver,
 	})
@@ -353,7 +389,11 @@ func buildLocalStackWithSettings(ctx context.Context, cfg *config.Config, deskto
 		blobSvc:         blobSvc,
 		noteOps:         ops,
 		desktopSettings: desktopSettings,
+		syncMgr:         syncMgr,
 		close: func() {
+			if syncMgr != nil {
+				syncMgr.Close()
+			}
 			_ = store.Close()
 		},
 	}, nil

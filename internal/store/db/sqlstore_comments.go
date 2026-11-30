@@ -80,6 +80,7 @@ func (t *sqlTx) UpsertCommentThread(ctx context.Context, th model.CommentThread)
 	if scope == "" {
 		scope = model.CommentScopeInline
 	}
+	th.Scope = scope
 	_, err := t.tx.ExecContext(ctx, `
 		INSERT INTO comment_threads (id, note_id, scope, block_id, quote_text, resolved_at, resolved_by, created_at, updated_at, deleted_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -93,26 +94,71 @@ func (t *sqlTx) UpsertCommentThread(ctx context.Context, th model.CommentThread)
 			updated_at  = excluded.updated_at,
 			deleted_at  = excluded.deleted_at
 	`, th.ID, th.NoteID, scope, th.BlockID, th.QuoteText, int64PtrArg(th.ResolvedAt), th.ResolvedBy, th.CreatedAt, th.UpdatedAt, int64PtrArg(th.DeletedAt))
-	return err
+	if err != nil {
+		return err
+	}
+	return t.recordOutbox(ctx, SyncEntityCommentThread, th.ID, SyncOpUpsert, th)
 }
 
 func (t *sqlTx) DeleteCommentThreadRow(ctx context.Context, id string) error {
+	var msgIDs []string
+	if t.capturing() {
+		var err error
+		msgIDs, err = queryStringIDs(ctx, t.tx, `SELECT id FROM comment_messages WHERE thread_id = ?`, id)
+		if err != nil {
+			return err
+		}
+	}
 	if _, err := t.tx.ExecContext(ctx, `DELETE FROM comment_messages WHERE thread_id = ?`, id); err != nil {
 		return err
 	}
-	_, err := t.tx.ExecContext(ctx, `DELETE FROM comment_threads WHERE id = ?`, id)
-	return err
+	if _, err := t.tx.ExecContext(ctx, `DELETE FROM comment_threads WHERE id = ?`, id); err != nil {
+		return err
+	}
+	for _, mid := range msgIDs {
+		if err := t.recordOutbox(ctx, SyncEntityCommentMessage, mid, SyncOpTombstone, nil); err != nil {
+			return err
+		}
+	}
+	return t.recordOutbox(ctx, SyncEntityCommentThread, id, SyncOpTombstone, nil)
 }
 
 func (t *sqlTx) DeleteCommentThreadsByNote(ctx context.Context, noteID string) error {
+	var threadIDs, msgIDs []string
+	if t.capturing() {
+		var err error
+		threadIDs, err = queryStringIDs(ctx, t.tx, `SELECT id FROM comment_threads WHERE note_id = ?`, noteID)
+		if err != nil {
+			return err
+		}
+		msgIDs, err = queryStringIDs(ctx, t.tx, `
+			SELECT id FROM comment_messages
+			WHERE thread_id IN (SELECT id FROM comment_threads WHERE note_id = ?)
+		`, noteID)
+		if err != nil {
+			return err
+		}
+	}
 	if _, err := t.tx.ExecContext(ctx, `
 		DELETE FROM comment_messages
 		WHERE thread_id IN (SELECT id FROM comment_threads WHERE note_id = ?)
 	`, noteID); err != nil {
 		return err
 	}
-	_, err := t.tx.ExecContext(ctx, `DELETE FROM comment_threads WHERE note_id = ?`, noteID)
-	return err
+	if _, err := t.tx.ExecContext(ctx, `DELETE FROM comment_threads WHERE note_id = ?`, noteID); err != nil {
+		return err
+	}
+	for _, mid := range msgIDs {
+		if err := t.recordOutbox(ctx, SyncEntityCommentMessage, mid, SyncOpTombstone, nil); err != nil {
+			return err
+		}
+	}
+	for _, tid := range threadIDs {
+		if err := t.recordOutbox(ctx, SyncEntityCommentThread, tid, SyncOpTombstone, nil); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (t *sqlTx) ListCommentMessages(ctx context.Context, includeDeleted bool) ([]model.CommentMessage, error) {
@@ -128,6 +174,7 @@ func (t *sqlTx) UpsertCommentMessage(ctx context.Context, msg model.CommentMessa
 	if author == "" {
 		author = "You"
 	}
+	msg.Author = author
 	_, err := t.tx.ExecContext(ctx, `
 		INSERT INTO comment_messages (id, thread_id, author, body, created_at, updated_at, deleted_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -138,12 +185,17 @@ func (t *sqlTx) UpsertCommentMessage(ctx context.Context, msg model.CommentMessa
 			updated_at = excluded.updated_at,
 			deleted_at = excluded.deleted_at
 	`, msg.ID, msg.ThreadID, author, msg.Body, msg.CreatedAt, msg.UpdatedAt, int64PtrArg(msg.DeletedAt))
-	return err
+	if err != nil {
+		return err
+	}
+	return t.recordOutbox(ctx, SyncEntityCommentMessage, msg.ID, SyncOpUpsert, msg)
 }
 
 func (t *sqlTx) DeleteCommentMessageRow(ctx context.Context, id string) error {
-	_, err := t.tx.ExecContext(ctx, `DELETE FROM comment_messages WHERE id = ?`, id)
-	return err
+	if _, err := t.tx.ExecContext(ctx, `DELETE FROM comment_messages WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return t.recordOutbox(ctx, SyncEntityCommentMessage, id, SyncOpTombstone, nil)
 }
 
 // --- Shared query helpers ---

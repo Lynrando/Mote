@@ -112,6 +112,15 @@ Title patterns support `{{date}}`, `{{time}}`, `{{datetime}}`, and `{{weekday}}`
 - `resolve <thread-ref> [--actor "<name>"]` / `reopen <thread-ref> [--actor "<name>"]`
 - `rm <thread-or-msg-ref>`
 
+## Sync Folder (`mote sync`)
+
+Local SQLite (`mote.db`) always stays on local disk (`~/.mote` by default); only immutable OpLog chunks, snapshots, and content-addressed blobs are written to the Sync Folder (safe for Google Drive, iCloud Drive, Dropbox, Syncthing, etc.).
+
+- `mote sync status [--json]` — show sync state, Sync Folder path, local DB path, device/vault IDs, last sync time, and pending ops.
+- `mote sync [now] [--json]` — trigger an immediate Push + Pull + Blob sync pass.
+- `mote sync set <folder> [--json]` — connect or switch the Sync Folder and sync immediately.
+- `mote sync off [--json]` — disconnect folder sync and return to local-only mode without deleting any local notes or sync files.
+
 ## MCP Server (`mote mcp`)
 
 Run via stdio (`mote mcp [--direct] [--data <dir>] [--server <url>]`) or HTTP (`POST http://127.0.0.1:5230/mcp`).

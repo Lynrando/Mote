@@ -856,6 +856,52 @@ func sameNoteContent(detail *noteops.NoteDetail, title string, rawJSON json.RawM
 }
 
 func (a *App) onWorkspaceChangeEvent(ev model.ChangeEvent) {
+	if ev.Entity == "workspace" && ev.Action == "sync" {
+		a.mu.Lock()
+		activeID := a.activeNoteID
+		dirty := a.noteDirty
+		saving := a.noteSaving || a.noteSavingCount > 0
+		lastSavedJSON := append(json.RawMessage(nil), a.noteLastSavedJSON...)
+		lastSavedTitle := a.noteLastSavedTitle
+		pendingJSON := append(json.RawMessage(nil), a.notePendingJSON...)
+		pendingTitle := a.notePendingTitle
+		savingJSON := append(json.RawMessage(nil), a.noteSavingJSON...)
+		savingTitle := a.noteSavingTitle
+		closed := a.closed
+		clear(a.wbThumbCache)
+		clear(a.wbThumbFailed)
+		a.mu.Unlock()
+
+		if !closed && activeID != "" {
+			if ops := a.st.NoteOps(); ops != nil {
+				if !dirty && !saving {
+					if detail, err := ops.GetNote(context.Background(), activeID); err == nil && detail != nil {
+						matchesLocal := sameNoteContent(detail, lastSavedTitle, lastSavedJSON) ||
+							sameNoteContent(detail, pendingTitle, pendingJSON) ||
+							(len(savingJSON) > 0 && sameNoteContent(detail, savingTitle, savingJSON))
+						if !matchesLocal {
+							a.mu.Lock()
+							if !a.closed && a.activeNoteID == activeID && !a.noteDirty && !a.noteSaving && a.noteSavingCount == 0 {
+								a.extReloadNote = detail
+							}
+							a.mu.Unlock()
+						}
+					}
+				}
+				if bl, err := ops.GetBacklinks(context.Background(), activeID); err == nil && bl != nil {
+					a.mu.Lock()
+					if a.activeNoteID == activeID {
+						a.noteBacklinks = bl.Backlinks
+						a.noteBacklinksID = activeID
+					}
+					a.mu.Unlock()
+				}
+			}
+			a.reloadNoteComments(activeID)
+			a.st.Invalidate()
+		}
+		return
+	}
 	if ev.Entity == "note" {
 		a.mu.Lock()
 		activeID := a.activeNoteID
@@ -1166,6 +1212,7 @@ func (a *App) closeActiveDialog() bool {
 // MainView renders the complete 1:1 Quiet.md two-pane pure-MyGo desktop shell.
 func (a *App) MainView(c *ui.Context) {
 	a.applyPendingWorkspaceSwitch()
+	a.applyPendingSyncAction()
 
 	prefs := a.st.Prefs()
 	snap := a.st.Snapshot()

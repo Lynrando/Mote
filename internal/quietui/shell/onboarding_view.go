@@ -56,13 +56,14 @@ type onboardingUIState struct {
 	autoLatched    bool // latches true once auto-shown on fresh empty workspace so Step 2 imports don't dismiss mid-flow
 	needsStepFocus bool // focuses primary pill ("Next ↵" / "Get started ↵") once on step entry
 
-	// Step 1: Data directory display & inline fallback editor
-	dataDirOverride string
-	editingDataDir  bool
-	dataDirDraft    string
-	dataDirSaved    bool
-	dataDirExisting bool
-	dataDirFocus    bool
+	// Step 1: Sync folder selection & inline fallback editor (local SQLite stays in ~/.mote)
+	syncDirOverride string
+	editingSyncDir  bool
+	syncDirDraft    string
+	syncDirSaved    bool
+	syncDirExisting bool
+	syncDirTouched  bool
+	syncDirFocus    bool
 
 	// Step 1: Quick Note hotkey recorder
 	hotkeyRecording   bool
@@ -81,7 +82,7 @@ type onboardingUIState struct {
 	seedDemoEnabled bool
 
 	// Pluggable hooks for deterministic headless tests
-	pickDataDirFn func() (string, error)
+	pickSyncDirFn func() (string, error)
 	pickImportFn  func() (string, error)
 }
 
@@ -183,11 +184,17 @@ func (a *App) ReplayOnboarding() {
 	a.onboardingReplay = true
 	a.onboardingDismissed = false
 
+	activeSyncDir := strings.TrimSpace(a.SyncStatus().SyncDir)
 	st := a.onboardingUI()
 	onboardingStateMu.Lock()
 	st.step = 0
 	st.needsStepFocus = true
-	st.editingDataDir = false
+	st.syncDirOverride = activeSyncDir
+	st.syncDirDraft = activeSyncDir
+	st.syncDirSaved = activeSyncDir != ""
+	st.syncDirExisting = false
+	st.syncDirTouched = false
+	st.editingSyncDir = false
 	st.hotkeyRecording = false
 	st.hotkeyNeedFocus = false
 	st.pendingHotkeyAcc = ""
@@ -202,13 +209,18 @@ func (a *App) ReplayOnboarding() {
 	a.st.Invalidate()
 }
 
-// SetOnboardingDataDirPicker overrides the native directory picker used by Step 1 "Change…"
+// SetOnboardingSyncDirPicker overrides the native directory picker used by Step 1 "Choose…" / "Change…"
 // (primarily for deterministic headless tests).
-func (a *App) SetOnboardingDataDirPicker(fn func() (string, error)) {
+func (a *App) SetOnboardingSyncDirPicker(fn func() (string, error)) {
 	st := a.onboardingUI()
 	onboardingStateMu.Lock()
-	st.pickDataDirFn = fn
+	st.pickSyncDirFn = fn
 	onboardingStateMu.Unlock()
+}
+
+// SetOnboardingDataDirPicker is an alias for SetOnboardingSyncDirPicker.
+func (a *App) SetOnboardingDataDirPicker(fn func() (string, error)) {
+	a.SetOnboardingSyncDirPicker(fn)
 }
 
 // SetOnboardingImportPicker overrides the native directory/file picker used by Step 2 "Import folder…"
@@ -226,7 +238,8 @@ func (a *App) activateOnboardingWorkspace() bool {
 	}
 	st := a.onboardingUI()
 	onboardingStateMu.Lock()
-	overrideDir := strings.TrimSpace(st.dataDirOverride)
+	stagedSyncDir := strings.TrimSpace(st.syncDirOverride)
+	syncTouched := st.syncDirTouched
 	var hkOverride *string
 	if st.hotkeyModified {
 		val := st.hotkeyOverrideVal
@@ -234,42 +247,51 @@ func (a *App) activateOnboardingWorkspace() bool {
 	}
 	onboardingStateMu.Unlock()
 
-	targetDir := overrideDir
-	if targetDir == "" {
-		targetDir = a.ActiveOrProposedDataDir()
-	}
+	// Local SQLite always lives in the local DataDir (~/.mote by default).
+	localDataDir := a.ActiveOrProposedDataDir()
 
-	needsActivation := a.IsWorkspaceDeferred()
-	if !needsActivation && overrideDir != "" && !config.SameDataDirPath(a.st.DataDir(), overrideDir) {
-		needsActivation = true
-	}
-	if !needsActivation {
-		if hkOverride != nil {
-			acc := *hkOverride
-			_ = a.UpdateDesktopSettings(config.DesktopSettingsPatch{QuickNoteHotkey: &acc})
-			onboardingStateMu.Lock()
-			st.hotkeyModified = false
-			st.hotkeyOverrideVal = ""
-			onboardingStateMu.Unlock()
+	if a.IsWorkspaceDeferred() {
+		_, err := a.switchWorkspaceLive(localDataDir, WorkspaceSwitchOptions{
+			KeepOnboardingOpen:      true,
+			OverrideQuickNoteHotkey: hkOverride,
+			SyncDirSet:              syncTouched || stagedSyncDir != "",
+			SyncDir:                 stagedSyncDir,
+		})
+		if err != nil {
+			a.ToastError("Failed to initialize workspace", err.Error())
+			return false
 		}
+		onboardingStateMu.Lock()
+		st.editingSyncDir = false
+		st.syncDirTouched = false
+		st.hotkeyModified = false
+		st.hotkeyOverrideVal = ""
+		onboardingStateMu.Unlock()
 		return true
 	}
 
-	savedDir, err := a.switchWorkspaceLive(targetDir, WorkspaceSwitchOptions{
-		KeepOnboardingOpen:      true,
-		OverrideQuickNoteHotkey: hkOverride,
-	})
-	if err != nil {
-		a.ToastError("Failed to open data folder", err.Error())
-		return false
+	if hkOverride != nil {
+		acc := *hkOverride
+		_ = a.UpdateDesktopSettings(config.DesktopSettingsPatch{QuickNoteHotkey: &acc})
+		onboardingStateMu.Lock()
+		st.hotkeyModified = false
+		st.hotkeyOverrideVal = ""
+		onboardingStateMu.Unlock()
 	}
-	onboardingStateMu.Lock()
-	st.dataDirOverride = savedDir
-	st.dataDirDraft = savedDir
-	st.editingDataDir = false
-	st.hotkeyModified = false
-	st.hotkeyOverrideVal = ""
-	onboardingStateMu.Unlock()
+	if syncTouched {
+		if stagedSyncDir == "" {
+			if err := a.DisconnectSync(); err != nil {
+				a.ToastError("Failed to disconnect sync folder", err.Error())
+				return false
+			}
+		} else if _, _, err := a.ConfigureSyncDir(stagedSyncDir); err != nil {
+			a.ToastError("Failed to connect sync folder", err.Error())
+			return false
+		}
+		onboardingStateMu.Lock()
+		st.syncDirTouched = false
+		onboardingStateMu.Unlock()
+	}
 	return true
 }
 
@@ -281,7 +303,7 @@ func (a *App) advanceOnboardingToStep2() {
 	onboardingStateMu.Lock()
 	st.step = 1
 	st.needsStepFocus = true
-	st.editingDataDir = false
+	st.editingSyncDir = false
 	st.hotkeyRecording = false
 	st.hotkeyNeedFocus = false
 	onboardingStateMu.Unlock()
@@ -303,7 +325,7 @@ func (a *App) finishOnboarding(navigateHome bool) {
 	st.autoLatched = false
 	st.step = 0
 	st.needsStepFocus = false
-	st.editingDataDir = false
+	st.editingSyncDir = false
 	st.hotkeyRecording = false
 	st.hotkeyNeedFocus = false
 	st.pendingHotkeyAcc = ""
@@ -352,9 +374,9 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 	step := st.step
 	wantPrimaryFocus := st.needsStepFocus
 	st.needsStepFocus = false
-	dataDirOverride := st.dataDirOverride
-	dataDirSaved := st.dataDirSaved
-	editingDataDir := st.editingDataDir
+	syncDirOverride := st.syncDirOverride
+	syncDirSaved := st.syncDirSaved
+	editingSyncDir := st.editingSyncDir
 	hotkeyRecording := st.hotkeyRecording
 	importing := st.importing
 	seedDemoAllowed := st.seedDemoAllowed && !prefs.DemoSeeded
@@ -426,7 +448,7 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 			Padding(stagePadTop, 32, 0, 32).
 			Children(func() {
 				if step == 0 {
-					a.renderOnboardingStep1(c, snap, st, dataDirOverride, dataDirSaved, editingDataDir)
+					a.renderOnboardingStep1(c, snap, st, syncDirOverride, syncDirSaved, editingSyncDir)
 				} else {
 					a.renderOnboardingStep2(c, st, importing, importRes, importErr, seedDemoAllowed, seedDemoEnabled)
 				}
@@ -509,7 +531,7 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 	// Keyboard shortcuts scoped to Onboarding
 	if !actionHandledThisFrame {
 		onboardingStateMu.Lock()
-		editingDirNow := st.editingDataDir
+		editingDirNow := st.editingSyncDir
 		recordingNow := st.hotkeyRecording
 		curStep := st.step
 		onboardingStateMu.Unlock()
@@ -517,7 +539,7 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 		if c.Shortcut(0, ui.KeyEscape) {
 			if editingDirNow {
 				onboardingStateMu.Lock()
-				st.editingDataDir = false
+				st.editingSyncDir = false
 				onboardingStateMu.Unlock()
 				a.st.Invalidate()
 			} else if recordingNow {
@@ -545,9 +567,9 @@ func (a *App) renderOnboardingStep1(
 	c *ui.Context,
 	snap state.WorkspaceSnapshot,
 	st *onboardingUIState,
-	dataDirOverride string,
-	dataDirSaved bool,
-	editingDataDir bool,
+	syncDirOverride string,
+	syncDirSaved bool,
+	editingSyncDir bool,
 ) {
 	ui.Column(c).Key("onboarding-step-1").
 		AlignItems(ui.Center).
@@ -584,42 +606,45 @@ func (a *App) renderOnboardingStep1(
 				Width(onboardingCardWidth).
 				Gap(10).
 				Children(func() {
-					a.renderOnboardingDataDirCard(c, st, dataDirOverride, dataDirSaved, editingDataDir)
+					a.renderOnboardingSyncDirCard(c, st, syncDirOverride, syncDirSaved, editingSyncDir)
 					a.renderOnboardingHotkeyCard(c, snap, st)
 				})
 		})
 }
 
-func (a *App) renderOnboardingDataDirCard(
+func (a *App) renderOnboardingSyncDirCard(
 	c *ui.Context,
 	st *onboardingUIState,
-	dataDirOverride string,
-	dataDirSaved bool,
-	editingDataDir bool,
+	syncDirOverride string,
+	syncDirSaved bool,
+	editingSyncDir bool,
 ) {
-	rawDir := strings.TrimSpace(dataDirOverride)
-	if rawDir == "" {
-		rawDir = strings.TrimSpace(a.ActiveOrProposedDataDir())
+	rawSyncDir := strings.TrimSpace(syncDirOverride)
+	if rawSyncDir == "" && !a.IsWorkspaceDeferred() {
+		if active := strings.TrimSpace(a.SyncStatus().SyncDir); active != "" {
+			rawSyncDir = active
+		}
 	}
-	if rawDir == "" {
-		rawDir = "~/.mote"
+	localDataDir := strings.TrimSpace(a.ActiveOrProposedDataDir())
+	if localDataDir == "" {
+		localDataDir = "~/.mote"
 	}
-	displayPath := compactOnboardingPath(rawDir)
+	localDisplay := compactOnboardingPath(localDataDir)
 
 	onboardingStateMu.Lock()
-	dataDirExisting := st.dataDirExisting
+	syncDirExisting := st.syncDirExisting
 	onboardingStateMu.Unlock()
 
 	var footerFn func()
-	if editingDataDir {
+	if editingSyncDir {
 		footerFn = func() {
 			onboardingStateMu.Lock()
-			draft := st.dataDirDraft
-			wantFocus := st.dataDirFocus
-			st.dataDirFocus = false
+			draft := st.syncDirDraft
+			wantFocus := st.syncDirFocus
+			st.syncDirFocus = false
 			onboardingStateMu.Unlock()
 
-			edCol := ui.Column(c).Key("onboarding-datadir-editor").
+			edCol := ui.Column(c).Key("onboarding-syncdir-editor").
 				FillWidth().
 				Padding(10, 0, 0, 0).
 				BorderWidth(0.5, 0, 0, 0).
@@ -630,15 +655,15 @@ func (a *App) renderOnboardingDataDirCard(
 				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 					var fieldEl ui.Element
 					ui.Box(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-						fieldEl = design.TextField(c, "onboarding-datadir-input", &draft, "~/.mote",
+						fieldEl = design.TextField(c, "onboarding-syncdir-input", &draft, "~/Library/CloudStorage/GoogleDrive/Mote",
 							design.WithFieldSize(design.FieldSm),
 							design.WithOnChange(func(v string) {
 								onboardingStateMu.Lock()
-								st.dataDirDraft = v
+								st.syncDirDraft = v
 								onboardingStateMu.Unlock()
 							}),
 							design.WithOnSubmit(func(v string) {
-								a.applyOnboardingDataDir(v)
+								a.applyOnboardingSyncDir(v)
 							}),
 						)
 						if wantFocus {
@@ -646,28 +671,28 @@ func (a *App) renderOnboardingDataDirCard(
 						}
 					})
 
-					design.PrimaryButton("onboarding-datadir-confirm").
+					design.PrimaryButton("onboarding-syncdir-confirm").
 						Size(design.ButtonSm).
 						Label("Save").
 						OnClick(func() {
 							onboardingStateMu.Lock()
-							cur := st.dataDirDraft
+							cur := st.syncDirDraft
 							onboardingStateMu.Unlock()
-							a.applyOnboardingDataDir(cur)
+							a.applyOnboardingSyncDir(cur)
 						}).
 						Render(c)
 				})
 			})
 			if edCol.PressedOutside() {
 				onboardingStateMu.Lock()
-				st.editingDataDir = false
+				st.editingSyncDir = false
 				onboardingStateMu.Unlock()
 				a.st.Invalidate()
 			}
 		}
-	} else if dataDirExisting {
+	} else if syncDirExisting && rawSyncDir != "" {
 		footerFn = func() {
-			ui.Row(c).Key("onboarding-datadir-existing").
+			ui.Row(c).Key("onboarding-syncdir-existing").
 				FillWidth().
 				Padding(8, 0, 0, 0).
 				BorderWidth(0.5, 0, 0, 0).
@@ -676,20 +701,16 @@ func (a *App) renderOnboardingDataDirCard(
 				AlignItems(ui.Center).
 				Children(func() {
 					design.Icon(c, "check", 13, theme.Hex(0x16a34a))
-					ui.Text(c, "Existing workspace detected — ready to open.").
+					ui.Text(c, "Existing sync folder detected — ready to sync.").
 						Font(theme.UIFamily()).
 						FontSize(design.TextXS).
 						TextColor(design.ColorMutedForeground()).
 						SingleLine()
 				})
 		}
-	} else if dataDirSaved {
-		statusMsg := "Workspace ready — opens immediately."
-		if !a.HasWorkspaceSwitcher() {
-			statusMsg = "Saved — takes effect on next launch."
-		}
+	} else if syncDirSaved && rawSyncDir != "" {
 		footerFn = func() {
-			ui.Row(c).Key("onboarding-datadir-saved").
+			ui.Row(c).Key("onboarding-syncdir-saved").
 				FillWidth().
 				Padding(8, 0, 0, 0).
 				BorderWidth(0.5, 0, 0, 0).
@@ -698,7 +719,7 @@ func (a *App) renderOnboardingDataDirCard(
 				AlignItems(ui.Center).
 				Children(func() {
 					design.Icon(c, "check", 13, theme.Hex(0x16a34a))
-					ui.Text(c, statusMsg).
+					ui.Text(c, fmt.Sprintf("Ready to sync — local data stays in %s.", localDisplay)).
 						Font(theme.UIFamily()).
 						FontSize(design.TextXS).
 						TextColor(design.ColorMutedForeground()).
@@ -707,8 +728,14 @@ func (a *App) renderOnboardingDataDirCard(
 		}
 	}
 
+	pillText := "Local only"
+	pillFont := theme.UIFamily()
+	if rawSyncDir != "" {
+		pillText = compactOnboardingPath(rawSyncDir)
+		pillFont = theme.MonoFamily()
+	}
 	badgeFn := func() {
-		ui.Row(c).Key("onboarding-datadir-pill").
+		ui.Row(c).Key("onboarding-syncdir-pill").
 			Height(21).
 			MaxWidth(210).
 			Padding(0, 7).
@@ -718,51 +745,100 @@ func (a *App) renderOnboardingDataDirCard(
 			AlignItems(ui.Center).
 			Shrink(1).
 			Children(func() {
-				ui.Text(c, displayPath).
-					Font(theme.MonoFamily()).
+				ui.Text(c, pillText).
+					Font(pillFont).
 					FontSize(11).
 					TextColor(design.ColorMutedForeground()).
 					SingleLine()
 			})
 	}
 
+	subtitle := "Sync via Google Drive, iCloud, or any folder."
+	if rawSyncDir != "" {
+		subtitle = "Sync files saved here · Local data stays local."
+	}
+
 	renderOnboardingGlassCard(
 		c,
-		"onboarding-card-datadir",
+		"onboarding-card-syncdir",
 		"folder",
-		"Data folder",
+		"Sync folder",
 		badgeFn,
-		"Notes, collections, and canvases stored locally.",
+		subtitle,
 		func() {
-			design.OutlineButton("onboarding-datadir-change").
-				Size(design.ButtonSm).
-				Label("Change…").
-				OnClick(func() {
-					onboardingStateMu.Lock()
-					st.hotkeyRecording = false
-					onboardingStateMu.Unlock()
-					a.triggerOnboardingDataDirPick(rawDir)
-				}).
-				Render(c)
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				if rawSyncDir != "" {
+					design.GhostButton("onboarding-syncdir-clear").
+						Size(design.ButtonSm).
+						Label("Clear").
+						OnClick(func() {
+							a.clearOnboardingSyncDir()
+						}).
+						Render(c)
+				}
+				btnLabel := "Choose…"
+				if rawSyncDir != "" {
+					btnLabel = "Change…"
+				}
+				design.OutlineButton("onboarding-syncdir-change").
+					Size(design.ButtonSm).
+					Label(btnLabel).
+					OnClick(func() {
+						onboardingStateMu.Lock()
+						st.hotkeyRecording = false
+						onboardingStateMu.Unlock()
+						a.triggerOnboardingSyncDirPick(rawSyncDir)
+					}).
+					Render(c)
+			})
 		},
 		footerFn,
 	)
 }
 
-func (a *App) triggerOnboardingDataDirPick(currentDir string) {
+func (a *App) clearOnboardingSyncDir() {
+	st := a.onboardingUI()
+	if a.IsWorkspaceDeferred() {
+		onboardingStateMu.Lock()
+		st.syncDirOverride = ""
+		st.syncDirDraft = ""
+		st.editingSyncDir = false
+		st.syncDirSaved = false
+		st.syncDirExisting = false
+		st.syncDirTouched = false
+		onboardingStateMu.Unlock()
+		a.st.Invalidate()
+		return
+	}
+	if err := a.DisconnectSync(); err != nil {
+		a.ToastError("Failed to disconnect sync folder", err.Error())
+		return
+	}
+	onboardingStateMu.Lock()
+	st.syncDirOverride = ""
+	st.syncDirDraft = ""
+	st.editingSyncDir = false
+	st.syncDirSaved = false
+	st.syncDirExisting = false
+	st.syncDirTouched = false
+	onboardingStateMu.Unlock()
+	a.ToastSuccess("Switched to local only")
+}
+
+func (a *App) triggerOnboardingSyncDirPick(currentDir string) {
 	st := a.onboardingUI()
 	onboardingStateMu.Lock()
-	custom := st.pickDataDirFn
+	custom := st.pickSyncDirFn
 	onboardingStateMu.Unlock()
 
 	if custom != nil {
 		dir, err := custom()
 		if err != nil {
-			a.ToastError("Failed to select data folder", err.Error())
+			a.ToastError("Failed to select sync folder", err.Error())
 			return
 		}
 		if strings.TrimSpace(dir) != "" {
-			a.applyOnboardingDataDir(dir)
+			a.applyOnboardingSyncDir(dir)
 		}
 		return
 	}
@@ -780,13 +856,17 @@ func (a *App) triggerOnboardingDataDirPick(currentDir string) {
 				}
 			}()
 			dialogStart := currentDir
-			if _, statErr := os.Stat(dialogStart); statErr != nil {
+			if dialogStart == "" {
+				if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
+					dialogStart = home
+				}
+			} else if _, statErr := os.Stat(dialogStart); statErr != nil {
 				if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
 					dialogStart = home
 				}
 			}
 			paths, err = mygo.Dialog.Open(mygo.OpenDialogOptions{
-				Title:             "Choose Mote Data Folder",
+				Title:             "Choose Mote Sync Folder",
 				DefaultPath:       dialogStart,
 				Directory:         true,
 				Multiple:          false,
@@ -796,9 +876,9 @@ func (a *App) triggerOnboardingDataDirPick(currentDir string) {
 		if panicHit || err != nil {
 			// Headless / native dialog unavailable fallback: reveal compact inline path field.
 			onboardingStateMu.Lock()
-			st.editingDataDir = true
-			st.dataDirDraft = currentDir
-			st.dataDirFocus = true
+			st.editingSyncDir = true
+			st.syncDirDraft = currentDir
+			st.syncDirFocus = true
 			onboardingStateMu.Unlock()
 			a.st.Invalidate()
 			return
@@ -806,77 +886,64 @@ func (a *App) triggerOnboardingDataDirPick(currentDir string) {
 		if len(paths) == 0 || strings.TrimSpace(paths[0]) == "" {
 			return
 		}
-		if !a.IsWorkspaceDeferred() && a.HasWorkspaceSwitcher() {
-			a.queueWorkspaceSwitchFromBackground(paths[0], WorkspaceSwitchOptions{
-				KeepOnboardingOpen: true,
-			}, "Data folder updated")
-			return
-		}
-		a.applyOnboardingDataDir(paths[0])
+		a.queueSyncConfigureFromBackground(paths[0], true, "Sync folder selected")
 	}()
 }
 
-func (a *App) applyOnboardingDataDir(raw string) {
+func (a *App) applyOnboardingSyncDir(raw string) {
 	clean := strings.TrimSpace(raw)
 	if clean == "" {
 		return
 	}
 
 	st := a.onboardingUI()
+	localDataDir := a.ActiveOrProposedDataDir()
 
-	// Clean first run (deferred): validate candidate strictly read-only without creating
-	// directories or databases yet, so changing minds on Step 1 leaves zero orphan folders.
+	// Clean first run (deferred): validate strictly read-only without creating directories
+	// or databases yet, so changing minds on Step 1 leaves zero orphan folders.
 	if a.IsWorkspaceDeferred() && a.HasWorkspaceSwitcher() {
-		validatedDir, err := config.ValidateDataDirCandidate(clean)
+		validatedDir, err := config.ValidateSyncDirCandidate(localDataDir, clean)
 		if err != nil {
-			a.ToastError("Failed to select data folder", err.Error())
+			a.ToastError("Failed to select sync folder", err.Error())
 			return
 		}
-		existing := config.WorkspaceExistsOnDisk(validatedDir)
+		probe := config.InspectSyncDir(validatedDir)
 		onboardingStateMu.Lock()
-		st.dataDirOverride = validatedDir
-		st.dataDirDraft = validatedDir
-		st.editingDataDir = false
-		st.dataDirSaved = true
-		st.dataDirExisting = existing
+		st.syncDirOverride = validatedDir
+		st.syncDirDraft = validatedDir
+		st.editingSyncDir = false
+		st.syncDirSaved = true
+		st.syncDirExisting = probe.HasExistingVault
+		st.syncDirTouched = true
 		onboardingStateMu.Unlock()
-		a.ToastSuccess("Data folder updated", compactOnboardingPath(validatedDir))
+		a.ToastSuccess("Sync folder selected", compactOnboardingPath(validatedDir))
 		return
 	}
 
 	// Already materialized workspace (e.g., returned via Back from Step 2 or Replay Onboarding):
-	// hot-swap the active workspace live without restarting.
-	if a.HasWorkspaceSwitcher() {
-		savedDir, err := a.switchWorkspaceLive(clean, WorkspaceSwitchOptions{
-			KeepOnboardingOpen: true,
-		})
-		if err != nil {
-			a.ToastError("Failed to switch data folder", err.Error())
-			return
-		}
-		onboardingStateMu.Lock()
-		st.dataDirOverride = savedDir
-		st.dataDirDraft = savedDir
-		st.editingDataDir = false
-		st.dataDirSaved = true
-		onboardingStateMu.Unlock()
-		a.ToastSuccess("Data folder updated", compactOnboardingPath(savedDir))
+	// connect/switch the Sync Folder live while keeping local SQLite in ~/.mote.
+	savedDir, rep, err := a.ConfigureSyncDir(clean)
+	if err != nil {
+		a.ToastError("Failed to connect sync folder", err.Error())
 		return
 	}
-
-	savedDir, err := config.SaveBootstrapDataDir(clean)
-	if err != nil {
-		a.ToastError("Failed to save data folder", err.Error())
-		return
+	existing := rep != nil && (rep.PulledOps > 0 || rep.PulledSnapshots > 0)
+	if !existing {
+		existing = config.InspectSyncDir(savedDir).HasExistingVault
 	}
 	onboardingStateMu.Lock()
-	st.dataDirOverride = savedDir
-	st.dataDirDraft = savedDir
-	st.editingDataDir = false
-	st.dataDirSaved = true
+	st.syncDirOverride = savedDir
+	st.syncDirDraft = savedDir
+	st.editingSyncDir = false
+	st.syncDirSaved = true
+	st.syncDirExisting = existing
+	st.syncDirTouched = false
+	if existing || (a.st != nil && !isFirstRunEmptyWorkspace(a.st.Snapshot(), a.st.Prefs())) {
+		st.seedDemoAllowed = false
+		st.seedDemoEnabled = false
+	}
 	onboardingStateMu.Unlock()
-
-	a.ToastSuccess("Data folder updated", compactOnboardingPath(savedDir))
+	a.ToastSuccess("Sync folder updated", compactOnboardingPath(savedDir))
 }
 
 func (a *App) renderOnboardingHotkeyCard(

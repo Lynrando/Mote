@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/Lynrando/Mote/internal/quietui/shell"
 	"github.com/Lynrando/Mote/internal/quietui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
+	"github.com/Lynrando/Mote/internal/syncfolder"
 )
 
 // desktopSession coordinates the full desktop workspace lifecycle (startup deferral,
@@ -106,6 +108,12 @@ func openDesktopSession(args []string, logger *slog.Logger) (*desktopSession, er
 	sess.app = shell.NewApp(sess.appState)
 	if !initPrefs.OnboardingCompleted && !initPrefs.DemoSeeded {
 		sess.app.SetSeedDemoOnFirstOnboarding(true)
+	}
+	if stack.syncMgr != nil {
+		sess.app.SetSyncManager(stack.syncMgr)
+		stack.syncMgr.SetOnStatusChange(func(_ syncfolder.SyncStatus) {
+			sess.appState.Invalidate()
+		})
 	}
 	sess.app.SetWorkspaceSwitcher(sess.SwitchDataDir)
 	return sess, nil
@@ -230,12 +238,30 @@ func (s *desktopSession) SwitchDataDir(rawDir string, opts shell.WorkspaceSwitch
 	if err != nil {
 		return "", err
 	}
+	if opts.SyncDirSet && strings.TrimSpace(opts.SyncDir) != "" {
+		if _, err := config.ValidateSyncDirCandidate(targetDir, opts.SyncDir); err != nil {
+			return "", err
+		}
+	}
 
 	// Fast path: already active on the requested DataDir.
 	if s.stack != nil && config.SameDataDirPath(s.activeDir, targetDir) {
-		savedDir, err := config.SaveBootstrapDataDir(targetDir)
-		if err != nil {
-			return "", err
+		savedDir := targetDir
+		if !config.SameDataDirPath(targetDir, config.DefaultDataDir()) {
+			savedDir, err = config.SaveBootstrapDataDir(targetDir)
+			if err != nil {
+				return "", err
+			}
+		}
+		if opts.SyncDirSet && s.stack.syncMgr != nil {
+			if strings.TrimSpace(opts.SyncDir) != "" {
+				if _, err := s.stack.syncMgr.Reconfigure(context.Background(), opts.SyncDir); err != nil {
+					return "", err
+				}
+			} else if err := s.stack.syncMgr.Disconnect(context.Background()); err != nil {
+				return "", err
+			}
+			_ = s.appState.Refresh(context.Background())
 		}
 		if opts.OverrideQuickNoteHotkey != nil {
 			hk := *opts.OverrideQuickNoteHotkey
@@ -271,12 +297,31 @@ func (s *desktopSession) SwitchDataDir(rawDir string, opts shell.WorkspaceSwitch
 		return "", err
 	}
 
-	// Persist user bootstrap config now that targetDir has been proven valid and writable.
-	savedDir, err := config.SaveBootstrapDataDir(nextCfg.DataDir)
-	if err != nil {
-		cancelNext()
-		nextStack.close()
-		return "", err
+	// If a Sync Folder was chosen (e.g. during Onboarding Step 1), configure & hydrate it
+	// synchronously BEFORE rebinding AppState so existing synced vaults load immediately.
+	if opts.SyncDirSet && nextStack.syncMgr != nil {
+		if strings.TrimSpace(opts.SyncDir) != "" {
+			if _, syncErr := nextStack.syncMgr.Reconfigure(nextCtx, opts.SyncDir); syncErr != nil {
+				cancelNext()
+				nextStack.close()
+				return "", syncErr
+			}
+		} else if syncErr := nextStack.syncMgr.Disconnect(nextCtx); syncErr != nil {
+			cancelNext()
+			nextStack.close()
+			return "", syncErr
+		}
+	}
+
+	// Persist user bootstrap config only when targeting a non-default local data directory.
+	savedDir := nextCfg.DataDir
+	if !config.SameDataDirPath(nextCfg.DataDir, config.DefaultDataDir()) {
+		savedDir, err = config.SaveBootstrapDataDir(nextCfg.DataDir)
+		if err != nil {
+			cancelNext()
+			nextStack.close()
+			return "", err
+		}
 	}
 
 	// Phase 2: Flush & cleanly tear down previous workspace (freeing cfg.Addr & removing old server.json).
@@ -317,7 +362,7 @@ func (s *desktopSession) SwitchDataDir(rawDir string, opts shell.WorkspaceSwitch
 	s.externalSSEURL = extSSEURL
 	s.stopStack = stopNext
 
-	// Phase 5: Atomically rebind AppState and reset transient shell UI state.
+	// Phase 5: Atomically rebind AppState, bind SyncManager, and reset transient shell UI state.
 	if err := s.appState.Rebind(state.Deps{
 		DataDir:        savedDir,
 		NoteOps:        nextStack.noteOps,
@@ -329,6 +374,11 @@ func (s *desktopSession) SwitchDataDir(rawDir string, opts shell.WorkspaceSwitch
 	}); err != nil {
 		return "", err
 	}
+	if nextStack.syncMgr != nil {
+		nextStack.syncMgr.SetOnStatusChange(func(_ syncfolder.SyncStatus) {
+			s.appState.Invalidate()
+		})
+	}
 
 	if opts.MarkOnboardingCompleted {
 		_ = s.appState.UpdatePrefs(func(p *state.UIPrefs) {
@@ -338,6 +388,7 @@ func (s *desktopSession) SwitchDataDir(rawDir string, opts shell.WorkspaceSwitch
 	}
 
 	if s.app != nil {
+		s.app.SetSyncManager(nextStack.syncMgr)
 		s.app.ResetAfterWorkspaceSwitch(opts.KeepOnboardingOpen)
 	}
 

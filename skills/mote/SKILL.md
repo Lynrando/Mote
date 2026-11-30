@@ -114,9 +114,10 @@ mote comment add <note-ref> "Verify edge case" --quote "exact snippet" --json
 mote comment reply <thread-ref> "Handled in v0.2" --json
 mote comment resolve <thread-ref> --json
 
-# Backup & import (.md, Obsidian folder, or Mote .zip)
+# Backup, import & cloud-drive-safe folder sync (local SQLite always stays in ~/.mote)
 mote export --out ./mote-backup.zip [--include-trash] --json
 mote import ./path-to-md-dir-or-zip [--folder "Archive"] --json
+mote sync [status | now | set <folder> | off] --json
 
 # MCP stdio server (for agent host configs)
 mote mcp [--direct] [--data <dir>]

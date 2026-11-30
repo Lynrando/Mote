@@ -14,6 +14,7 @@ import (
 
 	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/service/noteops"
+	"github.com/Lynrando/Mote/internal/syncfolder"
 )
 
 // Client is a lightweight HTTP client for talking to the local Mote HTTP server.
@@ -412,6 +413,40 @@ func (c *Client) ImportZip(ctx context.Context, rawZip []byte, targetFolder stri
 	var out noteops.ImportResult
 	if err := json.Unmarshal(rawResp, &out); err != nil {
 		return nil, fmt.Errorf("decode response from %s: %w", path, err)
+	}
+	return &out, nil
+}
+
+// SyncActionResult mirrors the JSON payload of PUT /api/v1/sync/config and POST /api/v1/sync/now.
+type SyncActionResult struct {
+	Status syncfolder.SyncStatus  `json:"status"`
+	Report *syncfolder.SyncReport `json:"report,omitempty"`
+}
+
+func (c *Client) GetSyncStatus(ctx context.Context) (*syncfolder.SyncStatus, error) {
+	var out syncfolder.SyncStatus
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/sync/status", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) SetSyncConfig(ctx context.Context, syncDir string, enabled bool) (*SyncActionResult, error) {
+	var out SyncActionResult
+	payload := map[string]any{
+		"sync_dir": syncDir,
+		"enabled":  enabled,
+	}
+	if err := c.doJSON(ctx, http.MethodPut, "/api/v1/sync/config", payload, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) TriggerSyncNow(ctx context.Context) (*SyncActionResult, error) {
+	var out SyncActionResult
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/sync/now", nil, &out); err != nil {
+		return nil, err
 	}
 	return &out, nil
 }

@@ -221,6 +221,17 @@ func (s *AppState) History() *NavHistory {
 	return s.history
 }
 
+// ClearBitmapCache drops all cached image bitmaps and failure cooldowns so newly synced
+// CAS blobs decode immediately on the next frame.
+func (s *AppState) ClearBitmapCache() {
+	s.mu.RLock()
+	bc := s.bitmapCache
+	s.mu.RUnlock()
+	if bc != nil {
+		bc.Clear()
+	}
+}
+
 // Rebind atomically switches AppState to a newly opened workspace (or activates a previously
 // deferred first-run state) without tearing down window invalidation or change subscriptions.
 // Existing broker/SSE background loops are stopped cleanly, services/prefs/history/caches are
@@ -423,6 +434,9 @@ func (s *AppState) Start(parent context.Context) {
 					if !ok {
 						return
 					}
+					if ev.Entity == "workspace" && ev.Action == "sync" {
+						s.ClearBitmapCache()
+					}
 					s.notifyChange(ev)
 					s.RefreshAsync()
 				}
@@ -531,6 +545,9 @@ func (s *AppState) consumeExternalSSEOnce(ctx context.Context, client *http.Clie
 		}
 		var ev model.ChangeEvent
 		if json.Unmarshal([]byte(raw), &ev) == nil && ev.Entity != "" {
+			if ev.Entity == "workspace" && ev.Action == "sync" {
+				s.ClearBitmapCache()
+			}
 			s.notifyChange(ev)
 			s.RefreshAsync()
 		}

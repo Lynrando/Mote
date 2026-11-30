@@ -1,0 +1,669 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Canonical entity types captured in sync_outbox and immutable OpLog chunks.
+const (
+	SyncEntityFolder         = "folder"
+	SyncEntityDatabase       = "database"
+	SyncEntityPropertyDef    = "property_def"
+	SyncEntityNote           = "note"
+	SyncEntityNotePropVal    = "note_prop_val"
+	SyncEntityView           = "view"
+	SyncEntityTemplate       = "template"
+	SyncEntityWhiteboard     = "whiteboard"
+	SyncEntityCommentThread  = "comment_thread"
+	SyncEntityCommentMessage = "comment_message"
+	SyncEntityBlob           = "blob"
+
+	SyncOpUpsert    = "upsert"
+	SyncOpTombstone = "tombstone"
+)
+
+// SyncOutboxEntry is a single local mutation queued atomically inside SQLite sync_outbox.
+type SyncOutboxEntry struct {
+	Seq         int64           `json:"seq"`
+	HLC         string          `json:"hlc"`
+	EntityType  string          `json:"entity_type"`
+	EntityID    string          `json:"entity_id"`
+	OpType      string          `json:"op_type"`
+	BaseHLC     string          `json:"base_hlc,omitempty"`
+	PayloadJSON json.RawMessage `json:"payload_json,omitempty"`
+}
+
+// SyncEntityHead tracks the latest applied HLC for an entity.
+type SyncEntityHead struct {
+	EntityType string `json:"entity_type"`
+	EntityID   string `json:"entity_id"`
+	HeadHLC    string `json:"head_hlc"`
+}
+
+// SyncTombstone tracks a permanent deletion so older upserts/snapshots cannot resurrect deleted rows.
+type SyncTombstone struct {
+	EntityType string `json:"entity_type"`
+	EntityID   string `json:"entity_id"`
+	DeletedHLC string `json:"deleted_hlc"`
+}
+
+// SyncAppliedFile records a remote OpLog chunk already applied to this local SQLite database.
+type SyncAppliedFile struct {
+	DeviceID  string `json:"device_id"`
+	FileName  string `json:"file_name"`
+	SHA256    string `json:"sha256"`
+	AppliedAt int64  `json:"applied_at"`
+}
+
+// NotePropValSyncID formats the composite entity_id for note_property_values.
+func NotePropValSyncID(noteID, propID string) string {
+	return noteID + ":" + propID
+}
+
+// SplitNotePropValSyncID splits a composite note_prop_val entity_id back into (noteID, propID).
+func SplitNotePropValSyncID(entityID string) (string, string, bool) {
+	noteID, propID, ok := strings.Cut(entityID, ":")
+	if !ok || noteID == "" || propID == "" {
+		return "", "", false
+	}
+	return noteID, propID, true
+}
+
+// --- Hybrid Logical Clock (HLC) ---
+//
+// Format: "<13-digit-ms>-<4-hex-logical>-<device_id>"
+// Example: "1796050000123-0000-dev_0195a3bc9f12"
+// Fixed-width fields guarantee exact lexicographical total ordering in Go and SQLite.
+
+type hlcClock struct {
+	mu       sync.Mutex
+	deviceID string
+	wallMs   int64
+	logical  uint16
+}
+
+func newHLCClock(deviceID string) *hlcClock {
+	id := strings.TrimSpace(deviceID)
+	if id == "" {
+		id = "dev_local"
+	}
+	return &hlcClock{deviceID: id}
+}
+
+func formatHLC(wallMs int64, logical uint16, deviceID string) string {
+	if wallMs < 0 {
+		wallMs = 0
+	}
+	return fmt.Sprintf("%013d-%04x-%s", wallMs, logical, deviceID)
+}
+
+// ParseHLC parses an HLC string into (wallMs, logical, deviceID, ok).
+func ParseHLC(raw string) (int64, uint16, string, bool) {
+	s := strings.TrimSpace(raw)
+	p1 := strings.IndexByte(s, '-')
+	if p1 <= 0 {
+		return 0, 0, "", false
+	}
+	rest := s[p1+1:]
+	p2 := strings.IndexByte(rest, '-')
+	if p2 <= 0 {
+		return 0, 0, "", false
+	}
+	wall, err := strconv.ParseInt(s[:p1], 10, 64)
+	if err != nil || wall < 0 {
+		return 0, 0, "", false
+	}
+	logVal, err := strconv.ParseUint(rest[:p2], 16, 16)
+	if err != nil {
+		return 0, 0, "", false
+	}
+	dev := rest[p2+1:]
+	if dev == "" {
+		return 0, 0, "", false
+	}
+	return wall, uint16(logVal), dev, true
+}
+
+// CompareHLC compares two HLC strings in canonical total order (-1, 0, +1).
+func CompareHLC(a, b string) int {
+	if a == b {
+		return 0
+	}
+	aw, al, ad, aok := ParseHLC(a)
+	bw, bl, bd, bok := ParseHLC(b)
+	if !aok || !bok {
+		return strings.Compare(a, b)
+	}
+	if aw != bw {
+		if aw < bw {
+			return -1
+		}
+		return 1
+	}
+	if al != bl {
+		if al < bl {
+			return -1
+		}
+		return 1
+	}
+	return strings.Compare(ad, bd)
+}
+
+func (c *hlcClock) setDevice(deviceID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if id := strings.TrimSpace(deviceID); id != "" {
+		c.deviceID = id
+	}
+}
+
+func (c *hlcClock) device() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.deviceID
+}
+
+func (c *hlcClock) next(nowMs int64) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if nowMs > c.wallMs {
+		c.wallMs = nowMs
+		c.logical = 0
+	} else {
+		if c.logical == 0xffff {
+			c.wallMs++
+			c.logical = 0
+		} else {
+			c.logical++
+		}
+	}
+	return formatHLC(c.wallMs, c.logical, c.deviceID)
+}
+
+func (c *hlcClock) observe(remoteHLC string, nowMs int64) {
+	rw, rl, _, ok := ParseHLC(remoteHLC)
+	if !ok {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	maxW := c.wallMs
+	if rw > maxW {
+		maxW = rw
+	}
+	if nowMs > maxW {
+		maxW = nowMs
+	}
+	switch {
+	case maxW == c.wallMs && maxW == rw:
+		if rl > c.logical {
+			c.logical = rl
+		}
+		if c.logical == 0xffff {
+			c.wallMs++
+			c.logical = 0
+		} else {
+			c.logical++
+		}
+	case maxW == c.wallMs:
+		if c.logical == 0xffff {
+			c.wallMs++
+			c.logical = 0
+		} else {
+			c.logical++
+		}
+	case maxW == rw:
+		c.wallMs = rw
+		if rl == 0xffff {
+			c.wallMs++
+			c.logical = 0
+		} else {
+			c.logical = rl + 1
+		}
+	default:
+		c.wallMs = maxW
+		c.logical = 0
+	}
+}
+
+// --- SQLStore sync methods ---
+
+// EnableSyncCapture enables atomic transactional outbox capture on every local write transaction.
+// It seeds the local HLC clock from sync_meta('last_hlc') when present so monotonicity holds across restarts.
+func (s *SQLStore) EnableSyncCapture(ctx context.Context, deviceID string) error {
+	s.syncMu.Lock()
+	if s.hlc == nil {
+		s.hlc = newHLCClock(deviceID)
+	} else {
+		s.hlc.setDevice(deviceID)
+	}
+	s.syncCapture = true
+	s.syncMu.Unlock()
+
+	if lastHLC, err := s.GetSyncMeta(ctx, "last_hlc"); err == nil && lastHLC != "" {
+		s.ObserveHLC(lastHLC, time.Now().UnixMilli())
+	}
+	return nil
+}
+
+// DisableSyncCapture stops recording new mutations into sync_outbox (used when local-only).
+func (s *SQLStore) DisableSyncCapture() {
+	s.syncMu.Lock()
+	s.syncCapture = false
+	s.syncMu.Unlock()
+}
+
+// SyncCaptureEnabled reports whether local mutations are currently being captured into sync_outbox.
+func (s *SQLStore) SyncCaptureEnabled() bool {
+	s.syncMu.RLock()
+	defer s.syncMu.RUnlock()
+	return s.syncCapture
+}
+
+// DeviceID returns the device ID currently configured on this SQLStore's HLC clock.
+func (s *SQLStore) DeviceID() string {
+	s.syncMu.RLock()
+	hlc := s.hlc
+	s.syncMu.RUnlock()
+	if hlc == nil {
+		return ""
+	}
+	return hlc.device()
+}
+
+// SetOnLocalSyncWrite registers an optional hook called asynchronously/after commit whenever
+// a local write transaction appends one or more entries to sync_outbox.
+func (s *SQLStore) SetOnLocalSyncWrite(fn func()) {
+	s.syncMu.Lock()
+	s.onLocalSyncWrite = fn
+	s.syncMu.Unlock()
+}
+
+// NextHLC generates the next strictly monotonic HLC timestamp for this device.
+func (s *SQLStore) NextHLC(nowMs int64) string {
+	s.syncMu.Lock()
+	if s.hlc == nil {
+		s.hlc = newHLCClock("dev_local")
+	}
+	hlc := s.hlc
+	s.syncMu.Unlock()
+	if nowMs <= 0 {
+		nowMs = time.Now().UnixMilli()
+	}
+	return hlc.next(nowMs)
+}
+
+// ObserveHLC advances the local HLC clock to stay strictly ahead of remoteHLC.
+func (s *SQLStore) ObserveHLC(remoteHLC string, nowMs int64) {
+	s.syncMu.Lock()
+	if s.hlc == nil {
+		s.hlc = newHLCClock("dev_local")
+	}
+	hlc := s.hlc
+	s.syncMu.Unlock()
+	if nowMs <= 0 {
+		nowMs = time.Now().UnixMilli()
+	}
+	hlc.observe(remoteHLC, nowMs)
+}
+
+// WithSyncReplayTx executes fn inside a write transaction with outbox capture suppressed
+// so replaying remote OpLog operations never echoes back into sync_outbox.
+func (s *SQLStore) WithSyncReplayTx(ctx context.Context, fn func(tx Tx) error) error {
+	return s.withTxOpts(ctx, true, fn)
+}
+
+func (s *SQLStore) withTxOpts(ctx context.Context, suppressOutbox bool, fn func(tx Tx) error) error {
+	rawTx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	s.syncMu.RLock()
+	capture := !suppressOutbox && s.syncCapture
+	hook := s.onLocalSyncWrite
+	s.syncMu.RUnlock()
+
+	tx := &sqlTx{
+		tx:             rawTx,
+		store:          s,
+		captureOutbox:  capture,
+		suppressOutbox: suppressOutbox,
+	}
+	if err := fn(tx); err != nil {
+		_ = rawTx.Rollback()
+		return err
+	}
+	if err := rawTx.Commit(); err != nil {
+		return fmt.Errorf("commit tx: %w", err)
+	}
+	if tx.enqueuedCount > 0 && hook != nil {
+		hook()
+	}
+	return nil
+}
+
+func (t *sqlTx) capturing() bool {
+	return t != nil && t.captureOutbox && !t.suppressOutbox && t.store != nil
+}
+
+func (t *sqlTx) recordOutbox(ctx context.Context, entityType, entityID, opType string, payload any) error {
+	if !t.capturing() {
+		return nil
+	}
+	var payloadRaw []byte
+	if opType == SyncOpUpsert && payload != nil {
+		var err error
+		payloadRaw, err = json.Marshal(payload)
+		if err != nil {
+			return fmt.Errorf("marshal sync outbox payload %s/%s: %w", entityType, entityID, err)
+		}
+	} else {
+		payloadRaw = []byte("{}")
+	}
+
+	baseHLC, err := getSyncEntityHead(ctx, t.tx, entityType, entityID)
+	if err != nil {
+		return err
+	}
+	hlc := t.store.NextHLC(time.Now().UnixMilli())
+
+	if _, err := t.tx.ExecContext(ctx, `
+		INSERT INTO sync_outbox (hlc, entity_type, entity_id, op_type, base_hlc, payload_json)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, hlc, entityType, entityID, opType, baseHLC, string(payloadRaw)); err != nil {
+		return fmt.Errorf("insert sync_outbox: %w", err)
+	}
+	if err := setSyncEntityHead(ctx, t.tx, entityType, entityID, hlc); err != nil {
+		return err
+	}
+	if opType == SyncOpTombstone {
+		if err := setSyncTombstone(ctx, t.tx, entityType, entityID, hlc); err != nil {
+			return err
+		}
+	}
+	if err := setSyncMeta(ctx, t.tx, "last_hlc", hlc); err != nil {
+		return err
+	}
+	t.enqueuedCount++
+	return nil
+}
+
+// --- Sync state read/write helpers ---
+
+func getSyncEntityHead(ctx context.Context, q queryable, entityType, entityID string) (string, error) {
+	var hlc string
+	err := q.QueryRowContext(ctx, `
+		SELECT head_hlc FROM sync_entity_state WHERE entity_type = ? AND entity_id = ?
+	`, entityType, entityID).Scan(&hlc)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return hlc, nil
+}
+
+func setSyncEntityHead(ctx context.Context, q queryable, entityType, entityID, hlc string) error {
+	_, err := q.ExecContext(ctx, `
+		INSERT INTO sync_entity_state (entity_type, entity_id, head_hlc)
+		VALUES (?, ?, ?)
+		ON CONFLICT (entity_type, entity_id) DO UPDATE SET head_hlc = excluded.head_hlc
+	`, entityType, entityID, hlc)
+	return err
+}
+
+func setSyncTombstone(ctx context.Context, q queryable, entityType, entityID, deletedHLC string) error {
+	_, err := q.ExecContext(ctx, `
+		INSERT INTO sync_tombstones (entity_type, entity_id, deleted_hlc)
+		VALUES (?, ?, ?)
+		ON CONFLICT (entity_type, entity_id) DO UPDATE SET
+			deleted_hlc = CASE WHEN excluded.deleted_hlc > sync_tombstones.deleted_hlc THEN excluded.deleted_hlc ELSE sync_tombstones.deleted_hlc END
+	`, entityType, entityID, deletedHLC)
+	return err
+}
+
+func getSyncTombstone(ctx context.Context, q queryable, entityType, entityID string) (string, error) {
+	var hlc string
+	err := q.QueryRowContext(ctx, `
+		SELECT deleted_hlc FROM sync_tombstones WHERE entity_type = ? AND entity_id = ?
+	`, entityType, entityID).Scan(&hlc)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return hlc, nil
+}
+
+func setSyncMeta(ctx context.Context, q queryable, key, value string) error {
+	_, err := q.ExecContext(ctx, `
+		INSERT INTO sync_meta (key, value) VALUES (?, ?)
+		ON CONFLICT (key) DO UPDATE SET value = excluded.value
+	`, key, value)
+	return err
+}
+
+func getSyncMeta(ctx context.Context, q queryable, key string) (string, error) {
+	var val string
+	err := q.QueryRowContext(ctx, `SELECT value FROM sync_meta WHERE key = ?`, key).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return val, nil
+}
+
+// GetSyncMeta reads a sync_meta key from SQLite.
+func (s *SQLStore) GetSyncMeta(ctx context.Context, key string) (string, error) {
+	return getSyncMeta(ctx, s.reader, key)
+}
+
+// SetSyncMeta writes a sync_meta key inside SQLite.
+func (s *SQLStore) SetSyncMeta(ctx context.Context, key, value string) error {
+	return s.WithSyncReplayTx(ctx, func(tx Tx) error {
+		stx := tx.(*sqlTx)
+		return setSyncMeta(ctx, stx.tx, key, value)
+	})
+}
+
+// ListSyncOutbox returns up to limit queued local outbox entries in strict seq order.
+func (s *SQLStore) ListSyncOutbox(ctx context.Context, limit int) ([]SyncOutboxEntry, error) {
+	if limit <= 0 {
+		limit = 2000
+	}
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT seq, hlc, entity_type, entity_id, op_type, base_hlc, payload_json
+		FROM sync_outbox
+		ORDER BY seq ASC
+		LIMIT ?
+	`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []SyncOutboxEntry
+	for rows.Next() {
+		var (
+			e          SyncOutboxEntry
+			payloadStr string
+		)
+		if err := rows.Scan(&e.Seq, &e.HLC, &e.EntityType, &e.EntityID, &e.OpType, &e.BaseHLC, &payloadStr); err != nil {
+			return nil, err
+		}
+		e.PayloadJSON = json.RawMessage(payloadStr)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// CountSyncOutbox returns the number of pending unflushed local mutations in sync_outbox.
+func (s *SQLStore) CountSyncOutbox(ctx context.Context) (int, error) {
+	var n int
+	if err := s.reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM sync_outbox`).Scan(&n); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// DeleteSyncOutboxUpTo deletes flushed outbox rows with seq <= maxSeq.
+func (s *SQLStore) DeleteSyncOutboxUpTo(ctx context.Context, maxSeq int64) error {
+	return s.WithSyncReplayTx(ctx, func(tx Tx) error {
+		stx := tx.(*sqlTx)
+		_, err := stx.tx.ExecContext(ctx, `DELETE FROM sync_outbox WHERE seq <= ?`, maxSeq)
+		return err
+	})
+}
+
+// EnqueueSyncOutboxEntry explicitly inserts an outbox entry (used for initial baseline seeding
+// when attaching an existing local vault to a brand-new Sync Folder).
+func (s *SQLStore) EnqueueSyncOutboxEntry(ctx context.Context, entityType, entityID, opType string, payload any) error {
+	return s.withTxOpts(ctx, false, func(tx Tx) error {
+		stx := tx.(*sqlTx)
+		stx.captureOutbox = true
+		return stx.recordOutbox(ctx, entityType, entityID, opType, payload)
+	})
+}
+
+// ListAllSyncEntityHeads returns every tracked (entity_type, entity_id) -> head_hlc.
+func (s *SQLStore) ListAllSyncEntityHeads(ctx context.Context) ([]SyncEntityHead, error) {
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT entity_type, entity_id, head_hlc
+		FROM sync_entity_state
+		ORDER BY entity_type ASC, entity_id ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []SyncEntityHead
+	for rows.Next() {
+		var h SyncEntityHead
+		if err := rows.Scan(&h.EntityType, &h.EntityID, &h.HeadHLC); err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// ListAllSyncTombstones returns all recorded hard-delete tombstones.
+func (s *SQLStore) ListAllSyncTombstones(ctx context.Context) ([]SyncTombstone, error) {
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT entity_type, entity_id, deleted_hlc
+		FROM sync_tombstones
+		ORDER BY entity_type ASC, entity_id ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []SyncTombstone
+	for rows.Next() {
+		var t SyncTombstone
+		if err := rows.Scan(&t.EntityType, &t.EntityID, &t.DeletedHLC); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// ListSyncAppliedFiles returns all applied remote chunk files keyed by device_id + file_name.
+func (s *SQLStore) ListSyncAppliedFiles(ctx context.Context) (map[string]SyncAppliedFile, error) {
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT device_id, file_name, sha256, applied_at
+		FROM sync_applied_files
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[string]SyncAppliedFile)
+	for rows.Next() {
+		var f SyncAppliedFile
+		if err := rows.Scan(&f.DeviceID, &f.FileName, &f.SHA256, &f.AppliedAt); err != nil {
+			return nil, err
+		}
+		out[f.DeviceID+"/"+f.FileName] = f
+	}
+	return out, rows.Err()
+}
+
+// TxSyncOps provides sync-bookkeeping helpers callable inside WithSyncReplayTx.
+type TxSyncOps interface {
+	GetSyncEntityHead(ctx context.Context, entityType, entityID string) (string, error)
+	SetSyncEntityHead(ctx context.Context, entityType, entityID, hlc string) error
+	GetSyncTombstone(ctx context.Context, entityType, entityID string) (string, error)
+	SetSyncTombstone(ctx context.Context, entityType, entityID, deletedHLC string) error
+	SetSyncMeta(ctx context.Context, key, value string) error
+	MarkSyncFileApplied(ctx context.Context, deviceID, fileName, sha256 string, appliedAt int64) error
+}
+
+func (t *sqlTx) GetSyncEntityHead(ctx context.Context, entityType, entityID string) (string, error) {
+	return getSyncEntityHead(ctx, t.tx, entityType, entityID)
+}
+
+func (t *sqlTx) SetSyncEntityHead(ctx context.Context, entityType, entityID, hlc string) error {
+	return setSyncEntityHead(ctx, t.tx, entityType, entityID, hlc)
+}
+
+func (t *sqlTx) GetSyncTombstone(ctx context.Context, entityType, entityID string) (string, error) {
+	return getSyncTombstone(ctx, t.tx, entityType, entityID)
+}
+
+func (t *sqlTx) SetSyncTombstone(ctx context.Context, entityType, entityID, deletedHLC string) error {
+	return setSyncTombstone(ctx, t.tx, entityType, entityID, deletedHLC)
+}
+
+func (t *sqlTx) SetSyncMeta(ctx context.Context, key, value string) error {
+	return setSyncMeta(ctx, t.tx, key, value)
+}
+
+func (t *sqlTx) MarkSyncFileApplied(ctx context.Context, deviceID, fileName, sha256 string, appliedAt int64) error {
+	_, err := t.tx.ExecContext(ctx, `
+		INSERT INTO sync_applied_files (device_id, file_name, sha256, applied_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT (device_id, file_name) DO UPDATE SET
+			sha256     = excluded.sha256,
+			applied_at = excluded.applied_at
+	`, deviceID, fileName, sha256, appliedAt)
+	return err
+}
+
+// ResetSyncBookkeeping clears outbox, applied file cursors, and vault binding when switching to a brand-new Sync Folder.
+// Existing entity_state and tombstones are kept if preserveEntityState is true.
+func (s *SQLStore) ResetSyncBookkeeping(ctx context.Context, preserveEntityState bool) error {
+	return s.WithSyncReplayTx(ctx, func(tx Tx) error {
+		stx := tx.(*sqlTx)
+		stmts := []string{
+			`DELETE FROM sync_outbox`,
+			`DELETE FROM sync_applied_files`,
+			`DELETE FROM sync_meta WHERE key IN ('vault_id', 'baseline_seeded', 'outbox_seq', 'last_snapshot_hlc')`,
+		}
+		if !preserveEntityState {
+			stmts = append(stmts, `DELETE FROM sync_entity_state`, `DELETE FROM sync_tombstones`)
+		}
+		for _, q := range stmts {
+			if _, err := stx.tx.ExecContext(ctx, q); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}

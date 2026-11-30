@@ -1,0 +1,241 @@
+package config
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+const (
+	// EnvDeviceID optionally overrides this machine's sync device identifier (useful in tests).
+	EnvDeviceID = "MOTE_DEVICE_ID"
+	// EnvSyncDir optionally overrides the configured Sync Folder path for the current session.
+	EnvSyncDir = "MOTE_SYNC_DIR"
+)
+
+// SyncConfig holds the immutable OpLog folder-sync configuration persisted at <data_dir>/sync.json.
+// Local SQLite always lives in <data_dir> (default ~/.mote); only immutable OpLog chunks,
+// snapshots, and CAS blobs are written to SyncDir.
+type SyncConfig struct {
+	SyncDir string `json:"sync_dir,omitempty"`
+	Enabled bool   `json:"enabled"`
+}
+
+// SyncDirProbe summarizes read-only inspection of a candidate Sync Folder.
+type SyncDirProbe struct {
+	HasExistingVault bool
+	VaultID          string
+	HasLegacyDB      bool
+}
+
+// SyncConfigPath returns <data_dir>/sync.json.
+func SyncConfigPath(dataDir string) string {
+	dir := NormalizeDataDirPath(dataDir)
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "sync.json")
+}
+
+// LoadSyncConfig reads <data_dir>/sync.json (with MOTE_SYNC_DIR env override when set).
+func LoadSyncConfig(dataDir string) SyncConfig {
+	var cfg SyncConfig
+	if p := SyncConfigPath(dataDir); p != "" {
+		if raw, err := os.ReadFile(p); err == nil && len(raw) > 0 {
+			_ = json.Unmarshal(raw, &cfg)
+		}
+	}
+	if envDir := strings.TrimSpace(os.Getenv(EnvSyncDir)); envDir != "" {
+		if norm := NormalizeDataDirPath(envDir); norm != "" {
+			cfg.SyncDir = norm
+			cfg.Enabled = true
+		}
+	} else if cfg.SyncDir != "" {
+		cfg.SyncDir = NormalizeDataDirPath(cfg.SyncDir)
+	}
+	if cfg.SyncDir == "" {
+		cfg.Enabled = false
+	}
+	return cfg
+}
+
+// ValidateSyncDirCandidate validates a candidate Sync Folder without creating it on disk.
+// Rejects non-writable directories and prevents pointing SyncDir directly at dataDir itself.
+func ValidateSyncDirCandidate(dataDir, rawSyncDir string) (string, error) {
+	dir, err := ValidateDataDirCandidate(rawSyncDir)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(dataDir) != "" && SameDataDirPath(dataDir, dir) {
+		return "", fmt.Errorf("sync folder cannot be the same as the local database folder (%s)", dir)
+	}
+	return dir, nil
+}
+
+// SaveSyncConfig validates (when enabled) and atomically persists <data_dir>/sync.json.
+func SaveSyncConfig(dataDir string, cfg SyncConfig) (SyncConfig, error) {
+	cleanDataDir := NormalizeDataDirPath(dataDir)
+	if cleanDataDir == "" {
+		return SyncConfig{}, fmt.Errorf("local data directory is empty")
+	}
+	out := SyncConfig{
+		Enabled: cfg.Enabled,
+	}
+	if strings.TrimSpace(cfg.SyncDir) != "" {
+		validDir, err := ValidateSyncDirCandidate(cleanDataDir, cfg.SyncDir)
+		if err != nil {
+			return SyncConfig{}, err
+		}
+		if out.Enabled {
+			if err := os.MkdirAll(validDir, 0o755); err != nil {
+				return SyncConfig{}, fmt.Errorf("create sync folder: %w", err)
+			}
+		}
+		out.SyncDir = validDir
+	} else {
+		out.Enabled = false
+	}
+
+	if err := os.MkdirAll(cleanDataDir, 0o755); err != nil {
+		return SyncConfig{}, fmt.Errorf("create local data dir: %w", err)
+	}
+	encoded, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		return SyncConfig{}, fmt.Errorf("marshal sync config: %w", err)
+	}
+	encoded = append(encoded, '\n')
+
+	target := SyncConfigPath(cleanDataDir)
+	tmp, err := os.CreateTemp(cleanDataDir, ".sync-cfg-*.tmp")
+	if err != nil {
+		return SyncConfig{}, fmt.Errorf("create temp sync config: %w", err)
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(encoded); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return SyncConfig{}, err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return SyncConfig{}, err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return SyncConfig{}, err
+	}
+	if err := os.Rename(tmpName, target); err != nil {
+		_ = os.Remove(tmpName)
+		return SyncConfig{}, err
+	}
+	return out, nil
+}
+
+// InspectSyncDir performs a strictly read-only check on rawDir to see whether it already
+// holds a Mote OpLog sync vault (manifest.json / ops / snapshots) or a legacy mote.db.
+func InspectSyncDir(rawDir string) SyncDirProbe {
+	dir := NormalizeDataDirPath(rawDir)
+	if dir == "" {
+		return SyncDirProbe{}
+	}
+	var probe SyncDirProbe
+	if raw, err := os.ReadFile(filepath.Join(dir, "manifest.json")); err == nil && len(raw) > 0 {
+		var m struct {
+			SchemaVersion int    `json:"schema_version"`
+			VaultID       string `json:"vault_id"`
+		}
+		if json.Unmarshal(raw, &m) == nil && m.SchemaVersion > 0 && strings.TrimSpace(m.VaultID) != "" {
+			probe.HasExistingVault = true
+			probe.VaultID = strings.TrimSpace(m.VaultID)
+		}
+	}
+	if !probe.HasExistingVault {
+		for _, sub := range []string{"ops", "snapshots"} {
+			if entries, err := os.ReadDir(filepath.Join(dir, sub)); err == nil && len(entries) > 0 {
+				probe.HasExistingVault = true
+				break
+			}
+		}
+	}
+	if info, err := os.Stat(filepath.Join(dir, "mote.db")); err == nil && !info.IsDir() {
+		probe.HasLegacyDB = true
+	}
+	return probe
+}
+
+// DeviceIDPath returns the machine-local file path storing this device's unique sync device_id,
+// intentionally kept OUTSIDE both <data_dir> and <sync_dir> so copying a vault never causes collisions.
+func DeviceIDPath() string {
+	if boot := BootstrapConfigPath(); boot != "" {
+		return filepath.Join(filepath.Dir(boot), "device_id")
+	}
+	if cfgDir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(cfgDir) != "" {
+		return filepath.Join(cfgDir, "mote", "device_id")
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		return filepath.Join(home, ".config", "mote", "device_id")
+	}
+	return ""
+}
+
+// LoadOrCreateDeviceID returns a stable, filesystem-safe, machine-local device ID
+// (e.g. "dev_a1b2c3d4e5f6"). Honors MOTE_DEVICE_ID when set.
+func LoadOrCreateDeviceID() (string, error) {
+	if override := sanitizeDeviceID(os.Getenv(EnvDeviceID)); override != "" {
+		return override, nil
+	}
+	path := DeviceIDPath()
+	if path != "" {
+		if raw, err := os.ReadFile(path); err == nil {
+			if existing := sanitizeDeviceID(string(raw)); existing != "" {
+				return existing, nil
+			}
+		}
+	}
+
+	var rnd [8]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return "", fmt.Errorf("generate device id: %w", err)
+	}
+	id := "dev_" + hex.EncodeToString(rnd[:])
+
+	if path != "" {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err == nil {
+			tmp, err := os.CreateTemp(filepath.Dir(path), ".device-id-*.tmp")
+			if err == nil {
+				tmpName := tmp.Name()
+				_, wErr := tmp.WriteString(id + "\n")
+				cErr := tmp.Close()
+				if wErr == nil && cErr == nil {
+					_ = os.Rename(tmpName, path)
+				} else {
+					_ = os.Remove(tmpName)
+				}
+			}
+		}
+	}
+	return id, nil
+}
+
+func sanitizeDeviceID(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			b.WriteRune(r)
+		}
+	}
+	out := b.String()
+	if len(out) > 48 {
+		out = out[:48]
+	}
+	return out
+}

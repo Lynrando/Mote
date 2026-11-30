@@ -194,8 +194,9 @@ func TestOnboardingAutoTriggerAndNonEmptyGuard(t *testing.T) {
 	for _, want := range []string{
 		"Mote",
 		"A fast, quiet local workspace for your notes.",
-		"Data folder",
-		"Change…",
+		"Sync folder",
+		"Local only",
+		"Choose…",
 		"Quick Note",
 		defaultHK,
 		"Skip",
@@ -235,30 +236,30 @@ func TestOnboardingStep1PreferencesAndNavigation(t *testing.T) {
 
 	tt := newOnboardingTester(fx.app, false)
 
-	// 1. Data directory picker updates path pill, genuinely persists bootstrap config, and fires ToastSuccess.
-	customDir := filepath.Join(t.TempDir(), "custom-mote-vault")
-	fx.app.SetOnboardingDataDirPicker(func() (string, error) {
-		return customDir, nil
+	// 1. Sync folder picker updates path pill, persists <data_dir>/sync.json (without moving SQLite), and fires ToastSuccess.
+	customSyncDir := filepath.Join(t.TempDir(), "custom-mote-sync")
+	fx.app.SetOnboardingSyncDirPicker(func() (string, error) {
+		return customSyncDir, nil
 	})
-	clickOnboardingButton(t, tt, "Change…")
-	if !tt.HasText("custom-mote-vault") {
-		t.Fatalf("expected updated data directory pill 'custom-mote-vault'; texts=%v", tt.Texts())
+	clickOnboardingButton(t, tt, "Choose…")
+	if !tt.HasText("custom-mote-sync") {
+		t.Fatalf("expected updated sync folder pill 'custom-mote-sync'; texts=%v", tt.Texts())
 	}
-	if !tt.HasText("Data folder updated") {
-		t.Errorf("expected ToastSuccess 'Data folder updated'; texts=%v", tt.Texts())
+	if !tt.HasText("Sync folder updated") {
+		t.Errorf("expected ToastSuccess 'Sync folder updated'; texts=%v", tt.Texts())
 	}
-	if got := config.LoadBootstrapDataDir(); got != customDir {
-		t.Fatalf("expected bootstrap data dir %q persisted, got %q", customDir, got)
+	if !tt.HasText("Change…") || !tt.HasText("Clear") {
+		t.Errorf("expected Change… and Clear buttons once sync folder selected; texts=%v", tt.Texts())
 	}
-	loadedCfg, err := config.Load(nil)
-	if err != nil {
-		t.Fatalf("config.Load(nil) after onboarding data dir update: %v", err)
+	syncCfg := config.LoadSyncConfig(fx.dir)
+	if !syncCfg.Enabled || !config.SameDataDirPath(syncCfg.SyncDir, customSyncDir) {
+		t.Fatalf("expected <data_dir>/sync.json enabled=%v sync_dir=%q, want enabled=true sync_dir=%q", syncCfg.Enabled, syncCfg.SyncDir, customSyncDir)
 	}
-	if loadedCfg.DataDir != customDir {
-		t.Fatalf("expected config.Load(nil).DataDir = %q, got %q", customDir, loadedCfg.DataDir)
+	if _, err := os.Stat(filepath.Join(customSyncDir, "mote.db")); !os.IsNotExist(err) {
+		t.Fatalf("sync folder MUST NEVER contain mote.db, stat err=%v", err)
 	}
 	// Verify zero CLI/developer jargon appears in Onboarding chrome.
-	for _, jargon := range []string{"--data", "CLI and MCP"} {
+	for _, jargon := range []string{"--data", "CLI and MCP", "OpLog", "SQLite", "HLC"} {
 		if tt.HasText(jargon) {
 			t.Errorf("Onboarding Step 1 must not show developer jargon %q; texts=%v", jargon, tt.Texts())
 		}
@@ -509,8 +510,8 @@ func TestOnboardingHeadless1440x900Renders(t *testing.T) {
 	fx := newEmptyOnboardingFixture(t)
 	defer fx.cleanup()
 
-	// Use clean "~/.mote" path display for authentic visual verification.
-	fx.app.onboardingUI().dataDirOverride = "~/.mote"
+	// Use clean local-only default state for authentic visual verification.
+	fx.app.onboardingUI().syncDirOverride = ""
 
 	// 1. Step 1 under Light Apple Glass theme (airy frost backdrop + pure white glass cards).
 	ttLight := newOnboardingTester(fx.app, false)
@@ -573,7 +574,7 @@ func TestOnboardingStep1ZeroVerticalJumpOnInlineToggle(t *testing.T) {
 		return 0
 	}
 
-	changeYBefore := findBtnY("Change…")
+	changeYBefore := findBtnY("Choose…")
 
 	// Toggle Quick Note hotkey recorder open -> expands footer hint inside Card 2.
 	defaultHK := "⌥ Space"
@@ -584,26 +585,26 @@ func TestOnboardingStep1ZeroVerticalJumpOnInlineToggle(t *testing.T) {
 	if !tt.HasText("Press shortcut…") {
 		t.Fatalf("expected hotkey recording state open; texts=%v", tt.Texts())
 	}
-	changeYWhileRecording := findBtnY("Change…")
+	changeYWhileRecording := findBtnY("Choose…")
 	if changeYWhileRecording != changeYBefore {
-		t.Fatalf("Onboarding Step 1 jumped vertically when opening hotkey recorder: Change… Y %.2f -> %.2f",
+		t.Fatalf("Onboarding Step 1 jumped vertically when opening hotkey recorder: Choose… Y %.2f -> %.2f",
 			changeYBefore, changeYWhileRecording)
 	}
 
-	// Cancel hotkey recording and open inline Data Folder editor -> header & top card must not jump.
+	// Cancel hotkey recording and open inline Sync Folder editor -> header & top card must not jump.
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 	st := fx.app.onboardingUI()
 	onboardingStateMu.Lock()
-	st.editingDataDir = true
-	st.dataDirDraft = fx.dir
+	st.editingSyncDir = true
+	st.syncDirDraft = fx.dir
 	onboardingStateMu.Unlock()
 	tt.Frame()
 	tt.Frame()
 
-	changeYWhileEditingDir := findBtnY("Change…")
+	changeYWhileEditingDir := findBtnY("Choose…")
 	if changeYWhileEditingDir != changeYBefore {
-		t.Fatalf("Onboarding Step 1 jumped vertically when opening inline folder editor: Change… Y %.2f -> %.2f",
+		t.Fatalf("Onboarding Step 1 jumped vertically when opening inline folder editor: Choose… Y %.2f -> %.2f",
 			changeYBefore, changeYWhileEditingDir)
 	}
 }

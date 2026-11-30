@@ -20,6 +20,7 @@ import (
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/store/db/sqlite"
 	"github.com/Lynrando/Mote/internal/store/storage/local"
+	"github.com/Lynrando/Mote/internal/syncfolder"
 )
 
 const (
@@ -201,6 +202,21 @@ func openDirectLocalClient(ctx context.Context, dataDir, token string) (*Client,
 	ops := noteops.NewService(store, broker)
 	desktopSettings := config.NewDesktopSettingsStore(cfg)
 
+	syncCfg := config.LoadSyncConfig(cfg.DataDir)
+	syncDir := ""
+	if syncCfg.Enabled {
+		syncDir = syncCfg.SyncDir
+	}
+	syncMgr, err := syncfolder.New(syncfolder.Options{
+		Store:   store,
+		DataDir: cfg.DataDir,
+		SyncDir: syncDir,
+	})
+	if err != nil {
+		_ = store.Close()
+		return nil, nil, fmt.Errorf("init sync folder manager: %w", err)
+	}
+
 	srv := server.New(server.Dependencies{
 		Config:          cfg,
 		Store:           store,
@@ -208,6 +224,7 @@ func openDirectLocalClient(ctx context.Context, dataDir, token string) (*Client,
 		BlobService:     blobSvc,
 		NoteOps:         ops,
 		DesktopSettings: desktopSettings,
+		SyncManager:     syncMgr,
 		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Version:         "cli-direct",
 	})
@@ -216,6 +233,9 @@ func openDirectLocalClient(ctx context.Context, dataDir, token string) (*Client,
 		Transport: handlerRoundTripper{handler: srv.Handler()},
 	}
 	cleanup := func() {
+		if syncMgr != nil {
+			syncMgr.Close()
+		}
 		_ = store.Close()
 	}
 	return NewClient("http://127.0.0.1", token, memClient), cleanup, nil
@@ -237,9 +257,30 @@ func openDirectMCPEngine(ctx context.Context, dataDir string) (*mcp.Engine, func
 		return nil, nil, fmt.Errorf("open local mote db (%s): %w", cfg.DBPath(), err)
 	}
 
+	syncCfg := config.LoadSyncConfig(cfg.DataDir)
+	syncDir := ""
+	if syncCfg.Enabled {
+		syncDir = syncCfg.SyncDir
+	}
+	syncMgr, err := syncfolder.New(syncfolder.Options{
+		Store:   store,
+		DataDir: cfg.DataDir,
+		SyncDir: syncDir,
+	})
+	if err != nil {
+		_ = store.Close()
+		return nil, nil, fmt.Errorf("init sync folder manager: %w", err)
+	}
+	if syncMgr.Enabled() {
+		syncMgr.Start(ctx)
+	}
+
 	ops := noteops.NewService(store, events.NewBroker())
 	engine := mcp.NewEngine(ops, "cli-direct")
 	cleanup := func() {
+		if syncMgr != nil {
+			syncMgr.Close()
+		}
 		_ = store.Close()
 	}
 	return engine, cleanup, nil

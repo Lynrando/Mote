@@ -5,8 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/Lynrando/Mote/internal/model"
 )
@@ -21,6 +21,11 @@ type queryable interface {
 type SQLStore struct {
 	writer *sql.DB
 	reader *sql.DB
+
+	syncMu           sync.RWMutex
+	syncCapture      bool
+	hlc              *hlcClock
+	onLocalSyncWrite func()
 }
 
 // NewSQLStore wraps pre-configured writer and reader *sql.DB handles.
@@ -60,19 +65,7 @@ func (s *SQLStore) Ping(ctx context.Context) error {
 }
 
 func (s *SQLStore) WithTx(ctx context.Context, fn func(tx Tx) error) error {
-	rawTx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin tx: %w", err)
-	}
-	tx := &sqlTx{tx: rawTx}
-	if err := fn(tx); err != nil {
-		_ = rawTx.Rollback()
-		return err
-	}
-	if err := rawTx.Commit(); err != nil {
-		return fmt.Errorf("commit tx: %w", err)
-	}
-	return nil
+	return s.withTxOpts(ctx, false, fn)
 }
 
 // EnsureBuiltinTagsProperty creates the deterministic global Tags property definition if absent.
@@ -299,7 +292,45 @@ func (s *SQLStore) GetWhiteboard(ctx context.Context, id string) (*model.Whitebo
 // --- Transaction implementation ---
 
 type sqlTx struct {
-	tx *sql.Tx
+	tx             *sql.Tx
+	store          *SQLStore
+	captureOutbox  bool
+	suppressOutbox bool
+	enqueuedCount  int
+}
+
+func queryStringIDs(ctx context.Context, q queryable, query string, args ...any) ([]string, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func queryStringPairs(ctx context.Context, q queryable, query string, args ...any) ([][2]string, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out [][2]string
+	for rows.Next() {
+		var a, b string
+		if err := rows.Scan(&a, &b); err != nil {
+			return nil, err
+		}
+		out = append(out, [2]string{a, b})
+	}
+	return out, rows.Err()
 }
 
 func (t *sqlTx) ListFolders(ctx context.Context) ([]model.Folder, error) {
@@ -322,30 +353,77 @@ func (t *sqlTx) UpsertFolder(ctx context.Context, f model.Folder) error {
 			updated_at = excluded.updated_at,
 			deleted_at = excluded.deleted_at
 	`, f.ID, strPtrArg(f.ParentID), f.Name, f.Icon, f.SortOrder, f.CreatedAt, f.UpdatedAt, int64PtrArg(f.DeletedAt))
-	return err
+	if err != nil {
+		return err
+	}
+	return t.recordOutbox(ctx, SyncEntityFolder, f.ID, SyncOpUpsert, f)
 }
 
 func (t *sqlTx) DeleteFolderRow(ctx context.Context, id string) error {
-	_, err := t.tx.ExecContext(ctx, `DELETE FROM folders WHERE id = ?`, id)
-	return err
+	if _, err := t.tx.ExecContext(ctx, `DELETE FROM folders WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return t.recordOutbox(ctx, SyncEntityFolder, id, SyncOpTombstone, nil)
 }
 
 func (t *sqlTx) ReparentActiveChildFolders(ctx context.Context, oldParentID string, newParentID *string, nowMs int64) error {
-	_, err := t.tx.ExecContext(ctx, `
+	var affected []string
+	if t.capturing() {
+		var err error
+		affected, err = queryStringIDs(ctx, t.tx, `SELECT id FROM folders WHERE parent_id = ? AND deleted_at IS NULL`, oldParentID)
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := t.tx.ExecContext(ctx, `
 		UPDATE folders
 		SET parent_id = ?, updated_at = ?
 		WHERE parent_id = ? AND deleted_at IS NULL
-	`, strPtrArg(newParentID), nowMs, oldParentID)
-	return err
+	`, strPtrArg(newParentID), nowMs, oldParentID); err != nil {
+		return err
+	}
+	for _, id := range affected {
+		f, err := getFolder(ctx, t.tx, id)
+		if err != nil {
+			return err
+		}
+		if f != nil {
+			if err := t.recordOutbox(ctx, SyncEntityFolder, f.ID, SyncOpUpsert, *f); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (t *sqlTx) ReparentActiveNotesInFolder(ctx context.Context, oldFolderID string, newFolderID *string, nowMs int64) error {
-	_, err := t.tx.ExecContext(ctx, `
+	var affected []string
+	if t.capturing() {
+		var err error
+		affected, err = queryStringIDs(ctx, t.tx, `SELECT id FROM notes WHERE folder_id = ? AND deleted_at IS NULL`, oldFolderID)
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := t.tx.ExecContext(ctx, `
 		UPDATE notes
 		SET folder_id = ?, updated_at = ?
 		WHERE folder_id = ? AND deleted_at IS NULL
-	`, strPtrArg(newFolderID), nowMs, oldFolderID)
-	return err
+	`, strPtrArg(newFolderID), nowMs, oldFolderID); err != nil {
+		return err
+	}
+	for _, id := range affected {
+		n, err := getNote(ctx, t.tx, id)
+		if err != nil {
+			return err
+		}
+		if n != nil {
+			if err := t.recordOutbox(ctx, SyncEntityNote, n.ID, SyncOpUpsert, *n); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (t *sqlTx) ListDatabases(ctx context.Context) ([]model.Database, error) {
@@ -361,6 +439,7 @@ func (t *sqlTx) UpsertDatabase(ctx context.Context, d model.Database) error {
 	if sysJSON == "" {
 		sysJSON = `{"content":true,"edited":true,"created":false}`
 	}
+	d.SystemPropsJSON = sysJSON
 	_, err := t.tx.ExecContext(ctx, `
 		INSERT INTO databases (id, folder_id, name, icon, description, system_props_json, sort_order, created_at, updated_at, deleted_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -374,21 +453,47 @@ func (t *sqlTx) UpsertDatabase(ctx context.Context, d model.Database) error {
 			updated_at        = excluded.updated_at,
 			deleted_at        = excluded.deleted_at
 	`, d.ID, strPtrArg(d.FolderID), d.Name, d.Icon, d.Description, sysJSON, d.SortOrder, d.CreatedAt, d.UpdatedAt, int64PtrArg(d.DeletedAt))
-	return err
+	if err != nil {
+		return err
+	}
+	return t.recordOutbox(ctx, SyncEntityDatabase, d.ID, SyncOpUpsert, d)
 }
 
 func (t *sqlTx) DeleteDatabaseRow(ctx context.Context, id string) error {
-	_, err := t.tx.ExecContext(ctx, `DELETE FROM databases WHERE id = ?`, id)
-	return err
+	if _, err := t.tx.ExecContext(ctx, `DELETE FROM databases WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return t.recordOutbox(ctx, SyncEntityDatabase, id, SyncOpTombstone, nil)
 }
 
 func (t *sqlTx) ReparentActiveDatabasesInFolder(ctx context.Context, oldFolderID string, newFolderID *string, nowMs int64) error {
-	_, err := t.tx.ExecContext(ctx, `
+	var affected []string
+	if t.capturing() {
+		var err error
+		affected, err = queryStringIDs(ctx, t.tx, `SELECT id FROM databases WHERE folder_id = ? AND deleted_at IS NULL`, oldFolderID)
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := t.tx.ExecContext(ctx, `
 		UPDATE databases
 		SET folder_id = ?, updated_at = ?
 		WHERE folder_id = ? AND deleted_at IS NULL
-	`, strPtrArg(newFolderID), nowMs, oldFolderID)
-	return err
+	`, strPtrArg(newFolderID), nowMs, oldFolderID); err != nil {
+		return err
+	}
+	for _, id := range affected {
+		d, err := getDatabase(ctx, t.tx, id)
+		if err != nil {
+			return err
+		}
+		if d != nil {
+			if err := t.recordOutbox(ctx, SyncEntityDatabase, d.ID, SyncOpUpsert, *d); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (t *sqlTx) ListPropertyDefs(ctx context.Context) ([]model.PropertyDefinition, error) {
@@ -412,17 +517,37 @@ func (t *sqlTx) UpsertPropertyDef(ctx context.Context, p model.PropertyDefinitio
 			updated_at  = excluded.updated_at,
 			deleted_at  = excluded.deleted_at
 	`, p.ID, strPtrArg(p.DatabaseID), p.Name, p.Type, p.ConfigJSON, p.SortOrder, p.CreatedAt, p.UpdatedAt, int64PtrArg(p.DeletedAt))
-	return err
+	if err != nil {
+		return err
+	}
+	return t.recordOutbox(ctx, SyncEntityPropertyDef, p.ID, SyncOpUpsert, p)
 }
 
 func (t *sqlTx) DeletePropertyDefRow(ctx context.Context, id string) error {
-	_, err := t.tx.ExecContext(ctx, `DELETE FROM property_definitions WHERE id = ?`, id)
-	return err
+	if _, err := t.tx.ExecContext(ctx, `DELETE FROM property_definitions WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return t.recordOutbox(ctx, SyncEntityPropertyDef, id, SyncOpTombstone, nil)
 }
 
 func (t *sqlTx) DeleteNotePropertyValuesByProp(ctx context.Context, propID string) error {
-	_, err := t.tx.ExecContext(ctx, `DELETE FROM note_property_values WHERE property_id = ?`, propID)
-	return err
+	var pairs [][2]string
+	if t.capturing() {
+		var err error
+		pairs, err = queryStringPairs(ctx, t.tx, `SELECT note_id, property_id FROM note_property_values WHERE property_id = ?`, propID)
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := t.tx.ExecContext(ctx, `DELETE FROM note_property_values WHERE property_id = ?`, propID); err != nil {
+		return err
+	}
+	for _, p := range pairs {
+		if err := t.recordOutbox(ctx, SyncEntityNotePropVal, NotePropValSyncID(p[0], p[1]), SyncOpTombstone, nil); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (t *sqlTx) ListViews(ctx context.Context) ([]model.View, error) {
@@ -448,12 +573,17 @@ func (t *sqlTx) UpsertView(ctx context.Context, v model.View) error {
 			updated_at         = excluded.updated_at,
 			deleted_at         = excluded.deleted_at
 	`, v.ID, strPtrArg(v.DatabaseID), v.Name, v.ViewType, v.FilterJSON, v.SortJSON, v.VisiblePropsJSON, v.SortOrder, v.CreatedAt, v.UpdatedAt, int64PtrArg(v.DeletedAt))
-	return err
+	if err != nil {
+		return err
+	}
+	return t.recordOutbox(ctx, SyncEntityView, v.ID, SyncOpUpsert, v)
 }
 
 func (t *sqlTx) DeleteViewRow(ctx context.Context, id string) error {
-	_, err := t.tx.ExecContext(ctx, `DELETE FROM views WHERE id = ?`, id)
-	return err
+	if _, err := t.tx.ExecContext(ctx, `DELETE FROM views WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return t.recordOutbox(ctx, SyncEntityView, id, SyncOpTombstone, nil)
 }
 
 func (t *sqlTx) GetNote(ctx context.Context, id string) (*model.Note, error) {
@@ -465,6 +595,7 @@ func (t *sqlTx) UpsertNote(ctx context.Context, n model.Note) error {
 	if contentStr == "" {
 		contentStr = `{"type":"doc","content":[{"type":"paragraph"}]}`
 	}
+	n.ContentJSON = json.RawMessage(contentStr)
 	pinnedInt := 0
 	if n.Pinned {
 		pinnedInt = 1
@@ -484,7 +615,10 @@ func (t *sqlTx) UpsertNote(ctx context.Context, n model.Note) error {
 			updated_at      = excluded.updated_at,
 			deleted_at      = excluded.deleted_at
 	`, n.ID, strPtrArg(n.FolderID), strPtrArg(n.DatabaseID), n.Title, contentStr, n.PlainText, n.Excerpt, n.CoverBlobHash, pinnedInt, n.CreatedAt, n.UpdatedAt, int64PtrArg(n.DeletedAt))
-	return err
+	if err != nil {
+		return err
+	}
+	return t.recordOutbox(ctx, SyncEntityNote, n.ID, SyncOpUpsert, n)
 }
 
 func (t *sqlTx) DeleteNoteRow(ctx context.Context, id string) error {
@@ -497,13 +631,30 @@ func (t *sqlTx) DeleteNoteRow(ctx context.Context, id string) error {
 	if err := t.DeleteCommentThreadsByNote(ctx, id); err != nil {
 		return err
 	}
-	_, err := t.tx.ExecContext(ctx, `DELETE FROM notes WHERE id = ?`, id)
-	return err
+	if _, err := t.tx.ExecContext(ctx, `DELETE FROM notes WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return t.recordOutbox(ctx, SyncEntityNote, id, SyncOpTombstone, nil)
 }
 
 func (t *sqlTx) DeleteNotePropertyValuesByNote(ctx context.Context, noteID string) error {
-	_, err := t.tx.ExecContext(ctx, `DELETE FROM note_property_values WHERE note_id = ?`, noteID)
-	return err
+	var pairs [][2]string
+	if t.capturing() {
+		var err error
+		pairs, err = queryStringPairs(ctx, t.tx, `SELECT note_id, property_id FROM note_property_values WHERE note_id = ?`, noteID)
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := t.tx.ExecContext(ctx, `DELETE FROM note_property_values WHERE note_id = ?`, noteID); err != nil {
+		return err
+	}
+	for _, p := range pairs {
+		if err := t.recordOutbox(ctx, SyncEntityNotePropVal, NotePropValSyncID(p[0], p[1]), SyncOpTombstone, nil); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (t *sqlTx) GetNotePropertyValue(ctx context.Context, noteID, propID string) (*model.NotePropertyValue, error) {
@@ -536,12 +687,17 @@ func (t *sqlTx) UpsertNotePropertyValue(ctx context.Context, v model.NotePropert
 			updated_at = excluded.updated_at,
 			deleted_at = excluded.deleted_at
 	`, v.NoteID, v.PropertyID, v.ValueType, v.ValueJSON, v.UpdatedAt, int64PtrArg(v.DeletedAt))
-	return err
+	if err != nil {
+		return err
+	}
+	return t.recordOutbox(ctx, SyncEntityNotePropVal, NotePropValSyncID(v.NoteID, v.PropertyID), SyncOpUpsert, v)
 }
 
 func (t *sqlTx) DeleteNotePropertyValueRow(ctx context.Context, noteID, propID string) error {
-	_, err := t.tx.ExecContext(ctx, `DELETE FROM note_property_values WHERE note_id = ? AND property_id = ?`, noteID, propID)
-	return err
+	if _, err := t.tx.ExecContext(ctx, `DELETE FROM note_property_values WHERE note_id = ? AND property_id = ?`, noteID, propID); err != nil {
+		return err
+	}
+	return t.recordOutbox(ctx, SyncEntityNotePropVal, NotePropValSyncID(noteID, propID), SyncOpTombstone, nil)
 }
 
 func (t *sqlTx) GetBlob(ctx context.Context, sha256 string) (*model.Blob, error) {
@@ -559,7 +715,10 @@ func (t *sqlTx) UpsertBlob(ctx context.Context, b model.Blob) error {
 			width      = COALESCE(excluded.width, blobs.width),
 			height     = COALESCE(excluded.height, blobs.height)
 	`, b.SHA256, b.ObjectKey, b.SizeBytes, b.MimeType, intPtrArg(b.Width), intPtrArg(b.Height), b.CreatedAt)
-	return err
+	if err != nil {
+		return err
+	}
+	return t.recordOutbox(ctx, SyncEntityBlob, b.SHA256, SyncOpUpsert, b)
 }
 
 func (t *sqlTx) ListTemplates(ctx context.Context) ([]model.Template, error) {
@@ -575,10 +734,12 @@ func (t *sqlTx) UpsertTemplate(ctx context.Context, tpl model.Template) error {
 	if contentStr == "" {
 		contentStr = `{"type":"doc","content":[{"type":"paragraph"}]}`
 	}
+	tpl.ContentJSON = json.RawMessage(contentStr)
 	tags := tpl.Tags
 	if tags == nil {
 		tags = []string{}
 	}
+	tpl.Tags = tags
 	tagsRaw, err := json.Marshal(tags)
 	if err != nil {
 		return err
@@ -587,6 +748,7 @@ func (t *sqlTx) UpsertTemplate(ctx context.Context, tpl model.Template) error {
 	if props == nil {
 		props = map[string]model.TemplatePropertyDraft{}
 	}
+	tpl.Properties = props
 	propsRaw, err := json.Marshal(props)
 	if err != nil {
 		return err
@@ -599,6 +761,7 @@ func (t *sqlTx) UpsertTemplate(ctx context.Context, tpl model.Template) error {
 			scope = "any"
 		}
 	}
+	tpl.Scope = scope
 	isDefaultInt := 0
 	if tpl.IsDefault {
 		isDefaultInt = 1
@@ -621,26 +784,67 @@ func (t *sqlTx) UpsertTemplate(ctx context.Context, tpl model.Template) error {
 			updated_at      = excluded.updated_at,
 			deleted_at      = excluded.deleted_at
 	`, tpl.ID, strPtrArg(tpl.DatabaseID), isDefaultInt, tpl.Name, tpl.Icon, tpl.Description, scope, tpl.TitlePattern, contentStr, string(tagsRaw), string(propsRaw), tpl.SortOrder, tpl.CreatedAt, tpl.UpdatedAt, int64PtrArg(tpl.DeletedAt))
-	return err
+	if err != nil {
+		return err
+	}
+	return t.recordOutbox(ctx, SyncEntityTemplate, tpl.ID, SyncOpUpsert, tpl)
 }
 
 func (t *sqlTx) ClearDefaultTemplateForDatabase(ctx context.Context, databaseID, exceptTemplateID string, nowMs int64) error {
-	_, err := t.tx.ExecContext(ctx, `
+	var affected []string
+	if t.capturing() {
+		var err error
+		affected, err = queryStringIDs(ctx, t.tx, `SELECT id FROM templates WHERE database_id = ? AND is_default != 0 AND id != ?`, databaseID, exceptTemplateID)
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := t.tx.ExecContext(ctx, `
 		UPDATE templates
 		SET is_default = 0, updated_at = ?
 		WHERE database_id = ? AND is_default != 0 AND id != ?
-	`, nowMs, databaseID, exceptTemplateID)
-	return err
+	`, nowMs, databaseID, exceptTemplateID); err != nil {
+		return err
+	}
+	for _, id := range affected {
+		tpl, err := getTemplate(ctx, t.tx, id)
+		if err != nil {
+			return err
+		}
+		if tpl != nil {
+			if err := t.recordOutbox(ctx, SyncEntityTemplate, tpl.ID, SyncOpUpsert, *tpl); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (t *sqlTx) DeleteTemplateRow(ctx context.Context, id string) error {
-	_, err := t.tx.ExecContext(ctx, `DELETE FROM templates WHERE id = ?`, id)
-	return err
+	if _, err := t.tx.ExecContext(ctx, `DELETE FROM templates WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return t.recordOutbox(ctx, SyncEntityTemplate, id, SyncOpTombstone, nil)
 }
 
 func (t *sqlTx) DeleteTemplatesByDatabase(ctx context.Context, databaseID string) error {
-	_, err := t.tx.ExecContext(ctx, `DELETE FROM templates WHERE database_id = ?`, databaseID)
-	return err
+	var affected []string
+	if t.capturing() {
+		var err error
+		affected, err = queryStringIDs(ctx, t.tx, `SELECT id FROM templates WHERE database_id = ?`, databaseID)
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := t.tx.ExecContext(ctx, `DELETE FROM templates WHERE database_id = ?`, databaseID); err != nil {
+		return err
+	}
+	for _, id := range affected {
+		if err := t.recordOutbox(ctx, SyncEntityTemplate, id, SyncOpTombstone, nil); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (t *sqlTx) ReplaceNoteLinks(ctx context.Context, sourceNoteID string, links []model.NoteLink) error {
@@ -739,6 +943,7 @@ func (t *sqlTx) UpsertWhiteboard(ctx context.Context, wb model.Whiteboard) error
 	if sceneStr == "" {
 		sceneStr = model.DefaultWhiteboardSceneJSON
 	}
+	wb.SceneJSON = json.RawMessage(sceneStr)
 	pinnedInt := 0
 	if wb.Pinned {
 		pinnedInt = 1
@@ -760,30 +965,77 @@ func (t *sqlTx) UpsertWhiteboard(ctx context.Context, wb model.Whiteboard) error
 			updated_at    = excluded.updated_at,
 			deleted_at    = excluded.deleted_at
 	`, wb.ID, strPtrArg(wb.FolderID), wb.Title, sceneStr, wb.ThumbnailSVG, pinnedInt, embeddedInt, wb.CreatedAt, wb.UpdatedAt, int64PtrArg(wb.DeletedAt))
-	return err
+	if err != nil {
+		return err
+	}
+	return t.recordOutbox(ctx, SyncEntityWhiteboard, wb.ID, SyncOpUpsert, wb)
 }
 
 func (t *sqlTx) DeleteWhiteboardRow(ctx context.Context, id string) error {
-	_, err := t.tx.ExecContext(ctx, `DELETE FROM whiteboards WHERE id = ?`, id)
-	return err
+	if _, err := t.tx.ExecContext(ctx, `DELETE FROM whiteboards WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return t.recordOutbox(ctx, SyncEntityWhiteboard, id, SyncOpTombstone, nil)
 }
 
 func (t *sqlTx) ReparentActiveWhiteboardsInFolder(ctx context.Context, oldFolderID string, newFolderID *string, nowMs int64) error {
-	_, err := t.tx.ExecContext(ctx, `
+	var affected []string
+	if t.capturing() {
+		var err error
+		affected, err = queryStringIDs(ctx, t.tx, `SELECT id FROM whiteboards WHERE folder_id = ? AND deleted_at IS NULL`, oldFolderID)
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := t.tx.ExecContext(ctx, `
 		UPDATE whiteboards
 		SET folder_id = ?, updated_at = ?
 		WHERE folder_id = ? AND deleted_at IS NULL
-	`, strPtrArg(newFolderID), nowMs, oldFolderID)
-	return err
+	`, strPtrArg(newFolderID), nowMs, oldFolderID); err != nil {
+		return err
+	}
+	for _, id := range affected {
+		wb, err := getWhiteboard(ctx, t.tx, id)
+		if err != nil {
+			return err
+		}
+		if wb != nil {
+			if err := t.recordOutbox(ctx, SyncEntityWhiteboard, wb.ID, SyncOpUpsert, *wb); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (t *sqlTx) ClearWhiteboardsFolder(ctx context.Context, oldFolderID string, nowMs int64) error {
-	_, err := t.tx.ExecContext(ctx, `
+	var affected []string
+	if t.capturing() {
+		var err error
+		affected, err = queryStringIDs(ctx, t.tx, `SELECT id FROM whiteboards WHERE folder_id = ?`, oldFolderID)
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := t.tx.ExecContext(ctx, `
 		UPDATE whiteboards
 		SET folder_id = NULL, updated_at = ?
 		WHERE folder_id = ?
-	`, nowMs, oldFolderID)
-	return err
+	`, nowMs, oldFolderID); err != nil {
+		return err
+	}
+	for _, id := range affected {
+		wb, err := getWhiteboard(ctx, t.tx, id)
+		if err != nil {
+			return err
+		}
+		if wb != nil {
+			if err := t.recordOutbox(ctx, SyncEntityWhiteboard, wb.ID, SyncOpUpsert, *wb); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func listNoteRevisions(ctx context.Context, q queryable, noteID string, limit int) ([]model.NoteRevision, error) {

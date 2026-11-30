@@ -16,6 +16,7 @@ import (
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/store/db"
+	"github.com/Lynrando/Mote/internal/syncfolder"
 )
 
 // Dependencies bundles all services required to assemble the local Mote HTTP server.
@@ -26,6 +27,7 @@ type Dependencies struct {
 	BlobService     *blob.Service
 	NoteOps         *noteops.Service
 	DesktopSettings *config.DesktopSettingsStore
+	SyncManager     *syncfolder.Manager
 	Logger          *slog.Logger
 	Version         string
 }
@@ -38,6 +40,7 @@ type Server struct {
 	blobSvc         *blob.Service
 	noteOps         *noteops.Service
 	desktopSettings *config.DesktopSettingsStore
+	syncMgr         *syncfolder.Manager
 	mcpHandler      *mcp.HTTPHandler
 	logger          *slog.Logger
 	version         string
@@ -76,6 +79,7 @@ func New(deps Dependencies) *Server {
 		blobSvc:              deps.BlobService,
 		noteOps:              ops,
 		desktopSettings:      desktopSettings,
+		syncMgr:              deps.SyncManager,
 		mcpHandler:           mcpHandler,
 		logger:               deps.Logger,
 		version:              deps.Version,
@@ -100,10 +104,13 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) buildHandler() http.Handler {
 	mux := http.NewServeMux()
 
-	// Health, local meta & desktop settings
+	// Health, local meta, sync folder & desktop settings
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /readyz", s.handleReadyz)
 	mux.HandleFunc("GET /api/v1/meta", s.handleMeta)
+	mux.HandleFunc("GET /api/v1/sync/status", s.handleGetSyncStatus)
+	mux.HandleFunc("PUT /api/v1/sync/config", s.handlePutSyncConfig)
+	mux.HandleFunc("POST /api/v1/sync/now", s.handlePostSyncNow)
 	mux.HandleFunc("GET /api/v1/desktop/settings", s.handleGetDesktopSettings)
 	mux.HandleFunc("PATCH /api/v1/desktop/settings", s.handlePatchDesktopSettings)
 
