@@ -1,0 +1,372 @@
+//go:build !cli
+
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/Lynrando/Mote/internal/config"
+	"github.com/Lynrando/Mote/internal/desktop"
+	"github.com/Lynrando/Mote/internal/quietui/shell"
+	"github.com/Lynrando/Mote/internal/quietui/state"
+	"github.com/Lynrando/Mote/internal/service/noteops"
+)
+
+// desktopSession coordinates the full desktop workspace lifecycle (startup deferral,
+// live in-process Data Folder activation & hot-swapping, embedded HTTP/SSE server
+// lifecycle, AppState rebinding, and graceful shutdown) independently of mygo.App.Run().
+type desktopSession struct {
+	mu       sync.Mutex
+	baseCfg  *config.Config
+	logger   *slog.Logger
+	settings *config.DesktopSettingsStore
+	appState *state.AppState
+	app      *shell.App
+
+	activeDir      string
+	stack          *localStack
+	baseURL        string
+	externalSSEURL string
+	stopStack      func()
+
+	closePinnedWindows func()
+	closed             bool
+}
+
+func openDesktopSession(args []string, logger *slog.Logger) (*desktopSession, error) {
+	if logger == nil {
+		logger = slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	}
+	cfg, err := loadDesktopConfig(args)
+	if err != nil {
+		return nil, err
+	}
+
+	sess := &desktopSession{
+		baseCfg: cfg,
+		logger:  logger,
+	}
+
+	if config.ShouldDeferInitialWorkspace(cfg) {
+		// Clean first run: defer creating ~/.mote until the user confirms or chooses a Data Folder.
+		sess.settings = config.NewInMemoryDesktopSettingsStore(cfg)
+		sess.appState = state.New(state.Deps{
+			DataDir:  "",
+			Settings: sess.settings,
+			Logger:   logger,
+		})
+		sess.app = shell.NewApp(sess.appState)
+		sess.app.SetProposedDataDir(cfg.DataDir)
+		sess.app.SetSeedDemoOnFirstOnboarding(true)
+		sess.app.SetWorkspaceSwitcher(sess.SwitchDataDir)
+		return sess, nil
+	}
+
+	sess.settings = config.NewDesktopSettingsStore(cfg)
+	stack, baseURL, extSSEURL, stopStack, err := startWorkspaceStack(cfg, sess.settings, logger)
+	if err != nil {
+		return nil, err
+	}
+	sess.activeDir = cfg.DataDir
+	sess.stack = stack
+	sess.baseURL = baseURL
+	sess.externalSSEURL = extSSEURL
+	sess.stopStack = stopStack
+
+	sess.appState = state.New(state.Deps{
+		DataDir:        cfg.DataDir,
+		NoteOps:        stack.noteOps,
+		BlobService:    stack.blobSvc,
+		Broker:         stack.broker,
+		Settings:       sess.settings,
+		ExternalSSEURL: extSSEURL,
+		Logger:         logger,
+	})
+	_ = sess.appState.Refresh(context.Background())
+
+	initPrefs := sess.appState.Prefs()
+	if initPrefs.OnboardingCompleted && !initPrefs.DemoSeeded {
+		// Existing workspace that already completed onboarding: seed starter demo once without re-triggering onboarding.
+		if _, err := stack.noteOps.SeedDemoWorkspace(context.Background(), noteops.SeedDemoInput{}); err != nil {
+			logger.Warn("failed to seed demo workspace on launch", "error", err)
+		} else {
+			_ = sess.appState.UpdatePrefs(func(p *state.UIPrefs) {
+				p.DemoSeeded = true
+			})
+			_ = sess.appState.Refresh(context.Background())
+		}
+	}
+
+	sess.app = shell.NewApp(sess.appState)
+	if !initPrefs.OnboardingCompleted && !initPrefs.DemoSeeded {
+		sess.app.SetSeedDemoOnFirstOnboarding(true)
+	}
+	sess.app.SetWorkspaceSwitcher(sess.SwitchDataDir)
+	return sess, nil
+}
+
+func startWorkspaceStack(
+	cfg *config.Config,
+	settings *config.DesktopSettingsStore,
+	logger *slog.Logger,
+) (stack *localStack, baseURL string, externalSSEURL string, stopFn func(), err error) {
+	srvCtx, cancelSrv := context.WithCancel(context.Background())
+	stack, err = buildLocalStackWithSettings(srvCtx, cfg, settings, logger)
+	if err != nil {
+		cancelSrv()
+		return nil, "", "", nil, err
+	}
+	baseURL, externalSSEURL, stopFn, err = attachOrServeStack(srvCtx, cancelSrv, cfg, stack, logger)
+	if err != nil {
+		cancelSrv()
+		stack.close()
+		return nil, "", "", nil, err
+	}
+	return stack, baseURL, externalSSEURL, stopFn, nil
+}
+
+func attachOrServeStack(
+	srvCtx context.Context,
+	cancelSrv context.CancelFunc,
+	cfg *config.Config,
+	stack *localStack,
+	logger *slog.Logger,
+) (baseURL string, externalSSEURL string, stopFn func(), err error) {
+	// 1. If a local Mote server for THIS EXACT DataDir already owns --addr, subscribe to its SSE stream.
+	if existingURL, ok := desktop.ProbeExistingServerForDataDir(context.Background(), cfg.Addr, cfg.DataDir); ok {
+		logger.Info("connecting to existing local mote server for live SSE sync", "url", existingURL, "data_dir", cfg.DataDir)
+		return existingURL, existingURL + "/api/v1/events", func() {
+			cancelSrv()
+			stack.close()
+		}, nil
+	}
+
+	// 2. Start embedded local Go HTTP/SSE/MCP server in background (writes <data_dir>/server.json for CLI/MCP).
+	ln, listenErr := net.Listen("tcp", cfg.Addr)
+	if listenErr != nil {
+		logger.Warn("configured addr unavailable, falling back to ephemeral loopback port",
+			"addr", cfg.Addr,
+			"error", listenErr,
+		)
+		ln, listenErr = net.Listen("tcp", "127.0.0.1:0")
+		if listenErr != nil {
+			return "", "", nil, listenErr
+		}
+	}
+
+	baseURL = desktop.BaseURLForAddr(ln.Addr().String())
+	srvDone := make(chan struct{})
+	go func() {
+		defer close(srvDone)
+		if serveErr := stack.server.ServeListener(srvCtx, ln); serveErr != nil {
+			logger.Error("embedded local server exited with error", "error", serveErr)
+		}
+	}()
+
+	// Wait briefly until server.json is visible on disk so immediate CLI calls discover this workspace cleanly.
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if _, readErr := config.ReadServerInfo(cfg.DataDir); readErr == nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	return baseURL, "", func() {
+		cancelSrv()
+		<-srvDone
+		stack.close()
+	}, nil
+}
+
+// SetClosePinnedWindows registers the desktop window-manager hook that flushes and closes
+// open Pinned Note windows before switching workspaces live.
+func (s *desktopSession) SetClosePinnedWindows(fn func()) {
+	s.mu.Lock()
+	s.closePinnedWindows = fn
+	s.mu.Unlock()
+}
+
+// Start begins AppState's background broker/SSE refresh loops (for headless tests; desktop.Run
+// calls appState.Start inside mygo.App.WhenReady).
+func (s *desktopSession) Start() {
+	if s.appState != nil {
+		s.appState.Start(context.Background())
+	}
+}
+
+// DataDir returns the currently materialized DataDir (or "" while deferred).
+func (s *desktopSession) DataDir() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.activeDir
+}
+
+// BaseURL returns the active local HTTP server base URL (or "" while deferred).
+func (s *desktopSession) BaseURL() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.baseURL
+}
+
+// SwitchDataDir activates a deferred workspace or live hot-swaps the active workspace to rawDir
+// without restarting the process. If opening or validating rawDir fails, the previous workspace
+// and user bootstrap config remain untouched.
+func (s *desktopSession) SwitchDataDir(rawDir string, opts shell.WorkspaceSwitchOptions) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.closed {
+		return "", errors.New("desktop session is closed")
+	}
+
+	targetDir, err := config.ValidateDataDirCandidate(rawDir)
+	if err != nil {
+		return "", err
+	}
+
+	// Fast path: already active on the requested DataDir.
+	if s.stack != nil && config.SameDataDirPath(s.activeDir, targetDir) {
+		savedDir, err := config.SaveBootstrapDataDir(targetDir)
+		if err != nil {
+			return "", err
+		}
+		if opts.OverrideQuickNoteHotkey != nil {
+			hk := *opts.OverrideQuickNoteHotkey
+			if _, updErr := s.settings.Update(config.DesktopSettingsPatch{QuickNoteHotkey: &hk}); updErr != nil {
+				s.logger.Warn("failed to persist quick note shortcut on workspace confirmation", "error", updErr)
+			}
+		}
+		if opts.MarkOnboardingCompleted {
+			_ = s.appState.UpdatePrefs(func(p *state.UIPrefs) {
+				p.OnboardingCompleted = true
+				p.DemoSeeded = true
+			})
+		}
+		if !opts.KeepOnboardingOpen {
+			s.app.ResetAfterWorkspaceSwitch(false)
+		}
+		return savedDir, nil
+	}
+
+	// Build next Config derived from baseCfg but pointing at targetDir.
+	nextCfg := *s.baseCfg
+	nextCfg.DataDir = targetDir
+	if err := nextCfg.Finalize(); err != nil {
+		return "", err
+	}
+
+	// Phase 1: Open & verify the new SQLite + CAS storage BEFORE tearing down the old workspace
+	// or writing bootstrap.json, so errors leave the existing session completely intact.
+	nextCtx, cancelNext := context.WithCancel(context.Background())
+	nextStack, err := buildLocalStackWithSettings(nextCtx, &nextCfg, s.settings, s.logger)
+	if err != nil {
+		cancelNext()
+		return "", err
+	}
+
+	// Persist user bootstrap config now that targetDir has been proven valid and writable.
+	savedDir, err := config.SaveBootstrapDataDir(nextCfg.DataDir)
+	if err != nil {
+		cancelNext()
+		nextStack.close()
+		return "", err
+	}
+
+	// Phase 2: Flush & cleanly tear down previous workspace (freeing cfg.Addr & removing old server.json).
+	if s.stack != nil {
+		if s.app != nil {
+			s.app.FlushBeforeWorkspaceSwitch()
+		}
+		if s.closePinnedWindows != nil {
+			s.closePinnedWindows()
+		}
+		if s.stopStack != nil {
+			s.stopStack()
+		}
+		s.stack = nil
+		s.stopStack = nil
+		s.baseURL = ""
+		s.externalSSEURL = ""
+		s.activeDir = ""
+	}
+
+	// Phase 3: Rebind shared DesktopSettingsStore to <savedDir>/desktop.json (applying any staged Step 1 hotkey).
+	if err := s.settings.Rebind(&nextCfg, opts.OverrideQuickNoteHotkey); err != nil {
+		// Log shortcut registration errors non-fatally; the workspace switch itself still succeeds.
+		s.logger.Warn("desktop settings rebind reported warning", "data_dir", savedDir, "error", err)
+	}
+
+	// Phase 4: Start embedded HTTP/SSE server for the new workspace (writes <savedDir>/server.json).
+	baseURL, extSSEURL, stopNext, err := attachOrServeStack(nextCtx, cancelNext, &nextCfg, nextStack, s.logger)
+	if err != nil {
+		cancelNext()
+		nextStack.close()
+		return "", err
+	}
+
+	s.activeDir = savedDir
+	s.stack = nextStack
+	s.baseURL = baseURL
+	s.externalSSEURL = extSSEURL
+	s.stopStack = stopNext
+
+	// Phase 5: Atomically rebind AppState and reset transient shell UI state.
+	if err := s.appState.Rebind(state.Deps{
+		DataDir:        savedDir,
+		NoteOps:        nextStack.noteOps,
+		BlobService:    nextStack.blobSvc,
+		Broker:         nextStack.broker,
+		Settings:       s.settings,
+		ExternalSSEURL: extSSEURL,
+		Logger:         s.logger,
+	}); err != nil {
+		return "", err
+	}
+
+	if opts.MarkOnboardingCompleted {
+		_ = s.appState.UpdatePrefs(func(p *state.UIPrefs) {
+			p.OnboardingCompleted = true
+			p.DemoSeeded = true
+		})
+	}
+
+	if s.app != nil {
+		s.app.ResetAfterWorkspaceSwitch(opts.KeepOnboardingOpen)
+	}
+
+	return savedDir, nil
+}
+
+// Close shuts down the native shell, AppState, and any active workspace stack cleanly.
+// When called while the workspace is still deferred, zero files are created on disk.
+func (s *desktopSession) Close() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	stopStack := s.stopStack
+	s.stopStack = nil
+	s.stack = nil
+	app := s.app
+	appState := s.appState
+	s.mu.Unlock()
+
+	if app != nil {
+		app.Close()
+	}
+	if appState != nil {
+		appState.Close()
+	}
+	if stopStack != nil {
+		stopStack()
+	}
+}

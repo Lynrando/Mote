@@ -55,6 +55,7 @@ type Options struct {
 	OnQuickNoteShown    func()
 	BuildPinnedNoteView  func(noteID string, hooks PinnedNoteHooks) func(c *ui.Context)
 	BindPinNoteOpener    func(pinFn func(noteID string))
+	BindPinnedCloser     func(closeAllFn func())
 	BuildExternalMDView  func(filePath string, hooks ExternalMDHooks) func(c *ui.Context)
 	InitialMarkdownFiles []string
 	FocusMainNote        func(noteID string)
@@ -328,6 +329,12 @@ func BuildTrayIconPNG() []byte {
 // ProbeExistingServer checks whether a local Mote server is already responding on addr
 // by querying GET /api/v1/meta and verifying app == "mote".
 func ProbeExistingServer(ctx context.Context, addr string) (string, bool) {
+	return ProbeExistingServerForDataDir(ctx, addr, "")
+}
+
+// ProbeExistingServerForDataDir checks whether a local Mote server is already responding on addr
+// and (when expectedDataDir is non-empty) verifies its reported data_dir matches expectedDataDir.
+func ProbeExistingServerForDataDir(ctx context.Context, addr, expectedDataDir string) (string, bool) {
 	baseURL := BaseURLForAddr(addr)
 	probeCtx, cancel := context.WithTimeout(ctx, 600*time.Millisecond)
 	defer cancel()
@@ -347,7 +354,8 @@ func ProbeExistingServer(ctx context.Context, addr string) (string, bool) {
 		return "", false
 	}
 	var meta struct {
-		App string `json:"app"`
+		App     string `json:"app"`
+		DataDir string `json:"data_dir"`
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
 	if err != nil || json.Unmarshal(body, &meta) != nil {
@@ -355,6 +363,11 @@ func ProbeExistingServer(ctx context.Context, addr string) (string, bool) {
 	}
 	if meta.App != "mote" {
 		return "", false
+	}
+	if strings.TrimSpace(expectedDataDir) != "" && strings.TrimSpace(meta.DataDir) != "" {
+		if !config.SameDataDirPath(meta.DataDir, expectedDataDir) {
+			return "", false
+		}
 	}
 	return baseURL, true
 }
@@ -792,6 +805,9 @@ func Run(opts Options) error {
 	})
 	if opts.BindPinNoteOpener != nil {
 		opts.BindPinNoteOpener(pinnedMgr.PinNote)
+	}
+	if opts.BindPinnedCloser != nil {
+		opts.BindPinnedCloser(pinnedMgr.CloseAll)
 	}
 
 	extMDMgr = NewExternalMDWindowManager(ExternalMDWindowManagerConfig{

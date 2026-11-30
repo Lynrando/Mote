@@ -43,7 +43,11 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	payload := map[string]any{"ok": true}
+	if s.cfg != nil && s.cfg.DataDir != "" {
+		payload["data_dir"] = s.cfg.DataDir
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {

@@ -808,6 +808,14 @@ func (s *ExternalMDSession) SaveToMote(folderID *string) (string, error) {
 		return existingID, nil
 	}
 
+	if s.st != nil && s.st.NoteOps() == nil && s.app != nil {
+		if err := s.app.EnsureWorkspaceActive(); err != nil {
+			s.toaster.Show(design.NewToast(design.ToastError, "Failed to save to Mote").Description(err.Error()))
+			s.invalidate()
+			return "", err
+		}
+	}
+
 	if s.st == nil || s.st.NoteOps() == nil {
 		err := errors.New("workspace note service unavailable")
 		s.toaster.Show(design.NewToast(design.ToastError, "Failed to save to Mote").Description(err.Error()))
@@ -871,6 +879,14 @@ func (s *ExternalMDSession) UpdateInMote() (string, error) {
 	if existingID == "" {
 		return s.SaveToMote(nil)
 	}
+	if s.st != nil && s.st.NoteOps() == nil && s.app != nil {
+		if err := s.app.EnsureWorkspaceActive(); err != nil {
+			s.toaster.Show(design.NewToast(design.ToastError, "Failed to save to Mote").Description(err.Error()))
+			s.invalidate()
+			return "", err
+		}
+	}
+
 	if s.st == nil || s.st.NoteOps() == nil {
 		err := errors.New("workspace note service unavailable")
 		s.toaster.Show(design.NewToast(design.ToastError, "Failed to update in Mote").Description(err.Error()))

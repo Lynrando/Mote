@@ -61,14 +61,17 @@ type onboardingUIState struct {
 	editingDataDir  bool
 	dataDirDraft    string
 	dataDirSaved    bool
+	dataDirExisting bool
 	dataDirFocus    bool
 
 	// Step 1: Quick Note hotkey recorder
-	hotkeyRecording  bool
-	hotkeyNeedFocus  bool
-	pendingHotkeySet bool
-	pendingHotkeyAcc string
-	hotkeyErr        string
+	hotkeyRecording   bool
+	hotkeyNeedFocus   bool
+	pendingHotkeySet  bool
+	pendingHotkeyAcc  string
+	hotkeyModified    bool
+	hotkeyOverrideVal string
+	hotkeyErr         string
 
 	// Step 2: Copy-only import & starter sample workspace state
 	importing       bool
@@ -217,13 +220,85 @@ func (a *App) SetOnboardingImportPicker(fn func() (string, error)) {
 	onboardingStateMu.Unlock()
 }
 
+func (a *App) activateOnboardingWorkspace() bool {
+	if !a.HasWorkspaceSwitcher() {
+		return true
+	}
+	st := a.onboardingUI()
+	onboardingStateMu.Lock()
+	overrideDir := strings.TrimSpace(st.dataDirOverride)
+	var hkOverride *string
+	if st.hotkeyModified {
+		val := st.hotkeyOverrideVal
+		hkOverride = &val
+	}
+	onboardingStateMu.Unlock()
+
+	targetDir := overrideDir
+	if targetDir == "" {
+		targetDir = a.ActiveOrProposedDataDir()
+	}
+
+	needsActivation := a.IsWorkspaceDeferred()
+	if !needsActivation && overrideDir != "" && !config.SameDataDirPath(a.st.DataDir(), overrideDir) {
+		needsActivation = true
+	}
+	if !needsActivation {
+		if hkOverride != nil {
+			acc := *hkOverride
+			_ = a.UpdateDesktopSettings(config.DesktopSettingsPatch{QuickNoteHotkey: &acc})
+			onboardingStateMu.Lock()
+			st.hotkeyModified = false
+			st.hotkeyOverrideVal = ""
+			onboardingStateMu.Unlock()
+		}
+		return true
+	}
+
+	savedDir, err := a.switchWorkspaceLive(targetDir, WorkspaceSwitchOptions{
+		KeepOnboardingOpen:      true,
+		OverrideQuickNoteHotkey: hkOverride,
+	})
+	if err != nil {
+		a.ToastError("Failed to open data folder", err.Error())
+		return false
+	}
+	onboardingStateMu.Lock()
+	st.dataDirOverride = savedDir
+	st.dataDirDraft = savedDir
+	st.editingDataDir = false
+	st.hotkeyModified = false
+	st.hotkeyOverrideVal = ""
+	onboardingStateMu.Unlock()
+	return true
+}
+
+func (a *App) advanceOnboardingToStep2() {
+	if !a.activateOnboardingWorkspace() {
+		return
+	}
+	st := a.onboardingUI()
+	onboardingStateMu.Lock()
+	st.step = 1
+	st.needsStepFocus = true
+	st.editingDataDir = false
+	st.hotkeyRecording = false
+	st.hotkeyNeedFocus = false
+	onboardingStateMu.Unlock()
+	a.st.Invalidate()
+}
+
 func (a *App) finishOnboarding(navigateHome bool) {
+	if !a.activateOnboardingWorkspace() {
+		return
+	}
+
 	a.onboardingReplay = false
 	a.onboardingDismissed = true
 
 	st := a.onboardingUI()
 	onboardingStateMu.Lock()
-	wantSeedDemo := st.seedDemoAllowed && st.seedDemoEnabled
+	wantSeedDemo := navigateHome && st.seedDemoAllowed && st.seedDemoEnabled
 	st.seedDemoAllowed = false
 	st.autoLatched = false
 	st.step = 0
@@ -248,9 +323,7 @@ func (a *App) finishOnboarding(navigateHome bool) {
 
 	_ = a.st.UpdatePrefs(func(p *state.UIPrefs) {
 		p.OnboardingCompleted = true
-		if seededDemo || wantSeedDemo {
-			p.DemoSeeded = true
-		}
+		p.DemoSeeded = true
 	})
 	if navigateHome || seededDemo {
 		a.selectedFolderID = ""
@@ -322,14 +395,7 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 				if step == 0 {
 					if renderOnboardingPrimaryPill(c, "onboarding-next-btn", "Next ↵", wantPrimaryFocus) {
 						actionHandledThisFrame = true
-						onboardingStateMu.Lock()
-						st.step = 1
-						st.needsStepFocus = true
-						st.editingDataDir = false
-						st.hotkeyRecording = false
-						st.hotkeyNeedFocus = false
-						onboardingStateMu.Unlock()
-						a.st.Invalidate()
+						a.advanceOnboardingToStep2()
 					}
 				} else {
 					if renderOnboardingPrimaryPill(c, "onboarding-finish-btn", "Get started ↵", wantPrimaryFocus) {
@@ -465,11 +531,7 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 		} else if !editingDirNow && !recordingNow && !hotkeyRecording && !c.FocusTakesText() &&
 			c.Shortcut(0, ui.KeyEnter) {
 			if curStep == 0 {
-				onboardingStateMu.Lock()
-				st.step = 1
-				st.needsStepFocus = true
-				onboardingStateMu.Unlock()
-				a.st.Invalidate()
+				a.advanceOnboardingToStep2()
 			} else {
 				a.finishOnboarding(true)
 			}
@@ -537,12 +599,16 @@ func (a *App) renderOnboardingDataDirCard(
 ) {
 	rawDir := strings.TrimSpace(dataDirOverride)
 	if rawDir == "" {
-		rawDir = strings.TrimSpace(a.st.DataDir())
+		rawDir = strings.TrimSpace(a.ActiveOrProposedDataDir())
 	}
 	if rawDir == "" {
 		rawDir = "~/.mote"
 	}
 	displayPath := compactOnboardingPath(rawDir)
+
+	onboardingStateMu.Lock()
+	dataDirExisting := st.dataDirExisting
+	onboardingStateMu.Unlock()
 
 	var footerFn func()
 	if editingDataDir {
@@ -599,7 +665,29 @@ func (a *App) renderOnboardingDataDirCard(
 				a.st.Invalidate()
 			}
 		}
+	} else if dataDirExisting {
+		footerFn = func() {
+			ui.Row(c).Key("onboarding-datadir-existing").
+				FillWidth().
+				Padding(8, 0, 0, 0).
+				BorderWidth(0.5, 0, 0, 0).
+				BorderColor(design.ColorSurfaceRim()).
+				Gap(6).
+				AlignItems(ui.Center).
+				Children(func() {
+					design.Icon(c, "check", 13, theme.Hex(0x16a34a))
+					ui.Text(c, "Existing workspace detected — ready to open.").
+						Font(theme.UIFamily()).
+						FontSize(design.TextXS).
+						TextColor(design.ColorMutedForeground()).
+						SingleLine()
+				})
+		}
 	} else if dataDirSaved {
+		statusMsg := "Workspace ready — opens immediately."
+		if !a.HasWorkspaceSwitcher() {
+			statusMsg = "Saved — takes effect on next launch."
+		}
 		footerFn = func() {
 			ui.Row(c).Key("onboarding-datadir-saved").
 				FillWidth().
@@ -610,7 +698,7 @@ func (a *App) renderOnboardingDataDirCard(
 				AlignItems(ui.Center).
 				Children(func() {
 					design.Icon(c, "check", 13, theme.Hex(0x16a34a))
-					ui.Text(c, "Saved — takes effect on next launch.").
+					ui.Text(c, statusMsg).
 						Font(theme.UIFamily()).
 						FontSize(design.TextXS).
 						TextColor(design.ColorMutedForeground()).
@@ -691,9 +779,15 @@ func (a *App) triggerOnboardingDataDirPick(currentDir string) {
 					panicHit = true
 				}
 			}()
+			dialogStart := currentDir
+			if _, statErr := os.Stat(dialogStart); statErr != nil {
+				if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
+					dialogStart = home
+				}
+			}
 			paths, err = mygo.Dialog.Open(mygo.OpenDialogOptions{
 				Title:             "Choose Mote Data Folder",
-				DefaultPath:       currentDir,
+				DefaultPath:       dialogStart,
 				Directory:         true,
 				Multiple:          false,
 				CreateDirectories: true,
@@ -712,6 +806,12 @@ func (a *App) triggerOnboardingDataDirPick(currentDir string) {
 		if len(paths) == 0 || strings.TrimSpace(paths[0]) == "" {
 			return
 		}
+		if !a.IsWorkspaceDeferred() && a.HasWorkspaceSwitcher() {
+			a.queueWorkspaceSwitchFromBackground(paths[0], WorkspaceSwitchOptions{
+				KeepOnboardingOpen: true,
+			}, "Data folder updated")
+			return
+		}
 		a.applyOnboardingDataDir(paths[0])
 	}()
 }
@@ -721,12 +821,54 @@ func (a *App) applyOnboardingDataDir(raw string) {
 	if clean == "" {
 		return
 	}
+
+	st := a.onboardingUI()
+
+	// Clean first run (deferred): validate candidate strictly read-only without creating
+	// directories or databases yet, so changing minds on Step 1 leaves zero orphan folders.
+	if a.IsWorkspaceDeferred() && a.HasWorkspaceSwitcher() {
+		validatedDir, err := config.ValidateDataDirCandidate(clean)
+		if err != nil {
+			a.ToastError("Failed to select data folder", err.Error())
+			return
+		}
+		existing := config.WorkspaceExistsOnDisk(validatedDir)
+		onboardingStateMu.Lock()
+		st.dataDirOverride = validatedDir
+		st.dataDirDraft = validatedDir
+		st.editingDataDir = false
+		st.dataDirSaved = true
+		st.dataDirExisting = existing
+		onboardingStateMu.Unlock()
+		a.ToastSuccess("Data folder updated", compactOnboardingPath(validatedDir))
+		return
+	}
+
+	// Already materialized workspace (e.g., returned via Back from Step 2 or Replay Onboarding):
+	// hot-swap the active workspace live without restarting.
+	if a.HasWorkspaceSwitcher() {
+		savedDir, err := a.switchWorkspaceLive(clean, WorkspaceSwitchOptions{
+			KeepOnboardingOpen: true,
+		})
+		if err != nil {
+			a.ToastError("Failed to switch data folder", err.Error())
+			return
+		}
+		onboardingStateMu.Lock()
+		st.dataDirOverride = savedDir
+		st.dataDirDraft = savedDir
+		st.editingDataDir = false
+		st.dataDirSaved = true
+		onboardingStateMu.Unlock()
+		a.ToastSuccess("Data folder updated", compactOnboardingPath(savedDir))
+		return
+	}
+
 	savedDir, err := config.SaveBootstrapDataDir(clean)
 	if err != nil {
 		a.ToastError("Failed to save data folder", err.Error())
 		return
 	}
-	st := a.onboardingUI()
 	onboardingStateMu.Lock()
 	st.dataDirOverride = savedDir
 	st.dataDirDraft = savedDir
@@ -762,6 +904,10 @@ func (a *App) renderOnboardingHotkeyCard(
 			curAcc = acc
 			onboardingStateMu.Lock()
 			st.hotkeyErr = ""
+			if a.IsWorkspaceDeferred() {
+				st.hotkeyModified = true
+				st.hotkeyOverrideVal = acc
+			}
 			onboardingStateMu.Unlock()
 			if acc == "" {
 				a.ToastSuccess("Quick Note shortcut disabled")

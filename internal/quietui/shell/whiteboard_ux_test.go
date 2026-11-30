@@ -308,3 +308,61 @@ func TestWhiteboardStandaloneAndEmbeddedEscapeFlowAndErrorToast(t *testing.T) {
 		t.Fatalf("expected ToastError 'Failed to load canvas' wired via OnError in Shell; texts=%v", tt.Texts())
 	}
 }
+
+// TestSidebarCrossTypeNoteToWhiteboardSwitchHasNoStaleCanvasError reproduces clicking a
+// Whiteboard row in the Sidebar while viewing a Note (such as "Welcome to Mote") and
+// verifies that MainView refreshes its navigation target mid-frame so the Note ID is
+// NEVER passed to the Whiteboard loader (no spurious "Failed to load canvas" error toast).
+func TestSidebarCrossTypeNoteToWhiteboardSwitchHasNoStaleCanvasError(t *testing.T) {
+	ctx := context.Background()
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+
+	if _, err := fx.ops.SeedDemoWorkspace(ctx, noteops.SeedDemoInput{}); err != nil {
+		t.Fatalf("SeedDemoWorkspace: %v", err)
+	}
+	if err := fx.st.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	fx.app.OpenNote(noteops.DemoNoteWelcomeID)
+	tt := ui.NewTesterWith(fx.app.MainView, 1440, 900, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.SetTitleBar(ui.TitleBar{Height: 44, Left: 76, Bottom: 36})
+	tt.Frame()
+	tt.Frame()
+
+	if fx.app.CurrentRoute() != RouteNote || fx.app.CurrentTarget().ID != noteops.DemoNoteWelcomeID {
+		t.Fatalf("expected initial route on DemoNoteWelcomeID, got route=%v target=%+v",
+			fx.app.CurrentRoute(), fx.app.CurrentTarget())
+	}
+
+	// Click "System Architecture" in the sidebar to switch Note -> Whiteboard mid-frame.
+	if err := tt.Click("System Architecture"); err != nil {
+		t.Fatalf("Click('System Architecture') failed: %v (texts=%v)", err, tt.Texts())
+	}
+	for frame := 0; frame < 3; frame++ {
+		tt.Frame()
+		for _, txt := range tt.Texts() {
+			if strings.Contains(txt, "Failed to load canvas") || strings.Contains(txt, "not found: whiteboard") {
+				t.Fatalf("frame %d rendered spurious stale-target canvas error: %q (texts=%v)", frame, txt, tt.Texts())
+			}
+		}
+	}
+	if fx.app.CurrentRoute() != RouteWhiteboard || fx.app.CurrentTarget().ID != noteops.DemoWhiteboardArchID {
+		t.Fatalf("expected RouteWhiteboard(%s), got route=%v target=%+v",
+			noteops.DemoWhiteboardArchID, fx.app.CurrentRoute(), fx.app.CurrentTarget())
+	}
+
+	// Switch back Whiteboard -> Note via sidebar and verify clean transition as well.
+	if err := tt.Click("Welcome to Mote"); err != nil {
+		t.Fatalf("Click('Welcome to Mote') failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	tt.Frame()
+	if fx.app.CurrentRoute() != RouteNote || fx.app.CurrentTarget().ID != noteops.DemoNoteWelcomeID {
+		t.Fatalf("expected RouteNote(%s), got route=%v target=%+v",
+			noteops.DemoNoteWelcomeID, fx.app.CurrentRoute(), fx.app.CurrentTarget())
+	}
+}

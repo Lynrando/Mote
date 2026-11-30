@@ -3,12 +3,12 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -42,9 +42,6 @@ func resolveTransportMode(opts GlobalOptions) transportMode {
 	if opts.ServerFlagExplicit {
 		return transportStrictHTTP
 	}
-	if opts.DataFlagExplicit {
-		return transportDirectLocal
-	}
 	if opts.ServerEnvExplicit {
 		return transportStrictHTTP
 	}
@@ -60,15 +57,6 @@ func normalizeDataDir(raw string) string {
 	return cfg.DataDir
 }
 
-func sameCleanPath(a, b string) bool {
-	ca, errA := filepath.Abs(a)
-	cb, errB := filepath.Abs(b)
-	if errA != nil || errB != nil {
-		return filepath.Clean(a) == filepath.Clean(b)
-	}
-	return ca == cb
-}
-
 // openClient resolves the transport for a CLI command according to Auto-Direct rules
 // and returns a ready Client plus a cleanup function that MUST be deferred.
 func (r *Runner) openClient(ctx context.Context, opts GlobalOptions) (*Client, func(), error) {
@@ -80,7 +68,7 @@ func (r *Runner) openClient(ctx context.Context, opts GlobalOptions) (*Client, f
 	case transportDirectLocal:
 		return openDirectLocalClient(ctx, opts.DataDir, opts.Token)
 	default:
-		if liveURL, ok := r.probeLocalServer(ctx, opts.DataDir); ok {
+		if liveURL, ok := r.probeLocalServer(ctx, opts.DataDir, !opts.DataFlagExplicit); ok {
 			return NewClient(liveURL, opts.Token, r.HTTPClient), noop, nil
 		}
 		return openDirectLocalClient(ctx, opts.DataDir, opts.Token)
@@ -88,10 +76,13 @@ func (r *Runner) openClient(ctx context.Context, opts GlobalOptions) (*Client, f
 }
 
 // probeLocalServer checks whether a local Mote HTTP server is currently running for dataDir:
-// 1. Reads <data_dir>/server.json and probes GET <url>/healthz (total timeout <= 150ms).
-// 2. Falls back to probing DefaultServerURL (default http://127.0.0.1:5230) when using the
-//    default data directory or an explicitly configured Runner.DefaultServerURL.
-func (r *Runner) probeLocalServer(ctx context.Context, dataDir string) (string, bool) {
+//  1. Reads <data_dir>/server.json and probes GET <url>/healthz (total timeout <= 150ms),
+//     verifying that the server's reported data_dir (when present) matches dataDir.
+//  2. Falls back to probing Runner.DefaultServerURL (when explicitly configured) or
+//     http://127.0.0.1:5230 when allowDefaultFallback is true and dataDir matches the
+//     active default/bootstrap directory — still verifying matching data_dir so commands
+//     never route mutations to a different workspace.
+func (r *Runner) probeLocalServer(ctx context.Context, dataDir string, allowDefaultFallback bool) (string, bool) {
 	normDir := normalizeDataDir(dataDir)
 	candidates := make([]string, 0, 2)
 	addCandidate := func(raw string) {
@@ -113,19 +104,25 @@ func (r *Runner) probeLocalServer(ctx context.Context, dataDir string) (string, 
 
 	if override := strings.TrimSpace(r.DefaultServerURL); override != "" {
 		addCandidate(override)
-	} else if sameCleanPath(normDir, normalizeDataDir(config.DefaultDataDir())) {
-		addCandidate(defaultLocalServerURL)
+	} else if allowDefaultFallback {
+		defaultEffective := config.LoadBootstrapDataDir()
+		if defaultEffective == "" {
+			defaultEffective = config.DefaultDataDir()
+		}
+		if config.SameDataDirPath(normDir, defaultEffective) {
+			addCandidate(defaultLocalServerURL)
+		}
 	}
 
 	for _, baseURL := range candidates {
-		if probeHealthz(ctx, baseURL, r.HTTPClient) {
+		if probeHealthz(ctx, baseURL, normDir, r.HTTPClient) {
 			return baseURL, true
 		}
 	}
 	return "", false
 }
 
-func probeHealthz(ctx context.Context, baseURL string, baseClient *http.Client) bool {
+func probeHealthz(ctx context.Context, baseURL, expectedDataDir string, baseClient *http.Client) bool {
 	probeCtx, cancel := context.WithTimeout(ctx, localProbeTimeout)
 	defer cancel()
 
@@ -155,9 +152,25 @@ func probeHealthz(ctx context.Context, baseURL string, baseClient *http.Client) 
 	if err != nil {
 		return false
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
-	return resp.StatusCode == http.StatusOK
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+
+	// If the server advertises its active data_dir in /healthz, require it to match expectedDataDir
+	// so CLI/MCP never accidentally route mutations into a different workspace.
+	if strings.TrimSpace(expectedDataDir) != "" && len(bytes.TrimSpace(body)) > 0 {
+		var payload struct {
+			DataDir string `json:"data_dir"`
+		}
+		if json.Unmarshal(body, &payload) == nil && strings.TrimSpace(payload.DataDir) != "" {
+			if !config.SameDataDirPath(payload.DataDir, expectedDataDir) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // openDirectLocalClient opens <data_dir>/mote.db (SQLite WAL) + <data_dir>/assets locally

@@ -84,41 +84,7 @@ func NewDesktopSettingsStore(cfg *Config) *DesktopSettingsStore {
 		cfg = Defaults()
 	}
 	path := cfg.DesktopSettingsPath()
-	cur := DefaultDesktopSettings()
-
-	if raw, err := os.ReadFile(path); err == nil && len(raw) > 0 {
-		type diskDesktopSettings struct {
-			QuickNoteHotkey    *string `json:"quicknote_hotkey"`
-			HideOnClose        *bool   `json:"hide_on_close"`
-			AutoLocalizeImages *bool   `json:"auto_localize_images"`
-			AutoCheckUpdates   *bool   `json:"auto_check_updates"`
-		}
-		var disk diskDesktopSettings
-		if json.Unmarshal(raw, &disk) == nil {
-			if disk.QuickNoteHotkey != nil {
-				if hk, err := ValidateQuickNoteHotkey(*disk.QuickNoteHotkey); err == nil {
-					cur.QuickNoteHotkey = hk
-				} else {
-					cur.QuickNoteHotkey = DefaultQuickNoteHotkey
-				}
-			}
-			if disk.HideOnClose != nil {
-				cur.HideOnClose = *disk.HideOnClose
-			}
-			if disk.AutoLocalizeImages != nil {
-				cur.AutoLocalizeImages = *disk.AutoLocalizeImages
-			}
-			if disk.AutoCheckUpdates != nil {
-				cur.AutoCheckUpdates = *disk.AutoCheckUpdates
-			}
-		}
-	}
-
-	if cfg.QuickNoteHotkeyExplicit {
-		if hk, err := ValidateQuickNoteHotkey(cfg.QuickNoteHotkey); err == nil {
-			cur.QuickNoteHotkey = hk
-		}
-	}
+	cur := loadDesktopSettingsFromDisk(path, cfg)
 
 	return &DesktopSettingsStore{
 		path:     path,
@@ -126,8 +92,110 @@ func NewDesktopSettingsStore(cfg *Config) *DesktopSettingsStore {
 	}
 }
 
+// NewInMemoryDesktopSettingsStore initializes an unbacked DesktopSettingsStore (path == "")
+// used during clean first-run deferred onboarding so changing shortcuts applies live without
+// creating any files in ~/.mote before the user confirms a Data Folder.
+func NewInMemoryDesktopSettingsStore(cfg *Config) *DesktopSettingsStore {
+	cur := DefaultDesktopSettings()
+	if cfg != nil && cfg.QuickNoteHotkeyExplicit {
+		if hk, err := ValidateQuickNoteHotkey(cfg.QuickNoteHotkey); err == nil {
+			cur.QuickNoteHotkey = hk
+		}
+	}
+	return &DesktopSettingsStore{
+		path:     "",
+		settings: cur,
+	}
+}
+
+func loadDesktopSettingsFromDisk(path string, cfg *Config) DesktopSettings {
+	cur := DefaultDesktopSettings()
+
+	if strings.TrimSpace(path) != "" {
+		if raw, err := os.ReadFile(path); err == nil && len(raw) > 0 {
+			type diskDesktopSettings struct {
+				QuickNoteHotkey    *string `json:"quicknote_hotkey"`
+				HideOnClose        *bool   `json:"hide_on_close"`
+				AutoLocalizeImages *bool   `json:"auto_localize_images"`
+				AutoCheckUpdates   *bool   `json:"auto_check_updates"`
+			}
+			var disk diskDesktopSettings
+			if json.Unmarshal(raw, &disk) == nil {
+				if disk.QuickNoteHotkey != nil {
+					if hk, err := ValidateQuickNoteHotkey(*disk.QuickNoteHotkey); err == nil {
+						cur.QuickNoteHotkey = hk
+					} else {
+						cur.QuickNoteHotkey = DefaultQuickNoteHotkey
+					}
+				}
+				if disk.HideOnClose != nil {
+					cur.HideOnClose = *disk.HideOnClose
+				}
+				if disk.AutoLocalizeImages != nil {
+					cur.AutoLocalizeImages = *disk.AutoLocalizeImages
+				}
+				if disk.AutoCheckUpdates != nil {
+					cur.AutoCheckUpdates = *disk.AutoCheckUpdates
+				}
+			}
+		}
+	}
+
+	if cfg != nil && cfg.QuickNoteHotkeyExplicit {
+		if hk, err := ValidateQuickNoteHotkey(cfg.QuickNoteHotkey); err == nil {
+			cur.QuickNoteHotkey = hk
+		}
+	}
+	return cur
+}
+
+// Rebind retargets the store to cfg.DesktopSettingsPath(), loading existing workspace desktop
+// settings if present. If overrideQuickNoteHotkey is non-nil (e.g. a shortcut recorded during
+// deferred Onboarding Step 1), that hotkey overrides the loaded value and is persisted atomically
+// to the new desktop.json. Any registered live onApply hook is invoked when settings change.
+func (s *DesktopSettingsStore) Rebind(cfg *Config, overrideQuickNoteHotkey *string) error {
+	if cfg == nil {
+		cfg = Defaults()
+	}
+	nextPath := cfg.DesktopSettingsPath()
+	next := loadDesktopSettingsFromDisk(nextPath, cfg)
+	persistOverride := false
+	if overrideQuickNoteHotkey != nil {
+		hk, err := ValidateQuickNoteHotkey(*overrideQuickNoteHotkey)
+		if err != nil {
+			return err
+		}
+		next.QuickNoteHotkey = hk
+		persistOverride = true
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	prev := s.settings
+	if persistOverride {
+		if err := writeDesktopSettingsAtomic(nextPath, next); err != nil {
+			return err
+		}
+	}
+	if s.onApply != nil && next != prev {
+		if err := s.onApply(prev, next); err != nil {
+			// Still keep the workspace rebound even if the OS rejected the hotkey; fall back to previous hotkey in memory?
+			// Actually report the error so callers know if OS shortcut registration failed, while keeping disk intact.
+			s.path = nextPath
+			s.settings = next
+			return err
+		}
+	}
+	s.path = nextPath
+	s.settings = next
+	return nil
+}
+
 // Path returns the backing JSON file path (<data_dir>/desktop.json).
 func (s *DesktopSettingsStore) Path() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.path
 }
 
