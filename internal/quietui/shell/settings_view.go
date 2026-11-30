@@ -3,6 +3,7 @@ package shell
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -487,11 +488,13 @@ func (a *App) renderSettingsDataDirRow(c *ui.Context, st *settingsViewState) {
 
 	activeDir := strings.TrimSpace(a.st.DataDir())
 	if activeDir == "" {
-		activeDir = config.DefaultDataDir()
+		activeDir = a.ActiveOrProposedDataDir()
 	}
 	displayDir := overrideDir
 	if displayDir == "" {
-		if bootDir := config.LoadBootstrapDataDir(); bootDir != "" {
+		if a.HasWorkspaceSwitcher() {
+			displayDir = activeDir
+		} else if bootDir := config.LoadBootstrapDataDir(); bootDir != "" {
 			displayDir = bootDir
 		} else {
 			displayDir = activeDir
@@ -499,7 +502,7 @@ func (a *App) renderSettingsDataDirRow(c *ui.Context, st *settingsViewState) {
 	}
 	cleanDisplay := filepath.Clean(displayDir)
 	cleanActive := filepath.Clean(activeDir)
-	pendingRestart := savedNotice || (cleanDisplay != "" && cleanActive != "" && cleanDisplay != cleanActive)
+	pendingRestart := !a.HasWorkspaceSwitcher() && (savedNotice || (cleanDisplay != "" && cleanActive != "" && cleanDisplay != cleanActive))
 
 	ui.Column(c).Key("settings-row-datadir").
 		FillWidth().
@@ -655,9 +658,15 @@ func (a *App) triggerSettingsDataDirPick(currentDir string) {
 					panicHit = true
 				}
 			}()
+			dialogStart := currentDir
+			if _, statErr := os.Stat(dialogStart); statErr != nil {
+				if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
+					dialogStart = home
+				}
+			}
 			paths, err = mygo.Dialog.Open(mygo.OpenDialogOptions{
 				Title:             "Choose Mote Data Folder",
-				DefaultPath:       currentDir,
+				DefaultPath:       dialogStart,
 				Directory:         true,
 				Multiple:          false,
 				CreateDirectories: true,
@@ -675,6 +684,13 @@ func (a *App) triggerSettingsDataDirPick(currentDir string) {
 		if len(paths) == 0 || strings.TrimSpace(paths[0]) == "" {
 			return
 		}
+		if a.HasWorkspaceSwitcher() {
+			a.queueWorkspaceSwitchFromBackground(paths[0], WorkspaceSwitchOptions{
+				MarkOnboardingCompleted: true,
+				KeepOnboardingOpen:      false,
+			}, "Switched data folder")
+			return
+		}
 		a.applySettingsDataDir(paths[0])
 	}()
 }
@@ -684,6 +700,21 @@ func (a *App) applySettingsDataDir(raw string) {
 	if clean == "" {
 		return
 	}
+
+	// Live hot-swap when connected to the desktop workspace coordinator (zero restart required).
+	if a.HasWorkspaceSwitcher() {
+		savedDir, err := a.switchWorkspaceLive(clean, WorkspaceSwitchOptions{
+			MarkOnboardingCompleted: true,
+			KeepOnboardingOpen:      false,
+		})
+		if err != nil {
+			a.ToastError("Failed to switch data folder", err.Error())
+			return
+		}
+		a.ToastSuccess("Switched data folder", compactOnboardingPath(savedDir))
+		return
+	}
+
 	savedDir, err := config.SaveBootstrapDataDir(clean)
 	if err != nil {
 		a.ToastError("Failed to save data folder", err.Error())

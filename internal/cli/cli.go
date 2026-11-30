@@ -82,7 +82,11 @@ func defaultGlobalOptions() GlobalOptions {
 	}
 	dataDir := dataEnv
 	if dataDir == "" {
-		dataDir = config.DefaultDataDir()
+		if savedDir := config.LoadBootstrapDataDir(); savedDir != "" {
+			dataDir = savedDir
+		} else {
+			dataDir = config.DefaultDataDir()
+		}
 	}
 
 	return GlobalOptions{
@@ -1573,9 +1577,10 @@ func (r *Runner) runMCP(ctx context.Context, opts GlobalOptions, args []string) 
 
 	default:
 		dataDir := opts.DataDir
+		allowDefaultFallback := !opts.DataFlagExplicit
 		return mcp.RunStdioAuto(ctx, mcp.StdioAutoConfig{
 			ResolveServerURL: func(probeCtx context.Context) (string, bool) {
-				return r.probeLocalServer(probeCtx, dataDir)
+				return r.probeLocalServer(probeCtx, dataDir, allowDefaultFallback)
 			},
 			OpenDirectEngine: func(openCtx context.Context) (*mcp.Engine, func(), error) {
 				return openDirectMCPEngine(openCtx, dataDir)

@@ -1018,6 +1018,12 @@ func hasQuickNoteRichContent(raw json.RawMessage) bool {
 }
 
 func (a *App) saveQuickNote(closeAfter bool) (*noteops.NoteDetail, bool) {
+	if a.IsWorkspaceDeferred() {
+		if err := a.EnsureWorkspaceActive(); err != nil {
+			a.ToastError("Failed to save note", err.Error())
+			return nil, false
+		}
+	}
 	ops := a.st.NoteOps()
 	if ops == nil {
 		return nil, false

@@ -257,8 +257,8 @@ Notes CLI (works with or without the desktop app running!):
   access when no app/server is running.
 
   Global flags:
-    --data <dir>                     Local data directory (env: MOTE_DATA_DIR, default ~/.mote;
-                                     passing --data without --server uses local direct mode)
+    --data <dir>                     Local data directory (env: MOTE_DATA_DIR, default saved workspace or ~/.mote;
+                                     auto-detects <dir>/server.json for live UI sync, falls back to local direct mode)
     --direct                         Force direct in-process SQLite WAL mode (skip HTTP probe)
     --server <url>                   Target explicit Mote HTTP server (env: MOTE_SERVER)
     --token <token>                  Optional auth bearer token (env: MOTE_TOKEN)
@@ -313,6 +313,10 @@ type localStack struct {
 }
 
 func buildLocalStack(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*localStack, error) {
+	return buildLocalStackWithSettings(ctx, cfg, nil, logger)
+}
+
+func buildLocalStackWithSettings(ctx context.Context, cfg *config.Config, desktopSettings *config.DesktopSettingsStore, logger *slog.Logger) (*localStack, error) {
 	store, err := sqlite.Open(ctx, cfg.DBPath())
 	if err != nil {
 		return nil, err
@@ -327,7 +331,9 @@ func buildLocalStack(ctx context.Context, cfg *config.Config, logger *slog.Logge
 	broker := events.NewBroker()
 	blobSvc := blob.NewService(store, localStore, cfg.MaxBlobBytes(), cfg.ThumbCacheDir(), cfg.ThumbCacheMB)
 	ops := noteops.NewService(store, broker)
-	desktopSettings := config.NewDesktopSettingsStore(cfg)
+	if desktopSettings == nil {
+		desktopSettings = config.NewDesktopSettingsStore(cfg)
+	}
 
 	ver, _ := resolvedVersionInfo()
 	srv := server.New(server.Dependencies{

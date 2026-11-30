@@ -3,9 +3,7 @@
 package main
 
 import (
-	"context"
 	"log/slog"
-	"net"
 	"os"
 
 	"github.com/egoist/mygo"
@@ -15,8 +13,6 @@ import (
 	"github.com/Lynrando/Mote/internal/desktop"
 	"github.com/Lynrando/Mote/internal/gallery"
 	"github.com/Lynrando/Mote/internal/quietui/shell"
-	"github.com/Lynrando/Mote/internal/quietui/state"
-	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/updater"
 )
 
@@ -47,11 +43,6 @@ func loadDesktopConfig(args []string) (*config.Config, error) {
 }
 
 func runDesktop(args []string, initialMarkdownFiles []string, _ bool) error {
-	cfg, err := loadDesktopConfig(args)
-	if err != nil {
-		return err
-	}
-
 	// Acquire single-instance lock BEFORE opening SQLite or binding the embedded HTTP server so
 	// running `mote /path/to/file.md` while Mote is already active forwards paths cleanly to the
 	// running instance via OnSecondInstance without spawning a second DB process.
@@ -61,123 +52,37 @@ func runDesktop(args []string, initialMarkdownFiles []string, _ bool) error {
 	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
-
-	// Build direct in-process SQLite WAL + CAS + noteops + broker stack for zero-latency native GPU UI.
-	srvCtx, cancelSrv := context.WithCancel(context.Background())
-	stack, err := buildLocalStack(srvCtx, cfg, logger)
+	sess, err := openDesktopSession(args, logger)
 	if err != nil {
-		cancelSrv()
 		return err
 	}
 
-	var (
-		baseURL        string
-		externalSSEURL string
-		onShutdown     func()
-	)
-
-	// 1. If a local Mote server already owns --addr, subscribe to its SSE stream without port conflict.
-	if existingURL, ok := desktop.ProbeExistingServer(context.Background(), cfg.Addr); ok {
-		logger.Info("connecting to existing local mote server for live SSE sync", "url", existingURL)
-		baseURL = existingURL
-		externalSSEURL = existingURL + "/api/v1/events"
-		onShutdown = func() {
-			cancelSrv()
-			stack.close()
-		}
-	} else {
-		// 2. Start embedded local Go HTTP/SSE/MCP server in background (writes server.json for CLI/MCP).
-		ln, err := net.Listen("tcp", cfg.Addr)
-		if err != nil {
-			logger.Warn("configured addr unavailable, falling back to ephemeral loopback port",
-				"addr", cfg.Addr,
-				"error", err,
-			)
-			ln, err = net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				cancelSrv()
-				stack.close()
-				return err
-			}
-		}
-
-		baseURL = desktop.BaseURLForAddr(ln.Addr().String())
-		srvDone := make(chan struct{})
-		go func() {
-			defer close(srvDone)
-			if err := stack.server.ServeListener(srvCtx, ln); err != nil {
-				logger.Error("embedded local server exited with error", "error", err)
-			}
-		}()
-
-		onShutdown = func() {
-			cancelSrv()
-			<-srvDone
-			stack.close()
-		}
-	}
-
-	// 3. Build pure-native Quiet.md AppState + GPU Desktop Shell (MainView + QuickNoteView).
-	appState := state.New(state.Deps{
-		DataDir:        cfg.DataDir,
-		NoteOps:        stack.noteOps,
-		BlobService:    stack.blobSvc,
-		Broker:         stack.broker,
-		Settings:       stack.desktopSettings,
-		ExternalSSEURL: externalSSEURL,
-		Logger:         logger,
-	})
-	initPrefs := appState.Prefs()
-	if initPrefs.OnboardingCompleted && !initPrefs.DemoSeeded {
-		// Existing workspace that already completed onboarding: seed starter demo once without re-triggering onboarding.
-		if _, err := stack.noteOps.SeedDemoWorkspace(srvCtx, noteops.SeedDemoInput{}); err != nil {
-			logger.Warn("failed to seed demo workspace on launch", "error", err)
-		} else {
-			_ = appState.UpdatePrefs(func(p *state.UIPrefs) {
-				p.DemoSeeded = true
-			})
-			_ = appState.Refresh(srvCtx)
-		}
-	}
-	nativeApp := shell.NewApp(appState)
-	if !initPrefs.OnboardingCompleted && !initPrefs.DemoSeeded {
-		nativeApp.SetSeedDemoOnFirstOnboarding(true)
-	}
-
-	// 4. Configure background auto-update check and launch pure native MyGo GPU desktop shell
+	// Configure background auto-update check and launch pure native MyGo GPU desktop shell
 	// (must run on main goroutine).
 	ver, _ := resolvedVersionInfo()
-	nativeApp.ConfigureUpdater(updater.NewClient(ver, false), nil)
-	nativeApp.StartAutoUpdateCheck()
+	sess.app.ConfigureUpdater(updater.NewClient(ver, false), nil)
+	sess.app.StartAutoUpdateCheck()
 
 	return desktop.Run(desktop.Options{
-		DataDir:              cfg.DataDir,
-		BaseURL:              baseURL,
-		ExternalSSEURL:       externalSSEURL,
+		DataDir:              sess.DataDir(),
+		BaseURL:              sess.BaseURL(),
+		ExternalSSEURL:       sess.externalSSEURL,
 		Version:              ver,
 		Logger:               logger,
-		NoteOps:              stack.noteOps,
-		BlobService:          stack.blobSvc,
-		Broker:               stack.broker,
-		SettingsStore:        stack.desktopSettings,
-		AppState:             appState,
-		MainView:             nativeApp.MainView,
-		QuickNoteView:        nativeApp.QuickNoteView,
-		BindQuickNoteCloser:  nativeApp.SetQuickNoteCloser,
-		OnQuickNoteShown:     nativeApp.PrepareQuickNoteForOpen,
-		BuildPinnedNoteView:  buildPinnedNoteViewFactory(nativeApp),
-		BindPinNoteOpener:    nativeApp.SetOnPinNoteToDesktop,
-		BuildExternalMDView:  buildExternalMDViewFactory(nativeApp),
+		SettingsStore:        sess.settings,
+		AppState:             sess.appState,
+		MainView:             sess.app.MainView,
+		QuickNoteView:        sess.app.QuickNoteView,
+		BindQuickNoteCloser:  sess.app.SetQuickNoteCloser,
+		OnQuickNoteShown:     sess.app.PrepareQuickNoteForOpen,
+		BuildPinnedNoteView:  buildPinnedNoteViewFactory(sess.app),
+		BindPinNoteOpener:    sess.app.SetOnPinNoteToDesktop,
+		BindPinnedCloser:     sess.SetClosePinnedWindows,
+		BuildExternalMDView:  buildExternalMDViewFactory(sess.app),
 		InitialMarkdownFiles: initialMarkdownFiles,
-		FocusMainNote:        nativeApp.FocusPinnedNoteInMain,
-		BindRelaunch:         nativeApp.SetOnRelaunchUpdate,
-		OnShutdown: func() {
-			nativeApp.Close()
-			appState.Close()
-			if onShutdown != nil {
-				onShutdown()
-			}
-		},
+		FocusMainNote:        sess.app.FocusPinnedNoteInMain,
+		BindRelaunch:         sess.app.SetOnRelaunchUpdate,
+		OnShutdown:           sess.Close,
 	})
 }
 

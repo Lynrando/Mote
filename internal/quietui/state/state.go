@@ -180,22 +180,126 @@ func New(deps Deps) *AppState {
 }
 
 // DataDir returns the configured local Mote data directory.
-func (s *AppState) DataDir() string { return s.dataDir }
+func (s *AppState) DataDir() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.dataDir
+}
 
-// NoteOps returns the in-process noteops.Service (may be nil in headless/mock tests).
-func (s *AppState) NoteOps() *noteops.Service { return s.noteOps }
+// NoteOps returns the in-process noteops.Service (may be nil in deferred/mock states).
+func (s *AppState) NoteOps() *noteops.Service {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.noteOps
+}
 
-// BlobService returns the in-process blob.Service (may be nil in mock tests).
-func (s *AppState) BlobService() *blob.Service { return s.blobSvc }
+// BlobService returns the in-process blob.Service (may be nil in deferred/mock states).
+func (s *AppState) BlobService() *blob.Service {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.blobSvc
+}
 
 // Broker returns the in-process events.Broker.
-func (s *AppState) Broker() *events.Broker { return s.broker }
+func (s *AppState) Broker() *events.Broker {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.broker
+}
 
 // Settings returns the persisted DesktopSettingsStore.
-func (s *AppState) Settings() *config.DesktopSettingsStore { return s.settings }
+func (s *AppState) Settings() *config.DesktopSettingsStore {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.settings
+}
 
 // History returns the navigation history stack.
-func (s *AppState) History() *NavHistory { return s.history }
+func (s *AppState) History() *NavHistory {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.history
+}
+
+// Rebind atomically switches AppState to a newly opened workspace (or activates a previously
+// deferred first-run state) without tearing down window invalidation or change subscriptions.
+// Existing broker/SSE background loops are stopped cleanly, services/prefs/history/caches are
+// swapped, loops are restarted if AppState was already started, and a synchronous refresh runs.
+func (s *AppState) Rebind(deps Deps) error {
+	s.lifecycleMu.Lock()
+	if s.closed {
+		s.lifecycleMu.Unlock()
+		return errors.New("app state is closed")
+	}
+	wasStarted := s.started
+	prevCancel := s.cancel
+	if wasStarted {
+		s.cancel = nil
+		s.started = false
+	}
+	s.lifecycleMu.Unlock()
+
+	if prevCancel != nil {
+		prevCancel()
+	}
+	s.wg.Wait()
+
+	desktopSettings := config.DefaultDesktopSettings()
+	if deps.Settings != nil {
+		desktopSettings = deps.Settings.Get()
+	}
+	nextDir := strings.TrimSpace(deps.DataDir)
+	nextPrefs := LoadUIPrefs(nextDir)
+	nextHistory := NewNavHistory(NavTarget{Kind: NavHome}, s.IsNavTargetValid)
+	nextBitmapCache := NewBitmapCache(deps.BlobService, defaultBitmapCacheEntries, s.Invalidate)
+
+	s.mu.Lock()
+	oldBitmapCache := s.bitmapCache
+	s.dataDir = nextDir
+	s.noteOps = deps.NoteOps
+	s.blobSvc = deps.BlobService
+	s.broker = deps.Broker
+	if deps.Settings != nil {
+		s.settings = deps.Settings
+	}
+	s.externalSSEURL = strings.TrimSpace(deps.ExternalSSEURL)
+	if deps.Logger != nil {
+		s.logger = deps.Logger
+	}
+	nextVer := s.snapshot.Version + 1
+	s.snapshot = WorkspaceSnapshot{
+		Notes:              []noteops.NoteSummary{},
+		Folders:            []noteops.FolderInfo{},
+		Whiteboards:        []model.WhiteboardSummary{},
+		Templates:          []model.Template{},
+		Databases:          []model.Database{},
+		Properties:         []model.PropertyDefinition{},
+		PropertyValues:     []model.NotePropertyValue{},
+		Views:              []model.View{},
+		Tags:               []noteops.TagInfo{},
+		BacklinkCounts:     map[string]int{},
+		CommentCounts:      map[string]int{},
+		DeletedNotes:       []noteops.NoteSummary{},
+		DeletedFolders:     []noteops.FolderInfo{},
+		DeletedWhiteboards: []model.WhiteboardSummary{},
+		DeletedDatabases:   []model.Database{},
+		DesktopSettings:    desktopSettings,
+		Version:            nextVer,
+	}
+	s.prefs = nextPrefs
+	s.history = nextHistory
+	s.bitmapCache = nextBitmapCache
+	s.mu.Unlock()
+
+	if oldBitmapCache != nil {
+		oldBitmapCache.Close()
+	}
+
+	if wasStarted {
+		s.Start(context.Background())
+	}
+	return s.Refresh(context.Background())
+}
 
 // ApplyTheme synchronizes the current UIPrefs into internal/theme and returns whether dark mode is active.
 func (s *AppState) ApplyTheme(c *ui.Context) bool {
@@ -300,8 +404,13 @@ func (s *AppState) Start(parent context.Context) {
 	}()
 
 	// 2. In-process event broker subscription (zero-latency local & embedded HTTP/MCP sync)
-	if s.broker != nil {
-		ch, unsub := s.broker.Subscribe()
+	s.mu.RLock()
+	broker := s.broker
+	extSSEURL := s.externalSSEURL
+	s.mu.RUnlock()
+
+	if broker != nil {
+		ch, unsub := broker.Subscribe()
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
@@ -322,11 +431,11 @@ func (s *AppState) Start(parent context.Context) {
 	}
 
 	// 3. Optional external SSE stream subscription (when sharing an existing local Mote server)
-	if s.externalSSEURL != "" {
+	if extSSEURL != "" {
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			s.externalSSELoop(ctx)
+			s.externalSSELoop(ctx, extSSEURL)
 		}()
 	}
 
@@ -351,8 +460,11 @@ func (s *AppState) Close() {
 		cancel()
 	}
 	s.wg.Wait()
-	if s.bitmapCache != nil {
-		s.bitmapCache.Close()
+	s.mu.RLock()
+	bc := s.bitmapCache
+	s.mu.RUnlock()
+	if bc != nil {
+		bc.Close()
 	}
 }
 
@@ -369,19 +481,19 @@ func (s *AppState) refreshLoop(ctx context.Context) {
 	}
 }
 
-func (s *AppState) externalSSELoop(ctx context.Context) {
+func (s *AppState) externalSSELoop(ctx context.Context, sseURL string) {
 	client := &http.Client{}
 	backoff := 300 * time.Millisecond
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		err := s.consumeExternalSSEOnce(ctx, client)
+		err := s.consumeExternalSSEOnce(ctx, client, sseURL)
 		if ctx.Err() != nil {
 			return
 		}
 		if err != nil {
-			s.logger.Debug("external SSE stream disconnected; retrying", "url", s.externalSSEURL, "error", err)
+			s.logger.Debug("external SSE stream disconnected; retrying", "url", sseURL, "error", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -394,8 +506,8 @@ func (s *AppState) externalSSELoop(ctx context.Context) {
 	}
 }
 
-func (s *AppState) consumeExternalSSEOnce(ctx context.Context, client *http.Client) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.externalSSEURL, nil)
+func (s *AppState) consumeExternalSSEOnce(ctx context.Context, client *http.Client, sseURL string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sseURL, nil)
 	if err != nil {
 		return err
 	}
@@ -457,12 +569,17 @@ func (s *AppState) Refresh(ctx context.Context) error {
 		ctx = context.Background()
 	}
 
+	s.mu.RLock()
+	settingsStore := s.settings
+	noteOps := s.noteOps
+	s.mu.RUnlock()
+
 	desktopSettings := config.DefaultDesktopSettings()
-	if s.settings != nil {
-		desktopSettings = s.settings.Get()
+	if settingsStore != nil {
+		desktopSettings = settingsStore.Get()
 	}
 
-	if s.noteOps == nil {
+	if noteOps == nil {
 		s.mu.Lock()
 		s.snapshot.DesktopSettings = desktopSettings
 		s.snapshot.Version++
@@ -477,7 +594,7 @@ func (s *AppState) Refresh(ctx context.Context) error {
 	s.snapshot.Loading = true
 	s.mu.Unlock()
 
-	ws, err := s.noteOps.GetWorkspace(ctx)
+	ws, err := noteOps.GetWorkspace(ctx)
 	if err != nil {
 		s.mu.Lock()
 		s.snapshot.Loading = false
@@ -487,7 +604,7 @@ func (s *AppState) Refresh(ctx context.Context) error {
 		return err
 	}
 
-	allBoards, err := s.noteOps.ListWhiteboards(ctx, true, true)
+	allBoards, err := noteOps.ListWhiteboards(ctx, true, true)
 	if err != nil {
 		s.mu.Lock()
 		s.snapshot.Loading = false
@@ -677,9 +794,10 @@ func (s *AppState) UpdatePrefs(mutate func(*UIPrefs)) error {
 	mutate(&next)
 	next = next.Normalize()
 	s.prefs = next
+	dataDir := s.dataDir
 	s.mu.Unlock()
 
-	err := SaveUIPrefs(s.dataDir, next)
+	err := SaveUIPrefs(dataDir, next)
 	s.Invalidate()
 	return err
 }
@@ -702,7 +820,7 @@ func (s *AppState) Navigate(target NavTarget) {
 	if target.Kind == "" {
 		return
 	}
-	s.history.Push(target)
+	s.History().Push(target)
 	if (target.Kind == NavNote || target.Kind == NavWhiteboard) && strings.TrimSpace(target.ID) != "" {
 		_ = s.RecordRecentNote(target.ID)
 		return
@@ -712,7 +830,7 @@ func (s *AppState) Navigate(target NavTarget) {
 
 // NavigateBack moves backward in NavHistory (skipping deleted items) and invalidates UI on success.
 func (s *AppState) NavigateBack() (NavTarget, bool) {
-	target, ok := s.history.Back()
+	target, ok := s.History().Back()
 	if ok {
 		if (target.Kind == NavNote || target.Kind == NavWhiteboard) && strings.TrimSpace(target.ID) != "" {
 			_ = s.RecordRecentNote(target.ID)
@@ -725,7 +843,7 @@ func (s *AppState) NavigateBack() (NavTarget, bool) {
 
 // NavigateForward moves forward in NavHistory (skipping deleted items) and invalidates UI on success.
 func (s *AppState) NavigateForward() (NavTarget, bool) {
-	target, ok := s.history.Forward()
+	target, ok := s.History().Forward()
 	if ok {
 		if (target.Kind == NavNote || target.Kind == NavWhiteboard) && strings.TrimSpace(target.ID) != "" {
 			_ = s.RecordRecentNote(target.ID)
@@ -886,13 +1004,14 @@ func (s *AppState) TrashCount() int {
 
 // RestoreDatabase restores a soft-deleted Collection (Database) from Trash and refreshes the snapshot.
 func (s *AppState) RestoreDatabase(ctx context.Context, dbID string) error {
-	if s.noteOps == nil || strings.TrimSpace(dbID) == "" {
+	ops := s.NoteOps()
+	if ops == nil || strings.TrimSpace(dbID) == "" {
 		return nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if _, err := s.noteOps.RestoreCollection(ctx, dbID); err != nil {
+	if _, err := ops.RestoreCollection(ctx, dbID); err != nil {
 		return err
 	}
 	return s.Refresh(ctx)
@@ -900,13 +1019,14 @@ func (s *AppState) RestoreDatabase(ctx context.Context, dbID string) error {
 
 // PurgeDatabase permanently deletes a Collection (Database) and its dependent rows, then refreshes the snapshot.
 func (s *AppState) PurgeDatabase(ctx context.Context, dbID string) error {
-	if s.noteOps == nil || strings.TrimSpace(dbID) == "" {
+	ops := s.NoteOps()
+	if ops == nil || strings.TrimSpace(dbID) == "" {
 		return nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if _, err := s.noteOps.DeleteCollection(ctx, dbID, true); err != nil {
+	if _, err := ops.DeleteCollection(ctx, dbID, true); err != nil {
 		return err
 	}
 	return s.Refresh(ctx)
@@ -915,7 +1035,8 @@ func (s *AppState) PurgeDatabase(ctx context.Context, dbID string) error {
 // EmptyTrash permanently deletes all soft-deleted notes, whiteboards, folders, and collections,
 // then refreshes the snapshot.
 func (s *AppState) EmptyTrash(ctx context.Context) error {
-	if s.noteOps == nil {
+	ops := s.NoteOps()
+	if ops == nil {
 		return nil
 	}
 	if ctx == nil {
@@ -929,19 +1050,19 @@ func (s *AppState) EmptyTrash(ctx context.Context) error {
 		}
 	}
 	for _, db := range snap.DeletedDatabases {
-		_, err := s.noteOps.DeleteCollection(ctx, db.ID, true)
+		_, err := ops.DeleteCollection(ctx, db.ID, true)
 		recordErr(err)
 	}
 	for _, n := range snap.DeletedNotes {
-		_, err := s.noteOps.DeleteNote(ctx, n.ID, true)
+		_, err := ops.DeleteNote(ctx, n.ID, true)
 		recordErr(err)
 	}
 	for _, wb := range snap.DeletedWhiteboards {
-		_, err := s.noteOps.DeleteWhiteboard(ctx, wb.ID, true)
+		_, err := ops.DeleteWhiteboard(ctx, wb.ID, true)
 		recordErr(err)
 	}
 	for _, fld := range snap.DeletedFolders {
-		_, err := s.noteOps.DeleteFolder(ctx, fld.ID, true)
+		_, err := ops.DeleteFolder(ctx, fld.ID, true)
 		recordErr(err)
 	}
 	if err := s.Refresh(ctx); err != nil && firstErr == nil {
@@ -953,8 +1074,11 @@ func (s *AppState) EmptyTrash(ctx context.Context) error {
 // GetBlobBitmap returns a cached *ui.Bitmap for the given CAS SHA-256 and maxSide (in pixels),
 // or schedules async background decoding and triggers Invalidate once ready.
 func (s *AppState) GetBlobBitmap(sha256 string, maxSide int) *ui.Bitmap {
-	if s.bitmapCache == nil {
+	s.mu.RLock()
+	bc := s.bitmapCache
+	s.mu.RUnlock()
+	if bc == nil {
 		return nil
 	}
-	return s.bitmapCache.Get(sha256, maxSide)
+	return bc.Get(sha256, maxSide)
 }

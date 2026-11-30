@@ -64,14 +64,9 @@ func LoadBootstrapDataDir() string {
 // SaveBootstrapDataDir validates/creates dir and atomically persists it to BootstrapConfigPath()
 // so subsequent Mote launches without explicit --data or MOTE_DATA* flags open dir.
 func SaveBootstrapDataDir(rawDir string) (string, error) {
-	dir := expandHome(strings.TrimSpace(rawDir))
-	if dir == "" {
-		return "", fmt.Errorf("data folder path cannot be empty")
-	}
-	if abs, err := filepath.Abs(dir); err == nil {
-		dir = abs
-	} else {
-		dir = filepath.Clean(dir)
+	dir, err := ValidateDataDirCandidate(rawDir)
+	if err != nil {
+		return "", err
 	}
 
 	if info, err := os.Stat(dir); err == nil {
@@ -94,6 +89,105 @@ func SaveBootstrapDataDir(rawDir string) (string, error) {
 		return "", err
 	}
 	return dir, nil
+}
+
+// NormalizeDataDirPath trims, expands ~, and resolves an absolute clean path for a data folder.
+func NormalizeDataDirPath(rawDir string) string {
+	dir := expandHome(strings.TrimSpace(rawDir))
+	if dir == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		return filepath.Clean(abs)
+	}
+	return filepath.Clean(dir)
+}
+
+// SameDataDirPath reports whether two data directory paths refer to the same directory,
+// resolving symlinks (such as /var vs /private/var on macOS) when available.
+func SameDataDirPath(a, b string) bool {
+	na := NormalizeDataDirPath(a)
+	nb := NormalizeDataDirPath(b)
+	if na == "" || nb == "" {
+		return false
+	}
+	if na == nb {
+		return true
+	}
+	ra, errA := filepath.EvalSymlinks(na)
+	rb, errB := filepath.EvalSymlinks(nb)
+	if errA == nil && errB == nil {
+		return filepath.Clean(ra) == filepath.Clean(rb)
+	}
+	return false
+}
+
+// WorkspaceExistsOnDisk performs a strictly read-only check for an existing Mote workspace
+// (mote.db or ui_prefs.json) in dir without creating any directories or files.
+func WorkspaceExistsOnDisk(rawDir string) bool {
+	dir := NormalizeDataDirPath(rawDir)
+	if dir == "" {
+		return false
+	}
+	for _, name := range []string{"mote.db", "ui_prefs.json"} {
+		if info, err := os.Stat(filepath.Join(dir, name)); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+// ShouldDeferInitialWorkspace reports whether a desktop launch should defer creating/opening
+// the default ~/.mote directory until the user confirms or changes the Data Folder in Onboarding.
+// Returns true ONLY on a clean first run with no explicit --data/MOTE_DATA* override, no saved
+// user bootstrap directory, and no pre-existing workspace files in cfg.DataDir.
+func ShouldDeferInitialWorkspace(cfg *Config) bool {
+	if cfg == nil || cfg.DataDirExplicit {
+		return false
+	}
+	if LoadBootstrapDataDir() != "" {
+		return false
+	}
+	return !WorkspaceExistsOnDisk(cfg.DataDir)
+}
+
+// ValidateDataDirCandidate validates a candidate data folder path without creating it on disk.
+// If the path already exists, it must be a writable directory; if it does not exist yet,
+// its nearest existing ancestor must be a writable directory.
+func ValidateDataDirCandidate(rawDir string) (string, error) {
+	dir := NormalizeDataDirPath(rawDir)
+	if dir == "" {
+		return "", fmt.Errorf("data folder path cannot be empty")
+	}
+
+	probeDir := dir
+	for {
+		info, err := os.Stat(probeDir)
+		if err == nil {
+			if !info.IsDir() {
+				if probeDir == dir {
+					return "", fmt.Errorf("selected path is not a folder: %s", dir)
+				}
+				return "", fmt.Errorf("parent path is not a folder: %s", probeDir)
+			}
+			tmp, tmpErr := os.CreateTemp(probeDir, ".mote-write-check-*")
+			if tmpErr != nil {
+				return "", fmt.Errorf("folder is not writable: %w", tmpErr)
+			}
+			tmpName := tmp.Name()
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+			return dir, nil
+		}
+		if !os.IsNotExist(err) {
+			return "", fmt.Errorf("inspect data folder: %w", err)
+		}
+		parent := filepath.Dir(probeDir)
+		if parent == probeDir {
+			return "", fmt.Errorf("data folder parent does not exist: %s", dir)
+		}
+		probeDir = parent
+	}
 }
 
 func writeBootstrapConfigAtomic(path string, cfg BootstrapConfig) error {

@@ -506,6 +506,9 @@ func (a *App) Close() {
 	updateStateMu.Lock()
 	delete(updateStateMap, a)
 	updateStateMu.Unlock()
+	workspaceCoordMu.Lock()
+	delete(workspaceCoordMap, a)
+	workspaceCoordMu.Unlock()
 }
 
 // FlushAll synchronously persists pending edits in the active note, pinned windows, and whiteboards.
@@ -1145,6 +1148,8 @@ func (a *App) closeActiveDialog() bool {
 
 // MainView renders the complete 1:1 Quiet.md two-pane pure-MyGo desktop shell.
 func (a *App) MainView(c *ui.Context) {
+	a.applyPendingWorkspaceSwitch()
+
 	prefs := a.st.Prefs()
 	snap := a.st.Snapshot()
 
@@ -1165,22 +1170,28 @@ func (a *App) MainView(c *ui.Context) {
 	}
 
 	target := a.st.History().Current()
-	if !target.Equal(a.lastNavTarget) {
-		a.syncAfterNav(target)
+	refreshTarget := func() {
+		snap = a.st.Snapshot()
+		prefs = a.st.Prefs()
+		target = a.st.History().Current()
+		if !target.Equal(a.lastNavTarget) {
+			a.syncAfterNav(target)
+		}
+		if a.route != RouteSettings {
+			a.route = routeForTarget(target)
+		}
+		if target.Kind == state.NavNote && target.ID != "" && a.activeNoteID != target.ID {
+			a.ensureNoteLoaded(target.ID, false)
+		}
+		if target.Kind == state.NavWhiteboard && target.ID != "" && a.wbID != target.ID {
+			a.syncWhiteboardHeader(target.ID)
+		}
 	}
-	if a.route != RouteSettings {
-		a.route = routeForTarget(target)
-	}
-
-	if target.Kind == state.NavNote && target.ID != "" && a.activeNoteID != target.ID {
-		a.ensureNoteLoaded(target.ID, false)
-	}
-	if target.Kind == state.NavWhiteboard && target.ID != "" && a.wbID != target.ID {
-		a.syncWhiteboardHeader(target.ID)
-	}
+	refreshTarget()
 
 	// Global keyboard shortcuts.
 	a.handleGlobalShortcuts(c, snap, prefs, target)
+	refreshTarget()
 
 	// Per-frame Collection interaction tracking reset (before RouteNote / RouteCollection render).
 	csFrame := a.colState()
@@ -1268,6 +1279,7 @@ func (a *App) MainView(c *ui.Context) {
 		// Left pane: standalone floating 18pt frosted glass island (Apple Glass) or warm flush rail (Crafted Minimal)
 		if showSidebar {
 			a.renderSidebar(c, snap, prefs, target)
+			refreshTarget()
 		}
 
 		// Right pane: standalone floating 18pt glass canvas (Apple Glass) or flush pure paper (Crafted Minimal)
@@ -1298,6 +1310,7 @@ func (a *App) MainView(c *ui.Context) {
 
 		workspace.Children(func() {
 			a.renderTopBar(c, snap, prefs, target)
+			refreshTarget()
 
 			content := ui.Box(c).Key("quiet-content").
 				Grow(1).
@@ -1332,6 +1345,7 @@ func (a *App) MainView(c *ui.Context) {
 						}
 					})
 			})
+			refreshTarget()
 		})
 
 		// Sidebar resize hit-strip straddling the boundary between sidebar and canvas

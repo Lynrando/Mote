@@ -580,6 +580,30 @@ func (m *PinnedWindowManager) FlushAll() {
 	}
 }
 
+// CloseAll synchronously flushes every open pinned note session, tears down their
+// subscriptions, and closes all open pinned windows without marking the manager shut down.
+// Used when switching workspaces live so notes from the previous vault do not remain open.
+func (m *PinnedWindowManager) CloseAll() {
+	m.mu.Lock()
+	entries := make([]*pinnedWindowEntry, 0, len(m.windows))
+	for _, entry := range m.windows {
+		entries = append(entries, entry)
+	}
+	clear(m.windows)
+	m.mu.Unlock()
+
+	for _, entry := range entries {
+		m.flushEntry(entry)
+		m.cleanupEntry(entry)
+		m.mu.Lock()
+		w := entry.win
+		m.mu.Unlock()
+		if w != nil && !w.IsDestroyed() {
+			w.Close()
+		}
+	}
+}
+
 // Shutdown flushes every open pinned note session synchronously, tears down subscriptions,
 // and closes all pinned windows cleanly during app exit.
 func (m *PinnedWindowManager) Shutdown() {
