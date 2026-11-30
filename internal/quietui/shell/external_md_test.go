@@ -4,12 +4,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"image"
 	"image/color"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -141,9 +144,22 @@ func TestExternalMDOpenEditDiskRoundTripZeroDBWritesAndSaveToMoteWithImage(t *te
 		t.Fatal("opening external .md must not upload local relative images into CAS/SQLite yet")
 	}
 
-	// Verify in-memory image preview decodes cleanly without touching CAS!
-	if bmp := sess.getLocalImageBitmap(imgSHA, 400); bmp == nil {
-		t.Fatal("expected local relative PNG image to decode into in-memory preview bitmap")
+	// Verify in-memory image preview decodes asynchronously without blocking UI or touching CAS!
+	deadline := time.Now().Add(2 * time.Second)
+	var previewBmp *ui.Bitmap
+	for time.Now().Before(deadline) {
+		bmp, known := sess.getLocalImageBitmap(imgSHA, 400)
+		if !known {
+			t.Fatal("expected local relative PNG image to be registered as a known local image")
+		}
+		if bmp != nil {
+			previewBmp = bmp
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if previewBmp == nil {
+		t.Fatal("expected local relative PNG image to decode asynchronously into in-memory preview bitmap")
 	}
 	if got := sess.DisplayTitle(); got != "System Architecture" {
 		t.Fatalf("DisplayTitle() = %q, want %q", got, "System Architecture")
@@ -1037,4 +1053,116 @@ func TestExternalMDIssue47VisualStatesRetina(t *testing.T) {
 	renderAndCheck("10_close_prompt_glass_dark.png", true, theme.SurfaceGlass, setupClosePrompt)
 	renderAndCheck("11_close_prompt_minimal_light.png", false, theme.SurfaceMinimal, setupClosePrompt)
 	renderAndCheck("12_close_prompt_minimal_dark.png", true, theme.SurfaceMinimal, setupClosePrompt)
+}
+
+func testRGBADiffRatio(a, b *image.RGBA) float64 {
+	if a == nil || b == nil || a.Bounds() != b.Bounds() {
+		return 1.0
+	}
+	diff := 0
+	total := a.Bounds().Dx() * a.Bounds().Dy()
+	for i := 0; i < len(a.Pix); i += 4 {
+		if a.Pix[i] != b.Pix[i] || a.Pix[i+1] != b.Pix[i+1] || a.Pix[i+2] != b.Pix[i+2] || a.Pix[i+3] != b.Pix[i+3] {
+			diff++
+		}
+	}
+	return float64(diff) / float64(total)
+}
+
+func TestExternalMDFirstFrameSettlesCleanlyAndDecodesLocalImagesAsync(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+
+	extDir := t.TempDir()
+	assetsDir := filepath.Join(extDir, "assets")
+	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	img1Bytes := makeSamplePNG(t, 640, 320, color.RGBA{R: 59, G: 130, B: 246, A: 255})
+	img1Sum := sha256.Sum256(img1Bytes)
+	img1SHA := hex.EncodeToString(img1Sum[:])
+	if err := os.WriteFile(filepath.Join(assetsDir, "hero.png"), img1Bytes, 0o644); err != nil {
+		t.Fatalf("WriteFile hero.png: %v", err)
+	}
+	corruptBytes := []byte("not-a-valid-png-payload")
+	corruptSum := sha256.Sum256(corruptBytes)
+	corruptSHA := hex.EncodeToString(corruptSum[:])
+	if err := os.WriteFile(filepath.Join(assetsDir, "broken.png"), corruptBytes, 0o644); err != nil {
+		t.Fatalf("WriteFile broken.png: %v", err)
+	}
+
+	mdContent := strings.Join([]string{
+		"# Local Markdown First-Frame Smoothness Spec",
+		"",
+		"> Multi-line blockquote describing how standalone external Markdown documents should measure and settle immediately without overlapping headings or blocking the UI thread on PNG decoding.",
+		"",
+		"- **Zero Overlap**: Multi-line bullet items with `inline_code` chips and CJK 混排内容 must settle cleanly on open.",
+		"- **Async Local Images**: Local relative images decode off the UI thread while preserving exact aspect-ratio layout.",
+		"",
+		"![Hero Banner](assets/hero.png)",
+		"",
+		"![Broken Image](assets/broken.png)",
+		"",
+	}, "\n")
+	mdPath := filepath.Join(extDir, "smooth.md")
+	if err := os.WriteFile(mdPath, []byte(mdContent), 0o644); err != nil {
+		t.Fatalf("WriteFile smooth.md: %v", err)
+	}
+
+	var invalidations atomic.Int32
+	sess := fx.app.NewExternalMDSession(mdPath, ExternalMDHooks{
+		Invalidate: func() { invalidations.Add(1) },
+	})
+	defer sess.Close()
+
+	// Wait for background pre-warm decoding of hero.png and failure detection of broken.png.
+	deadline := time.Now().Add(2 * time.Second)
+	var heroBmp *ui.Bitmap
+	var corruptFailed bool
+	for time.Now().Before(deadline) {
+		if heroBmp == nil {
+			if bmp, known := sess.getLocalImageBitmap(img1SHA, externalEditorImageMax); known && bmp != nil {
+				heroBmp = bmp
+			}
+		}
+		if !corruptFailed {
+			_, _ = sess.getLocalImageBitmap(corruptSHA, externalEditorImageMax)
+			corruptFailed = sess.isBlobUnavailable(corruptSHA)
+		}
+		if heroBmp != nil && corruptFailed {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if heroBmp == nil {
+		t.Fatal("expected hero.png to finish async decoding into localBitmaps")
+	}
+	if !corruptFailed {
+		t.Fatal("expected corrupt broken.png to report unavailable after failed async decode")
+	}
+	if invalidations.Load() == 0 {
+		t.Fatal("expected async local image decode to trigger window Invalidate")
+	}
+
+	// Render standalone ExternalMDSession: must auto-settle cleanly with zero post-settle visual drift.
+	frameCount := 0
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		frameCount++
+		sess.View(c)
+	}, 820, 720, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	settledFrames := frameCount
+	if settledFrames < 2 || settledFrames > 4 {
+		t.Fatalf("expected ExternalMDSession initial settle in 2..4 frames, got %d", settledFrames)
+	}
+	img1 := tt.Image()
+	tt.Frame()
+	img2 := tt.Image()
+	if diff := testRGBADiffRatio(img1, img2); diff != 0 {
+		t.Fatalf("expected 0.0000 pixel diff after initial settle, got %.4f", diff)
+	}
+	if _, err := fx.blobSvc.GetMetadata(context.Background(), img1SHA); err == nil {
+		t.Fatal("async local image preview must never write into CAS blob storage")
+	}
 }

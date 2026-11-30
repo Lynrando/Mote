@@ -72,17 +72,24 @@ func (r *inlineRegistry) nextKey(prefix string) string {
 
 // blockRichState caches the mygo/ui/richtext.Document for an inline-bearing BlockNode.
 type blockRichState struct {
-	doc          *richtext.Document
-	reg          *inlineRegistry
-	syncedVer    uint64
-	darkCached   bool
-	spansVersion int
+	doc             *richtext.Document
+	reg             *inlineRegistry
+	syncedVer       uint64
+	darkCached      bool
+	spansVersion    int
+	estH            float32
+	estW            float32
+	estFontSize     float32
+	estVer          uint64
+	estExact        bool
+	settleRequested bool
 }
 
 func newBlockRichState(inlines []InlineNode) *blockRichState {
 	reg := newInlineRegistry()
 	txt := InlinesToRichText(inlines, reg)
 	doc := richtext.NewDocument(txt)
+	doc.SetSelection(0, 0)
 	return &blockRichState{
 		doc:        doc,
 		reg:        reg,

@@ -1662,11 +1662,47 @@ func (e *BlockEditor) renderRichTextBlockOpts(
 			minH = max(20, fontSize*lineHeight)
 			extraH = 2
 		}
+		var blockH float32
 		if h, ok := st.doc.ContentHeight(); ok && h > 0 {
-			ed.Height(max(minH, h+extraH))
+			blockH = max(minH, h+extraH)
+			ed.Height(blockH)
 		} else {
-			ed.MinHeight(minH)
+			availW := e.estimateRichBlockWidth(ro)
+			viewTop := e.scroll.Y - 300
+			viewBot := e.scroll.Y + max(e.frameViewportH, 800) + 500
+			nearViewport := e.frameEstY >= viewTop && e.frameEstY <= viewBot
+			docVer := st.doc.Version()
+			dw := st.estW - availW
+			if dw < 0 {
+				dw = -dw
+			}
+			df := st.estFontSize - fontSize
+			if df < 0 {
+				df = -df
+			}
+			if st.estH > 0 && st.estVer == docVer && dw < 1 && df < 0.01 && (!nearViewport || st.estExact) {
+				blockH = max(minH, st.estH+extraH)
+			} else {
+				var estH float32
+				if nearViewport {
+					estH = e.estimateRichBlockFirstFrameHeight(st.doc.Text(), opts, rtTheme, availW, minH)
+				} else {
+					estH = estimateRichBlockFastHeight(st.doc.Text(), opts.Font, availW, minH)
+				}
+				st.estH = estH
+				st.estW = availW
+				st.estFontSize = fontSize
+				st.estVer = docVer
+				st.estExact = nearViewport
+				blockH = max(minH, estH+extraH)
+			}
+			ed.Height(blockH)
+			if nearViewport && !st.settleRequested {
+				st.settleRequested = true
+				e.needsMeasureSettle = true
+			}
 		}
+		e.frameEstY += blockH + topPad + bottomPad + 2
 
 		if e.requestFocusBlockID == blk.ID {
 			ed.Focus()
@@ -1791,6 +1827,164 @@ func trimLeadingRunesFromInlines(inlines []InlineNode, dropRunes int) []InlineNo
 		out = append(out, cp)
 	}
 	return out
+}
+
+func (e *BlockEditor) withNarrowedWidth(delta float32, fn func()) {
+	prev := e.curPaperInnerW
+	if prev > 0 && delta > 0 {
+		e.curPaperInnerW = max(100, prev-delta)
+	}
+	fn()
+	e.curPaperInnerW = prev
+}
+
+func (e *BlockEditor) estimateRichBlockWidth(ro richBlockRenderOpts) float32 {
+	w := e.curPaperInnerW
+	if w <= 0 {
+		w = 680
+	}
+	if e.renderingColList != nil && e.renderingColIdx >= 0 && e.renderingColIdx < len(e.renderingColList.Children) {
+		col := e.renderingColList.Children[e.renderingColIdx]
+		n := len(e.renderingColList.Children)
+		if n > 1 {
+			pct := 100.0 / float64(n)
+			if col != nil {
+				if v, ok := col.Attrs["width"].(float64); ok && v > 0 && v <= 100 {
+					pct = v
+				}
+			}
+			w = (w - float32(n-1)*16) * float32(pct/100.0)
+		}
+	}
+	if ro.tableCell {
+		return max(100, w/3)
+	}
+	return max(120, w)
+}
+
+func estimateRichBlockFastHeight(
+	txt richtext.Text,
+	baseFont ui.Font,
+	availW float32,
+	minH float32,
+) float32 {
+	if txt.Len() == 0 {
+		return minH
+	}
+	lineH := baseFont.Size * baseFont.LineHeight
+	if lineH <= 0 {
+		lineH = minH
+	}
+	if availW < 40 {
+		availW = 40
+	}
+	var totalH float32
+	for _, para := range txt.Paragraphs() {
+		if len(para.Runs) == 0 {
+			totalH += lineH
+			continue
+		}
+		var runW float32
+		for _, r := range para.Runs {
+			if at := r.Attributes.Attachment; at != nil && at.Width > 0 {
+				runW += min(at.Width, availW)
+				continue
+			}
+			for _, ch := range r.Text {
+				if ch >= 0x1100 {
+					runW += baseFont.Size
+				} else {
+					runW += baseFont.Size * 0.56
+				}
+			}
+		}
+		lines := int(runW/availW) + 1
+		if lines < 1 {
+			lines = 1
+		}
+		totalH += float32(lines) * lineH
+	}
+	if totalH < minH {
+		return minH
+	}
+	return totalH
+}
+
+func (e *BlockEditor) estimateRichBlockFirstFrameHeight(
+	txt richtext.Text,
+	opts richtext.EditorOptions,
+	rtTheme *richtext.Theme,
+	availW float32,
+	minH float32,
+) float32 {
+	if txt.Len() == 0 {
+		return minH
+	}
+	baseFont := opts.Font
+	codeFamily := ""
+	codeScale := float32(0.90)
+	if rtTheme != nil {
+		codeFamily = rtTheme.CodeFont
+		if rtTheme.CodeSize > 0 {
+			codeScale = rtTheme.CodeSize
+		}
+	}
+	var totalH float32
+	for _, para := range txt.Paragraphs() {
+		if len(para.Runs) == 0 {
+			totalH += baseFont.Size * baseFont.LineHeight
+			continue
+		}
+		spans := make([]ui.Span, 0, len(para.Runs))
+		for _, r := range para.Runs {
+			if r.Text == "" {
+				continue
+			}
+			sp := ui.Span{
+				Text:   r.Text,
+				Font:   r.Attributes.Font,
+				Size:   r.Attributes.Size,
+				Weight: r.Attributes.Weight,
+				Italic: r.Attributes.Italic,
+			}
+			if r.Attributes.Code {
+				if codeFamily != "" {
+					sp.Font = codeFamily
+				}
+				if sp.Size == 0 {
+					sp.Size = baseFont.Size * codeScale
+				}
+				sp.Radius = max(3, sp.Size/4)
+			}
+			if r.Attributes.Tag != "" && opts.TagStyle != nil {
+				opts.TagStyle(r.Attributes.Tag, &sp)
+			}
+			if at := r.Attributes.Attachment; at != nil && at.Width > 0 {
+				w, h := at.Width, at.Height
+				if availW > 0 && w > availW {
+					h = h * availW / w
+					w = availW
+				}
+				sp.ObjectWidth = w
+				sp.ObjectHeight = h
+			}
+			spans = append(spans, sp)
+		}
+		if len(spans) == 0 {
+			totalH += baseFont.Size * baseFont.LineHeight
+			continue
+		}
+		layout := ui.ShapeRichTextWith(spans, baseFont, ui.TextShape{Width: availW})
+		_, lh := layout.Size()
+		if lh <= 0 {
+			lh = baseFont.Size * baseFont.LineHeight
+		}
+		totalH += lh
+	}
+	if totalH < minH {
+		return minH
+	}
+	return totalH
 }
 
 func (e *BlockEditor) syncRichDocToAST(blk *BlockNode, st *blockRichState, props contracts.BlockEditorProps) {
@@ -5180,7 +5374,9 @@ func (e *BlockEditor) renderToggleContainer(c *ui.Context, blk *BlockNode, props
 					lvl = blk.HeadingLevel()
 					ph = fmt.Sprintf("Toggle heading %d", lvl)
 				}
-				e.renderRichTextBlockWithPad(c, summary, props, ph, lvl, false, true)
+				e.withNarrowedWidth(26, func() {
+					e.renderRichTextBlockWithPad(c, summary, props, ph, lvl, false, true)
+				})
 			})
 		})
 
@@ -5251,7 +5447,9 @@ func (e *BlockEditor) renderToggleContainer(c *ui.Context, blk *BlockNode, props
 				}
 				return
 			}
-			e.renderBlockListIn(c, content, &content.Children, props, depth+1)
+			e.withNarrowedWidth(26, func() {
+				e.renderBlockListIn(c, content, &content.Children, props, depth+1)
+			})
 		}); panel != (ui.Element{}) {
 			panel.Padding(2, 0, 2, 26)
 			if p := parts.Progress(); p < 1 {
@@ -5551,17 +5749,25 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 						if len(item.Children) == 0 {
 							item.Children = []*BlockNode{NewParagraphBlock("")}
 						}
-						for cIdx, child := range item.Children {
-							if child == nil {
-								continue
-							}
-							c.Key(child.ID)
-							if cIdx == 0 && child.Type == "paragraph" {
-								e.renderRichTextBlockWithPad(c, child, props, "", 0, checked, true)
-							} else {
-								e.renderBlockContent(c, child, props, depth+1)
-							}
+						markerDelta := float32(30)
+						if kind == "ordered" {
+							markerDelta = 32
+						} else if kind == "task" {
+							markerDelta = 12 + design.GeoOf().Checkbox
 						}
+						e.withNarrowedWidth(markerDelta, func() {
+							for cIdx, child := range item.Children {
+								if child == nil {
+									continue
+								}
+								c.Key(child.ID)
+								if cIdx == 0 && child.Type == "paragraph" {
+									e.renderRichTextBlockWithPad(c, child, props, "", 0, checked, true)
+								} else {
+									e.renderBlockContent(c, child, props, depth+1)
+								}
+							}
+						})
 					})
 				})
 
@@ -5601,7 +5807,9 @@ func (e *BlockEditor) renderBlockquote(c *ui.Context, blk *BlockNode, props cont
 		if len(blk.Children) == 0 {
 			blk.Children = []*BlockNode{NewParagraphBlock("")}
 		}
-		e.renderBlockListIn(c, blk, &blk.Children, props, depth+1)
+		e.withNarrowedWidth(17, func() {
+			e.renderBlockListIn(c, blk, &blk.Children, props, depth+1)
+		})
 	})
 }
 
@@ -5676,7 +5884,9 @@ func (e *BlockEditor) renderCallout(c *ui.Context, blk *BlockNode, props contrac
 			if len(blk.Children) == 0 {
 				blk.Children = []*BlockNode{NewParagraphBlock("")}
 			}
-			e.renderBlockListIn(c, blk, &blk.Children, props, depth+1)
+			e.withNarrowedWidth(66, func() {
+				e.renderBlockListIn(c, blk, &blk.Children, props, depth+1)
+			})
 		})
 	})
 }
@@ -6907,18 +7117,34 @@ func (e *BlockEditor) renderImageBlock(c *ui.Context, blk *BlockNode, props cont
 			return
 		}
 
-		ui.Row(c).Key("img-loading-"+blk.ID).
-			Height(120).MinWidth(260).
+		loadingEl := ui.Row(c).Key("img-loading-"+blk.ID).
 			Background(design.ColorMuted()).
 			Border(1, design.ColorBorder()).
 			Radius(design.GeoOf().MenuRowR).
 			Justify(ui.Center).
 			AlignItems(ui.Center).
-			Gap(8).PaddingX(16).
-			Children(func() {
-				design.Icon(c, "image", 18, design.ColorMutedForeground())
-				ui.Text(c, "Loading image…").Font(theme.UIFamily()).FontSize(12.5).TextColor(design.ColorMutedForeground())
-			})
+			Gap(8)
+		showLoadingLabel := true
+		if w > 0 && h > 0 {
+			dispW, dispH := w, h
+			maxW := float32(max(240, props.PaperWidth-48))
+			if dispW > maxW {
+				ratio := maxW / dispW
+				dispW *= ratio
+				dispH *= ratio
+			}
+			loadingEl.Width(dispW).Height(dispH)
+			showLoadingLabel = dispW >= 160 && dispH >= 48
+		} else {
+			loadingEl.Height(120).MinWidth(260).PaddingX(16)
+		}
+		loadingEl.Children(func() {
+			if !showLoadingLabel {
+				return
+			}
+			design.Icon(c, "image", 18, design.ColorMutedForeground())
+			ui.Text(c, "Loading image…").Font(theme.UIFamily()).FontSize(12.5).TextColor(design.ColorMutedForeground())
+		})
 	})
 }
 

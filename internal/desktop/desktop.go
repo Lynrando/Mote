@@ -336,14 +336,14 @@ func ProbeExistingServer(ctx context.Context, addr string) (string, bool) {
 // and (when expectedDataDir is non-empty) verifies its reported data_dir matches expectedDataDir.
 func ProbeExistingServerForDataDir(ctx context.Context, addr, expectedDataDir string) (string, bool) {
 	baseURL := BaseURLForAddr(addr)
-	probeCtx, cancel := context.WithTimeout(ctx, 600*time.Millisecond)
+	probeCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, baseURL+"/api/v1/meta", nil)
 	if err != nil {
 		return "", false
 	}
-	client := &http.Client{Timeout: 600 * time.Millisecond}
+	client := &http.Client{Timeout: 150 * time.Millisecond}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", false

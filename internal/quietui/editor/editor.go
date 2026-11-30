@@ -212,6 +212,12 @@ type BlockEditor struct {
 	pendingImageMu    sync.Mutex
 	pendingImagePicks []pendingImagePick
 
+	// First-frame richtext measurement estimation & post-paint settle trigger
+	curPaperInnerW     float32
+	frameViewportH     float32
+	frameEstY          float32
+	needsMeasureSettle bool
+
 	clock func() time.Time
 }
 
@@ -749,6 +755,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	}
 
 	e.anyEditorFocused = false
+	e.needsMeasureSettle = false
 	e.focusedCaptionBlockID = ""
 	e.selectedBodyFocusedThisFrame = false
 	e.innerHoveredThisFrame = false
@@ -939,6 +946,34 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 							paper.PaddingEnd(EditorTopHandleGutterWidth)
 						}
 					}
+					// Track expected inner text column width so newly mounted richtext blocks can shape
+					// accurate multi-line heights on Frame 1 before paint populates ContentHeight().
+					estOuterW := float32(0)
+					if sb := sc.Bounds(); sb.W > 0 {
+						estOuterW = sb.W - padLeft - padRight
+					} else if winW, _ := c.Size(); winW > 0 {
+						estOuterW = winW - padLeft - padRight
+					}
+					if !props.Compact && !fullBleed && paperOuterW > 0 && (estOuterW <= 0 || estOuterW > paperOuterW) {
+						estOuterW = paperOuterW
+					}
+					estInnerW := estOuterW
+					if !props.Compact && !props.ReadOnly {
+						if useBalancedGutter {
+							estInnerW -= 2 * EditorTopHandleGutterWidth
+						} else {
+							estInnerW -= EditorTopHandleGutterWidth
+						}
+					}
+					e.curPaperInnerW = max(160, estInnerW)
+					if sb := sc.Bounds(); sb.H > 0 {
+						e.frameViewportH = sb.H
+					} else if _, winH := c.Size(); winH > 0 {
+						e.frameViewportH = winH
+					} else {
+						e.frameViewportH = 800
+					}
+					e.frameEstY = 0
 					paper.Children(func() {
 						e.renderBlockList(c, &e.doc.Blocks, props, 0)
 					})
@@ -1008,6 +1043,13 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 		if props.OnFocusChange != nil {
 			props.OnFocusChange(focusedNow)
 		}
+	}
+
+	// 7. If any freshly mounted richtext block was not yet painted/measured by mygo/richtext,
+	// schedule one immediate follow-up frame so exact flex-resolved heights settle without
+	// waiting for a pointer or workspace event.
+	if e.needsMeasureSettle {
+		c.Services().Invalidate()
 	}
 }
 
