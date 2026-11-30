@@ -701,3 +701,82 @@ func TestDesktopSessionOnboardingBackReswitchAndDeferredExternalMDSave(t *testin
 		}
 	})
 }
+
+func TestDesktopSessionLegacyBootstrapMigrationToDefaultDotMote(t *testing.T) {
+	homeDir, _ := isolateDesktopTestEnv(t)
+	defaultMoteDir := filepath.Join(homeDir, ".mote")
+	legacyDir := filepath.Join(t.TempDir(), "LegacyCloudVault")
+
+	// Seed a legacy install whose SQLite lived in a custom bootstrap.json directory.
+	runCLITest(t, "--direct", "--data", legacyDir, "add", "--title", "Legacy Cloud Note", "Preserve me during migration.")
+	if _, err := config.SaveBootstrapDataDir(legacyDir); err != nil {
+		t.Fatalf("SaveBootstrapDataDir: %v", err)
+	}
+	if err := state.SaveUIPrefs(legacyDir, state.UIPrefs{
+		OnboardingCompleted: true,
+		DemoSeeded:          true,
+	}); err != nil {
+		t.Fatalf("SaveUIPrefs: %v", err)
+	}
+
+	sess, err := openDesktopSession([]string{"--addr", "127.0.0.1:0"}, discardTestLogger())
+	if err != nil {
+		t.Fatalf("openDesktopSession legacy: %v", err)
+	}
+	defer sess.Close()
+
+	if !config.SameDataDirPath(sess.DataDir(), legacyDir) {
+		t.Fatalf("expected legacyDir active initially, got %q", sess.DataDir())
+	}
+
+	sess.app.OpenSettings()
+	tt := newSessionTester(sess)
+	if !tt.HasText("Move to ~/.mote") {
+		t.Fatalf("expected legacy custom bootstrap install to show 'Move to ~/.mote' in Settings; texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Move to ~/.mote"); err != nil {
+		t.Fatalf("click Move to ~/.mote: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+
+	// Active SQLite is now ~/.mote, bootstrap.json is cleared, note is preserved, and legacyDir stays untouched as backup!
+	if !config.SameDataDirPath(sess.DataDir(), defaultMoteDir) {
+		t.Fatalf("expected active DataDir migrated to ~/.mote (%q), got %q", defaultMoteDir, sess.DataDir())
+	}
+	if got := config.LoadBootstrapDataDir(); got != "" {
+		t.Fatalf("expected bootstrap.json cleared after migration, got %q", got)
+	}
+	if tt.HasText("Move to ~/.mote") {
+		t.Fatalf("button 'Move to ~/.mote' must disappear once running on ~/.mote; texts=%v", tt.Texts())
+	}
+	if _, err := os.Stat(filepath.Join(legacyDir, "mote.db")); err != nil {
+		t.Fatalf("expected legacyDir/mote.db preserved untouched as backup: %v", err)
+	}
+	found := false
+	for _, n := range sess.appState.Snapshot().Notes {
+		if n.Title == "Legacy Cloud Note" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected Legacy Cloud Note preserved in ~/.mote after migration; notes=%+v", sess.appState.Snapshot().Notes)
+	}
+
+	// Relaunch opens ~/.mote directly with the migrated note and no onboarding.
+	sess.Close()
+	sess2, err := openDesktopSession([]string{"--addr", "127.0.0.1:0"}, discardTestLogger())
+	if err != nil {
+		t.Fatalf("openDesktopSession relaunch: %v", err)
+	}
+	defer sess2.Close()
+	if !config.SameDataDirPath(sess2.DataDir(), defaultMoteDir) {
+		t.Fatalf("relaunch DataDir = %q, want %q", sess2.DataDir(), defaultMoteDir)
+	}
+	tt2 := newSessionTester(sess2)
+	if !tt2.HasText("Legacy Cloud Note") {
+		t.Fatalf("relaunch missing migrated Legacy Cloud Note; texts=%v", tt2.Texts())
+	}
+}

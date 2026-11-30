@@ -147,38 +147,13 @@ func SaveSyncConfig(dataDir string, cfg SyncConfig) (SyncConfig, error) {
 		out.Enabled = false
 	}
 
-	if err := os.MkdirAll(cleanDataDir, 0o755); err != nil {
-		return SyncConfig{}, fmt.Errorf("create local data dir: %w", err)
-	}
 	encoded, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
 		return SyncConfig{}, fmt.Errorf("marshal sync config: %w", err)
 	}
 	encoded = append(encoded, '\n')
-
-	target := SyncConfigPath(cleanDataDir)
-	tmp, err := os.CreateTemp(cleanDataDir, ".sync-cfg-*.tmp")
-	if err != nil {
-		return SyncConfig{}, fmt.Errorf("create temp sync config: %w", err)
-	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(encoded); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return SyncConfig{}, err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return SyncConfig{}, err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return SyncConfig{}, err
-	}
-	if err := os.Rename(tmpName, target); err != nil {
-		_ = os.Remove(tmpName)
-		return SyncConfig{}, err
+	if err := writeFileAtomic(SyncConfigPath(cleanDataDir), encoded, ".sync-cfg-*.tmp", 0o644); err != nil {
+		return SyncConfig{}, fmt.Errorf("write sync config: %w", err)
 	}
 	return out, nil
 }
@@ -249,20 +224,7 @@ func LoadOrCreateDeviceID() (string, error) {
 	id := "dev_" + hex.EncodeToString(rnd[:])
 
 	if path != "" {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err == nil {
-			tmp, err := os.CreateTemp(filepath.Dir(path), ".device-id-*.tmp")
-			if err == nil {
-				tmpName := tmp.Name()
-				_, wErr := tmp.WriteString(id + "\n")
-				sErr := tmp.Sync()
-				cErr := tmp.Close()
-				if wErr == nil && sErr == nil && cErr == nil {
-					_ = os.Rename(tmpName, path)
-				} else {
-					_ = os.Remove(tmpName)
-				}
-			}
-		}
+		_ = writeFileAtomic(path, []byte(id+"\n"), ".device-id-*.tmp", 0o644)
 	}
 	return id, nil
 }

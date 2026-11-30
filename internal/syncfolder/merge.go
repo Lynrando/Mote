@@ -32,7 +32,7 @@ type applyOptions struct {
 // into a single OpRecord while preserving the earliest BaseHLC of the batch for accurate conflict detection.
 func coalesceOutbox(deviceID string, entries []db.SyncOutboxEntry) []OpRecord {
 	type entKey struct {
-		typ string
+		typ db.SyncEntityType
 		id  string
 	}
 	byKey := make(map[entKey]int, len(entries))
@@ -84,9 +84,9 @@ func applyOpRecordsTx(ctx context.Context, store *db.SQLStore, tx db.Tx, ops []O
 	)
 	nowMs := time.Now().UnixMilli()
 
-	markPulled := func(entType, entID string) {
+	markPulled := func(entType db.SyncEntityType, entID string) {
 		if opts.pulledKeys != nil {
-			opts.pulledKeys[entType+"/"+entID] = struct{}{}
+			opts.pulledKeys[db.SyncEntityKey(entType, entID)] = struct{}{}
 		}
 	}
 
@@ -206,7 +206,7 @@ func applyNoteUpsertTx(ctx context.Context, tx db.Tx, syncTx db.TxSyncOps, op Op
 		return false, false, nil
 	}
 
-	key := db.SyncEntityNote + "/" + remote.ID
+	key := db.SyncEntityKey(db.SyncEntityNote, remote.ID)
 	_, hasPendingLocal := opts.pendingLocal[key]
 
 	// Detect true concurrent edit while avoiding false positives on compacted snapshot fast-forwards.
@@ -337,7 +337,7 @@ func applyPropertyDefUpsertTx(ctx context.Context, tx db.Tx, syncTx db.TxSyncOps
 		return true, nil
 	}
 
-	key := db.SyncEntityPropertyDef + "/" + remote.ID
+	key := db.SyncEntityKey(db.SyncEntityPropertyDef, remote.ID)
 	_, hasPendingLocal := opts.pendingLocal[key]
 	isCausalForward := remoteWins && (opts.fromSnapshot && !hasPendingLocal || (localHead != "" && op.BaseHLC != "" && op.BaseHLC == localHead))
 
@@ -624,7 +624,7 @@ func applyEntityUpsertTx(ctx context.Context, tx db.Tx, syncTx db.TxSyncOps, op 
 	}
 }
 
-func applyTombstoneTx(ctx context.Context, tx db.Tx, entityType, entityID string) error {
+func applyTombstoneTx(ctx context.Context, tx db.Tx, entityType db.SyncEntityType, entityID string) error {
 	switch entityType {
 	case db.SyncEntityFolder:
 		return tx.DeleteFolderRow(ctx, entityID)
@@ -800,17 +800,17 @@ func snapshotToOpRecords(snap *SnapshotDoc) ([]OpRecord, error) {
 	}
 	headByKey := make(map[string]string, len(snap.EntityHeads))
 	for _, h := range snap.EntityHeads {
-		headByKey[h.EntityType+"/"+h.EntityID] = h.HeadHLC
+		headByKey[db.SyncEntityKey(h.EntityType, h.EntityID)] = h.HeadHLC
 	}
-	hlcFor := func(entType, entID string) string {
-		if h := headByKey[entType+"/"+entID]; h != "" {
+	hlcFor := func(entType db.SyncEntityType, entID string) string {
+		if h := headByKey[db.SyncEntityKey(entType, entID)]; h != "" {
 			return h
 		}
 		return snap.SnapshotHLC
 	}
 
 	var ops []OpRecord
-	appendUpsert := func(entType, entID string, payload any) error {
+	appendUpsert := func(entType db.SyncEntityType, entID string, payload any) error {
 		raw, err := json.Marshal(payload)
 		if err != nil {
 			return err

@@ -67,4 +67,21 @@ func TestSyncConfigRoundTripValidationAndDeviceID(t *testing.T) {
 	if !probe1.HasExistingVault || probe1.VaultID != "v-123" {
 		t.Fatalf("expected existing vault detected, got %+v", probe1)
 	}
+
+	// ClearBootstrapDataDir removes bootstrap.json cleanly and is idempotent.
+	if _, err := config.SaveBootstrapDataDir(dataDir); err != nil {
+		t.Fatalf("SaveBootstrapDataDir: %v", err)
+	}
+	if config.LoadBootstrapDataDir() == "" {
+		t.Fatal("expected bootstrap data dir saved")
+	}
+	if err := config.ClearBootstrapDataDir(); err != nil {
+		t.Fatalf("ClearBootstrapDataDir: %v", err)
+	}
+	if got := config.LoadBootstrapDataDir(); got != "" {
+		t.Fatalf("expected empty bootstrap after ClearBootstrapDataDir, got %q", got)
+	}
+	if err := config.ClearBootstrapDataDir(); err != nil {
+		t.Fatalf("second ClearBootstrapDataDir should be idempotent: %v", err)
+	}
 }

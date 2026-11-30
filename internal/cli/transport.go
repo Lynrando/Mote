@@ -202,16 +202,7 @@ func openDirectLocalClient(ctx context.Context, dataDir, token string) (*Client,
 	ops := noteops.NewService(store, broker)
 	desktopSettings := config.NewDesktopSettingsStore(cfg)
 
-	syncCfg := config.LoadSyncConfig(cfg.DataDir)
-	syncDir := ""
-	if syncCfg.Enabled {
-		syncDir = syncCfg.SyncDir
-	}
-	syncMgr, err := syncfolder.New(syncfolder.Options{
-		Store:   store,
-		DataDir: cfg.DataDir,
-		SyncDir: syncDir,
-	})
+	syncMgr, err := syncfolder.OpenForDataDir(store, cfg.DataDir, nil)
 	if err != nil {
 		_ = store.Close()
 		return nil, nil, fmt.Errorf("init sync folder manager: %w", err)
@@ -257,16 +248,7 @@ func openDirectMCPEngine(ctx context.Context, dataDir string) (*mcp.Engine, func
 		return nil, nil, fmt.Errorf("open local mote db (%s): %w", cfg.DBPath(), err)
 	}
 
-	syncCfg := config.LoadSyncConfig(cfg.DataDir)
-	syncDir := ""
-	if syncCfg.Enabled {
-		syncDir = syncCfg.SyncDir
-	}
-	syncMgr, err := syncfolder.New(syncfolder.Options{
-		Store:   store,
-		DataDir: cfg.DataDir,
-		SyncDir: syncDir,
-	})
+	syncMgr, err := syncfolder.OpenForDataDir(store, cfg.DataDir, nil)
 	if err != nil {
 		_ = store.Close()
 		return nil, nil, fmt.Errorf("init sync folder manager: %w", err)

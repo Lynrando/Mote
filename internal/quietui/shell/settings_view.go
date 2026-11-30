@@ -3,7 +3,6 @@ package shell
 import (
 	"context"
 	"fmt"
-	"os"
 	"runtime"
 	"slices"
 	"strings"
@@ -706,40 +705,63 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 			}
 
 			// Quiet secondary row showing where the local database always lives (~/.mote).
+			// For legacy installs whose bootstrap.json still points SQLite at a custom/cloud folder,
+			// offer a safe 1-click "Move to ~/.mote" migration.
+			hasLegacyCustomBootstrap := config.LoadBootstrapDataDir() != "" &&
+				!config.SameDataDirPath(localDir, config.DefaultDataDir())
+
 			ui.Row(c).Key("settings-local-storage-meta").
 				FillWidth().
 				AlignItems(ui.Center).
+				Justify(ui.SpaceBetween).
 				Gap(8).
 				Children(func() {
-					ui.Text(c, "Local storage").
-						SingleLine().
-						Font(theme.UIFamily()).
-						FontSize(11.5).
-						TextColor(design.ColorMutedForeground())
-
-					localBtn := ui.ButtonBase(c.Key("settings-localdir-reveal")).
-						Label(compactOnboardingPath(localDir)).
-						Row().
-						AlignItems(ui.Center).
-						Gap(4).
-						Padding(1, 5).
-						Radius(5).
-						FocusRing(false).
-						Cursor(ui.CursorPointer).
-						Tooltip("Reveal local database folder in Finder").
-						OnClick(func() {
-							a.revealSettingsFolder(localDir)
-						})
-					if localBtn.Hovered() {
-						localBtn.Background(design.ColorWashHover())
-					}
-					localBtn.Children(func() {
-						ui.Text(c, compactOnboardingPath(localDir)).
+					ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+						ui.Text(c, "Local storage").
 							SingleLine().
-							Font(theme.MonoFamily()).
-							FontSize(11).
+							Font(theme.UIFamily()).
+							FontSize(11.5).
 							TextColor(design.ColorMutedForeground())
+
+						localBtn := ui.ButtonBase(c.Key("settings-localdir-reveal")).
+							Label(compactOnboardingPath(localDir)).
+							Row().
+							AlignItems(ui.Center).
+							Gap(4).
+							Padding(1, 5).
+							Radius(5).
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
+							Tooltip("Reveal local database folder in Finder").
+							OnClick(func() {
+								a.revealSettingsFolder(localDir)
+							})
+						if localBtn.Hovered() {
+							localBtn.Background(design.ColorWashHover())
+						}
+						localBtn.Children(func() {
+							ui.Text(c, compactOnboardingPath(localDir)).
+								SingleLine().
+								Font(theme.MonoFamily()).
+								FontSize(11).
+								TextColor(design.ColorMutedForeground())
+						})
 					})
+
+					if hasLegacyCustomBootstrap {
+						design.GhostButton("settings-localdir-migrate").
+							Size(design.ButtonSm).
+							Label("Move to ~/.mote").
+							OnClick(func() {
+								dest, err := a.MigrateLocalStorageToDefault()
+								if err != nil {
+									a.ToastError("Failed to move local storage", err.Error())
+									return
+								}
+								a.ToastSuccess("Moved local storage", compactOnboardingPath(dest))
+							}).
+							Render(c)
+					}
 				})
 		})
 }
@@ -761,62 +783,22 @@ func (a *App) triggerSettingsSyncDirPick(currentDir string) {
 	custom := st.pickSyncDirFn
 	settingsStateMu.Unlock()
 
-	if custom != nil {
-		dir, err := custom()
-		if err != nil {
-			a.ToastError("Failed to select sync folder", err.Error())
-			return
-		}
-		if strings.TrimSpace(dir) != "" {
+	a.openSyncDirPicker(
+		currentDir,
+		custom,
+		false,
+		"Sync folder updated",
+		func(dir string) {
 			a.applySettingsSyncDir(dir, "Sync folder updated")
-		}
-		return
-	}
-
-	go func() {
-		var (
-			paths    []string
-			err      error
-			panicHit bool
-		)
+		},
 		func() {
-			defer func() {
-				if recover() != nil {
-					panicHit = true
-				}
-			}()
-			dialogStart := currentDir
-			if dialogStart == "" {
-				if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
-					dialogStart = home
-				}
-			} else if _, statErr := os.Stat(dialogStart); statErr != nil {
-				if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
-					dialogStart = home
-				}
-			}
-			paths, err = mygo.Dialog.Open(mygo.OpenDialogOptions{
-				Title:             "Choose Mote Sync Folder",
-				DefaultPath:       dialogStart,
-				Directory:         true,
-				Multiple:          false,
-				CreateDirectories: true,
-			})
-		}()
-		if panicHit || err != nil {
 			settingsStateMu.Lock()
 			st.editingSyncDir = true
 			st.syncDirDraft = currentDir
 			st.syncDirFocus = true
 			settingsStateMu.Unlock()
-			a.st.Invalidate()
-			return
-		}
-		if len(paths) == 0 || strings.TrimSpace(paths[0]) == "" {
-			return
-		}
-		a.queueSyncConfigureFromBackground(paths[0], false, "Sync folder updated")
-	}()
+		},
+	)
 }
 
 func (a *App) applySettingsSyncDir(raw string, toastTitle string) {

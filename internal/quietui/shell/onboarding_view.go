@@ -826,63 +826,20 @@ func (a *App) triggerOnboardingSyncDirPick(currentDir string) {
 	custom := st.pickSyncDirFn
 	onboardingStateMu.Unlock()
 
-	if custom != nil {
-		dir, err := custom()
-		if err != nil {
-			a.ToastError("Failed to select sync folder", err.Error())
-			return
-		}
-		if strings.TrimSpace(dir) != "" {
-			a.applyOnboardingSyncDir(dir)
-		}
-		return
-	}
-
-	go func() {
-		var (
-			paths    []string
-			err      error
-			panicHit bool
-		)
+	a.openSyncDirPicker(
+		currentDir,
+		custom,
+		true,
+		"Sync folder selected",
+		a.applyOnboardingSyncDir,
 		func() {
-			defer func() {
-				if recover() != nil {
-					panicHit = true
-				}
-			}()
-			dialogStart := currentDir
-			if dialogStart == "" {
-				if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
-					dialogStart = home
-				}
-			} else if _, statErr := os.Stat(dialogStart); statErr != nil {
-				if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
-					dialogStart = home
-				}
-			}
-			paths, err = mygo.Dialog.Open(mygo.OpenDialogOptions{
-				Title:             "Choose Mote Sync Folder",
-				DefaultPath:       dialogStart,
-				Directory:         true,
-				Multiple:          false,
-				CreateDirectories: true,
-			})
-		}()
-		if panicHit || err != nil {
-			// Headless / native dialog unavailable fallback: reveal compact inline path field.
 			onboardingStateMu.Lock()
 			st.editingSyncDir = true
 			st.syncDirDraft = currentDir
 			st.syncDirFocus = true
 			onboardingStateMu.Unlock()
-			a.st.Invalidate()
-			return
-		}
-		if len(paths) == 0 || strings.TrimSpace(paths[0]) == "" {
-			return
-		}
-		a.queueSyncConfigureFromBackground(paths[0], true, "Sync folder selected")
-	}()
+		},
+	)
 }
 
 func (a *App) applyOnboardingSyncDir(raw string) {

@@ -91,6 +91,19 @@ func SaveBootstrapDataDir(rawDir string) (string, error) {
 	return dir, nil
 }
 
+// ClearBootstrapDataDir removes any persisted custom bootstrap.json override so subsequent
+// launches default cleanly back to ~/.mote.
+func ClearBootstrapDataDir() error {
+	cfgPath := BootstrapConfigPath()
+	if cfgPath == "" {
+		return nil
+	}
+	if err := os.Remove(cfgPath); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("remove bootstrap config: %w", err)
+	}
+	return nil
+}
+
 // NormalizeDataDirPath trims, expands ~, and resolves an absolute clean path for a data folder.
 func NormalizeDataDirPath(rawDir string) string {
 	dir := expandHome(strings.TrimSpace(rawDir))
@@ -190,26 +203,23 @@ func ValidateDataDirCandidate(rawDir string) (string, error) {
 	}
 }
 
-func writeBootstrapConfigAtomic(path string, cfg BootstrapConfig) error {
+func writeFileAtomic(path string, data []byte, tmpPattern string, perm os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("create bootstrap config dir: %w", err)
+		return fmt.Errorf("create directory %s: %w", dir, err)
 	}
-	encoded, err := json.MarshalIndent(cfg, "", "  ")
+	tmp, err := os.CreateTemp(dir, tmpPattern)
 	if err != nil {
-		return fmt.Errorf("marshal bootstrap config: %w", err)
-	}
-	encoded = append(encoded, '\n')
-
-	tmp, err := os.CreateTemp(dir, ".bootstrap-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp bootstrap config: %w", err)
+		return fmt.Errorf("create temp file: %w", err)
 	}
 	tmpName := tmp.Name()
-	if _, err := tmp.Write(encoded); err != nil {
+	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)
 		return err
+	}
+	if perm != 0 {
+		_ = tmp.Chmod(perm)
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
@@ -225,4 +235,13 @@ func writeBootstrapConfigAtomic(path string, cfg BootstrapConfig) error {
 		return err
 	}
 	return nil
+}
+
+func writeBootstrapConfigAtomic(path string, cfg BootstrapConfig) error {
+	encoded, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal bootstrap config: %w", err)
+	}
+	encoded = append(encoded, '\n')
+	return writeFileAtomic(path, encoded, ".bootstrap-*.tmp", 0o644)
 }

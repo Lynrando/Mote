@@ -27,19 +27,7 @@ func (s *Server) currentSyncStatus() syncfolder.SyncStatus {
 	if s.cfg != nil {
 		dataDir = s.cfg.DataDir
 	}
-	cfg := config.LoadSyncConfig(dataDir)
-	devID, _ := config.LoadOrCreateDeviceID()
-	st := syncfolder.SyncStatus{
-		Enabled:      cfg.Enabled,
-		SyncDir:      cfg.SyncDir,
-		LocalDataDir: dataDir,
-		DeviceID:     devID,
-		State:        syncfolder.StateDisabled,
-	}
-	if cfg.Enabled {
-		st.State = syncfolder.StateIdle
-	}
-	return st
+	return syncfolder.StatusFromConfig(dataDir)
 }
 
 func (s *Server) handleGetSyncStatus(w http.ResponseWriter, _ *http.Request) {

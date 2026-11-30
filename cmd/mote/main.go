@@ -339,30 +339,20 @@ func buildLocalStackWithSettings(ctx context.Context, cfg *config.Config, deskto
 		desktopSettings = config.NewDesktopSettingsStore(cfg)
 	}
 
-	syncCfg := config.LoadSyncConfig(cfg.DataDir)
-	syncDir := ""
-	if syncCfg.Enabled {
-		syncDir = syncCfg.SyncDir
-	}
-	syncMgr, err := syncfolder.New(syncfolder.Options{
-		Store:   store,
-		DataDir: cfg.DataDir,
-		SyncDir: syncDir,
-		OnRemoteApplied: func(rep syncfolder.SyncReport) {
-			if logger != nil {
-				logger.Info("applied remote sync folder changes",
-					"sync_dir", rep.SyncDir,
-					"pulled_ops", rep.PulledOps,
-					"pulled_blobs", rep.BlobsPulled,
-					"conflicts_saved", rep.ConflictsSaved,
-				)
-			}
-			broker.Publish(model.ChangeEvent{
-				Entity: "workspace",
-				ID:     "sync",
-				Action: "sync",
-			})
-		},
+	syncMgr, err := syncfolder.OpenForDataDir(store, cfg.DataDir, func(rep syncfolder.SyncReport) {
+		if logger != nil {
+			logger.Info("applied remote sync folder changes",
+				"sync_dir", rep.SyncDir,
+				"pulled_ops", rep.PulledOps,
+				"pulled_blobs", rep.BlobsPulled,
+				"conflicts_saved", rep.ConflictsSaved,
+			)
+		}
+		broker.Publish(model.ChangeEvent{
+			Entity: "workspace",
+			ID:     "sync",
+			Action: "sync",
+		})
 	})
 	if err != nil {
 		_ = store.Close()

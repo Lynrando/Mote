@@ -3,9 +3,12 @@ package shell
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/egoist/mygo"
 
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/syncfolder"
@@ -20,6 +23,8 @@ const (
 
 type syncUIState struct {
 	mgr *syncfolder.Manager
+
+	localMigrator func() (string, error)
 
 	pendingKind           pendingSyncActionKind
 	pendingDir            string
@@ -69,6 +74,40 @@ func (a *App) SyncManager() *syncfolder.Manager {
 	return mgr
 }
 
+// SetLocalStorageMigrator registers the desktop session callback that safely migrates
+// a legacy custom bootstrap.json SQLite directory back into default ~/.mote live.
+func (a *App) SetLocalStorageMigrator(fn func() (string, error)) {
+	if a == nil {
+		return
+	}
+	st := a.syncCtrl()
+	syncCtrlMu.Lock()
+	st.localMigrator = fn
+	syncCtrlMu.Unlock()
+}
+
+// MigrateLocalStorageToDefault moves a legacy custom local SQLite directory back to ~/.mote
+// (preserving the old folder untouched as backup) and clears bootstrap.json.
+func (a *App) MigrateLocalStorageToDefault() (string, error) {
+	if a == nil {
+		return "", fmt.Errorf("app is nil")
+	}
+	st := a.syncCtrl()
+	syncCtrlMu.Lock()
+	fn := st.localMigrator
+	syncCtrlMu.Unlock()
+	if fn != nil {
+		return fn()
+	}
+	if err := config.ClearBootstrapDataDir(); err != nil {
+		return "", err
+	}
+	if a.st != nil {
+		a.st.Invalidate()
+	}
+	return config.DefaultDataDir(), nil
+}
+
 // SyncStatus returns the current Sync Folder status snapshot.
 // Falls back cleanly to reading <data_dir>/sync.json when no live sync manager is attached.
 func (a *App) SyncStatus() syncfolder.SyncStatus {
@@ -79,17 +118,7 @@ func (a *App) SyncStatus() syncfolder.SyncStatus {
 	if a != nil {
 		dataDir = a.ActiveOrProposedDataDir()
 	}
-	cfg := config.LoadSyncConfig(dataDir)
-	status := syncfolder.SyncStatus{
-		Enabled:      cfg.Enabled,
-		SyncDir:      cfg.SyncDir,
-		LocalDataDir: dataDir,
-		State:        syncfolder.StateDisabled,
-	}
-	if cfg.Enabled {
-		status.State = syncfolder.StateIdle
-	}
-	return status
+	return syncfolder.StatusFromConfig(dataDir)
 }
 
 // ConfigureSyncDir connects or switches the Sync Folder live without moving local SQLite (~/.mote).
@@ -190,6 +219,75 @@ func (a *App) queueSyncConfigureFromBackground(rawDir string, fromOnboarding boo
 	if a.st != nil {
 		a.st.Invalidate()
 	}
+}
+
+// openSyncDirPicker opens the native OS directory picker (or invokes a test hook when installed)
+// and routes the chosen folder back onto the UI thread. When the native dialog is unavailable
+// (headless environment), onUnavailable reveals the caller's inline path editor fallback.
+func (a *App) openSyncDirPicker(
+	currentDir string,
+	customFn func() (string, error),
+	fromOnboarding bool,
+	toastTitle string,
+	onApplySync func(dir string),
+	onUnavailable func(),
+) {
+	if customFn != nil {
+		dir, err := customFn()
+		if err != nil {
+			a.ToastError("Failed to select sync folder", err.Error())
+			return
+		}
+		if strings.TrimSpace(dir) != "" && onApplySync != nil {
+			onApplySync(dir)
+		}
+		return
+	}
+
+	go func() {
+		var (
+			paths    []string
+			err      error
+			panicHit bool
+		)
+		func() {
+			defer func() {
+				if recover() != nil {
+					panicHit = true
+				}
+			}()
+			dialogStart := currentDir
+			if dialogStart == "" {
+				if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
+					dialogStart = home
+				}
+			} else if _, statErr := os.Stat(dialogStart); statErr != nil {
+				if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
+					dialogStart = home
+				}
+			}
+			paths, err = mygo.Dialog.Open(mygo.OpenDialogOptions{
+				Title:             "Choose Mote Sync Folder",
+				DefaultPath:       dialogStart,
+				Directory:         true,
+				Multiple:          false,
+				CreateDirectories: true,
+			})
+		}()
+		if panicHit || err != nil {
+			if onUnavailable != nil {
+				onUnavailable()
+			}
+			if a.st != nil {
+				a.st.Invalidate()
+			}
+			return
+		}
+		if len(paths) == 0 || strings.TrimSpace(paths[0]) == "" {
+			return
+		}
+		a.queueSyncConfigureFromBackground(paths[0], fromOnboarding, toastTitle)
+	}()
 }
 
 func (a *App) applyPendingSyncAction() {

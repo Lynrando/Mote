@@ -5,9 +5,13 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -67,6 +71,7 @@ func openDesktopSession(args []string, logger *slog.Logger) (*desktopSession, er
 		sess.app.SetProposedDataDir(cfg.DataDir)
 		sess.app.SetSeedDemoOnFirstOnboarding(true)
 		sess.app.SetWorkspaceSwitcher(sess.SwitchDataDir)
+		sess.app.SetLocalStorageMigrator(sess.MoveLocalDataToDefault)
 		return sess, nil
 	}
 
@@ -116,6 +121,7 @@ func openDesktopSession(args []string, logger *slog.Logger) (*desktopSession, er
 		})
 	}
 	sess.app.SetWorkspaceSwitcher(sess.SwitchDataDir)
+	sess.app.SetLocalStorageMigrator(sess.MoveLocalDataToDefault)
 	return sess, nil
 }
 
@@ -397,6 +403,156 @@ func (s *desktopSession) SwitchDataDir(rawDir string, opts shell.WorkspaceSwitch
 	}
 
 	return savedDir, nil
+}
+
+// MoveLocalDataToDefault safely migrates a legacy custom bootstrap.json SQLite directory
+// back into default ~/.mote without deleting the old folder (leaving it untouched as backup),
+// clears bootstrap.json, and live-rebinds the running desktop session to ~/.mote.
+func (s *desktopSession) MoveLocalDataToDefault() (string, error) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return "", errors.New("desktop session is closed")
+	}
+	oldDir := s.activeDir
+	s.mu.Unlock()
+
+	defaultDir, err := config.ValidateDataDirCandidate(config.DefaultDataDir())
+	if err != nil {
+		return "", err
+	}
+	if oldDir == "" || config.SameDataDirPath(oldDir, defaultDir) {
+		if err := config.ClearBootstrapDataDir(); err != nil {
+			return "", err
+		}
+		return defaultDir, nil
+	}
+
+	s.mu.Lock()
+	// 1. Flush editors and cleanly close old SQLite so WAL checkpoints into oldDir/mote.db before copying.
+	if s.stack != nil {
+		if s.app != nil {
+			s.app.FlushBeforeWorkspaceSwitch()
+		}
+		if s.closePinnedWindows != nil {
+			s.closePinnedWindows()
+		}
+		if s.stopStack != nil {
+			s.stopStack()
+		}
+		s.stack = nil
+		s.stopStack = nil
+		s.baseURL = ""
+		s.externalSSEURL = ""
+		s.activeDir = ""
+	}
+
+	// 2. Copy SQLite DB, assets, and local settings into ~/.mote ONLY if ~/.mote/mote.db does not exist yet
+	// (preserving any existing ~/.mote data and leaving oldDir untouched as backup).
+	if err := copyLegacyWorkspaceIfAbsent(oldDir, defaultDir); err != nil {
+		s.mu.Unlock()
+		// Best-effort restore of previous workspace on copy failure.
+		_, _ = s.SwitchDataDir(oldDir, shell.WorkspaceSwitchOptions{MarkOnboardingCompleted: true})
+		return "", fmt.Errorf("copy local workspace to %s: %w", defaultDir, err)
+	}
+	s.mu.Unlock()
+
+	// 3. Remove legacy bootstrap.json override and live-activate ~/.mote.
+	if err := config.ClearBootstrapDataDir(); err != nil {
+		return "", err
+	}
+	savedDir, err := s.SwitchDataDir(defaultDir, shell.WorkspaceSwitchOptions{
+		MarkOnboardingCompleted: true,
+		KeepOnboardingOpen:      false,
+	})
+	if err != nil {
+		return "", err
+	}
+	if s.app != nil {
+		s.app.OpenSettings()
+	}
+	return savedDir, nil
+}
+
+func copyLegacyWorkspaceIfAbsent(srcDir, dstDir string) error {
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		return err
+	}
+	// If ~/.mote/mote.db already exists, do not overwrite it.
+	if _, err := os.Stat(filepath.Join(dstDir, "mote.db")); err == nil {
+		return nil
+	}
+	for _, name := range []string{"mote.db", "mote.db-wal", "mote.db-shm", "desktop.json", "ui_prefs.json", "sync.json"} {
+		src := filepath.Join(srcDir, name)
+		info, err := os.Stat(src)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		if err := copyFileAtomic(src, filepath.Join(dstDir, name)); err != nil {
+			return err
+		}
+	}
+	srcAssets := filepath.Join(srcDir, "assets")
+	if info, err := os.Stat(srcAssets); err == nil && info.IsDir() {
+		dstAssets := filepath.Join(dstDir, "assets")
+		if err := filepath.WalkDir(srcAssets, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			rel, err := filepath.Rel(srcAssets, path)
+			if err != nil || rel == "." {
+				return err
+			}
+			target := filepath.Join(dstAssets, rel)
+			if d.IsDir() {
+				return os.MkdirAll(target, 0o755)
+			}
+			if _, statErr := os.Stat(target); statErr == nil {
+				return nil
+			}
+			return copyFileAtomic(path, target)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func copyFileAtomic(srcPath, dstPath string) error {
+	in, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	dstDir := filepath.Dir(dstPath)
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dstDir, ".mote-migrate-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := io.Copy(tmp, in); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, dstPath); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }
 
 // Close shuts down the native shell, AppState, and any active workspace stack cleanly.

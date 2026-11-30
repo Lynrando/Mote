@@ -12,47 +12,71 @@ import (
 	"time"
 )
 
-// Canonical entity types captured in sync_outbox and immutable OpLog chunks.
-const (
-	SyncEntityFolder         = "folder"
-	SyncEntityDatabase       = "database"
-	SyncEntityPropertyDef    = "property_def"
-	SyncEntityNote           = "note"
-	SyncEntityNotePropVal    = "note_prop_val"
-	SyncEntityView           = "view"
-	SyncEntityTemplate       = "template"
-	SyncEntityWhiteboard     = "whiteboard"
-	SyncEntityCommentThread  = "comment_thread"
-	SyncEntityCommentMessage = "comment_message"
-	SyncEntityBlob           = "blob"
+// SyncEntityType identifies a table/entity kind captured in sync_outbox and OpLog chunks.
+type SyncEntityType string
 
-	SyncOpUpsert    = "upsert"
-	SyncOpTombstone = "tombstone"
+// SyncOpType identifies an OpLog mutation kind (upsert or tombstone).
+type SyncOpType string
+
+// SyncMetaKey identifies a key persisted inside SQLite sync_meta.
+type SyncMetaKey string
+
+// Canonical entity types, op types, and sync_meta keys.
+const (
+	SyncEntityFolder         SyncEntityType = "folder"
+	SyncEntityDatabase       SyncEntityType = "database"
+	SyncEntityPropertyDef    SyncEntityType = "property_def"
+	SyncEntityNote           SyncEntityType = "note"
+	SyncEntityNotePropVal    SyncEntityType = "note_prop_val"
+	SyncEntityView           SyncEntityType = "view"
+	SyncEntityTemplate       SyncEntityType = "template"
+	SyncEntityWhiteboard     SyncEntityType = "whiteboard"
+	SyncEntityCommentThread  SyncEntityType = "comment_thread"
+	SyncEntityCommentMessage SyncEntityType = "comment_message"
+	SyncEntityBlob           SyncEntityType = "blob"
+
+	SyncOpUpsert    SyncOpType = "upsert"
+	SyncOpTombstone SyncOpType = "tombstone"
+
+	SyncMetaLastHLC         SyncMetaKey = "last_hlc"
+	SyncMetaVaultID         SyncMetaKey = "vault_id"
+	SyncMetaBaselineSeeded  SyncMetaKey = "baseline_seeded"
+	SyncMetaForceSeedAll    SyncMetaKey = "force_seed_all"
+	SyncMetaOutboxSeq       SyncMetaKey = "outbox_seq"
+	SyncMetaLastSnapshotHLC SyncMetaKey = "last_snapshot_hlc"
+	SyncMetaLastSyncDir     SyncMetaKey = "last_sync_dir"
+	SyncMetaLastSyncedAt    SyncMetaKey = "last_synced_at"
+	SyncMetaDisconnectedAt  SyncMetaKey = "disconnected_at"
 )
+
+// SyncEntityKey returns the canonical map key "<entity_type>/<entity_id>".
+func SyncEntityKey(entityType SyncEntityType, entityID string) string {
+	return string(entityType) + "/" + entityID
+}
 
 // SyncOutboxEntry is a single local mutation queued atomically inside SQLite sync_outbox.
 type SyncOutboxEntry struct {
 	Seq         int64           `json:"seq"`
 	HLC         string          `json:"hlc"`
-	EntityType  string          `json:"entity_type"`
+	EntityType  SyncEntityType  `json:"entity_type"`
 	EntityID    string          `json:"entity_id"`
-	OpType      string          `json:"op_type"`
+	OpType      SyncOpType      `json:"op_type"`
 	BaseHLC     string          `json:"base_hlc,omitempty"`
 	PayloadJSON json.RawMessage `json:"payload_json,omitempty"`
 }
 
 // SyncEntityHead tracks the latest applied HLC for an entity.
 type SyncEntityHead struct {
-	EntityType string `json:"entity_type"`
-	EntityID   string `json:"entity_id"`
-	HeadHLC    string `json:"head_hlc"`
+	EntityType SyncEntityType `json:"entity_type"`
+	EntityID   string         `json:"entity_id"`
+	HeadHLC    string         `json:"head_hlc"`
 }
 
 // SyncTombstone tracks a permanent deletion so older upserts/snapshots cannot resurrect deleted rows.
 type SyncTombstone struct {
-	EntityType string `json:"entity_type"`
-	EntityID   string `json:"entity_id"`
-	DeletedHLC string `json:"deleted_hlc"`
+	EntityType SyncEntityType `json:"entity_type"`
+	EntityID   string         `json:"entity_id"`
+	DeletedHLC string         `json:"deleted_hlc"`
 }
 
 // SyncAppliedFile records a remote OpLog chunk already applied to this local SQLite database.
@@ -248,7 +272,7 @@ func (s *SQLStore) EnableSyncCapture(ctx context.Context, deviceID string) error
 	s.syncCapture = true
 	s.syncMu.Unlock()
 
-	if lastHLC, err := s.GetSyncMeta(ctx, "last_hlc"); err == nil && lastHLC != "" {
+	if lastHLC, err := s.GetSyncMeta(ctx, SyncMetaLastHLC); err == nil && lastHLC != "" {
 		s.ObserveHLC(lastHLC, time.Now().UnixMilli())
 	}
 	return nil
@@ -354,7 +378,7 @@ func (t *sqlTx) capturing() bool {
 	return t != nil && t.captureOutbox && !t.suppressOutbox && t.store != nil
 }
 
-func (t *sqlTx) recordOutbox(ctx context.Context, entityType, entityID, opType string, payload any) error {
+func (t *sqlTx) recordOutbox(ctx context.Context, entityType SyncEntityType, entityID string, opType SyncOpType, payload any) error {
 	if !t.capturing() {
 		return nil
 	}
@@ -378,7 +402,7 @@ func (t *sqlTx) recordOutbox(ctx context.Context, entityType, entityID, opType s
 	if _, err := t.tx.ExecContext(ctx, `
 		INSERT INTO sync_outbox (hlc, entity_type, entity_id, op_type, base_hlc, payload_json)
 		VALUES (?, ?, ?, ?, ?, ?)
-	`, hlc, entityType, entityID, opType, baseHLC, string(payloadRaw)); err != nil {
+	`, hlc, string(entityType), entityID, string(opType), baseHLC, string(payloadRaw)); err != nil {
 		return fmt.Errorf("insert sync_outbox: %w", err)
 	}
 	if err := setSyncEntityHead(ctx, t.tx, entityType, entityID, hlc); err != nil {
@@ -389,7 +413,7 @@ func (t *sqlTx) recordOutbox(ctx context.Context, entityType, entityID, opType s
 			return err
 		}
 	}
-	if err := setSyncMeta(ctx, t.tx, "last_hlc", hlc); err != nil {
+	if err := setSyncMeta(ctx, t.tx, SyncMetaLastHLC, hlc); err != nil {
 		return err
 	}
 	t.enqueuedCount++
@@ -398,11 +422,11 @@ func (t *sqlTx) recordOutbox(ctx context.Context, entityType, entityID, opType s
 
 // --- Sync state read/write helpers ---
 
-func getSyncEntityHead(ctx context.Context, q queryable, entityType, entityID string) (string, error) {
+func getSyncEntityHead(ctx context.Context, q queryable, entityType SyncEntityType, entityID string) (string, error) {
 	var hlc string
 	err := q.QueryRowContext(ctx, `
 		SELECT head_hlc FROM sync_entity_state WHERE entity_type = ? AND entity_id = ?
-	`, entityType, entityID).Scan(&hlc)
+	`, string(entityType), entityID).Scan(&hlc)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -412,30 +436,30 @@ func getSyncEntityHead(ctx context.Context, q queryable, entityType, entityID st
 	return hlc, nil
 }
 
-func setSyncEntityHead(ctx context.Context, q queryable, entityType, entityID, hlc string) error {
+func setSyncEntityHead(ctx context.Context, q queryable, entityType SyncEntityType, entityID, hlc string) error {
 	_, err := q.ExecContext(ctx, `
 		INSERT INTO sync_entity_state (entity_type, entity_id, head_hlc)
 		VALUES (?, ?, ?)
 		ON CONFLICT (entity_type, entity_id) DO UPDATE SET head_hlc = excluded.head_hlc
-	`, entityType, entityID, hlc)
+	`, string(entityType), entityID, hlc)
 	return err
 }
 
-func setSyncTombstone(ctx context.Context, q queryable, entityType, entityID, deletedHLC string) error {
+func setSyncTombstone(ctx context.Context, q queryable, entityType SyncEntityType, entityID, deletedHLC string) error {
 	_, err := q.ExecContext(ctx, `
 		INSERT INTO sync_tombstones (entity_type, entity_id, deleted_hlc)
 		VALUES (?, ?, ?)
 		ON CONFLICT (entity_type, entity_id) DO UPDATE SET
 			deleted_hlc = CASE WHEN excluded.deleted_hlc > sync_tombstones.deleted_hlc THEN excluded.deleted_hlc ELSE sync_tombstones.deleted_hlc END
-	`, entityType, entityID, deletedHLC)
+	`, string(entityType), entityID, deletedHLC)
 	return err
 }
 
-func getSyncTombstone(ctx context.Context, q queryable, entityType, entityID string) (string, error) {
+func getSyncTombstone(ctx context.Context, q queryable, entityType SyncEntityType, entityID string) (string, error) {
 	var hlc string
 	err := q.QueryRowContext(ctx, `
 		SELECT deleted_hlc FROM sync_tombstones WHERE entity_type = ? AND entity_id = ?
-	`, entityType, entityID).Scan(&hlc)
+	`, string(entityType), entityID).Scan(&hlc)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -445,17 +469,17 @@ func getSyncTombstone(ctx context.Context, q queryable, entityType, entityID str
 	return hlc, nil
 }
 
-func setSyncMeta(ctx context.Context, q queryable, key, value string) error {
+func setSyncMeta(ctx context.Context, q queryable, key SyncMetaKey, value string) error {
 	_, err := q.ExecContext(ctx, `
 		INSERT INTO sync_meta (key, value) VALUES (?, ?)
 		ON CONFLICT (key) DO UPDATE SET value = excluded.value
-	`, key, value)
+	`, string(key), value)
 	return err
 }
 
-func getSyncMeta(ctx context.Context, q queryable, key string) (string, error) {
+func getSyncMeta(ctx context.Context, q queryable, key SyncMetaKey) (string, error) {
 	var val string
-	err := q.QueryRowContext(ctx, `SELECT value FROM sync_meta WHERE key = ?`, key).Scan(&val)
+	err := q.QueryRowContext(ctx, `SELECT value FROM sync_meta WHERE key = ?`, string(key)).Scan(&val)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -466,12 +490,12 @@ func getSyncMeta(ctx context.Context, q queryable, key string) (string, error) {
 }
 
 // GetSyncMeta reads a sync_meta key from SQLite.
-func (s *SQLStore) GetSyncMeta(ctx context.Context, key string) (string, error) {
+func (s *SQLStore) GetSyncMeta(ctx context.Context, key SyncMetaKey) (string, error) {
 	return getSyncMeta(ctx, s.reader, key)
 }
 
 // SetSyncMeta writes a sync_meta key inside SQLite.
-func (s *SQLStore) SetSyncMeta(ctx context.Context, key, value string) error {
+func (s *SQLStore) SetSyncMeta(ctx context.Context, key SyncMetaKey, value string) error {
 	return s.WithSyncReplayTx(ctx, func(tx Tx) error {
 		stx := tx.(*sqlTx)
 		return setSyncMeta(ctx, stx.tx, key, value)
@@ -529,7 +553,7 @@ func (s *SQLStore) DeleteSyncOutboxUpTo(ctx context.Context, maxSeq int64) error
 
 // EnqueueSyncOutboxEntry explicitly inserts an outbox entry (used for initial baseline seeding
 // when attaching an existing local vault to a brand-new Sync Folder).
-func (s *SQLStore) EnqueueSyncOutboxEntry(ctx context.Context, entityType, entityID, opType string, payload any) error {
+func (s *SQLStore) EnqueueSyncOutboxEntry(ctx context.Context, entityType SyncEntityType, entityID string, opType SyncOpType, payload any) error {
 	return s.withTxOpts(ctx, false, func(tx Tx) error {
 		stx := tx.(*sqlTx)
 		stx.captureOutbox = true
@@ -607,31 +631,31 @@ func (s *SQLStore) ListSyncAppliedFiles(ctx context.Context) (map[string]SyncApp
 
 // TxSyncOps provides sync-bookkeeping helpers callable inside WithSyncReplayTx.
 type TxSyncOps interface {
-	GetSyncEntityHead(ctx context.Context, entityType, entityID string) (string, error)
-	SetSyncEntityHead(ctx context.Context, entityType, entityID, hlc string) error
-	GetSyncTombstone(ctx context.Context, entityType, entityID string) (string, error)
-	SetSyncTombstone(ctx context.Context, entityType, entityID, deletedHLC string) error
-	SetSyncMeta(ctx context.Context, key, value string) error
+	GetSyncEntityHead(ctx context.Context, entityType SyncEntityType, entityID string) (string, error)
+	SetSyncEntityHead(ctx context.Context, entityType SyncEntityType, entityID, hlc string) error
+	GetSyncTombstone(ctx context.Context, entityType SyncEntityType, entityID string) (string, error)
+	SetSyncTombstone(ctx context.Context, entityType SyncEntityType, entityID, deletedHLC string) error
+	SetSyncMeta(ctx context.Context, key SyncMetaKey, value string) error
 	MarkSyncFileApplied(ctx context.Context, deviceID, fileName, sha256 string, appliedAt int64) error
 }
 
-func (t *sqlTx) GetSyncEntityHead(ctx context.Context, entityType, entityID string) (string, error) {
+func (t *sqlTx) GetSyncEntityHead(ctx context.Context, entityType SyncEntityType, entityID string) (string, error) {
 	return getSyncEntityHead(ctx, t.tx, entityType, entityID)
 }
 
-func (t *sqlTx) SetSyncEntityHead(ctx context.Context, entityType, entityID, hlc string) error {
+func (t *sqlTx) SetSyncEntityHead(ctx context.Context, entityType SyncEntityType, entityID, hlc string) error {
 	return setSyncEntityHead(ctx, t.tx, entityType, entityID, hlc)
 }
 
-func (t *sqlTx) GetSyncTombstone(ctx context.Context, entityType, entityID string) (string, error) {
+func (t *sqlTx) GetSyncTombstone(ctx context.Context, entityType SyncEntityType, entityID string) (string, error) {
 	return getSyncTombstone(ctx, t.tx, entityType, entityID)
 }
 
-func (t *sqlTx) SetSyncTombstone(ctx context.Context, entityType, entityID, deletedHLC string) error {
+func (t *sqlTx) SetSyncTombstone(ctx context.Context, entityType SyncEntityType, entityID, deletedHLC string) error {
 	return setSyncTombstone(ctx, t.tx, entityType, entityID, deletedHLC)
 }
 
-func (t *sqlTx) SetSyncMeta(ctx context.Context, key, value string) error {
+func (t *sqlTx) SetSyncMeta(ctx context.Context, key SyncMetaKey, value string) error {
 	return setSyncMeta(ctx, t.tx, key, value)
 }
 

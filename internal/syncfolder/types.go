@@ -37,13 +37,13 @@ type Manifest struct {
 
 // OpRecord is a single immutable operation inside a gzipped JSONL chunk file.
 type OpRecord struct {
-	HLC        string          `json:"hlc"`
-	DeviceID   string          `json:"device_id"`
-	EntityType string          `json:"entity_type"`
-	EntityID   string          `json:"entity_id"`
-	OpType     string          `json:"op_type"`
-	BaseHLC    string          `json:"base_hlc,omitempty"`
-	Payload    json.RawMessage `json:"payload,omitempty"`
+	HLC        string            `json:"hlc"`
+	DeviceID   string            `json:"device_id"`
+	EntityType db.SyncEntityType `json:"entity_type"`
+	EntityID   string            `json:"entity_id"`
+	OpType     db.SyncOpType     `json:"op_type"`
+	BaseHLC    string            `json:"base_hlc,omitempty"`
+	Payload    json.RawMessage   `json:"payload,omitempty"`
 }
 
 // SnapshotDoc is a full compacted state snapshot stored at <sync_dir>/snapshots/snap_<hlc>_<sha8>.json.gz.
