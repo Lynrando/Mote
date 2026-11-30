@@ -16,8 +16,8 @@ import (
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/desktop"
 	"github.com/Lynrando/Mote/internal/gallery"
-	"github.com/Lynrando/Mote/internal/quietui/shell"
-	"github.com/Lynrando/Mote/internal/quietui/state"
+	"github.com/Lynrando/Mote/internal/ui/shell"
+	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
@@ -50,7 +50,7 @@ func TestGalleryWanted(t *testing.T) {
 	}
 }
 
-func TestQuietUIShellWiringAndBasicCLIRun(t *testing.T) {
+func TestNativeUIShellWiringAndBasicCLIRun(t *testing.T) {
 	if err := run([]string{"version"}); err != nil {
 		t.Fatalf("run(version): %v", err)
 	}

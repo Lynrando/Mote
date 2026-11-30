@@ -97,7 +97,7 @@ func tryParseRichBlock(lines []string, i int, resolveImage ImageResolver) ([]any
 		}
 	}
 
-	// 3. Notion-style toggle block shorthand: >+ Summary (with 2-space or tab indented body)
+	// 3. structured toggle block shorthand: >+ Summary (with 2-space or tab indented body)
 	if summaryText, ok := parseToggleBlockShorthandLine(trimmed); ok {
 		bodyLines, nextIdx := consumeIndentedToggleBody(lines, i+1)
 		bodyBlocks := parseMarkdownBlocksWithImages(strings.Join(bodyLines, "\n"), resolveImage)
@@ -132,7 +132,7 @@ func tryParseRichBlock(lines []string, i int, resolveImage ImageResolver) ([]any
 		return []any{blk}, nextIdx, true
 	}
 
-	// 5b. Notion-style emoji callout: > 💡 ... / > ⚠️ ... / > 📌 ...
+	// 5b. structured emoji callout: > 💡 ... / > ⚠️ ... / > 📌 ...
 	if emoji, rest, ok := parseEmojiCalloutStart(trimmed); ok {
 		blk, nextIdx := parseEmojiCalloutBlock(lines, i, emoji, rest, resolveImage)
 		return []any{blk}, nextIdx, true
@@ -977,7 +977,7 @@ func parseCalloutBlock(lines []string, startIdx int, rawTag, headerRest string, 
 	}, i
 }
 
-// parseEmojiCalloutStart recognizes Notion/Markdown emoji callouts like `> 💡 Tip text` or `> ⚠️ Caution`
+// parseEmojiCalloutStart recognizes Markdown emoji callouts like `> 💡 Tip text` or `> ⚠️ Caution`
 // (excluding nested quotes `>> ...` and math/arrow symbols like `> → next`).
 func parseEmojiCalloutStart(trimmed string) (emoji, rest string, ok bool) {
 	if !strings.HasPrefix(trimmed, "> ") && !strings.HasPrefix(trimmed, ">\t") {

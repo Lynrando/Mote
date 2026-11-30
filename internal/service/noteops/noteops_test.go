@@ -75,7 +75,7 @@ func TestNoteLifecycleInlineTagsAndSearch(t *testing.T) {
 	}
 
 	// Prefix lookup + Append
-	appended, err := ops.AppendNote(ctx, created.ShortID, "- [ ] Polish UI #quiet")
+	appended, err := ops.AppendNote(ctx, created.ShortID, "- [ ] Polish UI #calm")
 	if err != nil {
 		t.Fatalf("AppendNote: %v", err)
 	}
@@ -1454,7 +1454,7 @@ func TestExpandedCollectionPropertyTypesAndStatusDefaults(t *testing.T) {
 		t.Fatalf("unexpected default status options: %+v", statusCfg.Options)
 	}
 
-	// 2. Create Multi-select, Email, Phone, Created time, and Last edited time properties (plus remaining Notion types).
+	// 2. Create Multi-select, Email, Phone, Created time, and Last edited time properties (plus remaining Mote types).
 	msProp, err := ops.CreateProperty(ctx, noteops.CreatePropertyInput{
 		DatabaseID: &dbID,
 		Name:       "Skills",

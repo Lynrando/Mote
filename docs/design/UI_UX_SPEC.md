@@ -1,6 +1,6 @@
 # Mote UI/UX Design Specification
 
-> Authoritative design system and interaction specification for Mote. All future UI/UX work in `internal/theme`, `internal/design`, and `internal/quietui/*` must conform to this document.
+> Authoritative design system and interaction specification for Mote. All future UI/UX work in `internal/theme`, `internal/design`, and `internal/ui/*` must conform to this document.
 
 ---
 
@@ -16,7 +16,7 @@ Inspired by macOS Tahoe frosted glass:
 - **Brand Accent**: System Blue (`#007aff` light / `#409cff` dark) with soft tint (`rgba(0,122,255,0.11)` light / `rgba(64,156,255,0.20)` dark).
 
 ### 1.2 Crafted Minimal (`surface_material: "minimal"`)
-Inspired by Things 3, Linear, and Quiet.md:
+Inspired by Things 3, Linear, and native Apple macOS apps:
 - **Sidebar & Paper**: Warm off-white sidebar (`#f7f7f5` light / `#141416` dark) paired with pure paper canvas (`#ffffff` light / `#19191b` dark) separated by a `0.5px` hairline rule.
 - **Cards & Popovers**: Clean opaque cards (`#ffffff` / `#1f1f22`) with subtle resting elevation and restrained neutral hover rings.
 - **Brand Accent**: High-contrast neutral ink (`#18181b` light / `#f1f1f3` dark) with soft tint and blue link accent (`#2563eb` / `#60a5fa`).
@@ -52,7 +52,7 @@ Mote intentionally omits Import and Export menu items and views from the applica
 
 ## 3. Information Architecture — Unified Workspace Tree (Option A)
 
-Mote uses a **single unified workspace tree** (Quiet.md / Notion mental model) rather than splitting `Collections` and `Documents` into separate sidebar sections:
+Mote uses a **single unified workspace tree** rather than splitting `Collections` and `Documents` into separate sidebar sections:
 
 - **Top**: `Home`
 - **Main Tree (`Workspace`)**: Notes, Whiteboards (Canvases), and Collections are **equal first-class items**. Any of them may live at workspace root or inside any `Folder` (e.g., `Work` can contain `Roadmap` Collection alongside `Weekly Product Sync` and `Design System Notes`).
@@ -65,7 +65,7 @@ Mote uses a **single unified workspace tree** (Quiet.md / Notion mental model) r
 
 ---
 
-## 4. Home Gallery (Quiet.md-Calibrated)
+## 4. Home Gallery (Mote-Calibrated)
 
 - **Topbar**: Minimal — `Home` title + centered `Search… ⌘K` trigger. No redundant `...` or `+` buttons.
 - **Grid**: Calm 4-column desktop layout (`gap: 20pt`) with `5:6` cards rendering true miniature multi-block page previews.
@@ -78,12 +78,12 @@ Mote uses a **single unified workspace tree** (Quiet.md / Notion mental model) r
 
 ---
 
-## 5. Document Editor & Embedded Media (Notion-Calibrated)
+## 5. Document Editor & Embedded Media (Block-Calibrated)
 
 - **Measure & Rhythm**: `740pt` centered reading measure; `+` and `⋮⋮` handles hang in the left margin without reducing content width. `15pt` body text, `~1.72` line-height, `6pt` sibling todo/list gap, `14pt` paragraph gap, `20pt` visual block gap (images, whiteboards, callouts, code, embedded collections).
-- **Keyboard Editing**: Full Notion-grade `Backspace`/`Delete` block deletion & merge, empty container unwrap, selected non-text block deletion with `Undo` toast, and cross-block `↑`/`↓` navigation.
+- **Keyboard Editing**: Full modern `Backspace`/`Delete` block deletion & merge, empty container unwrap, selected non-text block deletion with `Undo` toast, and cross-block `↑`/`↓` navigation.
 - **Todo Strikethrough**: Vertically centered across CJK and Latin glyphs.
-- **Floating Format Bar**: Concentric capsule/bar containing Bold, Italic, Underline, Strike, Inline Code, and Notion-style **`A ▾` Text Color & Background Highlight Picker**.
+- **Floating Format Bar**: Concentric capsule/bar containing Bold, Italic, Underline, Strike, Inline Code, and structured **`A ▾` Text Color & Background Highlight Picker**.
 - **Block Menu & Lossless `Turn into`**: Single clean `⋮⋮` handle (no double-chevron clash, no AI sparkles icon); `Turn into ›` opens a clean submenu with type icons and active check; converting preserves nested children and block content losslessly.
 - **Seamless Embedded Whiteboard**: Transparent background matching document paper (NO dot grid, NO redundant headers/hints, NO `Expand` height toggle), auto-fit full-scene overview (never cropped), hover-only icon bar (`Preview` floating lightbox + `Edit` fullscreen modal with dot grid).
 - **Seamless Collapsible References**: No `?` or `×` icons; fixed `40pt` header with `Backlinks` / `Outgoing` tabs and rotating chevron; identical 100% width when expanded or collapsed.

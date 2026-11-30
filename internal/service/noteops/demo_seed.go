@@ -129,7 +129,7 @@ func (s *Service) SeedDemoWorkspace(ctx context.Context, in SeedDemoInput) (*See
 	}
 	res.ViewsCreated += viewsCreated
 
-	// 2b. Ensure Notion-style Collection Templates on "Product Roadmap" ("Feature Spec" [default] & "Bug Report")
+	// 2b. Ensure structured Collection Templates on "Product Roadmap" ("Feature Spec" [default] & "Bug Report")
 	tplsCreated, err := s.ensureDemoRoadmapTemplates(ctx)
 	if err != nil {
 		return nil, err
@@ -210,7 +210,7 @@ func (s *Service) SeedDemoWorkspace(ctx context.Context, in SeedDemoInput) (*See
 		}
 	}
 
-	// 8. Ensure 3 Notion Comment Threads on "Welcome to Mote" (1 page open, 1 inline open + reply, 1 resolved)
+	// 8. Ensure 3 Mote Comment Threads on "Welcome to Mote" (1 page open, 1 inline open + reply, 1 resolved)
 	commentsCreated, err := s.ensureDemoWelcomeComments(ctx)
 	if err != nil {
 		return nil, err
@@ -850,7 +850,7 @@ func (s *Service) ensureDemoCanvasDesignNote(ctx context.Context) (bool, error) 
 			{
 				Type: "orderedList",
 				Items: []string{
-					"**Calm chrome:** Controls stay quiet until hovered so writing and thinking take center stage.",
+					"**Calm chrome:** Controls stay subtle until hovered so writing and thinking take center stage.",
 					"**Magnetic connectors:** Arrows bind to shape anchors and reflow smoothly as nodes move.",
 					"**Live Note Cards:** Drag any note onto a Canvas (like `System Architecture`) for spatial synthesis.",
 				},

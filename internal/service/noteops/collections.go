@@ -1449,7 +1449,7 @@ func (s *Service) GetCollection(ctx context.Context, ref string) (*CollectionDet
 	return &detail, nil
 }
 
-// CreateCollection creates a Notion-style blank Collection by default (with 1 default Table view and right_details layout),
+// CreateCollection creates a structured blank Collection by default (with 1 default Table view and right_details layout),
 // publishing SSE events for both "database" and "view" (plus any starter "property" definitions).
 func (s *Service) CreateCollection(ctx context.Context, in CreateCollectionInput) (*CollectionDetail, error) {
 	name := strings.TrimSpace(in.Name)
@@ -3842,7 +3842,7 @@ func extractUpsertMatchPropKey(propsMap map[string]any, matchProp model.Property
 }
 
 // UpsertCollectionRecords batch-creates or idempotently updates up to 200 records in a Collection,
-// deduplicating by explicit id, a unique property (match_property, e.g. Notion URL / External ID),
+// deduplicating by explicit id, a unique property (match_property, e.g. Source URL / External ID),
 // or case-insensitive title, followed by a cross-link resolution pass across all touched records.
 func (s *Service) UpsertCollectionRecords(ctx context.Context, colRef string, in UpsertCollectionRecordsInput) (*UpsertCollectionRecordsResult, error) {
 	if len(in.Records) == 0 {

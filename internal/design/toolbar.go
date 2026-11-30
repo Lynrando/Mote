@@ -5,7 +5,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Toolbar geometry and standard item widths (matching Quiet.md src/design/toolbar.rs).
+// Toolbar geometry and standard item widths (matching Mote src/design/toolbar.rs).
 const (
 	ToolbarPad float32 = 4
 	ToolbarGap float32 = 4
@@ -292,7 +292,7 @@ func ButtonGroupSeparator(c *ui.Context) ui.Element {
 
 // ---- Toolbar ----
 
-// Toolbar is a fluent builder for Quiet.md's floating toolbar: Popover face +
+// Toolbar is a fluent builder for Mote's floating toolbar: Popover face +
 // ShadowPopover, 4pt padding, 4pt gap, 40pt total height, InRaised context,
 // and optional dropdown overlays.
 type Toolbar struct {
@@ -364,7 +364,7 @@ func (tb *Toolbar) Render(c *ui.Context, itemsFn func(c *ui.Context)) ui.Element
 
 // ---- BlockHandle ----
 
-// BlockHandle renders a quiet, borderless, shadowless Notion-style block gutter button:
+// BlockHandle renders a calm, borderless, shadowless structured block gutter button:
 //   - With glyphName != "": compact 18x22 muted grip-vertical ghost button using CursorGrab.
 //   - With glyphName == "": compact 20x22 muted "+" ghost button using CursorPointer.
 func BlockHandle(c *ui.Context, key string, glyphName string, _ ui.Color, open bool, onClick func()) ui.Element {

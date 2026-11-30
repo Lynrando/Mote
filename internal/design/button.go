@@ -17,7 +17,7 @@ const (
 	ButtonLink
 )
 
-// ButtonSize selects one of Quiet.md's five button height/padding presets.
+// ButtonSize selects one of Mote's five button height/padding presets.
 type ButtonSize uint8
 
 const (
@@ -78,7 +78,7 @@ func (s ButtonSize) gap() float32 {
 	}
 }
 
-// Button is a pure-value fluent builder for Quiet.md's shadcn Button.
+// Button is a pure-value fluent builder for Mote's shadcn Button.
 // It stores zero ui.Element handles across frames.
 type Button struct {
 	id           string

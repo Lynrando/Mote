@@ -18,8 +18,8 @@ import (
 
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/desktop"
-	"github.com/Lynrando/Mote/internal/quietui/shell"
-	"github.com/Lynrando/Mote/internal/quietui/state"
+	"github.com/Lynrando/Mote/internal/ui/shell"
+	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/syncfolder"
 )

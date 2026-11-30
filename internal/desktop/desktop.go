@@ -24,7 +24,7 @@ import (
 
 	"github.com/Lynrando/Mote/internal/assets"
 	"github.com/Lynrando/Mote/internal/config"
-	"github.com/Lynrando/Mote/internal/quietui/state"
+	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
@@ -63,7 +63,7 @@ type Options struct {
 	OnShutdown           func()
 }
 
-// BuildMainWindowOptions returns the canonical Quiet.md pure native GPU WindowOptions
+// BuildMainWindowOptions returns the canonical Mote pure native GPU WindowOptions
 // for the main Mote desktop window (zero WebView / zero URL).
 func BuildMainWindowOptions(content mygo.Content) mygo.WindowOptions {
 	return mygo.WindowOptions{
@@ -424,7 +424,7 @@ func SyncThemeFromPrefs(prefs state.UIPrefs, systemDark bool) mygo.ThemeSource {
 	return src
 }
 
-// RenderDefaultMainView draws the fallback Quiet.md pure-MyGo workspace shell
+// RenderDefaultMainView draws the fallback Mote pure-MyGo workspace shell
 // when Options.MainView is not provided.
 func RenderDefaultMainView(c *ui.Context, app *state.AppState) {
 	prefs := state.DefaultUIPrefs()
@@ -483,7 +483,7 @@ func RenderDefaultMainView(c *ui.Context, app *state.AppState) {
 				TextColor(theme.TextCaption())
 		})
 
-		// Right quiet paper canvas
+		// Right calm paper canvas
 		ui.Column(c).
 			Grow(1).
 			Background(theme.BgBody()).
@@ -492,7 +492,7 @@ func RenderDefaultMainView(c *ui.Context, app *state.AppState) {
 				// Draggable top titlebar band
 				ui.Row(c).Height(max(bar.Height, 40)).Padding(0, 20, 0, 20).DragWindow()
 
-				// Centered Quiet.md paper skeleton
+				// Centered Mote paper skeleton
 				ui.Column(c).
 					Grow(1).
 					AlignItems(ui.Center).

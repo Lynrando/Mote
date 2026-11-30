@@ -6,7 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Exact Craft palette constants matching Quiet.md src/theme.rs (`mod craft`).
+// Exact Craft palette constants matching Mote src/theme.rs (`mod craft`).
 // Neutrals are measured greys; B* is built around the accent (#3A85F7);
 // R* / O* are Tailwind v4 ramps.
 const (

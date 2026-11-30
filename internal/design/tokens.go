@@ -1,4 +1,4 @@
-// Package design is a 1:1 pure-MyGo port of Quiet.md's 12-module design system:
+// Package design is a 1:1 pure-MyGo port of Mote's 12-module design system:
 // shadcn/ui Nova Neutral colors + Vega geometry anchored on R=12 + affectUI's
 // 5-level elevation shadow ladder, built solely on stdlib + github.com/egoist/mygo/ui
 // + internal/theme + internal/assets.
@@ -28,7 +28,7 @@ const (
 )
 
 // Alpha scales c's alpha channel multiplicatively by a (clamped to [0, 1]),
-// matching Tailwind's `c / a` and Quiet.md's `alpha(h, a)`.
+// matching Tailwind's `c / a` and Mote's `alpha(h, a)`.
 func Alpha(c ui.Color, a float32) ui.Color {
 	if a <= 0 {
 		c.A = 0
@@ -55,7 +55,7 @@ func Pick(light, dark uint32) ui.Color {
 	return theme.Hex(light)
 }
 
-// ---- Semantic colors (shadcn/ui Neutral theme with Quiet.md dark elevation adjustment) ----
+// ---- Semantic colors (shadcn/ui Neutral theme with Mote dark elevation adjustment) ----
 
 // ColorForeground returns body text, labels, and header text color (#0a0a0a / #fafafa).
 func ColorForeground() ui.Color { return Pick(N950, N50) }
@@ -219,7 +219,7 @@ var (
 	ChipCyan   = Chip{0xa2f4fd, 0x005f78, 0x053345, 0.6, 0x00d3f2}
 	ChipSky    = Chip{0xb8e6fe, 0x00598a, 0x052f4a, 0.6, 0x00bcff}
 
-	// ChipAll holds the 9 option colors in canonical Quiet.md order.
+	// ChipAll holds the 9 option colors in canonical Mote order.
 	ChipAll = [9]Chip{
 		ChipBlue, ChipLime, ChipYellow, ChipOrange, ChipRose,
 		ChipPink, ChipPurple, ChipCyan, ChipSky,
@@ -349,7 +349,7 @@ type Geo struct {
 	GroupH  float32
 }
 
-// G is Quiet.md's exact Vega geometry table anchored on R = 12.
+// G is Mote's exact Vega geometry table anchored on R = 12.
 var G = Geo{
 	Text:   TextSM,
 	TextXS: TextXS,
@@ -830,7 +830,7 @@ func ShadowCardRest() []ShadowSpec {
 	}
 }
 
-// ColorSurfaceSubtle returns a quiet recessed fill for chips, inputs, and subtle callouts.
+// ColorSurfaceSubtle returns a calm recessed fill for chips, inputs, and subtle callouts.
 func ColorSurfaceSubtle() ui.Color {
 	if theme.IsMinimalSurface() {
 		return Pick(0xf4f4f2, 0x252529)
@@ -855,8 +855,8 @@ func ColorSurfaceRim() ui.Color {
 	return theme.RGBF(15, 25, 45, 0.08)
 }
 
-// ColorWashSubtle returns an ultra-quiet translucent wash fill (foreground 4%)
-// for empty Notion-style equation bars and subtle surface placeholders.
+// ColorWashSubtle returns an ultra-subtle translucent wash fill (foreground 4%)
+// for empty structured equation bars and subtle surface placeholders.
 func ColorWashSubtle() ui.Color {
 	return Alpha(ColorForeground(), 0.04)
 }

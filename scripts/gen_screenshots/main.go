@@ -15,9 +15,9 @@ import (
 	"golang.org/x/image/draw"
 
 	"github.com/Lynrando/Mote/internal/config"
-	"github.com/Lynrando/Mote/internal/quietui/contracts"
-	"github.com/Lynrando/Mote/internal/quietui/shell"
-	"github.com/Lynrando/Mote/internal/quietui/state"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/shell"
+	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
@@ -129,7 +129,7 @@ func main() {
 	})
 	writePNG(filepath.Join(outDir, "mote-canvas.png"), canvasLight)
 
-	// 5. Floating Windows showcase: Pinned Desktop Note (quiet clean topbar) + Quick Note
+	// 5. Floating Windows showcase: Pinned Desktop Note (calm clean topbar) + Quick Note
 	app.SetThemeMode(contracts.ThemeLight)
 	app.SetSurfaceMaterial(theme.SurfaceGlass)
 

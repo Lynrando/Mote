@@ -12,7 +12,7 @@ import (
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/desktop"
 	"github.com/Lynrando/Mote/internal/gallery"
-	"github.com/Lynrando/Mote/internal/quietui/shell"
+	"github.com/Lynrando/Mote/internal/ui/shell"
 	"github.com/Lynrando/Mote/internal/updater"
 )
 

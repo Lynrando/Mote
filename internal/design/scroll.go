@@ -7,7 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Quiet.md scrollbar geometry and tone constants (matching src/design/scroll.rs).
+// Mote scrollbar geometry and tone constants (matching src/design/scroll.rs).
 const (
 	ScrollThumb float32 = 7
 	ScrollPad   float32 = 1
@@ -81,7 +81,7 @@ func ScrollSolidTone(tone, alpha float32) ui.Color {
 	return Alpha(c, alpha)
 }
 
-// ScrollbarStyle builds MyGo's native ui.ScrollbarStyle matching Quiet.md's
+// ScrollbarStyle builds MyGo's native ui.ScrollbarStyle matching Mote's
 // trackless 7pt pill thumb inside a 10pt hit lane.
 func ScrollbarStyle(cornerRadius float32) ui.ScrollbarStyle {
 	_ = cornerRadius // end clearance is applied via ScrollbarInsets in ApplyScrollbar
@@ -99,7 +99,7 @@ func ScrollbarStyle(cornerRadius float32) ui.ScrollbarStyle {
 }
 
 // ApplyScrollbar configures a MyGo scroll container (ui.Scroll, ui.List, ui.TextAreaBase, etc.)
-// with Quiet.md's trackless, corner-respecting scrollbar style and insets.
+// with Mote's trackless, corner-respecting scrollbar style and insets.
 func ApplyScrollbar(el ui.Element, cornerRadius float32) ui.Element {
 	ends := ScrollEndsFor(cornerRadius)
 	return el.

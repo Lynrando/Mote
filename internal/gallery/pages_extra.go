@@ -222,7 +222,7 @@ func pageCards(g *Gallery, c *ui.Context, scope string, _ bool) {
 				}).Width(440)
 			})
 
-			showcaseItem(c, "ScrollArea · 限高菜单（Quiet 无轨道圆角滚动条）", func(c *ui.Context) {
+			showcaseItem(c, "ScrollArea · 限高菜单（Mote 无轨道圆角滚动条）", func(c *ui.Context) {
 				design.NewPopover(sid(scope, "sa-menu")).Menu().Fit(216).Width(204).Render(c, func(c *ui.Context) {
 					for i := 0; i < 14; i++ {
 						idx := i + 1

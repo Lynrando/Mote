@@ -1,0 +1,2780 @@
+package shell
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/Lynrando/Mote/internal/config"
+	"github.com/Lynrando/Mote/internal/design"
+	"github.com/Lynrando/Mote/internal/model"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/editor"
+	"github.com/Lynrando/Mote/internal/ui/renderers"
+	"github.com/Lynrando/Mote/internal/ui/state"
+	"github.com/Lynrando/Mote/internal/ui/whiteboard"
+	"github.com/Lynrando/Mote/internal/service/noteops"
+	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/tiptap"
+)
+
+const noteAutosaveDebounce = 600 * time.Millisecond
+
+type rowMenuTargetKind uint8
+
+const (
+	rowMenuNone rowMenuTargetKind = iota
+	rowMenuFolder
+	rowMenuNote
+	rowMenuWhiteboard
+	rowMenuCollection
+)
+
+type confirmDialogState struct {
+	open         bool
+	title        string
+	description  string
+	confirmLabel string
+	destructive  bool
+	onConfirm    func()
+}
+
+type docInfoData struct {
+	title    string
+	created  int64
+	modified int64
+	words    int
+	chars    int
+	size     int64
+	location string
+}
+
+// App is Mote's 1:1 Mote pure-MyGo desktop application shell built strictly on
+// internal/design, internal/theme, internal/assets, and internal/ui/*.
+// It stores ZERO cross-frame ui.Element references.
+type App struct {
+	st       *state.AppState
+	renderer *renderers.Renderer
+	toaster  *design.Toaster
+
+	mu           sync.Mutex
+	closed       bool
+	unsubChanges func()
+
+	// Route & navigation state
+	route           Route
+	lastNavTarget   state.NavTarget
+	settingsSection string
+	focusMode       bool
+
+	// Onboarding hook state (used by onboarding_view.go)
+	onboardingReplay    bool
+	onboardingDismissed bool
+
+	// Pluggable file-save and file-import handlers (for tests & native dialogs)
+	saveFileFn             func(defaultName string, data []byte, filterName string, exts []string) (string, error)
+	openImportFilesFn      func() ([]ImportFile, error)
+	openImportFolderFn     func() (string, error)
+	onOpenCreateCollection func(folderID *string)
+
+	// --- Active Note Editor State & P0 Autosave/SSE Guard ---
+	noteEditor         contracts.BlockEditorHandle
+	peekEditor         contracts.BlockEditorHandle
+	activeNoteID       string
+	activeNote         *noteops.NoteDetail
+	noteTitle          string
+	noteLastSavedTitle string
+	noteLastSavedJSON  json.RawMessage
+	notePendingTitle   string
+	notePendingJSON    json.RawMessage
+	noteSavingTitle    string
+	noteSavingJSON     json.RawMessage
+	noteDirty          bool
+	noteSaving         bool
+	noteSavingCount    int
+	noteSaveTimer      *time.Timer
+	noteExtVer         uint64
+	noteScrollHeading  string
+	noteBacklinks      []noteops.BacklinkItem
+	noteBacklinksID    string
+	extReloadNote        *noteops.NoteDetail
+	noteFocusRequest     bool
+	ephemeralBlankNoteID string
+
+	// --- Active Standalone & Embedded Whiteboards ---
+	wbHandle      contracts.WhiteboardHandle
+	wbID          string
+	wbTitle       string
+	wbPinned      bool
+	wbSavingCount int
+	embeddedWBs   map[string]contracts.WhiteboardHandle
+	wbNoteEditors map[string]contracts.BlockEditorHandle
+	wbThumbCache  map[string]*ui.SVG
+	wbThumbFailed map[string]bool
+	wbModalOpen   bool
+	wbModalID     string
+	wbModalTitle  string
+	wbModalHandle contracts.WhiteboardHandle
+
+	// --- Sidebar State ---
+	sidebarWidth        float32
+	sidebarPrefSynced   float32
+	sidebarResizing     bool
+	sidebarResizeStartX float32
+	sidebarResizeStartW float32
+	folderOpen          map[string]bool
+	selectedFolderID    string
+	sbTreeFilter        string // "" | "note" | "whiteboard" | "collection" | "favorites"
+	sbSortMode          string // independent from prefs.HomeSortMode
+	sbSortMenuOpen      bool
+	sbSortMenuRect      ui.Rect
+	sbAddMenuOpen       bool
+	sbAddMenuRect       ui.Rect
+	rowMenuKind         rowMenuTargetKind
+	rowMenuID           string
+	rowMenuTitle        string
+	rowMenuPinned       bool
+	rowMenuHasParent    bool
+	rowMenuAnchorRect   ui.Rect
+	inlineRenameKind    rowMenuTargetKind
+	inlineRenameID      string
+	inlineRenameText    string
+	inlineRenameFocus   bool
+
+	// --- Topbar & DocMenu State ---
+	topNewMenuOpen  bool
+	topNewMenuRect  ui.Rect
+	topNewAllowDir  bool
+	colTopMoreOpen  bool
+	colTopMoreRect  ui.Rect
+	docMenuOpen     bool
+	docMenuRect     ui.Rect
+	docMenuSubWidth bool
+	docMenuWidthRow ui.Rect
+
+	// --- Version History Slide-Over Drawer ---
+	historyOpen          bool
+	historyNoteID        string
+	historyList          []noteops.NoteRevisionSummary
+	historySelectedID    string
+	historyDetail        *noteops.NoteRevisionDetail
+	historyPreviewEditor contracts.BlockEditorHandle
+	historyPreviewVer    uint64
+	historyBannerPressed bool
+
+	// --- Structured Comments & 320pt Right-Side Comments Drawer ---
+	commentsDrawerOpen      bool
+	commentsDrawerTab       string
+	activeNoteComments      []model.CommentThread
+	activeNoteCommentsID    string
+	peekNoteComments        []model.CommentThread
+	peekNoteCommentsID      string
+	activeCommentThreadID   string
+	pageCommentComposerOpen bool
+	pageCommentNoteID       string
+	pageCommentDraft        string
+	pageCommentFocus        bool
+	pageReplyOpenID         string
+	pageReplyDraft          string
+	pageReplyFocus          bool
+	drawerNewCommentDraft   string
+	drawerReplyDrafts       map[string]*string
+	drawerEditMsgID         string
+	drawerEditMsgDraft      string
+	drawerEditMsgFocus      bool
+	tbCommentsBtnPressed    bool
+
+	// --- Command & Search Dialog (⌘K / ⌘J) ---
+	searchOpen             bool
+	searchQuery            string
+	searchLastQuery        string
+	searchIndex            int
+	searchFocus            bool
+	searchScrollToSelected bool
+	searchScroll           ui.ScrollState
+
+	// --- Toast Esc Dismissal Tracking (UI-thread only) ---
+	toastDismissed int
+	lastToastCount int
+
+	// --- Clean Design-System Dialogs ---
+	confirmDlg           confirmDialogState
+	createFolderOpen     bool
+	createFolderParentID *string
+	createFolderName     string
+	createFolderFocus    bool
+	renameDlgOpen        bool
+	renameDlgKind        rowMenuTargetKind
+	renameDlgID          string
+	renameDlgText        string
+	renameDlgFocus       bool
+	moveDlgOpen          bool
+	moveDlgKind          state.DocKind
+	moveDlgID            string
+	docInfoOpen          bool
+	docInfo              docInfoData
+	shortcutsOpen        bool
+
+	// --- Floating Quick Note Window State ---
+	qnEditor           contracts.BlockEditorHandle
+	qnTitle            string
+	qnPlainText        string
+	qnTags             []string
+	qnTagDraft         string
+	qnTagEditing       bool
+	qnTagFocus         bool
+	qnDestKind         qnDestKind
+	qnDestID           string
+	qnDestMenuOpen     bool
+	qnDestMenuRect     ui.Rect
+	qnPinned             bool
+	qnPinToDesktopOnSave bool
+	qnDraftSeq         uint64
+	qnFocusTitle       bool
+	qnFocusBody        bool
+	qnCloseFn          func()
+	onPinNoteToDesktop func(noteID string)
+	pinnedSessions     map[*PinnedNoteSession]struct{}
+	externalMDSessions map[*ExternalMDSession]struct{}
+}
+
+// NewApp constructs a Mote desktop shell App bound to st.
+func NewApp(st *state.AppState) *App {
+	if st == nil {
+		st = state.New(state.Deps{})
+	}
+	prefs := st.Prefs()
+	initSB := prefs.SidebarWidth
+	if initSB <= 0 {
+		initSB = state.DefaultSidebarWidth
+	}
+	initSB = clampSidebarWidthForWindow(initSB, 0)
+
+	a := &App{
+		st:                 st,
+		renderer:           renderers.New(),
+		toaster:            design.NewToaster(),
+		route:              RouteHome,
+		settingsSection:    "appearance",
+		sidebarWidth:       initSB,
+		sidebarPrefSynced:  prefs.SidebarWidth,
+		folderOpen:         make(map[string]bool),
+		embeddedWBs:        make(map[string]contracts.WhiteboardHandle),
+		wbNoteEditors:      make(map[string]contracts.BlockEditorHandle),
+		wbThumbCache:       make(map[string]*ui.SVG),
+		wbThumbFailed:      make(map[string]bool),
+		pinnedSessions:     make(map[*PinnedNoteSession]struct{}),
+		externalMDSessions: make(map[*ExternalMDSession]struct{}),
+	}
+	for _, fid := range prefs.ExpandedFolderIDs {
+		if id := strings.TrimSpace(fid); id != "" {
+			a.folderOpen[id] = true
+		}
+	}
+	a.noteEditor = editor.New(a.buildEditorDeps())
+	a.peekEditor = editor.New(a.buildEditorDeps())
+	a.historyPreviewEditor = editor.New(a.buildEditorDeps())
+	a.qnEditor = editor.New(a.buildEditorDeps())
+	a.qnEditor.SetDocument(a.quickNoteDraftID(), tiptap.EmptyDocBytes())
+	a.qnFocusBody = true
+	a.loadQuickNoteDraft()
+	a.wbHandle = whiteboard.New(a.buildWhiteboardDeps())
+	a.unsubChanges = st.SubscribeChanges(a.onWorkspaceChangeEvent)
+	return a
+}
+
+// State returns the underlying AppState.
+func (a *App) State() *state.AppState { return a.st }
+
+// Toaster returns the global Mote Sonner-style Toaster mounted at the window root.
+func (a *App) Toaster() *design.Toaster { return a.toaster }
+
+// ToastSuccess pushes a success notification toast.
+func (a *App) ToastSuccess(title string, desc ...string) {
+	t := design.NewToast(design.ToastSuccess, title)
+	if len(desc) > 0 && strings.TrimSpace(desc[0]) != "" {
+		t.Description(desc[0])
+	}
+	a.toaster.Show(t)
+	a.st.Invalidate()
+}
+
+// ToastError pushes an error notification toast.
+func (a *App) ToastError(title string, desc ...string) {
+	t := design.NewToast(design.ToastError, title)
+	if len(desc) > 0 && strings.TrimSpace(desc[0]) != "" {
+		t.Description(desc[0])
+	}
+	a.toaster.Show(t)
+	a.st.Invalidate()
+}
+
+// ToastInfo pushes an informational notification toast.
+func (a *App) ToastInfo(title string, desc ...string) {
+	t := design.NewToast(design.ToastInfo, title)
+	if len(desc) > 0 && strings.TrimSpace(desc[0]) != "" {
+		t.Description(desc[0])
+	}
+	a.toaster.Show(t)
+	a.st.Invalidate()
+}
+
+// ToastUndo pushes an actionable toast with a one-click "Undo" button.
+func (a *App) ToastUndo(title string, undoFn func()) {
+	t := design.NewToast(design.ToastInfo, title)
+	if undoFn != nil {
+		t.Action("Undo", undoFn)
+	}
+	a.toaster.Show(t)
+	a.st.Invalidate()
+}
+
+// SetQuickNoteCloser sets the callback invoked when QuickNoteView closes/hides.
+func (a *App) SetQuickNoteCloser(fn func()) {
+	a.mu.Lock()
+	a.qnCloseFn = fn
+	a.mu.Unlock()
+}
+
+// SetOnPinNoteToDesktop registers a callback invoked when the user clicks "Pin to desktop"
+// from Quick Note, Note Topbar, Document menu, Sidebar, or Home cards.
+func (a *App) SetOnPinNoteToDesktop(fn func(noteID string)) {
+	a.mu.Lock()
+	a.onPinNoteToDesktop = fn
+	a.mu.Unlock()
+}
+
+// PinNoteToDesktop flushes any pending edits for noteID in the main editor and opens
+// (or focuses) noteID in an independent always-on-top desktop sticky window.
+func (a *App) PinNoteToDesktop(noteID string) {
+	id := strings.TrimSpace(noteID)
+	if id == "" {
+		return
+	}
+	a.clearEphemeralBlankNote(id)
+	if a.activeNoteID == id {
+		a.flushActiveNote()
+	}
+	a.mu.Lock()
+	pinFn := a.onPinNoteToDesktop
+	a.mu.Unlock()
+	if pinFn != nil {
+		pinFn(id)
+		return
+	}
+	a.ToastInfo("Desktop pinning unavailable")
+}
+
+// IsNotePinnedToDesktop reports whether noteID currently has an open floating desktop sticky window.
+func (a *App) IsNotePinnedToDesktop(noteID string) bool {
+	id := strings.TrimSpace(noteID)
+	if id == "" {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for s := range a.pinnedSessions {
+		if s != nil && s.noteID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// UnpinNoteFromDesktop flushes and closes the floating desktop sticky window for noteID, if open.
+func (a *App) UnpinNoteFromDesktop(noteID string) {
+	id := strings.TrimSpace(noteID)
+	if id == "" {
+		return
+	}
+	var target *PinnedNoteSession
+	a.mu.Lock()
+	for s := range a.pinnedSessions {
+		if s != nil && s.noteID == id {
+			target = s
+			break
+		}
+	}
+	a.mu.Unlock()
+	if target == nil {
+		return
+	}
+	target.Flush()
+	if target.hooks.CloseWindow != nil {
+		target.hooks.CloseWindow()
+	} else {
+		target.Close()
+	}
+	a.st.Invalidate()
+}
+
+func (a *App) clearEphemeralBlankNote(noteID string) {
+	a.mu.Lock()
+	if noteID == "" || a.ephemeralBlankNoteID == noteID {
+		a.ephemeralBlankNoteID = ""
+	}
+	a.mu.Unlock()
+}
+
+// FocusPinnedNoteInMain brings noteID to the foreground in the main Mote shell,
+// exiting Settings/menus and reloading the latest persisted content if already open.
+func (a *App) FocusPinnedNoteInMain(noteID string) {
+	id := strings.TrimSpace(noteID)
+	if id == "" {
+		return
+	}
+	a.closeAllMenus()
+	if a.route == RouteSettings {
+		a.CloseSettings()
+	}
+	cur := a.st.History().Current()
+	if cur.Kind == state.NavNote && cur.ID == id {
+		a.mu.Lock()
+		dirty := a.noteDirty || a.noteSaving || a.noteSavingCount > 0
+		a.mu.Unlock()
+		if !dirty {
+			a.ensureNoteLoaded(id, true)
+			a.noteExtVer++
+		}
+		a.route = RouteNote
+		a.st.Invalidate()
+		return
+	}
+	a.OpenNote(id)
+}
+
+func (a *App) registerPinnedSession(s *PinnedNoteSession) {
+	if s == nil {
+		return
+	}
+	a.mu.Lock()
+	if a.pinnedSessions == nil {
+		a.pinnedSessions = make(map[*PinnedNoteSession]struct{})
+	}
+	a.pinnedSessions[s] = struct{}{}
+	a.mu.Unlock()
+	if a.st != nil {
+		a.st.Invalidate()
+	}
+}
+
+func (a *App) unregisterPinnedSession(s *PinnedNoteSession) {
+	if s == nil {
+		return
+	}
+	a.mu.Lock()
+	delete(a.pinnedSessions, s)
+	a.mu.Unlock()
+	if a.st != nil {
+		a.st.Invalidate()
+	}
+}
+
+func (a *App) snapshotPinnedSessions() []*PinnedNoteSession {
+	a.mu.Lock()
+	out := make([]*PinnedNoteSession, 0, len(a.pinnedSessions))
+	for s := range a.pinnedSessions {
+		out = append(out, s)
+	}
+	a.mu.Unlock()
+	return out
+}
+
+func (a *App) registerExternalMDSession(s *ExternalMDSession) {
+	if s == nil {
+		return
+	}
+	a.mu.Lock()
+	if a.externalMDSessions == nil {
+		a.externalMDSessions = make(map[*ExternalMDSession]struct{})
+	}
+	a.externalMDSessions[s] = struct{}{}
+	a.mu.Unlock()
+}
+
+func (a *App) unregisterExternalMDSession(s *ExternalMDSession) {
+	if s == nil {
+		return
+	}
+	a.mu.Lock()
+	delete(a.externalMDSessions, s)
+	a.mu.Unlock()
+}
+
+func (a *App) snapshotExternalMDSessions() []*ExternalMDSession {
+	a.mu.Lock()
+	out := make([]*ExternalMDSession, 0, len(a.externalMDSessions))
+	for s := range a.externalMDSessions {
+		out = append(out, s)
+	}
+	a.mu.Unlock()
+	return out
+}
+
+// PrepareQuickNoteForOpen refreshes focus and clears transient menus whenever the floating
+// Quick Note window is revealed via hotkey or menu bar.
+func (a *App) PrepareQuickNoteForOpen() {
+	a.qnDestMenuOpen = false
+	a.qnTagEditing = false
+	a.qnTagFocus = false
+	a.qnFocusTitle = false
+	a.qnFocusBody = true
+	a.st.Invalidate()
+}
+
+// SetSaveFileFunc overrides the native Save dialog handler (useful in tests).
+func (a *App) SetSaveFileFunc(fn func(defaultName string, data []byte, filterName string, exts []string) (string, error)) {
+	a.mu.Lock()
+	a.saveFileFn = fn
+	a.mu.Unlock()
+}
+
+// SetOpenImportFilesFunc overrides the native Open dialog handler (useful in tests).
+func (a *App) SetOpenImportFilesFunc(fn func() ([]ImportFile, error)) {
+	a.mu.Lock()
+	a.openImportFilesFn = fn
+	a.mu.Unlock()
+}
+
+// SetOpenImportFolderFunc overrides the native Open directory picker for folder imports (useful in tests).
+func (a *App) SetOpenImportFolderFunc(fn func() (string, error)) {
+	a.mu.Lock()
+	a.openImportFolderFn = fn
+	a.mu.Unlock()
+}
+
+// Close flushes active work and releases timers and subscriptions.
+func (a *App) Close() {
+	a.FlushAll()
+	for _, s := range a.snapshotPinnedSessions() {
+		s.Close()
+	}
+	for _, s := range a.snapshotExternalMDSessions() {
+		s.Close()
+	}
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return
+	}
+	a.closed = true
+	unsub := a.unsubChanges
+	a.unsubChanges = nil
+	if a.noteSaveTimer != nil {
+		a.noteSaveTimer.Stop()
+		a.noteSaveTimer = nil
+	}
+	a.mu.Unlock()
+	if unsub != nil {
+		unsub()
+	}
+	updateStateMu.Lock()
+	delete(updateStateMap, a)
+	updateStateMu.Unlock()
+	workspaceCoordMu.Lock()
+	delete(workspaceCoordMap, a)
+	workspaceCoordMu.Unlock()
+	cleanupNoteTagsState(a)
+}
+
+// FlushAll synchronously persists pending edits in the active note, pinned windows, and whiteboards.
+func (a *App) FlushAll() {
+	a.flushActiveNote()
+	a.flushPeekNote()
+	a.flushTemplateEditor()
+	a.persistQuickNoteDraft()
+	for _, s := range a.snapshotPinnedSessions() {
+		s.Flush()
+	}
+	if a.wbHandle != nil {
+		_ = a.wbHandle.FlushSave()
+	}
+	if a.wbModalHandle != nil {
+		_ = a.wbModalHandle.FlushSave()
+	}
+}
+
+// CurrentTarget returns the active workspace NavTarget.
+func (a *App) CurrentTarget() state.NavTarget {
+	return a.st.History().Current()
+}
+
+// CurrentRoute returns the active top-level Route.
+func (a *App) CurrentRoute() Route {
+	return a.route
+}
+
+// FocusMode reports whether distraction-free Focus Mode is active.
+func (a *App) FocusMode() bool { return a.focusMode }
+
+// ToggleFocusMode toggles distraction-free Focus Mode.
+func (a *App) ToggleFocusMode() {
+	a.focusMode = !a.focusMode
+	a.st.Invalidate()
+}
+
+// ToggleSidebar collapses or expands the left sidebar and persists UIPrefs.
+func (a *App) ToggleSidebar() {
+	prefs := a.st.Prefs()
+	_ = a.st.UpdatePrefs(func(p *state.UIPrefs) {
+		p.SidebarCollapsed = !prefs.SidebarCollapsed
+	})
+}
+
+// SetThemeMode updates and persists the theme appearance (system/light/dark).
+func (a *App) SetThemeMode(mode contracts.ThemeMode) {
+	_ = a.st.UpdatePrefs(func(p *state.UIPrefs) {
+		p.ThemeMode = contracts.ParseThemeMode(string(mode))
+	})
+}
+
+// ToggleDarkMode flips light <-> dark mode and persists UIPrefs.
+func (a *App) ToggleDarkMode() {
+	next := contracts.ThemeDark
+	if theme.Dark() {
+		next = contracts.ThemeLight
+	}
+	a.SetThemeMode(next)
+}
+
+// SetPageWidth sets the document column width ("standard" | "wide" | "full") and persists UIPrefs.
+func (a *App) SetPageWidth(width string) {
+	norm := state.NormalizePageWidth(width)
+	_ = a.st.UpdatePrefs(func(p *state.UIPrefs) {
+		p.PageWidth = norm
+		switch norm {
+		case state.PageWidthWide, state.PageWidthFull:
+			p.PaperWidth = contracts.WidthWide
+		default:
+			p.PaperWidth = contracts.WidthStandard
+		}
+	})
+}
+
+// OpenCollection navigates to a specific Collection (Database) view.
+func (a *App) OpenCollection(dbID string) {
+	id := strings.TrimSpace(dbID)
+	if id == "" {
+		return
+	}
+	a.NavigateTo(state.NavTarget{Kind: state.NavDatabase, ID: id})
+}
+
+// OpenCreateCollectionDialog immediately creates a blank Collection in folderID and opens it.
+func (a *App) OpenCreateCollectionDialog(folderID *string) {
+	a.closeAllMenus()
+	if a.onOpenCreateCollection != nil {
+		a.onOpenCreateCollection(folderID)
+		return
+	}
+	a.createInstantCollectionAndOpen(folderID)
+}
+
+// OpenSettings navigates to the full-page Settings view (RouteSettings).
+func (a *App) OpenSettings() {
+	a.closeAllMenus()
+	a.route = RouteSettings
+	a.st.Invalidate()
+}
+
+// OpenSettingsSection navigates to Settings at the specified section key.
+func (a *App) OpenSettingsSection(section string) {
+	if s := strings.TrimSpace(section); s != "" {
+		a.settingsSection = s
+	}
+	a.OpenSettings()
+}
+
+// SettingsSection returns the active Settings section key.
+func (a *App) SettingsSection() string {
+	if a.settingsSection == "" {
+		return "appearance"
+	}
+	return a.settingsSection
+}
+
+// SetSettingsSection selects a Settings section key.
+func (a *App) SetSettingsSection(section string) {
+	if s := strings.TrimSpace(section); s != "" {
+		a.settingsSection = s
+		a.st.Invalidate()
+	}
+}
+
+// CloseSettings leaves RouteSettings and returns to the active workspace route.
+func (a *App) CloseSettings() {
+	if a.route != RouteSettings {
+		return
+	}
+	a.route = routeForTarget(a.st.History().Current())
+	a.st.Invalidate()
+}
+
+// SettingsOpen reports whether RouteSettings is currently active.
+func (a *App) SettingsOpen() bool { return a.route == RouteSettings }
+
+// OpenCommandSearch opens the ⌘K / ⌘J Command & Search Palette.
+func (a *App) OpenCommandSearch() {
+	a.closeAllMenus()
+	a.searchOpen = true
+	a.searchQuery = ""
+	a.searchLastQuery = ""
+	a.searchIndex = 0
+	a.searchFocus = true
+	a.searchScrollToSelected = true
+	a.st.Invalidate()
+}
+
+// CommandSearchOpen reports whether the Command & Search Palette is open.
+func (a *App) CommandSearchOpen() bool { return a.searchOpen }
+
+// OpenShortcuts opens the keyboard shortcuts dialog.
+func (a *App) OpenShortcuts() {
+	a.closeAllMenus()
+	a.shortcutsOpen = true
+	a.st.Invalidate()
+}
+
+// OpenHome navigates to the Home view.
+func (a *App) OpenHome() {
+	a.selectedFolderID = ""
+	a.NavigateTo(state.NavTarget{Kind: state.NavHome})
+}
+
+// OpenFolder navigates to a folder view.
+func (a *App) OpenFolder(folderID string) {
+	a.selectedFolderID = folderID
+	a.NavigateTo(state.NavTarget{Kind: state.NavFolder, ID: folderID})
+}
+
+// OpenTag navigates to the workspace view filtered by a single global tag.
+func (a *App) OpenTag(tag string) {
+	clean := strings.TrimSpace(strings.TrimLeft(tag, "#"))
+	if clean == "" {
+		a.OpenHome()
+		return
+	}
+	a.selectedFolderID = ""
+	a.NavigateTo(state.NavTarget{Kind: state.NavTag, ID: clean})
+}
+
+// OpenNote navigates to a note document view.
+func (a *App) OpenNote(noteID string) {
+	a.NavigateTo(state.NavTarget{Kind: state.NavNote, ID: noteID})
+}
+
+// OpenWhiteboard navigates to a standalone whiteboard document view.
+func (a *App) OpenWhiteboard(wbID string) {
+	a.syncWhiteboardHeader(wbID)
+	a.NavigateTo(state.NavTarget{Kind: state.NavWhiteboard, ID: wbID})
+}
+
+func routeForTarget(target state.NavTarget) Route {
+	switch target.Kind {
+	case state.NavFolder:
+		return RouteFolder
+	case state.NavNote:
+		return RouteNote
+	case state.NavWhiteboard:
+		return RouteWhiteboard
+	case state.NavDatabase:
+		return RouteCollection
+	default:
+		return RouteHome
+	}
+}
+
+// NavigateTo flushes active work and navigates to target.
+func (a *App) NavigateTo(target state.NavTarget) {
+	if target.Kind == "" {
+		return
+	}
+	if target.Kind == state.NavWhiteboards {
+		target = state.NavTarget{Kind: state.NavHome}
+	}
+	wasSettings := a.route == RouteSettings
+	cur := a.st.History().Current()
+	if cur.Equal(target) {
+		if wasSettings {
+			a.route = routeForTarget(target)
+			a.st.Invalidate()
+		}
+		return
+	}
+	a.flushActiveWork()
+	a.closeAllMenus()
+	a.closeHistory()
+	a.CloseCommentsDrawer()
+	a.route = routeForTarget(target)
+	a.st.Navigate(target)
+	a.syncAfterNav(target)
+}
+
+// NavigateBack flushes active work and steps backward in NavHistory.
+func (a *App) NavigateBack() bool {
+	if !a.st.History().CanBack() {
+		return false
+	}
+	a.flushActiveWork()
+	a.closeAllMenus()
+	a.closeHistory()
+	a.CloseCommentsDrawer()
+	target, ok := a.st.NavigateBack()
+	if ok {
+		a.route = routeForTarget(target)
+		a.syncAfterNav(target)
+	}
+	return ok
+}
+
+// NavigateForward flushes active work and steps forward in NavHistory.
+func (a *App) NavigateForward() bool {
+	if !a.st.History().CanForward() {
+		return false
+	}
+	a.flushActiveWork()
+	a.closeAllMenus()
+	a.closeHistory()
+	a.CloseCommentsDrawer()
+	target, ok := a.st.NavigateForward()
+	if ok {
+		a.route = routeForTarget(target)
+		a.syncAfterNav(target)
+	}
+	return ok
+}
+
+func (a *App) flushActiveWork() {
+	cur := a.st.History().Current()
+	if cur.Kind == state.NavNote {
+		a.flushActiveNote()
+		a.maybeCleanupEphemeralBlankNote(cur.ID)
+	}
+	if cur.Kind == state.NavWhiteboard && a.wbHandle != nil {
+		_ = a.wbHandle.FlushSave()
+	}
+	a.flushPeekNote()
+	a.flushTemplateEditor()
+}
+
+func (a *App) maybeCleanupEphemeralBlankNote(noteID string) {
+	a.mu.Lock()
+	ephID := a.ephemeralBlankNoteID
+	dirty := a.noteDirty || a.noteSaving || a.noteSavingCount > 0
+	title := strings.TrimSpace(a.noteTitle)
+	if ephID == "" || ephID != noteID {
+		a.mu.Unlock()
+		return
+	}
+	a.ephemeralBlankNoteID = ""
+	a.mu.Unlock()
+
+	if dirty || title != "" {
+		return
+	}
+	ops := a.st.NoteOps()
+	if ops == nil {
+		return
+	}
+	ctx := context.Background()
+	detail, err := ops.GetNote(ctx, noteID)
+	if err != nil || detail == nil {
+		return
+	}
+	if detail.DatabaseID != nil && strings.TrimSpace(*detail.DatabaseID) != "" {
+		return
+	}
+	if detail.Pinned || strings.TrimSpace(detail.Title) != "" || strings.TrimSpace(detail.PlainText) != "" || len(detail.Tags) > 0 {
+		return
+	}
+	if hasQuickNoteRichContent(detail.ContentJSON) {
+		return
+	}
+	if threads, tErr := ops.ListComments(ctx, noteID, "all"); tErr == nil && len(threads) > 0 {
+		return
+	}
+	if _, err := ops.DeleteNote(ctx, noteID, true); err == nil {
+		a.mu.Lock()
+		if a.activeNoteID == noteID {
+			a.activeNoteID = ""
+			a.activeNote = nil
+		}
+		a.mu.Unlock()
+		_ = a.st.Refresh(ctx)
+	}
+}
+
+func (a *App) persistExpandedFolders() {
+	if a.st == nil {
+		return
+	}
+	var ids []string
+	for id, open := range a.folderOpen {
+		if open && strings.TrimSpace(id) != "" {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	_ = a.st.UpdatePrefs(func(p *state.UIPrefs) {
+		p.ExpandedFolderIDs = ids
+	})
+}
+
+func (a *App) expandFolderAncestors(folderID *string) {
+	if folderID == nil || strings.TrimSpace(*folderID) == "" || a.st == nil {
+		return
+	}
+	fid := strings.TrimSpace(*folderID)
+	snap := a.st.Snapshot()
+	changed := false
+	for _, f := range folderBreadcrumbChain(snap.Folders, fid) {
+		if !a.folderOpen[f.ID] {
+			a.folderOpen[f.ID] = true
+			changed = true
+		}
+	}
+	if !a.folderOpen[fid] {
+		a.folderOpen[fid] = true
+		changed = true
+	}
+	if changed {
+		a.persistExpandedFolders()
+	}
+}
+
+func (a *App) syncAfterNav(target state.NavTarget) {
+	a.lastNavTarget = target
+	cs := a.colState()
+	if cs.peekNoteID != "" || cs.editingTemplateID != "" {
+		a.flushPeekNote()
+		a.flushTemplateEditor()
+		cs.peekNoteID = ""
+		cs.peekDBID = ""
+		cs.peekLoadedID = ""
+		cs.editingTemplateID = ""
+		cs.tplEditDBID = ""
+		cs.tplEditLoadedID = ""
+	}
+	switch target.Kind {
+	case state.NavNote:
+		if target.ID != "" {
+			a.ensureNoteLoaded(target.ID, false)
+			if _, active := a.currentActiveNote(); active != nil && active.ID == target.ID {
+				a.expandFolderAncestors(active.FolderID)
+			} else if sum, ok := a.st.FindNote(target.ID); ok {
+				a.expandFolderAncestors(sum.FolderID)
+			}
+		}
+	case state.NavWhiteboard:
+		if target.ID != "" {
+			a.syncWhiteboardHeader(target.ID)
+			if wb, ok := a.st.FindWhiteboard(target.ID); ok {
+				a.expandFolderAncestors(wb.FolderID)
+			}
+		}
+	case state.NavFolder:
+		a.selectedFolderID = target.ID
+		fid := target.ID
+		a.expandFolderAncestors(&fid)
+	case state.NavDatabase:
+		if id := strings.TrimSpace(target.ID); id != "" {
+			_ = a.st.RecordRecentNote("col:" + id)
+			if db, ok := a.st.FindDatabase(id); ok {
+				a.expandFolderAncestors(db.FolderID)
+			}
+		}
+	}
+}
+
+// --- P0 Autosave / SSE Self-Reload Race Protection ---
+
+func normalizedNoteJSON(raw json.RawMessage) []byte {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		trimmed = tiptap.EmptyDocBytes()
+	}
+	if norm, err := tiptap.NormalizeDocJSON(trimmed); err == nil && len(norm) > 0 {
+		return bytes.TrimSpace(norm)
+	}
+	return trimmed
+}
+
+func sameNoteContent(detail *noteops.NoteDetail, title string, rawJSON json.RawMessage) bool {
+	if detail == nil {
+		return false
+	}
+	if strings.TrimSpace(detail.Title) != strings.TrimSpace(title) {
+		return false
+	}
+	detailTrim := bytes.TrimSpace(detail.ContentJSON)
+	if len(detailTrim) == 0 {
+		detailTrim = tiptap.EmptyDocBytes()
+	}
+	rawTrim := bytes.TrimSpace(rawJSON)
+	if len(rawTrim) == 0 {
+		rawTrim = tiptap.EmptyDocBytes()
+	}
+	if bytes.Equal(detailTrim, rawTrim) {
+		return true
+	}
+	return bytes.Equal(normalizedNoteJSON(detailTrim), normalizedNoteJSON(rawTrim))
+}
+
+func (a *App) maybeQueueExternalActiveNoteReload(ops *noteops.Service, activeID string, lastSavedTitle string, lastSavedJSON json.RawMessage, pendingTitle string, pendingJSON json.RawMessage, savingTitle string, savingJSON json.RawMessage) {
+	detail, err := ops.GetNote(context.Background(), activeID)
+	if err != nil || detail == nil {
+		return
+	}
+	matchesLocal := sameNoteContent(detail, lastSavedTitle, lastSavedJSON) ||
+		sameNoteContent(detail, pendingTitle, pendingJSON) ||
+		(len(savingJSON) > 0 && sameNoteContent(detail, savingTitle, savingJSON))
+	if matchesLocal {
+		return
+	}
+	a.mu.Lock()
+	stillExternal := !a.closed &&
+		a.activeNoteID == activeID &&
+		!a.noteDirty &&
+		!a.noteSaving &&
+		a.noteSavingCount == 0 &&
+		!sameNoteContent(detail, a.noteLastSavedTitle, a.noteLastSavedJSON) &&
+		!sameNoteContent(detail, a.notePendingTitle, a.notePendingJSON) &&
+		!(len(a.noteSavingJSON) > 0 && sameNoteContent(detail, a.noteSavingTitle, a.noteSavingJSON))
+	if stillExternal {
+		a.extReloadNote = detail
+	}
+	a.mu.Unlock()
+	if stillExternal {
+		a.st.Invalidate()
+	}
+}
+
+func (a *App) onWorkspaceChangeEvent(ev model.ChangeEvent) {
+	if ev.Entity == "workspace" && ev.Action == "sync" {
+		a.mu.Lock()
+		activeID := a.activeNoteID
+		dirty := a.noteDirty
+		saving := a.noteSaving || a.noteSavingCount > 0
+		lastSavedJSON := append(json.RawMessage(nil), a.noteLastSavedJSON...)
+		lastSavedTitle := a.noteLastSavedTitle
+		pendingJSON := append(json.RawMessage(nil), a.notePendingJSON...)
+		pendingTitle := a.notePendingTitle
+		savingJSON := append(json.RawMessage(nil), a.noteSavingJSON...)
+		savingTitle := a.noteSavingTitle
+		closed := a.closed
+		clear(a.wbThumbCache)
+		clear(a.wbThumbFailed)
+		a.mu.Unlock()
+
+		if !closed && strings.HasPrefix(ev.ID, "sync:conflict:") {
+			t := design.NewToast(design.ToastInfo, "Sync conflict copy saved")
+			t.Description("Your previous version was preserved in Version History.")
+			if activeID != "" {
+				noteID := activeID
+				t.Action("History", func() { a.OpenHistory(noteID) })
+			}
+			a.toaster.Show(t)
+			a.st.Invalidate()
+		}
+
+		if !closed && activeID != "" {
+			if ops := a.st.NoteOps(); ops != nil {
+				if !dirty && !saving {
+					a.maybeQueueExternalActiveNoteReload(ops, activeID, lastSavedTitle, lastSavedJSON, pendingTitle, pendingJSON, savingTitle, savingJSON)
+				}
+				if bl, err := ops.GetBacklinks(context.Background(), activeID); err == nil && bl != nil {
+					a.mu.Lock()
+					if a.activeNoteID == activeID {
+						a.noteBacklinks = bl.Backlinks
+						a.noteBacklinksID = activeID
+					}
+					a.mu.Unlock()
+				}
+			}
+			a.reloadNoteComments(activeID)
+			a.st.Invalidate()
+		}
+		return
+	}
+	if ev.Entity == "note" {
+		a.mu.Lock()
+		activeID := a.activeNoteID
+		dirty := a.noteDirty
+		saving := a.noteSaving || a.noteSavingCount > 0
+		lastSavedJSON := append(json.RawMessage(nil), a.noteLastSavedJSON...)
+		lastSavedTitle := a.noteLastSavedTitle
+		pendingJSON := append(json.RawMessage(nil), a.notePendingJSON...)
+		pendingTitle := a.notePendingTitle
+		savingJSON := append(json.RawMessage(nil), a.noteSavingJSON...)
+		savingTitle := a.noteSavingTitle
+		closed := a.closed
+		a.mu.Unlock()
+
+		if closed || activeID == "" {
+			return
+		}
+		ops := a.st.NoteOps()
+		if ops == nil {
+			return
+		}
+		// Never reload while a local save is pending or in flight, or when the fetched
+		// content matches our own saved / pending / saving snapshot.
+		if ev.ID == activeID && ev.Action == "upsert" && !dirty && !saving {
+			a.maybeQueueExternalActiveNoteReload(ops, activeID, lastSavedTitle, lastSavedJSON, pendingTitle, pendingJSON, savingTitle, savingJSON)
+		} else if ev.ID != activeID {
+			if bl, err := ops.GetBacklinks(context.Background(), activeID); err == nil && bl != nil {
+				a.mu.Lock()
+				if a.activeNoteID == activeID {
+					a.noteBacklinks = bl.Backlinks
+					a.noteBacklinksID = activeID
+				}
+				a.mu.Unlock()
+				a.st.Invalidate()
+			}
+		}
+	}
+	if ev.Entity == "whiteboard" {
+		a.mu.Lock()
+		if ev.ID != "" {
+			prefix := ev.ID + ":"
+			for k := range a.wbThumbCache {
+				if strings.HasPrefix(k, prefix) {
+					delete(a.wbThumbCache, k)
+				}
+			}
+			for k := range a.wbThumbFailed {
+				if strings.HasPrefix(k, prefix) {
+					delete(a.wbThumbFailed, k)
+				}
+			}
+		}
+		a.mu.Unlock()
+	}
+	if ev.Entity == "comment" {
+		a.mu.Lock()
+		activeID := a.activeNoteID
+		closed := a.closed
+		a.mu.Unlock()
+		if !closed && activeID != "" {
+			a.reloadNoteComments(activeID)
+			a.st.Invalidate()
+		}
+	}
+}
+
+func (a *App) applyPendingExternalNoteReload() {
+	a.mu.Lock()
+	incoming := a.extReloadNote
+	a.extReloadNote = nil
+	if incoming == nil || incoming.ID != a.activeNoteID || a.noteDirty || a.noteSaving || a.noteSavingCount > 0 {
+		a.mu.Unlock()
+		return
+	}
+	if sameNoteContent(incoming, a.noteLastSavedTitle, a.noteLastSavedJSON) ||
+		sameNoteContent(incoming, a.notePendingTitle, a.notePendingJSON) {
+		a.mu.Unlock()
+		return
+	}
+	rawJSON := incoming.ContentJSON
+	if len(bytes.TrimSpace(rawJSON)) == 0 {
+		rawJSON = tiptap.EmptyDocBytes()
+	}
+	a.activeNote = incoming
+	a.noteTitle = incoming.Title
+	a.noteLastSavedTitle = incoming.Title
+	a.noteLastSavedJSON = append(json.RawMessage(nil), rawJSON...)
+	a.notePendingTitle = incoming.Title
+	a.notePendingJSON = append(json.RawMessage(nil), rawJSON...)
+	a.noteBacklinks = append([]noteops.BacklinkItem{}, incoming.Backlinks...)
+	a.noteBacklinksID = incoming.ID
+	a.mu.Unlock()
+	a.noteExtVer++
+}
+
+// --- Menu & Dialog Lifecycle Helpers ---
+
+func (a *App) hasDismissibleToast() bool {
+	if a.toaster == nil {
+		return false
+	}
+	cur := a.toaster.Count()
+	if cur < a.lastToastCount {
+		a.toastDismissed = max(0, a.toastDismissed-(a.lastToastCount-cur))
+	}
+	if a.toastDismissed > cur {
+		a.toastDismissed = cur
+	}
+	a.lastToastCount = cur
+	return cur > a.toastDismissed
+}
+
+func (a *App) dismissFrontToast() bool {
+	if a.toaster == nil {
+		return false
+	}
+	if a.toaster.DismissFront() {
+		a.toastDismissed++
+		return true
+	}
+	return false
+}
+
+func (a *App) closeAllMenus() bool {
+	closed := false
+	if a.docMenuOpen {
+		a.docMenuOpen = false
+		a.docMenuSubWidth = false
+		closed = true
+	}
+	if a.rowMenuKind != rowMenuNone {
+		a.rowMenuKind = rowMenuNone
+		a.rowMenuID = ""
+		closed = true
+	}
+	if a.sbSortMenuOpen {
+		a.sbSortMenuOpen = false
+		closed = true
+	}
+	if a.sbAddMenuOpen {
+		a.sbAddMenuOpen = false
+		closed = true
+	}
+	if a.topNewMenuOpen {
+		a.topNewMenuOpen = false
+		closed = true
+	}
+	if a.colTopMoreOpen {
+		a.colTopMoreOpen = false
+		closed = true
+	}
+	if hs := a.homeState(); hs.sortMenuOpen || hs.cardMenuOpen {
+		hs.closeMenus()
+		closed = true
+	}
+	if a.closeCollectionPopovers() {
+		closed = true
+	}
+	if a.isNoteTagEditorOpen() {
+		a.closeNoteTagEditor()
+		closed = true
+	}
+	return closed
+}
+
+func (a *App) hasOpenMenus() bool {
+	if a.docMenuOpen ||
+		a.rowMenuKind != rowMenuNone ||
+		a.sbSortMenuOpen ||
+		a.sbAddMenuOpen ||
+		a.topNewMenuOpen ||
+		a.colTopMoreOpen ||
+		a.hasOpenCollectionShellPopover() ||
+		a.isNoteTagEditorOpen() {
+		return true
+	}
+	hs := a.homeState()
+	return hs.sortMenuOpen || hs.cardMenuOpen
+}
+
+func (a *App) hasDismissibleDialogForEsc() bool {
+	cs := a.colState()
+	peekDismissible := (cs.editingTemplateID != "" || cs.peekNoteID != "") && !a.peekEditorHasOpenOverlay()
+	return a.confirmDlg.open ||
+		peekDismissible ||
+		a.searchOpen ||
+		a.renameDlgOpen ||
+		a.moveDlgOpen ||
+		a.createFolderOpen ||
+		a.docInfoOpen ||
+		a.shortcutsOpen ||
+		a.historyOpen ||
+		a.commentsDrawerOpen
+}
+
+func (a *App) hasShellEscTarget() bool {
+	if a.hasDismissibleToast() {
+		return true
+	}
+	if a.hasOpenMenus() {
+		return true
+	}
+	if a.hasDismissibleDialogForEsc() {
+		return true
+	}
+	if (a.route == RouteHome || a.route == RouteFolder) && a.homeState().batchMode {
+		return true
+	}
+	return a.route == RouteSettings
+}
+
+func (a *App) isEditableRouteForSave() bool {
+	switch a.route {
+	case RouteNote, RouteWhiteboard:
+		return true
+	case RouteCollection:
+		cs := a.colState()
+		return cs.peekNoteID != "" || cs.editingTemplateID != ""
+	default:
+		return false
+	}
+}
+
+func (a *App) hasBlockingDialog() bool {
+	return a.searchOpen ||
+		a.confirmDlg.open ||
+		a.createFolderOpen ||
+		a.renameDlgOpen ||
+		a.moveDlgOpen ||
+		a.docInfoOpen ||
+		a.shortcutsOpen ||
+		a.wbModalOpen
+}
+
+func (a *App) closeActiveDialog() bool {
+	if a.confirmDlg.open {
+		a.confirmDlg.open = false
+		a.confirmDlg.onConfirm = nil
+		return true
+	}
+	if a.closeCollectionDialogsOrPeek() {
+		return true
+	}
+	if a.searchOpen {
+		a.searchOpen = false
+		return true
+	}
+	if a.renameDlgOpen {
+		a.renameDlgOpen = false
+		return true
+	}
+	if a.moveDlgOpen {
+		a.moveDlgOpen = false
+		return true
+	}
+	if a.createFolderOpen {
+		a.createFolderOpen = false
+		return true
+	}
+	if a.docInfoOpen {
+		a.docInfoOpen = false
+		return true
+	}
+	if a.shortcutsOpen {
+		a.shortcutsOpen = false
+		return true
+	}
+	if a.wbModalOpen {
+		a.closeWhiteboardModal()
+		return true
+	}
+	if a.historyOpen {
+		a.closeHistory()
+		return true
+	}
+	if a.commentsDrawerOpen {
+		a.CloseCommentsDrawer()
+		return true
+	}
+	return false
+}
+
+// --- Main Window Entry Point ---
+
+// MainView renders the complete 1:1 Mote two-pane pure-MyGo desktop shell.
+func (a *App) MainView(c *ui.Context) {
+	a.applyPendingWorkspaceSwitch()
+	a.applyPendingSyncAction()
+
+	prefs := a.st.Prefs()
+	snap := a.st.Snapshot()
+
+	// Synchronize internal/theme state (dark mode, opaque window, UI font scale, glass vibrancy).
+	a.st.ApplyTheme(c)
+	theme.SetNativeHeaderSupported(c.Vibrancy())
+
+	a.applyPendingExternalNoteReload()
+
+	winW, _ := c.Size()
+	if !a.sidebarResizing {
+		if prefs.SidebarWidth != a.sidebarPrefSynced && prefs.SidebarWidth > 0 {
+			a.sidebarPrefSynced = prefs.SidebarWidth
+			a.sidebarWidth = clampSidebarWidthForWindow(prefs.SidebarWidth, winW)
+		} else {
+			a.sidebarWidth = clampSidebarWidthForWindow(a.sidebarWidth, winW)
+		}
+	}
+
+	target := a.st.History().Current()
+	refreshTarget := func() {
+		snap = a.st.Snapshot()
+		prefs = a.st.Prefs()
+		target = a.st.History().Current()
+		if !target.Equal(a.lastNavTarget) {
+			a.syncAfterNav(target)
+		}
+		if a.route != RouteSettings {
+			a.route = routeForTarget(target)
+		}
+		if target.Kind == state.NavNote && target.ID != "" && a.activeNoteID != target.ID {
+			a.ensureNoteLoaded(target.ID, false)
+		}
+		if target.Kind == state.NavWhiteboard && target.ID != "" && a.wbID != target.ID {
+			a.syncWhiteboardHeader(target.ID)
+		}
+	}
+	refreshTarget()
+
+	// Global keyboard shortcuts.
+	a.handleGlobalShortcuts(c, snap, prefs, target)
+	refreshTarget()
+
+	// Per-frame Collection interaction tracking reset (before RouteNote / RouteCollection render).
+	csFrame := a.colState()
+	csFrame.peekTriggerPressed = false
+	csFrame.embedBlockOrder = csFrame.embedBlockOrder[:0]
+
+	// Full-screen mode routing: Onboarding -> Unified Two-Pane Shell (Home / Doc / Whiteboard / Collection / Settings).
+	if a.shouldShowOnboarding() {
+		c.Root().Background(design.ColorBackground())
+		a.renderOnboardingView(c)
+		a.toaster.Render(c)
+		return
+	}
+
+	isGlass := theme.IsGlassSurface()
+	showSidebar := !prefs.SidebarCollapsed && !a.focusMode
+	if isGlass {
+		if c.Vibrancy() && !theme.OpaqueWindow() {
+			c.Root().Background(ui.Transparent)
+		} else {
+			c.Root().Background(design.ColorSurfaceWindowBackdrop())
+		}
+	} else if showSidebar {
+		c.Root().Background(design.ColorSurfaceSidebar())
+	} else {
+		c.Root().Background(design.ColorSurfaceCanvas())
+	}
+
+	shellRow := ui.Row(c).Key("calm-shell").Fill().AlignItems(ui.Stretch)
+	if isGlass {
+		// Apple Glass: atmospheric mesh backdrop (sky-blue + lavender + mint radial blooms)
+		// rendered identically on real macOS vibrancy AND headless GPU so the two floating
+		// 18pt islands always have authentic translucent sky-glass depth.
+		shellRow.Padding(10).Gap(10)
+		useVibrant := c.Vibrancy() && !theme.OpaqueWindow()
+		dark := theme.Dark()
+		alphaMul := float32(1.0)
+		if useVibrant {
+			alphaMul = 0.88
+		}
+		shellRow.Draw(func(p *ui.Painter, r ui.Rect) {
+			if dark {
+				p.FillGradient(r, ui.LinearGradient{
+					Angle: 140,
+					Stops: []ui.GradientStop{
+						{Color: design.Alpha(theme.Hex(0x131d33), alphaMul), At: 0.0},
+						{Color: design.Alpha(theme.Hex(0x131524), alphaMul), At: 0.52},
+						{Color: design.Alpha(theme.Hex(0x0e1920), alphaMul), At: 1.0},
+					},
+				}, 0)
+				p.FillGradient(r, ui.LinearGradient{
+					From:  theme.RGBF(58, 98, 176, 0.28),
+					To:    ui.Transparent,
+					Angle: 130,
+				}, 0)
+				p.FillGradient(r, ui.LinearGradient{
+					From:  theme.RGBF(108, 78, 162, 0.20),
+					To:    ui.Transparent,
+					Angle: 225,
+				}, 0)
+			} else {
+				p.FillGradient(r, ui.LinearGradient{
+					Angle: 140,
+					Stops: []ui.GradientStop{
+						{Color: design.Alpha(theme.Hex(0xd4e2f4), alphaMul), At: 0.0},
+						{Color: design.Alpha(theme.Hex(0xe5e1f0), alphaMul), At: 0.52},
+						{Color: design.Alpha(theme.Hex(0xd7eae8), alphaMul), At: 1.0},
+					},
+				}, 0)
+				p.FillGradient(r, ui.LinearGradient{
+					From:  theme.RGBF(152, 192, 238, 0.36),
+					To:    ui.Transparent,
+					Angle: 130,
+				}, 0)
+				p.FillGradient(r, ui.LinearGradient{
+					From:  theme.RGBF(206, 190, 234, 0.28),
+					To:    ui.Transparent,
+					Angle: 225,
+				}, 0)
+			}
+		})
+	}
+
+	shellRow.Children(func() {
+		// Left pane: standalone floating 18pt frosted glass island (Apple Glass) or warm flush rail (Crafted Minimal)
+		if showSidebar {
+			a.renderSidebar(c, snap, prefs, target)
+			refreshTarget()
+		}
+
+		// Right pane: standalone floating 18pt glass canvas (Apple Glass) or flush pure paper (Crafted Minimal)
+		workspaceBg := design.ColorSurfaceIslandCanvas()
+		if !isGlass {
+			workspaceBg = design.ColorSurfaceCanvas()
+		}
+		workspace := ui.Column(c).Key("calm-workspace").
+			Grow(1).
+			Shrink(1).
+			MinWidth(0).
+			FillHeight().
+			Background(workspaceBg)
+		if !a.sidebarResizing {
+			workspace.Transition(design.WithMotion(c, ui.ElementTransition{
+				Animation: &design.AnimPanel,
+				Position:  true,
+				Width:     true,
+				Colors:    true,
+			}))
+		}
+		if isGlass {
+			workspace.Radius(18).
+				Border(0.75, design.ColorSurfaceIslandRim()).
+				Clip()
+			design.ApplyShadows(workspace, design.ShadowIsland())
+		}
+
+		workspace.Children(func() {
+			a.renderTopBar(c, snap, prefs, target)
+			refreshTarget()
+
+			content := ui.Box(c).Key("calm-content").
+				Grow(1).
+				Shrink(1).
+				MinHeight(0).
+				FillWidth()
+			routeStageKey := string(a.route)
+			switch a.route {
+			case RouteNote, RouteWhiteboard, RouteCollection:
+				routeStageKey += ":" + target.ID
+			default:
+				routeStageKey += ":" + string(target.Kind) + ":" + target.ID
+			}
+			content.Children(func() {
+				ui.Box(c).Key("route-stage:" + routeStageKey).
+					Fill().
+					Transition(design.WithMotion(c, design.TransitionRouteFade())).
+					Children(func() {
+						switch a.route {
+						case RouteNote:
+							a.renderNoteView(c, snap, prefs, target.ID)
+							a.renderRouteNoteCollectionSidePeek(c, snap, prefs)
+						case RouteWhiteboard:
+							a.renderWhiteboardView(c, snap, target.ID)
+						case RouteCollection:
+							a.renderCollectionView(c, snap, prefs, target.ID)
+						case RouteSettings:
+							a.renderSettingsView(c)
+						default:
+							// RouteHome, RouteFolder
+							a.renderHomeView(c)
+						}
+					})
+			})
+			refreshTarget()
+		})
+
+		// Sidebar resize hit-strip straddling the boundary between sidebar and canvas
+		if showSidebar {
+			a.renderSidebarResizer(c)
+		}
+	})
+
+	// Floating menus, slide-over drawers, and modal dialogs (pure-value Rect anchored)
+	a.renderSidebarMenus(c, snap, prefs)
+	a.renderTopBarMenus(c, snap, prefs, target)
+	a.renderDocMenu(c, snap, prefs, target)
+	a.renderNoteTagSuggestOverlay(c, snap)
+	a.renderHistoryDrawer(c, snap)
+	a.renderCommentsDrawer(c, snap, target)
+	a.renderSearchDialog(c, snap, prefs)
+	a.renderDialogs(c, snap)
+	if a.shortcutsOpen && !a.confirmDlg.open {
+		ui.Overlay(c, func() {
+			catcher := ui.Box(c).Key("shortcuts-toggle-catcher").PassThrough()
+			if catcher.OverlayShortcut(ui.Cmd, ui.KeySlash) {
+				a.shortcutsOpen = false
+			}
+		})
+	}
+	a.renderWhiteboardEditorModal(c)
+
+	// Global Toaster mounted at window root
+	a.toaster.Render(c)
+}
+
+func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot, prefs state.UIPrefs, target state.NavTarget) {
+	// Layered Esc dismiss: only consume Esc when a shell layer actually handles it,
+	// so nested surfaces (Standalone/Embedded Whiteboard, BlockEditor, inline editors)
+	// receive Esc cleanly when no shell toast/menu/dialog/batch-mode/settings is active.
+	if a.hasShellEscTarget() && c.Shortcut(0, ui.KeyEscape) {
+		if a.route == RouteSettings && a.cancelSettingsInlineEdit() {
+			return
+		}
+		if a.dismissFrontToast() {
+			return
+		}
+		if a.closeAllMenus() {
+			return
+		}
+		if a.closeActiveDialog() {
+			return
+		}
+		if (a.route == RouteHome || a.route == RouteFolder) && a.homeState().batchMode {
+			a.homeState().exitBatchMode()
+			return
+		}
+		if a.route == RouteSettings {
+			a.CloseSettings()
+			return
+		}
+	}
+
+	// ⌃⌘D toggles dark mode from anywhere.
+	if c.Shortcut(ui.Ctrl|ui.Cmd, ui.KeyD) {
+		a.ToggleDarkMode()
+		return
+	}
+
+	// ⌘, toggles full-page Settings.
+	if c.Shortcut(ui.Cmd, ui.KeyComma) {
+		if a.route == RouteSettings {
+			a.CloseSettings()
+		} else {
+			a.OpenSettings()
+		}
+		return
+	}
+
+	// While Onboarding or Settings is full-screen, do not hijack workspace shortcuts.
+	if a.shouldShowOnboarding() || a.route == RouteSettings {
+		return
+	}
+
+	// ⌘K / ⌘J opens Quick Search & Command Palette (toggle-close lives inside its .Modal() scope).
+	if c.Shortcut(ui.Cmd, ui.KeyK) || c.Shortcut(ui.Cmd, ui.KeyJ) {
+		if a.searchOpen {
+			a.searchOpen = false
+		} else {
+			a.OpenCommandSearch()
+		}
+		return
+	}
+
+	// ⌘S forces immediate synchronous flush on editable routes (silent on Home/Folder/Settings).
+	if c.Shortcut(ui.Cmd, ui.KeyS) {
+		if a.isEditableRouteForSave() {
+			a.FlushAll()
+			a.ToastInfo("Saved")
+		}
+		return
+	}
+
+	// ⌘/ toggles Keyboard Shortcuts dialog.
+	if c.Shortcut(ui.Cmd, ui.KeySlash) {
+		a.shortcutsOpen = !a.shortcutsOpen
+		return
+	}
+
+	if a.hasBlockingDialog() {
+		return
+	}
+
+	// ⌘\ toggles sidebar collapse (or exits Focus Mode).
+	if c.Shortcut(ui.Cmd, ui.KeyBackslash) {
+		if a.focusMode {
+			a.focusMode = false
+		} else {
+			a.ToggleSidebar()
+		}
+		return
+	}
+
+	// ⌘. toggles Focus Mode.
+	if c.Shortcut(ui.Cmd, ui.KeyPeriod) {
+		a.ToggleFocusMode()
+		return
+	}
+
+	// ⌘N always creates a new Note matching its "New Note" label.
+	if c.Shortcut(ui.Cmd, ui.KeyN) {
+		a.CreateNoteAndOpen(a.activeContextFolderID())
+		return
+	}
+
+	// ⌘[ and ⌘] navigate back/forward.
+	if c.Shortcut(ui.Cmd, ui.KeyBracketLeft) {
+		a.NavigateBack()
+		return
+	}
+	if c.Shortcut(ui.Cmd, ui.KeyBracketRight) {
+		a.NavigateForward()
+		return
+	}
+
+	// ⌘F and ⌘⌥F open in-page Find / Replace on Note View.
+	if a.route == RouteNote && a.noteEditor != nil {
+		if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyF) {
+			a.noteEditor.OpenFindReplace(true)
+			return
+		}
+		if c.Shortcut(ui.Cmd, ui.KeyF) {
+			a.noteEditor.OpenFindReplace(false)
+			return
+		}
+	}
+
+	// F2 triggers inline rename on the currently selected sidebar folder.
+	if !c.FocusTakesText() && a.selectedFolderID != "" && a.inlineRenameKind == rowMenuNone && c.Shortcut(0, ui.KeyF2) {
+		for _, f := range snap.Folders {
+			if f.ID == a.selectedFolderID && f.DeletedAt == nil {
+				a.startInlineRename(rowMenuFolder, f.ID, f.Name)
+				break
+			}
+		}
+	}
+}
+
+// --- Shared Workspace Operations (usable by Core Shell & Wave 3B Workers) ---
+
+func (a *App) recordLastCreatedKind(kind state.DocKind) {
+	if a.st == nil {
+		return
+	}
+	k := state.QuickCreateNote
+	if kind == state.DocKindWhiteboard {
+		k = state.QuickCreateWhiteboard
+	}
+	_ = a.st.UpdatePrefs(func(p *state.UIPrefs) {
+		p.LastCreatedKind = k
+	})
+}
+
+// CreateQuickDocAndOpen creates a note or whiteboard according to UIPrefs.QuickCreateDefault / LastCreatedKind.
+func (a *App) CreateQuickDocAndOpen(folderID *string) {
+	if a.st != nil && a.st.Prefs().EffectiveQuickCreateKind() == state.DocKindWhiteboard {
+		a.CreateWhiteboardAndOpen(folderID)
+		return
+	}
+	a.CreateNoteAndOpen(folderID)
+}
+
+// CreateNoteAndOpen creates a blank note in folderID (nil for root) and opens it.
+func (a *App) CreateNoteAndOpen(folderID *string) {
+	a.createBlankNoteAndOpen(folderID, nil)
+	a.recordLastCreatedKind(state.DocKindNote)
+}
+
+func (a *App) createBlankNoteAndOpen(folderID *string, databaseID *string) {
+	ops := a.st.NoteOps()
+	if ops == nil {
+		return
+	}
+	a.flushActiveWork()
+	in := noteops.CreateNoteInput{
+		Title:      "",
+		FolderID:   folderID,
+		DatabaseID: databaseID,
+	}
+	if databaseID != nil && *databaseID != "" {
+		in.Database = true
+		in.FolderID = nil
+	}
+	created, err := ops.CreateNote(context.Background(), in)
+	if err != nil {
+		a.ToastError("Failed to create note", err.Error())
+		return
+	}
+	if folderID != nil && *folderID != "" {
+		a.expandFolderAncestors(folderID)
+	}
+	_ = a.st.Refresh(context.Background())
+	a.loadNoteDetailIntoEditor(created)
+	a.noteFocusRequest = true
+	a.route = RouteNote
+	a.st.Navigate(state.NavTarget{Kind: state.NavNote, ID: created.ID})
+	a.lastNavTarget = state.NavTarget{Kind: state.NavNote, ID: created.ID}
+	if databaseID == nil || strings.TrimSpace(*databaseID) == "" {
+		a.mu.Lock()
+		a.ephemeralBlankNoteID = created.ID
+		a.mu.Unlock()
+	}
+}
+
+// CreateWhiteboardAndOpen creates a blank standalone whiteboard in folderID and opens it.
+func (a *App) CreateWhiteboardAndOpen(folderID *string) {
+	ops := a.st.NoteOps()
+	if ops == nil {
+		return
+	}
+	a.flushActiveWork()
+	wb, err := ops.CreateWhiteboard(context.Background(), noteops.CreateWhiteboardInput{
+		Title:    "Untitled",
+		FolderID: folderID,
+	})
+	if err != nil {
+		a.ToastError("Failed to create canvas", err.Error())
+		return
+	}
+	if folderID != nil && *folderID != "" {
+		a.folderOpen[*folderID] = true
+	}
+	_ = a.st.Refresh(context.Background())
+	a.recordLastCreatedKind(state.DocKindWhiteboard)
+	a.syncWhiteboardHeader(wb.ID)
+	a.NavigateTo(state.NavTarget{Kind: state.NavWhiteboard, ID: wb.ID})
+}
+
+// CreateFolder creates a new folder under parentID (nil for root).
+func (a *App) CreateFolder(name string, parentID *string) {
+	ops := a.st.NoteOps()
+	if ops == nil {
+		return
+	}
+	clean := strings.TrimSpace(name)
+	if clean == "" {
+		return
+	}
+	created, err := ops.CreateFolder(context.Background(), noteops.CreateFolderInput{
+		Name:     clean,
+		ParentID: parentID,
+	})
+	if err != nil {
+		a.ToastError("Failed to create folder", err.Error())
+		return
+	}
+	if parentID != nil && *parentID != "" {
+		a.folderOpen[*parentID] = true
+	}
+	_ = a.st.Refresh(context.Background())
+	a.selectedFolderID = created.ID
+	a.ToastSuccess("Folder created", created.Name)
+}
+
+// RenameFolder updates a folder's display name.
+func (a *App) RenameFolder(folderID, nextName string) {
+	ops := a.st.NoteOps()
+	clean := strings.TrimSpace(nextName)
+	if ops == nil || folderID == "" || clean == "" {
+		return
+	}
+	if _, err := ops.UpdateFolder(context.Background(), folderID, noteops.UpdateFolderInput{Name: &clean}); err != nil {
+		a.ToastError("Failed to rename folder", err.Error())
+		return
+	}
+	_ = a.st.Refresh(context.Background())
+}
+
+// RenameNote updates a note's title (keeping active editor state synchronized).
+func (a *App) RenameNote(noteID, nextTitle string) {
+	ops := a.st.NoteOps()
+	clean := strings.TrimSpace(nextTitle)
+	if ops == nil || noteID == "" {
+		return
+	}
+	if a.activeNoteID == noteID {
+		a.noteTitle = clean
+		var curJSON json.RawMessage
+		if a.noteEditor != nil {
+			curJSON = a.noteEditor.GetDocumentJSON()
+		}
+		a.scheduleNoteSave(noteID, clean, curJSON)
+		a.flushActiveNote()
+		_ = a.st.Refresh(context.Background())
+		return
+	}
+	if _, err := ops.UpdateNote(context.Background(), noteID, noteops.UpdateNoteInput{Title: &clean}); err != nil {
+		a.ToastError("Failed to rename note", err.Error())
+		return
+	}
+	_ = a.st.Refresh(context.Background())
+}
+
+// MoveNoteToFolder moves noteID into folderID (nil moves to root).
+func (a *App) MoveNoteToFolder(noteID string, folderID *string) {
+	ops := a.st.NoteOps()
+	if ops == nil || strings.TrimSpace(noteID) == "" {
+		return
+	}
+	in := noteops.UpdateNoteInput{
+		FolderID:      folderID,
+		DatabaseID:    nil,
+		SetPlacement:  true,
+		HasFolderID:   true,
+		HasDatabaseID: true,
+	}
+	if _, err := ops.UpdateNote(context.Background(), noteID, in); err != nil {
+		a.ToastError("Failed to move note", err.Error())
+		return
+	}
+	if folderID != nil && *folderID != "" {
+		a.expandFolderAncestors(folderID)
+	}
+	_ = a.st.Refresh(context.Background())
+	if a.activeNoteID == noteID {
+		a.mu.Lock()
+		if a.activeNote != nil {
+			cp := *a.activeNote
+			cp.FolderID = folderID
+			a.activeNote = &cp
+		}
+		a.mu.Unlock()
+	}
+	a.ToastSuccess("Note moved")
+}
+
+// MoveWhiteboardToFolder moves wbID into folderID (nil moves to root).
+func (a *App) MoveWhiteboardToFolder(wbID string, folderID *string) {
+	ops := a.st.NoteOps()
+	if ops == nil || strings.TrimSpace(wbID) == "" {
+		return
+	}
+	in := noteops.UpdateWhiteboardInput{
+		FolderID:    folderID,
+		HasFolderID: true,
+	}
+	if _, err := ops.UpdateWhiteboard(context.Background(), wbID, in); err != nil {
+		a.ToastError("Failed to move canvas", err.Error())
+		return
+	}
+	if folderID != nil && *folderID != "" {
+		a.expandFolderAncestors(folderID)
+	}
+	_ = a.st.Refresh(context.Background())
+	a.ToastSuccess("Canvas moved")
+}
+
+// MoveFolderToParent moves folderID under parentID (nil moves to root).
+func (a *App) MoveFolderToParent(folderID string, parentID *string) {
+	ops := a.st.NoteOps()
+	if ops == nil || strings.TrimSpace(folderID) == "" {
+		return
+	}
+	if parentID != nil && *parentID == folderID {
+		return
+	}
+	if _, err := ops.UpdateFolder(context.Background(), folderID, noteops.UpdateFolderInput{
+		ParentID:    parentID,
+		SetParent:   true,
+		HasParentID: true,
+	}); err != nil {
+		a.ToastError("Failed to move folder", err.Error())
+		return
+	}
+	if parentID != nil && *parentID != "" {
+		a.expandFolderAncestors(parentID)
+	}
+	_ = a.st.Refresh(context.Background())
+	a.ToastSuccess("Folder moved")
+}
+
+// ToggleNotePin toggles the favorite/pinned flag on noteID.
+func (a *App) ToggleNotePin(noteID string, currentlyPinned bool) {
+	ops := a.st.NoteOps()
+	if ops == nil || noteID == "" {
+		return
+	}
+	next := model.FlexBool(!currentlyPinned)
+	if _, err := ops.UpdateNote(context.Background(), noteID, noteops.UpdateNoteInput{Pinned: &next}); err != nil {
+		a.ToastError("Failed to update favorites", err.Error())
+		return
+	}
+	_ = a.st.Refresh(context.Background())
+	a.mu.Lock()
+	if a.activeNote != nil && a.activeNote.ID == noteID {
+		cp := *a.activeNote
+		cp.Pinned = !currentlyPinned
+		a.activeNote = &cp
+	}
+	a.mu.Unlock()
+}
+
+// ToggleWhiteboardPin toggles the favorite/pinned flag on wbID.
+func (a *App) ToggleWhiteboardPin(wbID string, currentlyPinned bool) {
+	ops := a.st.NoteOps()
+	if ops == nil || wbID == "" {
+		return
+	}
+	next := model.FlexBool(!currentlyPinned)
+	if _, err := ops.UpdateWhiteboard(context.Background(), wbID, noteops.UpdateWhiteboardInput{Pinned: &next}); err != nil {
+		a.ToastError("Failed to update favorites", err.Error())
+		return
+	}
+	if a.wbID == wbID {
+		a.wbPinned = !currentlyPinned
+	}
+	_ = a.st.Refresh(context.Background())
+}
+
+// DuplicateNote creates a "<title> (Copy)" copy of noteID in the same folder and opens it.
+func (a *App) DuplicateNote(noteID string) {
+	ops := a.st.NoteOps()
+	if ops == nil || strings.TrimSpace(noteID) == "" {
+		return
+	}
+	if a.activeNoteID == noteID {
+		a.flushActiveNote()
+	}
+	src, err := ops.GetNote(context.Background(), noteID)
+	if err != nil || src == nil {
+		a.ToastError("Failed to duplicate note", "Could not read source note")
+		return
+	}
+	copyTitle := noteDisplayTitle(src.Title, src.Excerpt) + " (Copy)"
+	created, err := ops.CreateNote(context.Background(), noteops.CreateNoteInput{
+		Title:       copyTitle,
+		ContentJSON: src.ContentJSON,
+		FolderID:    src.FolderID,
+		Tags:        src.Tags,
+	})
+	if err != nil {
+		a.ToastError("Failed to duplicate note", err.Error())
+		return
+	}
+	_ = a.st.Refresh(context.Background())
+	a.loadNoteDetailIntoEditor(created)
+	a.NavigateTo(state.NavTarget{Kind: state.NavNote, ID: created.ID})
+	a.ToastSuccess("Note duplicated", copyTitle)
+}
+
+// DuplicateWhiteboard creates a "<title> (Copy)" copy of wbID in the same folder and opens it.
+func (a *App) DuplicateWhiteboard(wbID string) {
+	ops := a.st.NoteOps()
+	if ops == nil || strings.TrimSpace(wbID) == "" {
+		return
+	}
+	if a.wbID == wbID && a.wbHandle != nil {
+		_ = a.wbHandle.FlushSave()
+	}
+	src, err := ops.GetWhiteboard(context.Background(), wbID)
+	if err != nil || src == nil {
+		a.ToastError("Failed to duplicate canvas", "Could not read source canvas")
+		return
+	}
+	copyTitle := whiteboardDisplayTitle(src.Title) + " (Copy)"
+	created, err := ops.CreateWhiteboard(context.Background(), noteops.CreateWhiteboardInput{
+		Title:        copyTitle,
+		FolderID:     src.FolderID,
+		SceneJSON:    src.SceneJSON,
+		ThumbnailSVG: src.ThumbnailSVG,
+	})
+	if err != nil {
+		a.ToastError("Failed to duplicate canvas", err.Error())
+		return
+	}
+	_ = a.st.Refresh(context.Background())
+	a.syncWhiteboardHeader(created.ID)
+	a.NavigateTo(state.NavTarget{Kind: state.NavWhiteboard, ID: created.ID})
+	a.ToastSuccess("Canvas duplicated", copyTitle)
+}
+
+// DeleteNoteToTrash soft-deletes noteID and offers a one-click Undo toast.
+func (a *App) DeleteNoteToTrash(noteID string) {
+	ops := a.st.NoteOps()
+	if ops == nil || noteID == "" {
+		return
+	}
+	if a.activeNoteID == noteID {
+		a.flushActiveNote()
+	}
+	if _, err := ops.DeleteNote(context.Background(), noteID, false); err != nil {
+		a.ToastError("Failed to move to Trash", err.Error())
+		return
+	}
+	_ = a.st.Refresh(context.Background())
+	if cur := a.st.History().Current(); cur.Kind == state.NavNote && cur.ID == noteID {
+		a.NavigateTo(state.NavTarget{Kind: state.NavHome})
+	}
+	id := noteID
+	a.ToastUndo("Moved to Trash", func() { a.RestoreNote(id) })
+}
+
+// RestoreNote restores a soft-deleted note from Trash.
+func (a *App) RestoreNote(noteID string) {
+	ops := a.st.NoteOps()
+	if ops == nil || noteID == "" {
+		return
+	}
+	if _, err := ops.RestoreNote(context.Background(), noteID); err != nil {
+		a.ToastError("Failed to restore note", err.Error())
+		return
+	}
+	_ = a.st.Refresh(context.Background())
+	a.ToastSuccess("Note restored")
+}
+
+// DeleteWhiteboardToTrash soft-deletes wbID and offers a one-click Undo toast.
+func (a *App) DeleteWhiteboardToTrash(wbID string) {
+	ops := a.st.NoteOps()
+	if ops == nil || wbID == "" {
+		return
+	}
+	var parentFolderID string
+	if sum, ok := a.st.FindWhiteboard(wbID); ok && sum.FolderID != nil {
+		parentFolderID = strings.TrimSpace(*sum.FolderID)
+	}
+	if a.wbID == wbID && a.wbHandle != nil {
+		_ = a.wbHandle.FlushSave()
+	}
+	if _, err := ops.DeleteWhiteboard(context.Background(), wbID, false); err != nil {
+		a.ToastError("Failed to move to Trash", err.Error())
+		return
+	}
+	_ = a.st.Refresh(context.Background())
+	if cur := a.st.History().Current(); cur.Kind == state.NavWhiteboard && cur.ID == wbID {
+		if parentFolderID != "" {
+			if _, ok := a.st.FindFolder(parentFolderID); ok {
+				a.NavigateTo(state.NavTarget{Kind: state.NavFolder, ID: parentFolderID})
+			} else {
+				a.NavigateTo(state.NavTarget{Kind: state.NavHome})
+			}
+		} else {
+			a.NavigateTo(state.NavTarget{Kind: state.NavHome})
+		}
+	}
+	id := wbID
+	a.ToastUndo("Canvas moved to Trash", func() { a.RestoreWhiteboard(id) })
+}
+
+// RestoreWhiteboard restores a soft-deleted whiteboard from Trash.
+func (a *App) RestoreWhiteboard(wbID string) {
+	ops := a.st.NoteOps()
+	if ops == nil || wbID == "" {
+		return
+	}
+	if _, err := ops.RestoreWhiteboard(context.Background(), wbID); err != nil {
+		a.ToastError("Failed to restore canvas", err.Error())
+		return
+	}
+	_ = a.st.Refresh(context.Background())
+	a.ToastSuccess("Canvas restored")
+}
+
+// DeleteFolderToTrash soft-deletes folderID and offers a one-click Undo toast.
+func (a *App) DeleteFolderToTrash(folderID string) {
+	ops := a.st.NoteOps()
+	if ops == nil || folderID == "" {
+		return
+	}
+	if _, err := ops.DeleteFolder(context.Background(), folderID, false); err != nil {
+		a.ToastError("Failed to move to Trash", err.Error())
+		return
+	}
+	_ = a.st.Refresh(context.Background())
+	if cur := a.st.History().Current(); cur.Kind == state.NavFolder && cur.ID == folderID {
+		a.NavigateTo(state.NavTarget{Kind: state.NavHome})
+	}
+	id := folderID
+	a.ToastUndo("Folder moved to Trash", func() { a.RestoreFolder(id) })
+}
+
+// RestoreFolder restores a soft-deleted folder from Trash.
+func (a *App) RestoreFolder(folderID string) {
+	ops := a.st.NoteOps()
+	if ops == nil || folderID == "" {
+		return
+	}
+	if _, err := ops.RestoreFolder(context.Background(), folderID); err != nil {
+		a.ToastError("Failed to restore folder", err.Error())
+		return
+	}
+	_ = a.st.Refresh(context.Background())
+	a.ToastSuccess("Folder restored")
+}
+
+// UpdateDesktopSettings persists a patch to DesktopSettingsStore and refreshes state.
+func (a *App) UpdateDesktopSettings(patch config.DesktopSettingsPatch) error {
+	store := a.st.Settings()
+	if store == nil {
+		return nil
+	}
+	if _, err := store.Update(patch); err != nil {
+		a.ToastError("Failed to update settings", err.Error())
+		return err
+	}
+	_ = a.st.Refresh(context.Background())
+	return nil
+}
+
+// CopyNoteMarkdown copies noteID's Markdown representation to the system clipboard.
+func (a *App) CopyNoteMarkdown(c *ui.Context, noteID string) {
+	ops := a.st.NoteOps()
+	if ops == nil || strings.TrimSpace(noteID) == "" {
+		return
+	}
+	if a.activeNoteID == noteID {
+		a.flushActiveNote()
+	}
+	_, md, err := ops.ExportNoteMarkdown(context.Background(), noteID)
+	if err != nil {
+		a.ToastError("Failed to copy Markdown", err.Error())
+		return
+	}
+	if c != nil {
+		c.WriteClipboard(md)
+	}
+	a.ToastSuccess("Copied Markdown")
+}
+
+// ExportNoteMarkdown exports noteID as a .md file using the native save dialog.
+func (a *App) ExportNoteMarkdown(noteID string) {
+	ops := a.st.NoteOps()
+	if ops == nil || strings.TrimSpace(noteID) == "" {
+		return
+	}
+	if a.activeNoteID == noteID {
+		a.flushActiveNote()
+	}
+	filename, md, err := ops.ExportNoteMarkdown(context.Background(), noteID)
+	if err != nil {
+		a.ToastError("Failed to export Markdown", err.Error())
+		return
+	}
+	a.saveFileWithDialog(filename, []byte(md), "Markdown", []string{"md"})
+}
+
+// ExportWorkspaceZip exports the entire workspace to a .zip backup archive.
+func (a *App) ExportWorkspaceZip() {
+	ops := a.st.NoteOps()
+	if ops == nil {
+		return
+	}
+	a.FlushAll()
+	var buf bytes.Buffer
+	if err := ops.ExportWorkspaceZip(context.Background(), a.st.BlobService(), &buf, false); err != nil {
+		a.ToastError("Failed to export workspace", err.Error())
+		return
+	}
+	name := fmt.Sprintf("mote-backup-%s.zip", time.Now().Format("20060102-1504"))
+	a.saveFileWithDialog(name, buf.Bytes(), "ZIP Archive", []string{"zip"})
+}
+
+// TriggerImportFolder opens a native folder picker, packs all Markdown files and local relative
+// image assets into an archive copy, and imports them into the workspace.
+func (a *App) TriggerImportFolder() {
+	a.mu.Lock()
+	custom := a.openImportFolderFn
+	a.mu.Unlock()
+	if custom != nil {
+		dir, err := custom()
+		if err != nil {
+			a.ToastError("Failed to select import folder", err.Error())
+			return
+		}
+		if strings.TrimSpace(dir) != "" {
+			a.importMarkdownFolder(dir)
+		}
+		return
+	}
+
+	go func() {
+		var (
+			paths    []string
+			err      error
+			panicHit bool
+		)
+		func() {
+			defer func() {
+				if recover() != nil {
+					panicHit = true
+				}
+			}()
+			paths, err = mygo.Dialog.Open(mygo.OpenDialogOptions{
+				Title:     "Import Markdown Folder",
+				Directory: true,
+				Multiple:  false,
+			})
+		}()
+		if panicHit {
+			a.ToastError("Failed to select import folder", "Native folder picker is unavailable")
+			return
+		}
+		if err != nil {
+			a.ToastError("Failed to select import folder", err.Error())
+			return
+		}
+		if len(paths) == 0 || strings.TrimSpace(paths[0]) == "" {
+			return
+		}
+		a.importMarkdownFolder(paths[0])
+	}()
+}
+
+func (a *App) importMarkdownFolder(dir string) {
+	cleaned := strings.TrimSpace(dir)
+	if cleaned == "" {
+		return
+	}
+	zipBytes, mdCount, err := packDirectoryMarkdownToZipCopy(cleaned)
+	if err != nil {
+		a.ToastError("Failed to scan folder", err.Error())
+		return
+	}
+	if mdCount == 0 {
+		a.ToastInfo("No Markdown files found", filepath.Base(cleaned))
+		return
+	}
+	name := filepath.Base(cleaned)
+	if strings.TrimSpace(name) == "" || name == "." || name == string(filepath.Separator) {
+		name = "folder"
+	}
+	a.ImportFiles([]ImportFile{{
+		Name: name + ".zip",
+		Data: zipBytes,
+	}})
+}
+
+// TriggerImport opens a native file picker for .md/.markdown/.zip files and imports them.
+func (a *App) TriggerImport() {
+	a.mu.Lock()
+	custom := a.openImportFilesFn
+	a.mu.Unlock()
+	if custom != nil {
+		files, err := custom()
+		if err != nil {
+			a.ToastError("Failed to select import files", err.Error())
+			return
+		}
+		if len(files) > 0 {
+			a.ImportFiles(files)
+		}
+		return
+	}
+
+	go func() {
+		var (
+			paths    []string
+			err      error
+			panicHit bool
+		)
+		func() {
+			defer func() {
+				if recover() != nil {
+					panicHit = true
+				}
+			}()
+			paths, err = mygo.Dialog.Open(mygo.OpenDialogOptions{
+				Title:    "Import Markdown or Zip Archive",
+				Multiple: true,
+				Filters: []mygo.FileFilter{
+					{Name: "Markdown / Zip", Extensions: []string{"md", "markdown", "zip"}},
+				},
+			})
+		}()
+
+		if panicHit {
+			a.ToastError("Failed to select import files", "Native file picker is unavailable")
+			return
+		}
+		if err != nil {
+			a.ToastError("Failed to select import files", err.Error())
+			return
+		}
+		if len(paths) == 0 {
+			return
+		}
+		files := make([]ImportFile, 0, len(paths))
+		for _, p := range paths {
+			data, readErr := os.ReadFile(p)
+			if readErr != nil {
+				a.ToastError("Failed to read file", filepath.Base(p)+": "+readErr.Error())
+				continue
+			}
+			files = append(files, ImportFile{Name: filepath.Base(p), Path: p, Data: data})
+		}
+		if len(files) > 0 {
+			a.ImportFiles(files)
+		}
+	}()
+}
+
+// ImportFiles imports Markdown and Zip files asynchronously into noteops.
+func (a *App) ImportFiles(files []ImportFile) {
+	ops := a.st.NoteOps()
+	if ops == nil || len(files) == 0 {
+		return
+	}
+	go func() {
+		var (
+			totalNotes   int
+			totalFolders int
+			totalBlobs   int
+			totalLinks   int
+			mdFiles      []noteops.ImportMarkdownFile
+		)
+		for _, f := range files {
+			data, err := f.ReadAll()
+			if err != nil {
+				a.ToastError("Failed to read file", f.Name+": "+err.Error())
+				continue
+			}
+			ext := strings.ToLower(filepath.Ext(f.Name))
+			switch ext {
+			case ".zip":
+				res, err := ops.ImportZipBytes(context.Background(), a.st.BlobService(), data, "")
+				if err != nil {
+					a.ToastError("Failed to import Zip", err.Error())
+					continue
+				}
+				totalNotes += res.NotesCreated
+				totalFolders += res.FoldersCreated
+				totalBlobs += res.BlobsCreated
+				totalLinks += res.LinksResolved
+			case ".md", ".markdown":
+				mdFiles = append(mdFiles, noteops.ImportMarkdownFile{
+					Path:    f.Name,
+					Content: string(data),
+				})
+			}
+		}
+		if len(mdFiles) > 0 {
+			res, err := ops.ImportMarkdown(context.Background(), noteops.ImportMarkdownInput{Files: mdFiles})
+			if err != nil {
+				a.ToastError("Failed to import Markdown", err.Error())
+			} else if res != nil {
+				totalNotes += res.NotesCreated
+				totalFolders += res.FoldersCreated
+				totalBlobs += res.BlobsCreated
+				totalLinks += res.LinksResolved
+			}
+		}
+		_ = a.st.Refresh(context.Background())
+		if totalNotes > 0 || totalFolders > 0 {
+			a.ToastSuccess("Import complete", fmt.Sprintf("Imported %d notes, %d folders, %d images, %d links resolved",
+				totalNotes, totalFolders, totalBlobs, totalLinks))
+		}
+	}()
+}
+
+func (a *App) saveFileWithDialog(defaultName string, data []byte, filterName string, exts []string) {
+	a.mu.Lock()
+	custom := a.saveFileFn
+	a.mu.Unlock()
+	if custom != nil {
+		path, err := custom(defaultName, data, filterName, exts)
+		if err != nil {
+			a.ToastError("Export failed", err.Error())
+			return
+		}
+		if path != "" {
+			a.ToastSuccess("Exported", path)
+		}
+		return
+	}
+
+	dataDir := a.st.DataDir()
+	go func() {
+		dir := defaultExportDir(dataDir)
+		defaultPath := filepath.Join(dir, defaultName)
+		outPath := ""
+		func() {
+			defer func() {
+				if recover() != nil {
+					outPath = defaultPath
+				}
+			}()
+			chosen, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+				Title:       "Export File",
+				DefaultPath: defaultPath,
+				Filters:     []mygo.FileFilter{{Name: filterName, Extensions: exts}},
+			})
+			if err != nil {
+				outPath = defaultPath
+				return
+			}
+			outPath = chosen
+		}()
+
+		if outPath == "" {
+			return
+		}
+		var saveErr error
+		if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+			saveErr = err
+		} else {
+			saveErr = os.WriteFile(outPath, data, 0o644)
+		}
+		if saveErr != nil {
+			a.ToastError("Export failed", saveErr.Error())
+			return
+		}
+		a.ToastSuccess("Exported", outPath)
+	}()
+}
+
+// --- Shared Editor Deps Builder ---
+
+func (a *App) buildEditorDeps() contracts.BlockEditorDeps {
+	return contracts.BlockEditorDeps{
+		Renderer:      a.renderer,
+		GetBlobBitmap: a.st.GetBlobBitmap,
+		OnOpenNoteLink: func(targetID, label, heading string) {
+			a.handleOpenNoteLink(targetID, label, heading)
+		},
+		OnCreateAndLink: func(title string) (string, string, error) {
+			ops := a.st.NoteOps()
+			if ops == nil {
+				return "", "", fmt.Errorf("noteops unavailable")
+			}
+			var folderID *string
+			if _, active := a.currentActiveNote(); active != nil && active.FolderID != nil {
+				id := *active.FolderID
+				folderID = &id
+			}
+			created, err := ops.CreateNote(context.Background(), noteops.CreateNoteInput{
+				Title:    strings.TrimSpace(title),
+				FolderID: folderID,
+			})
+			if err != nil {
+				return "", "", err
+			}
+			_ = a.st.Refresh(context.Background())
+			return created.ID, created.Title, nil
+		},
+		FetchHeadings: func(noteID string) []tiptap.HeadingItem {
+			ops := a.st.NoteOps()
+			if ops == nil || strings.TrimSpace(noteID) == "" {
+				return nil
+			}
+			hs, err := ops.GetNoteHeadings(context.Background(), noteID)
+			if err != nil {
+				return nil
+			}
+			return hs
+		},
+		ListLinkableNotes: func() []contracts.LinkableNote {
+			snap := a.st.Snapshot()
+			out := make([]contracts.LinkableNote, 0, len(snap.Notes))
+			for _, n := range snap.Notes {
+				if n.DeletedAt != nil {
+					continue
+				}
+				out = append(out, contracts.LinkableNote{
+					ID:         n.ID,
+					Title:      noteDisplayTitle(n.Title, n.Excerpt),
+					Excerpt:    n.Excerpt,
+					FolderID:   n.FolderID,
+					FolderPath: n.FolderPath,
+					UpdatedAt:  n.UpdatedAt,
+				})
+			}
+			return out
+		},
+		OnUploadBlob: func(filename, mimeType string, data []byte) (*contracts.UploadedBlob, error) {
+			return a.uploadBlob(filename, mimeType, data)
+		},
+		OnFetchExternalImage: func(rawURL string) (*contracts.UploadedBlob, error) {
+			snap := a.st.Snapshot()
+			if !snap.DesktopSettings.AutoLocalizeImages {
+				return nil, fmt.Errorf("automatic external image localization is disabled in settings")
+			}
+			blobSvc := a.st.BlobService()
+			if blobSvc == nil {
+				return nil, fmt.Errorf("blob service unavailable")
+			}
+			res, err := blobSvc.FetchURL(context.Background(), rawURL)
+			if err != nil {
+				return nil, err
+			}
+			return &contracts.UploadedBlob{
+				SHA256:    res.SHA256,
+				URL:       res.URL,
+				MimeType:  res.MimeType,
+				SizeBytes: res.SizeBytes,
+				Width:     res.Width,
+				Height:    res.Height,
+			}, nil
+		},
+		OnCreateWhiteboard: func() (string, string, error) {
+			ops := a.st.NoteOps()
+			if ops == nil {
+				return "", "", fmt.Errorf("noteops unavailable")
+			}
+			wb, err := ops.CreateWhiteboard(context.Background(), noteops.CreateWhiteboardInput{
+				Title:      "Embedded Canvas",
+				IsEmbedded: model.FlexBool(true),
+			})
+			if err != nil {
+				return "", "", err
+			}
+			_ = a.st.Refresh(context.Background())
+			return wb.ID, wb.Title, nil
+		},
+		OnOpenWhiteboardModal: func(wbID string) {
+			a.openWhiteboardModal(wbID)
+		},
+		GetWhiteboardSummary: func(wbID string) (*model.WhiteboardSummary, bool) {
+			if wb, ok := a.st.FindWhiteboard(wbID); ok {
+				cp := wb
+				return &cp, true
+			}
+			ops := a.st.NoteOps()
+			if ops != nil {
+				if wb, err := ops.GetWhiteboard(context.Background(), wbID); err == nil && wb != nil {
+					sum := wb.Summary()
+					return &sum, true
+				}
+			}
+			return nil, false
+		},
+		RenderEmbeddedWhiteboard: func(c *ui.Context, wbID string, height float32) {
+			a.renderEmbeddedWhiteboardBlock(c, wbID, height)
+		},
+		ListCollections: func() []contracts.CollectionSummary {
+			snap := a.st.Snapshot()
+			out := make([]contracts.CollectionSummary, 0, len(snap.Databases))
+			for _, db := range snap.Databases {
+				if !isVisibleCollection(db) {
+					continue
+				}
+				name := strings.TrimSpace(db.Name)
+				if name == "" {
+					name = "Untitled"
+				}
+				out = append(out, contracts.CollectionSummary{
+					ID:          db.ID,
+					Name:        name,
+					RecordCount: len(collectionRowsForDB(snap, db.ID)),
+				})
+			}
+			return out
+		},
+		OnCreateCollection: func() (string, string, error) {
+			ops := a.st.NoteOps()
+			if ops == nil {
+				return "", "", fmt.Errorf("noteops unavailable")
+			}
+			created, err := ops.CreateDatabase(context.Background(), noteops.CreateDatabaseInput{
+				Name:     "Untitled",
+				Template: "tasks",
+			})
+			if err != nil {
+				return "", "", err
+			}
+			_ = a.st.Refresh(context.Background())
+			return created.ID, created.Name, nil
+		},
+		OnOpenCollection: func(dbID string) {
+			a.OpenCollection(dbID)
+		},
+		RenderEmbeddedCollection: func(c *ui.Context, blockID, dbID string) {
+			a.renderEmbeddedCollectionBlock(c, blockID, dbID)
+		},
+		OnBlockDeleted: func(label string, undo func()) {
+			if strings.TrimSpace(label) == "" {
+				label = "block"
+			}
+			a.ToastUndo("Deleted "+label, undo)
+		},
+		OnCreateComment: func(noteID string, in noteops.CreateCommentInput) (*model.CommentThread, error) {
+			return a.createCommentForNote(noteID, in)
+		},
+		OnReplyComment: func(threadID, body string) (*model.CommentThread, error) {
+			return a.replyCommentThread(threadID, body)
+		},
+		OnEditCommentMessage: func(messageID, body string) (*model.CommentThread, error) {
+			return a.editCommentMessage(messageID, body)
+		},
+		OnResolveComment: func(threadID string, resolved bool) (*model.CommentThread, error) {
+			return a.resolveCommentThread(threadID, resolved)
+		},
+		OnDeleteComment: func(id string) error {
+			return a.deleteCommentItem(id)
+		},
+		OnActiveCommentChange: func(threadID string) {
+			a.activeCommentThreadID = threadID
+			a.st.Invalidate()
+		},
+		OnEditTags: func() {
+			if cs := a.colState(); cs != nil && cs.peekNoteID != "" {
+				a.startNoteTagEditing(cs.peekNoteID)
+				return
+			}
+			if a.activeNoteID != "" {
+				a.startNoteTagEditing(a.activeNoteID)
+			}
+		},
+		Invalidate: a.st.Invalidate,
+	}
+}
+
+func (a *App) uploadBlob(_, mimeType string, data []byte) (*contracts.UploadedBlob, error) {
+	blobSvc := a.st.BlobService()
+	if blobSvc == nil {
+		return nil, fmt.Errorf("blob service unavailable")
+	}
+	res, err := blobSvc.Upload(context.Background(), mimeType, bytes.NewReader(data), nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &contracts.UploadedBlob{
+		SHA256:    res.SHA256,
+		URL:       res.URL,
+		MimeType:  res.MimeType,
+		SizeBytes: res.SizeBytes,
+		Width:     res.Width,
+		Height:    res.Height,
+	}, nil
+}
+
+func (a *App) handleOpenNoteLink(targetID, label, heading string) {
+	id := strings.TrimSpace(targetID)
+	if id != "" {
+		if _, ok := a.st.FindNote(id); ok {
+			a.noteScrollHeading = strings.TrimSpace(heading)
+			a.NavigateTo(state.NavTarget{Kind: state.NavNote, ID: id})
+			return
+		}
+	}
+	lbl := strings.TrimSpace(label)
+	if lbl == "" {
+		return
+	}
+	snap := a.st.Snapshot()
+	for _, n := range snap.Notes {
+		if strings.EqualFold(strings.TrimSpace(n.Title), lbl) {
+			a.noteScrollHeading = strings.TrimSpace(heading)
+			a.NavigateTo(state.NavTarget{Kind: state.NavNote, ID: n.ID})
+			return
+		}
+	}
+	ops := a.st.NoteOps()
+	if ops == nil {
+		return
+	}
+	var folderID *string
+	if _, active := a.currentActiveNote(); active != nil && active.FolderID != nil {
+		fid := *active.FolderID
+		folderID = &fid
+	}
+	created, err := ops.CreateNote(context.Background(), noteops.CreateNoteInput{
+		Title:    lbl,
+		FolderID: folderID,
+	})
+	if err != nil {
+		a.ToastError("Failed to create linked note", err.Error())
+		return
+	}
+	_ = a.st.Refresh(context.Background())
+	a.noteScrollHeading = strings.TrimSpace(heading)
+	a.NavigateTo(state.NavTarget{Kind: state.NavNote, ID: created.ID})
+}

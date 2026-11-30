@@ -59,7 +59,7 @@ func TestAllCanonicalIconsAndAliasesParse(t *testing.T) {
 		}
 	}
 
-	// Verify key Quiet.md aliases explicitly required by shell/design/gallery/editor/table/board.
+	// Verify key Mote aliases explicitly required by shell/design/gallery/editor/table/board.
 	requiredAliases := []string{
 		"bin", "doc", "todo-check", "pen-line", "view-grid", "view-list",
 		"view-settings", "sort-down", "text-search", "ft-text", "ft-select",

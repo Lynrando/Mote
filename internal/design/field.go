@@ -5,7 +5,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// FieldSize selects one of Quiet.md's two single-line field heights.
+// FieldSize selects one of Mote's two single-line field heights.
 type FieldSize uint8
 
 const (
@@ -195,7 +195,7 @@ func WithLeadingIcon(name string) FieldOption { return func(o *fieldOpts) { o.le
 func WithOnChange(fn func(string)) FieldOption { return func(o *fieldOpts) { o.onChange = fn } }
 func WithOnSubmit(fn func(string)) FieldOption { return func(o *fieldOpts) { o.onSubmit = fn } }
 
-// TextField wraps ui.TextInputBase inside a Quiet.md Field with live FocusWithin
+// TextField wraps ui.TextInputBase inside a Mote Field with live FocusWithin
 // ring and Invalid destructive halo.
 func TextField(c *ui.Context, id string, value *string, placeholder string, opts ...FieldOption) ui.Element {
 	cfg := fieldOpts{size: FieldDefault}
@@ -314,7 +314,7 @@ func (t *Textarea) Render(c *ui.Context, childFn func(c *ui.Context)) ui.Element
 	return el
 }
 
-// TextAreaField wraps ui.TextAreaBase inside a Quiet.md Textarea shell with live
+// TextAreaField wraps ui.TextAreaBase inside a Mote Textarea shell with live
 // FocusWithin ring, Invalid halo, and matching scrollbar style.
 func TextAreaField(c *ui.Context, id string, value *string, placeholder string, opts ...FieldOption) ui.Element {
 	cfg := fieldOpts{minHeight: 64}

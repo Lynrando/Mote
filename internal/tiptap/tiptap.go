@@ -120,7 +120,7 @@ type ImageNodeAttrs struct {
 type ImageResolver func(rawTarget, alt string) *ImageNodeAttrs
 
 // MarkdownToDoc converts plain text or Markdown into standard Tiptap ProseMirror JSON.
-// Supports paragraphs, H1-H4 headings, Notion-style toggle headings (># .. >####),
+// Supports paragraphs, H1-H4 headings, structured toggle headings (># .. >####),
 // bullet/ordered/task lists, blockquotes, horizontal rules, fenced code blocks
 // (with language alias normalization including mermaid), block/inline math ($$...$$, $...$),
 // and common inline marks (bold, italic, strike, inline code, links).
@@ -380,7 +380,7 @@ func parseMarkdownBlocksWithImages(text string, resolveImage ImageResolver) []an
 			continue
 		}
 
-		// Notion-style toggle heading: ># / >## / >### / >#### (checked before generic blockquote)
+		// structured toggle heading: ># / >## / >### / >#### (checked before generic blockquote)
 		if level, summaryText, ok := parseToggleHeadingLine(trimmed); ok {
 			bodyLines, nextIdx := consumeIndentedToggleBody(lines, i+1)
 			i = nextIdx

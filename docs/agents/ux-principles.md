@@ -26,9 +26,9 @@ Apply every principle below when designing, implementing, or reviewing any Mote 
 - Keep parent drawers and reference panels open when interacting with child overlays or the referenced document: clicking any `BlockEditor` overlay inside Side-Peek must not close Side-Peek, and clicking/selecting inside the document must not dismiss Version History or Comments Drawer.
 - Offset floating overlays cleanly below the topbar (`HeaderH`), clamp submenus inside viewport bounds, and scroll keyboard-selected items into view.
 
-## 5. Keep surfaces quiet and eliminate duplicate controls
+## 5. Keep surfaces calm and eliminate duplicate controls
 
-- Reveal secondary block chrome quietly on hover/focus instead of competing with prose (hide empty image captions and non-essential block controls at rest).
+- Reveal secondary block chrome subtly on hover/focus instead of competing with prose (hide empty image captions and non-essential block controls at rest).
 - Place each action once per surface context: avoid repeating adjacent topbar buttons inside the `⋯` menu, duplicating footer hints on both sides, or mirroring the same controls across a card header, overflow menu, and selection bar simultaneously.
 - Reserve native macOS traffic lights for window closing; omit redundant custom `×` buttons on native frameless windows.
 

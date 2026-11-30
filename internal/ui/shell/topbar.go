@@ -1,0 +1,849 @@
+package shell
+
+import (
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/Lynrando/Mote/internal/design"
+	"github.com/Lynrando/Mote/internal/model"
+	"github.com/Lynrando/Mote/internal/ui/state"
+	"github.com/Lynrando/Mote/internal/theme"
+)
+
+func (a *App) renderTopBar(
+	c *ui.Context,
+	snap state.WorkspaceSnapshot,
+	prefs state.UIPrefs,
+	target state.NavTarget,
+) {
+	isGlass := theme.IsGlassSurface()
+	padLeft := float32(20)
+	padRight := float32(20)
+	if !isGlass {
+		padLeft = 28
+		padRight = 24
+	}
+	if prefs.SidebarCollapsed || a.focusMode {
+		if isGlass {
+			padLeft = max(trafficLightsInset(c)+4, 82)
+		} else {
+			padLeft = max(trafficLightsInset(c)+14, 92)
+		}
+	}
+
+	topBar := ui.Row(c).Key("mote-topbar").
+		FillWidth().
+		Height(HeaderH).
+		Padding(0, padRight, 0, padLeft).
+		Gap(10).
+		AlignItems(ui.Center).
+		Shrink(0)
+	a.layoutMetrics().topBarRect = topBar.Bounds()
+	topBar.Children(func() {
+			if a.focusMode {
+				a.renderFocusTopBar(c)
+				return
+			}
+			switch a.route {
+			case RouteNote, RouteWhiteboard:
+				a.renderDocTopBar(c, snap, prefs, target)
+			case RouteCollection:
+				a.renderCollectionTopBar(c, snap, prefs, target)
+			case RouteSettings:
+				a.renderSettingsTopBar(c, prefs)
+			default:
+				a.renderBrowseTopBar(c, snap, prefs, target)
+			}
+		})
+}
+
+// wrapGlassPill wraps topbar breadcrumbs or tool clusters in a floating frosted capsule
+// in Apple Glass, or renders them bare in Crafted Minimal.
+func wrapGlassPill(c *ui.Context, key string, padX float32, child func()) {
+	if !theme.IsGlassSurface() {
+		ui.Row(c).Key(key).AlignItems(ui.Center).Gap(4).Shrink(1).MinWidth(0).Children(child)
+		return
+	}
+	pill := ui.Row(c).Key(key).
+		Height(32).
+		Padding(0, padX).
+		Radius(design.RadiusPill).
+		Background(design.ColorSurfaceGlassPill()).
+		Border(0.5, design.ColorCardBorder()).
+		AlignItems(ui.Center).
+		Gap(4).
+		Shrink(1).
+		MinWidth(0)
+	design.ApplyShadows(pill, design.ShadowGlassPill())
+	pill.Children(child)
+}
+
+func (a *App) renderSettingsTopBar(c *ui.Context, prefs state.UIPrefs) {
+	btnR := design.SurfaceRadiusControl()
+	if theme.IsGlassSurface() {
+		btnR = design.RadiusPill
+	}
+	ui.Row(c).Key("tb-settings-left").Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+		if prefs.SidebarCollapsed {
+			a.renderExpandSidebarBtn(c)
+		}
+		wrapGlassPill(c, "tb-settings-crumb", 6, func() {
+			design.GhostButton("tb-settings-back").
+				Size(design.ButtonXs).
+				Height(24).
+				Radius(btnR).
+				Icon("arrow-left").
+				Label("Back").
+				Tooltip("Back to workspace (Esc)").
+				OnClick(func() {
+					a.resetSettingsTransientUI()
+					a.CloseSettings()
+				}).
+				Render(c)
+			renderCrumbSep(c)
+			ui.Text(c, "Settings").
+				SingleLine().
+				Padding(0, 8, 0, 2).
+				Font(theme.UIFamily()).
+				FontSize(12.5).
+				FontWeight(600).
+				TextColor(design.ColorForeground())
+		})
+	})
+	ui.Box(c).Key("tb-settings-drag").Grow(1).FillHeight().DragWindow()
+}
+
+func renderCrumbSep(c *ui.Context) {
+	design.Icon(c, "chevron-right", 12, design.ColorMutedForeground())
+}
+
+func (a *App) renderTopBarCreateBtn(c *ui.Context, btnR float32) {
+	var addBtn ui.Element
+	addBtn = design.GhostButton("tb-new-btn").
+		Size(design.ButtonXs).
+		Width(26).
+		Height(26).
+		Radius(btnR).
+		Icon("plus").
+		Selected(a.topNewMenuOpen).
+		Tooltip("New Note, Canvas, Collection, or Folder").
+		OnClick(func() {
+			wasOpen := a.topNewMenuOpen
+			a.closeAllMenus()
+			if !wasOpen {
+				a.topNewMenuRect = addBtn.Bounds()
+				a.topNewAllowDir = true
+				a.topNewMenuOpen = true
+			}
+		}).
+		Render(c).
+		Label("New")
+}
+
+func (a *App) renderFocusTopBar(c *ui.Context) {
+	ui.Box(c).Key("tb-focus-drag").Grow(1).FillHeight().DragWindow()
+	design.OutlineButton("tb-exit-focus").
+		Size(design.ButtonTool).
+		Icon("minimize").
+		Label("Exit focus").
+		Tooltip("Exit focus mode (⌘.)").
+		OnClick(func() { a.ToggleFocusMode() }).
+		Render(c)
+}
+
+func (a *App) renderExpandSidebarBtn(c *ui.Context) {
+	design.GhostButton("tb-expand-sb").
+		Icon("sidebar").
+		Tooltip("Expand sidebar (⌘\\)").
+		OnClick(func() { a.ToggleSidebar() }).
+		Render(c).
+		Label("Expand sidebar")
+}
+
+// renderBrowseTopBar renders Mote's single-row 48pt borderless topbar for Home and Folder views:
+// left location title/breadcrumb, centered calm search pill (⌘K), right 3 GhostButtons (… / import / +).
+func (a *App) renderBrowseTopBar(
+	c *ui.Context,
+	snap state.WorkspaceSnapshot,
+	prefs state.UIPrefs,
+	target state.NavTarget,
+) {
+	// Left cluster (equal flex weight with right cluster so center search pill stays mathematically centered).
+	ui.Row(c).Key("tb-browse-left").
+		Grow(1).
+		Shrink(1).
+		Basis(0).
+		MinWidth(88).
+		FillHeight().
+		Gap(6).
+		AlignItems(ui.Center).
+		Children(func() {
+			if prefs.SidebarCollapsed {
+				a.renderExpandSidebarBtn(c)
+			}
+			a.renderBrowseBreadcrumb(c, snap, target)
+			ui.Box(c).Key("tb-drag-left").Grow(1).Shrink(1).MinWidth(8).FillHeight().DragWindow()
+		})
+
+	// Centered calm search pill ("Search…" + ⌘K)
+	a.renderSearchPill(c)
+
+	// Right cluster: keep Home topbar calm when sidebar is open; expose compact "+" when sidebar is collapsed.
+	btnR := design.SurfaceRadiusControl()
+	if theme.IsGlassSurface() {
+		btnR = design.RadiusPill
+	}
+	ui.Row(c).Key("tb-browse-right").
+		Grow(1).
+		Shrink(1).
+		Basis(0).
+		MinWidth(88).
+		FillHeight().
+		Gap(HeaderActionsGap).
+		AlignItems(ui.Center).
+		Justify(ui.End).
+		Children(func() {
+			ui.Box(c).Key("tb-drag-right").Grow(1).Shrink(1).MinWidth(8).FillHeight().DragWindow()
+			if prefs.SidebarCollapsed {
+				wrapGlassPill(c, "tb-browse-create-pill", 4, func() {
+					a.renderTopBarCreateBtn(c, btnR)
+				})
+			}
+		})
+}
+
+func (a *App) renderSearchPill(c *ui.Context) {
+	isGlass := theme.IsGlassSurface()
+	pillR := design.SurfaceRadiusControl()
+	pillBg := design.ColorSurfaceSubtle()
+	pillBorder := ui.Transparent
+	if isGlass {
+		pillR = design.RadiusPill
+		pillBg = design.ColorSurfaceGlassPill()
+		pillBorder = design.ColorCardBorder()
+	}
+
+	pill := ui.ButtonBase(c.Key("tb-search-pill")).
+		Label("Search").
+		Width(264).
+		MaxWidth(320).
+		MinWidth(180).
+		Shrink(1).
+		Height(32).
+		Padding(0, 10, 0, 12).
+		Radius(pillR).
+		Row().
+		Gap(6).
+		AlignItems(ui.Center).
+		Background(pillBg).
+		Border(0.5, pillBorder).
+		FocusRing(false).
+		Cursor(ui.CursorPointer).
+		OnClick(func() { a.OpenCommandSearch() })
+
+	if isGlass {
+		design.ApplyShadows(pill, design.ShadowGlassPill())
+	}
+	if pill.Hovered() {
+		pill.Background(design.ColorCard()).Border(0.5, design.ColorRing())
+	}
+
+	pill.Children(func() {
+		design.Icon(c, "search", 13.5, design.ColorMutedForeground())
+		ui.Text(c, "Search…").
+			SingleLine().
+			Grow(1).
+			MinWidth(0).
+			Font(theme.UIFamily()).
+			FontSize(design.TextXS).
+			TextColor(design.ColorMutedForeground())
+		ui.Text(c, "⌘K").
+			SingleLine().
+			Shrink(0).
+			Font(theme.UIFamily()).
+			FontSize(11).
+			FontWeight(500).
+			TextColor(design.ColorMutedForeground())
+	})
+}
+
+func (a *App) renderBrowseBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot, target state.NavTarget) {
+	wrapGlassPill(c, "tb-browse-crumb-pill", 14, func() {
+		if target.Kind == state.NavTag && strings.TrimSpace(target.ID) != "" {
+			tagName := strings.TrimSpace(strings.TrimLeft(target.ID, "#"))
+			ui.Row(c).Key("tb-tag-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+				a.renderCrumbBtn(c, "tb-crumb-home", "Home", func() { a.OpenHome() })
+				design.Icon(c, "chevron-right", 12, design.ColorMutedForeground())
+				ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+					design.Icon(c, "hash", 12, design.ColorBrandAccent())
+					ui.Text(c, truncateRunes(tagName, 24)).
+						SingleLine().
+						Shrink(1).
+						Font(theme.UIFamily()).
+						FontSize(12.5).
+						FontWeight(600).
+						TextColor(design.ColorForeground())
+				})
+			})
+			return
+		}
+		if target.Kind != state.NavFolder {
+			ui.Text(c, "Home").
+				SingleLine().
+				Font(theme.UIFamily()).
+				FontSize(12.5).
+				FontWeight(500).
+				TextColor(design.ColorForeground())
+			return
+		}
+
+		chain := folderBreadcrumbChain(snap.Folders, target.ID)
+		ui.Row(c).Key("tb-folder-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+			a.renderCrumbBtn(c, "tb-crumb-home", "Home", func() { a.OpenHome() })
+			for i, f := range chain {
+				design.Icon(c, "chevron-right", 12, design.ColorMutedForeground())
+				if i == len(chain)-1 {
+					ui.Text(c, truncateRunes(f.Name, 24)).
+						SingleLine().
+						Shrink(1).
+						Font(theme.UIFamily()).
+						FontSize(12.5).
+						FontWeight(600).
+						TextColor(design.ColorForeground())
+				} else {
+					fid := f.ID
+					a.renderCrumbBtn(c, "tb-crumb-f-"+fid, truncateRunes(f.Name, 16), func() { a.OpenFolder(fid) })
+				}
+			}
+		})
+	})
+}
+
+// renderDocTopBar renders the clean document/whiteboard topbar matching the approved prototype:
+// left glass breadcrumb pill; right single glass capsule with Search + More (no extra '+').
+func (a *App) renderDocTopBar(
+	c *ui.Context,
+	snap state.WorkspaceSnapshot,
+	prefs state.UIPrefs,
+	target state.NavTarget,
+) {
+	isGlass := theme.IsGlassSurface()
+	// Left cluster
+	ui.Row(c).Key("tb-doc-left").Gap(8).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+		if prefs.SidebarCollapsed {
+			a.renderExpandSidebarBtn(c)
+		}
+		wrapGlassPill(c, "tb-doc-crumb-pill", 12, func() {
+			if a.route == RouteWhiteboard {
+				a.renderWhiteboardBreadcrumb(c, snap, target.ID)
+			} else {
+				a.renderNoteBreadcrumb(c, snap, target.ID)
+			}
+		})
+	})
+
+	// Draggable window spacer
+	ui.Box(c).Key("tb-doc-drag").Grow(1).Shrink(1).MinWidth(24).FillHeight().DragWindow()
+
+	// Right cluster: Collection Record controls (Details / Layout when viewing a record) + Search (⌘K/⌘F) + More (⋯)
+	btnR := design.SurfaceRadiusControl()
+	if isGlass {
+		btnR = design.RadiusPill
+	}
+	if a.route == RouteNote {
+		if colDB, ok := a.activeNoteCollectionDB(); ok {
+			cs := a.colState()
+			recSys := colDB.ParseSystemProps()
+			wrapGlassPill(c, "tb-rec-controls", 4, func() {
+				if recSys.EffectiveRecordLayout() == model.RecordLayoutRightDetails {
+					detBtn := ui.ButtonBase(c.Key("tb-rec-details")).
+						Label("Details").
+						Tooltip("Toggle right properties panel").
+						Height(26).Padding(0, 9).Radius(btnR).
+						Row().Gap(5).AlignItems(ui.Center).
+						FocusRing(false).Cursor(ui.CursorPointer).
+						OnClick(func() {
+							a.setCollectionDetailsOpen(!cs.rightDetailsOpen)
+						})
+					if cs.rightDetailsOpen {
+						detBtn.Background(design.ColorBrandAccentSoft())
+					} else if detBtn.Hovered() {
+						detBtn.Background(design.ColorWashHover())
+					}
+					detFg := design.ColorMutedForeground()
+					if cs.rightDetailsOpen {
+						detFg = design.ColorBrandAccent()
+					}
+					detBtn.Children(func() {
+						design.Icon(c, "details-panel", 13, detFg)
+						ui.Text(c, "Details").Font(theme.UIFamily()).FontSize(11.5).FontWeight(500).TextColor(detFg).SingleLine()
+					})
+				}
+
+				var layoutBtn ui.Element
+				layoutBtn = design.GhostButton("tb-rec-layout").
+					Size(design.ButtonXs).
+					Height(26).Radius(btnR).
+					Label("Layout").
+					Tooltip("Customize record layout").
+					Selected(cs.layoutMenuOpen).
+					OnClick(func() {
+						was := cs.layoutMenuOpen
+						a.closeAllMenus()
+						if !was {
+							cs.layoutMenuOpen = true
+							cs.layoutMenuDBID = colDB.ID
+							cs.layoutMenuRect = layoutBtn.Bounds()
+						}
+					}).
+					Render(c)
+			})
+		}
+	}
+	wrapGlassPill(c, "tb-doc-right", 4, func() {
+		if prefs.SidebarCollapsed {
+			a.renderTopBarCreateBtn(c, btnR)
+		}
+
+		// Consistent Global Command Search (⌘K) across every route; in-page Find stays on ⌘F and Note "⋯" menu.
+		design.GhostButton("tb-doc-search").
+			Size(design.ButtonXs).
+			Width(26).Height(26).Radius(btnR).
+			Icon("search").
+			Tooltip("Search (⌘K)").
+			OnClick(func() { a.OpenCommandSearch() }).
+			Render(c).
+			Label("Search")
+
+		if a.route == RouteNote {
+			isFav := false
+			if _, active := a.currentActiveNote(); active != nil && active.ID == target.ID {
+				isFav = active.Pinned
+			} else if sum, ok := a.st.FindNote(target.ID); ok {
+				isFav = sum.Pinned
+			}
+			starTip := "Add to Favorites"
+			if isFav {
+				starTip = "Remove from Favorites"
+			}
+			starBtn := ui.ButtonBase(c.Key("tb-doc-star")).
+				Label(starTip).
+				Tooltip(starTip).
+				Size(26, 26).
+				Radius(btnR).
+				Center().
+				FocusRing(false).
+				Cursor(ui.CursorPointer).
+				OnClick(func() {
+					a.toggleDocFavoriteWithFeedback(state.DocKindNote, target.ID, isFav)
+				})
+			if starBtn.Hovered() {
+				starBtn.Background(design.ColorWashHover())
+			}
+			starCol := design.ColorMutedForeground()
+			if isFav {
+				starCol = favoriteStarColor()
+			} else if starBtn.Hovered() {
+				starCol = design.ColorForeground()
+			}
+			starBtn.Children(func() {
+				design.Icon(c, "star", 14, starCol)
+			})
+
+			renderTopBarCommentsBtn(c, a, snap, target.ID, btnR)
+
+			isPinnedDesk := a.IsNotePinnedToDesktop(target.ID)
+			pinTip := "Pin note to desktop"
+			if isPinnedDesk {
+				pinTip = "Unpin from desktop"
+			}
+			design.GhostButton("tb-doc-pin-desktop").
+				Size(design.ButtonXs).
+				Width(26).Height(26).Radius(btnR).
+				Icon("pin").
+				Selected(isPinnedDesk).
+				Tooltip(pinTip).
+				OnClick(func() {
+					if isPinnedDesk {
+						a.UnpinNoteFromDesktop(target.ID)
+					} else {
+						a.PinNoteToDesktop(target.ID)
+					}
+				}).
+				Render(c).
+				Label(pinTip)
+		} else if a.route == RouteWhiteboard {
+			isFav := a.wbPinned
+			if sum, ok := a.st.FindWhiteboard(target.ID); ok {
+				isFav = sum.Pinned
+			}
+			starTip := "Add to Favorites"
+			if isFav {
+				starTip = "Remove from Favorites"
+			}
+			starBtn := ui.ButtonBase(c.Key("tb-doc-star")).
+				Label(starTip).
+				Tooltip(starTip).
+				Size(26, 26).
+				Radius(btnR).
+				Center().
+				FocusRing(false).
+				Cursor(ui.CursorPointer).
+				OnClick(func() {
+					a.toggleDocFavoriteWithFeedback(state.DocKindWhiteboard, target.ID, isFav)
+				})
+			if starBtn.Hovered() {
+				starBtn.Background(design.ColorWashHover())
+			}
+			starCol := design.ColorMutedForeground()
+			if isFav {
+				starCol = favoriteStarColor()
+			} else if starBtn.Hovered() {
+				starCol = design.ColorForeground()
+			}
+			starBtn.Children(func() {
+				design.Icon(c, "star", 14, starCol)
+			})
+		}
+
+		var moreBtn ui.Element
+		moreBtn = design.GhostButton("tb-doc-more").
+			Size(design.ButtonXs).
+			Width(26).Height(26).Radius(btnR).
+			Icon("ellipsis").
+			Selected(a.docMenuOpen).
+			Tooltip("More actions").
+			OnClick(func() {
+				wasOpen := a.docMenuOpen
+				a.closeAllMenus()
+				if !wasOpen {
+					a.docMenuRect = moreBtn.Bounds()
+					a.docMenuOpen = true
+					a.docMenuSubWidth = false
+				}
+			}).
+			Render(c).
+			Label("More actions")
+	})
+}
+
+func (a *App) renderCrumbBtn(c *ui.Context, id, label string, onClick func()) {
+	btn := ui.ButtonBase(c.Key(id)).
+		Label(label).
+		Height(24).
+		Padding(0, 6).
+		Radius(design.G.MenuRowR).
+		Row().
+		Center().
+		FocusRing(false).
+		Cursor(ui.CursorPointer)
+	if onClick != nil {
+		btn.OnClick(onClick)
+	}
+	hovered := btn.Hovered()
+	fg := design.ColorMutedForeground()
+	if hovered {
+		btn.Background(design.ColorMuted())
+		fg = design.ColorForeground()
+	}
+	btn.Children(func() {
+		ui.Text(c, label).
+			SingleLine().
+			Font(theme.UIFamily()).
+			FontSize(design.TextXS).
+			TextColor(fg)
+	})
+}
+
+func (a *App) renderCollectionTopBar(
+	c *ui.Context,
+	snap state.WorkspaceSnapshot,
+	prefs state.UIPrefs,
+	target state.NavTarget,
+) {
+	isGlass := theme.IsGlassSurface()
+	db, found := a.st.FindDatabase(target.ID)
+	ui.Row(c).Key("tb-col-left").Gap(8).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+		if prefs.SidebarCollapsed {
+			a.renderExpandSidebarBtn(c)
+		}
+		wrapGlassPill(c, "tb-col-crumb-pill", 12, func() {
+			ui.Row(c).Key("tb-col-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+				a.renderCrumbBtn(c, "tb-col-home", "Home", func() { a.OpenHome() })
+				renderCrumbSep(c)
+				if found && db.FolderID != nil && strings.TrimSpace(*db.FolderID) != "" {
+					for _, f := range folderBreadcrumbChain(snap.Folders, *db.FolderID) {
+						fid := f.ID
+						a.renderCrumbBtn(c, "tb-col-f-"+fid, truncateRunes(f.Name, 18), func() { a.OpenFolder(fid) })
+						renderCrumbSep(c)
+					}
+				}
+				ui.Row(c).Padding(0, 2).AlignItems(ui.Center).Shrink(0).Children(func() {
+					design.Icon(c, "layers", 13.5, design.ColorBrandAccent())
+				})
+				name := "Untitled"
+				if found && strings.TrimSpace(db.Name) != "" {
+					name = db.Name
+				}
+				ui.Text(c, truncateRunes(name, 32)).
+					SingleLine().
+					Shrink(1).
+					Font(theme.UIFamily()).
+					FontSize(12.5).
+					FontWeight(600).
+					TextColor(design.ColorForeground())
+			})
+		})
+	})
+
+	ui.Box(c).Key("tb-col-drag").Grow(1).Shrink(1).MinWidth(24).FillHeight().DragWindow()
+
+	btnR := design.SurfaceRadiusControl()
+	if isGlass {
+		btnR = design.RadiusPill
+	}
+	wrapGlassPill(c, "tb-col-right", 4, func() {
+		if prefs.SidebarCollapsed {
+			a.renderTopBarCreateBtn(c, btnR)
+		}
+		design.GhostButton("tb-col-search").
+			Size(design.ButtonXs).
+			Width(26).Height(26).Radius(btnR).
+			Icon("search").
+			Tooltip("Search (⌘K)").
+			OnClick(func() { a.OpenCommandSearch() }).
+			Render(c).
+			Label("Search")
+
+		if found {
+			var colMoreBtn ui.Element
+			colMoreBtn = design.GhostButton("tb-col-more").
+				Size(design.ButtonXs).
+				Width(26).Height(26).Radius(btnR).
+				Icon("ellipsis").
+				Selected(a.colTopMoreOpen).
+				Tooltip("Collection actions").
+				OnClick(func() {
+					wasOpen := a.colTopMoreOpen
+					a.closeAllMenus()
+					if !wasOpen {
+						a.colTopMoreRect = colMoreBtn.Bounds()
+						a.colTopMoreOpen = true
+					}
+				}).
+				Render(c).
+				Label("Collection actions")
+		}
+	})
+}
+
+func (a *App) renderNoteBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot, noteID string) {
+	_, activeNote := a.currentActiveNote()
+	ui.Row(c).Key("tb-note-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+		a.renderCrumbBtn(c, "tb-note-home", "Home", func() { a.OpenHome() })
+		renderCrumbSep(c)
+
+		var dbID string
+		if activeNote != nil && activeNote.DatabaseID != nil {
+			dbID = strings.TrimSpace(*activeNote.DatabaseID)
+		} else if sum, ok := a.st.FindNote(noteID); ok && sum.DatabaseID != nil {
+			dbID = strings.TrimSpace(*sum.DatabaseID)
+		}
+		if dbID != "" {
+			if db, ok := a.st.FindDatabase(dbID); ok {
+				if db.FolderID != nil && strings.TrimSpace(*db.FolderID) != "" {
+					for _, f := range folderBreadcrumbChain(snap.Folders, *db.FolderID) {
+						fid := f.ID
+						a.renderCrumbBtn(c, "tb-note-f-"+fid, truncateRunes(f.Name, 18), func() { a.OpenFolder(fid) })
+						renderCrumbSep(c)
+					}
+				}
+				colName := strings.TrimSpace(db.Name)
+				if colName == "" {
+					colName = "Untitled"
+				}
+				cid := db.ID
+				a.renderCrumbBtn(c, "tb-note-col-"+cid, truncateRunes(colName, 20), func() { a.OpenCollection(cid) })
+				renderCrumbSep(c)
+			}
+		} else {
+			var fid string
+			if activeNote != nil && activeNote.FolderID != nil {
+				fid = *activeNote.FolderID
+			} else if sum, ok := a.st.FindNote(noteID); ok && sum.FolderID != nil {
+				fid = *sum.FolderID
+			}
+			if fid != "" {
+				for _, f := range folderBreadcrumbChain(snap.Folders, fid) {
+					id := f.ID
+					a.renderCrumbBtn(c, "tb-note-f-"+id, truncateRunes(f.Name, 18), func() { a.OpenFolder(id) })
+					renderCrumbSep(c)
+				}
+			}
+		}
+
+		title := noteDisplayTitle(a.noteTitle, "")
+		if activeNote != nil {
+			title = noteDisplayTitle(a.noteTitle, activeNote.Excerpt)
+		}
+		ui.Text(c, truncateRunes(title, 36)).
+			SingleLine().
+			Shrink(1).
+			Font(theme.UIFamily()).
+			FontSize(12.5).
+			FontWeight(600).
+			TextColor(design.ColorForeground())
+	})
+}
+
+func (a *App) renderWhiteboardBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot, wbID string) {
+	ui.Row(c).Key("tb-wb-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+		a.renderCrumbBtn(c, "tb-wb-home", "Home", func() { a.OpenHome() })
+		renderCrumbSep(c)
+
+		var fid string
+		if sum, ok := a.st.FindWhiteboard(wbID); ok && sum.FolderID != nil {
+			fid = *sum.FolderID
+		}
+		if fid != "" {
+			for _, f := range folderBreadcrumbChain(snap.Folders, fid) {
+				id := f.ID
+				a.renderCrumbBtn(c, "tb-wb-f-"+id, truncateRunes(f.Name, 18), func() { a.OpenFolder(id) })
+				renderCrumbSep(c)
+			}
+		}
+
+		ui.Row(c).Padding(0, 2).AlignItems(ui.Center).Shrink(0).Children(func() {
+			design.Icon(c, "board", 13.5, design.ColorMutedForeground())
+		})
+
+		prevTitle := a.wbTitle
+		escCanceled := false
+		inp := ui.TextInputBase(c.Key("tb-wb-title-"+wbID), &a.wbTitle).
+			Label("Canvas title").
+			Width(196).
+			Height(26).
+			Padding(0, 6).
+			Radius(design.G.MenuRowR).
+			Font(theme.UIFamily()).
+			FontSize(design.TextSM).
+			FontWeight(500).
+			TextColor(design.ColorForeground()).
+			Placeholder("Untitled Canvas").
+			PlaceholderColor(design.ColorPlaceholder()).
+			CaretColor(theme.Caret()).
+			SelectionColor(theme.Selection()).
+			FocusRing(false).
+			OnTextKey(func(k ui.TextKey) bool {
+				if k.Key == ui.KeyEscape {
+					escCanceled = true
+					if sum, ok := a.st.FindWhiteboard(wbID); ok {
+						a.wbTitle = whiteboardDisplayTitle(sum.Title)
+					}
+					return true
+				}
+				return false
+			})
+
+		if inp.Focused() {
+			inp.Background(design.ColorField()).Border(1, design.ColorRing())
+		} else if inp.Hovered() {
+			inp.Background(design.ColorMuted())
+		}
+		if !escCanceled && (inp.Submitted() || inp.FocusLeft() || (prevTitle != a.wbTitle && !inp.Focused())) {
+			if strings.TrimSpace(a.wbTitle) == "" {
+				a.wbTitle = "Untitled Canvas"
+			}
+			a.saveWhiteboardTitle(wbID, a.wbTitle)
+		}
+	})
+}
+
+func (a *App) renderTopBarMenus(
+	c *ui.Context,
+	snap state.WorkspaceSnapshot,
+	_ state.UIPrefs,
+	target state.NavTarget,
+) {
+	// Collection Topbar "…" More Menu
+	if a.colTopMoreOpen && target.Kind == state.NavDatabase && target.ID != "" {
+		db, ok := a.st.FindDatabase(target.ID)
+		if !ok {
+			a.colTopMoreOpen = false
+		} else {
+			dbID := db.ID
+			dbName := collectionDisplayTitle(db)
+			hasFolder := db.FolderID != nil && strings.TrimSpace(*db.FolderID) != ""
+			left, top, fitH, _ := placePopover(c, a.colTopMoreRect, design.AlignEnd, design.MenuWSM, 160, 320)
+			ui.Overlay(c, func() {
+				design.NewPopover("tb-col-more-popover").
+					Menu().
+					Width(design.MenuWSM).
+					Fit(fitH).
+					OnClickOutside(func() { a.colTopMoreOpen = false }).
+					Render(c, func(c *ui.Context) {
+						design.NewMenuItem("tbc-rename").Icon("pencil").Label("Rename").OnClick(func() {
+							a.colTopMoreOpen = false
+							a.OpenRenameDialog("collection", dbID, dbName)
+						}).Render(c)
+						design.NewMenuItem("tbc-move").Icon("folder-input").Label("Move to…").OnClick(func() {
+							a.colTopMoreOpen = false
+							a.OpenMoveDialog(state.DocKindCollection, dbID)
+						}).Render(c)
+						if hasFolder {
+							design.NewMenuItem("tbc-root").Icon("home").Label("Move to root").OnClick(func() {
+								a.colTopMoreOpen = false
+								a.MoveCollectionToFolder(dbID, nil)
+							}).Render(c)
+						}
+						design.MenuSeparator(c)
+						design.NewMenuItem("tbc-trash").Icon("bin").Label("Move to Trash").Destructive(true).OnClick(func() {
+							a.colTopMoreOpen = false
+							a.DeleteCollection(dbID)
+						}).Render(c)
+					}).
+					Absolute().
+					Left(left).
+					Top(top)
+			})
+		}
+	}
+
+	// Topbar "+" New Menu (shown when sidebar is collapsed)
+	if a.topNewMenuOpen {
+		folderID := a.activeContextFolderID()
+		left, top, fitH, _ := placePopover(c, a.topNewMenuRect, design.AlignEnd, design.MenuWSM, 184, 320)
+		ui.Overlay(c, func() {
+			design.NewPopover("tb-new-popover").
+				Menu().
+				Width(design.MenuWSM).
+				Fit(fitH).
+				OnClickOutside(func() { a.topNewMenuOpen = false }).
+				Render(c, func(c *ui.Context) {
+					design.NewMenuItem("tbn-note").Icon("file-plus").Label("New Note").Shortcut("⌘N").OnClick(func() {
+						a.topNewMenuOpen = false
+						a.CreateNoteAndOpen(folderID)
+					}).Render(c)
+					design.NewMenuItem("tbn-wb").Icon("board").Label("New Canvas").OnClick(func() {
+						a.topNewMenuOpen = false
+						a.CreateWhiteboardAndOpen(folderID)
+					}).Render(c)
+					design.NewMenuItem("tbn-col").Icon("layers").Label("New Collection").OnClick(func() {
+						a.topNewMenuOpen = false
+						a.OpenCreateCollectionDialog(folderID)
+					}).Render(c)
+					if a.topNewAllowDir {
+						design.MenuSeparator(c)
+						design.NewMenuItem("tbn-folder").Icon("folder-plus").Label("New Folder").OnClick(func() {
+							a.topNewMenuOpen = false
+							a.OpenCreateFolderDialog(folderID)
+						}).Render(c)
+					}
+				}).
+				Absolute().
+				Left(left).
+				Top(top)
+		})
+	}
+}

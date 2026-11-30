@@ -125,7 +125,7 @@ func TestHealthzMetaWorkspaceAndFullRESTFlow(t *testing.T) {
 	_ = fResp.Body.Close()
 
 	nResp := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/notes", map[string]any{
-		"title":     "Quiet Paper",
+		"title":     "Calm Paper",
 		"content":   "Calm layout specs #ui #design",
 		"folder_id": folder.ID,
 		"pinned":    true,
@@ -147,7 +147,7 @@ func TestHealthzMetaWorkspaceAndFullRESTFlow(t *testing.T) {
 
 	// 4. PATCH note content_json + clear folder_id to root
 	pResp := doJSONReq(t, ts.Client(), http.MethodPatch, ts.URL+"/api/v1/notes/"+note.ID, map[string]any{
-		"title":        "Quiet Paper v2",
+		"title":        "Calm Paper v2",
 		"folder_id":    nil,
 		"set_placement": true,
 		"content_json": map[string]any{
@@ -415,7 +415,7 @@ func TestTemplatesRESTEndpoints(t *testing.T) {
 		"icon":          "📐",
 		"description":   "Design doc",
 		"title_pattern": "Feature Spec — {{date}}",
-		"content":       "## Goals\n\n- [ ] Ship Notion templates",
+		"content":       "## Goals\n\n- [ ] Ship Mote templates",
 		"properties": map[string]any{
 			"Status":   "Not started",
 			"Priority": "P1",

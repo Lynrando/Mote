@@ -4,7 +4,7 @@
 
 # Mote
 
-**Open-source, local-first Markdown note-taking app, Notion-like databases, and infinite whiteboard canvas — built in pure Go (no Electron) with native GPU speed, SQLite, standalone CLI, and built-in MCP server for AI agents.**
+**Open-source, local-first Markdown note-taking app, structured databases, and infinite whiteboard canvas — built in pure Go (no Electron) with native GPU speed, SQLite, standalone CLI, and built-in MCP server for AI agents.**
 
 [![Release](https://img.shields.io/github/v/release/Lynrando/Mote?style=flat-square&color=007AFF)](https://github.com/Lynrando/Mote/releases)
 [![Go](https://img.shields.io/badge/Go-Pure%20Go%20(Zero%20CGO)-00ADD8?style=flat-square)](go.mod)
@@ -26,7 +26,7 @@
 
 ## Why Mote?
 
-Mote is designed to feel as fast and quiet as a native Apple notes app, while giving you the structure of Notion, the spatial freedom of an infinite whiteboard, and first-class automation for terminals and AI agents:
+Mote is designed to feel as fast and calm as a native Apple notes app, while giving you structured databases and collections, the spatial freedom of an infinite whiteboard, and first-class automation for terminals and AI agents:
 
 - **Zero Electron, Zero WebView, Zero Cloud Lock-in** — Pure-Go native GPU UI (`MyGo`) backed by a local SQLite WAL vault (`~/.mote`). Instant launch, 120fps scrolling, and full offline ownership.
 - **Everything Lives in One Local Vault** — Rich block notes, structured Collections, infinite vector canvases, inline comments, version history, and content-addressed attachments stay on your machine, exportable anytime to Markdown + `.zip`.
@@ -37,10 +37,10 @@ Mote is designed to feel as fast and quiet as a native Apple notes app, while gi
 ## Highlights
 
 ### Fluid Block Editor, Math & Diagrams
-Write cleanly with slash commands (`/`), multi-column layouts, callouts, Notion-style tables, toggle headings, `[[wikilinks]]`, backlinks, inline & page comments (`⌘⇧M`), and full revision history. Both **LaTeX math** (inline & block) and **Mermaid diagrams** render natively on the GPU — no browser engine required.
+Write cleanly with slash commands (`/`), multi-column layouts, callouts, structured tables, toggle headings, `[[wikilinks]]`, backlinks, inline & page comments (`⌘⇧M`), and full revision history. Both **LaTeX math** (inline & block) and **Mermaid diagrams** render natively on the GPU — no browser engine required.
 
 - Two surface styles (**Apple Glass** & **Crafted Minimal**), adaptive Light / Dark / System themes, and Standard / Wide / Full page widths.
-- Full keyboard block navigation and Notion-style 2-step block deletion (`Backspace` selects block, second `Backspace` deletes).
+- Full keyboard block navigation and structured 2-step block deletion (`Backspace` selects block, second `Backspace` deletes).
 
 ---
 
@@ -91,7 +91,7 @@ The installer automatically detects Apple Silicon (`arm64`) or Intel (`amd64`), 
 Download the latest release archive or disk image from [GitHub Releases](https://github.com/Lynrando/Mote/releases).
 
 - **macOS `.dmg`**: Open `Mote-<version>-darwin-<arch>.dmg` and drag **Mote.app** to `/Applications`.
-- **Auto-updates**: Once installed, Mote checks for new releases quietly in the background and applies updates in-place without re-triggering Gatekeeper (configurable in **Settings → Updates**).
+- **Auto-updates**: Once installed, Mote checks for new releases silently in the background and applies updates in-place without re-triggering Gatekeeper (configurable in **Settings → Updates**).
 
 > [!NOTE]
 > **If you downloaded the `.dmg` via a web browser on macOS**, macOS may say *"Apple could not verify Mote is free of malware"* because open-source builds are currently ad-hoc signed rather than Apple-notarized. Either use the one-line terminal installer above, or clear the browser quarantine attribute once after dragging `Mote.app` to `/Applications`:

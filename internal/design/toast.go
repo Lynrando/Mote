@@ -19,7 +19,7 @@ const (
 	ToastInfo
 )
 
-// Sonner / Quiet.md toast geometry and timing constants.
+// Sonner / Mote toast geometry and timing constants.
 const (
 	ToastWidth        float32       = 356
 	ToastGap          float32       = 14

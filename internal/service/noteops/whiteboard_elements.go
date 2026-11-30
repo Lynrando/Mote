@@ -79,7 +79,7 @@ func (p *WhiteboardPenPoint) UnmarshalJSON(data []byte) error {
 }
 
 // WhiteboardElement represents a structured SceneJSON v1 whiteboard element.
-// Its serialized SceneJSON payload conforms 100% to internal/quietui/whiteboard/scene.go.
+// Its serialized SceneJSON payload conforms 100% to internal/ui/whiteboard/scene.go.
 type WhiteboardElement struct {
 	ID          string   `json:"id"`
 	Type        string   `json:"type"`
@@ -1385,7 +1385,7 @@ func marshalWhiteboardSceneDoc(doc parsedSceneDoc) (json.RawMessage, error) {
 }
 
 // marshalWhiteboardElementSceneJSON serializes a WhiteboardElement to exact SceneJSON v1 format
-// matching internal/quietui/whiteboard/scene.go Element.MarshalJSON().
+// matching internal/ui/whiteboard/scene.go Element.MarshalJSON().
 func marshalWhiteboardElementSceneJSON(e WhiteboardElement) (json.RawMessage, error) {
 	out := make(map[string]any, len(e.extra)+21)
 	for k, v := range e.extra {
@@ -2037,7 +2037,7 @@ func wbReadArrowhead(m map[string]json.RawMessage, primary, alias, fallback stri
 	return fallback
 }
 
-// --- Pure-Go Vector SVG & Thumbnail Renderer (Quiet.md Palette, Zero GUI Dependency) ---
+// --- Pure-Go Vector SVG & Thumbnail Renderer (Mote Palette, Zero GUI Dependency) ---
 
 func renderWhiteboardThumbnailSVGFromDoc(doc parsedSceneDoc, notesByID map[string]NoteSummary) string {
 	if len(doc.Elements) == 0 {

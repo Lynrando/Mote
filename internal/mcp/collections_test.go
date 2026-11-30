@@ -294,7 +294,7 @@ func TestMCPInlineCollectionSchemaBatchUpsertWikilinksAndRichMarkdown(t *testing
 		"name": "A股策略复盘库",
 		"icon": "📈",
 		"properties": []map[string]any{
-			{"name": "Notion URL", "type": "url"},
+			{"name": "Source URL", "type": "url"},
 			{"name": "阶段", "type": "select", "options": []any{
 				map[string]any{"label": "主升", "color": "green"},
 				map[string]any{"label": "轮动", "color": "amber"},
@@ -350,7 +350,7 @@ func TestMCPInlineCollectionSchemaBatchUpsertWikilinksAndRichMarkdown(t *testing
 		t.Fatalf("expected failed create_collection not to leak partial collection, got %s", string(rawListedCols))
 	}
 
-	// 2. Batch upsert_collection_records by Notion URL with:
+	// 2. Batch upsert_collection_records by Source URL with:
 	//    - Mutual [[wikilinks]] between records in the same batch
 	//    - Chinese bold adjacent to full-width punctuation (UTF-8 regression check)
 	//    - Native emoji callout (> 💡 ...) and multi-line <details><summary>...</summary>...</details> toggle
@@ -369,14 +369,14 @@ func TestMCPInlineCollectionSchemaBatchUpsertWikilinksAndRichMarkdown(t *testing
 
 	up1 := callCollectionMCPTool(t, h, sid, 5, "upsert_collection_records", map[string]any{
 		"collection":     "A股策略复盘库",
-		"match_property": "Notion URL",
+		"match_property": "Source URL",
 		"records": []map[string]any{
 			{
 				"title":   "交易规则速查手册",
 				"content": firstBody,
 				"tags":    []string{"风控", "规则"},
 				"properties": map[string]any{
-					"Notion URL": "https://notion.so/trade-rules-001",
+					"Source URL": "https://example.com/trade-rules-001",
 					"阶段":         "主升",
 					"评分":         95,
 				},
@@ -386,7 +386,7 @@ func TestMCPInlineCollectionSchemaBatchUpsertWikilinksAndRichMarkdown(t *testing
 				"content": "执行细节参见 [[交易规则速查手册]]。",
 				"tags":    []string{"体系"},
 				"properties": map[string]any{
-					"Notion URL": "https://notion.so/swing-system-002",
+					"Source URL": "https://example.com/swing-system-002",
 					"阶段":         "轮动",
 					"评分":         90,
 				},
@@ -433,24 +433,24 @@ func TestMCPInlineCollectionSchemaBatchUpsertWikilinksAndRichMarkdown(t *testing
 		t.Fatalf("expected native toggleBlock from multi-line <details> in note1, got %s", string(rawNote1))
 	}
 
-	// 3. Re-run upsert_collection_records idempotently by Notion URL:
+	// 3. Re-run upsert_collection_records idempotently by Source URL:
 	//    updates rec1 (even with renamed title!), keeps rec2 idempotent, and creates 1 new record.
 	up2 := callCollectionMCPTool(t, h, sid, 7, "upsert_collection_records", map[string]any{
 		"collection":     "A股策略复盘库",
-		"match_property": "Notion URL",
+		"match_property": "Source URL",
 		"records": []map[string]any{
 			{
 				"title": "交易规则速查手册 v2",
 				"tags":  []string{"风控", "已复核"},
 				"properties": map[string]any{
-					"Notion URL": "https://notion.so/trade-rules-001",
+					"Source URL": "https://example.com/trade-rules-001",
 					"评分":         99,
 				},
 			},
 			{
 				"title": "板块轮动观察笔记",
 				"properties": map[string]any{
-					"Notion URL": "https://notion.so/sector-rotation-003",
+					"Source URL": "https://example.com/sector-rotation-003",
 					"阶段":         "轮动",
 					"评分":         85,
 				},

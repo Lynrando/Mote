@@ -42,14 +42,14 @@ func IsRaised() bool {
 	return raisedDepth > 0
 }
 
-// Icon renders an embedded ISC Lucide icon (canonical or Quiet.md alias) at
+// Icon renders an embedded ISC Lucide icon (canonical or Mote alias) at
 // size×size DIPs tinted with col via stroke="currentColor".
 func Icon(c *ui.Context, name string, size float32, col ui.Color) ui.Element {
 	svg := assets.MustIcon(name)
 	return ui.Icon(c, svg).Size(size, size).TextColor(col).Shrink(0)
 }
 
-// Tooltip renders Quiet.md's shadcn tooltip pill (dark-on-light / light-on-dark:
+// Tooltip renders Mote's shadcn tooltip pill (dark-on-light / light-on-dark:
 // foreground fill under background text, TipR=10, TipPx=12, TipPy=6, TextXS=12).
 // Explicit '\n' lines are laid out vertically without wrapping.
 func Tooltip(c *ui.Context, text string) ui.Element {

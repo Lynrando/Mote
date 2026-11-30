@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/Lynrando/Mote/internal/mcp"
-	"github.com/Lynrando/Mote/internal/quietui/whiteboard"
+	"github.com/Lynrando/Mote/internal/ui/whiteboard"
 )
 
 func callMCPTool(t *testing.T, h http.Handler, sid string, id int, name string, args map[string]any) map[string]any {

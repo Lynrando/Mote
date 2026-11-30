@@ -1,4 +1,4 @@
-// Package assets embeds Quiet.md's 100% ISC-licensed Lucide SVG icon set
+// Package assets embeds Mote's 100% ISC-licensed Lucide SVG icon set
 // (see LICENSE-lucide) with zero third-party UI library dependencies.
 // All SVGs use a uniform 24x24 viewBox, stroke="currentColor", stroke-width="1.75",
 // round caps/joins, and parse lazily into cached *ui.SVG instances.
@@ -18,7 +18,7 @@ import (
 //go:embed icons/*.svg
 var iconFS embed.FS
 
-// aliases maps Quiet.md semantic icon names (shell, design, gallery, editor,
+// aliases maps Mote semantic icon names (shell, design, gallery, editor,
 // table, settings, whiteboard) to their canonical ISC Lucide icon filenames.
 var aliases = map[string]string{
 	// Shell & navigation
@@ -281,7 +281,7 @@ func Names() []string {
 	return out
 }
 
-// AliasNames returns a sorted slice of all registered Quiet.md icon aliases.
+// AliasNames returns a sorted slice of all registered Mote icon aliases.
 func AliasNames() []string {
 	out := make([]string, 0, len(aliases))
 	for k := range aliases {

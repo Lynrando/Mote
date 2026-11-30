@@ -11,7 +11,7 @@ type SurfacePreset string
 const (
 	// SurfaceGlass is the default macOS Tahoe translucent frosted glass aesthetic.
 	SurfaceGlass SurfacePreset = "glass"
-	// SurfaceMinimal is the warm Things 3 / Linear / Quiet.md minimal surface aesthetic.
+	// SurfaceMinimal is the warm Things 3 / Linear / Mote minimal surface aesthetic.
 	SurfaceMinimal SurfacePreset = "minimal"
 )
 

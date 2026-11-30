@@ -1,4 +1,4 @@
-// Package theme implements Quiet.md's OKLab dark-mode adaptation engine,
+// Package theme implements Mote's OKLab dark-mode adaptation engine,
 // Craft neutral/accent palette, semantic color tokens, document hue ramps,
 // and layout/typography metrics on top of pure MyGo (github.com/egoist/mygo/ui).
 package theme
@@ -65,7 +65,7 @@ func linearToSrgb(v float32) float32 {
 }
 
 // Oklab converts sRGB channels in [0, 1] to OKLab [L, a, b] using
-// Björn Ottosson's exact matrices, kept digit-for-digit from Quiet.md.
+// Björn Ottosson's exact matrices, kept digit-for-digit from Mote.
 func Oklab(r, g, b float32) [3]float32 {
 	lr, lg, lb := srgbToLinear(r), srgbToLinear(g), srgbToLinear(b)
 	l := float32(math.Cbrt(float64(0.4122214708*lr + 0.5363325363*lg + 0.0514459929*lb)))

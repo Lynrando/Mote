@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Lynrando/Mote/internal/quietui/whiteboard"
+	"github.com/Lynrando/Mote/internal/ui/whiteboard"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/store/db/sqlite"
@@ -228,7 +228,7 @@ func TestWhiteboardTitleResolutionElementsConnectorsAndDesktopSceneCompat(t *tes
 		}
 	}
 
-	// 5. CRITICAL DESKTOP INTEROP CHECK: Decode SceneJSON strictly with internal/quietui/whiteboard!
+	// 5. CRITICAL DESKTOP INTEROP CHECK: Decode SceneJSON strictly with internal/ui/whiteboard!
 	fullWB, err := ops.GetWhiteboard(ctx, wb.ID)
 	if err != nil {
 		t.Fatalf("GetWhiteboard full: %v", err)

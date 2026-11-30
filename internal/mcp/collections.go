@@ -137,7 +137,7 @@ func (e *Engine) collectionToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "create_collection",
-			Description: "Create a new Notion-style Collection in a single atomic call, optionally specifying inline properties and custom views (defaults to blank zero-property schema with Table view unless template/properties/views are provided), folder placement, icon, record_layout (right_details or top_inline), and embedded flag.",
+			Description: "Create a new structured Collection in a single atomic call, optionally specifying inline properties and custom views (defaults to blank zero-property schema with Table view unless template/properties/views are provided), folder placement, icon, record_layout (right_details or top_inline), and embedded flag.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -353,13 +353,13 @@ func (e *Engine) collectionToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "upsert_collection_records",
-			Description: "Batch-create or idempotently update up to 200 records in a Collection in one call, matching existing rows by explicit id, a unique property (match_property such as Notion URL / External ID), or case-insensitive title, and automatically resolving mutual [[wikilinks]] across the batch.",
+			Description: "Batch-create or idempotently update up to 200 records in a Collection in one call, matching existing rows by explicit id, a unique property (match_property such as Source URL / External ID), or case-insensitive title, and automatically resolving mutual [[wikilinks]] across the batch.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"collection":     map[string]any{"type": "string", "description": "Collection UUID, short prefix, or name"},
 					"match_by":       map[string]any{"type": "string", "enum": []string{"title", "property"}, "default": "title", "description": "Deduplication strategy: case-insensitive title (default) or unique property value"},
-					"match_property": map[string]any{"type": "string", "description": "Property name or ID to deduplicate on (e.g. 'Notion URL' or 'External ID'; implies match_by='property')"},
+					"match_property": map[string]any{"type": "string", "description": "Property name or ID to deduplicate on (e.g. 'Source URL' or 'External ID'; implies match_by='property')"},
 					"records":        map[string]any{"type": "array", "items": upsertRecordItemSchema, "minItems": 1, "maxItems": 200, "description": "Batch of records to create or update"},
 				},
 				"required": []string{"collection", "records"},
@@ -398,7 +398,7 @@ func (e *Engine) collectionToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "collection_template_list",
-			Description: "List all active Notion-style record templates defined on a Collection (including is_default flag, title_pattern, and pre-filled properties).",
+			Description: "List all active record templates defined on a Collection (including is_default flag, title_pattern, and pre-filled properties).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -421,7 +421,7 @@ func (e *Engine) collectionToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "collection_template_create",
-			Description: "Create a new Notion-style record template inside a Collection with optional title_pattern (supporting {{date}}, {{time}}, {{datetime}}, {{weekday}}), pre-filled property values, Markdown body (or clone from_note_id), and optional is_default flag.",
+			Description: "Create a new record template inside a Collection with optional title_pattern (supporting {{date}}, {{time}}, {{datetime}}, {{weekday}}), pre-filled property values, Markdown body (or clone from_note_id), and optional is_default flag.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{

@@ -15,7 +15,7 @@ const (
 	BadgeClosePadRight float32 = 4
 )
 
-// Badge is a fluent builder for shadcn Badge / Quiet.md option tags (h=24, pill, 12pt).
+// Badge is a fluent builder for shadcn Badge / Mote option tags (h=24, pill, 12pt).
 type Badge struct {
 	id           string
 	text         string

@@ -16,7 +16,7 @@ import (
 	"github.com/Lynrando/Mote/internal/cli"
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/quietui/whiteboard"
+	"github.com/Lynrando/Mote/internal/ui/whiteboard"
 	"github.com/Lynrando/Mote/internal/server"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
@@ -97,7 +97,7 @@ func TestCLIBoardAndCanvasAliasLiveHTTPAndSSE(t *testing.T) {
 
 	// Setup folder & note
 	execCLI(t, runner, "--server", ts.URL, "folder", "create", "Design/Specs")
-	noteOut := execCLI(t, runner, "--server", ts.URL, "add", "--title", "Canvas UX Guide", "Quiet paper tones #design", "--json")
+	noteOut := execCLI(t, runner, "--server", ts.URL, "add", "--title", "Canvas UX Guide", "Warm paper tones #design", "--json")
 	var createdNote noteops.NoteDetail
 	if err := json.Unmarshal([]byte(noteOut), &createdNote); err != nil {
 		t.Fatalf("decode note: %v", err)

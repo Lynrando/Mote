@@ -391,7 +391,7 @@ func TestRenderAllComponentsLightAndDark(t *testing.T) {
 		}
 		t.Run(modeName, func(t *testing.T) {
 			theme.WithDark(dark, func() {
-				textVal := "Hello Quiet"
+				textVal := "Hello Mote"
 				areaVal := "Multi-line\ncontent"
 				toaster := NewToaster()
 				toaster.Show(NewToast(ToastInfo, "Background info").Description("Secondary detail"))
@@ -606,10 +606,10 @@ func TestInteractiveControls(t *testing.T) {
 		// TextField typing updates bound value.
 		if r, ok := tt.Find("Type here"); ok {
 			tt.ClickAt(r.X+10, r.Y+r.H/2)
-			tt.Type("Quiet")
+			tt.Type("Calm")
 		}
-		if inputText != "Quiet" {
-			t.Errorf("inputText = %q, want %q", inputText, "Quiet")
+		if inputText != "Calm" {
+			t.Errorf("inputText = %q, want %q", inputText, "Calm")
 		}
 
 		// Checkbox, Radio, Switch (with animation advance).
@@ -1294,7 +1294,7 @@ func TestToasterSmoothExpandCollapseZeroOverlapAndNoGapFlicker(t *testing.T) {
 }
 
 func TestToasterReduceMotionAndTopbarClearance(t *testing.T) {
-	// ToastTop must sit cleanly below Quiet.md's 48pt topbar (HeaderH) so toasts
+	// ToastTop must sit cleanly below Mote's 48pt topbar (HeaderH) so toasts
 	// never overlap the centered Home search pill.
 	if ToastTop < 54 {
 		t.Fatalf("ToastTop = %.1f, want >= 54 to clear 48pt topbar", ToastTop)

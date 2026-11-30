@@ -1,4 +1,4 @@
-// Package gallery is a 1:1 pure-MyGo port of Quiet.md's interactive component
+// Package gallery is a 1:1 pure-MyGo port of Mote's interactive component
 // gallery (src/gallery/): every component in internal/design and internal/theme
 // rendered live with interactive controls ("可操作") and still state matrices
 // ("状态对照"), plus real-time Light / Dark / Light+Dark side-by-side comparison.

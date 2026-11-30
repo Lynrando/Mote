@@ -366,7 +366,7 @@ func (ws *workspaceSnapshot) buildOutlinkItems(n model.Note, storedOutlinks []mo
 	return outlinks
 }
 
-// resolveAndBuildNoteLinks resolves noteLink nodes in docJSON according to Obsidian / quiet.md rules:
+// resolveAndBuildNoteLinks resolves noteLink nodes in docJSON according to Obsidian / Mote rules:
 //  1. Prefer existing targetId if the target note exists and is active.
 //  2. Otherwise match RawTarget / Label (case-insensitive, supporting folder/note and omitted path)
 //     against active notes (including derived first-line titles for untitled notes), prioritizing

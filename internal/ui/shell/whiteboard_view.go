@@ -1,0 +1,525 @@
+package shell
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"hash/fnv"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/Lynrando/Mote/internal/design"
+	"github.com/Lynrando/Mote/internal/model"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/editor"
+	"github.com/Lynrando/Mote/internal/ui/state"
+	"github.com/Lynrando/Mote/internal/ui/whiteboard"
+	"github.com/Lynrando/Mote/internal/service/noteops"
+	"github.com/Lynrando/Mote/internal/theme"
+)
+
+func (a *App) buildWhiteboardDeps() contracts.WhiteboardDeps {
+	return contracts.WhiteboardDeps{
+		LoadWhiteboard: func(wbID string) (*model.Whiteboard, error) {
+			ops := a.st.NoteOps()
+			if ops == nil {
+				return nil, fmt.Errorf("noteops unavailable")
+			}
+			return ops.GetWhiteboard(context.Background(), wbID)
+		},
+		SaveWhiteboard: func(wbID string, payload contracts.WhiteboardSavePayload) (*model.Whiteboard, error) {
+			ops := a.st.NoteOps()
+			if ops == nil {
+				return nil, fmt.Errorf("noteops unavailable")
+			}
+			in := noteops.UpdateWhiteboardInput{
+				Title: payload.Title,
+			}
+			if len(payload.SceneJSON) > 0 {
+				raw := append(json.RawMessage(nil), payload.SceneJSON...)
+				in.SceneJSON = &raw
+			}
+			if payload.ThumbnailSVG != "" {
+				svg := payload.ThumbnailSVG
+				in.ThumbnailSVG = &svg
+			}
+
+			a.mu.Lock()
+			a.wbSavingCount++
+			a.mu.Unlock()
+			defer func() {
+				a.mu.Lock()
+				if a.wbSavingCount > 0 {
+					a.wbSavingCount--
+				}
+				a.mu.Unlock()
+			}()
+
+			updated, err := ops.UpdateWhiteboard(context.Background(), wbID, in)
+			if err == nil {
+				a.st.RefreshAsync()
+			}
+			return updated, err
+		},
+		ListNotes: func() []noteops.NoteSummary {
+			return a.st.Snapshot().Notes
+		},
+		ListFolders: func() []noteops.FolderInfo {
+			return a.st.Snapshot().Folders
+		},
+		FetchNoteJSON: func(noteID string) (string, json.RawMessage, error) {
+			ops := a.st.NoteOps()
+			if ops == nil {
+				return "", nil, fmt.Errorf("noteops unavailable")
+			}
+			detail, err := ops.GetNote(context.Background(), noteID)
+			if err != nil {
+				return "", nil, err
+			}
+			return detail.Title, detail.ContentJSON, nil
+		},
+		SaveNoteJSON: func(noteID string, contentJSON json.RawMessage) error {
+			ops := a.st.NoteOps()
+			if ops == nil {
+				return fmt.Errorf("noteops unavailable")
+			}
+			raw := append(json.RawMessage(nil), contentJSON...)
+			_, err := ops.UpdateNote(context.Background(), noteID, noteops.UpdateNoteInput{
+				ContentJSON: &raw,
+			})
+			if err == nil {
+				a.st.RefreshAsync()
+			}
+			return err
+		},
+		RenameNote: func(noteID, title string) error {
+			ops := a.st.NoteOps()
+			if ops == nil {
+				return fmt.Errorf("noteops unavailable")
+			}
+			trimmed := strings.TrimSpace(title)
+			_, err := ops.UpdateNote(context.Background(), noteID, noteops.UpdateNoteInput{
+				Title: &trimmed,
+			})
+			if err == nil {
+				_ = a.st.Refresh(context.Background())
+			}
+			return err
+		},
+		CreateNoteForAttach: func(title string, folderID *string) (*noteops.NoteSummary, error) {
+			ops := a.st.NoteOps()
+			if ops == nil {
+				return nil, fmt.Errorf("noteops unavailable")
+			}
+			created, err := ops.CreateNote(context.Background(), noteops.CreateNoteInput{
+				Title:    strings.TrimSpace(title),
+				FolderID: folderID,
+			})
+			if err != nil {
+				return nil, err
+			}
+			_ = a.st.Refresh(context.Background())
+			sum := created.NoteSummary
+			return &sum, nil
+		},
+		OpenNote: func(noteID string) {
+			a.OpenNote(noteID)
+		},
+		UploadBlob: func(filename, mimeType string, data []byte) (*contracts.UploadedBlob, error) {
+			return a.uploadBlob(filename, mimeType, data)
+		},
+		GetBlobBitmap: a.st.GetBlobBitmap,
+		RenderEmbeddedNoteEditor: func(c *ui.Context, params contracts.EmbeddedNoteEditorParams) {
+			a.renderWhiteboardExpandedNoteEditor(c, params)
+		},
+		Invalidate: a.st.Invalidate,
+	}
+}
+
+func (a *App) renderWhiteboardExpandedNoteEditor(c *ui.Context, params contracts.EmbeddedNoteEditorParams) {
+	ed, ok := a.wbNoteEditors[params.NoteID]
+	if !ok || ed == nil {
+		ed = editor.New(a.buildEditorDeps())
+		a.wbNoteEditors[params.NoteID] = ed
+	}
+	prefs := a.st.Prefs()
+	ed.Render(c, contracts.BlockEditorProps{
+		NoteID:          params.NoteID,
+		InitialJSON:     params.InitialJSON,
+		ExternalJSON:    params.ExternalJSON,
+		ExternalVersion: params.ExternalVersion,
+		Compact:         true,
+		ReadOnly:        params.ReadOnly,
+		ShowTOC:         false,
+		Placeholder:     "Write inside canvas card…",
+		Typography:      prefs.Typography,
+		Renderer:        a.renderer,
+		OnChange:        params.OnChange,
+	})
+}
+
+func (a *App) syncWhiteboardHeader(wbID string) {
+	a.wbID = wbID
+	if sum, ok := a.st.FindWhiteboard(wbID); ok {
+		a.wbTitle = whiteboardDisplayTitle(sum.Title)
+		a.wbPinned = sum.Pinned
+		return
+	}
+	ops := a.st.NoteOps()
+	if ops != nil {
+		if wb, err := ops.GetWhiteboard(context.Background(), wbID); err == nil && wb != nil {
+			a.wbTitle = whiteboardDisplayTitle(wb.Title)
+			a.wbPinned = wb.Pinned
+			return
+		}
+	}
+	a.wbTitle = "Untitled"
+	a.wbPinned = false
+}
+
+func (a *App) wireWhiteboardErrorCallback(h contracts.WhiteboardHandle) {
+	if s, ok := h.(interface{ SetOnError(func(title, detail string)) }); ok {
+		s.SetOnError(func(title, detail string) {
+			a.ToastError(title, detail)
+		})
+	}
+}
+
+func (a *App) newWhiteboardCanvas() contracts.WhiteboardHandle {
+	cv := whiteboard.New(a.buildWhiteboardDeps())
+	a.wireWhiteboardErrorCallback(cv)
+	return cv
+}
+
+func (a *App) saveWhiteboardTitle(wbID, nextTitle string) {
+	ops := a.st.NoteOps()
+	if ops == nil || wbID == "" {
+		return
+	}
+	clean := strings.TrimSpace(nextTitle)
+	if clean == "" {
+		clean = "Untitled Canvas"
+	}
+	if sum, ok := a.st.FindWhiteboard(wbID); ok && strings.TrimSpace(sum.Title) == clean {
+		if a.wbID == wbID {
+			a.wbTitle = clean
+		}
+		if a.wbModalOpen && a.wbModalID == wbID {
+			a.wbModalTitle = clean
+		}
+		return
+	}
+	if _, err := ops.UpdateWhiteboard(context.Background(), wbID, noteops.UpdateWhiteboardInput{Title: &clean}); err != nil {
+		if sum, ok := a.st.FindWhiteboard(wbID); ok {
+			saved := whiteboardDisplayTitle(sum.Title)
+			if a.wbID == wbID {
+				a.wbTitle = saved
+			}
+			if a.wbModalOpen && a.wbModalID == wbID {
+				a.wbModalTitle = saved
+			}
+		}
+		a.ToastError("Failed to update canvas title", err.Error())
+		return
+	}
+	if a.wbID == wbID {
+		a.wbTitle = clean
+	}
+	if a.wbModalOpen && a.wbModalID == wbID {
+		a.wbModalTitle = clean
+	}
+	_ = a.st.Refresh(context.Background())
+}
+
+func (a *App) exportWhiteboardSVG(h interface{ ExportSVG() string }, title string) {
+	if h == nil {
+		return
+	}
+	svg := h.ExportSVG()
+	name := sanitizeFilename(title, "whiteboard") + ".svg"
+	a.saveFileWithDialog(name, []byte(svg), "SVG Image", []string{"svg"})
+}
+
+func (a *App) exportWhiteboardPNG(h interface{ ExportPNG() ([]byte, error) }, title string) {
+	if h == nil {
+		return
+	}
+	pngBytes, err := h.ExportPNG()
+	if err != nil {
+		a.ToastError("Failed to export PNG", err.Error())
+		return
+	}
+	name := sanitizeFilename(title, "whiteboard") + ".png"
+	a.saveFileWithDialog(name, pngBytes, "PNG Image", []string{"png"})
+}
+
+// renderWhiteboardView mounts internal/ui/whiteboard full-bleed below the 48pt topbar.
+func (a *App) renderWhiteboardView(c *ui.Context, _ state.WorkspaceSnapshot, wbID string) {
+	if a.wbHandle == nil {
+		a.wbHandle = a.newWhiteboardCanvas()
+	} else {
+		a.wireWhiteboardErrorCallback(a.wbHandle)
+	}
+	ui.Box(c).Key("calm-wb-view-" + wbID).Fill().Children(func() {
+		a.wbHandle.Render(c, contracts.WhiteboardProps{
+			WhiteboardID: wbID,
+			ReadOnly:     false,
+			Embedded:     false,
+			OnTitleChange: func(nextTitle string) {
+				a.wbTitle = whiteboardDisplayTitle(nextTitle)
+			},
+		})
+	})
+}
+
+// renderEmbeddedWhiteboardBlock renders an inline /canvas block preview inside a note's BlockEditor.
+func (a *App) renderEmbeddedWhiteboardBlock(c *ui.Context, wbID string, height float32) {
+	h, ok := a.embeddedWBs[wbID]
+	if !ok || h == nil {
+		h = a.newWhiteboardCanvas()
+		a.embeddedWBs[wbID] = h
+	}
+	h.Render(c, contracts.WhiteboardProps{
+		WhiteboardID: wbID,
+		ReadOnly:     true,
+		Embedded:     true,
+		Height:       height,
+		OnOpenModal: func(id string) {
+			a.openWhiteboardModal(id)
+		},
+	})
+}
+
+func (a *App) openWhiteboardModal(wbID string) {
+	id := strings.TrimSpace(wbID)
+	if id == "" {
+		return
+	}
+	a.wbModalID = id
+	a.wbModalTitle = "Embedded Canvas"
+	if ops := a.st.NoteOps(); ops != nil {
+		if wb, err := ops.GetWhiteboard(context.Background(), id); err == nil && wb != nil {
+			a.wbModalTitle = whiteboardDisplayTitle(wb.Title)
+		}
+	}
+	a.wbModalHandle = a.newWhiteboardCanvas()
+	a.wbModalOpen = true
+	a.st.Invalidate()
+}
+
+func (a *App) closeWhiteboardModal() {
+	if !a.wbModalOpen {
+		return
+	}
+	a.saveWhiteboardTitle(a.wbModalID, a.wbModalTitle)
+	if a.wbModalHandle != nil {
+		_ = a.wbModalHandle.FlushSave()
+	}
+	delete(a.embeddedWBs, a.wbModalID)
+	a.wbModalOpen = false
+	a.wbModalHandle = nil
+	a.st.RefreshAsync()
+	a.st.Invalidate()
+}
+
+func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
+	if !a.wbModalOpen || a.wbModalHandle == nil {
+		return
+	}
+	isGlass := theme.Surface() == theme.SurfaceGlass
+	panelRadius := design.G.DialogR
+	pillRadius := float32(8)
+	pillBg := design.ColorPopover()
+	if isGlass {
+		panelRadius = 18
+		pillRadius = design.RadiusPill
+		pillBg = design.ColorSurfaceGlassPill()
+	}
+
+	ui.Overlay(c, func() {
+		design.Scrim(c, "wb-modal-scrim", func() { a.closeWhiteboardModal() }, func(c *ui.Context) {
+			// Layered Esc inside embedded Whiteboard modal: let the canvas dismiss its own open
+			// popover, menu, inline text edit, active drag, selection, or non-select tool first.
+			// Only close the outer modal when the canvas has nothing left to dismiss.
+			hasCanvasEsc := false
+			if checker, ok := a.wbModalHandle.(interface{ HasEscapeTarget() bool }); ok {
+				hasCanvasEsc = checker.HasEscapeTarget()
+			}
+			titleFocusedBefore := c.FocusTakesText()
+
+			panel := ui.Box(c).Key("wb-modal-panel").
+				Fill().
+				MaxWidth(1320).
+				MaxHeight(840).
+				Margin(24).
+				Radius(panelRadius).
+				Background(design.ColorBackground()).
+				Clip().
+				OnClick(func() {})
+			design.ApplyShadows(panel, design.ShadowDialog())
+
+			panel.Children(func() {
+				// 100% edge-to-edge frameless canvas surface
+				ui.Box(c).Fill().Children(func() {
+					a.wbModalHandle.Render(c, contracts.WhiteboardProps{
+						WhiteboardID: a.wbModalID,
+						ReadOnly:     false,
+						Embedded:     false,
+						OnTitleChange: func(nextTitle string) {
+							a.wbModalTitle = whiteboardDisplayTitle(nextTitle)
+						},
+					})
+				})
+
+				// Top-left floating frosted title pill
+				titlePill := ui.Row(c).Key("wb-modal-title-pill").
+					Absolute().
+					Left(16).
+					Top(14).
+					Height(32).
+					Padding(0, 12).
+					Gap(7).
+					AlignItems(ui.Center).
+					Radius(pillRadius).
+					Background(pillBg).
+					Border(0.5, design.ColorSurfaceRim()).
+					ZIndex(35).
+					OnClick(func() {}).
+					HandleInput(func(ev ui.InputEvent) bool {
+						return ev.Kind == ui.InputScroll || ev.Kind == ui.InputZoom
+					})
+				design.ApplyShadows(titlePill, design.ShadowGlassPill())
+				titlePill.Children(func() {
+					design.Icon(c, "board", 14, design.ColorBrandAccent())
+					runeCount := len([]rune(strings.TrimSpace(a.wbModalTitle)))
+					inpW := max(float32(96), min(float32(260), float32(runeCount)*7.6+14))
+					escCanceled := false
+					inp := ui.TextInputBase(c.Key("wb-modal-title-input"), &a.wbModalTitle).
+						Width(inpW).
+						Font(theme.UIFamily()).
+						FontSize(12.5).
+						FontWeight(500).
+						TextColor(design.ColorForeground()).
+						Placeholder("Untitled Canvas").
+						PlaceholderColor(design.ColorPlaceholder()).
+						CaretColor(theme.Caret()).
+						SelectionColor(theme.Selection()).
+						FocusRing(false).
+						OnTextKey(func(k ui.TextKey) bool {
+							if k.Key == ui.KeyEscape {
+								escCanceled = true
+								if sum, ok := a.st.FindWhiteboard(a.wbModalID); ok {
+									a.wbModalTitle = whiteboardDisplayTitle(sum.Title)
+								}
+								return true
+							}
+							return false
+						}).
+						OnSubmit(func() {
+							a.saveWhiteboardTitle(a.wbModalID, a.wbModalTitle)
+						})
+					if !escCanceled && inp.FocusLeft() {
+						a.saveWhiteboardTitle(a.wbModalID, a.wbModalTitle)
+					}
+				})
+
+				// Top-right compact [Done] pill button
+				doneWrap := ui.Box(c).Key("wb-modal-done-wrap").
+					Absolute().
+					Right(16).
+					Top(14).
+					ZIndex(35).
+					OnClick(func() {}).
+					HandleInput(func(ev ui.InputEvent) bool {
+						return ev.Kind == ui.InputScroll || ev.Kind == ui.InputZoom
+					})
+				doneWrap.Children(func() {
+					design.PrimaryButton("wb-modal-done").
+						Size(design.ButtonSm).
+						Height(32).
+						Radius(pillRadius).
+						PaddingX(14).
+						Label("Done").
+						OnClick(func() { a.closeWhiteboardModal() }).
+						Render(c)
+				})
+			})
+
+			if !hasCanvasEsc && !titleFocusedBefore && !c.FocusTakesText() && c.Shortcut(0, ui.KeyEscape) {
+				a.closeWhiteboardModal()
+			}
+		})
+	})
+}
+
+// ParsedWhiteboardThumbSVG parses and caches a whiteboard thumbnail SVG (adapting strokes in dark mode).
+// Exported for Wave 3B home_view.go document cards.
+func (a *App) ParsedWhiteboardThumbSVG(wbID, rawSVG string, dark bool) *ui.SVG {
+	trimmed := strings.TrimSpace(rawSVG)
+	if trimmed == "" {
+		return nil
+	}
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(trimmed))
+	mode := "L"
+	if dark {
+		mode = "D"
+	}
+	key := fmt.Sprintf("%s:%s:%x", wbID, mode, h.Sum64())
+
+	a.mu.Lock()
+	if cached, ok := a.wbThumbCache[key]; ok {
+		a.mu.Unlock()
+		return cached
+	}
+	if a.wbThumbFailed[key] {
+		a.mu.Unlock()
+		return nil
+	}
+	a.mu.Unlock()
+
+	src := trimmed
+	if dark {
+		src = adaptSVGForDarkSurface(src)
+	}
+	parsed, err := ui.ParseSVG([]byte(src))
+	a.mu.Lock()
+	if err != nil || parsed == nil {
+		a.wbThumbFailed[key] = true
+		a.mu.Unlock()
+		return nil
+	}
+	if len(a.wbThumbCache) > 64 {
+		clear(a.wbThumbCache)
+	}
+	a.wbThumbCache[key] = parsed
+	a.mu.Unlock()
+	return parsed
+}
+
+func adaptSVGForDarkSurface(svg string) string {
+	r := strings.NewReplacer(
+		"#1f2329", "#ececed",
+		"#1F2329", "#ececed",
+		"#191919", "#e4e4e7",
+		"#5c6370", "#a1a1aa",
+		"#5C6370", "#a1a1aa",
+		"#8c939f", "#71717a",
+		"#ffffff", "#242426",
+		"#FFFFFF", "#242426",
+		"#f7f7f8", "#161617",
+		"#f2f3f5", "#2a2b2f",
+		"#fdf4cf", "#3c341d",
+		"#FDF4CF", "#3c341d",
+		"#dff5e8", "#1e362a",
+		"#DFF5E8", "#1e362a",
+		"#e1effd", "#1d2f45",
+		"#E1EFFD", "#1d2f45",
+		"#fce6ea", "#3e222a",
+		"#FCE6EA", "#3e222a",
+		"#f3efe6", "#312e29",
+		"#F3EFE6", "#312e29",
+	)
+	return r.Replace(svg)
+}

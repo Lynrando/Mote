@@ -1,0 +1,8033 @@
+package editor
+
+import (
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf16"
+	"unicode/utf8"
+
+	"github.com/egoist/mygo/transfer"
+	"github.com/egoist/mygo/ui"
+	mygoeditor "github.com/egoist/mygo/ui/editor"
+	"github.com/egoist/mygo/ui/richtext"
+
+	"github.com/Lynrando/Mote/internal/assets"
+	"github.com/Lynrando/Mote/internal/design"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/state"
+	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/tiptap"
+)
+
+// codeBlockState caches the mygo/ui/editor.State and Mermaid view mode for a codeBlock node.
+type codeBlockState struct {
+	edState     *mygoeditor.State
+	mermaidMode int // 0 = Split, 1 = Preview, 2 = Code
+	lastCode    string
+	lastLang    string
+	copiedUntil time.Time
+}
+
+type codeLanguageOption struct {
+	Value string
+	Label string
+}
+
+var supportedCodeLanguages = []codeLanguageOption{
+	{Value: "plaintext", Label: "Plaintext"},
+	{Value: "mermaid", Label: "Mermaid"},
+	{Value: "go", Label: "Go"},
+	{Value: "typescript", Label: "TypeScript"},
+	{Value: "javascript", Label: "JavaScript"},
+	{Value: "python", Label: "Python"},
+	{Value: "rust", Label: "Rust"},
+	{Value: "sql", Label: "SQL"},
+	{Value: "json", Label: "JSON"},
+	{Value: "yaml", Label: "YAML"},
+	{Value: "bash", Label: "Bash"},
+	{Value: "markdown", Label: "Markdown"},
+	{Value: "html", Label: "HTML"},
+	{Value: "css", Label: "CSS"},
+	{Value: "cpp", Label: "C++"},
+	{Value: "c", Label: "C"},
+	{Value: "java", Label: "Java"},
+	{Value: "kotlin", Label: "Kotlin"},
+	{Value: "swift", Label: "Swift"},
+	{Value: "ruby", Label: "Ruby"},
+	{Value: "php", Label: "PHP"},
+	{Value: "csharp", Label: "C#"},
+	{Value: "toml", Label: "TOML"},
+	{Value: "xml", Label: "XML"},
+	{Value: "dockerfile", Label: "Dockerfile"},
+	{Value: "graphql", Label: "GraphQL"},
+	{Value: "diff", Label: "Diff"},
+}
+
+var calloutQuickEmojis = []string{"ℹ️", "💡", "⚠️", "📝", "✨", "📌", "🔥", "✅"}
+
+var calloutVariantMeta = []struct {
+	Key   string
+	Label string
+	Hue   string
+}{
+	{Key: "info", Label: "Info", Hue: "blue"},
+	{Key: "tip", Label: "Tip", Hue: "green"},
+	{Key: "warn", Label: "Warning", Hue: "orange"},
+	{Key: "note", Label: "Note", Hue: "purple"},
+}
+
+func itoa(n int) string { return strconv.Itoa(n) }
+
+// blockKindIcon returns the canonical Lucide/Mote icon name for blk.
+func blockKindIcon(blk *BlockNode) string {
+	if blk == nil {
+		return "type"
+	}
+	switch blk.Type {
+	case "paragraph":
+		return "type"
+	case "heading":
+		lvl := clampInt(blk.HeadingLevel(), 1, 6)
+		return fmt.Sprintf("heading-%d", lvl)
+	case "toggleHeading":
+		lvl := clampInt(blk.HeadingLevel(), 1, 6)
+		return fmt.Sprintf("heading-%d", lvl)
+	case "toggleBlock":
+		return "book-open"
+	case "bulletList":
+		return "list"
+	case "orderedList":
+		return "list-ordered"
+	case "taskList":
+		return "todo"
+	case "blockquote":
+		return "quote"
+	case "callout":
+		return "callout"
+	case "codeBlock":
+		return "braces"
+	case "horizontalRule":
+		return "divider"
+	case "table":
+		return "table"
+	case "columnList":
+		return "columns-2"
+	case "blockMath":
+		return "sigma"
+	case "moteImage":
+		return "image"
+	case "moteAttachment":
+		return "paperclip"
+	case "moteWhiteboard":
+		return "board"
+	case "moteCollection":
+		return "layers"
+	default:
+		return "file-text"
+	}
+}
+
+// blockKindColor returns the Mote per-family icon tint derived exclusively from internal/theme.
+func blockKindColor(blk *BlockNode) ui.Color {
+	if blk == nil {
+		return themeHueOrText("blue")
+	}
+	switch blk.Type {
+	case "bulletList", "orderedList", "taskList", "columnList":
+		return themeHueOrText("purple")
+	case "codeBlock", "moteWhiteboard":
+		return themeHueOrText("green")
+	case "horizontalRule", "callout":
+		return themeHueOrText("orange")
+	case "moteImage":
+		return themeHueOrText("yellow")
+	case "table":
+		return themeHueOrText("blue")
+	case "blockMath":
+		return theme.Text()
+	default:
+		return themeHueOrText("blue")
+	}
+}
+
+func themeHueOrText(hue string) ui.Color {
+	if col, ok := theme.TextColor(hue); ok {
+		return col
+	}
+	return theme.Text()
+}
+
+// renderBlockList renders a vertical sequence of sibling blocks (top-level or nested).
+func (e *BlockEditor) renderBlockList(c *ui.Context, list *[]*BlockNode, props contracts.BlockEditorProps, depth int) {
+	e.renderBlockListIn(c, nil, list, props, depth)
+}
+
+func (e *BlockEditor) renderBlockListIn(c *ui.Context, parent *BlockNode, list *[]*BlockNode, props contracts.BlockEditorProps, depth int) {
+	if list == nil {
+		return
+	}
+	gap := float32(2)
+	if props.Compact {
+		gap = 1
+	}
+	col := ui.Column(c).Gap(gap)
+	col.Children(func() {
+		blocks := slices.Clone(*list)
+		for idx, blk := range blocks {
+			if blk == nil {
+				continue
+			}
+			e.renderBlockItem(c, parent, list, idx, blk, props, depth)
+		}
+	})
+}
+
+func isVisualBreathingBlock(t string) bool {
+	switch t {
+	case "moteImage", "moteWhiteboard", "callout", "codeBlock", "table", "blockMath", "moteAttachment", "moteCollection":
+		return true
+	default:
+		return false
+	}
+}
+
+func isRichTextBlock(t string) bool {
+	switch t {
+	case "paragraph", "heading", "toggleHeadingSummary", "toggleBlockSummary":
+		return true
+	default:
+		return false
+	}
+}
+
+func isLeafNonTextBlock(b *BlockNode) bool {
+	if b == nil {
+		return false
+	}
+	switch b.Type {
+	case "moteImage", "moteWhiteboard", "horizontalRule", "blockMath", "moteAttachment", "moteCollection":
+		return true
+	}
+	return !isInlineBearingBlock(b.Type) && len(b.Children) == 0
+}
+
+func isNonTextSelectableBlock(t string) bool {
+	switch t {
+	case "moteImage", "moteWhiteboard", "horizontalRule", "blockMath", "moteAttachment", "codeBlock", "table", "moteCollection":
+		return true
+	default:
+		return false
+	}
+}
+
+func blockHighlightRadius(blk *BlockNode) float32 {
+	if blk != nil {
+		switch blk.Type {
+		case "moteCollection", "moteWhiteboard", "moteImage", "moteAttachment", "callout":
+			return design.SurfaceRadiusCard()
+		}
+	}
+	return design.SurfaceRadiusControl()
+}
+
+func isBlockSelectable(b *BlockNode) bool {
+	return b != nil && (isNonTextSelectableBlock(b.Type) || isLeafNonTextBlock(b))
+}
+
+func (e *BlockEditor) selectBlock(blkID string) {
+	if blkID == "" {
+		return
+	}
+	e.closeInlineMenus()
+	e.blockMenuID = ""
+	e.blockMenuSubTurn = false
+	e.calloutMenuID = ""
+	e.codeLangMenuID = ""
+	e.closeTableMenu()
+	e.toolbarDropdown = tbDropNone
+	clear(e.selectedBlockIDs)
+	e.selectedBlockID = blkID
+	e.dismissedSelectedBlockID = ""
+	e.focusedBlockID = ""
+	e.requestFocusBlockID = ""
+	e.requestSelectFocusID = blkID
+	e.invalidate()
+}
+
+func blockDisplayName(t string) string {
+	switch t {
+	case "moteImage":
+		return "Image"
+	case "moteWhiteboard":
+		return "Canvas"
+	case "horizontalRule":
+		return "Divider"
+	case "blockMath":
+		return "Math equation"
+	case "moteAttachment":
+		return "Attachment"
+	case "codeBlock":
+		return "Code block"
+	case "table":
+		return "Table"
+	case "moteCollection":
+		return "Collection"
+	default:
+		return "Block"
+	}
+}
+
+// renderBlockItem wraps a block with structured calm hover gutter handles (+ / ⋮⋮), drag-and-drop
+// reorder target, scroll-into-view, visual-block breathing rhythm, non-text selection ring, and TOC/Find pulse.
+func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]*BlockNode, idx int, blk *BlockNode, props contracts.BlockEditorProps, depth int) {
+	c.Key(blk.ID)
+	row := ui.Column(c).Radius(design.SurfaceRadiusControl())
+	if !props.Compact && depth == 0 && isVisualBreathingBlock(blk.Type) {
+		// Inside-item vertical padding around visual blocks so hover detection has zero dead-zones.
+		row.Padding(6, 0, 6, 0)
+	}
+	if len(e.selectedBlockIDs) > 0 {
+		row.HandleInput(func(ev ui.InputEvent) bool {
+			if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
+				clear(e.selectedBlockIDs)
+				e.invalidate()
+			}
+			return false
+		})
+	}
+
+	if e.scrollTargetBlockID == blk.ID {
+		row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollCenter, Animation: &design.AnimSmoothScroll})
+		e.scrollTargetBlockID = ""
+	}
+
+	var pulseBg ui.Color
+	if e.pulseBlockID == blk.ID {
+		elapsed := c.Now().Sub(e.pulseStart)
+		if elapsed < 1200*time.Millisecond {
+			alpha := float32(1.0 - float64(elapsed)/float64(1200*time.Millisecond))
+			pulseBg = design.Alpha(theme.Primary(), 0.14*alpha)
+			c.After(40 * time.Millisecond)
+		} else {
+			e.pulseBlockID = ""
+		}
+	}
+
+	isColList := blk.Type == "columnList"
+	isListContainer := blk.Type == "bulletList" || blk.Type == "orderedList" || blk.Type == "taskList"
+	reserveGutter := !props.ReadOnly && !props.Compact && !isColList
+	if reserveGutter && depth > 0 && parent != nil &&
+		(parent.Type == "blockquote" || parent.Type == "callout") &&
+		len(*list) == 1 && blk.Type == "paragraph" {
+		// Single-paragraph Quote / Callout behaves as one top-level block for handle actions.
+		reserveGutter = false
+	}
+	// List containers delegate per-item '+' and '⋮⋮' gutter handles to each listItem / taskItem.
+	showGutter := reserveGutter && !isListContainer
+
+	inCol := parent != nil && parent.Type == "column" && e.renderingColList != nil
+	colIdx := -1
+	if inCol {
+		colIdx = e.renderingColIdx
+	}
+
+	lineLeftPad := float32(0)
+	if reserveGutter {
+		if depth == 0 || (inCol && colIdx == 0) {
+			lineLeftPad = EditorTopHandleGutterWidth
+		} else if inCol && colIdx > 0 {
+			lineLeftPad = columnInnerGutterW
+		}
+	}
+
+	if !props.ReadOnly && !isColList && !isListContainer {
+		activeDragID := e.draggingBlockID
+		if activeDragID == "" {
+			activeDragID = e.pressedHandleBlockID
+		}
+		var overSide blockDropSide
+		if _, over := ui.DragOver[state.DragBlockPayload](row); over && activeDragID != "" && activeDragID != blk.ID {
+			overSide = e.computeBlockDropSide(row, parent, list, idx, blk, depth, lineLeftPad, activeDragID)
+			if overSide != dropNone {
+				e.lastDropTargetID = blk.ID
+				e.lastDropSide = overSide
+			}
+		}
+		if overSide != dropNone {
+			indicatorCol := design.ColorBrandAccent()
+			padL := lineLeftPad
+			sideSnap := overSide
+			row.DrawOver(func(pt *ui.Painter, r ui.Rect) {
+				switch sideSnap {
+				case dropColumnLeft:
+					ix := r.X + max(0, padL-3)
+					pt.Fill(ui.Rect{X: ix, Y: r.Y + 1, W: 2.5, H: max(4, r.H-2)}, indicatorCol, 1.25)
+				case dropColumnRight:
+					ix := max(r.X, r.X+r.W-2.5)
+					pt.Fill(ui.Rect{X: ix, Y: r.Y + 1, W: 2.5, H: max(4, r.H-2)}, indicatorCol, 1.25)
+				case dropBefore:
+					pt.Fill(ui.Rect{X: r.X + padL, Y: r.Y, W: max(0, r.W-padL), H: 2}, indicatorCol, 1)
+				case dropAfter:
+					pt.Fill(ui.Rect{X: r.X + padL, Y: max(r.Y, r.Y+r.H-2), W: max(0, r.W-padL), H: 2}, indicatorCol, 1)
+				}
+			})
+		}
+		if payload, dropped := ui.Drop[state.DragBlockPayload](row); dropped {
+			srcID := activeDragID
+			if srcID == "" && payload.NoteID == e.noteID && payload.BlockIndex >= 0 && payload.BlockIndex < len(*list) {
+				srcID = (*list)[payload.BlockIndex].ID
+			}
+			dropSide := e.computeBlockDropSide(row, parent, list, idx, blk, depth, lineLeftPad, srcID)
+			if dropSide == dropNone && e.lastDropTargetID == blk.ID && e.lastDropSide != dropNone {
+				dropSide = e.lastDropSide
+			}
+			if dropSide == dropNone {
+				dropSide = dropBefore
+			}
+			e.draggingBlockID = ""
+			e.pressedHandleBlockID = ""
+			e.lastDropTargetID = ""
+			e.lastDropSide = dropNone
+			if srcID != "" && srcID != blk.ID {
+				e.mutateStructural(props, func() bool {
+					return e.doc.MoveBlockToTarget(srcID, blk.ID, dropSide)
+				})
+			}
+		}
+	}
+
+	isHovered := row.Hovered()
+	isSelected := e.selectedBlockID == blk.ID && e.mathEditBlockID != blk.ID
+	isMultiSelected := e.selectedBlockIDs[blk.ID]
+	blockMenuOpen := e.blockMenuID == blk.ID
+
+	row.Children(func() {
+		line := ui.Row(c).AlignItems(ui.Start)
+		if lineLeftPad > 0 {
+			line.Padding(0, 0, 0, lineLeftPad)
+		}
+		line.Children(func() {
+			savedInner := e.innerHoveredThisFrame
+			e.innerHoveredThisFrame = false
+
+			highlightRad := blockHighlightRadius(blk)
+			body := ui.Column(c).Key("blk-body").Grow(1).Shrink(1).MinWidth(0)
+			if isMultiSelected && blk.Type != "table" {
+				selWash := design.Alpha(design.ColorBrandAccent(), 0.08)
+				body.DrawOver(func(pt *ui.Painter, r ui.Rect) {
+					pt.Fill(r, selWash, highlightRad)
+				})
+			} else if isSelected && blk.Type != "table" {
+				selFill := design.Alpha(design.ColorBrandAccent(), 0.06)
+				selRing := design.ColorBrandAccent()
+				body.DrawOver(func(pt *ui.Painter, r ui.Rect) {
+					pt.Fill(r, selFill, highlightRad)
+					pt.Stroke(r, selRing, highlightRad, 1.5)
+				})
+			} else if blockMenuOpen && blk.Type != "table" {
+				body.Radius(highlightRad).Background(theme.BlockHover())
+			} else if pulseBg.A > 0 {
+				body.Radius(highlightRad).Background(pulseBg)
+			}
+			if !props.ReadOnly && isBlockSelectable(blk) {
+				body.TabStop(false).FocusRing(false)
+				if e.requestSelectFocusID == blk.ID {
+					body.Focus()
+					e.requestSelectFocusID = ""
+				}
+				if body.Focused() && e.requestFocusBlockID == "" && e.requestSelectFocusID == "" {
+					e.selectedBodyFocusedThisFrame = true
+					e.lastSelectedFocusedID = blk.ID
+					if len(e.selectedBlockIDs) == 0 && e.dismissedSelectedBlockID != blk.ID && e.selectedBlockID != blk.ID {
+						e.selectedBlockID = blk.ID
+						e.focusedBlockID = ""
+						e.closeInlineMenus()
+					}
+					e.anyEditorFocused = true
+				} else if !body.Focused() && e.dismissedSelectedBlockID == blk.ID {
+					e.dismissedSelectedBlockID = ""
+				}
+				if e.selectedBlockID == blk.ID {
+					if b := body.Bounds(); b.W > 0 || b.H > 0 {
+						e.selectedBlockAnchorRect = b
+					}
+				}
+				body.HandleInput(func(ev ui.InputEvent) bool {
+					return e.handleSelectedBlockInput(c, blk, ev, props)
+				})
+			}
+			body.Children(func() {
+				e.renderBlockContent(c, blk, props, depth)
+			})
+			childClaimedHover := e.innerHoveredThisFrame
+
+			thisClaimed := false
+			if showGutter {
+				thisClaimed = e.renderBlockHandle(c, parent, idx, blk, props, depth, inCol, colIdx, isHovered && !childClaimedHover, blockMenuOpen)
+			}
+			e.renderBlockCommentGutterPill(c, blk, props, handleTopMargin(blk, props.Compact), depth, inCol)
+			e.innerHoveredThisFrame = savedInner || childClaimedHover || thisClaimed
+		})
+	})
+}
+
+func (e *BlockEditor) computeBlockDropSide(
+	row ui.Element,
+	parent *BlockNode,
+	list *[]*BlockNode,
+	idx int,
+	blk *BlockNode,
+	depth int,
+	lineLeftPad float32,
+	srcID string,
+) blockDropSide {
+	if blk == nil || blk.Type == "columnList" || srcID == "" || srcID == blk.ID {
+		return dropNone
+	}
+	b := row.Bounds()
+	px, py, ok := row.PointerPosition()
+	if !ok {
+		return dropNone
+	}
+	w := b.W
+	h := b.H
+	if w <= 0 {
+		w = 400
+	}
+	if h <= 0 {
+		h = 26
+	}
+
+	// 1. Top-level block: left/right 28pt edge creates a 2-column columnList.
+	if depth == 0 && parent == nil {
+		if px <= lineLeftPad+topLevelColDropEdgeW {
+			return dropColumnLeft
+		}
+		if px >= w-topLevelColDropEdgeW {
+			return dropColumnRight
+		}
+	} else if parent != nil && parent.Type == "column" && e.renderingColList != nil {
+		// 2. Block inside a column: far left/right 24pt edge inserts a sibling column (up to maxColumns = 4).
+		cl := e.renderingColList
+		canAddCol := len(cl.Children) < maxColumns
+		if !canAddCol {
+			if srcLoc, okS := e.doc.FindBlock(srcID); okS && srcLoc.Parent != nil && srcLoc.Parent.Type == "column" &&
+				len(srcLoc.Parent.Children) == 1 && slices.Contains(cl.Children, srcLoc.Parent) {
+				canAddCol = true
+			}
+		}
+		if canAddCol {
+			if px <= lineLeftPad+nestedColDropEdgeW {
+				return dropColumnLeft
+			}
+			if px >= w-nestedColDropEdgeW {
+				return dropColumnRight
+			}
+		}
+	}
+
+	// 3. Normal body region: vertical before/after reorder or move across columns/containers.
+	if list != nil {
+		if srcLoc, okS := e.doc.FindBlock(srcID); okS && srcLoc.List == list {
+			if srcLoc.Index < idx && py >= h*0.35 {
+				return dropAfter
+			}
+			if srcLoc.Index > idx && py <= h*0.65 {
+				return dropBefore
+			}
+		}
+	}
+	if py < h*0.5 {
+		return dropBefore
+	}
+	return dropAfter
+}
+
+func handleTopMargin(blk *BlockNode, compact bool) float32 {
+	if blk == nil {
+		return 2
+	}
+	var m float32 = 2
+	switch blk.Type {
+	case "heading":
+		switch blk.HeadingLevel() {
+		case 1:
+			m = 16
+		case 2:
+			m = 13
+		case 3:
+			m = 8
+		default:
+			m = 6
+		}
+	case "toggleHeading":
+		base := toggleHeadingTopPad(blk, true, compact)
+		switch blk.HeadingLevel() {
+		case 1:
+			return base + 4
+		case 2:
+			return base + 2
+		default:
+			return base
+		}
+	}
+	if compact {
+		return m * 0.5
+	}
+	return m
+}
+
+func nestedGutterLeftOffset(parent *BlockNode, depth int) float32 {
+	if depth <= 0 {
+		return 0
+	}
+	if parent != nil {
+		switch parent.Type {
+		case "callout":
+			if depth == 1 {
+				return -99
+			}
+		case "blockquote":
+			if depth == 1 {
+				return -65
+			}
+		}
+	}
+	return -46
+}
+
+func (e *BlockEditor) renderBlockHandle(
+	c *ui.Context,
+	parent *BlockNode,
+	idx int,
+	blk *BlockNode,
+	props contracts.BlockEditorProps,
+	depth int,
+	inCol bool,
+	colIdx int,
+	isHovered bool,
+	menuOpen bool,
+) bool {
+	const gutterW float32 = 44
+	topM := handleTopMargin(blk, props.Compact)
+	leftOff := float32(0)
+	slotW := gutterW
+	rightBridge := float32(0)
+	slotGap := float32(1)
+	if inCol && colIdx == 0 {
+		leftOff = 0
+		slotW = gutterW
+	} else if inCol && colIdx > 0 {
+		leftOff = 0
+		slotW = columnInnerSlotW
+		slotGap = 0
+	} else if depth > 0 {
+		leftOff = nestedGutterLeftOffset(parent, depth)
+		if leftOff == -46 {
+			slotW = 46
+			rightBridge = 2
+		}
+	}
+	return e.renderBlockHandleSlot(c, parent, idx, blk, props, leftOff, topM, slotW, rightBridge, slotGap, isHovered, menuOpen)
+}
+
+func (e *BlockEditor) renderBlockHandleSlot(
+	c *ui.Context,
+	parent *BlockNode,
+	idx int,
+	blk *BlockNode,
+	props contracts.BlockEditorProps,
+	leftOff float32,
+	topM float32,
+	slotW float32,
+	rightBridge float32,
+	slotGap float32,
+	isHovered bool,
+	menuOpen bool,
+) bool {
+	slot := ui.Row(c).
+		Key("blk-gutter-"+blk.ID).
+		Absolute().
+		Left(leftOff).
+		Top(topM).
+		Width(slotW).
+		Height(design.HandleH).
+		Padding(0, rightBridge, 0, 0).
+		Gap(slotGap).
+		Justify(ui.End).
+		AlignItems(ui.Center).
+		Shrink(0)
+
+	slotHovered := slot.Hovered()
+	slashTargetID := blk.ID
+	if (blk.Type == "listItem" || blk.Type == "taskItem") && len(blk.Children) > 0 && blk.Children[0] != nil {
+		slashTargetID = blk.Children[0].ID
+	}
+	slashFromHandle := e.slashMenu.open && e.slashMenu.fromHandle && (e.slashMenu.blockID == blk.ID || e.slashMenu.blockID == slashTargetID)
+	showHandle := ((isHovered || slotHovered) && !e.typingHideHandles) || menuOpen || e.draggingBlockID == blk.ID || e.pressedHandleBlockID == blk.ID || slashFromHandle
+	if !showHandle {
+		return false
+	}
+
+	slot.Children(func() {
+		var addRect, gripRect ui.Rect
+		gutterFade := design.WithMotion(c, ui.ElementTransition{
+			Duration:     90 * time.Millisecond,
+			ExitDuration: 75 * time.Millisecond,
+			Ease:         ui.EaseOut,
+			Colors:       true,
+			Enter:        &ui.Motion{Opacity: 0},
+			Exit:         &ui.Motion{Opacity: 0},
+		})
+
+		// 1. Calm borderless "+" button (20x22, Radius 5, muted foreground, wash hover only)
+		addBtn := ui.ButtonBase(c.Key("blk-add-" + blk.ID)).
+			Width(20).
+			Height(22).
+			Radius(5).
+			Center().
+			Shrink(0).
+			FocusRing(false).
+			KeepFocus().
+			Cursor(ui.CursorPointer).
+			Label("Add block below").
+			Tooltip("Click to add below").
+			Transition(gutterFade)
+		if addBtn.Hovered() || slashFromHandle {
+			addBtn.Background(design.ColorWashHover())
+		}
+		addBtn.OnClick(func() {
+			e.blockMenuID = ""
+			e.blockMenuSubTurn = false
+			e.calloutMenuID = ""
+			e.codeLangMenuID = ""
+			e.closeTableMenu()
+
+			if blk.Type == "listItem" || blk.Type == "taskItem" {
+				if len(blk.Children) == 1 && blk.Children[0].IsEmptyParagraph() {
+					p := blk.Children[0]
+					if e.slashMenu.open && e.slashMenu.fromHandle && e.slashMenu.blockID == p.ID {
+						e.slashMenu.open = false
+						e.slashMenu.fromHandle = false
+						e.invalidate()
+						return
+					}
+					e.slashMenu = slashMenuState{
+						open:             true,
+						blockID:          p.ID,
+						startRune:        0,
+						endRune:          0,
+						query:            "",
+						selectedIdx:      0,
+						fromHandle:       true,
+						handleAnchorRect: addRect,
+					}
+					e.focusedBlockID = p.ID
+					e.requestFocusBlockID = p.ID
+					e.invalidate()
+					return
+				}
+				var newP *BlockNode
+				e.mutateStructural(props, func() bool {
+					itemLoc, okItem := e.doc.FindBlock(blk.ID)
+					if !okItem || itemLoc.List == nil {
+						return false
+					}
+					newP = NewParagraphBlock("")
+					newItem := &BlockNode{
+						ID:       nextBlockID(),
+						Type:     blk.Type,
+						Children: []*BlockNode{newP},
+					}
+					if blk.Type == "taskItem" {
+						newItem.Attrs = map[string]any{"checked": false}
+					}
+					*itemLoc.List = slices.Insert(*itemLoc.List, itemLoc.Index+1, newItem)
+					return true
+				})
+				if newP != nil {
+					e.rebuildRichStateFromAST(newP, 0)
+					anchor := addRect
+					if anchor.H > 0 {
+						anchor.Y += anchor.H + 4
+					}
+					e.slashMenu = slashMenuState{
+						open:             true,
+						blockID:          newP.ID,
+						startRune:        0,
+						endRune:          0,
+						query:            "",
+						selectedIdx:      0,
+						fromHandle:       true,
+						handleAnchorRect: anchor,
+					}
+					e.focusedBlockID = newP.ID
+					e.requestFocusBlockID = newP.ID
+					e.invalidate()
+				}
+				return
+			}
+
+			if blk.IsEmptyParagraph() {
+				if e.slashMenu.open && e.slashMenu.fromHandle && e.slashMenu.blockID == blk.ID {
+					e.slashMenu.open = false
+					e.slashMenu.fromHandle = false
+					e.invalidate()
+					return
+				}
+				e.slashMenu = slashMenuState{
+					open:             true,
+					blockID:          blk.ID,
+					startRune:        0,
+					endRune:          0,
+					query:            "",
+					selectedIdx:      0,
+					fromHandle:       true,
+					handleAnchorRect: addRect,
+				}
+				e.focusedBlockID = blk.ID
+				e.requestFocusBlockID = blk.ID
+				e.invalidate()
+				return
+			}
+
+			var newP *BlockNode
+			e.mutateStructural(props, func() bool {
+				newP = NewParagraphBlock("")
+				if (blk.Type == "toggleHeading" || blk.Type == "toggleBlock") && blk.IsToggleOpen() {
+					ensureToggleChildren(blk)
+					if _, content := blk.ToggleParts(); content != nil {
+						content.Children = append([]*BlockNode{newP}, content.Children...)
+						return true
+					}
+				}
+				e.doc.InsertBlockAfter(blk.ID, newP)
+				return true
+			})
+			if newP != nil {
+				e.rebuildRichStateFromAST(newP, 0)
+				anchor := addRect
+				if anchor.H > 0 {
+					anchor.Y += anchor.H + 4
+				}
+				e.slashMenu = slashMenuState{
+					open:             true,
+					blockID:          newP.ID,
+					startRune:        0,
+					endRune:          0,
+					query:            "",
+					selectedIdx:      0,
+					fromHandle:       true,
+					handleAnchorRect: anchor,
+				}
+				e.focusedBlockID = newP.ID
+				e.requestFocusBlockID = newP.ID
+				e.invalidate()
+			}
+		})
+		addBtn.Children(func() {
+			design.Icon(c, "plus", 13, design.ColorMutedForeground())
+		})
+
+		// 2. Calm borderless "⋮⋮" drag & options handle (18x22, Radius 5, muted foreground, wash hover only)
+		gripBtn := ui.ButtonBase(c.Key("blk-handle-" + blk.ID)).
+			Width(18).
+			Height(22).
+			Radius(5).
+			Transition(gutterFade).
+			Center().
+			Shrink(0).
+			FocusRing(false).
+			KeepFocus().
+			Cursor(ui.CursorGrab).
+			Label("Drag or click for options").
+			Tooltip("Drag to move · Click for options").
+			Drag(state.DragBlockPayload{NoteID: e.noteID, BlockIndex: idx})
+		if gripBtn.Hovered() || menuOpen {
+			gripBtn.Background(design.ColorWashHover())
+		}
+		if gripBtn.Pressed() {
+			e.pressedHandleBlockID = blk.ID
+			e.handlePressedThisFrame = true
+		}
+		if gripBtn.Dragging() {
+			e.draggingBlockID = blk.ID
+			e.dragActiveThisFrame = true
+		}
+		gripBtn.OnClick(func() {
+			if e.blockMenuID == blk.ID {
+				e.blockMenuID = ""
+				e.blockMenuSubTurn = false
+			} else {
+				e.slashMenu.open = false
+				e.slashMenu.fromHandle = false
+				e.calloutMenuID = ""
+				e.codeLangMenuID = ""
+				e.closeTableMenu()
+				e.blockMenuID = blk.ID
+				e.blockMenuSubTurn = false
+				e.blockMenuAnchorRect = gripRect
+			}
+			e.invalidate()
+		})
+		gripBtn.Children(func() {
+			design.Icon(c, "grip-vertical", 13, design.ColorMutedForeground())
+		})
+
+		addRect = addBtn.Bounds()
+		if addRect.W == 0 && addRect.H == 0 {
+			addRect = slot.Bounds()
+		}
+		gripRect = gripBtn.Bounds()
+		if gripRect.W == 0 && gripRect.H == 0 {
+			gripRect = slot.Bounds()
+		}
+		if e.blockMenuID == blk.ID && (gripRect.W > 0 || gripRect.H > 0) {
+			e.blockMenuAnchorRect = gripRect
+		}
+		if slashFromHandle && (addRect.W > 0 || addRect.H > 0) {
+			e.slashMenu.handleAnchorRect = addRect
+		}
+	})
+	_ = parent
+	return true
+}
+
+func blockTurnIntoItems() []struct {
+	Kind  string
+	Icon  string
+	Label string
+} {
+	return []struct {
+		Kind  string
+		Icon  string
+		Label string
+	}{
+		{Kind: "paragraph", Icon: "type", Label: "Text"},
+		{Kind: "h1", Icon: "heading-1", Label: "Heading 1"},
+		{Kind: "h2", Icon: "heading-2", Label: "Heading 2"},
+		{Kind: "h3", Icon: "heading-3", Label: "Heading 3"},
+		{Kind: "toggleBlock", Icon: "chevron-right", Label: "Toggle list"},
+		{Kind: "toggleH1", Icon: "heading-1", Label: "Toggle heading 1"},
+		{Kind: "toggleH2", Icon: "heading-2", Label: "Toggle heading 2"},
+		{Kind: "toggleH3", Icon: "heading-3", Label: "Toggle heading 3"},
+		{Kind: "taskList", Icon: "todo", Label: "To-do list"},
+		{Kind: "bulletList", Icon: "list", Label: "Bulleted list"},
+		{Kind: "orderedList", Icon: "list-ordered", Label: "Numbered list"},
+		{Kind: "blockquote", Icon: "quote", Label: "Quote"},
+		{Kind: "callout", Icon: "callout", Label: "Callout"},
+		{Kind: "codeBlock", Icon: "braces", Label: "Code block"},
+		{Kind: "columns2", Icon: "columns-2", Label: "Two columns"},
+	}
+}
+
+func blockMatchesTurnKind(blk *BlockNode, kind string) bool {
+	if blk == nil {
+		return false
+	}
+	switch kind {
+	case "paragraph":
+		return blk.Type == "paragraph"
+	case "h1", "h2", "h3", "h4", "h5", "h6":
+		return blk.Type == "heading" && blk.HeadingLevel() == int(kind[1]-'0')
+	case "toggleBlock":
+		return blk.Type == "toggleBlock"
+	case "toggleH1", "toggleH2", "toggleH3", "toggleH4":
+		return blk.Type == "toggleHeading" && blk.HeadingLevel() == int(kind[7]-'0')
+	case "columns2":
+		return blk.Type == "columnList"
+	default:
+		return blk.Type == kind
+	}
+}
+
+// renderBlockActionPopoverOverlay renders Mote's design.Popover.Menu (Width 224) for the active BlockHandle.
+func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contracts.BlockEditorProps) {
+	if e.blockMenuID == "" || props.ReadOnly {
+		return
+	}
+	loc, ok := e.doc.FindBlock(e.blockMenuID)
+	if !ok {
+		e.blockMenuID = ""
+		e.blockMenuSubTurn = false
+		return
+	}
+	blk := loc.Block
+	isListItem := blk.Type == "listItem" || blk.Type == "taskItem"
+	turnCheckBlk := blk
+	if isListItem && loc.Parent != nil {
+		turnCheckBlk = loc.Parent
+	}
+	moveLoc := loc
+	moveTargetID := blk.ID
+	if isListItem && loc.List != nil && len(*loc.List) == 1 && loc.Parent != nil {
+		if pLoc, okP := e.doc.FindBlock(loc.Parent.ID); okP && pLoc.List != nil {
+			moveLoc = pLoc
+			moveTargetID = loc.Parent.ID
+		}
+	}
+	encColList, _, encColIdx, inColumn := EnclosingColumn(loc)
+	anchor := e.blockMenuAnchorRect
+	if anchor.W == 0 && anchor.H == 0 {
+		anchor = ui.Rect{X: 48, Y: 100, W: 42, H: design.HandleH}
+	}
+
+	ui.Overlay(c, func() {
+		winW, winH := c.Size()
+		if winW <= 0 {
+			winW = 1000
+		}
+		if winH <= 0 {
+			winH = 700
+		}
+		estH := float32(268)
+		maxH := float32(392)
+		if inColumn {
+			estH = 420
+			maxH = 468
+		}
+		left, top, fitH, _ := placePopover(c, anchor, design.AlignStart, design.MenuWSM, estH, maxH)
+
+		subW := design.MenuWSM
+		subOpenLeft := e.blockMenuSubTurn && (left+design.MenuWSM+4+subW > winW-design.MenuEdge)
+		wrapLeft := left
+		if subOpenLeft {
+			wrapLeft = left - subW - 4
+			if wrapLeft < design.MenuEdge {
+				wrapLeft = design.MenuEdge
+				if avail := left - wrapLeft - 4; avail >= design.MenuMinW && avail < subW {
+					subW = avail
+				}
+			}
+		}
+
+		renderTurnSubmenu := func() {
+			subMaxH := float32(540)
+			if avail := winH - top - design.MenuEdge; avail > design.MenuRowHMin && avail < subMaxH {
+				subMaxH = avail
+			}
+			subPop := design.NewPopover("block-turn-submenu").
+				Menu().
+				Width(subW).
+				Fit(subMaxH).
+				Render(c, func(c *ui.Context) {
+					design.MenuLabel(c, "Turn into")
+					for _, cv := range blockTurnIntoItems() {
+						kind := cv.Kind
+						design.NewMenuItem("bm-turn-"+kind).
+							Icon(cv.Icon).
+							Label(cv.Label).
+							Checked(blockMatchesTurnKind(turnCheckBlk, kind)).
+							KeepFocus().
+							OnClick(func() {
+								e.blockMenuID = ""
+								e.blockMenuSubTurn = false
+								var targetBlk *BlockNode
+								e.mutateStructural(props, func() bool {
+									e.deleteSubtreeStates(blk)
+									nextID, ok := e.doc.ConvertBlock(blk.ID, kind)
+									if ok {
+										delete(e.richStates, nextID)
+										if tLoc, found := e.doc.FindBlock(nextID); found {
+											targetBlk = tLoc.Block
+										}
+										e.focusedBlockID = nextID
+										e.requestFocusBlockID = nextID
+									}
+									return ok
+								})
+								if targetBlk != nil && targetBlk.Type != "codeBlock" && isInlineBearingBlock(targetBlk.Type) {
+									e.rebuildRichStateFromAST(targetBlk, 0)
+								}
+							}).
+							Render(c)
+					}
+				})
+			subPop.KeepFocus()
+			e.trackOverlay(subPop)
+		}
+
+		wrap := ui.Row(c).
+			Key("block-menu-wrap").
+			Absolute().
+			Left(wrapLeft).
+			Top(top).
+			AlignItems(ui.Start).
+			Gap(4).
+			KeepFocus()
+
+		wrap.Children(func() {
+			if e.blockMenuSubTurn && subOpenLeft {
+				renderTurnSubmenu()
+			}
+			pop := design.NewPopover("block-action-menu").
+				Menu().
+				Width(design.MenuWSM).
+				Fit(fitH).
+				Render(c, func(c *ui.Context) {
+					turnEl := design.NewMenuItem("bm-turn").
+						Icon("chevrons-left-right").
+						Label("Turn into").
+						Submenu(true).
+						Open(e.blockMenuSubTurn).
+						KeepFocus().
+						OnClick(func() {
+							e.blockMenuSubTurn = !e.blockMenuSubTurn
+							e.invalidate()
+						}).
+						Render(c)
+					if turnEl.Hovered() && !e.blockMenuSubTurn {
+						e.blockMenuSubTurn = true
+						e.invalidate()
+					}
+
+					design.MenuSeparator(c)
+
+					upEl := design.NewMenuItem("bm-up").
+						Icon("arrow-up").
+						Label("Move up").
+						Disabled(moveLoc.Index <= 0).
+						KeepFocus().
+						OnClick(func() {
+							e.blockMenuID = ""
+							e.blockMenuSubTurn = false
+							e.mutateStructural(props, func() bool {
+								return e.doc.MoveBlockByID(moveTargetID, -1)
+							})
+						}).
+						Render(c)
+
+					downEl := design.NewMenuItem("bm-down").
+						Icon("arrow-down").
+						Label("Move down").
+						Disabled(moveLoc.List == nil || moveLoc.Index >= len(*moveLoc.List)-1).
+						KeepFocus().
+						OnClick(func() {
+							e.blockMenuID = ""
+							e.blockMenuSubTurn = false
+							e.mutateStructural(props, func() bool {
+								return e.doc.MoveBlockByID(moveTargetID, +1)
+							})
+						}).
+						Render(c)
+
+					dupEl := design.NewMenuItem("bm-dup").
+						Icon("copy").
+						Label("Duplicate").
+						KeepFocus().
+						OnClick(func() {
+							e.blockMenuID = ""
+							e.blockMenuSubTurn = false
+							var dupFocus *BlockNode
+							e.mutateStructural(props, func() bool {
+								dupID, ok := e.doc.DuplicateBlock(blk.ID)
+								if ok {
+									if dupLoc, found := e.doc.FindBlock(dupID); found {
+										dupFocus = dupLoc.Block
+									}
+								}
+								return ok
+							})
+							if dupFocus != nil {
+								e.focusBlockWithCaret(dupFocus, true)
+							}
+						}).
+						Render(c)
+
+					linkEl := design.NewMenuItem("bm-copy-link").
+						Icon("link").
+						Label("Copy link").
+						KeepFocus().
+						OnClick(func() {
+							linkRef := "mote://note/" + e.noteID + "#" + blk.ID
+							if blk.Type == "heading" || blk.Type == "toggleHeading" {
+								if headingTxt := strings.TrimSpace(blk.PlainText()); headingTxt != "" {
+									linkRef = "#" + headingTxt
+								}
+							}
+							c.WriteClipboard(linkRef)
+							e.blockMenuID = ""
+							e.blockMenuSubTurn = false
+							e.notifyToast("info", "Link copied", "")
+						}).
+						Render(c)
+
+					commentEl := design.NewMenuItem("bm-comment").
+						Icon("message-square").
+						Label("Comment").
+						Shortcut("⌘⇧M").
+						KeepFocus().
+						OnClick(func() {
+							rect := e.blockMenuAnchorRect
+							e.blockMenuID = ""
+							e.blockMenuSubTurn = false
+							e.openBlockCommentComposer(blk.ID, rect)
+						}).
+						Render(c)
+
+					var colMenuHovered bool
+					if inColumn && encColList != nil {
+						cl := encColList
+						colAt := encColIdx
+						atMaxCols := len(cl.Children) >= maxColumns
+						design.MenuSeparator(c)
+						design.MenuLabel(c, "Columns")
+
+						insLeftEl := design.NewMenuItem("bm-col-insert-left").
+							Icon("plus").
+							Label("Insert column left").
+							Disabled(atMaxCols).
+							KeepFocus().
+							OnClick(func() {
+								e.blockMenuID = ""
+								e.blockMenuSubTurn = false
+								var focusID string
+								e.mutateStructural(props, func() bool {
+									newCol, ok := InsertColumnAt(cl, colAt)
+									if !ok || len(newCol.Children) == 0 {
+										return false
+									}
+									p := newCol.Children[0]
+									e.rebuildRichStateFromAST(p, 0)
+									focusID = p.ID
+									return true
+								})
+								if focusID != "" {
+									e.focusedBlockID = focusID
+									e.requestFocusBlockID = focusID
+									e.invalidate()
+								}
+							}).
+							Render(c)
+
+						insRightEl := design.NewMenuItem("bm-col-insert-right").
+							Icon("plus").
+							Label("Insert column right").
+							Disabled(atMaxCols).
+							KeepFocus().
+							OnClick(func() {
+								e.blockMenuID = ""
+								e.blockMenuSubTurn = false
+								var focusID string
+								e.mutateStructural(props, func() bool {
+									newCol, ok := InsertColumnAt(cl, colAt+1)
+									if !ok || len(newCol.Children) == 0 {
+										return false
+									}
+									p := newCol.Children[0]
+									e.rebuildRichStateFromAST(p, 0)
+									focusID = p.ID
+									return true
+								})
+								if focusID != "" {
+									e.focusedBlockID = focusID
+									e.requestFocusBlockID = focusID
+									e.invalidate()
+								}
+							}).
+							Render(c)
+
+						eqColsEl := design.NewMenuItem("bm-col-equalize").
+							Icon("distribute-cols").
+							Label("Equalize widths").
+							KeepFocus().
+							OnClick(func() {
+								e.blockMenuID = ""
+								e.blockMenuSubTurn = false
+								e.mutateStructural(props, func() bool {
+									return EqualizeColumnWidths(cl)
+								})
+							}).
+							Render(c)
+
+						unwrapColsEl := design.NewMenuItem("bm-col-unwrap").
+							Icon("table-cells-split").
+							Label("Unwrap columns").
+							KeepFocus().
+							OnClick(func() {
+								e.blockMenuID = ""
+								e.blockMenuSubTurn = false
+								e.mutateStructural(props, func() bool {
+									return SplitColumnsToSingleColumn(e.doc, cl.ID)
+								})
+							}).
+							Render(c)
+
+						colMenuHovered = insLeftEl.Hovered() || insRightEl.Hovered() || eqColsEl.Hovered() || unwrapColsEl.Hovered()
+					}
+
+					design.MenuSeparator(c)
+
+					delEl := design.NewMenuItem("bm-del").
+						Icon("trash-2").
+						Label("Delete").
+						Destructive(true).
+						KeepFocus().
+						OnClick(func() {
+							e.blockMenuID = ""
+							e.blockMenuSubTurn = false
+							var nextID string
+							e.mutateStructural(props, func() bool {
+								var ok bool
+								e.deleteSubtreeStates(blk)
+								nextID, ok = e.doc.DeleteBlock(blk.ID)
+								return ok
+							})
+							if nextID != "" {
+								if nextLoc, found := e.doc.FindBlock(nextID); found {
+									e.focusBlockWithCaret(nextLoc.Block, true)
+								} else {
+									e.focusedBlockID = nextID
+									e.requestFocusBlockID = nextID
+								}
+							}
+						}).
+						Render(c)
+
+					if e.blockMenuSubTurn && (upEl.Hovered() || downEl.Hovered() || dupEl.Hovered() || linkEl.Hovered() || commentEl.Hovered() || colMenuHovered || delEl.Hovered()) {
+						e.blockMenuSubTurn = false
+						e.invalidate()
+					}
+				})
+			pop.KeepFocus()
+			e.trackOverlay(pop)
+
+			if e.blockMenuSubTurn && !subOpenLeft {
+				renderTurnSubmenu()
+			}
+		})
+
+		e.trackOverlay(wrap)
+		if wrap.PressedOutside() {
+			e.blockMenuID = ""
+			e.blockMenuSubTurn = false
+		}
+	})
+}
+
+// renderBlockContent dispatches rendering to the specialized GPU renderer for blk.Type.
+func (e *BlockEditor) renderBlockContent(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps, depth int) {
+	switch blk.Type {
+	case "paragraph":
+		placeholder := ""
+		if depth == 0 && len(e.doc.Blocks) == 1 && e.doc.Blocks[0].ID == blk.ID {
+			placeholder = props.Placeholder
+			if placeholder == "" {
+				placeholder = "Press '/' for commands, or start writing…"
+			}
+		} else if len(blk.Inlines) == 0 && !e.slashMenu.open {
+			if depth > 0 {
+				if loc, ok := e.doc.FindBlock(blk.ID); ok && loc.Parent != nil && len(*loc.List) == 1 {
+					switch loc.Parent.Type {
+					case "blockquote":
+						placeholder = "Empty quote"
+					case "callout":
+						placeholder = "Callout…"
+					}
+				}
+			}
+			if placeholder == "" && e.focusedBlockID == blk.ID {
+				placeholder = "Press '/' for commands…"
+			}
+		}
+		e.renderRichTextBlock(c, blk, props, placeholder, 0, false)
+	case "heading":
+		lvl := blk.HeadingLevel()
+		e.renderRichTextBlock(c, blk, props, fmt.Sprintf("Heading %d", lvl), lvl, false)
+	case "toggleHeading":
+		e.renderToggleContainer(c, blk, props, depth, true)
+	case "toggleBlock":
+		e.renderToggleContainer(c, blk, props, depth, false)
+	case "bulletList":
+		e.renderListBlock(c, blk, props, depth, "bullet")
+	case "orderedList":
+		e.renderListBlock(c, blk, props, depth, "ordered")
+	case "taskList":
+		e.renderListBlock(c, blk, props, depth, "task")
+	case "blockquote":
+		e.renderBlockquote(c, blk, props, depth)
+	case "callout":
+		e.renderCallout(c, blk, props, depth)
+	case "codeBlock":
+		e.renderCodeBlock(c, blk, props)
+	case "horizontalRule":
+		e.renderHorizontalRule(c, blk)
+	case "blockMath":
+		e.renderBlockMath(c, blk, props)
+	case "table":
+		e.renderTable(c, blk, props, depth)
+	case "moteImage":
+		e.renderImageBlock(c, blk, props)
+	case "moteAttachment":
+		e.renderAttachmentBlock(c, blk, props)
+	case "moteWhiteboard":
+		e.renderWhiteboardBlock(c, blk, props)
+	case "moteCollection":
+		e.renderCollectionBlock(c, blk, props)
+	case "columnList":
+		e.renderColumnList(c, blk, props, depth)
+	default:
+		box := ui.Row(c).
+			Background(design.ColorMuted()).
+			Border(1, design.ColorBorder()).
+			Radius(design.GeoOf().MenuRowR).
+			Padding(6, 10).
+			Gap(6).
+			AlignItems(ui.Center)
+		box.Children(func() {
+			ui.Text(c, "Unsupported block").Font(theme.UIFamily()).FontSize(11.5).TextColor(design.ColorMutedForeground())
+			ui.Text(c, blk.Type).Font(theme.MonoFamily()).FontSize(11.5).TextColor(design.ColorForeground())
+		})
+	}
+}
+
+// --- RichText Block Renderer (Paragraph / Heading / Toggle Summary) ---
+
+func (e *BlockEditor) getOrSyncRichState(blk *BlockNode) *blockRichState {
+	dark := theme.Dark()
+	st, ok := e.richStates[blk.ID]
+	if !ok {
+		st = newBlockRichState(blk.Inlines)
+		e.richStates[blk.ID] = st
+		return st
+	}
+	if st.darkCached != dark {
+		anchor, caret := st.doc.Selection()
+		reg := newInlineRegistry()
+		txt := InlinesToRichText(blk.Inlines, reg)
+		st.reg = reg
+		st.doc.SetText(txt)
+		st.doc.SetSelection(anchor, caret)
+		st.syncedVer = st.doc.Version()
+		st.darkCached = dark
+		st.spansVersion++
+	}
+	return st
+}
+
+func (e *BlockEditor) resetAllRichStates() {
+	clear(e.richStates)
+	clear(e.codeStates)
+}
+
+type richBlockRenderOpts struct {
+	placeholder   string
+	headingLevel  int
+	checkedStrike bool
+	tightVertical bool
+	tableCell     bool
+	tableHeader   bool
+}
+
+func (e *BlockEditor) renderRichTextBlock(
+	c *ui.Context,
+	blk *BlockNode,
+	props contracts.BlockEditorProps,
+	placeholder string,
+	headingLevel int,
+	checkedStrike bool,
+) {
+	e.renderRichTextBlockOpts(c, blk, props, richBlockRenderOpts{
+		placeholder:   placeholder,
+		headingLevel:  headingLevel,
+		checkedStrike: checkedStrike,
+	})
+}
+
+func (e *BlockEditor) renderRichTextBlockWithPad(
+	c *ui.Context,
+	blk *BlockNode,
+	props contracts.BlockEditorProps,
+	placeholder string,
+	headingLevel int,
+	checkedStrike bool,
+	tightVertical bool,
+) {
+	e.renderRichTextBlockOpts(c, blk, props, richBlockRenderOpts{
+		placeholder:   placeholder,
+		headingLevel:  headingLevel,
+		checkedStrike: checkedStrike,
+		tightVertical: tightVertical,
+	})
+}
+
+func (e *BlockEditor) renderTableCellParagraph(
+	c *ui.Context,
+	blk *BlockNode,
+	props contracts.BlockEditorProps,
+	isHeader bool,
+) {
+	e.renderRichTextBlockOpts(c, blk, props, richBlockRenderOpts{
+		tableCell:   true,
+		tableHeader: isHeader,
+	})
+}
+
+func (e *BlockEditor) renderRichTextBlockOpts(
+	c *ui.Context,
+	blk *BlockNode,
+	props contracts.BlockEditorProps,
+	ro richBlockRenderOpts,
+) {
+	placeholder := ro.placeholder
+	headingLevel := ro.headingLevel
+	checkedStrike := ro.checkedStrike
+	tightVertical := ro.tightVertical
+
+	st := e.getOrSyncRichState(blk)
+	if st.reg != nil {
+		if e.inlineMathEditBlockID == blk.ID {
+			st.reg.activeMathKey = e.inlineMathEditKey
+		} else {
+			st.reg.activeMathKey = ""
+		}
+	}
+	metrics := contracts.MetricsFor(props.Typography)
+
+	fontSize := metrics.BodySize
+	fontWeight := 400
+	lineHeight := metrics.LineHeight
+	topPad := float32(3)
+	bottomPad := float32(3)
+	if ro.tableCell {
+		fontSize = max(13, metrics.BodySize-1)
+		lineHeight = 1.45
+		topPad = 0
+		bottomPad = 0
+		if ro.tableHeader {
+			fontWeight = 600
+		}
+	}
+	switch headingLevel {
+	case 1:
+		fontSize = metrics.H1Size
+		fontWeight = int(metrics.HeadingWeight)
+		lineHeight = 1.32
+		topPad = 14
+		bottomPad = 4
+	case 2:
+		fontSize = metrics.H2Size
+		fontWeight = int(metrics.HeadingWeight)
+		lineHeight = 1.35
+		topPad = 12
+		bottomPad = 3
+	case 3:
+		fontSize = metrics.H3Size
+		fontWeight = int(metrics.HeadingWeight)
+		lineHeight = 1.38
+		topPad = 8
+		bottomPad = 2
+	case 4:
+		fontSize = metrics.H4Size
+		fontWeight = int(metrics.HeadingWeight)
+		lineHeight = 1.4
+		topPad = 6
+		bottomPad = 2
+	case 5, 6:
+		hm := theme.HeadingMetrics(headingLevel)
+		fontSize = hm.Size
+		fontWeight = theme.HeadingWeight(headingLevel)
+		lineHeight = 1.44
+		topPad = 4
+		bottomPad = 2
+	}
+	if props.Compact {
+		topPad *= 0.5
+		bottomPad *= 0.5
+	}
+	if tightVertical {
+		topPad = 2
+		bottomPad = 2
+	}
+
+	textCol := theme.Text()
+	if checkedStrike {
+		textCol = theme.TodoDone()
+	}
+
+	rtTheme := &richtext.Theme{
+		Text:           textCol,
+		Muted:          theme.TextPlaceholder(),
+		Link:           theme.Link(),
+		Caret:          theme.Caret(),
+		Selection:      theme.Selection(),
+		CodeFont:       theme.MonoFamily(),
+		CodeSize:       0.90,
+		Code:           theme.CodeText(),
+		CodeBackground: theme.CodeChip(),
+		QuoteBar:       theme.QuoteBar(),
+		QuoteText:      theme.TextCaption(),
+	}
+
+	blockMatches := e.matchesForBlock(blk.ID)
+	spansVer := e.findVersion*100000 + e.find.Current + 1 + e.commentStyleVersion(props)*17
+	if ro.tableHeader {
+		spansVer += 3
+	}
+	activeCommentTID := e.activeCommentThreadID(props)
+
+	opts := richtext.EditorOptions{
+		Label:        blk.Type,
+		Placeholder:  placeholder,
+		ReadOnly:     props.ReadOnly,
+		NoMarkdown:   true,
+		NoScrollbar:  true,
+		Font:         ui.Font{Family: theme.UIFamily(), Size: fontSize, Weight: fontWeight, LineHeight: lineHeight},
+		Theme:        rtTheme,
+		SpansVersion: spansVer,
+		TagStyle: func(tag string, s *ui.Span) {
+			StyleNoteLinkSpan(tag, s)
+			StyleInlineMathSpan(tag, s, st.reg)
+			StyleCommentSpan(tag, s, func(tid string) bool {
+				return e.isOpenCommentThread(tid, props)
+			}, activeCommentTID)
+		},
+		Spans: func(paraIdx int, _ richtext.ParagraphStyle, spans []ui.Span) []ui.Span {
+			spans = NormalizeAttachmentBaselineSpans(spans)
+			// Note: checkedStrike uses an optically centered DrawOver line instead of
+			// spans[i].Strikethrough, because native baseline strikethrough sits too low on CJK glyphs.
+			if len(blockMatches) == 0 {
+				return spans
+			}
+			paraStart := 0
+			idx := 0
+			for start := range st.doc.Text().Paragraphs() {
+				if idx == paraIdx {
+					paraStart = start
+					break
+				}
+				idx++
+			}
+			return HighlightSpansForMatches(spans, paraStart, blockMatches, e.find.Current)
+		},
+		OnLink: func(rawURL string) {
+			if strings.HasPrefix(rawURL, noteLinkScheme) {
+				key := strings.TrimPrefix(rawURL, noteLinkScheme)
+				if nl, ok := st.reg.noteLinks[key]; ok && e.deps.OnOpenNoteLink != nil {
+					e.clearNoteLinkHover()
+					e.deps.OnOpenNoteLink(
+						attrStr(nl.Attrs, "targetId"),
+						attrStr(nl.Attrs, "label"),
+						attrStr(nl.Attrs, "heading"),
+					)
+				}
+				return
+			}
+			if strings.HasPrefix(rawURL, inlineMathScheme) {
+				key := strings.TrimPrefix(rawURL, inlineMathScheme)
+				if im, ok := st.reg.inlineMaths[key]; ok {
+					e.openInlineMathPopover(blk.ID, key, attrStr(im.Attrs, "latex"))
+				}
+				return
+			}
+			if ui.SafeToOpen(rawURL) {
+				c.Services().OpenURL(rawURL)
+			}
+		},
+		OnLinkCommand: func() {
+			if !props.ReadOnly {
+				e.toolbarDropdown = tbDropLink
+				e.linkInputBlock = blk.ID
+				curLink := st.doc.Formatting().Link
+				if curLink != "" && !strings.HasPrefix(curLink, noteLinkScheme) && !strings.HasPrefix(curLink, inlineMathScheme) {
+					e.linkInputText = curLink
+				} else {
+					e.linkInputText = ""
+				}
+				e.linkInputFocus = true
+				e.linkSelectedIdx = 0
+				e.linkNoteNavigated = false
+				e.invalidate()
+			}
+		},
+		OnKey: func(key ui.Key, mods ui.Modifiers) bool {
+			return e.handleRichBlockKey(c, blk, st, key, mods, props)
+		},
+		OnCommand: func(name string) bool {
+			return e.handleRichBlockCommand(c, blk, st, name, props)
+		},
+	}
+
+	wrap := ui.Column(c).Padding(topPad, 0, bottomPad, 0).Gap(4)
+	wrap.Children(func() {
+		ed := richtext.EditorBase(c.Key("rt-"+blk.ID), st.doc, opts)
+		minH := max(22, fontSize*lineHeight+4)
+		extraH := float32(4)
+		if ro.tableCell {
+			minH = max(20, fontSize*lineHeight)
+			extraH = 2
+		}
+		var blockH float32
+		if h, ok := st.doc.ContentHeight(); ok && h > 0 {
+			blockH = max(minH, h+extraH)
+			ed.Height(blockH)
+		} else {
+			availW := e.estimateRichBlockWidth(ro)
+			viewTop := e.scroll.Y - 300
+			viewBot := e.scroll.Y + max(e.frameViewportH, 800) + 500
+			nearViewport := e.frameEstY >= viewTop && e.frameEstY <= viewBot
+			docVer := st.doc.Version()
+			dw := st.estW - availW
+			if dw < 0 {
+				dw = -dw
+			}
+			df := st.estFontSize - fontSize
+			if df < 0 {
+				df = -df
+			}
+			if st.estH > 0 && st.estVer == docVer && dw < 1 && df < 0.01 && (!nearViewport || st.estExact) {
+				blockH = max(minH, st.estH+extraH)
+			} else {
+				var estH float32
+				if nearViewport {
+					estH = e.estimateRichBlockFirstFrameHeight(st.doc.Text(), opts, rtTheme, availW, minH)
+				} else {
+					estH = estimateRichBlockFastHeight(st.doc.Text(), opts.Font, availW, minH)
+				}
+				st.estH = estH
+				st.estW = availW
+				st.estFontSize = fontSize
+				st.estVer = docVer
+				st.estExact = nearViewport
+				blockH = max(minH, estH+extraH)
+			}
+			ed.Height(blockH)
+			if nearViewport && !st.settleRequested {
+				st.settleRequested = true
+				e.needsMeasureSettle = true
+			}
+		}
+		e.frameEstY += blockH + topPad + bottomPad + 2
+
+		if e.requestFocusBlockID == blk.ID {
+			ed.Focus()
+			e.focusedBlockID = blk.ID
+			e.requestFocusBlockID = ""
+		}
+
+		if ed.Focused() && (e.requestFocusBlockID == "" || e.requestFocusBlockID == blk.ID) && e.requestSelectFocusID == "" {
+			if e.selectedBlockID != "" {
+				e.selectedBlockID = ""
+			}
+			e.dismissedSelectedBlockID = ""
+			e.lastSelectedFocusedID = ""
+			if e.focusedBlockID != "" && e.focusedBlockID != blk.ID {
+				if e.slashMenu.open && e.slashMenu.blockID != blk.ID {
+					e.slashMenu.open = false
+				}
+				if e.linkMenu.open && e.linkMenu.blockID != blk.ID {
+					e.linkMenu.open = false
+				}
+			}
+			e.focusedBlockID = blk.ID
+			if fLoc, okF := e.doc.FindBlock(blk.ID); okF {
+				if fTbl, rI, cI, inT := EnclosingTableCell(fLoc); inT {
+					e.focusedTableID = fTbl.ID
+					e.focusedTableRow = rI
+					e.focusedTableCol = cI
+				}
+			}
+			if b := ed.Bounds(); b.W > 0 || b.H > 0 {
+				e.focusedAnchorBounds = b
+			}
+			if r, ok := st.doc.CaretRect(); ok {
+				e.focusedCaretRect = r
+			}
+			e.anyEditorFocused = true
+		} else if ed.Focused() {
+			e.anyEditorFocused = true
+		} else if e.focusedBlockID == blk.ID {
+			if b := ed.Bounds(); b.W > 0 || b.H > 0 {
+				e.focusedAnchorBounds = b
+			}
+		}
+
+		if ed.Changed() || st.doc.Version() != st.syncedVer {
+			e.syncRichDocToAST(blk, st, props)
+		}
+
+		hasLinks := hasAnyNoteLink(blk.Inlines)
+		hasOpenComments := hasAnyOpenCommentInlines(blk.Inlines, func(tid string) bool {
+			return e.isOpenCommentThread(tid, props)
+		})
+		if hasOpenComments {
+			edFont := opts.Font
+			wrap.HandleInput(func(ev ui.InputEvent) bool {
+				e.checkInlineCommentClick(blk, st, ed, edFont, ev, props)
+				return false
+			})
+		}
+		if hasLinks || checkedStrike || hasOpenComments {
+			drawFont := opts.Font
+			plainForStrike := ""
+			if checkedStrike {
+				plainForStrike = st.doc.Text().String()
+			}
+			strikeCol := design.Alpha(theme.TodoDone(), 0.85)
+			ed.DrawOver(func(pt *ui.Painter, r ui.Rect) {
+				if hasOpenComments {
+					e.drawInlineCommentUnderlines(pt, r, st, drawFont, props)
+				}
+				if checkedStrike && strings.TrimSpace(plainForStrike) != "" {
+					for _, lr := range computeTodoStrikeLines(plainForStrike, drawFont, r.W) {
+						pt.Fill(ui.Rect{
+							X: r.X + lr.X,
+							Y: r.Y + lr.Y,
+							W: lr.W,
+							H: lr.H,
+						}, strikeCol, 0.5)
+					}
+				}
+				if hasLinks {
+					e.drawInlineNoteLinkIcons(pt, r, st, drawFont)
+				}
+			})
+		}
+
+		if hasResolvedNoteLink(blk.Inlines) {
+			e.trackInlineNoteLinkHover(c, blk, st, ed, opts.Font)
+		}
+	})
+}
+
+func trimLeadingRunesFromInlines(inlines []InlineNode, dropRunes int) []InlineNode {
+	if dropRunes <= 0 {
+		return cloneInlines(inlines)
+	}
+	var out []InlineNode
+	rem := dropRunes
+	for _, in := range inlines {
+		if rem <= 0 {
+			out = append(out, in.Clone())
+			continue
+		}
+		if in.Type != "text" {
+			n := utf8.RuneCountInString(InlinesPlainText([]InlineNode{in}))
+			if n <= rem {
+				rem -= n
+			} else {
+				rem = 0
+				out = append(out, in.Clone())
+			}
+			continue
+		}
+		rs := []rune(in.Text)
+		if len(rs) <= rem {
+			rem -= len(rs)
+			continue
+		}
+		cp := in.Clone()
+		cp.Text = string(rs[rem:])
+		rem = 0
+		out = append(out, cp)
+	}
+	return out
+}
+
+func (e *BlockEditor) withNarrowedWidth(delta float32, fn func()) {
+	prev := e.curPaperInnerW
+	if prev > 0 && delta > 0 {
+		e.curPaperInnerW = max(100, prev-delta)
+	}
+	fn()
+	e.curPaperInnerW = prev
+}
+
+func (e *BlockEditor) estimateRichBlockWidth(ro richBlockRenderOpts) float32 {
+	w := e.curPaperInnerW
+	if w <= 0 {
+		w = 680
+	}
+	if e.renderingColList != nil && e.renderingColIdx >= 0 && e.renderingColIdx < len(e.renderingColList.Children) {
+		col := e.renderingColList.Children[e.renderingColIdx]
+		n := len(e.renderingColList.Children)
+		if n > 1 {
+			pct := 100.0 / float64(n)
+			if col != nil {
+				if v, ok := col.Attrs["width"].(float64); ok && v > 0 && v <= 100 {
+					pct = v
+				}
+			}
+			w = (w - float32(n-1)*16) * float32(pct/100.0)
+		}
+	}
+	if ro.tableCell {
+		return max(100, w/3)
+	}
+	return max(120, w)
+}
+
+func estimateRichBlockFastHeight(
+	txt richtext.Text,
+	baseFont ui.Font,
+	availW float32,
+	minH float32,
+) float32 {
+	if txt.Len() == 0 {
+		return minH
+	}
+	lineH := baseFont.Size * baseFont.LineHeight
+	if lineH <= 0 {
+		lineH = minH
+	}
+	if availW < 40 {
+		availW = 40
+	}
+	var totalH float32
+	for _, para := range txt.Paragraphs() {
+		if len(para.Runs) == 0 {
+			totalH += lineH
+			continue
+		}
+		var runW float32
+		for _, r := range para.Runs {
+			if at := r.Attributes.Attachment; at != nil && at.Width > 0 {
+				runW += min(at.Width, availW)
+				continue
+			}
+			for _, ch := range r.Text {
+				if ch >= 0x1100 {
+					runW += baseFont.Size
+				} else {
+					runW += baseFont.Size * 0.56
+				}
+			}
+		}
+		lines := int(runW/availW) + 1
+		if lines < 1 {
+			lines = 1
+		}
+		totalH += float32(lines) * lineH
+	}
+	if totalH < minH {
+		return minH
+	}
+	return totalH
+}
+
+func (e *BlockEditor) estimateRichBlockFirstFrameHeight(
+	txt richtext.Text,
+	opts richtext.EditorOptions,
+	rtTheme *richtext.Theme,
+	availW float32,
+	minH float32,
+) float32 {
+	if txt.Len() == 0 {
+		return minH
+	}
+	baseFont := opts.Font
+	codeFamily := ""
+	codeScale := float32(0.90)
+	if rtTheme != nil {
+		codeFamily = rtTheme.CodeFont
+		if rtTheme.CodeSize > 0 {
+			codeScale = rtTheme.CodeSize
+		}
+	}
+	var totalH float32
+	for _, para := range txt.Paragraphs() {
+		if len(para.Runs) == 0 {
+			totalH += baseFont.Size * baseFont.LineHeight
+			continue
+		}
+		spans := make([]ui.Span, 0, len(para.Runs))
+		for _, r := range para.Runs {
+			if r.Text == "" {
+				continue
+			}
+			sp := ui.Span{
+				Text:   r.Text,
+				Font:   r.Attributes.Font,
+				Size:   r.Attributes.Size,
+				Weight: r.Attributes.Weight,
+				Italic: r.Attributes.Italic,
+			}
+			if r.Attributes.Code {
+				if codeFamily != "" {
+					sp.Font = codeFamily
+				}
+				if sp.Size == 0 {
+					sp.Size = baseFont.Size * codeScale
+				}
+				sp.Radius = max(3, sp.Size/4)
+			}
+			if r.Attributes.Tag != "" && opts.TagStyle != nil {
+				opts.TagStyle(r.Attributes.Tag, &sp)
+			}
+			if at := r.Attributes.Attachment; at != nil && at.Width > 0 {
+				w, h := at.Width, at.Height
+				if availW > 0 && w > availW {
+					h = h * availW / w
+					w = availW
+				}
+				sp.ObjectWidth = w
+				sp.ObjectHeight = h
+			}
+			spans = append(spans, sp)
+		}
+		if len(spans) == 0 {
+			totalH += baseFont.Size * baseFont.LineHeight
+			continue
+		}
+		layout := ui.ShapeRichTextWith(spans, baseFont, ui.TextShape{Width: availW})
+		_, lh := layout.Size()
+		if lh <= 0 {
+			lh = baseFont.Size * baseFont.LineHeight
+		}
+		totalH += lh
+	}
+	if totalH < minH {
+		return minH
+	}
+	return totalH
+}
+
+func (e *BlockEditor) syncRichDocToAST(blk *BlockNode, st *blockRichState, props contracts.BlockEditorProps) {
+	e.markTypingHideHandles()
+	if len(e.selectedBlockIDs) > 0 {
+		clear(e.selectedBlockIDs)
+	}
+	before := e.doc.Clone()
+	anchor, caret := st.doc.Selection()
+	rawText := st.doc.Text()
+	nlModified, nlDeletedCaret := hasModifiedNoteLinkRun(rawText, st.reg)
+	newInlines := RichTextToInlines(rawText, st.reg)
+
+	if nlModified {
+		nextCaret := caret
+		if nlDeletedCaret >= 0 {
+			nextCaret = nlDeletedCaret
+		}
+		blk.Inlines = newInlines
+		e.history.Push(before, blk.ID, anchor, caret, "", e.now())
+		e.rebuildRichStateFromAST(blk, nextCaret)
+		if nextSt, okSt := e.richStates[blk.ID]; okSt && nextSt != nil && nextSt.doc != nil {
+			nextSt.doc.SetTypingAttributes(richtext.Attributes{})
+			if nlDeletedCaret < 0 {
+				e.updateInlineMenuTrigger(blk, nextSt)
+			}
+		}
+		e.emitChange(props)
+		e.invalidate()
+		return
+	}
+
+	// 1a. Check inline math shortcut ($...$)
+	if converted, didMath := ConvertInlineMathShortcut(newInlines); didMath {
+		blk.Inlines = converted
+		e.history.Push(before, blk.ID, anchor, caret, "", e.now())
+		e.rebuildRichStateFromAST(blk, -1)
+		e.emitChange(props)
+		return
+	}
+
+	// 1b. Check live inline Markdown delimiters (**bold**, __bold__, *italic*, `code`, ~~strike~~)
+	if mdConverted, newCaret, baseMarks, didMD := ConvertInlineMarkdownShortcut(newInlines, caret); didMD {
+		// Record coalesced typing up to literal delimiters, then push exact literal state right before
+		// auto-formatting so a single ⌘Z restores the literal Markdown characters!
+		blk.Inlines = newInlines
+		e.history.Push(before, blk.ID, anchor, caret, "type:"+blk.ID, e.now())
+		beforeAuto := e.doc.Clone()
+		e.history.Push(beforeAuto, blk.ID, caret, caret, "", e.now())
+
+		blk.Inlines = mdConverted
+		e.rebuildRichStateFromAST(blk, newCaret)
+		if nextSt, okSt := e.richStates[blk.ID]; okSt && nextSt != nil && nextSt.doc != nil {
+			nextSt.doc.SetTypingAttributes(marksToRichAttrs(baseMarks, nextSt.reg))
+		}
+		e.closeInlineMenus()
+		e.emitChange(props)
+		e.invalidate()
+		return
+	}
+
+	// 1c. Check live inline Markdown link shortcut ([label](https://...))
+	if linkConverted, newCaret, baseMarks, didLink := ConvertInlineLinkShortcut(newInlines, caret); didLink {
+		blk.Inlines = newInlines
+		e.history.Push(before, blk.ID, anchor, caret, "type:"+blk.ID, e.now())
+		beforeAuto := e.doc.Clone()
+		e.history.Push(beforeAuto, blk.ID, caret, caret, "", e.now())
+
+		blk.Inlines = linkConverted
+		e.rebuildRichStateFromAST(blk, newCaret)
+		if nextSt, okSt := e.richStates[blk.ID]; okSt && nextSt != nil && nextSt.doc != nil {
+			nextSt.doc.SetTypingAttributes(marksToRichAttrs(baseMarks, nextSt.reg))
+		}
+		e.closeInlineMenus()
+		e.emitChange(props)
+		e.invalidate()
+		return
+	}
+
+	// 1d. Check live closed wikilink shortcut ([[Title]], [[Title#Heading]], [[Title|Alias]])
+	if wl, okWL := findClosedWikilinkAtCaret(newInlines, caret); okWL {
+		blk.Inlines = newInlines
+		st.syncedVer = st.doc.Version()
+		if e.tryConvertClosedWikilink(blk, st, before, anchor, caret, wl, props) {
+			return
+		}
+	}
+
+	blk.Inlines = newInlines
+	st.syncedVer = st.doc.Version()
+
+	// 2a. Check instant Markdown heading shortcuts (# .. ####) inside any Toggle summary!
+	if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") && len(blk.Inlines) > 0 {
+		plain := InlinesPlainText(blk.Inlines)
+		if !strings.Contains(plain, "\n") {
+			matchedLvl := 0
+			prefixRunes := 0
+			for lvl := 4; lvl >= 1; lvl-- {
+				p1 := strings.Repeat("#", lvl) + " "
+				p2 := ">" + p1
+				if strings.HasPrefix(plain, p1) {
+					matchedLvl = lvl
+					prefixRunes = utf8.RuneCountInString(p1)
+					break
+				}
+				if strings.HasPrefix(plain, p2) {
+					matchedLvl = lvl
+					prefixRunes = utf8.RuneCountInString(p2)
+					break
+				}
+			}
+			if matchedLvl > 0 {
+				if loc, ok := e.doc.FindBlock(blk.ID); ok && loc.Parent != nil &&
+					(loc.Parent.Type == "toggleBlock" || loc.Parent.Type == "toggleHeading") {
+					parent := loc.Parent
+					open := parent.IsToggleOpen()
+					parent.Type = "toggleHeading"
+					parent.SetAttr("level", matchedLvl)
+					parent.SetAttr("open", open)
+					blk.Inlines = trimLeadingRunesFromInlines(blk.Inlines, prefixRunes)
+					newCaret := max(0, caret-prefixRunes)
+					e.history.Push(before, blk.ID, anchor, caret, "", e.now())
+					e.rebuildRichStateFromAST(blk, newCaret)
+					e.closeInlineMenus()
+					e.emitChange(props)
+					e.invalidate()
+					return
+				}
+			}
+		}
+	}
+
+	// 2b. Check instant Markdown block shortcuts when editing a paragraph
+	if blk.Type == "paragraph" && len(blk.Inlines) > 0 {
+		plain := InlinesPlainText(blk.Inlines)
+		if !strings.Contains(plain, "\n") {
+			if sc := DetectMarkdownBlockShortcut(plain); sc.Matched {
+				e.history.Push(before, blk.ID, anchor, caret, "", e.now())
+				e.applyMarkdownShortcut(blk, sc, props)
+				return
+			}
+		}
+	}
+
+	// 3. Push coalesced typing undo entry
+	e.history.Push(before, blk.ID, anchor, caret, "type:"+blk.ID, e.now())
+	e.emitChange(props)
+
+	// 4. Detect "/", "[[", "@" completion triggers at caret
+	e.updateInlineMenuTrigger(blk, st)
+}
+
+func (e *BlockEditor) applyMarkdownShortcut(blk *BlockNode, sc MarkdownShortcutResult, props contracts.BlockEditorProps) {
+	loc, ok := e.doc.FindBlock(blk.ID)
+	if !ok || loc.List == nil {
+		return
+	}
+	var next *BlockNode
+	focusID := ""
+	switch sc.TargetKind {
+	case "h1", "h2", "h3", "h4", "h5", "h6":
+		lvl := int(sc.TargetKind[1] - '0')
+		next = NewHeadingBlock(lvl, sc.Remaining)
+		focusID = next.ID
+	case "toggleH1", "toggleH2", "toggleH3", "toggleH4":
+		lvl := int(sc.TargetKind[7] - '0')
+		next = NewToggleHeadingBlock(lvl, sc.Remaining, true)
+		if sum, _ := next.ToggleParts(); sum != nil {
+			focusID = sum.ID
+		}
+	case "blockquote":
+		next = NewBlockquoteBlock(sc.Remaining)
+		focusID = next.Children[0].ID
+	case "bulletList":
+		next = NewBulletListBlock(sc.Remaining)
+		focusID = next.Children[0].Children[0].ID
+	case "orderedList":
+		next = NewOrderedListBlock(sc.StartNum, sc.Remaining)
+		focusID = next.Children[0].Children[0].ID
+	case "taskList":
+		next = NewTaskListBlock(sc.Checked, sc.Remaining)
+		focusID = next.Children[0].Children[0].ID
+	case "codeBlock":
+		next = NewCodeBlock(sc.Language, "")
+		focusID = next.ID
+	case "horizontalRule":
+		hr := NewHorizontalRuleBlock()
+		after := NewParagraphBlock("")
+		e.doc.ReplaceBlock(blk.ID, hr, after)
+		delete(e.richStates, blk.ID)
+		e.requestFocusBlockID = after.ID
+		e.closeInlineMenus()
+		e.emitChange(props)
+		return
+	case "blockMath":
+		next = NewBlockMathBlock("")
+		focusID = next.ID
+		e.beginBlockMathEdit(next, e.focusedAnchorBounds)
+	default:
+		return
+	}
+	delete(e.richStates, blk.ID)
+	(*loc.List)[loc.Index] = next
+	if focusID != "" {
+		e.requestFocusBlockID = focusID
+	}
+	e.closeInlineMenus()
+	e.emitChange(props)
+}
+
+func (e *BlockEditor) rebuildRichStateFromAST(blk *BlockNode, caretAt int) {
+	reg := newInlineRegistry()
+	txt := InlinesToRichText(blk.Inlines, reg)
+	st, ok := e.richStates[blk.ID]
+	if !ok {
+		st = &blockRichState{doc: richtext.NewDocument(txt), reg: reg, darkCached: theme.Dark()}
+		e.richStates[blk.ID] = st
+	} else {
+		st.reg = reg
+		st.doc.SetText(txt)
+		st.darkCached = theme.Dark()
+	}
+	if caretAt >= 0 {
+		pos := min(caretAt, txt.Len())
+		st.doc.SetSelection(pos, pos)
+	}
+	st.syncedVer = st.doc.Version()
+}
+
+func (e *BlockEditor) deleteSubtreeStates(blk *BlockNode) {
+	if blk == nil {
+		return
+	}
+	delete(e.richStates, blk.ID)
+	delete(e.codeStates, blk.ID)
+	for _, ch := range blk.Children {
+		e.deleteSubtreeStates(ch)
+	}
+}
+
+func (e *BlockEditor) selectAllBlocks() {
+	if e.doc == nil || len(e.doc.Blocks) == 0 {
+		return
+	}
+	e.selectedBlockID = ""
+	clear(e.selectedBlockIDs)
+	for _, b := range e.doc.Blocks {
+		if b != nil {
+			e.selectedBlockIDs[b.ID] = true
+		}
+	}
+	e.toolbarDropdown = tbDropNone
+	e.closeInlineMenus()
+	e.invalidate()
+}
+
+func (e *BlockEditor) copySelectedBlocks(c *ui.Context) bool {
+	if c == nil || e.doc == nil || len(e.selectedBlockIDs) == 0 {
+		return false
+	}
+	var chosen []*BlockNode
+	for _, b := range e.doc.Blocks {
+		if b != nil && e.selectedBlockIDs[b.ID] {
+			chosen = append(chosen, b.Clone())
+		}
+	}
+	if len(chosen) == 0 {
+		return false
+	}
+	md := tiptap.DocToMarkdown(EncodeDocument(&DocumentAST{Blocks: chosen}))
+	c.WriteClipboard(md)
+	return true
+}
+
+func (e *BlockEditor) deleteSelectedBlocks(props contracts.BlockEditorProps) bool {
+	if props.ReadOnly || e.doc == nil || len(e.selectedBlockIDs) == 0 {
+		return false
+	}
+	var nextFocus *BlockNode
+	changed := e.mutateStructural(props, func() bool {
+		var kept []*BlockNode
+		removed := 0
+		for _, b := range e.doc.Blocks {
+			if b == nil {
+				continue
+			}
+			if e.selectedBlockIDs[b.ID] {
+				e.deleteSubtreeStates(b)
+				removed++
+				continue
+			}
+			kept = append(kept, b)
+		}
+		if removed == 0 {
+			return false
+		}
+		if len(kept) == 0 {
+			newP := NewParagraphBlock("")
+			kept = []*BlockNode{newP}
+			nextFocus = newP
+		} else {
+			nextFocus = kept[0]
+		}
+		e.doc.Blocks = kept
+		return true
+	})
+	clear(e.selectedBlockIDs)
+	e.selectedBlockID = ""
+	if changed && nextFocus != nil {
+		e.focusBlockWithCaret(nextFocus, false)
+	}
+	return changed
+}
+
+func (e *BlockEditor) focusTableCell(tbl *BlockNode, rIdx, cIdx int, atEnd bool) {
+	if tbl == nil || tbl.Type != "table" || len(tbl.Children) == 0 {
+		return
+	}
+	rIdx = clampInt(rIdx, 0, len(tbl.Children)-1)
+	row := tbl.Children[rIdx]
+	if row == nil || len(row.Children) == 0 {
+		return
+	}
+	cIdx = clampInt(cIdx, 0, len(row.Children)-1)
+	cell := row.Children[cIdx]
+	if cell == nil {
+		return
+	}
+	if len(cell.Children) == 0 {
+		cell.Children = []*BlockNode{NewParagraphBlock("")}
+	}
+	e.focusedTableID = tbl.ID
+	e.focusedTableRow = rIdx
+	e.focusedTableCol = cIdx
+	e.focusBlockWithCaret(cell, atEnd)
+}
+
+func (e *BlockEditor) pasteStructuredBlocks(blk *BlockNode, st *blockRichState, pasted []*BlockNode, props contracts.BlockEditorProps) bool {
+	if props.ReadOnly || blk == nil || st == nil || len(pasted) == 0 {
+		return false
+	}
+	loc, ok := e.doc.FindBlock(blk.ID)
+	if !ok || loc.List == nil {
+		return false
+	}
+	a, z := st.doc.Selection()
+	lo, hi := min(a, z), max(a, z)
+	full := st.doc.Text()
+	if st.doc.Version() != st.syncedVer {
+		blk.Inlines = RichTextToInlines(full, st.reg)
+	}
+	before := e.doc.Clone()
+	leftInlines := RichTextToInlines(full.Slice(0, lo), st.reg)
+	rightInlines := RichTextToInlines(full.Slice(hi, full.Len()), st.reg)
+
+	// If pasting inside a listItem / taskItem, unwrap that item into a paragraph first so multi-block
+	// Markdown (headings, code blocks, tables, lists) inserts cleanly at the parent block list level.
+	targetBlk := blk
+	targetLoc := loc
+	if loc.Parent != nil && (loc.Parent.Type == "listItem" || loc.Parent.Type == "taskItem") {
+		if unwrappedID, did := e.doc.ConvertBlock(blk.ID, "paragraph"); did {
+			if uLoc, okU := e.doc.FindBlock(unwrappedID); okU && uLoc.List != nil {
+				targetBlk = uLoc.Block
+				targetLoc = uLoc
+			}
+		}
+	} else if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") && loc.Parent != nil {
+		targetBlk.Inlines = leftInlines
+		e.rebuildRichStateFromAST(targetBlk, lo)
+		insertAfter := loc.Parent.ID
+		for _, pb := range pasted {
+			e.doc.InsertBlockAfter(insertAfter, pb)
+			insertAfter = pb.ID
+		}
+		if len(rightInlines) > 0 {
+			tailP := &BlockNode{ID: nextBlockID(), Type: "paragraph", Inlines: rightInlines}
+			e.doc.InsertBlockAfter(insertAfter, tailP)
+		}
+		lastPasted := pasted[len(pasted)-1]
+		e.focusEndOfPastedBlock(lastPasted, props)
+		e.history.Push(before, blk.ID, a, z, "", e.now())
+		if e.find.open {
+			e.recomputeFindMatches()
+		}
+		e.closeInlineMenus()
+		e.emitChange(props)
+		e.invalidate()
+		return true
+	}
+
+	var replacements []*BlockNode
+	if !(targetBlk.Type == "paragraph" && len(leftInlines) == 0) {
+		headCopy := targetBlk.Clone()
+		headCopy.Inlines = leftInlines
+		replacements = append(replacements, headCopy)
+	}
+	replacements = append(replacements, pasted...)
+	if len(rightInlines) > 0 {
+		replacements = append(replacements, &BlockNode{
+			ID:      nextBlockID(),
+			Type:    "paragraph",
+			Inlines: rightInlines,
+		})
+	}
+	delete(e.richStates, blk.ID)
+	delete(e.richStates, targetBlk.ID)
+	*targetLoc.List = slices.Replace(*targetLoc.List, targetLoc.Index, targetLoc.Index+1, replacements...)
+
+	lastPasted := pasted[len(pasted)-1]
+	e.focusEndOfPastedBlock(lastPasted, props)
+	e.history.Push(before, blk.ID, a, z, "", e.now())
+	if e.find.open {
+		e.recomputeFindMatches()
+	}
+	e.closeInlineMenus()
+	e.emitChange(props)
+	e.invalidate()
+	return true
+}
+
+func (e *BlockEditor) focusEndOfPastedBlock(lastPasted *BlockNode, props contracts.BlockEditorProps) {
+	if lastPasted == nil {
+		return
+	}
+	if lastTarget := lastInlineBearingBlock(lastPasted); lastTarget != nil {
+		if lastTarget.Type == "codeBlock" {
+			cs := e.getOrSyncCodeState(lastTarget, props.ReadOnly)
+			end := cs.edState.Buffer.Len()
+			cs.edState.Select(end, end)
+			e.focusedBlockID = lastTarget.ID
+			e.requestFocusBlockID = lastTarget.ID
+			return
+		}
+		endRunes := inlinesRichRuneLen(lastTarget.Inlines)
+		e.rebuildRichStateFromAST(lastTarget, endRunes)
+		e.focusedBlockID = lastTarget.ID
+		e.requestFocusBlockID = lastTarget.ID
+		if tLoc, okT := e.doc.FindBlock(lastTarget.ID); okT {
+			if tbl, rI, cI, inT := EnclosingTableCell(tLoc); inT {
+				e.focusedTableID = tbl.ID
+				e.focusedTableRow = rI
+				e.focusedTableCol = cI
+			}
+		}
+		return
+	}
+	e.focusBlockWithCaret(lastPasted, true)
+}
+
+func (e *BlockEditor) handleRichBlockKey(c *ui.Context, blk *BlockNode, st *blockRichState, key ui.Key, mods ui.Modifiers, props contracts.BlockEditorProps) bool {
+	if e.slashMenu.open && e.slashMenu.blockID == blk.ID {
+		if e.handleSlashMenuKeyWithContext(c, key, props) {
+			return true
+		}
+	}
+	if e.linkMenu.open && e.linkMenu.blockID == blk.ID {
+		if e.handleNoteLinkMenuKey(key, props) {
+			return true
+		}
+	}
+
+	if mods == ui.Cmd && key == ui.KeyF {
+		e.OpenFindReplace(false)
+		return true
+	}
+	if mods == (ui.Cmd|ui.Alt) && key == ui.KeyF {
+		e.OpenFindReplace(true)
+		return true
+	}
+	if mods == ui.Cmd && key == ui.KeyZ {
+		e.Undo()
+		return true
+	}
+	if mods == (ui.Cmd|ui.Shift) && key == ui.KeyZ {
+		e.Redo()
+		return true
+	}
+
+	// Multi-block selection shortcuts (Backspace/Delete, ⌘C, ⌘X, ⌘V, ⌘⇧V)
+	if len(e.selectedBlockIDs) > 0 {
+		if mods == ui.Cmd && key == ui.KeyC {
+			e.copySelectedBlocks(c)
+			return true
+		}
+		if !props.ReadOnly && mods == ui.Cmd && key == ui.KeyX {
+			e.copySelectedBlocks(c)
+			e.deleteSelectedBlocks(props)
+			return true
+		}
+		if !props.ReadOnly && key == ui.KeyV {
+			if mods == (ui.Cmd|ui.Shift) || mods == (ui.Cmd|ui.Shift|ui.Alt) {
+				return e.pasteOverSelectedBlocks(c, true, props)
+			}
+			if mods == ui.Cmd {
+				return e.pasteOverSelectedBlocks(c, false, props)
+			}
+		}
+		if !props.ReadOnly && mods == 0 && (key == ui.KeyBackspace || key == ui.KeyDelete) {
+			return e.deleteSelectedBlocks(props)
+		}
+		if mods == ui.Cmd && key == ui.KeyA {
+			return true
+		}
+	}
+
+	// Progressive ⌘+A:
+	// 1st press selects all text [0..n] in the current block (when n > 0 and not already fully selected);
+	// 2nd press (or 1st press on an empty block) selects all top-level blocks in the document!
+	if mods == ui.Cmd && key == ui.KeyA {
+		a, z := st.doc.Selection()
+		lo, hi := min(a, z), max(a, z)
+		n := st.doc.Text().Len()
+		if n > 0 && !(lo == 0 && hi == n) {
+			return false
+		}
+		e.selectAllBlocks()
+		return true
+	}
+
+	if mods == ui.Cmd && key == ui.KeyEnter {
+		if props.OnSubmitShortcut != nil {
+			props.OnSubmitShortcut()
+			return true
+		}
+		if !props.ReadOnly {
+			if loc, ok := e.doc.FindBlock(blk.ID); ok {
+				if tbl, _, _, inTbl := EnclosingTableCell(loc); inTbl {
+					var newP *BlockNode
+					e.mutateStructural(props, func() bool {
+						blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+						st.syncedVer = st.doc.Version()
+						newP = NewParagraphBlock("")
+						e.doc.InsertBlockAfter(tbl.ID, newP)
+						return true
+					})
+					if newP != nil {
+						e.rebuildRichStateFromAST(newP, 0)
+						e.focusedBlockID = newP.ID
+						e.requestFocusBlockID = newP.ID
+						e.invalidate()
+					}
+					return true
+				}
+				if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") &&
+					loc.Parent != nil && (loc.Parent.Type == "toggleBlock" || loc.Parent.Type == "toggleHeading") {
+					toggle := loc.Parent
+					a, z := st.doc.Selection()
+					e.mutateStructural(props, func() bool {
+						blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+						st.syncedVer = st.doc.Version()
+						toggle.SetToggleOpen(!toggle.IsToggleOpen())
+						return true
+					})
+					st.doc.SetSelection(a, z)
+					e.focusedBlockID = blk.ID
+					e.requestFocusBlockID = blk.ID
+					return true
+				}
+				if loc.Parent != nil && loc.Parent.Type == "taskItem" {
+					taskItem := loc.Parent
+					a, z := st.doc.Selection()
+					e.mutateStructural(props, func() bool {
+						blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+						st.syncedVer = st.doc.Version()
+						taskItem.SetAttr("checked", !taskItem.AttrBool("checked", false))
+						return true
+					})
+					st.doc.SetSelection(a, z)
+					e.focusedBlockID = blk.ID
+					e.requestFocusBlockID = blk.ID
+					return true
+				}
+			}
+		}
+	}
+
+	if key == ui.KeyEscape {
+		return e.handleEscape(props)
+	}
+
+	if props.ReadOnly {
+		return false
+	}
+
+	// Block-level shortcuts (⌘D duplicate, ⌘⇧↑ / ⌘⇧↓ reorder)
+	if mods == ui.Cmd && key == ui.KeyD {
+		return e.duplicateBlockByID(blk.ID, false, props)
+	}
+	if mods == (ui.Cmd|ui.Shift) && key == ui.KeyUp {
+		return e.moveBlockByShortcut(blk.ID, -1, false, props)
+	}
+	if mods == (ui.Cmd|ui.Shift) && key == ui.KeyDown {
+		return e.moveBlockByShortcut(blk.ID, +1, false, props)
+	}
+
+	// Paste shortcuts (⌘V = smart Markdown paste, ⌘⇧V / ⌘⇧⌥V = raw plain-text paste).
+	// Handled here as well as OnCommand so keyboard-driven paste never bypasses OnCommand on
+	// platforms or test harnesses where richtext.view.key handles KeyV directly.
+	if key == ui.KeyV {
+		if mods == (ui.Cmd|ui.Shift) || mods == (ui.Cmd|ui.Shift|ui.Alt) {
+			return e.handleRichBlockPaste(c, blk, st, true, props)
+		}
+		if mods == ui.Cmd {
+			return e.handleRichBlockPaste(c, blk, st, false, props)
+		}
+	}
+
+	if len(e.selectedBlockIDs) > 0 && (key == ui.KeyLeft || key == ui.KeyRight || key == ui.KeyUp || key == ui.KeyDown || key == ui.KeyEnter) {
+		clear(e.selectedBlockIDs)
+	}
+	e.markTypingHideHandles()
+
+	// Inline formatting & equation shortcuts (⌘E, ⌘⇧S, ⌘⇧E)
+	if mods == ui.Cmd && key == ui.KeyE {
+		a, z := st.doc.Selection()
+		if a != z {
+			before := e.doc.Clone()
+			st.doc.ToggleCode()
+			blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+			st.syncedVer = st.doc.Version()
+			e.history.Push(before, blk.ID, a, z, "", e.now())
+			e.emitChange(props)
+			e.invalidate()
+		}
+		return true
+	}
+	if mods == (ui.Cmd|ui.Shift) && key == ui.KeyS {
+		a, z := st.doc.Selection()
+		if a != z {
+			before := e.doc.Clone()
+			st.doc.ToggleStrikethrough()
+			blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+			st.syncedVer = st.doc.Version()
+			e.history.Push(before, blk.ID, a, z, "", e.now())
+			e.emitChange(props)
+			e.invalidate()
+		}
+		return true
+	}
+	if mods == (ui.Cmd|ui.Shift) && key == ui.KeyE {
+		e.toolbarDropdown = tbDropNone
+		e.convertSelectionToInlineMath(blk, st, props)
+		return true
+	}
+	if mods == (ui.Cmd|ui.Shift) && key == ui.KeyM {
+		var loc *BlockLocation
+		if foundLoc, ok := e.doc.FindBlock(blk.ID); ok {
+			loc = foundLoc
+		}
+		e.handleCommentShortcutInBlock(blk, loc, st, props)
+		return true
+	}
+
+	// Tab & Shift+Tab: table cell navigation (with auto row append at final cell) or indent / outdent!
+	if key == ui.KeyTab && mods == 0 {
+		if loc, ok := e.doc.FindBlock(blk.ID); ok {
+			if tbl, rIdx, cIdx, inTbl := EnclosingTableCell(loc); inTbl {
+				blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+				st.syncedVer = st.doc.Version()
+				numRows := len(tbl.Children)
+				numCols := len(tbl.Children[rIdx].Children)
+				if cIdx+1 < numCols {
+					e.focusTableCell(tbl, rIdx, cIdx+1, true)
+					return true
+				}
+				if rIdx+1 < numRows {
+					e.focusTableCell(tbl, rIdx+1, 0, true)
+					return true
+				}
+				var newRowIdx int
+				e.mutateStructural(props, func() bool {
+					AddTableRow(tbl)
+					newRowIdx = len(tbl.Children) - 1
+					return true
+				})
+				e.focusTableCell(tbl, newRowIdx, 0, false)
+				return true
+			}
+		}
+		return e.handleTabIndent(blk, st, props)
+	}
+	if key == ui.KeyTab && mods == ui.Shift {
+		if loc, ok := e.doc.FindBlock(blk.ID); ok {
+			if tbl, rIdx, cIdx, inTbl := EnclosingTableCell(loc); inTbl {
+				blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+				st.syncedVer = st.doc.Version()
+				if cIdx > 0 {
+					e.focusTableCell(tbl, rIdx, cIdx-1, true)
+					return true
+				}
+				if rIdx > 0 {
+					prevCols := len(tbl.Children[rIdx-1].Children)
+					e.focusTableCell(tbl, rIdx-1, max(0, prevCols-1), true)
+					return true
+				}
+				return true
+			}
+		}
+		return e.handleShiftTabOutdent(blk, st, props)
+	}
+
+	if key == ui.KeyEnter && mods == 0 {
+		e.splitRichBlockAtCaret(blk, st, props)
+		return true
+	}
+
+	if key == ui.KeyBackspace && mods == 0 {
+		if e.selectedBlockID != "" {
+			return e.deleteSelectedBlock(props)
+		}
+		a, z := st.doc.Selection()
+		if a == 0 && z == 0 {
+			return e.handleBackspaceAtStart(blk, props)
+		}
+		if e.handleAtomicNoteLinkDelete(blk, st, true, props) {
+			return true
+		}
+	}
+
+	if key == ui.KeyDelete && mods == 0 {
+		if e.selectedBlockID != "" {
+			return e.deleteSelectedBlock(props)
+		}
+		a, z := st.doc.Selection()
+		end := st.doc.Text().Len()
+		if a == end && z == end {
+			return e.handleDeleteAtEnd(blk, props)
+		}
+		if e.handleAtomicNoteLinkDelete(blk, st, false, props) {
+			return true
+		}
+	}
+
+	if (key == ui.KeyUp || key == ui.KeyDown) && mods == 0 {
+		return e.handleUpDownCrossBlock(blk, st, key, props)
+	}
+
+	if (key == ui.KeyLeft || key == ui.KeyRight) && mods == 0 {
+		if e.handleAtomicNoteLinkArrow(st, key) {
+			return true
+		}
+		return e.handleLeftRightCrossBlock(blk, st, key)
+	}
+
+	return false
+}
+
+func (e *BlockEditor) handleRichBlockCommand(c *ui.Context, blk *BlockNode, st *blockRichState, name string, props contracts.BlockEditorProps) bool {
+	switch name {
+	case "undo":
+		if !props.ReadOnly {
+			e.Undo()
+		}
+		return true
+	case "redo":
+		if !props.ReadOnly {
+			e.Redo()
+		}
+		return true
+	case "selectAll":
+		if len(e.selectedBlockIDs) > 0 {
+			return true
+		}
+		if st != nil && st.doc != nil {
+			a, z := st.doc.Selection()
+			lo, hi := min(a, z), max(a, z)
+			n := st.doc.Text().Len()
+			if n > 0 && !(lo == 0 && hi == n) {
+				return false
+			}
+		}
+		e.selectAllBlocks()
+		return true
+	case "copy":
+		if len(e.selectedBlockIDs) > 0 {
+			e.copySelectedBlocks(c)
+			return true
+		}
+		return false
+	case "cut":
+		if len(e.selectedBlockIDs) > 0 && !props.ReadOnly {
+			e.copySelectedBlocks(c)
+			e.deleteSelectedBlocks(props)
+			return true
+		}
+		return false
+	case "paste":
+		return e.handleRichBlockPaste(c, blk, st, false, props)
+	case "pasteAndMatchStyle":
+		return e.handleRichBlockPaste(c, blk, st, true, props)
+	}
+	return false
+}
+
+func readPlainClipboardTextFrom(svc ui.Services, data transfer.Data) string {
+	if s := svc.ReadClipboard(); s != "" {
+		return s
+	}
+	if b, err := data.Read(transfer.Text); err == nil && len(b) > 0 {
+		return string(b)
+	}
+	return ""
+}
+
+func (e *BlockEditor) pasteImageResolver() tiptap.ImageResolver {
+	if e.deps.OnFetchExternalImage == nil {
+		return nil
+	}
+	return func(rawTarget, alt string) *tiptap.ImageNodeAttrs {
+		target := strings.TrimSpace(rawTarget)
+		low := strings.ToLower(target)
+		if !strings.HasPrefix(low, "http://") && !strings.HasPrefix(low, "https://") {
+			return nil
+		}
+		uploaded, err := e.deps.OnFetchExternalImage(target)
+		if err != nil || uploaded == nil || strings.TrimSpace(uploaded.SHA256) == "" {
+			return nil
+		}
+		return &tiptap.ImageNodeAttrs{
+			SHA256:  uploaded.SHA256,
+			Caption: alt,
+			Width:   uploaded.Width,
+			Height:  uploaded.Height,
+		}
+	}
+}
+
+func (e *BlockEditor) handleRichBlockPaste(c *ui.Context, blk *BlockNode, st *blockRichState, plainOnly bool, props contracts.BlockEditorProps) bool {
+	if props.ReadOnly {
+		return true
+	}
+	if len(e.selectedBlockIDs) > 0 {
+		return e.pasteOverSelectedBlocks(c, plainOnly, props)
+	}
+	svc := c.Services()
+	if plainOnly {
+		data := svc.ReadClipboardData(transfer.Text)
+		rawClip := readPlainClipboardTextFrom(svc, data)
+		return e.pastePlainTextInBlock(blk, st, rawClip, props)
+	}
+
+	data := svc.ReadClipboardData(transfer.PNG, transfer.Markdown, richtext.Format, transfer.Text)
+	if pngBytes, err := data.Read(transfer.PNG); err == nil && len(pngBytes) > 0 && e.deps.OnUploadBlob != nil {
+		if uploaded, upErr := e.deps.OnUploadBlob("pasted-image.png", "image/png", pngBytes); upErr == nil && uploaded != nil {
+			e.mutateStructural(props, func() bool {
+				imgBlk := NewImageBlock(uploaded.SHA256, uploaded.Width, uploaded.Height, "")
+				e.doc.InsertBlockAfter(blk.ID, imgBlk)
+				return true
+			})
+			return true
+		}
+	}
+
+	rawClip := ""
+	explicitMarkdown := false
+	if mdBytes, err := data.Read(transfer.Markdown); err == nil && len(mdBytes) > 0 {
+		rawClip = string(mdBytes)
+		explicitMarkdown = true
+	} else {
+		rawClip = readPlainClipboardTextFrom(svc, data)
+	}
+
+	if !explicitMarkdown {
+		// Preserve lossless in-app rich-text copies (colors, highlights, noteLinks, inlineMath)
+		// when the clipboard carries styled mygo/ui/richtext runs.
+		if rtBytes, err := data.Read(richtext.Format); err == nil && hasStyledRichClipboard(rtBytes) {
+			return false
+		}
+		clipText := strings.TrimSpace(rawClip)
+		if looksLikeExternalImageURL(clipText) && e.deps.OnFetchExternalImage != nil {
+			if uploaded, err := e.deps.OnFetchExternalImage(clipText); err == nil && uploaded != nil {
+				e.mutateStructural(props, func() bool {
+					imgBlk := NewImageBlock(uploaded.SHA256, uploaded.Width, uploaded.Height, "")
+					e.doc.InsertBlockAfter(blk.ID, imgBlk)
+					return true
+				})
+				return true
+			}
+		}
+		// Smart URL Paste: single http(s) URL wraps selected text as a link, or inserts a clickable link when collapsed.
+		if st != nil && clipText != "" && !strings.ContainsAny(clipText, " \t\r\n") && looksLikeLinkURL(clipText) {
+			a, z := st.doc.Selection()
+			lo, hi := min(a, z), max(a, z)
+			if lo != hi {
+				full := st.doc.Text()
+				if st.doc.Version() != st.syncedVer {
+					blk.Inlines = RichTextToInlines(full, st.reg)
+				}
+				before := e.doc.Clone()
+				leftInlines := RichTextToInlines(full.Slice(0, lo), st.reg)
+				midInlines := RichTextToInlines(full.Slice(lo, hi), st.reg)
+				rightInlines := RichTextToInlines(full.Slice(hi, full.Len()), st.reg)
+				for i := range midInlines {
+					if midInlines[i].Type == "text" {
+						midInlines[i].Marks = setLinkMark(midInlines[i].Marks, clipText)
+					}
+				}
+				blk.Inlines = mergeInlineNodes(leftInlines, midInlines, rightInlines)
+				e.rebuildRichStateFromAST(blk, hi)
+				if nextSt, okSt := e.richStates[blk.ID]; okSt && nextSt != nil && nextSt.doc != nil {
+					nextSt.doc.SetTypingAttributes(richtext.Attributes{})
+				}
+				e.focusedBlockID = blk.ID
+				e.requestFocusBlockID = blk.ID
+				e.history.Push(before, blk.ID, a, z, "", e.now())
+				if e.find.open {
+					e.recomputeFindMatches()
+				}
+				e.closeInlineMenus()
+				e.emitChange(props)
+				e.invalidate()
+				return true
+			}
+			linkNode := []InlineNode{{
+				Type:  "text",
+				Text:  clipText,
+				Marks: []Mark{{Type: "link", Attrs: map[string]any{"href": clipText}}},
+			}}
+			return e.pasteInlineNodes(blk, st, linkNode, props)
+		}
+	}
+
+	if st == nil || strings.TrimSpace(rawClip) == "" {
+		return false
+	}
+
+	pasted := ParseMarkdownBlocksWithImages(rawClip, e.pasteImageResolver())
+	if len(pasted) == 0 {
+		return false
+	}
+	if len(pasted) == 1 && pasted[0].Type == "paragraph" {
+		if inlinesHaveFormatting(pasted[0].Inlines) {
+			return e.pasteInlineNodes(blk, st, pasted[0].Inlines, props)
+		}
+		return false
+	}
+	return e.pasteStructuredBlocks(blk, st, pasted, props)
+}
+
+func (e *BlockEditor) pasteInlineNodes(blk *BlockNode, st *blockRichState, pastedInlines []InlineNode, props contracts.BlockEditorProps) bool {
+	if props.ReadOnly || blk == nil || st == nil || len(pastedInlines) == 0 {
+		return false
+	}
+	a, z := st.doc.Selection()
+	lo, hi := min(a, z), max(a, z)
+	full := st.doc.Text()
+	if st.doc.Version() != st.syncedVer {
+		blk.Inlines = RichTextToInlines(full, st.reg)
+	}
+	before := e.doc.Clone()
+	leftInlines := RichTextToInlines(full.Slice(0, lo), st.reg)
+	rightInlines := RichTextToInlines(full.Slice(hi, full.Len()), st.reg)
+
+	blk.Inlines = mergeInlineNodes(leftInlines, pastedInlines, rightInlines)
+	newCaret := lo + inlinesRichRuneLen(pastedInlines)
+	e.rebuildRichStateFromAST(blk, newCaret)
+	if len(rightInlines) == 0 {
+		if nextSt, okSt := e.richStates[blk.ID]; okSt && nextSt != nil && nextSt.doc != nil {
+			nextSt.doc.SetTypingAttributes(richtext.Attributes{})
+		}
+	}
+	e.focusedBlockID = blk.ID
+	e.requestFocusBlockID = blk.ID
+	e.history.Push(before, blk.ID, a, z, "", e.now())
+	if e.find.open {
+		e.recomputeFindMatches()
+	}
+	e.closeInlineMenus()
+	e.emitChange(props)
+	e.invalidate()
+	return true
+}
+
+func (e *BlockEditor) pastePlainTextInBlock(blk *BlockNode, st *blockRichState, rawText string, props contracts.BlockEditorProps) bool {
+	if props.ReadOnly || blk == nil || st == nil {
+		return false
+	}
+	plainInlines := plainTextToInlines(rawText)
+	if len(plainInlines) == 0 {
+		return true
+	}
+	a, z := st.doc.Selection()
+	lo, hi := min(a, z), max(a, z)
+	full := st.doc.Text()
+	if st.doc.Version() != st.syncedVer {
+		blk.Inlines = RichTextToInlines(full, st.reg)
+	}
+	before := e.doc.Clone()
+	leftInlines := RichTextToInlines(full.Slice(0, lo), st.reg)
+	rightInlines := RichTextToInlines(full.Slice(hi, full.Len()), st.reg)
+
+	blk.Inlines = mergeInlineNodes(leftInlines, plainInlines, rightInlines)
+	newCaret := lo + inlinesRichRuneLen(plainInlines)
+	e.rebuildRichStateFromAST(blk, newCaret)
+	e.focusedBlockID = blk.ID
+	e.requestFocusBlockID = blk.ID
+	e.history.Push(before, blk.ID, a, z, "", e.now())
+	if e.find.open {
+		e.recomputeFindMatches()
+	}
+	e.closeInlineMenus()
+	e.emitChange(props)
+	e.invalidate()
+	return true
+}
+
+func (e *BlockEditor) pasteOverSelectedBlocks(c *ui.Context, plainOnly bool, props contracts.BlockEditorProps) bool {
+	if props.ReadOnly || e.doc == nil || len(e.selectedBlockIDs) == 0 {
+		return false
+	}
+	svc := c.Services()
+	var pasted []*BlockNode
+	if plainOnly {
+		data := svc.ReadClipboardData(transfer.Text)
+		rawClip := readPlainClipboardTextFrom(svc, data)
+		if rawClip == "" {
+			return true
+		}
+		p := NewParagraphBlock("")
+		p.Inlines = plainTextToInlines(rawClip)
+		pasted = []*BlockNode{p}
+	} else {
+		data := svc.ReadClipboardData(transfer.PNG, transfer.Markdown, transfer.Text)
+		if pngBytes, err := data.Read(transfer.PNG); err == nil && len(pngBytes) > 0 && e.deps.OnUploadBlob != nil {
+			if uploaded, upErr := e.deps.OnUploadBlob("pasted-image.png", "image/png", pngBytes); upErr == nil && uploaded != nil {
+				pasted = []*BlockNode{NewImageBlock(uploaded.SHA256, uploaded.Width, uploaded.Height, "")}
+			}
+		}
+		if len(pasted) == 0 {
+			rawClip := ""
+			explicitMarkdown := false
+			if mdBytes, err := data.Read(transfer.Markdown); err == nil && len(mdBytes) > 0 {
+				rawClip = string(mdBytes)
+				explicitMarkdown = true
+			} else {
+				rawClip = readPlainClipboardTextFrom(svc, data)
+			}
+			clipText := strings.TrimSpace(rawClip)
+			if !explicitMarkdown && looksLikeExternalImageURL(clipText) && e.deps.OnFetchExternalImage != nil {
+				if uploaded, err := e.deps.OnFetchExternalImage(clipText); err == nil && uploaded != nil {
+					pasted = []*BlockNode{NewImageBlock(uploaded.SHA256, uploaded.Width, uploaded.Height, "")}
+				}
+			}
+			if len(pasted) == 0 {
+				if clipText != "" {
+					pasted = ParseMarkdownBlocksWithImages(rawClip, e.pasteImageResolver())
+				} else if rawClip != "" {
+					p := NewParagraphBlock("")
+					p.Inlines = plainTextToInlines(rawClip)
+					pasted = []*BlockNode{p}
+				}
+			}
+		}
+	}
+	if len(pasted) == 0 {
+		return true
+	}
+
+	before := e.doc.Clone()
+	prevFocus := e.focusedBlockID
+	insertAt := -1
+	var kept []*BlockNode
+	for _, b := range e.doc.Blocks {
+		if b == nil {
+			continue
+		}
+		if e.selectedBlockIDs[b.ID] {
+			if insertAt < 0 {
+				insertAt = len(kept)
+			}
+			e.deleteSubtreeStates(b)
+			continue
+		}
+		kept = append(kept, b)
+	}
+	if insertAt < 0 {
+		return false
+	}
+	e.doc.Blocks = slices.Insert(kept, insertAt, pasted...)
+	clear(e.selectedBlockIDs)
+	e.selectedBlockID = ""
+	e.focusEndOfPastedBlock(pasted[len(pasted)-1], props)
+	e.history.Push(before, prevFocus, 0, 0, "", e.now())
+	if e.find.open {
+		e.recomputeFindMatches()
+	}
+	e.closeInlineMenus()
+	e.emitChange(props)
+	e.invalidate()
+	return true
+}
+
+func looksLikeExternalImageURL(s string) bool {
+	if strings.ContainsAny(s, " \t\n\r") {
+		return false
+	}
+	low := strings.ToLower(s)
+	if !strings.HasPrefix(low, "http://") && !strings.HasPrefix(low, "https://") {
+		return false
+	}
+	pathPart := low
+	if q := strings.IndexByte(pathPart, '?'); q >= 0 {
+		pathPart = pathPart[:q]
+	}
+	switch filepath.Ext(pathPart) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif":
+		return true
+	default:
+		return false
+	}
+}
+
+func (e *BlockEditor) splitRichBlockAtCaret(blk *BlockNode, st *blockRichState, props contracts.BlockEditorProps) {
+	before := e.doc.Clone()
+	a, z := st.doc.Selection()
+	lo, hi := min(a, z), max(a, z)
+	full := st.doc.Text()
+	leftText := full.Slice(0, lo)
+	rightText := full.Slice(hi, full.Len())
+
+	leftInlines := RichTextToInlines(leftText, st.reg)
+	rightInlines := RichTextToInlines(rightText, st.reg)
+
+	if loc, ok := e.doc.FindBlock(blk.ID); ok && loc.Parent != nil {
+		// Pressing Enter inside a Toggle summary keeps leftInlines in summary and never corrupts [summary, content]:
+		// - Open toggle: inserts/focuses at index 0 inside toggleHeadingContent.
+		// - Closed toggle: inserts a sibling paragraph immediately after the parent toggle.
+		if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") &&
+			(loc.Parent.Type == "toggleBlock" || loc.Parent.Type == "toggleHeading") {
+			e.history.Push(before, blk.ID, a, z, "", e.now())
+			blk.Inlines = leftInlines
+			e.rebuildRichStateFromAST(blk, lo)
+
+			toggle := loc.Parent
+			ensureToggleChildren(toggle)
+			_, content := toggle.ToggleParts()
+			if toggle.IsToggleOpen() && content != nil {
+				if len(rightInlines) == 0 && len(content.Children) == 1 && content.Children[0].IsEmptyParagraph() {
+					target := content.Children[0]
+					e.rebuildRichStateFromAST(target, 0)
+					e.focusedBlockID = target.ID
+					e.requestFocusBlockID = target.ID
+				} else {
+					newP := &BlockNode{ID: nextBlockID(), Type: "paragraph", Inlines: rightInlines}
+					content.Children = append([]*BlockNode{newP}, content.Children...)
+					e.rebuildRichStateFromAST(newP, 0)
+					e.focusedBlockID = newP.ID
+					e.requestFocusBlockID = newP.ID
+				}
+			} else {
+				newP := &BlockNode{ID: nextBlockID(), Type: "paragraph", Inlines: rightInlines}
+				e.doc.InsertBlockAfter(toggle.ID, newP)
+				e.rebuildRichStateFromAST(newP, 0)
+				e.focusedBlockID = newP.ID
+				e.requestFocusBlockID = newP.ID
+			}
+			e.closeInlineMenus()
+			e.emitChange(props)
+			e.invalidate()
+			return
+		}
+
+		if loc.Parent.Type == "listItem" || loc.Parent.Type == "taskItem" {
+			itemLoc, okItem := e.doc.FindBlock(loc.Parent.ID)
+			if okItem && itemLoc.List != nil && itemLoc.Parent != nil {
+				if full.Len() == 0 {
+					e.outdentListItem(blk, st, loc.Parent, itemLoc, before, a, z, props)
+					return
+				}
+				e.history.Push(before, blk.ID, a, z, "", e.now())
+				blk.Inlines = leftInlines
+				e.rebuildRichStateFromAST(blk, len([]rune(InlinesPlainText(leftInlines))))
+				newP := &BlockNode{ID: nextBlockID(), Type: "paragraph", Inlines: rightInlines}
+				newItem := &BlockNode{
+					ID:       nextBlockID(),
+					Type:     loc.Parent.Type,
+					Children: []*BlockNode{newP},
+				}
+				if loc.Parent.Type == "taskItem" {
+					newItem.Attrs = map[string]any{"checked": false}
+				}
+				*itemLoc.List = slices.Insert(*itemLoc.List, itemLoc.Index+1, newItem)
+				e.focusedBlockID = newP.ID
+				e.requestFocusBlockID = newP.ID
+				e.emitChange(props)
+				return
+			}
+		}
+
+		// Enter on an empty trailing paragraph inside blockquote, callout, or toggleHeadingContent
+		// exits cleanly into a new normal paragraph immediately after the container!
+		if blk.Type == "paragraph" && full.Len() == 0 && loc.List != nil && loc.Index == len(*loc.List)-1 {
+			switch loc.Parent.Type {
+			case "blockquote":
+				bq := loc.Parent
+				e.history.Push(before, blk.ID, a, z, "", e.now())
+				newP := NewParagraphBlock("")
+				if len(*loc.List) <= 1 {
+					e.doc.ReplaceBlock(bq.ID, newP)
+				} else {
+					*loc.List = slices.Delete(*loc.List, loc.Index, loc.Index+1)
+					e.doc.InsertBlockAfter(bq.ID, newP)
+				}
+				delete(e.richStates, blk.ID)
+				e.rebuildRichStateFromAST(newP, 0)
+				e.focusedBlockID = newP.ID
+				e.requestFocusBlockID = newP.ID
+				e.closeInlineMenus()
+				e.emitChange(props)
+				e.invalidate()
+				return
+			case "callout":
+				co := loc.Parent
+				e.history.Push(before, blk.ID, a, z, "", e.now())
+				if len(*loc.List) > 1 {
+					*loc.List = slices.Delete(*loc.List, loc.Index, loc.Index+1)
+					delete(e.richStates, blk.ID)
+				}
+				newP := NewParagraphBlock("")
+				e.doc.InsertBlockAfter(co.ID, newP)
+				e.rebuildRichStateFromAST(newP, 0)
+				e.focusedBlockID = newP.ID
+				e.requestFocusBlockID = newP.ID
+				e.closeInlineMenus()
+				e.emitChange(props)
+				e.invalidate()
+				return
+			case "toggleHeadingContent", "toggleBlockContent":
+				if contentLoc, okC := e.doc.FindBlock(loc.Parent.ID); okC && contentLoc.Parent != nil &&
+					(contentLoc.Parent.Type == "toggleBlock" || contentLoc.Parent.Type == "toggleHeading") {
+					toggle := contentLoc.Parent
+					e.history.Push(before, blk.ID, a, z, "", e.now())
+					*loc.List = slices.Delete(*loc.List, loc.Index, loc.Index+1)
+					newP := NewParagraphBlock("")
+					e.doc.InsertBlockAfter(toggle.ID, newP)
+					delete(e.richStates, blk.ID)
+					e.rebuildRichStateFromAST(newP, 0)
+					e.focusedBlockID = newP.ID
+					e.requestFocusBlockID = newP.ID
+					e.closeInlineMenus()
+					e.emitChange(props)
+					e.invalidate()
+					return
+				}
+			}
+		}
+	}
+
+	e.history.Push(before, blk.ID, a, z, "", e.now())
+	blk.Inlines = leftInlines
+	e.rebuildRichStateFromAST(blk, lo)
+
+	newP := &BlockNode{ID: nextBlockID(), Type: "paragraph", Inlines: rightInlines}
+	e.doc.InsertBlockAfter(blk.ID, newP)
+	e.requestFocusBlockID = newP.ID
+	e.closeInlineMenus()
+	e.emitChange(props)
+}
+
+// computeTodoStrikeLines returns optically centered strikethrough line rectangles (relative to
+// the editor's top-left corner) for each rendered line of a completed todo item.
+func computeTodoStrikeLines(text string, font ui.Font, width float32) []ui.Rect {
+	if strings.TrimSpace(text) == "" || width <= 0 {
+		return nil
+	}
+	tl := ui.ShapeText(text, font, width)
+	if tl == nil {
+		return nil
+	}
+	lines := tl.Lines()
+	out := make([]ui.Rect, 0, len(lines))
+	for _, line := range lines {
+		if line.Rect.W <= 0 {
+			continue
+		}
+		var y float32
+		if line.Baseline > 0 && line.Ascent > 0 {
+			// Optical center across CJK ideographs and Latin x-height/cap-height.
+			y = line.Baseline - line.Ascent*0.34
+		} else {
+			y = line.Rect.Y + line.Rect.H*0.50
+		}
+		minY := line.Rect.Y + 1
+		maxY := line.Rect.Y + line.Rect.H - 1
+		if maxY > minY {
+			if y < minY {
+				y = minY
+			}
+			if y > maxY {
+				y = maxY
+			}
+		}
+		w := min(line.Rect.W, width)
+		out = append(out, ui.Rect{X: line.Rect.X, Y: y, W: w, H: 1.15})
+	}
+	return out
+}
+
+func firstInlineBearingBlock(blk *BlockNode) *BlockNode {
+	if blk == nil {
+		return nil
+	}
+	if isInlineBearingBlock(blk.Type) {
+		return blk
+	}
+	for _, ch := range blk.Children {
+		if found := firstInlineBearingBlock(ch); found != nil {
+			return found
+		}
+	}
+	return nil
+}
+
+func lastInlineBearingBlock(blk *BlockNode) *BlockNode {
+	if blk == nil {
+		return nil
+	}
+	if isInlineBearingBlock(blk.Type) {
+		return blk
+	}
+	for i := len(blk.Children) - 1; i >= 0; i-- {
+		if found := lastInlineBearingBlock(blk.Children[i]); found != nil {
+			return found
+		}
+	}
+	return nil
+}
+
+func firstVisibleNavigableBlock(blk *BlockNode) *BlockNode {
+	if blk == nil {
+		return nil
+	}
+	if isInlineBearingBlock(blk.Type) || isLeafNonTextBlock(blk) {
+		return blk
+	}
+	if (blk.Type == "toggleHeading" || blk.Type == "toggleBlock") && !blk.IsToggleOpen() {
+		sum, _ := blk.ToggleParts()
+		return sum
+	}
+	for _, ch := range blk.Children {
+		if found := firstVisibleNavigableBlock(ch); found != nil {
+			return found
+		}
+	}
+	return nil
+}
+
+func lastVisibleNavigableBlock(blk *BlockNode) *BlockNode {
+	if blk == nil {
+		return nil
+	}
+	if isInlineBearingBlock(blk.Type) || isLeafNonTextBlock(blk) {
+		return blk
+	}
+	if (blk.Type == "toggleHeading" || blk.Type == "toggleBlock") && !blk.IsToggleOpen() {
+		sum, _ := blk.ToggleParts()
+		return sum
+	}
+	for i := len(blk.Children) - 1; i >= 0; i-- {
+		if found := lastVisibleNavigableBlock(blk.Children[i]); found != nil {
+			return found
+		}
+	}
+	return nil
+}
+
+func (e *BlockEditor) isMermaidPreviewCodeBlock(blk *BlockNode) bool {
+	if blk == nil || blk.Type != "codeBlock" {
+		return false
+	}
+	if tiptap.NormalizeCodeLanguage(blk.AttrString("language")) != "mermaid" {
+		return false
+	}
+	readOnly := e.hasLastProps && e.lastProps.ReadOnly
+	cs := e.getOrSyncCodeState(blk, readOnly)
+	return cs != nil && cs.mermaidMode == 1
+}
+
+func (e *BlockEditor) focusBlockWithCaret(blk *BlockNode, atEnd bool) {
+	if blk == nil {
+		return
+	}
+	clear(e.selectedBlockIDs)
+	e.dismissedSelectedBlockID = ""
+	if isLeafNonTextBlock(blk) {
+		e.selectBlock(blk.ID)
+		return
+	}
+	target := blk
+	if !isInlineBearingBlock(target.Type) {
+		if atEnd {
+			target = lastVisibleNavigableBlock(blk)
+		} else {
+			target = firstVisibleNavigableBlock(blk)
+		}
+	}
+	if target == nil {
+		if isBlockSelectable(blk) {
+			e.selectBlock(blk.ID)
+		}
+		return
+	}
+	if isLeafNonTextBlock(target) {
+		e.selectBlock(target.ID)
+		return
+	}
+	if target.Type == "codeBlock" {
+		if e.isMermaidPreviewCodeBlock(target) {
+			e.selectBlock(target.ID)
+			return
+		}
+		readOnly := e.hasLastProps && e.lastProps.ReadOnly
+		cs := e.getOrSyncCodeState(target, readOnly)
+		pos := 0
+		if atEnd {
+			pos = cs.edState.Buffer.Len()
+		}
+		cs.edState.Select(pos, pos)
+		e.selectedBlockID = ""
+		e.requestSelectFocusID = ""
+		e.lastSelectedFocusedID = ""
+		e.focusedBlockID = target.ID
+		e.requestFocusBlockID = target.ID
+		e.invalidate()
+		return
+	}
+	st := e.getOrSyncRichState(target)
+	pos := 0
+	if atEnd {
+		pos = st.doc.Text().Len()
+	}
+	st.doc.SetSelection(pos, pos)
+	e.selectedBlockID = ""
+	e.requestSelectFocusID = ""
+	e.lastSelectedFocusedID = ""
+	e.focusedBlockID = target.ID
+	e.requestFocusBlockID = target.ID
+	if tLoc, okT := e.doc.FindBlock(target.ID); okT {
+		if tbl, rI, cI, inT := EnclosingTableCell(tLoc); inT {
+			e.focusedTableID = tbl.ID
+			e.focusedTableRow = rI
+			e.focusedTableCol = cI
+		}
+	}
+	e.invalidate()
+}
+
+func (e *BlockEditor) flushPendingBlockText(blk *BlockNode) {
+	if blk == nil {
+		return
+	}
+	if blk.Type == "codeBlock" {
+		if cs, ok := e.codeStates[blk.ID]; ok && cs != nil && cs.edState != nil && cs.edState.Buffer != nil {
+			cur := cs.edState.Buffer.String()
+			if cur != cs.lastCode {
+				blk.SetCodeText(cur)
+				cs.lastCode = cur
+			}
+		}
+		return
+	}
+	if isRichTextBlock(blk.Type) {
+		if st, ok := e.richStates[blk.ID]; ok && st != nil && st.doc != nil && st.doc.Version() != st.syncedVer {
+			blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+			st.syncedVer = st.doc.Version()
+		}
+	}
+}
+
+func (e *BlockEditor) resolveActionBlockID(blkID string, forMove bool) string {
+	if e.doc == nil || blkID == "" {
+		return ""
+	}
+	loc, ok := e.doc.FindBlock(blkID)
+	if !ok || loc.Block == nil {
+		return blkID
+	}
+	blk := loc.Block
+	if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") && loc.Parent != nil {
+		return loc.Parent.ID
+	}
+	if tbl, _, _, inTbl := EnclosingTableCell(loc); inTbl && tbl != nil {
+		return tbl.ID
+	}
+	if loc.Parent != nil && (loc.Parent.Type == "listItem" || loc.Parent.Type == "taskItem") && loc.Index == 0 {
+		itemLoc, okItem := e.doc.FindBlock(loc.Parent.ID)
+		if okItem && itemLoc.List != nil {
+			if forMove && len(*itemLoc.List) == 1 && itemLoc.Parent != nil {
+				return itemLoc.Parent.ID
+			}
+			return loc.Parent.ID
+		}
+	}
+	if loc.Parent != nil && (loc.Parent.Type == "blockquote" || loc.Parent.Type == "callout") &&
+		loc.List != nil && len(*loc.List) == 1 && blk.Type == "paragraph" {
+		return loc.Parent.ID
+	}
+	return blk.ID
+}
+
+func (e *BlockEditor) duplicateBlockByID(blkID string, keepSelected bool, props contracts.BlockEditorProps) bool {
+	if props.ReadOnly || e.doc == nil || blkID == "" {
+		return false
+	}
+	if loc, ok := e.doc.FindBlock(blkID); ok {
+		e.flushPendingBlockText(loc.Block)
+	}
+	targetID := e.resolveActionBlockID(blkID, false)
+	var dupBlk *BlockNode
+	changed := e.mutateStructural(props, func() bool {
+		dupID, ok := e.doc.DuplicateBlock(targetID)
+		if !ok {
+			return false
+		}
+		if dupLoc, found := e.doc.FindBlock(dupID); found {
+			dupBlk = dupLoc.Block
+		}
+		return true
+	})
+	if !changed || dupBlk == nil {
+		return false
+	}
+	if keepSelected && isBlockSelectable(dupBlk) {
+		e.selectBlock(dupBlk.ID)
+	} else {
+		e.focusBlockWithCaret(dupBlk, true)
+	}
+	return true
+}
+
+func (e *BlockEditor) moveBlockByShortcut(blkID string, delta int, keepSelected bool, props contracts.BlockEditorProps) bool {
+	if props.ReadOnly || e.doc == nil || blkID == "" || delta == 0 {
+		return false
+	}
+	if loc, ok := e.doc.FindBlock(blkID); ok {
+		e.flushPendingBlockText(loc.Block)
+	}
+	targetID := e.resolveActionBlockID(blkID, true)
+	changed := e.mutateStructural(props, func() bool {
+		return e.doc.MoveBlockByID(targetID, delta)
+	})
+	if !changed {
+		return true
+	}
+	if keepSelected {
+		e.selectBlock(blkID)
+	} else {
+		e.focusedBlockID = blkID
+		e.requestFocusBlockID = blkID
+		e.invalidate()
+	}
+	return true
+}
+
+func (e *BlockEditor) insertParagraphAfterAndFocus(blkID string, props contracts.BlockEditorProps) bool {
+	if props.ReadOnly || e.doc == nil || blkID == "" {
+		return false
+	}
+	var newP *BlockNode
+	changed := e.mutateStructural(props, func() bool {
+		newP = NewParagraphBlock("")
+		e.doc.InsertBlockAfter(blkID, newP)
+		return true
+	})
+	if !changed || newP == nil {
+		return false
+	}
+	e.rebuildRichStateFromAST(newP, 0)
+	e.selectedBlockID = ""
+	e.requestSelectFocusID = ""
+	e.lastSelectedFocusedID = ""
+	e.dismissedSelectedBlockID = ""
+	e.focusedBlockID = newP.ID
+	e.requestFocusBlockID = newP.ID
+	e.invalidate()
+	return true
+}
+
+func (e *BlockEditor) beginBlockMathEdit(blk *BlockNode, anchor ui.Rect) {
+	if blk == nil || blk.Type != "blockMath" {
+		return
+	}
+	orig := blk.AttrString("latex")
+	e.mathEditBlockID = blk.ID
+	e.mathEditLatex = orig
+	e.mathEditOrigLatex = orig
+	e.mathEditHadLiveMut = false
+	e.mathEditFocusInput = true
+	if anchor.W > 0 || anchor.H > 0 {
+		e.mathEditAnchorRect = anchor
+	}
+}
+
+func (e *BlockEditor) cancelBlockMathEdit(props contracts.BlockEditorProps) {
+	mathID := e.mathEditBlockID
+	orig := e.mathEditOrigLatex
+	hadLiveMut := e.mathEditHadLiveMut
+	e.mathEditBlockID = ""
+	e.mathEditLatex = ""
+	e.mathEditOrigLatex = ""
+	e.mathEditHadLiveMut = false
+	e.mathEditFocusInput = false
+	if mathID == "" {
+		return
+	}
+	if loc, ok := e.doc.FindBlock(mathID); ok && loc.Block != nil && loc.Block.Type == "blockMath" {
+		if loc.Block.AttrString("latex") != orig {
+			loc.Block.SetAttr("latex", orig)
+			if hadLiveMut && len(e.history.undo) > 0 && e.history.undo[len(e.history.undo)-1].CoalesceKey == "math:"+mathID {
+				e.history.undo = e.history.undo[:len(e.history.undo)-1]
+			}
+			e.history.BreakCoalescing()
+			if e.find.open {
+				e.recomputeFindMatches()
+			}
+			e.emitChange(props)
+		}
+		e.selectBlock(mathID)
+		return
+	}
+	e.invalidate()
+}
+
+func (e *BlockEditor) openBlockMathEditor(blk *BlockNode) {
+	if blk == nil || blk.Type != "blockMath" {
+		return
+	}
+	e.closeInlineMenus()
+	e.blockMenuID = ""
+	e.selectedBlockID = ""
+	e.requestSelectFocusID = ""
+	e.lastSelectedFocusedID = ""
+	e.dismissedSelectedBlockID = ""
+	e.focusedBlockID = ""
+	e.beginBlockMathEdit(blk, e.selectedBlockAnchorRect)
+	e.invalidate()
+}
+
+func (e *BlockEditor) openSelectedBlockSecondaryAction(blk *BlockNode, props contracts.BlockEditorProps) bool {
+	if blk == nil {
+		return false
+	}
+	switch blk.Type {
+	case "blockMath":
+		if !props.ReadOnly {
+			e.openBlockMathEditor(blk)
+			return true
+		}
+	case "moteImage":
+		if sha := blk.AttrString("sha256"); sha != "" {
+			e.lightboxImageSHA = sha
+			e.lightboxImageCaption = blk.AttrString("caption")
+			e.invalidate()
+			return true
+		}
+		if !props.ReadOnly && e.onPickImageFile != nil {
+			e.pickImageForBlock(blk.ID, props)
+			return true
+		}
+	case "moteAttachment":
+		if sha := blk.AttrString("sha256"); sha != "" && e.onOpenAttachment != nil {
+			e.openAttachment(sha, blk.AttrString("filename"), blk.AttrString("mimeType"), AttachmentActionOpen)
+			return true
+		}
+	case "moteWhiteboard":
+		if wbID := blk.AttrString("whiteboardId"); wbID != "" {
+			if !props.ReadOnly && e.deps.OnOpenWhiteboardModal != nil {
+				e.deps.OnOpenWhiteboardModal(wbID)
+				return true
+			}
+			title := blk.AttrString("title")
+			if e.deps.GetWhiteboardSummary != nil {
+				if sum, ok := e.deps.GetWhiteboardSummary(wbID); ok && sum != nil && strings.TrimSpace(sum.Title) != "" {
+					title = sum.Title
+				}
+			}
+			e.previewWhiteboardID = wbID
+			e.previewWhiteboardTitle = title
+			e.invalidate()
+			return true
+		}
+	case "moteCollection":
+		if dbID := blk.AttrString("databaseId"); dbID != "" && e.deps.OnOpenCollection != nil {
+			e.deps.OnOpenCollection(dbID)
+			return true
+		}
+	}
+	return false
+}
+
+func (e *BlockEditor) copySingleBlock(c *ui.Context, blk *BlockNode) bool {
+	if c == nil || blk == nil {
+		return false
+	}
+	e.flushPendingBlockText(blk)
+	md := tiptap.DocToMarkdown(EncodeDocument(&DocumentAST{Blocks: []*BlockNode{blk.Clone()}}))
+	c.WriteClipboard(md)
+	return true
+}
+
+func (e *BlockEditor) pasteAfterSelectedBlock(c *ui.Context, blk *BlockNode, plainOnly bool, props contracts.BlockEditorProps) bool {
+	if c == nil || props.ReadOnly || blk == nil || e.doc == nil {
+		return false
+	}
+	svc := c.Services()
+	var pasted []*BlockNode
+	if plainOnly {
+		data := svc.ReadClipboardData(transfer.Text)
+		rawClip := readPlainClipboardTextFrom(svc, data)
+		if rawClip == "" {
+			return true
+		}
+		p := NewParagraphBlock("")
+		p.Inlines = plainTextToInlines(rawClip)
+		pasted = []*BlockNode{p}
+	} else {
+		data := svc.ReadClipboardData(transfer.PNG, transfer.Markdown, transfer.Text)
+		if pngBytes, err := data.Read(transfer.PNG); err == nil && len(pngBytes) > 0 && e.deps.OnUploadBlob != nil {
+			if uploaded, upErr := e.deps.OnUploadBlob("pasted-image.png", "image/png", pngBytes); upErr == nil && uploaded != nil {
+				pasted = []*BlockNode{NewImageBlock(uploaded.SHA256, uploaded.Width, uploaded.Height, "")}
+			}
+		}
+		if len(pasted) == 0 {
+			rawClip := ""
+			if mdBytes, err := data.Read(transfer.Markdown); err == nil && len(mdBytes) > 0 {
+				rawClip = string(mdBytes)
+			} else {
+				rawClip = readPlainClipboardTextFrom(svc, data)
+			}
+			if strings.TrimSpace(rawClip) != "" {
+				pasted = ParseMarkdownBlocksWithImages(rawClip, e.pasteImageResolver())
+			}
+		}
+	}
+	if len(pasted) == 0 {
+		return true
+	}
+	e.mutateStructural(props, func() bool {
+		anchor := blk.ID
+		for _, pb := range pasted {
+			e.doc.InsertBlockAfter(anchor, pb)
+			anchor = pb.ID
+		}
+		return true
+	})
+	e.selectedBlockID = ""
+	e.requestSelectFocusID = ""
+	e.lastSelectedFocusedID = ""
+	e.focusEndOfPastedBlock(pasted[len(pasted)-1], props)
+	return true
+}
+
+func (e *BlockEditor) handleSelectedBlockInput(c *ui.Context, blk *BlockNode, ev ui.InputEvent, props contracts.BlockEditorProps) bool {
+	if blk == nil {
+		return false
+	}
+	if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
+		if e.dismissedSelectedBlockID == blk.ID {
+			e.dismissedSelectedBlockID = ""
+			e.selectedBlockID = blk.ID
+			e.focusedBlockID = ""
+			e.invalidate()
+		}
+		return false
+	}
+	if ev.Kind == ui.InputCommand {
+		switch ev.Text {
+		case "undo":
+			if !props.ReadOnly {
+				e.Undo()
+			}
+			return true
+		case "redo":
+			if !props.ReadOnly {
+				e.Redo()
+			}
+			return true
+		case "selectAll":
+			e.selectAllBlocks()
+			return true
+		case "delete":
+			if !props.ReadOnly {
+				if len(e.selectedBlockIDs) > 0 {
+					return e.deleteSelectedBlocks(props)
+				}
+				if e.selectedBlockID == blk.ID {
+					return e.deleteSelectedBlock(props)
+				}
+			}
+			return true
+		case "copy":
+			if len(e.selectedBlockIDs) > 0 {
+				return e.copySelectedBlocks(c)
+			}
+			if e.selectedBlockID == blk.ID {
+				return e.copySingleBlock(c, blk)
+			}
+		case "cut":
+			if !props.ReadOnly {
+				if len(e.selectedBlockIDs) > 0 {
+					e.copySelectedBlocks(c)
+					e.deleteSelectedBlocks(props)
+					return true
+				}
+				if e.selectedBlockID == blk.ID {
+					e.copySingleBlock(c, blk)
+					e.deleteSelectedBlock(props)
+					return true
+				}
+			}
+		case "paste":
+			if !props.ReadOnly {
+				if len(e.selectedBlockIDs) > 0 {
+					return e.pasteOverSelectedBlocks(c, false, props)
+				}
+				if e.selectedBlockID == blk.ID {
+					return e.pasteAfterSelectedBlock(c, blk, false, props)
+				}
+			}
+		case "pasteAndMatchStyle":
+			if !props.ReadOnly {
+				if len(e.selectedBlockIDs) > 0 {
+					return e.pasteOverSelectedBlocks(c, true, props)
+				}
+				if e.selectedBlockID == blk.ID {
+					return e.pasteAfterSelectedBlock(c, blk, true, props)
+				}
+			}
+		}
+		return false
+	}
+	if ev.Kind != ui.InputKeyDown {
+		return false
+	}
+
+	if ev.Mods == ui.Cmd && ev.Key == ui.KeyF {
+		e.OpenFindReplace(false)
+		return true
+	}
+	if ev.Mods == (ui.Cmd|ui.Alt) && ev.Key == ui.KeyF {
+		e.OpenFindReplace(true)
+		return true
+	}
+	if !props.ReadOnly && ev.Mods == ui.Cmd && ev.Key == ui.KeyZ {
+		e.Undo()
+		return true
+	}
+	if !props.ReadOnly && ev.Mods == (ui.Cmd|ui.Shift) && ev.Key == ui.KeyZ {
+		e.Redo()
+		return true
+	}
+	if !props.ReadOnly && ev.Mods == (ui.Cmd|ui.Shift) && ev.Key == ui.KeyM {
+		e.OpenSelectionOrBlockComment(props)
+		return true
+	}
+
+	if len(e.selectedBlockIDs) > 0 {
+		if ev.Mods == ui.Cmd && ev.Key == ui.KeyC {
+			e.copySelectedBlocks(c)
+			return true
+		}
+		if !props.ReadOnly && ev.Mods == ui.Cmd && ev.Key == ui.KeyX {
+			e.copySelectedBlocks(c)
+			e.deleteSelectedBlocks(props)
+			return true
+		}
+		if !props.ReadOnly && ev.Key == ui.KeyV {
+			if ev.Mods == (ui.Cmd|ui.Shift) || ev.Mods == (ui.Cmd|ui.Shift|ui.Alt) {
+				return e.pasteOverSelectedBlocks(c, true, props)
+			}
+			if ev.Mods == ui.Cmd {
+				return e.pasteOverSelectedBlocks(c, false, props)
+			}
+		}
+		if !props.ReadOnly && ev.Mods == 0 && (ev.Key == ui.KeyBackspace || ev.Key == ui.KeyDelete) {
+			return e.deleteSelectedBlocks(props)
+		}
+		if ev.Mods == ui.Cmd && ev.Key == ui.KeyA {
+			return true
+		}
+		if ev.Mods == 0 && ev.Key == ui.KeyEscape {
+			return e.handleEscape(props)
+		}
+	}
+
+	if ev.Mods == 0 && ev.Key == ui.KeyEscape {
+		return e.handleEscape(props)
+	}
+
+	// Arrow navigation works whether blk is actively selected or just deselected while keeping focus.
+	if ev.Mods == 0 && (ev.Key == ui.KeyUp || ev.Key == ui.KeyDown || ev.Key == ui.KeyLeft || ev.Key == ui.KeyRight) {
+		e.dismissedSelectedBlockID = ""
+		return e.navigateFromSelectedBlock(blk, ev.Key, props)
+	}
+
+	// If body holds native keyboard focus from a fresh click before the next frame rebuilt,
+	// promote blk to selectedBlockID unless it was explicitly dismissed via Esc.
+	if e.selectedBlockID == "" && len(e.selectedBlockIDs) == 0 && e.dismissedSelectedBlockID != blk.ID {
+		e.selectedBlockID = blk.ID
+		e.focusedBlockID = ""
+	}
+
+	if e.selectedBlockID != blk.ID {
+		return false
+	}
+
+	if !props.ReadOnly && ev.Mods == 0 && (ev.Key == ui.KeyBackspace || ev.Key == ui.KeyDelete) {
+		return e.deleteSelectedBlock(props)
+	}
+	if ev.Mods == ui.Cmd && ev.Key == ui.KeyA {
+		e.selectAllBlocks()
+		return true
+	}
+	if ev.Mods == ui.Cmd && ev.Key == ui.KeyC {
+		e.copySingleBlock(c, blk)
+		return true
+	}
+	if !props.ReadOnly && ev.Mods == ui.Cmd && ev.Key == ui.KeyX {
+		e.copySingleBlock(c, blk)
+		e.deleteSelectedBlock(props)
+		return true
+	}
+	if !props.ReadOnly && ev.Key == ui.KeyV {
+		if ev.Mods == (ui.Cmd|ui.Shift) || ev.Mods == (ui.Cmd|ui.Shift|ui.Alt) {
+			return e.pasteAfterSelectedBlock(c, blk, true, props)
+		}
+		if ev.Mods == ui.Cmd {
+			return e.pasteAfterSelectedBlock(c, blk, false, props)
+		}
+	}
+	if !props.ReadOnly && ev.Mods == ui.Cmd && ev.Key == ui.KeyD {
+		return e.duplicateBlockByID(blk.ID, true, props)
+	}
+	if !props.ReadOnly && ev.Mods == (ui.Cmd|ui.Shift) && ev.Key == ui.KeyUp {
+		return e.moveBlockByShortcut(blk.ID, -1, true, props)
+	}
+	if !props.ReadOnly && ev.Mods == (ui.Cmd|ui.Shift) && ev.Key == ui.KeyDown {
+		return e.moveBlockByShortcut(blk.ID, +1, true, props)
+	}
+
+	if ev.Mods == 0 && ev.Key == ui.KeyEnter {
+		switch blk.Type {
+		case "blockMath":
+			if !props.ReadOnly {
+				e.openBlockMathEditor(blk)
+				return true
+			}
+		case "codeBlock":
+			if !props.ReadOnly {
+				if tiptap.NormalizeCodeLanguage(blk.AttrString("language")) == "mermaid" {
+					cs := e.getOrSyncCodeState(blk, props.ReadOnly)
+					if cs != nil && cs.mermaidMode == 1 {
+						cs.mermaidMode = 0
+					}
+				}
+				e.focusBlockWithCaret(blk, false)
+				return true
+			}
+		case "table":
+			e.focusTableCell(blk, 0, 0, false)
+			return true
+		default:
+			if !props.ReadOnly {
+				return e.insertParagraphAfterAndFocus(blk.ID, props)
+			}
+		}
+		return true
+	}
+
+	if ev.Mods == ui.Cmd && ev.Key == ui.KeyEnter {
+		if props.OnSubmitShortcut != nil {
+			props.OnSubmitShortcut()
+			return true
+		}
+		switch blk.Type {
+		case "blockMath", "codeBlock", "table":
+			if !props.ReadOnly {
+				return e.insertParagraphAfterAndFocus(blk.ID, props)
+			}
+		default:
+			if e.openSelectedBlockSecondaryAction(blk, props) {
+				return true
+			}
+			if !props.ReadOnly {
+				return e.insertParagraphAfterAndFocus(blk.ID, props)
+			}
+		}
+		return true
+	}
+
+	if ev.Mods == 0 && ev.Key == ui.KeySpace {
+		e.openSelectedBlockSecondaryAction(blk, props)
+		return true
+	}
+
+	return false
+}
+
+func (e *BlockEditor) navigableSpanForBlock(navs []*BlockNode, blk *BlockNode) (firstIdx, lastIdx int) {
+	firstIdx, lastIdx = -1, -1
+	if blk == nil {
+		return -1, -1
+	}
+	for i, nb := range navs {
+		if nb != nil && nb.ID == blk.ID {
+			return i, i
+		}
+	}
+	var subNavs []*BlockNode
+	collectNavigableBlocks(blk.Children, &subNavs)
+	if len(subNavs) == 0 {
+		return -1, -1
+	}
+	firstID := subNavs[0].ID
+	lastID := subNavs[len(subNavs)-1].ID
+	for i, nb := range navs {
+		if nb == nil {
+			continue
+		}
+		if nb.ID == firstID && firstIdx < 0 {
+			firstIdx = i
+		}
+		if nb.ID == lastID {
+			lastIdx = i
+		}
+	}
+	return firstIdx, lastIdx
+}
+
+func (e *BlockEditor) navigateFromSelectedBlock(blk *BlockNode, key ui.Key, props contracts.BlockEditorProps) bool {
+	if blk == nil || e.doc == nil {
+		return false
+	}
+	var navs []*BlockNode
+	collectNavigableBlocks(e.doc.Blocks, &navs)
+	firstIdx, lastIdx := e.navigableSpanForBlock(navs, blk)
+	if firstIdx < 0 {
+		return false
+	}
+
+	// Column-aware vertical navigation when a selected non-text block lives inside a column.
+	if key == ui.KeyUp || key == ui.KeyDown {
+		if loc, hasLoc := e.doc.FindBlock(blk.ID); hasLoc {
+			if cl, col, _, inCol := EnclosingColumn(loc); inCol {
+				var colNavs []*BlockNode
+				collectNavigableBlocks(col.Children, &colNavs)
+				colFirst, colLast := e.navigableSpanForBlock(colNavs, blk)
+				clFirst, clLast := e.navigableSpanForBlock(navs, cl)
+				if key == ui.KeyUp {
+					if colFirst > 0 {
+						e.focusBlockWithCaret(colNavs[colFirst-1], true)
+						return true
+					}
+					if clFirst > 0 {
+						e.focusBlockWithCaret(navs[clFirst-1], true)
+						return true
+					}
+					if clFirst == 0 && props.OnUpAtDocStart != nil {
+						e.closeInlineMenus()
+						e.selectedBlockID = ""
+						e.requestSelectFocusID = ""
+						e.lastSelectedFocusedID = ""
+						e.dismissedSelectedBlockID = ""
+						clear(e.selectedBlockIDs)
+						e.focusedBlockID = ""
+						props.OnUpAtDocStart()
+						return true
+					}
+					return true
+				}
+				if key == ui.KeyDown {
+					if colLast >= 0 && colLast+1 < len(colNavs) {
+						e.focusBlockWithCaret(colNavs[colLast+1], false)
+						return true
+					}
+					if clLast >= 0 && clLast+1 < len(navs) {
+						e.focusBlockWithCaret(navs[clLast+1], false)
+						return true
+					}
+					return true
+				}
+			}
+		}
+	}
+
+	if key == ui.KeyUp || key == ui.KeyLeft {
+		if firstIdx > 0 {
+			e.focusBlockWithCaret(navs[firstIdx-1], true)
+			return true
+		}
+		if firstIdx == 0 && key == ui.KeyUp && props.OnUpAtDocStart != nil {
+			e.closeInlineMenus()
+			e.selectedBlockID = ""
+			e.requestSelectFocusID = ""
+			e.lastSelectedFocusedID = ""
+			e.dismissedSelectedBlockID = ""
+			clear(e.selectedBlockIDs)
+			e.focusedBlockID = ""
+			props.OnUpAtDocStart()
+			return true
+		}
+		return true
+	}
+	if key == ui.KeyDown || key == ui.KeyRight {
+		if lastIdx >= 0 && lastIdx+1 < len(navs) {
+			e.focusBlockWithCaret(navs[lastIdx+1], false)
+			return true
+		}
+		return true
+	}
+	return false
+}
+
+func (e *BlockEditor) deleteSelectedBlock(props contracts.BlockEditorProps) bool {
+	if props.ReadOnly || e.selectedBlockID == "" || e.doc == nil {
+		return false
+	}
+	loc, ok := e.doc.FindBlock(e.selectedBlockID)
+	if !ok {
+		e.selectedBlockID = ""
+		e.requestSelectFocusID = ""
+		e.lastSelectedFocusedID = ""
+		e.dismissedSelectedBlockID = ""
+		return false
+	}
+	deletedBlk := loc.Block
+	deletedID := deletedBlk.ID
+	deletedType := deletedBlk.Type
+	hadPrev := loc.Index > 0
+	var nextID string
+	changed := e.mutateStructural(props, func() bool {
+		var delOK bool
+		e.deleteSubtreeStates(deletedBlk)
+		nextID, delOK = e.doc.DeleteBlock(deletedID)
+		if delOK && e.focusedTableID == deletedID {
+			e.focusedTableID = ""
+			e.focusedTableRow = 0
+			e.focusedTableCol = 0
+		}
+		return delOK
+	})
+	e.selectedBlockID = ""
+	e.requestSelectFocusID = ""
+	e.lastSelectedFocusedID = ""
+	e.dismissedSelectedBlockID = ""
+	if !changed {
+		return false
+	}
+	if nextID != "" {
+		if nextLoc, found := e.doc.FindBlock(nextID); found {
+			e.focusBlockWithCaret(nextLoc.Block, hadPrev)
+		}
+	}
+	if e.deps.OnBlockDeleted != nil {
+		e.deps.OnBlockDeleted(blockDisplayName(deletedType), func() {
+			e.Undo()
+		})
+	}
+	return true
+}
+
+func (e *BlockEditor) handleBackspaceAtStart(blk *BlockNode, props contracts.BlockEditorProps) bool {
+	loc, ok := e.doc.FindBlock(blk.ID)
+	if !ok || loc.List == nil {
+		return false
+	}
+	// 1. Heading degrades to paragraph first.
+	if blk.Type == "heading" {
+		e.mutateStructural(props, func() bool {
+			blk.Type = "paragraph"
+			blk.Attrs = nil
+			e.rebuildRichStateFromAST(blk, 0)
+			e.requestFocusBlockID = blk.ID
+			return true
+		})
+		return true
+	}
+
+	// 1b. Toggle summary at (0, 0) unwraps toggle cleanly into heading/paragraph while preserving children below it.
+	if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") &&
+		loc.Parent != nil && (loc.Parent.Type == "toggleHeading" || loc.Parent.Type == "toggleBlock") {
+		toggle := loc.Parent
+		toggleLoc, okT := e.doc.FindBlock(toggle.ID)
+		if okT && toggleLoc.List != nil {
+			e.mutateStructural(props, func() bool {
+				var unwrapped *BlockNode
+				if toggle.Type == "toggleHeading" {
+					unwrapped = &BlockNode{
+						ID:      blk.ID,
+						Type:    "heading",
+						Attrs:   map[string]any{"level": toggle.HeadingLevel()},
+						Inlines: cloneInlines(blk.Inlines),
+					}
+				} else {
+					unwrapped = &BlockNode{
+						ID:      blk.ID,
+						Type:    "paragraph",
+						Inlines: cloneInlines(blk.Inlines),
+					}
+				}
+				replacements := []*BlockNode{unwrapped}
+				if _, content := toggle.ToggleParts(); content != nil {
+					for i, ch := range content.Children {
+						if ch == nil {
+							continue
+						}
+						if len(content.Children) == 1 && i == 0 && ch.IsEmptyParagraph() {
+							continue
+						}
+						replacements = append(replacements, ch)
+					}
+				}
+				*toggleLoc.List = slices.Replace(*toggleLoc.List, toggleLoc.Index, toggleLoc.Index+1, replacements...)
+				e.rebuildRichStateFromAST(unwrapped, 0)
+				e.focusedBlockID = unwrapped.ID
+				e.requestFocusBlockID = unwrapped.ID
+				return true
+			})
+			return true
+		}
+	}
+
+	// 1c. First child inside toggleHeadingContent at (0, 0) merges back into the toggle summary.
+	if loc.Parent != nil && (loc.Parent.Type == "toggleHeadingContent" || loc.Parent.Type == "toggleBlockContent") && loc.Index == 0 {
+		if contentLoc, okC := e.doc.FindBlock(loc.Parent.ID); okC && contentLoc.Parent != nil {
+			if sum, _ := contentLoc.Parent.ToggleParts(); sum != nil {
+				e.mutateStructural(props, func() bool {
+					joinAt := utf8.RuneCountInString(InlinesPlainText(sum.Inlines))
+					sum.Inlines = append(sum.Inlines, blk.Inlines...)
+					*loc.List = slices.Delete(*loc.List, 0, 1)
+					delete(e.richStates, blk.ID)
+					e.rebuildRichStateFromAST(sum, joinAt)
+					e.focusedBlockID = sum.ID
+					e.requestFocusBlockID = sum.ID
+					return true
+				})
+				return true
+			}
+		}
+	}
+
+	// 2. Inside listItem / taskItem: unwrap to paragraph or merge with previous sibling item.
+	if loc.Parent != nil && (loc.Parent.Type == "listItem" || loc.Parent.Type == "taskItem") && loc.Index == 0 {
+		itemLoc, okItem := e.doc.FindBlock(loc.Parent.ID)
+		if okItem && itemLoc.List != nil && itemLoc.Parent != nil {
+			listNode := itemLoc.Parent
+			listLoc, okList := e.doc.FindBlock(listNode.ID)
+			if okList && listLoc.List != nil {
+				// Empty item OR first item in list: unwrap cleanly into a normal paragraph.
+				if blk.IsEmptyParagraph() || itemLoc.Index == 0 {
+					e.mutateStructural(props, func() bool {
+						newP := &BlockNode{ID: blk.ID, Type: "paragraph", Inlines: cloneInlines(blk.Inlines)}
+						items := *itemLoc.List
+						idx := itemLoc.Index
+						var replacements []*BlockNode
+						if idx > 0 {
+							beforeList := &BlockNode{
+								ID:       nextBlockID(),
+								Type:     listNode.Type,
+								Attrs:    cloneAttrMap(listNode.Attrs),
+								Children: slices.Clone(items[:idx]),
+							}
+							replacements = append(replacements, beforeList)
+						}
+						replacements = append(replacements, newP)
+						if idx+1 < len(items) {
+							afterList := &BlockNode{
+								ID:       nextBlockID(),
+								Type:     listNode.Type,
+								Attrs:    cloneAttrMap(listNode.Attrs),
+								Children: slices.Clone(items[idx+1:]),
+							}
+							replacements = append(replacements, afterList)
+						}
+						*listLoc.List = slices.Replace(*listLoc.List, listLoc.Index, listLoc.Index+1, replacements...)
+						e.rebuildRichStateFromAST(newP, 0)
+						e.focusedBlockID = newP.ID
+						e.requestFocusBlockID = newP.ID
+						return true
+					})
+					return true
+				}
+				// Non-empty non-first list item: merge into end of previous sibling item's trailing rich block (or select non-text block).
+				prevItem := (*itemLoc.List)[itemLoc.Index-1]
+				if prevTarget := lastVisibleNavigableBlock(prevItem); prevTarget != nil {
+					if isBlockSelectable(prevTarget) {
+						if e.selectedBlockID == prevTarget.ID {
+							return e.deleteSelectedBlock(props)
+						}
+						e.selectBlock(prevTarget.ID)
+						return true
+					}
+					if isRichTextBlock(prevTarget.Type) {
+						e.mutateStructural(props, func() bool {
+							joinAt := utf8.RuneCountInString(InlinesPlainText(prevTarget.Inlines))
+							prevTarget.Inlines = append(prevTarget.Inlines, blk.Inlines...)
+							*itemLoc.List = slices.Delete(*itemLoc.List, itemLoc.Index, itemLoc.Index+1)
+							delete(e.richStates, blk.ID)
+							e.rebuildRichStateFromAST(prevTarget, joinAt)
+							e.focusedBlockID = prevTarget.ID
+							e.requestFocusBlockID = prevTarget.ID
+							return true
+						})
+						return true
+					}
+				}
+			}
+		}
+	}
+
+	// 3. Inside blockquote / callout at first child: unwrap container into normal paragraph.
+	if loc.Parent != nil && (loc.Parent.Type == "blockquote" || loc.Parent.Type == "callout") && loc.Index == 0 {
+		parentLoc, okParent := e.doc.FindBlock(loc.Parent.ID)
+		if okParent && parentLoc.List != nil {
+			e.mutateStructural(props, func() bool {
+				newP := &BlockNode{ID: blk.ID, Type: "paragraph", Inlines: cloneInlines(blk.Inlines)}
+				if len(*loc.List) <= 1 {
+					*parentLoc.List = slices.Replace(*parentLoc.List, parentLoc.Index, parentLoc.Index+1, newP)
+				} else {
+					*loc.List = slices.Delete(*loc.List, 0, 1)
+					*parentLoc.List = slices.Insert(*parentLoc.List, parentLoc.Index, newP)
+				}
+				e.rebuildRichStateFromAST(newP, 0)
+				e.focusedBlockID = newP.ID
+				e.requestFocusBlockID = newP.ID
+				return true
+			})
+			return true
+		}
+	}
+
+	// 3b. Inside column at first child: delete empty paragraph (auto-cleaning empty column / unwrapping <= 1 col),
+	// merge into previous column if non-empty, or unwrap columnList at start of Column 0.
+	if loc.Parent != nil && loc.Parent.Type == "column" && loc.Index == 0 {
+		col := loc.Parent
+		if blk.IsEmptyParagraph() {
+			var nextID string
+			changed := e.mutateStructural(props, func() bool {
+				var delOK bool
+				nextID, delOK = e.doc.DeleteBlock(blk.ID)
+				delete(e.richStates, blk.ID)
+				return delOK
+			})
+			if changed && nextID != "" {
+				if nextLoc, found := e.doc.FindBlock(nextID); found {
+					e.focusBlockWithCaret(nextLoc.Block, true)
+				}
+			}
+			return changed
+		}
+		if colLoc, okCol := e.doc.FindBlock(col.ID); okCol && colLoc.Parent != nil && colLoc.Parent.Type == "columnList" {
+			cl := colLoc.Parent
+			if colLoc.Index > 0 {
+				prevCol := cl.Children[colLoc.Index-1]
+				if prevTarget := lastVisibleNavigableBlock(prevCol); prevTarget != nil {
+					if isBlockSelectable(prevTarget) {
+						if e.selectedBlockID == prevTarget.ID {
+							return e.deleteSelectedBlock(props)
+						}
+						e.selectBlock(prevTarget.ID)
+						return true
+					}
+					if isRichTextBlock(prevTarget.Type) {
+						e.mutateStructural(props, func() bool {
+							joinAt := utf8.RuneCountInString(InlinesPlainText(prevTarget.Inlines))
+							prevTarget.Inlines = append(prevTarget.Inlines, blk.Inlines...)
+							*loc.List = slices.Delete(*loc.List, 0, 1)
+							delete(e.richStates, blk.ID)
+							if len(*loc.List) == 0 {
+								e.doc.CleanupColumnAfterRemoval(col.ID)
+							}
+							e.rebuildRichStateFromAST(prevTarget, joinAt)
+							e.focusedBlockID = prevTarget.ID
+							e.requestFocusBlockID = prevTarget.ID
+							return true
+						})
+						return true
+					}
+				}
+			} else {
+				e.mutateStructural(props, func() bool {
+					if !SplitColumnsToSingleColumn(e.doc, cl.ID) {
+						return false
+					}
+					if _, stillExists := e.doc.FindBlock(blk.ID); stillExists {
+						e.rebuildRichStateFromAST(blk, 0)
+						e.focusedBlockID = blk.ID
+						e.requestFocusBlockID = blk.ID
+					}
+					return true
+				})
+				return true
+			}
+		}
+	}
+
+	// 4. Preceding sibling in the same list.
+	if loc.Index > 0 {
+		prev := (*loc.List)[loc.Index-1]
+		if prev != nil {
+			// Direct text block: merge or remove empty paragraph.
+			if prev.Type == "paragraph" || prev.Type == "heading" {
+				e.mutateStructural(props, func() bool {
+					joinAt := utf8.RuneCountInString(InlinesPlainText(prev.Inlines))
+					prev.Inlines = append(prev.Inlines, blk.Inlines...)
+					*loc.List = slices.Delete(*loc.List, loc.Index, loc.Index+1)
+					delete(e.richStates, blk.ID)
+					e.rebuildRichStateFromAST(prev, joinAt)
+					e.focusedBlockID = prev.ID
+					e.requestFocusBlockID = prev.ID
+					return true
+				})
+				return true
+			}
+			// Non-text selectable block (whiteboard, image, HR, math, attachment, code, table, collection):
+			// First Backspace selects it; second Backspace deletes it (with Undo toast).
+			if isBlockSelectable(prev) {
+				if e.selectedBlockID == prev.ID {
+					return e.deleteSelectedBlock(props)
+				}
+				e.selectBlock(prev.ID)
+				return true
+			}
+			// Container with trailing navigable block (list, quote, callout, toggle, columns):
+			if prevTarget := lastVisibleNavigableBlock(prev); prevTarget != nil {
+				if isBlockSelectable(prevTarget) {
+					if e.selectedBlockID == prevTarget.ID {
+						return e.deleteSelectedBlock(props)
+					}
+					e.selectBlock(prevTarget.ID)
+					return true
+				}
+				if isRichTextBlock(prevTarget.Type) {
+					e.mutateStructural(props, func() bool {
+						joinAt := utf8.RuneCountInString(InlinesPlainText(prevTarget.Inlines))
+						prevTarget.Inlines = append(prevTarget.Inlines, blk.Inlines...)
+						*loc.List = slices.Delete(*loc.List, loc.Index, loc.Index+1)
+						delete(e.richStates, blk.ID)
+						e.rebuildRichStateFromAST(prevTarget, joinAt)
+						e.focusedBlockID = prevTarget.ID
+						e.requestFocusBlockID = prevTarget.ID
+						return true
+					})
+					return true
+				}
+			}
+		}
+	}
+
+	// 5. At offset 0 of first top-level paragraph: BackspaceToTitle hook.
+	if loc.Parent == nil && loc.Index == 0 && blk.Type == "paragraph" && e.onBackspaceAtDocStart != nil {
+		e.onBackspaceAtDocStart()
+		return true
+	}
+	return false
+}
+
+func (e *BlockEditor) handleDeleteAtEnd(blk *BlockNode, props contracts.BlockEditorProps) bool {
+	loc, ok := e.doc.FindBlock(blk.ID)
+	if !ok || loc.List == nil {
+		return false
+	}
+
+	// 0. Toggle summary at end: if toggle is open with children, act on content[0];
+	//    if closed or empty content, skip content and act on the sibling after the toggle!
+	if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") &&
+		loc.Parent != nil && (loc.Parent.Type == "toggleBlock" || loc.Parent.Type == "toggleHeading") {
+		toggle := loc.Parent
+		if toggle.IsToggleOpen() {
+			if _, content := toggle.ToggleParts(); content != nil && len(content.Children) > 0 {
+				firstCh := content.Children[0]
+				if isBlockSelectable(firstCh) {
+					if e.selectedBlockID == firstCh.ID {
+						return e.deleteSelectedBlock(props)
+					}
+					e.selectBlock(firstCh.ID)
+					return true
+				}
+				if firstRich := firstVisibleNavigableBlock(firstCh); firstRich != nil && isRichTextBlock(firstRich.Type) {
+					e.mutateStructural(props, func() bool {
+						joinAt := utf8.RuneCountInString(InlinesPlainText(blk.Inlines))
+						blk.Inlines = append(blk.Inlines, firstRich.Inlines...)
+						if fLoc, found := e.doc.FindBlock(firstRich.ID); found && fLoc.List != nil {
+							*fLoc.List = slices.Delete(*fLoc.List, fLoc.Index, fLoc.Index+1)
+							if len(*fLoc.List) == 0 && fLoc.Parent != nil && fLoc.Parent != content {
+								e.doc.DeleteBlock(fLoc.Parent.ID)
+							}
+						}
+						delete(e.richStates, firstRich.ID)
+						e.rebuildRichStateFromAST(blk, joinAt)
+						e.focusedBlockID = blk.ID
+						e.requestFocusBlockID = blk.ID
+						return true
+					})
+					return true
+				}
+			}
+		}
+		if tLoc, okT := e.doc.FindBlock(toggle.ID); okT && tLoc.List != nil {
+			loc = tLoc
+		}
+	}
+
+	// 1. Inside listItem / taskItem: merge with next sibling listItem if present.
+	if loc.Parent != nil && (loc.Parent.Type == "listItem" || loc.Parent.Type == "taskItem") && loc.Index == len(*loc.List)-1 {
+		itemLoc, okItem := e.doc.FindBlock(loc.Parent.ID)
+		if okItem && itemLoc.List != nil && itemLoc.Index+1 < len(*itemLoc.List) {
+			nextItem := (*itemLoc.List)[itemLoc.Index+1]
+			if nextP := firstVisibleNavigableBlock(nextItem); nextP != nil {
+				if isBlockSelectable(nextP) {
+					if e.selectedBlockID == nextP.ID {
+						return e.deleteSelectedBlock(props)
+					}
+					e.selectBlock(nextP.ID)
+					return true
+				}
+				if isRichTextBlock(nextP.Type) {
+					e.mutateStructural(props, func() bool {
+						joinAt := utf8.RuneCountInString(InlinesPlainText(blk.Inlines))
+						blk.Inlines = append(blk.Inlines, nextP.Inlines...)
+						*itemLoc.List = slices.Delete(*itemLoc.List, itemLoc.Index+1, itemLoc.Index+2)
+						delete(e.richStates, nextP.ID)
+						e.rebuildRichStateFromAST(blk, joinAt)
+						e.focusedBlockID = blk.ID
+						e.requestFocusBlockID = blk.ID
+						return true
+					})
+					return true
+				}
+			}
+		}
+	}
+
+	// 2. Determine next sibling in loc.List (or walk up if at end of a container like list/blockquote/callout).
+	targetList := loc.List
+	nextIdx := loc.Index + 1
+	if nextIdx >= len(*targetList) && loc.Parent != nil {
+		cur := loc.Parent
+		for cur != nil {
+			pLoc, okP := e.doc.FindBlock(cur.ID)
+			if !okP || pLoc.List == nil {
+				break
+			}
+			if pLoc.Index+1 < len(*pLoc.List) {
+				targetList = pLoc.List
+				nextIdx = pLoc.Index + 1
+				break
+			}
+			cur = pLoc.Parent
+		}
+	}
+	if nextIdx >= len(*targetList) {
+		return false
+	}
+
+	next := (*targetList)[nextIdx]
+	if next == nil {
+		return false
+	}
+	if next.Type == "paragraph" || next.Type == "heading" {
+		e.mutateStructural(props, func() bool {
+			joinAt := utf8.RuneCountInString(InlinesPlainText(blk.Inlines))
+			blk.Inlines = append(blk.Inlines, next.Inlines...)
+			*targetList = slices.Delete(*targetList, nextIdx, nextIdx+1)
+			delete(e.richStates, next.ID)
+			e.rebuildRichStateFromAST(blk, joinAt)
+			e.focusedBlockID = blk.ID
+			e.requestFocusBlockID = blk.ID
+			return true
+		})
+		return true
+	}
+	if isBlockSelectable(next) {
+		if e.selectedBlockID == next.ID {
+			return e.deleteSelectedBlock(props)
+		}
+		e.selectBlock(next.ID)
+		return true
+	}
+	if nextTarget := firstVisibleNavigableBlock(next); nextTarget != nil {
+		if isBlockSelectable(nextTarget) {
+			if e.selectedBlockID == nextTarget.ID {
+				return e.deleteSelectedBlock(props)
+			}
+			e.selectBlock(nextTarget.ID)
+			return true
+		}
+		if isRichTextBlock(nextTarget.Type) {
+			e.mutateStructural(props, func() bool {
+				joinAt := utf8.RuneCountInString(InlinesPlainText(blk.Inlines))
+				blk.Inlines = append(blk.Inlines, nextTarget.Inlines...)
+				// Remove the consumed block (and empty ancestor listItem/list if needed).
+				if nextLoc, found := e.doc.FindBlock(nextTarget.ID); found && nextLoc.List != nil {
+					if nextLoc.Parent != nil && (nextLoc.Parent.Type == "listItem" || nextLoc.Parent.Type == "taskItem") && len(*nextLoc.List) <= 1 {
+						if itemLoc, okI := e.doc.FindBlock(nextLoc.Parent.ID); okI && itemLoc.List != nil {
+							*itemLoc.List = slices.Delete(*itemLoc.List, itemLoc.Index, itemLoc.Index+1)
+							if len(*itemLoc.List) == 0 && itemLoc.Parent != nil {
+								e.doc.DeleteBlock(itemLoc.Parent.ID)
+							}
+						}
+					} else {
+						*nextLoc.List = slices.Delete(*nextLoc.List, nextLoc.Index, nextLoc.Index+1)
+						if len(*nextLoc.List) == 0 && nextLoc.Parent != nil {
+							e.doc.DeleteBlock(nextLoc.Parent.ID)
+						}
+					}
+				}
+				delete(e.richStates, nextTarget.ID)
+				e.rebuildRichStateFromAST(blk, joinAt)
+				e.focusedBlockID = blk.ID
+				e.requestFocusBlockID = blk.ID
+				return true
+			})
+			return true
+		}
+	}
+	return false
+}
+
+func collectFocusableBlocks(blocks []*BlockNode, out *[]*BlockNode) {
+	for _, b := range blocks {
+		if b == nil {
+			continue
+		}
+		if isInlineBearingBlock(b.Type) {
+			*out = append(*out, b)
+			continue
+		}
+		if (b.Type == "toggleHeading" || b.Type == "toggleBlock") && !b.IsToggleOpen() {
+			if sum, _ := b.ToggleParts(); sum != nil {
+				*out = append(*out, sum)
+			}
+			continue
+		}
+		if len(b.Children) > 0 {
+			collectFocusableBlocks(b.Children, out)
+		}
+	}
+}
+
+func collectNavigableBlocks(blocks []*BlockNode, out *[]*BlockNode) {
+	for _, b := range blocks {
+		if b == nil {
+			continue
+		}
+		if isInlineBearingBlock(b.Type) || isLeafNonTextBlock(b) {
+			*out = append(*out, b)
+			continue
+		}
+		if (b.Type == "toggleHeading" || b.Type == "toggleBlock") && !b.IsToggleOpen() {
+			if sum, _ := b.ToggleParts(); sum != nil {
+				*out = append(*out, sum)
+			}
+			continue
+		}
+		if len(b.Children) > 0 {
+			collectNavigableBlocks(b.Children, out)
+		}
+	}
+}
+
+func (e *BlockEditor) handleTabIndent(blk *BlockNode, st *blockRichState, props contracts.BlockEditorProps) bool {
+	loc, ok := e.doc.FindBlock(blk.ID)
+	if !ok || loc.List == nil {
+		return true
+	}
+	a, z := st.doc.Selection()
+
+	// 1. Inside listItem / taskItem: nest curItem inside a child list appended to prevItem.Children.
+	if loc.Parent != nil && (loc.Parent.Type == "listItem" || loc.Parent.Type == "taskItem") {
+		curItem := loc.Parent
+		itemLoc, okItem := e.doc.FindBlock(curItem.ID)
+		if !okItem || itemLoc.List == nil || itemLoc.Parent == nil || itemLoc.Index <= 0 {
+			// First item in list cannot nest deeper; consume Tab so editor never loses focus!
+			return true
+		}
+		listNode := itemLoc.Parent
+		prevItem := (*itemLoc.List)[itemLoc.Index-1]
+		if prevItem == nil {
+			return true
+		}
+		before := e.doc.Clone()
+		blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+		st.syncedVer = st.doc.Version()
+
+		*itemLoc.List = slices.Delete(*itemLoc.List, itemLoc.Index, itemLoc.Index+1)
+		if n := len(prevItem.Children); n > 0 && prevItem.Children[n-1] != nil && prevItem.Children[n-1].Type == listNode.Type {
+			prevItem.Children[n-1].Children = append(prevItem.Children[n-1].Children, curItem)
+		} else {
+			var subAttrs map[string]any
+			if listNode.Type == "orderedList" {
+				subAttrs = map[string]any{"start": 1}
+			}
+			subList := &BlockNode{
+				ID:       nextBlockID(),
+				Type:     listNode.Type,
+				Attrs:    subAttrs,
+				Children: []*BlockNode{curItem},
+			}
+			prevItem.Children = append(prevItem.Children, subList)
+		}
+
+		st.doc.SetSelection(a, z)
+		e.focusedBlockID = blk.ID
+		e.requestFocusBlockID = blk.ID
+		e.history.Push(before, blk.ID, a, z, "", e.now())
+		if e.find.open {
+			e.recomputeFindMatches()
+		}
+		e.emitChange(props)
+		e.invalidate()
+		return true
+	}
+
+	// 2. Normal paragraph / heading (or toggle summary's parent toggle) immediately following an open toggle:
+	// move block into the end of that toggle's toggleHeadingContent!
+	moveBlk := blk
+	moveLoc := loc
+	if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") && loc.Parent != nil {
+		if pLoc, okP := e.doc.FindBlock(loc.Parent.ID); okP && pLoc.List != nil {
+			moveBlk = loc.Parent
+			moveLoc = pLoc
+		}
+	}
+	if (moveBlk.Type == "paragraph" || moveBlk.Type == "heading" || moveBlk.Type == "toggleBlock" || moveBlk.Type == "toggleHeading") &&
+		moveLoc.Index > 0 {
+		prev := (*moveLoc.List)[moveLoc.Index-1]
+		if prev != nil && (prev.Type == "toggleBlock" || prev.Type == "toggleHeading") && prev.IsToggleOpen() {
+			ensureToggleChildren(prev)
+			if _, content := prev.ToggleParts(); content != nil {
+				before := e.doc.Clone()
+				blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+				st.syncedVer = st.doc.Version()
+
+				*moveLoc.List = slices.Delete(*moveLoc.List, moveLoc.Index, moveLoc.Index+1)
+				content.Children = append(content.Children, moveBlk)
+
+				st.doc.SetSelection(a, z)
+				e.focusedBlockID = blk.ID
+				e.requestFocusBlockID = blk.ID
+				e.history.Push(before, blk.ID, a, z, "", e.now())
+				if e.find.open {
+					e.recomputeFindMatches()
+				}
+				e.emitChange(props)
+				e.invalidate()
+				return true
+			}
+		}
+	}
+
+	// Consume Tab as no-op so focus is never lost from the editor.
+	return true
+}
+
+func (e *BlockEditor) handleShiftTabOutdent(blk *BlockNode, st *blockRichState, props contracts.BlockEditorProps) bool {
+	loc, ok := e.doc.FindBlock(blk.ID)
+	if !ok || loc.List == nil {
+		return true
+	}
+	a, z := st.doc.Selection()
+
+	// 1. Inside listItem / taskItem: lift out of nested sublist, or unwrap to paragraph if top-level list.
+	if loc.Parent != nil && (loc.Parent.Type == "listItem" || loc.Parent.Type == "taskItem") {
+		curItem := loc.Parent
+		itemLoc, okItem := e.doc.FindBlock(curItem.ID)
+		if okItem && itemLoc.List != nil && itemLoc.Parent != nil {
+			before := e.doc.Clone()
+			blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+			st.syncedVer = st.doc.Version()
+			e.outdentListItem(blk, st, curItem, itemLoc, before, a, z, props)
+			return true
+		}
+		return true
+	}
+
+	// 2. Direct child of toggleHeadingContent / toggleBlockContent (or nested toggle inside it):
+	// lift out to become the next sibling right after the parent toggle!
+	liftBlk := blk
+	liftLoc := loc
+	if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") && loc.Parent != nil {
+		if pLoc, okP := e.doc.FindBlock(loc.Parent.ID); okP && pLoc.List != nil {
+			liftBlk = loc.Parent
+			liftLoc = pLoc
+		}
+	}
+	if liftLoc.Parent != nil && (liftLoc.Parent.Type == "toggleHeadingContent" || liftLoc.Parent.Type == "toggleBlockContent") {
+		if contentLoc, okC := e.doc.FindBlock(liftLoc.Parent.ID); okC && contentLoc.Parent != nil &&
+			(contentLoc.Parent.Type == "toggleBlock" || contentLoc.Parent.Type == "toggleHeading") {
+			toggle := contentLoc.Parent
+			if toggleLoc, okT := e.doc.FindBlock(toggle.ID); okT && toggleLoc.List != nil {
+				before := e.doc.Clone()
+				blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+				st.syncedVer = st.doc.Version()
+
+				*liftLoc.List = slices.Delete(*liftLoc.List, liftLoc.Index, liftLoc.Index+1)
+				*toggleLoc.List = slices.Insert(*toggleLoc.List, toggleLoc.Index+1, liftBlk)
+
+				st.doc.SetSelection(a, z)
+				e.focusedBlockID = blk.ID
+				e.requestFocusBlockID = blk.ID
+				e.history.Push(before, blk.ID, a, z, "", e.now())
+				if e.find.open {
+					e.recomputeFindMatches()
+				}
+				e.emitChange(props)
+				e.invalidate()
+				return true
+			}
+		}
+	}
+
+	return true
+}
+
+func (e *BlockEditor) outdentListItem(
+	blk *BlockNode,
+	st *blockRichState,
+	curItem *BlockNode,
+	itemLoc *BlockLocation,
+	before *DocumentAST,
+	a, z int,
+	props contracts.BlockEditorProps,
+) {
+	listNode := itemLoc.Parent
+	listLoc, okList := e.doc.FindBlock(listNode.ID)
+	if !okList || listLoc.List == nil {
+		return
+	}
+
+	// Case A: listNode is nested inside a parent listItem / taskItem -> ProseMirror/Mote liftListItem!
+	if listLoc.Parent != nil && (listLoc.Parent.Type == "listItem" || listLoc.Parent.Type == "taskItem") {
+		parentItem := listLoc.Parent
+		parentItemLoc, okPI := e.doc.FindBlock(parentItem.ID)
+		if okPI && parentItemLoc.List != nil && parentItemLoc.Parent != nil {
+			grandParentList := parentItemLoc.Parent
+			items := *itemLoc.List
+			trailing := slices.Clone(items[itemLoc.Index+1:])
+			*itemLoc.List = items[:itemLoc.Index]
+			if len(*itemLoc.List) == 0 {
+				*listLoc.List = slices.Delete(*listLoc.List, listLoc.Index, listLoc.Index+1)
+			}
+			if len(trailing) > 0 {
+				if n := len(curItem.Children); n > 0 && curItem.Children[n-1] != nil && curItem.Children[n-1].Type == listNode.Type {
+					curItem.Children[n-1].Children = append(curItem.Children[n-1].Children, trailing...)
+				} else {
+					var subAttrs map[string]any
+					if listNode.Type == "orderedList" {
+						subAttrs = map[string]any{"start": 1}
+					}
+					curItem.Children = append(curItem.Children, &BlockNode{
+						ID:       nextBlockID(),
+						Type:     listNode.Type,
+						Attrs:    subAttrs,
+						Children: trailing,
+					})
+				}
+			}
+			if grandParentList.Type == "taskList" && curItem.Type != "taskItem" {
+				curItem.Type = "taskItem"
+				curItem.SetAttr("checked", false)
+			} else if grandParentList.Type != "taskList" && curItem.Type == "taskItem" {
+				curItem.Type = "listItem"
+				curItem.Attrs = nil
+			}
+			*parentItemLoc.List = slices.Insert(*parentItemLoc.List, parentItemLoc.Index+1, curItem)
+
+			st.doc.SetSelection(a, z)
+			e.focusedBlockID = blk.ID
+			e.requestFocusBlockID = blk.ID
+			e.history.Push(before, blk.ID, a, z, "", e.now())
+			if e.find.open {
+				e.recomputeFindMatches()
+			}
+			e.emitChange(props)
+			e.invalidate()
+			return
+		}
+	}
+
+	// Case B: listNode is already top-level in its container -> unwrap curItem into a normal paragraph!
+	newP := &BlockNode{ID: blk.ID, Type: "paragraph", Inlines: cloneInlines(blk.Inlines)}
+	items := *itemLoc.List
+	idx := itemLoc.Index
+	var reps []*BlockNode
+	if idx > 0 {
+		beforeList := &BlockNode{
+			ID:       nextBlockID(),
+			Type:     listNode.Type,
+			Attrs:    cloneAttrMap(listNode.Attrs),
+			Children: slices.Clone(items[:idx]),
+		}
+		reps = append(reps, beforeList)
+	}
+	reps = append(reps, newP)
+	if len(curItem.Children) > 1 {
+		for _, extra := range curItem.Children[1:] {
+			if extra != nil {
+				reps = append(reps, extra)
+			}
+		}
+	}
+	if idx+1 < len(items) {
+		afterList := &BlockNode{
+			ID:       nextBlockID(),
+			Type:     listNode.Type,
+			Attrs:    cloneAttrMap(listNode.Attrs),
+			Children: slices.Clone(items[idx+1:]),
+		}
+		reps = append(reps, afterList)
+	}
+	*listLoc.List = slices.Replace(*listLoc.List, listLoc.Index, listLoc.Index+1, reps...)
+
+	stNew := e.getOrSyncRichState(newP)
+	n := stNew.doc.Text().Len()
+	stNew.doc.SetSelection(clampInt(a, 0, n), clampInt(z, 0, n))
+	e.focusedBlockID = newP.ID
+	e.requestFocusBlockID = newP.ID
+	e.history.Push(before, blk.ID, a, z, "", e.now())
+	if e.find.open {
+		e.recomputeFindMatches()
+	}
+	e.emitChange(props)
+	e.invalidate()
+}
+
+func (e *BlockEditor) handleAtomicNoteLinkDelete(blk *BlockNode, st *blockRichState, backward bool, props contracts.BlockEditorProps) bool {
+	if blk == nil || st == nil || st.doc == nil || st.reg == nil {
+		return false
+	}
+	full := st.doc.Text()
+	ranges := findNoteLinkRuneRanges(full, st.reg)
+	if len(ranges) == 0 {
+		return false
+	}
+	a, z := st.doc.Selection()
+	delStart, delEnd := -1, -1
+	if a == z {
+		probe := a
+		if backward {
+			if a <= 0 {
+				return false
+			}
+			probe = a - 1
+		} else if a >= full.Len() {
+			return false
+		}
+		for _, r := range ranges {
+			if probe >= r.start && probe < r.end {
+				delStart, delEnd = r.start, r.end
+				break
+			}
+		}
+	} else {
+		lo, hi := min(a, z), max(a, z)
+		expLo, expHi := lo, hi
+		overlapped := false
+		for _, r := range ranges {
+			if lo < r.end && hi > r.start {
+				overlapped = true
+				if r.start < expLo {
+					expLo = r.start
+				}
+				if r.end > expHi {
+					expHi = r.end
+				}
+			}
+		}
+		if overlapped {
+			delStart, delEnd = expLo, expHi
+		}
+	}
+	if delStart < 0 || delEnd <= delStart {
+		return false
+	}
+
+	before := e.doc.Clone()
+	leftInlines := RichTextToInlines(full.Slice(0, delStart), st.reg)
+	rightInlines := RichTextToInlines(full.Slice(delEnd, full.Len()), st.reg)
+	merged := append(leftInlines, rightInlines...)
+	// Coalesce adjacent plain text runs with identical marks after removing the wikilink.
+	compact := make([]InlineNode, 0, len(merged))
+	for _, in := range merged {
+		if in.Type == "text" {
+			if in.Text == "" {
+				continue
+			}
+			if n := len(compact); n > 0 && compact[n-1].Type == "text" && marksEqual(compact[n-1].Marks, in.Marks) {
+				compact[n-1].Text += in.Text
+				continue
+			}
+		}
+		compact = append(compact, in)
+	}
+
+	blk.Inlines = compact
+	e.history.Push(before, blk.ID, a, z, "", e.now())
+	e.rebuildRichStateFromAST(blk, delStart)
+	if nextSt, ok := e.richStates[blk.ID]; ok && nextSt != nil && nextSt.doc != nil {
+		nextSt.doc.SetTypingAttributes(richtext.Attributes{})
+	}
+	e.clearNoteLinkHover()
+	e.closeInlineMenus()
+	e.emitChange(props)
+	e.invalidate()
+	return true
+}
+
+func (e *BlockEditor) handleAtomicNoteLinkArrow(st *blockRichState, key ui.Key) bool {
+	if st == nil || st.doc == nil || st.reg == nil {
+		return false
+	}
+	a, z := st.doc.Selection()
+	if a != z {
+		return false
+	}
+	full := st.doc.Text()
+	ranges := findNoteLinkRuneRanges(full, st.reg)
+	if len(ranges) == 0 {
+		return false
+	}
+	if key == ui.KeyLeft && a > 0 {
+		for _, r := range ranges {
+			if a > r.start && a <= r.end {
+				st.doc.SetSelection(r.start, r.start)
+				st.doc.SetTypingAttributes(richtext.Attributes{})
+				return true
+			}
+		}
+	}
+	if key == ui.KeyRight && a < full.Len() {
+		for _, r := range ranges {
+			if a >= r.start && a < r.end {
+				st.doc.SetSelection(r.end, r.end)
+				st.doc.SetTypingAttributes(richtext.Attributes{})
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (e *BlockEditor) handleLeftRightCrossBlock(blk *BlockNode, st *blockRichState, key ui.Key) bool {
+	a, z := st.doc.Selection()
+	if a != z {
+		return false
+	}
+	total := st.doc.Text().Len()
+	if key == ui.KeyLeft && a == 0 && z == 0 {
+		var navs []*BlockNode
+		collectNavigableBlocks(e.doc.Blocks, &navs)
+		for i, nb := range navs {
+			if nb.ID == blk.ID {
+				if i > 0 {
+					e.focusBlockWithCaret(navs[i-1], true)
+					return true
+				}
+				return false
+			}
+		}
+	}
+	if key == ui.KeyRight && a == total && z == total {
+		var navs []*BlockNode
+		collectNavigableBlocks(e.doc.Blocks, &navs)
+		for i, nb := range navs {
+			if nb.ID == blk.ID {
+				if i+1 < len(navs) {
+					e.focusBlockWithCaret(navs[i+1], false)
+					return true
+				}
+				return false
+			}
+		}
+	}
+	return false
+}
+
+func (e *BlockEditor) handleUpDownCrossBlock(blk *BlockNode, st *blockRichState, key ui.Key, props contracts.BlockEditorProps) bool {
+	a, z := st.doc.Selection()
+	if a != z {
+		return false
+	}
+	plain := st.doc.Text().String()
+	total := st.doc.Text().Len()
+	onBoundary := false
+
+	loc, hasLoc := e.doc.FindBlock(blk.ID)
+	font := e.blockSelectionFont(blk, loc, props)
+	if key == ui.KeyUp {
+		if a == 0 {
+			onBoundary = true
+		} else if e.focusedAnchorBounds.W > 16 {
+			tl := ui.ShapeText(plain, font, e.focusedAnchorBounds.W)
+			if tl != nil {
+				lines := tl.Lines()
+				if len(lines) <= 1 || a <= lines[0].End {
+					onBoundary = true
+				}
+			}
+		} else if !strings.ContainsRune(plain[:min(len(plain), runeOffsetToByteOffset(plain, a))], '\n') {
+			onBoundary = true
+		}
+	} else if key == ui.KeyDown {
+		if a >= total {
+			onBoundary = true
+		} else if e.focusedAnchorBounds.W > 16 {
+			tl := ui.ShapeText(plain, font, e.focusedAnchorBounds.W)
+			if tl != nil {
+				lines := tl.Lines()
+				if len(lines) <= 1 || a >= lines[len(lines)-1].Start {
+					onBoundary = true
+				}
+			}
+		} else if !strings.ContainsRune(plain[min(len(plain), runeOffsetToByteOffset(plain, a)):], '\n') {
+			onBoundary = true
+		}
+	}
+	if !onBoundary {
+		return false
+	}
+
+	var navs []*BlockNode
+	collectNavigableBlocks(e.doc.Blocks, &navs)
+	idx := -1
+	for i, nb := range navs {
+		if nb.ID == blk.ID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return false
+	}
+
+	// Table-cell-aware ↑ / ↓ navigation:
+	// - Move vertically in the same column (rowIdx-1 / rowIdx+1).
+	// - On row 0, Up moves to the navigable block immediately above the table (or OnUpAtDocStart).
+	// - On the final row, Down moves to the navigable block immediately below the table.
+	if hasLoc {
+		if tbl, rIdx, cIdx, inTbl := EnclosingTableCell(loc); inTbl {
+			if key == ui.KeyUp && loc.List != nil && loc.Index > 0 {
+				e.focusBlockWithCaret((*loc.List)[loc.Index-1], true)
+				return true
+			}
+			if key == ui.KeyDown && loc.List != nil && loc.Index+1 < len(*loc.List) {
+				e.focusBlockWithCaret((*loc.List)[loc.Index+1], false)
+				return true
+			}
+			tblFirstIdx, tblLastIdx := e.navigableSpanForBlock(navs, tbl)
+			if key == ui.KeyUp {
+				if rIdx > 0 {
+					e.focusTableCell(tbl, rIdx-1, cIdx, true)
+					return true
+				}
+				if tblFirstIdx > 0 {
+					e.focusBlockWithCaret(navs[tblFirstIdx-1], true)
+					return true
+				}
+				if tblFirstIdx == 0 && props.OnUpAtDocStart != nil {
+					e.closeInlineMenus()
+					e.selectedBlockID = ""
+					clear(e.selectedBlockIDs)
+					e.focusedBlockID = ""
+					props.OnUpAtDocStart()
+					return true
+				}
+				return false
+			}
+			if key == ui.KeyDown {
+				if rIdx+1 < len(tbl.Children) {
+					e.focusTableCell(tbl, rIdx+1, cIdx, false)
+					return true
+				}
+				if tblLastIdx >= 0 && tblLastIdx+1 < len(navs) {
+					e.focusBlockWithCaret(navs[tblLastIdx+1], false)
+					return true
+				}
+				return false
+			}
+		}
+	}
+
+	// Column-aware ↑ / ↓ navigation:
+	// - Inside a column, move within that column's own navigable blocks first.
+	// - At the top of ANY column, move to the block visually above columnList (never bottom of colIdx-1).
+	// - At the bottom of ANY column, move to the block visually below columnList (never top of colIdx+1).
+	if hasLoc {
+		if cl, col, _, inCol := EnclosingColumn(loc); inCol {
+			var colNavs []*BlockNode
+			collectNavigableBlocks(col.Children, &colNavs)
+			colNavIdx := -1
+			for i, nb := range colNavs {
+				if nb.ID == blk.ID {
+					colNavIdx = i
+					break
+				}
+			}
+			clFirstIdx, clLastIdx := e.navigableSpanForBlock(navs, cl)
+			if key == ui.KeyUp {
+				if colNavIdx > 0 {
+					e.focusBlockWithCaret(colNavs[colNavIdx-1], true)
+					return true
+				}
+				if clFirstIdx > 0 {
+					e.focusBlockWithCaret(navs[clFirstIdx-1], true)
+					return true
+				}
+				if clFirstIdx == 0 && props.OnUpAtDocStart != nil {
+					e.closeInlineMenus()
+					e.selectedBlockID = ""
+					e.focusedBlockID = ""
+					props.OnUpAtDocStart()
+					return true
+				}
+				return false
+			}
+			if key == ui.KeyDown {
+				if colNavIdx >= 0 && colNavIdx+1 < len(colNavs) {
+					e.focusBlockWithCaret(colNavs[colNavIdx+1], false)
+					return true
+				}
+				if clLastIdx >= 0 && clLastIdx+1 < len(navs) {
+					e.focusBlockWithCaret(navs[clLastIdx+1], false)
+					return true
+				}
+				return false
+			}
+		}
+	}
+
+	if key == ui.KeyUp {
+		if idx > 0 {
+			e.focusBlockWithCaret(navs[idx-1], true)
+			return true
+		}
+		if idx == 0 && props.OnUpAtDocStart != nil {
+			e.closeInlineMenus()
+			e.selectedBlockID = ""
+			e.focusedBlockID = ""
+			props.OnUpAtDocStart()
+			return true
+		}
+	}
+	if key == ui.KeyDown && idx+1 < len(navs) {
+		e.focusBlockWithCaret(navs[idx+1], false)
+		return true
+	}
+	return false
+}
+
+func runeOffsetToByteOffset(s string, runeOff int) int {
+	if runeOff <= 0 {
+		return 0
+	}
+	n := 0
+	for i := range s {
+		if n == runeOff {
+			return i
+		}
+		n++
+	}
+	return len(s)
+}
+
+func cloneInlines(in []InlineNode) []InlineNode {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]InlineNode, len(in))
+	for i, n := range in {
+		out[i] = n.Clone()
+	}
+	return out
+}
+
+// --- First-Line Optical Alignment Metrics ---
+
+type shapedLineBaseMetrics struct {
+	ascent  float32
+	descent float32
+	lineH   float32
+}
+
+var (
+	shapedLineMetricsMu sync.Mutex
+	shapedLineMetrics   = make(map[ui.Font]shapedLineBaseMetrics)
+)
+
+func baseLineMetricsForFont(font ui.Font) shapedLineBaseMetrics {
+	shapedLineMetricsMu.Lock()
+	if m, ok := shapedLineMetrics[font]; ok {
+		shapedLineMetricsMu.Unlock()
+		return m
+	}
+	shapedLineMetricsMu.Unlock()
+
+	m := shapedLineBaseMetrics{
+		ascent:  font.Size * 0.8,
+		descent: font.Size * 0.2,
+		lineH:   font.Size * max(font.LineHeight, 1.2),
+	}
+	if tl := ui.ShapeText("Ag中", font, 0); tl != nil {
+		if lines := tl.Lines(); len(lines) > 0 {
+			l := lines[0]
+			if l.Ascent > 0 {
+				m.ascent = l.Ascent
+			}
+			if l.Descent > 0 {
+				m.descent = l.Descent
+			}
+			if l.Rect.H > 0 {
+				m.lineH = l.Rect.H
+			}
+		}
+	}
+
+	shapedLineMetricsMu.Lock()
+	shapedLineMetrics[font] = m
+	shapedLineMetricsMu.Unlock()
+	return m
+}
+
+// firstLineOpticalMetrics computes the exact Y baseline and glyph optical center
+// inside richtext.EditorBase for the first line of a paragraph, matching mygo's
+// half-leading line positioning (internal/text/layout.go) even when inline math
+// attachments expand the line's ascent or descent.
+func firstLineOpticalMetrics(font ui.Font, extraAscent, extraDescent float32) (baseline, centerY float32) {
+	base := baseLineMetricsForFont(font)
+	ascent := max(base.ascent, extraAscent)
+	descent := max(base.descent, extraDescent)
+	lineH := max(base.lineH, ascent+descent)
+	baseline = (lineH-ascent-descent)/2 + ascent
+	// Optical midpoint across Latin x-height/cap-height and CJK glyphs sitting on baseline
+	// (uses base.ascent so taller superscript math still centers markers on the text glyphs).
+	centerY = baseline - base.ascent*0.35
+	return baseline, centerY
+}
+
+func (e *BlockEditor) blockInlineMathExtents(blk *BlockNode) (maxAscent, maxDescent float32) {
+	if blk == nil || !hasInlineMathNode(blk.Inlines) {
+		return 0, 0
+	}
+	st := e.getOrSyncRichState(blk)
+	if st == nil || st.reg == nil {
+		return 0, 0
+	}
+	for _, m := range st.reg.mathMetrics {
+		if m.ascent > maxAscent {
+			maxAscent = m.ascent
+		}
+		if m.descent > maxDescent {
+			maxDescent = m.descent
+		}
+	}
+	return maxAscent, maxDescent
+}
+
+func hasInlineMathNode(inlines []InlineNode) bool {
+	for _, in := range inlines {
+		if in.Type == "inlineMath" {
+			return true
+		}
+	}
+	return false
+}
+
+// --- Toggle Heading & Toggle Block ---
+
+func toggleSummaryFont(blk *BlockNode, isHeading bool, props contracts.BlockEditorProps) ui.Font {
+	metrics := contracts.MetricsFor(props.Typography)
+	fontSize := metrics.BodySize
+	fontWeight := 400
+	lineHeight := metrics.LineHeight
+	if isHeading && blk != nil {
+		switch blk.HeadingLevel() {
+		case 1:
+			fontSize = metrics.H1Size
+			fontWeight = int(metrics.HeadingWeight)
+			lineHeight = 1.32
+		case 2:
+			fontSize = metrics.H2Size
+			fontWeight = int(metrics.HeadingWeight)
+			lineHeight = 1.35
+		case 3:
+			fontSize = metrics.H3Size
+			fontWeight = int(metrics.HeadingWeight)
+			lineHeight = 1.38
+		case 4:
+			fontSize = metrics.H4Size
+			fontWeight = int(metrics.HeadingWeight)
+			lineHeight = 1.4
+		case 5, 6:
+			hm := theme.HeadingMetrics(blk.HeadingLevel())
+			fontSize = hm.Size
+			fontWeight = theme.HeadingWeight(blk.HeadingLevel())
+			lineHeight = 1.44
+		}
+	}
+	return ui.Font{Family: theme.UIFamily(), Size: fontSize, Weight: fontWeight, LineHeight: lineHeight}
+}
+
+func (e *BlockEditor) toggleChevronTopMargin(blk *BlockNode, summary *BlockNode, isHeading bool, props contracts.BlockEditorProps) float32 {
+	font := toggleSummaryFont(blk, isHeading, props)
+	extraA, extraD := e.blockInlineMathExtents(summary)
+	_, centerY := firstLineOpticalMetrics(font, extraA, extraD)
+	const summaryTopPad float32 = 2 // tightVertical=true in renderToggleContainer
+	return max(0, summaryTopPad+centerY-11) // 22×22 trigger centered on centerY
+}
+
+func (e *BlockEditor) renderToggleContainer(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps, depth int, isHeading bool) {
+	ensureToggleChildren(blk)
+	summary, content := blk.ToggleParts()
+	open := blk.IsToggleOpen()
+
+	topPad := toggleHeadingTopPad(blk, isHeading, props.Compact)
+	chevronTopM := e.toggleChevronTopMargin(blk, summary, isHeading, props)
+	col := ui.Column(c).Gap(2).Padding(topPad, 0, 0, 0)
+	col.Children(func() {
+		var parts ui.CollapsibleParts
+		header := ui.Row(c).AlignItems(ui.Start).Gap(4)
+		header.Children(func() {
+			parts = ui.CollapsibleBase(c, &open)
+			trig := parts.Trigger.
+				Size(22, 22).
+				Margin(chevronTopM, 0, 0, 0).
+				Shrink(0).
+				Radius(5).
+				Justify(ui.Center).
+				AlignItems(ui.Center).
+				Cursor(ui.CursorPointer).
+				FocusRing(false).
+				KeepFocus()
+			if trig.Hovered() {
+				trig.Background(design.ColorWashHover())
+			}
+			deg := 90 * parts.Progress()
+			trig.Children(func() {
+				ui.Box(c).Size(14, 14).Draw(func(pt *ui.Painter, r ui.Rect) {
+					drawChevronTriangle(pt, r, deg, design.ColorMutedForeground())
+				})
+			})
+			if trig.Changed() {
+				nextOpen := open
+				e.mutateStructural(props, func() bool {
+					blk.SetToggleOpen(nextOpen)
+					return true
+				})
+			}
+
+			sumBox := ui.Column(c).Grow(1).Shrink(1).MinWidth(0)
+			sumBox.Children(func() {
+				lvl := 0
+				ph := "Toggle"
+				if isHeading {
+					lvl = blk.HeadingLevel()
+					ph = fmt.Sprintf("Toggle heading %d", lvl)
+				}
+				e.withNarrowedWidth(26, func() {
+					e.renderRichTextBlockWithPad(c, summary, props, ph, lvl, false, true)
+				})
+			})
+		})
+
+		if panel := parts.Panel(func() {
+			if content == nil {
+				return
+			}
+			if len(content.Children) == 0 {
+				if !props.ReadOnly {
+					emptyRow := ui.ButtonBase(c.Key("toggle-empty-" + blk.ID)).
+						FillWidth().
+						MinHeight(26).
+						Padding(3, 6).
+						Radius(5).
+						AlignItems(ui.Center).
+						Justify(ui.Start).
+						FocusRing(false).
+						Cursor(ui.CursorPointer).
+						Label("Empty toggle. Click or drop blocks inside.").
+						KeepFocus()
+					if emptyRow.Hovered() {
+						emptyRow.Background(design.ColorWashHover())
+					}
+					if _, over := ui.DragOver[state.DragBlockPayload](emptyRow); over && e.draggingBlockID != "" && e.draggingBlockID != blk.ID {
+						emptyRow.Background(design.ColorBrandAccentSoft())
+					}
+					if _, dropped := ui.Drop[state.DragBlockPayload](emptyRow); dropped && e.draggingBlockID != "" && e.draggingBlockID != blk.ID {
+						srcID := e.draggingBlockID
+						e.draggingBlockID = ""
+						e.mutateStructural(props, func() bool {
+							srcLoc, okS := e.doc.FindBlock(srcID)
+							if !okS || srcLoc.List == nil {
+								return false
+							}
+							if toggleLoc, okT := e.doc.FindBlock(blk.ID); okT {
+								for _, anc := range toggleLoc.Ancestors {
+									if anc.ID == srcID {
+										return false
+									}
+								}
+							}
+							moved := srcLoc.Block
+							*srcLoc.List = slices.Delete(*srcLoc.List, srcLoc.Index, srcLoc.Index+1)
+							if len(e.doc.Blocks) == 0 {
+								e.doc.Blocks = []*BlockNode{NewParagraphBlock("")}
+							}
+							content.Children = append(content.Children, moved)
+							return true
+						})
+					}
+					emptyRow.Children(func() {
+						ui.Text(c, "Empty toggle. Click or drop blocks inside.").
+							SingleLine().
+							Font(theme.UIFamily()).
+							FontSize(contracts.MetricsFor(props.Typography).BodySize).
+							TextColor(design.ColorPlaceholder())
+					})
+					if emptyRow.Clicked() {
+						e.mutateStructural(props, func() bool {
+							newP := NewParagraphBlock("")
+							content.Children = append(content.Children, newP)
+							e.rebuildRichStateFromAST(newP, 0)
+							e.focusedBlockID = newP.ID
+							e.requestFocusBlockID = newP.ID
+							return true
+						})
+					}
+				}
+				return
+			}
+			e.withNarrowedWidth(26, func() {
+				e.renderBlockListIn(c, content, &content.Children, props, depth+1)
+			})
+		}); panel != (ui.Element{}) {
+			panel.Padding(2, 0, 2, 26)
+			if p := parts.Progress(); p < 1 {
+				panel.Opacity(p)
+			}
+		}
+	})
+}
+
+func toggleHeadingTopPad(blk *BlockNode, isHeading bool, compact bool) float32 {
+	pad := float32(2)
+	if isHeading {
+		switch blk.HeadingLevel() {
+		case 1:
+			pad = 14
+		case 2:
+			pad = 12
+		case 3:
+			pad = 8
+		default:
+			pad = 6
+		}
+	}
+	if compact {
+		pad *= 0.5
+	}
+	return pad
+}
+
+func drawChevronTriangle(pt *ui.Painter, r ui.Rect, deg float32, col ui.Color) {
+	cx, cy := r.X+r.W/2, r.Y+r.H/2
+	rad := float64(deg) * 3.141592653589793 / 180.0
+	sinA := float32(sinApprox(rad))
+	cosA := float32(cosApprox(rad))
+	rot := func(x, y float32) (float32, float32) {
+		return cx + x*cosA - y*sinA, cy + x*sinA + y*cosA
+	}
+	var path ui.Path
+	x0, y0 := rot(-2.5, -4)
+	x1, y1 := rot(3.5, 0)
+	x2, y2 := rot(-2.5, 4)
+	path.MoveTo(x0, y0).LineTo(x1, y1).LineTo(x2, y2).Close()
+	pt.FillPath(&path, col)
+}
+
+func sinApprox(rad float64) float64 {
+	const pi = 3.141592653589793
+	for rad > pi {
+		rad -= 2 * pi
+	}
+	for rad < -pi {
+		rad += 2 * pi
+	}
+	x2 := rad * rad
+	return rad * (1 - x2/6*(1-x2/20*(1-x2/42)))
+}
+
+func cosApprox(rad float64) float64 {
+	const pi = 3.141592653589793
+	return sinApprox(pi/2 - rad)
+}
+
+// --- Lists (Bullet / Ordered / Task using design.Checkbox) ---
+
+func (e *BlockEditor) listItemGutterSpec(listBlk *BlockNode, depth int) (showGutter bool, leftOff, slotW, rightBridge, slotGap float32) {
+	inCol := e.renderingColList != nil && e.renderingColIdx >= 0
+	const gutterW float32 = 44
+	slotW = gutterW
+	slotGap = 1
+	if depth == 0 {
+		return true, -EditorTopHandleGutterWidth, gutterW, 0, 1
+	}
+	if inCol {
+		if depth == 1 && e.renderingColIdx == 0 {
+			return true, -EditorTopHandleGutterWidth, gutterW, 0, 1
+		}
+		if depth == 1 && e.renderingColIdx > 0 {
+			return true, -columnInnerGutterW, columnInnerSlotW, 0, 0
+		}
+	}
+	var listParent *BlockNode
+	if listBlk != nil && e.doc != nil {
+		if loc, ok := e.doc.FindBlock(listBlk.ID); ok {
+			listParent = loc.Parent
+		}
+	}
+	leftOff = nestedGutterLeftOffset(listParent, depth)
+	if leftOff == -46 {
+		slotW = 46
+		rightBridge = 2
+	}
+	return true, leftOff, slotW, rightBridge, slotGap
+}
+
+func (e *BlockEditor) listNestingDepth(listBlk *BlockNode) int {
+	if listBlk == nil || e.doc == nil {
+		return 0
+	}
+	loc, ok := e.doc.FindBlock(listBlk.ID)
+	if !ok {
+		return 0
+	}
+	n := 0
+	for _, anc := range loc.Ancestors {
+		if anc != nil && (anc.Type == "listItem" || anc.Type == "taskItem") {
+			n++
+		}
+	}
+	return n
+}
+
+func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps, depth int, kind string) {
+	start := blk.AttrInt("start", 1)
+	listDepth := e.listNestingDepth(blk)
+	padY := float32(2)
+	if props.Compact {
+		padY = 1
+	}
+	showItemGutter := false
+	var gutterLeftOff, gutterSlotW, gutterBridge, gutterGap float32
+	if !props.ReadOnly && !props.Compact {
+		showItemGutter, gutterLeftOff, gutterSlotW, gutterBridge, gutterGap = e.listItemGutterSpec(blk, depth)
+	}
+
+	col := ui.Column(c).Gap(1)
+	col.Children(func() {
+		items := slices.Clone(blk.Children)
+		for idx, item := range items {
+			if item == nil {
+				continue
+			}
+			c.Key(item.ID)
+			checked := kind == "task" && item.AttrBool("checked", false)
+
+			itemWrap := ui.Column(c).Radius(design.SurfaceRadiusControl())
+			if len(e.selectedBlockIDs) > 0 {
+				itemWrap.HandleInput(func(ev ui.InputEvent) bool {
+					if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
+						clear(e.selectedBlockIDs)
+						e.invalidate()
+					}
+					return false
+				})
+			}
+
+			if !props.ReadOnly {
+				activeDragID := e.draggingBlockID
+				if activeDragID == "" {
+					activeDragID = e.pressedHandleBlockID
+				}
+				var overSide blockDropSide
+				if _, over := ui.DragOver[state.DragBlockPayload](itemWrap); over && activeDragID != "" && activeDragID != item.ID {
+					b := itemWrap.Bounds()
+					_, py, okPtr := itemWrap.PointerPosition()
+					h := b.H
+					if h <= 0 {
+						h = 26
+					}
+					if okPtr {
+						if py < h*0.5 {
+							overSide = dropBefore
+						} else {
+							overSide = dropAfter
+						}
+						if srcLoc, okS := e.doc.FindBlock(activeDragID); okS && srcLoc.List == &blk.Children {
+							if srcLoc.Index < idx && py >= h*0.35 {
+								overSide = dropAfter
+							} else if srcLoc.Index > idx && py <= h*0.65 {
+								overSide = dropBefore
+							}
+						}
+						e.lastDropTargetID = item.ID
+						e.lastDropSide = overSide
+					}
+				}
+				if overSide != dropNone {
+					indicatorCol := design.ColorBrandAccent()
+					sideSnap := overSide
+					itemWrap.DrawOver(func(pt *ui.Painter, r ui.Rect) {
+						if sideSnap == dropBefore {
+							pt.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: 2}, indicatorCol, 1)
+						} else {
+							pt.Fill(ui.Rect{X: r.X, Y: max(r.Y, r.Y+r.H-2), W: r.W, H: 2}, indicatorCol, 1)
+						}
+					})
+				}
+				if payload, dropped := ui.Drop[state.DragBlockPayload](itemWrap); dropped {
+					srcID := activeDragID
+					if srcID == "" && payload.NoteID == e.noteID && payload.BlockIndex >= 0 && payload.BlockIndex < len(blk.Children) {
+						srcID = blk.Children[payload.BlockIndex].ID
+					}
+					dropSide := dropBefore
+					if _, py, okPtr := itemWrap.PointerPosition(); okPtr {
+						h := max(float32(26), itemWrap.Bounds().H)
+						if py >= h*0.5 {
+							dropSide = dropAfter
+						}
+					} else if e.lastDropTargetID == item.ID && e.lastDropSide != dropNone {
+						dropSide = e.lastDropSide
+					}
+					e.draggingBlockID = ""
+					e.pressedHandleBlockID = ""
+					e.lastDropTargetID = ""
+					e.lastDropSide = dropNone
+					if srcID != "" && srcID != item.ID {
+						e.mutateStructural(props, func() bool {
+							return e.doc.MoveBlockToTarget(srcID, item.ID, dropSide)
+						})
+					}
+				}
+			}
+
+			itemHovered := itemWrap.Hovered()
+			itemMenuOpen := e.blockMenuID == item.ID
+			if itemMenuOpen {
+				itemWrap.Background(theme.BlockHover())
+			}
+
+			itemWrap.Children(func() {
+				savedInner := e.innerHoveredThisFrame
+				e.innerHoveredThisFrame = false
+
+				row := ui.Row(c).AlignItems(ui.Start).Gap(8).Padding(padY, 0, padY, 4)
+				row.Children(func() {
+					metrics := contracts.MetricsFor(props.Typography)
+					bodyFont := ui.Font{
+						Family:     theme.UIFamily(),
+						Size:       metrics.BodySize,
+						Weight:     400,
+						LineHeight: metrics.LineHeight,
+					}
+					var firstPara *BlockNode
+					if len(item.Children) > 0 && item.Children[0] != nil && item.Children[0].Type == "paragraph" {
+						firstPara = item.Children[0]
+					}
+					extraA, extraD := e.blockInlineMathExtents(firstPara)
+					textBaseline, textCenterY := firstLineOpticalMetrics(bodyFont, extraA, extraD)
+					const itemTextTopPad float32 = 2 // tightVertical=true in renderRichTextBlockWithPad
+					markerCenterY := itemTextTopPad + textCenterY
+
+					switch kind {
+					case "bullet":
+						dotSize := float32(5)
+						if listDepth%3 == 2 {
+							dotSize = 4.5
+						}
+						dotTop := max(0, markerCenterY-dotSize/2)
+						ui.Column(c).Width(18).Shrink(0).Padding(dotTop, 0, 0, 0).AlignItems(ui.Center).Children(func() {
+							switch listDepth % 3 {
+							case 0:
+								ui.Box(c).Size(5, 5).Radius(3).Background(theme.Text())
+							case 1:
+								ui.Box(c).Size(5, 5).Radius(3).Border(1, theme.Text())
+							default:
+								ui.Box(c).Size(4.5, 4.5).Radius(1).Background(theme.Text())
+							}
+						})
+					case "ordered":
+						numBaseline, _ := firstLineOpticalMetrics(bodyFont, 0, 0)
+						numTop := max(0, itemTextTopPad+textBaseline-numBaseline)
+						ui.Text(c, fmt.Sprintf("%d.", start+idx)).
+							Font(theme.UIFamily()).
+							FontSize(metrics.BodySize).
+							LineHeight(metrics.LineHeight).
+							TextColor(theme.TextCaption()).
+							MinWidth(20).
+							Padding(numTop, 0, 0, 0).
+							SingleLine()
+					case "task":
+						it := item
+						nextVal := !checked
+						cbTopPad := max(0, markerCenterY-design.GeoOf().Checkbox/2)
+						cbBox := ui.Box(c).Padding(cbTopPad, 0, 0, 0).Shrink(0)
+						cbBox.Children(func() {
+							cb := design.Checkbox(
+								c,
+								checked,
+								design.WithCheckboxID("task-cb-"+it.ID),
+								design.WithSurfaceStyle(),
+								design.WithCheckboxDisabled(props.ReadOnly),
+								design.WithCheckboxOnClick(func() {
+									if props.ReadOnly {
+										return
+									}
+									e.mutateStructural(props, func() bool {
+										it.SetAttr("checked", nextVal)
+										return true
+									})
+								}),
+							)
+							cb.KeepFocus()
+						})
+					}
+
+					contentCol := ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2)
+					contentCol.Children(func() {
+						if len(item.Children) == 0 {
+							item.Children = []*BlockNode{NewParagraphBlock("")}
+						}
+						markerDelta := float32(30)
+						if kind == "ordered" {
+							markerDelta = 32
+						} else if kind == "task" {
+							markerDelta = 12 + design.GeoOf().Checkbox
+						}
+						e.withNarrowedWidth(markerDelta, func() {
+							for cIdx, child := range item.Children {
+								if child == nil {
+									continue
+								}
+								c.Key(child.ID)
+								if cIdx == 0 && child.Type == "paragraph" {
+									e.renderRichTextBlockWithPad(c, child, props, "", 0, checked, true)
+								} else {
+									e.renderBlockContent(c, child, props, depth+1)
+								}
+							}
+						})
+					})
+				})
+
+				childClaimedHover := e.innerHoveredThisFrame
+				thisClaimed := false
+				if showItemGutter {
+					thisClaimed = e.renderBlockHandleSlot(
+						c,
+						blk,
+						idx,
+						item,
+						props,
+						gutterLeftOff,
+						padY,
+						gutterSlotW,
+						gutterBridge,
+						gutterGap,
+						itemHovered && !childClaimedHover,
+						itemMenuOpen,
+					)
+				}
+				e.innerHoveredThisFrame = savedInner || childClaimedHover || thisClaimed
+			})
+		}
+	})
+}
+
+// --- Blockquote & Callout (theme.QuoteBar, theme.CalloutBg / theme.CalloutBorder) ---
+
+func (e *BlockEditor) renderBlockquote(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps, depth int) {
+	box := ui.Column(c).
+		BorderWidth(0, 0, 0, 3).
+		BorderColor(theme.QuoteBar()).
+		PaddingStart(14).
+		PaddingY(3)
+	box.Children(func() {
+		if len(blk.Children) == 0 {
+			blk.Children = []*BlockNode{NewParagraphBlock("")}
+		}
+		e.withNarrowedWidth(17, func() {
+			e.renderBlockListIn(c, blk, &blk.Children, props, depth+1)
+		})
+	})
+}
+
+func resolveCalloutColors(blk *BlockNode) (bg, border ui.Color, hue string) {
+	variant := normalizeCalloutVariant(blk.AttrString("variant"))
+	hue = strings.TrimSpace(blk.AttrString("hue"))
+	if hue == "" {
+		hue = calloutHueForVariant(variant)
+	}
+	var okBg, okBd bool
+	bg, okBg = theme.CalloutBg("light-" + hue)
+	if !okBg {
+		bg, _ = theme.CalloutBg("light-orange")
+	}
+	border, okBd = theme.CalloutBorder(hue)
+	if !okBd {
+		border, _ = theme.CalloutBorder("orange")
+	}
+	return bg, border, hue
+}
+
+func (e *BlockEditor) renderCallout(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps, depth int) {
+	variant := normalizeCalloutVariant(blk.AttrString("variant"))
+	emoji := blk.AttrString("emoji")
+	if emoji == "" {
+		emoji = defaultCalloutEmoji(variant)
+	}
+	bgCol, borderCol, _ := resolveCalloutColors(blk)
+
+	card := ui.Row(c).
+		Background(bgCol).
+		Border(1, design.Alpha(borderCol, 0.55)).
+		Radius(design.GeoOf().MenuRowR).
+		Padding(10, 14).
+		Gap(10).
+		AlignItems(ui.Start)
+
+	card.Children(func() {
+		var emojiRect ui.Rect
+		emojiBtn := design.GhostButton("callout-emoji-"+blk.ID).
+			Size(design.ButtonXs).
+			Width(26).
+			Height(26).
+			PaddingX(0).
+			Selected(e.calloutMenuID == blk.ID).
+			Disabled(props.ReadOnly).
+			KeepFocus().
+			Child(func(c *ui.Context) {
+				ui.Text(c, emoji).FontSize(16).SingleLine()
+			}).
+			OnClick(func() {
+				if e.calloutMenuID == blk.ID {
+					e.calloutMenuID = ""
+				} else {
+					e.blockMenuID = ""
+					e.codeLangMenuID = ""
+					e.closeTableMenu()
+					e.calloutMenuID = blk.ID
+					e.calloutMenuAnchorRect = emojiRect
+				}
+				e.invalidate()
+			}).
+			Render(c)
+
+		emojiRect = emojiBtn.Bounds()
+		if e.calloutMenuID == blk.ID && (emojiRect.W > 0 || emojiRect.H > 0) {
+			e.calloutMenuAnchorRect = emojiRect
+		}
+
+		body := ui.Column(c).Grow(1).Shrink(1).MinWidth(0)
+		body.Children(func() {
+			if len(blk.Children) == 0 {
+				blk.Children = []*BlockNode{NewParagraphBlock("")}
+			}
+			e.withNarrowedWidth(66, func() {
+				e.renderBlockListIn(c, blk, &blk.Children, props, depth+1)
+			})
+		})
+	})
+}
+
+func (e *BlockEditor) renderCalloutPopoverOverlay(c *ui.Context, props contracts.BlockEditorProps) {
+	if e.calloutMenuID == "" || props.ReadOnly {
+		return
+	}
+	loc, ok := e.doc.FindBlock(e.calloutMenuID)
+	if !ok || loc.Block.Type != "callout" {
+		e.calloutMenuID = ""
+		return
+	}
+	blk := loc.Block
+	variant := normalizeCalloutVariant(blk.AttrString("variant"))
+	_, _, curHue := resolveCalloutColors(blk)
+
+	anchor := e.calloutMenuAnchorRect
+	if anchor.W == 0 && anchor.H == 0 {
+		anchor = ui.Rect{X: 80, Y: 140, W: 26, H: 26}
+	}
+
+	ui.Overlay(c, func() {
+		left, top, _, _ := placePopover(c, anchor, design.AlignStart, 252, 168, 220)
+		pop := design.NewPopover("callout-menu").
+			Width(252).
+			OnClickOutside(func() {
+				e.calloutMenuID = ""
+			}).
+			Render(c, func(c *ui.Context) {
+				ui.Column(c).Padding(10, 12).Gap(10).Children(func() {
+					// Variant presets
+					ui.Row(c).Gap(4).Children(func() {
+						for _, vm := range calloutVariantMeta {
+							v := vm
+							design.GhostButton("co-var-"+v.Key).
+								Size(design.ButtonXs).
+								Label(v.Label).
+								Selected(v.Key == variant && blk.AttrString("hue") == "").
+								KeepFocus().
+								OnClick(func() {
+									e.mutateStructural(props, func() bool {
+										blk.SetAttr("variant", v.Key)
+										blk.SetAttr("hue", v.Hue)
+										blk.SetAttr("emoji", defaultCalloutEmoji(v.Key))
+										return true
+									})
+									e.calloutMenuID = ""
+								}).
+								Render(c)
+						}
+					})
+
+					// Hue swatches (design.Swatch)
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						for _, h := range theme.Hues {
+							hueName := h
+							fill, _ := theme.CalloutBg("light-" + hueName)
+							design.Swatch(c, "co-hue-"+hueName, fill, 22, curHue == hueName, func() {
+								e.mutateStructural(props, func() bool {
+									blk.SetAttr("hue", hueName)
+									return true
+								})
+								e.calloutMenuID = ""
+							}, nil).KeepFocus()
+						}
+					})
+
+					design.Separator(c)
+
+					// Quick emoji picker
+					ui.Row(c).Gap(2).Wrap().Children(func() {
+						for i, em := range calloutQuickEmojis {
+							nextEm := em
+							design.GhostButton("co-em-"+itoa(i)).
+								Size(design.ButtonXs).
+								Width(26).
+								Height(26).
+								PaddingX(0).
+								KeepFocus().
+								Child(func(c *ui.Context) {
+									ui.Text(c, nextEm).FontSize(14).SingleLine()
+								}).
+								OnClick(func() {
+									e.mutateStructural(props, func() bool {
+										blk.SetAttr("emoji", nextEm)
+										return true
+									})
+									e.calloutMenuID = ""
+								}).
+								Render(c)
+						}
+					})
+				})
+			})
+		pop.Absolute().Left(left).Top(top).KeepFocus()
+		e.trackOverlay(pop)
+	})
+}
+
+// --- Code Block & Mermaid Tri-Mode (theme.CodeBg / theme.CodeBorder + design.Popover + design.GhostButton) ---
+
+func moteCodeTheme() *mygoeditor.Theme {
+	ct := &mygoeditor.Theme{Background: theme.CodeBg(), Text: theme.Text()}
+	set := func(k mygoeditor.TokenKind, col ui.Color) { ct.Tokens[k] = mygoeditor.TokenStyle{Color: col} }
+
+	blue := themeHueOrText("blue")
+	green := themeHueOrText("green")
+	orange := themeHueOrText("orange")
+	purple := themeHueOrText("purple")
+	red := themeHueOrText("red")
+	yellow := themeHueOrText("yellow")
+
+	for _, k := range []mygoeditor.TokenKind{mygoeditor.TokenText, mygoeditor.TokenVariable, mygoeditor.TokenEscape} {
+		set(k, theme.Text())
+	}
+	for _, k := range []mygoeditor.TokenKind{mygoeditor.TokenKeyword, mygoeditor.TokenOperator, mygoeditor.TokenPunctuation, mygoeditor.TokenConstant, mygoeditor.TokenHeading} {
+		set(k, blue)
+	}
+	for _, k := range []mygoeditor.TokenKind{mygoeditor.TokenString, mygoeditor.TokenRegexp, mygoeditor.TokenInserted, mygoeditor.TokenCode} {
+		set(k, green)
+	}
+	for _, k := range []mygoeditor.TokenKind{mygoeditor.TokenProperty, mygoeditor.TokenNumber, mygoeditor.TokenTag, mygoeditor.TokenLink, mygoeditor.TokenDeleted} {
+		set(k, orange)
+	}
+	set(mygoeditor.TokenType, yellow)
+	set(mygoeditor.TokenFunction, blue)
+	set(mygoeditor.TokenAttribute, purple)
+	set(mygoeditor.TokenMeta, theme.TextCaption())
+	set(mygoeditor.TokenInvalid, red)
+	ct.Tokens[mygoeditor.TokenComment] = mygoeditor.TokenStyle{Color: theme.TextCaption(), Italic: true}
+	return ct
+}
+
+func codeLanguageName(lang string) string {
+	norm := tiptap.NormalizeCodeLanguage(lang)
+	for _, opt := range supportedCodeLanguages {
+		if opt.Value == norm {
+			return opt.Label
+		}
+	}
+	if l := mygoeditor.LanguageNamed(norm); l != nil {
+		return l.Name
+	}
+	return "Plaintext"
+}
+
+func (e *BlockEditor) getOrSyncCodeState(blk *BlockNode, readOnly bool) *codeBlockState {
+	lang := tiptap.NormalizeCodeLanguage(blk.AttrString("language"))
+	src := blk.CodeText()
+	st, ok := e.codeStates[blk.ID]
+	if !ok {
+		buf := mygoeditor.NewBuffer(src)
+		if l := mygoeditor.LanguageNamed(lang); l != nil {
+			buf.SetLanguage(l)
+		}
+		initMermaidMode := 0
+		if lang == "mermaid" && strings.TrimSpace(src) != "" {
+			initMermaidMode = 1
+		}
+		st = &codeBlockState{
+			edState: &mygoeditor.State{
+				Buffer:       buf,
+				Font:         ui.Font{Family: theme.MonoFamily(), Size: 13},
+				LineHeight:   1.55,
+				SoftWrap:     true,
+				FitContent:   true,
+				NoScrollbars: true,
+				NoFolding:    true,
+				ReadOnly:     readOnly,
+				LineNumbers:  mygoeditor.LineNumbersOff,
+				Theme:        moteCodeTheme(),
+				Placeholder:  "Write code…",
+			},
+			mermaidMode: initMermaidMode,
+			lastCode:    src,
+			lastLang:    lang,
+		}
+		e.codeStates[blk.ID] = st
+		return st
+	}
+	st.edState.ReadOnly = readOnly
+	st.edState.Theme = moteCodeTheme()
+	if st.lastLang != lang {
+		st.edState.Buffer.SetLanguage(mygoeditor.LanguageNamed(lang))
+		st.lastLang = lang
+	}
+	if src != st.lastCode && st.edState.Buffer.String() != src {
+		st.edState.Buffer.Reset(src)
+		st.lastCode = src
+	}
+	return st
+}
+
+func (e *BlockEditor) navigateFromCodeBlock(blk *BlockNode, key ui.Key, props contracts.BlockEditorProps) bool {
+	var navs []*BlockNode
+	collectNavigableBlocks(e.doc.Blocks, &navs)
+	idx := -1
+	for i, nb := range navs {
+		if nb.ID == blk.ID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return false
+	}
+	if key == ui.KeyUp || key == ui.KeyDown {
+		if loc, hasLoc := e.doc.FindBlock(blk.ID); hasLoc {
+			if cl, col, _, inCol := EnclosingColumn(loc); inCol {
+				var colNavs []*BlockNode
+				collectNavigableBlocks(col.Children, &colNavs)
+				colNavIdx := -1
+				for i, nb := range colNavs {
+					if nb.ID == blk.ID {
+						colNavIdx = i
+						break
+					}
+				}
+				clFirstIdx, clLastIdx := e.navigableSpanForBlock(navs, cl)
+				if key == ui.KeyUp {
+					if colNavIdx > 0 {
+						e.focusBlockWithCaret(colNavs[colNavIdx-1], true)
+						return true
+					}
+					if clFirstIdx > 0 {
+						e.focusBlockWithCaret(navs[clFirstIdx-1], true)
+						return true
+					}
+					if clFirstIdx == 0 && props.OnUpAtDocStart != nil {
+						e.closeInlineMenus()
+						e.selectedBlockID = ""
+						clear(e.selectedBlockIDs)
+						e.focusedBlockID = ""
+						props.OnUpAtDocStart()
+						return true
+					}
+					return false
+				}
+				if key == ui.KeyDown {
+					if colNavIdx >= 0 && colNavIdx+1 < len(colNavs) {
+						e.focusBlockWithCaret(colNavs[colNavIdx+1], false)
+						return true
+					}
+					if clLastIdx >= 0 && clLastIdx+1 < len(navs) {
+						e.focusBlockWithCaret(navs[clLastIdx+1], false)
+						return true
+					}
+					return false
+				}
+			}
+		}
+	}
+	if key == ui.KeyUp || key == ui.KeyLeft {
+		if idx > 0 {
+			e.focusBlockWithCaret(navs[idx-1], true)
+			return true
+		}
+		if idx == 0 && key == ui.KeyUp && props.OnUpAtDocStart != nil {
+			e.closeInlineMenus()
+			e.selectedBlockID = ""
+			clear(e.selectedBlockIDs)
+			e.focusedBlockID = ""
+			props.OnUpAtDocStart()
+			return true
+		}
+	}
+	if (key == ui.KeyDown || key == ui.KeyRight) && idx+1 < len(navs) {
+		e.focusBlockWithCaret(navs[idx+1], false)
+		return true
+	}
+	return false
+}
+
+func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps) {
+	lang := tiptap.NormalizeCodeLanguage(blk.AttrString("language"))
+	st := e.getOrSyncCodeState(blk, props.ReadOnly)
+	isMermaid := lang == "mermaid"
+	isMermaidPreview := isMermaid && st.mermaidMode == 1
+
+	st.edState.OnInput = func(ev ui.InputEvent) bool {
+		if ev.Kind == ui.InputCommand {
+			switch ev.Text {
+			case "selectAll":
+				if len(e.selectedBlockIDs) > 0 {
+					return true
+				}
+				sel := st.edState.Selection()
+				n := st.edState.Buffer.Len()
+				if n > 0 && !(sel.Start() == 0 && sel.End() == n) {
+					return false
+				}
+				e.selectAllBlocks()
+				return true
+			case "copy":
+				if len(e.selectedBlockIDs) > 0 {
+					e.copySelectedBlocks(c)
+					return true
+				}
+			case "cut":
+				if len(e.selectedBlockIDs) > 0 && !props.ReadOnly {
+					e.copySelectedBlocks(c)
+					e.deleteSelectedBlocks(props)
+					return true
+				}
+			}
+			return false
+		}
+		if ev.Kind != ui.InputKeyDown {
+			if ev.Kind == ui.InputText && len(e.selectedBlockIDs) > 0 {
+				clear(e.selectedBlockIDs)
+			}
+			return false
+		}
+		if len(e.selectedBlockIDs) > 0 {
+			if ev.Mods == ui.Cmd && ev.Key == ui.KeyC {
+				e.copySelectedBlocks(c)
+				return true
+			}
+			if !props.ReadOnly && ev.Mods == ui.Cmd && ev.Key == ui.KeyX {
+				e.copySelectedBlocks(c)
+				e.deleteSelectedBlocks(props)
+				return true
+			}
+			if !props.ReadOnly && ev.Mods == 0 && (ev.Key == ui.KeyBackspace || ev.Key == ui.KeyDelete) {
+				return e.deleteSelectedBlocks(props)
+			}
+			if ev.Mods == ui.Cmd && ev.Key == ui.KeyA {
+				return true
+			}
+		}
+		if ev.Key == ui.KeyEscape && ev.Mods == 0 {
+			return e.handleEscape(props)
+		}
+		if ev.Mods == ui.Cmd && ev.Key == ui.KeyA {
+			sel := st.edState.Selection()
+			n := st.edState.Buffer.Len()
+			if n > 0 && !(sel.Start() == 0 && sel.End() == n) {
+				return false
+			}
+			e.selectAllBlocks()
+			return true
+		}
+		if !props.ReadOnly && ev.Mods == ui.Cmd && ev.Key == ui.KeyD {
+			return e.duplicateBlockByID(blk.ID, false, props)
+		}
+		if !props.ReadOnly && ev.Mods == (ui.Cmd|ui.Shift) && ev.Key == ui.KeyUp {
+			return e.moveBlockByShortcut(blk.ID, -1, false, props)
+		}
+		if !props.ReadOnly && ev.Mods == (ui.Cmd|ui.Shift) && ev.Key == ui.KeyDown {
+			return e.moveBlockByShortcut(blk.ID, +1, false, props)
+		}
+		if ev.Mods == ui.Cmd && ev.Key == ui.KeyEnter {
+			if props.OnSubmitShortcut != nil {
+				props.OnSubmitShortcut()
+				return true
+			}
+			if !props.ReadOnly {
+				cur := st.edState.Buffer.String()
+				if cur != st.lastCode {
+					st.lastCode = cur
+					blk.SetCodeText(cur)
+				}
+				var newP *BlockNode
+				e.mutateStructural(props, func() bool {
+					newP = NewParagraphBlock("")
+					e.doc.InsertBlockAfter(blk.ID, newP)
+					return true
+				})
+				if newP != nil {
+					e.rebuildRichStateFromAST(newP, 0)
+					e.focusedBlockID = newP.ID
+					e.requestFocusBlockID = newP.ID
+					e.invalidate()
+				}
+				return true
+			}
+		}
+		if props.ReadOnly {
+			return false
+		}
+		if ev.Mods == 0 && ev.Key == ui.KeyBackspace && st.edState.Buffer.String() == "" {
+			var nextID string
+			e.mutateStructural(props, func() bool {
+				var ok bool
+				nextID, ok = e.doc.ConvertBlock(blk.ID, "paragraph")
+				if ok {
+					delete(e.codeStates, blk.ID)
+				}
+				return ok
+			})
+			if nextID != "" {
+				if tLoc, found := e.doc.FindBlock(nextID); found {
+					e.rebuildRichStateFromAST(tLoc.Block, 0)
+					e.focusedBlockID = nextID
+					e.requestFocusBlockID = nextID
+					e.invalidate()
+				}
+			}
+			return true
+		}
+		if ev.Mods == 0 && ev.Key == ui.KeyUp {
+			sel := st.edState.Selection()
+			if sel.Empty() && st.edState.CursorPos().Line == 0 {
+				return e.navigateFromCodeBlock(blk, ui.KeyUp, props)
+			}
+		}
+		if ev.Mods == 0 && ev.Key == ui.KeyDown {
+			sel := st.edState.Selection()
+			lastLine := max(0, st.edState.Buffer.LineCount()-1)
+			if sel.Empty() && st.edState.CursorPos().Line >= lastLine {
+				return e.navigateFromCodeBlock(blk, ui.KeyDown, props)
+			}
+		}
+		if ev.Mods == 0 && ev.Key == ui.KeyLeft {
+			sel := st.edState.Selection()
+			if sel.Empty() && sel.Start() == 0 {
+				return e.navigateFromCodeBlock(blk, ui.KeyLeft, props)
+			}
+		}
+		if ev.Mods == 0 && ev.Key == ui.KeyRight {
+			sel := st.edState.Selection()
+			if sel.Empty() && sel.End() >= st.edState.Buffer.Len() {
+				return e.navigateFromCodeBlock(blk, ui.KeyRight, props)
+			}
+		}
+		return false
+	}
+
+	cardBg := theme.CodeBg()
+	cardBorder := theme.CodeBorder()
+	if isMermaidPreview {
+		cardBg = design.ColorBackground()
+		cardBorder = design.ColorSurfaceRim()
+	}
+
+	card := ui.Column(c).
+		Background(cardBg).
+		Border(1, cardBorder).
+		Radius(design.GeoOf().MenuRowR).
+		Clip()
+
+	card.Children(func() {
+		hdr := ui.Row(c).
+			Padding(4, 10).
+			AlignItems(ui.Center).
+			Justify(ui.SpaceBetween).
+			Gap(8)
+		if !isMermaidPreview {
+			hdr.Background(theme.CodeGutter()).
+				BorderWidth(0, 0, 1, 0).
+				BorderColor(theme.CodeGutterLine()).
+				Padding(5, 10)
+		} else {
+			hdr.BorderWidth(0, 0, 1, 0).
+				BorderColor(design.Alpha(design.ColorBorder(), 0.5))
+		}
+		hdr.Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+				if props.ReadOnly {
+					ui.Text(c, codeLanguageName(lang)).Font(theme.UIFamily()).FontSize(12).TextColor(theme.TextCaption())
+				} else {
+					var langRect ui.Rect
+					btn := design.GhostButton("code-lang-"+blk.ID).
+						Size(design.ButtonXs).
+						Label(codeLanguageName(lang)).
+						IconEnd("chevron-down").
+						Selected(e.codeLangMenuID == blk.ID).
+						KeepFocus().
+						OnClick(func() {
+							if e.codeLangMenuID == blk.ID {
+								e.codeLangMenuID = ""
+							} else {
+								e.blockMenuID = ""
+								e.calloutMenuID = ""
+								e.closeTableMenu()
+								e.codeLangMenuID = blk.ID
+								e.codeLangQuery = ""
+								e.codeLangSelectedIdx = 0
+								e.codeLangLastHovered = 0
+								e.codeLangFocusSearch = true
+								e.codeLangAnchorRect = langRect
+							}
+							e.invalidate()
+						}).
+						Render(c)
+					langRect = btn.Bounds()
+					if e.codeLangMenuID == blk.ID && (langRect.W > 0 || langRect.H > 0) {
+						e.codeLangAnchorRect = langRect
+					}
+				}
+			})
+
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+				if isMermaid {
+					design.SegmentedOf(c, "mmd-mode-"+blk.ID, []string{"Split", "Preview", "Code"}, st.mermaidMode, func(idx int) {
+						st.mermaidMode = idx
+						e.invalidate()
+					})
+				}
+				copied := c.Now().Before(st.copiedUntil)
+				copyLabel := "Copy"
+				copyIcon := "copy"
+				if copied {
+					copyLabel = "Copied"
+					copyIcon = "check"
+					c.After(st.copiedUntil.Sub(c.Now()))
+				}
+				design.GhostButton("code-copy-"+blk.ID).
+					Size(design.ButtonXs).
+					Icon(copyIcon).
+					Label(copyLabel).
+					KeepFocus().
+					OnClick(func() {
+						c.WriteClipboard(blk.CodeText())
+						st.copiedUntil = c.Now().Add(1500 * time.Millisecond)
+					}).
+					Render(c)
+			})
+		})
+
+		cardW := card.Bounds().W
+		if cardW <= 0 {
+			cardW = float32(max(460, props.PaperWidth-48))
+		}
+		renderCodeEditor := func() {
+			ev := mygoeditor.View(c, st.edState).MinHeight(56)
+			if e.requestFocusBlockID == blk.ID {
+				ev.Focus()
+				e.requestFocusBlockID = ""
+			}
+			if ev.Focused() && (e.requestFocusBlockID == "" || e.requestFocusBlockID == blk.ID) && e.requestSelectFocusID == "" {
+				if e.selectedBlockID != "" {
+					e.selectedBlockID = ""
+				}
+				e.dismissedSelectedBlockID = ""
+				e.lastSelectedFocusedID = ""
+				e.focusedBlockID = blk.ID
+				e.anyEditorFocused = true
+			} else if ev.Focused() {
+				e.anyEditorFocused = true
+			}
+			cur := st.edState.Buffer.String()
+			if cur != st.lastCode {
+				before := e.doc.Clone()
+				st.lastCode = cur
+				blk.SetCodeText(cur)
+				e.history.Push(before, blk.ID, 0, 0, "code:"+blk.ID, e.now())
+				e.emitChange(props)
+			}
+		}
+
+		if isMermaid {
+			renderer := e.activeRenderer(props)
+			src := blk.CodeText()
+			dark := theme.Dark()
+			ui.Column(c).
+				Key(fmt.Sprintf("mmd-stage-%s-%d", blk.ID, st.mermaidMode)).
+				FillWidth().
+				Transition(design.WithMotion(c, design.TransitionRouteFade())).
+				Children(func() {
+					switch st.mermaidMode {
+					case 0:
+						ui.Row(c).FillWidth().AlignItems(ui.Stretch).Children(func() {
+							ui.Column(c).Grow(1).Shrink(1).Basis(0).Padding(10).
+								BorderWidth(0, 1, 0, 0).BorderColor(theme.CodeBorder()).
+								Children(func() {
+									renderCodeEditor()
+								})
+							ui.Column(c).Grow(1).Shrink(1).Basis(0).Padding(8, 10).
+								Background(design.ColorBackground()).AlignItems(ui.Center).Justify(ui.Center).
+								Children(func() {
+									renderer.RenderMermaid(c, src, max(180, cardW/2-20), dark)
+								})
+						})
+					case 1:
+						ui.Column(c).FillWidth().Padding(8, 10).Background(design.ColorBackground()).AlignItems(ui.Center).Children(func() {
+							renderer.RenderMermaid(c, src, max(240, cardW-20), dark)
+						})
+					default:
+						ui.Column(c).FillWidth().Padding(10).Children(func() {
+							renderCodeEditor()
+						})
+					}
+				})
+		} else {
+			ui.Column(c).Padding(10).Children(func() {
+				renderCodeEditor()
+			})
+		}
+	})
+}
+
+func (e *BlockEditor) renderCodeLangPopoverOverlay(c *ui.Context, props contracts.BlockEditorProps) {
+	if e.codeLangMenuID == "" || props.ReadOnly {
+		return
+	}
+	loc, ok := e.doc.FindBlock(e.codeLangMenuID)
+	if !ok || loc.Block.Type != "codeBlock" {
+		e.codeLangMenuID = ""
+		return
+	}
+	blk := loc.Block
+	curLang := tiptap.NormalizeCodeLanguage(blk.AttrString("language"))
+	anchor := e.codeLangAnchorRect
+	if anchor.W == 0 && anchor.H == 0 {
+		anchor = ui.Rect{X: 80, Y: 140, W: 90, H: 24}
+	}
+
+	q := strings.ToLower(strings.TrimSpace(e.codeLangQuery))
+	var filtered []codeLanguageOption
+	for _, opt := range supportedCodeLanguages {
+		if q == "" || strings.Contains(strings.ToLower(opt.Label), q) || strings.Contains(strings.ToLower(opt.Value), q) {
+			filtered = append(filtered, opt)
+		}
+	}
+
+	if len(filtered) > 0 {
+		e.codeLangSelectedIdx = clampInt(e.codeLangSelectedIdx, 0, len(filtered)-1)
+	} else {
+		e.codeLangSelectedIdx = 0
+	}
+
+	applyCodeLang := func(chosen codeLanguageOption) {
+		e.codeLangMenuID = ""
+		e.codeLangQuery = ""
+		e.codeLangSelectedIdx = 0
+		e.codeLangLastHovered = 0
+		if chosen.Value != curLang {
+			e.mutateStructural(props, func() bool {
+				blk.SetAttr("language", chosen.Value)
+				return true
+			})
+		}
+		e.focusBlockWithCaret(blk, false)
+	}
+
+	ui.Overlay(c, func() {
+		left, top, fitH, _ := placePopover(c, anchor, design.AlignStart, 224, 300, 320)
+		pop := design.NewPopover("code-lang-popover").
+			Menu().
+			Width(224).
+			OnClickOutside(func() {
+				e.codeLangMenuID = ""
+				e.codeLangQuery = ""
+				e.codeLangSelectedIdx = 0
+				e.codeLangLastHovered = 0
+			}).
+			Render(c, func(c *ui.Context) {
+				ui.Box(c).Padding(4, 6, 6, 6).Children(func() {
+					design.NewField("code-lang-search").
+						Size(design.FieldSm).
+						LeadingIcon("search").
+						Render(c, func(c *ui.Context) {
+							in := ui.TextInputBase(c.Key("code-lang-search-input"), &e.codeLangQuery).
+								Grow(1).MinWidth(0).
+								Font(theme.UIFamily()).FontSize(design.GeoOf().Text).
+								TextColor(design.ColorForeground()).
+								Placeholder("Search languages…").PlaceholderColor(design.ColorPlaceholder()).
+								CaretColor(theme.Caret()).SelectionColor(theme.Selection()).
+								FocusRing(false).
+								Label("Search languages…")
+							if e.codeLangFocusSearch {
+								in.Focus()
+								e.codeLangFocusSearch = false
+							}
+							if in.Changed() {
+								e.codeLangSelectedIdx = 0
+								e.codeLangLastHovered = 0
+							}
+							if in.Shortcut(0, ui.KeyEscape) {
+								e.codeLangMenuID = ""
+								e.codeLangQuery = ""
+								e.codeLangSelectedIdx = 0
+								e.codeLangLastHovered = 0
+								e.focusBlockWithCaret(blk, false)
+							}
+							if len(filtered) > 0 && in.Shortcut(0, ui.KeyDown) {
+								e.codeLangSelectedIdx = (e.codeLangSelectedIdx + 1) % len(filtered)
+								e.invalidate()
+							}
+							if len(filtered) > 0 && in.Shortcut(0, ui.KeyUp) {
+								e.codeLangSelectedIdx = (e.codeLangSelectedIdx - 1 + len(filtered)) % len(filtered)
+								e.invalidate()
+							}
+							if (in.Shortcut(0, ui.KeyEnter) || in.Submitted()) && len(filtered) > 0 {
+								idx := clampInt(e.codeLangSelectedIdx, 0, len(filtered)-1)
+								applyCodeLang(filtered[idx])
+							}
+						})
+				})
+
+				sc := ui.Scroll(c).MaxHeight(max(120, fitH-52))
+				design.ApplyScrollbar(sc, design.GeoOf().MenuR)
+				sc.Children(func() {
+					ui.Column(c).Children(func() {
+						if len(filtered) == 0 {
+							ui.Row(c).Height(design.MenuRowH).Padding(0, 12).AlignItems(ui.Center).Children(func() {
+								ui.Text(c, "No matching languages").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
+							})
+							return
+						}
+						activeIdx := clampInt(e.codeLangSelectedIdx, 0, len(filtered)-1)
+						hoveredRow := 0
+						for idx, opt := range filtered {
+							chosen := opt
+							el := design.NewMenuItem("lang-"+chosen.Value).
+								Label(chosen.Label).
+								Checked(chosen.Value == curLang).
+								Selected(idx == activeIdx).
+								KeepFocus().
+								OnClick(func() {
+									applyCodeLang(chosen)
+								}).
+								Render(c)
+							if el.Hovered() {
+								hoveredRow = idx + 1
+							}
+						}
+						if hoveredRow != e.codeLangLastHovered {
+							e.codeLangLastHovered = hoveredRow
+							if hoveredRow > 0 {
+								e.codeLangSelectedIdx = hoveredRow - 1
+								e.invalidate()
+							}
+						}
+					})
+				})
+			})
+		pop.Absolute().Left(left).Top(top)
+		e.trackOverlay(pop)
+	})
+}
+
+// --- Horizontal Rule (design.Separator) ---
+
+func (e *BlockEditor) renderHorizontalRule(c *ui.Context, blk *BlockNode) {
+	hr := ui.Box(c).Key("hr-"+blk.ID).PaddingY(10).Cursor(ui.CursorPointer)
+	hr.Children(func() {
+		design.Separator(c)
+	})
+}
+
+// --- Block Math & Streamlined Mote Equation Bar (Single Live Preview on Canvas) ---
+
+func (e *BlockEditor) renderBlockMath(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps) {
+	latex := blk.AttrString("latex")
+	renderer := e.activeRenderer(props)
+	empty := strings.TrimSpace(latex) == ""
+	dark := theme.Dark()
+	active := !props.ReadOnly && e.mathEditBlockID == blk.ID
+
+	box := ui.ButtonBase(c.Key("bmath-"+blk.ID)).
+		WidthPercent(100).
+		Radius(6).
+		FocusRing(false)
+	if !props.ReadOnly {
+		box.Cursor(ui.CursorPointer)
+	}
+	hovered := !props.ReadOnly && box.Hovered()
+
+	if empty {
+		box.Padding(10, 14).
+			Justify(ui.Start).
+			AlignItems(ui.Center).
+			Gap(10).
+			Label("Add a TeX equation")
+		if hovered || active {
+			box.Background(design.ColorWashHover())
+		} else {
+			box.Background(design.ColorWashSubtle())
+		}
+	} else {
+		box.Justify(ui.Center).
+			AlignItems(ui.Center)
+		if hovered || active {
+			box.Background(design.ColorWashHover())
+		}
+	}
+
+	maxW := box.Bounds().W
+	if maxW <= 0 {
+		maxW = float32(max(360, props.PaperWidth-64))
+	}
+	box.Children(func() {
+		if empty {
+			muted := design.ColorMutedForeground()
+			ui.Text(c, "TeX").
+				SingleLine().
+				Font("Times New Roman, Georgia, serif").
+				FontSize(13).
+				TextColor(muted)
+			ui.Text(c, "Add a TeX equation").
+				SingleLine().
+				Font(theme.UIFamily()).
+				FontSize(13.5).
+				TextColor(muted)
+		} else {
+			renderer.RenderBlockMath(c, latex, maxW, dark)
+		}
+	})
+
+	boxRect := box.Bounds()
+	if box.Clicked() && !props.ReadOnly {
+		e.beginBlockMathEdit(blk, boxRect)
+	}
+	if e.mathEditBlockID == blk.ID && (boxRect.W > 0 || boxRect.H > 0) {
+		e.mathEditAnchorRect = boxRect
+	}
+}
+
+func renderEquationDoneButton(c *ui.Context, id string, onClick func()) ui.Element {
+	fg := design.ColorBrandAccentForeground()
+	btn := design.AccentButton(id).
+		Height(28).
+		Radius(6).
+		PaddingX(10).
+		Tooltip("Done (Enter)").
+		OnClick(onClick).
+		Child(func(c *ui.Context) {
+			ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+				ui.Text(c, "Done").
+					SingleLine().
+					Font(theme.UIFamily()).
+					FontSize(13).
+					FontWeight(500).
+					TextColor(fg)
+				ui.Text(c, "↵").
+					SingleLine().
+					Font(theme.MonoFamily()).
+					FontSize(12).
+					TextColor(design.Alpha(fg, 0.78))
+			})
+		}).
+		Render(c)
+	btn.Label("Done")
+	return btn
+}
+
+func (e *BlockEditor) renderBlockMathPopoverOverlay(c *ui.Context, props contracts.BlockEditorProps) {
+	if e.mathEditBlockID == "" || props.ReadOnly {
+		return
+	}
+	loc, ok := e.doc.FindBlock(e.mathEditBlockID)
+	if !ok || loc.Block.Type != "blockMath" {
+		e.mathEditBlockID = ""
+		return
+	}
+	blk := loc.Block
+
+	anchor := e.mathEditAnchorRect
+	if anchor.W == 0 && anchor.H == 0 {
+		anchor = e.focusedAnchorBounds
+	}
+	if anchor.W == 0 && anchor.H == 0 {
+		anchor = ui.Rect{X: 120, Y: 160, W: 360, H: 44}
+	}
+
+	const popW float32 = 420
+	lineCount := 1 + strings.Count(e.mathEditLatex, "\n")
+	if strings.TrimSpace(e.mathEditLatex) != "" {
+		if tl := ui.ShapeText(e.mathEditLatex, ui.Font{Family: theme.MonoFamily(), Size: 13}, 312); tl != nil {
+			if n := len(tl.Lines()); n > lineCount {
+				lineCount = n
+			}
+		}
+	}
+	visLines := min(max(lineCount, 1), 8)
+	taH := float32(visLines)*19 + 4
+	estH := max(48, taH+20)
+
+	commitAndClose := func(nextLatex string, restoreFocus bool) {
+		if nextLatex != blk.AttrString("latex") {
+			e.mathEditLatex = nextLatex
+			e.mutateCoalesced(props, "math:"+blk.ID, func() bool {
+				blk.SetAttr("latex", nextLatex)
+				return true
+			})
+		}
+		e.history.BreakCoalescing()
+		e.mathEditBlockID = ""
+		e.mathEditOrigLatex = ""
+		e.mathEditHadLiveMut = false
+		e.mathEditFocusInput = false
+		if restoreFocus {
+			e.selectBlock(blk.ID)
+		} else {
+			e.invalidate()
+		}
+	}
+
+	ui.Overlay(c, func() {
+		left, top, _, _ := placePopover(c, anchor, design.AlignStart, popW, estH, 240)
+		pop := design.NewPopover("block-math-popover").
+			Width(popW).
+			OnClickOutside(func() {
+				shouldRestore := !e.anyEditorFocused && e.requestFocusBlockID == ""
+				commitAndClose(e.mathEditLatex, shouldRestore)
+			}).
+			Render(c, func(c *ui.Context) {
+				rowAlign := ui.Center
+				if lineCount > 1 {
+					rowAlign = ui.Start
+				}
+				ui.Row(c).Padding(10, 12).Gap(10).AlignItems(rowAlign).Children(func() {
+					ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+						ta := ui.TextAreaBase(c.Key("bmath-input-"+blk.ID+":textarea"), &e.mathEditLatex).
+							FillWidth().
+							Height(taH).
+							Font(theme.MonoFamily()).
+							FontSize(13).
+							FixedLineHeight(19).
+							TextColor(design.ColorForeground()).
+							Placeholder(`E = mc^2`).
+							PlaceholderColor(design.ColorPlaceholder()).
+							CaretColor(theme.Caret()).
+							SelectionColor(theme.Selection()).
+							FocusRing(false).
+							Label("LaTeX equation").
+							OnChange(func() {
+								nextLatex := e.mathEditLatex
+								if e.mutateCoalesced(props, "math:"+blk.ID, func() bool {
+									blk.SetAttr("latex", nextLatex)
+									return true
+								}) {
+									e.mathEditHadLiveMut = true
+								}
+							}).
+							OnTextKey(func(k ui.TextKey) bool {
+								if k.Key == ui.KeyEscape {
+									e.cancelBlockMathEdit(props)
+									return true
+								}
+								if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
+									commitAndClose(k.Text(), true)
+									return true
+								}
+								return false
+							})
+						design.ApplyScrollbar(ta, 0)
+						if e.mathEditFocusInput {
+							ta.Focus()
+							e.mathEditFocusInput = false
+						}
+					})
+
+					renderEquationDoneButton(c, "bmath-done", func() {
+						commitAndClose(e.mathEditLatex, true)
+					})
+				})
+			})
+		pop.Border(1, design.ColorBorder()).Absolute().Left(left).Top(top)
+		e.trackOverlay(pop)
+	})
+}
+
+// --- Table Block (implemented in table.go) ---
+
+// --- Image Block (Pure MyGo ui.Image + Lightbox + Calm Caption + Interactive Picker / Error State) ---
+
+const imageLoadFailTimeout = 1500 * time.Millisecond
+
+func (e *BlockEditor) renderImageBlock(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps) {
+	sha := strings.TrimSpace(blk.AttrString("sha256"))
+	caption := blk.AttrString("caption")
+	w := float32(blk.AttrInt("width", 0))
+	h := float32(blk.AttrInt("height", 0))
+	isSelected := e.selectedBlockID == blk.ID
+
+	imgCol := ui.Column(c).Key("img-blk-col-"+blk.ID).Gap(6).AlignItems(ui.Center).PaddingY(4)
+	imgHovered := imgCol.Hovered() || imgCol.FocusWithin()
+
+	imgCol.Children(func() {
+		var bmp *ui.Bitmap
+		if sha != "" && e.deps.GetBlobBitmap != nil {
+			bmp = e.deps.GetBlobBitmap(sha, 1600)
+		}
+		if bmp != nil {
+			delete(e.imageLoadStarted, sha)
+			bw, bh := bmp.Size()
+			dispW := w
+			dispH := h
+			if dispW <= 0 && bw > 0 {
+				dispW = float32(bw)
+			}
+			if dispH <= 0 && bh > 0 {
+				dispH = float32(bh)
+			}
+			maxW := float32(max(240, props.PaperWidth-48))
+			if dispW > maxW && dispW > 0 {
+				ratio := maxW / dispW
+				dispW *= ratio
+				dispH *= ratio
+			}
+			if props.ReadOnly {
+				imgWrap := ui.ButtonBase(c.Key("img-btn-"+blk.ID)).
+					Radius(design.GeoOf().MenuRowR).
+					Border(1, design.ColorBorder()).
+					Clip().
+					FocusRing(false).
+					Cursor(ui.CursorPointer)
+				imgWrap.Children(func() {
+					imgEl := ui.Image(c, bmp).Fit(ui.Contain)
+					if dispW > 0 {
+						imgEl.Width(dispW)
+					}
+					if dispH > 0 {
+						imgEl.Height(dispH)
+					}
+				})
+				if imgWrap.Clicked() {
+					e.lightboxImageSHA = sha
+					e.lightboxImageCaption = caption
+				}
+			} else {
+				imgWrap := ui.Box(c).Key("img-btn-"+blk.ID).
+					Radius(design.GeoOf().MenuRowR).
+					Border(1, design.ColorBorder()).
+					Clip().
+					Cursor(ui.CursorPointer)
+				imgWrap.HandleInput(func(ev ui.InputEvent) bool {
+					if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
+						if ev.Clicks >= 2 {
+							e.lightboxImageSHA = sha
+							e.lightboxImageCaption = caption
+							e.invalidate()
+							return true
+						}
+						e.selectBlock(blk.ID)
+						return false
+					}
+					return false
+				})
+				imgWrap.Children(func() {
+					imgEl := ui.Image(c, bmp).Fit(ui.Contain)
+					if dispW > 0 {
+						imgEl.Width(dispW)
+					}
+					if dispH > 0 {
+						imgEl.Height(dispH)
+					}
+				})
+			}
+
+			// Calm caption: reserve fixed 24pt slot (0pt hover shift); show "Write a caption…"
+			// only when captioned, hovered, selected, or actively focused.
+			if props.ReadOnly {
+				if strings.TrimSpace(caption) != "" {
+					ui.Text(c, caption).Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
+				}
+			} else {
+				showCaption := strings.TrimSpace(caption) != "" || imgHovered || isSelected || e.focusedCaptionBlockID == blk.ID
+				ui.Box(c).Key("img-cap-slot-"+blk.ID).Height(24).Center().Children(func() {
+					if !showCaption {
+						return
+					}
+					capVal := caption
+					capIn := ui.TextInputBase(c.Key("img-cap-"+blk.ID), &capVal).
+						Font(theme.UIFamily()).
+						FontSize(design.TextXS).
+						TextColor(design.ColorMutedForeground()).
+						Placeholder("Write a caption…").
+						PlaceholderColor(design.ColorPlaceholder()).
+						CaretColor(theme.Caret()).
+						SelectionColor(theme.Selection()).
+						FocusRing(false).
+						Padding(2, 6).
+						MinWidth(180).
+						OnTextKey(func(k ui.TextKey) bool {
+							if k.Key == ui.KeyEscape || (k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0) || (k.Key == ui.KeyUp && k.Mods == 0) {
+								e.selectBlock(blk.ID)
+								return true
+							}
+							if k.Key == ui.KeyDown && k.Mods == 0 {
+								return e.navigateFromSelectedBlock(blk, ui.KeyDown, props)
+							}
+							return false
+						})
+					if capIn.Focused() && e.requestSelectFocusID == "" {
+						if e.selectedBlockID != "" {
+							e.selectedBlockID = ""
+						}
+						e.dismissedSelectedBlockID = ""
+						e.lastSelectedFocusedID = ""
+						e.focusedCaptionBlockID = blk.ID
+						e.anyEditorFocused = true
+					}
+					if capIn.Shortcut(0, ui.KeyEscape) {
+						e.selectBlock(blk.ID)
+					}
+					if capIn.Changed() {
+						nextCap := capVal
+						e.mutateCoalesced(props, "imgcap:"+blk.ID, func() bool {
+							blk.SetAttr("caption", nextCap)
+							return true
+						})
+					}
+				})
+			}
+			return
+		}
+
+		// Empty image placeholder (/image without clipboard image): interactive picker card, never a dead end!
+		if sha == "" {
+			card := ui.Row(c).Key("img-empty-"+blk.ID).
+				FillWidth().
+				Height(112).
+				MinWidth(280).
+				Background(design.ColorSurfaceSubtle()).
+				Border(1, design.ColorBorder()).
+				BorderStyle(ui.BorderDashed).
+				Radius(design.GeoOf().MenuRowR).
+				Justify(ui.Center).
+				AlignItems(ui.Center).
+				Gap(10).
+				PaddingX(16)
+			if !props.ReadOnly {
+				card.HandleInput(func(ev ui.InputEvent) bool {
+					if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
+						e.selectBlock(blk.ID)
+						if ev.Clicks >= 2 && e.onPickImageFile != nil {
+							e.pickImageForBlock(blk.ID, props)
+							return true
+						}
+						return false
+					}
+					return false
+				})
+			}
+			card.Children(func() {
+				if props.ReadOnly {
+					design.Icon(c, "image", 18, design.ColorMutedForeground())
+					ui.Text(c, "Empty image").Font(theme.UIFamily()).FontSize(12.5).TextColor(design.ColorMutedForeground())
+					return
+				}
+				design.OutlineButton("img-pick-"+blk.ID).
+					Size(design.ButtonSm).
+					Icon("upload").
+					Label("Choose image…").
+					KeepFocus().
+					OnClick(func() {
+						e.pickImageForBlock(blk.ID, props)
+					}).
+					Render(c)
+				ui.Text(c, "or paste / drop here").
+					SingleLine().
+					Font(theme.UIFamily()).
+					FontSize(12.5).
+					TextColor(design.ColorMutedForeground())
+			})
+			return
+		}
+
+		// Non-empty sha with bmp == nil: distinguish brief async decode from load failure / missing blob.
+		loadFailed := e.deps.GetBlobBitmap == nil
+		if !loadFailed && e.onCheckBlobFailed != nil && e.onCheckBlobFailed(sha) {
+			loadFailed = true
+		}
+		if !loadFailed {
+			if e.imageLoadStarted == nil {
+				e.imageLoadStarted = make(map[string]time.Time)
+			}
+			started, seen := e.imageLoadStarted[sha]
+			if !seen {
+				started = e.now()
+				e.imageLoadStarted[sha] = started
+			}
+			elapsed := e.now().Sub(started)
+			if elapsed >= imageLoadFailTimeout {
+				loadFailed = true
+			} else {
+				c.After(imageLoadFailTimeout - elapsed)
+			}
+		}
+
+		if loadFailed {
+			ui.Row(c).Key("img-err-"+blk.ID).
+				FillWidth().
+				Height(96).
+				MinWidth(280).
+				Background(design.ColorSurfaceSubtle()).
+				Border(1, design.ColorBorder()).
+				Radius(design.GeoOf().MenuRowR).
+				Justify(ui.SpaceBetween).
+				AlignItems(ui.Center).
+				Gap(12).
+				Padding(12, 16).
+				Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(10).Grow(1).MinWidth(0).Children(func() {
+						design.Icon(c, "image-off", 18, design.ColorDestructive())
+						ui.Column(c).Gap(2).MinWidth(0).Children(func() {
+							ui.Text(c, "Image unavailable").
+								SingleLine().
+								Font(theme.UIFamily()).
+								FontSize(13).
+								FontWeight(500).
+								TextColor(design.ColorForeground())
+							ui.Text(c, "The image file is missing or could not be loaded.").
+								SingleLine().
+								Font(theme.UIFamily()).
+								FontSize(11.5).
+								TextColor(design.ColorMutedForeground())
+						})
+					})
+					if !props.ReadOnly {
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+							design.OutlineButton("img-replace-"+blk.ID).
+								Size(design.ButtonXs).
+								Label("Replace").
+								KeepFocus().
+								OnClick(func() {
+									e.pickImageForBlock(blk.ID, props)
+								}).
+								Render(c)
+							design.GhostButton("img-remove-"+blk.ID).
+								Size(design.ButtonXs).
+								Icon("trash-2").
+								Label("Remove").
+								KeepFocus().
+								OnClick(func() {
+									e.selectedBlockID = blk.ID
+									e.deleteSelectedBlock(props)
+								}).
+								Render(c)
+						})
+					}
+				})
+			return
+		}
+
+		loadingEl := ui.Row(c).Key("img-loading-"+blk.ID).
+			Background(design.ColorMuted()).
+			Border(1, design.ColorBorder()).
+			Radius(design.GeoOf().MenuRowR).
+			Justify(ui.Center).
+			AlignItems(ui.Center).
+			Gap(8)
+		showLoadingLabel := true
+		if w > 0 && h > 0 {
+			dispW, dispH := w, h
+			maxW := float32(max(240, props.PaperWidth-48))
+			if dispW > maxW {
+				ratio := maxW / dispW
+				dispW *= ratio
+				dispH *= ratio
+			}
+			loadingEl.Width(dispW).Height(dispH)
+			showLoadingLabel = dispW >= 160 && dispH >= 48
+		} else {
+			loadingEl.Height(120).MinWidth(260).PaddingX(16)
+		}
+		loadingEl.Children(func() {
+			if !showLoadingLabel {
+				return
+			}
+			design.Icon(c, "image", 18, design.ColorMutedForeground())
+			ui.Text(c, "Loading image…").Font(theme.UIFamily()).FontSize(12.5).TextColor(design.ColorMutedForeground())
+		})
+	})
+}
+
+func (e *BlockEditor) renderImageLightboxOverlay(c *ui.Context) {
+	if e.lightboxImageSHA == "" || e.deps.GetBlobBitmap == nil {
+		return
+	}
+	bmp := e.deps.GetBlobBitmap(e.lightboxImageSHA, 2400)
+	if bmp == nil {
+		e.lightboxImageSHA = ""
+		return
+	}
+	ui.Overlay(c, func() {
+		if c.Shortcut(0, ui.KeyEscape) {
+			e.lightboxImageSHA = ""
+			e.lightboxImageCaption = ""
+			if e.selectedBlockID != "" {
+				e.requestSelectFocusID = e.selectedBlockID
+			}
+			e.invalidate()
+		}
+		winW, winH := c.Size()
+		if winW <= 0 {
+			winW = 960
+		}
+		if winH <= 0 {
+			winH = 720
+		}
+		veil := ui.Column(c).
+			Key("img-lightbox-veil").
+			Absolute().Left(0).Top(0).Width(winW).Height(winH).
+			Background(design.ColorOverlay()).
+			Center().
+			Gap(12).
+			Transition(design.WithMotion(c, design.TransitionScrim()))
+		veil.Children(func() {
+			card := design.NewPopover("img-lightbox-card").
+				Padded().
+				MaxWidth(max(320, winW-80)).
+				Transition(design.TransitionDialogCard()).
+				OnClickOutside(func() {
+					e.lightboxImageSHA = ""
+					e.lightboxImageCaption = ""
+				}).
+				Render(c, func(c *ui.Context) {
+					ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+						title := e.lightboxImageCaption
+						if strings.TrimSpace(title) == "" {
+							title = "Image preview"
+						}
+						ui.Text(c, title).Font(theme.UIFamily()).FontSize(design.TextSM).TextColor(design.ColorForeground()).SingleLine()
+						design.GhostButton("img-lightbox-close").
+							Size(design.ButtonXs).
+							Icon("x").
+							Tooltip("Close").
+							OnClick(func() {
+								e.lightboxImageSHA = ""
+								e.lightboxImageCaption = ""
+							}).
+							Render(c).
+							Label("Close")
+					})
+					ui.Image(c, bmp).Fit(ui.Contain).MaxWidth(max(280, winW-120)).MaxHeight(max(220, winH-160))
+				})
+			e.trackOverlay(card)
+		})
+		e.trackOverlay(veil)
+	})
+}
+
+// --- Attachment Block ---
+
+func (e *BlockEditor) renderAttachmentBlock(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps) {
+	sha := strings.TrimSpace(blk.AttrString("sha256"))
+	filename := blk.AttrString("filename")
+	if filename == "" {
+		filename = "Untitled attachment"
+	}
+	sizeBytes := blk.AttrInt64("sizeBytes", 0)
+	mimeType := blk.AttrString("mimeType")
+	canOpen := sha != "" && e.onOpenAttachment != nil
+
+	card := ui.Row(c).Key("att-card-"+blk.ID).
+		FillWidth().
+		Background(design.ColorMuted()).
+		Border(1, design.ColorBorder()).
+		Radius(design.GeoOf().MenuRowR).
+		Padding(10, 12).
+		Gap(10).
+		AlignItems(ui.Center).
+		Justify(ui.SpaceBetween).
+		Transition(design.WithMotion(c, design.TransitionColors()))
+	if canOpen && card.Hovered() {
+		card.Background(design.ColorWashHover())
+	}
+
+	card.Children(func() {
+		mainArea := ui.Row(c).Key("att-open-area-"+blk.ID).
+			Grow(1).MinWidth(0).
+			AlignItems(ui.Center).
+			Gap(10)
+		if canOpen {
+			mainArea.Cursor(ui.CursorPointer)
+		}
+		mainArea.HandleInput(func(ev ui.InputEvent) bool {
+			if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
+				if !props.ReadOnly {
+					e.selectBlock(blk.ID)
+				}
+				if canOpen {
+					e.openAttachment(sha, filename, mimeType, AttachmentActionOpen)
+					return true
+				}
+				return false
+			}
+			return false
+		})
+		mainArea.Children(func() {
+			ui.Box(c).Size(32, 32).Radius(6).
+				Background(design.ColorBackground()).
+				Border(1, design.ColorBorder()).
+				Center().
+				Shrink(0).
+				Children(func() {
+					design.Icon(c, "paperclip", 15, design.ColorMutedForeground())
+				})
+			ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
+				ui.Text(c, filename).Font(theme.UIFamily()).FontSize(13.5).FontWeight(500).TextColor(design.ColorForeground()).SingleLine()
+				sub := formatBytes(sizeBytes)
+				if mimeType != "" {
+					sub += " · " + mimeType
+				}
+				ui.Text(c, sub).Font(theme.UIFamily()).FontSize(11.5).TextColor(design.ColorMutedForeground()).SingleLine()
+			})
+		})
+
+		ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
+			if canOpen {
+				design.GhostButton("att-open-"+blk.ID).
+					Size(design.ButtonXs).
+					Icon("external-link").
+					Label("Open").
+					Tooltip("Open attachment").
+					KeepFocus().
+					OnClick(func() {
+						e.openAttachment(sha, filename, mimeType, AttachmentActionOpen)
+					}).
+					Render(c)
+				design.GhostButton("att-reveal-"+blk.ID).
+					Size(design.ButtonXs).
+					Icon("folder-open").
+					Label("Reveal").
+					Tooltip("Reveal in Finder").
+					KeepFocus().
+					OnClick(func() {
+						e.openAttachment(sha, filename, mimeType, AttachmentActionReveal)
+					}).
+					Render(c)
+			}
+			if !props.ReadOnly {
+				design.GhostButton("att-del-"+blk.ID).
+					Size(design.ButtonXs).
+					Icon("trash-2").
+					Tooltip("Delete attachment").
+					KeepFocus().
+					OnClick(func() {
+						e.selectedBlockID = blk.ID
+						e.deleteSelectedBlock(props)
+					}).
+					Render(c).
+					Label("Delete attachment")
+			}
+		})
+	})
+}
+
+// --- Seamless Transparent Embedded Whiteboard Block + Lightbox Preview ---
+
+func (e *BlockEditor) renderWhiteboardBlock(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps) {
+	wbID := blk.AttrString("whiteboardId")
+	title := blk.AttrString("title")
+	height := float32(clampInt(blk.AttrInt("height", 280), 200, 420))
+
+	summaryTitle := title
+	isEmptyCanvas := e.deps.RenderEmbeddedWhiteboard == nil
+	if wbID != "" && e.deps.GetWhiteboardSummary != nil {
+		if sum, ok := e.deps.GetWhiteboardSummary(wbID); ok && sum != nil {
+			if strings.TrimSpace(sum.Title) != "" {
+				summaryTitle = sum.Title
+			}
+			isEmptyCanvas = sum.ElementCount == 0
+		}
+	}
+	if strings.TrimSpace(summaryTitle) == "" {
+		summaryTitle = "Untitled"
+	}
+
+	isSelected := e.selectedBlockID == blk.ID
+	frame := ui.Box(c).Key("wb-blk-"+blk.ID).
+		FillWidth().
+		Height(height).
+		Radius(design.SurfaceRadiusCard()).
+		Clip()
+	hovered := frame.Hovered() || frame.FocusWithin()
+	// Always reserve constant 1px border width (transparent at rest) so hover/selection causes 0pt layout shift!
+	borderCol := ui.Color{}
+	if hovered || isSelected {
+		borderCol = design.ColorSurfaceRim()
+	}
+	frame.Border(1, borderCol)
+
+	canEditCanvas := !props.ReadOnly && wbID != "" && e.deps.OnOpenWhiteboardModal != nil
+
+	frame.Children(func() {
+		// Transparent fit-all whiteboard overview (no dot grid, no redundant header/badges).
+		// Click handling sits on body (behind the hover action bar) so hover bar clicks never collide.
+		body := ui.Box(c).Key("wb-blk-body-"+blk.ID).Fill().Justify(ui.Center).AlignItems(ui.Center)
+		if canEditCanvas && isEmptyCanvas {
+			body.Cursor(ui.CursorPointer)
+		}
+		if wbID != "" || !props.ReadOnly {
+			body.HandleInput(func(ev ui.InputEvent) bool {
+				if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
+					// Empty canvas single-click OR any canvas double-click opens the actual Canvas editor in 1 step!
+					if canEditCanvas && (isEmptyCanvas || ev.Clicks >= 2) {
+						e.selectBlock(blk.ID)
+						e.deps.OnOpenWhiteboardModal(wbID)
+						return true
+					}
+					if wbID != "" && !isEmptyCanvas && ev.Clicks >= 2 {
+						e.previewWhiteboardID = wbID
+						e.previewWhiteboardTitle = summaryTitle
+						e.invalidate()
+						return true
+					}
+					if !props.ReadOnly {
+						e.selectBlock(blk.ID)
+					}
+					return false
+				}
+				return false
+			})
+		}
+		if e.deps.RenderEmbeddedWhiteboard != nil && wbID != "" {
+			body.Children(func() {
+				e.deps.RenderEmbeddedWhiteboard(c, wbID, height)
+			})
+		} else {
+			body.Children(func() {
+				ui.Column(c).Center().Gap(6).Children(func() {
+					design.Icon(c, "board", 22, design.ColorMutedForeground())
+					emptyLabel := summaryTitle
+					if wbID == "" || emptyLabel == "Untitled" || isEmptyCanvas {
+						if canEditCanvas {
+							emptyLabel = "Empty canvas · Click to edit"
+						} else {
+							emptyLabel = "Empty canvas"
+						}
+					}
+					ui.Text(c, emptyLabel).
+						Font(theme.UIFamily()).
+						FontSize(design.TextSM).
+						TextColor(design.ColorMutedForeground())
+				})
+			})
+		}
+
+		// Hover-only concentric floating icon action bar in top-right (Edit primary; Preview for non-empty canvases).
+		showPreviewBtn := !isEmptyCanvas
+		if wbID != "" && e.previewWhiteboardID == "" && (hovered || isSelected) && (canEditCanvas || showPreviewBtn) {
+			pillR := design.SurfaceRadiusPopover()
+			btnR := design.InnerRadius(pillR, 4)
+			bar := ui.Row(c).Key("wb-hover-bar-"+blk.ID).
+				Absolute().Top(10).Right(10).
+				Padding(4).
+				Gap(2).
+				Radius(pillR).
+				Background(design.ColorPopover()).
+				Border(1, design.ColorBorder()).
+				AlignItems(ui.Center)
+			design.ApplyShadows(bar, design.ShadowPopover())
+			bar.Children(func() {
+				design.InRaised(func() {
+					if showPreviewBtn {
+						design.GhostButton("wb-preview-"+blk.ID).
+							Size(design.ButtonXs).
+							Radius(btnR).
+							Icon("eye").
+							Tooltip("Preview canvas").
+							KeepFocus().
+							OnClick(func() {
+								e.previewWhiteboardID = wbID
+								e.previewWhiteboardTitle = summaryTitle
+								e.invalidate()
+							}).
+							Render(c).
+							Label("Preview canvas")
+					}
+
+					if canEditCanvas {
+						design.GhostButton("wb-edit-"+blk.ID).
+							Size(design.ButtonXs).
+							Radius(btnR).
+							Icon("pencil").
+							Tooltip("Edit canvas").
+							KeepFocus().
+							OnClick(func() {
+								e.deps.OnOpenWhiteboardModal(wbID)
+							}).
+							Render(c).
+							Label("Edit canvas")
+					}
+				})
+			})
+		}
+	})
+}
+
+func (e *BlockEditor) renderWhiteboardLightboxOverlay(c *ui.Context) {
+	if e.previewWhiteboardID == "" {
+		return
+	}
+	wbID := e.previewWhiteboardID
+	title := e.previewWhiteboardTitle
+	if strings.TrimSpace(title) == "" {
+		title = "Untitled"
+	}
+
+	ui.Overlay(c, func() {
+		if c.Shortcut(0, ui.KeyEscape) {
+			e.previewWhiteboardID = ""
+			e.previewWhiteboardTitle = ""
+			if e.selectedBlockID != "" {
+				e.requestSelectFocusID = e.selectedBlockID
+			}
+			e.invalidate()
+		}
+		winW, winH := c.Size()
+		if winW <= 0 {
+			winW = 1040
+		}
+		if winH <= 0 {
+			winH = 740
+		}
+		cardW := max(480, min(1160, winW-96))
+		canvasH := max(320, min(680, winH-168))
+
+		veil := ui.Column(c).
+			Key("wb-lightbox-veil").
+			Absolute().Left(0).Top(0).Width(winW).Height(winH).
+			Background(design.ColorOverlay()).
+			Center().
+			Transition(design.WithMotion(c, design.TransitionScrim()))
+		veil.Children(func() {
+			card := design.NewPopover("wb-lightbox-card").
+				Width(cardW).
+				Transition(design.TransitionDialogCard()).
+				OnClickOutside(func() {
+					e.previewWhiteboardID = ""
+					e.previewWhiteboardTitle = ""
+				}).
+				Render(c, func(c *ui.Context) {
+					ui.Row(c).
+						FillWidth().
+						Height(44).
+						Padding(0, 14).
+						AlignItems(ui.Center).
+						Justify(ui.SpaceBetween).
+						BorderWidth(0, 0, 1, 0).
+						BorderColor(design.ColorBorder()).
+						Children(func() {
+							ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+								design.Icon(c, "board", 15, design.ColorMutedForeground())
+								ui.Text(c, title).
+									Font(theme.UIFamily()).
+									FontSize(design.TextSM).
+									FontWeight(500).
+									TextColor(design.ColorForeground()).
+									SingleLine()
+							})
+							ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+								if e.deps.OnOpenWhiteboardModal != nil {
+									design.GhostButton("wb-lightbox-edit").
+										Size(design.ButtonXs).
+										Icon("pencil").
+										Tooltip("Edit canvas").
+										OnClick(func() {
+											target := wbID
+											e.previewWhiteboardID = ""
+											e.previewWhiteboardTitle = ""
+											e.deps.OnOpenWhiteboardModal(target)
+										}).
+										Render(c).
+										Label("Edit canvas")
+								}
+								design.GhostButton("wb-lightbox-close").
+									Size(design.ButtonXs).
+									Icon("x").
+									Tooltip("Done").
+									OnClick(func() {
+										e.previewWhiteboardID = ""
+										e.previewWhiteboardTitle = ""
+									}).
+									Render(c).
+									Label("Done")
+							})
+						})
+
+					ui.Box(c).FillWidth().Height(canvasH).Background(design.ColorBackground()).Center().Children(func() {
+						if e.deps.RenderEmbeddedWhiteboard != nil {
+							e.deps.RenderEmbeddedWhiteboard(c, wbID, canvasH)
+						}
+					})
+				})
+			e.trackOverlay(card)
+		})
+		e.trackOverlay(veil)
+	})
+}
+
+// --- Embedded Collection View Block ---
+
+func (e *BlockEditor) renderCollectionBlock(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps) {
+	dbID := blk.AttrString("databaseId")
+	title := blk.AttrString("title")
+	if strings.TrimSpace(title) == "" {
+		title = "Untitled"
+	}
+	if e.deps.RenderEmbeddedCollection != nil && dbID != "" {
+		e.deps.RenderEmbeddedCollection(c, blk.ID, dbID)
+		return
+	}
+	card := ui.Row(c).Key("col-embed-fallback-"+blk.ID).
+		FillWidth().
+		Padding(14, 16).
+		Radius(design.SurfaceRadiusCard()).
+		Background(design.ColorCard()).
+		Border(1, design.ColorBorder()).
+		AlignItems(ui.Center).
+		Justify(ui.SpaceBetween).
+		Gap(10)
+	card.Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+			design.Icon(c, "layers", 16, design.ColorBrandAccent())
+			ui.Text(c, title).Font(theme.UIFamily()).FontSize(design.TextSM).FontWeight(600).TextColor(design.ColorForeground())
+		})
+		if e.deps.OnOpenCollection != nil && dbID != "" {
+			design.GhostButton("col-embed-open-"+blk.ID).
+				Size(design.ButtonXs).
+				Icon("external-link").
+				Tooltip("Open collection").
+				OnClick(func() { e.deps.OnOpenCollection(dbID) }).
+				Render(c).
+				Label("Open collection")
+		}
+	})
+	_ = props
+}
+
+// --- Inline Math & Clean Inline [[Wikilink]] Micro-Icon / Hover Preview ---
+
+func hasAnyNoteLink(inlines []InlineNode) bool {
+	for _, in := range inlines {
+		if in.Type == "noteLink" {
+			return true
+		}
+	}
+	return false
+}
+
+func hasResolvedNoteLink(inlines []InlineNode) bool {
+	for _, in := range inlines {
+		if in.Type == "noteLink" && strings.TrimSpace(attrStr(in.Attrs, "targetId")) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func findInlineMathASTIndex(blk *BlockNode, st *blockRichState, key string) int {
+	if blk == nil || st == nil || key == "" {
+		return -1
+	}
+	occurrence := -1
+	seen := 0
+	for _, para := range st.doc.Text().Paragraphs() {
+		for _, r := range para.Runs {
+			if r.Attributes.Attachment != nil {
+				if k, ok := r.Attributes.Attachment.Data.(string); ok {
+					if _, isMath := st.reg.inlineMaths[k]; isMath {
+						if k == key {
+							occurrence = seen
+							break
+						}
+						seen++
+					}
+				}
+			}
+		}
+		if occurrence >= 0 {
+			break
+		}
+	}
+	if occurrence < 0 {
+		return -1
+	}
+	cur := 0
+	for i, in := range blk.Inlines {
+		if in.Type == "inlineMath" {
+			if cur == occurrence {
+				return i
+			}
+			cur++
+		}
+	}
+	return -1
+}
+
+func findInlineMathRuneOffset(st *blockRichState, key string) int {
+	if st == nil || st.doc == nil || key == "" {
+		return -1
+	}
+	txt := st.doc.Text()
+	for start, r := range txt.Runs(0, txt.Len()) {
+		if r.Attributes.Attachment != nil {
+			if k, ok := r.Attributes.Attachment.Data.(string); ok && k == key {
+				return start
+			}
+		}
+	}
+	return -1
+}
+
+func (e *BlockEditor) openInlineMathPopover(blockID, key, latex string) {
+	idx := -1
+	anchor := e.caretAnchorRect(64, 120)
+	if loc, ok := e.doc.FindBlock(blockID); ok {
+		if st, has := e.richStates[blockID]; has {
+			idx = findInlineMathASTIndex(loc.Block, st, key)
+			if st.reg != nil {
+				if r, okRect := st.reg.mathRects[key]; okRect && (r.W > 0 || r.H > 0) {
+					anchor = r
+				}
+			}
+		}
+	}
+	e.inlineMathEditBlockID = blockID
+	e.inlineMathEditKey = key
+	e.inlineMathEditIndex = idx
+	e.inlineMathEditLatex = latex
+	e.inlineMathOrigLatex = latex
+	e.inlineMathHadLiveMut = false
+	e.inlineMathEditFocus = true
+	e.inlineMathAnchorRect = anchor
+}
+
+func (e *BlockEditor) convertSelectionToInlineMath(blk *BlockNode, st *blockRichState, props contracts.BlockEditorProps) {
+	if props.ReadOnly || blk == nil || st == nil {
+		return
+	}
+	a, z := st.doc.Selection()
+	lo, hi := min(a, z), max(a, z)
+	selectedText := ""
+	if lo < hi {
+		selInlines := RichTextToInlines(st.doc.Text().Slice(lo, hi), st.reg)
+		selectedText = strings.ReplaceAll(InlinesPlainText(selInlines), "\n", " ")
+	}
+	initialAnchor := e.caretAnchorRect(64, 120)
+
+	before := e.doc.Clone()
+	imNode := InlineNode{
+		Type:  "inlineMath",
+		Attrs: map[string]any{"latex": selectedText},
+	}
+	key := st.reg.nextKey("im_")
+	st.reg.inlineMaths[key] = imNode.Clone()
+	att := makeInlineMathAttachmentWithReg(st.reg, key, selectedText)
+
+	textLen := st.doc.Text().Len()
+	s := clampInt(lo, 0, textLen)
+	en := clampInt(hi, s, textLen)
+	st.doc.Edit(func(ed *richtext.Edit) {
+		ed.ReplaceString(s, en, string(richtext.ObjectReplacement), richtext.Attributes{
+			Tag:        inlineMathTag + key,
+			Link:       inlineMathScheme + key,
+			Attachment: att,
+		})
+		ed.Select(s+1, s+1)
+	})
+	blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+	st.syncedVer = st.doc.Version()
+
+	e.history.Push(before, blk.ID, a, z, "", e.now())
+	e.openInlineMathPopover(blk.ID, key, selectedText)
+	if e.inlineMathAnchorRect.W == 0 && e.inlineMathAnchorRect.H == 0 {
+		e.inlineMathAnchorRect = initialAnchor
+	}
+	if e.find.open {
+		e.recomputeFindMatches()
+	}
+	e.emitChange(props)
+	e.invalidate()
+}
+
+type inlineNoteLinkHit struct {
+	key          string
+	targetID     string
+	resolved     bool
+	isWhiteboard bool
+	startU16     int
+	endU16       int
+}
+
+func (e *BlockEditor) isWhiteboardNoteLink(nl InlineNode) bool {
+	if strings.EqualFold(strings.TrimSpace(attrStr(nl.Attrs, "kind")), "whiteboard") {
+		return true
+	}
+	if tid := strings.TrimSpace(attrStr(nl.Attrs, "targetId")); tid != "" && e.deps.GetWhiteboardSummary != nil {
+		if _, ok := e.deps.GetWhiteboardSummary(tid); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *BlockEditor) buildInlineNoteLinkLayout(st *blockRichState, font ui.Font, width float32) (*ui.TextLayout, []inlineNoteLinkHit) {
+	if st == nil || width <= 0 {
+		return nil, nil
+	}
+	var (
+		spans    []ui.Span
+		hits     []inlineNoteLinkHit
+		u16Pos   int
+		firstPar = true
+	)
+	for _, para := range st.doc.Text().Paragraphs() {
+		if !firstPar {
+			spans = append(spans, ui.Span{Text: "\n"})
+			u16Pos++
+		}
+		firstPar = false
+		for _, r := range para.Runs {
+			sp := ui.Span{
+				Text:          r.Text,
+				Weight:        r.Attributes.Weight,
+				Italic:        r.Attributes.Italic,
+				Underline:     r.Attributes.Underline,
+				Strikethrough: r.Attributes.Strikethrough,
+				Color:         r.Attributes.Color,
+				Background:    r.Attributes.Background,
+			}
+			if r.Attributes.Code {
+				sp.Font = theme.MonoFamily()
+				sp.Size = font.Size * 0.90
+				sp.Radius = max(3, sp.Size/4)
+			}
+			if r.Attributes.Tag != "" {
+				StyleNoteLinkSpan(r.Attributes.Tag, &sp)
+				StyleInlineMathSpan(r.Attributes.Tag, &sp, st.reg)
+			}
+			if at := r.Attributes.Attachment; at != nil {
+				sp.ObjectWidth, sp.ObjectHeight = at.Width, at.Height
+				if sp.ObjectDescent > 0 && sp.ObjectDescent < sp.ObjectHeight {
+					sp.ObjectHeight -= sp.ObjectDescent
+				}
+			}
+			u16Len := 0
+			for _, rn := range r.Text {
+				u16Len += utf16.RuneLen(rn)
+			}
+			if strings.HasPrefix(r.Attributes.Link, noteLinkScheme) {
+				key := strings.TrimPrefix(r.Attributes.Link, noteLinkScheme)
+				if nl, exists := st.reg.noteLinks[key]; exists {
+					tid := strings.TrimSpace(attrStr(nl.Attrs, "targetId"))
+					hits = append(hits, inlineNoteLinkHit{
+						key:          key,
+						targetID:     tid,
+						resolved:     tid != "",
+						isWhiteboard: e.isWhiteboardNoteLink(nl),
+						startU16:     u16Pos,
+						endU16:       u16Pos + u16Len,
+					})
+				}
+			}
+			spans = append(spans, sp)
+			u16Pos += u16Len
+		}
+	}
+	if len(hits) == 0 {
+		return nil, nil
+	}
+	return ui.ShapeRichTextWith(spans, font, ui.TextShape{Width: width}), hits
+}
+
+func (e *BlockEditor) drawInlineNoteLinkIcons(pt *ui.Painter, r ui.Rect, st *blockRichState, font ui.Font) {
+	if r.W <= 0 {
+		return
+	}
+	tl, hits := e.buildInlineNoteLinkLayout(st, font, r.W)
+	if tl == nil || len(hits) == 0 {
+		return
+	}
+	iconSz := min(float32(13), max(float32(11), font.Size*0.78))
+	unresCol, _ := unresolvedNoteLinkColors()
+	docIcon := assets.MustIcon("doc-blue-lines")
+	boardIcon := assets.MustIcon("board")
+	linkCol := theme.Link()
+
+	for _, h := range hits {
+		rects := tl.SelectionRects(ui.TextInputRange{Start: h.startU16, End: h.endU16})
+		if len(rects) == 0 {
+			continue
+		}
+		first := rects[0]
+		iconSVG := docIcon
+		if h.isWhiteboard {
+			iconSVG = boardIcon
+		}
+		col := linkCol
+		if !h.resolved {
+			col = unresCol
+		}
+		ix := r.X + first.X - noteLinkIconPadStart + 0.5
+		iy := r.Y + first.Y + (first.H-iconSz)/2 + 0.5
+		pt.Icon(iconSVG, ui.Rect{X: ix, Y: iy, W: iconSz, H: iconSz}, col)
+	}
+}
+
+func (e *BlockEditor) clearNoteLinkHover() {
+	e.hoverNoteKey = ""
+	e.hoverNoteTargetID = ""
+	e.hoverNoteSince = time.Time{}
+	e.hoverNoteRect = ui.Rect{}
+	e.hoverNoteMatchedThisFrame = false
+}
+
+func (e *BlockEditor) trackInlineNoteLinkHover(c *ui.Context, blk *BlockNode, st *blockRichState, ed ui.Element, font ui.Font) {
+	prefix := blk.ID + ":"
+	if !ed.Hovered() {
+		if strings.HasPrefix(e.hoverNoteKey, prefix) {
+			e.clearNoteLinkHover()
+		}
+		return
+	}
+	px, py, ok := ed.PointerPosition()
+	bounds := ed.Bounds()
+	if !ok || bounds.W <= 0 {
+		return
+	}
+
+	tl, hits := e.buildInlineNoteLinkLayout(st, font, bounds.W)
+	if tl == nil || len(hits) == 0 {
+		return
+	}
+	for _, h := range hits {
+		if !h.resolved || h.targetID == "" {
+			continue
+		}
+		for idx, rect := range tl.SelectionRects(ui.TextInputRange{Start: h.startU16, End: h.endU16}) {
+			leftPad := float32(3)
+			if idx == 0 {
+				leftPad = noteLinkIconPadStart + 2
+			}
+			if px >= rect.X-leftPad && px <= rect.X+rect.W+3 && py >= rect.Y-2 && py <= rect.Y+rect.H+2 {
+				hoverKey := prefix + h.key
+				winRect := ui.Rect{X: bounds.X + rect.X - leftPad, Y: bounds.Y + rect.Y, W: rect.W + leftPad, H: rect.H}
+				e.hoverNoteRect = winRect
+				e.hoverNoteMatchedThisFrame = true
+				if e.hoverNoteKey != hoverKey {
+					e.hoverNoteKey = hoverKey
+					e.hoverNoteTargetID = h.targetID
+					e.hoverNoteSince = c.Now()
+					c.After(250 * time.Millisecond)
+				} else if elapsed := c.Now().Sub(e.hoverNoteSince); elapsed < 250*time.Millisecond {
+					c.After(250*time.Millisecond - elapsed)
+				}
+				return
+			}
+		}
+	}
+	if strings.HasPrefix(e.hoverNoteKey, prefix) {
+		e.clearNoteLinkHover()
+	}
+}
+
+func (e *BlockEditor) renderNoteLinkHoverOverlay(c *ui.Context) {
+	if e.hoverNoteKey == "" || e.hoverNoteTargetID == "" {
+		return
+	}
+	if c.Now().Sub(e.hoverNoteSince) < 250*time.Millisecond {
+		return
+	}
+	note, ok := e.findLinkableNoteByID(e.hoverNoteTargetID)
+	if !ok {
+		e.clearNoteLinkHover()
+		return
+	}
+	ui.Overlay(c, func() {
+		left, top, _, _ := placePopover(c, e.hoverNoteRect, design.AlignStart, 300, 108, 180)
+		pop := design.NewPopover("notelink-hover-card").
+			Width(300).
+			Render(c, func(c *ui.Context) {
+				ui.Column(c).Padding(10, 12).Gap(4).Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+						design.Icon(c, "doc-blue-lines", 14, theme.Link())
+						ui.Text(c, note.Title).Font(theme.UIFamily()).FontSize(13).FontWeight(600).TextColor(design.ColorForeground()).SingleLine()
+					})
+					if note.FolderPath != "" {
+						ui.Text(c, note.FolderPath).Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorMutedForeground()).SingleLine()
+					}
+					if strings.TrimSpace(note.Excerpt) != "" {
+						ui.Text(c, note.Excerpt).Font(theme.UIFamily()).FontSize(12).TextColor(design.ColorMutedForeground()).MaxLines(3)
+					}
+				})
+			})
+		pop.Absolute().Left(left).Top(top).IgnoreInput(true).PassThrough()
+	})
+}

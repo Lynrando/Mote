@@ -5,7 +5,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Menu geometry constants matching Quiet.md src/design/menu.rs.
+// Menu geometry constants matching Mote src/design/menu.rs.
 const (
 	MenuSideOffset float32 = 4
 	MenuEdge       float32 = 8
@@ -130,7 +130,7 @@ func InPolygon(p ui.Point, poly []ui.Point) bool {
 
 // ---- Popover ----
 
-// Popover is a fluent builder for Quiet.md's floating popover / dropdown menu shell.
+// Popover is a fluent builder for Mote's floating popover / dropdown menu shell.
 type Popover struct {
 	id             string
 	menu           bool
@@ -423,7 +423,7 @@ func MenuLabel(c *ui.Context, text string) ui.Element {
 		})
 }
 
-// MenuSeparator renders Quiet.md's 0.5pt hairline divider inset 12pt from both edges.
+// MenuSeparator renders Mote's 0.5pt hairline divider inset 12pt from both edges.
 func MenuSeparator(c *ui.Context) ui.Element {
 	g := GeoOf()
 	return ui.Box(c).

@@ -744,7 +744,7 @@ func TestMCPUpdateNoteMetaExplicitTagsReplacement(t *testing.T) {
 			"name": "update_note_meta",
 			"arguments": map[string]any{
 				"id":   created.StructuredContent.ID,
-				"tags": []string{"notion-sync", "mcp"},
+				"tags": []string{"cloud-sync", "mcp"},
 			},
 		},
 	})
@@ -760,7 +760,7 @@ func TestMCPUpdateNoteMetaExplicitTagsReplacement(t *testing.T) {
 	}
 	_ = json.Unmarshal(rawUpd, &updated)
 	if len(updated.StructuredContent.Tags) != 2 || updated.StructuredContent.Tags[0] != "mcp" && updated.StructuredContent.Tags[1] != "mcp" {
-		t.Fatalf("expected replaced tags [notion-sync mcp], got %v", updated.StructuredContent.Tags)
+		t.Fatalf("expected replaced tags [cloud-sync mcp], got %v", updated.StructuredContent.Tags)
 	}
 	if strings.Contains(updated.StructuredContent.Markdown, "#") {
 		t.Fatalf("expected body to stay free of trailing hashtags, got %q", updated.StructuredContent.Markdown)
