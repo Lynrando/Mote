@@ -366,7 +366,7 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 					"content":  map[string]any{"type": "string", "description": "Note body (plain text or Markdown; supports #headings, - lists, - [ ] tasks, tables, code/mermaid/math blocks, native callouts via > [!TIP] or > 💡 ..., native toggles via <details><summary>...</summary>...</details>, >+ ..., or ># ..., [[wikilinks]], and inline #tags)"},
 					"folder":   map[string]any{"type": "string", "description": "Optional target folder path or ID (mutually exclusive with database)"},
 					"database": map[string]any{"type": "boolean", "description": "Place note in the default Database (mutually exclusive with folder)"},
-					"tags":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Explicit tags to attach"},
+					"tags":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Preferred way to attach tags cleanly without leaving inline #tag text in the Markdown body (inline #tags in content are also extracted while keeping body text intact)"},
 					"pinned":   map[string]any{"type": "boolean", "description": "Pin the note"},
 				},
 				"required": []string{"content"},
@@ -398,6 +398,7 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 					"inbox":       map[string]any{"type": "boolean", "description": "Move note to root (unfoldered)"},
 					"folder":      map[string]any{"type": "string", "description": "Move note to folder path or ID"},
 					"database":    map[string]any{"type": "boolean", "description": "Move note to the default Database"},
+					"tags":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Replace the note's tags with this exact list (preferred over appending #tags to the Markdown body)"},
 					"add_tags":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Tags to add"},
 					"remove_tags": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Tags to remove"},
 				},
@@ -652,6 +653,7 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 			Inbox      bool            `json:"inbox"`
 			Folder     *string         `json:"folder"`
 			Database   bool            `json:"database"`
+			Tags       *[]string       `json:"tags"`
 			AddTags    []string        `json:"add_tags"`
 			RemoveTags []string        `json:"remove_tags"`
 		}
@@ -665,6 +667,7 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 			ToInbox:    args.Inbox,
 			Folder:     args.Folder,
 			ToDatabase: args.Database,
+			Tags:       args.Tags,
 			AddTags:    args.AddTags,
 			RemoveTags: args.RemoveTags,
 		})

@@ -692,3 +692,77 @@ func TestMCPStdioAutoFallbackMidSession(t *testing.T) {
 		t.Fatalf("expected list_notes to see both HTTP and fallback notes, got %s", lines[3])
 	}
 }
+
+func TestMCPUpdateNoteMetaExplicitTagsReplacement(t *testing.T) {
+	h, _ := setupMCPHandler(t)
+
+	rec, resp := postMCP(t, h, "", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "initialize",
+		"params":  map[string]any{"protocolVersion": mcp.ProtocolVersionLatest},
+	})
+	if rec.Code != http.StatusOK || resp.Error != nil {
+		t.Fatalf("initialize failed: code=%d resp=%+v", rec.Code, resp)
+	}
+	sid := rec.Header().Get(mcp.HeaderSessionID)
+
+	_, cnResp := postMCP(t, h, sid, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "create_note",
+			"arguments": map[string]any{
+				"title":   "Clean Body Note",
+				"content": "Body without trailing hashtags.",
+				"tags":    []string{"draft", "old"},
+			},
+		},
+	})
+	if cnResp.Error != nil {
+		t.Fatalf("create_note error: %+v", cnResp.Error)
+	}
+	rawCN, _ := json.Marshal(cnResp.Result)
+	var created struct {
+		StructuredContent struct {
+			ID       string   `json:"id"`
+			Tags     []string `json:"tags"`
+			Markdown string   `json:"markdown"`
+		} `json:"structuredContent"`
+	}
+	_ = json.Unmarshal(rawCN, &created)
+	if len(created.StructuredContent.Tags) != 2 || strings.Contains(created.StructuredContent.Markdown, "#draft") {
+		t.Fatalf("expected clean body + 2 explicit tags, got tags=%v md=%q", created.StructuredContent.Tags, created.StructuredContent.Markdown)
+	}
+
+	_, updResp := postMCP(t, h, sid, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      3,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "update_note_meta",
+			"arguments": map[string]any{
+				"id":   created.StructuredContent.ID,
+				"tags": []string{"notion-sync", "mcp"},
+			},
+		},
+	})
+	if updResp.Error != nil {
+		t.Fatalf("update_note_meta error: %+v", updResp.Error)
+	}
+	rawUpd, _ := json.Marshal(updResp.Result)
+	var updated struct {
+		StructuredContent struct {
+			Tags     []string `json:"tags"`
+			Markdown string   `json:"markdown"`
+		} `json:"structuredContent"`
+	}
+	_ = json.Unmarshal(rawUpd, &updated)
+	if len(updated.StructuredContent.Tags) != 2 || updated.StructuredContent.Tags[0] != "mcp" && updated.StructuredContent.Tags[1] != "mcp" {
+		t.Fatalf("expected replaced tags [notion-sync mcp], got %v", updated.StructuredContent.Tags)
+	}
+	if strings.Contains(updated.StructuredContent.Markdown, "#") {
+		t.Fatalf("expected body to stay free of trailing hashtags, got %q", updated.StructuredContent.Markdown)
+	}
+}
