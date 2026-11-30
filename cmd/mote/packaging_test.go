@@ -161,4 +161,32 @@ func TestPackagingAssetsAndWorkflowPresent(t *testing.T) {
 	if !strings.Contains(string(skillBytes), "name: mote") {
 		t.Errorf("%s missing 'name: mote' frontmatter", skillPath)
 	}
+
+	// 5. macOS desktop one-line installer script must exist, be executable, and verify checksums.
+	macInstallPath := filepath.Join(repoRoot, "scripts", "install_macos.sh")
+	macInfo, err := os.Stat(macInstallPath)
+	if err != nil {
+		t.Fatalf("stat %s: %v", macInstallPath, err)
+	}
+	if runtime.GOOS != "windows" && macInfo.Mode().Perm()&0o111 == 0 {
+		t.Errorf("%s mode = %o, want executable bit set", macInstallPath, macInfo.Mode().Perm())
+	}
+	macInstallBytes, err := os.ReadFile(macInstallPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", macInstallPath, err)
+	}
+	macInstallText := string(macInstallBytes)
+	for _, needle := range []string{
+		"#!/usr/bin/env bash",
+		"set -euo pipefail",
+		"SHA256SUMS.txt",
+		"hdiutil attach",
+		"ditto",
+		"com.apple.quarantine",
+		"Mote.app",
+	} {
+		if !strings.Contains(macInstallText, needle) {
+			t.Errorf("%s missing expected installer directive %q", macInstallPath, needle)
+		}
+	}
 }
