@@ -78,10 +78,27 @@ Sketch architecture diagrams, map ideas with shapes, curved connectors, sticky n
 
 ### Desktop App
 
-Download the latest release for macOS (Apple Silicon & Intel `.dmg`), Linux, or Windows from [GitHub Releases](https://github.com/Lynrando/Mote/releases).
+**macOS (recommended — one-line install, no Gatekeeper warning):**
 
-- **macOS**: Open `Mote-<version>-darwin-<arch>.dmg` and drag **Mote.app** to `/Applications`.
-- **Auto-updates**: Once installed, Mote checks for new releases quietly in the background (configurable in **Settings → Updates**).
+```bash
+curl -fsSL https://raw.githubusercontent.com/Lynrando/Mote/main/scripts/install_macos.sh | bash
+```
+
+The installer automatically detects Apple Silicon (`arm64`) or Intel (`amd64`), verifies `SHA256SUMS.txt`, and installs **Mote.app** to `/Applications` (pass `-s -- --open` to launch right after installing).
+
+**Manual download (macOS `.dmg`, Linux, Windows):**
+
+Download the latest release archive or disk image from [GitHub Releases](https://github.com/Lynrando/Mote/releases).
+
+- **macOS `.dmg`**: Open `Mote-<version>-darwin-<arch>.dmg` and drag **Mote.app** to `/Applications`.
+- **Auto-updates**: Once installed, Mote checks for new releases quietly in the background and applies updates in-place without re-triggering Gatekeeper (configurable in **Settings → Updates**).
+
+> [!NOTE]
+> **If you downloaded the `.dmg` via a web browser on macOS**, macOS may say *"Apple could not verify Mote is free of malware"* because open-source builds are currently ad-hoc signed rather than Apple-notarized. Either use the one-line terminal installer above, or clear the browser quarantine attribute once after dragging `Mote.app` to `/Applications`:
+> ```bash
+> xattr -dr com.apple.quarantine /Applications/Mote.app
+> ```
+> (Alternatively, open **System Settings → Privacy & Security** and click **Open Anyway**.)
 
 ### Standalone CLI + Bundled Agent Skill
 
