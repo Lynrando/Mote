@@ -993,13 +993,10 @@ func (s *PinnedNoteSession) renderHeader(
 		c.After(recentAutosaveRem)
 	}
 
-	// Subtle live sync/status dot & muted badge
-	dotCol := design.Alpha(design.Pick(0x16a34a, 0x4ade80), 0.72)
-	statusText := "Pinned"
-	if !alwaysOnTop {
-		dotCol = design.Alpha(design.ColorMutedForeground(), 0.55)
-		statusText = "Floating"
-	}
+	// Quiet at rest: the right-side pin icon already indicates always-on-top state directly.
+	// Surface the left status pill only for active/transient states (Editing, Saving, Saved, Trash/Deleted).
+	var dotCol ui.Color
+	statusText := ""
 	switch {
 	case trashed:
 		dotCol = design.ColorDestructive()
@@ -1031,25 +1028,27 @@ func (s *PinnedNoteSession) renderHeader(
 		AlignItems(ui.Center).
 		Shrink(0).
 		Children(func() {
-			// Left: subtle live sync/saving dot + quiet status badge (also draggable)
-			ui.Row(c).Key("pn-status").
-				Gap(6).
-				AlignItems(ui.Center).
-				Shrink(0).
-				DragWindow().
-				Children(func() {
-					ui.Box(c).Key("pn-status-dot").
-						Size(6, 6).
-						Radius(3).
-						Background(dotCol).
-						Shrink(0)
-					ui.Text(c, statusText).
-						SingleLine().
-						Font(theme.UIFamily()).
-						FontSize(11.5).
-						FontWeight(500).
-						TextColor(design.ColorMutedForeground())
-				})
+			// Left: transient live status indicator only when active (also draggable)
+			if statusText != "" {
+				ui.Row(c).Key("pn-status").
+					Gap(6).
+					AlignItems(ui.Center).
+					Shrink(0).
+					DragWindow().
+					Children(func() {
+						ui.Box(c).Key("pn-status-dot").
+							Size(6, 6).
+							Radius(3).
+							Background(dotCol).
+							Shrink(0)
+						ui.Text(c, statusText).
+							SingleLine().
+							Font(theme.UIFamily()).
+							FontSize(11.5).
+							FontWeight(500).
+							TextColor(design.ColorMutedForeground())
+					})
+			}
 
 			// Middle: generous draggable handle
 			ui.Box(c).Key("pn-header-drag").Grow(1).FillHeight().DragWindow()

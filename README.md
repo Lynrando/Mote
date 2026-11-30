@@ -1,167 +1,219 @@
+<div align="center">
+
+<img src="build/icons/mote-icon-256.png" alt="Mote App Icon" width="112" height="112" />
+
 # Mote
 
-Mote is a calm, pure-Go local personal notes app combining a pure native **MyGo GPU desktop shell**, an embedded **local Go HTTP/REST/SSE/MCP server**, and a **full-featured CLI**, packaged into a single zero-CGO binary.
+**A calm, local-first personal workspace for notes, databases, and infinite canvas — built in pure Go with native GPU speed, standalone CLI, and MCP.**
 
-## Architecture Highlights
+[![Release](https://img.shields.io/github/v/release/Lynrando/Mote?style=flat-square&color=007AFF)](https://github.com/Lynrando/Mote/releases)
+[![Go](https://img.shields.io/badge/Go-Pure%20Go%20(Zero%20CGO)-00ADD8?style=flat-square)](go.mod)
+[![License](https://img.shields.io/github/license/Lynrando/Mote?style=flat-square)](LICENSE)
 
-- **100% Pure-Go Native GPU Desktop (`github.com/egoist/mygo` + Quiet.md `internal/design` & `internal/quietui`)**:
-  - Zero WebView, zero Node.js/JS runtime, zero CGO: compiles into a single self-contained native binary with a calm Quiet.md frameless GPU desktop shell (`1240×820`, macOS vibrant sidebar, Light/Dark adaptive OKLab palette, Feishu/Craft typography, standard/wide/full paper widths).
-  - Pure-Go native **Tiptap ProseMirror JSON** block editor (`internal/quietui/editor`: multi-column layouts, callouts, toggle headings, code blocks with syntax highlighting, Notion-style grouped slash menu, `[[wikilinks]]`, floating TOC, in-page find/replace, CAS drag-and-drop attachments).
-  - Pure-Go GPU **LaTeX Math & Mermaid Diagram** vector renderers (`internal/quietui/renderers`) and **Mote Canvas** infinite whiteboard (`internal/quietui/whiteboard`) with sidebar drag-and-drop note/folder attachment and live expanded note editing cards.
-  - Native system tray / macOS menu bar icon («打开 Mote / Quick Note / 退出») with configurable close-to-hide (`hide_on_close`), plus customizable global **Quick Note** floating window (`640×800`, default **`⌥ Space` / `Alt+Space`**) that saves directly into SQLite and updates open windows live via `events.Broker`/SSE.
-- **Local Storage, Embedded Server, CLI & MCP**:
-  - Pure-Go SQLite WAL dual-pool (`modernc.org/sqlite`) stored at `~/.mote` (or `--data`): `mote.db`, `assets/` content-addressed attachments, `ui_prefs.json`, `desktop.json`, and `cache/thumbs/` bounded LRU thumbnail cache.
-  - Native desktop connects directly to in-process `noteops`/`blob`/`events` services (zero HTTP latency) while simultaneously booting an embedded local Go HTTP/REST/SSE/MCP server (or subscribing to an existing server's SSE stream without port conflicts) so CLI & AI MCP clients synchronize live.
-- **Loopback Security Guardrails**:
-  - Listens on `127.0.0.1:5230` by default with loopback `Host` header DNS-rebinding protection, strict `Origin` allowlist (same-origin + local `localhost` / `127.0.0.1` dev origins), and `Content-Type: application/json` enforcement on `POST /mcp`.
+[Features](#highlights) · [Install](#install) · [CLI Guide](#mote-cli) · [AI & MCP](#ai-agents--mcp) · [Build from Source](#build-from-source)
 
-## Quick Start
+<br />
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/mote-editor-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/mote-editor-light.png" />
+  <img src="docs/assets/mote-editor-light.png" alt="Mote Block Editor with LaTeX and Live Mermaid Diagram" width="100%" />
+</picture>
+
+</div>
+
+---
+
+## Why Mote?
+
+Mote is designed to feel as fast and quiet as a native Apple notes app, while giving you the structure of Notion, the spatial freedom of an infinite whiteboard, and first-class automation for terminals and AI agents:
+
+- **Zero Electron, Zero WebView, Zero Cloud Lock-in** — Pure-Go native GPU UI (`MyGo`) backed by a local SQLite WAL vault (`~/.mote`). Instant launch, 120fps scrolling, and full offline ownership.
+- **Everything Lives in One Local Vault** — Rich block notes, structured Collections, infinite vector canvases, inline comments, version history, and content-addressed attachments stay on your machine, exportable anytime to Markdown + `.zip`.
+- **Desktop + CLI + MCP as First-Class Citizens** — Every operation works identically from the desktop app, the `mote` CLI (even when the app is closed), and AI agents over MCP.
+
+---
+
+## Highlights
+
+### Fluid Block Editor, Math & Diagrams
+Write cleanly with slash commands (`/`), multi-column layouts, callouts, Notion-style tables, toggle headings, `[[wikilinks]]`, backlinks, inline & page comments (`⌘⇧M`), and full revision history. Both **LaTeX math** (inline & block) and **Mermaid diagrams** render natively on the GPU — no browser engine required.
+
+- Two surface styles (**Apple Glass** & **Crafted Minimal**), adaptive Light / Dark / System themes, and Standard / Wide / Full page widths.
+- Full keyboard block navigation and Notion-style 2-step block deletion (`Backspace` selects block, second `Backspace` deletes).
+
+---
+
+### Multi-View Collections & Templates
+Organize roadmaps, reading lists, or personal trackers in local structured databases with **Table, Board, Gallery, and List** views, typed properties, filters, multi-column sorting, Side-Peek record editing, and reusable Collection Templates (`{{date}}`, `{{weekday}}`, pre-filled properties).
+
+<p align="center">
+  <img src="docs/assets/mote-collections.png" alt="Mote Multi-View Collections" width="100%" />
+</p>
+
+---
+
+### Infinite Vector Canvas
+Sketch architecture diagrams, map ideas with shapes, curved connectors, sticky notes, and frames — or drag Mote notes directly onto the canvas as live interactive note cards. Export any board to clean vector `.svg`.
+
+<p align="center">
+  <img src="docs/assets/mote-canvas.png" alt="Mote Infinite Vector Canvas" width="100%" />
+</p>
+
+---
+
+### Built for Desktop Flow
+- **Global Quick Note (`⌥ Space` / `Alt+Space`)** — Capture thoughts from anywhere (customizable or clearable in Settings) and sync live to open windows.
+- **Pin Notes to Desktop** — Pop out multiple notes simultaneously as calm, always-on-top floating windows with live bidirectional sync.
+- **Open Any Local `.md` File** — Open external Markdown files in standalone Mote windows with direct disk saving and one-click **Save to Mote**.
+- **Built-in Auto-Update** — Check, SHA-256 verify, and apply new GitHub Releases right inside **Settings → Updates**.
+
+<p align="center">
+  <img src="docs/assets/mote-floating.png" alt="Mote Pinned Desktop Note and Quick Note" width="100%" />
+</p>
+
+---
+
+## Install
+
+### Desktop App
+
+Download the latest release for macOS (Apple Silicon & Intel `.dmg`), Linux, or Windows from [GitHub Releases](https://github.com/Lynrando/Mote/releases).
+
+- **macOS**: Open `Mote-<version>-darwin-<arch>.dmg` and drag **Mote.app** to `/Applications`.
+- **Auto-updates**: Once installed, Mote checks for new releases quietly in the background (configurable in **Settings → Updates**).
+
+### Standalone CLI + Bundled Agent Skill
+
+Need only the terminal & AI agent workflow? Install the **zero-GUI standalone CLI** (`-tags cli`, ~14 MB, zero desktop dependencies). Every CLI install also includes Mote's bundled **Agent Skill** ([`skills/mote/SKILL.md`](skills/mote/SKILL.md)):
 
 ```bash
-# Compile zero-CGO pure-Go native binary (no Node.js / frontend build step!)
-CGO_ENABLED=0 go build -o ./bin/mote ./cmd/mote
-
-# Launch pure-native Quiet.md GPU desktop app (default command; auto-starts local server)
-./bin/mote
-# or explicitly:
-./bin/mote desktop --data ~/.mote --addr 127.0.0.1:5230
-
-# Or run the headless local server (REST API, SSE & Streamable HTTP /mcp)
-./bin/mote serve --data ~/.mote --addr 127.0.0.1:5230
-```
-
-## Standalone CLI & Bundled Agent Skill
-
-Mote CLI can be installed **independently** without the desktop GUI (`-tags cli`, zero `mygo`/GPU dependencies) and ships with a built-in **Agent Skill** (`skills/mote/SKILL.md` + `references/commands.md`) embedded right inside the binary:
-
-```bash
-# 1. One-line install from GitHub Releases (installs `mote` + Agent Skill to ~/.agents/skills/mote)
+# 1. One-line install from GitHub Releases (verifies SHA-256 & installs Agent Skill)
 curl -fsSL https://raw.githubusercontent.com/Lynrando/Mote/main/scripts/install_cli.sh | bash
 
-# 2. Or build & install standalone CLI + Skill from a local checkout
-./scripts/install_cli.sh --from-source
-# (or: make install-cli)
-
-# 3. Or install directly with Go (zero GUI dependencies)
+# 2. Or install directly via Go (zero GUI dependencies)
 go install -tags cli github.com/Lynrando/Mote/cmd/mote@latest
-mote skill install --target agents   # supports: agents, claude, codex, cursor, agy, all
+mote skill install --target agents
+
+# 3. Keep CLI & installed Agent Skills up to date anytime
+mote upgrade --check
+mote upgrade
 ```
 
-Manage the bundled Agent Skill anytime:
+> [!TIP]
+> Pass `--no-skill` to `install_cli.sh` to skip installing the Agent Skill, or `--skill-target agents,claude,codex,cursor,agy,all` to target specific AI coding assistants.
+
+---
+
+## Mote CLI
+
+The `mote` CLI works seamlessly **whether or not the desktop app is running**:
+
+- **Live Sync by Default**: Probes a running local Mote desktop app or `mote serve` (`<= 150ms`) so open windows refresh instantaneously via SSE.
+- **Automatic Offline Direct Mode**: When no app/server is running (or when `--direct` / `--data <dir>` is passed), `mote` opens `<data_dir>/mote.db` (SQLite WAL) directly in-process with zero open ports.
+- **Script & Agent Friendly**: Every subcommand supports `--json` for structured output and accepts short UUID prefixes, folder paths, or collection/board names.
+
+### Notes & Search
 
 ```bash
-mote skill status                          # check installation & sync status across agent directories
-mote skill install --target agents,claude  # install/sync to specific agent hosts (or --dir <path>)
-mote skill show                            # print bundled SKILL.md
-mote skill uninstall --target agents       # cleanly remove installed skill
-
-# Self-upgrade standalone CLI (verifies SHA-256 & automatically syncs installed Agent Skills)
-mote upgrade --check [--json]              # check for a newer GitHub Release
-mote upgrade [--version vX.Y.Z]            # download, verify SHA-256, and atomically replace `mote`
-```
-
-## CLI Commands
-
-All CLI commands share the single `mote` binary and **work even when the desktop app and `mote serve` are NOT running** (Auto-Direct Local Mode):
-
-- **Default (zero config)**: probes a running local Mote server (`<data_dir>/server.json` or `http://127.0.0.1:5230`, timeout `<= 150ms`). If running, routes over HTTP so open desktop/browser windows refresh live via SSE; if closed, seamlessly opens `<data_dir>/mote.db` (SQLite WAL) + `<data_dir>/assets` directly in-process with zero open ports.
-- **Force direct local mode**: pass `--direct` or `--data <dir>` (env `MOTE_DATA_DIR`, default `~/.mote`) without `--server`.
-- **Explicit server mode**: pass `--server <url>` or set `MOTE_SERVER` to strictly target a local or remote HTTP server without falling back locally.
-
-```bash
-# Quick capture (positional args, inline #tags, [[wikilinks]], file, or stdin pipe)
-mote add "Buy milk & coffee #todo" --pin
-mote add "参考 [[Work/Backend/Sprint Plan#Goals]]"
+# Quick capture from arguments, files, or stdin pipes (supports #tags and [[wikilinks]])
+mote add "Ship v0.0.1 release notes #release" --pin
 mote add --title "Sprint Plan" --folder "Work/Backend" --tag go,mcp --file ./plan.md
-echo "Captured from pipe #ideas" | mote add
+echo "Captured from terminal #ideas" | mote add
 
-# Replace note Markdown body and/or title (alias: mote edit; auto-updates [[wikilinks]] & snapshots)
-mote update 0195a3bc --title "Updated Plan" "## Scope\n\nUpdated body #go"
-mote edit 0195a3bc --file ./revised.md
-cat ./revised.md | mote update 0195a3bc -
-mote update 0195a3bc --clear-title
+# List, search, inspect, and traverse backlinks
+mote ls [--inbox | --folder "Work" | --tag go | --pinned | --trash] [--limit 20] --json
+mote search "architecture" --folder "Work" --json
+mote show 0195a3bc --json
+mote backlinks 0195a3bc --json
 
-# Append Markdown/plain-text blocks to an existing note (accepts short UUID prefix)
-mote append 0195a3bc "Follow-up item #done"
-echo "- Extra checklist item" | mote append 0195a3bc
-
-# List, inspect, view backlinks/outlinks, and search notes (works offline with --direct / --data too)
-mote ls [--inbox | --folder Work | --tag mcp | --pinned | --db | --trash] [--limit 20] [--json]
-mote show 0195a3bc [--json]
-mote backlinks 0195a3bc [--json]
-mote search "sprint" --folder Work --tag go [--json]
-
-# Organize notes & folders
-mote mv 0195a3bc --folder "Work/Backend"    # or --inbox / --db
-mote tag 0195a3bc --add urgent,v1 --rm todo
-mote pin 0195a3bc && mote unpin 0195a3bc
+# Update, append, organize, and soft-delete / restore
+mote update 0195a3bc --title "Revised Plan" --file ./revised.md
+mote append 0195a3bc "- Follow-up task #todo"
+mote mv 0195a3bc --folder "Work/Archive"
+mote tag 0195a3bc --add urgent --rm draft
 mote rm 0195a3bc && mote restore 0195a3bc
-
-mote folder ls [--json]
-mote folder create "Backend" --parent "Work" --icon "💻"
-mote folder rename "Work/Backend" "Platform"
-mote folder rm "Work/Platform"              # Non-cascading soft delete
-
-# Templates (list built-in/custom templates & instantiate with {{date}}/{{time}}/{{datetime}}/{{weekday}})
-mote template ls [--scope note|database|any] [--json]
-mote add --template "会议纪要" --folder "Work/Meetings" --tag sync
-mote add --template "技术方案" --db --title "缓存架构方案"
-
-# Infinite Whiteboards (standalone & embedded canvases, plus attaching Mote notes as noteCards)
-mote board ls [--json]
-mote board new "System Architecture" --folder "Work/Backend" [--json]
-mote board show 0195a3bc [--json]
-mote board attach <board-id> <note-id> [--x 120] [--y 80] [--mode compact|expanded] [--json]
-mote board detach <board-id> <note-id> [--json]
-mote board rm 0195a3bc [--permanent]
-
-# Export full workspace (Markdown + YAML Frontmatter + assets/ + _whiteboards/) to .zip
-mote export --out ./mote-backup.zip
-
-# Import Markdown files, Obsidian vaults, or exported .zip archives (auto-resolves folders, local images & [[wikilinks]])
-mote import ./my-obsidian-vault --folder "Archive" [--json]
-mote import ./notes-backup.zip [--json]
-mote import ./meeting.md --folder "Work" [--json]
 ```
 
-## REST API & SSE Overview
+### Block-Level Editing & Revision History
 
-- `GET /healthz` / `GET /readyz` / `GET /api/v1/meta`
-- `GET / PATCH /api/v1/desktop/settings` — persisted desktop & editor preferences (`quicknote_hotkey`, `hide_on_close`, `auto_localize_images`)
-- `GET /api/v1/workspace` — fast workspace snapshot (folders, database, properties, views, note summaries, tags, templates, backlink_counts, whiteboard summaries with `attached_note_ids`)
-- `GET / POST /api/v1/notes`, `GET / PATCH / DELETE /api/v1/notes/{id}`, `POST /api/v1/notes/{id}/append`, `POST /api/v1/notes/{id}/restore`, `GET /api/v1/notes/{id}/backlinks`, `GET /api/v1/notes/{id}/headings`, `GET /api/v1/notes/{id}/revisions`, `GET /api/v1/notes/{id}/revisions/{revId}`, `POST /api/v1/notes/{id}/revisions/{revId}/restore`, `GET /api/v1/notes/{id}/export/md`
-- `GET / POST /api/v1/folders`, `PATCH / DELETE /api/v1/folders/{id}`, `POST /api/v1/folders/{id}/restore`
-- `POST /api/v1/database/enable`, `PATCH / DELETE /api/v1/database`
-- `POST /api/v1/properties`, `PATCH / DELETE /api/v1/properties/{id}`, `PUT / DELETE /api/v1/notes/{id}/properties/{propId}`
-- `POST /api/v1/views`, `PATCH / DELETE /api/v1/views/{id}`
-- `GET / POST /api/v1/templates`, `GET / PATCH / DELETE /api/v1/templates/{id}`, `POST /api/v1/templates/{id}/instantiate`
-- `GET / POST /api/v1/whiteboards`, `GET / PATCH / DELETE /api/v1/whiteboards/{id}`, `POST /api/v1/whiteboards/{id}/restore`, `POST /api/v1/whiteboards/{id}/attach-note`, `DELETE /api/v1/whiteboards/{id}/attach-note/{noteId}`
-- `GET /api/v1/search?q=&limit=`, `GET /api/v1/tags`, `GET /api/v1/export/zip`, `POST /api/v1/import/zip`, `POST /api/v1/import/markdown`
-- `POST /api/v1/blobs` (multipart `file` or raw binary), `POST /api/v1/blobs/fetch-url` (localize external `http(s)` image to local CAS), `GET /api/v1/blobs/{sha256}` (`Range`, `immutable`, `?thumb=w400|w800`)
-- `GET /api/v1/events` — Server-Sent Events (`event: change`, including `entity: "template"`, `entity: "whiteboard"`, and `entity: "desktop_settings"`)
+Mutate individual blocks inside rich documents without touching surrounding callouts, columns, tables, or inline comments:
 
-## MCP Integration (AI Assistants & Agents)
+```bash
+mote block ls 0195a3bc --json
+mote block append 0195a3bc "## Next Steps"
+mote block insert 0195a3bc --target 2 --pos after "Review rollout checklist"
+mote block convert 0195a3bc 3 callout --variant info --emoji "💡"
+mote block move 0195a3bc 4 --target 1 --pos before
 
-Mote exposes a standards-compliant **Model Context Protocol (2025-03-26 / 2025-06-18)** server with **78 tools** covering notes, block-level editing, revision history, folders, tags, Collections (properties, views, records, and templates), standalone templates, infinite whiteboards & elements, inline/page comments, and demo seeding, plus **8 resource endpoints** (`mote://notes/recent`, `mote://notes/{id}`, `mote://folders`, `mote://tags`, `mote://collections`, `mote://collections/{id}`, `mote://whiteboards`, `mote://whiteboards/{id}`).
+# Inspect and roll back automatic revision snapshots
+mote history ls 0195a3bc --json
+mote history restore 0195a3bc <rev-prefix>
+```
 
-### Stdio Zero-App Auto Mode (`mote mcp` — Recommended)
+### Collections, Templates, Whiteboards & Comments
 
-No need to keep the Mote desktop app or `mote serve` running! `mote mcp` automatically routes through a running local server when open (live desktop UI sync via SSE) and seamlessly falls back to in-process SQLite WAL when the app is closed (even mid-session):
+```bash
+# Collections (alias: db) — schemas, views, rows, and collection templates
+mote collection create "Roadmap" --folder "Work" --template tasks
+mote collection prop add "Roadmap" "Priority" --type select --options P0:rose,P1:amber,P2:blue
+mote collection view add "Roadmap" "Active" --type board --group-by Status --filter "Status:neq:Done"
+mote collection row add "Roadmap" --title "Standalone CLI" --set Status="In progress" --set Priority=P0
+mote collection template new "Roadmap" --title "RFC: Auto-Update"
+
+# Infinite Whiteboards (alias: canvas)
+mote board new "System Architecture" --folder "Work"
+mote board element add "System Architecture" --type rect --text "SQLite WAL" --x 360 --y 100
+mote board attach "System Architecture" 0195a3bc --x 120 --y 80 --mode compact
+mote board svg "System Architecture" --out ./architecture.svg
+
+# Inline & page comments
+mote comment add 0195a3bc "Double-check edge case" --quote "SQLite WAL"
+mote comment ls 0195a3bc --status open --json
+```
+
+### Backup, Import, Skill & Self-Upgrade
+
+```bash
+# Lossless backup & Obsidian / Markdown import (preserves folders, local images & [[wikilinks]])
+mote export --out ./mote-backup.zip [--include-trash]
+mote import ./my-obsidian-vault --folder "Archive"
+mote import ./mote-backup.zip
+
+# Manage the bundled Agent Skill
+mote skill status                          # check install & SHA-256 sync across agent hosts
+mote skill install --target agents,claude  # targets: agents, claude, codex, cursor, agy, all
+mote skill show                            # print bundled SKILL.md
+
+# Self-upgrade Mote CLI (verifies SHA-256 & automatically syncs installed Agent Skills)
+mote upgrade --check [--json]
+mote upgrade [--version vX.Y.Z]
+```
+
+---
+
+## AI Agents & MCP
+
+Mote ships with a built-in **Model Context Protocol (2025-03-26 / 2025-06-18)** server exposing **78 tools** (notes, blocks, history, folders, tags, Collections, templates, whiteboards & elements, comments) and **8 resources** (`mote://notes/recent`, `mote://notes/{id}`, `mote://folders`, `mote://tags`, `mote://collections`, `mote://collections/{id}`, `mote://whiteboards`, `mote://whiteboards/{id}`).
+
+### Stdio Mode (`mote mcp` — Recommended)
+
+Works with or without the desktop app open (auto-bridges to a running local server for live UI sync, and falls back directly to SQLite WAL when closed):
 
 ```json
 {
   "mcpServers": {
     "mote": {
-      "command": "/path/to/mote",
+      "command": "mote",
       "args": ["mcp"]
     }
   }
 }
 ```
 
-Pass `["mcp", "--direct", "--data", "/custom/path"]` to force pure direct local SQLite mode, or `["mcp", "--server", "http://127.0.0.1:5230"]` to strictly bridge to an explicit HTTP server.
-
 ### Streamable HTTP (`/mcp`)
+
+When the desktop app or `mote serve` is running (strictly bound to `127.0.0.1:5230` with Host & Origin loopback guardrails):
 
 ```json
 {
@@ -173,14 +225,48 @@ Pass `["mcp", "--direct", "--data", "/custom/path"]` to force pure direct local 
 }
 ```
 
+For agent workflows using the shell directly, install the bundled skill via `mote skill install` (canonical source in [`skills/mote/SKILL.md`](skills/mote/SKILL.md)).
+
+---
+
 ## Configuration
 
 Precedence: `CLI Flags > MOTE_* Environment Variables > Defaults`
 
-- `MOTE_ADDR` / `--addr` (default `127.0.0.1:5230`)
-- `MOTE_DATA_DIR` (or `MOTE_DATA`) / `--data` (default `~/.mote`)
-- `MOTE_SERVER` / `--server` (explicit CLI/MCP HTTP server URL; disables local direct fallback unless `--direct` is set)
-- `MOTE_CORS_ORIGINS` / `--cors-origins` (optional extra comma-separated allowed origins)
-- `MOTE_MAX_BLOB_MB` / `--max-blob-mb` (default `50`)
-- `MOTE_THUMB_CACHE_MB` / `--thumb-cache-mb` (default `256`)
-- `MOTE_QUICKNOTE_HOTKEY` / `--quicknote-hotkey` (default `Alt+Space`; persisted settings live in `~/.mote/desktop.json`)
+| Flag | Environment Variable | Default | Purpose |
+|---|---|---|---|
+| `--data` | `MOTE_DATA_DIR` / `MOTE_DATA` | `~/.mote` | Local vault directory (`mote.db`, `assets/`, `desktop.json`, `ui_prefs.json`) |
+| `--addr` | `MOTE_ADDR` | `127.0.0.1:5230` | Local HTTP / REST / SSE / `/mcp` bind address |
+| `--direct` | — | `false` | Force direct in-process SQLite WAL mode for CLI & MCP |
+| `--server` | `MOTE_SERVER` | auto-detect | Explicit HTTP server URL for CLI & MCP |
+| `--quicknote-hotkey` | `MOTE_QUICKNOTE_HOTKEY` | `Alt+Space` | Global Quick Note accelerator (editable or clearable in Settings) |
+| — | `MOTE_NO_UPDATE_CHECK` | `false` | Set to `1` to disable automatic background update checks |
+
+---
+
+## Build from Source
+
+Mote is 100% pure Go (`CGO_ENABLED=0`) — no Node.js, no Rust, no C toolchain required.
+
+```bash
+# Build & run the full native desktop app + CLI
+make build
+./bin/mote
+
+# Build or install the standalone zero-GUI CLI + bundled Agent Skill
+make build-cli
+make install-cli
+
+# Run the headless local REST/SSE/MCP server only
+make serve
+
+# Package macOS Mote.app and .dmg locally
+make package-macos
+
+# Run the full test suite (desktop + standalone CLI)
+make test
+```
+
+## License
+
+[MIT](LICENSE) © 2026 Lynran
