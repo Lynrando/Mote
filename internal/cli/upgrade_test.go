@@ -12,7 +12,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -124,5 +126,18 @@ func TestCLIUpgradeCheckAndApply(t *testing.T) {
 	gotNew, _ := os.ReadFile(execPath)
 	if !bytes.Equal(gotNew, newScript) {
 		t.Fatalf("binary not updated: got %q", string(gotNew))
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(execPath)
+		if err != nil {
+			t.Fatalf("stat updated binary: %v", err)
+		}
+		if perm := info.Mode().Perm(); perm&0o111 == 0 {
+			t.Fatalf("upgraded CLI binary is not executable: mode=%04o", perm)
+		}
+		t.Setenv("PATH", tmpBinDir)
+		if _, err := exec.LookPath("mote"); err != nil {
+			t.Fatalf("mote not discoverable on PATH after upgrade: %v", err)
+		}
 	}
 }

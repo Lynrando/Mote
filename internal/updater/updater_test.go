@@ -13,7 +13,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -200,6 +202,28 @@ func TestCheckAndApplyTarGzWithSHA256Verification(t *testing.T) {
 	}
 	if !bytes.Equal(gotBytes, newBinContent) {
 		t.Fatalf("updated binary mismatch: got %q", string(gotBytes))
+	}
+
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(execPath)
+		if err != nil {
+			t.Fatalf("stat updated binary: %v", err)
+		}
+		if perm := info.Mode().Perm(); perm&0o111 != 0o111 {
+			t.Fatalf("updated binary lost executable bits: mode=%04o (want 0755)", perm)
+		}
+		t.Setenv("PATH", targetDir)
+		found, err := exec.LookPath("mote")
+		if err != nil || found != execPath {
+			t.Fatalf("exec.LookPath(\"mote\") after upgrade = (%q, %v), want (%q, nil)", found, err, execPath)
+		}
+		out, err := exec.Command(execPath).Output()
+		if err != nil {
+			t.Fatalf("execute replaced binary: %v", err)
+		}
+		if !strings.Contains(string(out), "mote-v0.0.2") {
+			t.Fatalf("unexpected replaced binary output: %q", string(out))
+		}
 	}
 }
 
