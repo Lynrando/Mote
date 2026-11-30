@@ -4,7 +4,7 @@
 
 # Mote
 
-**A calm, local-first personal workspace for notes, databases, and infinite canvas — built in pure Go with native GPU speed, standalone CLI, and MCP.**
+**Open-source, local-first Markdown note-taking app, Notion-like databases, and infinite whiteboard canvas — built in pure Go (no Electron) with native GPU speed, SQLite, standalone CLI, and built-in MCP server for AI agents.**
 
 [![Release](https://img.shields.io/github/v/release/Lynrando/Mote?style=flat-square&color=007AFF)](https://github.com/Lynrando/Mote/releases)
 [![Go](https://img.shields.io/badge/Go-Pure%20Go%20(Zero%20CGO)-00ADD8?style=flat-square)](go.mod)
@@ -211,7 +211,7 @@ mote upgrade [--version vX.Y.Z]
 
 ## AI Agents & MCP
 
-Mote ships with a built-in **Model Context Protocol (2025-03-26 / 2025-06-18)** server exposing **78 tools** (notes, blocks, history, folders, tags, Collections, templates, whiteboards & elements, comments) and **8 resources** (`mote://notes/recent`, `mote://notes/{id}`, `mote://folders`, `mote://tags`, `mote://collections`, `mote://collections/{id}`, `mote://whiteboards`, `mote://whiteboards/{id}`).
+Mote ships with a built-in **Model Context Protocol (2025-03-26 / 2025-06-18)** server exposing **79 annotated tools** (notes, blocks, history, folders, tags, Collections & batch upsert, templates, whiteboards & elements, comments) and **8 resources** (`mote://notes/recent`, `mote://notes/{id}`, `mote://folders`, `mote://tags`, `mote://collections`, `mote://collections/{id}`, `mote://whiteboards`, `mote://whiteboards/{id}`).
 
 ### Stdio Mode (`mote mcp` — Recommended)
 
