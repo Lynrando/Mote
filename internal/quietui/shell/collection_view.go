@@ -244,10 +244,15 @@ func (a *App) colState() *collectionViewState {
 	defer colStatesMu.Unlock()
 	st, ok := colStates[a]
 	if !ok {
+		initDetails := false
+		if a.st != nil {
+			initDetails = a.st.Prefs().CollectionDetailsOpen
+		}
 		st = &collectionViewState{
 			selectedRows:     make(map[string]bool),
 			embedActiveViews: make(map[string]string),
 			lastTableRect:    make(map[string]ui.Rect),
+			rightDetailsOpen: initDetails,
 		}
 		colStates[a] = st
 	}
@@ -761,6 +766,7 @@ func (a *App) MoveCollectionToFolder(dbID string, folderID *string) {
 	}
 	if folderID != nil && *folderID != "" {
 		a.folderOpen[*folderID] = true
+		a.persistExpandedFolders()
 	}
 	_ = a.st.Refresh(context.Background())
 	a.ToastSuccess("Collection moved")
@@ -3398,9 +3404,10 @@ func (a *App) renderCollectionTableWithViewport(
 								openOpacity = 1
 							}
 							ui.Box(c).Shrink(0).Opacity(openOpacity).Children(func() {
-								openBtn := ui.ButtonBase(c.Key("col-open-peek-" + row.ID)).
+								var openBtn ui.Element
+								openBtn = ui.ButtonBase(c.Key("col-open-peek-" + row.ID)).
 									Label("Open: " + disp).
-									Tooltip("Open record").
+									Tooltip("Open record (⌘Click for full page)").
 									Height(22).
 									Padding(0, 8).
 									Radius(design.SurfaceRadiusControl()).
@@ -3410,7 +3417,7 @@ func (a *App) renderCollectionTableWithViewport(
 									FocusRing(false).
 									Cursor(ui.CursorPointer).
 									OnClick(func() {
-										a.openCollectionSidePeek(row.ID, false)
+										a.openCollectionRecordOnClick(c, openBtn, row.ID)
 									})
 								if openBtn.Pressed() {
 									cs.peekTriggerPressed = true
@@ -4436,7 +4443,8 @@ func (a *App) renderCollectionListView(
 			isSel := cs.selectedRows[row.ID]
 			rowVals := valMap[row.ID]
 
-			rowBtn := ui.ButtonBase(c.Key("list-row-" + row.ID)).
+			var rowBtn ui.Element
+			rowBtn = ui.ButtonBase(c.Key("list-row-" + row.ID)).
 				Label("List item: " + disp).
 				FillWidth().
 				Height(38).
@@ -4446,7 +4454,7 @@ func (a *App) renderCollectionListView(
 				FocusRing(false).
 				Cursor(ui.CursorPointer).
 				OnClick(func() {
-					a.openCollectionSidePeek(row.ID, false)
+					a.openCollectionRecordOnClick(c, rowBtn, row.ID)
 				})
 			if rowBtn.Pressed() {
 				cs.peekTriggerPressed = true
@@ -4927,7 +4935,8 @@ func (a *App) renderCollectionBoardView(
 						// Cards in column (draggable across columns!)
 						for _, r := range colRows {
 							row := r
-							card := ui.ButtonBase(c.Key("board-card-" + row.ID)).
+							var card ui.Element
+							card = ui.ButtonBase(c.Key("board-card-" + row.ID)).
 								Label("Card: " + noteDisplayTitle(row.Title, row.Excerpt)).
 								FillWidth().
 								Padding(10, 12).
@@ -4939,7 +4948,7 @@ func (a *App) renderCollectionBoardView(
 								Cursor(ui.CursorPointer).
 								Drag(boardCardDragPayload{NoteID: row.ID, DBID: db.ID}).
 								OnClick(func() {
-									a.openCollectionSidePeek(row.ID, false)
+									a.openCollectionRecordOnClick(c, card, row.ID)
 								})
 							if card.Pressed() {
 								cs.peekTriggerPressed = true
@@ -5164,7 +5173,8 @@ func (a *App) renderCollectionGalleryView(
 
 					row := rows[i]
 					rowVals := valMap[row.ID]
-					card := ui.ButtonBase(c.Key("gal-card-"+row.ID)).
+					var card ui.Element
+					card = ui.ButtonBase(c.Key("gal-card-"+row.ID)).
 						Label("Gallery card: "+noteDisplayTitle(row.Title, row.Excerpt)).
 						Grow(1).Shrink(1).Basis(0).MinWidth(0).
 						Padding(14, 16).
@@ -5176,7 +5186,7 @@ func (a *App) renderCollectionGalleryView(
 						Cursor(ui.CursorPointer).
 						Transition(design.WithMotion(c, design.TransitionCardHover())).
 						OnClick(func() {
-							a.openCollectionSidePeek(row.ID, false)
+							a.openCollectionRecordOnClick(c, card, row.ID)
 						})
 					if card.Pressed() {
 						cs.peekTriggerPressed = true
@@ -5865,6 +5875,29 @@ func (a *App) renderRouteNoteCollectionSidePeek(
 
 // --- Side-Peek Drawer (Mounts Exact Same editor.BlockEditor as Standalone Documents!) ---
 
+func (a *App) openCollectionRecordOnClick(c *ui.Context, el ui.Element, noteID string) {
+	mods := el.ClickModifiers()
+	if c != nil {
+		mods |= c.Modifiers()
+	}
+	if mods&(ui.Cmd|ui.Ctrl) != 0 {
+		a.OpenNote(noteID)
+		return
+	}
+	a.openCollectionSidePeek(noteID, false)
+}
+
+func (a *App) setCollectionDetailsOpen(open bool) {
+	cs := a.colState()
+	cs.rightDetailsOpen = open
+	if a.st != nil {
+		_ = a.st.UpdatePrefs(func(p *state.UIPrefs) {
+			p.CollectionDetailsOpen = open
+		})
+		a.st.Invalidate()
+	}
+}
+
 func (a *App) openCollectionSidePeek(noteID string, focusTitle bool) {
 	id := strings.TrimSpace(noteID)
 	if id == "" {
@@ -5877,7 +5910,6 @@ func (a *App) openCollectionSidePeek(noteID string, focusTitle bool) {
 	cs.tplEditDBID = ""
 	cs.tplEditLoadedID = ""
 	if cs.peekNoteID != id {
-		cs.rightDetailsOpen = false
 		cs.showHiddenRecordProps = false
 	}
 	cs.peekNoteID = id
@@ -6053,8 +6085,7 @@ func (a *App) renderCollectionSidePeek(
 						Row().Gap(5).AlignItems(ui.Center).
 						FocusRing(false).Cursor(ui.CursorPointer).
 						OnClick(func() {
-							cs.rightDetailsOpen = !cs.rightDetailsOpen
-							a.st.Invalidate()
+							a.setCollectionDetailsOpen(!cs.rightDetailsOpen)
 						})
 					if cs.rightDetailsOpen {
 						detBtn.Background(design.ColorBrandAccentSoft())
@@ -6179,7 +6210,11 @@ func (a *App) renderCollectionSidePeek(
 							focusEditorStart(a.peekEditor)
 						}
 
-						a.renderPageCommentsSection(c, snap, rowID, nil, peekComments, peekHdrHovered)
+						var peekTags []string
+						if rowSummary != nil {
+							peekTags = rowSummary.Tags
+						}
+						a.renderPageCommentsSection(c, snap, rowID, peekTags, peekComments, peekHdrHovered)
 
 						if !isRightLayout {
 							a.renderRecordPropertiesList(c, db, rowID, updatedAt, createdAt, props, valMap[rowID], true, false)

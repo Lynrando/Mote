@@ -10,6 +10,7 @@ import (
 	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/quietui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
+	"github.com/Lynrando/Mote/internal/syncfolder"
 	"github.com/Lynrando/Mote/internal/theme"
 )
 
@@ -163,7 +164,7 @@ func (a *App) renderSidebar(
 			Shrink(0)
 		metrics.sbFooterRect = sbFooter.Bounds()
 		sbFooter.Children(func() {
-			a.renderSidebarFooterRow(c)
+			a.renderSidebarFooterRow(c, snap)
 		})
 	})
 }
@@ -295,58 +296,116 @@ func (a *App) renderSidebarTagsSection(
 		})
 }
 
-func (a *App) renderSidebarFooterRow(c *ui.Context) {
-	active := a.route == RouteSettings
-	btn := ui.ButtonBase(c.Key("sb-settings-btn")).
-		Label("Settings").
-		FillWidth().
-		Height(SBRowH).
-		Padding(0, 6, 0, 6).
-		Radius(SBRowR).
-		Row().
-		Gap(9).
-		Justify(ui.Start).
-		AlignItems(ui.Center).
-		FocusRing(false).
-		Cursor(ui.CursorPointer).
-		OnClick(func() { a.OpenSettings() })
+func (a *App) renderSidebarFooterRow(c *ui.Context, snap state.WorkspaceSnapshot) {
+	settingsActive := a.route == RouteSettings && normalizeSettingsSectionKey(a.SettingsSection()) != settingsSecTrash
+	trashActive := a.route == RouteSettings && normalizeSettingsSectionKey(a.SettingsSection()) == settingsSecTrash
+	syncSt := a.SyncStatus()
+	hasSyncErr := syncSt.Enabled && syncSt.State == syncfolder.StateError
 
-	applySidebarRowStyle(c, btn, active, btn.Hovered())
-
-	fg := theme.SidebarText()
-	if active {
-		fg = theme.SidebarTextOn()
+	deletedCount := len(state.BuildDeletedUnifiedDocs(snap)) + len(snap.DeletedFolders) + len(snap.DeletedDatabases)
+	trashTip := "Trash"
+	if deletedCount > 0 {
+		trashTip = fmt.Sprintf("Trash (%d)", deletedCount)
 	}
 
-	btn.Children(func() {
-		ui.Row(c).Size(18, 18).Center().Shrink(0).Children(func() {
-			design.Icon(c, "settings", sbCrispIcon, theme.IconColor())
-		})
-		ui.Text(c, "Settings").
-			SingleLine().
-			Grow(1).
-			MinWidth(0).
-			Font(theme.UIFamily()).
-			FontSize(theme.UIFont()).
-			FixedLineHeight(20).
-			TextColor(fg)
-		if badge := a.sidebarUpdateBadge(); badge != "" {
-			ui.Row(c).Key("sb-settings-update-badge").
-				Shrink(0).
-				Padding(1, 6).
-				Radius(design.RadiusPill).
-				Background(design.ColorBrandAccentSoft()).
-				Center().
-				Children(func() {
-					ui.Text(c, badge).
-						SingleLine().
-						Font(theme.UIFamily()).
-						FontSize(10.5).
-						FontWeight(600).
-						TextColor(design.ColorBrandAccent())
+	ui.Row(c).Key("sb-footer-row").
+		FillWidth().
+		Gap(4).
+		AlignItems(ui.Center).
+		Children(func() {
+			btn := ui.ButtonBase(c.Key("sb-settings-btn")).
+				Label("Settings").
+				Grow(1).
+				Shrink(1).
+				MinWidth(0).
+				Height(SBRowH).
+				Padding(0, 6, 0, 6).
+				Radius(SBRowR).
+				Row().
+				Gap(9).
+				Justify(ui.Start).
+				AlignItems(ui.Center).
+				FocusRing(false).
+				Cursor(ui.CursorPointer).
+				OnClick(func() { a.OpenSettings() })
+
+			applySidebarRowStyle(c, btn, settingsActive, btn.Hovered())
+
+			fg := theme.SidebarText()
+			if settingsActive {
+				fg = theme.SidebarTextOn()
+			}
+
+			btn.Children(func() {
+				ui.Row(c).Size(18, 18).Center().Shrink(0).Children(func() {
+					design.Icon(c, "settings", sbCrispIcon, theme.IconColor())
 				})
-		}
-	})
+				ui.Text(c, "Settings").
+					SingleLine().
+					Grow(1).
+					MinWidth(0).
+					Font(theme.UIFamily()).
+					FontSize(theme.UIFont()).
+					FixedLineHeight(20).
+					TextColor(fg)
+				if hasSyncErr {
+					errBg := theme.RGBF(239, 68, 68, 0.14)
+					errFg := design.ColorDestructive()
+					ui.Row(c).Key("sb-sync-error-badge").
+						Shrink(0).
+						Padding(1, 5).
+						Radius(design.RadiusPill).
+						Background(errBg).
+						Gap(3).
+						AlignItems(ui.Center).
+						Tooltip(syncSt.LastError).
+						Children(func() {
+							design.Icon(c, "triangle-alert", 10.5, errFg)
+							ui.Text(c, "Sync").
+								SingleLine().
+								Font(theme.UIFamily()).
+								FontSize(10.5).
+								FontWeight(600).
+								TextColor(errFg)
+						})
+				} else if badge := a.sidebarUpdateBadge(); badge != "" {
+					ui.Row(c).Key("sb-settings-update-badge").
+						Shrink(0).
+						Padding(1, 6).
+						Radius(design.RadiusPill).
+						Background(design.ColorBrandAccentSoft()).
+						Center().
+						Children(func() {
+							ui.Text(c, badge).
+								SingleLine().
+								Font(theme.UIFamily()).
+								FontSize(10.5).
+								FontWeight(600).
+								TextColor(design.ColorBrandAccent())
+						})
+				}
+			})
+
+			trashBtn := ui.ButtonBase(c.Key("sb-trash-btn")).
+				Label("Trash").
+				Tooltip(trashTip).
+				Size(28, SBRowH).
+				Radius(SBRowR).
+				Center().
+				Shrink(0).
+				FocusRing(false).
+				Cursor(ui.CursorPointer).
+				OnClick(func() { a.OpenSettingsSection(settingsSecTrash) })
+
+			applySidebarRowStyle(c, trashBtn, trashActive, trashBtn.Hovered())
+			trashIconCol := theme.IconColor()
+			if trashActive {
+				trashIconCol = theme.SidebarTextOn()
+			}
+			trashBtn.Children(func() {
+				design.Icon(c, "bin", sbCrispIcon, trashIconCol)
+			})
+		})
 }
 
 func (a *App) renderSidebarResizer(c *ui.Context) {
@@ -438,10 +497,19 @@ func (a *App) wrapSidebarRootDropTarget(c *ui.Context, prefix string, child func
 			if p, ok := ui.Drop[state.DragWhiteboardPayload](wDrop); ok && p.WhiteboardID != "" {
 				a.MoveWhiteboardToFolder(p.WhiteboardID, nil)
 			}
-			if over {
-				wDrop.Background(theme.SidebarDrop()).Border(1, theme.SidebarFieldEdge())
-			}
-			wDrop.Children(child)
+			wDrop.Children(func() {
+				cDrop := ui.Box(c).Key(prefix + "-cdrop").FillWidth().Radius(SBRowR)
+				if p, ok := ui.DragOver[state.DragCollectionPayload](cDrop); ok && p.DatabaseID != "" {
+					over = true
+				}
+				if p, ok := ui.Drop[state.DragCollectionPayload](cDrop); ok && p.DatabaseID != "" {
+					a.MoveCollectionToFolder(p.DatabaseID, nil)
+				}
+				if over {
+					cDrop.Background(theme.SidebarDrop()).Border(1, theme.SidebarFieldEdge())
+				}
+				cDrop.Children(child)
+			})
 		})
 	})
 }
@@ -793,11 +861,20 @@ func (a *App) renderSidebarTree(
 					id := f.ID
 					a.MoveWhiteboardToFolder(p.WhiteboardID, &id)
 				}
-				if over {
-					wDrop.Background(theme.SidebarDrop()).Border(1, theme.SidebarFieldEdge())
-				}
-
 				wDrop.Children(func() {
+					cDrop := ui.Box(c).Key("sb-fdrop-c-" + f.ID).FillWidth().Radius(SBRowR)
+					if p, ok := ui.DragOver[state.DragCollectionPayload](cDrop); ok && p.DatabaseID != "" {
+						over = true
+					}
+					if p, ok := ui.Drop[state.DragCollectionPayload](cDrop); ok && p.DatabaseID != "" {
+						id := f.ID
+						a.MoveCollectionToFolder(p.DatabaseID, &id)
+					}
+					if over {
+						cDrop.Background(theme.SidebarDrop()).Border(1, theme.SidebarFieldEdge())
+					}
+
+					cDrop.Children(func() {
 					indent := 6 + float32(depth)*SBIndent
 					row := ui.Row(c).Key("sb-folder-" + f.ID).
 						FillWidth().
@@ -840,6 +917,7 @@ func (a *App) renderSidebarTree(
 						if chev.Clicked() {
 							childAction = true
 							a.folderOpen[f.ID] = !openVal
+							a.persistExpandedFolders()
 						}
 
 						// Folder icon (18pt)
@@ -904,6 +982,7 @@ func (a *App) renderSidebarTree(
 					} else if !childAction && !renaming && row.Clicked() {
 						a.OpenFolder(f.ID)
 					}
+					})
 				})
 			})
 		})
@@ -989,6 +1068,10 @@ func (a *App) renderSidebarCollectionRow(
 		Radius(SBRowR).
 		AlignItems(ui.Center).
 		Cursor(ui.CursorPointer)
+
+	if !renaming {
+		row.Drag(state.DragCollectionPayload{DatabaseID: db.ID, Name: title})
+	}
 
 	hovered := row.Hovered()
 	menuOpen := a.rowMenuKind == rowMenuCollection && a.rowMenuID == db.ID
@@ -1354,6 +1437,7 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ sta
 
 	// 2. Unified "+" Create Popover Menu (New Note / New Canvas / New Collection / New Folder / Import)
 	if a.sbAddMenuOpen {
+		curFolder := a.activeContextFolderID()
 		left, top, fitH, _ := placePopover(c, a.sbAddMenuRect, design.AlignStart, design.MenuWSM, 220, 320)
 		ui.Overlay(c, func() {
 			design.NewPopover("sb-add-popover").
@@ -1364,20 +1448,20 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ sta
 				Render(c, func(c *ui.Context) {
 					design.NewMenuItem("sba-note").Icon("file-plus").Label("New Note").Shortcut("⌘N").OnClick(func() {
 						a.sbAddMenuOpen = false
-						a.CreateNoteAndOpen(nil)
+						a.CreateNoteAndOpen(curFolder)
 					}).Render(c)
 					design.NewMenuItem("sba-wb").Icon("board").Label("New Canvas").OnClick(func() {
 						a.sbAddMenuOpen = false
-						a.CreateWhiteboardAndOpen(nil)
+						a.CreateWhiteboardAndOpen(curFolder)
 					}).Render(c)
 					design.NewMenuItem("sba-col").Icon("layers").Label("New Collection").OnClick(func() {
 						a.sbAddMenuOpen = false
-						a.OpenCreateCollectionDialog(nil)
+						a.OpenCreateCollectionDialog(curFolder)
 					}).Render(c)
 					design.MenuSeparator(c)
 					design.NewMenuItem("sba-folder").Icon("folder-plus").Label("New Folder").OnClick(func() {
 						a.sbAddMenuOpen = false
-						a.OpenCreateFolderDialog(nil)
+						a.OpenCreateFolderDialog(curFolder)
 					}).Render(c)
 					design.NewMenuItem("sba-import").Icon("folder-input").Label("Import").OnClick(func() {
 						a.sbAddMenuOpen = false
@@ -1433,6 +1517,9 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ sta
 						design.NewMenuItem("rm-f-rename").Icon("pencil").Label("Rename").Shortcut("F2").OnClick(func() {
 							a.startInlineRename(rowMenuFolder, id, title)
 						}).Render(c)
+						design.NewMenuItem("rm-f-move").Icon("folder-input").Label("Move to…").OnClick(func() {
+							a.OpenMoveDialog(state.DocKindFolder, id)
+						}).Render(c)
 						if hasParent {
 							design.NewMenuItem("rm-f-root").Icon("home").Label("Move to root").OnClick(func() {
 								a.closeAllMenus()
@@ -1450,6 +1537,9 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ sta
 					if kind == rowMenuCollection {
 						design.NewMenuItem("rm-col-rename").Icon("pencil").Label("Rename").OnClick(func() {
 							a.startInlineRename(rowMenuCollection, id, title)
+						}).Render(c)
+						design.NewMenuItem("rm-col-move").Icon("folder-input").Label("Move to…").OnClick(func() {
+							a.OpenMoveDialog(state.DocKindCollection, id)
 						}).Render(c)
 						if hasParent {
 							design.NewMenuItem("rm-col-root").Icon("home").Label("Move to root").OnClick(func() {

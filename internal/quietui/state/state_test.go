@@ -418,7 +418,7 @@ func TestBuildUnifiedDocsFilterSortAndFolderItemCount(t *testing.T) {
 		t.Fatalf("expected resolved whiteboard DocItem, got %+v", foundWB)
 	}
 
-	// 2. FolderItemCount: direct active subfolders + active non-DB notes + active standalone whiteboards
+	// 2. FolderItemCount: direct active subfolders + active non-DB notes + active standalone whiteboards + visible Collections
 	if got := state.FolderItemCount(snap, "f-work"); got != 3 {
 		t.Fatalf("FolderItemCount(f-work) = %d, want 3", got)
 	}
@@ -427,6 +427,20 @@ func TestBuildUnifiedDocsFilterSortAndFolderItemCount(t *testing.T) {
 	}
 	if got := state.FolderItemCount(snap, ""); got != 3 {
 		t.Fatalf("FolderItemCount(root) = %d, want 3", got)
+	}
+	delColTS := int64(9999)
+	snapWithCols := snap
+	snapWithCols.Databases = []model.Database{
+		{ID: "col-work", Name: "Roadmap", FolderID: strPtr("f-work")},
+		{ID: "col-root", Name: "Reading List"},
+		{ID: model.DefaultDatabaseID, Name: ""},
+		{ID: "col-del", Name: "Old", FolderID: strPtr("f-work"), DeletedAt: &delColTS},
+	}
+	if got := state.FolderItemCount(snapWithCols, "f-work"); got != 4 {
+		t.Fatalf("FolderItemCount(f-work with visible collection) = %d, want 4", got)
+	}
+	if got := state.FolderItemCount(snapWithCols, ""); got != 4 {
+		t.Fatalf("FolderItemCount(root with visible collection) = %d, want 4", got)
 	}
 
 	// 3. FilterUnifiedDocs: FolderID, RootOnly, FavoritesOnly, Tag, Query

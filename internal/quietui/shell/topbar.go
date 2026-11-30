@@ -364,8 +364,7 @@ func (a *App) renderDocTopBar(
 						Row().Gap(5).AlignItems(ui.Center).
 						FocusRing(false).Cursor(ui.CursorPointer).
 						OnClick(func() {
-							cs.rightDetailsOpen = !cs.rightDetailsOpen
-							a.st.Invalidate()
+							a.setCollectionDetailsOpen(!cs.rightDetailsOpen)
 						})
 					if cs.rightDetailsOpen {
 						detBtn.Background(design.ColorBrandAccentSoft())
@@ -418,18 +417,94 @@ func (a *App) renderDocTopBar(
 			Label("Search")
 
 		if a.route == RouteNote {
+			isFav := false
+			if _, active := a.currentActiveNote(); active != nil && active.ID == target.ID {
+				isFav = active.Pinned
+			} else if sum, ok := a.st.FindNote(target.ID); ok {
+				isFav = sum.Pinned
+			}
+			starTip := "Add to Favorites"
+			if isFav {
+				starTip = "Remove from Favorites"
+			}
+			starBtn := ui.ButtonBase(c.Key("tb-doc-star")).
+				Label(starTip).
+				Tooltip(starTip).
+				Size(26, 26).
+				Radius(btnR).
+				Center().
+				FocusRing(false).
+				Cursor(ui.CursorPointer).
+				OnClick(func() {
+					a.toggleDocFavoriteWithFeedback(state.DocKindNote, target.ID, isFav)
+				})
+			if starBtn.Hovered() {
+				starBtn.Background(design.ColorWashHover())
+			}
+			starCol := design.ColorMutedForeground()
+			if isFav {
+				starCol = favoriteStarColor()
+			} else if starBtn.Hovered() {
+				starCol = design.ColorForeground()
+			}
+			starBtn.Children(func() {
+				design.Icon(c, "star", 14, starCol)
+			})
+
 			renderTopBarCommentsBtn(c, a, snap, target.ID, btnR)
 
+			isPinnedDesk := a.IsNotePinnedToDesktop(target.ID)
+			pinTip := "Pin note to desktop"
+			if isPinnedDesk {
+				pinTip = "Unpin from desktop"
+			}
 			design.GhostButton("tb-doc-pin-desktop").
 				Size(design.ButtonXs).
 				Width(26).Height(26).Radius(btnR).
 				Icon("pin").
-				Tooltip("Pin note to desktop").
+				Selected(isPinnedDesk).
+				Tooltip(pinTip).
 				OnClick(func() {
-					a.PinNoteToDesktop(target.ID)
+					if isPinnedDesk {
+						a.UnpinNoteFromDesktop(target.ID)
+					} else {
+						a.PinNoteToDesktop(target.ID)
+					}
 				}).
 				Render(c).
-				Label("Pin note to desktop")
+				Label(pinTip)
+		} else if a.route == RouteWhiteboard {
+			isFav := a.wbPinned
+			if sum, ok := a.st.FindWhiteboard(target.ID); ok {
+				isFav = sum.Pinned
+			}
+			starTip := "Add to Favorites"
+			if isFav {
+				starTip = "Remove from Favorites"
+			}
+			starBtn := ui.ButtonBase(c.Key("tb-doc-star")).
+				Label(starTip).
+				Tooltip(starTip).
+				Size(26, 26).
+				Radius(btnR).
+				Center().
+				FocusRing(false).
+				Cursor(ui.CursorPointer).
+				OnClick(func() {
+					a.toggleDocFavoriteWithFeedback(state.DocKindWhiteboard, target.ID, isFav)
+				})
+			if starBtn.Hovered() {
+				starBtn.Background(design.ColorWashHover())
+			}
+			starCol := design.ColorMutedForeground()
+			if isFav {
+				starCol = favoriteStarColor()
+			} else if starBtn.Hovered() {
+				starCol = design.ColorForeground()
+			}
+			starBtn.Children(func() {
+				design.Icon(c, "star", 14, starCol)
+			})
 		}
 
 		var moreBtn ui.Element
@@ -540,6 +615,26 @@ func (a *App) renderCollectionTopBar(
 			OnClick(func() { a.OpenCommandSearch() }).
 			Render(c).
 			Label("Search")
+
+		if found {
+			var colMoreBtn ui.Element
+			colMoreBtn = design.GhostButton("tb-col-more").
+				Size(design.ButtonXs).
+				Width(26).Height(26).Radius(btnR).
+				Icon("ellipsis").
+				Selected(a.colTopMoreOpen).
+				Tooltip("Collection actions").
+				OnClick(func() {
+					wasOpen := a.colTopMoreOpen
+					a.closeAllMenus()
+					if !wasOpen {
+						a.colTopMoreRect = colMoreBtn.Bounds()
+						a.colTopMoreOpen = true
+					}
+				}).
+				Render(c).
+				Label("Collection actions")
+		}
 	})
 }
 
@@ -671,50 +766,53 @@ func (a *App) renderTopBarMenus(
 	_ state.UIPrefs,
 	target state.NavTarget,
 ) {
-	// 1. Browse "…" More Menu
-	if a.topHomeMoreOpen {
-		left, top, fitH, _ := placePopover(c, a.topHomeMoreRect, design.AlignEnd, design.MenuWSM, 200, 320)
-		ui.Overlay(c, func() {
-			design.NewPopover("tb-home-more-popover").
-				Menu().
-				Width(design.MenuWSM).
-				Fit(fitH).
-				OnClickOutside(func() { a.topHomeMoreOpen = false }).
-				Render(c, func(c *ui.Context) {
-					darkLabel := "Switch to Dark"
-					darkIcon := "moon"
-					if theme.Dark() {
-						darkLabel = "Switch to Light"
-						darkIcon = "sun"
-					}
-					design.NewMenuItem("thm-dark").Icon(darkIcon).Label(darkLabel).Shortcut("⌃⌘D").OnClick(func() {
-						a.topHomeMoreOpen = false
-						a.ToggleDarkMode()
-					}).Render(c)
-					design.MenuSeparator(c)
-					_ = snap
-					design.NewMenuItem("thm-trash").Icon("bin").Label("Trash").OnClick(func() {
-						a.topHomeMoreOpen = false
-						a.OpenSettingsSection("trash")
-					}).Render(c)
-					design.NewMenuItem("thm-shortcuts").Icon("keyboard").Label("Shortcuts").Shortcut("⌘/").OnClick(func() {
-						a.topHomeMoreOpen = false
-						a.OpenShortcuts()
-					}).Render(c)
-					design.NewMenuItem("thm-settings").Icon("settings").Label("Settings").Shortcut("⌘,").OnClick(func() {
-						a.topHomeMoreOpen = false
-						a.OpenSettings()
-					}).Render(c)
-				}).
-				Absolute().
-				Left(left).
-				Top(top)
-		})
+	// Collection Topbar "…" More Menu
+	if a.colTopMoreOpen && target.Kind == state.NavDatabase && target.ID != "" {
+		db, ok := a.st.FindDatabase(target.ID)
+		if !ok {
+			a.colTopMoreOpen = false
+		} else {
+			dbID := db.ID
+			dbName := collectionDisplayTitle(db)
+			hasFolder := db.FolderID != nil && strings.TrimSpace(*db.FolderID) != ""
+			left, top, fitH, _ := placePopover(c, a.colTopMoreRect, design.AlignEnd, design.MenuWSM, 160, 320)
+			ui.Overlay(c, func() {
+				design.NewPopover("tb-col-more-popover").
+					Menu().
+					Width(design.MenuWSM).
+					Fit(fitH).
+					OnClickOutside(func() { a.colTopMoreOpen = false }).
+					Render(c, func(c *ui.Context) {
+						design.NewMenuItem("tbc-rename").Icon("pencil").Label("Rename").OnClick(func() {
+							a.colTopMoreOpen = false
+							a.OpenRenameDialog("collection", dbID, dbName)
+						}).Render(c)
+						design.NewMenuItem("tbc-move").Icon("folder-input").Label("Move to…").OnClick(func() {
+							a.colTopMoreOpen = false
+							a.OpenMoveDialog(state.DocKindCollection, dbID)
+						}).Render(c)
+						if hasFolder {
+							design.NewMenuItem("tbc-root").Icon("home").Label("Move to root").OnClick(func() {
+								a.colTopMoreOpen = false
+								a.MoveCollectionToFolder(dbID, nil)
+							}).Render(c)
+						}
+						design.MenuSeparator(c)
+						design.NewMenuItem("tbc-trash").Icon("bin").Label("Move to Trash").Destructive(true).OnClick(func() {
+							a.colTopMoreOpen = false
+							a.DeleteCollection(dbID)
+						}).Render(c)
+					}).
+					Absolute().
+					Left(left).
+					Top(top)
+			})
+		}
 	}
 
-	// 2. Topbar "+" New Menu (shown when sidebar is collapsed)
+	// Topbar "+" New Menu (shown when sidebar is collapsed)
 	if a.topNewMenuOpen {
-		folderID := currentTargetFolderID(target)
+		folderID := a.activeContextFolderID()
 		left, top, fitH, _ := placePopover(c, a.topNewMenuRect, design.AlignEnd, design.MenuWSM, 184, 320)
 		ui.Overlay(c, func() {
 			design.NewPopover("tb-new-popover").

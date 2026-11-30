@@ -2046,6 +2046,33 @@ func (e *BlockEditor) syncRichDocToAST(blk *BlockNode, st *blockRichState, props
 		return
 	}
 
+	// 1c. Check live inline Markdown link shortcut ([label](https://...))
+	if linkConverted, newCaret, baseMarks, didLink := ConvertInlineLinkShortcut(newInlines, caret); didLink {
+		blk.Inlines = newInlines
+		e.history.Push(before, blk.ID, anchor, caret, "type:"+blk.ID, e.now())
+		beforeAuto := e.doc.Clone()
+		e.history.Push(beforeAuto, blk.ID, caret, caret, "", e.now())
+
+		blk.Inlines = linkConverted
+		e.rebuildRichStateFromAST(blk, newCaret)
+		if nextSt, okSt := e.richStates[blk.ID]; okSt && nextSt != nil && nextSt.doc != nil {
+			nextSt.doc.SetTypingAttributes(marksToRichAttrs(baseMarks, nextSt.reg))
+		}
+		e.closeInlineMenus()
+		e.emitChange(props)
+		e.invalidate()
+		return
+	}
+
+	// 1d. Check live closed wikilink shortcut ([[Title]], [[Title#Heading]], [[Title|Alias]])
+	if wl, okWL := findClosedWikilinkAtCaret(newInlines, caret); okWL {
+		blk.Inlines = newInlines
+		st.syncedVer = st.doc.Version()
+		if e.tryConvertClosedWikilink(blk, st, before, anchor, caret, wl, props) {
+			return
+		}
+	}
+
 	blk.Inlines = newInlines
 	st.syncedVer = st.doc.Version()
 
@@ -2836,6 +2863,47 @@ func (e *BlockEditor) handleRichBlockPaste(c *ui.Context, blk *BlockNode, st *bl
 				})
 				return true
 			}
+		}
+		// Smart URL Paste: single http(s) URL wraps selected text as a link, or inserts a clickable link when collapsed.
+		if st != nil && clipText != "" && !strings.ContainsAny(clipText, " \t\r\n") && looksLikeLinkURL(clipText) {
+			a, z := st.doc.Selection()
+			lo, hi := min(a, z), max(a, z)
+			if lo != hi {
+				full := st.doc.Text()
+				if st.doc.Version() != st.syncedVer {
+					blk.Inlines = RichTextToInlines(full, st.reg)
+				}
+				before := e.doc.Clone()
+				leftInlines := RichTextToInlines(full.Slice(0, lo), st.reg)
+				midInlines := RichTextToInlines(full.Slice(lo, hi), st.reg)
+				rightInlines := RichTextToInlines(full.Slice(hi, full.Len()), st.reg)
+				for i := range midInlines {
+					if midInlines[i].Type == "text" {
+						midInlines[i].Marks = setLinkMark(midInlines[i].Marks, clipText)
+					}
+				}
+				blk.Inlines = mergeInlineNodes(leftInlines, midInlines, rightInlines)
+				e.rebuildRichStateFromAST(blk, hi)
+				if nextSt, okSt := e.richStates[blk.ID]; okSt && nextSt != nil && nextSt.doc != nil {
+					nextSt.doc.SetTypingAttributes(richtext.Attributes{})
+				}
+				e.focusedBlockID = blk.ID
+				e.requestFocusBlockID = blk.ID
+				e.history.Push(before, blk.ID, a, z, "", e.now())
+				if e.find.open {
+					e.recomputeFindMatches()
+				}
+				e.closeInlineMenus()
+				e.emitChange(props)
+				e.invalidate()
+				return true
+			}
+			linkNode := []InlineNode{{
+				Type:  "text",
+				Text:  clipText,
+				Marks: []Mark{{Type: "link", Attrs: map[string]any{"href": clipText}}},
+			}}
+			return e.pasteInlineNodes(blk, st, linkNode, props)
 		}
 	}
 

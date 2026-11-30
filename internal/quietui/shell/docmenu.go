@@ -30,10 +30,13 @@ func (a *App) renderDocMenu(
 
 	noteID := target.ID
 	isFav := false
+	isCollectionRec := false
 	if _, active := a.currentActiveNote(); active != nil && active.ID == noteID {
 		isFav = active.Pinned
+		isCollectionRec = active.DatabaseID != nil && *active.DatabaseID != ""
 	} else if sum, ok := a.st.FindNote(noteID); ok {
 		isFav = sum.Pinned
+		isCollectionRec = sum.DatabaseID != nil && *sum.DatabaseID != ""
 	}
 
 	favLabel := "Add to Favorites"
@@ -117,6 +120,18 @@ func (a *App) renderDocMenu(
 						a.DuplicateNote(noteID)
 					}).
 					Render(c)
+
+				if !isCollectionRec {
+					design.NewMenuItem("dm-save-tpl").
+						Icon("sparkles").
+						Label("Save as template").
+						OnClick(func() {
+							a.docMenuOpen = false
+							a.docMenuSubWidth = false
+							a.SaveNoteAsTemplate(noteID)
+						}).
+						Render(c)
+				}
 
 				// 5. Move to…
 				design.NewMenuItem("dm-move").

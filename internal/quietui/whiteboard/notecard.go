@@ -520,39 +520,115 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 					BorderColor(design.ColorBorder())
 
 				header.Children(func() {
+					iconCol := design.ColorMutedForeground()
+					if isSelected {
+						iconCol = theme.Primary()
+					}
+					iconDrag := ui.Row(c).Key("nc-drag-icon-" + elID).
+						FillHeight().
+						AlignItems(ui.Center).
+						Shrink(0)
+					if locked {
+						iconDrag.Cursor(ui.CursorDefault)
+					} else {
+						iconDrag.Cursor(ui.CursorGrab)
+					}
+					if !passThroughToCanvas {
+						iconDrag.HandleInput(func(ev ui.InputEvent) bool {
+							return cv.handleExpandedCardHeaderInput(elID, ev, readOnly)
+						})
+					}
+					iconDrag.Children(func() {
+						design.Icon(c, "file-text", 15, iconCol)
+					})
+
+					if cv.editingCardTitleElID == elID && !readOnly && !locked {
+						wantFocus := cv.cardTitleFocus
+						cv.cardTitleFocus = false
+						inp := ui.TextInput(c.Key("nc-title-inp-"+elID), &cv.cardTitleDraft).
+							Label("Note card title").
+							Grow(1).
+							MinWidth(40).
+							Height(22).
+							Padding(0, 4).
+							Radius(4).
+							Background(design.ColorField()).
+							Border(1, design.ColorRing()).
+							Font(theme.UIFamily()).
+							FontSize(13).
+							FontWeight(600).
+							TextColor(design.ColorForeground()).
+							CaretColor(theme.Caret()).
+							SelectionColor(theme.Selection()).
+							FocusRing(false)
+						if wantFocus {
+							inp.Focus()
+						}
+						if inp.Shortcut(0, ui.KeyEscape) {
+							cv.cancelNoteCardTitleEdit()
+						} else if inp.Submitted() || (!wantFocus && inp.FocusLeft()) {
+							cv.commitNoteCardTitleEdit(elID, noteID)
+						}
+					} else if !readOnly && !locked && !passThroughToCanvas && cv.deps.RenameNote != nil {
+						titleBtn := ui.ButtonBase(c.Key("nc-title-btn-" + elID)).
+							Label("Rename note: " + title).
+							Tooltip("Click to rename note").
+							Shrink(1).
+							MinWidth(0).
+							Height(22).
+							Padding(0, 4).
+							Radius(4).
+							Row().
+							Justify(ui.Start).
+							AlignItems(ui.Center).
+							FocusRing(false).
+							Cursor(ui.CursorText).
+							OnClick(func() {
+								cv.startNoteCardTitleEdit(elID, title)
+							})
+						if titleBtn.Hovered() {
+							titleBtn.Background(design.ColorWashHover())
+						}
+						titleBtn.Children(func() {
+							ui.Text(c, title).
+								SingleLine().
+								Shrink(1).
+								MinWidth(0).
+								Font(theme.UIFamily()).
+								FontSize(13).
+								FontWeight(600).
+								TextColor(design.ColorForeground())
+						})
+					} else {
+						ui.Text(c, title).
+							SingleLine().
+							Shrink(1).
+							MinWidth(0).
+							Font(theme.UIFamily()).
+							FontSize(13).
+							FontWeight(600).
+							TextColor(design.ColorForeground())
+					}
+
 					dragZone := ui.Row(c).Key("nc-drag-" + elID).
 						Grow(1).
-						Shrink(1).
-						MinWidth(0).
+						Shrink(0).
+						MinWidth(12).
 						FillHeight().
 						Gap(6).
+						Justify(ui.End).
 						AlignItems(ui.Center)
 					if locked {
 						dragZone.Cursor(ui.CursorDefault)
 					} else {
 						dragZone.Cursor(ui.CursorGrab)
 					}
-
 					if !passThroughToCanvas {
 						dragZone.HandleInput(func(ev ui.InputEvent) bool {
 							return cv.handleExpandedCardHeaderInput(elID, ev, readOnly)
 						})
 					}
-
 					dragZone.Children(func() {
-						iconCol := design.ColorMutedForeground()
-						if isSelected {
-							iconCol = theme.Primary()
-						}
-						design.Icon(c, "file-text", 15, iconCol)
-						ui.Text(c, title).
-							SingleLine().
-							Grow(1).
-							MinWidth(0).
-							Font(theme.UIFamily()).
-							FontSize(13).
-							FontWeight(600).
-							TextColor(design.ColorForeground())
 						if folderPath != "" && screenW >= 300 {
 							design.OutlineBadge(truncateRunes(folderPath, 14)).MaxWidth(110).Render(c)
 						}
@@ -653,6 +729,53 @@ type expandedCardDrag struct {
 	origPos     Point
 	snapshot    Scene
 	moved       bool
+}
+
+func (cv *Canvas) startNoteCardTitleEdit(elID, currentTitle string) {
+	cv.editingCardTitleElID = elID
+	cv.cardTitleDraft = strings.TrimSpace(currentTitle)
+	cv.cardTitleFocus = true
+	cv.selected = map[string]bool{elID: true}
+	if cv.deps.Invalidate != nil {
+		cv.deps.Invalidate()
+	}
+}
+
+func (cv *Canvas) cancelNoteCardTitleEdit() {
+	cv.editingCardTitleElID = ""
+	cv.cardTitleDraft = ""
+	cv.cardTitleFocus = false
+	if cv.deps.Invalidate != nil {
+		cv.deps.Invalidate()
+	}
+}
+
+func (cv *Canvas) commitNoteCardTitleEdit(elID, noteID string) {
+	next := strings.TrimSpace(cv.cardTitleDraft)
+	cv.editingCardTitleElID = ""
+	cv.cardTitleDraft = ""
+	cv.cardTitleFocus = false
+	if next == "" || noteID == "" || cv.deps.RenameNote == nil {
+		return
+	}
+	if err := cv.deps.RenameNote(noteID, next); err != nil {
+		cv.reportError("Failed to rename note", err)
+		return
+	}
+	if idx := cv.findElementIndex(elID); idx >= 0 {
+		cv.scene.Elements[idx].Title = next
+		cv.markDirty()
+	}
+	cv.mu.Lock()
+	if cv.expandedNotes != nil {
+		if entry, ok := cv.expandedNotes[noteID]; ok && entry != nil {
+			entry.title = next
+		}
+	}
+	cv.mu.Unlock()
+	if cv.deps.Invalidate != nil {
+		cv.deps.Invalidate()
+	}
 }
 
 func (cv *Canvas) handleExpandedCardHeaderInput(elID string, ev ui.InputEvent, readOnly bool) bool {

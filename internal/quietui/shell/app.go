@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -83,6 +84,7 @@ type App struct {
 	// Pluggable file-save and file-import handlers (for tests & native dialogs)
 	saveFileFn             func(defaultName string, data []byte, filterName string, exts []string) (string, error)
 	openImportFilesFn      func() ([]ImportFile, error)
+	openImportFolderFn     func() (string, error)
 	onOpenCreateCollection func(folderID *string)
 
 	// --- Active Note Editor State & P0 Autosave/SSE Guard ---
@@ -105,8 +107,9 @@ type App struct {
 	noteScrollHeading  string
 	noteBacklinks      []noteops.BacklinkItem
 	noteBacklinksID    string
-	extReloadNote      *noteops.NoteDetail
-	noteFocusRequest   bool
+	extReloadNote        *noteops.NoteDetail
+	noteFocusRequest     bool
+	ephemeralBlankNoteID string
 
 	// --- Active Standalone & Embedded Whiteboards ---
 	wbHandle      contracts.WhiteboardHandle
@@ -149,11 +152,11 @@ type App struct {
 	inlineRenameFocus   bool
 
 	// --- Topbar & DocMenu State ---
-	topHomeMoreOpen bool
-	topHomeMoreRect ui.Rect
 	topNewMenuOpen  bool
 	topNewMenuRect  ui.Rect
 	topNewAllowDir  bool
+	colTopMoreOpen  bool
+	colTopMoreRect  ui.Rect
 	docMenuOpen     bool
 	docMenuRect     ui.Rect
 	docMenuSubWidth bool
@@ -234,7 +237,8 @@ type App struct {
 	qnDestID           string
 	qnDestMenuOpen     bool
 	qnDestMenuRect     ui.Rect
-	qnPinned           bool
+	qnPinned             bool
+	qnPinToDesktopOnSave bool
 	qnDraftSeq         uint64
 	qnFocusTitle       bool
 	qnFocusBody        bool
@@ -272,12 +276,18 @@ func NewApp(st *state.AppState) *App {
 		pinnedSessions:     make(map[*PinnedNoteSession]struct{}),
 		externalMDSessions: make(map[*ExternalMDSession]struct{}),
 	}
+	for _, fid := range prefs.ExpandedFolderIDs {
+		if id := strings.TrimSpace(fid); id != "" {
+			a.folderOpen[id] = true
+		}
+	}
 	a.noteEditor = editor.New(a.buildEditorDeps())
 	a.peekEditor = editor.New(a.buildEditorDeps())
 	a.historyPreviewEditor = editor.New(a.buildEditorDeps())
 	a.qnEditor = editor.New(a.buildEditorDeps())
 	a.qnEditor.SetDocument(a.quickNoteDraftID(), tiptap.EmptyDocBytes())
 	a.qnFocusBody = true
+	a.loadQuickNoteDraft()
 	a.wbHandle = whiteboard.New(a.buildWhiteboardDeps())
 	a.unsubChanges = st.SubscribeChanges(a.onWorkspaceChangeEvent)
 	return a
@@ -351,6 +361,7 @@ func (a *App) PinNoteToDesktop(noteID string) {
 	if id == "" {
 		return
 	}
+	a.clearEphemeralBlankNote(id)
 	if a.activeNoteID == id {
 		a.flushActiveNote()
 	}
@@ -362,6 +373,57 @@ func (a *App) PinNoteToDesktop(noteID string) {
 		return
 	}
 	a.ToastInfo("Desktop pinning unavailable")
+}
+
+// IsNotePinnedToDesktop reports whether noteID currently has an open floating desktop sticky window.
+func (a *App) IsNotePinnedToDesktop(noteID string) bool {
+	id := strings.TrimSpace(noteID)
+	if id == "" {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for s := range a.pinnedSessions {
+		if s != nil && s.noteID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// UnpinNoteFromDesktop flushes and closes the floating desktop sticky window for noteID, if open.
+func (a *App) UnpinNoteFromDesktop(noteID string) {
+	id := strings.TrimSpace(noteID)
+	if id == "" {
+		return
+	}
+	var target *PinnedNoteSession
+	a.mu.Lock()
+	for s := range a.pinnedSessions {
+		if s != nil && s.noteID == id {
+			target = s
+			break
+		}
+	}
+	a.mu.Unlock()
+	if target == nil {
+		return
+	}
+	target.Flush()
+	if target.hooks.CloseWindow != nil {
+		target.hooks.CloseWindow()
+	} else {
+		target.Close()
+	}
+	a.st.Invalidate()
+}
+
+func (a *App) clearEphemeralBlankNote(noteID string) {
+	a.mu.Lock()
+	if noteID == "" || a.ephemeralBlankNoteID == noteID {
+		a.ephemeralBlankNoteID = ""
+	}
+	a.mu.Unlock()
 }
 
 // FocusPinnedNoteInMain brings noteID to the foreground in the main Mote shell,
@@ -401,6 +463,9 @@ func (a *App) registerPinnedSession(s *PinnedNoteSession) {
 	}
 	a.pinnedSessions[s] = struct{}{}
 	a.mu.Unlock()
+	if a.st != nil {
+		a.st.Invalidate()
+	}
 }
 
 func (a *App) unregisterPinnedSession(s *PinnedNoteSession) {
@@ -410,6 +475,9 @@ func (a *App) unregisterPinnedSession(s *PinnedNoteSession) {
 	a.mu.Lock()
 	delete(a.pinnedSessions, s)
 	a.mu.Unlock()
+	if a.st != nil {
+		a.st.Invalidate()
+	}
 }
 
 func (a *App) snapshotPinnedSessions() []*PinnedNoteSession {
@@ -478,6 +546,13 @@ func (a *App) SetOpenImportFilesFunc(fn func() ([]ImportFile, error)) {
 	a.mu.Unlock()
 }
 
+// SetOpenImportFolderFunc overrides the native Open directory picker for folder imports (useful in tests).
+func (a *App) SetOpenImportFolderFunc(fn func() (string, error)) {
+	a.mu.Lock()
+	a.openImportFolderFn = fn
+	a.mu.Unlock()
+}
+
 // Close flushes active work and releases timers and subscriptions.
 func (a *App) Close() {
 	a.FlushAll()
@@ -517,6 +592,7 @@ func (a *App) FlushAll() {
 	a.flushActiveNote()
 	a.flushPeekNote()
 	a.flushTemplateEditor()
+	a.persistQuickNoteDraft()
 	for _, s := range a.snapshotPinnedSessions() {
 		s.Flush()
 	}
@@ -782,12 +858,98 @@ func (a *App) flushActiveWork() {
 	cur := a.st.History().Current()
 	if cur.Kind == state.NavNote {
 		a.flushActiveNote()
+		a.maybeCleanupEphemeralBlankNote(cur.ID)
 	}
 	if cur.Kind == state.NavWhiteboard && a.wbHandle != nil {
 		_ = a.wbHandle.FlushSave()
 	}
 	a.flushPeekNote()
 	a.flushTemplateEditor()
+}
+
+func (a *App) maybeCleanupEphemeralBlankNote(noteID string) {
+	a.mu.Lock()
+	ephID := a.ephemeralBlankNoteID
+	dirty := a.noteDirty || a.noteSaving || a.noteSavingCount > 0
+	title := strings.TrimSpace(a.noteTitle)
+	if ephID == "" || ephID != noteID {
+		a.mu.Unlock()
+		return
+	}
+	a.ephemeralBlankNoteID = ""
+	a.mu.Unlock()
+
+	if dirty || title != "" {
+		return
+	}
+	ops := a.st.NoteOps()
+	if ops == nil {
+		return
+	}
+	ctx := context.Background()
+	detail, err := ops.GetNote(ctx, noteID)
+	if err != nil || detail == nil {
+		return
+	}
+	if detail.DatabaseID != nil && strings.TrimSpace(*detail.DatabaseID) != "" {
+		return
+	}
+	if detail.Pinned || strings.TrimSpace(detail.Title) != "" || strings.TrimSpace(detail.PlainText) != "" || len(detail.Tags) > 0 {
+		return
+	}
+	if hasQuickNoteRichContent(detail.ContentJSON) {
+		return
+	}
+	if threads, tErr := ops.ListComments(ctx, noteID, "all"); tErr == nil && len(threads) > 0 {
+		return
+	}
+	if _, err := ops.DeleteNote(ctx, noteID, true); err == nil {
+		a.mu.Lock()
+		if a.activeNoteID == noteID {
+			a.activeNoteID = ""
+			a.activeNote = nil
+		}
+		a.mu.Unlock()
+		_ = a.st.Refresh(ctx)
+	}
+}
+
+func (a *App) persistExpandedFolders() {
+	if a.st == nil {
+		return
+	}
+	var ids []string
+	for id, open := range a.folderOpen {
+		if open && strings.TrimSpace(id) != "" {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	_ = a.st.UpdatePrefs(func(p *state.UIPrefs) {
+		p.ExpandedFolderIDs = ids
+	})
+}
+
+func (a *App) expandFolderAncestors(folderID *string) {
+	if folderID == nil || strings.TrimSpace(*folderID) == "" || a.st == nil {
+		return
+	}
+	fid := strings.TrimSpace(*folderID)
+	snap := a.st.Snapshot()
+	changed := false
+	for _, f := range folderBreadcrumbChain(snap.Folders, fid) {
+		if !a.folderOpen[f.ID] {
+			a.folderOpen[f.ID] = true
+			changed = true
+		}
+	}
+	if !a.folderOpen[fid] {
+		a.folderOpen[fid] = true
+		changed = true
+	}
+	if changed {
+		a.persistExpandedFolders()
+	}
 }
 
 func (a *App) syncAfterNav(target state.NavTarget) {
@@ -807,16 +969,29 @@ func (a *App) syncAfterNav(target state.NavTarget) {
 	case state.NavNote:
 		if target.ID != "" {
 			a.ensureNoteLoaded(target.ID, false)
+			if _, active := a.currentActiveNote(); active != nil && active.ID == target.ID {
+				a.expandFolderAncestors(active.FolderID)
+			} else if sum, ok := a.st.FindNote(target.ID); ok {
+				a.expandFolderAncestors(sum.FolderID)
+			}
 		}
 	case state.NavWhiteboard:
 		if target.ID != "" {
 			a.syncWhiteboardHeader(target.ID)
+			if wb, ok := a.st.FindWhiteboard(target.ID); ok {
+				a.expandFolderAncestors(wb.FolderID)
+			}
 		}
 	case state.NavFolder:
 		a.selectedFolderID = target.ID
+		fid := target.ID
+		a.expandFolderAncestors(&fid)
 	case state.NavDatabase:
 		if id := strings.TrimSpace(target.ID); id != "" {
 			_ = a.st.RecordRecentNote("col:" + id)
+			if db, ok := a.st.FindDatabase(id); ok {
+				a.expandFolderAncestors(db.FolderID)
+			}
 		}
 	}
 }
@@ -900,6 +1075,17 @@ func (a *App) onWorkspaceChangeEvent(ev model.ChangeEvent) {
 		clear(a.wbThumbCache)
 		clear(a.wbThumbFailed)
 		a.mu.Unlock()
+
+		if !closed && strings.HasPrefix(ev.ID, "sync:conflict:") {
+			t := design.NewToast(design.ToastInfo, "Sync conflict copy saved")
+			t.Description("Your previous version was preserved in Version History.")
+			if activeID != "" {
+				noteID := activeID
+				t.Action("History", func() { a.OpenHistory(noteID) })
+			}
+			a.toaster.Show(t)
+			a.st.Invalidate()
+		}
 
 		if !closed && activeID != "" {
 			if ops := a.st.NoteOps(); ops != nil {
@@ -1063,12 +1249,12 @@ func (a *App) closeAllMenus() bool {
 		a.sbAddMenuOpen = false
 		closed = true
 	}
-	if a.topHomeMoreOpen {
-		a.topHomeMoreOpen = false
-		closed = true
-	}
 	if a.topNewMenuOpen {
 		a.topNewMenuOpen = false
+		closed = true
+	}
+	if a.colTopMoreOpen {
+		a.colTopMoreOpen = false
 		closed = true
 	}
 	if hs := a.homeState(); hs.sortMenuOpen || hs.cardMenuOpen {
@@ -1090,8 +1276,8 @@ func (a *App) hasOpenMenus() bool {
 		a.rowMenuKind != rowMenuNone ||
 		a.sbSortMenuOpen ||
 		a.sbAddMenuOpen ||
-		a.topHomeMoreOpen ||
 		a.topNewMenuOpen ||
+		a.colTopMoreOpen ||
 		a.hasOpenCollectionShellPopover() ||
 		a.isNoteTagEditorOpen() {
 		return true
@@ -1531,7 +1717,7 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 
 	// ⌘N always creates a new Note matching its "New Note" label.
 	if c.Shortcut(ui.Cmd, ui.KeyN) {
-		a.CreateNoteAndOpen(currentTargetFolderID(target))
+		a.CreateNoteAndOpen(a.activeContextFolderID())
 		return
 	}
 
@@ -1619,7 +1805,7 @@ func (a *App) createBlankNoteAndOpen(folderID *string, databaseID *string) {
 		return
 	}
 	if folderID != nil && *folderID != "" {
-		a.folderOpen[*folderID] = true
+		a.expandFolderAncestors(folderID)
 	}
 	_ = a.st.Refresh(context.Background())
 	a.loadNoteDetailIntoEditor(created)
@@ -1627,6 +1813,11 @@ func (a *App) createBlankNoteAndOpen(folderID *string, databaseID *string) {
 	a.route = RouteNote
 	a.st.Navigate(state.NavTarget{Kind: state.NavNote, ID: created.ID})
 	a.lastNavTarget = state.NavTarget{Kind: state.NavNote, ID: created.ID}
+	if databaseID == nil || strings.TrimSpace(*databaseID) == "" {
+		a.mu.Lock()
+		a.ephemeralBlankNoteID = created.ID
+		a.mu.Unlock()
+	}
 }
 
 // CreateWhiteboardAndOpen creates a blank standalone whiteboard in folderID and opens it.
@@ -1736,7 +1927,7 @@ func (a *App) MoveNoteToFolder(noteID string, folderID *string) {
 		return
 	}
 	if folderID != nil && *folderID != "" {
-		a.folderOpen[*folderID] = true
+		a.expandFolderAncestors(folderID)
 	}
 	_ = a.st.Refresh(context.Background())
 	if a.activeNoteID == noteID {
@@ -1766,7 +1957,7 @@ func (a *App) MoveWhiteboardToFolder(wbID string, folderID *string) {
 		return
 	}
 	if folderID != nil && *folderID != "" {
-		a.folderOpen[*folderID] = true
+		a.expandFolderAncestors(folderID)
 	}
 	_ = a.st.Refresh(context.Background())
 	a.ToastSuccess("Canvas moved")
@@ -1790,7 +1981,7 @@ func (a *App) MoveFolderToParent(folderID string, parentID *string) {
 		return
 	}
 	if parentID != nil && *parentID != "" {
-		a.folderOpen[*parentID] = true
+		a.expandFolderAncestors(parentID)
 	}
 	_ = a.st.Refresh(context.Background())
 	a.ToastSuccess("Folder moved")
@@ -2075,6 +2266,81 @@ func (a *App) ExportWorkspaceZip() {
 	}
 	name := fmt.Sprintf("mote-backup-%s.zip", time.Now().Format("20060102-1504"))
 	a.saveFileWithDialog(name, buf.Bytes(), "ZIP Archive", []string{"zip"})
+}
+
+// TriggerImportFolder opens a native folder picker, packs all Markdown files and local relative
+// image assets into an archive copy, and imports them into the workspace.
+func (a *App) TriggerImportFolder() {
+	a.mu.Lock()
+	custom := a.openImportFolderFn
+	a.mu.Unlock()
+	if custom != nil {
+		dir, err := custom()
+		if err != nil {
+			a.ToastError("Failed to select import folder", err.Error())
+			return
+		}
+		if strings.TrimSpace(dir) != "" {
+			a.importMarkdownFolder(dir)
+		}
+		return
+	}
+
+	go func() {
+		var (
+			paths    []string
+			err      error
+			panicHit bool
+		)
+		func() {
+			defer func() {
+				if recover() != nil {
+					panicHit = true
+				}
+			}()
+			paths, err = mygo.Dialog.Open(mygo.OpenDialogOptions{
+				Title:     "Import Markdown Folder",
+				Directory: true,
+				Multiple:  false,
+			})
+		}()
+		if panicHit {
+			a.ToastError("Failed to select import folder", "Native folder picker is unavailable")
+			return
+		}
+		if err != nil {
+			a.ToastError("Failed to select import folder", err.Error())
+			return
+		}
+		if len(paths) == 0 || strings.TrimSpace(paths[0]) == "" {
+			return
+		}
+		a.importMarkdownFolder(paths[0])
+	}()
+}
+
+func (a *App) importMarkdownFolder(dir string) {
+	cleaned := strings.TrimSpace(dir)
+	if cleaned == "" {
+		return
+	}
+	zipBytes, mdCount, err := packDirectoryMarkdownToZipCopy(cleaned)
+	if err != nil {
+		a.ToastError("Failed to scan folder", err.Error())
+		return
+	}
+	if mdCount == 0 {
+		a.ToastInfo("No Markdown files found", filepath.Base(cleaned))
+		return
+	}
+	name := filepath.Base(cleaned)
+	if strings.TrimSpace(name) == "" || name == "." || name == string(filepath.Separator) {
+		name = "folder"
+	}
+	a.ImportFiles([]ImportFile{{
+		Name: name + ".zip",
+		Data: zipBytes,
+	}})
 }
 
 // TriggerImport opens a native file picker for .md/.markdown/.zip files and imports them.
@@ -2377,7 +2643,7 @@ func (a *App) buildEditorDeps() contracts.BlockEditorDeps {
 			snap := a.st.Snapshot()
 			out := make([]contracts.CollectionSummary, 0, len(snap.Databases))
 			for _, db := range snap.Databases {
-				if db.DeletedAt != nil {
+				if !isVisibleCollection(db) {
 					continue
 				}
 				name := strings.TrimSpace(db.Name)
@@ -2437,6 +2703,15 @@ func (a *App) buildEditorDeps() contracts.BlockEditorDeps {
 		OnActiveCommentChange: func(threadID string) {
 			a.activeCommentThreadID = threadID
 			a.st.Invalidate()
+		},
+		OnEditTags: func() {
+			if cs := a.colState(); cs != nil && cs.peekNoteID != "" {
+				a.startNoteTagEditing(cs.peekNoteID)
+				return
+			}
+			if a.activeNoteID != "" {
+				a.startNoteTagEditing(a.activeNoteID)
+			}
 		},
 		Invalidate: a.st.Invalidate,
 	}

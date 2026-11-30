@@ -93,6 +93,20 @@ func (a *App) buildWhiteboardDeps() contracts.WhiteboardDeps {
 			}
 			return err
 		},
+		RenameNote: func(noteID, title string) error {
+			ops := a.st.NoteOps()
+			if ops == nil {
+				return fmt.Errorf("noteops unavailable")
+			}
+			trimmed := strings.TrimSpace(title)
+			_, err := ops.UpdateNote(context.Background(), noteID, noteops.UpdateNoteInput{
+				Title: &trimmed,
+			})
+			if err == nil {
+				_ = a.st.Refresh(context.Background())
+			}
+			return err
+		},
 		CreateNoteForAttach: func(title string, folderID *string) (*noteops.NoteSummary, error) {
 			ops := a.st.NoteOps()
 			if ops == nil {

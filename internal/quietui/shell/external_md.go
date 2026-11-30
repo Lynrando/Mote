@@ -1965,7 +1965,7 @@ func (s *ExternalMDSession) renderEditorCanvas(
 				InitialJSON:     initialJSON,
 				Compact:         false,
 				ReadOnly:        false,
-				ShowTOC:         false,
+				ShowTOC:         true,
 				Placeholder:     "Start writing, or press '/' for commands…",
 				Typography:      prefs.Typography,
 				PageWidth:       pageWidth,

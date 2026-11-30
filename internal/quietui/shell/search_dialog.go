@@ -71,7 +71,7 @@ type searchItem struct {
 func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs) []searchItem {
 	qRaw := strings.TrimSpace(a.searchQuery)
 	q := strings.ToLower(qRaw)
-	curFolder := currentTargetFolderID(a.CurrentTarget())
+	curFolder := a.activeContextFolderID()
 
 	quickActions := []searchItem{
 		{
@@ -115,6 +115,26 @@ func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs
 			run:  func() { a.OpenHome() },
 		},
 		{
+			key: "act-trash", section: "Quick actions", title: "Open Trash", subtitle: "Restore or empty deleted notes, canvases, and collections",
+			icon: "bin",
+			run:  func() { a.OpenSettingsSection(settingsSecTrash) },
+		},
+		{
+			key: "act-import-files", section: "Quick actions", title: "Import Markdown Files…", subtitle: "Import .md, .markdown, or .zip archives",
+			icon: "upload",
+			run:  func() { a.TriggerImport() },
+		},
+		{
+			key: "act-import-folder", section: "Quick actions", title: "Import Markdown Folder…", subtitle: "Recursively import a folder of Markdown files and local images",
+			icon: "folder-input",
+			run:  func() { a.TriggerImportFolder() },
+		},
+		{
+			key: "act-export-zip", section: "Quick actions", title: "Export Workspace Backup (.zip)…", subtitle: "Save a full portable archive of all notes and assets",
+			icon: "download",
+			run:  func() { a.ExportWorkspaceZip() },
+		},
+		{
 			key: "act-settings", section: "Quick actions", title: "Open Settings",
 			icon: "settings", keys: []string{"⌘", ","},
 			run: func() { a.OpenSettings() },
@@ -124,6 +144,21 @@ func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs
 			icon: "keyboard", keys: []string{"⌘", "/"},
 			run: func() { a.OpenShortcuts() },
 		},
+	}
+	for _, tpl := range snap.NoteTemplates {
+		t := tpl
+		name := strings.TrimSpace(t.Name)
+		if name == "" {
+			name = "Template"
+		}
+		quickActions = append(quickActions, searchItem{
+			key:      "act-tpl-" + t.ID,
+			section:  "Quick actions",
+			title:    "New from " + name,
+			subtitle: "Create a new note from saved template",
+			icon:     "sparkles",
+			run:      func() { a.InstantiateNoteTemplateAndOpen(t.ID, curFolder) },
+		})
 	}
 
 	var items []searchItem

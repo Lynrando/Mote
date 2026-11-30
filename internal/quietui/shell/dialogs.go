@@ -9,6 +9,7 @@ import (
 
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/quietui/state"
+	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/tiptap"
 )
@@ -49,6 +50,8 @@ func (a *App) OpenRenameDialog(kind string, id, currentName string) {
 		k = rowMenuFolder
 	case "whiteboard", "wb":
 		k = rowMenuWhiteboard
+	case "collection", "database":
+		k = rowMenuCollection
 	default:
 		k = rowMenuNote
 	}
@@ -257,6 +260,8 @@ func (a *App) renderRenameDialog(c *ui.Context) {
 		iconName = "folder"
 	case rowMenuWhiteboard:
 		iconName = "board"
+	case rowMenuCollection:
+		iconName = "layers"
 	}
 	closeDlg := func() {
 		a.renameDlgOpen = false
@@ -276,6 +281,8 @@ func (a *App) renderRenameDialog(c *ui.Context) {
 			a.RenameFolder(id, name)
 		case rowMenuWhiteboard:
 			a.saveWhiteboardTitle(id, name)
+		case rowMenuCollection:
+			a.RenameCollection(id, name)
 		default:
 			a.RenameNote(id, name)
 		}
@@ -353,11 +360,22 @@ func (a *App) renderMoveDialog(c *ui.Context, snap state.WorkspaceSnapshot) {
 		return
 	}
 	var currentFolderID string
-	if a.moveDlgKind == state.DocKindWhiteboard {
+	var excludedFolderIDs map[string]bool
+	switch a.moveDlgKind {
+	case state.DocKindWhiteboard:
 		if sum, ok := a.st.FindWhiteboard(a.moveDlgID); ok && sum.FolderID != nil {
 			currentFolderID = *sum.FolderID
 		}
-	} else {
+	case state.DocKindCollection:
+		if db, ok := a.st.FindDatabase(a.moveDlgID); ok && db.FolderID != nil {
+			currentFolderID = *db.FolderID
+		}
+	case state.DocKindFolder:
+		if f, ok := a.st.FindFolder(a.moveDlgID); ok && f.ParentID != nil {
+			currentFolderID = *f.ParentID
+		}
+		excludedFolderIDs = folderSelfAndDescendants(snap.Folders, a.moveDlgID)
+	default:
 		if _, active := a.currentActiveNote(); active != nil && active.ID == a.moveDlgID && active.FolderID != nil {
 			currentFolderID = *active.FolderID
 		} else if sum, ok := a.st.FindNote(a.moveDlgID); ok && sum.FolderID != nil {
@@ -380,9 +398,14 @@ func (a *App) renderMoveDialog(c *ui.Context, snap state.WorkspaceSnapshot) {
 		kind := a.moveDlgKind
 		docID := a.moveDlgID
 		closeDlg()
-		if kind == state.DocKindWhiteboard {
+		switch kind {
+		case state.DocKindWhiteboard:
 			a.MoveWhiteboardToFolder(docID, targetFolderID)
-		} else {
+		case state.DocKindCollection:
+			a.MoveCollectionToFolder(docID, targetFolderID)
+		case state.DocKindFolder:
+			a.MoveFolderToParent(docID, targetFolderID)
+		default:
 			a.MoveNoteToFolder(docID, targetFolderID)
 		}
 	}
@@ -423,6 +446,9 @@ func (a *App) renderMoveDialog(c *ui.Context, snap state.WorkspaceSnapshot) {
 
 							for _, f := range folders {
 								fid := f.id
+								if excludedFolderIDs[fid] {
+									continue
+								}
 								depth := f.depth
 								isCurrent := currentFolderID == fid
 								indentW := float32(min(depth, 5)) * 16
@@ -449,6 +475,24 @@ func (a *App) renderMoveDialog(c *ui.Context, snap state.WorkspaceSnapshot) {
 				})
 		})
 	})
+}
+
+func folderSelfAndDescendants(folders []noteops.FolderInfo, rootID string) map[string]bool {
+	out := map[string]bool{rootID: true}
+	changed := true
+	for changed {
+		changed = false
+		for _, f := range folders {
+			if f.DeletedAt != nil || f.ParentID == nil {
+				continue
+			}
+			if out[*f.ParentID] && !out[f.ID] {
+				out[f.ID] = true
+				changed = true
+			}
+		}
+	}
+	return out
 }
 
 func (a *App) renderDocInfoDialog(c *ui.Context) {

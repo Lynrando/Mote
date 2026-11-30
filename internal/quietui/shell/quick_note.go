@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -29,9 +31,106 @@ const (
 )
 
 const (
-	qnHeaderH float32 = 44
-	qnFooterH float32 = 44
+	qnHeaderH              float32 = 44
+	qnFooterH              float32 = 44
+	quickNoteDraftFilename         = "quick_note_draft.json"
 )
+
+type quickNoteDraftFile struct {
+	Title              string          `json:"title,omitempty"`
+	ContentJSON        json.RawMessage `json:"content_json,omitempty"`
+	Tags               []string        `json:"tags,omitempty"`
+	DestKind           qnDestKind      `json:"dest_kind,omitempty"`
+	DestID             string          `json:"dest_id,omitempty"`
+	Pinned             bool            `json:"pinned,omitempty"`
+	PinToDesktopOnSave bool            `json:"pin_to_desktop_on_save,omitempty"`
+}
+
+func (a *App) quickNoteDraftPath() string {
+	if a.st == nil {
+		return ""
+	}
+	dir := strings.TrimSpace(a.st.DataDir())
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, quickNoteDraftFilename)
+}
+
+func (a *App) persistQuickNoteDraft() {
+	path := a.quickNoteDraftPath()
+	if path == "" {
+		return
+	}
+	var contentJSON json.RawMessage
+	if a.qnEditor != nil {
+		a.qnEditor.Flush()
+		contentJSON = a.qnEditor.GetDocumentJSON()
+	}
+	plainText := ""
+	if len(bytes.TrimSpace(contentJSON)) > 0 {
+		plainText, _, _, _ = tiptap.ExtractProjection(contentJSON)
+	}
+	title := strings.TrimSpace(a.qnTitle)
+	hasBody := strings.TrimSpace(plainText) != "" || hasQuickNoteRichContent(contentJSON)
+	if title == "" && !hasBody && len(a.qnTags) == 0 && !a.qnPinned && !a.qnPinToDesktopOnSave {
+		_ = os.Remove(path)
+		return
+	}
+	payload := quickNoteDraftFile{
+		Title:              a.qnTitle,
+		ContentJSON:        contentJSON,
+		Tags:               append([]string(nil), a.qnTags...),
+		DestKind:           a.qnDestKind,
+		DestID:             a.qnDestID,
+		Pinned:             a.qnPinned,
+		PinToDesktopOnSave: a.qnPinToDesktopOnSave,
+	}
+	raw, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, path)
+}
+
+func (a *App) clearQuickNoteDraft() {
+	path := a.quickNoteDraftPath()
+	if path == "" {
+		return
+	}
+	_ = os.Remove(path)
+}
+
+func (a *App) loadQuickNoteDraft() {
+	path := a.quickNoteDraftPath()
+	if path == "" {
+		return
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		return
+	}
+	var payload quickNoteDraftFile
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return
+	}
+	a.qnTitle = payload.Title
+	a.qnTags = append([]string(nil), payload.Tags...)
+	a.qnDestKind = payload.DestKind
+	a.qnDestID = payload.DestID
+	a.qnPinned = payload.Pinned
+	a.qnPinToDesktopOnSave = payload.PinToDesktopOnSave
+	if len(bytes.TrimSpace(payload.ContentJSON)) > 0 {
+		ed := a.ensureQuickNoteEditor()
+		ed.SetDocument(a.quickNoteDraftID(), payload.ContentJSON)
+		plain, _, _, _ := tiptap.ExtractProjection(payload.ContentJSON)
+		a.qnPlainText = plain
+	}
+}
 
 func (a *App) quickNoteDraftID() string {
 	return fmt.Sprintf("quick-note-%d", a.qnDraftSeq)
@@ -373,9 +472,14 @@ func (a *App) renderQuickNoteHeader(c *ui.Context, isGlass bool, dest qnDestInfo
 		}
 
 		ui.Row(c).Key("qn-header-actions").Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+			pinActive := a.qnPinned || a.qnPinToDesktopOnSave
 			pinTooltip := "Pin note"
 			if hasDesktopPin {
-				pinTooltip = "Save & pin to desktop"
+				if a.qnPinToDesktopOnSave {
+					pinTooltip = "Will pin to desktop on save"
+				} else {
+					pinTooltip = "Save & pin to desktop"
+				}
 			} else if a.qnPinned {
 				pinTooltip = "Pinned in Mote"
 			}
@@ -394,7 +498,7 @@ func (a *App) renderQuickNoteHeader(c *ui.Context, isGlass bool, dest qnDestInfo
 
 			pinHovered := pinBtn.Hovered()
 			pinIconCol := design.ColorMutedForeground()
-			if a.qnPinned {
+			if pinActive {
 				pinBtn.Background(design.ColorBrandAccentSoft())
 				pinIconCol = design.ColorBrandAccent()
 			} else if pinHovered {
@@ -923,14 +1027,37 @@ func (a *App) handleQuickNoteEscape() {
 	a.closeQuickNoteWindow()
 }
 
+func (a *App) quickNoteHasUnsavedContent() bool {
+	if strings.TrimSpace(a.qnTitle) != "" {
+		return true
+	}
+	if a.qnEditor != nil {
+		a.qnEditor.Flush()
+		raw := a.qnEditor.GetDocumentJSON()
+		if len(bytes.TrimSpace(raw)) > 0 {
+			plain, _, _, _ := tiptap.ExtractProjection(raw)
+			if strings.TrimSpace(plain) != "" || hasQuickNoteRichContent(raw) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (a *App) handleQuickNotePinClick() {
 	a.mu.Lock()
 	pinFn := a.onPinNoteToDesktop
 	a.mu.Unlock()
 	if pinFn != nil {
-		if created, ok := a.saveQuickNote(true); ok && created != nil {
-			pinFn(created.ID)
+		if a.quickNoteHasUnsavedContent() {
+			a.qnPinToDesktopOnSave = false
+			if created, ok := a.saveQuickNote(true); ok && created != nil {
+				pinFn(created.ID)
+			}
+			return
 		}
+		a.qnPinToDesktopOnSave = !a.qnPinToDesktopOnSave
+		a.st.Invalidate()
 		return
 	}
 	a.qnPinned = !a.qnPinned
@@ -965,6 +1092,7 @@ func (a *App) removeQuickNoteTag(tag string) {
 }
 
 func (a *App) closeQuickNoteWindow() {
+	a.persistQuickNoteDraft()
 	a.qnDestMenuOpen = false
 	a.qnTagEditing = false
 	a.qnTagFocus = false
@@ -1017,6 +1145,34 @@ func hasQuickNoteRichContent(raw json.RawMessage) bool {
 	return false
 }
 
+func mergeTiptapDocContent(baseJSON, appendJSON json.RawMessage) json.RawMessage {
+	if !hasQuickNoteRichContent(baseJSON) {
+		return appendJSON
+	}
+	if !hasQuickNoteRichContent(appendJSON) {
+		return baseJSON
+	}
+	var baseDoc, extraDoc struct {
+		Type    string            `json:"type"`
+		Content []json.RawMessage `json:"content"`
+	}
+	if err := json.Unmarshal(baseJSON, &baseDoc); err != nil || len(baseDoc.Content) == 0 {
+		return appendJSON
+	}
+	if err := json.Unmarshal(appendJSON, &extraDoc); err != nil || len(extraDoc.Content) == 0 {
+		return baseJSON
+	}
+	if baseDoc.Type == "" {
+		baseDoc.Type = "doc"
+	}
+	baseDoc.Content = append(baseDoc.Content, extraDoc.Content...)
+	merged, err := json.Marshal(baseDoc)
+	if err != nil {
+		return appendJSON
+	}
+	return merged
+}
+
 func (a *App) saveQuickNote(closeAfter bool) (*noteops.NoteDetail, bool) {
 	if a.IsWorkspaceDeferred() {
 		if err := a.EnsureWorkspaceActive(); err != nil {
@@ -1045,28 +1201,53 @@ func (a *App) saveQuickNote(closeAfter bool) (*noteops.NoteDetail, bool) {
 		return nil, false
 	}
 
-	dest := a.resolveQuickNoteDestination(a.st.Snapshot())
-	in := noteops.CreateNoteInput{
-		Title:       title,
-		ContentJSON: contentJSON,
-		Tags:        append([]string(nil), a.qnTags...),
-		Pinned:      model.FlexBool(a.qnPinned),
-	}
-	switch dest.kind {
-	case qnDestFolder:
-		in.FolderID = strPtr(dest.id)
-	case qnDestCollection:
-		in.DatabaseID = strPtr(dest.id)
-	}
+	snap := a.st.Snapshot()
+	dest := a.resolveQuickNoteDestination(snap)
+	pinAfter := a.qnPinToDesktopOnSave
 
-	created, err := ops.CreateNote(context.Background(), in)
+	var (
+		created *noteops.NoteDetail
+		err     error
+	)
+	if dest.kind == qnDestCollection {
+		if defaultTpl, hasDefault := defaultCollectionTemplateForDB(snap, dest.id); hasDefault {
+			created, err = ops.InstantiateCollectionTemplate(context.Background(), dest.id, defaultTpl.ID, noteops.InstantiateCollectionTemplateInput{
+				Title:     title,
+				ExtraTags: append([]string(nil), a.qnTags...),
+				Pinned:    model.FlexBool(a.qnPinned),
+			})
+			if err == nil && created != nil && hasBody {
+				merged := mergeTiptapDocContent(created.ContentJSON, contentJSON)
+				if updated, uErr := ops.UpdateNote(context.Background(), created.ID, noteops.UpdateNoteInput{
+					ContentJSON: &merged,
+				}); uErr == nil && updated != nil {
+					created = updated
+				}
+			}
+		}
+	}
+	if created == nil && err == nil {
+		in := noteops.CreateNoteInput{
+			Title:       title,
+			ContentJSON: contentJSON,
+			Tags:        append([]string(nil), a.qnTags...),
+			Pinned:      model.FlexBool(a.qnPinned),
+		}
+		switch dest.kind {
+		case qnDestFolder:
+			in.FolderID = strPtr(dest.id)
+		case qnDestCollection:
+			in.DatabaseID = strPtr(dest.id)
+		}
+		created, err = ops.CreateNote(context.Background(), in)
+	}
 	if err != nil {
 		a.ToastError("Failed to save Quick Note", err.Error())
 		return nil, false
 	}
 
 	if dest.kind == qnDestFolder && dest.id != "" {
-		a.folderOpen[dest.id] = true
+		a.expandFolderAncestors(&dest.id)
 	}
 
 	// Reset draft cleanly for the next capture (keeping selected destination for rapid capture).
@@ -1078,13 +1259,23 @@ func (a *App) saveQuickNote(closeAfter bool) (*noteops.NoteDetail, bool) {
 	a.qnTagFocus = false
 	a.qnDestMenuOpen = false
 	a.qnPinned = false
+	a.qnPinToDesktopOnSave = false
 	a.qnDraftSeq++
 	ed.SetDocument(a.quickNoteDraftID(), tiptap.EmptyDocBytes())
 	a.qnFocusTitle = false
 	a.qnFocusBody = true
+	a.clearQuickNoteDraft()
 
 	_ = a.st.Refresh(context.Background())
 	a.ToastSuccess("Saved to Mote", noteDisplayTitle(created.Title, created.Excerpt))
+	if pinAfter && created != nil {
+		a.mu.Lock()
+		pinFn := a.onPinNoteToDesktop
+		a.mu.Unlock()
+		if pinFn != nil {
+			pinFn(created.ID)
+		}
+	}
 	if closeAfter {
 		a.closeQuickNoteWindow()
 	}

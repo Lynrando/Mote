@@ -15,6 +15,8 @@ type DocKind string
 const (
 	DocKindNote       DocKind = "note"
 	DocKindWhiteboard DocKind = "whiteboard"
+	DocKindCollection DocKind = "collection"
+	DocKindFolder     DocKind = "folder"
 )
 
 // DocItem is the unified projection of an active (or soft-deleted) workspace
@@ -345,6 +347,22 @@ func FolderItemCount(snap WorkspaceSnapshot, folderID string) int {
 				count++
 			}
 		} else if wb.FolderID != nil && strings.TrimSpace(*wb.FolderID) == fid {
+			count++
+		}
+	}
+
+	for _, db := range snap.Databases {
+		if db.DeletedAt != nil {
+			continue
+		}
+		if (db.ID == model.DefaultDatabaseID || db.ID == model.SysDefaultDatabaseID) && strings.TrimSpace(db.Name) == "" {
+			continue
+		}
+		if fid == "" {
+			if db.FolderID == nil || strings.TrimSpace(*db.FolderID) == "" {
+				count++
+			}
+		} else if db.FolderID != nil && strings.TrimSpace(*db.FolderID) == fid {
 			count++
 		}
 	}

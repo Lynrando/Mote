@@ -101,9 +101,11 @@ type UIPrefs struct {
 	ManualOrder         []string         `json:"manual_order"`               // "folder:<id>" | "note:<id>" | "wb:<id>"
 	OnboardingCompleted bool             `json:"onboarding_completed"`       // default false
 	DemoSeeded          bool             `json:"demo_seeded,omitempty"`      // true once the rich Demo Workspace has been seeded
-	OpaqueWindow        bool             `json:"opaque_window,omitempty"`    // true disables translucent glass window background
-	UIFontScale         string           `json:"ui_font_scale,omitempty"`    // "small" | "default" | "large"
-	PageWidth           string           `json:"page_width,omitempty"`       // "standard" | "wide" | "full"
+	OpaqueWindow        bool             `json:"opaque_window,omitempty"`       // true disables translucent glass window background
+	UIFontScale         string           `json:"ui_font_scale,omitempty"`       // "small" | "default" | "large"
+	PageWidth             string           `json:"page_width,omitempty"`              // "standard" | "wide" | "full"
+	ExpandedFolderIDs     []string         `json:"expanded_folder_ids,omitempty"`     // sidebar spatial memory
+	CollectionDetailsOpen bool             `json:"collection_details_open,omitempty"` // sticky Collection right Details panel
 }
 
 // DefaultUIPrefs returns Quiet.md out-of-the-box UI defaults.
@@ -153,6 +155,7 @@ func (p UIPrefs) Normalize() UIPrefs {
 	out.HomeViewMode = NormalizeHomeViewMode(p.HomeViewMode)
 	out.HomeSortMode = NormalizeHomeSortMode(p.HomeSortMode)
 	out.ManualOrder = normalizeManualOrder(p.ManualOrder)
+	out.ExpandedFolderIDs = normalizeExpandedFolderIDs(p.ExpandedFolderIDs)
 	out.UIFontScale = NormalizeUIFontScale(p.UIFontScale)
 	if strings.TrimSpace(p.PageWidth) == "" {
 		if out.PaperWidth >= WidthWide {
@@ -171,7 +174,28 @@ func (p UIPrefs) Clone() UIPrefs {
 	cp := p
 	cp.RecentNoteIDs = append([]string{}, p.RecentNoteIDs...)
 	cp.ManualOrder = append([]string{}, p.ManualOrder...)
+	cp.ExpandedFolderIDs = append([]string{}, p.ExpandedFolderIDs...)
 	return cp
+}
+
+func normalizeExpandedFolderIDs(ids []string) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // EffectivePaperWidth returns the target paper width in DIPs (720 for standard,

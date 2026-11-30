@@ -654,6 +654,58 @@ func HitTestResizeHandle(worldPt Point, bounds RectBounds, zoom float64) (Resize
 	return "", false
 }
 
+// QuickConnectPort describes one of the 4 exterior edge anchor ports shown around a single
+// selected shape/card in ToolSelect so users can drag out a bound arrow without switching tools.
+type QuickConnectPort struct {
+	Anchor   AnchorPosition
+	PortPt   Point // exterior dot center in world coordinates
+	AnchorPt Point // exact shape edge binding point in world coordinates
+}
+
+func isQuickConnectableElement(el Element) bool {
+	if el.Locked {
+		return false
+	}
+	switch el.Type {
+	case ElementArrow, ElementLine, ElementPen, ElementFrame:
+		return false
+	default:
+		return true
+	}
+}
+
+// QuickConnectPorts returns the 4 exterior quick-connect port points (top, right, bottom, left)
+// positioned cleanly outside the selection resize handles for a single connectable element.
+func QuickConnectPorts(el Element, zoom float64) []QuickConnectPort {
+	if !isQuickConnectableElement(el) {
+		return nil
+	}
+	offset := 18.0 / ClampZoom(zoom)
+	cx := el.X + el.Width/2
+	cy := el.Y + el.Height/2
+	return []QuickConnectPort{
+		{Anchor: AnchorTop, PortPt: Point{X: cx, Y: el.Y - offset}, AnchorPt: GetElementAnchorPoint(el, AnchorTop)},
+		{Anchor: AnchorRight, PortPt: Point{X: el.X + el.Width + offset, Y: cy}, AnchorPt: GetElementAnchorPoint(el, AnchorRight)},
+		{Anchor: AnchorBottom, PortPt: Point{X: cx, Y: el.Y + el.Height + offset}, AnchorPt: GetElementAnchorPoint(el, AnchorBottom)},
+		{Anchor: AnchorLeft, PortPt: Point{X: el.X - offset, Y: cy}, AnchorPt: GetElementAnchorPoint(el, AnchorLeft)},
+	}
+}
+
+// HitTestQuickConnectPort checks whether worldPt hits one of el's 4 exterior quick-connect ports.
+func HitTestQuickConnectPort(worldPt Point, el Element, zoom float64) (QuickConnectPort, bool) {
+	ports := QuickConnectPorts(el, zoom)
+	if len(ports) == 0 {
+		return QuickConnectPort{}, false
+	}
+	radius := 8.5 / ClampZoom(zoom)
+	for _, p := range ports {
+		if Distance(worldPt, p.PortPt) <= radius {
+			return p, true
+		}
+	}
+	return QuickConnectPort{}, false
+}
+
 // CursorForResizeHandle maps a ResizeHandle to the matching native OS cursor.
 func CursorForResizeHandle(h ResizeHandle) ui.Cursor {
 	switch h {

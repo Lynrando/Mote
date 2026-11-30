@@ -128,8 +128,12 @@ func (a *App) restoreSelectedHistoryRevision() {
 
 func revisionReasonLabel(reason string) string {
 	switch strings.ToLower(strings.TrimSpace(reason)) {
-	case "before_restore":
+	case "sync_conflict":
+		return "Sync conflict"
+	case "before_restore", "pre_restore":
 		return "Before restore"
+	case "pre_delete":
+		return "Before delete"
 	case "manual":
 		return "Manual"
 	case "current":
@@ -137,6 +141,25 @@ func revisionReasonLabel(reason string) string {
 	default:
 		return "Autosave"
 	}
+}
+
+func isSyncConflictReason(reason string) bool {
+	return strings.EqualFold(strings.TrimSpace(reason), "sync_conflict")
+}
+
+func revisionWordCountLabel(plainText, excerpt string) string {
+	src := strings.TrimSpace(plainText)
+	if src == "" {
+		src = strings.TrimSpace(excerpt)
+	}
+	if src == "" {
+		return "Empty"
+	}
+	n := countWords(src)
+	if n == 1 {
+		return "1 word"
+	}
+	return fmt.Sprintf("%d words", n)
 }
 
 // renderHistoryPreviewBanner renders the in-place read-only mode bar at the top of NoteView
@@ -303,13 +326,50 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 										if selected {
 											weight = 600
 										}
-										ui.Text(c, formatHHMM(r.CreatedAt)).
-											SingleLine().
-											Font(theme.UIFamily()).
-											FontSize(design.TextSM).
-											FontWeight(weight).
-											TextColor(design.ColorForeground())
-										design.NewBadge(revisionReasonLabel(r.Reason)).Render(c)
+										ui.Row(c).Gap(5).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+											ui.Text(c, formatHHMM(r.CreatedAt)).
+												SingleLine().
+												Shrink(0).
+												Font(theme.UIFamily()).
+												FontSize(design.TextSM).
+												FontWeight(weight).
+												TextColor(design.ColorForeground())
+											ui.Text(c, "· "+revisionWordCountLabel(r.PlainText, r.Excerpt)).
+												SingleLine().
+												Shrink(1).
+												Font(theme.UIFamily()).
+												FontSize(11).
+												TextColor(design.ColorMutedForeground())
+										})
+										if isSyncConflictReason(r.Reason) {
+											badgeBg := theme.RGBF(245, 158, 11, 0.14)
+											badgeFg := theme.Hex(0xb45309)
+											badgeBd := theme.RGBF(245, 158, 11, 0.35)
+											if theme.Dark() {
+												badgeBg = theme.RGBF(245, 158, 11, 0.18)
+												badgeFg = theme.Hex(0xfbbf24)
+												badgeBd = theme.RGBF(245, 158, 11, 0.40)
+											}
+											ui.Row(c).Key("hist-conflict-badge-"+r.ID).
+												Shrink(0).
+												Padding(1, 6).
+												Radius(design.RadiusPill).
+												Background(badgeBg).
+												Border(0.75, badgeBd).
+												AlignItems(ui.Center).
+												Gap(3).
+												Children(func() {
+													design.Icon(c, "triangle-alert", 10.5, badgeFg)
+													ui.Text(c, revisionReasonLabel(r.Reason)).
+														SingleLine().
+														Font(theme.UIFamily()).
+														FontSize(10.5).
+														FontWeight(600).
+														TextColor(badgeFg)
+												})
+										} else {
+											design.NewBadge(revisionReasonLabel(r.Reason)).Render(c)
+										}
 									})
 									ui.Text(c, noteDisplayTitle(r.Title, r.Excerpt)).
 										SingleLine().

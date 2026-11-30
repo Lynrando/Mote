@@ -54,6 +54,7 @@ var baseSlashCommands = []SlashCommandItem{
 	{ID: "toggleH1", Group: "Basic", Label: "Toggle heading 1", Description: "Collapsible large heading", Shortcut: ">#", Keywords: []string{">#", "toggleh1", "toggle heading 1", "zdbt1", "折叠标题1", "折叠一级标题"}, IconName: "heading-1", IconHue: "blue"},
 	{ID: "toggleH2", Group: "Basic", Label: "Toggle heading 2", Description: "Collapsible medium heading", Shortcut: ">##", Keywords: []string{">##", "toggleh2", "toggle heading 2", "zdbt2", "折叠标题2", "折叠二级标题"}, IconName: "heading-2", IconHue: "blue"},
 	{ID: "toggleH3", Group: "Basic", Label: "Toggle heading 3", Description: "Collapsible small heading", Shortcut: ">###", Keywords: []string{">###", "toggleh3", "toggle heading 3", "zdbt3", "折叠标题3", "折叠三级标题"}, IconName: "heading-3", IconHue: "blue"},
+	{ID: "tag", Group: "Basic", Label: "Add tag", Description: "Add or edit page #tags", Shortcut: "tag", Keywords: []string{"tag", "tags", "label", "bq", "标签"}, IconName: "hash", IconHue: "purple"},
 
 	// Group 2: Lists & Quotes
 	{ID: "taskList", Group: "Lists & Quotes", Label: "To-do list", Description: "Track tasks with checkboxes", Shortcut: "[]", Keywords: []string{"[]", "todo", "to-do", "task", "check", "db", "rw", "待办", "任务", "清单"}, IconName: "todo", IconHue: "purple"},
@@ -294,6 +295,13 @@ func (e *BlockEditor) updateInlineMenuTrigger(blk *BlockNode, st *blockRichState
 		if !e.linkMenu.open || e.linkMenu.blockID != blk.ID || e.linkMenu.query != tm.Query {
 			e.linkMenu.selectedIdx = 0
 			e.linkMenu.lastHoveredRow = 0
+			if !tm.HasHeading && strings.TrimSpace(tm.NotePart) != "" && e.deps.OnCreateAndLink != nil && e.deps.ListLinkableNotes != nil {
+				matched := FilterLinkableNotes(e.deps.ListLinkableNotes(), e.currentNoteFolderID(), tm.NotePart)
+				if len(matched) > 0 && !hasStrongWikilinkMatch(matched, tm.NotePart) {
+					// Don't let weak fuzzy-subsequence matches hijack pressing Enter to create a new note.
+					e.linkMenu.selectedIdx = len(matched)
+				}
+			}
 		}
 		e.linkMenu.open = true
 		e.linkMenu.blockID = blk.ID
@@ -396,6 +404,18 @@ func (e *BlockEditor) executeSlashCommand(c *ui.Context, cmd SlashCommandItem, p
 			}
 		}
 		return blk
+	}
+
+	// Trigger inline page tag editor via "/tag"
+	if cmd.ID == "tag" {
+		e.mutateStructural(props, func() bool {
+			removeTrigger()
+			return true
+		})
+		if e.deps.OnEditTags != nil {
+			e.deps.OnEditTags()
+		}
+		return
 	}
 
 	// Embedded Collection View insertion via deps.ListCollections / deps.OnCreateCollection.
@@ -690,6 +710,106 @@ func (e *BlockEditor) handleNoteLinkMenuKey(key ui.Key, props contracts.BlockEdi
 		return true
 	}
 	return false
+}
+
+func hasStrongWikilinkMatch(notes []contracts.LinkableNote, query string) bool {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return true
+	}
+	for _, n := range notes {
+		titleLow := strings.ToLower(n.Title)
+		folderLow := strings.ToLower(n.FolderPath)
+		if titleLow == q || strings.HasPrefix(titleLow, q) || strings.Contains(titleLow, q) || strings.Contains(folderLow, q) {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *BlockEditor) tryConvertClosedWikilink(
+	blk *BlockNode,
+	st *blockRichState,
+	before *DocumentAST,
+	anchor, caret int,
+	wl closedWikilinkMatch,
+	props contracts.BlockEditorProps,
+) bool {
+	if props.ReadOnly || blk == nil || st == nil {
+		return false
+	}
+	targetID := ""
+	resolvedTitle := wl.target
+	if e.deps.ListLinkableNotes != nil {
+		qLow := strings.ToLower(strings.TrimSpace(wl.target))
+		curFolder := ""
+		if cf := e.currentNoteFolderID(); cf != nil {
+			curFolder = *cf
+		}
+		var best *contracts.LinkableNote
+		for _, n := range e.deps.ListLinkableNotes() {
+			if strings.ToLower(strings.TrimSpace(n.Title)) == qLow {
+				cp := n
+				if best == nil || (curFolder != "" && cp.FolderID != nil && *cp.FolderID == curFolder) {
+					best = &cp
+				}
+			}
+		}
+		if best != nil {
+			targetID = best.ID
+			resolvedTitle = best.Title
+		}
+	}
+	if targetID == "" && wl.heading == "" && e.deps.OnCreateAndLink != nil {
+		if id, createdTitle, err := e.deps.OnCreateAndLink(wl.target); err == nil && id != "" {
+			targetID = id
+			if strings.TrimSpace(createdTitle) != "" {
+				resolvedTitle = createdTitle
+			}
+		}
+	}
+	if targetID == "" {
+		return false
+	}
+
+	displayLabel := resolvedTitle
+	if wl.alias != "" {
+		displayLabel = wl.alias
+	}
+	e.history.Push(before, blk.ID, anchor, caret, "type:"+blk.ID, e.now())
+	beforeAuto := e.doc.Clone()
+	e.history.Push(beforeAuto, blk.ID, caret, caret, "", e.now())
+
+	attrs := map[string]any{
+		"targetId": targetID,
+		"label":    displayLabel,
+		"heading":  wl.heading,
+		"trigger":  "wikilink",
+	}
+	nlNode := InlineNode{Type: "noteLink", Attrs: attrs}
+	key := st.reg.nextKey("nl_")
+	st.reg.noteLinks[key] = nlNode
+	displayText := noteLinkDisplayLabel(attrs)
+	tag := noteLinkTagRes + key
+
+	textLen := st.doc.Text().Len()
+	s := clampInt(wl.startRune, 0, textLen)
+	en := clampInt(wl.endRune, s, textLen)
+	st.doc.Edit(func(ed *richtext.Edit) {
+		ed.ReplaceString(s, en, displayText, richtext.Attributes{
+			Tag:  tag,
+			Link: noteLinkScheme + key,
+		})
+		after := s + utf8.RuneCountInString(displayText)
+		ed.Select(after, after)
+	})
+	st.doc.SetTypingAttributes(richtext.Attributes{})
+	blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+	st.syncedVer = st.doc.Version()
+	e.closeInlineMenus()
+	e.emitChange(props)
+	e.invalidate()
+	return true
 }
 
 func (e *BlockEditor) createAndInsertNoteLink(title string, props contracts.BlockEditorProps) {

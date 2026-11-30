@@ -449,6 +449,40 @@ func currentTargetFolderID(target state.NavTarget) *string {
 	return nil
 }
 
+// activeContextFolderID resolves the folder context of the current route:
+// Folder -> that folder; Note/Canvas/Collection -> its containing folder (if any); otherwise root (nil).
+func (a *App) activeContextFolderID() *string {
+	target := a.CurrentTarget()
+	if fid := currentTargetFolderID(target); fid != nil {
+		return fid
+	}
+	if a.st == nil {
+		return nil
+	}
+	switch target.Kind {
+	case state.NavNote:
+		if _, active := a.currentActiveNote(); active != nil && active.ID == target.ID && active.FolderID != nil && strings.TrimSpace(*active.FolderID) != "" {
+			id := strings.TrimSpace(*active.FolderID)
+			return &id
+		}
+		if sum, ok := a.st.FindNote(target.ID); ok && sum.FolderID != nil && strings.TrimSpace(*sum.FolderID) != "" {
+			id := strings.TrimSpace(*sum.FolderID)
+			return &id
+		}
+	case state.NavWhiteboard:
+		if wb, ok := a.st.FindWhiteboard(target.ID); ok && wb.FolderID != nil && strings.TrimSpace(*wb.FolderID) != "" {
+			id := strings.TrimSpace(*wb.FolderID)
+			return &id
+		}
+	case state.NavDatabase:
+		if db, ok := a.st.FindDatabase(target.ID); ok && db.FolderID != nil && strings.TrimSpace(*db.FolderID) != "" {
+			id := strings.TrimSpace(*db.FolderID)
+			return &id
+		}
+	}
+	return nil
+}
+
 func unifiedDocsInFolder(allDocs []state.DocItem, folderID string, sortMode string, manualOrder []string) []state.DocItem {
 	opts := state.DocFilterOptions{}
 	if strings.TrimSpace(folderID) == "" {

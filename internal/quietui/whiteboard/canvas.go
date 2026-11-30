@@ -130,10 +130,13 @@ type Canvas struct {
 	defaultCornerRadius float64
 
 	// Pure-value interactive sub-states (ZERO cross-frame ui.Element references).
-	drag           *activeDrag
-	cardDrag       *expandedCardDrag
-	inlineEdit     *inlineEditState
-	picker         pickerState
+	drag                 *activeDrag
+	cardDrag             *expandedCardDrag
+	inlineEdit           *inlineEditState
+	editingCardTitleElID string
+	cardTitleDraft       string
+	cardTitleFocus       bool
+	picker               pickerState
 	ctxMenu        contextMenuState
 	helpOpen       bool
 	shapesMenuOpen bool
@@ -312,6 +315,7 @@ func (cv *Canvas) HasEscapeTarget() bool {
 		cv.noteCardMenuID != "" ||
 		cv.shapesMenuOpen ||
 		cv.inlineEdit != nil ||
+		cv.editingCardTitleElID != "" ||
 		cv.drag != nil ||
 		cv.cardDrag != nil ||
 		len(cv.selected) > 0 ||
@@ -1134,11 +1138,15 @@ func (cv *Canvas) handleWindowShortcuts(c *ui.Context, readOnly bool) {
 		cv.shapesMenuOpen = false
 		return
 	}
+	if cv.editingCardTitleElID != "" && !c.FocusTakesText() && c.Shortcut(0, ui.KeyEscape) {
+		cv.cancelNoteCardTitleEdit()
+		return
+	}
 	if cv.inlineEdit != nil && !c.FocusTakesText() && c.Shortcut(0, ui.KeyEscape) {
 		cv.cancelInlineEdit()
 		return
 	}
-	textEditing := cv.inlineEdit != nil || c.FocusTakesText()
+	textEditing := cv.inlineEdit != nil || cv.editingCardTitleElID != "" || c.FocusTakesText()
 
 	if !textEditing {
 		if !readOnly && c.Shortcut(ui.Cmd, ui.KeyZ) {
@@ -1452,12 +1460,24 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 			}
 		}
 
-		// 2. Check 8-way resize handles on single selected unlocked non-connector element.
+		// 2. Check quick-connect ports & 8-way resize handles on single selected unlocked element.
 		if len(cv.selected) == 1 {
 			for id := range cv.selected {
 				idx := cv.findElementIndex(id)
 				if idx >= 0 {
 					el := cv.scene.Elements[idx]
+					if port, ok := HitTestQuickConnectPort(world, el, cv.scene.Viewport.Zoom); ok {
+						cv.drag = &activeDrag{
+							mode:        dragCreateConnector,
+							startLocal:  local,
+							startWorld:  port.AnchorPt,
+							curLocal:    local,
+							curWorld:    world,
+							startAnchor: &AnchorHit{ElementID: el.ID, Anchor: port.Anchor, Point: port.AnchorPt},
+							snapshot:    CloneScene(cv.scene),
+						}
+						return true
+					}
 					if !el.Locked && el.Type != ElementArrow && el.Type != ElementLine && el.Type != ElementPen {
 						bounds := RectBounds{X: el.X, Y: el.Y, Width: el.Width, Height: el.Height}
 						if h, ok := HitTestResizeHandle(world, bounds, cv.scene.Viewport.Zoom); ok {
@@ -1560,7 +1580,20 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 			return true
 		}
 
-		// 4. Blank canvas click -> start Marquee box selection.
+		// 4. Double-click blank canvas -> insert & focus an inline Text element directly.
+		if ev.Clicks >= 2 {
+			w := defaultElementWidth(ElementText)
+			h := defaultElementHeight(ElementText)
+			el := cv.buildNewShapeElement(ElementText, world.X, world.Y-h/2, w, h)
+			cv.history.Push(CloneScene(cv.scene))
+			cv.scene.Elements = append(cv.scene.Elements, el)
+			cv.selected = map[string]bool{el.ID: true}
+			cv.markDirty()
+			cv.startInlineEdit(el.ID)
+			return true
+		}
+
+		// 5. Blank canvas click -> start Marquee box selection.
 		if ev.Mods&ui.Shift == 0 {
 			cv.selected = make(map[string]bool)
 		}
@@ -3077,6 +3110,14 @@ func drawSelectionOverlayGPU(p *ui.Painter, elements []Element, selected map[str
 						hr := ui.Rect{X: float32(pos.X) - hs/2, Y: float32(pos.Y) - hs/2, W: hs, H: hs}
 						p.Fill(hr, pal.CardBg, 2*inv)
 						p.Stroke(hr, pal.Primary, 2*inv, 1.25*inv)
+					}
+					if ports := QuickConnectPorts(el, zoom); len(ports) > 0 {
+						pr := float32(4.2) * inv
+						for _, pt := range ports {
+							prRect := ui.Rect{X: float32(pt.PortPt.X) - pr, Y: float32(pt.PortPt.Y) - pr, W: pr * 2, H: pr * 2}
+							p.Fill(prRect, pal.CardBg, pr)
+							p.Stroke(prRect, pal.Primary, pr, 1.25*inv)
+						}
 					}
 				}
 			}

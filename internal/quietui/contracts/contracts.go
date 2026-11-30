@@ -263,6 +263,7 @@ type BlockEditorDeps struct {
 	OnResolveComment         func(threadID string, resolved bool) (*model.CommentThread, error)
 	OnDeleteComment          func(id string) error
 	OnActiveCommentChange    func(threadID string)
+	OnEditTags               func()
 	Invalidate               func()
 }
 
@@ -343,6 +344,7 @@ type WhiteboardDeps struct {
 	ListFolders              func() []noteops.FolderInfo
 	FetchNoteJSON            func(noteID string) (title string, contentJSON json.RawMessage, err error)
 	SaveNoteJSON             func(noteID string, contentJSON json.RawMessage) error
+	RenameNote               func(noteID, title string) error
 	CreateNoteForAttach      func(title string, folderID *string) (*noteops.NoteSummary, error)
 	OpenNote                 func(noteID string)
 	UploadBlob               func(filename, mimeType string, data []byte) (*UploadedBlob, error)

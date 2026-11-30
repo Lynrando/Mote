@@ -45,6 +45,13 @@ type DragWhiteboardPayload struct {
 	FolderPath   string
 }
 
+// DragCollectionPayload is the typed in-window drag payload for dragging standalone
+// Collections into folders or back to root via ui.Drag / ui.Drop.
+type DragCollectionPayload struct {
+	DatabaseID string
+	Name       string
+}
+
 // DragBlockPayload is the typed in-window drag payload for reordering document blocks.
 type DragBlockPayload struct {
 	NoteID     string
@@ -59,6 +66,7 @@ type WorkspaceSnapshot struct {
 	Folders        []noteops.FolderInfo
 	Whiteboards    []model.WhiteboardSummary
 	Templates      []model.Template
+	NoteTemplates  []model.Template
 	Database       *model.Database
 	Databases      []model.Database
 	Properties     []model.PropertyDefinition
@@ -152,6 +160,7 @@ func New(deps Deps) *AppState {
 			Folders:            []noteops.FolderInfo{},
 			Whiteboards:        []model.WhiteboardSummary{},
 			Templates:          []model.Template{},
+			NoteTemplates:      []model.Template{},
 			Databases:          []model.Database{},
 			Properties:         []model.PropertyDefinition{},
 			PropertyValues:     []model.NotePropertyValue{},
@@ -283,6 +292,7 @@ func (s *AppState) Rebind(deps Deps) error {
 		Folders:            []noteops.FolderInfo{},
 		Whiteboards:        []model.WhiteboardSummary{},
 		Templates:          []model.Template{},
+		NoteTemplates:      []model.Template{},
 		Databases:          []model.Database{},
 		Properties:         []model.PropertyDefinition{},
 		PropertyValues:     []model.NotePropertyValue{},
@@ -712,6 +722,27 @@ func (s *AppState) Refresh(ctx context.Context) error {
 	if templates == nil {
 		templates = []model.Template{}
 	}
+	noteTemplates := []model.Template{}
+	if allNoteTpls, tplErr := noteOps.ListTemplates(ctx, "note"); tplErr == nil {
+		for _, tpl := range allNoteTpls {
+			if tpl.DeletedAt != nil {
+				continue
+			}
+			if tpl.DatabaseID != nil && strings.TrimSpace(*tpl.DatabaseID) != "" {
+				continue
+			}
+			noteTemplates = append(noteTemplates, tpl)
+		}
+		sort.SliceStable(noteTemplates, func(i, j int) bool {
+			if noteTemplates[i].SortOrder != noteTemplates[j].SortOrder {
+				return noteTemplates[i].SortOrder < noteTemplates[j].SortOrder
+			}
+			if noteTemplates[i].CreatedAt != noteTemplates[j].CreatedAt {
+				return noteTemplates[i].CreatedAt < noteTemplates[j].CreatedAt
+			}
+			return noteTemplates[i].ID < noteTemplates[j].ID
+		})
+	}
 	propVals := ws.PropertyValues
 	if propVals == nil {
 		propVals = []model.NotePropertyValue{}
@@ -736,6 +767,7 @@ func (s *AppState) Refresh(ctx context.Context) error {
 		Folders:            activeFolders,
 		Whiteboards:        activeBoards,
 		Templates:          templates,
+		NoteTemplates:      noteTemplates,
 		Database:           primaryDB,
 		Databases:          activeDBs,
 		Properties:         activeProps,
@@ -769,6 +801,7 @@ func (s *AppState) Snapshot() WorkspaceSnapshot {
 	snap.Folders = append([]noteops.FolderInfo{}, s.snapshot.Folders...)
 	snap.Whiteboards = append([]model.WhiteboardSummary{}, s.snapshot.Whiteboards...)
 	snap.Templates = append([]model.Template{}, s.snapshot.Templates...)
+	snap.NoteTemplates = append([]model.Template{}, s.snapshot.NoteTemplates...)
 	if s.snapshot.Database != nil {
 		cp := *s.snapshot.Database
 		snap.Database = &cp

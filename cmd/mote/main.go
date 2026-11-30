@@ -348,9 +348,13 @@ func buildLocalStackWithSettings(ctx context.Context, cfg *config.Config, deskto
 				"conflicts_saved", rep.ConflictsSaved,
 			)
 		}
+		evID := "sync"
+		if rep.ConflictsSaved > 0 {
+			evID = fmt.Sprintf("sync:conflict:%d", rep.ConflictsSaved)
+		}
 		broker.Publish(model.ChangeEvent{
 			Entity: "workspace",
-			ID:     "sync",
+			ID:     evID,
 			Action: "sync",
 		})
 	})

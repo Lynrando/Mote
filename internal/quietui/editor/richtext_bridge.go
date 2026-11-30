@@ -1367,6 +1367,188 @@ func ConvertInlineMarkdownShortcut(inlines []InlineNode, caret int) (out []Inlin
 	return inlines, caret, nil, false
 }
 
+// ConvertInlineLinkShortcut converts a newly closed Markdown link `[label](https://...)`
+// right before caret (excluding `![alt](src)` image syntax and code-marked runs) into a
+// formatted link InlineNode, returning baseMarks so subsequent typing stays unlinked.
+func ConvertInlineLinkShortcut(inlines []InlineNode, caret int) (out []InlineNode, newCaret int, baseMarks []Mark, changed bool) {
+	newCaret = caret
+	runeBase := 0
+	for idx, in := range inlines {
+		rLen := inlineRichRuneLen(in)
+		if in.Type != "text" || hasCodeMark(in.Marks) || hasLinkMark(in.Marks) {
+			runeBase += rLen
+			continue
+		}
+		if caret <= runeBase || caret > runeBase+rLen {
+			runeBase += rLen
+			continue
+		}
+		localCaret := caret - runeBase
+		runes := []rune(in.Text)
+		if localCaret < 6 || localCaret > len(runes) || runes[localCaret-1] != ')' {
+			runeBase += rLen
+			continue
+		}
+		// Scan backwards from localCaret-1 for matching "](" and then "[".
+		midIdx := -1
+		for i := localCaret - 2; i >= 1; i-- {
+			if runes[i] == '(' && runes[i-1] == ']' {
+				midIdx = i - 1
+				break
+			}
+			if runes[i] == '\n' || runes[i] == ' ' || runes[i] == '\t' || runes[i] == ')' {
+				break
+			}
+		}
+		if midIdx < 2 {
+			runeBase += rLen
+			continue
+		}
+		openIdx := -1
+		for i := midIdx - 1; i >= 0; i-- {
+			if runes[i] == '[' {
+				openIdx = i
+				break
+			}
+			if runes[i] == '\n' || runes[i] == ']' {
+				break
+			}
+		}
+		if openIdx < 0 || (openIdx > 0 && runes[openIdx-1] == '!') {
+			runeBase += rLen
+			continue
+		}
+		label := string(runes[openIdx+1 : midIdx])
+		rawURL := strings.TrimSpace(string(runes[midIdx+2 : localCaret-1]))
+		if strings.TrimSpace(label) == "" || rawURL == "" || !looksLikeLinkURL(rawURL) {
+			runeBase += rLen
+			continue
+		}
+
+		prefix := string(runes[:openIdx])
+		suffix := string(runes[localCaret:])
+		baseMarks = cloneMarks(in.Marks)
+		linkMarks := setLinkMark(cloneMarks(in.Marks), rawURL)
+
+		out = make([]InlineNode, 0, len(inlines)+2)
+		out = append(out, inlines[:idx]...)
+		appendNode := func(txt string, ms []Mark) {
+			if txt == "" {
+				return
+			}
+			if n := len(out); n > 0 && out[n-1].Type == "text" && marksEqual(out[n-1].Marks, ms) {
+				out[n-1].Text += txt
+				return
+			}
+			out = append(out, InlineNode{Type: "text", Text: txt, Marks: ms})
+		}
+		appendNode(prefix, cloneMarks(in.Marks))
+		appendNode(label, linkMarks)
+		appendNode(suffix, cloneMarks(in.Marks))
+		for _, tail := range inlines[idx+1:] {
+			if tail.Type == "text" && len(out) > 0 && out[len(out)-1].Type == "text" && marksEqual(out[len(out)-1].Marks, tail.Marks) {
+				out[len(out)-1].Text += tail.Text
+				continue
+			}
+			out = append(out, tail)
+		}
+		newCaret = runeBase + openIdx + utf8.RuneCountInString(label)
+		return out, newCaret, baseMarks, true
+	}
+	return inlines, caret, nil, false
+}
+
+func hasLinkMark(ms []Mark) bool {
+	for _, m := range ms {
+		if m.Type == "link" {
+			return true
+		}
+	}
+	return false
+}
+
+func setLinkMark(ms []Mark, href string) []Mark {
+	out := make([]Mark, 0, len(ms)+1)
+	for _, m := range ms {
+		if m.Type == "link" {
+			continue
+		}
+		out = append(out, m)
+	}
+	out = append(out, Mark{Type: "link", Attrs: map[string]any{"href": href}})
+	return out
+}
+
+// closedWikilinkMatch describes a freshly closed `[[Target]]` / `[[Target#Heading]]` / `[[Target|Alias]]`
+// sequence ending right at caret inside a non-code text inline node.
+type closedWikilinkMatch struct {
+	startRune int
+	endRune   int
+	target    string
+	heading   string
+	alias     string
+}
+
+func findClosedWikilinkAtCaret(inlines []InlineNode, caret int) (closedWikilinkMatch, bool) {
+	runeBase := 0
+	for _, in := range inlines {
+		rLen := inlineRichRuneLen(in)
+		if in.Type != "text" || hasCodeMark(in.Marks) {
+			runeBase += rLen
+			continue
+		}
+		if caret <= runeBase || caret > runeBase+rLen {
+			runeBase += rLen
+			continue
+		}
+		localCaret := caret - runeBase
+		runes := []rune(in.Text)
+		if localCaret < 5 || localCaret > len(runes) || runes[localCaret-1] != ']' || runes[localCaret-2] != ']' {
+			return closedWikilinkMatch{}, false
+		}
+		openIdx := -1
+		for i := localCaret - 3; i >= 1; i-- {
+			if runes[i] == '[' && runes[i-1] == '[' {
+				openIdx = i - 1
+				break
+			}
+			if runes[i] == '\n' || runes[i] == ']' {
+				return closedWikilinkMatch{}, false
+			}
+		}
+		if openIdx < 0 {
+			return closedWikilinkMatch{}, false
+		}
+		inner := strings.TrimSpace(string(runes[openIdx+2 : localCaret-2]))
+		if inner == "" || strings.ContainsAny(inner, "[]\n") {
+			return closedWikilinkMatch{}, false
+		}
+		targetPart := inner
+		alias := ""
+		if pipeIdx := strings.IndexByte(inner, '|'); pipeIdx >= 0 {
+			targetPart = strings.TrimSpace(inner[:pipeIdx])
+			alias = strings.TrimSpace(inner[pipeIdx+1:])
+		}
+		target := targetPart
+		heading := ""
+		if hashIdx := strings.IndexByte(targetPart, '#'); hashIdx >= 0 {
+			target = strings.TrimSpace(targetPart[:hashIdx])
+			heading = strings.TrimSpace(targetPart[hashIdx+1:])
+		}
+		if target == "" {
+			return closedWikilinkMatch{}, false
+		}
+		return closedWikilinkMatch{
+			startRune: runeBase + openIdx,
+			endRune:   runeBase + localCaret,
+			target:    target,
+			heading:   heading,
+			alias:     alias,
+		}, true
+	}
+	return closedWikilinkMatch{}, false
+}
+
 // --- Trigger detection for "/", "[[", and "@" ---
 
 // MenuTriggerKind identifies an inline completion trigger at the caret.

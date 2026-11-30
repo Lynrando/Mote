@@ -494,6 +494,11 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs, s
 					}).
 					Render(c)
 			})
+
+		design.Separator(c)
+
+		// Section 7: Data & backup (Import files/folder + Export .zip backup anytime)
+		a.renderSettingsDataBackupRow(c)
 	})
 }
 
@@ -763,6 +768,47 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 							Render(c)
 					}
 				})
+		})
+}
+
+func (a *App) renderSettingsDataBackupRow(c *ui.Context) {
+	ui.Row(c).Key("settings-row-data-backup").
+		FillWidth().
+		Padding(14, 20).
+		AlignItems(ui.Center).
+		Justify(ui.SpaceBetween).
+		Gap(16).
+		Children(func() {
+			ui.Column(c).Gap(3).AlignItems(ui.Start).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+				ui.Text(c, "Data & backup").
+					SingleLine().
+					Font(theme.UIFamily()).
+					FontSize(13.5).
+					FontWeight(500).
+					TextColor(design.ColorForeground())
+				ui.Text(c, "Import Markdown files or folders, or export a full .zip backup.").
+					Font(theme.UIFamily()).
+					FontSize(11.5).
+					TextColor(design.ColorMutedForeground())
+			})
+
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+				design.OutlineButton("settings-import-files").
+					Size(design.ButtonSm).
+					Label("Import files…").
+					OnClick(func() { a.TriggerImport() }).
+					Render(c)
+				design.OutlineButton("settings-import-folder").
+					Size(design.ButtonSm).
+					Label("Import folder…").
+					OnClick(func() { a.TriggerImportFolder() }).
+					Render(c)
+				design.OutlineButton("settings-export-zip").
+					Size(design.ButtonSm).
+					Label("Export .zip…").
+					OnClick(func() { a.ExportWorkspaceZip() }).
+					Render(c)
+			})
 		})
 }
 

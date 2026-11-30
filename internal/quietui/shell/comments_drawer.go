@@ -247,6 +247,10 @@ func (a *App) editCommentMessage(msgID, body string) (*model.CommentThread, erro
 }
 
 func (a *App) resolveCommentThread(threadID string, resolved bool) (*model.CommentThread, error) {
+	return a.resolveCommentThreadWithToast(threadID, resolved, resolved)
+}
+
+func (a *App) resolveCommentThreadWithToast(threadID string, resolved, showUndo bool) (*model.CommentThread, error) {
 	ops := a.st.NoteOps()
 	if ops == nil {
 		return nil, fmt.Errorf("noteops unavailable")
@@ -263,6 +267,12 @@ func (a *App) resolveCommentThread(threadID string, resolved bool) (*model.Comme
 		a.activeCommentThreadID = ""
 	}
 	_ = a.st.Refresh(context.Background())
+	if showUndo && resolved {
+		tid := threadID
+		a.ToastUndo("Comment resolved", func() {
+			_, _ = a.resolveCommentThreadWithToast(tid, false, false)
+		})
+	}
 	a.st.Invalidate()
 	return updated, nil
 }
@@ -443,8 +453,8 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 		}
 	}
 	composerOpen := a.pageCommentComposerOpen && a.pageCommentNoteID == noteID
-	// Show inline tags on regular notes (skip when rendering Collection Side-Peek where tags == nil & note != activeNote).
-	showTags := a.route == RouteNote && a.activeNoteID == noteID
+	// Show inline tags on regular notes and Collection Side-Peek records.
+	showTags := (a.route == RouteNote && a.activeNoteID == noteID) || (a.colState().peekNoteID == noteID)
 
 	ui.Column(c).Key("page-comments-sec-" + noteID).
 		FillWidth().
@@ -1242,8 +1252,23 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread, isRe
 							a.st.Invalidate()
 						}
 					} else {
-						ui.Box(c).FillWidth().Padding(0, 0, 0, 26).Children(func() {
+						bodyBtn := ui.ButtonBase(c.Key("drawer-msg-body-" + m.ID)).
+							Label(truncateRunes(m.Body, 80)).
+							FillWidth().
+							Padding(2, 4, 2, 26).
+							Radius(5).
+							Row().
+							Justify(ui.Start).
+							AlignItems(ui.Start).
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
+							OnClick(func() {
+								a.focusCommentThreadInEditor(th)
+							})
+						bodyBtn.Children(func() {
 							ui.Text(c, m.Body).
+								Grow(1).
+								MinWidth(0).
 								Font(theme.UIFamily()).
 								FontSize(13).
 								FixedLineHeight(18).

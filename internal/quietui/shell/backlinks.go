@@ -35,6 +35,7 @@ type refLinkItem struct {
 	TargetID string
 	Title    string
 	Heading  string
+	Context  string
 }
 
 type linksPanelState struct {
@@ -109,6 +110,7 @@ func buildIncomingRefItems(
 			Kind:     refKindNote,
 			TargetID: id,
 			Title:    title,
+			Context:  strings.TrimSpace(bl.Context),
 		})
 	}
 
@@ -447,19 +449,19 @@ func (a *App) renderBacklinksCard(
 						for idx, ref := range activeList {
 							item := ref
 							rowKey := fmt.Sprintf("links-row-%d-%d-%s", activeTab, idx, item.TargetID)
+							hasCtx := item.Context != ""
 							row := ui.ButtonBase(c.Key(rowKey)).
 								Label(item.Title).
 								FillWidth().
-								Height(30).
-								Padding(0, 8).
 								Radius(design.SurfaceRadiusControl()).
-								Row().
-								Gap(8).
-								Justify(ui.Start).
-								AlignItems(ui.Center).
 								FocusRing(false).
 								Cursor(ui.CursorPointer).
 								OnClick(func() { a.openReferenceLink(noteID, item) })
+							if hasCtx {
+								row.Column().Padding(6, 8).Gap(2).AlignItems(ui.Stretch)
+							} else {
+								row.Row().Height(30).Padding(0, 8).Gap(8).Justify(ui.Start).AlignItems(ui.Center)
+							}
 
 							hovered := row.Hovered()
 							linkCol := theme.Link()
@@ -469,7 +471,7 @@ func (a *App) renderBacklinksCard(
 							} else {
 								row.Background(ui.Transparent)
 							}
-							row.Children(func() {
+							renderTitleLine := func() {
 								iconName := "doc-blue-lines"
 								if item.Kind == refKindWhiteboard {
 									iconName = "board"
@@ -493,6 +495,19 @@ func (a *App) renderBacklinksCard(
 								if item.Kind == refKindWhiteboard {
 									ui.Spacer(c)
 									design.NewBadge("Canvas").Render(c)
+								}
+							}
+							row.Children(func() {
+								if hasCtx {
+									ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(renderTitleLine)
+									ui.Text(c, truncateRunes(item.Context, 96)).
+										SingleLine().
+										Padding(0, 0, 0, 22).
+										Font(theme.UIFamily()).
+										FontSize(11.5).
+										TextColor(design.ColorMutedForeground())
+								} else {
+									renderTitleLine()
 								}
 							})
 						}

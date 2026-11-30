@@ -613,6 +613,8 @@ func TestBacklinksAndOutlinksCard(t *testing.T) {
 	defer fx.cleanup()
 
 	fx.app.OpenNote(fx.richNoteID)
+	// Collapse the sidebar so Backlinks card collapse assertions don't match auto-expanded sibling notes in the Sidebar tree.
+	_ = fx.st.UpdatePrefs(func(p *state.UIPrefs) { p.SidebarCollapsed = true })
 	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
