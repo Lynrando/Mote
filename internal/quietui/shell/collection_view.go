@@ -6179,7 +6179,7 @@ func (a *App) renderCollectionSidePeek(
 							focusEditorStart(a.peekEditor)
 						}
 
-						a.renderPageCommentsSection(c, rowID, peekComments, peekHdrHovered)
+						a.renderPageCommentsSection(c, snap, rowID, nil, peekComments, peekHdrHovered)
 
 						if !isRightLayout {
 							a.renderRecordPropertiesList(c, db, rowID, updatedAt, createdAt, props, valMap[rowID], true, false)

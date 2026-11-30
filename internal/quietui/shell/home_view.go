@@ -246,6 +246,8 @@ func (a *App) renderHomeView(c *ui.Context) {
 
 	var (
 		isFolderView bool
+		isTagView    bool
+		activeTag    string
 		folderTitle  string
 		folderCount  int
 		folderMiss   bool
@@ -254,7 +256,11 @@ func (a *App) renderHomeView(c *ui.Context) {
 		curFolder    *string
 	)
 
-	if target.Kind == state.NavFolder && strings.TrimSpace(target.ID) != "" {
+	if target.Kind == state.NavTag && strings.TrimSpace(target.ID) != "" {
+		isTagView = true
+		activeTag = strings.TrimSpace(strings.TrimLeft(target.ID, "#"))
+		filterOpts.Tag = activeTag
+	} else if target.Kind == state.NavFolder && strings.TrimSpace(target.ID) != "" {
 		isFolderView = true
 		if node, ok := tree.ByID[target.ID]; ok {
 			folderTitle = node.Info.Name
@@ -278,12 +284,16 @@ func (a *App) renderHomeView(c *ui.Context) {
 
 	var docs []state.DocItem
 	if !folderMiss {
-		docs = state.FilterUnifiedDocs(allDocs, filterOpts)
+		sourceDocs := allDocs
+		if isTagView {
+			sourceDocs = state.BuildAllActiveNoteDocs(snap)
+		}
+		docs = state.FilterUnifiedDocs(sourceDocs, filterOpts)
 		state.SortUnifiedDocs(docs, sortMode, prefs.ManualOrder)
 	}
 
 	var colsList []model.Database
-	if !folderMiss && (isFolderView || hs.tab == homeTabAll) {
+	if !folderMiss && !isTagView && (isFolderView || hs.tab == homeTabAll) {
 		for _, db := range snap.Databases {
 			if db.DeletedAt != nil {
 				continue
@@ -343,7 +353,7 @@ func (a *App) renderHomeView(c *ui.Context) {
 						Gap(20).
 						Children(func() {
 							// 1. Clean Quiet.md Top Action Row (no hero banner, no dashed card)
-							a.renderHomeActionRow(c, isFolderView, folderTitle, folderCount, sortMode, viewMode, len(items))
+							a.renderHomeActionRow(c, isFolderView, isTagView, activeTag, folderTitle, folderCount, sortMode, viewMode, len(items))
 
 							// 2. Folder missing / Empty state / Unified Grid or Finder-style List
 							if folderMiss {
@@ -351,18 +361,18 @@ func (a *App) renderHomeView(c *ui.Context) {
 								return
 							}
 							if len(items) == 0 {
-								a.renderHomeEmptyState(c, isFolderView, hs.tab, curFolder)
+								a.renderHomeEmptyState(c, isFolderView, isTagView, activeTag, hs.tab, curFolder)
 								return
 							}
 							if viewMode == state.HomeViewList {
-								ui.Box(c).Key(fmt.Sprintf("home-stage:list:%d", hs.tab)).
+								ui.Box(c).Key(fmt.Sprintf("home-stage:list:%d:%s", hs.tab, activeTag)).
 									FillWidth().
 									Transition(design.WithMotion(c, design.TransitionRouteFade())).
 									Children(func() {
 										a.renderHomeListView(c, snap, items, sortMode)
 									})
 							} else {
-								ui.Box(c).Key(fmt.Sprintf("home-stage:grid:%d", hs.tab)).
+								ui.Box(c).Key(fmt.Sprintf("home-stage:grid:%d:%s", hs.tab, activeTag)).
 									FillWidth().
 									Transition(design.WithMotion(c, design.TransitionRouteFade())).
 									Children(func() {
@@ -565,6 +575,8 @@ func buildHomeMixedItems(
 func (a *App) renderHomeActionRow(
 	c *ui.Context,
 	isFolderView bool,
+	isTagView bool,
+	activeTag string,
 	folderTitle string,
 	folderCount int,
 	sortMode string,
@@ -582,9 +594,33 @@ func (a *App) renderHomeActionRow(
 		Wrap().
 		Children(func() {
 			// Left cluster: auto-width design.Segmented ("All" | "Favorites") on Home,
-			// or folder title + muted sub-count when inside a subfolder (RouteFolder).
+			// #tag heading + count on NavTag, or folder title + muted sub-count on RouteFolder.
 			ui.Row(c).Key("home-action-left").AlignItems(ui.Center).Gap(10).Children(func() {
-				if isFolderView {
+				if isTagView {
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						design.Icon(c, "hash", 17, design.ColorBrandAccent())
+						ui.Text(c, truncateRunes(activeTag, 32)).
+							SingleLine().
+							Font(theme.UIFamily()).
+							FontSize(20).
+							FontWeight(600).
+							FixedLineHeight(26).
+							TextColor(design.ColorForeground())
+					})
+					ui.Text(c, formatItemCount(itemCount)).
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(design.TextXS).
+						FixedLineHeight(design.TextXSLine).
+						TextColor(design.ColorMutedForeground())
+					design.GhostButton("home-tag-clear").
+						Size(design.ButtonXs).
+						Icon("x").
+						Label("All notes").
+						Tooltip("Clear tag filter").
+						OnClick(func() { a.OpenHome() }).
+						Render(c)
+				} else if isFolderView {
 					ui.Text(c, truncateRunes(folderTitle, 32)).
 						SingleLine().
 						Font(theme.UIFamily()).
@@ -1082,15 +1118,21 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 						}
 					})
 
-					// Dedicated non-overlapping footer strip: Hover timestamp NEVER overlaps body text,
-					// and favorite star badge stays pinned to bottom-right with 0pt hover shift.
+					// Dedicated non-overlapping footer strip: subtle clickable #tag chips (when tagged) or
+					// hover timestamp (when untagged), with favorite star pinned bottom-right (0pt shift).
 					ui.Row(c).Key("home-note-footer-"+doc.ID).
 						FillWidth().
 						Height(18).
 						Shrink(0).
+						Gap(6).
 						AlignItems(ui.Center).
 						Children(func() {
-							if (hovered || menuOpen) && doc.UpdatedAt > 0 {
+							if len(doc.Tags) > 0 {
+								a.renderCompactTagPills(c, "home-card-"+doc.ID, doc.Tags, 2, func(tg string) {
+									actionClicked = true
+									a.OpenTag(tg)
+								})
+							} else if (hovered || menuOpen) && doc.UpdatedAt > 0 {
 								ui.Text(c, "Edited "+formatRelativeTime(doc.UpdatedAt)).
 									SingleLine().
 									Font(theme.UIFamily()).
@@ -1841,6 +1883,12 @@ func (a *App) renderHomeListView(
 									design.Icon(c, "star", 13, favoriteStarColor())
 								})
 							}
+							if len(item.Doc.Tags) > 0 {
+								a.renderCompactTagPills(c, "home-list-"+item.Doc.ID, item.Doc.Tags, 2, func(tg string) {
+									actionClicked = true
+									a.OpenTag(tg)
+								})
+							}
 						}
 					}
 				})
@@ -2236,11 +2284,15 @@ func (a *App) renderHomeFolderMissingState(c *ui.Context) {
 		})
 }
 
-func (a *App) renderHomeEmptyState(c *ui.Context, isFolderView bool, tab homeTabMode, curFolder *string) {
+func (a *App) renderHomeEmptyState(c *ui.Context, isFolderView bool, isTagView bool, activeTag string, tab homeTabMode, curFolder *string) {
 	iconName := "doc"
 	title := "No documents yet"
 	desc := "Create a note, canvas, or folder to start organizing your thoughts."
-	if !isFolderView && tab == homeTabFavorites {
+	if isTagView {
+		iconName = "hash"
+		title = "No notes tagged #" + activeTag
+		desc = "Tag any note with #" + activeTag + " or create a new note here."
+	} else if !isFolderView && tab == homeTabFavorites {
 		iconName = "star"
 		title = "No favorites yet"
 		desc = "Add notes or canvases to Favorites to keep important work handy here."
@@ -2265,6 +2317,14 @@ func (a *App) renderHomeEmptyState(c *ui.Context, isFolderView bool, tab homeTab
 			design.MutedLabel(c, desc)
 
 			ui.Row(c).Margin(6, 0, 0, 0).Gap(8).AlignItems(ui.Center).Children(func() {
+				if isTagView {
+					design.OutlineButton("home-empty-tag-back").
+						Size(design.ButtonSm).
+						Label("Back to Home").
+						OnClick(func() { a.OpenHome() }).
+						Render(c)
+					return
+				}
 				if !isFolderView && tab == homeTabFavorites {
 					design.OutlineButton("home-empty-all").
 						Size(design.ButtonSm).

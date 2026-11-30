@@ -270,6 +270,24 @@ func (a *App) renderSearchPill(c *ui.Context) {
 
 func (a *App) renderBrowseBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot, target state.NavTarget) {
 	wrapGlassPill(c, "tb-browse-crumb-pill", 14, func() {
+		if target.Kind == state.NavTag && strings.TrimSpace(target.ID) != "" {
+			tagName := strings.TrimSpace(strings.TrimLeft(target.ID, "#"))
+			ui.Row(c).Key("tb-tag-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+				a.renderCrumbBtn(c, "tb-crumb-home", "Home", func() { a.OpenHome() })
+				design.Icon(c, "chevron-right", 12, design.ColorMutedForeground())
+				ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+					design.Icon(c, "hash", 12, design.ColorBrandAccent())
+					ui.Text(c, truncateRunes(tagName, 24)).
+						SingleLine().
+						Shrink(1).
+						Font(theme.UIFamily()).
+						FontSize(12.5).
+						FontWeight(600).
+						TextColor(design.ColorForeground())
+				})
+			})
+			return
+		}
 		if target.Kind != state.NavFolder {
 			ui.Text(c, "Home").
 				SingleLine().

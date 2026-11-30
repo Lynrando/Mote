@@ -713,8 +713,9 @@ func (a *App) renderNoteView(
 					focusEditorStart(a.noteEditor)
 				}
 
-				// Notion-style quiet "Add comment" control + compact page discussion rows below Title.
-				a.renderPageCommentsSection(c, note.ID, noteComments, hdrHovered)
+				// Unified quiet header strip below Title: inline #tag pills + "+ Tag" / "Add tag" + "Add comment"
+				// + compact page discussion rows (zero extra stacked row height!).
+				a.renderPageCommentsSection(c, snap, note.ID, note.Tags, noteComments, hdrHovered)
 			})
 		})
 

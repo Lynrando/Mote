@@ -509,6 +509,7 @@ func (a *App) Close() {
 	workspaceCoordMu.Lock()
 	delete(workspaceCoordMap, a)
 	workspaceCoordMu.Unlock()
+	cleanupNoteTagsState(a)
 }
 
 // FlushAll synchronously persists pending edits in the active note, pinned windows, and whiteboards.
@@ -678,6 +679,17 @@ func (a *App) OpenHome() {
 func (a *App) OpenFolder(folderID string) {
 	a.selectedFolderID = folderID
 	a.NavigateTo(state.NavTarget{Kind: state.NavFolder, ID: folderID})
+}
+
+// OpenTag navigates to the workspace view filtered by a single global tag.
+func (a *App) OpenTag(tag string) {
+	clean := strings.TrimSpace(strings.TrimLeft(tag, "#"))
+	if clean == "" {
+		a.OpenHome()
+		return
+	}
+	a.selectedFolderID = ""
+	a.NavigateTo(state.NavTarget{Kind: state.NavTag, ID: clean})
 }
 
 // OpenNote navigates to a note document view.
@@ -1025,6 +1037,10 @@ func (a *App) closeAllMenus() bool {
 	if a.closeCollectionPopovers() {
 		closed = true
 	}
+	if a.isNoteTagEditorOpen() {
+		a.closeNoteTagEditor()
+		closed = true
+	}
 	return closed
 }
 
@@ -1035,7 +1051,8 @@ func (a *App) hasOpenMenus() bool {
 		a.sbAddMenuOpen ||
 		a.topHomeMoreOpen ||
 		a.topNewMenuOpen ||
-		a.hasOpenCollectionShellPopover() {
+		a.hasOpenCollectionShellPopover() ||
+		a.isNoteTagEditorOpen() {
 		return true
 	}
 	hs := a.homeState()
@@ -1358,6 +1375,7 @@ func (a *App) MainView(c *ui.Context) {
 	a.renderSidebarMenus(c, snap, prefs)
 	a.renderTopBarMenus(c, snap, prefs, target)
 	a.renderDocMenu(c, snap, prefs, target)
+	a.renderNoteTagSuggestOverlay(c, snap)
 	a.renderHistoryDrawer(c, snap)
 	a.renderCommentsDrawer(c, snap, target)
 	a.renderSearchDialog(c, snap, prefs)

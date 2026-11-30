@@ -268,6 +268,125 @@ func makeInlineMathAttachmentWithReg(reg *inlineRegistry, key, latex string) *ri
 	}
 }
 
+type noteLinkRuneRange struct {
+	start int
+	end   int
+	key   string
+}
+
+func noteLinkRunKey(r richtext.Run) (string, bool) {
+	if strings.HasPrefix(r.Attributes.Link, noteLinkScheme) {
+		return strings.TrimPrefix(r.Attributes.Link, noteLinkScheme), true
+	}
+	if strings.HasPrefix(r.Attributes.Tag, noteLinkTagRes) {
+		return strings.TrimPrefix(r.Attributes.Tag, noteLinkTagRes), true
+	}
+	if strings.HasPrefix(r.Attributes.Tag, noteLinkTagUnres) {
+		return strings.TrimPrefix(r.Attributes.Tag, noteLinkTagUnres), true
+	}
+	return "", false
+}
+
+// findNoteLinkRuneRanges returns all noteLink run spans as [start, end) rune offsets within t.
+func findNoteLinkRuneRanges(t richtext.Text, reg *inlineRegistry) []noteLinkRuneRange {
+	if t.Len() == 0 || reg == nil || len(reg.noteLinks) == 0 {
+		return nil
+	}
+	var ranges []noteLinkRuneRange
+	for paraStart, para := range t.Paragraphs() {
+		pos := paraStart
+		for _, r := range para.Runs {
+			rLen := utf8.RuneCountInString(r.Text)
+			if rLen == 0 {
+				continue
+			}
+			if key, ok := noteLinkRunKey(r); ok {
+				if _, exists := reg.noteLinks[key]; exists {
+					ranges = append(ranges, noteLinkRuneRange{
+						start: pos,
+						end:   pos + rLen,
+						key:   key,
+					})
+				}
+			}
+			pos += rLen
+		}
+	}
+	return ranges
+}
+
+func noteLinkExpectedDisplay(nl InlineNode) string {
+	display := noteLinkDisplayLabel(nl.Attrs)
+	if display == "" {
+		return "Untitled"
+	}
+	return display
+}
+
+// hasModifiedNoteLinkRun reports whether any noteLink run in t no longer matches its exact
+// expected display text (e.g. boundary typing inherited link attributes, or a system shortcut
+// like Option+Backspace partially deleted characters inside the wikilink).
+func hasModifiedNoteLinkRun(t richtext.Text, reg *inlineRegistry) (modified bool, deletedCaretPos int) {
+	deletedCaretPos = -1
+	if t.Len() == 0 || reg == nil || len(reg.noteLinks) == 0 {
+		return false, -1
+	}
+	for paraStart, para := range t.Paragraphs() {
+		pos := paraStart
+		for _, r := range para.Runs {
+			rLen := utf8.RuneCountInString(r.Text)
+			if rLen == 0 {
+				continue
+			}
+			if key, ok := noteLinkRunKey(r); ok {
+				if nl, exists := reg.noteLinks[key]; exists {
+					expected := noteLinkExpectedDisplay(nl)
+					if r.Text != expected {
+						modified = true
+						if !strings.HasPrefix(r.Text, expected) && !strings.HasSuffix(r.Text, expected) {
+							deletedCaretPos = pos
+						}
+					}
+				}
+			}
+			pos += rLen
+		}
+	}
+	return modified, deletedCaretPos
+}
+
+func appendPlainTextInline(out []InlineNode, text string) []InlineNode {
+	if text == "" {
+		return out
+	}
+	if n := len(out); n > 0 && out[n-1].Type == "text" && len(out[n-1].Marks) == 0 {
+		out[n-1].Text += text
+		return out
+	}
+	return append(out, InlineNode{Type: "text", Text: text})
+}
+
+func emitNoteLinkOrSplit(r richtext.Run, nl InlineNode, out []InlineNode) []InlineNode {
+	expected := noteLinkExpectedDisplay(nl)
+	switch {
+	case r.Text == expected:
+		return append(out, nl.Clone())
+	case strings.HasPrefix(r.Text, expected):
+		// User typed directly after the wikilink: preserve the atomic wikilink and peel off
+		// the newly typed suffix as regular unstyled text.
+		out = append(out, nl.Clone())
+		return appendPlainTextInline(out, r.Text[len(expected):])
+	case strings.HasSuffix(r.Text, expected):
+		// User typed directly before the wikilink: peel off the prefix as regular text.
+		out = appendPlainTextInline(out, r.Text[:len(r.Text)-len(expected)])
+		return append(out, nl.Clone())
+	default:
+		// Any character inside the wikilink was deleted or overwritten (e.g. Option+Backspace,
+		// Cmd+Backspace, or partial replacement): remove the entire atomic wikilink cleanly.
+		return out
+	}
+}
+
 // RichTextToInlines converts an edited richtext.Text back into lossless Mote ProseMirror InlineNodes.
 func RichTextToInlines(t richtext.Text, reg *inlineRegistry) []InlineNode {
 	if t.Len() == 0 {
@@ -297,22 +416,10 @@ func RichTextToInlines(t richtext.Text, reg *inlineRegistry) []InlineNode {
 				}
 				continue
 			}
-			if strings.HasPrefix(r.Attributes.Link, noteLinkScheme) {
-				key := strings.TrimPrefix(r.Attributes.Link, noteLinkScheme)
-				if reg != nil {
-					if nl, exists := reg.noteLinks[key]; exists {
-						out = append(out, nl.Clone())
-						continue
-					}
-				}
-			}
-			if strings.HasPrefix(r.Attributes.Tag, noteLinkTagRes) || strings.HasPrefix(r.Attributes.Tag, noteLinkTagUnres) {
-				key := strings.TrimPrefix(strings.TrimPrefix(r.Attributes.Tag, noteLinkTagRes), noteLinkTagUnres)
-				if reg != nil {
-					if nl, exists := reg.noteLinks[key]; exists {
-						out = append(out, nl.Clone())
-						continue
-					}
+			if key, ok := noteLinkRunKey(r); ok && reg != nil {
+				if nl, exists := reg.noteLinks[key]; exists {
+					out = emitNoteLinkOrSplit(r, nl, out)
+					continue
 				}
 			}
 			marks := richAttrsToMarks(r.Attributes, reg)
