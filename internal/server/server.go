@@ -186,6 +186,7 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/collections/{id}/views/{viewRef}", s.handleDeleteCollectionView)
 	mux.HandleFunc("GET /api/v1/collections/{id}/records", s.handleListCollectionRecords)
 	mux.HandleFunc("POST /api/v1/collections/{id}/records", s.handleCreateCollectionRecord)
+	mux.HandleFunc("POST /api/v1/collections/{id}/records/upsert", s.handleUpsertCollectionRecords)
 	mux.HandleFunc("GET /api/v1/collections/{id}/records/{recordRef}", s.handleGetCollectionRecord)
 	mux.HandleFunc("PATCH /api/v1/collections/{id}/records/{recordRef}", s.handleUpdateCollectionRecord)
 	mux.HandleFunc("DELETE /api/v1/collections/{id}/records/{recordRef}", s.handleDeleteCollectionRecord)

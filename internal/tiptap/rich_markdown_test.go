@@ -309,3 +309,73 @@ func TestDirectiveAndShorthandAuthoringSyntax(t *testing.T) {
 		}
 	}
 }
+
+func TestEmojiCalloutAndMultilineDetailsToggleParsing(t *testing.T) {
+	md := strings.Join([]string{
+		"> 💡 **核心原则**：单票最大回撤控制在 15% 以内。",
+		"",
+		"> ⚠️ 风险提示",
+		"> - 严格执行止损",
+		"> - 避免重仓单押",
+		"",
+		"> 📌 交易备忘",
+		"",
+		"> → 普通箭头引用不应误判为 Callout",
+		"",
+		"<details>",
+		"<summary>点击展开完整仓位表</summary>",
+		"",
+		"- 仓位上限 30%",
+		"- 分批建仓",
+		"</details>",
+		"",
+		"<details open>",
+		"<summary>## 折叠二级标题</summary>",
+		"",
+		"二级标题内容",
+		"</details>",
+	}, "\n")
+
+	raw := tiptap.FromMarkdown(md)
+	var doc struct {
+		Content []struct {
+			Type    string         `json:"type"`
+			Attrs   map[string]any `json:"attrs"`
+			Content []any          `json:"content"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal parsed doc: %v", err)
+	}
+	if len(doc.Content) != 6 {
+		t.Fatalf("expected 6 blocks, got %d: %s", len(doc.Content), string(raw))
+	}
+
+	// 0: > 💡 ... -> callout (tip)
+	if doc.Content[0].Type != "callout" || doc.Content[0].Attrs["variant"] != "tip" || doc.Content[0].Attrs["emoji"] != "💡" {
+		t.Fatalf("block 0 = %+v, want tip callout with 💡", doc.Content[0])
+	}
+	// 1: > ⚠️ ... -> callout (warn) with nested list
+	if doc.Content[1].Type != "callout" || doc.Content[1].Attrs["variant"] != "warn" || doc.Content[1].Attrs["emoji"] != "⚠️" {
+		t.Fatalf("block 1 = %+v, want warn callout with ⚠️", doc.Content[1])
+	}
+	if len(doc.Content[1].Content) < 2 {
+		t.Fatalf("expected multi-block warn callout content, got %+v", doc.Content[1].Content)
+	}
+	// 2: > 📌 ... -> callout (note)
+	if doc.Content[2].Type != "callout" || doc.Content[2].Attrs["variant"] != "note" || doc.Content[2].Attrs["emoji"] != "📌" {
+		t.Fatalf("block 2 = %+v, want note callout with 📌", doc.Content[2])
+	}
+	// 3: > → ... -> plain blockquote
+	if doc.Content[3].Type != "blockquote" {
+		t.Fatalf("block 3 = %+v, want plain blockquote for arrow quote", doc.Content[3])
+	}
+	// 4: multi-line <details>\n<summary>...</summary> -> toggleBlock
+	if doc.Content[4].Type != "toggleBlock" {
+		t.Fatalf("block 4 = %+v, want toggleBlock", doc.Content[4])
+	}
+	// 5: multi-line <details open>\n<summary>## ...</summary> -> toggleHeading level=2
+	if doc.Content[5].Type != "toggleHeading" || doc.Content[5].Attrs["level"] != float64(2) {
+		t.Fatalf("block 5 = %+v, want toggleHeading level=2", doc.Content[5])
+	}
+}

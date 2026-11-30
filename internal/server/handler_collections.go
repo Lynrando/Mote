@@ -419,6 +419,24 @@ func (s *Server) handleCreateCollectionRecord(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusCreated, rec)
 }
 
+func (s *Server) handleUpsertCollectionRecords(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	var req noteops.UpsertCollectionRecordsInput
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20)).Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	res, err := s.noteOps.UpsertCollectionRecords(r.Context(), collectionPathRef(r, "id", "ref"), req)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleUpdateCollectionRecord(w http.ResponseWriter, r *http.Request) {
 	if s.noteOps == nil {
 		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")

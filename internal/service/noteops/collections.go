@@ -273,16 +273,18 @@ type CollectionRecordListResult struct {
 }
 
 type CreateCollectionInput struct {
-	ID             string         `json:"id,omitempty"`
-	Name           string         `json:"name"`
-	Icon           string         `json:"icon,omitempty"`
-	Description    string         `json:"description,omitempty"`
-	FolderID       *string        `json:"folder_id,omitempty"`
-	Folder         string         `json:"folder,omitempty"`
-	RecordLayout   string         `json:"record_layout,omitempty"`
-	IsEmbedded     model.FlexBool `json:"is_embedded,omitempty"`
-	ContentEnabled *bool          `json:"content_enabled,omitempty"`
-	Template       string         `json:"template,omitempty"` // blank (default) | instant | tasks | reading | tracker
+	ID             string                          `json:"id,omitempty"`
+	Name           string                          `json:"name"`
+	Icon           string                          `json:"icon,omitempty"`
+	Description    string                          `json:"description,omitempty"`
+	FolderID       *string                         `json:"folder_id,omitempty"`
+	Folder         string                          `json:"folder,omitempty"`
+	RecordLayout   string                          `json:"record_layout,omitempty"`
+	IsEmbedded     model.FlexBool                  `json:"is_embedded,omitempty"`
+	ContentEnabled *bool                           `json:"content_enabled,omitempty"`
+	Template       string                          `json:"template,omitempty"` // blank (default) | instant | tasks | reading | tracker
+	Properties     []CreateCollectionPropertyInput `json:"properties,omitempty"`
+	Views          []CreateCollectionViewInput     `json:"views,omitempty"`
 }
 
 type CreateCollectionPropertyInput struct {
@@ -309,6 +311,7 @@ type CreateCollectionViewInput struct {
 	ID               string                     `json:"id,omitempty"`
 	Name             string                     `json:"name"`
 	ViewType         string                     `json:"view_type,omitempty"` // table | board | gallery | list
+	TypeAlias        string                     `json:"type,omitempty"`      // convenience alias for view_type
 	GroupBy          string                     `json:"group_by,omitempty"`
 	FilterMatch      string                     `json:"filter_match,omitempty"` // and | or
 	Filters          []CollectionViewFilterRule `json:"filters,omitempty"`
@@ -352,8 +355,46 @@ type UpdateCollectionRecordInput struct {
 	Content         *string          `json:"content,omitempty"`
 	ContentJSON     *json.RawMessage `json:"content_json,omitempty"`
 	Pinned          *model.FlexBool  `json:"pinned,omitempty"`
+	Tags            *[]string        `json:"tags,omitempty"`
 	Properties      map[string]any   `json:"properties,omitempty"`
 	UnsetProperties []string         `json:"unset_properties,omitempty"`
+}
+
+// UpsertCollectionRecordItem describes one record to create or update inside UpsertCollectionRecords.
+type UpsertCollectionRecordItem struct {
+	ID              string          `json:"id,omitempty"`
+	Title           string          `json:"title"`
+	Content         *string         `json:"content,omitempty"`
+	ContentJSON     json.RawMessage `json:"content_json,omitempty"`
+	Pinned          *model.FlexBool `json:"pinned,omitempty"`
+	Tags            *[]string       `json:"tags,omitempty"`
+	Properties      map[string]any  `json:"properties,omitempty"`
+	UnsetProperties []string        `json:"unset_properties,omitempty"`
+}
+
+// UpsertCollectionRecordsInput configures a batch idempotent upsert into a Collection.
+type UpsertCollectionRecordsInput struct {
+	MatchBy       string                       `json:"match_by,omitempty"`       // "title" (default) | "property"
+	MatchProperty string                       `json:"match_property,omitempty"` // Property name or ID when matching by external unique key
+	Records       []UpsertCollectionRecordItem `json:"records"`
+}
+
+// UpsertCollectionRecordOutcome pairs the action ("created" | "updated") with the resulting record.
+type UpsertCollectionRecordOutcome struct {
+	Action string           `json:"action"` // "created" | "updated"
+	Record CollectionRecord `json:"record"`
+}
+
+// UpsertCollectionRecordsResult summarizes a batch idempotent Collection upsert.
+type UpsertCollectionRecordsResult struct {
+	CollectionID   string                          `json:"collection_id"`
+	CollectionName string                          `json:"collection_name"`
+	MatchBy        string                          `json:"match_by"`
+	MatchProperty  string                          `json:"match_property,omitempty"`
+	Total          int                             `json:"total"`
+	Created        int                             `json:"created"`
+	Updated        int                             `json:"updated"`
+	Records        []UpsertCollectionRecordOutcome `json:"records"`
 }
 
 // --- Resolution Helpers ---
@@ -1455,11 +1496,86 @@ func (s *Service) CreateCollection(ctx context.Context, in CreateCollectionInput
 	}
 
 	nowMs := s.nowMs()
+	colID := strings.TrimSpace(in.ID)
+	if colID == "" {
+		colID = model.NewUUIDv7()
+	}
+
+	// Prepare & validate all properties (template starter props + inline custom properties) before mutating SQLite.
 	var (
-		createdDB   model.Database
-		createdView model.View
-		createdProp []string
+		preparedProps []model.PropertyDefinition
+		propOrders    []string
 	)
+	for _, spDef := range starterPropsForTemplate(tpl) {
+		cfgJSON := "{}"
+		if len(spDef.Options) > 0 {
+			raw, _ := json.Marshal(map[string]any{"options": spDef.Options})
+			cfgJSON = string(raw)
+		}
+		so := nextSortOrder(propOrders)
+		propOrders = append(propOrders, so)
+		dbID := colID
+		preparedProps = append(preparedProps, model.PropertyDefinition{
+			ID:         model.NewUUIDv7(),
+			DatabaseID: &dbID,
+			Name:       spDef.Name,
+			Type:       spDef.Type,
+			ConfigJSON: cfgJSON,
+			SortOrder:  so,
+			CreatedAt:  nowMs,
+			UpdatedAt:  nowMs,
+			DeletedAt:  nil,
+		})
+	}
+	for _, propIn := range in.Properties {
+		so := strings.TrimSpace(propIn.SortOrder)
+		if so == "" {
+			so = nextSortOrder(propOrders)
+		}
+		propDef, err := prepareCollectionPropertyDef(colID, name, propIn, preparedProps, nowMs, so)
+		if err != nil {
+			return nil, err
+		}
+		propOrders = append(propOrders, propDef.SortOrder)
+		preparedProps = append(preparedProps, propDef)
+	}
+
+	// Prepare & validate all views (inline custom views, or default Table view when omitted) before mutating SQLite.
+	var (
+		preparedViews []model.View
+		viewOrders    []string
+	)
+	if len(in.Views) == 0 {
+		dbID := colID
+		preparedViews = append(preparedViews, model.View{
+			ID:               model.NewUUIDv7(),
+			DatabaseID:       &dbID,
+			Name:             "Table",
+			ViewType:         "table",
+			FilterJSON:       "{}",
+			SortJSON:         "[]",
+			VisiblePropsJSON: "[]",
+			SortOrder:        "a0",
+			CreatedAt:        nowMs,
+			UpdatedAt:        nowMs,
+			DeletedAt:        nil,
+		})
+	} else {
+		for _, viewIn := range in.Views {
+			so := strings.TrimSpace(viewIn.SortOrder)
+			if so == "" {
+				so = nextSortOrder(viewOrders)
+			}
+			vw, err := prepareCollectionView(colID, sp, preparedProps, viewIn, nowMs, so)
+			if err != nil {
+				return nil, err
+			}
+			viewOrders = append(viewOrders, vw.SortOrder)
+			preparedViews = append(preparedViews, vw)
+		}
+	}
+
+	var createdDB model.Database
 	err = s.store.WithTx(ctx, func(tx db.Tx) error {
 		dbs, err := tx.ListDatabases(ctx)
 		if err != nil {
@@ -1471,12 +1587,8 @@ func (s *Service) CreateCollection(ctx context.Context, in CreateCollectionInput
 				orders = append(orders, d.SortOrder)
 			}
 		}
-		id := strings.TrimSpace(in.ID)
-		if id == "" {
-			id = model.NewUUIDv7()
-		}
 		createdDB = model.Database{
-			ID:              id,
+			ID:              colID,
 			FolderID:        folderID,
 			Name:            name,
 			Icon:            strings.TrimSpace(in.Icon),
@@ -1490,59 +1602,227 @@ func (s *Service) CreateCollection(ctx context.Context, in CreateCollectionInput
 		if err := tx.UpsertDatabase(ctx, createdDB); err != nil {
 			return err
 		}
-
-		dbID := createdDB.ID
-		var propOrders []string
-		for _, spDef := range starterPropsForTemplate(tpl) {
-			cfgJSON := "{}"
-			if len(spDef.Options) > 0 {
-				raw, _ := json.Marshal(map[string]any{"options": spDef.Options})
-				cfgJSON = string(raw)
-			}
-			so := nextSortOrder(propOrders)
-			propOrders = append(propOrders, so)
-			pid := model.NewUUIDv7()
-			if err := tx.UpsertPropertyDef(ctx, model.PropertyDefinition{
-				ID:         pid,
-				DatabaseID: &dbID,
-				Name:       spDef.Name,
-				Type:       spDef.Type,
-				ConfigJSON: cfgJSON,
-				SortOrder:  so,
-				CreatedAt:  nowMs,
-				UpdatedAt:  nowMs,
-				DeletedAt:  nil,
-			}); err != nil {
+		for _, p := range preparedProps {
+			if err := tx.UpsertPropertyDef(ctx, p); err != nil {
 				return err
 			}
-			createdProp = append(createdProp, pid)
 		}
-
-		createdView = model.View{
-			ID:               model.NewUUIDv7(),
-			DatabaseID:       &dbID,
-			Name:             "Table",
-			ViewType:         "table",
-			FilterJSON:       "{}",
-			SortJSON:         "[]",
-			VisiblePropsJSON: "[]",
-			SortOrder:        "a0",
-			CreatedAt:        nowMs,
-			UpdatedAt:        nowMs,
-			DeletedAt:        nil,
+		for _, vw := range preparedViews {
+			if err := tx.UpsertView(ctx, vw); err != nil {
+				return err
+			}
 		}
-		return tx.UpsertView(ctx, createdView)
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 
 	s.publish("database", createdDB.ID, "upsert")
-	for _, pid := range createdProp {
-		s.publish("property", pid, "upsert")
+	for _, p := range preparedProps {
+		s.publish("property", p.ID, "upsert")
 	}
-	s.publish("view", createdView.ID, "upsert")
+	for _, vw := range preparedViews {
+		s.publish("view", vw.ID, "upsert")
+	}
 	return s.GetCollection(ctx, createdDB.ID)
+}
+
+func prepareCollectionPropertyDef(
+	colID, colName string,
+	in CreateCollectionPropertyInput,
+	existingProps []model.PropertyDefinition,
+	nowMs int64,
+	sortOrder string,
+) (model.PropertyDefinition, error) {
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		return model.PropertyDefinition{}, &BadRequestError{Message: "property name is required"}
+	}
+	propType := normalizePropertyTypeKey(in.Type)
+	if propType == "" {
+		propType = model.PropTypeText
+	}
+	if !validPropertyTypes[propType] {
+		return model.PropertyDefinition{}, &BadRequestError{Message: fmt.Sprintf("unsupported property type %q", in.Type)}
+	}
+	vis, err := validateCollectionPropertyVisibility(in.Visibility)
+	if err != nil {
+		return model.PropertyDefinition{}, err
+	}
+	for _, p := range existingProps {
+		if strings.EqualFold(strings.TrimSpace(p.Name), name) {
+			return model.PropertyDefinition{}, &BadRequestError{Message: fmt.Sprintf("property %q already exists in collection %q", name, colName)}
+		}
+	}
+
+	var cfgJSON string
+	if len(in.ConfigJSON) > 0 && string(bytes.TrimSpace(in.ConfigJSON)) != "null" {
+		rawCfg, err := normalizeJSONStringField(in.ConfigJSON, "{}")
+		if err != nil {
+			return model.PropertyDefinition{}, &BadRequestError{Message: "invalid config_json: " + err.Error()}
+		}
+		parsedOpts := parseCollectionPropertyOptionsOrdered(rawCfg)
+		parsedVis := parseCollectionPropertyVisibility(rawCfg)
+		if strings.TrimSpace(in.Visibility) != "" {
+			parsedVis = vis
+		}
+		if len(in.Options) > 0 {
+			parsedOpts = in.Options
+		}
+		opts := normalizeCollectionPropertyOptions(propType, parsedOpts, nil)
+		if propType == model.PropTypeStatus && len(opts) == 0 {
+			opts = defaultCollectionStatusOptions()
+		}
+		cfgJSON = encodeCollectionPropertyConfig(propType, opts, parsedVis)
+	} else {
+		opts := normalizeCollectionPropertyOptions(propType, in.Options, nil)
+		if propType == model.PropTypeStatus && len(opts) == 0 {
+			opts = defaultCollectionStatusOptions()
+		}
+		cfgJSON = encodeCollectionPropertyConfig(propType, opts, vis)
+	}
+
+	pid := strings.TrimSpace(in.ID)
+	if pid == "" {
+		pid = model.NewUUIDv7()
+	}
+	dbID := colID
+	return model.PropertyDefinition{
+		ID:         pid,
+		DatabaseID: &dbID,
+		Name:       name,
+		Type:       propType,
+		ConfigJSON: cfgJSON,
+		SortOrder:  sortOrder,
+		CreatedAt:  nowMs,
+		UpdatedAt:  nowMs,
+		DeletedAt:  nil,
+	}, nil
+}
+
+func prepareCollectionView(
+	colID string,
+	sysProps model.CollectionSystemProps,
+	props []model.PropertyDefinition,
+	in CreateCollectionViewInput,
+	nowMs int64,
+	sortOrder string,
+) (model.View, error) {
+	rawVT := strings.TrimSpace(in.ViewType)
+	if rawVT == "" {
+		rawVT = strings.TrimSpace(in.TypeAlias)
+	}
+	vt, err := validateCollectionViewType(rawVT)
+	if err != nil {
+		return model.View{}, err
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		name = defaultViewNameForType(vt)
+	}
+
+	fCfg := CollectionViewFilterConfig{MatchMode: "and"}
+	if len(in.FilterJSON) > 0 && string(bytes.TrimSpace(in.FilterJSON)) != "null" {
+		rawF, err := normalizeJSONStringField(in.FilterJSON, "{}")
+		if err != nil {
+			return model.View{}, &BadRequestError{Message: "invalid filter_json: " + err.Error()}
+		}
+		fCfg = parseCollectionViewFilterConfig(rawF)
+		if len(fCfg.Rules) > 0 {
+			resolved, err := resolveFilterRulesForCollection(props, fCfg.Rules)
+			if err != nil {
+				return model.View{}, err
+			}
+			fCfg.Rules = resolved
+		}
+		if fCfg.GroupBy != "" {
+			gp, err := resolveCollectionPropertyFromList(props, fCfg.GroupBy)
+			if err != nil {
+				return model.View{}, err
+			}
+			fCfg.GroupBy = gp.ID
+		}
+	}
+	if strings.TrimSpace(in.GroupBy) != "" {
+		gp, err := resolveCollectionPropertyFromList(props, in.GroupBy)
+		if err != nil {
+			return model.View{}, err
+		}
+		fCfg.GroupBy = gp.ID
+	}
+	if strings.TrimSpace(in.FilterMatch) != "" {
+		m := strings.ToLower(strings.TrimSpace(in.FilterMatch))
+		if m != "and" && m != "or" {
+			return model.View{}, &BadRequestError{Message: fmt.Sprintf("invalid filter_match %q (expected and or or)", in.FilterMatch)}
+		}
+		fCfg.MatchMode = m
+	}
+	if len(in.Filters) > 0 {
+		resolved, err := resolveFilterRulesForCollection(props, in.Filters)
+		if err != nil {
+			return model.View{}, err
+		}
+		fCfg.Rules = resolved
+	}
+	filterStr := encodeCollectionViewFilterConfig(fCfg)
+
+	var sortRules []CollectionViewSortRule
+	if len(in.SortJSON) > 0 && string(bytes.TrimSpace(in.SortJSON)) != "null" {
+		rawS, err := normalizeJSONStringField(in.SortJSON, "[]")
+		if err != nil {
+			return model.View{}, &BadRequestError{Message: "invalid sort_json: " + err.Error()}
+		}
+		parsedS := parseCollectionViewSortRules(rawS)
+		resolvedS, err := resolveSortRulesForCollection(props, parsedS)
+		if err != nil {
+			return model.View{}, err
+		}
+		sortRules = resolvedS
+	}
+	if len(in.Sorts) > 0 {
+		resolvedS, err := resolveSortRulesForCollection(props, in.Sorts)
+		if err != nil {
+			return model.View{}, err
+		}
+		sortRules = resolvedS
+	}
+	sortStr := encodeCollectionViewSortRules(sortRules)
+
+	visStr := "[]"
+	if len(in.VisiblePropsJSON) > 0 && string(bytes.TrimSpace(in.VisiblePropsJSON)) != "null" {
+		rawV, err := normalizeJSONStringField(in.VisiblePropsJSON, "[]")
+		if err != nil {
+			return model.View{}, &BadRequestError{Message: "invalid visible_props_json: " + err.Error()}
+		}
+		visStr = rawV
+	}
+	if in.VisibleProps != nil {
+		encV, err := resolveVisiblePropsJSONForCollection(sysProps, props, nil, *in.VisibleProps)
+		if err != nil {
+			return model.View{}, err
+		}
+		visStr = encV
+	}
+
+	vid := strings.TrimSpace(in.ID)
+	if vid == "" {
+		vid = model.NewUUIDv7()
+	}
+	dbID := colID
+	return model.View{
+		ID:               vid,
+		DatabaseID:       &dbID,
+		Name:             name,
+		ViewType:         vt,
+		FilterJSON:       filterStr,
+		SortJSON:         sortStr,
+		VisiblePropsJSON: visStr,
+		SortOrder:        sortOrder,
+		CreatedAt:        nowMs,
+		UpdatedAt:        nowMs,
+		DeletedAt:        nil,
+	}, nil
 }
 
 // UpdateCollection updates metadata, folder placement (or root), record_layout, is_embedded, or sort_order on a Collection.
@@ -2013,7 +2293,11 @@ func (s *Service) CreateCollectionView(ctx context.Context, colRef string, in Cr
 	if err != nil {
 		return nil, err
 	}
-	vt, err := validateCollectionViewType(in.ViewType)
+	rawVT := strings.TrimSpace(in.ViewType)
+	if rawVT == "" {
+		rawVT = strings.TrimSpace(in.TypeAlias)
+	}
+	vt, err := validateCollectionViewType(rawVT)
 	if err != nil {
 		return nil, err
 	}
@@ -3369,12 +3653,13 @@ func (s *Service) UpdateCollectionRecord(ctx context.Context, colRef, recordRef 
 		unsetIDs = append(unsetIDs, p.ID)
 	}
 
-	if in.Title != nil || in.Content != nil || in.ContentJSON != nil || in.Pinned != nil {
+	if in.Title != nil || in.Content != nil || in.ContentJSON != nil || in.Pinned != nil || in.Tags != nil {
 		if _, err := s.UpdateNote(ctx, note.ID, UpdateNoteInput{
 			Title:       in.Title,
 			Content:     in.Content,
 			ContentJSON: in.ContentJSON,
 			Pinned:      in.Pinned,
+			Tags:        in.Tags,
 		}); err != nil {
 			return nil, err
 		}
@@ -3489,4 +3774,318 @@ func (s *Service) DeleteCollectionRecord(ctx context.Context, colRef, recordRef 
 	nowMs := s.nowMs()
 	rec.DeletedAt = &nowMs
 	return &rec, nil
+}
+
+func normalizeUpsertMatchValue(val any) string {
+	switch v := val.(type) {
+	case nil:
+		return ""
+	case string:
+		return strings.TrimSpace(v)
+	case bool:
+		if v {
+			return "true"
+		}
+		return "false"
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	case int:
+		return strconv.Itoa(v)
+	case int64:
+		return strconv.FormatInt(v, 10)
+	case json.Number:
+		return strings.TrimSpace(v.String())
+	case []string:
+		if len(v) == 0 {
+			return ""
+		}
+		parts := make([]string, 0, len(v))
+		for _, s := range v {
+			if t := strings.TrimSpace(s); t != "" {
+				parts = append(parts, t)
+			}
+		}
+		return strings.Join(parts, ",")
+	case []any:
+		if len(v) == 0 {
+			return ""
+		}
+		parts := make([]string, 0, len(v))
+		for _, item := range v {
+			if s := normalizeUpsertMatchValue(item); s != "" {
+				parts = append(parts, s)
+			}
+		}
+		return strings.Join(parts, ",")
+	default:
+		return strings.TrimSpace(fmt.Sprint(v))
+	}
+}
+
+func extractUpsertMatchPropKey(propsMap map[string]any, matchProp model.PropertyDefinition) string {
+	if len(propsMap) == 0 {
+		return ""
+	}
+	if v, ok := propsMap[matchProp.Name]; ok {
+		return normalizeUpsertMatchValue(v)
+	}
+	if v, ok := propsMap[matchProp.ID]; ok {
+		return normalizeUpsertMatchValue(v)
+	}
+	for k, v := range propsMap {
+		if strings.EqualFold(strings.TrimSpace(k), strings.TrimSpace(matchProp.Name)) ||
+			strings.EqualFold(strings.TrimSpace(k), strings.TrimSpace(matchProp.ID)) {
+			return normalizeUpsertMatchValue(v)
+		}
+	}
+	return ""
+}
+
+// UpsertCollectionRecords batch-creates or idempotently updates up to 200 records in a Collection,
+// deduplicating by explicit id, a unique property (match_property, e.g. Notion URL / External ID),
+// or case-insensitive title, followed by a cross-link resolution pass across all touched records.
+func (s *Service) UpsertCollectionRecords(ctx context.Context, colRef string, in UpsertCollectionRecordsInput) (*UpsertCollectionRecordsResult, error) {
+	if len(in.Records) == 0 {
+		return nil, &BadRequestError{Message: "records must contain at least 1 item"}
+	}
+	if len(in.Records) > maxListLimit {
+		return nil, &BadRequestError{Message: fmt.Sprintf("records batch size cannot exceed %d", maxListLimit)}
+	}
+
+	ws, err := s.loadWorkspace(ctx)
+	if err != nil {
+		return nil, err
+	}
+	col, err := ws.resolveCollectionRef(colRef, false)
+	if err != nil {
+		return nil, err
+	}
+	props := ws.collectionProperties(col.ID)
+
+	matchBy := strings.ToLower(strings.TrimSpace(in.MatchBy))
+	matchPropRef := strings.TrimSpace(in.MatchProperty)
+	if matchBy == "" {
+		if matchPropRef != "" {
+			matchBy = "property"
+		} else {
+			matchBy = "title"
+		}
+	}
+
+	var matchProp *model.PropertyDefinition
+	switch matchBy {
+	case "title":
+		if matchPropRef != "" {
+			matchBy = "property"
+			p, err := resolveCollectionPropertyFromList(props, matchPropRef)
+			if err != nil {
+				return nil, err
+			}
+			if model.IsComputedTimestampPropType(p.Type) {
+				return nil, &BadRequestError{Message: fmt.Sprintf("match_property %q (%s) cannot be a system timestamp", p.Name, p.Type)}
+			}
+			matchProp = p
+		}
+	case "property":
+		if matchPropRef == "" {
+			return nil, &BadRequestError{Message: "match_property is required when match_by is \"property\""}
+		}
+		p, err := resolveCollectionPropertyFromList(props, matchPropRef)
+		if err != nil {
+			return nil, err
+		}
+		if model.IsComputedTimestampPropType(p.Type) {
+			return nil, &BadRequestError{Message: fmt.Sprintf("match_property %q (%s) cannot be a system timestamp", p.Name, p.Type)}
+		}
+		matchProp = p
+	default:
+		return nil, &BadRequestError{Message: fmt.Sprintf("invalid match_by %q (expected title or property)", in.MatchBy)}
+	}
+
+	// Pre-validate every item's property names and read-only constraints before mutating anything.
+	for idx, item := range in.Records {
+		for propKey := range item.Properties {
+			p, err := resolveCollectionPropertyFromList(props, propKey)
+			if err != nil {
+				return nil, &BadRequestError{Message: fmt.Sprintf("records[%d]: %v", idx, err)}
+			}
+			if model.IsComputedTimestampPropType(p.Type) {
+				return nil, &BadRequestError{Message: fmt.Sprintf("records[%d]: property %q (%s) is a read-only system timestamp", idx, p.Name, p.Type)}
+			}
+		}
+		for _, unsetKey := range item.UnsetProperties {
+			if strings.TrimSpace(unsetKey) == "" {
+				continue
+			}
+			p, err := resolveCollectionPropertyFromList(props, unsetKey)
+			if err != nil {
+				return nil, &BadRequestError{Message: fmt.Sprintf("records[%d]: %v", idx, err)}
+			}
+			if model.IsComputedTimestampPropType(p.Type) {
+				return nil, &BadRequestError{Message: fmt.Sprintf("records[%d]: property %q (%s) is a read-only system timestamp", idx, p.Name, p.Type)}
+			}
+		}
+	}
+
+	// Build lookup tables over existing active records in this Collection.
+	byID := make(map[string]string)
+	byTitle := make(map[string]string)
+	byPropKey := make(map[string]string)
+	for _, n := range ws.notes {
+		if n.DeletedAt != nil || n.DatabaseID == nil || *n.DatabaseID != col.ID {
+			continue
+		}
+		byID[n.ID] = n.ID
+		if tKey := strings.ToLower(strings.TrimSpace(n.Title)); tKey != "" {
+			if _, exists := byTitle[tKey]; !exists {
+				byTitle[tKey] = n.ID
+			}
+		}
+		if matchProp != nil {
+			rec := ws.buildCollectionRecord(n, props, false)
+			if pKey := normalizeUpsertMatchValue(rec.Properties[matchProp.Name]); pKey != "" {
+				if _, exists := byPropKey[pKey]; !exists {
+					byPropKey[pKey] = n.ID
+				}
+			}
+		}
+	}
+
+	type pendingOutcome struct {
+		action string
+		recID  string
+	}
+	outcomes := make([]pendingOutcome, 0, len(in.Records))
+	touchedSet := make(map[string]struct{}, len(in.Records))
+	var touchedIDs []string
+	createdCnt := 0
+	updatedCnt := 0
+
+	for _, item := range in.Records {
+		targetID := ""
+		if id := strings.TrimSpace(item.ID); id != "" {
+			if matched, ok := byID[id]; ok {
+				targetID = matched
+			}
+		}
+		if targetID == "" && matchProp != nil {
+			if key := extractUpsertMatchPropKey(item.Properties, *matchProp); key != "" {
+				targetID = byPropKey[key]
+			}
+		}
+		if targetID == "" && matchBy == "title" {
+			if tKey := strings.ToLower(strings.TrimSpace(item.Title)); tKey != "" {
+				targetID = byTitle[tKey]
+			}
+		}
+
+		if targetID != "" {
+			upd := UpdateCollectionRecordInput{
+				Content:         item.Content,
+				Pinned:          item.Pinned,
+				Tags:            item.Tags,
+				Properties:      item.Properties,
+				UnsetProperties: item.UnsetProperties,
+			}
+			if strings.TrimSpace(item.Title) != "" {
+				t := item.Title
+				upd.Title = &t
+			}
+			if len(item.ContentJSON) > 0 && string(bytes.TrimSpace(item.ContentJSON)) != "null" {
+				raw := append(json.RawMessage(nil), item.ContentJSON...)
+				upd.ContentJSON = &raw
+			}
+			rec, err := s.UpdateCollectionRecord(ctx, col.ID, targetID, upd)
+			if err != nil {
+				return nil, err
+			}
+			updatedCnt++
+			outcomes = append(outcomes, pendingOutcome{action: "updated", recID: rec.ID})
+			if _, seen := touchedSet[rec.ID]; !seen {
+				touchedSet[rec.ID] = struct{}{}
+				touchedIDs = append(touchedIDs, rec.ID)
+			}
+			if tKey := strings.ToLower(strings.TrimSpace(rec.Title)); tKey != "" {
+				byTitle[tKey] = rec.ID
+			}
+			if matchProp != nil {
+				if pKey := normalizeUpsertMatchValue(rec.Properties[matchProp.Name]); pKey != "" {
+					byPropKey[pKey] = rec.ID
+				}
+			}
+			continue
+		}
+
+		createIn := CreateCollectionRecordInput{
+			ID:          item.ID,
+			Title:       item.Title,
+			ContentJSON: item.ContentJSON,
+			Properties:  item.Properties,
+		}
+		if item.Content != nil {
+			createIn.Content = *item.Content
+		}
+		if item.Pinned != nil {
+			createIn.Pinned = *item.Pinned
+		}
+		if item.Tags != nil {
+			createIn.Tags = append([]string(nil), (*item.Tags)...)
+		}
+		rec, err := s.CreateCollectionRecord(ctx, col.ID, createIn)
+		if err != nil {
+			return nil, err
+		}
+		createdCnt++
+		outcomes = append(outcomes, pendingOutcome{action: "created", recID: rec.ID})
+		if _, seen := touchedSet[rec.ID]; !seen {
+			touchedSet[rec.ID] = struct{}{}
+			touchedIDs = append(touchedIDs, rec.ID)
+		}
+		byID[rec.ID] = rec.ID
+		if tKey := strings.ToLower(strings.TrimSpace(rec.Title)); tKey != "" {
+			byTitle[tKey] = rec.ID
+		}
+		if matchProp != nil {
+			if pKey := normalizeUpsertMatchValue(rec.Properties[matchProp.Name]); pKey != "" {
+				byPropKey[pKey] = rec.ID
+			}
+		}
+	}
+
+	// Final cross-link pass so mutually-linked records created earlier in this batch bind targetId immediately.
+	for _, rid := range touchedIDs {
+		_, _ = s.ResolvePendingLinksForNote(ctx, rid)
+	}
+
+	finalRecords := make([]UpsertCollectionRecordOutcome, 0, len(outcomes))
+	recCache := make(map[string]CollectionRecord, len(touchedIDs))
+	for _, out := range outcomes {
+		rec, ok := recCache[out.recID]
+		if !ok {
+			fetched, err := s.GetCollectionRecord(ctx, col.ID, out.recID)
+			if err != nil {
+				return nil, err
+			}
+			rec = *fetched
+			recCache[out.recID] = rec
+		}
+		finalRecords = append(finalRecords, UpsertCollectionRecordOutcome{
+			Action: out.action,
+			Record: rec,
+		})
+	}
+
+	res := &UpsertCollectionRecordsResult{
+		CollectionID:   col.ID,
+		CollectionName: col.Name,
+		MatchBy:        matchBy,
+		Total:          len(finalRecords),
+		Created:        createdCnt,
+		Updated:        updatedCnt,
+		Records:        finalRecords,
+	}
+	if matchProp != nil {
+		res.MatchProperty = matchProp.Name
+	}
+	return res, nil
 }

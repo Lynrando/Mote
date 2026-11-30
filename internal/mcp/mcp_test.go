@@ -76,19 +76,55 @@ func TestMCPStreamableHTTPAllToolsAndResources(t *testing.T) {
 	rawTools, _ := json.Marshal(listResp.Result)
 	var toolsPayload struct {
 		Tools []struct {
-			Name string `json:"name"`
+			Name        string `json:"name"`
+			Annotations *struct {
+				ReadOnlyHint    *bool `json:"readOnlyHint"`
+				DestructiveHint *bool `json:"destructiveHint"`
+				IdempotentHint  *bool `json:"idempotentHint"`
+				OpenWorldHint   *bool `json:"openWorldHint"`
+			} `json:"annotations"`
 		} `json:"tools"`
 	}
 	_ = json.Unmarshal(rawTools, &toolsPayload)
-	if len(toolsPayload.Tools) != 78 {
-		t.Fatalf("expected 78 MCP tools, got %d", len(toolsPayload.Tools))
+	if len(toolsPayload.Tools) != 79 {
+		t.Fatalf("expected 79 MCP tools, got %d", len(toolsPayload.Tools))
 	}
 	toolNames := make(map[string]bool, len(toolsPayload.Tools))
 	for _, tl := range toolsPayload.Tools {
 		toolNames[tl.Name] = true
+		if tl.Annotations == nil || tl.Annotations.ReadOnlyHint == nil || tl.Annotations.DestructiveHint == nil || tl.Annotations.IdempotentHint == nil || tl.Annotations.OpenWorldHint == nil {
+			t.Fatalf("tool %q missing complete MCP annotations: %+v", tl.Name, tl.Annotations)
+		}
+		if *tl.Annotations.OpenWorldHint {
+			t.Fatalf("local-first tool %q must declare openWorldHint=false", tl.Name)
+		}
+		isReadTool := strings.HasPrefix(tl.Name, "list_") ||
+			strings.HasPrefix(tl.Name, "get_") ||
+			strings.HasPrefix(tl.Name, "search_") ||
+			strings.HasSuffix(tl.Name, "_list") ||
+			strings.HasSuffix(tl.Name, "_get")
+		if isReadTool {
+			if !*tl.Annotations.ReadOnlyHint || *tl.Annotations.DestructiveHint {
+				t.Fatalf("read-only tool %q must have readOnlyHint=true, destructiveHint=false (got ro=%v dest=%v)",
+					tl.Name, *tl.Annotations.ReadOnlyHint, *tl.Annotations.DestructiveHint)
+			}
+		} else if *tl.Annotations.ReadOnlyHint {
+			t.Fatalf("mutating tool %q must have readOnlyHint=false", tl.Name)
+		}
+		isDestructiveTool := strings.HasPrefix(tl.Name, "delete_") ||
+			strings.HasPrefix(tl.Name, "clear_") ||
+			strings.HasPrefix(tl.Name, "detach_") ||
+			strings.HasSuffix(tl.Name, "_delete") ||
+			tl.Name == "restore_note_revision"
+		if isDestructiveTool && !*tl.Annotations.DestructiveHint {
+			t.Fatalf("destructive tool %q must have destructiveHint=true", tl.Name)
+		}
+		if !isDestructiveTool && *tl.Annotations.DestructiveHint {
+			t.Fatalf("non-destructive tool %q must have destructiveHint=false", tl.Name)
+		}
 	}
-	if !toolNames["collection_template_list"] || !toolNames["collection_template_create"] || !toolNames["collection_template_update"] || !toolNames["collection_template_delete"] || !toolNames["collection_template_set_default"] || !toolNames["collection_template_instantiate"] || !toolNames["get_backlinks"] || !toolNames["list_whiteboards"] || !toolNames["create_whiteboard"] || !toolNames["attach_note_to_whiteboard"] || !toolNames["seed_demo_workspace"] {
-		t.Fatalf("expected collection template, backlink, whiteboard, and demo tools in tools/list, got %v", toolNames)
+	if !toolNames["upsert_collection_records"] || !toolNames["collection_template_list"] || !toolNames["collection_template_create"] || !toolNames["collection_template_update"] || !toolNames["collection_template_delete"] || !toolNames["collection_template_set_default"] || !toolNames["collection_template_instantiate"] || !toolNames["get_backlinks"] || !toolNames["list_whiteboards"] || !toolNames["create_whiteboard"] || !toolNames["attach_note_to_whiteboard"] || !toolNames["seed_demo_workspace"] {
+		t.Fatalf("expected upsert, collection template, backlink, whiteboard, and demo tools in tools/list, got %v", toolNames)
 	}
 
 	// 3. create_folder -> create_note -> append_note -> get_note -> resources/read
@@ -494,8 +530,8 @@ func TestMCPStdioDirectZeroServerWorkflow(t *testing.T) {
 		} `json:"tools"`
 	}
 	_ = json.Unmarshal(rawTools, &toolList)
-	if len(toolList.Tools) != 78 {
-		t.Fatalf("expected 78 tools in RunStdioDirect, got %d", len(toolList.Tools))
+	if len(toolList.Tools) != 79 {
+		t.Fatalf("expected 79 tools in RunStdioDirect, got %d", len(toolList.Tools))
 	}
 
 	// Extract created note ID and whiteboard ID

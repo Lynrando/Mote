@@ -453,7 +453,7 @@ func (s *Service) ensureDemoCollectionAndViews(ctx context.Context) (bool, int, 
 		{
 			ID:         demoPropLastUpdatedID,
 			Name:       "Last Updated",
-			Type:       "last_edited_time",
+			Type:       model.PropTypeUpdatedTime,
 			Visibility: model.PropVisibilityAlwaysHide,
 			SortOrder:  "a8",
 		},

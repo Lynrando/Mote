@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Lynrando/Mote/internal/tiptap"
 )
@@ -691,5 +692,54 @@ func TestMoteWhiteboardNodeCompatibility(t *testing.T) {
 	wantIDLine := "> [白板: 0195a3bc-2222-7000-8000-000000000002]"
 	if !strings.Contains(md, wantTitleLine) || !strings.Contains(md, wantIDLine) {
 		t.Fatalf("unexpected DocToMarkdown output:\n%s", md)
+	}
+}
+
+func TestUTF8ChineseBoldEdgeSpacesNoTruncation(t *testing.T) {
+	// Characters like 内 (E5 86 85), 情 (E6 83 85), 动 (E5 8A A8), 会 (E4 BC 9A),
+	// 国 (E5 9B BD), 品 (E5 93 81), 名 (E5 90 8D), 仅/全/定/度/作/值/出/单/图 etc.
+	// include trailing UTF-8 bytes 0x85 (U+0085 NEL) or 0xA0 (U+00A0 NBSP), which
+	// previously got truncated when byte-indexed with unicode.IsSpace(rune(s[i])).
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "repro1_chinese_bold_ending_with_nei",
+			in:   "**单票最大回撤应压在 15% 以内**。",
+			want: "**单票最大回撤应压在 15% 以内**。",
+		},
+		{
+			name: "repro2_chinese_bold_ending_with_qing",
+			in:   "**独立行情**（中小盘单一主力）",
+			want: "**独立行情**（中小盘单一主力）",
+		},
+		{
+			name: "utf8_trailing_0x85_and_0xA0_across_marks",
+			in:   "**核心内**、*行情*、~~大作~~、==高估值==、**多维度**。",
+			want: "**核心内**、*行情*、~~大作~~、==高估值==、**多维度**。",
+		},
+		{
+			name: "preserve_actual_edge_spaces_around_cjk_bold",
+			in:   "前 **独立行情** 后",
+			want: "前 **独立行情** 后",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := tiptap.MarkdownToDocBytes(tc.in)
+			got := tiptap.DocToMarkdown(doc)
+			if !utf8.ValidString(got) {
+				t.Fatalf("DocToMarkdown produced invalid UTF-8: %q (hex=%x)", got, []byte(got))
+			}
+			if strings.ContainsRune(got, utf8.RuneError) {
+				t.Fatalf("DocToMarkdown produced replacement rune U+FFFD: %q", got)
+			}
+			if got != tc.want {
+				t.Fatalf("DocToMarkdown(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
 	}
 }

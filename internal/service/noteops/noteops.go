@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Lynrando/Mote/internal/model"
@@ -60,6 +61,7 @@ type Service struct {
 	nowFn            func() time.Time
 	revisionInterval time.Duration
 	maxRevisions     int
+	linkResolveMu    sync.Mutex
 }
 
 // NewService constructs a noteops Service.
@@ -1648,7 +1650,8 @@ func (s *Service) UpdateNote(ctx context.Context, idOrPrefix string, in UpdateNo
 
 	if updated.DeletedAt == nil && (effectiveNoteTitle(*existing) != effectiveNoteTitle(updated) ||
 		!ptrEqual(existing.FolderID, updated.FolderID) ||
-		!ptrEqual(existing.DatabaseID, updated.DatabaseID)) {
+		!ptrEqual(existing.DatabaseID, updated.DatabaseID) ||
+		in.ContentJSON != nil || in.Content != nil) {
 		_, _ = s.ResolvePendingLinksForNote(ctx, updated.ID)
 	}
 
