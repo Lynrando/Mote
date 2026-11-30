@@ -576,6 +576,15 @@ func copyStreamToFile(r io.Reader, destPath string, mode os.FileMode) error {
 		_ = os.Remove(destPath)
 		return err
 	}
+	if mode != 0 {
+		// OpenFile ignores mode when destPath already exists (e.g. os.CreateTemp's 0600 file),
+		// and umask may restrict newly created files. Explicitly apply the requested mode.
+		if err := out.Chmod(mode); err != nil {
+			_ = out.Close()
+			_ = os.Remove(destPath)
+			return err
+		}
+	}
 	if err := out.Sync(); err != nil {
 		_ = out.Close()
 		_ = os.Remove(destPath)
@@ -585,6 +594,13 @@ func copyStreamToFile(r io.Reader, destPath string, mode os.FileMode) error {
 }
 
 func replaceExecutableAtomic(targetPath, newBinPath, goos string) error {
+	targetMode := os.FileMode(0o755)
+	if info, statErr := os.Stat(targetPath); statErr == nil {
+		if perm := info.Mode().Perm(); perm&0o111 != 0 {
+			targetMode = perm | 0o700
+		}
+	}
+
 	dir := filepath.Dir(targetPath)
 	tmpFile, err := os.CreateTemp(dir, ".mote-upgrade-*.tmp")
 	if err != nil {
@@ -598,7 +614,7 @@ func replaceExecutableAtomic(targetPath, newBinPath, goos string) error {
 		_ = os.Remove(stagedPath)
 		return err
 	}
-	err = copyStreamToFile(src, stagedPath, 0o755)
+	err = copyStreamToFile(src, stagedPath, targetMode)
 	_ = src.Close()
 	if err != nil {
 		_ = os.Remove(stagedPath)
