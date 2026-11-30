@@ -513,6 +513,35 @@ func TestSettingsSyncFolderPickerPersistsAndDisconnects(t *testing.T) {
 	if !tt.HasText("Local only") || !tt.HasText("Choose…") {
 		t.Fatalf("expected Settings to return to Local only / Choose… after Disconnect; texts=%v", tt.Texts())
 	}
+
+	// Pressing Esc inside inline sync-folder editor must cancel ONLY the inline editor (keeping Settings open),
+	// and submitting an empty path must surface an honest error toast instead of silently ignoring.
+	st := fx.app.settingsUI()
+	settingsStateMu.Lock()
+	st.editingSyncDir = true
+	st.syncDirDraft = "   "
+	settingsStateMu.Unlock()
+	tt.Frame()
+
+	if err := tt.Click("Save"); err != nil {
+		t.Fatalf("click inline Save with empty path: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Sync folder path cannot be empty") {
+		t.Fatalf("expected honest error toast on empty sync folder submit; texts=%v", tt.Texts())
+	}
+	// Pressing Esc immediately cancels ONLY the inline editor without closing Settings.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if fx.app.route != RouteSettings {
+		t.Fatalf("Esc inside Settings inline sync-folder editor must NOT close Settings, got route=%v", fx.app.route)
+	}
+	settingsStateMu.Lock()
+	stillEditing := st.editingSyncDir
+	settingsStateMu.Unlock()
+	if stillEditing {
+		t.Fatal("expected Esc to cancel inline sync-folder editor")
+	}
 }
 
 func TestSettingsTrashCollectionRecoveryAndDestructiveEnterSafety(t *testing.T) {

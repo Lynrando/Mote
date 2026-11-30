@@ -16,16 +16,15 @@ type pendingSyncActionKind uint8
 const (
 	pendingSyncNone pendingSyncActionKind = iota
 	pendingSyncConfigure
-	pendingSyncDisconnect
 )
 
 type syncUIState struct {
 	mgr *syncfolder.Manager
 
-	pendingKind     pendingSyncActionKind
-	pendingDir      string
-	pendingKeepOpen bool
-	pendingToast    string
+	pendingKind           pendingSyncActionKind
+	pendingDir            string
+	pendingFromOnboarding bool
+	pendingToast          string
 }
 
 var (
@@ -180,12 +179,12 @@ func (a *App) TriggerSyncNow() {
 	}()
 }
 
-func (a *App) queueSyncConfigureFromBackground(rawDir string, keepOnboarding bool, toastTitle string) {
+func (a *App) queueSyncConfigureFromBackground(rawDir string, fromOnboarding bool, toastTitle string) {
 	st := a.syncCtrl()
 	syncCtrlMu.Lock()
 	st.pendingKind = pendingSyncConfigure
 	st.pendingDir = rawDir
-	st.pendingKeepOpen = keepOnboarding
+	st.pendingFromOnboarding = fromOnboarding
 	st.pendingToast = toastTitle
 	syncCtrlMu.Unlock()
 	if a.st != nil {
@@ -198,26 +197,19 @@ func (a *App) applyPendingSyncAction() {
 	syncCtrlMu.Lock()
 	kind := st.pendingKind
 	dir := st.pendingDir
-	keepOpen := st.pendingKeepOpen
+	fromOnboarding := st.pendingFromOnboarding
 	toastTitle := st.pendingToast
 	st.pendingKind = pendingSyncNone
 	st.pendingDir = ""
-	st.pendingKeepOpen = false
+	st.pendingFromOnboarding = false
 	st.pendingToast = ""
 	syncCtrlMu.Unlock()
 
-	switch kind {
-	case pendingSyncConfigure:
-		if keepOpen {
+	if kind == pendingSyncConfigure {
+		if fromOnboarding {
 			a.applyOnboardingSyncDir(dir)
 		} else {
 			a.applySettingsSyncDir(dir, toastTitle)
-		}
-	case pendingSyncDisconnect:
-		if err := a.DisconnectSync(); err != nil {
-			a.ToastError("Failed to disconnect sync folder", err.Error())
-		} else {
-			a.ToastSuccess("Sync folder disconnected", "Notes stay stored locally.")
 		}
 	}
 }

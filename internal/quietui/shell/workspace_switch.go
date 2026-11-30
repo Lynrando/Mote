@@ -126,19 +126,6 @@ func (a *App) ActiveOrProposedDataDir() string {
 	return config.DefaultDataDir()
 }
 
-func (a *App) queueWorkspaceSwitchFromBackground(targetDir string, opts WorkspaceSwitchOptions, successToastTitle string) {
-	wc := a.workspaceCoord()
-	workspaceCoordMu.Lock()
-	wc.pendingSwitch = true
-	wc.pendingSwitchDir = targetDir
-	wc.pendingSwitchOpts = opts
-	wc.pendingSwitchToast = successToastTitle
-	workspaceCoordMu.Unlock()
-	if a.st != nil {
-		a.st.Invalidate()
-	}
-}
-
 func (a *App) applyPendingWorkspaceSwitch() {
 	wc := a.workspaceCoord()
 	workspaceCoordMu.Lock()
@@ -360,15 +347,16 @@ func (a *App) ResetAfterWorkspaceSwitch(keepOnboarding bool) {
 	if keepOnboarding {
 		existingPopulated := a.st != nil && !isFirstRunEmptyWorkspace(a.st.Snapshot(), a.st.Prefs())
 		onboardingStateMu.Lock()
+		wasExistingSyncVault := ob.syncDirExisting && activeSyncDir != ""
 		ob.syncDirOverride = activeSyncDir
 		ob.syncDirDraft = activeSyncDir
 		ob.editingSyncDir = false
 		ob.syncDirSaved = activeSyncDir != ""
-		ob.syncDirExisting = existingPopulated && activeSyncDir != ""
+		ob.syncDirExisting = wasExistingSyncVault || (existingPopulated && activeSyncDir != "")
 		ob.syncDirTouched = false
 		ob.hotkeyModified = false
 		ob.hotkeyOverrideVal = ""
-		if existingPopulated {
+		if existingPopulated || wasExistingSyncVault {
 			ob.seedDemoAllowed = false
 			ob.seedDemoEnabled = false
 		}

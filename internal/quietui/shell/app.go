@@ -855,6 +855,35 @@ func sameNoteContent(detail *noteops.NoteDetail, title string, rawJSON json.RawM
 	return bytes.Equal(normalizedNoteJSON(detailTrim), normalizedNoteJSON(rawTrim))
 }
 
+func (a *App) maybeQueueExternalActiveNoteReload(ops *noteops.Service, activeID string, lastSavedTitle string, lastSavedJSON json.RawMessage, pendingTitle string, pendingJSON json.RawMessage, savingTitle string, savingJSON json.RawMessage) {
+	detail, err := ops.GetNote(context.Background(), activeID)
+	if err != nil || detail == nil {
+		return
+	}
+	matchesLocal := sameNoteContent(detail, lastSavedTitle, lastSavedJSON) ||
+		sameNoteContent(detail, pendingTitle, pendingJSON) ||
+		(len(savingJSON) > 0 && sameNoteContent(detail, savingTitle, savingJSON))
+	if matchesLocal {
+		return
+	}
+	a.mu.Lock()
+	stillExternal := !a.closed &&
+		a.activeNoteID == activeID &&
+		!a.noteDirty &&
+		!a.noteSaving &&
+		a.noteSavingCount == 0 &&
+		!sameNoteContent(detail, a.noteLastSavedTitle, a.noteLastSavedJSON) &&
+		!sameNoteContent(detail, a.notePendingTitle, a.notePendingJSON) &&
+		!(len(a.noteSavingJSON) > 0 && sameNoteContent(detail, a.noteSavingTitle, a.noteSavingJSON))
+	if stillExternal {
+		a.extReloadNote = detail
+	}
+	a.mu.Unlock()
+	if stillExternal {
+		a.st.Invalidate()
+	}
+}
+
 func (a *App) onWorkspaceChangeEvent(ev model.ChangeEvent) {
 	if ev.Entity == "workspace" && ev.Action == "sync" {
 		a.mu.Lock()
@@ -875,18 +904,7 @@ func (a *App) onWorkspaceChangeEvent(ev model.ChangeEvent) {
 		if !closed && activeID != "" {
 			if ops := a.st.NoteOps(); ops != nil {
 				if !dirty && !saving {
-					if detail, err := ops.GetNote(context.Background(), activeID); err == nil && detail != nil {
-						matchesLocal := sameNoteContent(detail, lastSavedTitle, lastSavedJSON) ||
-							sameNoteContent(detail, pendingTitle, pendingJSON) ||
-							(len(savingJSON) > 0 && sameNoteContent(detail, savingTitle, savingJSON))
-						if !matchesLocal {
-							a.mu.Lock()
-							if !a.closed && a.activeNoteID == activeID && !a.noteDirty && !a.noteSaving && a.noteSavingCount == 0 {
-								a.extReloadNote = detail
-							}
-							a.mu.Unlock()
-						}
-					}
+					a.maybeQueueExternalActiveNoteReload(ops, activeID, lastSavedTitle, lastSavedJSON, pendingTitle, pendingJSON, savingTitle, savingJSON)
 				}
 				if bl, err := ops.GetBacklinks(context.Background(), activeID); err == nil && bl != nil {
 					a.mu.Lock()
@@ -926,30 +944,7 @@ func (a *App) onWorkspaceChangeEvent(ev model.ChangeEvent) {
 		// Never reload while a local save is pending or in flight, or when the fetched
 		// content matches our own saved / pending / saving snapshot.
 		if ev.ID == activeID && ev.Action == "upsert" && !dirty && !saving {
-			detail, err := ops.GetNote(context.Background(), activeID)
-			if err == nil && detail != nil {
-				matchesLocal := sameNoteContent(detail, lastSavedTitle, lastSavedJSON) ||
-					sameNoteContent(detail, pendingTitle, pendingJSON) ||
-					(len(savingJSON) > 0 && sameNoteContent(detail, savingTitle, savingJSON))
-				if !matchesLocal {
-					a.mu.Lock()
-					stillExternal := !a.closed &&
-						a.activeNoteID == activeID &&
-						!a.noteDirty &&
-						!a.noteSaving &&
-						a.noteSavingCount == 0 &&
-						!sameNoteContent(detail, a.noteLastSavedTitle, a.noteLastSavedJSON) &&
-						!sameNoteContent(detail, a.notePendingTitle, a.notePendingJSON) &&
-						!(len(a.noteSavingJSON) > 0 && sameNoteContent(detail, a.noteSavingTitle, a.noteSavingJSON))
-					if stillExternal {
-						a.extReloadNote = detail
-					}
-					a.mu.Unlock()
-					if stillExternal {
-						a.st.Invalidate()
-					}
-				}
-			}
+			a.maybeQueueExternalActiveNoteReload(ops, activeID, lastSavedTitle, lastSavedJSON, pendingTitle, pendingJSON, savingTitle, savingJSON)
 		} else if ev.ID != activeID {
 			if bl, err := ops.GetBacklinks(context.Background(), activeID); err == nil && bl != nil {
 				a.mu.Lock()
@@ -1446,6 +1441,9 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 	// so nested surfaces (Standalone/Embedded Whiteboard, BlockEditor, inline editors)
 	// receive Esc cleanly when no shell toast/menu/dialog/batch-mode/settings is active.
 	if a.hasShellEscTarget() && c.Shortcut(0, ui.KeyEscape) {
+		if a.route == RouteSettings && a.cancelSettingsInlineEdit() {
+			return
+		}
 		if a.dismissFrontToast() {
 			return
 		}

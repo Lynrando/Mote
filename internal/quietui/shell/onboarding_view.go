@@ -218,11 +218,6 @@ func (a *App) SetOnboardingSyncDirPicker(fn func() (string, error)) {
 	onboardingStateMu.Unlock()
 }
 
-// SetOnboardingDataDirPicker is an alias for SetOnboardingSyncDirPicker.
-func (a *App) SetOnboardingDataDirPicker(fn func() (string, error)) {
-	a.SetOnboardingSyncDirPicker(fn)
-}
-
 // SetOnboardingImportPicker overrides the native directory/file picker used by Step 2 "Import folder…"
 // (primarily for deterministic headless tests).
 func (a *App) SetOnboardingImportPicker(fn func() (string, error)) {
@@ -893,6 +888,7 @@ func (a *App) triggerOnboardingSyncDirPick(currentDir string) {
 func (a *App) applyOnboardingSyncDir(raw string) {
 	clean := strings.TrimSpace(raw)
 	if clean == "" {
+		a.ToastError("Sync folder path cannot be empty", "Enter a folder path or press Esc to cancel.")
 		return
 	}
 

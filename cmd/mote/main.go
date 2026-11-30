@@ -368,7 +368,6 @@ func buildLocalStackWithSettings(ctx context.Context, cfg *config.Config, deskto
 		_ = store.Close()
 		return nil, fmt.Errorf("init sync folder manager: %w", err)
 	}
-	syncMgr.Start(ctx)
 
 	ver, _ := resolvedVersionInfo()
 	srv := server.New(server.Dependencies{
@@ -414,6 +413,9 @@ func runServe(args []string) error {
 		return err
 	}
 	defer stack.close()
+	if stack.syncMgr != nil {
+		stack.syncMgr.Start(ctx)
+	}
 
 	return stack.server.ListenAndServe(ctx)
 }

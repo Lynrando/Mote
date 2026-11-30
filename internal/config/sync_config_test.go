@@ -18,9 +18,15 @@ func TestSyncConfigRoundTripValidationAndDeviceID(t *testing.T) {
 	dataDir := filepath.Join(t.TempDir(), "mote-local")
 	syncDir := filepath.Join(t.TempDir(), "google-drive-sync")
 
-	// Reject setting syncDir == dataDir.
+	// Reject setting syncDir == dataDir, syncDir inside dataDir, or dataDir inside syncDir.
 	if _, err := config.SaveSyncConfig(dataDir, config.SyncConfig{SyncDir: dataDir, Enabled: true}); err == nil {
 		t.Fatal("expected error when sync_dir equals local data_dir")
+	}
+	if _, err := config.SaveSyncConfig(dataDir, config.SyncConfig{SyncDir: filepath.Join(dataDir, "nested-sync"), Enabled: true}); err == nil {
+		t.Fatal("expected error when sync_dir is nested inside local data_dir")
+	}
+	if _, err := config.SaveSyncConfig(dataDir, config.SyncConfig{SyncDir: filepath.Dir(dataDir), Enabled: true}); err == nil {
+		t.Fatal("expected error when sync_dir contains local data_dir")
 	}
 
 	saved, err := config.SaveSyncConfig(dataDir, config.SyncConfig{SyncDir: syncDir, Enabled: true})

@@ -73,9 +73,27 @@ func (a *App) SetSettingsSyncDirPicker(fn func() (string, error)) {
 	settingsStateMu.Unlock()
 }
 
-// SetSettingsDataDirPicker is an alias for SetSettingsSyncDirPicker.
-func (a *App) SetSettingsDataDirPicker(fn func() (string, error)) {
-	a.SetSettingsSyncDirPicker(fn)
+// cancelSettingsInlineEdit cancels an active inline editor or shortcut recorder inside Settings
+// (for layered Esc dismissal so Esc exits the inline edit before closing Settings).
+func (a *App) cancelSettingsInlineEdit() bool {
+	st := a.settingsUI()
+	settingsStateMu.Lock()
+	handled := false
+	if st.editingSyncDir {
+		st.editingSyncDir = false
+		st.syncDirFocus = false
+		handled = true
+	} else if st.hotkeyRecording {
+		st.hotkeyRecording = false
+		st.hotkeyNeedFocus = false
+		st.hotkeyErr = ""
+		handled = true
+	}
+	settingsStateMu.Unlock()
+	if handled && a.st != nil {
+		a.st.Invalidate()
+	}
+	return handled
 }
 
 func (a *App) resetSettingsTransientUI() {
@@ -804,6 +822,7 @@ func (a *App) triggerSettingsSyncDirPick(currentDir string) {
 func (a *App) applySettingsSyncDir(raw string, toastTitle string) {
 	clean := strings.TrimSpace(raw)
 	if clean == "" {
+		a.ToastError("Sync folder path cannot be empty", "Enter a folder path or click Cancel.")
 		return
 	}
 	savedDir, _, err := a.ConfigureSyncDir(clean)

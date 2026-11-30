@@ -2,6 +2,7 @@ package syncfolder
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -93,6 +94,14 @@ func New(opts Options) (*Manager, error) {
 	}
 	if enabled {
 		m.status.State = StateIdle
+		if vid, err := opts.Store.GetSyncMeta(context.Background(), "vault_id"); err == nil && vid != "" {
+			m.status.VaultID = vid
+		}
+		if tsRaw, err := opts.Store.GetSyncMeta(context.Background(), "last_synced_at"); err == nil && tsRaw != "" {
+			if ts, pErr := strconv.ParseInt(tsRaw, 10, 64); pErr == nil && ts > 0 {
+				m.status.LastSyncedAt = ts
+			}
+		}
 		_ = opts.Store.EnableSyncCapture(context.Background(), devID)
 	} else {
 		opts.Store.DisableSyncCapture()
@@ -175,15 +184,29 @@ func (m *Manager) SyncDir() string {
 }
 
 // Reconfigure live-switches or disables the Sync Folder without restarting Mote or moving mote.db.
-// Persists <data_dir>/sync.json and immediately performs an initial sync pass when enabled.
+// Validates the target folder and manifest BEFORE persisting <data_dir>/sync.json or mutating active state,
+// then immediately performs an initial sync pass when enabled.
 func (m *Manager) Reconfigure(ctx context.Context, rawSyncDir string) (*SyncReport, error) {
 	trimmed := strings.TrimSpace(rawSyncDir)
 	if trimmed == "" {
 		return nil, m.Disconnect(ctx)
 	}
 
+	validDir, err := config.ValidateSyncDirCandidate(m.dataDir, trimmed)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(validDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create sync folder: %w", err)
+	}
+	// Verify or initialize manifest BEFORE persisting sync.json so a corrupt/incomplete target
+	// never breaks an existing working configuration.
+	if _, err := ensureManifest(validDir, m.deviceID); err != nil {
+		return nil, err
+	}
+
 	saved, err := config.SaveSyncConfig(m.dataDir, config.SyncConfig{
-		SyncDir: trimmed,
+		SyncDir: validDir,
 		Enabled: true,
 	})
 	if err != nil {
@@ -193,7 +216,12 @@ func (m *Manager) Reconfigure(ctx context.Context, rawSyncDir string) (*SyncRepo
 	m.syncMu.Lock()
 	m.mu.Lock()
 	prevDir := m.syncDir
-	changedDir := !config.SameDataDirPath(prevDir, saved.SyncDir)
+	if prevDir == "" {
+		if lastDir, _ := m.store.GetSyncMeta(ctx, "last_sync_dir"); lastDir != "" {
+			prevDir = lastDir
+		}
+	}
+	changedDir := prevDir != "" && !config.SameDataDirPath(prevDir, saved.SyncDir)
 	m.syncDir = saved.SyncDir
 	m.enabled = true
 	m.status.Enabled = true
@@ -203,10 +231,13 @@ func (m *Manager) Reconfigure(ctx context.Context, rawSyncDir string) (*SyncRepo
 	m.mu.Unlock()
 
 	if changedDir {
-		// Preserve entity_state only when staying in the same sync dir; switching to a different sync folder
-		// resets applied-file cursors & baseline flag so existing local entities seed cleanly into the new target.
-		_ = m.store.ResetSyncBookkeeping(ctx, false)
+		// Switching to a different Sync Folder clears applied remote file cursors while preserving
+		// sync_entity_state, sync_tombstones, and sync_outbox; force_seed_all ensures all local entities
+		// seed cleanly into the newly selected target folder.
+		_ = m.store.ResetSyncBookkeeping(ctx)
+		_ = m.store.SetSyncMeta(ctx, "force_seed_all", "1")
 	}
+	_ = m.store.SetSyncMeta(ctx, "last_sync_dir", saved.SyncDir)
 	_ = m.store.EnableSyncCapture(ctx, m.deviceID)
 	m.syncMu.Unlock()
 
@@ -226,6 +257,7 @@ func (m *Manager) Disconnect(ctx context.Context) error {
 
 	m.syncMu.Lock()
 	m.store.DisableSyncCapture()
+	_ = m.store.SetSyncMeta(ctx, "disconnected_at", strconv.FormatInt(time.Now().UnixMilli(), 10))
 	m.mu.Lock()
 	m.syncDir = ""
 	m.enabled = false
@@ -243,7 +275,8 @@ func (m *Manager) Disconnect(ctx context.Context) error {
 }
 
 // FlushOutbox pushes any pending local sync_outbox entries (and missing local blobs) into <sync_dir>
-// without running a full remote pull. Ideal for fast CLI/MCP shutdown flushes.
+// without running a full remote pull. Returns immediately in O(1) when sync_outbox is empty so
+// read-only direct CLI invocations do zero sync-folder I/O.
 func (m *Manager) FlushOutbox(ctx context.Context) (*SyncReport, error) {
 	m.syncMu.Lock()
 	defer m.syncMu.Unlock()
@@ -253,6 +286,14 @@ func (m *Manager) FlushOutbox(ctx context.Context) (*SyncReport, error) {
 	syncDir := m.syncDir
 	m.mu.RUnlock()
 	if !enabled || syncDir == "" {
+		return &SyncReport{}, nil
+	}
+
+	pending, err := m.store.CountSyncOutbox(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if pending == 0 {
 		return &SyncReport{}, nil
 	}
 
@@ -271,20 +312,24 @@ func (m *Manager) FlushOutbox(ctx context.Context) (*SyncReport, error) {
 		m.recordError(err)
 		return rep, err
 	}
-	pushedBlobs, _, err := syncBlobs(ctx, m.store, m.dataDir, syncDir)
-	if err == nil {
-		rep.BlobsPushed = pushedBlobs
+	pushedBlobs, _, malformedBlobs, err := syncBlobs(ctx, m.store, m.dataDir, syncDir)
+	rep.SkippedMalformed += malformedBlobs
+	if err != nil {
+		m.recordError(err)
+		return rep, err
 	}
+	rep.BlobsPushed = pushedBlobs
 	return rep, nil
 }
 
 // SyncNow executes a complete serialized synchronization pass:
 //  1. Ensure/validate <sync_dir>/manifest.json
-//  2. Pull & apply any new remote snapshots and remote device OpLog chunks (idempotent, verified)
-//  3. Seed initial baseline for any local-only entities not yet represented in sync_entity_state
-//  4. Coalesce & flush local sync_outbox into a single immutable gzipped JSONL chunk
-//  5. Sync immutable CAS blobs bidirectionally (<data_dir>/assets ↔ <sync_dir>/blobs)
-//  6. Compact a fresh snapshot if total chunk count exceeds SnapshotThreshold
+//  2. Reconcile any local edits/deletes made while sync was temporarily disconnected
+//  3. Pull & apply any new remote snapshots and remote device OpLog chunks (idempotent, verified)
+//  4. Seed initial baseline for any local-only entities not yet represented in sync_entity_state
+//  5. Coalesce & flush local sync_outbox into a single immutable gzipped JSONL chunk
+//  6. Sync immutable CAS blobs bidirectionally (<data_dir>/assets ↔ <sync_dir>/blobs)
+//  7. Compact a fresh snapshot if total chunk count exceeds SnapshotThreshold
 func (m *Manager) SyncNow(ctx context.Context) (*SyncReport, error) {
 	m.syncMu.Lock()
 	defer m.syncMu.Unlock()
@@ -307,12 +352,15 @@ func (m *Manager) SyncNow(ctx context.Context) (*SyncReport, error) {
 	}
 
 	// If this local DB was previously bound to a different vault_id, clear old applied-file cursors
-	// while keeping local entities intact so both sets merge cleanly without dropping data.
+	// while preserving sync_entity_state, sync_tombstones, and sync_outbox so local data is never
+	// silently overwritten and deletes never resurrect.
 	prevVaultID, _ := m.store.GetSyncMeta(ctx, "vault_id")
 	if prevVaultID != "" && prevVaultID != manifest.VaultID {
-		_ = m.store.ResetSyncBookkeeping(ctx, false)
+		_ = m.store.ResetSyncBookkeeping(ctx)
+		_ = m.store.SetSyncMeta(ctx, "force_seed_all", "1")
 	}
 	_ = m.store.SetSyncMeta(ctx, "vault_id", manifest.VaultID)
+	_ = m.store.SetSyncMeta(ctx, "last_sync_dir", syncDir)
 
 	rep := &SyncReport{
 		VaultID:  manifest.VaultID,
@@ -320,15 +368,28 @@ func (m *Manager) SyncNow(ctx context.Context) (*SyncReport, error) {
 		SyncDir:  syncDir,
 	}
 
+	// 0. If the user edited or deleted notes locally while disconnected, capture those changes
+	// into sync_outbox (advancing head_hlc with BaseHLC = prior synced head) BEFORE pulling remote
+	// chunks so concurrent remote edits trigger conflict preservation instead of silent overwrite.
+	if discRaw, _ := m.store.GetSyncMeta(ctx, "disconnected_at"); discRaw != "" {
+		discAt, _ := strconv.ParseInt(discRaw, 10, 64)
+		if err := m.reconcileOfflineChangesLocked(ctx, discAt); err != nil {
+			m.recordError(err)
+			return rep, err
+		}
+		_ = m.store.SetSyncMeta(ctx, "disconnected_at", "")
+	}
+
 	// 1. Pull remote snapshots + remote device chunks FIRST so joining an existing vault
 	// hydrates before we decide which local entities need initial baseline seeding.
-	if err := m.pullRemoteLocked(ctx, syncDir, rep); err != nil {
+	pulledKeys, err := m.pullRemoteLocked(ctx, syncDir, rep)
+	if err != nil {
 		m.recordError(err)
 		return rep, err
 	}
 
-	// 2. One-time initial baseline seed for pre-existing local entities that have no head_hlc yet.
-	if err := m.seedBaselineIfNeededLocked(ctx, rep); err != nil {
+	// 2. One-time initial baseline seed for pre-existing local entities (or full re-seed when switching vaults).
+	if err := m.seedBaselineIfNeededLocked(ctx, rep, pulledKeys); err != nil {
 		m.recordError(err)
 		return rep, err
 	}
@@ -340,7 +401,8 @@ func (m *Manager) SyncNow(ctx context.Context) (*SyncReport, error) {
 	}
 
 	// 4. Bidirectional immutable CAS blob sync.
-	pushedBlobs, pulledBlobs, err := syncBlobs(ctx, m.store, m.dataDir, syncDir)
+	pushedBlobs, pulledBlobs, malformedBlobs, err := syncBlobs(ctx, m.store, m.dataDir, syncDir)
+	rep.SkippedMalformed += malformedBlobs
 	if err != nil {
 		m.recordError(err)
 		return rep, err
@@ -353,6 +415,7 @@ func (m *Manager) SyncNow(ctx context.Context) (*SyncReport, error) {
 
 	pending, _ := m.store.CountSyncOutbox(ctx)
 	nowMs := time.Now().UnixMilli()
+	_ = m.store.SetSyncMeta(ctx, "last_synced_at", strconv.FormatInt(nowMs, 10))
 
 	m.mu.Lock()
 	m.status.VaultID = manifest.VaultID
@@ -494,10 +557,20 @@ func (m *Manager) emitStatus() {
 	}
 }
 
-func (m *Manager) pullRemoteLocked(ctx context.Context, syncDir string, rep *SyncReport) error {
+func (m *Manager) pullRemoteLocked(ctx context.Context, syncDir string, rep *SyncReport) (map[string]struct{}, error) {
+	pulledKeys := make(map[string]struct{})
 	appliedMap, err := m.store.ListSyncAppliedFiles(ctx)
 	if err != nil {
-		return err
+		return pulledKeys, err
+	}
+
+	// Collect entity keys with unpushed local outbox mutations so snapshot replay distinguishes
+	// genuine concurrent local edits from normal compacted fast-forwards.
+	pendingLocal := make(map[string]struct{})
+	if outboxEntries, oErr := m.store.ListSyncOutbox(ctx, 10000); oErr == nil {
+		for _, e := range outboxEntries {
+			pendingLocal[e.EntityType+"/"+e.EntityID] = struct{}{}
+		}
 	}
 
 	// 1. Apply latest unapplied snapshot first (fast-path hydration for new devices).
@@ -531,7 +604,13 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, syncDir string, rep *Syn
 			var stats applyStats
 			txErr := m.store.WithSyncReplayTx(ctx, func(tx db.Tx) error {
 				var aErr error
-				stats, aErr = applyOpRecordsTx(ctx, m.store, tx, ops)
+				stats, aErr = applyOpRecordsTx(ctx, m.store, tx, ops, applyOptions{
+					fromSnapshot:  true,
+					snapshotHLC:   snap.SnapshotHLC,
+					localDeviceID: m.deviceID,
+					pendingLocal:  pendingLocal,
+					pulledKeys:    pulledKeys,
+				})
 				if aErr != nil {
 					return aErr
 				}
@@ -542,7 +621,7 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, syncDir string, rep *Syn
 				return syncTx.SetSyncMeta(ctx, "last_snapshot_hlc", snap.SnapshotHLC)
 			})
 			if txErr != nil {
-				return fmt.Errorf("apply snapshot %s: %w", name, txErr)
+				return pulledKeys, fmt.Errorf("apply snapshot %s: %w", name, txErr)
 			}
 			rep.PulledSnapshots++
 			rep.PulledOps += stats.appliedOps
@@ -551,21 +630,24 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, syncDir string, rep *Syn
 		}
 	}
 
-	// 2. Scan ops/<device_id>/*.jsonl.gz across ALL devices (including our own device_id if another
-	// reinstall reused it, though normal replay skips already-applied chunks).
+	lastSnapHLC, _ := m.store.GetSyncMeta(ctx, "last_snapshot_hlc")
+
+	// 2. Scan ops/<device_id>/*.jsonl.gz across ALL devices (skipping already-applied chunks
+	// and historical chunks already subsumed by an applied snapshot).
 	opsRoot := filepath.Join(syncDir, "ops")
 	devEntries, err := os.ReadDir(opsRoot)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil
+			return pulledKeys, nil
 		}
-		return err
+		return pulledKeys, err
 	}
 
 	type pendingChunk struct {
 		deviceID string
 		fileName string
 		fullPath string
+		chunkHLC string
 	}
 	var pending []pendingChunk
 
@@ -590,15 +672,14 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, syncDir string, rep *Syn
 				deviceID: devID,
 				fileName: chEnt.Name(),
 				fullPath: filepath.Join(opsRoot, devID, chEnt.Name()),
+				chunkHLC: extractChunkHLC(chEnt.Name()),
 			})
 		}
 	}
 
 	// Sort deterministically by (HLC token in filename, deviceID, fileName) so cross-device causality replays cleanly.
 	sort.Slice(pending, func(i, j int) bool {
-		hi := extractChunkHLC(pending[i].fileName)
-		hj := extractChunkHLC(pending[j].fileName)
-		if cmp := db.CompareHLC(hi, hj); cmp != 0 {
+		if cmp := db.CompareHLC(pending[i].chunkHLC, pending[j].chunkHLC); cmp != 0 {
 			return cmp < 0
 		}
 		if pending[i].deviceID != pending[j].deviceID {
@@ -609,8 +690,17 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, syncDir string, rep *Syn
 
 	for _, ch := range pending {
 		if err := ctx.Err(); err != nil {
-			return err
+			return pulledKeys, err
 		}
+		// Skip historical chunks already completely subsumed by the applied snapshot so fresh joins
+		// do not replay superseded edits and fabricate bogus sync_conflict revisions.
+		if lastSnapHLC != "" && ch.chunkHLC != "" && db.CompareHLC(ch.chunkHLC, lastSnapHLC) <= 0 {
+			_ = m.store.WithSyncReplayTx(ctx, func(tx db.Tx) error {
+				return tx.(db.TxSyncOps).MarkSyncFileApplied(ctx, ch.deviceID, ch.fileName, "subsumed-by-snapshot", time.Now().UnixMilli())
+			})
+			continue
+		}
+
 		ops, shaHex, rErr := readVerifiedChunk(ch.fullPath)
 		if rErr != nil {
 			// Do NOT mark applied; cloud drive may still be downloading this chunk.
@@ -620,7 +710,13 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, syncDir string, rep *Syn
 		var stats applyStats
 		txErr := m.store.WithSyncReplayTx(ctx, func(tx db.Tx) error {
 			var aErr error
-			stats, aErr = applyOpRecordsTx(ctx, m.store, tx, ops)
+			stats, aErr = applyOpRecordsTx(ctx, m.store, tx, ops, applyOptions{
+				fromSnapshot:  false,
+				snapshotHLC:   lastSnapHLC,
+				localDeviceID: m.deviceID,
+				pendingLocal:  pendingLocal,
+				pulledKeys:    pulledKeys,
+			})
 			if aErr != nil {
 				return aErr
 			}
@@ -628,14 +724,19 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, syncDir string, rep *Syn
 			return syncTx.MarkSyncFileApplied(ctx, ch.deviceID, ch.fileName, shaHex, time.Now().UnixMilli())
 		})
 		if txErr != nil {
-			return fmt.Errorf("apply remote chunk %s/%s: %w", ch.deviceID, ch.fileName, txErr)
+			if errors.Is(txErr, errDeferredDependency) {
+				// Parent entity chunk (e.g. comment_thread) has not arrived yet; retry on next pass.
+				rep.SkippedMalformed++
+				continue
+			}
+			return pulledKeys, fmt.Errorf("apply remote chunk %s/%s: %w", ch.deviceID, ch.fileName, txErr)
 		}
 		rep.PulledChunks++
 		rep.PulledOps += stats.appliedOps
 		rep.ConflictsSaved += stats.conflicts
 	}
 
-	return nil
+	return pulledKeys, nil
 }
 
 func extractChunkHLC(fileName string) string {
@@ -649,11 +750,175 @@ func extractChunkHLC(fileName string) string {
 	return stem[first+1 : last]
 }
 
-// seedBaselineIfNeededLocked scans all local tables once per sync folder binding and enqueues
-// any pre-existing local entity that does not yet have a tracked head_hlc in sync_entity_state.
-func (m *Manager) seedBaselineIfNeededLocked(ctx context.Context, rep *SyncReport) error {
-	if seeded, _ := m.store.GetSyncMeta(ctx, "baseline_seeded"); seeded == "1" {
+// walkLocalEntities iterates over every synced local entity across all 11 tables in dependency order,
+// supplying (entityType, entityID, updatedAtMs, payload). updatedAtMs == 0 for tables without updated_at.
+func walkLocalEntities(ctx context.Context, store *db.SQLStore, fn func(entType, entID string, updatedAtMs int64, payload any) error) error {
+	folders, err := store.ListFolders(ctx)
+	if err != nil {
+		return err
+	}
+	for _, f := range folders {
+		if err := fn(db.SyncEntityFolder, f.ID, f.UpdatedAt, f); err != nil {
+			return err
+		}
+	}
+	dbs, err := store.ListDatabases(ctx)
+	if err != nil {
+		return err
+	}
+	for _, d := range dbs {
+		if err := fn(db.SyncEntityDatabase, d.ID, d.UpdatedAt, d); err != nil {
+			return err
+		}
+	}
+	props, err := store.ListPropertyDefs(ctx)
+	if err != nil {
+		return err
+	}
+	for _, p := range props {
+		if err := fn(db.SyncEntityPropertyDef, p.ID, p.UpdatedAt, p); err != nil {
+			return err
+		}
+	}
+	views, err := store.ListViews(ctx)
+	if err != nil {
+		return err
+	}
+	for _, v := range views {
+		if err := fn(db.SyncEntityView, v.ID, v.UpdatedAt, v); err != nil {
+			return err
+		}
+	}
+	notes, err := store.ListNotes(ctx)
+	if err != nil {
+		return err
+	}
+	for _, n := range notes {
+		if err := fn(db.SyncEntityNote, n.ID, n.UpdatedAt, n); err != nil {
+			return err
+		}
+	}
+	npvs, err := store.ListNotePropertyValues(ctx)
+	if err != nil {
+		return err
+	}
+	for _, pv := range npvs {
+		if err := fn(db.SyncEntityNotePropVal, db.NotePropValSyncID(pv.NoteID, pv.PropertyID), 0, pv); err != nil {
+			return err
+		}
+	}
+	blobs, err := store.ListBlobs(ctx)
+	if err != nil {
+		return err
+	}
+	for _, b := range blobs {
+		if err := fn(db.SyncEntityBlob, b.SHA256, b.CreatedAt, b); err != nil {
+			return err
+		}
+	}
+	templates, err := store.ListTemplates(ctx)
+	if err != nil {
+		return err
+	}
+	for _, tpl := range templates {
+		if err := fn(db.SyncEntityTemplate, tpl.ID, tpl.UpdatedAt, tpl); err != nil {
+			return err
+		}
+	}
+	boards, err := store.ListWhiteboards(ctx, true, true)
+	if err != nil {
+		return err
+	}
+	for _, wb := range boards {
+		if err := fn(db.SyncEntityWhiteboard, wb.ID, wb.UpdatedAt, wb); err != nil {
+			return err
+		}
+	}
+	threads, err := store.ListCommentThreads(ctx, true)
+	if err != nil {
+		return err
+	}
+	for _, th := range threads {
+		if err := fn(db.SyncEntityCommentThread, th.ID, th.UpdatedAt, th); err != nil {
+			return err
+		}
+	}
+	messages, err := store.ListCommentMessages(ctx, true)
+	if err != nil {
+		return err
+	}
+	for _, msg := range messages {
+		if err := fn(db.SyncEntityCommentMessage, msg.ID, msg.UpdatedAt, msg); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// reconcileOfflineChangesLocked captures local creations, edits, and permanent deletions made while
+// folder sync was disconnected, advancing head_hlc with BaseHLC = previous synced head BEFORE pulling
+// remote chunks so offline work is preserved and concurrent edits trigger sync_conflict revisions.
+func (m *Manager) reconcileOfflineChangesLocked(ctx context.Context, disconnectedAt int64) error {
+	heads, err := m.store.ListAllSyncEntityHeads(ctx)
+	if err != nil {
+		return err
+	}
+	headSet := make(map[string]struct{}, len(heads))
+	for _, h := range heads {
+		headSet[h.EntityType+"/"+h.EntityID] = struct{}{}
+	}
+	tombs, err := m.store.ListAllSyncTombstones(ctx)
+	if err != nil {
+		return err
+	}
+	tombSet := make(map[string]struct{}, len(tombs))
+	for _, t := range tombs {
+		tombSet[t.EntityType+"/"+t.EntityID] = struct{}{}
+	}
+
+	present := make(map[string]struct{}, len(heads))
+	cutoff := disconnectedAt - 2000 // small clock-jitter margin
+	if cutoff < 0 {
+		cutoff = 0
+	}
+
+	if err := walkLocalEntities(ctx, m.store, func(entType, entID string, updatedAtMs int64, payload any) error {
+		key := entType + "/" + entID
+		present[key] = struct{}{}
+		_, hadHead := headSet[key]
+		if !hadHead || updatedAtMs == 0 || updatedAtMs >= cutoff {
+			return m.store.EnqueueSyncOutboxEntry(ctx, entType, entID, db.SyncOpUpsert, payload)
+		}
 		return nil
+	}); err != nil {
+		return err
+	}
+
+	// Any previously synced entity that disappeared locally while disconnected was permanently deleted.
+	for _, h := range heads {
+		key := h.EntityType + "/" + h.EntityID
+		if _, exists := present[key]; exists {
+			continue
+		}
+		if _, alreadyTomb := tombSet[key]; alreadyTomb {
+			continue
+		}
+		if err := m.store.EnqueueSyncOutboxEntry(ctx, h.EntityType, h.EntityID, db.SyncOpTombstone, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// seedBaselineIfNeededLocked scans all local tables once per sync folder binding and enqueues
+// any pre-existing local entity that does not yet have a tracked head_hlc in sync_entity_state
+// (or all local entities not just pulled from the target folder when switching to a brand-new vault).
+func (m *Manager) seedBaselineIfNeededLocked(ctx context.Context, rep *SyncReport, pulledKeys map[string]struct{}) error {
+	forceAll, _ := m.store.GetSyncMeta(ctx, "force_seed_all")
+	if forceAll != "1" {
+		if seeded, _ := m.store.GetSyncMeta(ctx, "baseline_seeded"); seeded == "1" {
+			return nil
+		}
 	}
 
 	heads, err := m.store.ListAllSyncEntityHeads(ctx)
@@ -665,118 +930,30 @@ func (m *Manager) seedBaselineIfNeededLocked(ctx context.Context, rep *SyncRepor
 		hasHead[h.EntityType+"/"+h.EntityID] = struct{}{}
 	}
 
-	enqueueIfNew := func(entType, entID string, payload any) error {
-		if _, ok := hasHead[entType+"/"+entID]; ok {
-			return nil
+	if err := walkLocalEntities(ctx, m.store, func(entType, entID string, _ int64, payload any) error {
+		key := entType + "/" + entID
+		if forceAll == "1" {
+			if _, fromTarget := pulledKeys[key]; fromTarget {
+				return nil
+			}
+		} else {
+			if _, ok := hasHead[key]; ok {
+				return nil
+			}
 		}
 		if err := m.store.EnqueueSyncOutboxEntry(ctx, entType, entID, db.SyncOpUpsert, payload); err != nil {
 			return err
 		}
-		hasHead[entType+"/"+entID] = struct{}{}
+		hasHead[key] = struct{}{}
 		rep.BaselineSeeded++
 		return nil
+	}); err != nil {
+		return err
 	}
 
-	folders, err := m.store.ListFolders(ctx)
-	if err != nil {
-		return err
+	if forceAll == "1" {
+		_ = m.store.SetSyncMeta(ctx, "force_seed_all", "")
 	}
-	for _, f := range folders {
-		if err := enqueueIfNew(db.SyncEntityFolder, f.ID, f); err != nil {
-			return err
-		}
-	}
-	dbs, err := m.store.ListDatabases(ctx)
-	if err != nil {
-		return err
-	}
-	for _, d := range dbs {
-		if err := enqueueIfNew(db.SyncEntityDatabase, d.ID, d); err != nil {
-			return err
-		}
-	}
-	props, err := m.store.ListPropertyDefs(ctx)
-	if err != nil {
-		return err
-	}
-	for _, p := range props {
-		if err := enqueueIfNew(db.SyncEntityPropertyDef, p.ID, p); err != nil {
-			return err
-		}
-	}
-	views, err := m.store.ListViews(ctx)
-	if err != nil {
-		return err
-	}
-	for _, v := range views {
-		if err := enqueueIfNew(db.SyncEntityView, v.ID, v); err != nil {
-			return err
-		}
-	}
-	notes, err := m.store.ListNotes(ctx)
-	if err != nil {
-		return err
-	}
-	for _, n := range notes {
-		if err := enqueueIfNew(db.SyncEntityNote, n.ID, n); err != nil {
-			return err
-		}
-	}
-	npvs, err := m.store.ListNotePropertyValues(ctx)
-	if err != nil {
-		return err
-	}
-	for _, pv := range npvs {
-		if err := enqueueIfNew(db.SyncEntityNotePropVal, db.NotePropValSyncID(pv.NoteID, pv.PropertyID), pv); err != nil {
-			return err
-		}
-	}
-	blobs, err := m.store.ListBlobs(ctx)
-	if err != nil {
-		return err
-	}
-	for _, b := range blobs {
-		if err := enqueueIfNew(db.SyncEntityBlob, b.SHA256, b); err != nil {
-			return err
-		}
-	}
-	templates, err := m.store.ListTemplates(ctx)
-	if err != nil {
-		return err
-	}
-	for _, tpl := range templates {
-		if err := enqueueIfNew(db.SyncEntityTemplate, tpl.ID, tpl); err != nil {
-			return err
-		}
-	}
-	boards, err := m.store.ListWhiteboards(ctx, true, true)
-	if err != nil {
-		return err
-	}
-	for _, wb := range boards {
-		if err := enqueueIfNew(db.SyncEntityWhiteboard, wb.ID, wb); err != nil {
-			return err
-		}
-	}
-	threads, err := m.store.ListCommentThreads(ctx, true)
-	if err != nil {
-		return err
-	}
-	for _, th := range threads {
-		if err := enqueueIfNew(db.SyncEntityCommentThread, th.ID, th); err != nil {
-			return err
-		}
-	}
-	messages, err := m.store.ListCommentMessages(ctx, true)
-	if err != nil {
-		return err
-	}
-	for _, msg := range messages {
-		if err := enqueueIfNew(db.SyncEntityCommentMessage, msg.ID, msg); err != nil {
-			return err
-		}
-	}
-
 	return m.store.SetSyncMeta(ctx, "baseline_seeded", "1")
 }
 

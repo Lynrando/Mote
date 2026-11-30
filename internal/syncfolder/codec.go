@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -26,16 +27,23 @@ func ensureSyncLayout(syncDir string) error {
 	return nil
 }
 
-// ensureManifest reads <sync_dir>/manifest.json if present, or atomically initializes a fresh one.
+// ensureManifest reads <sync_dir>/manifest.json if present, or atomically initializes a fresh one
+// ONLY when manifest.json genuinely does not exist and no existing ops/snapshots are present.
+// Transient read errors, 0-byte cloud placeholders, or malformed manifests return an error and
+// NEVER overwrite manifest.json with a new VaultID.
 func ensureManifest(syncDir, deviceID string) (*Manifest, error) {
 	if err := ensureSyncLayout(syncDir); err != nil {
 		return nil, err
 	}
 	manifestPath := filepath.Join(syncDir, "manifest.json")
-	if raw, err := os.ReadFile(manifestPath); err == nil && len(bytes.TrimSpace(raw)) > 0 {
+	raw, err := os.ReadFile(manifestPath)
+	if err == nil {
+		if len(bytes.TrimSpace(raw)) == 0 {
+			return nil, fmt.Errorf("manifest.json in %s is empty (waiting for cloud sync)", syncDir)
+		}
 		var m Manifest
-		if err := json.Unmarshal(raw, &m); err != nil {
-			return nil, fmt.Errorf("parse manifest.json: %w", err)
+		if uErr := json.Unmarshal(raw, &m); uErr != nil {
+			return nil, fmt.Errorf("parse manifest.json: %w", uErr)
 		}
 		if m.SchemaVersion <= 0 || strings.TrimSpace(m.VaultID) == "" {
 			return nil, fmt.Errorf("invalid manifest.json in %s", syncDir)
@@ -44,6 +52,21 @@ func ensureManifest(syncDir, deviceID string) (*Manifest, error) {
 			return nil, fmt.Errorf("sync folder requires newer Mote sync schema v%d (this build supports v%d)", m.SchemaVersion, ManifestSchemaVersion)
 		}
 		return &m, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("read manifest.json: %w", err)
+	}
+
+	// Guard against cloud drives syncing ops/ or snapshots/ before manifest.json arrives:
+	// never mint a conflicting brand-new VaultID when sync data already exists.
+	for _, sub := range []string{"ops", "snapshots"} {
+		if entries, rErr := os.ReadDir(filepath.Join(syncDir, sub)); rErr == nil {
+			for _, ent := range entries {
+				if !strings.HasPrefix(ent.Name(), ".") {
+					return nil, fmt.Errorf("manifest.json is missing while %s/ already contains sync files (waiting for cloud sync)", sub)
+				}
+			}
+		}
 	}
 
 	m := Manifest{

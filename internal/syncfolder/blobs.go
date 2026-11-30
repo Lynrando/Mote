@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -13,9 +14,24 @@ import (
 	"github.com/Lynrando/Mote/internal/store/db"
 )
 
+var errBlobChecksumMismatch = errors.New("blob checksum mismatch")
+
+func isValidSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
 func localBlobPath(dataDir, sha string) (string, bool) {
 	clean := strings.ToLower(strings.TrimSpace(sha))
-	if len(clean) != 64 {
+	if !isValidSHA256Hex(clean) {
 		return "", false
 	}
 	return filepath.Join(dataDir, "assets", clean[:2], clean[2:4], clean), true
@@ -23,23 +39,24 @@ func localBlobPath(dataDir, sha string) (string, bool) {
 
 func remoteBlobPath(syncDir, sha string) (string, bool) {
 	clean := strings.ToLower(strings.TrimSpace(sha))
-	if len(clean) != 64 {
+	if !isValidSHA256Hex(clean) {
 		return "", false
 	}
 	return filepath.Join(syncDir, "blobs", clean[:2], clean[2:4], clean), true
 }
 
 // syncBlobs copies immutable CAS assets bidirectionally between <data_dir>/assets/ and <sync_dir>/blobs/
-// for every blob row known in SQLite. Partial/corrupt cloud-drive files are rejected by SHA-256 verification
-// and retried cleanly on the next pass.
-func syncBlobs(ctx context.Context, store *db.SQLStore, dataDir, syncDir string) (pushed, pulled int, err error) {
+// for every blob row known in SQLite. Partial/corrupt remote cloud-drive blobs are rejected by SHA-256
+// verification, counted in malformed, and retried cleanly on the next pass; local write/push errors are
+// surfaced honestly.
+func syncBlobs(ctx context.Context, store *db.SQLStore, dataDir, syncDir string) (pushed, pulled, malformed int, err error) {
 	blobs, err := store.ListBlobs(ctx)
 	if err != nil {
-		return 0, 0, fmt.Errorf("list blobs for sync: %w", err)
+		return 0, 0, 0, fmt.Errorf("list blobs for sync: %w", err)
 	}
 	for _, b := range blobs {
 		if err := ctx.Err(); err != nil {
-			return pushed, pulled, err
+			return pushed, pulled, malformed, err
 		}
 		lPath, okL := localBlobPath(dataDir, b.SHA256)
 		rPath, okR := remoteBlobPath(syncDir, b.SHA256)
@@ -53,16 +70,27 @@ func syncBlobs(ctx context.Context, store *db.SQLStore, dataDir, syncDir string)
 
 		switch {
 		case localExists && !remoteExists:
-			if copyErr := copyVerifiedBlobAtomic(lPath, rPath, b.SHA256); copyErr == nil {
-				pushed++
+			if copyErr := copyVerifiedBlobAtomic(lPath, rPath, b.SHA256); copyErr != nil {
+				if errors.Is(copyErr, errBlobChecksumMismatch) {
+					malformed++
+					continue
+				}
+				return pushed, pulled, malformed, fmt.Errorf("push blob %s: %w", b.SHA256[:12], copyErr)
 			}
+			pushed++
 		case !localExists && remoteExists:
-			if copyErr := copyVerifiedBlobAtomic(rPath, lPath, b.SHA256); copyErr == nil {
-				pulled++
+			if copyErr := copyVerifiedBlobAtomic(rPath, lPath, b.SHA256); copyErr != nil {
+				if errors.Is(copyErr, errBlobChecksumMismatch) || errors.Is(copyErr, os.ErrNotExist) {
+					// Cloud drive may still be downloading this blob; retry on next pass.
+					malformed++
+					continue
+				}
+				return pushed, pulled, malformed, fmt.Errorf("pull blob %s: %w", b.SHA256[:12], copyErr)
 			}
+			pulled++
 		}
 	}
-	return pushed, pulled, nil
+	return pushed, pulled, malformed, nil
 }
 
 func copyVerifiedBlobAtomic(srcPath, dstPath, expectedSHA string) error {
@@ -92,7 +120,7 @@ func copyVerifiedBlobAtomic(srcPath, dstPath, expectedSHA string) error {
 	if !strings.EqualFold(actual, strings.TrimSpace(expectedSHA)) {
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)
-		return fmt.Errorf("blob checksum mismatch for %s (partial download?): got %s", expectedSHA, actual)
+		return fmt.Errorf("%w for %s (got %s)", errBlobChecksumMismatch, expectedSHA, actual)
 	}
 	_ = tmp.Chmod(0o644)
 	if err := tmp.Sync(); err != nil {

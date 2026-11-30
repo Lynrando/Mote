@@ -155,7 +155,11 @@ func attachOrServeStack(
 		}, nil
 	}
 
-	// 2. Start embedded local Go HTTP/SSE/MCP server in background (writes <data_dir>/server.json for CLI/MCP).
+	// 2. Start embedded local Go HTTP/SSE/MCP server in background (writes <data_dir>/server.json for CLI/MCP)
+	// and start this process's single Sync Folder background loop (never duplicated when attaching to an existing server).
+	if stack.syncMgr != nil {
+		stack.syncMgr.Start(srvCtx)
+	}
 	ln, listenErr := net.Listen("tcp", cfg.Addr)
 	if listenErr != nil {
 		logger.Warn("configured addr unavailable, falling back to ephemeral loopback port",

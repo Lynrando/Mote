@@ -29,7 +29,6 @@ type SyncConfig struct {
 type SyncDirProbe struct {
 	HasExistingVault bool
 	VaultID          string
-	HasLegacyDB      bool
 }
 
 // SyncConfigPath returns <data_dir>/sync.json.
@@ -64,16 +63,64 @@ func LoadSyncConfig(dataDir string) SyncConfig {
 }
 
 // ValidateSyncDirCandidate validates a candidate Sync Folder without creating it on disk.
-// Rejects non-writable directories and prevents pointing SyncDir directly at dataDir itself.
+// Rejects non-writable directories and prevents overlapping paths between dataDir and syncDir
+// (same directory, syncDir nested inside dataDir, or dataDir nested inside syncDir).
 func ValidateSyncDirCandidate(dataDir, rawSyncDir string) (string, error) {
 	dir, err := ValidateDataDirCandidate(rawSyncDir)
 	if err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(dataDir) != "" && SameDataDirPath(dataDir, dir) {
-		return "", fmt.Errorf("sync folder cannot be the same as the local database folder (%s)", dir)
+	if strings.TrimSpace(dataDir) != "" {
+		if SameDataDirPath(dataDir, dir) {
+			return "", fmt.Errorf("sync folder cannot be the same as the local database folder (%s)", dir)
+		}
+		if pathContainsDir(dataDir, dir) {
+			return "", fmt.Errorf("sync folder cannot be placed inside the local database folder (%s)", NormalizeDataDirPath(dataDir))
+		}
+		if pathContainsDir(dir, dataDir) {
+			return "", fmt.Errorf("sync folder cannot contain the local database folder (%s)", NormalizeDataDirPath(dataDir))
+		}
 	}
 	return dir, nil
+}
+
+// canonicalPathForContainment resolves symlinks on the deepest existing ancestor of p
+// so containment checks handle macOS /var -> /private/var even when leaf directories do not exist yet.
+func canonicalPathForContainment(raw string) string {
+	p := NormalizeDataDirPath(raw)
+	if p == "" {
+		return ""
+	}
+	var suffix []string
+	cur := p
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			out := filepath.Clean(resolved)
+			for i := len(suffix) - 1; i >= 0; i-- {
+				out = filepath.Join(out, suffix[i])
+			}
+			return filepath.Clean(out)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return p
+		}
+		suffix = append(suffix, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+func pathContainsDir(parentRaw, childRaw string) bool {
+	parent := canonicalPathForContainment(parentRaw)
+	child := canonicalPathForContainment(childRaw)
+	if parent == "" || child == "" {
+		return false
+	}
+	rel, err := filepath.Rel(parent, child)
+	if err != nil || rel == "." || rel == "" {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // SaveSyncConfig validates (when enabled) and atomically persists <data_dir>/sync.json.
@@ -162,9 +209,6 @@ func InspectSyncDir(rawDir string) SyncDirProbe {
 			}
 		}
 	}
-	if info, err := os.Stat(filepath.Join(dir, "mote.db")); err == nil && !info.IsDir() {
-		probe.HasLegacyDB = true
-	}
 	return probe
 }
 
@@ -210,8 +254,9 @@ func LoadOrCreateDeviceID() (string, error) {
 			if err == nil {
 				tmpName := tmp.Name()
 				_, wErr := tmp.WriteString(id + "\n")
+				sErr := tmp.Sync()
 				cErr := tmp.Close()
-				if wErr == nil && cErr == nil {
+				if wErr == nil && sErr == nil && cErr == nil {
 					_ = os.Rename(tmpName, path)
 				} else {
 					_ = os.Remove(tmpName)

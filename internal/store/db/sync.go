@@ -646,18 +646,16 @@ func (t *sqlTx) MarkSyncFileApplied(ctx context.Context, deviceID, fileName, sha
 	return err
 }
 
-// ResetSyncBookkeeping clears outbox, applied file cursors, and vault binding when switching to a brand-new Sync Folder.
-// Existing entity_state and tombstones are kept if preserveEntityState is true.
-func (s *SQLStore) ResetSyncBookkeeping(ctx context.Context, preserveEntityState bool) error {
+// ResetSyncBookkeeping clears applied remote chunk cursors and vault-scoped watermarks
+// when binding to a different Sync Folder, while preserving sync_entity_state, sync_tombstones,
+// and unflushed sync_outbox entries so local edits are never silently overwritten and deletes
+// never resurrect.
+func (s *SQLStore) ResetSyncBookkeeping(ctx context.Context) error {
 	return s.WithSyncReplayTx(ctx, func(tx Tx) error {
 		stx := tx.(*sqlTx)
 		stmts := []string{
-			`DELETE FROM sync_outbox`,
 			`DELETE FROM sync_applied_files`,
 			`DELETE FROM sync_meta WHERE key IN ('vault_id', 'baseline_seeded', 'outbox_seq', 'last_snapshot_hlc')`,
-		}
-		if !preserveEntityState {
-			stmts = append(stmts, `DELETE FROM sync_entity_state`, `DELETE FROM sync_tombstones`)
 		}
 		for _, q := range stmts {
 			if _, err := stx.tx.ExecContext(ctx, q); err != nil {

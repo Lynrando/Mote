@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -13,6 +14,19 @@ import (
 	"github.com/Lynrando/Mote/internal/store/db"
 	"github.com/Lynrando/Mote/internal/tiptap"
 )
+
+// errDeferredDependency signals that a remote op references a parent entity (e.g. a comment_thread)
+// whose creating chunk has not arrived yet. The caller skips marking the chunk applied and retries
+// on the next sync pass instead of deadlocking sync.
+var errDeferredDependency = errors.New("syncfolder: deferred parent dependency")
+
+type applyOptions struct {
+	fromSnapshot  bool
+	snapshotHLC   string
+	localDeviceID string
+	pendingLocal  map[string]struct{}
+	pulledKeys    map[string]struct{}
+}
 
 // coalesceOutbox collapses multiple sequential local outbox entries for the same (entity_type, entity_id)
 // into a single OpRecord while preserving the earliest BaseHLC of the batch for accurate conflict detection.
@@ -58,7 +72,7 @@ type applyStats struct {
 	conflicts  int
 }
 
-func applyOpRecordsTx(ctx context.Context, store *db.SQLStore, tx db.Tx, ops []OpRecord) (applyStats, error) {
+func applyOpRecordsTx(ctx context.Context, store *db.SQLStore, tx db.Tx, ops []OpRecord, opts applyOptions) (applyStats, error) {
 	syncTx, ok := tx.(db.TxSyncOps)
 	if !ok {
 		return applyStats{}, fmt.Errorf("tx does not implement TxSyncOps")
@@ -69,6 +83,12 @@ func applyOpRecordsTx(ctx context.Context, store *db.SQLStore, tx db.Tx, ops []O
 		foldersTouched bool
 	)
 	nowMs := time.Now().UnixMilli()
+
+	markPulled := func(entType, entID string) {
+		if opts.pulledKeys != nil {
+			opts.pulledKeys[entType+"/"+entID] = struct{}{}
+		}
+	}
 
 	for _, op := range ops {
 		store.ObserveHLC(op.HLC, nowMs)
@@ -105,18 +125,20 @@ func applyOpRecordsTx(ctx context.Context, store *db.SQLStore, tx db.Tx, ops []O
 			if err := syncTx.SetSyncEntityHead(ctx, op.EntityType, op.EntityID, op.HLC); err != nil {
 				return stats, err
 			}
+			markPulled(op.EntityType, op.EntityID)
 			stats.appliedOps++
 			continue
 		}
 
-		// Special case: property_def always merges options union even when localHead >= op.HLC
-		// so concurrent Tag or select/status option additions on two devices never overwrite each other.
+		// Special case: property_def honors causal updates (including tag/option deletions)
+		// and union-merges options only on true concurrent edits across offline devices.
 		if op.EntityType == db.SyncEntityPropertyDef {
-			applied, err := applyPropertyDefUpsertTx(ctx, tx, syncTx, op, localHead)
+			applied, err := applyPropertyDefUpsertTx(ctx, tx, syncTx, op, localHead, opts)
 			if err != nil {
 				return stats, err
 			}
 			if applied {
+				markPulled(op.EntityType, op.EntityID)
 				stats.appliedOps++
 			}
 			continue
@@ -124,7 +146,7 @@ func applyOpRecordsTx(ctx context.Context, store *db.SQLStore, tx db.Tx, ops []O
 
 		// Special case: note checks for true concurrent edits and preserves loser into note_revisions.
 		if op.EntityType == db.SyncEntityNote {
-			applied, conflict, err := applyNoteUpsertTx(ctx, tx, syncTx, op, localHead, nowMs)
+			applied, conflict, err := applyNoteUpsertTx(ctx, tx, syncTx, op, localHead, nowMs, opts)
 			if err != nil {
 				return stats, err
 			}
@@ -132,6 +154,7 @@ func applyOpRecordsTx(ctx context.Context, store *db.SQLStore, tx db.Tx, ops []O
 				stats.conflicts++
 			}
 			if applied {
+				markPulled(op.EntityType, op.EntityID)
 				stats.appliedOps++
 			}
 			continue
@@ -141,12 +164,17 @@ func applyOpRecordsTx(ctx context.Context, store *db.SQLStore, tx db.Tx, ops []O
 		if localHead != "" && db.CompareHLC(op.HLC, localHead) <= 0 {
 			continue
 		}
-		if err := applyEntityUpsertTx(ctx, tx, op); err != nil {
+		written, err := applyEntityUpsertTx(ctx, tx, syncTx, op)
+		if err != nil {
 			return stats, err
+		}
+		if !written {
+			continue
 		}
 		if err := syncTx.SetSyncEntityHead(ctx, op.EntityType, op.EntityID, op.HLC); err != nil {
 			return stats, err
 		}
+		markPulled(op.EntityType, op.EntityID)
 		if op.EntityType == db.SyncEntityFolder {
 			foldersTouched = true
 		}
@@ -161,7 +189,7 @@ func applyOpRecordsTx(ctx context.Context, store *db.SQLStore, tx db.Tx, ops []O
 	return stats, nil
 }
 
-func applyNoteUpsertTx(ctx context.Context, tx db.Tx, syncTx db.TxSyncOps, op OpRecord, localHead string, nowMs int64) (applied bool, conflict bool, err error) {
+func applyNoteUpsertTx(ctx context.Context, tx db.Tx, syncTx db.TxSyncOps, op OpRecord, localHead string, nowMs int64, opts applyOptions) (applied bool, conflict bool, err error) {
 	var remote model.Note
 	if err := json.Unmarshal(op.Payload, &remote); err != nil {
 		return false, false, fmt.Errorf("unmarshal note op %s: %w", op.EntityID, err)
@@ -174,14 +202,27 @@ func applyNoteUpsertTx(ctx context.Context, tx db.Tx, syncTx db.TxSyncOps, op Op
 	if err != nil {
 		return false, false, err
 	}
+	if existing != nil && localHead != "" && op.HLC == localHead {
+		return false, false, nil
+	}
 
-	// Detect true concurrent edit: both sides had diverging edits (neither based on the other's head)
-	// and content/title genuinely differs.
-	isConcurrent := existing != nil &&
-		localHead != "" &&
-		op.HLC != localHead &&
-		op.BaseHLC != localHead &&
-		!notesEquivalent(*existing, remote)
+	key := db.SyncEntityNote + "/" + remote.ID
+	_, hasPendingLocal := opts.pendingLocal[key]
+
+	// Detect true concurrent edit while avoiding false positives on compacted snapshot fast-forwards.
+	var isConcurrent bool
+	if existing != nil && !notesEquivalent(*existing, remote) {
+		if opts.fromSnapshot {
+			localEditedAfterSnap := localHead != "" &&
+				opts.snapshotHLC != "" &&
+				db.CompareHLC(localHead, opts.snapshotHLC) > 0 &&
+				(opts.localDeviceID == "" || strings.HasSuffix(localHead, "-"+opts.localDeviceID))
+			isConcurrent = localHead == "" || hasPendingLocal || localEditedAfterSnap
+		} else {
+			isCausalForward := localHead != "" && op.BaseHLC != "" && op.BaseHLC == localHead
+			isConcurrent = localHead == "" || (op.HLC != localHead && !isCausalForward)
+		}
+	}
 
 	remoteWins := localHead == "" || db.CompareHLC(op.HLC, localHead) > 0
 
@@ -247,7 +288,8 @@ func notesEquivalent(a, b model.Note) bool {
 
 func rebuildNoteLinksTx(ctx context.Context, tx db.Tx, n model.Note, nowMs int64) error {
 	if n.DeletedAt != nil {
-		return tx.DeleteNoteLinksByNote(ctx, n.ID)
+		// Soft-delete clears only outgoing links (preserving incoming backlinks so restoring from Trash keeps them).
+		return tx.ReplaceNoteLinks(ctx, n.ID, nil)
 	}
 	extracted := tiptap.ExtractNoteLinks(n.ContentJSON)
 	links := make([]model.NoteLink, 0, len(extracted))
@@ -267,7 +309,7 @@ func rebuildNoteLinksTx(ctx context.Context, tx db.Tx, n model.Note, nowMs int64
 	return tx.ReplaceNoteLinks(ctx, n.ID, links)
 }
 
-func applyPropertyDefUpsertTx(ctx context.Context, tx db.Tx, syncTx db.TxSyncOps, op OpRecord, localHead string) (bool, error) {
+func applyPropertyDefUpsertTx(ctx context.Context, tx db.Tx, syncTx db.TxSyncOps, op OpRecord, localHead string, opts applyOptions) (bool, error) {
 	var remote model.PropertyDefinition
 	if err := json.Unmarshal(op.Payload, &remote); err != nil {
 		return false, fmt.Errorf("unmarshal property_def op %s: %w", op.EntityID, err)
@@ -279,6 +321,9 @@ func applyPropertyDefUpsertTx(ctx context.Context, tx db.Tx, syncTx db.TxSyncOps
 	existing, err := tx.GetPropertyDef(ctx, remote.ID)
 	if err != nil {
 		return false, err
+	}
+	if existing != nil && localHead != "" && op.HLC == localHead {
+		return false, nil
 	}
 	remoteWins := localHead == "" || db.CompareHLC(op.HLC, localHead) > 0
 
@@ -292,6 +337,22 @@ func applyPropertyDefUpsertTx(ctx context.Context, tx db.Tx, syncTx db.TxSyncOps
 		return true, nil
 	}
 
+	key := db.SyncEntityPropertyDef + "/" + remote.ID
+	_, hasPendingLocal := opts.pendingLocal[key]
+	isCausalForward := remoteWins && (opts.fromSnapshot && !hasPendingLocal || (localHead != "" && op.BaseHLC != "" && op.BaseHLC == localHead))
+
+	// Pure causal update: honor exact remote ConfigJSON (so deleted tags / select options propagate cleanly).
+	if isCausalForward {
+		if err := tx.UpsertPropertyDef(ctx, remote); err != nil {
+			return false, err
+		}
+		if err := syncTx.SetSyncEntityHead(ctx, db.SyncEntityPropertyDef, remote.ID, op.HLC); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+
+	// True concurrent offline edit: union-merge option sets so neither device's newly added tags/options are lost.
 	mergedCfg, cfgChanged := mergePropertyConfigOptions(existing.ConfigJSON, remote.ConfigJSON, remoteWins)
 	if !remoteWins && !cfgChanged {
 		return false, nil
@@ -443,12 +504,12 @@ func mergeOptionsPayload(localRaw, remoteRaw json.RawMessage, remoteWins bool) (
 	return nil, false
 }
 
-func applyEntityUpsertTx(ctx context.Context, tx db.Tx, op OpRecord) error {
+func applyEntityUpsertTx(ctx context.Context, tx db.Tx, syncTx db.TxSyncOps, op OpRecord) (bool, error) {
 	switch op.EntityType {
 	case db.SyncEntityFolder:
 		var f model.Folder
 		if err := json.Unmarshal(op.Payload, &f); err != nil {
-			return err
+			return false, err
 		}
 		if f.ID == "" {
 			f.ID = op.EntityID
@@ -456,32 +517,32 @@ func applyEntityUpsertTx(ctx context.Context, tx db.Tx, op OpRecord) error {
 		if f.ParentID != nil && *f.ParentID == f.ID {
 			f.ParentID = nil
 		}
-		return tx.UpsertFolder(ctx, f)
+		return true, tx.UpsertFolder(ctx, f)
 
 	case db.SyncEntityDatabase:
 		var d model.Database
 		if err := json.Unmarshal(op.Payload, &d); err != nil {
-			return err
+			return false, err
 		}
 		if d.ID == "" {
 			d.ID = op.EntityID
 		}
-		return tx.UpsertDatabase(ctx, d)
+		return true, tx.UpsertDatabase(ctx, d)
 
 	case db.SyncEntityView:
 		var v model.View
 		if err := json.Unmarshal(op.Payload, &v); err != nil {
-			return err
+			return false, err
 		}
 		if v.ID == "" {
 			v.ID = op.EntityID
 		}
-		return tx.UpsertView(ctx, v)
+		return true, tx.UpsertView(ctx, v)
 
 	case db.SyncEntityNotePropVal:
 		var v model.NotePropertyValue
 		if err := json.Unmarshal(op.Payload, &v); err != nil {
-			return err
+			return false, err
 		}
 		if v.NoteID == "" || v.PropertyID == "" {
 			if nid, pid, ok := db.SplitNotePropValSyncID(op.EntityID); ok {
@@ -489,61 +550,77 @@ func applyEntityUpsertTx(ctx context.Context, tx db.Tx, op OpRecord) error {
 				v.PropertyID = pid
 			}
 		}
-		return tx.UpsertNotePropertyValue(ctx, v)
+		return true, tx.UpsertNotePropertyValue(ctx, v)
 
 	case db.SyncEntityBlob:
 		var b model.Blob
 		if err := json.Unmarshal(op.Payload, &b); err != nil {
-			return err
+			return false, err
 		}
 		if b.SHA256 == "" {
 			b.SHA256 = op.EntityID
 		}
-		return tx.UpsertBlob(ctx, b)
+		return true, tx.UpsertBlob(ctx, b)
 
 	case db.SyncEntityTemplate:
 		var tpl model.Template
 		if err := json.Unmarshal(op.Payload, &tpl); err != nil {
-			return err
+			return false, err
 		}
 		if tpl.ID == "" {
 			tpl.ID = op.EntityID
 		}
-		return tx.UpsertTemplate(ctx, tpl)
+		return true, tx.UpsertTemplate(ctx, tpl)
 
 	case db.SyncEntityWhiteboard:
 		var wb model.Whiteboard
 		if err := json.Unmarshal(op.Payload, &wb); err != nil {
-			return err
+			return false, err
 		}
 		if wb.ID == "" {
 			wb.ID = op.EntityID
 		}
-		return tx.UpsertWhiteboard(ctx, wb)
+		return true, tx.UpsertWhiteboard(ctx, wb)
 
 	case db.SyncEntityCommentThread:
 		var th model.CommentThread
 		if err := json.Unmarshal(op.Payload, &th); err != nil {
-			return err
+			return false, err
 		}
 		if th.ID == "" {
 			th.ID = op.EntityID
 		}
-		return tx.UpsertCommentThread(ctx, th)
+		return true, tx.UpsertCommentThread(ctx, th)
 
 	case db.SyncEntityCommentMessage:
 		var msg model.CommentMessage
 		if err := json.Unmarshal(op.Payload, &msg); err != nil {
-			return err
+			return false, err
 		}
 		if msg.ID == "" {
 			msg.ID = op.EntityID
 		}
-		return tx.UpsertCommentMessage(ctx, msg)
+		// Prevent SQLite FK deadlock on comment_messages.thread_id -> comment_threads(id):
+		// 1) If parent thread was permanently deleted (tombstoned), drop the orphaned reply cleanly.
+		if threadTomb, err := syncTx.GetSyncTombstone(ctx, db.SyncEntityCommentThread, msg.ThreadID); err != nil {
+			return false, err
+		} else if threadTomb != "" {
+			_ = syncTx.SetSyncTombstone(ctx, db.SyncEntityCommentMessage, msg.ID, threadTomb)
+			return false, nil
+		}
+		// 2) If parent thread has not arrived yet (partial/out-of-order cloud chunk), defer cleanly.
+		parentThread, err := tx.GetCommentThread(ctx, msg.ThreadID)
+		if err != nil {
+			return false, err
+		}
+		if parentThread == nil {
+			return false, errDeferredDependency
+		}
+		return true, tx.UpsertCommentMessage(ctx, msg)
 
 	default:
 		// Forward-compatibility: silently skip unknown entity types from future Mote versions.
-		return nil
+		return false, nil
 	}
 }
 
