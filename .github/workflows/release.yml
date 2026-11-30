@@ -239,7 +239,8 @@ jobs:
           trap - EXIT
           rm -rf "${MOUNT_DIR}"
 
-          tar -tzf "${TAR}" | grep -qx "mote"
+          TAR_LIST="$(tar -tzf "${TAR}")"
+          grep -qx "mote" <<< "${TAR_LIST}"
           (cd dist && shasum -a 256 -c "${SUMS}")
 
       - name: Upload macOS release artifacts
@@ -327,10 +328,12 @@ jobs:
           ARCHIVE_NAME="mote-${VERSION}-${TARGET_GOOS}-${TARGET_GOARCH}.${TARGET_ARCHIVE}"
           if [[ "${TARGET_ARCHIVE}" == "tar.gz" ]]; then
             tar -czf "dist/${ARCHIVE_NAME}" -C "${STAGE}" "${ENTRIES[@]}"
-            tar -tzf "dist/${ARCHIVE_NAME}" | grep -qx "${BIN_NAME}"
+            TAR_LIST="$(tar -tzf "dist/${ARCHIVE_NAME}")"
+            grep -qx "${BIN_NAME}" <<< "${TAR_LIST}"
           else
             (cd "${STAGE}" && zip -q -r "${GITHUB_WORKSPACE}/dist/${ARCHIVE_NAME}" "${ENTRIES[@]}")
-            unzip -Z1 "dist/${ARCHIVE_NAME}" | grep -qx "${BIN_NAME}"
+            ZIP_LIST="$(unzip -Z1 "dist/${ARCHIVE_NAME}")"
+            grep -qx "${BIN_NAME}" <<< "${ZIP_LIST}"
           fi
 
           SUMS="SHA256SUMS-${TARGET_GOOS}-${TARGET_GOARCH}.txt"
@@ -421,7 +424,8 @@ jobs:
             grep -Fq "cli-only" <<< "${VER_OUT}"
             grep -Fq "${VERSION}" <<< "${VER_OUT}"
             grep -Fq "${COMMIT}" <<< "${VER_OUT}"
-            "${STAGE}/${BIN_NAME}" skill show | grep -Fq "name: mote"
+            SKILL_OUT="$("${STAGE}/${BIN_NAME}" skill show)"
+            grep -Fq "name: mote" <<< "${SKILL_OUT}"
           fi
 
           ENTRIES=("${BIN_NAME}")
@@ -438,12 +442,14 @@ jobs:
           ARCHIVE_NAME="mote-cli-${VERSION}-${TARGET_GOOS}-${TARGET_GOARCH}.${TARGET_ARCHIVE}"
           if [[ "${TARGET_ARCHIVE}" == "tar.gz" ]]; then
             tar -czf "dist/${ARCHIVE_NAME}" -C "${STAGE}" "${ENTRIES[@]}"
-            tar -tzf "dist/${ARCHIVE_NAME}" | grep -qx "${BIN_NAME}"
-            tar -tzf "dist/${ARCHIVE_NAME}" | grep -qx "skills/mote/SKILL.md"
+            TAR_LIST="$(tar -tzf "dist/${ARCHIVE_NAME}")"
+            grep -qx "${BIN_NAME}" <<< "${TAR_LIST}"
+            grep -qx "skills/mote/SKILL.md" <<< "${TAR_LIST}"
           else
             (cd "${STAGE}" && zip -q -r "${GITHUB_WORKSPACE}/dist/${ARCHIVE_NAME}" "${ENTRIES[@]}")
-            unzip -Z1 "dist/${ARCHIVE_NAME}" | grep -qx "${BIN_NAME}"
-            unzip -Z1 "dist/${ARCHIVE_NAME}" | grep -qx "skills/mote/SKILL.md"
+            ZIP_LIST="$(unzip -Z1 "dist/${ARCHIVE_NAME}")"
+            grep -qx "${BIN_NAME}" <<< "${ZIP_LIST}"
+            grep -qx "skills/mote/SKILL.md" <<< "${ZIP_LIST}"
           fi
 
           SUMS="SHA256SUMS-cli-${TARGET_GOOS}-${TARGET_GOARCH}.txt"
