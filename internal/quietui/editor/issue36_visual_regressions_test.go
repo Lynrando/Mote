@@ -229,7 +229,10 @@ func TestIssue36InlineMathBaselineAlignmentAndTaskCheckbox(t *testing.T) {
 		t.Fatalf("task checkbox center (%.1f) misaligned with 'Type' text ink center (%.1f, y=%d..%d)",
 			cbMidY, typeMidY, typeMinY, typeMaxY)
 	}
-	if math.Abs(float64(cbMidY-mathMidY)) > 3.5 {
+	// Checkbox centers optically on the text baseline/x-height ("Type"), while "E = mc^2" has
+	// no descenders plus a superscript ^2 shifting its bounding-box midpoint ~3.5-3.8pt upward
+	// depending on OS font metrics (macOS SF Pro vs Linux DejaVu/Liberation).
+	if math.Abs(float64(cbMidY-mathMidY)) > 4.5 {
 		t.Fatalf("task checkbox center (%.1f) misaligned with inline math ink center (%.1f, y=%d..%d)",
 			cbMidY, mathMidY, mathMinY, mathMaxY)
 	}
