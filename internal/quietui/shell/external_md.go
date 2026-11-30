@@ -35,8 +35,11 @@ import (
 )
 
 const (
-	extMDHeaderH          float32 = 48
-	maxExternalImageBytes int64   = 50 << 20 // 50 MiB safety cap for local images
+	extMDHeaderH              float32 = 48
+	maxExternalImageBytes     int64   = 50 << 20 // 50 MiB safety cap for local images
+	externalBitmapConcurrency         = 4
+	externalPrewarmImageLimit         = 6
+	externalEditorImageMax            = 1600
 )
 
 var externalImageMimeByExt = map[string]string{
@@ -112,6 +115,10 @@ type ExternalMDSession struct {
 	saveToastUntil       time.Time
 	localImages          map[string]*externalLocalImage
 	localBitmaps         map[externalBitmapKey]*ui.Bitmap
+	localBitmapsInFlight map[externalBitmapKey]bool
+	localBitmapsFailed   map[string]bool
+	localBitmapSem       chan struct{}
+	localLoadGen         uint64
 	importedNoteID       string
 	importedFolderID     *string
 	importedFolderLabel  string
@@ -120,7 +127,6 @@ type ExternalMDSession struct {
 	closePromptOpen      bool
 	folderMenuOpen       bool
 	pathPopoverOpen      bool
-	extVer               uint64
 	revealPathFn         func(path string) error
 
 	// UI-thread popover anchor bounds
@@ -140,20 +146,26 @@ func (a *App) NewExternalMDSession(filePath string, hooks ExternalMDHooks) *Exte
 	}
 	parent := filepath.Dir(cleanPath)
 	s := &ExternalMDSession{
-		app:              a,
-		st:               a.st,
-		filePath:         cleanPath,
-		fileName:         filepath.Base(cleanPath),
-		parentDir:        parent,
-		parentDirName:    compactParentDirName(parent),
-		displayParentDir: abbreviateHomeDir(parent),
-		displayFullPath:  abbreviateHomeDir(cleanPath),
-		hooks:            hooks,
-		toaster:          design.NewToaster(),
-		localImages:      make(map[string]*externalLocalImage),
-		localBitmaps:     make(map[externalBitmapKey]*ui.Bitmap),
+		app:                  a,
+		st:                   a.st,
+		filePath:             cleanPath,
+		fileName:             filepath.Base(cleanPath),
+		parentDir:            parent,
+		parentDirName:        compactParentDirName(parent),
+		displayParentDir:     abbreviateHomeDir(parent),
+		displayFullPath:      abbreviateHomeDir(cleanPath),
+		hooks:                hooks,
+		toaster:              design.NewToaster(),
+		localImages:          make(map[string]*externalLocalImage),
+		localBitmaps:         make(map[externalBitmapKey]*ui.Bitmap),
+		localBitmapsInFlight: make(map[externalBitmapKey]bool),
+		localBitmapsFailed:   make(map[string]bool),
+		localBitmapSem:       make(chan struct{}, externalBitmapConcurrency),
 	}
 	s.editor = editor.New(s.buildEditorDeps())
+	if setter, ok := s.editor.(blobFailedCheckerSetter); ok {
+		setter.SetOnCheckBlobFailed(s.isBlobUnavailable)
+	}
 	s.loadFromDisk()
 	a.registerExternalMDSession(s)
 	return s
@@ -167,7 +179,7 @@ func (s *ExternalMDSession) buildEditorDeps() contracts.BlockEditorDeps {
 	deps := s.app.buildEditorDeps()
 	deps.Invalidate = s.invalidate
 	deps.GetBlobBitmap = func(sha string, maxSide int) *ui.Bitmap {
-		if bmp := s.getLocalImageBitmap(sha, maxSide); bmp != nil {
+		if bmp, known := s.getLocalImageBitmap(sha, maxSide); known {
 			return bmp
 		}
 		if s.st != nil {
@@ -237,6 +249,7 @@ func (s *ExternalMDSession) buildEditorDeps() contracts.BlockEditorDeps {
 			Width:     wPtr,
 			Height:    hPtr,
 		}
+		delete(s.localBitmapsFailed, sha)
 		s.mu.Unlock()
 		return &contracts.UploadedBlob{
 			SHA256:    sha,
@@ -302,13 +315,29 @@ func (s *ExternalMDSession) loadFromDisk() {
 	fm, bodyMD := splitExternalFrontmatter(raw)
 
 	localImgs := make(map[string]*externalLocalImage)
+	var localOrder []string
+	seenOrder := make(map[string]bool)
 	docJSON := tiptap.MarkdownToDocBytesWithImages(bodyMD, func(rawTarget, alt string) *tiptap.ImageNodeAttrs {
-		return resolveDiskImageInMemory(s.parentDir, rawTarget, alt, localImgs)
+		attrs := resolveDiskImageInMemory(s.parentDir, rawTarget, alt, localImgs)
+		if attrs != nil && attrs.SHA256 != "" && !seenOrder[attrs.SHA256] {
+			seenOrder[attrs.SHA256] = true
+			localOrder = append(localOrder, attrs.SHA256)
+		}
+		return attrs
 	})
 	if len(bytes.TrimSpace(docJSON)) == 0 {
 		docJSON = tiptap.EmptyDocBytes()
 	}
-	normDoc := normalizedNoteJSON(docJSON)
+
+	s.mu.Lock()
+	importedID := s.importedNoteID
+	importedSnap := s.importedSnapshotJSON
+	s.mu.Unlock()
+
+	var importedOutOfSync bool
+	if importedID != "" {
+		importedOutOfSync = !bytes.Equal(normalizedNoteJSON(docJSON), importedSnap)
+	}
 
 	s.mu.Lock()
 	s.loadErr = ""
@@ -316,15 +345,23 @@ func (s *ExternalMDSession) loadFromDisk() {
 	s.frontmatter = fm
 	s.localImages = localImgs
 	s.localBitmaps = make(map[externalBitmapKey]*ui.Bitmap)
+	s.localBitmapsInFlight = make(map[externalBitmapKey]bool)
+	s.localBitmapsFailed = make(map[string]bool)
+	s.localLoadGen++
 	s.initialJSON = append(json.RawMessage(nil), docJSON...)
 	s.lastSavedJSON = append(json.RawMessage(nil), docJSON...)
 	s.dirty = false
 	s.closePromptOpen = false
 	if s.importedNoteID != "" {
-		s.importedOutOfSync = !bytes.Equal(normDoc, s.importedSnapshotJSON)
+		s.importedOutOfSync = importedOutOfSync
 	}
-	s.extVer++
 	s.mu.Unlock()
+
+	// Kick off bounded off-UI-thread pre-warming for the first few above-the-fold local images
+	// so they decode in parallel with native OS window creation instead of blocking Frame 1.
+	for i := 0; i < len(localOrder) && i < externalPrewarmImageLimit; i++ {
+		_, _ = s.getLocalImageBitmap(localOrder[i], externalEditorImageMax)
+	}
 
 	s.syncDocumentEdited(false)
 	if s.editor != nil {
@@ -493,7 +530,10 @@ func (s *ExternalMDSession) Close() {
 		return
 	}
 	s.closed = true
+	s.localLoadGen++
 	clear(s.localBitmaps)
+	clear(s.localBitmapsInFlight)
+	clear(s.localBitmapsFailed)
 	s.mu.Unlock()
 
 	if s.app != nil {
@@ -992,10 +1032,10 @@ func (s *ExternalMDSession) OpenImportedInMain() {
 	}
 }
 
-func (s *ExternalMDSession) getLocalImageBitmap(sha string, maxSide int) *ui.Bitmap {
+func (s *ExternalMDSession) getLocalImageBitmap(sha string, maxSide int) (*ui.Bitmap, bool) {
 	clean := strings.ToLower(strings.TrimSpace(sha))
 	if clean == "" {
-		return nil
+		return nil, false
 	}
 	if maxSide < 0 {
 		maxSide = 0
@@ -1005,34 +1045,83 @@ func (s *ExternalMDSession) getLocalImageBitmap(sha string, maxSide int) *ui.Bit
 	s.mu.Lock()
 	if bmp, ok := s.localBitmaps[key]; ok {
 		s.mu.Unlock()
-		return bmp
+		return bmp, true
 	}
 	img := s.localImages[clean]
+	if img == nil {
+		s.mu.Unlock()
+		return nil, false
+	}
+	if s.closed || len(img.Data) == 0 || s.localBitmapsFailed[clean] || s.localBitmapsInFlight[key] {
+		s.mu.Unlock()
+		return nil, true
+	}
+	s.localBitmapsInFlight[key] = true
+	gen := s.localLoadGen
+	data := img.Data
+	sem := s.localBitmapSem
 	s.mu.Unlock()
 
-	if img == nil || len(img.Data) == 0 {
-		return nil
+	go s.decodeLocalImageAsync(key, gen, data, sem)
+	return nil, true
+}
+
+func (s *ExternalMDSession) decodeLocalImageAsync(key externalBitmapKey, gen uint64, data []byte, sem chan struct{}) {
+	if sem != nil {
+		sem <- struct{}{}
+		defer func() { <-sem }()
 	}
+
+	s.mu.Lock()
+	stale := s.closed || s.localLoadGen != gen
+	if stale {
+		delete(s.localBitmapsInFlight, key)
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
 
 	var (
 		bmp *ui.Bitmap
 		err error
 	)
-	if maxSide > 0 {
-		bmp, err = ui.DecodeBitmapScaled(img.Data, maxSide)
+	if key.maxSide > 0 {
+		bmp, err = ui.DecodeBitmapScaled(data, key.maxSide)
 	} else {
-		bmp, err = ui.DecodeBitmap(img.Data)
-	}
-	if err != nil || bmp == nil {
-		return nil
+		bmp, err = ui.DecodeBitmap(data)
 	}
 
 	s.mu.Lock()
-	if !s.closed {
+	delete(s.localBitmapsInFlight, key)
+	if s.closed || s.localLoadGen != gen {
+		s.mu.Unlock()
+		return
+	}
+	if err != nil || bmp == nil {
+		s.localBitmapsFailed[key.sha256] = true
+	} else {
 		s.localBitmaps[key] = bmp
 	}
 	s.mu.Unlock()
-	return bmp
+	s.invalidate()
+}
+
+func (s *ExternalMDSession) isBlobUnavailable(sha string) bool {
+	clean := strings.ToLower(strings.TrimSpace(sha))
+	if clean == "" {
+		return false
+	}
+	s.mu.Lock()
+	if img := s.localImages[clean]; img != nil {
+		failed := len(img.Data) == 0 || s.localBitmapsFailed[clean]
+		s.mu.Unlock()
+		return failed
+	}
+	s.mu.Unlock()
+	if s.app != nil {
+		return s.app.isBlobUnavailableForEditor(sha)
+	}
+	return false
 }
 
 func (s *ExternalMDSession) dismissOverlaysOrToasts() {
@@ -1149,7 +1238,6 @@ func (s *ExternalMDSession) View(c *ui.Context) {
 	folderMenuOpen := s.folderMenuOpen
 	pathPopoverOpen := s.pathPopoverOpen
 	initialJSON := append(json.RawMessage(nil), s.initialJSON...)
-	extVer := s.extVer
 	s.mu.Unlock()
 
 	savedThisFrame := false
@@ -1180,7 +1268,7 @@ func (s *ExternalMDSession) View(c *ui.Context) {
 		if loadErr != "" {
 			s.renderLoadErrorState(c, loadErr)
 		} else {
-			s.renderEditorCanvas(c, snap, prefs, initialJSON, extVer, triggerEscape)
+			s.renderEditorCanvas(c, snap, prefs, initialJSON, triggerEscape)
 		}
 	})
 
@@ -1843,7 +1931,6 @@ func (s *ExternalMDSession) renderEditorCanvas(
 	snap state.WorkspaceSnapshot,
 	prefs state.UIPrefs,
 	initialJSON json.RawMessage,
-	extVer uint64,
 	onEscape func(),
 ) {
 	pageWidth := state.NormalizePageWidth(prefs.PageWidth)
@@ -1876,8 +1963,6 @@ func (s *ExternalMDSession) renderEditorCanvas(
 			s.editor.Render(c, contracts.BlockEditorProps{
 				NoteID:          s.editorDocID(),
 				InitialJSON:     initialJSON,
-				ExternalJSON:    initialJSON,
-				ExternalVersion: extVer,
 				Compact:         false,
 				ReadOnly:        false,
 				ShowTOC:         false,
