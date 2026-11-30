@@ -54,10 +54,106 @@ type RPCResponse struct {
 	Error   *RPCError       `json:"error,omitempty"`
 }
 
+type toolAnnotations struct {
+	ReadOnlyHint    *bool `json:"readOnlyHint,omitempty"`
+	DestructiveHint *bool `json:"destructiveHint,omitempty"`
+	IdempotentHint  *bool `json:"idempotentHint,omitempty"`
+	OpenWorldHint   *bool `json:"openWorldHint,omitempty"`
+}
+
 type toolDefinition struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	InputSchema map[string]any `json:"inputSchema"`
+	Name        string           `json:"name"`
+	Description string           `json:"description"`
+	InputSchema map[string]any   `json:"inputSchema"`
+	Annotations *toolAnnotations `json:"annotations,omitempty"`
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+func makeToolAnnotations(readOnly, destructive, idempotent bool) *toolAnnotations {
+	return &toolAnnotations{
+		ReadOnlyHint:    boolPtr(readOnly),
+		DestructiveHint: boolPtr(destructive),
+		IdempotentHint:  boolPtr(idempotent),
+		OpenWorldHint:   boolPtr(false),
+	}
+}
+
+func annotationsForTool(name string) *toolAnnotations {
+	switch name {
+	// Pure read-only query tools (safe without destructive confirmation prompts).
+	case "search_notes",
+		"list_notes",
+		"get_note",
+		"get_backlinks",
+		"list_folders",
+		"list_tags",
+		"list_templates",
+		"list_whiteboards",
+		"get_whiteboard",
+		"list_whiteboard_elements",
+		"list_collections",
+		"get_collection",
+		"list_collection_records",
+		"collection_template_list",
+		"collection_template_get",
+		"list_comments",
+		"get_comment_thread",
+		"list_note_blocks",
+		"get_note_block",
+		"list_note_revisions",
+		"get_note_revision",
+		"get_template":
+		return makeToolAnnotations(true, false, true)
+
+	// Destructive delete / clear / overwrite operations.
+	case "delete_note",
+		"delete_folder",
+		"delete_template",
+		"delete_whiteboard",
+		"detach_note_from_whiteboard",
+		"delete_whiteboard_element",
+		"clear_whiteboard_elements",
+		"delete_collection",
+		"delete_collection_property",
+		"delete_collection_view",
+		"delete_collection_record",
+		"collection_template_delete",
+		"delete_comment",
+		"delete_note_block",
+		"restore_note_revision":
+		return makeToolAnnotations(false, true, false)
+
+	// Non-destructive idempotent updates, upserts, and restores.
+	case "update_note_meta",
+		"attach_note_to_whiteboard",
+		"update_whiteboard",
+		"restore_whiteboard",
+		"update_whiteboard_element",
+		"update_collection",
+		"restore_collection",
+		"update_collection_property",
+		"update_collection_view",
+		"reorder_collection_views",
+		"update_collection_record",
+		"upsert_collection_records",
+		"collection_template_update",
+		"collection_template_set_default",
+		"edit_comment",
+		"resolve_comment",
+		"update_note_block",
+		"convert_note_block",
+		"move_note_block",
+		"update_folder",
+		"restore_folder",
+		"update_template",
+		"seed_demo_workspace":
+		return makeToolAnnotations(false, false, true)
+
+	// Non-destructive additive create / append operations.
+	default:
+		return makeToolAnnotations(false, false, false)
+	}
 }
 
 type resourceDefinition struct {
@@ -262,12 +358,12 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "create_note",
-			Description: "Create a new note with native Tiptap ProseMirror JSON content, automatic inline #tag and [[wikilink]] extraction, optional explicit tags, and container placement (root, folder, or database).",
+			Description: "Create a new note with native Tiptap ProseMirror JSON content, automatic inline #tag and [[wikilink]] extraction (with concurrent/forward auto-backfill), optional explicit tags, and container placement (root, folder, or database).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"title":    map[string]any{"type": "string", "description": "Optional note title"},
-					"content":  map[string]any{"type": "string", "description": "Note body (plain text or Markdown; supports #headings, - lists, - [ ] tasks, code blocks, and inline #tags)"},
+					"content":  map[string]any{"type": "string", "description": "Note body (plain text or Markdown; supports #headings, - lists, - [ ] tasks, tables, code/mermaid/math blocks, native callouts via > [!TIP] or > 💡 ..., native toggles via <details><summary>...</summary>...</details>, >+ ..., or ># ..., [[wikilinks]], and inline #tags)"},
 					"folder":   map[string]any{"type": "string", "description": "Optional target folder path or ID (mutually exclusive with database)"},
 					"database": map[string]any{"type": "boolean", "description": "Place note in the default Database (mutually exclusive with folder)"},
 					"tags":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Explicit tags to attach"},
@@ -278,7 +374,7 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "append_note",
-			Description: "Append new paragraphs or Markdown blocks to the end of an existing note's Tiptap document (reviving the note if it was in Trash).",
+			Description: "Append new paragraphs or Markdown blocks (including native callouts and toggles) to the end of an existing note's Tiptap document (reviving the note if it was in Trash).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -429,6 +525,11 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 	base = append(base, e.commentToolDefinitions()...)
 	base = append(base, e.blocksAndHistoryToolDefinitions()...)
 	base = append(base, e.demoToolDefinitions()...)
+	for i := range base {
+		if base[i].Annotations == nil {
+			base[i].Annotations = annotationsForTool(base[i].Name)
+		}
+	}
 	return base
 }
 

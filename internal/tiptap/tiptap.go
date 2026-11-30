@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 var (
@@ -2178,17 +2179,24 @@ func wrapInlineCode(s string) string {
 }
 
 func wrapKeepingEdgeSpaces(s, marker string) string {
-	trimmed := strings.TrimSpace(s)
-	if trimmed == "" {
+	if strings.TrimSpace(s) == "" {
 		return s
 	}
 	leadEnd := 0
-	for leadEnd < len(s) && unicode.IsSpace(rune(s[leadEnd])) {
-		leadEnd++
+	for leadEnd < len(s) {
+		r, size := utf8.DecodeRuneInString(s[leadEnd:])
+		if !unicode.IsSpace(r) {
+			break
+		}
+		leadEnd += size
 	}
 	trailStart := len(s)
-	for trailStart > leadEnd && unicode.IsSpace(rune(s[trailStart-1])) {
-		trailStart--
+	for trailStart > leadEnd {
+		r, size := utf8.DecodeLastRuneInString(s[:trailStart])
+		if !unicode.IsSpace(r) {
+			break
+		}
+		trailStart -= size
 	}
 	return s[:leadEnd] + marker + s[leadEnd:trailStart] + marker + s[trailStart:]
 }

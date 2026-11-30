@@ -132,6 +132,12 @@ func tryParseRichBlock(lines []string, i int, resolveImage ImageResolver) ([]any
 		return []any{blk}, nextIdx, true
 	}
 
+	// 5b. Notion-style emoji callout: > 💡 ... / > ⚠️ ... / > 📌 ...
+	if emoji, rest, ok := parseEmojiCalloutStart(trimmed); ok {
+		blk, nextIdx := parseEmojiCalloutBlock(lines, i, emoji, rest, resolveImage)
+		return []any{blk}, nextIdx, true
+	}
+
 	// 6. GFM Pipe Table: | H1 | H2 | followed by | --- | --- |
 	if i+1 < len(lines) && isGFMPipeRow(trimmed) && isGFMPipeSeparator(lines[i+1]) {
 		if tbl, nextIdx, ok := parseGFMTableBlock(lines, i); ok {
@@ -694,14 +700,49 @@ func findSimpleDirectiveClose(lines []string, startIdx, openColons int) (int, bo
 
 func tryParseDetailsToggle(lines []string, startIdx int, resolveImage ImageResolver) (map[string]any, int, bool) {
 	first := strings.TrimSpace(lines[startIdx])
-	sumStart := strings.Index(first, "<summary>")
-	sumEnd := strings.Index(first, "</summary>")
+	openTagEnd := strings.IndexByte(first, '>')
+	if !strings.HasPrefix(first, "<details") || openTagEnd < 0 {
+		return nil, startIdx, false
+	}
+	openTag := strings.ToLower(first[:openTagEnd+1])
+	if openTag != "<details>" && !strings.HasPrefix(openTag, "<details ") && !strings.HasPrefix(openTag, "<details\t") {
+		return nil, startIdx, false
+	}
+
+	summaryLineIdx := startIdx
+	summaryLine := first[openTagEnd+1:]
+	if !strings.Contains(summaryLine, "<summary>") {
+		// Support standard multi-line Markdown:
+		// <details>
+		// <summary>Title</summary>
+		// ...
+		// </details>
+		found := false
+		for j := startIdx + 1; j < len(lines); j++ {
+			t := strings.TrimSpace(lines[j])
+			if t == "" {
+				continue
+			}
+			if strings.Contains(t, "<summary>") && strings.Contains(t, "</summary>") {
+				summaryLineIdx = j
+				summaryLine = t
+				found = true
+			}
+			break
+		}
+		if !found {
+			return nil, startIdx, false
+		}
+	}
+
+	sumStart := strings.Index(summaryLine, "<summary>")
+	sumEnd := strings.Index(summaryLine, "</summary>")
 	if sumStart < 0 || sumEnd < sumStart+len("<summary>") {
 		return nil, startIdx, false
 	}
 
-	rawSummary := first[sumStart+len("<summary>") : sumEnd]
-	afterSummary := strings.TrimSpace(first[sumEnd+len("</summary>"):])
+	rawSummary := summaryLine[sumStart+len("<summary>") : sumEnd]
+	afterSummary := strings.TrimSpace(summaryLine[sumEnd+len("</summary>"):])
 
 	nodeType := "toggleBlock"
 	level := 0
@@ -733,7 +774,7 @@ func tryParseDetailsToggle(lines []string, startIdx int, resolveImage ImageResol
 		if len(bodyBlocks) == 0 {
 			bodyBlocks = []any{map[string]any{"type": "paragraph"}}
 		}
-		return makeToggleASTNode(nodeType, level, open, rawSummary, bodyBlocks), startIdx + 1, true
+		return makeToggleASTNode(nodeType, level, open, rawSummary, bodyBlocks), summaryLineIdx + 1, true
 	}
 
 	// Multi-line <details> ... </details> with nested <details> depth tracking
@@ -745,7 +786,7 @@ func tryParseDetailsToggle(lines []string, startIdx int, resolveImage ImageResol
 		bodyLines = append(bodyLines, afterSummary)
 	}
 
-	for i := startIdx + 1; i < len(lines); i++ {
+	for i := summaryLineIdx + 1; i < len(lines); i++ {
 		t := strings.TrimSpace(lines[i])
 		if strings.HasPrefix(t, "```") {
 			ticks := countLeadingChar(t, '`')
@@ -932,6 +973,130 @@ func parseCalloutBlock(lines []string, startIdx int, rawTag, headerRest string, 
 	return map[string]any{
 		"type":    "callout",
 		"attrs":   attrs,
+		"content": children,
+	}, i
+}
+
+// parseEmojiCalloutStart recognizes Notion/Markdown emoji callouts like `> 💡 Tip text` or `> ⚠️ Caution`
+// (excluding nested quotes `>> ...` and math/arrow symbols like `> → next`).
+func parseEmojiCalloutStart(trimmed string) (emoji, rest string, ok bool) {
+	if !strings.HasPrefix(trimmed, "> ") && !strings.HasPrefix(trimmed, ">\t") {
+		return "", "", false
+	}
+	body := strings.TrimSpace(strings.TrimPrefix(trimmed, ">"))
+	if body == "" || strings.HasPrefix(body, ">") {
+		return "", "", false
+	}
+	return splitLeadingCalloutEmoji(body)
+}
+
+func splitLeadingCalloutEmoji(s string) (emoji, rest string, ok bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", "", false
+	}
+	r, size := utf8.DecodeRuneInString(s)
+	if r == utf8.RuneError || size == 0 {
+		return "", "", false
+	}
+	end := size
+	// Include trailing variation selector-16 / skin-tone modifiers / ZWJ sequences belonging to the single emoji cluster.
+	for end < len(s) {
+		nr, ns := utf8.DecodeRuneInString(s[end:])
+		if nr == '\uFE0F' || nr == '\u20E3' || (nr >= 0x1F3FB && nr <= 0x1F3FF) {
+			end += ns
+			continue
+		}
+		if nr == '\u200D' && end+ns < len(s) {
+			end += ns
+			jr, js := utf8.DecodeRuneInString(s[end:])
+			if jr != utf8.RuneError && js > 0 {
+				end += js
+				continue
+			}
+		}
+		break
+	}
+	tok := s[:end]
+	if !isCalloutEmojiToken(tok, r) {
+		return "", "", false
+	}
+	after := s[end:]
+	// Require either end-of-line, whitespace after the emoji, or a supplementary pictograph/VS16 emoji directly before text.
+	if after != "" && !strings.HasPrefix(after, " ") && !strings.HasPrefix(after, "\t") {
+		if !(r >= 0x1F000 && r <= 0x1FAFF) && !strings.ContainsRune(tok, '\uFE0F') {
+			return "", "", false
+		}
+	}
+	return tok, strings.TrimSpace(after), true
+}
+
+func isCalloutEmojiToken(tok string, first rune) bool {
+	if tok == "" {
+		return false
+	}
+	if first >= 0x1F000 && first <= 0x1FAFF {
+		return true
+	}
+	if strings.ContainsRune(tok, '\uFE0F') && (first >= 0x2100 && first <= 0x2BFF || first == 0x203C || first == 0x2049) {
+		return true
+	}
+	switch first {
+	case '⚠', 'ℹ', '✅', '❌', '❗', '❕', '❓', '❔', '⭐', '⚡', '✨', '⛔', '❤', '☑', '✏', '⏰', '⏳', '⚙', '✔', '✖':
+		return true
+	}
+	return false
+}
+
+func inferCalloutVariantFromEmoji(emoji string) string {
+	switch emoji {
+	case "💡", "✨", "✅", "🎯", "🚀", "💎", "👍", "🌟", "⭐", "🎉", "✔", "✔️", "☑", "☑️":
+		return "tip"
+	case "⚠️", "⚠", "❗", "❕", "🚨", "❌", "🔥", "🛑", "⛔", "⚡", "💀", "🚫", "✖", "✖️":
+		return "warn"
+	case "📝", "📌", "📍", "🔖", "📖", "📚", "🗒️", "🗒", "💬", "📋", "✏️", "✏":
+		return "note"
+	default:
+		return "info"
+	}
+}
+
+func parseEmojiCalloutBlock(lines []string, startIdx int, emoji, firstRest string, resolveImage ImageResolver) (map[string]any, int) {
+	variant := inferCalloutVariantFromEmoji(emoji)
+	var innerLines []string
+	if firstRest != "" {
+		innerLines = append(innerLines, firstRest)
+	}
+	i := startIdx + 1
+	for i < len(lines) {
+		t := strings.TrimSpace(lines[i])
+		if !isBlockquoteContinueLine(t) {
+			break
+		}
+		if _, _, isToggle := parseToggleHeadingLine(t); isToggle {
+			break
+		}
+		if calloutHeaderRe.MatchString(t) {
+			break
+		}
+		if _, isEmbed := tryParseEmbeddedQuoteLine(t); isEmbed {
+			break
+		}
+		body := strings.TrimPrefix(t, ">")
+		body = strings.TrimPrefix(body, " ")
+		innerLines = append(innerLines, body)
+		i++
+	}
+	children := parseMarkdownBlocksWithImages(strings.Join(innerLines, "\n"), resolveImage)
+	if len(children) == 0 {
+		children = []any{map[string]any{"type": "paragraph"}}
+	}
+	return map[string]any{
+		"type": "callout",
+		"attrs": map[string]any{
+			"variant": variant,
+			"emoji":   emoji,
+		},
 		"content": children,
 	}, i
 }

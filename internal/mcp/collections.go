@@ -73,6 +73,45 @@ func (e *Engine) collectionToolDefinitions() []toolDefinition {
 		"required": []string{"prop"},
 	}
 
+	inlinePropertySchema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"name":       map[string]any{"type": "string", "description": "Property name"},
+			"type":       map[string]any{"type": "string", "enum": mcpCollectionPropertyTypes, "description": "Property type (canonical updated_time; alias last_edited_time also accepted)"},
+			"options":    map[string]any{"type": "array", "items": optionItemSchema, "description": "Options for select, multi_select, or status"},
+			"visibility": map[string]any{"type": "string", "enum": []string{"always_show", "hide_when_empty", "always_hide"}, "default": "always_show"},
+		},
+		"required": []string{"name", "type"},
+	}
+
+	inlineViewSchema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"name":          map[string]any{"type": "string", "description": "View name"},
+			"view_type":     map[string]any{"type": "string", "enum": []string{"table", "board", "gallery", "list"}, "default": "table"},
+			"group_by":      map[string]any{"type": "string", "description": "Property name or ID to group cards by in board view"},
+			"filter_match":  map[string]any{"type": "string", "enum": []string{"and", "or"}, "default": "and"},
+			"filters":       map[string]any{"type": "array", "items": filterRuleSchema},
+			"sorts":         map[string]any{"type": "array", "items": sortRuleSchema},
+			"visible_props": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Visible property names or IDs"},
+		},
+		"required": []string{"name"},
+	}
+
+	upsertRecordItemSchema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"id":               map[string]any{"type": "string", "description": "Optional explicit record UUID to match or assign"},
+			"title":            map[string]any{"type": "string", "description": "Record title"},
+			"content":          map[string]any{"type": "string", "description": "Optional Markdown body (supports native callouts via > [!TIP] or > 💡 ..., toggles via <details><summary>...</summary>...</details>, >+ ..., or ># ..., tables, math, and [[wikilinks]])"},
+			"pinned":           map[string]any{"type": "boolean"},
+			"tags":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			"properties":       map[string]any{"type": "object", "description": "Map of property name or ID -> value (string, number, boolean, or string[] for multi_select)"},
+			"unset_properties": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional property names or IDs to clear when updating"},
+		},
+		"required": []string{"title"},
+	}
+
 	return []toolDefinition{
 		{
 			Name:        "list_collections",
@@ -98,7 +137,7 @@ func (e *Engine) collectionToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "create_collection",
-			Description: "Create a new Notion-style Collection (blank zero-property schema with default Table view unless template is specified), with optional folder placement, icon, record_layout (right_details or top_inline), and embedded flag.",
+			Description: "Create a new Notion-style Collection in a single atomic call, optionally specifying inline properties and custom views (defaults to blank zero-property schema with Table view unless template/properties/views are provided), folder placement, icon, record_layout (right_details or top_inline), and embedded flag.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -110,6 +149,8 @@ func (e *Engine) collectionToolDefinitions() []toolDefinition {
 					"is_embedded":     map[string]any{"type": "boolean", "default": false, "description": "Mark collection as embedded inside a note"},
 					"content_enabled": map[string]any{"type": "boolean", "default": true, "description": "Enable rich Markdown/Tiptap body content on records"},
 					"template":        map[string]any{"type": "string", "enum": []string{"blank", "tasks", "reading", "tracker", "instant"}, "default": "blank"},
+					"properties":      map[string]any{"type": "array", "items": inlinePropertySchema, "description": "Optional inline properties to create atomically with the collection"},
+					"views":           map[string]any{"type": "array", "items": inlineViewSchema, "description": "Optional inline custom views to create atomically (replaces the default blank Table view when provided)"},
 				},
 				"required": []string{"name"},
 			},
@@ -158,7 +199,7 @@ func (e *Engine) collectionToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "create_collection_property",
-			Description: "Add a typed property to a Collection supporting all 12 property types (text, number, select, multi_select, status, date, checkbox, url, email, phone, created_time, last_edited_time), options, and 3-state record visibility (always_show, hide_when_empty, always_hide).",
+			Description: "Add a typed property to a Collection supporting all 12 property types (text, number, select, multi_select, status, date, checkbox, url, email, phone, created_time, updated_time; alias last_edited_time also accepted), options, and 3-state record visibility (always_show, hide_when_empty, always_hide).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -296,7 +337,7 @@ func (e *Engine) collectionToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "create_collection_record",
-			Description: "Create a new record (row) in a Collection with title, optional Markdown content, and typed initial property values (keyed by property name or ID).",
+			Description: "Create a new record (row) in a Collection with title, optional Markdown content (supports native callouts via > [!TIP] or > 💡 ..., toggles via <details><summary>...</summary>...</details>, >+ ..., or ># ..., tables, math, and [[wikilinks]]), and typed initial property values (keyed by property name or ID).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -311,8 +352,22 @@ func (e *Engine) collectionToolDefinitions() []toolDefinition {
 			},
 		},
 		{
+			Name:        "upsert_collection_records",
+			Description: "Batch-create or idempotently update up to 200 records in a Collection in one call, matching existing rows by explicit id, a unique property (match_property such as Notion URL / External ID), or case-insensitive title, and automatically resolving mutual [[wikilinks]] across the batch.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"collection":     map[string]any{"type": "string", "description": "Collection UUID, short prefix, or name"},
+					"match_by":       map[string]any{"type": "string", "enum": []string{"title", "property"}, "default": "title", "description": "Deduplication strategy: case-insensitive title (default) or unique property value"},
+					"match_property": map[string]any{"type": "string", "description": "Property name or ID to deduplicate on (e.g. 'Notion URL' or 'External ID'; implies match_by='property')"},
+					"records":        map[string]any{"type": "array", "items": upsertRecordItemSchema, "minItems": 1, "maxItems": 200, "description": "Batch of records to create or update"},
+				},
+				"required": []string{"collection", "records"},
+			},
+		},
+		{
 			Name:        "update_collection_record",
-			Description: "Update a Collection record's title, Markdown content, and/or atomically set or clear (unset_properties) typed property values.",
+			Description: "Update a Collection record's title, Markdown content (supports native callouts and toggles), tags, and/or atomically set or clear (unset_properties) typed property values.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -321,6 +376,7 @@ func (e *Engine) collectionToolDefinitions() []toolDefinition {
 					"title":            map[string]any{"type": "string", "description": "Optional new title"},
 					"content":          map[string]any{"type": "string", "description": "Optional replacement Markdown body"},
 					"pinned":           map[string]any{"type": "boolean"},
+					"tags":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 					"properties":       map[string]any{"type": "object", "description": "Map of property name or ID -> value to set"},
 					"unset_properties": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Property names or IDs to clear"},
 				},
@@ -746,6 +802,18 @@ func (e *Engine) handleCollectionToolsCall(ctx context.Context, reqID json.RawMe
 			return errorResp(reqID, ErrCodeInvalidParams, err.Error()), true
 		}
 		res, err := e.ops.CreateCollectionRecord(ctx, firstNonEmptyRef(args.Collection, args.CollectionID), args.CreateCollectionRecordInput)
+		return toolResp(reqID, res, err), true
+
+	case "upsert_collection_records":
+		var args struct {
+			Collection   string `json:"collection"`
+			CollectionID string `json:"collection_id"`
+			noteops.UpsertCollectionRecordsInput
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return errorResp(reqID, ErrCodeInvalidParams, err.Error()), true
+		}
+		res, err := e.ops.UpsertCollectionRecords(ctx, firstNonEmptyRef(args.Collection, args.CollectionID), args.UpsertCollectionRecordsInput)
 		return toolResp(reqID, res, err), true
 
 	case "update_collection_record":

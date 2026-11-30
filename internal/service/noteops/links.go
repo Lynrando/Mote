@@ -71,10 +71,16 @@ func (s *Service) GetNoteHeadings(ctx context.Context, idOrPrefix string) ([]tip
 	return headings, nil
 }
 
-// ResolvePendingLinksForNote scans all active notes for unresolved noteLink nodes (targetId == "")
-// whose rawTarget/label now resolves to noteID (case-insensitive, path-aware, same-folder priority),
-// backfills targetId into each matching source note's content_json, refreshes note_links, and broadcasts SSE.
+// ResolvePendingLinksForNote scans active notes under a service-level lock to resolve:
+//  1. Unresolved outgoing noteLink nodes on noteID itself (covering concurrent note creation races).
+//  2. Unresolved noteLink nodes (targetId == "") across all other active notes whose rawTarget/label
+//     now resolves to noteID (case-insensitive, path-aware, same-folder priority).
+//
+// Matching source notes have targetId backfilled into content_json, note_links refreshed, and SSE published.
 func (s *Service) ResolvePendingLinksForNote(ctx context.Context, noteID string) (int, error) {
+	s.linkResolveMu.Lock()
+	defer s.linkResolveMu.Unlock()
+
 	ws, err := s.loadWorkspace(ctx)
 	if err != nil {
 		return 0, err
@@ -83,9 +89,7 @@ func (s *Service) ResolvePendingLinksForNote(ctx context.Context, noteID string)
 	if !ok || target.DeletedAt != nil {
 		return 0, nil
 	}
-	if effectiveNoteTitle(target) == "" {
-		return 0, nil
-	}
+	targetHasTitle := effectiveNoteTitle(target) != ""
 
 	nowMs := s.nowMs()
 	type pendingPatch struct {
@@ -98,7 +102,11 @@ func (s *Service) ResolvePendingLinksForNote(ctx context.Context, noteID string)
 	)
 
 	for _, src := range ws.notes {
-		if src.DeletedAt != nil || src.ID == target.ID {
+		if src.DeletedAt != nil {
+			continue
+		}
+		isSelf := src.ID == target.ID
+		if !isSelf && !targetHasTitle {
 			continue
 		}
 		if !bytes.Contains(src.ContentJSON, []byte(`"noteLink"`)) {
@@ -123,11 +131,14 @@ func (s *Service) ResolvePendingLinksForNote(ctx context.Context, noteID string)
 				return "", false
 			}
 			matchedID := ws.resolveNoteLinkByTarget(query, srcEffFolder, src.DatabaseID)
-			if matchedID != target.ID {
+			if matchedID == "" || matchedID == src.ID {
+				return "", false
+			}
+			if !isSelf && matchedID != target.ID {
 				return "", false
 			}
 			matchedHere++
-			return target.ID, true
+			return matchedID, true
 		})
 		if err != nil || !changed || matchedHere == 0 {
 			continue

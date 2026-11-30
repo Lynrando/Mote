@@ -566,7 +566,7 @@ func (r *Runner) runCollectionProp(ctx context.Context, opts GlobalOptions, args
 			options    csvFlag
 			visibility string
 		)
-		fs.StringVar(&propType, "type", "text", "Property type (text|number|select|multi_select|status|date|checkbox|url|email|phone|created_time|last_edited_time)")
+		fs.StringVar(&propType, "type", "text", "Property type (text|number|select|multi_select|status|date|checkbox|url|email|phone|created_time|updated_time)")
 		fs.Var(&options, "options", "Comma-separated option labels for select/multi_select/status")
 		fs.StringVar(&visibility, "visibility", "", "Record visibility (always_show|hide_when_empty|always_hide)")
 		if _, err := parseSubcommandFlags(fs, &opts, rest); err != nil {
