@@ -120,6 +120,20 @@ func BuildUnifiedDocs(snap WorkspaceSnapshot) []DocItem {
 	return items
 }
 
+// BuildAllActiveNoteDocs returns all active (non-deleted) notes — including notes that belong
+// to a Collection — so tag browse views always stay 1:1 with workspace tag counts.
+func BuildAllActiveNoteDocs(snap WorkspaceSnapshot) []DocItem {
+	folderPaths := buildActiveFolderPathMap(snap.Folders)
+	items := make([]DocItem, 0, len(snap.Notes))
+	for _, n := range snap.Notes {
+		if n.DeletedAt != nil {
+			continue
+		}
+		items = append(items, noteSummaryToDocItem(n, folderPaths))
+	}
+	return items
+}
+
 // BuildDeletedUnifiedDocs merges soft-deleted notes and soft-deleted whiteboards
 // from snap into a unified slice for Trash presentation.
 func BuildDeletedUnifiedDocs(snap WorkspaceSnapshot) []DocItem {

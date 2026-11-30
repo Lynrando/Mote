@@ -1800,7 +1800,28 @@ func (e *BlockEditor) syncRichDocToAST(blk *BlockNode, st *blockRichState, props
 	}
 	before := e.doc.Clone()
 	anchor, caret := st.doc.Selection()
-	newInlines := RichTextToInlines(st.doc.Text(), st.reg)
+	rawText := st.doc.Text()
+	nlModified, nlDeletedCaret := hasModifiedNoteLinkRun(rawText, st.reg)
+	newInlines := RichTextToInlines(rawText, st.reg)
+
+	if nlModified {
+		nextCaret := caret
+		if nlDeletedCaret >= 0 {
+			nextCaret = nlDeletedCaret
+		}
+		blk.Inlines = newInlines
+		e.history.Push(before, blk.ID, anchor, caret, "", e.now())
+		e.rebuildRichStateFromAST(blk, nextCaret)
+		if nextSt, okSt := e.richStates[blk.ID]; okSt && nextSt != nil && nextSt.doc != nil {
+			nextSt.doc.SetTypingAttributes(richtext.Attributes{})
+			if nlDeletedCaret < 0 {
+				e.updateInlineMenuTrigger(blk, nextSt)
+			}
+		}
+		e.emitChange(props)
+		e.invalidate()
+		return
+	}
 
 	// 1a. Check inline math shortcut ($...$)
 	if converted, didMath := ConvertInlineMathShortcut(newInlines); didMath {
@@ -2457,6 +2478,9 @@ func (e *BlockEditor) handleRichBlockKey(c *ui.Context, blk *BlockNode, st *bloc
 		if a == 0 && z == 0 {
 			return e.handleBackspaceAtStart(blk, props)
 		}
+		if e.handleAtomicNoteLinkDelete(blk, st, true, props) {
+			return true
+		}
 	}
 
 	if key == ui.KeyDelete && mods == 0 {
@@ -2468,6 +2492,9 @@ func (e *BlockEditor) handleRichBlockKey(c *ui.Context, blk *BlockNode, st *bloc
 		if a == end && z == end {
 			return e.handleDeleteAtEnd(blk, props)
 		}
+		if e.handleAtomicNoteLinkDelete(blk, st, false, props) {
+			return true
+		}
 	}
 
 	if (key == ui.KeyUp || key == ui.KeyDown) && mods == 0 {
@@ -2475,6 +2502,9 @@ func (e *BlockEditor) handleRichBlockKey(c *ui.Context, blk *BlockNode, st *bloc
 	}
 
 	if (key == ui.KeyLeft || key == ui.KeyRight) && mods == 0 {
+		if e.handleAtomicNoteLinkArrow(st, key) {
+			return true
+		}
 		return e.handleLeftRightCrossBlock(blk, st, key)
 	}
 
@@ -4617,6 +4647,122 @@ func (e *BlockEditor) outdentListItem(
 	}
 	e.emitChange(props)
 	e.invalidate()
+}
+
+func (e *BlockEditor) handleAtomicNoteLinkDelete(blk *BlockNode, st *blockRichState, backward bool, props contracts.BlockEditorProps) bool {
+	if blk == nil || st == nil || st.doc == nil || st.reg == nil {
+		return false
+	}
+	full := st.doc.Text()
+	ranges := findNoteLinkRuneRanges(full, st.reg)
+	if len(ranges) == 0 {
+		return false
+	}
+	a, z := st.doc.Selection()
+	delStart, delEnd := -1, -1
+	if a == z {
+		probe := a
+		if backward {
+			if a <= 0 {
+				return false
+			}
+			probe = a - 1
+		} else if a >= full.Len() {
+			return false
+		}
+		for _, r := range ranges {
+			if probe >= r.start && probe < r.end {
+				delStart, delEnd = r.start, r.end
+				break
+			}
+		}
+	} else {
+		lo, hi := min(a, z), max(a, z)
+		expLo, expHi := lo, hi
+		overlapped := false
+		for _, r := range ranges {
+			if lo < r.end && hi > r.start {
+				overlapped = true
+				if r.start < expLo {
+					expLo = r.start
+				}
+				if r.end > expHi {
+					expHi = r.end
+				}
+			}
+		}
+		if overlapped {
+			delStart, delEnd = expLo, expHi
+		}
+	}
+	if delStart < 0 || delEnd <= delStart {
+		return false
+	}
+
+	before := e.doc.Clone()
+	leftInlines := RichTextToInlines(full.Slice(0, delStart), st.reg)
+	rightInlines := RichTextToInlines(full.Slice(delEnd, full.Len()), st.reg)
+	merged := append(leftInlines, rightInlines...)
+	// Coalesce adjacent plain text runs with identical marks after removing the wikilink.
+	compact := make([]InlineNode, 0, len(merged))
+	for _, in := range merged {
+		if in.Type == "text" {
+			if in.Text == "" {
+				continue
+			}
+			if n := len(compact); n > 0 && compact[n-1].Type == "text" && marksEqual(compact[n-1].Marks, in.Marks) {
+				compact[n-1].Text += in.Text
+				continue
+			}
+		}
+		compact = append(compact, in)
+	}
+
+	blk.Inlines = compact
+	e.history.Push(before, blk.ID, a, z, "", e.now())
+	e.rebuildRichStateFromAST(blk, delStart)
+	if nextSt, ok := e.richStates[blk.ID]; ok && nextSt != nil && nextSt.doc != nil {
+		nextSt.doc.SetTypingAttributes(richtext.Attributes{})
+	}
+	e.clearNoteLinkHover()
+	e.closeInlineMenus()
+	e.emitChange(props)
+	e.invalidate()
+	return true
+}
+
+func (e *BlockEditor) handleAtomicNoteLinkArrow(st *blockRichState, key ui.Key) bool {
+	if st == nil || st.doc == nil || st.reg == nil {
+		return false
+	}
+	a, z := st.doc.Selection()
+	if a != z {
+		return false
+	}
+	full := st.doc.Text()
+	ranges := findNoteLinkRuneRanges(full, st.reg)
+	if len(ranges) == 0 {
+		return false
+	}
+	if key == ui.KeyLeft && a > 0 {
+		for _, r := range ranges {
+			if a > r.start && a <= r.end {
+				st.doc.SetSelection(r.start, r.start)
+				st.doc.SetTypingAttributes(richtext.Attributes{})
+				return true
+			}
+		}
+	}
+	if key == ui.KeyRight && a < full.Len() {
+		for _, r := range ranges {
+			if a >= r.start && a < r.end {
+				st.doc.SetSelection(r.end, r.end)
+				st.doc.SetTypingAttributes(richtext.Attributes{})
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (e *BlockEditor) handleLeftRightCrossBlock(blk *BlockNode, st *blockRichState, key ui.Key) bool {

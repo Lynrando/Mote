@@ -432,7 +432,7 @@ func (a *App) focusCommentThreadInEditor(th model.CommentThread) {
 
 // --- Page-Level Comments Section (Below Document Title in Unified Scroll Header) ---
 
-func (a *App) renderPageCommentsSection(c *ui.Context, noteID string, threads []model.CommentThread, headerHovered bool) {
+func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnapshot, noteID string, tags []string, threads []model.CommentThread, headerHovered bool) {
 	if strings.TrimSpace(noteID) == "" {
 		return
 	}
@@ -443,53 +443,66 @@ func (a *App) renderPageCommentsSection(c *ui.Context, noteID string, threads []
 		}
 	}
 	composerOpen := a.pageCommentComposerOpen && a.pageCommentNoteID == noteID
+	// Show inline tags on regular notes (skip when rendering Collection Side-Peek where tags == nil & note != activeNote).
+	showTags := a.route == RouteNote && a.activeNoteID == noteID
 
 	ui.Column(c).Key("page-comments-sec-" + noteID).
 		FillWidth().
 		Padding(4, 0, 2, 0).
 		Gap(6).
 		Children(func() {
-			// 1. Subtle Notion-style "Add comment" ghost control (quiet muted on header hover; clean 1-click access)
+			// 1. Unified single-row header strip: inline #tag pills + "+ Tag"/"Add tag" + "Add comment" (0pt extra height).
+			// Swaps cleanly with the inline comment composer while composing so header height stays compact.
 			if !composerOpen {
-				ui.Row(c).Key("page-comment-ctrl-row-" + noteID).AlignItems(ui.Center).Children(func() {
-					addBtn := ui.ButtonBase(c.Key("page-add-comment-" + noteID)).
-						Label("Add comment").
-						Tooltip("Add page comment").
-						Height(24).
-						Padding(0, 7).
-						Radius(design.G.MenuRowR).
-						Row().
-						Gap(5).
-						AlignItems(ui.Center).
-						FocusRing(false).
-						Cursor(ui.CursorPointer).
-						OnClick(func() {
-							a.pageCommentComposerOpen = true
-							a.pageCommentNoteID = noteID
-							a.pageCommentDraft = ""
-							a.pageCommentFocus = true
-							a.st.Invalidate()
+				ui.Row(c).Key("page-comment-ctrl-row-" + noteID).
+					FillWidth().
+					Gap(6).
+					Wrap().
+					AlignItems(ui.Center).
+					Children(func() {
+						if showTags {
+							a.renderNoteTagsInlineItems(c, snap, noteID, tags, headerHovered)
+						}
+
+						addBtn := ui.ButtonBase(c.Key("page-add-comment-" + noteID)).
+							Label("Add comment").
+							Tooltip("Add page comment").
+							Height(24).
+							Padding(0, 7).
+							Radius(design.G.MenuRowR).
+							Row().
+							Gap(5).
+							AlignItems(ui.Center).
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
+							OnClick(func() {
+								a.closeNoteTagEditor()
+								a.pageCommentComposerOpen = true
+								a.pageCommentNoteID = noteID
+								a.pageCommentDraft = ""
+								a.pageCommentFocus = true
+								a.st.Invalidate()
+							})
+
+						btnHovered := addBtn.Hovered()
+						fg := design.Alpha(design.ColorMutedForeground(), 0.0)
+						if btnHovered {
+							addBtn.Background(design.ColorWashHover())
+							fg = design.ColorForeground()
+						} else if headerHovered || len(openPageThreads) > 0 {
+							fg = design.ColorMutedForeground()
+						}
+
+						addBtn.Children(func() {
+							design.Icon(c, "message-square", 12.5, fg)
+							ui.Text(c, "Add comment").
+								SingleLine().
+								Font(theme.UIFamily()).
+								FontSize(12).
+								FontWeight(500).
+								TextColor(fg)
 						})
-
-					btnHovered := addBtn.Hovered()
-					fg := design.Alpha(design.ColorMutedForeground(), 0.0)
-					if btnHovered {
-						addBtn.Background(design.ColorWashHover())
-						fg = design.ColorForeground()
-					} else if headerHovered || len(openPageThreads) > 0 {
-						fg = design.ColorMutedForeground()
-					}
-
-					addBtn.Children(func() {
-						design.Icon(c, "message-square", 12.5, fg)
-						ui.Text(c, "Add comment").
-							SingleLine().
-							Font(theme.UIFamily()).
-							FontSize(12).
-							FontWeight(500).
-							TextColor(fg)
 					})
-				})
 			}
 
 			// 2. Inline page comment composer when open (auto-dismisses when empty on blur / outside click)

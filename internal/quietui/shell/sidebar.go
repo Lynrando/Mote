@@ -9,6 +9,7 @@ import (
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/quietui/state"
+	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
 )
 
@@ -147,6 +148,7 @@ func (a *App) renderSidebar(
 					tree := buildWorkspaceTree(snap.Folders, snap.Notes, snap.Whiteboards)
 					allDocs := state.BuildUnifiedDocs(snap)
 					a.renderSidebarTree(c, snap, prefs, tree, allDocs, target)
+					a.renderSidebarTagsSection(c, snap, target)
 				})
 		})
 
@@ -164,6 +166,133 @@ func (a *App) renderSidebar(
 			a.renderSidebarFooterRow(c)
 		})
 	})
+}
+
+func (a *App) renderSidebarTagsSection(
+	c *ui.Context,
+	snap state.WorkspaceSnapshot,
+	target state.NavTarget,
+) {
+	visibleTags := make([]noteops.TagInfo, 0, len(snap.Tags))
+	for _, ti := range snap.Tags {
+		label := strings.TrimSpace(ti.Label)
+		if label == "" {
+			continue
+		}
+		isActive := target.Kind == state.NavTag && strings.EqualFold(target.ID, label)
+		if ti.Count > 0 || isActive {
+			visibleTags = append(visibleTags, ti)
+		}
+	}
+	if len(visibleTags) == 0 {
+		return
+	}
+	st := a.noteTagsUI()
+	noteTagsStateMu.Lock()
+	collapsed := st.tagsCollapsed
+	noteTagsStateMu.Unlock()
+
+	ui.Column(c).Key("sb-tags-section").
+		FillWidth().
+		Margin(12, 0, 0, 0).
+		Gap(SBRowGap).
+		Children(func() {
+			hdr := ui.ButtonBase(c.Key("sb-tags-header")).
+				Label("Tags").
+				FillWidth().
+				Height(26).
+				Padding(0, 6, 0, 8).
+				Radius(SBRowR).
+				Row().
+				AlignItems(ui.Center).
+				Justify(ui.SpaceBetween).
+				FocusRing(false).
+				Cursor(ui.CursorPointer).
+				OnClick(func() {
+					noteTagsStateMu.Lock()
+					st.tagsCollapsed = !st.tagsCollapsed
+					noteTagsStateMu.Unlock()
+					a.st.Invalidate()
+				})
+			if hdr.Hovered() {
+				hdr.Background(design.ColorWashHover())
+			}
+			hdr.Children(func() {
+				ui.Text(c, "Tags").
+					SingleLine().
+					Font(theme.UIFamily()).
+					FontSize(11.5).
+					FontWeight(500).
+					TextColor(theme.SidebarSection())
+
+				chev := "chevron-down"
+				if collapsed {
+					chev = "chevron-right"
+				}
+				design.Icon(c, chev, 12, theme.SidebarSection())
+			})
+
+			if collapsed {
+				return
+			}
+
+			for _, ti := range visibleTags {
+				tagName := ti.Label
+				tagCount := ti.Count
+				active := a.route != RouteSettings && target.Kind == state.NavTag && strings.EqualFold(target.ID, tagName)
+
+				row := ui.ButtonBase(c.Key("sb-tag-"+tagName)).
+					Label("#"+tagName).
+					FillWidth().
+					Height(28).
+					Padding(0, 8, 0, 8).
+					Radius(SBRowR).
+					Row().
+					Gap(8).
+					AlignItems(ui.Center).
+					Justify(ui.SpaceBetween).
+					FocusRing(false).
+					Cursor(ui.CursorPointer).
+					OnClick(func() {
+						if active {
+							a.OpenHome()
+						} else {
+							a.OpenTag(tagName)
+						}
+					})
+				applySidebarRowStyle(c, row, active, row.Hovered())
+
+				fg := theme.SidebarText()
+				iconCol := theme.IconColor()
+				if active {
+					fg = theme.SidebarTextOn()
+					iconCol = design.ColorBrandAccent()
+				}
+				row.Children(func() {
+					ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+						ui.Row(c).Size(16, 16).Center().Shrink(0).Children(func() {
+							design.Icon(c, "hash", 13, iconCol)
+						})
+						ui.Text(c, tagName).
+							SingleLine().
+							Grow(1).
+							MinWidth(0).
+							Font(theme.UIFamily()).
+							FontSize(theme.UIFont() - 0.5).
+							FixedLineHeight(18).
+							TextColor(fg)
+					})
+					if tagCount > 0 {
+						ui.Text(c, fmt.Sprintf("%d", tagCount)).
+							SingleLine().
+							Shrink(0).
+							Font(theme.UIFamily()).
+							FontSize(11).
+							TextColor(theme.SidebarSection())
+					}
+				})
+			}
+		})
 }
 
 func (a *App) renderSidebarFooterRow(c *ui.Context) {

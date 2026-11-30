@@ -335,6 +335,26 @@ func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs
 		}
 	}
 
+	// 3b. Tags (matches "#tag" or plain tag name query; hides unused 0-count tags)
+	tagQuery := strings.TrimLeft(q, "#")
+	for _, ti := range snap.Tags {
+		name := strings.TrimSpace(ti.Label)
+		if name == "" || ti.Count <= 0 {
+			continue
+		}
+		if strings.HasPrefix(q, "#") && tagQuery == "" || (tagQuery != "" && strings.Contains(strings.ToLower(name), tagQuery)) {
+			tagName := name
+			items = append(items, searchItem{
+				key:      "tag-" + tagName,
+				section:  "Tags",
+				title:    "#" + tagName,
+				subtitle: formatItemCount(ti.Count),
+				icon:     "hash",
+				run:      func() { a.OpenTag(tagName) },
+			})
+		}
+	}
+
 	// 3. Headings (active note first, plus candidate hits)
 	if ops := a.st.NoteOps(); ops != nil {
 		checkedHeadings := make(map[string]bool)

@@ -260,6 +260,7 @@ func (a *App) ResetAfterWorkspaceSwitch(keepOnboarding bool) {
 	}
 
 	a.closeAllMenus()
+	a.closeNoteTagEditor()
 	a.closeHistory()
 	a.CloseCommentsDrawer()
 
