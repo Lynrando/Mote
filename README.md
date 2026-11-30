@@ -54,6 +54,10 @@ mote skill status                          # check installation & sync status ac
 mote skill install --target agents,claude  # install/sync to specific agent hosts (or --dir <path>)
 mote skill show                            # print bundled SKILL.md
 mote skill uninstall --target agents       # cleanly remove installed skill
+
+# Self-upgrade standalone CLI (verifies SHA-256 & automatically syncs installed Agent Skills)
+mote upgrade --check [--json]              # check for a newer GitHub Release
+mote upgrade [--version vX.Y.Z]            # download, verify SHA-256, and atomically replace `mote`
 ```
 
 ## CLI Commands

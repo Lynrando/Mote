@@ -21,6 +21,7 @@ type DesktopSettings struct {
 	QuickNoteHotkey    string `json:"quicknote_hotkey"`
 	HideOnClose        bool   `json:"hide_on_close"`
 	AutoLocalizeImages bool   `json:"auto_localize_images"`
+	AutoCheckUpdates   bool   `json:"auto_check_updates"`
 }
 
 // DesktopSettingsPatch represents a partial PATCH update to DesktopSettings.
@@ -28,6 +29,7 @@ type DesktopSettingsPatch struct {
 	QuickNoteHotkey    *string `json:"quicknote_hotkey,omitempty"`
 	HideOnClose        *bool   `json:"hide_on_close,omitempty"`
 	AutoLocalizeImages *bool   `json:"auto_localize_images,omitempty"`
+	AutoCheckUpdates   *bool   `json:"auto_check_updates,omitempty"`
 }
 
 // DefaultDesktopSettings returns safe out-of-the-box desktop preferences.
@@ -36,6 +38,7 @@ func DefaultDesktopSettings() DesktopSettings {
 		QuickNoteHotkey:    DefaultQuickNoteHotkey,
 		HideOnClose:        true,
 		AutoLocalizeImages: true,
+		AutoCheckUpdates:   true,
 	}
 }
 
@@ -88,6 +91,7 @@ func NewDesktopSettingsStore(cfg *Config) *DesktopSettingsStore {
 			QuickNoteHotkey    *string `json:"quicknote_hotkey"`
 			HideOnClose        *bool   `json:"hide_on_close"`
 			AutoLocalizeImages *bool   `json:"auto_localize_images"`
+			AutoCheckUpdates   *bool   `json:"auto_check_updates"`
 		}
 		var disk diskDesktopSettings
 		if json.Unmarshal(raw, &disk) == nil {
@@ -103,6 +107,9 @@ func NewDesktopSettingsStore(cfg *Config) *DesktopSettingsStore {
 			}
 			if disk.AutoLocalizeImages != nil {
 				cur.AutoLocalizeImages = *disk.AutoLocalizeImages
+			}
+			if disk.AutoCheckUpdates != nil {
+				cur.AutoCheckUpdates = *disk.AutoCheckUpdates
 			}
 		}
 	}
@@ -159,6 +166,9 @@ func (s *DesktopSettingsStore) Update(patch DesktopSettingsPatch) (DesktopSettin
 	}
 	if patch.AutoLocalizeImages != nil {
 		next.AutoLocalizeImages = *patch.AutoLocalizeImages
+	}
+	if patch.AutoCheckUpdates != nil {
+		next.AutoCheckUpdates = *patch.AutoCheckUpdates
 	}
 
 	if s.onApply != nil && next != prev {

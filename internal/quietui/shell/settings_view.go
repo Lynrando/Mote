@@ -24,7 +24,7 @@ const (
 	settingsContentMaxW float32 = 780
 
 	settingsPreviewThumbW float32 = 168
-	settingsPreviewThumbH float32 = 94
+	settingsPreviewThumbH float32 = 84
 	settingsPreviewThumbR float32 = 10
 
 	settingsSecAppear    = "appearance"
@@ -184,12 +184,12 @@ func (a *App) renderSettingsView(c *ui.Context) {
 		ui.Column(c).Key("quiet-settings-root").
 			FillWidth().
 			AlignItems(ui.Center).
-			Padding(20, 32, 48, 32).
+			Padding(16, 32, 36, 32).
 			Children(func() {
 				ui.Column(c).Key("settings-content").
 					FillWidth().
 					MaxWidth(settingsContentMaxW).
-					Gap(22).
+					Gap(18).
 					Children(func() {
 						// Header row: "Settings" (24pt bold) on left + 3 clean pill tabs on right
 						// (Topbar already provides the single "← Back > Settings" navigation pill.)
@@ -312,8 +312,8 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs, s
 		// Section 1: Surface style (Apple Glass | Crafted Minimal)
 		ui.Column(c).Key("settings-row-surface").
 			FillWidth().
-			Padding(16, 20).
-			Gap(12).
+			Padding(13, 20).
+			Gap(10).
 			Children(func() {
 				ui.Text(c, "Surface style").
 					SingleLine().
@@ -347,8 +347,8 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs, s
 		// Section 2: Theme (System | Light | Dark)
 		ui.Column(c).Key("settings-row-theme").
 			FillWidth().
-			Padding(16, 20).
-			Gap(12).
+			Padding(13, 20).
+			Gap(10).
 			Children(func() {
 				ui.Text(c, "Theme").
 					SingleLine().
@@ -388,8 +388,8 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs, s
 		// Section 3: Page width (Standard | Wide | Full)
 		ui.Column(c).Key("settings-row-width").
 			FillWidth().
-			Padding(16, 20).
-			Gap(12).
+			Padding(13, 20).
+			Gap(10).
 			Children(func() {
 				ui.Text(c, "Page width").
 					SingleLine().
@@ -431,7 +431,12 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs, s
 
 		design.Separator(c)
 
-		// Section 5: Demo workspace ("Load demo")
+		// Section 5: Updates (version, auto-check toggle, check/install/restart)
+		a.renderSettingsUpdatesRow(c)
+
+		design.Separator(c)
+
+		// Section 6: Demo workspace ("Load demo")
 		ui.Row(c).Key("settings-row-demo").
 			FillWidth().
 			Padding(14, 20).

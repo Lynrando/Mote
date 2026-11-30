@@ -17,6 +17,7 @@ import (
 	"github.com/Lynrando/Mote/internal/quietui/shell"
 	"github.com/Lynrando/Mote/internal/quietui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
+	"github.com/Lynrando/Mote/internal/updater"
 )
 
 const isCLIOnlyBuild = false
@@ -143,8 +144,12 @@ func runDesktop(args []string, initialMarkdownFiles []string, _ bool) error {
 		nativeApp.SetSeedDemoOnFirstOnboarding(true)
 	}
 
-	// 4. Launch pure native MyGo GPU desktop shell (must run on main goroutine).
+	// 4. Configure background auto-update check and launch pure native MyGo GPU desktop shell
+	// (must run on main goroutine).
 	ver, _ := resolvedVersionInfo()
+	nativeApp.ConfigureUpdater(updater.NewClient(ver, false), nil)
+	nativeApp.StartAutoUpdateCheck()
+
 	return desktop.Run(desktop.Options{
 		DataDir:              cfg.DataDir,
 		BaseURL:              baseURL,
@@ -165,6 +170,7 @@ func runDesktop(args []string, initialMarkdownFiles []string, _ bool) error {
 		BuildExternalMDView:  buildExternalMDViewFactory(nativeApp),
 		InitialMarkdownFiles: initialMarkdownFiles,
 		FocusMainNote:        nativeApp.FocusPinnedNoteInMain,
+		BindRelaunch:         nativeApp.SetOnRelaunchUpdate,
 		OnShutdown: func() {
 			nativeApp.Close()
 			appState.Close()

@@ -182,7 +182,11 @@ func run(args []string) error {
 	case launchModeCLI:
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		return cli.DefaultRunner().Run(ctx, launch.PassArgs)
+		ver, _ := resolvedVersionInfo()
+		runner := cli.DefaultRunner()
+		runner.BuildVersion = ver
+		runner.CLIOnly = isCLIOnlyBuild
+		return runner.Run(ctx, launch.PassArgs)
 	default:
 		printUsage()
 		return fmt.Errorf("unknown subcommand %q", launch.UnknownArg)
@@ -293,6 +297,7 @@ Notes CLI (works with or without the desktop app running!):
     mote import <path-to-md-or-dir-or-zip> [--folder <path|id>] [--json]
     mote demo|seed [--reset] [--json]
     mote skill <show|install|status|uninstall> [--target agents|claude|codex|cursor|agy|all] [--dir <path>] [--force] [--json]
+    mote upgrade [--check] [--version <vX.Y.Z>] [--no-skill-sync] [--force] [--json]
 
 MCP Stdio Server (works with or without the desktop app running!):
   mote mcp [--direct] [--data <dir>] [--server <url>] [--token <token>]`)

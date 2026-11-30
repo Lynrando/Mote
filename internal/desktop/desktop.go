@@ -29,6 +29,7 @@ import (
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/updater"
 )
 
 const (
@@ -57,6 +58,7 @@ type Options struct {
 	BuildExternalMDView  func(filePath string, hooks ExternalMDHooks) func(c *ui.Context)
 	InitialMarkdownFiles []string
 	FocusMainNote        func(noteID string)
+	BindRelaunch         func(relaunchFn func(targetPath string, flavor updater.InstallFlavor))
 	OnShutdown           func()
 }
 
@@ -833,6 +835,22 @@ func Run(opts Options) error {
 	requestQuit := func() {
 		quitting.Store(true)
 		mygo.App.Quit()
+	}
+
+	if opts.BindRelaunch != nil {
+		opts.BindRelaunch(func(targetPath string, flavor updater.InstallFlavor) {
+			if extMDMgr != nil && !extMDMgr.AllowQuit() {
+				return
+			}
+			if pinnedMgr != nil {
+				pinnedMgr.FlushAll()
+			}
+			if err := updater.Relaunch(targetPath, flavor); err != nil {
+				logger.Warn("failed to schedule app relaunch after update", "target", targetPath, "error", err)
+				return
+			}
+			requestQuit()
+		})
 	}
 
 	mygo.App.WhenReady(func() {
