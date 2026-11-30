@@ -387,12 +387,20 @@ func TestPinnedNoteSingleSavedIndicatorAndNoTopbarClose(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	// Topbar has Pin toggle + Open in main window, and NO custom × Close button.
+	// Topbar has Pin toggle + Open in main window, NO custom × Close button, and NO redundant "Pinned"/"Floating" text at rest.
 	if err := tt.Click("Close"); err == nil {
 		t.Fatal("Pinned Note topbar must NOT contain a custom × Close button")
 	}
-	if !tt.HasText("Pinned") {
-		t.Fatalf("expected initial topbar status 'Pinned', texts=%v", tt.Texts())
+	hasExact := func(texts []string, want string) bool {
+		for _, s := range texts {
+			if strings.TrimSpace(s) == want {
+				return true
+			}
+		}
+		return false
+	}
+	if hasExact(tt.Texts(), "Pinned") || hasExact(tt.Texts(), "Floating") {
+		t.Fatalf("Pinned Note topbar must stay quiet at rest without redundant Pinned/Floating badge, texts=%v", tt.Texts())
 	}
 
 	countSaved := func(texts []string) int {
@@ -419,11 +427,11 @@ func TestPinnedNoteSingleSavedIndicatorAndNoTopbarClose(t *testing.T) {
 		t.Fatalf("expected exactly 1 'Saved' badge after ⌘S on dirty note, got %d (texts=%v)", got, tt.Texts())
 	}
 
-	// 2. Esc clears the "Saved" badge back to "Pinned" without closing the window.
+	// 2. Esc clears the "Saved" badge back to a quiet idle topbar without closing the window.
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if got := countSaved(tt.Texts()); got != 0 || !tt.HasText("Pinned") {
-		t.Fatalf("expected Esc to clear 'Saved' status back to 'Pinned', savedCount=%d texts=%v", got, tt.Texts())
+	if got := countSaved(tt.Texts()); got != 0 || hasExact(tt.Texts(), "Pinned") || hasExact(tt.Texts(), "Floating") {
+		t.Fatalf("expected Esc to clear 'Saved' status back to quiet idle topbar, savedCount=%d texts=%v", got, tt.Texts())
 	}
 
 	// 3. Pressing ⌘S on an already-clean note also shows exactly ONE "Saved" confirmation in topbar.
