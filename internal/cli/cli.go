@@ -15,6 +15,7 @@ import (
 	"github.com/Lynrando/Mote/internal/mcp"
 	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/service/noteops"
+	"github.com/Lynrando/Mote/internal/updater"
 )
 
 // GlobalOptions holds CLI-wide transport & formatting settings.
@@ -39,6 +40,9 @@ type Runner struct {
 	StdinIsTTY       bool
 	HTTPClient       *http.Client
 	DefaultServerURL string
+	BuildVersion     string
+	CLIOnly          bool
+	UpdaterClient    *updater.Client
 }
 
 // DefaultRunner builds a Runner wired to os.Stdin / os.Stdout / os.Stderr.
@@ -55,10 +59,10 @@ func DefaultRunner() *Runner {
 	}
 }
 
-// IsCLISubcommand reports whether cmd is a user-facing note/MCP/skill CLI subcommand.
+// IsCLISubcommand reports whether cmd is a user-facing note/MCP/skill/upgrade CLI subcommand.
 func IsCLISubcommand(cmd string) bool {
 	switch cmd {
-	case "add", "update", "edit", "append", "ls", "show", "backlinks", "search", "mv", "tag", "pin", "unpin", "rm", "restore", "block", "blocks", "history", "revisions", "folder", "collection", "db", "template", "board", "canvas", "comment", "comments", "export", "import", "demo", "seed", "mcp", "skill", "skills":
+	case "add", "update", "edit", "append", "ls", "show", "backlinks", "search", "mv", "tag", "pin", "unpin", "rm", "restore", "block", "blocks", "history", "revisions", "folder", "collection", "db", "template", "board", "canvas", "comment", "comments", "export", "import", "demo", "seed", "mcp", "skill", "skills", "upgrade", "self-update":
 		return true
 	default:
 		return false
@@ -229,6 +233,8 @@ func (r *Runner) Run(ctx context.Context, args []string) error {
 		return r.runMCP(ctx, opts, rest)
 	case "skill", "skills":
 		return r.runSkill(ctx, opts, rest)
+	case "upgrade", "self-update":
+		return r.runUpgrade(ctx, opts, rest)
 	default:
 		return fmt.Errorf("unknown subcommand %q", cmd)
 	}

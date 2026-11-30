@@ -131,8 +131,9 @@ mote mcp [--direct] [--data <dir>]
 - **Add a tracked item to a Collection**:
   1. `mote collection show <col-ref> --json` → inspect exact property names, select option labels, and templates.
   2. If a template exists, use `mote collection template new <col-ref> <tpl-ref> --title "..." --prop Key=Val --json`; otherwise `mote collection row add <col-ref> --title "..." --set Key=Val --json`.
-- **Inspect or sync this Skill itself**:
+- **Inspect or sync this Skill & upgrade CLI**:
   - `mote skill status --json` / `mote skill install --target agents` (also supports `claude`, `codex`, `cursor`, `agy`, `all`).
+  - `mote upgrade --check --json` / `mote upgrade` (checks GitHub Releases, verifies SHA-256, atomically replaces binary, and syncs installed Agent Skills).
 
 ## 5. Deep Reference
 

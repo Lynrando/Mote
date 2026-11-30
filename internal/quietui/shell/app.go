@@ -503,6 +503,9 @@ func (a *App) Close() {
 	if unsub != nil {
 		unsub()
 	}
+	updateStateMu.Lock()
+	delete(updateStateMap, a)
+	updateStateMu.Unlock()
 }
 
 // FlushAll synchronously persists pending edits in the active note, pinned windows, and whiteboards.

@@ -201,6 +201,22 @@ func (a *App) renderSidebarFooterRow(c *ui.Context) {
 			FontSize(theme.UIFont()).
 			FixedLineHeight(20).
 			TextColor(fg)
+		if badge := a.sidebarUpdateBadge(); badge != "" {
+			ui.Row(c).Key("sb-settings-update-badge").
+				Shrink(0).
+				Padding(1, 6).
+				Radius(design.RadiusPill).
+				Background(design.ColorBrandAccentSoft()).
+				Center().
+				Children(func() {
+					ui.Text(c, badge).
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(10.5).
+						FontWeight(600).
+						TextColor(design.ColorBrandAccent())
+				})
+		}
 	})
 }
 
