@@ -152,15 +152,22 @@ type App struct {
 	inlineRenameFocus   bool
 
 	// --- Topbar & DocMenu State ---
-	topNewMenuOpen  bool
-	topNewMenuRect  ui.Rect
-	topNewAllowDir  bool
-	colTopMoreOpen  bool
-	colTopMoreRect  ui.Rect
-	docMenuOpen     bool
-	docMenuRect     ui.Rect
-	docMenuSubWidth bool
-	docMenuWidthRow ui.Rect
+	topNewMenuOpen     bool
+	topNewMenuRect     ui.Rect
+	topNewAllowDir     bool
+	colTopMoreOpen     bool
+	colTopMoreRect     ui.Rect
+	docMenuOpen        bool
+	docMenuRect        ui.Rect
+	docMenuSubWidth    bool
+	docMenuWidthRow    ui.Rect
+	noteTplSubOpen     bool
+	noteTplSubSource   string // "sb" | "tb" | "folder" | "blank"
+	noteTplSubRect     ui.Rect
+	noteTplSubFolderID *string
+	noteTplActionID    string
+	noteTplActionRect  ui.Rect
+	tplSaveTimer       *time.Timer
 
 	// --- Version History Slide-Over Drawer ---
 	historyOpen          bool
@@ -573,6 +580,10 @@ func (a *App) Close() {
 	if a.noteSaveTimer != nil {
 		a.noteSaveTimer.Stop()
 		a.noteSaveTimer = nil
+	}
+	if a.tplSaveTimer != nil {
+		a.tplSaveTimer.Stop()
+		a.tplSaveTimer = nil
 	}
 	a.mu.Unlock()
 	if unsub != nil {
@@ -1257,6 +1268,15 @@ func (a *App) closeAllMenus() bool {
 		a.colTopMoreOpen = false
 		closed = true
 	}
+	if a.noteTplSubOpen || a.noteTplActionID != "" {
+		a.noteTplSubOpen = false
+		a.noteTplSubSource = ""
+		a.noteTplSubRect = ui.Rect{}
+		a.noteTplSubFolderID = nil
+		a.noteTplActionID = ""
+		a.noteTplActionRect = ui.Rect{}
+		closed = true
+	}
 	if hs := a.homeState(); hs.sortMenuOpen || hs.cardMenuOpen {
 		hs.closeMenus()
 		closed = true
@@ -1278,6 +1298,8 @@ func (a *App) hasOpenMenus() bool {
 		a.sbAddMenuOpen ||
 		a.topNewMenuOpen ||
 		a.colTopMoreOpen ||
+		a.noteTplSubOpen ||
+		a.noteTplActionID != "" ||
 		a.hasOpenCollectionShellPopover() ||
 		a.isNoteTagEditorOpen() {
 		return true
@@ -1318,6 +1340,9 @@ func (a *App) hasShellEscTarget() bool {
 }
 
 func (a *App) isEditableRouteForSave() bool {
+	if a.route != RouteSettings && a.colState().editingTemplateID != "" {
+		return true
+	}
 	switch a.route {
 	case RouteNote, RouteWhiteboard:
 		return true
@@ -1588,6 +1613,9 @@ func (a *App) MainView(c *ui.Context) {
 							// RouteHome, RouteFolder
 							a.renderHomeView(c)
 						}
+						if a.route != RouteSettings {
+							a.renderNoteTemplateSidePeek(c, snap, prefs)
+						}
 					})
 			})
 			refreshTarget()
@@ -1602,6 +1630,7 @@ func (a *App) MainView(c *ui.Context) {
 	// Floating menus, slide-over drawers, and modal dialogs (pure-value Rect anchored)
 	a.renderSidebarMenus(c, snap, prefs)
 	a.renderTopBarMenus(c, snap, prefs, target)
+	a.renderNoteTemplateActionMenus(c, snap)
 	a.renderDocMenu(c, snap, prefs, target)
 	a.renderNoteTagSuggestOverlay(c, snap)
 	a.renderHistoryDrawer(c, snap)
@@ -1790,6 +1819,8 @@ func (a *App) createBlankNoteAndOpen(folderID *string, databaseID *string) {
 		return
 	}
 	a.flushActiveWork()
+	a.closeAllMenus()
+	a.closeCollectionDialogsOrPeek()
 	in := noteops.CreateNoteInput{
 		Title:      "",
 		FolderID:   folderID,

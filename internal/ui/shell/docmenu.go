@@ -31,12 +31,19 @@ func (a *App) renderDocMenu(
 	noteID := target.ID
 	isFav := false
 	isCollectionRec := false
+	recDBID := ""
 	if _, active := a.currentActiveNote(); active != nil && active.ID == noteID {
 		isFav = active.Pinned
-		isCollectionRec = active.DatabaseID != nil && *active.DatabaseID != ""
+		if active.DatabaseID != nil && *active.DatabaseID != "" {
+			isCollectionRec = true
+			recDBID = *active.DatabaseID
+		}
 	} else if sum, ok := a.st.FindNote(noteID); ok {
 		isFav = sum.Pinned
-		isCollectionRec = sum.DatabaseID != nil && *sum.DatabaseID != ""
+		if sum.DatabaseID != nil && *sum.DatabaseID != "" {
+			isCollectionRec = true
+			recDBID = *sum.DatabaseID
+		}
 	}
 
 	favLabel := "Add to Favorites"
@@ -121,17 +128,19 @@ func (a *App) renderDocMenu(
 					}).
 					Render(c)
 
-				if !isCollectionRec {
-					design.NewMenuItem("dm-save-tpl").
-						Icon("sparkles").
-						Label("Save as template").
-						OnClick(func() {
-							a.docMenuOpen = false
-							a.docMenuSubWidth = false
+				design.NewMenuItem("dm-save-tpl").
+					Icon("sparkles").
+					Label("Save as template").
+					OnClick(func() {
+						a.docMenuOpen = false
+						a.docMenuSubWidth = false
+						if isCollectionRec && recDBID != "" {
+							a.SaveRecordAsCollectionTemplate(recDBID, noteID)
+						} else {
 							a.SaveNoteAsTemplate(noteID)
-						}).
-						Render(c)
-				}
+						}
+					}).
+					Render(c)
 
 				// 5. Move to…
 				design.NewMenuItem("dm-move").

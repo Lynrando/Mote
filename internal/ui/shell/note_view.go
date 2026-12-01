@@ -718,19 +718,6 @@ func (a *App) renderNoteView(
 				// Unified calm header strip below Title: inline #tag pills + "+ Tag" / "Add tag" + "Add comment"
 				// + compact page discussion rows (zero extra stacked row height!).
 				a.renderPageCommentsSection(c, snap, note.ID, note.Tags, noteComments, hdrHovered)
-
-				// Calm standalone Note Template chips on untouched blank standard notes.
-				if !isRecord && !previewingHistory && strings.TrimSpace(a.noteTitle) == "" && !a.noteDirty && len(snap.NoteTemplates) > 0 {
-					var curBody json.RawMessage
-					if a.noteEditor != nil {
-						curBody = a.noteEditor.GetDocumentJSON()
-					} else {
-						curBody = note.ContentJSON
-					}
-					if !hasQuickNoteRichContent(curBody) {
-						a.renderBlankNoteTemplateChips(c, snap.NoteTemplates, note)
-					}
-				}
 			})
 		})
 
@@ -787,7 +774,20 @@ func (a *App) renderNoteView(
 
 					var footerFn func(c *ui.Context)
 					if !a.focusMode && !previewingHistory {
+						showBlankTpls := false
+						if !isRecord && strings.TrimSpace(a.noteTitle) == "" && !a.noteDirty && len(note.Tags) == 0 && len(snap.NoteTemplates) > 0 {
+							var curBody json.RawMessage
+							if a.noteEditor != nil {
+								curBody = a.noteEditor.GetDocumentJSON()
+							} else {
+								curBody = note.ContentJSON
+							}
+							showBlankTpls = !hasQuickNoteRichContent(curBody)
+						}
 						footerFn = func(c *ui.Context) {
+							if showBlankTpls {
+								a.renderBlankNoteTemplateFooter(c, snap.NoteTemplates, note, colMaxW, fullWidth)
+							}
 							a.renderBacklinksCard(c, snap, colMaxW, fullWidth, note, attachedBoards)
 						}
 					}
@@ -866,8 +866,18 @@ func (a *App) SaveNoteAsTemplate(noteID string) {
 		return
 	}
 	_ = a.st.Refresh(ctx)
+	a.openNoteTemplateEditor(tpl.ID, false)
 	createdID := tpl.ID
 	a.ToastUndo(fmt.Sprintf("Saved template %q", tpl.Name), func() {
+		if a.colState().editingTemplateID == createdID {
+			a.stopTemplateSaveTimer()
+			cs := a.colState()
+			cs.editingTemplateID = ""
+			cs.tplEditDBID = ""
+			cs.tplEditScope = ""
+			cs.tplEditLoadedID = ""
+			cs.tplEditDirty = false
+		}
 		_, _ = ops.DeleteTemplate(context.Background(), createdID, true)
 		_ = a.st.Refresh(context.Background())
 	})
@@ -879,6 +889,8 @@ func (a *App) InstantiateNoteTemplateAndOpen(tplID string, folderID *string) {
 		return
 	}
 	a.flushActiveWork()
+	a.closeAllMenus()
+	a.closeCollectionDialogsOrPeek()
 	ctx := context.Background()
 	created, err := ops.InstantiateTemplate(ctx, tplID, noteops.InstantiateTemplateInput{
 		Target:   "note",
@@ -900,20 +912,84 @@ func (a *App) InstantiateNoteTemplateAndOpen(tplID string, folderID *string) {
 }
 
 func (a *App) applyNoteTemplateToBlankNote(tplID string, blankNote *noteops.NoteDetail) {
-	if blankNote == nil {
+	ops := a.st.NoteOps()
+	if ops == nil || blankNote == nil || strings.TrimSpace(tplID) == "" {
 		return
 	}
-	blankID := blankNote.ID
-	folderID := blankNote.FolderID
-	a.InstantiateNoteTemplateAndOpen(tplID, folderID)
-	if ops := a.st.NoteOps(); ops != nil && blankID != "" && a.activeNoteID != blankID {
-		ctx := context.Background()
-		if d, err := ops.GetNote(ctx, blankID); err == nil && d != nil &&
-			strings.TrimSpace(d.Title) == "" && strings.TrimSpace(d.PlainText) == "" && !hasQuickNoteRichContent(d.ContentJSON) && len(d.Tags) == 0 {
-			_, _ = ops.DeleteNote(ctx, blankID, true)
-			_ = a.st.Refresh(ctx)
+	ctx := context.Background()
+	tpl, err := ops.GetTemplate(ctx, tplID)
+	if err != nil || tpl == nil {
+		if err != nil {
+			a.ToastError("Failed to apply template", err.Error())
 		}
+		return
 	}
+	replacer := tiptap.TemplateVariableReplacer(a.templateNow())
+	rawTitle := strings.TrimSpace(tpl.TitlePattern)
+	if rawTitle == "" {
+		rawTitle = strings.TrimSpace(tpl.Name)
+	}
+	resolvedTitle := strings.TrimSpace(replacer.Replace(rawTitle))
+	docBytes, err := tiptap.ApplyTemplateReplacer(tpl.ContentJSON, replacer)
+	if err != nil {
+		a.ToastError("Failed to apply template", err.Error())
+		return
+	}
+	docRaw := json.RawMessage(docBytes)
+	noteID := blankNote.ID
+
+	tagsCopy := append([]string(nil), tpl.Tags...)
+	if _, err := ops.UpdateNote(ctx, noteID, noteops.UpdateNoteInput{
+		Title:       &resolvedTitle,
+		ContentJSON: &docRaw,
+		Tags:        &tagsCopy,
+	}); err != nil {
+		a.ToastError("Failed to apply template", err.Error())
+		return
+	}
+
+	a.mu.Lock()
+	if a.ephemeralBlankNoteID == noteID {
+		a.ephemeralBlankNoteID = ""
+	}
+	a.mu.Unlock()
+
+	_ = a.st.Refresh(ctx)
+	if detail, err := ops.GetNote(ctx, noteID); err == nil && detail != nil {
+		a.loadNoteDetailIntoEditor(detail)
+		a.noteExtVer++
+	}
+	if a.noteEditor != nil {
+		focusEditorStart(a.noteEditor)
+	}
+
+	tplName := strings.TrimSpace(tpl.Name)
+	if tplName == "" {
+		tplName = "Template"
+	}
+	a.ToastUndo(fmt.Sprintf("Applied %q", tplName), func() {
+		uCtx := context.Background()
+		emptyTitle := ""
+		emptyDoc := json.RawMessage(tiptap.EmptyDocBytes())
+		emptyTags := []string{}
+		if _, uErr := ops.UpdateNote(uCtx, noteID, noteops.UpdateNoteInput{
+			Title:       &emptyTitle,
+			ContentJSON: &emptyDoc,
+			Tags:        &emptyTags,
+		}); uErr != nil {
+			a.ToastError("Failed to undo template", uErr.Error())
+			return
+		}
+		_ = a.st.Refresh(uCtx)
+		if d, gErr := ops.GetNote(uCtx, noteID); gErr == nil && d != nil {
+			a.loadNoteDetailIntoEditor(d)
+			a.noteExtVer++
+		}
+		a.mu.Lock()
+		a.ephemeralBlankNoteID = noteID
+		a.mu.Unlock()
+		a.st.Invalidate()
+	})
 }
 
 func (a *App) deleteNoteTemplateWithUndo(tpl model.Template) {
@@ -922,13 +998,17 @@ func (a *App) deleteNoteTemplateWithUndo(tpl model.Template) {
 		return
 	}
 	ctx := context.Background()
+	snapTpl := tpl
+	if got, gErr := ops.GetTemplate(ctx, tpl.ID); gErr == nil && got != nil {
+		snapTpl = *got
+	}
 	if _, err := ops.DeleteTemplate(ctx, tpl.ID, false); err != nil {
 		a.ToastError("Failed to delete template", err.Error())
 		return
 	}
 	_ = a.st.Refresh(ctx)
-	saved := tpl
-	a.ToastUndo(fmt.Sprintf("Removed template %q", tpl.Name), func() {
+	saved := snapTpl
+	a.ToastUndo(fmt.Sprintf("Removed template %q", saved.Name), func() {
 		tagsCopy := append([]string(nil), saved.Tags...)
 		_, _ = ops.CreateTemplate(context.Background(), noteops.CreateTemplateInput{
 			Name:         saved.Name,
@@ -943,72 +1023,103 @@ func (a *App) deleteNoteTemplateWithUndo(tpl model.Template) {
 	})
 }
 
-func (a *App) renderBlankNoteTemplateChips(c *ui.Context, templates []model.Template, blankNote *noteops.NoteDetail) {
-	ui.Row(c).Key("note-tpl-chips-row").
+// renderBlankNoteTemplateFooter renders a calm quick-start template strip below the empty
+// first paragraph on untouched blank standard notes. Because it lives in the editor Footer
+// rather than the Header, Title and Paragraph 1 experience 0pt vertical layout shift when typing starts.
+func (a *App) renderBlankNoteTemplateFooter(
+	c *ui.Context,
+	templates []model.Template,
+	blankNote *noteops.NoteDetail,
+	colMaxW float32,
+	fullWidth bool,
+) {
+	wrap := ui.Column(c).Key("note-blank-tpl-footer-wrap").
 		FillWidth().
-		Padding(6, 0, 2, 0).
-		Gap(6).
-		Wrap().
 		AlignItems(ui.Center).
-		Children(func() {
-			ui.Text(c, "Templates").
-				SingleLine().
-				Font(theme.UIFamily()).
-				FontSize(11).
-				FontWeight(500).
-				TextColor(design.ColorMutedForeground())
-			for _, tpl := range templates {
-				t := tpl
-				label := strings.TrimSpace(t.Name)
-				if label == "" {
-					label = "Template"
-				}
-				chipRow := ui.Row(c).Key("note-tpl-chip-" + t.ID).
-					Height(24).
-					Radius(design.RadiusPill).
-					Background(design.ColorMuted()).
-					Border(0.75, design.ColorBorder()).
-					AlignItems(ui.Center).
-					Padding(0, 4, 0, 9).
-					Gap(2)
-				chipRow.Children(func() {
-					applyBtn := ui.ButtonBase(c.Key("note-tpl-apply-" + t.ID)).
-						Label("Use template " + label).
-						Height(22).
-						Row().
-						AlignItems(ui.Center).
-						Gap(4).
-						FocusRing(false).
-						Cursor(ui.CursorPointer).
-						OnClick(func() {
-							a.applyNoteTemplateToBlankNote(t.ID, blankNote)
-						})
-					applyBtn.Children(func() {
-						design.Icon(c, "sparkles", 11.5, design.ColorMutedForeground())
-						ui.Text(c, truncateRunes(label, 24)).
-							SingleLine().
-							Font(theme.UIFamily()).
-							FontSize(11.5).
-							TextColor(design.ColorForeground())
-					})
-					delBtn := ui.ButtonBase(c.Key("note-tpl-del-" + t.ID)).
-						Label("Remove template " + label).
-						Tooltip("Remove template").
-						Size(16, 16).
-						Radius(8).
-						Center().
-						FocusRing(false).
-						Cursor(ui.CursorPointer).
-						OnClick(func() {
-							a.deleteNoteTemplateWithUndo(t)
-						})
-					if delBtn.Hovered() {
-						delBtn.Background(design.ColorWashHover())
+		Padding(20, 48, 8, 48)
+	wrap.Children(func() {
+		inner := ui.Column(c).Key("note-blank-tpl-footer").
+			FillWidth().
+			Gap(8).
+			Padding(12, 0, 0, 0).
+			BorderWidth(0.5, 0, 0, 0).
+			BorderColor(design.ColorSurfaceRim())
+		if !fullWidth {
+			inner.MaxWidth(colMaxW)
+		}
+		inner.Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+				ui.Text(c, "Templates").
+					SingleLine().
+					Font(theme.UIFamily()).
+					FontSize(11).
+					FontWeight(500).
+					TextColor(design.ColorMutedForeground())
+				design.GhostButton("note-blank-tpl-new").
+					Size(design.ButtonXs).
+					Icon("plus").
+					Label("New template").
+					OnClick(func() {
+						a.CreateAndOpenNoteTemplate()
+					}).
+					Render(c)
+			})
+
+			ui.Row(c).Key("note-tpl-chips-row").
+				FillWidth().
+				Gap(6).
+				Wrap().
+				AlignItems(ui.Center).
+				Children(func() {
+					limit := len(templates)
+					if limit > 6 {
+						limit = 6
 					}
-					delBtn.Children(func() {
-						design.Icon(c, "x", 10, design.ColorMutedForeground())
-					})
+					for _, tpl := range templates[:limit] {
+						t := tpl
+						label := strings.TrimSpace(t.Name)
+						if label == "" {
+							label = "Template"
+						}
+						var pillBtn ui.Element
+						pillBtn = ui.ButtonBase(c.Key("note-tpl-apply-" + t.ID)).
+							Label("Use template " + label).
+							Tooltip("Apply " + label + " (right-click for options)").
+							Height(28).
+							Padding(0, 10).
+							Radius(design.SurfaceRadiusControl()).
+							Row().
+							AlignItems(ui.Center).
+							Gap(6).
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
+							Transition(design.WithMotion(c, design.TransitionColors())).
+							OnClick(func() {
+								a.applyNoteTemplateToBlankNote(t.ID, blankNote)
+							})
+						if pillBtn.Hovered() {
+							pillBtn.Background(design.ColorWashHover()).Border(0.5, design.ColorBorder())
+						} else {
+							pillBtn.Background(design.ColorSurfaceSubtle()).Border(0.5, design.ColorSurfaceRim())
+						}
+						if pillBtn.RightClicked() {
+							a.closeAllMenus()
+							a.noteTplSubSource = "blank"
+							a.noteTplActionID = t.ID
+							a.noteTplActionRect = pillBtn.Bounds()
+							a.st.Invalidate()
+						}
+						pillBtn.Children(func() {
+							design.Icon(c, "sparkles", 12, design.ColorMutedForeground())
+							ui.Text(c, truncateRunes(label, 28)).
+								SingleLine().
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								FontWeight(500).
+								TextColor(design.ColorForeground())
+						})
+					}
 				})
-			}
 		})
+	})
 }

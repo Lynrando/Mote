@@ -1397,7 +1397,7 @@ func (a *App) openSidebarRowMenu(kind rowMenuTargetKind, id, title string, pinne
 	a.st.Invalidate()
 }
 
-func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ state.UIPrefs) {
+func (a *App) renderSidebarMenus(c *ui.Context, snap state.WorkspaceSnapshot, _ state.UIPrefs) {
 	// 1. Sort & Filter Popover Menu (decoupled from prefs.HomeSortMode!)
 	if a.sbSortMenuOpen {
 		sortMode := a.sidebarSortMode()
@@ -1435,42 +1435,78 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ sta
 		})
 	}
 
-	// 2. Unified "+" Create Popover Menu (New Note / New Canvas / New Collection / New Folder / Import)
+	// 2. Unified "+" Create Popover Menu (New Note / New from template / New Canvas / New Collection / New Folder / Import)
 	if a.sbAddMenuOpen {
 		curFolder := a.activeContextFolderID()
-		left, top, fitH, _ := placePopover(c, a.sbAddMenuRect, design.AlignStart, design.MenuWSM, 220, 320)
+		left, top, fitH, _ := placePopover(c, a.sbAddMenuRect, design.AlignStart, design.MenuWSM, 252, 340)
 		ui.Overlay(c, func() {
+			ui.Box(c).Key("sb-add-backdrop").
+				Absolute().Top(0).Right(0).Bottom(0).Left(0).
+				OnClick(func() {
+					a.sbAddMenuOpen = false
+					a.closeNoteTemplateMenus()
+				})
+
 			design.NewPopover("sb-add-popover").
 				Menu().
 				Width(design.MenuWSM).
 				Fit(fitH).
-				OnClickOutside(func() { a.sbAddMenuOpen = false }).
 				Render(c, func(c *ui.Context) {
 					design.NewMenuItem("sba-note").Icon("file-plus").Label("New Note").Shortcut("⌘N").OnClick(func() {
 						a.sbAddMenuOpen = false
+						a.closeNoteTemplateMenus()
 						a.CreateNoteAndOpen(curFolder)
 					}).Render(c)
+					tplSubOpen := a.noteTplSubOpen && a.noteTplSubSource == "sb"
+					tplRow := design.NewMenuItem("sba-from-tpl").
+						Icon("sparkles").
+						Label("New from template").
+						Submenu(true).
+						Open(tplSubOpen).
+						KeepFocus().
+						OnClick(func() {
+							if tplSubOpen {
+								a.closeNoteTemplateMenus()
+							} else {
+								a.noteTplSubOpen = true
+								a.noteTplSubSource = "sb"
+								a.noteTplSubFolderID = curFolder
+								a.noteTplActionID = ""
+								a.noteTplActionRect = ui.Rect{}
+							}
+							a.st.Invalidate()
+						}).
+						Render(c)
+					a.noteTplSubRect = tplRow.Bounds()
 					design.NewMenuItem("sba-wb").Icon("board").Label("New Canvas").OnClick(func() {
 						a.sbAddMenuOpen = false
+						a.closeNoteTemplateMenus()
 						a.CreateWhiteboardAndOpen(curFolder)
 					}).Render(c)
 					design.NewMenuItem("sba-col").Icon("layers").Label("New Collection").OnClick(func() {
 						a.sbAddMenuOpen = false
+						a.closeNoteTemplateMenus()
 						a.OpenCreateCollectionDialog(curFolder)
 					}).Render(c)
 					design.MenuSeparator(c)
 					design.NewMenuItem("sba-folder").Icon("folder-plus").Label("New Folder").OnClick(func() {
 						a.sbAddMenuOpen = false
+						a.closeNoteTemplateMenus()
 						a.OpenCreateFolderDialog(curFolder)
 					}).Render(c)
 					design.NewMenuItem("sba-import").Icon("folder-input").Label("Import").OnClick(func() {
 						a.sbAddMenuOpen = false
+						a.closeNoteTemplateMenus()
 						a.TriggerImport()
 					}).Render(c)
 				}).
 				Absolute().
 				Left(left).
 				Top(top)
+
+			if a.noteTplSubOpen && a.noteTplSubSource == "sb" {
+				a.renderNoteTemplatesSubmenuPopover(c, snap, left, design.MenuWSM)
+			}
 		})
 	}
 
@@ -1481,16 +1517,20 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ sta
 		title := a.rowMenuTitle
 		pinned := a.rowMenuPinned
 		hasParent := a.rowMenuHasParent
-		left, top, fitH, _ := placePopover(c, a.rowMenuAnchorRect, design.AlignStart, design.MenuWSM, 256, 380)
+		left, top, fitH, _ := placePopover(c, a.rowMenuAnchorRect, design.AlignStart, design.MenuWSM, 288, 410)
 		ui.Overlay(c, func() {
+			ui.Box(c).Key("sb-row-backdrop").
+				Absolute().Top(0).Right(0).Bottom(0).Left(0).
+				OnClick(func() {
+					a.rowMenuKind = rowMenuNone
+					a.rowMenuID = ""
+					a.closeNoteTemplateMenus()
+				})
+
 			design.NewPopover("sb-row-popover").
 				Menu().
 				Width(design.MenuWSM).
 				Fit(fitH).
-				OnClickOutside(func() {
-					a.rowMenuKind = rowMenuNone
-					a.rowMenuID = ""
-				}).
 				Render(c, func(c *ui.Context) {
 					if kind == rowMenuFolder {
 						design.NewMenuItem("rm-f-note").Icon("file-plus").Label("New Note").OnClick(func() {
@@ -1498,6 +1538,28 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ sta
 							fid := id
 							a.CreateNoteAndOpen(&fid)
 						}).Render(c)
+						tplSubOpen := a.noteTplSubOpen && a.noteTplSubSource == "folder"
+						tplRow := design.NewMenuItem("rm-f-from-tpl").
+							Icon("sparkles").
+							Label("New from template").
+							Submenu(true).
+							Open(tplSubOpen).
+							KeepFocus().
+							OnClick(func() {
+								if tplSubOpen {
+									a.closeNoteTemplateMenus()
+								} else {
+									fid := id
+									a.noteTplSubOpen = true
+									a.noteTplSubSource = "folder"
+									a.noteTplSubFolderID = &fid
+									a.noteTplActionID = ""
+									a.noteTplActionRect = ui.Rect{}
+								}
+								a.st.Invalidate()
+							}).
+							Render(c)
+						a.noteTplSubRect = tplRow.Bounds()
 						design.NewMenuItem("rm-f-wb").Icon("board").Label("New Canvas").OnClick(func() {
 							a.closeAllMenus()
 							fid := id
@@ -1619,6 +1681,10 @@ func (a *App) renderSidebarMenus(c *ui.Context, _ state.WorkspaceSnapshot, _ sta
 				Absolute().
 				Left(left).
 				Top(top)
+
+			if kind == rowMenuFolder && a.noteTplSubOpen && a.noteTplSubSource == "folder" {
+				a.renderNoteTemplatesSubmenuPopover(c, snap, left, design.MenuWSM)
+			}
 		})
 	}
 }

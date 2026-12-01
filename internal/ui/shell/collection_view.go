@@ -210,10 +210,13 @@ type collectionViewState struct {
 	tplMenuDBID        string
 	tplMenuBlockID     string
 	tplMenuActionTplID string
+	tplMenuActionRect  ui.Rect
+	tplMenuSelectedIdx int
 
-	// Structured Collection Template Editor in Side-Peek (#40)
+	// Unified Template Editor in Side-Peek (Collection Templates & Standalone Note Templates)
 	editingTemplateID   string
-	tplEditDBID         string
+	tplEditDBID         string // empty for standalone Note Templates
+	tplEditScope        string // "collection" | "note"
 	tplEditLoadedID     string
 	tplEditName         string
 	tplEditOrigName     string
@@ -221,6 +224,11 @@ type collectionViewState struct {
 	tplEditOrigPattern  string
 	tplEditIcon         string
 	tplEditIsDefault    bool
+	tplEditTags         []string
+	tplEditOrigTags     []string
+	tplEditTagAdding    bool
+	tplEditTagDraft     string
+	tplEditTagFocus     bool
 	tplEditProps        map[string]model.TemplatePropertyDraft
 	tplEditContentJSON  json.RawMessage
 	tplEditOrigJSON     json.RawMessage
@@ -903,6 +911,8 @@ func (a *App) closeCollectionPopovers() bool {
 		cs.tplMenuDBID = ""
 		cs.tplMenuBlockID = ""
 		cs.tplMenuActionTplID = ""
+		cs.tplMenuActionRect = ui.Rect{}
+		cs.tplMenuSelectedIdx = -1
 		closed = true
 	}
 	return closed
@@ -2250,8 +2260,8 @@ func (a *App) renderCollectionView(
 			})
 		})
 
-		// Floating Structured Side-Peek Overlay Drawer (Record or Template Editor)
-		if cs.editingTemplateID != "" {
+		// Floating Structured Side-Peek Overlay Drawer (Record or Collection Template Editor)
+		if cs.editingTemplateID != "" && cs.tplEditDBID == db.ID {
 			a.renderCollectionTemplateSidePeek(c, snap, prefs, db, props)
 		} else if cs.peekNoteID != "" {
 			a.renderCollectionSidePeek(c, snap, prefs, db, sysProps, props, valMap)
@@ -2270,7 +2280,7 @@ func (a *App) renderCollectionView(
 	})
 
 	// Expose template property drafts to Select / Status / Multi-select cell popovers while editing a template.
-	if cs.editingTemplateID != "" {
+	if cs.editingTemplateID != "" && cs.tplEditDBID == db.ID {
 		tplKey := templateEditRowKey(cs.editingTemplateID)
 		valMap[tplKey] = templateDraftsToPropValues(tplKey, cs.tplEditProps)
 	}
@@ -5838,9 +5848,9 @@ func (a *App) renderRouteNoteCollectionSidePeek(
 		return
 	}
 	var dbID string
-	if cs.editingTemplateID != "" {
+	if cs.editingTemplateID != "" && cs.tplEditDBID != "" {
 		dbID = cs.tplEditDBID
-	} else {
+	} else if cs.peekNoteID != "" {
 		dbID = cs.peekDBID
 		if dbID == "" {
 			if n, ok := a.st.FindNote(cs.peekNoteID); ok && n.DatabaseID != nil {
@@ -5856,7 +5866,7 @@ func (a *App) renderRouteNoteCollectionSidePeek(
 	sysProps := db.ParseSystemProps()
 	props := collectionPropsForDB(snap, db.ID)
 	valMap := buildPropValueMap(snap)
-	if cs.editingTemplateID != "" {
+	if cs.editingTemplateID != "" && cs.tplEditDBID == db.ID {
 		tplKey := templateEditRowKey(cs.editingTemplateID)
 		valMap[tplKey] = templateDraftsToPropValues(tplKey, cs.tplEditProps)
 		a.renderCollectionTemplateSidePeek(c, snap, prefs, db, props)
@@ -6118,6 +6128,16 @@ func (a *App) renderCollectionSidePeek(
 						}
 					}).
 					Render(c)
+
+				design.GhostButton("peek-save-tpl").
+					Size(design.ButtonXs).
+					Icon("sparkles").
+					Tooltip("Save as template").
+					OnClick(func() {
+						a.SaveRecordAsCollectionTemplate(db.ID, rowID)
+					}).
+					Render(c).
+					Label("Save as template")
 
 				if sysProps.Content {
 					design.GhostButton("peek-expand-full").
@@ -8352,13 +8372,19 @@ func (a *App) openDatePickerPopover(kind, dbID, rowID, propOrRuleID, viewID, cur
 	cs.datePickerPropID = propOrRuleID
 	cs.datePickerViewID = viewID
 	cs.datePickerRect = anchor
-	if t, ok := parseISODate(currentVal); ok {
+	if strings.TrimSpace(currentVal) == "{{date}}" {
+		now := a.templateNow()
+		cs.datePickerYear = now.Year()
+		cs.datePickerMonth = now.Month()
+		cs.datePickerSelected = "{{date}}"
+		cs.datePickerDraft = "{{date}}"
+	} else if t, ok := parseISODate(currentVal); ok {
 		cs.datePickerYear = t.Year()
 		cs.datePickerMonth = t.Month()
 		cs.datePickerSelected = t.Format("2006-01-02")
 		cs.datePickerDraft = cs.datePickerSelected
 	} else {
-		now := time.Now()
+		now := a.templateNow()
 		cs.datePickerYear = now.Year()
 		cs.datePickerMonth = now.Month()
 		cs.datePickerSelected = ""
@@ -8447,7 +8473,8 @@ func (a *App) renderDatePickerPopover(
 	if anchor.W <= 0 {
 		anchor = ui.Rect{X: 420, Y: 200, W: 140, H: 28}
 	}
-	left, top, fitH, _ := placePopover(c, anchor, design.AlignStart, 268, 344, 396)
+	left, top, fitH, _ := placePopover(c, anchor, design.AlignStart, 268, 384, 420)
+	_, isTplRow := parseTemplateEditRowKey(rowID)
 
 	ui.Overlay(c, func() {
 		design.NewPopover("col-date-picker-popover").
@@ -8457,6 +8484,48 @@ func (a *App) renderDatePickerPopover(
 			OnClickOutside(closeDP).
 			Render(c, func(c *ui.Context) {
 				ui.Column(c).FillWidth().Gap(8).Children(func() {
+					// 0. Dynamic "Today when created" option when editing a Collection template's Date property
+					if isTplRow {
+						dynActive := strings.TrimSpace(cs.datePickerDraft) == "{{date}}" || strings.TrimSpace(cs.datePickerSelected) == "{{date}}"
+						dynBtn := ui.ButtonBase(c.Key("dp-tpl-dynamic-today")).
+							Label("Today when created").
+							Tooltip("Automatically fill the creation date when using this template").
+							FillWidth().
+							Height(28).
+							Padding(0, 10).
+							Radius(design.SurfaceRadiusControl()).
+							Row().Gap(6).AlignItems(ui.Center).Justify(ui.SpaceBetween).
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
+							Transition(design.WithMotion(c, design.TransitionColors())).
+							OnClick(func() {
+								commitDate("{{date}}")
+							})
+						dynFg := design.ColorBrandAccent()
+						if dynActive {
+							dynBtn.Background(design.ColorBrandAccent())
+							dynFg = design.ColorBrandAccentForeground()
+						} else if dynBtn.Hovered() {
+							dynBtn.Background(design.ColorBrandAccentSoft()).Border(0.5, design.ColorBrandAccent())
+						} else {
+							dynBtn.Background(design.ColorBrandAccentSoft()).Border(0.5, design.ColorBorder())
+						}
+						dynBtn.Children(func() {
+							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+								design.Icon(c, "sparkles", 12, dynFg)
+								ui.Text(c, "Today when created").
+									SingleLine().
+									Font(theme.UIFamily()).
+									FontSize(design.TextXS).
+									FontWeight(500).
+									TextColor(dynFg)
+							})
+							if dynActive {
+								design.Icon(c, "check", 12, dynFg)
+							}
+						})
+					}
+
 					// 1. Compact synced date text input so power users can type/paste YYYY-MM-DD directly
 					design.NewField("dp-text-input").
 						Size(design.FieldSm).

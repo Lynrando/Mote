@@ -704,6 +704,43 @@ func applyTemplatePropertiesTx(ctx context.Context, tx db.Tx, noteID string, pro
 	return nil
 }
 
+// Now returns the service's current clock time (respects SetNowFunc in tests).
+func (s *Service) Now() time.Time {
+	if s != nil && s.nowFn != nil {
+		return s.nowFn()
+	}
+	return time.Now()
+}
+
+// DuplicateTemplate clones an existing standalone template cleanly with a "(Copy)" suffix.
+func (s *Service) DuplicateTemplate(ctx context.Context, idOrRef string) (*model.Template, error) {
+	src, err := s.GetTemplate(ctx, idOrRef)
+	if err != nil {
+		return nil, err
+	}
+	copyName := strings.TrimSpace(src.Name)
+	if copyName == "" {
+		copyName = "Untitled"
+	}
+	copyName += " (Copy)"
+	tagsCopy := append([]string(nil), src.Tags...)
+	propsCopy := make(map[string]model.TemplatePropertyDraft, len(src.Properties))
+	for k, v := range src.Properties {
+		propsCopy[k] = v
+	}
+	contentCopy := append(json.RawMessage(nil), src.ContentJSON...)
+	return s.CreateTemplate(ctx, CreateTemplateInput{
+		Name:         copyName,
+		Icon:         src.Icon,
+		Description:  src.Description,
+		Scope:        src.Scope,
+		TitlePattern: src.TitlePattern,
+		ContentJSON:  contentCopy,
+		Tags:         &tagsCopy,
+		Properties:   &propsCopy,
+	})
+}
+
 func templateVarReplacer(now time.Time) *strings.Replacer {
 	return tiptap.TemplateVariableReplacer(now)
 }

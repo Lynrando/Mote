@@ -145,6 +145,14 @@ func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs
 			run: func() { a.OpenShortcuts() },
 		},
 	}
+	quickActions = append(quickActions, searchItem{
+		key:      "act-new-note-tpl",
+		section:  "Quick actions",
+		title:    "New Note Template",
+		subtitle: "Create a reusable note template",
+		icon:     "sparkles",
+		run:      func() { a.CreateAndOpenNoteTemplate() },
+	})
 	for _, tpl := range snap.NoteTemplates {
 		t := tpl
 		name := strings.TrimSpace(t.Name)
@@ -327,11 +335,13 @@ func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs
 	}
 
 	// 2. Collections (excluding soft-deleted and unnamed DefaultDatabaseID, matching Sidebar)
+	colNameByID := make(map[string]string, len(snap.Databases))
 	for _, db := range snap.Databases {
 		if !isVisibleCollection(db) {
 			continue
 		}
 		title := collectionDisplayTitle(db)
+		colNameByID[db.ID] = title
 		fp := collectionFolderPath(snap, db)
 		hay := strings.ToLower(title + " " + fp + " " + db.Description)
 		if strings.Contains(hay, q) {
@@ -343,6 +353,55 @@ func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs
 				subtitle: collectionSearchSubtitle(snap, db),
 				icon:     "layers",
 				run:      func() { a.OpenCollection(dbID) },
+			})
+		}
+	}
+
+	// 2b. Templates (edit existing Note Templates or Collection Templates directly via ⌘K)
+	for _, tpl := range snap.NoteTemplates {
+		t := tpl
+		name := strings.TrimSpace(t.Name)
+		if name == "" {
+			name = "Untitled"
+		}
+		hay := strings.ToLower("template edit " + name + " " + t.TitlePattern)
+		if strings.Contains(hay, q) {
+			items = append(items, searchItem{
+				key:      "edit-ntpl-" + t.ID,
+				section:  "Templates",
+				title:    "Edit template: " + name,
+				subtitle: "Note template",
+				icon:     "pencil",
+				run:      func() { a.openNoteTemplateEditor(t.ID, false) },
+			})
+		}
+	}
+	for _, tpl := range snap.Templates {
+		if tpl.DeletedAt != nil || tpl.DatabaseID == nil || strings.TrimSpace(*tpl.DatabaseID) == "" {
+			continue
+		}
+		t := tpl
+		dbID := strings.TrimSpace(*t.DatabaseID)
+		colName := colNameByID[dbID]
+		if colName == "" {
+			continue
+		}
+		name := strings.TrimSpace(t.Name)
+		if name == "" {
+			name = "Untitled"
+		}
+		hay := strings.ToLower("template edit " + name + " " + colName + " " + t.TitlePattern)
+		if strings.Contains(hay, q) {
+			items = append(items, searchItem{
+				key:      "edit-ctpl-" + t.ID,
+				section:  "Templates",
+				title:    "Edit template: " + name,
+				subtitle: colName + " template",
+				icon:     "pencil",
+				run: func() {
+					a.OpenCollection(dbID)
+					a.openCollectionTemplateEditor(dbID, t.ID, false)
+				},
 			})
 		}
 	}

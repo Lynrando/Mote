@@ -813,30 +813,61 @@ func (a *App) renderTopBarMenus(
 	// Topbar "+" New Menu (shown when sidebar is collapsed)
 	if a.topNewMenuOpen {
 		folderID := a.activeContextFolderID()
-		left, top, fitH, _ := placePopover(c, a.topNewMenuRect, design.AlignEnd, design.MenuWSM, 184, 320)
+		left, top, fitH, _ := placePopover(c, a.topNewMenuRect, design.AlignEnd, design.MenuWSM, 216, 340)
 		ui.Overlay(c, func() {
+			ui.Box(c).Key("tb-new-backdrop").
+				Absolute().Top(0).Right(0).Bottom(0).Left(0).
+				OnClick(func() {
+					a.topNewMenuOpen = false
+					a.closeNoteTemplateMenus()
+				})
+
 			design.NewPopover("tb-new-popover").
 				Menu().
 				Width(design.MenuWSM).
 				Fit(fitH).
-				OnClickOutside(func() { a.topNewMenuOpen = false }).
 				Render(c, func(c *ui.Context) {
 					design.NewMenuItem("tbn-note").Icon("file-plus").Label("New Note").Shortcut("⌘N").OnClick(func() {
 						a.topNewMenuOpen = false
+						a.closeNoteTemplateMenus()
 						a.CreateNoteAndOpen(folderID)
 					}).Render(c)
+					tplSubOpen := a.noteTplSubOpen && a.noteTplSubSource == "tb"
+					tplRow := design.NewMenuItem("tbn-from-tpl").
+						Icon("sparkles").
+						Label("New from template").
+						Submenu(true).
+						Open(tplSubOpen).
+						KeepFocus().
+						OnClick(func() {
+							if tplSubOpen {
+								a.closeNoteTemplateMenus()
+							} else {
+								a.noteTplSubOpen = true
+								a.noteTplSubSource = "tb"
+								a.noteTplSubFolderID = folderID
+								a.noteTplActionID = ""
+								a.noteTplActionRect = ui.Rect{}
+							}
+							a.st.Invalidate()
+						}).
+						Render(c)
+					a.noteTplSubRect = tplRow.Bounds()
 					design.NewMenuItem("tbn-wb").Icon("board").Label("New Canvas").OnClick(func() {
 						a.topNewMenuOpen = false
+						a.closeNoteTemplateMenus()
 						a.CreateWhiteboardAndOpen(folderID)
 					}).Render(c)
 					design.NewMenuItem("tbn-col").Icon("layers").Label("New Collection").OnClick(func() {
 						a.topNewMenuOpen = false
+						a.closeNoteTemplateMenus()
 						a.OpenCreateCollectionDialog(folderID)
 					}).Render(c)
 					if a.topNewAllowDir {
 						design.MenuSeparator(c)
 						design.NewMenuItem("tbn-folder").Icon("folder-plus").Label("New Folder").OnClick(func() {
 							a.topNewMenuOpen = false
+							a.closeNoteTemplateMenus()
 							a.OpenCreateFolderDialog(folderID)
 						}).Render(c)
 					}
@@ -844,6 +875,10 @@ func (a *App) renderTopBarMenus(
 				Absolute().
 				Left(left).
 				Top(top)
+
+			if a.noteTplSubOpen && a.noteTplSubSource == "tb" {
+				a.renderNoteTemplatesSubmenuPopover(c, snap, left, design.MenuWSM)
+			}
 		})
 	}
 }
