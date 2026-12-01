@@ -741,10 +741,10 @@ func (s *Service) DuplicateTemplate(ctx context.Context, idOrRef string) (*model
 	})
 }
 
-func templateVarReplacer(now time.Time) *strings.Replacer {
+func templateVarReplacer(now time.Time) *tiptap.TemplateReplacer {
 	return tiptap.TemplateVariableReplacer(now)
 }
 
-func substituteDocVars(docJSON []byte, replacer *strings.Replacer) ([]byte, error) {
+func substituteDocVars(docJSON []byte, replacer tiptap.StringReplacer) ([]byte, error) {
 	return tiptap.ApplyTemplateReplacer(docJSON, replacer)
 }

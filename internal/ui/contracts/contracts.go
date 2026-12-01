@@ -3,6 +3,7 @@ package contracts
 import (
 	"encoding/json"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -239,6 +240,7 @@ type CollectionSummary struct {
 // Consumed uniformly by the Mote shell and expanded whiteboard note cards.
 type BlockEditorDeps struct {
 	Renderer                 MathMermaidRenderer
+	Now                      func() time.Time
 	GetBlobBitmap            func(sha256 string, maxSide int) *ui.Bitmap
 	OnOpenNoteLink           func(targetID, label, heading string)
 	OnCreateAndLink          func(title string) (id, createdTitle string, err error)

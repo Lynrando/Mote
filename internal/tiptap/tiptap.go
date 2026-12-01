@@ -1548,25 +1548,113 @@ func extractHeadingLevel(attrs map[string]any, fallback int) int {
 	return fallback
 }
 
-// TemplateVariableReplacer builds the standard {{date}}, {{time}}, {{datetime}}, {{weekday}} replacer.
-func TemplateVariableReplacer(now time.Time) *strings.Replacer {
-	weekdays := [...]string{"周日", "周一", "周二", "周三", "周四", "周五", "周六"}
-	return strings.NewReplacer(
-		"{{date}}", now.Format("2006-01-02"),
-		"{{time}}", now.Format("15:04"),
-		"{{datetime}}", now.Format("2006-01-02 15:04"),
-		"{{weekday}}", weekdays[now.Weekday()],
-	)
+// TemplateReplacer expands natural @-mention date/time tokens (@Today, @Tomorrow,
+// @Yesterday, @Now, @Time, @Weekday, @Date, @Datetime) with email and word-boundary
+// protection, while retaining backward compatibility with legacy {{date}} placeholders.
+type TemplateReplacer struct {
+	now    time.Time
+	legacy *strings.Replacer
 }
 
-// ApplyTemplateVariables recursively substitutes {{date}}, {{time}}, {{datetime}}, and {{weekday}}
+// StringReplacer is implemented by both *TemplateReplacer and *strings.Replacer.
+type StringReplacer interface {
+	Replace(s string) string
+}
+
+// TemplateVariableReplacer builds the standard @Today / @Now / @Time / @Weekday replacer
+// (also expanding @Tomorrow, @Yesterday, @Date, @Datetime, and legacy {{...}} tokens).
+func TemplateVariableReplacer(now time.Time) *TemplateReplacer {
+	weekdays := [...]string{"周日", "周一", "周二", "周三", "周四", "周五", "周六"}
+	return &TemplateReplacer{
+		now: now,
+		legacy: strings.NewReplacer(
+			"{{date}}", now.Format("2006-01-02"),
+			"{{time}}", now.Format("15:04"),
+			"{{datetime}}", now.Format("2006-01-02 15:04"),
+			"{{weekday}}", weekdays[now.Weekday()],
+		),
+	}
+}
+
+func isTemplateEmailBeforeChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
+}
+
+func isTemplateWordAfterChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+// Replace substitutes natural @-mention date/time variables (email-safe and word-boundary-safe)
+// as well as legacy {{date}}/{{time}}/{{datetime}}/{{weekday}} placeholders.
+func (r *TemplateReplacer) Replace(s string) string {
+	if r == nil || s == "" {
+		return s
+	}
+	out := s
+	if strings.ContainsRune(out, '@') {
+		weekdays := [...]string{"周日", "周一", "周二", "周三", "周四", "周五", "周六"}
+		type tokenRule struct {
+			name string // lowercase ASCII after '@'
+			val  string
+		}
+		rules := []tokenRule{
+			{"yesterday", r.now.AddDate(0, 0, -1).Format("2006-01-02")},
+			{"tomorrow", r.now.AddDate(0, 0, 1).Format("2006-01-02")},
+			{"datetime", r.now.Format("2006-01-02 15:04")},
+			{"weekday", weekdays[r.now.Weekday()]},
+			{"today", r.now.Format("2006-01-02")},
+			{"date", r.now.Format("2006-01-02")},
+			{"time", r.now.Format("15:04")},
+			{"now", r.now.Format("2006-01-02 15:04")},
+		}
+		var b strings.Builder
+		b.Grow(len(out))
+		last := 0
+		for i := 0; i < len(out); i++ {
+			if out[i] != '@' {
+				continue
+			}
+			if i > 0 && isTemplateEmailBeforeChar(out[i-1]) {
+				continue
+			}
+			rest := out[i+1:]
+			matched := false
+			for _, rule := range rules {
+				n := len(rule.name)
+				if len(rest) < n || !strings.EqualFold(rest[:n], rule.name) {
+					continue
+				}
+				if len(rest) > n && isTemplateWordAfterChar(rest[n]) {
+					continue
+				}
+				b.WriteString(out[last:i])
+				b.WriteString(rule.val)
+				i += n // loop i++ advances past matched token
+				last = i + 1
+				matched = true
+				break
+			}
+			_ = matched
+		}
+		if last > 0 {
+			b.WriteString(out[last:])
+			out = b.String()
+		}
+	}
+	if r.legacy != nil && strings.Contains(out, "{{") {
+		out = r.legacy.Replace(out)
+	}
+	return out
+}
+
+// ApplyTemplateVariables recursively substitutes @Today, @Now, @Time, @Weekday (and legacy {{...}})
 // throughout docJSON (including inside columnList/column, callout, toggleHeading, tables, noteLink attrs, and captions).
 func ApplyTemplateVariables(docJSON []byte, now time.Time) ([]byte, error) {
 	return ApplyTemplateReplacer(docJSON, TemplateVariableReplacer(now))
 }
 
 // ApplyTemplateReplacer recursively applies replacer across all text, noteLink, and caption nodes in docJSON.
-func ApplyTemplateReplacer(docJSON []byte, replacer *strings.Replacer) ([]byte, error) {
+func ApplyTemplateReplacer(docJSON []byte, replacer StringReplacer) ([]byte, error) {
 	norm, err := NormalizeDocJSON(docJSON)
 	if err != nil {
 		return nil, err
@@ -1582,7 +1670,7 @@ func ApplyTemplateReplacer(docJSON []byte, replacer *strings.Replacer) ([]byte, 
 	return json.Marshal(root)
 }
 
-func walkApplyTemplateVars(v any, replacer *strings.Replacer) {
+func walkApplyTemplateVars(v any, replacer StringReplacer) {
 	switch node := v.(type) {
 	case map[string]any:
 		t, _ := node["type"].(string)

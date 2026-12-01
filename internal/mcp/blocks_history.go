@@ -222,7 +222,7 @@ func (e *Engine) blocksAndHistoryToolDefinitions() []toolDefinition {
 					"icon":          map[string]any{"type": "string", "description": "Optional emoji/icon"},
 					"description":   map[string]any{"type": "string", "description": "Optional description"},
 					"scope":         map[string]any{"type": "string", "enum": []string{"note", "database", "any"}, "default": "any"},
-					"title_pattern": map[string]any{"type": "string", "description": "Optional default title pattern (supports {{date}}, {{time}}, {{datetime}}, {{weekday}})"},
+					"title_pattern": map[string]any{"type": "string", "description": "Optional default title pattern (supports @Today, @Now, @Time, @Weekday)"},
 					"content":       map[string]any{"type": "string", "description": "Template Markdown body"},
 					"content_json":  map[string]any{"type": "object", "description": "Optional Tiptap ProseMirror JSON document"},
 					"tags":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Default tags"},

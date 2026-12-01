@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -295,7 +296,11 @@ func (e *BlockEditor) updateInlineMenuTrigger(blk *BlockNode, st *blockRichState
 		if !e.linkMenu.open || e.linkMenu.blockID != blk.ID || e.linkMenu.query != tm.Query {
 			e.linkMenu.selectedIdx = 0
 			e.linkMenu.lastHoveredRow = 0
-			if !tm.HasHeading && strings.TrimSpace(tm.NotePart) != "" && e.deps.OnCreateAndLink != nil && e.deps.ListLinkableNotes != nil {
+			dateCount := 0
+			if tm.Kind == TriggerMention && !tm.HasHeading {
+				dateCount = len(filterMentionDateItems(tm.NotePart, strings.HasPrefix(e.noteID, "tpl:"), e.now()))
+			}
+			if dateCount == 0 && !tm.HasHeading && strings.TrimSpace(tm.NotePart) != "" && e.deps.OnCreateAndLink != nil && e.deps.ListLinkableNotes != nil {
 				matched := FilterLinkableNotes(e.deps.ListLinkableNotes(), e.currentNoteFolderID(), tm.NotePart)
 				if len(matched) > 0 && !hasStrongWikilinkMatch(matched, tm.NotePart) {
 					// Don't let weak fuzzy-subsequence matches hijack pressing Enter to create a new note.
@@ -672,12 +677,18 @@ func (e *BlockEditor) handleNoteLinkMenuKey(key ui.Key, props contracts.BlockEdi
 		return false
 	}
 
+	var dateItems []mentionDateItem
+	if e.linkMenu.trigger == TriggerMention {
+		isTpl := strings.HasPrefix(props.NoteID, "tpl:") || strings.HasPrefix(e.noteID, "tpl:")
+		dateItems = filterMentionDateItems(e.linkMenu.notePart, isTpl, e.now())
+	}
+
 	var notes []contracts.LinkableNote
 	if e.deps.ListLinkableNotes != nil {
 		notes = FilterLinkableNotes(e.deps.ListLinkableNotes(), e.currentNoteFolderID(), e.linkMenu.notePart)
 	}
 	canCreate := strings.TrimSpace(e.linkMenu.notePart) != "" && e.deps.OnCreateAndLink != nil
-	total := len(notes)
+	total := len(dateItems) + len(notes)
 	if canCreate {
 		total++
 	}
@@ -701,8 +712,10 @@ func (e *BlockEditor) handleNoteLinkMenuKey(key ui.Key, props contracts.BlockEdi
 			return true
 		}
 		idx := clampInt(e.linkMenu.selectedIdx, 0, total-1)
-		if idx < len(notes) {
-			n := notes[idx]
+		if idx < len(dateItems) {
+			e.insertMentionTextFromMenu(dateItems[idx].insertText, props)
+		} else if idx < len(dateItems)+len(notes) {
+			n := notes[idx-len(dateItems)]
 			e.insertNoteLinkFromMenu(n.ID, n.Title, "", props)
 		} else if canCreate {
 			e.createAndInsertNoteLink(strings.TrimSpace(e.linkMenu.notePart), props)
@@ -710,6 +723,100 @@ func (e *BlockEditor) handleNoteLinkMenuKey(key ui.Key, props contracts.BlockEdi
 		return true
 	}
 	return false
+}
+
+type mentionDateItem struct {
+	key        string
+	icon       string
+	label      string
+	desc       string
+	preview    string
+	insertText string
+	keywords   []string
+}
+
+func filterMentionDateItems(query string, isTemplateDoc bool, now time.Time) []mentionDateItem {
+	weekdays := [...]string{"周日", "周一", "周二", "周三", "周四", "周五", "周六"}
+	todayStr := now.Format("2006-01-02")
+	tomorrowStr := now.AddDate(0, 0, 1).Format("2006-01-02")
+	yesterdayStr := now.AddDate(0, 0, -1).Format("2006-01-02")
+	timeStr := now.Format("15:04")
+	nowStr := now.Format("2006-01-02 15:04")
+	weekdayStr := weekdays[now.Weekday()]
+
+	var all []mentionDateItem
+	if isTemplateDoc {
+		all = []mentionDateItem{
+			{key: "md-today", icon: "calendar", label: "@Today", desc: "Date when created", preview: todayStr, insertText: "@Today", keywords: []string{"today", "date", "今天", "日期"}},
+			{key: "md-now", icon: "timer", label: "@Now", desc: "Date & time when created", preview: nowStr, insertText: "@Now", keywords: []string{"now", "datetime", "现在", "当前"}},
+			{key: "md-time", icon: "clock", label: "@Time", desc: "Time when created", preview: timeStr, insertText: "@Time", keywords: []string{"time", "时间"}},
+			{key: "md-weekday", icon: "calendar", label: "@Weekday", desc: "Weekday when created", preview: weekdayStr, insertText: "@Weekday", keywords: []string{"weekday", "day", "星期", "周几"}},
+			{key: "md-tomorrow", icon: "calendar", label: "@Tomorrow", desc: "Next day when created", preview: tomorrowStr, insertText: "@Tomorrow", keywords: []string{"tomorrow", "明天"}},
+		}
+	} else {
+		all = []mentionDateItem{
+			{key: "md-today", icon: "calendar", label: "@Today", desc: "Today", preview: todayStr, insertText: todayStr, keywords: []string{"today", "date", "今天", "日期"}},
+			{key: "md-now", icon: "timer", label: "@Now", desc: "Current date & time", preview: nowStr, insertText: nowStr, keywords: []string{"now", "datetime", "现在", "当前"}},
+			{key: "md-tomorrow", icon: "calendar", label: "@Tomorrow", desc: "Tomorrow", preview: tomorrowStr, insertText: tomorrowStr, keywords: []string{"tomorrow", "明天"}},
+			{key: "md-yesterday", icon: "calendar", label: "@Yesterday", desc: "Yesterday", preview: yesterdayStr, insertText: yesterdayStr, keywords: []string{"yesterday", "昨天"}},
+		}
+	}
+
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		if isTemplateDoc {
+			return all
+		}
+		return all[:2] // @Today and @Now on bare "@" in regular notes
+	}
+	var out []mentionDateItem
+	for _, it := range all {
+		matched := false
+		for _, kw := range it.keywords {
+			if strings.HasPrefix(kw, q) || strings.Contains(kw, q) {
+				matched = true
+				break
+			}
+		}
+		if matched {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+func (e *BlockEditor) insertMentionTextFromMenu(inserted string, props contracts.BlockEditorProps) {
+	blkID := e.linkMenu.blockID
+	startRune := e.linkMenu.startRune
+	endRune := e.linkMenu.endRune
+	e.linkMenu.open = false
+
+	loc, ok := e.doc.FindBlock(blkID)
+	if !ok {
+		return
+	}
+	blk := loc.Block
+	st, exists := e.richStates[blk.ID]
+	if !exists {
+		return
+	}
+
+	e.mutateStructural(props, func() bool {
+		textLen := st.doc.Text().Len()
+		s := clampInt(startRune, 0, textLen)
+		en := clampInt(endRune, s, textLen)
+		st.doc.Edit(func(ed *richtext.Edit) {
+			ed.ReplaceString(s, en, inserted, richtext.Attributes{})
+			after := s + utf8.RuneCountInString(inserted)
+			ed.Select(after, after)
+		})
+		st.doc.SetTypingAttributes(richtext.Attributes{})
+		blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+		st.syncedVer = st.doc.Version()
+		e.focusedBlockID = blk.ID
+		e.requestFocusBlockID = blk.ID
+		return true
+	})
 }
 
 func hasStrongWikilinkMatch(notes []contracts.LinkableNote, query string) bool {
@@ -1106,15 +1213,16 @@ func (e *BlockEditor) renderSlashMenuOverlay(c *ui.Context, props contracts.Bloc
 // --- 4. Wikilink ("[[") / "@mention" Completion Popover ---
 
 type linkMenuEntry struct {
-	key         string
-	icon        string
-	leadingIcon string
-	leadingCol  ui.Color
-	label       string
-	description string
-	shortcut    string
-	sepBefore   bool
-	onClick     func()
+	key           string
+	sectionHeader string
+	icon          string
+	leadingIcon   string
+	leadingCol    ui.Color
+	label         string
+	description   string
+	shortcut      string
+	sepBefore     bool
+	onClick       func()
 }
 
 func (e *BlockEditor) renderNoteLinkMenuOverlay(c *ui.Context, props contracts.BlockEditorProps) {
@@ -1158,17 +1266,40 @@ func (e *BlockEditor) renderNoteLinkMenuOverlay(c *ui.Context, props contracts.B
 		}
 	} else {
 		sectionTitle = "Link to note"
+		var dateItems []mentionDateItem
+		if e.linkMenu.trigger == TriggerMention {
+			isTpl := strings.HasPrefix(props.NoteID, "tpl:") || strings.HasPrefix(e.noteID, "tpl:")
+			dateItems = filterMentionDateItems(e.linkMenu.notePart, isTpl, e.now())
+		}
+		if len(dateItems) > 0 {
+			sectionTitle = "Date & time"
+			for _, di := range dateItems {
+				chosen := di
+				entries = append(entries, linkMenuEntry{
+					key:         chosen.key,
+					leadingIcon: chosen.icon,
+					leadingCol:  design.ColorBrandAccent(),
+					label:       chosen.label,
+					description: chosen.desc,
+					shortcut:    chosen.preview,
+					onClick: func() {
+						e.insertMentionTextFromMenu(chosen.insertText, props)
+					},
+				})
+			}
+		}
+
 		var notes []contracts.LinkableNote
 		if e.deps.ListLinkableNotes != nil {
 			notes = FilterLinkableNotes(e.deps.ListLinkableNotes(), e.currentNoteFolderID(), e.linkMenu.notePart)
 		}
-		for _, n := range notes {
+		for i, n := range notes {
 			chosen := n
 			title := chosen.Title
 			if strings.TrimSpace(title) == "" {
 				title = "Untitled"
 			}
-			entries = append(entries, linkMenuEntry{
+			ent := linkMenuEntry{
 				key:         "nl-note-" + chosen.ID,
 				leadingIcon: "doc-blue-lines",
 				leadingCol:  theme.Link(),
@@ -1177,7 +1308,12 @@ func (e *BlockEditor) renderNoteLinkMenuOverlay(c *ui.Context, props contracts.B
 				onClick: func() {
 					e.insertNoteLinkFromMenu(chosen.ID, chosen.Title, "", props)
 				},
-			})
+			}
+			if i == 0 && len(dateItems) > 0 {
+				ent.sepBefore = true
+				ent.sectionHeader = "Link to note"
+			}
+			entries = append(entries, ent)
 		}
 		if q := strings.TrimSpace(e.linkMenu.notePart); q != "" && e.deps.OnCreateAndLink != nil {
 			entries = append(entries, linkMenuEntry{
@@ -1185,12 +1321,12 @@ func (e *BlockEditor) renderNoteLinkMenuOverlay(c *ui.Context, props contracts.B
 				leadingIcon: "plus",
 				leadingCol:  theme.Link(),
 				label:       "Create \"" + q + "\"",
-				sepBefore:   len(notes) > 0,
+				sepBefore:   len(notes) > 0 || len(dateItems) > 0,
 				onClick: func() {
 					e.createAndInsertNoteLink(q, props)
 				},
 			})
-		} else if len(notes) == 0 {
+		} else if len(notes) == 0 && len(dateItems) == 0 {
 			emptyText = "No matching notes"
 		}
 	}
@@ -1253,6 +1389,9 @@ func (e *BlockEditor) renderNoteLinkMenuOverlay(c *ui.Context, props contracts.B
 					for idx, ent := range entries {
 						if ent.sepBefore {
 							design.MenuSeparator(c)
+						}
+						if ent.sectionHeader != "" {
+							design.MenuLabel(c, ent.sectionHeader)
 						}
 						twoLines := ent.description != ""
 						row := ui.ButtonBase(c.Key(ent.key)).

@@ -1634,7 +1634,83 @@ func (a *App) renderTemplateSidePeek(
 									TextColor(design.ColorMutedForeground())
 							})
 							ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(6).Children(func() {
+								// Optional Title Pattern row + @Today/@Now/@Time/@Weekday chips, inline @ autocomplete & live preview
+								type tplVarSpec struct {
+									token   string
+									icon    string
+									desc    string
+									tooltip string
+								}
+								allVarSpecs := []tplVarSpec{
+									{token: "@Today", icon: "calendar", desc: "Date when created", tooltip: "Insert @Today (creation date)"},
+									{token: "@Now", icon: "timer", desc: "Date & time when created", tooltip: "Insert @Now (creation date & time)"},
+									{token: "@Time", icon: "clock", desc: "Time when created", tooltip: "Insert @Time (creation time)"},
+									{token: "@Weekday", icon: "calendar", desc: "Weekday when created", tooltip: "Insert @Weekday (creation weekday)"},
+									{token: "@Tomorrow", icon: "calendar", desc: "Next day when created", tooltip: "Insert @Tomorrow (next day)"},
+								}
+								chipSpecs := allVarSpecs[:4]
+
+								// Detect trailing "@<asciiQuery>" for inline @ autocomplete inside Title pattern.
+								detectPatMention := func(pat string) (startIdx int, matches []tplVarSpec) {
+									if pat == "" || pat == cs.tplPatMentionCancel {
+										return -1, nil
+									}
+									at := strings.LastIndexByte(pat, '@')
+									if at < 0 {
+										return -1, nil
+									}
+									if at > 0 {
+										prev := pat[at-1]
+										if (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '.' || prev == '_' || prev == '-' {
+											return -1, nil
+										}
+									}
+									q := pat[at+1:]
+									if len(q) > 12 {
+										return -1, nil
+									}
+									for i := 0; i < len(q); i++ {
+										ch := q[i]
+										if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
+											return -1, nil
+										}
+									}
+									qLow := strings.ToLower(q)
+									for _, sp := range allVarSpecs {
+										nameLow := strings.ToLower(strings.TrimPrefix(sp.token, "@"))
+										// Once user already completed the exact @Token (e.g. "@Today"), close popup cleanly.
+										if qLow == nameLow {
+											return -1, nil
+										}
+									}
+									for _, sp := range allVarSpecs {
+										nameLow := strings.ToLower(strings.TrimPrefix(sp.token, "@"))
+										if qLow == "" || strings.HasPrefix(nameLow, qLow) {
+											matches = append(matches, sp)
+										}
+									}
+									if len(matches) == 0 {
+										return -1, nil
+									}
+									return at, matches
+								}
+
+								mentionStart, mentionMatches := detectPatMention(cs.tplEditTitlePattern)
+								applyPatMention := func(tok string) {
+									if mentionStart >= 0 && mentionStart <= len(cs.tplEditTitlePattern) {
+										cs.tplEditTitlePattern = cs.tplEditTitlePattern[:mentionStart] + tok
+									} else {
+										cs.tplEditTitlePattern += tok
+									}
+									cs.tplPatMentionOpen = false
+									cs.tplPatMentionIdx = 0
+									cs.tplPatMentionCancel = ""
+									persistPatternNow()
+									a.st.Invalidate()
+								}
+
 								prevPat := cs.tplEditTitlePattern
+								patMentionHandled := false
 								patInp := ui.TextInputBase(c.Key("tpl-edit-pattern-"+tplID), &cs.tplEditTitlePattern).
 									Label("Template title pattern").
 									FillWidth().
@@ -1642,33 +1718,105 @@ func (a *App) renderTemplateSidePeek(
 									Font(theme.UIFamily()).
 									FontSize(design.TextXS).
 									TextColor(design.ColorForeground()).
-									Placeholder("Optional, e.g. Weekly Sync — ").
+									Placeholder("Optional, e.g. Weekly Sync — @Today").
 									PlaceholderColor(design.ColorPlaceholder()).
 									CaretColor(theme.Caret()).
 									SelectionColor(theme.Selection()).
-									FocusRing(false)
-								if patInp.Submitted() || patInp.FocusLeft() {
-									persistPatternNow()
-								} else if cs.tplEditTitlePattern != prevPat {
-									cs.tplEditDirty = true
-									a.scheduleTemplateEditorSave()
+									FocusRing(false).
+									OnTextKey(func(k ui.TextKey) bool {
+										if !cs.tplPatMentionOpen || len(mentionMatches) == 0 {
+											return false
+										}
+										switch k.Key {
+										case ui.KeyDown:
+											cs.tplPatMentionIdx = (cs.tplPatMentionIdx + 1) % len(mentionMatches)
+											a.st.Invalidate()
+											return true
+										case ui.KeyUp:
+											cs.tplPatMentionIdx = (cs.tplPatMentionIdx - 1 + len(mentionMatches)) % len(mentionMatches)
+											a.st.Invalidate()
+											return true
+										case ui.KeyEnter, ui.KeyTab:
+											idx := cs.tplPatMentionIdx
+											if idx < 0 || idx >= len(mentionMatches) {
+												idx = 0
+											}
+											patMentionHandled = true
+											applyPatMention(mentionMatches[idx].token)
+											return true
+										case ui.KeyEscape:
+											cs.tplPatMentionOpen = false
+											cs.tplPatMentionIdx = 0
+											cs.tplPatMentionCancel = cs.tplEditTitlePattern
+											a.st.Invalidate()
+											return true
+										}
+										return false
+									})
+								if cs.tplEditTitlePattern != prevPat {
+									cs.tplPatMentionCancel = ""
+									mentionStart, mentionMatches = detectPatMention(cs.tplEditTitlePattern)
+									cs.tplPatMentionIdx = 0
+								}
+								if patInp.Focused() && len(mentionMatches) > 0 {
+									cs.tplPatMentionOpen = true
+									cs.tplPatMentionRect = patInp.Bounds()
+									if cs.tplPatMentionIdx >= len(mentionMatches) {
+										cs.tplPatMentionIdx = 0
+									}
+								} else if !patInp.Focused() || len(mentionMatches) == 0 {
+									cs.tplPatMentionOpen = false
+								}
+								if !patMentionHandled {
+									if patInp.Submitted() || patInp.FocusLeft() {
+										persistPatternNow()
+									} else if cs.tplEditTitlePattern != prevPat {
+										cs.tplEditDirty = true
+										a.scheduleTemplateEditorSave()
+									}
 								}
 
-								// Clickable human-readable variable chips (accessible label keeps token for tests)
-								type tplVarSpec struct {
-									token   string
-									display string
-									icon    string
-									tooltip string
+								if cs.tplPatMentionOpen && len(mentionMatches) > 0 {
+									rep := tiptap.TemplateVariableReplacer(a.templateNow())
+									anchor := cs.tplPatMentionRect
+									if anchor.W <= 0 {
+										anchor = ui.Rect{X: 760, Y: 160, W: 260, H: 26}
+									}
+									mLeft, mTop, mFitH, _ := placePopover(c, anchor, design.AlignStart, 240, float32(28+len(mentionMatches)*36), 240)
+									ui.Overlay(c, func() {
+										design.NewPopover("tpl-pat-mention-pop").
+											Menu().
+											Width(240).
+											Fit(mFitH).
+											OnClickOutside(func() {
+												cs.tplPatMentionOpen = false
+												cs.tplPatMentionCancel = cs.tplEditTitlePattern
+												a.st.Invalidate()
+											}).
+											Render(c, func(c *ui.Context) {
+												design.MenuLabel(c, "Date & time")
+												for i, sp := range mentionMatches {
+													chosen := sp
+													idx := i
+													design.NewMenuItem("tpl-pat-m-" + chosen.token).
+														Icon(chosen.icon).
+														Label(chosen.token).
+														Shortcut(rep.Replace(chosen.token)).
+														Selected(idx == cs.tplPatMentionIdx).
+														KeepFocus().
+														OnClick(func() {
+															applyPatMention(chosen.token)
+														}).
+														Render(c)
+												}
+											}).
+											Absolute().Left(mLeft).Top(mTop).KeepFocus()
+									})
 								}
-								varSpecs := []tplVarSpec{
-									{token: "{{date}}", display: "Date", icon: "calendar", tooltip: "Insert creation date"},
-									{token: "{{time}}", display: "Time", icon: "clock", tooltip: "Insert creation time"},
-									{token: "{{datetime}}", display: "Date & time", icon: "timer", tooltip: "Insert creation date & time"},
-									{token: "{{weekday}}", display: "Weekday", icon: "calendar", tooltip: "Insert weekday name"},
-								}
+
+								// Clickable @Today / @Now / @Time / @Weekday variable chips
 								ui.Row(c).Key("tpl-var-chips-"+tplID).FillWidth().Wrap().Gap(5).AlignItems(ui.Center).Children(func() {
-									for _, spec := range varSpecs {
+									for _, spec := range chipSpecs {
 										s := spec
 										chipBtn := ui.ButtonBase(c.Key("tpl-var-chip-" + tplID + "-" + s.token)).
 											Label(s.token).
@@ -1690,6 +1838,7 @@ func (a *App) renderTemplateSidePeek(
 												default:
 													cs.tplEditTitlePattern = cur + " " + s.token
 												}
+												cs.tplPatMentionOpen = false
 												persistPatternNow()
 												a.st.Invalidate()
 											})
@@ -1702,7 +1851,7 @@ func (a *App) renderTemplateSidePeek(
 										}
 										chipBtn.Children(func() {
 											design.Icon(c, s.icon, 11, fg)
-											ui.Text(c, s.display).
+											ui.Text(c, s.token).
 												SingleLine().
 												Font(theme.UIFamily()).
 												FontSize(11).
@@ -2328,9 +2477,10 @@ func (a *App) renderTemplatePropertiesList(
 						dateBtn.Children(func() {
 							if textVal == "" {
 								ui.Text(c, "Empty").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorPlaceholder())
-							} else if strings.TrimSpace(textVal) == "{{date}}" {
+							} else if isDynamicTodayTemplateVal(textVal) {
 								design.Icon(c, "calendar", 11.5, design.ColorBrandAccent())
-								ui.Text(c, "Today when created").Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(500).TextColor(design.ColorBrandAccent()).SingleLine().Shrink(1)
+								ui.Text(c, "@Today").Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(600).TextColor(design.ColorBrandAccent()).SingleLine()
+								ui.Text(c, "when created").Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorMutedForeground()).SingleLine().Shrink(1)
 							} else {
 								design.Icon(c, "calendar", 11.5, design.ColorMutedForeground())
 								ui.Text(c, textVal).Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorForeground()).SingleLine().Shrink(1)

@@ -28,7 +28,7 @@ func TestTemplateUXZeroJitterBlankNoteAndInPlaceApplyWithUndo(t *testing.T) {
 	_, err := fx.ops.CreateTemplate(ctx, noteops.CreateTemplateInput{
 		Name:         "Weekly Sync",
 		Scope:        "note",
-		TitlePattern: "Weekly Sync — {{date}}",
+		TitlePattern: "Weekly Sync — @Today",
 		Content:      "## Agenda\n\n- [ ] Ship polish",
 		Tags:         &tags,
 	})
@@ -153,23 +153,27 @@ func TestTemplateUXNoteTemplateLifecycleFromSidebarPlusAndCmdK(t *testing.T) {
 		t.Fatalf("expected Note Template Side-Peek banner & Use template button, texts=%v", tt.Texts())
 	}
 
-	// 2. Edit Template name, Title pattern (via clickable variable chip), inline #tags, and body!
+	// 2. Edit Template name, body (with inline @tod -> @Today), Title pattern (via inline @tod -> @Today autocomplete), and inline #tags!
 	tt.Type("Design Brief")
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
-	tt.Type("Core problem statement")
+	tt.Type("Core problem statement (@Today)")
 	tt.Frame()
 
 	if err := tt.Click("Template title pattern"); err != nil {
 		t.Fatalf("click Template title pattern: %v", err)
 	}
 	tt.Frame()
-	tt.Type("Brief — ")
+	tt.Type("Brief — @tod")
 	tt.Frame()
-	if err := tt.Click("{{date}}"); err != nil {
-		t.Fatalf("click Date variable chip: %v", err)
+	if !cs.tplPatMentionOpen {
+		t.Fatalf("expected inline @ mention autocomplete popover open for 'Brief — @tod'")
 	}
+	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
+	if cs.tplEditTitlePattern != "Brief — @Today" {
+		t.Fatalf("expected @tod + Enter to autocomplete 'Brief — @Today', got %q", cs.tplEditTitlePattern)
+	}
 	if !tt.HasText("Preview:") || !tt.HasText("Brief — 2026-11-29") {
 		t.Fatalf("expected live resolved preview 'Brief — 2026-11-29', texts=%v", tt.Texts())
 	}
@@ -293,17 +297,17 @@ func TestTemplateUXCollectionRecordSaveAsTemplateZeroReflowSubmenuKeyboardAndDyn
 		t.Fatalf("expected Collection Template Side-Peek open after Save as template, editing=%q dbID=%q", cs.editingTemplateID, cs.tplEditDBID)
 	}
 
-	// 2. Set Date property to dynamic "Today when created" -> displays friendly badge -> Use template resolves date dynamically!
+	// 2. Set Date property to dynamic "@Today" -> displays friendly @Today + when created -> Use template resolves date dynamically!
 	if err := tt.Click("Template property: " + dueProp.Name); err != nil {
 		t.Fatalf("click Template property Target Date: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("Today when created"); err != nil {
-		t.Fatalf("click Today when created in Date Picker: %v (texts=%v)", err, tt.Texts())
+	if err := tt.Click("Date when created"); err != nil {
+		t.Fatalf("click @Today (Date when created) in Date Picker: %v (texts=%v)", err, tt.Texts())
 	}
 	tt.Frame()
-	if !tt.HasText("Today when created") {
-		t.Fatalf("expected friendly 'Today when created' label on template date property, texts=%v", tt.Texts())
+	if !tt.HasText("@Today") || !tt.HasText("when created") {
+		t.Fatalf("expected '@Today' + 'when created' label on template date property, texts=%v", tt.Texts())
 	}
 	if err := tt.Click("Use template"); err != nil {
 		t.Fatalf("click Use template in Collection Template banner: %v", err)
@@ -395,11 +399,11 @@ func TestTemplateUXRedesign2xRetinaVisualDump(t *testing.T) {
 	}
 	tplTags := []string{"spec", "q4"}
 	tplProps := map[string]model.TemplatePropertyDraft{
-		dueProp.ID: {ValueType: model.PropTypeDate, ValueJSON: `"{{date}}"`},
+		dueProp.ID: {ValueType: model.PropTypeDate, ValueJSON: `"@Today"`},
 	}
 	tpl1, err := fx.ops.CreateCollectionTemplate(ctx, col.ID, noteops.CreateCollectionTemplateInput{
 		Name:         "Feature Spec",
-		TitlePattern: "Feature Spec — {{date}}",
+		TitlePattern: "Feature Spec — @Today",
 		Content:      "## Overview\n\nDescribe the goal and key milestones.\n\n- [ ] Design review\n- [ ] Implementation",
 		Tags:         &tplTags,
 		Properties:   &tplProps,
@@ -410,7 +414,7 @@ func TestTemplateUXRedesign2xRetinaVisualDump(t *testing.T) {
 	}
 	if _, err := fx.ops.CreateCollectionTemplate(ctx, col.ID, noteops.CreateCollectionTemplateInput{
 		Name:         "Bug Report",
-		TitlePattern: "Bug — {{date}}",
+		TitlePattern: "Bug — @Today",
 		Content:      "## Steps to Reproduce\n\n1. Open workspace",
 	}); err != nil {
 		t.Fatalf("CreateCollectionTemplate Bug Report: %v", err)
@@ -420,7 +424,7 @@ func TestTemplateUXRedesign2xRetinaVisualDump(t *testing.T) {
 	if _, err := fx.ops.CreateTemplate(ctx, noteops.CreateTemplateInput{
 		Name:         "Weekly Sync",
 		Scope:        "note",
-		TitlePattern: "Weekly Sync — {{date}}",
+		TitlePattern: "Weekly Sync — @Today",
 		Content:      "## Agenda\n\n- [ ] Highlights",
 		Tags:         &ntags,
 	}); err != nil {
@@ -429,7 +433,7 @@ func TestTemplateUXRedesign2xRetinaVisualDump(t *testing.T) {
 	if _, err := fx.ops.CreateTemplate(ctx, noteops.CreateTemplateInput{
 		Name:         "Design Review",
 		Scope:        "note",
-		TitlePattern: "Design Review — {{date}}",
+		TitlePattern: "Design Review — @Today",
 		Content:      "## Context\n\nKey tradeoffs",
 	}); err != nil {
 		t.Fatalf("CreateTemplate Design Review: %v", err)

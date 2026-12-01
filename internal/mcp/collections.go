@@ -421,7 +421,7 @@ func (e *Engine) collectionToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "collection_template_create",
-			Description: "Create a new record template inside a Collection with optional title_pattern (supporting {{date}}, {{time}}, {{datetime}}, {{weekday}}), pre-filled property values, Markdown body (or clone from_note_id), and optional is_default flag.",
+			Description: "Create a new record template inside a Collection with optional title_pattern (supporting @Today, @Now, @Time, @Weekday), pre-filled property values, Markdown body (or clone from_note_id), and optional is_default flag.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -429,7 +429,7 @@ func (e *Engine) collectionToolDefinitions() []toolDefinition {
 					"name":          map[string]any{"type": "string", "description": "Template display name"},
 					"icon":          map[string]any{"type": "string", "description": "Optional emoji/icon"},
 					"description":   map[string]any{"type": "string", "description": "Optional short description"},
-					"title_pattern": map[string]any{"type": "string", "description": "Optional record title pattern supporting {{date}}, {{time}}, {{datetime}}, {{weekday}}"},
+					"title_pattern": map[string]any{"type": "string", "description": "Optional record title pattern supporting @Today, @Now, @Time, @Weekday"},
 					"content":       map[string]any{"type": "string", "description": "Optional Markdown template body"},
 					"from_note_id":  map[string]any{"type": "string", "description": "Optional existing Collection record ID/prefix/title to clone as template"},
 					"properties":    map[string]any{"type": "object", "description": "Pre-filled Collection property values keyed by property name or ID"},
@@ -497,7 +497,7 @@ func (e *Engine) collectionToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "collection_template_instantiate",
-			Description: "Create a new record inside a Collection from a template (or from the Collection's default template when template is omitted), expanding {{date}}/{{time}}/{{datetime}}/{{weekday}} and copying pre-filled properties and rich body.",
+			Description: "Create a new record inside a Collection from a template (or from the Collection's default template when template is omitted), expanding @Today/@Now/@Time/@Weekday and copying pre-filled properties and rich body.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{

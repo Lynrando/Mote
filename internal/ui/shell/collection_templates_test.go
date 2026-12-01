@@ -118,7 +118,7 @@ func TestCollectionTemplatesSplitButtonEditorAndApplication(t *testing.T) {
 		t.Fatalf("focus Template title pattern input: %v", err)
 	}
 	tt.Frame()
-	tt.Type("Feature Spec — {{date}}")
+	tt.Type("Feature Spec — @Today")
 	tt.Frame()
 
 	// Select Priority = P1 via the exact shared Collection Select popover!
@@ -163,7 +163,7 @@ func TestCollectionTemplatesSplitButtonEditorAndApplication(t *testing.T) {
 	tt.Frame()
 
 	// Set rich TipTap body blocks on the template (simulating block editor save).
-	richBody := json.RawMessage(`{"type":"doc","content":[{"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"Design Overview ({{date}})"}]},{"type":"taskList","content":[{"type":"taskItem","attrs":{"checked":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"Ship template editor"}]}]}]}]}`)
+	richBody := json.RawMessage(`{"type":"doc","content":[{"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"Design Overview (@Today)"}]},{"type":"taskList","content":[{"type":"taskItem","attrs":{"checked":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"Ship template editor"}]}]}]}]}`)
 	if _, err := fx.ops.UpdateCollectionTemplate(ctx, col.ID, tpl1ID, noteops.UpdateCollectionTemplateInput{
 		ContentJSON: &richBody,
 	}); err != nil {
@@ -195,7 +195,7 @@ func TestCollectionTemplatesSplitButtonEditorAndApplication(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetCollectionTemplate: %v", err)
 	}
-	if savedTpl.Name != "Feature Spec" || savedTpl.TitlePattern != "Feature Spec — {{date}}" || !savedTpl.IsDefault {
+	if savedTpl.Name != "Feature Spec" || savedTpl.TitlePattern != "Feature Spec — @Today" || !savedTpl.IsDefault {
 		t.Fatalf("unexpected saved template metadata: %+v", savedTpl)
 	}
 	if savedTpl.ResolvedProperties["Priority"] != "P1" || savedTpl.ResolvedProperties["Status"] != "In progress" || savedTpl.ResolvedProperties["Owner"] != "Alex" {

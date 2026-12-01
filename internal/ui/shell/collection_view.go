@@ -235,6 +235,10 @@ type collectionViewState struct {
 	tplEditUpdatedAt    int64
 	tplEditDirty        bool
 	tplEditFocusName    bool
+	tplPatMentionOpen   bool
+	tplPatMentionIdx    int
+	tplPatMentionRect   ui.Rect
+	tplPatMentionCancel string
 }
 
 type boardCardDragPayload struct {
@@ -915,6 +919,12 @@ func (a *App) closeCollectionPopovers() bool {
 		cs.tplMenuSelectedIdx = -1
 		closed = true
 	}
+	if cs.tplPatMentionOpen {
+		cs.tplPatMentionOpen = false
+		cs.tplPatMentionIdx = 0
+		cs.tplPatMentionCancel = cs.tplEditTitlePattern
+		closed = true
+	}
 	return closed
 }
 
@@ -936,7 +946,8 @@ func (a *App) hasOpenCollectionShellPopover() bool {
 		cs.addViewOpen ||
 		cs.groupByMenuOpen ||
 		cs.boardAddGroupOpen ||
-		cs.tplMenuOpen
+		cs.tplMenuOpen ||
+		cs.tplPatMentionOpen
 }
 
 func (a *App) hasOpenCollectionPopover() bool {
@@ -8348,6 +8359,11 @@ func parseISODate(raw string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+func isDynamicTodayTemplateVal(v string) bool {
+	trimmed := strings.TrimSpace(v)
+	return strings.EqualFold(trimmed, "@Today") || trimmed == "{{date}}"
+}
+
 func (a *App) openDatePickerPopover(kind, dbID, rowID, propOrRuleID, viewID, currentVal string, anchor ui.Rect) {
 	cs := a.colState()
 	wasSame := cs.datePickerOpen &&
@@ -8372,12 +8388,12 @@ func (a *App) openDatePickerPopover(kind, dbID, rowID, propOrRuleID, viewID, cur
 	cs.datePickerPropID = propOrRuleID
 	cs.datePickerViewID = viewID
 	cs.datePickerRect = anchor
-	if strings.TrimSpace(currentVal) == "{{date}}" {
+	if isDynamicTodayTemplateVal(currentVal) {
 		now := a.templateNow()
 		cs.datePickerYear = now.Year()
 		cs.datePickerMonth = now.Month()
-		cs.datePickerSelected = "{{date}}"
-		cs.datePickerDraft = "{{date}}"
+		cs.datePickerSelected = "@Today"
+		cs.datePickerDraft = "@Today"
 	} else if t, ok := parseISODate(currentVal); ok {
 		cs.datePickerYear = t.Year()
 		cs.datePickerMonth = t.Month()
@@ -8484,11 +8500,11 @@ func (a *App) renderDatePickerPopover(
 			OnClickOutside(closeDP).
 			Render(c, func(c *ui.Context) {
 				ui.Column(c).FillWidth().Gap(8).Children(func() {
-					// 0. Dynamic "Today when created" option when editing a Collection template's Date property
+					// 0. Dynamic "@Today" option when editing a Collection template's Date property
 					if isTplRow {
-						dynActive := strings.TrimSpace(cs.datePickerDraft) == "{{date}}" || strings.TrimSpace(cs.datePickerSelected) == "{{date}}"
+						dynActive := isDynamicTodayTemplateVal(cs.datePickerDraft) || isDynamicTodayTemplateVal(cs.datePickerSelected)
 						dynBtn := ui.ButtonBase(c.Key("dp-tpl-dynamic-today")).
-							Label("Today when created").
+							Label("@Today").
 							Tooltip("Automatically fill the creation date when using this template").
 							FillWidth().
 							Height(28).
@@ -8499,12 +8515,14 @@ func (a *App) renderDatePickerPopover(
 							Cursor(ui.CursorPointer).
 							Transition(design.WithMotion(c, design.TransitionColors())).
 							OnClick(func() {
-								commitDate("{{date}}")
+								commitDate("@Today")
 							})
 						dynFg := design.ColorBrandAccent()
+						dynSubFg := design.ColorMutedForeground()
 						if dynActive {
 							dynBtn.Background(design.ColorBrandAccent())
 							dynFg = design.ColorBrandAccentForeground()
+							dynSubFg = dynFg
 						} else if dynBtn.Hovered() {
 							dynBtn.Background(design.ColorBrandAccentSoft()).Border(0.5, design.ColorBrandAccent())
 						} else {
@@ -8513,16 +8531,23 @@ func (a *App) renderDatePickerPopover(
 						dynBtn.Children(func() {
 							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 								design.Icon(c, "calendar", 12, dynFg)
-								ui.Text(c, "Today when created").
+								ui.Text(c, "@Today").
 									SingleLine().
 									Font(theme.UIFamily()).
 									FontSize(design.TextXS).
-									FontWeight(500).
+									FontWeight(600).
 									TextColor(dynFg)
 							})
-							if dynActive {
-								design.Icon(c, "check", 12, dynFg)
-							}
+							ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+								ui.Text(c, "Date when created").
+									SingleLine().
+									Font(theme.UIFamily()).
+									FontSize(10.5).
+									TextColor(dynSubFg)
+								if dynActive {
+									design.Icon(c, "check", 12, dynFg)
+								}
+							})
 						})
 					}
 

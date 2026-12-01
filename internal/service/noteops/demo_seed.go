@@ -1385,7 +1385,7 @@ func (s *Service) ensureDemoRoadmapTemplates(ctx context.Context) (int, error) {
 			"type":  "callout",
 			"attrs": map[string]any{"variant": "info", "emoji": "📐"},
 			"content": []any{
-				demoTplParagraph("Spec drafted on {{date}} ({{weekday}}) — summarize the user problem, proposed architecture, and rollout milestones."),
+				demoTplParagraph("Spec drafted on @Today (@Weekday) — summarize the user problem, proposed architecture, and rollout milestones."),
 			},
 		},
 		demoTplHeading(2, "Problem & Goals"),
@@ -1409,7 +1409,7 @@ func (s *Service) ensureDemoRoadmapTemplates(ctx context.Context) (int, error) {
 			"type":  "callout",
 			"attrs": map[string]any{"variant": "warning", "emoji": "🐛"},
 			"content": []any{
-				demoTplParagraph("Reported on {{datetime}} — capture minimal reproduction steps and expected vs. actual behavior."),
+				demoTplParagraph("Reported on @Now — capture minimal reproduction steps and expected vs. actual behavior."),
 			},
 		},
 		demoTplHeading(2, "Steps to Reproduce"),
@@ -1436,7 +1436,7 @@ func (s *Service) ensureDemoRoadmapTemplates(ctx context.Context) (int, error) {
 			Name:         "Feature Spec",
 			Icon:         "📐",
 			Description:  "Structured product & engineering specification with problem statement, design, and rollout checklist",
-			TitlePattern: "Feature Spec — {{date}}",
+			TitlePattern: "Feature Spec — @Today",
 			ContentJSON:  featureSpecBody,
 			PropertyValues: map[string]any{
 				"Status":   "Not started",
@@ -1452,7 +1452,7 @@ func (s *Service) ensureDemoRoadmapTemplates(ctx context.Context) (int, error) {
 			Name:         "Bug Report",
 			Icon:         "🐛",
 			Description:  "Reproducible defect report with steps, expected vs. actual behavior, and regression checklist",
-			TitlePattern: "Bug: [Component] — {{date}}",
+			TitlePattern: "Bug: [Component] — @Today",
 			ContentJSON:  bugReportBody,
 			PropertyValues: map[string]any{
 				"Status":   "In progress",

@@ -844,7 +844,7 @@ func (r *Runner) runTemplateCreate(ctx context.Context, opts GlobalOptions, args
 	fs.StringVar(&scope, "scope", "any", "Template scope (note|database|any)")
 	fs.StringVar(&icon, "icon", "", "Template emoji/icon")
 	fs.StringVar(&desc, "desc", "", "Template description")
-	fs.StringVar(&titlePattern, "title-pattern", "", "Default title pattern (supports {{date}}, {{time}}, {{datetime}}, {{weekday}})")
+	fs.StringVar(&titlePattern, "title-pattern", "", "Default title pattern (supports @Today, @Now, @Time, @Weekday)")
 	fs.StringVar(&fromNote, "from-note", "", "Clone template from an existing note ID or prefix")
 	fs.Var(&tags, "tag", "Comma-separated default tags")
 

@@ -743,3 +743,26 @@ func TestUTF8ChineseBoldEdgeSpacesNoTruncation(t *testing.T) {
 		})
 	}
 }
+
+func TestTemplateVariableAtMentionsAndEmailSafety(t *testing.T) {
+	fixed := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC) // Tuesday (周二)
+	rep := tiptap.TemplateVariableReplacer(fixed)
+
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"Weekly Sync — @Today", "Weekly Sync — 2026-12-01"},
+		{"@today (@Weekday) @Time", "2026-12-01 (周二) 09:30"},
+		{"Logged @Now; next @Tomorrow; prev @Yesterday", "Logged 2026-12-01 09:30; next 2026-12-02; prev 2026-11-30"},
+		{"@Today周报", "2026-12-01周报"},
+		{"Contact alice@today.com or ops@time.io", "Contact alice@today.com or ops@time.io"},
+		{"Keep @TimeZone and @Todayish intact", "Keep @TimeZone and @Todayish intact"},
+		{"Legacy {{date}} and {{weekday}}", "Legacy 2026-12-01 and 周二"},
+	}
+	for _, tc := range cases {
+		if got := rep.Replace(tc.in); got != tc.want {
+			t.Errorf("Replace(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

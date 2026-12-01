@@ -1404,3 +1404,59 @@ func TestSlashAndWikilinkMenuSingleLitRowAndScrollbarLane(t *testing.T) {
 		t.Fatalf("expected strictly 1 lit wikilink row after KeyDown, got %d", wlLitCount)
 	}
 }
+
+func TestMentionDateCompletionInTemplateAndNormalNote(t *testing.T) {
+	fixed := time.Date(2026, 12, 1, 9, 45, 0, 0, time.UTC)
+
+	// 1. In Template mode ("tpl:..."), typing "@tod" + Enter inserts dynamic "@Today".
+	edTpl := New(contracts.BlockEditorDeps{
+		Now: func() time.Time { return fixed },
+	})
+	edTpl.SetDocument("tpl:demo", EncodeDocument(&DocumentAST{
+		Blocks: []*BlockNode{NewParagraphBlock("")},
+	}))
+	propsTpl := contracts.BlockEditorProps{NoteID: "tpl:demo"}
+	ttTpl := ui.NewTesterWith(func(c *ui.Context) {
+		theme.WithDark(false, func() {
+			edTpl.Render(c, propsTpl)
+		})
+	}, 960, 640, ui.TesterOptions{})
+	edTpl.FocusStart()
+	ttTpl.Frame()
+	ttTpl.Type("Review @tod")
+	ttTpl.Frame()
+	if !edTpl.linkMenu.open || !ttTpl.HasText("@Today") || !ttTpl.HasText("Date when created") {
+		t.Fatalf("expected @Today in template mention menu, open=%v texts=%v", edTpl.linkMenu.open, ttTpl.Texts())
+	}
+	edTpl.handleNoteLinkMenuKey(ui.KeyEnter, propsTpl)
+	ttTpl.Frame()
+	if got := edTpl.doc.Blocks[0].PlainText(); got != "Review @Today" {
+		t.Fatalf("expected 'Review @Today' in template body, got %q", got)
+	}
+
+	// 2. In normal Note mode, typing "@tod" + Enter inserts resolved ISO date "2026-12-01".
+	edNote := New(contracts.BlockEditorDeps{
+		Now: func() time.Time { return fixed },
+	})
+	edNote.SetDocument("note:1", EncodeDocument(&DocumentAST{
+		Blocks: []*BlockNode{NewParagraphBlock("")},
+	}))
+	propsNote := contracts.BlockEditorProps{NoteID: "note:1"}
+	ttNote := ui.NewTesterWith(func(c *ui.Context) {
+		theme.WithDark(false, func() {
+			edNote.Render(c, propsNote)
+		})
+	}, 960, 640, ui.TesterOptions{})
+	edNote.FocusStart()
+	ttNote.Frame()
+	ttNote.Type("Meeting @tod")
+	ttNote.Frame()
+	if !edNote.linkMenu.open || !ttNote.HasText("@Today") {
+		t.Fatalf("expected @Today in normal note mention menu, open=%v texts=%v", edNote.linkMenu.open, ttNote.Texts())
+	}
+	edNote.handleNoteLinkMenuKey(ui.KeyEnter, propsNote)
+	ttNote.Frame()
+	if got := edNote.doc.Blocks[0].PlainText(); got != "Meeting 2026-12-01" {
+		t.Fatalf("expected 'Meeting 2026-12-01' in normal note body, got %q", got)
+	}
+}

@@ -469,7 +469,7 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 					"target":           map[string]any{"type": "string", "enum": []string{"note", "database"}, "description": "Target placement (note or database)"},
 					"folder":           map[string]any{"type": "string", "description": "Optional target folder path or ID (when target is note)"},
 					"database":         map[string]any{"type": "boolean", "description": "Shorthand to set target=database (auto-enables default database if needed)"},
-					"title":            map[string]any{"type": "string", "description": "Optional title override (supports {{date}}/{{time}}/{{datetime}}/{{weekday}})"},
+					"title":            map[string]any{"type": "string", "description": "Optional title override (supports @Today/@Now/@Time/@Weekday)"},
 					"extra_tags":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Extra tags merged with the template's tags"},
 					"extra_properties": map[string]any{"type": "object", "description": "Extra custom properties merged with the template's properties"},
 					"pinned":           map[string]any{"type": "boolean", "description": "Pin the created note"},

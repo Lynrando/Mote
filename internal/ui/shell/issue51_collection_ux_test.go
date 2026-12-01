@@ -615,37 +615,37 @@ func TestIssue51TemplateVariableChipsLivePreviewAndLayoutThumbnails(t *testing.T
 	if tt.HasText("Add template body blocks, headings, checklists, callouts, or press '/' for commands…") {
 		t.Fatalf("legacy 84-char template placeholder must be replaced")
 	}
-	if !tt.HasText("{{date}}") || !tt.HasText("{{time}}") || !tt.HasText("{{datetime}}") || !tt.HasText("{{weekday}}") {
-		t.Fatalf("expected clickable variable chips below Title pattern; texts=%v", tt.Texts())
+	if !tt.HasText("@Today") || !tt.HasText("@Time") || !tt.HasText("@Now") || !tt.HasText("@Weekday") {
+		t.Fatalf("expected clickable @Today/@Now/@Time/@Weekday variable chips below Title pattern; texts=%v", tt.Texts())
 	}
 
-	// Type prefix into Title pattern, click {{date}} chip, verify live resolved preview!
+	// Type prefix into Title pattern, click @Today chip, verify live resolved preview!
 	if err := tt.Click("Template title pattern"); err != nil {
 		t.Fatalf("click Template title pattern: %v", err)
 	}
 	tt.Frame()
 	tt.Type("Feature Spec — ")
 	tt.Frame()
-	if err := tt.Click("{{date}}"); err != nil {
-		t.Fatalf("click {{date}} variable chip: %v", err)
+	if err := tt.Click("@Today"); err != nil {
+		t.Fatalf("click @Today variable chip: %v", err)
 	}
 	tt.Frame()
 	cs := fx.app.colState()
-	if cs.tplEditTitlePattern != "Feature Spec — {{date}}" {
-		t.Fatalf("expected Title pattern 'Feature Spec — {{date}}', got %q", cs.tplEditTitlePattern)
+	if cs.tplEditTitlePattern != "Feature Spec — @Today" {
+		t.Fatalf("expected Title pattern 'Feature Spec — @Today', got %q", cs.tplEditTitlePattern)
 	}
 	wantPreview := "Feature Spec — " + time.Now().Format("2006-01-02")
 	if !tt.HasText("Preview:") || !tt.HasText(wantPreview) {
 		t.Fatalf("expected live resolved preview %q below chips; texts=%v", wantPreview, tt.Texts())
 	}
 
-	// Click {{weekday}} chip -> appends cleanly and updates live preview!
-	if err := tt.Click("{{weekday}}"); err != nil {
-		t.Fatalf("click {{weekday}} variable chip: %v", err)
+	// Click @Weekday chip -> appends cleanly and updates live preview!
+	if err := tt.Click("@Weekday"); err != nil {
+		t.Fatalf("click @Weekday variable chip: %v", err)
 	}
 	tt.Frame()
-	if !strings.Contains(cs.tplEditTitlePattern, "{{weekday}}") {
-		t.Fatalf("expected {{weekday}} inserted into pattern, got %q", cs.tplEditTitlePattern)
+	if !strings.Contains(cs.tplEditTitlePattern, "@Weekday") {
+		t.Fatalf("expected @Weekday inserted into pattern, got %q", cs.tplEditTitlePattern)
 	}
 
 	fx.app.closeCollectionTemplateEditor()

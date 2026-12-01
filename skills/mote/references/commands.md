@@ -73,7 +73,7 @@ Subcommands: `ls`, `get`, `append`, `insert`, `update`, `convert`, `move`, `rm`.
 - `row rm <col-ref> <row-ref> [--permanent]`
 
 ### Collection Templates (`mote collection template`)
-Title patterns support `{{date}}`, `{{time}}`, `{{datetime}}`, and `{{weekday}}`.
+Title patterns support `@Today`, `@Now`, `@Time`, and `@Weekday`.
 - `template ls <col-ref>`
 - `template get <col-ref> <tpl-ref>`
 - `template create <col-ref> <name> [--title-pattern "..."] [--icon ...] [--desc ...] [--content ... | --file <path|->] [--prop Key=Val ...] [--from-note <ref>] [--default]`

@@ -160,7 +160,7 @@ func (r *Runner) runCollectionTemplateCreate(ctx context.Context, opts GlobalOpt
 		isDefault    bool
 		props        multiStringFlag
 	)
-	fs.StringVar(&titlePattern, "title-pattern", "", "Title pattern supporting {{date}}, {{time}}, {{datetime}}, {{weekday}}")
+	fs.StringVar(&titlePattern, "title-pattern", "", "Title pattern supporting @Today, @Now, @Time, @Weekday")
 	fs.StringVar(&icon, "icon", "", "Template emoji/icon")
 	fs.StringVar(&desc, "desc", "", "Template description")
 	fs.StringVar(&content, "content", "", "Template Markdown body")

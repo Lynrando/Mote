@@ -2557,6 +2557,7 @@ func (a *App) saveFileWithDialog(defaultName string, data []byte, filterName str
 func (a *App) buildEditorDeps() contracts.BlockEditorDeps {
 	return contracts.BlockEditorDeps{
 		Renderer:      a.renderer,
+		Now:           a.templateNow,
 		GetBlobBitmap: a.st.GetBlobBitmap,
 		OnOpenNoteLink: func(targetID, label, heading string) {
 			a.handleOpenNoteLink(targetID, label, heading)

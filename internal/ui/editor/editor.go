@@ -255,6 +255,9 @@ func (e *BlockEditor) now() time.Time {
 	if e.clock != nil {
 		return e.clock()
 	}
+	if e.deps.Now != nil {
+		return e.deps.Now()
+	}
 	return time.Now()
 }
 

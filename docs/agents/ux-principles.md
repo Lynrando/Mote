@@ -4,7 +4,7 @@ Apply every principle below when designing, implementing, or reviewing any Mote 
 
 ## 1. Show directly instead of explaining with text
 
-- Represent visual choices visually: use miniature preview thumbnails for appearance/layout options, visual stroke-width bars and swatches for styling controls, and interactive pickers (e.g., calendar date picker, clickable variable chips with live resolved preview) instead of raw syntax strings (`YYYY-MM-DD`, `{{date}}`).
+- Represent visual choices visually: use miniature preview thumbnails for appearance/layout options, visual stroke-width bars and swatches for styling controls, and interactive pickers (e.g., calendar date picker, `@Today`/`@Now` mention chips with live resolved preview) instead of raw syntax strings (`YYYY-MM-DD`, `{{date}}`).
 - Let live UI state carry meaning instead of writing helper paragraphs. Keep placeholders concise and omit developer/CLI jargon (`--data`, `CLI and MCP`, flag names) from desktop chrome and onboarding copy.
 - Display real data only; leave unset fields blank or neutral rather than fabricating placeholder status pills.
 
