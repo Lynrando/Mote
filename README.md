@@ -45,7 +45,7 @@ Write cleanly with slash commands (`/`), multi-column layouts, callouts, structu
 ---
 
 ### Multi-View Collections & Templates
-Organize roadmaps, reading lists, or personal trackers in local structured databases with **Table, Board, Gallery, and List** views, typed properties, filters, multi-column sorting, Side-Peek record editing, and reusable Collection Templates (`{{date}}`, `{{weekday}}`, pre-filled properties).
+Organize roadmaps, reading lists, or personal trackers in local structured databases with **Table, Board, Gallery, and List** views, typed properties, filters, multi-column sorting, Side-Peek record editing, and reusable Note & Collection Templates (`@Today`, `@Now`, `@Time`, `@Weekday`, pre-filled `#tags` and properties).
 
 <p align="center">
   <img src="docs/assets/mote-collections.png" alt="Mote Multi-View Collections" width="100%" />
@@ -63,6 +63,7 @@ Sketch architecture diagrams, map ideas with shapes, curved connectors, sticky n
 ---
 
 ### Built for Desktop Flow
+- **End-to-End Encrypted Cloud Folder Sync** — Sync across devices via Google Drive, iCloud Drive, Dropbox, OneDrive, or Syncthing using `XChaCha20-Poly1305` + `Argon2id` and a 160-bit recovery key — while your local SQLite vault, CLI, and MCP stay fast and plaintext.
 - **Global Quick Note (`⌥ Space` / `Alt+Space`)** — Capture thoughts from anywhere (customizable or clearable in Settings) and sync live to open windows.
 - **Pin Notes to Desktop** — Pop out multiple notes simultaneously as calm, always-on-top floating windows with live bidirectional sync.
 - **Open Any Local `.md` File** — Open external Markdown files in standalone Mote windows with direct disk saving and one-click **Save to Mote**.
@@ -189,9 +190,14 @@ mote comment add 0195a3bc "Double-check edge case" --quote "SQLite WAL"
 mote comment ls 0195a3bc --status open --json
 ```
 
-### Backup, Import, Skill & Self-Upgrade
+### Encrypted Sync, Backup, Import, Skill & Self-Upgrade
 
 ```bash
+# End-to-end encrypted cloud folder sync (Google Drive, iCloud, Dropbox, Syncthing, etc.)
+mote sync set ~/Library/CloudStorage/GoogleDrive-you@gmail.com/My\ Drive/MoteSync --passphrase-stdin
+mote sync status --json
+mote sync now && mote sync lock && mote sync unlock --passphrase-stdin
+
 # Lossless backup & Obsidian / Markdown import (preserves folders, local images & [[wikilinks]])
 mote export --out ./mote-backup.zip [--include-trash]
 mote import ./my-obsidian-vault --folder "Archive"
@@ -257,6 +263,7 @@ Precedence: `CLI Flags > MOTE_* Environment Variables > Defaults`
 | `--direct` | — | `false` | Force direct in-process SQLite WAL mode for CLI & MCP |
 | `--server` | `MOTE_SERVER` | auto-detect | Explicit HTTP server URL for CLI & MCP |
 | `--quicknote-hotkey` | `MOTE_QUICKNOTE_HOTKEY` | `Alt+Space` | Global Quick Note accelerator (editable or clearable in Settings) |
+| — | `MOTE_SYNC_PASSPHRASE` | — | Non-interactive passphrase for `mote sync set` and `mote sync unlock` |
 | — | `MOTE_NO_UPDATE_CHECK` | `false` | Set to `1` to disable automatic background update checks |
 
 ---
