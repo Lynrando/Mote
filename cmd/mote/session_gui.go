@@ -233,6 +233,17 @@ func (s *desktopSession) BaseURL() string {
 	return s.baseURL
 }
 
+func applyWorkspaceSwitchSyncOpts(ctx context.Context, syncMgr *syncfolder.Manager, opts shell.WorkspaceSwitchOptions) error {
+	if !opts.SyncDirSet || syncMgr == nil {
+		return nil
+	}
+	if strings.TrimSpace(opts.SyncDir) != "" {
+		_, err := syncMgr.ReconfigureWithCredential(ctx, opts.SyncDir, syncfolder.AutoCredential(opts.SyncPassphrase))
+		return err
+	}
+	return syncMgr.Disconnect(ctx)
+}
+
 // SwitchDataDir activates a deferred workspace or live hot-swaps the active workspace to rawDir
 // without restarting the process. If opening or validating rawDir fails, the previous workspace
 // and user bootstrap config remain untouched.
@@ -264,11 +275,7 @@ func (s *desktopSession) SwitchDataDir(rawDir string, opts shell.WorkspaceSwitch
 			}
 		}
 		if opts.SyncDirSet && s.stack.syncMgr != nil {
-			if strings.TrimSpace(opts.SyncDir) != "" {
-				if _, err := s.stack.syncMgr.Reconfigure(context.Background(), opts.SyncDir); err != nil {
-					return "", err
-				}
-			} else if err := s.stack.syncMgr.Disconnect(context.Background()); err != nil {
+			if err := applyWorkspaceSwitchSyncOpts(context.Background(), s.stack.syncMgr, opts); err != nil {
 				return "", err
 			}
 			_ = s.appState.Refresh(context.Background())
@@ -310,13 +317,7 @@ func (s *desktopSession) SwitchDataDir(rawDir string, opts shell.WorkspaceSwitch
 	// If a Sync Folder was chosen (e.g. during Onboarding Step 1), configure & hydrate it
 	// synchronously BEFORE rebinding AppState so existing synced vaults load immediately.
 	if opts.SyncDirSet && nextStack.syncMgr != nil {
-		if strings.TrimSpace(opts.SyncDir) != "" {
-			if _, syncErr := nextStack.syncMgr.Reconfigure(nextCtx, opts.SyncDir); syncErr != nil {
-				cancelNext()
-				nextStack.close()
-				return "", syncErr
-			}
-		} else if syncErr := nextStack.syncMgr.Disconnect(nextCtx); syncErr != nil {
+		if syncErr := applyWorkspaceSwitchSyncOpts(nextCtx, nextStack.syncMgr, opts); syncErr != nil {
 			cancelNext()
 			nextStack.close()
 			return "", syncErr
@@ -492,30 +493,51 @@ func copyLegacyWorkspaceIfAbsent(srcDir, dstDir string) error {
 			return err
 		}
 	}
-	srcAssets := filepath.Join(srcDir, "assets")
-	if info, err := os.Stat(srcAssets); err == nil && info.IsDir() {
-		dstAssets := filepath.Join(dstDir, "assets")
-		if err := filepath.WalkDir(srcAssets, func(path string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			rel, err := filepath.Rel(srcAssets, path)
-			if err != nil || rel == "." {
-				return err
-			}
-			target := filepath.Join(dstAssets, rel)
-			if d.IsDir() {
-				return os.MkdirAll(target, 0o755)
-			}
-			if _, statErr := os.Stat(target); statErr == nil {
-				return nil
-			}
-			return copyFileAtomic(path, target)
-		}); err != nil {
-			return err
-		}
+	if err := copySubdirIfPresent(srcDir, dstDir, "assets", 0o755, 0o644); err != nil {
+		return err
+	}
+	if err := copySubdirIfPresent(srcDir, dstDir, "keys", 0o700, 0o600); err != nil {
+		return err
 	}
 	return nil
+}
+
+func copySubdirIfPresent(srcDir, dstDir, subName string, dirMode, fileMode os.FileMode) error {
+	srcSub := filepath.Join(srcDir, subName)
+	info, err := os.Stat(srcSub)
+	if err != nil || !info.IsDir() {
+		return nil
+	}
+	dstSub := filepath.Join(dstDir, subName)
+	if err := os.MkdirAll(dstSub, dirMode); err != nil {
+		return err
+	}
+	_ = os.Chmod(dstSub, dirMode)
+	return filepath.WalkDir(srcSub, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(srcSub, path)
+		if err != nil || rel == "." {
+			return err
+		}
+		target := filepath.Join(dstSub, rel)
+		if d.IsDir() {
+			if err := os.MkdirAll(target, dirMode); err != nil {
+				return err
+			}
+			_ = os.Chmod(target, dirMode)
+			return nil
+		}
+		if _, statErr := os.Stat(target); statErr == nil {
+			return nil
+		}
+		if err := copyFileAtomic(path, target); err != nil {
+			return err
+		}
+		_ = os.Chmod(target, fileMode)
+		return nil
+	})
 }
 
 func copyFileAtomic(srcPath, dstPath string) error {

@@ -301,6 +301,7 @@ func (a *App) renderSidebarFooterRow(c *ui.Context, snap state.WorkspaceSnapshot
 	trashActive := a.route == RouteSettings && normalizeSettingsSectionKey(a.SettingsSection()) == settingsSecTrash
 	syncSt := a.SyncStatus()
 	hasSyncErr := syncSt.Enabled && syncSt.State == syncfolder.StateError
+	hasSyncLocked := syncSt.Enabled && (syncSt.State == syncfolder.StateLocked || syncSt.Locked)
 
 	deletedCount := len(state.BuildDeletedUnifiedDocs(snap)) + len(snap.DeletedFolders) + len(snap.DeletedDatabases)
 	trashTip := "Trash"
@@ -367,6 +368,25 @@ func (a *App) renderSidebarFooterRow(c *ui.Context, snap state.WorkspaceSnapshot
 								FontSize(10.5).
 								FontWeight(600).
 								TextColor(errFg)
+						})
+				} else if hasSyncLocked {
+					lockBg, lockFg, _ := syncLockedColors()
+					ui.Row(c).Key("sb-sync-locked-badge").
+						Shrink(0).
+						Padding(1, 5).
+						Radius(design.RadiusPill).
+						Background(lockBg).
+						Gap(3).
+						AlignItems(ui.Center).
+						Tooltip("Encrypted sync folder is locked — click to unlock in Settings").
+						Children(func() {
+							design.Icon(c, "lock", 10.5, lockFg)
+							ui.Text(c, "Locked").
+								SingleLine().
+								Font(theme.UIFamily()).
+								FontSize(10.5).
+								FontWeight(600).
+								TextColor(lockFg)
 						})
 				} else if badge := a.sidebarUpdateBadge(); badge != "" {
 					ui.Row(c).Key("sb-settings-update-badge").

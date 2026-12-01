@@ -4,154 +4,203 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
-	"time"
 
-	"github.com/Lynrando/Mote/internal/model"
+	"golang.org/x/crypto/chacha20poly1305"
 )
 
-func ensureSyncLayout(syncDir string) error {
-	for _, sub := range []string{"ops", "snapshots", "blobs"} {
-		if err := os.MkdirAll(filepath.Join(syncDir, sub), 0o755); err != nil {
-			return fmt.Errorf("create sync subdirectory %s: %w", sub, err)
-		}
-	}
-	return nil
-}
+const (
+	chunkFrameMagic    = "MOTEOP01"
+	snapshotFrameMagic = "MOTESN01"
+	frameFormatVersion = byte(0x01)
+	frameHeaderSize    = 8 + 1 + chacha20poly1305.NonceSizeX // 33 bytes
+)
 
-// ensureManifest reads <sync_dir>/manifest.json if present, or atomically initializes a fresh one
-// ONLY when manifest.json genuinely does not exist and no existing ops/snapshots are present.
-// Transient read errors, 0-byte cloud placeholders, or malformed manifests return an error and
-// NEVER overwrite manifest.json with a new VaultID.
-func ensureManifest(syncDir, deviceID string) (*Manifest, error) {
-	if err := ensureSyncLayout(syncDir); err != nil {
-		return nil, err
+// parseAndValidateManifest decodes and strictly validates an E2EE v2 manifest.json.
+// Rejects 0-byte cloud placeholders, unencrypted manifests, unsupported versions, and malformed slots.
+func parseAndValidateManifest(raw []byte) (*Manifest, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, fmt.Errorf("manifest.json is empty (waiting for cloud sync)")
 	}
-	manifestPath := filepath.Join(syncDir, "manifest.json")
-	raw, err := os.ReadFile(manifestPath)
-	if err == nil {
-		if len(bytes.TrimSpace(raw)) == 0 {
-			return nil, fmt.Errorf("manifest.json in %s is empty (waiting for cloud sync)", syncDir)
-		}
-		var m Manifest
-		if uErr := json.Unmarshal(raw, &m); uErr != nil {
-			return nil, fmt.Errorf("parse manifest.json: %w", uErr)
-		}
-		if m.SchemaVersion <= 0 || strings.TrimSpace(m.VaultID) == "" {
-			return nil, fmt.Errorf("invalid manifest.json in %s", syncDir)
-		}
-		if m.SchemaVersion > ManifestSchemaVersion {
-			return nil, fmt.Errorf("sync folder requires newer Mote sync schema v%d (this build supports v%d)", m.SchemaVersion, ManifestSchemaVersion)
-		}
-		return &m, nil
+	var m Manifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, fmt.Errorf("parse manifest.json: %w", err)
 	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("read manifest.json: %w", err)
+	if m.SchemaVersion != ManifestSchemaVersion {
+		return nil, fmt.Errorf("unsupported sync manifest schema v%d (expected encrypted v%d)", m.SchemaVersion, ManifestSchemaVersion)
 	}
-
-	// Guard against cloud drives syncing ops/ or snapshots/ before manifest.json arrives:
-	// never mint a conflicting brand-new VaultID when sync data already exists.
-	for _, sub := range []string{"ops", "snapshots"} {
-		if entries, rErr := os.ReadDir(filepath.Join(syncDir, sub)); rErr == nil {
-			for _, ent := range entries {
-				if !strings.HasPrefix(ent.Name(), ".") {
-					return nil, fmt.Errorf("manifest.json is missing while %s/ already contains sync files (waiting for cloud sync)", sub)
-				}
-			}
-		}
+	if strings.TrimSpace(m.VaultID) == "" {
+		return nil, fmt.Errorf("invalid manifest.json: missing vault_id")
 	}
-
-	m := Manifest{
-		SchemaVersion: ManifestSchemaVersion,
-		VaultID:       model.NewUUIDv7(),
-		CreatedAt:     time.Now().UnixMilli(),
-		CreatedBy:     deviceID,
+	if m.Encryption == nil {
+		return nil, fmt.Errorf("invalid manifest.json: encryption metadata is required")
 	}
-	encoded, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return nil, err
+	if m.Encryption.Mode != EncryptionModeV1 {
+		return nil, fmt.Errorf("unsupported sync encryption mode %q", m.Encryption.Mode)
 	}
-	encoded = append(encoded, '\n')
-	if err := writeFileAtomic(manifestPath, encoded, 0o644); err != nil {
-		return nil, fmt.Errorf("write manifest.json: %w", err)
+	if strings.TrimSpace(m.Encryption.KeyCommitment) == "" {
+		return nil, fmt.Errorf("invalid manifest.json: missing key_commitment")
+	}
+	ps := m.Encryption.Slots.Passphrase
+	if ps.KDF != kdfArgon2id || strings.TrimSpace(ps.Salt) == "" || strings.TrimSpace(ps.Nonce) == "" || strings.TrimSpace(ps.WrappedVEK) == "" {
+		return nil, fmt.Errorf("invalid manifest.json: malformed passphrase key slot")
+	}
+	if err := validateArgon2Params(Argon2Params{Time: ps.Time, MemoryKiB: ps.MemoryKiB, Threads: ps.Threads}); err != nil {
+		return nil, fmt.Errorf("invalid manifest.json: %w", err)
+	}
+	rs := m.Encryption.Slots.Recovery
+	if rs.KDF != kdfHKDFSHA256 || strings.TrimSpace(rs.Salt) == "" || strings.TrimSpace(rs.Nonce) == "" || strings.TrimSpace(rs.WrappedVEK) == "" {
+		return nil, fmt.Errorf("invalid manifest.json: malformed recovery key slot")
 	}
 	return &m, nil
 }
 
-// writeChunkAtomic writes ops as a gzip-compressed JSONL file under <sync_dir>/ops/<device_id>/
-// using an atomic temp-file + rename so cloud drives never observe a partial file.
-// Returns (fileName, fullSHA256Hex, error).
-func writeChunkAtomic(syncDir, deviceID string, seq uint64, maxHLC string, ops []OpRecord) (string, string, error) {
-	devDir := filepath.Join(syncDir, "ops", deviceID)
-	if err := os.MkdirAll(devDir, 0o755); err != nil {
-		return "", "", fmt.Errorf("create device ops dir: %w", err)
+func encodeManifestBytes(m *Manifest) ([]byte, error) {
+	encoded, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return nil, err
 	}
+	return append(encoded, '\n'), nil
+}
 
-	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
+func parseChunkFileName(fileName string) (seq uint64, safeHLC, sha8 string, ok bool) {
+	base := filepath.Base(fileName)
+	if !strings.HasSuffix(base, ChunkFileExt) {
+		return 0, "", "", false
+	}
+	stem := strings.TrimSuffix(base, ChunkFileExt)
+	first := strings.IndexByte(stem, '_')
+	last := strings.LastIndexByte(stem, '_')
+	if first <= 0 || last <= first+1 || last+1 >= len(stem) {
+		return 0, "", "", false
+	}
+	parsedSeq, err := strconv.ParseUint(stem[:first], 10, 64)
+	if err != nil {
+		return 0, "", "", false
+	}
+	candSHA := strings.ToLower(stem[last+1:])
+	if !isHex8(candSHA) {
+		return 0, "", "", false
+	}
+	return parsedSeq, stem[first+1 : last], candSHA, true
+}
+
+func parseSnapshotFileName(fileName string) (safeHLC, sha8 string, ok bool) {
+	base := filepath.Base(fileName)
+	if !strings.HasPrefix(base, "snap_") || !strings.HasSuffix(base, SnapshotFileExt) {
+		return "", "", false
+	}
+	body := strings.TrimSuffix(strings.TrimPrefix(base, "snap_"), SnapshotFileExt)
+	last := strings.LastIndexByte(body, '_')
+	if last <= 0 || last+1 >= len(body) {
+		return "", "", false
+	}
+	candSHA := strings.ToLower(body[last+1:])
+	if !isHex8(candSHA) {
+		return "", "", false
+	}
+	return body[:last], candSHA, true
+}
+
+func chunkAAD(vaultID, deviceID string, seq uint64, safeHLC string) []byte {
+	return []byte(fmt.Sprintf("mote-op-v1|%s|%s|%06d|%s", vaultID, deviceID, seq, safeHLC))
+}
+
+func snapshotAAD(vaultID, safeHLC string) []byte {
+	return []byte(fmt.Sprintf("mote-snap-v1|%s|%s", vaultID, safeHLC))
+}
+
+// encodeEncryptedChunk gzip-compresses ops as JSONL and encrypts with XChaCha20-Poly1305 bound
+// to (vaultID, deviceID, seq, safeHLC) via AAD.
+func encodeEncryptedChunk(vaultID, deviceID string, seq uint64, maxHLC string, ops []OpRecord, kr *vaultKeyring) (fileName string, frame []byte, fullHex string, err error) {
+	if kr == nil {
+		return "", nil, "", ErrSyncLocked
+	}
+	var gzBuf bytes.Buffer
+	gz := gzip.NewWriter(&gzBuf)
 	for _, op := range ops {
 		line, err := json.Marshal(op)
 		if err != nil {
 			_ = gz.Close()
-			return "", "", fmt.Errorf("marshal op record: %w", err)
+			return "", nil, "", fmt.Errorf("marshal op record: %w", err)
 		}
 		if _, err := gz.Write(line); err != nil {
 			_ = gz.Close()
-			return "", "", err
+			return "", nil, "", err
 		}
 		if _, err := gz.Write([]byte("\n")); err != nil {
 			_ = gz.Close()
-			return "", "", err
+			return "", nil, "", err
 		}
 	}
 	if err := gz.Close(); err != nil {
-		return "", "", fmt.Errorf("finalize gzip chunk: %w", err)
+		return "", nil, "", fmt.Errorf("finalize gzip chunk: %w", err)
 	}
 
-	compressed := buf.Bytes()
-	sum := sha256.Sum256(compressed)
-	fullHex := hex.EncodeToString(sum[:])
-	shortHash := fullHex[:8]
 	safeHLC := sanitizeFilenameToken(maxHLC)
-	fileName := fmt.Sprintf("%06d_%s_%s.jsonl.gz", seq, safeHLC, shortHash)
-	targetPath := filepath.Join(devDir, fileName)
-
-	if err := writeFileAtomic(targetPath, compressed, 0o644); err != nil {
-		return "", "", fmt.Errorf("write chunk %s: %w", fileName, err)
+	nonce := make([]byte, chacha20poly1305.NonceSizeX)
+	if _, err := rand.Read(nonce); err != nil {
+		return "", nil, "", fmt.Errorf("generate chunk nonce: %w", err)
 	}
-	return fileName, fullHex, nil
+
+	aad := chunkAAD(vaultID, deviceID, seq, safeHLC)
+	ct := kr.opsAEAD.Seal(nil, nonce, gzBuf.Bytes(), aad)
+
+	frame = make([]byte, 0, frameHeaderSize+len(ct))
+	frame = append(frame, chunkFrameMagic...)
+	frame = append(frame, frameFormatVersion)
+	frame = append(frame, nonce...)
+	frame = append(frame, ct...)
+
+	sum := sha256.Sum256(frame)
+	fullHex = hex.EncodeToString(sum[:])
+	fileName = fmt.Sprintf("%06d_%s_%s%s", seq, safeHLC, fullHex[:8], ChunkFileExt)
+	return fileName, frame, fullHex, nil
 }
 
-// readVerifiedChunk reads, verifies the filename's sha8 prefix + gzip integrity, and decodes OpRecords.
-// Returns (ops, fullSHA256Hex, err). Any error indicates a partial/corrupted cloud-drive file that
-// should NOT advance the applied watermark.
-func readVerifiedChunk(fullPath string) ([]OpRecord, string, error) {
-	raw, err := os.ReadFile(fullPath)
-	if err != nil {
-		return nil, "", err
+// decodeVerifiedChunk verifies the filename sha8 prefix, authenticates and decrypts the .moteop
+// frame with context-bound AAD, and decodes the gzipped JSONL OpRecords.
+func decodeVerifiedChunk(raw []byte, fileName, vaultID, deviceID string, kr *vaultKeyring) ([]OpRecord, string, error) {
+	if kr == nil {
+		return nil, "", ErrSyncLocked
 	}
 	if len(raw) == 0 {
 		return nil, "", fmt.Errorf("empty chunk file")
 	}
+	seq, safeHLC, wantPrefix, ok := parseChunkFileName(fileName)
+	if !ok {
+		return nil, "", fmt.Errorf("invalid encrypted chunk filename %q", fileName)
+	}
 	sum := sha256.Sum256(raw)
 	fullHex := hex.EncodeToString(sum[:])
-
-	base := filepath.Base(fullPath)
-	if wantPrefix := extractFileSHA8(base, ".jsonl.gz"); wantPrefix != "" {
-		if !strings.HasPrefix(fullHex, wantPrefix) {
-			return nil, "", fmt.Errorf("chunk checksum mismatch (partial download?): want prefix %s got %s", wantPrefix, fullHex[:8])
-		}
+	if !strings.HasPrefix(fullHex, wantPrefix) {
+		return nil, "", fmt.Errorf("chunk checksum mismatch (partial download?): want prefix %s got %s", wantPrefix, fullHex[:8])
+	}
+	if len(raw) < frameHeaderSize+chacha20poly1305.Overhead {
+		return nil, "", fmt.Errorf("truncated encrypted chunk frame")
+	}
+	if string(raw[:8]) != chunkFrameMagic || raw[8] != frameFormatVersion {
+		return nil, "", fmt.Errorf("unrecognized encrypted chunk header")
 	}
 
-	gz, err := gzip.NewReader(bytes.NewReader(raw))
+	nonce := raw[9:frameHeaderSize]
+	ct := raw[frameHeaderSize:]
+	aad := chunkAAD(vaultID, deviceID, seq, safeHLC)
+	gzPlain, err := kr.opsAEAD.Open(nil, nonce, ct, aad)
+	if err != nil {
+		return nil, "", fmt.Errorf("authenticate/decrypt chunk %s: %w", fileName, err)
+	}
+
+	gz, err := gzip.NewReader(bytes.NewReader(gzPlain))
 	if err != nil {
 		return nil, "", fmt.Errorf("open chunk gzip: %w", err)
 	}
@@ -177,7 +226,6 @@ func readVerifiedChunk(fullPath string) ([]OpRecord, string, error) {
 	if err := scanner.Err(); err != nil {
 		return nil, "", fmt.Errorf("scan chunk: %w", err)
 	}
-	// Ensure gzip CRC32/ISIZE trailer is explicitly validated.
 	if _, err := io.Copy(io.Discard, gz); err != nil {
 		return nil, "", fmt.Errorf("verify chunk gzip trailer: %w", err)
 	}
@@ -187,56 +235,78 @@ func readVerifiedChunk(fullPath string) ([]OpRecord, string, error) {
 	return ops, fullHex, nil
 }
 
-// writeSnapshotAtomic writes a full compacted SnapshotDoc to <sync_dir>/snapshots/snap_<hlc>_<sha8>.json.gz.
-func writeSnapshotAtomic(syncDir string, snap SnapshotDoc) (string, string, error) {
-	snapsDir := filepath.Join(syncDir, "snapshots")
-	if err := os.MkdirAll(snapsDir, 0o755); err != nil {
-		return "", "", fmt.Errorf("create snapshots dir: %w", err)
+// encodeEncryptedSnapshot gzip-compresses SnapshotDoc JSON and encrypts it into a .motesnap frame.
+func encodeEncryptedSnapshot(snap SnapshotDoc, kr *vaultKeyring) (fileName string, frame []byte, fullHex string, err error) {
+	if kr == nil {
+		return "", nil, "", ErrSyncLocked
 	}
 	rawJSON, err := json.Marshal(snap)
 	if err != nil {
-		return "", "", fmt.Errorf("marshal snapshot: %w", err)
+		return "", nil, "", fmt.Errorf("marshal snapshot: %w", err)
 	}
-	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
+	var gzBuf bytes.Buffer
+	gz := gzip.NewWriter(&gzBuf)
 	if _, err := gz.Write(rawJSON); err != nil {
 		_ = gz.Close()
-		return "", "", err
+		return "", nil, "", err
 	}
 	if err := gz.Close(); err != nil {
-		return "", "", err
+		return "", nil, "", err
 	}
-	compressed := buf.Bytes()
-	sum := sha256.Sum256(compressed)
-	fullHex := hex.EncodeToString(sum[:])
+
 	safeHLC := sanitizeFilenameToken(snap.SnapshotHLC)
-	fileName := fmt.Sprintf("snap_%s_%s.json.gz", safeHLC, fullHex[:8])
-	targetPath := filepath.Join(snapsDir, fileName)
-	if err := writeFileAtomic(targetPath, compressed, 0o644); err != nil {
-		return "", "", fmt.Errorf("write snapshot %s: %w", fileName, err)
+	nonce := make([]byte, chacha20poly1305.NonceSizeX)
+	if _, err := rand.Read(nonce); err != nil {
+		return "", nil, "", fmt.Errorf("generate snapshot nonce: %w", err)
 	}
-	return fileName, fullHex, nil
+	aad := snapshotAAD(snap.VaultID, safeHLC)
+	ct := kr.snapAEAD.Seal(nil, nonce, gzBuf.Bytes(), aad)
+
+	frame = make([]byte, 0, frameHeaderSize+len(ct))
+	frame = append(frame, snapshotFrameMagic...)
+	frame = append(frame, frameFormatVersion)
+	frame = append(frame, nonce...)
+	frame = append(frame, ct...)
+
+	sum := sha256.Sum256(frame)
+	fullHex = hex.EncodeToString(sum[:])
+	fileName = fmt.Sprintf("snap_%s_%s%s", safeHLC, fullHex[:8], SnapshotFileExt)
+	return fileName, frame, fullHex, nil
 }
 
-func readVerifiedSnapshot(fullPath string) (*SnapshotDoc, string, error) {
-	raw, err := os.ReadFile(fullPath)
-	if err != nil {
-		return nil, "", err
+// decodeVerifiedSnapshot verifies checksum, AEAD authentication, and vault binding for a .motesnap file.
+func decodeVerifiedSnapshot(raw []byte, fileName, expectedVaultID string, kr *vaultKeyring) (*SnapshotDoc, string, error) {
+	if kr == nil {
+		return nil, "", ErrSyncLocked
 	}
 	if len(raw) == 0 {
 		return nil, "", fmt.Errorf("empty snapshot file")
 	}
+	safeHLC, wantPrefix, ok := parseSnapshotFileName(fileName)
+	if !ok {
+		return nil, "", fmt.Errorf("invalid encrypted snapshot filename %q", fileName)
+	}
 	sum := sha256.Sum256(raw)
 	fullHex := hex.EncodeToString(sum[:])
-
-	base := filepath.Base(fullPath)
-	if wantPrefix := extractFileSHA8(base, ".json.gz"); wantPrefix != "" {
-		if !strings.HasPrefix(fullHex, wantPrefix) {
-			return nil, "", fmt.Errorf("snapshot checksum mismatch: want %s got %s", wantPrefix, fullHex[:8])
-		}
+	if !strings.HasPrefix(fullHex, wantPrefix) {
+		return nil, "", fmt.Errorf("snapshot checksum mismatch: want %s got %s", wantPrefix, fullHex[:8])
+	}
+	if len(raw) < frameHeaderSize+chacha20poly1305.Overhead {
+		return nil, "", fmt.Errorf("truncated encrypted snapshot frame")
+	}
+	if string(raw[:8]) != snapshotFrameMagic || raw[8] != frameFormatVersion {
+		return nil, "", fmt.Errorf("unrecognized encrypted snapshot header")
 	}
 
-	gz, err := gzip.NewReader(bytes.NewReader(raw))
+	nonce := raw[9:frameHeaderSize]
+	ct := raw[frameHeaderSize:]
+	aad := snapshotAAD(expectedVaultID, safeHLC)
+	gzPlain, err := kr.snapAEAD.Open(nil, nonce, ct, aad)
+	if err != nil {
+		return nil, "", fmt.Errorf("authenticate/decrypt snapshot %s: %w", fileName, err)
+	}
+
+	gz, err := gzip.NewReader(bytes.NewReader(gzPlain))
 	if err != nil {
 		return nil, "", fmt.Errorf("open snapshot gzip: %w", err)
 	}
@@ -254,8 +324,11 @@ func readVerifiedSnapshot(fullPath string) (*SnapshotDoc, string, error) {
 	if err := json.Unmarshal(plain, &snap); err != nil {
 		return nil, "", fmt.Errorf("unmarshal snapshot: %w", err)
 	}
-	if snap.SchemaVersion <= 0 || snap.SchemaVersion > ManifestSchemaVersion {
+	if snap.SchemaVersion != ManifestSchemaVersion {
 		return nil, "", fmt.Errorf("unsupported snapshot schema version %d", snap.SchemaVersion)
+	}
+	if snap.VaultID != expectedVaultID {
+		return nil, "", fmt.Errorf("snapshot vault_id mismatch")
 	}
 	return &snap, fullHex, nil
 }
@@ -294,25 +367,16 @@ func writeFileAtomic(targetPath string, data []byte, mode os.FileMode) error {
 	return nil
 }
 
-func extractFileSHA8(fileName, suffix string) string {
-	if !strings.HasSuffix(fileName, suffix) {
-		return ""
+func isHex8(s string) bool {
+	if len(s) != 8 {
+		return false
 	}
-	stem := strings.TrimSuffix(fileName, suffix)
-	idx := strings.LastIndexByte(stem, '_')
-	if idx < 0 || idx+1 >= len(stem) {
-		return ""
-	}
-	cand := strings.ToLower(stem[idx+1:])
-	if len(cand) != 8 {
-		return ""
-	}
-	for _, c := range cand {
+	for _, c := range s {
 		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return ""
+			return false
 		}
 	}
-	return cand
+	return true
 }
 
 func sanitizeFilenameToken(raw string) string {

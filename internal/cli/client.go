@@ -417,10 +417,11 @@ func (c *Client) ImportZip(ctx context.Context, rawZip []byte, targetFolder stri
 	return &out, nil
 }
 
-// SyncActionResult mirrors the JSON payload of PUT /api/v1/sync/config and POST /api/v1/sync/now.
+// SyncActionResult mirrors the JSON payload of sync config, sync now, unlock, lock, and passphrase endpoints.
 type SyncActionResult struct {
-	Status syncfolder.SyncStatus  `json:"status"`
-	Report *syncfolder.SyncReport `json:"report,omitempty"`
+	Status      syncfolder.SyncStatus  `json:"status"`
+	Report      *syncfolder.SyncReport `json:"report,omitempty"`
+	RecoveryKey string                 `json:"recovery_key,omitempty"`
 }
 
 func (c *Client) GetSyncStatus(ctx context.Context) (*syncfolder.SyncStatus, error) {
@@ -431,11 +432,17 @@ func (c *Client) GetSyncStatus(ctx context.Context) (*syncfolder.SyncStatus, err
 	return &out, nil
 }
 
-func (c *Client) SetSyncConfig(ctx context.Context, syncDir string, enabled bool) (*SyncActionResult, error) {
+func (c *Client) SetSyncConfig(ctx context.Context, syncDir string, enabled bool, cred syncfolder.UnlockCredential) (*SyncActionResult, error) {
 	var out SyncActionResult
 	payload := map[string]any{
 		"sync_dir": syncDir,
 		"enabled":  enabled,
+	}
+	if !cred.IsEmpty() {
+		payload["passphrase"] = cred.Secret
+		if cred.Kind != "" {
+			payload["credential_kind"] = cred.Kind
+		}
 	}
 	if err := c.doJSON(ctx, http.MethodPut, "/api/v1/sync/config", payload, &out); err != nil {
 		return nil, err
@@ -446,6 +453,40 @@ func (c *Client) SetSyncConfig(ctx context.Context, syncDir string, enabled bool
 func (c *Client) TriggerSyncNow(ctx context.Context) (*SyncActionResult, error) {
 	var out SyncActionResult
 	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/sync/now", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) UnlockSync(ctx context.Context, cred syncfolder.UnlockCredential) (*SyncActionResult, error) {
+	var out SyncActionResult
+	payload := map[string]any{
+		"credential": cred.Secret,
+	}
+	if cred.Kind != "" {
+		payload["credential_kind"] = cred.Kind
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/sync/unlock", payload, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) LockSync(ctx context.Context) (*SyncActionResult, error) {
+	var out SyncActionResult
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/sync/lock", map[string]any{}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) ChangeSyncPassphrase(ctx context.Context, newPassphrase string, rotateRecovery bool) (*SyncActionResult, error) {
+	var out SyncActionResult
+	payload := map[string]any{
+		"new_passphrase":  newPassphrase,
+		"rotate_recovery": rotateRecovery,
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/sync/passphrase", payload, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

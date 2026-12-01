@@ -489,15 +489,118 @@ func TestSettingsSyncFolderPickerPersistsAndDisconnects(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
+	// Picking a brand-new folder opens the inline E2EE passphrase setup panel AND auto-focuses the first input in 1 step!
+	if !tt.HasText("Set sync passphrase") || !tt.HasText("Enable encrypted sync") {
+		t.Fatalf("expected inline E2EE passphrase setup panel after Choose…; texts=%v", tt.Texts())
+	}
+
+	// Type directly WITHOUT clicking the input first to verify design.WithAutoFocus works in 1 step!
+	tt.Type("short")
+	tt.Frame()
+	if err := tt.Click("Confirm passphrase"); err != nil {
+		t.Fatalf("focus Confirm passphrase: %v", err)
+	}
+	tt.Type("short")
+	tt.Frame()
+	if err := tt.Click("Enable encrypted sync"); err != nil {
+		t.Fatalf("click Enable encrypted sync (short): %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("at least 8 characters") {
+		t.Fatalf("expected min-length validation error; texts=%v", tt.Texts())
+	}
+
+	// Valid passphrase enables encrypted sync and reveals the persistent one-time Recovery Key card.
+	st := fx.app.settingsUI()
+	settingsStateMu.Lock()
+	st.syncAuth.passDraft = "settings-e2ee-pass-2026"
+	st.syncAuth.confirmDraft = "settings-e2ee-pass-2026"
+	settingsStateMu.Unlock()
+	tt.Frame()
+	if err := tt.Click("Enable encrypted sync"); err != nil {
+		t.Fatalf("click Enable encrypted sync (valid): %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+
 	savedCfg := config.LoadSyncConfig(fx.st.DataDir())
 	if !savedCfg.Enabled || !config.SameDataDirPath(savedCfg.SyncDir, targetSyncDir) {
 		t.Fatalf("LoadSyncConfig() = %+v, want enabled=true sync_dir=%q", savedCfg, targetSyncDir)
 	}
-	if !tt.HasText("MoteCloudSync") || !tt.HasText("Sync now") || !tt.HasText("Change…") || !tt.HasText("Disconnect") {
-		t.Fatalf("expected connected sync folder path and controls in Settings; texts=%v", tt.Texts())
+	if !tt.HasText("MoteCloudSync") || !tt.HasText("Sync now") || !tt.HasText("Passphrase…") || !tt.HasText("Change…") || !tt.HasText("Disconnect") {
+		t.Fatalf("expected connected encrypted sync folder path and controls in Settings; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Save your recovery key") || !tt.HasText("Copy") || !tt.HasText("Save file…") || !tt.HasText("I've saved it") {
+		t.Fatalf("expected one-time Recovery Key card after enabling E2EE sync; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Copy"); err != nil {
+		t.Fatalf("click Copy recovery key: %v", err)
+	}
+	tt.Frame()
+	copiedRecKey := tt.Clipboard()
+	if !strings.HasPrefix(copiedRecKey, "MOTE-") {
+		t.Fatalf("expected MOTE-... recovery key on clipboard, got %q", copiedRecKey)
+	}
+
+	// Save file… writes recovery key .txt cleanly AND surfaces honest ToastError on save failure!
+	savedKitPath := filepath.Join(t.TempDir(), "my-recovery-kit.txt")
+	fx.app.SetRecoveryFileSavePicker(func(_ string) (string, error) { return savedKitPath, nil })
+	if err := tt.Click("Save file…"); err != nil {
+		t.Fatalf("click Save file…: %v", err)
+	}
+	tt.Frame()
+	if rawKit, err := os.ReadFile(savedKitPath); err != nil || !strings.Contains(string(rawKit), copiedRecKey) {
+		t.Fatalf("expected recovery key written to %s, err=%v content=%q", savedKitPath, err, string(rawKit))
+	}
+	fx.app.SetRecoveryFileSavePicker(func(_ string) (string, error) { return "", os.ErrPermission })
+	if err := tt.Click("Save file…"); err != nil {
+		t.Fatalf("click Save file… (error): %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Failed to save recovery key") {
+		t.Fatalf("expected honest ToastError on recovery file save failure; texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("I've saved it"); err != nil {
+		t.Fatalf("click I've saved it: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("Save your recovery key") || fx.app.SyncStatus().PendingRecoveryKey != "" {
+		t.Fatalf("expected Recovery Key card dismissed and acknowledged; pending=%q", fx.app.SyncStatus().PendingRecoveryKey)
 	}
 	if tt.HasText("Takes effect next time Mote opens") {
 		t.Fatalf("Settings sync folder must apply immediately without restart prompt; texts=%v", tt.Texts())
+	}
+
+	// Open Passphrase… -> Lock on this device -> enters StateLocked with 1-step inline Unlock!
+	if err := tt.Click("Passphrase…"); err != nil {
+		t.Fatalf("click Passphrase…: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Change sync passphrase") || !tt.HasText("Lock on this device") {
+		t.Fatalf("expected Change sync passphrase panel; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Lock on this device"); err != nil {
+		t.Fatalf("click Lock on this device: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if !fx.app.SyncStatus().Locked || !tt.HasText("Locked") || !tt.HasText("Unlock encrypted sync folder") {
+		t.Fatalf("expected locked state + immediate inline Unlock prompt; status=%+v texts=%v", fx.app.SyncStatus(), tt.Texts())
+	}
+
+	// Unlock directly via the copied Recovery Key!
+	settingsStateMu.Lock()
+	st.syncAuth.passDraft = copiedRecKey
+	settingsStateMu.Unlock()
+	tt.Frame()
+	if err := tt.Click("Unlock"); err != nil {
+		t.Fatalf("click Unlock: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if fx.app.SyncStatus().Locked {
+		t.Fatalf("expected unlocked status after entering recovery key, got %+v", fx.app.SyncStatus())
 	}
 
 	if err := tt.Click("Disconnect"); err != nil {
@@ -516,7 +619,6 @@ func TestSettingsSyncFolderPickerPersistsAndDisconnects(t *testing.T) {
 
 	// Pressing Esc inside inline sync-folder editor must cancel ONLY the inline editor (keeping Settings open),
 	// and submitting an empty path must surface an honest error toast instead of silently ignoring.
-	st := fx.app.settingsUI()
 	settingsStateMu.Lock()
 	st.editingSyncDir = true
 	st.syncDirDraft = "   "
@@ -824,20 +926,70 @@ func TestSettingsAndOnboardingIssue48RetinaVerify(t *testing.T) {
 	ttOBDark := newRetina(ob.app, true)
 	saveRetinaPNG(t, outDir, "07_onboarding_step1_dark.png", ttOBDark.Image())
 
-	// 3. Connected Sync Folder states (Settings + Onboarding Step 1, Light & Dark)
+	newRetinaTall := func(app *App, dark bool) *ui.Tester {
+		if dark {
+			app.SetThemeMode(contracts.ThemeDark)
+		} else {
+			app.SetThemeMode(contracts.ThemeLight)
+		}
+		tt := ui.NewTesterWith(app.MainView, 1280, 1180, ui.TesterOptions{
+			Dark:        dark,
+			Preferences: ui.Preferences{ReduceMotion: true},
+		})
+		tt.SetTitleBar(ui.TitleBar{Height: 54, Left: 78, Bottom: 43})
+		tt.SetScale(2.0)
+		tt.Frame()
+		tt.Frame()
+		return tt
+	}
+
+	// 3. Connected Encrypted Sync Folder states (Settings + Onboarding Step 1 + Recovery Key + Change Passphrase + Locked, Light & Dark)
 	syncDir := filepath.Join(t.TempDir(), "GoogleDrive", "MoteSync")
-	if _, _, err := fx.app.ConfigureSyncDir(syncDir); err != nil {
-		t.Fatalf("ConfigureSyncDir: %v", err)
+	if _, _, _, cErr := fx.app.ConfigureSyncDirWithCredential(syncDir, "showcase-e2ee-pass-2026"); cErr != nil {
+		t.Fatalf("ConfigureSyncDirWithCredential: %v", cErr)
 	}
 	fx.app.OpenSettingsSection(settingsSecAppear)
-	ttSyncLight := newRetina(fx.app, false)
+
+	// Recovery key card state (automatically populated via PendingRecoveryKey!)
+	ttRecLight := newRetinaTall(fx.app, false)
+	saveRetinaPNG(t, outDir, "12_settings_sync_recovery_light.png", ttRecLight.Image())
+	ttRecDark := newRetinaTall(fx.app, true)
+	saveRetinaPNG(t, outDir, "13_settings_sync_recovery_dark.png", ttRecDark.Image())
+
+	// Acknowledge recovery key -> clean Connected Encrypted state
+	_ = fx.app.AcknowledgeSyncRecoveryKey()
+	ttSyncLight := newRetinaTall(fx.app, false)
 	saveRetinaPNG(t, outDir, "08_settings_sync_connected_light.png", ttSyncLight.Image())
-	ttSyncDark := newRetina(fx.app, true)
+	ttSyncDark := newRetinaTall(fx.app, true)
 	saveRetinaPNG(t, outDir, "09_settings_sync_connected_dark.png", ttSyncDark.Image())
 
+	// Change Passphrase panel (verifies concentric radii + design.Checkbox + Lock on this device)
+	stVis := fx.app.settingsUI()
+	settingsStateMu.Lock()
+	stVis.syncAuth.ToggleChangePass()
+	stVis.syncAuth.rotateRecovery = true
+	settingsStateMu.Unlock()
+	ttPassLight := newRetinaTall(fx.app, false)
+	saveRetinaPNG(t, outDir, "16_settings_sync_changepass_light.png", ttPassLight.Image())
+	ttPassDark := newRetinaTall(fx.app, true)
+	saveRetinaPNG(t, outDir, "17_settings_sync_changepass_dark.png", ttPassDark.Image())
+	settingsStateMu.Lock()
+	stVis.syncAuth.Reset()
+	settingsStateMu.Unlock()
+
+	// Locked state with SemanticTagColors("amber") Sidebar badge + inline Unlock panel
+	if err := fx.app.LockSync(); err != nil {
+		t.Fatalf("LockSync: %v", err)
+	}
+	ttLockedLight := newRetinaTall(fx.app, false)
+	saveRetinaPNG(t, outDir, "14_settings_sync_locked_light.png", ttLockedLight.Image())
+	ttLockedDark := newRetinaTall(fx.app, true)
+	saveRetinaPNG(t, outDir, "15_settings_sync_locked_dark.png", ttLockedDark.Image())
+
+	// Onboarding Step 1 inline unlock state against existing encrypted syncDir
 	ob.app.applyOnboardingSyncDir(syncDir)
 	ttOBSyncLight := newRetina(ob.app, false)
-	saveRetinaPNG(t, outDir, "10_onboarding_sync_connected_light.png", ttOBSyncLight.Image())
+	saveRetinaPNG(t, outDir, "10_onboarding_sync_unlock_light.png", ttOBSyncLight.Image())
 	ttOBSyncDark := newRetina(ob.app, true)
-	saveRetinaPNG(t, outDir, "11_onboarding_sync_connected_dark.png", ttOBSyncDark.Image())
+	saveRetinaPNG(t, outDir, "11_onboarding_sync_unlock_dark.png", ttOBSyncDark.Image())
 }

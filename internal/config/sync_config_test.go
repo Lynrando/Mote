@@ -55,17 +55,24 @@ func TestSyncConfigRoundTripValidationAndDeviceID(t *testing.T) {
 		t.Fatalf("expected device_id persisted beside bootstrap.json: %v", err)
 	}
 
-	// InspectSyncDir detects existing manifest without mutating anything.
+	// InspectSyncDir rejects unencrypted v1 manifests and detects valid encrypted v2 manifests read-only.
 	probe0 := config.InspectSyncDir(syncDir)
-	if probe0.HasExistingVault {
-		t.Fatalf("expected empty syncDir probe false, got %+v", probe0)
+	if probe0.HasExistingVault || probe0.InvalidManifest {
+		t.Fatalf("expected empty syncDir probe clean, got %+v", probe0)
 	}
-	if err := os.WriteFile(filepath.Join(syncDir, "manifest.json"), []byte(`{"schema_version":1,"vault_id":"v-123"}`), 0o644); err != nil {
-		t.Fatalf("write manifest: %v", err)
+	if err := os.WriteFile(filepath.Join(syncDir, "manifest.json"), []byte(`{"schema_version":1,"vault_id":"v-old"}`), 0o644); err != nil {
+		t.Fatalf("write legacy manifest: %v", err)
+	}
+	probeOld := config.InspectSyncDir(syncDir)
+	if !probeOld.InvalidManifest || probeOld.HasExistingVault {
+		t.Fatalf("expected unencrypted v1 manifest rejected as InvalidManifest, got %+v", probeOld)
+	}
+	if err := os.WriteFile(filepath.Join(syncDir, "manifest.json"), []byte(`{"schema_version":2,"vault_id":"v-123","encryption":{"mode":"e2ee-xchacha20poly1305-v1","key_commitment":"abc","slots":{"passphrase":{"kdf":"argon2id","wrapped_vek":"x"},"recovery":{"kdf":"hkdf-sha256","wrapped_vek":"y"}}}}`), 0o644); err != nil {
+		t.Fatalf("write encrypted manifest: %v", err)
 	}
 	probe1 := config.InspectSyncDir(syncDir)
-	if !probe1.HasExistingVault || probe1.VaultID != "v-123" {
-		t.Fatalf("expected existing vault detected, got %+v", probe1)
+	if !probe1.HasExistingVault || !probe1.Encrypted || probe1.InvalidManifest || probe1.VaultID != "v-123" {
+		t.Fatalf("expected existing encrypted vault detected, got %+v", probe1)
 	}
 
 	// ClearBootstrapDataDir removes bootstrap.json cleanly and is idempotent.

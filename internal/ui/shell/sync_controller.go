@@ -26,7 +26,8 @@ const (
 type syncUIState struct {
 	mgr *syncfolder.Manager
 
-	localMigrator func() (string, error)
+	localMigrator      func() (string, error)
+	saveRecoveryFileFn func(defaultPath string) (string, error)
 
 	pendingKind           pendingSyncActionKind
 	pendingDir            string
@@ -123,16 +124,66 @@ func (a *App) SyncStatus() syncfolder.SyncStatus {
 	return syncfolder.StatusFromConfig(dataDir)
 }
 
-// ConfigureSyncDir connects or switches the Sync Folder live without moving local SQLite (~/.mote).
+// SetRecoveryFileSavePicker overrides the native save dialog used by "Save file…" on the
+// Recovery Key card (primarily for deterministic headless tests).
+func (a *App) SetRecoveryFileSavePicker(fn func(defaultPath string) (string, error)) {
+	if a == nil {
+		return
+	}
+	st := a.syncCtrl()
+	syncCtrlMu.Lock()
+	st.saveRecoveryFileFn = fn
+	syncCtrlMu.Unlock()
+}
+
+// AcknowledgeSyncRecoveryKey clears the locally staged one-time recovery key after user confirmation.
+func (a *App) AcknowledgeSyncRecoveryKey() error {
+	if mgr := a.SyncManager(); mgr != nil {
+		if err := mgr.AcknowledgeRecoveryKey(); err != nil {
+			return err
+		}
+		if a.st != nil {
+			a.st.Invalidate()
+		}
+		return nil
+	}
+	dataDir := a.ActiveOrProposedDataDir()
+	if err := syncfolder.AcknowledgeDiskRecoveryKey(dataDir); err != nil {
+		return err
+	}
+	if a.st != nil {
+		a.st.Invalidate()
+	}
+	return nil
+}
+
+// ConfigureSyncDir connects or switches the encrypted Sync Folder using the cached local key
+// or MOTE_SYNC_PASSPHRASE env fallback.
 func (a *App) ConfigureSyncDir(rawDir string) (string, *syncfolder.SyncReport, error) {
+	savedDir, _, rep, err := a.ConfigureSyncDirWithCredential(rawDir, os.Getenv(config.EnvSyncPassphrase))
+	return savedDir, rep, err
+}
+
+// ConfigureSyncDirWithCredential initializes a new encrypted Sync Folder or unlocks/connects
+// an existing encrypted Sync Folder live without moving local SQLite (~/.mote).
+// Returns (savedDir, oneTimeRecoveryKey, report, error).
+func (a *App) ConfigureSyncDirWithCredential(rawDir, credential string) (string, string, *syncfolder.SyncReport, error) {
 	clean := strings.TrimSpace(rawDir)
 	if clean == "" {
-		return "", nil, fmt.Errorf("sync folder path cannot be empty")
+		return "", "", nil, fmt.Errorf("sync folder path cannot be empty")
 	}
+	cred := syncfolder.AutoCredential(credential)
 	if mgr := a.SyncManager(); mgr != nil {
-		rep, err := mgr.Reconfigure(context.Background(), clean)
+		rep, err := mgr.ReconfigureWithCredential(context.Background(), clean, cred)
+		recKey := ""
+		if rep != nil {
+			recKey = rep.RecoveryKey
+		}
 		if err != nil {
-			return "", nil, err
+			if a.st != nil {
+				a.st.Invalidate()
+			}
+			return mgr.SyncDir(), recKey, rep, err
 		}
 		if a.st != nil {
 			if rep != nil && (rep.PulledOps > 0 || rep.BlobsPulled > 0) {
@@ -141,21 +192,90 @@ func (a *App) ConfigureSyncDir(rawDir string) (string, *syncfolder.SyncReport, e
 			}
 			a.st.Invalidate()
 		}
-		return mgr.SyncDir(), rep, nil
+		return mgr.SyncDir(), recKey, rep, nil
 	}
 
 	dataDir := a.ActiveOrProposedDataDir()
-	saved, err := config.SaveSyncConfig(dataDir, config.SyncConfig{
-		SyncDir: clean,
-		Enabled: true,
-	})
+	savedDir, recKey, err := syncfolder.ConfigureDiskSyncWithCredential(context.Background(), dataDir, clean, cred, nil)
 	if err != nil {
-		return "", nil, err
+		return "", "", nil, err
 	}
 	if a.st != nil {
 		a.st.Invalidate()
 	}
-	return saved.SyncDir, nil, nil
+	return savedDir, recKey, nil, nil
+}
+
+// UnlockSync unlocks the currently configured encrypted Sync Folder using a passphrase or recovery key.
+func (a *App) UnlockSync(credential string) (*syncfolder.SyncReport, error) {
+	cred := syncfolder.AutoCredential(credential)
+	if mgr := a.SyncManager(); mgr != nil {
+		rep, err := mgr.Unlock(context.Background(), cred)
+		if err != nil {
+			return nil, err
+		}
+		if a.st != nil {
+			if rep != nil && (rep.PulledOps > 0 || rep.BlobsPulled > 0) {
+				a.st.ClearBitmapCache()
+				_ = a.st.Refresh(context.Background())
+			}
+			a.st.Invalidate()
+		}
+		return rep, nil
+	}
+	dataDir := a.ActiveOrProposedDataDir()
+	if err := syncfolder.UnlockDiskSyncWithCredential(context.Background(), dataDir, cred); err != nil {
+		return nil, err
+	}
+	if a.st != nil {
+		a.st.Invalidate()
+	}
+	return nil, nil
+}
+
+// LockSync removes the cached local VEK on this machine and pauses Sync Folder push/pull
+// while keeping local SQLite editing and outbox queueing active.
+func (a *App) LockSync() error {
+	if mgr := a.SyncManager(); mgr != nil {
+		if err := mgr.Lock(context.Background()); err != nil {
+			return err
+		}
+		if a.st != nil {
+			a.st.Invalidate()
+		}
+		return nil
+	}
+	dataDir := a.ActiveOrProposedDataDir()
+	if err := syncfolder.LockDiskSync(dataDir); err != nil {
+		return err
+	}
+	if a.st != nil {
+		a.st.Invalidate()
+	}
+	return nil
+}
+
+// ChangeSyncPassphrase re-wraps the vault master key in manifest.json in O(1) without re-uploading data.
+func (a *App) ChangeSyncPassphrase(newPassphrase string, rotateRecovery bool) (string, error) {
+	if mgr := a.SyncManager(); mgr != nil {
+		recKey, err := mgr.ChangePassphrase(context.Background(), newPassphrase, rotateRecovery)
+		if err != nil {
+			return "", err
+		}
+		if a.st != nil {
+			a.st.Invalidate()
+		}
+		return recKey, nil
+	}
+	dataDir := a.ActiveOrProposedDataDir()
+	recKey, err := syncfolder.ChangeDiskSyncPassphrase(context.Background(), dataDir, newPassphrase, rotateRecovery, nil)
+	if err != nil {
+		return "", err
+	}
+	if a.st != nil {
+		a.st.Invalidate()
+	}
+	return recKey, nil
 }
 
 // DisconnectSync disables Sync Folder synchronization and returns to local-only mode without deleting any data.
@@ -376,6 +496,12 @@ func (a *App) showSyncConflictToast(count int, conflictNoteIDs []string) {
 func formatSyncStatusLabel(st syncfolder.SyncStatus, now time.Time) string {
 	if !st.Enabled {
 		return "Local only"
+	}
+	if st.State == syncfolder.StateLocked || st.Locked {
+		if st.PendingOps > 0 {
+			return fmt.Sprintf("Locked · %d pending", st.PendingOps)
+		}
+		return "Locked"
 	}
 	switch st.State {
 	case syncfolder.StateSyncing:

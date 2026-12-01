@@ -37,17 +37,19 @@ func applyFieldEdge(el ui.Element, focused, invalid bool) {
 
 // Field is a fluent builder for shadcn Input / SelectTrigger shells.
 type Field struct {
-	id          string
-	size        FieldSize
-	focused     bool
-	open        bool
-	selectBox   bool
-	selectValue string
-	disabled    bool
-	invalid     bool
-	width       float32
-	leadingIcon string
-	onClick     func()
+	id           string
+	size         FieldSize
+	focused      bool
+	open         bool
+	selectBox    bool
+	selectValue  string
+	disabled     bool
+	invalid      bool
+	width        float32
+	customRadius bool
+	radius       float32
+	leadingIcon  string
+	onClick      func()
 }
 
 // NewField starts a single-line input box shell.
@@ -71,6 +73,7 @@ func (f *Field) Open(on bool) *Field         { f.open = on; return f }
 func (f *Field) Disabled(on bool) *Field     { f.disabled = on; return f }
 func (f *Field) Invalid(on bool) *Field      { f.invalid = on; return f }
 func (f *Field) Width(w float32) *Field      { f.width = w; return f }
+func (f *Field) Radius(r float32) *Field     { f.customRadius = true; f.radius = r; return f }
 func (f *Field) LeadingIcon(n string) *Field { f.leadingIcon = n; return f }
 func (f *Field) OnClick(fn func()) *Field    { f.onClick = fn; return f }
 
@@ -82,6 +85,9 @@ func (f *Field) Render(c *ui.Context, childFn func(c *ui.Context)) ui.Element {
 	if f.size == FieldSm {
 		h = g.FieldSmH
 		r = g.FieldSmR
+	}
+	if f.customRadius {
+		r = f.radius
 	}
 	pr := g.FieldPx
 	if f.selectBox {
@@ -176,6 +182,7 @@ type fieldOpts struct {
 	width       float32
 	height      float32
 	minHeight   float32
+	radius      float32
 	leadingIcon string
 	onChange    func(string)
 	onSubmit    func(string)
@@ -191,6 +198,7 @@ func WithFieldPassword(on bool) FieldOption   { return func(o *fieldOpts) { o.pa
 func WithFieldWidth(w float32) FieldOption    { return func(o *fieldOpts) { o.width = w } }
 func WithFieldHeight(h float32) FieldOption   { return func(o *fieldOpts) { o.height = h } }
 func WithFieldMinHeight(h float32) FieldOption { return func(o *fieldOpts) { o.minHeight = h } }
+func WithFieldRadius(r float32) FieldOption   { return func(o *fieldOpts) { o.radius = r } }
 func WithLeadingIcon(name string) FieldOption { return func(o *fieldOpts) { o.leadingIcon = name } }
 func WithOnChange(fn func(string)) FieldOption { return func(o *fieldOpts) { o.onChange = fn } }
 func WithOnSubmit(fn func(string)) FieldOption { return func(o *fieldOpts) { o.onSubmit = fn } }
@@ -212,6 +220,9 @@ func TextField(c *ui.Context, id string, value *string, placeholder string, opts
 		LeadingIcon(cfg.leadingIcon)
 	if cfg.width > 0 {
 		f.Width(cfg.width)
+	}
+	if cfg.radius > 0 {
+		f.Radius(cfg.radius)
 	}
 	return f.Render(c, func(c *ui.Context) {
 		g := GeoOf()

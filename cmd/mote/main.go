@@ -298,7 +298,7 @@ Notes CLI (works with or without the desktop app running!):
     mote export --out <backup.zip> [--include-trash] [--json]
     mote import <path-to-md-or-dir-or-zip> [--folder <path|id>] [--json]
     mote demo|seed [--reset] [--json]
-    mote sync [status | now | set <folder> | off] [--json]
+    mote sync [status | now | set <folder> | unlock | lock | passwd | off] [--json]
     mote skill <show|install|status|uninstall> [--target agents|claude|codex|cursor|agy|all] [--dir <path>] [--force] [--json]
     mote upgrade [--check] [--version <vX.Y.Z>] [--no-skill-sync] [--force] [--json]
 

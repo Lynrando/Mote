@@ -114,12 +114,15 @@ Title patterns support `@Today`, `@Now`, `@Time`, and `@Weekday`.
 
 ## Sync Folder (`mote sync`)
 
-Local SQLite (`mote.db`) always stays on local disk (`~/.mote` by default); only immutable OpLog chunks, snapshots, and content-addressed blobs are written to the Sync Folder (safe for Google Drive, iCloud Drive, Dropbox, Syncthing, etc.).
+Local SQLite (`mote.db`) and local assets always stay plaintext on local disk (`~/.mote` by default), so all `mote` CLI and `mote mcp` commands read and write plaintext seamlessly. All OpLog chunks (`.moteop`), snapshots (`.motesnap`), and attachments (`.moteblob`) written to the Sync Folder are end-to-end encrypted with `XChaCha20-Poly1305` (wrapped via `Argon2id` passphrase + `MOTE-XXXX-…` recovery key; unwrapped machine key cached locally at `~/.mote/keys/<vault_id>.key`).
 
-- `mote sync status [--json]` — show sync state, Sync Folder path, local DB path, device/vault IDs, last sync time, and pending ops.
-- `mote sync [now] [--json]` — trigger an immediate Push + Pull + Blob sync pass.
-- `mote sync set <folder> [--json]` — connect or switch the Sync Folder and sync immediately.
-- `mote sync off [--json]` — disconnect folder sync and return to local-only mode without deleting any local notes or sync files.
+- `mote sync status [--json]` — show sync state (`idle`/`locked`/`syncing`/`error`), encryption & lock status, Sync Folder path, local DB path, device/vault IDs, last sync time, and pending ops.
+- `mote sync [now] [--json]` — trigger an immediate encrypted Push + Pull + Blob sync pass.
+- `mote sync set <folder> [--passphrase <pw> | --recovery-key <rk> | --passphrase-stdin] [--json]` — initialize a new encrypted Sync Folder (min 8-char passphrase; returns one-time `recovery_key`) or unlock/connect an existing encrypted Sync Folder (also honors `MOTE_SYNC_PASSPHRASE`).
+- `mote sync unlock [--passphrase <pw> | --recovery-key <rk> | --passphrase-stdin] [--json]` — unlock a locked Sync Folder on this machine and immediately flush queued local edits.
+- `mote sync lock [--json]` — clear this machine's cached vault key and pause remote Push/Pull while keeping local CLI/MCP plaintext editing and outbox queueing active.
+- `mote sync passwd (--passphrase <new_pw> | --passphrase-stdin) [--rotate-recovery] [--json]` — rotate the sync passphrase in `manifest.json` in `O(1)` without re-uploading chunks or blobs (never reads `MOTE_SYNC_PASSPHRASE`).
+- `mote sync off [--json]` — disconnect folder sync and return to local-only mode without deleting any local notes or encrypted sync files.
 
 ## MCP Server (`mote mcp`)
 

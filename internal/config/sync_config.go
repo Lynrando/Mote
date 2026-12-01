@@ -15,10 +15,12 @@ const (
 	EnvDeviceID = "MOTE_DEVICE_ID"
 	// EnvSyncDir optionally overrides the configured Sync Folder path for the current session.
 	EnvSyncDir = "MOTE_SYNC_DIR"
+	// EnvSyncPassphrase optionally supplies the sync vault passphrase or recovery key for headless CLI/tests.
+	EnvSyncPassphrase = "MOTE_SYNC_PASSPHRASE"
 )
 
 // SyncConfig holds the immutable OpLog folder-sync configuration persisted at <data_dir>/sync.json.
-// Local SQLite always lives in <data_dir> (default ~/.mote); only immutable OpLog chunks,
+// Local SQLite always lives in <data_dir> (default ~/.mote); only encrypted OpLog chunks,
 // snapshots, and CAS blobs are written to SyncDir.
 type SyncConfig struct {
 	SyncDir string `json:"sync_dir,omitempty"`
@@ -29,6 +31,8 @@ type SyncConfig struct {
 type SyncDirProbe struct {
 	HasExistingVault bool
 	VaultID          string
+	Encrypted        bool
+	InvalidManifest  bool
 }
 
 // SyncConfigPath returns <data_dir>/sync.json.
@@ -159,28 +163,61 @@ func SaveSyncConfig(dataDir string, cfg SyncConfig) (SyncConfig, error) {
 }
 
 // InspectSyncDir performs a strictly read-only check on rawDir to see whether it already
-// holds a Mote OpLog sync vault (manifest.json / ops / snapshots) or a legacy mote.db.
+// holds an encrypted Mote sync vault (manifest.json / ops / snapshots / blobs).
 func InspectSyncDir(rawDir string) SyncDirProbe {
 	dir := NormalizeDataDirPath(rawDir)
 	if dir == "" {
 		return SyncDirProbe{}
 	}
 	var probe SyncDirProbe
-	if raw, err := os.ReadFile(filepath.Join(dir, "manifest.json")); err == nil && len(raw) > 0 {
+	if raw, err := os.ReadFile(filepath.Join(dir, "manifest.json")); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
 		var m struct {
 			SchemaVersion int    `json:"schema_version"`
 			VaultID       string `json:"vault_id"`
+			Encryption    *struct {
+				Mode          string `json:"mode"`
+				KeyCommitment string `json:"key_commitment"`
+				Slots         struct {
+					Passphrase struct {
+						KDF        string `json:"kdf"`
+						Salt       string `json:"salt"`
+						Nonce      string `json:"nonce"`
+						WrappedVEK string `json:"wrapped_vek"`
+					} `json:"passphrase"`
+					Recovery struct {
+						KDF        string `json:"kdf"`
+						Salt       string `json:"salt"`
+						Nonce      string `json:"nonce"`
+						WrappedVEK string `json:"wrapped_vek"`
+					} `json:"recovery"`
+				} `json:"slots"`
+			} `json:"encryption"`
 		}
-		if json.Unmarshal(raw, &m) == nil && m.SchemaVersion > 0 && strings.TrimSpace(m.VaultID) != "" {
+		if json.Unmarshal(raw, &m) == nil &&
+			m.SchemaVersion == 2 &&
+			strings.TrimSpace(m.VaultID) != "" &&
+			m.Encryption != nil &&
+			m.Encryption.Mode == "e2ee-xchacha20poly1305-v1" &&
+			strings.TrimSpace(m.Encryption.KeyCommitment) != "" &&
+			m.Encryption.Slots.Passphrase.KDF == "argon2id" &&
+			strings.TrimSpace(m.Encryption.Slots.Passphrase.WrappedVEK) != "" &&
+			m.Encryption.Slots.Recovery.KDF == "hkdf-sha256" &&
+			strings.TrimSpace(m.Encryption.Slots.Recovery.WrappedVEK) != "" {
 			probe.HasExistingVault = true
+			probe.Encrypted = true
 			probe.VaultID = strings.TrimSpace(m.VaultID)
+		} else {
+			probe.InvalidManifest = true
 		}
+		return probe
 	}
-	if !probe.HasExistingVault {
-		for _, sub := range []string{"ops", "snapshots"} {
-			if entries, err := os.ReadDir(filepath.Join(dir, sub)); err == nil && len(entries) > 0 {
-				probe.HasExistingVault = true
-				break
+	for _, sub := range []string{"ops", "snapshots", "blobs"} {
+		if entries, err := os.ReadDir(filepath.Join(dir, sub)); err == nil {
+			for _, ent := range entries {
+				if !strings.HasPrefix(ent.Name(), ".") {
+					probe.HasExistingVault = true
+					return probe
+				}
 			}
 		}
 	}

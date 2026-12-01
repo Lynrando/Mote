@@ -99,6 +99,47 @@ func waitForNoteInSnapshot(t *testing.T, st *state.AppState, wantTitle string, t
 	t.Fatalf("timed out waiting for note %q in AppState snapshot; got=%v", wantTitle, got)
 }
 
+func completeInlineSyncSetup(t *testing.T, tt *ui.Tester, passphrase string) {
+	t.Helper()
+	if !tt.HasText("Set sync passphrase") {
+		t.Fatalf("expected inline 'Set sync passphrase' panel; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("New passphrase (8+ characters)"); err != nil {
+		if err2 := tt.Click("Passphrase (8+ chars)"); err2 != nil {
+			t.Fatalf("focus passphrase field failed: %v / %v (texts=%v)", err, err2, tt.Texts())
+		}
+	}
+	tt.Type(passphrase)
+	tt.Frame()
+	if err := tt.Click("Confirm passphrase"); err != nil {
+		t.Fatalf("focus Confirm passphrase failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Type(passphrase)
+	tt.Frame()
+	if err := tt.Click("Enable encrypted sync"); err != nil {
+		t.Fatalf("click Enable encrypted sync failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	tt.Frame()
+}
+
+func completeInlineSyncUnlock(t *testing.T, tt *ui.Tester, credential string) {
+	t.Helper()
+	if !tt.HasText("Unlock encrypted sync folder") {
+		t.Fatalf("expected inline 'Unlock encrypted sync folder' panel; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Passphrase or recovery key"); err != nil {
+		t.Fatalf("focus unlock field failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Type(credential)
+	tt.Frame()
+	if err := tt.Click("Unlock"); err != nil {
+		t.Fatalf("click Unlock failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	tt.Frame()
+}
+
 func TestDesktopSessionCleanFirstRunDeferredSyncFolderAndNoRepeatOnboarding(t *testing.T) {
 	homeDir, bootPath := isolateDesktopTestEnv(t)
 	defaultMoteDir := filepath.Join(homeDir, ".mote")
@@ -143,11 +184,12 @@ func TestDesktopSessionCleanFirstRunDeferredSyncFolderAndNoRepeatOnboarding(t *t
 		t.Fatalf("click Choose… (sync-a): %v", err)
 	}
 	tt1.Frame()
+	completeInlineSyncSetup(t, tt1, "deferred-pass-a-2026")
 	if err := tt1.Click("Change…"); err != nil {
 		t.Fatalf("click Change… (sync-b): %v", err)
 	}
 	tt1.Frame()
-	tt1.Frame()
+	completeInlineSyncSetup(t, tt1, "deferred-pass-b-2026")
 
 	if !tt1.HasText("sync-b") {
 		t.Fatalf("expected Step 1 pill to show sync-b; texts=%v", tt1.Texts())
@@ -189,6 +231,17 @@ func TestDesktopSessionCleanFirstRunDeferredSyncFolderAndNoRepeatOnboarding(t *t
 
 	if sess1.app.OnboardingStep() != 2 {
 		t.Fatalf("expected Step 2 after Next ↵, got %d", sess1.app.OnboardingStep())
+	}
+	// Deferred first-run encrypted sync creation MUST surface the one-time Recovery Key card on Step 2!
+	if !tt1.HasText("Save your recovery key") || !tt1.HasText("Copy") || !tt1.HasText("Save file…") || !tt1.HasText("I've saved it") {
+		t.Fatalf("expected Recovery Key card on Step 2 after deferred encrypted sync initialization; texts=%v", tt1.Texts())
+	}
+	if err := tt1.Click("I've saved it"); err != nil {
+		t.Fatalf("click I've saved it on Step 2: %v", err)
+	}
+	tt1.Frame()
+	if sess1.app.SyncStatus().PendingRecoveryKey != "" {
+		t.Fatalf("expected PendingRecoveryKey cleared after Step 2 ack, got %q", sess1.app.SyncStatus().PendingRecoveryKey)
 	}
 	if !config.SameDataDirPath(sess1.DataDir(), defaultMoteDir) {
 		t.Fatalf("local SQLite DataDir = %q, want ~/.mote (%q)", sess1.DataDir(), defaultMoteDir)
@@ -362,14 +415,15 @@ func TestDesktopSessionMultiDeviceSyncHydrationAndExistingLocal(t *testing.T) {
 	t.Run("OnboardingHydratesExistingSyncFolderFromAnotherDevice", func(t *testing.T) {
 		sharedCloudDir := filepath.Join(t.TempDir(), "GoogleDrive-MoteSync")
 
-		// Device A (CLI direct offline mode simulating another Mac) writes a note & syncs to sharedCloudDir.
+		// Device A (CLI direct offline mode simulating another Mac) writes a note & syncs encrypted to sharedCloudDir.
 		macADataDir := filepath.Join(t.TempDir(), "mac-a-dotmote")
+		sharedPass := "multi-device-e2ee-pass-2026"
 		t.Setenv("MOTE_DEVICE_ID", "dev_mac_alpha")
 		runCLITest(t, "--direct", "--data", macADataDir, "add", "--title", "Synced From Mac A", "--tag", "cloud", "Written on Mac A.")
-		runCLITest(t, "--direct", "--data", macADataDir, "sync", "set", sharedCloudDir)
+		runCLITest(t, "--direct", "--data", macADataDir, "sync", "set", sharedCloudDir, "--passphrase", sharedPass)
 		assertNoSQLiteFilesInDir(t, sharedCloudDir)
 
-		// Device B (clean fresh desktop install) picks sharedCloudDir on Onboarding Step 1.
+		// Device B (clean fresh desktop install) picks sharedCloudDir on Onboarding Step 1 and unlocks with passphrase.
 		homeB, _ := isolateDesktopTestEnv(t)
 		t.Setenv("MOTE_DEVICE_ID", "dev_mac_beta")
 		macBLocalDir := filepath.Join(homeB, ".mote")
@@ -388,8 +442,9 @@ func TestDesktopSessionMultiDeviceSyncHydrationAndExistingLocal(t *testing.T) {
 			t.Fatalf("click Choose…: %v", err)
 		}
 		ttB.Frame()
-		if !ttB.HasText("Existing sync folder detected — ready to sync.") {
-			t.Fatalf("expected existing sync folder indicator on Step 1; texts=%v", ttB.Texts())
+		completeInlineSyncUnlock(t, ttB, sharedPass)
+		if !ttB.HasText("Encrypted sync folder unlocked — ready to sync.") {
+			t.Fatalf("expected unlocked encrypted sync folder indicator on Step 1; texts=%v", ttB.Texts())
 		}
 
 		if err := ttB.Click("Next ↵"); err != nil {
@@ -522,7 +577,7 @@ func TestDesktopSessionSettingsSyncFolderLiveSwitchErrorAndCLISync(t *testing.T)
 		t.Fatalf("failed sync dir selection must keep sync disabled, got %+v", sess.app.SyncStatus())
 	}
 
-	// 4. Settings live connect to syncDir1: pushes existing ~/.mote notes immediately with ZERO SQLite in syncDir1!
+	// 4. Settings live connect to syncDir1: pushes existing ~/.mote notes encrypted immediately with ZERO SQLite in syncDir1!
 	sess.app.SetSettingsSyncDirPicker(func() (string, error) {
 		return syncDir1, nil
 	})
@@ -530,23 +585,23 @@ func TestDesktopSessionSettingsSyncFolderLiveSwitchErrorAndCLISync(t *testing.T)
 		t.Fatalf("click Settings Choose… (syncDir1): %v", err)
 	}
 	tt.Frame()
-	tt.Frame()
+	completeInlineSyncSetup(t, tt, "settings-live-sync1-2026")
 
 	if !config.SameDataDirPath(sess.DataDir(), defaultMoteDir) {
 		t.Fatalf("connecting sync folder must NOT move local SQLite away from ~/.mote, got %q", sess.DataDir())
 	}
-	if st := sess.app.SyncStatus(); !st.Enabled || !config.SameDataDirPath(st.SyncDir, syncDir1) {
-		t.Fatalf("expected live sync connected to syncDir1, got %+v", st)
+	if st := sess.app.SyncStatus(); !st.Enabled || !st.Encrypted || st.Locked || !config.SameDataDirPath(st.SyncDir, syncDir1) {
+		t.Fatalf("expected live encrypted sync connected to syncDir1, got %+v", st)
 	}
 	if _, err := os.Stat(filepath.Join(syncDir1, "manifest.json")); err != nil {
 		t.Fatalf("expected syncDir1/manifest.json created: %v", err)
 	}
 	assertNoSQLiteFilesInDir(t, syncDir1)
-	if !tt.HasText("Sync now") || !tt.HasText("Change…") || !tt.HasText("Disconnect") {
+	if !tt.HasText("Sync now") || !tt.HasText("Passphrase…") || !tt.HasText("Change…") || !tt.HasText("Disconnect") {
 		t.Fatalf("expected live sync controls in Settings; texts=%v", tt.Texts())
 	}
 
-	// 5. Switch Sync Folder live to syncDir2 -> pushes baseline to syncDir2 without restarting!
+	// 5. Switch Sync Folder live to syncDir2 -> pushes encrypted baseline to syncDir2 without restarting!
 	sess.app.SetSettingsSyncDirPicker(func() (string, error) {
 		return syncDir2, nil
 	})
@@ -554,7 +609,7 @@ func TestDesktopSessionSettingsSyncFolderLiveSwitchErrorAndCLISync(t *testing.T)
 		t.Fatalf("click Settings Change… (syncDir2): %v", err)
 	}
 	tt.Frame()
-	tt.Frame()
+	completeInlineSyncSetup(t, tt, "settings-live-sync2-2026")
 
 	if st := sess.app.SyncStatus(); !st.Enabled || !config.SameDataDirPath(st.SyncDir, syncDir2) {
 		t.Fatalf("expected live sync switched to syncDir2, got %+v", st)
@@ -627,6 +682,7 @@ func TestDesktopSessionOnboardingBackReswitchAndDeferredExternalMDSave(t *testin
 			t.Fatalf("pick sync1: %v", err)
 		}
 		tt.Frame()
+		completeInlineSyncSetup(t, tt, "step1-sync1-pass-2026")
 		if err := tt.Click("Next ↵"); err != nil {
 			t.Fatalf("advance to Step 2: %v", err)
 		}
@@ -647,7 +703,7 @@ func TestDesktopSessionOnboardingBackReswitchAndDeferredExternalMDSave(t *testin
 			t.Fatalf("pick sync2 after Back: %v", err)
 		}
 		tt.Frame()
-		tt.Frame()
+		completeInlineSyncSetup(t, tt, "step1-sync2-pass-2026")
 
 		if sess.app.OnboardingStep() != 1 {
 			t.Fatalf("expected to stay on Step 1 after live sync re-switch, got step %d", sess.app.OnboardingStep())
@@ -707,8 +763,10 @@ func TestDesktopSessionLegacyBootstrapMigrationToDefaultDotMote(t *testing.T) {
 	defaultMoteDir := filepath.Join(homeDir, ".mote")
 	legacyDir := filepath.Join(t.TempDir(), "LegacyCloudVault")
 
-	// Seed a legacy install whose SQLite lived in a custom bootstrap.json directory.
+	// Seed a legacy install whose SQLite + encrypted sync keys lived in a custom bootstrap.json directory.
+	legacySyncDir := filepath.Join(t.TempDir(), "LegacyEncryptedSync")
 	runCLITest(t, "--direct", "--data", legacyDir, "add", "--title", "Legacy Cloud Note", "Preserve me during migration.")
+	runCLITest(t, "--direct", "--data", legacyDir, "sync", "set", legacySyncDir, "--passphrase", "legacy-migrate-pass-2026")
 	if _, err := config.SaveBootstrapDataDir(legacyDir); err != nil {
 		t.Fatalf("SaveBootstrapDataDir: %v", err)
 	}
@@ -737,6 +795,11 @@ func TestDesktopSessionLegacyBootstrapMigrationToDefaultDotMote(t *testing.T) {
 
 	if err := tt.Click("Move to ~/.mote"); err != nil {
 		t.Fatalf("click Move to ~/.mote: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if st := sess.app.SyncStatus(); !st.Enabled || st.Locked {
+		t.Fatalf("expected migrated ~/.mote workspace to preserve unlocked E2EE keys/, got %+v", st)
 	}
 	tt.Frame()
 	tt.Frame()

@@ -24,9 +24,10 @@ type WorkspaceSwitchOptions struct {
 	// workspace materialization).
 	OverrideQuickNoteHotkey *string
 	// SyncDirSet, when true, configures (non-empty SyncDir) or disconnects (empty SyncDir)
-	// the immutable OpLog Sync Folder immediately after opening the local SQLite database.
-	SyncDirSet bool
-	SyncDir    string
+	// the encrypted OpLog Sync Folder immediately after opening the local SQLite database.
+	SyncDirSet     bool
+	SyncDir        string
+	SyncPassphrase string
 }
 
 // WorkspaceSwitcherFunc activates a deferred workspace or hot-swaps the running workspace
@@ -171,28 +172,10 @@ func (a *App) EnsureWorkspaceActive() error {
 	if !a.IsWorkspaceDeferred() || !a.HasWorkspaceSwitcher() {
 		return nil
 	}
-	ob := a.onboardingUI()
-	onboardingStateMu.Lock()
-	var hkOverride *string
-	if ob.hotkeyModified {
-		val := ob.hotkeyOverrideVal
-		hkOverride = &val
-	}
-	stagedSyncDir := strings.TrimSpace(ob.syncDirOverride)
-	syncDirSet := ob.syncDirTouched
-	onboardingStateMu.Unlock()
-
-	_, err := a.switchWorkspaceLive(a.ActiveOrProposedDataDir(), WorkspaceSwitchOptions{
-		KeepOnboardingOpen:      a.shouldShowOnboarding(),
-		OverrideQuickNoteHotkey: hkOverride,
-		SyncDirSet:              syncDirSet,
-		SyncDir:                 stagedSyncDir,
-	})
+	opts, clearStaged := a.stagedOnboardingSwitchOpts(a.shouldShowOnboarding())
+	_, err := a.switchWorkspaceLive(a.ActiveOrProposedDataDir(), opts)
 	if err == nil {
-		onboardingStateMu.Lock()
-		ob.hotkeyModified = false
-		ob.syncDirTouched = false
-		onboardingStateMu.Unlock()
+		clearStaged()
 	}
 	return err
 }

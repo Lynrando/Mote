@@ -54,6 +54,8 @@ func newTestDevice(t *testing.T, devID, syncDir string, snapThresh int) *testDev
 		DataDir:           dataDir,
 		SyncDir:           syncDir,
 		DeviceID:          devID,
+		Passphrase:        "test-vault-passphrase-123",
+		KDFParams:         &syncfolder.Argon2Params{Time: 1, MemoryKiB: 8 * 1024, Threads: 1},
 		SnapshotThreshold: snapThresh,
 	})
 	if err != nil {
@@ -395,8 +397,8 @@ func TestSyncFolderBreaksConcurrentFolderCyclesAndSkipsPartialChunks(t *testing.
 	if err := os.MkdirAll(partialDir, 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
-	badFile := filepath.Join(partialDir, "000001_9999999999999-0000-dev_partial_deadbeef.jsonl.gz")
-	if err := os.WriteFile(badFile, []byte("truncated-not-valid-gzip"), 0o644); err != nil {
+	badFile := filepath.Join(partialDir, "000001_9999999999999-0000-dev_partial_deadbeef.moteop")
+	if err := os.WriteFile(badFile, []byte("truncated-not-valid-encrypted-frame"), 0o644); err != nil {
 		t.Fatalf("write partial chunk: %v", err)
 	}
 	rep, err := devA.mgr.SyncNow(ctx)

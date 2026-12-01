@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -13,37 +12,117 @@ import (
 	"time"
 
 	"github.com/Lynrando/Mote/internal/config"
+	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/store/db"
 )
 
-// Manager orchestrates immutable OpLog folder synchronization between a local SQLite database
-// (always stored on local disk, e.g. ~/.mote) and a user-chosen Sync Folder (Google Drive,
-// iCloud Drive, Dropbox, Syncthing, or any local/network folder).
+// Manager orchestrates end-to-end encrypted OpLog folder synchronization between a local SQLite
+// database (always stored on local disk, e.g. ~/.mote) and a user-chosen Sync Folder (Google Drive,
+// iCloud Drive, Dropbox, Syncthing, or a custom Transport).
 type Manager struct {
 	store             *db.SQLStore
 	dataDir           string
 	deviceID          string
+	kdfParams         Argon2Params
+	presetCred        UnlockCredential
+	customTransport   Transport
 	debounceDelay     time.Duration
 	pollInterval      time.Duration
 	snapshotThreshold int
 	onRemoteApplied   func(SyncReport)
 	onStatusChange    func(SyncStatus)
 
-	syncMu sync.Mutex // serializes SyncNow / flush / pull / reconfigure passes
+	syncMu sync.Mutex // serializes SyncNow / flush / pull / reconfigure / lock / unlock passes
 
-	mu       sync.RWMutex
-	syncDir  string
-	enabled  bool
-	status   SyncStatus
-	stopCh   chan struct{}
-	wakeCh   chan struct{}
-	started  bool
-	closed   bool
-	workerWG sync.WaitGroup
+	mu        sync.RWMutex
+	syncDir   string
+	transport Transport
+	enabled   bool
+	keyring   *vaultKeyring // non-nil iff unlocked with verified key_commitment
+	status    SyncStatus
+	stopCh    chan struct{}
+	wakeCh    chan struct{}
+	started   bool
+	closed    bool
+	workerWG  sync.WaitGroup
 }
 
-// New constructs a Sync Folder Manager. Call Start(ctx) to run background debounced pushing and polling,
-// or call SyncNow(ctx) directly for deterministic one-shot CLI/test synchronization.
+// inspectVault is the single authoritative read-only inspector for manifest validity and local key commitment.
+// If preset is non-empty and the local key is absent or mismatched, it unwraps manifest.json and caches the VEK.
+func inspectVault(ctx context.Context, tr Transport, dataDir string, preset UnlockCredential) VaultInspection {
+	if tr == nil {
+		return VaultInspection{State: VaultInvalid, Err: fmt.Errorf("sync transport is not configured")}
+	}
+	raw, err := tr.ReadManifest(ctx)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			hasArtifacts, aErr := tr.HasAnySyncArtifacts(ctx)
+			if aErr != nil {
+				return VaultInspection{State: VaultInvalid, Err: aErr}
+			}
+			if hasArtifacts {
+				return VaultInspection{
+					State: VaultInvalid,
+					Err:   fmt.Errorf("manifest.json is missing while sync folder already contains sync files (waiting for cloud sync)"),
+				}
+			}
+			return VaultInspection{State: VaultEmpty}
+		}
+		return VaultInspection{State: VaultInvalid, Err: fmt.Errorf("read manifest.json: %w", err)}
+	}
+
+	manifest, pErr := parseAndValidateManifest(raw)
+	if pErr != nil {
+		return VaultInspection{State: VaultInvalid, Err: pErr}
+	}
+
+	if cachedVEK, ok, lErr := LoadLocalVEK(dataDir, manifest.VaultID); lErr == nil && ok {
+		if kr, vErr := verifyAndBuildKeyring(manifest, cachedVEK); vErr == nil {
+			return VaultInspection{
+				State:    VaultUnlocked,
+				Manifest: manifest,
+				Keyring:  kr,
+				VaultID:  manifest.VaultID,
+			}
+		}
+	}
+
+	if !preset.IsEmpty() {
+		if kr, uErr := unwrapManifest(manifest, preset); uErr == nil {
+			_ = SaveLocalVEK(dataDir, manifest.VaultID, kr.vek)
+			return VaultInspection{
+				State:    VaultUnlocked,
+				Manifest: manifest,
+				Keyring:  kr,
+				VaultID:  manifest.VaultID,
+			}
+		}
+	}
+
+	return VaultInspection{
+		State:    VaultLocked,
+		Manifest: manifest,
+		VaultID:  manifest.VaultID,
+	}
+}
+
+// InspectSyncFolder performs an authoritative read-only check on rawSyncDir against dataDir,
+// validating manifest.json and verifying any cached local VEK against key_commitment.
+func InspectSyncFolder(dataDir, rawSyncDir string) VaultInspection {
+	dir := config.NormalizeDataDirPath(rawSyncDir)
+	if dir == "" {
+		return VaultInspection{State: VaultEmpty}
+	}
+	insp := inspectVault(context.Background(), NewLocalDirTransport(dir), dataDir, UnlockCredential{})
+	if insp.Keyring != nil {
+		insp.Keyring.zeroize()
+		insp.Keyring = nil
+	}
+	return insp
+}
+
+// New constructs an E2EE Sync Folder Manager. Call Start(ctx) to run background debounced pushing
+// and polling, or call SyncNow(ctx) directly for deterministic one-shot CLI/test synchronization.
 func New(opts Options) (*Manager, error) {
 	if opts.Store == nil {
 		return nil, fmt.Errorf("syncfolder: SQLStore is required")
@@ -68,32 +147,57 @@ func New(opts Options) (*Manager, error) {
 	if snapThresh <= 0 {
 		snapThresh = defaultSnapshotThreshold
 	}
+	kdf := DefaultArgon2Params
+	if opts.KDFParams != nil {
+		if err := validateArgon2Params(*opts.KDFParams); err != nil {
+			return nil, err
+		}
+		kdf = *opts.KDFParams
+	}
 
+	presetSecret := opts.Passphrase
+	if presetSecret == "" {
+		presetSecret = os.Getenv(config.EnvSyncPassphrase)
+	}
+
+	dataDir := config.NormalizeDataDirPath(opts.DataDir)
 	syncDir := config.NormalizeDataDirPath(opts.SyncDir)
-	enabled := syncDir != ""
+	enabled := syncDir != "" || opts.Transport != nil
+
+	var tr Transport
+	if opts.Transport != nil {
+		tr = opts.Transport
+	} else if syncDir != "" {
+		tr = NewLocalDirTransport(syncDir)
+	}
 
 	m := &Manager{
 		store:             opts.Store,
-		dataDir:           config.NormalizeDataDirPath(opts.DataDir),
+		dataDir:           dataDir,
 		deviceID:          devID,
+		kdfParams:         kdf,
+		presetCred:        AutoCredential(presetSecret),
+		customTransport:   opts.Transport,
 		debounceDelay:     debounce,
 		pollInterval:      poll,
 		snapshotThreshold: snapThresh,
 		onRemoteApplied:   opts.OnRemoteApplied,
 		onStatusChange:    opts.OnStatusChange,
 		syncDir:           syncDir,
+		transport:         tr,
 		enabled:           enabled,
 		wakeCh:            make(chan struct{}, 1),
 		status: SyncStatus{
 			Enabled:      enabled,
+			Encrypted:    enabled,
 			SyncDir:      syncDir,
-			LocalDataDir: config.NormalizeDataDirPath(opts.DataDir),
+			LocalDataDir: dataDir,
 			DeviceID:     devID,
 			State:        StateDisabled,
 		},
 	}
+
 	if enabled {
-		m.status.State = StateIdle
 		if vid, err := opts.Store.GetSyncMeta(context.Background(), db.SyncMetaVaultID); err == nil && vid != "" {
 			m.status.VaultID = vid
 		}
@@ -102,6 +206,7 @@ func New(opts Options) (*Manager, error) {
 				m.status.LastSyncedAt = ts
 			}
 		}
+		m.probeStartupLockState(context.Background())
 		_ = opts.Store.EnableSyncCapture(context.Background(), devID)
 	} else {
 		opts.Store.DisableSyncCapture()
@@ -110,8 +215,39 @@ func New(opts Options) (*Manager, error) {
 	return m, nil
 }
 
-// OpenForDataDir loads <dataDir>/sync.json (honoring MOTE_SYNC_DIR) and constructs a Manager
-// bound to store. Used uniformly across desktop, local server, CLI, and MCP entrypoints.
+func (m *Manager) probeStartupLockState(ctx context.Context) {
+	insp := inspectVault(ctx, m.transport, m.dataDir, m.presetCred)
+	switch insp.State {
+	case VaultUnlocked:
+		m.keyring = insp.Keyring
+		m.status.VaultID = insp.VaultID
+		m.status.Locked = false
+		m.status.LastError = ""
+		m.status.State = StateIdle
+	case VaultLocked:
+		m.status.VaultID = insp.VaultID
+		m.status.Locked = true
+		m.status.LastError = ""
+		m.status.State = StateLocked
+	case VaultEmpty:
+		if !m.presetCred.IsEmpty() {
+			m.status.Locked = false
+			m.status.State = StateIdle
+		} else {
+			m.status.Locked = true
+			m.status.State = StateLocked
+		}
+	case VaultInvalid:
+		m.status.Locked = false
+		m.status.State = StateError
+		if insp.Err != nil {
+			m.status.LastError = insp.Err.Error()
+		}
+	}
+}
+
+// OpenForDataDir loads <dataDir>/sync.json (honoring MOTE_SYNC_DIR and MOTE_SYNC_PASSPHRASE)
+// and constructs a Manager bound to store.
 func OpenForDataDir(store *db.SQLStore, dataDir string, onRemoteApplied func(SyncReport)) (*Manager, error) {
 	syncCfg := config.LoadSyncConfig(dataDir)
 	syncDir := ""
@@ -122,6 +258,7 @@ func OpenForDataDir(store *db.SQLStore, dataDir string, onRemoteApplied func(Syn
 		Store:           store,
 		DataDir:         dataDir,
 		SyncDir:         syncDir,
+		Passphrase:      os.Getenv(config.EnvSyncPassphrase),
 		OnRemoteApplied: onRemoteApplied,
 	})
 }
@@ -131,20 +268,253 @@ func OpenForDataDir(store *db.SQLStore, dataDir string, onRemoteApplied func(Syn
 func StatusFromConfig(dataDir string) SyncStatus {
 	cfg := config.LoadSyncConfig(dataDir)
 	devID, _ := config.LoadOrCreateDeviceID()
+	cleanDataDir := config.NormalizeDataDirPath(dataDir)
 	st := SyncStatus{
 		Enabled:      cfg.Enabled,
+		Encrypted:    cfg.Enabled,
 		SyncDir:      cfg.SyncDir,
-		LocalDataDir: config.NormalizeDataDirPath(dataDir),
+		LocalDataDir: cleanDataDir,
 		DeviceID:     devID,
 		State:        StateDisabled,
 	}
-	if cfg.Enabled {
+	if !cfg.Enabled || cfg.SyncDir == "" {
+		return st
+	}
+	insp := InspectSyncFolder(cleanDataDir, cfg.SyncDir)
+	st.VaultID = insp.VaultID
+	if st.VaultID != "" {
+		st.PendingRecoveryKey = LoadPendingRecoveryKey(cleanDataDir, st.VaultID)
+	}
+	switch insp.State {
+	case VaultUnlocked:
+		st.Locked = false
 		st.State = StateIdle
+	case VaultInvalid:
+		st.Locked = false
+		st.State = StateError
+		if insp.Err != nil {
+			st.LastError = insp.Err.Error()
+		}
+	default:
+		st.Locked = true
+		st.State = StateLocked
 	}
 	return st
 }
 
-// Start launches the background sync loop (debounced local push + periodic remote pull).
+// ConfigureDiskSyncWithCredential initializes or unlocks an encrypted sync folder on disk and
+// persists <dataDir>/sync.json + <dataDir>/keys/<vault_id>.key when no live Manager is attached.
+func ConfigureDiskSyncWithCredential(ctx context.Context, dataDir, rawSyncDir string, cred UnlockCredential, kdfOverride *Argon2Params) (savedDir, recoveryKey string, err error) {
+	validDir, err := config.ValidateSyncDirCandidate(dataDir, rawSyncDir)
+	if err != nil {
+		return "", "", err
+	}
+	if err := os.MkdirAll(validDir, 0o755); err != nil {
+		return "", "", fmt.Errorf("create sync folder: %w", err)
+	}
+	kdf := DefaultArgon2Params
+	if kdfOverride != nil {
+		if err := validateArgon2Params(*kdfOverride); err != nil {
+			return "", "", err
+		}
+		kdf = *kdfOverride
+	}
+	tr := NewLocalDirTransport(validDir)
+	_, kr, recKey, err := prepareVaultSession(ctx, tr, dataDir, cred, AutoCredential(os.Getenv(config.EnvSyncPassphrase)), kdf)
+	if kr != nil {
+		kr.zeroize()
+	}
+	if err != nil {
+		return "", "", err
+	}
+	saved, err := config.SaveSyncConfig(dataDir, config.SyncConfig{
+		SyncDir: validDir,
+		Enabled: true,
+	})
+	if err != nil {
+		return "", "", err
+	}
+	return saved.SyncDir, recKey, nil
+}
+
+// UnlockDiskSyncWithCredential unlocks the configured sync folder on disk when no live Manager is attached.
+func UnlockDiskSyncWithCredential(ctx context.Context, dataDir string, cred UnlockCredential) error {
+	cfg := config.LoadSyncConfig(dataDir)
+	if !cfg.Enabled || cfg.SyncDir == "" {
+		return fmt.Errorf("sync folder is not configured")
+	}
+	tr := NewLocalDirTransport(cfg.SyncDir)
+	raw, err := tr.ReadManifest(ctx)
+	if err != nil {
+		return fmt.Errorf("read manifest.json: %w", err)
+	}
+	manifest, err := parseAndValidateManifest(raw)
+	if err != nil {
+		return err
+	}
+	kr, err := unwrapManifest(manifest, cred)
+	if err != nil {
+		return err
+	}
+	defer kr.zeroize()
+	return SaveLocalVEK(dataDir, manifest.VaultID, kr.vek)
+}
+
+// LockDiskSync removes the local cached VEK for the configured sync folder when no live Manager is attached.
+func LockDiskSync(dataDir string) error {
+	cfg := config.LoadSyncConfig(dataDir)
+	if !cfg.Enabled || cfg.SyncDir == "" {
+		return nil
+	}
+	insp := InspectSyncFolder(dataDir, cfg.SyncDir)
+	if insp.VaultID == "" {
+		return nil
+	}
+	return DeleteLocalVEK(dataDir, insp.VaultID)
+}
+
+// AcknowledgeDiskRecoveryKey clears the locally staged pending recovery key when no live Manager is attached.
+func AcknowledgeDiskRecoveryKey(dataDir string) error {
+	cfg := config.LoadSyncConfig(dataDir)
+	if !cfg.Enabled || cfg.SyncDir == "" {
+		return nil
+	}
+	insp := InspectSyncFolder(dataDir, cfg.SyncDir)
+	if insp.VaultID == "" {
+		return nil
+	}
+	return DeletePendingRecoveryKey(dataDir, insp.VaultID)
+}
+
+// ChangeDiskSyncPassphrase rotates the sync passphrase in manifest.json in O(1) when no live Manager is attached.
+func ChangeDiskSyncPassphrase(ctx context.Context, dataDir, newPassphrase string, rotateRecovery bool, kdfOverride *Argon2Params) (string, error) {
+	cfg := config.LoadSyncConfig(dataDir)
+	if !cfg.Enabled || cfg.SyncDir == "" {
+		return "", fmt.Errorf("sync folder is not configured")
+	}
+	kdf := DefaultArgon2Params
+	if kdfOverride != nil {
+		if err := validateArgon2Params(*kdfOverride); err != nil {
+			return "", err
+		}
+		kdf = *kdfOverride
+	}
+	tr := NewLocalDirTransport(cfg.SyncDir)
+	insp := inspectVault(ctx, tr, dataDir, UnlockCredential{})
+	if insp.Keyring != nil {
+		defer insp.Keyring.zeroize()
+	}
+	if insp.State == VaultInvalid {
+		return "", insp.Err
+	}
+	if insp.State != VaultUnlocked || insp.Manifest == nil || insp.Keyring == nil {
+		return "", ErrSyncLocked
+	}
+	updated, newRecKey, err := rewrapManifestPassphrase(insp.Manifest, insp.Keyring.vek, newPassphrase, rotateRecovery, kdf)
+	if err != nil {
+		return "", err
+	}
+	encoded, err := encodeManifestBytes(updated)
+	if err != nil {
+		return "", err
+	}
+	if err := tr.WriteManifest(ctx, encoded); err != nil {
+		return "", fmt.Errorf("write manifest.json: %w", err)
+	}
+	if newRecKey != "" {
+		_ = SavePendingRecoveryKey(dataDir, updated.VaultID, newRecKey)
+	}
+	return newRecKey, nil
+}
+
+// prepareVaultSession reads & unlocks an existing encrypted manifest or initializes a brand-new
+// encrypted manifest in tr, persisting the unwrapped VEK (and pending recovery key for new vaults).
+func prepareVaultSession(ctx context.Context, tr Transport, dataDir string, cred, preset UnlockCredential, kdf Argon2Params) (manifest *Manifest, kr *vaultKeyring, recoveryKey string, err error) {
+	if err := tr.EnsureLayout(ctx); err != nil {
+		return nil, nil, "", err
+	}
+
+	// If an explicit credential was provided and a manifest exists, validate it explicitly BEFORE falling back to cached VEK.
+	insp := inspectVault(ctx, tr, dataDir, UnlockCredential{})
+	switch insp.State {
+	case VaultInvalid:
+		return nil, nil, "", insp.Err
+	case VaultUnlocked, VaultLocked:
+		manifest = insp.Manifest
+		if !cred.IsEmpty() {
+			if insp.Keyring != nil {
+				insp.Keyring.zeroize()
+			}
+			kr, err = unwrapManifest(manifest, cred)
+			if err != nil {
+				return nil, nil, "", err
+			}
+			if err := SaveLocalVEK(dataDir, manifest.VaultID, kr.vek); err != nil {
+				kr.zeroize()
+				return nil, nil, "", err
+			}
+			return manifest, kr, "", nil
+		}
+		if insp.State == VaultUnlocked && insp.Keyring != nil {
+			return manifest, insp.Keyring, "", nil
+		}
+		if !preset.IsEmpty() {
+			kr, err = unwrapManifest(manifest, preset)
+			if err != nil {
+				return nil, nil, "", err
+			}
+			if err := SaveLocalVEK(dataDir, manifest.VaultID, kr.vek); err != nil {
+				kr.zeroize()
+				return nil, nil, "", err
+			}
+			return manifest, kr, "", nil
+		}
+		return manifest, nil, "", ErrSyncLocked
+	case VaultEmpty:
+		passCred := cred
+		if passCred.IsEmpty() {
+			passCred = preset
+		}
+		if passCred.EffectiveKind() == CredentialRecovery && !passCred.IsEmpty() {
+			return nil, nil, "", fmt.Errorf("cannot initialize a new sync folder with a recovery key; provide a passphrase")
+		}
+		if err := validatePassphrase(passCred.Secret); err != nil {
+			return nil, nil, "", err
+		}
+		vek, gErr := generateVEK()
+		if gErr != nil {
+			return nil, nil, "", gErr
+		}
+		vaultID := model.NewUUIDv7()
+		manifest, recoveryKey, err = createEncryptedManifest(vaultID, vek, passCred.Secret, kdf)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		kr, err = newVaultKeyring(vek, vaultID)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		encoded, err := encodeManifestBytes(manifest)
+		if err != nil {
+			kr.zeroize()
+			return nil, nil, "", err
+		}
+		if err := tr.WriteManifest(ctx, encoded); err != nil {
+			kr.zeroize()
+			return nil, nil, "", fmt.Errorf("write manifest.json: %w", err)
+		}
+		if err := SaveLocalVEK(dataDir, vaultID, vek); err != nil {
+			kr.zeroize()
+			return nil, nil, "", err
+		}
+		_ = SavePendingRecoveryKey(dataDir, vaultID, recoveryKey)
+		return manifest, kr, recoveryKey, nil
+	default:
+		return nil, nil, "", fmt.Errorf("unexpected vault inspection state")
+	}
+}
+
+// Start launches the background sync loop (debounced local push + periodic remote pull/unlock probe).
 func (m *Manager) Start(ctx context.Context) {
 	m.mu.Lock()
 	if m.started || m.closed {
@@ -188,6 +558,12 @@ func (m *Manager) Close() {
 		defer cancel()
 		_, _ = m.FlushOutbox(flushCtx)
 	}
+	m.mu.Lock()
+	if m.keyring != nil {
+		m.keyring.zeroize()
+		m.keyring = nil
+	}
+	m.mu.Unlock()
 }
 
 // Status returns a thread-safe snapshot of the current Sync Folder status.
@@ -195,9 +571,14 @@ func (m *Manager) Status() SyncStatus {
 	m.mu.RLock()
 	st := m.status
 	m.mu.RUnlock()
-	if st.Enabled && m.store != nil {
-		if n, err := m.store.CountSyncOutbox(context.Background()); err == nil {
-			st.PendingOps = n
+	if st.Enabled {
+		if m.store != nil {
+			if n, err := m.store.CountSyncOutbox(context.Background()); err == nil {
+				st.PendingOps = n
+			}
+		}
+		if st.VaultID != "" {
+			st.PendingRecoveryKey = LoadPendingRecoveryKey(m.dataDir, st.VaultID)
 		}
 	}
 	return st
@@ -210,6 +591,13 @@ func (m *Manager) Enabled() bool {
 	return m.enabled
 }
 
+// Locked reports whether the configured Sync Folder is currently awaiting unlock on this machine.
+func (m *Manager) Locked() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.enabled && m.status.Locked
+}
+
 // SyncDir returns the active Sync Folder path (empty when local-only).
 func (m *Manager) SyncDir() string {
 	m.mu.RLock()
@@ -217,10 +605,29 @@ func (m *Manager) SyncDir() string {
 	return m.syncDir
 }
 
-// Reconfigure live-switches or disables the Sync Folder without restarting Mote or moving mote.db.
-// Validates the target folder and manifest BEFORE persisting <data_dir>/sync.json or mutating active state,
-// then immediately performs an initial sync pass when enabled.
+// AcknowledgeRecoveryKey removes the locally staged pending recovery key after the user confirms saving it.
+func (m *Manager) AcknowledgeRecoveryKey() error {
+	m.mu.RLock()
+	vaultID := m.status.VaultID
+	m.mu.RUnlock()
+	if vaultID == "" {
+		return nil
+	}
+	if err := DeletePendingRecoveryKey(m.dataDir, vaultID); err != nil {
+		return err
+	}
+	m.emitStatus()
+	return nil
+}
+
+// Reconfigure live-switches or disables the Sync Folder using the cached local key or preset passphrase.
 func (m *Manager) Reconfigure(ctx context.Context, rawSyncDir string) (*SyncReport, error) {
+	return m.ReconfigureWithCredential(ctx, rawSyncDir, UnlockCredential{})
+}
+
+// ReconfigureWithCredential live-switches or initializes an encrypted Sync Folder using cred.
+// Validates the target folder and credentials BEFORE persisting <data_dir>/sync.json.
+func (m *Manager) ReconfigureWithCredential(ctx context.Context, rawSyncDir string, cred UnlockCredential) (*SyncReport, error) {
 	trimmed := strings.TrimSpace(rawSyncDir)
 	if trimmed == "" {
 		return nil, m.Disconnect(ctx)
@@ -233,9 +640,18 @@ func (m *Manager) Reconfigure(ctx context.Context, rawSyncDir string) (*SyncRepo
 	if err := os.MkdirAll(validDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create sync folder: %w", err)
 	}
-	// Verify or initialize manifest BEFORE persisting sync.json so a corrupt/incomplete target
-	// never breaks an existing working configuration.
-	if _, err := ensureManifest(validDir, m.deviceID); err != nil {
+
+	tr := Transport(NewLocalDirTransport(validDir))
+	if m.customTransport != nil {
+		tr = m.customTransport
+	}
+
+	m.mu.RLock()
+	preset := m.presetCred
+	m.mu.RUnlock()
+
+	manifest, kr, recKey, err := prepareVaultSession(ctx, tr, m.dataDir, cred, preset, m.kdfParams)
+	if err != nil {
 		return nil, err
 	}
 
@@ -244,6 +660,7 @@ func (m *Manager) Reconfigure(ctx context.Context, rawSyncDir string) (*SyncRepo
 		Enabled: true,
 	})
 	if err != nil {
+		kr.zeroize()
 		return nil, err
 	}
 
@@ -256,18 +673,23 @@ func (m *Manager) Reconfigure(ctx context.Context, rawSyncDir string) (*SyncRepo
 		}
 	}
 	changedDir := prevDir != "" && !config.SameDataDirPath(prevDir, saved.SyncDir)
+	if m.keyring != nil {
+		m.keyring.zeroize()
+	}
 	m.syncDir = saved.SyncDir
+	m.transport = tr
 	m.enabled = true
+	m.keyring = kr
 	m.status.Enabled = true
+	m.status.Encrypted = true
+	m.status.Locked = false
 	m.status.SyncDir = saved.SyncDir
+	m.status.VaultID = manifest.VaultID
 	m.status.LastError = ""
 	m.status.State = StateIdle
 	m.mu.Unlock()
 
 	if changedDir {
-		// Switching to a different Sync Folder clears applied remote file cursors while preserving
-		// sync_entity_state, sync_tombstones, and sync_outbox; force_seed_all ensures all local entities
-		// seed cleanly into the newly selected target folder.
 		_ = m.store.ResetSyncBookkeeping(ctx)
 		_ = m.store.SetSyncMeta(ctx, db.SyncMetaForceSeedAll, "1")
 	}
@@ -276,11 +698,152 @@ func (m *Manager) Reconfigure(ctx context.Context, rawSyncDir string) (*SyncRepo
 	m.syncMu.Unlock()
 
 	m.emitStatus()
+	rep, syncErr := m.SyncNow(ctx)
+	if recKey != "" {
+		if rep == nil {
+			rep = &SyncReport{
+				VaultID:  manifest.VaultID,
+				DeviceID: m.deviceID,
+				SyncDir:  saved.SyncDir,
+			}
+		}
+		rep.RecoveryKey = recKey
+	}
+	return rep, syncErr
+}
+
+// Unlock unwraps the active sync vault's VEK using a passphrase or recovery key, caches it locally,
+// and immediately runs a full synchronization pass to flush queued local edits and pull remote changes.
+func (m *Manager) Unlock(ctx context.Context, cred UnlockCredential) (*SyncReport, error) {
+	m.syncMu.Lock()
+	m.mu.RLock()
+	enabled := m.enabled
+	tr := m.transport
+	m.mu.RUnlock()
+	if !enabled || tr == nil {
+		m.syncMu.Unlock()
+		return nil, fmt.Errorf("sync folder is not configured")
+	}
+
+	raw, err := tr.ReadManifest(ctx)
+	if err != nil {
+		m.syncMu.Unlock()
+		return nil, fmt.Errorf("read manifest.json: %w", err)
+	}
+	manifest, err := parseAndValidateManifest(raw)
+	if err != nil {
+		m.syncMu.Unlock()
+		return nil, err
+	}
+	kr, err := unwrapManifest(manifest, cred)
+	if err != nil {
+		m.syncMu.Unlock()
+		return nil, err
+	}
+	if err := SaveLocalVEK(m.dataDir, manifest.VaultID, kr.vek); err != nil {
+		kr.zeroize()
+		m.syncMu.Unlock()
+		return nil, err
+	}
+
+	m.mu.Lock()
+	if m.keyring != nil {
+		m.keyring.zeroize()
+	}
+	m.keyring = kr
+	m.status.VaultID = manifest.VaultID
+	m.status.Locked = false
+	m.status.LastError = ""
+	m.status.State = StateIdle
+	m.mu.Unlock()
+	m.syncMu.Unlock()
+
+	m.emitStatus()
 	return m.SyncNow(ctx)
 }
 
+// Lock clears the cached local VEK from memory and <data_dir>/keys/ and transitions the Manager
+// into StateLocked. Local SQLite editing and sync_outbox capture remain active while Push/Pull pause.
+func (m *Manager) Lock(ctx context.Context) error {
+	m.syncMu.Lock()
+	defer m.syncMu.Unlock()
+
+	m.mu.RLock()
+	enabled := m.enabled
+	vaultID := m.status.VaultID
+	tr := m.transport
+	m.mu.RUnlock()
+
+	if !enabled {
+		return nil
+	}
+	if vaultID == "" && tr != nil {
+		if raw, err := tr.ReadManifest(ctx); err == nil {
+			if manifest, pErr := parseAndValidateManifest(raw); pErr == nil {
+				vaultID = manifest.VaultID
+			}
+		}
+	}
+	if vaultID != "" {
+		if err := DeleteLocalVEK(m.dataDir, vaultID); err != nil {
+			return err
+		}
+	}
+
+	m.mu.Lock()
+	if m.keyring != nil {
+		m.keyring.zeroize()
+		m.keyring = nil
+	}
+	m.presetCred = UnlockCredential{}
+	m.status.Locked = true
+	m.status.LastError = ""
+	m.status.State = StateLocked
+	m.mu.Unlock()
+
+	m.emitStatus()
+	return nil
+}
+
+// ChangePassphrase re-wraps the existing VEK inside manifest.json in O(1) without re-encrypting
+// any historical OpLog chunks, snapshots, or blobs. Optionally rotates the Recovery Key slot as well.
+func (m *Manager) ChangePassphrase(ctx context.Context, newPassphrase string, rotateRecovery bool) (string, error) {
+	m.syncMu.Lock()
+	defer m.syncMu.Unlock()
+
+	m.mu.RLock()
+	enabled := m.enabled
+	tr := m.transport
+	m.mu.RUnlock()
+	if !enabled || tr == nil {
+		return "", fmt.Errorf("sync folder is not configured")
+	}
+
+	manifest, kr, err := m.ensureActiveKeyringLocked(ctx, tr)
+	if err != nil {
+		return "", err
+	}
+
+	updated, newRecKey, err := rewrapManifestPassphrase(manifest, kr.vek, newPassphrase, rotateRecovery, m.kdfParams)
+	if err != nil {
+		return "", err
+	}
+	encoded, err := encodeManifestBytes(updated)
+	if err != nil {
+		return "", err
+	}
+	if err := tr.WriteManifest(ctx, encoded); err != nil {
+		return "", fmt.Errorf("write manifest.json: %w", err)
+	}
+	if newRecKey != "" {
+		_ = SavePendingRecoveryKey(m.dataDir, updated.VaultID, newRecKey)
+		m.emitStatus()
+	}
+	return newRecKey, nil
+}
+
 // Disconnect disables folder synchronization and returns Mote to local-only mode (~/.mote)
-// without deleting any local notes or any files already written to the Sync Folder.
+// without deleting any local notes or any encrypted files already written to the Sync Folder.
 func (m *Manager) Disconnect(ctx context.Context) error {
 	if _, err := config.SaveSyncConfig(m.dataDir, config.SyncConfig{
 		SyncDir: "",
@@ -294,10 +857,18 @@ func (m *Manager) Disconnect(ctx context.Context) error {
 	_ = m.store.SetSyncMeta(ctx, db.SyncMetaDisconnectedAt, strconv.FormatInt(time.Now().UnixMilli(), 10))
 	m.mu.Lock()
 	m.syncDir = ""
+	m.transport = nil
 	m.enabled = false
+	if m.keyring != nil {
+		m.keyring.zeroize()
+		m.keyring = nil
+	}
 	m.status.Enabled = false
+	m.status.Encrypted = false
+	m.status.Locked = false
 	m.status.SyncDir = ""
 	m.status.VaultID = ""
+	m.status.PendingRecoveryKey = ""
 	m.status.LastError = ""
 	m.status.PendingOps = 0
 	m.status.State = StateDisabled
@@ -308,9 +879,72 @@ func (m *Manager) Disconnect(ctx context.Context) error {
 	return nil
 }
 
-// FlushOutbox pushes any pending local sync_outbox entries (and missing local blobs) into <sync_dir>
-// without running a full remote pull. Returns immediately in O(1) when sync_outbox is empty so
-// read-only direct CLI invocations do zero sync-folder I/O.
+// ensureActiveKeyringLocked validates manifest.json (or initializes it if presetCred is set)
+// and guarantees m.keyring is ready for encrypted Push/Pull. Returns ErrSyncLocked if locked.
+func (m *Manager) ensureActiveKeyringLocked(ctx context.Context, tr Transport) (*Manifest, *vaultKeyring, error) {
+	if err := tr.EnsureLayout(ctx); err != nil {
+		return nil, nil, err
+	}
+
+	m.mu.RLock()
+	curKR := m.keyring
+	preset := m.presetCred
+	m.mu.RUnlock()
+
+	// Fast path: manifest exists and matches our in-memory keyring commitment.
+	if curKR != nil {
+		if raw, rErr := tr.ReadManifest(ctx); rErr == nil {
+			manifest, pErr := parseAndValidateManifest(raw)
+			if pErr != nil {
+				return nil, nil, pErr
+			}
+			if curKR.vaultID == manifest.VaultID && curKR.KeyCommitment() == manifest.Encryption.KeyCommitment {
+				return manifest, curKR, nil
+			}
+		}
+	}
+
+	insp := inspectVault(ctx, tr, m.dataDir, preset)
+	switch insp.State {
+	case VaultInvalid:
+		return nil, nil, insp.Err
+	case VaultUnlocked:
+		m.mu.Lock()
+		if m.keyring != nil {
+			m.keyring.zeroize()
+		}
+		m.keyring = insp.Keyring
+		m.status.VaultID = insp.VaultID
+		m.status.Locked = false
+		m.mu.Unlock()
+		return insp.Manifest, insp.Keyring, nil
+	case VaultEmpty:
+		if preset.IsEmpty() {
+			return nil, nil, ErrSyncLocked
+		}
+		manifest, kr, _, pErr := prepareVaultSession(ctx, tr, m.dataDir, UnlockCredential{}, preset, m.kdfParams)
+		if pErr != nil {
+			return nil, nil, pErr
+		}
+		m.mu.Lock()
+		if m.keyring != nil {
+			m.keyring.zeroize()
+		}
+		m.keyring = kr
+		m.status.VaultID = manifest.VaultID
+		m.status.Locked = false
+		m.mu.Unlock()
+		return manifest, kr, nil
+	case VaultLocked:
+		m.setLockedState(insp.VaultID)
+		return insp.Manifest, nil, ErrSyncLocked
+	default:
+		return nil, nil, ErrSyncLocked
+	}
+}
+
+// FlushOutbox encrypts and pushes any pending local sync_outbox entries (and missing local blobs)
+// without running a full remote pull. Returns immediately in O(1) when sync_outbox is empty.
 func (m *Manager) FlushOutbox(ctx context.Context) (*SyncReport, error) {
 	m.syncMu.Lock()
 	defer m.syncMu.Unlock()
@@ -318,8 +952,9 @@ func (m *Manager) FlushOutbox(ctx context.Context) (*SyncReport, error) {
 	m.mu.RLock()
 	enabled := m.enabled
 	syncDir := m.syncDir
+	tr := m.transport
 	m.mu.RUnlock()
-	if !enabled || syncDir == "" {
+	if !enabled || tr == nil {
 		return &SyncReport{}, nil
 	}
 
@@ -331,8 +966,16 @@ func (m *Manager) FlushOutbox(ctx context.Context) (*SyncReport, error) {
 		return &SyncReport{}, nil
 	}
 
-	manifest, err := ensureManifest(syncDir, m.deviceID)
+	manifest, kr, err := m.ensureActiveKeyringLocked(ctx, tr)
 	if err != nil {
+		if errors.Is(err, ErrSyncLocked) {
+			vid := ""
+			if manifest != nil {
+				vid = manifest.VaultID
+			}
+			m.setLockedState(vid)
+			return nil, ErrSyncLocked
+		}
 		m.recordError(err)
 		return nil, err
 	}
@@ -342,11 +985,11 @@ func (m *Manager) FlushOutbox(ctx context.Context) (*SyncReport, error) {
 		DeviceID: m.deviceID,
 		SyncDir:  syncDir,
 	}
-	if err := m.pushOutboxLocked(ctx, syncDir, rep); err != nil {
+	if err := m.pushOutboxLocked(ctx, tr, manifest.VaultID, kr, rep); err != nil {
 		m.recordError(err)
 		return rep, err
 	}
-	pushedBlobs, _, malformedBlobs, err := syncBlobs(ctx, m.store, m.dataDir, syncDir)
+	pushedBlobs, _, malformedBlobs, err := syncBlobs(ctx, m.store, m.dataDir, tr, manifest.VaultID, kr)
 	rep.SkippedMalformed += malformedBlobs
 	if err != nil {
 		m.recordError(err)
@@ -356,14 +999,7 @@ func (m *Manager) FlushOutbox(ctx context.Context) (*SyncReport, error) {
 	return rep, nil
 }
 
-// SyncNow executes a complete serialized synchronization pass:
-//  1. Ensure/validate <sync_dir>/manifest.json
-//  2. Reconcile any local edits/deletes made while sync was temporarily disconnected
-//  3. Pull & apply any new remote snapshots and remote device OpLog chunks (idempotent, verified)
-//  4. Seed initial baseline for any local-only entities not yet represented in sync_entity_state
-//  5. Coalesce & flush local sync_outbox into a single immutable gzipped JSONL chunk
-//  6. Sync immutable CAS blobs bidirectionally (<data_dir>/assets ↔ <sync_dir>/blobs)
-//  7. Compact a fresh snapshot if total chunk count exceeds SnapshotThreshold
+// SyncNow executes a complete serialized E2EE synchronization pass.
 func (m *Manager) SyncNow(ctx context.Context) (*SyncReport, error) {
 	m.syncMu.Lock()
 	defer m.syncMu.Unlock()
@@ -371,30 +1007,38 @@ func (m *Manager) SyncNow(ctx context.Context) (*SyncReport, error) {
 	m.mu.RLock()
 	enabled := m.enabled
 	syncDir := m.syncDir
+	tr := m.transport
 	m.mu.RUnlock()
 
-	if !enabled || syncDir == "" {
+	if !enabled || tr == nil {
 		return &SyncReport{}, nil
 	}
 
-	m.setState(StateSyncing, "")
-
-	manifest, err := ensureManifest(syncDir, m.deviceID)
+	manifest, kr, err := m.ensureActiveKeyringLocked(ctx, tr)
 	if err != nil {
+		if errors.Is(err, ErrSyncLocked) {
+			vid := ""
+			if manifest != nil {
+				vid = manifest.VaultID
+			}
+			m.setLockedState(vid)
+			return nil, ErrSyncLocked
+		}
 		m.recordError(err)
 		return nil, err
 	}
 
-	// If this local DB was previously bound to a different vault_id, clear old applied-file cursors
-	// while preserving sync_entity_state, sync_tombstones, and sync_outbox so local data is never
-	// silently overwritten and deletes never resurrect.
+	m.setState(StateSyncing, "")
+
 	prevVaultID, _ := m.store.GetSyncMeta(ctx, db.SyncMetaVaultID)
 	if prevVaultID != "" && prevVaultID != manifest.VaultID {
 		_ = m.store.ResetSyncBookkeeping(ctx)
 		_ = m.store.SetSyncMeta(ctx, db.SyncMetaForceSeedAll, "1")
 	}
 	_ = m.store.SetSyncMeta(ctx, db.SyncMetaVaultID, manifest.VaultID)
-	_ = m.store.SetSyncMeta(ctx, db.SyncMetaLastSyncDir, syncDir)
+	if syncDir != "" {
+		_ = m.store.SetSyncMeta(ctx, db.SyncMetaLastSyncDir, syncDir)
+	}
 
 	rep := &SyncReport{
 		VaultID:  manifest.VaultID,
@@ -402,9 +1046,6 @@ func (m *Manager) SyncNow(ctx context.Context) (*SyncReport, error) {
 		SyncDir:  syncDir,
 	}
 
-	// 0. If the user edited or deleted notes locally while disconnected, capture those changes
-	// into sync_outbox (advancing head_hlc with BaseHLC = prior synced head) BEFORE pulling remote
-	// chunks so concurrent remote edits trigger conflict preservation instead of silent overwrite.
 	if discRaw, _ := m.store.GetSyncMeta(ctx, db.SyncMetaDisconnectedAt); discRaw != "" {
 		discAt, _ := strconv.ParseInt(discRaw, 10, 64)
 		if err := m.reconcileOfflineChangesLocked(ctx, discAt); err != nil {
@@ -414,28 +1055,23 @@ func (m *Manager) SyncNow(ctx context.Context) (*SyncReport, error) {
 		_ = m.store.SetSyncMeta(ctx, db.SyncMetaDisconnectedAt, "")
 	}
 
-	// 1. Pull remote snapshots + remote device chunks FIRST so joining an existing vault
-	// hydrates before we decide which local entities need initial baseline seeding.
-	pulledKeys, err := m.pullRemoteLocked(ctx, syncDir, rep)
+	pulledKeys, err := m.pullRemoteLocked(ctx, tr, manifest.VaultID, kr, rep)
 	if err != nil {
 		m.recordError(err)
 		return rep, err
 	}
 
-	// 2. One-time initial baseline seed for pre-existing local entities (or full re-seed when switching vaults).
 	if err := m.seedBaselineIfNeededLocked(ctx, rep, pulledKeys); err != nil {
 		m.recordError(err)
 		return rep, err
 	}
 
-	// 3. Flush local outbox into an immutable gzipped JSONL chunk.
-	if err := m.pushOutboxLocked(ctx, syncDir, rep); err != nil {
+	if err := m.pushOutboxLocked(ctx, tr, manifest.VaultID, kr, rep); err != nil {
 		m.recordError(err)
 		return rep, err
 	}
 
-	// 4. Bidirectional immutable CAS blob sync.
-	pushedBlobs, pulledBlobs, malformedBlobs, err := syncBlobs(ctx, m.store, m.dataDir, syncDir)
+	pushedBlobs, pulledBlobs, malformedBlobs, err := syncBlobs(ctx, m.store, m.dataDir, tr, manifest.VaultID, kr)
 	rep.SkippedMalformed += malformedBlobs
 	if err != nil {
 		m.recordError(err)
@@ -444,8 +1080,7 @@ func (m *Manager) SyncNow(ctx context.Context) (*SyncReport, error) {
 	rep.BlobsPushed = pushedBlobs
 	rep.BlobsPulled = pulledBlobs
 
-	// 5. Optional periodic snapshot compaction (non-fatal if skipped).
-	m.maybeCompactSnapshotLocked(ctx, syncDir, manifest.VaultID, rep)
+	m.maybeCompactSnapshotLocked(ctx, tr, manifest.VaultID, kr, rep)
 
 	pending, _ := m.store.CountSyncOutbox(ctx)
 	nowMs := time.Now().UnixMilli()
@@ -453,6 +1088,8 @@ func (m *Manager) SyncNow(ctx context.Context) (*SyncReport, error) {
 
 	m.mu.Lock()
 	m.status.VaultID = manifest.VaultID
+	m.status.Encrypted = true
+	m.status.Locked = false
 	m.status.State = StateIdle
 	m.status.LastSyncedAt = nowMs
 	m.status.LastError = ""
@@ -460,6 +1097,7 @@ func (m *Manager) SyncNow(ctx context.Context) (*SyncReport, error) {
 	m.status.LastPushedOps = rep.PushedOps
 	m.status.LastPulledOps = rep.PulledOps
 	m.status.LastConflicts = rep.ConflictsSaved
+	m.status.PendingRecoveryKey = LoadPendingRecoveryKey(m.dataDir, manifest.VaultID)
 	stSnap := m.status
 	onStatus := m.onStatusChange
 	onRemote := m.onRemoteApplied
@@ -485,8 +1123,9 @@ func (m *Manager) notifyLocalWrite() {
 	m.mu.RLock()
 	enabled := m.enabled
 	closed := m.closed
+	locked := m.status.Locked
 	m.mu.RUnlock()
-	if !enabled || closed {
+	if !enabled || closed || locked {
 		return
 	}
 	m.signalWake()
@@ -497,6 +1136,46 @@ func (m *Manager) signalWake() {
 	case m.wakeCh <- struct{}{}:
 	default:
 	}
+}
+
+// pollTick runs periodic background sync, and while Locked performs a lightweight read-only probe
+// so cross-process CLI/MCP unlocks (<data_dir>/keys/<vault_id>.key) or delayed cloud-drive
+// manifest.json arrivals self-heal automatically without requiring a manual restart.
+func (m *Manager) pollTick(ctx context.Context) {
+	m.mu.RLock()
+	enabled := m.enabled
+	locked := m.status.Locked
+	tr := m.transport
+	preset := m.presetCred
+	m.mu.RUnlock()
+	if !enabled || tr == nil {
+		return
+	}
+	if locked {
+		insp := inspectVault(ctx, tr, m.dataDir, preset)
+		switch insp.State {
+		case VaultUnlocked:
+			if insp.Keyring != nil {
+				insp.Keyring.zeroize()
+			}
+			_, _ = m.SyncNow(ctx)
+		case VaultLocked:
+			if insp.VaultID != "" {
+				m.mu.RLock()
+				curVID := m.status.VaultID
+				m.mu.RUnlock()
+				if curVID != insp.VaultID {
+					m.setLockedState(insp.VaultID)
+				}
+			}
+		case VaultInvalid:
+			if insp.Err != nil {
+				m.recordError(insp.Err)
+			}
+		}
+		return
+	}
+	_, _ = m.SyncNow(ctx)
 }
 
 func (m *Manager) runLoop(ctx context.Context, stopCh <-chan struct{}) {
@@ -522,10 +1201,7 @@ func (m *Manager) runLoop(ctx context.Context, stopCh <-chan struct{}) {
 	}
 	defer stopDebounce()
 
-	// Run an initial sync shortly after startup when enabled.
-	if m.Enabled() {
-		_, _ = m.SyncNow(ctx)
-	}
+	m.pollTick(ctx)
 
 	for {
 		select {
@@ -534,7 +1210,7 @@ func (m *Manager) runLoop(ctx context.Context, stopCh <-chan struct{}) {
 		case <-stopCh:
 			return
 		case <-m.wakeCh:
-			if !m.Enabled() {
+			if !m.Enabled() || m.Locked() {
 				continue
 			}
 			if debounceTimer == nil {
@@ -552,13 +1228,11 @@ func (m *Manager) runLoop(ctx context.Context, stopCh <-chan struct{}) {
 		case <-debounceC:
 			debounceTimer = nil
 			debounceC = nil
-			if m.Enabled() {
+			if m.Enabled() && !m.Locked() {
 				_, _ = m.SyncNow(ctx)
 			}
 		case <-pollTicker.C:
-			if m.Enabled() {
-				_, _ = m.SyncNow(ctx)
-			}
+			m.pollTick(ctx)
 		}
 	}
 }
@@ -567,6 +1241,26 @@ func (m *Manager) setState(state SyncState, errMsg string) {
 	m.mu.Lock()
 	m.status.State = state
 	m.status.LastError = errMsg
+	if state != StateLocked {
+		m.status.Locked = false
+	}
+	stSnap := m.status
+	onStatus := m.onStatusChange
+	m.mu.Unlock()
+	if onStatus != nil {
+		onStatus(stSnap)
+	}
+}
+
+func (m *Manager) setLockedState(vaultID string) {
+	m.mu.Lock()
+	if vaultID != "" {
+		m.status.VaultID = vaultID
+	}
+	m.status.Encrypted = true
+	m.status.Locked = true
+	m.status.State = StateLocked
+	m.status.LastError = ""
 	stSnap := m.status
 	onStatus := m.onStatusChange
 	m.mu.Unlock()
@@ -591,15 +1285,13 @@ func (m *Manager) emitStatus() {
 	}
 }
 
-func (m *Manager) pullRemoteLocked(ctx context.Context, syncDir string, rep *SyncReport) (map[string]struct{}, error) {
+func (m *Manager) pullRemoteLocked(ctx context.Context, tr Transport, vaultID string, kr *vaultKeyring, rep *SyncReport) (map[string]struct{}, error) {
 	pulledKeys := make(map[string]struct{})
 	appliedMap, err := m.store.ListSyncAppliedFiles(ctx)
 	if err != nil {
 		return pulledKeys, err
 	}
 
-	// Collect entity keys with unpushed local outbox mutations so snapshot replay distinguishes
-	// genuine concurrent local edits from normal compacted fast-forwards.
 	pendingLocal := make(map[string]struct{})
 	if outboxEntries, oErr := m.store.ListSyncOutbox(ctx, 10000); oErr == nil {
 		for _, e := range outboxEntries {
@@ -607,26 +1299,28 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, syncDir string, rep *Syn
 		}
 	}
 
-	// 1. Apply latest unapplied snapshot first (fast-path hydration for new devices).
-	snapsDir := filepath.Join(syncDir, "snapshots")
-	if entries, err := os.ReadDir(snapsDir); err == nil {
+	// 1. Apply latest unapplied encrypted snapshot (.motesnap) first.
+	if rawSnaps, err := tr.ListSnapshots(ctx); err == nil {
 		var snapFiles []string
-		for _, ent := range entries {
-			if ent.IsDir() || strings.HasPrefix(ent.Name(), ".") || !strings.HasSuffix(ent.Name(), ".json.gz") {
+		for _, name := range rawSnaps {
+			if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, SnapshotFileExt) {
 				continue
 			}
-			snapFiles = append(snapFiles, ent.Name())
+			snapFiles = append(snapFiles, name)
 		}
 		sort.Strings(snapFiles)
-		// Apply from newest valid snapshot backwards until one verifies cleanly.
 		for i := len(snapFiles) - 1; i >= 0; i-- {
 			name := snapFiles[i]
 			if _, done := appliedMap["_snapshots/"+name]; done {
 				break
 			}
-			fullPath := filepath.Join(snapsDir, name)
-			snap, shaHex, rErr := readVerifiedSnapshot(fullPath)
+			raw, rErr := tr.ReadSnapshot(ctx, name)
 			if rErr != nil {
+				rep.SkippedMalformed++
+				continue
+			}
+			snap, shaHex, dErr := decodeVerifiedSnapshot(raw, name, vaultID, kr)
+			if dErr != nil {
 				rep.SkippedMalformed++
 				continue
 			}
@@ -667,52 +1361,40 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, syncDir string, rep *Syn
 
 	lastSnapHLC, _ := m.store.GetSyncMeta(ctx, db.SyncMetaLastSnapshotHLC)
 
-	// 2. Scan ops/<device_id>/*.jsonl.gz across ALL devices (skipping already-applied chunks
-	// and historical chunks already subsumed by an applied snapshot).
-	opsRoot := filepath.Join(syncDir, "ops")
-	devEntries, err := os.ReadDir(opsRoot)
+	// 2. Scan ops/<device_id>/*.moteop across ALL devices.
+	devices, err := tr.ListDevices(ctx)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return pulledKeys, nil
-		}
 		return pulledKeys, err
 	}
 
 	type pendingChunk struct {
 		deviceID string
 		fileName string
-		fullPath string
 		chunkHLC string
 	}
 	var pending []pendingChunk
 
-	for _, devEnt := range devEntries {
-		if !devEnt.IsDir() || strings.HasPrefix(devEnt.Name(), ".") {
-			continue
-		}
-		devID := devEnt.Name()
-		chunkEntries, err := os.ReadDir(filepath.Join(opsRoot, devID))
+	for _, devID := range devices {
+		chunkFiles, err := tr.ListDeviceChunks(ctx, devID)
 		if err != nil {
 			continue
 		}
-		for _, chEnt := range chunkEntries {
-			if chEnt.IsDir() || strings.HasPrefix(chEnt.Name(), ".") || !strings.HasSuffix(chEnt.Name(), ".jsonl.gz") {
+		for _, chName := range chunkFiles {
+			if strings.HasPrefix(chName, ".") || !strings.HasSuffix(chName, ChunkFileExt) {
 				continue
 			}
-			key := devID + "/" + chEnt.Name()
+			key := devID + "/" + chName
 			if _, done := appliedMap[key]; done {
 				continue
 			}
 			pending = append(pending, pendingChunk{
 				deviceID: devID,
-				fileName: chEnt.Name(),
-				fullPath: filepath.Join(opsRoot, devID, chEnt.Name()),
-				chunkHLC: extractChunkHLC(chEnt.Name()),
+				fileName: chName,
+				chunkHLC: extractChunkHLC(chName),
 			})
 		}
 	}
 
-	// Sort deterministically by (HLC token in filename, deviceID, fileName) so cross-device causality replays cleanly.
 	sort.Slice(pending, func(i, j int) bool {
 		if cmp := db.CompareHLC(pending[i].chunkHLC, pending[j].chunkHLC); cmp != 0 {
 			return cmp < 0
@@ -727,8 +1409,6 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, syncDir string, rep *Syn
 		if err := ctx.Err(); err != nil {
 			return pulledKeys, err
 		}
-		// Skip historical chunks already completely subsumed by the applied snapshot so fresh joins
-		// do not replay superseded edits and fabricate bogus sync_conflict revisions.
 		if lastSnapHLC != "" && ch.chunkHLC != "" && db.CompareHLC(ch.chunkHLC, lastSnapHLC) <= 0 {
 			_ = m.store.WithSyncReplayTx(ctx, func(tx db.Tx) error {
 				return tx.(db.TxSyncOps).MarkSyncFileApplied(ctx, ch.deviceID, ch.fileName, "subsumed-by-snapshot", time.Now().UnixMilli())
@@ -736,9 +1416,13 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, syncDir string, rep *Syn
 			continue
 		}
 
-		ops, shaHex, rErr := readVerifiedChunk(ch.fullPath)
+		raw, rErr := tr.ReadChunk(ctx, ch.deviceID, ch.fileName)
 		if rErr != nil {
-			// Do NOT mark applied; cloud drive may still be downloading this chunk.
+			rep.SkippedMalformed++
+			continue
+		}
+		ops, shaHex, dErr := decodeVerifiedChunk(raw, ch.fileName, vaultID, ch.deviceID, kr)
+		if dErr != nil {
 			rep.SkippedMalformed++
 			continue
 		}
@@ -760,7 +1444,6 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, syncDir string, rep *Syn
 		})
 		if txErr != nil {
 			if errors.Is(txErr, errDeferredDependency) {
-				// Parent entity chunk (e.g. comment_thread) has not arrived yet; retry on next pass.
 				rep.SkippedMalformed++
 				continue
 			}
@@ -796,18 +1479,13 @@ func appendUniqueStrings(dst []string, items []string) []string {
 }
 
 func extractChunkHLC(fileName string) string {
-	// Format: "<seq>_<hlc>_<sha8>.jsonl.gz"
-	stem := strings.TrimSuffix(fileName, ".jsonl.gz")
-	first := strings.IndexByte(stem, '_')
-	last := strings.LastIndexByte(stem, '_')
-	if first < 0 || last <= first {
-		return stem
+	if _, safeHLC, _, ok := parseChunkFileName(fileName); ok {
+		return safeHLC
 	}
-	return stem[first+1 : last]
+	return strings.TrimSuffix(fileName, ChunkFileExt)
 }
 
-// walkLocalEntities iterates over every synced local entity across all 11 tables in dependency order,
-// supplying (entityType, entityID, updatedAtMs, payload). updatedAtMs == 0 for tables without updated_at.
+// walkLocalEntities iterates over every synced local entity across all 11 tables in dependency order.
 func walkLocalEntities(ctx context.Context, store *db.SQLStore, fn func(entType db.SyncEntityType, entID string, updatedAtMs int64, payload any) error) error {
 	folders, err := store.ListFolders(ctx)
 	if err != nil {
@@ -911,9 +1589,6 @@ func walkLocalEntities(ctx context.Context, store *db.SQLStore, fn func(entType 
 	return nil
 }
 
-// reconcileOfflineChangesLocked captures local creations, edits, and permanent deletions made while
-// folder sync was disconnected, advancing head_hlc with BaseHLC = previous synced head BEFORE pulling
-// remote chunks so offline work is preserved and concurrent edits trigger sync_conflict revisions.
 func (m *Manager) reconcileOfflineChangesLocked(ctx context.Context, disconnectedAt int64) error {
 	heads, err := m.store.ListAllSyncEntityHeads(ctx)
 	if err != nil {
@@ -933,7 +1608,7 @@ func (m *Manager) reconcileOfflineChangesLocked(ctx context.Context, disconnecte
 	}
 
 	present := make(map[string]struct{}, len(heads))
-	cutoff := disconnectedAt - 2000 // small clock-jitter margin
+	cutoff := disconnectedAt - 2000
 	if cutoff < 0 {
 		cutoff = 0
 	}
@@ -950,7 +1625,6 @@ func (m *Manager) reconcileOfflineChangesLocked(ctx context.Context, disconnecte
 		return err
 	}
 
-	// Any previously synced entity that disappeared locally while disconnected was permanently deleted.
 	for _, h := range heads {
 		key := db.SyncEntityKey(h.EntityType, h.EntityID)
 		if _, exists := present[key]; exists {
@@ -966,9 +1640,6 @@ func (m *Manager) reconcileOfflineChangesLocked(ctx context.Context, disconnecte
 	return nil
 }
 
-// seedBaselineIfNeededLocked scans all local tables once per sync folder binding and enqueues
-// any pre-existing local entity that does not yet have a tracked head_hlc in sync_entity_state
-// (or all local entities not just pulled from the target folder when switching to a brand-new vault).
 func (m *Manager) seedBaselineIfNeededLocked(ctx context.Context, rep *SyncReport, pulledKeys map[string]struct{}) error {
 	forceAll, _ := m.store.GetSyncMeta(ctx, db.SyncMetaForceSeedAll)
 	if forceAll != "1" {
@@ -1013,7 +1684,7 @@ func (m *Manager) seedBaselineIfNeededLocked(ctx context.Context, rep *SyncRepor
 	return m.store.SetSyncMeta(ctx, db.SyncMetaBaselineSeeded, "1")
 }
 
-func (m *Manager) pushOutboxLocked(ctx context.Context, syncDir string, rep *SyncReport) error {
+func (m *Manager) pushOutboxLocked(ctx context.Context, tr Transport, vaultID string, kr *vaultKeyring, rep *SyncReport) error {
 	for {
 		entries, err := m.store.ListSyncOutbox(ctx, 2000)
 		if err != nil {
@@ -1038,14 +1709,15 @@ func (m *Manager) pushOutboxLocked(ctx context.Context, syncDir string, rep *Syn
 			}
 		}
 
-		nextChunkSeq := m.nextDeviceChunkSeq(ctx, syncDir)
-		fileName, shaHex, err := writeChunkAtomic(syncDir, m.deviceID, nextChunkSeq, maxHLC, ops)
+		nextChunkSeq := m.nextDeviceChunkSeq(ctx, tr)
+		fileName, frame, shaHex, err := encodeEncryptedChunk(vaultID, m.deviceID, nextChunkSeq, maxHLC, ops, kr)
 		if err != nil {
 			return err
 		}
+		if err := tr.WriteChunk(ctx, m.deviceID, fileName, frame); err != nil {
+			return fmt.Errorf("write chunk %s: %w", fileName, err)
+		}
 
-		// Record our own chunk as already applied so we never replay our own writes,
-		// advance outbox_seq, and clear flushed sync_outbox entries atomically.
 		if err := m.store.WithSyncReplayTx(ctx, func(tx db.Tx) error {
 			syncTx := tx.(db.TxSyncOps)
 			if err := syncTx.MarkSyncFileApplied(ctx, m.deviceID, fileName, shaHex, time.Now().UnixMilli()); err != nil {
@@ -1068,54 +1740,43 @@ func (m *Manager) pushOutboxLocked(ctx context.Context, syncDir string, rep *Syn
 	}
 }
 
-func (m *Manager) nextDeviceChunkSeq(ctx context.Context, syncDir string) uint64 {
+func (m *Manager) nextDeviceChunkSeq(ctx context.Context, tr Transport) uint64 {
 	var maxSeq uint64
 	if raw, err := m.store.GetSyncMeta(ctx, db.SyncMetaOutboxSeq); err == nil && raw != "" {
 		if v, err := strconv.ParseUint(raw, 10, 64); err == nil && v > maxSeq {
 			maxSeq = v
 		}
 	}
-	// Also scan existing files in ops/<device_id>/ so sequence numbers never collide even after a local reset.
-	if entries, err := os.ReadDir(filepath.Join(syncDir, "ops", m.deviceID)); err == nil {
-		for _, ent := range entries {
-			if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".jsonl.gz") {
-				continue
-			}
-			if idx := strings.IndexByte(ent.Name(), '_'); idx > 0 {
-				if v, err := strconv.ParseUint(ent.Name()[:idx], 10, 64); err == nil && v > maxSeq {
-					maxSeq = v
-				}
+	if files, err := tr.ListDeviceChunks(ctx, m.deviceID); err == nil {
+		for _, name := range files {
+			if seq, _, _, ok := parseChunkFileName(name); ok && seq > maxSeq {
+				maxSeq = seq
 			}
 		}
 	}
 	return maxSeq + 1
 }
 
-func (m *Manager) maybeCompactSnapshotLocked(ctx context.Context, syncDir, vaultID string, rep *SyncReport) {
+func (m *Manager) maybeCompactSnapshotLocked(ctx context.Context, tr Transport, vaultID string, kr *vaultKeyring, rep *SyncReport) {
 	if m.snapshotThreshold <= 0 {
 		return
 	}
-	// Count total chunks newer than last_snapshot_hlc across ops/*/.
 	lastSnapHLC, _ := m.store.GetSyncMeta(ctx, db.SyncMetaLastSnapshotHLC)
-	opsRoot := filepath.Join(syncDir, "ops")
-	devEntries, err := os.ReadDir(opsRoot)
+	devices, err := tr.ListDevices(ctx)
 	if err != nil {
 		return
 	}
 	newerChunks := 0
-	for _, dev := range devEntries {
-		if !dev.IsDir() || strings.HasPrefix(dev.Name(), ".") {
-			continue
-		}
-		files, err := os.ReadDir(filepath.Join(opsRoot, dev.Name()))
+	for _, dev := range devices {
+		files, err := tr.ListDeviceChunks(ctx, dev)
 		if err != nil {
 			continue
 		}
 		for _, f := range files {
-			if f.IsDir() || strings.HasPrefix(f.Name(), ".") || !strings.HasSuffix(f.Name(), ".jsonl.gz") {
+			if strings.HasPrefix(f, ".") || !strings.HasSuffix(f, ChunkFileExt) {
 				continue
 			}
-			if lastSnapHLC == "" || db.CompareHLC(extractChunkHLC(f.Name()), lastSnapHLC) > 0 {
+			if lastSnapHLC == "" || db.CompareHLC(extractChunkHLC(f), lastSnapHLC) > 0 {
 				newerChunks++
 			}
 		}
@@ -1127,8 +1788,11 @@ func (m *Manager) maybeCompactSnapshotLocked(ctx context.Context, syncDir, vault
 	if err != nil {
 		return
 	}
-	fileName, shaHex, err := writeSnapshotAtomic(syncDir, *snap)
+	fileName, frame, shaHex, err := encodeEncryptedSnapshot(*snap, kr)
 	if err != nil {
+		return
+	}
+	if err := tr.WriteSnapshot(ctx, fileName, frame); err != nil {
 		return
 	}
 	_ = m.store.WithSyncReplayTx(ctx, func(tx db.Tx) error {

@@ -111,6 +111,10 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("GET /api/v1/sync/status", s.handleGetSyncStatus)
 	mux.HandleFunc("PUT /api/v1/sync/config", s.handlePutSyncConfig)
 	mux.HandleFunc("POST /api/v1/sync/now", s.handlePostSyncNow)
+	mux.HandleFunc("POST /api/v1/sync/unlock", s.handlePostSyncUnlock)
+	mux.HandleFunc("POST /api/v1/sync/lock", s.handlePostSyncLock)
+	mux.HandleFunc("POST /api/v1/sync/passphrase", s.handlePostSyncPassphrase)
+	mux.HandleFunc("POST /api/v1/sync/recovery/ack", s.handlePostSyncRecoveryAck)
 	mux.HandleFunc("GET /api/v1/desktop/settings", s.handleGetDesktopSettings)
 	mux.HandleFunc("PATCH /api/v1/desktop/settings", s.handlePatchDesktopSettings)
 

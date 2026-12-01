@@ -236,17 +236,40 @@ func TestOnboardingStep1PreferencesAndNavigation(t *testing.T) {
 
 	tt := newOnboardingTester(fx.app, false)
 
-	// 1. Sync folder picker updates path pill, persists <data_dir>/sync.json (without moving SQLite), and fires ToastSuccess.
+	// 1. Sync folder picker opens inline E2EE passphrase setup, persists <data_dir>/sync.json + encrypted manifest, and fires ToastSuccess.
 	customSyncDir := filepath.Join(t.TempDir(), "custom-mote-sync")
 	fx.app.SetOnboardingSyncDirPicker(func() (string, error) {
 		return customSyncDir, nil
 	})
 	clickOnboardingButton(t, tt, "Choose…")
+	if !tt.HasText("Set sync passphrase") || !tt.HasText("Enable encrypted sync") {
+		t.Fatalf("expected inline E2EE passphrase setup in Onboarding Step 1; texts=%v", tt.Texts())
+	}
+	// Bare Enter while passphrase form is open must NOT jump prematurely to Step 2.
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if fx.app.OnboardingStep() != 1 {
+		t.Fatal("pressing Enter while sync passphrase setup is open must NOT advance to Step 2")
+	}
+
+	// Type directly WITHOUT clicking the input first to verify 1-step design.WithAutoFocus!
+	tt.Type("onboarding-e2ee-pass-2026")
+	tt.Frame()
+	if err := tt.Click("Confirm passphrase"); err != nil {
+		t.Fatalf("focus Confirm passphrase: %v", err)
+	}
+	tt.Type("onboarding-e2ee-pass-2026")
+	tt.Frame()
+	clickOnboardingButton(t, tt, "Enable encrypted sync")
+
 	if !tt.HasText("custom-mote-sync") {
 		t.Fatalf("expected updated sync folder pill 'custom-mote-sync'; texts=%v", tt.Texts())
 	}
 	if !tt.HasText("Sync folder updated") {
 		t.Errorf("expected ToastSuccess 'Sync folder updated'; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Save your recovery key") || !tt.HasText("Copy") || !tt.HasText("Save file…") || !tt.HasText("I've saved it") {
+		t.Errorf("expected full Recovery Key card (Copy + Save file… + I've saved it) on Onboarding Step 1; texts=%v", tt.Texts())
 	}
 	if !tt.HasText("Change…") || !tt.HasText("Clear") {
 		t.Errorf("expected Change… and Clear buttons once sync folder selected; texts=%v", tt.Texts())

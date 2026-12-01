@@ -1,0 +1,226 @@
+package syncfolder
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// Transport abstracts byte-level storage operations against the encrypted remote sync store.
+// Today LocalDirTransport targets a mounted local/cloud-drive directory (Google Drive, iCloud,
+// Dropbox, Syncthing); future cloud deployments can plug in an HTTPS/S3 relay implementing
+// this exact interface without modifying encryption, framing, or merge code.
+type Transport interface {
+	EnsureLayout(ctx context.Context) error
+	ReadManifest(ctx context.Context) ([]byte, error)
+	WriteManifest(ctx context.Context, data []byte) error
+	HasAnySyncArtifacts(ctx context.Context) (bool, error)
+
+	ListDevices(ctx context.Context) ([]string, error)
+	ListDeviceChunks(ctx context.Context, deviceID string) ([]string, error)
+	ReadChunk(ctx context.Context, deviceID, fileName string) ([]byte, error)
+	WriteChunk(ctx context.Context, deviceID, fileName string, data []byte) error
+
+	ListSnapshots(ctx context.Context) ([]string, error)
+	ReadSnapshot(ctx context.Context, fileName string) ([]byte, error)
+	WriteSnapshot(ctx context.Context, fileName string, data []byte) error
+
+	StatBlob(ctx context.Context, blobIDHex string) (bool, error)
+	OpenBlob(ctx context.Context, blobIDHex string) (io.ReadCloser, error)
+	WriteBlobStream(ctx context.Context, blobIDHex string, writeFn func(w io.Writer) error) error
+}
+
+// LocalDirTransport implements Transport over a mounted local or cloud-drive folder.
+type LocalDirTransport struct {
+	root string
+}
+
+// NewLocalDirTransport constructs a LocalDirTransport rooted at syncDir.
+func NewLocalDirTransport(syncDir string) *LocalDirTransport {
+	return &LocalDirTransport{root: syncDir}
+}
+
+func (t *LocalDirTransport) EnsureLayout(_ context.Context) error {
+	for _, sub := range []string{"ops", "snapshots", "blobs"} {
+		if err := os.MkdirAll(filepath.Join(t.root, sub), 0o755); err != nil {
+			return fmt.Errorf("create sync subdirectory %s: %w", sub, err)
+		}
+	}
+	return nil
+}
+
+func (t *LocalDirTransport) ReadManifest(_ context.Context) ([]byte, error) {
+	return os.ReadFile(filepath.Join(t.root, "manifest.json"))
+}
+
+func (t *LocalDirTransport) WriteManifest(_ context.Context, data []byte) error {
+	return writeFileAtomic(filepath.Join(t.root, "manifest.json"), data, 0o644)
+}
+
+func (t *LocalDirTransport) HasAnySyncArtifacts(_ context.Context) (bool, error) {
+	for _, sub := range []string{"ops", "snapshots", "blobs"} {
+		entries, err := os.ReadDir(filepath.Join(t.root, sub))
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return false, err
+		}
+		for _, ent := range entries {
+			if !strings.HasPrefix(ent.Name(), ".") {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func (t *LocalDirTransport) ListDevices(_ context.Context) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(t.root, "ops"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	out := make([]string, 0, len(entries))
+	for _, ent := range entries {
+		if !ent.IsDir() || strings.HasPrefix(ent.Name(), ".") {
+			continue
+		}
+		out = append(out, ent.Name())
+	}
+	return out, nil
+}
+
+func (t *LocalDirTransport) ListDeviceChunks(_ context.Context, deviceID string) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(t.root, "ops", deviceID))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	out := make([]string, 0, len(entries))
+	for _, ent := range entries {
+		if ent.IsDir() || strings.HasPrefix(ent.Name(), ".") {
+			continue
+		}
+		out = append(out, ent.Name())
+	}
+	return out, nil
+}
+
+func (t *LocalDirTransport) ReadChunk(_ context.Context, deviceID, fileName string) ([]byte, error) {
+	return os.ReadFile(filepath.Join(t.root, "ops", deviceID, fileName))
+}
+
+func (t *LocalDirTransport) WriteChunk(_ context.Context, deviceID, fileName string, data []byte) error {
+	devDir := filepath.Join(t.root, "ops", deviceID)
+	if err := os.MkdirAll(devDir, 0o755); err != nil {
+		return fmt.Errorf("create device ops dir: %w", err)
+	}
+	return writeFileAtomic(filepath.Join(devDir, fileName), data, 0o644)
+}
+
+func (t *LocalDirTransport) ListSnapshots(_ context.Context) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(t.root, "snapshots"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	out := make([]string, 0, len(entries))
+	for _, ent := range entries {
+		if ent.IsDir() || strings.HasPrefix(ent.Name(), ".") {
+			continue
+		}
+		out = append(out, ent.Name())
+	}
+	return out, nil
+}
+
+func (t *LocalDirTransport) ReadSnapshot(_ context.Context, fileName string) ([]byte, error) {
+	return os.ReadFile(filepath.Join(t.root, "snapshots", fileName))
+}
+
+func (t *LocalDirTransport) WriteSnapshot(_ context.Context, fileName string, data []byte) error {
+	snapsDir := filepath.Join(t.root, "snapshots")
+	if err := os.MkdirAll(snapsDir, 0o755); err != nil {
+		return fmt.Errorf("create snapshots dir: %w", err)
+	}
+	return writeFileAtomic(filepath.Join(snapsDir, fileName), data, 0o644)
+}
+
+func (t *LocalDirTransport) blobPath(blobIDHex string) (string, bool) {
+	clean := strings.ToLower(strings.TrimSpace(blobIDHex))
+	if !isValidSHA256Hex(clean) {
+		return "", false
+	}
+	return filepath.Join(t.root, "blobs", clean[:2], clean[2:4], clean+BlobFileExt), true
+}
+
+func (t *LocalDirTransport) StatBlob(_ context.Context, blobIDHex string) (bool, error) {
+	p, ok := t.blobPath(blobIDHex)
+	if !ok {
+		return false, fmt.Errorf("invalid remote blob id")
+	}
+	_, err := os.Stat(p)
+	if err == nil {
+		return true, nil
+	}
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return false, err
+}
+
+func (t *LocalDirTransport) OpenBlob(_ context.Context, blobIDHex string) (io.ReadCloser, error) {
+	p, ok := t.blobPath(blobIDHex)
+	if !ok {
+		return nil, fmt.Errorf("invalid remote blob id")
+	}
+	return os.Open(p)
+}
+
+func (t *LocalDirTransport) WriteBlobStream(_ context.Context, blobIDHex string, writeFn func(w io.Writer) error) error {
+	dstPath, ok := t.blobPath(blobIDHex)
+	if !ok {
+		return fmt.Errorf("invalid remote blob id")
+	}
+	dstDir := filepath.Dir(dstPath)
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dstDir, ".mote-blob-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}
+	if err := writeFn(tmp); err != nil {
+		cleanup()
+		return err
+	}
+	_ = tmp.Chmod(0o644)
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, dstPath); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}

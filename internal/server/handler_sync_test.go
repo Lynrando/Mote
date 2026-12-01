@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Lynrando/Mote/internal/config"
@@ -37,9 +38,10 @@ func TestSyncEndpointsLifecycleAndValidation(t *testing.T) {
 	broker := events.NewBroker()
 	ops := noteops.NewService(store, broker)
 	syncMgr, err := syncfolder.New(syncfolder.Options{
-		Store:    store,
-		DataDir:  dataDir,
-		DeviceID: "srv_test_dev",
+		Store:     store,
+		DataDir:   dataDir,
+		DeviceID:  "srv_test_dev",
+		KDFParams: &syncfolder.Argon2Params{Time: 1, MemoryKiB: 8 * 1024, Threads: 1},
 	})
 	if err != nil {
 		t.Fatalf("syncfolder.New: %v", err)
@@ -92,7 +94,7 @@ func TestSyncEndpointsLifecycleAndValidation(t *testing.T) {
 	}
 
 	// 3. PUT /api/v1/sync/config pointing at dataDir itself -> 400.
-	rec = doReq(http.MethodPut, "/api/v1/sync/config", map[string]any{"sync_dir": dataDir, "enabled": true})
+	rec = doReq(http.MethodPut, "/api/v1/sync/config", map[string]any{"sync_dir": dataDir, "enabled": true, "passphrase": "server-sync-pass-123"})
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("PUT same-as-data-dir = %d, want 400 (%s)", rec.Code, rec.Body.String())
 	}
@@ -100,16 +102,26 @@ func TestSyncEndpointsLifecycleAndValidation(t *testing.T) {
 	// 4. PUT /api/v1/sync/config pointing at a regular file -> 400.
 	badFile := filepath.Join(t.TempDir(), "not-dir.txt")
 	_ = os.WriteFile(badFile, []byte("x"), 0o644)
-	rec = doReq(http.MethodPut, "/api/v1/sync/config", map[string]any{"sync_dir": badFile, "enabled": true})
+	rec = doReq(http.MethodPut, "/api/v1/sync/config", map[string]any{"sync_dir": badFile, "enabled": true, "passphrase": "server-sync-pass-123"})
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("PUT file path = %d, want 400", rec.Code)
 	}
 
-	// 5. Create a note, then PUT valid syncDir -> 200 & pushes baseline ops.
+	// 5. PUT /api/v1/sync/config on empty dir without passphrase -> 400.
+	rec = doReq(http.MethodPut, "/api/v1/sync/config", map[string]any{"sync_dir": syncDir, "enabled": true})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("PUT without passphrase = %d, want 400 (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 6. Create a note, then PUT valid syncDir + passphrase -> 200, pushes encrypted baseline & returns recovery key.
 	if _, err := ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Server Sync Note", Content: "Body"}); err != nil {
 		t.Fatalf("CreateNote: %v", err)
 	}
-	rec = doReq(http.MethodPut, "/api/v1/sync/config", map[string]any{"sync_dir": syncDir, "enabled": true})
+	rec = doReq(http.MethodPut, "/api/v1/sync/config", map[string]any{
+		"sync_dir":   syncDir,
+		"enabled":    true,
+		"passphrase": "server-sync-pass-123",
+	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT valid sync_dir = %d (%s)", rec.Code, rec.Body.String())
 	}
@@ -117,11 +129,15 @@ func TestSyncEndpointsLifecycleAndValidation(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &actionRes); err != nil {
 		t.Fatalf("decode config response: %v", err)
 	}
-	if !actionRes.Status.Enabled || actionRes.Report == nil || actionRes.Report.PushedOps == 0 {
-		t.Fatalf("expected enabled sync + pushed ops, got %+v", actionRes)
+	if !actionRes.Status.Enabled || !actionRes.Status.Encrypted || actionRes.Status.Locked || actionRes.Report == nil || actionRes.Report.PushedOps == 0 {
+		t.Fatalf("expected enabled encrypted sync + pushed ops, got %+v", actionRes)
 	}
+	if !strings.HasPrefix(actionRes.RecoveryKey, "MOTE-") {
+		t.Fatalf("expected one-time recovery_key on initial setup, got %q", actionRes.RecoveryKey)
+	}
+	recKey := actionRes.RecoveryKey
 
-	// 6. GET /api/v1/meta reports sync_enabled=true and sync_dir.
+	// 7. GET /api/v1/meta reports sync_enabled=true and sync_dir.
 	rec = doReq(http.MethodGet, "/api/v1/meta", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/meta = %d", rec.Code)
@@ -132,13 +148,53 @@ func TestSyncEndpointsLifecycleAndValidation(t *testing.T) {
 		t.Fatalf("expected meta sync_enabled=true and sync_dir, got %+v", meta)
 	}
 
-	// 7. POST /api/v1/sync/now -> 200.
+	// 8. POST /api/v1/sync/lock -> 200 (StateLocked); POST /api/v1/sync/now while locked -> 423.
+	rec = doReq(http.MethodPost, "/api/v1/sync/lock", map[string]any{})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/sync/lock = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var lockRes syncActionResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &lockRes)
+	if !lockRes.Status.Locked || lockRes.Status.State != syncfolder.StateLocked {
+		t.Fatalf("expected locked status, got %+v", lockRes.Status)
+	}
+
+	rec = doReq(http.MethodPost, "/api/v1/sync/now", nil)
+	if rec.Code != http.StatusLocked {
+		t.Fatalf("POST /api/v1/sync/now while locked = %d, want 423 (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 9. POST /api/v1/sync/unlock with wrong credential -> 401; with recovery key -> 200.
+	rec = doReq(http.MethodPost, "/api/v1/sync/unlock", map[string]any{"credential": "wrong-passphrase"})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("POST /api/v1/sync/unlock wrong cred = %d, want 401", rec.Code)
+	}
+	rec = doReq(http.MethodPost, "/api/v1/sync/unlock", map[string]any{"credential": recKey})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/sync/unlock recovery key = %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 10. POST /api/v1/sync/passphrase rotates passphrase & recovery key in O(1).
+	rec = doReq(http.MethodPost, "/api/v1/sync/passphrase", map[string]any{
+		"new_passphrase":  "rotated-server-pass-456",
+		"rotate_recovery": true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/sync/passphrase = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var rotRes syncActionResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &rotRes)
+	if rotRes.RecoveryKey == "" || rotRes.RecoveryKey == recKey {
+		t.Fatalf("expected new rotated recovery_key, got %q", rotRes.RecoveryKey)
+	}
+
+	// 11. POST /api/v1/sync/now -> 200.
 	rec = doReq(http.MethodPost, "/api/v1/sync/now", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/v1/sync/now = %d (%s)", rec.Code, rec.Body.String())
 	}
 
-	// 8. Disable via PUT enabled=false -> 200 & returns to disabled.
+	// 12. Disable via PUT enabled=false -> 200 & returns to disabled.
 	rec = doReq(http.MethodPut, "/api/v1/sync/config", map[string]any{"enabled": false})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT disable = %d (%s)", rec.Code, rec.Body.String())
