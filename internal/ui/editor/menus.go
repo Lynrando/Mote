@@ -74,7 +74,7 @@ var baseSlashCommands = []SlashCommandItem{
 	// Group 4: Diagrams & Media
 	{ID: "whiteboard", Group: "Diagrams & Media", Label: "Canvas", Description: "Embed an infinite vector canvas", Shortcut: "board", Keywords: []string{"board", "wb", "whiteboard", "canvas", "bb", "hb", "白板", "画板", "画布"}, IconName: "board", IconHue: "green"},
 	{ID: "blockMath", Group: "Diagrams & Media", Label: "Math equation", Description: "Display LaTeX math block", Shortcut: "$$", Keywords: []string{"$$", "math", "latex", "formula", "equation", "gs", "sx", "公式", "数学", "数学公式"}, IconName: "sigma", IconHue: ""},
-	{ID: "mermaid", Group: "Diagrams & Media", Label: "Mermaid diagram", Description: "Flowchart, sequence, or diagram", Shortcut: "mermaid", Keywords: []string{"mermaid", "mmd", "diagram", "chart", "lct", "tb", "图表", "流程图", "时序图", "架构图"}, IconName: "sparkles", IconHue: "green"},
+	{ID: "mermaid", Group: "Diagrams & Media", Label: "Mermaid diagram", Description: "Flowchart, sequence, or diagram", Shortcut: "mermaid", Keywords: []string{"mermaid", "mmd", "diagram", "chart", "lct", "tb", "图表", "流程图", "时序图", "架构图"}, IconName: "list-tree", IconHue: "green"},
 	{ID: "image", Group: "Diagrams & Media", Label: "Image", Description: "Insert local or clipboard image", Shortcut: "img", Keywords: []string{"img", "image", "pic", "photo", "tp", "图片", "插图"}, IconName: "image", IconHue: "yellow"},
 }
 

@@ -6131,7 +6131,7 @@ func (a *App) renderCollectionSidePeek(
 
 				design.GhostButton("peek-save-tpl").
 					Size(design.ButtonXs).
-					Icon("sparkles").
+					Icon("template").
 					Tooltip("Save as template").
 					OnClick(func() {
 						a.SaveRecordAsCollectionTemplate(db.ID, rowID)
@@ -8512,7 +8512,7 @@ func (a *App) renderDatePickerPopover(
 						}
 						dynBtn.Children(func() {
 							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-								design.Icon(c, "sparkles", 12, dynFg)
+								design.Icon(c, "calendar", 12, dynFg)
 								ui.Text(c, "Today when created").
 									SingleLine().
 									Font(theme.UIFamily()).

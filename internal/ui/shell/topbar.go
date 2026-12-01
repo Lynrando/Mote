@@ -834,7 +834,7 @@ func (a *App) renderTopBarMenus(
 					}).Render(c)
 					tplSubOpen := a.noteTplSubOpen && a.noteTplSubSource == "tb"
 					tplRow := design.NewMenuItem("tbn-from-tpl").
-						Icon("sparkles").
+						Icon("template").
 						Label("New from template").
 						Submenu(true).
 						Open(tplSubOpen).

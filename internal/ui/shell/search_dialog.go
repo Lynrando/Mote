@@ -150,7 +150,7 @@ func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs
 		section:  "Quick actions",
 		title:    "New Note Template",
 		subtitle: "Create a reusable note template",
-		icon:     "sparkles",
+		icon:     "template",
 		run:      func() { a.CreateAndOpenNoteTemplate() },
 	})
 	for _, tpl := range snap.NoteTemplates {
@@ -164,7 +164,7 @@ func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs
 			section:  "Quick actions",
 			title:    "New from " + name,
 			subtitle: "Create a new note from saved template",
-			icon:     "sparkles",
+			icon:     "template",
 			run:      func() { a.InstantiateNoteTemplateAndOpen(t.ID, curFolder) },
 		})
 	}

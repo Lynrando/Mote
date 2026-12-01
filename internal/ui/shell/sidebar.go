@@ -1459,7 +1459,7 @@ func (a *App) renderSidebarMenus(c *ui.Context, snap state.WorkspaceSnapshot, _ 
 					}).Render(c)
 					tplSubOpen := a.noteTplSubOpen && a.noteTplSubSource == "sb"
 					tplRow := design.NewMenuItem("sba-from-tpl").
-						Icon("sparkles").
+						Icon("template").
 						Label("New from template").
 						Submenu(true).
 						Open(tplSubOpen).
@@ -1540,7 +1540,7 @@ func (a *App) renderSidebarMenus(c *ui.Context, snap state.WorkspaceSnapshot, _ 
 						}).Render(c)
 						tplSubOpen := a.noteTplSubOpen && a.noteTplSubSource == "folder"
 						tplRow := design.NewMenuItem("rm-f-from-tpl").
-							Icon("sparkles").
+							Icon("template").
 							Label("New from template").
 							Submenu(true).
 							Open(tplSubOpen).

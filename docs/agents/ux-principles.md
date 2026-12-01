@@ -40,7 +40,7 @@ Apply every principle below when designing, implementing, or reviewing any Mote 
 
 ## 7. Keep one muscle memory across every window and control
 
-- **One icon, one meaning**: `star` = Favorites, `pin` = Pin to desktop (always-on-top floating window), `layers` = Collection, `search` = consistent global vs in-page scope.
+- **One icon, one meaning**: `star` = Favorites, `pin` = Pin to desktop (always-on-top floating window), `layers` = Collection, `template` (`files`) = Templates, `search` = consistent global vs in-page scope. Never use the `sparkles` icon anywhere in Mote.
 - **Modal shortcut scoping (`mygo/ui`)**: register keyboard navigation (`↑`/`↓`, `Enter`, `Esc`, toggle shortcuts) *inside* the active `.Modal()` scope, and consume `Esc` only when the current layer actually handles it so nested surfaces (Canvas, inline editors, menus) receive `Esc` first.
 - **Consistent key semantics**:
   - `Esc` cancels/reverts inline edits, dismisses the topmost overlay/menu/batch-select mode, and never commits edits unexpectedly.

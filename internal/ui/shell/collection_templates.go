@@ -1415,7 +1415,7 @@ func (a *App) renderTemplateSidePeek(
 			Shrink(0).
 			Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-					design.Icon(c, "sparkles", 14, design.ColorBrandAccent())
+					design.Icon(c, "template", 14, design.ColorBrandAccent())
 					ui.Text(c, bannerText).
 						SingleLine().
 						Shrink(1).
@@ -1716,7 +1716,7 @@ func (a *App) renderTemplateSidePeek(
 								if patTrim := strings.TrimSpace(cs.tplEditTitlePattern); patTrim != "" {
 									resolved := tiptap.TemplateVariableReplacer(a.templateNow()).Replace(patTrim)
 									ui.Row(c).Key("tpl-pattern-preview-"+tplID).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
-										design.Icon(c, "sparkles", 11, design.ColorBrandAccent())
+										design.Icon(c, "eye", 11, design.ColorMutedForeground())
 										ui.Text(c, "Preview:").
 											SingleLine().
 											Font(theme.UIFamily()).
@@ -2329,7 +2329,7 @@ func (a *App) renderTemplatePropertiesList(
 							if textVal == "" {
 								ui.Text(c, "Empty").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorPlaceholder())
 							} else if strings.TrimSpace(textVal) == "{{date}}" {
-								design.Icon(c, "sparkles", 11.5, design.ColorBrandAccent())
+								design.Icon(c, "calendar", 11.5, design.ColorBrandAccent())
 								ui.Text(c, "Today when created").Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(500).TextColor(design.ColorBrandAccent()).SingleLine().Shrink(1)
 							} else {
 								design.Icon(c, "calendar", 11.5, design.ColorMutedForeground())

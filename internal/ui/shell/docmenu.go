@@ -129,7 +129,7 @@ func (a *App) renderDocMenu(
 					Render(c)
 
 				design.NewMenuItem("dm-save-tpl").
-					Icon("sparkles").
+					Icon("template").
 					Label("Save as template").
 					OnClick(func() {
 						a.docMenuOpen = false

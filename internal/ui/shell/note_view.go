@@ -1110,7 +1110,7 @@ func (a *App) renderBlankNoteTemplateFooter(
 							a.st.Invalidate()
 						}
 						pillBtn.Children(func() {
-							design.Icon(c, "sparkles", 12, design.ColorMutedForeground())
+							design.Icon(c, "template", 12, design.ColorMutedForeground())
 							ui.Text(c, truncateRunes(label, 28)).
 								SingleLine().
 								Font(theme.UIFamily()).

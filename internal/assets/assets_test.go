@@ -82,6 +82,9 @@ func TestAllCanonicalIconsAndAliasesParse(t *testing.T) {
 	if assets.Has("does-not-exist-icon") {
 		t.Error("Has(unknown) should be false")
 	}
+	if assets.Has("sparkles") || assets.Icon("sparkles") != nil {
+		t.Error("sparkles icon is banned across Mote and must not be embedded or aliased")
+	}
 	if assets.Icon("does-not-exist-icon") != nil {
 		t.Error("Icon(unknown) should return nil")
 	}
