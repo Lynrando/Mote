@@ -733,6 +733,7 @@ func (cv *Canvas) Render(c *ui.Context, props contracts.WhiteboardProps) {
 
 		// --- Layer 3: Expanded Live Note Cards (siblings, pass-through during drawing/panning!) ---
 		cv.renderExpandedNoteCards(c, notesByID, props.ReadOnly)
+		cv.renderTopSelectionHandles(c, pal, props.ReadOnly)
 
 		// --- Layer 4: Inline Text Editor Overlay (pure ui.TextAreaBase with full CJK IME support) ---
 		cv.renderInlineTextEditor(c, pal)
@@ -1205,6 +1206,52 @@ func (cv *Canvas) handleWindowShortcuts(c *ui.Context, readOnly bool) {
 		if !readOnly && (c.Shortcut(0, ui.KeyBackspace) || c.Shortcut(0, ui.KeyDelete)) {
 			if len(cv.selected) > 0 {
 				cv.deleteSelected()
+				return
+			}
+		}
+
+		if !readOnly && !cv.ctxMenu.open && cv.drag == nil && cv.cardDrag == nil && len(cv.selected) > 0 {
+			switch {
+			case c.Shortcut(0, ui.KeyUp):
+				cv.nudgeSelected(0, -1)
+				return
+			case c.Shortcut(0, ui.KeyDown):
+				cv.nudgeSelected(0, 1)
+				return
+			case c.Shortcut(0, ui.KeyLeft):
+				cv.nudgeSelected(-1, 0)
+				return
+			case c.Shortcut(0, ui.KeyRight):
+				cv.nudgeSelected(1, 0)
+				return
+			case c.Shortcut(ui.Shift, ui.KeyUp):
+				cv.nudgeSelected(0, -GridSize)
+				return
+			case c.Shortcut(ui.Shift, ui.KeyDown):
+				cv.nudgeSelected(0, GridSize)
+				return
+			case c.Shortcut(ui.Shift, ui.KeyLeft):
+				cv.nudgeSelected(-GridSize, 0)
+				return
+			case c.Shortcut(ui.Shift, ui.KeyRight):
+				cv.nudgeSelected(GridSize, 0)
+				return
+			}
+
+			if len(cv.selected) == 1 && c.Shortcut(0, ui.KeyEnter) {
+				for id := range cv.selected {
+					idx := cv.findElementIndex(id)
+					if idx < 0 || cv.scene.Elements[idx].Locked {
+						break
+					}
+					el := cv.scene.Elements[idx]
+					switch el.Type {
+					case ElementRect, ElementEllipse, ElementDiamond, ElementSticky, ElementText, ElementArrow, ElementLine, ElementFrame:
+						cv.startInlineEdit(id)
+					case ElementNoteCard:
+						cv.toggleNoteCardDisplayMode(id)
+					}
+				}
 				return
 			}
 		}
@@ -1871,7 +1918,11 @@ func (cv *Canvas) updateDrag(ev ui.InputEvent, local, world Point) {
 		}
 
 	case dragCreateConnector:
-		snap := FindNearestAnchor(world, cv.scene.Elements, nil, 24/ClampZoom(cv.scene.Viewport.Zoom))
+		var exclude map[string]bool
+		if d.startAnchor != nil && d.startAnchor.ElementID != "" {
+			exclude = map[string]bool{d.startAnchor.ElementID: true}
+		}
+		snap := FindNearestAnchor(world, cv.scene.Elements, exclude, 24/ClampZoom(cv.scene.Viewport.Zoom))
 		d.endAnchor = snap
 		cv.hoverAnchor = snap
 		if snap != nil {
@@ -2065,6 +2116,53 @@ func (cv *Canvas) buildNewShapeElement(t ElementType, x, y, w, h float64) Elemen
 }
 
 // --- Style, Layer, Lock, Duplicate, Copy/Paste, Delete Mutations ---
+
+func (cv *Canvas) nudgeSelected(dx, dy float64) {
+	if len(cv.selected) == 0 || (dx == 0 && dy == 0) {
+		return
+	}
+	moveIDs := make(map[string]bool, len(cv.selected))
+	for id := range cv.selected {
+		idx := cv.findElementIndex(id)
+		if idx < 0 || cv.scene.Elements[idx].Locked {
+			continue
+		}
+		moveIDs[id] = true
+		if cv.scene.Elements[idx].Type == ElementFrame {
+			for _, childID := range ElementsInsideFrame(cv.scene.Elements[idx], cv.scene.Elements) {
+				if cIdx := cv.findElementIndex(childID); cIdx >= 0 && !cv.scene.Elements[cIdx].Locked {
+					moveIDs[childID] = true
+				}
+			}
+		}
+	}
+	if len(moveIDs) == 0 {
+		return
+	}
+	cv.pushHistory()
+	for i := range cv.scene.Elements {
+		el := &cv.scene.Elements[i]
+		if !moveIDs[el.ID] {
+			continue
+		}
+		el.X += dx
+		el.Y += dy
+		if el.Type == ElementArrow || el.Type == ElementLine {
+			if el.StartBinding == nil || moveIDs[el.StartBinding.ElementID] {
+				el.StartPoint.X += dx
+				el.StartPoint.Y += dy
+			}
+			if el.EndBinding == nil || moveIDs[el.EndBinding.ElementID] {
+				el.EndPoint.X += dx
+				el.EndPoint.Y += dy
+			}
+			b := ComputeConnectorBounds(el.StartPoint, el.EndPoint)
+			el.X, el.Y, el.Width, el.Height = b.X, b.Y, b.Width, b.Height
+		}
+	}
+	SyncBoundConnectors(cv.scene.Elements, moveIDs)
+	cv.markDirty()
+}
 
 func (cv *Canvas) applyStrokeColor(token string) {
 	cv.defaultStroke = token
@@ -3058,6 +3156,155 @@ func drawActiveDraftGPU(p *ui.Painter, d *activeDrag, pal BoardPalette, zoom flo
 	}
 }
 
+// renderTopSelectionHandles paints selection borders, 8 resize handles, and 4 quick-connect ports
+// above expanded NoteCards (ZIndex 15) and mounts transparent 14x14 input hit boxes (ZIndex 16)
+// forwarding pointer gestures to handleCanvasInput so nc-hdr/nc-body never clip or intercept handles.
+func (cv *Canvas) renderTopSelectionHandles(c *ui.Context, pal BoardPalette, readOnly bool) {
+	if readOnly || len(cv.selected) == 0 {
+		return
+	}
+
+	var selectedExpanded []Element
+	for i := range cv.scene.Elements {
+		el := cv.scene.Elements[i]
+		if el.Type == ElementNoteCard && el.DisplayMode == NoteCardExpanded && cv.selected[el.ID] {
+			selectedExpanded = append(selectedExpanded, el)
+		}
+	}
+	if len(selectedExpanded) == 0 {
+		return
+	}
+
+	vp := cv.displayVP
+	if vp.Zoom <= 0 {
+		vp = cv.scene.Viewport
+	}
+	selBounds, hasSelBounds := SelectionBounds(cv.scene.Elements, cv.selected)
+	if !hasSelBounds {
+		return
+	}
+
+	singleSelected := len(cv.selected) == 1 && len(selectedExpanded) == 1
+	var singleEl Element
+	if singleSelected {
+		singleEl = selectedExpanded[0]
+	}
+
+	ui.Box(c).Key("wb-top-sel-visual").
+		Absolute().Left(0).Top(0).Right(0).Bottom(0).
+		PassThrough().
+		ZIndex(15).
+		Draw(func(p *ui.Painter, r ui.Rect) {
+			p.Clip(r, 0, func() {
+				tl := WorldToScreen(Point{X: selBounds.X, Y: selBounds.Y}, vp)
+				br := WorldToScreen(Point{X: selBounds.X + selBounds.Width, Y: selBounds.Y + selBounds.Height}, vp)
+				const pad = float32(3.0)
+				box := ui.Rect{
+					X: r.X + float32(tl.X) - pad,
+					Y: r.Y + float32(tl.Y) - pad,
+					W: float32(br.X-tl.X) + pad*2,
+					H: float32(br.Y-tl.Y) + pad*2,
+				}
+				p.Stroke(box, pal.Primary, 4, 1.25)
+
+				if !singleSelected {
+					return
+				}
+				if singleEl.Locked {
+					const bs = float32(18.0)
+					badge := ui.Rect{X: box.X + box.W - bs, Y: box.Y - bs - 2, W: bs, H: bs}
+					p.Fill(badge, pal.CardBg, 4)
+					p.Stroke(badge, pal.BorderStrong, 4, 1)
+					const icPad = float32(3.5)
+					p.Icon(assets.MustIcon("lock"), ui.Rect{X: badge.X + icPad, Y: badge.Y + icPad, W: bs - 2*icPad, H: bs - 2*icPad}, pal.TextMuted)
+					return
+				}
+
+				const hs = float32(8.0)
+				eb := RectBounds{X: singleEl.X, Y: singleEl.Y, Width: singleEl.Width, Height: singleEl.Height}
+				for _, h := range AllResizeHandles {
+					scr := WorldToScreen(ResizeHandlePos(eb, h), vp)
+					hr := ui.Rect{
+						X: r.X + float32(scr.X) - hs/2,
+						Y: r.Y + float32(scr.Y) - hs/2,
+						W: hs,
+						H: hs,
+					}
+					p.Fill(hr, pal.CardBg, 2)
+					p.Stroke(hr, pal.Primary, 2, 1.25)
+				}
+
+				if ports := QuickConnectPorts(singleEl, vp.Zoom); len(ports) > 0 {
+					const pr = float32(4.2)
+					for _, pt := range ports {
+						scr := WorldToScreen(pt.PortPt, vp)
+						prRect := ui.Rect{
+							X: r.X + float32(scr.X) - pr,
+							Y: r.Y + float32(scr.Y) - pr,
+							W: pr * 2,
+							H: pr * 2,
+						}
+						p.Fill(prRect, pal.CardBg, pr)
+						p.Stroke(prRect, pal.Primary, pr, 1.25)
+					}
+				}
+			})
+		})
+
+	if !singleSelected || singleEl.Locked || cv.tool != ToolSelect || cv.spaceHeld {
+		return
+	}
+
+	const hitSize = float32(14.0)
+	eb := RectBounds{X: singleEl.X, Y: singleEl.Y, Width: singleEl.Width, Height: singleEl.Height}
+	for _, h := range AllResizeHandles {
+		handle := h
+		scr := WorldToScreen(ResizeHandlePos(eb, handle), vp)
+		boxLeft := float32(scr.X) - hitSize/2
+		boxTop := float32(scr.Y) - hitSize/2
+		ui.Box(c).Key("wb-top-resize-"+singleEl.ID+"-"+string(handle)).
+			Absolute().
+			Left(boxLeft).
+			Top(boxTop).
+			Size(hitSize, hitSize).
+			Cursor(CursorForResizeHandle(handle)).
+			ZIndex(16).
+			HandleInput(func(ev ui.InputEvent) bool {
+				switch ev.Kind {
+				case ui.InputPointerDown, ui.InputPointerMove, ui.InputPointerUp:
+					fwd := ev
+					fwd.X += boxLeft
+					fwd.Y += boxTop
+					return cv.handleCanvasInput(fwd)
+				}
+				return false
+			})
+	}
+	for _, pt := range QuickConnectPorts(singleEl, vp.Zoom) {
+		port := pt
+		scr := WorldToScreen(port.PortPt, vp)
+		boxLeft := float32(scr.X) - hitSize/2
+		boxTop := float32(scr.Y) - hitSize/2
+		ui.Box(c).Key("wb-top-port-"+singleEl.ID+"-"+string(port.Anchor)).
+			Absolute().
+			Left(boxLeft).
+			Top(boxTop).
+			Size(hitSize, hitSize).
+			Cursor(ui.CursorCrosshair).
+			ZIndex(16).
+			HandleInput(func(ev ui.InputEvent) bool {
+				switch ev.Kind {
+				case ui.InputPointerDown, ui.InputPointerMove, ui.InputPointerUp:
+					fwd := ev
+					fwd.X += boxLeft
+					fwd.Y += boxTop
+					return cv.handleCanvasInput(fwd)
+				}
+				return false
+			})
+	}
+}
+
 func drawSelectionOverlayGPU(p *ui.Painter, elements []Element, selected map[string]bool, byID map[string]Element, pal BoardPalette, zoom float64) {
 	inv := float32(1.0 / zoom)
 	selBounds, ok := SelectionBounds(elements, selected)
@@ -3375,6 +3622,9 @@ func (cv *Canvas) currentCanvasCursor() ui.Cursor {
 		for id := range cv.selected {
 			if idx := cv.findElementIndex(id); idx >= 0 {
 				el := cv.scene.Elements[idx]
+				if _, ok := HitTestQuickConnectPort(cv.hoverWorld, el, cv.scene.Viewport.Zoom); ok {
+					return ui.CursorCrosshair
+				}
 				if !el.Locked && el.Type != ElementArrow && el.Type != ElementLine && el.Type != ElementPen {
 					b := RectBounds{X: el.X, Y: el.Y, Width: el.Width, Height: el.Height}
 					if h, ok := HitTestResizeHandle(cv.hoverWorld, b, cv.scene.Viewport.Zoom); ok {

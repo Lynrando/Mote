@@ -57,6 +57,11 @@ func (a *App) quickNoteDraftPath() string {
 	return filepath.Join(dir, quickNoteDraftFilename)
 }
 
+// FlushQuickNoteDraft persists any unsaved Quick Note scratchpad draft to disk.
+func (a *App) FlushQuickNoteDraft() {
+	a.persistQuickNoteDraft()
+}
+
 func (a *App) persistQuickNoteDraft() {
 	path := a.quickNoteDraftPath()
 	if path == "" {
@@ -139,6 +144,7 @@ func (a *App) quickNoteDraftID() string {
 func (a *App) ensureQuickNoteEditor() contracts.BlockEditorHandle {
 	if a.qnEditor == nil {
 		a.qnEditor = editor.New(a.buildEditorDeps())
+		a.wireNoteEditorDirectActions(a.qnEditor)
 		a.qnEditor.SetDocument(a.quickNoteDraftID(), tiptap.EmptyDocBytes())
 		a.qnFocusBody = true
 	}
@@ -361,9 +367,12 @@ func (a *App) QuickNoteView(c *ui.Context) {
 		a.renderQuickNoteFooter(c, isGlass, dark, triggerSave)
 	})
 
-	// 5. Floating Destination Selector Popover (pure-value Rect anchored)
+	// 5. Floating Destination Selector Popover & Inline Tag Suggestions (pure-value Rect anchored)
 	if a.qnDestMenuOpen {
 		a.renderQuickNoteDestPopover(c, snap, dest)
+	}
+	if a.qnTagEditing {
+		a.renderQuickNoteTagSuggestPopover(c, snap)
 	}
 
 	// 6. Root fallback keyboard shortcuts (only fires when no focused child consumed the key)
@@ -421,6 +430,10 @@ func (a *App) renderQuickNoteHeader(c *ui.Context, isGlass bool, dest qnDestInfo
 				a.qnDestMenuOpen = !a.qnDestMenuOpen
 				if a.qnDestMenuOpen {
 					a.qnTagEditing = false
+					a.qnDestQuery = ""
+					a.qnDestSelectedIdx = 0
+					a.qnDestScrollToSel = false
+					a.qnDestFocus = true
 				}
 			})
 
@@ -686,7 +699,11 @@ func (a *App) renderQuickNoteTagsBar(
 			}
 
 			if a.qnTagEditing {
-				ui.Row(c).Key("qn-tag-editor").
+				suggestions := a.quickNoteTagSuggestions(a.st.Snapshot())
+				if a.qnTagSuggestIdx >= len(suggestions) {
+					a.qnTagSuggestIdx = 0
+				}
+				tagEditorRow := ui.Row(c).Key("qn-tag-editor").
 					Height(22).
 					Padding(0, 8, 0, 7).
 					Radius(design.RadiusPill).
@@ -694,58 +711,92 @@ func (a *App) renderQuickNoteTagsBar(
 					Border(0.5, design.ColorRing()).
 					AlignItems(ui.Center).
 					Gap(3).
-					Shrink(0).
-					Children(func() {
-						design.Icon(c, "hash", 11, design.ColorMutedForeground())
-						tagInp := ui.TextInputBase(c.Key("qn-tag-input"), &a.qnTagDraft).
-							Label("Add tag").
-							Width(96).
-							Height(18).
-							Font(theme.UIFamily()).
-							FontSize(11.5).
-							TextColor(design.ColorForeground()).
-							Placeholder("tag…").
-							PlaceholderColor(design.ColorPlaceholder()).
-							CaretColor(theme.Caret()).
-							SelectionColor(theme.Selection()).
-							FocusRing(false)
+					Shrink(0)
+				tagEditorRow.Children(func() {
+					design.Icon(c, "hash", 11, design.ColorMutedForeground())
+					prevDraft := a.qnTagDraft
+					suggestionPicked := false
+					tagInp := ui.TextInputBase(c.Key("qn-tag-input"), &a.qnTagDraft).
+						Label("Add tag").
+						Width(96).
+						Height(18).
+						Font(theme.UIFamily()).
+						FontSize(11.5).
+						TextColor(design.ColorForeground()).
+						Placeholder("tag…").
+						PlaceholderColor(design.ColorPlaceholder()).
+						CaretColor(theme.Caret()).
+						SelectionColor(theme.Selection()).
+						FocusRing(false).
+						OnTextKey(func(k ui.TextKey) bool {
+							if len(suggestions) == 0 {
+								return false
+							}
+							switch k.Key {
+							case ui.KeyDown:
+								a.qnTagSuggestIdx = (a.qnTagSuggestIdx + 1) % len(suggestions)
+								return true
+							case ui.KeyUp:
+								a.qnTagSuggestIdx = (a.qnTagSuggestIdx - 1 + len(suggestions)) % len(suggestions)
+								return true
+							case ui.KeyTab:
+								idx := min(max(a.qnTagSuggestIdx, 0), len(suggestions)-1)
+								a.qnTagDraft = suggestions[idx]
+								a.commitQuickNoteTagDraft()
+								a.qnTagSuggestIdx = 0
+								suggestionPicked = true
+								return true
+							}
+							return false
+						})
+					if a.qnTagDraft != prevDraft {
+						a.qnTagSuggestIdx = 0
+					}
 
-						justFocused := false
-						if a.qnTagFocus {
-							tagInp.Focus()
-							a.qnTagFocus = false
-							justFocused = true
-						}
-						committedComma := false
-						if strings.Contains(a.qnTagDraft, ",") {
-							a.commitQuickNoteTagDraft()
-							committedComma = true
-						}
-						saveEnter := tagInp.Shortcut(ui.Cmd, ui.KeyEnter)
-						saveCmdS := tagInp.Shortcut(ui.Cmd, ui.KeyS)
-						if saveEnter || saveCmdS {
-							triggerSave(true)
-							return
-						}
-						if tagInp.Shortcut(0, ui.KeyEscape) {
-							triggerEscape()
-							return
-						}
-						if a.qnTagDraft == "" && len(a.qnTags) > 0 && tagInp.Shortcut(0, ui.KeyBackspace) {
-							a.qnTags = a.qnTags[:len(a.qnTags)-1]
-						}
-						if tagInp.Submitted() {
-							if strings.TrimSpace(a.qnTagDraft) != "" {
+					justFocused := false
+					if a.qnTagFocus {
+						tagInp.Focus()
+						a.qnTagFocus = false
+						justFocused = true
+					}
+					committedComma := false
+					if strings.Contains(a.qnTagDraft, ",") {
+						a.commitQuickNoteTagDraft()
+						committedComma = true
+					}
+					saveEnter := tagInp.Shortcut(ui.Cmd, ui.KeyEnter)
+					saveCmdS := tagInp.Shortcut(ui.Cmd, ui.KeyS)
+					if saveEnter || saveCmdS {
+						triggerSave(true)
+						return
+					}
+					if tagInp.Shortcut(0, ui.KeyEscape) {
+						triggerEscape()
+						return
+					}
+					if a.qnTagDraft == "" && len(a.qnTags) > 0 && tagInp.Shortcut(0, ui.KeyBackspace) {
+						a.qnTags = a.qnTags[:len(a.qnTags)-1]
+					}
+					if tagInp.Submitted() {
+						if !suggestionPicked {
+							if len(suggestions) > 0 && strings.TrimSpace(a.qnTagDraft) != "" {
+								idx := min(max(a.qnTagSuggestIdx, 0), len(suggestions)-1)
+								a.qnTagDraft = suggestions[idx]
+								a.commitQuickNoteTagDraft()
+								a.qnTagSuggestIdx = 0
+							} else if strings.TrimSpace(a.qnTagDraft) != "" {
 								a.commitQuickNoteTagDraft()
 							} else if !committedComma {
 								a.qnTagEditing = false
 								a.qnFocusBody = true
 							}
-						} else if !justFocused && tagInp.FocusLeft() {
-							a.commitQuickNoteTagDraft()
-							a.qnTagEditing = false
 						}
-					})
+					} else if !justFocused && tagInp.FocusLeft() {
+						a.commitQuickNoteTagDraft()
+						a.qnTagEditing = false
+					}
+				})
+				a.qnTagAnchorRect = tagEditorRow.Bounds()
 			} else {
 				addBtn := ui.ButtonBase(c.Key("qn-tag-add-btn")).
 					Label("Add tag").
@@ -929,78 +980,228 @@ func (a *App) renderQuickNoteFooter(
 		})
 }
 
+func (a *App) quickNoteTagSuggestions(snap state.WorkspaceSnapshot) []string {
+	q := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(a.qnTagDraft), "#")))
+	if q == "" || len(snap.Tags) == 0 {
+		return nil
+	}
+	var prefixHits, subHits []string
+	for _, t := range snap.Tags {
+		name := strings.TrimSpace(t.Label)
+		if name == "" || slices.Contains(a.qnTags, name) {
+			continue
+		}
+		low := strings.ToLower(name)
+		if strings.HasPrefix(low, q) {
+			prefixHits = append(prefixHits, name)
+		} else if strings.Contains(low, q) {
+			subHits = append(subHits, name)
+		}
+	}
+	out := append(prefixHits, subHits...)
+	if len(out) > 6 {
+		out = out[:6]
+	}
+	return out
+}
+
+func (a *App) renderQuickNoteTagSuggestPopover(c *ui.Context, snap state.WorkspaceSnapshot) {
+	suggestions := a.quickNoteTagSuggestions(snap)
+	if len(suggestions) == 0 {
+		return
+	}
+	estH := float32(len(suggestions))*design.MenuRowH + 10
+	left, top, fitH, _ := placePopover(c, a.qnTagAnchorRect, design.AlignStart, 180, estH, 200)
+	ui.Overlay(c, func() {
+		design.NewPopover("qn-tag-suggest-pop").
+			Menu().
+			Width(180).
+			Fit(fitH).
+			Render(c, func(c *ui.Context) {
+				for i, tg := range suggestions {
+					tagName := tg
+					isSel := i == a.qnTagSuggestIdx
+					design.NewMenuItem("qn-tag-sug-" + tagName).
+						Icon("hash").
+						Label(tagName).
+						Selected(isSel).
+						KeepFocus().
+						OnClick(func() {
+							a.qnTagDraft = tagName
+							a.commitQuickNoteTagDraft()
+							a.qnTagSuggestIdx = 0
+							a.qnTagFocus = true
+							a.st.Invalidate()
+						}).
+						Render(c)
+				}
+			}).
+			Absolute().
+			Left(left).
+			Top(top).
+			KeepFocus()
+	})
+}
+
 func (a *App) renderQuickNoteDestPopover(c *ui.Context, snap state.WorkspaceSnapshot, active qnDestInfo) {
 	folders := collectQuickNoteFolderOptions(snap)
 	collections := collectQuickNoteCollections(snap)
+	qLow := strings.ToLower(strings.TrimSpace(a.qnDestQuery))
 
-	rowCount := 1 + len(folders) + len(collections)
-	if len(folders) > 0 {
-		rowCount += 1
+	type destRow struct {
+		key      string
+		section  string
+		icon     string
+		label    string
+		checked  bool
+		kind     qnDestKind
+		targetID string
 	}
-	if len(collections) > 0 {
-		rowCount += 1
+	var rows []destRow
+	if qLow == "" || strings.Contains("home (root)", qLow) {
+		rows = append(rows, destRow{
+			key:     "qn-dest-home",
+			section: "",
+			icon:    "home",
+			label:   "Home (Root)",
+			checked: active.kind == qnDestHome,
+			kind:    qnDestHome,
+		})
 	}
-	estH := float32(rowCount)*design.MenuRowH + 24
-	if estH > 280 {
-		estH = 280
+	for _, f := range folders {
+		if qLow != "" && !strings.Contains(strings.ToLower(f.label), qLow) {
+			continue
+		}
+		rows = append(rows, destRow{
+			key:      "qn-dest-folder-" + f.id,
+			section:  "Folders",
+			icon:     "folder",
+			label:    f.label,
+			checked:  active.kind == qnDestFolder && active.id == f.id,
+			kind:     qnDestFolder,
+			targetID: f.id,
+		})
+	}
+	for _, db := range collections {
+		name := strings.TrimSpace(db.Name)
+		if name == "" {
+			name = "Collection"
+		}
+		if qLow != "" && !strings.Contains(strings.ToLower(name), qLow) {
+			continue
+		}
+		rows = append(rows, destRow{
+			key:      "qn-dest-col-" + db.ID,
+			section:  "Collections",
+			icon:     "layers",
+			label:    truncateRunes(name, 26),
+			checked:  active.kind == qnDestCollection && active.id == db.ID,
+			kind:     qnDestCollection,
+			targetID: db.ID,
+		})
+	}
+	if len(rows) == 0 {
+		a.qnDestSelectedIdx = -1
+	} else if a.qnDestSelectedIdx < 0 || a.qnDestSelectedIdx >= len(rows) {
+		a.qnDestSelectedIdx = 0
 	}
 
-	left, top, fitH, _ := placePopover(c, a.qnDestMenuRect, design.AlignStart, design.MenuWMD, estH, 280)
+	chooseDest := func(r destRow) {
+		a.qnDestKind = r.kind
+		a.qnDestID = r.targetID
+		a.qnDestMenuOpen = false
+		a.qnDestQuery = ""
+	}
+	stepDest := func(delta int) {
+		if len(rows) == 0 {
+			return
+		}
+		a.qnDestSelectedIdx = (a.qnDestSelectedIdx + delta + len(rows)) % len(rows)
+		a.qnDestScrollToSel = true
+	}
+
+	estH := float32(len(rows)+2)*design.MenuRowH + 56
+	if estH > 300 {
+		estH = 300
+	}
+
+	left, top, fitH, _ := placePopover(c, a.qnDestMenuRect, design.AlignStart, design.MenuWMD, estH, 300)
 	ui.Overlay(c, func() {
 		design.NewPopover("qn-dest-popover").
 			Menu().
 			Width(design.MenuWMD).
 			Fit(fitH).
-			OnClickOutside(func() { a.qnDestMenuOpen = false }).
+			OnClickOutside(func() {
+				a.qnDestMenuOpen = false
+				a.qnDestQuery = ""
+			}).
 			Render(c, func(c *ui.Context) {
-				design.NewMenuItem("qn-dest-home").
-					Icon("home").
-					Label("Home (Root)").
-					Checked(active.kind == qnDestHome).
-					OnClick(func() {
-						a.qnDestKind = qnDestHome
-						a.qnDestID = ""
-						a.qnDestMenuOpen = false
-					}).
-					Render(c)
-
-				if len(folders) > 0 {
-					design.MenuSeparator(c)
-					design.MenuLabel(c, "Folders")
-					for _, f := range folders {
-						fid := f.id
-						design.NewMenuItem("qn-dest-folder-" + fid).
-							Icon("folder").
-							Label(f.label).
-							Checked(active.kind == qnDestFolder && active.id == fid).
-							OnClick(func() {
-								a.qnDestKind = qnDestFolder
-								a.qnDestID = fid
-								a.qnDestMenuOpen = false
-							}).
-							Render(c)
-					}
+				keyUp := c.Shortcut(0, ui.KeyUp)
+				keyDown := c.Shortcut(0, ui.KeyDown)
+				keyEnter := c.Shortcut(0, ui.KeyEnter)
+				keyEsc := c.Shortcut(0, ui.KeyEscape)
+				if keyEsc {
+					a.qnDestMenuOpen = false
+					a.qnDestQuery = ""
+					return
+				}
+				if keyDown {
+					stepDest(1)
+				} else if keyUp {
+					stepDest(-1)
+				} else if keyEnter && a.qnDestSelectedIdx >= 0 && a.qnDestSelectedIdx < len(rows) {
+					chooseDest(rows[a.qnDestSelectedIdx])
+					return
 				}
 
-				if len(collections) > 0 {
-					design.MenuSeparator(c)
-					design.MenuLabel(c, "Collections")
-					for _, db := range collections {
-						dbID := db.ID
-						name := strings.TrimSpace(db.Name)
-						if name == "" {
-							name = "Collection"
+				ui.Box(c).FillWidth().Padding(2, 4, 6, 4).Children(func() {
+					prevQ := a.qnDestQuery
+					design.TextField(c, "qn-dest-filter", &a.qnDestQuery, "Filter destination…",
+						design.WithFieldSize(design.FieldSm),
+						design.WithAutoFocus(a.qnDestFocus),
+						design.WithOnSubmit(func(_ string) {
+							if a.qnDestSelectedIdx >= 0 && a.qnDestSelectedIdx < len(rows) {
+								chooseDest(rows[a.qnDestSelectedIdx])
+							}
+						}),
+					)
+					a.qnDestFocus = false
+					if a.qnDestQuery != prevQ {
+						a.qnDestSelectedIdx = 0
+						a.qnDestScrollToSel = true
+					}
+				})
+
+				if len(rows) == 0 {
+					ui.Text(c, "No matching destination").
+						SingleLine().
+						Padding(8, 10).
+						Font(theme.UIFamily()).
+						FontSize(design.TextXS).
+						TextColor(design.ColorMutedForeground())
+					return
+				}
+				lastSection := ""
+				for i, r := range rows {
+					row := r
+					if row.section != "" && row.section != lastSection {
+						if i > 0 {
+							design.MenuSeparator(c)
 						}
-						design.NewMenuItem("qn-dest-col-" + dbID).
-							Icon("layers").
-							Label(truncateRunes(name, 26)).
-							Checked(active.kind == qnDestCollection && active.id == dbID).
-							OnClick(func() {
-								a.qnDestKind = qnDestCollection
-								a.qnDestID = dbID
-								a.qnDestMenuOpen = false
-							}).
-							Render(c)
+						design.MenuLabel(c, row.section)
+						lastSection = row.section
+					}
+					isSel := i == a.qnDestSelectedIdx
+					el := design.NewMenuItem(row.key).
+						Icon(row.icon).
+						Label(row.label).
+						Checked(row.checked).
+						Selected(isSel).
+						OnClick(func() { chooseDest(row) }).
+						Render(c)
+					if isSel && a.qnDestScrollToSel {
+						el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+						a.qnDestScrollToSel = false
 					}
 				}
 			}).

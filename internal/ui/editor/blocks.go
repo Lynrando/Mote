@@ -26,11 +26,13 @@ import (
 
 // codeBlockState caches the mygo/ui/editor.State and Mermaid view mode for a codeBlock node.
 type codeBlockState struct {
-	edState     *mygoeditor.State
-	mermaidMode int // 0 = Split, 1 = Preview, 2 = Code
-	lastCode    string
-	lastLang    string
-	copiedUntil time.Time
+	edState                 *mygoeditor.State
+	mermaidMode             int // 0 = Split, 1 = Preview, 2 = Code
+	lastCode                string
+	lastLang                string
+	copiedUntil             time.Time
+	lastFindScrolledMatch   int
+	lastFindScrolledVersion int
 }
 
 type codeLanguageOption struct {
@@ -1565,9 +1567,13 @@ func (e *BlockEditor) renderRichTextBlockOpts(
 	}
 
 	blockMatches := e.matchesForBlock(blk.ID)
+	isTemplateDoc := strings.HasPrefix(props.NoteID, "tpl:") || strings.HasPrefix(e.noteID, "tpl:")
 	spansVer := e.findVersion*100000 + e.find.Current + 1 + e.commentStyleVersion(props)*17
 	if ro.tableHeader {
 		spansVer += 3
+	}
+	if isTemplateDoc {
+		spansVer += 7
 	}
 	activeCommentTID := e.activeCommentThreadID(props)
 
@@ -1589,6 +1595,9 @@ func (e *BlockEditor) renderRichTextBlockOpts(
 		},
 		Spans: func(paraIdx int, _ richtext.ParagraphStyle, spans []ui.Span) []ui.Span {
 			spans = NormalizeAttachmentBaselineSpans(spans)
+			if isTemplateDoc {
+				spans = StyleTemplateMentionSpans(spans)
+			}
 			// Note: checkedStrike uses an optically centered DrawOver line instead of
 			// spans[i].Strikethrough, because native baseline strikethrough sits too low on CJK glyphs.
 			if len(blockMatches) == 0 {
@@ -1642,6 +1651,7 @@ func (e *BlockEditor) renderRichTextBlockOpts(
 				e.linkInputFocus = true
 				e.linkSelectedIdx = 0
 				e.linkNoteNavigated = false
+				e.linkScrollToSelected = false
 				e.invalidate()
 			}
 		},
@@ -6129,9 +6139,10 @@ func (e *BlockEditor) getOrSyncCodeState(blk *BlockNode, readOnly bool) *codeBlo
 				Theme:        moteCodeTheme(),
 				Placeholder:  "Write code…",
 			},
-			mermaidMode: initMermaidMode,
-			lastCode:    src,
-			lastLang:    lang,
+			mermaidMode:           initMermaidMode,
+			lastCode:              src,
+			lastLang:              lang,
+			lastFindScrolledMatch: -1,
 		}
 		e.codeStates[blk.ID] = st
 		return st
@@ -6435,6 +6446,7 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 								e.codeLangQuery = ""
 								e.codeLangSelectedIdx = 0
 								e.codeLangLastHovered = 0
+								e.codeLangScrollToSel = false
 								e.codeLangFocusSearch = true
 								e.codeLangAnchorRect = langRect
 							}
@@ -6481,6 +6493,7 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 			cardW = float32(max(460, props.PaperWidth-48))
 		}
 		renderCodeEditor := func() {
+			e.syncCodeBlockFindHighlights(blk, st)
 			ev := mygoeditor.View(c, st.edState).MinHeight(56)
 			if e.requestFocusBlockID == blk.ID {
 				ev.Focus()
@@ -6548,6 +6561,92 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 	})
 }
 
+func runeRangeToUTF8ByteRange(s string, startRune, endRune int) (int, int, bool) {
+	if startRune < 0 || endRune <= startRune {
+		return 0, 0, false
+	}
+	startByte := -1
+	endByte := -1
+	rIdx := 0
+	for bIdx := range s {
+		if rIdx == startRune {
+			startByte = bIdx
+		}
+		if rIdx == endRune {
+			endByte = bIdx
+			break
+		}
+		rIdx++
+	}
+	if startByte < 0 && rIdx == startRune {
+		startByte = len(s)
+	}
+	if endByte < 0 && rIdx == endRune {
+		endByte = len(s)
+	}
+	if startByte < 0 {
+		return 0, 0, false
+	}
+	if endByte < 0 {
+		endByte = len(s)
+	}
+	if endByte <= startByte {
+		return 0, 0, false
+	}
+	return startByte, endByte, true
+}
+
+func (e *BlockEditor) syncCodeBlockFindHighlights(blk *BlockNode, st *codeBlockState) {
+	if blk == nil || st == nil || st.edState == nil || st.edState.Buffer == nil {
+		return
+	}
+	matches := e.matchesForBlock(blk.ID)
+	if len(matches) == 0 {
+		st.edState.TextBackgrounds = nil
+		st.lastFindScrolledMatch = -1
+		return
+	}
+	normalBg, okN := theme.BgColor("light-yellow")
+	if !okN {
+		normalBg = theme.Selection()
+	}
+	activeBg, okA := theme.BgColor("orange")
+	if !okA {
+		activeBg = theme.Selection()
+	}
+	cur := st.edState.Buffer.String()
+	bgs := make([]mygoeditor.TextBackground, 0, len(matches))
+	activeFound := false
+	activeStartByte := 0
+	for _, m := range matches {
+		sb, eb, ok := runeRangeToUTF8ByteRange(cur, m.StartRune, m.EndRune)
+		if !ok {
+			continue
+		}
+		col := normalBg
+		if m.GlobalIndex == e.find.Current {
+			col = activeBg
+			activeFound = true
+			activeStartByte = sb
+		}
+		bgs = append(bgs, mygoeditor.TextBackground{
+			Start: sb,
+			End:   eb,
+			Color: col,
+		})
+	}
+	st.edState.TextBackgrounds = bgs
+	if e.find.open && activeFound {
+		if st.lastFindScrolledMatch != e.find.Current || st.lastFindScrolledVersion != e.findVersion {
+			st.edState.ScrollTo(st.edState.Buffer.Pos(activeStartByte).Line)
+			st.lastFindScrolledMatch = e.find.Current
+			st.lastFindScrolledVersion = e.findVersion
+		}
+	} else {
+		st.lastFindScrolledMatch = -1
+	}
+}
+
 func (e *BlockEditor) renderCodeLangPopoverOverlay(c *ui.Context, props contracts.BlockEditorProps) {
 	if e.codeLangMenuID == "" || props.ReadOnly {
 		return
@@ -6583,6 +6682,7 @@ func (e *BlockEditor) renderCodeLangPopoverOverlay(c *ui.Context, props contract
 		e.codeLangQuery = ""
 		e.codeLangSelectedIdx = 0
 		e.codeLangLastHovered = 0
+		e.codeLangScrollToSel = false
 		if chosen.Value != curLang {
 			e.mutateStructural(props, func() bool {
 				blk.SetAttr("language", chosen.Value)
@@ -6602,6 +6702,7 @@ func (e *BlockEditor) renderCodeLangPopoverOverlay(c *ui.Context, props contract
 				e.codeLangQuery = ""
 				e.codeLangSelectedIdx = 0
 				e.codeLangLastHovered = 0
+				e.codeLangScrollToSel = false
 			}).
 			Render(c, func(c *ui.Context) {
 				ui.Box(c).Padding(4, 6, 6, 6).Children(func() {
@@ -6624,20 +6725,24 @@ func (e *BlockEditor) renderCodeLangPopoverOverlay(c *ui.Context, props contract
 							if in.Changed() {
 								e.codeLangSelectedIdx = 0
 								e.codeLangLastHovered = 0
+								e.codeLangScrollToSel = true
 							}
 							if in.Shortcut(0, ui.KeyEscape) {
 								e.codeLangMenuID = ""
 								e.codeLangQuery = ""
 								e.codeLangSelectedIdx = 0
 								e.codeLangLastHovered = 0
+								e.codeLangScrollToSel = false
 								e.focusBlockWithCaret(blk, false)
 							}
 							if len(filtered) > 0 && in.Shortcut(0, ui.KeyDown) {
 								e.codeLangSelectedIdx = (e.codeLangSelectedIdx + 1) % len(filtered)
+								e.codeLangScrollToSel = true
 								e.invalidate()
 							}
 							if len(filtered) > 0 && in.Shortcut(0, ui.KeyUp) {
 								e.codeLangSelectedIdx = (e.codeLangSelectedIdx - 1 + len(filtered)) % len(filtered)
+								e.codeLangScrollToSel = true
 								e.invalidate()
 							}
 							if (in.Shortcut(0, ui.KeyEnter) || in.Submitted()) && len(filtered) > 0 {
@@ -6670,6 +6775,10 @@ func (e *BlockEditor) renderCodeLangPopoverOverlay(c *ui.Context, props contract
 									applyCodeLang(chosen)
 								}).
 								Render(c)
+							if idx == activeIdx && e.codeLangScrollToSel {
+								el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+								e.codeLangScrollToSel = false
+							}
 							if el.Hovered() {
 								hoveredRow = idx + 1
 							}
@@ -6678,6 +6787,7 @@ func (e *BlockEditor) renderCodeLangPopoverOverlay(c *ui.Context, props contract
 							e.codeLangLastHovered = hoveredRow
 							if hoveredRow > 0 {
 								e.codeLangSelectedIdx = hoveredRow - 1
+								e.codeLangScrollToSel = false
 								e.invalidate()
 							}
 						}

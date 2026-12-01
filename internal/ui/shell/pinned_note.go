@@ -92,6 +92,35 @@ func (a *App) NewPinnedNoteSession(noteID string, hooks PinnedNoteHooks) *Pinned
 		alwaysOnTopLocal: true,
 	}
 	s.editor = editor.New(s.buildEditorDeps())
+	wireEditorDirectActions(
+		s.editor,
+		a.pickImageFileForEditor,
+		a.openAttachmentForEditor,
+		a.isBlobUnavailableForEditor,
+		func(kind, title, detail string) {
+			switch kind {
+			case "error":
+				t := design.NewToast(design.ToastError, title)
+				if strings.TrimSpace(detail) != "" {
+					t.Description(detail)
+				}
+				s.toaster.Show(t)
+			case "success":
+				t := design.NewToast(design.ToastSuccess, title)
+				if strings.TrimSpace(detail) != "" {
+					t.Description(detail)
+				}
+				s.toaster.Show(t)
+			default:
+				t := design.NewToast(design.ToastInfo, title)
+				if strings.TrimSpace(detail) != "" {
+					t.Description(detail)
+				}
+				s.toaster.Show(t)
+			}
+			s.invalidate()
+		},
+	)
 	s.loadInitial()
 	if a.st != nil {
 		s.unsubChanges = a.st.SubscribeChanges(s.onWorkspaceChangeEvent)
@@ -580,7 +609,9 @@ func (s *PinnedNoteSession) flushAndReport() bool {
 }
 
 func (s *PinnedNoteSession) onWorkspaceChangeEvent(ev model.ChangeEvent) {
-	if ev.Entity != "note" || ev.ID != s.noteID || s.st == nil {
+	isSyncEvent := ev.Entity == "workspace" && ev.Action == "sync"
+	isNoteEvent := ev.Entity == "note" && ev.ID == s.noteID
+	if (!isSyncEvent && !isNoteEvent) || s.st == nil {
 		return
 	}
 	ops := s.st.NoteOps()
@@ -603,6 +634,101 @@ func (s *PinnedNoteSession) onWorkspaceChangeEvent(ev model.ChangeEvent) {
 	s.mu.Unlock()
 
 	if closed {
+		return
+	}
+
+	// 0. Sync pull broadcast: refresh idle Pinned Notes so subsequent edits never overwrite
+	//    newer synced content, and surface a History shortcut if a local edit is in progress.
+	if isSyncEvent {
+		detail, err := ops.GetNote(context.Background(), s.noteID)
+		if err != nil || detail == nil {
+			if !dirty && !saving && !wasMissing {
+				s.mu.Lock()
+				if !s.closed && !s.dirty && !s.saving && s.savingCount == 0 {
+					s.extReloadNote = nil
+					s.extReloadTrashed = false
+					s.extReloadMissing = true
+					s.hasExtStateUpdate = true
+				}
+				s.mu.Unlock()
+				s.invalidate()
+			}
+			return
+		}
+		if detail.DeletedAt != nil {
+			if !dirty && !saving {
+				s.mu.Lock()
+				if !s.closed && !s.dirty && !s.saving && s.savingCount == 0 {
+					if s.saveTimer != nil {
+						s.saveTimer.Stop()
+						s.saveTimer = nil
+					}
+					s.extReloadNote = detail
+					s.extReloadTrashed = true
+					s.extReloadMissing = false
+					s.hasExtStateUpdate = true
+				}
+				s.mu.Unlock()
+				s.invalidate()
+			} else if !wasTrashed {
+				t := design.NewToast(design.ToastInfo, "Note moved to Trash during sync")
+				t.Description("Your active local edit is kept open in this window.")
+				s.toaster.Show(t)
+				s.invalidate()
+			}
+			return
+		}
+		if wasTrashed || wasMissing {
+			s.mu.Lock()
+			if !s.closed {
+				s.extReloadNote = detail
+				s.extReloadTrashed = false
+				s.extReloadMissing = false
+				s.hasExtStateUpdate = true
+			}
+			s.mu.Unlock()
+			s.invalidate()
+			return
+		}
+		matchesLocal := sameNoteContent(detail, lastSavedTitle, lastSavedJSON) ||
+			sameNoteContent(detail, pendingTitle, pendingJSON) ||
+			(len(savingJSON) > 0 && sameNoteContent(detail, savingTitle, savingJSON))
+		if matchesLocal {
+			return
+		}
+		if dirty || saving {
+			t := design.NewToast(design.ToastInfo, "Synced update detected")
+			t.Description("Previous version is preserved in Version History.")
+			t.Action("History", func() {
+				s.Flush()
+				s.app.OpenNote(s.noteID)
+				s.app.OpenHistory(s.noteID)
+				if s.hooks.OpenInMainWindow != nil {
+					s.hooks.OpenInMainWindow()
+				}
+			})
+			s.toaster.Show(t)
+			s.invalidate()
+			return
+		}
+		s.mu.Lock()
+		stillExternal := !s.closed &&
+			!s.dirty &&
+			!s.saving &&
+			s.savingCount == 0 &&
+			!sameNoteContent(detail, s.lastSavedTitle, s.lastSavedJSON) &&
+			!sameNoteContent(detail, s.pendingTitle, s.pendingJSON) &&
+			!(len(s.savingJSON) > 0 && sameNoteContent(detail, s.savingTitle, s.savingJSON))
+		if stillExternal {
+			s.extReloadNote = detail
+			s.extReloadTrashed = false
+			s.extReloadMissing = false
+			s.hasExtStateUpdate = true
+		}
+		s.mu.Unlock()
+		if stillExternal {
+			s.invalidate()
+		}
 		return
 	}
 

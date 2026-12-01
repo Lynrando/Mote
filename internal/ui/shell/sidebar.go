@@ -1056,7 +1056,7 @@ func (a *App) renderSidebarCollectionRow(
 	if title == "" {
 		title = "Untitled"
 	}
-	renaming := a.inlineRenameKind == rowMenuCollection && a.inlineRenameID == db.ID
+	renaming := !a.inlineRenameFromHome && a.inlineRenameKind == rowMenuCollection && a.inlineRenameID == db.ID
 	indent := 6 + float32(depth)*SBIndent
 	hasFolder := db.FolderID != nil && strings.TrimSpace(*db.FolderID) != ""
 
@@ -1299,6 +1299,8 @@ func (a *App) startInlineRename(kind rowMenuTargetKind, id, current string) {
 	a.inlineRenameID = id
 	a.inlineRenameText = strings.TrimSpace(current)
 	a.inlineRenameFocus = true
+	a.inlineRenameFromHome = a.rowMenuFromHome
+	a.rowMenuFromHome = false
 	a.st.Invalidate()
 }
 
@@ -1310,6 +1312,7 @@ func (a *App) commitInlineRename() {
 	a.inlineRenameID = ""
 	a.inlineRenameText = ""
 	a.inlineRenameFocus = false
+	a.inlineRenameFromHome = false
 	if kind == rowMenuNone || id == "" || next == "" {
 		return
 	}
@@ -1330,6 +1333,7 @@ func (a *App) cancelInlineRename() {
 	a.inlineRenameID = ""
 	a.inlineRenameText = ""
 	a.inlineRenameFocus = false
+	a.inlineRenameFromHome = false
 }
 
 func (a *App) renderSidebarInlineRenameInput(c *ui.Context, id string) {
@@ -1383,7 +1387,11 @@ func (a *App) renderSidebarInlineRenameInput(c *ui.Context, id string) {
 }
 
 func (a *App) openSidebarRowMenu(kind rowMenuTargetKind, id, title string, pinned, hasParent bool, rect ui.Rect) {
-	wasSame := a.rowMenuKind == kind && a.rowMenuID == id
+	a.openSidebarRowMenuWithSource(kind, id, title, pinned, hasParent, rect, false)
+}
+
+func (a *App) openSidebarRowMenuWithSource(kind rowMenuTargetKind, id, title string, pinned, hasParent bool, rect ui.Rect, fromHome bool) {
+	wasSame := a.rowMenuKind == kind && a.rowMenuID == id && a.rowMenuFromHome == fromHome
 	a.closeAllMenus()
 	if wasSame {
 		return
@@ -1393,6 +1401,7 @@ func (a *App) openSidebarRowMenu(kind rowMenuTargetKind, id, title string, pinne
 	a.rowMenuTitle = title
 	a.rowMenuPinned = pinned
 	a.rowMenuHasParent = hasParent
+	a.rowMenuFromHome = fromHome
 	a.rowMenuAnchorRect = rect
 	a.st.Invalidate()
 }

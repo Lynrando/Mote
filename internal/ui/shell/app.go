@@ -144,12 +144,14 @@ type App struct {
 	rowMenuID           string
 	rowMenuTitle        string
 	rowMenuPinned       bool
-	rowMenuHasParent    bool
-	rowMenuAnchorRect   ui.Rect
-	inlineRenameKind    rowMenuTargetKind
-	inlineRenameID      string
-	inlineRenameText    string
-	inlineRenameFocus   bool
+	rowMenuHasParent     bool
+	rowMenuFromHome      bool
+	rowMenuAnchorRect    ui.Rect
+	inlineRenameKind     rowMenuTargetKind
+	inlineRenameID       string
+	inlineRenameText     string
+	inlineRenameFocus    bool
+	inlineRenameFromHome bool
 
 	// --- Topbar & DocMenu State ---
 	topNewMenuOpen     bool
@@ -173,8 +175,10 @@ type App struct {
 	historyOpen          bool
 	historyNoteID        string
 	historyList          []noteops.NoteRevisionSummary
-	historySelectedID    string
-	historyDetail        *noteops.NoteRevisionDetail
+	historySelectedID       string
+	historyScrollToSelected bool
+	historyFocusDrawer      bool
+	historyDetail           *noteops.NoteRevisionDetail
 	historyPreviewEditor contracts.BlockEditorHandle
 	historyPreviewVer    uint64
 	historyBannerPressed bool
@@ -209,6 +213,15 @@ type App struct {
 	searchFocus            bool
 	searchScrollToSelected bool
 	searchScroll           ui.ScrollState
+	searchCacheValid       bool
+	searchCacheQuery       string
+	searchCacheSnapVer     uint64
+	searchCacheRoute       Route
+	searchCacheActiveID    string
+	searchCacheTheme       string
+	searchCacheSidebarCol  bool
+	searchCacheRecentKey   string
+	searchCacheItems       []searchItem
 
 	// --- Toast Esc Dismissal Tracking (UI-thread only) ---
 	toastDismissed int
@@ -228,22 +241,32 @@ type App struct {
 	moveDlgOpen          bool
 	moveDlgKind          state.DocKind
 	moveDlgID            string
+	moveDlgQuery         string
+	moveDlgSelectedIdx   int
+	moveDlgScrollToSel   bool
+	moveDlgFocus         bool
 	docInfoOpen          bool
 	docInfo              docInfoData
 	shortcutsOpen        bool
 
 	// --- Floating Quick Note Window State ---
-	qnEditor           contracts.BlockEditorHandle
-	qnTitle            string
-	qnPlainText        string
-	qnTags             []string
-	qnTagDraft         string
-	qnTagEditing       bool
-	qnTagFocus         bool
-	qnDestKind         qnDestKind
-	qnDestID           string
-	qnDestMenuOpen     bool
-	qnDestMenuRect     ui.Rect
+	qnEditor             contracts.BlockEditorHandle
+	qnTitle              string
+	qnPlainText          string
+	qnTags               []string
+	qnTagDraft           string
+	qnTagEditing         bool
+	qnTagFocus           bool
+	qnTagSuggestIdx      int
+	qnTagAnchorRect      ui.Rect
+	qnDestKind           qnDestKind
+	qnDestID             string
+	qnDestMenuOpen       bool
+	qnDestMenuRect       ui.Rect
+	qnDestQuery          string
+	qnDestSelectedIdx    int
+	qnDestScrollToSel    bool
+	qnDestFocus          bool
 	qnPinned             bool
 	qnPinToDesktopOnSave bool
 	qnDraftSeq         uint64
@@ -1088,14 +1111,8 @@ func (a *App) onWorkspaceChangeEvent(ev model.ChangeEvent) {
 		a.mu.Unlock()
 
 		if !closed && strings.HasPrefix(ev.ID, "sync:conflict:") {
-			t := design.NewToast(design.ToastInfo, "Sync conflict copy saved")
-			t.Description("Your previous version was preserved in Version History.")
-			if activeID != "" {
-				noteID := activeID
-				t.Action("History", func() { a.OpenHistory(noteID) })
-			}
-			a.toaster.Show(t)
-			a.st.Invalidate()
+			count, conflictIDs := parseSyncConflictEventID(ev.ID)
+			a.showSyncConflictToast(count, conflictIDs)
 		}
 
 		if !closed && activeID != "" {
@@ -1334,6 +1351,9 @@ func (a *App) hasShellEscTarget() bool {
 		return true
 	}
 	if (a.route == RouteHome || a.route == RouteFolder) && a.homeState().batchMode {
+		return true
+	}
+	if a.route == RouteCollection && len(a.colState().selectedRows) > 0 {
 		return true
 	}
 	return a.route == RouteSettings
@@ -1672,6 +1692,12 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 			a.homeState().exitBatchMode()
 			return
 		}
+		if a.route == RouteCollection && len(a.colState().selectedRows) > 0 {
+			cs := a.colState()
+			clear(cs.selectedRows)
+			cs.lastSelectedRowID = ""
+			return
+		}
 		if a.route == RouteSettings {
 			a.CloseSettings()
 			return
@@ -1940,11 +1966,27 @@ func (a *App) RenameNote(noteID, nextTitle string) {
 	_ = a.st.Refresh(context.Background())
 }
 
-// MoveNoteToFolder moves noteID into folderID (nil moves to root).
+// MoveNoteToFolder moves noteID into folderID (nil moves to root) with one-click Undo.
 func (a *App) MoveNoteToFolder(noteID string, folderID *string) {
+	a.moveNoteToFolderInternal(noteID, folderID, true)
+}
+
+func (a *App) moveNoteToFolderInternal(noteID string, folderID *string, offerUndo bool) {
 	ops := a.st.NoteOps()
 	if ops == nil || strings.TrimSpace(noteID) == "" {
 		return
+	}
+	var prevFolderID *string
+	var prevDBID *string
+	if sum, ok := a.st.FindNote(noteID); ok {
+		if sum.FolderID != nil && strings.TrimSpace(*sum.FolderID) != "" {
+			cp := *sum.FolderID
+			prevFolderID = &cp
+		}
+		if sum.DatabaseID != nil && strings.TrimSpace(*sum.DatabaseID) != "" {
+			cp := *sum.DatabaseID
+			prevDBID = &cp
+		}
 	}
 	in := noteops.UpdateNoteInput{
 		FolderID:      folderID,
@@ -1970,14 +2012,40 @@ func (a *App) MoveNoteToFolder(noteID string, folderID *string) {
 		}
 		a.mu.Unlock()
 	}
-	a.ToastSuccess("Note moved")
+	if offerUndo {
+		a.ToastUndo("Note moved", func() {
+			if prevDBID != nil {
+				_, _ = ops.UpdateNote(context.Background(), noteID, noteops.UpdateNoteInput{
+					FolderID:      nil,
+					DatabaseID:    prevDBID,
+					SetPlacement:  true,
+					HasFolderID:   true,
+					HasDatabaseID: true,
+				})
+				_ = a.st.Refresh(context.Background())
+				a.ToastSuccess("Move undone")
+				return
+			}
+			a.moveNoteToFolderInternal(noteID, prevFolderID, false)
+			a.ToastSuccess("Move undone")
+		})
+	}
 }
 
-// MoveWhiteboardToFolder moves wbID into folderID (nil moves to root).
+// MoveWhiteboardToFolder moves wbID into folderID (nil moves to root) with one-click Undo.
 func (a *App) MoveWhiteboardToFolder(wbID string, folderID *string) {
+	a.moveWhiteboardToFolderInternal(wbID, folderID, true)
+}
+
+func (a *App) moveWhiteboardToFolderInternal(wbID string, folderID *string, offerUndo bool) {
 	ops := a.st.NoteOps()
 	if ops == nil || strings.TrimSpace(wbID) == "" {
 		return
+	}
+	var prevFolderID *string
+	if wb, ok := a.st.FindWhiteboard(wbID); ok && wb.FolderID != nil && strings.TrimSpace(*wb.FolderID) != "" {
+		cp := *wb.FolderID
+		prevFolderID = &cp
 	}
 	in := noteops.UpdateWhiteboardInput{
 		FolderID:    folderID,
@@ -1991,17 +2059,31 @@ func (a *App) MoveWhiteboardToFolder(wbID string, folderID *string) {
 		a.expandFolderAncestors(folderID)
 	}
 	_ = a.st.Refresh(context.Background())
-	a.ToastSuccess("Canvas moved")
+	if offerUndo {
+		a.ToastUndo("Canvas moved", func() {
+			a.moveWhiteboardToFolderInternal(wbID, prevFolderID, false)
+			a.ToastSuccess("Move undone")
+		})
+	}
 }
 
-// MoveFolderToParent moves folderID under parentID (nil moves to root).
+// MoveFolderToParent moves folderID under parentID (nil moves to root) with one-click Undo.
 func (a *App) MoveFolderToParent(folderID string, parentID *string) {
+	a.moveFolderToParentInternal(folderID, parentID, true)
+}
+
+func (a *App) moveFolderToParentInternal(folderID string, parentID *string, offerUndo bool) {
 	ops := a.st.NoteOps()
 	if ops == nil || strings.TrimSpace(folderID) == "" {
 		return
 	}
 	if parentID != nil && *parentID == folderID {
 		return
+	}
+	var prevParentID *string
+	if fld, ok := a.st.FindFolder(folderID); ok && fld.ParentID != nil && strings.TrimSpace(*fld.ParentID) != "" {
+		cp := *fld.ParentID
+		prevParentID = &cp
 	}
 	if _, err := ops.UpdateFolder(context.Background(), folderID, noteops.UpdateFolderInput{
 		ParentID:    parentID,
@@ -2015,7 +2097,12 @@ func (a *App) MoveFolderToParent(folderID string, parentID *string) {
 		a.expandFolderAncestors(parentID)
 	}
 	_ = a.st.Refresh(context.Background())
-	a.ToastSuccess("Folder moved")
+	if offerUndo {
+		a.ToastUndo("Folder moved", func() {
+			a.moveFolderToParentInternal(folderID, prevParentID, false)
+			a.ToastSuccess("Move undone")
+		})
+	}
 }
 
 // ToggleNotePin toggles the favorite/pinned flag on noteID.

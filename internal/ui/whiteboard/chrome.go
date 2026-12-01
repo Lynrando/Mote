@@ -674,6 +674,50 @@ func renderMiniBarStrokeWidthBtn(
 	})
 }
 
+func renderMiniBarPainterBtn(
+	c *ui.Context,
+	key, label, tip string,
+	btnRadius float32,
+	active, disabled bool,
+	onClick func(),
+	draw func(p *ui.Painter, r ui.Rect, col ui.Color),
+) {
+	btn := ui.ButtonBase(c.Key(key)).
+		Size(26, 24).
+		Radius(btnRadius).
+		AlignItems(ui.Center).
+		Justify(ui.Center).
+		Label(label).
+		Tooltip(tip).
+		Disabled(disabled)
+	if !disabled {
+		btn.Cursor(ui.CursorPointer)
+		if onClick != nil {
+			btn.OnClick(onClick)
+		}
+	}
+
+	col := design.ColorMutedForeground()
+	if disabled {
+		col = design.ColorDisabled()
+	} else if active {
+		btn.Background(design.ColorBrandAccentSoft())
+		col = design.ColorBrandAccent()
+	} else if btn.Pressed() {
+		btn.Background(design.ColorWashActive())
+		col = design.ColorForeground()
+	} else if btn.Hovered() {
+		btn.Background(design.ColorWashHover())
+		col = design.ColorForeground()
+	}
+
+	btn.Children(func() {
+		ui.Box(c).Size(14, 14).Draw(func(p *ui.Painter, r ui.Rect) {
+			draw(p, r, col)
+		})
+	})
+}
+
 // renderSelectionMiniBar renders a contextual floating mini-bar directly above the selected
 // element(s) whenever !readOnly && len(cv.selected) > 0 && cv.drag == nil && cv.inlineEdit == nil.
 func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOnly bool) {
@@ -691,6 +735,7 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 
 	allSticky := true
 	allImage := true
+	allConnector := true
 	allLocked := true
 	hasFillable := false
 	hasStrokeWidth := false
@@ -704,6 +749,9 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 		}
 		if el.Type != ElementImage {
 			allImage = false
+		}
+		if el.Type != ElementArrow && el.Type != ElementLine {
+			allConnector = false
 		}
 		switch el.Type {
 		case ElementRect, ElementEllipse, ElementDiamond:
@@ -722,7 +770,7 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 	case singleNoteCard:
 		estW = 186
 	case allSticky:
-		estW = 204
+		estW = 234
 	default:
 		estW = 104 // Duplicate + Lock + Delete + paddings
 		if !allImage {
@@ -732,7 +780,10 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 			estW += 184 // No fill + 7 tinted fill swatches
 		}
 		if hasStrokeWidth {
-			estW += 92 // 3 visual stroke width bars
+			estW += 156 // 3 stroke width bars + Solid/Dashed stroke style toggles
+		}
+		if allConnector {
+			estW += 154 // Straight/Curved routing + 3 arrowhead toggles
 		}
 	}
 
@@ -900,6 +951,13 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 
 			renderHairlineDivider(c, 16, 3)
 
+			lockIcon := "lock"
+			lockLabel := "Lock"
+			if allLocked {
+				lockIcon = resolveIconFallback("unlock", "lock-open")
+				lockLabel = "Unlock"
+			}
+
 			renderMiniBarActionIcon(
 				c,
 				"wb-sel-dup",
@@ -911,6 +969,18 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 				false,
 				false,
 				cv.duplicateSelected,
+			)
+			renderMiniBarActionIcon(
+				c,
+				"wb-sel-lock",
+				lockIcon,
+				lockLabel,
+				lockLabel+" (⌘⇧L)",
+				btnRadius,
+				false,
+				allLocked,
+				false,
+				cv.toggleLockSelected,
 			)
 			renderMiniBarActionIcon(
 				c,
@@ -1018,9 +1088,157 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 					)
 				}
 			})
+
+			renderHairlineDivider(c, 16, 2)
+			curDashed := first.StrokeStyle == StrokeDashed
+			ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
+				renderMiniBarPainterBtn(
+					c,
+					"wb-sel-style-solid",
+					"Solid",
+					"Solid stroke",
+					btnRadius,
+					!curDashed,
+					allLocked,
+					func() { cv.applyStrokeStyle(StrokeSolid) },
+					func(p *ui.Painter, r ui.Rect, col ui.Color) {
+						cy := r.Y + r.H/2
+						var path ui.Path
+						path.MoveTo(r.X+1, cy)
+						path.LineTo(r.X+r.W-1, cy)
+						p.StrokePath(&path, 1.75, col)
+					},
+				)
+				renderMiniBarPainterBtn(
+					c,
+					"wb-sel-style-dashed",
+					"Dashed",
+					"Dashed stroke",
+					btnRadius,
+					curDashed,
+					allLocked,
+					func() { cv.applyStrokeStyle(StrokeDashed) },
+					func(p *ui.Painter, r ui.Rect, col ui.Color) {
+						cy := r.Y + r.H/2
+						var path ui.Path
+						path.MoveTo(r.X+1, cy)
+						path.LineTo(r.X+4, cy)
+						path.MoveTo(r.X+5.5, cy)
+						path.LineTo(r.X+8.5, cy)
+						path.MoveTo(r.X+10, cy)
+						path.LineTo(r.X+13, cy)
+						p.StrokePath(&path, 1.75, col)
+					},
+				)
+			})
 		}
 
-		if !allImage || hasFillable || hasStrokeWidth {
+		if allConnector {
+			renderHairlineDivider(c, 16, 3)
+			curCurved := first.Routing == RoutingCurved
+			ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
+				renderMiniBarPainterBtn(
+					c,
+					"wb-sel-route-straight",
+					"Straight",
+					"Straight connector",
+					btnRadius,
+					!curCurved,
+					allLocked,
+					func() { cv.applyConnectorRouting(RoutingStraight) },
+					func(p *ui.Painter, r ui.Rect, col ui.Color) {
+						var path ui.Path
+						path.MoveTo(r.X+2, r.Y+r.H-2)
+						path.LineTo(r.X+r.W-2, r.Y+2)
+						p.StrokePath(&path, 1.6, col)
+					},
+				)
+				renderMiniBarPainterBtn(
+					c,
+					"wb-sel-route-curved",
+					"Curved",
+					"Curved connector",
+					btnRadius,
+					curCurved,
+					allLocked,
+					func() { cv.applyConnectorRouting(RoutingCurved) },
+					func(p *ui.Painter, r ui.Rect, col ui.Color) {
+						var path ui.Path
+						path.MoveTo(r.X+2, r.Y+r.H-2)
+						path.QuadTo(r.X+2, r.Y+2, r.X+r.W-2, r.Y+2)
+						p.StrokePath(&path, 1.6, col)
+					},
+				)
+			})
+
+			renderHairlineDivider(c, 16, 3)
+			hasStart := first.StartArrowhead == ArrowheadArrow
+			hasEnd := first.EndArrowhead == ArrowheadArrow
+			ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
+				renderMiniBarPainterBtn(
+					c,
+					"wb-sel-head-none",
+					"No arrowheads",
+					"No arrowheads",
+					btnRadius,
+					!hasStart && !hasEnd,
+					allLocked,
+					func() { cv.applyConnectorArrowheads(ArrowheadNone, ArrowheadNone) },
+					func(p *ui.Painter, r ui.Rect, col ui.Color) {
+						cy := r.Y + r.H/2
+						var path ui.Path
+						path.MoveTo(r.X+1.5, cy)
+						path.LineTo(r.X+r.W-1.5, cy)
+						p.StrokePath(&path, 1.6, col)
+					},
+				)
+				renderMiniBarPainterBtn(
+					c,
+					"wb-sel-head-end",
+					"End arrow",
+					"End arrow",
+					btnRadius,
+					!hasStart && hasEnd,
+					allLocked,
+					func() { cv.applyConnectorArrowheads(ArrowheadNone, ArrowheadArrow) },
+					func(p *ui.Painter, r ui.Rect, col ui.Color) {
+						cy := r.Y + r.H/2
+						var path ui.Path
+						path.MoveTo(r.X+1.5, cy)
+						path.LineTo(r.X+r.W-2, cy)
+						path.MoveTo(r.X+r.W-5.2, cy-3.2)
+						path.LineTo(r.X+r.W-1.8, cy)
+						path.LineTo(r.X+r.W-5.2, cy+3.2)
+						p.StrokePath(&path, 1.5, col)
+					},
+				)
+				renderMiniBarPainterBtn(
+					c,
+					"wb-sel-head-both",
+					"Both ends",
+					"Both ends",
+					btnRadius,
+					hasStart && hasEnd,
+					allLocked,
+					func() { cv.applyConnectorArrowheads(ArrowheadArrow, ArrowheadArrow) },
+					func(p *ui.Painter, r ui.Rect, col ui.Color) {
+						cy := r.Y + r.H/2
+						var path ui.Path
+						path.MoveTo(r.X+2, cy)
+						path.LineTo(r.X+r.W-2, cy)
+						path.MoveTo(r.X+5.2, cy-3.2)
+						path.LineTo(r.X+1.8, cy)
+						path.LineTo(r.X+5.2, cy+3.2)
+						path.MoveTo(r.X+r.W-5.2, cy-3.2)
+						path.LineTo(r.X+r.W-1.8, cy)
+						path.LineTo(r.X+r.W-5.2, cy+3.2)
+						p.StrokePath(&path, 1.5, col)
+					},
+				)
+			})
+		}
+
+		if !allImage || hasFillable || hasStrokeWidth || allConnector {
 			renderHairlineDivider(c, 16, 3)
 		}
 

@@ -611,9 +611,19 @@ func (a *App) renderFolderCard(
 			}
 
 			fldDrop.Children(func() {
-				card := ui.Box(c).Key("home-folder-card-" + f.ID).
-					Fill().
-					Cursor(ui.CursorPointer)
+				colDrop := ui.Box(c).Key("home-folder-drop-c-" + f.ID).Fill()
+				if payload, ok := ui.DragOver[state.DragCollectionPayload](colDrop); ok && payload.DatabaseID != "" {
+					dropOver = true
+				}
+				if payload, ok := ui.Drop[state.DragCollectionPayload](colDrop); ok && payload.DatabaseID != "" {
+					fid := f.ID
+					a.MoveCollectionToFolder(payload.DatabaseID, &fid)
+				}
+
+				colDrop.Children(func() {
+					card := ui.Box(c).Key("home-folder-card-" + f.ID).
+						Fill().
+						Cursor(ui.CursorPointer)
 
 				if !batchMode {
 					card.Drag(state.DragFolderPayload{FolderID: f.ID, Name: f.Name})
@@ -771,6 +781,7 @@ func (a *App) renderFolderCard(
 						a.OpenFolder(f.ID)
 					}
 				}
+				})
 			})
 		})
 	})

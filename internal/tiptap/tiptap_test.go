@@ -766,3 +766,37 @@ func TestTemplateVariableAtMentionsAndEmailSafety(t *testing.T) {
 		}
 	}
 }
+
+func TestFindTemplateMentionByteRanges(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []string
+	}{
+		{"Weekly Sync — @Today", []string{"@Today"}},
+		{"@today (@Weekday) @Time", []string{"@today", "@Weekday", "@Time"}},
+		{"Logged @Now; next @Tomorrow; prev @Yesterday", []string{"@Now", "@Tomorrow", "@Yesterday"}},
+		{"@Today周报 and @DATETIME", []string{"@Today", "@DATETIME"}},
+		{"Contact alice@today.com or ops@time.io or a-b@now.org", nil},
+		{"Keep @TimeZone and @Todayish and @now_2 intact", nil},
+		{"No mentions here", nil},
+		{"", nil},
+	}
+	for _, tc := range cases {
+		ranges := tiptap.FindTemplateMentionByteRanges(tc.in)
+		var got []string
+		for _, rg := range ranges {
+			if rg[0] < 0 || rg[1] > len(tc.in) || rg[0] >= rg[1] {
+				t.Fatalf("FindTemplateMentionByteRanges(%q) invalid range %v", tc.in, rg)
+			}
+			got = append(got, tc.in[rg[0]:rg[1]])
+		}
+		if len(got) != len(tc.want) {
+			t.Fatalf("FindTemplateMentionByteRanges(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+		for i := range got {
+			if got[i] != tc.want[i] {
+				t.Fatalf("FindTemplateMentionByteRanges(%q)[%d] = %q, want %q", tc.in, i, got[i], tc.want[i])
+			}
+		}
+	}
+}

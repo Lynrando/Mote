@@ -30,6 +30,7 @@ func (a *App) OpenHistory(noteID string) {
 	a.closeAllMenus()
 	a.CloseCommentsDrawer()
 	a.historyOpen = true
+	a.historyFocusDrawer = true
 	a.historyNoteID = noteID
 	a.historyList = revs
 	a.historySelectedID = ""
@@ -227,6 +228,31 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 			Width(HistoryDrawerW).
 			Transition(design.TransitionDrawerRight()).
 			Render(c, func(c *ui.Context) {
+				stepUp := c.Shortcut(0, ui.KeyUp)
+				stepDown := c.Shortcut(0, ui.KeyDown)
+				if (stepUp || stepDown) && len(a.historyList) > 0 {
+					curIdx := -1
+					for i, rev := range a.historyList {
+						if rev.ID == a.historySelectedID {
+							curIdx = i
+							break
+						}
+					}
+					nextIdx := 0
+					if curIdx < 0 {
+						if stepUp {
+							nextIdx = len(a.historyList) - 1
+						}
+					} else if stepDown {
+						nextIdx = min(len(a.historyList)-1, curIdx+1)
+					} else {
+						nextIdx = max(0, curIdx-1)
+					}
+					if nextIdx >= 0 && nextIdx < len(a.historyList) && a.historyList[nextIdx].ID != a.historySelectedID {
+						a.historyScrollToSelected = true
+						a.selectHistoryRevision(a.historyNoteID, a.historyList[nextIdx].ID)
+					}
+				}
 				// Header
 				ui.Row(c).Key("history-hdr").
 					FillWidth().
@@ -316,6 +342,10 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 									})
 								if selected {
 									row.Background(design.ColorAccent())
+									if a.historyScrollToSelected {
+										row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+										a.historyScrollToSelected = false
+									}
 								} else if row.Hovered() {
 									row.Background(design.ColorAccentHover())
 								}
@@ -413,6 +443,12 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 			Top(HeaderH + 8).
 			Right(8).
 			Bottom(8).
-			Clip()
+			Clip().
+			Focusable().
+			FocusRing(false)
+		if a.historyFocusDrawer {
+			drawer.Focus()
+			a.historyFocusDrawer = false
+		}
 	})
 }

@@ -513,10 +513,39 @@ func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs
 	return items
 }
 
+func (a *App) cachedSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs) []searchItem {
+	recentKey := strings.Join(prefs.RecentNoteIDs, ",")
+	a.mu.Lock()
+	activeID := a.activeNoteID
+	a.mu.Unlock()
+	if a.searchCacheValid &&
+		a.searchCacheQuery == a.searchQuery &&
+		a.searchCacheSnapVer == snap.Version &&
+		a.searchCacheRoute == a.route &&
+		a.searchCacheActiveID == activeID &&
+		a.searchCacheTheme == string(prefs.ThemeMode) &&
+		a.searchCacheSidebarCol == prefs.SidebarCollapsed &&
+		a.searchCacheRecentKey == recentKey {
+		return a.searchCacheItems
+	}
+	items := a.buildSearchItems(snap, prefs)
+	a.searchCacheValid = true
+	a.searchCacheQuery = a.searchQuery
+	a.searchCacheSnapVer = snap.Version
+	a.searchCacheRoute = a.route
+	a.searchCacheActiveID = activeID
+	a.searchCacheTheme = string(prefs.ThemeMode)
+	a.searchCacheSidebarCol = prefs.SidebarCollapsed
+	a.searchCacheRecentKey = recentKey
+	a.searchCacheItems = items
+	return items
+}
+
 // renderSearchDialog renders Mote's ⌘K / ⌘J Command & Search Palette built strictly on
 // design.Scrim + design.NewDialog (w=560) + design.TextField + design.ApplyScrollbar + design.Kbd.
 func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, prefs state.UIPrefs) {
 	if !a.searchOpen {
+		a.searchCacheValid = false
 		return
 	}
 	if a.searchQuery != a.searchLastQuery {
@@ -525,7 +554,7 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 		a.searchScrollToSelected = true
 	}
 
-	items := a.buildSearchItems(snap, prefs)
+	items := a.cachedSearchItems(snap, prefs)
 	if a.searchIndex >= len(items) {
 		a.searchIndex = max(0, len(items)-1)
 	}

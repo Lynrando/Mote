@@ -235,11 +235,15 @@ func TestCollectionAnchoredPropertyPopoverFlushNewRecordAndExpandFullPage(t *tes
 		t.Fatalf("expected Right Details panel to show '渠道' after clicking Details; texts=%v", tt.Texts())
 	}
 
-	// 4. Return to Collection and click the flush table column header "Edit property: 渠道" -> opens anchored Edit property popover beneath header!
+	// 4. Return to Collection and click the flush table column header "Column options: 渠道" -> "Edit property…" -> opens anchored Edit property popover beneath header!
 	fx.app.OpenCollection(col.ID)
 	tt.Frame()
-	if err := tt.Click("Edit property: 渠道"); err != nil {
-		t.Fatalf("click column header 'Edit property: 渠道' failed: %v", err)
+	if err := tt.Click("Column options: 渠道"); err != nil {
+		t.Fatalf("click column header 'Column options: 渠道' failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Edit property…"); err != nil {
+		t.Fatalf("click 'Edit property…' in column header menu failed: %v", err)
 	}
 	tt.Frame()
 	if cs.propEditorRect.W <= 0 {

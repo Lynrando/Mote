@@ -1460,3 +1460,448 @@ func TestMentionDateCompletionInTemplateAndNormalNote(t *testing.T) {
 		t.Fatalf("expected 'Meeting 2026-12-01' in normal note body, got %q", got)
 	}
 }
+
+func TestStyleTemplateMentionSpans(t *testing.T) {
+	theme.WithDark(false, func() {
+		accent := design.ColorBrandAccent()
+		accentSoft := design.ColorBrandAccentSoft()
+		in := []ui.Span{
+			{Text: "Plan @Today周报 for alice@today.com at @Now (@TimeZone)"},
+			{Text: "@Today", Font: theme.MonoFamily()},
+			{Text: "@Now", Background: theme.CodeChip()},
+		}
+		out := StyleTemplateMentionSpans(in)
+
+		var pillTexts []string
+		var codeUntouched int
+		for _, sp := range out {
+			if sp.Background == accentSoft && sp.Color == accent && sp.Radius == 4 {
+				pillTexts = append(pillTexts, sp.Text)
+			}
+			if sp.Font == theme.MonoFamily() && sp.Text == "@Today" && sp.Background != accentSoft {
+				codeUntouched++
+			}
+			if sp.Background == theme.CodeChip() && sp.Text == "@Now" && sp.Color != accent {
+				codeUntouched++
+			}
+		}
+		wantPills := []string{"@Today", "@Now"}
+		if !reflect.DeepEqual(pillTexts, wantPills) {
+			t.Fatalf("expected styled template pills %v, got %v (spans=%+v)", wantPills, pillTexts, out)
+		}
+		if codeUntouched != 2 {
+			t.Fatalf("expected both inline code spans to remain untouched, got %d", codeUntouched)
+		}
+	})
+}
+
+func TestFindAndReplaceAlignmentWithInlineMathAndNoteLink(t *testing.T) {
+	p := &BlockNode{
+		ID:   "blk_find_align",
+		Type: "paragraph",
+		Inlines: []InlineNode{
+			{Type: "text", Text: "See "},
+			{Type: "inlineMath", Attrs: map[string]any{"latex": "x^2 + foo"}},
+			{Type: "text", Text: " and "},
+			{Type: "noteLink", Attrs: map[string]any{"targetId": "n_target_1", "label": "foo guide"}},
+			{Type: "text", Text: " then foo!"},
+		},
+	}
+	reg := newInlineRegistry()
+	rtStr := InlinesToRichText(p.Inlines, reg).String()
+	dispStr := InlinesDisplayPlainText(p.Inlines)
+	if dispStr != rtStr {
+		t.Fatalf("InlinesDisplayPlainText mismatch:\ngot:  %q\nwant: %q", dispStr, rtStr)
+	}
+
+	doc := &DocumentAST{Blocks: []*BlockNode{p}}
+	matches, err := FindMatchesInDocument(doc, "foo", false, false)
+	if err != nil {
+		t.Fatalf("FindMatchesInDocument: %v", err)
+	}
+	if len(matches) != 2 {
+		t.Fatalf("expected 2 matches (inside noteLink and trailing text, skipping inlineMath latex), got %d: %+v", len(matches), matches)
+	}
+	rtRunes := []rune(rtStr)
+	for i, m := range matches {
+		if m.GlobalIndex != i {
+			t.Fatalf("match %d GlobalIndex=%d, want %d", i, m.GlobalIndex, i)
+		}
+		if got := string(rtRunes[m.StartRune:m.EndRune]); got != "foo" {
+			t.Fatalf("match %d rune range [%d,%d) on richtext = %q, want \"foo\"", i, m.StartRune, m.EndRune, got)
+		}
+	}
+
+	// Regex "." must never emit matches containing U+FFFC.
+	dotMatches, err := FindMatchesInDocument(doc, ".", false, true)
+	if err != nil {
+		t.Fatalf("FindMatchesInDocument regex: %v", err)
+	}
+	for i, m := range dotMatches {
+		if strings.ContainsRune(m.Matched, '\uFFFC') {
+			t.Fatalf("regex match %d unexpectedly contains U+FFFC: %+v", i, m)
+		}
+		if m.GlobalIndex != i {
+			t.Fatalf("regex match %d GlobalIndex=%d, want %d (contiguous)", i, m.GlobalIndex, i)
+		}
+	}
+
+	// ReplaceAllMatches must update noteLink label without losing targetId and leave inlineMath intact.
+	ed := New(contracts.BlockEditorDeps{})
+	ed.SetDocument("n_find_replace", EncodeDocument(doc))
+	props := contracts.BlockEditorProps{NoteID: "n_find_replace"}
+	ed.find.open = true
+	ed.find.query = "foo"
+	ed.find.replaceWith = "bar"
+	ed.recomputeFindMatches()
+	if replaced := ed.ReplaceAllMatches(props); replaced != 2 {
+		t.Fatalf("expected ReplaceAllMatches=2, got %d", replaced)
+	}
+	live := ed.doc.Blocks[0]
+	var foundMath, foundNoteLink bool
+	for _, in := range live.Inlines {
+		switch in.Type {
+		case "inlineMath":
+			foundMath = true
+			if got := attrStr(in.Attrs, "latex"); got != "x^2 + foo" {
+				t.Fatalf("expected inlineMath latex preserved, got %q", got)
+			}
+		case "noteLink":
+			foundNoteLink = true
+			if got := attrStr(in.Attrs, "targetId"); got != "n_target_1" {
+				t.Fatalf("expected noteLink targetId preserved, got %q", got)
+			}
+			if got := attrStr(in.Attrs, "label"); got != "bar guide" {
+				t.Fatalf("expected noteLink label updated to 'bar guide', got %q", got)
+			}
+		}
+	}
+	if !foundMath || !foundNoteLink {
+		t.Fatalf("expected both inlineMath and noteLink preserved, math=%v noteLink=%v inlines=%+v", foundMath, foundNoteLink, live.Inlines)
+	}
+	if got := InlinesDisplayPlainText(live.Inlines); got != "See \uFFFC and bar guide then bar!" {
+		t.Fatalf("unexpected display text after ReplaceAll: %q", got)
+	}
+}
+
+func TestFindCodeBlockTextBackgroundsUTF8AndScroll(t *testing.T) {
+	codeText := "// 你好世界\nfunc alpha() {}\n// 再见 alpha\n"
+	cBlk := NewCodeBlock("go", codeText)
+	ed := New(contracts.BlockEditorDeps{})
+	ed.SetDocument("n_code_find", EncodeDocument(&DocumentAST{Blocks: []*BlockNode{cBlk}}))
+	props := contracts.BlockEditorProps{NoteID: "n_code_find", PaperWidth: contracts.WidthStandard}
+
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		theme.WithDark(false, func() {
+			ed.Render(c, props)
+		})
+	}, 960, 640, ui.TesterOptions{})
+
+	ed.find.open = true
+	ed.find.query = "alpha"
+	ed.recomputeFindMatches()
+	tt.Frame()
+
+	liveCode := ed.doc.Blocks[0]
+	st := ed.codeStates[liveCode.ID]
+	if st == nil || st.edState == nil {
+		t.Fatalf("expected codeBlockState after render")
+	}
+	bgs := st.edState.TextBackgrounds
+	if len(bgs) != 2 {
+		t.Fatalf("expected 2 TextBackgrounds on codeBlock, got %d", len(bgs))
+	}
+	cur := st.edState.Buffer.String()
+	activeCol, _ := theme.BgColor("orange")
+	normalCol, _ := theme.BgColor("light-yellow")
+	for i, bg := range bgs {
+		if bg.Start < 0 || bg.End > len(cur) || cur[bg.Start:bg.End] != "alpha" {
+			t.Fatalf("bg[%d] byte range [%d,%d) sliced %q, want \"alpha\"", i, bg.Start, bg.End, cur[bg.Start:bg.End])
+		}
+	}
+	if bgs[0].Color != activeCol || bgs[1].Color != normalCol {
+		t.Fatalf("expected bg[0]=active orange and bg[1]=normal light-yellow, got %+v", bgs)
+	}
+	if st.lastFindScrolledMatch != 0 {
+		t.Fatalf("expected lastFindScrolledMatch=0, got %d", st.lastFindScrolledMatch)
+	}
+
+	// Step to match 1 -> colors swap and lastFindScrolledMatch updates to 1.
+	ed.FindNavigate(1, props)
+	tt.Frame()
+	if len(st.edState.TextBackgrounds) != 2 || st.edState.TextBackgrounds[0].Color != normalCol || st.edState.TextBackgrounds[1].Color != activeCol {
+		t.Fatalf("expected active highlight to swap to match 1, got %+v", st.edState.TextBackgrounds)
+	}
+	if st.lastFindScrolledMatch != 1 {
+		t.Fatalf("expected lastFindScrolledMatch=1, got %d", st.lastFindScrolledMatch)
+	}
+
+	// Closing find clears TextBackgrounds.
+	ed.closeFindReplace()
+	tt.Frame()
+	if st.edState.TextBackgrounds != nil {
+		t.Fatalf("expected TextBackgrounds cleared when find closes, got %+v", st.edState.TextBackgrounds)
+	}
+}
+
+func TestMoveTableRowAndColumnHeaderPreservationAndColWidths(t *testing.T) {
+	tbl := NewTableBlock(3, 3)
+	vals := [][]string{
+		{"H0", "H1", "H2"},
+		{"R1C0", "R1C1", "R1C2"},
+		{"R2C0", "R2C1", "R2C2"},
+	}
+	for r := 0; r < 3; r++ {
+		for c := 0; c < 3; c++ {
+			tbl.Children[r].Children[c].Children = []*BlockNode{NewParagraphBlock(vals[r][c])}
+		}
+	}
+	ToggleTableHeaderColumn(tbl) // Both Header Row & Header Column ON
+	SetTableColumnWidths(tbl, []int{100, 180, 260})
+
+	// 1. Move row 0 down to index 2: row 0 must remain tableHeader, old row 0 becomes data row (col 0 still header).
+	if !MoveTableRow(tbl, 0, 2) {
+		t.Fatalf("expected MoveTableRow(0, 2) to return true")
+	}
+	if got := tbl.Children[0].Children[1].PlainText(); got != "R1C1" {
+		t.Fatalf("expected R1C1 promoted to row 0, got %q", got)
+	}
+	if got := tbl.Children[2].Children[1].PlainText(); got != "H1" {
+		t.Fatalf("expected H1 moved to row 2, got %q", got)
+	}
+	if !TableHasHeaderRow(tbl) || !TableHasHeaderColumn(tbl) {
+		t.Fatalf("expected HeaderRow & HeaderCol preserved after MoveTableRow")
+	}
+	for r, row := range tbl.Children {
+		for c, cell := range row.Children {
+			want := "tableCell"
+			if r == 0 || c == 0 {
+				want = "tableHeader"
+			}
+			if cell.Type != want {
+				t.Fatalf("after MoveTableRow cell(%d,%d) type=%q, want %q", r, c, cell.Type, want)
+			}
+		}
+	}
+	if gotW := TableColumnWidths(tbl); !reflect.DeepEqual(gotW, []int{100, 180, 260}) {
+		t.Fatalf("expected colWidths unchanged after MoveTableRow, got %v", gotW)
+	}
+
+	// 2. Move column 2 to index 0: column contents and colWidths must permute together, preserving header row/col.
+	if !MoveTableColumn(tbl, 2, 0) {
+		t.Fatalf("expected MoveTableColumn(2, 0) to return true")
+	}
+	if got := tbl.Children[0].Children[0].PlainText(); got != "R1C2" {
+		t.Fatalf("expected R1C2 moved to col 0, got %q", got)
+	}
+	if got := tbl.Children[2].Children[0].PlainText(); got != "H2" {
+		t.Fatalf("expected H2 moved to col 0, got %q", got)
+	}
+	if gotW := TableColumnWidths(tbl); !reflect.DeepEqual(gotW, []int{260, 100, 180}) {
+		t.Fatalf("expected colWidths permuted to [260 100 180], got %v", gotW)
+	}
+	if !TableHasHeaderRow(tbl) || !TableHasHeaderColumn(tbl) {
+		t.Fatalf("expected HeaderRow & HeaderCol preserved after MoveTableColumn")
+	}
+	for r, row := range tbl.Children {
+		for c, cell := range row.Children {
+			want := "tableCell"
+			if r == 0 || c == 0 {
+				want = "tableHeader"
+			}
+			if cell.Type != want {
+				t.Fatalf("after MoveTableColumn cell(%d,%d) type=%q, want %q", r, c, cell.Type, want)
+			}
+		}
+	}
+
+	// 3. Axis menu Move actions in UI + Undo.
+	ed := New(contracts.BlockEditorDeps{})
+	ed.SetDocument("n_tbl_move", EncodeDocument(&DocumentAST{Blocks: []*BlockNode{tbl}}))
+	props := contracts.BlockEditorProps{NoteID: "n_tbl_move", PaperWidth: contracts.WidthStandard}
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		theme.WithDark(false, func() {
+			ed.Render(c, props)
+		})
+	}, 980, 680, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	tt.Frame()
+	tt.Frame()
+
+	liveTbl := ed.doc.Blocks[0]
+	ed.focusTableCell(liveTbl, 0, 0, false)
+	tt.Frame()
+	tt.Frame()
+	rh, ok := tt.Access("Row options")
+	if !ok {
+		t.Fatalf("missing Row options handle")
+	}
+	tt.ClickAt(rh.Bounds.X+rh.Bounds.W/2, rh.Bounds.Y+rh.Bounds.H/2)
+	tt.Frame()
+	if !tt.HasText("Move row up") || !tt.HasText("Move row down") {
+		t.Fatalf("expected Move row up/down in row axis menu; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Move row down"); err != nil {
+		t.Fatalf("click Move row down failed: %v", err)
+	}
+	tt.Frame()
+	if got := ed.doc.Blocks[0].Children[1].Children[0].PlainText(); got != "R1C2" {
+		t.Fatalf("expected Move row down to shift row 0 ('R1C2') to row 1, got %q", got)
+	}
+
+	// Open column menu on col 0 and click Move column right.
+	ed.focusTableCell(ed.doc.Blocks[0], 0, 0, false)
+	tt.Frame()
+	tt.Frame()
+	ch, ok := tt.Access("Column options")
+	if !ok {
+		t.Fatalf("missing Column options handle")
+	}
+	tt.ClickAt(ch.Bounds.X+ch.Bounds.W/2, ch.Bounds.Y+ch.Bounds.H/2)
+	tt.Frame()
+	if !tt.HasText("Move column left") || !tt.HasText("Move column right") {
+		t.Fatalf("expected Move column left/right in col axis menu; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Move column right"); err != nil {
+		t.Fatalf("click Move column right failed: %v", err)
+	}
+	tt.Frame()
+	if gotW := TableColumnWidths(ed.doc.Blocks[0]); !reflect.DeepEqual(gotW, []int{100, 260, 180}) {
+		t.Fatalf("expected Move column right to permute colWidths to [100 260 180], got %v", gotW)
+	}
+
+	// 4. Pointer drag-reorder (> 4pt threshold) on row handle drags row 0 past row 2 without opening menu.
+	ed.focusTableCell(ed.doc.Blocks[0], 0, 0, false)
+	tt.Frame()
+	tt.Frame()
+	beforeRow0 := ed.doc.Blocks[0].Children[0].Children[0].PlainText()
+	rhDrag, ok := tt.Access("Row options")
+	if !ok {
+		t.Fatalf("missing Row options handle for drag test")
+	}
+	startX := rhDrag.Bounds.X + rhDrag.Bounds.W/2
+	startY := rhDrag.Bounds.Y + rhDrag.Bounds.H/2
+	tt.Press(startX, startY)
+	tt.Move(startX, startY+140)
+	tt.Frame()
+	if !ed.tableDrag.dragging || ed.tableMenuID != "" {
+		t.Fatalf("expected active row drag with menu closed, dragging=%v menuID=%q", ed.tableDrag.dragging, ed.tableMenuID)
+	}
+	tt.Release(startX, startY+140)
+	tt.Frame()
+	if ed.tableMenuID != "" {
+		t.Fatalf("expected drag release NOT to open row menu, got menuID=%q", ed.tableMenuID)
+	}
+	if got := ed.doc.Blocks[0].Children[2].Children[0].PlainText(); got != beforeRow0 {
+		t.Fatalf("expected dragged row 0 (%q) to land at row 2, got %q", beforeRow0, got)
+	}
+}
+
+func TestPopoverKeyboardScrollIntoViewState(t *testing.T) {
+	notes := make([]contracts.LinkableNote, 0, 20)
+	for i := 0; i < 20; i++ {
+		notes = append(notes, contracts.LinkableNote{
+			ID:    "n_" + itoa(i),
+			Title: "Note Item " + itoa(i),
+		})
+	}
+	cols := make([]contracts.CollectionSummary, 0, 15)
+	for i := 0; i < 15; i++ {
+		cols = append(cols, contracts.CollectionSummary{
+			ID:   "c_" + itoa(i),
+			Name: "Collection " + itoa(i),
+		})
+	}
+
+	pBlk := NewParagraphBlock("hello world")
+	cBlk := NewCodeBlock("go", "fmt.Println(1)")
+	ed := New(contracts.BlockEditorDeps{
+		ListLinkableNotes: func() []contracts.LinkableNote { return notes },
+		ListCollections:   func() []contracts.CollectionSummary { return cols },
+	})
+	ed.SetDocument("n_scroll_menus", EncodeDocument(&DocumentAST{Blocks: []*BlockNode{pBlk, cBlk}}))
+	props := contracts.BlockEditorProps{NoteID: "n_scroll_menus", PaperWidth: contracts.WidthStandard}
+
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		theme.WithDark(false, func() {
+			ed.Render(c, props)
+		})
+	}, 960, 640, ui.TesterOptions{})
+	tt.Frame()
+
+	liveP := ed.doc.Blocks[0]
+	liveC := ed.doc.Blocks[1]
+
+	// 1. Slash menu: KeyDown sets scrollToSelected=true, render consumes & resets to false.
+	ed.slashMenu = slashMenuState{open: true, blockID: liveP.ID}
+	ed.handleSlashMenuKey(ui.KeyDown, props)
+	if !ed.slashMenu.scrollToSelected {
+		t.Fatalf("expected slashMenu.scrollToSelected=true after KeyDown")
+	}
+	tt.Frame()
+	if ed.slashMenu.scrollToSelected {
+		t.Fatalf("expected slashMenu.scrollToSelected reset to false after render")
+	}
+	ed.slashMenu.open = false
+
+	// 2. NoteLink menu: KeyDown sets scrollToSelected=true, render consumes & resets to false.
+	ed.linkMenu = noteLinkMenuState{open: true, blockID: liveP.ID, trigger: TriggerWikilink}
+	ed.handleNoteLinkMenuKey(ui.KeyDown, props)
+	if !ed.linkMenu.scrollToSelected {
+		t.Fatalf("expected linkMenu.scrollToSelected=true after KeyDown")
+	}
+	tt.Frame()
+	if ed.linkMenu.scrollToSelected {
+		t.Fatalf("expected linkMenu.scrollToSelected reset to false after render")
+	}
+	ed.linkMenu.open = false
+
+	// 3. Collection picker: KeyDown sets scrollToSelected=true, next render resets to false.
+	ed.collectionPicker = collectionPickerState{
+		open:        true,
+		blockID:     liveP.ID,
+		anchorRect:  ui.Rect{X: 100, Y: 100, W: 40, H: 24},
+		focusSearch: true,
+	}
+	tt.Frame()
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	if ed.collectionPicker.selectedIdx != 1 {
+		t.Fatalf("expected collectionPicker.selectedIdx=1 after KeyDown, got %d", ed.collectionPicker.selectedIdx)
+	}
+	if ed.collectionPicker.scrollToSelected {
+		t.Fatalf("expected collectionPicker.scrollToSelected consumed and reset to false after render")
+	}
+	ed.collectionPicker = collectionPickerState{}
+
+	// 4. Code language popover: KeyDown sets codeLangScrollToSel=true and render resets it to false.
+	ed.codeLangMenuID = liveC.ID
+	ed.codeLangFocusSearch = true
+	ed.codeLangAnchorRect = ui.Rect{X: 120, Y: 220, W: 100, H: 24}
+	tt.Frame()
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	if ed.codeLangSelectedIdx != 1 {
+		t.Fatalf("expected codeLangSelectedIdx=1 after KeyDown, got %d", ed.codeLangSelectedIdx)
+	}
+	if ed.codeLangScrollToSel {
+		t.Fatalf("expected codeLangScrollToSel consumed and reset to false after render")
+	}
+	ed.codeLangMenuID = ""
+
+	// 5. Toolbar link popover: KeyDown highlights note & consumes linkScrollToSelected.
+	st := ed.getOrSyncRichState(liveP)
+	st.doc.SetSelection(0, 5)
+	ed.focusedBlockID = liveP.ID
+	ed.toolbarDropdown = tbDropLink
+	ed.linkInputBlock = liveP.ID
+	ed.linkInputFocus = true
+	tt.Frame()
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	if !ed.linkNoteNavigated || ed.linkSelectedIdx != 0 {
+		t.Fatalf("expected link popover KeyDown to select note 0, nav=%v idx=%d", ed.linkNoteNavigated, ed.linkSelectedIdx)
+	}
+	if ed.linkScrollToSelected {
+		t.Fatalf("expected linkScrollToSelected consumed and reset to false after render")
+	}
+}

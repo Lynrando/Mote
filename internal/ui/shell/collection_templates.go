@@ -682,7 +682,7 @@ func (a *App) renderCollectionTemplatesPopover(
 							Render(c)
 					} else {
 						design.NewMenuItem("col-tpl-act-def-" + tpl.ID).
-							Icon("star").
+							Icon("check-circle").
 							Label("Set as default").
 							OnClick(func() {
 								ops := a.st.NoteOps()
@@ -1428,7 +1428,7 @@ func (a *App) renderTemplateSidePeek(
 				// Collection-only "Set as default" / "Default" toggle pill
 				if isCollection {
 					defLabel := "Set as default"
-					defIcon := "star"
+					defIcon := "check-circle"
 					defTip := "Make this the default template for + New"
 					if cs.tplEditIsDefault {
 						defLabel = "Default"
@@ -1650,37 +1650,42 @@ func (a *App) renderTemplateSidePeek(
 								}
 								chipSpecs := allVarSpecs[:4]
 
-								// Detect trailing "@<asciiQuery>" for inline @ autocomplete inside Title pattern.
-								detectPatMention := func(pat string) (startIdx int, matches []tplVarSpec) {
+								// Detect "@<asciiQuery>" ending at the current caret rune (works at start, middle, or end of Title pattern).
+								detectPatMention := func(pat string, caretRune int) (startRune, endRune int, matches []tplVarSpec) {
 									if pat == "" || pat == cs.tplPatMentionCancel {
-										return -1, nil
+										return -1, -1, nil
 									}
-									at := strings.LastIndexByte(pat, '@')
-									if at < 0 {
-										return -1, nil
+									runes := []rune(pat)
+									if caretRune < 0 || caretRune > len(runes) {
+										caretRune = len(runes)
 									}
-									if at > 0 {
-										prev := pat[at-1]
+									scan := caretRune
+									qRunes := 0
+									for scan > 0 && qRunes <= 12 {
+										ch := runes[scan-1]
+										if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') {
+											scan--
+											qRunes++
+											continue
+										}
+										break
+									}
+									if scan == 0 || runes[scan-1] != '@' || qRunes > 12 {
+										return -1, -1, nil
+									}
+									atRune := scan - 1
+									if atRune > 0 {
+										prev := runes[atRune-1]
 										if (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '.' || prev == '_' || prev == '-' {
-											return -1, nil
+											return -1, -1, nil
 										}
 									}
-									q := pat[at+1:]
-									if len(q) > 12 {
-										return -1, nil
-									}
-									for i := 0; i < len(q); i++ {
-										ch := q[i]
-										if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
-											return -1, nil
-										}
-									}
-									qLow := strings.ToLower(q)
+									qLow := strings.ToLower(string(runes[atRune+1 : caretRune]))
 									for _, sp := range allVarSpecs {
 										nameLow := strings.ToLower(strings.TrimPrefix(sp.token, "@"))
 										// Once user already completed the exact @Token (e.g. "@Today"), close popup cleanly.
 										if qLow == nameLow {
-											return -1, nil
+											return -1, -1, nil
 										}
 									}
 									for _, sp := range allVarSpecs {
@@ -1690,21 +1695,29 @@ func (a *App) renderTemplateSidePeek(
 										}
 									}
 									if len(matches) == 0 {
-										return -1, nil
+										return -1, -1, nil
 									}
-									return at, matches
+									return atRune, caretRune, matches
 								}
 
-								mentionStart, mentionMatches := detectPatMention(cs.tplEditTitlePattern)
+								patRunesLen := len([]rune(cs.tplEditTitlePattern))
+								caretForDetect := cs.tplPatCaretRune
+								if caretForDetect <= 0 && !cs.tplPatMentionOpen {
+									caretForDetect = patRunesLen
+								}
+								mentionStart, mentionEnd, mentionMatches := detectPatMention(cs.tplEditTitlePattern, caretForDetect)
 								applyPatMention := func(tok string) {
-									if mentionStart >= 0 && mentionStart <= len(cs.tplEditTitlePattern) {
-										cs.tplEditTitlePattern = cs.tplEditTitlePattern[:mentionStart] + tok
+									runes := []rune(cs.tplEditTitlePattern)
+									if mentionStart >= 0 && mentionStart <= mentionEnd && mentionEnd <= len(runes) {
+										cs.tplEditTitlePattern = string(runes[:mentionStart]) + tok + string(runes[mentionEnd:])
+										cs.tplPatCaretRune = mentionStart + len([]rune(tok))
 									} else {
 										cs.tplEditTitlePattern += tok
+										cs.tplPatCaretRune = len([]rune(cs.tplEditTitlePattern))
 									}
 									cs.tplPatMentionOpen = false
 									cs.tplPatMentionIdx = 0
-									cs.tplPatMentionCancel = ""
+									cs.tplPatMentionCancel = cs.tplEditTitlePattern
 									persistPatternNow()
 									a.st.Invalidate()
 								}
@@ -1753,19 +1766,29 @@ func (a *App) renderTemplateSidePeek(
 										}
 										return false
 									})
-								if cs.tplEditTitlePattern != prevPat {
-									cs.tplPatMentionCancel = ""
-									mentionStart, mentionMatches = detectPatMention(cs.tplEditTitlePattern)
-									cs.tplPatMentionIdx = 0
-								}
-								if patInp.Focused() && len(mentionMatches) > 0 {
-									cs.tplPatMentionOpen = true
-									cs.tplPatMentionRect = patInp.Bounds()
-									if cs.tplPatMentionIdx >= len(mentionMatches) {
+								if !patMentionHandled {
+									if patInp.Focused() {
+										_, selEnd := patInp.TextSelection()
+										if selEnd >= 0 {
+											cs.tplPatCaretRune = selEnd
+										}
+									}
+									if cs.tplEditTitlePattern != prevPat {
+										cs.tplPatMentionCancel = ""
 										cs.tplPatMentionIdx = 0
 									}
-								} else if !patInp.Focused() || len(mentionMatches) == 0 {
-									cs.tplPatMentionOpen = false
+									if patInp.Focused() {
+										mentionStart, mentionEnd, mentionMatches = detectPatMention(cs.tplEditTitlePattern, cs.tplPatCaretRune)
+									}
+									if patInp.Focused() && len(mentionMatches) > 0 {
+										cs.tplPatMentionOpen = true
+										cs.tplPatMentionRect = patInp.Bounds()
+										if cs.tplPatMentionIdx >= len(mentionMatches) {
+											cs.tplPatMentionIdx = 0
+										}
+									} else if !patInp.Focused() || len(mentionMatches) == 0 {
+										cs.tplPatMentionOpen = false
+									}
 								}
 								if !patMentionHandled {
 									if patInp.Submitted() || patInp.FocusLeft() {

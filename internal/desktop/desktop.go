@@ -53,6 +53,8 @@ type Options struct {
 	QuickNoteView       func(c *ui.Context)
 	BindQuickNoteCloser func(closeWin func())
 	OnQuickNoteShown    func()
+	OnQuickNoteHidden   func()
+	OnMainWindowHide    func()
 	BuildPinnedNoteView  func(noteID string, hooks PinnedNoteHooks) func(c *ui.Context)
 	BindPinNoteOpener    func(pinFn func(noteID string))
 	BindPinnedCloser     func(closeAllFn func())
@@ -684,6 +686,9 @@ func Run(opts Options) error {
 			}
 		})
 		w.OnClose(func(e *mygo.CloseEvent) {
+			if opts.OnMainWindowHide != nil {
+				opts.OnMainWindowHide()
+			}
 			cur := settingsStore.Get()
 			if ShouldHideOnClose(cur.HideOnClose, quitting.Load(), trayAvailable.Load(), hasDock) {
 				e.PreventDefault()
@@ -712,6 +717,9 @@ func Run(opts Options) error {
 
 		if existing != nil && !existing.IsDestroyed() {
 			if existing.IsVisible() && existing.IsFocused() {
+				if opts.OnQuickNoteHidden != nil {
+					opts.OnQuickNoteHidden()
+				}
 				existing.Hide()
 				return
 			}
@@ -726,6 +734,9 @@ func Run(opts Options) error {
 
 		var w *mygo.Window
 		closeWin := func() {
+			if opts.OnQuickNoteHidden != nil {
+				opts.OnQuickNoteHidden()
+			}
 			if w != nil && !w.IsDestroyed() {
 				w.Hide()
 			}
@@ -750,6 +761,15 @@ func Run(opts Options) error {
 		unsubInv := appState.AddInvalidateListener(func() {
 			if !w.IsDestroyed() {
 				w.Invalidate()
+			}
+		})
+		w.OnClose(func(e *mygo.CloseEvent) {
+			if opts.OnQuickNoteHidden != nil {
+				opts.OnQuickNoteHidden()
+			}
+			if !quitting.Load() {
+				e.PreventDefault()
+				w.Hide()
 			}
 		})
 		w.OnClosed(func() {

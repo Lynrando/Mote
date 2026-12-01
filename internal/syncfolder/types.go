@@ -94,9 +94,10 @@ type SyncReport struct {
 	PushedChunks     int    `json:"pushed_chunks"`
 	PulledSnapshots  int    `json:"pulled_snapshots"`
 	PulledChunks     int    `json:"pulled_chunks"`
-	PulledOps        int    `json:"pulled_ops"`
-	ConflictsSaved   int    `json:"conflicts_saved"`
-	BlobsPushed      int    `json:"blobs_pushed"`
+	PulledOps        int      `json:"pulled_ops"`
+	ConflictsSaved   int      `json:"conflicts_saved"`
+	ConflictNoteIDs  []string `json:"conflict_note_ids,omitempty"`
+	BlobsPushed      int      `json:"blobs_pushed"`
 	BlobsPulled      int    `json:"blobs_pulled"`
 	SnapshotWritten  bool   `json:"snapshot_written"`
 	SkippedMalformed int    `json:"skipped_malformed"`

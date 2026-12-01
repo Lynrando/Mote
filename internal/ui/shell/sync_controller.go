@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/egoist/mygo"
 
 	"github.com/Lynrando/Mote/internal/config"
+	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/syncfolder"
 )
 
@@ -201,7 +203,7 @@ func (a *App) TriggerSyncNow() {
 			a.st.Invalidate()
 		}
 		if rep != nil && rep.ConflictsSaved > 0 {
-			a.ToastInfo("Sync complete", fmt.Sprintf("%d conflict copy saved to note history", rep.ConflictsSaved))
+			a.showSyncConflictToast(rep.ConflictsSaved, rep.ConflictNoteIDs)
 			return
 		}
 		a.ToastSuccess("Sync complete")
@@ -312,6 +314,65 @@ func (a *App) applyPendingSyncAction() {
 	}
 }
 
+func parseSyncConflictEventID(evID string) (count int, noteIDs []string) {
+	if !strings.HasPrefix(evID, "sync:conflict:") {
+		return 0, nil
+	}
+	rest := strings.TrimPrefix(evID, "sync:conflict:")
+	parts := strings.SplitN(rest, ":", 2)
+	if n, err := strconv.Atoi(strings.TrimSpace(parts[0])); err == nil && n > 0 {
+		count = n
+	}
+	if len(parts) == 2 && strings.TrimSpace(parts[1]) != "" {
+		for _, raw := range strings.Split(parts[1], ",") {
+			if id := strings.TrimSpace(raw); id != "" {
+				noteIDs = append(noteIDs, id)
+			}
+		}
+	}
+	return count, noteIDs
+}
+
+func (a *App) showSyncConflictToast(count int, conflictNoteIDs []string) {
+	a.mu.Lock()
+	activeID := a.activeNoteID
+	a.mu.Unlock()
+
+	targetID := ""
+	if activeID != "" {
+		for _, cid := range conflictNoteIDs {
+			if cid == activeID {
+				targetID = activeID
+				break
+			}
+		}
+	}
+	if targetID == "" && len(conflictNoteIDs) > 0 {
+		targetID = conflictNoteIDs[0]
+	}
+	if targetID == "" {
+		targetID = activeID
+	}
+
+	title := "Sync conflict copy saved"
+	if count > 1 {
+		title = fmt.Sprintf("%d sync conflict copies saved", count)
+	}
+	t := design.NewToast(design.ToastInfo, title)
+	t.Description("Your previous version was preserved in Version History.")
+	if targetID != "" {
+		noteID := targetID
+		t.Action("History", func() {
+			a.OpenNote(noteID)
+			a.OpenHistory(noteID)
+		})
+	}
+	a.toaster.Show(t)
+	if a.st != nil {
+		a.st.Invalidate()
+	}
+}
+
 func formatSyncStatusLabel(st syncfolder.SyncStatus, now time.Time) string {
 	if !st.Enabled {
 		return "Local only"
@@ -322,6 +383,12 @@ func formatSyncStatusLabel(st syncfolder.SyncStatus, now time.Time) string {
 	case syncfolder.StateError:
 		return "Sync error"
 	default:
+		if st.PendingOps > 0 {
+			if st.PendingOps == 1 {
+				return "Pending sync · 1 change"
+			}
+			return fmt.Sprintf("Pending sync · %d changes", st.PendingOps)
+		}
 		if st.LastSyncedAt > 0 {
 			return "Synced · " + formatSyncRelativeTime(time.UnixMilli(st.LastSyncedAt), now)
 		}

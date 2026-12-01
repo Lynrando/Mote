@@ -1576,12 +1576,56 @@ func TemplateVariableReplacer(now time.Time) *TemplateReplacer {
 	}
 }
 
+var templateMentionTokens = []string{
+	"yesterday",
+	"tomorrow",
+	"datetime",
+	"weekday",
+	"today",
+	"date",
+	"time",
+	"now",
+}
+
 func isTemplateEmailBeforeChar(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
 }
 
 func isTemplateWordAfterChar(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+// FindTemplateMentionByteRanges returns sorted non-overlapping [start, end) UTF-8 byte ranges
+// of natural @-mention date/time tokens (@Today, @Now, @Time, @Weekday, @Tomorrow, @Yesterday,
+// @Date, @Datetime; case-insensitive) matching TemplateReplacer's exact email-safe and
+// word-boundary rules.
+func FindTemplateMentionByteRanges(s string) [][2]int {
+	if s == "" || !strings.ContainsRune(s, '@') {
+		return nil
+	}
+	var out [][2]int
+	for i := 0; i < len(s); i++ {
+		if s[i] != '@' {
+			continue
+		}
+		if i > 0 && isTemplateEmailBeforeChar(s[i-1]) {
+			continue
+		}
+		rest := s[i+1:]
+		for _, tok := range templateMentionTokens {
+			n := len(tok)
+			if len(rest) < n || !strings.EqualFold(rest[:n], tok) {
+				continue
+			}
+			if len(rest) > n && isTemplateWordAfterChar(rest[n]) {
+				continue
+			}
+			out = append(out, [2]int{i, i + 1 + n})
+			i += n // loop i++ advances past matched token
+			break
+		}
+	}
+	return out
 }
 
 // Replace substitutes natural @-mention date/time variables (email-safe and word-boundary-safe)

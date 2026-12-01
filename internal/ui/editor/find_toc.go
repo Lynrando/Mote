@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/richtext"
 
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/ui/contracts"
@@ -68,12 +69,16 @@ func collectFindMatches(b *BlockNode, query string, caseSensitive bool, re *rege
 		return
 	}
 	switch b.Type {
-	case "paragraph", "heading", "toggleHeadingSummary", "toggleBlockSummary", "codeBlock":
+	case "codeBlock":
 		text := InlinesPlainText(b.Inlines)
-		findMatchesInString(b.ID, text, query, caseSensitive, re, out)
+		findMatchesInString(b.ID, text, query, caseSensitive, re, false, out)
+		return
+	case "paragraph", "heading", "toggleHeadingSummary", "toggleBlockSummary":
+		text := InlinesDisplayPlainText(b.Inlines)
+		findMatchesInString(b.ID, text, query, caseSensitive, re, true, out)
 		return
 	case "blockMath":
-		findMatchesInString(b.ID, b.AttrString("latex"), query, caseSensitive, re, out)
+		findMatchesInString(b.ID, b.AttrString("latex"), query, caseSensitive, re, false, out)
 		return
 	}
 	for _, ch := range b.Children {
@@ -81,7 +86,7 @@ func collectFindMatches(b *BlockNode, query string, caseSensitive bool, re *rege
 	}
 }
 
-func findMatchesInString(blockID, text, query string, caseSensitive bool, re *regexp.Regexp, out *[]FindMatch) {
+func findMatchesInString(blockID, text, query string, caseSensitive bool, re *regexp.Regexp, skipObjectReplacement bool, out *[]FindMatch) {
 	if text == "" {
 		return
 	}
@@ -91,14 +96,18 @@ func findMatchesInString(blockID, text, query string, caseSensitive bool, re *re
 			if loc[0] == loc[1] {
 				continue
 			}
+			matched := text[loc[0]:loc[1]]
+			if skipObjectReplacement && strings.ContainsRune(matched, richtext.ObjectReplacement) {
+				continue
+			}
 			sr := utf8.RuneCountInString(text[:loc[0]])
-			er := sr + utf8.RuneCountInString(text[loc[0]:loc[1]])
+			er := sr + utf8.RuneCountInString(matched)
 			*out = append(*out, FindMatch{
 				GlobalIndex: len(*out),
 				BlockID:     blockID,
 				StartRune:   sr,
 				EndRune:     er,
-				Matched:     text[loc[0]:loc[1]],
+				Matched:     matched,
 			})
 		}
 		return
@@ -125,13 +134,16 @@ func findMatchesInString(blockID, text, query string, caseSensitive bool, re *re
 		textRunes := []rune(text)
 		if sr < len(textRunes) {
 			er := min(sr+runeLen, len(textRunes))
-			*out = append(*out, FindMatch{
-				GlobalIndex: len(*out),
-				BlockID:     blockID,
-				StartRune:   sr,
-				EndRune:     er,
-				Matched:     string(textRunes[sr:er]),
-			})
+			matched := string(textRunes[sr:er])
+			if !skipObjectReplacement || !strings.ContainsRune(matched, richtext.ObjectReplacement) {
+				*out = append(*out, FindMatch{
+					GlobalIndex: len(*out),
+					BlockID:     blockID,
+					StartRune:   sr,
+					EndRune:     er,
+					Matched:     matched,
+				})
+			}
 		}
 		offset = byteEnd
 	}
@@ -335,18 +347,81 @@ func replaceRuneRangeInInlines(inlines []InlineNode, startRune, endRune int, rep
 				continue
 			}
 			out = append(out, in.Clone())
-		default:
-			n := utf8.RuneCountInString(InlinesPlainText([]InlineNode{in}))
+		case "noteLink":
+			display := noteLinkDisplayLabel(in.Attrs)
+			if display == "" {
+				display = "Untitled"
+			}
+			rs := []rune(display)
+			n := len(rs)
 			nodeStart := pos
-			pos += n
-			if pos <= startRune || nodeStart >= endRune {
+			nodeEnd := pos + n
+			pos = nodeEnd
+
+			if nodeEnd <= startRune || nodeStart >= endRune {
 				out = append(out, in.Clone())
-			} else if !inserted {
-				if replacement != "" {
-					out = append(out, InlineNode{Type: "text", Text: replacement})
-				}
+				continue
+			}
+			beforeN := max(0, startRune-nodeStart)
+			afterN := max(0, nodeEnd-endRune)
+			var sb strings.Builder
+			if beforeN > 0 {
+				sb.WriteString(string(rs[:beforeN]))
+			}
+			if !inserted {
+				sb.WriteString(replacement)
 				inserted = true
 			}
+			if afterN > 0 {
+				sb.WriteString(string(rs[n-afterN:]))
+			}
+			if sb.Len() > 0 {
+				cp := in.Clone()
+				if cp.Attrs == nil {
+					cp.Attrs = map[string]any{}
+				}
+				spliced := sb.String()
+				if strings.TrimSpace(attrStr(cp.Attrs, "heading")) != "" {
+					if newLabel, newHeading, hasSep := strings.Cut(spliced, " › "); hasSep {
+						cp.Attrs["label"] = newLabel
+						cp.Attrs["heading"] = newHeading
+					} else {
+						cp.Attrs["label"] = spliced
+						delete(cp.Attrs, "heading")
+					}
+				} else {
+					cp.Attrs["label"] = spliced
+				}
+				out = append(out, cp)
+			}
+		case "inlineMath":
+			nodeStart := pos
+			pos++
+			if nodeStart >= startRune && nodeStart < endRune {
+				if !inserted {
+					if replacement != "" {
+						out = append(out, InlineNode{Type: "text", Text: replacement})
+					}
+					inserted = true
+				}
+				continue
+			}
+			out = append(out, in.Clone())
+		default:
+			if len(in.RawJSON) > 0 {
+				nodeStart := pos
+				pos++
+				if nodeStart >= startRune && nodeStart < endRune {
+					if !inserted {
+						if replacement != "" {
+							out = append(out, InlineNode{Type: "text", Text: replacement})
+						}
+						inserted = true
+					}
+					continue
+				}
+			}
+			out = append(out, in.Clone())
 		}
 	}
 	return out, inserted

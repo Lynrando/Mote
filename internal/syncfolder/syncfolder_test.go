@@ -299,6 +299,16 @@ func TestSyncFolderConcurrentNoteConflictPreservesLoserRevisionAndMergesTags(t *
 	if repA.ConflictsSaved+repB.ConflictsSaved == 0 {
 		t.Fatalf("expected concurrent note edit conflict recorded into note_revisions, repA=%+v repB=%+v", repA, repB)
 	}
+	foundConflictID := false
+	for _, id := range append(append([]string(nil), repA.ConflictNoteIDs...), repB.ConflictNoteIDs...) {
+		if id == note.ID {
+			foundConflictID = true
+			break
+		}
+	}
+	if !foundConflictID {
+		t.Fatalf("expected ConflictNoteIDs to include %q, got repA=%v repB=%v", note.ID, repA.ConflictNoteIDs, repB.ConflictNoteIDs)
+	}
 
 	// Both devices MUST converge on the exact same winning text AND have the loser saved in note_revisions!
 	gotA, _ := devA.ops.GetNote(ctx, note.ID)

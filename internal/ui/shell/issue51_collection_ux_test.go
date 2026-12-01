@@ -744,7 +744,11 @@ func TestIssue51UndoCoverageCollectionPropertyViewTemplateAndErrorToasts(t *test
 	}
 
 	// 1. Delete Property ("Score") -> ToastUndo restores BOTH property schema AND cell values (95, 42)!
-	if err := tt.Click("Edit property: Score"); err != nil {
+	if err := tt.Click("Column options: Score"); err != nil {
+		t.Fatalf("open Column options Score: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Edit property…"); err != nil {
 		t.Fatalf("open Edit property Score: %v", err)
 	}
 	tt.Frame()
@@ -1128,7 +1132,11 @@ func TestIssue51EmbeddedInPlaceSidePeekSwitcherZeroJitterHeaderSortTabStepAndGal
 	tt.Frame()
 
 	// 2d. Select Option inline rename + Color Swatch Palette Popover + Consistent Outside-Click Commit & Esc Cancel!
-	if err := tt.Click("Edit property: Stage"); err != nil {
+	if err := tt.Click("Column options: Stage"); err != nil {
+		t.Fatalf("open Column options Stage: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Edit property…"); err != nil {
 		t.Fatalf("open Edit property Stage: %v", err)
 	}
 	tt.Frame()
@@ -1186,7 +1194,11 @@ func TestIssue51EmbeddedInPlaceSidePeekSwitcherZeroJitterHeaderSortTabStepAndGal
 	}
 
 	// Re-open Property Editor, edit name, press Esc -> cancels/reverts without saving!
-	if err := tt.Click("Edit property: Lifecycle"); err != nil {
+	if err := tt.Click("Column options: Lifecycle"); err != nil {
+		t.Fatalf("re-open Column options Lifecycle: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Edit property…"); err != nil {
 		t.Fatalf("re-open Edit property Lifecycle: %v", err)
 	}
 	tt.Frame()
@@ -1359,7 +1371,11 @@ func TestIssue51RetinaVisualAudit(t *testing.T) {
 
 		// 5. Select option inline rename + semantic color swatch palette popover
 		if statusProp.ID != "" {
-			if err := tt.Click("Edit property: " + statusProp.Name); err != nil {
+			if err := tt.Click("Column options: " + statusProp.Name); err != nil {
+				t.Fatalf("[%s] open Column options %s: %v", suffix, statusProp.Name, err)
+			}
+			tt.Frame()
+			if err := tt.Click("Edit property…"); err != nil {
 				t.Fatalf("[%s] open Edit property %s: %v", suffix, statusProp.Name, err)
 			}
 			tt.Frame()

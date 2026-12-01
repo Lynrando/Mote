@@ -50,6 +50,19 @@ type tableColResizeState struct {
 	mutated     bool
 }
 
+const tableAxisDragThreshold float32 = 4
+
+type tableAxisDragState struct {
+	pressed   bool
+	dragging  bool
+	kind      tableMenuKind
+	tableID   string
+	fromIdx   int
+	targetGap int
+	startX    float32
+	startY    float32
+}
+
 func (e *BlockEditor) closeTableMenu() {
 	e.tableMenuID = ""
 	e.tableMenuKind = tableMenuAll
@@ -579,6 +592,90 @@ func DeleteTableColumn(tbl *BlockNode, idx int) {
 	}
 }
 
+func normalizeTableHeaderCellTypes(tbl *BlockNode, hasHeaderRow, hasHeaderCol bool) {
+	if tbl == nil || tbl.Type != "table" {
+		return
+	}
+	for rIdx, row := range tbl.Children {
+		if row == nil {
+			continue
+		}
+		for cIdx, cell := range row.Children {
+			if cell == nil {
+				continue
+			}
+			if (rIdx == 0 && hasHeaderRow) || (cIdx == 0 && hasHeaderCol) {
+				cell.Type = "tableHeader"
+			} else {
+				cell.Type = "tableCell"
+			}
+		}
+	}
+}
+
+// MoveTableRow reorders row fromRow to position toRow within blk, preserving header-row
+// and header-column cell types on row 0 / col 0 according to the table's header settings.
+func MoveTableRow(blk *BlockNode, fromRow, toRow int) bool {
+	if blk == nil || blk.Type != "table" || len(blk.Children) < 2 {
+		return false
+	}
+	if fromRow < 0 || fromRow >= len(blk.Children) || toRow < 0 || toRow >= len(blk.Children) || fromRow == toRow {
+		return false
+	}
+	hasHeaderRow := TableHasHeaderRow(blk)
+	hasHeaderCol := TableHasHeaderColumn(blk)
+
+	row := blk.Children[fromRow]
+	blk.Children = slices.Delete(blk.Children, fromRow, fromRow+1)
+	blk.Children = slices.Insert(blk.Children, toRow, row)
+	normalizeTableHeaderCellTypes(blk, hasHeaderRow, hasHeaderCol)
+	return true
+}
+
+// MoveTableColumn reorders column fromCol to position toCol across every row of blk,
+// preserving header-row and header-column cell types on row 0 / col 0 and permuting
+// persisted colwidth attributes to follow the moved column.
+func MoveTableColumn(blk *BlockNode, fromCol, toCol int) bool {
+	if blk == nil || blk.Type != "table" || len(blk.Children) == 0 {
+		return false
+	}
+	numCols := tableColumnCount(blk)
+	if numCols < 2 || fromCol < 0 || fromCol >= numCols || toCol < 0 || toCol >= numCols || fromCol == toCol {
+		return false
+	}
+	hasHeaderRow := TableHasHeaderRow(blk)
+	hasHeaderCol := TableHasHeaderColumn(blk)
+	colWidths := TableColumnWidths(blk)
+	hasCustomW := TableHasCustomColumnWidths(blk)
+
+	for _, row := range blk.Children {
+		if row == nil || fromCol >= len(row.Children) || toCol >= len(row.Children) {
+			continue
+		}
+		cell := row.Children[fromCol]
+		row.Children = slices.Delete(row.Children, fromCol, fromCol+1)
+		row.Children = slices.Insert(row.Children, toCol, cell)
+	}
+	if hasCustomW && len(colWidths) == numCols {
+		w := colWidths[fromCol]
+		colWidths = slices.Delete(colWidths, fromCol, fromCol+1)
+		colWidths = slices.Insert(colWidths, toCol, w)
+		for _, row := range blk.Children {
+			if row == nil {
+				continue
+			}
+			for cIdx, cell := range row.Children {
+				if cell == nil || cIdx >= len(colWidths) {
+					continue
+				}
+				setCellColWidth(cell, colWidths[cIdx])
+			}
+		}
+	}
+	normalizeTableHeaderCellTypes(blk, hasHeaderRow, hasHeaderCol)
+	return true
+}
+
 func cellHasContent(cell *BlockNode) bool {
 	if cell == nil || len(cell.Children) == 0 {
 		return false
@@ -772,6 +869,7 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 	availInnerW := max(tableMinColWidth, availGridW-2)
 
 	resizingThis := e.tableResize.active && e.tableResize.tableID == blk.ID
+	draggingThis := e.tableDrag.pressed && e.tableDrag.tableID == blk.ID
 	colWidths := resolveTableColumnWidths(blk, availInnerW, &e.tableResize)
 	colLefts := make([]float32, numCols)
 	var innerTotalW float32
@@ -789,7 +887,7 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 	menuOpenThis := e.tableMenuID == blk.ID
 	outerHovered := outer.Hovered()
 	outerFocused := outer.FocusWithin()
-	showControls := !props.ReadOnly && (outerHovered || outerFocused || menuOpenThis || resizingThis)
+	showControls := !props.ReadOnly && (outerHovered || outerFocused || menuOpenThis || resizingThis || draggingThis)
 
 	ctrlFade := design.WithMotion(c, ui.ElementTransition{
 		Duration:     110 * time.Millisecond,
@@ -920,7 +1018,7 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 							rowRects[rIdx] = rowEl.Bounds()
 						}
 					})
-					// Paint targeted row / column selection wash on the same frame when hovering a grip pill or opening its menu.
+					// Paint targeted row / column selection wash and active drag-reorder insertion line.
 					grid.DrawOver(func(pt *ui.Painter, r ui.Rect) {
 						if highlightRow >= 0 && highlightRow < len(rowRects) {
 							rr := rowRects[highlightRow]
@@ -936,6 +1034,34 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 							rect := ui.Rect{X: cx, Y: r.Y + 1, W: colWidths[highlightCol], H: max(0, r.H-2)}
 							pt.Fill(rect, hlFill, 0)
 							pt.Stroke(rect, hlStroke, 0, 1)
+						}
+						if draggingThis && e.tableDrag.dragging {
+							switch e.tableDrag.kind {
+							case tableMenuRow:
+								gap := clampInt(e.tableDrag.targetGap, 0, numRows)
+								var lineY float32
+								switch {
+								case gap <= 0:
+									lineY = r.Y + 1
+								case gap < len(rowRects) && rowRects[gap].H > 0 && gridBounds.H > 0:
+									lineY = r.Y + (rowRects[gap].Y - gridBounds.Y) - 1
+								default:
+									lineY = r.Y + max(1, r.H-3)
+								}
+								pt.Fill(ui.Rect{X: r.X + 1, Y: lineY, W: max(0, r.W-2), H: 2}, accentCol, 1)
+							case tableMenuCol:
+								gap := clampInt(e.tableDrag.targetGap, 0, numCols)
+								var lineX float32
+								switch {
+								case gap <= 0:
+									lineX = r.X + 1
+								case gap < len(colLefts):
+									lineX = r.X + 1 + colLefts[gap] - 1
+								default:
+									lineX = r.X + max(1, r.W-3)
+								}
+								pt.Fill(ui.Rect{X: lineX, Y: r.Y + 1, W: 2, H: max(0, r.H-2)}, accentCol, 1)
+							}
 						}
 					})
 
@@ -1141,20 +1267,21 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 			if hoveredCol >= 0 {
 				e.tableHoverCol = hoveredCol
 			}
-		} else if !outerHovered && e.tableHoverID == blk.ID && !menuOpenThis && !resizingThis {
+		} else if !outerHovered && e.tableHoverID == blk.ID && !menuOpenThis && !resizingThis && !draggingThis {
 			e.tableHoverID = ""
 			e.tableHoverRow = -1
 			e.tableHoverCol = -1
 		}
 
-		showHandles := showControls && !resizingThis && !anyResizeHovered
+		showHandles := showControls && !resizingThis && (!anyResizeHovered || draggingThis)
 		if showHandles {
 			activeRow, activeCol := e.resolveActiveTableHandleCell(blk, outerHovered, outerFocused, numRows, numCols)
 
 			// 4a. Per-row grip handle pill (vertical 6-dot pill straddling left table border).
-			//     Hidden while the column popover is open so visual focus stays on the active column handle.
+			//     Hidden while the column popover or column drag is active so visual focus stays on the active handle.
 			rowMenuOpen := menuOpenThis && e.tableMenuKind == tableMenuRow && e.tableMenuRow == activeRow
-			colMenuActive := menuOpenThis && e.tableMenuKind == tableMenuCol
+			rowDragActive := draggingThis && e.tableDrag.kind == tableMenuRow && e.tableDrag.dragging
+			colMenuActive := (menuOpenThis && e.tableMenuKind == tableMenuCol) || (draggingThis && e.tableDrag.kind == tableMenuCol && e.tableDrag.dragging)
 			if !colMenuActive {
 				rowTop := tableTopHandleStripH + float32(activeRow)*34 + (34-tableRowPillH)/2
 				if activeRow >= 0 && activeRow < len(rowRects) && rowRects[activeRow].H > 0 && outerBounds.H > 0 {
@@ -1162,6 +1289,10 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 				}
 				rowTop = max(tableTopHandleStripH+2, rowTop)
 
+				rowCursor := ui.CursorGrab
+				if rowDragActive {
+					rowCursor = ui.CursorGrabbing
+				}
 				rowPill := ui.ButtonBase(c.Key("tbl-row-handle-" + blk.ID)).
 					Absolute().
 					Left(-tableRowPillW / 2).
@@ -1171,17 +1302,17 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 					Radius(4).
 					FocusRing(false).
 					KeepFocus().
-					Cursor(ui.CursorPointer).
+					Cursor(rowCursor).
 					Label("Row options").
-					Tooltip("Click for row options").
+					Tooltip("Drag to move or click for row options").
 					Transition(ctrlFade)
 				rowPillRect := rowPill.Bounds()
 				rowPillHov := rowPill.Hovered()
-				if rowPillHov || rowMenuOpen {
+				if rowPillHov || rowMenuOpen || rowDragActive {
 					highlightRow = activeRow
 				}
-				styleTableGripPill(rowPill, rowPillHov, rowMenuOpen, false)
-				rowPill.OnClick(func() {
+				styleTableGripPill(rowPill, rowPillHov, rowMenuOpen || rowDragActive, false)
+				toggleRowMenu := func() {
 					if e.tableMenuID == blk.ID && e.tableMenuKind == tableMenuRow && e.tableMenuRow == activeRow {
 						e.closeTableMenu()
 					} else {
@@ -1195,6 +1326,89 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 						e.tableMenuAnchorRect = rowPillRect
 					}
 					e.invalidate()
+				}
+				rowPill.HandleInput(func(ev ui.InputEvent) bool {
+					switch ev.Kind {
+					case ui.InputPointerDown:
+						if ev.Button != 0 {
+							return false
+						}
+						winX := rowPillRect.X + ev.X
+						winY := rowPillRect.Y + ev.Y
+						e.tableDrag = tableAxisDragState{
+							pressed:   true,
+							dragging:  false,
+							kind:      tableMenuRow,
+							tableID:   blk.ID,
+							fromIdx:   activeRow,
+							targetGap: activeRow,
+							startX:    winX,
+							startY:    winY,
+						}
+						return true
+					case ui.InputPointerMove:
+						if !e.tableDrag.pressed || e.tableDrag.tableID != blk.ID || e.tableDrag.kind != tableMenuRow {
+							return false
+						}
+						winX := rowPillRect.X + ev.X
+						winY := rowPillRect.Y + ev.Y
+						if !e.tableDrag.dragging {
+							if numRows <= 1 || math.Hypot(float64(winX-e.tableDrag.startX), float64(winY-e.tableDrag.startY)) < float64(tableAxisDragThreshold) {
+								return true
+							}
+							e.tableDrag.dragging = true
+							e.closeTableMenu()
+						}
+						gap := numRows
+						for rIdx := 0; rIdx < numRows; rIdx++ {
+							var midY float32
+							if rIdx < len(rowRects) && rowRects[rIdx].H > 0 {
+								midY = rowRects[rIdx].Y + rowRects[rIdx].H/2
+							} else {
+								midY = gridBounds.Y + float32(rIdx)*34 + 17
+							}
+							if winY < midY {
+								gap = rIdx
+								break
+							}
+						}
+						if gap != e.tableDrag.targetGap {
+							e.tableDrag.targetGap = gap
+						}
+						e.invalidate()
+						return true
+					case ui.InputPointerUp:
+						if !e.tableDrag.pressed || e.tableDrag.tableID != blk.ID || e.tableDrag.kind != tableMenuRow {
+							return false
+						}
+						drag := e.tableDrag
+						e.tableDrag = tableAxisDragState{}
+						if ev.Canceled {
+							e.invalidate()
+							return true
+						}
+						if !drag.dragging {
+							toggleRowMenu()
+							return true
+						}
+						toIdx := drag.targetGap
+						if toIdx > drag.fromIdx {
+							toIdx--
+						}
+						toIdx = clampInt(toIdx, 0, numRows-1)
+						if toIdx != drag.fromIdx {
+							if e.mutateStructural(props, func() bool {
+								return MoveTableRow(blk, drag.fromIdx, toIdx)
+							}) {
+								e.tableHoverID = blk.ID
+								e.tableHoverRow = toIdx
+								e.focusTableCell(blk, toIdx, activeCol, false)
+							}
+						}
+						e.invalidate()
+						return true
+					}
+					return false
 				})
 				if e.tableMenuID == blk.ID && e.tableMenuKind == tableMenuRow && e.tableMenuRow == activeRow && (rowPillRect.W > 0 || rowPillRect.H > 0) {
 					e.tableMenuAnchorRect = rowPillRect
@@ -1202,14 +1416,19 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 			}
 
 			// 4b. Per-column grip handle pill (horizontal 6-dot pill straddling top table border).
-			//     Hidden while the row popover is open so visual focus stays on the active row handle.
+			//     Hidden while the row popover or row drag is active so visual focus stays on the active handle.
 			colMenuOpen := menuOpenThis && e.tableMenuKind == tableMenuCol && e.tableMenuCol == activeCol
-			rowMenuActive := menuOpenThis && e.tableMenuKind == tableMenuRow
+			colDragActive := draggingThis && e.tableDrag.kind == tableMenuCol && e.tableDrag.dragging
+			rowMenuActive := (menuOpenThis && e.tableMenuKind == tableMenuRow) || (draggingThis && e.tableDrag.kind == tableMenuRow && e.tableDrag.dragging)
 			colCenterX := 1 + colLefts[activeCol] + colWidths[activeCol]/2 - scrollSt.X
 			if !rowMenuActive && colCenterX >= -4 && colCenterX <= viewportW+4 {
 				colLeft := clampFloat32(colCenterX-tableColPillW/2, 2, max(2, viewportW-tableColPillW-2))
 				colTop := tableTopHandleStripH - tableColPillH + 2 // sits neatly on top border, 5pt clear of row 0 text
 
+				colCursor := ui.CursorGrab
+				if colDragActive {
+					colCursor = ui.CursorGrabbing
+				}
 				colPill := ui.ButtonBase(c.Key("tbl-col-handle-" + blk.ID)).
 					Absolute().
 					Left(colLeft).
@@ -1219,17 +1438,17 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 					Radius(4).
 					FocusRing(false).
 					KeepFocus().
-					Cursor(ui.CursorPointer).
+					Cursor(colCursor).
 					Label("Column options").
-					Tooltip("Click for column options").
+					Tooltip("Drag to move or click for column options").
 					Transition(ctrlFade)
 				colPillRect := colPill.Bounds()
 				colPillHov := colPill.Hovered()
-				if colPillHov || colMenuOpen {
+				if colPillHov || colMenuOpen || colDragActive {
 					highlightCol = activeCol
 				}
-				styleTableGripPill(colPill, colPillHov, colMenuOpen, true)
-				colPill.OnClick(func() {
+				styleTableGripPill(colPill, colPillHov, colMenuOpen || colDragActive, true)
+				toggleColMenu := func() {
 					if e.tableMenuID == blk.ID && e.tableMenuKind == tableMenuCol && e.tableMenuCol == activeCol {
 						e.closeTableMenu()
 					} else {
@@ -1243,6 +1462,88 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 						e.tableMenuAnchorRect = colPillRect
 					}
 					e.invalidate()
+				}
+				colPill.HandleInput(func(ev ui.InputEvent) bool {
+					switch ev.Kind {
+					case ui.InputPointerDown:
+						if ev.Button != 0 {
+							return false
+						}
+						winX := colPillRect.X + ev.X
+						winY := colPillRect.Y + ev.Y
+						e.tableDrag = tableAxisDragState{
+							pressed:   true,
+							dragging:  false,
+							kind:      tableMenuCol,
+							tableID:   blk.ID,
+							fromIdx:   activeCol,
+							targetGap: activeCol,
+							startX:    winX,
+							startY:    winY,
+						}
+						return true
+					case ui.InputPointerMove:
+						if !e.tableDrag.pressed || e.tableDrag.tableID != blk.ID || e.tableDrag.kind != tableMenuCol {
+							return false
+						}
+						winX := colPillRect.X + ev.X
+						winY := colPillRect.Y + ev.Y
+						if !e.tableDrag.dragging {
+							if numCols <= 1 || math.Hypot(float64(winX-e.tableDrag.startX), float64(winY-e.tableDrag.startY)) < float64(tableAxisDragThreshold) {
+								return true
+							}
+							e.tableDrag.dragging = true
+							e.closeTableMenu()
+						}
+						colOriginX := gridBounds.X + 1
+						if gridBounds.W <= 0 {
+							colOriginX = outerBounds.X + 1 - scrollSt.X
+						}
+						gap := numCols
+						for cIdx := 0; cIdx < numCols; cIdx++ {
+							midX := colOriginX + colLefts[cIdx] + colWidths[cIdx]/2
+							if winX < midX {
+								gap = cIdx
+								break
+							}
+						}
+						if gap != e.tableDrag.targetGap {
+							e.tableDrag.targetGap = gap
+						}
+						e.invalidate()
+						return true
+					case ui.InputPointerUp:
+						if !e.tableDrag.pressed || e.tableDrag.tableID != blk.ID || e.tableDrag.kind != tableMenuCol {
+							return false
+						}
+						drag := e.tableDrag
+						e.tableDrag = tableAxisDragState{}
+						if ev.Canceled {
+							e.invalidate()
+							return true
+						}
+						if !drag.dragging {
+							toggleColMenu()
+							return true
+						}
+						toIdx := drag.targetGap
+						if toIdx > drag.fromIdx {
+							toIdx--
+						}
+						toIdx = clampInt(toIdx, 0, numCols-1)
+						if toIdx != drag.fromIdx {
+							if e.mutateStructural(props, func() bool {
+								return MoveTableColumn(blk, drag.fromIdx, toIdx)
+							}) {
+								e.tableHoverID = blk.ID
+								e.tableHoverCol = toIdx
+								e.focusTableCell(blk, activeRow, toIdx, false)
+							}
+						}
+						e.invalidate()
+						return true
+					}
+					return false
 				})
 				if e.tableMenuID == blk.ID && e.tableMenuKind == tableMenuCol && e.tableMenuCol == activeCol && (colPillRect.W > 0 || colPillRect.H > 0) {
 					e.tableMenuAnchorRect = colPillRect
@@ -1259,6 +1560,22 @@ func (e *BlockEditor) resolveActiveTableHandleCell(
 ) (int, int) {
 	r, col := 0, 0
 	switch {
+	case e.tableDrag.pressed && e.tableDrag.tableID == blk.ID:
+		if e.tableDrag.kind == tableMenuRow {
+			r = e.tableDrag.fromIdx
+			if e.tableHoverID == blk.ID && e.tableHoverCol >= 0 {
+				col = e.tableHoverCol
+			} else if e.focusedTableID == blk.ID {
+				col = e.focusedTableCol
+			}
+		} else {
+			col = e.tableDrag.fromIdx
+			if e.tableHoverID == blk.ID && e.tableHoverRow >= 0 {
+				r = e.tableHoverRow
+			} else if e.focusedTableID == blk.ID {
+				r = e.focusedTableRow
+			}
+		}
 	case e.tableMenuID == blk.ID:
 		r, col = e.tableMenuRow, e.tableMenuCol
 	case outerHovered && e.tableHoverID == blk.ID && e.tableHoverRow >= 0:
@@ -1362,7 +1679,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 		targetCol := clampInt(e.tableMenuCol, 0, numCols-1)
 		ui.Overlay(c, func() {
 			const menuW float32 = 212
-			left, top, fitH, _ := placePopover(c, anchor, design.AlignStart, menuW, 276, 360)
+			left, top, fitH, _ := placePopover(c, anchor, design.AlignStart, menuW, 344, 420)
 			pop := design.NewPopover("table-row-popover").
 				Menu().
 				Width(menuW).
@@ -1410,6 +1727,38 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 								return InsertTableRowAt(blk, nextRow)
 							})
 							e.focusTableCell(blk, nextRow, targetCol, false)
+						}).
+						Render(c)
+
+					design.NewMenuItem("tbl-row-move-up").
+						Icon("arrow-up").
+						Label("Move row up").
+						Disabled(targetRow <= 0).
+						KeepFocus().
+						OnClick(func() {
+							e.closeTableMenu()
+							dst := targetRow - 1
+							if e.mutateStructural(props, func() bool {
+								return MoveTableRow(blk, targetRow, dst)
+							}) {
+								e.focusTableCell(blk, dst, targetCol, false)
+							}
+						}).
+						Render(c)
+
+					design.NewMenuItem("tbl-row-move-down").
+						Icon("arrow-down").
+						Label("Move row down").
+						Disabled(targetRow >= numRows-1).
+						KeepFocus().
+						OnClick(func() {
+							e.closeTableMenu()
+							dst := targetRow + 1
+							if e.mutateStructural(props, func() bool {
+								return MoveTableRow(blk, targetRow, dst)
+							}) {
+								e.focusTableCell(blk, dst, targetCol, false)
+							}
 						}).
 						Render(c)
 
@@ -1478,11 +1827,11 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 		hasCustomW := TableHasCustomColumnWidths(blk)
 		ui.Overlay(c, func() {
 			const menuW float32 = 220
-			estH := float32(276)
+			estH := float32(344)
 			if hasCustomW {
-				estH = 310
+				estH = 378
 			}
-			left, top, fitH, _ := placePopover(c, anchor, design.AlignStart, menuW, estH, 380)
+			left, top, fitH, _ := placePopover(c, anchor, design.AlignStart, menuW, estH, 440)
 			pop := design.NewPopover("table-col-popover").
 				Menu().
 				Width(menuW).
@@ -1530,6 +1879,38 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 								return InsertTableColumnAt(blk, nextCol)
 							})
 							e.focusTableCell(blk, targetRow, nextCol, false)
+						}).
+						Render(c)
+
+					design.NewMenuItem("tbl-col-move-left").
+						Icon("arrow-left").
+						Label("Move column left").
+						Disabled(targetCol <= 0).
+						KeepFocus().
+						OnClick(func() {
+							e.closeTableMenu()
+							dst := targetCol - 1
+							if e.mutateStructural(props, func() bool {
+								return MoveTableColumn(blk, targetCol, dst)
+							}) {
+								e.focusTableCell(blk, targetRow, dst, false)
+							}
+						}).
+						Render(c)
+
+					design.NewMenuItem("tbl-col-move-right").
+						Icon("arrow-right").
+						Label("Move column right").
+						Disabled(targetCol >= numCols-1).
+						KeepFocus().
+						OnClick(func() {
+							e.closeTableMenu()
+							dst := targetCol + 1
+							if e.mutateStructural(props, func() bool {
+								return MoveTableColumn(blk, targetCol, dst)
+							}) {
+								e.focusTableCell(blk, targetRow, dst, false)
+							}
 						}).
 						Render(c)
 

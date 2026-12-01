@@ -163,9 +163,35 @@ func (a *App) NewExternalMDSession(filePath string, hooks ExternalMDHooks) *Exte
 		localBitmapSem:       make(chan struct{}, externalBitmapConcurrency),
 	}
 	s.editor = editor.New(s.buildEditorDeps())
-	if setter, ok := s.editor.(blobFailedCheckerSetter); ok {
-		setter.SetOnCheckBlobFailed(s.isBlobUnavailable)
-	}
+	wireEditorDirectActions(
+		s.editor,
+		s.pickImageFileForExternal,
+		s.openAttachmentForExternal,
+		s.isBlobUnavailable,
+		func(kind, title, detail string) {
+			switch kind {
+			case "error":
+				t := design.NewToast(design.ToastError, title)
+				if strings.TrimSpace(detail) != "" {
+					t.Description(detail)
+				}
+				s.toaster.Show(t)
+			case "success":
+				t := design.NewToast(design.ToastSuccess, title)
+				if strings.TrimSpace(detail) != "" {
+					t.Description(detail)
+				}
+				s.toaster.Show(t)
+			default:
+				t := design.NewToast(design.ToastInfo, title)
+				if strings.TrimSpace(detail) != "" {
+					t.Description(detail)
+				}
+				s.toaster.Show(t)
+			}
+			s.invalidate()
+		},
+	)
 	s.loadFromDisk()
 	a.registerExternalMDSession(s)
 	return s
@@ -223,43 +249,77 @@ func (s *ExternalMDSession) buildEditorDeps() contracts.BlockEditorDeps {
 	deps.OnCreateComment = func(_ string, _ noteops.CreateCommentInput) (*model.CommentThread, error) {
 		return nil, errors.New("save this Markdown file to Mote first to add comments")
 	}
-	deps.OnUploadBlob = func(filename, mimeType string, data []byte) (*contracts.UploadedBlob, error) {
-		// Keep pasted/dropped images strictly in-memory for this standalone session until Save to Mote.
-		if len(data) == 0 {
-			return nil, errors.New("empty image payload")
-		}
-		sum := sha256.Sum256(data)
-		sha := hex.EncodeToString(sum[:])
-		var wPtr, hPtr *int
-		if cfg, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil && cfg.Width > 0 && cfg.Height > 0 {
-			w, h := cfg.Width, cfg.Height
-			wPtr, hPtr = &w, &h
-		}
-		rawTarget := strings.TrimSpace(filename)
-		if rawTarget == "" {
-			rawTarget = "assets/" + sha
-		}
-		cp := append([]byte(nil), data...)
-		s.mu.Lock()
-		s.localImages[sha] = &externalLocalImage{
-			SHA256:    sha,
-			RawTarget: rawTarget,
-			MimeType:  mimeType,
-			Data:      cp,
-			Width:     wPtr,
-			Height:    hPtr,
-		}
-		delete(s.localBitmapsFailed, sha)
-		s.mu.Unlock()
-		return &contracts.UploadedBlob{
-			SHA256:    sha,
-			MimeType:  mimeType,
-			SizeBytes: int64(len(cp)),
-			Width:     wPtr,
-			Height:    hPtr,
-		}, nil
-	}
+	deps.OnUploadBlob = s.uploadLocalImageBlob
 	return deps
+}
+
+func (s *ExternalMDSession) uploadLocalImageBlob(filename, mimeType string, data []byte) (*contracts.UploadedBlob, error) {
+	// Keep pasted/dropped/picked images strictly in-memory for this standalone session until Save to Mote.
+	if len(data) == 0 {
+		return nil, errors.New("empty image payload")
+	}
+	sum := sha256.Sum256(data)
+	sha := hex.EncodeToString(sum[:])
+	var wPtr, hPtr *int
+	if cfg, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil && cfg.Width > 0 && cfg.Height > 0 {
+		w, h := cfg.Width, cfg.Height
+		wPtr, hPtr = &w, &h
+	}
+	rawTarget := strings.TrimSpace(filename)
+	if rawTarget == "" {
+		rawTarget = "assets/" + sha
+	}
+	cp := append([]byte(nil), data...)
+	s.mu.Lock()
+	s.localImages[sha] = &externalLocalImage{
+		SHA256:    sha,
+		RawTarget: rawTarget,
+		MimeType:  mimeType,
+		Data:      cp,
+		Width:     wPtr,
+		Height:    hPtr,
+	}
+	delete(s.localBitmapsFailed, sha)
+	s.mu.Unlock()
+	return &contracts.UploadedBlob{
+		SHA256:    sha,
+		MimeType:  mimeType,
+		SizeBytes: int64(len(cp)),
+		Width:     wPtr,
+		Height:    hPtr,
+	}, nil
+}
+
+func (s *ExternalMDSession) pickImageFileForExternal(onPicked func(uploaded *contracts.UploadedBlob, err error)) {
+	if s.app == nil {
+		if onPicked != nil {
+			onPicked(nil, errors.New("image picker unavailable"))
+		}
+		return
+	}
+	s.app.pickImageFileWithUpload(s.uploadLocalImageBlob, func(uploaded *contracts.UploadedBlob, err error) {
+		if onPicked != nil {
+			onPicked(uploaded, err)
+		}
+		s.invalidate()
+	})
+}
+
+func (s *ExternalMDSession) openAttachmentForExternal(sha, filename, mimeType string, action editor.AttachmentAction) error {
+	s.mu.Lock()
+	localImg := s.localImages[strings.TrimSpace(sha)]
+	s.mu.Unlock()
+	if localImg != nil && len(localImg.Data) > 0 && s.app != nil {
+		name := strings.TrimSpace(filename)
+		if name == "" {
+			name = filepath.Base(localImg.RawTarget)
+		}
+		return s.app.openAttachmentBytes(sha, name, localImg.Data, action)
+	}
+	if s.app != nil {
+		return s.app.openAttachmentForEditor(sha, filename, mimeType, action)
+	}
+	return errors.New("attachment unavailable")
 }
 
 func (s *ExternalMDSession) invalidate() {

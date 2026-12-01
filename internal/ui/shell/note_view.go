@@ -94,8 +94,18 @@ func (a *App) SetOpenAttachmentFunc(fn func(sha256, filename, mimeType string, a
 }
 
 func (a *App) pickImageFileForEditor(onPicked func(uploaded *contracts.UploadedBlob, err error)) {
+	a.pickImageFileWithUpload(a.uploadBlob, onPicked)
+}
+
+func (a *App) pickImageFileWithUpload(
+	uploadFn func(filename, mimeType string, data []byte) (*contracts.UploadedBlob, error),
+	onPicked func(uploaded *contracts.UploadedBlob, err error),
+) {
 	if onPicked == nil {
 		return
+	}
+	if uploadFn == nil {
+		uploadFn = a.uploadBlob
 	}
 	h := a.noteHooks()
 	noteViewHooksMu.Lock()
@@ -156,7 +166,7 @@ func (a *App) pickImageFileForEditor(onPicked func(uploaded *contracts.UploadedB
 				return
 			}
 		}
-		uploaded, upErr := a.uploadBlob(name, mimeType, data)
+		uploaded, upErr := uploadFn(name, mimeType, data)
 		if upErr != nil {
 			onPicked(nil, upErr)
 			return
@@ -165,23 +175,7 @@ func (a *App) pickImageFileForEditor(onPicked func(uploaded *contracts.UploadedB
 	}()
 }
 
-func (a *App) openAttachmentForEditor(sha, filename, mimeType string, action editor.AttachmentAction) error {
-	h := a.noteHooks()
-	noteViewHooksMu.Lock()
-	custom := h.openAttachmentFn
-	noteViewHooksMu.Unlock()
-	if custom != nil {
-		return custom(sha, filename, mimeType, action)
-	}
-
-	blobSvc := a.st.BlobService()
-	if blobSvc == nil {
-		return fmt.Errorf("blob service unavailable")
-	}
-	data, _, err := blobSvc.ReadBytes(context.Background(), sha)
-	if err != nil {
-		return err
-	}
+func (a *App) openAttachmentBytes(sha, filename string, data []byte, action editor.AttachmentAction) error {
 	safeName := filepath.Base(strings.TrimSpace(filename))
 	if safeName == "" || safeName == "." || safeName == string(filepath.Separator) {
 		safeName = sha[:min(12, len(sha))]
@@ -227,6 +221,26 @@ func (a *App) openAttachmentForEditor(sha, filename, mimeType string, action edi
 	return openErr
 }
 
+func (a *App) openAttachmentForEditor(sha, filename, mimeType string, action editor.AttachmentAction) error {
+	h := a.noteHooks()
+	noteViewHooksMu.Lock()
+	custom := h.openAttachmentFn
+	noteViewHooksMu.Unlock()
+	if custom != nil {
+		return custom(sha, filename, mimeType, action)
+	}
+
+	blobSvc := a.st.BlobService()
+	if blobSvc == nil {
+		return fmt.Errorf("blob service unavailable")
+	}
+	data, _, err := blobSvc.ReadBytes(context.Background(), sha)
+	if err != nil {
+		return err
+	}
+	return a.openAttachmentBytes(sha, filename, data, action)
+}
+
 func (a *App) isBlobUnavailableForEditor(sha string) bool {
 	sha = strings.TrimSpace(sha)
 	if sha == "" {
@@ -262,18 +276,45 @@ func (a *App) isBlobUnavailableForEditor(sha string) bool {
 	return false
 }
 
-func (a *App) wireNoteEditorDirectActions(ed contracts.BlockEditorHandle) {
+func wireEditorDirectActions(
+	ed contracts.BlockEditorHandle,
+	pickFn func(onPicked func(uploaded *contracts.UploadedBlob, err error)),
+	openAttFn func(sha, filename, mimeType string, action editor.AttachmentAction) error,
+	checkFailedFn func(sha string) bool,
+	toastFn func(kind, title, detail string),
+) {
 	if ed == nil {
 		return
 	}
-	if setter, ok := ed.(imagePickerSetter); ok {
-		setter.SetOnPickImageFile(a.pickImageFileForEditor)
+	if pickFn != nil {
+		if setter, ok := ed.(imagePickerSetter); ok {
+			setter.SetOnPickImageFile(pickFn)
+		}
 	}
-	if setter, ok := ed.(attachmentOpenerSetter); ok {
-		setter.SetOnOpenAttachment(a.openAttachmentForEditor)
+	if openAttFn != nil {
+		if setter, ok := ed.(attachmentOpenerSetter); ok {
+			setter.SetOnOpenAttachment(openAttFn)
+		}
 	}
-	if setter, ok := ed.(editorToastSetter); ok {
-		setter.SetOnToast(func(kind, title, detail string) {
+	if toastFn != nil {
+		if setter, ok := ed.(editorToastSetter); ok {
+			setter.SetOnToast(toastFn)
+		}
+	}
+	if checkFailedFn != nil {
+		if setter, ok := ed.(blobFailedCheckerSetter); ok {
+			setter.SetOnCheckBlobFailed(checkFailedFn)
+		}
+	}
+}
+
+func (a *App) wireNoteEditorDirectActions(ed contracts.BlockEditorHandle) {
+	wireEditorDirectActions(
+		ed,
+		a.pickImageFileForEditor,
+		a.openAttachmentForEditor,
+		a.isBlobUnavailableForEditor,
+		func(kind, title, detail string) {
 			switch kind {
 			case "error":
 				a.ToastError(title, detail)
@@ -282,11 +323,8 @@ func (a *App) wireNoteEditorDirectActions(ed contracts.BlockEditorHandle) {
 			default:
 				a.ToastInfo(title)
 			}
-		})
-	}
-	if setter, ok := ed.(blobFailedCheckerSetter); ok {
-		setter.SetOnCheckBlobFailed(a.isBlobUnavailableForEditor)
-	}
+		},
+	)
 }
 
 func focusEditorStart(ed contracts.BlockEditorHandle) {

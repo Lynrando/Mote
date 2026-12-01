@@ -660,6 +660,7 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, syncDir string, rep *Syn
 			rep.PulledSnapshots++
 			rep.PulledOps += stats.appliedOps
 			rep.ConflictsSaved += stats.conflicts
+			rep.ConflictNoteIDs = appendUniqueStrings(rep.ConflictNoteIDs, stats.conflictNoteIDs)
 			break
 		}
 	}
@@ -768,9 +769,30 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, syncDir string, rep *Syn
 		rep.PulledChunks++
 		rep.PulledOps += stats.appliedOps
 		rep.ConflictsSaved += stats.conflicts
+		rep.ConflictNoteIDs = appendUniqueStrings(rep.ConflictNoteIDs, stats.conflictNoteIDs)
 	}
 
 	return pulledKeys, nil
+}
+
+func appendUniqueStrings(dst []string, items []string) []string {
+	for _, raw := range items {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		exists := false
+		for _, cur := range dst {
+			if cur == id {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			dst = append(dst, id)
+		}
+	}
+	return dst
 }
 
 func extractChunkHLC(fileName string) string {

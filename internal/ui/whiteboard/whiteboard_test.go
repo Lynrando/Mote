@@ -1880,3 +1880,480 @@ func TestIssue36DockActiveMatchedPillRendersIconAboveAccentSurface(t *testing.T)
 		})
 	}
 }
+
+func TestStage5SelectionMiniBarStickyLockStrokeStyleAndConnectorControls(t *testing.T) {
+	cv := New(contracts.WhiteboardDeps{})
+	cv.scene = Scene{
+		Version:  SceneVersion,
+		Viewport: Viewport{X: 0, Y: 0, Zoom: 1},
+		Elements: []Element{
+			{
+				ID:      "sticky_1",
+				Type:    ElementSticky,
+				X:       120,
+				Y:       160,
+				Width:   180,
+				Height:  160,
+				Tone:    StickySun,
+				Opacity: 1,
+			},
+			{
+				ID:          "rect_1",
+				Type:        ElementRect,
+				X:           360,
+				Y:           160,
+				Width:       160,
+				Height:      90,
+				StrokeColor: "ink",
+				FillColor:   "transparent",
+				StrokeWidth: 2,
+				StrokeStyle: StrokeSolid,
+				Opacity:     1,
+			},
+			{
+				ID:             "arrow_1",
+				Type:           ElementArrow,
+				X:              600,
+				Y:              200,
+				Width:          180,
+				Height:         1,
+				StrokeColor:    "ink",
+				StrokeWidth:    2,
+				StrokeStyle:    StrokeSolid,
+				Opacity:        1,
+				StartPoint:     Point{X: 600, Y: 200},
+				EndPoint:       Point{X: 780, Y: 200},
+				Routing:        RoutingStraight,
+				StartArrowhead: ArrowheadNone,
+				EndArrowhead:   ArrowheadArrow,
+			},
+		},
+	}
+
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		theme.WithDark(false, func() {
+			cv.Render(c, contracts.WhiteboardProps{WhiteboardID: "wb-stage5-bar"})
+		})
+	}, 1280, 800, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+
+	// 1. Sticky selection exposes Lock / Unlock (wb-sel-lock) between Duplicate and Delete.
+	cv.selected = map[string]bool{"sticky_1": true}
+	tt.Frame()
+	if err := tt.Click("Lock"); err != nil {
+		t.Fatalf("clicking Sticky wb-sel-lock failed: %v", err)
+	}
+	tt.Frame()
+	if !cv.scene.Elements[0].Locked {
+		t.Fatalf("expected sticky_1 to be locked after clicking Lock")
+	}
+	if err := tt.Click("Unlock"); err != nil {
+		t.Fatalf("clicking Sticky Unlock failed: %v", err)
+	}
+	tt.Frame()
+	if cv.scene.Elements[0].Locked {
+		t.Fatalf("expected sticky_1 to be unlocked after clicking Unlock")
+	}
+
+	// 2. Shape selection exposes Solid / Dashed stroke style buttons.
+	cv.selected = map[string]bool{"rect_1": true}
+	tt.Frame()
+	if err := tt.Click("Dashed"); err != nil {
+		t.Fatalf("clicking shape Dashed toggle failed: %v", err)
+	}
+	tt.Frame()
+	if cv.scene.Elements[1].StrokeStyle != StrokeDashed {
+		t.Fatalf("expected rect_1 StrokeStyle=dashed, got %q", cv.scene.Elements[1].StrokeStyle)
+	}
+	if err := tt.Click("Solid"); err != nil {
+		t.Fatalf("clicking shape Solid toggle failed: %v", err)
+	}
+	tt.Frame()
+	if cv.scene.Elements[1].StrokeStyle != StrokeSolid {
+		t.Fatalf("expected rect_1 StrokeStyle=solid, got %q", cv.scene.Elements[1].StrokeStyle)
+	}
+
+	// 3. Connector selection exposes Dashed, Straight/Curved routing, and None/End/Both arrowheads.
+	cv.selected = map[string]bool{"arrow_1": true}
+	tt.Frame()
+	if err := tt.Click("Curved"); err != nil {
+		t.Fatalf("clicking connector Curved routing failed: %v", err)
+	}
+	tt.Frame()
+	if cv.scene.Elements[2].Routing != RoutingCurved {
+		t.Fatalf("expected arrow_1 Routing=curved, got %q", cv.scene.Elements[2].Routing)
+	}
+	if err := tt.Click("Both ends"); err != nil {
+		t.Fatalf("clicking connector Both ends arrowhead failed: %v", err)
+	}
+	tt.Frame()
+	if cv.scene.Elements[2].StartArrowhead != ArrowheadArrow || cv.scene.Elements[2].EndArrowhead != ArrowheadArrow {
+		t.Fatalf("expected both arrowheads=arrow, got start=%q end=%q", cv.scene.Elements[2].StartArrowhead, cv.scene.Elements[2].EndArrowhead)
+	}
+	if err := tt.Click("No arrowheads"); err != nil {
+		t.Fatalf("clicking connector No arrowheads failed: %v", err)
+	}
+	tt.Frame()
+	if cv.scene.Elements[2].StartArrowhead != ArrowheadNone || cv.scene.Elements[2].EndArrowhead != ArrowheadNone {
+		t.Fatalf("expected both arrowheads=none, got start=%q end=%q", cv.scene.Elements[2].StartArrowhead, cv.scene.Elements[2].EndArrowhead)
+	}
+	if err := tt.Click("End arrow"); err != nil {
+		t.Fatalf("clicking connector End arrow failed: %v", err)
+	}
+	tt.Frame()
+	if cv.scene.Elements[2].StartArrowhead != ArrowheadNone || cv.scene.Elements[2].EndArrowhead != ArrowheadArrow {
+		t.Fatalf("expected end-only arrowhead, got start=%q end=%q", cv.scene.Elements[2].StartArrowhead, cv.scene.Elements[2].EndArrowhead)
+	}
+	if err := tt.Click("Straight"); err != nil {
+		t.Fatalf("clicking connector Straight routing failed: %v", err)
+	}
+	tt.Frame()
+	if cv.scene.Elements[2].Routing != RoutingStraight {
+		t.Fatalf("expected arrow_1 Routing=straight, got %q", cv.scene.Elements[2].Routing)
+	}
+	if err := tt.Click("Dashed"); err != nil {
+		t.Fatalf("clicking connector Dashed stroke failed: %v", err)
+	}
+	tt.Frame()
+	if cv.scene.Elements[2].StrokeStyle != StrokeDashed {
+		t.Fatalf("expected arrow_1 StrokeStyle=dashed, got %q", cv.scene.Elements[2].StrokeStyle)
+	}
+}
+
+func TestStage5KeyboardArrowNudgeAndEnterEditOrToggle(t *testing.T) {
+	cv := New(contracts.WhiteboardDeps{})
+	cv.scene = Scene{
+		Version:  SceneVersion,
+		Viewport: Viewport{X: 0, Y: 0, Zoom: 1},
+		Elements: []Element{
+			{
+				ID:          "rect_1",
+				Type:        ElementRect,
+				X:           100,
+				Y:           100,
+				Width:       160,
+				Height:      80,
+				StrokeColor: "ink",
+				StrokeWidth: 2,
+				Opacity:     1,
+				Text:        "Node A",
+			},
+			{
+				ID:          "rect_2",
+				Type:        ElementRect,
+				X:           420,
+				Y:           100,
+				Width:       160,
+				Height:      80,
+				StrokeColor: "ink",
+				StrokeWidth: 2,
+				Opacity:     1,
+			},
+			{
+				ID:          "rect_locked",
+				Type:        ElementRect,
+				X:           100,
+				Y:           260,
+				Width:       120,
+				Height:      60,
+				StrokeColor: "ink",
+				StrokeWidth: 2,
+				Opacity:     1,
+				Locked:      true,
+			},
+			{
+				ID:             "arrow_bound",
+				Type:           ElementArrow,
+				X:              260,
+				Y:              140,
+				Width:          160,
+				Height:         1,
+				StrokeColor:    "ink",
+				StrokeWidth:    2,
+				Opacity:        1,
+				StartPoint:     Point{X: 260, Y: 140},
+				EndPoint:       Point{X: 420, Y: 140},
+				StartBinding:   &ArrowBinding{ElementID: "rect_1", Anchor: AnchorRight},
+				EndBinding:     &ArrowBinding{ElementID: "rect_2", Anchor: AnchorLeft},
+				StartArrowhead: ArrowheadNone,
+				EndArrowhead:   ArrowheadArrow,
+			},
+			{
+				ID:          "nc_1",
+				Type:        ElementNoteCard,
+				X:           320,
+				Y:           260,
+				Width:       NoteCardCompactWidth,
+				Height:      NoteCardCompactHeight,
+				NoteID:      "note-1",
+				Title:       "Design Doc",
+				DisplayMode: NoteCardCompact,
+				Opacity:     1,
+			},
+		},
+	}
+
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		theme.WithDark(false, func() {
+			cv.Render(c, contracts.WhiteboardProps{WhiteboardID: "wb-stage5-keys"})
+		})
+	}, 1200, 800, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+
+	// 1. ArrowRight (+1) and Shift+ArrowDown (+GridSize) nudge unlocked selection and sync bound connectors.
+	cv.selected = map[string]bool{"rect_1": true, "rect_locked": true}
+	tt.Frame()
+	tt.Key(0, ui.KeyRight)
+	tt.Frame()
+	if cv.scene.Elements[0].X != 101 || cv.scene.Elements[0].Y != 100 {
+		t.Fatalf("after ArrowRight rect_1=(%.1f,%.1f), want (101,100)", cv.scene.Elements[0].X, cv.scene.Elements[0].Y)
+	}
+	if cv.scene.Elements[2].X != 100 {
+		t.Fatalf("locked element must not nudge: got X=%.1f", cv.scene.Elements[2].X)
+	}
+	if cv.scene.Elements[3].StartPoint.X != 261 || cv.scene.Elements[3].StartPoint.Y != 140 {
+		t.Fatalf("bound connector StartPoint=(%.1f,%.1f), want (261,140)", cv.scene.Elements[3].StartPoint.X, cv.scene.Elements[3].StartPoint.Y)
+	}
+
+	tt.Key(ui.Shift, ui.KeyDown)
+	tt.Frame()
+	if cv.scene.Elements[0].X != 101 || cv.scene.Elements[0].Y != 100+GridSize {
+		t.Fatalf("after Shift+ArrowDown rect_1=(%.1f,%.1f), want (101,%.1f)", cv.scene.Elements[0].X, cv.scene.Elements[0].Y, 100+GridSize)
+	}
+	if cv.scene.Elements[3].StartPoint.X != 261 || cv.scene.Elements[3].StartPoint.Y != 140+GridSize {
+		t.Fatalf("bound connector StartPoint after Shift+Down=(%.1f,%.1f), want (261,%.1f)", cv.scene.Elements[3].StartPoint.X, cv.scene.Elements[3].StartPoint.Y, 140+GridSize)
+	}
+
+	// Undo restores prior nudge cleanly.
+	tt.Key(ui.Cmd, ui.KeyZ)
+	tt.Frame()
+	if cv.scene.Elements[0].Y != 100 {
+		t.Fatalf("expected Undo to revert Shift+ArrowDown nudge, got Y=%.1f", cv.scene.Elements[0].Y)
+	}
+
+	// 2. Enter on single unlocked shape starts inline edit.
+	cv.selected = map[string]bool{"rect_1": true}
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if cv.inlineEdit == nil || cv.inlineEdit.elementID != "rect_1" {
+		t.Fatalf("expected Enter on rect_1 to start inline edit, got %+v", cv.inlineEdit)
+	}
+	cv.cancelInlineEdit()
+	tt.Frame()
+
+	// 3. Enter on single unlocked NoteCard toggles compact <-> expanded.
+	cv.selected = map[string]bool{"nc_1": true}
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if cv.scene.Elements[4].DisplayMode != NoteCardExpanded {
+		t.Fatalf("expected Enter on compact NoteCard to expand, got %q", cv.scene.Elements[4].DisplayMode)
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if cv.scene.Elements[4].DisplayMode != NoteCardCompact {
+		t.Fatalf("expected second Enter on expanded NoteCard to collapse, got %q", cv.scene.Elements[4].DisplayMode)
+	}
+
+	// 4. Enter on locked element does nothing.
+	cv.selected = map[string]bool{"rect_locked": true}
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if cv.inlineEdit != nil {
+		t.Fatalf("expected Enter on locked element to be ignored, got %+v", cv.inlineEdit)
+	}
+}
+
+func TestStage5QuickConnectSelfSnapExclusionAndCrosshairCursor(t *testing.T) {
+	cv := New(contracts.WhiteboardDeps{})
+	cv.scene = Scene{
+		Version:  SceneVersion,
+		Viewport: Viewport{X: 0, Y: 0, Zoom: 1},
+		Elements: []Element{
+			{
+				ID:          "rect_src",
+				Type:        ElementRect,
+				X:           140,
+				Y:           160,
+				Width:       160,
+				Height:      90,
+				StrokeColor: "ink",
+				StrokeWidth: 2,
+				Opacity:     1,
+			},
+			{
+				ID:          "rect_dst",
+				Type:        ElementRect,
+				X:           480,
+				Y:           160,
+				Width:       160,
+				Height:      90,
+				StrokeColor: "ink",
+				StrokeWidth: 2,
+				Opacity:     1,
+			},
+		},
+	}
+	cv.tool = ToolSelect
+	cv.selected = map[string]bool{"rect_src": true}
+
+	ports := QuickConnectPorts(cv.scene.Elements[0], cv.scene.Viewport.Zoom)
+	if len(ports) != 4 {
+		t.Fatalf("expected 4 quick-connect ports, got %d", len(ports))
+	}
+	rightPort := ports[1]
+	portScr := WorldToScreen(rightPort.PortPt, cv.scene.Viewport)
+
+	// Hovering quick-connect port returns CursorCrosshair.
+	cv.handleCanvasInput(ui.InputEvent{Kind: ui.InputPointerMove, X: float32(portScr.X), Y: float32(portScr.Y)})
+	if cur := cv.currentCanvasCursor(); cur != ui.CursorCrosshair {
+		t.Fatalf("expected CursorCrosshair when hovering quick-connect port, got %v", cur)
+	}
+
+	// Start dragging from rect_src's right port, then drag right over rect_src's own top & center anchors.
+	cv.handleCanvasInput(ui.InputEvent{Kind: ui.InputPointerDown, Button: 0, X: float32(portScr.X), Y: float32(portScr.Y)})
+	if cv.drag == nil || cv.drag.mode != dragCreateConnector {
+		t.Fatalf("expected dragCreateConnector to start, got %+v", cv.drag)
+	}
+
+	selfTop := GetElementAnchorPoint(cv.scene.Elements[0], AnchorTop)
+	selfTopScr := WorldToScreen(selfTop, cv.scene.Viewport)
+	cv.handleCanvasInput(ui.InputEvent{Kind: ui.InputPointerMove, X: float32(selfTopScr.X), Y: float32(selfTopScr.Y)})
+	if cv.drag.endAnchor != nil || cv.hoverAnchor != nil {
+		t.Fatalf("quick-connect must never self-snap onto source element: endAnchor=%+v hoverAnchor=%+v", cv.drag.endAnchor, cv.hoverAnchor)
+	}
+
+	// Dragging onto rect_dst's left anchor snaps cleanly and binds on release.
+	dstLeft := GetElementAnchorPoint(cv.scene.Elements[1], AnchorLeft)
+	dstLeftScr := WorldToScreen(dstLeft, cv.scene.Viewport)
+	cv.handleCanvasInput(ui.InputEvent{Kind: ui.InputPointerMove, X: float32(dstLeftScr.X), Y: float32(dstLeftScr.Y)})
+	if cv.drag.endAnchor == nil || cv.drag.endAnchor.ElementID != "rect_dst" {
+		t.Fatalf("expected snap to rect_dst, got %+v", cv.drag.endAnchor)
+	}
+	cv.handleCanvasInput(ui.InputEvent{Kind: ui.InputPointerUp, Button: 0, X: float32(dstLeftScr.X), Y: float32(dstLeftScr.Y)})
+	if len(cv.scene.Elements) != 3 {
+		t.Fatalf("expected 3 elements after quick-connect release, got %d", len(cv.scene.Elements))
+	}
+	arrow := cv.scene.Elements[2]
+	if arrow.StartBinding == nil || arrow.StartBinding.ElementID != "rect_src" ||
+		arrow.EndBinding == nil || arrow.EndBinding.ElementID != "rect_dst" {
+		t.Fatalf("expected bound arrow rect_src -> rect_dst, got start=%+v end=%+v", arrow.StartBinding, arrow.EndBinding)
+	}
+}
+
+func TestStage5ExpandedNoteCardTopSelectionHandlesResizeAndQuickConnect(t *testing.T) {
+	cv := New(contracts.WhiteboardDeps{})
+	cv.scene = Scene{
+		Version:  SceneVersion,
+		Viewport: Viewport{X: 0, Y: 0, Zoom: 1},
+		Elements: []Element{
+			{
+				ID:          "nc_exp",
+				Type:        ElementNoteCard,
+				X:           100,
+				Y:           100,
+				Width:       NoteCardExpandedDefaultWidth,
+				Height:      NoteCardExpandedDefaultHeight,
+				NoteID:      "note-exp",
+				Title:       "Expanded Card",
+				DisplayMode: NoteCardExpanded,
+				Opacity:     1,
+			},
+			{
+				ID:          "rect_target",
+				Type:        ElementRect,
+				X:           680,
+				Y:           220,
+				Width:       150,
+				Height:      90,
+				StrokeColor: "ink",
+				StrokeWidth: 2,
+				Opacity:     1,
+			},
+		},
+	}
+	cv.tool = ToolSelect
+	cv.selected = map[string]bool{"nc_exp": true}
+
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		theme.WithDark(false, func() {
+			cv.Render(c, contracts.WhiteboardProps{WhiteboardID: "wb-stage5-top-handles"})
+		})
+	}, 1200, 800, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+
+	// 1. Hover & drag SE resize handle inside nc-body overlap region (518, 458) -> (590, 520).
+	seX := float32(100 + NoteCardExpandedDefaultWidth - 2)  // 518 (inside card body!)
+	seY := float32(100 + NoteCardExpandedDefaultHeight - 2) // 458 (inside card body!)
+	tt.Move(seX, seY)
+	tt.Frame()
+	if cur := tt.Cursor(); cur != ui.CursorResizeNWSE {
+		t.Fatalf("expected CursorResizeNWSE over expanded NoteCard SE handle, got %v", cur)
+	}
+
+	tt.Press(seX, seY)
+	tt.Move(seX+72, seY+62)
+	tt.Frame()
+	tt.Release(seX+72, seY+62)
+	tt.Frame()
+
+	nc := cv.scene.Elements[0]
+	wantW := SnapToGrid(NoteCardExpandedDefaultWidth+72, cv.gridSnap)
+	wantH := SnapToGrid(NoteCardExpandedDefaultHeight+62, cv.gridSnap)
+	if math.Abs(nc.Width-wantW) > 1.5 || math.Abs(nc.Height-wantH) > 1.5 {
+		t.Fatalf("expected expanded NoteCard resized to %.1fx%.1f, got %.1fx%.1f", wantW, wantH, nc.Width, nc.Height)
+	}
+
+	// Undo restores original expanded NoteCard dimensions.
+	tt.Key(ui.Cmd, ui.KeyZ)
+	tt.Frame()
+	nc = cv.scene.Elements[0]
+	if math.Abs(nc.Width-NoteCardExpandedDefaultWidth) > 0.5 || math.Abs(nc.Height-NoteCardExpandedDefaultHeight) > 0.5 {
+		t.Fatalf("expected Undo to restore %.1fx%.1f, got %.1fx%.1f", NoteCardExpandedDefaultWidth, NoteCardExpandedDefaultHeight, nc.Width, nc.Height)
+	}
+
+	// 2. Drag NW resize handle overlapping nc-hdr (102, 102) -> (82, 82) expands card up-left without nc-hdr intercepting.
+	tt.Move(102, 102)
+	tt.Frame()
+	if cur := tt.Cursor(); cur != ui.CursorResizeNWSE {
+		t.Fatalf("expected CursorResizeNWSE over expanded NoteCard NW handle, got %v", cur)
+	}
+	tt.Press(102, 102)
+	tt.Move(82, 82)
+	tt.Frame()
+	tt.Release(82, 82)
+	tt.Frame()
+	nc = cv.scene.Elements[0]
+	if math.Abs(nc.X-80) > 1.5 || math.Abs(nc.Y-80) > 1.5 {
+		t.Fatalf("expected NW resize to move origin to (80,80), got (%.1f,%.1f)", nc.X, nc.Y)
+	}
+
+	// 3. Hover & drag right quick-connect port of expanded NoteCard to rect_target.
+	ports := QuickConnectPorts(cv.scene.Elements[0], cv.scene.Viewport.Zoom)
+	rightPort := WorldToScreen(ports[1].PortPt, cv.scene.Viewport)
+	tt.Move(float32(rightPort.X), float32(rightPort.Y))
+	tt.Frame()
+	if cur := tt.Cursor(); cur != ui.CursorCrosshair {
+		t.Fatalf("expected CursorCrosshair over expanded NoteCard quick-connect port, got %v", cur)
+	}
+	dstLeft := WorldToScreen(GetElementAnchorPoint(cv.scene.Elements[1], AnchorLeft), cv.scene.Viewport)
+	tt.Press(float32(rightPort.X), float32(rightPort.Y))
+	tt.Move(float32(dstLeft.X), float32(dstLeft.Y))
+	tt.Frame()
+	tt.Release(float32(dstLeft.X), float32(dstLeft.Y))
+	tt.Frame()
+	if len(cv.scene.Elements) != 3 {
+		t.Fatalf("expected quick-connect from expanded NoteCard to create bound arrow, count=%d", len(cv.scene.Elements))
+	}
+	arrow := cv.scene.Elements[2]
+	if arrow.StartBinding == nil || arrow.StartBinding.ElementID != "nc_exp" ||
+		arrow.EndBinding == nil || arrow.EndBinding.ElementID != "rect_target" {
+		t.Fatalf("expected bound arrow nc_exp -> rect_target, got start=%+v end=%+v", arrow.StartBinding, arrow.EndBinding)
+	}
+}

@@ -972,6 +972,43 @@ func (s *AppState) FindFolder(id string) (noteops.FolderInfo, bool) {
 	return noteops.FolderInfo{}, false
 }
 
+// PatchNotePropertyValues applies one or more persisted NotePropertyValue updates directly into
+// the in-memory WorkspaceSnapshot (bumping Version and calling Invalidate immediately) so single-cell
+// and batch Collection edits render with zero full-workspace SQLite round-trips on the UI thread,
+// while queueing a coalesced background RefreshAsync when the AppState loop is active.
+func (s *AppState) PatchNotePropertyValues(pvs ...model.NotePropertyValue) {
+	if len(pvs) == 0 {
+		return
+	}
+	s.mu.Lock()
+	next := make([]model.NotePropertyValue, len(s.snapshot.PropertyValues), len(s.snapshot.PropertyValues)+len(pvs))
+	copy(next, s.snapshot.PropertyValues)
+	for _, pv := range pvs {
+		replaced := false
+		for i := range next {
+			if next[i].NoteID == pv.NoteID && next[i].PropertyID == pv.PropertyID {
+				next[i] = pv
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			next = append(next, pv)
+		}
+	}
+	s.snapshot.PropertyValues = next
+	s.snapshot.Version++
+	s.mu.Unlock()
+
+	s.Invalidate()
+	s.lifecycleMu.Lock()
+	started := s.started && !s.closed
+	s.lifecycleMu.Unlock()
+	if started {
+		s.RefreshAsync()
+	}
+}
+
 // FindWhiteboard looks up an active whiteboard summary by ID.
 func (s *AppState) FindWhiteboard(id string) (model.WhiteboardSummary, bool) {
 	s.mu.RLock()

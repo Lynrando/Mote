@@ -186,6 +186,39 @@ func InlinesToRichText(inlines []InlineNode, reg *inlineRegistry) richtext.Text 
 	return richtext.TextOf(richtext.Paragraph{Runs: runs})
 }
 
+// InlinesDisplayPlainText flattens inlines into the exact rendered display string produced by
+// InlinesToRichText, matching rune-for-rune (including U+FFFC placeholders for inlineMath and
+// unknown raw inline nodes, and the resolved display label or "Untitled" for noteLink).
+func InlinesDisplayPlainText(inlines []InlineNode) string {
+	if len(inlines) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	for _, in := range inlines {
+		switch in.Type {
+		case "text":
+			if in.Text != "" {
+				sb.WriteString(in.Text)
+			}
+		case "hardBreak":
+			sb.WriteByte('\n')
+		case "noteLink":
+			display := noteLinkDisplayLabel(in.Attrs)
+			if display == "" {
+				display = "Untitled"
+			}
+			sb.WriteString(display)
+		case "inlineMath":
+			sb.WriteRune(richtext.ObjectReplacement)
+		default:
+			if len(in.RawJSON) > 0 {
+				sb.WriteRune(richtext.ObjectReplacement)
+			}
+		}
+	}
+	return sb.String()
+}
+
 func makeInlineMathAttachment(key, latex string) *richtext.Attachment {
 	return makeInlineMathAttachmentWithReg(nil, key, latex)
 }
@@ -1747,6 +1780,61 @@ func HighlightSpansForMatches(spans []ui.Span, paraStartRune int, matches []Find
 			piece.Text = string(runes[pos:])
 			out = append(out, piece)
 		}
+	}
+	return out
+}
+
+// StyleTemplateMentionSpans splits eligible text spans around natural template date/time
+// mention tokens (@Today, @Now, @Time, @Weekday, @Tomorrow, @Yesterday, etc.) and styles each
+// token as a subtle brand-accent pill. Inline code spans and attachment/noteLink spans are left untouched.
+func StyleTemplateMentionSpans(spans []ui.Span) []ui.Span {
+	if len(spans) == 0 {
+		return spans
+	}
+	accent := design.ColorBrandAccent()
+	accentSoft := design.ColorBrandAccentSoft()
+	codeFont := theme.MonoFamily()
+	codeBg := theme.CodeChip()
+
+	var out []ui.Span
+	changed := false
+	for _, sp := range spans {
+		isCode := (codeFont != "" && sp.Font == codeFont) ||
+			strings.Contains(strings.ToLower(sp.Font), "mono") ||
+			(codeBg.A > 0 && sp.Background == codeBg)
+		if isCode || sp.ObjectWidth > 0 || sp.PaddingStart > 0 || sp.Text == "" || !strings.ContainsRune(sp.Text, '@') {
+			out = append(out, sp)
+			continue
+		}
+		ranges := tiptap.FindTemplateMentionByteRanges(sp.Text)
+		if len(ranges) == 0 {
+			out = append(out, sp)
+			continue
+		}
+		changed = true
+		pos := 0
+		for _, rg := range ranges {
+			if rg[0] > pos {
+				piece := sp
+				piece.Text = sp.Text[pos:rg[0]]
+				out = append(out, piece)
+			}
+			piece := sp
+			piece.Text = sp.Text[rg[0]:rg[1]]
+			piece.Color = accent
+			piece.Background = accentSoft
+			piece.Radius = 4
+			out = append(out, piece)
+			pos = rg[1]
+		}
+		if pos < len(sp.Text) {
+			piece := sp
+			piece.Text = sp.Text[pos:]
+			out = append(out, piece)
+		}
+	}
+	if !changed {
+		return spans
 	}
 	return out
 }

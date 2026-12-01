@@ -71,6 +71,10 @@ func (a *App) OpenMoveDialog(kind state.DocKind, docID string) {
 	a.closeAllMenus()
 	a.moveDlgKind = kind
 	a.moveDlgID = docID
+	a.moveDlgQuery = ""
+	a.moveDlgSelectedIdx = 0
+	a.moveDlgScrollToSel = false
+	a.moveDlgFocus = true
 	a.moveDlgOpen = true
 	a.st.Invalidate()
 }
@@ -386,6 +390,9 @@ func (a *App) renderMoveDialog(c *ui.Context, snap state.WorkspaceSnapshot) {
 	closeDlg := func() {
 		a.moveDlgOpen = false
 		a.moveDlgID = ""
+		a.moveDlgQuery = ""
+		a.moveDlgSelectedIdx = 0
+		a.moveDlgFocus = false
 	}
 	pickFolder := func(targetFolderID *string) {
 		targetID := ""
@@ -413,6 +420,71 @@ func (a *App) renderMoveDialog(c *ui.Context, snap state.WorkspaceSnapshot) {
 	folders := collectMoveDialogFolders(snap)
 	isCurrentRoot := currentFolderID == ""
 
+	type moveRowSpec struct {
+		key       string
+		label     string
+		depth     int
+		isRoot    bool
+		isCurrent bool
+		folderID  string
+	}
+	qLow := strings.ToLower(strings.TrimSpace(a.moveDlgQuery))
+	var rows []moveRowSpec
+	if qLow == "" || strings.Contains("workspace (root)", qLow) || strings.Contains("home", qLow) {
+		rows = append(rows, moveRowSpec{
+			key:       "move-root",
+			label:     "Workspace (Root)",
+			isRoot:    true,
+			isCurrent: isCurrentRoot,
+		})
+	}
+	for _, f := range folders {
+		if excludedFolderIDs[f.id] {
+			continue
+		}
+		if qLow != "" && !strings.Contains(strings.ToLower(f.name), qLow) {
+			continue
+		}
+		rows = append(rows, moveRowSpec{
+			key:       "move-f-" + f.id,
+			label:     f.name,
+			depth:     f.depth,
+			isCurrent: currentFolderID == f.id,
+			folderID:  f.id,
+		})
+	}
+	enabledIndices := make([]int, 0, len(rows))
+	for i, r := range rows {
+		if !r.isCurrent {
+			enabledIndices = append(enabledIndices, i)
+		}
+	}
+	if len(enabledIndices) == 0 {
+		a.moveDlgSelectedIdx = -1
+	} else if a.moveDlgSelectedIdx < 0 || a.moveDlgSelectedIdx >= len(enabledIndices) {
+		a.moveDlgSelectedIdx = 0
+	}
+
+	stepMoveSel := func(delta int) {
+		if len(enabledIndices) == 0 {
+			return
+		}
+		a.moveDlgSelectedIdx = (a.moveDlgSelectedIdx + delta + len(enabledIndices)) % len(enabledIndices)
+		a.moveDlgScrollToSel = true
+	}
+	confirmMoveSel := func() {
+		if a.moveDlgSelectedIdx < 0 || a.moveDlgSelectedIdx >= len(enabledIndices) {
+			return
+		}
+		chosen := rows[enabledIndices[a.moveDlgSelectedIdx]]
+		if chosen.isRoot {
+			pickFolder(nil)
+		} else {
+			id := chosen.folderID
+			pickFolder(&id)
+		}
+	}
+
 	ui.Overlay(c, func() {
 		design.Scrim(c, "move-scrim", closeDlg, func(c *ui.Context) {
 			design.NewDialog("move-dialog").
@@ -430,45 +502,88 @@ func (a *App) renderMoveDialog(c *ui.Context, snap state.WorkspaceSnapshot) {
 					})
 				}).
 				Render(c, func(c *ui.Context) {
-					sc := ui.Scroll(c).Key("move-folder-list").FillWidth().MaxHeight(300)
+					keyUp := c.Shortcut(0, ui.KeyUp)
+					keyDown := c.Shortcut(0, ui.KeyDown)
+					keyEnter := c.Shortcut(0, ui.KeyEnter)
+					if keyDown {
+						stepMoveSel(1)
+					} else if keyUp {
+						stepMoveSel(-1)
+					} else if keyEnter {
+						confirmMoveSel()
+						return
+					}
+
+					prevQ := a.moveDlgQuery
+					filterInp := design.TextField(c, "move-filter-input", &a.moveDlgQuery, "Search folders…",
+						design.WithFieldSize(design.FieldSm),
+						design.WithAutoFocus(a.moveDlgFocus),
+						design.WithOnSubmit(func(_ string) { confirmMoveSel() }),
+					)
+					_ = filterInp
+					a.moveDlgFocus = false
+					if a.moveDlgQuery != prevQ {
+						a.moveDlgSelectedIdx = 0
+						a.moveDlgScrollToSel = true
+					}
+
+					sc := ui.Scroll(c).Key("move-folder-list").FillWidth().MaxHeight(280)
 					design.ApplyScrollbar(sc, 0)
 					sc.Children(func() {
 						ui.Column(c).FillWidth().Gap(2).Children(func() {
-							rootItem := design.NewMenuItem("move-root").
-								Icon("home").
-								Label("Workspace (Root)").
-								Checked(isCurrentRoot).
-								Disabled(isCurrentRoot)
-							if !isCurrentRoot {
-								rootItem.OnClick(func() { pickFolder(nil) })
+							if len(rows) == 0 {
+								ui.Text(c, "No matching folders").
+									SingleLine().
+									Padding(10, 8).
+									Font(theme.UIFamily()).
+									FontSize(design.TextXS).
+									TextColor(design.ColorMutedForeground())
+								return
 							}
-							rootItem.Render(c)
-
-							for _, f := range folders {
-								fid := f.id
-								if excludedFolderIDs[fid] {
-									continue
+							selectedRowIdx := -1
+							if a.moveDlgSelectedIdx >= 0 && a.moveDlgSelectedIdx < len(enabledIndices) {
+								selectedRowIdx = enabledIndices[a.moveDlgSelectedIdx]
+							}
+							for i, r := range rows {
+								row := r
+								isSel := i == selectedRowIdx
+								var item *design.MenuItem
+								if row.isRoot {
+									item = design.NewMenuItem(row.key).
+										Icon("home").
+										Label(row.label).
+										Checked(row.isCurrent).
+										Selected(isSel).
+										Disabled(row.isCurrent)
+									if !row.isCurrent {
+										item.OnClick(func() { pickFolder(nil) })
+									}
+								} else {
+									fid := row.folderID
+									indentW := float32(min(row.depth, 5)) * 16
+									item = design.NewMenuItem(row.key).
+										Leading(func(c *ui.Context) {
+											if indentW > 0 {
+												ui.Box(c).Width(indentW).Shrink(0)
+											}
+											design.Icon(c, "folder", 15, design.ColorForeground())
+										}).
+										Label(row.label).
+										Checked(row.isCurrent).
+										Selected(isSel).
+										Disabled(row.isCurrent)
+									if !row.isCurrent {
+										item.OnClick(func() {
+											id := fid
+											pickFolder(&id)
+										})
+									}
 								}
-								depth := f.depth
-								isCurrent := currentFolderID == fid
-								indentW := float32(min(depth, 5)) * 16
-								item := design.NewMenuItem("move-f-" + fid).
-									Leading(func(c *ui.Context) {
-										if indentW > 0 {
-											ui.Box(c).Width(indentW).Shrink(0)
-										}
-										design.Icon(c, "folder", 15, design.ColorForeground())
-									}).
-									Label(f.name).
-									Checked(isCurrent).
-									Disabled(isCurrent)
-								if !isCurrent {
-									item.OnClick(func() {
-										id := fid
-										pickFolder(&id)
-									})
+								el := item.Render(c)
+								if isSel && a.moveDlgScrollToSel {
+									el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+									a.moveDlgScrollToSel = false
 								}
-								item.Render(c)
 							}
 						})
 					})

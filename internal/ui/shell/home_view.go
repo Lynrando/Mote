@@ -19,10 +19,13 @@ import (
 )
 
 const (
-	homePreviewCacheCap  = 128
-	homePreviewMaxBlocks = 10
-	homeGridGap          = float32(20)
-	homeListRowH         = float32(40)
+	homePreviewCacheCap     = 1024
+	homePreviewConcurrency  = 4
+	homePreviewMaxBlocks    = 10
+	homeGridGap             = float32(20)
+	homeListRowH            = float32(40)
+	homeGridVirtThreshold   = 48
+	homeListVirtThreshold   = 60
 )
 
 type homeTabMode uint8
@@ -119,9 +122,13 @@ type homeViewState struct {
 	sortMenuOpen bool
 	sortMenuRect ui.Rect
 
-	batchMode     bool
-	selectedKeys  map[string]bool
-	batchMoveOpen bool
+	batchMode            bool
+	selectedKeys         map[string]bool
+	batchMoveOpen        bool
+	batchMoveQuery       string
+	batchMoveSelectedIdx int
+	batchMoveScrollToSel bool
+	batchMoveFocus       bool
 
 	cardMenuOpen   bool
 	cardMenuKey    string
@@ -139,6 +146,9 @@ type homeViewState struct {
 	previewCache   map[string]*notePreviewEntry
 	previewLRU     []string
 	previewLoading map[string]int64
+	previewSem     chan struct{}
+
+	scroll ui.ScrollState
 
 	wbSceneMu      sync.Mutex
 	wbThumbRaw     map[string]wbThumbEntry
@@ -158,6 +168,7 @@ func (a *App) homeState() *homeViewState {
 		folderSprings:  make(map[string]*folderSpringFx),
 		previewCache:   make(map[string]*notePreviewEntry, homePreviewCacheCap),
 		previewLoading: make(map[string]int64),
+		previewSem:     make(chan struct{}, homePreviewConcurrency),
 		wbThumbRaw:     make(map[string]wbThumbEntry),
 		wbThumbLoading: make(map[string]int64),
 	}
@@ -335,7 +346,7 @@ func (a *App) renderHomeView(c *ui.Context) {
 
 	// Root relative frame so the floating bottom batch toolbar pins cleanly over the gallery.
 	ui.Box(c).Key("mote-home-root").Fill().Children(func() {
-		sc := ui.Scroll(c).Key("calm-home-scroll").Fill()
+		sc := ui.Scroll(c).Key("calm-home-scroll").TrackScroll(&hs.scroll).Fill()
 		design.ApplyScrollbarCorners(sc, 0, design.ScrollWindowR)
 		sc.Children(func() {
 			bottomPad := float32(48)
@@ -957,26 +968,89 @@ func (a *App) renderHomeMixedGrid(
 	cols int,
 	cardW, cardH float32,
 ) {
-	ui.Grid(c).Key("home-mixed-grid").
-		Columns(cols).
-		Gap(homeGridGap).
-		FillWidth().
-		Children(func() {
-			for _, it := range items {
-				switch it.Kind {
-				case homeItemFolder:
-					a.renderFolderCard(c, snap, it.Folder, cardW, cardH)
-				case homeItemCollection:
-					a.renderHomeCollectionCard(c, snap, it.Collection, cardW, cardH)
-				default:
-					if it.Doc.Kind == state.DocKindWhiteboard {
-						a.renderHomeWhiteboardCard(c, it.Doc, cardW, cardH)
-					} else {
-						a.renderHomeNoteCard(c, it.Doc, cardW, cardH)
-					}
-				}
+	if cols < 1 {
+		cols = 1
+	}
+	renderItem := func(it homeGalleryItem) {
+		switch it.Kind {
+		case homeItemFolder:
+			a.renderFolderCard(c, snap, it.Folder, cardW, cardH)
+		case homeItemCollection:
+			a.renderHomeCollectionCard(c, snap, it.Collection, cardW, cardH)
+		default:
+			if it.Doc.Kind == state.DocKindWhiteboard {
+				a.renderHomeWhiteboardCard(c, it.Doc, cardW, cardH)
+			} else {
+				a.renderHomeNoteCard(c, it.Doc, cardW, cardH)
 			}
-		})
+		}
+	}
+
+	if len(items) <= homeGridVirtThreshold {
+		ui.Grid(c).Key("home-mixed-grid").
+			Columns(cols).
+			Gap(homeGridGap).
+			FillWidth().
+			Children(func() {
+				for _, it := range items {
+					renderItem(it)
+				}
+			})
+		return
+	}
+
+	hs := a.homeState()
+	totalRows := (len(items) + cols - 1) / cols
+	rowStride := cardH + homeGridGap
+	if rowStride < 1 {
+		rowStride = 1
+	}
+	_, winH := c.Size()
+	if winH <= 0 {
+		winH = 900
+	}
+	scrollY := hs.scroll.Y - 72
+	if scrollY < 0 {
+		scrollY = 0
+	}
+	firstRow := int(scrollY/rowStride) - 3
+	if firstRow < 0 {
+		firstRow = 0
+	}
+	lastRow := int((scrollY+winH)/rowStride) + 4
+	if lastRow > totalRows {
+		lastRow = totalRows
+	}
+	if firstRow > lastRow {
+		firstRow = lastRow
+	}
+
+	topH := float32(firstRow) * rowStride
+	botH := float32(totalRows-lastRow) * rowStride
+	startIdx := firstRow * cols
+	endIdx := min(len(items), lastRow*cols)
+
+	// Wrap spacers + visible Grid inside a Gap(0) column so calm-home-inner's Gap(20)
+	// never adds extra pixels between spacers and visible rows.
+	ui.Column(c).Key("home-grid-virt-wrap").FillWidth().Gap(0).Children(func() {
+		if topH > 0 {
+			ui.Box(c).Key("home-grid-top-spacer").FillWidth().Height(topH)
+		}
+		if startIdx < endIdx {
+			ui.Grid(c).Key("home-mixed-grid").
+				Columns(cols).
+				Gap(homeGridGap).
+				FillWidth().
+				Children(func() {
+					for _, it := range items[startIdx:endIdx] {
+						renderItem(it)
+					}
+				})
+		}
+		if botH > 0 {
+			ui.Box(c).Key("home-grid-bot-spacer").FillWidth().Height(botH)
+		}
+	})
 }
 
 // --- 3A. 5:6 Live Miniature Content Preview Note Card ---
@@ -1424,7 +1498,7 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 
 	// Resolve live schema Select & Date properties for 3-column miniature table preview (matching prototype!).
 	dbProps := collectionPropsForDB(snap, db.ID)
-	valMap := buildPropValueMap(snap)
+	valMap := a.cachedPropValueMap(snap)
 	var selProp *model.PropertyDefinition
 	var selOpts []collectionPropDraftOption
 	var dateProp *model.PropertyDefinition
@@ -1435,6 +1509,12 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 		} else if dateProp == nil && dbProps[i].Type == "date" {
 			dateProp = &dbProps[i]
 		}
+	}
+
+	inlineColRename := (a.inlineRenameFromHome || a.st.Prefs().SidebarCollapsed || a.focusMode) &&
+		a.inlineRenameKind == rowMenuCollection && a.inlineRenameID == db.ID
+	if !batchMode && !inlineColRename {
+		outer.Drag(state.DragCollectionPayload{DatabaseID: db.ID, Name: title})
 	}
 
 	var actionClicked bool
@@ -1467,8 +1547,6 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 						hdrLeftPad = 36
 						hdrRightPad = 14
 					}
-					inlineColRename := (a.st.Prefs().SidebarCollapsed || a.focusMode) &&
-						a.inlineRenameKind == rowMenuCollection && a.inlineRenameID == db.ID
 					ui.Row(c).FillWidth().
 						Padding(10, hdrRightPad, 10, hdrLeftPad).
 						Gap(8).
@@ -1609,7 +1687,7 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 					a.renderCardCornerMoreButton(c, "home-col-more-"+db.ID, menuOpen, func(rect ui.Rect) {
 						actionClicked = true
 						hs.closeMenus()
-						a.openSidebarRowMenu(rowMenuCollection, db.ID, title, false, hasFolder, rect)
+						a.openSidebarRowMenuWithSource(rowMenuCollection, db.ID, title, false, hasFolder, rect, true)
 					})
 				}
 			})
@@ -1619,7 +1697,7 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 	if !batchMode && outer.RightClicked() {
 		actionClicked = true
 		hs.closeMenus()
-		a.openSidebarRowMenu(rowMenuCollection, db.ID, title, false, hasFolder, outer.Bounds())
+		a.openSidebarRowMenuWithSource(rowMenuCollection, db.ID, title, false, hasFolder, outer.Bounds(), true)
 	}
 
 	if !actionClicked && outer.Clicked() {
@@ -1761,11 +1839,45 @@ func (a *App) renderHomeListView(
 			})
 
 		// Finder-style hairline rows (h=40, 18pt Lucide icon, hover … button, batch checkbox).
-		for i, it := range items {
-			item := it
+		// Virtualize row rendering when the folder/workspace exceeds homeListVirtThreshold so
+		// 500+ notes keep O(visible) frame layout cost.
+		startIdx := 0
+		endIdx := len(items)
+		var topSpacerH, botSpacerH float32
+		if len(items) > homeListVirtThreshold {
+			_, winH := c.Size()
+			if winH <= 0 {
+				winH = 900
+			}
+			scrollY := hs.scroll.Y - 108
+			if scrollY < 0 {
+				scrollY = 0
+			}
+			startIdx = int(scrollY/homeListRowH) - 12
+			if startIdx < 0 {
+				startIdx = 0
+			}
+			endIdx = int((scrollY+winH)/homeListRowH) + 14
+			if endIdx > len(items) {
+				endIdx = len(items)
+			}
+			if startIdx > endIdx {
+				startIdx = endIdx
+			}
+			topSpacerH = float32(startIdx) * homeListRowH
+			botSpacerH = float32(len(items)-endIdx) * homeListRowH
+		}
+
+		if topSpacerH > 0 {
+			ui.Box(c).Key("home-list-top-spacer").FillWidth().Height(topSpacerH)
+		}
+
+		for i := startIdx; i < endIdx; i++ {
+			item := items[i]
 			rowKey := item.Key
 			selected := batchMode && hs.selectedKeys[rowKey]
-			menuOpen := hs.cardMenuOpen && hs.cardMenuKey == rowKey
+			menuOpen := (hs.cardMenuOpen && hs.cardMenuKey == rowKey) ||
+				(item.Kind == homeItemCollection && a.rowMenuKind == rowMenuCollection && a.rowMenuID == item.Collection.ID)
 
 			row := ui.Row(c).Key("home-list-row-"+rowKey).
 				FillWidth().
@@ -1786,7 +1898,42 @@ func (a *App) renderHomeListView(
 				hs.hoveredRowKey = ""
 			}
 
-			if selected {
+			rowDropOver := false
+			if !batchMode && item.Kind == homeItemFolder {
+				fid := item.Folder.Info.ID
+				if p, ok := ui.DragOver[state.DragNotePayload](row); ok && p.NoteID != "" {
+					rowDropOver = true
+				}
+				if p, ok := ui.Drop[state.DragNotePayload](row); ok && p.NoteID != "" {
+					target := fid
+					a.MoveNoteToFolder(p.NoteID, &target)
+				}
+				if p, ok := ui.DragOver[state.DragCollectionPayload](row); ok && p.DatabaseID != "" {
+					rowDropOver = true
+				}
+				if p, ok := ui.Drop[state.DragCollectionPayload](row); ok && p.DatabaseID != "" {
+					target := fid
+					a.MoveCollectionToFolder(p.DatabaseID, &target)
+				}
+				if p, ok := ui.DragOver[state.DragWhiteboardPayload](row); ok && p.WhiteboardID != "" {
+					rowDropOver = true
+				}
+				if p, ok := ui.Drop[state.DragWhiteboardPayload](row); ok && p.WhiteboardID != "" {
+					target := fid
+					a.MoveWhiteboardToFolder(p.WhiteboardID, &target)
+				}
+				if p, ok := ui.DragOver[state.DragFolderPayload](row); ok && p.FolderID != "" && p.FolderID != fid {
+					rowDropOver = true
+				}
+				if p, ok := ui.Drop[state.DragFolderPayload](row); ok && p.FolderID != "" && p.FolderID != fid {
+					target := fid
+					a.MoveFolderToParent(p.FolderID, &target)
+				}
+			}
+
+			if rowDropOver {
+				row.Background(design.ColorBrandAccentSoft())
+			} else if selected {
 				row.Background(theme.BlockSelected())
 			} else if hovered || menuOpen {
 				row.Background(theme.FillHover())
@@ -1797,7 +1944,7 @@ func (a *App) renderHomeListView(
 				case homeItemFolder:
 					row.Drag(state.DragFolderPayload{FolderID: item.Folder.Info.ID, Name: item.Folder.Info.Name})
 				case homeItemCollection:
-					// Collections open directly into RouteCollection.
+					row.Drag(state.DragCollectionPayload{DatabaseID: item.Collection.ID, Name: item.Title})
 				default:
 					if item.Doc.Kind == state.DocKindWhiteboard {
 						row.Drag(state.DragWhiteboardPayload{
@@ -1843,7 +1990,7 @@ func (a *App) renderHomeListView(
 					}
 					design.Icon(c, iconName, 18, iconCol)
 
-					inlineColRename := (a.st.Prefs().SidebarCollapsed || a.focusMode) &&
+					inlineColRename := (a.inlineRenameFromHome || a.st.Prefs().SidebarCollapsed || a.focusMode) &&
 						item.Kind == homeItemCollection &&
 						a.inlineRenameKind == rowMenuCollection &&
 						a.inlineRenameID == item.Collection.ID
@@ -1927,7 +2074,7 @@ func (a *App) renderHomeListView(
 									a.openHomeFolderMenu(item.Folder.Info, moreBtn.Bounds())
 								case homeItemCollection:
 									hasFolder := item.Collection.FolderID != nil && strings.TrimSpace(*item.Collection.FolderID) != ""
-									a.openSidebarRowMenu(rowMenuCollection, item.Collection.ID, item.Title, false, hasFolder, moreBtn.Bounds())
+									a.openSidebarRowMenuWithSource(rowMenuCollection, item.Collection.ID, item.Title, false, hasFolder, moreBtn.Bounds(), true)
 								default:
 									a.openHomeDocMenu(item.Doc, moreBtn.Bounds())
 								}
@@ -1945,7 +2092,7 @@ func (a *App) renderHomeListView(
 					a.openHomeFolderMenu(item.Folder.Info, row.Bounds())
 				case homeItemCollection:
 					hasFolder := item.Collection.FolderID != nil && strings.TrimSpace(*item.Collection.FolderID) != ""
-					a.openSidebarRowMenu(rowMenuCollection, item.Collection.ID, item.Title, false, hasFolder, row.Bounds())
+					a.openSidebarRowMenuWithSource(rowMenuCollection, item.Collection.ID, item.Title, false, hasFolder, row.Bounds(), true)
 				default:
 					a.openHomeDocMenu(item.Doc, row.Bounds())
 				}
@@ -1969,6 +2116,10 @@ func (a *App) renderHomeListView(
 					}
 				}
 			}
+		}
+
+		if botSpacerH > 0 {
+			ui.Box(c).Key("home-list-bot-spacer").FillWidth().Height(botSpacerH)
 		}
 	})
 }
@@ -2037,6 +2188,10 @@ func (a *App) renderHomeBatchToolbar(
 					Disabled(selCount == 0).
 					OnClick(func() {
 						hs.closeMenus()
+						hs.batchMoveQuery = ""
+						hs.batchMoveSelectedIdx = 0
+						hs.batchMoveScrollToSel = false
+						hs.batchMoveFocus = true
 						hs.batchMoveOpen = true
 					}).
 					Render(c)
@@ -2637,10 +2792,87 @@ func (a *App) renderHomeBatchMoveDialog(
 	}
 
 	folderTree := buildWorkspaceTree(snap.Folders, nil, nil)
-	closeDlg := func() { hs.batchMoveOpen = false }
-	pickDest := func(dest *string) {
+	closeDlg := func() {
 		hs.batchMoveOpen = false
+		hs.batchMoveQuery = ""
+		hs.batchMoveSelectedIdx = 0
+		hs.batchMoveFocus = false
+	}
+	pickDest := func(dest *string) {
+		closeDlg()
 		a.batchMoveHomeItemsToFolder(selectedItems, dest)
+	}
+
+	type batchMoveRow struct {
+		key       string
+		label     string
+		pathTip   string
+		depth     int
+		isRoot    bool
+		isCurrent bool
+		folderID  string
+	}
+	qLow := strings.ToLower(strings.TrimSpace(hs.batchMoveQuery))
+	var rows []batchMoveRow
+	isCurRoot := hasCommonParent && commonParent == ""
+	if qLow == "" || strings.Contains("workspace (root)", qLow) || strings.Contains("home", qLow) {
+		rows = append(rows, batchMoveRow{
+			key:       "home-bmove-root",
+			label:     "Workspace (Root)",
+			isRoot:    true,
+			isCurrent: isCurRoot,
+		})
+	}
+	var collectDest func(nodes []*folderTreeNode, depth int)
+	collectDest = func(nodes []*folderTreeNode, depth int) {
+		for _, n := range nodes {
+			if n == nil || blocked[n.Info.ID] {
+				continue
+			}
+			if qLow == "" || strings.Contains(strings.ToLower(n.Info.Name), qLow) || strings.Contains(strings.ToLower(n.Info.Path), qLow) {
+				rows = append(rows, batchMoveRow{
+					key:       "home-bmove-f-" + n.Info.ID,
+					label:     n.Info.Name,
+					pathTip:   strings.TrimSpace(n.Info.Path),
+					depth:     depth,
+					isCurrent: hasCommonParent && commonParent == n.Info.ID,
+					folderID:  n.Info.ID,
+				})
+			}
+			collectDest(n.Children, depth+1)
+		}
+	}
+	collectDest(folderTree.RootFolders, 0)
+
+	enabledIndices := make([]int, 0, len(rows))
+	for i, r := range rows {
+		if !r.isCurrent {
+			enabledIndices = append(enabledIndices, i)
+		}
+	}
+	if len(enabledIndices) == 0 {
+		hs.batchMoveSelectedIdx = -1
+	} else if hs.batchMoveSelectedIdx < 0 || hs.batchMoveSelectedIdx >= len(enabledIndices) {
+		hs.batchMoveSelectedIdx = 0
+	}
+	stepBatchMove := func(delta int) {
+		if len(enabledIndices) == 0 {
+			return
+		}
+		hs.batchMoveSelectedIdx = (hs.batchMoveSelectedIdx + delta + len(enabledIndices)) % len(enabledIndices)
+		hs.batchMoveScrollToSel = true
+	}
+	confirmBatchMove := func() {
+		if hs.batchMoveSelectedIdx < 0 || hs.batchMoveSelectedIdx >= len(enabledIndices) {
+			return
+		}
+		chosen := rows[enabledIndices[hs.batchMoveSelectedIdx]]
+		if chosen.isRoot {
+			pickDest(nil)
+		} else {
+			id := chosen.folderID
+			pickDest(&id)
+		}
 	}
 
 	ui.Overlay(c, func() {
@@ -2661,48 +2893,84 @@ func (a *App) renderHomeBatchMoveDialog(
 					})
 				}).
 				Render(c, func(c *ui.Context) {
-					sc := ui.Scroll(c).Key("home-bmove-list").FillWidth().MaxHeight(300)
+					keyUp := c.Shortcut(0, ui.KeyUp)
+					keyDown := c.Shortcut(0, ui.KeyDown)
+					keyEnter := c.Shortcut(0, ui.KeyEnter)
+					if keyDown {
+						stepBatchMove(1)
+					} else if keyUp {
+						stepBatchMove(-1)
+					} else if keyEnter {
+						confirmBatchMove()
+						return
+					}
+
+					prevQ := hs.batchMoveQuery
+					design.TextField(c, "home-bmove-filter", &hs.batchMoveQuery, "Search folders…",
+						design.WithFieldSize(design.FieldSm),
+						design.WithAutoFocus(hs.batchMoveFocus),
+						design.WithOnSubmit(func(_ string) { confirmBatchMove() }),
+					)
+					hs.batchMoveFocus = false
+					if hs.batchMoveQuery != prevQ {
+						hs.batchMoveSelectedIdx = 0
+						hs.batchMoveScrollToSel = true
+					}
+
+					sc := ui.Scroll(c).Key("home-bmove-list").FillWidth().MaxHeight(280)
 					design.ApplyScrollbar(sc, 0)
 					sc.Children(func() {
 						ui.Column(c).FillWidth().Gap(2).Children(func() {
-							isCurRoot := hasCommonParent && commonParent == ""
-							design.NewMenuItem("home-bmove-root").
-								Icon("home").
-								Label("Workspace (Root)").
-								Checked(isCurRoot).
-								Disabled(isCurRoot).
-								OnClick(func() { pickDest(nil) }).
-								Render(c)
-
+							if len(rows) == 0 {
+								ui.Text(c, "No matching folders").
+									SingleLine().
+									Padding(10, 8).
+									Font(theme.UIFamily()).
+									FontSize(design.TextXS).
+									TextColor(design.ColorMutedForeground())
+								return
+							}
+							selectedRowIdx := -1
+							if hs.batchMoveSelectedIdx >= 0 && hs.batchMoveSelectedIdx < len(enabledIndices) {
+								selectedRowIdx = enabledIndices[hs.batchMoveSelectedIdx]
+							}
 							g := design.GeoOf()
-							var walkDest func(nodes []*folderTreeNode, depth int)
-							walkDest = func(nodes []*folderTreeNode, depth int) {
-								for _, n := range nodes {
-									if n == nil || blocked[n.Info.ID] {
-										continue
-									}
-									fid := n.Info.ID
-									isCur := hasCommonParent && commonParent == fid
-									itemEl := design.NewMenuItem("home-bmove-f-" + fid).
-										Icon("folder").
-										Label(n.Info.Name).
-										Checked(isCur).
-										Disabled(isCur).
-										OnClick(func() {
+							for i, r := range rows {
+								row := r
+								isSel := i == selectedRowIdx
+								icon := "folder"
+								if row.isRoot {
+									icon = "home"
+								}
+								item := design.NewMenuItem(row.key).
+									Icon(icon).
+									Label(row.label).
+									Checked(row.isCurrent).
+									Selected(isSel).
+									Disabled(row.isCurrent)
+								if !row.isCurrent {
+									if row.isRoot {
+										item.OnClick(func() { pickDest(nil) })
+									} else {
+										fid := row.folderID
+										item.OnClick(func() {
 											id := fid
 											pickDest(&id)
-										}).
-										Render(c)
-									if depth > 0 {
-										itemEl.Padding(0, g.MenuRowPx, 0, g.MenuRowPx+float32(depth)*16)
+										})
 									}
-									if pathTip := strings.TrimSpace(n.Info.Path); pathTip != "" && pathTip != n.Info.Name {
-										itemEl.Tooltip(pathTip)
-									}
-									walkDest(n.Children, depth+1)
+								}
+								itemEl := item.Render(c)
+								if !row.isRoot && row.depth > 0 {
+									itemEl.Padding(0, g.MenuRowPx, 0, g.MenuRowPx+float32(row.depth)*16)
+								}
+								if !row.isRoot && row.pathTip != "" && row.pathTip != row.label {
+									itemEl.Tooltip(row.pathTip)
+								}
+								if isSel && hs.batchMoveScrollToSel {
+									itemEl.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+									hs.batchMoveScrollToSel = false
 								}
 							}
-							walkDest(folderTree.RootFolders, 0)
 						})
 					})
 				})
@@ -2737,9 +3005,14 @@ func (a *App) getOrLoadHomeNotePreview(noteID string, updatedAt int64) *notePrev
 		return stale
 	}
 	hs.previewLoading[id] = updatedAt
+	sem := hs.previewSem
 	hs.previewMu.Unlock()
 
 	go func() {
+		if sem != nil {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+		}
 		detail, err := ops.GetNote(context.Background(), id)
 		var parsed *notePreviewEntry
 		if err == nil && detail != nil {

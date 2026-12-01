@@ -68,8 +68,9 @@ func coalesceOutbox(deviceID string, entries []db.SyncOutboxEntry) []OpRecord {
 }
 
 type applyStats struct {
-	appliedOps int
-	conflicts  int
+	appliedOps      int
+	conflicts       int
+	conflictNoteIDs []string
 }
 
 func applyOpRecordsTx(ctx context.Context, store *db.SQLStore, tx db.Tx, ops []OpRecord, opts applyOptions) (applyStats, error) {
@@ -152,6 +153,18 @@ func applyOpRecordsTx(ctx context.Context, store *db.SQLStore, tx db.Tx, ops []O
 			}
 			if conflict {
 				stats.conflicts++
+				if id := strings.TrimSpace(op.EntityID); id != "" {
+					seen := false
+					for _, existing := range stats.conflictNoteIDs {
+						if existing == id {
+							seen = true
+							break
+						}
+					}
+					if !seen {
+						stats.conflictNoteIDs = append(stats.conflictNoteIDs, id)
+					}
+				}
 			}
 			if applied {
 				markPulled(op.EntityType, op.EntityID)

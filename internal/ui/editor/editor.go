@@ -34,16 +34,17 @@ type pendingImagePick struct {
 }
 
 type collectionPickerState struct {
-	open           bool
-	blockID        string
-	startRune      int
-	endRune        int
-	fromHandle     bool
-	anchorRect     ui.Rect
-	query          string
-	selectedIdx    int
-	lastHoveredRow int
-	focusSearch    bool
+	open             bool
+	blockID          string
+	startRune        int
+	endRune          int
+	fromHandle       bool
+	anchorRect       ui.Rect
+	query            string
+	selectedIdx      int
+	lastHoveredRow   int
+	scrollToSelected bool
+	focusSearch      bool
 }
 
 var _ contracts.BlockEditorHandle = (*BlockEditor)(nil)
@@ -121,6 +122,7 @@ type BlockEditor struct {
 	codeLangFocusSearch   bool
 	codeLangSelectedIdx   int
 	codeLangLastHovered   int
+	codeLangScrollToSel   bool
 	codeLangAnchorRect    ui.Rect
 	tableMenuID         string
 	tableMenuKind       tableMenuKind
@@ -133,6 +135,7 @@ type BlockEditor struct {
 	tableHoverRow int
 	tableHoverCol int
 	tableResize   tableColResizeState
+	tableDrag     tableAxisDragState
 	tableScrolls  map[string]*ui.ScrollState
 
 	// Multi-column divider drag state
@@ -143,11 +146,12 @@ type BlockEditor struct {
 	linkMenu          noteLinkMenuState
 	collectionPicker  collectionPickerState
 	toolbarDropdown   toolbarDropdownKind
-	linkInputBlock    string
-	linkInputText     string
-	linkInputFocus    bool
-	linkSelectedIdx   int
-	linkNoteNavigated bool
+	linkInputBlock       string
+	linkInputText        string
+	linkInputFocus       bool
+	linkSelectedIdx      int
+	linkNoteNavigated    bool
+	linkScrollToSelected bool
 	commentPop        commentPopoverState
 	commentSpanRects  map[string]ui.Rect
 	localComments     []model.CommentThread
@@ -368,6 +372,7 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.codeLangQuery = ""
 	e.codeLangSelectedIdx = 0
 	e.codeLangLastHovered = 0
+	e.codeLangScrollToSel = false
 	e.tableMenuID = ""
 	e.tableMenuKind = tableMenuAll
 	e.tableMenuRow = 0
@@ -377,6 +382,7 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.tableHoverRow = -1
 	e.tableHoverCol = -1
 	e.tableResize = tableColResizeState{}
+	e.tableDrag = tableAxisDragState{}
 	clear(e.tableScrolls)
 	e.mathEditBlockID = ""
 	e.mathEditOrigLatex = ""
@@ -403,6 +409,7 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.linkInputFocus = false
 	e.linkSelectedIdx = 0
 	e.linkNoteNavigated = false
+	e.linkScrollToSelected = false
 	e.commentPop = commentPopoverState{}
 	clear(e.commentSpanRects)
 	e.localComments = nil
@@ -1287,10 +1294,16 @@ func (e *BlockEditor) dismissOverlays() bool {
 		e.codeLangMenuID = ""
 		e.codeLangQuery = ""
 		e.codeLangSelectedIdx = 0
+		e.codeLangLastHovered = 0
+		e.codeLangScrollToSel = false
 		overlayDismissed = true
 	}
 	if e.tableMenuID != "" {
 		e.closeTableMenu()
+		overlayDismissed = true
+	}
+	if e.tableDrag.pressed {
+		e.tableDrag = tableAxisDragState{}
 		overlayDismissed = true
 	}
 	if e.mathEditBlockID != "" {
@@ -1304,6 +1317,7 @@ func (e *BlockEditor) dismissOverlays() bool {
 	if e.toolbarDropdown != tbDropNone {
 		e.toolbarDropdown = tbDropNone
 		e.linkNoteNavigated = false
+		e.linkScrollToSelected = false
 		overlayDismissed = true
 	}
 	if e.commentPop.mode != commentPopNone {

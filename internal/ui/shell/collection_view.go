@@ -47,6 +47,7 @@ type collectionViewState struct {
 
 	// Universal per-view multi-rule Filter popover state (persisted in model.View.FilterJSON)
 	filterOpen            bool
+	filterTargetBlock     string // "" for standalone RouteCollection, blockID for embedded
 	filterRect            ui.Rect
 	filterFocusRuleID     string
 	filterSubPickerRuleID string
@@ -55,6 +56,7 @@ type collectionViewState struct {
 
 	// Per-view multi-rule Sort popover state (persisted in model.View.SortJSON)
 	sortOpen         bool
+	sortTargetBlock  string // "" for standalone RouteCollection, blockID for embedded
 	sortRect         ui.Rect
 	sortSubPickerIdx int // -1 when closed
 
@@ -69,8 +71,21 @@ type collectionViewState struct {
 	viewMenuFocus      bool
 
 	// Properties visibility popover (persisted per-view in model.View.VisiblePropsJSON)
-	propsMenuOpen bool
-	propsMenuRect ui.Rect
+	propsMenuOpen    bool
+	propsTargetBlock string // "" for standalone RouteCollection, blockID for embedded
+	propsMenuRect    ui.Rect
+
+	// Custom Property Column Header action menu (Sort asc/desc, Move left/right, Edit, Hide)
+	colHdrMenuOpen        bool
+	colHdrMenuDBID        string
+	colHdrMenuViewID      string
+	colHdrMenuPropID      string
+	colHdrMenuTargetBlock string
+	colHdrMenuRect        ui.Rect
+	colHdrMenuIdx         int
+
+	// Last toggled row ID for Shift+Click range multi-selection
+	lastSelectedRowID string
 
 	// Inline anchored New / Edit Property popover
 	propEditorOpen       bool
@@ -171,6 +186,8 @@ type collectionViewState struct {
 	batchEditValue    string
 	batchEditMultiIDs []string
 	batchEditRect     ui.Rect
+	batchDateYear     int
+	batchDateMonth    time.Month
 
 	// Add View popover (#15 / #23)
 	addViewOpen        bool
@@ -239,6 +256,13 @@ type collectionViewState struct {
 	tplPatMentionIdx    int
 	tplPatMentionRect   ui.Rect
 	tplPatMentionCancel string
+	tplPatCaretRune     int
+
+	// Snapshot-keyed caches eliminating per-frame workspace-wide map/filter/sort allocations.
+	cachedPropValVer uint64
+	cachedPropValMap map[string]map[string]model.NotePropertyValue
+	cachedRowsVer    uint64
+	cachedViewRows   map[string][]noteops.NoteSummary
 }
 
 type boardCardDragPayload struct {
@@ -763,11 +787,20 @@ func (a *App) RenameCollection(dbID, newName string) {
 	_ = a.st.Refresh(context.Background())
 }
 
-// MoveCollectionToFolder moves a Collection into folderID (nil moves to workspace root).
+// MoveCollectionToFolder moves a Collection into folderID (nil moves to workspace root) with one-click Undo.
 func (a *App) MoveCollectionToFolder(dbID string, folderID *string) {
+	a.moveCollectionToFolderInternal(dbID, folderID, true)
+}
+
+func (a *App) moveCollectionToFolderInternal(dbID string, folderID *string, offerUndo bool) {
 	ops := a.st.NoteOps()
 	if ops == nil || strings.TrimSpace(dbID) == "" {
 		return
+	}
+	var prevFolderID *string
+	if db, ok := a.st.FindDatabase(dbID); ok && db.FolderID != nil && strings.TrimSpace(*db.FolderID) != "" {
+		cp := *db.FolderID
+		prevFolderID = &cp
 	}
 	if _, err := ops.UpdateDatabaseByID(context.Background(), dbID, noteops.UpdateDatabaseInput{
 		FolderID:    folderID,
@@ -781,7 +814,12 @@ func (a *App) MoveCollectionToFolder(dbID string, folderID *string) {
 		a.persistExpandedFolders()
 	}
 	_ = a.st.Refresh(context.Background())
-	a.ToastSuccess("Collection moved")
+	if offerUndo {
+		a.ToastUndo("Collection moved", func() {
+			a.moveCollectionToFolderInternal(dbID, prevFolderID, false)
+			a.ToastSuccess("Move undone")
+		})
+	}
 }
 
 // DeleteCollection soft-deletes a Collection by ID and navigates Home if currently viewing it.
@@ -878,6 +916,7 @@ func (a *App) closeCollectionPopovers() bool {
 	}
 	if cs.filterOpen {
 		cs.filterOpen = false
+		cs.filterTargetBlock = ""
 		cs.filterFocusRuleID = ""
 		cs.filterSubPickerRuleID = ""
 		cs.filterSubPickerKind = ""
@@ -885,7 +924,22 @@ func (a *App) closeCollectionPopovers() bool {
 	}
 	if cs.sortOpen {
 		cs.sortOpen = false
+		cs.sortTargetBlock = ""
 		cs.sortSubPickerIdx = -1
+		closed = true
+	}
+	if cs.propsMenuOpen {
+		cs.propsMenuOpen = false
+		cs.propsTargetBlock = ""
+		closed = true
+	}
+	if cs.colHdrMenuOpen {
+		cs.colHdrMenuOpen = false
+		cs.colHdrMenuDBID = ""
+		cs.colHdrMenuViewID = ""
+		cs.colHdrMenuPropID = ""
+		cs.colHdrMenuTargetBlock = ""
+		cs.colHdrMenuIdx = 0
 		closed = true
 	}
 	if cs.viewMenuOpen {
@@ -931,6 +985,7 @@ func (a *App) closeCollectionPopovers() bool {
 func (a *App) hasOpenCollectionShellPopover() bool {
 	cs := a.colState()
 	return cs.propsMenuOpen ||
+		cs.colHdrMenuOpen ||
 		cs.recPropMenuOpen ||
 		cs.layoutMenuOpen ||
 		cs.propEditorOpen ||
@@ -982,6 +1037,32 @@ type viewVisiblePropsConfig struct {
 	Hidden       []string           `json:"hidden,omitempty"`
 	Shown        []string           `json:"shown,omitempty"`
 	ColumnWidths map[string]float32 `json:"columnWidths,omitempty"`
+	ColumnOrder  []string           `json:"columnOrder,omitempty"`
+}
+
+func orderCollectionPropsForView(view model.View, allProps []model.PropertyDefinition) []model.PropertyDefinition {
+	cfg := parseViewVisiblePropsConfig(view.VisiblePropsJSON)
+	if len(cfg.ColumnOrder) == 0 || len(allProps) <= 1 {
+		return allProps
+	}
+	byID := make(map[string]model.PropertyDefinition, len(allProps))
+	for _, p := range allProps {
+		byID[p.ID] = p
+	}
+	ordered := make([]model.PropertyDefinition, 0, len(allProps))
+	seen := make(map[string]bool, len(allProps))
+	for _, id := range cfg.ColumnOrder {
+		if p, ok := byID[id]; ok && !seen[id] {
+			ordered = append(ordered, p)
+			seen[id] = true
+		}
+	}
+	for _, p := range allProps {
+		if !seen[p.ID] {
+			ordered = append(ordered, p)
+		}
+	}
+	return ordered
 }
 
 func defaultCollectionColumnWidth(colKey, propType string) float32 {
@@ -1088,6 +1169,7 @@ func parseViewVisibleState(
 	if strings.HasPrefix(raw, "{") {
 		var cfg viewVisiblePropsConfig
 		if json.Unmarshal([]byte(raw), &cfg) == nil {
+			orderedAll := orderCollectionPropsForView(view, allProps)
 			for _, id := range cfg.Hidden {
 				hiddenSet[id] = true
 			}
@@ -1095,7 +1177,7 @@ func parseViewVisibleState(
 			for _, id := range cfg.Shown {
 				shownSet[id] = true
 			}
-			for _, p := range allProps {
+			for _, p := range orderedAll {
 				if !hiddenSet[p.ID] {
 					visibleProps = append(visibleProps, p)
 				}
@@ -1149,6 +1231,7 @@ func buildViewVisiblePropsCfg(
 	showEdited bool,
 	showCreated bool,
 	colWidths map[string]float32,
+	colOrder []string,
 ) json.RawMessage {
 	var cfg viewVisiblePropsConfig
 	for _, p := range allProps {
@@ -1174,7 +1257,10 @@ func buildViewVisiblePropsCfg(
 			}
 		}
 	}
-	if len(cfg.Hidden) == 0 && len(cfg.Shown) == 0 && len(cfg.ColumnWidths) == 0 {
+	if len(colOrder) > 0 {
+		cfg.ColumnOrder = append([]string(nil), colOrder...)
+	}
+	if len(cfg.Hidden) == 0 && len(cfg.Shown) == 0 && len(cfg.ColumnWidths) == 0 && len(cfg.ColumnOrder) == 0 {
 		return json.RawMessage(`[]`)
 	}
 	b, err := json.Marshal(cfg)
@@ -1285,8 +1371,81 @@ func (a *App) toggleViewPropertyVisibility(
 			hiddenSet[propKey] = true
 		}
 	}
-	rawJSON := buildViewVisiblePropsCfg(sysProps, allProps, hiddenSet, showEdited, showCreated, existingCfg.ColumnWidths)
+	rawJSON := buildViewVisiblePropsCfg(sysProps, allProps, hiddenSet, showEdited, showCreated, existingCfg.ColumnWidths, existingCfg.ColumnOrder)
 	a.saveViewVisiblePropsJSON(db, view, rawJSON)
+}
+
+func (a *App) moveViewPropertyOrder(
+	db model.Database,
+	view model.View,
+	sysProps model.CollectionSystemProps,
+	allProps []model.PropertyDefinition,
+	propID string,
+	delta int,
+) {
+	if a.st.NoteOps() == nil || view.ID == "" || propID == "" || delta == 0 {
+		return
+	}
+	ordered := orderCollectionPropsForView(view, allProps)
+	idx := -1
+	for i, p := range ordered {
+		if p.ID == propID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return
+	}
+	nextIdx := idx + delta
+	if nextIdx < 0 || nextIdx >= len(ordered) {
+		return
+	}
+	ordered[idx], ordered[nextIdx] = ordered[nextIdx], ordered[idx]
+	nextOrder := make([]string, len(ordered))
+	for i, p := range ordered {
+		nextOrder[i] = p.ID
+	}
+	_, hiddenSet, showEdited, showCreated := parseViewVisibleState(view, sysProps, allProps)
+	existingCfg := parseViewVisiblePropsConfig(view.VisiblePropsJSON)
+	rawJSON := buildViewVisiblePropsCfg(sysProps, allProps, hiddenSet, showEdited, showCreated, existingCfg.ColumnWidths, nextOrder)
+	a.saveViewVisiblePropsJSON(db, view, rawJSON)
+}
+
+func (a *App) toggleCollectionRowSelection(rowID string, orderedRows []noteops.NoteSummary, shiftHeld bool) {
+	cs := a.colState()
+	if rowID == "" {
+		return
+	}
+	if shiftHeld && cs.lastSelectedRowID != "" && cs.lastSelectedRowID != rowID {
+		startIdx, endIdx := -1, -1
+		for i, r := range orderedRows {
+			if r.ID == cs.lastSelectedRowID {
+				startIdx = i
+			}
+			if r.ID == rowID {
+				endIdx = i
+			}
+		}
+		if startIdx >= 0 && endIdx >= 0 {
+			if startIdx > endIdx {
+				startIdx, endIdx = endIdx, startIdx
+			}
+			for i := startIdx; i <= endIdx; i++ {
+				cs.selectedRows[orderedRows[i].ID] = true
+			}
+			cs.lastSelectedRowID = rowID
+			a.st.Invalidate()
+			return
+		}
+	}
+	if cs.selectedRows[rowID] {
+		delete(cs.selectedRows, rowID)
+	} else {
+		cs.selectedRows[rowID] = true
+	}
+	cs.lastSelectedRowID = rowID
+	a.st.Invalidate()
 }
 
 func (a *App) persistViewColumnWidth(
@@ -1310,7 +1469,7 @@ func (a *App) persistViewColumnWidth(
 		}
 	}
 	widths[colKey] = clampCollectionColumnWidth(colKey, propType, width)
-	rawJSON := buildViewVisiblePropsCfg(sysProps, allProps, hiddenSet, showEdited, showCreated, widths)
+	rawJSON := buildViewVisiblePropsCfg(sysProps, allProps, hiddenSet, showEdited, showCreated, widths, existingCfg.ColumnOrder)
 	a.saveViewVisiblePropsJSON(db, view, rawJSON)
 }
 
@@ -1387,6 +1546,49 @@ func buildPropValueMap(snap state.WorkspaceSnapshot) map[string]map[string]model
 		m[pv.PropertyID] = pv
 	}
 	return res
+}
+
+func (a *App) cachedPropValueMap(snap state.WorkspaceSnapshot) map[string]map[string]model.NotePropertyValue {
+	cs := a.colState()
+	if snap.Version > 0 && cs.cachedPropValMap != nil && cs.cachedPropValVer == snap.Version {
+		return cs.cachedPropValMap
+	}
+	m := buildPropValueMap(snap)
+	if snap.Version > 0 {
+		cs.cachedPropValVer = snap.Version
+		cs.cachedPropValMap = m
+	}
+	return m
+}
+
+func (a *App) cachedViewSortedRows(
+	snap state.WorkspaceSnapshot,
+	dbID string,
+	activeView model.View,
+	allRows []noteops.NoteSummary,
+	props []model.PropertyDefinition,
+	valMap map[string]map[string]model.NotePropertyValue,
+	filterCfg viewFilterConfig,
+	sortRules []viewSortRule,
+) []noteops.NoteSummary {
+	cs := a.colState()
+	cacheKey := dbID + "|" + activeView.ID + "|" + activeView.FilterJSON + "|" + activeView.SortJSON
+	if snap.Version > 0 {
+		if cs.cachedRowsVer != snap.Version {
+			cs.cachedRowsVer = snap.Version
+			cs.cachedViewRows = make(map[string][]noteops.NoteSummary, 4)
+		} else if cached, ok := cs.cachedViewRows[cacheKey]; ok {
+			return cached
+		}
+	}
+	rows := sortCollectionRows(filterCollectionRows(allRows, props, valMap, filterCfg), props, valMap, sortRules)
+	if snap.Version > 0 {
+		if cs.cachedViewRows == nil {
+			cs.cachedViewRows = make(map[string][]noteops.NoteSummary, 4)
+		}
+		cs.cachedViewRows[cacheKey] = rows
+	}
+	return rows
 }
 
 // --- Universal Per-View Multi-Condition Filter & Multi-Rule Sort (FilterJSON & SortJSON) ---
@@ -2190,7 +2392,7 @@ func (a *App) renderCollectionView(
 	props := collectionPropsForDB(snap, db.ID)
 	views := collectionViewsForDB(snap, db.ID)
 	allRows := collectionRowsForDB(snap, db.ID)
-	valMap := buildPropValueMap(snap)
+	valMap := a.cachedPropValueMap(snap)
 
 	// Resolve active view (always has at least 1 default Table view).
 	var activeView model.View
@@ -2209,7 +2411,7 @@ func (a *App) renderCollectionView(
 
 	filterCfg := parseViewFilterConfig(activeView.FilterJSON)
 	sortRules := parseViewSortRules(activeView.SortJSON)
-	rows := sortCollectionRows(filterCollectionRows(allRows, props, valMap, filterCfg), props, valMap, sortRules)
+	rows := a.cachedViewSortedRows(snap, db.ID, activeView, allRows, props, valMap, filterCfg, sortRules)
 
 	// Prune stale selections.
 	if len(cs.selectedRows) > 0 {
@@ -2236,7 +2438,7 @@ func (a *App) renderCollectionView(
 
 			// 2. Active Filter Summary Chips (when rules exist on this view)
 			if len(filterCfg.Rules) > 0 {
-				a.renderCollectionActiveFilterChips(c, db, activeView, filterCfg, props)
+				a.renderCollectionActiveFilterChips(c, db, activeView, filterCfg, props, "")
 			}
 
 			// 3. Body (Flush full-width Table, List, Board, or Gallery)
@@ -2293,13 +2495,19 @@ func (a *App) renderCollectionView(
 	// Expose template property drafts to Select / Status / Multi-select cell popovers while editing a template.
 	if cs.editingTemplateID != "" && cs.tplEditDBID == db.ID {
 		tplKey := templateEditRowKey(cs.editingTemplateID)
-		valMap[tplKey] = templateDraftsToPropValues(tplKey, cs.tplEditProps)
+		overlayMap := make(map[string]map[string]model.NotePropertyValue, len(valMap)+1)
+		for k, v := range valMap {
+			overlayMap[k] = v
+		}
+		overlayMap[tplKey] = templateDraftsToPropValues(tplKey, cs.tplEditProps)
+		valMap = overlayMap
 	}
 
 	// Floating Anchored Popovers for Collection (Zero heavy blocking modals!)
-	a.renderCollectionPropsPopover(c, db, activeView, sysProps, props)
-	a.renderCollectionFilterPopover(c, db, activeView, props)
-	a.renderCollectionSortPopover(c, db, activeView, props)
+	a.renderCollectionPropsPopover(c, db, activeView, sysProps, props, "")
+	a.renderCollectionColumnHeaderPopover(c, db, activeView, sysProps, props, "")
+	a.renderCollectionFilterPopover(c, db, activeView, props, "")
+	a.renderCollectionSortPopover(c, db, activeView, props, "")
 	a.renderViewOptionsPopover(c, db, views, activeView, props)
 	a.renderAddViewPopover(c, db)
 	a.renderBoardGroupByPopover(c, db, views, props)
@@ -2616,6 +2824,7 @@ func (a *App) renderCollectionActiveFilterChips(
 	activeView model.View,
 	cfg viewFilterConfig,
 	props []model.PropertyDefinition,
+	targetBlock string,
 ) {
 	cs := a.colState()
 	fields := buildCollectionFilterFields(props)
@@ -2624,9 +2833,18 @@ func (a *App) renderCollectionActiveFilterChips(
 		joinText = "OR"
 	}
 
-	ui.Row(c).Key("col-flt-chips-row-"+activeView.ID).
+	padTop, padX, padBot := float32(8), float32(28), float32(2)
+	if targetBlock != "" {
+		padTop, padX, padBot = 6, 12, 4
+	}
+	rowKey := "col-flt-chips-row-" + activeView.ID
+	if targetBlock != "" {
+		rowKey = "embed-flt-chips-row-" + targetBlock + "-" + activeView.ID
+	}
+
+	ui.Row(c).Key(rowKey).
 		FillWidth().
-		Padding(8, 28, 2, 28).
+		Padding(padTop, padX, padBot, padX).
 		Wrap().
 		Gap(6).
 		AlignItems(ui.Center).
@@ -2661,6 +2879,7 @@ func (a *App) renderCollectionActiveFilterChips(
 					OnClick(func() {
 						a.closeCollectionPopovers()
 						cs.filterOpen = true
+						cs.filterTargetBlock = targetBlock
 						cs.filterRect = chipWrap.Bounds()
 						a.st.Invalidate()
 					})
@@ -3124,33 +3343,67 @@ func (a *App) renderCollectionTableWithViewport(
 				for i, p := range visibleProps {
 					prop := p
 					colW := propColWidths[i]
+					propSorted := primarySortProp == prop.ID
 					hdrCell := ui.Row(c).Key("col-hdr-cell-" + prop.ID).
 						Width(colW).Shrink(0).FillHeight().
 						AlignItems(ui.Center)
 					hdrCellHovered := hdrCell.Hovered()
 					hdrCell.Children(func() {
 						hdrBtn := ui.ButtonBase(c.Key("col-hdr-" + prop.ID)).
-							Label("Edit property: " + prop.Name).
+							Label("Column options: " + prop.Name).
 							Grow(1).Shrink(1).MinWidth(0).FillHeight().
 							Padding(0, 4, 0, 10).
 							Row().Gap(6).Justify(ui.Start).AlignItems(ui.Center).
 							FocusRing(false).
 							Cursor(ui.CursorPointer)
 						hdrBtn.OnClick(func() {
-							a.openEditPropertyPopover(db.ID, prop, hdrCell.Bounds())
+							targetBlk := ""
+							if isEmbedded {
+								for blkID, vID := range cs.embedActiveViews {
+									if vID == activeView.ID {
+										targetBlk = blkID
+										break
+									}
+								}
+							}
+							wasSame := cs.colHdrMenuOpen && cs.colHdrMenuPropID == prop.ID && cs.colHdrMenuViewID == activeView.ID && cs.colHdrMenuTargetBlock == targetBlk
+							a.closeCollectionPopovers()
+							if !wasSame {
+								cs.colHdrMenuOpen = true
+								cs.colHdrMenuDBID = db.ID
+								cs.colHdrMenuViewID = activeView.ID
+								cs.colHdrMenuPropID = prop.ID
+								cs.colHdrMenuTargetBlock = targetBlk
+								cs.colHdrMenuRect = hdrCell.Bounds()
+								cs.colHdrMenuIdx = 0
+								a.st.Invalidate()
+							}
 						})
-						if hdrBtn.Hovered() {
+						if hdrBtn.Hovered() || (cs.colHdrMenuOpen && cs.colHdrMenuPropID == prop.ID && cs.colHdrMenuViewID == activeView.ID) {
 							hdrBtn.Background(design.ColorWashHover())
 						}
 						hdrBtn.Children(func() {
-							design.Icon(c, propTypeIcon(prop.Type), 13, design.ColorMutedForeground())
+							fg := design.ColorMutedForeground()
+							icCol := design.ColorMutedForeground()
+							if propSorted {
+								fg = design.ColorForeground()
+								icCol = design.ColorBrandAccent()
+							}
+							design.Icon(c, propTypeIcon(prop.Type), 13, icCol)
 							ui.Text(c, prop.Name).
 								Font(theme.UIFamily()).
 								FontSize(design.TextXS).
 								FontWeight(500).
-								TextColor(design.ColorMutedForeground()).
+								TextColor(fg).
 								SingleLine().
 								Shrink(1)
+							if propSorted {
+								sIcon := "arrow-up"
+								if primarySortDir == "desc" {
+									sIcon = "arrow-down"
+								}
+								design.Icon(c, sIcon, 11.5, design.ColorBrandAccent())
+							}
 						})
 
 						a.renderColumnResizeHandle(c, db, activeView, sysProps, allProps, prop.ID, prop.Name, prop.Type, colW, hdrHovered || hdrCellHovered)
@@ -4463,6 +4716,7 @@ func (a *App) renderCollectionListView(
 			isPeek := cs.peekNoteID == row.ID
 			isSel := cs.selectedRows[row.ID]
 			rowVals := valMap[row.ID]
+			chkClicked := false
 
 			var rowBtn ui.Element
 			rowBtn = ui.ButtonBase(c.Key("list-row-" + row.ID)).
@@ -4475,25 +4729,45 @@ func (a *App) renderCollectionListView(
 				FocusRing(false).
 				Cursor(ui.CursorPointer).
 				OnClick(func() {
+					if chkClicked {
+						return
+					}
+					if !isEmbedded && (rowBtn.ClickModifiers()&ui.Shift != 0 || c.Modifiers()&ui.Shift != 0) {
+						a.toggleCollectionRowSelection(row.ID, rows, true)
+						return
+					}
 					a.openCollectionRecordOnClick(c, rowBtn, row.ID)
 				})
+			rowHovered := rowBtn.Hovered()
 			if rowBtn.Pressed() {
 				cs.peekTriggerPressed = true
 			}
 			if isPeek || isSel {
 				rowBtn.Background(design.ColorBrandAccentSoft())
-			} else if rowBtn.Hovered() {
+			} else if rowHovered {
 				rowBtn.Background(design.ColorWashHover())
 			}
 
 			rowBtn.Children(func() {
-				// Left: Document icon + bold record title
+				// Left: Reserved 18pt icon/checkbox slot (0pt jitter) + bold record title
 				fg := design.ColorForeground()
 				if isEmptyTitle {
 					fg = design.ColorMutedForeground()
 				}
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-					design.Icon(c, "file-text", 14, design.ColorMutedForeground())
+					ui.Box(c).Width(18).Height(18).Center().Shrink(0).Children(func() {
+						if !isEmbedded && (isSel || rowHovered || len(cs.selectedRows) > 0) {
+							design.Checkbox(c, isSel,
+								design.WithCheckboxID("list-chk-"+row.ID),
+								design.WithCheckboxOnClick(func() {
+									chkClicked = true
+									a.toggleCollectionRowSelection(row.ID, rows, c.Modifiers()&ui.Shift != 0)
+								}),
+							)
+						} else {
+							design.Icon(c, "file-text", 14, design.ColorMutedForeground())
+						}
+					})
 					ui.Text(c, disp).
 						Font(theme.UIFamily()).
 						FontSize(design.TextSM).
@@ -4519,7 +4793,7 @@ func (a *App) renderCollectionListView(
 									renderSemanticPill(c, lbl, col)
 								}
 							}
-						case "checkbox":
+					case "checkbox":
 							if b {
 								ui.Row(c).Padding(2, 6).Radius(4).Background(design.ColorSurfaceSubtle()).Gap(4).AlignItems(ui.Center).Children(func() {
 									design.Icon(c, "check", 11, design.ColorBrandAccent())
@@ -4956,6 +5230,8 @@ func (a *App) renderCollectionBoardView(
 						// Cards in column (draggable across columns!)
 						for _, r := range colRows {
 							row := r
+							isSel := cs.selectedRows[row.ID]
+							chkClicked := false
 							var card ui.Element
 							card = ui.ButtonBase(c.Key("board-card-" + row.ID)).
 								Label("Card: " + noteDisplayTitle(row.Title, row.Excerpt)).
@@ -4969,18 +5245,48 @@ func (a *App) renderCollectionBoardView(
 								Cursor(ui.CursorPointer).
 								Drag(boardCardDragPayload{NoteID: row.ID, DBID: db.ID}).
 								OnClick(func() {
+									if chkClicked {
+										return
+									}
+									if !isEmbedded && (card.ClickModifiers()&ui.Shift != 0 || c.Modifiers()&ui.Shift != 0) {
+										a.toggleCollectionRowSelection(row.ID, rows, true)
+										return
+									}
 									a.openCollectionRecordOnClick(c, card, row.ID)
 								})
+							cardHovered := card.Hovered()
 							if card.Pressed() {
 								cs.peekTriggerPressed = true
 							}
-							if card.Hovered() {
+							if isSel {
+								card.Border(1.5, design.ColorBrandAccent())
+								card.Background(design.ColorBrandAccentSoft())
+							} else if cardHovered {
 								design.ApplyShadows(card, design.ShadowCardHover())
 							}
 							card.Children(func() {
-								ui.Text(c, noteDisplayTitle(row.Title, row.Excerpt)).
-									Font(theme.UIFamily()).FontSize(design.TextSM).FontWeight(600).
-									TextColor(design.ColorForeground()).SingleLine()
+								ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).Children(func() {
+									ui.Text(c, noteDisplayTitle(row.Title, row.Excerpt)).
+										Font(theme.UIFamily()).FontSize(design.TextSM).FontWeight(600).
+										TextColor(design.ColorForeground()).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+									if !isEmbedded {
+										chkOpacity := float32(0)
+										if isSel || cardHovered || len(cs.selectedRows) > 0 {
+											chkOpacity = 1
+										}
+										ui.Box(c).Width(16).Height(16).Center().Shrink(0).Opacity(chkOpacity).Children(func() {
+											if chkOpacity > 0 {
+												design.Checkbox(c, isSel,
+													design.WithCheckboxID("board-chk-"+row.ID),
+													design.WithCheckboxOnClick(func() {
+														chkClicked = true
+														a.toggleCollectionRowSelection(row.ID, rows, c.Modifiers()&ui.Shift != 0)
+													}),
+												)
+											}
+										})
+									}
+								})
 
 								if sysProps.Content && strings.TrimSpace(row.Excerpt) != "" {
 									ui.Text(c, truncateRunes(row.Excerpt, 72)).
@@ -5194,6 +5500,8 @@ func (a *App) renderCollectionGalleryView(
 
 					row := rows[i]
 					rowVals := valMap[row.ID]
+					isSel := cs.selectedRows[row.ID]
+					chkClicked := false
 					var card ui.Element
 					card = ui.ButtonBase(c.Key("gal-card-"+row.ID)).
 						Label("Gallery card: "+noteDisplayTitle(row.Title, row.Excerpt)).
@@ -5207,20 +5515,42 @@ func (a *App) renderCollectionGalleryView(
 						Cursor(ui.CursorPointer).
 						Transition(design.WithMotion(c, design.TransitionCardHover())).
 						OnClick(func() {
+							if chkClicked {
+								return
+							}
+							if !isEmbedded && (card.ClickModifiers()&ui.Shift != 0 || c.Modifiers()&ui.Shift != 0) {
+								a.toggleCollectionRowSelection(row.ID, rows, true)
+								return
+							}
 							a.openCollectionRecordOnClick(c, card, row.ID)
 						})
+					cardHovered := card.Hovered()
 					if card.Pressed() {
 						cs.peekTriggerPressed = true
 					}
-					if card.Hovered() {
+					if isSel {
+						card.Border(1.5, design.ColorBrandAccent())
+						card.Background(design.ColorBrandAccentSoft())
+					} else if cardHovered {
 						design.ApplyShadows(card, design.ShadowCardHover())
 					}
 					card.Children(func() {
-						// Title + first visible Select pill
+						// Title + first visible Select pill + hover/active selection checkbox
 						ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-							ui.Text(c, noteDisplayTitle(row.Title, row.Excerpt)).
-								Font(theme.UIFamily()).FontSize(14).FontWeight(600).
-								TextColor(design.ColorForeground()).SingleLine().Shrink(1)
+							ui.Row(c).AlignItems(ui.Center).Gap(6).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+								if !isEmbedded && (isSel || cardHovered || len(cs.selectedRows) > 0) {
+									design.Checkbox(c, isSel,
+										design.WithCheckboxID("gal-chk-"+row.ID),
+										design.WithCheckboxOnClick(func() {
+											chkClicked = true
+											a.toggleCollectionRowSelection(row.ID, rows, c.Modifiers()&ui.Shift != 0)
+										}),
+									)
+								}
+								ui.Text(c, noteDisplayTitle(row.Title, row.Excerpt)).
+									Font(theme.UIFamily()).FontSize(14).FontWeight(600).
+									TextColor(design.ColorForeground()).SingleLine().Shrink(1)
+							})
 							if firstSelect != nil {
 								v, _ := decodeCellRawValue("select", rowVals[firstSelect.ID].ValueJSON)
 								if lbl, col := resolveSelectOptionDisplay(parsePropertyOptionsOrdered(firstSelect.ConfigJSON), v); lbl != "" {
@@ -5385,7 +5715,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 	props := collectionPropsForDB(snap, db.ID)
 	views := collectionViewsForDB(snap, db.ID)
 	allRows := collectionRowsForDB(snap, db.ID)
-	valMap := buildPropValueMap(snap)
+	valMap := a.cachedPropValueMap(snap)
 
 	var activeView model.View
 	if len(views) > 0 {
@@ -5404,7 +5734,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 
 	filterCfg := parseViewFilterConfig(activeView.FilterJSON)
 	sortRules := parseViewSortRules(activeView.SortJSON)
-	rows := sortCollectionRows(filterCollectionRows(allRows, props, valMap, filterCfg), props, valMap, sortRules)
+	rows := a.cachedViewSortedRows(snap, db.ID, activeView, allRows, props, valMap, filterCfg, sortRules)
 
 	title := strings.TrimSpace(db.Name)
 	if title == "" {
@@ -5483,7 +5813,66 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 							})
 						}
 
-						ui.Row(c).AlignItems(ui.Center).Gap(4).Shrink(0).Children(func() {
+						ui.Row(c).AlignItems(ui.Center).Gap(3).Shrink(0).Children(func() {
+							filterActive := len(filterCfg.Rules) > 0
+							var embFltBtn ui.Element
+							embFltBtn = design.GhostButton("embed-filter-"+blockID).
+								Size(design.ButtonXs).
+								Icon("list-filter").
+								Selected(filterActive || (cs.filterOpen && cs.filterTargetBlock == blockID)).
+								Tooltip("Filter embedded view").
+								OnClick(func() {
+									was := cs.filterOpen && cs.filterTargetBlock == blockID
+									a.closeCollectionPopovers()
+									if !was {
+										cs.filterOpen = true
+										cs.filterTargetBlock = blockID
+										cs.filterRect = embFltBtn.Bounds()
+										a.st.Invalidate()
+									}
+								}).
+								Render(c).
+								Label("Filter embedded view")
+
+							sortActive := len(sortRules) > 0
+							var embSortBtn ui.Element
+							embSortBtn = design.GhostButton("embed-sort-"+blockID).
+								Size(design.ButtonXs).
+								Icon("arrow-up-down").
+								Selected(sortActive || (cs.sortOpen && cs.sortTargetBlock == blockID)).
+								Tooltip("Sort embedded view").
+								OnClick(func() {
+									was := cs.sortOpen && cs.sortTargetBlock == blockID
+									a.closeCollectionPopovers()
+									if !was {
+										cs.sortOpen = true
+										cs.sortTargetBlock = blockID
+										cs.sortRect = embSortBtn.Bounds()
+										a.st.Invalidate()
+									}
+								}).
+								Render(c).
+								Label("Sort embedded view")
+
+							var embPropsBtn ui.Element
+							embPropsBtn = design.GhostButton("embed-props-"+blockID).
+								Size(design.ButtonXs).
+								Icon("sliders-horizontal").
+								Selected(cs.propsMenuOpen && cs.propsTargetBlock == blockID).
+								Tooltip("Properties shown in view").
+								OnClick(func() {
+									was := cs.propsMenuOpen && cs.propsTargetBlock == blockID
+									a.closeCollectionPopovers()
+									if !was {
+										cs.propsMenuOpen = true
+										cs.propsTargetBlock = blockID
+										cs.propsMenuRect = embPropsBtn.Bounds()
+										a.st.Invalidate()
+									}
+								}).
+								Render(c).
+								Label("Properties shown in embedded view")
+
 							a.renderEmbeddedCollectionNewSplit(c, snap, blockID, db, activeView, props)
 
 							design.GhostButton("embed-open-full-"+blockID).
@@ -5580,6 +5969,11 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 					})
 			})
 
+		// Active filter summary chips (so hidden records in an embedded view are never a mystery)
+		if len(filterCfg.Rules) > 0 {
+			a.renderCollectionActiveFilterChips(c, db, activeView, filterCfg, props, blockID)
+		}
+
 		// Embedded live view body
 		embedVisProps, _, embedShowEdited, embedShowCreated := parseViewVisibleState(activeView, sysProps, props)
 		switch activeView.ViewType {
@@ -5641,6 +6035,10 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 		a.renderDatePickerPopover(c, db, activeView, props)
 		a.renderPropertyEditorPopover(c, db)
 	}
+	a.renderCollectionFilterPopover(c, db, activeView, props, blockID)
+	a.renderCollectionSortPopover(c, db, activeView, props, blockID)
+	a.renderCollectionPropsPopover(c, db, activeView, sysProps, props, blockID)
+	a.renderCollectionColumnHeaderPopover(c, db, activeView, sysProps, props, blockID)
 	a.renderCollectionTemplatesPopover(c, snap, db, activeView, props, blockID)
 }
 
@@ -5876,10 +6274,15 @@ func (a *App) renderRouteNoteCollectionSidePeek(
 	}
 	sysProps := db.ParseSystemProps()
 	props := collectionPropsForDB(snap, db.ID)
-	valMap := buildPropValueMap(snap)
+	valMap := a.cachedPropValueMap(snap)
 	if cs.editingTemplateID != "" && cs.tplEditDBID == db.ID {
 		tplKey := templateEditRowKey(cs.editingTemplateID)
-		valMap[tplKey] = templateDraftsToPropValues(tplKey, cs.tplEditProps)
+		overlayMap := make(map[string]map[string]model.NotePropertyValue, len(valMap)+1)
+		for k, v := range valMap {
+			overlayMap[k] = v
+		}
+		overlayMap[tplKey] = templateDraftsToPropValues(tplKey, cs.tplEditProps)
+		valMap = overlayMap
 		a.renderCollectionTemplateSidePeek(c, snap, prefs, db, props)
 	} else if cs.peekNoteID != "" {
 		a.renderCollectionSidePeek(c, snap, prefs, db, sysProps, props, valMap)
@@ -6358,7 +6761,7 @@ func (a *App) renderFullPageRecordProperties(
 	fullWidth bool,
 ) {
 	props := collectionPropsForDB(snap, db.ID)
-	valMap := buildPropValueMap(snap)
+	valMap := a.cachedPropValueMap(snap)
 
 	ui.Column(c).Key("fullpage-rec-props-"+note.ID).
 		FillWidth().
@@ -6385,7 +6788,7 @@ func (a *App) renderCollectionRecordOverlays(c *ui.Context, snap state.Workspace
 		return
 	}
 	props := collectionPropsForDB(snap, db.ID)
-	valMap := buildPropValueMap(snap)
+	valMap := a.cachedPropValueMap(snap)
 	a.renderSelectCellPopover(c, db, props, valMap)
 	a.renderMultiSelectCellPopover(c, db, props, valMap)
 	a.renderDatePickerPopover(c, db, model.View{}, props)
@@ -6991,20 +7394,25 @@ func (a *App) renderCollectionPropsPopover(
 	activeView model.View,
 	sysProps model.CollectionSystemProps,
 	props []model.PropertyDefinition,
+	targetBlock string,
 ) {
 	cs := a.colState()
-	if !cs.propsMenuOpen {
+	if !cs.propsMenuOpen || cs.propsTargetBlock != targetBlock {
 		return
 	}
+	orderedProps := orderCollectionPropsForView(activeView, props)
 	_, hiddenSet, showEdited, showCreated := parseViewVisibleState(activeView, sysProps, props)
-	left, top, fitH, _ := placePopover(c, cs.propsMenuRect, design.AlignEnd, 248, 280, 420)
+	left, top, fitH, _ := placePopover(c, cs.propsMenuRect, design.AlignEnd, 268, 300, 420)
 
 	ui.Overlay(c, func() {
 		design.NewPopover("col-props-popover").
 			Padded().
-			Width(248).
+			Width(268).
 			Fit(fitH).
-			OnClickOutside(func() { cs.propsMenuOpen = false }).
+			OnClickOutside(func() {
+				cs.propsMenuOpen = false
+				cs.propsTargetBlock = ""
+			}).
 			Render(c, func(c *ui.Context) {
 				ui.Column(c).FillWidth().Gap(4).Children(func() {
 					ui.Row(c).FillWidth().Padding(2, 6, 4, 6).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
@@ -7015,50 +7423,81 @@ func (a *App) renderCollectionPropsPopover(
 							TextColor(design.ColorMutedForeground())
 					})
 
-					renderToggleRow := func(key, label, icon string, shown bool, propKey string) {
-						rowBtn := ui.ButtonBase(c.Key(key)).
-							Label("Toggle in view: " + label).
+					renderToggleRow := func(key, label, icon string, shown bool, propKey string, reorderIdx int, totalCustom int) {
+						rowWrap := ui.Row(c).Key(key+"-wrap").
 							FillWidth().
 							Height(30).
-							Padding(0, 8).
-							Radius(design.InnerRadius(design.SurfaceRadiusPopover(), 6)).
-							Row().Justify(ui.SpaceBetween).AlignItems(ui.Center).
-							FocusRing(false).
-							Cursor(ui.CursorPointer).
-							OnClick(func() {
-								a.toggleViewPropertyVisibility(db, activeView, sysProps, props, propKey)
+							AlignItems(ui.Center).
+							Gap(2)
+						rowWrap.Children(func() {
+							rowBtn := ui.ButtonBase(c.Key(key)).
+								Label("Toggle in view: " + label).
+								Grow(1).Shrink(1).MinWidth(0).
+								Height(30).
+								Padding(0, 8).
+								Radius(design.InnerRadius(design.SurfaceRadiusPopover(), 6)).
+								Row().Justify(ui.SpaceBetween).AlignItems(ui.Center).
+								FocusRing(false).
+								Cursor(ui.CursorPointer).
+								OnClick(func() {
+									a.toggleViewPropertyVisibility(db, activeView, sysProps, props, propKey)
+								})
+							if rowBtn.Hovered() {
+								rowBtn.Background(design.ColorWashHover())
+							}
+							rowBtn.Children(func() {
+								ui.Row(c).AlignItems(ui.Center).Gap(8).Shrink(1).MinWidth(0).Children(func() {
+									design.Icon(c, icon, 13, design.ColorMutedForeground())
+									ui.Text(c, label).
+										Font(theme.UIFamily()).
+										FontSize(design.TextXS).
+										TextColor(design.ColorForeground()).
+										SingleLine().
+										Shrink(1)
+								})
+								if shown {
+									design.Icon(c, "eye", 13.5, design.ColorBrandAccent())
+								} else {
+									design.Icon(c, "eye-off", 13.5, design.ColorMutedForeground())
+								}
 							})
-						if rowBtn.Hovered() {
-							rowBtn.Background(design.ColorWashHover())
-						}
-						rowBtn.Children(func() {
-							ui.Row(c).AlignItems(ui.Center).Gap(8).Shrink(1).MinWidth(0).Children(func() {
-								design.Icon(c, icon, 13, design.ColorMutedForeground())
-								ui.Text(c, label).
-									Font(theme.UIFamily()).
-									FontSize(design.TextXS).
-									TextColor(design.ColorForeground()).
-									SingleLine().
-									Shrink(1)
-							})
-							if shown {
-								design.Icon(c, "eye", 13.5, design.ColorBrandAccent())
-							} else {
-								design.Icon(c, "eye-off", 13.5, design.ColorMutedForeground())
+							if reorderIdx >= 0 && totalCustom > 1 {
+								design.GhostButton("pm-up-" + propKey).
+									Size(design.ButtonXs).
+									Width(22).Height(22).PaddingX(0).
+									Icon("chevron-up").
+									Tooltip("Move column left").
+									Disabled(reorderIdx == 0).
+									OnClick(func() {
+										a.moveViewPropertyOrder(db, activeView, sysProps, props, propKey, -1)
+									}).
+									Render(c).
+									Label("Move " + label + " left")
+								design.GhostButton("pm-dn-" + propKey).
+									Size(design.ButtonXs).
+									Width(22).Height(22).PaddingX(0).
+									Icon("chevron-down").
+									Tooltip("Move column right").
+									Disabled(reorderIdx >= totalCustom-1).
+									OnClick(func() {
+										a.moveViewPropertyOrder(db, activeView, sysProps, props, propKey, 1)
+									}).
+									Render(c).
+									Label("Move " + label + " right")
 							}
 						})
 					}
 
-					for _, p := range props {
+					for idx, p := range orderedProps {
 						prop := p
-						renderToggleRow("pm-vis-"+prop.ID, prop.Name, propTypeIcon(prop.Type), !hiddenSet[prop.ID], prop.ID)
+						renderToggleRow("pm-vis-"+prop.ID, prop.Name, propTypeIcon(prop.Type), !hiddenSet[prop.ID], prop.ID, idx, len(orderedProps))
 					}
 
-					if len(props) > 0 {
+					if len(orderedProps) > 0 {
 						design.Separator(c)
 					}
-					renderToggleRow("pm-vis-edited", "Last edited", "clock", showEdited, viewSysPropEdited)
-					renderToggleRow("pm-vis-created", "Created", "calendar", showCreated, viewSysPropCreated)
+					renderToggleRow("pm-vis-edited", "Last edited", "clock", showEdited, viewSysPropEdited, -1, 0)
+					renderToggleRow("pm-vis-created", "Created", "calendar", showCreated, viewSysPropCreated, -1, 0)
 
 					design.Separator(c)
 					design.GhostButton("pm-new-prop").
@@ -7068,6 +7507,7 @@ func (a *App) renderCollectionPropsPopover(
 						OnClick(func() {
 							anchor := cs.propsMenuRect
 							cs.propsMenuOpen = false
+							cs.propsTargetBlock = ""
 							a.openNewPropertyPopover(db.ID, anchor)
 						}).
 						Render(c).
@@ -7075,6 +7515,195 @@ func (a *App) renderCollectionPropsPopover(
 				})
 			}).
 			Absolute().Left(left).Top(top)
+	})
+}
+
+func (a *App) renderCollectionColumnHeaderPopover(
+	c *ui.Context,
+	db model.Database,
+	activeView model.View,
+	sysProps model.CollectionSystemProps,
+	props []model.PropertyDefinition,
+	targetBlock string,
+) {
+	cs := a.colState()
+	if !cs.colHdrMenuOpen || cs.colHdrMenuDBID != db.ID || cs.colHdrMenuViewID != activeView.ID || cs.colHdrMenuTargetBlock != targetBlock {
+		return
+	}
+	orderedProps := orderCollectionPropsForView(activeView, props)
+	propIdx := -1
+	var prop model.PropertyDefinition
+	for i, p := range orderedProps {
+		if p.ID == cs.colHdrMenuPropID {
+			propIdx = i
+			prop = p
+			break
+		}
+	}
+	if propIdx < 0 {
+		cs.colHdrMenuOpen = false
+		return
+	}
+
+	closeMenu := func() {
+		cs.colHdrMenuOpen = false
+		cs.colHdrMenuPropID = ""
+		cs.colHdrMenuTargetBlock = ""
+		cs.colHdrMenuIdx = 0
+	}
+
+	sortRules := parseViewSortRules(activeView.SortJSON)
+	isSortAsc := len(sortRules) > 0 && sortRules[0].PropID == prop.ID && sortRules[0].Dir == "asc"
+	isSortDesc := len(sortRules) > 0 && sortRules[0].PropID == prop.ID && sortRules[0].Dir == "desc"
+
+	type colActionSpec struct {
+		key      string
+		icon     string
+		label    string
+		checked  bool
+		disabled bool
+		sepAfter bool
+		run      func()
+	}
+	actions := []colActionSpec{
+		{
+			key:     "col-hm-sort-asc",
+			icon:    "arrow-up",
+			label:   "Sort ascending",
+			checked: isSortAsc,
+			run: func() {
+				closeMenu()
+				next := []viewSortRule{{PropID: prop.ID, Dir: "asc"}}
+				for _, r := range sortRules {
+					if r.PropID != prop.ID {
+						next = append(next, r)
+					}
+				}
+				a.saveViewSortRules(db, activeView, next)
+			},
+		},
+		{
+			key:     "col-hm-sort-desc",
+			icon:    "arrow-down",
+			label:   "Sort descending",
+			checked: isSortDesc,
+			sepAfter: len(orderedProps) <= 1,
+			run: func() {
+				closeMenu()
+				next := []viewSortRule{{PropID: prop.ID, Dir: "desc"}}
+				for _, r := range sortRules {
+					if r.PropID != prop.ID {
+						next = append(next, r)
+					}
+				}
+				a.saveViewSortRules(db, activeView, next)
+			},
+		},
+	}
+	if len(orderedProps) > 1 {
+		actions = append(actions,
+			colActionSpec{
+				key:      "col-hm-move-left",
+				icon:     "arrow-left",
+				label:    "Move left",
+				disabled: propIdx <= 0,
+				run: func() {
+					closeMenu()
+					a.moveViewPropertyOrder(db, activeView, sysProps, props, prop.ID, -1)
+				},
+			},
+			colActionSpec{
+				key:      "col-hm-move-right",
+				icon:     "arrow-right",
+				label:    "Move right",
+				disabled: propIdx >= len(orderedProps)-1,
+				sepAfter: true,
+				run: func() {
+					closeMenu()
+					a.moveViewPropertyOrder(db, activeView, sysProps, props, prop.ID, 1)
+				},
+			},
+		)
+	}
+	actions = append(actions,
+		colActionSpec{
+			key:   "col-hm-edit",
+			icon:  "pencil",
+			label: "Edit property…",
+			run: func() {
+				anchor := cs.colHdrMenuRect
+				closeMenu()
+				a.openEditPropertyPopover(db.ID, prop, anchor)
+			},
+		},
+		colActionSpec{
+			key:   "col-hm-hide",
+			icon:  "eye-off",
+			label: "Hide in view",
+			run: func() {
+				closeMenu()
+				a.toggleViewPropertyVisibility(db, activeView, sysProps, props, prop.ID)
+			},
+		},
+	)
+
+	enabled := make([]int, 0, len(actions))
+	for i, act := range actions {
+		if !act.disabled {
+			enabled = append(enabled, i)
+		}
+	}
+	if cs.colHdrMenuIdx < 0 || cs.colHdrMenuIdx >= len(enabled) {
+		cs.colHdrMenuIdx = 0
+	}
+
+	left, top, fitH, _ := placePopover(c, cs.colHdrMenuRect, design.AlignStart, design.MenuWSM, 224, 280)
+	ui.Overlay(c, func() {
+		pop := design.NewPopover("col-hdr-menu-pop").
+			Menu().
+			Width(design.MenuWSM).
+			Fit(fitH).
+			OnClickOutside(closeMenu).
+			Render(c, func(c *ui.Context) {
+				keyUp := c.Shortcut(0, ui.KeyUp)
+				keyDown := c.Shortcut(0, ui.KeyDown)
+				keyEnter := c.Shortcut(0, ui.KeyEnter)
+				keyEsc := c.Shortcut(0, ui.KeyEscape)
+				if keyEsc {
+					closeMenu()
+					return
+				}
+				if keyDown && len(enabled) > 0 {
+					cs.colHdrMenuIdx = (cs.colHdrMenuIdx + 1) % len(enabled)
+				} else if keyUp && len(enabled) > 0 {
+					cs.colHdrMenuIdx = (cs.colHdrMenuIdx - 1 + len(enabled)) % len(enabled)
+				} else if keyEnter && len(enabled) > 0 {
+					actions[enabled[cs.colHdrMenuIdx]].run()
+					return
+				}
+
+				activeActIdx := -1
+				if len(enabled) > 0 {
+					activeActIdx = enabled[cs.colHdrMenuIdx]
+				}
+				for i, act := range actions {
+					item := act
+					mi := design.NewMenuItem(item.key).
+						Icon(item.icon).
+						Label(item.label).
+						Checked(item.checked).
+						Selected(i == activeActIdx).
+						Disabled(item.disabled)
+					if !item.disabled {
+						mi.OnClick(item.run)
+					}
+					mi.Render(c)
+					if item.sepAfter {
+						design.MenuSeparator(c)
+					}
+				}
+			})
+		pop.Absolute().Left(left).Top(top).Focusable().FocusRing(false).AutoFocus()
 	})
 }
 
@@ -7734,6 +8363,7 @@ func (a *App) renderSelectCellPopover(
 			a.ToastError("Failed to add option", err.Error())
 			return
 		}
+		_ = a.st.Refresh(context.Background())
 		a.saveCollectionCellValue(rowID, propCopy, newOpt.ID, false)
 		closeSelectPop()
 	}
@@ -8101,6 +8731,7 @@ func (a *App) renderMultiSelectCellPopover(
 			a.ToastError("Failed to add option", err.Error())
 			return
 		}
+		_ = a.st.Refresh(context.Background())
 		next := append(append([]string(nil), selectedIDs...), newOpt.ID)
 		a.saveMultiSelectCellValue(rowID, propCopy, next)
 		cs.multiSelectQuery = ""
@@ -8764,9 +9395,10 @@ func (a *App) renderCollectionFilterPopover(
 	db model.Database,
 	activeView model.View,
 	props []model.PropertyDefinition,
+	targetBlock string,
 ) {
 	cs := a.colState()
-	if !cs.filterOpen {
+	if !cs.filterOpen || cs.filterTargetBlock != targetBlock {
 		return
 	}
 
@@ -9374,9 +10006,10 @@ func (a *App) renderCollectionSortPopover(
 	db model.Database,
 	activeView model.View,
 	props []model.PropertyDefinition,
+	targetBlock string,
 ) {
 	cs := a.colState()
-	if !cs.sortOpen {
+	if !cs.sortOpen || cs.sortTargetBlock != targetBlock {
 		return
 	}
 
@@ -9752,12 +10385,21 @@ func (a *App) renderBatchEditPropertyPopover(
 		return
 	}
 	count := len(cs.selectedRows)
-	left, top, fitH, _ := placePopover(c, cs.batchEditRect, design.AlignStart, 256, 280, 360)
+	popW := float32(256)
+	popEstH := float32(280)
+	for i := range editableProps {
+		if editableProps[i].ID == cs.batchEditPropID && editableProps[i].Type == "date" {
+			popW = 264
+			popEstH = 340
+			break
+		}
+	}
+	left, top, fitH, _ := placePopover(c, cs.batchEditRect, design.AlignStart, popW, popEstH, 380)
 
 	ui.Overlay(c, func() {
 		design.NewPopover("col-batch-edit-pop").
 			Padded().
-			Width(256).
+			Width(popW).
 			Fit(fitH).
 			OnClickOutside(func() {
 				cs.batchEditOpen = false
@@ -9779,6 +10421,11 @@ func (a *App) renderBatchEditPropertyPopover(
 									cs.batchEditPropID = prop.ID
 									cs.batchEditValue = ""
 									cs.batchEditMultiIDs = nil
+									if prop.Type == "date" {
+										now := time.Now()
+										cs.batchDateYear = now.Year()
+										cs.batchDateMonth = now.Month()
+									}
 									a.st.Invalidate()
 								}).
 								Render(c).
@@ -9886,6 +10533,138 @@ func (a *App) renderBatchEditPropertyPopover(
 							Label("Clear property").
 							OnClick(func() { a.applyBatchMultiSelectValue(propCopy, nil) }).
 							Render(c).FillWidth()
+
+					case "date":
+						now := time.Now()
+						if cs.batchDateYear <= 0 || cs.batchDateMonth < time.January || cs.batchDateMonth > time.December {
+							cs.batchDateYear = now.Year()
+							cs.batchDateMonth = now.Month()
+						}
+						todayISO := now.Format("2006-01-02")
+						tomorrowISO := now.AddDate(0, 0, 1).Format("2006-01-02")
+
+						// Quick shortcuts: Today, Tomorrow, Clear
+						ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
+							design.OutlineButton("be-date-today").
+								Size(design.ButtonXs).
+								Label("Today").
+								OnClick(func() { a.applyBatchPropertyValue(propCopy, todayISO, false) }).
+								Render(c).Grow(1)
+							design.OutlineButton("be-date-tomorrow").
+								Size(design.ButtonXs).
+								Label("Tomorrow").
+								OnClick(func() { a.applyBatchPropertyValue(propCopy, tomorrowISO, false) }).
+								Render(c).Grow(1)
+							design.GhostButton("be-date-clear").
+								Size(design.ButtonXs).
+								Label("Clear").
+								OnClick(func() { a.applyBatchPropertyValue(propCopy, "", false) }).
+								Render(c)
+						})
+
+						// Month navigation header
+						year, month := cs.batchDateYear, cs.batchDateMonth
+						ui.Row(c).FillWidth().Height(24).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+							design.GhostButton("be-date-prev").
+								Size(design.ButtonXs).
+								Width(24).Height(24).PaddingX(0).
+								Icon("chevron-left").
+								Tooltip("Previous month").
+								OnClick(func() {
+									prev := time.Date(year, month, 1, 0, 0, 0, 0, time.Local).AddDate(0, -1, 0)
+									cs.batchDateYear = prev.Year()
+									cs.batchDateMonth = prev.Month()
+									a.st.Invalidate()
+								}).
+								Render(c).
+								Label("Previous month")
+
+							ui.Text(c, fmt.Sprintf("%s %d", month.String(), year)).
+								Font(theme.UIFamily()).
+								FontSize(12).
+								FontWeight(600).
+								TextColor(design.ColorForeground()).
+								SingleLine()
+
+							design.GhostButton("be-date-next").
+								Size(design.ButtonXs).
+								Width(24).Height(24).PaddingX(0).
+								Icon("chevron-right").
+								Tooltip("Next month").
+								OnClick(func() {
+									next := time.Date(year, month, 1, 0, 0, 0, 0, time.Local).AddDate(0, 1, 0)
+									cs.batchDateYear = next.Year()
+									cs.batchDateMonth = next.Month()
+									a.st.Invalidate()
+								}).
+								Render(c).
+								Label("Next month")
+						})
+
+						// Weekday header
+						ui.Row(c).FillWidth().Height(18).AlignItems(ui.Center).Children(func() {
+							for _, wd := range []string{"Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"} {
+								ui.Box(c).Grow(1).Shrink(1).Basis(0).Center().Children(func() {
+									ui.Text(c, wd).
+										Font(theme.UIFamily()).
+										FontSize(10).
+										FontWeight(600).
+										TextColor(design.ColorMutedForeground()).
+										SingleLine()
+								})
+							}
+						})
+
+						// Interactive 7-column calendar day grid
+						firstOfMonth := time.Date(year, month, 1, 0, 0, 0, 0, time.Local)
+						startWeekday := int(firstOfMonth.Weekday())
+						daysInMonth := time.Date(year, month+1, 0, 0, 0, 0, 0, time.Local).Day()
+						numWeeks := (startWeekday + daysInMonth + 6) / 7
+						ui.Column(c).FillWidth().Gap(2).Children(func() {
+							for wk := 0; wk < numWeeks; wk++ {
+								ui.Row(c).FillWidth().Gap(2).Children(func() {
+									for col := 0; col < 7; col++ {
+										cellIdx := wk*7 + col
+										dayNum := cellIdx - startWeekday + 1
+										if dayNum < 1 || dayNum > daysInMonth {
+											ui.Box(c).Grow(1).Shrink(1).Basis(0).Height(26)
+											continue
+										}
+										dayISO := fmt.Sprintf("%04d-%02d-%02d", year, int(month), dayNum)
+										isToday := dayISO == todayISO
+										dayBtn := ui.ButtonBase(c.Key("be-date-day-" + dayISO)).
+											Label("Set date " + dayISO).
+											Grow(1).Shrink(1).Basis(0).Height(26).
+											Radius(6).
+											Center().
+											FocusRing(false).
+											Cursor(ui.CursorPointer).
+											OnClick(func() {
+												a.applyBatchPropertyValue(propCopy, dayISO, false)
+											})
+										fg := design.ColorForeground()
+										weight := 400
+										if isToday {
+											dayBtn.Border(1, design.ColorBrandAccent())
+											fg = design.ColorBrandAccent()
+											weight = 600
+										}
+										if dayBtn.Hovered() {
+											dayBtn.Background(design.ColorBrandAccentSoft())
+											fg = design.ColorBrandAccent()
+										}
+										dayBtn.Children(func() {
+											ui.Text(c, strconv.Itoa(dayNum)).
+												Font(theme.UIFamily()).
+												FontSize(11.5).
+												FontWeight(weight).
+												TextColor(fg).
+												SingleLine()
+										})
+									}
+								})
+							}
+						})
 
 					case "checkbox":
 						design.OutlineButton("be-cb-true").
@@ -10041,14 +10820,19 @@ func (a *App) saveMultiSelectCellValue(noteID string, prop model.PropertyDefinit
 		return
 	}
 	vj := encodeMultiSelectJSON(ids)
-	if _, err := ops.SetNotePropertyValue(context.Background(), noteID, prop.ID, noteops.SetPropertyValueInput{
+	pv, err := ops.SetNotePropertyValue(context.Background(), noteID, prop.ID, noteops.SetPropertyValueInput{
 		ValueType: "multi_select",
 		ValueJSON: &vj,
-	}); err != nil {
+	})
+	if err != nil {
 		a.ToastError("Failed to save property", err.Error())
 		return
 	}
-	_ = a.st.Refresh(context.Background())
+	if pv != nil {
+		a.st.PatchNotePropertyValues(*pv)
+	} else {
+		_ = a.st.Refresh(context.Background())
+	}
 }
 
 func (a *App) applyBatchMultiSelectValue(prop model.PropertyDefinition, ids []string) {
@@ -10059,18 +10843,26 @@ func (a *App) applyBatchMultiSelectValue(prop model.PropertyDefinition, ids []st
 	}
 	vj := encodeMultiSelectJSON(ids)
 	updated := 0
+	patched := make([]model.NotePropertyValue, 0, len(cs.selectedRows))
 	for rowID := range cs.selectedRows {
-		if _, err := ops.SetNotePropertyValue(context.Background(), rowID, prop.ID, noteops.SetPropertyValueInput{
+		if pv, err := ops.SetNotePropertyValue(context.Background(), rowID, prop.ID, noteops.SetPropertyValueInput{
 			ValueType: "multi_select",
 			ValueJSON: &vj,
 		}); err == nil {
 			updated++
+			if pv != nil {
+				patched = append(patched, *pv)
+			}
 		}
 	}
 	cs.batchEditOpen = false
 	cs.batchEditPropID = ""
 	cs.batchEditMultiIDs = nil
-	_ = a.st.Refresh(context.Background())
+	if len(patched) > 0 {
+		a.st.PatchNotePropertyValues(patched...)
+	} else {
+		_ = a.st.Refresh(context.Background())
+	}
 	a.ToastSuccess(fmt.Sprintf("Updated %s on %s", prop.Name, formatItemCount(updated)))
 }
 
@@ -10084,14 +10876,19 @@ func (a *App) saveCollectionCellValue(noteID string, prop model.PropertyDefiniti
 		return
 	}
 	vj := encodeCellValueJSON(prop.Type, rawVal, boolVal)
-	if _, err := ops.SetNotePropertyValue(context.Background(), noteID, prop.ID, noteops.SetPropertyValueInput{
+	pv, err := ops.SetNotePropertyValue(context.Background(), noteID, prop.ID, noteops.SetPropertyValueInput{
 		ValueType: prop.Type,
 		ValueJSON: &vj,
-	}); err != nil {
+	})
+	if err != nil {
 		a.ToastError("Failed to save property", err.Error())
 		return
 	}
-	_ = a.st.Refresh(context.Background())
+	if pv != nil {
+		a.st.PatchNotePropertyValues(*pv)
+	} else {
+		_ = a.st.Refresh(context.Background())
+	}
 }
 
 func (a *App) toggleCollectionSystemProp(db model.Database, key string) {
@@ -10126,17 +10923,25 @@ func (a *App) applyBatchPropertyValue(prop model.PropertyDefinition, rawVal stri
 	}
 	vj := encodeCellValueJSON(prop.Type, rawVal, boolVal)
 	updated := 0
+	patched := make([]model.NotePropertyValue, 0, len(cs.selectedRows))
 	for rowID := range cs.selectedRows {
-		if _, err := ops.SetNotePropertyValue(context.Background(), rowID, prop.ID, noteops.SetPropertyValueInput{
+		if pv, err := ops.SetNotePropertyValue(context.Background(), rowID, prop.ID, noteops.SetPropertyValueInput{
 			ValueType: prop.Type,
 			ValueJSON: &vj,
 		}); err == nil {
 			updated++
+			if pv != nil {
+				patched = append(patched, *pv)
+			}
 		}
 	}
 	cs.batchEditOpen = false
 	cs.batchEditPropID = ""
-	_ = a.st.Refresh(context.Background())
+	if len(patched) > 0 {
+		a.st.PatchNotePropertyValues(patched...)
+	} else {
+		_ = a.st.Refresh(context.Background())
+	}
 	a.ToastSuccess(fmt.Sprintf("Updated %s on %s", prop.Name, formatItemCount(updated)))
 }
 

@@ -143,6 +143,7 @@ var aliases = map[string]string{
 	"one-to-one":    "scan",
 
 	// Status, feedback, media, emoji categories
+	"check-circle":    "circle-check",
 	"info-mark":       "info",
 	"circle-question": "circle-help",
 	"search-clear":    "circle-x",

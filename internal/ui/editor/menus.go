@@ -41,6 +41,7 @@ type slashMenuState struct {
 	query            string
 	selectedIdx      int
 	lastHoveredRow   int // 0 = none, idx+1 = row idx (Radix-style pointer-vs-keyboard priority)
+	scrollToSelected bool
 	fromHandle       bool
 	handleAnchorRect ui.Rect
 }
@@ -171,6 +172,7 @@ type noteLinkMenuState struct {
 	hasHeading       bool
 	selectedIdx      int
 	lastHoveredRow   int // 0 = none, idx+1 = row idx (Radix-style pointer-vs-keyboard priority)
+	scrollToSelected bool
 	cachedHeadingFor string
 	cachedHeadings   []tiptap.HeadingItem
 }
@@ -280,9 +282,11 @@ func (e *BlockEditor) updateInlineMenuTrigger(blk *BlockNode, st *blockRichState
 	case TriggerSlash:
 		e.linkMenu.open = false
 		e.linkMenu.lastHoveredRow = 0
+		e.linkMenu.scrollToSelected = false
 		if !e.slashMenu.open || e.slashMenu.blockID != blk.ID || e.slashMenu.query != tm.Query {
 			e.slashMenu.selectedIdx = 0
 			e.slashMenu.lastHoveredRow = 0
+			e.slashMenu.scrollToSelected = true
 		}
 		e.slashMenu.open = true
 		e.slashMenu.blockID = blk.ID
@@ -293,9 +297,11 @@ func (e *BlockEditor) updateInlineMenuTrigger(blk *BlockNode, st *blockRichState
 	case TriggerWikilink, TriggerMention:
 		e.slashMenu.open = false
 		e.slashMenu.lastHoveredRow = 0
+		e.slashMenu.scrollToSelected = false
 		if !e.linkMenu.open || e.linkMenu.blockID != blk.ID || e.linkMenu.query != tm.Query {
 			e.linkMenu.selectedIdx = 0
 			e.linkMenu.lastHoveredRow = 0
+			e.linkMenu.scrollToSelected = true
 			dateCount := 0
 			if tm.Kind == TriggerMention && !tm.HasHeading {
 				dateCount = len(filterMentionDateItems(tm.NotePart, strings.HasPrefix(e.noteID, "tpl:"), e.now()))
@@ -326,8 +332,10 @@ func (e *BlockEditor) closeInlineMenus() {
 	e.slashMenu.open = false
 	e.slashMenu.fromHandle = false
 	e.slashMenu.lastHoveredRow = 0
+	e.slashMenu.scrollToSelected = false
 	e.linkMenu.open = false
 	e.linkMenu.lastHoveredRow = 0
+	e.linkMenu.scrollToSelected = false
 }
 
 func (e *BlockEditor) handleSlashMenuKey(key ui.Key, props contracts.BlockEditorProps) bool {
@@ -340,15 +348,18 @@ func (e *BlockEditor) handleSlashMenuKeyWithContext(c *ui.Context, key ui.Key, p
 	case ui.KeyEscape:
 		e.slashMenu.open = false
 		e.slashMenu.fromHandle = false
+		e.slashMenu.scrollToSelected = false
 		return true
 	case ui.KeyDown:
 		if len(items) > 0 {
 			e.slashMenu.selectedIdx = (e.slashMenu.selectedIdx + 1) % len(items)
+			e.slashMenu.scrollToSelected = true
 		}
 		return true
 	case ui.KeyUp:
 		if len(items) > 0 {
 			e.slashMenu.selectedIdx = (e.slashMenu.selectedIdx - 1 + len(items)) % len(items)
+			e.slashMenu.scrollToSelected = true
 		}
 		return true
 	case ui.KeyEnter, ui.KeyTab:
@@ -652,15 +663,18 @@ func (e *BlockEditor) handleNoteLinkMenuKey(key ui.Key, props contracts.BlockEdi
 		switch key {
 		case ui.KeyEscape:
 			e.linkMenu.open = false
+			e.linkMenu.scrollToSelected = false
 			return true
 		case ui.KeyDown:
 			if len(headings) > 0 {
 				e.linkMenu.selectedIdx = (e.linkMenu.selectedIdx + 1) % len(headings)
+				e.linkMenu.scrollToSelected = true
 			}
 			return true
 		case ui.KeyUp:
 			if len(headings) > 0 {
 				e.linkMenu.selectedIdx = (e.linkMenu.selectedIdx - 1 + len(headings)) % len(headings)
+				e.linkMenu.scrollToSelected = true
 			}
 			return true
 		case ui.KeyEnter, ui.KeyTab:
@@ -695,15 +709,18 @@ func (e *BlockEditor) handleNoteLinkMenuKey(key ui.Key, props contracts.BlockEdi
 	switch key {
 	case ui.KeyEscape:
 		e.linkMenu.open = false
+		e.linkMenu.scrollToSelected = false
 		return true
 	case ui.KeyDown:
 		if total > 0 {
 			e.linkMenu.selectedIdx = (e.linkMenu.selectedIdx + 1) % total
+			e.linkMenu.scrollToSelected = true
 		}
 		return true
 	case ui.KeyUp:
 		if total > 0 {
 			e.linkMenu.selectedIdx = (e.linkMenu.selectedIdx - 1 + total) % total
+			e.linkMenu.scrollToSelected = true
 		}
 		return true
 	case ui.KeyEnter, ui.KeyTab:
@@ -1136,6 +1153,7 @@ func (e *BlockEditor) renderSlashMenuOverlay(c *ui.Context, props contracts.Bloc
 						e.slashMenu.lastHoveredRow = hoveredRow
 						if hoveredRow > 0 {
 							e.slashMenu.selectedIdx = hoveredRow - 1
+							e.slashMenu.scrollToSelected = false
 						}
 					}
 					activeIdx := clampInt(e.slashMenu.selectedIdx, 0, len(items)-1)
@@ -1149,6 +1167,10 @@ func (e *BlockEditor) renderSlashMenuOverlay(c *ui.Context, props contracts.Bloc
 						if lit {
 							r.el.Background(design.ColorAccent())
 							fg = design.ColorAccentForeground()
+							if e.slashMenu.scrollToSelected {
+								r.el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+								e.slashMenu.scrollToSelected = false
+							}
 						}
 
 						iconCol := design.ColorForeground()
@@ -1423,6 +1445,7 @@ func (e *BlockEditor) renderNoteLinkMenuOverlay(c *ui.Context, props contracts.B
 						e.linkMenu.lastHoveredRow = hoveredRow
 						if hoveredRow > 0 {
 							e.linkMenu.selectedIdx = hoveredRow - 1
+							e.linkMenu.scrollToSelected = false
 						}
 					}
 					activeIdx := clampInt(e.linkMenu.selectedIdx, 0, len(entries)-1)
@@ -1438,6 +1461,10 @@ func (e *BlockEditor) renderNoteLinkMenuOverlay(c *ui.Context, props contracts.B
 							r.el.Background(design.ColorAccent())
 							fg = design.ColorAccentForeground()
 							caption = fg
+							if e.linkMenu.scrollToSelected {
+								r.el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+								e.linkMenu.scrollToSelected = false
+							}
 						}
 						r.el.TextColor(fg)
 						if ent.onClick != nil {
@@ -1652,16 +1679,19 @@ func (e *BlockEditor) renderCollectionPickerOverlay(c *ui.Context, props contrac
 							if in.Changed() {
 								e.collectionPicker.selectedIdx = 0
 								e.collectionPicker.lastHoveredRow = 0
+								e.collectionPicker.scrollToSelected = true
 							}
 							if in.Shortcut(0, ui.KeyEscape) {
 								closePicker(true)
 							}
 							if total > 0 && in.Shortcut(0, ui.KeyDown) {
 								e.collectionPicker.selectedIdx = (e.collectionPicker.selectedIdx + 1) % total
+								e.collectionPicker.scrollToSelected = true
 								e.invalidate()
 							}
 							if total > 0 && in.Shortcut(0, ui.KeyUp) {
 								e.collectionPicker.selectedIdx = (e.collectionPicker.selectedIdx - 1 + total) % total
+								e.collectionPicker.scrollToSelected = true
 								e.invalidate()
 							}
 							if (in.Shortcut(0, ui.KeyEnter) || in.Submitted()) && total > 0 {
@@ -1701,6 +1731,10 @@ func (e *BlockEditor) renderCollectionPickerOverlay(c *ui.Context, props contrac
 									chooseIdx(i)
 								}).
 								Render(c)
+							if i == activeIdx && e.collectionPicker.scrollToSelected {
+								el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+								e.collectionPicker.scrollToSelected = false
+							}
 							if el.Hovered() {
 								hoveredRow = i + 1
 							}
@@ -1719,6 +1753,10 @@ func (e *BlockEditor) renderCollectionPickerOverlay(c *ui.Context, props contrac
 									chooseIdx(createIdx)
 								}).
 								Render(c)
+							if createIdx == activeIdx && e.collectionPicker.scrollToSelected {
+								el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+								e.collectionPicker.scrollToSelected = false
+							}
 							if el.Hovered() {
 								hoveredRow = createIdx + 1
 							}
@@ -1727,6 +1765,7 @@ func (e *BlockEditor) renderCollectionPickerOverlay(c *ui.Context, props contrac
 							e.collectionPicker.lastHoveredRow = hoveredRow
 							if hoveredRow > 0 {
 								e.collectionPicker.selectedIdx = hoveredRow - 1
+								e.collectionPicker.scrollToSelected = false
 								e.invalidate()
 							}
 						}
@@ -2446,6 +2485,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 					OnClickOutside(func() {
 						e.toolbarDropdown = tbDropNone
 						e.linkNoteNavigated = false
+						e.linkScrollToSelected = false
 					}).
 					Render(c, func(c *ui.Context) {
 						ui.Column(c).Padding(4, 0).Children(func() {
@@ -2473,10 +2513,12 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 											if inp.Changed() {
 												e.linkSelectedIdx = 0
 												e.linkNoteNavigated = false
+												e.linkScrollToSelected = true
 											}
 											if inp.Shortcut(0, ui.KeyEscape) {
 												e.toolbarDropdown = tbDropNone
 												e.linkNoteNavigated = false
+												e.linkScrollToSelected = false
 												e.requestFocusBlockID = blk.ID
 												e.invalidate()
 											}
@@ -2487,6 +2529,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 													e.linkSelectedIdx = (e.linkSelectedIdx + 1) % len(filteredNotes)
 												}
 												e.linkNoteNavigated = true
+												e.linkScrollToSelected = true
 												e.invalidate()
 											}
 											if len(filteredNotes) > 0 && inp.Shortcut(0, ui.KeyUp) {
@@ -2496,6 +2539,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 													e.linkSelectedIdx = (e.linkSelectedIdx - 1 + len(filteredNotes)) % len(filteredNotes)
 												}
 												e.linkNoteNavigated = true
+												e.linkScrollToSelected = true
 												e.invalidate()
 											}
 											if inp.Submitted() {
@@ -2553,7 +2597,11 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 													OnClick(func() {
 														applyNoteLink(chosen)
 													})
-												item.Render(c)
+												rowEl := item.Render(c)
+												if hasHighlightedNote && idx == activeIdx && e.linkScrollToSelected {
+													rowEl.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+													e.linkScrollToSelected = false
+												}
 											}
 										})
 									})
