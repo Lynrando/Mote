@@ -4,20 +4,21 @@
 
 # Mote
 
-**Open-source, local-first Markdown note-taking app, structured databases, and infinite whiteboard canvas — built in pure Go (no Electron) with native GPU speed, SQLite, standalone CLI, and built-in MCP server for AI agents.**
+**Open-source, local-first Markdown notes, multi-view Collections, and an infinite vector Canvas — built in 100% pure Go (zero Electron, zero CGO) with a 120fps native GPU UI, SQLite WAL, E2EE cloud sync, standalone CLI, and built-in MCP server for AI agents.**
 
 [![Release](https://img.shields.io/github/v/release/Lynrando/Mote?style=flat-square&color=007AFF)](https://github.com/Lynrando/Mote/releases)
+[![Platforms](https://img.shields.io/badge/Platforms-macOS%20%C2%B7%20Linux%20%C2%B7%20Windows-555555?style=flat-square)](#install)
 [![Go](https://img.shields.io/badge/Go-Pure%20Go%20(Zero%20CGO)-00ADD8?style=flat-square)](go.mod)
 [![License](https://img.shields.io/github/license/Lynrando/Mote?style=flat-square)](LICENSE)
 
-[Features](#highlights) · [Install](#install) · [CLI Guide](#mote-cli) · [AI & MCP](#ai-agents--mcp) · [Build from Source](#build-from-source)
+[Why Mote](#why-mote) · [Highlights](#highlights) · [Shortcuts](#keyboard-shortcuts) · [Install](#install) · [CLI Guide](#mote-cli) · [AI & MCP](#ai-agents--mcp) · [Build](#build-from-source)
 
 <br />
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/mote-editor-dark.png" />
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/mote-editor-light.png" />
-  <img src="docs/assets/mote-editor-light.png" alt="Mote Block Editor with LaTeX and Live Mermaid Diagram" width="100%" />
+  <img src="docs/assets/mote-editor-light.png" alt="Mote Block Editor with Chromatic Tags, LaTeX Math, and Live Mermaid Diagram" width="100%" />
 </picture>
 
 </div>
@@ -26,26 +27,30 @@
 
 ## Why Mote?
 
-Mote is designed to feel as fast and calm as a native Apple notes app, while giving you structured databases and collections, the spatial freedom of an infinite whiteboard, and first-class automation for terminals and AI agents:
+Mote brings together the speed and clarity of a native desktop notes app, the structure of multi-view databases, the spatial freedom of an infinite vector canvas, and first-class automation for terminals and AI agents — all without Electron or cloud lock-in:
 
-- **Zero Electron, Zero WebView, Zero Cloud Lock-in** — Pure-Go native GPU UI (`MyGo`) backed by a local SQLite WAL vault (`~/.mote`). Instant launch, 120fps scrolling, and full offline ownership.
-- **Everything Lives in One Local Vault** — Rich block notes, structured Collections, infinite vector canvases, inline comments, version history, and content-addressed attachments stay on your machine, exportable anytime to Markdown + `.zip`.
-- **Desktop + CLI + MCP as First-Class Citizens** — Every operation works identically from the desktop app, the `mote` CLI (even when the app is closed), and AI agents over MCP.
+- **100% Pure Go, Native GPU Speed** — Rendered natively on Metal / OpenGL via [`MyGo`](https://github.com/egoist/mygo) with `CGO_ENABLED=0` and backed by local **SQLite WAL + FTS5**. Instant launch, 120fps scrolling, and full offline ownership.
+- **Plaintext Local Vault + Zero-Knowledge Cloud Sync** — Your workspace lives locally in `~/.mote` for instant full-text search, CLI, and MCP access. Turn on optional **End-to-End Encrypted Sync** (`XChaCha20-Poly1305` + `64 MiB Argon2id` + `160-bit` recovery key) to sync seamlessly across devices through iCloud Drive, Google Drive, Dropbox, OneDrive, or Syncthing — without exposing plaintext to the cloud.
+- **Notes, Databases & Infinite Canvas in One Graph** — Connect rich block notes, structured Collections, and vector whiteboards through `[[wikilinks]]`, live backlinks, chromatic `#tags`, reusable `@Today` / `@Weekday` templates, and lossless Markdown + `.zip` backup/import.
+- **Desktop + CLI + MCP Parity** — Every workflow works identically from the desktop app, the standalone `mote` CLI (even when the app is closed), and AI coding agents over the built-in 79-tool MCP server.
 
 ---
 
 ## Highlights
 
 ### Fluid Block Editor, Math & Diagrams
-Write cleanly with slash commands (`/`), multi-column layouts, callouts, structured tables, toggle headings, `[[wikilinks]]`, backlinks, inline & page comments (`⌘⇧M`), and full revision history. Both **LaTeX math** (inline & block) and **Mermaid diagrams** render natively on the GPU — no browser engine required.
 
-- Two surface styles (**Apple Glass** & **Crafted Minimal**), adaptive Light / Dark / System themes, and Standard / Wide / Full page widths.
-- Full keyboard block navigation and structured 2-step block deletion (`Backspace` selects block, second `Backspace` deletes).
+Write cleanly with slash commands (`/`), multi-column drag-and-drop layouts, callouts, toggle headings, GFM tables, `[[wikilinks]]`, live backlinks, chromatic `#tags`, and full **Version History** with in-place preview and one-click restore. Both **LaTeX math** (inline & block) and **Mermaid diagrams** render natively on the GPU — no browser engine required.
+
+- **Side-by-Side Margin Comments & Hover Preview (`⌘⇧M`)**: On wide windows, inline comments appear cleanly beside the document with zero prose reflow; on compact viewports, outer right-gutter badges keep text unobstructed and preview threads on hover.
+- **Hover-Reveal Outline & Regex Find/Replace (`⌘F` / `⌘⌥F`)**: Hover the left-edge `≡` outline trigger to jump across headings without clicking, and step through in-page matches with `Enter` / `Shift+Enter`.
+- **Two Native Surface Styles**: Switch between **Apple Glass** and **Crafted Minimal**, Light / Dark / System themes, and Standard / Wide / Full page widths.
 
 ---
 
-### Multi-View Collections & Templates
-Organize roadmaps, reading lists, or personal trackers in local structured databases with **Table, Board, Gallery, and List** views, typed properties, filters, multi-column sorting, Side-Peek record editing, and reusable Note & Collection Templates (`@Today`, `@Now`, `@Time`, `@Weekday`, pre-filled `#tags` and properties).
+### Multi-View Collections & Dynamic Templates
+
+Organize roadmaps, reading lists, or personal trackers in local structured databases with **Table, Board, Gallery, and List** views, 12 typed properties, filters, multi-column sorting, Side-Peek editing, embedded `/collection` blocks, and reusable Note & Collection Templates featuring live `@Today`, `@Now`, `@Time`, and `@Weekday` mentions.
 
 <p align="center">
   <img src="docs/assets/mote-collections.png" alt="Mote Multi-View Collections" width="100%" />
@@ -54,7 +59,8 @@ Organize roadmaps, reading lists, or personal trackers in local structured datab
 ---
 
 ### Infinite Vector Canvas
-Sketch architecture diagrams, map ideas with shapes, curved connectors, sticky notes, and frames — or drag Mote notes directly onto the canvas as live interactive note cards. Export any board to clean vector `.svg`.
+
+Sketch system architectures and map ideas with shapes, pressure-sensitive freehand ink, curved connectors, sticky notes, and frames — or drag notes onto any board as live interactive NoteCards and embed `/canvas` blocks inside documents. Export any board to clean vector `.svg`.
 
 <p align="center">
   <img src="docs/assets/mote-canvas.png" alt="Mote Infinite Vector Canvas" width="100%" />
@@ -63,15 +69,30 @@ Sketch architecture diagrams, map ideas with shapes, curved connectors, sticky n
 ---
 
 ### Built for Desktop Flow
-- **End-to-End Encrypted Cloud Folder Sync** — Sync across devices via Google Drive, iCloud Drive, Dropbox, OneDrive, or Syncthing using `XChaCha20-Poly1305` + `Argon2id` and a 160-bit recovery key — while your local SQLite vault, CLI, and MCP stay fast and plaintext.
-- **Global Quick Note (`⌥ Space` / `Alt+Space`)** — Capture thoughts from anywhere (customizable or clearable in Settings) and sync live to open windows.
-- **Pin Notes to Desktop** — Pop out multiple notes simultaneously as calm, always-on-top floating windows with live bidirectional sync.
-- **Open Any Local `.md` File** — Open external Markdown files in standalone Mote windows with direct disk saving and one-click **Save to Mote**.
-- **Built-in Auto-Update** — Check, SHA-256 verify, and apply new GitHub Releases right inside **Settings → Updates**.
+
+- **Transparent E2EE Cloud Folder Sync** — Pick any cloud-synced folder once in Settings or Onboarding; Mote syncs automatically in the background, preserves conflict copies in Version History, and protects remote files with `XChaCha20-Poly1305` + `Argon2id`.
+- **Global Quick Note (`⌥ Space` / `Alt+Space`)** — Capture ideas from anywhere with persistent draft recovery, chromatic `#tag` autocomplete, destination/template picking, and live sync to open windows.
+- **Pin Notes to Desktop** — Pop out multiple notes simultaneously as always-on-top floating windows with live bidirectional sync.
+- **Standalone `.md` File Editor** — Open any external local Markdown file directly in Mote with direct disk saving and one-click **Save to Mote**.
+- **In-App Auto-Updates** — Check, SHA-256 verify, and apply new GitHub Releases right inside **Settings → Updates**.
 
 <p align="center">
   <img src="docs/assets/mote-floating.png" alt="Mote Pinned Desktop Note and Quick Note" width="100%" />
 </p>
+
+---
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `⌘K` / `Ctrl+K` | Global Command Palette & instant FTS5 search |
+| `⌥ Space` / `Alt+Space` | Open Global Quick Note (customizable in Settings) |
+| `⌘N` / `Ctrl+N` | New note in current folder context |
+| `⌘F` / `⌘⌥F` | In-page Find / Find & Replace (`Enter` / `Shift+Enter` to step) |
+| `⌘⇧M` | Add inline or block comment |
+| `/` · `[[` · `@` | Slash block menu · `[[wikilink]]` picker · `@Today` / `@Now` date mentions |
+| `⌘S` / `Ctrl+S` | Save immediately (desktop windows, Quick Note, Pinned Note, external `.md`) |
 
 ---
 
@@ -85,17 +106,17 @@ Sketch architecture diagrams, map ideas with shapes, curved connectors, sticky n
 curl -fsSL https://raw.githubusercontent.com/Lynrando/Mote/main/scripts/install_macos.sh | bash
 ```
 
-The installer automatically detects Apple Silicon (`arm64`) or Intel (`amd64`), verifies `SHA256SUMS.txt`, and installs **Mote.app** to `/Applications` (pass `-s -- --open` to launch right after installing).
+Automatically detects Apple Silicon (`arm64`) or Intel (`amd64`), verifies `SHA256SUMS.txt`, and installs **Mote.app** to `/Applications` (pass `-s -- --open` to launch right after installing).
 
 **Manual download (macOS `.dmg`, Linux, Windows):**
 
 Download the latest release archive or disk image from [GitHub Releases](https://github.com/Lynrando/Mote/releases).
 
 - **macOS `.dmg`**: Open `Mote-<version>-darwin-<arch>.dmg` and drag **Mote.app** to `/Applications`.
-- **Auto-updates**: Once installed, Mote checks for new releases silently in the background and applies updates in-place without re-triggering Gatekeeper (configurable in **Settings → Updates**).
+- **Auto-updates**: Once installed, Mote checks for new releases in the background and updates in place without re-triggering Gatekeeper (configurable in **Settings → Updates**).
 
 > [!NOTE]
-> **If you downloaded the `.dmg` via a web browser on macOS**, macOS may say *"Apple could not verify Mote is free of malware"* because open-source builds are currently ad-hoc signed rather than Apple-notarized. Either use the one-line terminal installer above, or clear the browser quarantine attribute once after dragging `Mote.app` to `/Applications`:
+> **If you downloaded the `.dmg` via a web browser on macOS**, macOS may show *"Apple could not verify Mote is free of malware"* because open-source builds are currently ad-hoc signed rather than Apple-notarized. Either use the one-line terminal installer above, or clear the browser quarantine attribute once after dragging `Mote.app` to `/Applications`:
 > ```bash
 > xattr -dr com.apple.quarantine /Applications/Mote.app
 > ```
@@ -103,7 +124,7 @@ Download the latest release archive or disk image from [GitHub Releases](https:/
 
 ### Standalone CLI + Bundled Agent Skill
 
-Need only the terminal & AI agent workflow? Install the **zero-GUI standalone CLI** (`-tags cli`, ~14 MB, zero desktop dependencies). Every CLI install also includes Mote's bundled **Agent Skill** ([`skills/mote/SKILL.md`](skills/mote/SKILL.md)):
+Need only the terminal and AI agent workflow? Install the **zero-GUI standalone CLI** (`-tags cli`, ~6 MB compressed, zero desktop dependencies). Every CLI install also includes Mote's bundled **Agent Skill** ([`skills/mote/SKILL.md`](skills/mote/SKILL.md)):
 
 ```bash
 # 1. One-line install from GitHub Releases (verifies SHA-256 & installs Agent Skill)
@@ -135,7 +156,7 @@ The `mote` CLI works seamlessly **whether or not the desktop app is running**:
 
 ```bash
 # Quick capture from arguments, files, or stdin pipes (supports #tags and [[wikilinks]])
-mote add "Ship v0.0.1 release notes #release" --pin
+mote add "Ship v0.0.5 release notes #release" --pin
 mote add --title "Sprint Plan" --folder "Work/Backend" --tag go,mcp --file ./plan.md
 echo "Captured from terminal #ideas" | mote add
 
@@ -187,7 +208,7 @@ mote board svg "System Architecture" --out ./architecture.svg
 
 # Inline & page comments
 mote comment add 0195a3bc "Double-check edge case" --quote "SQLite WAL"
-mote comment ls 0195a3bc --status open --json
+mote comment ls 0195a3bc --json
 ```
 
 ### Encrypted Sync, Backup, Import, Skill & Self-Upgrade
