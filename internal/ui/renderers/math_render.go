@@ -109,7 +109,7 @@ func (r *Renderer) RenderBlockMath(c *ui.Context, latex string, maxWidth float32
 					})
 			}
 			if maxWidth > 0 && availW > 40 && displayW > availW {
-				ui.ScrollHorizontal(c).MaxWidth(availW).Children(drawFormula)
+				design.ApplyScrollbar(ui.ScrollHorizontal(c).MaxWidth(availW), 0).Children(drawFormula)
 			} else {
 				drawFormula()
 			}

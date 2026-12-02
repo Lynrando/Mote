@@ -12,6 +12,7 @@ import (
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/ui/contracts"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/tiptap"
 )
 
 // --- 1. In-Page Find & Replace (⌘F / ⌘⌥F) built strictly on design.Popover + design.TextField + design.GhostButton ---
@@ -79,6 +80,9 @@ func collectFindMatches(b *BlockNode, query string, caseSensitive bool, re *rege
 		return
 	case "blockMath":
 		findMatchesInString(b.ID, b.AttrString("latex"), query, caseSensitive, re, false, out)
+		return
+	case "htmlBlock":
+		findMatchesInString(b.ID, tiptap.ExtractHTMLPlainText(b.AttrString("html")), query, caseSensitive, re, false, out)
 		return
 	}
 	for _, ch := range b.Children {

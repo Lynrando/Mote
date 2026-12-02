@@ -352,7 +352,7 @@ func TestMenuGeometryAndGracePolygon(t *testing.T) {
 
 	// Scroll helpers.
 	assertNear(t, "ScrollEndsFor(0)", ScrollEndsFor(0), ScrollPad, 0.01)
-	assertNear(t, "ScrollEndsFor(10)", ScrollEndsFor(10), 11, 0.01)
+	assertNear(t, "ScrollEndsFor(10)", ScrollEndsFor(10), 10+ScrollPad, 0.01)
 	assertNear(t, "ScrollRoomFor(4)", ScrollRoomFor(4), 8, 0.01)
 	assertNear(t, "ScrollRoomFor(16)", ScrollRoomFor(16), 0, 0.01)
 	if runtime.GOOS == "darwin" && ScrollWindowR != 18 {
@@ -361,8 +361,12 @@ func TestMenuGeometryAndGracePolygon(t *testing.T) {
 	theme.WithDark(false, func() {
 		rest := ScrollThumbTone(0, 1)
 		held := ScrollThumbTone(1, 1)
-		assertColor(t, "light scroll rest", rest, ColorBorder())
-		assertColor(t, "light scroll held", held, ColorRing())
+		if rest.A == 0 || rest.A == 255 {
+			t.Errorf("light scroll rest alpha = %d, want translucent (0 < A < 255)", rest.A)
+		}
+		if held.A <= rest.A {
+			t.Errorf("light scroll held alpha (%d) should exceed rest (%d)", held.A, rest.A)
+		}
 		solid := ScrollSolidTone(0.5, 1)
 		if solid.A != 255 {
 			t.Errorf("ScrollSolidTone alpha = %d, want 255", solid.A)

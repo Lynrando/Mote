@@ -318,6 +318,15 @@ func NewBlockMathBlock(latex string) *BlockNode {
 	}
 }
 
+// NewHTMLBlock creates a pure-preview rendered HTML block node.
+func NewHTMLBlock(rawHTML string) *BlockNode {
+	return &BlockNode{
+		ID:    nextBlockID(),
+		Type:  "htmlBlock",
+		Attrs: map[string]any{"html": rawHTML},
+	}
+}
+
 func NewTableBlock(rows, cols int) *BlockNode {
 	rows = max(2, rows)
 	cols = max(2, cols)
@@ -411,7 +420,7 @@ func isKnownBlockType(t string) bool {
 		"bulletList", "orderedList", "listItem", "taskList", "taskItem",
 		"blockquote", "callout", "codeBlock", "horizontalRule",
 		"table", "tableRow", "tableHeader", "tableCell",
-		"blockMath", "moteImage", "moteAttachment", "moteWhiteboard", "moteCollection",
+		"blockMath", "htmlBlock", "moteImage", "moteAttachment", "moteWhiteboard", "moteCollection",
 		"columnList", "column":
 		return true
 	default:
@@ -904,6 +913,8 @@ func (b *BlockNode) PlainText() string {
 		return InlinesPlainText(b.Inlines)
 	case "blockMath":
 		return b.AttrString("latex")
+	case "htmlBlock":
+		return tiptap.ExtractHTMLPlainText(b.AttrString("html"))
 	case "moteImage":
 		return b.AttrString("caption")
 	case "moteAttachment":

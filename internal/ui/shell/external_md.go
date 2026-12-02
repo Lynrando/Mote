@@ -61,6 +61,7 @@ type ExternalMDHooks struct {
 	CloseWindow          func()
 	ForceCloseWindow     func()
 	Invalidate           func()
+	RenderHTMLBlock      func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool
 }
 
 type externalLocalImage struct {
@@ -204,6 +205,7 @@ func (s *ExternalMDSession) editorDocID() string {
 func (s *ExternalMDSession) buildEditorDeps() contracts.BlockEditorDeps {
 	deps := s.app.buildEditorDeps()
 	deps.Invalidate = s.invalidate
+	deps.RenderHTMLBlock = s.hooks.RenderHTMLBlock
 	deps.GetBlobBitmap = func(sha string, maxSide int) *ui.Bitmap {
 		if bmp, known := s.getLocalImageBitmap(sha, maxSide); known {
 			return bmp
@@ -1231,6 +1233,7 @@ func (s *ExternalMDSession) View(c *ui.Context) {
 	if s.st != nil {
 		s.st.ApplyTheme(c)
 	}
+	design.ApplyThemeScrollbar(c)
 	theme.SetNativeHeaderSupported(c.Vibrancy())
 
 	prefs := state.DefaultUIPrefs()

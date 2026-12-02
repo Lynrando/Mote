@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -585,4 +586,262 @@ func TestChromaticTagColorsAndUXBatchRetinaVisualAudit(t *testing.T) {
 		}
 		saveRetinaPNG(t, outDir, tc.file, ttOutline.Image())
 	}
+}
+
+func TestPageCommentWidthParityAndCommentFixesVisualAudit(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+	ctx := context.Background()
+
+	noteJSON := []byte(`{"type":"doc","content":[` +
+		`{"type":"paragraph","attrs":{"id":"blk_align_intro"},"content":[{"type":"text","text":"Reference guide linked from Welcome to Mote. Every desktop action in Mote has 1:1 parity across the CLI and Model Context Protocol."}]},` +
+		`{"type":"callout","attrs":{"id":"blk_align_callout","variant":"info","emoji":"🤖"},"content":[{"type":"paragraph","content":[` +
+		`{"type":"text","marks":[{"type":"bold"}],"text":"Auto-direct transport: "},` +
+		`{"type":"text","text":"When Mote desktop is open, CLI & MCP commands sync over local HTTP + SSE; "},` +
+		`{"type":"text","marks":[{"type":"comment","attrs":{"threadId":"th_cf_inline"}}],"text":"when closed, they fall back seamlessly to direct SQLite WAL access."}]}]},` +
+		`{"type":"paragraph","attrs":{"id":"blk_align_block_cm"},"content":[{"type":"text","text":"Every synced chunk and attachment is encrypted with XChaCha20-Poly1305 and Argon2id before leaving your machine, while local SQLite remains instant and plaintext."}]}` +
+		`]}`)
+
+	note, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:       "MCP & CLI Automation Guide",
+		ContentJSON: noteJSON,
+		Tags:        []string{"架构", "sync", "design"},
+	})
+	if err != nil {
+		t.Fatalf("CreateNote: %v", err)
+	}
+	// 1. Page-level comment
+	if _, err := fx.ops.CreateCommentThread(ctx, noteops.CreateCommentInput{
+		ID:     "th_cf_page",
+		NoteID: note.ID,
+		Scope:  model.CommentScopePage,
+		Author: "You",
+		Body:   "你好，这是一条文档级评论，宽度应与下方正文严格一致。",
+	}); err != nil {
+		t.Fatalf("CreateCommentThread page: %v", err)
+	}
+	// 2. Inline comment inside Callout
+	if _, err := fx.ops.CreateCommentThread(ctx, noteops.CreateCommentInput{
+		ID:      "th_cf_inline",
+		NoteID:  note.ID,
+		Scope:   model.CommentScopeInline,
+		BlockID: "blk_align_callout",
+		Quote:   "SHOULD_NOT_REPEAT_IN_CARD",
+		Author:  "You",
+		Body:    "确认离线 WAL 回退延迟低于 5ms。",
+	}); err != nil {
+		t.Fatalf("CreateCommentThread inline: %v", err)
+	}
+	// 3. Block-level comment on the bottom paragraph
+	if _, err := fx.ops.CreateCommentThread(ctx, noteops.CreateCommentInput{
+		ID:      "th_cf_block",
+		NoteID:  note.ID,
+		Scope:   model.CommentScopeBlock,
+		BlockID: "blk_align_block_cm",
+		Author:  "You",
+		Body:    "这段是针对整个 Block 的评论，悬停或选中时左侧 Block 应该高亮。",
+	}); err != nil {
+		t.Fatalf("CreateCommentThread block: %v", err)
+	}
+	_ = fx.st.Refresh(ctx)
+	fx.app.OpenNote(note.ID)
+
+	newShot := func(dark bool) *ui.Tester {
+		if dark {
+			fx.app.SetThemeMode(contracts.ThemeDark)
+		} else {
+			fx.app.SetThemeMode(contracts.ThemeLight)
+		}
+		tt := ui.NewTesterWith(fx.app.MainView, 1360, 860, ui.TesterOptions{
+			Dark:        dark,
+			Preferences: ui.Preferences{ReduceMotion: true},
+		})
+		tt.SetTitleBar(ui.TitleBar{Height: 54, Left: 78, Bottom: 43})
+		tt.SetScale(2.0)
+		tt.Frame()
+		tt.Frame()
+		tt.Frame()
+		return tt
+	}
+
+	ttLight := newShot(false)
+
+	// Assert QuoteText is NOT duplicated inside the inline comment card!
+	if ttLight.HasText("SHOULD_NOT_REPEAT_IN_CARD") {
+		t.Fatalf("expected inline comment card NOT to duplicate QuoteText; texts=%v", ttLight.Texts())
+	}
+
+	// Assert exact 0.0pt width parity between Document Title / Page Comment row and Body Paragraph even in Wide Margin Rail mode!
+	titleAcc, okTitle := ttLight.Access("Document title")
+	if !okTitle {
+		t.Fatalf("expected Document title in accessibility tree; accs=%+v", ttLight.AccessAll())
+	}
+	var introPara ui.Rect
+	for _, a := range ttLight.AccessAll() {
+		if a.Name == "paragraph" && a.Bounds.W > 400 {
+			introPara = a.Bounds
+			break
+		}
+	}
+	if introPara.W <= 0 {
+		t.Fatalf("expected intro paragraph bounds > 0; accs=%+v", ttLight.AccessAll())
+	}
+	if diff := titleAcc.Bounds.W - introPara.W; diff < -1.0 || diff > 1.0 {
+		t.Fatalf("expected Document Title / Page Comment column width (%.1f) to match body prose width (%.1f) in margin-rail mode",
+			titleAcc.Bounds.W, introPara.W)
+	}
+	delPageBtn, okDelPage := ttLight.Access("Delete comment")
+	if !okDelPage {
+		t.Fatalf("expected page comment Delete comment button; accs=%+v", ttLight.AccessAll())
+	}
+	// Page comment rowCard has 8pt right padding -> delete button right edge should be ~8pt inside introPara right edge (not 40pt!).
+	pageRightGap := (introPara.X + introPara.W) - (delPageBtn.Bounds.X + delPageBtn.Bounds.W)
+	if pageRightGap < 4 || pageRightGap > 14 {
+		t.Fatalf("expected page comment row right edge aligned with prose right edge (gap=%.1fpt, want ~8pt; proseRight=%.1f, delRight=%.1f)",
+			pageRightGap, introPara.X+introPara.W, delPageBtn.Bounds.X+delPageBtn.Bounds.W)
+	}
+
+	// Verify hovering the left edge of a margin comment card (inside the 32pt overlap band) works cleanly!
+	blockCardAcc, okBlockCard := ttLight.Access("这段是针对整个 Block 的评论，悬停或选中时左侧 Block 应该高亮。")
+	if !okBlockCard {
+		t.Fatalf("expected block comment margin card visible; texts=%v", ttLight.Texts())
+	}
+	ttLight.Move(blockCardAcc.Bounds.X+4, blockCardAcc.Bounds.Y+8)
+	ttLight.Frame()
+	ttLight.Frame()
+	if _, okEdit := ttLight.Access("Edit comment"); !okEdit {
+		t.Fatalf("expected hovering left edge of margin comment card to reveal Edit comment; accs=%+v", ttLight.AccessAll())
+	}
+
+	outDir := strings.TrimSpace(os.Getenv("MOTE_COMMENT_FIXES_DIR"))
+	if outDir == "" {
+		return
+	}
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatalf("mkdir outDir: %v", err)
+	}
+
+	// 1. Wide Light at rest (page comment width aligned + inline comment without quote + subtle block bar at rest)
+	ttRestLight := newShot(false)
+	// Hover page comment row so its gray surface pill clearly shows exact right-edge alignment with prose!
+	if pageBody, ok := ttRestLight.Access("你好，这是一条文档级评论，宽度应与下方正文严格一致。"); ok {
+		ttRestLight.Move(pageBody.Bounds.X+20, pageBody.Bounds.Y+6)
+		ttRestLight.Frame()
+		ttRestLight.Frame()
+	}
+	saveRetinaPNG(t, outDir, "01_page_width_and_rest_light.png", ttRestLight.Image())
+
+	// 2. Wide Light hovering the Block comment card -> target block lights up with crisp warm amber ring!
+	ttHoverBlockLight := newShot(false)
+	if bc, ok := ttHoverBlockLight.Access("这段是针对整个 Block 的评论，悬停或选中时左侧 Block 应该高亮。"); ok {
+		ttHoverBlockLight.Move(bc.Bounds.X+20, bc.Bounds.Y+8)
+		ttHoverBlockLight.Frame()
+		ttHoverBlockLight.Frame()
+	}
+	saveRetinaPNG(t, outDir, "02_block_comment_hover_light.png", ttHoverBlockLight.Image())
+
+	// 3. Wide Dark hovering the Block comment card!
+	ttHoverBlockDark := newShot(true)
+	if bc, ok := ttHoverBlockDark.Access("这段是针对整个 Block 的评论，悬停或选中时左侧 Block 应该高亮。"); ok {
+		ttHoverBlockDark.Move(bc.Bounds.X+20, bc.Bounds.Y+8)
+		ttHoverBlockDark.Frame()
+		ttHoverBlockDark.Frame()
+	}
+	saveRetinaPNG(t, outDir, "03_block_comment_hover_dark.png", ttHoverBlockDark.Image())
+
+	// 4. Comments Drawer hovering the Block comment card -> highlights target block in editor without redundant quote header!
+	fx.app.OpenCommentsDrawer()
+	ttDrawerHover := newShot(false)
+	if bc, ok := ttDrawerHover.Access("这段是针对整个 Block 的评论，悬停或选中时左侧 Block 应该高亮。"); ok {
+		ttDrawerHover.Move(bc.Bounds.X+20, bc.Bounds.Y+8)
+		ttDrawerHover.Frame()
+		ttDrawerHover.Frame()
+	}
+	saveRetinaPNG(t, outDir, "04_drawer_hover_block_light.png", ttDrawerHover.Image())
+	fx.app.CloseCommentsDrawer()
+}
+
+func TestUnifiedSidebarAndEditorScrollbarVisualAudit(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+	ctx := context.Background()
+
+	// Populate enough sidebar items and document blocks so BOTH Sidebar and Editor scrollbars overflow!
+	for i := 0; i < 24; i++ {
+		_, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{
+			Title:   fmt.Sprintf("Workspace Note %02d", i+1),
+			Content: "Sidebar overflow filler.",
+			Tags:    []string{"alpha", "beta", "gamma", "delta"},
+		})
+		if err != nil {
+			t.Fatalf("CreateNote %d: %v", i, err)
+		}
+	}
+
+	var md strings.Builder
+	md.WriteString("## Long Document Scrollbar Parity\n\n")
+	for i := 0; i < 36; i++ {
+		fmt.Fprintf(&md, "Paragraph %02d verifying unified translucent scrollbar styling, edge clearance, and bottom-right corner insets across Sidebar and Editor.\n\n", i+1)
+	}
+	longNote, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "Long Scrollbar Parity Spec",
+		Content: md.String(),
+		Tags:    []string{"design", "scroll"},
+	})
+	if err != nil {
+		t.Fatalf("CreateNote longNote: %v", err)
+	}
+	_ = fx.st.Refresh(ctx)
+	fx.app.OpenNote(longNote.ID)
+
+	// Verify MainView installs Mote's unified translucent ScrollbarStyle onto ui.Context.Theme().
+	var capturedThemeStyle ui.ScrollbarStyle
+	ttCheck := ui.NewTesterWith(func(c *ui.Context) {
+		fx.app.MainView(c)
+		capturedThemeStyle = c.Theme().ScrollbarStyle
+	}, 1280, 720, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	ttCheck.Frame()
+	if capturedThemeStyle.ThumbWidth != design.ScrollThumb || capturedThemeStyle.Thumb.A == 0 || capturedThemeStyle.Thumb.A == 255 {
+		t.Fatalf("expected MainView to install unified translucent ScrollbarStyle (ThumbWidth=%.1f), got %+v",
+			design.ScrollThumb, capturedThemeStyle)
+	}
+
+	outDir := strings.TrimSpace(os.Getenv("MOTE_SCROLLBAR_VERIFY_DIR"))
+	if outDir == "" {
+		return
+	}
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatalf("mkdir outDir: %v", err)
+	}
+
+	renderPair := func(prefix string, mat theme.SurfacePreset, dark bool) {
+		fx.app.SetSurfaceMaterial(mat)
+		if dark {
+			fx.app.SetThemeMode(contracts.ThemeDark)
+		} else {
+			fx.app.SetThemeMode(contracts.ThemeLight)
+		}
+		tt := ui.NewTesterWith(fx.app.MainView, 1280, 720, ui.TesterOptions{
+			Dark:        dark,
+			Preferences: ui.Preferences{ReduceMotion: true},
+		})
+		tt.SetTitleBar(ui.TitleBar{Height: 54, Left: 78, Bottom: 43})
+		tt.SetScale(2.0)
+		tt.Frame()
+		tt.Frame()
+		// Hover over Sidebar scroll area -> reveal Sidebar scrollbar
+		tt.Move(120, 320)
+		tt.Frame()
+		tt.Frame()
+		saveRetinaPNG(t, outDir, prefix+"_sidebar.png", tt.Image())
+		// Hover over Editor scroll area -> reveal Editor scrollbar
+		tt.Move(760, 320)
+		tt.Frame()
+		tt.Frame()
+		saveRetinaPNG(t, outDir, prefix+"_editor.png", tt.Image())
+	}
+
+	renderPair("01_glass_light", theme.SurfaceGlass, false)
+	renderPair("02_glass_dark", theme.SurfaceGlass, true)
+	renderPair("03_minimal_light", theme.SurfaceMinimal, false)
 }

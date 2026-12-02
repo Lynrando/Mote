@@ -1358,6 +1358,19 @@ func collectBlobs(node *pmNode, cover *string, seen map[string]struct{}, out *[]
 		return
 	case "moteWhiteboard", "moteCollection":
 		return
+	case "htmlBlock":
+		if raw, ok := node.Attrs["html"].(string); ok && raw != "" {
+			for _, m := range htmlAssetSHA256Re.FindAllStringSubmatch(raw, -1) {
+				if len(m) >= 2 {
+					sha := strings.ToLower(m[1])
+					if _, exists := seen[sha]; !exists {
+						seen[sha] = struct{}{}
+						*out = append(*out, sha)
+					}
+				}
+			}
+		}
+		return
 	case "columnList", "column":
 		// Recurse into multi-column containers below.
 	}
@@ -1402,6 +1415,13 @@ func collectBlockText(node *pmNode, lines *[]string) {
 	case "blockMath":
 		if latex, ok := node.Attrs["latex"].(string); ok {
 			if t := strings.TrimSpace(latex); t != "" {
+				*lines = append(*lines, t)
+			}
+		}
+		return
+	case "htmlBlock":
+		if raw, ok := node.Attrs["html"].(string); ok {
+			if t := ExtractHTMLPlainText(raw); t != "" {
 				*lines = append(*lines, t)
 			}
 		}
@@ -1737,7 +1757,7 @@ func walkApplyTemplateVars(v any, replacer StringReplacer) {
 					attrs["caption"] = replacer.Replace(s)
 				}
 			}
-		case "moteWhiteboard", "moteCollection":
+		case "moteWhiteboard", "moteCollection", "htmlBlock":
 			return
 		}
 		if content, ok := node["content"].([]any); ok {
@@ -2114,6 +2134,8 @@ func serializeBlock(node *pmNode, indent string, assetURL func(sha string) strin
 		return serializeMoteWhiteboard(node)
 	case "moteCollection":
 		return serializeMoteCollection(node)
+	case "htmlBlock":
+		return serializeMoteHTMLBlock(node)
 	default:
 		if len(node.Content) > 0 {
 			return serializeBlocks(node.Content, assetURL)

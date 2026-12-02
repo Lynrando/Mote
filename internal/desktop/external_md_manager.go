@@ -56,6 +56,8 @@ type ExternalMDHooks struct {
 	RegisterCloseCleanup func(fn func())
 	// Invalidate requests a repaint of this standalone Markdown window.
 	Invalidate func()
+	// RenderHTMLBlock renders an htmlBlock inside this standalone window's sandboxed WebView pool.
+	RenderHTMLBlock func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool
 }
 
 type externalMDDocumentEditedSetter interface {
@@ -401,6 +403,7 @@ type externalMDWindowEntry struct {
 	slot         int
 	lastTitle    string
 	win          ExternalMDWindow
+	htmlPool     *HTMLBlockPool
 	closeGuardFn func() bool
 	cleanupFn    func()
 	unsubInv     func()
@@ -585,7 +588,16 @@ func (m *ExternalMDWindowManager) OpenFile(rawPath string) bool {
 
 	x, y := ComputeExternalMDWindowPosition(m.cfg.Driver.WorkArea(), slot)
 	winOpts := BuildExternalMDWindowOptions(absPath, x, y, ui.View(func(c *ui.Context) {
+		m.mu.Lock()
+		hp := entry.htmlPool
+		m.mu.Unlock()
+		if hp != nil {
+			hp.BeginFrame()
+		}
 		viewFn(c)
+		if hp != nil {
+			hp.EndFrame()
+		}
 		if m.cfg.OnAfterPaint != nil {
 			m.cfg.OnAfterPaint()
 		}
@@ -615,6 +627,13 @@ func (m *ExternalMDWindowManager) OpenFile(rawPath string) bool {
 		return false
 	}
 	entry.win = w
+	if mw, ok := w.(*mygo.Window); ok {
+		entry.htmlPool = NewHTMLBlockPool(mw, func() {
+			if !mw.IsDestroyed() {
+				mw.Invalidate()
+			}
+		})
+	}
 	m.mu.Unlock()
 
 	if err := w.SetIcon(assets.AppIconPNG()); err != nil {
@@ -732,6 +751,15 @@ func (m *ExternalMDWindowManager) buildHooksForEntry(entry *externalMDWindowEntr
 			if w != nil && !w.IsDestroyed() {
 				w.Invalidate()
 			}
+		},
+		RenderHTMLBlock: func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool {
+			m.mu.Lock()
+			hp := entry.htmlPool
+			m.mu.Unlock()
+			if hp == nil {
+				return false
+			}
+			return hp.RenderBlock(c, slotKey, rawHTML, width, dark)
 		},
 	}
 }
@@ -910,8 +938,13 @@ func (m *ExternalMDWindowManager) cleanupEntry(entry *externalMDWindowEntry) {
 	entry.unsubInv = nil
 	cleanup := entry.cleanupFn
 	entry.cleanupFn = nil
+	hp := entry.htmlPool
+	entry.htmlPool = nil
 	m.mu.Unlock()
 
+	if hp != nil {
+		hp.Close()
+	}
 	if unsub != nil {
 		unsub()
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/Lynrando/Mote/internal/ui/whiteboard"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/tiptap"
 )
 
 const (
@@ -3279,6 +3280,15 @@ func collectHomeMiniBlocks(nodes []rawPreviewNode, out *[]miniBlock, firstImg *s
 				wbTitle = "Embedded Canvas"
 			}
 			*out = append(*out, miniBlock{Kind: miniWhiteboard, Text: truncateRunes(wbTitle, 28)})
+
+		case "htmlBlock":
+			rawHTML, _ := n.Attrs["html"].(string)
+			sum := tiptap.SummarizeHTMLBlock(rawHTML)
+			if sum.Title != "" {
+				*out = append(*out, miniBlock{Kind: miniHeading, Level: 3, Text: truncateRunes(sum.Title, 44)})
+			} else if len(sum.Lines) > 0 {
+				*out = append(*out, miniBlock{Kind: miniParagraph, Text: truncateRunes(sum.Lines[0], 68)})
+			}
 
 		case "columnList":
 			for _, col := range n.Content {

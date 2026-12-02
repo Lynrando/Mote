@@ -121,6 +121,8 @@ func blockKindIcon(blk *BlockNode) string {
 		return "columns-2"
 	case "blockMath":
 		return "sigma"
+	case "htmlBlock":
+		return "table"
 	case "moteImage":
 		return "image"
 	case "moteAttachment":
@@ -148,7 +150,7 @@ func blockKindColor(blk *BlockNode) ui.Color {
 		return themeHueOrText("orange")
 	case "moteImage":
 		return themeHueOrText("yellow")
-	case "table":
+	case "table", "htmlBlock":
 		return themeHueOrText("blue")
 	case "blockMath":
 		return theme.Text()
@@ -191,7 +193,7 @@ func (e *BlockEditor) renderBlockListIn(c *ui.Context, parent *BlockNode, list *
 
 func isVisualBreathingBlock(t string) bool {
 	switch t {
-	case "moteImage", "moteWhiteboard", "callout", "codeBlock", "table", "blockMath", "moteAttachment", "moteCollection":
+	case "moteImage", "moteWhiteboard", "callout", "codeBlock", "table", "blockMath", "htmlBlock", "moteAttachment", "moteCollection":
 		return true
 	default:
 		return false
@@ -212,7 +214,7 @@ func isLeafNonTextBlock(b *BlockNode) bool {
 		return false
 	}
 	switch b.Type {
-	case "moteImage", "moteWhiteboard", "horizontalRule", "blockMath", "moteAttachment", "moteCollection":
+	case "moteImage", "moteWhiteboard", "horizontalRule", "blockMath", "htmlBlock", "moteAttachment", "moteCollection":
 		return true
 	}
 	return !isInlineBearingBlock(b.Type) && len(b.Children) == 0
@@ -220,7 +222,7 @@ func isLeafNonTextBlock(b *BlockNode) bool {
 
 func isNonTextSelectableBlock(t string) bool {
 	switch t {
-	case "moteImage", "moteWhiteboard", "horizontalRule", "blockMath", "moteAttachment", "codeBlock", "table", "moteCollection":
+	case "moteImage", "moteWhiteboard", "horizontalRule", "blockMath", "htmlBlock", "moteAttachment", "codeBlock", "table", "moteCollection":
 		return true
 	default:
 		return false
@@ -230,7 +232,7 @@ func isNonTextSelectableBlock(t string) bool {
 func blockHighlightRadius(blk *BlockNode) float32 {
 	if blk != nil {
 		switch blk.Type {
-		case "moteCollection", "moteWhiteboard", "moteImage", "moteAttachment", "callout":
+		case "moteCollection", "moteWhiteboard", "moteImage", "moteAttachment", "callout", "htmlBlock":
 			return design.SurfaceRadiusCard()
 		}
 	}
@@ -271,6 +273,8 @@ func blockDisplayName(t string) string {
 		return "Divider"
 	case "blockMath":
 		return "Math equation"
+	case "htmlBlock":
+		return "HTML block"
 	case "moteAttachment":
 		return "Attachment"
 	case "codeBlock":
@@ -436,6 +440,7 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 			} else if pulseBg.A > 0 {
 				body.Radius(highlightRad).Background(pulseBg)
 			}
+			e.decorateBlockForComments(body, blk, parent, len(*list), highlightRad, body.Hovered(), props)
 			if !props.ReadOnly && isBlockSelectable(blk) {
 				body.TabStop(false).FocusRing(false)
 				if e.requestSelectFocusID == blk.ID {
@@ -1066,7 +1071,11 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 			KeepFocus()
 
 		wrap.Children(func() {
-			if e.blockMenuSubTurn && subOpenLeft {
+			allowTurnInto := blk.Type != "htmlBlock"
+			if !allowTurnInto {
+				e.blockMenuSubTurn = false
+			}
+			if allowTurnInto && e.blockMenuSubTurn && subOpenLeft {
 				renderTurnSubmenu()
 			}
 			pop := design.NewPopover("block-action-menu").
@@ -1074,23 +1083,25 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 				Width(design.MenuWSM).
 				Fit(fitH).
 				Render(c, func(c *ui.Context) {
-					turnEl := design.NewMenuItem("bm-turn").
-						Icon("chevrons-left-right").
-						Label("Turn into").
-						Submenu(true).
-						Open(e.blockMenuSubTurn).
-						KeepFocus().
-						OnClick(func() {
-							e.blockMenuSubTurn = !e.blockMenuSubTurn
+					if allowTurnInto {
+						turnEl := design.NewMenuItem("bm-turn").
+							Icon("chevrons-left-right").
+							Label("Turn into").
+							Submenu(true).
+							Open(e.blockMenuSubTurn).
+							KeepFocus().
+							OnClick(func() {
+								e.blockMenuSubTurn = !e.blockMenuSubTurn
+								e.invalidate()
+							}).
+							Render(c)
+						if turnEl.Hovered() && !e.blockMenuSubTurn {
+							e.blockMenuSubTurn = true
 							e.invalidate()
-						}).
-						Render(c)
-					if turnEl.Hovered() && !e.blockMenuSubTurn {
-						e.blockMenuSubTurn = true
-						e.invalidate()
-					}
+						}
 
-					design.MenuSeparator(c)
+						design.MenuSeparator(c)
+					}
 
 					upEl := design.NewMenuItem("bm-up").
 						Icon("arrow-up").
@@ -1275,8 +1286,9 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 						OnClick(func() {
 							e.blockMenuID = ""
 							e.blockMenuSubTurn = false
+							deletedType := blk.Type
 							var nextID string
-							e.mutateStructural(props, func() bool {
+							deleted := e.mutateStructural(props, func() bool {
 								var ok bool
 								e.deleteSubtreeStates(blk)
 								nextID, ok = e.doc.DeleteBlock(blk.ID)
@@ -1290,6 +1302,11 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 									e.requestFocusBlockID = nextID
 								}
 							}
+							if deleted && deletedType == "htmlBlock" && e.deps.OnBlockDeleted != nil {
+								e.deps.OnBlockDeleted(blockDisplayName(deletedType), func() {
+									e.Undo()
+								})
+							}
 						}).
 						Render(c)
 
@@ -1301,7 +1318,7 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 			pop.KeepFocus()
 			e.trackOverlay(pop)
 
-			if e.blockMenuSubTurn && !subOpenLeft {
+			if allowTurnInto && e.blockMenuSubTurn && !subOpenLeft {
 				renderTurnSubmenu()
 			}
 		})
@@ -1363,6 +1380,8 @@ func (e *BlockEditor) renderBlockContent(c *ui.Context, blk *BlockNode, props co
 		e.renderHorizontalRule(c, blk)
 	case "blockMath":
 		e.renderBlockMath(c, blk, props)
+	case "htmlBlock":
+		e.renderHTMLBlock(c, blk, props)
 	case "table":
 		e.renderTable(c, blk, props, depth)
 	case "moteImage":
@@ -5757,6 +5776,7 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 				e.innerHoveredThisFrame = false
 
 				row := ui.Row(c).AlignItems(ui.Start).Gap(8).Padding(padY, 0, padY, 4)
+				e.decorateBlockForComments(row, item, blk, len(blk.Children), design.SurfaceRadiusControl(), itemHovered, props)
 				row.Children(func() {
 					metrics := contracts.MetricsFor(props.Typography)
 					bodyFont := ui.Font{
@@ -7786,6 +7806,120 @@ func (e *BlockEditor) renderCollectionBlock(c *ui.Context, blk *BlockNode, props
 		}
 	})
 	_ = props
+}
+
+// --- Pure-Preview Rendered HTML Block (Zero Code / Edit Chrome) ---
+
+func (e *BlockEditor) renderHTMLBlock(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps) {
+	rawHTML := blk.AttrString("html")
+	isSelected := e.selectedBlockID == blk.ID
+
+	// Reserve a constant 1pt outer border (transparent at rest, brand accent only when keyboard-selected)
+	// so hover and selection cause 0pt layout jitter and rest state has zero extra chrome.
+	borderCol := ui.Color{}
+	if isSelected {
+		borderCol = design.ColorBrandAccent()
+	}
+
+	availW := e.curPaperInnerW
+	if availW < 200 {
+		availW = 740
+	}
+	slotKey := e.instanceID + ":" + e.noteID + ":" + blk.ID
+
+	frame := ui.Box(c).Key("html-blk-"+blk.ID).
+		FillWidth().
+		Radius(design.SurfaceRadiusCard()).
+		Border(1, borderCol).
+		Clip()
+	frame.Children(func() {
+		if e.deps.RenderHTMLBlock != nil {
+			if e.deps.RenderHTMLBlock(c, slotKey, rawHTML, availW, theme.Dark()) {
+				return
+			}
+		}
+		e.renderNativeHTMLPreviewFallback(c, blk, rawHTML, props)
+	})
+}
+
+// renderNativeHTMLPreviewFallback renders a clean, zero-tag, theme-adaptive native GPU visual preview
+// for headless tests, pre-first-paint frames, or overflow blocks without a live WebView slot.
+func (e *BlockEditor) renderNativeHTMLPreviewFallback(c *ui.Context, blk *BlockNode, rawHTML string, props contracts.BlockEditorProps) {
+	sum := tiptap.SummarizeHTMLBlock(rawHTML)
+	card := ui.Column(c).Key("html-fallback-"+blk.ID).
+		FillWidth().
+		Background(design.ColorCard()).
+		Border(1, design.ColorBorder()).
+		Radius(design.SurfaceRadiusCard()).
+		Padding(14, 16).
+		Gap(8).
+		OnClick(func() {
+			if !props.ReadOnly {
+				e.selectBlock(blk.ID)
+			}
+		})
+
+	card.Children(func() {
+		if sum.Title != "" {
+			ui.Text(c, sum.Title).
+				Font(theme.UIFamily()).
+				FontSize(14.5).
+				FontWeight(600).
+				TextColor(design.ColorForeground())
+		}
+
+		if sum.HasTable && len(sum.TableRows) > 0 {
+			tbl := ui.Column(c).
+				FillWidth().
+				Radius(design.SurfaceRadiusControl()).
+				Border(1, design.ColorBorder()).
+				Clip()
+			tbl.Children(func() {
+				for rIdx, row := range sum.TableRows {
+					if rIdx > 0 {
+						ui.Box(c).FillWidth().Height(1).Background(design.ColorBorder())
+					}
+					rowEl := ui.Row(c).FillWidth().Padding(6, 10).Gap(10).AlignItems(ui.Center)
+					if rIdx == 0 {
+						rowEl.Background(design.ColorMuted())
+					}
+					rCells := row
+					isHeader := rIdx == 0
+					rowEl.Children(func() {
+						for _, cell := range rCells {
+							txt := ui.Text(c, cell).
+								Grow(1).
+								MinWidth(0).
+								Font(theme.UIFamily()).
+								FontSize(design.TextSM)
+							if isHeader {
+								txt.FontWeight(600).TextColor(design.ColorForeground())
+							} else {
+								txt.TextColor(design.ColorMutedForeground())
+							}
+						}
+					})
+				}
+			})
+		}
+
+		if len(sum.Lines) > 0 && (!sum.HasTable || len(sum.TableRows) == 0) {
+			for idx, line := range sum.Lines {
+				col := design.ColorForeground()
+				if idx > 0 || sum.Title != "" {
+					col = design.ColorMutedForeground()
+				}
+				ui.Text(c, line).
+					Font(theme.UIFamily()).
+					FontSize(design.TextSM).
+					TextColor(col)
+			}
+		}
+
+		if sum.Title == "" && len(sum.Lines) == 0 && len(sum.TableRows) == 0 {
+			ui.Box(c).FillWidth().Height(48)
+		}
+	})
 }
 
 // --- Inline Math & Clean Inline [[Wikilink]] Micro-Icon / Hover Preview ---

@@ -3,11 +3,13 @@ package editor
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"mime"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -236,8 +238,11 @@ type BlockEditor struct {
 	frameEstY          float32
 	needsMeasureSettle bool
 
-	clock func() time.Time
+	instanceID string
+	clock      func() time.Time
 }
+
+var nextEditorInstanceID atomic.Uint64
 
 // EditorTopHandleGutterWidth is the horizontal width (in DIPs) reserved to the left of top-level blocks
 // for structured 44pt hover gutter controls (+ / ⋮⋮) plus 4pt gap, exported so shell views align title and cards cleanly.
@@ -258,6 +263,7 @@ func New(deps contracts.BlockEditorDeps) *BlockEditor {
 		commentSpanRects: make(map[string]ui.Rect),
 		tableScrolls:     make(map[string]*ui.ScrollState),
 		imageLoadStarted: make(map[string]time.Time),
+		instanceID:       fmt.Sprintf("ed%d", nextEditorInstanceID.Add(1)),
 	}
 }
 
@@ -896,7 +902,11 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 
 	root.Children(func() {
 		sc := ui.Scroll(c).Grow(1).Shrink(1).MinHeight(0).FillWidth().TrackScroll(&e.scroll)
-		design.ApplyScrollbar(sc, 0)
+		if !props.Compact && !props.SidePeek {
+			design.ApplyScrollbarCorners(sc, 0, design.ScrollWindowR)
+		} else {
+			design.ApplyScrollbar(sc, 0)
+		}
 
 		minOuterH := float32(120)
 		tailMinH := float32(24)
@@ -932,8 +942,13 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 				marginOuterPadL float32 = 4
 				marginOuterPadR float32 = 8
 			)
-			docMainW := EditorTopHandleGutterWidth + paperW + marginRightGap
-			minSpreadScW := marginOuterPadL + docMainW + marginMinCardW + marginOuterPadR
+			// Keep docMainCol at the exact paperOuterW (48 + paperW + 48) so Header (Title,
+			// #tags, Page Comments, Record Properties), Paper, and Footer (Backlinks) share
+			// identical 0.0pt-aligned inner width, while overlapping the margin rail into the
+			// unused 32pt of docMainCol's right padding (leaving 16pt visual gap to prose).
+			railOverlapLeft := EditorTopHandleGutterWidth - marginRightGap
+			docEffectiveW := paperOuterW - railOverlapLeft
+			minSpreadScW := marginOuterPadL + docEffectiveW + marginMinCardW + marginOuterPadR
 			useMarginRail := useBalancedGutter && !fullBleed &&
 				(len(marginThreads) > 0 || marginComposerActive) &&
 				effectiveScW >= minSpreadScW
@@ -944,7 +959,10 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 			if useMarginRail {
 				outerPadL = marginOuterPadL
 				outerPadR = marginOuterPadR
-				marginCardW = min(marginMaxCardW, max(marginMinCardW, effectiveScW-marginOuterPadL-marginOuterPadR-docMainW))
+				marginCardW = min(marginMaxCardW, max(marginMinCardW, effectiveScW-marginOuterPadL-marginOuterPadR-docEffectiveW))
+			} else if props.SidePeek && len(marginThreads) > 0 {
+				// Reserve outer gutter space on both Header and Paper equally in Side-Peek.
+				outerPadR = 40
 			} else if props.RightOverlayWidth > 0 && !props.Compact && !props.SidePeek {
 				// Keep the note header, callouts, prose text, and right-gutter comment badges
 				// cleanly unobstructed to the left of an open slide-over drawer (Comments / History).
@@ -957,6 +975,9 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 			bindBlankClick := func(el ui.Element) {
 				el.Cursor(ui.CursorText).HandleInput(func(ev ui.InputEvent) bool {
 					if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
+						if props.RightOverlayWidth == 0 && strings.TrimSpace(props.ActiveCommentThreadID) != "" {
+							e.notifyActiveComment("")
+						}
 						e.focusTrailingEditableBlock(props)
 						return true
 					}
@@ -1004,7 +1025,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 				// accurate multi-line heights on Frame 1 before paint populates ContentHeight().
 				estOuterW := float32(0)
 				if useMarginRail {
-					estOuterW = docMainW
+					estOuterW = paperOuterW
 				} else if sb := sc.Bounds(); sb.W > 0 {
 					estOuterW = sb.W - outerPadL - outerPadR
 				} else if winW, _ := c.Size(); winW > 0 {
@@ -1040,14 +1061,14 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 				if useMarginRail {
 					spreadRow := ui.Row(c).Key("editor-spread-row").FillWidth().Justify(ui.Center).AlignItems(ui.Stretch)
 					spreadRow.Children(func() {
-						docMainCol := ui.Column(c).Key("editor-doc-main-col").Width(docMainW).Shrink(0)
+						docMainCol := ui.Column(c).Key("editor-doc-main-col").Width(paperOuterW).Shrink(0)
 						docMainCol.Children(func() {
 							if props.Header != nil {
 								ui.Column(c).Key("editor-header-slot").FillWidth().AlignItems(ui.Start).Shrink(0).Children(func() {
 									props.Header(c)
 								})
 							}
-							renderPaperBlock(marginRightGap, docMainW, true)
+							renderPaperBlock(EditorTopHandleGutterWidth, paperOuterW, true)
 							if !props.ReadOnly {
 								bindBlankClick(ui.Box(c).Key("editor-blank-tail").FillWidth().Grow(1).MinHeight(tailMinH))
 							}
@@ -1057,7 +1078,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 								})
 							}
 						})
-						e.renderCommentMarginRail(c, docMainCol.Bounds().Y, marginCardW, marginThreads, props)
+						e.renderCommentMarginRail(c, docMainCol.Bounds().Y, marginCardW, railOverlapLeft, marginThreads, props)
 					})
 					return
 				}
@@ -1083,8 +1104,6 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 					padEnd := float32(0)
 					if useBalancedGutter {
 						padEnd = EditorTopHandleGutterWidth
-					} else if props.SidePeek && len(marginThreads) > 0 {
-						padEnd = 16
 					}
 					renderPaperBlock(padEnd, paperOuterW, false)
 					if !props.ReadOnly && sideW > 4 {

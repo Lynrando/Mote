@@ -234,3 +234,85 @@ func TestNoteBlocksLifecycleRevisionsAndUnknownMarkPreservation(t *testing.T) {
 		t.Fatalf("expected restored note to have original 2 blocks, got %d", afterRestoreBlocks.BlockCount)
 	}
 }
+
+func TestNoteBlocksHTMLBlockLifecycleAndSearch(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := setupBlocksService(t)
+
+	note, err := svc.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "Agent Dashboard",
+		Content: "# Overview\n\nIntro prose.",
+	})
+	if err != nil {
+		t.Fatalf("CreateNote: %v", err)
+	}
+
+	// 1. Insert structured htmlBlock (using "html" alias) and a 2-column layout.
+	insRes, err := svc.InsertNoteBlocks(ctx, note.ID, noteops.InsertBlocksInput{
+		Position: "end",
+		Blocks: []noteops.BlockSpecInput{
+			{Type: "html", HTML: "<!-- mote:html -->\n<div class='kpi'><h3>Weekly ARR</h3><p>$95,000</p></div>\n<!-- /mote:html -->"},
+			{Type: "columns2"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("InsertNoteBlocks(html): %v", err)
+	}
+	if len(insRes.Inserted) != 2 || insRes.Inserted[0].Type != "htmlBlock" {
+		t.Fatalf("expected htmlBlock inserted, got %+v", insRes.Inserted)
+	}
+	htmlBlkID := insRes.Inserted[0].ID
+	if gotHTML, _ := insRes.Inserted[0].Attrs["html"].(string); strings.Contains(gotHTML, "<!-- mote:html -->") || !strings.Contains(gotHTML, "$95,000") {
+		t.Fatalf("expected unwrapped html attr, got %q", gotHTML)
+	}
+	if !strings.Contains(insRes.Inserted[0].Text, "Weekly ARR") || !strings.Contains(insRes.Inserted[0].Text, "$95,000") {
+		t.Fatalf("expected plain text extracted for htmlBlock, got %q", insRes.Inserted[0].Text)
+	}
+
+	// 2. Update htmlBlock in-place via HTML field.
+	updatedHTML := `<style>.m{color:red}</style><section><h2>Monthly ARR</h2><p>$420,000</p></section><script>var secretToken=1;</script>`
+	updRes, err := svc.UpdateNoteBlock(ctx, note.ID, htmlBlkID, noteops.UpdateBlockInput{
+		HTML: &updatedHTML,
+	})
+	if err != nil {
+		t.Fatalf("UpdateNoteBlock(html): %v", err)
+	}
+	if updRes.Block == nil || updRes.Block.Type != "htmlBlock" {
+		t.Fatalf("expected updated htmlBlock, got %+v", updRes.Block)
+	}
+	if !strings.Contains(updRes.Block.Text, "$420,000") || strings.Contains(updRes.Block.Text, "secretToken") {
+		t.Fatalf("expected updated visible plain text without script noise, got %q", updRes.Block.Text)
+	}
+
+	// 3. Attach a block-level comment directly to the htmlBlock and move htmlBlock inside column 1.
+	thread, err := svc.CreateCommentThread(ctx, noteops.CreateCommentInput{
+		NoteID:  note.ID,
+		Scope:   "block",
+		BlockID: htmlBlkID,
+		Body:    "Switch this KPI card to a bar chart",
+	})
+	if err != nil {
+		t.Fatalf("CreateCommentThread on htmlBlock: %v", err)
+	}
+	if thread.BlockID != htmlBlkID {
+		t.Fatalf("expected comment bound to %q, got %q", htmlBlkID, thread.BlockID)
+	}
+
+	moveRes, err := svc.MoveNoteBlock(ctx, note.ID, htmlBlkID, "3.1", "inside")
+	if err != nil {
+		t.Fatalf("MoveNoteBlock htmlBlock into column 1: %v", err)
+	}
+	if moveRes.Block == nil || moveRes.Block.Type != "htmlBlock" {
+		t.Fatalf("expected moved htmlBlock, got %+v", moveRes.Block)
+	}
+
+	// 4. Full-text search indexes visible text inside htmlBlock, not <script> code.
+	hits, err := svc.SearchNotes(ctx, noteops.SearchNotesInput{Query: "Monthly ARR"})
+	if err != nil || hits == nil || len(hits.Notes) == 0 {
+		t.Fatalf("expected FTS search to match htmlBlock visible text; err=%v hits=%+v", err, hits)
+	}
+	noiseHits, err := svc.SearchNotes(ctx, noteops.SearchNotesInput{Query: "secretToken"})
+	if err != nil || (noiseHits != nil && len(noiseHits.Notes) != 0) {
+		t.Fatalf("expected script content excluded from FTS search; err=%v hits=%+v", err, noiseHits)
+	}
+}

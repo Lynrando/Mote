@@ -191,6 +191,7 @@ type App struct {
 	peekNoteComments        []model.CommentThread
 	peekNoteCommentsID      string
 	activeCommentThreadID   string
+	hoveredDrawerCommentID  string
 	pageCommentComposerOpen bool
 	pageCommentNoteID       string
 	pageCommentDraft        string
@@ -204,6 +205,10 @@ type App struct {
 	drawerEditMsgDraft      string
 	drawerEditMsgFocus      bool
 	tbCommentsBtnPressed    bool
+
+	// --- On-Demand Sandboxed HTML Block Renderer (bound by main desktop window) ---
+	htmlRendererMu   sync.RWMutex
+	mainHTMLRenderer func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool
 
 	// --- Command & Search Dialog (⌘K / ⌘J) ---
 	searchOpen             bool
@@ -314,7 +319,9 @@ func NewApp(st *state.AppState) *App {
 	a.noteEditor = editor.New(a.buildEditorDeps())
 	a.peekEditor = editor.New(a.buildEditorDeps())
 	a.historyPreviewEditor = editor.New(a.buildEditorDeps())
-	a.qnEditor = editor.New(a.buildEditorDeps())
+	qnDeps := a.buildEditorDeps()
+	qnDeps.RenderHTMLBlock = nil
+	a.qnEditor = editor.New(qnDeps)
 	a.qnEditor.SetDocument(a.quickNoteDraftID(), tiptap.EmptyDocBytes())
 	a.qnFocusBody = true
 	a.loadQuickNoteDraft()
@@ -1446,6 +1453,7 @@ func (a *App) MainView(c *ui.Context) {
 
 	// Synchronize internal/theme state (dark mode, opaque window, UI font scale, glass vibrancy).
 	a.st.ApplyTheme(c)
+	design.ApplyThemeScrollbar(c)
 	theme.SetNativeHeaderSupported(c.Vibrancy())
 
 	a.applyPendingExternalNoteReload()
@@ -2640,6 +2648,13 @@ func (a *App) saveFileWithDialog(defaultName string, data []byte, filterName str
 	}()
 }
 
+// SetMainHTMLRenderer binds the main desktop window's on-demand sandboxed HTML block renderer.
+func (a *App) SetMainHTMLRenderer(fn func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool) {
+	a.htmlRendererMu.Lock()
+	a.mainHTMLRenderer = fn
+	a.htmlRendererMu.Unlock()
+}
+
 // --- Shared Editor Deps Builder ---
 
 func (a *App) buildEditorDeps() contracts.BlockEditorDeps {
@@ -2647,6 +2662,15 @@ func (a *App) buildEditorDeps() contracts.BlockEditorDeps {
 		Renderer:      a.renderer,
 		Now:           a.templateNow,
 		GetBlobBitmap: a.st.GetBlobBitmap,
+		RenderHTMLBlock: func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool {
+			a.htmlRendererMu.RLock()
+			fn := a.mainHTMLRenderer
+			a.htmlRendererMu.RUnlock()
+			if fn == nil {
+				return false
+			}
+			return fn(c, slotKey, rawHTML, width, dark)
+		},
 		OnOpenNoteLink: func(targetID, label, heading string) {
 			a.handleOpenNoteLink(targetID, label, heading)
 		},

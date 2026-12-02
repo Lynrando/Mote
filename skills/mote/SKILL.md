@@ -25,7 +25,7 @@ Operate the user's local Mote knowledge base cleanly via the `mote` CLI (or the 
 
 ## 2. Core Guardrails
 
-- **Prefer surgical block edits over full-note overwrites**: Notes with callouts, multi-column layouts, tables, LaTeX, Mermaid, inline comments, or embedded boards/collections should be inspected with `mote block ls <note> --json` and mutated via `mote block update|insert|append|convert|move|rm`. Use `mote update <id>` (which automatically records a revision snapshot) only when replacing the full Markdown body, and `mote append <id>` to add to the end.
+- **Prefer surgical block edits over full-note overwrites**: Notes with callouts, multi-column layouts, tables, LaTeX, Mermaid, rendered HTML blocks (`htmlBlock`), inline comments, or embedded boards/collections should be inspected with `mote block ls <note> --json` and mutated via `mote block update|insert|append|convert|move|rm`. HTML blocks render directly as live theme-aware visual previews (`--mote-fg`, `--mote-muted`, `--mote-card`, `--mote-border`, `--mote-accent`, `color-scheme: light dark`) using `<!-- mote:html -->...<!-- /mote:html -->` in Markdown or `type: "html"` in CLI/MCP, and users can attach block-level comments for iterative agent updates. Use `mote update <id>` (which automatically records a revision snapshot) only when replacing the full Markdown body, and `mote append <id>` to add to the end.
 - **Pipe multi-line or dash-prefixed Markdown via stdin**: For `add`, `update`, `append`, or `collection row add`, pass `--file -` with a heredoc (`<<'EOF'`) so leading `- `, `---`, quotes, and code fences are never parsed as flags.
 - **Pass tags via `--tag` / top-level `tags` field for clean bodies**: Mote extracts inline `#tags` from Markdown while preserving original body text verbatim. When importing or authoring structured notes/records, pass tags via `--tag` (CLI) or the top-level `tags` array (MCP) instead of appending trailing `#tag` lines to the Markdown body.
 - **Short IDs & human refs work everywhere**: Notes, collections, views, properties, templates, boards, elements, comments, and revisions accept unambiguous short UUID prefixes (e.g. 8 chars); folders accept paths (`"Work/Backend"`); collections, templates, and boards also resolve by name.
@@ -65,8 +65,17 @@ mote rm <id-prefix> && mote restore <id-prefix>
 mote block ls <note-ref> --json
 mote block get <note-ref> <block-id-or-path> --json
 mote block append <note-ref> "## Next Steps" --json
+mote block append <note-ref> --type html --file - --json <<'EOF'
+<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:12px">
+  <div style="padding:12px;border:1px solid var(--mote-border);border-radius:10px;background:var(--mote-card)">
+    <div style="color:var(--mote-muted);font-size:12px">MRR</div>
+    <div style="font-size:22px;font-weight:700">$48.2K</div>
+  </div>
+</div>
+EOF
 mote block insert <note-ref> --target <block-ref> --pos after "Paragraph text" --json
 mote block update <note-ref> <block-ref> "Updated text" --json
+mote block update <note-ref> <block-ref> --html '<div>Updated preview</div>' --json
 mote block convert <note-ref> <block-ref> callout --variant info --emoji "💡" --json
 mote block move <note-ref> <block-ref> --target <dest-ref> --pos before --json
 mote block rm <note-ref> <block-ref> --json

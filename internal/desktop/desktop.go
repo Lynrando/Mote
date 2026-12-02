@@ -50,6 +50,7 @@ type Options struct {
 	SettingsStore  *config.DesktopSettingsStore
 	AppState            *state.AppState
 	MainView            func(c *ui.Context)
+	BindMainHTMLRenderer func(fn func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool)
 	QuickNoteView       func(c *ui.Context)
 	BindQuickNoteCloser func(closeWin func())
 	OnQuickNoteShown    func()
@@ -596,12 +597,30 @@ func Run(opts Options) error {
 	quickNoteViewFn := opts.QuickNoteView
 
 	var (
-		shutdownOnce sync.Once
-		pinnedMgr    *PinnedWindowManager
-		extMDMgr     *ExternalMDWindowManager
+		mu              sync.Mutex
+		mainWin         *mygo.Window
+		mainHTMLPool    *HTMLBlockPool
+		quickWin        *mygo.Window
+		tray            *mygo.Tray
+		unsubTheme      func()
+		lastThemeSource mygo.ThemeSource
+		trayAvailable   atomic.Bool
+		quitting        atomic.Bool
+		hasDock         = runtime.GOOS == "darwin"
+		shortcutMgr     = NewShortcutManager(mygoShortcutBackend{})
+		shutdownOnce    sync.Once
+		pinnedMgr       *PinnedWindowManager
+		extMDMgr        *ExternalMDWindowManager
 	)
 	shutdown := func() {
 		shutdownOnce.Do(func() {
+			mu.Lock()
+			hp := mainHTMLPool
+			mainHTMLPool = nil
+			mu.Unlock()
+			if hp != nil {
+				hp.Close()
+			}
 			if extMDMgr != nil {
 				extMDMgr.Shutdown()
 			}
@@ -625,19 +644,6 @@ func Run(opts Options) error {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return nil
 	}
-
-	var (
-		mu              sync.Mutex
-		mainWin         *mygo.Window
-		quickWin        *mygo.Window
-		tray            *mygo.Tray
-		unsubTheme      func()
-		lastThemeSource mygo.ThemeSource
-		trayAvailable   atomic.Bool
-		quitting        atomic.Bool
-		hasDock         = runtime.GOOS == "darwin"
-		shortcutMgr     = NewShortcutManager(mygoShortcutBackend{})
-	)
 
 	syncNativeThemeSource := func() {
 		src := ThemeSourceForMode(appState.Prefs().ThemeMode)
@@ -663,10 +669,25 @@ func Run(opts Options) error {
 			return existing
 		}
 
+		var pool *HTMLBlockPool
 		w := mygo.NewWindow(BuildMainWindowOptions(ui.View(func(c *ui.Context) {
+			if pool != nil {
+				pool.BeginFrame()
+			}
 			mainViewFn(c)
+			if pool != nil {
+				pool.EndFrame()
+			}
 			syncNativeThemeSource()
 		})))
+		pool = NewHTMLBlockPool(w, func() {
+			if !w.IsDestroyed() {
+				w.Invalidate()
+			}
+		})
+		if opts.BindMainHTMLRenderer != nil {
+			opts.BindMainHTMLRenderer(pool.RenderBlock)
+		}
 		if err := w.SetIcon(assets.AppIconPNG()); err != nil {
 			logger.Debug("failed to set main window icon", "error", err)
 		}
@@ -691,21 +712,34 @@ func Run(opts Options) error {
 			}
 			cur := settingsStore.Get()
 			if ShouldHideOnClose(cur.HideOnClose, quitting.Load(), trayAvailable.Load(), hasDock) {
+				if pool != nil {
+					pool.DestroyAllLive()
+				}
 				e.PreventDefault()
 				w.Hide()
 			}
 		})
 		w.OnClosed(func() {
 			unsubInv()
+			if pool != nil {
+				pool.Close()
+			}
 			theme.SetFullscreen(false)
 			mu.Lock()
 			if mainWin == w {
 				mainWin = nil
+				if mainHTMLPool == pool {
+					mainHTMLPool = nil
+					if opts.BindMainHTMLRenderer != nil {
+						opts.BindMainHTMLRenderer(nil)
+					}
+				}
 			}
 			mu.Unlock()
 		})
 		mu.Lock()
 		mainWin = w
+		mainHTMLPool = pool
 		mu.Unlock()
 		return w
 	}

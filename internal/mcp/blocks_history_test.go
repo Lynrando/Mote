@@ -230,3 +230,47 @@ func TestMCPBlocksRevisionsFoldersAndTemplatesEndToEnd(t *testing.T) {
 		t.Fatalf("expected delete_template deleted=true, got %+v", delTpl)
 	}
 }
+
+func TestMCPHTMLBlockInsertAndUpdate(t *testing.T) {
+	h, _ := setupMCPHandler(t)
+	rec, initResp := postMCP(t, h, "", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "initialize",
+		"params":  map[string]any{"protocolVersion": mcp.ProtocolVersionLatest},
+	})
+	if initResp.Error != nil {
+		t.Fatalf("initialize error: %+v", initResp.Error)
+	}
+	sid := rec.Header().Get(mcp.HeaderSessionID)
+
+	created := callBlocksMCPTool(t, h, sid, 2, "create_note", map[string]any{
+		"title":    "MCP HTML Widget Note",
+		"markdown": "Intro line",
+	})
+	noteID, _ := created["id"].(string)
+
+	ins := callBlocksMCPTool(t, h, sid, 3, "insert_note_blocks", map[string]any{
+		"note_id":  noteID,
+		"position": "end",
+		"block": map[string]any{
+			"type": "html",
+			"html": `<div><h2>Launch Readiness</h2><p>Green</p></div>`,
+		},
+	})
+	blk, _ := ins["block"].(map[string]any)
+	if blk == nil || blk["type"] != "htmlBlock" {
+		t.Fatalf("expected htmlBlock inserted via MCP, got %+v", ins)
+	}
+	blkID, _ := blk["id"].(string)
+
+	upd := callBlocksMCPTool(t, h, sid, 4, "update_note_block", map[string]any{
+		"note_id":   noteID,
+		"block_ref": blkID,
+		"html":      `<div><h2>Launch Readiness</h2><p>Shipped</p></div>`,
+	})
+	updBlk, _ := upd["block"].(map[string]any)
+	if updBlk == nil || !strings.Contains(updBlk["text"].(string), "Shipped") {
+		t.Fatalf("expected updated htmlBlock text containing Shipped, got %+v", upd)
+	}
+}

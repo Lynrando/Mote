@@ -7,10 +7,10 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Mote scrollbar geometry and tone constants (matching src/design/scroll.rs).
+// Mote scrollbar geometry and tone constants.
 const (
-	ScrollThumb float32 = 7
-	ScrollPad   float32 = 1
+	ScrollThumb float32 = 6
+	ScrollPad   float32 = 2
 	ScrollBarW  float32 = 10
 	ScrollMin   float32 = 24
 	ScrollLane  float32 = ScrollPad + ScrollThumb // 8
@@ -52,10 +52,11 @@ func ScrollRoomFor(inset float32) float32 {
 	return room
 }
 
-// ScrollThumbTone computes the scrollbar thumb color for tone in [0, 1]
+// ScrollThumbTone computes the translucent scrollbar thumb color for tone in [0, 1]
 // (0 = rest, 0.5 = hover, 1 = held/drag) and opacity alpha in [0, 1].
-// Light mode interpolates ColorBorder -> ColorRing; dark mode uses
-// ColorForeground at 10% -> 35%.
+// Both Light and Dark modes use translucent ColorForeground so scrollbars share identical
+// perceived contrast across white paper, frosted sky-blue Glass sidebars, Minimal stone
+// sidebars, cards, and drawers.
 func ScrollThumbTone(tone, alpha float32) ui.Color {
 	if tone < 0 {
 		tone = 0
@@ -68,9 +69,9 @@ func ScrollThumbTone(tone, alpha float32) ui.Color {
 		alpha = 1
 	}
 	if theme.Dark() {
-		return Alpha(ColorForeground(), (0.10+0.25*tone)*alpha)
+		return Alpha(ColorForeground(), (0.16+0.26*tone)*alpha)
 	}
-	return Alpha(mixColor(ColorBorder(), ColorRing(), tone), alpha)
+	return Alpha(ColorForeground(), (0.14+0.28*tone)*alpha)
 }
 
 // ScrollSolidTone returns an opaque thumb color composited over ColorBackground
@@ -113,4 +114,16 @@ func ApplyScrollbarCorners(el ui.Element, topR, bottomR float32) ui.Element {
 	return el.
 		ScrollbarStyle(ScrollbarStyle(topR)).
 		ScrollbarInsets(ScrollEndsFor(topR), ScrollPad, ScrollEndsFor(bottomR), ScrollPad)
+}
+
+// ApplyThemeScrollbar installs Mote's unified scrollbar style on the active ui.Context theme
+// so every scroll container (including nested text areas and horizontal scrollers) shares the
+// same thumb width, radius, and translucent contrast by default.
+func ApplyThemeScrollbar(c *ui.Context) {
+	if c == nil {
+		return
+	}
+	if t := c.Theme(); t != nil {
+		t.ScrollbarStyle = ScrollbarStyle(0)
+	}
 }

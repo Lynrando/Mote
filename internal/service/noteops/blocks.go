@@ -68,6 +68,7 @@ type BlockSpecInput struct {
 	Language       string             `json:"language,omitempty"`
 	Code           string             `json:"code,omitempty"`
 	Latex          string             `json:"latex,omitempty"`
+	HTML           string             `json:"html,omitempty"`
 	Variant        string             `json:"variant,omitempty"`
 	Emoji          string             `json:"emoji,omitempty"`
 	Hue            string             `json:"hue,omitempty"`
@@ -107,6 +108,7 @@ type UpdateBlockInput struct {
 	Content  *string        `json:"content,omitempty"`
 	Markdown *string        `json:"markdown,omitempty"`
 	Latex    *string        `json:"latex,omitempty"`
+	HTML     *string        `json:"html,omitempty"`
 	Code     *string        `json:"code,omitempty"`
 	Language *string        `json:"language,omitempty"`
 	Level    *int           `json:"level,omitempty"`
@@ -153,7 +155,7 @@ func isKnownDocBlockType(t string) bool {
 		"bulletList", "orderedList", "listItem", "taskList", "taskItem",
 		"blockquote", "callout", "codeBlock", "horizontalRule",
 		"table", "tableRow", "tableHeader", "tableCell",
-		"blockMath", "moteImage", "moteAttachment", "moteWhiteboard", "moteCollection",
+		"blockMath", "htmlBlock", "moteImage", "moteAttachment", "moteWhiteboard", "moteCollection",
 		"columnList", "column":
 		return true
 	default:
@@ -529,6 +531,9 @@ func extractDocBlockText(n *docBlockNode) string {
 	case "blockMath":
 		s, _ := n.Attrs["latex"].(string)
 		return s
+	case "htmlBlock":
+		s, _ := n.Attrs["html"].(string)
+		return tiptap.ExtractHTMLPlainText(s)
 	case "moteImage":
 		s, _ := n.Attrs["caption"].(string)
 		return s
@@ -1352,6 +1357,8 @@ func normalizeBlockKindAlias(raw string, explicitLevel int) (kind string, level 
 		return "mermaid", 0, 0
 	case "blockmath", "math", "math-block", "math_block", "equation":
 		return "blockMath", 0, 0
+	case "htmlblock", "html", "html-block", "html_block":
+		return "htmlBlock", 0, 0
 	case "table":
 		return "table", 0, 0
 	case "horizontalrule", "divider", "hr", "horizontal-rule", "horizontal_rule":
@@ -1604,6 +1611,17 @@ func (s *Service) buildDocBlocksFromSpec(ctx context.Context, ws *workspaceSnaps
 		return []*docBlockNode{{
 			Type:  "blockMath",
 			Attrs: map[string]any{"latex": latex},
+		}}, "", nil
+
+	case "htmlBlock":
+		rawHTML := sp.HTML
+		if rawHTML == "" {
+			rawHTML = bodyText
+		}
+		rawHTML = tiptap.StripMoteHTMLDelimiters(rawHTML)
+		return []*docBlockNode{{
+			Type:  "htmlBlock",
+			Attrs: map[string]any{"html": rawHTML},
 		}}, "", nil
 
 	case "horizontalRule":
@@ -1996,6 +2014,18 @@ func applyUpdateToBlockNode(loc *docBlockLoc, in UpdateBlockInput) (string, erro
 		}
 		if src != nil {
 			n.Attrs["latex"] = stripDisplayMathDelimiters(*src)
+		}
+
+	case "htmlBlock":
+		src := in.HTML
+		if src == nil {
+			src = textInput
+		}
+		if src != nil {
+			if n.Attrs == nil {
+				n.Attrs = map[string]any{}
+			}
+			n.Attrs["html"] = tiptap.StripMoteHTMLDelimiters(*src)
 		}
 
 	case "callout":
@@ -2497,6 +2527,18 @@ func convertDocBlockAt(loc *docBlockLoc, targetType string, extraAttrs map[strin
 		reps = []*docBlockNode{{
 			Type:  "blockMath",
 			Attrs: map[string]any{"id": origID, "latex": strings.TrimSpace(plainAll)},
+		}}
+
+	case "htmlBlock":
+		rawHTML := plainAll
+		if src.Type == "htmlBlock" {
+			if existing, _ := src.Attrs["html"].(string); existing != "" {
+				rawHTML = existing
+			}
+		}
+		reps = []*docBlockNode{{
+			Type:  "htmlBlock",
+			Attrs: map[string]any{"id": origID, "html": tiptap.StripMoteHTMLDelimiters(rawHTML)},
 		}}
 
 	case "horizontalRule":

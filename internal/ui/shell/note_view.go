@@ -844,7 +844,12 @@ func (a *App) renderNoteView(
 						PageWidth:             pageWidth,
 						PaperWidth:            int(colMaxW),
 						CommentThreads:        noteComments,
-						ActiveCommentThreadID: a.activeCommentThreadID,
+						ActiveCommentThreadID: func() string {
+							if a.commentsDrawerOpen && a.hoveredDrawerCommentID != "" {
+								return a.hoveredDrawerCommentID
+							}
+							return a.activeCommentThreadID
+						}(),
 						RightOverlayWidth: func() float32 {
 							if a.commentsDrawerOpen || a.historyOpen {
 								return CommentsDrawerW + 8

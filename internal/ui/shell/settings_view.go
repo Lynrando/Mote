@@ -212,7 +212,7 @@ func (a *App) renderSettingsView(c *ui.Context) {
 	trashCount := len(deletedDocs) + len(snap.DeletedFolders) + len(snap.DeletedDatabases)
 
 	sc := ui.Scroll(c).Key("settings-scroll-" + sec).Fill()
-	design.ApplyScrollbar(sc, 0)
+	design.ApplyScrollbarCorners(sc, 0, design.ScrollWindowR)
 	sc.Children(func() {
 		ui.Column(c).Key("mote-settings-root").
 			FillWidth().

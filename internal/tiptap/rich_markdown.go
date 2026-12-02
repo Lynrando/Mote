@@ -83,6 +83,24 @@ func tryParseRichBlock(lines []string, i int, resolveImage ImageResolver) ([]any
 		return nil, i, false
 	}
 
+	// 0. Rendered HTML block: <!-- mote:html --> ... <!-- /mote:html -->
+	if IsMoteHTMLOpenLine(trimmed) {
+		var htmlLines []string
+		j := i + 1
+		for j < len(lines) {
+			if IsMoteHTMLCloseLine(strings.TrimSpace(lines[j])) {
+				j++
+				break
+			}
+			htmlLines = append(htmlLines, lines[j])
+			j++
+		}
+		return []any{map[string]any{
+			"type":  "htmlBlock",
+			"attrs": map[string]any{"html": strings.Join(htmlLines, "\n")},
+		}}, j, true
+	}
+
 	// 1. Container directives: ::: columns / ::: toggle / ::: collection / ::: whiteboard
 	if colons := countLeadingChar(trimmed, ':'); colons >= 3 {
 		if blk, nextIdx, ok := tryParseDirectiveBlock(lines, i, colons, resolveImage); ok {
@@ -395,6 +413,7 @@ func parseColumnsDirective(lines []string, startIdx, outerColons int, resolveIma
 	var cur *parsedCol
 	inCodeFence := false
 	codeFenceTicks := 0
+	inMoteHTML := false
 	nestedFenceDepth := 0
 	explicitColCloseUsed := false
 	implicitDividerUsed := false
@@ -410,6 +429,28 @@ func parseColumnsDirective(lines []string, startIdx, outerColons int, resolveIma
 	for i < len(lines) {
 		rawLine := lines[i]
 		t := strings.TrimSpace(rawLine)
+
+		// Track rendered HTML blocks so `:::`, `---`, or fences inside htmlBlock never terminate columns.
+		if !inCodeFence {
+			if !inMoteHTML && IsMoteHTMLOpenLine(t) {
+				inMoteHTML = true
+				if cur != nil {
+					cur.lines = append(cur.lines, rawLine)
+				}
+				i++
+				continue
+			}
+			if inMoteHTML {
+				if IsMoteHTMLCloseLine(t) {
+					inMoteHTML = false
+				}
+				if cur != nil {
+					cur.lines = append(cur.lines, rawLine)
+				}
+				i++
+				continue
+			}
+		}
 
 		// Track fenced code blocks so `:::` inside code blocks never terminates columns.
 		if strings.HasPrefix(t, "```") {
@@ -646,10 +687,25 @@ func normalizeColumnWidthsPct(n int, get func(int) (float64, bool)) []float64 {
 func collectFencedDirectiveBody(lines []string, startIdx, openColons int) ([]string, int, bool) {
 	inCode := false
 	codeTicks := 0
+	inMoteHTML := false
 	depth := 1
 	var body []string
 	for i := startIdx; i < len(lines); i++ {
 		t := strings.TrimSpace(lines[i])
+		if !inCode {
+			if !inMoteHTML && IsMoteHTMLOpenLine(t) {
+				inMoteHTML = true
+				body = append(body, lines[i])
+				continue
+			}
+			if inMoteHTML {
+				if IsMoteHTMLCloseLine(t) {
+					inMoteHTML = false
+				}
+				body = append(body, lines[i])
+				continue
+			}
+		}
 		if strings.HasPrefix(t, "```") {
 			ticks := countLeadingChar(t, '`')
 			if !inCode {
@@ -781,6 +837,7 @@ func tryParseDetailsToggle(lines []string, startIdx int, resolveImage ImageResol
 	depth := 1
 	inCode := false
 	codeTicks := 0
+	inMoteHTML := false
 	var bodyLines []string
 	if afterSummary != "" {
 		bodyLines = append(bodyLines, afterSummary)
@@ -788,6 +845,20 @@ func tryParseDetailsToggle(lines []string, startIdx int, resolveImage ImageResol
 
 	for i := summaryLineIdx + 1; i < len(lines); i++ {
 		t := strings.TrimSpace(lines[i])
+		if !inCode {
+			if !inMoteHTML && IsMoteHTMLOpenLine(t) {
+				inMoteHTML = true
+				bodyLines = append(bodyLines, lines[i])
+				continue
+			}
+			if inMoteHTML {
+				if IsMoteHTMLCloseLine(t) {
+					inMoteHTML = false
+				}
+				bodyLines = append(bodyLines, lines[i])
+				continue
+			}
+		}
 		if strings.HasPrefix(t, "```") {
 			ticks := countLeadingChar(t, '`')
 			if !inCode {
@@ -1601,6 +1672,17 @@ func serializeMoteCollection(node *pmNode) string {
 		return fmt.Sprintf("::: collection id=%q title=%q :::", dbID, title)
 	}
 	return fmt.Sprintf("::: collection id=%q :::", dbID)
+}
+
+func serializeMoteHTMLBlock(node *pmNode) string {
+	raw, _ := node.Attrs["html"].(string)
+	raw = strings.ReplaceAll(raw, "\r\n", "\n")
+	raw = strings.ReplaceAll(raw, "\r", "\n")
+	raw = strings.TrimRight(raw, "\n")
+	if raw == "" {
+		return MoteHTMLOpenComment + "\n" + MoteHTMLCloseComment
+	}
+	return MoteHTMLOpenComment + "\n" + raw + "\n" + MoteHTMLCloseComment
 }
 
 // --- Rich Inline Extensions (noteLink metadata, highlight, underline, nested & unknown marks) ---

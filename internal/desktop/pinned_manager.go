@@ -50,6 +50,8 @@ type PinnedNoteHooks struct {
 	RegisterCloseCleanup func(fn func())
 	// Invalidate requests a repaint of this pinned note window.
 	Invalidate func()
+	// RenderHTMLBlock renders an htmlBlock inside this floating window's sandboxed WebView pool.
+	RenderHTMLBlock func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool
 }
 
 // PinnedWindow abstracts the subset of *mygo.Window used by PinnedWindowManager so the
@@ -218,6 +220,7 @@ type pinnedWindowEntry struct {
 	alwaysOnTop bool
 	lastTitle   string
 	win         PinnedWindow
+	htmlPool    *HTMLBlockPool
 	flushFn     func()
 	cleanupFn   func()
 	unsubInv    func()
@@ -315,7 +318,16 @@ func (m *PinnedWindowManager) PinNote(noteID string) {
 
 	x, y := ComputePinnedNotePosition(m.cfg.Driver.WorkArea(), slot)
 	winOpts := BuildPinnedNoteWindowOptions(id, title, x, y, ui.View(func(c *ui.Context) {
+		m.mu.Lock()
+		hp := entry.htmlPool
+		m.mu.Unlock()
+		if hp != nil {
+			hp.BeginFrame()
+		}
 		viewFn(c)
+		if hp != nil {
+			hp.EndFrame()
+		}
 		if m.cfg.OnAfterPaint != nil {
 			m.cfg.OnAfterPaint()
 		}
@@ -346,6 +358,13 @@ func (m *PinnedWindowManager) PinNote(noteID string) {
 		return
 	}
 	entry.win = w
+	if mw, ok := w.(*mygo.Window); ok {
+		entry.htmlPool = NewHTMLBlockPool(mw, func() {
+			if !mw.IsDestroyed() {
+				mw.Invalidate()
+			}
+		})
+	}
 	m.mu.Unlock()
 
 	if err := w.SetIcon(assets.AppIconPNG()); err != nil {
@@ -440,6 +459,15 @@ func (m *PinnedWindowManager) buildHooksForEntry(entry *pinnedWindowEntry) Pinne
 			if w != nil && !w.IsDestroyed() {
 				w.Invalidate()
 			}
+		},
+		RenderHTMLBlock: func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool {
+			m.mu.Lock()
+			hp := entry.htmlPool
+			m.mu.Unlock()
+			if hp == nil {
+				return false
+			}
+			return hp.RenderBlock(c, slotKey, rawHTML, width, dark)
 		},
 	}
 }
@@ -659,8 +687,13 @@ func (m *PinnedWindowManager) cleanupEntry(entry *pinnedWindowEntry) {
 	cleanup := entry.cleanupFn
 	entry.cleanupFn = nil
 	entry.flushFn = nil
+	hp := entry.htmlPool
+	entry.htmlPool = nil
 	m.mu.Unlock()
 
+	if hp != nil {
+		hp.Close()
+	}
 	if unsub != nil {
 		unsub()
 	}

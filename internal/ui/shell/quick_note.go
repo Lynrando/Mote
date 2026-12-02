@@ -143,7 +143,9 @@ func (a *App) quickNoteDraftID() string {
 
 func (a *App) ensureQuickNoteEditor() contracts.BlockEditorHandle {
 	if a.qnEditor == nil {
-		a.qnEditor = editor.New(a.buildEditorDeps())
+		qnDeps := a.buildEditorDeps()
+		qnDeps.RenderHTMLBlock = nil
+		a.qnEditor = editor.New(qnDeps)
 		a.wireNoteEditorDirectActions(a.qnEditor)
 		a.qnEditor.SetDocument(a.quickNoteDraftID(), tiptap.EmptyDocBytes())
 		a.qnFocusBody = true
@@ -266,6 +268,7 @@ func collectQuickNoteCollections(snap state.WorkspaceSnapshot) []model.Database 
 // destination picker (Home / Folder / Collection), inline tag chips, and frosted footer.
 func (a *App) QuickNoteView(c *ui.Context) {
 	a.st.ApplyTheme(c)
+	design.ApplyThemeScrollbar(c)
 	theme.SetNativeHeaderSupported(c.Vibrancy())
 
 	prefs := a.st.Prefs()

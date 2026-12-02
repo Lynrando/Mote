@@ -72,6 +72,7 @@ func runDesktop(args []string, initialMarkdownFiles []string, _ bool) error {
 		SettingsStore:        sess.settings,
 		AppState:             sess.appState,
 		MainView:             sess.app.MainView,
+		BindMainHTMLRenderer: sess.app.SetMainHTMLRenderer,
 		QuickNoteView:        sess.app.QuickNoteView,
 		BindQuickNoteCloser:  sess.app.SetQuickNoteCloser,
 		OnQuickNoteShown:     sess.app.PrepareQuickNoteForOpen,
@@ -97,6 +98,7 @@ func buildPinnedNoteViewFactory(nativeApp *shell.App) func(noteID string, hooks 
 			OpenInMainWindow:  hooks.OpenInMainWindow,
 			CloseWindow:       hooks.CloseWindow,
 			Invalidate:        hooks.Invalidate,
+			RenderHTMLBlock:   hooks.RenderHTMLBlock,
 		})
 		if hooks.RegisterFlush != nil {
 			hooks.RegisterFlush(sess.Flush)
@@ -117,6 +119,7 @@ func buildExternalMDViewFactory(nativeApp *shell.App) func(filePath string, hook
 			CloseWindow:          hooks.CloseWindow,
 			ForceCloseWindow:     hooks.ForceCloseWindow,
 			Invalidate:           hooks.Invalidate,
+			RenderHTMLBlock:      hooks.RenderHTMLBlock,
 		})
 		if hooks.RegisterCloseGuard != nil {
 			hooks.RegisterCloseGuard(sess.RequestClose)

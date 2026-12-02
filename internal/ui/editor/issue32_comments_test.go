@@ -454,3 +454,155 @@ func TestFindEnterNavigationCalloutGutterNoOverlapMarginRailAndHoverPreview(t *t
 			c1Acc.Bounds.Y, c1Acc.Bounds.H, c2Acc.Bounds.Y)
 	}
 }
+
+func TestMarginRailZeroJumpBlockHighlightAndNoDuplicateQuote(t *testing.T) {
+	nowMs := time.Now().UnixMilli()
+	p1 := &BlockNode{
+		ID:   "blk_zero_jump_1",
+		Type: "paragraph",
+		Inlines: []InlineNode{
+			{Type: "text", Text: "First line with "},
+			{Type: "text", Text: "inline phrase", Marks: []Mark{{Type: "comment", Attrs: map[string]any{"threadId": "th_zj1"}}}},
+			{Type: "text", Text: " right here."},
+		},
+	}
+	p2 := NewParagraphBlock("Second paragraph carrying a block-level comment.")
+	p2.ID = "blk_zero_jump_2"
+	p2.SetAttr("id", p2.ID)
+
+	threads := []model.CommentThread{
+		{
+			ID: "th_zj1", NoteID: "note_zj", Scope: model.CommentScopeInline,
+			BlockID: p1.ID, QuoteText: "UNIQUE_UNRENDERED_QUOTE_SNIPPET",
+			CreatedAt: nowMs, UpdatedAt: nowMs,
+			Messages: []model.CommentMessage{
+				{ID: "m_zj1", ThreadID: "th_zj1", Author: "You", Body: "Inline note alpha", CreatedAt: nowMs},
+			},
+		},
+		{
+			ID: "th_zj2", NoteID: "note_zj", Scope: model.CommentScopeBlock,
+			BlockID: p2.ID,
+			CreatedAt: nowMs + 1, UpdatedAt: nowMs + 1,
+			Messages: []model.CommentMessage{
+				{ID: "m_zj2", ThreadID: "th_zj2", Author: "You", Body: "Block note beta", CreatedAt: nowMs + 1},
+			},
+		},
+	}
+
+	activeID := ""
+	ed := New(contracts.BlockEditorDeps{
+		OnActiveCommentChange: func(tid string) {
+			activeID = tid
+		},
+	})
+	ed.SetDocument("note_zj", EncodeDocument(&DocumentAST{Blocks: []*BlockNode{p1, p2}}))
+	renderProps := func() contracts.BlockEditorProps {
+		return contracts.BlockEditorProps{
+			NoteID:                "note_zj",
+			PaperWidth:            contracts.WidthStandard,
+			CommentThreads:        threads,
+			ActiveCommentThreadID: activeID,
+		}
+	}
+
+	// Capture baseline amber pixels on p2's region BEFORE adding the block comment.
+	ttBase := ui.NewTesterWith(func(c *ui.Context) {
+		p := renderProps()
+		p.CommentThreads = threads[:1]
+		theme.WithDark(false, func() { ed.Render(c, p) })
+	}, 1280, 720, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	ttBase.Frame()
+	ttBase.Frame()
+	p2BaseRect, okP2Base := findAccessBlock(ttBase, "paragraph", 1)
+	if !okP2Base {
+		t.Fatal("expected second paragraph in baseline tester")
+	}
+	countRegionAmber := func(img *image.RGBA, r ui.Rect) int {
+		if img == nil {
+			return 0
+		}
+		b := img.Bounds()
+		x0 := max(b.Min.X, int(r.X)-8)
+		x1 := min(b.Max.X, int(r.X+r.W)+12)
+		y0 := max(b.Min.Y, int(r.Y)-6)
+		y1 := min(b.Max.Y, int(r.Y+r.H)+6)
+		cnt := 0
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				off := img.PixOffset(x, y)
+				rd, gr, bl := img.Pix[off], img.Pix[off+1], img.Pix[off+2]
+				if rd >= 200 && gr >= 135 && int(rd)-int(bl) >= 25 && int(gr)-int(bl) >= 15 {
+					cnt++
+				}
+			}
+		}
+		return cnt
+	}
+	baseP2Amber := countRegionAmber(ttBase.Image(), p2BaseRect)
+
+	// Now render with BOTH inline comment (th_zj1) and block comment (th_zj2).
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		theme.WithDark(false, func() { ed.Render(c, renderProps()) })
+	}, 1280, 720, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	tt.Frame()
+	tt.Frame()
+	tt.Frame()
+
+	// 1. Verify redundant QuoteText is NOT rendered inside the inline comment card!
+	if tt.HasText("UNIQUE_UNRENDERED_QUOTE_SNIPPET") {
+		t.Fatalf("expected inline comment card NOT to repeat QuoteText; texts=%v", tt.Texts())
+	}
+
+	// 2. Verify zero vertical jump and zero hover flicker across Card 1, gap boundary, lower half of Card 2, and active clicks!
+	c1, ok1 := tt.Access("Inline note alpha")
+	c2, ok2 := tt.Access("Block note beta")
+	if !ok1 || !ok2 {
+		t.Fatalf("expected both margin cards visible; texts=%v", tt.Texts())
+	}
+	origY1, origY2 := c1.Bounds.Y, c2.Bounds.Y
+
+	// Verify block comment on p2 already has subtle warm amber indicator at rest.
+	p2Rect, _ := findAccessBlock(tt, "paragraph", 1)
+	restP2Amber := countRegionAmber(tt.Image(), p2Rect)
+	if restP2Amber <= baseP2Amber {
+		t.Fatalf("expected block-level comment to render subtle warm amber indicator at rest (base=%d, rest=%d)", baseP2Amber, restP2Amber)
+	}
+
+	// Move across Card 1, mid-gap boundary, top of Card 2, lower half of Card 2, and click both cards.
+	probePoints := [][2]float32{
+		{c1.Bounds.X + 20, c1.Bounds.Y + 8},
+		{c1.Bounds.X + 20, (c1.Bounds.Y + c2.Bounds.Y) / 2},
+		{c2.Bounds.X + 20, c2.Bounds.Y + 4},
+		{c2.Bounds.X + 20, c2.Bounds.Y + c2.Bounds.H + 24},
+	}
+	for idx, pt := range probePoints {
+		tt.Move(pt[0], pt[1])
+		tt.Frame()
+		tt.Frame()
+		cur1, _ := tt.Access("Inline note alpha")
+		cur2, _ := tt.Access("Block note beta")
+		if absFloat32(cur1.Bounds.Y-origY1) > 0.5 || absFloat32(cur2.Bounds.Y-origY2) > 0.5 {
+			t.Fatalf("probe %d caused vertical jump: c1.Y %.1f->%.1f, c2.Y %.1f->%.1f",
+				idx, origY1, cur1.Bounds.Y, origY2, cur2.Bounds.Y)
+		}
+	}
+
+	// Click Card 2 (block comment) -> 0.0pt vertical jump AND bright warm amber highlight ring on p2!
+	tt.ClickAt(c2.Bounds.X+20, c2.Bounds.Y+8)
+	tt.Frame()
+	tt.Frame()
+	if activeID != "th_zj2" {
+		t.Fatalf("expected clicking Card 2 to activate th_zj2, got %q", activeID)
+	}
+	afterClick1, _ := tt.Access("Inline note alpha")
+	afterClick2, _ := tt.Access("Block note beta")
+	if absFloat32(afterClick1.Bounds.Y-origY1) > 0.5 || absFloat32(afterClick2.Bounds.Y-origY2) > 0.5 {
+		t.Fatalf("clicking Card 2 caused vertical jump: c1.Y %.1f->%.1f, c2.Y %.1f->%.1f",
+			origY1, afterClick1.Bounds.Y, origY2, afterClick2.Bounds.Y)
+	}
+	activeP2Amber := countRegionAmber(tt.Image(), p2Rect)
+	if activeP2Amber <= restP2Amber+30 {
+		t.Fatalf("expected active/hovered block comment card to draw bright amber highlight on target block (rest=%d, active=%d)",
+			restP2Amber, activeP2Amber)
+	}
+}

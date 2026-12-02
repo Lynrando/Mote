@@ -34,6 +34,7 @@ type PinnedNoteHooks struct {
 	OpenInMainWindow  func()
 	CloseWindow       func()
 	Invalidate        func()
+	RenderHTMLBlock   func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool
 }
 
 // PinnedNoteSession owns the independent editor, title buffer, autosave timer, toaster,
@@ -132,6 +133,7 @@ func (a *App) NewPinnedNoteSession(noteID string, hooks PinnedNoteHooks) *Pinned
 func (s *PinnedNoteSession) buildEditorDeps() contracts.BlockEditorDeps {
 	deps := s.app.buildEditorDeps()
 	deps.Invalidate = s.invalidate
+	deps.RenderHTMLBlock = s.hooks.RenderHTMLBlock
 	deps.OnBlockDeleted = func(label string, undo func()) {
 		if strings.TrimSpace(label) == "" {
 			label = "block"
@@ -963,6 +965,7 @@ func (s *PinnedNoteSession) View(c *ui.Context) {
 	if s.st != nil {
 		s.st.ApplyTheme(c)
 	}
+	design.ApplyThemeScrollbar(c)
 	theme.SetNativeHeaderSupported(c.Vibrancy())
 
 	s.applyPendingExternalReload()

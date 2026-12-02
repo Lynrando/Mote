@@ -235,3 +235,61 @@ func TestCLIBlocksHistoryFolderAndTemplateHTTPAndDirect(t *testing.T) {
 		t.Fatalf("expected RFC Spec removed from template ls, got:\n%s", tplAfterRm)
 	}
 }
+
+func TestCLIHTMLBlockAppendAndUpdateHTTPAndDirect(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	cfg := config.Defaults()
+	cfg.DataDir = dataDir
+	_ = cfg.Finalize()
+
+	store, err := sqlite.Open(ctx, cfg.DBPath())
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	defer store.Close()
+
+	ls, err := local.New(cfg.DataDir)
+	if err != nil {
+		t.Fatalf("local.New: %v", err)
+	}
+	broker := events.NewBroker()
+	noteSvc := noteops.NewService(store, broker)
+	srv := server.New(server.Dependencies{
+		Config:      cfg,
+		Store:       store,
+		Broker:      broker,
+		BlobService: blob.NewService(store, ls, cfg.MaxBlobBytes(), cfg.ThumbCacheDir(), cfg.ThumbCacheMB),
+		NoteOps:     noteSvc,
+		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Version:     "test",
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	note, err := noteSvc.CreateNote(ctx, noteops.CreateNoteInput{Title: "HTML CLI Note", Content: "Hello"})
+	if err != nil {
+		t.Fatalf("CreateNote: %v", err)
+	}
+
+	httpRunner := &cli.Runner{HTTPClient: ts.Client()}
+	appOut := execCLI(t, httpRunner, "--server", ts.URL, "block", "append", note.ShortID, "--type", "html", "--content", `<div><h3>Metrics</h3><p>99.9%</p></div>`, "--json")
+	var appRes noteops.NoteBlockMutationResult
+	if err := json.Unmarshal([]byte(appOut), &appRes); err != nil {
+		t.Fatalf("unmarshal append result: %v\n%s", err, appOut)
+	}
+	if appRes.Block == nil || appRes.Block.Type != "htmlBlock" {
+		t.Fatalf("expected htmlBlock from HTTP CLI append, got %+v", appRes.Block)
+	}
+
+	updOut := execCLI(t, httpRunner, "--server", ts.URL, "block", "update", note.ShortID, appRes.Block.ID, "--html", `<div><h3>Metrics</h3><p>99.99%</p></div>`, "--json")
+	if !strings.Contains(updOut, "99.99%") {
+		t.Fatalf("expected updated html in HTTP CLI output, got:\n%s", updOut)
+	}
+
+	directRunner := &cli.Runner{}
+	directOut := execCLI(t, directRunner, "--direct", "--data", dataDir, "block", "append", note.ShortID, "--html", `<section><p>Direct mode widget</p></section>`, "--json")
+	if !strings.Contains(directOut, `"type": "htmlBlock"`) && !strings.Contains(directOut, `"type":"htmlBlock"`) {
+		t.Fatalf("expected htmlBlock in --direct CLI mode, got:\n%s", directOut)
+	}
+}

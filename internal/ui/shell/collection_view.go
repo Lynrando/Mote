@@ -2443,7 +2443,7 @@ func (a *App) renderCollectionView(
 
 			// 3. Body (Flush full-width Table, List, Board, or Gallery)
 			sc := ui.Scroll(c).Key("col-scroll-" + db.ID).Grow(1).Shrink(1).MinHeight(0).FillWidth()
-			design.ApplyScrollbar(sc, 0)
+			design.ApplyScrollbarCorners(sc, 0, design.ScrollWindowR)
 			sc.Children(func() {
 				bottomPad := float32(48)
 				if len(cs.selectedRows) > 0 {
@@ -5157,6 +5157,7 @@ func (a *App) renderCollectionBoardView(
 
 		// Horizontal columns layout
 		colScroll := ui.ScrollHorizontal(c).Key("board-hscroll-" + activeView.ID).FillWidth()
+		design.ApplyScrollbar(colScroll, 0)
 		colScroll.Children(func() {
 			ui.Row(c).Gap(12).AlignItems(ui.Start).Padding(2, 2, 8, 2).Children(func() {
 				renderColumn := func(colKey, optID, label, colorName string, colRows []noteops.NoteSummary) {

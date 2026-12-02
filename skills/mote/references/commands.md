@@ -17,7 +17,7 @@ Consult this reference when you need exact flags, supported enum values, or MCP 
 Subcommands: `ls`, `get`, `append`, `insert`, `update`, `convert`, `move`, `rm`.
 
 - **Supported `--type` values**:
-  `paragraph`, `heading`, `toggleHeading`, `toggleBlock`, `bulletList`, `orderedList`, `taskList`, `blockquote`, `callout`, `codeBlock`, `mermaid`, `blockMath`, `table`, `horizontalRule`, `columnList`, `moteCollection`, `moteWhiteboard`.
+  `paragraph`, `heading`, `toggleHeading`, `toggleBlock`, `bulletList`, `orderedList`, `taskList`, `blockquote`, `callout`, `codeBlock`, `mermaid`, `blockMath`, `htmlBlock` (alias `html`), `table`, `horizontalRule`, `columnList`, `moteCollection`, `moteWhiteboard`.
 - **Position flags (`insert` / `move`)**:
   - `--target <block-id-or-path>` (e.g., `0`, `2.1`, or block ID from `mote block ls --json`)
   - `--pos <start|end|before|after|inside>` (`append` defaults to `end`; `insert` with `--target` defaults to `after`)
@@ -26,11 +26,12 @@ Subcommands: `ls`, `get`, `append`, `insert`, `update`, `convert`, `move`, `rm`.
   - Heading / toggle heading: `--level <1-4>`, `--open <true|false>`
   - Code / Mermaid: `--lang <go|ts|mermaid|...>`, `--code <source>`
   - Block math: `--latex <expr>`
+  - Rendered HTML block (pure-preview in Desktop, theme vars `--mote-bg/fg/muted/card/border/accent` + `color-scheme: light dark`): `--type html` or `--html <raw-html>` (or Markdown `<!-- mote:html -->...<!-- /mote:html -->`)
   - Callout: `--variant <info|tip|warn|note>`, `--emoji <char>`, `--hue <token>` (`update` only)
   - Task list: `--checked <true|false>`
   - Columns / table: `--cols <2-4>`, `--ratios <0.4,0.6>`
   - Embedded blocks: `--collection <col-ref>`, `--board <board-ref>`, `--title <text>`, `--height <px>` (`update` only)
-  - Body source: `--file <path>` (use `-` for stdin)
+  - Body source: `--content <text>`, `--file <path>` (use `-` for stdin)
 
 ## Collections (`mote collection` / `mote db`)
 

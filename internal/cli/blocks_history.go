@@ -153,28 +153,32 @@ func (r *Runner) runBlockInsertOrAppend(ctx context.Context, opts GlobalOptions,
 		colIndex   int
 		kind       string
 		level      int
-		lang       string
-		code       string
-		latex      string
-		cols       int
-		ratiosRaw  string
-		variant    string
-		emoji      string
-		openStr    string
-		checkedStr string
-		colRef     string
-		boardRef   string
-		title      string
-		filePath   string
+		lang        string
+		code        string
+		latex       string
+		htmlSrc     string
+		contentFlag string
+		cols        int
+		ratiosRaw   string
+		variant     string
+		emoji       string
+		openStr     string
+		checkedStr  string
+		colRef      string
+		boardRef    string
+		title       string
+		filePath    string
 	)
 	fs.StringVar(&targetRef, "target", "", "Target block ID or hierarchical path (e.g. 0, 2.1)")
 	fs.StringVar(&pos, "pos", "", "Insertion position (start|end|before|after|inside)")
 	fs.IntVar(&colIndex, "col-index", 0, "Target column index when inserting inside a columnList")
-	fs.StringVar(&kind, "type", "", "Structured block type (paragraph|heading|toggleHeading|toggleBlock|bulletList|orderedList|taskList|blockquote|callout|codeBlock|mermaid|blockMath|table|horizontalRule|columnList|moteCollection|moteWhiteboard)")
+	fs.StringVar(&kind, "type", "", "Structured block type (paragraph|heading|toggleHeading|toggleBlock|bulletList|orderedList|taskList|blockquote|callout|codeBlock|mermaid|blockMath|htmlBlock|table|horizontalRule|columnList|moteCollection|moteWhiteboard)")
 	fs.IntVar(&level, "level", 0, "Heading or toggleHeading level (1-4)")
 	fs.StringVar(&lang, "lang", "", "Code block language (e.g. go, ts, mermaid)")
 	fs.StringVar(&code, "code", "", "Code block source")
 	fs.StringVar(&latex, "latex", "", "Block math LaTeX expression")
+	fs.StringVar(&htmlSrc, "html", "", "Raw HTML content for rendered htmlBlock")
+	fs.StringVar(&contentFlag, "content", "", "Block content alias")
 	fs.IntVar(&cols, "cols", 0, "Column count (2-4) for multi-column block or table")
 	fs.StringVar(&ratiosRaw, "ratios", "", "Comma-separated column ratios (e.g. 0.4,0.6)")
 	fs.StringVar(&variant, "variant", "", "Callout variant (info|tip|warn|note)")
@@ -192,15 +196,18 @@ func (r *Runner) runBlockInsertOrAppend(ctx context.Context, opts GlobalOptions,
 	}
 	if fs.NArg() < 1 {
 		if isAppend {
-			return fmt.Errorf("usage: mote block append <note-ref> [markdown...] [--type <kind>] [--level N] [--lang ...] [--latex ...] [--cols 2|3] [--collection <ref>] [--board <ref>] [--file <path>] [--json]")
+			return fmt.Errorf("usage: mote block append <note-ref> [markdown...] [--type <kind>] [--level N] [--lang ...] [--latex ...] [--html ...] [--content ...] [--cols 2|3] [--collection <ref>] [--board <ref>] [--file <path>] [--json]")
 		}
-		return fmt.Errorf("usage: mote block insert <note-ref> --target <block-ref> [--pos before|after|inside] [markdown...] [--type <kind>] [--json]")
+		return fmt.Errorf("usage: mote block insert <note-ref> --target <block-ref> [--pos before|after|inside] [markdown...] [--type <kind>] [--html ...] [--json]")
 	}
 	noteRef := fs.Arg(0)
 
 	text, err := r.readPositionalOrFileContent(filePath, fs.Args()[1:])
 	if err != nil {
 		return err
+	}
+	if visited["content"] && text == "" {
+		text = contentFlag
 	}
 
 	ratios, err := parseFloatCSV(ratiosRaw)
@@ -229,6 +236,8 @@ func (r *Runner) runBlockInsertOrAppend(ctx context.Context, opts GlobalOptions,
 			inferredKind = "moteWhiteboard"
 		case visited["latex"]:
 			inferredKind = "blockMath"
+		case visited["html"]:
+			inferredKind = "htmlBlock"
 		case visited["cols"] || len(ratios) > 0:
 			inferredKind = "columnList"
 		case visited["lang"] || visited["code"]:
@@ -258,6 +267,7 @@ func (r *Runner) runBlockInsertOrAppend(ctx context.Context, opts GlobalOptions,
 			Language:     lang,
 			Code:         code,
 			Latex:        latex,
+			HTML:         htmlSrc,
 			Columns:      cols,
 			Cols:         cols,
 			Ratios:       ratios,
@@ -319,21 +329,25 @@ func (r *Runner) runBlockUpdate(ctx context.Context, opts GlobalOptions, args []
 	fs.SetOutput(r.ErrOut)
 
 	var (
-		latex      string
-		code       string
-		lang       string
-		level      int
-		openStr    string
-		checkedStr string
-		variant    string
-		emoji      string
-		hue        string
-		title      string
-		height     int
-		ratiosRaw  string
-		filePath   string
+		latex       string
+		htmlSrc     string
+		contentFlag string
+		code        string
+		lang        string
+		level       int
+		openStr     string
+		checkedStr  string
+		variant     string
+		emoji       string
+		hue         string
+		title       string
+		height      int
+		ratiosRaw   string
+		filePath    string
 	)
 	fs.StringVar(&latex, "latex", "", "Updated LaTeX expression")
+	fs.StringVar(&htmlSrc, "html", "", "Updated HTML source for htmlBlock")
+	fs.StringVar(&contentFlag, "content", "", "Updated block content alias")
 	fs.StringVar(&code, "code", "", "Updated code block source")
 	fs.StringVar(&lang, "lang", "", "Updated code block language")
 	fs.IntVar(&level, "level", 0, "Updated heading/toggleHeading level (1-4)")
@@ -352,7 +366,7 @@ func (r *Runner) runBlockUpdate(ctx context.Context, opts GlobalOptions, args []
 		return err
 	}
 	if fs.NArg() < 2 {
-		return fmt.Errorf("usage: mote block update <note-ref> <block-ref> [markdown...] [--latex ...] [--code ...] [--lang ...] [--open true|false] [--checked true|false] [--variant ...] [--emoji ...] [--ratios 0.4,0.6] [--json]")
+		return fmt.Errorf("usage: mote block update <note-ref> <block-ref> [markdown...] [--latex ...] [--html ...] [--content ...] [--code ...] [--lang ...] [--open true|false] [--checked true|false] [--variant ...] [--emoji ...] [--ratios 0.4,0.6] [--json]")
 	}
 	noteRef := fs.Arg(0)
 	blockRef := fs.Arg(1)
@@ -382,9 +396,14 @@ func (r *Runner) runBlockUpdate(ctx context.Context, opts GlobalOptions, args []
 	}
 	if hasText {
 		in.Markdown = &text
+	} else if visited["content"] {
+		in.Content = &contentFlag
 	}
 	if visited["latex"] {
 		in.Latex = &latex
+	}
+	if visited["html"] {
+		in.HTML = &htmlSrc
 	}
 	if visited["code"] {
 		in.Code = &code

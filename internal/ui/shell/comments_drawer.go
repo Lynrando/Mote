@@ -61,6 +61,7 @@ func (a *App) CloseCommentsDrawer() {
 	}
 	a.commentsDrawerOpen = false
 	a.activeCommentThreadID = ""
+	a.hoveredDrawerCommentID = ""
 	a.st.Invalidate()
 }
 
@@ -580,6 +581,7 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 								}
 								return false
 							})
+						design.ApplyScrollbar(ta, 0)
 						if a.pageCommentFocus {
 							ta.Focus()
 							a.pageCommentFocus = false
@@ -773,6 +775,7 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 							}
 							return false
 						})
+					design.ApplyScrollbar(ta, 0)
 					if a.pageReplyFocus {
 						ta.Focus()
 						a.pageReplyFocus = false
@@ -887,7 +890,7 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 					Shrink(0).
 					Children(func() {
 						ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-							ui.TextAreaBase(c.Key("comments-drawer-add-input"), &a.drawerNewCommentDraft).
+							ta := ui.TextAreaBase(c.Key("comments-drawer-add-input"), &a.drawerNewCommentDraft).
 								FillWidth().
 								Height(drawerAddH).
 								Font(theme.UIFamily()).
@@ -912,6 +915,7 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 									}
 									return false
 								})
+							design.ApplyScrollbar(ta, 0)
 						})
 						shellCommentSubmitBtn(c, "comments-drawer-add-submit", strings.TrimSpace(a.drawerNewCommentDraft) != "", submitDrawerPageComment)
 					})
@@ -940,13 +944,20 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 				} else {
 					sc := ui.Scroll(c).Key("comments-drawer-list").Grow(1).Shrink(1).MinHeight(0).FillWidth()
 					design.ApplyScrollbar(sc, 0)
+					nextHoveredID := ""
 					sc.Children(func() {
 						ui.Column(c).FillWidth().Padding(8, 8, 14, 8).Gap(8).Children(func() {
 							for _, th := range visibleThreads {
-								a.renderDrawerThreadCard(c, th)
+								if a.renderDrawerThreadCard(c, th) {
+									nextHoveredID = th.ID
+								}
 							}
 						})
 					})
+					if nextHoveredID != a.hoveredDrawerCommentID {
+						a.hoveredDrawerCommentID = nextHoveredID
+						a.st.Invalidate()
+					}
 				}
 			})
 
@@ -958,8 +969,8 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 	})
 }
 
-func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) {
-	isSelected := a.activeCommentThreadID == th.ID
+func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) bool {
+	isSelected := a.activeCommentThreadID == th.ID || a.hoveredDrawerCommentID == th.ID
 	editingInThread := false
 	if a.drawerEditMsgID != "" {
 		for _, m := range th.Messages {
@@ -978,72 +989,21 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) {
 		Background(design.ColorSurfaceSubtle()).
 		Border(1, design.ColorBorder()).
 		Transition(design.WithMotion(c, design.TransitionColors()))
-	if isSelected {
+	cardHovered := card.Hovered()
+	if isSelected || cardHovered {
 		card.Border(1, theme.Hex(0xEAB308))
+	}
+	if th.Scope != model.CommentScopePage && !editingInThread {
+		card.Cursor(ui.CursorPointer).HandleInput(func(ev ui.InputEvent) bool {
+			if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
+				a.focusCommentThreadInEditor(th)
+			}
+			return false
+		})
 	}
 
 	card.Children(func() {
-		// Quoted text snippet (click scrolls editor to anchored block) or subtle scope jump link when unquoted
-		if strings.TrimSpace(th.QuoteText) != "" {
-			qBtn := ui.ButtonBase(c.Key("drawer-quote-" + th.ID)).
-				Label(truncateRunes(th.QuoteText, 80)).
-				FillWidth().
-				Padding(4, 6).
-				Radius(5).
-				Row().
-				Gap(8).
-				AlignItems(ui.Stretch).
-				FocusRing(false).
-				Cursor(ui.CursorPointer).
-				OnClick(func() {
-					a.focusCommentThreadInEditor(th)
-				})
-			if qBtn.Hovered() {
-				qBtn.Background(design.ColorWashHover())
-			}
-			qBtn.Children(func() {
-				ui.Box(c).Width(2.5).Radius(1.25).Shrink(0).Background(theme.Hex(0xEAB308))
-				ui.Text(c, truncateRunes(th.QuoteText, 80)).
-					MaxLines(2).
-					Grow(1).
-					MinWidth(0).
-					Font(theme.UIFamily()).
-					FontSize(12).
-					FixedLineHeight(17).
-					TextColor(design.ColorMutedForeground())
-			})
-		} else if th.Scope != model.CommentScopePage {
-			scopeLabel := "Block comment"
-			if th.Scope == model.CommentScopeInline {
-				scopeLabel = "Inline comment"
-			}
-			jumpBtn := ui.ButtonBase(c.Key("drawer-jump-" + th.ID)).
-				Label("Jump to " + scopeLabel).
-				Height(20).
-				Padding(0, 5).
-				Radius(5).
-				Row().
-				Gap(4).
-				AlignItems(ui.Center).
-				FocusRing(false).
-				Cursor(ui.CursorPointer).
-				OnClick(func() {
-					a.focusCommentThreadInEditor(th)
-				})
-			if jumpBtn.Hovered() {
-				jumpBtn.Background(design.ColorWashHover())
-			}
-			jumpBtn.Children(func() {
-				ui.Text(c, scopeLabel).
-					SingleLine().
-					Font(theme.UIFamily()).
-					FontSize(11).
-					FontWeight(600).
-					TextColor(design.ColorMutedForeground())
-			})
-		}
-
-		// Messages (single Edit + Delete on hover, hidden while editing)
+		// Messages (single Edit + Delete on hover, hidden while editing; zero duplicate quote header)
 		ui.Column(c).FillWidth().Gap(8).Children(func() {
 			for idx, msg := range th.Messages {
 				m := msg
@@ -1139,6 +1099,7 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) {
 									}
 									return false
 								})
+							design.ApplyScrollbar(ta, 0)
 							if a.drawerEditMsgFocus {
 								ta.Focus()
 								a.drawerEditMsgFocus = false
@@ -1223,7 +1184,7 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) {
 				BorderColor(design.ColorBorder()).
 				Children(func() {
 					ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-						ui.TextAreaBase(c.Key("drawer-reply-input-"+th.ID), draftPtr).
+						ta := ui.TextAreaBase(c.Key("drawer-reply-input-"+th.ID), draftPtr).
 							FillWidth().
 							Height(replyH).
 							Font(theme.UIFamily()).
@@ -1248,11 +1209,13 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) {
 								}
 								return false
 							})
+						design.ApplyScrollbar(ta, 0)
 					})
 					shellCommentSubmitBtn(c, "drawer-reply-submit-"+th.ID, strings.TrimSpace(*draftPtr) != "", submitReply)
 				})
 		}
 	})
+	return cardHovered
 }
 
 func shellAuthorName(author string) string {

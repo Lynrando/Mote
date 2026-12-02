@@ -38,7 +38,7 @@ func (e *Engine) blocksAndHistoryToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "insert_note_blocks",
-			Description: "Insert one or more blocks (parsed from rich Markdown or structured block specs: paragraph, heading, toggleHeading, toggleBlock, bulletList, orderedList, taskList, blockquote, callout, codeBlock, mermaid, blockMath, table, horizontalRule, columnList with 2-4 columns & ratios, moteCollection, moteWhiteboard) at start, end, before, after, or inside a target block.",
+			Description: "Insert one or more blocks (parsed from rich Markdown or structured block specs: paragraph, heading, toggleHeading, toggleBlock, bulletList, orderedList, taskList, blockquote, callout, codeBlock, mermaid, blockMath, htmlBlock/html, table, horizontalRule, columnList with 2-4 columns & ratios, moteCollection, moteWhiteboard) at start, end, before, after, or inside a target block.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -55,7 +55,7 @@ func (e *Engine) blocksAndHistoryToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "update_note_block",
-			Description: "Update an individual block's content, Markdown, LaTeX, code, language, heading level, toggle open state, task checked state, callout variant/emoji/hue, column width ratios, or table cells in-place without overwriting sibling or child blocks.",
+			Description: "Update an individual block's content, Markdown, LaTeX, HTML, code, language, heading level, toggle open state, task checked state, callout variant/emoji/hue, column width ratios, or table cells in-place without overwriting sibling or child blocks.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -64,6 +64,7 @@ func (e *Engine) blocksAndHistoryToolDefinitions() []toolDefinition {
 					"markdown":  map[string]any{"type": "string", "description": "Updated Markdown content"},
 					"content":   map[string]any{"type": "string", "description": "Alias for markdown"},
 					"latex":     map[string]any{"type": "string", "description": "Updated LaTeX expression for blockMath"},
+					"html":      map[string]any{"type": "string", "description": "Updated raw HTML content for rendered htmlBlock"},
 					"code":      map[string]any{"type": "string", "description": "Updated source code for codeBlock"},
 					"language":  map[string]any{"type": "string", "description": "Updated codeBlock language (including 'mermaid')"},
 					"level":     map[string]any{"type": "integer", "minimum": 1, "maximum": 4, "description": "Updated heading or toggleHeading level"},
@@ -83,13 +84,13 @@ func (e *Engine) blocksAndHistoryToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "convert_note_block",
-			Description: "Convert a block into another Mote block kind (paragraph, h1-h3, toggleH1-toggleH3, toggleBlock, bulletList, orderedList, taskList, blockquote, callout, codeBlock, mermaid, blockMath, columns2, columns3) while preserving its inline content and marks.",
+			Description: "Convert a block into another Mote block kind (paragraph, h1-h3, toggleH1-toggleH3, toggleBlock, bulletList, orderedList, taskList, blockquote, callout, codeBlock, mermaid, blockMath, htmlBlock, columns2, columns3) while preserving its inline content and marks.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"note_id":     map[string]any{"type": "string", "description": "Note UUID, short prefix, or title"},
 					"block_ref":   map[string]any{"type": "string", "description": "Block ID or hierarchical path to convert"},
-					"target_type": map[string]any{"type": "string", "description": "Target block kind (paragraph, h1, h2, h3, toggleH1, toggleH2, toggleH3, toggleBlock, bulletList, orderedList, taskList, blockquote, callout, codeBlock, mermaid, blockMath, columns2, columns3)"},
+					"target_type": map[string]any{"type": "string", "description": "Target block kind (paragraph, h1, h2, h3, toggleH1, toggleH2, toggleH3, toggleBlock, bulletList, orderedList, taskList, blockquote, callout, codeBlock, mermaid, blockMath, htmlBlock, columns2, columns3)"},
 					"attrs":       map[string]any{"type": "object", "description": "Optional target attributes (variant, emoji, language, level, ratios)"},
 				},
 				"required": []string{"note_id", "block_ref", "target_type"},

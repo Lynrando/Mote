@@ -258,6 +258,7 @@ type BlockEditorDeps struct {
 	OnCreateCollection       func() (id, title string, err error)
 	OnOpenCollection         func(dbID string)
 	RenderEmbeddedCollection func(c *ui.Context, blockID, dbID string)
+	RenderHTMLBlock          func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool
 	OnBlockDeleted           func(label string, undo func())
 	OnCreateComment          func(noteID string, in noteops.CreateCommentInput) (*model.CommentThread, error)
 	OnReplyComment           func(threadID, body string) (*model.CommentThread, error)
