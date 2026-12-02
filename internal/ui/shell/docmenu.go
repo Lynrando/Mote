@@ -29,29 +29,21 @@ func (a *App) renderDocMenu(
 	}
 
 	noteID := target.ID
-	isFav := false
 	isCollectionRec := false
 	recDBID := ""
 	if _, active := a.currentActiveNote(); active != nil && active.ID == noteID {
-		isFav = active.Pinned
 		if active.DatabaseID != nil && *active.DatabaseID != "" {
 			isCollectionRec = true
 			recDBID = *active.DatabaseID
 		}
 	} else if sum, ok := a.st.FindNote(noteID); ok {
-		isFav = sum.Pinned
 		if sum.DatabaseID != nil && *sum.DatabaseID != "" {
 			isCollectionRec = true
 			recDBID = *sum.DatabaseID
 		}
 	}
 
-	favLabel := "Add to Favorites"
-	if isFav {
-		favLabel = "Remove from Favorites"
-	}
-
-	left, top, fitH, _ := placePopover(c, a.docMenuRect, design.AlignEnd, design.MenuWMD, 368, 480)
+	left, top, fitH, _ := placePopover(c, a.docMenuRect, design.AlignEnd, design.MenuWMD, 340, 480)
 
 	ui.Overlay(c, func() {
 		// Transparent backdrop to close menu when clicking outside both main menu and width submenu.
@@ -71,24 +63,8 @@ func (a *App) renderDocMenu(
 			Width(design.MenuWMD).
 			Fit(fitH).
 			Render(c, func(c *ui.Context) {
-				// 1. Add / Remove Favorites (star icon exclusively)
-				favItem := design.NewMenuItem("dm-fav").
-					Label(favLabel).
-					OnClick(func() {
-						a.docMenuOpen = false
-						a.docMenuSubWidth = false
-						a.toggleDocFavoriteWithFeedback(state.DocKindNote, noteID, isFav)
-					})
-				if isFav {
-					favItem.Leading(func(c *ui.Context) {
-						design.Icon(c, "star", 16, favoriteStarColor())
-					})
-				} else {
-					favItem.Icon("star")
-				}
-				favItem.Render(c)
-
-				// 2. Page width visual 3-card submenu (Standard / Wide / Full)
+				// 1. Page width visual 3-card submenu (Standard / Wide / Full) —
+				// Favorites star lives directly in the adjacent Topbar pill (no duplicate here).
 				widthEl := design.NewMenuItem("dm-width").
 					Icon("page-width").
 					Label("Page width").
@@ -329,12 +305,7 @@ func (a *App) renderWhiteboardDocMenu(c *ui.Context, wbID string) {
 		return
 	}
 
-	favLabel := "Add to Favorites"
-	if a.wbPinned {
-		favLabel = "Remove from Favorites"
-	}
-
-	left, top, fitH, _ := placePopover(c, a.docMenuRect, design.AlignEnd, design.MenuWMD, 280, 460)
+	left, top, fitH, _ := placePopover(c, a.docMenuRect, design.AlignEnd, design.MenuWMD, 250, 460)
 	ui.Overlay(c, func() {
 		design.NewPopover("wb-docmenu-popover").
 			Menu().
@@ -342,18 +313,6 @@ func (a *App) renderWhiteboardDocMenu(c *ui.Context, wbID string) {
 			Fit(fitH).
 			OnClickOutside(func() { a.docMenuOpen = false }).
 			Render(c, func(c *ui.Context) {
-				favItem := design.NewMenuItem("wbm-pin").Label(favLabel).OnClick(func() {
-					a.docMenuOpen = false
-					a.toggleDocFavoriteWithFeedback(state.DocKindWhiteboard, wbID, a.wbPinned)
-				})
-				if a.wbPinned {
-					favItem.Leading(func(c *ui.Context) {
-						design.Icon(c, "star", 16, favoriteStarColor())
-					})
-				} else {
-					favItem.Icon("star")
-				}
-				favItem.Render(c)
 				design.NewMenuItem("wbm-copy").Icon("copy").Label("Duplicate").OnClick(func() {
 					a.docMenuOpen = false
 					a.DuplicateWhiteboard(wbID)

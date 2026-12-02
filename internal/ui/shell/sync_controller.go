@@ -302,6 +302,35 @@ func (a *App) DisconnectSync() error {
 	return nil
 }
 
+// SyncInBackground initiates a silent, non-blocking sync pass when an unlocked sync folder is
+// active (e.g. when opening Settings). It refreshes the UI when remote changes arrive and surfaces
+// conflict toasts, without showing noisy "Sync complete" toasts during normal automatic sync.
+func (a *App) SyncInBackground() {
+	mgr := a.SyncManager()
+	if mgr == nil || !mgr.Enabled() || mgr.Locked() {
+		return
+	}
+	go func() {
+		rep, err := mgr.SyncNow(context.Background())
+		if err != nil {
+			if a.st != nil {
+				a.st.Invalidate()
+			}
+			return
+		}
+		if a.st != nil {
+			if rep != nil && (rep.PulledOps > 0 || rep.BlobsPulled > 0) {
+				a.st.ClearBitmapCache()
+				a.st.RefreshAsync()
+			}
+			a.st.Invalidate()
+		}
+		if rep != nil && rep.ConflictsSaved > 0 {
+			a.showSyncConflictToast(rep.ConflictsSaved, rep.ConflictNoteIDs)
+		}
+	}()
+}
+
 // TriggerSyncNow initiates an immediate synchronization pass in the background and surfaces honest status/toasts.
 func (a *App) TriggerSyncNow() {
 	mgr := a.SyncManager()
@@ -490,6 +519,22 @@ func (a *App) showSyncConflictToast(count int, conflictNoteIDs []string) {
 	a.toaster.Show(t)
 	if a.st != nil {
 		a.st.Invalidate()
+	}
+}
+
+// formatSettingsSyncPillLabel returns a calm, jargon-free status pill label for a connected
+// Sync folder in Settings (hiding outbox counts and stale relative timestamps).
+func formatSettingsSyncPillLabel(st syncfolder.SyncStatus) string {
+	if st.State == syncfolder.StateLocked || st.Locked {
+		return "Locked"
+	}
+	switch st.State {
+	case syncfolder.StateError:
+		return "Sync error"
+	case syncfolder.StateSyncing:
+		return "Syncing…"
+	default:
+		return "Encrypted"
 	}
 }
 

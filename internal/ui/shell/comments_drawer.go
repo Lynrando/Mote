@@ -160,7 +160,7 @@ func (a *App) openCommentCountForNote(snap state.WorkspaceSnapshot, noteID strin
 	if a.activeNoteCommentsID == id {
 		cnt := 0
 		for _, th := range a.activeNoteComments {
-			if th.IsOpen() {
+			if th.DeletedAt == nil {
 				cnt++
 			}
 		}
@@ -448,7 +448,7 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 	}
 	var openPageThreads []model.CommentThread
 	for _, th := range threads {
-		if th.Scope == model.CommentScopePage && th.IsOpen() {
+		if th.Scope == model.CommentScopePage && th.DeletedAt == nil {
 			openPageThreads = append(openPageThreads, th)
 		}
 	}
@@ -708,15 +708,15 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 					}).
 					Render(c)
 
-				design.GhostButton("page-thread-resolve-" + th.ID).
+				design.GhostButton("page-thread-del-" + th.ID).
 					Size(design.ButtonXs).
-					Icon("check").
-					Tooltip("Resolve").
+					Icon("bin").
+					Tooltip("Delete comment").
 					OnClick(func() {
-						_, _ = a.resolveCommentThread(th.ID, true)
+						_ = a.deleteCommentItem(th.ID)
 					}).
 					Render(c).
-					Label("Resolve")
+					Label("Delete comment")
 			})
 		})
 
@@ -799,22 +799,12 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 	noteID := target.ID
 	allThreads := a.commentsForNote(noteID)
 
-	var openThreads, resolvedThreads []model.CommentThread
+	var visibleThreads []model.CommentThread
 	for _, th := range allThreads {
 		if th.DeletedAt != nil {
 			continue
 		}
-		if th.Resolved {
-			resolvedThreads = append(resolvedThreads, th)
-		} else {
-			openThreads = append(openThreads, th)
-		}
-	}
-
-	activeTab := a.CommentsDrawerTab()
-	visibleThreads := openThreads
-	if activeTab == "resolved" {
-		visibleThreads = resolvedThreads
+		visibleThreads = append(visibleThreads, th)
 	}
 
 	if a.drawerReplyDrafts == nil {
@@ -828,89 +818,48 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 			Width(CommentsDrawerW).
 			Transition(design.TransitionDrawerRight()).
 			Render(c, func(c *ui.Context) {
-				// 1. Header: "Comments" + segmented Open (N) / Resolved (M) + × close
-				ui.Column(c).Key("comments-drawer-hdr").
+				// 1. Header: "Comments" (+ count) + × close (no Resolved tab ceremony)
+				ui.Row(c).Key("comments-drawer-hdr").
 					FillWidth().
 					Padding(12, 12, 10, 14).
-					Gap(10).
+					AlignItems(ui.Center).
+					Justify(ui.SpaceBetween).
 					BorderWidth(0, 0, 1, 0).
 					BorderColor(design.ColorBorder()).
 					Shrink(0).
 					Children(func() {
-						ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-								design.Icon(c, "message-square", 15, design.ColorForeground())
-								ui.Text(c, "Comments").
-									SingleLine().
-									Font(theme.UIFamily()).
-									FontSize(15).
-									FontWeight(600).
-									TextColor(design.ColorForeground())
-							})
-							design.GhostButton("comments-drawer-close").
-								Size(design.ButtonXs).
-								Icon("x").
-								Tooltip("Close comments (Esc)").
-								OnClick(func() { a.CloseCommentsDrawer() }).
-								Render(c).
-								Label("Close")
-						})
-
-						// Segmented Open (N) / Resolved (M) switcher
-						ui.Row(c).Key("comments-drawer-tabs").
-							FillWidth().
-							Height(28).
-							Padding(2).
-							Radius(7).
-							Background(design.ColorMuted()).
-							Gap(2).
-							Children(func() {
-								renderSegTab := func(key, label string, active bool, onClick func()) {
-									btn := ui.ButtonBase(c.Key(key)).
-										Label(label).
-										Grow(1).
-										Basis(0).
-										FillHeight().
-										Radius(5).
-										Center().
-										FocusRing(false).
-										Cursor(ui.CursorPointer).
-										Transition(design.WithMotion(c, design.TransitionColors())).
-										OnClick(onClick)
-									fg := design.ColorMutedForeground()
-									weight := 500
-									if active {
-										fg = design.ColorForeground()
-										weight = 600
-									} else if btn.Hovered() {
-										fg = design.ColorForeground()
-									}
-									btn.Children(func() {
-										if active {
-											pill := ui.Box(c).Key("comments-drawer-tab-pill").
-												Absolute().Top(0).Right(0).Bottom(0).Left(0).
-												ZIndex(-1).
-												Radius(5).
-												PassThrough().
-												Background(design.ColorBackground()).
-												Transition(design.WithMotion(c, design.TransitionMatchedIndicator("comments-drawer-tabs")))
-											design.ApplyShadows(pill, design.ShadowPopover()[:min(1, len(design.ShadowPopover()))])
-										}
-										ui.Text(c, label).
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+							design.Icon(c, "message-square", 15, design.ColorForeground())
+							ui.Text(c, "Comments").
+								SingleLine().
+								Font(theme.UIFamily()).
+								FontSize(15).
+								FontWeight(600).
+								TextColor(design.ColorForeground())
+							if len(visibleThreads) > 0 {
+								ui.Row(c).
+									Height(18).
+									Padding(0, 6).
+									Radius(design.RadiusPill).
+									Background(design.ColorMuted()).
+									AlignItems(ui.Center).
+									Children(func() {
+										ui.Text(c, fmt.Sprintf("%d", len(visibleThreads))).
 											SingleLine().
-											Font(theme.UIFamily()).
-											FontSize(12).
-											FontWeight(weight).
-											TextColor(fg)
+											Font(theme.MonoFamily()).
+											FontSize(11).
+											FontWeight(600).
+											TextColor(design.ColorMutedForeground())
 									})
-								}
-								renderSegTab("comments-tab-open", fmt.Sprintf("Open (%d)", len(openThreads)), activeTab == "open", func() {
-									a.SetCommentsDrawerTab("open")
-								})
-								renderSegTab("comments-tab-resolved", fmt.Sprintf("Resolved (%d)", len(resolvedThreads)), activeTab == "resolved", func() {
-									a.SetCommentsDrawerTab("resolved")
-								})
-							})
+							}
+						})
+						design.GhostButton("comments-drawer-close").
+							Size(design.ButtonXs).
+							Icon("x").
+							Tooltip("Close comments (Esc)").
+							OnClick(func() { a.CloseCommentsDrawer() }).
+							Render(c).
+							Label("Close")
 					})
 
 				// 2. Top quick page-comment input ("Add a page comment…")
@@ -925,7 +874,6 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 						Scope:  model.CommentScopePage,
 					}); err == nil {
 						a.drawerNewCommentDraft = ""
-						a.commentsDrawerTab = "open"
 					}
 				}
 				drawerAddH := shellCommentComposerHeight(a.drawerNewCommentDraft, 22, 18, 5, CommentsDrawerW-64, 13)
@@ -968,14 +916,8 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 						shellCommentSubmitBtn(c, "comments-drawer-add-submit", strings.TrimSpace(a.drawerNewCommentDraft) != "", submitDrawerPageComment)
 					})
 
-				// 3. Scrollable list of threads matching active tab
+				// 3. Scrollable list of all active comment threads
 				if len(visibleThreads) == 0 {
-					emptyTitle := "No open comments"
-					emptyDesc := "Select any text in the document and press ⌘⇧M to start an inline discussion."
-					if activeTab == "resolved" {
-						emptyTitle = "No resolved comments"
-						emptyDesc = "Resolved discussion threads appear here so you can review or reopen them anytime."
-					}
 					ui.Column(c).Key("comments-drawer-empty").
 						FillWidth().
 						Grow(1).
@@ -984,12 +926,12 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 						Gap(8).
 						Children(func() {
 							design.Icon(c, "message-square", 26, design.ColorMutedForeground())
-							ui.Text(c, emptyTitle).
+							ui.Text(c, "No comments yet").
 								Font(theme.UIFamily()).
 								FontSize(design.TextSM).
 								FontWeight(500).
 								TextColor(design.ColorForeground())
-							ui.Text(c, emptyDesc).
+							ui.Text(c, "Select any text in the document and press ⌘⇧M to add an inline comment.").
 								Font(theme.UIFamily()).
 								FontSize(design.TextXS).
 								FixedLineHeight(18).
@@ -1001,7 +943,7 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 					sc.Children(func() {
 						ui.Column(c).FillWidth().Padding(8, 8, 14, 8).Gap(8).Children(func() {
 							for _, th := range visibleThreads {
-								a.renderDrawerThreadCard(c, th, activeTab == "resolved")
+								a.renderDrawerThreadCard(c, th)
 							}
 						})
 					})
@@ -1016,8 +958,18 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 	})
 }
 
-func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread, isResolvedTab bool) {
+func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) {
 	isSelected := a.activeCommentThreadID == th.ID
+	editingInThread := false
+	if a.drawerEditMsgID != "" {
+		for _, m := range th.Messages {
+			if m.ID == a.drawerEditMsgID {
+				editingInThread = true
+				break
+			}
+		}
+	}
+
 	card := ui.Column(c).Key("drawer-thread-" + th.ID).
 		FillWidth().
 		Padding(10).
@@ -1031,75 +983,7 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread, isRe
 	}
 
 	card.Children(func() {
-		// Card top bar: click-to-jump scope badge + Resolve / Reopen + Delete
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).Children(func() {
-			scopeLabel := "Page comment"
-			switch th.Scope {
-			case model.CommentScopeInline:
-				scopeLabel = "Inline thread"
-			case model.CommentScopeBlock:
-				scopeLabel = "Block comment"
-			}
-			jumpBtn := ui.ButtonBase(c.Key("drawer-jump-" + th.ID)).
-				Label("Jump to " + scopeLabel).
-				Height(22).
-				Padding(0, 6).
-				Radius(5).
-				Row().
-				Gap(4).
-				AlignItems(ui.Center).
-				FocusRing(false).
-				Cursor(ui.CursorPointer).
-				OnClick(func() {
-					a.focusCommentThreadInEditor(th)
-				})
-			if jumpBtn.Hovered() {
-				jumpBtn.Background(design.ColorWashHover())
-			}
-			jumpBtn.Children(func() {
-				ui.Text(c, scopeLabel).
-					SingleLine().
-					Font(theme.UIFamily()).
-					FontSize(11).
-					FontWeight(600).
-					TextColor(design.ColorMutedForeground())
-			})
-
-			ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
-				if isResolvedTab {
-					design.GhostButton("drawer-reopen-" + th.ID).
-						Size(design.ButtonXs).
-						Icon("restore").
-						Label("Reopen").
-						Tooltip("Reopen thread").
-						OnClick(func() {
-							_, _ = a.resolveCommentThread(th.ID, false)
-						}).
-						Render(c)
-				} else {
-					design.GhostButton("drawer-resolve-" + th.ID).
-						Size(design.ButtonXs).
-						Icon("check").
-						Label("Resolve").
-						Tooltip("Resolve thread").
-						OnClick(func() {
-							_, _ = a.resolveCommentThread(th.ID, true)
-						}).
-						Render(c)
-				}
-				design.GhostButton("drawer-del-" + th.ID).
-					Size(design.ButtonXs).
-					Icon("bin").
-					Tooltip("Delete thread").
-					OnClick(func() {
-						_ = a.deleteCommentItem(th.ID)
-					}).
-					Render(c).
-					Label("Delete thread")
-			})
-		})
-
-		// Quoted text snippet (click also scrolls editor to anchored block)
+		// Quoted text snippet (click scrolls editor to anchored block) or subtle scope jump link when unquoted
 		if strings.TrimSpace(th.QuoteText) != "" {
 			qBtn := ui.ButtonBase(c.Key("drawer-quote-" + th.ID)).
 				Label(truncateRunes(th.QuoteText, 80)).
@@ -1128,9 +1012,38 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread, isRe
 					FixedLineHeight(17).
 					TextColor(design.ColorMutedForeground())
 			})
+		} else if th.Scope != model.CommentScopePage {
+			scopeLabel := "Block comment"
+			if th.Scope == model.CommentScopeInline {
+				scopeLabel = "Inline comment"
+			}
+			jumpBtn := ui.ButtonBase(c.Key("drawer-jump-" + th.ID)).
+				Label("Jump to " + scopeLabel).
+				Height(20).
+				Padding(0, 5).
+				Radius(5).
+				Row().
+				Gap(4).
+				AlignItems(ui.Center).
+				FocusRing(false).
+				Cursor(ui.CursorPointer).
+				OnClick(func() {
+					a.focusCommentThreadInEditor(th)
+				})
+			if jumpBtn.Hovered() {
+				jumpBtn.Background(design.ColorWashHover())
+			}
+			jumpBtn.Children(func() {
+				ui.Text(c, scopeLabel).
+					SingleLine().
+					Font(theme.UIFamily()).
+					FontSize(11).
+					FontWeight(600).
+					TextColor(design.ColorMutedForeground())
+			})
 		}
 
-		// Messages
+		// Messages (single Edit + Delete on hover, hidden while editing)
 		ui.Column(c).FillWidth().Gap(8).Children(func() {
 			for idx, msg := range th.Messages {
 				m := msg
@@ -1156,7 +1069,7 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread, isRe
 							TextColor(design.ColorMutedForeground())
 
 						ui.Row(c).Height(24).MinWidth(50).Justify(ui.End).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
-							if mHover || a.drawerEditMsgID == m.ID {
+							if mHover && a.drawerEditMsgID == "" {
 								design.GhostButton("drawer-msg-edit-" + m.ID).
 									Size(design.ButtonXs).
 									Icon("pencil").
@@ -1169,17 +1082,21 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread, isRe
 									}).
 									Render(c).
 									Label("Edit")
-								if !isRoot {
-									design.GhostButton("drawer-msg-del-" + m.ID).
-										Size(design.ButtonXs).
-										Icon("bin").
-										Tooltip("Delete reply").
-										OnClick(func() {
-											_ = a.deleteCommentItem(m.ID)
-										}).
-										Render(c).
-										Label("Delete reply")
+								delTarget := m.ID
+								delLabel := "Delete reply"
+								if isRoot {
+									delTarget = th.ID
+									delLabel = "Delete comment"
 								}
+								design.GhostButton("drawer-msg-del-" + m.ID).
+									Size(design.ButtonXs).
+									Icon("bin").
+									Tooltip(delLabel).
+									OnClick(func() {
+										_ = a.deleteCommentItem(delTarget)
+									}).
+									Render(c).
+									Label(delLabel)
 							}
 						})
 					})
@@ -1279,60 +1196,62 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread, isRe
 			}
 		})
 
-		// Reply input row
-		draftPtr, ok := a.drawerReplyDrafts[th.ID]
-		if !ok || draftPtr == nil {
-			s := ""
-			draftPtr = &s
-			a.drawerReplyDrafts[th.ID] = draftPtr
-		}
-		submitReply := func() {
-			body := strings.TrimSpace(*draftPtr)
-			if body == "" {
-				return
+		// Reply input row (hidden while editing a message in this thread so controls stay calm)
+		if !editingInThread {
+			draftPtr, ok := a.drawerReplyDrafts[th.ID]
+			if !ok || draftPtr == nil {
+				s := ""
+				draftPtr = &s
+				a.drawerReplyDrafts[th.ID] = draftPtr
 			}
-			if _, err := a.replyCommentThread(th.ID, body); err == nil {
-				*draftPtr = ""
+			submitReply := func() {
+				body := strings.TrimSpace(*draftPtr)
+				if body == "" {
+					return
+				}
+				if _, err := a.replyCommentThread(th.ID, body); err == nil {
+					*draftPtr = ""
+				}
 			}
-		}
-		replyH := shellCommentComposerHeight(*draftPtr, 20, 17, 5, CommentsDrawerW-86, 12.5)
-		ui.Row(c).Key("drawer-reply-row-" + th.ID).
-			FillWidth().
-			Padding(6, 0, 0, 0).
-			Gap(6).
-			AlignItems(ui.End).
-			BorderWidth(0.5, 0, 0, 0).
-			BorderColor(design.ColorBorder()).
-			Children(func() {
-				ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-					ui.TextAreaBase(c.Key("drawer-reply-input-"+th.ID), draftPtr).
-						FillWidth().
-						Height(replyH).
-						Font(theme.UIFamily()).
-						FontSize(12.5).
-						FixedLineHeight(17).
-						TextColor(design.ColorForeground()).
-						Placeholder("Reply…").
-						PlaceholderColor(design.ColorPlaceholder()).
-						CaretColor(theme.Caret()).
-						SelectionColor(theme.Selection()).
-						FocusRing(false).
-						Label("Reply…").
-						OnTextKey(func(k ui.TextKey) bool {
-							if k.Key == ui.KeyEscape {
-								a.CloseCommentsDrawer()
-								return true
-							}
-							if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
-								*draftPtr = k.Text()
-								submitReply()
-								return true
-							}
-							return false
-						})
+			replyH := shellCommentComposerHeight(*draftPtr, 20, 17, 5, CommentsDrawerW-86, 12.5)
+			ui.Row(c).Key("drawer-reply-row-" + th.ID).
+				FillWidth().
+				Padding(6, 0, 0, 0).
+				Gap(6).
+				AlignItems(ui.End).
+				BorderWidth(0.5, 0, 0, 0).
+				BorderColor(design.ColorBorder()).
+				Children(func() {
+					ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+						ui.TextAreaBase(c.Key("drawer-reply-input-"+th.ID), draftPtr).
+							FillWidth().
+							Height(replyH).
+							Font(theme.UIFamily()).
+							FontSize(12.5).
+							FixedLineHeight(17).
+							TextColor(design.ColorForeground()).
+							Placeholder("Reply…").
+							PlaceholderColor(design.ColorPlaceholder()).
+							CaretColor(theme.Caret()).
+							SelectionColor(theme.Selection()).
+							FocusRing(false).
+							Label("Reply…").
+							OnTextKey(func(k ui.TextKey) bool {
+								if k.Key == ui.KeyEscape {
+									a.CloseCommentsDrawer()
+									return true
+								}
+								if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
+									*draftPtr = k.Text()
+									submitReply()
+									return true
+								}
+								return false
+							})
+					})
+					shellCommentSubmitBtn(c, "drawer-reply-submit-"+th.ID, strings.TrimSpace(*draftPtr) != "", submitReply)
 				})
-				shellCommentSubmitBtn(c, "drawer-reply-submit-"+th.ID, strings.TrimSpace(*draftPtr) != "", submitReply)
-			})
+		}
 	})
 }
 

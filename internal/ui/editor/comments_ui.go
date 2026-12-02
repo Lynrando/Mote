@@ -72,10 +72,38 @@ func (e *BlockEditor) isOpenCommentThread(threadID string, props contracts.Block
 	}
 	for _, th := range e.effectiveCommentThreads(props) {
 		if th.ID == tid {
-			return th.IsOpen()
+			return th.DeletedAt == nil
 		}
 	}
 	return false
+}
+
+func (e *BlockEditor) isVisibleCommentThread(th model.CommentThread, props contracts.BlockEditorProps) bool {
+	if th.DeletedAt != nil {
+		return false
+	}
+	if props.OpenCommentThreads != nil {
+		return props.OpenCommentThreads[th.ID]
+	}
+	return true
+}
+
+func (e *BlockEditor) visibleMarginCommentThreads(props contracts.BlockEditorProps) []model.CommentThread {
+	threads := e.effectiveCommentThreads(props)
+	if len(threads) == 0 {
+		return nil
+	}
+	out := make([]model.CommentThread, 0, len(threads))
+	for _, th := range threads {
+		if th.Scope == model.CommentScopePage {
+			continue
+		}
+		if !e.isVisibleCommentThread(th, props) {
+			continue
+		}
+		out = append(out, th)
+	}
+	return out
 }
 
 func (e *BlockEditor) findCommentThread(threadID string, props contracts.BlockEditorProps) (model.CommentThread, bool) {
@@ -92,6 +120,12 @@ func (e *BlockEditor) findCommentThread(threadID string, props contracts.BlockEd
 }
 
 func (e *BlockEditor) activeCommentThreadID(props contracts.BlockEditorProps) string {
+	if e.hoveredCommentThreadID != "" {
+		return e.hoveredCommentThreadID
+	}
+	if e.hoverPreviewThreadID != "" {
+		return e.hoverPreviewThreadID
+	}
 	if e.commentPop.mode == commentPopThread && e.commentPop.threadID != "" {
 		return e.commentPop.threadID
 	}
@@ -107,13 +141,16 @@ func (e *BlockEditor) notifyActiveComment(threadID string) {
 func (e *BlockEditor) closeCommentPopover() {
 	wasThread := e.commentPop.threadID
 	e.commentPop = commentPopoverState{}
+	e.hoverPreviewThreadID = ""
+	e.hoverPreviewBlockID = ""
+	e.hoverPreviewAnchor = ui.Rect{}
 	if wasThread != "" {
 		e.notifyActiveComment("")
 	}
 	e.invalidate()
 }
 
-// commentStyleVersion computes a compact version int over current open comment IDs, active thread ID,
+// commentStyleVersion computes a compact version int over current visible comment IDs, active/hovered thread ID,
 // and dark mode so richtext.EditorBase immediately refreshes span washes whenever comments change.
 func (e *BlockEditor) commentStyleVersion(props contracts.BlockEditorProps) int {
 	h := fnv.New32a()
@@ -138,7 +175,7 @@ func (e *BlockEditor) commentStyleVersion(props contracts.BlockEditorProps) int 
 		threads := e.effectiveCommentThreads(props)
 		openIDs = make([]string, 0, len(threads))
 		for _, th := range threads {
-			if th.IsOpen() {
+			if th.DeletedAt == nil {
 				openIDs = append(openIDs, th.ID)
 			}
 		}
@@ -243,7 +280,7 @@ func (e *BlockEditor) openThreadsForBlock(blk *BlockNode, props contracts.BlockE
 	var out []model.CommentThread
 	seen := make(map[string]bool)
 	for _, th := range threads {
-		if !th.IsOpen() || th.Scope == model.CommentScopePage {
+		if !e.isVisibleCommentThread(th, props) || th.Scope == model.CommentScopePage {
 			continue
 		}
 		matched := markSet[th.ID] || (th.BlockID != "" && matchIDs[th.BlockID] && th.Scope == model.CommentScopeBlock) ||
@@ -629,6 +666,124 @@ func (e *BlockEditor) drawInlineCommentUnderlines(
 	}
 }
 
+func (e *BlockEditor) recordCommentBlockAnchor(blk *BlockNode, b ui.Rect) {
+	if blk == nil || (b.W <= 0 && b.H <= 0) {
+		return
+	}
+	if e.commentBlockRects == nil {
+		e.commentBlockRects = make(map[string]ui.Rect)
+	}
+	if blk.ID != "" {
+		e.commentBlockRects[blk.ID] = b
+	}
+	if pid := strings.TrimSpace(blk.AttrString("id")); pid != "" && pid != blk.ID {
+		e.commentBlockRects[pid] = b
+	}
+}
+
+func (e *BlockEditor) recordAndTrackInlineComments(
+	c *ui.Context,
+	blk *BlockNode,
+	st *blockRichState,
+	ed ui.Element,
+	font ui.Font,
+	props contracts.BlockEditorProps,
+) {
+	if blk == nil || st == nil {
+		return
+	}
+	bounds := ed.Bounds()
+	if bounds.W <= 0 {
+		return
+	}
+	if e.commentSpanRects == nil {
+		e.commentSpanRects = make(map[string]ui.Rect)
+	}
+	tl, hits := e.buildInlineCommentLayout(st, font, bounds.W, props)
+	if tl == nil || len(hits) == 0 {
+		return
+	}
+	hovered := ed.Hovered()
+	px, py, okPtr := ed.PointerPosition()
+	for _, h := range hits {
+		rects := tl.SelectionRects(ui.TextInputRange{Start: h.startU16, End: h.endU16})
+		for _, lr := range rects {
+			winRect := ui.Rect{
+				X: bounds.X + lr.X,
+				Y: bounds.Y + lr.Y,
+				W: max(16, lr.W),
+				H: max(18, lr.H),
+			}
+			if _, exists := e.commentSpanRects[h.threadID]; !exists {
+				e.commentSpanRects[h.threadID] = winRect
+			}
+			if hovered && okPtr && px >= lr.X-2 && px <= lr.X+lr.W+2 && py >= lr.Y-2 && py <= lr.Y+lr.H+2 {
+				ed.Cursor(ui.CursorPointer)
+				e.hoverCommentSpanThisFrame = h.threadID
+				e.hoverCommentBlockThisFrame = blk.ID
+				e.hoverCommentAnchorThisFrame = winRect
+			}
+		}
+	}
+}
+
+func (e *BlockEditor) findBlockIDForCommentThread(th model.CommentThread) string {
+	if e.doc != nil {
+		if id := findBlockIDContainingCommentMark(e.doc.Blocks, th.ID); id != "" {
+			return id
+		}
+	}
+	if strings.TrimSpace(th.BlockID) != "" {
+		return strings.TrimSpace(th.BlockID)
+	}
+	return ""
+}
+
+func findBlockIDContainingCommentMark(blocks []*BlockNode, threadID string) string {
+	if threadID == "" {
+		return ""
+	}
+	for _, b := range blocks {
+		if b == nil {
+			continue
+		}
+		for _, in := range b.Inlines {
+			for _, m := range in.Marks {
+				if m.Type == "comment" && strings.TrimSpace(attrStr(m.Attrs, "threadId")) == threadID {
+					return b.ID
+				}
+			}
+		}
+		if len(b.Children) > 0 {
+			if found := findBlockIDContainingCommentMark(b.Children, threadID); found != "" {
+				return found
+			}
+		}
+	}
+	return ""
+}
+
+func (e *BlockEditor) anchorRectForCommentThread(th model.CommentThread) (ui.Rect, bool) {
+	if e.commentSpanRects != nil {
+		if r, ok := e.commentSpanRects[th.ID]; ok && (r.W > 0 || r.H > 0) {
+			return r, true
+		}
+	}
+	if e.commentBlockRects != nil {
+		if th.BlockID != "" {
+			if r, ok := e.commentBlockRects[th.BlockID]; ok && (r.W > 0 || r.H > 0) {
+				return r, true
+			}
+		}
+		if blkID := e.findBlockIDForCommentThread(th); blkID != "" {
+			if r, ok := e.commentBlockRects[blkID]; ok && (r.W > 0 || r.H > 0) {
+				return r, true
+			}
+		}
+	}
+	return ui.Rect{}, false
+}
+
 func (e *BlockEditor) checkInlineCommentClick(
 	blk *BlockNode,
 	st *blockRichState,
@@ -658,86 +813,356 @@ func (e *BlockEditor) checkInlineCommentClick(
 					W: max(16, lr.W),
 					H: max(18, lr.H),
 				}
-				e.openCommentThreadPopover(h.threadID, blk.ID, winRect)
+				if e.useMarginRailThisFrame {
+					e.notifyActiveComment(h.threadID)
+					e.invalidate()
+				} else {
+					e.openCommentThreadPopover(h.threadID, blk.ID, winRect)
+				}
 				return
 			}
 		}
 	}
 }
 
-// --- Right-Margin Calm Block Comment Indicator (0.0pt text reflow) ---
-
-func (e *BlockEditor) renderBlockCommentGutterPill(
-	c *ui.Context,
-	blk *BlockNode,
-	props contracts.BlockEditorProps,
-	topM float32,
-	depth int,
-	inCol bool,
-) {
-	if props.Compact || blk == nil {
+func (e *BlockEditor) finalizeCommentHoverState() {
+	nextHover := e.hoverCommentSpanThisFrame
+	if nextHover == "" {
+		nextHover = e.hoverCommentCardThisFrame
+	}
+	if nextHover != e.hoveredCommentThreadID {
+		e.hoveredCommentThreadID = nextHover
+	}
+	if e.useMarginRailThisFrame {
+		e.hoverPreviewThreadID = ""
+		e.hoverPreviewBlockID = ""
+		e.hoverPreviewAnchor = ui.Rect{}
 		return
 	}
-	openThreads := e.openThreadsForBlock(blk, props)
-	if len(openThreads) == 0 {
+	if e.commentPop.mode == commentPopNone && e.hoverCommentSpanThisFrame != "" {
+		e.hoverPreviewThreadID = e.hoverCommentSpanThisFrame
+		e.hoverPreviewBlockID = e.hoverCommentBlockThisFrame
+		e.hoverPreviewAnchor = e.hoverCommentAnchorThisFrame
+		e.hoverPreviewUntil = e.now().Add(240 * time.Millisecond)
+	}
+}
+
+func (e *BlockEditor) marginReplyDraftPtr(threadID string) *string {
+	if e.marginReplyDrafts == nil {
+		e.marginReplyDrafts = make(map[string]*string)
+	}
+	if p, ok := e.marginReplyDrafts[threadID]; ok && p != nil {
+		return p
+	}
+	s := ""
+	e.marginReplyDrafts[threadID] = &s
+	return &s
+}
+
+// --- Paper-Level Outer Right-Gutter Comment Badges (Narrow / Full / Side-Peek Mode, 0pt Text Overlap) ---
+
+func (e *BlockEditor) renderPaperRightGutterCommentPills(c *ui.Context, paperEl ui.Element, props contracts.BlockEditorProps) {
+	if props.Compact {
 		return
 	}
+	threads := e.visibleMarginCommentThreads(props)
+	if len(threads) == 0 {
+		return
+	}
+	paperBounds := paperEl.Bounds()
 
-	firstThread := openThreads[0]
+	type gutterGroup struct {
+		blkID   string
+		relY    float32
+		threads []model.CommentThread
+	}
+	groupByBlock := make(map[string]*gutterGroup)
+	var groups []*gutterGroup
+	for _, th := range threads {
+		blkID := e.findBlockIDForCommentThread(th)
+		if blkID == "" {
+			blkID = th.ID
+		}
+		g, ok := groupByBlock[blkID]
+		if !ok {
+			relY := float32(4)
+			if r, hasR := e.anchorRectForCommentThread(th); hasR && paperBounds.H > 0 {
+				relY = max(0, r.Y-paperBounds.Y)
+			}
+			g = &gutterGroup{blkID: blkID, relY: relY}
+			groupByBlock[blkID] = g
+			groups = append(groups, g)
+		}
+		g.threads = append(g.threads, th)
+	}
+	sort.SliceStable(groups, func(i, j int) bool {
+		return groups[i].relY < groups[j].relY
+	})
+
+	// Place strictly in paper's outer right gutter (never overlapping Callout/Blockquote/Column/Prose text!).
+	rightOff := float32(6)
+	if props.SidePeek {
+		rightOff = -24
+	} else if props.ReadOnly {
+		rightOff = -38
+	}
+
 	activeID := e.activeCommentThreadID(props)
-	isActive := false
-	for _, th := range openThreads {
-		if activeID != "" && th.ID == activeID {
-			isActive = true
-			firstThread = th
+	prevBottom := float32(-100)
+	for _, g := range groups {
+		grp := g
+		placedY := max(grp.relY, prevBottom+4)
+		prevBottom = placedY + 22
+
+		firstThread := grp.threads[0]
+		isActive := false
+		for _, th := range grp.threads {
+			if activeID != "" && th.ID == activeID {
+				isActive = true
+				firstThread = th
+				break
+			}
+		}
+
+		var pillEl ui.Element
+		pillEl = ui.ButtonBase(c.Key("blk-comment-pill-" + grp.blkID)).
+			Absolute().
+			Right(rightOff).
+			Top(placedY).
+			Height(22).
+			Padding(0, 6).
+			Radius(design.RadiusPill).
+			Row().
+			Gap(3).
+			AlignItems(ui.Center).
+			FocusRing(false).
+			KeepFocus().
+			Cursor(ui.CursorPointer).
+			Label(fmt.Sprintf("Block comments (%d)", len(grp.threads))).
+			Tooltip("View comments").
+			OnClick(func() {
+				rect := pillEl.Bounds()
+				e.openCommentThreadPopover(firstThread.ID, grp.blkID, rect)
+				e.commentPop.fromGutterPill = true
+			})
+
+		fg := design.ColorMutedForeground()
+		if pillEl.Hovered() {
+			pillEl.Background(CommentAmberWashColor(true))
+			fg = design.ColorForeground()
+			e.hoverCommentSpanThisFrame = firstThread.ID
+			e.hoverCommentBlockThisFrame = grp.blkID
+			e.hoverCommentAnchorThisFrame = pillEl.Bounds()
+		} else if isActive {
+			pillEl.Background(CommentAmberWashColor(true))
+			fg = design.ColorForeground()
+		} else {
+			pillEl.Background(design.ColorSurfaceSubtle()).Border(0.5, design.ColorBorder())
+		}
+
+		pillEl.Children(func() {
+			design.Icon(c, "message-square", 12, fg)
+			ui.Text(c, strconv.Itoa(len(grp.threads))).
+				SingleLine().
+				Font(theme.UIFamily()).
+				FontSize(11.5).
+				FontWeight(500).
+				TextColor(fg)
+		})
+	}
+}
+
+// --- Wide-Viewport Side-by-Side Right-Margin Comment Rail ---
+
+func (e *BlockEditor) renderCommentMarginRail(
+	c *ui.Context,
+	spreadTopY float32,
+	cardW float32,
+	threads []model.CommentThread,
+	props contracts.BlockEditorProps,
+) {
+	if e.marginCardHeights == nil {
+		e.marginCardHeights = make(map[string]float32)
+	}
+	composeInMargin := e.commentPop.mode == commentPopCompose && e.commentPop.scope != model.CommentScopePage
+
+	type marginItem struct {
+		id        string
+		isCompose bool
+		thread    model.CommentThread
+		naturalY  float32
+		estH      float32
+		createdAt int64
+	}
+	items := make([]marginItem, 0, len(threads)+1)
+	for _, th := range threads {
+		natY := float32(16)
+		if r, ok := e.anchorRectForCommentThread(th); ok && spreadTopY > 0 {
+			natY = max(8, r.Y-spreadTopY)
+		} else if r, ok := e.anchorRectForCommentThread(th); ok {
+			natY = max(8, r.Y)
+		}
+		h := e.marginCardHeights[th.ID]
+		if h <= 20 {
+			h = float32(96 + max(0, len(th.Messages)-1)*48)
+			if strings.TrimSpace(th.QuoteText) != "" {
+				h += 28
+			}
+		}
+		items = append(items, marginItem{
+			id:        th.ID,
+			thread:    th,
+			naturalY:  natY,
+			estH:      h,
+			createdAt: th.CreatedAt,
+		})
+	}
+	if composeInMargin {
+		natY := float32(16)
+		if e.commentPop.anchorRect.Y > 0 && spreadTopY > 0 {
+			natY = max(8, e.commentPop.anchorRect.Y-spreadTopY)
+		} else if e.commentPop.blockID != "" && e.commentBlockRects != nil {
+			if br, ok := e.commentBlockRects[e.commentPop.blockID]; ok && spreadTopY > 0 {
+				natY = max(8, br.Y-spreadTopY)
+			}
+		}
+		h := e.marginCardHeights["__compose__"]
+		if h <= 20 {
+			h = 96
+			if strings.TrimSpace(e.commentPop.quoteText) != "" {
+				h += 28
+			}
+		}
+		items = append(items, marginItem{
+			id:        "__compose__",
+			isCompose: true,
+			naturalY:  natY,
+			estH:      h,
+			createdAt: e.now().UnixMilli(),
+		})
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].naturalY != items[j].naturalY {
+			return items[i].naturalY < items[j].naturalY
+		}
+		return items[i].createdAt < items[j].createdAt
+	})
+
+	const cardGap float32 = 10
+	placedY := make([]float32, len(items))
+	activeID := e.activeCommentThreadID(props)
+	activeIdx := -1
+	for i, it := range items {
+		if it.isCompose {
+			activeIdx = i
 			break
+		}
+		if activeID != "" && it.id == activeID {
+			activeIdx = i
+		}
+	}
+	if activeIdx >= 0 {
+		placedY[activeIdx] = items[activeIdx].naturalY
+		for i := activeIdx + 1; i < len(items); i++ {
+			placedY[i] = max(items[i].naturalY, placedY[i-1]+items[i-1].estH+cardGap)
+		}
+		for i := activeIdx - 1; i >= 0; i-- {
+			placedY[i] = min(items[i].naturalY, placedY[i+1]-items[i].estH-cardGap)
+		}
+		if len(placedY) > 0 && placedY[0] < 8 {
+			shift := 8 - placedY[0]
+			for i := range placedY {
+				placedY[i] += shift
+			}
+		}
+	} else {
+		curBottom := float32(0)
+		for i, it := range items {
+			y := it.naturalY
+			if i > 0 {
+				y = max(y, curBottom+cardGap)
+			}
+			placedY[i] = y
+			curBottom = y + it.estH
 		}
 	}
 
-	rightOff := float32(-42)
-	if props.SidePeek || props.ReadOnly || inCol || depth > 0 || strings.EqualFold(strings.TrimSpace(props.PageWidth), "full") {
-		rightOff = 4
+	maxBottom := float32(0)
+	for i, it := range items {
+		if b := placedY[i] + it.estH; b > maxBottom {
+			maxBottom = b
+		}
 	}
 
-	var pillEl ui.Element
-	pillEl = ui.ButtonBase(c.Key("blk-comment-pill-" + blk.ID)).
-		Absolute().
-		Right(rightOff).
-		Top(topM).
-		Height(22).
-		Padding(0, 6).
-		Radius(design.RadiusPill).
-		Row().
-		Gap(3).
-		AlignItems(ui.Center).
-		FocusRing(false).
-		KeepFocus().
-		Cursor(ui.CursorPointer).
-		Label(fmt.Sprintf("Block comments (%d)", len(openThreads))).
-		Tooltip("View comments").
-		OnClick(func() {
-			rect := pillEl.Bounds()
-			e.openCommentThreadPopover(firstThread.ID, blk.ID, rect)
-			e.commentPop.fromGutterPill = true
-		})
+	rail := ui.Box(c).Key("comment-margin-rail").Width(cardW).MinHeight(maxBottom + 24).Shrink(0)
+	rail.Children(func() {
+		for i, it := range items {
+			item := it
+			topY := placedY[i]
+			if item.isCompose {
+				card := ui.Column(c).Key("margin-comment-composer").
+					Absolute().
+					Left(0).
+					Top(topY).
+					Width(cardW).
+					Radius(12).
+					Background(design.ColorPopover()).
+					Border(1, theme.Hex(0xEAB308))
+				design.ApplyShadows(card, design.ShadowCardRest())
+				card.Children(func() {
+					e.renderCommentCardBody(c, model.CommentThread{}, false, nil, -1, e.commentPop.quoteText, &e.commentPop.draftText, &e.commentPop.focusDraft, func() {
+						e.submitCommentComposer(props)
+					}, true, props)
+				})
+				if card.PressedOutside() && strings.TrimSpace(e.commentPop.draftText) == "" {
+					e.closeCommentPopover()
+				}
+				if hb := card.Bounds().H; hb > 20 {
+					e.marginCardHeights["__compose__"] = hb
+				}
+				continue
+			}
 
-	fg := design.ColorMutedForeground()
-	if isActive {
-		pillEl.Background(CommentAmberWashColor(true))
-		fg = design.ColorForeground()
-	} else if pillEl.Hovered() {
-		pillEl.Background(design.ColorWashHover())
-		fg = design.ColorForeground()
-	}
+			th := item.thread
+			isHighlighted := activeID == th.ID || e.hoveredCommentThreadID == th.ID
+			cardKey := "margin-comment-card-" + th.ID
+			card := ui.Column(c).Key(cardKey).
+				Absolute().
+				Left(0).
+				Top(topY).
+				Width(cardW).
+				Radius(12).
+				Background(design.ColorCard()).
+				Border(1, design.ColorBorder()).
+				Transition(design.WithMotion(c, design.TransitionColors()))
+			if card.Hovered() {
+				e.hoverCommentCardThisFrame = th.ID
+				isHighlighted = true
+			}
+			if isHighlighted {
+				card.Border(1, theme.Hex(0xEAB308))
+				design.ApplyShadows(card, design.ShadowPopover()[:min(1, len(design.ShadowPopover()))])
+			} else {
+				design.ApplyShadows(card, design.ShadowCardRest())
+			}
+			card.HandleInput(func(ev ui.InputEvent) bool {
+				if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
+					e.notifyActiveComment(th.ID)
+				}
+				return false
+			})
 
-	pillEl.Children(func() {
-		design.Icon(c, "message-square", 12, fg)
-		ui.Text(c, strconv.Itoa(len(openThreads))).
-			SingleLine().
-			Font(theme.UIFamily()).
-			FontSize(11.5).
-			FontWeight(500).
-			TextColor(fg)
+			draftPtr := e.marginReplyDraftPtr(th.ID)
+			var noAutoFocus bool
+			card.Children(func() {
+				e.renderCommentCardBody(c, th, true, nil, -1, th.QuoteText, draftPtr, &noAutoFocus, func() {
+					e.submitCommentReplyText(th.ID, draftPtr, props)
+				}, true, props)
+			})
+			if hb := card.Bounds().H; hb > 20 {
+				e.marginCardHeights[th.ID] = hb
+			}
+		}
 	})
 }
 
@@ -849,7 +1274,14 @@ func (e *BlockEditor) submitCommentComposer(props contracts.BlockEditorProps) {
 }
 
 func (e *BlockEditor) submitCommentReply(threadID string, props contracts.BlockEditorProps) {
-	body := strings.TrimSpace(e.commentPop.draftText)
+	e.submitCommentReplyText(threadID, &e.commentPop.draftText, props)
+}
+
+func (e *BlockEditor) submitCommentReplyText(threadID string, draftPtr *string, props contracts.BlockEditorProps) {
+	if draftPtr == nil {
+		return
+	}
+	body := strings.TrimSpace(*draftPtr)
 	if body == "" || threadID == "" {
 		return
 	}
@@ -874,7 +1306,7 @@ func (e *BlockEditor) submitCommentReply(threadID string, props contracts.BlockE
 			}
 		}
 	}
-	e.commentPop.draftText = ""
+	*draftPtr = ""
 	e.invalidate()
 }
 
@@ -967,11 +1399,20 @@ func (e *BlockEditor) deleteCommentFromPopover(id string, closesThread bool) {
 	}
 }
 
-// --- Anchored Comment Thread Popover & Composer Renderer ---
+// --- Anchored Comment Thread Popover & Unified Deduplicated Card Body ---
 
 func (e *BlockEditor) renderCommentPopoverOverlay(c *ui.Context, props contracts.BlockEditorProps) {
-	if e.commentPop.mode == commentPopNone {
+	// In Wide Margin Rail mode, threads and inline/block composers live directly in the right margin!
+	if e.useMarginRailThisFrame {
 		return
+	}
+
+	isHoverPreview := false
+	if e.commentPop.mode == commentPopNone {
+		if e.hoverPreviewThreadID == "" {
+			return
+		}
+		isHoverPreview = true
 	}
 
 	var (
@@ -980,22 +1421,36 @@ func (e *BlockEditor) renderCommentPopoverOverlay(c *ui.Context, props contracts
 		siblingThreads []model.CommentThread
 		siblingIdx     = -1
 		quote          = e.commentPop.quoteText
-		isView         = e.commentPop.mode == commentPopThread
+		isView         = isHoverPreview || e.commentPop.mode == commentPopThread
+		targetThreadID = e.commentPop.threadID
+		targetBlockID  = e.commentPop.blockID
+		anchor         = e.commentPop.anchorRect
 	)
+	if isHoverPreview {
+		targetThreadID = e.hoverPreviewThreadID
+		targetBlockID = e.hoverPreviewBlockID
+		anchor = e.hoverPreviewAnchor
+	}
+
 	if isView {
-		thread, hasTh = e.findCommentThread(e.commentPop.threadID, props)
-		if !hasTh || thread.Resolved {
-			e.closeCommentPopover()
+		thread, hasTh = e.findCommentThread(targetThreadID, props)
+		if !hasTh || !e.isVisibleCommentThread(thread, props) {
+			if isHoverPreview {
+				e.hoverPreviewThreadID = ""
+			} else {
+				e.closeCommentPopover()
+			}
 			return
 		}
 		quote = thread.QuoteText
-		if !e.commentPop.fromGutterPill {
-			if r, ok := e.commentSpanRects[thread.ID]; ok && (r.W > 0 || r.H > 0) {
+		if !e.commentPop.fromGutterPill || isHoverPreview {
+			if r, ok := e.commentSpanRects[thread.ID]; ok && (r.W > 0 || r.H > 0) && !isHoverPreview {
+				anchor = r
 				e.commentPop.anchorRect = r
 			}
 		}
-		if e.commentPop.blockID != "" && e.doc != nil {
-			if blkLoc, okBlk := e.doc.FindBlock(e.commentPop.blockID); okBlk && blkLoc.Block != nil {
+		if targetBlockID != "" && e.doc != nil {
+			if blkLoc, okBlk := e.doc.FindBlock(targetBlockID); okBlk && blkLoc.Block != nil {
 				siblingThreads = e.openThreadsForBlock(blkLoc.Block, props)
 				for i, st := range siblingThreads {
 					if st.ID == thread.ID {
@@ -1017,237 +1472,295 @@ func (e *BlockEditor) renderCommentPopoverOverlay(c *ui.Context, props contracts
 		}
 	}
 
-	anchor := e.commentPop.anchorRect
 	if anchor.W == 0 && anchor.H == 0 {
 		anchor = e.caretAnchorRect(80, 120)
 	}
 
-	estH := float32(120)
+	estH := float32(100)
 	if quote != "" {
 		estH += 34
 	}
 	if isView {
-		estH += 36 + float32(len(thread.Messages))*58
+		estH += float32(len(thread.Messages)) * 56
+		if len(siblingThreads) > 1 {
+			estH += 34
+		}
+	}
+
+	promoteHoverToPinned := func() {
+		if isHoverPreview {
+			e.commentPop = commentPopoverState{
+				mode:       commentPopThread,
+				blockID:    targetBlockID,
+				threadID:   thread.ID,
+				anchorRect: anchor,
+			}
+			e.hoverPreviewThreadID = ""
+			e.notifyActiveComment(thread.ID)
+		}
+	}
+
+	draftPtr := &e.commentPop.draftText
+	if isHoverPreview {
+		draftPtr = e.marginReplyDraftPtr(thread.ID)
 	}
 
 	ui.Overlay(c, func() {
-		left, top, fitH, _ := placePopover(c, anchor, design.AlignStart, commentPopoverWidth, estH, 420)
+		left, top, fitH, _ := placePopover(c, anchor, design.AlignEnd, commentPopoverWidth, estH, 420)
 		pop := design.NewPopover("comment-thread-popover").
 			Width(commentPopoverWidth).
 			Fit(fitH).
 			OnClickOutside(func() {
-				if !hasModifiedEdit {
+				if !isHoverPreview && !hasModifiedEdit {
 					e.closeCommentPopover()
 				}
 			}).
 			Render(c, func(c *ui.Context) {
-				ui.Column(c).Key("comment-pop-col").FillWidth().Children(func() {
-					// 1. Thread Header with multi-thread switcher (when >1 thread on block), ✓ Resolve & Trash Delete actions
+				var focusRef *bool
+				var dummyFocus bool
+				if !isHoverPreview {
+					focusRef = &e.commentPop.focusDraft
+				} else {
+					focusRef = &dummyFocus
+				}
+				submitFn := func() {
 					if isView {
-						ui.Row(c).Key("comment-pop-hdr").
-							FillWidth().
-							Padding(8, 10, 6, 12).
-							AlignItems(ui.Center).
-							Justify(ui.SpaceBetween).
-							BorderWidth(0, 0, 0.5, 0).
-							BorderColor(design.ColorBorder()).
-							Children(func() {
-								if len(siblingThreads) > 1 && siblingIdx >= 0 {
-									ui.Row(c).Key("comment-pop-switcher").Gap(4).AlignItems(ui.Center).Children(func() {
-										ui.Text(c, fmt.Sprintf("%d / %d", siblingIdx+1, len(siblingThreads))).
-											SingleLine().
-											Font(theme.MonoFamily()).
-											FontSize(11.5).
-											FontWeight(600).
-											TextColor(design.ColorForeground())
-										switchThread := func(delta int) {
-											n := len(siblingThreads)
-											next := siblingThreads[((siblingIdx+delta)%n+n)%n]
-											e.commentPop.threadID = next.ID
-											e.commentPop.draftText = ""
-											e.commentPop.editingMsgID = ""
-											e.commentPop.editingMsgText = ""
-											e.notifyActiveComment(next.ID)
-											e.invalidate()
-										}
-										design.GhostButton("comment-pop-prev-thread").
-											Size(design.ButtonXs).
-											Icon("chevron-left").
-											Tooltip("Previous thread").
-											KeepFocus().
-											OnClick(func() { switchThread(-1) }).
-											Render(c).
-											Label("Previous thread")
-										design.GhostButton("comment-pop-next-thread").
-											Size(design.ButtonXs).
-											Icon("chevron-right").
-											Tooltip("Next thread").
-											KeepFocus().
-											OnClick(func() { switchThread(+1) }).
-											Render(c).
-											Label("Next thread")
-									})
-								} else {
-									hdrLabel := "Comment"
-									if len(thread.Messages) > 1 {
-										hdrLabel = fmt.Sprintf("%d comments", len(thread.Messages))
-									}
-									ui.Text(c, hdrLabel).
-										SingleLine().
-										Font(theme.UIFamily()).
-										FontSize(12).
-										FontWeight(600).
-										TextColor(design.ColorMutedForeground())
-								}
-
-								ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
-									if !props.ReadOnly {
-										design.GhostButton("comment-pop-resolve").
-											Size(design.ButtonXs).
-											Icon("check").
-											Tooltip("Resolve").
-											OnClick(func() {
-												e.resolveCommentThreadFromPopover(thread.ID, true)
-											}).
-											Render(c).
-											Label("Resolve")
-
-										design.GhostButton("comment-pop-delete").
-											Size(design.ButtonXs).
-											Icon("bin").
-											Tooltip("Delete comment thread").
-											OnClick(func() {
-												e.deleteCommentFromPopover(thread.ID, true)
-											}).
-											Render(c).
-											Label("Delete thread")
-									}
-								})
-							})
+						promoteHoverToPinned()
+						e.submitCommentReplyText(thread.ID, draftPtr, props)
+					} else {
+						e.submitCommentComposer(props)
 					}
-
-					// 2. Quoted text snippet with 2.5pt warm amber vertical bar
-					if strings.TrimSpace(quote) != "" {
-						ui.Row(c).Key("comment-pop-quote").
-							FillWidth().
-							Padding(8, 12, 4, 12).
-							Gap(8).
-							AlignItems(ui.Stretch).
-							Children(func() {
-								ui.Box(c).
-									Width(2.5).
-									Radius(1.25).
-									Shrink(0).
-									Background(theme.Hex(0xEAB308))
-								ui.Text(c, truncateCommentQuote(quote, 80)).
-									MaxLines(2).
-									Grow(1).
-									MinWidth(0).
-									Font(theme.UIFamily()).
-									FontSize(12).
-									FixedLineHeight(17).
-									TextColor(design.ColorMutedForeground())
-							})
-					}
-
-					// 3. Thread messages
-					if isView && len(thread.Messages) > 0 {
-						ui.Column(c).Key("comment-pop-msgs").
-							FillWidth().
-							Padding(6, 12, 6, 12).
-							Gap(10).
-							Children(func() {
-								now := e.now()
-								for idx, msg := range thread.Messages {
-									m := msg
-									isFirst := idx == 0 || len(thread.Messages) == 1
-									e.renderPopoverCommentMessage(c, m, isFirst, now, props.ReadOnly)
-								}
-							})
-					}
-
-					// 4. Bottom borderless composer / reply row + 26x26 Brand Accent blue submit button
-					if !props.ReadOnly {
-						placeholder := "Add a comment…"
-						submitFn := func() { e.submitCommentComposer(props) }
-						if isView {
-							placeholder = "Reply…"
-							tid := thread.ID
-							submitFn = func() { e.submitCommentReply(tid, props) }
-						}
-
-						ui.Row(c).Key("comment-pop-composer").
-							FillWidth().
-							Padding(8, 10, 10, 12).
-							Gap(8).
-							AlignItems(ui.End).
-							BorderWidth(boolToBorderTop(isView), 0, 0, 0).
-							BorderColor(design.ColorBorder()).
-							Children(func() {
-								lineCount := max(1, min(4, strings.Count(e.commentPop.draftText, "\n")+1))
-								taH := float32(22 + (lineCount-1)*18)
-								ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-									ta := ui.TextAreaBase(c.Key("comment-pop-input:textarea"), &e.commentPop.draftText).
-										FillWidth().
-										Height(taH).
-										Font(theme.UIFamily()).
-										FontSize(13.5).
-										FixedLineHeight(19).
-										TextColor(design.ColorForeground()).
-										Placeholder(placeholder).
-										PlaceholderColor(design.ColorPlaceholder()).
-										CaretColor(theme.Caret()).
-										SelectionColor(theme.Selection()).
-										FocusRing(false).
-										Label(placeholder).
-										OnTextKey(func(k ui.TextKey) bool {
-											if k.Key == ui.KeyEscape {
-												e.closeCommentPopover()
-												return true
-											}
-											if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
-												e.commentPop.draftText = k.Text()
-												if strings.TrimSpace(e.commentPop.draftText) != "" {
-													submitFn()
-												}
-												return true
-											}
-											return false
-										})
-									if e.commentPop.focusDraft {
-										ta.Focus()
-										e.commentPop.focusDraft = false
-									}
-								})
-
-								canSubmit := strings.TrimSpace(e.commentPop.draftText) != ""
-								renderCommentSubmitBtn(c, "comment-pop-submit", canSubmit, submitFn)
-							})
-					}
-				})
+				}
+				e.renderCommentCardBody(c, thread, isView, siblingThreads, siblingIdx, quote, draftPtr, focusRef, submitFn, false, props)
 			})
 		pop.Border(1, design.ColorBorder()).Absolute().Left(left).Top(top)
+		if isHoverPreview {
+			if pop.Hovered() || pop.PressedInside() || e.commentPop.editingMsgID != "" || strings.TrimSpace(*draftPtr) != "" {
+				e.hoverPreviewUntil = e.now().Add(240 * time.Millisecond)
+				if pop.PressedInside() {
+					promoteHoverToPinned()
+				}
+			} else if e.hoverCommentSpanThisFrame == "" && e.now().After(e.hoverPreviewUntil) {
+				e.hoverPreviewThreadID = ""
+				e.hoverPreviewBlockID = ""
+				e.hoverPreviewAnchor = ui.Rect{}
+			}
+		}
 		e.trackOverlay(pop)
+	})
+}
+
+func (e *BlockEditor) renderCommentCardBody(
+	c *ui.Context,
+	thread model.CommentThread,
+	isView bool,
+	siblingThreads []model.CommentThread,
+	siblingIdx int,
+	quote string,
+	draftPtr *string,
+	focusDraft *bool,
+	submitFn func(),
+	inMargin bool,
+	props contracts.BlockEditorProps,
+) {
+	editingInThisThread := false
+	if isView && e.commentPop.editingMsgID != "" {
+		for _, m := range thread.Messages {
+			if m.ID == e.commentPop.editingMsgID {
+				editingInThisThread = true
+				break
+			}
+		}
+	}
+
+	colKey := "comment-pop-col"
+	if inMargin && isView {
+		colKey = "margin-col-" + thread.ID
+	} else if inMargin {
+		colKey = "margin-compose-col"
+	}
+
+	ui.Column(c).Key(colKey).FillWidth().Children(func() {
+		// 1. Multi-thread switcher ONLY when >1 thread shares a narrow gutter badge (zero Resolve/Delete header clutter!)
+		if isView && !inMargin && len(siblingThreads) > 1 && siblingIdx >= 0 {
+			ui.Row(c).Key("comment-pop-hdr").
+				FillWidth().
+				Padding(6, 10, 6, 12).
+				AlignItems(ui.Center).
+				Justify(ui.SpaceBetween).
+				BorderWidth(0, 0, 0.5, 0).
+				BorderColor(design.ColorBorder()).
+				Children(func() {
+					ui.Row(c).Key("comment-pop-switcher").Gap(4).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, fmt.Sprintf("%d / %d", siblingIdx+1, len(siblingThreads))).
+							SingleLine().
+							Font(theme.MonoFamily()).
+							FontSize(11.5).
+							FontWeight(600).
+							TextColor(design.ColorForeground())
+						switchThread := func(delta int) {
+							n := len(siblingThreads)
+							next := siblingThreads[((siblingIdx+delta)%n+n)%n]
+							e.commentPop.threadID = next.ID
+							e.commentPop.draftText = ""
+							e.commentPop.editingMsgID = ""
+							e.commentPop.editingMsgText = ""
+							e.notifyActiveComment(next.ID)
+							e.invalidate()
+						}
+						design.GhostButton("comment-pop-prev-thread").
+							Size(design.ButtonXs).
+							Icon("chevron-left").
+							Tooltip("Previous thread").
+							KeepFocus().
+							OnClick(func() { switchThread(-1) }).
+							Render(c).
+							Label("Previous thread")
+						design.GhostButton("comment-pop-next-thread").
+							Size(design.ButtonXs).
+							Icon("chevron-right").
+							Tooltip("Next thread").
+							KeepFocus().
+							OnClick(func() { switchThread(+1) }).
+							Render(c).
+							Label("Next thread")
+					})
+				})
+		}
+
+		// 2. Quoted text snippet with 2.5pt warm amber vertical bar
+		if strings.TrimSpace(quote) != "" {
+			qKey := "comment-pop-quote"
+			if inMargin && isView {
+				qKey = "margin-quote-" + thread.ID
+			}
+			ui.Row(c).Key(qKey).
+				FillWidth().
+				Padding(8, 10, 4, 10).
+				Gap(7).
+				AlignItems(ui.Stretch).
+				Children(func() {
+					ui.Box(c).
+						Width(2.5).
+						Radius(1.25).
+						Shrink(0).
+						Background(theme.Hex(0xEAB308))
+					ui.Text(c, truncateCommentQuote(quote, 72)).
+						MaxLines(2).
+						Grow(1).
+						MinWidth(0).
+						Font(theme.UIFamily()).
+						FontSize(11.5).
+						FixedLineHeight(16).
+						TextColor(design.ColorMutedForeground())
+				})
+		}
+
+		// 3. Thread messages (single Edit + Delete on hover, zero duplicate header trash button)
+		if isView && len(thread.Messages) > 0 {
+			msgsKey := "comment-pop-msgs"
+			if inMargin {
+				msgsKey = "margin-msgs-" + thread.ID
+			}
+			ui.Column(c).Key(msgsKey).
+				FillWidth().
+				Padding(8, 10, 6, 10).
+				Gap(8).
+				Children(func() {
+					now := e.now()
+					for idx, msg := range thread.Messages {
+						m := msg
+						isFirst := idx == 0 || len(thread.Messages) == 1
+						e.renderPopoverCommentMessage(c, thread.ID, m, isFirst, now, props.ReadOnly)
+					}
+				})
+		}
+
+		// 4. Bottom borderless composer / reply row (hidden while editing a message in this thread)
+		if !props.ReadOnly && !editingInThisThread && draftPtr != nil {
+			placeholder := "Add a comment…"
+			if isView {
+				placeholder = "Reply…"
+			}
+			compKey := "comment-pop-composer"
+			taKey := "comment-pop-input:textarea"
+			subKey := "comment-pop-submit"
+			if inMargin && isView {
+				compKey = "margin-composer-" + thread.ID
+				taKey = "margin-reply-ta-" + thread.ID
+				subKey = "margin-reply-sub-" + thread.ID
+			}
+			ui.Row(c).Key(compKey).
+				FillWidth().
+				Padding(7, 8, 8, 10).
+				Gap(6).
+				AlignItems(ui.End).
+				BorderWidth(boolToBorderTop(isView), 0, 0, 0).
+				BorderColor(design.ColorBorder()).
+				Children(func() {
+					lineCount := max(1, min(4, strings.Count(*draftPtr, "\n")+1))
+					taH := float32(20 + (lineCount-1)*18)
+					ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+						ta := ui.TextAreaBase(c.Key(taKey), draftPtr).
+							FillWidth().
+							Height(taH).
+							Font(theme.UIFamily()).
+							FontSize(13).
+							FixedLineHeight(18).
+							TextColor(design.ColorForeground()).
+							Placeholder(placeholder).
+							PlaceholderColor(design.ColorPlaceholder()).
+							CaretColor(theme.Caret()).
+							SelectionColor(theme.Selection()).
+							FocusRing(false).
+							Label(placeholder).
+							OnTextKey(func(k ui.TextKey) bool {
+								if k.Key == ui.KeyEscape {
+									if !inMargin || !isView {
+										e.closeCommentPopover()
+									}
+									return true
+								}
+								if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
+									*draftPtr = k.Text()
+									if strings.TrimSpace(*draftPtr) != "" && submitFn != nil {
+										submitFn()
+									}
+									return true
+								}
+								return false
+							})
+						if focusDraft != nil && *focusDraft {
+							ta.Focus()
+							*focusDraft = false
+						}
+					})
+
+					canSubmit := strings.TrimSpace(*draftPtr) != ""
+					renderCommentSubmitBtn(c, subKey, canSubmit, submitFn)
+				})
+		}
 	})
 }
 
 func (e *BlockEditor) renderPopoverCommentMessage(
 	c *ui.Context,
+	threadID string,
 	m model.CommentMessage,
 	closesThreadOnDelete bool,
 	now time.Time,
 	readOnly bool,
 ) {
-	msgBox := ui.Column(c).Key("cmsg-" + m.ID).FillWidth().Gap(4)
+	msgBox := ui.Column(c).Key("cmsg-" + m.ID).FillWidth().Gap(3)
 	hovered := msgBox.Hovered()
 	msgBox.Children(func() {
-		// Fixed 24pt header height + reserved right action slot ensures 0pt vertical/horizontal jitter on hover.
-		ui.Row(c).FillWidth().Height(24).AlignItems(ui.Center).Gap(7).Children(func() {
-			renderAuthorAvatar(c, m.Author, 22)
+		// Fixed 22pt header height + reserved right action slot ensures 0pt vertical/horizontal jitter on hover.
+		ui.Row(c).FillWidth().Height(22).AlignItems(ui.Center).Gap(6).Children(func() {
+			renderAuthorAvatar(c, m.Author, 20)
 			ui.Text(c, authorOrDefault(m.Author)).
 				SingleLine().
 				Font(theme.UIFamily()).
-				FontSize(12.5).
+				FontSize(12).
 				FontWeight(600).
 				TextColor(design.ColorForeground())
 			ui.Text(c, formatCommentRelTime(m.CreatedAt, now)).
@@ -1255,12 +1768,12 @@ func (e *BlockEditor) renderPopoverCommentMessage(
 				Grow(1).
 				MinWidth(0).
 				Font(theme.UIFamily()).
-				FontSize(11.5).
+				FontSize(11).
 				TextColor(design.ColorMutedForeground())
 
 			if !readOnly {
-				ui.Row(c).Height(24).MinWidth(50).Justify(ui.End).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
-					if hovered || e.commentPop.editingMsgID == m.ID {
+				ui.Row(c).Height(22).MinWidth(48).Justify(ui.End).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
+					if hovered && e.commentPop.editingMsgID == "" {
 						design.GhostButton("cmsg-edit-" + m.ID).
 							Size(design.ButtonXs).
 							Icon("pencil").
@@ -1274,12 +1787,16 @@ func (e *BlockEditor) renderPopoverCommentMessage(
 							Render(c).
 							Label("Edit comment")
 
+						delTarget := m.ID
+						if closesThreadOnDelete && threadID != "" {
+							delTarget = threadID
+						}
 						design.GhostButton("cmsg-del-" + m.ID).
 							Size(design.ButtonXs).
 							Icon("bin").
 							Tooltip("Delete comment").
 							OnClick(func() {
-								e.deleteCommentFromPopover(m.ID, closesThreadOnDelete)
+								e.deleteCommentFromPopover(delTarget, closesThreadOnDelete)
 							}).
 							Render(c).
 							Label("Delete comment")
@@ -1289,10 +1806,10 @@ func (e *BlockEditor) renderPopoverCommentMessage(
 		})
 
 		if e.commentPop.editingMsgID == m.ID {
-			editCol := ui.Column(c).Key("cmsg-edit-box-"+m.ID).FillWidth().Padding(2, 0, 0, 29).Gap(6)
+			editCol := ui.Column(c).Key("cmsg-edit-box-"+m.ID).FillWidth().Padding(2, 0, 0, 26).Gap(6)
 			var editBlur bool
 			editLines := max(2, min(6, strings.Count(e.commentPop.editingMsgText, "\n")+1))
-			editH := float32(max(44, 12+editLines*18))
+			editH := float32(max(42, 12+editLines*18))
 			editCol.Children(func() {
 				ta := ui.TextAreaBase(c.Key("cmsg-edit-ta-"+m.ID), &e.commentPop.editingMsgText).
 					FillWidth().
@@ -1302,8 +1819,8 @@ func (e *BlockEditor) renderPopoverCommentMessage(
 					Background(design.ColorField()).
 					Border(1, design.ColorRing()).
 					Font(theme.UIFamily()).
-					FontSize(13).
-					FixedLineHeight(18).
+					FontSize(12.5).
+					FixedLineHeight(17).
 					TextColor(design.ColorForeground()).
 					CaretColor(theme.Caret()).
 					SelectionColor(theme.Selection()).
@@ -1357,11 +1874,11 @@ func (e *BlockEditor) renderPopoverCommentMessage(
 				e.invalidate()
 			}
 		} else {
-			ui.Box(c).FillWidth().Padding(0, 0, 0, 29).Children(func() {
+			ui.Box(c).FillWidth().Padding(0, 0, 0, 26).Children(func() {
 				ui.Text(c, m.Body).
 					Font(theme.UIFamily()).
-					FontSize(13.5).
-					FixedLineHeight(19).
+					FontSize(13).
+					FixedLineHeight(18).
 					TextColor(design.ColorForeground())
 			})
 		}

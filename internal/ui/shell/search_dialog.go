@@ -59,13 +59,14 @@ func collectionSearchSubtitle(snap state.WorkspaceSnapshot, db model.Database) s
 }
 
 type searchItem struct {
-	key      string
-	section  string
-	title    string
-	subtitle string
-	icon     string
-	keys     []string
-	run      func()
+	key       string
+	section   string
+	title     string
+	subtitle  string
+	icon      string
+	iconColor ui.Color
+	keys      []string
+	run       func()
 }
 
 func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs) []searchItem {
@@ -438,13 +439,15 @@ func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs
 		}
 		if strings.HasPrefix(q, "#") && tagQuery == "" || (tagQuery != "" && strings.Contains(strings.ToLower(name), tagQuery)) {
 			tagName := name
+			_, _, tagDot := design.TagColors(tagName, ti.Color)
 			items = append(items, searchItem{
-				key:      "tag-" + tagName,
-				section:  "Tags",
-				title:    "#" + tagName,
-				subtitle: formatItemCount(ti.Count),
-				icon:     "hash",
-				run:      func() { a.OpenTag(tagName) },
+				key:       "tag-" + tagName,
+				section:   "Tags",
+				title:     "#" + tagName,
+				subtitle:  formatItemCount(ti.Count),
+				icon:      "hash",
+				iconColor: tagDot,
+				run:       func() { a.OpenTag(tagName) },
 			})
 		}
 	}
@@ -615,16 +618,18 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 		a.OpenWhiteboard(created.ID)
 	}
 	runSelected := func() {
-		if len(items) == 0 {
+		curItems := a.cachedSearchItems(snap, prefs)
+		if len(curItems) == 0 {
 			if q := strings.TrimSpace(a.searchQuery); q != "" {
 				createNoteFromQuery(q)
 			}
 			return
 		}
-		if a.searchIndex < 0 || a.searchIndex >= len(items) {
-			return
+		idx := a.searchIndex
+		if idx < 0 || idx >= len(curItems) {
+			idx = 0
 		}
-		chosen := items[a.searchIndex]
+		chosen := curItems[idx]
 		a.searchOpen = false
 		if chosen.run != nil {
 			chosen.run()
@@ -751,7 +756,9 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 								}
 								row.Children(func() {
 									icCol := design.ColorMutedForeground()
-									if selected {
+									if item.iconColor.A > 0 {
+										icCol = item.iconColor
+									} else if selected {
 										icCol = design.ColorForeground()
 									}
 									design.Icon(c, item.icon, 16, icCol)

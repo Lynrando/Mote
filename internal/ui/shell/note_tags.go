@@ -171,8 +171,28 @@ func (a *App) removeNoteTagWithUndo(noteID, tagName string) {
 	})
 }
 
+func (a *App) resolveTagColors(snap state.WorkspaceSnapshot, label string) (bg, fg, dot ui.Color) {
+	norm := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(label), "#"))
+	hint := ""
+	for _, ti := range snap.Tags {
+		if strings.ToLower(strings.TrimSpace(ti.Label)) == norm {
+			hint = ti.Color
+			break
+		}
+	}
+	return design.TagColors(label, hint)
+}
+
+func tagHoverFill(dot ui.Color) ui.Color {
+	if theme.Dark() {
+		return design.Alpha(dot, 0.28)
+	}
+	return design.Alpha(dot, 0.20)
+}
+
 type noteTagSuggestion struct {
 	Name   string
+	Color  string
 	Count  int
 	Create bool
 }
@@ -203,6 +223,7 @@ func buildNoteTagSuggestions(allTags []noteops.TagInfo, existing []string, draft
 			}
 			out = append(out, noteTagSuggestion{
 				Name:  name,
+				Color: ti.Color,
 				Count: ti.Count,
 			})
 		}
@@ -289,15 +310,14 @@ func (a *App) renderNoteTagsInlineItems(
 	}
 
 	isGlass := theme.IsGlassSurface()
-	chipBg := design.ColorSurfaceSubtle()
-	chipBorder := ui.Transparent
-	if isGlass {
-		chipBorder = design.ColorCardBorder()
-	}
-	chipFg := design.ColorSecondaryForeground()
 
 	for idx, tg := range tags {
 		tagName := tg
+		chipBg, chipFg, chipDot := a.resolveTagColors(snap, tagName)
+		chipBorder := ui.Transparent
+		if isGlass {
+			chipBorder = design.Alpha(chipDot, 0.22)
+		}
 		pill := ui.Row(c).Key(fmt.Sprintf("note-tag-%s-%d", noteID, idx)).
 			Height(22).
 			Padding(0, 4, 0, 8).
@@ -307,6 +327,9 @@ func (a *App) renderNoteTagsInlineItems(
 			AlignItems(ui.Center).
 			Gap(3).
 			Shrink(0)
+		if pill.Hovered() {
+			pill.Background(tagHoverFill(chipDot))
+		}
 		pill.Children(func() {
 			linkBtn := ui.ButtonBase(c.Key(fmt.Sprintf("note-tag-%s-%d:open", noteID, idx))).
 				Label("#"+tagName).
@@ -320,10 +343,6 @@ func (a *App) renderNoteTagsInlineItems(
 					a.closeNoteTagEditor()
 					a.OpenTag(tagName)
 				})
-			txtCol := chipFg
-			if linkBtn.Hovered() {
-				txtCol = design.ColorBrandAccent()
-			}
 			linkBtn.Children(func() {
 				ui.Text(c, "#"+tagName).
 					SingleLine().
@@ -331,7 +350,7 @@ func (a *App) renderNoteTagsInlineItems(
 					Font(theme.UIFamily()).
 					FontSize(11.5).
 					FontWeight(500).
-					TextColor(txtCol)
+					TextColor(chipFg)
 			})
 
 			// Reserved 15x15 remove slot keeps 0pt hover jitter.
@@ -347,12 +366,12 @@ func (a *App) renderNoteTagsInlineItems(
 				OnClick(func() {
 					a.removeNoteTagWithUndo(noteID, tagName)
 				})
-			rmIconCol := design.Alpha(chipFg, 0.42)
+			rmIconCol := design.Alpha(chipFg, 0.55)
 			if rmBtn.Hovered() {
-				rmBtn.Background(design.Alpha(chipFg, 0.14))
+				rmBtn.Background(design.Alpha(chipDot, 0.22))
 				rmIconCol = chipFg
 			} else if pill.Hovered() {
-				rmIconCol = design.Alpha(chipFg, 0.72)
+				rmIconCol = design.Alpha(chipFg, 0.85)
 			}
 			rmBtn.Children(func() {
 				design.Icon(c, "x", 10, rmIconCol)
@@ -621,7 +640,7 @@ func (a *App) renderNoteTagSuggestOverlay(c *ui.Context, snap state.WorkspaceSna
 				row.Children(func() {
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 						icon := "hash"
-						iconCol := design.ColorMutedForeground()
+						_, _, iconCol := design.TagColors(item.Name, item.Color)
 						label := item.Name
 						if item.Create {
 							icon = "plus"
@@ -678,6 +697,11 @@ func (a *App) renderCompactTagPills(
 		shown = shown[:maxVisible]
 	}
 
+	var snap state.WorkspaceSnapshot
+	if a.st != nil {
+		snap = a.st.Snapshot()
+	}
+
 	ui.Row(c).Key(keyPrefix+"-tags").
 		Gap(4).
 		AlignItems(ui.Center).
@@ -686,6 +710,7 @@ func (a *App) renderCompactTagPills(
 		Children(func() {
 			for idx, raw := range shown {
 				tagName := raw
+				tagBg, tagFg, tagDot := a.resolveTagColors(snap, tagName)
 				btn := ui.ButtonBase(c.Key(fmt.Sprintf("%s-tag-%d", keyPrefix, idx))).
 					Label("#"+tagName).
 					Tooltip("Filter by #"+tagName).
@@ -694,7 +719,7 @@ func (a *App) renderCompactTagPills(
 					Radius(design.RadiusPill).
 					Row().
 					AlignItems(ui.Center).
-					Background(design.ColorSurfaceSubtle()).
+					Background(tagBg).
 					FocusRing(false).
 					Cursor(ui.CursorPointer).
 					Shrink(1).
@@ -706,10 +731,8 @@ func (a *App) renderCompactTagPills(
 							a.OpenTag(tagName)
 						}
 					})
-				fg := design.ColorMutedForeground()
 				if btn.Hovered() {
-					btn.Background(design.ColorBrandAccentSoft())
-					fg = design.ColorBrandAccent()
+					btn.Background(tagHoverFill(tagDot))
 				}
 				btn.Children(func() {
 					ui.Text(c, "#"+truncateRunes(tagName, 14)).
@@ -717,7 +740,7 @@ func (a *App) renderCompactTagPills(
 						Font(theme.UIFamily()).
 						FontSize(10).
 						FontWeight(500).
-						TextColor(fg)
+						TextColor(tagFg)
 				})
 			}
 			if extra > 0 {

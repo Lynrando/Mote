@@ -480,8 +480,13 @@ func TestSettingsSyncFolderPickerPersistsAndDisconnects(t *testing.T) {
 	})
 	tt.Frame()
 
-	if !tt.HasText("Sync folder") || !tt.HasText("Local only") || !tt.HasText("Choose…") || !tt.HasText("Local storage") {
-		t.Fatalf("expected Sync folder row, Local only pill, Choose… button, and Local storage metadata; texts=%v", tt.Texts())
+	if !tt.HasText("Sync folder") || !tt.HasText("Choose…") {
+		t.Fatalf("expected Sync folder row and Choose… button; texts=%v", tt.Texts())
+	}
+	for _, forbidden := range []string{"Local only", "Local storage", "Sync now", ".mote"} {
+		if tt.HasText(forbidden) {
+			t.Fatalf("Settings Sync folder must hide internal/noisy label %q; texts=%v", forbidden, tt.Texts())
+		}
 	}
 	if err := tt.Click("Choose…"); err != nil {
 		t.Fatalf("click Choose…: %v", err)
@@ -527,8 +532,13 @@ func TestSettingsSyncFolderPickerPersistsAndDisconnects(t *testing.T) {
 	if !savedCfg.Enabled || !config.SameDataDirPath(savedCfg.SyncDir, targetSyncDir) {
 		t.Fatalf("LoadSyncConfig() = %+v, want enabled=true sync_dir=%q", savedCfg, targetSyncDir)
 	}
-	if !tt.HasText("MoteCloudSync") || !tt.HasText("Sync now") || !tt.HasText("Passphrase…") || !tt.HasText("Change…") || !tt.HasText("Disconnect") {
-		t.Fatalf("expected connected encrypted sync folder path and controls in Settings; texts=%v", tt.Texts())
+	if !tt.HasText("MoteCloudSync") || !tt.HasText("Encrypted") || !tt.HasText("Change…") {
+		t.Fatalf("expected connected encrypted sync folder path, Encrypted pill, and Change… button in Settings; texts=%v", tt.Texts())
+	}
+	for _, hidden := range []string{"Sync now", "Local storage", "Passphrase…", "Disconnect"} {
+		if tt.HasText(hidden) {
+			t.Fatalf("connected Settings Sync folder row should not show %q at rest; texts=%v", hidden, tt.Texts())
+		}
 	}
 	if !tt.HasText("Save your recovery key") || !tt.HasText("Copy") || !tt.HasText("Save file…") || !tt.HasText("I've saved it") {
 		t.Fatalf("expected one-time Recovery Key card after enabling E2EE sync; texts=%v", tt.Texts())
@@ -572,16 +582,43 @@ func TestSettingsSyncFolderPickerPersistsAndDisconnects(t *testing.T) {
 		t.Fatalf("Settings sync folder must apply immediately without restart prompt; texts=%v", tt.Texts())
 	}
 
-	// Open Passphrase… -> Lock on this device -> enters StateLocked with 1-step inline Unlock!
-	if err := tt.Click("Passphrase…"); err != nil {
-		t.Fatalf("click Passphrase…: %v", err)
+	// Open ⋯ Sync options menu -> Esc closes only the menu (keeping Settings open).
+	if err := tt.Click("Sync options"); err != nil {
+		t.Fatalf("click Sync options (⋯): %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Change sync passphrase") || !tt.HasText("Lock on this device") {
-		t.Fatalf("expected Change sync passphrase panel; texts=%v", tt.Texts())
+	if !tt.HasText("Change passphrase…") || !tt.HasText("Disconnect") {
+		t.Fatalf("expected Sync options popover with Change passphrase… and Disconnect; texts=%v", tt.Texts())
 	}
-	if err := tt.Click("Lock on this device"); err != nil {
-		t.Fatalf("click Lock on this device: %v", err)
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if fx.app.route != RouteSettings || tt.HasText("Change passphrase…") {
+		t.Fatalf("Esc on Sync options menu should close only menu and keep Settings open; route=%v texts=%v", fx.app.route, tt.Texts())
+	}
+
+	// Open ⋯ -> Change passphrase… opens simplified passphrase panel (no Lock button, no recovery checkbox).
+	if err := tt.Click("Sync options"); err != nil {
+		t.Fatalf("re-open Sync options (⋯): %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Change passphrase…"); err != nil {
+		t.Fatalf("click Change passphrase…: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Change passphrase") || !tt.HasText("Save") {
+		t.Fatalf("expected simplified Change passphrase panel; texts=%v", tt.Texts())
+	}
+	if tt.HasText("Lock on this device") || tt.HasText("Also generate new recovery key") {
+		t.Fatalf("Change passphrase panel must not expose Lock on this device or recovery-key checkbox; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Cancel"); err != nil {
+		t.Fatalf("cancel Change passphrase: %v", err)
+	}
+	tt.Frame()
+
+	// Simulate locked state (e.g. opened on a device missing cached key) -> inline Unlock via Recovery Key!
+	if err := fx.app.LockSync(); err != nil {
+		t.Fatalf("LockSync: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
@@ -603,6 +640,11 @@ func TestSettingsSyncFolderPickerPersistsAndDisconnects(t *testing.T) {
 		t.Fatalf("expected unlocked status after entering recovery key, got %+v", fx.app.SyncStatus())
 	}
 
+	// Disconnect via ⋯ Sync options menu -> returns cleanly to Choose… without Local only pill.
+	if err := tt.Click("Sync options"); err != nil {
+		t.Fatalf("open Sync options before Disconnect: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("Disconnect"); err != nil {
 		t.Fatalf("click Disconnect: %v", err)
 	}
@@ -613,8 +655,8 @@ func TestSettingsSyncFolderPickerPersistsAndDisconnects(t *testing.T) {
 	if afterDisconnect.Enabled || afterDisconnect.SyncDir != "" {
 		t.Fatalf("expected sync disabled after Disconnect, got %+v", afterDisconnect)
 	}
-	if !tt.HasText("Local only") || !tt.HasText("Choose…") {
-		t.Fatalf("expected Settings to return to Local only / Choose… after Disconnect; texts=%v", tt.Texts())
+	if !tt.HasText("Choose…") || tt.HasText("Local only") {
+		t.Fatalf("expected Settings to return to clean Choose… without Local only pill after Disconnect; texts=%v", tt.Texts())
 	}
 
 	// Pressing Esc inside inline sync-folder editor must cancel ONLY the inline editor (keeping Settings open),
@@ -963,11 +1005,23 @@ func TestSettingsAndOnboardingIssue48RetinaVerify(t *testing.T) {
 	ttSyncDark := newRetinaTall(fx.app, true)
 	saveRetinaPNG(t, outDir, "09_settings_sync_connected_dark.png", ttSyncDark.Image())
 
-	// Change Passphrase panel (verifies concentric radii + design.Checkbox + Lock on this device)
+	// Sync options (⋯) overflow menu open state (Light & Dark)
 	stVis := fx.app.settingsUI()
 	settingsStateMu.Lock()
+	stVis.syncMoreMenuOpen = true
+	stVis.syncMoreMenuIdx = 0
+	settingsStateMu.Unlock()
+	ttMoreLight := newRetinaTall(fx.app, false)
+	saveRetinaPNG(t, outDir, "18_settings_sync_more_menu_light.png", ttMoreLight.Image())
+	ttMoreDark := newRetinaTall(fx.app, true)
+	saveRetinaPNG(t, outDir, "19_settings_sync_more_menu_dark.png", ttMoreDark.Image())
+	settingsStateMu.Lock()
+	stVis.syncMoreMenuOpen = false
+	settingsStateMu.Unlock()
+
+	// Simplified Change Passphrase panel (verifies concentric radii + auto-focus)
+	settingsStateMu.Lock()
 	stVis.syncAuth.ToggleChangePass()
-	stVis.syncAuth.rotateRecovery = true
 	settingsStateMu.Unlock()
 	ttPassLight := newRetinaTall(fx.app, false)
 	saveRetinaPNG(t, outDir, "16_settings_sync_changepass_light.png", ttPassLight.Image())

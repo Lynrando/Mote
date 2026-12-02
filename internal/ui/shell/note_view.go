@@ -845,7 +845,13 @@ func (a *App) renderNoteView(
 						PaperWidth:            int(colMaxW),
 						CommentThreads:        noteComments,
 						ActiveCommentThreadID: a.activeCommentThreadID,
-						Renderer:              a.renderer,
+						RightOverlayWidth: func() float32 {
+							if a.commentsDrawerOpen || a.historyOpen {
+								return CommentsDrawerW + 8
+							}
+							return 0
+						}(),
+						Renderer: a.renderer,
 						Header:                renderNoteHeader,
 						Footer:                footerFn,
 						OnUpAtDocStart: func() {

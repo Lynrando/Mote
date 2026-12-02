@@ -37,7 +37,6 @@ func (s *SQLStore) ListAllOpenCommentCounts(ctx context.Context) (map[string]int
 		FROM comment_threads t
 		INNER JOIN notes n ON n.id = t.note_id
 		WHERE t.deleted_at IS NULL
-		  AND t.resolved_at IS NULL
 		  AND n.deleted_at IS NULL
 		GROUP BY t.note_id
 	`)

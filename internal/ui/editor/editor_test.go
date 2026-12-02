@@ -1905,3 +1905,111 @@ func TestPopoverKeyboardScrollIntoViewState(t *testing.T) {
 		t.Fatalf("expected linkScrollToSelected consumed and reset to false after render")
 	}
 }
+
+func TestFloatingTocHoverRevealAndDismiss(t *testing.T) {
+	ed := New(contracts.BlockEditorDeps{})
+	doc := &DocumentAST{
+		Blocks: []*BlockNode{
+			NewParagraphBlock("Intro paragraph"),
+			NewHeadingBlock(1, "一级大纲标题"),
+			NewToggleHeadingBlock(2, "可折叠二级章节", false),
+			NewHeadingBlock(2, "第三节总结"),
+		},
+	}
+	ed.SetDocument("n_toc_hover", EncodeDocument(doc))
+	props := contracts.BlockEditorProps{
+		NoteID:     "n_toc_hover",
+		ShowTOC:    true,
+		PaperWidth: contracts.WidthStandard,
+	}
+
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		theme.WithDark(false, func() {
+			ed.Render(c, props)
+		})
+	}, 1120, 760, ui.TesterOptions{Dark: false})
+	tt.Frame()
+
+	// 1. At rest, Outline card is closed (trigger exists, headings are not duplicated in TOC card yet).
+	tocNode, ok := tt.Access("Outline")
+	if !ok {
+		t.Fatalf("expected Outline trigger in accessibility tree")
+	}
+	if ed.tocHoverSticky || ed.tocOpen {
+		t.Fatalf("expected Outline closed at rest, sticky=%v open=%v", ed.tocHoverSticky, ed.tocOpen)
+	}
+
+	// 2. Moving pointer onto Outline trigger opens TOC card immediately WITHOUT clicking!
+	tt.Move(tocNode.Bounds.X+tocNode.Bounds.W/2, tocNode.Bounds.Y+tocNode.Bounds.H/2)
+	tt.Frame()
+	if !ed.tocHoverSticky {
+		t.Fatalf("expected hovering Outline trigger to reveal TOC immediately without click")
+	}
+	if ed.tocOpen {
+		t.Fatalf("expected hover reveal not to set click-pin tocOpen")
+	}
+	if !tt.HasText("一级大纲标题") || !tt.HasText("可折叠二级章节") {
+		t.Fatalf("expected TOC headings visible on hover; texts=%v", tt.Texts())
+	}
+
+	// 3. Moving across the 6pt gap and diagonally into the TOC card keeps it open!
+	tt.Move(tocNode.Bounds.X+tocNode.Bounds.W+3, tocNode.Bounds.Y+tocNode.Bounds.H+16)
+	tt.Frame()
+	if !ed.tocHoverSticky {
+		t.Fatalf("expected TOC card to remain open while moving across gap/diagonally into card")
+	}
+	tt.Move(tocNode.Bounds.X+tocNode.Bounds.W+60, tocNode.Bounds.Y+72)
+	tt.Frame()
+	if !ed.tocHoverSticky {
+		t.Fatalf("expected TOC card to remain open while pointer is over TOC items")
+	}
+
+	// 4. Moving pointer away into document body closes the hover TOC immediately without clicking.
+	tt.Move(600, 360)
+	tt.Frame()
+	if ed.tocHoverSticky || ed.tocOpen {
+		t.Fatalf("expected moving pointer away from TOC to close it, sticky=%v open=%v", ed.tocHoverSticky, ed.tocOpen)
+	}
+
+	// 5. Re-hovering trigger opens it again, and clicking a collapsed Toggle H2 expands it and closes TOC!
+	tt.Move(tocNode.Bounds.X+tocNode.Bounds.W/2, tocNode.Bounds.Y+tocNode.Bounds.H/2)
+	tt.Frame()
+	if !ed.tocHoverSticky {
+		t.Fatalf("expected re-hovering Outline trigger to re-open TOC")
+	}
+	if err := tt.Click("可折叠二级章节"); err != nil {
+		t.Fatalf("click TOC heading failed: %v", err)
+	}
+	tt.Frame()
+	if !ed.doc.Blocks[2].IsToggleOpen() {
+		t.Fatalf("expected clicking collapsed Toggle H2 in hover TOC to auto-expand it")
+	}
+	if ed.tocHoverSticky || ed.tocOpen {
+		t.Fatalf("expected TOC to close cleanly after clicking heading, sticky=%v open=%v", ed.tocHoverSticky, ed.tocOpen)
+	}
+
+	// 6. Pressing Esc while hovered dismisses TOC and suppresses immediate re-open until pointer leaves trigger.
+	tt.Move(tocNode.Bounds.X+tocNode.Bounds.W/2, tocNode.Bounds.Y+tocNode.Bounds.H/2)
+	tt.Frame()
+	if !ed.tocHoverSticky {
+		t.Fatalf("expected TOC open on hover before Esc")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if ed.tocHoverSticky || ed.tocOpen {
+		t.Fatalf("expected Esc to dismiss hover TOC, sticky=%v open=%v", ed.tocHoverSticky, ed.tocOpen)
+	}
+	// Another frame with pointer still on trigger stays closed until pointer leaves.
+	tt.Frame()
+	if ed.tocHoverSticky {
+		t.Fatalf("expected TOC to stay dismissed after Esc until pointer leaves trigger")
+	}
+	// Leaving and re-entering trigger opens it again.
+	tt.Move(600, 360)
+	tt.Frame()
+	tt.Move(tocNode.Bounds.X+tocNode.Bounds.W/2, tocNode.Bounds.Y+tocNode.Bounds.H/2)
+	tt.Frame()
+	if !ed.tocHoverSticky {
+		t.Fatalf("expected TOC to re-open on hover after pointer left and re-entered trigger")
+	}
+}

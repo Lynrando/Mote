@@ -234,8 +234,12 @@ func TestIssue49IconsTopbarSearchDocMenuAndSettingsBack(t *testing.T) {
 			t.Fatalf("Note '⋯' menu must NOT duplicate topbar action %q, texts=%v", forbidden, tt.Texts())
 		}
 	}
+	for _, node := range tt.AccessAll() {
+		if node.Bounds.Y > HeaderH && (node.Name == "Add to Favorites" || node.Name == "Remove from Favorites") {
+			t.Fatalf("Note '⋯' menu must NOT duplicate adjacent Topbar Star button (%q at %+v)", node.Name, node.Bounds)
+		}
+	}
 	for _, want := range []string{
-		"Remove from Favorites",
 		"Page width",
 		"Find in page",
 		"⌘F",

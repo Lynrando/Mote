@@ -288,7 +288,10 @@ type BlockEditorProps struct {
 	CommentThreads        []model.CommentThread
 	OpenCommentThreads    map[string]bool
 	ActiveCommentThreadID string
-	Renderer              MathMermaidRenderer
+	// RightOverlayWidth reserves right-edge space covered by floating host drawers (e.g. Comments/History)
+	// so BlockEditor falls back cleanly from side-by-side margin comment cards to compact gutter badges.
+	RightOverlayWidth float32
+	Renderer          MathMermaidRenderer
 	Header           func(c *ui.Context)
 	Footer           func(c *ui.Context)
 	OnChange         func(change EditorChange)

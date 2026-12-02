@@ -188,9 +188,10 @@ func drawCompactNoteCardGPU(
 			break
 		}
 		chipRect := ui.Rect{X: curX, Y: curY, W: cw, H: badgeHeight}
-		p.Fill(chipRect, ApplyOpacity(pal.PrimarySoft, op), 5)
+		tagBg, tagFg, _ := design.TagColors(t, "")
+		p.Fill(chipRect, ApplyOpacity(tagBg, op), 5)
 		p.Clip(chipRect, 5, func() {
-			p.Text(curX+badgePadX, curY+2.5, chipLabel, badgeFontSize, ApplyOpacity(pal.Primary, op))
+			p.Text(curX+badgePadX, curY+2.5, chipLabel, badgeFontSize, ApplyOpacity(tagFg, op))
 		})
 		curX += cw + badgeGap
 		hasMeta = true

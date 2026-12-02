@@ -152,9 +152,22 @@ type BlockEditor struct {
 	linkSelectedIdx      int
 	linkNoteNavigated    bool
 	linkScrollToSelected bool
-	commentPop        commentPopoverState
-	commentSpanRects  map[string]ui.Rect
-	localComments     []model.CommentThread
+	commentPop                  commentPopoverState
+	commentSpanRects            map[string]ui.Rect
+	commentBlockRects           map[string]ui.Rect
+	marginReplyDrafts           map[string]*string
+	marginCardHeights           map[string]float32
+	hoveredCommentThreadID      string
+	hoverCommentSpanThisFrame   string
+	hoverCommentBlockThisFrame  string
+	hoverCommentAnchorThisFrame ui.Rect
+	hoverCommentCardThisFrame   string
+	hoverPreviewThreadID        string
+	hoverPreviewBlockID         string
+	hoverPreviewAnchor          ui.Rect
+	hoverPreviewUntil           time.Time
+	useMarginRailThisFrame      bool
+	localComments               []model.CommentThread
 
 	// Formula editing popovers
 	mathEditBlockID       string
@@ -204,6 +217,7 @@ type BlockEditor struct {
 	pulseBlockID         string
 	pulseStart           time.Time
 	tocHoverSticky       bool
+	tocSuppressHover     bool
 	tocOpen              bool
 
 	// Optional host callbacks wired via setters
@@ -244,7 +258,6 @@ func New(deps contracts.BlockEditorDeps) *BlockEditor {
 		commentSpanRects: make(map[string]ui.Rect),
 		tableScrolls:     make(map[string]*ui.ScrollState),
 		imageLoadStarted: make(map[string]time.Time),
-		clock:            time.Now,
 	}
 }
 
@@ -427,6 +440,8 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.scrollTargetBlockID = ""
 	e.pulseBlockID = ""
 	e.tocOpen = false
+	e.tocHoverSticky = false
+	e.tocSuppressHover = false
 	e.focusedBlockID = ""
 	e.selectedBlockID = ""
 	clear(e.selectedBlockIDs)
@@ -778,6 +793,11 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	e.overlayInteractedPending = false
 	e.drainPendingImagePicks(props)
 	clear(e.commentSpanRects)
+	clear(e.commentBlockRects)
+	e.hoverCommentSpanThisFrame = ""
+	e.hoverCommentBlockThisFrame = ""
+	e.hoverCommentAnchorThisFrame = ui.Rect{}
+	e.hoverCommentCardThisFrame = ""
 	if e.scroll.Y != e.lastHoverScrollY || e.scroll.Scrolling() {
 		e.lastHoverScrollY = e.scroll.Y
 		e.clearNoteLinkHover()
@@ -896,27 +916,161 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 		}
 
 		sc.Children(func() {
-			outer := ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(padTop, padRight, padBottom, padLeft).MinHeight(minOuterH)
+			marginThreads := e.visibleMarginCommentThreads(props)
+			marginComposerActive := e.commentPop.mode == commentPopCompose && e.commentPop.scope != model.CommentScopePage
+			scW := sc.Bounds().W
+			if scW <= 0 {
+				if winW, _ := c.Size(); winW > 0 {
+					scW = winW
+				}
+			}
+			effectiveScW := scW - props.RightOverlayWidth
+			const (
+				marginRightGap  float32 = 16
+				marginMinCardW  float32 = 212
+				marginMaxCardW  float32 = 268
+				marginOuterPadL float32 = 4
+				marginOuterPadR float32 = 8
+			)
+			docMainW := EditorTopHandleGutterWidth + paperW + marginRightGap
+			minSpreadScW := marginOuterPadL + docMainW + marginMinCardW + marginOuterPadR
+			useMarginRail := useBalancedGutter && !fullBleed &&
+				(len(marginThreads) > 0 || marginComposerActive) &&
+				effectiveScW >= minSpreadScW
+			e.useMarginRailThisFrame = useMarginRail
+
+			outerPadL, outerPadR := padLeft, padRight
+			marginCardW := float32(0)
+			if useMarginRail {
+				outerPadL = marginOuterPadL
+				outerPadR = marginOuterPadR
+				marginCardW = min(marginMaxCardW, max(marginMinCardW, effectiveScW-marginOuterPadL-marginOuterPadR-docMainW))
+			} else if props.RightOverlayWidth > 0 && !props.Compact && !props.SidePeek {
+				// Keep the note header, callouts, prose text, and right-gutter comment badges
+				// cleanly unobstructed to the left of an open slide-over drawer (Comments / History).
+				outerPadR = max(padRight, props.RightOverlayWidth+8)
+				if effectiveScW < paperOuterW+padLeft+8 {
+					outerPadL = 8
+				}
+			}
+
+			bindBlankClick := func(el ui.Element) {
+				el.Cursor(ui.CursorText).HandleInput(func(ev ui.InputEvent) bool {
+					if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
+						e.focusTrailingEditableBlock(props)
+						return true
+					}
+					return false
+				})
+			}
+
+			renderPaperBlock := func(paperPadEnd float32, paperMaxW float32, inColumn bool) ui.Element {
+				paper := ui.Column(c).Key("editor-paper")
+				if inColumn {
+					paper.FillWidth().Shrink(0)
+				} else {
+					paper.Grow(1).Shrink(1).MinWidth(0)
+				}
+				if paper.Shortcut(0, ui.KeyEscape) {
+					e.handleEscape(props)
+				}
+				if !props.ReadOnly && !e.hasActiveOverlay() && len(e.selectedBlockIDs) > 0 {
+					if paper.Shortcut(0, ui.KeyBackspace) || paper.Shortcut(0, ui.KeyDelete) {
+						e.deleteSelectedBlocks(props)
+					}
+					if paper.Shortcut(ui.Cmd, ui.KeyC) {
+						e.copySelectedBlocks(c)
+					}
+					if paper.Shortcut(ui.Cmd, ui.KeyX) {
+						e.copySelectedBlocks(c)
+						e.deleteSelectedBlocks(props)
+					}
+					if paper.Shortcut(ui.Cmd, ui.KeyV) {
+						e.pasteOverSelectedBlocks(c, false, props)
+					}
+					if paper.Shortcut(ui.Cmd|ui.Shift, ui.KeyV) || paper.Shortcut(ui.Cmd|ui.Shift|ui.Alt, ui.KeyV) {
+						e.pasteOverSelectedBlocks(c, true, props)
+					}
+				}
+				if !props.Compact {
+					if !fullBleed && paperMaxW > 0 {
+						paper.MaxWidth(paperMaxW)
+					}
+					if paperPadEnd > 0 {
+						paper.PaddingEnd(paperPadEnd)
+					}
+				}
+				// Track expected inner text column width so newly mounted richtext blocks can shape
+				// accurate multi-line heights on Frame 1 before paint populates ContentHeight().
+				estOuterW := float32(0)
+				if useMarginRail {
+					estOuterW = docMainW
+				} else if sb := sc.Bounds(); sb.W > 0 {
+					estOuterW = sb.W - outerPadL - outerPadR
+				} else if winW, _ := c.Size(); winW > 0 {
+					estOuterW = winW - outerPadL - outerPadR
+				}
+				if !useMarginRail && !props.Compact && !fullBleed && paperMaxW > 0 && (estOuterW <= 0 || estOuterW > paperMaxW) {
+					estOuterW = paperMaxW
+				}
+				estInnerW := estOuterW
+				if !props.Compact && !props.ReadOnly {
+					estInnerW -= EditorTopHandleGutterWidth + paperPadEnd
+				}
+				e.curPaperInnerW = max(160, estInnerW)
+				if sb := sc.Bounds(); sb.H > 0 {
+					e.frameViewportH = sb.H
+				} else if _, winH := c.Size(); winH > 0 {
+					e.frameViewportH = winH
+				} else {
+					e.frameViewportH = 800
+				}
+				e.frameEstY = 0
+				paper.Children(func() {
+					e.renderBlockList(c, &e.doc.Blocks, props, 0)
+					if !useMarginRail {
+						e.renderPaperRightGutterCommentPills(c, paper, props)
+					}
+				})
+				return paper
+			}
+
+			outer := ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(padTop, outerPadR, padBottom, outerPadL).MinHeight(minOuterH)
 			outer.Children(func() {
+				if useMarginRail {
+					spreadRow := ui.Row(c).Key("editor-spread-row").FillWidth().Justify(ui.Center).AlignItems(ui.Stretch)
+					spreadRow.Children(func() {
+						docMainCol := ui.Column(c).Key("editor-doc-main-col").Width(docMainW).Shrink(0)
+						docMainCol.Children(func() {
+							if props.Header != nil {
+								ui.Column(c).Key("editor-header-slot").FillWidth().AlignItems(ui.Start).Shrink(0).Children(func() {
+									props.Header(c)
+								})
+							}
+							renderPaperBlock(marginRightGap, docMainW, true)
+							if !props.ReadOnly {
+								bindBlankClick(ui.Box(c).Key("editor-blank-tail").FillWidth().Grow(1).MinHeight(tailMinH))
+							}
+							if props.Footer != nil {
+								ui.Column(c).Key("editor-footer-slot").FillWidth().AlignItems(ui.Start).Shrink(0).Children(func() {
+									props.Footer(c)
+								})
+							}
+						})
+						e.renderCommentMarginRail(c, docMainCol.Bounds().Y, marginCardW, marginThreads, props)
+					})
+					return
+				}
+
 				if props.Header != nil {
 					ui.Column(c).Key("editor-header-slot").FillWidth().AlignItems(ui.Center).Shrink(0).Children(func() {
 						props.Header(c)
 					})
 				}
 
-				bindBlankClick := func(el ui.Element) {
-					el.Cursor(ui.CursorText).HandleInput(func(ev ui.InputEvent) bool {
-						if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
-							e.focusTrailingEditableBlock(props)
-							return true
-						}
-						return false
-					})
-				}
-
 				sideW := float32(0)
 				if !props.Compact && !props.SidePeek && !fullBleed {
-					if availW := sc.Bounds().W - padLeft - padRight; availW > paperOuterW+8 {
+					if availW := sc.Bounds().W - outerPadL - outerPadR; availW > paperOuterW+8 {
 						sideW = (availW - paperOuterW) / 2
 					}
 				}
@@ -926,67 +1080,13 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 					if !props.ReadOnly && sideW > 4 {
 						bindBlankClick(ui.Box(c).Key("editor-blank-left").Width(sideW).Shrink(0))
 					}
-					paper := ui.Column(c).Key("editor-paper").Grow(1).Shrink(1).MinWidth(0)
-					if paper.Shortcut(0, ui.KeyEscape) {
-						e.handleEscape(props)
+					padEnd := float32(0)
+					if useBalancedGutter {
+						padEnd = EditorTopHandleGutterWidth
+					} else if props.SidePeek && len(marginThreads) > 0 {
+						padEnd = 16
 					}
-					if !props.ReadOnly && !e.hasActiveOverlay() && len(e.selectedBlockIDs) > 0 {
-						if paper.Shortcut(0, ui.KeyBackspace) || paper.Shortcut(0, ui.KeyDelete) {
-							e.deleteSelectedBlocks(props)
-						}
-						if paper.Shortcut(ui.Cmd, ui.KeyC) {
-							e.copySelectedBlocks(c)
-						}
-						if paper.Shortcut(ui.Cmd, ui.KeyX) {
-							e.copySelectedBlocks(c)
-							e.deleteSelectedBlocks(props)
-						}
-						if paper.Shortcut(ui.Cmd, ui.KeyV) {
-							e.pasteOverSelectedBlocks(c, false, props)
-						}
-						if paper.Shortcut(ui.Cmd|ui.Shift, ui.KeyV) || paper.Shortcut(ui.Cmd|ui.Shift|ui.Alt, ui.KeyV) {
-							e.pasteOverSelectedBlocks(c, true, props)
-						}
-					}
-					if !props.Compact {
-						if !fullBleed {
-							paper.MaxWidth(paperOuterW)
-						}
-						if useBalancedGutter {
-							paper.PaddingEnd(EditorTopHandleGutterWidth)
-						}
-					}
-					// Track expected inner text column width so newly mounted richtext blocks can shape
-					// accurate multi-line heights on Frame 1 before paint populates ContentHeight().
-					estOuterW := float32(0)
-					if sb := sc.Bounds(); sb.W > 0 {
-						estOuterW = sb.W - padLeft - padRight
-					} else if winW, _ := c.Size(); winW > 0 {
-						estOuterW = winW - padLeft - padRight
-					}
-					if !props.Compact && !fullBleed && paperOuterW > 0 && (estOuterW <= 0 || estOuterW > paperOuterW) {
-						estOuterW = paperOuterW
-					}
-					estInnerW := estOuterW
-					if !props.Compact && !props.ReadOnly {
-						if useBalancedGutter {
-							estInnerW -= 2 * EditorTopHandleGutterWidth
-						} else {
-							estInnerW -= EditorTopHandleGutterWidth
-						}
-					}
-					e.curPaperInnerW = max(160, estInnerW)
-					if sb := sc.Bounds(); sb.H > 0 {
-						e.frameViewportH = sb.H
-					} else if _, winH := c.Size(); winH > 0 {
-						e.frameViewportH = winH
-					} else {
-						e.frameViewportH = 800
-					}
-					e.frameEstY = 0
-					paper.Children(func() {
-						e.renderBlockList(c, &e.doc.Blocks, props, 0)
-					})
+					renderPaperBlock(padEnd, paperOuterW, false)
 					if !props.ReadOnly && sideW > 4 {
 						bindBlankClick(ui.Box(c).Key("editor-blank-right").Width(sideW).Shrink(0))
 					}
@@ -1005,7 +1105,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 		})
 
 		// Left-edge minimal ≡ FloatingToc trigger & calm outline popover (hidden in Compact mode or zero headings)
-		e.renderFloatingToc(c, props)
+		e.renderFloatingToc(c, root, props)
 	})
 
 	// 4. Floating overlays (all pure-value ui.Rect anchored via design.Hang + design.Popover/design.Toolbar)
@@ -1018,6 +1118,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	e.renderNoteLinkMenuOverlay(c, props)
 	e.renderCollectionPickerOverlay(c, props)
 	e.renderSelectionToolbarOverlay(c, props)
+	e.finalizeCommentHoverState()
 	e.renderCommentPopoverOverlay(c, props)
 	e.renderInlineMathPopoverOverlay(c, props)
 	if !e.hoverNoteMatchedThisFrame {
@@ -1203,7 +1304,8 @@ func (e *BlockEditor) hasActiveOverlay() bool {
 		e.toolbarDropdown != tbDropNone ||
 		e.commentPop.mode != commentPopNone ||
 		e.find.open ||
-		e.tocOpen
+		e.tocOpen ||
+		e.tocHoverSticky
 }
 
 func (e *BlockEditor) keepSelectionOverlayOpen(blkID string) bool {
@@ -1328,8 +1430,10 @@ func (e *BlockEditor) dismissOverlays() bool {
 		e.closeFindReplace()
 		overlayDismissed = true
 	}
-	if e.tocOpen {
+	if e.tocOpen || e.tocHoverSticky {
 		e.tocOpen = false
+		e.tocHoverSticky = false
+		e.tocSuppressHover = true
 		overlayDismissed = true
 	}
 	if overlayDismissed {

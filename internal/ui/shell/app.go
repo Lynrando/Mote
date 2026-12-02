@@ -718,6 +718,7 @@ func (a *App) OpenCreateCollectionDialog(folderID *string) {
 func (a *App) OpenSettings() {
 	a.closeAllMenus()
 	a.route = RouteSettings
+	a.SyncInBackground()
 	a.st.Invalidate()
 }
 

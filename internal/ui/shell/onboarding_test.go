@@ -195,7 +195,6 @@ func TestOnboardingAutoTriggerAndNonEmptyGuard(t *testing.T) {
 		"Mote",
 		"A fast, calm local workspace for your notes.",
 		"Sync folder",
-		"Local only",
 		"Choose…",
 		"Quick Note",
 		defaultHK,
@@ -204,6 +203,11 @@ func TestOnboardingAutoTriggerAndNonEmptyGuard(t *testing.T) {
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("Step 1 missing expected text %q; texts=%v", want, tt.Texts())
+		}
+	}
+	for _, hidden := range []string{"Local only", ".mote"} {
+		if tt.HasText(hidden) {
+			t.Errorf("Step 1 should not expose %q; texts=%v", hidden, tt.Texts())
 		}
 	}
 

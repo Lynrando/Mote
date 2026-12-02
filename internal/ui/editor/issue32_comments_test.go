@@ -5,9 +5,11 @@ import (
 	"image"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/ui/contracts"
 	"github.com/Lynrando/Mote/internal/theme"
 )
@@ -227,10 +229,9 @@ func TestIssue32BubbleMenuCommentShortcutHighlightAndResolve(t *testing.T) {
 		t.Fatalf("expected ⌘⇧M to open inline comment composer, got %+v", ed.commentPop)
 	}
 
-	// 3. Submit comment -> verify ProseMirror `comment` mark, right-margin pill (0.0pt text reflow!), and amber highlight!
+	// 3. Submit comment -> verify ProseMirror `comment` mark, side-by-side right-margin card (0.0pt text reflow!), and amber highlight!
 	ed.commentPop.draftText = "Double-check Raft leader lease timeout."
 	ed.submitCommentComposer(props)
-	// Close popover so we measure amber pixels solely on the document canvas (not popover quote bar)
 	ed.closeCommentPopover()
 	tt.Frame()
 	tt.Frame()
@@ -240,40 +241,216 @@ func TestIssue32BubbleMenuCommentShortcutHighlightAndResolve(t *testing.T) {
 		t.Fatalf("expected comment mark in GetDocumentJSON(): %s", savedJSON)
 	}
 
-	if _, okPill := tt.Access("Block comments (1)"); !okPill {
-		t.Fatalf("expected right-margin 'Block comments (1)' pill; got %+v", tt.AccessAll())
-	}
 	bodyAfter, okAfter := findAccessBlock(tt, "paragraph", 1)
 	if !okAfter || bodyAfter.W != bodyBefore.W {
-		t.Fatalf("expected 0.0pt text reflow when right-margin comment pill appears: width before=%v after=%v", bodyBefore.W, bodyAfter.W)
+		t.Fatalf("expected 0.0pt text reflow when right-margin comment card appears: width before=%v after=%v", bodyBefore.W, bodyAfter.W)
+	}
+	commentBodyAcc, okBody := tt.Access("Double-check Raft leader lease timeout.")
+	if !okBody {
+		t.Fatalf("expected side-by-side right-margin comment card visible at 1040pt width; texts=%v", tt.Texts())
+	}
+	if commentBodyAcc.Bounds.X <= bodyAfter.X+bodyAfter.W {
+		t.Fatalf("expected margin comment card strictly to the right of prose (proseRight=%.1f, cardX=%.1f)",
+			bodyAfter.X+bodyAfter.W, commentBodyAcc.Bounds.X)
+	}
+	if _, hasResolve := tt.Access("Resolve"); hasResolve {
+		t.Fatalf("Resolve button must not appear in simplified comment card")
+	}
+	if _, hasDupDel := tt.Access("Delete thread"); hasDupDel {
+		t.Fatalf("duplicate header 'Delete thread' button must not appear in comment card")
 	}
 
 	openAmber := countAmberPixels(tt.Image())
 	if openAmber <= baselineAmber+20 {
-		t.Fatalf("expected warm amber highlight + underline pixels on open commented text (baseline=%d, open=%d)", baselineAmber, openAmber)
+		t.Fatalf("expected warm amber highlight + underline pixels on commented text (baseline=%d, open=%d)", baselineAmber, openAmber)
 	}
 
-	// 4. Click right-margin pill -> opens Anchored Comment Thread Popover -> click "Resolve" -> clears amber highlight!
-	tt.Click("Block comments (1)")
+	// 4. Hover comment message in margin card -> single Edit + Delete button -> delete clears card & amber highlight!
+	tt.Move(commentBodyAcc.Bounds.X+12, commentBodyAcc.Bounds.Y+8)
 	tt.Frame()
-	if ed.commentPop.mode != commentPopThread {
-		t.Fatalf("expected clicking block comment pill to open thread popover, got mode=%v", ed.commentPop.mode)
+	delCount := 0
+	for _, acc := range tt.AccessAll() {
+		if acc.Role == ui.RoleButton && strings.Contains(acc.Name, "Delete") {
+			delCount++
+		}
 	}
-	if _, okRes := tt.Access("Resolve"); !okRes {
-		t.Fatalf("expected 'Resolve' button in thread popover; got %+v", tt.AccessAll())
+	if delCount != 1 {
+		t.Fatalf("expected exactly 1 delete button on hover (no duplicate header trash), got %d; accs=%+v", delCount, tt.AccessAll())
 	}
-	tt.Click("Resolve")
+	if err := tt.Click("Delete comment"); err != nil {
+		t.Fatalf("click Delete comment: %v", err)
+	}
 	tt.Frame()
 	tt.Frame()
 
-	if ed.commentPop.mode != commentPopNone {
-		t.Fatalf("expected resolving thread to close popover")
+	if tt.HasText("Double-check Raft leader lease timeout.") {
+		t.Fatalf("expected margin comment card to disappear after Delete comment")
 	}
-	if _, stillPill := tt.Access("Block comments (1)"); stillPill {
-		t.Fatalf("expected right-margin pill to disappear once all threads on block are resolved")
+	afterDeleteAmber := countAmberPixels(tt.Image())
+	if afterDeleteAmber > baselineAmber+5 {
+		t.Fatalf("expected deleted comment to have zero yellow wash and zero underline (baseline=%d, afterDelete=%d)", baselineAmber, afterDeleteAmber)
 	}
-	resolvedAmber := countAmberPixels(tt.Image())
-	if resolvedAmber > baselineAmber+5 {
-		t.Fatalf("expected resolved comment to have zero yellow wash and zero underline (baseline=%d, afterResolve=%d)", baselineAmber, resolvedAmber)
+}
+
+func TestFindEnterNavigationCalloutGutterNoOverlapMarginRailAndHoverPreview(t *testing.T) {
+	// 1. In-page Find (⌘F): Enter advances match counter, Shift+Enter steps backward.
+	findDoc := &DocumentAST{
+		Blocks: []*BlockNode{
+			NewParagraphBlock("Bo one alpha"),
+			NewParagraphBlock("Bo two beta"),
+			NewParagraphBlock("Bo three gamma"),
+			NewParagraphBlock("Bo four delta"),
+		},
+	}
+	edFind := New(contracts.BlockEditorDeps{})
+	edFind.SetDocument("note_find_enter", EncodeDocument(findDoc))
+	findProps := contracts.BlockEditorProps{NoteID: "note_find_enter", PaperWidth: contracts.WidthStandard}
+	ttFind := ui.NewTesterWith(func(c *ui.Context) {
+		theme.WithDark(false, func() { edFind.Render(c, findProps) })
+	}, 960, 640, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	ttFind.Frame()
+	edFind.OpenFindReplace(false)
+	ttFind.Frame()
+	ttFind.Type("Bo")
+	ttFind.Frame()
+	if !ttFind.HasText("1 / 4") {
+		t.Fatalf("expected initial find counter '1 / 4'; texts=%v", ttFind.Texts())
+	}
+	ttFind.Key(0, ui.KeyEnter)
+	ttFind.Frame()
+	if !ttFind.HasText("2 / 4") {
+		t.Fatalf("expected Enter in Find input to jump to '2 / 4'; texts=%v", ttFind.Texts())
+	}
+	ttFind.Key(0, ui.KeyEnter)
+	ttFind.Frame()
+	if !ttFind.HasText("3 / 4") {
+		t.Fatalf("expected second Enter in Find input to jump to '3 / 4'; texts=%v", ttFind.Texts())
+	}
+	ttFind.Key(ui.Shift, ui.KeyEnter)
+	ttFind.Frame()
+	if !ttFind.HasText("2 / 4") {
+		t.Fatalf("expected Shift+Enter in Find input to jump back to '2 / 4'; texts=%v", ttFind.Texts())
+	}
+
+	// 2. Narrow viewport (900x640): Callout inline comment pill sits strictly OUTSIDE callout text,
+	//    and hovering the pill reveals the floating comment preview card without duplicate buttons.
+	calloutChild := &BlockNode{
+		ID:   "blk_callout_p",
+		Type: "paragraph",
+		Inlines: []InlineNode{
+			{Type: "text", Text: "Auto-direct transport: When Mote desktop is open, CLI & MCP commands sync over local HTTP + SSE; "},
+			{Type: "text", Text: "when closed, they fall back seamlessly", Marks: []Mark{{Type: "comment", Attrs: map[string]any{"threadId": "th_callout"}}}},
+			{Type: "text", Text: "."},
+		},
+	}
+	calloutBlk := &BlockNode{
+		ID:       "blk_callout",
+		Type:     "callout",
+		Attrs:    map[string]any{"variant": "info", "emoji": "🤖"},
+		Children: []*BlockNode{calloutChild},
+	}
+	nowMs := time.Now().UnixMilli()
+	calloutThreads := []model.CommentThread{
+		{
+			ID: "th_callout", NoteID: "note_callout_cm", Scope: model.CommentScopeInline,
+			BlockID: calloutChild.ID, QuoteText: "when closed, they fall back seamlessly",
+			CreatedAt: nowMs, UpdatedAt: nowMs,
+			Messages: []model.CommentMessage{{ID: "m_c1", ThreadID: "th_callout", Author: "You", Body: "Verify fallback path", CreatedAt: nowMs}},
+		},
+	}
+	edNarrow := New(contracts.BlockEditorDeps{})
+	edNarrow.SetDocument("note_callout_cm", EncodeDocument(&DocumentAST{Blocks: []*BlockNode{calloutBlk}}))
+	narrowProps := contracts.BlockEditorProps{
+		NoteID:         "note_callout_cm",
+		PaperWidth:     contracts.WidthStandard,
+		CommentThreads: calloutThreads,
+	}
+	ttNarrow := ui.NewTesterWith(func(c *ui.Context) {
+		theme.WithDark(false, func() { edNarrow.Render(c, narrowProps) })
+	}, 900, 640, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	ttNarrow.Frame()
+	ttNarrow.Frame()
+
+	pillAcc, okPill := ttNarrow.Access("Block comments (1)")
+	if !okPill {
+		t.Fatalf("expected outer-gutter 'Block comments (1)' badge in narrow viewport; accs=%+v", ttNarrow.AccessAll())
+	}
+	paraAcc, okPara := findAccessBlock(ttNarrow, "paragraph", 0)
+	if !okPara {
+		t.Fatalf("expected callout child paragraph in accessibility tree")
+	}
+	if pillAcc.Bounds.X < paraAcc.X+paraAcc.W {
+		t.Fatalf("gutter comment badge MUST NOT overlap callout text: pill.X=%.1f, paraRight=%.1f",
+			pillAcc.Bounds.X, paraAcc.X+paraAcc.W)
+	}
+	// Hover the gutter badge -> floating comment preview appears!
+	ttNarrow.Move(pillAcc.Bounds.X+pillAcc.Bounds.W/2, pillAcc.Bounds.Y+pillAcc.Bounds.H/2)
+	ttNarrow.Frame()
+	ttNarrow.Frame()
+	if !ttNarrow.HasText("Verify fallback path") {
+		t.Fatalf("expected hovering gutter badge to show floating comment preview; texts=%v", ttNarrow.Texts())
+	}
+	if ttNarrow.HasText("Resolve") || ttNarrow.HasText("Delete thread") {
+		t.Fatalf("hover preview card must not show Resolve or duplicate Delete thread; texts=%v", ttNarrow.Texts())
+	}
+
+	// 3. Wide viewport (1280x800): Multiple inline comments render directly side-by-side in right margin with zero overlap!
+	p1 := &BlockNode{
+		ID:   "blk_wide_1",
+		Type: "paragraph",
+		Inlines: []InlineNode{
+			{Type: "text", Text: "First paragraph with "},
+			{Type: "text", Text: "alpha highlight", Marks: []Mark{{Type: "comment", Attrs: map[string]any{"threadId": "th_w1"}}}},
+			{Type: "text", Text: "."},
+		},
+	}
+	p2 := &BlockNode{
+		ID:   "blk_wide_2",
+		Type: "paragraph",
+		Inlines: []InlineNode{
+			{Type: "text", Text: "Second paragraph with "},
+			{Type: "text", Text: "beta highlight", Marks: []Mark{{Type: "comment", Attrs: map[string]any{"threadId": "th_w2"}}}},
+			{Type: "text", Text: "."},
+		},
+	}
+	wideThreads := []model.CommentThread{
+		{
+			ID: "th_w1", NoteID: "note_wide_cm", Scope: model.CommentScopeInline,
+			BlockID: p1.ID, QuoteText: "alpha highlight", CreatedAt: nowMs, UpdatedAt: nowMs,
+			Messages: []model.CommentMessage{{ID: "m_w1", ThreadID: "th_w1", Author: "You", Body: "Margin comment alpha", CreatedAt: nowMs}},
+		},
+		{
+			ID: "th_w2", NoteID: "note_wide_cm", Scope: model.CommentScopeInline,
+			BlockID: p2.ID, QuoteText: "beta highlight", CreatedAt: nowMs + 1, UpdatedAt: nowMs + 1,
+			Messages: []model.CommentMessage{{ID: "m_w2", ThreadID: "th_w2", Author: "You", Body: "Margin comment beta", CreatedAt: nowMs + 1}},
+		},
+	}
+	edWide := New(contracts.BlockEditorDeps{})
+	edWide.SetDocument("note_wide_cm", EncodeDocument(&DocumentAST{Blocks: []*BlockNode{p1, p2}}))
+	wideProps := contracts.BlockEditorProps{
+		NoteID:         "note_wide_cm",
+		PaperWidth:     contracts.WidthStandard,
+		CommentThreads: wideThreads,
+	}
+	ttWide := ui.NewTesterWith(func(c *ui.Context) {
+		theme.WithDark(false, func() { edWide.Render(c, wideProps) })
+	}, 1280, 800, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	ttWide.Frame()
+	ttWide.Frame()
+	ttWide.Frame()
+
+	c1Acc, ok1 := ttWide.Access("Margin comment alpha")
+	c2Acc, ok2 := ttWide.Access("Margin comment beta")
+	if !ok1 || !ok2 {
+		t.Fatalf("expected both margin comment cards visible directly at 1280pt width; texts=%v", ttWide.Texts())
+	}
+	wideP1, _ := findAccessBlock(ttWide, "paragraph", 0)
+	if c1Acc.Bounds.X <= wideP1.X+wideP1.W || c2Acc.Bounds.X <= wideP1.X+wideP1.W {
+		t.Fatalf("expected margin cards strictly to the right of prose (proseRight=%.1f, c1.X=%.1f, c2.X=%.1f)",
+			wideP1.X+wideP1.W, c1Acc.Bounds.X, c2Acc.Bounds.X)
+	}
+	if c2Acc.Bounds.Y <= c1Acc.Bounds.Y+c1Acc.Bounds.H+20 {
+		t.Fatalf("expected non-overlapping stacked margin cards (c1.Y=%.1f H=%.1f, c2.Y=%.1f)",
+			c1Acc.Bounds.Y, c1Acc.Bounds.H, c2Acc.Bounds.Y)
 	}
 }

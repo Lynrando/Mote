@@ -657,11 +657,6 @@ func (a *App) renderOnboardingSyncDirCard(
 			rawSyncDir = active
 		}
 	}
-	localDataDir := strings.TrimSpace(a.ActiveOrProposedDataDir())
-	if localDataDir == "" {
-		localDataDir = "~/.mote"
-	}
-	localDisplay := compactOnboardingPath(localDataDir)
 
 	onboardingStateMu.Lock()
 	syncDirExisting := st.syncDirExisting
@@ -838,7 +833,7 @@ func (a *App) renderOnboardingSyncDirCard(
 				AlignItems(ui.Center).
 				Children(func() {
 					design.Icon(c, "lock", 12, theme.Hex(0x16a34a))
-					ui.Text(c, fmt.Sprintf("Encrypted sync ready — local data stays in %s.", localDisplay)).
+					ui.Text(c, "Encrypted sync enabled.").
 						Font(theme.UIFamily()).
 						FontSize(design.TextXS).
 						TextColor(design.ColorMutedForeground()).
@@ -847,34 +842,32 @@ func (a *App) renderOnboardingSyncDirCard(
 		}
 	}
 
-	pillText := "Local only"
-	pillFont := theme.UIFamily()
+	var badgeFn func()
 	if rawSyncDir != "" {
-		pillText = compactOnboardingPath(rawSyncDir)
-		pillFont = theme.MonoFamily()
-	}
-	badgeFn := func() {
-		ui.Row(c).Key("onboarding-syncdir-pill").
-			Height(21).
-			MaxWidth(210).
-			Padding(0, 7).
-			Radius(6).
-			Background(design.ColorSurfaceSubtle()).
-			Border(0.5, design.ColorBorder()).
-			AlignItems(ui.Center).
-			Shrink(1).
-			Children(func() {
-				ui.Text(c, pillText).
-					Font(pillFont).
-					FontSize(11).
-					TextColor(design.ColorMutedForeground()).
-					SingleLine()
-			})
+		pillText := compactOnboardingPath(rawSyncDir)
+		badgeFn = func() {
+			ui.Row(c).Key("onboarding-syncdir-pill").
+				Height(21).
+				MaxWidth(210).
+				Padding(0, 7).
+				Radius(6).
+				Background(design.ColorSurfaceSubtle()).
+				Border(0.5, design.ColorBorder()).
+				AlignItems(ui.Center).
+				Shrink(1).
+				Children(func() {
+					ui.Text(c, pillText).
+						Font(theme.MonoFamily()).
+						FontSize(11).
+						TextColor(design.ColorMutedForeground()).
+						SingleLine()
+				})
+		}
 	}
 
 	subtitle := "Sync via Google Drive, iCloud, or any folder."
 	if rawSyncDir != "" {
-		subtitle = "Sync files saved here · Local data stays local."
+		subtitle = "End-to-end encrypted sync folder."
 	}
 
 	renderOnboardingGlassCard(
@@ -941,7 +934,7 @@ func (a *App) clearOnboardingSyncDir() {
 	onboardingStateMu.Lock()
 	clearFields()
 	onboardingStateMu.Unlock()
-	a.ToastSuccess("Switched to local only")
+	a.ToastSuccess("Sync folder cleared")
 }
 
 func (a *App) triggerOnboardingSyncDirPick(currentDir string) {

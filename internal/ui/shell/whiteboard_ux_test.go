@@ -47,8 +47,14 @@ func TestWhiteboardDocMenuDeduplicated(t *testing.T) {
 		}
 	}
 
+	for _, node := range tt.AccessAll() {
+		if node.Bounds.Y > HeaderH && node.Bounds.Y < 500 && (node.Name == "Add to Favorites" || node.Name == "Remove from Favorites") {
+			t.Fatalf("Whiteboard '⋯' doc menu must NOT duplicate adjacent Topbar Star button (%q at %+v)", node.Name, node.Bounds)
+		}
+	}
+
 	// Must keep clean document-level actions.
-	for _, want := range []string{"Add to Favorites", "Duplicate", "Move to…", "Export PNG…", "Export SVG…", "Focus mode", "Move to Trash"} {
+	for _, want := range []string{"Duplicate", "Move to…", "Export PNG…", "Export SVG…", "Focus mode", "Move to Trash"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Whiteboard '⋯' doc menu missing document action %q; texts=%v", want, tt.Texts())
 		}

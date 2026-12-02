@@ -119,47 +119,40 @@ func TestShellPageCommentsTopBarBadgeAndCommentsDrawer(t *testing.T) {
 		t.Fatalf("expected TopBar button 'Comments (2)'; got %+v", tt.AccessAll())
 	}
 
-	// 4. Click TopBar Comments button -> opens 320pt Comments Drawer with Open (2) / Resolved (0)
+	// 4. Click TopBar Comments button -> opens 320pt resolved-free Comments Drawer showing all 2 comments!
 	tt.Click("Comments (2)")
 	tt.Frame()
 	tt.Frame()
 	if !app.CommentsDrawerOpen() {
 		t.Fatalf("expected Comments Drawer to open on TopBar button click")
 	}
-	if _, ok := tt.Access("Open (2)"); !ok {
-		t.Fatalf("expected 'Open (2)' segmented tab in Comments Drawer; got %+v", tt.AccessAll())
+	if tt.HasText("Resolved (0)") || tt.HasText("Open (2)") || tt.HasText("Resolve") {
+		t.Fatalf("Comments Drawer must not expose Resolved tabs or Resolve buttons; texts=%v", tt.Texts())
 	}
-	if _, ok := tt.Access("Resolved (0)"); !ok {
-		t.Fatalf("expected 'Resolved (0)' segmented tab in Comments Drawer")
-	}
-
-	// 5. Resolve the inline thread and verify tabs update to Open (1) / Resolved (1), then switch to Resolved tab & Reopen!
-	if _, err := app.resolveCommentThread(inlineTh.ID, true); err != nil {
-		t.Fatalf("resolveCommentThread: %v", err)
-	}
-	tt.Frame()
-	tt.Frame()
-
-	if _, ok := tt.Access("Open (1)"); !ok {
-		t.Fatalf("expected 'Open (1)' after resolving one thread")
-	}
-	if _, okResTab := tt.Access("Resolved (1)"); !okResTab {
-		t.Fatalf("expected 'Resolved (1)' after resolving one thread")
+	if !tt.HasText("Highlight this milestone.") || !tt.HasText("Kickoff review scheduled for Friday.") {
+		t.Fatalf("expected both page and inline comments visible in Comments Drawer; texts=%v", tt.Texts())
 	}
 
-	tt.Click("Resolved (1)")
-	tt.Frame()
-	if app.CommentsDrawerTab() != "resolved" {
-		t.Fatalf("expected CommentsDrawerTab()='resolved', got %q", app.CommentsDrawerTab())
+	// 5. Deleting a thread updates TopBar count to Comments (1) and offers 1-click Undo restoring Comments (2)!
+	if err := app.deleteCommentItem(inlineTh.ID); err != nil {
+		t.Fatalf("deleteCommentItem: %v", err)
 	}
-	if _, okReopen := tt.Access("Reopen"); !okReopen {
-		t.Fatalf("expected 'Reopen' button on Resolved tab; got %+v", tt.AccessAll())
-	}
-	tt.Click("Reopen")
 	tt.Frame()
 	tt.Frame()
 
-	if _, ok := tt.Access("Open (2)"); !ok {
-		t.Fatalf("expected 'Open (2)' after reopening resolved thread")
+	if _, okBadge1 := tt.Access("Comments (1)"); !okBadge1 {
+		t.Fatalf("expected TopBar 'Comments (1)' after deleting one thread; accs=%+v", tt.AccessAll())
+	}
+	if !tt.HasText("Comment deleted") || !tt.HasText("Undo") {
+		t.Fatalf("expected 'Comment deleted' ToastUndo after deleting thread; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Undo"); err != nil {
+		t.Fatalf("click Undo on Comment deleted toast: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+
+	if _, okBadge2 := tt.Access("Comments (2)"); !okBadge2 {
+		t.Fatalf("expected TopBar 'Comments (2)' restored after Undo; accs=%+v", tt.AccessAll())
 	}
 }

@@ -472,7 +472,9 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 			if showGutter {
 				thisClaimed = e.renderBlockHandle(c, parent, idx, blk, props, depth, inCol, colIdx, isHovered && !childClaimedHover, blockMenuOpen)
 			}
-			e.renderBlockCommentGutterPill(c, blk, props, handleTopMargin(blk, props.Compact), depth, inCol)
+			if b := line.Bounds(); b.W > 0 || b.H > 0 {
+				e.recordCommentBlockAnchor(blk, b)
+			}
 			e.innerHoveredThisFrame = savedInner || childClaimedHover || thisClaimed
 		})
 	})
@@ -1767,6 +1769,7 @@ func (e *BlockEditor) renderRichTextBlockOpts(
 		})
 		if hasOpenComments {
 			edFont := opts.Font
+			e.recordAndTrackInlineComments(c, blk, st, ed, edFont, props)
 			wrap.HandleInput(func(ev ui.InputEvent) bool {
 				e.checkInlineCommentClick(blk, st, ed, edFont, ev, props)
 				return false
@@ -5663,6 +5666,9 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 			checked := kind == "task" && item.AttrBool("checked", false)
 
 			itemWrap := ui.Column(c).Radius(design.SurfaceRadiusControl())
+			if b := itemWrap.Bounds(); b.W > 0 || b.H > 0 {
+				e.recordCommentBlockAnchor(item, b)
+			}
 			if len(e.selectedBlockIDs) > 0 {
 				itemWrap.HandleInput(func(ev ui.InputEvent) bool {
 					if ev.Kind == ui.InputPointerDown && ev.Button == 0 {

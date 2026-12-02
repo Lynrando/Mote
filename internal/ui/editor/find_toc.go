@@ -471,7 +471,22 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 										CaretColor(theme.Caret()).
 										SelectionColor(theme.Selection()).
 										FocusRing(false).
-										Label("Find in page…")
+										Label("Find in page…").
+										OnTextKey(func(k ui.TextKey) bool {
+											if k.Key == ui.KeyEnter {
+												if k.Text() != e.find.query {
+													e.find.query = k.Text()
+													e.recomputeFindMatches()
+												}
+												if k.Mods&ui.Shift != 0 {
+													e.FindNavigate(-1, props)
+												} else {
+													e.FindNavigate(1, props)
+												}
+												return true
+											}
+											return false
+										})
 									if e.find.focusSearch {
 										inp.Focus()
 										e.find.focusSearch = false
@@ -482,11 +497,12 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 											e.FindNavigate(0, props)
 										}
 									}
-									if inp.Shortcut(0, ui.KeyEnter) {
-										e.FindNavigate(1, props)
-									}
-									if inp.Shortcut(ui.Shift, ui.KeyEnter) {
-										e.FindNavigate(-1, props)
+									if inp.Submitted() {
+										if c.Modifiers()&ui.Shift != 0 {
+											e.FindNavigate(-1, props)
+										} else {
+											e.FindNavigate(1, props)
+										}
 									}
 									if inp.Shortcut(0, ui.KeyEscape) {
 										e.closeFindReplace()
@@ -634,6 +650,12 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 			findTop = max(float32(10), e.rootBounds.Y+8)
 		}
 		pop.Absolute().Top(findTop).Right(16)
+		if pop.Shortcut(0, ui.KeyEnter) {
+			e.FindNavigate(1, props)
+		}
+		if pop.Shortcut(ui.Shift, ui.KeyEnter) {
+			e.FindNavigate(-1, props)
+		}
 		e.trackOverlay(pop)
 	})
 }
@@ -650,7 +672,7 @@ func (e *BlockEditor) closeFindReplace() {
 
 // --- 2. Left-Edge Minimal ≡ Outline Trigger (design.GhostButton Tool) & Floating design.Popover TOC ---
 
-func (e *BlockEditor) renderFloatingToc(c *ui.Context, props contracts.BlockEditorProps) {
+func (e *BlockEditor) renderFloatingToc(c *ui.Context, rootEl ui.Element, props contracts.BlockEditorProps) {
 	if !props.ShowTOC || props.Compact {
 		return
 	}
@@ -666,7 +688,7 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, props contracts.BlockEdit
 		AlignItems(ui.Start).
 		Gap(6).
 		ZIndex(20)
-	expanded := e.tocOpen || e.tocHoverSticky
+	tocRootHovered := tocRoot.Hovered()
 
 	tocRoot.Children(func() {
 		trigIcon := "catalogue-list"
@@ -676,16 +698,54 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, props contracts.BlockEdit
 		trig := design.GhostButton("editor-toc-trigger").
 			Size(design.ButtonTool).
 			Icon(trigIcon).
-			Selected(e.tocOpen).
-			Tooltip("Outline").
+			Selected(e.tocOpen || e.tocHoverSticky).
 			KeepFocus().
 			OnClick(func() {
-				e.tocOpen = !e.tocOpen
+				if e.tocOpen {
+					e.tocOpen = false
+					e.tocHoverSticky = false
+					e.tocSuppressHover = true
+				} else {
+					e.tocOpen = true
+				}
 				e.invalidate()
 			}).
 			Render(c)
 		trig.Label("Outline")
 
+		trigHovered := trig.Hovered()
+		if !trigHovered {
+			e.tocSuppressHover = false
+		} else if !e.tocSuppressHover {
+			e.tocHoverSticky = true
+		}
+
+		if e.tocHoverSticky && !trigHovered {
+			inHalo := tocRootHovered
+			if !inHalo {
+				if px, py, over := rootEl.PointerPosition(); over {
+					tb := tocRoot.Bounds()
+					rb := rootEl.Bounds()
+					if tb.W > 0 && tb.H > 0 {
+						relX := tb.X - rb.X
+						relY := tb.Y - rb.Y
+						inHalo = px >= relX-8 && px <= relX+tb.W+10 && py >= relY-8 && py <= relY+tb.H+10
+					}
+				}
+			}
+			if !inHalo {
+				e.tocHoverSticky = false
+			}
+		}
+
+		expanded := e.tocOpen || e.tocHoverSticky
+		if expanded && c.Shortcut(0, ui.KeyEscape) {
+			e.tocOpen = false
+			e.tocHoverSticky = false
+			e.tocSuppressHover = true
+			expanded = false
+			e.invalidate()
+		}
 		if !expanded {
 			return
 		}
@@ -714,6 +774,8 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, props contracts.BlockEdit
 							KeepFocus().
 							OnClick(func() {
 								e.tocOpen = false
+								e.tocHoverSticky = false
+								e.tocSuppressHover = true
 								e.invalidate()
 							}).
 							Render(c).Label("Close outline")
@@ -765,6 +827,8 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, props contracts.BlockEdit
 						})
 						if btn.Clicked() {
 							e.tocOpen = false
+							e.tocHoverSticky = false
+							e.tocSuppressHover = true
 							e.scrollToHeadingRef(target, props)
 						}
 					}

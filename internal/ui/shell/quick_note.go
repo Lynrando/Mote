@@ -650,14 +650,17 @@ func (a *App) renderQuickNoteTagsBar(
 		AlignItems(ui.Center).
 		Shrink(0).
 		Children(func() {
+			var qnSnap state.WorkspaceSnapshot
+			if a.st != nil {
+				qnSnap = a.st.Snapshot()
+			}
 			for idx, tg := range a.qnTags {
 				tagName := tg
-				chipBg := design.ColorSurfaceSubtle()
+				chipBg, chipFg, chipDot := a.resolveTagColors(qnSnap, tagName)
 				chipBorder := ui.Transparent
 				if isGlass {
-					chipBorder = design.ColorCardBorder()
+					chipBorder = design.Alpha(chipDot, 0.22)
 				}
-				chipFg := design.ColorSecondaryForeground()
 
 				ui.Row(c).Key(fmt.Sprintf("qn-tag-%d", idx)).
 					Height(22).
@@ -689,7 +692,7 @@ func (a *App) renderQuickNoteTagsBar(
 
 						rmIconCol := design.Alpha(chipFg, 0.58)
 						if rmBtn.Hovered() {
-							rmBtn.Background(design.Alpha(chipFg, 0.14))
+							rmBtn.Background(design.Alpha(chipDot, 0.22))
 							rmIconCol = chipFg
 						}
 						rmBtn.Children(func() {
@@ -1021,8 +1024,11 @@ func (a *App) renderQuickNoteTagSuggestPopover(c *ui.Context, snap state.Workspa
 				for i, tg := range suggestions {
 					tagName := tg
 					isSel := i == a.qnTagSuggestIdx
+					_, _, tagDot := a.resolveTagColors(snap, tagName)
 					design.NewMenuItem("qn-tag-sug-" + tagName).
-						Icon("hash").
+						Leading(func(c *ui.Context) {
+							design.Icon(c, "hash", 15, tagDot)
+						}).
 						Label(tagName).
 						Selected(isSel).
 						KeepFocus().

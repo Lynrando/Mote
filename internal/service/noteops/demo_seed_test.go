@@ -65,8 +65,8 @@ func TestSeedDemoWorkspaceRichContentAndIdempotency(t *testing.T) {
 	if res1.TemplatesCreated != 2 {
 		t.Fatalf("expected TemplatesCreated=2, got %d (%+v)", res1.TemplatesCreated, res1)
 	}
-	if res1.CommentsCreated != 3 {
-		t.Fatalf("expected CommentsCreated=3, got %d (%+v)", res1.CommentsCreated, res1)
+	if res1.CommentsCreated != 2 {
+		t.Fatalf("expected CommentsCreated=2, got %d (%+v)", res1.CommentsCreated, res1)
 	}
 	if res1.ElementsCreated != 11 {
 		t.Fatalf("expected ElementsCreated=11, got %d (%+v)", res1.ElementsCreated, res1)
@@ -138,13 +138,13 @@ func TestSeedDemoWorkspaceRichContentAndIdempotency(t *testing.T) {
 		t.Fatalf("expected moteWhiteboard block in Spatial Canvas & Design System: %s", string(canvasNote.ContentJSON))
 	}
 
-	// Verify Comments on "Welcome to Mote" (2 open + 1 resolved, inline thread has reply)
-	openComments, err := ops.ListComments(ctx, noteops.DemoNoteWelcomeID, "open")
+	// Verify Comments on "Welcome to Mote" (1 page comment + 1 inline thread with MCP reply)
+	openComments, err := ops.ListComments(ctx, noteops.DemoNoteWelcomeID, "all")
 	if err != nil {
-		t.Fatalf("ListComments(open): %v", err)
+		t.Fatalf("ListComments(all): %v", err)
 	}
 	if len(openComments) != 2 {
-		t.Fatalf("expected 2 open comment threads on Welcome to Mote, got %d", len(openComments))
+		t.Fatalf("expected 2 comment threads on Welcome to Mote, got %d", len(openComments))
 	}
 	foundInlineReply := false
 	for _, th := range openComments {
@@ -153,15 +153,7 @@ func TestSeedDemoWorkspaceRichContentAndIdempotency(t *testing.T) {
 		}
 	}
 	if !foundInlineReply {
-		t.Fatalf("expected inline open comment thread with 2 messages (author + MCP reply), got %+v", openComments)
-	}
-
-	resolvedComments, err := ops.ListComments(ctx, noteops.DemoNoteWelcomeID, "resolved")
-	if err != nil {
-		t.Fatalf("ListComments(resolved): %v", err)
-	}
-	if len(resolvedComments) != 1 || !resolvedComments[0].Resolved {
-		t.Fatalf("expected 1 resolved comment thread on Welcome to Mote, got %+v", resolvedComments)
+		t.Fatalf("expected inline comment thread with 2 messages (author + MCP reply), got %+v", openComments)
 	}
 
 	// Verify "Product Roadmap" Collection: right_details, 9 properties, 4 custom views, 6 records, Active Sprint filter

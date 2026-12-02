@@ -1984,16 +1984,21 @@ func (a *App) renderTemplateTagsRow(c *ui.Context, dbID, tplID string) {
 		})
 
 		ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Wrap().Gap(5).AlignItems(ui.Center).Children(func() {
+			var tplSnap state.WorkspaceSnapshot
+			if a.st != nil {
+				tplSnap = a.st.Snapshot()
+			}
 			for i, tag := range cs.tplEditTags {
 				tagVal := tag
 				idx := i
+				tagBg, tagFg, tagDot := a.resolveTagColors(tplSnap, tagVal)
 				pill := ui.Row(c).Key(fmt.Sprintf("tpl-tag-pill-%s-%d", tplID, idx)).
 					Height(22).
 					Padding(0, 4, 0, 8).
 					Gap(3).
 					Radius(design.RadiusPill).
-					Background(design.ColorSurfaceSubtle()).
-					Border(0.5, design.ColorBorder()).
+					Background(tagBg).
+					Border(0.5, design.Alpha(tagDot, 0.24)).
 					AlignItems(ui.Center)
 				pill.Children(func() {
 					ui.Text(c, "#"+tagVal).
@@ -2001,7 +2006,7 @@ func (a *App) renderTemplateTagsRow(c *ui.Context, dbID, tplID string) {
 						Font(theme.UIFamily()).
 						FontSize(11).
 						FontWeight(500).
-						TextColor(design.ColorForeground())
+						TextColor(tagFg)
 					rmBtn := ui.ButtonBase(c.Key(fmt.Sprintf("tpl-tag-rm-%s-%d", tplID, idx))).
 						Label("Remove tag " + tagVal).
 						Size(15, 15).
@@ -2020,10 +2025,10 @@ func (a *App) renderTemplateTagsRow(c *ui.Context, dbID, tplID string) {
 							a.st.Invalidate()
 						})
 					if rmBtn.Hovered() {
-						rmBtn.Background(design.ColorWashHover())
+						rmBtn.Background(design.Alpha(tagDot, 0.22))
 					}
 					rmBtn.Children(func() {
-						design.Icon(c, "x", 9.5, design.ColorMutedForeground())
+						design.Icon(c, "x", 9.5, design.Alpha(tagFg, 0.78))
 					})
 				})
 			}

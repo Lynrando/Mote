@@ -1031,8 +1031,8 @@ func (s *Service) ensureDemoWelcomeNote(ctx context.Context) (bool, error) {
 			{
 				Type:     "callout",
 				Variant:  "tip",
-				Emoji:    "✨",
-				Markdown: "**Local-first, instant, and agent-ready.** Mote pairs a native 120fps GPU block editor with multi-view Collections, an infinite vector Canvas, inline & page comments, and full CLI + MCP parity.",
+				Emoji:    "💡",
+				Markdown: "**Local-first, instant, and agent-ready.** Mote pairs a native 120fps GPU block editor with multi-view Collections, an infinite vector Canvas, E2EE cloud sync, and full CLI + MCP parity.",
 			},
 			{
 				Type:    "columnList",
@@ -1204,15 +1204,15 @@ func (s *Service) ensureDemoRoadmapRecords(ctx context.Context) (int, error) {
 		},
 		{
 			ID:      demoRecordSnapshotID,
-			Title:   "Offline ZIP Snapshot Sync",
-			Content: "Deterministic Markdown + frontmatter + CAS asset + `.mote-board.json` archive round-tripping. See [[MCP & CLI Automation Guide]].",
+			Title:   "End-to-End Encrypted Cloud Sync",
+			Content: "Zero-knowledge XChaCha20-Poly1305 + Argon2id cloud folder sync across devices while local SQLite stays plaintext. See [[MCP & CLI Automation Guide]].",
 			Properties: map[string]any{
-				"Status":       "Not started",
-				"Priority":     "P2",
-				"Area":         []string{"Collections", "CLI & MCP"},
+				"Status":       "In progress",
+				"Priority":     "P0",
+				"Area":         []string{"Editor", "CLI & MCP"},
 				"Target Date":  "2026-12-18",
 				"Shipped":      false,
-				"Effort (pts)": 3,
+				"Effort (pts)": 5,
 			},
 		},
 	}
@@ -1271,7 +1271,7 @@ func (s *Service) ensureDemoWelcomeComments(ctx context.Context) (int, error) {
 		created++
 	}
 
-	// 2. Inline open comment thread anchored in the Equations & Formal Metrics paragraph + 1 MCP reply
+	// 2. Inline comment thread anchored in the Equations & Formal Metrics paragraph + 1 MCP reply
 	if active, err := s.prepareDemoCommentSlot(ctx, DemoCommentInlineID); err != nil {
 		return created, err
 	} else if !active {
@@ -1286,26 +1286,6 @@ func (s *Service) ensureDemoWelcomeComments(ctx context.Context) (int, error) {
 			return created, err
 		}
 		if _, err := s.ReplyCommentThread(ctx, DemoCommentInlineID, "Claude (MCP)", "Verified via create_comment & reply_comment tools!"); err != nil {
-			return created, err
-		}
-		created++
-	}
-
-	// 3. Resolved comment thread so the Resolved (1) tab in the Comments drawer also has demo data
-	if active, err := s.prepareDemoCommentSlot(ctx, DemoCommentResolvedID); err != nil {
-		return created, err
-	} else if !active {
-		if _, err := s.CreateCommentThread(ctx, CreateCommentInput{
-			ID:     DemoCommentResolvedID,
-			NoteID: DemoNoteWelcomeID,
-			Scope:  model.CommentScopeInline,
-			Quote:  "Select text and press",
-			Author: "Sam",
-			Body:   "Confirm 2x Retina vector math rendering has zero background box.",
-		}); err != nil {
-			return created, err
-		}
-		if _, err := s.ResolveCommentThread(ctx, DemoCommentResolvedID, true, "Sam"); err != nil {
 			return created, err
 		}
 		created++

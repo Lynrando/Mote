@@ -11,7 +11,6 @@ import (
 )
 
 var tagPalette = []string{
-	"slate",
 	"blue",
 	"emerald",
 	"amber",
@@ -19,6 +18,7 @@ var tagPalette = []string{
 	"violet",
 	"teal",
 	"orange",
+	"indigo",
 }
 
 // PropertyOption describes a select, multi_select, or status option inside property_definitions.config_json.

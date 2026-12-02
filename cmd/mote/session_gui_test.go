@@ -597,8 +597,11 @@ func TestDesktopSessionSettingsSyncFolderLiveSwitchErrorAndCLISync(t *testing.T)
 		t.Fatalf("expected syncDir1/manifest.json created: %v", err)
 	}
 	assertNoSQLiteFilesInDir(t, syncDir1)
-	if !tt.HasText("Sync now") || !tt.HasText("Passphrase…") || !tt.HasText("Change…") || !tt.HasText("Disconnect") {
-		t.Fatalf("expected live sync controls in Settings; texts=%v", tt.Texts())
+	if !tt.HasText("Encrypted") || !tt.HasText("Change…") {
+		t.Fatalf("expected calm connected sync controls (Encrypted + Change…) in Settings; texts=%v", tt.Texts())
+	}
+	if tt.HasText("Sync now") || tt.HasText("Local storage") {
+		t.Fatalf("Settings Sync folder must not expose Sync now or Local storage; texts=%v", tt.Texts())
 	}
 
 	// 5. Switch Sync Folder live to syncDir2 -> pushes encrypted baseline to syncDir2 without restarting!
@@ -619,7 +622,11 @@ func TestDesktopSessionSettingsSyncFolderLiveSwitchErrorAndCLISync(t *testing.T)
 	}
 	assertNoSQLiteFilesInDir(t, syncDir2)
 
-	// 6. Disconnect -> returns cleanly to Local only without deleting any notes!
+	// 6. Disconnect via ⋯ Sync options menu -> returns cleanly without deleting any notes!
+	if err := tt.Click("Sync options"); err != nil {
+		t.Fatalf("click Settings Sync options (⋯): %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("Disconnect"); err != nil {
 		t.Fatalf("click Settings Disconnect: %v", err)
 	}
@@ -629,8 +636,8 @@ func TestDesktopSessionSettingsSyncFolderLiveSwitchErrorAndCLISync(t *testing.T)
 	if sess.app.SyncStatus().Enabled {
 		t.Fatalf("expected sync disabled after Disconnect, got %+v", sess.app.SyncStatus())
 	}
-	if !tt.HasText("Local only") || !tt.HasText("Choose…") {
-		t.Fatalf("expected Local only and Choose… after Disconnect; texts=%v", tt.Texts())
+	if !tt.HasText("Choose…") || tt.HasText("Local only") {
+		t.Fatalf("expected clean Choose… without Local only pill after Disconnect; texts=%v", tt.Texts())
 	}
 	if len(sess.appState.Snapshot().Notes) < 2 {
 		t.Fatalf("Disconnect must keep all local notes intact, got %d", len(sess.appState.Snapshot().Notes))
@@ -789,12 +796,12 @@ func TestDesktopSessionLegacyBootstrapMigrationToDefaultDotMote(t *testing.T) {
 
 	sess.app.OpenSettings()
 	tt := newSessionTester(sess)
-	if !tt.HasText("Move to ~/.mote") {
-		t.Fatalf("expected legacy custom bootstrap install to show 'Move to ~/.mote' in Settings; texts=%v", tt.Texts())
+	if tt.HasText("Local storage") || tt.HasText("Move to ~/.mote") {
+		t.Fatalf("Settings UI must keep ~/.mote internal and hidden; texts=%v", tt.Texts())
 	}
 
-	if err := tt.Click("Move to ~/.mote"); err != nil {
-		t.Fatalf("click Move to ~/.mote: %v", err)
+	if _, err := sess.app.MigrateLocalStorageToDefault(); err != nil {
+		t.Fatalf("MigrateLocalStorageToDefault: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
@@ -810,9 +817,6 @@ func TestDesktopSessionLegacyBootstrapMigrationToDefaultDotMote(t *testing.T) {
 	}
 	if got := config.LoadBootstrapDataDir(); got != "" {
 		t.Fatalf("expected bootstrap.json cleared after migration, got %q", got)
-	}
-	if tt.HasText("Move to ~/.mote") {
-		t.Fatalf("button 'Move to ~/.mote' must disappear once running on ~/.mote; texts=%v", tt.Texts())
 	}
 	if _, err := os.Stat(filepath.Join(legacyDir, "mote.db")); err != nil {
 		t.Fatalf("expected legacyDir/mote.db preserved untouched as backup: %v", err)

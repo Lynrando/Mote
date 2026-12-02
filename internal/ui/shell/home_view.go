@@ -609,7 +609,8 @@ func (a *App) renderHomeActionRow(
 			ui.Row(c).Key("home-action-left").AlignItems(ui.Center).Gap(10).Children(func() {
 				if isTagView {
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						design.Icon(c, "hash", 17, design.ColorBrandAccent())
+						_, _, tagDot := a.resolveTagColors(a.st.Snapshot(), activeTag)
+						design.Icon(c, "hash", 17, tagDot)
 						ui.Text(c, truncateRunes(activeTag, 32)).
 							SingleLine().
 							Font(theme.UIFamily()).

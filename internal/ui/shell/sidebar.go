@@ -264,10 +264,11 @@ func (a *App) renderSidebarTagsSection(
 				applySidebarRowStyle(c, row, active, row.Hovered())
 
 				fg := theme.SidebarText()
-				iconCol := theme.IconColor()
+				_, tagFg, tagDot := design.TagColors(tagName, ti.Color)
+				iconCol := tagDot
 				if active {
 					fg = theme.SidebarTextOn()
-					iconCol = design.ColorBrandAccent()
+					iconCol = tagFg
 				}
 				row.Children(func() {
 					ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {

@@ -1174,27 +1174,16 @@ func TestIssue36CommentsDrawerAndCollectionViewTabMatchedPillVisibility(t *testi
 		t.Fatalf("Collection active view tab 'Table' (%+v) has only %d dark ink pixels — col-vtab-pill is covering label!", tabAcc.Bounds, darkInk)
 	}
 
-	// 2. Comments Drawer active segmented tab ("Open (1)") renders dark ink label ABOVE comments-drawer-tab-pill in Light mode.
+	// 2. Comments Drawer renders cleanly without Resolved segmented tabs and shows comment body in dark ink.
 	fx.app.OpenNote(note.ID)
 	fx.app.OpenCommentsDrawer()
 	tt.Frame()
 	tt.Frame()
 
-	openTabAcc, ok := tt.Access("Open (1)")
-	if !ok {
-		t.Fatalf("expected Comments Drawer 'Open (1)' tab, texts=%v", tt.Texts())
+	if tt.HasText("Open (1)") || tt.HasText("Resolved (0)") {
+		t.Fatalf("Comments Drawer must not show Open/Resolved segmented tabs; texts=%v", tt.Texts())
 	}
-	imgDrawer := tt.Image()
-	drawerInk := 0
-	for y := int(openTabAcc.Bounds.Y + 4); y < int(openTabAcc.Bounds.Y+openTabAcc.Bounds.H-4); y++ {
-		for x := int(openTabAcc.Bounds.X + 4); x < int(openTabAcc.Bounds.X+openTabAcc.Bounds.W-4); x++ {
-			px := imgDrawer.RGBAAt(x, y)
-			if px.R < 140 && px.G < 140 && px.B < 140 {
-				drawerInk++
-			}
-		}
-	}
-	if drawerInk < 15 {
-		t.Fatalf("Comments drawer active tab 'Open (1)' (%+v) has only %d dark ink pixels — comments-drawer-tab-pill is covering label!", openTabAcc.Bounds, drawerInk)
+	if !tt.HasText("Check matched pill text layering") {
+		t.Fatalf("expected comment body visible in Comments Drawer; texts=%v", tt.Texts())
 	}
 }

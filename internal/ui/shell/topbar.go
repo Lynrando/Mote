@@ -276,7 +276,8 @@ func (a *App) renderBrowseBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot
 				a.renderCrumbBtn(c, "tb-crumb-home", "Home", func() { a.OpenHome() })
 				design.Icon(c, "chevron-right", 12, design.ColorMutedForeground())
 				ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
-					design.Icon(c, "hash", 12, design.ColorBrandAccent())
+					_, _, tagDot := a.resolveTagColors(snap, tagName)
+					design.Icon(c, "hash", 12, tagDot)
 					ui.Text(c, truncateRunes(tagName, 24)).
 						SingleLine().
 						Shrink(1).

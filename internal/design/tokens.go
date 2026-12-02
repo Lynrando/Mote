@@ -6,6 +6,7 @@ package design
 
 import (
 	"math"
+	"strings"
 
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/egoist/mygo/ui"
@@ -907,8 +908,21 @@ func ShadowCardHover() []ShadowSpec {
 	}
 }
 
-// SemanticTagColors returns (bg, fg, dot) colors for Collection select tag color keys
-// ("blue", "green", "amber", "purple", "rose", "gray") with Light/Dark contrast.
+// TagHueCycle lists the chromatic semantic hues used for automatic #tag coloring.
+var TagHueCycle = []string{
+	"blue",
+	"emerald",
+	"amber",
+	"purple",
+	"rose",
+	"teal",
+	"orange",
+	"indigo",
+}
+
+// SemanticTagColors returns (bg, fg, dot) colors for semantic tag color keys
+// ("blue", "green"/"emerald", "teal"/"cyan", "amber", "orange", "purple"/"violet",
+// "indigo", "rose"/"red", "pink", "gray"/"slate") with WCAG-legible Light/Dark contrast.
 func SemanticTagColors(name string) (bg, fg, dot ui.Color) {
 	dark := theme.Dark()
 	switch name {
@@ -917,29 +931,68 @@ func SemanticTagColors(name string) (bg, fg, dot ui.Color) {
 			return Alpha(theme.Hex(0x409cff), 0.20), theme.Hex(0x7cc0ff), theme.Hex(0x409cff)
 		}
 		return Alpha(theme.Hex(0x007aff), 0.12), theme.Hex(0x0066d6), theme.Hex(0x007aff)
-	case "green":
+	case "green", "emerald":
 		if dark {
 			return Alpha(theme.Hex(0x34d399), 0.18), theme.Hex(0x6ee7b7), theme.Hex(0x34d399)
 		}
 		return Alpha(theme.Hex(0x10b981), 0.12), theme.Hex(0x047857), theme.Hex(0x10b981)
-	case "amber", "orange":
+	case "teal", "cyan":
+		if dark {
+			return Alpha(theme.Hex(0x2dd4bf), 0.18), theme.Hex(0x5eead4), theme.Hex(0x2dd4bf)
+		}
+		return Alpha(theme.Hex(0x0d9488), 0.12), theme.Hex(0x0f766e), theme.Hex(0x0d9488)
+	case "amber":
 		if dark {
 			return Alpha(theme.Hex(0xfbbf24), 0.18), theme.Hex(0xfcd34d), theme.Hex(0xfbbf24)
 		}
 		return Alpha(theme.Hex(0xf59e0b), 0.13), theme.Hex(0xb45309), theme.Hex(0xf59e0b)
-	case "purple":
+	case "orange":
+		if dark {
+			return Alpha(theme.Hex(0xfb923c), 0.19), theme.Hex(0xfdba74), theme.Hex(0xfb923c)
+		}
+		return Alpha(theme.Hex(0xf97316), 0.13), theme.Hex(0xc2410c), theme.Hex(0xf97316)
+	case "purple", "violet":
 		if dark {
 			return Alpha(theme.Hex(0xa78bfa), 0.20), theme.Hex(0xc4b5fd), theme.Hex(0xa78bfa)
 		}
 		return Alpha(theme.Hex(0x8b5cf6), 0.13), theme.Hex(0x6d28d9), theme.Hex(0x8b5cf6)
+	case "indigo":
+		if dark {
+			return Alpha(theme.Hex(0x818cf8), 0.20), theme.Hex(0xa5b4fc), theme.Hex(0x818cf8)
+		}
+		return Alpha(theme.Hex(0x6366f1), 0.13), theme.Hex(0x4338ca), theme.Hex(0x6366f1)
 	case "rose", "red":
 		if dark {
 			return Alpha(theme.Hex(0xfb7185), 0.20), theme.Hex(0xfda4af), theme.Hex(0xfb7185)
 		}
 		return Alpha(theme.Hex(0xf43f5e), 0.13), theme.Hex(0xbe123c), theme.Hex(0xf43f5e)
+	case "pink":
+		if dark {
+			return Alpha(theme.Hex(0xf472b6), 0.19), theme.Hex(0xf9a8d4), theme.Hex(0xf472b6)
+		}
+		return Alpha(theme.Hex(0xec4899), 0.12), theme.Hex(0xbe185d), theme.Hex(0xec4899)
 	default:
 		return ColorSurfaceSubtle(), ColorMutedForeground(), ColorMutedForeground()
 	}
+}
+
+// TagColors resolves a consistent, always-chromatic semantic color triple (bg, fg, dot)
+// for a note/template #tag. If colorHint names a chromatic hue, it is used directly;
+// otherwise (empty or neutral "slate"/"gray"), a deterministic FNV-1a hash of the
+// normalized tag label selects a hue from TagHueCycle.
+func TagColors(label, colorHint string) (bg, fg, dot ui.Color) {
+	hint := strings.ToLower(strings.TrimSpace(colorHint))
+	switch hint {
+	case "", "slate", "gray", "grey", "default":
+		norm := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(label), "#"))
+		var h uint32 = 2166136261
+		for i := 0; i < len(norm); i++ {
+			h ^= uint32(norm[i])
+			h *= 16777619
+		}
+		hint = TagHueCycle[int(h%uint32(len(TagHueCycle)))]
+	}
+	return SemanticTagColors(hint)
 }
 
 // ShadowSticky is the rightward shadow-sm cast by frozen table columns.
