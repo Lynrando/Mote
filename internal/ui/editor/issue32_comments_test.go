@@ -606,3 +606,122 @@ func TestMarginRailZeroJumpBlockHighlightAndNoDuplicateQuote(t *testing.T) {
 			restP2Amber, activeP2Amber)
 	}
 }
+
+func TestMarginCommentsStaySyncedAcrossDeepScroll(t *testing.T) {
+	ed := New(contracts.BlockEditorDeps{})
+	blocks := make([]*BlockNode, 0, 26)
+	blocks = append(blocks, NewHeadingBlock(1, "Long Scrollable Document"))
+	for i := 0; i < 25; i++ {
+		switch i {
+		case 10:
+			p := &BlockNode{
+				ID:   nextBlockID(),
+				Type: "paragraph",
+				Inlines: []InlineNode{
+					{Type: "text", Text: "Mid-document paragraph with "},
+					{
+						Type:  "text",
+						Text:  "anchored inline phrase",
+						Marks: []Mark{{Type: "comment", Attrs: map[string]any{"threadId": "th_scroll_inline"}}},
+					},
+					{Type: "text", Text: " for scroll sync testing."},
+				},
+			}
+			blocks = append(blocks, p)
+		case 18:
+			blocks = append(blocks, NewParagraphBlock("Lower target block for deep scroll comment sync."))
+		default:
+			blocks = append(blocks, NewParagraphBlock("Filler paragraph line to make the note tall enough for deep vertical scrolling beyond spreadTopY <= 0."))
+		}
+	}
+	ed.SetDocument("note_scroll_sync", EncodeDocument(&DocumentAST{Blocks: blocks}))
+
+	inlineBlk := ed.doc.Blocks[11]
+	blockTarget := ed.doc.Blocks[19]
+	now := time.Now().UnixMilli()
+	threads := []model.CommentThread{
+		{
+			ID:        "th_scroll_inline",
+			NoteID:    "note_scroll_sync",
+			Scope:     model.CommentScopeInline,
+			BlockID:   inlineBlk.ID,
+			QuoteText: "anchored inline phrase",
+			CreatedAt: now - 2000,
+			UpdatedAt: now - 2000,
+			Messages: []model.CommentMessage{
+				{ID: "m_si", ThreadID: "th_scroll_inline", Author: "You", Body: "Inline scroll sync card", CreatedAt: now - 2000},
+			},
+		},
+		{
+			ID:        "th_scroll_block",
+			NoteID:    "note_scroll_sync",
+			Scope:     model.CommentScopeBlock,
+			BlockID:   blockTarget.ID,
+			CreatedAt: now - 1000,
+			UpdatedAt: now - 1000,
+			Messages: []model.CommentMessage{
+				{ID: "m_sb", ThreadID: "th_scroll_block", Author: "You", Body: "Block scroll sync card", CreatedAt: now - 1000},
+			},
+		},
+	}
+
+	props := contracts.BlockEditorProps{
+		NoteID:         "note_scroll_sync",
+		PaperWidth:     contracts.WidthStandard,
+		CommentThreads: threads,
+	}
+
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		theme.WithDark(false, func() {
+			ed.Render(c, props)
+		})
+	}, 1280, 600, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	tt.Frame()
+	tt.Frame()
+	tt.Frame()
+
+	measureOffsets := func(scrollY float32, assertZeroSingleFrameJump bool) (inlineDelta, blockDelta float32) {
+		ed.scroll.Y = scrollY
+		tt.Frame()
+		inlineCard1, ok1 := tt.Access("Inline scroll sync card")
+		blockCard1, ok2 := tt.Access("Block scroll sync card")
+		if !ok1 || !ok2 {
+			t.Fatalf("at scrollY=%.0f (frame 1) expected both margin cards accessible (ok1=%v ok2=%v)", scrollY, ok1, ok2)
+		}
+		card1YBefore := inlineCard1.Bounds.Y
+		card2YBefore := blockCard1.Bounds.Y
+
+		tt.Frame()
+		inlineCard, _ := tt.Access("Inline scroll sync card")
+		blockCard, _ := tt.Access("Block scroll sync card")
+		if assertZeroSingleFrameJump {
+			if absFloat32(inlineCard.Bounds.Y-card1YBefore) > 0.5 || absFloat32(blockCard.Bounds.Y-card2YBefore) > 0.5 {
+				t.Fatalf("at scrollY=%.0f detected 1-frame scroll lag/jump: inline %.1f->%.1f, block %.1f->%.1f",
+					scrollY, card1YBefore, inlineCard.Bounds.Y, card2YBefore, blockCard.Bounds.Y)
+			}
+		}
+		inlineAnchor, okA1 := ed.commentSpanRects["th_scroll_inline"]
+		blockAnchor, okA2 := ed.commentBlockRects[blockTarget.ID]
+		if !okA1 || !okA2 {
+			t.Fatalf("at scrollY=%.0f expected live anchor rects (okA1=%v okA2=%v)", scrollY, okA1, okA2)
+		}
+		return inlineCard.Bounds.Y - inlineAnchor.Y, blockCard.Bounds.Y - blockAnchor.Y
+	}
+
+	// First pass across the document so lazy offscreen blocks settle to exact richtext heights.
+	for _, sy := range []float32{0, 240, 520, 0} {
+		_, _ = measureOffsets(sy, false)
+	}
+	baseInlineDelta, baseBlockDelta := measureOffsets(0, true)
+
+	// Scroll across spreadTopY == 0 (scrollY=48), negative (scrollY=240), deep (scrollY=520), and back up (scrollY=120, 0).
+	for _, sy := range []float32{48, 240, 520, 120, 0} {
+		inD, blkD := measureOffsets(sy, true)
+		if absFloat32(inD-baseInlineDelta) > 1.0 {
+			t.Fatalf("inline comment drifted out of sync at scrollY=%.0f: delta=%.1f (baseline=%.1f)", sy, inD, baseInlineDelta)
+		}
+		if absFloat32(blkD-baseBlockDelta) > 1.0 {
+			t.Fatalf("block comment drifted out of sync at scrollY=%.0f: delta=%.1f (baseline=%.1f)", sy, blkD, baseBlockDelta)
+		}
+	}
+}

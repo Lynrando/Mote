@@ -30,20 +30,21 @@ const (
 )
 
 type commentPopoverState struct {
-	mode           commentPopoverMode
-	blockID        string
-	startRune      int
-	endRune        int
-	quoteText      string
-	scope          string // "inline" | "block"
-	threadID       string
-	fromGutterPill bool
-	anchorRect     ui.Rect
-	draftText      string
-	focusDraft     bool
-	editingMsgID   string
-	editingMsgText string
-	focusEditMsg   bool
+	mode               commentPopoverMode
+	blockID            string
+	startRune          int
+	endRune            int
+	quoteText          string
+	scope              string // "inline" | "block"
+	threadID           string
+	fromGutterPill     bool
+	anchorRect         ui.Rect
+	anchorBlockOffsetY float32
+	draftText          string
+	focusDraft         bool
+	editingMsgID       string
+	editingMsgText     string
+	focusEditMsg       bool
 }
 
 type inlineCommentSpanHit struct {
@@ -467,20 +468,28 @@ func (e *BlockEditor) openInlineCommentComposer(blk *BlockNode, loc *BlockLocati
 		H: max(20, selBottomY-selTopY),
 	}
 
+	var blockOffY float32
+	if e.commentBlockRects != nil {
+		if br, ok := e.commentBlockRects[blk.ID]; ok && (br.W > 0 || br.H > 0) {
+			blockOffY = max(0, anchor.Y-br.Y)
+		}
+	}
+
 	e.closeInlineMenus()
 	e.toolbarDropdown = tbDropNone
 	e.blockMenuID = ""
 	e.blockMenuSubTurn = false
 	e.commentPop = commentPopoverState{
-		mode:       commentPopCompose,
-		blockID:    blk.ID,
-		startRune:  lo,
-		endRune:    hi,
-		quoteText:  quote,
-		scope:      model.CommentScopeInline,
-		anchorRect: anchor,
-		draftText:  "",
-		focusDraft: true,
+		mode:               commentPopCompose,
+		blockID:            blk.ID,
+		startRune:          lo,
+		endRune:            hi,
+		quoteText:          quote,
+		scope:              model.CommentScopeInline,
+		anchorRect:         anchor,
+		anchorBlockOffsetY: blockOffY,
+		draftText:          "",
+		focusDraft:         true,
 	}
 	e.invalidate()
 }
@@ -1094,7 +1103,7 @@ func (e *BlockEditor) decorateBlockForComments(
 
 func (e *BlockEditor) renderCommentMarginRail(
 	c *ui.Context,
-	spreadTopY float32,
+	spreadBounds ui.Rect,
 	cardW float32,
 	railOverlapLeft float32,
 	threads []model.CommentThread,
@@ -1103,6 +1112,8 @@ func (e *BlockEditor) renderCommentMarginRail(
 	if e.marginCardHeights == nil {
 		e.marginCardHeights = make(map[string]float32)
 	}
+	hasSpread := spreadBounds.W > 0 || spreadBounds.H > 0
+	spreadTopY := spreadBounds.Y
 	composeInMargin := e.commentPop.mode == commentPopCompose && e.commentPop.scope != model.CommentScopePage
 
 	type marginItem struct {
@@ -1116,10 +1127,12 @@ func (e *BlockEditor) renderCommentMarginRail(
 	items := make([]marginItem, 0, len(threads)+1)
 	for _, th := range threads {
 		natY := float32(16)
-		if r, ok := e.anchorRectForCommentThread(th); ok && spreadTopY > 0 {
-			natY = max(8, r.Y-spreadTopY)
-		} else if r, ok := e.anchorRectForCommentThread(th); ok {
-			natY = max(8, r.Y)
+		if r, ok := e.anchorRectForCommentThread(th); ok {
+			if hasSpread {
+				natY = max(8, r.Y-spreadTopY)
+			} else {
+				natY = max(8, r.Y)
+			}
 		}
 		h := e.marginCardHeights[th.ID]
 		if h <= 20 {
@@ -1135,12 +1148,17 @@ func (e *BlockEditor) renderCommentMarginRail(
 	}
 	if composeInMargin {
 		natY := float32(16)
-		if e.commentPop.anchorRect.Y > 0 && spreadTopY > 0 {
-			natY = max(8, e.commentPop.anchorRect.Y-spreadTopY)
-		} else if e.commentPop.blockID != "" && e.commentBlockRects != nil {
-			if br, ok := e.commentBlockRects[e.commentPop.blockID]; ok && spreadTopY > 0 {
-				natY = max(8, br.Y-spreadTopY)
+		if e.commentPop.blockID != "" && e.commentBlockRects != nil {
+			if br, ok := e.commentBlockRects[e.commentPop.blockID]; ok && (br.W > 0 || br.H > 0) {
+				targetY := br.Y + e.commentPop.anchorBlockOffsetY
+				if hasSpread {
+					natY = max(8, targetY-spreadTopY)
+				} else {
+					natY = max(8, targetY)
+				}
 			}
+		} else if (e.commentPop.anchorRect.W > 0 || e.commentPop.anchorRect.H > 0) && hasSpread {
+			natY = max(8, e.commentPop.anchorRect.Y-spreadTopY)
 		}
 		h := e.marginCardHeights["__compose__"]
 		if h <= 20 {
@@ -1549,8 +1567,15 @@ func (e *BlockEditor) renderCommentPopoverOverlay(c *ui.Context, props contracts
 			}
 			return
 		}
-		if !e.commentPop.fromGutterPill || isHoverPreview {
-			if r, ok := e.commentSpanRects[thread.ID]; ok && (r.W > 0 || r.H > 0) && !isHoverPreview {
+		if r, ok := e.anchorRectForCommentThread(thread); ok && (r.W > 0 || r.H > 0) {
+			if isHoverPreview {
+				anchor.Y = r.Y
+				anchor.H = max(18, r.H)
+			} else if e.commentPop.fromGutterPill {
+				anchor.Y = r.Y
+				anchor.H = max(18, r.H)
+				e.commentPop.anchorRect = anchor
+			} else {
 				anchor = r
 				e.commentPop.anchorRect = r
 			}
@@ -1575,6 +1600,13 @@ func (e *BlockEditor) renderCommentPopoverOverlay(c *ui.Context, props contracts
 				hasModifiedEdit = strings.TrimSpace(e.commentPop.editingMsgText) != strings.TrimSpace(m.Body)
 				break
 			}
+		}
+	}
+
+	if !isView && targetBlockID != "" && e.commentBlockRects != nil {
+		if br, ok := e.commentBlockRects[targetBlockID]; ok && (br.W > 0 || br.H > 0) {
+			anchor.Y = br.Y + e.commentPop.anchorBlockOffsetY
+			e.commentPop.anchorRect = anchor
 		}
 	}
 

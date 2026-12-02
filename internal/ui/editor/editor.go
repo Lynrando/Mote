@@ -1078,7 +1078,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 								})
 							}
 						})
-						e.renderCommentMarginRail(c, docMainCol.Bounds().Y, marginCardW, railOverlapLeft, marginThreads, props)
+						e.renderCommentMarginRail(c, docMainCol.Bounds(), marginCardW, railOverlapLeft, marginThreads, props)
 					})
 					return
 				}
