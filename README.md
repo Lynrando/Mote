@@ -4,7 +4,7 @@
 
 # Mote
 
-**Open-source, local-first Markdown notes, multi-view Collections, and an infinite vector Canvas — built in 100% pure Go (zero Electron, zero CGO) with a 120fps native GPU UI, SQLite WAL, E2EE cloud sync, standalone CLI, and built-in MCP server for AI agents.**
+**Open-source, local-first Markdown notes, live AI-authored HTML blocks, multi-view Collections, and an infinite vector Canvas — built in 100% pure Go (zero Electron, zero CGO) with a 120fps native GPU UI, SQLite WAL, E2EE cloud sync, standalone CLI, and built-in MCP server for AI agents.**
 
 [![Release](https://img.shields.io/github/v/release/Lynrando/Mote?style=flat-square&color=007AFF)](https://github.com/Lynrando/Mote/releases)
 [![Platforms](https://img.shields.io/badge/Platforms-macOS%20%C2%B7%20Linux%20%C2%B7%20Windows-555555?style=flat-square)](#install)
@@ -32,7 +32,7 @@ Mote brings together the speed and clarity of a native desktop notes app, the st
 - **100% Pure Go, Native GPU Speed** — Rendered natively on Metal / OpenGL via [`MyGo`](https://github.com/egoist/mygo) with `CGO_ENABLED=0` and backed by local **SQLite WAL + FTS5**. Instant launch, 120fps scrolling, and full offline ownership.
 - **Plaintext Local Vault + Zero-Knowledge Cloud Sync** — Your workspace lives locally in `~/.mote` for instant full-text search, CLI, and MCP access. Turn on optional **End-to-End Encrypted Sync** (`XChaCha20-Poly1305` + `64 MiB Argon2id` + `160-bit` recovery key) to sync seamlessly across devices through iCloud Drive, Google Drive, Dropbox, OneDrive, or Syncthing — without exposing plaintext to the cloud.
 - **Notes, Databases & Infinite Canvas in One Graph** — Connect rich block notes, structured Collections, and vector whiteboards through `[[wikilinks]]`, live backlinks, chromatic `#tags`, reusable `@Today` / `@Weekday` templates, and lossless Markdown + `.zip` backup/import.
-- **Desktop + CLI + MCP Parity** — Every workflow works identically from the desktop app, the standalone `mote` CLI (even when the app is closed), and AI coding agents over the built-in 79-tool MCP server.
+- **Desktop + CLI + MCP Parity — Built for Human–Agent Co-Creation** — Every workflow works identically from the desktop app, the standalone `mote` CLI (even when the app is closed), and AI agents over the built-in 79-tool MCP server. With **live HTML Blocks**, agents can go far beyond static Markdown to render dashboards, custom charts, interactive calculators, and bespoke visual widgets right inside your notes.
 
 ---
 
@@ -45,6 +45,25 @@ Write cleanly with slash commands (`/`), multi-column drag-and-drop layouts, cal
 - **Side-by-Side Margin Comments & Hover Preview (`⌘⇧M`)**: On wide windows, inline comments appear cleanly beside the document with zero prose reflow; on compact viewports, outer right-gutter badges keep text unobstructed and preview threads on hover.
 - **Hover-Reveal Outline & Regex Find/Replace (`⌘F` / `⌘⌥F`)**: Hover the left-edge `≡` outline trigger to jump across headings without clicking, and step through in-page matches with `Enter` / `Shift+Enter`.
 - **Two Native Surface Styles**: Switch between **Apple Glass** and **Crafted Minimal**, Light / Dark / System themes, and Standard / Wide / Full page widths.
+
+---
+
+### Live HTML Blocks — Infinite Extensibility with AI Agents
+
+Markdown is ideal for human narrative, while **HTML Blocks** unlock an open-ended visual canvas for AI agents inside any note. Instead of being boxed into a fixed set of block types, agents can compose **live KPI dashboards, custom SVG / Canvas / ECharts visualizations, comparison matrices, interactive calculators, release trackers, or domain-specific widgets** right alongside your prose — and update them in place via CLI or MCP with instant SSE refresh.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/mote-html-block-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/mote-html-block-light.png" />
+    <img src="docs/assets/mote-html-block-light.png" alt="Mote Live HTML Block with AI-Generated KPI Dashboard and Side-by-Side Block Comment" width="100%" />
+  </picture>
+</p>
+
+- **Pure Direct Preview, Zero Learning Curve**: HTML blocks render directly as native visual components with zero code-editor chrome or mode toggles (```` ```html ```` stays a regular syntax-highlighted code block). Automatic `--mote-*` CSS variables and `color-scheme: light dark` keep agent-generated visuals harmonized across Light & Dark themes with intrinsic auto-sizing and smooth outer-document scrolling.
+- **Human–Agent Iteration Loop**: Drag HTML blocks into multi-column layouts or leave a **Block Comment (`⌘⇧M`)** directly on any rendered component (highlighted with a warm amber accent). Your agent reads the thread over MCP/CLI and refines the visual block in place while your surrounding notes stay untouched.
+- **Lossless & Searchable**: Persisted cleanly in Markdown as `<!-- mote:html --> ... <!-- /mote:html -->`, with visible text automatically extracted (stripping `<style>` / `<script>`) for instant `⌘K` FTS5 search and `⌘F` in-page find.
+- **On-Demand Sandbox, Zero Plain-Note Overhead**: Notes without HTML blocks create **0 WebViews and 0 MB of WebKit memory**. When needed, HTML blocks mount lazily in an ephemeral, untrusted sandbox (`connect-src 'none'`, capped at 4 live WebViews per window with automatic idle reclaim when switching back to plain notes).
 
 ---
 
@@ -185,6 +204,17 @@ mote block insert 0195a3bc --target 2 --pos after "Review rollout checklist"
 mote block convert 0195a3bc 3 callout --variant info --emoji "💡"
 mote block move 0195a3bc 4 --target 1 --pos before
 
+# Publish or iterate a live theme-aware HTML block directly from an agent or script
+mote block append 0195a3bc --type html --file - --json <<'EOF'
+<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px">
+  <div style="padding:12px;border:1px solid var(--mote-border);border-radius:10px;background:var(--mote-card)">
+    <div style="font-size:12px;color:var(--mote-muted)">Active Teams</div>
+    <div style="font-size:20px;font-weight:700">14,280</div>
+  </div>
+</div>
+EOF
+mote block update 0195a3bc <block-id> --html '<div>Updated live component</div>'
+
 # Inspect and roll back automatic revision snapshots
 mote history ls 0195a3bc --json
 mote history restore 0195a3bc <rev-prefix>
@@ -238,7 +268,9 @@ mote upgrade [--version vX.Y.Z]
 
 ## AI Agents & MCP
 
-Mote ships with a built-in **Model Context Protocol (2025-03-26 / 2025-06-18)** server exposing **79 annotated tools** (notes, blocks, history, folders, tags, Collections & batch upsert, templates, whiteboards & elements, comments) and **8 resources** (`mote://notes/recent`, `mote://notes/{id}`, `mote://folders`, `mote://tags`, `mote://collections`, `mote://collections/{id}`, `mote://whiteboards`, `mote://whiteboards/{id}`).
+Mote ships with a built-in **Model Context Protocol (2025-03-26 / 2025-06-18)** server exposing **79 annotated tools** (notes, structured blocks including live `htmlBlock`s, history, folders, tags, Collections & batch upsert, templates, whiteboards & elements, comments) and **8 resources** (`mote://notes/recent`, `mote://notes/{id}`, `mote://folders`, `mote://tags`, `mote://collections`, `mote://collections/{id}`, `mote://whiteboards`, `mote://whiteboards/{id}`).
+
+Together with **Block Comments** and **Live HTML Blocks**, Mote turns your local notes into a collaborative canvas where humans capture ideas, structure knowledge, and leave feedback, while AI agents synthesize data into custom interactive dashboards, diagrams, tables, and visual tools right inside the document.
 
 ### Stdio Mode (`mote mcp` — Recommended)
 

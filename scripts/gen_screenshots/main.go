@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"flag"
 	"fmt"
 	"image"
 	"image/color"
@@ -27,6 +28,11 @@ import (
 )
 
 func main() {
+	htmlLightPath := flag.String("html-light", "", "Optional path to captured Light WKWebView PNG for HTML block showcase")
+	htmlDarkPath := flag.String("html-dark", "", "Optional path to captured Dark WKWebView PNG for HTML block showcase")
+	onlyHTML := flag.Bool("only-html", false, "Only regenerate mote-html-block-{light,dark}.png")
+	flag.Parse()
+
 	outDir := filepath.Join("docs", "assets")
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		panic(err)
@@ -106,28 +112,36 @@ func main() {
 	}
 
 	// 1. Hero Light Editor (960pt tall so the live Mermaid diagram fits completely in frame)
-	editorLight := renderMain(false, 960, func() {
-		app.OpenNote(seed.PrimaryNoteID)
-	})
-	writePNG(filepath.Join(outDir, "mote-editor-light.png"), editorLight)
+	if !*onlyHTML {
+		editorLight := renderMain(false, 960, func() {
+			app.OpenNote(seed.PrimaryNoteID)
+		})
+		writePNG(filepath.Join(outDir, "mote-editor-light.png"), editorLight)
 
-	// 2. Hero Dark Editor
-	editorDark := renderMain(true, 960, func() {
-		app.OpenNote(seed.PrimaryNoteID)
-	})
-	writePNG(filepath.Join(outDir, "mote-editor-dark.png"), editorDark)
+		// 2. Hero Dark Editor
+		editorDark := renderMain(true, 960, func() {
+			app.OpenNote(seed.PrimaryNoteID)
+		})
+		writePNG(filepath.Join(outDir, "mote-editor-dark.png"), editorDark)
 
-	// 3. Multi-View Collection (Product Roadmap)
-	colLight := renderMain(false, 820, func() {
-		app.OpenCollection(seed.CollectionID)
-	})
-	writePNG(filepath.Join(outDir, "mote-collections.png"), colLight)
+		// 3. Multi-View Collection (Product Roadmap)
+		colLight := renderMain(false, 820, func() {
+			app.OpenCollection(seed.CollectionID)
+		})
+		writePNG(filepath.Join(outDir, "mote-collections.png"), colLight)
 
-	// 4. Infinite Vector Canvas (Mote Canvas)
-	canvasLight := renderMain(false, 820, func() {
-		app.OpenWhiteboard(seed.WhiteboardID)
-	})
-	writePNG(filepath.Join(outDir, "mote-canvas.png"), canvasLight)
+		// 4. Infinite Vector Canvas (Mote Canvas)
+		canvasLight := renderMain(false, 820, func() {
+			app.OpenWhiteboard(seed.WhiteboardID)
+		})
+		writePNG(filepath.Join(outDir, "mote-canvas.png"), canvasLight)
+	}
+
+	// 4b. HTML Block + Agent Collaboration Showcase (Light & Dark, with side-by-side block comment)
+	generateHTMLBlockShowcase(ctx, ops, st, app, outDir, *htmlLightPath, *htmlDarkPath)
+	if *onlyHTML {
+		return
+	}
 
 	// 5. Floating Windows showcase: Pinned Desktop Note (calm clean topbar) + Quick Note
 	app.SetThemeMode(contracts.ThemeLight)
@@ -404,4 +418,122 @@ func clamp01(v float64) float64 {
 		return 1
 	}
 	return v
+}
+
+func loadOptionalBitmap(path string) (*ui.Bitmap, float32) {
+	if path == "" {
+		return nil, 0
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) == 0 {
+		return nil, 0
+	}
+	bmp, err := ui.DecodeBitmap(raw)
+	if err != nil || bmp == nil {
+		return nil, 0
+	}
+	w, h := bmp.Size()
+	if w <= 0 || h <= 0 {
+		return nil, 0
+	}
+	return bmp, float32(h) / float32(w)
+}
+
+func generateHTMLBlockShowcase(ctx context.Context, ops *noteops.Service, st *state.AppState, app *shell.App, outDir, lightPNGPath, darkPNGPath string) {
+	lightBmp, lightAspect := loadOptionalBitmap(lightPNGPath)
+	darkBmp, darkAspect := loadOptionalBitmap(darkPNGPath)
+
+	note, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "Q4 Growth & Live Agent Brief",
+		Tags:    []string{"agent", "dashboard", "metrics"},
+		Content: "Markdown carries the narrative while AI agents render live, interactive HTML blocks directly inside the page — no code chrome, no switching tabs.",
+	})
+	if err != nil {
+		panic(err)
+	}
+
+	sampleHTML := `<div class="wrap"><h3>Q4 Growth &amp; Latency Overview</h3><p>Active Teams: 14,280 (+18.4% MoM) · Net Retention: 121.5% (+3.2 pp) · Latency p95: 38 ms (-11 ms)</p></div>`
+	insRes, err := ops.InsertNoteBlocks(ctx, note.ID, noteops.InsertBlocksInput{
+		Position: "end",
+		Blocks: []noteops.BlockSpecInput{
+			{Type: "html", HTML: sampleHTML},
+			{Type: "heading", Level: 3, Text: "Human–Agent Iteration Loop"},
+			{Type: "taskList", Items: []string{
+				"Agent publishes KPI & SVG trend block via MCP / CLI",
+				"Leave a block comment directly on the visual component to request edits",
+				"Agent reads comment thread and updates the HTML block live via SSE",
+			}},
+		},
+	})
+	if err != nil || len(insRes.Inserted) == 0 {
+		panic(fmt.Errorf("insert html showcase blocks: %v", err))
+	}
+	htmlBlkID := insRes.Inserted[0].ID
+
+	// Mark the first checklist item done for visual rhythm.
+	if len(insRes.Inserted) >= 3 && len(insRes.Inserted[2].Children) > 0 {
+		checked := true
+		_, _ = ops.UpdateNoteBlock(ctx, note.ID, insRes.Inserted[2].Children[0].ID, noteops.UpdateBlockInput{Checked: &checked})
+	}
+
+	// Attach a realistic block-level comment directly onto the HTML block.
+	_, err = ops.CreateCommentThread(ctx, noteops.CreateCommentInput{
+		NoteID:  note.ID,
+		Scope:   "block",
+		BlockID: htmlBlkID,
+		Author:  "You",
+		Body:    "Add EU-Central latency breakdown and switch chart to weekly cadence.",
+	})
+	if err != nil {
+		panic(err)
+	}
+
+	if err := st.Refresh(ctx); err != nil {
+		panic(err)
+	}
+
+	app.SetMainHTMLRenderer(func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool {
+		bmp, aspect := lightBmp, lightAspect
+		if dark && darkBmp != nil {
+			bmp, aspect = darkBmp, darkAspect
+		}
+		if bmp == nil || aspect <= 0 {
+			return false
+		}
+		h := width * aspect
+		if h < 120 {
+			h = 120
+		}
+		ui.Image(c, bmp).Key("shot-html-" + slotKey).FillWidth().Height(h)
+		return true
+	})
+	defer app.SetMainHTMLRenderer(nil)
+
+	for _, tc := range []struct {
+		dark bool
+		file string
+	}{
+		{false, "mote-html-block-light.png"},
+		{true, "mote-html-block-dark.png"},
+	} {
+		if tc.dark {
+			app.SetThemeMode(contracts.ThemeDark)
+		} else {
+			app.SetThemeMode(contracts.ThemeLight)
+		}
+		app.OpenNote(note.ID)
+		tt := ui.NewTesterWith(app.MainView, 1380, 760, ui.TesterOptions{
+			Dark:        tc.dark,
+			Preferences: ui.Preferences{ReduceMotion: true},
+		})
+		tt.SetTitleBar(ui.TitleBar{Height: 42, Left: 76, Bottom: 30})
+		tt.SetScale(2.0)
+		for i := 0; i < 4; i++ {
+			tt.Frame()
+		}
+		img := tt.Image()
+		drawTrafficLights(img, 2.0, 26, 31)
+		framed := frameWindow(img, 16, tc.dark, 1600)
+		writePNG(filepath.Join(outDir, tc.file), framed)
+	}
 }
