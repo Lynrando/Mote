@@ -2558,8 +2558,6 @@ func (a *App) renderTemplatePropertiesList(
 									ui.Text(c, "Empty").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorPlaceholder())
 								} else if prop.Type == "url" {
 									ui.Text(c, textVal).Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(theme.Link()).SingleLine().Shrink(1)
-								} else if prop.Type == "number" {
-									ui.Text(c, textVal).Font(theme.MonoFamily()).FontSize(design.TextXS).TextColor(design.ColorForeground()).SingleLine().Shrink(1)
 								} else {
 									ui.Text(c, textVal).Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorForeground()).SingleLine().Shrink(1)
 								}

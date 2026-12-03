@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"os"
 	"strings"
 	"testing"
 
@@ -1035,5 +1036,84 @@ func TestCollectionAllFilterOperatorsDefaultViewMaterializeAndEmbeddedListView(t
 	}
 	if !tt.HasText("Spec: Auth") || !tt.HasText("Doc: Billing") {
 		t.Fatalf("expected both records rendered in List view; texts=%v", tt.Texts())
+	}
+}
+
+func TestCollectionNumberCellUniformFontAndEmptyFocus(t *testing.T) {
+	if got := placeholderForPropType("number"); got != "" {
+		t.Fatalf("expected empty placeholder for inline number cells (never phantom '0'), got %q", got)
+	}
+
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+	ctx := context.Background()
+
+	col, err := fx.ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{Name: "年份记录"})
+	if err != nil {
+		t.Fatalf("CreateDatabase: %v", err)
+	}
+	yearProp, err := fx.ops.CreateProperty(ctx, noteops.CreatePropertyInput{DatabaseID: &col.ID, Name: "年份", Type: "number"})
+	if err != nil {
+		t.Fatalf("CreateProperty: %v", err)
+	}
+	r1, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Item A", DatabaseID: &col.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Item B", DatabaseID: &col.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rBlank, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Item Blank", DatabaseID: &col.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2026 := "2026"
+	v2023 := "2023"
+	if _, err := fx.ops.SetNotePropertyValue(ctx, r1.ID, yearProp.ID, noteops.SetPropertyValueInput{ValueType: "number", ValueJSON: &v2026}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.ops.SetNotePropertyValue(ctx, r2.ID, yearProp.ID, noteops.SetPropertyValueInput{ValueType: "number", ValueJSON: &v2023}); err != nil {
+		t.Fatal(err)
+	}
+	_ = fx.st.Refresh(ctx)
+
+	fx.app.OpenCollection(col.ID)
+	tt := ui.NewTesterWith(fx.app.MainView, 1200, 760, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.SetScale(2.0)
+	tt.Frame()
+	tt.Frame()
+
+	// Click populated "2023" cell -> enters inline edit cleanly with value "2023".
+	if err := tt.Click("Edit 年份 " + r2.ID); err != nil {
+		t.Fatalf("click populated number cell failed: %v", err)
+	}
+	tt.Frame()
+	if fx.app.colState().editingRowID != r2.ID || fx.app.colState().editingText != "2023" {
+		t.Fatalf("expected editing r2 with '2023', got row=%q text=%q", fx.app.colState().editingRowID, fx.app.colState().editingText)
+	}
+	if outDir := strings.TrimSpace(os.Getenv("MOTE_NUMBER_CELL_VERIFY_DIR")); outDir != "" {
+		saveRetinaPNG(t, outDir, "01_number_focused_populated.png", tt.Image())
+	}
+
+	// Click blank number cell -> enters inline edit with empty string and NO phantom "0" text.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if err := tt.Click("Edit 年份 " + rBlank.ID); err != nil {
+		t.Fatalf("click blank number cell failed: %v", err)
+	}
+	tt.Frame()
+	if fx.app.colState().editingRowID != rBlank.ID || fx.app.colState().editingText != "" {
+		t.Fatalf("expected editing blank cell with empty text, got row=%q text=%q", fx.app.colState().editingRowID, fx.app.colState().editingText)
+	}
+	for _, txt := range tt.Texts() {
+		if txt == "0" {
+			t.Fatalf("blank focused number cell must NOT render phantom '0' placeholder; texts=%v", tt.Texts())
+		}
+	}
+	if outDir := strings.TrimSpace(os.Getenv("MOTE_NUMBER_CELL_VERIFY_DIR")); outDir != "" {
+		saveRetinaPNG(t, outDir, "02_number_focused_blank.png", tt.Image())
 	}
 }

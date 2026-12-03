@@ -135,7 +135,11 @@ type App struct {
 	folderOpen          map[string]bool
 	selectedFolderID    string
 	sbTreeFilter        string // "" | "note" | "whiteboard" | "collection" | "favorites"
+	sbTreeQuery         string // optional inline quick-filter text for narrowing long trees
+	sbTreeSearchOpen    bool
+	sbTreeSearchFocus   bool
 	sbSortMode          string // independent from prefs.HomeSortMode
+	localServerURL      string // optional runtime local HTTP/MCP base URL (defaults to http://127.0.0.1:5230)
 	sbSortMenuOpen      bool
 	sbSortMenuRect      ui.Rect
 	sbAddMenuOpen       bool
@@ -790,7 +794,21 @@ func (a *App) OpenShortcuts() {
 // OpenHome navigates to the Home view.
 func (a *App) OpenHome() {
 	a.selectedFolderID = ""
+	a.homeState().showAllBrowse = false
 	a.NavigateTo(state.NavTarget{Kind: state.NavHome})
+}
+
+// OpenHomeFavorites navigates to Home and activates the Favorites tab.
+func (a *App) OpenHomeFavorites() {
+	hs := a.homeState()
+	hs.showAllBrowse = true
+	a.selectedFolderID = ""
+	a.NavigateTo(state.NavTarget{Kind: state.NavHome})
+	hs.lastContextKey = string(state.NavHome) + ":"
+	hs.tab = homeTabFavorites
+	hs.exitBatchMode()
+	hs.closeMenus()
+	a.st.Invalidate()
 }
 
 // OpenFolder navigates to a folder view.
@@ -799,15 +817,78 @@ func (a *App) OpenFolder(folderID string) {
 	a.NavigateTo(state.NavTarget{Kind: state.NavFolder, ID: folderID})
 }
 
+// OpenTags navigates to the dedicated Tags index / cloud view in the main content area.
+func (a *App) OpenTags() {
+	a.selectedFolderID = ""
+	a.NavigateTo(state.NavTarget{Kind: state.NavTags})
+}
+
 // OpenTag navigates to the workspace view filtered by a single global tag.
 func (a *App) OpenTag(tag string) {
 	clean := strings.TrimSpace(strings.TrimLeft(tag, "#"))
 	if clean == "" {
-		a.OpenHome()
+		a.OpenTags()
 		return
 	}
 	a.selectedFolderID = ""
 	a.NavigateTo(state.NavTarget{Kind: state.NavTag, ID: clean})
+}
+
+// HasAnyExpandedFolder reports whether at least one sidebar folder is currently expanded.
+func (a *App) HasAnyExpandedFolder() bool {
+	for _, open := range a.folderOpen {
+		if open {
+			return true
+		}
+	}
+	return false
+}
+
+// CollapseAllFolders collapses every expanded folder in the sidebar and persists the state.
+func (a *App) CollapseAllFolders() {
+	if !a.HasAnyExpandedFolder() {
+		return
+	}
+	clear(a.folderOpen)
+	a.persistExpandedFolders()
+	a.st.Invalidate()
+}
+
+// SetHomeNote pins noteID as the user's custom Home starting page, or clears it when empty.
+func (a *App) SetHomeNote(noteID string) {
+	clean := strings.TrimSpace(noteID)
+	_ = a.st.UpdatePrefs(func(p *state.UIPrefs) {
+		p.HomeNoteID = clean
+	})
+	a.homeState().showAllBrowse = false
+	if clean != "" {
+		a.ToastSuccess("Set as Home page")
+	} else {
+		a.ToastInfo("Removed from Home")
+	}
+	a.st.Invalidate()
+}
+
+// HomeNoteID returns the currently pinned custom Home note ID, if any.
+func (a *App) HomeNoteID() string {
+	if a.st == nil {
+		return ""
+	}
+	return strings.TrimSpace(a.st.Prefs().HomeNoteID)
+}
+
+// SetLocalServerURL stores the active local HTTP base URL (e.g. "http://127.0.0.1:5230")
+// displayed in the read-only Settings -> CLI & MCP reference tab.
+func (a *App) SetLocalServerURL(rawURL string) {
+	a.localServerURL = strings.TrimRight(strings.TrimSpace(rawURL), "/")
+}
+
+func (a *App) localMCPEndpoint() string {
+	base := strings.TrimRight(strings.TrimSpace(a.localServerURL), "/")
+	if base == "" {
+		base = "http://127.0.0.1:5230"
+	}
+	return base + "/mcp"
 }
 
 // OpenNote navigates to a note document view.
@@ -901,6 +982,8 @@ func (a *App) flushActiveWork() {
 	if cur.Kind == state.NavNote {
 		a.flushActiveNote()
 		a.maybeCleanupEphemeralBlankNote(cur.ID)
+	} else if cur.Kind == state.NavHome && a.activeNoteID != "" && a.activeNoteID == a.HomeNoteID() {
+		a.flushActiveNote()
 	}
 	if cur.Kind == state.NavWhiteboard && a.wbHandle != nil {
 		_ = a.wbHandle.FlushSave()
@@ -1795,8 +1878,14 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 		return
 	}
 
-	// ⌘F and ⌘⌥F open in-page Find / Replace on Note View.
-	if a.route == RouteNote && a.noteEditor != nil {
+	// ⌘F and ⌘⌥F open in-page Find / Replace on Note View (and custom pinned Home page).
+	isLiveNoteSurface := a.route == RouteNote
+	if !isLiveNoteSurface && a.route == RouteHome && !a.homeState().showAllBrowse {
+		if _, ok := a.validHomeNote(snap, prefs); ok {
+			isLiveNoteSurface = true
+		}
+	}
+	if isLiveNoteSurface && a.noteEditor != nil {
 		if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyF) {
 			a.noteEditor.OpenFindReplace(true)
 			return

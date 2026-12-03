@@ -111,6 +111,7 @@ func openDesktopSession(args []string, logger *slog.Logger) (*desktopSession, er
 	}
 
 	sess.app = shell.NewApp(sess.appState)
+	sess.app.SetLocalServerURL(baseURL)
 	if !initPrefs.OnboardingCompleted && !initPrefs.DemoSeeded {
 		sess.app.SetSeedDemoOnFirstOnboarding(true)
 	}
@@ -399,6 +400,7 @@ func (s *desktopSession) SwitchDataDir(rawDir string, opts shell.WorkspaceSwitch
 	}
 
 	if s.app != nil {
+		s.app.SetLocalServerURL(baseURL)
 		s.app.SetSyncManager(nextStack.syncMgr)
 		s.app.ResetAfterWorkspaceSwitch(opts.KeepOnboardingOpen)
 	}

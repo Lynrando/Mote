@@ -11,6 +11,7 @@ const (
 const (
 	NavHome        = "home"
 	NavFolder      = "folder"
+	NavTags        = "tags"
 	NavTag         = "tag"
 	NavNote        = "note"
 	NavWhiteboard  = "whiteboard"
@@ -22,7 +23,7 @@ const (
 
 // NavTarget identifies a single navigable destination in the native desktop shell.
 type NavTarget struct {
-	Kind string `json:"kind"` // home | folder | tag | note | whiteboard | whiteboards | templates | database | trash
+	Kind string `json:"kind"` // home | folder | tags | tag | note | whiteboard | whiteboards | templates | database | trash
 	ID   string `json:"id,omitempty"`
 }
 

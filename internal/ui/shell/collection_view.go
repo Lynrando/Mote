@@ -606,7 +606,7 @@ func formatPropertyTimestamp(ms int64) string {
 func placeholderForPropType(propType string) string {
 	switch propType {
 	case "number":
-		return "0"
+		return ""
 	case "date":
 		return "YYYY-MM-DD"
 	case "url":
@@ -4000,8 +4000,6 @@ func (a *App) renderCollectionTableCell(
 					ui.Text(c, "—").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorPlaceholder()).SingleLine()
 				} else if prop.Type == "url" {
 					ui.Text(c, textVal).Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(theme.Link()).SingleLine().Shrink(1)
-				} else if prop.Type == "number" {
-					ui.Text(c, textVal).Font(theme.MonoFamily()).FontSize(design.TextXS).TextColor(design.ColorForeground()).SingleLine().Shrink(1)
 				} else {
 					ui.Text(c, textVal).Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorForeground()).SingleLine().Shrink(1)
 				}
@@ -7078,8 +7076,6 @@ func (a *App) renderRecordPropertiesList(
 							ui.Text(c, "Empty").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorPlaceholder())
 						} else if prop.Type == "url" {
 							ui.Text(c, textVal).Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(theme.Link()).SingleLine().Shrink(1)
-						} else if prop.Type == "number" {
-							ui.Text(c, textVal).Font(theme.MonoFamily()).FontSize(design.TextXS).TextColor(design.ColorForeground()).SingleLine().Shrink(1)
 						} else {
 							ui.Text(c, textVal).Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorForeground()).SingleLine().Shrink(1)
 						}
@@ -10682,7 +10678,11 @@ func (a *App) renderBatchEditPropertyPopover(
 							Render(c).FillWidth()
 
 					default:
-						design.TextField(c, "be-val-input", &cs.batchEditValue, placeholderForPropType(propCopy.Type),
+						bePH := placeholderForPropType(propCopy.Type)
+						if bePH == "" && propCopy.Type == "number" {
+							bePH = "Enter number…"
+						}
+						design.TextField(c, "be-val-input", &cs.batchEditValue, bePH,
 							design.WithFieldSize(design.FieldSm),
 							design.WithOnSubmit(func(v string) { a.applyBatchPropertyValue(propCopy, v, false) }),
 						)

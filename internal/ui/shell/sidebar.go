@@ -130,14 +130,16 @@ func (a *App) renderSidebar(
 				Label("Collapse sidebar")
 		})
 
-		// 2. Single "Home" navigation row (h=32, r=10/9, 18pt home icon, root drop target).
+		// 2. Primary navigation rows: Search… (⌘K), Home, and single-row # Tags (Option A).
 		ui.Column(c).Key("sb-nav-wrap").FillWidth().Padding(0, SBX).Gap(SBRowGap).Shrink(0).Children(func() {
+			a.renderSidebarSearchRow(c)
 			homeActive := a.route != RouteSettings && (target.Kind == state.NavHome || target.Kind == state.NavWhiteboards)
 			a.renderSidebarHomeRow(c, homeActive)
-			a.renderSidebarDocsHeader(c, prefs)
+			tagsActive := a.route != RouteSettings && (target.Kind == state.NavTags || target.Kind == state.NavTag)
+			a.renderSidebarTagsNavRow(c, snap, tagsActive)
 		})
 
-		// 3. Unified collapsible multi-level Folder + Collection + Note + Whiteboard tree.
+		// 3. Scrollable Favorites (shown only when >= 1 favorited item exists) + unified Workspace tree.
 		sc := ui.Scroll(c).Key("sb-tree-scroll").Grow(1).Shrink(1).MinHeight(0).FillWidth()
 		design.ApplyScrollbar(sc, 0)
 		sc.Children(func() {
@@ -148,8 +150,9 @@ func (a *App) renderSidebar(
 				Children(func() {
 					tree := buildWorkspaceTree(snap.Folders, snap.Notes, snap.Whiteboards)
 					allDocs := state.BuildUnifiedDocs(snap)
+					a.renderSidebarFavoritesSection(c, allDocs, target)
+					a.renderSidebarDocsHeader(c, prefs)
 					a.renderSidebarTree(c, snap, prefs, tree, allDocs, target)
-					a.renderSidebarTagsSection(c, snap, target)
 				})
 		})
 
@@ -169,130 +172,206 @@ func (a *App) renderSidebar(
 	})
 }
 
-func (a *App) renderSidebarTagsSection(
-	c *ui.Context,
-	snap state.WorkspaceSnapshot,
-	target state.NavTarget,
-) {
-	visibleTags := make([]noteops.TagInfo, 0, len(snap.Tags))
+// renderSidebarSearchRow renders a calm Search… ⌘K trigger at the top of the sidebar
+// so fast jump-to-anything is always one click away even on document views.
+func (a *App) renderSidebarSearchRow(c *ui.Context) {
+	row := ui.ButtonBase(c.Key("sb-search-trigger")).
+		Label("Quick search").
+		Tooltip("Search notes, folders, collections & tags (⌘K)").
+		FillWidth().
+		Height(30).
+		Padding(0, 8, 0, 8).
+		Margin(0, 0, 4, 0).
+		Radius(SBRowR).
+		Row().
+		Gap(7).
+		AlignItems(ui.Center).
+		Background(design.ColorSurfaceSubtle()).
+		Border(0.5, design.ColorSurfaceRim()).
+		FocusRing(false).
+		Cursor(ui.CursorPointer).
+		OnClick(func() { a.OpenCommandSearch() })
+	row.Transition(design.WithMotion(c, design.TransitionColors()))
+	if row.Hovered() {
+		row.Background(design.ColorWashHover())
+	}
+	row.Children(func() {
+		design.Icon(c, "search", 13.5, theme.IconMuted())
+		ui.Text(c, "Search…").
+			SingleLine().
+			Grow(1).
+			MinWidth(0).
+			Font(theme.UIFamily()).
+			FontSize(theme.UIFont() - 0.5).
+			TextColor(theme.SidebarSection())
+		ui.Text(c, "⌘K").
+			SingleLine().
+			Shrink(0).
+			Font(theme.UIFamily()).
+			FontSize(10.5).
+			FontWeight(500).
+			TextColor(theme.SidebarSection())
+	})
+}
+
+func activeTagInfos(snap state.WorkspaceSnapshot) []noteops.TagInfo {
+	out := make([]noteops.TagInfo, 0, len(snap.Tags))
 	for _, ti := range snap.Tags {
-		label := strings.TrimSpace(ti.Label)
-		if label == "" {
+		if strings.TrimSpace(ti.Label) == "" || ti.Count <= 0 {
 			continue
 		}
-		isActive := target.Kind == state.NavTag && strings.EqualFold(target.ID, label)
-		if ti.Count > 0 || isActive {
-			visibleTags = append(visibleTags, ti)
-		}
+		out = append(out, ti)
 	}
-	if len(visibleTags) == 0 {
+	return out
+}
+
+// renderSidebarTagsNavRow renders the calm single-row "# Tags" entry (Option A)
+// with a muted total tag count badge so large tag lists never crowd Workspace.
+func (a *App) renderSidebarTagsNavRow(
+	c *ui.Context,
+	snap state.WorkspaceSnapshot,
+	active bool,
+) {
+	tagCount := len(activeTagInfos(snap))
+	row := ui.ButtonBase(c.Key("sb-nav-tags")).
+		Label("Tags").
+		FillWidth().
+		Height(SBRowH).
+		Padding(0, 8, 0, 6).
+		Radius(SBRowR).
+		Row().
+		Gap(9).
+		Justify(ui.Start).
+		AlignItems(ui.Center).
+		FocusRing(false).
+		Cursor(ui.CursorPointer).
+		OnClick(func() { a.OpenTags() })
+
+	applySidebarRowStyle(c, row, active, row.Hovered())
+
+	fg := theme.SidebarText()
+	weight := 400
+	iconCol := theme.IconMuted()
+	if active {
+		fg = theme.SidebarTextOn()
+		weight = 500
+		iconCol = theme.IconColor()
+	}
+
+	row.Children(func() {
+		ui.Row(c).Size(18, 18).Center().Shrink(0).Children(func() {
+			design.Icon(c, "hash", sbCrispIcon, iconCol)
+		})
+		ui.Text(c, "Tags").
+			SingleLine().
+			Grow(1).
+			MinWidth(0).
+			Font(theme.UIFamily()).
+			FontSize(theme.UIFont()).
+			FontWeight(weight).
+			FixedLineHeight(20).
+			TextColor(fg)
+		if tagCount > 0 {
+			ui.Text(c, fmt.Sprintf("%d", tagCount)).
+				SingleLine().
+				Shrink(0).
+				Font(theme.UIFamily()).
+				FontSize(11).
+				TextColor(theme.SidebarSection())
+		}
+	})
+}
+
+// renderSidebarFavoritesSection renders a dedicated Favorites section above Workspace
+// strictly when at least 1 note or canvas is favorited (0pt footprint when empty).
+func (a *App) renderSidebarFavoritesSection(
+	c *ui.Context,
+	allDocs []state.DocItem,
+	target state.NavTarget,
+) {
+	favDocs := state.FilterUnifiedDocs(allDocs, state.DocFilterOptions{FavoritesOnly: true})
+	if len(favDocs) == 0 {
 		return
 	}
-	st := a.noteTagsUI()
-	noteTagsStateMu.Lock()
-	collapsed := st.tagsCollapsed
-	noteTagsStateMu.Unlock()
+	state.SortUnifiedDocs(favDocs, a.sidebarSortMode(), nil)
 
-	ui.Column(c).Key("sb-tags-section").
+	ui.Column(c).Key("sb-favorites-section").
 		FillWidth().
-		Margin(12, 0, 0, 0).
+		Margin(10, 0, 0, 0).
 		Gap(SBRowGap).
 		Children(func() {
-			hdr := ui.ButtonBase(c.Key("sb-tags-header")).
-				Label("Tags").
+			hdr := ui.ButtonBase(c.Key("sb-favorites-header")).
+				Label("Favorites").
 				FillWidth().
-				Height(26).
-				Padding(0, 6, 0, 8).
+				Height(24).
+				Padding(0, 8, 0, 8).
 				Radius(SBRowR).
 				Row().
 				AlignItems(ui.Center).
 				Justify(ui.SpaceBetween).
 				FocusRing(false).
 				Cursor(ui.CursorPointer).
-				OnClick(func() {
-					noteTagsStateMu.Lock()
-					st.tagsCollapsed = !st.tagsCollapsed
-					noteTagsStateMu.Unlock()
-					a.st.Invalidate()
-				})
+				OnClick(func() { a.OpenHomeFavorites() })
 			if hdr.Hovered() {
 				hdr.Background(design.ColorWashHover())
 			}
 			hdr.Children(func() {
-				ui.Text(c, "Tags").
+				ui.Text(c, "Favorites").
 					SingleLine().
 					Font(theme.UIFamily()).
 					FontSize(11.5).
 					FontWeight(500).
 					TextColor(theme.SidebarSection())
-
-				chev := "chevron-down"
-				if collapsed {
-					chev = "chevron-right"
-				}
-				design.Icon(c, chev, 12, theme.SidebarSection())
 			})
 
-			if collapsed {
-				return
-			}
+			for _, doc := range favDocs {
+				d := doc
+				active := (d.Kind == state.DocKindNote && a.route == RouteNote && target.ID == d.ID) ||
+					(d.Kind == state.DocKindWhiteboard && a.route == RouteWhiteboard && target.ID == d.ID)
+				title := d.DisplayTitle()
 
-			for _, ti := range visibleTags {
-				tagName := ti.Label
-				tagCount := ti.Count
-				active := a.route != RouteSettings && target.Kind == state.NavTag && strings.EqualFold(target.ID, tagName)
-
-				row := ui.ButtonBase(c.Key("sb-tag-"+tagName)).
-					Label("#"+tagName).
+				row := ui.Row(c).Key("sb-fav-"+string(d.Kind)+"-"+d.ID).
 					FillWidth().
-					Height(28).
-					Padding(0, 8, 0, 8).
+					Height(SBRowH).
+					Padding(0, 6, 0, 8).
+					Gap(7).
 					Radius(SBRowR).
-					Row().
-					Gap(8).
 					AlignItems(ui.Center).
-					Justify(ui.SpaceBetween).
-					FocusRing(false).
-					Cursor(ui.CursorPointer).
-					OnClick(func() {
-						if active {
-							a.OpenHome()
-						} else {
-							a.OpenTag(tagName)
-						}
-					})
+					Cursor(ui.CursorPointer)
 				applySidebarRowStyle(c, row, active, row.Hovered())
 
 				fg := theme.SidebarText()
-				_, tagFg, tagDot := design.TagColors(tagName, ti.Color)
-				iconCol := tagDot
+				iconCol := theme.IconMuted()
+				weight := 400
 				if active {
 					fg = theme.SidebarTextOn()
-					iconCol = tagFg
+					iconCol = theme.IconColor()
+					weight = 500
 				}
 				row.Children(func() {
-					ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-						ui.Row(c).Size(16, 16).Center().Shrink(0).Children(func() {
-							design.Icon(c, "hash", 13, iconCol)
-						})
-						ui.Text(c, tagName).
-							SingleLine().
-							Grow(1).
-							MinWidth(0).
-							Font(theme.UIFamily()).
-							FontSize(theme.UIFont() - 0.5).
-							FixedLineHeight(18).
-							TextColor(fg)
+					ui.Row(c).Size(16, 16).Center().Shrink(0).Children(func() {
+						design.Icon(c, docKindIconName(d.Kind), 13.5, iconCol)
 					})
-					if tagCount > 0 {
-						ui.Text(c, fmt.Sprintf("%d", tagCount)).
-							SingleLine().
-							Shrink(0).
-							Font(theme.UIFamily()).
-							FontSize(11).
-							TextColor(theme.SidebarSection())
-					}
+					ui.Text(c, title).
+						SingleLine().
+						Grow(1).
+						MinWidth(0).
+						Font(theme.UIFamily()).
+						FontSize(theme.UIFont() - 0.5).
+						FontWeight(weight).
+						FixedLineHeight(19).
+						TextColor(fg)
+					ui.Row(c).Size(16, 16).Center().Shrink(0).Children(func() {
+						design.Icon(c, "star", 11, favoriteStarColor())
+					})
 				})
+				if row.Clicked() {
+					if d.Kind == state.DocKindWhiteboard {
+						a.OpenWhiteboard(d.ID)
+					} else {
+						a.OpenNote(d.ID)
+					}
+				}
 			}
 		})
 }
@@ -605,20 +684,26 @@ func (a *App) sidebarSortMode() string {
 
 func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs) {
 	filterActive := a.sbTreeFilter != ""
+	queryActive := strings.TrimSpace(a.sbTreeQuery) != ""
+	hasExpanded := a.HasAnyExpandedFolder()
 	ui.Column(c).FillWidth().Gap(4).Children(func() {
 		a.wrapSidebarRootDropTarget(c, "sb-root-docs", func() {
 			hdr := ui.Row(c).Key("sb-docs-header").
 				FillWidth().
-				Margin(14, 0, 2, 0).
+				Margin(12, 0, 2, 0).
 				Height(28).
 				Padding(0, 4, 0, 8).
 				AlignItems(ui.Center).
 				Justify(ui.SpaceBetween)
 			a.layoutMetrics().sbDocsHdrRect = hdr.Bounds()
 
-			// Sort & Filter stays calm on hover; "+" stays gently visible at rest (never invisible 0).
+			// Collapse-all & Sort & Filter stay calm on hover; "+" stays gently visible at rest.
+			collapseOpacity := float32(0)
+			if hdr.Hovered() {
+				collapseOpacity = 1
+			}
 			sortOpacity := float32(0)
-			if hdr.Hovered() || a.sbSortMenuOpen || filterActive {
+			if hdr.Hovered() || a.sbSortMenuOpen || filterActive || a.sbTreeSearchOpen || queryActive {
 				sortOpacity = 1
 			}
 			addOpacity := float32(0.6)
@@ -638,6 +723,25 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs) {
 					Gap(2).
 					AlignItems(ui.Center).
 					Children(func() {
+						if hasExpanded {
+							ui.Box(c).Key("sb-collapse-all-wrap").
+								Size(sbRightRailW, sbRightRailW).
+								Center().
+								Opacity(collapseOpacity).
+								Children(func() {
+									design.GhostButton("sb-collapse-all-btn").
+										Size(design.ButtonXs).
+										Width(sbRightRailW).
+										Height(sbRightRailW).
+										OnWash().
+										Icon("list-collapse").
+										Tooltip("Collapse all folders").
+										OnClick(func() { a.CollapseAllFolders() }).
+										Render(c).
+										Label("Collapse all folders")
+								})
+						}
+
 						ui.Box(c).Key("sb-sort-wrap").
 							Size(sbRightRailW, sbRightRailW).
 							Center().
@@ -650,7 +754,7 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs) {
 									Height(sbRightRailW).
 									OnWash().
 									Icon("list-filter").
-									Selected(a.sbSortMenuOpen || filterActive).
+									Selected(a.sbSortMenuOpen || filterActive || a.sbTreeSearchOpen || queryActive).
 									Tooltip("Sort & Filter").
 									OnClick(func() {
 										wasOpen := a.sbSortMenuOpen
@@ -692,6 +796,61 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs) {
 					})
 			})
 		})
+
+		// Optional inline workspace tree quick-filter input (0pt at rest).
+		if a.sbTreeSearchOpen || queryActive {
+			wantFocus := a.sbTreeSearchFocus
+			a.sbTreeSearchFocus = false
+			var inp ui.Element
+			fieldEl := design.NewField("sb-tree-query").
+				Size(design.FieldSm).
+				LeadingIcon("search").
+				Render(c, func(c *ui.Context) {
+					inp = ui.TextInputBase(c.Key("sb-tree-query:input"), &a.sbTreeQuery).
+						Label("Filter workspace").
+						Grow(1).
+						MinWidth(0).
+						Font(theme.UIFamily()).
+						FontSize(design.TextXS).
+						TextColor(design.ColorForeground()).
+						Placeholder("Filter folders & notes…").
+						PlaceholderColor(design.ColorPlaceholder()).
+						CaretColor(theme.Caret()).
+						SelectionColor(theme.Selection()).
+						FocusRing(false).
+						OnTextKey(func(k ui.TextKey) bool {
+							if k.Key == ui.KeyEscape {
+								a.sbTreeQuery = ""
+								a.sbTreeSearchOpen = false
+								return true
+							}
+							return false
+						})
+					if wantFocus {
+						inp.Focus()
+					}
+					clearBtn := ui.ButtonBase(c.Key("sb-tree-query-clear")).
+						Label("Clear tree filter").
+						Size(18, 18).
+						Radius(design.RadiusPill).
+						Center().
+						Shrink(0).
+						FocusRing(false).
+						Cursor(ui.CursorPointer).
+						OnClick(func() {
+							a.sbTreeQuery = ""
+							a.sbTreeSearchOpen = false
+						})
+					clearBtn.Children(func() {
+						design.Icon(c, "x", 11, design.ColorMutedForeground())
+					})
+				})
+			fieldEl.FillWidth().Height(28)
+			if inp.Shortcut(0, ui.KeyEscape) {
+				a.sbTreeQuery = ""
+				a.sbTreeSearchOpen = false
+			}
+		}
 
 		// Active filter pill with one-click clear button.
 		if filterActive {
@@ -819,9 +978,26 @@ func (a *App) renderSidebarTree(
 
 	// Sidebar sort is completely decoupled from Home sort mode.
 	sortMode := a.sidebarSortMode()
-	filterActive := a.sbTreeFilter != ""
+	treeQuery := strings.ToLower(strings.TrimSpace(a.sbTreeQuery))
+	filterActive := a.sbTreeFilter != "" || treeQuery != ""
 	filteredAll := filterSidebarDocs(allDocs, a.sbTreeFilter)
 	filteredCols := sidebarVisibleCollections(snap, a.sbTreeFilter)
+	if treeQuery != "" {
+		matchedDocs := make([]state.DocItem, 0, len(filteredAll))
+		for _, doc := range filteredAll {
+			if strings.Contains(strings.ToLower(doc.DisplayTitle()+" "+doc.FolderPath), treeQuery) {
+				matchedDocs = append(matchedDocs, doc)
+			}
+		}
+		filteredAll = matchedDocs
+		matchedCols := make([]model.Database, 0, len(filteredCols))
+		for _, db := range filteredCols {
+			if strings.Contains(strings.ToLower(collectionDisplayTitle(db)), treeQuery) {
+				matchedCols = append(matchedCols, db)
+			}
+		}
+		filteredCols = matchedCols
+	}
 	visibleCount := 0
 
 	collectionsInFolder := func(folderID string) []model.Database {
@@ -838,17 +1014,34 @@ func (a *App) renderSidebarTree(
 		return out
 	}
 
+	var folderNameMatches func(node *folderTreeNode) bool
+	folderNameMatches = func(node *folderTreeNode) bool {
+		if node == nil || treeQuery == "" {
+			return false
+		}
+		if strings.Contains(strings.ToLower(node.Info.Name), treeQuery) {
+			return true
+		}
+		for _, child := range node.Children {
+			if folderNameMatches(child) {
+				return true
+			}
+		}
+		return false
+	}
+
 	var walkFolder func(node *folderTreeNode, depth int)
 	walkFolder = func(node *folderTreeNode, depth int) {
 		f := node.Info
 		filteredCnt := countFilteredFolderItems(node, filteredAll, filteredCols)
-		if filterActive && filteredCnt == 0 {
-			// Auto-hide empty folders when filtering is active.
+		nameMatch := folderNameMatches(node)
+		if filterActive && filteredCnt == 0 && !nameMatch {
+			// Auto-hide empty/non-matching folders when filtering is active.
 			return
 		}
 		visibleCount++
 		openVal := a.folderOpen[f.ID]
-		if filterActive && filteredCnt > 0 {
+		if filterActive && (filteredCnt > 0 || nameMatch) {
 			openVal = true
 		}
 		isActive := target.Kind == state.NavFolder && target.ID == f.ID
@@ -1458,6 +1651,22 @@ func (a *App) renderSidebarMenus(c *ui.Context, snap state.WorkspaceSnapshot, _ 
 					design.NewMenuItem("sbf-wb").Icon("board").Label("Canvases only").Checked(a.sbTreeFilter == "whiteboard").OnClick(func() { setFilter("whiteboard") }).Render(c)
 					design.NewMenuItem("sbf-col").Icon("layers").Label("Collections only").Checked(a.sbTreeFilter == "collection").OnClick(func() { setFilter("collection") }).Render(c)
 					design.NewMenuItem("sbf-fav").Icon("star").Label("Favorites only").Checked(a.sbTreeFilter == "favorites").OnClick(func() { setFilter("favorites") }).Render(c)
+					design.MenuSeparator(c)
+					design.NewMenuItem("sbf-name").Icon("search").Label("Filter by name…").Checked(a.sbTreeSearchOpen || strings.TrimSpace(a.sbTreeQuery) != "").OnClick(func() {
+						a.sbSortMenuOpen = false
+						if a.sbTreeSearchOpen && strings.TrimSpace(a.sbTreeQuery) == "" {
+							a.sbTreeSearchOpen = false
+						} else {
+							a.sbTreeSearchOpen = true
+							a.sbTreeSearchFocus = true
+						}
+					}).Render(c)
+					if a.HasAnyExpandedFolder() {
+						design.NewMenuItem("sbf-collapse").Icon("list-collapse").Label("Collapse all folders").OnClick(func() {
+							a.sbSortMenuOpen = false
+							a.CollapseAllFolders()
+						}).Render(c)
+					}
 				}).
 				Absolute().
 				Left(left).

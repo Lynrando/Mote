@@ -119,6 +119,8 @@ type homeViewState struct {
 	sortDirInited  bool
 	lastSortMode   string
 	lastContextKey string
+	tagsQuery      string
+	showAllBrowse  bool
 
 	sortMenuOpen bool
 	sortMenuRect ui.Rect
@@ -251,6 +253,21 @@ func (a *App) renderHomeView(c *ui.Context) {
 		hs.closeMenus()
 		hs.hoveredCardKey = ""
 		hs.hoveredRowKey = ""
+		if target.Kind != state.NavTags {
+			hs.tagsQuery = ""
+		}
+	}
+
+	if target.Kind == state.NavTags {
+		a.renderTagsIndexView(c, snap, hs)
+		return
+	}
+
+	if target.Kind == state.NavHome || target.Kind == state.NavWhiteboards {
+		if homeNote, ok := a.validHomeNote(snap, prefs); ok && !hs.showAllBrowse {
+			a.renderPinnedHomeNoteView(c, snap, prefs, hs, homeNote)
+			return
+		}
 	}
 
 	tree := buildWorkspaceTree(snap.Folders, snap.Notes, snap.Whiteboards)
@@ -609,7 +626,7 @@ func (a *App) renderHomeActionRow(
 			// #tag heading + count on NavTag, or folder title + muted sub-count on RouteFolder.
 			ui.Row(c).Key("home-action-left").AlignItems(ui.Center).Gap(10).Children(func() {
 				if isTagView {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Row(c).Label("#"+activeTag).Gap(6).AlignItems(ui.Center).Children(func() {
 						_, _, tagDot := a.resolveTagColors(a.st.Snapshot(), activeTag)
 						design.Icon(c, "hash", 17, tagDot)
 						ui.Text(c, truncateRunes(activeTag, 32)).
@@ -626,6 +643,13 @@ func (a *App) renderHomeActionRow(
 						FontSize(design.TextXS).
 						FixedLineHeight(design.TextXSLine).
 						TextColor(design.ColorMutedForeground())
+					design.GhostButton("home-tag-all-tags").
+						Size(design.ButtonXs).
+						Icon("hash").
+						Label("All tags").
+						Tooltip("Browse all tags").
+						OnClick(func() { a.OpenTags() }).
+						Render(c)
 					design.GhostButton("home-tag-clear").
 						Size(design.ButtonXs).
 						Icon("x").
@@ -696,11 +720,29 @@ func (a *App) renderHomeActionRow(
 						})
 					}
 					ui.Row(c).Key("home-tab-minimal").Gap(18).AlignItems(ui.Center).Children(func() {
+						if _, hasHome := a.validHomeNote(a.st.Snapshot(), a.st.Prefs()); hasHome {
+							design.GhostButton("home-back-to-pinned-min").
+								Size(design.ButtonXs).
+								Icon("home").
+								Label("Home page").
+								Tooltip("Return to pinned Home page").
+								OnClick(func() { hs.showAllBrowse = false }).
+								Render(c)
+						}
 						renderMinimalTab("home-tab-all", "All", homeTabAll)
 						renderMinimalTab("home-tab-fav", "Favorites", homeTabFavorites)
 					})
 				} else {
 					// Apple Glass: floating frosted white pill segmented bar (g-pill concentric-pill-bar).
+					if _, hasHome := a.validHomeNote(a.st.Snapshot(), a.st.Prefs()); hasHome {
+						design.GhostButton("home-back-to-pinned").
+							Size(design.ButtonXs).
+							Icon("home").
+							Label("Home page").
+							Tooltip("Return to pinned Home page").
+							OnClick(func() { hs.showAllBrowse = false }).
+							Render(c)
+					}
 					tabBar := ui.Row(c).Key("home-tab-seg").
 						Padding(3).
 						Gap(2).
@@ -1203,7 +1245,23 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 						Gap(6).
 						AlignItems(ui.Center).
 						Children(func() {
-							if len(doc.Tags) > 0 {
+							if a.CurrentTarget().Kind == state.NavTag && strings.TrimSpace(doc.FolderPath) != "" {
+								ui.Row(c).Key("home-note-folder-"+doc.ID).
+									Gap(3).
+									AlignItems(ui.Center).
+									Shrink(1).
+									MinWidth(0).
+									Children(func() {
+										design.Icon(c, "folder", 10.5, design.ColorMutedForeground())
+										ui.Text(c, truncateRunes(doc.FolderPath, 24)).
+											SingleLine().
+											Shrink(1).
+											Font(theme.UIFamily()).
+											FontSize(10).
+											FixedLineHeight(14).
+											TextColor(design.ColorMutedForeground())
+									})
+							} else if len(doc.Tags) > 0 {
 								a.renderCompactTagPills(c, "home-card-"+doc.ID, doc.Tags, 2, func(tg string) {
 									actionClicked = true
 									a.OpenTag(tg)
@@ -3793,3 +3851,339 @@ var homeWhiteboardDarkReplacer = strings.NewReplacer(
 	"#DCD5C6", "#4e4941",
 	"#332f28", "#e6dfd3",
 )
+
+// renderTagsIndexView renders the dedicated Option-A "# Tags" index / cloud view in the main content area
+// so large tag collections stay spacious and searchable without crowding Workspace in the sidebar.
+func (a *App) renderTagsIndexView(c *ui.Context, snap state.WorkspaceSnapshot, hs *homeViewState) {
+	allTags := activeTagInfos(snap)
+	sort.SliceStable(allTags, func(i, j int) bool {
+		if allTags[i].Count != allTags[j].Count {
+			return allTags[i].Count > allTags[j].Count
+		}
+		return strings.ToLower(allTags[i].Label) < strings.ToLower(allTags[j].Label)
+	})
+
+	q := strings.ToLower(strings.TrimSpace(strings.TrimLeft(hs.tagsQuery, "#")))
+	filtered := make([]noteops.TagInfo, 0, len(allTags))
+	for _, ti := range allTags {
+		if q == "" || strings.Contains(strings.ToLower(ti.Label), q) {
+			filtered = append(filtered, ti)
+		}
+	}
+
+	tagCountLabel := fmt.Sprintf("%d tags", len(allTags))
+	if len(allTags) == 1 {
+		tagCountLabel = "1 tag"
+	}
+
+	ui.Box(c).Key("mote-tags-index-root").Fill().Children(func() {
+		sc := ui.Scroll(c).Key("calm-tags-scroll").TrackScroll(&hs.scroll).Fill()
+		design.ApplyScrollbarCorners(sc, 0, design.ScrollWindowR)
+		sc.Children(func() {
+			ui.Column(c).Key("calm-tags-outer").
+				FillWidth().
+				AlignItems(ui.Center).
+				Padding(16, 32, 48, 32).
+				Children(func() {
+					ui.Column(c).Key("calm-tags-inner").
+						FillWidth().
+						MaxWidth(1040).
+						Gap(22).
+						Children(func() {
+							// 1. Calm Header Row
+							ui.Row(c).Key("tags-index-header").
+								FillWidth().
+								AlignItems(ui.Center).
+								Justify(ui.SpaceBetween).
+								Gap(12).
+								Wrap().
+								Children(func() {
+									ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+										design.Icon(c, "hash", 18, design.ColorMutedForeground())
+										ui.Text(c, "Tags").
+											SingleLine().
+											Font(theme.UIFamily()).
+											FontSize(20).
+											FontWeight(600).
+											FixedLineHeight(26).
+											TextColor(design.ColorForeground())
+										ui.Text(c, tagCountLabel).
+											SingleLine().
+											Font(theme.UIFamily()).
+											FontSize(design.TextXS).
+											FixedLineHeight(design.TextXSLine).
+											TextColor(design.ColorMutedForeground())
+									})
+
+									if len(allTags) > 0 {
+										fieldEl := design.NewField("tags-index-filter").
+											Size(design.FieldSm).
+											LeadingIcon("search").
+											Render(c, func(c *ui.Context) {
+												ui.TextInputBase(c.Key("tags-index-filter:input"), &hs.tagsQuery).
+													Label("Filter tags").
+													Grow(1).
+													MinWidth(0).
+													Font(theme.UIFamily()).
+													FontSize(design.TextXS).
+													TextColor(design.ColorForeground()).
+													Placeholder("Filter tags…").
+													PlaceholderColor(design.ColorPlaceholder()).
+													CaretColor(theme.Caret()).
+													SelectionColor(theme.Selection()).
+													FocusRing(false)
+												if strings.TrimSpace(hs.tagsQuery) != "" {
+													clr := ui.ButtonBase(c.Key("tags-filter-clear")).
+														Label("Clear tag search").
+														Size(18, 18).
+														Radius(design.RadiusPill).
+														Center().
+														Shrink(0).
+														FocusRing(false).
+														Cursor(ui.CursorPointer).
+														OnClick(func() { hs.tagsQuery = "" })
+													clr.Children(func() {
+														design.Icon(c, "x", 11, design.ColorMutedForeground())
+													})
+												}
+											})
+										fieldEl.Width(224).Height(32)
+									}
+								})
+
+							// 2. Empty States or Wrapping Chromatic Tag Cloud
+							if len(allTags) == 0 {
+								ui.Column(c).Key("tags-index-empty").
+									FillWidth().
+									Padding(72, 24).
+									AlignItems(ui.Center).
+									Gap(10).
+									Children(func() {
+										design.Icon(c, "hash", 28, design.ColorPlaceholder())
+										ui.Text(c, "No tags yet").
+											SingleLine().
+											Font(theme.UIFamily()).
+											FontSize(15).
+											FontWeight(600).
+											TextColor(design.ColorForeground())
+										ui.Text(c, "Add #tags inside any note to connect ideas across folders.").
+											Font(theme.UIFamily()).
+											FontSize(design.TextSM).
+											TextColor(design.ColorMutedForeground())
+									})
+								return
+							}
+
+							if len(filtered) == 0 {
+								ui.Column(c).Key("tags-index-no-match").
+									FillWidth().
+									Padding(56, 24).
+									AlignItems(ui.Center).
+									Gap(10).
+									Children(func() {
+										ui.Text(c, "No matching tags").
+											SingleLine().
+											Font(theme.UIFamily()).
+											FontSize(15).
+											FontWeight(600).
+											TextColor(design.ColorForeground())
+										design.OutlineButton("tags-clear-empty-btn").
+											Size(design.ButtonSm).
+											Label("Clear filter").
+											OnClick(func() { hs.tagsQuery = "" }).
+											Render(c)
+									})
+								return
+							}
+
+							ui.Row(c).Key("tags-index-cloud").
+								FillWidth().
+								Wrap().
+								Gap(10).
+								AlignItems(ui.Center).
+								Children(func() {
+									for _, ti := range filtered {
+										tagName := ti.Label
+										tagCount := ti.Count
+										tagBg, tagFg, tagDot := design.TagColors(tagName, ti.Color)
+
+										pill := ui.ButtonBase(c.Key("tags-cloud-pill-"+tagName)).
+											Label("#"+tagName).
+											Height(36).
+											Padding(0, 14, 0, 12).
+											Radius(design.RadiusPill).
+											Row().
+											Gap(7).
+											AlignItems(ui.Center).
+											Background(design.ColorSurfaceCard()).
+											Border(0.75, design.ColorCardBorder()).
+											FocusRing(false).
+											Cursor(ui.CursorPointer).
+											Transition(design.WithMotion(c, design.TransitionColors())).
+											OnClick(func() { a.OpenTag(tagName) })
+										design.ApplyShadows(pill, design.ShadowXs())
+										if pill.Hovered() {
+											pill.Background(tagBg).Border(0.75, design.Alpha(tagDot, 0.35))
+										}
+										pill.Children(func() {
+											design.Icon(c, "hash", 13.5, tagDot)
+											textCol := design.ColorForeground()
+											if pill.Hovered() {
+												textCol = tagFg
+											}
+											ui.Text(c, tagName).
+												SingleLine().
+												Font(theme.UIFamily()).
+												FontSize(13.5).
+												FontWeight(500).
+												TextColor(textCol)
+											ui.Text(c, fmt.Sprintf("%d", tagCount)).
+												SingleLine().
+												Padding(1, 6).
+												Radius(design.RadiusPill).
+												Background(design.ColorSurfaceSubtle()).
+												Font(theme.UIFamily()).
+												FontSize(11).
+												FontWeight(500).
+												TextColor(design.ColorMutedForeground())
+										})
+									}
+								})
+						})
+				})
+		})
+	})
+}
+
+func (a *App) validHomeNote(snap state.WorkspaceSnapshot, prefs state.UIPrefs) (noteops.NoteSummary, bool) {
+	id := strings.TrimSpace(prefs.HomeNoteID)
+	if id == "" {
+		return noteops.NoteSummary{}, false
+	}
+	for _, n := range snap.Notes {
+		if n.ID == id && n.DeletedAt == nil {
+			return n, true
+		}
+	}
+	return noteops.NoteSummary{}, false
+}
+
+// renderPinnedHomeNoteView renders the user's custom pinned Home note directly inside Home,
+// paired with a calm top switcher to jump to the full Workspace gallery ("Browse all") at any time.
+func (a *App) renderPinnedHomeNoteView(
+	c *ui.Context,
+	snap state.WorkspaceSnapshot,
+	prefs state.UIPrefs,
+	hs *homeViewState,
+	homeNote noteops.NoteSummary,
+) {
+	if a.activeNoteID != homeNote.ID {
+		a.ensureNoteLoaded(homeNote.ID, false)
+	}
+
+	ui.Column(c).Key("mote-home-pinned-root").Fill().Children(func() {
+		// Subtle top bar: "Home page" | "Browse all" pill switcher + quiet Unpin button.
+		ui.Row(c).Key("home-pinned-bar-outer").
+			FillWidth().
+			Padding(6, 32, 4, 32).
+			Justify(ui.Center).
+			Shrink(0).
+			Children(func() {
+				ui.Row(c).Key("home-pinned-bar").
+					FillWidth().
+					MaxWidth(1120).
+					AlignItems(ui.Center).
+					Justify(ui.SpaceBetween).
+					Gap(12).
+					Children(func() {
+						tabBar := ui.Row(c).Key("home-pinned-seg").
+							Padding(3).
+							Gap(2).
+							Radius(design.RadiusPill).
+							Background(design.ColorSurfaceSubtle()).
+							Border(0.5, design.ColorCardBorder()).
+							AlignItems(ui.Center)
+						if theme.IsGlassSurface() {
+							tabBar.Background(design.ColorSurfaceGlassPill())
+							design.ApplyShadows(tabBar, design.ShadowGlassPill())
+						}
+						tabBar.Children(func() {
+							// Active "Home page" pill
+							activePill := ui.Row(c).Key("home-seg-pinned").
+								Height(24).
+								Padding(0, 12).
+								Radius(design.RadiusPill).
+								Gap(5).
+								Center().
+								Background(design.ColorSidebarActivePill())
+							if !theme.Dark() {
+								design.ApplyShadows(activePill, design.ShadowXs())
+							}
+							activePill.Children(func() {
+								design.Icon(c, "home", 12, design.ColorForeground())
+								ui.Text(c, "Home page").
+									SingleLine().
+									Font(theme.UIFamily()).
+									FontSize(design.TextXS).
+									FontWeight(500).
+									TextColor(design.ColorForeground())
+							})
+
+							// "Browse all" switch button
+							allBtn := ui.ButtonBase(c.Key("home-seg-browse-all")).
+								Label("Browse all").
+								Height(24).
+								Padding(0, 12).
+								Radius(design.RadiusPill).
+								Row().
+								Center().
+								FocusRing(false).
+								Cursor(ui.CursorPointer).
+								OnClick(func() {
+									a.flushActiveNote()
+									hs.showAllBrowse = true
+								})
+							fg := design.ColorMutedForeground()
+							if allBtn.Hovered() {
+								fg = design.ColorForeground()
+							}
+							allBtn.Children(func() {
+								ui.Text(c, "Browse all").
+									SingleLine().
+									Font(theme.UIFamily()).
+									FontSize(design.TextXS).
+									FontWeight(500).
+									TextColor(fg)
+							})
+						})
+
+						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+							design.GhostButton("home-pinned-open").
+								Size(design.ButtonXs).
+								Icon("external-link").
+								Label("Open note").
+								Tooltip("Open in full editor").
+								OnClick(func() { a.OpenNote(homeNote.ID) }).
+								Render(c)
+							design.GhostButton("home-pinned-unpin").
+								Size(design.ButtonXs).
+								Icon("x").
+								Label("Unpin Home").
+								Tooltip("Restore default Home view").
+								OnClick(func() { a.SetHomeNote("") }).
+								Render(c)
+						})
+					})
+			})
+
+		// Live editable Home note surface (supports HTML blocks, checklists, links, comments).
+		ui.Box(c).Key("home-pinned-note-stage").
+			Grow(1).
+			Shrink(1).
+			MinHeight(0).
+			FillWidth().
+			Children(func() {
+				a.renderNoteView(c, snap, prefs, homeNote.ID)
+			})
+	})
+}

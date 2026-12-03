@@ -38,14 +38,15 @@ const (
 )
 
 // HTMLBlockCSP locks rendered HTML blocks into a zero-exfiltration sandbox:
-// inline CSS/JS/SVG/Canvas and read-only HTTPS static assets (e.g. CDN charting libs)
-// work seamlessly while fetch/XHR/WebSocket/iframes/forms and local 127.0.0.1 probes are blocked.
+// inline CSS/JS/SVG/Canvas, read-only local vault blobs (mote-asset://<sha256>),
+// and read-only HTTPS static assets (e.g. CDN charting libs) work seamlessly while
+// fetch/XHR/WebSocket/iframes/forms and local 127.0.0.1 probes are blocked.
 const HTMLBlockCSP = "default-src 'none'; " +
 	"script-src 'unsafe-inline' 'unsafe-eval' https: data: blob:; " +
 	"style-src 'unsafe-inline' https: data:; " +
-	"img-src https: data: blob:; " +
+	"img-src mote-asset: https: data: blob:; " +
 	"font-src https: data:; " +
-	"media-src https: data: blob:; " +
+	"media-src mote-asset: https: data: blob:; " +
 	"worker-src blob:; " +
 	"connect-src 'none'; " +
 	"frame-src 'none'; " +

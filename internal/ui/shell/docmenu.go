@@ -1,6 +1,8 @@
 package shell
 
 import (
+	"strings"
+
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/design"
@@ -114,6 +116,26 @@ func (a *App) renderDocMenu(
 							a.SaveRecordAsCollectionTemplate(recDBID, noteID)
 						} else {
 							a.SaveNoteAsTemplate(noteID)
+						}
+					}).
+					Render(c)
+
+				// 4b. Pin / unpin as custom Home page (only for non-collection-record notes or any note)
+				isHomeNote := strings.TrimSpace(prefs.HomeNoteID) == noteID
+				homeLabel := "Set as Home page"
+				if isHomeNote {
+					homeLabel = "Remove from Home"
+				}
+				design.NewMenuItem("dm-home-note").
+					Icon("home").
+					Label(homeLabel).
+					OnClick(func() {
+						a.docMenuOpen = false
+						a.docMenuSubWidth = false
+						if isHomeNote {
+							a.SetHomeNote("")
+						} else {
+							a.SetHomeNote(noteID)
 						}
 					}).
 					Render(c)

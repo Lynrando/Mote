@@ -106,6 +106,7 @@ type UIPrefs struct {
 	PageWidth             string           `json:"page_width,omitempty"`              // "standard" | "wide" | "full"
 	ExpandedFolderIDs     []string         `json:"expanded_folder_ids,omitempty"`     // sidebar spatial memory
 	CollectionDetailsOpen bool             `json:"collection_details_open,omitempty"` // sticky Collection right Details panel
+	HomeNoteID            string           `json:"home_note_id,omitempty"`            // optional pinned Note rendered as Home starting page
 }
 
 // DefaultUIPrefs returns Mote out-of-the-box UI defaults.
@@ -156,6 +157,7 @@ func (p UIPrefs) Normalize() UIPrefs {
 	out.HomeSortMode = NormalizeHomeSortMode(p.HomeSortMode)
 	out.ManualOrder = normalizeManualOrder(p.ManualOrder)
 	out.ExpandedFolderIDs = normalizeExpandedFolderIDs(p.ExpandedFolderIDs)
+	out.HomeNoteID = strings.TrimSpace(p.HomeNoteID)
 	out.UIFontScale = NormalizeUIFontScale(p.UIFontScale)
 	if strings.TrimSpace(p.PageWidth) == "" {
 		if out.PaperWidth >= WidthWide {

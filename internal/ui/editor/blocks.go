@@ -1101,6 +1101,24 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 						}
 
 						design.MenuSeparator(c)
+					} else if blk.Type == "htmlBlock" {
+						design.NewMenuItem("bm-expand-html").
+							Icon("maximize").
+							Label("Expand preview").
+							KeepFocus().
+							OnClick(func() {
+								rawHTML := blk.AttrString("html")
+								sum := tiptap.SummarizeHTMLBlock(rawHTML)
+								e.blockMenuID = ""
+								e.blockMenuSubTurn = false
+								e.lightboxHTMLKey = e.instanceID + ":" + e.noteID + ":" + blk.ID + ":lightbox"
+								e.lightboxHTMLTitle = sum.Title
+								e.lightboxHTMLRaw = rawHTML
+								e.invalidate()
+							}).
+							Render(c)
+
+						design.MenuSeparator(c)
 					}
 
 					upEl := design.NewMenuItem("bm-up").
@@ -7832,13 +7850,144 @@ func (e *BlockEditor) renderHTMLBlock(c *ui.Context, blk *BlockNode, props contr
 		Radius(design.SurfaceRadiusCard()).
 		Border(1, borderCol).
 		Clip()
+	hovered := frame.Hovered()
 	frame.Children(func() {
-		if e.deps.RenderHTMLBlock != nil {
-			if e.deps.RenderHTMLBlock(c, slotKey, rawHTML, availW, theme.Dark()) {
-				return
-			}
+		renderedLive := false
+		// Yield inline native WebViews while the full-size HTML lightbox is open so
+		// background platform views never paint above the dimmed modal overlay.
+		if e.deps.RenderHTMLBlock != nil && e.lightboxHTMLKey == "" {
+			renderedLive = e.deps.RenderHTMLBlock(c, slotKey, rawHTML, availW, theme.Dark())
 		}
-		e.renderNativeHTMLPreviewFallback(c, blk, rawHTML, props)
+		if !renderedLive {
+			e.renderNativeHTMLPreviewFallback(c, blk, rawHTML, props)
+		}
+
+		// Hover-only calm expand button (0pt layout jitter, invisible at rest, zero code/edit chrome).
+		expandOpacity := float32(0)
+		if hovered || isSelected {
+			expandOpacity = 1
+		}
+		ui.Box(c).Key("html-blk-expand-wrap-"+blk.ID).
+			Absolute().
+			Top(8).
+			Right(8).
+			ZIndex(10).
+			Opacity(expandOpacity).
+			Transition(design.WithMotion(c, design.TransitionColors())).
+			Children(func() {
+				btn := ui.ButtonBase(c.Key("html-blk-expand-"+blk.ID)).
+					Label("Expand preview").
+					Tooltip("Expand preview").
+					Size(28, 28).
+					Radius(design.SurfaceRadiusControl()).
+					Center().
+					Background(design.Alpha(design.ColorCard(), 0.90)).
+					Border(0.75, design.ColorCardBorder()).
+					FocusRing(false).
+					Cursor(ui.CursorPointer).
+					OnClick(func() {
+						sum := tiptap.SummarizeHTMLBlock(rawHTML)
+						e.lightboxHTMLKey = slotKey + ":lightbox"
+						e.lightboxHTMLTitle = sum.Title
+						e.lightboxHTMLRaw = rawHTML
+						e.invalidate()
+					})
+				design.ApplyShadows(btn, design.ShadowXs())
+				if btn.Hovered() {
+					btn.Background(design.ColorCard())
+				}
+				btn.Children(func() {
+					design.Icon(c, "maximize", 13.5, design.ColorForeground())
+				})
+			})
+	})
+}
+
+func (e *BlockEditor) renderHTMLLightboxOverlay(c *ui.Context) {
+	if e.lightboxHTMLKey == "" {
+		return
+	}
+	closeLightbox := func() {
+		e.lightboxHTMLKey = ""
+		e.lightboxHTMLTitle = ""
+		e.lightboxHTMLRaw = ""
+		if e.selectedBlockID != "" {
+			e.requestSelectFocusID = e.selectedBlockID
+		}
+		e.invalidate()
+	}
+	ui.Overlay(c, func() {
+		if c.Shortcut(0, ui.KeyEscape) {
+			closeLightbox()
+			return
+		}
+		winW, winH := c.Size()
+		if winW <= 0 {
+			winW = 1080
+		}
+		if winH <= 0 {
+			winH = 760
+		}
+		cardW := min(max(460, winW-96), 1120)
+		maxBodyH := max(260, winH-168)
+
+		veil := ui.Column(c).
+			Key("html-lightbox-veil").
+			Absolute().Left(0).Top(0).Width(winW).Height(winH).
+			Background(design.ColorOverlay()).
+			Center().
+			Transition(design.WithMotion(c, design.TransitionScrim()))
+		veil.Children(func() {
+			card := design.NewPopover("html-lightbox-card").
+				Padded().
+				Width(cardW).
+				Transition(design.TransitionDialogCard()).
+				OnClickOutside(closeLightbox).
+				Render(c, func(c *ui.Context) {
+					ui.Row(c).Key("html-lightbox-header").
+						FillWidth().
+						Justify(ui.SpaceBetween).
+						AlignItems(ui.Center).
+						Padding(0, 0, 8, 0).
+						Children(func() {
+							title := strings.TrimSpace(e.lightboxHTMLTitle)
+							if title == "" {
+								title = "Preview"
+							}
+							ui.Text(c, title).
+								SingleLine().
+								Grow(1).
+								MinWidth(0).
+								Font(theme.UIFamily()).
+								FontSize(design.TextSM).
+								FontWeight(600).
+								TextColor(design.ColorForeground())
+							design.GhostButton("html-lightbox-close").
+								Size(design.ButtonXs).
+								Icon("x").
+								Tooltip("Close (Esc)").
+								OnClick(closeLightbox).
+								Render(c).
+								Label("Close preview")
+						})
+
+					bodyW := max(300, cardW-32)
+					sc := ui.Scroll(c).Key("html-lightbox-scroll").FillWidth().MaxHeight(maxBodyH)
+					design.ApplyScrollbar(sc, 0)
+					sc.Children(func() {
+						renderedLive := false
+						if e.deps.RenderHTMLBlock != nil {
+							renderedLive = e.deps.RenderHTMLBlock(c, e.lightboxHTMLKey, e.lightboxHTMLRaw, bodyW, theme.Dark())
+						}
+						if !renderedLive {
+							fakeBlk := &BlockNode{ID: "lightbox", Type: "htmlBlock"}
+							e.renderNativeHTMLPreviewFallback(c, fakeBlk, e.lightboxHTMLRaw, contracts.BlockEditorProps{ReadOnly: true})
+						}
+					})
+				})
+			e.trackOverlay(card)
+		})
+		e.trackOverlay(veil)
 	})
 }
 

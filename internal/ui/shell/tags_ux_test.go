@@ -260,9 +260,9 @@ func TestTagsSidebarHomeFilterBreadcrumbAndCommandPalette(t *testing.T) {
 
 	tt := newRetinaTester(false)
 
-	// 1. Home view shows Sidebar "Tags" section + compact #welcome / #showcase chips on Welcome card.
+	// 1. Home view shows single-row Sidebar "Tags" nav item (Option A) + compact #welcome / #showcase chips on Welcome card.
 	if !tt.HasText("Tags") {
-		t.Fatalf("expected Sidebar Tags section on Demo Workspace; texts=%v", tt.Texts())
+		t.Fatalf("expected Sidebar Tags nav row on Demo Workspace; texts=%v", tt.Texts())
 	}
 	if !tt.HasText("#welcome") || !tt.HasText("#showcase") {
 		t.Fatalf("expected Welcome to Mote card to render #welcome and #showcase pills; texts=%v", tt.Texts())
@@ -271,9 +271,17 @@ func TestTagsSidebarHomeFilterBreadcrumbAndCommandPalette(t *testing.T) {
 		saveRetinaPNG(t, outDir, "01_home_tags_light.png", tt.Image())
 	}
 
-	// 2. Click "#architecture" in Sidebar -> filters to NavTag("architecture") with breadcrumb & All notes button.
+	// 2. Click "Tags" in Sidebar -> opens dedicated Tags index view (NavTags), then click "#architecture" -> NavTag("architecture").
+	if err := tt.Click("Tags"); err != nil {
+		t.Fatalf("Click Sidebar Tags failed: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if got := app.CurrentTarget(); got.Kind != state.NavTags {
+		t.Fatalf("expected NavTags after clicking Sidebar Tags, got %+v", got)
+	}
 	if err := tt.Click("#architecture"); err != nil {
-		t.Fatalf("Click Sidebar #architecture failed: %v", err)
+		t.Fatalf("Click #architecture in Tags index view failed: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
@@ -281,8 +289,8 @@ func TestTagsSidebarHomeFilterBreadcrumbAndCommandPalette(t *testing.T) {
 	if got := app.CurrentTarget(); got.Kind != state.NavTag || got.ID != "architecture" {
 		t.Fatalf("expected NavTag(architecture), got %+v", got)
 	}
-	if !tt.HasText("#architecture") || !tt.HasText("All notes") {
-		t.Fatalf("expected Topbar breadcrumb #architecture and 'All notes' clear button; texts=%v", tt.Texts())
+	if !tt.HasText("#architecture") || !tt.HasText("All notes") || !tt.HasText("All tags") {
+		t.Fatalf("expected Topbar breadcrumb #architecture, 'All tags', and 'All notes' controls; texts=%v", tt.Texts())
 	}
 	if !tt.HasText("Rendering & Math Spec") {
 		t.Fatalf("expected Rendering & Math Spec in #architecture filtered view; texts=%v", tt.Texts())
@@ -291,7 +299,23 @@ func TestTagsSidebarHomeFilterBreadcrumbAndCommandPalette(t *testing.T) {
 		saveRetinaPNG(t, outDir, "05_tag_browse_light.png", tt.Image())
 	}
 
-	// Clicking "All notes" clears tag filter back to Home.
+	// Clicking "All tags" returns cleanly to the Tags index view (NavTags).
+	if err := tt.Click("All tags"); err != nil {
+		t.Fatalf("Click All tags failed: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if got := app.CurrentTarget(); got.Kind != state.NavTags {
+		t.Fatalf("expected NavTags after clicking All tags, got %+v", got)
+	}
+
+	// Clicking "All notes" from a tag view clears tag filter back to Home.
+	app.OpenTag("design")
+	tt.Frame()
+	tt.Frame()
+	if got := app.CurrentTarget(); got.Kind != state.NavTag || got.ID != "design" {
+		t.Fatalf("expected NavTag(design), got %+v", got)
+	}
 	if err := tt.Click("All notes"); err != nil {
 		t.Fatalf("Click All notes failed: %v", err)
 	}
@@ -299,22 +323,6 @@ func TestTagsSidebarHomeFilterBreadcrumbAndCommandPalette(t *testing.T) {
 	tt.Frame()
 	if got := app.CurrentTarget(); got.Kind != state.NavHome {
 		t.Fatalf("expected NavHome after clicking All notes, got %+v", got)
-	}
-
-	// Clicking active Sidebar tag toggles back to Home too.
-	app.OpenTag("design")
-	tt.Frame()
-	tt.Frame()
-	if got := app.CurrentTarget(); got.Kind != state.NavTag || got.ID != "design" {
-		t.Fatalf("expected NavTag(design), got %+v", got)
-	}
-	if err := tt.Click("#design"); err != nil {
-		t.Fatalf("Click active Sidebar #design failed: %v", err)
-	}
-	tt.Frame()
-	tt.Frame()
-	if got := app.CurrentTarget(); got.Kind != state.NavHome {
-		t.Fatalf("expected toggling active Sidebar tag to return to NavHome, got %+v", got)
 	}
 
 	// 3. Command Palette (⌘K) supports searching & jumping to #tags.
@@ -367,16 +375,23 @@ func TestTagsSidebarHomeFilterBreadcrumbAndCommandPalette(t *testing.T) {
 		theme.SetDark(false)
 	}
 
-	// 5. Collapsing Sidebar Tags section hides tag rows cleanly.
+	// 5. Option A: On Home, Sidebar keeps a single-row "Tags" item without expanding individual tag rows,
+	//    and clicking "Tags" opens the dedicated Tags index view with live filtering.
 	app.OpenHome()
 	tt.Frame()
 	tt.Frame()
+	if tt.HasText("#architecture") {
+		t.Fatalf("expected Option A sidebar not to expand #architecture row on Home; texts=%v", tt.Texts())
+	}
 	if err := tt.Click("Tags"); err != nil {
-		t.Fatalf("Click Sidebar Tags collapse header failed: %v", err)
+		t.Fatalf("Click Sidebar Tags nav item failed: %v", err)
 	}
 	tt.Frame()
-	if tt.HasText("architecture") {
-		t.Fatalf("expected collapsed Sidebar Tags section to hide tag rows; texts=%v", tt.Texts())
+	if got := app.CurrentTarget(); got.Kind != state.NavTags {
+		t.Fatalf("expected NavTags after clicking Tags, got %+v", got)
+	}
+	if !tt.HasText("#architecture") || !tt.HasText("10 tags") {
+		t.Fatalf("expected Tags index view to render all 10 tags; texts=%v", tt.Texts())
 	}
 }
 

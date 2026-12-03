@@ -116,6 +116,12 @@ func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs
 			run:  func() { a.OpenHome() },
 		},
 		{
+			key: "act-tags", section: "Quick actions", title: "Browse All Tags",
+			subtitle: "View and filter all #tags across folders",
+			icon:     "hash",
+			run:      func() { a.OpenTags() },
+		},
+		{
 			key: "act-trash", section: "Quick actions", title: "Open Trash", subtitle: "Restore or empty deleted notes, canvases, and collections",
 			icon: "bin",
 			run:  func() { a.OpenSettingsSection(settingsSecTrash) },

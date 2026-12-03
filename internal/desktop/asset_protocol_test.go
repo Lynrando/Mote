@@ -1,0 +1,128 @@
+package desktop
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Lynrando/Mote/internal/service/blob"
+	"github.com/Lynrando/Mote/internal/store/db/sqlite"
+	"github.com/Lynrando/Mote/internal/store/storage/local"
+)
+
+func TestVaultAssetProtocolHandlerSecurityAndServing(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbStore, err := sqlite.Open(ctx, filepath.Join(dir, "mote.db"))
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	defer dbStore.Close()
+	localStore, err := local.New(dir)
+	if err != nil {
+		t.Fatalf("local.New: %v", err)
+	}
+	blobSvc := blob.NewService(dbStore, localStore, 10<<20, filepath.Join(dir, "thumbs"), 32)
+
+	// Minimal 1x1 valid PNG payload.
+	pngBytes := []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+		0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+		0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+		0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+		0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+		0x42, 0x60, 0x82,
+	}
+	uploaded, err := blobSvc.Upload(ctx, "image/png", bytes.NewReader(pngBytes), nil, nil)
+	if err != nil {
+		t.Fatalf("blobSvc.Upload: %v", err)
+	}
+	sha := uploaded.SHA256
+
+	handler := NewVaultAssetHandler(func() *blob.Service { return blobSvc })
+
+	// 1. Direct host form: mote-asset://<sha256>
+	for _, rawURL := range []string{
+		"mote-asset://" + sha,
+		"mote-asset://" + strings.ToUpper(sha),
+		"mote-asset://blob/" + sha,
+		"mote-asset://localhost/" + sha,
+	} {
+		req := httptest.NewRequest(http.MethodGet, rawURL, nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: expected 200, got %d (%s)", rawURL, rec.Code, rec.Body.String())
+		}
+		if !bytes.Equal(rec.Body.Bytes(), pngBytes) {
+			t.Fatalf("GET %s: returned bytes mismatch", rawURL)
+		}
+		if got := rec.Header().Get("Content-Type"); !strings.HasPrefix(got, "image/png") {
+			t.Fatalf("GET %s: expected image/png Content-Type, got %q", rawURL, got)
+		}
+		if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Fatalf("GET %s: expected nosniff header, got %q", rawURL, got)
+		}
+		if got := rec.Header().Get("Content-Security-Policy"); !strings.Contains(got, "default-src 'none'") {
+			t.Fatalf("GET %s: expected inert asset CSP, got %q", rawURL, got)
+		}
+	}
+
+	// 2. HEAD returns 200 with empty body.
+	headReq := httptest.NewRequest(http.MethodHead, "mote-asset://"+sha, nil)
+	headRec := httptest.NewRecorder()
+	handler.ServeHTTP(headRec, headReq)
+	if headRec.Code != http.StatusOK || headRec.Body.Len() != 0 {
+		t.Fatalf("HEAD expected 200 with empty body, got %d len=%d", headRec.Code, headRec.Body.Len())
+	}
+
+	// 3. Reject mutating HTTP methods.
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+		req := httptest.NewRequest(method, "mote-asset://"+sha, nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("%s expected 405, got %d", method, rec.Code)
+		}
+	}
+
+	// 4. Reject path traversal, non-64-hex, and arbitrary file paths.
+	for _, badURL := range []string{
+		"mote-asset://etc/passwd",
+		"mote-asset://localhost/../../etc/passwd",
+		"mote-asset://short",
+		"mote-asset://" + sha + "/extra",
+		"mote-asset://evil/" + sha,
+		"mote-asset://" + strings.Repeat("z", 64),
+	} {
+		req := httptest.NewRequest(http.MethodGet, badURL, nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("GET %s expected 400, got %d", badURL, rec.Code)
+		}
+	}
+
+	// 5. Unknown 64-hex hash returns 404.
+	missingReq := httptest.NewRequest(http.MethodGet, "mote-asset://"+strings.Repeat("0", 64), nil)
+	missingRec := httptest.NewRecorder()
+	handler.ServeHTTP(missingRec, missingReq)
+	if missingRec.Code != http.StatusNotFound {
+		t.Fatalf("missing hash expected 404, got %d", missingRec.Code)
+	}
+
+	// 6. CSP permits mote-asset: for images/media while blocking exfiltration.
+	if !strings.Contains(HTMLBlockCSP, "img-src mote-asset:") || !strings.Contains(HTMLBlockCSP, "media-src mote-asset:") {
+		t.Fatalf("expected HTMLBlockCSP to permit mote-asset: in img-src and media-src, got %q", HTMLBlockCSP)
+	}
+	if !strings.Contains(HTMLBlockCSP, "connect-src 'none'") || !strings.Contains(HTMLBlockCSP, "frame-src 'none'") {
+		t.Fatalf("expected HTMLBlockCSP to keep zero-exfiltration rules, got %q", HTMLBlockCSP)
+	}
+}

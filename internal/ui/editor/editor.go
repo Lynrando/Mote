@@ -192,6 +192,9 @@ type BlockEditor struct {
 	focusedCaptionBlockID  string
 	lightboxImageSHA       string
 	lightboxImageCaption   string
+	lightboxHTMLKey        string
+	lightboxHTMLTitle      string
+	lightboxHTMLRaw        string
 	previewWhiteboardID    string
 	previewWhiteboardTitle string
 
@@ -435,6 +438,9 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	clear(e.imageLoadStarted)
 	e.focusedCaptionBlockID = ""
 	e.lightboxImageSHA = ""
+	e.lightboxHTMLKey = ""
+	e.lightboxHTMLTitle = ""
+	e.lightboxHTMLRaw = ""
 	e.previewWhiteboardID = ""
 	e.previewWhiteboardTitle = ""
 	e.overlayInteractedThisFrame = false
@@ -1145,6 +1151,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	}
 	e.renderNoteLinkHoverOverlay(c)
 	e.renderImageLightboxOverlay(c)
+	e.renderHTMLLightboxOverlay(c)
 	e.renderWhiteboardLightboxOverlay(c)
 	e.renderFindReplaceOverlay(c, props)
 
@@ -1310,6 +1317,7 @@ func (e *BlockEditor) emitChange(props contracts.BlockEditorProps) {
 
 func (e *BlockEditor) hasActiveOverlay() bool {
 	return e.lightboxImageSHA != "" ||
+		e.lightboxHTMLKey != "" ||
 		e.previewWhiteboardID != "" ||
 		e.slashMenu.open ||
 		e.linkMenu.open ||
@@ -1333,6 +1341,7 @@ func (e *BlockEditor) keepSelectionOverlayOpen(blkID string) bool {
 	}
 	return e.blockMenuID == blkID ||
 		e.lightboxImageSHA != "" ||
+		e.lightboxHTMLKey != "" ||
 		e.previewWhiteboardID != "" ||
 		e.mathEditBlockID == blkID ||
 		e.commentPop.mode != commentPopNone ||
@@ -1375,6 +1384,13 @@ func (e *BlockEditor) dismissOverlays() bool {
 	if e.lightboxImageSHA != "" {
 		e.lightboxImageSHA = ""
 		e.lightboxImageCaption = ""
+		overlayDismissed = true
+		restoreSelectionFocus = true
+	}
+	if e.lightboxHTMLKey != "" {
+		e.lightboxHTMLKey = ""
+		e.lightboxHTMLTitle = ""
+		e.lightboxHTMLRaw = ""
 		overlayDismissed = true
 		restoreSelectionFocus = true
 	}

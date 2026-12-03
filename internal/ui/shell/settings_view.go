@@ -29,6 +29,7 @@ const (
 
 	settingsSecAppear    = "appearance"
 	settingsSecShortcuts = "shortcuts"
+	settingsSecCLIMCP    = "cli_mcp"
 	settingsSecTrash     = "trash"
 )
 
@@ -193,6 +194,8 @@ func normalizeSettingsSectionKey(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case settingsSecShortcuts:
 		return settingsSecShortcuts
+	case settingsSecCLIMCP, "cli", "mcp":
+		return settingsSecCLIMCP
 	case settingsSecTrash:
 		return settingsSecTrash
 	default:
@@ -247,6 +250,7 @@ func (a *App) renderSettingsView(c *ui.Context) {
 								tabs := []tabSpec{
 									{key: settingsSecAppear, label: "Appearance"},
 									{key: settingsSecShortcuts, label: "Shortcuts"},
+									{key: settingsSecCLIMCP, label: "CLI & MCP"},
 									{key: settingsSecTrash, label: "Trash"},
 								}
 								ui.Row(c).Key("settings-tabs").Gap(4).AlignItems(ui.Center).Children(func() {
@@ -308,6 +312,8 @@ func (a *App) renderSettingsView(c *ui.Context) {
 						switch sec {
 						case settingsSecShortcuts:
 							a.renderSettingsShortcutsCard(c, snap, st)
+						case settingsSecCLIMCP:
+							a.renderSettingsCLIMCPCard(c)
 						case settingsSecTrash:
 							a.renderSettingsTrashCard(c, snap, deletedDocs, st, trashCount)
 						default:
@@ -2453,4 +2459,121 @@ func uiKeyToAcceleratorToken(key ui.Key) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+const (
+	cliInstallScriptCmd = "curl -fsSL https://raw.githubusercontent.com/Lynrando/Mote/main/scripts/install_cli.sh | bash"
+	cliGoInstallCmd     = "go install -tags cli github.com/Lynrando/Mote/cmd/mote@latest"
+	cliSkillInstallCmd  = "mote skill install"
+	mcpStdioConfigJSON  = "{\n  \"mcpServers\": {\n    \"mote\": {\n      \"command\": \"mote\",\n      \"args\": [\"mcp\"]\n    }\n  }\n}"
+)
+
+// renderSettingsCLIMCPCard renders the strictly read-only CLI & MCP reference tab so users
+// who connect external coding agents or terminal tools can copy setup snippets without leaving Mote.
+func (a *App) renderSettingsCLIMCPCard(c *ui.Context) {
+	mcpEndpoint := a.localMCPEndpoint()
+
+	renderCodeSnippet := func(id, title, copyLabel, code string) {
+		ui.Column(c).Key(id).FillWidth().Gap(6).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+				ui.Text(c, title).
+					SingleLine().
+					Font(theme.UIFamily()).
+					FontSize(12.5).
+					FontWeight(500).
+					TextColor(design.ColorForeground())
+
+				design.GhostButton(id+"-copy").
+					Size(design.ButtonXs).
+					Height(24).
+					Icon("copy").
+					Label("Copy").
+					Tooltip(copyLabel).
+					OnClick(func() {
+						c.WriteClipboard(code)
+						a.ToastInfo("Copied to clipboard")
+					}).
+					Render(c).
+					Label(copyLabel)
+			})
+
+			ui.Box(c).Key(id + "-box").
+				FillWidth().
+				Padding(10, 12).
+				Radius(design.SurfaceRadiusControl()).
+				Background(design.ColorSurfaceSubtle()).
+				Border(0.75, design.ColorCardBorder()).
+				Children(func() {
+					ui.Text(c, code).
+						Font(theme.MonoFamily()).
+						FontSize(12).
+						FixedLineHeight(18).
+						TextColor(design.ColorForeground())
+				})
+		})
+	}
+
+	renderSettingsCardShell(c, "settings-card-cli-mcp", func() {
+		// Section 1: CLI & Agent Skill (read-only setup reference)
+		ui.Column(c).Key("settings-cli-section").
+			FillWidth().
+			Padding(16, 20).
+			Gap(12).
+			Children(func() {
+				ui.Column(c).FillWidth().Gap(3).Children(func() {
+					ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
+						design.Icon(c, "terminal", 14.5, design.ColorMutedForeground())
+						ui.Text(c, "CLI & Agent Skill").
+							SingleLine().
+							Font(theme.UIFamily()).
+							FontSize(13.5).
+							FontWeight(600).
+							TextColor(design.ColorForeground())
+					})
+					ui.Text(c, "Install the standalone mote CLI and Agent skill to read, edit, and build rich notes from your terminal or external agents.").
+						Font(theme.UIFamily()).
+						FontSize(12).
+						FixedLineHeight(17).
+						TextColor(design.ColorMutedForeground())
+				})
+
+				renderCodeSnippet("settings-cli-install", "Install CLI", "Copy CLI install", cliInstallScriptCmd)
+				renderCodeSnippet("settings-skill-install", "Install Agent Skill", "Copy skill install", cliSkillInstallCmd)
+
+				ui.Text(c, "Alternative via Go: "+cliGoInstallCmd).
+					Font(theme.MonoFamily()).
+					FontSize(11).
+					FixedLineHeight(16).
+					TextColor(design.ColorMutedForeground())
+			})
+
+		design.Separator(c)
+
+		// Section 2: MCP Server (read-only stdio + local HTTP reference)
+		ui.Column(c).Key("settings-mcp-section").
+			FillWidth().
+			Padding(16, 20).
+			Gap(12).
+			Children(func() {
+				ui.Column(c).FillWidth().Gap(3).Children(func() {
+					ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
+						design.Icon(c, "code", 14.5, design.ColorMutedForeground())
+						ui.Text(c, "MCP Server").
+							SingleLine().
+							Font(theme.UIFamily()).
+							FontSize(13.5).
+							FontWeight(600).
+							TextColor(design.ColorForeground())
+					})
+					ui.Text(c, "Add Mote to any MCP-compatible client via stdio, or connect over local HTTP while Mote is running.").
+						Font(theme.UIFamily()).
+						FontSize(12).
+						FixedLineHeight(17).
+						TextColor(design.ColorMutedForeground())
+				})
+
+				renderCodeSnippet("settings-mcp-stdio", "Stdio config (Claude Desktop, Cursor, Codex)", "Copy MCP config", mcpStdioConfigJSON)
+				renderCodeSnippet("settings-mcp-http", "Local Streamable HTTP endpoint", "Copy MCP endpoint", mcpEndpoint)
+			})
+	})
 }

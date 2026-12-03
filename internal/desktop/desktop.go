@@ -588,6 +588,17 @@ func Run(opts Options) error {
 		ownsState = true
 	}
 
+	if err := mygo.Protocol.Handle(VaultAssetScheme, NewVaultAssetHandler(func() *blob.Service {
+		if appState != nil {
+			if svc := appState.BlobService(); svc != nil {
+				return svc
+			}
+		}
+		return opts.BlobService
+	})); err != nil {
+		logger.Warn("failed to register mote-asset protocol handler", "error", err)
+	}
+
 	mainViewFn := opts.MainView
 	if mainViewFn == nil {
 		mainViewFn = func(c *ui.Context) {
