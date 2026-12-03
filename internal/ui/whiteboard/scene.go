@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -158,11 +159,18 @@ type PenPoint struct {
 func (p PenPoint) MarshalJSON() ([]byte, error) {
 	x := round2(p.X)
 	y := round2(p.Y)
+	buf := make([]byte, 0, 32)
+	buf = append(buf, '[')
+	buf = strconv.AppendFloat(buf, x, 'f', -1, 64)
+	buf = append(buf, ',')
+	buf = strconv.AppendFloat(buf, y, 'f', -1, 64)
 	if p.HasPressure {
 		pr := round3(clampFloat(p.Pressure, 0, 1))
-		return json.Marshal([3]float64{x, y, pr})
+		buf = append(buf, ',')
+		buf = strconv.AppendFloat(buf, pr, 'f', -1, 64)
 	}
-	return json.Marshal([2]float64{x, y})
+	buf = append(buf, ']')
+	return buf, nil
 }
 
 func (p *PenPoint) UnmarshalJSON(data []byte) error {

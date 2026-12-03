@@ -3,6 +3,7 @@ package renderers
 import (
 	"math"
 	"strings"
+	"sync"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -39,9 +40,11 @@ type MathBox struct {
 	Children []PlacedBox
 
 	// BoxGlyphs
-	Text   string
-	Glyphs []ui.Glyph
-	Font   ui.Font
+	Text       string
+	Glyphs     []ui.Glyph
+	Font       ui.Font
+	TextLayout *ui.TextLayout
+	BaseOff    float32
 
 	// BoxRule
 	RuleThickness float32
@@ -67,6 +70,48 @@ func (b *MathBox) Height() float32 {
 		return 0
 	}
 	return b.Ascent + b.Descent
+}
+
+type mathLayoutCacheKey struct {
+	latex    string
+	fontSize float32
+	display  bool
+}
+
+type mathLayoutCacheEntry struct {
+	box    *MathBox
+	parsed MathParseResult
+}
+
+var (
+	mathLayoutCacheMu sync.RWMutex
+	mathLayoutCache   = make(map[mathLayoutCacheKey]mathLayoutCacheEntry, 64)
+)
+
+const mathLayoutCacheCap = 512
+
+// LayoutMathCached caches LayoutMath results keyed by (latex, fontSize, display) so repeated
+// inline and display formula renders avoid reparsing and reshaping glyphs every frame.
+func LayoutMathCached(latex string, fontSize float32, display bool) (*MathBox, MathParseResult) {
+	if fontSize <= 0 {
+		fontSize = 16
+	}
+	key := mathLayoutCacheKey{latex: latex, fontSize: fontSize, display: display}
+	mathLayoutCacheMu.RLock()
+	if ent, ok := mathLayoutCache[key]; ok {
+		mathLayoutCacheMu.RUnlock()
+		return ent.box, ent.parsed
+	}
+	mathLayoutCacheMu.RUnlock()
+
+	box, parsed := LayoutMath(latex, fontSize, display)
+	mathLayoutCacheMu.Lock()
+	if len(mathLayoutCache) >= mathLayoutCacheCap {
+		clear(mathLayoutCache)
+	}
+	mathLayoutCache[key] = mathLayoutCacheEntry{box: box, parsed: parsed}
+	mathLayoutCacheMu.Unlock()
+	return box, parsed
 }
 
 // LayoutMath parses and lays out a LaTeX formula into a 2D baseline-aligned MathBox.
@@ -225,13 +270,19 @@ func shapeMathText(txt string, font ui.Font) *MathBox {
 	if desc <= 0 {
 		desc = font.Size * 0.22
 	}
+	baseOff := asc
+	if lines := tl.Lines(); len(lines) > 0 && lines[0].Baseline > 0 {
+		baseOff = lines[0].Baseline
+	}
 	return &MathBox{
-		Kind:    BoxGlyphs,
-		Width:   w,
-		Ascent:  asc,
-		Descent: desc,
-		Text:    txt,
-		Font:    font,
+		Kind:       BoxGlyphs,
+		Width:      w,
+		Ascent:     asc,
+		Descent:    desc,
+		Text:       txt,
+		Font:       font,
+		TextLayout: tl,
+		BaseOff:    baseOff,
 	}
 }
 

@@ -10,6 +10,24 @@ import (
 
 var htmlAssetSHA256Re = regexp.MustCompile(`(?:^|["'(\s/])assets/([0-9a-fA-F]{64})(?:\.[a-zA-Z0-9]+)?`)
 
+// ExtractHTMLAssetHashes returns all lowercase 64-hex CAS asset SHA-256 hashes referenced inside raw HTML.
+func ExtractHTMLAssetHashes(raw string) []string {
+	if raw == "" || !strings.Contains(raw, "assets/") {
+		return nil
+	}
+	matches := htmlAssetSHA256Re.FindAllStringSubmatch(raw, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(matches))
+	for _, m := range matches {
+		if len(m) >= 2 {
+			out = append(out, strings.ToLower(m[1]))
+		}
+	}
+	return out
+}
+
 const (
 	// MoteHTMLOpenComment marks the start of a lossless rendered htmlBlock in Markdown.
 	MoteHTMLOpenComment = "<!-- mote:html -->"

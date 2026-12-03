@@ -869,7 +869,7 @@ func drawCenteredLines(p *ui.Painter, lines []string, box ui.Rect, font ui.Font,
 		if ln != "" {
 			tl := ui.ShapeText(ln, font, 0)
 			if tl != nil {
-				lw := measureSingleLineWidth(ln, font)
+				lw, _ := tl.Size()
 				lx := box.X + (box.W-lw)/2
 				p.TextLayout(tl, lx, curTop, c)
 			} else {

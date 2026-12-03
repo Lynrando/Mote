@@ -223,6 +223,7 @@ func (cv *Canvas) renderBottomDock(c *ui.Context, readOnly bool) {
 						Cursor(ui.CursorPointer).
 						Label(sp.label).
 						Tooltip(tip).
+						Transition(design.WithMotion(c, design.TransitionColors())).
 						OnClick(func() {
 							cv.closeContextMenu()
 							cv.noteCardMenuID = ""
@@ -293,6 +294,11 @@ func (cv *Canvas) renderBottomDock(c *ui.Context, readOnly bool) {
 				}
 			}
 
+			// Strictly one active dock pill per frame so TransitionMatchedIndicator("wb-dock")
+			// glides cleanly between tools, the Shapes popover, and the Note Picker without collision.
+			pickerActive := cv.picker.open
+			shapesActive := !pickerActive && (cv.shapesMenuOpen || isConsolidatedShapeTool(cv.tool))
+
 			// 1. Select & Pan
 			for _, sp := range dockTools[:2] {
 				spec := sp
@@ -303,14 +309,13 @@ func (cv *Canvas) renderBottomDock(c *ui.Context, readOnly bool) {
 					spec.label,
 					fmt.Sprintf("%s (%s)", spec.label, spec.shortcut),
 					btnRadius,
-					cv.tool == spec.tool,
+					!pickerActive && !cv.shapesMenuOpen && cv.tool == spec.tool,
 					false,
 					func() { activateTool(spec) },
 				)
 			}
 
 			// 2. Consolidated Shapes button
-			shapesActive := isConsolidatedShapeTool(cv.tool) || cv.shapesMenuOpen
 			renderDockIconButton(
 				c,
 				"wb-tool-shapes",
@@ -335,8 +340,8 @@ func (cv *Canvas) renderBottomDock(c *ui.Context, readOnly bool) {
 				if spec.tool == ToolArrow {
 					iconName = resolveIconFallback("arrow-up-right", "arrow-right")
 				}
-				active := cv.tool == spec.tool && spec.tool != ToolNoteCard && spec.tool != ToolImage
-				if spec.tool == ToolNoteCard && cv.picker.open {
+				active := !pickerActive && !cv.shapesMenuOpen && cv.tool == spec.tool && spec.tool != ToolNoteCard && spec.tool != ToolImage
+				if spec.tool == ToolNoteCard && pickerActive {
 					active = true
 				}
 				renderDockIconButton(
@@ -418,6 +423,7 @@ func (cv *Canvas) renderZoomPill(c *ui.Context) {
 				Cursor(ui.CursorPointer).
 				Label(label).
 				Tooltip(tip).
+				Transition(design.WithMotion(c, design.TransitionColors())).
 				OnClick(onClick)
 			col := design.ColorMutedForeground()
 			if active {
@@ -447,6 +453,7 @@ func (cv *Canvas) renderZoomPill(c *ui.Context) {
 			Cursor(ui.CursorPointer).
 			Label("Reset zoom").
 			Tooltip("Reset zoom (⌘0)").
+			Transition(design.WithMotion(c, design.TransitionColors())).
 			OnClick(cv.ResetZoom)
 		if resetBtn.Pressed() {
 			resetBtn.Background(design.ColorWashActive())
@@ -502,7 +509,9 @@ func renderMiniBarColorDot(
 		Justify(ui.Center).
 		Label(label).
 		Tooltip(label).
-		Disabled(disabled)
+		Disabled(disabled).
+		Border(1.75, ui.Color{}).
+		Transition(design.WithMotion(c, design.TransitionColors()))
 	if !disabled {
 		btn.Cursor(ui.CursorPointer)
 		if onClick != nil {
@@ -539,7 +548,8 @@ func renderMiniBarActionIcon(
 		Justify(ui.Center).
 		Label(label).
 		Tooltip(tip).
-		Disabled(disabled)
+		Disabled(disabled).
+		Transition(design.WithMotion(c, design.TransitionColors()))
 	if !disabled {
 		btn.Cursor(ui.CursorPointer)
 		if onClick != nil {
@@ -589,7 +599,9 @@ func renderMiniBarFillSwatch(
 		Justify(ui.Center).
 		Label(label).
 		Tooltip(tip).
-		Disabled(disabled)
+		Disabled(disabled).
+		Border(1.75, ui.Color{}).
+		Transition(design.WithMotion(c, design.TransitionColors()))
 	if !disabled {
 		btn.Cursor(ui.CursorPointer)
 		if onClick != nil {
@@ -643,7 +655,8 @@ func renderMiniBarStrokeWidthBtn(
 		Justify(ui.Center).
 		Label(label).
 		Tooltip(tip).
-		Disabled(disabled)
+		Disabled(disabled).
+		Transition(design.WithMotion(c, design.TransitionColors()))
 	if !disabled {
 		btn.Cursor(ui.CursorPointer)
 		if onClick != nil {
@@ -689,7 +702,8 @@ func renderMiniBarPainterBtn(
 		Justify(ui.Center).
 		Label(label).
 		Tooltip(tip).
-		Disabled(disabled)
+		Disabled(disabled).
+		Transition(design.WithMotion(c, design.TransitionColors()))
 	if !disabled {
 		btn.Cursor(ui.CursorPointer)
 		if onClick != nil {

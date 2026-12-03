@@ -182,8 +182,12 @@ func RenderSceneToPNG(scene Scene, dark bool, deps contracts.WhiteboardDeps) ([]
 }
 
 func writeElementSVG(b *strings.Builder, el Element, opts SVGExportOptions, pal BoardPalette, byID map[string]Element) {
-	stroke := ResolveStrokeHex(opts.Dark, el.StrokeColor)
-	fill := ResolveFillHex(opts.Dark, el.FillColor)
+	stroke := ColorToHex(pal.ResolveStroke(el.StrokeColor))
+	fillCol := pal.ResolveFill(el.FillColor)
+	fill := "none"
+	if fillCol.A > 0 {
+		fill = ColorToHex(fillCol)
+	}
 	sw := math.Max(0.5, el.StrokeWidth)
 	op := clampFloat(el.Opacity, 0.05, 1)
 	dashAttr := ""
@@ -270,7 +274,8 @@ func writeElementSVG(b *strings.Builder, el Element, opts SVGExportOptions, pal 
 		b.WriteString(`</g>`)
 
 	case ElementSticky:
-		bg, border, textHex := StickyToneHex(opts.Dark, el.Tone)
+		tc := pal.StickyTone(string(normalizeStickyTone(el.Tone)))
+		bg, border, textHex := ColorToHex(tc.Bg), ColorToHex(tc.Border), ColorToHex(tc.Text)
 		fmt.Fprintf(b, `<g%s>`, opAttr)
 		fmt.Fprintf(b, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="10" fill="rgba(15,23,42,0.08)"/>`,
 			el.X+1, el.Y+3, el.Width, el.Height)

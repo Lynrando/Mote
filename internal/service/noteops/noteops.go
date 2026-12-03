@@ -378,9 +378,27 @@ type workspaceSnapshot struct {
 	tagLabelByID map[string]string
 	tagIDByNorm  map[string]string
 	templates    []model.Template
+
+	// Lazily populated O(N) prefix-frequency maps for uniqueShortID.
+	shortIDInited bool
+	prefix8       map[string]int
+	prefix12      map[string]int
+	prefix16      map[string]int
+}
+
+type notesMetadataLister interface {
+	ListNotesMetadata(ctx context.Context) ([]model.Note, error)
 }
 
 func (s *Service) loadWorkspace(ctx context.Context) (*workspaceSnapshot, error) {
+	return s.loadWorkspaceWithMode(ctx, false)
+}
+
+func (s *Service) loadWorkspaceMetadata(ctx context.Context) (*workspaceSnapshot, error) {
+	return s.loadWorkspaceWithMode(ctx, true)
+}
+
+func (s *Service) loadWorkspaceWithMode(ctx context.Context, metadataOnly bool) (*workspaceSnapshot, error) {
 	dbs, err := s.store.ListDatabases(ctx)
 	if err != nil {
 		return nil, err
@@ -397,7 +415,16 @@ func (s *Service) loadWorkspace(ctx context.Context) (*workspaceSnapshot, error)
 	if err != nil {
 		return nil, err
 	}
-	notes, err := s.store.ListNotes(ctx)
+	var notes []model.Note
+	if metadataOnly {
+		if lister, ok := s.store.(notesMetadataLister); ok {
+			notes, err = lister.ListNotesMetadata(ctx)
+		} else {
+			notes, err = s.store.ListNotes(ctx)
+		}
+	} else {
+		notes, err = s.store.ListNotes(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -670,24 +697,39 @@ func (ws *workspaceSnapshot) resolveNoteRef(idOrPrefix string) (*model.Note, err
 	return nil, fmt.Errorf("%w: note %q", ErrNotFound, idOrPrefix)
 }
 
+func (ws *workspaceSnapshot) ensureShortIDIndex() {
+	if ws.shortIDInited {
+		return
+	}
+	ws.shortIDInited = true
+	n := len(ws.notes)
+	ws.prefix8 = make(map[string]int, n)
+	ws.prefix12 = make(map[string]int, n)
+	ws.prefix16 = make(map[string]int, n)
+	for _, note := range ws.notes {
+		id := note.ID
+		if len(id) > 8 {
+			ws.prefix8[id[:8]]++
+		}
+		if len(id) > 12 {
+			ws.prefix12[id[:12]]++
+		}
+		if len(id) > 16 {
+			ws.prefix16[id[:16]]++
+		}
+	}
+}
+
 func (ws *workspaceSnapshot) uniqueShortID(id string) string {
-	for _, length := range []int{8, 12, 16, len(id)} {
-		if length >= len(id) {
-			return id
-		}
-		prefix := id[:length]
-		count := 0
-		for _, n := range ws.notes {
-			if strings.HasPrefix(n.ID, prefix) {
-				count++
-				if count > 1 {
-					break
-				}
-			}
-		}
-		if count <= 1 {
-			return prefix
-		}
+	ws.ensureShortIDIndex()
+	if len(id) > 8 && ws.prefix8[id[:8]] <= 1 {
+		return id[:8]
+	}
+	if len(id) > 12 && ws.prefix12[id[:12]] <= 1 {
+		return id[:12]
+	}
+	if len(id) > 16 && ws.prefix16[id[:16]] <= 1 {
+		return id[:16]
 	}
 	return id
 }
@@ -941,7 +983,7 @@ func unwrapScalarValue(raw string) any {
 
 // GetWorkspace returns the full local workspace snapshot (without heavy content_json) for fast UI startup.
 func (s *Service) GetWorkspace(ctx context.Context) (*WorkspaceSnapshotResponse, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1311,20 +1353,27 @@ func buildSearchSnippet(plainText, excerpt string, terms []string) string {
 
 // GetNote fetches one full NoteDetail by exact UUID or unique short prefix.
 func (s *Service) GetNote(ctx context.Context, idOrPrefix string) (*NoteDetail, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
-	note, err := ws.resolveNoteRef(idOrPrefix)
+	noteMeta, err := ws.resolveNoteRef(idOrPrefix)
 	if err != nil {
 		return nil, err
 	}
-	return s.buildNoteDetailWithLinks(ctx, ws, *note)
+	fullNote, err := s.store.GetNote(ctx, noteMeta.ID)
+	if err != nil {
+		return nil, err
+	}
+	if fullNote == nil {
+		return nil, fmt.Errorf("%w: note %q", ErrNotFound, idOrPrefix)
+	}
+	return s.buildNoteDetailWithLinks(ctx, ws, *fullNote)
 }
 
 // ListFolders returns active folders (or all folders when includeDeleted is true).
 func (s *Service) ListFolders(ctx context.Context, includeDeleted bool) ([]FolderInfo, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1333,11 +1382,313 @@ func (s *Service) ListFolders(ctx context.Context, includeDeleted bool) ([]Folde
 
 // ListTags returns all active global tags with note counts.
 func (s *Service) ListTags(ctx context.Context) ([]TagInfo, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return ws.buildTags(), nil
+}
+
+// DeleteTagResult describes a deleted workspace tag and every note it was removed from,
+// allowing callers (such as desktop ToastUndo) to restore the exact prior state in one click.
+type DeleteTagResult struct {
+	TagID           string   `json:"tagId"`
+	Label           string   `json:"label"`
+	Color           string   `json:"color"`
+	AffectedNoteIDs []string `json:"affectedNoteIds"`
+}
+
+// RenameTagResult describes a renamed workspace tag and its affected notes.
+type RenameTagResult struct {
+	OldTagID        string   `json:"oldTagId"`
+	OldLabel        string   `json:"oldLabel"`
+	OldColor        string   `json:"oldColor"`
+	NewTagID        string   `json:"newTagId"`
+	NewLabel        string   `json:"newLabel"`
+	AffectedNoteIDs []string `json:"affectedNoteIds"`
+}
+
+// DeleteTag removes a workspace tag option from the built-in Tags property and strips it
+// from all notes that reference it in a single atomic transaction.
+func (s *Service) DeleteTag(ctx context.Context, tag string) (*DeleteTagResult, error) {
+	clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(tag), "#"))
+	if clean == "" {
+		return nil, &BadRequestError{Message: "tag cannot be empty"}
+	}
+	ws, err := s.loadWorkspaceMetadata(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	optID := ws.resolveTagOptionID(clean)
+	label := clean
+	color := ""
+	if opt, ok := ws.tagOptions[optID]; ok {
+		if strings.TrimSpace(opt.Label) != "" {
+			label = opt.Label
+		}
+		color = opt.Color
+	}
+
+	matchSet := map[string]struct{}{
+		clean: {},
+		optID: {},
+		label: {},
+	}
+	var affected []string
+	seenNote := make(map[string]struct{})
+	for _, n := range ws.notes {
+		if n.DeletedAt != nil {
+			continue
+		}
+		for _, id := range ws.noteTagIDs(n.ID) {
+			if _, hit := matchSet[id]; hit {
+				if _, dup := seenNote[n.ID]; !dup {
+					seenNote[n.ID] = struct{}{}
+					affected = append(affected, n.ID)
+				}
+				break
+			}
+		}
+	}
+
+	nowMs := s.nowMs()
+	err = s.store.WithTx(ctx, func(tx db.Tx) error {
+		def, err := tx.GetPropertyDef(ctx, model.SysPropTagsID)
+		if err != nil {
+			return err
+		}
+		if def != nil {
+			cfg := parsePropertyConfig(def.ConfigJSON)
+			removedOpt := false
+			if cfg.Options != nil {
+				if _, exists := cfg.Options[optID]; exists {
+					delete(cfg.Options, optID)
+					removedOpt = true
+				}
+				for id, o := range cfg.Options {
+					if strings.EqualFold(strings.TrimSpace(o.Label), clean) {
+						delete(cfg.Options, id)
+						removedOpt = true
+					}
+				}
+			}
+			if removedOpt {
+				rawCfg, err := json.Marshal(cfg)
+				if err != nil {
+					return err
+				}
+				def.ConfigJSON = string(rawCfg)
+				def.UpdatedAt = nowMs
+				if err := tx.UpsertPropertyDef(ctx, *def); err != nil {
+					return err
+				}
+			}
+		}
+
+		for _, nid := range affected {
+			if err := mutateNoteTagsTx(ctx, tx, nid, nil, []string{optID, label, clean}, nowMs); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	s.publish("property", model.SysPropTagsID, "update")
+	for _, nid := range affected {
+		s.publish("note", nid, "update")
+	}
+	return &DeleteTagResult{
+		TagID:           optID,
+		Label:           label,
+		Color:           color,
+		AffectedNoteIDs: affected,
+	}, nil
+}
+
+// RestoreTag re-creates a deleted workspace tag option (preserving its color when provided)
+// and re-attaches it to every note in noteIDs in a single atomic transaction.
+func (s *Service) RestoreTag(ctx context.Context, label, color string, noteIDs []string) error {
+	clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(label), "#"))
+	if clean == "" {
+		return &BadRequestError{Message: "tag label cannot be empty"}
+	}
+	nowMs := s.nowMs()
+	err := s.store.WithTx(ctx, func(tx db.Tx) error {
+		ids, err := ensureTagOptionsTx(ctx, tx, []string{clean}, nowMs)
+		if err != nil {
+			return err
+		}
+		if len(ids) > 0 && strings.TrimSpace(color) != "" {
+			if def, err := tx.GetPropertyDef(ctx, model.SysPropTagsID); err == nil && def != nil {
+				cfg := parsePropertyConfig(def.ConfigJSON)
+				if opt, ok := cfg.Options[ids[0]]; ok && opt.Color != color {
+					opt.Color = color
+					cfg.Options[ids[0]] = opt
+					if rawCfg, mErr := json.Marshal(cfg); mErr == nil {
+						def.ConfigJSON = string(rawCfg)
+						def.UpdatedAt = nowMs
+						_ = tx.UpsertPropertyDef(ctx, *def)
+					}
+				}
+			}
+		}
+		for _, nid := range noteIDs {
+			if strings.TrimSpace(nid) == "" {
+				continue
+			}
+			if err := mutateNoteTagsTx(ctx, tx, nid, []string{clean}, nil, nowMs); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	s.publish("property", model.SysPropTagsID, "update")
+	for _, nid := range noteIDs {
+		if strings.TrimSpace(nid) != "" {
+			s.publish("note", nid, "update")
+		}
+	}
+	return nil
+}
+
+// RenameTag renames a workspace tag across the built-in Tags property and every note carrying it,
+// merging cleanly when the target tag name already exists.
+func (s *Service) RenameTag(ctx context.Context, oldTag, newTag string) (*RenameTagResult, error) {
+	oldClean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(oldTag), "#"))
+	newClean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(newTag), "#"))
+	if oldClean == "" || newClean == "" {
+		return nil, &BadRequestError{Message: "tag name cannot be empty"}
+	}
+	ws, err := s.loadWorkspaceMetadata(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	oldOptID := ws.resolveTagOptionID(oldClean)
+	oldLabel := oldClean
+	oldColor := ""
+	if opt, ok := ws.tagOptions[oldOptID]; ok {
+		if strings.TrimSpace(opt.Label) != "" {
+			oldLabel = opt.Label
+		}
+		oldColor = opt.Color
+	}
+
+	newOptID, err := model.TagOptionID(newClean)
+	if err != nil {
+		return nil, &BadRequestError{Message: err.Error()}
+	}
+
+	matchSet := map[string]struct{}{
+		oldClean: {},
+		oldOptID: {},
+		oldLabel: {},
+	}
+	var affected []string
+	seenNote := make(map[string]struct{})
+	for _, n := range ws.notes {
+		if n.DeletedAt != nil {
+			continue
+		}
+		for _, id := range ws.noteTagIDs(n.ID) {
+			if _, hit := matchSet[id]; hit {
+				if _, dup := seenNote[n.ID]; !dup {
+					seenNote[n.ID] = struct{}{}
+					affected = append(affected, n.ID)
+				}
+				break
+			}
+		}
+	}
+
+	nowMs := s.nowMs()
+	err = s.store.WithTx(ctx, func(tx db.Tx) error {
+		if oldOptID == newOptID {
+			// Case-only label update (e.g. "design" -> "Design")
+			def, err := tx.GetPropertyDef(ctx, model.SysPropTagsID)
+			if err != nil {
+				return err
+			}
+			if def != nil {
+				cfg := parsePropertyConfig(def.ConfigJSON)
+				if opt, ok := cfg.Options[oldOptID]; ok {
+					opt.Label = newClean
+					cfg.Options[oldOptID] = opt
+					rawCfg, mErr := json.Marshal(cfg)
+					if mErr != nil {
+						return mErr
+					}
+					def.ConfigJSON = string(rawCfg)
+					def.UpdatedAt = nowMs
+					return tx.UpsertPropertyDef(ctx, *def)
+				}
+			}
+			return nil
+		}
+
+		// Ensure new tag option exists (inheriting old color if newly created).
+		if _, err := ensureTagOptionsTx(ctx, tx, []string{newClean}, nowMs); err != nil {
+			return err
+		}
+		def, err := tx.GetPropertyDef(ctx, model.SysPropTagsID)
+		if err != nil {
+			return err
+		}
+		if def != nil {
+			cfg := parsePropertyConfig(def.ConfigJSON)
+			if cfg.Options != nil {
+				if oldColor != "" {
+					if opt, ok := cfg.Options[newOptID]; ok {
+						// Preserve old color when target tag wasn't already defined in snapshot.
+						if _, existed := ws.tagOptions[newOptID]; !existed {
+							opt.Color = oldColor
+							cfg.Options[newOptID] = opt
+						}
+					}
+				}
+				delete(cfg.Options, oldOptID)
+				rawCfg, mErr := json.Marshal(cfg)
+				if mErr != nil {
+					return mErr
+				}
+				def.ConfigJSON = string(rawCfg)
+				def.UpdatedAt = nowMs
+				if err := tx.UpsertPropertyDef(ctx, *def); err != nil {
+					return err
+				}
+			}
+		}
+
+		for _, nid := range affected {
+			if err := mutateNoteTagsTx(ctx, tx, nid, []string{newClean}, []string{oldOptID, oldLabel, oldClean}, nowMs); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	s.publish("property", model.SysPropTagsID, "update")
+	for _, nid := range affected {
+		s.publish("note", nid, "update")
+	}
+	return &RenameTagResult{
+		OldTagID:        oldOptID,
+		OldLabel:        oldLabel,
+		OldColor:        oldColor,
+		NewTagID:        newOptID,
+		NewLabel:        newClean,
+		AffectedNoteIDs: affected,
+	}, nil
 }
 
 // --- Write Operations: Notes ---
@@ -1464,13 +1815,20 @@ func (s *Service) CreateNote(ctx context.Context, in CreateNoteInput) (*NoteDeta
 
 // UpdateNote patches note fields (title, content_json, projections, pinned, placement, tags, properties).
 func (s *Service) UpdateNote(ctx context.Context, idOrPrefix string, in UpdateNoteInput) (*NoteDetail, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
-	existing, err := ws.resolveNoteRef(idOrPrefix)
+	existingMeta, err := ws.resolveNoteRef(idOrPrefix)
 	if err != nil {
 		return nil, err
+	}
+	existing, err := s.store.GetNote(ctx, existingMeta.ID)
+	if err != nil {
+		return nil, err
+	}
+	if existing == nil {
+		return nil, fmt.Errorf("%w: note %q", ErrNotFound, idOrPrefix)
 	}
 
 	updated := *existing
@@ -1648,10 +2006,10 @@ func (s *Service) UpdateNote(ctx context.Context, idOrPrefix string, in UpdateNo
 		return nil, err
 	}
 
-	if updated.DeletedAt == nil && (effectiveNoteTitle(*existing) != effectiveNoteTitle(updated) ||
+	if updated.DeletedAt == nil && (existing.DeletedAt != nil ||
+		effectiveNoteTitle(*existing) != effectiveNoteTitle(updated) ||
 		!ptrEqual(existing.FolderID, updated.FolderID) ||
-		!ptrEqual(existing.DatabaseID, updated.DatabaseID) ||
-		in.ContentJSON != nil || in.Content != nil) {
+		!ptrEqual(existing.DatabaseID, updated.DatabaseID)) {
 		_, _ = s.ResolvePendingLinksForNote(ctx, updated.ID)
 	}
 

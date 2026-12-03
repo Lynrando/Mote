@@ -27,16 +27,17 @@ type FindMatch struct {
 }
 
 type findReplaceState struct {
-	open          bool
-	withReplace   bool
-	query         string
-	replaceWith   string
-	caseSensitive bool
-	useRegex      bool
-	regexError    string
-	matches       []FindMatch
-	Current       int
-	focusSearch   bool
+	open           bool
+	withReplace    bool
+	query          string
+	replaceWith    string
+	caseSensitive  bool
+	useRegex       bool
+	regexError     string
+	matches        []FindMatch
+	matchesByBlock map[string][]FindMatch
+	Current        int
+	focusSearch    bool
 }
 
 // FindMatchesInDocument searches all text-bearing blocks in doc (recursing through
@@ -126,16 +127,19 @@ func findMatchesInString(blockID, text, query string, caseSensitive bool, re *re
 		return
 	}
 	offset := 0
+	var textRunes []rune
+	runeLen := utf8.RuneCountInString(needle)
 	for offset <= len(haystack)-len(needle) {
 		idx := strings.Index(haystack[offset:], needle)
 		if idx < 0 {
 			break
 		}
+		if textRunes == nil {
+			textRunes = []rune(text)
+		}
 		byteStart := offset + idx
 		byteEnd := byteStart + len(needle)
 		sr := utf8.RuneCountInString(haystack[:byteStart])
-		runeLen := utf8.RuneCountInString(needle)
-		textRunes := []rune(text)
 		if sr < len(textRunes) {
 			er := min(sr+runeLen, len(textRunes))
 			matched := string(textRunes[sr:er])
@@ -156,6 +160,7 @@ func findMatchesInString(blockID, text, query string, caseSensitive bool, re *re
 func (e *BlockEditor) recomputeFindMatches() {
 	if !e.find.open || e.find.query == "" {
 		e.find.matches = nil
+		e.find.matchesByBlock = nil
 		e.find.Current = 0
 		e.find.regexError = ""
 		e.findVersion++
@@ -165,6 +170,7 @@ func (e *BlockEditor) recomputeFindMatches() {
 	if err != nil {
 		e.find.regexError = err.Error()
 		e.find.matches = nil
+		e.find.matchesByBlock = nil
 		e.find.Current = 0
 		e.findVersion++
 		return
@@ -172,9 +178,17 @@ func (e *BlockEditor) recomputeFindMatches() {
 	e.find.regexError = ""
 	e.find.matches = matches
 	if len(matches) == 0 {
+		e.find.matchesByBlock = nil
 		e.find.Current = 0
-	} else if e.find.Current >= len(matches) {
-		e.find.Current = 0
+	} else {
+		byBlock := make(map[string][]FindMatch, min(len(matches), 64))
+		for _, m := range matches {
+			byBlock[m.BlockID] = append(byBlock[m.BlockID], m)
+		}
+		e.find.matchesByBlock = byBlock
+		if e.find.Current >= len(matches) {
+			e.find.Current = 0
+		}
 	}
 	e.findVersion++
 }
@@ -182,6 +196,9 @@ func (e *BlockEditor) recomputeFindMatches() {
 func (e *BlockEditor) matchesForBlock(blockID string) []FindMatch {
 	if !e.find.open || len(e.find.matches) == 0 {
 		return nil
+	}
+	if e.find.matchesByBlock != nil {
+		return e.find.matchesByBlock[blockID]
 	}
 	var out []FindMatch
 	for _, m := range e.find.matches {
@@ -520,12 +537,13 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 									} else if len(e.find.matches) > 0 {
 										countLabel = fmt.Sprintf("%d / %d", e.find.Current+1, len(e.find.matches))
 									}
-									ui.Text(c, countLabel).
-										SingleLine().
-										Shrink(0).
-										Font(theme.MonoFamily()).
-										FontSize(11).
-										TextColor(countCol)
+									ui.Box(c).MinWidth(48).AlignItems(ui.End).Shrink(0).Children(func() {
+										ui.Text(c, countLabel).
+											SingleLine().
+											Font(theme.MonoFamily()).
+											FontSize(11).
+											TextColor(countCol)
+									})
 								})
 						})
 
@@ -587,11 +605,17 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 					})
 
 					if e.find.regexError != "" {
-						ui.Text(c, "Invalid regular expression: "+e.find.regexError).
-							Font(theme.UIFamily()).
-							FontSize(11).
-							TextColor(design.ColorDestructive()).
-							PaddingStart(28)
+						ui.Box(c).
+							Key("find-regex-err").
+							FillWidth().
+							Transition(design.WithMotion(c, design.TransitionCollapse())).
+							Children(func() {
+								ui.Text(c, "Invalid regular expression: "+e.find.regexError).
+									Font(theme.UIFamily()).
+									FontSize(11).
+									TextColor(design.ColorDestructive()).
+									PaddingStart(28)
+							})
 					}
 
 					// Row 2: Replace controls
@@ -676,11 +700,23 @@ func (e *BlockEditor) closeFindReplace() {
 
 // --- 2. Left-Edge Minimal ≡ Outline Trigger (design.GhostButton Tool) & Floating design.Popover TOC ---
 
+func (e *BlockEditor) cachedDocHeadingRefs() []HeadingRef {
+	if e.doc == nil {
+		return nil
+	}
+	if e.cachedHeadingRefsVer == e.docVersion && e.cachedHeadingRefsVer > 0 {
+		return e.cachedHeadingRefs
+	}
+	e.cachedHeadingRefs = ExtractHeadingRefs(e.doc)
+	e.cachedHeadingRefsVer = e.docVersion
+	return e.cachedHeadingRefs
+}
+
 func (e *BlockEditor) renderFloatingToc(c *ui.Context, rootEl ui.Element, props contracts.BlockEditorProps) {
 	if !props.ShowTOC || props.Compact {
 		return
 	}
-	refs := ExtractHeadingRefs(e.doc)
+	refs := e.cachedDocHeadingRefs()
 	if len(refs) == 0 {
 		return
 	}
@@ -810,10 +846,8 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, rootEl ui.Element, props 
 						}
 						btn.Children(func() {
 							fg := design.ColorMutedForeground()
-							weight := 400
 							if active {
 								fg = design.ColorForeground()
-								weight = 600
 							} else if btn.Hovered() {
 								fg = design.ColorAccentForeground()
 							}
@@ -826,7 +860,7 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, rootEl ui.Element, props 
 								MinWidth(0).
 								Font(theme.UIFamily()).
 								FontSize(12.5).
-								FontWeight(weight).
+								FontWeight(500).
 								TextColor(fg)
 						})
 						if btn.Clicked() {

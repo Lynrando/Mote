@@ -211,10 +211,13 @@ func (a *App) renderSettingsView(c *ui.Context) {
 	st := a.settingsUI()
 	sec := normalizeSettingsSectionKey(a.SettingsSection())
 
-	deletedDocs := state.BuildDeletedUnifiedDocs(snap)
-	trashCount := len(deletedDocs) + len(snap.DeletedFolders) + len(snap.DeletedDatabases)
+	trashCount := len(snap.DeletedNotes) + len(snap.DeletedWhiteboards) + len(snap.DeletedFolders) + len(snap.DeletedDatabases)
+	var deletedDocs []state.DocItem
+	if sec == settingsSecTrash {
+		deletedDocs = state.BuildDeletedUnifiedDocs(snap)
+	}
 
-	sc := ui.Scroll(c).Key("settings-scroll-" + sec).Fill()
+	sc := ui.Scroll(c).Key("settings-scroll").Fill()
 	design.ApplyScrollbarCorners(sc, 0, design.ScrollWindowR)
 	sc.Children(func() {
 		ui.Column(c).Key("mote-settings-root").
@@ -227,7 +230,7 @@ func (a *App) renderSettingsView(c *ui.Context) {
 					MaxWidth(settingsContentMaxW).
 					Gap(18).
 					Children(func() {
-						// Header row: "Settings" (24pt bold) on left + 3 clean pill tabs on right
+						// Header row: "Settings" (24pt bold) on left + clean pill tabs on right
 						// (Topbar already provides the single "← Back > Settings" navigation pill.)
 						ui.Row(c).Key("settings-header").
 							FillWidth().
@@ -267,6 +270,7 @@ func (a *App) renderSettingsView(c *ui.Context) {
 											Gap(5).
 											FocusRing(false).
 											Cursor(ui.CursorPointer).
+											Transition(design.WithMotion(c, design.TransitionColors())).
 											OnClick(func() {
 												settingsStateMu.Lock()
 												st.confirmEmptyTrash = false
@@ -280,16 +284,24 @@ func (a *App) renderSettingsView(c *ui.Context) {
 										weight := 500
 										if active {
 											fg = design.ColorForeground()
-											btn.Background(design.ColorSidebarActivePill())
-											if theme.IsGlassSurface() && !theme.Dark() {
-												btn.Border(0.5, design.ColorCardBorder())
-												design.ApplyShadows(btn, design.ShadowXs())
-											}
 										} else if btn.Hovered() {
 											fg = design.ColorForeground()
 											btn.Background(design.ColorWashHover())
 										}
 										btn.Children(func() {
+											if active {
+												pill := ui.Box(c).Key("settings-tab-active-pill").
+													Absolute().Top(0).Right(0).Bottom(0).Left(0).
+													ZIndex(-1).
+													PassThrough().
+													Radius(design.RadiusPill).
+													Background(design.ColorSidebarActivePill()).
+													Transition(design.WithMotion(c, design.TransitionMatchedIndicator("settings-tabs")))
+												if theme.IsGlassSurface() && !theme.Dark() {
+													pill.Border(0.5, design.ColorCardBorder())
+													design.ApplyShadows(pill, design.ShadowXs())
+												}
+											}
 											ui.Text(c, t.label).
 												SingleLine().
 												Font(theme.UIFamily()).
@@ -308,17 +320,22 @@ func (a *App) renderSettingsView(c *ui.Context) {
 								})
 							})
 
-						// Active Settings Card
-						switch sec {
-						case settingsSecShortcuts:
-							a.renderSettingsShortcutsCard(c, snap, st)
-						case settingsSecCLIMCP:
-							a.renderSettingsCLIMCPCard(c)
-						case settingsSecTrash:
-							a.renderSettingsTrashCard(c, snap, deletedDocs, st, trashCount)
-						default:
-							a.renderSettingsAppearanceCard(c, prefs, st)
-						}
+						// Active Settings Card with calm route-fade settle on tab switch
+						ui.Column(c).Key("settings-stage-" + sec).
+							FillWidth().
+							Transition(design.WithMotion(c, design.TransitionRouteFade())).
+							Children(func() {
+								switch sec {
+								case settingsSecShortcuts:
+									a.renderSettingsShortcutsCard(c, snap, st)
+								case settingsSecCLIMCP:
+									a.renderSettingsCLIMCPCard(c)
+								case settingsSecTrash:
+									a.renderSettingsTrashCard(c, snap, deletedDocs, st, trashCount)
+								default:
+									a.renderSettingsAppearanceCard(c, prefs, st)
+								}
+							})
 					})
 			})
 	})
@@ -1104,6 +1121,7 @@ func (a *App) renderSettingsSyncSetupPanel(c *ui.Context, st *settingsViewState,
 		Background(design.ColorSurfaceSubtle()).
 		Border(0.5, design.ColorBorder()).
 		Gap(8).
+		Transition(design.WithMotion(c, design.TransitionCollapse())).
 		Children(func() {
 			renderSyncSetupBody(c, syncSetupCallbacks{
 				keyPrefix:   "settings-sync",
@@ -1140,6 +1158,7 @@ func (a *App) renderSettingsSyncUnlockPanel(c *ui.Context, st *settingsViewState
 		Background(design.ColorSurfaceSubtle()).
 		Border(0.5, design.ColorBorder()).
 		Gap(8).
+		Transition(design.WithMotion(c, design.TransitionCollapse())).
 		Children(func() {
 			renderSyncUnlockBody(c, syncUnlockCallbacks{
 				keyPrefix:   "settings-sync",
@@ -1173,6 +1192,7 @@ func (a *App) renderSettingsSyncChangePassPanel(c *ui.Context, st *settingsViewS
 		Background(design.ColorSurfaceSubtle()).
 		Border(0.5, design.ColorBorder()).
 		Gap(8).
+		Transition(design.WithMotion(c, design.TransitionCollapse())).
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 				design.Icon(c, "lock", 13, design.ColorBrandAccent())
@@ -1913,6 +1933,7 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 							hkEl = ui.ButtonBase(c.Key("settings-qn-hotkey-btn")).
 								Label("Press shortcut…").
 								Height(28).
+								MinWidth(128).
 								Padding(0, 10).
 								Radius(design.SurfaceRadiusControl()).
 								Row().
@@ -1922,6 +1943,7 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 								Border(1, design.ColorBrandAccent()).
 								FocusRing(false).
 								Cursor(ui.CursorPointer).
+								Transition(design.WithMotion(c, design.TransitionColors())).
 								OnClick(func() {
 									settingsStateMu.Lock()
 									st.hotkeyRecording = false
@@ -1949,6 +1971,7 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 							hkEl = ui.ButtonBase(c.Key("settings-qn-hotkey-btn")).
 								Label(btnLabel).
 								Height(28).
+								MinWidth(128).
 								Padding(0, 8).
 								Radius(design.SurfaceRadiusControl()).
 								Row().
@@ -1956,6 +1979,7 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 								Gap(3).
 								FocusRing(false).
 								Cursor(ui.CursorPointer).
+								Transition(design.WithMotion(c, design.TransitionColors())).
 								Tooltip("Click to change (⌫ to remove)").
 								OnClick(func() {
 									settingsStateMu.Lock()
@@ -2085,28 +2109,32 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 				})
 
 			if hkErr != "" {
-				ui.Row(c).Key("settings-qn-hotkey-err").Gap(6).AlignItems(ui.Center).Children(func() {
-					design.Icon(c, "triangle-alert", 12, design.ColorDestructive())
-					ui.Text(c, hkErr).
-						SingleLine().
-						Font(theme.UIFamily()).
-						FontSize(design.TextXS).
-						TextColor(design.ColorDestructive())
-				})
+				ui.Row(c).Key("settings-qn-hotkey-err").Gap(6).AlignItems(ui.Center).
+					Transition(design.WithMotion(c, design.TransitionCollapse())).
+					Children(func() {
+						design.Icon(c, "triangle-alert", 12, design.ColorDestructive())
+						ui.Text(c, hkErr).
+							SingleLine().
+							Font(theme.UIFamily()).
+							FontSize(design.TextXS).
+							TextColor(design.ColorDestructive())
+					})
 			} else if recording {
-				ui.Row(c).Key("settings-qn-hotkey-hint").Gap(5).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "Press a shortcut combination, or").
-						SingleLine().
-						Font(theme.UIFamily()).
-						FontSize(design.TextXS).
-						TextColor(design.ColorMutedForeground())
-					design.Kbd(c, "Esc")
-					ui.Text(c, "to cancel").
-						SingleLine().
-						Font(theme.UIFamily()).
-						FontSize(design.TextXS).
-						TextColor(design.ColorMutedForeground())
-				})
+				ui.Row(c).Key("settings-qn-hotkey-hint").Gap(5).AlignItems(ui.Center).
+					Transition(design.WithMotion(c, design.TransitionCollapse())).
+					Children(func() {
+						ui.Text(c, "Press a shortcut combination, or").
+							SingleLine().
+							Font(theme.UIFamily()).
+							FontSize(design.TextXS).
+							TextColor(design.ColorMutedForeground())
+						design.Kbd(c, "Esc")
+						ui.Text(c, "to cancel").
+							SingleLine().
+							Font(theme.UIFamily()).
+							FontSize(design.TextXS).
+							TextColor(design.ColorMutedForeground())
+					})
 			}
 		})
 }

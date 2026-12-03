@@ -134,6 +134,13 @@ func (c *BitmapCache) Clear() {
 	clear(c.failedAt)
 }
 
+// ClearFailures drops failure cooldowns while retaining immutable SHA-256 bitmaps in memory.
+func (c *BitmapCache) ClearFailures() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	clear(c.failedAt)
+}
+
 // Close cancels pending decodes and waits for in-flight background workers to finish.
 func (c *BitmapCache) Close() {
 	c.mu.Lock()

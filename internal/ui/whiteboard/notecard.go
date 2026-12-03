@@ -449,8 +449,6 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 			continue
 		}
 
-		cv.ensureNoteJSONLoaded(el.NoteID)
-
 		topLeft := WorldToScreen(Point{X: el.X, Y: el.Y}, vp)
 		screenW := float32(el.Width * vp.Zoom)
 		screenH := float32(el.Height * vp.Zoom)
@@ -461,6 +459,8 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 				continue
 			}
 		}
+
+		cv.ensureNoteJSONLoaded(el.NoteID)
 
 		elID := el.ID
 		noteID := el.NoteID
@@ -579,11 +579,13 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 							Height(22).
 							Padding(0, 4).
 							Radius(4).
+							Border(1, ui.Color{}).
 							Row().
 							Justify(ui.Start).
 							AlignItems(ui.Center).
 							FocusRing(false).
 							Cursor(ui.CursorText).
+							Transition(design.WithMotion(c, design.TransitionColors())).
 							OnClick(func() {
 								cv.startNoteCardTitleEdit(elID, title)
 							})
@@ -642,6 +644,7 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 							AlignItems(ui.Center).
 							Justify(ui.Center).
 							Shrink(0)
+						var openFocusedOrHovered bool
 						openWrap.Children(func() {
 							openBtn := design.GhostButton("nc-open-"+elID).
 								Size(design.ButtonXs).
@@ -652,10 +655,13 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 								}).
 								Render(c).
 								Label("Open note: " + title)
-							if !cardHovered && !openBtn.Hovered() && !openBtn.Focused() {
-								openBtn.Opacity(0)
-							}
+							openFocusedOrHovered = openBtn.Hovered() || openBtn.Focused()
 						})
+						openOp := float32(0)
+						if cardHovered || openFocusedOrHovered {
+							openOp = 1
+						}
+						design.AnimateOpacity(c, openWrap, openOp)
 					}
 				})
 

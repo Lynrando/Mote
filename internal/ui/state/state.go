@@ -118,6 +118,11 @@ type AppState struct {
 
 	mu                  sync.RWMutex
 	snapshot            WorkspaceSnapshot
+	noteIdx             map[string]int
+	folderIdx           map[string]int
+	wbIdx               map[string]int
+	dbIdx               map[string]int
+	tplIdx              map[string]int
 	prefs               UIPrefs
 	invalidateListeners map[uint64]func()
 	nextListenerID      uint64
@@ -241,6 +246,50 @@ func (s *AppState) ClearBitmapCache() {
 	}
 }
 
+// ClearBitmapFailures clears negative decode cooldowns while preserving immutable SHA-256 bitmaps.
+func (s *AppState) ClearBitmapFailures() {
+	s.mu.RLock()
+	bc := s.bitmapCache
+	s.mu.RUnlock()
+	if bc != nil {
+		bc.ClearFailures()
+	}
+}
+
+// SnapshotVersion returns the monotonically increasing version of the current WorkspaceSnapshot in O(1).
+func (s *AppState) SnapshotVersion() uint64 {
+	s.mu.RLock()
+	v := s.snapshot.Version
+	s.mu.RUnlock()
+	return v
+}
+
+func (s *AppState) rebuildIndexLocked() {
+	sn := &s.snapshot
+	s.noteIdx = make(map[string]int, len(sn.Notes))
+	for i, n := range sn.Notes {
+		s.noteIdx[n.ID] = i
+	}
+	s.folderIdx = make(map[string]int, len(sn.Folders))
+	for i, f := range sn.Folders {
+		s.folderIdx[f.ID] = i
+	}
+	s.wbIdx = make(map[string]int, len(sn.Whiteboards))
+	for i, wb := range sn.Whiteboards {
+		s.wbIdx[wb.ID] = i
+	}
+	s.dbIdx = make(map[string]int, len(sn.Databases))
+	for i, db := range sn.Databases {
+		if db.DeletedAt == nil {
+			s.dbIdx[db.ID] = i
+		}
+	}
+	s.tplIdx = make(map[string]int, len(sn.Templates))
+	for i, tpl := range sn.Templates {
+		s.tplIdx[tpl.ID] = i
+	}
+}
+
 // Rebind atomically switches AppState to a newly opened workspace (or activates a previously
 // deferred first-run state) without tearing down window invalidation or change subscriptions.
 // Existing broker/SSE background loops are stopped cleanly, services/prefs/history/caches are
@@ -310,6 +359,7 @@ func (s *AppState) Rebind(deps Deps) error {
 	s.prefs = nextPrefs
 	s.history = nextHistory
 	s.bitmapCache = nextBitmapCache
+	s.rebuildIndexLocked()
 	s.mu.Unlock()
 
 	if oldBitmapCache != nil {
@@ -445,7 +495,7 @@ func (s *AppState) Start(parent context.Context) {
 						return
 					}
 					if ev.Entity == "workspace" && ev.Action == "sync" {
-						s.ClearBitmapCache()
+						s.ClearBitmapFailures()
 					}
 					s.notifyChange(ev)
 					s.RefreshAsync()
@@ -785,52 +835,29 @@ func (s *AppState) Refresh(ctx context.Context) error {
 		Loading:            false,
 		LastError:          "",
 	}
+	s.rebuildIndexLocked()
 	s.mu.Unlock()
 
 	s.Invalidate()
 	return nil
 }
 
-// Snapshot returns a race-free copy of the current WorkspaceSnapshot.
+// Snapshot returns the current immutable WorkspaceSnapshot in O(1) with zero slice/map allocations.
+// Callers must treat all returned slices and maps as strictly read-only.
 func (s *AppState) Snapshot() WorkspaceSnapshot {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-
 	snap := s.snapshot
-	snap.Notes = append([]noteops.NoteSummary{}, s.snapshot.Notes...)
-	snap.Folders = append([]noteops.FolderInfo{}, s.snapshot.Folders...)
-	snap.Whiteboards = append([]model.WhiteboardSummary{}, s.snapshot.Whiteboards...)
-	snap.Templates = append([]model.Template{}, s.snapshot.Templates...)
-	snap.NoteTemplates = append([]model.Template{}, s.snapshot.NoteTemplates...)
-	if s.snapshot.Database != nil {
-		cp := *s.snapshot.Database
-		snap.Database = &cp
-	}
-	snap.Databases = append([]model.Database{}, s.snapshot.Databases...)
-	snap.Properties = append([]model.PropertyDefinition{}, s.snapshot.Properties...)
-	snap.PropertyValues = append([]model.NotePropertyValue{}, s.snapshot.PropertyValues...)
-	snap.Views = append([]model.View{}, s.snapshot.Views...)
-	snap.Tags = append([]noteops.TagInfo{}, s.snapshot.Tags...)
-	snap.BacklinkCounts = make(map[string]int, len(s.snapshot.BacklinkCounts))
-	for k, v := range s.snapshot.BacklinkCounts {
-		snap.BacklinkCounts[k] = v
-	}
-	snap.CommentCounts = make(map[string]int, len(s.snapshot.CommentCounts))
-	for k, v := range s.snapshot.CommentCounts {
-		snap.CommentCounts[k] = v
-	}
-	snap.DeletedNotes = append([]noteops.NoteSummary{}, s.snapshot.DeletedNotes...)
-	snap.DeletedFolders = append([]noteops.FolderInfo{}, s.snapshot.DeletedFolders...)
-	snap.DeletedWhiteboards = append([]model.WhiteboardSummary{}, s.snapshot.DeletedWhiteboards...)
-	snap.DeletedDatabases = append([]model.Database{}, s.snapshot.DeletedDatabases...)
+	s.mu.RUnlock()
 	return snap
 }
 
-// Prefs returns a copy of the current UIPrefs.
+// Prefs returns the current immutable UIPrefs in O(1) with zero allocations.
+// Callers must treat returned slices as strictly read-only (use UpdatePrefs to mutate).
 func (s *AppState) Prefs() UIPrefs {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.prefs.Clone()
+	p := s.prefs
+	s.mu.RUnlock()
+	return p
 }
 
 // UpdatePrefs applies mutate to UIPrefs, normalizes and atomically persists to <data_dir>/ui_prefs.json,
@@ -914,33 +941,23 @@ func (s *AppState) IsNavTargetValid(target NavTarget) bool {
 		return true
 	case NavDatabase:
 		if strings.TrimSpace(target.ID) != "" {
-			for _, db := range s.snapshot.Databases {
-				if db.ID == target.ID && db.DeletedAt == nil {
-					return true
-				}
-			}
-			return false
+			_, ok := s.dbIdx[target.ID]
+			return ok
 		}
 		return s.snapshot.Database != nil || len(s.snapshot.Databases) > 0
 	case NavNote:
-		for _, n := range s.snapshot.Notes {
-			if n.ID == target.ID && n.DeletedAt == nil {
-				return true
-			}
+		if idx, ok := s.noteIdx[target.ID]; ok && idx < len(s.snapshot.Notes) {
+			return s.snapshot.Notes[idx].DeletedAt == nil
 		}
 		return false
 	case NavFolder:
-		for _, f := range s.snapshot.Folders {
-			if f.ID == target.ID && f.DeletedAt == nil {
-				return true
-			}
+		if idx, ok := s.folderIdx[target.ID]; ok && idx < len(s.snapshot.Folders) {
+			return s.snapshot.Folders[idx].DeletedAt == nil
 		}
 		return false
 	case NavWhiteboard:
-		for _, wb := range s.snapshot.Whiteboards {
-			if wb.ID == target.ID && wb.DeletedAt == nil {
-				return true
-			}
+		if idx, ok := s.wbIdx[target.ID]; ok && idx < len(s.snapshot.Whiteboards) {
+			return s.snapshot.Whiteboards[idx].DeletedAt == nil
 		}
 		return false
 	default:
@@ -948,26 +965,22 @@ func (s *AppState) IsNavTargetValid(target NavTarget) bool {
 	}
 }
 
-// FindNote looks up an active note summary by ID.
+// FindNote looks up an active note summary by ID in O(1).
 func (s *AppState) FindNote(id string) (noteops.NoteSummary, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for _, n := range s.snapshot.Notes {
-		if n.ID == id {
-			return n, true
-		}
+	if idx, ok := s.noteIdx[id]; ok && idx < len(s.snapshot.Notes) {
+		return s.snapshot.Notes[idx], true
 	}
 	return noteops.NoteSummary{}, false
 }
 
-// FindFolder looks up an active folder by ID.
+// FindFolder looks up an active folder by ID in O(1).
 func (s *AppState) FindFolder(id string) (noteops.FolderInfo, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for _, f := range s.snapshot.Folders {
-		if f.ID == id {
-			return f, true
-		}
+	if idx, ok := s.folderIdx[id]; ok && idx < len(s.snapshot.Folders) {
+		return s.snapshot.Folders[idx], true
 	}
 	return noteops.FolderInfo{}, false
 }
@@ -983,17 +996,34 @@ func (s *AppState) PatchNotePropertyValues(pvs ...model.NotePropertyValue) {
 	s.mu.Lock()
 	next := make([]model.NotePropertyValue, len(s.snapshot.PropertyValues), len(s.snapshot.PropertyValues)+len(pvs))
 	copy(next, s.snapshot.PropertyValues)
-	for _, pv := range pvs {
-		replaced := false
-		for i := range next {
-			if next[i].NoteID == pv.NoteID && next[i].PropertyID == pv.PropertyID {
-				next[i] = pv
-				replaced = true
-				break
+	if len(pvs) > 4 {
+		type pvKey struct{ noteID, propID string }
+		idxMap := make(map[pvKey]int, len(next))
+		for i, cur := range next {
+			idxMap[pvKey{cur.NoteID, cur.PropertyID}] = i
+		}
+		for _, pv := range pvs {
+			k := pvKey{pv.NoteID, pv.PropertyID}
+			if idx, ok := idxMap[k]; ok {
+				next[idx] = pv
+			} else {
+				idxMap[k] = len(next)
+				next = append(next, pv)
 			}
 		}
-		if !replaced {
-			next = append(next, pv)
+	} else {
+		for _, pv := range pvs {
+			replaced := false
+			for i := range next {
+				if next[i].NoteID == pv.NoteID && next[i].PropertyID == pv.PropertyID {
+					next[i] = pv
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				next = append(next, pv)
+			}
 		}
 	}
 	s.snapshot.PropertyValues = next
@@ -1009,38 +1039,32 @@ func (s *AppState) PatchNotePropertyValues(pvs ...model.NotePropertyValue) {
 	}
 }
 
-// FindWhiteboard looks up an active whiteboard summary by ID.
+// FindWhiteboard looks up an active whiteboard summary by ID in O(1).
 func (s *AppState) FindWhiteboard(id string) (model.WhiteboardSummary, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for _, wb := range s.snapshot.Whiteboards {
-		if wb.ID == id {
-			return wb, true
-		}
+	if idx, ok := s.wbIdx[id]; ok && idx < len(s.snapshot.Whiteboards) {
+		return s.snapshot.Whiteboards[idx], true
 	}
 	return model.WhiteboardSummary{}, false
 }
 
-// FindDatabase looks up an active Collection (Database) by ID.
+// FindDatabase looks up an active Collection (Database) by ID in O(1).
 func (s *AppState) FindDatabase(id string) (model.Database, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for _, db := range s.snapshot.Databases {
-		if db.ID == id && db.DeletedAt == nil {
-			return db, true
-		}
+	if idx, ok := s.dbIdx[id]; ok && idx < len(s.snapshot.Databases) {
+		return s.snapshot.Databases[idx], true
 	}
 	return model.Database{}, false
 }
 
-// FindTemplate looks up a workspace template by ID.
+// FindTemplate looks up a workspace template by ID in O(1).
 func (s *AppState) FindTemplate(id string) (model.Template, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for _, tpl := range s.snapshot.Templates {
-		if tpl.ID == id {
-			return tpl, true
-		}
+	if idx, ok := s.tplIdx[id]; ok && idx < len(s.snapshot.Templates) {
+		return s.snapshot.Templates[idx], true
 	}
 	return model.Template{}, false
 }

@@ -703,7 +703,7 @@ func Run(opts Options) error {
 			logger.Debug("failed to set main window icon", "error", err)
 		}
 		unsubInv := appState.AddInvalidateListener(func() {
-			if !w.IsDestroyed() {
+			if !w.IsDestroyed() && w.IsVisible() {
 				w.Invalidate()
 			}
 		})
@@ -804,7 +804,7 @@ func Run(opts Options) error {
 			logger.Debug("failed to set quick note window icon", "error", err)
 		}
 		unsubInv := appState.AddInvalidateListener(func() {
-			if !w.IsDestroyed() {
+			if !w.IsDestroyed() && w.IsVisible() {
 				w.Invalidate()
 			}
 		})

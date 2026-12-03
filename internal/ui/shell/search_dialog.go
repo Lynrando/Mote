@@ -685,8 +685,8 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 
 					design.Separator(c)
 
-					// Scrollable results area
-					sc := ui.Scroll(c).Key("search-results-scroll").FillWidth().MaxHeight(360).TrackScroll(&a.searchScroll)
+					// Scrollable results area (fixed height so typing never jumps the dialog vertically)
+					sc := ui.Scroll(c).Key("search-results-scroll").FillWidth().Height(340).TrackScroll(&a.searchScroll)
 					design.ApplyScrollbar(sc, 0)
 					sc.Children(func() {
 						ui.Column(c).FillWidth().Gap(2).Children(func() {

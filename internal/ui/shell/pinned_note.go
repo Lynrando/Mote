@@ -219,6 +219,7 @@ func (s *PinnedNoteSession) applyLoadedDetail(detail *noteops.NoteDetail, setEdi
 func (s *PinnedNoteSession) invalidate() {
 	if s.hooks.Invalidate != nil {
 		s.hooks.Invalidate()
+		return
 	}
 	if s.st != nil {
 		s.st.Invalidate()

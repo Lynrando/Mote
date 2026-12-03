@@ -140,6 +140,11 @@ type App struct {
 	sbTreeSearchFocus   bool
 	sbSortMode          string // independent from prefs.HomeSortMode
 	localServerURL      string // optional runtime local HTTP/MCP base URL (defaults to http://127.0.0.1:5230)
+	wsIdx               *workspaceIndex
+	colUI               *collectionViewState
+	frameSnap           state.WorkspaceSnapshot
+	framePrefs          state.UIPrefs
+	hasFrameSnap        bool
 	sbSortMenuOpen      bool
 	sbSortMenuRect      ui.Rect
 	sbAddMenuOpen       bool
@@ -1533,6 +1538,9 @@ func (a *App) MainView(c *ui.Context) {
 
 	prefs := a.st.Prefs()
 	snap := a.st.Snapshot()
+	a.frameSnap = snap
+	a.framePrefs = prefs
+	a.hasFrameSnap = true
 
 	// Synchronize internal/theme state (dark mode, opaque window, UI font scale, glass vibrancy).
 	a.st.ApplyTheme(c)
@@ -1553,8 +1561,12 @@ func (a *App) MainView(c *ui.Context) {
 
 	target := a.st.History().Current()
 	refreshTarget := func() {
-		snap = a.st.Snapshot()
+		if a.st.SnapshotVersion() != snap.Version {
+			snap = a.st.Snapshot()
+			a.frameSnap = snap
+		}
 		prefs = a.st.Prefs()
+		a.framePrefs = prefs
 		target = a.st.History().Current()
 		if !target.Equal(a.lastNavTarget) {
 			a.syncAfterNav(target)

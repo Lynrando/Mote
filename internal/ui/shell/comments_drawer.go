@@ -486,6 +486,7 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 							AlignItems(ui.Center).
 							FocusRing(false).
 							Cursor(ui.CursorPointer).
+							Transition(design.WithMotion(c, design.TransitionColors())).
 							OnClick(func() {
 								a.closeNoteTagEditor()
 								a.pageCommentComposerOpen = true
@@ -1290,6 +1291,7 @@ func renderTopBarCommentsBtn(c *ui.Context, a *App, snap state.WorkspaceSnapshot
 			AlignItems(ui.Center).
 			FocusRing(false).
 			Cursor(ui.CursorPointer).
+			Transition(design.WithMotion(c, design.TransitionColors())).
 			OnClick(func() {
 				a.ToggleCommentsDrawer()
 			})

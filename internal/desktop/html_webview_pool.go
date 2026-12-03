@@ -338,6 +338,7 @@ type htmlSnapshotEntry struct {
 type htmlLiveSlot struct {
 	slotKey        string
 	wv             *mygo.WebView
+	lastRawHTML    string
 	htmlHash       [32]byte
 	widthBucket    int
 	dark           bool
@@ -510,6 +511,7 @@ func (p *HTMLBlockPool) Close() {
 	p.mu.Lock()
 	p.closed = true
 	clear(p.snapshots)
+	clear(p.heights)
 	p.mu.Unlock()
 	p.DestroyAllLive()
 }
@@ -578,10 +580,7 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 		return false
 	}
 
-	hash := sha256.Sum256([]byte(rawHTML))
 	wBucket := widthToBucket(width)
-	hKey := htmlHeightKey{htmlHash: hash, widthBucket: wBucket}
-	sKey := htmlSnapshotKey{htmlHash: hash, widthBucket: wBucket, dark: dark}
 
 	p.mu.Lock()
 	if p.closed {
@@ -595,20 +594,51 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 		p.idleTimer = nil
 	}
 
+	// Fast-path content hash reuse: avoid copying and SHA-256 hashing unchanged rawHTML every frame.
+	var hash [32]byte
+	if sl, ok := p.slots[slotKey]; ok && sl != nil && sl.lastRawHTML == rawHTML {
+		hash = sl.htmlHash
+	} else {
+		p.mu.Unlock()
+		hash = sha256.Sum256([]byte(rawHTML))
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			return false
+		}
+	}
+	hKey := htmlHeightKey{htmlHash: hash, widthBucket: wBucket}
+	sKey := htmlSnapshotKey{htmlHash: hash, widthBucket: wBucket, dark: dark}
+
 	// Determine layout height (cached ResizeObserver measurement or pure-Go initial estimate).
 	h, hasH := p.heights[hKey]
 	if !hasH || h < htmlMinHeightDIP {
+		p.mu.Unlock()
 		est := float32(tiptap.SummarizeHTMLBlock(rawHTML).EstimatedHeight)
 		if est < htmlMinHeightDIP {
 			est = 80
 		}
 		h = est
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			return false
+		}
+		if len(p.heights) > 256 {
+			clear(p.heights)
+		}
+		if existing, ok := p.heights[hKey]; !ok || existing < htmlMinHeightDIP {
+			p.heights[hKey] = h
+		} else {
+			h = existing
+		}
 	}
 
 	// 1. Existing live slot hit.
 	if sl, ok := p.slots[slotKey]; ok && sl.wv != nil && !sl.wv.IsDestroyed() {
 		sl.lastFrame = curFrame
 		sl.lastUsedAt = time.Now()
+		sl.lastRawHTML = rawHTML
 		needReload := sl.htmlHash != hash
 		needTheme := !needReload && sl.dark != dark
 		sl.widthBucket = wBucket
@@ -717,6 +747,7 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 	sl := &htmlLiveSlot{
 		slotKey:     slotKey,
 		wv:          wv,
+		lastRawHTML: rawHTML,
 		htmlHash:    hash,
 		widthBucket: wBucket,
 		dark:        dark,

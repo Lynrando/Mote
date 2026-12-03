@@ -94,6 +94,7 @@ type Button struct {
 	still        bool
 	keepFocus    bool
 	width        float32
+	minWidth     float32
 	height       float32
 	customPadX   bool
 	padXVal      float32
@@ -140,6 +141,7 @@ func (b *Button) Accent() *Button                      { b.accent = true; return
 func (b *Button) Still() *Button                       { b.still = true; return b }
 func (b *Button) KeepFocus() *Button                   { b.keepFocus = true; return b }
 func (b *Button) Width(w float32) *Button              { b.width = w; return b }
+func (b *Button) MinWidth(w float32) *Button           { b.minWidth = w; return b }
 func (b *Button) Height(h float32) *Button             { b.height = h; return b }
 func (b *Button) PaddingX(px float32) *Button          { b.customPadX = true; b.padXVal = px; return b }
 func (b *Button) Gap(g float32) *Button                { b.customGap = true; b.gapVal = g; return b }
@@ -252,6 +254,9 @@ func (b *Button) Render(c *ui.Context) ui.Element {
 		el.Width(b.width)
 	} else if square {
 		el.Width(h)
+	}
+	if b.minWidth > 0 {
+		el.MinWidth(b.minWidth)
 	}
 
 	if b.customPadX {

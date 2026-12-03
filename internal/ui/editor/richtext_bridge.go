@@ -77,6 +77,8 @@ type blockRichState struct {
 	syncedVer       uint64
 	darkCached      bool
 	spansVersion    int
+	hadCommentMarks bool
+	hadFindMatches  bool
 	estH            float32
 	estW            float32
 	estFontSize     float32
@@ -268,7 +270,7 @@ func makeInlineMathAttachmentWithReg(reg *inlineRegistry, key, latex string) *ri
 		}
 	}
 
-	box, _ := renderers.LayoutMath(trimmed, 15, false)
+	box, _ := renderers.LayoutMathCached(trimmed, 15, false)
 	w := max(float32(12), min(float32(420), box.Width+6))
 	// Split total vertical extent into baseline-relative ascent (ObjectHeight) and descent
 	// (ObjectDescent) so surrounding body text and task checkboxes stay on the exact same

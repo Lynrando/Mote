@@ -171,14 +171,142 @@ func (a *App) removeNoteTagWithUndo(noteID, tagName string) {
 	})
 }
 
+// deleteWorkspaceTagWithUndo deletes tagName from the workspace Tags property and all
+// notes carrying it, navigating back to Tags Index if currently viewing that tag,
+// and offers a one-click ToastUndo that restores the tag and re-attaches it to every note.
+func (a *App) deleteWorkspaceTagWithUndo(tagName string) {
+	ops := a.st.NoteOps()
+	tag := strings.TrimSpace(strings.TrimLeft(tagName, "#"))
+	if ops == nil || tag == "" {
+		return
+	}
+	ctx := context.Background()
+	res, err := ops.DeleteTag(ctx, tag)
+	if err != nil {
+		a.ToastError("Failed to delete tag", err.Error())
+		return
+	}
+
+	// Keep in-memory activeNote in sync if it held the deleted tag.
+	a.mu.Lock()
+	if a.activeNote != nil && len(a.activeNote.Tags) > 0 {
+		next := make([]string, 0, len(a.activeNote.Tags))
+		for _, existing := range a.activeNote.Tags {
+			if !strings.EqualFold(strings.TrimSpace(existing), res.Label) && !strings.EqualFold(strings.TrimSpace(existing), tag) {
+				next = append(next, existing)
+			}
+		}
+		a.activeNote.Tags = next
+	}
+	a.mu.Unlock()
+
+	_ = a.st.Refresh(ctx)
+	cur := a.CurrentTarget()
+	if cur.Kind == state.NavTag && (strings.EqualFold(cur.ID, res.Label) || strings.EqualFold(cur.ID, tag)) {
+		a.OpenTags()
+	}
+
+	label := res.Label
+	color := res.Color
+	affected := append([]string(nil), res.AffectedNoteIDs...)
+	a.ToastUndo("Deleted #"+label, func() {
+		uCtx := context.Background()
+		if uErr := ops.RestoreTag(uCtx, label, color, affected); uErr != nil {
+			a.ToastError("Failed to restore tag", uErr.Error())
+			return
+		}
+		a.mu.Lock()
+		if a.activeNote != nil {
+			for _, nid := range affected {
+				if nid == a.activeNote.ID {
+					has := false
+					for _, ex := range a.activeNote.Tags {
+						if strings.EqualFold(ex, label) {
+							has = true
+							break
+						}
+					}
+					if !has {
+						a.activeNote.Tags = append(a.activeNote.Tags, label)
+					}
+					break
+				}
+			}
+		}
+		a.mu.Unlock()
+		_ = a.st.Refresh(uCtx)
+		a.st.Invalidate()
+	})
+}
+
+// renameWorkspaceTagWithUndo renames oldTag to newTag across the workspace with 1-click Undo.
+func (a *App) renameWorkspaceTagWithUndo(oldTag, newTag string) bool {
+	ops := a.st.NoteOps()
+	oldClean := strings.TrimSpace(strings.TrimLeft(oldTag, "#"))
+	newClean := strings.TrimSpace(strings.TrimLeft(newTag, "#"))
+	if ops == nil || oldClean == "" || newClean == "" || oldClean == newClean {
+		return false
+	}
+	ctx := context.Background()
+	res, err := ops.RenameTag(ctx, oldClean, newClean)
+	if err != nil {
+		a.ToastError("Failed to rename tag", err.Error())
+		return false
+	}
+
+	// Keep in-memory activeNote in sync if it held the renamed tag.
+	a.mu.Lock()
+	if a.activeNote != nil && len(a.activeNote.Tags) > 0 {
+		hasNew := false
+		for _, ex := range a.activeNote.Tags {
+			if strings.EqualFold(strings.TrimSpace(ex), res.NewLabel) && !strings.EqualFold(strings.TrimSpace(ex), res.OldLabel) {
+				hasNew = true
+				break
+			}
+		}
+		next := make([]string, 0, len(a.activeNote.Tags))
+		for _, ex := range a.activeNote.Tags {
+			if strings.EqualFold(strings.TrimSpace(ex), res.OldLabel) {
+				if !hasNew {
+					next = append(next, res.NewLabel)
+					hasNew = true
+				}
+				continue
+			}
+			next = append(next, ex)
+		}
+		a.activeNote.Tags = next
+	}
+	a.mu.Unlock()
+
+	_ = a.st.Refresh(ctx)
+	cur := a.CurrentTarget()
+	if cur.Kind == state.NavTag && strings.EqualFold(cur.ID, res.OldLabel) {
+		a.OpenTag(res.NewLabel)
+	}
+
+	oldLbl := res.OldLabel
+	newLbl := res.NewLabel
+	a.ToastUndo(fmt.Sprintf("Renamed #%s to #%s", oldLbl, newLbl), func() {
+		uCtx := context.Background()
+		if _, uErr := ops.RenameTag(uCtx, newLbl, oldLbl); uErr != nil {
+			a.ToastError("Failed to undo rename", uErr.Error())
+			return
+		}
+		_ = a.st.Refresh(uCtx)
+		if cCur := a.CurrentTarget(); cCur.Kind == state.NavTag && strings.EqualFold(cCur.ID, newLbl) {
+			a.OpenTag(oldLbl)
+		}
+		a.st.Invalidate()
+	})
+	return true
+}
+
 func (a *App) resolveTagColors(snap state.WorkspaceSnapshot, label string) (bg, fg, dot ui.Color) {
 	norm := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(label), "#"))
 	hint := ""
-	for _, ti := range snap.Tags {
-		if strings.ToLower(strings.TrimSpace(ti.Label)) == norm {
-			hint = ti.Color
-			break
-		}
+	if ti, ok := a.workspaceIdx(snap).tagByLower[norm]; ok {
+		hint = ti.Color
 	}
 	return design.TagColors(label, hint)
 }
@@ -590,7 +718,8 @@ func (a *App) renderNoteTagSuggestOverlay(c *ui.Context, snap state.WorkspaceSna
 			Gap(2).
 			Radius(design.SurfaceRadiusPopover()).
 			Background(design.ColorPopover()).
-			Border(0.5, design.ColorBorder())
+			Border(0.5, design.ColorBorder()).
+			Transition(design.WithMotion(c, design.TransitionPopover()))
 		design.ApplyShadows(pop, design.ShadowPopover())
 
 		clickedRow := false
@@ -615,6 +744,7 @@ func (a *App) renderNoteTagSuggestOverlay(c *ui.Context, snap state.WorkspaceSna
 					Gap(8).
 					FocusRing(false).
 					Cursor(ui.CursorPointer).
+					Transition(design.WithMotion(c, design.TransitionColors())).
 					OnClick(func() {
 						clickedRow = true
 						noteTagsStateMu.Lock()
@@ -698,7 +828,9 @@ func (a *App) renderCompactTagPills(
 	}
 
 	var snap state.WorkspaceSnapshot
-	if a.st != nil {
+	if a.hasFrameSnap {
+		snap = a.frameSnap
+	} else if a.st != nil {
 		snap = a.st.Snapshot()
 	}
 

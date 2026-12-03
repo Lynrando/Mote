@@ -223,7 +223,7 @@ func Switch(c *ui.Context, id string, on bool, opts ...SwitchOption) ui.Element 
 		target = 1
 	}
 	t := target
-	if id != "" {
+	if id != "" && (c == nil || (!c.Preferences().ReduceMotion && !c.Instant())) {
 		t = el.AnimateWith("switch-slide", target, switchSlideDuration, ui.EaseOut)
 	}
 

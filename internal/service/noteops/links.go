@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strings"
 
@@ -43,7 +44,7 @@ type NoteBacklinksResult struct {
 // GetBacklinks returns incoming backlinks (from active notes only) and outgoing links
 // for the note identified by exact UUID or unique short prefix.
 func (s *Service) GetBacklinks(ctx context.Context, idOrPrefix string) (*NoteBacklinksResult, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -56,13 +57,31 @@ func (s *Service) GetBacklinks(ctx context.Context, idOrPrefix string) (*NoteBac
 
 // GetNoteHeadings extracts all non-empty H1-H4 and Toggle H1-H4 headings from a note in document order.
 func (s *Service) GetNoteHeadings(ctx context.Context, idOrPrefix string) ([]tiptap.HeadingItem, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ref := strings.TrimSpace(idOrPrefix)
+	if ref == "" {
+		return nil, fmt.Errorf("%w: note %q", ErrNotFound, idOrPrefix)
+	}
+	// Fast path: direct single-row lookup by exact ID avoids dumping the full workspace.
+	note, err := s.store.GetNote(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
-	note, err := ws.resolveNoteRef(idOrPrefix)
-	if err != nil {
-		return nil, err
+	if note == nil {
+		ws, err := s.loadWorkspaceMetadata(ctx)
+		if err != nil {
+			return nil, err
+		}
+		meta, err := ws.resolveNoteRef(ref)
+		if err != nil {
+			return nil, err
+		}
+		note, err = s.store.GetNote(ctx, meta.ID)
+		if err != nil {
+			return nil, err
+		}
+		if note == nil {
+			return nil, fmt.Errorf("%w: note %q", ErrNotFound, idOrPrefix)
+		}
 	}
 	headings := tiptap.ExtractHeadings(note.ContentJSON)
 	if headings == nil {

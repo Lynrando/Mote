@@ -572,8 +572,9 @@ func (a *App) renderFolderCard(
 	itemKey := state.FolderManualOrderKey(f.ID)
 	batchMode := hs.batchMode
 	selected := batchMode && hs.selectedKeys[itemKey]
-	totalItems := state.FolderItemCount(snap, f.ID)
-	peekDocs := collectFolderPeekDocs(node, folderPaperSlots)
+	idx := a.workspaceIdx(snap)
+	totalItems := idx.folderCounts[f.ID]
+	peekDocs := idx.peekDocsForFolder(node, folderPaperSlots)
 	dark := theme.Dark()
 
 	// Nested native drag-and-drop targets (notes, whiteboards, and child folders).

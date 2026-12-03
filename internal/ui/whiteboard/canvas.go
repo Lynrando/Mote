@@ -2,6 +2,8 @@ package whiteboard
 
 import (
 	"fmt"
+	"image"
+	"image/color"
 	"math"
 	"net/http"
 	"os"
@@ -587,7 +589,13 @@ func (cv *Canvas) Render(c *ui.Context, props contracts.WhiteboardProps) {
 	// Drain any async uploaded image elements from file picker.
 	cv.drainPendingUploads()
 
-	notesByID := buildNotesIndex(cv.deps)
+	var notesByID map[string]noteops.NoteSummary
+	for i := range cv.scene.Elements {
+		if cv.scene.Elements[i].Type == ElementNoteCard {
+			notesByID = buildNotesIndex(cv.deps)
+			break
+		}
+	}
 	loadErr := cv.LoadError()
 
 	if props.Embedded {
@@ -2750,7 +2758,110 @@ func imageElementDimensions(nw, nh *int) (float64, float64) {
 
 // --- GPU Painting Pipeline (shared by live canvas, embedded preview, and 2× PNG export!) ---
 
+type dotGridTileKey struct {
+	spacingHalf int
+	dotRadTenth int
+	col         ui.Color
+	scaleInt    int
+}
+
+type dotGridTileEntry struct {
+	bmp     *ui.Bitmap
+	spacing float64
+	tileW   float32
+	tileH   float32
+}
+
+var (
+	dotGridTileMu    sync.RWMutex
+	dotGridTileCache = make(map[dotGridTileKey]dotGridTileEntry, 16)
+)
+
+const dotGridTileDots = 12
+
+func getDotGridTile(spacing float64, dotRadius float32, col ui.Color, scale float32) dotGridTileEntry {
+	if scale < 1 {
+		scale = 1
+	} else if scale > 2 {
+		scale = 2
+	}
+	scaleInt := int(math.Round(float64(scale)))
+	if scaleInt < 1 {
+		scaleInt = 1
+	}
+	spacingHalf := max(24, int(math.Round(spacing*2)))
+	qSpacing := float64(spacingHalf) / 2.0
+	dotRadTenth := max(8, int(math.Round(float64(dotRadius)*10)))
+	qRad := float64(dotRadTenth) / 10.0
+
+	key := dotGridTileKey{
+		spacingHalf: spacingHalf,
+		dotRadTenth: dotRadTenth,
+		col:         col,
+		scaleInt:    scaleInt,
+	}
+	dotGridTileMu.RLock()
+	if ent, ok := dotGridTileCache[key]; ok {
+		dotGridTileMu.RUnlock()
+		return ent
+	}
+	dotGridTileMu.RUnlock()
+
+	tileW := qSpacing * dotGridTileDots
+	tileH := qSpacing * dotGridTileDots
+	pxW := max(1, int(math.Round(tileW*float64(scaleInt))))
+	pxH := max(1, int(math.Round(tileH*float64(scaleInt))))
+	img := image.NewNRGBA(image.Rect(0, 0, pxW, pxH))
+
+	rPx := qRad * float64(scaleInt)
+	stepPx := qSpacing * float64(scaleInt)
+	aa := 0.75
+	for gy := 0; gy < dotGridTileDots; gy++ {
+		cy := (float64(gy) + 0.5) * stepPx
+		y0 := max(0, int(math.Floor(cy-rPx-1)))
+		y1 := min(pxH-1, int(math.Ceil(cy+rPx+1)))
+		for gx := 0; gx < dotGridTileDots; gx++ {
+			cx := (float64(gx) + 0.5) * stepPx
+			x0 := max(0, int(math.Floor(cx-rPx-1)))
+			x1 := min(pxW-1, int(math.Ceil(cx+rPx+1)))
+			for py := y0; py <= y1; py++ {
+				dy := (float64(py) + 0.5) - cy
+				for px := x0; px <= x1; px++ {
+					dx := (float64(px) + 0.5) - cx
+					dist := math.Hypot(dx, dy)
+					cov := clampFloat((rPx+aa*0.5-dist)/aa, 0, 1)
+					if cov <= 0 {
+						continue
+					}
+					a := uint8(math.Round(float64(col.A) * cov))
+					if a == 0 {
+						continue
+					}
+					img.SetNRGBA(px, py, color.NRGBA{R: col.R, G: col.G, B: col.B, A: a})
+				}
+			}
+		}
+	}
+
+	ent := dotGridTileEntry{
+		bmp:     ui.NewBitmap(img),
+		spacing: qSpacing,
+		tileW:   float32(tileW),
+		tileH:   float32(tileH),
+	}
+	dotGridTileMu.Lock()
+	if len(dotGridTileCache) >= 32 {
+		clear(dotGridTileCache)
+	}
+	dotGridTileCache[key] = ent
+	dotGridTileMu.Unlock()
+	return ent
+}
+
 func drawDotGrid(p *ui.Painter, r ui.Rect, vp Viewport, pal BoardPalette) {
+	if r.W <= 0 || r.H <= 0 || pal.CanvasDot.A == 0 {
+		return
+	}
 	z := ClampZoom(vp.Zoom)
 	spacing := GridSize * z
 	for spacing < 12 {
@@ -2761,24 +2872,124 @@ func drawDotGrid(p *ui.Painter, r ui.Rect, vp Viewport, pal BoardPalette) {
 	}
 
 	dotRadius := float32(math.Max(0.9, math.Min(1.6, 1.15*math.Sqrt(z))))
-	dotSize := dotRadius * 2
+	tile := getDotGridTile(spacing, dotRadius, pal.CanvasDot, p.Scale())
+	effSpacing := tile.spacing
 
-	ox := math.Mod(vp.X, spacing)
+	ox := math.Mod(vp.X, effSpacing)
 	if ox < 0 {
-		ox += spacing
+		ox += effSpacing
 	}
-	oy := math.Mod(vp.Y, spacing)
+	oy := math.Mod(vp.Y, effSpacing)
 	if oy < 0 {
-		oy += spacing
+		oy += effSpacing
 	}
 
-	for y := oy; y < float64(r.H); y += spacing {
-		py := r.Y + float32(y) - dotRadius
-		for x := ox; x < float64(r.W); x += spacing {
-			px := r.X + float32(x) - dotRadius
-			p.Fill(ui.Rect{X: px, Y: py, W: dotSize, H: dotSize}, pal.CanvasDot, dotRadius)
+	startX := r.X + float32(ox-effSpacing*0.5)
+	startY := r.Y + float32(oy-effSpacing*0.5)
+	endX := r.X + r.W
+	endY := r.Y + r.H
+
+	p.Clip(r, 0, func() {
+		for y := startY; y < endY; y += tile.tileH {
+			for x := startX; x < endX; x += tile.tileW {
+				p.Image(tile.bmp, ui.Rect{X: x, Y: y, W: tile.tileW, H: tile.tileH}, ui.Contain)
+			}
+		}
+	})
+}
+
+type penPathCacheKey struct {
+	id         string
+	count      int
+	strokeW100 int
+	hash       uint64
+}
+
+var (
+	penPathCacheMu sync.RWMutex
+	penPathCache   = make(map[penPathCacheKey]*ui.Path, 128)
+)
+
+func hashPenPoints(pts []PenPoint) uint64 {
+	var h uint64 = 14695981039346656037
+	const prime uint64 = 1099511628211
+	for _, pt := range pts {
+		h ^= math.Float64bits(pt.X)
+		h *= prime
+		h ^= math.Float64bits(pt.Y)
+		h *= prime
+		if pt.HasPressure {
+			h ^= math.Float64bits(pt.Pressure) | 1
+			h *= prime
 		}
 	}
+	return h
+}
+
+func cachedElementPenPath(el Element) *ui.Path {
+	key := penPathCacheKey{
+		id:         el.ID,
+		count:      len(el.Points),
+		strokeW100: int(math.Round(el.StrokeWidth * 100)),
+		hash:       hashPenPoints(el.Points),
+	}
+	penPathCacheMu.RLock()
+	if path, ok := penPathCache[key]; ok {
+		penPathCacheMu.RUnlock()
+		return path
+	}
+	penPathCacheMu.RUnlock()
+
+	outline := GetElementPenOutline(el)
+	var path *ui.Path
+	if len(outline) >= 3 {
+		path = BuildPenPath(outline, 0, 0)
+	}
+	penPathCacheMu.Lock()
+	if len(penPathCache) >= 512 {
+		clear(penPathCache)
+	}
+	penPathCache[key] = path
+	penPathCacheMu.Unlock()
+	return path
+}
+
+func quantizeImageMaxSide(raw float64) int {
+	side := int(math.Ceil(raw))
+	switch {
+	case side <= 256:
+		return 256
+	case side <= 512:
+		return 512
+	case side <= 1024:
+		return 1024
+	default:
+		return 2048
+	}
+}
+
+func elementIntersectsVisibleWorld(el Element, byID map[string]Element, visMinX, visMinY, visMaxX, visMaxY float64) bool {
+	if el.Type == ElementArrow || el.Type == ElementLine {
+		start, end := ResolveConnectorEndpoints(el, byID)
+		minX := math.Min(start.X, end.X) - 48
+		minY := math.Min(start.Y, end.Y) - 48
+		maxX := math.Max(start.X, end.X) + 48
+		maxY := math.Max(start.Y, end.Y) + 48
+		return maxX >= visMinX && minX <= visMaxX && maxY >= visMinY && minY <= visMaxY
+	}
+	padTop := 0.0
+	if el.Type == ElementFrame {
+		padTop = 28.0
+	}
+	w := el.Width
+	h := el.Height
+	if w < 0 {
+		w = 0
+	}
+	if h < 0 {
+		h = 0
+	}
+	return el.X+w >= visMinX && el.X <= visMaxX && el.Y+h >= visMinY && el.Y-padTop <= visMaxY
 }
 
 func drawSceneContents(
@@ -2796,18 +3007,45 @@ func drawSceneContents(
 ) {
 	z := ClampZoom(vp.Zoom)
 	cam := ui.Scaling(float32(z), float32(z)).Then(ui.Translation(r.X+float32(vp.X), r.Y+float32(vp.Y)))
-	byID := indexElements(scene.Elements)
+
+	needByID := interactive && len(selected) > 0
+	if !needByID {
+		for i := range scene.Elements {
+			t := scene.Elements[i].Type
+			if t == ElementArrow || t == ElementLine {
+				needByID = true
+				break
+			}
+		}
+	}
+	var byID map[string]Element
+	if needByID {
+		byID = indexElements(scene.Elements)
+	}
+
+	cull := r.W > 0 && r.H > 0
+	margin := math.Max(64.0/z, 32.0)
+	visMinX := -vp.X/z - margin
+	visMinY := -vp.Y/z - margin
+	visMaxX := (float64(r.W)-vp.X)/z + margin
+	visMaxY := (float64(r.H)-vp.Y)/z + margin
 
 	p.Transform(cam, 0, 0, func() {
 		// 1. Frames behind everything
 		for _, el := range scene.Elements {
 			if el.Type == ElementFrame {
+				if cull && !elementIntersectsVisibleWorld(el, byID, visMinX, visMinY, visMaxX, visMaxY) {
+					continue
+				}
 				drawElementGPU(p, el, pal, deps, notesByID, byID, selected[el.ID], interactive)
 			}
 		}
 		// 2. All non-frame elements in painter's order
 		for _, el := range scene.Elements {
 			if el.Type != ElementFrame {
+				if cull && !elementIntersectsVisibleWorld(el, byID, visMinX, visMinY, visMaxX, visMaxY) {
+					continue
+				}
 				drawElementGPU(p, el, pal, deps, notesByID, byID, selected[el.ID], interactive)
 			}
 		}
@@ -2960,10 +3198,10 @@ func drawElementGPU(
 		}
 
 	case ElementPen:
-		outline := GetElementPenOutline(el)
-		if len(outline) >= 3 {
-			path := BuildPenPath(outline, el.X, el.Y)
-			p.FillPath(path, strokeCol)
+		if path := cachedElementPenPath(el); path != nil {
+			p.Transform(ui.Translation(float32(el.X), float32(el.Y)), 0, 0, func() {
+				p.FillPath(path, strokeCol)
+			})
 		} else if len(el.Points) > 1 {
 			pts := make([][2]float32, len(el.Points))
 			for i, pt := range el.Points {
@@ -2979,10 +3217,7 @@ func drawElementGPU(
 	case ElementImage:
 		var bmp *ui.Bitmap
 		if deps.GetBlobBitmap != nil && el.SHA256 != "" {
-			maxSide := int(math.Max(el.Width, el.Height) * 2)
-			if maxSide < 256 {
-				maxSide = 256
-			}
+			maxSide := quantizeImageMaxSide(math.Max(el.Width, el.Height) * 2)
 			bmp = deps.GetBlobBitmap(el.SHA256, maxSide)
 		}
 		if bmp != nil {

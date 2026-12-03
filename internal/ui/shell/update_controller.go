@@ -499,12 +499,14 @@ func (a *App) renderSettingsUpdatesRow(c *ui.Context) {
 				case updatePhaseChecking:
 					design.OutlineButton("settings-update-action").
 						Size(design.ButtonSm).
+						MinWidth(136).
 						Label("Checking…").
 						Disabled(true).
 						Render(c)
 				case updatePhaseDownloading:
 					design.PrimaryButton("settings-update-action").
 						Size(design.ButtonSm).
+						MinWidth(136).
 						Label("Updating…").
 						Disabled(true).
 						Render(c)
@@ -515,6 +517,7 @@ func (a *App) renderSettingsUpdatesRow(c *ui.Context) {
 					}
 					design.PrimaryButton("settings-update-action").
 						Size(design.ButtonSm).
+						MinWidth(136).
 						Label(label).
 						OnClick(func() {
 							a.ApplyAvailableUpdate()
@@ -523,6 +526,7 @@ func (a *App) renderSettingsUpdatesRow(c *ui.Context) {
 				case updatePhaseReadyRestart:
 					design.PrimaryButton("settings-update-action").
 						Size(design.ButtonSm).
+						MinWidth(136).
 						Label("Restart Mote").
 						OnClick(func() {
 							a.RestartToApplyUpdate()
@@ -531,6 +535,7 @@ func (a *App) renderSettingsUpdatesRow(c *ui.Context) {
 				default:
 					design.OutlineButton("settings-update-action").
 						Size(design.ButtonSm).
+						MinWidth(136).
 						Label("Check for updates").
 						OnClick(func() {
 							a.CheckForUpdates(true)

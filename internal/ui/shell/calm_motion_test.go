@@ -376,6 +376,9 @@ func TestCalmMotionEditorSmoothJumpAndCanvasDiscreteZoom(t *testing.T) {
 	}
 
 	// Direct wheel pan must snap immediately at 0ms with zero trailing animation!
+	// Move pointer onto the canvas first and settle any button hover-exit fade from ZoomIn.
+	tt.Move(550, 220)
+	settleMotion(tt, 150*time.Millisecond)
 	tt.Scroll(550, 220, 0, 40)
 	tt.Frame()
 	if tt.FramePending() {
@@ -458,5 +461,97 @@ func TestCalmMotionReduceMotionSettlesOnFirstFrame(t *testing.T) {
 	}
 	if tt.FramePending() {
 		t.Fatalf("ReduceMotion=true: expected Canvas ZoomIn to settle on frame 0")
+	}
+}
+
+func TestCalmMotionControlStabilityAndTransitions(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+	ctx := context.Background()
+
+	note, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Pinned Home Note"})
+	if err != nil {
+		t.Fatalf("CreateNote: %v", err)
+	}
+	col, err := fx.ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{
+		Name:     "Roadmap",
+		Template: "instant",
+	})
+	if err != nil {
+		t.Fatalf("CreateDatabase: %v", err)
+	}
+	dbID := col.ID
+	recA, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:      "Task Alpha",
+		DatabaseID: &dbID,
+	})
+	if err != nil {
+		t.Fatalf("CreateNote recA: %v", err)
+	}
+	recB, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:      "Task Beta",
+		DatabaseID: &dbID,
+	})
+	if err != nil {
+		t.Fatalf("CreateNote recB: %v", err)
+	}
+	fx.app.SetHomeNote(note.ID)
+	_ = fx.st.Refresh(ctx)
+
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 800, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: false},
+	})
+	tt.Frame()
+	settleMotion(tt, 400*time.Millisecond)
+
+	// 1. Custom Home topbar switcher ("Home page" <-> "Browse all") animates smoothly and settles to 0 FPS.
+	fx.app.OpenHome()
+	tt.Frame()
+	settleMotion(tt, 400*time.Millisecond)
+	if err := tt.Click("Browse all"); err != nil {
+		t.Fatalf("Click Browse all: %v", err)
+	}
+	tt.Advance(40 * time.Millisecond)
+	tt.Frame()
+	if !tt.FramePending() {
+		t.Fatalf("expected custom home segmented pill + view fade in flight at t=40ms")
+	}
+	settleMotion(tt, 400*time.Millisecond)
+	if tt.FramePending() {
+		t.Fatalf("expected 0 FPS idle after Browse all settles")
+	}
+
+	// 2. Settings segmented tabs ("Appearance" -> "CLI & MCP") glide smoothly and settle to 0 FPS.
+	fx.app.OpenSettings()
+	tt.Frame()
+	settleMotion(tt, 400*time.Millisecond)
+	if err := tt.Click("CLI & MCP"); err != nil {
+		t.Fatalf("Click CLI & MCP tab: %v", err)
+	}
+	tt.Advance(40 * time.Millisecond)
+	tt.Frame()
+	if !tt.FramePending() {
+		t.Fatalf("expected Settings matched tab pill + stage fade in flight at t=40ms")
+	}
+	settleMotion(tt, 400*time.Millisecond)
+	if tt.FramePending() {
+		t.Fatalf("expected 0 FPS idle after Settings CLI & MCP tab settles")
+	}
+
+	// 3. Collection Side-Peek switching between records reuses stable drawer key and settles cleanly.
+	fx.app.OpenCollection(col.ID)
+	tt.Frame()
+	settleMotion(tt, 400*time.Millisecond)
+	fx.app.openCollectionSidePeek(recA.ID, false)
+	tt.Frame()
+	settleMotion(tt, 400*time.Millisecond)
+	fx.app.openCollectionSidePeek(recB.ID, false)
+	tt.Frame()
+	settleMotion(tt, 400*time.Millisecond)
+	if tt.FramePending() {
+		t.Fatalf("expected 0 FPS idle after switching Side-Peek record")
+	}
+	if !tt.HasText("Task Beta") {
+		t.Fatalf("expected switched Side-Peek record Task Beta to be visible")
 	}
 }

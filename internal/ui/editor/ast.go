@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/Lynrando/Mote/internal/ui/contracts"
 	"github.com/Lynrando/Mote/internal/tiptap"
@@ -619,119 +620,388 @@ func EncodeDocument(doc *DocumentAST) json.RawMessage {
 	if doc == nil || len(doc.Blocks) == 0 {
 		return json.RawMessage(tiptap.EmptyDocBytes())
 	}
-	content := make([]json.RawMessage, 0, len(doc.Blocks))
-	for _, b := range doc.Blocks {
-		if encoded := encodeBlockNode(b); len(encoded) > 0 {
-			content = append(content, encoded)
+	var buf bytes.Buffer
+	buf.Grow(len(doc.Blocks)*96 + 64)
+	buf.WriteString(`{"type":"doc"`)
+	if len(doc.Attrs) > 0 {
+		if ab, err := json.Marshal(doc.Attrs); err == nil {
+			buf.WriteString(`,"attrs":`)
+			buf.Write(ab)
 		}
 	}
-	if len(content) == 0 {
+	buf.WriteString(`,"content":[`)
+	written := 0
+	for _, b := range doc.Blocks {
+		if written > 0 {
+			mark := buf.Len()
+			buf.WriteByte(',')
+			if !writeBlockNodeJSON(&buf, b) {
+				buf.Truncate(mark)
+				continue
+			}
+			written++
+		} else {
+			if writeBlockNodeJSON(&buf, b) {
+				written++
+			}
+		}
+	}
+	if written == 0 {
 		return json.RawMessage(tiptap.EmptyDocBytes())
 	}
-	root := map[string]any{
-		"type":    "doc",
-		"content": content,
-	}
-	if len(doc.Attrs) > 0 {
-		root["attrs"] = doc.Attrs
-	}
-	out, err := json.Marshal(root)
-	if err != nil {
-		return json.RawMessage(tiptap.EmptyDocBytes())
-	}
-	return json.RawMessage(out)
+	buf.WriteString("]}")
+	return json.RawMessage(buf.Bytes())
 }
 
-func encodeBlockNode(b *BlockNode) json.RawMessage {
+func writeJSONString(buf *bytes.Buffer, s string) {
+	buf.WriteByte('"')
+	start := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x20 && c != '"' && c != '\\' && c != '<' && c != '>' && c != '&' {
+			continue
+		}
+		if start < i {
+			buf.WriteString(s[start:i])
+		}
+		switch c {
+		case '"':
+			buf.WriteString(`\"`)
+		case '\\':
+			buf.WriteString(`\\`)
+		case '\n':
+			buf.WriteString(`\n`)
+		case '\r':
+			buf.WriteString(`\r`)
+		case '\t':
+			buf.WriteString(`\t`)
+		case '\b':
+			buf.WriteString(`\b`)
+		case '\f':
+			buf.WriteString(`\f`)
+		default:
+			const hex = "0123456789abcdef"
+			buf.WriteString(`\u00`)
+			buf.WriteByte(hex[c>>4])
+			buf.WriteByte(hex[c&0x0f])
+		}
+		start = i + 1
+	}
+	if start < len(s) {
+		buf.WriteString(s[start:])
+	}
+	buf.WriteByte('"')
+}
+
+func writeBlockNodeJSON(buf *bytes.Buffer, b *BlockNode) bool {
 	if b == nil {
-		return nil
+		return false
 	}
 	if len(b.RawJSON) > 0 && !isKnownBlockType(b.Type) {
-		return bytes.Clone(b.RawJSON)
+		buf.Write(b.RawJSON)
+		return true
 	}
-	node := map[string]any{
-		"type": b.Type,
-	}
+	buf.WriteString(`{"type":`)
+	writeJSONString(buf, b.Type)
 	if len(b.Attrs) > 0 {
-		node["attrs"] = b.Attrs
+		if ab, err := json.Marshal(b.Attrs); err == nil {
+			buf.WriteString(`,"attrs":`)
+			buf.Write(ab)
+		}
 	}
 	if isInlineBearingBlock(b.Type) {
 		if len(b.Inlines) > 0 {
-			inlines := make([]json.RawMessage, 0, len(b.Inlines))
+			beforeContent := buf.Len()
+			buf.WriteString(`,"content":[`)
+			written := 0
 			for _, in := range b.Inlines {
-				if enc := encodeInlineNode(in); len(enc) > 0 {
-					inlines = append(inlines, enc)
+				if written > 0 {
+					mark := buf.Len()
+					buf.WriteByte(',')
+					if !writeInlineNodeJSON(buf, in) {
+						buf.Truncate(mark)
+						continue
+					}
+					written++
+				} else {
+					if writeInlineNodeJSON(buf, in) {
+						written++
+					}
 				}
 			}
-			if len(inlines) > 0 {
-				node["content"] = inlines
+			if written == 0 {
+				buf.Truncate(beforeContent)
+			} else {
+				buf.WriteByte(']')
 			}
 		}
 	} else if len(b.Children) > 0 {
-		children := make([]json.RawMessage, 0, len(b.Children))
+		beforeContent := buf.Len()
+		buf.WriteString(`,"content":[`)
+		written := 0
 		for _, ch := range b.Children {
-			if enc := encodeBlockNode(ch); len(enc) > 0 {
-				children = append(children, enc)
+			if written > 0 {
+				mark := buf.Len()
+				buf.WriteByte(',')
+				if !writeBlockNodeJSON(buf, ch) {
+					buf.Truncate(mark)
+					continue
+				}
+				written++
+			} else {
+				if writeBlockNodeJSON(buf, ch) {
+					written++
+				}
 			}
 		}
-		if len(children) > 0 {
-			node["content"] = children
+		if written == 0 {
+			buf.Truncate(beforeContent)
+		} else {
+			buf.WriteByte(']')
 		}
 	}
-	out, err := json.Marshal(node)
-	if err != nil {
-		return nil
-	}
-	return out
+	buf.WriteByte('}')
+	return true
 }
 
-func encodeInlineNode(in InlineNode) json.RawMessage {
+func writeInlineNodeJSON(buf *bytes.Buffer, in InlineNode) bool {
 	if len(in.RawJSON) > 0 && !isKnownInlineType(in.Type) {
-		return bytes.Clone(in.RawJSON)
+		buf.Write(in.RawJSON)
+		return true
 	}
 	if in.Type == "text" && in.Text == "" {
-		return nil
+		return false
 	}
-	node := map[string]any{
-		"type": in.Type,
-	}
+	buf.WriteString(`{"type":`)
+	writeJSONString(buf, in.Type)
 	if in.Type == "text" {
-		node["text"] = in.Text
+		buf.WriteString(`,"text":`)
+		writeJSONString(buf, in.Text)
 	}
 	if len(in.Attrs) > 0 {
-		node["attrs"] = in.Attrs
+		if ab, err := json.Marshal(in.Attrs); err == nil {
+			buf.WriteString(`,"attrs":`)
+			buf.Write(ab)
+		}
 	}
 	if len(in.Marks) > 0 {
-		marks := make([]json.RawMessage, 0, len(in.Marks))
-		for _, m := range in.Marks {
+		buf.WriteString(`,"marks":[`)
+		for i, m := range in.Marks {
+			if i > 0 {
+				buf.WriteByte(',')
+			}
 			if len(m.RawJSON) > 0 {
-				marks = append(marks, bytes.Clone(m.RawJSON))
+				buf.Write(m.RawJSON)
 				continue
 			}
-			mo := map[string]any{"type": m.Type}
+			buf.WriteString(`{"type":`)
+			writeJSONString(buf, m.Type)
 			if len(m.Attrs) > 0 {
-				mo["attrs"] = m.Attrs
+				if ab, err := json.Marshal(m.Attrs); err == nil {
+					buf.WriteString(`,"attrs":`)
+					buf.Write(ab)
+				}
 			}
-			if raw, err := json.Marshal(mo); err == nil {
-				marks = append(marks, raw)
-			}
+			buf.WriteByte('}')
 		}
-		if len(marks) > 0 {
-			node["marks"] = marks
+		buf.WriteByte(']')
+	}
+	buf.WriteByte('}')
+	return true
+}
+
+func normalizeValidSHA256(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) != 64 {
+		return ""
+	}
+	for i := 0; i < 64; i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return ""
 		}
 	}
-	out, err := json.Marshal(node)
-	if err != nil {
-		return nil
+	return strings.ToLower(s)
+}
+
+func astHasUnknownBlock(blocks []*BlockNode) bool {
+	for _, b := range blocks {
+		if b == nil {
+			continue
+		}
+		if len(b.RawJSON) > 0 && !isKnownBlockType(b.Type) {
+			return true
+		}
+		if astHasUnknownBlock(b.Children) {
+			return true
+		}
 	}
-	return out
+	return false
+}
+
+func collectASTProjection(b *BlockNode, lines *[]string, cover *string, seen map[string]struct{}, blobs *[]string) {
+	if b == nil {
+		return
+	}
+	switch b.Type {
+	case "columnList", "column":
+		for _, ch := range b.Children {
+			collectASTProjection(ch, lines, cover, seen, blobs)
+		}
+		return
+	case "moteImage":
+		if sha := normalizeValidSHA256(b.AttrString("sha256")); sha != "" {
+			if *cover == "" {
+				*cover = sha
+			}
+			if _, ok := seen[sha]; !ok {
+				seen[sha] = struct{}{}
+				*blobs = append(*blobs, sha)
+			}
+		}
+		if t := strings.TrimSpace(b.AttrString("caption")); t != "" {
+			*lines = append(*lines, t)
+		}
+		return
+	case "moteAttachment":
+		if sha := normalizeValidSHA256(b.AttrString("sha256")); sha != "" {
+			if _, ok := seen[sha]; !ok {
+				seen[sha] = struct{}{}
+				*blobs = append(*blobs, sha)
+			}
+		}
+		if t := strings.TrimSpace(b.AttrString("filename")); t != "" {
+			*lines = append(*lines, t)
+		}
+		return
+	case "moteWhiteboard", "moteCollection":
+		if t := strings.TrimSpace(b.AttrString("title")); t != "" {
+			*lines = append(*lines, t)
+		}
+		return
+	case "horizontalRule":
+		return
+	case "blockMath":
+		if t := strings.TrimSpace(b.AttrString("latex")); t != "" {
+			*lines = append(*lines, t)
+		}
+		return
+	case "htmlBlock":
+		if raw := b.AttrString("html"); raw != "" {
+			for _, sha := range tiptap.ExtractHTMLAssetHashes(raw) {
+				if _, ok := seen[sha]; !ok {
+					seen[sha] = struct{}{}
+					*blobs = append(*blobs, sha)
+				}
+			}
+			if t := tiptap.ExtractHTMLPlainText(raw); t != "" {
+				*lines = append(*lines, t)
+			}
+		}
+		return
+	case "table":
+		for _, row := range b.Children {
+			if row == nil {
+				continue
+			}
+			var cells []string
+			for _, cell := range row.Children {
+				if cell == nil {
+					continue
+				}
+				txt := strings.Join(strings.Fields(astCellPlainText(cell)), " ")
+				if txt != "" {
+					cells = append(cells, txt)
+				}
+			}
+			if len(cells) > 0 {
+				*lines = append(*lines, strings.Join(cells, " | "))
+			}
+		}
+		return
+	case "paragraph", "heading", "codeBlock", "toggleHeadingSummary":
+		txt := strings.TrimRightFunc(astInlinesProjectionText(b.Inlines), unicode.IsSpace)
+		if strings.TrimSpace(txt) != "" {
+			*lines = append(*lines, txt)
+		}
+		return
+	}
+	for _, ch := range b.Children {
+		collectASTProjection(ch, lines, cover, seen, blobs)
+	}
+}
+
+func astCellPlainText(cell *BlockNode) string {
+	if cell == nil {
+		return ""
+	}
+	if len(cell.Inlines) > 0 {
+		return astInlinesProjectionText(cell.Inlines)
+	}
+	var sb strings.Builder
+	for _, ch := range cell.Children {
+		if ch == nil {
+			continue
+		}
+		if len(ch.Inlines) > 0 {
+			sb.WriteString(astInlinesProjectionText(ch.Inlines))
+		} else if len(ch.Children) > 0 {
+			sb.WriteString(astCellPlainText(ch))
+		}
+	}
+	return sb.String()
+}
+
+func astInlinesProjectionText(inlines []InlineNode) string {
+	if len(inlines) == 0 {
+		return ""
+	}
+	if len(inlines) == 1 && inlines[0].Type == "text" {
+		return inlines[0].Text
+	}
+	var sb strings.Builder
+	for _, in := range inlines {
+		switch in.Type {
+		case "text":
+			sb.WriteString(in.Text)
+		case "hardBreak":
+			sb.WriteByte('\n')
+		case "inlineMath":
+			sb.WriteString(attrStr(in.Attrs, "latex"))
+		case "noteLink":
+			if label := attrStr(in.Attrs, "label"); label != "" {
+				sb.WriteString(label)
+			} else {
+				sb.WriteString(attrStr(in.Attrs, "rawTarget"))
+			}
+		}
+	}
+	return sb.String()
 }
 
 // ComputeEditorChange encodes doc and derives PlainText, Excerpt, CoverBlobHash, and BlobHashes
-// using internal/tiptap.ExtractProjection.
+// directly from DocumentAST (falling back to tiptap.ExtractProjection only when unknown raw nodes exist).
 func ComputeEditorChange(doc *DocumentAST) contracts.EditorChange {
 	raw := EncodeDocument(doc)
-	plain, excerpt, cover, blobs := tiptap.ExtractProjection(raw)
+	if doc == nil || len(doc.Blocks) == 0 || astHasUnknownBlock(doc.Blocks) {
+		plain, excerpt, cover, blobs := tiptap.ExtractProjection(raw)
+		return contracts.EditorChange{
+			ContentJSON:   raw,
+			PlainText:     plain,
+			Excerpt:       excerpt,
+			CoverBlobHash: cover,
+			BlobHashes:    blobs,
+		}
+	}
+	lines := make([]string, 0, len(doc.Blocks))
+	var cover string
+	var blobs []string
+	seen := make(map[string]struct{})
+	for _, b := range doc.Blocks {
+		collectASTProjection(b, &lines, &cover, seen, &blobs)
+	}
+	plain := strings.TrimSpace(strings.Join(lines, "\n"))
+	excerpt := tiptap.BuildExcerpt(plain, 200)
 	return contracts.EditorChange{
 		ContentJSON:   raw,
 		PlainText:     plain,
@@ -885,6 +1155,12 @@ func (b *BlockNode) ToggleParts() (summary *BlockNode, content *BlockNode) {
 }
 
 func (b *BlockNode) CodeText() string {
+	if len(b.Inlines) == 0 {
+		return ""
+	}
+	if len(b.Inlines) == 1 && b.Inlines[0].Type == "text" {
+		return b.Inlines[0].Text
+	}
 	var sb strings.Builder
 	for _, in := range b.Inlines {
 		if in.Type == "text" {
@@ -1710,9 +1986,39 @@ type HistoryStack struct {
 	coalesce bool
 }
 
-// Push records the state *before* a mutation.
+// CanCoalesce reports whether a push with coalesceKey at now would coalesce into the
+// latest undo entry without storing a new DocumentAST snapshot.
+func (h *HistoryStack) CanCoalesce(coalesceKey string, now time.Time) bool {
+	if coalesceKey == "" || !h.coalesce || len(h.undo) == 0 {
+		return false
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	last := &h.undo[len(h.undo)-1]
+	return last.CoalesceKey == coalesceKey && now.Sub(last.Timestamp) < coalesceWindow
+}
+
+// TouchCoalesce refreshes the coalesced entry's timestamp and clears redo.
+func (h *HistoryStack) TouchCoalesce(now time.Time) {
+	if len(h.undo) == 0 {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	h.undo[len(h.undo)-1].Timestamp = now
+	h.redo = h.redo[:0]
+}
+
+// Push records the state *before* a mutation (cloning before defensively).
 func (h *HistoryStack) Push(before *DocumentAST, focusID string, anchor, caret int, coalesceKey string, now time.Time) {
 	h.PushWithSelection(before, focusID, "", anchor, caret, coalesceKey, now)
+}
+
+// PushOwned records an already-cloned DocumentAST without cloning it a second time.
+func (h *HistoryStack) PushOwned(before *DocumentAST, focusID string, anchor, caret int, coalesceKey string, now time.Time) {
+	h.PushWithSelectionOwned(before, focusID, "", anchor, caret, coalesceKey, now)
 }
 
 // PushWithSelection records the state *before* a mutation, preserving either a focused
@@ -1721,19 +2027,27 @@ func (h *HistoryStack) PushWithSelection(before *DocumentAST, focusID, selectedI
 	if before == nil {
 		return
 	}
+	if h.CanCoalesce(coalesceKey, now) {
+		h.TouchCoalesce(now)
+		return
+	}
+	h.PushWithSelectionOwned(before.Clone(), focusID, selectedID, anchor, caret, coalesceKey, now)
+}
+
+// PushWithSelectionOwned records an already-cloned DocumentAST without cloning it again.
+func (h *HistoryStack) PushWithSelectionOwned(before *DocumentAST, focusID, selectedID string, anchor, caret int, coalesceKey string, now time.Time) {
+	if before == nil {
+		return
+	}
 	if now.IsZero() {
 		now = time.Now()
 	}
-	if coalesceKey != "" && h.coalesce && len(h.undo) > 0 {
-		last := &h.undo[len(h.undo)-1]
-		if last.CoalesceKey == coalesceKey && now.Sub(last.Timestamp) < coalesceWindow {
-			last.Timestamp = now
-			h.redo = h.redo[:0]
-			return
-		}
+	if h.CanCoalesce(coalesceKey, now) {
+		h.TouchCoalesce(now)
+		return
 	}
 	h.undo = append(h.undo, historyEntry{
-		Doc:             before.Clone(),
+		Doc:             before,
 		FocusBlockID:    focusID,
 		SelectedBlockID: selectedID,
 		SelAnchor:       anchor,

@@ -29,6 +29,14 @@ type syncUIState struct {
 	localMigrator      func() (string, error)
 	saveRecoveryFileFn func(defaultPath string) (string, error)
 
+	cachedDiskDir     string
+	cachedDiskStatus  syncfolder.SyncStatus
+	cachedDiskAt      time.Time
+	cachedMgrVer      uint64
+	cachedMgrStatus   syncfolder.SyncStatus
+	cachedMgrAt       time.Time
+	cachedMgrPtr      *syncfolder.Manager
+
 	pendingKind           pendingSyncActionKind
 	pendingDir            string
 	pendingFromOnboarding bool
@@ -112,16 +120,64 @@ func (a *App) MigrateLocalStorageToDefault() (string, error) {
 }
 
 // SyncStatus returns the current Sync Folder status snapshot.
-// Falls back cleanly to reading <data_dir>/sync.json when no live sync manager is attached.
+// Caches SQLite/disk status probes per workspace snapshot version (with 1s TTL) so
+// 120fps desktop render frames never stall on disk or SQLite I/O.
 func (a *App) SyncStatus() syncfolder.SyncStatus {
+	st := a.syncCtrl()
+	now := time.Now()
+	var snapVer uint64
+	if a != nil && a.st != nil {
+		snapVer = a.st.SnapshotVersion()
+	}
 	if mgr := a.SyncManager(); mgr != nil {
-		return mgr.Status()
+		syncCtrlMu.Lock()
+		if st.cachedMgrPtr == mgr && st.cachedMgrVer == snapVer && !st.cachedMgrAt.IsZero() && now.Sub(st.cachedMgrAt) < time.Second {
+			res := st.cachedMgrStatus
+			syncCtrlMu.Unlock()
+			return res
+		}
+		syncCtrlMu.Unlock()
+
+		res := mgr.Status()
+		syncCtrlMu.Lock()
+		st.cachedMgrPtr = mgr
+		st.cachedMgrVer = snapVer
+		st.cachedMgrStatus = res
+		st.cachedMgrAt = now
+		syncCtrlMu.Unlock()
+		return res
 	}
 	dataDir := ""
 	if a != nil {
 		dataDir = a.ActiveOrProposedDataDir()
 	}
-	return syncfolder.StatusFromConfig(dataDir)
+	syncCtrlMu.Lock()
+	if st.cachedDiskDir == dataDir && st.cachedMgrVer == snapVer && !st.cachedDiskAt.IsZero() && now.Sub(st.cachedDiskAt) < time.Second {
+		res := st.cachedDiskStatus
+		syncCtrlMu.Unlock()
+		return res
+	}
+	syncCtrlMu.Unlock()
+
+	res := syncfolder.StatusFromConfig(dataDir)
+	syncCtrlMu.Lock()
+	st.cachedDiskDir = dataDir
+	st.cachedMgrVer = snapVer
+	st.cachedDiskStatus = res
+	st.cachedDiskAt = now
+	syncCtrlMu.Unlock()
+	return res
+}
+
+func (a *App) invalidateSyncStatusCache() {
+	if a == nil {
+		return
+	}
+	st := a.syncCtrl()
+	syncCtrlMu.Lock()
+	st.cachedDiskAt = time.Time{}
+	st.cachedMgrAt = time.Time{}
+	syncCtrlMu.Unlock()
 }
 
 // SetRecoveryFileSavePicker overrides the native save dialog used by "Save file…" on the
@@ -138,6 +194,7 @@ func (a *App) SetRecoveryFileSavePicker(fn func(defaultPath string) (string, err
 
 // AcknowledgeSyncRecoveryKey clears the locally staged one-time recovery key after user confirmation.
 func (a *App) AcknowledgeSyncRecoveryKey() error {
+	defer a.invalidateSyncStatusCache()
 	if mgr := a.SyncManager(); mgr != nil {
 		if err := mgr.AcknowledgeRecoveryKey(); err != nil {
 			return err
@@ -151,6 +208,7 @@ func (a *App) AcknowledgeSyncRecoveryKey() error {
 	if err := syncfolder.AcknowledgeDiskRecoveryKey(dataDir); err != nil {
 		return err
 	}
+	a.invalidateSyncStatusCache()
 	if a.st != nil {
 		a.st.Invalidate()
 	}
@@ -168,6 +226,7 @@ func (a *App) ConfigureSyncDir(rawDir string) (string, *syncfolder.SyncReport, e
 // an existing encrypted Sync Folder live without moving local SQLite (~/.mote).
 // Returns (savedDir, oneTimeRecoveryKey, report, error).
 func (a *App) ConfigureSyncDirWithCredential(rawDir, credential string) (string, string, *syncfolder.SyncReport, error) {
+	defer a.invalidateSyncStatusCache()
 	clean := strings.TrimSpace(rawDir)
 	if clean == "" {
 		return "", "", nil, fmt.Errorf("sync folder path cannot be empty")
@@ -200,6 +259,7 @@ func (a *App) ConfigureSyncDirWithCredential(rawDir, credential string) (string,
 	if err != nil {
 		return "", "", nil, err
 	}
+	a.invalidateSyncStatusCache()
 	if a.st != nil {
 		a.st.Invalidate()
 	}
@@ -208,6 +268,7 @@ func (a *App) ConfigureSyncDirWithCredential(rawDir, credential string) (string,
 
 // UnlockSync unlocks the currently configured encrypted Sync Folder using a passphrase or recovery key.
 func (a *App) UnlockSync(credential string) (*syncfolder.SyncReport, error) {
+	defer a.invalidateSyncStatusCache()
 	cred := syncfolder.AutoCredential(credential)
 	if mgr := a.SyncManager(); mgr != nil {
 		rep, err := mgr.Unlock(context.Background(), cred)
@@ -227,6 +288,7 @@ func (a *App) UnlockSync(credential string) (*syncfolder.SyncReport, error) {
 	if err := syncfolder.UnlockDiskSyncWithCredential(context.Background(), dataDir, cred); err != nil {
 		return nil, err
 	}
+	a.invalidateSyncStatusCache()
 	if a.st != nil {
 		a.st.Invalidate()
 	}
@@ -236,6 +298,7 @@ func (a *App) UnlockSync(credential string) (*syncfolder.SyncReport, error) {
 // LockSync removes the cached local VEK on this machine and pauses Sync Folder push/pull
 // while keeping local SQLite editing and outbox queueing active.
 func (a *App) LockSync() error {
+	defer a.invalidateSyncStatusCache()
 	if mgr := a.SyncManager(); mgr != nil {
 		if err := mgr.Lock(context.Background()); err != nil {
 			return err
@@ -249,6 +312,7 @@ func (a *App) LockSync() error {
 	if err := syncfolder.LockDiskSync(dataDir); err != nil {
 		return err
 	}
+	a.invalidateSyncStatusCache()
 	if a.st != nil {
 		a.st.Invalidate()
 	}
@@ -257,6 +321,7 @@ func (a *App) LockSync() error {
 
 // ChangeSyncPassphrase re-wraps the vault master key in manifest.json in O(1) without re-uploading data.
 func (a *App) ChangeSyncPassphrase(newPassphrase string, rotateRecovery bool) (string, error) {
+	defer a.invalidateSyncStatusCache()
 	if mgr := a.SyncManager(); mgr != nil {
 		recKey, err := mgr.ChangePassphrase(context.Background(), newPassphrase, rotateRecovery)
 		if err != nil {
@@ -272,6 +337,7 @@ func (a *App) ChangeSyncPassphrase(newPassphrase string, rotateRecovery bool) (s
 	if err != nil {
 		return "", err
 	}
+	a.invalidateSyncStatusCache()
 	if a.st != nil {
 		a.st.Invalidate()
 	}
@@ -280,6 +346,7 @@ func (a *App) ChangeSyncPassphrase(newPassphrase string, rotateRecovery bool) (s
 
 // DisconnectSync disables Sync Folder synchronization and returns to local-only mode without deleting any data.
 func (a *App) DisconnectSync() error {
+	defer a.invalidateSyncStatusCache()
 	if mgr := a.SyncManager(); mgr != nil {
 		if err := mgr.Disconnect(context.Background()); err != nil {
 			return err
@@ -296,6 +363,7 @@ func (a *App) DisconnectSync() error {
 	}); err != nil {
 		return err
 	}
+	a.invalidateSyncStatusCache()
 	if a.st != nil {
 		a.st.Invalidate()
 	}

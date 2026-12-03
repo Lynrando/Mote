@@ -234,19 +234,56 @@ func BuildExcerpt(plainText string, maxRunes int) string {
 }
 
 func buildExcerpt(plainText string, maxRunes int) string {
-	if plainText == "" {
+	if plainText == "" || maxRunes <= 0 {
 		return ""
 	}
-	normalized := strings.ReplaceAll(strings.ReplaceAll(plainText, "\r\n", "\n"), "\r", "\n")
-	rawLines := strings.Split(normalized, "\n")
-	cleaned := make([]string, 0, len(rawLines))
-	for _, line := range rawLines {
-		line = strings.TrimSpace(horizSpaceRe.ReplaceAllString(line, " "))
-		if line != "" {
-			cleaned = append(cleaned, line)
+	var sb strings.Builder
+	sb.Grow(min(len(plainText), maxRunes*3))
+	runesWritten := 0
+	inLine := false
+	pendingSpace := false
+	needNewline := false
+
+	for i := 0; i < len(plainText); {
+		r, size := utf8.DecodeRuneInString(plainText[i:])
+		i += size
+		if r == '\r' || r == '\n' {
+			if inLine {
+				needNewline = true
+				inLine = false
+				pendingSpace = false
+			}
+			continue
 		}
+		if r == ' ' || r == '\t' || r == '\f' || r == '\v' || r == '\u00a0' {
+			if inLine {
+				pendingSpace = true
+			}
+			continue
+		}
+		if needNewline {
+			if runesWritten >= maxRunes {
+				break
+			}
+			sb.WriteByte('\n')
+			runesWritten++
+			needNewline = false
+		} else if pendingSpace {
+			if runesWritten >= maxRunes {
+				break
+			}
+			sb.WriteByte(' ')
+			runesWritten++
+			pendingSpace = false
+		}
+		if runesWritten >= maxRunes {
+			break
+		}
+		sb.WriteRune(r)
+		runesWritten++
+		inLine = true
 	}
-	return truncateRunes(strings.Join(cleaned, "\n"), maxRunes)
+	return sb.String()
 }
 
 // DocToMarkdown renders a Tiptap ProseMirror JSON document into clean GitHub-Flavored Markdown.

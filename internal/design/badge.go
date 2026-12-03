@@ -184,6 +184,7 @@ func (b *Badge) Render(c *ui.Context) ui.Element {
 				Center().
 				Shrink(0).
 				Background(closeBg).
+				Transition(WithMotion(c, TransitionColors())).
 				Children(func() {
 					Icon(c, "x", BadgeCloseIconSize, closeIconCol)
 				})

@@ -327,6 +327,7 @@ func (s *ExternalMDSession) openAttachmentForExternal(sha, filename, mimeType st
 func (s *ExternalMDSession) invalidate() {
 	if s.hooks.Invalidate != nil {
 		s.hooks.Invalidate()
+		return
 	}
 	if s.st != nil {
 		s.st.Invalidate()

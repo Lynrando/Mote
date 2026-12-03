@@ -35,10 +35,14 @@ func (a *App) renderTopBar(
 	topBar := ui.Row(c).Key("mote-topbar").
 		FillWidth().
 		Height(HeaderH).
-		Padding(0, padRight, 0, padLeft).
 		Gap(10).
 		AlignItems(ui.Center).
 		Shrink(0)
+	animPadLeft := padLeft
+	if !c.Preferences().ReduceMotion && !c.Instant() {
+		animPadLeft = topBar.AnimateTo("topbar-pad-left", padLeft, design.AnimPanel)
+	}
+	topBar.Padding(0, padRight, 0, animPadLeft)
 	a.layoutMetrics().topBarRect = topBar.Bounds()
 	topBar.Children(func() {
 			if a.focusMode {
@@ -169,6 +173,18 @@ func (a *App) renderBrowseTopBar(
 	prefs state.UIPrefs,
 	target state.NavTarget,
 ) {
+	isHomeRoute := target.Kind == state.NavHome || target.Kind == state.NavWhiteboards
+	homeNoteID := ""
+	hasPinnedHome := false
+	if isHomeRoute {
+		if hn, ok := a.validHomeNote(snap, prefs); ok {
+			homeNoteID = hn.ID
+			hasPinnedHome = true
+		}
+	}
+	hs := a.homeState()
+	showingPinnedNote := hasPinnedHome && !hs.showAllBrowse
+
 	// Left cluster (equal flex weight with right cluster so center search pill stays mathematically centered).
 	ui.Row(c).Key("tb-browse-left").
 		Grow(1).
@@ -182,14 +198,18 @@ func (a *App) renderBrowseTopBar(
 			if prefs.SidebarCollapsed {
 				a.renderExpandSidebarBtn(c)
 			}
-			a.renderBrowseBreadcrumb(c, snap, target)
+			if hasPinnedHome {
+				a.renderPinnedHomeTopSwitcher(c, hs)
+			} else {
+				a.renderBrowseBreadcrumb(c, snap, target)
+			}
 			ui.Box(c).Key("tb-drag-left").Grow(1).Shrink(1).MinWidth(8).FillHeight().DragWindow()
 		})
 
 	// Centered calm search pill ("Search…" + ⌘K)
 	a.renderSearchPill(c)
 
-	// Right cluster: keep Home topbar calm when sidebar is open; expose compact "+" when sidebar is collapsed.
+	// Right cluster: pinned Home note actions when active, plus compact "+" when sidebar is collapsed.
 	btnR := design.SurfaceRadiusControl()
 	if theme.IsGlassSurface() {
 		btnR = design.RadiusPill
@@ -205,12 +225,156 @@ func (a *App) renderBrowseTopBar(
 		Justify(ui.End).
 		Children(func() {
 			ui.Box(c).Key("tb-drag-right").Grow(1).Shrink(1).MinWidth(8).FillHeight().DragWindow()
+			if showingPinnedNote {
+				ui.Row(c).Key("tb-home-pinned-actions-wrap").
+					AlignItems(ui.Center).
+					Shrink(0).
+					Transition(design.WithMotion(c, design.TransitionPopover())).
+					Children(func() {
+						wrapGlassPill(c, "tb-home-pinned-actions", 4, func() {
+							design.GhostButton("home-pinned-open").
+								Size(design.ButtonXs).
+								Height(24).
+								Radius(btnR).
+								Icon("external-link").
+								Label("Open note").
+								Tooltip("Open in full editor").
+								OnClick(func() { a.OpenNote(homeNoteID) }).
+								Render(c)
+							design.GhostButton("home-pinned-unpin").
+								Size(design.ButtonXs).
+								Height(24).
+								Radius(btnR).
+								Icon("x").
+								Label("Unpin Home").
+								Tooltip("Restore default Home view").
+								OnClick(func() { a.SetHomeNote("") }).
+								Render(c)
+						})
+					})
+			}
 			if prefs.SidebarCollapsed {
 				wrapGlassPill(c, "tb-browse-create-pill", 4, func() {
 					a.renderTopBarCreateBtn(c, btnR)
 				})
 			}
 		})
+}
+
+func (a *App) renderPinnedHomeTopSwitcher(c *ui.Context, hs *homeViewState) {
+	isGlass := theme.IsGlassSurface()
+	segR := design.SurfaceRadiusControl()
+	bg := design.ColorSurfaceSubtle()
+	border := design.ColorCardBorder()
+	if isGlass {
+		segR = design.RadiusPill
+		bg = design.ColorSurfaceGlassPill()
+	}
+
+	tabBar := ui.Row(c).Key("home-pinned-seg").
+		Height(32).
+		Padding(3).
+		Gap(2).
+		Radius(segR).
+		Background(bg).
+		Border(0.5, border).
+		AlignItems(ui.Center).
+		Shrink(0)
+	if isGlass {
+		design.ApplyShadows(tabBar, design.ShadowGlassPill())
+	}
+
+	pinnedActive := !hs.showAllBrowse
+	itemR := design.InnerRadius(segR, 3)
+	if isGlass {
+		itemR = design.RadiusPill
+	}
+
+	tabBar.Children(func() {
+		renderActivePill := func() {
+			bg := ui.Box(c).Key("home-pinned-seg-pill").
+				Absolute().Top(0).Right(0).Bottom(0).Left(0).
+				ZIndex(-1).
+				PassThrough().
+				Radius(itemR).
+				Background(design.ColorSidebarActivePill()).
+				Transition(design.WithMotion(c, design.TransitionMatchedIndicator("home-pinned-seg")))
+			if !theme.Dark() {
+				design.ApplyShadows(bg, design.ShadowXs())
+			}
+		}
+
+		homeBtn := ui.ButtonBase(c.Key("home-seg-pinned")).
+			Label("Home page").
+			Height(26).
+			Padding(0, 10).
+			Radius(itemR).
+			Row().
+			Gap(5).
+			Center().
+			FocusRing(false).
+			Cursor(ui.CursorPointer).
+			Transition(design.WithMotion(c, design.TransitionColors())).
+			OnClick(func() {
+				if hs.showAllBrowse {
+					hs.showAllBrowse = false
+					a.st.Invalidate()
+				}
+			})
+		homeFg := design.ColorMutedForeground()
+		if pinnedActive {
+			homeFg = design.ColorForeground()
+		} else if homeBtn.Hovered() {
+			homeFg = design.ColorForeground()
+		}
+		homeBtn.Children(func() {
+			if pinnedActive {
+				renderActivePill()
+			}
+			design.Icon(c, "home", 12, homeFg)
+			ui.Text(c, "Home page").
+				SingleLine().
+				Font(theme.UIFamily()).
+				FontSize(design.TextXS).
+				FontWeight(500).
+				TextColor(homeFg)
+		})
+
+		allBtn := ui.ButtonBase(c.Key("home-seg-browse-all")).
+			Label("Browse all").
+			Height(26).
+			Padding(0, 10).
+			Radius(itemR).
+			Row().
+			Center().
+			FocusRing(false).
+			Cursor(ui.CursorPointer).
+			Transition(design.WithMotion(c, design.TransitionColors())).
+			OnClick(func() {
+				if !hs.showAllBrowse {
+					a.flushActiveNote()
+					hs.showAllBrowse = true
+					a.st.Invalidate()
+				}
+			})
+		allFg := design.ColorMutedForeground()
+		if !pinnedActive {
+			allFg = design.ColorForeground()
+		} else if allBtn.Hovered() {
+			allFg = design.ColorForeground()
+		}
+		allBtn.Children(func() {
+			if !pinnedActive {
+				renderActivePill()
+			}
+			ui.Text(c, "Browse all").
+				SingleLine().
+				Font(theme.UIFamily()).
+				FontSize(design.TextXS).
+				FontWeight(500).
+				TextColor(allFg)
+		})
+	})
 }
 
 func (a *App) renderSearchPill(c *ui.Context) {
@@ -240,6 +404,7 @@ func (a *App) renderSearchPill(c *ui.Context) {
 		Border(0.5, pillBorder).
 		FocusRing(false).
 		Cursor(ui.CursorPointer).
+		Transition(design.WithMotion(c, design.TransitionColors())).
 		OnClick(func() { a.OpenCommandSearch() })
 
 	if isGlass {

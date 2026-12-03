@@ -356,6 +356,7 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 				Radius(panelRadius).
 				Background(design.ColorBackground()).
 				Clip().
+				Transition(design.WithMotion(c, design.TransitionDialogCard())).
 				OnClick(func() {})
 			design.ApplyShadows(panel, design.ShadowDialog())
 
@@ -392,11 +393,9 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 				design.ApplyShadows(titlePill, design.ShadowGlassPill())
 				titlePill.Children(func() {
 					design.Icon(c, "board", 14, design.ColorBrandAccent())
-					runeCount := len([]rune(strings.TrimSpace(a.wbModalTitle)))
-					inpW := max(float32(96), min(float32(260), float32(runeCount)*7.6+14))
 					escCanceled := false
 					inp := ui.TextInputBase(c.Key("wb-modal-title-input"), &a.wbModalTitle).
-						Width(inpW).
+						Width(200).
 						Font(theme.UIFamily()).
 						FontSize(12.5).
 						FontWeight(500).
@@ -451,6 +450,63 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 			}
 		})
 	})
+}
+
+// ParsedWhiteboardThumbSVGVersioned looks up a cached whiteboard SVG by (wbID, updatedAt, dark)
+// in O(1) without hashing or running dark-mode string replacements on cache hits.
+func (a *App) ParsedWhiteboardThumbSVGVersioned(
+	wbID string,
+	updatedAt int64,
+	rawSVG string,
+	dark bool,
+	darkAdapt func(string) string,
+) *ui.SVG {
+	if updatedAt <= 0 {
+		if dark && darkAdapt != nil {
+			rawSVG = darkAdapt(rawSVG)
+		}
+		return a.ParsedWhiteboardThumbSVG(wbID, rawSVG, dark)
+	}
+	mode := "L"
+	if dark {
+		mode = "D"
+	}
+	key := fmt.Sprintf("v:%s:%d:%s", wbID, updatedAt, mode)
+
+	a.mu.Lock()
+	if cached, ok := a.wbThumbCache[key]; ok {
+		a.mu.Unlock()
+		return cached
+	}
+	if a.wbThumbFailed[key] {
+		a.mu.Unlock()
+		return nil
+	}
+	a.mu.Unlock()
+
+	src := strings.TrimSpace(rawSVG)
+	if src == "" {
+		return nil
+	}
+	if dark {
+		if darkAdapt != nil {
+			src = darkAdapt(src)
+		}
+		src = adaptSVGForDarkSurface(src)
+	}
+	parsed, err := ui.ParseSVG([]byte(src))
+	a.mu.Lock()
+	if err != nil || parsed == nil {
+		a.wbThumbFailed[key] = true
+		a.mu.Unlock()
+		return nil
+	}
+	if len(a.wbThumbCache) > 256 {
+		clear(a.wbThumbCache)
+	}
+	a.wbThumbCache[key] = parsed
+	a.mu.Unlock()
+	return parsed
 }
 
 // ParsedWhiteboardThumbSVG parses and caches a whiteboard thumbnail SVG (adapting strokes in dark mode).

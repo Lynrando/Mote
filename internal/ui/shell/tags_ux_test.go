@@ -2,12 +2,14 @@ package shell
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -859,4 +861,214 @@ func TestUnifiedSidebarAndEditorScrollbarVisualAudit(t *testing.T) {
 	renderPair("01_glass_light", theme.SurfaceGlass, false)
 	renderPair("02_glass_dark", theme.SurfaceGlass, true)
 	renderPair("03_minimal_light", theme.SurfaceMinimal, false)
+}
+
+func TestTagDeletionUndoAndSidebarFolderClickToggle(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+	ctx := context.Background()
+
+	// Seed a folder with a child note + workspace tags + a Collection with multi_select options.
+	folder, err := fx.ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "工作目录"})
+	if err != nil {
+		t.Fatalf("CreateFolder: %v", err)
+	}
+	fid := folder.ID
+	n1, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:    "架构方案",
+		FolderID: &fid,
+		Tags:     []string{"alpha", "beta", "gamma"},
+	})
+	if err != nil {
+		t.Fatalf("CreateNote n1: %v", err)
+	}
+	if _, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title: "设计原则",
+		Tags:  []string{"alpha"},
+	}); err != nil {
+		t.Fatalf("CreateNote n2: %v", err)
+	}
+
+	// Collection with a multi_select "Tags" property for testing option deletion inside cell popover.
+	dbRec, err := fx.ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{Name: "Tasks"})
+	if err != nil {
+		t.Fatalf("CreateDatabase: %v", err)
+	}
+	tagPropCfg := json.RawMessage(`{"options":{"opt_draft":{"id":"opt_draft","label":"Draft","color":"amber","order":"a0"},"opt_live":{"id":"opt_live","label":"Live","color":"emerald","order":"a1"}}}`)
+	tagProp, err := fx.ops.CreateProperty(ctx, noteops.CreatePropertyInput{
+		DatabaseID: &dbRec.ID,
+		Name:       "Labels",
+		Type:       "multi_select",
+		ConfigJSON: tagPropCfg,
+	})
+	if err != nil {
+		t.Fatalf("CreateProperty: %v", err)
+	}
+	rowNote, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:      "Task One",
+		DatabaseID: &dbRec.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateNote row: %v", err)
+	}
+	initVal := `["opt_draft"]`
+	if _, err := fx.ops.SetNotePropertyValue(ctx, rowNote.ID, tagProp.ID, noteops.SetPropertyValueInput{
+		ValueType: "multi_select",
+		ValueJSON: &initVal,
+	}); err != nil {
+		t.Fatalf("SetNotePropertyValue: %v", err)
+	}
+
+	if err := fx.st.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	// Ensure folder starts collapsed in sidebar.
+	fx.app.folderOpen[folder.ID] = false
+	fx.app.OpenHome()
+
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 760, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.SetTitleBar(ui.TitleBar{Height: 54, Left: 78, Bottom: 43})
+	tt.SetScale(2.0)
+	tt.Frame()
+	tt.Frame()
+
+	// --- Issue 2: Clicking sidebar folder opens+expands it; clicking again directly collapses it! ---
+	if fx.app.folderOpen[folder.ID] {
+		t.Fatalf("expected folder to start collapsed")
+	}
+	if err := tt.Click("工作目录"); err != nil {
+		t.Fatalf("first click on sidebar folder failed: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if got := fx.app.CurrentTarget(); got.Kind != state.NavFolder || got.ID != folder.ID {
+		t.Fatalf("expected NavFolder(%s), got %+v", folder.ID, got)
+	}
+	if !fx.app.folderOpen[folder.ID] {
+		t.Fatalf("expected folder to expand after first click")
+	}
+	// Click the folder row again directly (NOT the chevron!) -> must collapse immediately!
+	if err := tt.Click("工作目录"); err != nil {
+		t.Fatalf("second click on active sidebar folder failed: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if fx.app.folderOpen[folder.ID] {
+		t.Fatalf("expected second click on active sidebar folder to collapse it directly")
+	}
+	// Click a third time -> re-expands!
+	if err := tt.Click("工作目录"); err != nil {
+		t.Fatalf("third click on active sidebar folder failed: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if !fx.app.folderOpen[folder.ID] {
+		t.Fatalf("expected third click on active sidebar folder to expand it again")
+	}
+
+	// --- Issue 1A: Delete tag directly from # Tags Index view + 1-click ToastUndo ---
+	fx.app.OpenTags()
+	tt.Frame()
+	tt.Frame()
+
+	if outDir := strings.TrimSpace(os.Getenv("MOTE_TAG_FOLDER_FIX_VERIFY_DIR")); outDir != "" {
+		_ = os.MkdirAll(outDir, 0o755)
+		saveRetinaPNG(t, outDir, "01_tags_index_light.png", tt.Image())
+		fx.app.SetThemeMode(contracts.ThemeDark)
+		ttDark := ui.NewTesterWith(fx.app.MainView, 1280, 760, ui.TesterOptions{
+			Dark:        true,
+			Preferences: ui.Preferences{ReduceMotion: true},
+		})
+		ttDark.SetTitleBar(ui.TitleBar{Height: 54, Left: 78, Bottom: 43})
+		ttDark.SetScale(2.0)
+		ttDark.Frame()
+		ttDark.Frame()
+		saveRetinaPNG(t, outDir, "02_tags_index_dark.png", ttDark.Image())
+
+		fx.app.OpenTag("beta")
+		ttDark.Frame()
+		ttDark.Frame()
+		saveRetinaPNG(t, outDir, "04_tag_browse_dark.png", ttDark.Image())
+
+		fx.app.SetThemeMode(contracts.ThemeLight)
+		theme.SetDark(false)
+		fx.app.OpenTag("beta")
+		tt.Frame()
+		tt.Frame()
+		saveRetinaPNG(t, outDir, "03_tag_browse_light.png", tt.Image())
+
+		fx.app.OpenTags()
+		tt.Frame()
+		tt.Frame()
+	}
+
+	if err := tt.Click("Delete #alpha"); err != nil {
+		t.Fatalf("Click Delete #alpha failed: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if slices.Contains(tt.Texts(), "#alpha") || slices.Contains(tt.Texts(), "Delete #alpha") {
+		t.Fatalf("expected #alpha pill removed from Tags index; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Deleted #alpha") {
+		t.Fatalf("expected Deleted #alpha undo toast; texts=%v", tt.Texts())
+	}
+	gotNote, _ := fx.ops.GetNote(ctx, n1.ID)
+	for _, tg := range gotNote.Tags {
+		if tg == "alpha" {
+			t.Fatalf("expected alpha stripped from note %s, tags=%v", n1.ID, gotNote.Tags)
+		}
+	}
+	// Undo restores #alpha onto all affected notes!
+	if err := tt.Click("Undo"); err != nil {
+		t.Fatalf("Click Undo after Delete #alpha failed: %v", err)
+	}
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+	tt.Frame()
+	if !slices.Contains(tt.Texts(), "#alpha") {
+		t.Fatalf("expected Undo to restore #alpha in Tags index; texts=%v", tt.Texts())
+	}
+
+	// --- Issue 1B: Delete tag directly from single #tag view -> returns to NavTags with Undo ---
+	fx.app.OpenTag("beta")
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Click("Delete tag"); err != nil {
+		t.Fatalf("Click Delete tag in NavTag view failed: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if got := fx.app.CurrentTarget(); got.Kind != state.NavTags {
+		t.Fatalf("expected NavTags after deleting active tag, got %+v", got)
+	}
+	if slices.Contains(tt.Texts(), "#beta") || slices.Contains(tt.Texts(), "Delete #beta") {
+		t.Fatalf("expected #beta removed from Tags index; texts=%v", tt.Texts())
+	}
+
+	// --- Issue 1C: Delete option directly inside Collection Multi-select cell popover + Undo ---
+	fx.app.OpenCollection(dbRec.ID)
+	tt.Frame()
+	tt.Frame()
+	cs := fx.app.colState()
+	cs.multiSelectRow = rowNote.ID
+	cs.multiSelectProp = tagProp.ID
+	cs.multiSelectDBID = dbRec.ID
+	cs.multiSelectRect = ui.Rect{X: 400, Y: 200, W: 160, H: 36}
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Click("Delete option: Draft"); err != nil {
+		t.Fatalf("Click Delete option: Draft in multi-select popover failed: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if slices.Contains(tt.Texts(), "Toggle option: Draft") || slices.Contains(tt.Texts(), "Delete option: Draft") {
+		t.Fatalf("expected Draft option deleted from multi-select popover; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Deleted Draft") {
+		t.Fatalf("expected Deleted Draft undo toast; texts=%v", tt.Texts())
+	}
 }

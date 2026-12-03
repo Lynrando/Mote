@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/richtext"
 
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
@@ -241,6 +242,25 @@ type BlockEditor struct {
 	frameEstY          float32
 	needsMeasureSettle bool
 
+	// Per-frame cached comment index, theme structs, heading TOC, and measured top-level heights
+	docVersion             uint64
+	cachedHeadingRefsVer   uint64
+	cachedHeadingRefs      []HeadingRef
+	frameCommentIndexReady bool
+	frameVisibleThreads    []model.CommentThread
+	frameActiveCommentID   string
+	frameCommentStyleVer   int
+	frameOpenCommentSet    map[string]bool
+	frameOpenCommentOwned  map[string]bool
+	frameCommentMarkBlocks map[string]string
+	frameBlockCommentMap   map[string][]model.CommentThread
+	frameRTThemeNormal     *richtext.Theme
+	frameRTThemeTodoDone   *richtext.Theme
+	frameRTThemeText       ui.Color
+	frameRTThemeTodoCol    ui.Color
+	frameRTThemeDark       bool
+	topBlockHeights        map[string]float32
+
 	instanceID string
 	clock      func() time.Time
 }
@@ -382,6 +402,10 @@ func (e *BlockEditor) notifyToast(kind, title, detail string) {
 func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.noteID = noteID
 	e.doc = DecodeDocument(contentJSON)
+	e.docVersion++
+	if e.topBlockHeights != nil {
+		clear(e.topBlockHeights)
+	}
 	e.lastRawJSON = EncodeDocument(e.doc)
 	e.history.Clear()
 	e.resetAllRichStates()
@@ -487,10 +511,14 @@ func (e *BlockEditor) Flush() {
 	e.history.BreakCoalescing()
 	for id, st := range e.codeStates {
 		if loc, ok := e.doc.FindBlock(id); ok && loc.Block.Type == "codeBlock" {
-			cur := st.edState.Buffer.String()
-			if cur != st.lastCode {
-				loc.Block.SetCodeText(cur)
-				st.lastCode = cur
+			if st.edState.Buffer.Version() != st.lastBufVer {
+				cur := st.edState.Buffer.String()
+				st.lastBufVer = st.edState.Buffer.Version()
+				if cur != st.lastCode {
+					loc.Block.SetCodeText(cur)
+					st.lastCode = cur
+					e.docVersion++
+				}
 			}
 		}
 	}
@@ -679,6 +707,7 @@ func (e *BlockEditor) Redo() {
 
 func (e *BlockEditor) applyHistoryEntry(entry historyEntry) {
 	e.doc = entry.Doc
+	e.docVersion++
 	e.resetAllRichStates()
 	e.closeInlineMenus()
 	e.closeTableMenu()
@@ -776,6 +805,10 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	} else if props.ExternalVersion > 0 && props.ExternalVersion != e.lastExternalVer && len(props.ExternalJSON) > 0 {
 		e.lastExternalVer = props.ExternalVersion
 		e.doc = DecodeDocument(props.ExternalJSON)
+		e.docVersion++
+		if e.topBlockHeights != nil {
+			clear(e.topBlockHeights)
+		}
 		e.lastRawJSON = EncodeDocument(e.doc)
 		e.resetAllRichStates()
 		if e.find.open {
@@ -784,6 +817,9 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	} else if e.doc == nil {
 		e.SetDocument(props.NoteID, props.InitialJSON)
 	}
+
+	e.prepareFrameCommentIndex(props)
+	e.ensureFrameRTThemes()
 
 	// 2. Reactive ScrollToHeading prop
 	if props.ScrollToHeading != "" && props.ScrollToHeading != e.lastScrollHeading {
@@ -932,7 +968,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 		}
 
 		sc.Children(func() {
-			marginThreads := e.visibleMarginCommentThreads(props)
+			marginThreads := e.frameVisibleThreads
 			marginComposerActive := e.commentPop.mode == commentPopCompose && e.commentPop.scope != model.CommentScopePage
 			scW := sc.Bounds().W
 			if scW <= 0 {
@@ -1245,6 +1281,49 @@ func (e *BlockEditor) markTypingHideHandles() {
 	e.hidePtrRecorded = false
 }
 
+func (e *BlockEditor) ensureFrameRTThemes() {
+	dark := theme.Dark()
+	textCol := theme.Text()
+	todoCol := theme.TodoDone()
+	if e.frameRTThemeNormal != nil &&
+		e.frameRTThemeDark == dark &&
+		e.frameRTThemeText == textCol &&
+		e.frameRTThemeTodoCol == todoCol {
+		return
+	}
+	base := richtext.Theme{
+		Text:           textCol,
+		Muted:          theme.TextPlaceholder(),
+		Link:           theme.Link(),
+		Caret:          theme.Caret(),
+		Selection:      theme.Selection(),
+		CodeFont:       theme.MonoFamily(),
+		CodeSize:       0.90,
+		Code:           theme.CodeText(),
+		CodeBackground: theme.CodeChip(),
+		QuoteBar:       theme.QuoteBar(),
+		QuoteText:      theme.TextCaption(),
+	}
+	normal := base
+	todo := base
+	todo.Text = todoCol
+	e.frameRTThemeNormal = &normal
+	e.frameRTThemeTodoDone = &todo
+	e.frameRTThemeDark = dark
+	e.frameRTThemeText = textCol
+	e.frameRTThemeTodoCol = todoCol
+}
+
+func (e *BlockEditor) recordTopBlockHeight(blockID string, h float32) {
+	if blockID == "" || h <= 0 {
+		return
+	}
+	if e.topBlockHeights == nil {
+		e.topBlockHeights = make(map[string]float32, 64)
+	}
+	e.topBlockHeights[blockID] = h
+}
+
 func (e *BlockEditor) hasPendingBufferEdits() bool {
 	for _, st := range e.richStates {
 		if st != nil && st.doc != nil && st.doc.Version() != st.syncedVer {
@@ -1252,7 +1331,7 @@ func (e *BlockEditor) hasPendingBufferEdits() bool {
 		}
 	}
 	for _, cs := range e.codeStates {
-		if cs != nil && cs.edState != nil && cs.edState.Buffer != nil && cs.edState.Buffer.String() != cs.lastCode {
+		if cs != nil && cs.edState != nil && cs.edState.Buffer != nil && cs.edState.Buffer.Version() != cs.lastBufVer {
 			return true
 		}
 	}
@@ -1275,7 +1354,7 @@ func (e *BlockEditor) mutateStructural(props contracts.BlockEditorProps, fn func
 		beforeFocus = e.focusedBlockID
 		beforeSel = e.selectedBlockID
 	}
-	e.history.PushWithSelection(before, beforeFocus, beforeSel, 0, 0, "", e.now())
+	e.history.PushWithSelectionOwned(before, beforeFocus, beforeSel, 0, 0, "", e.now())
 	if e.find.open {
 		e.recomputeFindMatches()
 	}
@@ -1288,17 +1367,26 @@ func (e *BlockEditor) mutateCoalesced(props contracts.BlockEditorProps, key stri
 	if props.ReadOnly {
 		return false
 	}
-	before := e.doc.Clone()
+	now := e.now()
+	canCoalesce := e.history.CanCoalesce(key, now)
+	var before *DocumentAST
+	if !canCoalesce {
+		before = e.doc.Clone()
+	}
 	beforeFocus := e.focusedBlockID
 	beforeSel := e.selectedBlockID
 	if !fn() {
 		return false
 	}
-	if beforeFocus == "" && beforeSel == "" {
-		beforeFocus = e.focusedBlockID
-		beforeSel = e.selectedBlockID
+	if canCoalesce {
+		e.history.TouchCoalesce(now)
+	} else {
+		if beforeFocus == "" && beforeSel == "" {
+			beforeFocus = e.focusedBlockID
+			beforeSel = e.selectedBlockID
+		}
+		e.history.PushWithSelectionOwned(before, beforeFocus, beforeSel, 0, 0, key, now)
 	}
-	e.history.PushWithSelection(before, beforeFocus, beforeSel, 0, 0, key, e.now())
 	if e.find.open {
 		e.recomputeFindMatches()
 	}
@@ -1308,6 +1396,7 @@ func (e *BlockEditor) mutateCoalesced(props contracts.BlockEditorProps, key stri
 }
 
 func (e *BlockEditor) emitChange(props contracts.BlockEditorProps) {
+	e.docVersion++
 	change := ComputeEditorChange(e.doc)
 	e.lastRawJSON = change.ContentJSON
 	if props.OnChange != nil {

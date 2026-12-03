@@ -68,6 +68,9 @@ func (e *BlockEditor) isOpenCommentThread(threadID string, props contracts.Block
 	if tid == "" {
 		return false
 	}
+	if e.frameCommentIndexReady {
+		return e.frameOpenCommentSet[tid]
+	}
 	if props.OpenCommentThreads != nil {
 		return props.OpenCommentThreads[tid]
 	}
@@ -77,6 +80,108 @@ func (e *BlockEditor) isOpenCommentThread(threadID string, props contracts.Block
 		}
 	}
 	return false
+}
+
+func collectAllCommentMarkBlocks(blocks []*BlockNode, out map[string]string) {
+	for _, b := range blocks {
+		if b == nil {
+			continue
+		}
+		for _, in := range b.Inlines {
+			if in.Type != "text" || len(in.Marks) == 0 {
+				continue
+			}
+			for _, m := range in.Marks {
+				if m.Type == "comment" {
+					if tid := strings.TrimSpace(attrStr(m.Attrs, "threadId")); tid != "" {
+						if _, exists := out[tid]; !exists {
+							out[tid] = b.ID
+						}
+					}
+				}
+			}
+		}
+		if len(b.Children) > 0 {
+			collectAllCommentMarkBlocks(b.Children, out)
+		}
+	}
+}
+
+func blockHasAnyCommentMark(blk *BlockNode) bool {
+	if blk == nil {
+		return false
+	}
+	for _, in := range blk.Inlines {
+		if in.Type != "text" || len(in.Marks) == 0 {
+			continue
+		}
+		for _, m := range in.Marks {
+			if m.Type == "comment" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// prepareFrameCommentIndex builds O(1) lookup tables once per Render frame so per-block
+// comment styling, decoration, and gutter placement avoid repeated O(N*C) document scans.
+func (e *BlockEditor) prepareFrameCommentIndex(props contracts.BlockEditorProps) {
+	e.frameActiveCommentID = e.activeCommentThreadID(props)
+
+	if props.OpenCommentThreads != nil {
+		e.frameOpenCommentSet = props.OpenCommentThreads
+	} else {
+		threads := e.effectiveCommentThreads(props)
+		if len(threads) == 0 {
+			e.frameOpenCommentSet = nil
+		} else {
+			if e.frameOpenCommentOwned == nil {
+				e.frameOpenCommentOwned = make(map[string]bool, len(threads))
+			} else {
+				clear(e.frameOpenCommentOwned)
+			}
+			for _, th := range threads {
+				if th.DeletedAt == nil {
+					e.frameOpenCommentOwned[th.ID] = true
+				}
+			}
+			e.frameOpenCommentSet = e.frameOpenCommentOwned
+		}
+	}
+
+	e.frameVisibleThreads = e.visibleMarginCommentThreads(props)
+	e.frameCommentStyleVer = e.commentStyleVersion(props)
+
+	if e.frameCommentMarkBlocks == nil {
+		e.frameCommentMarkBlocks = make(map[string]string)
+	} else {
+		clear(e.frameCommentMarkBlocks)
+	}
+	if e.frameBlockCommentMap == nil {
+		e.frameBlockCommentMap = make(map[string][]model.CommentThread)
+	} else {
+		clear(e.frameBlockCommentMap)
+	}
+
+	if len(e.frameVisibleThreads) > 0 && e.doc != nil {
+		collectAllCommentMarkBlocks(e.doc.Blocks, e.frameCommentMarkBlocks)
+		for _, th := range e.frameVisibleThreads {
+			isBlockAnchored := th.Scope == model.CommentScopeBlock
+			if !isBlockAnchored && e.frameCommentMarkBlocks[th.ID] == "" {
+				isBlockAnchored = true
+			}
+			if !isBlockAnchored {
+				continue
+			}
+			targetID := strings.TrimSpace(th.BlockID)
+			if targetID == "" {
+				continue
+			}
+			e.frameBlockCommentMap[targetID] = append(e.frameBlockCommentMap[targetID], th)
+		}
+	}
+	e.frameCommentIndexReady = true
 }
 
 func (e *BlockEditor) isVisibleCommentThread(th model.CommentThread, props contracts.BlockEditorProps) bool {
@@ -737,6 +842,15 @@ func (e *BlockEditor) recordAndTrackInlineComments(
 }
 
 func (e *BlockEditor) findBlockIDForCommentThread(th model.CommentThread) string {
+	if e.frameCommentIndexReady {
+		if id := e.frameCommentMarkBlocks[th.ID]; id != "" {
+			return id
+		}
+		if strings.TrimSpace(th.BlockID) != "" {
+			return strings.TrimSpace(th.BlockID)
+		}
+		return ""
+	}
 	if e.doc != nil {
 		if id := findBlockIDContainingCommentMark(e.doc.Blocks, th.ID); id != "" {
 			return id
@@ -877,7 +991,10 @@ func (e *BlockEditor) renderPaperRightGutterCommentPills(c *ui.Context, paperEl 
 	if props.Compact {
 		return
 	}
-	threads := e.visibleMarginCommentThreads(props)
+	threads := e.frameVisibleThreads
+	if !e.frameCommentIndexReady {
+		threads = e.visibleMarginCommentThreads(props)
+	}
 	if len(threads) == 0 {
 		return
 	}
@@ -1028,27 +1145,62 @@ func (e *BlockEditor) decorateBlockForComments(
 	hasBlockComment := false
 	isActive := false
 	firstThreadID := ""
-	activeID := e.activeCommentThreadID(props)
+	activeID := e.frameActiveCommentID
+	if !e.frameCommentIndexReady {
+		activeID = e.activeCommentThreadID(props)
+	}
 
 	if e.commentPop.mode == commentPopCompose && e.commentPop.scope == model.CommentScopeBlock && matchesBlock(e.commentPop.blockID) {
 		hasBlockComment = true
 		isActive = true
 	}
 
-	for _, th := range e.visibleMarginCommentThreads(props) {
-		isBlockAnchored := th.Scope == model.CommentScopeBlock
-		if !isBlockAnchored && e.doc != nil && findBlockIDContainingCommentMark(e.doc.Blocks, th.ID) == "" {
-			isBlockAnchored = true
+	if e.frameCommentIndexReady {
+		if len(e.frameBlockCommentMap) > 0 {
+			checkKey := func(k string) {
+				if k == "" {
+					return
+				}
+				for _, th := range e.frameBlockCommentMap[k] {
+					hasBlockComment = true
+					if firstThreadID == "" {
+						firstThreadID = th.ID
+					}
+					if (activeID != "" && th.ID == activeID) || (e.hoveredCommentThreadID != "" && th.ID == e.hoveredCommentThreadID) {
+						isActive = true
+					}
+				}
+			}
+			checkKey(blk.ID)
+			if pid := strings.TrimSpace(blk.AttrString("id")); pid != "" && pid != blk.ID {
+				checkKey(pid)
+			}
+			if (blk.Type == "callout" || blk.Type == "blockquote") && len(blk.Children) == 1 && blk.Children[0] != nil {
+				ch := blk.Children[0]
+				if ch.ID != blk.ID {
+					checkKey(ch.ID)
+				}
+				if pid := strings.TrimSpace(ch.AttrString("id")); pid != "" && pid != ch.ID && pid != blk.ID {
+					checkKey(pid)
+				}
+			}
 		}
-		if !isBlockAnchored || !matchesBlock(strings.TrimSpace(th.BlockID)) {
-			continue
-		}
-		hasBlockComment = true
-		if firstThreadID == "" {
-			firstThreadID = th.ID
-		}
-		if (activeID != "" && th.ID == activeID) || (e.hoveredCommentThreadID != "" && th.ID == e.hoveredCommentThreadID) {
-			isActive = true
+	} else {
+		for _, th := range e.visibleMarginCommentThreads(props) {
+			isBlockAnchored := th.Scope == model.CommentScopeBlock
+			if !isBlockAnchored && e.doc != nil && findBlockIDContainingCommentMark(e.doc.Blocks, th.ID) == "" {
+				isBlockAnchored = true
+			}
+			if !isBlockAnchored || !matchesBlock(strings.TrimSpace(th.BlockID)) {
+				continue
+			}
+			hasBlockComment = true
+			if firstThreadID == "" {
+				firstThreadID = th.ID
+			}
+			if (activeID != "" && th.ID == activeID) || (e.hoveredCommentThreadID != "" && th.ID == e.hoveredCommentThreadID) {
+				isActive = true
+			}
 		}
 	}
 
@@ -1218,7 +1370,8 @@ func (e *BlockEditor) renderCommentMarginRail(
 					Width(cardW).
 					Radius(12).
 					Background(design.ColorPopover()).
-					Border(1, theme.Hex(0xEAB308))
+					Border(1, theme.Hex(0xEAB308)).
+					Transition(design.WithMotion(c, design.TransitionPopover()))
 				design.ApplyShadows(card, design.ShadowCardRest())
 				card.Children(func() {
 					e.renderCommentCardBody(c, model.CommentThread{}, false, nil, -1, &e.commentPop.draftText, &e.commentPop.focusDraft, func() {
@@ -1249,7 +1402,7 @@ func (e *BlockEditor) renderCommentMarginRail(
 				Radius(12).
 				Background(design.ColorCard()).
 				Border(1, design.ColorBorder()).
-				Transition(design.WithMotion(c, design.TransitionColors()))
+				Transition(design.WithMotion(c, design.TransitionCardHover()))
 			if card.Hovered() {
 				e.hoverCommentCardThisFrame = th.ID
 				isHighlighted = true
@@ -1879,35 +2032,49 @@ func (e *BlockEditor) renderPopoverCommentMessage(
 				TextColor(design.ColorMutedForeground())
 
 			if !readOnly {
-				ui.Row(c).Height(22).MinWidth(48).Justify(ui.End).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
-					if hovered && e.commentPop.editingMsgID == "" {
-						design.GhostButton("cmsg-edit-" + m.ID).
-							Size(design.ButtonXs).
-							Icon("pencil").
-							Tooltip("Edit comment").
-							OnClick(func() {
-								e.commentPop.editingMsgID = m.ID
-								e.commentPop.editingMsgText = m.Body
-								e.commentPop.focusEditMsg = true
-								e.invalidate()
-							}).
-							Render(c).
-							Label("Edit comment")
+				showActions := hovered && e.commentPop.editingMsgID == ""
+				actionOp := float32(0)
+				if showActions {
+					actionOp = 1
+				}
+				actionRow := ui.Row(c).Key("cmsg-actions-"+m.ID).
+					Height(24).
+					MinWidth(52).
+					Justify(ui.End).
+					Gap(2).
+					AlignItems(ui.Center).
+					Shrink(0)
+				design.AnimateOpacity(c, actionRow, actionOp)
+				if !showActions {
+					actionRow.IgnoreInput(true)
+				}
+				actionRow.Children(func() {
+					design.GhostButton("cmsg-edit-" + m.ID).
+						Size(design.ButtonXs).
+						Icon("pencil").
+						Tooltip("Edit comment").
+						OnClick(func() {
+							e.commentPop.editingMsgID = m.ID
+							e.commentPop.editingMsgText = m.Body
+							e.commentPop.focusEditMsg = true
+							e.invalidate()
+						}).
+						Render(c).
+						Label("Edit comment")
 
-						delTarget := m.ID
-						if closesThreadOnDelete && threadID != "" {
-							delTarget = threadID
-						}
-						design.GhostButton("cmsg-del-" + m.ID).
-							Size(design.ButtonXs).
-							Icon("bin").
-							Tooltip("Delete comment").
-							OnClick(func() {
-								e.deleteCommentFromPopover(delTarget, closesThreadOnDelete)
-							}).
-							Render(c).
-							Label("Delete comment")
+					delTarget := m.ID
+					if closesThreadOnDelete && threadID != "" {
+						delTarget = threadID
 					}
+					design.GhostButton("cmsg-del-" + m.ID).
+						Size(design.ButtonXs).
+						Icon("bin").
+						Tooltip("Delete comment").
+						OnClick(func() {
+							e.deleteCommentFromPopover(delTarget, closesThreadOnDelete)
+						}).
+						Render(c).
+						Label("Delete comment")
 				})
 			}
 		})

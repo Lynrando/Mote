@@ -23,10 +23,10 @@ const (
 	homePreviewCacheCap     = 1024
 	homePreviewConcurrency  = 4
 	homePreviewMaxBlocks    = 10
-	homeGridGap             = float32(20)
-	homeListRowH            = float32(40)
-	homeGridVirtThreshold   = 48
-	homeListVirtThreshold   = 60
+	homeGridGap           = float32(20)
+	homeListRowH          = float32(40)
+	homeGridVirtThreshold = 16
+	homeListVirtThreshold = 24
 )
 
 type homeTabMode uint8
@@ -140,6 +140,13 @@ type homeViewState struct {
 	cardMenuDoc    state.DocItem
 	cardMenuRect   ui.Rect
 
+	tagMenuOpen    bool
+	tagMenuName    string
+	tagMenuRect    ui.Rect
+	renamingTag    string
+	renameTagDraft string
+	renameTagFocus bool
+
 	hoveredCardKey string
 	hoveredRowKey  string
 
@@ -156,6 +163,15 @@ type homeViewState struct {
 	wbSceneMu      sync.Mutex
 	wbThumbRaw     map[string]wbThumbEntry
 	wbThumbLoading map[string]int64
+
+	// Version-keyed cache for built Home/Folder/Tag mixed gallery items.
+	cachedItemsVer     uint64
+	cachedItemsCtxKey  string
+	cachedItemsTab     homeTabMode
+	cachedItemsSort    string
+	cachedItemsSortDir homeSortDir
+	cachedItemsManLen  int
+	cachedItems        []homeGalleryItem
 }
 
 var homeViewStates sync.Map // *App -> *homeViewState
@@ -212,6 +228,8 @@ func (hs *homeViewState) closeMenus() {
 	hs.sortMenuOpen = false
 	hs.cardMenuOpen = false
 	hs.cardMenuKey = ""
+	hs.tagMenuOpen = false
+	hs.tagMenuName = ""
 }
 
 func (hs *homeViewState) selectedItems(items []homeGalleryItem) []homeGalleryItem {
@@ -270,8 +288,9 @@ func (a *App) renderHomeView(c *ui.Context) {
 		}
 	}
 
-	tree := buildWorkspaceTree(snap.Folders, snap.Notes, snap.Whiteboards)
-	allDocs := state.BuildUnifiedDocs(snap)
+	idx := a.workspaceIdx(snap)
+	tree := idx.tree
+	allDocs := idx.unifiedDocs
 
 	var (
 		isFolderView bool
@@ -293,7 +312,7 @@ func (a *App) renderHomeView(c *ui.Context) {
 		isFolderView = true
 		if node, ok := tree.ByID[target.ID]; ok {
 			folderTitle = node.Info.Name
-			folderCount = state.FolderItemCount(snap, node.Info.ID)
+			folderCount = idx.folderCounts[node.Info.ID]
 			subFolders = node.Children
 			filterOpts.FolderID = node.Info.ID
 			fid := node.Info.ID
@@ -311,37 +330,58 @@ func (a *App) renderHomeView(c *ui.Context) {
 		}
 	}
 
-	var docs []state.DocItem
-	if !folderMiss {
-		sourceDocs := allDocs
-		if isTagView {
-			sourceDocs = state.BuildAllActiveNoteDocs(snap)
+	var items []homeGalleryItem
+	canUseCache := snap.Version > 0 && !folderMiss &&
+		hs.cachedItemsVer == snap.Version &&
+		hs.cachedItemsCtxKey == contextKey &&
+		hs.cachedItemsTab == hs.tab &&
+		hs.cachedItemsSort == sortMode &&
+		hs.cachedItemsSortDir == hs.sortDir &&
+		hs.cachedItemsManLen == len(prefs.ManualOrder) &&
+		sortMode != state.SortModeManual
+	if canUseCache {
+		items = hs.cachedItems
+	} else {
+		var docs []state.DocItem
+		if !folderMiss {
+			sourceDocs := allDocs
+			if isTagView {
+				sourceDocs = state.BuildAllActiveNoteDocs(snap)
+			}
+			docs = state.FilterUnifiedDocs(sourceDocs, filterOpts)
 		}
-		docs = state.FilterUnifiedDocs(sourceDocs, filterOpts)
-		state.SortUnifiedDocs(docs, sortMode, prefs.ManualOrder)
-	}
 
-	var colsList []model.Database
-	if !folderMiss && !isTagView && (isFolderView || hs.tab == homeTabAll) {
-		for _, db := range snap.Databases {
-			if db.DeletedAt != nil {
-				continue
-			}
-			fid := ""
-			if db.FolderID != nil {
-				fid = strings.TrimSpace(*db.FolderID)
-			}
-			if isFolderView {
-				if curFolder != nil && fid == *curFolder {
+		var colsList []model.Database
+		if !folderMiss && !isTagView && (isFolderView || hs.tab == homeTabAll) {
+			for _, db := range snap.Databases {
+				if db.DeletedAt != nil {
+					continue
+				}
+				fid := ""
+				if db.FolderID != nil {
+					fid = strings.TrimSpace(*db.FolderID)
+				}
+				if isFolderView {
+					if curFolder != nil && fid == *curFolder {
+						colsList = append(colsList, db)
+					}
+				} else if fid == "" {
 					colsList = append(colsList, db)
 				}
-			} else if fid == "" {
-				colsList = append(colsList, db)
 			}
 		}
-	}
 
-	items := buildHomeMixedItems(subFolders, colsList, docs, sortMode, hs.sortDir, prefs.ManualOrder)
+		items = buildHomeMixedItems(subFolders, colsList, docs, sortMode, hs.sortDir, prefs.ManualOrder)
+		if snap.Version > 0 && !folderMiss {
+			hs.cachedItemsVer = snap.Version
+			hs.cachedItemsCtxKey = contextKey
+			hs.cachedItemsTab = hs.tab
+			hs.cachedItemsSort = sortMode
+			hs.cachedItemsSortDir = hs.sortDir
+			hs.cachedItemsManLen = len(prefs.ManualOrder)
+			hs.cachedItems = items
+		}
+	}
 
 	// Prune batch selections that disappeared due to deletes or folder switches.
 	if len(hs.selectedKeys) > 0 {
@@ -657,6 +697,13 @@ func (a *App) renderHomeActionRow(
 						Tooltip("Clear tag filter").
 						OnClick(func() { a.OpenHome() }).
 						Render(c)
+					design.GhostButton("home-tag-delete").
+						Size(design.ButtonXs).
+						Icon("trash-2").
+						Label("Delete tag").
+						Tooltip("Delete #" + activeTag + " from all notes").
+						OnClick(func() { a.deleteWorkspaceTagWithUndo(activeTag) }).
+						Render(c)
 				} else if isFolderView {
 					ui.Text(c, truncateRunes(folderTitle, 32)).
 						SingleLine().
@@ -720,29 +767,11 @@ func (a *App) renderHomeActionRow(
 						})
 					}
 					ui.Row(c).Key("home-tab-minimal").Gap(18).AlignItems(ui.Center).Children(func() {
-						if _, hasHome := a.validHomeNote(a.st.Snapshot(), a.st.Prefs()); hasHome {
-							design.GhostButton("home-back-to-pinned-min").
-								Size(design.ButtonXs).
-								Icon("home").
-								Label("Home page").
-								Tooltip("Return to pinned Home page").
-								OnClick(func() { hs.showAllBrowse = false }).
-								Render(c)
-						}
 						renderMinimalTab("home-tab-all", "All", homeTabAll)
 						renderMinimalTab("home-tab-fav", "Favorites", homeTabFavorites)
 					})
 				} else {
 					// Apple Glass: floating frosted white pill segmented bar (g-pill concentric-pill-bar).
-					if _, hasHome := a.validHomeNote(a.st.Snapshot(), a.st.Prefs()); hasHome {
-						design.GhostButton("home-back-to-pinned").
-							Size(design.ButtonXs).
-							Icon("home").
-							Label("Home page").
-							Tooltip("Return to pinned Home page").
-							OnClick(func() { hs.showAllBrowse = false }).
-							Render(c)
-					}
 					tabBar := ui.Row(c).Key("home-tab-seg").
 						Padding(3).
 						Gap(2).
@@ -761,6 +790,7 @@ func (a *App) renderHomeActionRow(
 							Row().Center().
 							FocusRing(false).
 							Cursor(ui.CursorPointer).
+							Transition(design.WithMotion(c, design.TransitionColors())).
 							OnClick(func() {
 								if hs.tab != targetTab {
 									hs.tab = targetTab
@@ -772,14 +802,22 @@ func (a *App) renderHomeActionRow(
 						weight := 500
 						if active {
 							fg = design.ColorForeground()
-							btn.Background(design.ColorSidebarActivePill())
-							if !theme.Dark() {
-								design.ApplyShadows(btn, design.ShadowXs())
-							}
 						} else if btn.Hovered() {
 							fg = design.ColorForeground()
 						}
 						btn.Children(func() {
+							if active {
+								pill := ui.Box(c).Key("home-glass-tab-pill").
+									Absolute().Top(0).Right(0).Bottom(0).Left(0).
+									ZIndex(-1).
+									PassThrough().
+									Radius(design.RadiusPill).
+									Background(design.ColorSidebarActivePill()).
+									Transition(design.WithMotion(c, design.TransitionMatchedIndicator("home-glass-tabs")))
+								if !theme.Dark() {
+									design.ApplyShadows(pill, design.ShadowXs())
+								}
+							}
 							ui.Text(c, label).
 								SingleLine().
 								Font(theme.UIFamily()).
@@ -815,14 +853,17 @@ func (a *App) renderHomeActionRow(
 					Label("Sort").
 					Tooltip("Sort by "+sortLabel).
 					Height(32).
+					MinWidth(118).
 					Padding(0, 10, 0, 10).
 					Radius(batchR).
 					Row().
 					Gap(5).
+					Justify(ui.SpaceBetween).
 					AlignItems(ui.Center).
 					Background(batchBg).
 					FocusRing(false).
 					Cursor(ui.CursorPointer).
+					Transition(design.WithMotion(c, design.TransitionColors())).
 					OnClick(func() {
 						wasOpen := hs.sortMenuOpen
 						a.closeAllMenus()
@@ -904,18 +945,27 @@ func (a *App) renderHomeActionRow(
 							Center().
 							FocusRing(false).
 							Cursor(ui.CursorPointer).
+							Transition(design.WithMotion(c, design.TransitionColors())).
 							OnClick(func() { a.setHomeViewMode(targetMode) })
 						icCol := design.ColorMutedForeground()
 						if active {
 							icCol = design.ColorForeground()
-							b.Background(design.ColorSidebarActivePill())
-							if !theme.Dark() {
-								design.ApplyShadows(b, design.ShadowXs())
-							}
 						} else if b.Hovered() {
 							icCol = design.ColorForeground()
 						}
 						b.Children(func() {
+							if active {
+								pill := ui.Box(c).Key("home-glass-view-pill").
+									Absolute().Top(0).Right(0).Bottom(0).Left(0).
+									ZIndex(-1).
+									PassThrough().
+									Radius(design.RadiusPill).
+									Background(design.ColorSidebarActivePill()).
+									Transition(design.WithMotion(c, design.TransitionMatchedIndicator("home-glass-view")))
+								if !theme.Dark() {
+									design.ApplyShadows(pill, design.ShadowXs())
+								}
+							}
 							design.Icon(c, iconName, 14, icCol)
 						})
 					}
@@ -2225,6 +2275,7 @@ func (a *App) renderHomeBatchToolbar(
 		Render(c, func(c *ui.Context) {
 			ui.Text(c, fmt.Sprintf("%d selected", selCount)).
 					SingleLine().
+					MinWidth(84).
 					Padding(0, 8).
 					Font(theme.UIFamily()).
 					FontSize(design.TextSM).
@@ -2235,6 +2286,7 @@ func (a *App) renderHomeBatchToolbar(
 
 				design.GhostButton("home-batch-fav").
 					Size(design.ButtonTool).
+					MinWidth(164).
 					Icon("star").
 					Label(favLabel).
 					Disabled(docCount == 0).
@@ -2268,6 +2320,7 @@ func (a *App) renderHomeBatchToolbar(
 
 				design.GhostButton("home-batch-select-all").
 					Size(design.ButtonTool).
+					MinWidth(96).
 					Label(selAllLabel).
 					Disabled(len(allItems) == 0).
 					OnClick(func() {
@@ -3701,10 +3754,7 @@ func (a *App) resolveHomeWhiteboardThumbSVG(doc state.DocItem, dark bool) *ui.SV
 	if rawSVG == "" {
 		return nil
 	}
-	if dark {
-		rawSVG = adaptHomeWhiteboardSVGForDark(rawSVG)
-	}
-	return a.ParsedWhiteboardThumbSVG(doc.ID, rawSVG, dark)
+	return a.ParsedWhiteboardThumbSVGVersioned(doc.ID, doc.UpdatedAt, rawSVG, dark, adaptHomeWhiteboardSVGForDark)
 }
 
 func (a *App) getOrGenerateHomeWhiteboardSVG(wbID string, updatedAt int64) string {
@@ -4006,52 +4056,198 @@ func (a *App) renderTagsIndexView(c *ui.Context, snap state.WorkspaceSnapshot, h
 										tagName := ti.Label
 										tagCount := ti.Count
 										tagBg, tagFg, tagDot := design.TagColors(tagName, ti.Color)
+										isRenaming := strings.EqualFold(hs.renamingTag, tagName)
 
-										pill := ui.ButtonBase(c.Key("tags-cloud-pill-"+tagName)).
-											Label("#"+tagName).
+										if isRenaming {
+											editMinW := max(float32(124), hs.tagMenuRect.W)
+											editPill := ui.Row(c).Key("tags-cloud-rename-"+tagName).
+												Height(36).
+												MinWidth(editMinW).
+												Padding(0, 10, 0, 12).
+												Radius(design.RadiusPill).
+												Gap(6).
+												AlignItems(ui.Center).
+												Background(design.ColorSurfaceCard()).
+												Border(1, design.ColorRing()).
+												Transition(design.WithMotion(c, design.TransitionColors()))
+											design.ApplyShadows(editPill, design.ShadowXs())
+											editPill.Children(func() {
+												design.Icon(c, "hash", 13.5, tagDot)
+												inp := ui.TextInputBase(c.Key("tags-rename-input-"+tagName), &hs.renameTagDraft).
+													Label("Rename tag").
+													Width(124).
+													Height(24).
+													Font(theme.UIFamily()).
+													FontSize(13.5).
+													FontWeight(500).
+													TextColor(design.ColorForeground()).
+													CaretColor(theme.Caret()).
+													SelectionColor(theme.Selection()).
+													FocusRing(false)
+												justFocused := false
+												if hs.renameTagFocus {
+													inp.Focus()
+													hs.renameTagFocus = false
+													justFocused = true
+												}
+												commitRename := func() {
+													oldN := hs.renamingTag
+													draftN := strings.TrimSpace(strings.TrimLeft(hs.renameTagDraft, "#"))
+													hs.renamingTag = ""
+													hs.renameTagDraft = ""
+													if draftN != "" && draftN != oldN {
+														a.renameWorkspaceTagWithUndo(oldN, draftN)
+													} else {
+														a.st.Invalidate()
+													}
+												}
+												if inp.Shortcut(0, ui.KeyEscape) {
+													hs.renamingTag = ""
+													hs.renameTagDraft = ""
+													a.st.Invalidate()
+												} else if inp.Submitted() {
+													commitRename()
+												} else if !justFocused && inp.FocusLeft() {
+													commitRename()
+												}
+											})
+											continue
+										}
+
+										pill := ui.Row(c).Key("tags-cloud-pill-"+tagName).
 											Height(36).
-											Padding(0, 14, 0, 12).
+											Padding(0, 8, 0, 12).
 											Radius(design.RadiusPill).
-											Row().
-											Gap(7).
+											Gap(6).
 											AlignItems(ui.Center).
 											Background(design.ColorSurfaceCard()).
 											Border(0.75, design.ColorCardBorder()).
-											FocusRing(false).
-											Cursor(ui.CursorPointer).
-											Transition(design.WithMotion(c, design.TransitionColors())).
-											OnClick(func() { a.OpenTag(tagName) })
+											Transition(design.WithMotion(c, design.TransitionColors()))
 										design.ApplyShadows(pill, design.ShadowXs())
-										if pill.Hovered() {
+										pillHovered := pill.Hovered() || (hs.tagMenuOpen && strings.EqualFold(hs.tagMenuName, tagName))
+										if pillHovered {
 											pill.Background(tagBg).Border(0.75, design.Alpha(tagDot, 0.35))
 										}
+										if pill.RightClicked() {
+											hs.closeMenus()
+											hs.tagMenuOpen = true
+											hs.tagMenuName = tagName
+											hs.tagMenuRect = pill.Bounds()
+											a.st.Invalidate()
+										}
 										pill.Children(func() {
-											design.Icon(c, "hash", 13.5, tagDot)
-											textCol := design.ColorForeground()
-											if pill.Hovered() {
-												textCol = tagFg
-											}
-											ui.Text(c, tagName).
-												SingleLine().
-												Font(theme.UIFamily()).
-												FontSize(13.5).
-												FontWeight(500).
-												TextColor(textCol)
-											ui.Text(c, fmt.Sprintf("%d", tagCount)).
-												SingleLine().
-												Padding(1, 6).
+											openBtn := ui.ButtonBase(c.Key("tags-cloud-open-" + tagName)).
+												Label("#" + tagName).
+												Height(34).
+												Row().
+												Gap(7).
+												AlignItems(ui.Center).
+												FocusRing(false).
+												Cursor(ui.CursorPointer).
+												OnClick(func() { a.OpenTag(tagName) })
+											openBtn.Children(func() {
+												design.Icon(c, "hash", 13.5, tagDot)
+												textCol := design.ColorForeground()
+												if pillHovered {
+													textCol = tagFg
+												}
+												ui.Text(c, tagName).
+													SingleLine().
+													Font(theme.UIFamily()).
+													FontSize(13.5).
+													FontWeight(500).
+													TextColor(textCol)
+												ui.Text(c, fmt.Sprintf("%d", tagCount)).
+													SingleLine().
+													Padding(1, 6).
+													Radius(design.RadiusPill).
+													Background(design.ColorSurfaceSubtle()).
+													Font(theme.UIFamily()).
+													FontSize(11).
+													FontWeight(500).
+													TextColor(design.ColorMutedForeground())
+											})
+
+											// Reserved 20x20 delete control for 0pt hover jitter and 1-click Undo deletion.
+											delBtn := ui.ButtonBase(c.Key("tags-cloud-del-" + tagName)).
+												Label("Delete #" + tagName).
+												Tooltip("Delete #" + tagName).
+												Size(20, 20).
 												Radius(design.RadiusPill).
-												Background(design.ColorSurfaceSubtle()).
-												Font(theme.UIFamily()).
-												FontSize(11).
-												FontWeight(500).
-												TextColor(design.ColorMutedForeground())
+												Center().
+												FocusRing(false).
+												Cursor(ui.CursorPointer).
+												Shrink(0).
+												OnClick(func() {
+													a.deleteWorkspaceTagWithUndo(tagName)
+												})
+											delCol := design.Alpha(design.ColorMutedForeground(), 0.42)
+											if delBtn.Hovered() {
+												delBtn.Background(design.ColorDestructiveSoft())
+												delCol = design.ColorDestructive()
+											} else if pillHovered {
+												delCol = design.Alpha(tagFg, 0.8)
+											}
+											delBtn.Children(func() {
+												design.Icon(c, "x", 11.5, delCol)
+											})
 										})
 									}
 								})
 						})
 				})
 		})
+
+		if hs.tagMenuOpen && hs.tagMenuName != "" {
+			menuTag := hs.tagMenuName
+			left, top, fitH, _ := placePopover(c, hs.tagMenuRect, design.AlignStart, 184, 128, 220)
+			ui.Overlay(c, func() {
+				design.NewPopover("tags-ctx-menu").
+					Menu().
+					Width(184).
+					Fit(fitH).
+					OnClickOutside(func() {
+						hs.tagMenuOpen = false
+						hs.tagMenuName = ""
+						a.st.Invalidate()
+					}).
+					Render(c, func(c *ui.Context) {
+						design.NewMenuItem("tag-ctx-open").
+							Icon("hash").
+							Label("Open #" + truncateRunes(menuTag, 18)).
+							OnClick(func() {
+								hs.tagMenuOpen = false
+								hs.tagMenuName = ""
+								a.OpenTag(menuTag)
+							}).
+							Render(c)
+						design.NewMenuItem("tag-ctx-rename").
+							Icon("pencil").
+							Label("Rename tag…").
+							OnClick(func() {
+								hs.tagMenuOpen = false
+								hs.tagMenuName = ""
+								hs.renamingTag = menuTag
+								hs.renameTagDraft = menuTag
+								hs.renameTagFocus = true
+								a.st.Invalidate()
+							}).
+							Render(c)
+						design.MenuSeparator(c)
+						design.NewMenuItem("tag-ctx-delete").
+							Icon("trash-2").
+							Label("Delete tag").
+							Destructive(true).
+							OnClick(func() {
+								hs.tagMenuOpen = false
+								hs.tagMenuName = ""
+								a.deleteWorkspaceTagWithUndo(menuTag)
+							}).
+							Render(c)
+					}).
+					Absolute().Left(left).Top(top)
+			})
+		}
 	})
 }
 
@@ -4068,8 +4264,8 @@ func (a *App) validHomeNote(snap state.WorkspaceSnapshot, prefs state.UIPrefs) (
 	return noteops.NoteSummary{}, false
 }
 
-// renderPinnedHomeNoteView renders the user's custom pinned Home note directly inside Home,
-// paired with a calm top switcher to jump to the full Workspace gallery ("Browse all") at any time.
+// renderPinnedHomeNoteView renders the user's custom pinned Home note directly beneath
+// the unified single-row Home Topbar (zero stacked double header).
 func (a *App) renderPinnedHomeNoteView(
 	c *ui.Context,
 	snap state.WorkspaceSnapshot,
@@ -4080,110 +4276,13 @@ func (a *App) renderPinnedHomeNoteView(
 	if a.activeNoteID != homeNote.ID {
 		a.ensureNoteLoaded(homeNote.ID, false)
 	}
+	_ = hs
 
-	ui.Column(c).Key("mote-home-pinned-root").Fill().Children(func() {
-		// Subtle top bar: "Home page" | "Browse all" pill switcher + quiet Unpin button.
-		ui.Row(c).Key("home-pinned-bar-outer").
-			FillWidth().
-			Padding(6, 32, 4, 32).
-			Justify(ui.Center).
-			Shrink(0).
-			Children(func() {
-				ui.Row(c).Key("home-pinned-bar").
-					FillWidth().
-					MaxWidth(1120).
-					AlignItems(ui.Center).
-					Justify(ui.SpaceBetween).
-					Gap(12).
-					Children(func() {
-						tabBar := ui.Row(c).Key("home-pinned-seg").
-							Padding(3).
-							Gap(2).
-							Radius(design.RadiusPill).
-							Background(design.ColorSurfaceSubtle()).
-							Border(0.5, design.ColorCardBorder()).
-							AlignItems(ui.Center)
-						if theme.IsGlassSurface() {
-							tabBar.Background(design.ColorSurfaceGlassPill())
-							design.ApplyShadows(tabBar, design.ShadowGlassPill())
-						}
-						tabBar.Children(func() {
-							// Active "Home page" pill
-							activePill := ui.Row(c).Key("home-seg-pinned").
-								Height(24).
-								Padding(0, 12).
-								Radius(design.RadiusPill).
-								Gap(5).
-								Center().
-								Background(design.ColorSidebarActivePill())
-							if !theme.Dark() {
-								design.ApplyShadows(activePill, design.ShadowXs())
-							}
-							activePill.Children(func() {
-								design.Icon(c, "home", 12, design.ColorForeground())
-								ui.Text(c, "Home page").
-									SingleLine().
-									Font(theme.UIFamily()).
-									FontSize(design.TextXS).
-									FontWeight(500).
-									TextColor(design.ColorForeground())
-							})
-
-							// "Browse all" switch button
-							allBtn := ui.ButtonBase(c.Key("home-seg-browse-all")).
-								Label("Browse all").
-								Height(24).
-								Padding(0, 12).
-								Radius(design.RadiusPill).
-								Row().
-								Center().
-								FocusRing(false).
-								Cursor(ui.CursorPointer).
-								OnClick(func() {
-									a.flushActiveNote()
-									hs.showAllBrowse = true
-								})
-							fg := design.ColorMutedForeground()
-							if allBtn.Hovered() {
-								fg = design.ColorForeground()
-							}
-							allBtn.Children(func() {
-								ui.Text(c, "Browse all").
-									SingleLine().
-									Font(theme.UIFamily()).
-									FontSize(design.TextXS).
-									FontWeight(500).
-									TextColor(fg)
-							})
-						})
-
-						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-							design.GhostButton("home-pinned-open").
-								Size(design.ButtonXs).
-								Icon("external-link").
-								Label("Open note").
-								Tooltip("Open in full editor").
-								OnClick(func() { a.OpenNote(homeNote.ID) }).
-								Render(c)
-							design.GhostButton("home-pinned-unpin").
-								Size(design.ButtonXs).
-								Icon("x").
-								Label("Unpin Home").
-								Tooltip("Restore default Home view").
-								OnClick(func() { a.SetHomeNote("") }).
-								Render(c)
-						})
-					})
-			})
-
-		// Live editable Home note surface (supports HTML blocks, checklists, links, comments).
-		ui.Box(c).Key("home-pinned-note-stage").
-			Grow(1).
-			Shrink(1).
-			MinHeight(0).
-			FillWidth().
-			Children(func() {
-				a.renderNoteView(c, snap, prefs, homeNote.ID)
-			})
-	})
+	// Live editable Home note surface (supports HTML blocks, checklists, links, comments).
+	ui.Box(c).Key("mote-home-pinned-root").
+		Fill().
+		Transition(design.WithMotion(c, design.TransitionRouteFade())).
+		Children(func() {
+			a.renderNoteView(c, snap, prefs, homeNote.ID)
+		})
 }

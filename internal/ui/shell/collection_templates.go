@@ -1307,7 +1307,7 @@ func (a *App) renderTemplateSidePeek(
 		colLabel = "Untitled"
 	}
 
-	drawer := ui.Column(c).Key("col-tpl-peek-"+tplID).
+	drawer := ui.Column(c).Key("col-tpl-peek").
 		Absolute().
 		Top(10).
 		Right(10).
@@ -1439,12 +1439,14 @@ func (a *App) renderTemplateSidePeek(
 						Label(defLabel).
 						Tooltip(defTip).
 						Height(24).
+						MinWidth(108).
 						Padding(0, 9).
 						Radius(design.RadiusPill).
-						Row().Gap(4).AlignItems(ui.Center).
+						Row().Gap(4).Center().
 						Shrink(0).
 						FocusRing(false).
 						Cursor(ui.CursorPointer).
+						Transition(design.WithMotion(c, design.TransitionColors())).
 						OnClick(func() {
 							ops := a.st.NoteOps()
 							if ops == nil {
@@ -1467,9 +1469,9 @@ func (a *App) renderTemplateSidePeek(
 							}
 						})
 					if cs.tplEditIsDefault {
-						defBtn.Background(design.ColorBrandAccent())
+						defBtn.Background(design.ColorBrandAccent()).Border(0.5, design.ColorBrandAccent())
 					} else if defBtn.Hovered() {
-						defBtn.Background(design.ColorWashHover())
+						defBtn.Background(design.ColorWashHover()).Border(0.5, design.ColorBorder())
 					} else {
 						defBtn.Background(design.ColorSurfaceCard()).Border(0.5, design.ColorBorder())
 					}
@@ -2517,32 +2519,40 @@ func (a *App) renderTemplatePropertiesList(
 					default:
 						editKey := prefix + ":" + rowKey
 						if cs.editingRowID == editKey && cs.editingPropID == prop.ID {
-							inp := ui.TextInputBase(c.Key(prefix+"-inp-"+tplID+"-"+prop.ID), &cs.editingText).
-								Grow(1).MinWidth(0).
-								Font(theme.UIFamily()).FontSize(design.TextXS).
-								TextColor(design.ColorForeground()).
-								Placeholder(placeholderForPropType(prop.Type)).PlaceholderColor(design.ColorPlaceholder()).
-								CaretColor(theme.Caret()).SelectionColor(theme.Selection()).
-								FocusRing(false)
-							if cs.editingFocus {
-								inp.Focus()
-								cs.editingFocus = false
-							}
-							if inp.Submitted() || inp.FocusLeft() {
-								v := cs.editingText
-								cs.editingRowID = ""
-								cs.editingPropID = ""
-								a.saveCollectionCellValue(rowKey, prop, v, false)
-							} else if inp.Shortcut(0, ui.KeyEscape) {
-								cs.editingRowID = ""
-								cs.editingPropID = ""
-							}
+							ui.Row(c).Key(prefix+"-inp-wrap-"+tplID+"-"+prop.ID).
+								Grow(1).Shrink(1).MinWidth(0).Height(26).Padding(0, 6).Radius(6).
+								AlignItems(ui.Center).
+								Background(design.ColorField()).
+								Border(1, design.ColorRing()).
+								Children(func() {
+									inp := ui.TextInputBase(c.Key(prefix+"-inp-"+tplID+"-"+prop.ID), &cs.editingText).
+										Grow(1).MinWidth(0).
+										Font(theme.UIFamily()).FontSize(design.TextXS).
+										TextColor(design.ColorForeground()).
+										Placeholder(placeholderForPropType(prop.Type)).PlaceholderColor(design.ColorPlaceholder()).
+										CaretColor(theme.Caret()).SelectionColor(theme.Selection()).
+										FocusRing(false)
+									if cs.editingFocus {
+										inp.Focus()
+										cs.editingFocus = false
+									}
+									if inp.Submitted() || inp.FocusLeft() {
+										v := cs.editingText
+										cs.editingRowID = ""
+										cs.editingPropID = ""
+										a.saveCollectionCellValue(rowKey, prop, v, false)
+									} else if inp.Shortcut(0, ui.KeyEscape) {
+										cs.editingRowID = ""
+										cs.editingPropID = ""
+									}
+								})
 						} else {
 							vBtn := ui.ButtonBase(c.Key(prefix+"-val-"+tplID+"-"+prop.ID)).
 								Label("Template property: "+prop.Name).
 								Grow(1).Shrink(1).MinWidth(0).Height(26).Padding(0, 6).Radius(6).
 								Row().Justify(ui.Start).AlignItems(ui.Center).
 								FocusRing(false).Cursor(ui.CursorText).
+								Transition(design.WithMotion(c, design.TransitionColors())).
 								OnClick(func() {
 									cs.editingRowID = editKey
 									cs.editingPropID = prop.ID

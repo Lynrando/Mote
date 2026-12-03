@@ -200,6 +200,7 @@ func (cv *Canvas) renderNoteCardPickerModal(c *ui.Context) {
 									OnClick(closePicker).
 									Render(c)
 								design.PrimaryButton("wb-picker-confirm").
+									MinWidth(96).
 									Label(okLabel).
 									Disabled(selectedCount == 0).
 									OnClick(confirmBatch).
@@ -392,9 +393,18 @@ func (cv *Canvas) renderNoteCardPickerModal(c *ui.Context) {
 													if isAttached {
 														design.ChipBadge("Attached", 1).Render(c)
 													}
+													hintOp := float32(0)
 													if isActive && selectedCount == 0 {
-														design.Icon(c, "corner-down-left", 13, design.ColorMutedForeground())
+														hintOp = 1
 													}
+													hintBox := ui.Box(c).Key("wb-picker-hint-"+n.ID).
+														Size(14, 14).
+														Center().
+														Shrink(0)
+													design.AnimateOpacity(c, hintBox, hintOp).
+														Children(func() {
+															design.Icon(c, "corner-down-left", 13, design.ColorMutedForeground())
+														})
 												})
 											})
 										}

@@ -30,6 +30,7 @@ type codeBlockState struct {
 	mermaidMode             int // 0 = Split, 1 = Preview, 2 = Code
 	lastCode                string
 	lastLang                string
+	lastBufVer              uint64
 	copiedUntil             time.Time
 	lastFindScrolledMatch   int
 	lastFindScrolledVersion int
@@ -171,6 +172,115 @@ func (e *BlockEditor) renderBlockList(c *ui.Context, list *[]*BlockNode, props c
 	e.renderBlockListIn(c, nil, list, props, depth)
 }
 
+const editorTopLevelVirtThreshold = 48
+
+func (e *BlockEditor) estimateTopLevelBlockHeight(blk *BlockNode) float32 {
+	if blk == nil {
+		return 30
+	}
+	if h, ok := e.topBlockHeights[blk.ID]; ok && h > 0 {
+		return h
+	}
+	switch blk.Type {
+	case "heading":
+		switch blk.HeadingLevel() {
+		case 1:
+			return 54
+		case 2:
+			return 44
+		default:
+			return 36
+		}
+	case "codeBlock":
+		lines := strings.Count(blk.CodeText(), "\n") + 1
+		return float32(min(480, max(96, 48+lines*21)))
+	case "moteImage":
+		return 260
+	case "moteWhiteboard":
+		if h := blk.AttrInt("height", 280); h > 0 {
+			return float32(h + 44)
+		}
+		return 320
+	case "moteCollection":
+		return 320
+	case "htmlBlock":
+		return 240
+	case "table":
+		return float32(max(84, len(blk.Children)*36+12))
+	case "blockMath":
+		return 72
+	case "horizontalRule":
+		return 20
+	case "callout", "blockquote":
+		return float32(max(52, len(blk.Children)*32+20))
+	case "bulletList", "orderedList", "taskList":
+		return float32(max(32, len(blk.Children)*30))
+	default:
+		if st, ok := e.richStates[blk.ID]; ok && st != nil {
+			if h, hasH := st.doc.ContentHeight(); hasH && h > 0 {
+				return h + 10
+			}
+			if st.estH > 0 {
+				return st.estH + 10
+			}
+		}
+		return 32
+	}
+}
+
+func (e *BlockEditor) topLevelPinnedIDs(blocks []*BlockNode) map[string]bool {
+	pinned := make(map[string]bool, 8)
+	pinID := func(id string) {
+		if id == "" || e.doc == nil {
+			return
+		}
+		// Fast check if id is already top-level.
+		for _, b := range blocks {
+			if b != nil && b.ID == id {
+				pinned[id] = true
+				return
+			}
+		}
+		if loc, ok := e.doc.FindBlock(id); ok {
+			if len(loc.Ancestors) > 0 && loc.Ancestors[0] != nil {
+				pinned[loc.Ancestors[0].ID] = true
+			} else if loc.Block != nil {
+				pinned[loc.Block.ID] = true
+			}
+		}
+	}
+	pinID(e.focusedBlockID)
+	pinID(e.selectedBlockID)
+	pinID(e.requestFocusBlockID)
+	pinID(e.requestSelectFocusID)
+	pinID(e.scrollTargetBlockID)
+	pinID(e.pulseBlockID)
+	pinID(e.draggingBlockID)
+	pinID(e.pressedHandleBlockID)
+	pinID(e.blockMenuID)
+	pinID(e.calloutMenuID)
+	pinID(e.codeLangMenuID)
+	pinID(e.tableMenuID)
+	pinID(e.mathEditBlockID)
+	pinID(e.inlineMathEditBlockID)
+	if e.slashMenu.open {
+		pinID(e.slashMenu.blockID)
+	}
+	if e.linkMenu.open {
+		pinID(e.linkMenu.blockID)
+	}
+	if e.collectionPicker.open {
+		pinID(e.collectionPicker.blockID)
+	}
+	if e.commentPop.mode != commentPopNone {
+		pinID(e.commentPop.blockID)
+	}
+	for id := range e.selectedBlockIDs {
+		pinID(id)
+	}
+	return pinned
+}
+
 func (e *BlockEditor) renderBlockListIn(c *ui.Context, parent *BlockNode, list *[]*BlockNode, props contracts.BlockEditorProps, depth int) {
 	if list == nil {
 		return
@@ -182,12 +292,65 @@ func (e *BlockEditor) renderBlockListIn(c *ui.Context, parent *BlockNode, list *
 	col := ui.Column(c).Gap(gap)
 	col.Children(func() {
 		blocks := slices.Clone(*list)
+		useVirt := depth == 0 && parent == nil && !props.Compact &&
+			len(blocks) > editorTopLevelVirtThreshold &&
+			e.frameViewportH > 0 &&
+			e.draggingBlockID == "" && e.pressedHandleBlockID == ""
+		if !useVirt {
+			for idx, blk := range blocks {
+				if blk == nil {
+					continue
+				}
+				e.renderBlockItem(c, parent, list, idx, blk, props, depth)
+			}
+			return
+		}
+
+		pinned := e.topLevelPinnedIDs(blocks)
+		viewTop := e.scroll.Y - 600
+		viewBot := e.scroll.Y + max(e.frameViewportH, 600) + 800
+		curY := float32(0)
+		skippedStart := -1
+		skippedH := float32(0)
+		skippedCount := 0
+		flushSkipped := func() {
+			if skippedCount > 0 {
+				totalH := skippedH + float32(skippedCount-1)*gap
+				if totalH > 0 {
+					ui.Box(c).Key("ed-virt-gap-" + itoa(skippedStart)).Height(totalH).Shrink(0)
+				}
+				skippedStart = -1
+				skippedH = 0
+				skippedCount = 0
+			}
+		}
+
+		lastIdx := len(blocks) - 1
 		for idx, blk := range blocks {
 			if blk == nil {
 				continue
 			}
+			estH := e.estimateTopLevelBlockHeight(blk)
+			inView := (curY+estH >= viewTop && curY <= viewBot) || idx == 0 || idx == lastIdx || pinned[blk.ID]
+			if !inView {
+				if skippedStart < 0 {
+					skippedStart = idx
+				}
+				skippedH += estH
+				skippedCount++
+				curY += estH + gap
+				e.frameEstY += estH + gap
+				continue
+			}
+			flushSkipped()
 			e.renderBlockItem(c, parent, list, idx, blk, props, depth)
+			if h, ok := e.topBlockHeights[blk.ID]; ok && h > 0 {
+				curY += h + gap
+			} else {
+				curY += estH + gap
+			}
 		}
+		flushSkipped()
 	})
 }
 
@@ -483,6 +646,11 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 			e.innerHoveredThisFrame = savedInner || childClaimedHover || thisClaimed
 		})
 	})
+	if depth == 0 && parent == nil {
+		if rb := row.Bounds(); rb.H > 0 {
+			e.recordTopBlockHeight(blk.ID, rb.H)
+		}
+	}
 }
 
 func (e *BlockEditor) computeBlockDropSide(
@@ -1586,35 +1754,41 @@ func (e *BlockEditor) renderRichTextBlockOpts(
 		bottomPad = 2
 	}
 
-	textCol := theme.Text()
+	e.ensureFrameRTThemes()
+	rtTheme := e.frameRTThemeNormal
 	if checkedStrike {
-		textCol = theme.TodoDone()
-	}
-
-	rtTheme := &richtext.Theme{
-		Text:           textCol,
-		Muted:          theme.TextPlaceholder(),
-		Link:           theme.Link(),
-		Caret:          theme.Caret(),
-		Selection:      theme.Selection(),
-		CodeFont:       theme.MonoFamily(),
-		CodeSize:       0.90,
-		Code:           theme.CodeText(),
-		CodeBackground: theme.CodeChip(),
-		QuoteBar:       theme.QuoteBar(),
-		QuoteText:      theme.TextCaption(),
+		rtTheme = e.frameRTThemeTodoDone
 	}
 
 	blockMatches := e.matchesForBlock(blk.ID)
 	isTemplateDoc := strings.HasPrefix(props.NoteID, "tpl:") || strings.HasPrefix(e.noteID, "tpl:")
-	spansVer := e.findVersion*100000 + e.find.Current + 1 + e.commentStyleVersion(props)*17
+	hasCommentMarks := blockHasAnyCommentMark(blk)
+	spansVer := 1
+	if len(blockMatches) > 0 || st.hadFindMatches {
+		spansVer += e.findVersion * 100000
+		if len(blockMatches) > 0 {
+			spansVer += e.find.Current
+		}
+		st.hadFindMatches = len(blockMatches) > 0
+	}
+	if hasCommentMarks || st.hadCommentMarks {
+		cVer := e.frameCommentStyleVer
+		if !e.frameCommentIndexReady {
+			cVer = e.commentStyleVersion(props)
+		}
+		spansVer += cVer * 17
+		st.hadCommentMarks = hasCommentMarks
+	}
 	if ro.tableHeader {
 		spansVer += 3
 	}
 	if isTemplateDoc {
 		spansVer += 7
 	}
-	activeCommentTID := e.activeCommentThreadID(props)
+	activeCommentTID := e.frameActiveCommentID
+	if !e.frameCommentIndexReady {
+		activeCommentTID = e.activeCommentThreadID(props)
+	}
 
 	opts := richtext.EditorOptions{
 		Label:        blk.Type,
@@ -2042,19 +2216,29 @@ func (e *BlockEditor) syncRichDocToAST(blk *BlockNode, st *blockRichState, props
 	if len(e.selectedBlockIDs) > 0 {
 		clear(e.selectedBlockIDs)
 	}
-	before := e.doc.Clone()
+	now := e.now()
+	coalesceKey := "type:" + blk.ID
+	canCoalesce := e.history.CanCoalesce(coalesceKey, now)
+	var before *DocumentAST
+	ensureBefore := func() *DocumentAST {
+		if before == nil {
+			before = e.doc.Clone()
+		}
+		return before
+	}
 	anchor, caret := st.doc.Selection()
 	rawText := st.doc.Text()
 	nlModified, nlDeletedCaret := hasModifiedNoteLinkRun(rawText, st.reg)
 	newInlines := RichTextToInlines(rawText, st.reg)
 
 	if nlModified {
+		ensureBefore()
 		nextCaret := caret
 		if nlDeletedCaret >= 0 {
 			nextCaret = nlDeletedCaret
 		}
 		blk.Inlines = newInlines
-		e.history.Push(before, blk.ID, anchor, caret, "", e.now())
+		e.history.PushOwned(before, blk.ID, anchor, caret, "", now)
 		e.rebuildRichStateFromAST(blk, nextCaret)
 		if nextSt, okSt := e.richStates[blk.ID]; okSt && nextSt != nil && nextSt.doc != nil {
 			nextSt.doc.SetTypingAttributes(richtext.Attributes{})
@@ -2069,8 +2253,9 @@ func (e *BlockEditor) syncRichDocToAST(blk *BlockNode, st *blockRichState, props
 
 	// 1a. Check inline math shortcut ($...$)
 	if converted, didMath := ConvertInlineMathShortcut(newInlines); didMath {
+		ensureBefore()
 		blk.Inlines = converted
-		e.history.Push(before, blk.ID, anchor, caret, "", e.now())
+		e.history.PushOwned(before, blk.ID, anchor, caret, "", now)
 		e.rebuildRichStateFromAST(blk, -1)
 		e.emitChange(props)
 		return
@@ -2080,10 +2265,17 @@ func (e *BlockEditor) syncRichDocToAST(blk *BlockNode, st *blockRichState, props
 	if mdConverted, newCaret, baseMarks, didMD := ConvertInlineMarkdownShortcut(newInlines, caret); didMD {
 		// Record coalesced typing up to literal delimiters, then push exact literal state right before
 		// auto-formatting so a single ⌘Z restores the literal Markdown characters!
+		if !canCoalesce {
+			ensureBefore()
+		}
 		blk.Inlines = newInlines
-		e.history.Push(before, blk.ID, anchor, caret, "type:"+blk.ID, e.now())
+		if canCoalesce {
+			e.history.TouchCoalesce(now)
+		} else {
+			e.history.PushOwned(before, blk.ID, anchor, caret, coalesceKey, now)
+		}
 		beforeAuto := e.doc.Clone()
-		e.history.Push(beforeAuto, blk.ID, caret, caret, "", e.now())
+		e.history.PushOwned(beforeAuto, blk.ID, caret, caret, "", now)
 
 		blk.Inlines = mdConverted
 		e.rebuildRichStateFromAST(blk, newCaret)
@@ -2098,10 +2290,17 @@ func (e *BlockEditor) syncRichDocToAST(blk *BlockNode, st *blockRichState, props
 
 	// 1c. Check live inline Markdown link shortcut ([label](https://...))
 	if linkConverted, newCaret, baseMarks, didLink := ConvertInlineLinkShortcut(newInlines, caret); didLink {
+		if !canCoalesce {
+			ensureBefore()
+		}
 		blk.Inlines = newInlines
-		e.history.Push(before, blk.ID, anchor, caret, "type:"+blk.ID, e.now())
+		if canCoalesce {
+			e.history.TouchCoalesce(now)
+		} else {
+			e.history.PushOwned(before, blk.ID, anchor, caret, coalesceKey, now)
+		}
 		beforeAuto := e.doc.Clone()
-		e.history.Push(beforeAuto, blk.ID, caret, caret, "", e.now())
+		e.history.PushOwned(beforeAuto, blk.ID, caret, caret, "", now)
 
 		blk.Inlines = linkConverted
 		e.rebuildRichStateFromAST(blk, newCaret)
@@ -2116,6 +2315,7 @@ func (e *BlockEditor) syncRichDocToAST(blk *BlockNode, st *blockRichState, props
 
 	// 1d. Check live closed wikilink shortcut ([[Title]], [[Title#Heading]], [[Title|Alias]])
 	if wl, okWL := findClosedWikilinkAtCaret(newInlines, caret); okWL {
+		ensureBefore()
 		blk.Inlines = newInlines
 		st.syncedVer = st.doc.Version()
 		if e.tryConvertClosedWikilink(blk, st, before, anchor, caret, wl, props) {
@@ -2123,12 +2323,9 @@ func (e *BlockEditor) syncRichDocToAST(blk *BlockNode, st *blockRichState, props
 		}
 	}
 
-	blk.Inlines = newInlines
-	st.syncedVer = st.doc.Version()
-
 	// 2a. Check instant Markdown heading shortcuts (# .. ####) inside any Toggle summary!
-	if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") && len(blk.Inlines) > 0 {
-		plain := InlinesPlainText(blk.Inlines)
+	if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") && len(newInlines) > 0 {
+		plain := InlinesPlainText(newInlines)
 		if !strings.Contains(plain, "\n") {
 			matchedLvl := 0
 			prefixRunes := 0
@@ -2149,14 +2346,16 @@ func (e *BlockEditor) syncRichDocToAST(blk *BlockNode, st *blockRichState, props
 			if matchedLvl > 0 {
 				if loc, ok := e.doc.FindBlock(blk.ID); ok && loc.Parent != nil &&
 					(loc.Parent.Type == "toggleBlock" || loc.Parent.Type == "toggleHeading") {
+					ensureBefore()
 					parent := loc.Parent
 					open := parent.IsToggleOpen()
 					parent.Type = "toggleHeading"
 					parent.SetAttr("level", matchedLvl)
 					parent.SetAttr("open", open)
-					blk.Inlines = trimLeadingRunesFromInlines(blk.Inlines, prefixRunes)
+					blk.Inlines = trimLeadingRunesFromInlines(newInlines, prefixRunes)
+					st.syncedVer = st.doc.Version()
 					newCaret := max(0, caret-prefixRunes)
-					e.history.Push(before, blk.ID, anchor, caret, "", e.now())
+					e.history.PushOwned(before, blk.ID, anchor, caret, "", now)
 					e.rebuildRichStateFromAST(blk, newCaret)
 					e.closeInlineMenus()
 					e.emitChange(props)
@@ -2168,19 +2367,31 @@ func (e *BlockEditor) syncRichDocToAST(blk *BlockNode, st *blockRichState, props
 	}
 
 	// 2b. Check instant Markdown block shortcuts when editing a paragraph
-	if blk.Type == "paragraph" && len(blk.Inlines) > 0 {
-		plain := InlinesPlainText(blk.Inlines)
+	if blk.Type == "paragraph" && len(newInlines) > 0 {
+		plain := InlinesPlainText(newInlines)
 		if !strings.Contains(plain, "\n") {
 			if sc := DetectMarkdownBlockShortcut(plain); sc.Matched {
-				e.history.Push(before, blk.ID, anchor, caret, "", e.now())
+				ensureBefore()
+				blk.Inlines = newInlines
+				st.syncedVer = st.doc.Version()
+				e.history.PushOwned(before, blk.ID, anchor, caret, "", now)
 				e.applyMarkdownShortcut(blk, sc, props)
 				return
 			}
 		}
 	}
 
-	// 3. Push coalesced typing undo entry
-	e.history.Push(before, blk.ID, anchor, caret, "type:"+blk.ID, e.now())
+	// 3. Push coalesced typing undo entry (zero AST clone when coalescing within 1s!)
+	if !canCoalesce {
+		ensureBefore()
+	}
+	blk.Inlines = newInlines
+	st.syncedVer = st.doc.Version()
+	if canCoalesce {
+		e.history.TouchCoalesce(now)
+	} else {
+		e.history.PushOwned(before, blk.ID, anchor, caret, coalesceKey, now)
+	}
 	e.emitChange(props)
 
 	// 4. Detect "/", "[[", "@" completion triggers at caret
@@ -6111,8 +6322,27 @@ func (e *BlockEditor) renderCalloutPopoverOverlay(c *ui.Context, props contracts
 
 // --- Code Block & Mermaid Tri-Mode (theme.CodeBg / theme.CodeBorder + design.Popover + design.GhostButton) ---
 
+var (
+	moteCodeThemeMu     sync.Mutex
+	moteCodeThemeDark   bool
+	moteCodeThemeBg     ui.Color
+	moteCodeThemeText   ui.Color
+	moteCodeThemeCached *mygoeditor.Theme
+)
+
 func moteCodeTheme() *mygoeditor.Theme {
-	ct := &mygoeditor.Theme{Background: theme.CodeBg(), Text: theme.Text()}
+	dark := theme.Dark()
+	bg := theme.CodeBg()
+	fg := theme.Text()
+	moteCodeThemeMu.Lock()
+	if moteCodeThemeCached != nil && moteCodeThemeDark == dark && moteCodeThemeBg == bg && moteCodeThemeText == fg {
+		ct := moteCodeThemeCached
+		moteCodeThemeMu.Unlock()
+		return ct
+	}
+	moteCodeThemeMu.Unlock()
+
+	ct := &mygoeditor.Theme{Background: bg, Text: fg}
 	set := func(k mygoeditor.TokenKind, col ui.Color) { ct.Tokens[k] = mygoeditor.TokenStyle{Color: col} }
 
 	blue := themeHueOrText("blue")
@@ -6123,7 +6353,7 @@ func moteCodeTheme() *mygoeditor.Theme {
 	yellow := themeHueOrText("yellow")
 
 	for _, k := range []mygoeditor.TokenKind{mygoeditor.TokenText, mygoeditor.TokenVariable, mygoeditor.TokenEscape} {
-		set(k, theme.Text())
+		set(k, fg)
 	}
 	for _, k := range []mygoeditor.TokenKind{mygoeditor.TokenKeyword, mygoeditor.TokenOperator, mygoeditor.TokenPunctuation, mygoeditor.TokenConstant, mygoeditor.TokenHeading} {
 		set(k, blue)
@@ -6140,6 +6370,13 @@ func moteCodeTheme() *mygoeditor.Theme {
 	set(mygoeditor.TokenMeta, theme.TextCaption())
 	set(mygoeditor.TokenInvalid, red)
 	ct.Tokens[mygoeditor.TokenComment] = mygoeditor.TokenStyle{Color: theme.TextCaption(), Italic: true}
+
+	moteCodeThemeMu.Lock()
+	moteCodeThemeDark = dark
+	moteCodeThemeBg = bg
+	moteCodeThemeText = fg
+	moteCodeThemeCached = ct
+	moteCodeThemeMu.Unlock()
 	return ct
 }
 
@@ -6186,6 +6423,7 @@ func (e *BlockEditor) getOrSyncCodeState(blk *BlockNode, readOnly bool) *codeBlo
 			mermaidMode:           initMermaidMode,
 			lastCode:              src,
 			lastLang:              lang,
+			lastBufVer:            buf.Version(),
 			lastFindScrolledMatch: -1,
 		}
 		e.codeStates[blk.ID] = st
@@ -6200,6 +6438,7 @@ func (e *BlockEditor) getOrSyncCodeState(blk *BlockNode, readOnly bool) *codeBlo
 	if src != st.lastCode && st.edState.Buffer.String() != src {
 		st.edState.Buffer.Reset(src)
 		st.lastCode = src
+		st.lastBufVer = st.edState.Buffer.Version()
 	}
 	return st
 }
@@ -6369,6 +6608,7 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 			}
 			if !props.ReadOnly {
 				cur := st.edState.Buffer.String()
+				st.lastBufVer = st.edState.Buffer.Version()
 				if cur != st.lastCode {
 					st.lastCode = cur
 					blk.SetCodeText(cur)
@@ -6447,22 +6687,25 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 	}
 
 	card := ui.Column(c).
+		Key("code-card-"+blk.ID).
 		Background(cardBg).
 		Border(1, cardBorder).
 		Radius(design.GeoOf().MenuRowR).
-		Clip()
+		Clip().
+		Transition(design.WithMotion(c, design.TransitionColors()))
 
 	card.Children(func() {
 		hdr := ui.Row(c).
-			Padding(4, 10).
+			Key("code-hdr-"+blk.ID).
+			Padding(5, 10).
 			AlignItems(ui.Center).
 			Justify(ui.SpaceBetween).
-			Gap(8)
+			Gap(8).
+			Transition(design.WithMotion(c, design.TransitionColors()))
 		if !isMermaidPreview {
 			hdr.Background(theme.CodeGutter()).
 				BorderWidth(0, 0, 1, 0).
-				BorderColor(theme.CodeGutterLine()).
-				Padding(5, 10)
+				BorderColor(theme.CodeGutterLine())
 		} else {
 			hdr.BorderWidth(0, 0, 1, 0).
 				BorderColor(design.Alpha(design.ColorBorder(), 0.5))
@@ -6521,6 +6764,7 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 				}
 				design.GhostButton("code-copy-"+blk.ID).
 					Size(design.ButtonXs).
+					Width(72).
 					Icon(copyIcon).
 					Label(copyLabel).
 					KeepFocus().
@@ -6554,13 +6798,26 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 			} else if ev.Focused() {
 				e.anyEditorFocused = true
 			}
-			cur := st.edState.Buffer.String()
-			if cur != st.lastCode {
-				before := e.doc.Clone()
-				st.lastCode = cur
-				blk.SetCodeText(cur)
-				e.history.Push(before, blk.ID, 0, 0, "code:"+blk.ID, e.now())
-				e.emitChange(props)
+			if curVer := st.edState.Buffer.Version(); curVer != st.lastBufVer {
+				cur := st.edState.Buffer.String()
+				st.lastBufVer = curVer
+				if cur != st.lastCode {
+					now := e.now()
+					key := "code:" + blk.ID
+					canCoalesce := e.history.CanCoalesce(key, now)
+					var before *DocumentAST
+					if !canCoalesce {
+						before = e.doc.Clone()
+					}
+					st.lastCode = cur
+					blk.SetCodeText(cur)
+					if canCoalesce {
+						e.history.TouchCoalesce(now)
+					} else {
+						e.history.PushOwned(before, blk.ID, 0, 0, key, now)
+					}
+					e.emitChange(props)
+				}
 			}
 		}
 
@@ -7569,7 +7826,8 @@ func (e *BlockEditor) renderWhiteboardBlock(c *ui.Context, blk *BlockNode, props
 		FillWidth().
 		Height(height).
 		Radius(design.SurfaceRadiusCard()).
-		Clip()
+		Clip().
+		Transition(design.WithMotion(c, design.TransitionColors()))
 	hovered := frame.Hovered() || frame.FocusWithin()
 	// Always reserve constant 1px border width (transparent at rest) so hover/selection causes 0pt layout shift!
 	borderCol := ui.Color{}
@@ -7646,7 +7904,8 @@ func (e *BlockEditor) renderWhiteboardBlock(c *ui.Context, blk *BlockNode, props
 				Radius(pillR).
 				Background(design.ColorPopover()).
 				Border(1, design.ColorBorder()).
-				AlignItems(ui.Center)
+				AlignItems(ui.Center).
+				Transition(design.WithMotion(c, design.TransitionFloatingToolbar()))
 			design.ApplyShadows(bar, design.ShadowPopover())
 			bar.Children(func() {
 				design.InRaised(func() {
@@ -7849,7 +8108,8 @@ func (e *BlockEditor) renderHTMLBlock(c *ui.Context, blk *BlockNode, props contr
 		FillWidth().
 		Radius(design.SurfaceRadiusCard()).
 		Border(1, borderCol).
-		Clip()
+		Clip().
+		Transition(design.WithMotion(c, design.TransitionColors()))
 	hovered := frame.Hovered()
 	frame.Children(func() {
 		renderedLive := false
@@ -7867,13 +8127,12 @@ func (e *BlockEditor) renderHTMLBlock(c *ui.Context, blk *BlockNode, props contr
 		if hovered || isSelected {
 			expandOpacity = 1
 		}
-		ui.Box(c).Key("html-blk-expand-wrap-"+blk.ID).
+		expandWrap := ui.Box(c).Key("html-blk-expand-wrap-"+blk.ID).
 			Absolute().
 			Top(8).
 			Right(8).
-			ZIndex(10).
-			Opacity(expandOpacity).
-			Transition(design.WithMotion(c, design.TransitionColors())).
+			ZIndex(10)
+		design.AnimateOpacity(c, expandWrap, expandOpacity).
 			Children(func() {
 				btn := ui.ButtonBase(c.Key("html-blk-expand-"+blk.ID)).
 					Label("Expand preview").
@@ -7885,6 +8144,7 @@ func (e *BlockEditor) renderHTMLBlock(c *ui.Context, blk *BlockNode, props contr
 					Border(0.75, design.ColorCardBorder()).
 					FocusRing(false).
 					Cursor(ui.CursorPointer).
+					Transition(design.WithMotion(c, design.TransitionColors())).
 					OnClick(func() {
 						sum := tiptap.SummarizeHTMLBlock(rawHTML)
 						e.lightboxHTMLKey = slotKey + ":lightbox"

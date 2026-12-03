@@ -3,6 +3,7 @@ package whiteboard
 import (
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/egoist/mygo/ui"
 
@@ -55,17 +56,52 @@ type BoardPalette struct {
 	StrokeSwatches []ColorSwatch
 	Fills          []ColorSwatch
 	StickyTones    map[string]ToneColors
+
+	strokeLookup map[string]ui.Color
+	fillLookup   map[string]ui.Color
 }
+
+type paletteCacheKey struct {
+	dark    bool
+	bgBody  ui.Color
+	primary ui.Color
+	fg      ui.Color
+	card    ui.Color
+	border  ui.Color
+}
+
+var (
+	paletteCacheMu sync.RWMutex
+	paletteCache   = make(map[paletteCacheKey]BoardPalette, 8)
+)
 
 // PaletteFor resolves the Mote whiteboard palette for light (dark=false) or dark (dark=true).
 func PaletteFor(dark bool) BoardPalette {
+	var key paletteCacheKey
+	theme.WithDark(dark, func() {
+		key = paletteCacheKey{
+			dark:    dark,
+			bgBody:  theme.BgBody(),
+			primary: theme.Primary(),
+			fg:      design.ColorForeground(),
+			card:    design.ColorCard(),
+			border:  design.ColorBorder(),
+		}
+	})
+	paletteCacheMu.RLock()
+	if cached, ok := paletteCache[key]; ok {
+		paletteCacheMu.RUnlock()
+		return cached
+	}
+	paletteCacheMu.RUnlock()
+
 	var pal BoardPalette
 	theme.WithDark(dark, func() {
-		primary := theme.Primary()
-		fg := design.ColorForeground()
+		primary := key.primary
+		fg := key.fg
 		mutedFg := design.ColorMutedForeground()
-		card := design.ColorCard()
-		border := design.ColorBorder()
+		card := key.card
+		border := key.border
 		inputBorder := design.ColorInput()
 
 		// Subtle dot grid adapted cleanly to theme.BgBody() and design.ColorBorder().
@@ -170,6 +206,23 @@ func PaletteFor(dark bool) BoardPalette {
 			}
 		}
 	})
+	pal.strokeLookup = make(map[string]ui.Color, len(pal.Strokes)*2)
+	for _, sw := range pal.Strokes {
+		pal.strokeLookup[strings.ToLower(sw.Name)] = sw.Color
+		pal.strokeLookup[strings.ToLower(sw.Hex)] = sw.Color
+	}
+	pal.fillLookup = make(map[string]ui.Color, len(pal.Fills)*2)
+	for _, sw := range pal.Fills {
+		pal.fillLookup[strings.ToLower(sw.Name)] = sw.Color
+		pal.fillLookup[strings.ToLower(sw.Hex)] = sw.Color
+	}
+
+	paletteCacheMu.Lock()
+	if len(paletteCache) >= 16 {
+		clear(paletteCache)
+	}
+	paletteCache[key] = pal
+	paletteCacheMu.Unlock()
 	return pal
 }
 
@@ -183,13 +236,22 @@ func (p BoardPalette) StickyTone(name string) ToneColors {
 
 // ResolveStroke maps a persisted stroke color token ("ink" or hex) to a theme-aware ui.Color.
 func (p BoardPalette) ResolveStroke(raw string) ui.Color {
+	if raw == "" || raw == "ink" {
+		return p.Text
+	}
 	c := strings.ToLower(strings.TrimSpace(raw))
 	if c == "" || c == "ink" || c == "#1f2329" || c == "#191919" || c == "#000000" || c == "#0a0a0a" {
 		return p.Text
 	}
-	for _, sw := range p.Strokes {
-		if strings.EqualFold(sw.Name, c) || strings.EqualFold(sw.Hex, c) {
-			return sw.Color
+	if p.strokeLookup != nil {
+		if col, ok := p.strokeLookup[c]; ok {
+			return col
+		}
+	} else {
+		for _, sw := range p.Strokes {
+			if strings.EqualFold(sw.Name, c) || strings.EqualFold(sw.Hex, c) {
+				return sw.Color
+			}
 		}
 	}
 	if parsed, ok := tryParseHex(c); ok {
@@ -201,6 +263,9 @@ func (p BoardPalette) ResolveStroke(raw string) ui.Color {
 // ResolveFill maps a persisted fill color token ("transparent", "paper", "tint-*", or hex)
 // to a theme-aware ui.Color.
 func (p BoardPalette) ResolveFill(raw string) ui.Color {
+	if raw == "" || raw == "transparent" || raw == "none" {
+		return ui.Transparent
+	}
 	c := strings.ToLower(strings.TrimSpace(raw))
 	if c == "" || c == "transparent" || c == "none" {
 		return ui.Transparent
@@ -208,9 +273,15 @@ func (p BoardPalette) ResolveFill(raw string) ui.Color {
 	if c == "#ffffff" || c == "#fff" {
 		c = "paper"
 	}
-	for _, sw := range p.Fills {
-		if strings.EqualFold(sw.Name, c) || strings.EqualFold(sw.Hex, c) {
-			return sw.Color
+	if p.fillLookup != nil {
+		if col, ok := p.fillLookup[c]; ok {
+			return col
+		}
+	} else {
+		for _, sw := range p.Fills {
+			if strings.EqualFold(sw.Name, c) || strings.EqualFold(sw.Hex, c) {
+				return sw.Color
+			}
 		}
 	}
 	if parsed, ok := tryParseHex(c); ok {

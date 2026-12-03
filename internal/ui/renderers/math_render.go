@@ -144,10 +144,14 @@ func paintMathBox(p *ui.Painter, box *MathBox, x, baselineY float32, ink ui.Colo
 		}
 	case BoxGlyphs:
 		if box.Text != "" {
-			tl := ui.ShapeText(box.Text, box.Font, 0)
-			baseOff := box.Ascent
-			if lines := tl.Lines(); len(lines) > 0 && lines[0].Baseline > 0 {
-				baseOff = lines[0].Baseline
+			tl := box.TextLayout
+			baseOff := box.BaseOff
+			if tl == nil {
+				tl = ui.ShapeText(box.Text, box.Font, 0)
+				baseOff = box.Ascent
+				if lines := tl.Lines(); len(lines) > 0 && lines[0].Baseline > 0 {
+					baseOff = lines[0].Baseline
+				}
 			}
 			p.TextLayout(tl, x, baselineY-baseOff, ink)
 		}

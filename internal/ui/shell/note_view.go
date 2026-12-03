@@ -781,6 +781,14 @@ func (a *App) renderNoteView(
 					Grow(1).
 					Shrink(1).
 					MinHeight(0)
+				targetRightOverlayW := float32(0)
+				if a.commentsDrawerOpen || a.historyOpen {
+					targetRightOverlayW = CommentsDrawerW + 8
+				}
+				rightOverlayW := targetRightOverlayW
+				if !c.Preferences().ReduceMotion && !c.Instant() {
+					rightOverlayW = editorWrap.AnimateTo("right-overlay-w", targetRightOverlayW, design.AnimPanel)
+				}
 				editorWrap.Children(func() {
 					if previewingHistory && a.historyPreviewEditor != nil {
 						previewJSON := a.historyDetail.ContentJSON
@@ -850,12 +858,7 @@ func (a *App) renderNoteView(
 							}
 							return a.activeCommentThreadID
 						}(),
-						RightOverlayWidth: func() float32 {
-							if a.commentsDrawerOpen || a.historyOpen {
-								return CommentsDrawerW + 8
-							}
-							return 0
-						}(),
+						RightOverlayWidth: rightOverlayW,
 						Renderer: a.renderer,
 						Header:                renderNoteHeader,
 						Footer:                footerFn,
@@ -885,8 +888,10 @@ func (a *App) renderNoteView(
 		ui.Row(c).Key("mote-record-page-split-"+note.ID).Fill().Children(func() {
 			renderMainCanvas()
 			if isRightLayout && a.colState().rightDetailsOpen {
-				props := collectionPropsForDB(snap, colDB.ID)
-				valMap := buildPropValueMap(snap)
+				idx := a.workspaceIdx(snap)
+				idx.ensureCollectionIndex(snap)
+				props := idx.propsByDB[colDB.ID]
+				valMap := a.cachedPropValueMap(snap)
 				a.renderRecordRightDetailsPanel(c, colDB, recSysProps, note.ID, note.UpdatedAt, note.CreatedAt, props, valMap[note.ID], false)
 			}
 		})
@@ -1085,7 +1090,8 @@ func (a *App) renderBlankNoteTemplateFooter(
 	wrap := ui.Column(c).Key("note-blank-tpl-footer-wrap").
 		FillWidth().
 		AlignItems(ui.Center).
-		Padding(20, 48, 8, 48)
+		Padding(20, 48, 8, 48).
+		Transition(design.WithMotion(c, design.TransitionCollapse()))
 	wrap.Children(func() {
 		inner := ui.Column(c).Key("note-blank-tpl-footer").
 			FillWidth().

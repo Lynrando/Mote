@@ -64,6 +64,42 @@ func TransitionColors() ui.ElementTransition {
 	}
 }
 
+// TransitionOpacity smoothly fades an element in and out (and transitions its colors)
+// when mounted/unmounted inside a reserved layout slot for 0pt reflow.
+func TransitionOpacity() ui.ElementTransition {
+	return ui.ElementTransition{
+		Duration:     MotionMicro,
+		ExitDuration: MotionMicro,
+		Ease:         ui.EaseOut,
+		Colors:       true,
+		Enter:        &ui.Motion{Opacity: 0},
+		Exit:         &ui.Motion{Opacity: 0},
+	}
+}
+
+// AnimateOpacity smoothly interpolates el's opacity toward target over AnimMicro
+// when motion is enabled, or snaps immediately under ReduceMotion / Instant.
+// Use on keyed elements whose layout slot is permanently reserved (0pt reflow).
+func AnimateOpacity(c *ui.Context, el ui.Element, target float32) ui.Element {
+	if c != nil && !c.Preferences().ReduceMotion && !c.Instant() {
+		target = el.AnimateTo("opacity", target, AnimMicro)
+	}
+	return el.Opacity(target)
+}
+
+// TransitionPanelCollapse expands and collapses docked side-panel disclosures in lockstep
+// with AnimPanel (e.g. Side-Peek Details toggle) so adjacent panes never wobble.
+func TransitionPanelCollapse() ui.ElementTransition {
+	return ui.ElementTransition{
+		Animation:    &AnimPanel,
+		ExitDuration: MotionPanelOut,
+		ExitEase:     ui.EaseOut,
+		Colors:       true,
+		Enter:        &ui.Motion{Collapse: true, Opacity: 0},
+		Exit:         &ui.Motion{Collapse: true, Opacity: 0},
+	}
+}
+
 // TransitionCardHover smoothly transitions resting-to-hovered card border, fill, and elevation shadow.
 func TransitionCardHover() ui.ElementTransition {
 	return ui.ElementTransition{

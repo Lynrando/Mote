@@ -138,6 +138,12 @@ func (s *SQLStore) ListNotes(ctx context.Context) ([]model.Note, error) {
 	return listNotes(ctx, s.reader)
 }
 
+// ListNotesMetadata returns all notes omitting heavy content_json and plain_text columns
+// for fast workspace snapshot loading and metadata lookups.
+func (s *SQLStore) ListNotesMetadata(ctx context.Context) ([]model.Note, error) {
+	return listNotesMetadata(ctx, s.reader)
+}
+
 func (s *SQLStore) GetNote(ctx context.Context, id string) (*model.Note, error) {
 	return getNote(ctx, s.reader, id)
 }
@@ -1344,6 +1350,40 @@ func listNotes(ctx context.Context, q queryable) ([]model.Note, error) {
 		if err != nil {
 			return nil, err
 		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+func listNotesMetadata(ctx context.Context, q queryable) ([]model.Note, error) {
+	rows, err := q.QueryContext(ctx, `
+		SELECT id, folder_id, database_id, title, excerpt, cover_blob_hash, pinned, created_at, updated_at, deleted_at
+		FROM notes
+		ORDER BY updated_at DESC, id DESC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Note
+	for rows.Next() {
+		var (
+			n          model.Note
+			folderID   sql.NullString
+			databaseID sql.NullString
+			pinnedInt  int
+			delAt      sql.NullInt64
+		)
+		if err := rows.Scan(
+			&n.ID, &folderID, &databaseID, &n.Title, &n.Excerpt,
+			&n.CoverBlobHash, &pinnedInt, &n.CreatedAt, &n.UpdatedAt, &delAt,
+		); err != nil {
+			return nil, err
+		}
+		n.FolderID = nullStrPtr(folderID)
+		n.DatabaseID = nullStrPtr(databaseID)
+		n.Pinned = pinnedInt != 0
+		n.DeletedAt = nullInt64Ptr(delAt)
 		out = append(out, n)
 	}
 	return out, rows.Err()
