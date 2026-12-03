@@ -23,10 +23,18 @@ const (
 // per surface preset: floating luminous white pill in Apple Glass Light, frosted
 // highlight in Glass Dark, and understated warm wash in Crafted Minimal.
 func applySidebarRowStyle(c *ui.Context, el ui.Element, active, hovered bool) {
-	el.Transition(design.WithMotion(c, design.TransitionColors()))
+	isGlassLight := theme.IsGlassSurface() && !theme.Dark()
+	if isGlassLight {
+		// Reserve constant 0.5pt border at rest so activating a row causes 0.0pt text shift
+		// and animate shadows smoothly alongside fill/border colors.
+		el.Border(0.5, ui.Transparent).
+			Transition(design.WithMotion(c, design.TransitionCardHover()))
+	} else {
+		el.Transition(design.WithMotion(c, design.TransitionColors()))
+	}
 	if active {
 		el.Background(design.ColorSidebarActivePill())
-		if theme.IsGlassSurface() && !theme.Dark() {
+		if isGlassLight {
 			el.Border(0.5, design.ColorCardBorder())
 			design.ApplyShadows(el, design.ShadowXs())
 		}
@@ -1225,11 +1233,11 @@ func (a *App) renderSidebarTree(
 							walkFolder(child, depth+1)
 						}
 						for _, db := range collectionsInFolder(f.ID) {
-							a.renderSidebarCollectionRow(c, snap, db, depth+1, target.Kind == state.NavDatabase && target.ID == db.ID)
+							a.renderSidebarCollectionRow(c, snap, db, depth+1, a.route != RouteSettings && target.Kind == state.NavDatabase && target.ID == db.ID)
 						}
 						folderDocs := unifiedDocsInFolder(filteredAll, f.ID, sortMode, prefs.ManualOrder)
 						for _, doc := range folderDocs {
-							a.renderSidebarDocRow(c, "sb-fdoc-"+string(doc.Kind)+"-"+doc.ID, doc, depth+1, target.Equal(doc.NavTarget()))
+							a.renderSidebarDocRow(c, "sb-fdoc-"+string(doc.Kind)+"-"+doc.ID, doc, depth+1, a.route != RouteSettings && target.Equal(doc.NavTarget()))
 						}
 					})
 			})
@@ -1244,13 +1252,13 @@ func (a *App) renderSidebarTree(
 	rootCols := collectionsInFolder("")
 	for _, db := range rootCols {
 		visibleCount++
-		a.renderSidebarCollectionRow(c, snap, db, 0, target.Kind == state.NavDatabase && target.ID == db.ID)
+		a.renderSidebarCollectionRow(c, snap, db, 0, a.route != RouteSettings && target.Kind == state.NavDatabase && target.ID == db.ID)
 	}
 
 	rootDocs := unifiedDocsInFolder(filteredAll, "", sortMode, prefs.ManualOrder)
 	for _, doc := range rootDocs {
 		visibleCount++
-		a.renderSidebarDocRow(c, "sb-rdoc-"+string(doc.Kind)+"-"+doc.ID, doc, 0, target.Equal(doc.NavTarget()))
+		a.renderSidebarDocRow(c, "sb-rdoc-"+string(doc.Kind)+"-"+doc.ID, doc, 0, a.route != RouteSettings && target.Equal(doc.NavTarget()))
 	}
 
 	if visibleCount == 0 {

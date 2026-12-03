@@ -86,6 +86,10 @@ type BlockEditor struct {
 	focusedBlockID               string
 	selectedBlockID              string
 	selectedBlockIDs             map[string]bool
+	multiSelAnchorID             string
+	multiSelHeadID               string
+	suppressSelectBlockID        string
+	suppressSelectBlockFrames    int
 	requestFocusBlockID          string
 	requestSelectFocusID         string
 	lastSelectedFocusedID        string
@@ -220,6 +224,7 @@ type BlockEditor struct {
 	activeHeadingBlockID string
 	lastScrollHeading    string
 	scrollTargetBlockID  string
+	scrollNearestBlockID string
 	pulseBlockID         string
 	pulseStart           time.Time
 	tocHoverSticky       bool
@@ -400,6 +405,9 @@ func (e *BlockEditor) notifyToast(kind, title, detail string) {
 
 // SetDocument loads a new Tiptap ProseMirror JSON document for noteID, clearing undo history.
 func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
+	if e.noteID != noteID {
+		e.scroll = ui.ScrollState{}
+	}
 	e.noteID = noteID
 	e.doc = DecodeDocument(contentJSON)
 	e.docVersion++
@@ -474,13 +482,14 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.pendingImageMu.Unlock()
 	e.activeHeadingBlockID = ""
 	e.scrollTargetBlockID = ""
+	e.scrollNearestBlockID = ""
 	e.pulseBlockID = ""
 	e.tocOpen = false
 	e.tocHoverSticky = false
 	e.tocSuppressHover = false
 	e.focusedBlockID = ""
 	e.selectedBlockID = ""
-	clear(e.selectedBlockIDs)
+	e.clearMultiBlockSelection()
 	e.requestFocusBlockID = ""
 	e.requestSelectFocusID = ""
 	e.lastSelectedFocusedID = ""
@@ -506,22 +515,140 @@ func (e *BlockEditor) GetDocumentJSON() json.RawMessage {
 	return EncodeDocument(e.doc)
 }
 
+// isUndoKey reports whether (key, mods) is a canonical Undo chord (⌘Z or Ctrl+Z).
+func isUndoKey(key ui.Key, mods ui.Modifiers) bool {
+	return key == ui.KeyZ && (mods == ui.Cmd || mods == ui.Ctrl)
+}
+
+// isRedoKey reports whether (key, mods) is a canonical Redo chord
+// (⌘⇧Z, Ctrl+Shift+Z, ⌘Y, or Ctrl+Y).
+func isRedoKey(key ui.Key, mods ui.Modifiers) bool {
+	if key == ui.KeyZ && (mods == (ui.Cmd|ui.Shift) || mods == (ui.Ctrl|ui.Shift)) {
+		return true
+	}
+	return key == ui.KeyY && (mods == ui.Cmd || mods == ui.Ctrl)
+}
+
+func (e *BlockEditor) clearMultiBlockSelection() {
+	clear(e.selectedBlockIDs)
+	e.multiSelAnchorID = ""
+	e.multiSelHeadID = ""
+	e.suppressSelectBlockID = ""
+	e.suppressSelectBlockFrames = 0
+}
+
+func (e *BlockEditor) activeFocusSelection() (int, int) {
+	if st, exists := e.richStates[e.focusedBlockID]; exists && st != nil && st.doc != nil {
+		return st.doc.Selection()
+	}
+	if cs, exists := e.codeStates[e.focusedBlockID]; exists && cs != nil && cs.edState != nil {
+		sel := cs.edState.Selection()
+		return sel.Anchor, sel.Head
+	}
+	return 0, 0
+}
+
+// flushPendingEditsToHistory commits any unsynced rich-text or code-block edits into e.doc
+// and pushes their pre-edit AST snapshot onto e.history before Undo/Redo or structural edits.
+// When emit is true and any edit was flushed, OnChange is notified so persistence never drifts.
+func (e *BlockEditor) flushPendingEditsToHistory(emit bool) bool {
+	if e.doc == nil {
+		return false
+	}
+	now := e.now()
+	flushed := false
+	for id, st := range e.richStates {
+		if st == nil || st.doc == nil || st.doc.Version() == st.syncedVer {
+			continue
+		}
+		loc, ok := e.doc.FindBlock(id)
+		if !ok || loc.Block == nil || !isRichTextBlock(loc.Block.Type) {
+			st.syncedVer = st.doc.Version()
+			continue
+		}
+		blk := loc.Block
+		newInlines := RichTextToInlines(st.doc.Text(), st.reg)
+		oldPlain := InlinesPlainText(blk.Inlines)
+		newPlain := InlinesPlainText(newInlines)
+		if oldPlain == newPlain && inlineSlicesEqual(blk.Inlines, newInlines) {
+			st.syncedVer = st.doc.Version()
+			st.lastSelAnchor, st.lastSelCaret = st.doc.Selection()
+			continue
+		}
+		coalesceKey := "type:" + blk.ID
+		if oldPlain == newPlain {
+			// Format-only edit (Bold/Italic/Underline/Color/Link): keep as a separate undo step.
+			coalesceKey = ""
+		}
+		canCoalesce := e.history.CanCoalesce(coalesceKey, now)
+		if canCoalesce {
+			blk.Inlines = newInlines
+			st.syncedVer = st.doc.Version()
+			st.lastSelAnchor, st.lastSelCaret = st.doc.Selection()
+			e.history.TouchCoalesce(now)
+			e.docVersion++
+		} else {
+			before := e.doc.Clone()
+			prevA, prevZ := st.lastSelAnchor, st.lastSelCaret
+			blk.Inlines = newInlines
+			st.syncedVer = st.doc.Version()
+			st.lastSelAnchor, st.lastSelCaret = st.doc.Selection()
+			e.history.PushOwned(before, blk.ID, prevA, prevZ, coalesceKey, now)
+			e.docVersion++
+		}
+		flushed = true
+	}
+	for id, cs := range e.codeStates {
+		if cs == nil || cs.edState == nil || cs.edState.Buffer == nil {
+			continue
+		}
+		curVer := cs.edState.Buffer.Version()
+		if curVer == cs.lastBufVer {
+			continue
+		}
+		loc, ok := e.doc.FindBlock(id)
+		if !ok || loc.Block == nil || loc.Block.Type != "codeBlock" {
+			cs.lastBufVer = curVer
+			continue
+		}
+		cur := cs.edState.Buffer.String()
+		cs.lastBufVer = curVer
+		if cur == cs.lastCode {
+			sel := cs.edState.Selection()
+			cs.lastSelAnchor, cs.lastSelCaret = sel.Anchor, sel.Head
+			continue
+		}
+		key := "code:" + id
+		canCoalesce := e.history.CanCoalesce(key, now)
+		if canCoalesce {
+			cs.lastCode = cur
+			loc.Block.SetCodeText(cur)
+			sel := cs.edState.Selection()
+			cs.lastSelAnchor, cs.lastSelCaret = sel.Anchor, sel.Head
+			e.history.TouchCoalesce(now)
+			e.docVersion++
+		} else {
+			before := e.doc.Clone()
+			prevA, prevZ := cs.lastSelAnchor, cs.lastSelCaret
+			cs.lastCode = cur
+			loc.Block.SetCodeText(cur)
+			sel := cs.edState.Selection()
+			cs.lastSelAnchor, cs.lastSelCaret = sel.Anchor, sel.Head
+			e.history.PushOwned(before, id, prevA, prevZ, key, now)
+			e.docVersion++
+		}
+		flushed = true
+	}
+	if emit && flushed && e.hasLastProps {
+		e.emitChange(e.lastProps)
+	}
+	return flushed
+}
+
 // Flush synchronizes any pending in-memory block buffers and breaks undo coalescing.
 func (e *BlockEditor) Flush() {
+	e.flushPendingEditsToHistory(false)
 	e.history.BreakCoalescing()
-	for id, st := range e.codeStates {
-		if loc, ok := e.doc.FindBlock(id); ok && loc.Block.Type == "codeBlock" {
-			if st.edState.Buffer.Version() != st.lastBufVer {
-				cur := st.edState.Buffer.String()
-				st.lastBufVer = st.edState.Buffer.Version()
-				if cur != st.lastCode {
-					loc.Block.SetCodeText(cur)
-					st.lastCode = cur
-					e.docVersion++
-				}
-			}
-		}
-	}
 	if e.hasLastProps && e.lastProps.OnChange != nil {
 		next := EncodeDocument(e.doc)
 		if !bytes.Equal(next, e.lastRawJSON) {
@@ -625,7 +752,7 @@ func (e *BlockEditor) focusTrailingEditableBlock(props contracts.BlockEditorProp
 	e.requestSelectFocusID = ""
 	e.lastSelectedFocusedID = ""
 	e.dismissedSelectedBlockID = ""
-	clear(e.selectedBlockIDs)
+	e.clearMultiBlockSelection()
 	if e.doc == nil {
 		e.doc = NewEmptyDocumentAST()
 	}
@@ -681,10 +808,11 @@ func (e *BlockEditor) CanRedo() bool {
 
 // Undo restores the previous immutable document snapshot.
 func (e *BlockEditor) Undo() {
-	curA, curZ := 0, 0
-	if st, exists := e.richStates[e.focusedBlockID]; exists && st != nil && st.doc != nil {
-		curA, curZ = st.doc.Selection()
+	if e.hasLastProps && e.lastProps.ReadOnly {
+		return
 	}
+	e.flushPendingEditsToHistory(false)
+	curA, curZ := e.activeFocusSelection()
 	entry, ok := e.history.UndoWithSelection(e.doc, e.focusedBlockID, e.selectedBlockID, curA, curZ)
 	if !ok {
 		return
@@ -694,10 +822,11 @@ func (e *BlockEditor) Undo() {
 
 // Redo re-applies the latest undone document snapshot.
 func (e *BlockEditor) Redo() {
-	curA, curZ := 0, 0
-	if st, exists := e.richStates[e.focusedBlockID]; exists && st != nil && st.doc != nil {
-		curA, curZ = st.doc.Selection()
+	if e.hasLastProps && e.lastProps.ReadOnly {
+		return
 	}
+	e.flushPendingEditsToHistory(false)
+	curA, curZ := e.activeFocusSelection()
 	entry, ok := e.history.RedoWithSelection(e.doc, e.focusedBlockID, e.selectedBlockID, curA, curZ)
 	if !ok {
 		return
@@ -716,7 +845,7 @@ func (e *BlockEditor) applyHistoryEntry(entry historyEntry) {
 	e.requestSelectFocusID = ""
 	e.lastSelectedFocusedID = ""
 	e.dismissedSelectedBlockID = ""
-	clear(e.selectedBlockIDs)
+	e.clearMultiBlockSelection()
 	if entry.FocusBlockID != "" {
 		if loc, found := e.doc.FindBlock(entry.FocusBlockID); found {
 			if isRichTextBlock(loc.Block.Type) {
@@ -724,7 +853,20 @@ func (e *BlockEditor) applyHistoryEntry(entry historyEntry) {
 				e.requestFocusBlockID = entry.FocusBlockID
 				st := e.getOrSyncRichState(loc.Block)
 				n := st.doc.Text().Len()
-				st.doc.SetSelection(clampInt(entry.SelAnchor, 0, n), clampInt(entry.SelCaret, 0, n))
+				a := clampInt(entry.SelAnchor, 0, n)
+				z := clampInt(entry.SelCaret, 0, n)
+				st.doc.SetSelection(a, z)
+				st.lastSelAnchor, st.lastSelCaret = a, z
+			} else if loc.Block.Type == "codeBlock" && !e.isMermaidPreviewCodeBlock(loc.Block) {
+				e.focusedBlockID = entry.FocusBlockID
+				e.requestFocusBlockID = entry.FocusBlockID
+				readOnly := e.hasLastProps && e.lastProps.ReadOnly
+				cs := e.getOrSyncCodeState(loc.Block, readOnly)
+				n := cs.edState.Buffer.Len()
+				a := clampInt(entry.SelAnchor, 0, n)
+				z := clampInt(entry.SelCaret, 0, n)
+				cs.edState.Select(a, z)
+				cs.lastSelAnchor, cs.lastSelCaret = a, z
 			} else {
 				e.focusBlockWithCaret(loc.Block, false)
 			}
@@ -830,6 +972,12 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	e.anyEditorFocused = false
 	e.needsMeasureSettle = false
 	e.focusedCaptionBlockID = ""
+	if e.suppressSelectBlockFrames > 0 {
+		e.suppressSelectBlockFrames--
+		if e.suppressSelectBlockFrames == 0 {
+			e.suppressSelectBlockID = ""
+		}
+	}
 	e.selectedBodyFocusedThisFrame = false
 	e.innerHoveredThisFrame = false
 	e.dragActiveThisFrame = false
@@ -888,12 +1036,6 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 		e.OpenFindReplace(true)
 	}
 	if !props.ReadOnly {
-		if root.Shortcut(ui.Cmd, ui.KeyZ) {
-			e.Undo()
-		}
-		if root.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ) {
-			e.Redo()
-		}
 		if root.Shortcut(ui.Cmd|ui.Shift, ui.KeyM) {
 			e.OpenSelectionOrBlockComment(props)
 		}
@@ -972,7 +1114,9 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 			marginComposerActive := e.commentPop.mode == commentPopCompose && e.commentPop.scope != model.CommentScopePage
 			scW := sc.Bounds().W
 			if scW <= 0 {
-				if winW, _ := c.Size(); winW > 0 {
+				if props.ViewportWidth > 0 {
+					scW = props.ViewportWidth
+				} else if winW, _ := c.Size(); winW > 0 {
 					scW = winW
 				}
 			}
@@ -1034,27 +1178,6 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 				} else {
 					paper.Grow(1).Shrink(1).MinWidth(0)
 				}
-				if paper.Shortcut(0, ui.KeyEscape) {
-					e.handleEscape(props)
-				}
-				if !props.ReadOnly && !e.hasActiveOverlay() && len(e.selectedBlockIDs) > 0 {
-					if paper.Shortcut(0, ui.KeyBackspace) || paper.Shortcut(0, ui.KeyDelete) {
-						e.deleteSelectedBlocks(props)
-					}
-					if paper.Shortcut(ui.Cmd, ui.KeyC) {
-						e.copySelectedBlocks(c)
-					}
-					if paper.Shortcut(ui.Cmd, ui.KeyX) {
-						e.copySelectedBlocks(c)
-						e.deleteSelectedBlocks(props)
-					}
-					if paper.Shortcut(ui.Cmd, ui.KeyV) {
-						e.pasteOverSelectedBlocks(c, false, props)
-					}
-					if paper.Shortcut(ui.Cmd|ui.Shift, ui.KeyV) || paper.Shortcut(ui.Cmd|ui.Shift|ui.Alt, ui.KeyV) {
-						e.pasteOverSelectedBlocks(c, true, props)
-					}
-				}
 				if !props.Compact {
 					if !fullBleed && paperMaxW > 0 {
 						paper.MaxWidth(paperMaxW)
@@ -1070,6 +1193,8 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 					estOuterW = paperOuterW
 				} else if sb := sc.Bounds(); sb.W > 0 {
 					estOuterW = sb.W - outerPadL - outerPadR
+				} else if props.ViewportWidth > 0 {
+					estOuterW = props.ViewportWidth - outerPadL - outerPadR
 				} else if winW, _ := c.Size(); winW > 0 {
 					estOuterW = winW - outerPadL - outerPadR
 				}
@@ -1095,6 +1220,51 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 						e.renderPaperRightGutterCommentPills(c, paper, props)
 					}
 				})
+				// Register paper-scoped shortcuts AFTER children render so e.focusedCaptionBlockID
+				// and e.anyEditorFocused reflect the current frame accurately (preventing caption
+				// inputs or embedded Collection inputs inside paper from having Undo hijacked).
+				if paper.Shortcut(0, ui.KeyEscape) {
+					e.handleEscape(props)
+				}
+				nonBlockTextFocused := e.focusedCaptionBlockID != "" || (c.FocusTakesText() && !e.anyEditorFocused)
+				if !props.ReadOnly && !e.hasActiveOverlay() && !nonBlockTextFocused {
+					if paper.Shortcut(ui.Cmd, ui.KeyZ) || paper.Shortcut(ui.Ctrl, ui.KeyZ) {
+						e.Undo()
+					}
+					if paper.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ) || paper.Shortcut(ui.Ctrl|ui.Shift, ui.KeyZ) ||
+						paper.Shortcut(ui.Cmd, ui.KeyY) || paper.Shortcut(ui.Ctrl, ui.KeyY) {
+						e.Redo()
+					}
+				}
+				if !e.hasActiveOverlay() && len(e.selectedBlockIDs) > 0 {
+					if paper.Shortcut(ui.Cmd, ui.KeyC) {
+						e.copySelectedBlocks(c)
+					}
+					if !props.ReadOnly {
+						if paper.Shortcut(0, ui.KeyBackspace) || paper.Shortcut(0, ui.KeyDelete) {
+							e.deleteSelectedBlocks(props)
+						}
+						if paper.Shortcut(ui.Cmd, ui.KeyX) {
+							e.copySelectedBlocks(c)
+							e.deleteSelectedBlocks(props)
+						}
+						if paper.Shortcut(ui.Cmd, ui.KeyV) {
+							e.pasteOverSelectedBlocks(c, false, props)
+						}
+						if paper.Shortcut(ui.Cmd|ui.Shift, ui.KeyV) || paper.Shortcut(ui.Cmd|ui.Shift|ui.Alt, ui.KeyV) {
+							e.pasteOverSelectedBlocks(c, true, props)
+						}
+						if paper.Shortcut(ui.Cmd, ui.KeyD) {
+							e.duplicateSelectedBlocks(props)
+						}
+						if paper.Shortcut(ui.Cmd|ui.Shift, ui.KeyUp) {
+							e.moveSelectedBlocksByShortcut(-1, props)
+						}
+						if paper.Shortcut(ui.Cmd|ui.Shift, ui.KeyDown) {
+							e.moveSelectedBlocksByShortcut(+1, props)
+						}
+					}
+				}
 				return paper
 			}
 
@@ -1344,9 +1514,11 @@ func (e *BlockEditor) mutateStructural(props contracts.BlockEditorProps, fn func
 	if props.ReadOnly {
 		return false
 	}
+	e.flushPendingEditsToHistory(true)
 	before := e.doc.Clone()
 	beforeFocus := e.focusedBlockID
 	beforeSel := e.selectedBlockID
+	beforeA, beforeZ := e.activeFocusSelection()
 	if !fn() {
 		return false
 	}
@@ -1354,7 +1526,7 @@ func (e *BlockEditor) mutateStructural(props contracts.BlockEditorProps, fn func
 		beforeFocus = e.focusedBlockID
 		beforeSel = e.selectedBlockID
 	}
-	e.history.PushWithSelectionOwned(before, beforeFocus, beforeSel, 0, 0, "", e.now())
+	e.history.PushWithSelectionOwned(before, beforeFocus, beforeSel, beforeA, beforeZ, "", e.now())
 	if e.find.open {
 		e.recomputeFindMatches()
 	}
@@ -1578,7 +1750,13 @@ func (e *BlockEditor) dismissOverlays() bool {
 		selectionDismissed = true
 	}
 	if len(e.selectedBlockIDs) > 0 {
-		clear(e.selectedBlockIDs)
+		anchorID := e.multiSelAnchorID
+		e.clearMultiBlockSelection()
+		if anchorID != "" && e.focusedBlockID == "" && e.selectedBlockID == "" {
+			if loc, ok := e.doc.FindBlock(anchorID); ok && loc.Block != nil {
+				e.focusBlockWithCaret(loc.Block, false)
+			}
+		}
 		selectionDismissed = true
 	}
 	if selectionDismissed {

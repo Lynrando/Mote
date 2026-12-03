@@ -1711,17 +1711,12 @@ func (a *App) MainView(c *ui.Context) {
 				Shrink(1).
 				MinHeight(0).
 				FillWidth()
-			routeStageKey := string(a.route)
-			switch a.route {
-			case RouteNote, RouteWhiteboard, RouteCollection:
-				routeStageKey += ":" + target.ID
-			default:
-				routeStageKey += ":" + string(target.Kind) + ":" + target.ID
-			}
+			// Keep route-stage keyed solely on the coarse route kind (NOT target.ID) and render
+			// at full opacity on Frame 0 so Folder→Folder and Note→Note switches never flash blank
+			// or drop persistent scroll/layout bounds.
 			content.Children(func() {
-				ui.Box(c).Key("route-stage:" + routeStageKey).
+				ui.Box(c).Key("route-stage:" + string(a.route)).
 					Fill().
-					Transition(design.WithMotion(c, design.TransitionRouteFade())).
 					Children(func() {
 						switch a.route {
 						case RouteNote:
@@ -1905,6 +1900,29 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 		if c.Shortcut(ui.Cmd, ui.KeyF) {
 			a.noteEditor.OpenFindReplace(false)
 			return
+		}
+	}
+
+	// Window-level Undo / Redo fallback when focus is outside a text input (e.g. after toggling
+	// a checkbox, block menu action, or clicking empty canvas space). Guarded by !FocusTakesText()
+	// so the Note Title TextInput, Search inputs, and inline popovers retain their own Undo stack.
+	if !c.FocusTakesText() && !a.wbModalOpen && !a.historyOpen {
+		var undoTarget contracts.BlockEditorHandle
+		if cs := a.colState(); cs != nil && cs.peekNoteID != "" && a.peekEditor != nil {
+			undoTarget = a.peekEditor
+		} else if isLiveNoteSurface && a.noteEditor != nil && (a.activeNote == nil || a.activeNote.DeletedAt == nil) {
+			undoTarget = a.noteEditor
+		}
+		if undoTarget != nil {
+			if c.Shortcut(ui.Cmd, ui.KeyZ) || c.Shortcut(ui.Ctrl, ui.KeyZ) {
+				undoTarget.Undo()
+				return
+			}
+			if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ) || c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyZ) ||
+				c.Shortcut(ui.Cmd, ui.KeyY) || c.Shortcut(ui.Ctrl, ui.KeyY) {
+				undoTarget.Redo()
+				return
+			}
 		}
 	}
 

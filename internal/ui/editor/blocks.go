@@ -31,6 +31,8 @@ type codeBlockState struct {
 	lastCode                string
 	lastLang                string
 	lastBufVer              uint64
+	lastSelAnchor           int
+	lastSelCaret            int
 	copiedUntil             time.Time
 	lastFindScrolledMatch   int
 	lastFindScrolledVersion int
@@ -254,6 +256,9 @@ func (e *BlockEditor) topLevelPinnedIDs(blocks []*BlockNode) map[string]bool {
 	pinID(e.requestFocusBlockID)
 	pinID(e.requestSelectFocusID)
 	pinID(e.scrollTargetBlockID)
+	pinID(e.scrollNearestBlockID)
+	pinID(e.multiSelAnchorID)
+	pinID(e.multiSelHeadID)
 	pinID(e.pulseBlockID)
 	pinID(e.draggingBlockID)
 	pinID(e.pressedHandleBlockID)
@@ -410,6 +415,11 @@ func (e *BlockEditor) selectBlock(blkID string) {
 	if blkID == "" {
 		return
 	}
+	if e.suppressSelectBlockFrames > 0 && e.suppressSelectBlockID == blkID {
+		e.suppressSelectBlockID = ""
+		e.suppressSelectBlockFrames = 0
+		return
+	}
 	e.closeInlineMenus()
 	e.blockMenuID = ""
 	e.blockMenuSubTurn = false
@@ -417,7 +427,7 @@ func (e *BlockEditor) selectBlock(blkID string) {
 	e.codeLangMenuID = ""
 	e.closeTableMenu()
 	e.toolbarDropdown = tbDropNone
-	clear(e.selectedBlockIDs)
+	e.clearMultiBlockSelection()
 	e.selectedBlockID = blkID
 	e.dismissedSelectedBlockID = ""
 	e.focusedBlockID = ""
@@ -460,19 +470,45 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 		// Inside-item vertical padding around visual blocks so hover detection has zero dead-zones.
 		row.Padding(6, 0, 6, 0)
 	}
-	if len(e.selectedBlockIDs) > 0 {
-		row.HandleInput(func(ev ui.InputEvent) bool {
+	if depth == 0 {
+		row.ObserveInput(func(ev ui.InputEvent) {
 			if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
-				clear(e.selectedBlockIDs)
-				e.invalidate()
+				if ev.Mods == ui.Shift {
+					anchor := e.multiSelAnchorID
+					if anchor == "" {
+						anchor = e.focusedBlockID
+					}
+					if anchor == "" {
+						anchor = e.selectedBlockID
+					}
+					if anchor != "" {
+						aTop, _, okA := e.topLevelBlockForID(anchor)
+						bTop, _, okB := e.topLevelBlockForID(blk.ID)
+						if okA && okB && (aTop != bTop || len(e.selectedBlockIDs) > 0) {
+							if e.setMultiBlockRange(aTop, bTop) {
+								// Prevent non-text child click handlers on this same Shift+Click
+								// from invoking selectBlock() and wiping out the new range.
+								e.suppressSelectBlockID = blk.ID
+								e.suppressSelectBlockFrames = 2
+							}
+						}
+					}
+					return
+				}
+				if len(e.selectedBlockIDs) > 0 {
+					e.clearMultiBlockSelection()
+					e.invalidate()
+				}
 			}
-			return false
 		})
 	}
 
 	if e.scrollTargetBlockID == blk.ID {
 		row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollCenter, Animation: &design.AnimSmoothScroll})
 		e.scrollTargetBlockID = ""
+	} else if e.scrollNearestBlockID == blk.ID {
+		row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
+		e.scrollNearestBlockID = ""
 	}
 
 	var pulseBg ui.Color
@@ -1973,6 +2009,9 @@ func (e *BlockEditor) renderRichTextBlockOpts(
 		if ed.Changed() || st.doc.Version() != st.syncedVer {
 			e.syncRichDocToAST(blk, st, props)
 		}
+		if curSt, okCur := e.richStates[blk.ID]; okCur && curSt != nil && curSt.doc != nil {
+			curSt.lastSelAnchor, curSt.lastSelCaret = curSt.doc.Selection()
+		}
 
 		hasLinks := hasAnyNoteLink(blk.Inlines)
 		hasOpenComments := hasAnyOpenCommentInlines(blk.Inlines, func(tid string) bool {
@@ -2213,11 +2252,46 @@ func (e *BlockEditor) estimateRichBlockFirstFrameHeight(
 
 func (e *BlockEditor) syncRichDocToAST(blk *BlockNode, st *blockRichState, props contracts.BlockEditorProps) {
 	e.markTypingHideHandles()
-	if len(e.selectedBlockIDs) > 0 {
-		clear(e.selectedBlockIDs)
-	}
 	now := e.now()
+	anchor, caret := st.doc.Selection()
+	prevAnchor, prevCaret := st.lastSelAnchor, st.lastSelCaret
+	rawText := st.doc.Text()
+	nlModified, nlDeletedCaret := hasModifiedNoteLinkRun(rawText, st.reg)
+	newInlines := RichTextToInlines(rawText, st.reg)
+	oldPlain := InlinesPlainText(blk.Inlines)
+	newPlain := InlinesPlainText(newInlines)
+
+	if len(e.selectedBlockIDs) > 0 {
+		// Only replace multi-selected blocks when the plain text actually changed (typing / IME
+		// commit), never on inline-format shortcuts (e.g. Cmd+B/I/U) that leave plain text identical.
+		if oldPlain == newPlain {
+			e.rebuildRichStateFromAST(blk, caret)
+			return
+		}
+		prevLo := min(prevAnchor, prevCaret)
+		if !props.ReadOnly && caret > prevLo && caret <= rawText.Len() {
+			if inserted := rawText.Slice(prevLo, caret).String(); inserted != "" {
+				// Mark st clean before mutateStructural so flushPendingEditsToHistory does not
+				// copy the transient keystroke onto blk prior to cloning the pre-replace Undo snapshot.
+				st.syncedVer = st.doc.Version()
+				e.replaceSelectedBlocksWithText(inserted, props)
+				return
+			}
+		}
+		e.clearMultiBlockSelection()
+	}
+
+	if !nlModified && oldPlain == newPlain && inlineSlicesEqual(blk.Inlines, newInlines) {
+		st.syncedVer = st.doc.Version()
+		st.lastSelAnchor, st.lastSelCaret = anchor, caret
+		return
+	}
+
 	coalesceKey := "type:" + blk.ID
+	if oldPlain == newPlain {
+		// Pure inline formatting change (Bold/Italic/Underline/Color/Link): distinct undo step.
+		coalesceKey = ""
+	}
 	canCoalesce := e.history.CanCoalesce(coalesceKey, now)
 	var before *DocumentAST
 	ensureBefore := func() *DocumentAST {
@@ -2226,10 +2300,6 @@ func (e *BlockEditor) syncRichDocToAST(blk *BlockNode, st *blockRichState, props
 		}
 		return before
 	}
-	anchor, caret := st.doc.Selection()
-	rawText := st.doc.Text()
-	nlModified, nlDeletedCaret := hasModifiedNoteLinkRun(rawText, st.reg)
-	newInlines := RichTextToInlines(rawText, st.reg)
 
 	if nlModified {
 		ensureBefore()
@@ -2387,10 +2457,11 @@ func (e *BlockEditor) syncRichDocToAST(blk *BlockNode, st *blockRichState, props
 	}
 	blk.Inlines = newInlines
 	st.syncedVer = st.doc.Version()
+	st.lastSelAnchor, st.lastSelCaret = anchor, caret
 	if canCoalesce {
 		e.history.TouchCoalesce(now)
 	} else {
-		e.history.PushOwned(before, blk.ID, anchor, caret, coalesceKey, now)
+		e.history.PushOwned(before, blk.ID, prevAnchor, prevCaret, coalesceKey, now)
 	}
 	e.emitChange(props)
 
@@ -2473,6 +2544,7 @@ func (e *BlockEditor) rebuildRichStateFromAST(blk *BlockNode, caretAt int) {
 		st.doc.SetSelection(pos, pos)
 	}
 	st.syncedVer = st.doc.Version()
+	st.lastSelAnchor, st.lastSelCaret = st.doc.Selection()
 }
 
 func (e *BlockEditor) deleteSubtreeStates(blk *BlockNode) {
@@ -2491,12 +2563,19 @@ func (e *BlockEditor) selectAllBlocks() {
 		return
 	}
 	e.selectedBlockID = ""
-	clear(e.selectedBlockIDs)
+	e.clearMultiBlockSelection()
+	firstID, lastID := "", ""
 	for _, b := range e.doc.Blocks {
 		if b != nil {
+			if firstID == "" {
+				firstID = b.ID
+			}
+			lastID = b.ID
 			e.selectedBlockIDs[b.ID] = true
 		}
 	}
+	e.multiSelAnchorID = firstID
+	e.multiSelHeadID = lastID
 	e.toolbarDropdown = tbDropNone
 	e.closeInlineMenus()
 	e.invalidate()
@@ -2506,6 +2585,7 @@ func (e *BlockEditor) copySelectedBlocks(c *ui.Context) bool {
 	if c == nil || e.doc == nil || len(e.selectedBlockIDs) == 0 {
 		return false
 	}
+	e.flushPendingEditsToHistory(true)
 	var chosen []*BlockNode
 	for _, b := range e.doc.Blocks {
 		if b != nil && e.selectedBlockIDs[b.ID] {
@@ -2525,14 +2605,19 @@ func (e *BlockEditor) deleteSelectedBlocks(props contracts.BlockEditorProps) boo
 		return false
 	}
 	var nextFocus *BlockNode
+	focusAtEnd := false
 	changed := e.mutateStructural(props, func() bool {
 		var kept []*BlockNode
 		removed := 0
+		firstDeletedIdx := -1
 		for _, b := range e.doc.Blocks {
 			if b == nil {
 				continue
 			}
 			if e.selectedBlockIDs[b.ID] {
+				if firstDeletedIdx < 0 {
+					firstDeletedIdx = len(kept)
+				}
 				e.deleteSubtreeStates(b)
 				removed++
 				continue
@@ -2546,16 +2631,20 @@ func (e *BlockEditor) deleteSelectedBlocks(props contracts.BlockEditorProps) boo
 			newP := NewParagraphBlock("")
 			kept = []*BlockNode{newP}
 			nextFocus = newP
+		} else if firstDeletedIdx >= 0 && firstDeletedIdx < len(kept) {
+			nextFocus = kept[firstDeletedIdx]
+			focusAtEnd = false
 		} else {
-			nextFocus = kept[0]
+			nextFocus = kept[len(kept)-1]
+			focusAtEnd = true
 		}
 		e.doc.Blocks = kept
 		return true
 	})
-	clear(e.selectedBlockIDs)
+	e.clearMultiBlockSelection()
 	e.selectedBlockID = ""
 	if changed && nextFocus != nil {
-		e.focusBlockWithCaret(nextFocus, false)
+		e.focusBlockWithCaret(nextFocus, focusAtEnd)
 	}
 	return changed
 }
@@ -2715,38 +2804,22 @@ func (e *BlockEditor) handleRichBlockKey(c *ui.Context, blk *BlockNode, st *bloc
 		e.OpenFindReplace(true)
 		return true
 	}
-	if mods == ui.Cmd && key == ui.KeyZ {
-		e.Undo()
+	if isUndoKey(key, mods) {
+		if !props.ReadOnly {
+			e.Undo()
+		}
 		return true
 	}
-	if mods == (ui.Cmd|ui.Shift) && key == ui.KeyZ {
-		e.Redo()
+	if isRedoKey(key, mods) {
+		if !props.ReadOnly {
+			e.Redo()
+		}
 		return true
 	}
 
-	// Multi-block selection shortcuts (Backspace/Delete, ⌘C, ⌘X, ⌘V, ⌘⇧V)
+	// Multi-block selection shortcuts (Shift+Arrows extend/shrink, Arrows collapse, Backspace/Delete, ⌘C/X/V/D/A, ⌘⇧↑/↓)
 	if len(e.selectedBlockIDs) > 0 {
-		if mods == ui.Cmd && key == ui.KeyC {
-			e.copySelectedBlocks(c)
-			return true
-		}
-		if !props.ReadOnly && mods == ui.Cmd && key == ui.KeyX {
-			e.copySelectedBlocks(c)
-			e.deleteSelectedBlocks(props)
-			return true
-		}
-		if !props.ReadOnly && key == ui.KeyV {
-			if mods == (ui.Cmd|ui.Shift) || mods == (ui.Cmd|ui.Shift|ui.Alt) {
-				return e.pasteOverSelectedBlocks(c, true, props)
-			}
-			if mods == ui.Cmd {
-				return e.pasteOverSelectedBlocks(c, false, props)
-			}
-		}
-		if !props.ReadOnly && mods == 0 && (key == ui.KeyBackspace || key == ui.KeyDelete) {
-			return e.deleteSelectedBlocks(props)
-		}
-		if mods == ui.Cmd && key == ui.KeyA {
+		if e.handleMultiSelectionKey(c, key, mods, props) {
 			return true
 		}
 	}
@@ -2826,6 +2899,39 @@ func (e *BlockEditor) handleRichBlockKey(c *ui.Context, blk *BlockNode, st *bloc
 		return e.handleEscape(props)
 	}
 
+	// Shift+Arrow boundary promotion into multi-block selection (even in ReadOnly mode so
+	// users can Shift-select and copy multiple blocks cleanly).
+	if mods == ui.Shift && (key == ui.KeyUp || key == ui.KeyDown || key == ui.KeyLeft || key == ui.KeyRight) {
+		_, z := st.doc.Selection()
+		total := st.doc.Text().Len()
+		switch key {
+		case ui.KeyUp:
+			if e.isCaretOnVisualLineEdge(blk, st, z, true, props) {
+				if e.startMultiBlockSelectionFrom(blk.ID, -1) {
+					return true
+				}
+			}
+		case ui.KeyDown:
+			if e.isCaretOnVisualLineEdge(blk, st, z, false, props) {
+				if e.startMultiBlockSelectionFrom(blk.ID, +1) {
+					return true
+				}
+			}
+		case ui.KeyLeft:
+			if z <= 0 {
+				if e.startMultiBlockSelectionFrom(blk.ID, -1) {
+					return true
+				}
+			}
+		case ui.KeyRight:
+			if z >= total {
+				if e.startMultiBlockSelectionFrom(blk.ID, +1) {
+					return true
+				}
+			}
+		}
+	}
+
 	if props.ReadOnly {
 		return false
 	}
@@ -2853,9 +2959,6 @@ func (e *BlockEditor) handleRichBlockKey(c *ui.Context, blk *BlockNode, st *bloc
 		}
 	}
 
-	if len(e.selectedBlockIDs) > 0 && (key == ui.KeyLeft || key == ui.KeyRight || key == ui.KeyUp || key == ui.KeyDown || key == ui.KeyEnter) {
-		clear(e.selectedBlockIDs)
-	}
 	e.markTypingHideHandles()
 
 	// Inline formatting & equation shortcuts (⌘E, ⌘⇧S, ⌘⇧E)
@@ -3007,6 +3110,9 @@ func (e *BlockEditor) handleRichBlockCommand(c *ui.Context, blk *BlockNode, st *
 		return true
 	case "selectAll":
 		if len(e.selectedBlockIDs) > 0 {
+			if e.doc != nil && len(e.selectedBlockIDs) < len(e.doc.Blocks) {
+				e.selectAllBlocks()
+			}
 			return true
 		}
 		if st != nil && st.doc != nil {
@@ -3304,6 +3410,7 @@ func (e *BlockEditor) pasteOverSelectedBlocks(c *ui.Context, plainOnly bool, pro
 		return true
 	}
 
+	e.flushPendingEditsToHistory(true)
 	before := e.doc.Clone()
 	prevFocus := e.focusedBlockID
 	insertAt := -1
@@ -3325,7 +3432,7 @@ func (e *BlockEditor) pasteOverSelectedBlocks(c *ui.Context, plainOnly bool, pro
 		return false
 	}
 	e.doc.Blocks = slices.Insert(kept, insertAt, pasted...)
-	clear(e.selectedBlockIDs)
+	e.clearMultiBlockSelection()
 	e.selectedBlockID = ""
 	e.focusEndOfPastedBlock(pasted[len(pasted)-1], props)
 	e.history.Push(before, prevFocus, 0, 0, "", e.now())
@@ -3359,6 +3466,7 @@ func looksLikeExternalImageURL(s string) bool {
 }
 
 func (e *BlockEditor) splitRichBlockAtCaret(blk *BlockNode, st *blockRichState, props contracts.BlockEditorProps) {
+	e.flushPendingEditsToHistory(true)
 	before := e.doc.Clone()
 	a, z := st.doc.Selection()
 	lo, hi := min(a, z), max(a, z)
@@ -3628,7 +3736,7 @@ func (e *BlockEditor) focusBlockWithCaret(blk *BlockNode, atEnd bool) {
 	if blk == nil {
 		return
 	}
-	clear(e.selectedBlockIDs)
+	e.clearMultiBlockSelection()
 	e.dismissedSelectedBlockID = ""
 	if isLeafNonTextBlock(blk) {
 		e.selectBlock(blk.ID)
@@ -4077,6 +4185,12 @@ func (e *BlockEditor) handleSelectedBlockInput(c *ui.Context, blk *BlockNode, ev
 		}
 		return false
 	}
+	if ev.Kind == ui.InputText {
+		if len(e.selectedBlockIDs) > 0 && !props.ReadOnly && ev.Text != "" {
+			return e.replaceSelectedBlocksWithText(ev.Text, props)
+		}
+		return false
+	}
 	if ev.Kind != ui.InputKeyDown {
 		return false
 	}
@@ -4089,12 +4203,16 @@ func (e *BlockEditor) handleSelectedBlockInput(c *ui.Context, blk *BlockNode, ev
 		e.OpenFindReplace(true)
 		return true
 	}
-	if !props.ReadOnly && ev.Mods == ui.Cmd && ev.Key == ui.KeyZ {
-		e.Undo()
+	if isUndoKey(ev.Key, ev.Mods) {
+		if !props.ReadOnly {
+			e.Undo()
+		}
 		return true
 	}
-	if !props.ReadOnly && ev.Mods == (ui.Cmd|ui.Shift) && ev.Key == ui.KeyZ {
-		e.Redo()
+	if isRedoKey(ev.Key, ev.Mods) {
+		if !props.ReadOnly {
+			e.Redo()
+		}
 		return true
 	}
 	if !props.ReadOnly && ev.Mods == (ui.Cmd|ui.Shift) && ev.Key == ui.KeyM {
@@ -4103,36 +4221,25 @@ func (e *BlockEditor) handleSelectedBlockInput(c *ui.Context, blk *BlockNode, ev
 	}
 
 	if len(e.selectedBlockIDs) > 0 {
-		if ev.Mods == ui.Cmd && ev.Key == ui.KeyC {
-			e.copySelectedBlocks(c)
+		if e.handleMultiSelectionKey(c, ev.Key, ev.Mods, props) {
 			return true
-		}
-		if !props.ReadOnly && ev.Mods == ui.Cmd && ev.Key == ui.KeyX {
-			e.copySelectedBlocks(c)
-			e.deleteSelectedBlocks(props)
-			return true
-		}
-		if !props.ReadOnly && ev.Key == ui.KeyV {
-			if ev.Mods == (ui.Cmd|ui.Shift) || ev.Mods == (ui.Cmd|ui.Shift|ui.Alt) {
-				return e.pasteOverSelectedBlocks(c, true, props)
-			}
-			if ev.Mods == ui.Cmd {
-				return e.pasteOverSelectedBlocks(c, false, props)
-			}
-		}
-		if !props.ReadOnly && ev.Mods == 0 && (ev.Key == ui.KeyBackspace || ev.Key == ui.KeyDelete) {
-			return e.deleteSelectedBlocks(props)
-		}
-		if ev.Mods == ui.Cmd && ev.Key == ui.KeyA {
-			return true
-		}
-		if ev.Mods == 0 && ev.Key == ui.KeyEscape {
-			return e.handleEscape(props)
 		}
 	}
 
 	if ev.Mods == 0 && ev.Key == ui.KeyEscape {
 		return e.handleEscape(props)
+	}
+
+	if ev.Mods == ui.Shift && (ev.Key == ui.KeyUp || ev.Key == ui.KeyDown || ev.Key == ui.KeyLeft || ev.Key == ui.KeyRight) {
+		if ev.Key == ui.KeyUp || ev.Key == ui.KeyLeft {
+			if e.startMultiBlockSelectionFrom(blk.ID, -1) {
+				return true
+			}
+		} else {
+			if e.startMultiBlockSelectionFrom(blk.ID, +1) {
+				return true
+			}
+		}
 	}
 
 	// Arrow navigation works whether blk is actively selected or just deselected while keeping focus.
@@ -4408,6 +4515,7 @@ func (e *BlockEditor) deleteSelectedBlock(props contracts.BlockEditorProps) bool
 }
 
 func (e *BlockEditor) handleBackspaceAtStart(blk *BlockNode, props contracts.BlockEditorProps) bool {
+	e.flushPendingEditsToHistory(true)
 	loc, ok := e.doc.FindBlock(blk.ID)
 	if !ok || loc.List == nil {
 		return false
@@ -4704,6 +4812,7 @@ func (e *BlockEditor) handleBackspaceAtStart(blk *BlockNode, props contracts.Blo
 }
 
 func (e *BlockEditor) handleDeleteAtEnd(blk *BlockNode, props contracts.BlockEditorProps) bool {
+	e.flushPendingEditsToHistory(true)
 	loc, ok := e.doc.FindBlock(blk.ID)
 	if !ok || loc.List == nil {
 		return false
@@ -4908,6 +5017,7 @@ func collectNavigableBlocks(blocks []*BlockNode, out *[]*BlockNode) {
 }
 
 func (e *BlockEditor) handleTabIndent(blk *BlockNode, st *blockRichState, props contracts.BlockEditorProps) bool {
+	e.flushPendingEditsToHistory(true)
 	loc, ok := e.doc.FindBlock(blk.ID)
 	if !ok || loc.List == nil {
 		return true
@@ -5002,6 +5112,7 @@ func (e *BlockEditor) handleTabIndent(blk *BlockNode, st *blockRichState, props 
 }
 
 func (e *BlockEditor) handleShiftTabOutdent(blk *BlockNode, st *blockRichState, props contracts.BlockEditorProps) bool {
+	e.flushPendingEditsToHistory(true)
 	loc, ok := e.doc.FindBlock(blk.ID)
 	if !ok || loc.List == nil {
 		return true
@@ -5328,44 +5439,11 @@ func (e *BlockEditor) handleUpDownCrossBlock(blk *BlockNode, st *blockRichState,
 	if a != z {
 		return false
 	}
-	plain := st.doc.Text().String()
-	total := st.doc.Text().Len()
-	onBoundary := false
-
-	loc, hasLoc := e.doc.FindBlock(blk.ID)
-	font := e.blockSelectionFont(blk, loc, props)
-	if key == ui.KeyUp {
-		if a == 0 {
-			onBoundary = true
-		} else if e.focusedAnchorBounds.W > 16 {
-			tl := ui.ShapeText(plain, font, e.focusedAnchorBounds.W)
-			if tl != nil {
-				lines := tl.Lines()
-				if len(lines) <= 1 || a <= lines[0].End {
-					onBoundary = true
-				}
-			}
-		} else if !strings.ContainsRune(plain[:min(len(plain), runeOffsetToByteOffset(plain, a))], '\n') {
-			onBoundary = true
-		}
-	} else if key == ui.KeyDown {
-		if a >= total {
-			onBoundary = true
-		} else if e.focusedAnchorBounds.W > 16 {
-			tl := ui.ShapeText(plain, font, e.focusedAnchorBounds.W)
-			if tl != nil {
-				lines := tl.Lines()
-				if len(lines) <= 1 || a >= lines[len(lines)-1].Start {
-					onBoundary = true
-				}
-			}
-		} else if !strings.ContainsRune(plain[min(len(plain), runeOffsetToByteOffset(plain, a)):], '\n') {
-			onBoundary = true
-		}
-	}
+	onBoundary := e.isCaretOnVisualLineEdge(blk, st, a, key == ui.KeyUp, props)
 	if !onBoundary {
 		return false
 	}
+	loc, hasLoc := e.doc.FindBlock(blk.ID)
 
 	var navs []*BlockNode
 	collectNavigableBlocks(e.doc.Blocks, &navs)
@@ -5917,15 +5995,6 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 			if b := itemWrap.Bounds(); b.W > 0 || b.H > 0 {
 				e.recordCommentBlockAnchor(item, b)
 			}
-			if len(e.selectedBlockIDs) > 0 {
-				itemWrap.HandleInput(func(ev ui.InputEvent) bool {
-					if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
-						clear(e.selectedBlockIDs)
-						e.invalidate()
-					}
-					return false
-				})
-			}
 
 			if !props.ReadOnly {
 				activeDragID := e.draggingBlockID
@@ -6439,6 +6508,8 @@ func (e *BlockEditor) getOrSyncCodeState(blk *BlockNode, readOnly bool) *codeBlo
 		st.edState.Buffer.Reset(src)
 		st.lastCode = src
 		st.lastBufVer = st.edState.Buffer.Version()
+		sel := st.edState.Selection()
+		st.lastSelAnchor, st.lastSelCaret = sel.Anchor, sel.Head
 	}
 	return st
 }
@@ -6532,8 +6603,21 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 	st.edState.OnInput = func(ev ui.InputEvent) bool {
 		if ev.Kind == ui.InputCommand {
 			switch ev.Text {
+			case "undo":
+				if !props.ReadOnly {
+					e.Undo()
+				}
+				return true
+			case "redo":
+				if !props.ReadOnly {
+					e.Redo()
+				}
+				return true
 			case "selectAll":
 				if len(e.selectedBlockIDs) > 0 {
+					if e.doc != nil && len(e.selectedBlockIDs) < len(e.doc.Blocks) {
+						e.selectAllBlocks()
+					}
 					return true
 				}
 				sel := st.edState.Selection()
@@ -6554,29 +6638,40 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 					e.deleteSelectedBlocks(props)
 					return true
 				}
+			case "paste":
+				if len(e.selectedBlockIDs) > 0 && !props.ReadOnly {
+					return e.pasteOverSelectedBlocks(c, false, props)
+				}
+			case "pasteAndMatchStyle":
+				if len(e.selectedBlockIDs) > 0 && !props.ReadOnly {
+					return e.pasteOverSelectedBlocks(c, true, props)
+				}
 			}
 			return false
 		}
 		if ev.Kind != ui.InputKeyDown {
 			if ev.Kind == ui.InputText && len(e.selectedBlockIDs) > 0 {
-				clear(e.selectedBlockIDs)
+				if !props.ReadOnly && ev.Text != "" {
+					return e.replaceSelectedBlocksWithText(ev.Text, props)
+				}
+				e.clearMultiBlockSelection()
 			}
 			return false
 		}
+		if isUndoKey(ev.Key, ev.Mods) {
+			if !props.ReadOnly {
+				e.Undo()
+			}
+			return true
+		}
+		if isRedoKey(ev.Key, ev.Mods) {
+			if !props.ReadOnly {
+				e.Redo()
+			}
+			return true
+		}
 		if len(e.selectedBlockIDs) > 0 {
-			if ev.Mods == ui.Cmd && ev.Key == ui.KeyC {
-				e.copySelectedBlocks(c)
-				return true
-			}
-			if !props.ReadOnly && ev.Mods == ui.Cmd && ev.Key == ui.KeyX {
-				e.copySelectedBlocks(c)
-				e.deleteSelectedBlocks(props)
-				return true
-			}
-			if !props.ReadOnly && ev.Mods == 0 && (ev.Key == ui.KeyBackspace || ev.Key == ui.KeyDelete) {
-				return e.deleteSelectedBlocks(props)
-			}
-			if ev.Mods == ui.Cmd && ev.Key == ui.KeyA {
+			if e.handleMultiSelectionKey(c, ev.Key, ev.Mods, props) {
 				return true
 			}
 		}
@@ -6591,6 +6686,35 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 			}
 			e.selectAllBlocks()
 			return true
+		}
+		if ev.Mods == ui.Shift && (ev.Key == ui.KeyUp || ev.Key == ui.KeyDown || ev.Key == ui.KeyLeft || ev.Key == ui.KeyRight) {
+			switch ev.Key {
+			case ui.KeyUp:
+				if st.edState.CursorPos().Line == 0 {
+					if e.startMultiBlockSelectionFrom(blk.ID, -1) {
+						return true
+					}
+				}
+			case ui.KeyDown:
+				lastLine := max(0, st.edState.Buffer.LineCount()-1)
+				if st.edState.CursorPos().Line >= lastLine {
+					if e.startMultiBlockSelectionFrom(blk.ID, +1) {
+						return true
+					}
+				}
+			case ui.KeyLeft:
+				if st.edState.Selection().Head <= 0 {
+					if e.startMultiBlockSelectionFrom(blk.ID, -1) {
+						return true
+					}
+				}
+			case ui.KeyRight:
+				if st.edState.Selection().Head >= st.edState.Buffer.Len() {
+					if e.startMultiBlockSelectionFrom(blk.ID, +1) {
+						return true
+					}
+				}
+			}
 		}
 		if !props.ReadOnly && ev.Mods == ui.Cmd && ev.Key == ui.KeyD {
 			return e.duplicateBlockByID(blk.ID, false, props)
@@ -6805,6 +6929,7 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 					now := e.now()
 					key := "code:" + blk.ID
 					canCoalesce := e.history.CanCoalesce(key, now)
+					prevA, prevZ := st.lastSelAnchor, st.lastSelCaret
 					var before *DocumentAST
 					if !canCoalesce {
 						before = e.doc.Clone()
@@ -6814,11 +6939,13 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 					if canCoalesce {
 						e.history.TouchCoalesce(now)
 					} else {
-						e.history.PushOwned(before, blk.ID, 0, 0, key, now)
+						e.history.PushOwned(before, blk.ID, prevA, prevZ, key, now)
 					}
 					e.emitChange(props)
 				}
 			}
+			sel := st.edState.Selection()
+			st.lastSelAnchor, st.lastSelCaret = sel.Anchor, sel.Head
 		}
 
 		if isMermaid {
@@ -6828,7 +6955,6 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 			ui.Column(c).
 				Key(fmt.Sprintf("mmd-stage-%s-%d", blk.ID, st.mermaidMode)).
 				FillWidth().
-				Transition(design.WithMotion(c, design.TransitionRouteFade())).
 				Children(func() {
 					switch st.mermaidMode {
 					case 0:

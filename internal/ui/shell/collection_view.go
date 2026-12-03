@@ -2429,6 +2429,7 @@ func (a *App) renderCollectionView(
 		a.flushTemplateEditor()
 		cs.activeDBID = db.ID
 		cs.activeViewID = ""
+		cs.viewScroll = ui.ScrollState{}
 		clear(cs.selectedRows)
 		clear(cs.filterDrafts)
 		cs.peekNoteID = ""
@@ -2514,7 +2515,6 @@ func (a *App) renderCollectionView(
 					Key("col-view-stage:"+activeView.ID+":"+activeView.ViewType).
 					FillWidth().
 					Padding(0, 28, bottomPad, 28).
-					Transition(design.WithMotion(c, design.TransitionRouteFade())).
 					Children(func() {
 					switch activeView.ViewType {
 					case "board":
@@ -6341,7 +6341,6 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 		embedVisProps, _, embedShowTags, embedShowEdited, embedShowCreated := parseViewVisibleState(activeView, sysProps, props)
 		ui.Column(c).Key("embed-stage:" + blockID + ":" + activeView.ID + ":" + activeView.ViewType).
 			FillWidth().
-			Transition(design.WithMotion(c, design.TransitionRouteFade())).
 			Children(func() {
 				switch activeView.ViewType {
 				case "board":

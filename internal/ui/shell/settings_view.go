@@ -49,6 +49,9 @@ type settingsViewState struct {
 	syncMoreMenuOpen bool
 	syncMoreMenuIdx  int
 	syncMoreMenuRect ui.Rect
+
+	scroll        ui.ScrollState
+	lastScrollSec string
 }
 
 var (
@@ -217,7 +220,11 @@ func (a *App) renderSettingsView(c *ui.Context) {
 		deletedDocs = state.BuildDeletedUnifiedDocs(snap)
 	}
 
-	sc := ui.Scroll(c).Key("settings-scroll").Fill()
+	if st.lastScrollSec != sec {
+		st.lastScrollSec = sec
+		st.scroll = ui.ScrollState{}
+	}
+	sc := ui.Scroll(c).Key("settings-scroll").TrackScroll(&st.scroll).Fill()
 	design.ApplyScrollbarCorners(sc, 0, design.ScrollWindowR)
 	sc.Children(func() {
 		ui.Column(c).Key("mote-settings-root").
@@ -323,10 +330,9 @@ func (a *App) renderSettingsView(c *ui.Context) {
 								})
 							})
 
-						// Active Settings Card with calm route-fade settle on tab switch
+						// Active Settings Card (immediate crisp switch; tab indicator pill handles glide)
 						ui.Column(c).Key("settings-stage-" + sec).
 							FillWidth().
-							Transition(design.WithMotion(c, design.TransitionRouteFade())).
 							Children(func() {
 								switch sec {
 								case settingsSecShortcuts:

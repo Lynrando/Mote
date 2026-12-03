@@ -1074,9 +1074,18 @@ func (s *PinnedNoteSession) View(c *ui.Context) {
 		}
 	})
 
-	// 3. Window keyboard shortcuts (⌘S immediate save, Esc dismisses active toast)
+	// 3. Window keyboard shortcuts (⌘S immediate save, focus-less Undo/Redo fallback, Esc dismisses active toast)
 	if !savedThisFrame && !trashed && !missing && c.Shortcut(ui.Cmd, ui.KeyS) {
 		triggerSave()
+	}
+	if !trashed && !missing && s.editor != nil && !c.FocusTakesText() {
+		if c.Shortcut(ui.Cmd, ui.KeyZ) || c.Shortcut(ui.Ctrl, ui.KeyZ) {
+			s.editor.Undo()
+		}
+		if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ) || c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyZ) ||
+			c.Shortcut(ui.Cmd, ui.KeyY) || c.Shortcut(ui.Ctrl, ui.KeyY) {
+			s.editor.Redo()
+		}
 	}
 	if c.Shortcut(0, ui.KeyEscape) {
 		s.dismissToasts()

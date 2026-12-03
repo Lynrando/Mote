@@ -284,7 +284,8 @@ type BlockEditorProps struct {
 	ScrollToHeading  string
 	Typography       TypographyPreset
 	PaperWidth       int
-	PageWidth        string // "standard" | "wide" | "full" (optional; falls back to PaperWidth)
+	PageWidth        string  // "standard" | "wide" | "full" (optional; falls back to PaperWidth)
+	ViewportWidth    float32 // Known workspace content viewport width (prevents Frame-0 winW overestimate when sidebar is open)
 	Templates             []TemplateSummary
 	CommentThreads        []model.CommentThread
 	OpenCommentThreads    map[string]bool

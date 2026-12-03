@@ -76,6 +76,43 @@ func (in InlineNode) Clone() InlineNode {
 	return out
 }
 
+func attrMapsEqual(a, b map[string]any) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, va := range a {
+		vb, ok := b[k]
+		if !ok {
+			return false
+		}
+		if fmt.Sprint(va) != fmt.Sprint(vb) {
+			return false
+		}
+	}
+	return true
+}
+
+func inlineSlicesEqual(a, b []InlineNode) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Type != b[i].Type || a[i].Text != b[i].Text || !bytes.Equal(a[i].RawJSON, b[i].RawJSON) {
+			return false
+		}
+		if len(a[i].Marks) != len(b[i].Marks) || !attrMapsEqual(a[i].Attrs, b[i].Attrs) {
+			return false
+		}
+		for j := range a[i].Marks {
+			ma, mb := a[i].Marks[j], b[i].Marks[j]
+			if ma.Type != mb.Type || !bytes.Equal(ma.RawJSON, mb.RawJSON) || !attrMapsEqual(ma.Attrs, mb.Attrs) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // BlockNode represents a ProseMirror block node in the Calm native block editor AST.
 // All known Mote block types are decoded into structured Inlines/Children/Attrs,
 // while unrecognized block types are preserved verbatim via RawJSON so round-tripping

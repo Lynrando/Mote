@@ -3,6 +3,7 @@ package shell
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -638,5 +639,125 @@ func TestCalmMotionControlStabilityAndTransitions(t *testing.T) {
 	}
 	if !tt.HasText("Task Beta") {
 		t.Fatalf("expected switched Side-Peek record Task Beta to be visible")
+	}
+}
+
+func TestRouteSwitchZeroBlankFrameAndWindowUndoFallback(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+	ctx := context.Background()
+
+	f1, err := fx.ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "Folder Alpha"})
+	if err != nil {
+		t.Fatalf("CreateFolder 1: %v", err)
+	}
+	f2, err := fx.ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "Folder Beta"})
+	if err != nil {
+		t.Fatalf("CreateFolder 2: %v", err)
+	}
+	n1, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:       "Note Alpha",
+		FolderID:    &f1.ID,
+		ContentJSON: json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Alpha body paragraph"}]}]}`),
+	})
+	if err != nil {
+		t.Fatalf("CreateNote 1: %v", err)
+	}
+	n2, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:       "Note Beta",
+		FolderID:    &f2.ID,
+		ContentJSON: json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Beta body paragraph"}]}]}`),
+	})
+	if err != nil {
+		t.Fatalf("CreateNote 2: %v", err)
+	}
+	_ = fx.st.Refresh(ctx)
+
+	tt := ui.NewTesterWith(fx.app.MainView, 1180, 760, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: false},
+	})
+	tt.Frame()
+	settleMotion(tt, 300*time.Millisecond)
+
+	countCanvasInk := func() int {
+		img := tt.Image()
+		b := img.Bounds()
+		// Inspect main content area to the right of sidebar and below topbar.
+		x0, x1 := 320, b.Max.X-40
+		y0, y1 := 80, min(b.Max.Y-40, 420)
+		bg := img.RGBAAt(x1-2, y1-2)
+		diff := 0
+		for y := y0; y < y1; y += 2 {
+			for x := x0; x < x1; x += 2 {
+				px := img.RGBAAt(x, y)
+				dr := int(px.R) - int(bg.R)
+				dg := int(px.G) - int(bg.G)
+				db := int(px.B) - int(bg.B)
+				if dr < 0 {
+					dr = -dr
+				}
+				if dg < 0 {
+					dg = -dg
+				}
+				if db < 0 {
+					db = -db
+				}
+				if dr+dg+db > 18 {
+					diff++
+				}
+			}
+		}
+		return diff
+	}
+
+	// 1. Open Folder Alpha -> Folder Beta: Frame 0 must render non-blank content immediately (no opacity-0 flash).
+	fx.app.OpenFolder(f1.ID)
+	tt.Frame()
+	if ink := countCanvasInk(); ink < 40 {
+		t.Fatalf("Folder Alpha Frame 0 rendered blank/faded (ink=%d)", ink)
+	}
+	fx.app.OpenFolder(f2.ID)
+	tt.Frame()
+	if ink := countCanvasInk(); ink < 40 {
+		t.Fatalf("Folder Beta Frame 0 rendered blank/faded (ink=%d)", ink)
+	}
+
+	// 2. Open Note Alpha -> Note Beta: Frame 0 must render non-blank content immediately.
+	fx.app.OpenNote(n1.ID)
+	tt.Frame()
+	if ink := countCanvasInk(); ink < 40 {
+		t.Fatalf("Note Alpha Frame 0 rendered blank/faded (ink=%d)", ink)
+	}
+	fx.app.OpenNote(n2.ID)
+	tt.Frame()
+	if ink := countCanvasInk(); ink < 40 {
+		t.Fatalf("Note Beta Frame 0 rendered blank/faded (ink=%d)", ink)
+	}
+	settleMotion(tt, 300*time.Millisecond)
+
+	// 3. Edit Note Beta, then blur text focus (click topbar empty space) and verify window-level Ctrl+Z / Ctrl+Shift+Z fallback!
+	fx.app.noteEditor.Focus()
+	tt.Frame()
+	tt.Frame()
+	tt.Type(" updated")
+	tt.Frame()
+	if !strings.Contains(string(fx.app.noteEditor.GetDocumentJSON()), "updated") {
+		t.Fatalf("expected typed text in Note Beta before blur, got %s", string(fx.app.noteEditor.GetDocumentJSON()))
+	}
+
+	// Click neutral non-text topbar area to drop text focus.
+	tt.ClickAt(400, 12)
+	tt.Frame()
+
+	tt.Key(ui.Ctrl, ui.KeyZ)
+	tt.Frame()
+	if strings.Contains(string(fx.app.noteEditor.GetDocumentJSON()), "updated") {
+		t.Fatalf("expected focus-less window Ctrl+Z fallback to undo editor body, got %s", string(fx.app.noteEditor.GetDocumentJSON()))
+	}
+
+	tt.Key(ui.Ctrl|ui.Shift, ui.KeyZ)
+	tt.Frame()
+	if !strings.Contains(string(fx.app.noteEditor.GetDocumentJSON()), "updated") {
+		t.Fatalf("expected focus-less window Ctrl+Shift+Z fallback to redo editor body, got %s", string(fx.app.noteEditor.GetDocumentJSON()))
 	}
 }

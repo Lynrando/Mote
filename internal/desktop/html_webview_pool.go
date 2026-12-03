@@ -347,6 +347,8 @@ type htmlLiveSlot struct {
 	lastUsedAt     time.Time
 	captureTimer   *time.Timer
 	capturePending bool
+	ready          bool
+	pendingLoads   int
 }
 
 // HTMLBlockPool manages on-demand, sandboxed, LRU-bounded mygo.WebView instances for a single window.
@@ -649,10 +651,19 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 			sl.gen = nextGen
 			sl.htmlHash = hash
 			sl.dark = dark
+			sl.ready = false
+			sl.pendingLoads++
 		} else if needTheme {
 			sl.dark = dark
 		}
 		wv := sl.wv
+		ready := sl.ready
+		var fallbackBmp *ui.Bitmap
+		if !ready {
+			if snap, hasSnap := p.snapshots[sKey]; hasSnap && snap != nil && snap.bitmap != nil {
+				fallbackBmp = snap.bitmap
+			}
+		}
 		p.mu.Unlock()
 
 		if needReload {
@@ -661,7 +672,7 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 		} else if needTheme {
 			p.applyThemeAsync(sl, wv, dark)
 		}
-		ui.WebView(c, wv).Key("html-wv-" + slotKey).FillWidth().Height(h)
+		renderLiveHTMLSlot(c, slotKey, wv, h, ready, fallbackBmp)
 		return true
 	}
 
@@ -751,9 +762,10 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 		htmlHash:    hash,
 		widthBucket: wBucket,
 		dark:        dark,
-		gen:         gen,
-		lastFrame:   curFrame,
-		lastUsedAt:  time.Now(),
+		gen:          gen,
+		lastFrame:    curFrame,
+		lastUsedAt:   time.Now(),
+		pendingLoads: 1,
 	}
 	p.attachSecurityAndSizingHandlers(sl)
 
@@ -765,12 +777,30 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 	}
 	p.slots[slotKey] = sl
 	p.totalCreated++
+	var fallbackBmp *ui.Bitmap
+	if snap, hasSnap := p.snapshots[sKey]; hasSnap && snap != nil && snap.bitmap != nil {
+		fallbackBmp = snap.bitmap
+	}
 	p.mu.Unlock()
 
 	doc := BuildSandboxedHTMLDocument(rawHTML, gen, CurrentHTMLThemeTokens(dark))
 	wv.Page().LoadHTML(doc, "")
-	ui.WebView(c, wv).Key("html-wv-" + slotKey).FillWidth().Height(h)
+	renderLiveHTMLSlot(c, slotKey, wv, h, false, fallbackBmp)
 	return true
+}
+
+func renderLiveHTMLSlot(c *ui.Context, slotKey string, wv *mygo.WebView, h float32, ready bool, fallbackBmp *ui.Bitmap) {
+	// Keep the outer wrapper mounted permanently so ui.WebView is never reparented when ready flips.
+	wrap := ui.Box(c).Key("html-wv-wrap-" + slotKey).FillWidth().Height(h)
+	if !ready {
+		wrap.Background(design.ColorCard())
+	}
+	wrap.Children(func() {
+		if !ready && fallbackBmp != nil {
+			ui.Image(c, fallbackBmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough()
+		}
+		ui.WebView(c, wv).Key("html-wv-" + slotKey).FillWidth().Height(h)
+	})
 }
 
 // PromoteSlot marks slotKey to receive a live WebView on the next frame (used when clicking a snapshot).
@@ -825,19 +855,36 @@ func (p *HTMLBlockPool) attachSecurityAndSizingHandlers(sl *htmlLiveSlot) {
 		if changed {
 			p.heights[hKey] = newH
 		}
+		becameReady := !sl.ready
+		sl.ready = true
+		sl.pendingLoads = 0
 		p.scheduleSnapshotLocked(sl)
 		inv := p.invalidate
 		p.mu.Unlock()
-		if changed && inv != nil {
+		if (changed || becameReady) && inv != nil {
 			inv()
 		}
 	})
 	pg.OnDidFinishLoad(func() {
 		p.mu.Lock()
+		becameReady := false
 		if !p.closed && sl.wv != nil && !sl.wv.IsDestroyed() {
-			p.scheduleSnapshotLocked(sl)
+			if sl.pendingLoads > 0 {
+				sl.pendingLoads--
+			}
+			if sl.pendingLoads <= 0 {
+				if !sl.ready {
+					sl.ready = true
+					becameReady = true
+				}
+				p.scheduleSnapshotLocked(sl)
+			}
 		}
+		inv := p.invalidate
 		p.mu.Unlock()
+		if becameReady && inv != nil {
+			inv()
+		}
 	})
 }
 

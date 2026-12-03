@@ -266,6 +266,7 @@ func (a *App) renderHomeView(c *ui.Context) {
 	contextKey := string(target.Kind) + ":" + target.ID
 	if hs.lastContextKey != contextKey {
 		hs.lastContextKey = contextKey
+		hs.scroll = ui.ScrollState{}
 		hs.tab = homeTabAll
 		hs.exitBatchMode()
 		hs.closeMenus()
@@ -434,16 +435,14 @@ func (a *App) renderHomeView(c *ui.Context) {
 								return
 							}
 							if viewMode == state.HomeViewList {
-								ui.Box(c).Key(fmt.Sprintf("home-stage:list:%d:%s", hs.tab, activeTag)).
+								ui.Box(c).Key("home-stage:list").
 									FillWidth().
-									Transition(design.WithMotion(c, design.TransitionRouteFade())).
 									Children(func() {
 										a.renderHomeListView(c, snap, items, sortMode)
 									})
 							} else {
-								ui.Box(c).Key(fmt.Sprintf("home-stage:grid:%d:%s", hs.tab, activeTag)).
+								ui.Box(c).Key("home-stage:grid").
 									FillWidth().
-									Transition(design.WithMotion(c, design.TransitionRouteFade())).
 									Children(func() {
 										a.renderHomeMixedGrid(c, snap, items, cols, cardW, cardH)
 									})
@@ -1477,7 +1476,7 @@ func (a *App) renderHomeWhiteboardCard(c *ui.Context, doc state.DocItem, cardW, 
 					stage.Children(func() {
 						if thumbSVG != nil {
 							ui.Image(c, thumbSVG).Fill().Fit(ui.Contain)
-						} else {
+						} else if !hs.isWhiteboardThumbLoading(doc.ID) {
 							ui.Column(c).AlignItems(ui.Center).Gap(6).Children(func() {
 								ui.Box(c).Size(68, 46).
 									Radius(design.G.MenuRowR).
@@ -3763,6 +3762,16 @@ func (a *App) resolveHomeWhiteboardThumbSVG(doc state.DocItem, dark bool) *ui.SV
 	return a.ParsedWhiteboardThumbSVGVersioned(doc.ID, doc.UpdatedAt, rawSVG, dark, adaptHomeWhiteboardSVGForDark)
 }
 
+func (hs *homeViewState) isWhiteboardThumbLoading(wbID string) bool {
+	if hs == nil || wbID == "" {
+		return false
+	}
+	hs.wbSceneMu.Lock()
+	_, loading := hs.wbThumbLoading[wbID]
+	hs.wbSceneMu.Unlock()
+	return loading
+}
+
 func (a *App) getOrGenerateHomeWhiteboardSVG(wbID string, updatedAt int64) string {
 	id := strings.TrimSpace(wbID)
 	if id == "" {
@@ -3796,7 +3805,7 @@ func (a *App) getOrGenerateHomeWhiteboardSVG(wbID string, updatedAt int64) strin
 		}
 		hs.wbThumbRaw[id] = wbThumbEntry{UpdatedAt: updatedAt, RawSVG: svg}
 		hs.wbSceneMu.Unlock()
-		if svg != "" && a.st != nil {
+		if a.st != nil {
 			a.st.Invalidate()
 		}
 	}()
@@ -4287,7 +4296,6 @@ func (a *App) renderPinnedHomeNoteView(
 	// Live editable Home note surface (supports HTML blocks, checklists, links, comments).
 	ui.Box(c).Key("mote-home-pinned-root").
 		Fill().
-		Transition(design.WithMotion(c, design.TransitionRouteFade())).
 		Children(func() {
 			a.renderNoteView(c, snap, prefs, homeNote.ID)
 		})

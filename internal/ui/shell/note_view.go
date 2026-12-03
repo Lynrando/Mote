@@ -767,7 +767,7 @@ func (a *App) renderNoteView(
 	}
 
 	renderMainCanvas := func() {
-		ui.Column(c).Key("mote-note-canvas-"+note.ID).
+		ui.Column(c).Key("mote-note-canvas").
 			Grow(1).Shrink(1).MinWidth(0).FillHeight().
 			Children(func() {
 				// In-place read-only version preview banner stays pinned above scroll when browsing Version History.
@@ -781,6 +781,24 @@ func (a *App) renderNoteView(
 					Grow(1).
 					Shrink(1).
 					MinHeight(0)
+				estViewportW := editorWrap.Bounds().W
+				if estViewportW <= 0 {
+					if winW, _ := c.Size(); winW > 0 {
+						estViewportW = winW
+						if !prefs.SidebarCollapsed && !a.focusMode {
+							estViewportW -= a.sidebarWidth
+							if theme.IsGlassSurface() {
+								estViewportW -= 30
+							}
+						}
+						if isRecord && isRightLayout && a.colState().rightDetailsOpen {
+							estViewportW -= 260
+						}
+						if estViewportW < 320 {
+							estViewportW = 320
+						}
+					}
+				}
 				targetRightOverlayW := float32(0)
 				if a.commentsDrawerOpen || a.historyOpen {
 					targetRightOverlayW = CommentsDrawerW + 8
@@ -807,6 +825,7 @@ func (a *App) renderNoteView(
 							Typography:      prefs.Typography,
 							PageWidth:       pageWidth,
 							PaperWidth:      int(colMaxW),
+							ViewportWidth:   estViewportW,
 							Renderer:        a.renderer,
 							Header:          renderNoteHeader,
 							OnEscape: func() {
@@ -851,6 +870,7 @@ func (a *App) renderNoteView(
 						Typography:            prefs.Typography,
 						PageWidth:             pageWidth,
 						PaperWidth:            int(colMaxW),
+						ViewportWidth:         estViewportW,
 						CommentThreads:        noteComments,
 						ActiveCommentThreadID: func() string {
 							if a.commentsDrawerOpen && a.hoveredDrawerCommentID != "" {

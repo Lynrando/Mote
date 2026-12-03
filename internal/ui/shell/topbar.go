@@ -185,7 +185,19 @@ func (a *App) renderBrowseTopBar(
 	hs := a.homeState()
 	showingPinnedNote := hasPinnedHome && !hs.showAllBrowse
 
-	// Left cluster (equal flex weight with right cluster so center search pill stays mathematically centered).
+	// Center search pill: pin mathematically dead-center in a pass-through layer on wide windows
+	// so breadcrumb length or toggling "Open note | Unpin Home" never shifts Search horizontally.
+	topBarW := a.layoutMetrics().topBarRect.W
+	if topBarW <= 0 {
+		winW, _ := c.Size()
+		if !prefs.SidebarCollapsed && !a.focusMode {
+			winW -= a.sidebarWidth
+		}
+		topBarW = winW
+	}
+	floatCenterSearch := topBarW >= 820
+
+	// Left cluster
 	ui.Row(c).Key("tb-browse-left").
 		Grow(1).
 		Shrink(1).
@@ -206,8 +218,9 @@ func (a *App) renderBrowseTopBar(
 			ui.Box(c).Key("tb-drag-left").Grow(1).Shrink(1).MinWidth(8).FillHeight().DragWindow()
 		})
 
-	// Centered calm search pill ("Search…" + ⌘K)
-	a.renderSearchPill(c)
+	if !floatCenterSearch {
+		a.renderSearchPill(c)
+	}
 
 	// Right cluster: pinned Home note actions when active, plus compact "+" when sidebar is collapsed.
 	btnR := design.SurfaceRadiusControl()
@@ -259,6 +272,16 @@ func (a *App) renderBrowseTopBar(
 				})
 			}
 		})
+
+	if floatCenterSearch {
+		ui.Row(c).Key("tb-search-center-layer").
+			Absolute().Left(0).Right(0).Top(0).Bottom(0).
+			Justify(ui.Center).AlignItems(ui.Center).
+			PassThrough().
+			Children(func() {
+				a.renderSearchPill(c)
+			})
+	}
 }
 
 func (a *App) renderPinnedHomeTopSwitcher(c *ui.Context, hs *homeViewState) {

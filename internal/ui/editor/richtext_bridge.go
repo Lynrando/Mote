@@ -75,6 +75,8 @@ type blockRichState struct {
 	doc             *richtext.Document
 	reg             *inlineRegistry
 	syncedVer       uint64
+	lastSelAnchor   int
+	lastSelCaret    int
 	darkCached      bool
 	spansVersion    int
 	hadCommentMarks bool
