@@ -396,10 +396,8 @@ func (a *App) renderBacklinksCard(
 					// Right chevron toggle (same width, smooth expand/collapse, zero "?" or "×").
 					parts = ui.CollapsibleBase(c.Key("links-collapse-btn"), &expanded)
 					toggleLabel := "Collapse references"
-					toggleIcon := "chevron-up"
 					if !expanded {
 						toggleLabel = "Expand references"
-						toggleIcon = "chevron-down"
 					}
 					trig := parts.Trigger.
 						Label(toggleLabel).
@@ -408,14 +406,18 @@ func (a *App) renderBacklinksCard(
 						Radius(design.SurfaceRadiusControl()).
 						Center().
 						FocusRing(false).
-						Cursor(ui.CursorPointer)
+						Cursor(ui.CursorPointer).
+						Transition(design.WithMotion(c, design.TransitionColors()))
 					if trig.Hovered() {
 						trig.Background(design.ColorWashHover())
 					} else {
 						trig.Background(ui.Transparent)
 					}
 					trig.Children(func() {
-						design.Icon(c, toggleIcon, 14, design.ColorMutedForeground())
+						rotDeg := float32(180) * parts.Progress()
+						ui.Box(c).Size(14, 14).Center().TransformOrigin(0.5, 0.5).Rotate(rotDeg).Children(func() {
+							design.Icon(c, "chevron-down", 14, design.ColorMutedForeground())
+						})
 					})
 					if trig.Changed() {
 						nextCollapsed := !expanded
@@ -513,7 +515,7 @@ func (a *App) renderBacklinksCard(
 						}
 					})
 				}); panel != (ui.Element{}) {
-					panel.FillWidth().Background(ui.Transparent).Transition(design.WithMotion(c, design.TransitionCollapse()))
+					panel.FillWidth().Background(ui.Transparent)
 				}
 			})
 		})

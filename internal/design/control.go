@@ -348,6 +348,11 @@ func (s *Segment) render(c *ui.Context, equalWidth bool, groupID string) ui.Elem
 		// Suppress ButtonBase's built-in Selected(true) accent background so only the matched
 		// sliding pill renders the active surface (critical in dark mode where the pill is translucent).
 		el.Background(ui.Transparent)
+		// Keep inactive segment labels painted above the active segment's sliding pill so gliding
+		// rightward from an earlier sibling never occludes earlier labels.
+		if !s.selected {
+			el.ZIndex(1)
+		}
 	} else {
 		if s.selected {
 			if dark {

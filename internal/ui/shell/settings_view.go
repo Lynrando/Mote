@@ -284,9 +284,12 @@ func (a *App) renderSettingsView(c *ui.Context) {
 										weight := 500
 										if active {
 											fg = design.ColorForeground()
-										} else if btn.Hovered() {
-											fg = design.ColorForeground()
-											btn.Background(design.ColorWashHover())
+										} else {
+											btn.ZIndex(1)
+											if btn.Hovered() {
+												fg = design.ColorForeground()
+												btn.Background(design.ColorWashHover())
+											}
 										}
 										btn.Children(func() {
 											if active {
@@ -709,20 +712,25 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 					})
 			}
 
-			// Inline E2EE setup / unlock / passphrase-change panel.
+			// Inline E2EE setup / unlock / passphrase-change panel (smooth pre-layout height glide).
 			showActiveLockedUnlock := syncLocked && authSnap.mode == syncAuthNone
-			if authSnap.mode == syncAuthSetupNew {
-				a.renderSettingsSyncSetupPanel(c, st, authSnap)
-			} else if authSnap.mode == syncAuthUnlockExisting || showActiveLockedUnlock {
-				targetDir := syncSt.SyncDir
-				isSwitching := authSnap.mode == syncAuthUnlockExisting
-				if isSwitching && authSnap.pendingDir != "" {
-					targetDir = authSnap.pendingDir
+			showSetup := authSnap.mode == syncAuthSetupNew
+			showUnlock := !showSetup && (authSnap.mode == syncAuthUnlockExisting || showActiveLockedUnlock)
+			showChangePass := !showSetup && !showUnlock && authSnap.mode == syncAuthChangePass && syncEnabled && !syncLocked
+			design.Disclosure(c, "settings-sync-auth-disclosure", showSetup || showUnlock || showChangePass, func() {
+				if showSetup {
+					a.renderSettingsSyncSetupPanel(c, st, authSnap)
+				} else if showUnlock {
+					targetDir := syncSt.SyncDir
+					isSwitching := authSnap.mode == syncAuthUnlockExisting
+					if isSwitching && authSnap.pendingDir != "" {
+						targetDir = authSnap.pendingDir
+					}
+					a.renderSettingsSyncUnlockPanel(c, st, targetDir, isSwitching, authSnap)
+				} else if showChangePass {
+					a.renderSettingsSyncChangePassPanel(c, st, authSnap)
 				}
-				a.renderSettingsSyncUnlockPanel(c, st, targetDir, isSwitching, authSnap)
-			} else if authSnap.mode == syncAuthChangePass && syncEnabled && !syncLocked {
-				a.renderSettingsSyncChangePassPanel(c, st, authSnap)
-			}
+			})
 
 			// Persistent one-time Recovery Key banner (remains visible until user clicks "I've saved it").
 			if syncSt.PendingRecoveryKey != "" {
@@ -1121,7 +1129,6 @@ func (a *App) renderSettingsSyncSetupPanel(c *ui.Context, st *settingsViewState,
 		Background(design.ColorSurfaceSubtle()).
 		Border(0.5, design.ColorBorder()).
 		Gap(8).
-		Transition(design.WithMotion(c, design.TransitionCollapse())).
 		Children(func() {
 			renderSyncSetupBody(c, syncSetupCallbacks{
 				keyPrefix:   "settings-sync",
@@ -1158,7 +1165,6 @@ func (a *App) renderSettingsSyncUnlockPanel(c *ui.Context, st *settingsViewState
 		Background(design.ColorSurfaceSubtle()).
 		Border(0.5, design.ColorBorder()).
 		Gap(8).
-		Transition(design.WithMotion(c, design.TransitionCollapse())).
 		Children(func() {
 			renderSyncUnlockBody(c, syncUnlockCallbacks{
 				keyPrefix:   "settings-sync",
@@ -1192,7 +1198,6 @@ func (a *App) renderSettingsSyncChangePassPanel(c *ui.Context, st *settingsViewS
 		Background(design.ColorSurfaceSubtle()).
 		Border(0.5, design.ColorBorder()).
 		Gap(8).
-		Transition(design.WithMotion(c, design.TransitionCollapse())).
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 				design.Icon(c, "lock", 13, design.ColorBrandAccent())
@@ -2108,34 +2113,34 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 					})
 				})
 
-			if hkErr != "" {
-				ui.Row(c).Key("settings-qn-hotkey-err").Gap(6).AlignItems(ui.Center).
-					Transition(design.WithMotion(c, design.TransitionCollapse())).
-					Children(func() {
-						design.Icon(c, "triangle-alert", 12, design.ColorDestructive())
-						ui.Text(c, hkErr).
-							SingleLine().
-							Font(theme.UIFamily()).
-							FontSize(design.TextXS).
-							TextColor(design.ColorDestructive())
-					})
-			} else if recording {
-				ui.Row(c).Key("settings-qn-hotkey-hint").Gap(5).AlignItems(ui.Center).
-					Transition(design.WithMotion(c, design.TransitionCollapse())).
-					Children(func() {
-						ui.Text(c, "Press a shortcut combination, or").
-							SingleLine().
-							Font(theme.UIFamily()).
-							FontSize(design.TextXS).
-							TextColor(design.ColorMutedForeground())
-						design.Kbd(c, "Esc")
-						ui.Text(c, "to cancel").
-							SingleLine().
-							Font(theme.UIFamily()).
-							FontSize(design.TextXS).
-							TextColor(design.ColorMutedForeground())
-					})
-			}
+			design.Disclosure(c, "settings-qn-hotkey-status", hkErr != "" || recording, func() {
+				if hkErr != "" {
+					ui.Row(c).Key("settings-qn-hotkey-err").Gap(6).AlignItems(ui.Center).
+						Children(func() {
+							design.Icon(c, "triangle-alert", 12, design.ColorDestructive())
+							ui.Text(c, hkErr).
+								SingleLine().
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								TextColor(design.ColorDestructive())
+						})
+				} else if recording {
+					ui.Row(c).Key("settings-qn-hotkey-hint").Gap(5).AlignItems(ui.Center).
+						Children(func() {
+							ui.Text(c, "Press a shortcut combination, or").
+								SingleLine().
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								TextColor(design.ColorMutedForeground())
+							design.Kbd(c, "Esc")
+							ui.Text(c, "to cancel").
+								SingleLine().
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								TextColor(design.ColorMutedForeground())
+						})
+				}
+			})
 		})
 }
 

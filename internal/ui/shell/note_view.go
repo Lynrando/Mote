@@ -771,9 +771,9 @@ func (a *App) renderNoteView(
 			Grow(1).Shrink(1).MinWidth(0).FillHeight().
 			Children(func() {
 				// In-place read-only version preview banner stays pinned above scroll when browsing Version History.
-				if previewingHistory {
+				design.Disclosure(c, "history-preview-disclosure", previewingHistory, func() {
 					a.renderHistoryPreviewBanner(c)
-				}
+				})
 
 				// Embedded pure-MyGo BlockEditor (unified full-page scroll: Title + Inline Props + Body + Backlinks).
 				editorWrap := ui.Box(c).Key("note-editor-wrap").
@@ -831,9 +831,9 @@ func (a *App) renderNoteView(
 							showBlankTpls = !hasQuickNoteRichContent(curBody)
 						}
 						footerFn = func(c *ui.Context) {
-							if showBlankTpls {
+							design.Disclosure(c, "note-blank-tpl-footer-wrap", showBlankTpls, func() {
 								a.renderBlankNoteTemplateFooter(c, snap.NoteTemplates, note, colMaxW, fullWidth)
-							}
+							})
 							a.renderBacklinksCard(c, snap, colMaxW, fullWidth, note, attachedBoards)
 						}
 					}
@@ -887,13 +887,13 @@ func (a *App) renderNoteView(
 	if isRecord {
 		ui.Row(c).Key("mote-record-page-split-"+note.ID).Fill().Children(func() {
 			renderMainCanvas()
-			if isRightLayout && a.colState().rightDetailsOpen {
+			design.HorizontalDisclosure(c, "full-det-disclosure-"+note.ID, isRightLayout && a.colState().rightDetailsOpen, 260, func() {
 				idx := a.workspaceIdx(snap)
 				idx.ensureCollectionIndex(snap)
 				props := idx.propsByDB[colDB.ID]
 				valMap := a.cachedPropValueMap(snap)
 				a.renderRecordRightDetailsPanel(c, colDB, recSysProps, note.ID, note.UpdatedAt, note.CreatedAt, props, valMap[note.ID], false)
-			}
+			})
 		})
 		a.renderCollectionRecordOverlays(c, snap, colDB)
 		return
@@ -1087,11 +1087,10 @@ func (a *App) renderBlankNoteTemplateFooter(
 	colMaxW float32,
 	fullWidth bool,
 ) {
-	wrap := ui.Column(c).Key("note-blank-tpl-footer-wrap").
+	wrap := ui.Column(c).Key("note-blank-tpl-footer-body").
 		FillWidth().
 		AlignItems(ui.Center).
-		Padding(20, 48, 8, 48).
-		Transition(design.WithMotion(c, design.TransitionCollapse()))
+		Padding(20, 48, 8, 48)
 	wrap.Children(func() {
 		inner := ui.Column(c).Key("note-blank-tpl-footer").
 			FillWidth().

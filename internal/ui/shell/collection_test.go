@@ -1117,3 +1117,181 @@ func TestCollectionNumberCellUniformFontAndEmptyFocus(t *testing.T) {
 		saveRetinaPNG(t, outDir, "02_number_focused_blank.png", tt.Image())
 	}
 }
+
+func TestCollectionSystemGlobalTagsColumnAndFilter(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+	ctx := context.Background()
+
+	// Create a regular note with global #tags so workspace already has #ai and #design.
+	regularNote, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title: "AI Architecture Note",
+		Tags:  []string{"ai", "design"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a tasks Collection (Status, Priority, Area, Target Date — no custom "Tags" column).
+	col, err := fx.ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{
+		Name:     "Reading & Specs",
+		Template: "tasks",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbID := col.ID
+	rec1, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:      "GPU Renderer RFC",
+		DatabaseID: &dbID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec2, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:      "Local Sync Protocol",
+		DatabaseID: &dbID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = fx.st.Refresh(ctx)
+
+	fx.app.OpenCollection(col.ID)
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 820, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.SetScale(2.0)
+	tt.Frame()
+	tt.Frame()
+
+	// 1. System "Tags" column is hidden by default (zero visual noise).
+	if _, ok := tt.Find("Edit Tags " + rec1.ID); ok {
+		t.Fatalf("expected system Tags column hidden by default")
+	}
+
+	// 2. Open "Properties" popover -> verify uniform 30pt height on "+ New property" vs property rows.
+	if err := tt.Click("Properties"); err != nil {
+		t.Fatalf("Click Properties failed: %v", err)
+	}
+	tt.Frame()
+	tagsRowRect, ok := tt.Find("Toggle in view: Tags")
+	if !ok {
+		t.Fatalf("expected 'Toggle in view: Tags' in Properties popover; texts=%v", tt.Texts())
+	}
+	newPropRect, ok := tt.Find("New property")
+	if !ok {
+		t.Fatalf("expected 'New property' in Properties popover")
+	}
+	if math.Abs(float64(tagsRowRect.H-newPropRect.H)) > 0.5 {
+		t.Fatalf("expected New property height (%.1f) to match property row height (%.1f)", newPropRect.H, tagsRowRect.H)
+	}
+	if outDir := strings.TrimSpace(os.Getenv("MOTE_COL_TAGS_VERIFY_DIR")); outDir != "" {
+		saveRetinaPNG(t, outDir, "01_props_popover.png", tt.Image())
+	}
+
+	// 3. Toggle system "Tags" column ON -> appears immediately in table header & cells!
+	if err := tt.Click("Toggle in view: Tags"); err != nil {
+		t.Fatalf("Click Toggle in view: Tags failed: %v", err)
+	}
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+
+	if _, ok := tt.Find("Edit Tags " + rec1.ID); !ok {
+		t.Fatalf("expected Tags cell visible for rec1 after enabling system Tags column")
+	}
+
+	// 4. Click rec1's Tags cell -> opens Global Tag Picker listing workspace #ai and #design!
+	if err := tt.Click("Edit Tags " + rec1.ID); err != nil {
+		t.Fatalf("Click Edit Tags rec1 failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("#ai") || !tt.HasText("#design") {
+		t.Fatalf("expected workspace global tags #ai and #design in picker; texts=%v", tt.Texts())
+	}
+
+	// Toggle existing global tag #ai onto rec1.
+	if err := tt.Click("Toggle tag: #ai"); err != nil {
+		t.Fatalf("Click Toggle tag #ai failed: %v", err)
+	}
+	tt.Frame()
+
+	// Type a brand-new global tag "roadmap" and press Enter -> creates & attaches globally.
+	tt.Type("roadmap")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+
+	if outDir := strings.TrimSpace(os.Getenv("MOTE_COL_TAGS_VERIFY_DIR")); outDir != "" {
+		saveRetinaPNG(t, outDir, "02_table_tags_picker.png", tt.Image())
+	}
+
+	// Verify both #ai and #roadmap persisted on rec1 AND #roadmap exists globally in snapshot.
+	sum1, ok := fx.st.FindNote(rec1.ID)
+	if !ok {
+		t.Fatalf("rec1 not found")
+	}
+	hasAI, hasRoadmap := false, false
+	for _, tg := range sum1.Tags {
+		if tg == "ai" {
+			hasAI = true
+		}
+		if tg == "roadmap" {
+			hasRoadmap = true
+		}
+	}
+	if !hasAI || !hasRoadmap {
+		t.Fatalf("expected rec1 to carry global tags [ai, roadmap], got %v", sum1.Tags)
+	}
+
+	// Detach #ai from rec1 using × inside popover -> rec1 loses #ai, regularNote STILL has #ai!
+	if err := tt.Click("Remove tag: #ai"); err != nil {
+		t.Fatalf("Click Remove tag #ai failed: %v", err)
+	}
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+
+	sum1After, _ := fx.st.FindNote(rec1.ID)
+	regAfter, _ := fx.st.FindNote(regularNote.ID)
+	for _, tg := range sum1After.Tags {
+		if tg == "ai" {
+			t.Fatalf("expected #ai detached from rec1, still got %v", sum1After.Tags)
+		}
+	}
+	regStillHasAI := false
+	for _, tg := range regAfter.Tags {
+		if tg == "ai" {
+			regStillHasAI = true
+		}
+	}
+	if !regStillHasAI {
+		t.Fatalf("detaching #ai in Collection cell must NOT delete global #ai from regularNote; got %v", regAfter.Tags)
+	}
+
+	if outDir := strings.TrimSpace(os.Getenv("MOTE_COL_TAGS_VERIFY_DIR")); outDir != "" {
+		saveRetinaPNG(t, outDir, "03_table_with_global_tags.png", tt.Image())
+	}
+
+	// 5. Filter by system Tags contains #roadmap -> keeps rec1, hides rec2!
+	if err := tt.Click("Filter"); err != nil {
+		t.Fatalf("Click Filter failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Filter by: Tags"); err != nil {
+		t.Fatalf("Click Filter by: Tags failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Filter tag: #roadmap"); err != nil {
+		t.Fatalf("Click Filter tag #roadmap failed: %v", err)
+	}
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+
+	if !tt.HasText("GPU Renderer RFC") || tt.HasText("Local Sync Protocol") {
+		t.Fatalf("expected Tags contains #roadmap filter to show rec1 and hide rec2; texts=%v", tt.Texts())
+	}
+	_ = rec2
+}

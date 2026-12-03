@@ -171,6 +171,34 @@ func (a *App) removeNoteTagWithUndo(noteID, tagName string) {
 	})
 }
 
+// removeNoteTagQuiet detaches tagName from noteID without firing a toast,
+// used inside multi-select tag picker popovers where toggling a checkbox is directly reversible.
+func (a *App) removeNoteTagQuiet(noteID, tagName string) bool {
+	ops := a.st.NoteOps()
+	id := strings.TrimSpace(noteID)
+	tag := strings.TrimSpace(strings.TrimLeft(tagName, "#"))
+	if ops == nil || id == "" || tag == "" {
+		return false
+	}
+	updated, err := ops.UpdateNote(context.Background(), id, noteops.UpdateNoteInput{
+		RemoveTags: []string{tag},
+	})
+	if err != nil {
+		a.ToastError("Failed to remove tag", err.Error())
+		return false
+	}
+	if updated != nil {
+		a.mu.Lock()
+		if a.activeNote != nil && a.activeNote.ID == id {
+			a.activeNote.Tags = append([]string(nil), updated.Tags...)
+		}
+		a.mu.Unlock()
+	}
+	_ = a.st.Refresh(context.Background())
+	a.st.Invalidate()
+	return true
+}
+
 // deleteWorkspaceTagWithUndo deletes tagName from the workspace Tags property and all
 // notes carrying it, navigating back to Tags Index if currently viewing that tag,
 // and offers a one-click ToastUndo that restores the tag and re-attaches it to every note.

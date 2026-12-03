@@ -802,8 +802,11 @@ func (a *App) renderHomeActionRow(
 						weight := 500
 						if active {
 							fg = design.ColorForeground()
-						} else if btn.Hovered() {
-							fg = design.ColorForeground()
+						} else {
+							btn.ZIndex(1)
+							if btn.Hovered() {
+								fg = design.ColorForeground()
+							}
 						}
 						btn.Children(func() {
 							if active {
@@ -950,8 +953,11 @@ func (a *App) renderHomeActionRow(
 						icCol := design.ColorMutedForeground()
 						if active {
 							icCol = design.ColorForeground()
-						} else if b.Hovered() {
-							icCol = design.ColorForeground()
+						} else {
+							b.ZIndex(1)
+							if b.Hovered() {
+								icCol = design.ColorForeground()
+							}
 						}
 						b.Children(func() {
 							if active {

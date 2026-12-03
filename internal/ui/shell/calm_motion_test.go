@@ -83,6 +83,20 @@ func TestCalmMotionSidebarFolderTreeAndNonBlockingDialogExit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateNote: %v", err)
 	}
+	if _, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:    "Motion Spec 2",
+		Content:  "Second nested item",
+		FolderID: &fid,
+	}); err != nil {
+		t.Fatalf("CreateNote 2: %v", err)
+	}
+	siblingBelow, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "Below Sibling",
+		Content: "Root sibling below folder",
+	})
+	if err != nil {
+		t.Fatalf("CreateNote sibling: %v", err)
+	}
 	_ = fx.st.Refresh(ctx)
 	fx.app.OpenHome()
 
@@ -100,22 +114,60 @@ func TestCalmMotionSidebarFolderTreeAndNonBlockingDialogExit(t *testing.T) {
 		t.Fatalf("expected Collapse sidebar button visible")
 	}
 	_ = openBtnBefore
+	sibClosed, ok := tt.Find(siblingBelow.Title)
+	if !ok {
+		t.Fatalf("expected sibling %q visible below folder", siblingBelow.Title)
+	}
 
-	// 1. Expand folder subtree -> smooth chevron rotation + vertical subtree disclosure.
+	// 1. Expand folder subtree -> pre-layout height glides smoothly so sibling below moves
+	// progressively rather than teleporting on frame 0!
 	if err := tt.Click("Toggle folder"); err != nil {
 		t.Fatalf("Click Toggle folder: %v", err)
 	}
-	tt.Advance(40 * time.Millisecond)
+	tt.Advance(50 * time.Millisecond)
 	tt.Frame()
+	sibMidOpen, ok := tt.Find(siblingBelow.Title)
+	if !ok {
+		t.Fatalf("expected sibling %q visible mid-expand", siblingBelow.Title)
+	}
 	if !tt.FramePending() {
-		t.Fatalf("expected folder chevron & subtree disclosure animation in flight at t=40ms")
+		t.Fatalf("expected folder chevron & subtree disclosure animation in flight at t=50ms")
 	}
 	settleMotion(tt, 400*time.Millisecond)
+	sibOpen, ok := tt.Find(siblingBelow.Title)
+	if !ok {
+		t.Fatalf("expected sibling %q visible after expand", siblingBelow.Title)
+	}
+	if !(sibClosed.Y < sibMidOpen.Y && sibMidOpen.Y < sibOpen.Y) {
+		t.Fatalf("expected sibling below folder to glide smoothly on expand (closed=%.1f mid=%.1f open=%.1f)", sibClosed.Y, sibMidOpen.Y, sibOpen.Y)
+	}
 	if !tt.HasText(note.Title) {
 		t.Fatalf("expected nested note %q visible after folder expand", note.Title)
 	}
 	if tt.FramePending() {
 		t.Fatalf("expected 0 FPS idle after folder disclosure settles")
+	}
+
+	// 1b. Collapse folder subtree -> sibling below glides smoothly back UP without teleporting over ghosts!
+	if err := tt.Click("Toggle folder"); err != nil {
+		t.Fatalf("Click Toggle folder (close): %v", err)
+	}
+	tt.Advance(50 * time.Millisecond)
+	tt.Frame()
+	sibMidClose, ok := tt.Find(siblingBelow.Title)
+	if !ok {
+		t.Fatalf("expected sibling %q visible mid-collapse", siblingBelow.Title)
+	}
+	settleMotion(tt, 400*time.Millisecond)
+	sibClosedAgain, ok := tt.Find(siblingBelow.Title)
+	if !ok {
+		t.Fatalf("expected sibling %q visible after collapse", siblingBelow.Title)
+	}
+	if !(sibOpen.Y > sibMidClose.Y && sibMidClose.Y > sibClosedAgain.Y) {
+		t.Fatalf("expected sibling below folder to glide smoothly on collapse (open=%.1f mid=%.1f closed=%.1f)", sibOpen.Y, sibMidClose.Y, sibClosedAgain.Y)
+	}
+	if tt.FramePending() {
+		t.Fatalf("expected 0 FPS idle after folder collapse settles")
 	}
 
 	// 2. Collapse Sidebar (⌘\) -> smooth panel collapse & workspace width interpolation.
@@ -504,17 +556,50 @@ func TestCalmMotionControlStabilityAndTransitions(t *testing.T) {
 	tt.Frame()
 	settleMotion(tt, 400*time.Millisecond)
 
-	// 1. Custom Home topbar switcher ("Home page" <-> "Browse all") animates smoothly and settles to 0 FPS.
+	// 1. Custom Home topbar switcher ("Home page" <-> "Browse all") animates smoothly and settles to 0 FPS,
+	// without the sliding white pill ever occluding / flickering "Home page"'s label mid-glide.
 	fx.app.OpenHome()
 	tt.Frame()
 	settleMotion(tt, 400*time.Millisecond)
+	homeRect, ok := tt.Find("Home page")
+	if !ok {
+		t.Fatalf("expected Home page switcher button visible")
+	}
+	countInkPixels := func(r ui.Rect) int {
+		img := tt.Image()
+		b := img.Bounds()
+		x0 := max(b.Min.X, int(r.X)+2)
+		y0 := max(b.Min.Y, int(r.Y)+2)
+		x1 := min(b.Max.X, int(r.X+r.W)-2)
+		y1 := min(b.Max.Y, int(r.Y+r.H)-2)
+		n := 0
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				px := img.RGBAAt(x, y)
+				if int(px.R)+int(px.G)+int(px.B) < 600 {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	restInk := countInkPixels(homeRect)
+	if restInk < 30 {
+		t.Fatalf("expected Home page label ink pixels >= 30 at rest, got %d", restInk)
+	}
 	if err := tt.Click("Browse all"); err != nil {
 		t.Fatalf("Click Browse all: %v", err)
 	}
-	tt.Advance(40 * time.Millisecond)
-	tt.Frame()
+	for _, dt := range []time.Duration{10 * time.Millisecond, 20 * time.Millisecond, 30 * time.Millisecond} {
+		tt.Advance(dt)
+		tt.Frame()
+		ink := countInkPixels(homeRect)
+		if ink < restInk/3 {
+			t.Fatalf("Home page label occluded/flickered mid-glide (ink=%d, rest=%d)", ink, restInk)
+		}
+	}
 	if !tt.FramePending() {
-		t.Fatalf("expected custom home segmented pill + view fade in flight at t=40ms")
+		t.Fatalf("expected custom home segmented pill + view fade in flight at t=60ms")
 	}
 	settleMotion(tt, 400*time.Millisecond)
 	if tt.FramePending() {

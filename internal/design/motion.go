@@ -15,8 +15,8 @@ const (
 	MotionRouteFade     = 120 * time.Millisecond
 	MotionOverlayIn     = 140 * time.Millisecond
 	MotionOverlayOut    = 100 * time.Millisecond
-	MotionDisclosure    = 150 * time.Millisecond
-	MotionDisclosureOut = 120 * time.Millisecond
+	MotionDisclosure    = 200 * time.Millisecond
+	MotionDisclosureOut = 170 * time.Millisecond
 	MotionPanelIn       = 200 * time.Millisecond
 	MotionPanelOut      = 150 * time.Millisecond
 	MotionSmoothScroll  = 180 * time.Millisecond
@@ -26,8 +26,11 @@ var (
 	// AnimMicro eases micro-control properties over 100ms with zero bounce.
 	AnimMicro = ui.Animation{Duration: MotionMicro, Ease: ui.EaseOut}
 
-	// AnimDisclosure eases inline disclosures and chevron rotations over 150ms.
+	// AnimDisclosure eases inline disclosures and chevron rotations smoothly over 200ms.
 	AnimDisclosure = ui.Animation{Duration: MotionDisclosure, Ease: ui.EaseOut}
+
+	// AnimDisclosureOut eases closing disclosures smoothly over 170ms.
+	AnimDisclosureOut = ui.Animation{Duration: MotionDisclosureOut, Ease: ui.EaseOut}
 
 	// AnimIndicator glides active segmented pills and tab underlines with a critically damped spring.
 	AnimIndicator = ui.Animation{Spring: ui.SpringOptions{Duration: 160 * time.Millisecond, Bounce: 0}}
@@ -87,16 +90,89 @@ func AnimateOpacity(c *ui.Context, el ui.Element, target float32) ui.Element {
 	return el.Opacity(target)
 }
 
+// Disclosure renders a smoothly expanding/collapsing vertical container whose REAL
+// layout height animates between 0 and its intrinsic content height before layout,
+// so all siblings below, ancestor containers, and scrollbars glide in 100% lockstep
+// with zero teleporting and zero exit-ghost text overlap.
+//
+// When closed at rest (open == false and animation settled), fn is not called and
+// the host collapses to Height(0). Put vertical spacing inside fn (or wrap inside
+// a Gap(0) container) so closed disclosures add 0pt to sibling spacing.
+func Disclosure(c *ui.Context, key string, open bool, fn func()) ui.Element {
+	host := ui.Column(c).Key(key).FillWidth().Shrink(0)
+	target := float32(0)
+	if open {
+		target = 1
+	}
+	p := target
+	if c != nil && !c.Preferences().ReduceMotion && !c.Instant() {
+		anim := AnimDisclosure
+		if !open {
+			anim = AnimDisclosureOut
+		}
+		p = host.AnimateTo("disclosure", target, anim)
+	}
+	if !open && p <= 0.001 {
+		host.Height(0)
+		return host
+	}
+	var inner ui.Element
+	host.Children(func() {
+		inner = ui.Column(c).Key(key + ":inner").FillWidth().Shrink(0)
+		inner.Children(fn)
+	})
+	if p < 1 {
+		host.ClipY().Height(p * inner.Bounds().H)
+		inner.Opacity(min(1, p*1.65))
+		if !open {
+			host.IgnoreInput(true)
+		}
+	}
+	return host
+}
+
+// HorizontalDisclosure smoothly animates a docked horizontal side panel's real layout
+// width between 0 and width using AnimPanel so adjacent flexible panes (e.g. editor canvas)
+// resize in exact 1:1 lockstep with zero gap and zero ghost overlap.
+func HorizontalDisclosure(c *ui.Context, key string, open bool, width float32, fn func()) ui.Element {
+	host := ui.Box(c).Key(key).FillHeight().Shrink(0)
+	target := float32(0)
+	if open {
+		target = 1
+	}
+	p := target
+	if c != nil && !c.Preferences().ReduceMotion && !c.Instant() {
+		p = host.AnimateTo("hdisclosure", target, AnimPanel)
+	}
+	if !open && p <= 0.001 {
+		host.Width(0)
+		return host
+	}
+	var inner ui.Element
+	host.Children(func() {
+		inner = ui.Box(c).Key(key + ":inner").Width(width).FillHeight().Shrink(0)
+		inner.Children(fn)
+	})
+	if p < 1 {
+		host.ClipX().Width(p * width)
+		inner.Opacity(min(1, p*1.65))
+		if !open {
+			host.IgnoreInput(true)
+		}
+	} else {
+		host.Width(width)
+	}
+	return host
+}
+
 // TransitionPanelCollapse expands and collapses docked side-panel disclosures in lockstep
 // with AnimPanel (e.g. Side-Peek Details toggle) so adjacent panes never wobble.
 func TransitionPanelCollapse() ui.ElementTransition {
 	return ui.ElementTransition{
-		Animation:    &AnimPanel,
-		ExitDuration: MotionPanelOut,
-		ExitEase:     ui.EaseOut,
-		Colors:       true,
-		Enter:        &ui.Motion{Collapse: true, Opacity: 0},
-		Exit:         &ui.Motion{Collapse: true, Opacity: 0},
+		Animation: &AnimPanel,
+		Colors:    true,
+		Enter:     &ui.Motion{Collapse: true, Opacity: 0},
+		Exit:      &ui.Motion{Collapse: true, Opacity: 0},
 	}
 }
 

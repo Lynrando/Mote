@@ -324,8 +324,12 @@ func (a *App) renderPinnedHomeTopSwitcher(c *ui.Context, hs *homeViewState) {
 		homeFg := design.ColorMutedForeground()
 		if pinnedActive {
 			homeFg = design.ColorForeground()
-		} else if homeBtn.Hovered() {
-			homeFg = design.ColorForeground()
+		} else {
+			// Keep inactive labels above the active sibling's sliding pill so gliding rightward never occludes them.
+			homeBtn.ZIndex(1)
+			if homeBtn.Hovered() {
+				homeFg = design.ColorForeground()
+			}
 		}
 		homeBtn.Children(func() {
 			if pinnedActive {
@@ -360,8 +364,11 @@ func (a *App) renderPinnedHomeTopSwitcher(c *ui.Context, hs *homeViewState) {
 		allFg := design.ColorMutedForeground()
 		if !pinnedActive {
 			allFg = design.ColorForeground()
-		} else if allBtn.Hovered() {
-			allFg = design.ColorForeground()
+		} else {
+			allBtn.ZIndex(1)
+			if allBtn.Hovered() {
+				allFg = design.ColorForeground()
+			}
 		}
 		allBtn.Children(func() {
 			if !pinnedActive {

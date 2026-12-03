@@ -456,7 +456,7 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 		pop := design.NewPopover("find-box").
 			Width(404).
 			Render(c, func(c *ui.Context) {
-				ui.Column(c).Padding(10, 12).Gap(8).Children(func() {
+				ui.Column(c).Padding(10, 12).Gap(0).Children(func() {
 					// Row 1: Find input + Aa / .* + counter + Prev/Next + Close
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).Children(func() {
 						if !props.ReadOnly {
@@ -604,29 +604,22 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 							Render(c)
 					})
 
-					if e.find.regexError != "" {
-						ui.Box(c).
-							Key("find-regex-err").
-							FillWidth().
-							Transition(design.WithMotion(c, design.TransitionCollapse())).
-							Children(func() {
-								ui.Text(c, "Invalid regular expression: "+e.find.regexError).
-									Font(theme.UIFamily()).
-									FontSize(11).
-									TextColor(design.ColorDestructive()).
-									PaddingStart(28)
-							})
-					}
+					design.Disclosure(c, "find-regex-err", e.find.regexError != "", func() {
+						ui.Box(c).FillWidth().Padding(4, 0, 0, 28).Children(func() {
+							ui.Text(c, "Invalid regular expression: "+e.find.regexError).
+								Font(theme.UIFamily()).
+								FontSize(11).
+								TextColor(design.ColorDestructive())
+						})
+					})
 
 					// Row 2: Replace controls
-					if e.find.withReplace && !props.ReadOnly {
+					design.Disclosure(c, "find-replace-row", e.find.withReplace && !props.ReadOnly, func() {
 						ui.Row(c).
-							Key("find-replace-row").
 							FillWidth().
 							AlignItems(ui.Center).
 							Gap(6).
-							PaddingStart(28).
-							Transition(design.WithMotion(c, design.TransitionCollapse())).
+							Padding(6, 0, 0, 28).
 							Children(func() {
 							ui.Box(c).Grow(1).MinWidth(100).Children(func() {
 								design.NewField("find-replace-field").
@@ -670,7 +663,7 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 								}).
 								Render(c)
 						})
-					}
+					})
 				})
 			})
 		findTop := max(float32(62), e.rootBounds.Y+8)

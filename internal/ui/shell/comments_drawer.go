@@ -517,8 +517,8 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 					})
 			}
 
-			// 2. Inline page comment composer when open (auto-dismisses when empty on blur / outside click)
-			if composerOpen {
+			// 2. Inline page comment composer when open (smooth pre-layout height glide; auto-dismisses when empty)
+			design.Disclosure(c, "page-comment-composer-wrap-"+noteID, composerOpen, func() {
 				closePageComposer := func() {
 					a.pageCommentComposerOpen = false
 					a.pageCommentNoteID = ""
@@ -552,8 +552,7 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 					Background(design.ColorSurfaceSubtle()).
 					Border(1, design.ColorBorder()).
 					Gap(8).
-					AlignItems(ui.End).
-					Transition(design.WithMotion(c, design.TransitionCollapse()))
+					AlignItems(ui.End)
 				composerRow.Children(func() {
 					shellAuthorAvatar(c, "You", 22)
 					ui.Box(c).Grow(1).MinWidth(0).Children(func() {
@@ -602,10 +601,10 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 
 					shellCommentSubmitBtn(c, "page-comment-submit-"+noteID, hasDraft, submitPageComment)
 				})
-				if !hasDraft && (focusLeft || composerRow.PressedOutside()) {
+				if composerOpen && !hasDraft && (focusLeft || composerRow.PressedOutside()) {
 					closePageComposer()
 				}
-			}
+			})
 
 			// 3. Compact Mote page discussion rows for open page-level comment threads
 			if len(openPageThreads) > 0 {
@@ -723,7 +722,7 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 			})
 		})
 
-		if replyOpen {
+		design.Disclosure(c, "page-thread-reply-wrap-"+th.ID, replyOpen, func() {
 			closeReply := func() {
 				a.pageReplyOpenID = ""
 				a.pageReplyDraft = ""
@@ -747,8 +746,7 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 				FillWidth().
 				Padding(4, 4, 2, 30).
 				Gap(6).
-				AlignItems(ui.End).
-				Transition(design.WithMotion(c, design.TransitionCollapse()))
+				AlignItems(ui.End)
 			replyRow.Children(func() {
 				ui.Box(c).Grow(1).MinWidth(0).Children(func() {
 					ta := ui.TextAreaBase(c.Key("page-thread-reply-input-"+th.ID), &a.pageReplyDraft).
@@ -787,10 +785,10 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 				})
 				shellCommentSubmitBtn(c, "page-thread-reply-submit-"+th.ID, hasReplyDraft, submitReply)
 			})
-			if !hasReplyDraft && (replyFocusLeft || replyRow.PressedOutside()) {
+			if replyOpen && !hasReplyDraft && (replyFocusLeft || replyRow.PressedOutside()) {
 				closeReply()
 			}
-		}
+		})
 	})
 }
 

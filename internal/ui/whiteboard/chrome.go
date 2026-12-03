@@ -143,15 +143,19 @@ func renderDockIconButton(
 
 	iconCol := design.ColorMutedForeground()
 	if disabled {
+		btn.ZIndex(1)
 		iconCol = design.ColorDisabled()
 	} else if active {
 		iconCol = design.ColorBrandAccentForeground()
-	} else if btn.Pressed() {
-		btn.Background(design.ColorWashActive())
-		iconCol = design.ColorForeground()
-	} else if btn.Hovered() {
-		btn.Background(design.ColorWashHover())
-		iconCol = design.ColorForeground()
+	} else {
+		btn.ZIndex(1)
+		if btn.Pressed() {
+			btn.Background(design.ColorWashActive())
+			iconCol = design.ColorForeground()
+		} else if btn.Hovered() {
+			btn.Background(design.ColorWashHover())
+			iconCol = design.ColorForeground()
+		}
 	}
 
 	btn.Children(func() {

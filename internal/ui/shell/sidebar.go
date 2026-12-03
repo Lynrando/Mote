@@ -77,14 +77,12 @@ func (a *App) renderSidebar(
 		FillHeight()
 	if !a.sidebarResizing {
 		sb.Transition(design.WithMotion(c, ui.ElementTransition{
-			Animation:    &design.AnimPanel,
-			ExitDuration: design.MotionPanelOut,
-			ExitEase:     ui.EaseOut,
-			Width:        true,
-			Colors:       true,
-			Shadows:      true,
-			Enter:        &ui.Motion{Collapse: true, Opacity: 0},
-			Exit:         &ui.Motion{Collapse: true, Opacity: 0},
+			Animation: &design.AnimPanel,
+			Width:     true,
+			Colors:    true,
+			Shadows:   true,
+			Enter:     &ui.Motion{Collapse: true, Opacity: 0},
+			Exit:      &ui.Motion{Collapse: true, Opacity: 0},
 		}))
 	}
 
@@ -149,8 +147,10 @@ func (a *App) renderSidebar(
 				Gap(SBRowGap).
 				Children(func() {
 					idx := a.workspaceIdx(snap)
-					a.renderSidebarFavoritesSection(c, idx.favDocs, target)
-					a.renderSidebarDocsHeader(c, prefs)
+					ui.Column(c).Key("sb-tree-top-sections").FillWidth().Gap(0).Children(func() {
+						a.renderSidebarFavoritesSection(c, idx.favDocs, target)
+						a.renderSidebarDocsHeader(c, prefs)
+					})
 					a.renderSidebarTree(c, snap, prefs, idx.tree, idx.unifiedDocs, target)
 				})
 		})
@@ -288,19 +288,12 @@ func (a *App) renderSidebarFavoritesSection(
 	pinnedDocs []state.DocItem,
 	target state.NavTarget,
 ) {
-	if len(pinnedDocs) == 0 {
-		return
-	}
-	favDocs := make([]state.DocItem, len(pinnedDocs))
-	copy(favDocs, pinnedDocs)
-	state.SortUnifiedDocs(favDocs, a.sidebarSortMode(), nil)
+	design.Disclosure(c, "sb-favorites-section", len(pinnedDocs) > 0, func() {
+		favDocs := make([]state.DocItem, len(pinnedDocs))
+		copy(favDocs, pinnedDocs)
+		state.SortUnifiedDocs(favDocs, a.sidebarSortMode(), nil)
 
-	ui.Column(c).Key("sb-favorites-section").
-		FillWidth().
-		Margin(10, 0, 0, 0).
-		Gap(SBRowGap).
-		Transition(design.WithMotion(c, design.TransitionCollapse())).
-		Children(func() {
+		ui.Column(c).FillWidth().Padding(10, 0, 0, 0).Gap(SBRowGap).Children(func() {
 			hdr := ui.ButtonBase(c.Key("sb-favorites-header")).
 				Label("Favorites").
 				FillWidth().
@@ -375,6 +368,7 @@ func (a *App) renderSidebarFavoritesSection(
 				}
 			}
 		})
+	})
 }
 
 func (a *App) renderSidebarFooterRow(c *ui.Context, snap state.WorkspaceSnapshot) {
@@ -687,7 +681,7 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs) {
 	filterActive := a.sbTreeFilter != ""
 	queryActive := strings.TrimSpace(a.sbTreeQuery) != ""
 	hasExpanded := a.HasAnyExpandedFolder()
-	ui.Column(c).FillWidth().Gap(4).Children(func() {
+	ui.Column(c).FillWidth().Gap(0).Children(func() {
 		a.wrapSidebarRootDropTarget(c, "sb-root-docs", func() {
 			hdr := ui.Row(c).Key("sb-docs-header").
 				FillWidth().
@@ -798,98 +792,97 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs) {
 			})
 		})
 
-		// Optional inline workspace tree quick-filter input (0pt at rest).
-		if a.sbTreeSearchOpen || queryActive {
+		// Optional inline workspace tree quick-filter input (0pt at rest, smooth pre-layout height glide).
+		design.Disclosure(c, "sb-tree-query-wrap", a.sbTreeSearchOpen || queryActive, func() {
 			wantFocus := a.sbTreeSearchFocus
 			a.sbTreeSearchFocus = false
-			ui.Column(c).Key("sb-tree-query-wrap").
-				FillWidth().
-				Transition(design.WithMotion(c, design.TransitionCollapse())).
-				Children(func() {
-					var inp ui.Element
-					fieldEl := design.NewField("sb-tree-query").
-						Size(design.FieldSm).
-						LeadingIcon("search").
-						Render(c, func(c *ui.Context) {
-							inp = ui.TextInputBase(c.Key("sb-tree-query:input"), &a.sbTreeQuery).
-								Label("Filter workspace").
-								Grow(1).
-								MinWidth(0).
-								Font(theme.UIFamily()).
-								FontSize(design.TextXS).
-								TextColor(design.ColorForeground()).
-								Placeholder("Filter folders & notes…").
-								PlaceholderColor(design.ColorPlaceholder()).
-								CaretColor(theme.Caret()).
-								SelectionColor(theme.Selection()).
-								FocusRing(false).
-								OnTextKey(func(k ui.TextKey) bool {
-									if k.Key == ui.KeyEscape {
-										a.sbTreeQuery = ""
-										a.sbTreeSearchOpen = false
-										return true
-									}
-									return false
-								})
-							if wantFocus {
-								inp.Focus()
-							}
-							clearBtn := ui.ButtonBase(c.Key("sb-tree-query-clear")).
-								Label("Clear tree filter").
-								Size(18, 18).
-								Radius(design.RadiusPill).
-								Center().
-								Shrink(0).
-								FocusRing(false).
-								Cursor(ui.CursorPointer).
-								Transition(design.WithMotion(c, design.TransitionColors())).
-								OnClick(func() {
+			ui.Column(c).FillWidth().Padding(4, 0, 0, 0).Children(func() {
+				var inp ui.Element
+				fieldEl := design.NewField("sb-tree-query").
+					Size(design.FieldSm).
+					LeadingIcon("search").
+					Render(c, func(c *ui.Context) {
+						inp = ui.TextInputBase(c.Key("sb-tree-query:input"), &a.sbTreeQuery).
+							Label("Filter workspace").
+							Grow(1).
+							MinWidth(0).
+							Font(theme.UIFamily()).
+							FontSize(design.TextXS).
+							TextColor(design.ColorForeground()).
+							Placeholder("Filter folders & notes…").
+							PlaceholderColor(design.ColorPlaceholder()).
+							CaretColor(theme.Caret()).
+							SelectionColor(theme.Selection()).
+							FocusRing(false).
+							OnTextKey(func(k ui.TextKey) bool {
+								if k.Key == ui.KeyEscape {
 									a.sbTreeQuery = ""
 									a.sbTreeSearchOpen = false
-								})
-							clearBtn.Children(func() {
-								design.Icon(c, "x", 11, design.ColorMutedForeground())
+									return true
+								}
+								return false
 							})
+						if wantFocus {
+							inp.Focus()
+						}
+						clearBtn := ui.ButtonBase(c.Key("sb-tree-query-clear")).
+							Label("Clear tree filter").
+							Size(18, 18).
+							Radius(design.RadiusPill).
+							Center().
+							Shrink(0).
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
+							Transition(design.WithMotion(c, design.TransitionColors())).
+							OnClick(func() {
+								a.sbTreeQuery = ""
+								a.sbTreeSearchOpen = false
+							})
+						clearBtn.Children(func() {
+							design.Icon(c, "x", 11, design.ColorMutedForeground())
 						})
-					fieldEl.FillWidth().Height(28)
-					if inp.Shortcut(0, ui.KeyEscape) {
-						a.sbTreeQuery = ""
-						a.sbTreeSearchOpen = false
-					}
-				})
-		}
+					})
+				fieldEl.FillWidth().Height(28)
+				if inp.Shortcut(0, ui.KeyEscape) {
+					a.sbTreeQuery = ""
+					a.sbTreeSearchOpen = false
+				}
+			})
+		})
 
 		// Active filter pill with one-click clear button.
-		if filterActive {
-			ui.Row(c).Key("sb-filter-pill").
-				FillWidth().
-				Height(24).
-				Padding(0, 6, 0, 10).
-				Radius(design.RadiusPill).
-				Background(design.ColorBrandAccentSoft()).
-				AlignItems(ui.Center).
-				Justify(ui.SpaceBetween).
-				Transition(design.WithMotion(c, design.TransitionCollapse())).
-				Children(func() {
-					ui.Text(c, a.sidebarFilterLabel(a.sbTreeFilter)).
-						SingleLine().
-						Font(theme.UIFamily()).
-						FontSize(11).
-						FontWeight(500).
-						TextColor(design.ColorBrandAccent())
-					clearBtn := ui.ButtonBase(c.Key("sb-filter-clear")).
-						Label("Clear filter").
-						Size(18, 18).
-						Radius(design.RadiusPill).
-						Center().
-						FocusRing(false).
-						Cursor(ui.CursorPointer).
-						OnClick(func() { a.sbTreeFilter = "" })
-					clearBtn.Children(func() {
-						design.Icon(c, "x", 11, design.ColorBrandAccent())
+		design.Disclosure(c, "sb-filter-pill", filterActive, func() {
+			ui.Row(c).FillWidth().Padding(4, 0, 0, 0).Children(func() {
+				ui.Row(c).
+					FillWidth().
+					Height(24).
+					Padding(0, 6, 0, 10).
+					Radius(design.RadiusPill).
+					Background(design.ColorBrandAccentSoft()).
+					AlignItems(ui.Center).
+					Justify(ui.SpaceBetween).
+					Children(func() {
+						ui.Text(c, a.sidebarFilterLabel(a.sbTreeFilter)).
+							SingleLine().
+							Font(theme.UIFamily()).
+							FontSize(11).
+							FontWeight(500).
+							TextColor(design.ColorBrandAccent())
+						clearBtn := ui.ButtonBase(c.Key("sb-filter-clear")).
+							Label("Clear filter").
+							Size(18, 18).
+							Radius(design.RadiusPill).
+							Center().
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
+							Transition(design.WithMotion(c, design.TransitionColors())).
+							OnClick(func() { a.sbTreeFilter = "" })
+						clearBtn.Children(func() {
+							design.Icon(c, "x", 11, design.ColorBrandAccent())
+						})
 					})
-				})
-		}
+			})
+		})
 	})
 }
 
@@ -1055,8 +1048,9 @@ func (a *App) renderSidebarTree(
 		isActive := a.route != RouteSettings && target.Kind == state.NavFolder && target.ID == f.ID
 		renaming := a.inlineRenameKind == rowMenuFolder && a.inlineRenameID == f.ID
 
-		// Drop target for dragging folders, notes, or whiteboards into this folder.
-		fDrop := ui.Box(c).Key("sb-fdrop-f-" + f.ID).FillWidth().Radius(SBRowR)
+		ui.Column(c).Key("sb-fnode-" + f.ID).FillWidth().Gap(0).Children(func() {
+			// Drop target for dragging folders, notes, or whiteboards into this folder.
+			fDrop := ui.Box(c).Key("sb-fdrop-f-" + f.ID).FillWidth().Radius(SBRowR)
 		over := false
 		if p, ok := ui.DragOver[state.DragFolderPayload](fDrop); ok && p.FolderID != "" && p.FolderID != f.ID {
 			over = true
@@ -1130,7 +1124,14 @@ func (a *App) renderSidebarTree(
 						if openVal {
 							targetDeg = 90
 						}
-						rotDeg := chev.AnimateTo("chev-rot", targetDeg, design.AnimDisclosure)
+						rotDeg := targetDeg
+						if !c.Preferences().ReduceMotion && !c.Instant() {
+							chevAnim := design.AnimDisclosure
+							if !openVal {
+								chevAnim = design.AnimDisclosureOut
+							}
+							rotDeg = chev.AnimateTo("chev-rot", targetDeg, chevAnim)
+						}
 						chev.Children(func() {
 							ui.Box(c).Size(12, 12).Center().TransformOrigin(0.5, 0.5).Rotate(rotDeg).Children(func() {
 								design.Icon(c, "chevron-right", 12, theme.SidebarChevron())
@@ -1214,24 +1215,25 @@ func (a *App) renderSidebarTree(
 			})
 		})
 
-		if openVal {
-			ui.Column(c).Key("sb-fsub-" + f.ID).
-				FillWidth().
-				Gap(SBRowGap).
-				Transition(design.WithMotion(c, design.TransitionCollapse())).
-				Children(func() {
-					for _, child := range node.Children {
-						walkFolder(child, depth+1)
-					}
-					for _, db := range collectionsInFolder(f.ID) {
-						a.renderSidebarCollectionRow(c, snap, db, depth+1, target.Kind == state.NavDatabase && target.ID == db.ID)
-					}
-					folderDocs := unifiedDocsInFolder(filteredAll, f.ID, sortMode, prefs.ManualOrder)
-					for _, doc := range folderDocs {
-						a.renderSidebarDocRow(c, "sb-fdoc-"+string(doc.Kind)+"-"+doc.ID, doc, depth+1, target.Equal(doc.NavTarget()))
-					}
-				})
-		}
+			design.Disclosure(c, "sb-fsub-"+f.ID, openVal, func() {
+				ui.Column(c).
+					FillWidth().
+					Padding(SBRowGap, 0, 0, 0).
+					Gap(SBRowGap).
+					Children(func() {
+						for _, child := range node.Children {
+							walkFolder(child, depth+1)
+						}
+						for _, db := range collectionsInFolder(f.ID) {
+							a.renderSidebarCollectionRow(c, snap, db, depth+1, target.Kind == state.NavDatabase && target.ID == db.ID)
+						}
+						folderDocs := unifiedDocsInFolder(filteredAll, f.ID, sortMode, prefs.ManualOrder)
+						for _, doc := range folderDocs {
+							a.renderSidebarDocRow(c, "sb-fdoc-"+string(doc.Kind)+"-"+doc.ID, doc, depth+1, target.Equal(doc.NavTarget()))
+						}
+					})
+			})
+		})
 	}
 
 	for _, rootF := range tree.RootFolders {
