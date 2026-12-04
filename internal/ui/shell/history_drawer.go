@@ -167,48 +167,55 @@ func revisionWordCountLabel(plainText, excerpt string) string {
 // while a historical snapshot is being previewed.
 func (a *App) renderHistoryPreviewBanner(c *ui.Context) {
 	a.historyBannerPressed = false
-	if !a.historyOpen || a.historyDetail == nil {
+	slot := ui.Box(c).Key("history-preview-banner-slot").FillWidth().Shrink(0)
+	lastLabel := ui.Local(slot, "label", func() string { return "" })
+	if a.historyOpen && a.historyDetail != nil {
+		when := formatDateTime(a.historyDetail.CreatedAt)
+		*lastLabel = fmt.Sprintf("Viewing %s · Read-only", when)
+	}
+	label := *lastLabel
+	if label == "" {
 		return
 	}
-	when := formatDateTime(a.historyDetail.CreatedAt)
-	label := fmt.Sprintf("Viewing %s · Read-only", when)
 
-	banner := ui.Row(c).Key("history-preview-banner").
-		FillWidth().
-		Height(HistoryBannerH).
-		Padding(0, HistoryDrawerW+20, 0, 16).
-		Gap(10).
-		AlignItems(ui.Center).
-		Background(design.ColorMuted()).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(design.ColorBorder()).
-		Shrink(0)
-	banner.Children(func() {
-		design.Icon(c, "restore", 15, design.ColorMutedForeground())
-		ui.Text(c, label).
-			SingleLine().
-			Grow(1).
-			MinWidth(0).
-			Font(theme.UIFamily()).
-			FontSize(design.TextXS).
-			FontWeight(500).
-			TextColor(design.ColorForeground())
+	slot.Children(func() {
+		banner := ui.Row(c).Key("history-preview-banner").
+			FillWidth().
+			Height(HistoryBannerH).
+			Padding(0, HistoryDrawerW+20, 0, 16).
+			Gap(10).
+			AlignItems(ui.Center).
+			Background(design.ColorMuted()).
+			BorderWidth(0, 0, 1, 0).
+			BorderColor(design.ColorBorder()).
+			Shrink(0)
+		banner.Children(func() {
+			design.Icon(c, "restore", 15, design.ColorMutedForeground())
+			ui.Text(c, label).
+				SingleLine().
+				Grow(1).
+				MinWidth(0).
+				Font(theme.UIFamily()).
+				FontSize(design.TextXS).
+				FontWeight(500).
+				TextColor(design.ColorForeground())
 
-		backEl := design.OutlineButton("history-banner-back").
-			Size(design.ButtonSm).
-			Label("Back to current").
-			OnClick(func() { a.exitHistoryPreview() }).
-			Render(c)
+			backEl := design.OutlineButton("history-banner-back").
+				Size(design.ButtonSm).
+				Label("Back to current").
+				OnClick(func() { a.exitHistoryPreview() }).
+				Render(c)
 
-		restEl := design.PrimaryButton("history-banner-restore").
-			Size(design.ButtonSm).
-			Label("Restore this version").
+			restEl := design.PrimaryButton("history-banner-restore").
+				Size(design.ButtonSm).
+				Label("Restore this version").
 			OnClick(func() { a.restoreSelectedHistoryRevision() }).
 			Render(c)
 
-		if backEl.Pressed() || restEl.Pressed() {
-			a.historyBannerPressed = true
-		}
+			if backEl.Pressed() || restEl.Pressed() {
+				a.historyBannerPressed = true
+			}
+		})
 	})
 }
 
@@ -342,7 +349,7 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 								if selected {
 									row.Background(design.ColorAccent())
 									if a.historyScrollToSelected {
-										row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+										row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
 										a.historyScrollToSelected = false
 									}
 								} else if row.Hovered() {
@@ -420,7 +427,7 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 
 				// Subtle status footer only when no snapshot is selected (avoids duplicating the preview
 				// banner's "Back to current" / "Restore this version" buttons).
-				if len(a.historyList) > 0 && a.historyDetail == nil {
+				design.Disclosure(c, "history-footer-disclosure", len(a.historyList) > 0 && a.historyDetail == nil, func() {
 					ui.Row(c).Key("history-footer").
 						FillWidth().
 						Padding(10, 14).
@@ -435,7 +442,7 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 								FontSize(design.TextXS).
 								TextColor(design.ColorMutedForeground())
 						})
-				}
+				})
 			})
 
 		drawer.Absolute().

@@ -11,6 +11,14 @@ import (
 	"github.com/Lynrando/Mote/internal/theme"
 )
 
+// PaintMermaidLayout paints a laid-out Mermaid diagram directly onto p fitted into rect.
+func PaintMermaidLayout(p *ui.Painter, rect ui.Rect, dark bool, layout *MermaidLayout) {
+	if p == nil || layout == nil || layout.Diagram.Error != "" {
+		return
+	}
+	paintDirectMermaid(p, rect, dark, layout)
+}
+
 // RenderMermaid renders a Mermaid diagram (Flowchart, Sequence, State, or Class)
 // purely in Go directly onto the live GPU Painter using cached 2D graph layouts,
 // proportional fitting within maxWidth, and a click-to-open Mote design.Dialog lightbox.

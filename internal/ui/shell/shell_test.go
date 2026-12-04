@@ -487,8 +487,8 @@ func TestSidebarToggleUnifiedWhiteboardAndDarkMode(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	if !tt.HasText("Home") || !tt.HasText("Workspace") || !tt.HasText("Settings") {
-		t.Fatalf("expected Unified Workspace sidebar rows (Home, Workspace, Settings), texts=%v", tt.Texts())
+	if !tt.HasText("Tags") || !tt.HasText("Workspace") || !tt.HasText("Settings") {
+		t.Fatalf("expected Unified Workspace sidebar rows (Tags, Workspace, Settings), texts=%v", tt.Texts())
 	}
 	if !tt.HasText("系统架构白板") || !tt.HasText("GPU 渲染引擎说明") {
 		t.Fatalf("expected unified folder tree with both whiteboard and note, texts=%v", tt.Texts())
@@ -1030,12 +1030,12 @@ func TestUnified48ptSidebarAndTopBarHeaderAlignment(t *testing.T) {
 					preset.name, sbToggleCenterY, topPillCenterY, diff)
 			}
 
-			homeRowRect, ok := tt.Find("Home")
+			tagsRowRect, ok := tt.Find("Tags")
 			if !ok {
-				t.Fatalf("%s: missing sidebar 'Home' row", preset.name)
+				t.Fatalf("%s: missing sidebar 'Tags' row", preset.name)
 			}
-			if diff := math.Abs(float64(homeRowRect.H - 32)); diff > 0.01 {
-				t.Fatalf("%s: sidebar Home row height = %.2f, want 32 (SBRowH)", preset.name, homeRowRect.H)
+			if diff := math.Abs(float64(tagsRowRect.H - 32)); diff > 0.01 {
+				t.Fatalf("%s: sidebar Tags row height = %.2f, want 32 (SBRowH)", preset.name, tagsRowRect.H)
 			}
 		})
 	}

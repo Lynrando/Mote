@@ -752,6 +752,7 @@ func Run(opts Options) error {
 		mainWin = w
 		mainHTMLPool = pool
 		mu.Unlock()
+		w.Focus()
 		return w
 	}
 
@@ -998,9 +999,8 @@ func Run(opts Options) error {
 
 		if openedExt := extMDMgr.MarkReady(); openedExt == 0 {
 			openMainWindow()
-		} else {
-			mygo.App.Focus()
 		}
+		mygo.App.Focus()
 
 		initial := settingsStore.Get()
 		hotkey := initial.QuickNoteHotkey

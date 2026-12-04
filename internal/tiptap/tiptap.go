@@ -841,12 +841,14 @@ func parseInlineNodes(s string) []any {
 			}
 		}
 
-		// Inline math: $...$ (must be closed on same line, no edge spaces, not $$ and not currency/shell vars)
+		// Inline math: $...$ (must be closed on same line, not $$ and not currency/shell vars;
+		// tolerates an accidental trailing space before closing $ such as "$K $" when the
+		// trimmed content is clearly a math expression).
 		if s[i] == '$' && (i == 0 || (s[i-1] != '\\' && !isASCIIAlnum(s[i-1]))) &&
 			i+1 < n && s[i+1] != '$' && !isInlineSpaceByte(s[i+1]) {
 			if closeIdx := findInlineMathClose(s, i+1); closeIdx > i+1 {
-				inner := s[i+1 : closeIdx]
-				if !pureCurrencyRe.MatchString(inner) {
+				inner := strings.TrimSpace(s[i+1 : closeIdx])
+				if inner != "" && !pureCurrencyRe.MatchString(inner) {
 					flushPlain()
 					nodes = append(nodes, map[string]any{
 						"type":  "inlineMath",
@@ -1294,18 +1296,44 @@ func findInlineMathClose(s string, start int) int {
 			if j == start {
 				return -1
 			}
-			// Reject trailing whitespace before closing $ or doubled $$
-			if s[j-1] == ' ' || s[j-1] == '\t' || (j+1 < n && s[j+1] == '$') {
+			// Reject doubled $$
+			if j+1 < n && s[j+1] == '$' {
 				return -1
 			}
 			// Reject currency ranges ($100-$200) and shell variable patterns ($HOME/$USER, ${FOO}/${BAR})
 			if j+1 < n && (isASCIIAlnum(s[j+1]) || s[j+1] == '{') {
 				return -1
 			}
+			// Tolerate trailing whitespace before closing $ (e.g. "$K $") ONLY when the trimmed
+			// inner content is unambiguously math (not prose/currency like "$5 and $").
+			if s[j-1] == ' ' || s[j-1] == '\t' {
+				trimmed := strings.TrimSpace(s[start:j])
+				if !isUnambiguousSpacedInlineMath(trimmed) {
+					return -1
+				}
+			}
 			return j
 		}
 	}
 	return -1
+}
+
+// isUnambiguousSpacedInlineMath reports whether a trimmed candidate from a $... $ span
+// with edge whitespace is clearly a math expression rather than currency prose.
+func isUnambiguousSpacedInlineMath(trimmed string) bool {
+	if trimmed == "" || pureCurrencyRe.MatchString(trimmed) {
+		return false
+	}
+	// Reject prose starting with a number followed by whitespace (e.g. "$5 and $").
+	if trimmed[0] >= '0' && trimmed[0] <= '9' && strings.ContainsAny(trimmed, " \t") {
+		return false
+	}
+	// Single math token without internal spaces (e.g. "K", "x_1", "\alpha", "p(x)").
+	if !strings.ContainsAny(trimmed, " \t") {
+		return true
+	}
+	// Multi-token spaced expression requires explicit math/LaTeX operators.
+	return strings.ContainsAny(trimmed, `\^_=<>+-*/{}`)
 }
 
 // --- Typed AST for projection & Markdown serialization ---

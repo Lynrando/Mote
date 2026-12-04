@@ -669,177 +669,203 @@ func (a *App) renderOnboardingSyncDirCard(
 		pendingRecKey = a.SyncStatus().PendingRecoveryKey
 	}
 
-	var footerFn func()
-	if authSnap.mode == syncAuthSetupNew {
-		footerFn = func() {
-			ui.Column(c).Key("onboarding-sync-setup").
-				FillWidth().
-				Padding(10, 0, 0, 0).
-				BorderWidth(0.5, 0, 0, 0).
-				BorderColor(design.ColorSurfaceRim()).
-				Gap(8).
-				Transition(design.WithMotion(c, design.TransitionCollapse())).
-				Children(func() {
-					renderSyncSetupBody(c, syncSetupCallbacks{
-						keyPrefix:       "onboarding-sync",
-						passPlaceholder: "Passphrase (8+ chars)",
-						targetDir:       authSnap.pendingDir,
-						passDraft:       authSnap.passDraft,
-						confirmDraft:    authSnap.confirmDraft,
-						errText:         authSnap.errText,
-						autoFocus:       authSnap.focusInput,
-						onPassChange: func(v string) {
-							onboardingStateMu.Lock()
-							st.syncAuth.passDraft = v
-							st.syncAuth.errText = ""
-							onboardingStateMu.Unlock()
-						},
-						onConfirmChange: func(v string) {
-							onboardingStateMu.Lock()
-							st.syncAuth.confirmDraft = v
-							st.syncAuth.errText = ""
-							onboardingStateMu.Unlock()
-						},
-						onSubmit: func() { a.submitOnboardingSyncSetup(st) },
-						onCancel: func() {
-							onboardingStateMu.Lock()
-							st.syncAuth.Reset()
-							onboardingStateMu.Unlock()
-							a.st.Invalidate()
-						},
-					})
-				})
-		}
-	} else if authSnap.mode == syncAuthUnlockExisting {
-		footerFn = func() {
-			ui.Column(c).Key("onboarding-sync-unlock").
-				FillWidth().
-				Padding(10, 0, 0, 0).
-				BorderWidth(0.5, 0, 0, 0).
-				BorderColor(design.ColorSurfaceRim()).
-				Gap(8).
-				Transition(design.WithMotion(c, design.TransitionCollapse())).
-				Children(func() {
-					renderSyncUnlockBody(c, syncUnlockCallbacks{
-						keyPrefix:  "onboarding-sync",
-						credDraft:  authSnap.passDraft,
-						errText:    authSnap.errText,
-						autoFocus:  authSnap.focusInput,
-						showCancel: true,
-						onChange: func(v string) {
-							onboardingStateMu.Lock()
-							st.syncAuth.passDraft = v
-							st.syncAuth.errText = ""
-							onboardingStateMu.Unlock()
-						},
-						onSubmit: func() { a.submitOnboardingSyncUnlock(st) },
-						onCancel: func() {
-							onboardingStateMu.Lock()
-							st.syncAuth.Reset()
-							onboardingStateMu.Unlock()
-							a.st.Invalidate()
-						},
-					})
-				})
-		}
-	} else if editingSyncDir {
-		footerFn = func() {
-			onboardingStateMu.Lock()
-			draft := st.syncDirDraft
-			wantFocus := st.syncDirFocus
-			st.syncDirFocus = false
-			onboardingStateMu.Unlock()
+	const (
+		obFooterNone = iota
+		obFooterSetup
+		obFooterUnlock
+		obFooterEditDir
+		obFooterRecovery
+		obFooterExisting
+		obFooterSaved
+	)
+	activeFooterKind := obFooterNone
+	switch {
+	case authSnap.mode == syncAuthSetupNew:
+		activeFooterKind = obFooterSetup
+	case authSnap.mode == syncAuthUnlockExisting:
+		activeFooterKind = obFooterUnlock
+	case editingSyncDir:
+		activeFooterKind = obFooterEditDir
+	case pendingRecKey != "":
+		activeFooterKind = obFooterRecovery
+	case syncDirExisting && rawSyncDir != "":
+		activeFooterKind = obFooterExisting
+	case syncDirSaved && rawSyncDir != "":
+		activeFooterKind = obFooterSaved
+	}
 
-			edCol := ui.Column(c).Key("onboarding-syncdir-editor").
-				FillWidth().
-				Padding(10, 0, 0, 0).
-				BorderWidth(0.5, 0, 0, 0).
-				BorderColor(design.ColorSurfaceRim()).
-				Gap(8).
-				Transition(design.WithMotion(c, design.TransitionCollapse()))
-			edCol.Children(func() {
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-						design.TextField(c, "onboarding-syncdir-input", &draft, "~/Library/CloudStorage/GoogleDrive/Mote",
-							design.WithFieldSize(design.FieldSm),
-							design.WithAutoFocus(wantFocus),
-							design.WithOnChange(func(v string) {
-								onboardingStateMu.Lock()
-								st.syncDirDraft = v
-								onboardingStateMu.Unlock()
-							}),
-							design.WithOnSubmit(func(v string) {
-								a.applyOnboardingSyncDir(v)
-							}),
-						)
-					})
+	footerFn := func() {
+		slot := ui.Box(c).Key("onboarding-sync-footer-slot").FillWidth().Shrink(0)
+		lastKind := ui.Local(slot, "kind", func() int { return obFooterNone })
+		lastRecKey := ui.Local(slot, "recKey", func() string { return "" })
+		if activeFooterKind != obFooterNone {
+			*lastKind = activeFooterKind
+		}
+		if pendingRecKey != "" {
+			*lastRecKey = pendingRecKey
+		}
+		renderKind := *lastKind
+		slot.Children(func() {
+			design.Disclosure(c, "onboarding-sync-footer-disclosure", activeFooterKind != obFooterNone, func() {
+				switch renderKind {
+				case obFooterSetup:
+					ui.Column(c).Key("onboarding-sync-setup").
+						FillWidth().
+						Padding(10, 0, 0, 0).
+						BorderWidth(0.5, 0, 0, 0).
+						BorderColor(design.ColorSurfaceRim()).
+						Gap(8).
+						Children(func() {
+							renderSyncSetupBody(c, syncSetupCallbacks{
+								keyPrefix:       "onboarding-sync",
+								passPlaceholder: "Passphrase (8+ chars)",
+								targetDir:       authSnap.pendingDir,
+								passDraft:       authSnap.passDraft,
+								confirmDraft:    authSnap.confirmDraft,
+								errText:         authSnap.errText,
+								autoFocus:       authSnap.focusInput,
+								onPassChange: func(v string) {
+									onboardingStateMu.Lock()
+									st.syncAuth.passDraft = v
+									st.syncAuth.errText = ""
+									onboardingStateMu.Unlock()
+								},
+								onConfirmChange: func(v string) {
+									onboardingStateMu.Lock()
+									st.syncAuth.confirmDraft = v
+									st.syncAuth.errText = ""
+									onboardingStateMu.Unlock()
+								},
+								onSubmit: func() { a.submitOnboardingSyncSetup(st) },
+								onCancel: func() {
+									onboardingStateMu.Lock()
+									st.syncAuth.Reset()
+									onboardingStateMu.Unlock()
+									a.st.Invalidate()
+								},
+							})
+						})
+				case obFooterUnlock:
+					ui.Column(c).Key("onboarding-sync-unlock").
+						FillWidth().
+						Padding(10, 0, 0, 0).
+						BorderWidth(0.5, 0, 0, 0).
+						BorderColor(design.ColorSurfaceRim()).
+						Gap(8).
+						Children(func() {
+							renderSyncUnlockBody(c, syncUnlockCallbacks{
+								keyPrefix:  "onboarding-sync",
+								credDraft:  authSnap.passDraft,
+								errText:    authSnap.errText,
+								autoFocus:  authSnap.focusInput,
+								showCancel: true,
+								onChange: func(v string) {
+									onboardingStateMu.Lock()
+									st.syncAuth.passDraft = v
+									st.syncAuth.errText = ""
+									onboardingStateMu.Unlock()
+								},
+								onSubmit: func() { a.submitOnboardingSyncUnlock(st) },
+								onCancel: func() {
+									onboardingStateMu.Lock()
+									st.syncAuth.Reset()
+									onboardingStateMu.Unlock()
+									a.st.Invalidate()
+								},
+							})
+						})
+				case obFooterEditDir:
+					onboardingStateMu.Lock()
+					draft := st.syncDirDraft
+					wantFocus := st.syncDirFocus
+					st.syncDirFocus = false
+					onboardingStateMu.Unlock()
 
-					design.PrimaryButton("onboarding-syncdir-confirm").
-						Size(design.ButtonSm).
-						Label("Save").
-						OnClick(func() {
-							onboardingStateMu.Lock()
-							cur := st.syncDirDraft
-							onboardingStateMu.Unlock()
-							a.applyOnboardingSyncDir(cur)
-						}).
-						Render(c)
-				})
+					edCol := ui.Column(c).Key("onboarding-syncdir-editor").
+						FillWidth().
+						Padding(10, 0, 0, 0).
+						BorderWidth(0.5, 0, 0, 0).
+						BorderColor(design.ColorSurfaceRim()).
+						Gap(8)
+					edCol.Children(func() {
+						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Box(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+								design.TextField(c, "onboarding-syncdir-input", &draft, "~/Library/CloudStorage/GoogleDrive/Mote",
+									design.WithFieldSize(design.FieldSm),
+									design.WithAutoFocus(wantFocus),
+									design.WithOnChange(func(v string) {
+										onboardingStateMu.Lock()
+										st.syncDirDraft = v
+										onboardingStateMu.Unlock()
+									}),
+									design.WithOnSubmit(func(v string) {
+										a.applyOnboardingSyncDir(v)
+									}),
+								)
+							})
+
+							design.PrimaryButton("onboarding-syncdir-confirm").
+								Size(design.ButtonSm).
+								Label("Save").
+								OnClick(func() {
+									onboardingStateMu.Lock()
+									cur := st.syncDirDraft
+									onboardingStateMu.Unlock()
+									a.applyOnboardingSyncDir(cur)
+								}).
+								Render(c)
+						})
+					})
+					if edCol.PressedOutside() {
+						onboardingStateMu.Lock()
+						st.editingSyncDir = false
+						onboardingStateMu.Unlock()
+						a.st.Invalidate()
+					}
+				case obFooterRecovery:
+					ui.Column(c).Key("onboarding-sync-recovery").
+						FillWidth().
+						Padding(10, 0, 0, 0).
+						BorderWidth(0.5, 0, 0, 0).
+						BorderColor(design.ColorSurfaceRim()).
+						Children(func() {
+							a.renderSyncRecoveryCard(c, "onboarding-sync", *lastRecKey, false)
+						})
+				case obFooterExisting:
+					ui.Row(c).Key("onboarding-syncdir-existing").
+						FillWidth().
+						Padding(8, 0, 0, 0).
+						BorderWidth(0.5, 0, 0, 0).
+						BorderColor(design.ColorSurfaceRim()).
+						Gap(6).
+						AlignItems(ui.Center).
+						Children(func() {
+							design.Icon(c, "check", 13, theme.Hex(0x16a34a))
+							ui.Text(c, "Encrypted sync folder unlocked — ready to sync.").
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								TextColor(design.ColorMutedForeground()).
+								SingleLine()
+						})
+				case obFooterSaved:
+					ui.Row(c).Key("onboarding-syncdir-saved").
+						FillWidth().
+						Padding(8, 0, 0, 0).
+						BorderWidth(0.5, 0, 0, 0).
+						BorderColor(design.ColorSurfaceRim()).
+						Gap(6).
+						AlignItems(ui.Center).
+						Children(func() {
+							design.Icon(c, "lock", 12, theme.Hex(0x16a34a))
+							ui.Text(c, "Encrypted sync enabled.").
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								TextColor(design.ColorMutedForeground()).
+								SingleLine()
+						})
+				}
 			})
-			if edCol.PressedOutside() {
-				onboardingStateMu.Lock()
-				st.editingSyncDir = false
-				onboardingStateMu.Unlock()
-				a.st.Invalidate()
-			}
-		}
-	} else if pendingRecKey != "" {
-		footerFn = func() {
-			ui.Column(c).Key("onboarding-sync-recovery").
-				FillWidth().
-				Padding(10, 0, 0, 0).
-				BorderWidth(0.5, 0, 0, 0).
-				BorderColor(design.ColorSurfaceRim()).
-				Children(func() {
-					a.renderSyncRecoveryCard(c, "onboarding-sync", pendingRecKey, false)
-				})
-		}
-	} else if syncDirExisting && rawSyncDir != "" {
-		footerFn = func() {
-			ui.Row(c).Key("onboarding-syncdir-existing").
-				FillWidth().
-				Padding(8, 0, 0, 0).
-				BorderWidth(0.5, 0, 0, 0).
-				BorderColor(design.ColorSurfaceRim()).
-				Gap(6).
-				AlignItems(ui.Center).
-				Children(func() {
-					design.Icon(c, "check", 13, theme.Hex(0x16a34a))
-					ui.Text(c, "Encrypted sync folder unlocked — ready to sync.").
-						Font(theme.UIFamily()).
-						FontSize(design.TextXS).
-						TextColor(design.ColorMutedForeground()).
-						SingleLine()
-				})
-		}
-	} else if syncDirSaved && rawSyncDir != "" {
-		footerFn = func() {
-			ui.Row(c).Key("onboarding-syncdir-saved").
-				FillWidth().
-				Padding(8, 0, 0, 0).
-				BorderWidth(0.5, 0, 0, 0).
-				BorderColor(design.ColorSurfaceRim()).
-				Gap(6).
-				AlignItems(ui.Center).
-				Children(func() {
-					design.Icon(c, "lock", 12, theme.Hex(0x16a34a))
-					ui.Text(c, "Encrypted sync enabled.").
-						Font(theme.UIFamily()).
-						FontSize(design.TextXS).
-						TextColor(design.ColorMutedForeground()).
-						SingleLine()
-				})
-		}
+		})
 	}
 
 	var badgeFn func()

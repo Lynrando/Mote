@@ -728,11 +728,12 @@ func TestIssue31ProgressiveCmdAMultiBlockCopyDeleteAndUndo(t *testing.T) {
 		t.Fatalf("expected 0 multi-selected blocks after 1st ⌘A, got %d", len(ed.selectedBlockIDs))
 	}
 
-	// 2. Second ⌘+A elevates selection to ALL top-level blocks in the document!
+	// 2. Second ⌘+A elevates selection to ALL selectable units in the document
+	// (Heading, Paragraph, Bullet Item A, Bullet Item B, CodeBlock = 5 units).
 	tt.Key(ui.Cmd, ui.KeyA)
 	tt.Frame()
-	if len(ed.selectedBlockIDs) != 4 {
-		t.Fatalf("expected 2nd ⌘A to select all 4 top-level blocks, got %d", len(ed.selectedBlockIDs))
+	if len(ed.selectedBlockIDs) != 5 {
+		t.Fatalf("expected 2nd ⌘A to select all 5 selectable units, got %d", len(ed.selectedBlockIDs))
 	}
 
 	// 3. ⌘+C copies all selected blocks serialized as clean Markdown!

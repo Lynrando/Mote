@@ -232,16 +232,27 @@ func (e *BlockEditor) estimateTopLevelBlockHeight(blk *BlockNode) float32 {
 
 func (e *BlockEditor) topLevelPinnedIDs(blocks []*BlockNode) map[string]bool {
 	pinned := make(map[string]bool, 8)
+	unitToTop := make(map[string]string, len(blocks)*2)
+	for _, b := range blocks {
+		if b == nil {
+			continue
+		}
+		unitToTop[b.ID] = b.ID
+		if isFlatListContainer(b.Type) {
+			for _, ch := range b.Children {
+				if ch != nil {
+					unitToTop[ch.ID] = b.ID
+				}
+			}
+		}
+	}
 	pinID := func(id string) {
 		if id == "" || e.doc == nil {
 			return
 		}
-		// Fast check if id is already top-level.
-		for _, b := range blocks {
-			if b != nil && b.ID == id {
-				pinned[id] = true
-				return
-			}
+		if topID, ok := unitToTop[id]; ok {
+			pinned[topID] = true
+			return
 		}
 		if loc, ok := e.doc.FindBlock(id); ok {
 			if len(loc.Ancestors) > 0 && loc.Ancestors[0] != nil {
@@ -259,6 +270,8 @@ func (e *BlockEditor) topLevelPinnedIDs(blocks []*BlockNode) map[string]bool {
 	pinID(e.scrollNearestBlockID)
 	pinID(e.multiSelAnchorID)
 	pinID(e.multiSelHeadID)
+	pinID(e.mouseSel.anchorUnitID)
+	pinID(e.mouseSel.pressBlockID)
 	pinID(e.pulseBlockID)
 	pinID(e.draggingBlockID)
 	pinID(e.pressedHandleBlockID)
@@ -470,7 +483,9 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 		// Inside-item vertical padding around visual blocks so hover detection has zero dead-zones.
 		row.Padding(6, 0, 6, 0)
 	}
-	if depth == 0 {
+	isColList := blk.Type == "columnList"
+	isListContainer := isFlatListContainer(blk.Type)
+	if depth == 0 && !isListContainer {
 		row.ObserveInput(func(ev ui.InputEvent) {
 			if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
 				if ev.Mods == ui.Shift {
@@ -482,14 +497,15 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 						anchor = e.selectedBlockID
 					}
 					if anchor != "" {
-						aTop, _, okA := e.topLevelBlockForID(anchor)
-						bTop, _, okB := e.topLevelBlockForID(blk.ID)
-						if okA && okB && (aTop != bTop || len(e.selectedBlockIDs) > 0) {
-							if e.setMultiBlockRange(aTop, bTop) {
+						aUnit, _, okA := e.selectableUnitForID(anchor)
+						bUnit, _, okB := e.selectableUnitForID(blk.ID)
+						if okA && okB && (aUnit.ID != bUnit.ID || len(e.selectedBlockIDs) > 0) {
+							if e.setMultiBlockRange(aUnit.ID, bUnit.ID) {
 								// Prevent non-text child click handlers on this same Shift+Click
 								// from invoking selectBlock() and wiping out the new range.
 								e.suppressSelectBlockID = blk.ID
 								e.suppressSelectBlockFrames = 2
+								e.requestMultiSelFocus = true
 							}
 						}
 					}
@@ -523,8 +539,6 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 		}
 	}
 
-	isColList := blk.Type == "columnList"
-	isListContainer := blk.Type == "bulletList" || blk.Type == "orderedList" || blk.Type == "taskList"
 	reserveGutter := !props.ReadOnly && !props.Compact && !isColList
 	if reserveGutter && depth > 0 && parent != nil &&
 		(parent.Type == "blockquote" || parent.Type == "callout") &&
@@ -608,7 +622,7 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 
 	isHovered := row.Hovered()
 	isSelected := e.selectedBlockID == blk.ID && e.mathEditBlockID != blk.ID
-	isMultiSelected := e.selectedBlockIDs[blk.ID]
+	isMultiSelected := !isListContainer && e.selectedBlockIDs[blk.ID]
 	blockMenuOpen := e.blockMenuID == blk.ID
 
 	row.Children(func() {
@@ -622,8 +636,19 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 
 			highlightRad := blockHighlightRadius(blk)
 			body := ui.Column(c).Key("blk-body").Grow(1).Shrink(1).MinWidth(0)
+			if depth == 0 && parent == nil && !isListContainer {
+				e.recordSelectableRect(blk.ID, body.Bounds())
+			}
+			selTarget := float32(0)
 			if isMultiSelected && blk.Type != "table" {
-				selWash := design.Alpha(design.ColorBrandAccent(), 0.08)
+				selTarget = 1
+			}
+			selAlpha := selTarget
+			if !isListContainer && blk.Type != "table" && !c.Preferences().ReduceMotion && !c.Instant() {
+				selAlpha = body.AnimateTo("sel-alpha", selTarget, design.AnimMicro)
+			}
+			if selAlpha > 0.01 && blk.Type != "table" {
+				selWash := design.Alpha(design.ColorBrandAccent(), 0.08*selAlpha)
 				body.DrawOver(func(pt *ui.Painter, r ui.Rect) {
 					pt.Fill(r, selWash, highlightRad)
 				})
@@ -1208,18 +1233,18 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 
 		subW := design.MenuWSM
 		subOpenLeft := e.blockMenuSubTurn && (left+design.MenuWSM+4+subW > winW-design.MenuEdge)
-		wrapLeft := left
+		subLeft := left + design.MenuWSM + 4
 		if subOpenLeft {
-			wrapLeft = left - subW - 4
-			if wrapLeft < design.MenuEdge {
-				wrapLeft = design.MenuEdge
-				if avail := left - wrapLeft - 4; avail >= design.MenuMinW && avail < subW {
+			subLeft = left - subW - 4
+			if subLeft < design.MenuEdge {
+				subLeft = design.MenuEdge
+				if avail := left - subLeft - 4; avail >= design.MenuMinW && avail < subW {
 					subW = avail
 				}
 			}
 		}
 
-		renderTurnSubmenu := func() {
+		renderTurnSubmenu := func() ui.Element {
 			subMaxH := float32(540)
 			if avail := winH - top - design.MenuEdge; avail > design.MenuRowHMin && avail < subMaxH {
 				subMaxH = avail
@@ -1261,32 +1286,26 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 							Render(c)
 					}
 				})
-			subPop.KeepFocus()
+			subPop.Absolute().Left(subLeft).Top(top).KeepFocus()
 			e.trackOverlay(subPop)
+			return subPop
 		}
 
-		wrap := ui.Row(c).
-			Key("block-menu-wrap").
-			Absolute().
-			Left(wrapLeft).
-			Top(top).
-			AlignItems(ui.Start).
-			Gap(4).
-			KeepFocus()
-
-		wrap.Children(func() {
-			allowTurnInto := blk.Type != "htmlBlock"
-			if !allowTurnInto {
-				e.blockMenuSubTurn = false
-			}
-			if allowTurnInto && e.blockMenuSubTurn && subOpenLeft {
-				renderTurnSubmenu()
-			}
-			pop := design.NewPopover("block-action-menu").
-				Menu().
-				Width(design.MenuWSM).
-				Fit(fitH).
-				Render(c, func(c *ui.Context) {
+		allowTurnInto := blk.Type != "htmlBlock"
+		if !allowTurnInto {
+			e.blockMenuSubTurn = false
+		}
+		var subPop ui.Element
+		hasSub := false
+		if allowTurnInto && e.blockMenuSubTurn && subOpenLeft {
+			subPop = renderTurnSubmenu()
+			hasSub = true
+		}
+		pop := design.NewPopover("block-action-menu").
+			Menu().
+			Width(design.MenuWSM).
+			Fit(fitH).
+			Render(c, func(c *ui.Context) {
 					if allowTurnInto {
 						turnEl := design.NewMenuItem("bm-turn").
 							Icon("chevrons-left-right").
@@ -1537,16 +1556,15 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 						e.invalidate()
 					}
 				})
-			pop.KeepFocus()
-			e.trackOverlay(pop)
+		pop.Absolute().Left(left).Top(top).KeepFocus()
+		e.trackOverlay(pop)
 
-			if allowTurnInto && e.blockMenuSubTurn && !subOpenLeft {
-				renderTurnSubmenu()
-			}
-		})
+		if allowTurnInto && e.blockMenuSubTurn && !subOpenLeft {
+			subPop = renderTurnSubmenu()
+			hasSub = true
+		}
 
-		e.trackOverlay(wrap)
-		if wrap.PressedOutside() {
+		if pop.PressedOutside() && (!hasSub || subPop.PressedOutside()) {
 			e.blockMenuID = ""
 			e.blockMenuSubTurn = false
 		}
@@ -1913,8 +1931,20 @@ func (e *BlockEditor) renderRichTextBlockOpts(
 	}
 
 	wrap := ui.Column(c).Padding(topPad, 0, bottomPad, 0).Gap(4)
+	wrap.ObserveInput(func(ev ui.InputEvent) {
+		if ev.Kind == ui.InputPointerDown && ev.Button == 0 && ev.Clicks == 1 && ev.Mods == 0 {
+			if u, _, ok := e.selectableUnitForID(blk.ID); ok {
+				e.armCrossBlockMouseDrag(u.ID, blk.ID, ev)
+			}
+		}
+	})
 	wrap.Children(func() {
 		ed := richtext.EditorBase(c.Key("rt-"+blk.ID), st.doc, opts)
+		if e.mouseSel.active && e.mouseSel.mode == mouseSelCrossBlock && e.mouseSel.pressBlockID == blk.ID {
+			if btn, ok := ed.PressedButton(); ok && btn == 0 {
+				e.mouseSel.pressAliveThisFrame = true
+			}
+		}
 		minH := max(22, fontSize*lineHeight+4)
 		extraH := float32(4)
 		if ro.tableCell {
@@ -2562,20 +2592,18 @@ func (e *BlockEditor) selectAllBlocks() {
 	if e.doc == nil || len(e.doc.Blocks) == 0 {
 		return
 	}
+	units := e.selectableUnits()
+	if len(units) == 0 {
+		return
+	}
+	e.collapseActiveIntraBlockSelection()
 	e.selectedBlockID = ""
 	e.clearMultiBlockSelection()
-	firstID, lastID := "", ""
-	for _, b := range e.doc.Blocks {
-		if b != nil {
-			if firstID == "" {
-				firstID = b.ID
-			}
-			lastID = b.ID
-			e.selectedBlockIDs[b.ID] = true
-		}
+	for _, u := range units {
+		e.selectedBlockIDs[u.ID] = true
 	}
-	e.multiSelAnchorID = firstID
-	e.multiSelHeadID = lastID
+	e.multiSelAnchorID = units[0].ID
+	e.multiSelHeadID = units[len(units)-1].ID
 	e.toolbarDropdown = tbDropNone
 	e.closeInlineMenus()
 	e.invalidate()
@@ -2586,12 +2614,7 @@ func (e *BlockEditor) copySelectedBlocks(c *ui.Context) bool {
 		return false
 	}
 	e.flushPendingEditsToHistory(true)
-	var chosen []*BlockNode
-	for _, b := range e.doc.Blocks {
-		if b != nil && e.selectedBlockIDs[b.ID] {
-			chosen = append(chosen, b.Clone())
-		}
-	}
+	chosen := e.cloneSelectedAsTopBlocks(false)
 	if len(chosen) == 0 {
 		return false
 	}
@@ -2606,18 +2629,113 @@ func (e *BlockEditor) deleteSelectedBlocks(props contracts.BlockEditorProps) boo
 	}
 	var nextFocus *BlockNode
 	focusAtEnd := false
+
+	// Hybrid Model A+: deleting sibling items inside a nested sub-list.
+	if subList, firstIdx, _, inNested := e.selectedNestedListScope(); inNested && subList != nil {
+		subID := subList.ID
+		changed := e.mutateStructural(props, func() bool {
+			loc, ok := e.doc.FindBlock(subID)
+			if !ok || loc.Block == nil {
+				return false
+			}
+			curList := loc.Block
+			var kept []*BlockNode
+			removed := 0
+			for _, ch := range curList.Children {
+				if ch == nil {
+					continue
+				}
+				if e.selectedBlockIDs[ch.ID] {
+					e.deleteSubtreeStates(ch)
+					removed++
+					continue
+				}
+				kept = append(kept, ch)
+			}
+			if removed == 0 {
+				return false
+			}
+			if len(kept) > 0 {
+				curList.Children = kept
+				if firstIdx >= 0 && firstIdx < len(kept) {
+					nextFocus = kept[firstIdx]
+					focusAtEnd = false
+				} else {
+					nextFocus = kept[len(kept)-1]
+					focusAtEnd = true
+				}
+				return true
+			}
+			// Nested sub-list became empty: prune it from its parent listItem and focus parent item.
+			e.deleteSubtreeStates(curList)
+			if loc.List != nil && loc.Index >= 0 && loc.Index < len(*loc.List) {
+				*loc.List = slices.Delete(*loc.List, loc.Index, loc.Index+1)
+			}
+			if loc.Parent != nil {
+				nextFocus = loc.Parent
+				focusAtEnd = true
+			}
+			return true
+		})
+		e.clearMultiBlockSelection()
+		e.selectedBlockID = ""
+		if changed && nextFocus != nil {
+			e.focusBlockWithCaret(nextFocus, focusAtEnd)
+		}
+		return changed
+	}
+
+	units, firstU, _, hasUnits := e.selectedUnitBounds()
+	if !hasUnits {
+		return false
+	}
+	// Pre-select the closest surviving depth-0 unit so focus lands naturally right where deletion occurred.
+	for i := firstU + 1; i < len(units); i++ {
+		if !e.selectedBlockIDs[units[i].ID] && units[i].Node != nil {
+			nextFocus = units[i].Node
+			focusAtEnd = false
+			break
+		}
+	}
+	if nextFocus == nil {
+		for i := firstU - 1; i >= 0; i-- {
+			if !e.selectedBlockIDs[units[i].ID] && units[i].Node != nil {
+				nextFocus = units[i].Node
+				focusAtEnd = true
+				break
+			}
+		}
+	}
+
 	changed := e.mutateStructural(props, func() bool {
 		var kept []*BlockNode
 		removed := 0
-		firstDeletedIdx := -1
 		for _, b := range e.doc.Blocks {
 			if b == nil {
 				continue
 			}
-			if e.selectedBlockIDs[b.ID] {
-				if firstDeletedIdx < 0 {
-					firstDeletedIdx = len(kept)
+			if isFlatListContainer(b.Type) && len(b.Children) > 0 {
+				var keptItems []*BlockNode
+				for _, item := range b.Children {
+					if item == nil {
+						continue
+					}
+					if e.selectedBlockIDs[item.ID] {
+						e.deleteSubtreeStates(item)
+						removed++
+						continue
+					}
+					keptItems = append(keptItems, item)
 				}
+				if len(keptItems) > 0 {
+					b.Children = keptItems
+					kept = append(kept, b)
+				} else {
+					e.deleteSubtreeStates(b)
+				}
+				continue
+			}
+			if e.selectedBlockIDs[b.ID] {
 				e.deleteSubtreeStates(b)
 				removed++
 				continue
@@ -2631,12 +2749,7 @@ func (e *BlockEditor) deleteSelectedBlocks(props contracts.BlockEditorProps) boo
 			newP := NewParagraphBlock("")
 			kept = []*BlockNode{newP}
 			nextFocus = newP
-		} else if firstDeletedIdx >= 0 && firstDeletedIdx < len(kept) {
-			nextFocus = kept[firstDeletedIdx]
 			focusAtEnd = false
-		} else {
-			nextFocus = kept[len(kept)-1]
-			focusAtEnd = true
 		}
 		e.doc.Blocks = kept
 		return true
@@ -3110,7 +3223,7 @@ func (e *BlockEditor) handleRichBlockCommand(c *ui.Context, blk *BlockNode, st *
 		return true
 	case "selectAll":
 		if len(e.selectedBlockIDs) > 0 {
-			if e.doc != nil && len(e.selectedBlockIDs) < len(e.doc.Blocks) {
+			if !e.allSelectableUnitsSelected() {
 				e.selectAllBlocks()
 			}
 			return true
@@ -3413,25 +3526,12 @@ func (e *BlockEditor) pasteOverSelectedBlocks(c *ui.Context, plainOnly bool, pro
 	e.flushPendingEditsToHistory(true)
 	before := e.doc.Clone()
 	prevFocus := e.focusedBlockID
-	insertAt := -1
-	var kept []*BlockNode
-	for _, b := range e.doc.Blocks {
-		if b == nil {
-			continue
-		}
-		if e.selectedBlockIDs[b.ID] {
-			if insertAt < 0 {
-				insertAt = len(kept)
-			}
-			e.deleteSubtreeStates(b)
-			continue
-		}
-		kept = append(kept, b)
+	if prevFocus == "" {
+		prevFocus = e.multiSelAnchorID
 	}
-	if insertAt < 0 {
+	if !e.replaceSelectedUnitsInDoc(pasted) {
 		return false
 	}
-	e.doc.Blocks = slices.Insert(kept, insertAt, pasted...)
 	e.clearMultiBlockSelection()
 	e.selectedBlockID = ""
 	e.focusEndOfPastedBlock(pasted[len(pasted)-1], props)
@@ -5740,13 +5840,16 @@ func (e *BlockEditor) renderToggleContainer(c *ui.Context, blk *BlockNode, props
 
 	topPad := toggleHeadingTopPad(blk, isHeading, props.Compact)
 	chevronTopM := e.toggleChevronTopMargin(blk, summary, isHeading, props)
-	col := ui.Column(c).Gap(2).Padding(topPad, 0, 0, 0)
+	col := ui.Column(c).Gap(0).Padding(topPad, 0, 0, 0)
 	col.Children(func() {
-		var parts ui.CollapsibleParts
 		header := ui.Row(c).AlignItems(ui.Start).Gap(4)
 		header.Children(func() {
-			parts = ui.CollapsibleBase(c, &open)
-			trig := parts.Trigger.
+			toggleLabel := "Expand toggle"
+			if open {
+				toggleLabel = "Collapse toggle"
+			}
+			trig := ui.ButtonBase(c.Key("toggle-trig-" + blk.ID)).
+				Label(toggleLabel).
 				Size(22, 22).
 				Margin(chevronTopM, 0, 0, 0).
 				Shrink(0).
@@ -5755,23 +5858,35 @@ func (e *BlockEditor) renderToggleContainer(c *ui.Context, blk *BlockNode, props
 				AlignItems(ui.Center).
 				Cursor(ui.CursorPointer).
 				FocusRing(false).
-				KeepFocus()
+				KeepFocus().
+				Transition(design.WithMotion(c, design.TransitionColors())).
+				OnClick(func() {
+					nextOpen := !open
+					e.mutateStructural(props, func() bool {
+						blk.SetToggleOpen(nextOpen)
+						return true
+					})
+				})
 			if trig.Hovered() {
 				trig.Background(design.ColorWashHover())
 			}
-			deg := 90 * parts.Progress()
+			targetDeg := float32(0)
+			if open {
+				targetDeg = 90
+			}
+			deg := targetDeg
+			if !c.Preferences().ReduceMotion && !c.Instant() {
+				anim := design.AnimDisclosure
+				if !open {
+					anim = design.AnimDisclosureOut
+				}
+				deg = trig.AnimateTo("chev-rot", targetDeg, anim)
+			}
 			trig.Children(func() {
 				ui.Box(c).Size(14, 14).Draw(func(pt *ui.Painter, r ui.Rect) {
 					drawChevronTriangle(pt, r, deg, design.ColorMutedForeground())
 				})
 			})
-			if trig.Changed() {
-				nextOpen := open
-				e.mutateStructural(props, func() bool {
-					blk.SetToggleOpen(nextOpen)
-					return true
-				})
-			}
 
 			sumBox := ui.Column(c).Grow(1).Shrink(1).MinWidth(0)
 			sumBox.Children(func() {
@@ -5787,82 +5902,80 @@ func (e *BlockEditor) renderToggleContainer(c *ui.Context, blk *BlockNode, props
 			})
 		})
 
-		if panel := parts.Panel(func() {
+		design.Disclosure(c, "toggle-body-"+blk.ID, open, func() {
 			if content == nil {
 				return
 			}
-			if len(content.Children) == 0 {
-				if !props.ReadOnly {
-					emptyRow := ui.ButtonBase(c.Key("toggle-empty-" + blk.ID)).
-						FillWidth().
-						MinHeight(26).
-						Padding(3, 6).
-						Radius(5).
-						AlignItems(ui.Center).
-						Justify(ui.Start).
-						FocusRing(false).
-						Cursor(ui.CursorPointer).
-						Label("Empty toggle. Click or drop blocks inside.").
-						KeepFocus()
-					if emptyRow.Hovered() {
-						emptyRow.Background(design.ColorWashHover())
-					}
-					if _, over := ui.DragOver[state.DragBlockPayload](emptyRow); over && e.draggingBlockID != "" && e.draggingBlockID != blk.ID {
-						emptyRow.Background(design.ColorBrandAccentSoft())
-					}
-					if _, dropped := ui.Drop[state.DragBlockPayload](emptyRow); dropped && e.draggingBlockID != "" && e.draggingBlockID != blk.ID {
-						srcID := e.draggingBlockID
-						e.draggingBlockID = ""
-						e.mutateStructural(props, func() bool {
-							srcLoc, okS := e.doc.FindBlock(srcID)
-							if !okS || srcLoc.List == nil {
-								return false
-							}
-							if toggleLoc, okT := e.doc.FindBlock(blk.ID); okT {
-								for _, anc := range toggleLoc.Ancestors {
-									if anc.ID == srcID {
-										return false
+			ui.Column(c).FillWidth().Padding(4, 0, 2, 26).Children(func() {
+				if len(content.Children) == 0 {
+					if !props.ReadOnly {
+						emptyRow := ui.ButtonBase(c.Key("toggle-empty-" + blk.ID)).
+							FillWidth().
+							MinHeight(26).
+							Padding(3, 6).
+							Radius(5).
+							AlignItems(ui.Center).
+							Justify(ui.Start).
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
+							Label("Empty toggle. Click or drop blocks inside.").
+							KeepFocus().
+							Transition(design.WithMotion(c, design.TransitionColors()))
+						if emptyRow.Hovered() {
+							emptyRow.Background(design.ColorWashHover())
+						}
+						if _, over := ui.DragOver[state.DragBlockPayload](emptyRow); over && e.draggingBlockID != "" && e.draggingBlockID != blk.ID {
+							emptyRow.Background(design.ColorBrandAccentSoft())
+						}
+						if _, dropped := ui.Drop[state.DragBlockPayload](emptyRow); dropped && e.draggingBlockID != "" && e.draggingBlockID != blk.ID {
+							srcID := e.draggingBlockID
+							e.draggingBlockID = ""
+							e.mutateStructural(props, func() bool {
+								srcLoc, okS := e.doc.FindBlock(srcID)
+								if !okS || srcLoc.List == nil {
+									return false
+								}
+								if toggleLoc, okT := e.doc.FindBlock(blk.ID); okT {
+									for _, anc := range toggleLoc.Ancestors {
+										if anc.ID == srcID {
+											return false
+										}
 									}
 								}
-							}
-							moved := srcLoc.Block
-							*srcLoc.List = slices.Delete(*srcLoc.List, srcLoc.Index, srcLoc.Index+1)
-							if len(e.doc.Blocks) == 0 {
-								e.doc.Blocks = []*BlockNode{NewParagraphBlock("")}
-							}
-							content.Children = append(content.Children, moved)
-							return true
+								moved := srcLoc.Block
+								*srcLoc.List = slices.Delete(*srcLoc.List, srcLoc.Index, srcLoc.Index+1)
+								if len(e.doc.Blocks) == 0 {
+									e.doc.Blocks = []*BlockNode{NewParagraphBlock("")}
+								}
+								content.Children = append(content.Children, moved)
+								return true
+							})
+						}
+						emptyRow.Children(func() {
+							ui.Text(c, "Empty toggle. Click or drop blocks inside.").
+								SingleLine().
+								Font(theme.UIFamily()).
+								FontSize(contracts.MetricsFor(props.Typography).BodySize).
+								TextColor(design.ColorPlaceholder())
 						})
+						if emptyRow.Clicked() {
+							e.mutateStructural(props, func() bool {
+								newP := NewParagraphBlock("")
+								content.Children = append(content.Children, newP)
+								e.rebuildRichStateFromAST(newP, 0)
+								e.focusedBlockID = newP.ID
+								e.requestFocusBlockID = newP.ID
+								return true
+							})
+						}
 					}
-					emptyRow.Children(func() {
-						ui.Text(c, "Empty toggle. Click or drop blocks inside.").
-							SingleLine().
-							Font(theme.UIFamily()).
-							FontSize(contracts.MetricsFor(props.Typography).BodySize).
-							TextColor(design.ColorPlaceholder())
-					})
-					if emptyRow.Clicked() {
-						e.mutateStructural(props, func() bool {
-							newP := NewParagraphBlock("")
-							content.Children = append(content.Children, newP)
-							e.rebuildRichStateFromAST(newP, 0)
-							e.focusedBlockID = newP.ID
-							e.requestFocusBlockID = newP.ID
-							return true
-						})
-					}
+					return
 				}
-				return
-			}
-			e.withNarrowedWidth(26, func() {
-				e.renderBlockListIn(c, content, &content.Children, props, depth+1)
+				e.withNarrowedWidth(26, func() {
+					e.renderBlockListIn(c, content, &content.Children, props, depth+1)
+				})
 			})
-		}); panel != (ui.Element{}) {
-			panel.Padding(2, 0, 2, 26)
-			if p := parts.Progress(); p < 1 {
-				panel.Opacity(p)
-			}
-		}
+		})
 	})
 }
 
@@ -5992,16 +6105,67 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 			checked := kind == "task" && item.AttrBool("checked", false)
 
 			itemWrap := ui.Column(c).Radius(design.SurfaceRadiusControl())
+			if e.scrollTargetBlockID == item.ID {
+				itemWrap.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollCenter, Animation: &design.AnimSmoothScroll})
+				e.scrollTargetBlockID = ""
+			} else if e.scrollNearestBlockID == item.ID {
+				itemWrap.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
+				e.scrollNearestBlockID = ""
+			}
 			if b := itemWrap.Bounds(); b.W > 0 || b.H > 0 {
 				e.recordCommentBlockAnchor(item, b)
+				if depth == 0 {
+					e.recordSelectableRect(item.ID, b)
+				}
 			}
+			itemID := item.ID
+			itemDepth := depth
+			itemWrap.ObserveInput(func(ev ui.InputEvent) {
+				if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
+					if ev.Mods == ui.Shift {
+						anchor := e.multiSelAnchorID
+						if anchor == "" {
+							anchor = e.focusedBlockID
+						}
+						if anchor == "" {
+							anchor = e.selectedBlockID
+						}
+						if anchor != "" {
+							if subA, itemA, _, okA := e.nestedListItemScope(anchor); okA {
+								if subB, itemB, _, okB := e.nestedListItemScope(itemID); okB && subA.ID == subB.ID {
+									if itemA.ID != itemB.ID || len(e.selectedBlockIDs) > 0 {
+										if e.setMultiBlockRange(anchor, itemID) {
+											e.requestMultiSelFocus = true
+										}
+									}
+									return
+								}
+							}
+							if itemDepth == 0 {
+								aUnit, _, okA := e.selectableUnitForID(anchor)
+								bUnit, _, okB := e.selectableUnitForID(itemID)
+								if okA && okB && (aUnit.ID != bUnit.ID || len(e.selectedBlockIDs) > 0) {
+									if e.setMultiBlockRange(aUnit.ID, bUnit.ID) {
+										e.requestMultiSelFocus = true
+									}
+								}
+							}
+						}
+						return
+					}
+					if len(e.selectedBlockIDs) > 0 {
+						e.clearMultiBlockSelection()
+						e.invalidate()
+					}
+				}
+			})
 
+			var overSide blockDropSide
 			if !props.ReadOnly {
 				activeDragID := e.draggingBlockID
 				if activeDragID == "" {
 					activeDragID = e.pressedHandleBlockID
 				}
-				var overSide blockDropSide
 				if _, over := ui.DragOver[state.DragBlockPayload](itemWrap); over && activeDragID != "" && activeDragID != item.ID {
 					b := itemWrap.Bounds()
 					_, py, okPtr := itemWrap.PointerPosition()
@@ -6025,17 +6189,6 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 						e.lastDropTargetID = item.ID
 						e.lastDropSide = overSide
 					}
-				}
-				if overSide != dropNone {
-					indicatorCol := design.ColorBrandAccent()
-					sideSnap := overSide
-					itemWrap.DrawOver(func(pt *ui.Painter, r ui.Rect) {
-						if sideSnap == dropBefore {
-							pt.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: 2}, indicatorCol, 1)
-						} else {
-							pt.Fill(ui.Rect{X: r.X, Y: max(r.Y, r.Y+r.H-2), W: r.W, H: 2}, indicatorCol, 1)
-						}
-					})
 				}
 				if payload, dropped := ui.Drop[state.DragBlockPayload](itemWrap); dropped {
 					srcID := activeDragID
@@ -6061,6 +6214,33 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 						})
 					}
 				}
+			}
+
+			isItemMultiSel := e.selectedBlockIDs[item.ID]
+			selTarget := float32(0)
+			if isItemMultiSel {
+				selTarget = 1
+			}
+			selAlpha := selTarget
+			if !c.Preferences().ReduceMotion && !c.Instant() {
+				selAlpha = itemWrap.AnimateTo("sel-alpha", selTarget, design.AnimMicro)
+			}
+			if overSide != dropNone || selAlpha > 0.01 {
+				indicatorCol := design.ColorBrandAccent()
+				selWash := design.Alpha(indicatorCol, 0.08*selAlpha)
+				selRad := design.SurfaceRadiusControl()
+				drawSel := selAlpha > 0.01
+				sideSnap := overSide
+				itemWrap.DrawOver(func(pt *ui.Painter, r ui.Rect) {
+					if drawSel {
+						pt.Fill(r, selWash, selRad)
+					}
+					if sideSnap == dropBefore {
+						pt.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: 2}, indicatorCol, 1)
+					} else if sideSnap == dropAfter {
+						pt.Fill(ui.Rect{X: r.X, Y: max(r.Y, r.Y+r.H-2), W: r.W, H: 2}, indicatorCol, 1)
+					}
+				})
 			}
 
 			itemHovered := itemWrap.Hovered()
@@ -6601,6 +6781,9 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 	isMermaidPreview := isMermaid && st.mermaidMode == 1
 
 	st.edState.OnInput = func(ev ui.InputEvent) bool {
+		if ev.Kind == ui.InputPointerMove && e.mouseSel.active && e.mouseSel.crossedBlock {
+			return true
+		}
 		if ev.Kind == ui.InputCommand {
 			switch ev.Text {
 			case "undo":
@@ -6615,7 +6798,7 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 				return true
 			case "selectAll":
 				if len(e.selectedBlockIDs) > 0 {
-					if e.doc != nil && len(e.selectedBlockIDs) < len(e.doc.Blocks) {
+					if !e.allSelectableUnitsSelected() {
 						e.selectAllBlocks()
 					}
 					return true
@@ -6907,6 +7090,18 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 		renderCodeEditor := func() {
 			e.syncCodeBlockFindHighlights(blk, st)
 			ev := mygoeditor.View(c, st.edState).MinHeight(56)
+			ev.ObserveInput(func(ie ui.InputEvent) {
+				if ie.Kind == ui.InputPointerDown && ie.Button == 0 && ie.Clicks == 1 && ie.Mods == 0 {
+					if u, _, ok := e.selectableUnitForID(blk.ID); ok {
+						e.armCrossBlockMouseDrag(u.ID, blk.ID, ie)
+					}
+				}
+			})
+			if e.mouseSel.active && e.mouseSel.mode == mouseSelCrossBlock && e.mouseSel.pressBlockID == blk.ID {
+				if btn, ok := ev.PressedButton(); ok && btn == 0 {
+					e.mouseSel.pressAliveThisFrame = true
+				}
+			}
 			if e.requestFocusBlockID == blk.ID {
 				ev.Focus()
 				e.requestFocusBlockID = ""
@@ -7203,7 +7398,7 @@ func (e *BlockEditor) renderCodeLangPopoverOverlay(c *ui.Context, props contract
 								}).
 								Render(c)
 							if idx == activeIdx && e.codeLangScrollToSel {
-								el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+								el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
 								e.codeLangScrollToSel = false
 							}
 							if el.Hovered() {
@@ -7778,22 +7973,26 @@ func (e *BlockEditor) renderImageLightboxOverlay(c *ui.Context) {
 		if winH <= 0 {
 			winH = 720
 		}
-		veil := ui.Column(c).
+		closeImgLightbox := func() {
+			e.lightboxImageSHA = ""
+			e.lightboxImageCaption = ""
+		}
+		veil := ui.Box(c).
 			Key("img-lightbox-veil").
 			Absolute().Left(0).Top(0).Width(winW).Height(winH).
 			Background(design.ColorOverlay()).
+			Transition(design.WithMotion(c, design.TransitionScrim())).
+			OnClick(closeImgLightbox)
+		stage := ui.Column(c).
+			Key("img-lightbox-stage").
+			Absolute().Left(0).Top(0).Width(winW).Height(winH).
 			Center().
-			Gap(12).
-			Transition(design.WithMotion(c, design.TransitionScrim()))
-		veil.Children(func() {
+			PassThrough().
+			Transition(design.WithMotion(c, design.TransitionDialogCard()))
+		stage.Children(func() {
 			card := design.NewPopover("img-lightbox-card").
 				Padded().
 				MaxWidth(max(320, winW-80)).
-				Transition(design.TransitionDialogCard()).
-				OnClickOutside(func() {
-					e.lightboxImageSHA = ""
-					e.lightboxImageCaption = ""
-				}).
 				Render(c, func(c *ui.Context) {
 					ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
 						title := e.lightboxImageCaption
@@ -7805,18 +8004,17 @@ func (e *BlockEditor) renderImageLightboxOverlay(c *ui.Context) {
 							Size(design.ButtonXs).
 							Icon("x").
 							Tooltip("Close").
-							OnClick(func() {
-								e.lightboxImageSHA = ""
-								e.lightboxImageCaption = ""
-							}).
+							OnClick(closeImgLightbox).
 							Render(c).
 							Label("Close")
 					})
 					ui.Image(c, bmp).Fit(ui.Contain).MaxWidth(max(280, winW-120)).MaxHeight(max(220, winH-160))
 				})
+			card.OnClick(func() {})
 			e.trackOverlay(card)
 		})
 		e.trackOverlay(veil)
+		e.trackOverlay(stage)
 	})
 }
 
@@ -8099,20 +8297,25 @@ func (e *BlockEditor) renderWhiteboardLightboxOverlay(c *ui.Context) {
 		cardW := max(480, min(1160, winW-96))
 		canvasH := max(320, min(680, winH-168))
 
-		veil := ui.Column(c).
+		closeWBLightbox := func() {
+			e.previewWhiteboardID = ""
+			e.previewWhiteboardTitle = ""
+		}
+		veil := ui.Box(c).
 			Key("wb-lightbox-veil").
 			Absolute().Left(0).Top(0).Width(winW).Height(winH).
 			Background(design.ColorOverlay()).
+			Transition(design.WithMotion(c, design.TransitionScrim())).
+			OnClick(closeWBLightbox)
+		stage := ui.Column(c).
+			Key("wb-lightbox-stage").
+			Absolute().Left(0).Top(0).Width(winW).Height(winH).
 			Center().
-			Transition(design.WithMotion(c, design.TransitionScrim()))
-		veil.Children(func() {
+			PassThrough().
+			Transition(design.WithMotion(c, design.TransitionDialogCard()))
+		stage.Children(func() {
 			card := design.NewPopover("wb-lightbox-card").
 				Width(cardW).
-				Transition(design.TransitionDialogCard()).
-				OnClickOutside(func() {
-					e.previewWhiteboardID = ""
-					e.previewWhiteboardTitle = ""
-				}).
 				Render(c, func(c *ui.Context) {
 					ui.Row(c).
 						FillWidth().
@@ -8140,8 +8343,7 @@ func (e *BlockEditor) renderWhiteboardLightboxOverlay(c *ui.Context) {
 										Tooltip("Edit canvas").
 										OnClick(func() {
 											target := wbID
-											e.previewWhiteboardID = ""
-											e.previewWhiteboardTitle = ""
+											closeWBLightbox()
 											e.deps.OnOpenWhiteboardModal(target)
 										}).
 										Render(c).
@@ -8151,10 +8353,7 @@ func (e *BlockEditor) renderWhiteboardLightboxOverlay(c *ui.Context) {
 									Size(design.ButtonXs).
 									Icon("x").
 									Tooltip("Done").
-									OnClick(func() {
-										e.previewWhiteboardID = ""
-										e.previewWhiteboardTitle = ""
-									}).
+									OnClick(closeWBLightbox).
 									Render(c).
 									Label("Done")
 							})
@@ -8166,9 +8365,11 @@ func (e *BlockEditor) renderWhiteboardLightboxOverlay(c *ui.Context) {
 						}
 					})
 				})
+			card.OnClick(func() {})
 			e.trackOverlay(card)
 		})
 		e.trackOverlay(veil)
+		e.trackOverlay(stage)
 	})
 }
 
@@ -8317,18 +8518,22 @@ func (e *BlockEditor) renderHTMLLightboxOverlay(c *ui.Context) {
 		cardW := min(max(460, winW-96), 1120)
 		maxBodyH := max(260, winH-168)
 
-		veil := ui.Column(c).
+		veil := ui.Box(c).
 			Key("html-lightbox-veil").
 			Absolute().Left(0).Top(0).Width(winW).Height(winH).
 			Background(design.ColorOverlay()).
+			Transition(design.WithMotion(c, design.TransitionScrim())).
+			OnClick(closeLightbox)
+		stage := ui.Column(c).
+			Key("html-lightbox-stage").
+			Absolute().Left(0).Top(0).Width(winW).Height(winH).
 			Center().
-			Transition(design.WithMotion(c, design.TransitionScrim()))
-		veil.Children(func() {
+			PassThrough().
+			Transition(design.WithMotion(c, design.TransitionDialogCard()))
+		stage.Children(func() {
 			card := design.NewPopover("html-lightbox-card").
 				Padded().
 				Width(cardW).
-				Transition(design.TransitionDialogCard()).
-				OnClickOutside(closeLightbox).
 				Render(c, func(c *ui.Context) {
 					ui.Row(c).Key("html-lightbox-header").
 						FillWidth().
@@ -8371,9 +8576,11 @@ func (e *BlockEditor) renderHTMLLightboxOverlay(c *ui.Context) {
 						}
 					})
 				})
+			card.OnClick(func() {})
 			e.trackOverlay(card)
 		})
 		e.trackOverlay(veil)
+		e.trackOverlay(stage)
 	})
 }
 

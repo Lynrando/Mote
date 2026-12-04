@@ -213,17 +213,27 @@ func TestCalmDiscoverySidebarTagsCLIMCPAndCustomHome(t *testing.T) {
 		tt = newTester(false)
 	}
 
-	// 6. Custom Pinned Home Entry Note (Set as Home page -> live Home note -> Browse all -> Unpin Home).
+	// 6. Custom Pinned Home Entry Note (Set as Home page -> sidebar reveals Home alongside Workspace -> switch & Unpin Home).
 	app.CloseSettings()
 	app.OpenNote(nestedNote.ID)
 	tt.Frame()
 	tt.Frame()
+	// Before pinning a Home note, sidebar omits redundant "Home" entry.
+	if tt.HasText("Home") {
+		t.Fatalf("expected sidebar to omit redundant Home row when no custom Home note is pinned; texts=%v", tt.Texts())
+	}
 	app.SetHomeNote(nestedNote.ID)
 	app.OpenHome()
 	tt.Frame()
 	tt.Frame()
-	if !tt.HasText("Home page") || !tt.HasText("Browse all") || !tt.HasText("Release Health") {
-		t.Fatalf("expected Home to render pinned custom Home note with switcher; texts=%v", tt.Texts())
+	if !tt.HasText("Home") || !tt.HasText("Workspace") || !tt.HasText("Release Health") || !tt.HasText("Unpin Home") {
+		t.Fatalf("expected Home to render pinned custom Home note with sidebar Home & Workspace entries; texts=%v", tt.Texts())
+	}
+	// With sidebar expanded, topbar avoids duplicating the "Home page | Workspace" switcher pill.
+	for _, txt := range tt.Texts() {
+		if txt == "Home page" {
+			t.Fatalf("expected topbar switcher hidden while sidebar is expanded; texts=%v", tt.Texts())
+		}
 	}
 	if outDir != "" {
 		saveRetinaPNG(t, outDir, "06_custom_home_note_light.png", tt.Image())
@@ -232,17 +242,18 @@ func TestCalmDiscoverySidebarTagsCLIMCPAndCustomHome(t *testing.T) {
 		tt = newTester(false)
 	}
 
-	// Switch to Browse all -> sees regular gallery + "Home page" return button.
-	if err := tt.Click("Browse all"); err != nil {
-		t.Fatalf("Click Browse all failed: %v", err)
+	// Switch to Workspace root via sidebar "Workspace" header -> sees regular gallery.
+	if err := tt.Click("Workspace"); err != nil {
+		t.Fatalf("Click Workspace failed: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
-	if !tt.HasText("Home page") || !tt.HasText("Deep Projects") {
-		t.Fatalf("expected Browse all gallery with Home page return button; texts=%v", tt.Texts())
+	if !tt.HasText("Deep Projects") {
+		t.Fatalf("expected Workspace root gallery; texts=%v", tt.Texts())
 	}
-	if err := tt.Click("Home page"); err != nil {
-		t.Fatalf("Click Home page return failed: %v", err)
+	// Return to pinned Home note via sidebar "Home" row.
+	if err := tt.Click("Home"); err != nil {
+		t.Fatalf("Click Home return failed: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
@@ -250,7 +261,31 @@ func TestCalmDiscoverySidebarTagsCLIMCPAndCustomHome(t *testing.T) {
 		t.Fatalf("expected return to pinned Home page; texts=%v", tt.Texts())
 	}
 
-	// Unpin Home restores default Home gallery cleanly.
+	// When sidebar is collapsed, topbar shows the [Home page | Workspace] switcher pill for 1-click access.
+	_ = st.UpdatePrefs(func(p *state.UIPrefs) { p.SidebarCollapsed = true })
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("Home page") || !tt.HasText("Workspace") {
+		t.Fatalf("expected collapsed sidebar topbar to expose Home page | Workspace switcher; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Workspace"); err != nil {
+		t.Fatalf("Click collapsed topbar Workspace failed: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("Deep Projects") {
+		t.Fatalf("expected Workspace root gallery from collapsed topbar; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Home page"); err != nil {
+		t.Fatalf("Click collapsed topbar Home page failed: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	_ = st.UpdatePrefs(func(p *state.UIPrefs) { p.SidebarCollapsed = false })
+	tt.Frame()
+	tt.Frame()
+
+	// Unpin Home restores default Workspace gallery and hides sidebar Home row cleanly.
 	if err := tt.Click("Unpin Home"); err != nil {
 		t.Fatalf("Click Unpin Home failed: %v", err)
 	}
@@ -260,6 +295,6 @@ func TestCalmDiscoverySidebarTagsCLIMCPAndCustomHome(t *testing.T) {
 		t.Fatalf("expected HomeNoteID cleared after Unpin Home, got %q", app.HomeNoteID())
 	}
 	if tt.HasText("Unpin Home") || !tt.HasText("Deep Projects") {
-		t.Fatalf("expected default Home gallery restored after unpin; texts=%v", tt.Texts())
+		t.Fatalf("expected default Workspace gallery restored after unpin; texts=%v", tt.Texts())
 	}
 }

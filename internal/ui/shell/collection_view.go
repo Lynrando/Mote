@@ -2515,6 +2515,7 @@ func (a *App) renderCollectionView(
 					Key("col-view-stage:"+activeView.ID+":"+activeView.ViewType).
 					FillWidth().
 					Padding(0, 28, bottomPad, 28).
+					Transition(design.WithMotion(c, design.TransitionRouteFade())).
 					Children(func() {
 					switch activeView.ViewType {
 					case "board":
@@ -3351,7 +3352,8 @@ func (a *App) renderCollectionTableWithViewport(
 				if allSelected || hasSelection || hdrHovered {
 					hdrCbOpacity = 1
 				}
-				ui.Row(c).Width(32).FillHeight().Center().Shrink(0).Opacity(hdrCbOpacity).Children(func() {
+				hdrCbSlot := ui.Row(c).Key("col-select-all-slot").Width(32).FillHeight().Center().Shrink(0)
+				design.AnimateOpacity(c, hdrCbSlot, hdrCbOpacity).Children(func() {
 					design.Checkbox(c, allSelected,
 						design.WithCheckboxID("col-select-all"),
 						design.WithSurfaceStyle(),
@@ -3713,7 +3715,8 @@ func (a *App) renderCollectionTableWithViewport(
 					Height(40).
 					BorderWidth(0, 0, 0.5, 0).
 					BorderColor(design.ColorSurfaceRim()).
-					AlignItems(ui.Center)
+					AlignItems(ui.Center).
+					Transition(design.WithMotion(c, design.TransitionColors()))
 				hovered := tr.Hovered()
 				if isSel || isPeek {
 					tr.Background(design.ColorBrandAccentSoft())
@@ -3727,7 +3730,8 @@ func (a *App) renderCollectionTableWithViewport(
 					if isSel || hovered || hasSelection {
 						cbOpacity = 1
 					}
-					ui.Row(c).Width(32).FillHeight().Center().Shrink(0).Opacity(cbOpacity).Children(func() {
+					cbSlot := ui.Row(c).Key("col-sel-slot-" + row.ID).Width(32).FillHeight().Center().Shrink(0)
+					design.AnimateOpacity(c, cbSlot, cbOpacity).Children(func() {
 						design.Checkbox(c, isSel,
 							design.WithCheckboxID("col-sel-"+row.ID),
 							design.WithSurfaceStyle(),
@@ -3826,7 +3830,8 @@ func (a *App) renderCollectionTableWithViewport(
 							if hovered || isPeek {
 								openOpacity = 1
 							}
-							ui.Box(c).Shrink(0).Opacity(openOpacity).Children(func() {
+							openSlot := ui.Box(c).Key("col-open-slot-" + row.ID).Shrink(0)
+							design.AnimateOpacity(c, openSlot, openOpacity).Children(func() {
 								var openBtn ui.Element
 								openBtn = ui.ButtonBase(c.Key("col-open-peek-" + row.ID)).
 									Label("Open: " + disp).
@@ -4013,7 +4018,7 @@ func (a *App) renderCellTrailingActionBtn(
 	if parentHovered || btnHovered {
 		opacity = 1
 	}
-	actBtn.Opacity(opacity)
+	design.AnimateOpacity(c, actBtn, opacity)
 	actBtn.Children(func() {
 		fg := design.ColorMutedForeground()
 		if btnHovered {
@@ -5523,7 +5528,8 @@ func (a *App) renderCollectionBoardView(
 							if colHovered || len(colRows) == 0 || !hasGroupProp {
 								hdrPlusOpacity = 1
 							}
-							ui.Box(c).Shrink(0).Opacity(hdrPlusOpacity).Children(func() {
+							hdrPlusSlot := ui.Box(c).Key("board-add-slot-" + colKey).Shrink(0)
+							design.AnimateOpacity(c, hdrPlusSlot, hdrPlusOpacity).Children(func() {
 								hdrAddBtn := design.GhostButton("board-add-" + colKey).
 									Size(design.ButtonXs).
 									Icon("plus").
@@ -5559,6 +5565,7 @@ func (a *App) renderCollectionBoardView(
 								Border(1, design.ColorBorder()).
 								FocusRing(false).
 								Cursor(ui.CursorPointer).
+								Transition(design.WithMotion(c, design.TransitionCardHover())).
 								Drag(boardCardDragPayload{NoteID: row.ID, DBID: db.ID}).
 								OnClick(func() {
 									if chkClicked {
@@ -5590,24 +5597,27 @@ func (a *App) renderCollectionBoardView(
 										if isSel || cardHovered || len(cs.selectedRows) > 0 {
 											chkOpacity = 1
 										}
-										ui.Box(c).Width(16).Height(16).Center().Shrink(0).Opacity(chkOpacity).Children(func() {
-											if chkOpacity > 0 {
-												design.Checkbox(c, isSel,
-													design.WithCheckboxID("board-chk-"+row.ID),
-													design.WithCheckboxOnClick(func() {
-														chkClicked = true
-														a.toggleCollectionRowSelection(row.ID, rows, c.Modifiers()&ui.Shift != 0)
-													}),
-												)
-											}
+										chkSlot := ui.Box(c).Key("board-chk-slot-" + row.ID).Width(16).Height(16).Center().Shrink(0)
+										design.AnimateOpacity(c, chkSlot, chkOpacity).Children(func() {
+											design.Checkbox(c, isSel,
+												design.WithCheckboxID("board-chk-"+row.ID),
+												design.WithCheckboxOnClick(func() {
+													chkClicked = true
+													a.toggleCollectionRowSelection(row.ID, rows, c.Modifiers()&ui.Shift != 0)
+												}),
+											)
 										})
 									}
 								})
 
 								if sysProps.Content && strings.TrimSpace(row.Excerpt) != "" {
-									ui.Text(c, truncateRunes(row.Excerpt, 72)).
-										Font(theme.UIFamily()).FontSize(11.5).
-										TextColor(design.ColorMutedForeground())
+									exPlain, exSegs := parseMiniPlainWithInlineMath(row.Excerpt, 72)
+									a.renderMiniTextBlock(c, "", exPlain, exSegs, miniTextOpts{
+										fontSize:   11.5,
+										lineHeight: 16,
+										maxLines:   2,
+										color:      design.ColorMutedForeground(),
+									})
 								}
 
 								excludeID := ""
@@ -5898,9 +5908,13 @@ func (a *App) renderCollectionGalleryView(
 						})
 
 						if sysProps.Content && strings.TrimSpace(row.Excerpt) != "" {
-							ui.Text(c, truncateRunes(row.Excerpt, 96)).
-								Font(theme.UIFamily()).FontSize(12).
-								TextColor(design.ColorMutedForeground())
+							exPlain, exSegs := parseMiniPlainWithInlineMath(row.Excerpt, 96)
+							a.renderMiniTextBlock(c, "", exPlain, exSegs, miniTextOpts{
+								fontSize:   12,
+								lineHeight: 17,
+								maxLines:   2,
+								color:      design.ColorMutedForeground(),
+							})
 						}
 
 						excludeID := ""
@@ -6829,13 +6843,25 @@ func (a *App) renderCollectionSidePeek(
 		Top(10).
 		Right(10).
 		Bottom(10).
-		Width(drawerW).
 		ZIndex(20).
 		Radius(design.SurfaceRadiusPopover()).
 		Background(design.ColorSurfaceCard()).
 		Border(0.75, design.ColorCardBorder()).
 		Clip().
-		Transition(design.WithMotion(c, design.TransitionDrawerRight()))
+		Transition(design.WithMotion(c, ui.ElementTransition{
+			Animation:    &design.AnimPanel,
+			ExitDuration: design.MotionPanelOut,
+			ExitEase:     ui.EaseOut,
+			Colors:       true,
+			Shadows:      true,
+			Enter:        &ui.Motion{XPercent: 100, Opacity: 0},
+			Exit:         &ui.Motion{XPercent: 100, Opacity: 0},
+		}))
+	animDrawerW := drawerW
+	if !c.Preferences().ReduceMotion && !c.Instant() {
+		animDrawerW = drawer.AnimateTo("peek-w", drawerW, design.AnimPanel)
+	}
+	drawer.Width(animDrawerW)
 	design.ApplyShadows(drawer, design.ShadowDialog())
 
 	drawer.Children(func() {
@@ -7103,9 +7129,9 @@ func (a *App) renderCollectionSidePeek(
 				}
 			})
 
-			if isRightLayout && cs.rightDetailsOpen {
+			design.HorizontalDisclosure(c, "peek-det-disclosure-"+rowID, isRightLayout && cs.rightDetailsOpen, 232, func() {
 				a.renderRecordRightDetailsPanel(c, db, sysProps, rowID, updatedAt, createdAt, props, valMap[rowID], true)
-			}
+			})
 		})
 	})
 	if drawer.PressedOutside() && !cs.peekTriggerPressed && !a.hasOpenCollectionPopover() && !a.peekEditorHasActiveOrInteractedOverlay() {
@@ -7189,9 +7215,6 @@ func (a *App) renderRecordRightDetailsPanel(
 		Background(design.ColorSurfaceSubtle()).
 		BorderWidth(0, 0, 0, 0.5).
 		BorderColor(design.ColorSurfaceRim())
-	if inPeek {
-		panel.Transition(design.WithMotion(c, design.TransitionPanelCollapse()))
-	}
 
 	panel.Children(func() {
 		sc := ui.Scroll(c).Key(prefix + "-scroll-" + rowID).Grow(1).Shrink(1).MinHeight(0).FillWidth()
@@ -8849,7 +8872,7 @@ func (a *App) renderSelectCellPopover(
 		if highlighted {
 			rowWrap.Background(design.ColorBrandAccentSoft())
 			if cs.selectScrollToActive {
-				rowWrap.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+				rowWrap.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
 				cs.selectScrollToActive = false
 			}
 		} else if rowHovered || active {
@@ -9012,7 +9035,7 @@ func (a *App) renderSelectCellPopover(
 								if createHighlighted {
 									createBtn.Background(design.ColorBrandAccentSoft())
 									if cs.selectScrollToActive {
-										createBtn.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+										createBtn.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
 										cs.selectScrollToActive = false
 									}
 								} else if createBtn.Hovered() {
@@ -9395,7 +9418,7 @@ func (a *App) renderCollectionGlobalTagsPopover(
 								if highlighted {
 									rowBtn.Background(design.ColorBrandAccentSoft())
 									if cs.multiSelectScrollToActive {
-										rowBtn.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+										rowBtn.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
 										cs.multiSelectScrollToActive = false
 									}
 								} else if rowBtn.Hovered() || active {
@@ -9434,7 +9457,7 @@ func (a *App) renderCollectionGlobalTagsPopover(
 								if highlighted {
 									createBtn.Background(design.ColorBrandAccentSoft())
 									if cs.multiSelectScrollToActive {
-										createBtn.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+										createBtn.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
 										cs.multiSelectScrollToActive = false
 									}
 								} else if createBtn.Hovered() {
@@ -9760,7 +9783,7 @@ func (a *App) renderMultiSelectCellPopover(
 								if highlighted {
 									rowWrap.Background(design.ColorBrandAccentSoft())
 									if cs.multiSelectScrollToActive {
-										rowWrap.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+										rowWrap.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
 										cs.multiSelectScrollToActive = false
 									}
 								} else if rowHovered || active {
@@ -9816,7 +9839,7 @@ func (a *App) renderMultiSelectCellPopover(
 								if createHighlighted {
 									createBtn.Background(design.ColorBrandAccentSoft())
 									if cs.multiSelectScrollToActive {
-										createBtn.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+										createBtn.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
 										cs.multiSelectScrollToActive = false
 									}
 								} else if createBtn.Hovered() {
@@ -10735,18 +10758,25 @@ func (a *App) renderCollectionFilterPopover(
 										Label("Remove filter: " + fm.Name + suffix)
 								})
 
-								// Inline Sub-Pickers for Field, Operator, or Select/Multi-select/Status/Tags Options
-								design.Disclosure(c, "flt-subpicker-"+rule.ID, cs.filterSubPickerRuleID == rule.ID, func() {
-									ui.Column(c).
-										FillWidth().
-										Padding(6, 8).
-										Margin(4, 0, 2, 48).
-										Radius(design.SurfaceRadiusControl()).
-										Background(design.ColorSurfaceSubtle()).
-										Border(0.5, design.ColorBorder()).
-										Gap(3).
-										Children(func() {
-											switch cs.filterSubPickerKind {
+								// Inline Sub-Pickers for Field, Operator, or Select/Multi-select/Status/Tags Options (latches kind while closing)
+								subSlot := ui.Box(c).Key("flt-subpicker-slot-" + rule.ID).FillWidth().Shrink(0)
+								lastSubKind := ui.Local(subSlot, "kind", func() string { return "" })
+								subOpen := cs.filterSubPickerRuleID == rule.ID && cs.filterSubPickerKind != ""
+								if subOpen {
+									*lastSubKind = cs.filterSubPickerKind
+								}
+								subSlot.Children(func() {
+									design.Disclosure(c, "flt-subpicker-"+rule.ID, subOpen, func() {
+										ui.Column(c).
+											FillWidth().
+											Padding(6, 8).
+											Margin(4, 0, 2, 48).
+											Radius(design.SurfaceRadiusControl()).
+											Background(design.ColorSurfaceSubtle()).
+											Border(0.5, design.ColorBorder()).
+											Gap(3).
+											Children(func() {
+												switch *lastSubKind {
 											case "field":
 												ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
 													for _, cand := range fields {
@@ -10915,8 +10945,9 @@ func (a *App) renderCollectionFilterPopover(
 														}
 													})
 												}
-											}
-										})
+												}
+											})
+									})
 								})
 							})
 						}

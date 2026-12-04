@@ -1209,7 +1209,7 @@ func (a *App) renderQuickNoteDestPopover(c *ui.Context, snap state.WorkspaceSnap
 						OnClick(func() { chooseDest(row) }).
 						Render(c)
 					if isSel && a.qnDestScrollToSel {
-						el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+						el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
 						a.qnDestScrollToSel = false
 					}
 				}

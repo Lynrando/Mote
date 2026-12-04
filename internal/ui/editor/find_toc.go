@@ -460,19 +460,40 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 					// Row 1: Find input + Aa / .* + counter + Prev/Next + Close
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).Children(func() {
 						if !props.ReadOnly {
-							ic := "chevron-right"
-							if e.find.withReplace {
-								ic = "chevron-down"
-							}
-							design.GhostButton("find-expand").
-								Size(design.ButtonXs).
-								Icon(ic).
+							expBtn := ui.ButtonBase(c.Key("find-expand")).
+								Label("Toggle replace").
+								Tooltip("Toggle replace").
+								Size(24, 24).
+								Radius(design.SurfaceRadiusControl()).
+								Center().
+								FocusRing(false).
 								KeepFocus().
+								Cursor(ui.CursorPointer).
+								Transition(design.WithMotion(c, design.TransitionColors())).
 								OnClick(func() {
 									e.find.withReplace = !e.find.withReplace
 									e.invalidate()
-								}).
-								Render(c)
+								})
+							if expBtn.Hovered() {
+								expBtn.Background(design.ColorWashHover())
+							}
+							rotTarget := float32(0)
+							if e.find.withReplace {
+								rotTarget = 90
+							}
+							rot := rotTarget
+							if !c.Preferences().ReduceMotion && !c.Instant() {
+								anim := design.AnimDisclosure
+								if !e.find.withReplace {
+									anim = design.AnimDisclosureOut
+								}
+								rot = expBtn.AnimateTo("chev-rot", rotTarget, anim)
+							}
+							expBtn.Children(func() {
+								ui.Box(c).Size(14, 14).Center().TransformOrigin(0.5, 0.5).Rotate(rot).Children(func() {
+									design.Icon(c, "chevron-right", 14, design.ColorMutedForeground())
+								})
+							})
 						}
 
 						// Search input inside design.Field (FieldSm)
@@ -604,12 +625,19 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 							Render(c)
 					})
 
-					design.Disclosure(c, "find-regex-err", e.find.regexError != "", func() {
-						ui.Box(c).FillWidth().Padding(4, 0, 0, 28).Children(func() {
-							ui.Text(c, "Invalid regular expression: "+e.find.regexError).
-								Font(theme.UIFamily()).
-								FontSize(11).
-								TextColor(design.ColorDestructive())
+					errHost := ui.Box(c).Key("find-regex-err-slot").FillWidth().Shrink(0)
+					lastErr := ui.Local(errHost, "err", func() string { return "" })
+					if e.find.regexError != "" {
+						*lastErr = e.find.regexError
+					}
+					errHost.Children(func() {
+						design.Disclosure(c, "find-regex-err", e.find.regexError != "", func() {
+							ui.Box(c).FillWidth().Padding(4, 0, 0, 28).Children(func() {
+								ui.Text(c, "Invalid regular expression: "+*lastErr).
+									Font(theme.UIFamily()).
+									FontSize(11).
+									TextColor(design.ColorDestructive())
+							})
 						})
 					})
 
@@ -720,7 +748,8 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, rootEl ui.Element, props 
 		Top(24).
 		AlignItems(ui.Start).
 		Gap(6).
-		ZIndex(20)
+		ZIndex(20).
+		Transition(design.WithMotion(c, design.TransitionOpacity()))
 	tocRootHovered := tocRoot.Hovered()
 
 	tocRoot.Children(func() {

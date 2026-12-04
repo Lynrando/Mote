@@ -460,13 +460,14 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 	ui.Column(c).Key("page-comments-sec-" + noteID).
 		FillWidth().
 		Padding(4, 0, 2, 0).
-		Gap(6).
+		Gap(0).
 		Children(func() {
 			// 1. Unified single-row header strip: inline #tag pills + "+ Tag"/"Add tag" + "Add comment" (0pt extra height).
-			// Swaps cleanly with the inline comment composer while composing so header height stays compact.
-			if !composerOpen {
+			// Wrapped in Disclosure so opening/closing the composer glides monotonically without an opposing height jump.
+			design.Disclosure(c, "page-comment-ctrl-wrap-"+noteID, !composerOpen, func() {
 				ui.Row(c).Key("page-comment-ctrl-row-" + noteID).
 					FillWidth().
+					Padding(0, 0, 4, 0).
 					Gap(6).
 					Wrap().
 					AlignItems(ui.Center).
@@ -497,13 +498,16 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 							})
 
 						btnHovered := addBtn.Hovered()
-						fg := design.Alpha(design.ColorMutedForeground(), 0.0)
+						fg := design.ColorMutedForeground()
+						targetOp := float32(0)
 						if btnHovered {
 							addBtn.Background(design.ColorWashHover())
 							fg = design.ColorForeground()
+							targetOp = 1
 						} else if headerHovered || len(openPageThreads) > 0 {
-							fg = design.ColorMutedForeground()
+							targetOp = 1
 						}
+						design.AnimateOpacity(c, addBtn, targetOp)
 
 						addBtn.Children(func() {
 							design.Icon(c, "message-square", 12.5, fg)
@@ -515,29 +519,30 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 								TextColor(fg)
 						})
 					})
-			}
+			})
 
 			// 2. Inline page comment composer when open (smooth pre-layout height glide; auto-dismisses when empty)
 			design.Disclosure(c, "page-comment-composer-wrap-"+noteID, composerOpen, func() {
-				closePageComposer := func() {
-					a.pageCommentComposerOpen = false
-					a.pageCommentNoteID = ""
-					a.pageCommentDraft = ""
-					a.pageCommentFocus = false
-					a.st.Invalidate()
-				}
-				submitPageComment := func() {
-					body := strings.TrimSpace(a.pageCommentDraft)
-					if body == "" {
-						return
-					}
-					if _, err := a.createCommentForNote(noteID, noteops.CreateCommentInput{
-						NoteID: noteID,
-						Body:   body,
-						Scope:  model.CommentScopePage,
-					}); err == nil {
-						a.pageCommentDraft = ""
+				ui.Box(c).FillWidth().Padding(0, 0, 4, 0).Children(func() {
+					closePageComposer := func() {
 						a.pageCommentComposerOpen = false
+						a.pageCommentNoteID = ""
+						a.pageCommentDraft = ""
+						a.pageCommentFocus = false
+						a.st.Invalidate()
+					}
+					submitPageComment := func() {
+						body := strings.TrimSpace(a.pageCommentDraft)
+						if body == "" {
+							return
+						}
+						if _, err := a.createCommentForNote(noteID, noteops.CreateCommentInput{
+							NoteID: noteID,
+							Body:   body,
+							Scope:  model.CommentScopePage,
+						}); err == nil {
+							a.pageCommentDraft = ""
+							a.pageCommentComposerOpen = false
 						a.pageCommentNoteID = ""
 					}
 				}
@@ -601,9 +606,10 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 
 					shellCommentSubmitBtn(c, "page-comment-submit-"+noteID, hasDraft, submitPageComment)
 				})
-				if composerOpen && !hasDraft && (focusLeft || composerRow.PressedOutside()) {
-					closePageComposer()
-				}
+					if composerOpen && !hasDraft && (focusLeft || composerRow.PressedOutside()) {
+						closePageComposer()
+					}
+				})
 			})
 
 			// 3. Compact Mote page discussion rows for open page-level comment threads
@@ -634,7 +640,7 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 		FillWidth().
 		Padding(6, 8).
 		Radius(8).
-		Gap(6).
+		Gap(0).
 		Transition(design.WithMotion(c, design.TransitionColors()))
 	hovered := rowCard.Hovered()
 	if hovered || replyOpen {
@@ -744,7 +750,7 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 			pageReplyH := shellCommentComposerHeight(a.pageReplyDraft, 22, 18, 5, 500, 13)
 			replyRow := ui.Row(c).Key("page-thread-reply-box-" + th.ID).
 				FillWidth().
-				Padding(4, 4, 2, 30).
+				Padding(6, 4, 2, 30).
 				Gap(6).
 				AlignItems(ui.End)
 			replyRow.Children(func() {

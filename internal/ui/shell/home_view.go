@@ -7,16 +7,18 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/ui/state"
-	"github.com/Lynrando/Mote/internal/ui/whiteboard"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/tiptap"
+	"github.com/Lynrando/Mote/internal/ui/renderers"
+	"github.com/Lynrando/Mote/internal/ui/state"
+	"github.com/Lynrando/Mote/internal/ui/whiteboard"
 )
 
 const (
@@ -77,21 +79,46 @@ const (
 	miniHeading miniBlockKind = iota
 	miniParagraph
 	miniBullet
+	miniOrdered
 	miniTask
 	miniQuote
 	miniCallout
 	miniCode
+	miniMermaid
 	miniTable
 	miniImage
 	miniDivider
 	miniMath
 	miniWhiteboard
+	miniAttachment
+	miniCollection
 )
+
+type miniMarkBits uint8
+
+const (
+	miniMarkBold miniMarkBits = 1 << iota
+	miniMarkItalic
+	miniMarkStrike
+	miniMarkUnderline
+	miniMarkCode
+	miniMarkLink
+	miniMarkNoteLink
+)
+
+type miniInlineSeg struct {
+	Text        string // plain text when !IsMath; trimmed LaTeX when IsMath
+	IsMath      bool
+	Marks       miniMarkBits
+	TextColor   string
+	HighlightBg string
+}
 
 type miniBlock struct {
 	Kind       miniBlockKind
 	Level      int
 	Text       string
+	Inlines    []miniInlineSeg // populated when the block contains inline math or rich inline marks
 	Variant    string
 	Checked    bool
 	BlobHash   string
@@ -437,12 +464,14 @@ func (a *App) renderHomeView(c *ui.Context) {
 							if viewMode == state.HomeViewList {
 								ui.Box(c).Key("home-stage:list").
 									FillWidth().
+									Transition(design.WithMotion(c, design.TransitionRouteFade())).
 									Children(func() {
 										a.renderHomeListView(c, snap, items, sortMode)
 									})
 							} else {
 								ui.Box(c).Key("home-stage:grid").
 									FillWidth().
+									Transition(design.WithMotion(c, design.TransitionRouteFade())).
 									Children(func() {
 										a.renderHomeMixedGrid(c, snap, items, cols, cardW, cardH)
 									})
@@ -1166,6 +1195,8 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 	cardBg := design.ColorSurfaceCard()
 	cardR := design.SurfaceRadiusCard()
 	card := ui.Box(c).Key("home-note-card-"+doc.ID).
+		Role(ui.RoleListItem).
+		Label(title).
 		Width(cardW).
 		Height(cardH).
 		Radius(cardR).
@@ -1212,10 +1243,18 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 				Gap(5).
 				Clip().
 				Children(func() {
-					// Bold document title; steps right cleanly past checkbox in batch mode.
-					titleRow := ui.Row(c).FillWidth().AlignItems(ui.Start).Shrink(0)
+					// Bold document title; glides right smoothly past checkbox in batch mode.
+					titleRow := ui.Row(c).Key("home-note-title-" + doc.ID).FillWidth().AlignItems(ui.Start).Shrink(0)
+					targetPad := float32(0)
 					if batchMode {
-						titleRow.Padding(0, 0, 0, 24)
+						targetPad = 24
+					}
+					batchPad := targetPad
+					if !c.Preferences().ReduceMotion && !c.Instant() {
+						batchPad = titleRow.AnimateTo("batch-pad", targetPad, design.AnimIndicator)
+					}
+					if batchPad > 0.1 {
+						titleRow.Padding(0, 0, 0, batchPad)
 					}
 					titleRow.Children(func() {
 						ui.Text(c, truncateRunes(title, 36)).
@@ -1280,12 +1319,13 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 									TextColor(design.ColorPlaceholder())
 							} else {
 								for idx, ln := range lines {
-									ui.Text(c, ln).Key(fmt.Sprintf("note-ex-%s-%d", doc.ID, idx)).
-										MaxLines(2).
-										Font(theme.UIFamily()).
-										FontSize(9).
-										FixedLineHeight(13.5).
-										TextColor(design.ColorMutedForeground())
+									_, segs := parseMiniPlainWithInlineMath(ln, 76)
+									a.renderMiniTextBlock(c, fmt.Sprintf("note-ex-%s-%d", doc.ID, idx), ln, segs, miniTextOpts{
+										fontSize:   9,
+										lineHeight: 13.5,
+										maxLines:   2,
+										color:      design.ColorMutedForeground(),
+									})
 								}
 							}
 						}
@@ -1342,6 +1382,7 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 					Top(16).
 					Left(14).
 					ZIndex(5).
+					Transition(design.WithMotion(c, design.TransitionOpacity())).
 					Children(func() {
 						design.Checkbox(c, selected,
 							design.WithCheckboxID("home-chk-"+itemKey),
@@ -1386,6 +1427,8 @@ func (a *App) renderHomeWhiteboardCard(c *ui.Context, doc state.DocItem, cardW, 
 	thumbSVG := a.resolveHomeWhiteboardThumbSVG(doc, dark)
 
 	card := ui.Box(c).Key("home-wb-card-"+doc.ID).
+		Role(ui.RoleListItem).
+		Label(title).
 		Width(cardW).
 		Height(cardH).
 		Radius(design.SurfaceRadiusCard()).
@@ -1429,9 +1472,17 @@ func (a *App) renderHomeWhiteboardCard(c *ui.Context, doc state.DocItem, cardW, 
 				Padding(14, 15, 8, 15).
 				Gap(8).
 				Children(func() {
-					hdr := ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Shrink(0)
+					hdr := ui.Row(c).Key("home-wb-hdr-" + doc.ID).FillWidth().Gap(6).AlignItems(ui.Center).Shrink(0)
+					targetPad := float32(0)
 					if batchMode {
-						hdr.Padding(0, 0, 0, 24)
+						targetPad = 24
+					}
+					batchPad := targetPad
+					if !c.Preferences().ReduceMotion && !c.Instant() {
+						batchPad = hdr.AnimateTo("batch-pad", targetPad, design.AnimIndicator)
+					}
+					if batchPad > 0.1 {
+						hdr.Padding(0, 0, 0, batchPad)
 					}
 					hdr.Children(func() {
 						ui.Text(c, title).
@@ -1522,6 +1573,7 @@ func (a *App) renderHomeWhiteboardCard(c *ui.Context, doc state.DocItem, cardW, 
 					Top(16).
 					Left(14).
 					ZIndex(5).
+					Transition(design.WithMotion(c, design.TransitionOpacity())).
 					Children(func() {
 						design.Checkbox(c, selected,
 							design.WithCheckboxID("home-chk-"+itemKey),
@@ -1570,6 +1622,8 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 	dbNotes := collectionRowsForDB(snap, db.ID)
 
 	outer := ui.Box(c).Key("home-col-wrap-"+db.ID).
+		Role(ui.RoleListItem).
+		Label(title).
 		Width(cardW).
 		Height(cardH).
 		Padding(7, 0, 0, 0).
@@ -1584,9 +1638,13 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 	}
 
 	// Paint offset lavender-glass (Glass) or warm-stone (Minimal) stacked sheet strictly BEHIND card!
-	backY := float32(1)
+	backTarget := float32(1)
 	if hovered || selected {
-		backY = 0
+		backTarget = 0
+	}
+	backY := backTarget
+	if !c.Preferences().ReduceMotion && !c.Instant() {
+		backY = outer.AnimateTo("back-y", backTarget, design.AnimMicro)
 	}
 	var backFill, backStroke ui.Color
 	if theme.IsMinimalSurface() {
@@ -1656,13 +1714,19 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 					// Header band with accented table badge + Collection title + record count.
 					// Constant 36pt right padding outside batch mode reserves the hover "…" slot
 					// so hovering produces 0pt horizontal title/count shift.
-					hdrLeftPad := float32(14)
-					hdrRightPad := float32(36)
+					hdrLeftTarget := float32(14)
+					hdrRightTarget := float32(36)
 					if batchMode {
-						hdrLeftPad = 36
-						hdrRightPad = 14
+						hdrLeftTarget = 36
+						hdrRightTarget = 14
 					}
-					ui.Row(c).FillWidth().
+					colHdrRow := ui.Row(c).Key("home-col-hdr-" + db.ID).FillWidth()
+					hdrLeftPad, hdrRightPad := hdrLeftTarget, hdrRightTarget
+					if !c.Preferences().ReduceMotion && !c.Instant() {
+						hdrLeftPad = colHdrRow.AnimateTo("pad-l", hdrLeftTarget, design.AnimIndicator)
+						hdrRightPad = colHdrRow.AnimateTo("pad-r", hdrRightTarget, design.AnimIndicator)
+					}
+					colHdrRow.
 						Padding(10, hdrRightPad, 10, hdrLeftPad).
 						Gap(8).
 						AlignItems(ui.Center).
@@ -1789,6 +1853,7 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 						Top(12).
 						Left(12).
 						ZIndex(5).
+						Transition(design.WithMotion(c, design.TransitionOpacity())).
 						Children(func() {
 							design.Checkbox(c, selected,
 								design.WithCheckboxID("home-chk-"+itemKey),
@@ -1831,7 +1896,8 @@ func (a *App) renderCardCornerMoreButton(c *ui.Context, id string, open bool, on
 		Right(9).
 		ZIndex(6).
 		Radius(design.G.MenuRowR).
-		Background(design.Alpha(design.ColorPopover(), 0.92))
+		Background(design.Alpha(design.ColorPopover(), 0.92)).
+		Transition(design.WithMotion(c, design.TransitionOpacity()))
 	design.ApplyShadows(pill, design.ShadowRest())
 
 	pill.Children(func() {
@@ -1995,12 +2061,15 @@ func (a *App) renderHomeListView(
 				(item.Kind == homeItemCollection && a.rowMenuKind == rowMenuCollection && a.rowMenuID == item.Collection.ID)
 
 			row := ui.Row(c).Key("home-list-row-"+rowKey).
+				Role(ui.RoleListItem).
+				Label(item.Title).
 				FillWidth().
 				Height(homeListRowH).
 				Padding(0, 12).
 				Radius(design.G.MenuRowR).
 				AlignItems(ui.Center).
-				Cursor(ui.CursorPointer)
+				Cursor(ui.CursorPointer).
+				Transition(design.WithMotion(c, design.TransitionColors()))
 
 			if i > 0 {
 				row.BorderWidth(0.5, 0, 0, 0).BorderColor(hairline(isLit(i-1) || isLit(i)))
@@ -3085,7 +3154,7 @@ func (a *App) renderHomeBatchMoveDialog(
 									itemEl.Tooltip(row.pathTip)
 								}
 								if isSel && hs.batchMoveScrollToSel {
-									itemEl.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+									itemEl.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
 									hs.batchMoveScrollToSel = false
 								}
 							}
@@ -3216,10 +3285,16 @@ func (hs *homeViewState) putPreviewLRULocked(noteID string, entry *notePreviewEn
 	}
 }
 
+type rawPreviewMark struct {
+	Type  string         `json:"type"`
+	Attrs map[string]any `json:"attrs,omitempty"`
+}
+
 type rawPreviewNode struct {
 	Type    string           `json:"type"`
 	Text    string           `json:"text,omitempty"`
 	Attrs   map[string]any   `json:"attrs,omitempty"`
+	Marks   []rawPreviewMark `json:"marks,omitempty"`
 	Content []rawPreviewNode `json:"content,omitempty"`
 }
 
@@ -3244,26 +3319,27 @@ func collectHomeMiniBlocks(nodes []rawPreviewNode, out *[]miniBlock, firstImg *s
 		}
 		switch n.Type {
 		case "heading":
-			txt := extractMiniInlineText(n)
+			txt, segs := extractMiniInlineContent(n, 44, "")
 			if txt == "" {
 				continue
 			}
 			lvl := miniIntAttr(n.Attrs, "level", 2)
-			*out = append(*out, miniBlock{Kind: miniHeading, Level: lvl, Text: truncateRunes(txt, 44)})
+			*out = append(*out, miniBlock{Kind: miniHeading, Level: lvl, Text: txt, Inlines: segs})
 
 		case "toggleHeading", "toggleBlock":
 			var sumText string
+			var sumSegs []miniInlineSeg
 			for _, ch := range n.Content {
 				if ch.Type == "toggleHeadingSummary" || ch.Type == "toggleBlockSummary" {
-					sumText = extractMiniInlineText(ch)
+					sumText, sumSegs = extractMiniInlineContent(ch, 40, "▸ ")
 				}
 			}
 			if sumText == "" {
-				sumText = extractMiniInlineText(n)
+				sumText, sumSegs = extractMiniInlineContent(n, 40, "▸ ")
 			}
 			if sumText != "" {
 				lvl := miniIntAttr(n.Attrs, "level", 3)
-				*out = append(*out, miniBlock{Kind: miniHeading, Level: lvl, Text: "▸ " + truncateRunes(sumText, 40)})
+				*out = append(*out, miniBlock{Kind: miniHeading, Level: lvl, Text: sumText, Inlines: sumSegs})
 			}
 			for _, ch := range n.Content {
 				if len(*out) >= limit {
@@ -3275,26 +3351,51 @@ func collectHomeMiniBlocks(nodes []rawPreviewNode, out *[]miniBlock, firstImg *s
 			}
 
 		case "paragraph":
-			txt := extractMiniInlineText(n)
+			rawPlain := extractMiniInlineText(n)
+			if rawPlain == "" {
+				continue
+			}
+			if strings.HasPrefix(rawPlain, "$$") && strings.HasSuffix(rawPlain, "$$") && len(rawPlain) > 4 {
+				inner := strings.TrimSpace(rawPlain[2 : len(rawPlain)-2])
+				if inner != "" {
+					*out = append(*out, miniBlock{Kind: miniMath, Text: inner})
+					continue
+				}
+			}
+			txt, segs := extractMiniInlineContent(n, 96, "")
 			if txt == "" {
 				continue
 			}
-			*out = append(*out, miniBlock{Kind: miniParagraph, Text: truncateRunes(txt, 96)})
+			*out = append(*out, miniBlock{Kind: miniParagraph, Text: txt, Inlines: segs})
 
-		case "bulletList", "orderedList":
+		case "bulletList":
 			for idx, li := range n.Content {
 				if len(*out) >= limit || idx >= 3 {
 					break
 				}
-				txt := extractMiniInlineText(li)
+				txt, segs := extractMiniInlineContent(li, 54, "")
 				if txt == "" {
 					continue
 				}
-				prefix := ""
-				if n.Type == "orderedList" {
-					prefix = fmt.Sprintf("%d. ", idx+1)
+				*out = append(*out, miniBlock{Kind: miniBullet, Text: txt, Inlines: segs})
+			}
+
+		case "orderedList":
+			start := miniIntAttr(n.Attrs, "start", 1)
+			for idx, li := range n.Content {
+				if len(*out) >= limit || idx >= 3 {
+					break
 				}
-				*out = append(*out, miniBlock{Kind: miniBullet, Text: prefix + truncateRunes(txt, 54)})
+				txt, segs := extractMiniInlineContent(li, 54, "")
+				if txt == "" {
+					continue
+				}
+				*out = append(*out, miniBlock{
+					Kind:    miniOrdered,
+					Variant: fmt.Sprintf("%d.", start+idx),
+					Text:    txt,
+					Inlines: segs,
+				})
 			}
 
 		case "taskList":
@@ -3302,23 +3403,23 @@ func collectHomeMiniBlocks(nodes []rawPreviewNode, out *[]miniBlock, firstImg *s
 				if len(*out) >= limit || idx >= 3 {
 					break
 				}
-				txt := extractMiniInlineText(ti)
+				txt, segs := extractMiniInlineContent(ti, 50, "")
 				if txt == "" {
 					continue
 				}
 				checked, _ := ti.Attrs["checked"].(bool)
-				*out = append(*out, miniBlock{Kind: miniTask, Checked: checked, Text: truncateRunes(txt, 50)})
+				*out = append(*out, miniBlock{Kind: miniTask, Checked: checked, Text: txt, Inlines: segs})
 			}
 
 		case "blockquote":
-			txt := extractMiniInlineText(n)
+			txt, segs := extractMiniInlineContent(n, 74, "")
 			if txt == "" {
 				continue
 			}
-			*out = append(*out, miniBlock{Kind: miniQuote, Text: truncateRunes(txt, 74)})
+			*out = append(*out, miniBlock{Kind: miniQuote, Text: txt, Inlines: segs})
 
 		case "callout":
-			txt := extractMiniInlineText(n)
+			txt, segs := extractMiniInlineContent(n, 64, "")
 			variant, _ := n.Attrs["variant"].(string)
 			if strings.TrimSpace(variant) == "" {
 				variant = "info"
@@ -3326,11 +3427,16 @@ func collectHomeMiniBlocks(nodes []rawPreviewNode, out *[]miniBlock, firstImg *s
 			if txt == "" {
 				txt = "Note"
 			}
-			*out = append(*out, miniBlock{Kind: miniCallout, Variant: variant, Text: truncateRunes(txt, 64)})
+			*out = append(*out, miniBlock{Kind: miniCallout, Variant: variant, Text: txt, Inlines: segs})
 
 		case "codeBlock":
 			lang, _ := n.Attrs["language"].(string)
-			codeTxt := extractMiniInlineText(n)
+			normLang := tiptap.NormalizeCodeLanguage(lang)
+			codeTxt := extractMiniCodeText(n)
+			if normLang == "mermaid" && strings.TrimSpace(codeTxt) != "" {
+				*out = append(*out, miniBlock{Kind: miniMermaid, Text: strings.TrimSpace(codeTxt)})
+				continue
+			}
 			lines := splitHomeExcerptLines(codeTxt, 2)
 			preview := strings.Join(lines, "\n")
 			if preview == "" {
@@ -3387,7 +3493,7 @@ func collectHomeMiniBlocks(nodes []rawPreviewNode, out *[]miniBlock, firstImg *s
 			latex, _ := n.Attrs["latex"].(string)
 			latex = strings.TrimSpace(latex)
 			if latex != "" {
-				*out = append(*out, miniBlock{Kind: miniMath, Text: truncateRunes(latex, 36)})
+				*out = append(*out, miniBlock{Kind: miniMath, Text: latex})
 			}
 
 		case "moteWhiteboard":
@@ -3396,6 +3502,23 @@ func collectHomeMiniBlocks(nodes []rawPreviewNode, out *[]miniBlock, firstImg *s
 				wbTitle = "Embedded Canvas"
 			}
 			*out = append(*out, miniBlock{Kind: miniWhiteboard, Text: truncateRunes(wbTitle, 28)})
+
+		case "moteAttachment":
+			name, _ := n.Attrs["name"].(string)
+			if strings.TrimSpace(name) == "" {
+				name, _ = n.Attrs["filename"].(string)
+			}
+			if strings.TrimSpace(name) == "" {
+				name = "Attachment"
+			}
+			*out = append(*out, miniBlock{Kind: miniAttachment, Text: truncateRunes(strings.TrimSpace(name), 32)})
+
+		case "moteCollection":
+			colTitle, _ := n.Attrs["title"].(string)
+			if strings.TrimSpace(colTitle) == "" {
+				colTitle = "Collection"
+			}
+			*out = append(*out, miniBlock{Kind: miniCollection, Text: truncateRunes(strings.TrimSpace(colTitle), 28)})
 
 		case "htmlBlock":
 			rawHTML, _ := n.Attrs["html"].(string)
@@ -3456,6 +3579,352 @@ func extractMiniInlineText(n rawPreviewNode) string {
 	return strings.TrimSpace(strings.Join(strings.Fields(b.String()), " "))
 }
 
+func extractMiniCodeText(n rawPreviewNode) string {
+	var b strings.Builder
+	var walk func(node rawPreviewNode)
+	walk = func(node rawPreviewNode) {
+		if node.Type == "text" {
+			b.WriteString(node.Text)
+			return
+		}
+		if node.Type == "hardBreak" {
+			b.WriteByte('\n')
+			return
+		}
+		for _, ch := range node.Content {
+			walk(ch)
+		}
+	}
+	walk(n)
+	return b.String()
+}
+
+func parseMiniRawMarks(marks []rawPreviewMark) (miniMarkBits, string, string) {
+	var bits miniMarkBits
+	var textCol, hlBg string
+	for _, m := range marks {
+		switch m.Type {
+		case "bold":
+			bits |= miniMarkBold
+		case "italic":
+			bits |= miniMarkItalic
+		case "strike":
+			bits |= miniMarkStrike
+		case "underline":
+			bits |= miniMarkUnderline
+		case "code":
+			bits |= miniMarkCode
+		case "link":
+			bits |= miniMarkLink
+		case "textStyle":
+			if c, _ := m.Attrs["color"].(string); strings.TrimSpace(c) != "" {
+				textCol = strings.TrimSpace(c)
+			}
+		case "highlight":
+			if c, _ := m.Attrs["color"].(string); strings.TrimSpace(c) != "" {
+				hlBg = strings.TrimSpace(c)
+			} else {
+				hlBg = "light-yellow"
+			}
+		}
+	}
+	return bits, textCol, hlBg
+}
+
+func miniSegStyleEqual(a, b miniInlineSeg) bool {
+	return a.IsMath == b.IsMath && a.Marks == b.Marks && a.TextColor == b.TextColor && a.HighlightBg == b.HighlightBg
+}
+
+// extractMiniInlineContent extracts both a clean fallback string and structured text/inline-math/marks
+// segments for miniature note previews. Returns nil segs when the node contains neither inline math
+// nor rich marks so unstyled blocks stay on the fast plain ui.Text path.
+func extractMiniInlineContent(n rawPreviewNode, maxRunes int, prefix string) (string, []miniInlineSeg) {
+	var raw []miniInlineSeg
+	appendSeg := func(seg miniInlineSeg) {
+		if seg.Text == "" {
+			return
+		}
+		if !seg.IsMath && len(raw) > 0 && !raw[len(raw)-1].IsMath && miniSegStyleEqual(raw[len(raw)-1], seg) {
+			raw[len(raw)-1].Text += seg.Text
+			return
+		}
+		raw = append(raw, seg)
+	}
+	appendMath := func(latex string) {
+		latex = strings.TrimSpace(latex)
+		if latex == "" {
+			return
+		}
+		raw = append(raw, miniInlineSeg{Text: latex, IsMath: true})
+	}
+
+	var walk func(node rawPreviewNode)
+	walk = func(node rawPreviewNode) {
+		switch node.Type {
+		case "text":
+			bits, tc, hl := parseMiniRawMarks(node.Marks)
+			if bits&miniMarkCode != 0 {
+				// Inline code stays literal (never scan $...$ inside inline code).
+				appendSeg(miniInlineSeg{Text: node.Text, Marks: bits, TextColor: tc, HighlightBg: hl})
+				return
+			}
+			for _, seg := range scanMiniInlineDollarMath(node.Text) {
+				if seg.IsMath {
+					appendMath(seg.Text)
+				} else {
+					appendSeg(miniInlineSeg{Text: seg.Text, Marks: bits, TextColor: tc, HighlightBg: hl})
+				}
+			}
+		case "hardBreak":
+			appendSeg(miniInlineSeg{Text: " "})
+		case "inlineMath":
+			if latex, _ := node.Attrs["latex"].(string); strings.TrimSpace(latex) != "" {
+				appendMath(latex)
+			}
+		case "noteLink":
+			lbl, _ := node.Attrs["label"].(string)
+			if strings.TrimSpace(lbl) == "" {
+				lbl, _ = node.Attrs["rawTarget"].(string)
+			}
+			if strings.TrimSpace(lbl) != "" {
+				appendSeg(miniInlineSeg{Text: strings.TrimSpace(lbl), Marks: miniMarkNoteLink})
+			}
+		default:
+			for i, ch := range node.Content {
+				if i > 0 && (ch.Type == "paragraph" || ch.Type == "heading") && len(raw) > 0 {
+					appendSeg(miniInlineSeg{Text: " "})
+				}
+				walk(ch)
+			}
+		}
+	}
+	walk(n)
+
+	return finalizeMiniInlineSegments(raw, maxRunes, prefix)
+}
+
+func parseMiniPlainWithInlineMath(s string, maxRunes int) (string, []miniInlineSeg) {
+	return finalizeMiniInlineSegments(scanMiniInlineDollarMath(s), maxRunes, "")
+}
+
+func finalizeMiniInlineSegments(raw []miniInlineSeg, maxRunes int, prefix string) (string, []miniInlineSeg) {
+	// Normalize whitespace inside plain segments while preserving boundary spacing around math and marks.
+	norm := make([]miniInlineSeg, 0, len(raw))
+	hasRich := false
+	for _, seg := range raw {
+		if seg.IsMath {
+			if seg.Text != "" {
+				hasRich = true
+				norm = append(norm, seg)
+			}
+			continue
+		}
+		if seg.Marks != 0 || seg.TextColor != "" || seg.HighlightBg != "" {
+			hasRich = true
+		}
+		collapsed := collapseMiniWhitespace(seg.Text)
+		if collapsed == "" {
+			continue
+		}
+		seg.Text = collapsed
+		if len(norm) > 0 && !norm[len(norm)-1].IsMath {
+			prev := norm[len(norm)-1].Text
+			if strings.HasSuffix(prev, " ") && strings.HasPrefix(seg.Text, " ") {
+				seg.Text = seg.Text[1:]
+				if seg.Text == "" {
+					continue
+				}
+			}
+			if miniSegStyleEqual(norm[len(norm)-1], seg) {
+				norm[len(norm)-1].Text += seg.Text
+				continue
+			}
+		}
+		norm = append(norm, seg)
+	}
+	// Trim outer leading/trailing spaces.
+	for len(norm) > 0 && !norm[0].IsMath {
+		norm[0].Text = strings.TrimLeft(norm[0].Text, " ")
+		if norm[0].Text == "" {
+			norm = norm[1:]
+		} else {
+			break
+		}
+	}
+	for len(norm) > 0 && !norm[len(norm)-1].IsMath {
+		norm[len(norm)-1].Text = strings.TrimRight(norm[len(norm)-1].Text, " ")
+		if norm[len(norm)-1].Text == "" {
+			norm = norm[:len(norm)-1]
+		} else {
+			break
+		}
+	}
+	if len(norm) == 0 {
+		return "", nil
+	}
+
+	var plain strings.Builder
+	for _, seg := range norm {
+		plain.WriteString(seg.Text)
+	}
+	plainStr := strings.TrimSpace(plain.String())
+	if plainStr == "" {
+		return "", nil
+	}
+	if !hasRich {
+		if prefix != "" {
+			return prefix + truncateRunes(plainStr, maxRunes), nil
+		}
+		return truncateRunes(plainStr, maxRunes), nil
+	}
+
+	// Truncate structured segments cleanly without ever slicing inside a LaTeX expression.
+	var out []miniInlineSeg
+	if prefix != "" {
+		out = append(out, miniInlineSeg{Text: prefix})
+	}
+	rem := maxRunes
+	truncated := false
+	for _, seg := range norm {
+		if rem <= 0 {
+			truncated = true
+			break
+		}
+		if seg.IsMath {
+			out = append(out, seg)
+			cost := max(2, min(10, utf8.RuneCountInString(seg.Text)/2))
+			rem -= cost
+			continue
+		}
+		rs := []rune(seg.Text)
+		if len(rs) <= rem {
+			out = append(out, seg)
+			rem -= len(rs)
+		} else {
+			cut := strings.TrimRight(string(rs[:rem]), " ")
+			if cut != "" {
+				cp := seg
+				cp.Text = cut + "…"
+				out = append(out, cp)
+			} else {
+				out = append(out, miniInlineSeg{Text: "…"})
+			}
+			truncated = true
+			rem = 0
+			break
+		}
+	}
+	if truncated && len(out) > 0 && out[len(out)-1].IsMath {
+		out = append(out, miniInlineSeg{Text: "…"})
+	}
+	if prefix != "" {
+		return prefix + truncateRunes(plainStr, maxRunes), out
+	}
+	return truncateRunes(plainStr, maxRunes), out
+}
+
+func collapseMiniWhitespace(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	lastSpace := false
+	for _, r := range s {
+		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+			if !lastSpace {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+			continue
+		}
+		lastSpace = false
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// scanMiniInlineDollarMath splits raw text nodes containing unparsed inline $...$ formulas
+// (including "$K $" with a trailing space) while rejecting currency ($100, $100-$200, $5 and $10)
+// and shell variables ($HOME/$USER).
+func scanMiniInlineDollarMath(s string) []miniInlineSeg {
+	if !strings.ContainsRune(s, '$') {
+		if s == "" {
+			return nil
+		}
+		return []miniInlineSeg{{Text: s}}
+	}
+	var out []miniInlineSeg
+	var plain strings.Builder
+	flushPlain := func() {
+		if plain.Len() > 0 {
+			out = append(out, miniInlineSeg{Text: plain.String()})
+			plain.Reset()
+		}
+	}
+	isASCIIAlnum := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+	}
+	isPureCurrency := func(str string) bool {
+		if str == "" {
+			return false
+		}
+		hasDigit := false
+		for i := 0; i < len(str); i++ {
+			ch := str[i]
+			if ch >= '0' && ch <= '9' {
+				hasDigit = true
+			} else if ch != '.' && ch != ',' {
+				return false
+			}
+		}
+		return hasDigit
+	}
+
+	n := len(s)
+	for i := 0; i < n; {
+		if s[i] == '$' && (i == 0 || (s[i-1] != '\\' && !isASCIIAlnum(s[i-1]))) &&
+			i+1 < n && s[i+1] != '$' {
+			closeIdx := -1
+			for j := i + 1; j < n; j++ {
+				if s[j] == '\n' || s[j] == '\r' {
+					break
+				}
+				if s[j] == '\\' {
+					j++
+					continue
+				}
+				if s[j] == '$' {
+					if j > i+1 && !(j+1 < n && (s[j+1] == '$' || isASCIIAlnum(s[j+1]) || s[j+1] == '{')) {
+						closeIdx = j
+					}
+					break
+				}
+			}
+			if closeIdx > i+1 {
+				rawInner := s[i+1 : closeIdx]
+				trimmed := strings.TrimSpace(rawInner)
+				hasEdgeSpace := rawInner[0] == ' ' || rawInner[0] == '\t' || rawInner[len(rawInner)-1] == ' ' || rawInner[len(rawInner)-1] == '\t'
+				valid := trimmed != "" && !isPureCurrency(trimmed)
+				if valid && hasEdgeSpace {
+					if trimmed[0] >= '0' && trimmed[0] <= '9' && strings.ContainsAny(trimmed, " \t") {
+						valid = false
+					} else if strings.ContainsAny(trimmed, " \t") && !strings.ContainsAny(trimmed, `\^_=<>+-*/{}`) {
+						valid = false
+					}
+				}
+				if valid {
+					flushPlain()
+					out = append(out, miniInlineSeg{Text: trimmed, IsMath: true})
+					i = closeIdx + 1
+					continue
+				}
+			}
+		}
+		plain.WriteByte(s[i])
+		i++
+	}
+	flushPlain()
+	return out
+}
+
 func miniIntAttr(attrs map[string]any, key string, fallback int) int {
 	if attrs == nil {
 		return fallback
@@ -3507,6 +3976,315 @@ func calloutHueForVariant(variant string) string {
 	}
 }
 
+type miniTextOpts struct {
+	fontSize   float32
+	lineHeight float32
+	fontWeight int
+	maxLines   int
+	grow       bool
+	compact    bool
+	color      ui.Color
+}
+
+type miniMathObj struct {
+	box    *renderers.MathBox
+	scale  float32
+	ascent float32
+	padX   float32
+}
+
+func resolveMiniTextColor(spec string) (ui.Color, bool) {
+	low := strings.ToLower(strings.TrimSpace(spec))
+	if low == "" {
+		return ui.Color{}, false
+	}
+	if col, ok := theme.TextColor(low); ok {
+		return col, true
+	}
+	for _, fc := range theme.FontColors {
+		if fc.Name == "" {
+			continue
+		}
+		if strings.EqualFold(fmt.Sprintf("#%06x", fc.Hex), low) {
+			if col, ok := theme.TextColor(fc.Name); ok {
+				return col, true
+			}
+		}
+	}
+	if col, ok := parseMiniHexColor(low); ok {
+		return theme.Lift(col, 4.5), true
+	}
+	return ui.Color{}, false
+}
+
+func resolveMiniHighlightColor(spec string) ui.Color {
+	low := strings.ToLower(strings.TrimSpace(spec))
+	if col, ok := theme.BgColor(low); ok {
+		return col
+	}
+	if col, ok := parseMiniHexColor(low); ok {
+		if !theme.Dark() {
+			return col
+		}
+		return theme.Mark(col)
+	}
+	if col, ok := theme.BgColor("light-yellow"); ok {
+		return col
+	}
+	return theme.Selection()
+}
+
+func parseMiniHexColor(s string) (ui.Color, bool) {
+	h := strings.TrimPrefix(strings.TrimSpace(s), "#")
+	if len(h) != 3 && len(h) != 6 {
+		return ui.Color{}, false
+	}
+	var vals [6]uint8
+	for i := 0; i < len(h); i++ {
+		ch := h[i]
+		switch {
+		case '0' <= ch && ch <= '9':
+			vals[i] = ch - '0'
+		case 'a' <= ch && ch <= 'f':
+			vals[i] = ch - 'a' + 10
+		case 'A' <= ch && ch <= 'F':
+			vals[i] = ch - 'A' + 10
+		default:
+			return ui.Color{}, false
+		}
+	}
+	if len(h) == 3 {
+		return ui.Color{R: vals[0] * 17, G: vals[1] * 17, B: vals[2] * 17, A: 255}, true
+	}
+	return ui.Color{R: vals[0]<<4 | vals[1], G: vals[2]<<4 | vals[3], B: vals[4]<<4 | vals[5], A: 255}, true
+}
+
+func (a *App) renderMiniTextBlock(c *ui.Context, key, plain string, inlines []miniInlineSeg, opts miniTextOpts) {
+	if len(inlines) == 0 {
+		t := ui.Text(c, plain)
+		if key != "" {
+			t.Key(key)
+		}
+		if opts.maxLines == 1 {
+			t.SingleLine()
+		} else if opts.maxLines > 1 {
+			t.MaxLines(opts.maxLines)
+		}
+		if opts.grow {
+			t.Grow(1).MinWidth(0)
+		}
+		t.Font(theme.UIFamily()).FontSize(opts.fontSize)
+		if opts.fontWeight > 0 {
+			t.FontWeight(opts.fontWeight)
+		}
+		if opts.lineHeight > 0 {
+			t.FixedLineHeight(opts.lineHeight)
+		}
+		t.TextColor(opts.color)
+		return
+	}
+
+	spans := make([]ui.Span, 0, len(inlines))
+	mathObjs := make(map[int]miniMathObj, 4)
+	runeOff := 0
+	maxObjW := float32(170)
+	if opts.compact {
+		maxObjW = 105
+	}
+	mathFontSize := opts.fontSize * 1.06
+	for _, seg := range inlines {
+		if !seg.IsMath {
+			if seg.Text == "" {
+				continue
+			}
+			sp := ui.Span{Text: seg.Text}
+			if seg.Marks&miniMarkBold != 0 {
+				sp.Weight = 600
+				if seg.TextColor == "" && seg.Marks&(miniMarkLink|miniMarkNoteLink|miniMarkCode) == 0 {
+					sp.Color = design.Alpha(design.ColorForeground(), 0.90)
+				}
+			}
+			if seg.Marks&miniMarkItalic != 0 {
+				sp.Italic = true
+			}
+			if seg.Marks&miniMarkStrike != 0 {
+				sp.Strikethrough = true
+			}
+			if seg.Marks&miniMarkUnderline != 0 {
+				sp.Underline = true
+			}
+			if seg.Marks&miniMarkCode != 0 {
+				sp.Font = theme.MonoFamily()
+				sp.Size = max(7.5, opts.fontSize-0.5)
+				sp.Color = theme.CodeText()
+				sp.Background = theme.CodeBg()
+				sp.Radius = 2.5
+				sp.PaddingX = 2.5
+			}
+			if seg.Marks&miniMarkLink != 0 {
+				sp.Color = design.ColorBrandAccent()
+				sp.Underline = true
+			}
+			if seg.Marks&miniMarkNoteLink != 0 {
+				sp.Color = design.ColorBrandAccent()
+				sp.Background = design.Alpha(design.ColorBrandAccent(), 0.08)
+				sp.Radius = 2.5
+				sp.PaddingX = 2
+			}
+			if seg.TextColor != "" {
+				if col, ok := resolveMiniTextColor(seg.TextColor); ok {
+					sp.Color = col
+				}
+			}
+			if seg.HighlightBg != "" {
+				sp.Background = resolveMiniHighlightColor(seg.HighlightBg)
+				sp.Radius = 2
+				sp.PaddingX = 1.5
+			}
+			spans = append(spans, sp)
+			runeOff += utf8.RuneCountInString(seg.Text)
+			continue
+		}
+		box := a.renderer.LayoutMathCached(seg.Text, mathFontSize, false)
+		if box == nil || box.Width <= 0 {
+			continue
+		}
+		const padX float32 = 1.5
+		scale := float32(1)
+		if box.Width > maxObjW-2*padX {
+			scale = max(0.55, (maxObjW-2*padX)/box.Width)
+		}
+		objW := max(float32(5), min(maxObjW, box.Width*scale+2*padX))
+		objH := max(opts.fontSize*0.72, box.Ascent*scale+0.5)
+		objD := max(float32(1.5), box.Descent*scale+0.5)
+		mathObjs[runeOff] = miniMathObj{
+			box:    box,
+			scale:  scale,
+			ascent: objH,
+			padX:   padX,
+		}
+		spans = append(spans, ui.Span{
+			Text:          "\uFFFC",
+			ObjectWidth:   objW,
+			ObjectHeight:  objH,
+			ObjectDescent: objD,
+		})
+		runeOff++
+	}
+	if len(spans) == 0 {
+		return
+	}
+
+	rt := ui.RichText(c, spans...)
+	if key != "" {
+		rt.Key(key)
+	}
+	if opts.maxLines == 1 {
+		rt.SingleLine()
+	} else if opts.maxLines > 1 {
+		rt.MaxLines(opts.maxLines)
+	}
+	if opts.grow {
+		rt.Grow(1).MinWidth(0)
+	}
+	rt.Font(theme.UIFamily()).FontSize(opts.fontSize)
+	if opts.fontWeight > 0 {
+		rt.FontWeight(opts.fontWeight)
+	}
+	if opts.lineHeight > 0 && opts.fontSize > 0 {
+		rt.LineHeight(opts.lineHeight / opts.fontSize)
+	}
+	ink := opts.color
+	rt.TextColor(ink)
+	if len(mathObjs) > 0 {
+		rt.DrawObjects(func(p *ui.Painter, at int, r ui.Rect) {
+			obj, ok := mathObjs[at]
+			if !ok || obj.box == nil {
+				return
+			}
+			drawX := r.X + obj.padX
+			baselineY := r.Y + obj.ascent
+			p.Clip(r, 0, func() {
+				if obj.scale != 1 {
+					p.Transform(ui.Scaling(obj.scale, obj.scale), drawX, baselineY, func() {
+						renderers.PaintMathBox(p, obj.box, drawX, baselineY, ink)
+					})
+				} else {
+					renderers.PaintMathBox(p, obj.box, drawX, baselineY, ink)
+				}
+			})
+		})
+	}
+}
+
+func (a *App) renderMiniMathBlock(c *ui.Context, key, latex string, compact bool) {
+	baseFontSize := float32(11.5)
+	padX, padY := float32(8), float32(5)
+	minH, maxH := float32(22), float32(46)
+	estW := float32(220)
+	if compact {
+		baseFontSize = 9.5
+		padX, padY = 5, 3
+		minH, maxH = 17, 30
+		estW = 130
+	}
+
+	box := a.renderer.LayoutMathCached(latex, baseFontSize, true)
+	frame := ui.Box(c).Key(key).
+		FillWidth().
+		Shrink(0).
+		Radius(4).
+		Background(design.Alpha(design.ColorMuted(), 0.55)).
+		Clip()
+
+	frameW := frame.Bounds().W
+	if frameW <= 0 {
+		frameW = estW
+	}
+	estAvailW := max(float32(24), frameW-2*padX)
+	estScale := float32(1)
+	if box != nil && box.Width > estAvailW && box.Width > 0 {
+		estScale = max(0.45, estAvailW/box.Width)
+	}
+	frameH := minH
+	if box != nil {
+		frameH = clampF32(box.Height()*estScale+2*padY, minH, maxH)
+	}
+	frame.Height(frameH)
+
+	ink := design.ColorForeground()
+	frame.Draw(func(p *ui.Painter, r ui.Rect) {
+		if box == nil || r.W <= 2 || r.H <= 2 {
+			return
+		}
+		availW := max(float32(1), r.W-2*padX)
+		availH := max(float32(1), r.H-2*padY)
+		scale := float32(1)
+		if box.Width > availW && box.Width > 0 {
+			scale = min(scale, availW/box.Width)
+		}
+		if box.Height() > availH && box.Height() > 0 {
+			scale = min(scale, availH/box.Height())
+		}
+		if scale < 0.42 {
+			scale = 0.42
+		}
+		drawW := box.Width * scale
+		drawH := box.Height() * scale
+		drawX := r.X + padX + max(float32(0), (availW-drawW)/2)
+		baselineY := r.Y + padY + (availH-drawH)/2 + box.Ascent*scale
+		p.Clip(r, 4, func() {
+			if scale != 1 {
+				p.Transform(ui.Scaling(scale, scale), drawX, baselineY, func() {
+					renderers.PaintMathBox(p, box, drawX, baselineY, ink)
+				})
+			} else {
+				renderers.PaintMathBox(p, box, drawX, baselineY, ink)
+			}
+		})
+	})
+}
+
 func (a *App) renderMiniNoteBlocks(
 	c *ui.Context,
 	keyPrefix string,
@@ -3533,39 +4311,61 @@ func (a *App) renderMiniNoteBlocks(
 			if b.Level >= 3 {
 				fs = bodySize + 0.5
 			}
-			ui.Text(c, b.Text).Key(k).
-				SingleLine().
-				Font(theme.UIFamily()).
-				FontSize(fs).
-				FontWeight(600).
-				FixedLineHeight(fs * 1.35).
-				TextColor(design.Alpha(design.ColorForeground(), 0.92))
+			a.renderMiniTextBlock(c, k, b.Text, b.Inlines, miniTextOpts{
+				fontSize:   fs,
+				lineHeight: fs * 1.35,
+				fontWeight: 600,
+				maxLines:   1,
+				compact:    compact,
+				color:      design.Alpha(design.ColorForeground(), 0.92),
+			})
 			shown++
 
 		case miniParagraph:
 			txt := b.Text
-			if compact {
+			if compact && len(b.Inlines) == 0 {
 				txt = truncateRunes(txt, 72)
 			}
-			ui.Text(c, txt).Key(k).
-				MaxLines(2).
-				Font(theme.UIFamily()).
-				FontSize(bodySize).
-				FixedLineHeight(bodySize * 1.48).
-				TextColor(design.ColorMutedForeground())
+			a.renderMiniTextBlock(c, k, txt, b.Inlines, miniTextOpts{
+				fontSize:   bodySize,
+				lineHeight: bodySize * 1.48,
+				maxLines:   2,
+				compact:    compact,
+				color:      design.ColorMutedForeground(),
+			})
 			shown++
 
 		case miniBullet:
 			ui.Row(c).Key(k).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
 				ui.Box(c).Size(3, 3).Radius(1.5).Background(theme.TextPlaceholder()).Shrink(0)
-				ui.Text(c, b.Text).
+				a.renderMiniTextBlock(c, "", b.Text, b.Inlines, miniTextOpts{
+					fontSize:   bodySize - 0.5,
+					lineHeight: (bodySize - 0.5) * 1.4,
+					maxLines:   1,
+					grow:       true,
+					compact:    compact,
+					color:      design.ColorMutedForeground(),
+				})
+			})
+			shown++
+
+		case miniOrdered:
+			ui.Row(c).Key(k).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, b.Variant).
 					SingleLine().
-					Grow(1).
-					MinWidth(0).
+					Shrink(0).
 					Font(theme.UIFamily()).
 					FontSize(bodySize - 0.5).
 					FixedLineHeight((bodySize - 0.5) * 1.4).
-					TextColor(design.ColorMutedForeground())
+					TextColor(design.ColorPlaceholder())
+				a.renderMiniTextBlock(c, "", b.Text, b.Inlines, miniTextOpts{
+					fontSize:   bodySize - 0.5,
+					lineHeight: (bodySize - 0.5) * 1.4,
+					maxLines:   1,
+					grow:       true,
+					compact:    compact,
+					color:      design.ColorMutedForeground(),
+				})
 			})
 			shown++
 
@@ -3583,28 +4383,28 @@ func (a *App) renderMiniNoteBlocks(
 				if b.Checked {
 					txtCol = theme.TodoDone()
 				}
-				ui.Text(c, b.Text).
-					SingleLine().
-					Grow(1).
-					MinWidth(0).
-					Font(theme.UIFamily()).
-					FontSize(bodySize - 0.5).
-					FixedLineHeight((bodySize - 0.5) * 1.4).
-					TextColor(txtCol)
+				a.renderMiniTextBlock(c, "", b.Text, b.Inlines, miniTextOpts{
+					fontSize:   bodySize - 0.5,
+					lineHeight: (bodySize - 0.5) * 1.4,
+					maxLines:   1,
+					grow:       true,
+					compact:    compact,
+					color:      txtCol,
+				})
 			})
 			shown++
 
 		case miniQuote:
 			ui.Row(c).Key(k).FillWidth().Gap(6).AlignItems(ui.Stretch).Padding(1, 0).Children(func() {
 				ui.Box(c).Width(2).Radius(1).Background(theme.QuoteBar()).Shrink(0)
-				ui.Text(c, b.Text).
-					SingleLine().
-					Grow(1).
-					MinWidth(0).
-					Font(theme.UIFamily()).
-					FontSize(bodySize - 0.5).
-					FixedLineHeight((bodySize - 0.5) * 1.4).
-					TextColor(design.ColorMutedForeground())
+				a.renderMiniTextBlock(c, "", b.Text, b.Inlines, miniTextOpts{
+					fontSize:   bodySize - 0.5,
+					lineHeight: (bodySize - 0.5) * 1.4,
+					maxLines:   1,
+					grow:       true,
+					compact:    compact,
+					color:      design.ColorMutedForeground(),
+				})
 			})
 			shown++
 
@@ -3625,14 +4425,14 @@ func (a *App) renderMiniNoteBlocks(
 			ui.Row(c).Key(k).FillWidth().Padding(4, 6).Gap(5).Radius(5).
 				Background(bg).Border(0.5, borderCol).AlignItems(ui.Center).Children(func() {
 				ui.Box(c).Size(2.5, 10).Radius(1.25).Background(accentCol).Shrink(0)
-				ui.Text(c, b.Text).
-					SingleLine().
-					Grow(1).
-					MinWidth(0).
-					Font(theme.UIFamily()).
-					FontSize(bodySize - 0.5).
-					FixedLineHeight((bodySize - 0.5) * 1.35).
-					TextColor(design.ColorForeground())
+				a.renderMiniTextBlock(c, "", b.Text, b.Inlines, miniTextOpts{
+					fontSize:   bodySize - 0.5,
+					lineHeight: (bodySize - 0.5) * 1.35,
+					maxLines:   1,
+					grow:       true,
+					compact:    compact,
+					color:      design.ColorForeground(),
+				})
 			})
 			shown++
 
@@ -3648,13 +4448,63 @@ func (a *App) renderMiniNoteBlocks(
 			})
 			shown++
 
-		case miniTable:
-			if compact {
+		case miniMermaid:
+			layout := a.renderer.LayoutMermaidCached(b.Text)
+			if layout == nil || layout.Diagram.Error != "" || layout.Width <= 0 || layout.Height <= 0 {
+				lines := splitHomeExcerptLines(b.Text, 2)
+				ui.Column(c).Key(k).FillWidth().Padding(4, 6).Radius(5).
+					Background(theme.CodeBg()).Border(0.5, theme.CodeBorder()).Children(func() {
+					ui.Text(c, truncateRunes(strings.Join(lines, "\n"), 64)).
+						MaxLines(2).
+						Font(theme.MonoFamily()).
+						FontSize(8).
+						FixedLineHeight(11).
+						TextColor(theme.CodeText())
+				})
+				shown++
 				continue
 			}
+			diagH := float32(52)
+			pad := float32(5)
+			if compact {
+				diagH = 34
+				pad = 3
+			}
+			dark := theme.Dark()
+			ui.Box(c).Key(k).FillWidth().Height(diagH).Radius(5).
+				Background(design.Alpha(design.ColorMuted(), 0.45)).
+				Border(0.5, design.ColorBorder()).
+				Clip().
+				Draw(func(p *ui.Painter, r ui.Rect) {
+					availW := max(1, r.W-2*pad)
+					availH := max(1, r.H-2*pad)
+					scale := min(availW/layout.Width, availH/layout.Height)
+					if scale > 1 {
+						scale = 1
+					}
+					dw := layout.Width * scale
+					dh := layout.Height * scale
+					dst := ui.Rect{
+						X: r.X + pad + (availW-dw)/2,
+						Y: r.Y + pad + (availH-dh)/2,
+						W: dw,
+						H: dh,
+					}
+					p.Clip(r, 5, func() {
+						renderers.PaintMermaidLayout(p, dst, dark, layout)
+					})
+				})
+			shown++
+
+		case miniTable:
 			rows := max(b.TableRows, 2)
 			cols := max(b.TableCols, 2)
-			tableH := float32(rows)*12 + 2
+			rowUnit := float32(12)
+			if compact {
+				rows = min(rows, 2)
+				rowUnit = 10
+			}
+			tableH := float32(rows)*rowUnit + 2
 			cells := b.TableCells
 			hdrFill := theme.TableHeader()
 			ruleCol := theme.TableLine()
@@ -3684,28 +4534,22 @@ func (a *App) renderMiniNoteBlocks(
 							if ri == 0 {
 								col = hdrInk
 							}
-							p.Text(r.X+float32(ci)*colW+4, r.Y+float32(ri)*rowH+2, val, 7.5, col)
+							p.Text(r.X+float32(ci)*colW+4, r.Y+float32(ri)*rowH+1.5, val, 7.2, col)
 						}
 					}
 				})
 			shown++
 
 		case miniImage:
+			imgH := float32(54)
 			if compact {
-				continue
+				imgH = 30
 			}
-			a.renderMiniImageThumb(c, k, b.BlobHash, 54)
+			a.renderMiniImageThumb(c, k, b.BlobHash, imgH)
 			shown++
 
 		case miniMath:
-			ui.Row(c).Key(k).FillWidth().Padding(3, 6).Radius(4).
-				Background(design.ColorMuted()).Justify(ui.Center).Children(func() {
-				ui.Text(c, b.Text).
-					SingleLine().
-					Font(theme.MonoFamily()).
-					FontSize(8.5).
-					TextColor(design.ColorMutedForeground())
-			})
+			a.renderMiniMathBlock(c, k, b.Text, compact)
 			shown++
 
 		case miniWhiteboard:
@@ -3719,6 +4563,37 @@ func (a *App) renderMiniNoteBlocks(
 					Font(theme.UIFamily()).
 					FontSize(8.5).
 					TextColor(design.ColorMutedForeground())
+			})
+			shown++
+
+		case miniAttachment:
+			ui.Row(c).Key(k).FillWidth().Padding(3, 6).Gap(4).Radius(4).
+				Background(design.ColorMuted()).Border(0.5, design.ColorBorder()).AlignItems(ui.Center).Children(func() {
+				design.Icon(c, "paperclip", 9, design.ColorMutedForeground())
+				ui.Text(c, b.Text).
+					SingleLine().
+					Grow(1).
+					MinWidth(0).
+					Font(theme.UIFamily()).
+					FontSize(8.5).
+					TextColor(design.ColorMutedForeground())
+			})
+			shown++
+
+		case miniCollection:
+			ui.Row(c).Key(k).FillWidth().Padding(3.5, 6).Gap(4).Radius(5).
+				Background(design.Alpha(design.ColorBrandAccent(), 0.08)).
+				Border(0.5, design.Alpha(design.ColorBrandAccent(), 0.22)).
+				AlignItems(ui.Center).Children(func() {
+				design.Icon(c, "layers", 9, design.ColorBrandAccent())
+				ui.Text(c, b.Text).
+					SingleLine().
+					Grow(1).
+					MinWidth(0).
+					Font(theme.UIFamily()).
+					FontSize(8.5).
+					FontWeight(500).
+					TextColor(design.ColorForeground())
 			})
 			shown++
 

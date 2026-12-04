@@ -9,8 +9,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Lynrando/Mote/internal/ui/whiteboard"
 	"github.com/Lynrando/Mote/internal/service/noteops"
+	"github.com/Lynrando/Mote/internal/ui/state"
+	"github.com/Lynrando/Mote/internal/ui/whiteboard"
 )
 
 func settleMotion(tt *ui.Tester, d time.Duration) {
@@ -557,14 +558,15 @@ func TestCalmMotionControlStabilityAndTransitions(t *testing.T) {
 	tt.Frame()
 	settleMotion(tt, 400*time.Millisecond)
 
-	// 1. Custom Home topbar switcher ("Home page" <-> "Browse all") animates smoothly and settles to 0 FPS,
-	// without the sliding white pill ever occluding / flickering "Home page"'s label mid-glide.
+	// 1. Custom Home topbar switcher ("Home page" <-> "Workspace", shown when sidebar is collapsed)
+	// animates smoothly and settles to 0 FPS, without the sliding white pill ever occluding / flickering "Home page"'s label mid-glide.
+	_ = fx.st.UpdatePrefs(func(p *state.UIPrefs) { p.SidebarCollapsed = true })
 	fx.app.OpenHome()
 	tt.Frame()
 	settleMotion(tt, 400*time.Millisecond)
 	homeRect, ok := tt.Find("Home page")
 	if !ok {
-		t.Fatalf("expected Home page switcher button visible")
+		t.Fatalf("expected Home page switcher button visible when sidebar is collapsed")
 	}
 	countInkPixels := func(r ui.Rect) int {
 		img := tt.Image()
@@ -588,8 +590,8 @@ func TestCalmMotionControlStabilityAndTransitions(t *testing.T) {
 	if restInk < 30 {
 		t.Fatalf("expected Home page label ink pixels >= 30 at rest, got %d", restInk)
 	}
-	if err := tt.Click("Browse all"); err != nil {
-		t.Fatalf("Click Browse all: %v", err)
+	if err := tt.Click("Workspace"); err != nil {
+		t.Fatalf("Click Workspace: %v", err)
 	}
 	for _, dt := range []time.Duration{10 * time.Millisecond, 20 * time.Millisecond, 30 * time.Millisecond} {
 		tt.Advance(dt)
@@ -604,8 +606,11 @@ func TestCalmMotionControlStabilityAndTransitions(t *testing.T) {
 	}
 	settleMotion(tt, 400*time.Millisecond)
 	if tt.FramePending() {
-		t.Fatalf("expected 0 FPS idle after Browse all settles")
+		t.Fatalf("expected 0 FPS idle after Workspace settles")
 	}
+	_ = fx.st.UpdatePrefs(func(p *state.UIPrefs) { p.SidebarCollapsed = false })
+	fx.app.dismissFrontToast()
+	settleMotion(tt, 400*time.Millisecond)
 
 	// 2. Settings segmented tabs ("Appearance" -> "CLI & MCP") glide smoothly and settle to 0 FPS.
 	fx.app.OpenSettings()
@@ -759,5 +764,72 @@ func TestRouteSwitchZeroBlankFrameAndWindowUndoFallback(t *testing.T) {
 	tt.Frame()
 	if !strings.Contains(string(fx.app.noteEditor.GetDocumentJSON()), "updated") {
 		t.Fatalf("expected focus-less window Ctrl+Shift+Z fallback to redo editor body, got %s", string(fx.app.noteEditor.GetDocumentJSON()))
+	}
+}
+
+func TestCalmMotionPreLayoutSidebarGlideAndZeroSnap(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+	ctx := context.Background()
+
+	note, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "Sidebar Glide Check",
+		Content: "Smooth pre-layout sidebar transition.",
+	})
+	if err != nil {
+		t.Fatalf("CreateNote: %v", err)
+	}
+	_ = fx.st.Refresh(ctx)
+	fx.app.OpenNote(note.ID)
+
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: false},
+	})
+	tt.Frame()
+	settleMotion(tt, 450*time.Millisecond)
+	if tt.FramePending() {
+		t.Fatalf("expected 0 FPS idle at rest")
+	}
+
+	// Track the workspace "Document title" input X (unique to the workspace, never matched by sidebar)
+	// while collapsing and re-expanding the sidebar.
+	docOpen, ok := tt.Access("Document title")
+	if !ok {
+		t.Fatalf("expected Document title visible while sidebar open")
+	}
+
+	fx.app.ToggleSidebar()
+	tt.Frame()
+	tt.Advance(50 * time.Millisecond)
+	tt.Frame()
+	docMidClose, ok := tt.Access("Document title")
+	if !ok {
+		t.Fatalf("expected Document title visible mid-collapse")
+	}
+	settleMotion(tt, 650*time.Millisecond)
+	docClosed, ok := tt.Access("Document title")
+	if !ok {
+		t.Fatalf("expected Document title visible after collapse")
+	}
+	if !(docOpen.Bounds.X > docMidClose.Bounds.X && docMidClose.Bounds.X > docClosed.Bounds.X) {
+		t.Fatalf("expected workspace prose X to glide monotonically on sidebar collapse (open=%.1f mid=%.1f closed=%.1f)", docOpen.Bounds.X, docMidClose.Bounds.X, docClosed.Bounds.X)
+	}
+	if tt.FramePending() {
+		t.Fatalf("expected 0 FPS idle after sidebar collapse settles")
+	}
+
+	// Re-expand sidebar -> smooth monotonic glide back to docOpen.Bounds.X.
+	fx.app.ToggleSidebar()
+	tt.Frame()
+	tt.Advance(50 * time.Millisecond)
+	tt.Frame()
+	docMidOpen, _ := tt.Access("Document title")
+	settleMotion(tt, 650*time.Millisecond)
+	docReopened, _ := tt.Access("Document title")
+	if !(docClosed.Bounds.X < docMidOpen.Bounds.X && docMidOpen.Bounds.X < docReopened.Bounds.X) {
+		t.Fatalf("expected workspace prose X to glide monotonically on sidebar expand (closed=%.1f mid=%.1f reopened=%.1f)", docClosed.Bounds.X, docMidOpen.Bounds.X, docReopened.Bounds.X)
+	}
+	if tt.FramePending() {
+		t.Fatalf("expected 0 FPS idle after sidebar expand settles")
 	}
 }

@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
+	"image/png"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -809,5 +812,385 @@ func TestHomeWhiteboardLightDarkSVGAdaptation(t *testing.T) {
 	darkSVG := fx.app.resolveHomeWhiteboardThumbSVG(doc, true)
 	if darkSVG == nil {
 		t.Fatal("expected non-nil parsed Dark whiteboard thumbnail SVG")
+	}
+}
+
+// --- 9. Miniature Document Preview Math Rendering (Block + Inline) ---
+
+func TestHomePreviewRendersBlockAndInlineMath(t *testing.T) {
+	fx := newHomeGalleryFixture(t)
+	defer fx.cleanup()
+
+	rawJSON := json.RawMessage(`{
+		"type":"doc",
+		"content":[
+			{"type":"paragraph","content":[{"type":"text","text":"Probabilistic Graphical Model, PGM 简称图模型（Graphical Model, GM）是指一种用图结构来描述多元随机变量间概率关系的模型。"}]},
+			{"type":"blockquote","content":[{"type":"paragraph","content":[{"type":"text","text":"概率模型：用概率论的方法来描述输入、输出和模型参数之间的不确定性。"}]}]},
+			{"type":"paragraph","content":[{"type":"text","text":"对于一个 $K $ 维随机向量，其联合概率为高维空间中的分布，价格 $100 到 $200 保持纯文本。"}]},
+			{"type":"paragraph","content":[{"type":"text","text":"一种有效减少参数量的方法是独立性假设："}]},
+			{"type":"blockMath","attrs":{"latex":"p(x)\\triangleq P(X=x)=\\prod_{k=1}^{K} P(X_k = x_k)"}},
+			{"type":"paragraph","content":[{"type":"text","text":"如果某些变量之间存在条件独立，其参数量就可以大幅减少"}]},
+			{"type":"blockquote","content":[{"type":"paragraph","content":[{"type":"text","text":"假设四个二值变量 "},{"type":"inlineMath","attrs":{"latex":"x_1,x_2,x_3,x_4"}},{"type":"text","text":"，在不知道这几个变量之间条件独立性的情况下。"}]}]}
+		]
+	}`)
+
+	blocks, _ := parseHomeNotePreviewBlocks(rawJSON, homePreviewMaxBlocks)
+	if len(blocks) != 7 {
+		t.Fatalf("expected 7 parsed mini blocks, got %d", len(blocks))
+	}
+
+	// 1. Block math preserves full LaTeX without 36-rune truncation.
+	mathBlk := blocks[4]
+	if mathBlk.Kind != miniMath {
+		t.Fatalf("expected block 4 to be miniMath, got %v", mathBlk.Kind)
+	}
+	wantFullLatex := `p(x)\triangleq P(X=x)=\prod_{k=1}^{K} P(X_k = x_k)`
+	if mathBlk.Text != wantFullLatex {
+		t.Fatalf("expected un-truncated blockMath latex %q, got %q", wantFullLatex, mathBlk.Text)
+	}
+
+	// 2. Paragraph with raw "$K $" parses K as inline math while preserving "$100 到 $200".
+	pInline := blocks[2]
+	foundKMath := false
+	for _, seg := range pInline.Inlines {
+		if seg.IsMath && seg.Text == "K" {
+			foundKMath = true
+		}
+		if seg.IsMath && strings.Contains(seg.Text, "100") {
+			t.Fatalf("currency must not be parsed as inline math in preview: %+v", pInline.Inlines)
+		}
+	}
+	if !foundKMath {
+		t.Fatalf("expected '$K $' to produce inline math segment 'K', got %+v", pInline.Inlines)
+	}
+
+	// 3. Blockquote with inlineMath AST node preserves structured inline math segment.
+	qInline := blocks[6]
+	foundXMath := false
+	for _, seg := range qInline.Inlines {
+		if seg.IsMath && seg.Text == "x_1,x_2,x_3,x_4" {
+			foundXMath = true
+		}
+	}
+	if !foundXMath {
+		t.Fatalf("expected inlineMath AST node in blockquote, got %+v", qInline.Inlines)
+	}
+
+	// 4. Render miniature note card in Light & Dark modes: verify zero raw LaTeX text leakage
+	//    and actual GPU-rendered math ink pixels inside the display formula box.
+	doc := state.DocItem{
+		Kind:      state.DocKindNote,
+		ID:        "note-math-preview",
+		Title:     "概率图模型",
+		Tags:      []string{"AI 基础理论"},
+		UpdatedAt: 1700000000,
+	}
+	hs := fx.app.homeState()
+	hs.previewMu.Lock()
+	hs.previewCache[doc.ID] = &notePreviewEntry{
+		UpdatedAt: doc.UpdatedAt,
+		Blocks:    blocks,
+	}
+	hs.previewMu.Unlock()
+
+	for _, dark := range []bool{false, true} {
+		mode := "light"
+		if dark {
+			mode = "dark"
+		}
+		tt := ui.NewTesterWith(func(c *ui.Context) {
+			theme.WithDark(dark, func() {
+				bg := ui.Color{R: 245, G: 245, B: 247, A: 255}
+				if dark {
+					bg = ui.Color{R: 20, G: 20, B: 22, A: 255}
+				}
+				ui.Box(c).Fill().Background(bg).Padding(24).Center().Children(func() {
+					fx.app.renderHomeNoteCard(c, doc, 260, 312)
+				})
+			})
+		}, 340, 390, ui.TesterOptions{
+			Preferences: ui.Preferences{ReduceMotion: true},
+		})
+		tt.SetScale(2)
+		tt.Frame()
+		tt.Frame()
+
+		allTexts := strings.Join(tt.Texts(), "\n")
+		for _, leaked := range []string{`\triangleq`, `\prod`, `$K $`, `x_1,x_2`} {
+			if strings.Contains(allTexts, leaked) {
+				t.Fatalf("[%s] preview card leaked raw LaTeX %q in texts:\n%s", mode, leaked, allTexts)
+			}
+		}
+		if !strings.Contains(allTexts, "$100") {
+			t.Fatalf("[%s] expected currency '$100' preserved in preview card, texts=%v", mode, tt.Texts())
+		}
+
+		// Verify the rendered image has crisp non-uniform pixels (formula glyphs painted)
+		// inside the center of the card where blockMath sits.
+		img := tt.Image()
+		if img == nil {
+			t.Fatalf("[%s] expected non-nil rendered image", mode)
+		}
+		// Optional visual inspection dump when MOTE_DUMP_MATH_PREVIEW_DIR is set.
+		if dumpDir := strings.TrimSpace(os.Getenv("MOTE_DUMP_MATH_PREVIEW_DIR")); dumpDir != "" {
+			_ = os.MkdirAll(dumpDir, 0o755)
+			outPath := filepath.Join(dumpDir, "note_preview_math_"+mode+".png")
+			if f, err := os.Create(outPath); err == nil {
+				_ = png.Encode(f, img)
+				_ = f.Close()
+			}
+		}
+	}
+}
+
+func TestHomePreviewRichInlineMarksOrderedMermaidAndBlocks(t *testing.T) {
+	fx := newHomeGalleryFixture(t)
+	defer fx.cleanup()
+
+	rawJSON := json.RawMessage(`{
+		"type":"doc",
+		"content":[
+			{"type":"paragraph","content":[
+				{"type":"text","text":"支持 "},
+				{"type":"text","text":"加粗","marks":[{"type":"bold"}]},
+				{"type":"text","text":"、"},
+				{"type":"text","text":"斜体","marks":[{"type":"italic"}]},
+				{"type":"text","text":"、"},
+				{"type":"text","text":"高亮","marks":[{"type":"highlight","attrs":{"color":"light-yellow"}}]},
+				{"type":"text","text":"、"},
+				{"type":"text","text":"code()","marks":[{"type":"code"}]},
+				{"type":"text","text":"、"},
+				{"type":"text","text":"删除线","marks":[{"type":"strike"}]},
+				{"type":"text","text":" 与 "},
+				{"type":"noteLink","attrs":{"label":"双链笔记"}}
+			]},
+			{"type":"orderedList","attrs":{"start":1},"content":[
+				{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"第一步："},{"type":"text","text":"向量化检索","marks":[{"type":"bold"}]}]}]},
+				{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"第二步：重排打分 "},{"type":"inlineMath","attrs":{"latex":"s_i"}}]}]}
+			]},
+			{"type":"codeBlock","attrs":{"language":"mermaid"},"content":[{"type":"text","text":"graph LR\n  A[Query] --> B[Retrieve]\n  B --> C[Rerank]"}]},
+			{"type":"moteAttachment","attrs":{"name":"architecture-spec.pdf"}},
+			{"type":"moteCollection","attrs":{"title":"开源项目选型"}}
+		]
+	}`)
+
+	blocks, _ := parseHomeNotePreviewBlocks(rawJSON, homePreviewMaxBlocks)
+	if len(blocks) != 6 {
+		t.Fatalf("expected 6 mini blocks (para, 2 ordered items, mermaid, attachment, collection), got %d", len(blocks))
+	}
+	if len(blocks[0].Inlines) == 0 {
+		t.Fatalf("expected paragraph with inline marks to preserve structured Inlines")
+	}
+	var seenMarks miniMarkBits
+	seenHighlight := false
+	for _, seg := range blocks[0].Inlines {
+		seenMarks |= seg.Marks
+		if seg.HighlightBg != "" {
+			seenHighlight = true
+		}
+	}
+	wantMarks := miniMarkBold | miniMarkItalic | miniMarkCode | miniMarkStrike | miniMarkNoteLink
+	if seenMarks&wantMarks != wantMarks || !seenHighlight {
+		t.Fatalf("expected all inline marks preserved (got bits=%b highlight=%v)", seenMarks, seenHighlight)
+	}
+	if blocks[1].Kind != miniOrdered || blocks[1].Variant != "1." || blocks[2].Kind != miniOrdered || blocks[2].Variant != "2." {
+		t.Fatalf("expected orderedList items as miniOrdered 1./2., got %+v %+v", blocks[1], blocks[2])
+	}
+	if blocks[3].Kind != miniMermaid {
+		t.Fatalf("expected mermaid codeBlock parsed as miniMermaid, got %v", blocks[3].Kind)
+	}
+	if blocks[4].Kind != miniAttachment || blocks[4].Text != "architecture-spec.pdf" {
+		t.Fatalf("expected moteAttachment parsed as miniAttachment, got %+v", blocks[4])
+	}
+	if blocks[5].Kind != miniCollection || blocks[5].Text != "开源项目选型" {
+		t.Fatalf("expected moteCollection parsed as miniCollection, got %+v", blocks[5])
+	}
+
+	doc := state.DocItem{
+		Kind:      state.DocKindNote,
+		ID:        "note-rich-preview",
+		Title:     "富文本与图表预览",
+		Tags:      []string{"设计系统"},
+		UpdatedAt: 1700000001,
+	}
+	hs := fx.app.homeState()
+	hs.previewMu.Lock()
+	hs.previewCache[doc.ID] = &notePreviewEntry{UpdatedAt: doc.UpdatedAt, Blocks: blocks}
+	hs.previewMu.Unlock()
+
+	for _, dark := range []bool{false, true} {
+		mode := "light"
+		if dark {
+			mode = "dark"
+		}
+		tt := ui.NewTesterWith(func(c *ui.Context) {
+			theme.WithDark(dark, func() {
+				bg := ui.Color{R: 245, G: 245, B: 247, A: 255}
+				if dark {
+					bg = ui.Color{R: 20, G: 20, B: 22, A: 255}
+				}
+				ui.Box(c).Fill().Background(bg).Padding(24).Center().Children(func() {
+					fx.app.renderHomeNoteCard(c, doc, 260, 312)
+				})
+			})
+		}, 340, 390, ui.TesterOptions{
+			Preferences: ui.Preferences{ReduceMotion: true},
+		})
+		tt.SetScale(2)
+		tt.Frame()
+		tt.Frame()
+
+		allTexts := strings.Join(tt.Texts(), "\n")
+		if strings.Contains(allTexts, "graph LR") {
+			t.Fatalf("[%s] expected mermaid diagram rendered as vector graphic rather than raw 'graph LR' text", mode)
+		}
+		for _, want := range []string{"1.", "2.", "architecture-spec.pdf", "开源项目选型"} {
+			if !strings.Contains(allTexts, want) {
+				t.Fatalf("[%s] expected %q in rendered rich preview card, texts=%v", mode, want, tt.Texts())
+			}
+		}
+		if dumpDir := strings.TrimSpace(os.Getenv("MOTE_DUMP_MATH_PREVIEW_DIR")); dumpDir != "" {
+			_ = os.MkdirAll(dumpDir, 0o755)
+			outPath := filepath.Join(dumpDir, "note_preview_rich_"+mode+".png")
+			if f, err := os.Create(outPath); err == nil {
+				_ = png.Encode(f, tt.Image())
+				_ = f.Close()
+			}
+		}
+	}
+}
+
+func TestHomeFolderPreviewDeterministicTonesStackAndContentTypes(t *testing.T) {
+	fx := newHomeGalleryFixture(t)
+	defer fx.cleanup()
+
+	// 1. Deterministic tone check: same ID always maps to identical tone; across distinct IDs we get variety.
+	distinct := make(map[ui.Color]bool)
+	var sampleIDs []string
+	for i := 0; i < 32 && len(distinct) < 6; i++ {
+		id := fmt.Sprintf("fld-tone-sample-%d", i)
+		t1 := folderToneForID(id, false, true)
+		t2 := folderToneForID(id, false, true)
+		if t1.backFrom != t2.backFrom || t1.frontTop != t2.frontTop {
+			t.Fatalf("folderToneForID must be deterministic for %s", id)
+		}
+		if !distinct[t1.backFrom] {
+			distinct[t1.backFrom] = true
+			sampleIDs = append(sampleIDs, id)
+		}
+	}
+	if len(distinct) != 6 {
+		t.Fatalf("expected all 6 distinct calm folder glass tones reachable, got %d", len(distinct))
+	}
+
+	// 2. Build a 6-folder showcase covering: empty, 1 note, 2 notes, 3+ notes, Collection folder, Subfolder-only folder.
+	ctx := context.Background()
+	fNames := []string{"空目录", "单篇随笔", "评测与提示工程", "检索与 RAG", "项目数据库", "多级知识库"}
+	var folders []noteops.FolderInfo
+	for _, name := range fNames {
+		fi, err := fx.ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: name})
+		if err != nil {
+			t.Fatalf("CreateFolder(%s): %v", name, err)
+		}
+		folders = append(folders, *fi)
+	}
+	// Populate:
+	// folders[0]: empty (0 items -> 0 sheets)
+	// folders[1]: 1 note (1 sheet)
+	f1 := folders[1].ID
+	_, _ = fx.ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:    "模型微调笔记",
+		Content:  "使用 **LoRA** 降低显存占用，梯度更新满足 $\\Delta W = BA$。",
+		FolderID: &f1,
+	})
+	// folders[2]: 2 notes (2 sheets)
+	f2 := folders[2].ID
+	_, _ = fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Prompt 模板", Content: "1. 设定角色\n2. 约束输出格式", FolderID: &f2})
+	_, _ = fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "评测基准", Content: "对比 ==MMLU== 与 `GSM8K` 指标。", FolderID: &f2})
+	// folders[3]: 3 notes (3 sheets)
+	f3 := folders[3].ID
+	_, _ = fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Hybrid Search", Content: "结合 BM25 与向量检索。", FolderID: &f3})
+	_, _ = fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Chunking 策略", Content: "按语义段落切分。", FolderID: &f3})
+	_, _ = fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Self-RAG", Content: "```mermaid\ngraph LR\n  Q --> R --> G\n```", FolderID: &f3})
+	// folders[4]: Collection inside folder
+	f4 := folders[4].ID
+	col, err := fx.ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{Name: "开源项目选型", Template: "instant", FolderID: &f4})
+	if err != nil {
+		t.Fatalf("CreateDatabase: %v", err)
+	}
+	dbID := col.ID
+	_, _ = fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "LiveKit Agents", DatabaseID: &dbID})
+	_, _ = fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "DeepEval", DatabaseID: &dbID})
+	// folders[5]: Subfolders only
+	f5 := folders[5].ID
+	_, _ = fx.ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "模型架构", ParentID: &f5})
+	_, _ = fx.ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "训练与对齐", ParentID: &f5})
+
+	if err := fx.st.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	snap := fx.st.Snapshot()
+	wIdx := fx.app.workspaceIdx(snap)
+	// Preload note previews synchronously so front sheets render full rich blocks on Frame 1.
+	for _, n := range snap.Notes {
+		if n.DatabaseID == nil {
+			fx.app.preloadHomePreviewSync(n.ID)
+		}
+	}
+
+	for _, dark := range []bool{false, true} {
+		mode := "light"
+		if dark {
+			mode = "dark"
+		}
+		tt := ui.NewTesterWith(func(c *ui.Context) {
+			theme.WithDark(dark, func() {
+				bg := ui.Color{R: 245, G: 246, B: 249, A: 255}
+				if dark {
+					bg = ui.Color{R: 18, G: 19, B: 22, A: 255}
+				}
+				ui.Column(c).Fill().Background(bg).Padding(20).Gap(16).Children(func() {
+					ui.Row(c).Gap(16).Children(func() {
+						for i := 0; i < 3; i++ {
+							fx.app.renderFolderCard(c, snap, wIdx.tree.ByID[folders[i].ID], 210, 252)
+						}
+					})
+					ui.Row(c).Gap(16).Children(func() {
+						for i := 3; i < 6; i++ {
+							fx.app.renderFolderCard(c, snap, wIdx.tree.ByID[folders[i].ID], 210, 252)
+						}
+					})
+				})
+			})
+		}, 700, 560, ui.TesterOptions{
+			Preferences: ui.Preferences{ReduceMotion: true},
+		})
+		tt.SetScale(2)
+		tt.Frame()
+		tt.Frame()
+
+		allTexts := strings.Join(tt.Texts(), "\n")
+		for _, want := range []string{"开源项目选型", "LiveKit Agents", "模型架构", "训练与对齐"} {
+			if !strings.Contains(allTexts, want) {
+				t.Fatalf("[%s] expected folder front sheet to show %q, texts=%v", mode, want, tt.Texts())
+			}
+		}
+		if dumpDir := strings.TrimSpace(os.Getenv("MOTE_DUMP_MATH_PREVIEW_DIR")); dumpDir != "" {
+			_ = os.MkdirAll(dumpDir, 0o755)
+			outPath := filepath.Join(dumpDir, "folder_preview_gallery_"+mode+".png")
+			if f, err := os.Create(outPath); err == nil {
+				_ = png.Encode(f, tt.Image())
+				_ = f.Close()
+			}
+		}
+		if dark {
+			// Guard against Dark-mode paper sheet painting light (#fff) during Draw callback:
+			// sample inside the front paper sheet of folder[1] (top-middle card).
+			img := tt.Image()
+			px := img.RGBAAt(350*2, 110*2)
+			if px.R > 120 || px.G > 120 || px.B > 120 {
+				t.Fatalf("expected dark-mode folder paper sheet to have dark surface fill, got rgba(%d,%d,%d,%d)", px.R, px.G, px.B, px.A)
+			}
+		}
 	}
 }

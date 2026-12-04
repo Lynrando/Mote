@@ -5,13 +5,15 @@ import (
 	"hash/fnv"
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/design"
-	"github.com/Lynrando/Mote/internal/ui/state"
+	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 const (
@@ -333,13 +335,21 @@ func paintFolderPaperSheet(p *ui.Painter, ox, oy float32, pp folderPaperPose, se
 	cy := oy + pp.cy
 	local := ui.Rect{X: cx - pp.w/2, Y: cy - pp.h/2, W: pp.w, H: pp.h}
 
-	sheetFill := theme.Raised(theme.BgBody())
-	sheetBorder := theme.CA(theme.N1000, 0.08)
-	shadowCol := theme.RGBF(0, 0, 0, 0.07)
-	if dark {
-		sheetBorder = design.Alpha(theme.Hex(theme.N00), 0.10)
-		shadowCol = theme.RGBF(0, 0, 0, 0.32)
-	}
+	var sheetFill, sheetBorder, shadowCol, headCol, lineCol ui.Color
+	theme.WithDark(dark, func() {
+		sheetFill = design.ColorSurfaceCard()
+		if dark {
+			sheetBorder = design.Alpha(theme.Hex(theme.N00), 0.12)
+			shadowCol = theme.RGBF(0, 0, 0, 0.36)
+			headCol = design.Alpha(design.ColorForeground(), 0.24)
+			lineCol = design.Alpha(design.ColorForeground(), 0.09)
+		} else {
+			sheetBorder = theme.CA(theme.N1000, 0.08)
+			shadowCol = theme.RGBF(0, 0, 0, 0.07)
+			headCol = theme.CA(theme.N900, 0.28)
+			lineCol = theme.CA(theme.N1000, 0.09)
+		}
+	})
 
 	drawBody := func() {
 		p.Shadow(local, 10, 0, 3, 10, 0, shadowCol)
@@ -364,12 +374,6 @@ func paintFolderPaperSheet(p *ui.Painter, ox, oy float32, pp folderPaperPose, se
 
 		pad := float32(11)
 		full := max(20, pp.w-2*pad)
-		headCol := theme.CA(theme.N900, 0.28)
-		lineCol := theme.CA(theme.N1000, 0.09)
-		if dark {
-			headCol = design.Alpha(design.ColorForeground(), 0.24)
-			lineCol = design.Alpha(design.ColorForeground(), 0.09)
-		}
 
 		headLen := full * (0.42 + 0.28*next())
 		p.Fill(ui.Rect{X: local.X + pad, Y: local.Y + 13, W: headLen, H: 4}, headCol, 2)
@@ -395,41 +399,193 @@ func paintFolderPaperSheet(p *ui.Painter, ox, oy float32, pp folderPaperPose, se
 	}
 }
 
+type folderGlassTone struct {
+	backFrom, backTo, backStroke ui.Color
+	frontTop, frontMid, frontBot ui.Color
+	accent                       ui.Color
+}
+
+// folderToneForID returns a deterministic, calm frosted-glass / architectural-paper
+// tone for a folder ID (zero configuration required, stable across sessions).
+func folderToneForID(folderID string, dark, glass bool) folderGlassTone {
+	idx := int(folderPaperSeed(folderID) % 6)
+	if dark {
+		if glass {
+			switch idx {
+			case 1: // Sage Mist
+				return folderGlassTone{
+					backFrom: theme.Hex(0x1f3d35), backTo: theme.Hex(0x18302a), backStroke: design.Alpha(theme.Hex(0x86efac), 0.18),
+					frontTop: design.Alpha(theme.Hex(0x24463d), 0.84), frontMid: design.Alpha(theme.Hex(0x1d3a33), 0.93), frontBot: design.Alpha(theme.Hex(0x18312b), 0.97),
+					accent: theme.Hex(0x6ee7b7),
+				}
+			case 2: // Lavender Mist
+				return folderGlassTone{
+					backFrom: theme.Hex(0x322b52), backTo: theme.Hex(0x272142), backStroke: design.Alpha(theme.Hex(0xc4b5fd), 0.20),
+					frontTop: design.Alpha(theme.Hex(0x3a325e), 0.84), frontMid: design.Alpha(theme.Hex(0x302950), 0.93), frontBot: design.Alpha(theme.Hex(0x282244), 0.97),
+					accent: theme.Hex(0xc4b5fd),
+				}
+			case 3: // Warm Sand
+				return folderGlassTone{
+					backFrom: theme.Hex(0x453524), backTo: theme.Hex(0x36291c), backStroke: design.Alpha(theme.Hex(0xfcd34d), 0.18),
+					frontTop: design.Alpha(theme.Hex(0x4f3d2a), 0.84), frontMid: design.Alpha(theme.Hex(0x423323), 0.93), frontBot: design.Alpha(theme.Hex(0x382b1d), 0.97),
+					accent: theme.Hex(0xfbbf24),
+				}
+			case 4: // Rose Quartz
+				return folderGlassTone{
+					backFrom: theme.Hex(0x482934), backTo: theme.Hex(0x381f28), backStroke: design.Alpha(theme.Hex(0xf9a8d4), 0.18),
+					frontTop: design.Alpha(theme.Hex(0x52303c), 0.84), frontMid: design.Alpha(theme.Hex(0x442732), 0.93), frontBot: design.Alpha(theme.Hex(0x3a212b), 0.97),
+					accent: theme.Hex(0xf472b6),
+				}
+			case 5: // Cool Slate Teal
+				return folderGlassTone{
+					backFrom: theme.Hex(0x213a42), backTo: theme.Hex(0x1a2e35), backStroke: design.Alpha(theme.Hex(0x67e8f9), 0.18),
+					frontTop: design.Alpha(theme.Hex(0x26434c), 0.84), frontMid: design.Alpha(theme.Hex(0x1f3840), 0.93), frontBot: design.Alpha(theme.Hex(0x1a3037), 0.97),
+					accent: theme.Hex(0x67e8f9),
+				}
+			default: // Ice Blue
+				return folderGlassTone{
+					backFrom: theme.Hex(0x25385c), backTo: theme.Hex(0x1d2c48), backStroke: design.Alpha(theme.Hex(0x93c5fd), 0.20),
+					frontTop: design.Alpha(theme.Hex(0x293f68), 0.84), frontMid: design.Alpha(theme.Hex(0x223456), 0.93), frontBot: design.Alpha(theme.Hex(0x1d2d4a), 0.97),
+					accent: theme.Hex(0x93c5fd),
+				}
+			}
+		}
+		// Dark Minimal: subtle architectural tinted charcoal
+		switch idx {
+		case 1:
+			return folderGlassTone{
+				backFrom: theme.Hex(0x242e2b), backTo: theme.Hex(0x1f2825), backStroke: design.Alpha(theme.Hex(theme.N00), 0.09),
+				frontTop: design.Alpha(theme.Hex(0x26312d), 0.93), frontMid: design.Alpha(theme.Hex(0x222b28), 0.97), frontBot: design.Alpha(theme.Hex(0x1f2724), 0.99),
+				accent: theme.Hex(0x6ee7b7),
+			}
+		case 2:
+			return folderGlassTone{
+				backFrom: theme.Hex(0x2c2936), backTo: theme.Hex(0x25232e), backStroke: design.Alpha(theme.Hex(theme.N00), 0.09),
+				frontTop: design.Alpha(theme.Hex(0x2e2b38), 0.93), frontMid: design.Alpha(theme.Hex(0x282631), 0.97), frontBot: design.Alpha(theme.Hex(0x24222c), 0.99),
+				accent: theme.Hex(0xc4b5fd),
+			}
+		case 3:
+			return folderGlassTone{
+				backFrom: theme.Hex(0x322c25), backTo: theme.Hex(0x2a2520), backStroke: design.Alpha(theme.Hex(theme.N00), 0.09),
+				frontTop: design.Alpha(theme.Hex(0x342e27), 0.93), frontMid: design.Alpha(theme.Hex(0x2e2822), 0.97), frontBot: design.Alpha(theme.Hex(0x29241f), 0.99),
+				accent: theme.Hex(0xfbbf24),
+			}
+		case 4:
+			return folderGlassTone{
+				backFrom: theme.Hex(0x33282c), backTo: theme.Hex(0x2b2225), backStroke: design.Alpha(theme.Hex(theme.N00), 0.09),
+				frontTop: design.Alpha(theme.Hex(0x352a2e), 0.93), frontMid: design.Alpha(theme.Hex(0x2e2528), 0.97), frontBot: design.Alpha(theme.Hex(0x2a2124), 0.99),
+				accent: theme.Hex(0xf472b6),
+			}
+		case 5:
+			return folderGlassTone{
+				backFrom: theme.Hex(0x242d31), backTo: theme.Hex(0x1f272a), backStroke: design.Alpha(theme.Hex(theme.N00), 0.09),
+				frontTop: design.Alpha(theme.Hex(0x263034), 0.93), frontMid: design.Alpha(theme.Hex(0x222a2e), 0.97), frontBot: design.Alpha(theme.Hex(0x1f262a), 0.99),
+				accent: theme.Hex(0x67e8f9),
+			}
+		default:
+			return folderGlassTone{
+				backFrom: theme.Hex(0x262c36), backTo: theme.Hex(0x21262f), backStroke: design.Alpha(theme.Hex(theme.N00), 0.09),
+				frontTop: design.Alpha(theme.Hex(0x282e39), 0.93), frontMid: design.Alpha(theme.Hex(0x232932), 0.97), frontBot: design.Alpha(theme.Hex(0x20252d), 0.99),
+				accent: theme.Hex(0x93c5fd),
+			}
+		}
+	}
+
+	if glass {
+		switch idx {
+		case 1: // Sage Mist
+			return folderGlassTone{
+				backFrom: theme.Hex(0xcbe6db), backTo: theme.Hex(0xd8eee5), backStroke: theme.RGBF(65, 145, 115, 0.16),
+				frontTop: design.Alpha(theme.Hex(0xe9f6f0), 0.86), frontMid: design.Alpha(theme.Hex(0xddefe8), 0.94), frontBot: design.Alpha(theme.Hex(0xd3e9df), 0.97),
+				accent: theme.Hex(0x10b981),
+			}
+		case 2: // Lavender Mist
+			return folderGlassTone{
+				backFrom: theme.Hex(0xdad5f5), backTo: theme.Hex(0xe4e0f9), backStroke: theme.RGBF(110, 95, 195, 0.16),
+				frontTop: design.Alpha(theme.Hex(0xf1effc), 0.86), frontMid: design.Alpha(theme.Hex(0xe8e4fa), 0.94), frontBot: design.Alpha(theme.Hex(0xe0dbf7), 0.97),
+				accent: theme.Hex(0x7c3aed),
+			}
+		case 3: // Warm Sand
+			return folderGlassTone{
+				backFrom: theme.Hex(0xf1dfc9), backTo: theme.Hex(0xf6e8d7), backStroke: theme.RGBF(180, 125, 65, 0.16),
+				frontTop: design.Alpha(theme.Hex(0xfcf4ea), 0.86), frontMid: design.Alpha(theme.Hex(0xf8ecdc), 0.94), frontBot: design.Alpha(theme.Hex(0xf3e3cf), 0.97),
+				accent: theme.Hex(0xd97706),
+			}
+		case 4: // Rose Quartz
+			return folderGlassTone{
+				backFrom: theme.Hex(0xf0d5dc), backTo: theme.Hex(0xf5e0e6), backStroke: theme.RGBF(185, 95, 120, 0.16),
+				frontTop: design.Alpha(theme.Hex(0xfcf0f3), 0.86), frontMid: design.Alpha(theme.Hex(0xf7e4e9), 0.94), frontBot: design.Alpha(theme.Hex(0xf2dae0), 0.97),
+				accent: theme.Hex(0xe11d48),
+			}
+		case 5: // Cool Slate Teal
+			return folderGlassTone{
+				backFrom: theme.Hex(0xcbe2e8), backTo: theme.Hex(0xd9ebef), backStroke: theme.RGBF(65, 138, 155, 0.16),
+				frontTop: design.Alpha(theme.Hex(0xebf5f7), 0.86), frontMid: design.Alpha(theme.Hex(0xe0eef2), 0.94), frontBot: design.Alpha(theme.Hex(0xd6e7ec), 0.97),
+				accent: theme.Hex(0x0891b2),
+			}
+		default: // Ice Blue
+			return folderGlassTone{
+				backFrom: theme.Hex(0xcde0f6), backTo: theme.Hex(0xdae7f8), backStroke: theme.RGBF(85, 130, 195, 0.16),
+				frontTop: design.Alpha(theme.Hex(0xeaf2fc), 0.86), frontMid: design.Alpha(theme.Hex(0xe0ecfa), 0.94), frontBot: design.Alpha(theme.Hex(0xd8e7f8), 0.97),
+				accent: theme.Hex(0x2563eb),
+			}
+		}
+	}
+
+	// Light Minimal: whisper-soft architectural tinted paper
+	switch idx {
+	case 1:
+		return folderGlassTone{
+			backFrom: theme.Hex(0xe4ece8), backTo: theme.Hex(0xedf3f0), backStroke: theme.CA(theme.N1000, 0.07),
+			frontTop: design.Alpha(theme.Hex(0xfafcfb), 0.96), frontMid: design.Alpha(theme.Hex(0xf3f7f5), 0.98), frontBot: design.Alpha(theme.Hex(0xecf2ef), 0.99),
+			accent: theme.Hex(0x059669),
+		}
+	case 2:
+		return folderGlassTone{
+			backFrom: theme.Hex(0xe9e7f2), backTo: theme.Hex(0xf1eff7), backStroke: theme.CA(theme.N1000, 0.07),
+			frontTop: design.Alpha(theme.Hex(0xfbfafe), 0.96), frontMid: design.Alpha(theme.Hex(0xf5f4fa), 0.98), frontBot: design.Alpha(theme.Hex(0xefedf6), 0.99),
+			accent: theme.Hex(0x7c3aed),
+		}
+	case 3:
+		return folderGlassTone{
+			backFrom: theme.Hex(0xf0e9df), backTo: theme.Hex(0xf6f1e9), backStroke: theme.CA(theme.N1000, 0.07),
+			frontTop: design.Alpha(theme.Hex(0xfdfbf8), 0.96), frontMid: design.Alpha(theme.Hex(0xf8f4ee), 0.98), frontBot: design.Alpha(theme.Hex(0xf3ede4), 0.99),
+			accent: theme.Hex(0xd97706),
+		}
+	case 4:
+		return folderGlassTone{
+			backFrom: theme.Hex(0xf0e5e8), backTo: theme.Hex(0xf6eef0), backStroke: theme.CA(theme.N1000, 0.07),
+			frontTop: design.Alpha(theme.Hex(0xfdfafb), 0.96), frontMid: design.Alpha(theme.Hex(0xf8f2f4), 0.98), frontBot: design.Alpha(theme.Hex(0xf3eaed), 0.99),
+			accent: theme.Hex(0xe11d48),
+		}
+	case 5:
+		return folderGlassTone{
+			backFrom: theme.Hex(0xe4ecee), backTo: theme.Hex(0xedf3f5), backStroke: theme.CA(theme.N1000, 0.07),
+			frontTop: design.Alpha(theme.Hex(0xfafcfd), 0.96), frontMid: design.Alpha(theme.Hex(0xf3f7f8), 0.98), frontBot: design.Alpha(theme.Hex(0xecf2f4), 0.99),
+			accent: theme.Hex(0x0891b2),
+		}
+	default:
+		return folderGlassTone{
+			backFrom: theme.Hex(0xe5ebf3), backTo: theme.Hex(0xeef2f8), backStroke: theme.CA(theme.N1000, 0.07),
+			frontTop: design.Alpha(theme.Hex(0xfafbfd), 0.96), frontMid: design.Alpha(theme.Hex(0xf3f6fa), 0.98), frontBot: design.Alpha(theme.Hex(0xedf1f7), 0.99),
+			accent: theme.Hex(0x2563eb),
+		}
+	}
+}
+
 func paintFolderBackAndPapers(
 	p *ui.Painter,
 	r ui.Rect,
 	pose folderCardPose,
 	seeds []uint64,
 	hasFrontReal bool,
+	tone folderGlassTone,
 	dark, dropOver, selected bool,
 ) {
 	backPath := buildCalmFolderBackPath(r.X, r.Y, pose.w, pose.h, pose.lift)
 
-	// Calibrated back-plate gradient per surface preset:
-	// Apple Glass uses airy sky-blue / sapphire-navy glass; Crafted Minimal uses warm architectural stone.
-	var backFrom, backTo, backStroke ui.Color
+	backFrom, backTo, backStroke := tone.backFrom, tone.backTo, tone.backStroke
 	var strokeW float32 = 0.65
-	if dark {
-		if theme.IsGlassSurface() {
-			backFrom = theme.Hex(0x25385c)
-			backTo = theme.Hex(0x1d2c48)
-			backStroke = design.Alpha(theme.Hex(0x93c5fd), 0.20)
-		} else {
-			backFrom = theme.Hex(0x2a2a30)
-			backTo = theme.Hex(0x242429)
-			backStroke = design.Alpha(theme.Hex(theme.N00), 0.09)
-		}
-	} else {
-		if theme.IsGlassSurface() {
-			backFrom = theme.Hex(0xcde0f6)
-			backTo = theme.Hex(0xdae7f8)
-			backStroke = theme.RGBF(85, 130, 195, 0.16)
-		} else {
-			backFrom = theme.Hex(0xe9e8e4)
-			backTo = theme.Hex(0xf1f0ec)
-			backStroke = theme.CA(theme.N1000, 0.07)
-		}
-	}
 	if dropOver {
 		backFrom = theme.BlockHover()
 		backTo = theme.BlockSelected()
@@ -462,6 +618,7 @@ func paintFolderFrostedFront(
 	p *ui.Painter,
 	r ui.Rect,
 	pose folderCardPose,
+	tone folderGlassTone,
 	dark, dropOver, selected bool,
 ) {
 	h := pose.h + pose.lift
@@ -486,37 +643,12 @@ func paintFolderFrostedFront(
 	}
 	p.Shadow(shadowRect, 18, 0, 8+5*liftAmt, 22+8*liftAmt, -2, theme.RGBF(0, 0, 0, shadowAlpha))
 
-	// Frosted translucent glass pocket: airy ice-blue frosted glass in Apple Glass,
-	// crisp white-to-stone paper pocket in Crafted Minimal.
-	var topGlass, midGlass, botGlass ui.Color
-	if dark {
-		if theme.IsGlassSurface() {
-			topGlass = design.Alpha(theme.Hex(0x293f68), 0.84)
-			midGlass = design.Alpha(theme.Hex(0x223456), 0.93)
-			botGlass = design.Alpha(theme.Hex(0x1d2d4a), 0.97)
-		} else {
-			base := theme.Hex(0x2a2a2f)
-			topGlass = design.Alpha(base, 0.92)
-			midGlass = design.Alpha(theme.Hex(0x252529), 0.97)
-			botGlass = design.Alpha(theme.Hex(0x222226), 0.99)
-		}
-	} else {
-		if theme.IsGlassSurface() {
-			topGlass = design.Alpha(theme.Hex(0xeaf2fc), 0.86)
-			midGlass = design.Alpha(theme.Hex(0xe0ecfa), 0.94)
-			botGlass = design.Alpha(theme.Hex(0xd8e7f8), 0.97)
-		} else {
-			topGlass = design.Alpha(theme.Hex(0xffffff), 0.96)
-			midGlass = design.Alpha(theme.Hex(0xf9f9f7), 0.98)
-			botGlass = design.Alpha(theme.Hex(0xf3f3f0), 0.99)
-		}
-	}
 	p.FillPathGradient(frontPath, ui.LinearGradient{
 		Angle: 180,
 		Stops: []ui.GradientStop{
-			{Color: topGlass, At: 0.0},
-			{Color: midGlass, At: 0.44},
-			{Color: botGlass, At: 1.0},
+			{Color: tone.frontTop, At: 0.0},
+			{Color: tone.frontMid, At: 0.44},
+			{Color: tone.frontBot, At: 1.0},
 		},
 	})
 
@@ -623,6 +755,8 @@ func (a *App) renderFolderCard(
 
 				colDrop.Children(func() {
 					card := ui.Box(c).Key("home-folder-card-" + f.ID).
+						Role(ui.RoleListItem).
+						Label(f.Name).
 						Fill().
 						Cursor(ui.CursorPointer)
 
@@ -652,13 +786,47 @@ func (a *App) renderFolderCard(
 					c.AnimationFrame()
 				}
 
-				// Always show 3 fanned peeking sheets when the folder has content, or 2 calm
-				// blank sheets when empty so empty folders retain the signature glass pocket feel.
-				paperCount := folderPaperSlots
-				if len(peekDocs) == 0 {
-					paperCount = 2
+				tone := folderToneForID(f.ID, dark, theme.IsGlassSurface())
+
+				// Collect direct collections in this folder so Collection-heavy folders show real
+				// miniature table previews instead of blank placeholder sheets.
+				var folderCols []model.Database
+				for _, db := range snap.Databases {
+					if db.DeletedAt != nil || db.FolderID == nil || strings.TrimSpace(*db.FolderID) != f.ID {
+						continue
+					}
+					if (db.ID == model.DefaultDatabaseID || db.ID == model.SysDefaultDatabaseID) && strings.TrimSpace(db.Name) == "" {
+						continue
+					}
+					folderCols = append(folderCols, db)
 				}
+				sort.SliceStable(folderCols, func(i, j int) bool {
+					if folderCols[i].UpdatedAt != folderCols[j].UpdatedAt {
+						return folderCols[i].UpdatedAt > folderCols[j].UpdatedAt
+					}
+					return folderCols[i].ID < folderCols[j].ID
+				})
+
+				// Dynamic paper stack count reflecting real contents:
+				// 0 items -> clean empty pocket; 1 -> 1 upright sheet; 2 -> 2 fanned; 3+ -> full 3 fanned.
+				realCount := totalItems
+				if realCount < len(peekDocs) {
+					realCount = len(peekDocs)
+				}
+				paperCount := min(folderPaperSlots, max(0, realCount))
 				pose := computeFolderCardPose(cardW, cardH, fx, paperCount)
+
+				// Choose the front sheet's live preview content:
+				// newest among Collection vs Note/Whiteboard, falling back to Subfolder index when only subfolders exist.
+				var frontCol *model.Database
+				var frontDoc *state.DocItem
+				if len(folderCols) > 0 && (len(peekDocs) == 0 || folderCols[0].UpdatedAt > peekDocs[0].UpdatedAt) {
+					frontCol = &folderCols[0]
+				} else if len(peekDocs) > 0 {
+					frontDoc = &peekDocs[0]
+				}
+				hasFrontSubfolders := frontCol == nil && frontDoc == nil && len(node.Children) > 0
+				hasFrontReal := frontCol != nil || frontDoc != nil || hasFrontSubfolders
 
 				seeds := make([]uint64, paperCount)
 				for i := 0; i < paperCount; i++ {
@@ -668,21 +836,27 @@ func (a *App) renderFolderCard(
 						seeds[i] = folderPaperSeed(fmt.Sprintf("%s:slot:%d", f.ID, i))
 					}
 				}
-				hasFrontReal := len(peekDocs) > 0
 
-				// Layer 1: GPU-painted back plate + 3 fanned tilted paper sheets.
+				// Layer 1: GPU-painted back plate + authentic fanned tilted paper sheets.
 				card.Draw(func(p *ui.Painter, r ui.Rect) {
-					paintFolderBackAndPapers(p, r, pose, seeds, hasFrontReal, dark, dropOver, selected)
+					paintFolderBackAndPapers(p, r, pose, seeds, hasFrontReal, tone, dark, dropOver, selected)
 				})
 
 				var actionClicked bool
 
 				card.Children(func() {
-					// Layer 2: Real child document title & preview lines overlaid on front paper sheet 0,
-					// gliding upward in lockstep with fx.papers[0].
+					// Layer 2: Real child content (Note, Whiteboard, Collection, or Subfolder index)
+					// overlaid on front paper sheet 0, gliding upward in lockstep with fx.papers[0].
 					if hasFrontReal && len(pose.papers) > 0 {
 						frontPaper := pose.papers[0]
-						a.renderFolderFrontPaperContent(c, peekDocs[0], frontPaper)
+						switch {
+						case frontCol != nil:
+							a.renderFolderFrontCollectionContent(c, snap, *frontCol, frontPaper)
+						case frontDoc != nil:
+							a.renderFolderFrontPaperContent(c, *frontDoc, frontPaper)
+						case hasFrontSubfolders:
+							a.renderFolderFrontSubfoldersContent(c, idx, node.Children, frontPaper)
+						}
 					}
 
 					// Layer 3: Frosted translucent glass front pocket painted ABOVE the peeking sheets.
@@ -695,10 +869,13 @@ func (a *App) renderFolderCard(
 						ZIndex(3).
 						IgnoreInput(true).
 						Draw(func(p *ui.Painter, r ui.Rect) {
-							paintFolderFrostedFront(p, r, pose, dark, dropOver, selected)
+							paintFolderFrostedFront(p, r, pose, tone, dark, dropOver, selected)
 						})
 
-					// Layer 4: Bottom-left bold folder name + muted item count, plus silent hover "…" button.
+					// Layer 4: Bottom-left bold folder name + muted item count + subtle content-type icons, plus hover "…" button.
+					hasBoards := len(node.Boards) > 0
+					hasCols := len(folderCols) > 0
+					hasSubs := len(node.Children) > 0
 					bottomInset := max(float32(10), 14-pose.lift)
 					ui.Row(c).Key("home-folder-meta-" + f.ID).
 						Absolute().
@@ -718,12 +895,27 @@ func (a *App) renderFolderCard(
 									FontWeight(600).
 									FixedLineHeight(20).
 									TextColor(design.ColorForeground())
-								ui.Text(c, formatItemCount(totalItems)).
-									SingleLine().
-									Font(theme.UIFamily()).
-									FontSize(design.TextXS).
-									FixedLineHeight(design.TextXSLine).
-									TextColor(design.ColorMutedForeground())
+								ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+									ui.Text(c, formatItemCount(totalItems)).
+										SingleLine().
+										Font(theme.UIFamily()).
+										FontSize(design.TextXS).
+										FixedLineHeight(design.TextXSLine).
+										TextColor(design.ColorMutedForeground())
+									if hasSubs || hasCols || hasBoards {
+										ui.Row(c).Gap(3.5).AlignItems(ui.Center).Children(func() {
+											if hasSubs {
+												design.Icon(c, "folder", 10, design.Alpha(design.ColorMutedForeground(), 0.72))
+											}
+											if hasCols {
+												design.Icon(c, "layers", 10, design.Alpha(design.ColorMutedForeground(), 0.72))
+											}
+											if hasBoards {
+												design.Icon(c, "board", 10, design.Alpha(design.ColorMutedForeground(), 0.72))
+											}
+										})
+									}
+								})
 							})
 
 							// Fixed 24pt action slot reserved at rest & on hover so hovering "…" causes 0pt title shift.
@@ -788,6 +980,135 @@ func (a *App) renderFolderCard(
 	})
 }
 
+func (a *App) renderFolderFrontCollectionContent(c *ui.Context, snap state.WorkspaceSnapshot, db model.Database, paper folderPaperPose) {
+	left := paper.cx - paper.w/2
+	top := paper.cy - paper.h/2
+
+	sheet := ui.Box(c).Key("home-folder-peek-col-" + db.ID).
+		Absolute().
+		Left(left).
+		Top(top).
+		Width(paper.w).
+		Height(paper.h).
+		ZIndex(2).
+		Radius(10).
+		Clip().
+		IgnoreInput(true)
+
+	title := strings.TrimSpace(db.Name)
+	if title == "" {
+		title = "Collection"
+	}
+	var rows []string
+	for _, n := range snap.Notes {
+		if n.DeletedAt != nil || n.DatabaseID == nil || strings.TrimSpace(*n.DatabaseID) != db.ID {
+			continue
+		}
+		rows = append(rows, noteDisplayTitle(n.Title, n.Excerpt))
+		if len(rows) >= 3 {
+			break
+		}
+	}
+
+	sheet.Children(func() {
+		ui.Column(c).Fill().Padding(10, 11).Gap(5).Children(func() {
+			ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
+				design.Icon(c, "layers", 11, design.ColorBrandAccent())
+				ui.Text(c, truncateRunes(title, 22)).
+					SingleLine().
+					Grow(1).
+					MinWidth(0).
+					Font(theme.UIFamily()).
+					FontSize(11).
+					FontWeight(600).
+					FixedLineHeight(15).
+					TextColor(design.ColorForeground())
+			})
+			ui.Column(c).FillWidth().Radius(4).Border(0.5, theme.TableLine()).Clip().Children(func() {
+				ui.Row(c).FillWidth().Padding(2.5, 5).Background(theme.TableHeader()).Children(func() {
+					ui.Text(c, "Name").
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(7.5).
+						FontWeight(600).
+						TextColor(design.ColorMutedForeground())
+				})
+				if len(rows) == 0 {
+					ui.Row(c).FillWidth().Padding(3, 5).Children(func() {
+						ui.Text(c, "No records yet").
+							SingleLine().
+							Font(theme.UIFamily()).
+							FontSize(8).
+							TextColor(design.ColorPlaceholder())
+					})
+				} else {
+					for i, rTitle := range rows {
+						rowEl := ui.Row(c).FillWidth().Padding(2.5, 5)
+						if i > 0 {
+							rowEl.BorderWidth(0.5, 0, 0, 0).BorderColor(theme.TableLine())
+						}
+						rowEl.Children(func() {
+							ui.Text(c, truncateRunes(rTitle, 24)).
+								SingleLine().
+								Font(theme.UIFamily()).
+								FontSize(8).
+								TextColor(design.ColorMutedForeground())
+						})
+					}
+				}
+			})
+		})
+	})
+}
+
+func (a *App) renderFolderFrontSubfoldersContent(c *ui.Context, idx *workspaceIndex, subs []*folderTreeNode, paper folderPaperPose) {
+	left := paper.cx - paper.w/2
+	top := paper.cy - paper.h/2
+
+	sheet := ui.Box(c).Key("home-folder-peek-subs").
+		Absolute().
+		Left(left).
+		Top(top).
+		Width(paper.w).
+		Height(paper.h).
+		ZIndex(2).
+		Radius(10).
+		Clip().
+		IgnoreInput(true)
+
+	sheet.Children(func() {
+		ui.Column(c).Fill().Padding(10, 11).Gap(4.5).Children(func() {
+			limit := min(len(subs), 3)
+			for i := 0; i < limit; i++ {
+				sub := subs[i]
+				if sub == nil {
+					continue
+				}
+				subTone := folderToneForID(sub.Info.ID, theme.Dark(), theme.IsGlassSurface())
+				cnt := idx.folderCounts[sub.Info.ID]
+				ui.Row(c).Key("fpeek-sub-"+sub.Info.ID).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
+					design.Icon(c, "folder", 10, subTone.accent)
+					ui.Text(c, truncateRunes(sub.Info.Name, 18)).
+						SingleLine().
+						Grow(1).
+						MinWidth(0).
+						Font(theme.UIFamily()).
+						FontSize(9.5).
+						FontWeight(500).
+						FixedLineHeight(13.5).
+						TextColor(design.ColorForeground())
+					ui.Text(c, fmt.Sprintf("%d", cnt)).
+						SingleLine().
+						Shrink(0).
+						Font(theme.UIFamily()).
+						FontSize(8).
+						TextColor(design.ColorPlaceholder())
+				})
+			}
+		})
+	})
+}
+
 func (a *App) renderFolderFrontPaperContent(c *ui.Context, doc state.DocItem, paper folderPaperPose) {
 	left := paper.cx - paper.w/2
 	top := paper.cy - paper.h/2
@@ -843,12 +1164,14 @@ func (a *App) renderFolderFrontPaperContent(c *ui.Context, doc state.DocItem, pa
 			} else {
 				lines := splitHomeExcerptLines(doc.Excerpt, 3)
 				for idx, ln := range lines {
-					ui.Text(c, ln).Key(fmt.Sprintf("fpeek-ex-%s-%d", doc.ID, idx)).
-						SingleLine().
-						Font(theme.UIFamily()).
-						FontSize(9).
-						FixedLineHeight(13).
-						TextColor(design.ColorMutedForeground())
+					_, segs := parseMiniPlainWithInlineMath(ln, 76)
+					a.renderMiniTextBlock(c, fmt.Sprintf("fpeek-ex-%s-%d", doc.ID, idx), ln, segs, miniTextOpts{
+						fontSize:   9,
+						lineHeight: 13,
+						maxLines:   1,
+						compact:    true,
+						color:      design.ColorMutedForeground(),
+					})
 				}
 			}
 		})

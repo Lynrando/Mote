@@ -328,7 +328,6 @@ func (a *App) renderBacklinksCard(
 				AlignItems(ui.Stretch)
 
 			sec.Children(func() {
-				var parts ui.CollapsibleParts
 				// Calm 38pt transparent header bar aligned 0.0pt flush with the reading column.
 				hdr := ui.Row(c).Key("links-tab-bar").
 					FillWidth().
@@ -393,13 +392,12 @@ func (a *App) renderBacklinksCard(
 
 					ui.Spacer(c)
 
-					// Right chevron toggle (same width, smooth expand/collapse, zero "?" or "×").
-					parts = ui.CollapsibleBase(c.Key("links-collapse-btn"), &expanded)
+					// Right chevron toggle (same width, smooth pre-layout expand/collapse, zero "?" or "×").
 					toggleLabel := "Collapse references"
 					if !expanded {
 						toggleLabel = "Expand references"
 					}
-					trig := parts.Trigger.
+					trig := ui.ButtonBase(c.Key("links-collapse-btn")).
 						Label(toggleLabel).
 						Tooltip(toggleLabel).
 						Size(26, 26).
@@ -407,29 +405,40 @@ func (a *App) renderBacklinksCard(
 						Center().
 						FocusRing(false).
 						Cursor(ui.CursorPointer).
-						Transition(design.WithMotion(c, design.TransitionColors()))
+						Transition(design.WithMotion(c, design.TransitionColors())).
+						OnClick(func() {
+							nextCollapsed := expanded
+							linksPanelMu.Lock()
+							st.collapsed = nextCollapsed
+							st.userToggled = true
+							linksPanelMu.Unlock()
+						})
 					if trig.Hovered() {
 						trig.Background(design.ColorWashHover())
 					} else {
 						trig.Background(ui.Transparent)
 					}
+					rotTarget := float32(0)
+					if expanded {
+						rotTarget = 180
+					}
+					rotDeg := rotTarget
+					if !c.Preferences().ReduceMotion && !c.Instant() {
+						anim := design.AnimDisclosure
+						if !expanded {
+							anim = design.AnimDisclosureOut
+						}
+						rotDeg = trig.AnimateTo("chev-rot", rotTarget, anim)
+					}
 					trig.Children(func() {
-						rotDeg := float32(180) * parts.Progress()
 						ui.Box(c).Size(14, 14).Center().TransformOrigin(0.5, 0.5).Rotate(rotDeg).Children(func() {
 							design.Icon(c, "chevron-down", 14, design.ColorMutedForeground())
 						})
 					})
-					if trig.Changed() {
-						nextCollapsed := !expanded
-						linksPanelMu.Lock()
-						st.collapsed = nextCollapsed
-						st.userToggled = true
-						linksPanelMu.Unlock()
-					}
 				})
 
-				// Smooth collapsible transparent body flowing naturally inside the page scroll.
-				if panel := parts.Panel(func() {
+				// Smooth pre-layout collapsible transparent body flowing naturally inside the page scroll.
+				design.Disclosure(c, "links-panel-disclosure-"+noteID, expanded, func() {
 					activeList := incoming
 					emptyHint := "No backlinks yet"
 					if activeTab == linksTabOutgoing {
@@ -458,6 +467,7 @@ func (a *App) renderBacklinksCard(
 								Radius(design.SurfaceRadiusControl()).
 								FocusRing(false).
 								Cursor(ui.CursorPointer).
+								Transition(design.WithMotion(c, design.TransitionColors())).
 								OnClick(func() { a.openReferenceLink(noteID, item) })
 							if hasCtx {
 								row.Column().Padding(6, 8).Gap(2).AlignItems(ui.Stretch)
@@ -514,9 +524,7 @@ func (a *App) renderBacklinksCard(
 							})
 						}
 					})
-				}); panel != (ui.Element{}) {
-					panel.FillWidth().Background(ui.Transparent)
-				}
+				})
 			})
 		})
 	})

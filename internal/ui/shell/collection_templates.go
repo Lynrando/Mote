@@ -372,16 +372,21 @@ func (a *App) renderCollectionTemplatesPopover(
 	iconBtnR := design.InnerRadius(rowR, 3)
 
 	ui.Overlay(c, func() {
-		// Transparent Modal backdrop to scope keyboard navigation & Esc cleanly and dismiss on outside click.
+		// Transparent backdrop sibling before popovers so col-templates-pop and col-tpl-actions-pop
+		// remain direct overlay children (enabling smooth Enter & Exit transitions).
 		ui.Box(c).Key("col-tpl-menu-backdrop").
 			Absolute().
 			Top(0).Right(0).Bottom(0).Left(0).
-			Modal().
 			OnClick(func() {
 				closeMenu()
 				a.st.Invalidate()
-			}).
-			Children(func() {
+			})
+
+		pop := design.NewPopover("col-templates-pop").
+			Menu().
+			Width(popW).
+			Fit(fitH).
+			Render(c, func(c *ui.Context) {
 				keyEsc := c.Shortcut(0, ui.KeyEscape)
 				keyDown := c.Shortcut(0, ui.KeyDown)
 				keyUp := c.Shortcut(0, ui.KeyUp)
@@ -426,11 +431,6 @@ func (a *App) renderCollectionTemplatesPopover(
 					}
 				}
 
-				design.NewPopover("col-templates-pop").
-			Menu().
-			Width(popW).
-			Fit(fitH).
-			Render(c, func(c *ui.Context) {
 				// Canonical MenuLabel header
 				ui.Row(c).
 					Height(design.MenuLabelH).
@@ -608,8 +608,9 @@ func (a *App) renderCollectionTemplatesPopover(
 					cs.peekTriggerPressed = true
 				}
 			}).
-			Focusable().FocusRing(false).AutoFocus().
+			Modal().Focusable().FocusRing(false).AutoFocus().
 			Absolute().Left(left).Top(top)
+		_ = pop
 
 		// Floating side-anchored template actions submenu (0pt reflow on parent popover!)
 		if activeActionTpl != nil {
@@ -716,7 +717,6 @@ func (a *App) renderCollectionTemplatesPopover(
 				}).
 				Absolute().Left(subLeft).Top(subTop)
 		}
-			})
 	})
 }
 

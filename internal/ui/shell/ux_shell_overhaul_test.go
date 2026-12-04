@@ -375,13 +375,13 @@ func TestIssue49CreationSortHonestCardsHoverStabilityAndBatchSelect(t *testing.T
 	tt.Frame()
 	tt.Frame()
 
-	// 1. Sidebar Sort menu must NOT include unimplemented "Manual".
-	if err := tt.Click("Sort & Filter"); err != nil {
-		t.Fatalf("click Sort & Filter: %v", err)
+	// 1. Sidebar Filter menu must omit redundant Sort by & non-functional "Manual".
+	if err := tt.Click("Filter workspace"); err != nil {
+		t.Fatalf("click Filter workspace: %v", err)
 	}
 	tt.Frame()
-	if tt.HasText("Manual") {
-		t.Fatalf("expected Sidebar Sort menu to omit non-functional 'Manual', texts=%v", tt.Texts())
+	if tt.HasText("Manual") || tt.HasText("Sort by") {
+		t.Fatalf("expected Sidebar Filter menu to omit 'Sort by' and 'Manual', texts=%v", tt.Texts())
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
@@ -413,7 +413,7 @@ func TestIssue49CreationSortHonestCardsHoverStabilityAndBatchSelect(t *testing.T
 	if !ok {
 		t.Fatalf("could not locate Collection card row on Home")
 	}
-	restColTitle, foundColTitle := findHomeAccRect(func(n ui.AccessInfo) bool { return n.Name == "Release Tracker" })
+	restColTitle, foundColTitle := findHomeAccRect(func(n ui.AccessInfo) bool { return n.Role == ui.RoleText && n.Name == "Release Tracker" })
 	if !foundColTitle {
 		t.Fatalf("could not find Home Collection card title 'Release Tracker' at rest")
 	}
@@ -424,7 +424,7 @@ func TestIssue49CreationSortHonestCardsHoverStabilityAndBatchSelect(t *testing.T
 	if _, okMore := tt.Access("More actions"); !okMore {
 		t.Fatalf("expected hover 'More actions' button on Collection card")
 	}
-	hoverColTitle, _ := findHomeAccRect(func(n ui.AccessInfo) bool { return n.Name == "Release Tracker" })
+	hoverColTitle, _ := findHomeAccRect(func(n ui.AccessInfo) bool { return n.Role == ui.RoleText && n.Name == "Release Tracker" })
 	if math.Abs(float64(hoverColTitle.X-restColTitle.X)) > 0.01 || math.Abs(float64(hoverColTitle.W-restColTitle.W)) > 0.01 {
 		t.Fatalf("Collection card title shifted on hover! rest=%+v hover=%+v", restColTitle, hoverColTitle)
 	}
@@ -432,7 +432,7 @@ func TestIssue49CreationSortHonestCardsHoverStabilityAndBatchSelect(t *testing.T
 	// 4. 0pt horizontal hover stability on Folder card!
 	tt.Move(5, 5) // clear hover
 	tt.Frame()
-	restFolderTitle, foundFolderTitle := findHomeAccRect(func(n ui.AccessInfo) bool { return strings.HasPrefix(n.Name, "Long Workspace") })
+	restFolderTitle, foundFolderTitle := findHomeAccRect(func(n ui.AccessInfo) bool { return n.Role == ui.RoleText && strings.HasPrefix(n.Name, "Long Workspace") })
 	if !foundFolderTitle {
 		t.Fatalf("could not find long Folder card title on Home Grid; texts=%v", tt.Texts())
 	}
@@ -442,7 +442,7 @@ func TestIssue49CreationSortHonestCardsHoverStabilityAndBatchSelect(t *testing.T
 	if _, okFMore := tt.Access("Folder actions"); !okFMore {
 		t.Fatalf("expected hover 'Folder actions' button on Folder card")
 	}
-	hoverFolderTitle, _ := findHomeAccRect(func(n ui.AccessInfo) bool { return strings.HasPrefix(n.Name, "Long Workspace") })
+	hoverFolderTitle, _ := findHomeAccRect(func(n ui.AccessInfo) bool { return n.Role == ui.RoleText && strings.HasPrefix(n.Name, "Long Workspace") })
 	if math.Abs(float64(hoverFolderTitle.X-restFolderTitle.X)) > 0.01 || math.Abs(float64(hoverFolderTitle.W-restFolderTitle.W)) > 0.01 {
 		t.Fatalf("Folder card title shifted horizontally on hover! rest=%+v hover=%+v", restFolderTitle, hoverFolderTitle)
 	}

@@ -656,3 +656,28 @@ func Slider(c *ui.Context, id string, value float32, opts ...SliderOption) ui.El
 
 	return s
 }
+
+// TooltipBelow attaches a Mote-styled tooltip strictly BELOW anchor so controls near
+// the top edge or macOS window traffic lights are never occluded by native window chrome.
+func TooltipBelow(c *ui.Context, anchor ui.Element, text string) {
+	if c == nil || text == "" {
+		return
+	}
+	ui.TooltipBase(c, anchor, func(tip ui.Element) {
+		tip.AttachTo(anchor, ui.AnchorBottom, ui.AnchorTop).
+			Margin(6, 0, 0, 0).
+			MaxWidth(320).
+			Padding(5, 8).
+			Radius(5).
+			Background(ColorForeground()).
+			Transition(WithMotion(c, TransitionOpacity()))
+		ApplyShadows(tip, ShadowSm())
+		tip.Children(func() {
+			ui.Text(c, text).
+				SingleLine().
+				Font(theme.UIFamily()).
+				FontSize(11.5).
+				TextColor(ColorBackground())
+		})
+	})
+}

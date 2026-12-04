@@ -800,3 +800,24 @@ func TestFindTemplateMentionByteRanges(t *testing.T) {
 		}
 	}
 }
+
+func TestInlineMathToleratesTrailingSpaceWithoutCurrencyFalsePositives(t *testing.T) {
+	md := "对于一个 $K $ 维随机向量，变量 $x_1,x_2$ 满足 $E = mc^2 $，而价格 $100 到 $200 或 $5 and $ 10 与 $100$ 保持纯文本。"
+	raw, err := json.Marshal(tiptap.MarkdownToDoc(md))
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	rawStr := string(raw)
+	if !strings.Contains(rawStr, `"latex":"K"`) {
+		t.Fatalf("expected '$K $' to parse as inlineMath K, got: %s", rawStr)
+	}
+	if !strings.Contains(rawStr, `"latex":"x_1,x_2"`) {
+		t.Fatalf("expected '$x_1,x_2$' to parse as inlineMath, got: %s", rawStr)
+	}
+	if !strings.Contains(rawStr, `"latex":"E = mc^2"`) {
+		t.Fatalf("expected '$E = mc^2 $' to parse as inlineMath, got: %s", rawStr)
+	}
+	if strings.Contains(rawStr, `"latex":"100"`) || strings.Contains(rawStr, `"latex":"5 and"`) || strings.Contains(rawStr, `"latex":"100 到"`) {
+		t.Fatalf("currency must not be parsed as inlineMath: %s", rawStr)
+	}
+}

@@ -40,7 +40,7 @@ func TestSettingsThreeSpecTabsRenderLightAndDark(t *testing.T) {
 	}
 
 	// Main workspace sidebar remains visible inside the unified two-island shell (no separate "← Back" sidebar!).
-	if !tt.HasText("Workspace") || !tt.HasText("Home") {
+	if !tt.HasText("Workspace") || !tt.HasText("Tags") || !tt.HasText("Favorites") {
 		t.Fatalf("expected main workspace sidebar to remain visible in Settings, texts=%v", tt.Texts())
 	}
 	for _, removed := range []string{"通用", "文档库", "关于", "界面语言", "退格键回到标题", "自动下载网络图片", "General", "About", "Language"} {

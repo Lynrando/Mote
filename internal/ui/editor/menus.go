@@ -1168,7 +1168,7 @@ func (e *BlockEditor) renderSlashMenuOverlay(c *ui.Context, props contracts.Bloc
 							r.el.Background(design.ColorAccent())
 							fg = design.ColorAccentForeground()
 							if e.slashMenu.scrollToSelected {
-								r.el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+								r.el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
 								e.slashMenu.scrollToSelected = false
 							}
 						}
@@ -1462,7 +1462,7 @@ func (e *BlockEditor) renderNoteLinkMenuOverlay(c *ui.Context, props contracts.B
 							fg = design.ColorAccentForeground()
 							caption = fg
 							if e.linkMenu.scrollToSelected {
-								r.el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+								r.el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
 								e.linkMenu.scrollToSelected = false
 							}
 						}
@@ -1732,7 +1732,7 @@ func (e *BlockEditor) renderCollectionPickerOverlay(c *ui.Context, props contrac
 								}).
 								Render(c)
 							if i == activeIdx && e.collectionPicker.scrollToSelected {
-								el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+								el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
 								e.collectionPicker.scrollToSelected = false
 							}
 							if el.Hovered() {
@@ -1754,7 +1754,7 @@ func (e *BlockEditor) renderCollectionPickerOverlay(c *ui.Context, props contrac
 								}).
 								Render(c)
 							if createIdx == activeIdx && e.collectionPicker.scrollToSelected {
-								el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+								el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
 								e.collectionPicker.scrollToSelected = false
 							}
 							if el.Hovered() {
@@ -2017,17 +2017,8 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 			top = max(design.MenuEdge, winH-design.ToolbarH-design.MenuEdge)
 		}
 
-		wrap := ui.Column(c).
-			Key("selection-toolbar-wrap").
-			Absolute().
-			Left(left).
-			Top(top).
-			Gap(4).
-			AlignItems(ui.Start)
-
-		wrap.Children(func() {
-			btnR := design.InnerRadius(design.SurfaceRadiusPopover(), design.ToolbarPad)
-			tb := design.NewToolbar("selection-toolbar").Render(c, func(c *ui.Context) {
+		btnR := design.InnerRadius(design.SurfaceRadiusPopover(), design.ToolbarPad)
+		tb := design.NewToolbar("selection-toolbar").Render(c, func(c *ui.Context) {
 				// 1. Mote-parity Turn-into dropdown trigger showing current block label + chevron-down
 				design.GhostButton("tb-turn").
 					Size(design.ButtonSm).
@@ -2193,13 +2184,14 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 					Render(c)
 				colorBtn.Label("Color")
 			})
-			tb.KeepFocus()
+			tb.Absolute().Left(left).Top(top).KeepFocus()
 			e.trackOverlay(tb)
+			dropTop := top + design.ToolbarH + 4
 
 			// Turn-into dropdown popover
 			if e.toolbarDropdown == tbDropTurn {
 				turnMaxH := float32(540)
-				if avail := winH - (top + design.ToolbarH + 4) - design.MenuEdge; avail > design.MenuRowHMin && avail < turnMaxH {
+				if avail := winH - dropTop - design.MenuEdge; avail > design.MenuRowHMin && avail < turnMaxH {
 					turnMaxH = avail
 				}
 				turnPop := design.NewPopover("tb-turn-menu").
@@ -2242,7 +2234,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 								Render(c)
 						}
 					})
-				turnPop.KeepFocus()
+				turnPop.Absolute().Left(left).Top(dropTop).KeepFocus()
 				e.trackOverlay(turnPop)
 			}
 
@@ -2338,7 +2330,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 								Render(c).FillWidth()
 						})
 					})
-				colPop.KeepFocus()
+				colPop.Absolute().Left(left).Top(dropTop).KeepFocus()
 				e.trackOverlay(colPop)
 			}
 
@@ -2599,7 +2591,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 													})
 												rowEl := item.Render(c)
 												if hasHighlightedNote && idx == activeIdx && e.linkScrollToSelected {
-													rowEl.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+													rowEl.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
 													e.linkScrollToSelected = false
 												}
 											}
@@ -2609,11 +2601,9 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 							}
 						})
 					})
-				linkPop.KeepFocus()
+				linkPop.Absolute().Left(left).Top(dropTop).KeepFocus()
 				e.trackOverlay(linkPop)
 			}
-		})
-		e.trackOverlay(wrap)
 	})
 }
 

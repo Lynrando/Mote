@@ -1402,7 +1402,16 @@ func (e *BlockEditor) renderCommentMarginRail(
 				Radius(12).
 				Background(design.ColorCard()).
 				Border(1, design.ColorBorder()).
-				Transition(design.WithMotion(c, design.TransitionCardHover()))
+				Transition(design.WithMotion(c, ui.ElementTransition{
+					Animation:    &design.AnimPanel,
+					ExitDuration: design.MotionOverlayOut,
+					ExitEase:     ui.EaseOut,
+					Position:     true,
+					Colors:       true,
+					Shadows:      true,
+					Enter:        &ui.Motion{Y: 6, Scale: 0.98, Opacity: 0},
+					Exit:         &ui.Motion{Y: -4, Scale: 0.98, Opacity: 0},
+				}))
 			if card.Hovered() {
 				e.hoverCommentCardThisFrame = th.ID
 				isHighlighted = true

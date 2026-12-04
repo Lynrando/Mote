@@ -135,18 +135,14 @@ type App struct {
 	folderOpen          map[string]bool
 	selectedFolderID    string
 	sbTreeFilter        string // "" | "note" | "whiteboard" | "collection" | "favorites"
-	sbTreeQuery         string // optional inline quick-filter text for narrowing long trees
-	sbTreeSearchOpen    bool
-	sbTreeSearchFocus   bool
-	sbSortMode          string // independent from prefs.HomeSortMode
 	localServerURL      string // optional runtime local HTTP/MCP base URL (defaults to http://127.0.0.1:5230)
 	wsIdx               *workspaceIndex
 	colUI               *collectionViewState
 	frameSnap           state.WorkspaceSnapshot
 	framePrefs          state.UIPrefs
 	hasFrameSnap        bool
-	sbSortMenuOpen      bool
-	sbSortMenuRect      ui.Rect
+	sbFilterMenuOpen    bool
+	sbFilterMenuRect    ui.Rect
 	sbAddMenuOpen       bool
 	sbAddMenuRect       ui.Rect
 	rowMenuKind         rowMenuTargetKind
@@ -798,9 +794,26 @@ func (a *App) OpenShortcuts() {
 
 // OpenHome navigates to the Home view.
 func (a *App) OpenHome() {
+	hs := a.homeState()
 	a.selectedFolderID = ""
-	a.homeState().showAllBrowse = false
+	hs.showAllBrowse = false
+	hs.tab = homeTabAll
 	a.NavigateTo(state.NavTarget{Kind: state.NavHome})
+	a.st.Invalidate()
+}
+
+// OpenWorkspaceRoot navigates to the Workspace root gallery (All items, bypassing any pinned Home note).
+func (a *App) OpenWorkspaceRoot() {
+	hs := a.homeState()
+	a.flushActiveNote()
+	hs.showAllBrowse = true
+	a.selectedFolderID = ""
+	a.NavigateTo(state.NavTarget{Kind: state.NavHome})
+	hs.lastContextKey = string(state.NavHome) + ":"
+	hs.tab = homeTabAll
+	hs.exitBatchMode()
+	hs.closeMenus()
+	a.st.Invalidate()
 }
 
 // OpenHomeFavorites navigates to Home and activates the Favorites tab.
@@ -1365,8 +1378,8 @@ func (a *App) closeAllMenus() bool {
 		a.rowMenuID = ""
 		closed = true
 	}
-	if a.sbSortMenuOpen {
-		a.sbSortMenuOpen = false
+	if a.sbFilterMenuOpen {
+		a.sbFilterMenuOpen = false
 		closed = true
 	}
 	if a.sbAddMenuOpen {
@@ -1407,7 +1420,7 @@ func (a *App) closeAllMenus() bool {
 func (a *App) hasOpenMenus() bool {
 	if a.docMenuOpen ||
 		a.rowMenuKind != rowMenuNone ||
-		a.sbSortMenuOpen ||
+		a.sbFilterMenuOpen ||
 		a.sbAddMenuOpen ||
 		a.topNewMenuOpen ||
 		a.colTopMoreOpen ||
@@ -1608,8 +1621,6 @@ func (a *App) MainView(c *ui.Context) {
 		} else {
 			c.Root().Background(design.ColorSurfaceWindowBackdrop())
 		}
-	} else if showSidebar {
-		c.Root().Background(design.ColorSurfaceSidebar())
 	} else {
 		c.Root().Background(design.ColorSurfaceCanvas())
 	}
@@ -1619,7 +1630,8 @@ func (a *App) MainView(c *ui.Context) {
 		// Apple Glass: atmospheric mesh backdrop (sky-blue + lavender + mint radial blooms)
 		// rendered identically on real macOS vibrancy AND headless GPU so the two floating
 		// 18pt islands always have authentic translucent sky-glass depth.
-		shellRow.Padding(10).Gap(10)
+		// Gap between sidebar and workspace is driven smoothly by sbHost.Margin(0, sbP*10, 0, 0).
+		shellRow.Padding(10)
 		useVibrant := c.Vibrancy() && !theme.OpaqueWindow()
 		dark := theme.Dark()
 		alphaMul := float32(1.0)
@@ -1670,10 +1682,35 @@ func (a *App) MainView(c *ui.Context) {
 	}
 
 	shellRow.Children(func() {
-		// Left pane: standalone floating 18pt frosted glass island (Apple Glass) or warm flush rail (Crafted Minimal)
+		// Left pane: pre-layout animated host so sidebar width, Glass island gap, and workspace
+		// canvas resize in exact 1:1 lockstep with a single layout pass per frame (zero double-layout
+		// stutter, zero Glass border squish, zero 10pt gap snap).
+		sbHost := ui.Box(c).Key("mote-sidebar-host").FillHeight().Shrink(0)
+		sbTarget := float32(0)
 		if showSidebar {
-			a.renderSidebar(c, snap, prefs, target)
-			refreshTarget()
+			sbTarget = 1
+		}
+		sbP := sbTarget
+		if !a.sidebarResizing && !c.Preferences().ReduceMotion && !c.Instant() {
+			sbP = sbHost.AnimateTo("sb-open", sbTarget, design.AnimPanel)
+		}
+		if !showSidebar && sbP <= 0.001 {
+			sbHost.Width(0)
+		} else {
+			sbHost.Width(sbP * a.sidebarWidth)
+			if isGlass {
+				sbHost.Margin(0, sbP*10, 0, 0)
+			}
+			if sbP < 1 {
+				sbHost.ClipX()
+				if !showSidebar {
+					sbHost.IgnoreInput(true)
+				}
+			}
+			sbHost.Children(func() {
+				a.renderSidebar(c, snap, prefs, target, sbP)
+				refreshTarget()
+			})
 		}
 
 		// Right pane: standalone floating 18pt glass canvas (Apple Glass) or flush pure paper (Crafted Minimal)
@@ -1686,15 +1723,8 @@ func (a *App) MainView(c *ui.Context) {
 			Shrink(1).
 			MinWidth(0).
 			FillHeight().
-			Background(workspaceBg)
-		if !a.sidebarResizing {
-			workspace.Transition(design.WithMotion(c, ui.ElementTransition{
-				Animation: &design.AnimPanel,
-				Position:  true,
-				Width:     true,
-				Colors:    true,
-			}))
-		}
+			Background(workspaceBg).
+			Transition(design.WithMotion(c, design.TransitionColors()))
 		if isGlass {
 			workspace.Radius(18).
 				Border(0.75, design.ColorSurfaceIslandRim()).
@@ -1711,12 +1741,13 @@ func (a *App) MainView(c *ui.Context) {
 				Shrink(1).
 				MinHeight(0).
 				FillWidth()
-			// Keep route-stage keyed solely on the coarse route kind (NOT target.ID) and render
-			// at full opacity on Frame 0 so Folder→Folder and Note→Note switches never flash blank
-			// or drop persistent scroll/layout bounds.
+			// Keep route-stage keyed solely on the coarse route kind (NOT target.ID) so Folder→Folder
+			// and Note→Note switches remain instant and never unmount scroll state, while coarse route
+			// switches (e.g. Home ↔ Settings ↔ Note) settle softly from Opacity 0.55 with zero blank flash.
 			content.Children(func() {
 				ui.Box(c).Key("route-stage:" + string(a.route)).
 					Fill().
+					Transition(design.WithMotion(c, design.TransitionRouteFade())).
 					Children(func() {
 						switch a.route {
 						case RouteNote:

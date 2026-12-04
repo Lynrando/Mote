@@ -100,6 +100,7 @@ func AnimateOpacity(c *ui.Context, el ui.Element, target float32) ui.Element {
 // a Gap(0) container) so closed disclosures add 0pt to sibling spacing.
 func Disclosure(c *ui.Context, key string, open bool, fn func()) ui.Element {
 	host := ui.Column(c).Key(key).FillWidth().Shrink(0)
+	lastH := ui.Local(host, "lastH", func() float32 { return 0 })
 	target := float32(0)
 	if open {
 		target = 1
@@ -121,8 +122,19 @@ func Disclosure(c *ui.Context, key string, open bool, fn func()) ui.Element {
 		inner = ui.Column(c).Key(key + ":inner").FillWidth().Shrink(0)
 		inner.Children(fn)
 	})
-	if p < 1 {
-		host.ClipY().Height(p * inner.Bounds().H)
+	innerH := inner.LayoutBounds().H
+	if innerH <= 0 {
+		innerH = inner.Bounds().H
+	}
+	if open && innerH > 0 {
+		*lastH = innerH
+	}
+	h := innerH
+	if !open && *lastH > h {
+		h = *lastH
+	}
+	if p < 1 || !open {
+		host.ClipY().Height(p * h)
 		inner.Opacity(min(1, p*1.65))
 		if !open {
 			host.IgnoreInput(true)
@@ -186,18 +198,30 @@ func TransitionCardHover() ui.ElementTransition {
 	}
 }
 
-// TransitionPopover animates anchored menus and popovers with flip-aware directional micro-offset,
-// subtle 0.97 -> 1.0 scale, and a crisp non-blocking out-of-flow exit ghost.
+// TransitionPopover animates anchored menus and popovers with subtle directional micro-offset,
+// 0.97 -> 1.0 scale, and a crisp non-blocking out-of-flow exit ghost.
 // Position and Size are intentionally omitted so live typing / anchor tracking stays 0ms locked.
 func TransitionPopover() ui.ElementTransition {
+	return TransitionPopoverDirectional(false)
+}
+
+// TransitionPopoverDirectional animates anchored popovers placed either below (above == false,
+// sliding gently down from Y:-4) or above their anchor (above == true, sliding gently up from Y:+4).
+func TransitionPopoverDirectional(above bool) ui.ElementTransition {
+	enterY := float32(-4)
+	exitY := float32(-3)
+	if above {
+		enterY = 4
+		exitY = 3
+	}
 	return ui.ElementTransition{
 		Duration:     MotionOverlayIn,
 		ExitDuration: MotionOverlayOut,
 		Ease:         ui.EaseOut,
 		Colors:       true,
 		Shadows:      true,
-		Enter:        &ui.Motion{Y: -4, Scale: 0.97, Opacity: 0, Flip: true},
-		Exit:         &ui.Motion{Y: -3, Scale: 0.98, Opacity: 0, Flip: true},
+		Enter:        &ui.Motion{Y: enterY, Scale: 0.97, Opacity: 0},
+		Exit:         &ui.Motion{Y: exitY, Scale: 0.98, Opacity: 0},
 	}
 }
 
@@ -282,15 +306,16 @@ func TransitionBatchBar() ui.ElementTransition {
 	}
 }
 
-// TransitionRouteFade applies an understated opacity settle on route and view switches
-// without overlapping exit text ghosts or delaying pointer/keyboard input.
+// TransitionRouteFade applies a soft, zero-blank-frame opacity + 3pt settle on coarse route
+// and view-mode switches. Starting at Opacity 0.55 guarantees Frame 0 immediately paints crisp
+// visible content (never flashing a blank canvas) while easing softly into 100%.
 func TransitionRouteFade() ui.ElementTransition {
 	return ui.ElementTransition{
 		Duration:     MotionRouteFade,
 		ExitDuration: -1,
 		Ease:         ui.EaseOut,
 		Colors:       true,
-		Enter:        &ui.Motion{Opacity: 0},
+		Enter:        &ui.Motion{Opacity: 0.55, Y: 3},
 	}
 }
 

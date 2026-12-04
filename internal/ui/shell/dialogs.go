@@ -581,7 +581,7 @@ func (a *App) renderMoveDialog(c *ui.Context, snap state.WorkspaceSnapshot) {
 								}
 								el := item.Render(c)
 								if isSel && a.moveDlgScrollToSel {
-									el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+									el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
 									a.moveDlgScrollToSel = false
 								}
 							}

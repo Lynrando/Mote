@@ -5,35 +5,49 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Scrim renders a full-bleed black/10 modal backdrop centering its content.
-// Clicking the backdrop outside the dialog fires onClickOutside; clicks on the
-// dialog itself are consumed by the dialog surface.
+// Scrim renders a full-bleed modal backdrop and a centered modal dialog layer as two
+// sibling overlay children so mygo/ui runs BOTH the backdrop opacity fade (TransitionScrim)
+// and the dialog card scale/rise animation (TransitionDialogCard) on Enter and Exit.
+// Clicking outside the dialog passes through modalLayer to backdrop and fires onClickOutside.
 func Scrim(c *ui.Context, id string, onClickOutside func(), contentFn func(c *ui.Context)) ui.Element {
-	el := ui.Box(c)
+	backdropKey := "scrim:backdrop"
 	if id != "" {
-		el.Key(id)
+		backdropKey = id + ":backdrop"
 	}
-	el.Absolute().
+	backdrop := ui.Box(c).
+		Key(backdropKey).
+		Absolute().
 		Top(0).
 		Right(0).
 		Bottom(0).
 		Left(0).
 		Background(ColorOverlay()).
-		Center().
-		Modal().
 		Transition(WithMotion(c, TransitionScrim()))
-
 	if onClickOutside != nil {
-		el.OnClick(onClickOutside)
+		backdrop.OnClick(onClickOutside)
 	}
 
-	el.Children(func() {
+	modalLayer := ui.Box(c)
+	if id != "" {
+		modalLayer.Key(id)
+	}
+	modalLayer.Absolute().
+		Top(0).
+		Right(0).
+		Bottom(0).
+		Left(0).
+		Center().
+		PassThrough().
+		Modal().
+		Transition(WithMotion(c, TransitionDialogCard()))
+
+	modalLayer.Children(func() {
 		if contentFn != nil {
 			contentFn(c)
 		}
 	})
 
-	return el
+	return modalLayer
 }
 
 // Dialog is a fluent builder for shadcn Dialog and AlertDialog surfaces.
@@ -93,7 +107,6 @@ func (d *Dialog) Render(c *ui.Context, bodyFn func(c *ui.Context)) ui.Element {
 		FontSize(g.Text).
 		FixedLineHeight(TextSMLine).
 		TextColor(ColorForeground()).
-		Transition(WithMotion(c, TransitionDialogCard())).
 		// Consume clicks on the dialog card so they do not bubble to Scrim's onClickOutside.
 		OnClick(func() {})
 

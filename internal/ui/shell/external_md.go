@@ -2121,6 +2121,7 @@ func (s *ExternalMDSession) renderSavedDiskToast(c *ui.Context, isGlass bool) {
 			Right(0).
 			AlignItems(ui.Center).
 			PassThrough().
+			Transition(design.WithMotion(c, design.TransitionBatchBar())).
 			Children(func() {
 				pillBg := design.ColorPopover()
 				if isGlass {

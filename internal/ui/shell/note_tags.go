@@ -442,17 +442,21 @@ func (a *App) renderNoteTagsInlineItems(
 			AlignItems(ui.Center).
 			FocusRing(false).
 			Cursor(ui.CursorPointer).
+			Transition(design.WithMotion(c, design.TransitionColors())).
 			OnClick(func() {
 				a.startNoteTagEditing(noteID)
 			})
 		tagHovered := tagBtn.Hovered()
-		tagFg := design.Alpha(design.ColorMutedForeground(), 0.0)
+		tagFg := design.ColorMutedForeground()
+		targetOp := float32(0)
 		if tagHovered {
 			tagBtn.Background(design.ColorWashHover())
 			tagFg = design.ColorForeground()
+			targetOp = 1
 		} else if headerHovered {
-			tagFg = design.ColorMutedForeground()
+			targetOp = 1
 		}
+		design.AnimateOpacity(c, tagBtn, targetOp)
 		tagBtn.Children(func() {
 			design.Icon(c, "hash", 12, tagFg)
 			ui.Text(c, "Add tag").
@@ -482,7 +486,8 @@ func (a *App) renderNoteTagsInlineItems(
 			Border(0.5, chipBorder).
 			AlignItems(ui.Center).
 			Gap(3).
-			Shrink(0)
+			Shrink(0).
+			Transition(design.WithMotion(c, design.TransitionColors()))
 		if pill.Hovered() {
 			pill.Background(tagHoverFill(chipDot))
 		}

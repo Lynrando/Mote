@@ -897,6 +897,15 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 		Enter:        &ui.Motion{Opacity: 0},
 		Exit:         &ui.Motion{Opacity: 0},
 	})
+	handleSlide := design.WithMotion(c, ui.ElementTransition{
+		Animation:    &design.AnimMicro,
+		ExitDuration: 90 * time.Millisecond,
+		ExitEase:     ui.EaseOut,
+		Position:     true,
+		Colors:       true,
+		Enter:        &ui.Motion{Opacity: 0},
+		Exit:         &ui.Motion{Opacity: 0},
+	})
 
 	hoveredRow := -1
 	hoveredCol := -1
@@ -932,8 +941,16 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 					TrackScroll(scrollSt),
 				0,
 			)
+			selTarget := float32(0)
 			if isTableMultiSel {
-				selWash := design.Alpha(accentCol, 0.08)
+				selTarget = 1
+			}
+			selAlpha := selTarget
+			if !c.Preferences().ReduceMotion && !c.Instant() {
+				selAlpha = hsc.AnimateTo("sel-alpha", selTarget, design.AnimMicro)
+			}
+			if selAlpha > 0.01 {
+				selWash := design.Alpha(accentCol, 0.08*selAlpha)
 				hsc.DrawOver(func(pt *ui.Painter, r ui.Rect) {
 					pt.Fill(r, selWash, tableGridRad)
 				})
@@ -1305,7 +1322,7 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 					Cursor(rowCursor).
 					Label("Row options").
 					Tooltip("Drag to move or click for row options").
-					Transition(ctrlFade)
+					Transition(handleSlide)
 				rowPillRect := rowPill.Bounds()
 				rowPillHov := rowPill.Hovered()
 				if rowPillHov || rowMenuOpen || rowDragActive {
@@ -1441,7 +1458,7 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 					Cursor(colCursor).
 					Label("Column options").
 					Tooltip("Drag to move or click for column options").
-					Transition(ctrlFade)
+					Transition(handleSlide)
 				colPillRect := colPill.Bounds()
 				colPillHov := colPill.Hovered()
 				if colPillHov || colMenuOpen || colDragActive {

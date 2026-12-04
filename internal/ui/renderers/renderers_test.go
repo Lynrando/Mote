@@ -873,3 +873,31 @@ func TestDirectVectorMath1xAnd2xTransparentBackgroundAndNoGlyphCorruption(t *tes
 		t.Fatalf("expected standalone empty RenderBlockMath to have transparent background %+v, got %+v", sentinel, bgPx)
 	}
 }
+
+func TestMathParserTriangleqAndProbabilityRelations(t *testing.T) {
+	box, res := LayoutMath(`p(x) \triangleq P(X=x) = \prod_{k=1}^{K} P(X_k = x_k)`, 16, true)
+	if box == nil || box.Width <= 0 || box.Height() <= 0 {
+		t.Fatalf("expected valid layout box for probability equation, got %+v", box)
+	}
+	for _, w := range res.Warnings {
+		if strings.Contains(w, "triangleq") {
+			t.Fatalf("unexpected warning for \\triangleq: %v", res.Warnings)
+		}
+	}
+	var collectGlyphs func(b *MathBox) string
+	collectGlyphs = func(b *MathBox) string {
+		if b == nil {
+			return ""
+		}
+		var sb strings.Builder
+		sb.WriteString(b.Text)
+		for _, ch := range b.Children {
+			sb.WriteString(collectGlyphs(ch.Box))
+		}
+		return sb.String()
+	}
+	got := collectGlyphs(box)
+	if !strings.ContainsRune(got, '≜') || !strings.ContainsRune(got, '∏') {
+		t.Fatalf("expected rendered glyphs to contain ≜ and ∏, got %q", got)
+	}
+}

@@ -92,6 +92,11 @@ type BlockEditor struct {
 	suppressSelectBlockFrames    int
 	requestFocusBlockID          string
 	requestSelectFocusID         string
+	requestMultiSelFocus         bool
+	mouseSel                     mouseSelState
+	selectableRects              map[string]ui.Rect
+	selectableRectsVer           uint64
+	outerContentOrigin           ui.Rect
 	lastSelectedFocusedID        string
 	dismissedSelectedBlockID     string
 	selectedBodyFocusedThisFrame bool
@@ -288,6 +293,7 @@ func New(deps contracts.BlockEditorDeps) *BlockEditor {
 		richStates:       make(map[string]*blockRichState),
 		codeStates:       make(map[string]*codeBlockState),
 		selectedBlockIDs: make(map[string]bool),
+		selectableRects:  make(map[string]ui.Rect),
 		commentSpanRects: make(map[string]ui.Rect),
 		tableScrolls:     make(map[string]*ui.ScrollState),
 		imageLoadStarted: make(map[string]time.Time),
@@ -490,6 +496,10 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.focusedBlockID = ""
 	e.selectedBlockID = ""
 	e.clearMultiBlockSelection()
+	e.cancelMouseSelection()
+	e.requestMultiSelFocus = false
+	clear(e.selectableRects)
+	e.selectableRectsVer = 0
 	e.requestFocusBlockID = ""
 	e.requestSelectFocusID = ""
 	e.lastSelectedFocusedID = ""
@@ -846,6 +856,8 @@ func (e *BlockEditor) applyHistoryEntry(entry historyEntry) {
 	e.lastSelectedFocusedID = ""
 	e.dismissedSelectedBlockID = ""
 	e.clearMultiBlockSelection()
+	e.cancelMouseSelection()
+	e.requestMultiSelFocus = false
 	if entry.FocusBlockID != "" {
 		if loc, found := e.doc.FindBlock(entry.FocusBlockID); found {
 			if isRichTextBlock(loc.Block.Type) {
@@ -972,6 +984,11 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	e.anyEditorFocused = false
 	e.needsMeasureSettle = false
 	e.focusedCaptionBlockID = ""
+	e.mouseSel.pressAliveThisFrame = false
+	if e.selectableRectsVer != e.docVersion {
+		clear(e.selectableRects)
+		e.selectableRectsVer = e.docVersion
+	}
 	if e.suppressSelectBlockFrames > 0 {
 		e.suppressSelectBlockFrames--
 		if e.suppressSelectBlockFrames == 0 {
@@ -1015,6 +1032,16 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 			e.invalidate()
 		}
 		return false
+	})
+	root.ObserveInput(func(ev ui.InputEvent) {
+		if ev.Kind == ui.InputPointerUp && ev.Button == 0 && e.mouseSel.active && e.mouseSel.mode == mouseSelCrossBlock {
+			if !ev.Canceled {
+				// Catch fast Press(A) -> Release(B) gestures with zero intermediate PointerMove frames.
+				scLocalY := ev.Y - (e.outerContentOrigin.Y - e.rootBounds.Y + e.scroll.Y)
+				e.updateCrossBlockDrag(nil, ui.Rect{}, scLocalY)
+			}
+			e.finishCrossBlockDrag(ev.Canceled)
+		}
 	})
 	if e.typingHideHandles {
 		px, py, over := root.PointerPosition()
@@ -1091,6 +1118,16 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 		} else {
 			design.ApplyScrollbar(sc, 0)
 		}
+		scBounds := sc.Bounds()
+		var scPtrY float32
+		if e.mouseSel.active {
+			_, scPtrY, _ = sc.PointerPosition()
+		}
+		if e.mouseSel.active && e.mouseSel.mode == mouseSelMarquee && e.mouseSel.movedPastThreshold {
+			sc.DrawOver(func(pt *ui.Painter, r ui.Rect) {
+				e.paintMarqueeOverlay(pt, r)
+			})
+		}
 
 		minOuterH := float32(120)
 		tailMinH := float32(24)
@@ -1158,19 +1195,6 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 				}
 			}
 
-			bindBlankClick := func(el ui.Element) {
-				el.Cursor(ui.CursorText).HandleInput(func(ev ui.InputEvent) bool {
-					if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
-						if props.RightOverlayWidth == 0 && strings.TrimSpace(props.ActiveCommentThreadID) != "" {
-							e.notifyActiveComment("")
-						}
-						e.focusTrailingEditableBlock(props)
-						return true
-					}
-					return false
-				})
-			}
-
 			renderPaperBlock := func(paperPadEnd float32, paperMaxW float32, inColumn bool) ui.Element {
 				paper := ui.Column(c).Key("editor-paper")
 				if inColumn {
@@ -1215,6 +1239,100 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 				}
 				e.frameEstY = 0
 				paper.Children(func() {
+					// Dedicated focus sink for mouse-driven multi-block selection so keyboard actions
+					// (Backspace, ⌘C/X/V/D, Shift+Arrows, type-to-replace) fire immediately after marquee/drag.
+					msFocus := ui.Box(c).Key("editor-multisel-focus").
+						Absolute().Size(0, 0).
+						Focusable().TabStop(false).FocusRing(false)
+					if !props.ReadOnly {
+						msFocus.TextCaret(ui.Rect{})
+					}
+					if e.requestMultiSelFocus {
+						msFocus.Focus(ui.FocusOptions{PreventScroll: true})
+						e.requestMultiSelFocus = false
+					}
+					if msFocus.Focused() {
+						e.anyEditorFocused = true
+					}
+					msFocus.HandleInput(func(ev ui.InputEvent) bool {
+						switch ev.Kind {
+						case ui.InputCommand:
+							switch ev.Text {
+							case "undo":
+								if !props.ReadOnly {
+									e.Undo()
+								}
+								return true
+							case "redo":
+								if !props.ReadOnly {
+									e.Redo()
+								}
+								return true
+							case "selectAll":
+								e.selectAllBlocks()
+								return true
+							case "copy":
+								if len(e.selectedBlockIDs) > 0 {
+									return e.copySelectedBlocks(c)
+								}
+							case "cut":
+								if len(e.selectedBlockIDs) > 0 && !props.ReadOnly {
+									e.copySelectedBlocks(c)
+									e.deleteSelectedBlocks(props)
+									return true
+								}
+							case "paste":
+								if len(e.selectedBlockIDs) > 0 && !props.ReadOnly {
+									return e.pasteOverSelectedBlocks(c, false, props)
+								}
+							case "pasteAndMatchStyle":
+								if len(e.selectedBlockIDs) > 0 && !props.ReadOnly {
+									return e.pasteOverSelectedBlocks(c, true, props)
+								}
+							case "delete":
+								if len(e.selectedBlockIDs) > 0 && !props.ReadOnly {
+									return e.deleteSelectedBlocks(props)
+								}
+							}
+							return false
+						case ui.InputText:
+							if len(e.selectedBlockIDs) > 0 && !props.ReadOnly && ev.Text != "" {
+								return e.replaceSelectedBlocksWithText(ev.Text, props)
+							}
+							return false
+						case ui.InputKeyDown:
+							if ev.Mods == ui.Cmd && ev.Key == ui.KeyF {
+								e.OpenFindReplace(false)
+								return true
+							}
+							if ev.Mods == (ui.Cmd|ui.Alt) && ev.Key == ui.KeyF {
+								e.OpenFindReplace(true)
+								return true
+							}
+							if isUndoKey(ev.Key, ev.Mods) {
+								if !props.ReadOnly {
+									e.Undo()
+								}
+								return true
+							}
+							if isRedoKey(ev.Key, ev.Mods) {
+								if !props.ReadOnly {
+									e.Redo()
+								}
+								return true
+							}
+							if len(e.selectedBlockIDs) > 0 {
+								if e.handleMultiSelectionKey(c, ev.Key, ev.Mods, props) {
+									return true
+								}
+							}
+							if ev.Mods == 0 && ev.Key == ui.KeyEscape {
+								return e.handleEscape(props)
+							}
+						}
+						return false
+					})
+
 					e.renderBlockList(c, &e.doc.Blocks, props, 0)
 					if !useMarginRail {
 						e.renderPaperRightGutterCommentPills(c, paper, props)
@@ -1268,69 +1386,196 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 				return paper
 			}
 
-			outer := ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(padTop, outerPadR, padBottom, outerPadL).MinHeight(minOuterH)
+			// Unified stable document hierarchy (outer -> marqueeCanvas -> spreadRow -> [docMainCol, marginRailHost]):
+			// 1. Keeps editor-paper under ONE permanent parent so toggling margin comments or side drawers
+			//    NEVER remounts the editor tree or teleports prose horizontally.
+			// 2. Gives blank side margins, outer padding, and tail area smooth rubber-band marquee drag
+			//    via innermost-first Dragged() while preserving all button, text, and blank-click interactions.
+			outer := ui.Column(c).Key("editor-outer").FillWidth().AlignItems(ui.Stretch).MinHeight(minOuterH)
+			animPadL := outerPadL
+			animPadR := outerPadR
+			if !c.Preferences().ReduceMotion && !c.Instant() {
+				animPadL = outer.AnimateTo("pad-l", outerPadL, design.AnimPanel)
+				animPadR = outer.AnimateTo("pad-r", outerPadR, design.AnimPanel)
+			}
+			e.outerContentOrigin = outer.Bounds()
+
+			var paperEl ui.Element
+			var blankTailEl ui.Element
+			var headerBounds, footerBounds, railBounds ui.Rect
 			outer.Children(func() {
-				if useMarginRail {
-					spreadRow := ui.Row(c).Key("editor-spread-row").FillWidth().Justify(ui.Center).AlignItems(ui.Stretch)
+				marqueeCanvas := ui.Column(c).Key("editor-marquee-canvas").
+					FillWidth().
+					Grow(1).
+					Padding(padTop, animPadR, padBottom, animPadL).
+					AlignItems(ui.Stretch).
+					Cursor(ui.CursorText)
+
+				marqueeCanvas.Children(func() {
+					spreadRow := ui.Row(c).Key("editor-spread-row").FillWidth().Grow(1).Justify(ui.Center).AlignItems(ui.Stretch)
 					spreadRow.Children(func() {
-						docMainCol := ui.Column(c).Key("editor-doc-main-col").Width(paperOuterW).Shrink(0)
+						docMainCol := ui.Column(c).Key("editor-doc-main-col")
+						if !props.Compact && !props.SidePeek && !fullBleed {
+							docMainCol.Width(paperOuterW).Shrink(1).MinWidth(0)
+						} else {
+							docMainCol.Grow(1).Shrink(1).MinWidth(0)
+						}
 						docMainCol.Children(func() {
 							if props.Header != nil {
-								ui.Column(c).Key("editor-header-slot").FillWidth().AlignItems(ui.Start).Shrink(0).Children(func() {
+								hSlot := ui.Column(c).Key("editor-header-slot").FillWidth().AlignItems(ui.Start).Shrink(0)
+								headerBounds = hSlot.Bounds()
+								hSlot.Children(func() {
 									props.Header(c)
 								})
 							}
-							renderPaperBlock(EditorTopHandleGutterWidth, paperOuterW, true)
-							if !props.ReadOnly {
-								bindBlankClick(ui.Box(c).Key("editor-blank-tail").FillWidth().Grow(1).MinHeight(tailMinH))
+							padEnd := float32(0)
+							if useBalancedGutter {
+								padEnd = EditorTopHandleGutterWidth
 							}
+							paperEl = renderPaperBlock(padEnd, paperOuterW, true)
+							blankTailEl = ui.Box(c).Key("editor-blank-tail").FillWidth().Grow(1).MinHeight(tailMinH).Cursor(ui.CursorText)
 							if props.Footer != nil {
-								ui.Column(c).Key("editor-footer-slot").FillWidth().AlignItems(ui.Start).Shrink(0).Children(func() {
+								fSlot := ui.Column(c).Key("editor-footer-slot").FillWidth().AlignItems(ui.Start).Shrink(0)
+								footerBounds = fSlot.Bounds()
+								fSlot.Children(func() {
 									props.Footer(c)
 								})
 							}
 						})
-						e.renderCommentMarginRail(c, docMainCol.Bounds(), marginCardW, railOverlapLeft, marginThreads, props)
+
+						// Smooth pre-layout margin comment rail host (glides width 0 <-> marginCardW in lockstep
+						// with docMainCol centering; zero remount and zero horizontal prose teleport).
+						railHost := ui.Box(c).Key("comment-margin-rail-host").Shrink(0)
+						if useMarginRail {
+							railBounds = railHost.Bounds()
+						}
+						lastCardW := ui.Local(railHost, "cardW", func() float32 { return marginMinCardW })
+						lastThreads := ui.Local(railHost, "threads", func() []model.CommentThread { return nil })
+						if useMarginRail {
+							if marginCardW > 0 {
+								*lastCardW = marginCardW
+							}
+							*lastThreads = marginThreads
+						}
+						railTarget := float32(0)
+						if useMarginRail {
+							railTarget = 1
+						}
+						railP := railTarget
+						if !c.Preferences().ReduceMotion && !c.Instant() {
+							railP = railHost.AnimateTo("rail-open", railTarget, design.AnimPanel)
+						}
+						if !useMarginRail && railP <= 0.001 {
+							railHost.Width(0)
+						} else {
+							curCardW := *lastCardW
+							if useMarginRail && marginCardW > 0 {
+								curCardW = marginCardW
+							}
+							railHost.Width(railP * curCardW)
+							if railOverlapLeft > 0 {
+								railHost.Margin(0, 0, 0, -railP*railOverlapLeft)
+							}
+							if railP < 1 {
+								railHost.ClipX().Opacity(min(1, railP*1.65))
+								if !useMarginRail {
+									railHost.IgnoreInput(true)
+								}
+							}
+							renderThreads := *lastThreads
+							if useMarginRail {
+								renderThreads = marginThreads
+							}
+							railHost.Children(func() {
+								e.renderCommentMarginRail(c, docMainCol.Bounds(), curCardW, 0, renderThreads, props)
+							})
+						}
 					})
-					return
-				}
-
-				if props.Header != nil {
-					ui.Column(c).Key("editor-header-slot").FillWidth().AlignItems(ui.Center).Shrink(0).Children(func() {
-						props.Header(c)
-					})
-				}
-
-				sideW := float32(0)
-				if !props.Compact && !props.SidePeek && !fullBleed {
-					if availW := sc.Bounds().W - outerPadL - outerPadR; availW > paperOuterW+8 {
-						sideW = (availW - paperOuterW) / 2
-					}
-				}
-
-				contentRow := ui.Row(c).Key("editor-content-row").FillWidth().Justify(ui.Center).AlignItems(ui.Stretch)
-				contentRow.Children(func() {
-					if !props.ReadOnly && sideW > 4 {
-						bindBlankClick(ui.Box(c).Key("editor-blank-left").Width(sideW).Shrink(0))
-					}
-					padEnd := float32(0)
-					if useBalancedGutter {
-						padEnd = EditorTopHandleGutterWidth
-					}
-					renderPaperBlock(padEnd, paperOuterW, false)
-					if !props.ReadOnly && sideW > 4 {
-						bindBlankClick(ui.Box(c).Key("editor-blank-right").Width(sideW).Shrink(0))
-					}
 				})
 
-				if !props.ReadOnly {
-					bindBlankClick(ui.Box(c).Key("editor-blank-tail").FillWidth().Grow(1).MinHeight(tailMinH))
+				// Drive Mode 1 (Marquee rubber-band drag from blank margins / tail) cleanly after layout.
+				_, _, marqueeHeld := marqueeCanvas.Dragged()
+				paperBounds := paperEl.Bounds()
+				tailBounds := blankTailEl.Bounds()
+				inRect := func(r ui.Rect, x, y float32) bool {
+					return r.W > 0 && r.H > 0 && x >= r.X && x <= r.X+r.W && y >= r.Y && y <= r.Y+r.H
+				}
+				isInChromeSlot := func(winX, winY float32) bool {
+					return inRect(headerBounds, winX, winY) || inRect(footerBounds, winX, winY) || inRect(railBounds, winX, winY)
+				}
+				isInBlankArea := func(winX, winY float32) bool {
+					if isInChromeSlot(winX, winY) {
+						return false
+					}
+					if inRect(tailBounds, winX, winY) {
+						return true
+					}
+					if paperBounds.W > 0 && (winX < paperBounds.X || winX > paperBounds.X+paperBounds.W) {
+						return true
+					}
+					if paperBounds.H > 0 && winY > paperBounds.Y+paperBounds.H {
+						return true
+					}
+					return false
+				}
+				if marqueeHeld && e.canStartMouseSelection() {
+					px, py, _ := sc.PointerPosition()
+					winX := scBounds.X + px
+					winY := scBounds.Y + py
+					if !e.mouseSel.active || (e.mouseSel.mode == mouseSelCrossBlock && !e.mouseSel.pressAliveThisFrame) {
+						if !isInChromeSlot(winX, winY) {
+							if c.Modifiers()&ui.Shift == 0 {
+								e.clearMultiBlockSelection()
+							}
+							e.mouseSel = mouseSelState{
+								active:           true,
+								mode:             mouseSelMarquee,
+								startContentX:    px + e.scroll.X,
+								startContentY:    py + e.scroll.Y,
+								curContentX:      px + e.scroll.X,
+								curContentY:      py + e.scroll.Y,
+								clickedBlankTail: isInBlankArea(winX, winY),
+							}
+						}
+					}
+					if e.mouseSel.active && e.mouseSel.mode == mouseSelMarquee {
+						e.updateMarqueeSelection(c, scBounds, px, py)
+					}
+				} else if e.mouseSel.active && e.mouseSel.mode == mouseSelMarquee {
+					if marqueeCanvas.PressCanceled() {
+						e.clearMultiBlockSelection()
+						e.cancelMouseSelection()
+					} else if e.mouseSel.movedPastThreshold {
+						e.requestMultiSelFocus = len(e.selectedBlockIDs) > 0
+						e.cancelMouseSelection()
+						e.invalidate()
+					} else {
+						wasBlank := e.mouseSel.clickedBlankTail
+						e.cancelMouseSelection()
+						if wasBlank && !props.ReadOnly {
+							if props.RightOverlayWidth == 0 && strings.TrimSpace(props.ActiveCommentThreadID) != "" {
+								e.notifyActiveComment("")
+							}
+							e.focusTrailingEditableBlock(props)
+						}
+					}
+				} else if !marqueeHeld && marqueeCanvas.Clicked() && !e.mouseSel.active && !props.ReadOnly && e.canStartMouseSelection() {
+					px, py, _ := sc.PointerPosition()
+					if isInBlankArea(scBounds.X+px, scBounds.Y+py) {
+						if props.RightOverlayWidth == 0 && strings.TrimSpace(props.ActiveCommentThreadID) != "" {
+							e.notifyActiveComment("")
+						}
+						e.focusTrailingEditableBlock(props)
+					}
 				}
 
-				if props.Footer != nil {
-					ui.Column(c).Key("editor-footer-slot").FillWidth().AlignItems(ui.Center).Shrink(0).Children(func() {
-						props.Footer(c)
-					})
+				// Drive Mode 2 (Cross-block drag started inside a text/code/non-text block).
+				if e.mouseSel.active && e.mouseSel.mode == mouseSelCrossBlock {
+					if !e.mouseSel.pressAliveThisFrame {
+						e.finishCrossBlockDrag(false)
+					} else {
+						e.updateCrossBlockDrag(c, scBounds, scPtrY)
+					}
 				}
 			})
 		})
