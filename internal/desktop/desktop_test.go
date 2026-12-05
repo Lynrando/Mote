@@ -222,7 +222,21 @@ func TestTrayIconPNGAndHideOnCloseDecision(t *testing.T) {
 		}
 	}
 	if opaquePixels < 80 {
-		t.Fatalf("expected substantial opaque folded-ribbon M silhouette, got only %d opaque pixels", opaquePixels)
+		t.Fatalf("expected substantial opaque 4-bar Mind Flow silhouette, got only %d opaque pixels", opaquePixels)
+	}
+	// Verify all 4 Mind Flow vertical bars render at their expected horizontal centers
+	// (bar 1 softer alpha, bars 2-4 crisp opaque monochrome template pixels).
+	bar1 := color.NRGBAModel.Convert(img.At(7, 18)).(color.NRGBA)
+	bar2 := color.NRGBAModel.Convert(img.At(13, 14)).(color.NRGBA)
+	bar3 := color.NRGBAModel.Convert(img.At(19, 17)).(color.NRGBA)
+	bar4 := color.NRGBAModel.Convert(img.At(25, 15)).(color.NRGBA)
+	if bar1.A < 100 || bar1.A >= 200 {
+		t.Errorf("tray icon bar 1 alpha = %d, want soft monochrome alpha in [100,199]", bar1.A)
+	}
+	for i, c := range []color.NRGBA{bar2, bar3, bar4} {
+		if c.A != 255 {
+			t.Errorf("tray icon bar %d alpha = %d, want 255", i+2, c.A)
+		}
 	}
 
 	if !desktop.ShouldSetRuntimeDockIcon(true, false) {

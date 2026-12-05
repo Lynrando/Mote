@@ -39,8 +39,8 @@ func assertRGBAImage(t *testing.T, label string, img image.Image, wantW, wantH i
 		}
 	}
 
-	// Center and lower-center must contain opaque pixels from Mote's Red Panda
-	// mascot (warm cream paper above, cinnamon-terracotta fur in lower center).
+	// Center region must contain opaque pixels from Mote's Crafted Minimal
+	// Mind Flow emblem (warm stone paper, deep ink hero bars, Mote Blue accent bar).
 	cx, cy := b.Min.X+wantW/2, b.Min.Y+wantH/2
 	radius := wantW / 8
 	opaqueCount := 0
@@ -57,8 +57,8 @@ func assertRGBAImage(t *testing.T, label string, img image.Image, wantW, wantH i
 		t.Errorf("%s center opaque pixels = %d/%d, want all opaque", label, opaqueCount, totalCenter)
 	}
 
-	// Verify warm cream-ivory background in top margin inside the squircle and
-	// terracotta red panda fur in the center/lower-center.
+	// Verify warm stone-paper background in upper margin inside the squircle,
+	// deep charcoal ink hero bars in center, and Mote Blue accent bar on the right.
 	creamCount := 0
 	for y := b.Min.Y + (wantH*11)/100; y <= b.Min.Y+(wantH*18)/100; y++ {
 		for x := cx - radius; x <= cx+radius; x++ {
@@ -69,20 +69,33 @@ func assertRGBAImage(t *testing.T, label string, img image.Image, wantW, wantH i
 		}
 	}
 	if creamCount == 0 {
-		t.Errorf("%s upper cream margin had 0 warm cream paper pixels", label)
+		t.Errorf("%s upper cream margin had 0 warm stone paper pixels", label)
 	}
 
-	terracottaCount := 0
-	for y := b.Min.Y + (wantH*35)/100; y <= b.Min.Y+(wantH*75)/100; y++ {
-		for x := cx - radius; x <= cx+radius; x++ {
+	inkCount := 0
+	for y := b.Min.Y + (wantH*30)/100; y <= b.Min.Y+(wantH*70)/100; y++ {
+		for x := b.Min.X + (wantW*38)/100; x <= b.Min.X+(wantW*62)/100; x++ {
 			c := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
-			if c.A == 255 && int(c.R)-int(c.B) > 45 && c.R > 150 {
-				terracottaCount++
+			if c.A == 255 && c.R <= 45 && c.G <= 45 && c.B <= 50 {
+				inkCount++
 			}
 		}
 	}
-	if terracottaCount == 0 {
-		t.Errorf("%s center region had 0 terracotta red panda fur pixels", label)
+	if inkCount == 0 {
+		t.Errorf("%s center region had 0 deep charcoal ink bar pixels", label)
+	}
+
+	blueCount := 0
+	for y := b.Min.Y + (wantH*36)/100; y <= b.Min.Y+(wantH*62)/100; y++ {
+		for x := b.Min.X + (wantW*60)/100; x <= b.Min.X+(wantW*76)/100; x++ {
+			c := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+			if c.A == 255 && int(c.B)-int(c.R) > 120 && c.B > 180 {
+				blueCount++
+			}
+		}
+	}
+	if blueCount == 0 {
+		t.Errorf("%s right accent region had 0 Mote Blue bar pixels", label)
 	}
 }
 

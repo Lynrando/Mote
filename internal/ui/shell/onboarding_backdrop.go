@@ -17,53 +17,39 @@ func drawOnboardingAtmosphere(p *ui.Painter, r ui.Rect) {
 
 	if theme.Dark() {
 		p.FillGradient(r, ui.LinearGradient{
-			Angle: 165,
+			Angle: 168,
 			Stops: []ui.GradientStop{
-				{Color: theme.Hex(0x0d111a), At: 0.0},
-				{Color: theme.Hex(0x131928), At: 0.52},
-				{Color: theme.Hex(0x0f1420), At: 1.0},
+				{Color: theme.Hex(0x0c1018), At: 0.0},
+				{Color: theme.Hex(0x111725), At: 0.50},
+				{Color: theme.Hex(0x0b0f17), At: 1.0},
 			},
 		}, 0)
 		p.FillRadialGradient(r, ui.RadialGradient{
-			Center: ui.Point{X: 0.28, Y: 0.24},
+			Center: ui.Point{X: 0.50, Y: 0.30},
 			Stops: []ui.GradientStop{
-				{Color: theme.RGBF(48, 98, 212, 0.16), At: 0.0},
-				{Color: theme.RGBF(36, 72, 168, 0.06), At: 0.45},
-				{Color: theme.RGBF(13, 17, 26, 0.0), At: 1.0},
-			},
-		}, 0)
-		p.FillRadialGradient(r, ui.RadialGradient{
-			Center: ui.Point{X: 0.76, Y: 0.78},
-			Stops: []ui.GradientStop{
-				{Color: theme.RGBF(98, 76, 196, 0.12), At: 0.0},
-				{Color: theme.RGBF(13, 17, 26, 0.0), At: 0.85},
+				{Color: theme.RGBF(46, 108, 224, 0.16), At: 0.0},
+				{Color: theme.RGBF(32, 74, 172, 0.06), At: 0.48},
+				{Color: theme.RGBF(12, 16, 24, 0.0), At: 1.0},
 			},
 		}, 0)
 		return
 	}
 
-	// Apple Glass Light: airy cool frost-sky & soft periwinkle-lavender mesh matching the two-island shell.
+	// Apple Glass Light: airy cool frost-sky atmosphere with subtle top-center ambient lift.
 	p.FillGradient(r, ui.LinearGradient{
-		Angle: 168,
+		Angle: 170,
 		Stops: []ui.GradientStop{
-			{Color: theme.Hex(0xeaf0fb), At: 0.0},
-			{Color: theme.Hex(0xf4f7fd), At: 0.48},
-			{Color: theme.Hex(0xe4ecf8), At: 1.0},
+			{Color: theme.Hex(0xe9effa), At: 0.0},
+			{Color: theme.Hex(0xf3f6fc), At: 0.50},
+			{Color: theme.Hex(0xe5edf9), At: 1.0},
 		},
 	}, 0)
 	p.FillRadialGradient(r, ui.RadialGradient{
-		Center: ui.Point{X: 0.24, Y: 0.22},
+		Center: ui.Point{X: 0.50, Y: 0.26},
 		Stops: []ui.GradientStop{
-			{Color: theme.RGBF(120, 166, 255, 0.20), At: 0.0},
-			{Color: theme.RGBF(156, 190, 255, 0.08), At: 0.48},
-			{Color: theme.RGBF(244, 247, 253, 0.0), At: 1.0},
-		},
-	}, 0)
-	p.FillRadialGradient(r, ui.RadialGradient{
-		Center: ui.Point{X: 0.78, Y: 0.76},
-		Stops: []ui.GradientStop{
-			{Color: theme.RGBF(168, 148, 238, 0.16), At: 0.0},
-			{Color: theme.RGBF(244, 247, 253, 0.0), At: 0.85},
+			{Color: theme.RGBF(122, 174, 255, 0.18), At: 0.0},
+			{Color: theme.RGBF(158, 194, 255, 0.07), At: 0.48},
+			{Color: theme.RGBF(243, 246, 252, 0.0), At: 1.0},
 		},
 	}, 0)
 }

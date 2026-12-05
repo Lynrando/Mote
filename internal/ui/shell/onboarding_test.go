@@ -17,13 +17,14 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/config"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/store/db/sqlite"
 	"github.com/Lynrando/Mote/internal/store/storage/local"
+	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 type emptyOnboardingFixture struct {
@@ -634,4 +635,42 @@ func TestOnboardingStep1ZeroVerticalJumpOnInlineToggle(t *testing.T) {
 		t.Fatalf("Onboarding Step 1 jumped vertically when opening inline folder editor: Choose… Y %.2f -> %.2f",
 			changeYBefore, changeYWhileEditingDir)
 	}
+}
+
+func TestOnboardingAppearanceSwitcherLiveAndVisualModes(t *testing.T) {
+	origSurface := theme.Surface()
+	defer theme.SetSurface(origSurface)
+
+	fx := newEmptyOnboardingFixture(t)
+	defer fx.cleanup()
+	fx.app.SetSurfaceMaterial(theme.SurfaceGlass)
+
+	tt := newOnboardingTester(fx.app, false)
+	saveOnboardingShot(t, "onboarding-step1-glass-light", tt)
+
+	// Switch live to Crafted Minimal right from Step 1.
+	clickOnboardingButton(t, tt, "Crafted Minimal")
+	if theme.Surface() != theme.SurfaceMinimal {
+		t.Fatalf("expected SurfaceMinimal after clicking Crafted Minimal, got %v", theme.Surface())
+	}
+	saveOnboardingShot(t, "onboarding-step1-minimal-light", tt)
+
+	// Switch live to Dark theme right from Step 1.
+	clickOnboardingButton(t, tt, "Dark")
+	if contracts.ParseThemeMode(string(fx.st.Prefs().ThemeMode)) != contracts.ThemeDark {
+		t.Fatalf("expected ThemeDark after clicking Dark, got %q", fx.st.Prefs().ThemeMode)
+	}
+	ttDark := newOnboardingTester(fx.app, true)
+	saveOnboardingShot(t, "onboarding-step1-minimal-dark", ttDark)
+
+	// Switch back to Apple Glass under Dark mode.
+	clickOnboardingButton(t, ttDark, "Apple Glass")
+	if theme.Surface() != theme.SurfaceGlass {
+		t.Fatalf("expected SurfaceGlass after clicking Apple Glass, got %v", theme.Surface())
+	}
+	saveOnboardingShot(t, "onboarding-step1-glass-dark", ttDark)
+
+	// Also capture Step 2 in Dark mode.
+	clickOnboardingButton(t, ttDark, "Next ↵")
+	saveOnboardingShot(t, "onboarding-step2-glass-dark", ttDark)
 }

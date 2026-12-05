@@ -225,62 +225,30 @@ func traySDRoundBox(p, c, b trayVec2, r float64) float64 {
 	return math.Hypot(math.Max(qx, 0), math.Max(qy, 0)) + math.Min(math.Max(qx, qy), 0) - r
 }
 
-func traySDSegment(p, a, b trayVec2) float64 {
-	pax, pay := p.x-a.x, p.y-a.y
-	bax, bay := b.x-a.x, b.y-a.y
-	h := (pax*bax + pay*bay) / (bax*bax + bay*bay)
-	if h < 0 {
-		h = 0
-	} else if h > 1 {
-		h = 1
-	}
-	return math.Hypot(pax-bax*h, pay-bay*h)
-}
-
-func traySDConvexPoly(p trayVec2, pts []trayVec2) float64 {
-	d := math.Inf(1)
-	s := 1.0
-	n := len(pts)
-	for i := 0; i < n; i++ {
-		a := pts[i]
-		b := pts[(i+1)%n]
-		if dist := traySDSegment(p, a, b); dist < d {
-			d = dist
-		}
-		cond1 := p.y >= a.y
-		cond2 := p.y < b.y
-		cond3 := (b.x-a.x)*(p.y-a.y) > (b.y-a.y)*(p.x-a.x)
-		if (cond1 && cond2 && cond3) || (!cond1 && !cond2 && !cond3) {
-			s = -s
-		}
-	}
-	return s * d
-}
-
 // BuildTrayIconPNG renders a crisp 32x32 Retina monochrome template PNG icon for the
-// system tray / menu bar matching Mote's geometric folded-ribbon "M" brand mark.
+// system tray / menu bar matching Mote's 4-bar Mind Flow brand mark.
 // macOS tints template icons (IconIsTemplate=true) automatically for light and dark menu bars.
 func BuildTrayIconPNG() []byte {
 	const (
-		size        = 32
-		ss          = 4 // 4x4 supersampling for smooth Retina antialiasing
-		pillarAlpha = 0.72
+		size = 32
+		ss   = 4 // 4x4 supersampling for smooth Retina antialiasing
 	)
 	img := image.NewNRGBA(image.Rect(0, 0, size, size))
 
-	// Folded-ribbon diagonal wings matching the official Mote monogram proportions
-	// (25x21 bounding envelope centered in 32x32, aspect ~1.19, V-apex at ~82% height).
-	leftWing := []trayVec2{
-		{3.5, 5.5},
-		{9.1, 5.5},
-		{18.3, 21.8},
-		{13.7, 21.8},
+	type trayPill struct {
+		cx, cy float64
+		hx, hy float64
+		alpha  float64
 	}
-	rightWing := []trayVec2{
-		{22.9, 5.5},
-		{28.5, 5.5},
-		{18.3, 21.8},
-		{13.7, 21.8},
+	// Proportions mirrored from Mote's P3 Mind Flow icon (4 rounded vertical capsules,
+	// equal 3.6px width and 2.4px gaps, centered optically at (16, 16)):
+	// - Bar 1 (left muted stone bar) uses softer alpha (0.52) to preserve tonal hierarchy in monochrome template mode.
+	// - Bars 2 & 3 (tall hero anchor bars) and Bar 4 (right active accent bar) render at full opacity (1.0).
+	pills := []trayPill{
+		{cx: 7.0, cy: 18.2, hx: 1.8, hy: 5.0, alpha: 0.52},
+		{cx: 13.0, cy: 14.6, hx: 1.8, hy: 9.6, alpha: 1.0},
+		{cx: 19.0, cy: 17.4, hx: 1.8, hy: 9.6, alpha: 1.0},
+		{cx: 25.0, cy: 14.8, hx: 1.8, hy: 5.0, alpha: 1.0},
 	}
 
 	for y := 0; y < size; y++ {
@@ -292,28 +260,11 @@ func BuildTrayIconPNG() []byte {
 						x: float64(x) + (float64(sx)+0.5)/float64(ss),
 						y: float64(y) + (float64(sy)+0.5)/float64(ss),
 					}
-					// Clip cleanly to the outer rounded monogram envelope so top corners remain crisp.
-					if traySDRoundBox(p, trayVec2{16.0, 16.0}, trayVec2{12.5, 10.5}, 1.2) > 0 {
-						continue
-					}
-					dLP := traySDRoundBox(p, trayVec2{6.2, 16.0}, trayVec2{2.7, 10.5}, 1.35)
-					dRP := traySDRoundBox(p, trayVec2{25.8, 16.0}, trayVec2{2.7, 10.5}, 1.35)
-					dLW := traySDConvexPoly(p, leftWing) - 0.35
-					dRW := traySDConvexPoly(p, rightWing) - 0.35
-
-					inLP := dLP <= 0
-					inRP := dRP <= 0
-					inLW := dLW <= 0
-					inRW := dRW <= 0
-
-					// Crisp negative-space crease where the overlapping right ribbon crosses the left wing.
-					inFoldCrease := dRW > 0 && dRW < 1.15 && inLW
-					if inRW {
-						alphaAcc += 1.0
-					} else if inLW && !inFoldCrease {
-						alphaAcc += 1.0
-					} else if (inLP || inRP) && !inFoldCrease {
-						alphaAcc += pillarAlpha
+					for _, bar := range pills {
+						if traySDRoundBox(p, trayVec2{bar.cx, bar.cy}, trayVec2{bar.hx, bar.hy}, bar.hx) <= 0 {
+							alphaAcc += bar.alpha
+							break
+						}
 					}
 				}
 			}
