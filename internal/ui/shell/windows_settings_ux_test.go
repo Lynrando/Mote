@@ -415,6 +415,7 @@ func TestHotkeyRecorderRejectsShiftOnlyAndNewConflicts(t *testing.T) {
 		key  ui.Key
 	}{
 		{"Cmd+Shift+H (Hidden Space)", ui.Cmd | ui.Shift, ui.KeyH},
+		{"Cmd+D (Duplicate block/element)", ui.Cmd, ui.KeyD},
 		{"Ctrl+Cmd+D (Toggle dark mode)", ui.Ctrl | ui.Cmd, ui.KeyD},
 		{"Cmd+Z (Undo)", ui.Cmd, ui.KeyZ},
 		{"Cmd+Shift+Z (Redo)", ui.Cmd | ui.Shift, ui.KeyZ},
@@ -424,6 +425,18 @@ func TestHotkeyRecorderRejectsShiftOnlyAndNewConflicts(t *testing.T) {
 		if acc, errMsg, ok := validateRecordedQuickNoteHotkey(tc.mods, tc.key); ok || acc != "" || !strings.Contains(errMsg, "conflicts") {
 			t.Fatalf("%s: expected conflict error, got acc=%q err=%q ok=%v", tc.name, acc, errMsg, ok)
 		}
+	}
+
+	// Verify non-macOS modifier formatting (where ui.Cmd == ui.Ctrl) never duplicates "CmdOrCtrl+Ctrl+".
+	if got := formatUIModsAndKeyAcceleratorWithCmd(ui.Ctrl|ui.Shift, ui.Ctrl, "H"); got != "CmdOrCtrl+Shift+H" {
+		t.Fatalf("linux/windows Ctrl+Shift+H formatted as %q, want %q", got, "CmdOrCtrl+Shift+H")
+	}
+	if got := formatUIModsAndKeyAcceleratorWithCmd(ui.Ctrl, ui.Ctrl, "D"); got != "CmdOrCtrl+D" {
+		t.Fatalf("linux/windows Ctrl+D formatted as %q, want %q", got, "CmdOrCtrl+D")
+	}
+	// Verify macOS modifier formatting (where ui.Cmd == ui.Super) keeps distinct Ctrl alongside CmdOrCtrl.
+	if got := formatUIModsAndKeyAcceleratorWithCmd(ui.Super|ui.Ctrl, ui.Super, "D"); got != "CmdOrCtrl+Ctrl+D" {
+		t.Fatalf("darwin Cmd+Ctrl+D formatted as %q, want %q", got, "CmdOrCtrl+Ctrl+D")
 	}
 
 	// Default and non-conflicting shortcuts remain accepted.

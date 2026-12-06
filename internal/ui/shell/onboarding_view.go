@@ -43,6 +43,7 @@ var onboardingHotkeyConflicts = []string{
 	"CmdOrCtrl+S",
 	"CmdOrCtrl+F",
 	"CmdOrCtrl+Shift+H",
+	"CmdOrCtrl+D",
 	"Ctrl+CmdOrCtrl+D",
 	"CmdOrCtrl+Ctrl+D",
 	"CmdOrCtrl+Z",
@@ -1724,7 +1725,7 @@ func (a *App) renderOnboardingHotkeyCard(
 						a.st.Invalidate()
 					}).
 					Render(c)
-				hkEl.MinWidth(136)
+				hkEl.MinWidth(156)
 
 				if hasShortcut {
 					design.GhostButton("onboarding-qn-hotkey-clear").
@@ -1830,11 +1831,15 @@ func (a *App) renderOnboardingHotkeyCard(
 }
 
 func formatUIModsAndKeyAccelerator(mods ui.Modifiers, keyTok string) string {
+	return formatUIModsAndKeyAcceleratorWithCmd(mods, ui.Cmd, keyTok)
+}
+
+func formatUIModsAndKeyAcceleratorWithCmd(mods, cmdMod ui.Modifiers, keyTok string) string {
 	parts := make([]string, 0, 5)
-	if mods&ui.Cmd != 0 {
+	if mods&cmdMod != 0 {
 		parts = append(parts, "CmdOrCtrl")
 	}
-	if mods&ui.Ctrl != 0 {
+	if mods&ui.Ctrl != 0 && ui.Ctrl != cmdMod {
 		parts = append(parts, "Ctrl")
 	}
 	if mods&ui.Alt != 0 {
