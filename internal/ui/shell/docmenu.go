@@ -199,7 +199,18 @@ func (a *App) renderDocMenu(
 
 				design.MenuSeparator(c)
 
-				// 10. Move to Trash (Destructive)
+				// 10. Hide (one-step with ToastUndo)
+				design.NewMenuItem("dm-hide").
+					Icon("eye-off").
+					Label("Hide").
+					OnClick(func() {
+						a.docMenuOpen = false
+						a.docMenuSubWidth = false
+						a.HideNote(noteID)
+					}).
+					Render(c)
+
+				// 11. Move to Trash (Destructive)
 				design.NewMenuItem("dm-trash").
 					Icon("bin").
 					Label("Move to Trash").
@@ -356,6 +367,10 @@ func (a *App) renderWhiteboardDocMenu(c *ui.Context, wbID string) {
 					a.ToggleFocusMode()
 				}).Render(c)
 				design.MenuSeparator(c)
+				design.NewMenuItem("wbm-hide").Icon("eye-off").Label("Hide").OnClick(func() {
+					a.docMenuOpen = false
+					a.HideWhiteboard(wbID)
+				}).Render(c)
 				design.NewMenuItem("wbm-trash").Icon("bin").Label("Move to Trash").Destructive(true).OnClick(func() {
 					a.docMenuOpen = false
 					a.DeleteWhiteboardToTrash(wbID)

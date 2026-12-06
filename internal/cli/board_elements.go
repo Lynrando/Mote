@@ -153,6 +153,51 @@ func (r *Runner) runBoardPin(ctx context.Context, opts GlobalOptions, args []str
 	return nil
 }
 
+func (r *Runner) runBoardHide(ctx context.Context, opts GlobalOptions, args []string, hidden bool) error {
+	subName := "board hide"
+	if !hidden {
+		subName = "board unhide"
+	}
+	fs := flag.NewFlagSet(subName, flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		if hidden {
+			return fmt.Errorf("usage: mote board hide <board-ref> [--json]")
+		}
+		return fmt.Errorf("usage: mote board unhide <board-ref> [--json]")
+	}
+
+	client, cleanup, err := r.openClient(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	h := model.FlexBool(hidden)
+	wb, err := client.UpdateWhiteboard(ctx, fs.Arg(0), noteops.UpdateWhiteboardInput{
+		Hidden: &h,
+	})
+	if err != nil {
+		return err
+	}
+	if opts.JSONOut {
+		return r.writeJSON(wb)
+	}
+	verb := "Hidden"
+	if !hidden {
+		verb = "Unhidden"
+	}
+	display := wb.Title
+	if display == "" {
+		display = "(untitled)"
+	}
+	fmt.Fprintf(r.Out, "%s whiteboard %s  %s\n", verb, shortID(wb.ID), display)
+	return nil
+}
+
 func (r *Runner) runBoardSVG(ctx context.Context, opts GlobalOptions, args []string) error {
 	fs := flag.NewFlagSet("board svg", flag.ContinueOnError)
 	fs.SetOutput(r.ErrOut)

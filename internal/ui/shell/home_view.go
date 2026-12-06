@@ -2382,6 +2382,14 @@ func (a *App) renderHomeBatchToolbar(
 					}).
 					Render(c)
 
+				design.GhostButton("home-batch-hide").
+					Size(design.ButtonTool).
+					Icon("eye-off").
+					Label("Hide").
+					Disabled(selCount == 0).
+					OnClick(func() { a.batchHideHomeItems(selectedItems) }).
+					Render(c)
+
 				design.DestructiveButton("home-batch-delete").
 					Size(design.ButtonTool).
 					Icon("bin").
@@ -2849,6 +2857,10 @@ func (a *App) renderHomeCardMenuOverlay(c *ui.Context) {
 						}).Render(c)
 					}
 					design.MenuSeparator(c)
+					design.NewMenuItem("hfm-hide").Icon("eye-off").Label("Hide").OnClick(func() {
+						hs.closeMenus()
+						a.HideFolder(fid)
+					}).Render(c)
 					design.NewMenuItem("hfm-delete").Icon("bin").Label("Move to Trash").Destructive(true).OnClick(func() {
 						hs.closeMenus()
 						a.DeleteFolderToTrash(fid)
@@ -2907,6 +2919,14 @@ func (a *App) renderHomeCardMenuOverlay(c *ui.Context) {
 					}
 				}).Render(c)
 				design.MenuSeparator(c)
+				design.NewMenuItem("hdm-hide").Icon("eye-off").Label("Hide").OnClick(func() {
+					hs.closeMenus()
+					if doc.Kind == state.DocKindWhiteboard {
+						a.HideWhiteboard(doc.ID)
+					} else {
+						a.HideNote(doc.ID)
+					}
+				}).Render(c)
 				design.NewMenuItem("hdm-delete").Icon("bin").Label("Move to Trash").Destructive(true).OnClick(func() {
 					hs.closeMenus()
 					if doc.Kind == state.DocKindWhiteboard {

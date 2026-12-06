@@ -300,6 +300,19 @@ func (e *Engine) handleInitialize(req RPCRequest) *RPCResponse {
 	})
 }
 
+func mcpVisibilityFilterSchema() map[string]any {
+	return map[string]any{
+		"type":        "string",
+		"enum":        []string{"all", "only", "exclude"},
+		"default":     "all",
+		"description": "Visibility filter: all (default, includes hidden), only (hidden items only), or exclude (non-hidden items only)",
+	}
+}
+
+func parseMCPVisibility(raw string) (noteops.VisibilityFilter, error) {
+	return noteops.ParseVisibilityFilter(raw)
+}
+
 func (e *Engine) toolDefinitions() []toolDefinition {
 	base := []toolDefinition{
 		{
@@ -313,6 +326,7 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 					"include_subfolders": map[string]any{"type": "boolean", "description": "Include nested subfolders when filtering by folder (default true)"},
 					"tag":                map[string]any{"type": "string", "description": "Optional tag label filter"},
 					"scope":              map[string]any{"type": "string", "enum": []string{"all", "inbox", "folder", "database", "pinned", "trash"}},
+					"hidden":             mcpVisibilityFilterSchema(),
 					"limit":              map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 20},
 					"offset":             map[string]any{"type": "integer", "minimum": 0, "default": 0},
 				},
@@ -329,6 +343,7 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 					"folder":             map[string]any{"type": "string", "description": "Folder path (e.g. Work/Backend) or folder ID"},
 					"include_subfolders": map[string]any{"type": "boolean", "description": "Include nested subfolders when filtering by folder (default true)"},
 					"tag":                map[string]any{"type": "string", "description": "Tag label or option ID"},
+					"hidden":             mcpVisibilityFilterSchema(),
 					"limit":              map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 20},
 					"offset":             map[string]any{"type": "integer", "minimum": 0, "default": 0},
 				},
@@ -351,7 +366,8 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"id": map[string]any{"type": "string", "description": "Full note UUID or unique prefix"},
+					"id":     map[string]any{"type": "string", "description": "Full note UUID or unique prefix"},
+					"hidden": mcpVisibilityFilterSchema(),
 				},
 				"required": []string{"id"},
 			},
@@ -368,6 +384,7 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 					"database": map[string]any{"type": "boolean", "description": "Place note in the default Database (mutually exclusive with folder)"},
 					"tags":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Preferred way to attach tags cleanly without leaving inline #tag text in the Markdown body (inline #tags in content are also extracted while keeping body text intact)"},
 					"pinned":   map[string]any{"type": "boolean", "description": "Pin the note"},
+					"hidden":   map[string]any{"type": "boolean", "description": "Hide the note from desktop foreground views (CLI/MCP retain full access)"},
 				},
 				"required": []string{"content"},
 			},
@@ -395,6 +412,7 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 					"title":       map[string]any{"type": "string", "description": "New note title (pass empty string to clear)"},
 					"content":     map[string]any{"type": "string", "description": "Optional replacement Markdown body (updates projections, [[wikilinks]], inline #tags, and auto-snapshot)"},
 					"pinned":      map[string]any{"type": "boolean", "description": "Pin or unpin note"},
+					"hidden":      map[string]any{"type": "boolean", "description": "Hide or unhide note in desktop foreground views"},
 					"inbox":       map[string]any{"type": "boolean", "description": "Move note to root (unfoldered)"},
 					"folder":      map[string]any{"type": "string", "description": "Move note to folder path or ID"},
 					"database":    map[string]any{"type": "boolean", "description": "Move note to the default Database"},
@@ -420,8 +438,10 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 			Name:        "list_folders",
 			Description: "List all active folders with resolved hierarchical paths and note counts.",
 			InputSchema: map[string]any{
-				"type":       "object",
-				"properties": map[string]any{},
+				"type": "object",
+				"properties": map[string]any{
+					"hidden": mcpVisibilityFilterSchema(),
+				},
 			},
 		},
 		{
@@ -433,6 +453,7 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 					"name":   map[string]any{"type": "string", "description": "Folder name or slash-separated path (e.g. Projects/Mote)"},
 					"parent": map[string]any{"type": "string", "description": "Optional parent folder path or ID"},
 					"icon":   map[string]any{"type": "string", "description": "Optional folder emoji/icon"},
+					"hidden": map[string]any{"type": "boolean", "description": "Hide the folder (and its subtree via inheritance) from desktop foreground views"},
 				},
 				"required": []string{"name"},
 			},
@@ -441,8 +462,10 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 			Name:        "list_tags",
 			Description: "List all active global tags and their note counts.",
 			InputSchema: map[string]any{
-				"type":       "object",
-				"properties": map[string]any{},
+				"type": "object",
+				"properties": map[string]any{
+					"hidden": mcpVisibilityFilterSchema(),
+				},
 			},
 		},
 		{
@@ -488,6 +511,7 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 				"properties": map[string]any{
 					"include_embedded": map[string]any{"type": "boolean", "description": "Include whiteboards embedded inside notes (default false)", "default": false},
 					"include_deleted":  map[string]any{"type": "boolean", "description": "Include soft-deleted whiteboards in Trash (default false)", "default": false},
+					"hidden":           mcpVisibilityFilterSchema(),
 				},
 			},
 		},
@@ -502,6 +526,7 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 					"folder_id":   map[string]any{"type": "string", "description": "Optional target folder ID"},
 					"scene_json":  map[string]any{"type": "object", "description": "Optional initial scene JSON object"},
 					"pinned":      map[string]any{"type": "boolean", "description": "Pin the whiteboard"},
+					"hidden":      map[string]any{"type": "boolean", "description": "Hide the whiteboard from desktop foreground views"},
 					"is_embedded": map[string]any{"type": "boolean", "description": "Mark whiteboard as embedded inside a note"},
 				},
 			},
@@ -561,10 +586,15 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 			IncludeSubfolders *bool  `json:"include_subfolders"`
 			Tag               string `json:"tag"`
 			Scope             string `json:"scope"`
+			Hidden            string `json:"hidden"`
 			Limit             int    `json:"limit"`
 			Offset            int    `json:"offset"`
 		}
 		if err := json.Unmarshal(params.Arguments, &args); err != nil {
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
+		vis, err := parseMCPVisibility(args.Hidden)
+		if err != nil {
 			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
 		}
 		res, err := e.ops.SearchNotes(ctx, noteops.SearchNotesInput{
@@ -573,6 +603,7 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 			Folder:            args.Folder,
 			IncludeSubfolders: args.IncludeSubfolders,
 			Tag:               args.Tag,
+			Visibility:        vis,
 			Limit:             args.Limit,
 			Offset:            args.Offset,
 		})
@@ -584,10 +615,15 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 			Folder            string `json:"folder"`
 			IncludeSubfolders *bool  `json:"include_subfolders"`
 			Tag               string `json:"tag"`
+			Hidden            string `json:"hidden"`
 			Limit             int    `json:"limit"`
 			Offset            int    `json:"offset"`
 		}
 		if err := json.Unmarshal(params.Arguments, &args); err != nil {
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
+		vis, err := parseMCPVisibility(args.Hidden)
+		if err != nil {
 			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
 		}
 		res, err := e.ops.ListNotes(ctx, noteops.ListNotesInput{
@@ -595,6 +631,7 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 			Folder:            args.Folder,
 			IncludeSubfolders: args.IncludeSubfolders,
 			Tag:               args.Tag,
+			Visibility:        vis,
 			Limit:             args.Limit,
 			Offset:            args.Offset,
 		})
@@ -612,12 +649,17 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 
 	case "get_backlinks":
 		var args struct {
-			ID string `json:"id"`
+			ID     string `json:"id"`
+			Hidden string `json:"hidden"`
 		}
 		if err := json.Unmarshal(params.Arguments, &args); err != nil {
 			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
 		}
-		res, err := e.ops.GetBacklinks(ctx, args.ID)
+		vis, err := parseMCPVisibility(args.Hidden)
+		if err != nil {
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
+		res, err := e.ops.GetBacklinksWithVisibility(ctx, args.ID, vis)
 		return toolResp(req.ID, res, err)
 
 	case "create_note":
@@ -650,6 +692,7 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 			Title      *string         `json:"title"`
 			Content    *string         `json:"content"`
 			Pinned     *model.FlexBool `json:"pinned"`
+			Hidden     *model.FlexBool `json:"hidden"`
 			Inbox      bool            `json:"inbox"`
 			Folder     *string         `json:"folder"`
 			Database   bool            `json:"database"`
@@ -664,6 +707,7 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 			Title:      args.Title,
 			Content:    args.Content,
 			Pinned:     args.Pinned,
+			Hidden:     args.Hidden,
 			ToInbox:    args.Inbox,
 			Folder:     args.Folder,
 			ToDatabase: args.Database,
@@ -684,7 +728,17 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 		return toolResp(req.ID, res, err)
 
 	case "list_folders":
-		folders, err := e.ops.ListFolders(ctx, false)
+		var args struct {
+			Hidden string `json:"hidden"`
+		}
+		if err := json.Unmarshal(params.Arguments, &args); err != nil {
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
+		vis, err := parseMCPVisibility(args.Hidden)
+		if err != nil {
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
+		folders, err := e.ops.ListFoldersWithVisibility(ctx, false, vis)
 		return toolResp(req.ID, map[string]any{"folders": folders}, err)
 
 	case "create_folder":
@@ -696,7 +750,17 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 		return toolResp(req.ID, res, err)
 
 	case "list_tags":
-		tags, err := e.ops.ListTags(ctx)
+		var args struct {
+			Hidden string `json:"hidden"`
+		}
+		if err := json.Unmarshal(params.Arguments, &args); err != nil {
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
+		vis, err := parseMCPVisibility(args.Hidden)
+		if err != nil {
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
+		tags, err := e.ops.ListTagsWithVisibility(ctx, vis)
 		return toolResp(req.ID, map[string]any{"tags": tags}, err)
 
 	case "list_templates":
@@ -746,13 +810,18 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 
 	case "list_whiteboards":
 		var args struct {
-			IncludeDeleted  bool `json:"include_deleted"`
-			IncludeEmbedded bool `json:"include_embedded"`
+			IncludeDeleted  bool   `json:"include_deleted"`
+			IncludeEmbedded bool   `json:"include_embedded"`
+			Hidden          string `json:"hidden"`
 		}
 		if err := json.Unmarshal(params.Arguments, &args); err != nil {
 			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
 		}
-		boards, err := e.ops.ListWhiteboards(ctx, args.IncludeDeleted, args.IncludeEmbedded)
+		vis, err := parseMCPVisibility(args.Hidden)
+		if err != nil {
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
+		boards, err := e.ops.ListWhiteboardsWithVisibility(ctx, args.IncludeDeleted, args.IncludeEmbedded, vis)
 		return toolResp(req.ID, map[string]any{"whiteboards": boards}, err)
 
 	case "create_whiteboard":
@@ -943,6 +1012,12 @@ func formatNoteResourceMarkdown(n *noteops.NoteDetail) string {
 	fmt.Fprintf(&b, "created_at: %q\n", time.UnixMilli(n.CreatedAt).UTC().Format(time.RFC3339))
 	if n.Pinned {
 		b.WriteString("pinned: true\n")
+	}
+	if n.Hidden {
+		b.WriteString("hidden: true\n")
+	}
+	if n.EffectiveHidden {
+		b.WriteString("effective_hidden: true\n")
 	}
 	if n.FolderPath != "" {
 		fmt.Fprintf(&b, "folder: %q\n", n.FolderPath)

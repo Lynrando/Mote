@@ -38,6 +38,7 @@ type Folder struct {
 	SortOrder string  `json:"sort_order"`
 	CreatedAt int64   `json:"created_at"`
 	UpdatedAt int64   `json:"updated_at"`
+	HiddenAt  *int64  `json:"hidden_at"`
 	DeletedAt *int64  `json:"deleted_at"`
 }
 
@@ -115,6 +116,7 @@ type Database struct {
 	SortOrder       string  `json:"sort_order"`
 	CreatedAt       int64   `json:"created_at"`
 	UpdatedAt       int64   `json:"updated_at"`
+	HiddenAt        *int64  `json:"hidden_at"`
 	DeletedAt       *int64  `json:"deleted_at"`
 }
 
@@ -164,6 +166,7 @@ type Note struct {
 	Pinned        FlexBool        `json:"pinned"`
 	CreatedAt     int64           `json:"created_at"`
 	UpdatedAt     int64           `json:"updated_at"`
+	HiddenAt      *int64          `json:"hidden_at"`
 	DeletedAt     *int64          `json:"deleted_at"`
 }
 
@@ -264,6 +267,9 @@ type Whiteboard struct {
 	AttachedNoteIDs []string        `json:"attached_note_ids"`
 	CreatedAt       int64           `json:"created_at"`
 	UpdatedAt       int64           `json:"updated_at"`
+	HiddenAt        *int64          `json:"hidden_at"`
+	Hidden          bool            `json:"hidden"`
+	EffectiveHidden bool            `json:"effective_hidden"`
 	DeletedAt       *int64          `json:"deleted_at"`
 }
 
@@ -280,6 +286,9 @@ type WhiteboardSummary struct {
 	AttachedNoteIDs []string `json:"attached_note_ids"`
 	CreatedAt       int64    `json:"created_at"`
 	UpdatedAt       int64    `json:"updated_at"`
+	HiddenAt        *int64   `json:"hidden_at"`
+	Hidden          bool     `json:"hidden"`
+	EffectiveHidden bool     `json:"effective_hidden"`
 	DeletedAt       *int64   `json:"deleted_at"`
 }
 
@@ -298,6 +307,9 @@ func (w Whiteboard) Summary() WhiteboardSummary {
 		AttachedNoteIDs: attached,
 		CreatedAt:       w.CreatedAt,
 		UpdatedAt:       w.UpdatedAt,
+		HiddenAt:        w.HiddenAt,
+		Hidden:          w.Hidden || w.HiddenAt != nil,
+		EffectiveHidden: w.EffectiveHidden || w.Hidden || w.HiddenAt != nil,
 		DeletedAt:       w.DeletedAt,
 	}
 }

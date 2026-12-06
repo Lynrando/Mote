@@ -543,6 +543,11 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs, s
 
 		// Section 7: Data & backup (Import files/folder + Export .zip backup anytime)
 		a.renderSettingsDataBackupRow(c)
+
+		design.Separator(c)
+
+		// Section 8: Hidden Space (visibility, stealth sidebar toggle, optional local passcode lock)
+		a.renderSettingsHiddenRow(c, a.st.Snapshot())
 	})
 }
 
@@ -1758,6 +1763,7 @@ func buildUnifiedShortcutGroups(snap state.WorkspaceSnapshot) []shortcutGroup {
 			title: "Global & Navigation",
 			items: []shortcutEntry{
 				{id: "quick-note", label: "Global Quick Note", keyGroups: qnGroups, rebindable: true},
+				{id: "hidden-space", label: "Open Hidden Space", keyGroups: [][]string{{"⌘", "⇧", "H"}}},
 				{id: "command-palette", label: "Command Palette", keyGroups: [][]string{{"⌘", "K"}}},
 				{id: "new-note", label: "New Note", keyGroups: [][]string{{"⌘", "N"}}},
 				{id: "toggle-sidebar", label: "Toggle Sidebar", keyGroups: [][]string{{"⌘", "\\"}}},

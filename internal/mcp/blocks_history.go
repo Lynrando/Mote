@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 )
 
@@ -175,6 +176,7 @@ func (e *Engine) blocksAndHistoryToolDefinitions() []toolDefinition {
 					"parent":    map[string]any{"type": "string", "description": "New parent folder path, UUID, or name"},
 					"parent_id": map[string]any{"type": []string{"string", "null"}, "description": "New parent folder ID (or null to move to root)"},
 					"root":      map[string]any{"type": "boolean", "description": "Move folder to workspace root"},
+					"hidden":    map[string]any{"type": "boolean", "description": "Hide or unhide the folder (and its subtree via inheritance) in desktop foreground views"},
 				},
 			},
 		},
@@ -454,15 +456,16 @@ func (e *Engine) handleBlocksAndHistoryToolCall(ctx context.Context, id json.Raw
 
 	case "update_folder":
 		var args struct {
-			Folder   string  `json:"folder"`
-			FolderID string  `json:"folder_id"`
-			ID       string  `json:"id"`
-			Ref      string  `json:"ref"`
-			Name     *string `json:"name"`
-			Icon     *string `json:"icon"`
-			Parent   *string `json:"parent"`
-			ParentID *string `json:"parent_id"`
-			Root     bool    `json:"root"`
+			Folder   string          `json:"folder"`
+			FolderID string          `json:"folder_id"`
+			ID       string          `json:"id"`
+			Ref      string          `json:"ref"`
+			Name     *string         `json:"name"`
+			Icon     *string         `json:"icon"`
+			Parent   *string         `json:"parent"`
+			ParentID *string         `json:"parent_id"`
+			Root     bool            `json:"root"`
+			Hidden   *model.FlexBool `json:"hidden"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return errorResp(id, ErrCodeInvalidParams, err.Error()), true
@@ -482,6 +485,7 @@ func (e *Engine) handleBlocksAndHistoryToolCall(ctx context.Context, id json.Raw
 			ParentID:    args.ParentID,
 			HasParentID: hasParentID,
 			MoveToRoot:  args.Root,
+			Hidden:      args.Hidden,
 		})
 		return toolResp(id, res, err), true
 

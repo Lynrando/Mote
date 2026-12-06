@@ -120,35 +120,41 @@ type TagInfo struct {
 
 // FolderInfo represents a folder with resolved path, depth, and active note count.
 type FolderInfo struct {
-	ID        string  `json:"id"`
-	ParentID  *string `json:"parent_id"`
-	Name      string  `json:"name"`
-	Icon      string  `json:"icon"`
-	SortOrder string  `json:"sort_order"`
-	Path      string  `json:"path"`
-	Depth     int     `json:"depth"`
-	NoteCount int     `json:"note_count"`
-	CreatedAt int64   `json:"created_at"`
-	UpdatedAt int64   `json:"updated_at"`
-	DeletedAt *int64  `json:"deleted_at"`
+	ID              string  `json:"id"`
+	ParentID        *string `json:"parent_id"`
+	Name            string  `json:"name"`
+	Icon            string  `json:"icon"`
+	SortOrder       string  `json:"sort_order"`
+	Path            string  `json:"path"`
+	Depth           int     `json:"depth"`
+	NoteCount       int     `json:"note_count"`
+	CreatedAt       int64   `json:"created_at"`
+	UpdatedAt       int64   `json:"updated_at"`
+	HiddenAt        *int64  `json:"hidden_at"`
+	Hidden          bool    `json:"hidden"`
+	EffectiveHidden bool    `json:"effective_hidden"`
+	DeletedAt       *int64  `json:"deleted_at"`
 }
 
 // NoteSummary is a compact note representation without content_json for fast workspace loading.
 type NoteSummary struct {
-	ID            string   `json:"id"`
-	ShortID       string   `json:"short_id"`
-	FolderID      *string  `json:"folder_id"`
-	FolderPath    string   `json:"folder_path,omitempty"`
-	DatabaseID    *string  `json:"database_id"`
-	DatabaseName  string   `json:"database_name,omitempty"`
-	Title         string   `json:"title"`
-	Excerpt       string   `json:"excerpt"`
-	CoverBlobHash string   `json:"cover_blob_hash"`
-	Pinned        bool     `json:"pinned"`
-	Tags          []string `json:"tags"`
-	CreatedAt     int64    `json:"created_at"`
-	UpdatedAt     int64    `json:"updated_at"`
-	DeletedAt     *int64   `json:"deleted_at"`
+	ID              string   `json:"id"`
+	ShortID         string   `json:"short_id"`
+	FolderID        *string  `json:"folder_id"`
+	FolderPath      string   `json:"folder_path,omitempty"`
+	DatabaseID      *string  `json:"database_id"`
+	DatabaseName    string   `json:"database_name,omitempty"`
+	Title           string   `json:"title"`
+	Excerpt         string   `json:"excerpt"`
+	CoverBlobHash   string   `json:"cover_blob_hash"`
+	Pinned          bool     `json:"pinned"`
+	Tags            []string `json:"tags"`
+	CreatedAt       int64    `json:"created_at"`
+	UpdatedAt       int64    `json:"updated_at"`
+	HiddenAt        *int64   `json:"hidden_at"`
+	Hidden          bool     `json:"hidden"`
+	EffectiveHidden bool     `json:"effective_hidden"`
+	DeletedAt       *int64   `json:"deleted_at"`
 }
 
 // NoteDetail extends NoteSummary with full Tiptap ProseMirror content_json, plain_text, Markdown, properties, and bidirectional links.
@@ -174,16 +180,19 @@ type NoteListResult struct {
 
 // SearchHit represents one ranked full-text search hit returned by GET /api/v1/search.
 type SearchHit struct {
-	ID         string   `json:"id"`
-	ShortID    string   `json:"short_id"`
-	Title      string   `json:"title"`
-	Excerpt    string   `json:"excerpt"`
-	Snippet    string   `json:"snippet"`
-	FolderID   *string  `json:"folder_id"`
-	FolderPath string   `json:"folder_path,omitempty"`
-	DatabaseID *string  `json:"database_id"`
-	Tags       []string `json:"tags"`
-	UpdatedAt  int64    `json:"updated_at"`
+	ID              string   `json:"id"`
+	ShortID         string   `json:"short_id"`
+	Title           string   `json:"title"`
+	Excerpt         string   `json:"excerpt"`
+	Snippet         string   `json:"snippet"`
+	FolderID        *string  `json:"folder_id"`
+	FolderPath      string   `json:"folder_path,omitempty"`
+	DatabaseID      *string  `json:"database_id"`
+	Tags            []string `json:"tags"`
+	UpdatedAt       int64    `json:"updated_at"`
+	HiddenAt        *int64   `json:"hidden_at"`
+	Hidden          bool     `json:"hidden"`
+	EffectiveHidden bool     `json:"effective_hidden"`
 }
 
 // SearchResult wraps GET /api/v1/search response.
@@ -193,17 +202,18 @@ type SearchResult struct {
 
 // WorkspaceSnapshotResponse matches GET /api/v1/workspace.
 type WorkspaceSnapshotResponse struct {
-	Folders             []FolderInfo               `json:"folders"`
-	Databases           []model.Database           `json:"databases"`
-	PropertyDefinitions []model.PropertyDefinition `json:"property_definitions"`
-	Views               []model.View               `json:"views"`
-	Notes               []NoteSummary              `json:"notes"`
-	PropertyValues      []model.NotePropertyValue  `json:"property_values"`
-	Tags                []TagInfo                  `json:"tags"`
-	Templates           []model.Template           `json:"templates"`
-	BacklinkCounts      map[string]int             `json:"backlink_counts"`
-	CommentCounts       map[string]int             `json:"comment_counts"`
-	Whiteboards         []model.WhiteboardSummary  `json:"whiteboards"`
+	Folders               []FolderInfo               `json:"folders"`
+	Databases             []model.Database           `json:"databases"`
+	PropertyDefinitions   []model.PropertyDefinition `json:"property_definitions"`
+	Views                 []model.View               `json:"views"`
+	Notes                 []NoteSummary              `json:"notes"`
+	PropertyValues        []model.NotePropertyValue  `json:"property_values"`
+	Tags                  []TagInfo                  `json:"tags"`
+	Templates             []model.Template           `json:"templates"`
+	BacklinkCounts        map[string]int             `json:"backlink_counts"`
+	VisibleBacklinkCounts map[string]int             `json:"visible_backlink_counts,omitempty"`
+	CommentCounts         map[string]int             `json:"comment_counts"`
+	Whiteboards           []model.WhiteboardSummary  `json:"whiteboards"`
 }
 
 // --- Input structs ---
@@ -212,7 +222,8 @@ type ListNotesInput struct {
 	Scope             string // all | inbox | folder | database | pinned | trash
 	Folder            string // folder ID or path
 	IncludeSubfolders *bool
-	Tag               string // tag label or option ID
+	Tag               string           // tag label or option ID
+	Visibility        VisibilityFilter // "" / all | exclude | only
 	Limit             int
 	Offset            int
 }
@@ -223,6 +234,7 @@ type SearchNotesInput struct {
 	Folder            string
 	IncludeSubfolders *bool
 	Tag               string
+	Visibility        VisibilityFilter // "" / all | exclude | only
 	Limit             int
 	Offset            int
 }
@@ -238,6 +250,7 @@ type CreateNoteInput struct {
 	Database    bool            `json:"database,omitempty"`
 	Tags        []string        `json:"tags,omitempty"`
 	Pinned      model.FlexBool  `json:"pinned,omitempty"`
+	Hidden      model.FlexBool  `json:"hidden,omitempty"`
 	Properties  map[string]any  `json:"properties,omitempty"`
 }
 
@@ -249,6 +262,7 @@ type UpdateNoteInput struct {
 	Excerpt       *string          `json:"excerpt,omitempty"`
 	CoverBlobHash *string          `json:"cover_blob_hash,omitempty"`
 	Pinned        *model.FlexBool  `json:"pinned,omitempty"`
+	Hidden        *model.FlexBool  `json:"hidden,omitempty"`
 	FolderID      *string          `json:"folder_id,omitempty"`
 	DatabaseID    *string          `json:"database_id,omitempty"`
 	SetPlacement  bool             `json:"set_placement,omitempty"`
@@ -265,23 +279,25 @@ type UpdateNoteInput struct {
 }
 
 type CreateFolderInput struct {
-	ID        string  `json:"id,omitempty"`
-	Name      string  `json:"name"`
-	ParentID  *string `json:"parent_id,omitempty"`
-	Parent    string  `json:"parent,omitempty"`
-	Icon      string  `json:"icon,omitempty"`
-	SortOrder string  `json:"sort_order,omitempty"`
+	ID        string         `json:"id,omitempty"`
+	Name      string         `json:"name"`
+	ParentID  *string        `json:"parent_id,omitempty"`
+	Parent    string         `json:"parent,omitempty"`
+	Icon      string         `json:"icon,omitempty"`
+	SortOrder string         `json:"sort_order,omitempty"`
+	Hidden    model.FlexBool `json:"hidden,omitempty"`
 }
 
 type UpdateFolderInput struct {
-	Name        *string `json:"name,omitempty"`
-	Icon        *string `json:"icon,omitempty"`
-	ParentID    *string `json:"parent_id,omitempty"`
-	Parent      *string `json:"parent,omitempty"`
-	MoveToRoot  bool    `json:"root,omitempty"`
-	SetParent   bool    `json:"set_parent,omitempty"`
-	HasParentID bool    `json:"-"`
-	SortOrder   *string `json:"sort_order,omitempty"`
+	Name        *string         `json:"name,omitempty"`
+	Icon        *string         `json:"icon,omitempty"`
+	ParentID    *string         `json:"parent_id,omitempty"`
+	Parent      *string         `json:"parent,omitempty"`
+	MoveToRoot  bool            `json:"root,omitempty"`
+	SetParent   bool            `json:"set_parent,omitempty"`
+	HasParentID bool            `json:"-"`
+	SortOrder   *string         `json:"sort_order,omitempty"`
+	Hidden      *model.FlexBool `json:"hidden,omitempty"`
 }
 
 type EnableDatabaseInput struct {
@@ -291,13 +307,14 @@ type EnableDatabaseInput struct {
 }
 
 type CreateDatabaseInput struct {
-	ID             string  `json:"id,omitempty"`
-	FolderID       *string `json:"folder_id,omitempty"`
-	Name           string  `json:"name"`
-	Icon           string  `json:"icon,omitempty"`
-	Description    string  `json:"description,omitempty"`
-	Template       string  `json:"template,omitempty"` // instant | blank | tasks | reading | tracker
-	ContentEnabled *bool   `json:"content_enabled,omitempty"`
+	ID             string         `json:"id,omitempty"`
+	FolderID       *string        `json:"folder_id,omitempty"`
+	Name           string         `json:"name"`
+	Icon           string         `json:"icon,omitempty"`
+	Description    string         `json:"description,omitempty"`
+	Template       string         `json:"template,omitempty"` // instant | blank | tasks | reading | tracker
+	ContentEnabled *bool          `json:"content_enabled,omitempty"`
+	Hidden         model.FlexBool `json:"hidden,omitempty"`
 }
 
 type UpdateDatabaseInput struct {
@@ -313,6 +330,7 @@ type UpdateDatabaseInput struct {
 	ContentEnabled  *model.FlexBool `json:"content_enabled,omitempty"`
 	SystemPropsJSON *string         `json:"system_props_json,omitempty"`
 	SortOrder       *string         `json:"sort_order,omitempty"`
+	Hidden          *model.FlexBool `json:"hidden,omitempty"`
 }
 
 type CreatePropertyInput struct {
@@ -363,10 +381,12 @@ type UpdateViewInput struct {
 type workspaceSnapshot struct {
 	databases    []model.Database
 	dbByID       map[string]model.Database
-	folders      []model.Folder
-	folderByID   map[string]model.Folder
-	folderPaths  map[string]string
-	folderDepths map[string]int
+	folders                []model.Folder
+	folderByID             map[string]model.Folder
+	folderPaths            map[string]string
+	folderDepths           map[string]int
+	effectiveHiddenFolders map[string]bool
+	effectiveHiddenDBs     map[string]bool
 	propDefs     []model.PropertyDefinition
 	propDefByID  map[string]model.PropertyDefinition
 	views        []model.View
@@ -467,6 +487,7 @@ func (s *Service) loadWorkspaceWithMode(ctx context.Context, metadataOnly bool) 
 		ws.folderByID[f.ID] = f
 	}
 	ws.computeFolderPaths()
+	ws.computeEffectiveHidden()
 
 	for _, p := range propDefs {
 		ws.propDefByID[p.ID] = p
@@ -790,20 +811,23 @@ func (ws *workspaceSnapshot) buildNoteSummary(n model.Note) NoteSummary {
 		}
 	}
 	return NoteSummary{
-		ID:            n.ID,
-		ShortID:       ws.uniqueShortID(n.ID),
-		FolderID:      effFolder,
-		FolderPath:    folderPath,
-		DatabaseID:    n.DatabaseID,
-		DatabaseName:  dbName,
-		Title:         n.Title,
-		Excerpt:       n.Excerpt,
-		CoverBlobHash: n.CoverBlobHash,
-		Pinned:        bool(n.Pinned),
-		Tags:          ws.noteTagLabels(n.ID),
-		CreatedAt:     n.CreatedAt,
-		UpdatedAt:     n.UpdatedAt,
-		DeletedAt:     n.DeletedAt,
+		ID:              n.ID,
+		ShortID:         ws.uniqueShortID(n.ID),
+		FolderID:        effFolder,
+		FolderPath:      folderPath,
+		DatabaseID:      n.DatabaseID,
+		DatabaseName:    dbName,
+		Title:           n.Title,
+		Excerpt:         n.Excerpt,
+		CoverBlobHash:   n.CoverBlobHash,
+		Pinned:          bool(n.Pinned),
+		Tags:            ws.noteTagLabels(n.ID),
+		CreatedAt:       n.CreatedAt,
+		UpdatedAt:       n.UpdatedAt,
+		HiddenAt:        n.HiddenAt,
+		Hidden:          n.HiddenAt != nil,
+		EffectiveHidden: ws.isNoteEffectiveHidden(n),
+		DeletedAt:       n.DeletedAt,
 	}
 }
 
@@ -889,9 +913,16 @@ func (ws *workspaceSnapshot) buildNoteProperties(noteID string) map[string]any {
 }
 
 func (ws *workspaceSnapshot) buildFolderInfos(includeDeleted bool) []FolderInfo {
+	return ws.buildFolderInfosWithVisibility(includeDeleted, VisibilityAll)
+}
+
+func (ws *workspaceSnapshot) buildFolderInfosWithVisibility(includeDeleted bool, vis VisibilityFilter) []FolderInfo {
 	counts := make(map[string]int)
 	for _, n := range ws.notes {
 		if n.DeletedAt != nil || n.DatabaseID != nil {
+			continue
+		}
+		if !vis.Matches(ws.isNoteEffectiveHidden(n)) {
 			continue
 		}
 		if eff := ws.resolveNoteFolder(n.FolderID); eff != nil {
@@ -903,27 +934,48 @@ func (ws *workspaceSnapshot) buildFolderInfos(includeDeleted bool) []FolderInfo 
 		if !includeDeleted && f.DeletedAt != nil {
 			continue
 		}
+		effHidden := ws.isFolderEffectiveHidden(f.ID)
+		if f.DeletedAt == nil && !vis.Matches(effHidden) {
+			continue
+		}
 		out = append(out, FolderInfo{
-			ID:        f.ID,
-			ParentID:  f.ParentID,
-			Name:      f.Name,
-			Icon:      f.Icon,
-			SortOrder: f.SortOrder,
-			Path:      ws.folderPaths[f.ID],
-			Depth:     ws.folderDepths[f.ID],
-			NoteCount: counts[f.ID],
-			CreatedAt: f.CreatedAt,
-			UpdatedAt: f.UpdatedAt,
-			DeletedAt: f.DeletedAt,
+			ID:              f.ID,
+			ParentID:        f.ParentID,
+			Name:            f.Name,
+			Icon:            f.Icon,
+			SortOrder:       f.SortOrder,
+			Path:            ws.folderPaths[f.ID],
+			Depth:           ws.folderDepths[f.ID],
+			NoteCount:       counts[f.ID],
+			CreatedAt:       f.CreatedAt,
+			UpdatedAt:       f.UpdatedAt,
+			HiddenAt:        f.HiddenAt,
+			Hidden:          f.HiddenAt != nil,
+			EffectiveHidden: effHidden,
+			DeletedAt:       f.DeletedAt,
 		})
 	}
 	return out
 }
 
 func (ws *workspaceSnapshot) buildTags() []TagInfo {
+	return ws.buildTagsWithVisibility(VisibilityAll)
+}
+
+func (ws *workspaceSnapshot) buildTagsWithVisibility(vis VisibilityFilter) []TagInfo {
 	counts := make(map[string]int)
+	hiddenCounts := make(map[string]int)
 	for _, n := range ws.notes {
 		if n.DeletedAt != nil {
+			continue
+		}
+		effHidden := ws.isNoteEffectiveHidden(n)
+		if effHidden {
+			for _, id := range ws.noteTagIDs(n.ID) {
+				hiddenCounts[id]++
+			}
+		}
+		if !vis.Matches(effHidden) {
 			continue
 		}
 		for _, id := range ws.noteTagIDs(n.ID) {
@@ -934,15 +986,25 @@ func (ws *workspaceSnapshot) buildTags() []TagInfo {
 	seen := make(map[string]struct{}, len(ws.tagOptions))
 	for id, opt := range ws.tagOptions {
 		seen[id] = struct{}{}
+		c := counts[id]
+		if vis == VisibilityExcludeHidden && c == 0 && hiddenCounts[id] > 0 {
+			continue
+		}
+		if vis == VisibilityOnlyHidden && c == 0 {
+			continue
+		}
 		tags = append(tags, TagInfo{
 			ID:    id,
 			Label: opt.Label,
 			Color: opt.Color,
-			Count: counts[id],
+			Count: c,
 		})
 	}
 	for id, c := range counts {
 		if _, ok := seen[id]; ok {
+			continue
+		}
+		if vis == VisibilityOnlyHidden && c == 0 {
 			continue
 		}
 		tags = append(tags, TagInfo{
@@ -1025,6 +1087,28 @@ func (s *Service) GetWorkspace(ctx context.Context) (*WorkspaceSnapshotResponse,
 	if backlinkCounts == nil {
 		backlinkCounts = map[string]int{}
 	}
+	visibleBacklinkCounts := make(map[string]int, len(backlinkCounts))
+	for k, v := range backlinkCounts {
+		visibleBacklinkCounts[k] = v
+	}
+	if len(visibleBacklinkCounts) > 0 {
+		for _, n := range ws.notes {
+			if n.DeletedAt != nil || !ws.isNoteEffectiveHidden(n) {
+				continue
+			}
+			outlinks, err := s.store.ListOutlinks(ctx, n.ID)
+			if err != nil {
+				continue
+			}
+			for _, ol := range outlinks {
+				if cur := visibleBacklinkCounts[ol.TargetNoteID]; cur > 1 {
+					visibleBacklinkCounts[ol.TargetNoteID] = cur - 1
+				} else {
+					delete(visibleBacklinkCounts, ol.TargetNoteID)
+				}
+			}
+		}
+	}
 
 	commentCounts, err := s.store.ListAllOpenCommentCounts(ctx)
 	if err != nil {
@@ -1045,23 +1129,25 @@ func (s *Service) GetWorkspace(ctx context.Context) (*WorkspaceSnapshotResponse,
 		if whiteboards[i].FolderID != nil {
 			whiteboards[i].FolderID = ws.resolveNoteFolder(whiteboards[i].FolderID)
 		}
+		ws.hydrateWhiteboardSummaryVisibility(&whiteboards[i])
 		if whiteboards[i].AttachedNoteIDs == nil {
 			whiteboards[i].AttachedNoteIDs = []string{}
 		}
 	}
 
 	return &WorkspaceSnapshotResponse{
-		Folders:             ws.buildFolderInfos(true),
-		Databases:           dbs,
-		PropertyDefinitions: propDefs,
-		Views:               views,
-		Notes:               notes,
-		PropertyValues:      propVals,
-		Tags:                ws.buildTags(),
-		Templates:           templates,
-		BacklinkCounts:      backlinkCounts,
-		CommentCounts:       commentCounts,
-		Whiteboards:         whiteboards,
+		Folders:               ws.buildFolderInfos(true),
+		Databases:             dbs,
+		PropertyDefinitions:   propDefs,
+		Views:                 views,
+		Notes:                 notes,
+		PropertyValues:        propVals,
+		Tags:                  ws.buildTags(),
+		Templates:             templates,
+		BacklinkCounts:        backlinkCounts,
+		VisibleBacklinkCounts: visibleBacklinkCounts,
+		CommentCounts:         commentCounts,
+		Whiteboards:           whiteboards,
 	}, nil
 }
 
@@ -1113,6 +1199,9 @@ func (s *Service) ListNotes(ctx context.Context, in ListNotesInput) (*NoteListRe
 		if !matchesScope(ws, n, scope, targetFolderSet) {
 			continue
 		}
+		if scope != "trash" && !in.Visibility.Matches(ws.isNoteEffectiveHidden(n)) {
+			continue
+		}
 		if targetTagID != "" && !noteHasTag(ws, n.ID, targetTagID) {
 			continue
 		}
@@ -1154,6 +1243,7 @@ func (s *Service) SearchNotes(ctx context.Context, in SearchNotesInput) (*NoteLi
 			Folder:            in.Folder,
 			IncludeSubfolders: in.IncludeSubfolders,
 			Tag:               in.Tag,
+			Visibility:        in.Visibility,
 			Limit:             in.Limit,
 			Offset:            in.Offset,
 		})
@@ -1182,6 +1272,11 @@ func (s *Service) SearchNotes(ctx context.Context, in SearchNotesInput) (*NoteLi
 
 // SearchDetailed executes GET /api/v1/search?q=&limit= returning ranked hits with highlighted context snippets.
 func (s *Service) SearchDetailed(ctx context.Context, query string, limit int) (*SearchResult, error) {
+	return s.SearchDetailedWithVisibility(ctx, query, limit, VisibilityAll)
+}
+
+// SearchDetailedWithVisibility executes ranked full-text search filtered by visibility.
+func (s *Service) SearchDetailedWithVisibility(ctx context.Context, query string, limit int, vis VisibilityFilter) (*SearchResult, error) {
 	query = strings.TrimSpace(query)
 	if limit <= 0 {
 		limit = 30
@@ -1193,9 +1288,10 @@ func (s *Service) SearchDetailed(ctx context.Context, query string, limit int) (
 		return &SearchResult{Results: []SearchHit{}}, nil
 	}
 	ws, scored, err := s.searchScored(ctx, SearchNotesInput{
-		Query: query,
-		Scope: "all",
-		Limit: limit,
+		Query:      query,
+		Scope:      "all",
+		Visibility: vis,
+		Limit:      limit,
 	})
 	if err != nil {
 		return nil, err
@@ -1206,16 +1302,19 @@ func (s *Service) SearchDetailed(ctx context.Context, query string, limit int) (
 	for _, item := range scored[:end] {
 		sum := ws.buildNoteSummary(item.note)
 		hits = append(hits, SearchHit{
-			ID:         sum.ID,
-			ShortID:    sum.ShortID,
-			Title:      sum.Title,
-			Excerpt:    sum.Excerpt,
-			Snippet:    buildSearchSnippet(item.note.PlainText, sum.Excerpt, terms),
-			FolderID:   sum.FolderID,
-			FolderPath: sum.FolderPath,
-			DatabaseID: sum.DatabaseID,
-			Tags:       sum.Tags,
-			UpdatedAt:  sum.UpdatedAt,
+			ID:              sum.ID,
+			ShortID:         sum.ShortID,
+			Title:           sum.Title,
+			Excerpt:         sum.Excerpt,
+			Snippet:         buildSearchSnippet(item.note.PlainText, sum.Excerpt, terms),
+			FolderID:        sum.FolderID,
+			FolderPath:      sum.FolderPath,
+			DatabaseID:      sum.DatabaseID,
+			Tags:            sum.Tags,
+			UpdatedAt:       sum.UpdatedAt,
+			HiddenAt:        sum.HiddenAt,
+			Hidden:          sum.Hidden,
+			EffectiveHidden: sum.EffectiveHidden,
 		})
 	}
 	return &SearchResult{Results: hits}, nil
@@ -1266,6 +1365,9 @@ func (s *Service) searchScored(ctx context.Context, in SearchNotesInput) (*works
 	var scored []scoredNote
 	for _, n := range ws.notes {
 		if !matchesScope(ws, n, scope, targetFolderSet) {
+			continue
+		}
+		if scope != "trash" && !in.Visibility.Matches(ws.isNoteEffectiveHidden(n)) {
 			continue
 		}
 		if targetTagID != "" && !noteHasTag(ws, n.ID, targetTagID) {
@@ -1373,20 +1475,30 @@ func (s *Service) GetNote(ctx context.Context, idOrPrefix string) (*NoteDetail, 
 
 // ListFolders returns active folders (or all folders when includeDeleted is true).
 func (s *Service) ListFolders(ctx context.Context, includeDeleted bool) ([]FolderInfo, error) {
+	return s.ListFoldersWithVisibility(ctx, includeDeleted, VisibilityAll)
+}
+
+// ListFoldersWithVisibility returns folders filtered by includeDeleted and visibility.
+func (s *Service) ListFoldersWithVisibility(ctx context.Context, includeDeleted bool, vis VisibilityFilter) ([]FolderInfo, error) {
 	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return ws.buildFolderInfos(includeDeleted), nil
+	return ws.buildFolderInfosWithVisibility(includeDeleted, vis), nil
 }
 
 // ListTags returns all active global tags with note counts.
 func (s *Service) ListTags(ctx context.Context) ([]TagInfo, error) {
+	return s.ListTagsWithVisibility(ctx, VisibilityAll)
+}
+
+// ListTagsWithVisibility returns active global tags with counts filtered by visibility.
+func (s *Service) ListTagsWithVisibility(ctx context.Context, vis VisibilityFilter) ([]TagInfo, error) {
 	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return ws.buildTags(), nil
+	return ws.buildTagsWithVisibility(vis), nil
 }
 
 // DeleteTagResult describes a deleted workspace tag and every note it was removed from,
@@ -1767,6 +1879,11 @@ func (s *Service) CreateNote(ctx context.Context, in CreateNoteInput) (*NoteDeta
 			}
 		}
 
+		var hiddenAt *int64
+		if bool(in.Hidden) {
+			ts := nowMs
+			hiddenAt = &ts
+		}
 		note := model.Note{
 			ID:            noteID,
 			FolderID:      folderID,
@@ -1779,6 +1896,7 @@ func (s *Service) CreateNote(ctx context.Context, in CreateNoteInput) (*NoteDeta
 			Pinned:        in.Pinned,
 			CreatedAt:     nowMs,
 			UpdatedAt:     nowMs,
+			HiddenAt:      hiddenAt,
 			DeletedAt:     nil,
 		}
 		if err := tx.UpsertNote(ctx, note); err != nil {
@@ -1839,6 +1957,16 @@ func (s *Service) UpdateNote(ctx context.Context, idOrPrefix string, in UpdateNo
 	}
 	if in.Pinned != nil {
 		updated.Pinned = *in.Pinned
+	}
+	if in.Hidden != nil {
+		if bool(*in.Hidden) {
+			if updated.HiddenAt == nil {
+				ts := nowMs
+				updated.HiddenAt = &ts
+			}
+		} else {
+			updated.HiddenAt = nil
+		}
 	}
 	var inlineTags []string
 	if in.ContentJSON != nil {
@@ -2272,6 +2400,11 @@ func (s *Service) CreateFolder(ctx context.Context, in CreateFolderInput) (*Fold
 			if idx == len(segments)-1 && strings.TrimSpace(in.ID) != "" {
 				folderID = strings.TrimSpace(in.ID)
 			}
+			var hiddenAt *int64
+			if idx == len(segments)-1 && bool(in.Hidden) {
+				ts := nowMs
+				hiddenAt = &ts
+			}
 			f := model.Folder{
 				ID:        folderID,
 				ParentID:  curParent,
@@ -2280,6 +2413,7 @@ func (s *Service) CreateFolder(ctx context.Context, in CreateFolderInput) (*Fold
 				SortOrder: sortOrder,
 				CreatedAt: nowMs,
 				UpdatedAt: nowMs,
+				HiddenAt:  hiddenAt,
 				DeletedAt: nil,
 			}
 			if err := tx.UpsertFolder(ctx, f); err != nil {
@@ -2326,6 +2460,16 @@ func (s *Service) UpdateFolder(ctx context.Context, idOrRef string, in UpdateFol
 	}
 	if in.SortOrder != nil && strings.TrimSpace(*in.SortOrder) != "" {
 		updated.SortOrder = strings.TrimSpace(*in.SortOrder)
+	}
+	if in.Hidden != nil {
+		if bool(*in.Hidden) {
+			if updated.HiddenAt == nil {
+				ts := nowMs
+				updated.HiddenAt = &ts
+			}
+		} else {
+			updated.HiddenAt = nil
+		}
 	}
 
 	if in.MoveToRoot {
@@ -2612,6 +2756,11 @@ func (s *Service) CreateDatabase(ctx context.Context, in CreateDatabaseInput) (*
 		if id == "" {
 			id = model.NewUUIDv7()
 		}
+		var hiddenAt *int64
+		if bool(in.Hidden) {
+			ts := nowMs
+			hiddenAt = &ts
+		}
 		created = model.Database{
 			ID:              id,
 			FolderID:        trimStrPtr(in.FolderID),
@@ -2622,6 +2771,7 @@ func (s *Service) CreateDatabase(ctx context.Context, in CreateDatabaseInput) (*
 			SortOrder:       nextSortOrder(orders),
 			CreatedAt:       nowMs,
 			UpdatedAt:       nowMs,
+			HiddenAt:        hiddenAt,
 			DeletedAt:       nil,
 		}
 		if err := tx.UpsertDatabase(ctx, created); err != nil {
@@ -2715,6 +2865,16 @@ func (s *Service) UpdateDatabaseByID(ctx context.Context, id string, in UpdateDa
 		if in.SortOrder != nil && strings.TrimSpace(*in.SortOrder) != "" {
 			updated.SortOrder = strings.TrimSpace(*in.SortOrder)
 		}
+		if in.Hidden != nil {
+			if bool(*in.Hidden) {
+				if updated.HiddenAt == nil {
+					ts := nowMs
+					updated.HiddenAt = &ts
+				}
+			} else {
+				updated.HiddenAt = nil
+			}
+		}
 		updated.UpdatedAt = nowMs
 		return tx.UpsertDatabase(ctx, updated)
 	})
@@ -2778,6 +2938,7 @@ func (s *Service) DuplicateNote(ctx context.Context, idOrPrefix string) (*NoteDe
 		ContentJSON: content,
 		FolderID:    src.FolderID,
 		DatabaseID:  src.DatabaseID,
+		Hidden:      model.FlexBool(src.HiddenAt != nil),
 	})
 	if err != nil {
 		return nil, err
@@ -2837,6 +2998,16 @@ func (s *Service) UpdateDatabase(ctx context.Context, in UpdateDatabaseInput) (*
 		}
 		if in.SortOrder != nil && strings.TrimSpace(*in.SortOrder) != "" {
 			updated.SortOrder = strings.TrimSpace(*in.SortOrder)
+		}
+		if in.Hidden != nil {
+			if bool(*in.Hidden) {
+				if updated.HiddenAt == nil {
+					ts := nowMs
+					updated.HiddenAt = &ts
+				}
+			} else {
+				updated.HiddenAt = nil
+			}
 		}
 		updated.UpdatedAt = nowMs
 		return tx.UpsertDatabase(ctx, updated)

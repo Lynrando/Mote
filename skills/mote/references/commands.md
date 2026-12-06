@@ -36,10 +36,11 @@ Subcommands: `ls`, `get`, `append`, `insert`, `update`, `convert`, `move`, `rm`.
 ## Collections (`mote collection` / `mote db`)
 
 ### Collection CRUD
-- `mote collection ls [--include-embedded] [--include-deleted] [--json]`
-- `mote collection create <name> [--folder <ref>] [--icon <emoji>] [--description <text>] [--layout right_details|top_inline] [--template blank|tasks|reading|tracker|instant] [--embedded] [--json]`
+- `mote collection ls [--include-embedded] [--include-deleted] [--hidden | --exclude-hidden] [--json]`
+- `mote collection create <name> [--folder <ref>] [--icon <emoji>] [--description <text>] [--layout right_details|top_inline] [--template blank|tasks|reading|tracker|instant] [--embedded] [--hidden] [--json]`
 - `mote collection show <col-ref> [--json]`
-- `mote collection update <col-ref> [--name <n>] [--icon <e>] [--description <d>] [--folder <ref>|--root] [--layout right_details|top_inline] [--embedded] [--sort-order <tok>] [--json]`
+- `mote collection update <col-ref> [--name <n>] [--icon <e>] [--description <d>] [--folder <ref>|--root] [--layout right_details|top_inline] [--embedded] [--hidden[=false]] [--sort-order <tok>] [--json]`
+- `mote collection hide <col-ref> [--json]` / `mote collection unhide <col-ref> [--json]`
 - `mote collection rm <col-ref> [--permanent] [--json]`
 - `mote collection restore <col-ref> [--json]`
 
@@ -95,7 +96,7 @@ Title patterns support `@Today`, `@Now`, `@Time`, and `@Weekday`.
 
 ## Whiteboards (`mote board` / `mote canvas`)
 
-- Board ops: `ls [--include-embedded] [--include-deleted]`, `new <title> [--folder <ref>] [--pin] [--embedded]`, `show <ref>`, `rename <ref> <new-title>`, `mv <ref> (--folder <ref> | --root)`, `pin <ref>`, `unpin <ref>`, `svg <ref> [--out <file.svg>]`, `clear <ref>`, `attach <board-ref> <note-ref> [--x N] [--y N] [--mode compact|expanded]`, `detach <board-ref> <note-ref>`, `rm <ref> [--permanent]`, `restore <ref>`.
+- Board ops: `ls [--include-embedded] [--include-deleted] [--hidden | --exclude-hidden]`, `new <title> [--folder <ref>] [--pin] [--hidden] [--embedded]`, `show <ref>`, `rename <ref> <new-title>`, `mv <ref> (--folder <ref> | --root)`, `pin <ref>`, `unpin <ref>`, `hide <ref>`, `unhide <ref>`, `svg <ref> [--out <file.svg>]`, `clear <ref>`, `attach <board-ref> <note-ref> [--x N] [--y N] [--mode compact|expanded]`, `detach <board-ref> <note-ref>`, `rm <ref> [--permanent]`, `restore <ref>`.
 - Element ops (`mote board element`):
   - `ls <board-ref>`
   - `add <board-ref> --type <rect|ellipse|diamond|frame|sticky|text|line|arrow|pen|noteCard> [--text ...] [--title ...] [--label ...] [--x N] [--y N] [--w N] [--h N] [--fill ...] [--stroke ...] [--stroke-width N] [--stroke-style solid|dashed] [--tone sun|mint|sky|rose|sand] [--note <note-ref>] [--mode compact|expanded] [--routing straight|curved]`
@@ -135,4 +136,5 @@ Run via stdio (`mote mcp [--direct] [--data <dir>] [--server <url>]`) or HTTP (`
 - **Rich Markdown Authoring**: Native Callouts via `> [!INFO|TIP|WARNING|NOTE]` or `> 💡 ...` / `> ⚠️ ...`; native Toggles via `<details><summary>Title</summary>...</details>` (single- or multi-line), `>+ Summary`, `># Heading`, or `::: toggle`. Prefer the top-level `tags` array over trailing `#tag` lines in Markdown bodies when you want clean body text without hashtag paragraphs.
 - **Whiteboards**: `list_whiteboards`, `get_whiteboard`, `create_whiteboard`, `update_whiteboard`, `delete_whiteboard`, `restore_whiteboard`, `attach_note_to_whiteboard`, `detach_note_from_whiteboard`, `list_whiteboard_elements`, `add_whiteboard_element`, `update_whiteboard_element`, `connect_whiteboard_elements`, `delete_whiteboard_element`, `clear_whiteboard_elements`.
 - **Comments & Demo**: `list_comments`, `get_comment_thread`, `create_comment`, `reply_comment`, `edit_comment`, `resolve_comment`, `delete_comment`, `seed_demo_workspace`.
+- **Visibility & Hidden Space**: All read/list/search tools (`list_notes`, `search_notes`, `get_backlinks`, `list_folders`, `list_tags`, `list_whiteboards`, `list_collections`) accept optional `hidden?: "all" | "only" | "exclude"` (default `"all"`, preserving full normal access) and return `hidden_at`, `hidden`, and `effective_hidden` (reflecting folder/collection inheritance). Create/update tools (`create_note`, `update_note_meta`, `create_folder`, `update_folder`, `create_whiteboard`, `update_whiteboard`, `create_collection`, `update_collection`, `create_collection_record`, `update_collection_record`) accept optional `hidden?: boolean`.
 - **Resources**: `mote://notes/recent`, `mote://notes/{id}`, `mote://folders`, `mote://tags`, `mote://collections`, `mote://collections/{id}`, `mote://whiteboards`, `mote://whiteboards/{id}`.

@@ -77,7 +77,7 @@ func runDesktop(args []string, initialMarkdownFiles []string, _ bool) error {
 		BindQuickNoteCloser:  sess.app.SetQuickNoteCloser,
 		OnQuickNoteShown:     sess.app.PrepareQuickNoteForOpen,
 		OnQuickNoteHidden:    sess.app.FlushQuickNoteDraft,
-		OnMainWindowHide:     sess.app.FlushAll,
+		OnMainWindowHide:     sess.app.OnMainWindowHidden,
 		BuildPinnedNoteView:  buildPinnedNoteViewFactory(sess.app),
 		BindPinNoteOpener:    sess.app.SetOnPinNoteToDesktop,
 		BindPinnedCloser:     sess.SetClosePinnedWindows,

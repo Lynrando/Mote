@@ -349,16 +349,17 @@ func (t *sqlTx) GetFolder(ctx context.Context, id string) (*model.Folder, error)
 
 func (t *sqlTx) UpsertFolder(ctx context.Context, f model.Folder) error {
 	_, err := t.tx.ExecContext(ctx, `
-		INSERT INTO folders (id, parent_id, name, icon, sort_order, created_at, updated_at, deleted_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO folders (id, parent_id, name, icon, sort_order, created_at, updated_at, hidden_at, deleted_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			parent_id  = excluded.parent_id,
 			name       = excluded.name,
 			icon       = excluded.icon,
 			sort_order = excluded.sort_order,
 			updated_at = excluded.updated_at,
+			hidden_at  = excluded.hidden_at,
 			deleted_at = excluded.deleted_at
-	`, f.ID, strPtrArg(f.ParentID), f.Name, f.Icon, f.SortOrder, f.CreatedAt, f.UpdatedAt, int64PtrArg(f.DeletedAt))
+	`, f.ID, strPtrArg(f.ParentID), f.Name, f.Icon, f.SortOrder, f.CreatedAt, f.UpdatedAt, int64PtrArg(f.HiddenAt), int64PtrArg(f.DeletedAt))
 	if err != nil {
 		return err
 	}
@@ -447,8 +448,8 @@ func (t *sqlTx) UpsertDatabase(ctx context.Context, d model.Database) error {
 	}
 	d.SystemPropsJSON = sysJSON
 	_, err := t.tx.ExecContext(ctx, `
-		INSERT INTO databases (id, folder_id, name, icon, description, system_props_json, sort_order, created_at, updated_at, deleted_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO databases (id, folder_id, name, icon, description, system_props_json, sort_order, created_at, updated_at, hidden_at, deleted_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			folder_id         = excluded.folder_id,
 			name              = excluded.name,
@@ -457,8 +458,9 @@ func (t *sqlTx) UpsertDatabase(ctx context.Context, d model.Database) error {
 			system_props_json = excluded.system_props_json,
 			sort_order        = excluded.sort_order,
 			updated_at        = excluded.updated_at,
+			hidden_at         = excluded.hidden_at,
 			deleted_at        = excluded.deleted_at
-	`, d.ID, strPtrArg(d.FolderID), d.Name, d.Icon, d.Description, sysJSON, d.SortOrder, d.CreatedAt, d.UpdatedAt, int64PtrArg(d.DeletedAt))
+	`, d.ID, strPtrArg(d.FolderID), d.Name, d.Icon, d.Description, sysJSON, d.SortOrder, d.CreatedAt, d.UpdatedAt, int64PtrArg(d.HiddenAt), int64PtrArg(d.DeletedAt))
 	if err != nil {
 		return err
 	}
@@ -607,8 +609,8 @@ func (t *sqlTx) UpsertNote(ctx context.Context, n model.Note) error {
 		pinnedInt = 1
 	}
 	_, err := t.tx.ExecContext(ctx, `
-		INSERT INTO notes (id, folder_id, database_id, title, content_json, plain_text, excerpt, cover_blob_hash, pinned, created_at, updated_at, deleted_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO notes (id, folder_id, database_id, title, content_json, plain_text, excerpt, cover_blob_hash, pinned, created_at, updated_at, hidden_at, deleted_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			folder_id       = excluded.folder_id,
 			database_id     = excluded.database_id,
@@ -619,8 +621,9 @@ func (t *sqlTx) UpsertNote(ctx context.Context, n model.Note) error {
 			cover_blob_hash = excluded.cover_blob_hash,
 			pinned          = excluded.pinned,
 			updated_at      = excluded.updated_at,
+			hidden_at       = excluded.hidden_at,
 			deleted_at      = excluded.deleted_at
-	`, n.ID, strPtrArg(n.FolderID), strPtrArg(n.DatabaseID), n.Title, contentStr, n.PlainText, n.Excerpt, n.CoverBlobHash, pinnedInt, n.CreatedAt, n.UpdatedAt, int64PtrArg(n.DeletedAt))
+	`, n.ID, strPtrArg(n.FolderID), strPtrArg(n.DatabaseID), n.Title, contentStr, n.PlainText, n.Excerpt, n.CoverBlobHash, pinnedInt, n.CreatedAt, n.UpdatedAt, int64PtrArg(n.HiddenAt), int64PtrArg(n.DeletedAt))
 	if err != nil {
 		return err
 	}
@@ -959,8 +962,8 @@ func (t *sqlTx) UpsertWhiteboard(ctx context.Context, wb model.Whiteboard) error
 		embeddedInt = 1
 	}
 	_, err := t.tx.ExecContext(ctx, `
-		INSERT INTO whiteboards (id, folder_id, title, scene_json, thumbnail_svg, pinned, is_embedded, created_at, updated_at, deleted_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO whiteboards (id, folder_id, title, scene_json, thumbnail_svg, pinned, is_embedded, created_at, updated_at, hidden_at, deleted_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			folder_id     = excluded.folder_id,
 			title         = excluded.title,
@@ -969,8 +972,9 @@ func (t *sqlTx) UpsertWhiteboard(ctx context.Context, wb model.Whiteboard) error
 			pinned        = excluded.pinned,
 			is_embedded   = excluded.is_embedded,
 			updated_at    = excluded.updated_at,
+			hidden_at     = excluded.hidden_at,
 			deleted_at    = excluded.deleted_at
-	`, wb.ID, strPtrArg(wb.FolderID), wb.Title, sceneStr, wb.ThumbnailSVG, pinnedInt, embeddedInt, wb.CreatedAt, wb.UpdatedAt, int64PtrArg(wb.DeletedAt))
+	`, wb.ID, strPtrArg(wb.FolderID), wb.Title, sceneStr, wb.ThumbnailSVG, pinnedInt, embeddedInt, wb.CreatedAt, wb.UpdatedAt, int64PtrArg(wb.HiddenAt), int64PtrArg(wb.DeletedAt))
 	if err != nil {
 		return err
 	}
@@ -1132,7 +1136,7 @@ func scanNoteLinks(rows *sql.Rows) ([]model.NoteLink, error) {
 
 func listFolders(ctx context.Context, q queryable) ([]model.Folder, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT id, parent_id, name, icon, sort_order, created_at, updated_at, deleted_at
+		SELECT id, parent_id, name, icon, sort_order, created_at, updated_at, hidden_at, deleted_at
 		FROM folders
 		ORDER BY sort_order ASC, id ASC
 	`)
@@ -1145,12 +1149,14 @@ func listFolders(ctx context.Context, q queryable) ([]model.Folder, error) {
 		var (
 			f        model.Folder
 			parentID sql.NullString
+			hidAt    sql.NullInt64
 			delAt    sql.NullInt64
 		)
-		if err := rows.Scan(&f.ID, &parentID, &f.Name, &f.Icon, &f.SortOrder, &f.CreatedAt, &f.UpdatedAt, &delAt); err != nil {
+		if err := rows.Scan(&f.ID, &parentID, &f.Name, &f.Icon, &f.SortOrder, &f.CreatedAt, &f.UpdatedAt, &hidAt, &delAt); err != nil {
 			return nil, err
 		}
 		f.ParentID = nullStrPtr(parentID)
+		f.HiddenAt = nullInt64Ptr(hidAt)
 		f.DeletedAt = nullInt64Ptr(delAt)
 		out = append(out, f)
 	}
@@ -1161,13 +1167,14 @@ func getFolder(ctx context.Context, q queryable, id string) (*model.Folder, erro
 	var (
 		f        model.Folder
 		parentID sql.NullString
+		hidAt    sql.NullInt64
 		delAt    sql.NullInt64
 	)
 	err := q.QueryRowContext(ctx, `
-		SELECT id, parent_id, name, icon, sort_order, created_at, updated_at, deleted_at
+		SELECT id, parent_id, name, icon, sort_order, created_at, updated_at, hidden_at, deleted_at
 		FROM folders
 		WHERE id = ?
-	`, id).Scan(&f.ID, &parentID, &f.Name, &f.Icon, &f.SortOrder, &f.CreatedAt, &f.UpdatedAt, &delAt)
+	`, id).Scan(&f.ID, &parentID, &f.Name, &f.Icon, &f.SortOrder, &f.CreatedAt, &f.UpdatedAt, &hidAt, &delAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -1175,13 +1182,14 @@ func getFolder(ctx context.Context, q queryable, id string) (*model.Folder, erro
 		return nil, err
 	}
 	f.ParentID = nullStrPtr(parentID)
+	f.HiddenAt = nullInt64Ptr(hidAt)
 	f.DeletedAt = nullInt64Ptr(delAt)
 	return &f, nil
 }
 
 func listDatabases(ctx context.Context, q queryable) ([]model.Database, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT id, folder_id, name, icon, description, system_props_json, sort_order, created_at, updated_at, deleted_at
+		SELECT id, folder_id, name, icon, description, system_props_json, sort_order, created_at, updated_at, hidden_at, deleted_at
 		FROM databases
 		ORDER BY sort_order ASC, id ASC
 	`)
@@ -1195,15 +1203,17 @@ func listDatabases(ctx context.Context, q queryable) ([]model.Database, error) {
 			d        model.Database
 			folderID sql.NullString
 			sysJSON  sql.NullString
+			hidAt    sql.NullInt64
 			delAt    sql.NullInt64
 		)
-		if err := rows.Scan(&d.ID, &folderID, &d.Name, &d.Icon, &d.Description, &sysJSON, &d.SortOrder, &d.CreatedAt, &d.UpdatedAt, &delAt); err != nil {
+		if err := rows.Scan(&d.ID, &folderID, &d.Name, &d.Icon, &d.Description, &sysJSON, &d.SortOrder, &d.CreatedAt, &d.UpdatedAt, &hidAt, &delAt); err != nil {
 			return nil, err
 		}
 		d.FolderID = nullStrPtr(folderID)
 		if sysJSON.Valid {
 			d.SystemPropsJSON = sysJSON.String
 		}
+		d.HiddenAt = nullInt64Ptr(hidAt)
 		d.DeletedAt = nullInt64Ptr(delAt)
 		out = append(out, d)
 	}
@@ -1215,13 +1225,14 @@ func getDatabase(ctx context.Context, q queryable, id string) (*model.Database, 
 		d        model.Database
 		folderID sql.NullString
 		sysJSON  sql.NullString
+		hidAt    sql.NullInt64
 		delAt    sql.NullInt64
 	)
 	err := q.QueryRowContext(ctx, `
-		SELECT id, folder_id, name, icon, description, system_props_json, sort_order, created_at, updated_at, deleted_at
+		SELECT id, folder_id, name, icon, description, system_props_json, sort_order, created_at, updated_at, hidden_at, deleted_at
 		FROM databases
 		WHERE id = ?
-	`, id).Scan(&d.ID, &folderID, &d.Name, &d.Icon, &d.Description, &sysJSON, &d.SortOrder, &d.CreatedAt, &d.UpdatedAt, &delAt)
+	`, id).Scan(&d.ID, &folderID, &d.Name, &d.Icon, &d.Description, &sysJSON, &d.SortOrder, &d.CreatedAt, &d.UpdatedAt, &hidAt, &delAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -1232,6 +1243,7 @@ func getDatabase(ctx context.Context, q queryable, id string) (*model.Database, 
 	if sysJSON.Valid {
 		d.SystemPropsJSON = sysJSON.String
 	}
+	d.HiddenAt = nullInt64Ptr(hidAt)
 	d.DeletedAt = nullInt64Ptr(delAt)
 	return &d, nil
 }
@@ -1336,7 +1348,7 @@ func getView(ctx context.Context, q queryable, id string) (*model.View, error) {
 
 func listNotes(ctx context.Context, q queryable) ([]model.Note, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT id, folder_id, database_id, title, content_json, plain_text, excerpt, cover_blob_hash, pinned, created_at, updated_at, deleted_at
+		SELECT id, folder_id, database_id, title, content_json, plain_text, excerpt, cover_blob_hash, pinned, created_at, updated_at, hidden_at, deleted_at
 		FROM notes
 		ORDER BY updated_at DESC, id DESC
 	`)
@@ -1357,7 +1369,7 @@ func listNotes(ctx context.Context, q queryable) ([]model.Note, error) {
 
 func listNotesMetadata(ctx context.Context, q queryable) ([]model.Note, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT id, folder_id, database_id, title, excerpt, cover_blob_hash, pinned, created_at, updated_at, deleted_at
+		SELECT id, folder_id, database_id, title, excerpt, cover_blob_hash, pinned, created_at, updated_at, hidden_at, deleted_at
 		FROM notes
 		ORDER BY updated_at DESC, id DESC
 	`)
@@ -1372,17 +1384,19 @@ func listNotesMetadata(ctx context.Context, q queryable) ([]model.Note, error) {
 			folderID   sql.NullString
 			databaseID sql.NullString
 			pinnedInt  int
+			hidAt      sql.NullInt64
 			delAt      sql.NullInt64
 		)
 		if err := rows.Scan(
 			&n.ID, &folderID, &databaseID, &n.Title, &n.Excerpt,
-			&n.CoverBlobHash, &pinnedInt, &n.CreatedAt, &n.UpdatedAt, &delAt,
+			&n.CoverBlobHash, &pinnedInt, &n.CreatedAt, &n.UpdatedAt, &hidAt, &delAt,
 		); err != nil {
 			return nil, err
 		}
 		n.FolderID = nullStrPtr(folderID)
 		n.DatabaseID = nullStrPtr(databaseID)
 		n.Pinned = pinnedInt != 0
+		n.HiddenAt = nullInt64Ptr(hidAt)
 		n.DeletedAt = nullInt64Ptr(delAt)
 		out = append(out, n)
 	}
@@ -1396,15 +1410,16 @@ func getNote(ctx context.Context, q queryable, id string) (*model.Note, error) {
 		databaseID sql.NullString
 		contentStr string
 		pinnedInt  int
+		hidAt      sql.NullInt64
 		delAt      sql.NullInt64
 	)
 	err := q.QueryRowContext(ctx, `
-		SELECT id, folder_id, database_id, title, content_json, plain_text, excerpt, cover_blob_hash, pinned, created_at, updated_at, deleted_at
+		SELECT id, folder_id, database_id, title, content_json, plain_text, excerpt, cover_blob_hash, pinned, created_at, updated_at, hidden_at, deleted_at
 		FROM notes
 		WHERE id = ?
 	`, id).Scan(
 		&n.ID, &folderID, &databaseID, &n.Title, &contentStr, &n.PlainText, &n.Excerpt,
-		&n.CoverBlobHash, &pinnedInt, &n.CreatedAt, &n.UpdatedAt, &delAt,
+		&n.CoverBlobHash, &pinnedInt, &n.CreatedAt, &n.UpdatedAt, &hidAt, &delAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -1416,6 +1431,7 @@ func getNote(ctx context.Context, q queryable, id string) (*model.Note, error) {
 	n.DatabaseID = nullStrPtr(databaseID)
 	n.ContentJSON = json.RawMessage(contentStr)
 	n.Pinned = model.FlexBool(pinnedInt != 0)
+	n.HiddenAt = nullInt64Ptr(hidAt)
 	n.DeletedAt = nullInt64Ptr(delAt)
 	return &n, nil
 }
@@ -1427,11 +1443,12 @@ func scanNoteRow(rows *sql.Rows) (model.Note, error) {
 		databaseID sql.NullString
 		contentStr string
 		pinnedInt  int
+		hidAt      sql.NullInt64
 		delAt      sql.NullInt64
 	)
 	if err := rows.Scan(
 		&n.ID, &folderID, &databaseID, &n.Title, &contentStr, &n.PlainText, &n.Excerpt,
-		&n.CoverBlobHash, &pinnedInt, &n.CreatedAt, &n.UpdatedAt, &delAt,
+		&n.CoverBlobHash, &pinnedInt, &n.CreatedAt, &n.UpdatedAt, &hidAt, &delAt,
 	); err != nil {
 		return model.Note{}, err
 	}
@@ -1439,6 +1456,7 @@ func scanNoteRow(rows *sql.Rows) (model.Note, error) {
 	n.DatabaseID = nullStrPtr(databaseID)
 	n.ContentJSON = json.RawMessage(contentStr)
 	n.Pinned = model.FlexBool(pinnedInt != 0)
+	n.HiddenAt = nullInt64Ptr(hidAt)
 	n.DeletedAt = nullInt64Ptr(delAt)
 	return n, nil
 }
@@ -1613,7 +1631,7 @@ func buildWhiteboardWhere(includeDeleted, includeEmbedded bool) string {
 
 func listWhiteboards(ctx context.Context, q queryable, includeDeleted, includeEmbedded bool) ([]model.Whiteboard, error) {
 	query := `
-		SELECT id, folder_id, title, scene_json, thumbnail_svg, pinned, is_embedded, created_at, updated_at, deleted_at
+		SELECT id, folder_id, title, scene_json, thumbnail_svg, pinned, is_embedded, created_at, updated_at, hidden_at, deleted_at
 		FROM whiteboards
 		` + buildWhiteboardWhere(includeDeleted, includeEmbedded) + `
 		ORDER BY updated_at DESC, id DESC
@@ -1661,6 +1679,7 @@ func listWhiteboardSummaries(ctx context.Context, q queryable, includeDeleted, i
 			END AS attached_note_ids_json,
 			created_at,
 			updated_at,
+			hidden_at,
 			deleted_at
 		FROM whiteboards
 		` + buildWhiteboardWhere(includeDeleted, includeEmbedded) + `
@@ -1679,12 +1698,13 @@ func listWhiteboardSummaries(ctx context.Context, q queryable, includeDeleted, i
 			pinnedInt    int
 			embeddedInt  int
 			attachedJSON string
+			hidAt        sql.NullInt64
 			delAt        sql.NullInt64
 		)
 		if err := rows.Scan(
 			&s.ID, &folderID, &s.Title, &s.ThumbnailSVG,
 			&pinnedInt, &embeddedInt, &s.ElementCount, &attachedJSON,
-			&s.CreatedAt, &s.UpdatedAt, &delAt,
+			&s.CreatedAt, &s.UpdatedAt, &hidAt, &delAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1692,6 +1712,9 @@ func listWhiteboardSummaries(ctx context.Context, q queryable, includeDeleted, i
 		s.Pinned = pinnedInt != 0
 		s.IsEmbedded = embeddedInt != 0
 		s.AttachedNoteIDs = parseAttachedNoteIDsJSON(attachedJSON)
+		s.HiddenAt = nullInt64Ptr(hidAt)
+		s.Hidden = s.HiddenAt != nil
+		s.EffectiveHidden = s.Hidden
 		s.DeletedAt = nullInt64Ptr(delAt)
 		out = append(out, s)
 	}
@@ -1729,15 +1752,16 @@ func getWhiteboard(ctx context.Context, q queryable, id string) (*model.Whiteboa
 		sceneStr    string
 		pinnedInt   int
 		embeddedInt int
+		hidAt       sql.NullInt64
 		delAt       sql.NullInt64
 	)
 	err := q.QueryRowContext(ctx, `
-		SELECT id, folder_id, title, scene_json, thumbnail_svg, pinned, is_embedded, created_at, updated_at, deleted_at
+		SELECT id, folder_id, title, scene_json, thumbnail_svg, pinned, is_embedded, created_at, updated_at, hidden_at, deleted_at
 		FROM whiteboards
 		WHERE id = ?
 	`, id).Scan(
 		&wb.ID, &folderID, &wb.Title, &sceneStr, &wb.ThumbnailSVG,
-		&pinnedInt, &embeddedInt, &wb.CreatedAt, &wb.UpdatedAt, &delAt,
+		&pinnedInt, &embeddedInt, &wb.CreatedAt, &wb.UpdatedAt, &hidAt, &delAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -1745,7 +1769,7 @@ func getWhiteboard(ctx context.Context, q queryable, id string) (*model.Whiteboa
 	if err != nil {
 		return nil, err
 	}
-	hydrateWhiteboardFields(&wb, folderID, sceneStr, pinnedInt, embeddedInt, delAt)
+	hydrateWhiteboardFields(&wb, folderID, sceneStr, pinnedInt, embeddedInt, hidAt, delAt)
 	return &wb, nil
 }
 
@@ -1756,19 +1780,20 @@ func scanWhiteboardRow(rows *sql.Rows) (model.Whiteboard, error) {
 		sceneStr    string
 		pinnedInt   int
 		embeddedInt int
+		hidAt       sql.NullInt64
 		delAt       sql.NullInt64
 	)
 	if err := rows.Scan(
 		&wb.ID, &folderID, &wb.Title, &sceneStr, &wb.ThumbnailSVG,
-		&pinnedInt, &embeddedInt, &wb.CreatedAt, &wb.UpdatedAt, &delAt,
+		&pinnedInt, &embeddedInt, &wb.CreatedAt, &wb.UpdatedAt, &hidAt, &delAt,
 	); err != nil {
 		return model.Whiteboard{}, err
 	}
-	hydrateWhiteboardFields(&wb, folderID, sceneStr, pinnedInt, embeddedInt, delAt)
+	hydrateWhiteboardFields(&wb, folderID, sceneStr, pinnedInt, embeddedInt, hidAt, delAt)
 	return wb, nil
 }
 
-func hydrateWhiteboardFields(wb *model.Whiteboard, folderID sql.NullString, sceneStr string, pinnedInt, embeddedInt int, delAt sql.NullInt64) {
+func hydrateWhiteboardFields(wb *model.Whiteboard, folderID sql.NullString, sceneStr string, pinnedInt, embeddedInt int, hidAt, delAt sql.NullInt64) {
 	if strings.TrimSpace(sceneStr) == "" {
 		sceneStr = model.DefaultWhiteboardSceneJSON
 	}
@@ -1778,6 +1803,9 @@ func hydrateWhiteboardFields(wb *model.Whiteboard, folderID sql.NullString, scen
 	wb.IsEmbedded = embeddedInt != 0
 	wb.ElementCount = model.CountWhiteboardElements(wb.SceneJSON)
 	wb.AttachedNoteIDs = model.ExtractWhiteboardAttachedNoteIDs(wb.SceneJSON)
+	wb.HiddenAt = nullInt64Ptr(hidAt)
+	wb.Hidden = wb.HiddenAt != nil
+	wb.EffectiveHidden = wb.Hidden
 	wb.DeletedAt = nullInt64Ptr(delAt)
 }
 

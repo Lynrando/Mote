@@ -106,7 +106,17 @@ func (c *Client) AppendNote(ctx context.Context, idOrPrefix, content string) (*n
 	return &out, nil
 }
 
-func (c *Client) ListOrSearchNotes(ctx context.Context, q, scope, folder, tag string, limit, offset int) (*noteops.NoteListResult, error) {
+func applyVisibilityQuery(vals url.Values, visibility ...noteops.VisibilityFilter) {
+	if len(visibility) == 0 {
+		return
+	}
+	v := visibility[0]
+	if v != "" && v != noteops.VisibilityAll {
+		vals.Set("hidden", string(v))
+	}
+}
+
+func (c *Client) ListOrSearchNotes(ctx context.Context, q, scope, folder, tag string, limit, offset int, visibility ...noteops.VisibilityFilter) (*noteops.NoteListResult, error) {
 	vals := url.Values{}
 	if q != "" {
 		vals.Set("q", q)
@@ -126,6 +136,7 @@ func (c *Client) ListOrSearchNotes(ctx context.Context, q, scope, folder, tag st
 	if offset > 0 {
 		vals.Set("offset", strconv.Itoa(offset))
 	}
+	applyVisibilityQuery(vals, visibility...)
 	path := "/api/v1/notes"
 	if encoded := vals.Encode(); encoded != "" {
 		path += "?" + encoded
@@ -145,9 +156,11 @@ func (c *Client) GetNote(ctx context.Context, idOrPrefix string) (*noteops.NoteD
 	return &out, nil
 }
 
-func (c *Client) GetBacklinks(ctx context.Context, idOrPrefix string) (*noteops.NoteBacklinksResult, error) {
+func (c *Client) GetBacklinks(ctx context.Context, idOrPrefix string, visibility ...noteops.VisibilityFilter) (*noteops.NoteBacklinksResult, error) {
 	var out noteops.NoteBacklinksResult
-	path := "/api/v1/notes/" + url.PathEscape(idOrPrefix) + "/backlinks"
+	vals := url.Values{}
+	applyVisibilityQuery(vals, visibility...)
+	path := withQuery("/api/v1/notes/"+url.PathEscape(idOrPrefix)+"/backlinks", vals)
 	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
 		return nil, err
 	}
@@ -179,11 +192,13 @@ func (c *Client) RestoreNote(ctx context.Context, idOrPrefix string) (*noteops.N
 	return &out, nil
 }
 
-func (c *Client) ListFolders(ctx context.Context) ([]noteops.FolderInfo, error) {
+func (c *Client) ListFolders(ctx context.Context, visibility ...noteops.VisibilityFilter) ([]noteops.FolderInfo, error) {
+	vals := url.Values{}
+	applyVisibilityQuery(vals, visibility...)
 	var resp struct {
 		Folders []noteops.FolderInfo `json:"folders"`
 	}
-	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/folders", nil, &resp); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, withQuery("/api/v1/folders", vals), nil, &resp); err != nil {
 		return nil, err
 	}
 	return resp.Folders, nil
@@ -215,11 +230,13 @@ func (c *Client) DeleteFolder(ctx context.Context, ref string) (*noteops.FolderI
 	return &out, nil
 }
 
-func (c *Client) ListTags(ctx context.Context) ([]noteops.TagInfo, error) {
+func (c *Client) ListTags(ctx context.Context, visibility ...noteops.VisibilityFilter) ([]noteops.TagInfo, error) {
+	vals := url.Values{}
+	applyVisibilityQuery(vals, visibility...)
 	var resp struct {
 		Tags []noteops.TagInfo `json:"tags"`
 	}
-	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/tags", nil, &resp); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, withQuery("/api/v1/tags", vals), nil, &resp); err != nil {
 		return nil, err
 	}
 	return resp.Tags, nil
@@ -248,7 +265,7 @@ func (c *Client) InstantiateTemplate(ctx context.Context, idOrName string, in no
 	return &out, nil
 }
 
-func (c *Client) ListWhiteboards(ctx context.Context, includeDeleted, includeEmbedded bool) ([]model.WhiteboardSummary, error) {
+func (c *Client) ListWhiteboards(ctx context.Context, includeDeleted, includeEmbedded bool, visibility ...noteops.VisibilityFilter) ([]model.WhiteboardSummary, error) {
 	vals := url.Values{}
 	if includeDeleted {
 		vals.Set("include_deleted", "true")
@@ -256,6 +273,7 @@ func (c *Client) ListWhiteboards(ctx context.Context, includeDeleted, includeEmb
 	if includeEmbedded {
 		vals.Set("include_embedded", "true")
 	}
+	applyVisibilityQuery(vals, visibility...)
 	path := "/api/v1/whiteboards"
 	if encoded := vals.Encode(); encoded != "" {
 		path += "?" + encoded

@@ -2413,7 +2413,7 @@ func (a *App) renderCollectionView(
 	prefs state.UIPrefs,
 	dbID string,
 ) {
-	db, found := a.st.FindDatabase(dbID)
+	db, found := a.findDatabaseForSnap(snap, dbID)
 	if !found {
 		ui.Column(c).Fill().Center().Gap(10).Background(design.ColorSurfaceCanvas()).Children(func() {
 			design.Icon(c, "layers", 28, design.ColorMutedForeground())

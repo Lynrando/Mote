@@ -135,7 +135,7 @@ func (a *App) renderSidebar(
 
 		hs := a.homeState()
 		_, hasCustomHome := a.validHomeNote(snap, prefs)
-		isRootBrowse := a.route != RouteSettings && (target.Kind == state.NavHome || target.Kind == state.NavWhiteboards)
+		isRootBrowse := a.route != RouteSettings && a.route != RouteHidden && (target.Kind == state.NavHome || target.Kind == state.NavWhiteboards)
 		showingPinnedHome := hasCustomHome && isRootBrowse && !hs.showAllBrowse
 		showingWorkspaceAll := isRootBrowse && hs.tab == homeTabAll && (!hasCustomHome || hs.showAllBrowse)
 		showingFavorites := isRootBrowse && hs.tab == homeTabFavorites && (!hasCustomHome || hs.showAllBrowse)
@@ -146,7 +146,7 @@ func (a *App) renderSidebar(
 			design.Disclosure(c, "sb-home-slot", hasCustomHome, func() {
 				a.renderSidebarHomeRow(c, showingPinnedHome)
 			})
-			tagsActive := a.route != RouteSettings && (target.Kind == state.NavTags || target.Kind == state.NavTag)
+			tagsActive := a.route != RouteSettings && a.route != RouteHidden && (target.Kind == state.NavTags || target.Kind == state.NavTag)
 			a.renderSidebarTagsNavRow(c, snap, tagsActive)
 		})
 
@@ -168,15 +168,69 @@ func (a *App) renderSidebar(
 				})
 		})
 
+		// 3b. Optional Apple Photos-style stealth "Hidden" utility row (0pt footprint when disabled in Settings).
+		// Shares the single bottom utility divider with Settings/Trash (no double-line sandwich).
+		if snap.DesktopSettings.ShowHiddenInSidebar {
+			ui.Column(c).Key("sb-hidden-utility-wrap").
+				FillWidth().
+				Padding(6, SBX, 0, SBX).
+				BorderWidth(0.5, 0, 0, 0).
+				BorderColor(design.ColorSurfaceRim()).
+				Shrink(0).
+				Children(func() {
+					hiddenActive := a.route == RouteHidden
+					iconName := "eye-off"
+					row := ui.ButtonBase(c.Key("sb-nav-hidden")).
+						Label("Hidden").
+						FillWidth().
+						Height(SBRowH).
+						Padding(0, 8, 0, 6).
+						Radius(SBRowR).
+						Row().
+						Gap(9).
+						Justify(ui.Start).
+						AlignItems(ui.Center).
+						FocusRing(false).
+						Cursor(ui.CursorPointer).
+						OnClick(func() { a.OpenHidden() })
+					applySidebarRowStyle(c, row, hiddenActive, row.Hovered())
+					fg := theme.SidebarText()
+					iconCol := theme.IconMuted()
+					weight := 400
+					if hiddenActive {
+						fg = theme.SidebarTextOn()
+						iconCol = theme.IconColor()
+						weight = 500
+					}
+					row.Children(func() {
+						ui.Row(c).Size(18, 18).Center().Shrink(0).Children(func() {
+							design.Icon(c, iconName, sbCrispIcon, iconCol)
+						})
+						ui.Text(c, "Hidden").
+							SingleLine().
+							Grow(1).
+							MinWidth(0).
+							Font(theme.UIFamily()).
+							FontSize(theme.UIFont()).
+							FontWeight(weight).
+							FixedLineHeight(20).
+							TextColor(fg)
+						// Never display an item count badge while locked (anti-peeking guarantee).
+					})
+				})
+		}
+
 		// 4. Bottom-pinned single "Settings" footer row (46pt height matching approved prototype).
 		sbFooter := ui.Row(c).Key("sb-footer").
 			FillWidth().
 			Height(46).
 			Padding(0, SBX).
 			AlignItems(ui.Center).
-			BorderWidth(0.5, 0, 0, 0).
-			BorderColor(design.ColorSurfaceRim()).
 			Shrink(0)
+		if !snap.DesktopSettings.ShowHiddenInSidebar {
+			sbFooter.BorderWidth(0.5, 0, 0, 0).
+				BorderColor(design.ColorSurfaceRim())
+		}
 		metrics.sbFooterRect = sbFooter.Bounds()
 		sbFooter.Children(func() {
 			a.renderSidebarFooterRow(c, snap)
@@ -1016,7 +1070,7 @@ func (a *App) renderSidebarTree(
 		if filterActive && filteredCnt > 0 {
 			openVal = true
 		}
-		isActive := a.route != RouteSettings && target.Kind == state.NavFolder && target.ID == f.ID
+		isActive := a.route != RouteSettings && a.route != RouteHidden && target.Kind == state.NavFolder && target.ID == f.ID
 		renaming := a.inlineRenameKind == rowMenuFolder && a.inlineRenameID == f.ID
 
 		ui.Column(c).Key("sb-fnode-" + f.ID).FillWidth().Gap(0).Children(func() {
@@ -1212,11 +1266,11 @@ func (a *App) renderSidebarTree(
 							walkFolder(child, depth+1)
 						}
 						for _, db := range collectionsInFolder(f.ID) {
-							a.renderSidebarCollectionRow(c, snap, db, depth+1, a.route != RouteSettings && target.Kind == state.NavDatabase && target.ID == db.ID)
+							a.renderSidebarCollectionRow(c, snap, db, depth+1, a.route != RouteSettings && a.route != RouteHidden && target.Kind == state.NavDatabase && target.ID == db.ID)
 						}
 						folderDocs := unifiedDocsInFolder(filteredAll, f.ID, sortMode, prefs.ManualOrder)
 						for _, doc := range folderDocs {
-							a.renderSidebarDocRow(c, "sb-fdoc-"+string(doc.Kind)+"-"+doc.ID, doc, depth+1, a.route != RouteSettings && target.Equal(doc.NavTarget()))
+							a.renderSidebarDocRow(c, "sb-fdoc-"+string(doc.Kind)+"-"+doc.ID, doc, depth+1, a.route != RouteSettings && a.route != RouteHidden && target.Equal(doc.NavTarget()))
 						}
 					})
 			})
@@ -1231,13 +1285,13 @@ func (a *App) renderSidebarTree(
 	rootCols := collectionsInFolder("")
 	for _, db := range rootCols {
 		visibleCount++
-		a.renderSidebarCollectionRow(c, snap, db, 0, a.route != RouteSettings && target.Kind == state.NavDatabase && target.ID == db.ID)
+		a.renderSidebarCollectionRow(c, snap, db, 0, a.route != RouteSettings && a.route != RouteHidden && target.Kind == state.NavDatabase && target.ID == db.ID)
 	}
 
 	rootDocs := unifiedDocsInFolder(filteredAll, "", sortMode, prefs.ManualOrder)
 	for _, doc := range rootDocs {
 		visibleCount++
-		a.renderSidebarDocRow(c, "sb-rdoc-"+string(doc.Kind)+"-"+doc.ID, doc, 0, a.route != RouteSettings && target.Equal(doc.NavTarget()))
+		a.renderSidebarDocRow(c, "sb-rdoc-"+string(doc.Kind)+"-"+doc.ID, doc, 0, a.route != RouteSettings && a.route != RouteHidden && target.Equal(doc.NavTarget()))
 	}
 
 	if visibleCount == 0 {
@@ -1831,6 +1885,10 @@ func (a *App) renderSidebarMenus(c *ui.Context, snap state.WorkspaceSnapshot, _ 
 							}).Render(c)
 						}
 						design.MenuSeparator(c)
+						design.NewMenuItem("rm-f-hide").Icon("eye-off").Label("Hide").OnClick(func() {
+							a.closeAllMenus()
+							a.HideFolder(id)
+						}).Render(c)
 						design.NewMenuItem("rm-f-del").Icon("bin").Label("Move to Trash").Destructive(true).OnClick(func() {
 							a.closeAllMenus()
 							a.DeleteFolderToTrash(id)
@@ -1852,6 +1910,10 @@ func (a *App) renderSidebarMenus(c *ui.Context, snap state.WorkspaceSnapshot, _ 
 							}).Render(c)
 						}
 						design.MenuSeparator(c)
+						design.NewMenuItem("rm-col-hide").Icon("eye-off").Label("Hide").OnClick(func() {
+							a.closeAllMenus()
+							a.HideCollection(id)
+						}).Render(c)
 						design.NewMenuItem("rm-col-del").Icon("bin").Label("Move to Trash").Destructive(true).OnClick(func() {
 							a.closeAllMenus()
 							a.DeleteCollection(id)
@@ -1911,6 +1973,14 @@ func (a *App) renderSidebarMenus(c *ui.Context, snap state.WorkspaceSnapshot, _ 
 						}
 					}).Render(c)
 					design.MenuSeparator(c)
+					design.NewMenuItem("rm-hide").Icon("eye-off").Label("Hide").OnClick(func() {
+						a.closeAllMenus()
+						if kind == rowMenuWhiteboard {
+							a.HideWhiteboard(id)
+						} else {
+							a.HideNote(id)
+						}
+					}).Render(c)
 					design.NewMenuItem("rm-del").Icon("bin").Label("Move to Trash").Destructive(true).OnClick(func() {
 						a.closeAllMenus()
 						if kind == rowMenuWhiteboard {

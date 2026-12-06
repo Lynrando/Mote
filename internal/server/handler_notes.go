@@ -31,6 +31,11 @@ func (s *Server) handleListOrSearchNotes(w http.ResponseWriter, r *http.Request)
 		folder = strings.TrimSpace(q.Get("folder"))
 	}
 	tag := strings.TrimSpace(q.Get("tag"))
+	vis, err := noteops.ParseVisibilityFilter(q.Get("hidden"))
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
 
 	var includeSub *bool
 	if raw := strings.TrimSpace(q.Get("include_subfolders")); raw != "" {
@@ -53,7 +58,6 @@ func (s *Server) handleListOrSearchNotes(w http.ResponseWriter, r *http.Request)
 
 	var (
 		res *noteops.NoteListResult
-		err error
 	)
 	if query != "" {
 		res, err = s.noteOps.SearchNotes(r.Context(), noteops.SearchNotesInput{
@@ -62,6 +66,7 @@ func (s *Server) handleListOrSearchNotes(w http.ResponseWriter, r *http.Request)
 			Folder:            folder,
 			IncludeSubfolders: includeSub,
 			Tag:               tag,
+			Visibility:        vis,
 			Limit:             limit,
 			Offset:            offset,
 		})
@@ -71,6 +76,7 @@ func (s *Server) handleListOrSearchNotes(w http.ResponseWriter, r *http.Request)
 			Folder:            folder,
 			IncludeSubfolders: includeSub,
 			Tag:               tag,
+			Visibility:        vis,
 			Limit:             limit,
 			Offset:            offset,
 		})
@@ -214,7 +220,12 @@ func (s *Server) handleGetNoteBacklinks(w http.ResponseWriter, r *http.Request) 
 		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
 		return
 	}
-	res, err := s.noteOps.GetBacklinks(r.Context(), r.PathValue("id"))
+	vis, err := noteops.ParseVisibilityFilter(r.URL.Query().Get("hidden"))
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	res, err := s.noteOps.GetBacklinksWithVisibility(r.Context(), r.PathValue("id"), vis)
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return
@@ -289,13 +300,41 @@ func (s *Server) handleListFolders(w http.ResponseWriter, r *http.Request) {
 		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
 		return
 	}
-	includeDeleted, _ := strconv.ParseBool(strings.TrimSpace(r.URL.Query().Get("include_deleted")))
-	folders, err := s.noteOps.ListFolders(r.Context(), includeDeleted)
+	q := r.URL.Query()
+	includeDeleted, _ := strconv.ParseBool(strings.TrimSpace(q.Get("include_deleted")))
+	vis, err := noteops.ParseVisibilityFilter(q.Get("hidden"))
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	folders, err := s.noteOps.ListFoldersWithVisibility(r.Context(), includeDeleted, vis)
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"folders": folders})
+}
+
+func (s *Server) handleGetFolder(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	ref := strings.TrimSpace(r.URL.Query().Get("ref"))
+	if ref == "" {
+		rawID := r.PathValue("id")
+		if decoded, err := url.PathUnescape(rawID); err == nil {
+			ref = decoded
+		} else {
+			ref = rawID
+		}
+	}
+	folder, err := s.noteOps.GetFolder(r.Context(), ref)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, folder)
 }
 
 func (s *Server) handleCreateFolder(w http.ResponseWriter, r *http.Request) {
@@ -616,13 +655,18 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	vis, err := noteops.ParseVisibilityFilter(r.URL.Query().Get("hidden"))
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
 	limit := 30
 	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			limit = n
 		}
 	}
-	res, err := s.noteOps.SearchDetailed(r.Context(), q, limit)
+	res, err := s.noteOps.SearchDetailedWithVisibility(r.Context(), q, limit, vis)
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return
@@ -635,7 +679,12 @@ func (s *Server) handleListTags(w http.ResponseWriter, r *http.Request) {
 		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
 		return
 	}
-	tags, err := s.noteOps.ListTags(r.Context())
+	vis, err := noteops.ParseVisibilityFilter(r.URL.Query().Get("hidden"))
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	tags, err := s.noteOps.ListTagsWithVisibility(r.Context(), vis)
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return

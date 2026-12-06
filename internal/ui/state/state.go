@@ -61,7 +61,7 @@ type DragBlockPayload struct {
 // WorkspaceSnapshot is an immutable point-in-time snapshot of all workspace data
 // read directly from the in-process noteops.Service and DesktopSettingsStore.
 type WorkspaceSnapshot struct {
-	// Active workspace items (DeletedAt == nil)
+	// Active foreground-visible workspace items (DeletedAt == nil && !EffectiveHidden)
 	Notes          []noteops.NoteSummary
 	Folders        []noteops.FolderInfo
 	Whiteboards    []model.WhiteboardSummary
@@ -76,6 +76,15 @@ type WorkspaceSnapshot struct {
 	BacklinkCounts map[string]int
 	CommentCounts  map[string]int
 
+	// Active hidden workspace items (DeletedAt == nil && EffectiveHidden),
+	// surfaced exclusively inside the unlocked Hidden Space view.
+	HiddenNotes       []noteops.NoteSummary
+	HiddenFolders     []noteops.FolderInfo
+	HiddenWhiteboards []model.WhiteboardSummary
+	HiddenDatabases   []model.Database
+	AllBacklinkCounts map[string]int
+	IncludesHidden    bool
+
 	// Trash / soft-deleted items (DeletedAt != nil)
 	DeletedNotes       []noteops.NoteSummary
 	DeletedFolders     []noteops.FolderInfo
@@ -89,6 +98,50 @@ type WorkspaceSnapshot struct {
 	Version   uint64
 	Loading   bool
 	LastError string
+}
+
+// HiddenCount returns the total number of top-level & nested effectively-hidden active items.
+func (snap WorkspaceSnapshot) HiddenCount() int {
+	return len(snap.HiddenNotes) + len(snap.HiddenFolders) + len(snap.HiddenWhiteboards) + len(snap.HiddenDatabases)
+}
+
+// WithHiddenIncluded returns a shallow snapshot view combining visible and hidden active items
+// (marked with IncludesHidden=true) solely for rendering unlocked editors/canvases/collections
+// inside the Hidden Space view.
+func (snap WorkspaceSnapshot) WithHiddenIncluded() WorkspaceSnapshot {
+	if snap.IncludesHidden {
+		return snap
+	}
+	out := snap
+	out.IncludesHidden = true
+	if len(snap.HiddenNotes) > 0 {
+		notes := make([]noteops.NoteSummary, 0, len(snap.Notes)+len(snap.HiddenNotes))
+		notes = append(notes, snap.Notes...)
+		notes = append(notes, snap.HiddenNotes...)
+		out.Notes = notes
+	}
+	if len(snap.HiddenFolders) > 0 {
+		folders := make([]noteops.FolderInfo, 0, len(snap.Folders)+len(snap.HiddenFolders))
+		folders = append(folders, snap.Folders...)
+		folders = append(folders, snap.HiddenFolders...)
+		out.Folders = folders
+	}
+	if len(snap.HiddenWhiteboards) > 0 {
+		wbs := make([]model.WhiteboardSummary, 0, len(snap.Whiteboards)+len(snap.HiddenWhiteboards))
+		wbs = append(wbs, snap.Whiteboards...)
+		wbs = append(wbs, snap.HiddenWhiteboards...)
+		out.Whiteboards = wbs
+	}
+	if len(snap.HiddenDatabases) > 0 {
+		dbs := make([]model.Database, 0, len(snap.Databases)+len(snap.HiddenDatabases))
+		dbs = append(dbs, snap.Databases...)
+		dbs = append(dbs, snap.HiddenDatabases...)
+		out.Databases = dbs
+	}
+	if len(snap.AllBacklinkCounts) > 0 {
+		out.BacklinkCounts = snap.AllBacklinkCounts
+	}
+	return out
 }
 
 // Deps bundles the local in-process services backing AppState.
@@ -122,6 +175,10 @@ type AppState struct {
 	folderIdx           map[string]int
 	wbIdx               map[string]int
 	dbIdx               map[string]int
+	hiddenNoteIdx       map[string]int
+	hiddenFolderIdx     map[string]int
+	hiddenWBIdx         map[string]int
+	hiddenDBIdx         map[string]int
 	tplIdx              map[string]int
 	prefs               UIPrefs
 	invalidateListeners map[uint64]func()
@@ -172,7 +229,12 @@ func New(deps Deps) *AppState {
 			Views:              []model.View{},
 			Tags:               []noteops.TagInfo{},
 			BacklinkCounts:     map[string]int{},
+			AllBacklinkCounts:  map[string]int{},
 			CommentCounts:      map[string]int{},
+			HiddenNotes:        []noteops.NoteSummary{},
+			HiddenFolders:      []noteops.FolderInfo{},
+			HiddenWhiteboards:  []model.WhiteboardSummary{},
+			HiddenDatabases:    []model.Database{},
 			DeletedNotes:       []noteops.NoteSummary{},
 			DeletedFolders:     []noteops.FolderInfo{},
 			DeletedWhiteboards: []model.WhiteboardSummary{},
@@ -284,6 +346,24 @@ func (s *AppState) rebuildIndexLocked() {
 			s.dbIdx[db.ID] = i
 		}
 	}
+	s.hiddenNoteIdx = make(map[string]int, len(sn.HiddenNotes))
+	for i, n := range sn.HiddenNotes {
+		s.hiddenNoteIdx[n.ID] = i
+	}
+	s.hiddenFolderIdx = make(map[string]int, len(sn.HiddenFolders))
+	for i, f := range sn.HiddenFolders {
+		s.hiddenFolderIdx[f.ID] = i
+	}
+	s.hiddenWBIdx = make(map[string]int, len(sn.HiddenWhiteboards))
+	for i, wb := range sn.HiddenWhiteboards {
+		s.hiddenWBIdx[wb.ID] = i
+	}
+	s.hiddenDBIdx = make(map[string]int, len(sn.HiddenDatabases))
+	for i, db := range sn.HiddenDatabases {
+		if db.DeletedAt == nil {
+			s.hiddenDBIdx[db.ID] = i
+		}
+	}
 	s.tplIdx = make(map[string]int, len(sn.Templates))
 	for i, tpl := range sn.Templates {
 		s.tplIdx[tpl.ID] = i
@@ -348,7 +428,12 @@ func (s *AppState) Rebind(deps Deps) error {
 		Views:              []model.View{},
 		Tags:               []noteops.TagInfo{},
 		BacklinkCounts:     map[string]int{},
+		AllBacklinkCounts:  map[string]int{},
 		CommentCounts:      map[string]int{},
+		HiddenNotes:        []noteops.NoteSummary{},
+		HiddenFolders:      []noteops.FolderInfo{},
+		HiddenWhiteboards:  []model.WhiteboardSummary{},
+		HiddenDatabases:    []model.Database{},
 		DeletedNotes:       []noteops.NoteSummary{},
 		DeletedFolders:     []noteops.FolderInfo{},
 		DeletedWhiteboards: []model.WhiteboardSummary{},
@@ -691,30 +776,50 @@ func (s *AppState) Refresh(ctx context.Context) error {
 		return err
 	}
 
+	activeFolders := make([]noteops.FolderInfo, 0, len(ws.Folders))
+	hiddenFolders := make([]noteops.FolderInfo, 0)
+	deletedFolders := make([]noteops.FolderInfo, 0)
+	hiddenFolderSet := make(map[string]bool)
+	for _, f := range ws.Folders {
+		if f.DeletedAt != nil {
+			deletedFolders = append(deletedFolders, f)
+			continue
+		}
+		if f.EffectiveHidden {
+			hiddenFolders = append(hiddenFolders, f)
+			hiddenFolderSet[f.ID] = true
+		} else {
+			activeFolders = append(activeFolders, f)
+		}
+	}
+
 	activeNotes := make([]noteops.NoteSummary, 0, len(ws.Notes))
+	hiddenNotes := make([]noteops.NoteSummary, 0)
 	deletedNotes := make([]noteops.NoteSummary, 0)
 	for _, n := range ws.Notes {
-		if n.DeletedAt == nil {
-			activeNotes = append(activeNotes, n)
-		} else {
+		if n.DeletedAt != nil {
 			deletedNotes = append(deletedNotes, n)
+			continue
 		}
-	}
-
-	activeFolders := make([]noteops.FolderInfo, 0, len(ws.Folders))
-	deletedFolders := make([]noteops.FolderInfo, 0)
-	for _, f := range ws.Folders {
-		if f.DeletedAt == nil {
-			activeFolders = append(activeFolders, f)
+		if n.EffectiveHidden {
+			hiddenNotes = append(hiddenNotes, n)
 		} else {
-			deletedFolders = append(deletedFolders, f)
+			activeNotes = append(activeNotes, n)
 		}
 	}
 
-	// Preserve resolved FolderIDs from GetWorkspace for active boards while collecting deleted boards.
-	activeBoards := ws.Whiteboards
-	if activeBoards == nil {
-		activeBoards = []model.WhiteboardSummary{}
+	// Preserve resolved FolderIDs from GetWorkspace for active boards while partitioning hidden & deleted boards.
+	activeBoards := make([]model.WhiteboardSummary, 0, len(ws.Whiteboards))
+	hiddenBoards := make([]model.WhiteboardSummary, 0)
+	for _, wb := range ws.Whiteboards {
+		if wb.DeletedAt != nil {
+			continue
+		}
+		if wb.EffectiveHidden {
+			hiddenBoards = append(hiddenBoards, wb)
+		} else {
+			activeBoards = append(activeBoards, wb)
+		}
 	}
 	deletedBoards := make([]model.WhiteboardSummary, 0)
 	for _, wb := range allBoards {
@@ -724,17 +829,23 @@ func (s *AppState) Refresh(ctx context.Context) error {
 	}
 
 	activeDBs := make([]model.Database, 0, len(ws.Databases))
+	hiddenDBs := make([]model.Database, 0)
 	deletedDBs := make([]model.Database, 0)
 	var primaryDB *model.Database
 	for _, d := range ws.Databases {
-		if d.DeletedAt == nil {
-			activeDBs = append(activeDBs, d)
-			if primaryDB == nil {
-				cp := d
-				primaryDB = &cp
-			}
-		} else {
+		if d.DeletedAt != nil {
 			deletedDBs = append(deletedDBs, d)
+			continue
+		}
+		effHidden := d.HiddenAt != nil || (d.FolderID != nil && hiddenFolderSet[strings.TrimSpace(*d.FolderID)])
+		if effHidden {
+			hiddenDBs = append(hiddenDBs, d)
+			continue
+		}
+		activeDBs = append(activeDBs, d)
+		if primaryDB == nil {
+			cp := d
+			primaryDB = &cp
 		}
 	}
 	sort.SliceStable(deletedDBs, func(i, j int) bool {
@@ -797,13 +908,20 @@ func (s *AppState) Refresh(ctx context.Context) error {
 	if propVals == nil {
 		propVals = []model.NotePropertyValue{}
 	}
-	tags := ws.Tags
+	tags, tagErr := noteOps.ListTagsWithVisibility(ctx, noteops.VisibilityExcludeHidden)
+	if tagErr != nil || tags == nil {
+		tags = ws.Tags
+	}
 	if tags == nil {
 		tags = []noteops.TagInfo{}
 	}
-	backlinks := ws.BacklinkCounts
+	allBacklinks := ws.BacklinkCounts
+	if allBacklinks == nil {
+		allBacklinks = map[string]int{}
+	}
+	backlinks := ws.VisibleBacklinkCounts
 	if backlinks == nil {
-		backlinks = map[string]int{}
+		backlinks = allBacklinks
 	}
 	commentCounts := ws.CommentCounts
 	if commentCounts == nil {
@@ -825,7 +943,12 @@ func (s *AppState) Refresh(ctx context.Context) error {
 		Views:              activeViews,
 		Tags:               tags,
 		BacklinkCounts:     backlinks,
+		AllBacklinkCounts:  allBacklinks,
 		CommentCounts:      commentCounts,
+		HiddenNotes:        hiddenNotes,
+		HiddenFolders:      hiddenFolders,
+		HiddenWhiteboards:  hiddenBoards,
+		HiddenDatabases:    hiddenDBs,
 		DeletedNotes:       deletedNotes,
 		DeletedFolders:     deletedFolders,
 		DeletedWhiteboards: deletedBoards,
@@ -1049,7 +1172,7 @@ func (s *AppState) FindWhiteboard(id string) (model.WhiteboardSummary, bool) {
 	return model.WhiteboardSummary{}, false
 }
 
-// FindDatabase looks up an active Collection (Database) by ID in O(1).
+// FindDatabase looks up an active visible Collection (Database) by ID in O(1).
 func (s *AppState) FindDatabase(id string) (model.Database, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1057,6 +1180,78 @@ func (s *AppState) FindDatabase(id string) (model.Database, bool) {
 		return s.snapshot.Databases[idx], true
 	}
 	return model.Database{}, false
+}
+
+// FindHiddenNote looks up an effectively-hidden active note summary by ID in O(1).
+func (s *AppState) FindHiddenNote(id string) (noteops.NoteSummary, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if idx, ok := s.hiddenNoteIdx[id]; ok && idx < len(s.snapshot.HiddenNotes) {
+		return s.snapshot.HiddenNotes[idx], true
+	}
+	return noteops.NoteSummary{}, false
+}
+
+// FindHiddenFolder looks up an effectively-hidden active folder by ID in O(1).
+func (s *AppState) FindHiddenFolder(id string) (noteops.FolderInfo, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if idx, ok := s.hiddenFolderIdx[id]; ok && idx < len(s.snapshot.HiddenFolders) {
+		return s.snapshot.HiddenFolders[idx], true
+	}
+	return noteops.FolderInfo{}, false
+}
+
+// FindHiddenWhiteboard looks up an effectively-hidden active whiteboard summary by ID in O(1).
+func (s *AppState) FindHiddenWhiteboard(id string) (model.WhiteboardSummary, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if idx, ok := s.hiddenWBIdx[id]; ok && idx < len(s.snapshot.HiddenWhiteboards) {
+		return s.snapshot.HiddenWhiteboards[idx], true
+	}
+	return model.WhiteboardSummary{}, false
+}
+
+// FindHiddenDatabase looks up an effectively-hidden active Collection by ID in O(1).
+func (s *AppState) FindHiddenDatabase(id string) (model.Database, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if idx, ok := s.hiddenDBIdx[id]; ok && idx < len(s.snapshot.HiddenDatabases) {
+		return s.snapshot.HiddenDatabases[idx], true
+	}
+	return model.Database{}, false
+}
+
+// FindNoteAny looks up an active note summary (visible or hidden) by ID in O(1).
+func (s *AppState) FindNoteAny(id string) (noteops.NoteSummary, bool) {
+	if n, ok := s.FindNote(id); ok {
+		return n, true
+	}
+	return s.FindHiddenNote(id)
+}
+
+// FindFolderAny looks up an active folder (visible or hidden) by ID in O(1).
+func (s *AppState) FindFolderAny(id string) (noteops.FolderInfo, bool) {
+	if f, ok := s.FindFolder(id); ok {
+		return f, true
+	}
+	return s.FindHiddenFolder(id)
+}
+
+// FindWhiteboardAny looks up an active whiteboard summary (visible or hidden) by ID in O(1).
+func (s *AppState) FindWhiteboardAny(id string) (model.WhiteboardSummary, bool) {
+	if wb, ok := s.FindWhiteboard(id); ok {
+		return wb, true
+	}
+	return s.FindHiddenWhiteboard(id)
+}
+
+// FindDatabaseAny looks up an active Collection (visible or hidden) by ID in O(1).
+func (s *AppState) FindDatabaseAny(id string) (model.Database, bool) {
+	if db, ok := s.FindDatabase(id); ok {
+		return db, true
+	}
+	return s.FindHiddenDatabase(id)
 }
 
 // FindTemplate looks up a workspace template by ID in O(1).

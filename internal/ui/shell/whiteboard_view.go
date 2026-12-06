@@ -161,7 +161,7 @@ func (a *App) renderWhiteboardExpandedNoteEditor(c *ui.Context, params contracts
 
 func (a *App) syncWhiteboardHeader(wbID string) {
 	a.wbID = wbID
-	if sum, ok := a.st.FindWhiteboard(wbID); ok {
+	if sum, ok := a.st.FindWhiteboardAny(wbID); ok {
 		a.wbTitle = whiteboardDisplayTitle(sum.Title)
 		a.wbPinned = sum.Pinned
 		return
@@ -201,7 +201,7 @@ func (a *App) saveWhiteboardTitle(wbID, nextTitle string) {
 	if clean == "" {
 		clean = "Untitled Canvas"
 	}
-	if sum, ok := a.st.FindWhiteboard(wbID); ok && strings.TrimSpace(sum.Title) == clean {
+	if sum, ok := a.st.FindWhiteboardAny(wbID); ok && strings.TrimSpace(sum.Title) == clean {
 		if a.wbID == wbID {
 			a.wbTitle = clean
 		}

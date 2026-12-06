@@ -60,6 +60,14 @@ type workspaceIndex struct {
 }
 
 func (a *App) workspaceIdx(snap state.WorkspaceSnapshot) *workspaceIndex {
+	if snap.IncludesHidden {
+		if a.hiddenWsIdx != nil && snap.Version > 0 && a.hiddenWsIdx.version == snap.Version {
+			return a.hiddenWsIdx
+		}
+		idx := buildWorkspaceIndex(snap)
+		a.hiddenWsIdx = idx
+		return idx
+	}
 	if a.wsIdx != nil && snap.Version > 0 && a.wsIdx.version == snap.Version {
 		return a.wsIdx
 	}

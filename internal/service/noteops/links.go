@@ -15,24 +15,26 @@ import (
 
 // BacklinkItem represents one incoming reference from another active note.
 type BacklinkItem struct {
-	NoteID     string  `json:"note_id"`
-	Title      string  `json:"title"`
-	Excerpt    string  `json:"excerpt"`
-	FolderID   *string `json:"folder_id"`
-	FolderPath string  `json:"folder_path"`
-	Heading    string  `json:"heading"`
-	Context    string  `json:"context"`
-	UpdatedAt  int64   `json:"updated_at"`
+	NoteID          string  `json:"note_id"`
+	Title           string  `json:"title"`
+	Excerpt         string  `json:"excerpt"`
+	FolderID        *string `json:"folder_id"`
+	FolderPath      string  `json:"folder_path"`
+	Heading         string  `json:"heading"`
+	Context         string  `json:"context"`
+	UpdatedAt       int64   `json:"updated_at"`
+	EffectiveHidden bool    `json:"effective_hidden,omitempty"`
 }
 
 // OutlinkItem represents one outgoing link from a note (resolved or unresolved).
 type OutlinkItem struct {
-	NoteID     string  `json:"note_id"`
-	Title      string  `json:"title"`
-	FolderID   *string `json:"folder_id"`
-	FolderPath string  `json:"folder_path"`
-	Heading    string  `json:"heading"`
-	Exists     bool    `json:"exists"`
+	NoteID          string  `json:"note_id"`
+	Title           string  `json:"title"`
+	FolderID        *string `json:"folder_id"`
+	FolderPath      string  `json:"folder_path"`
+	Heading         string  `json:"heading"`
+	Exists          bool    `json:"exists"`
+	EffectiveHidden bool    `json:"effective_hidden,omitempty"`
 }
 
 // NoteBacklinksResult wraps incoming backlinks and outgoing links for a single note.
@@ -44,6 +46,12 @@ type NoteBacklinksResult struct {
 // GetBacklinks returns incoming backlinks (from active notes only) and outgoing links
 // for the note identified by exact UUID or unique short prefix.
 func (s *Service) GetBacklinks(ctx context.Context, idOrPrefix string) (*NoteBacklinksResult, error) {
+	return s.GetBacklinksWithVisibility(ctx, idOrPrefix, VisibilityAll)
+}
+
+// GetBacklinksWithVisibility returns incoming backlinks filtered by vis and outgoing links
+// for the note identified by exact UUID or unique short prefix.
+func (s *Service) GetBacklinksWithVisibility(ctx context.Context, idOrPrefix string, vis VisibilityFilter) (*NoteBacklinksResult, error) {
 	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
@@ -52,7 +60,7 @@ func (s *Service) GetBacklinks(ctx context.Context, idOrPrefix string) (*NoteBac
 	if err != nil {
 		return nil, err
 	}
-	return s.buildNoteLinksResult(ctx, ws, *note)
+	return s.buildNoteLinksResultWithVisibility(ctx, ws, *note, vis)
 }
 
 // GetNoteHeadings extracts all non-empty H1-H4 and Toggle H1-H4 headings from a note in document order.
@@ -210,6 +218,10 @@ func (s *Service) buildNoteDetailWithLinks(ctx context.Context, ws *workspaceSna
 }
 
 func (s *Service) buildNoteLinksResult(ctx context.Context, ws *workspaceSnapshot, n model.Note) (*NoteBacklinksResult, error) {
+	return s.buildNoteLinksResultWithVisibility(ctx, ws, n, VisibilityAll)
+}
+
+func (s *Service) buildNoteLinksResultWithVisibility(ctx context.Context, ws *workspaceSnapshot, n model.Note, vis VisibilityFilter) (*NoteBacklinksResult, error) {
 	rawBacklinks, err := s.store.ListBacklinks(ctx, n.ID)
 	if err != nil {
 		return nil, err
@@ -220,20 +232,25 @@ func (s *Service) buildNoteLinksResult(ctx context.Context, ws *workspaceSnapsho
 		if !ok || src.DeletedAt != nil {
 			continue
 		}
+		effHidden := ws.isNoteEffectiveHidden(src)
+		if !vis.Matches(effHidden) {
+			continue
+		}
 		effFolder := ws.resolveNoteFolder(src.FolderID)
 		folderPath := ""
 		if src.DatabaseID == nil && effFolder != nil {
 			folderPath = ws.folderPaths[*effFolder]
 		}
 		backlinks = append(backlinks, BacklinkItem{
-			NoteID:     src.ID,
-			Title:      src.Title,
-			Excerpt:    src.Excerpt,
-			FolderID:   effFolder,
-			FolderPath: folderPath,
-			Heading:    bl.Heading,
-			Context:    bl.Context,
-			UpdatedAt:  src.UpdatedAt,
+			NoteID:          src.ID,
+			Title:           src.Title,
+			Excerpt:         src.Excerpt,
+			FolderID:        effFolder,
+			FolderPath:      folderPath,
+			Heading:         bl.Heading,
+			Context:         bl.Context,
+			UpdatedAt:       src.UpdatedAt,
+			EffectiveHidden: effHidden,
 		})
 	}
 
@@ -286,12 +303,13 @@ func (ws *workspaceSnapshot) buildOutlinkItems(n model.Note, storedOutlinks []mo
 					title = link.Label
 				}
 				outlinks = append(outlinks, OutlinkItem{
-					NoteID:     target.ID,
-					Title:      title,
-					FolderID:   effFolder,
-					FolderPath: folderPath,
-					Heading:    heading,
-					Exists:     true,
+					NoteID:          target.ID,
+					Title:           title,
+					FolderID:        effFolder,
+					FolderPath:      folderPath,
+					Heading:         heading,
+					Exists:          true,
+					EffectiveHidden: ws.isNoteEffectiveHidden(target),
 				})
 				continue
 			}

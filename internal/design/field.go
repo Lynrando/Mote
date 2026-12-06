@@ -13,26 +13,82 @@ const (
 	FieldSm                       // 32pt (search boxes & panel rows)
 )
 
-func applyFieldEdge(el ui.Element, focused, invalid bool) {
+func fieldSurfaceFill(hovered, focused, invalid, selectBox bool) ui.Color {
 	dark := theme.Dark()
 	if invalid {
-		haloAlpha := float32(0.2)
-		borderCol := ColorDestructive()
 		if dark {
-			haloAlpha = 0.4
-			borderCol = Alpha(ColorDestructive(), 0.5)
+			return Alpha(ColorDestructive(), 0.09)
 		}
-		el.Border(1, borderCol)
-		ApplyShadows(el, []ShadowSpec{ShadowRing(Alpha(ColorDestructive(), haloAlpha), 3)})
+		return Alpha(ColorDestructive(), 0.04)
+	}
+	if focused {
+		if dark {
+			return Alpha(theme.Hex(N0), 0.085)
+		}
+		return theme.Hex(N0)
+	}
+	if hovered {
+		if dark {
+			return Alpha(theme.Hex(N0), 0.068)
+		}
+		if selectBox {
+			return theme.RGBF(15, 25, 45, 0.045)
+		}
+		if theme.IsMinimalSurface() {
+			return theme.RGBF(24, 24, 27, 0.036)
+		}
+		return theme.RGBF(15, 25, 45, 0.042)
+	}
+	if dark {
+		return Alpha(theme.Hex(N0), 0.045)
+	}
+	if theme.IsMinimalSurface() {
+		return theme.RGBF(24, 24, 27, 0.025)
+	}
+	return theme.RGBF(15, 25, 45, 0.028)
+}
+
+func applyFieldEdge(el ui.Element, hovered, focused, invalid bool) {
+	dark := theme.Dark()
+	if invalid {
+		borderCol := Alpha(ColorDestructive(), 0.72)
+		if dark {
+			borderCol = Alpha(ColorDestructive(), 0.68)
+		}
+		el.Border(0.75, borderCol)
 		return
 	}
 	if focused {
-		el.Border(1, ColorRing())
-		ApplyShadows(el, []ShadowSpec{ShadowRing(ColorFocusRing(), 3)})
+		var focusCol ui.Color
+		if theme.IsMinimalSurface() {
+			if dark {
+				focusCol = Alpha(theme.Hex(N0), 0.42)
+			} else {
+				focusCol = Alpha(theme.Hex(0x18181b), 0.38)
+			}
+		} else {
+			if dark {
+				focusCol = Alpha(ColorBrandAccent(), 0.68)
+			} else {
+				focusCol = Alpha(ColorBrandAccent(), 0.62)
+			}
+		}
+		el.Border(0.75, focusCol)
 		return
 	}
-	el.Border(1, ColorInput())
-	ApplyShadows(el, ShadowXs())
+	if hovered {
+		if dark {
+			el.Border(0.75, Alpha(theme.Hex(N0), 0.16))
+		} else {
+			el.Border(0.75, Alpha(theme.Hex(0x0f172a), 0.16))
+		}
+		return
+	}
+	if dark {
+		el.Border(0.75, Alpha(theme.Hex(N0), 0.09))
+	} else {
+		el.Border(0.75, Alpha(theme.Hex(0x0f172a), 0.09))
+	}
 }
 
 // Field is a fluent builder for shadcn Input / SelectTrigger shells.
@@ -46,6 +102,7 @@ type Field struct {
 	disabled     bool
 	invalid      bool
 	width        float32
+	height       float32
 	customRadius bool
 	radius       float32
 	leadingIcon  string
@@ -73,6 +130,7 @@ func (f *Field) Open(on bool) *Field         { f.open = on; return f }
 func (f *Field) Disabled(on bool) *Field     { f.disabled = on; return f }
 func (f *Field) Invalid(on bool) *Field      { f.invalid = on; return f }
 func (f *Field) Width(w float32) *Field      { f.width = w; return f }
+func (f *Field) Height(h float32) *Field     { f.height = h; return f }
 func (f *Field) Radius(r float32) *Field     { f.customRadius = true; f.radius = r; return f }
 func (f *Field) LeadingIcon(n string) *Field { f.leadingIcon = n; return f }
 func (f *Field) OnClick(fn func()) *Field    { f.onClick = fn; return f }
@@ -85,6 +143,9 @@ func (f *Field) Render(c *ui.Context, childFn func(c *ui.Context)) ui.Element {
 	if f.size == FieldSm {
 		h = g.FieldSmH
 		r = g.FieldSmR
+	}
+	if f.height > 0 {
+		h = f.height
 	}
 	if f.customRadius {
 		r = f.radius
@@ -128,22 +189,26 @@ func (f *Field) Render(c *ui.Context, childFn func(c *ui.Context)) ui.Element {
 		el.Cursor(ui.CursorPointer)
 	}
 
-	bg := ColorField()
-	if f.selectBox && !f.disabled && el.Hovered() {
-		bg = ColorFieldHover()
-	}
-	el.Background(bg)
-
+	liveHovered := !f.disabled && el.Hovered()
 	liveFocused := f.focused || (!f.selectBox && el.FocusWithin())
-	applyFieldEdge(el, liveFocused, f.invalid)
+	el.Background(fieldSurfaceFill(liveHovered, liveFocused, f.invalid, f.selectBox))
+	applyFieldEdge(el, liveHovered, liveFocused, f.invalid)
 
 	if !f.disabled && f.onClick != nil {
 		el.OnClick(f.onClick)
 	}
 
+	iconSz := float32(15)
+	if f.size == FieldSm {
+		iconSz = 13.5
+	}
 	el.Children(func() {
 		if f.leadingIcon != "" {
-			Icon(c, f.leadingIcon, 16, ColorMutedForeground())
+			iconCol := ColorMutedForeground()
+			if liveFocused {
+				iconCol = Alpha(ColorForeground(), 0.72)
+			}
+			Icon(c, f.leadingIcon, iconSz, iconCol)
 		}
 		if childFn != nil {
 			childFn(c)
@@ -220,6 +285,9 @@ func TextField(c *ui.Context, id string, value *string, placeholder string, opts
 		LeadingIcon(cfg.leadingIcon)
 	if cfg.width > 0 {
 		f.Width(cfg.width)
+	}
+	if cfg.height > 0 {
+		f.Height(cfg.height)
 	}
 	if cfg.radius > 0 {
 		f.Radius(cfg.radius)
@@ -298,7 +366,6 @@ func (t *Textarea) Render(c *ui.Context, childFn func(c *ui.Context)) ui.Element
 	el.MinHeight(t.minHeight).
 		Padding(8, g.AreaPad).
 		Radius(g.AreaR).
-		Background(ColorField()).
 		Font(theme.UIFamily()).
 		FontSize(g.Text).
 		TextColor(ColorForeground()).
@@ -316,8 +383,10 @@ func (t *Textarea) Render(c *ui.Context, childFn func(c *ui.Context)) ui.Element
 		el.Disabled(true).DimDisabled(false).Opacity(0.5)
 	}
 
+	liveHovered := !t.disabled && el.Hovered()
 	liveFocused := t.focused || el.FocusWithin()
-	applyFieldEdge(el, liveFocused, t.invalid)
+	el.Background(fieldSurfaceFill(liveHovered, liveFocused, t.invalid, false))
+	applyFieldEdge(el, liveHovered, liveFocused, t.invalid)
 
 	if childFn != nil {
 		el.Children(func() { childFn(c) })

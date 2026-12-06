@@ -267,28 +267,29 @@ Notes CLI (works with or without the desktop app running!):
     --json                           Emit machine-readable JSON output
 
   Subcommands:
-    mote add [text...] [--title ...] [--folder <path|id>] [--tag t1,t2] [--pin] [--db] [--file <path>] [--template <name|id>] [--json]
-    mote update|edit <id-prefix> [text...] [--title <title>] [--clear-title] [--file <path>] [--json]
+    mote add [text...] [--title ...] [--folder <path|id>] [--tag t1,t2] [--pin] [--hidden] [--db] [--file <path>] [--template <name|id>] [--json]
+    mote update|edit <id-prefix> [text...] [--title <title>] [--clear-title] [--hidden[=false]] [--file <path>] [--json]
     mote append <id-prefix> [text...] [--json]
-    mote ls [--inbox] [--folder <path|id>] [--tag <tag>] [--pinned] [--db] [--trash] [--limit 20] [--json]
+    mote ls [--inbox] [--folder <path|id>] [--tag <tag>] [--pinned] [--db] [--trash] [--hidden | --exclude-hidden] [--limit 20] [--json]
     mote show <id-prefix> [--json]
-    mote backlinks <id-prefix> [--json]
-    mote search <query> [--folder <path|id>] [--tag <tag>] [--limit 20] [--json]
+    mote backlinks <id-prefix> [--hidden | --exclude-hidden] [--json]
+    mote search <query> [--folder <path|id>] [--tag <tag>] [--hidden | --exclude-hidden] [--limit 20] [--json]
     mote mv <id-prefix> [--inbox | --folder <path|id> | --db]
     mote tag <id-prefix> [--add t1,t2] [--rm t3]
     mote pin <id-prefix> | unpin <id-prefix>
+    mote hide <id-prefix> | unhide <id-prefix>   (or: mote note hide|unhide <id-prefix>)
     mote rm <id-prefix> | restore <id-prefix>
     mote block <ls|get|append|insert|update|convert|move|rm> <note-ref> [args...] [--json]
     mote history <ls|show|restore> <note-ref> [rev-id-or-prefix] [--json]
-    mote folder ls [--json] | create <name> [--parent <path|id>] [--icon ...] | rename <path|id> <new-name> | mv <ref> (--parent <ref> | --root) | rm <path|id> | restore <ref>
-    mote collection|db <ls|create|show|update|rm|restore> ... [--json]
+    mote folder ls [--hidden | --exclude-hidden] [--json] | create <name> [--parent <path|id>] [--icon ...] [--hidden] | rename <path|id> <new-name> | mv <ref> (--parent <ref> | --root) | hide <ref> | unhide <ref> | rm <path|id> | restore <ref>
+    mote collection|db <ls|create|show|update|hide|unhide|rm|restore> ... [--json]
     mote collection|db prop <ls|add|update|rm> <col-ref> ... [--json]
     mote collection|db view <ls|add|update|duplicate|reorder|rm> <col-ref> ... [--json]
     mote collection|db row <ls|show|add|set|unset|rm> <col-ref> ... [--json]
     mote collection|db template <ls|create|get|update|duplicate|set-default|rm|new> <col-ref> ... [--json]
     mote template <ls|show|create|update|rm|use> ... [--json]
-    mote board|canvas ls [--json] | new <title> [--folder <ref>] [--json] | show <board-ref> [--json]
-    mote board|canvas rename <board-ref> <new-title> | mv <board-ref> (--folder <ref> | --root) | pin <board-ref> | unpin <board-ref>
+    mote board|canvas ls [--hidden | --exclude-hidden] [--json] | new <title> [--folder <ref>] [--hidden] [--json] | show <board-ref> [--json]
+    mote board|canvas rename <board-ref> <new-title> | mv <board-ref> (--folder <ref> | --root) | pin <board-ref> | unpin <board-ref> | hide <board-ref> | unhide <board-ref>
     mote board|canvas svg <board-ref> [--out <file.svg>] | clear <board-ref>
     mote board|canvas element <ls|add|update|connect|rm> <board-ref> [args...] [--json]
     mote board|canvas attach <board-ref> <note-ref> [--x N] [--y N] [--mode compact|expanded] [--json]

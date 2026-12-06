@@ -35,7 +35,12 @@ func (s *Server) handleListCollections(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	includeDeleted, _ := strconv.ParseBool(strings.TrimSpace(q.Get("include_deleted")))
 	includeEmbedded, _ := strconv.ParseBool(strings.TrimSpace(q.Get("include_embedded")))
-	cols, err := s.noteOps.ListCollections(r.Context(), includeDeleted, includeEmbedded)
+	vis, err := noteops.ParseVisibilityFilter(q.Get("hidden"))
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	cols, err := s.noteOps.ListCollectionsWithVisibility(r.Context(), includeDeleted, includeEmbedded, vis)
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return

@@ -56,6 +56,8 @@ func (a *App) renderTopBar(
 				a.renderCollectionTopBar(c, snap, prefs, target)
 			case RouteSettings:
 				a.renderSettingsTopBar(c, prefs)
+			case RouteHidden:
+				a.renderHiddenTopBar(c, snap, prefs)
 			default:
 				a.renderBrowseTopBar(c, snap, prefs, target)
 			}
@@ -1107,6 +1109,10 @@ func (a *App) renderTopBarMenus(
 							}).Render(c)
 						}
 						design.MenuSeparator(c)
+						design.NewMenuItem("tbc-hide").Icon("eye-off").Label("Hide").OnClick(func() {
+							a.colTopMoreOpen = false
+							a.HideCollection(dbID)
+						}).Render(c)
 						design.NewMenuItem("tbc-trash").Icon("bin").Label("Move to Trash").Destructive(true).OnClick(func() {
 							a.colTopMoreOpen = false
 							a.DeleteCollection(dbID)

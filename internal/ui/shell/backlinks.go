@@ -45,9 +45,10 @@ type linksPanelState struct {
 	collapsed   bool
 	userToggled bool
 
-	cachedJSON     []byte
-	cachedSnapVer  uint64
-	cachedOutgoing []refLinkItem
+	cachedJSON           []byte
+	cachedSnapVer        uint64
+	cachedIncludesHidden bool
+	cachedOutgoing       []refLinkItem
 }
 
 var (
@@ -93,6 +94,9 @@ func buildIncomingRefItems(
 	seen := make(map[string]struct{}, len(backlinks)+len(attachedBoards))
 
 	for _, bl := range backlinks {
+		if !snap.IncludesHidden && bl.EffectiveHidden {
+			continue
+		}
 		id := strings.TrimSpace(bl.NoteID)
 		if id == "" {
 			continue
@@ -119,6 +123,9 @@ func buildIncomingRefItems(
 		if id == "" || wb.DeletedAt != nil || wb.IsEmbedded {
 			continue
 		}
+		if !snap.IncludesHidden && wb.EffectiveHidden {
+			continue
+		}
 		key := "wb:" + id
 		if _, dup := seen[key]; dup {
 			continue
@@ -139,11 +146,11 @@ func extractOutgoingRefItems(contentJSON []byte, snap state.WorkspaceSnapshot) [
 		return nil
 	}
 
-	activeNotes := make(map[string]noteops.NoteSummary, len(snap.Notes))
-	activeNoteByTitle := make(map[string]noteops.NoteSummary, len(snap.Notes))
-	for _, n := range snap.Notes {
+	activeNotes := make(map[string]noteops.NoteSummary, len(snap.Notes)+len(snap.HiddenNotes))
+	activeNoteByTitle := make(map[string]noteops.NoteSummary, len(snap.Notes)+len(snap.HiddenNotes))
+	addActiveNote := func(n noteops.NoteSummary) {
 		if n.DeletedAt != nil {
-			continue
+			return
 		}
 		activeNotes[n.ID] = n
 		if low := strings.ToLower(strings.TrimSpace(n.Title)); low != "" {
@@ -152,15 +159,30 @@ func extractOutgoingRefItems(contentJSON []byte, snap state.WorkspaceSnapshot) [
 			}
 		}
 	}
+	for _, n := range snap.Notes {
+		addActiveNote(n)
+	}
+	if snap.IncludesHidden {
+		for _, n := range snap.HiddenNotes {
+			addActiveNote(n)
+		}
+	}
 	deletedNoteIDs := make(map[string]struct{}, len(snap.DeletedNotes))
 	for _, dn := range snap.DeletedNotes {
 		deletedNoteIDs[dn.ID] = struct{}{}
 	}
 
-	activeBoards := make(map[string]model.WhiteboardSummary, len(snap.Whiteboards))
+	activeBoards := make(map[string]model.WhiteboardSummary, len(snap.Whiteboards)+len(snap.HiddenWhiteboards))
 	for _, wb := range snap.Whiteboards {
 		if wb.DeletedAt == nil && !wb.IsEmbedded {
 			activeBoards[wb.ID] = wb
+		}
+	}
+	if snap.IncludesHidden {
+		for _, wb := range snap.HiddenWhiteboards {
+			if wb.DeletedAt == nil && !wb.IsEmbedded {
+				activeBoards[wb.ID] = wb
+			}
 		}
 	}
 	deletedBoardIDs := make(map[string]struct{}, len(snap.DeletedWhiteboards))
@@ -274,12 +296,13 @@ func (a *App) renderBacklinksCard(
 
 	linksPanelMu.Lock()
 	var outgoing []refLinkItem
-	if st.cachedSnapVer == snap.Version && bytes.Equal(st.cachedJSON, liveJSON) {
+	if st.cachedSnapVer == snap.Version && st.cachedIncludesHidden == snap.IncludesHidden && bytes.Equal(st.cachedJSON, liveJSON) {
 		outgoing = st.cachedOutgoing
 	} else {
 		outgoing = extractOutgoingRefItems(liveJSON, snap)
 		st.cachedJSON = append([]byte(nil), liveJSON...)
 		st.cachedSnapVer = snap.Version
+		st.cachedIncludesHidden = snap.IncludesHidden
 		st.cachedOutgoing = outgoing
 	}
 	if !st.userSetTab {
@@ -534,6 +557,14 @@ func (a *App) openReferenceLink(currentNoteID string, item refLinkItem) {
 	switch item.Kind {
 	case refKindWhiteboard:
 		if item.TargetID != "" {
+			if _, isHidden := a.st.FindHiddenWhiteboard(item.TargetID); isHidden {
+				if a.route == RouteHidden {
+					a.openHiddenItem("whiteboard", item.TargetID)
+					return
+				}
+				a.ToastInfo("This canvas is in Hidden", "Open Hidden (⌘⇧H) to view it.")
+				return
+			}
 			a.OpenWhiteboard(item.TargetID)
 		}
 	default:
@@ -542,6 +573,15 @@ func (a *App) openReferenceLink(currentNoteID string, item refLinkItem) {
 		}
 		if item.TargetID == currentNoteID && item.Heading != "" && a.noteEditor != nil {
 			a.noteEditor.ScrollToHeading(item.Heading)
+			return
+		}
+		if _, isHidden := a.st.FindHiddenNote(item.TargetID); isHidden {
+			if a.route == RouteHidden {
+				a.noteScrollHeading = item.Heading
+				a.openHiddenItem("note", item.TargetID)
+				return
+			}
+			a.ToastInfo("This note is in Hidden", "Open Hidden (⌘⇧H) to view it.")
 			return
 		}
 		a.noteScrollHeading = item.Heading

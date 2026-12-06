@@ -19,6 +19,7 @@ const (
 	NavTemplates   = "templates"
 	NavDatabase    = "database"
 	NavTrash       = "trash"
+	NavHidden      = "hidden"
 )
 
 // NavTarget identifies a single navigable destination in the native desktop shell.

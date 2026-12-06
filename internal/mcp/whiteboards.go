@@ -38,6 +38,7 @@ func (e *Engine) whiteboardToolDefinitions() []toolDefinition {
 					"folder_id":     map[string]any{"type": []string{"string", "null"}, "description": "Target folder ID (or null to move to root)"},
 					"root":          map[string]any{"type": "boolean", "description": "Move whiteboard to workspace root (unfoldered)"},
 					"pinned":        map[string]any{"type": "boolean", "description": "Pin or unpin whiteboard"},
+					"hidden":        map[string]any{"type": "boolean", "description": "Hide or unhide whiteboard in desktop foreground views"},
 					"is_embedded":   map[string]any{"type": "boolean", "description": "Mark whiteboard as embedded or standalone"},
 					"scene_json":    map[string]any{"type": "object", "description": "Optional full replacement SceneJSON v1 object"},
 					"thumbnail_svg": map[string]any{"type": "string", "description": "Optional custom thumbnail SVG"},
@@ -284,6 +285,7 @@ func (e *Engine) handleWhiteboardToolCall(ctx context.Context, id json.RawMessag
 			FolderID     *string          `json:"folder_id"`
 			Root         bool             `json:"root"`
 			Pinned       *model.FlexBool  `json:"pinned"`
+			Hidden       *model.FlexBool  `json:"hidden"`
 			IsEmbedded   *model.FlexBool  `json:"is_embedded"`
 			SceneJSON    *json.RawMessage `json:"scene_json"`
 			ThumbnailSVG *string          `json:"thumbnail_svg"`
@@ -296,6 +298,7 @@ func (e *Engine) handleWhiteboardToolCall(ctx context.Context, id json.RawMessag
 			Folder:       args.Folder,
 			FolderID:     args.FolderID,
 			Pinned:       args.Pinned,
+			Hidden:       args.Hidden,
 			IsEmbedded:   args.IsEmbedded,
 			SceneJSON:    args.SceneJSON,
 			ThumbnailSVG: args.ThumbnailSVG,

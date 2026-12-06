@@ -18,27 +18,30 @@ const (
 // DesktopSettings holds persisted native desktop shell and editor integration preferences
 // stored at <data_dir>/desktop.json (default ~/.mote/desktop.json).
 type DesktopSettings struct {
-	QuickNoteHotkey    string `json:"quicknote_hotkey"`
-	HideOnClose        bool   `json:"hide_on_close"`
-	AutoLocalizeImages bool   `json:"auto_localize_images"`
-	AutoCheckUpdates   bool   `json:"auto_check_updates"`
+	QuickNoteHotkey     string `json:"quicknote_hotkey"`
+	HideOnClose         bool   `json:"hide_on_close"`
+	AutoLocalizeImages  bool   `json:"auto_localize_images"`
+	AutoCheckUpdates    bool   `json:"auto_check_updates"`
+	ShowHiddenInSidebar bool   `json:"show_hidden_in_sidebar"`
 }
 
 // DesktopSettingsPatch represents a partial PATCH update to DesktopSettings.
 type DesktopSettingsPatch struct {
-	QuickNoteHotkey    *string `json:"quicknote_hotkey,omitempty"`
-	HideOnClose        *bool   `json:"hide_on_close,omitempty"`
-	AutoLocalizeImages *bool   `json:"auto_localize_images,omitempty"`
-	AutoCheckUpdates   *bool   `json:"auto_check_updates,omitempty"`
+	QuickNoteHotkey     *string `json:"quicknote_hotkey,omitempty"`
+	HideOnClose         *bool   `json:"hide_on_close,omitempty"`
+	AutoLocalizeImages  *bool   `json:"auto_localize_images,omitempty"`
+	AutoCheckUpdates    *bool   `json:"auto_check_updates,omitempty"`
+	ShowHiddenInSidebar *bool   `json:"show_hidden_in_sidebar,omitempty"`
 }
 
 // DefaultDesktopSettings returns safe out-of-the-box desktop preferences.
 func DefaultDesktopSettings() DesktopSettings {
 	return DesktopSettings{
-		QuickNoteHotkey:    DefaultQuickNoteHotkey,
-		HideOnClose:        true,
-		AutoLocalizeImages: true,
-		AutoCheckUpdates:   true,
+		QuickNoteHotkey:     DefaultQuickNoteHotkey,
+		HideOnClose:         true,
+		AutoLocalizeImages:  true,
+		AutoCheckUpdates:    true,
+		ShowHiddenInSidebar: false,
 	}
 }
 
@@ -114,10 +117,11 @@ func loadDesktopSettingsFromDisk(path string, cfg *Config) DesktopSettings {
 	if strings.TrimSpace(path) != "" {
 		if raw, err := os.ReadFile(path); err == nil && len(raw) > 0 {
 			type diskDesktopSettings struct {
-				QuickNoteHotkey    *string `json:"quicknote_hotkey"`
-				HideOnClose        *bool   `json:"hide_on_close"`
-				AutoLocalizeImages *bool   `json:"auto_localize_images"`
-				AutoCheckUpdates   *bool   `json:"auto_check_updates"`
+				QuickNoteHotkey     *string `json:"quicknote_hotkey"`
+				HideOnClose         *bool   `json:"hide_on_close"`
+				AutoLocalizeImages  *bool   `json:"auto_localize_images"`
+				AutoCheckUpdates    *bool   `json:"auto_check_updates"`
+				ShowHiddenInSidebar *bool   `json:"show_hidden_in_sidebar"`
 			}
 			var disk diskDesktopSettings
 			if json.Unmarshal(raw, &disk) == nil {
@@ -136,6 +140,9 @@ func loadDesktopSettingsFromDisk(path string, cfg *Config) DesktopSettings {
 				}
 				if disk.AutoCheckUpdates != nil {
 					cur.AutoCheckUpdates = *disk.AutoCheckUpdates
+				}
+				if disk.ShowHiddenInSidebar != nil {
+					cur.ShowHiddenInSidebar = *disk.ShowHiddenInSidebar
 				}
 			}
 		}
@@ -237,6 +244,9 @@ func (s *DesktopSettingsStore) Update(patch DesktopSettingsPatch) (DesktopSettin
 	}
 	if patch.AutoCheckUpdates != nil {
 		next.AutoCheckUpdates = *patch.AutoCheckUpdates
+	}
+	if patch.ShowHiddenInSidebar != nil {
+		next.ShowHiddenInSidebar = *patch.ShowHiddenInSidebar
 	}
 
 	if s.onApply != nil && next != prev {

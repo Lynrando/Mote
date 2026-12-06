@@ -270,7 +270,7 @@ func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs
 	}
 
 	if ops := a.st.NoteOps(); ops != nil {
-		if res, err := ops.SearchDetailed(context.Background(), qRaw, 12); err == nil && res != nil {
+		if res, err := ops.SearchDetailedWithVisibility(context.Background(), qRaw, 12, noteops.VisibilityExcludeHidden); err == nil && res != nil {
 			for _, hit := range res.Results {
 				seenNote[hit.ID] = true
 				nid := hit.ID
@@ -495,8 +495,10 @@ func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs
 			}
 		}
 
-		if curID, active := a.currentActiveNote(); curID != "" && active != nil {
-			checkNoteHeadings(curID, noteDisplayTitle(active.Title, active.Excerpt))
+		if a.route != RouteHidden {
+			if curID, active := a.currentActiveNote(); curID != "" && active != nil && !active.EffectiveHidden {
+				checkNoteHeadings(curID, noteDisplayTitle(active.Title, active.Excerpt))
+			}
 		}
 		for _, cand := range headingCandidates {
 			checkNoteHeadings(cand.id, cand.title)

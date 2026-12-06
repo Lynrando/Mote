@@ -246,6 +246,9 @@ type CollectionDetail struct {
 	SortOrder       string                   `json:"sort_order"`
 	CreatedAt       int64                    `json:"created_at"`
 	UpdatedAt       int64                    `json:"updated_at"`
+	HiddenAt        *int64                   `json:"hidden_at"`
+	Hidden          bool                     `json:"hidden"`
+	EffectiveHidden bool                     `json:"effective_hidden"`
 	DeletedAt       *int64                   `json:"deleted_at"`
 }
 
@@ -281,6 +284,7 @@ type CreateCollectionInput struct {
 	Folder         string                          `json:"folder,omitempty"`
 	RecordLayout   string                          `json:"record_layout,omitempty"`
 	IsEmbedded     model.FlexBool                  `json:"is_embedded,omitempty"`
+	Hidden         model.FlexBool                  `json:"hidden,omitempty"`
 	ContentEnabled *bool                           `json:"content_enabled,omitempty"`
 	Template       string                          `json:"template,omitempty"` // blank (default) | instant | tasks | reading | tracker
 	Properties     []CreateCollectionPropertyInput `json:"properties,omitempty"`
@@ -346,6 +350,7 @@ type CreateCollectionRecordInput struct {
 	Content     string          `json:"content,omitempty"`
 	ContentJSON json.RawMessage `json:"content_json,omitempty"`
 	Pinned      model.FlexBool  `json:"pinned,omitempty"`
+	Hidden      model.FlexBool  `json:"hidden,omitempty"`
 	Tags        []string        `json:"tags,omitempty"`
 	Properties  map[string]any  `json:"properties,omitempty"`
 }
@@ -355,6 +360,7 @@ type UpdateCollectionRecordInput struct {
 	Content         *string          `json:"content,omitempty"`
 	ContentJSON     *json.RawMessage `json:"content_json,omitempty"`
 	Pinned          *model.FlexBool  `json:"pinned,omitempty"`
+	Hidden          *model.FlexBool  `json:"hidden,omitempty"`
 	Tags            *[]string        `json:"tags,omitempty"`
 	Properties      map[string]any   `json:"properties,omitempty"`
 	UnsetProperties []string         `json:"unset_properties,omitempty"`
@@ -1250,6 +1256,9 @@ func (ws *workspaceSnapshot) buildCollectionDetail(d model.Database) CollectionD
 		SortOrder:       d.SortOrder,
 		CreatedAt:       d.CreatedAt,
 		UpdatedAt:       d.UpdatedAt,
+		HiddenAt:        d.HiddenAt,
+		Hidden:          d.HiddenAt != nil,
+		EffectiveHidden: ws.isDatabaseEffectiveHidden(d.ID),
 		DeletedAt:       d.DeletedAt,
 	}
 }
@@ -1414,6 +1423,11 @@ func resolveVisiblePropsJSONForCollection(
 
 // ListCollections lists Collections ordered by sort_order, optionally including deleted or embedded Collections.
 func (s *Service) ListCollections(ctx context.Context, includeDeleted, includeEmbedded bool) ([]CollectionDetail, error) {
+	return s.ListCollectionsWithVisibility(ctx, includeDeleted, includeEmbedded, VisibilityAll)
+}
+
+// ListCollectionsWithVisibility lists Collections filtered by includeDeleted, includeEmbedded, and visibility.
+func (s *Service) ListCollectionsWithVisibility(ctx context.Context, includeDeleted, includeEmbedded bool, vis VisibilityFilter) ([]CollectionDetail, error) {
 	ws, err := s.loadWorkspace(ctx)
 	if err != nil {
 		return nil, err
@@ -1428,6 +1442,9 @@ func (s *Service) ListCollections(ctx context.Context, includeDeleted, includeEm
 		}
 		sp := d.ParseSystemProps()
 		if !includeEmbedded && sp.IsEmbedded {
+			continue
+		}
+		if d.DeletedAt == nil && !vis.Matches(ws.isDatabaseEffectiveHidden(d.ID)) {
 			continue
 		}
 		out = append(out, ws.buildCollectionDetail(d))
@@ -1587,6 +1604,11 @@ func (s *Service) CreateCollection(ctx context.Context, in CreateCollectionInput
 				orders = append(orders, d.SortOrder)
 			}
 		}
+		var hiddenAt *int64
+		if bool(in.Hidden) {
+			ts := nowMs
+			hiddenAt = &ts
+		}
 		createdDB = model.Database{
 			ID:              colID,
 			FolderID:        folderID,
@@ -1597,6 +1619,7 @@ func (s *Service) CreateCollection(ctx context.Context, in CreateCollectionInput
 			SortOrder:       nextSortOrder(orders),
 			CreatedAt:       nowMs,
 			UpdatedAt:       nowMs,
+			HiddenAt:        hiddenAt,
 			DeletedAt:       nil,
 		}
 		if err := tx.UpsertDatabase(ctx, createdDB); err != nil {
@@ -1904,6 +1927,16 @@ func (s *Service) UpdateCollection(ctx context.Context, ref string, in UpdateDat
 	}
 
 	nowMs := s.nowMs()
+	if in.Hidden != nil {
+		if bool(*in.Hidden) {
+			if updated.HiddenAt == nil {
+				ts := nowMs
+				updated.HiddenAt = &ts
+			}
+		} else {
+			updated.HiddenAt = nil
+		}
+	}
 	updated.UpdatedAt = nowMs
 	err = s.store.WithTx(ctx, func(tx db.Tx) error {
 		return tx.UpsertDatabase(ctx, updated)
@@ -3597,6 +3630,7 @@ func (s *Service) CreateCollectionRecord(ctx context.Context, colRef string, in 
 		DatabaseID:  &dbID,
 		Tags:        in.Tags,
 		Pinned:      in.Pinned,
+		Hidden:      in.Hidden,
 	})
 	if err != nil {
 		return nil, err
@@ -3653,12 +3687,13 @@ func (s *Service) UpdateCollectionRecord(ctx context.Context, colRef, recordRef 
 		unsetIDs = append(unsetIDs, p.ID)
 	}
 
-	if in.Title != nil || in.Content != nil || in.ContentJSON != nil || in.Pinned != nil || in.Tags != nil {
+	if in.Title != nil || in.Content != nil || in.ContentJSON != nil || in.Pinned != nil || in.Hidden != nil || in.Tags != nil {
 		if _, err := s.UpdateNote(ctx, note.ID, UpdateNoteInput{
 			Title:       in.Title,
 			Content:     in.Content,
 			ContentJSON: in.ContentJSON,
 			Pinned:      in.Pinned,
+			Hidden:      in.Hidden,
 			Tags:        in.Tags,
 		}); err != nil {
 			return nil, err

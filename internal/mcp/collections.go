@@ -121,6 +121,7 @@ func (e *Engine) collectionToolDefinitions() []toolDefinition {
 				"properties": map[string]any{
 					"include_embedded": map[string]any{"type": "boolean", "description": "Include embedded collections (default false)", "default": false},
 					"include_deleted":  map[string]any{"type": "boolean", "description": "Include soft-deleted collections in Trash (default false)", "default": false},
+					"hidden":           mcpVisibilityFilterSchema(),
 				},
 			},
 		},
@@ -147,6 +148,7 @@ func (e *Engine) collectionToolDefinitions() []toolDefinition {
 					"description":     map[string]any{"type": "string", "description": "Optional description"},
 					"record_layout":   map[string]any{"type": "string", "enum": []string{"right_details", "top_inline"}, "default": "right_details", "description": "Record page property layout"},
 					"is_embedded":     map[string]any{"type": "boolean", "default": false, "description": "Mark collection as embedded inside a note"},
+					"hidden":          map[string]any{"type": "boolean", "default": false, "description": "Hide collection (and its records via inheritance) from desktop foreground views"},
 					"content_enabled": map[string]any{"type": "boolean", "default": true, "description": "Enable rich Markdown/Tiptap body content on records"},
 					"template":        map[string]any{"type": "string", "enum": []string{"blank", "tasks", "reading", "tracker", "instant"}, "default": "blank"},
 					"properties":      map[string]any{"type": "array", "items": inlinePropertySchema, "description": "Optional inline properties to create atomically with the collection"},
@@ -169,6 +171,7 @@ func (e *Engine) collectionToolDefinitions() []toolDefinition {
 					"move_to_root":    map[string]any{"type": "boolean", "description": "Move collection to workspace root"},
 					"record_layout":   map[string]any{"type": "string", "enum": []string{"right_details", "top_inline"}},
 					"is_embedded":     map[string]any{"type": "boolean"},
+					"hidden":          map[string]any{"type": "boolean", "description": "Hide or unhide collection in desktop foreground views"},
 					"content_enabled": map[string]any{"type": "boolean"},
 				},
 				"required": []string{"collection"},
@@ -345,6 +348,7 @@ func (e *Engine) collectionToolDefinitions() []toolDefinition {
 					"title":      map[string]any{"type": "string", "description": "Record title"},
 					"content":    map[string]any{"type": "string", "description": "Optional Markdown body content"},
 					"pinned":     map[string]any{"type": "boolean"},
+					"hidden":     map[string]any{"type": "boolean", "description": "Hide record from desktop foreground views"},
 					"tags":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Preferred record-level tags (avoids leaving trailing #tag text in the Markdown body)"},
 					"properties": map[string]any{"type": "object", "description": "Map of property name or ID -> value (string, number, boolean, or string[] for multi_select)"},
 				},
@@ -376,6 +380,7 @@ func (e *Engine) collectionToolDefinitions() []toolDefinition {
 					"title":            map[string]any{"type": "string", "description": "Optional new title"},
 					"content":          map[string]any{"type": "string", "description": "Optional replacement Markdown body"},
 					"pinned":           map[string]any{"type": "boolean"},
+					"hidden":           map[string]any{"type": "boolean", "description": "Hide or unhide record in desktop foreground views"},
 					"tags":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Preferred record-level tags (avoids leaving trailing #tag text in the Markdown body; replaces existing tags when provided on update)"},
 					"properties":       map[string]any{"type": "object", "description": "Map of property name or ID -> value to set"},
 					"unset_properties": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Property names or IDs to clear"},
@@ -518,13 +523,18 @@ func (e *Engine) handleCollectionToolsCall(ctx context.Context, reqID json.RawMe
 	switch name {
 	case "list_collections":
 		var args struct {
-			IncludeDeleted  bool `json:"include_deleted"`
-			IncludeEmbedded bool `json:"include_embedded"`
+			IncludeDeleted  bool   `json:"include_deleted"`
+			IncludeEmbedded bool   `json:"include_embedded"`
+			Hidden          string `json:"hidden"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return errorResp(reqID, ErrCodeInvalidParams, err.Error()), true
 		}
-		cols, err := e.ops.ListCollections(ctx, args.IncludeDeleted, args.IncludeEmbedded)
+		vis, err := parseMCPVisibility(args.Hidden)
+		if err != nil {
+			return errorResp(reqID, ErrCodeInvalidParams, err.Error()), true
+		}
+		cols, err := e.ops.ListCollectionsWithVisibility(ctx, args.IncludeDeleted, args.IncludeEmbedded, vis)
 		return toolResp(reqID, map[string]any{"collections": cols}, err), true
 
 	case "get_collection":
@@ -560,6 +570,7 @@ func (e *Engine) handleCollectionToolsCall(ctx context.Context, reqID json.RawMe
 			MoveToRoot     bool            `json:"move_to_root"`
 			RecordLayout   *string         `json:"record_layout"`
 			IsEmbedded     *model.FlexBool `json:"is_embedded"`
+			Hidden         *model.FlexBool `json:"hidden"`
 			ContentEnabled *model.FlexBool `json:"content_enabled"`
 			SortOrder      *string         `json:"sort_order"`
 		}
@@ -575,6 +586,7 @@ func (e *Engine) handleCollectionToolsCall(ctx context.Context, reqID json.RawMe
 			MoveToRoot:     args.MoveToRoot,
 			RecordLayout:   args.RecordLayout,
 			IsEmbedded:     args.IsEmbedded,
+			Hidden:         args.Hidden,
 			ContentEnabled: args.ContentEnabled,
 			SortOrder:      args.SortOrder,
 		}

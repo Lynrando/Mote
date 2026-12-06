@@ -137,6 +137,7 @@ type App struct {
 	sbTreeFilter        string // "" | "note" | "whiteboard" | "collection" | "favorites"
 	localServerURL      string // optional runtime local HTTP/MCP base URL (defaults to http://127.0.0.1:5230)
 	wsIdx               *workspaceIndex
+	hiddenWsIdx         *workspaceIndex
 	colUI               *collectionViewState
 	frameSnap           state.WorkspaceSnapshot
 	framePrefs          state.UIPrefs
@@ -403,6 +404,10 @@ func (a *App) PinNoteToDesktop(noteID string) {
 	if id == "" {
 		return
 	}
+	if _, isHidden := a.st.FindHiddenNote(id); isHidden {
+		a.ToastInfo("Hidden notes cannot be pinned to desktop")
+		return
+	}
 	a.clearEphemeralBlankNote(id)
 	if a.activeNoteID == id {
 		a.flushActiveNote()
@@ -475,7 +480,14 @@ func (a *App) FocusPinnedNoteInMain(noteID string) {
 	if id == "" {
 		return
 	}
+	if _, isHidden := a.st.FindHiddenNote(id); isHidden {
+		a.ToastInfo("This note is in Hidden", "Open Hidden (⌘⇧H) to view it.")
+		return
+	}
 	a.closeAllMenus()
+	if a.route == RouteHidden {
+		a.resetHiddenViewState()
+	}
 	if a.route == RouteSettings {
 		a.CloseSettings()
 	}
@@ -598,6 +610,7 @@ func (a *App) SetOpenImportFolderFunc(fn func() (string, error)) {
 // Close flushes active work and releases timers and subscriptions.
 func (a *App) Close() {
 	a.FlushAll()
+	a.resetHiddenViewState()
 	for _, s := range a.snapshotPinnedSessions() {
 		s.Close()
 	}
@@ -631,6 +644,7 @@ func (a *App) Close() {
 	delete(workspaceCoordMap, a)
 	workspaceCoordMu.Unlock()
 	cleanupNoteTagsState(a)
+	cleanupHiddenState(a)
 }
 
 // FlushAll synchronously persists pending edits in the active note, pinned windows, and whiteboards.
@@ -729,6 +743,9 @@ func (a *App) OpenCreateCollectionDialog(folderID *string) {
 // OpenSettings navigates to the full-page Settings view (RouteSettings).
 func (a *App) OpenSettings() {
 	a.closeAllMenus()
+	if a.route == RouteHidden {
+		a.resetHiddenViewState()
+	}
 	a.route = RouteSettings
 	a.SyncInBackground()
 	a.st.Invalidate()
@@ -943,10 +960,54 @@ func (a *App) NavigateTo(target state.NavTarget) {
 	if target.Kind == state.NavWhiteboards {
 		target = state.NavTarget{Kind: state.NavHome}
 	}
-	wasSettings := a.route == RouteSettings
+	// Structural anti-leak guard: never route a hidden item into foreground NavHistory.
+	// If the user is already inside unlocked Hidden Space (e.g. clicking a record in a hidden Collection),
+	// keep navigation scoped inside RouteHidden instead of locking or leaking out.
+	switch target.Kind {
+	case state.NavNote:
+		if _, isHidden := a.st.FindHiddenNote(target.ID); isHidden {
+			if a.route == RouteHidden {
+				a.openHiddenItem("note", target.ID)
+				return
+			}
+			a.ToastInfo("This note is in Hidden", "Open Hidden (⌘⇧H) to view it.")
+			return
+		}
+	case state.NavFolder:
+		if _, isHidden := a.st.FindHiddenFolder(target.ID); isHidden {
+			if a.route == RouteHidden {
+				a.openHiddenFolder(target.ID)
+				return
+			}
+			a.ToastInfo("This folder is in Hidden", "Open Hidden (⌘⇧H) to view it.")
+			return
+		}
+	case state.NavWhiteboard:
+		if _, isHidden := a.st.FindHiddenWhiteboard(target.ID); isHidden {
+			if a.route == RouteHidden {
+				a.openHiddenItem("whiteboard", target.ID)
+				return
+			}
+			a.ToastInfo("This canvas is in Hidden", "Open Hidden (⌘⇧H) to view it.")
+			return
+		}
+	case state.NavDatabase:
+		if _, isHidden := a.st.FindHiddenDatabase(target.ID); isHidden {
+			if a.route == RouteHidden {
+				a.openHiddenItem("collection", target.ID)
+				return
+			}
+			a.ToastInfo("This collection is in Hidden", "Open Hidden (⌘⇧H) to view it.")
+			return
+		}
+	}
+	wasOverlay := a.route == RouteSettings || a.route == RouteHidden
+	if a.route == RouteHidden {
+		a.resetHiddenViewState()
+	}
 	cur := a.st.History().Current()
 	if cur.Equal(target) {
-		if wasSettings {
+		if wasOverlay {
 			a.route = routeForTarget(target)
 			a.st.Invalidate()
 		}
@@ -966,6 +1027,9 @@ func (a *App) NavigateBack() bool {
 	if !a.st.History().CanBack() {
 		return false
 	}
+	if a.route == RouteHidden {
+		a.resetHiddenViewState()
+	}
 	a.flushActiveWork()
 	a.closeAllMenus()
 	a.closeHistory()
@@ -982,6 +1046,9 @@ func (a *App) NavigateBack() bool {
 func (a *App) NavigateForward() bool {
 	if !a.st.History().CanForward() {
 		return false
+	}
+	if a.route == RouteHidden {
+		a.resetHiddenViewState()
 	}
 	a.flushActiveWork()
 	a.closeAllMenus()
@@ -1243,6 +1310,25 @@ func (a *App) onWorkspaceChangeEvent(ev model.ChangeEvent) {
 		}
 		return
 	}
+	if ev.Entity == "note" || ev.Entity == "folder" || ev.Entity == "whiteboard" || ev.Entity == "database" {
+		// Reconcile pinned floating windows immediately when CLI/MCP/Sync hides a note, folder, or collection.
+		go func() {
+			a.mu.Lock()
+			closed := a.closed
+			a.mu.Unlock()
+			if closed || a.st == nil {
+				return
+			}
+			_ = a.st.Refresh(context.Background())
+			for _, sess := range a.snapshotPinnedSessions() {
+				if sess != nil && sess.noteID != "" {
+					if _, isHidden := a.st.FindHiddenNote(sess.noteID); isHidden {
+						a.UnpinNoteFromDesktop(sess.noteID)
+					}
+				}
+			}
+		}()
+	}
 	if ev.Entity == "note" {
 		a.mu.Lock()
 		activeID := a.activeNoteID
@@ -1465,6 +1551,9 @@ func (a *App) hasShellEscTarget() bool {
 	if a.route == RouteCollection && len(a.colState().selectedRows) > 0 {
 		return true
 	}
+	if a.route == RouteHidden {
+		return true
+	}
 	return a.route == RouteSettings
 }
 
@@ -1475,6 +1564,12 @@ func (a *App) isEditableRouteForSave() bool {
 	switch a.route {
 	case RouteNote, RouteWhiteboard:
 		return true
+	case RouteHidden:
+		if _, ok := a.isHiddenOpenNote(); ok {
+			return true
+		}
+		_, ok := a.isHiddenOpenWhiteboard()
+		return ok
 	case RouteCollection:
 		cs := a.colState()
 		return cs.peekNoteID != "" || cs.editingTemplateID != ""
@@ -1578,19 +1673,20 @@ func (a *App) MainView(c *ui.Context) {
 			snap = a.st.Snapshot()
 			a.frameSnap = snap
 		}
+		a.enforceHiddenGuards(snap)
 		prefs = a.st.Prefs()
 		a.framePrefs = prefs
 		target = a.st.History().Current()
 		if !target.Equal(a.lastNavTarget) {
 			a.syncAfterNav(target)
 		}
-		if a.route != RouteSettings {
+		if a.route != RouteSettings && a.route != RouteHidden {
 			a.route = routeForTarget(target)
 		}
-		if target.Kind == state.NavNote && target.ID != "" && a.activeNoteID != target.ID {
+		if a.route != RouteHidden && target.Kind == state.NavNote && target.ID != "" && a.activeNoteID != target.ID {
 			a.ensureNoteLoaded(target.ID, false)
 		}
-		if target.Kind == state.NavWhiteboard && target.ID != "" && a.wbID != target.ID {
+		if a.route != RouteHidden && target.Kind == state.NavWhiteboard && target.ID != "" && a.wbID != target.ID {
 			a.syncWhiteboardHeader(target.ID)
 		}
 	}
@@ -1759,11 +1855,13 @@ func (a *App) MainView(c *ui.Context) {
 							a.renderCollectionView(c, snap, prefs, target.ID)
 						case RouteSettings:
 							a.renderSettingsView(c)
+						case RouteHidden:
+							a.renderHiddenView(c, snap, prefs)
 						default:
 							// RouteHome, RouteFolder
 							a.renderHomeView(c)
 						}
-						if a.route != RouteSettings {
+						if a.route != RouteSettings && a.route != RouteHidden {
 							a.renderNoteTemplateSidePeek(c, snap, prefs)
 						}
 					})
@@ -1832,11 +1930,32 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 			a.CloseSettings()
 			return
 		}
+		if a.route == RouteHidden {
+			if a.clearHiddenSearchIfActive() {
+				return
+			}
+			if !c.FocusTakesText() {
+				if !a.stepBackInsideHidden() {
+					a.CloseHidden()
+				}
+				return
+			}
+		}
 	}
 
 	// ⌃⌘D toggles dark mode from anywhere.
 	if c.Shortcut(ui.Ctrl|ui.Cmd, ui.KeyD) {
 		a.ToggleDarkMode()
+		return
+	}
+
+	// ⌘⇧H opens or exits Hidden Space (stealth entry when sidebar row is disabled).
+	if !a.shouldShowOnboarding() && c.Shortcut(ui.Cmd|ui.Shift, ui.KeyH) {
+		if a.route == RouteHidden {
+			a.CloseHidden()
+		} else {
+			a.OpenHidden()
+		}
 		return
 	}
 
@@ -1916,8 +2035,11 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 		return
 	}
 
-	// ⌘F and ⌘⌥F open in-page Find / Replace on Note View (and custom pinned Home page).
+	// ⌘F and ⌘⌥F open in-page Find / Replace on Note View (and custom pinned Home page, or open hidden note).
 	isLiveNoteSurface := a.route == RouteNote
+	if !isLiveNoteSurface {
+		_, isLiveNoteSurface = a.isHiddenOpenNote()
+	}
 	if !isLiveNoteSurface && a.route == RouteHome && !a.homeState().showAllBrowse {
 		if _, ok := a.validHomeNote(snap, prefs); ok {
 			isLiveNoteSurface = true
@@ -3038,6 +3160,15 @@ func (a *App) handleOpenNoteLink(targetID, label, heading string) {
 			a.NavigateTo(state.NavTarget{Kind: state.NavNote, ID: id})
 			return
 		}
+		if _, isHidden := a.st.FindHiddenNote(id); isHidden {
+			if a.route == RouteHidden {
+				a.noteScrollHeading = strings.TrimSpace(heading)
+				a.openHiddenItem("note", id)
+				return
+			}
+			a.ToastInfo("This note is in Hidden", "Open Hidden (⌘⇧H) to view it.")
+			return
+		}
 	}
 	lbl := strings.TrimSpace(label)
 	if lbl == "" {
@@ -3048,6 +3179,17 @@ func (a *App) handleOpenNoteLink(targetID, label, heading string) {
 		if strings.EqualFold(strings.TrimSpace(n.Title), lbl) {
 			a.noteScrollHeading = strings.TrimSpace(heading)
 			a.NavigateTo(state.NavTarget{Kind: state.NavNote, ID: n.ID})
+			return
+		}
+	}
+	for _, n := range snap.HiddenNotes {
+		if strings.EqualFold(strings.TrimSpace(n.Title), lbl) {
+			if a.route == RouteHidden {
+				a.noteScrollHeading = strings.TrimSpace(heading)
+				a.openHiddenItem("note", n.ID)
+				return
+			}
+			a.ToastInfo("This note is in Hidden", "Open Hidden (⌘⇧H) to view it.")
 			return
 		}
 	}

@@ -42,6 +42,9 @@ func (c *Client) UpdateWhiteboard(ctx context.Context, boardRef string, in noteo
 	if in.Pinned != nil {
 		payload["pinned"] = bool(*in.Pinned)
 	}
+	if in.Hidden != nil {
+		payload["hidden"] = bool(*in.Hidden)
+	}
 	if in.IsEmbedded != nil {
 		payload["is_embedded"] = bool(*in.IsEmbedded)
 	}

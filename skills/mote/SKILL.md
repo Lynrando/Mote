@@ -30,33 +30,35 @@ Operate the user's local Mote knowledge base cleanly via the `mote` CLI (or the 
 - **Pass tags via `--tag` / top-level `tags` field for clean bodies**: Mote extracts inline `#tags` from Markdown while preserving original body text verbatim. When importing or authoring structured notes/records, pass tags via `--tag` (CLI) or the top-level `tags` array (MCP) instead of appending trailing `#tag` lines to the Markdown body.
 - **Short IDs & human refs work everywhere**: Notes, collections, views, properties, templates, boards, elements, comments, and revisions accept unambiguous short UUID prefixes (e.g. 8 chars); folders accept paths (`"Work/Backend"`); collections, templates, and boards also resolve by name.
 - **Never use `--permanent` without explicit user confirmation**: Default `rm` commands soft-delete to Trash and are reversible via `restore` (`mote restore`, `mote folder restore`, `mote collection restore`, `mote board restore`). Always confirm before passing `--permanent`.
+- **Hidden items are readable and controllable via CLI & MCP**: Desktop Hidden Space (`⌘⇧H`) hides marked folders, notes, canvases, and collections from desktop foreground views and `⌘K` search only. CLI and MCP retain full read access by default (`hidden: "all"`), return `hidden_at`/`hidden`/`effective_hidden` fields, support `--hidden` / `--exclude-hidden` (CLI) and `hidden: "all"|"only"|"exclude"` (MCP), and toggle visibility via `hide`/`unhide` commands or `hidden: true|false` (syncing live to the desktop app via SSE).
 - **MCP vs CLI**: If `mote` MCP tools (`search_notes`, `get_note`, `insert_note_blocks`, `list_collections`, etc.) are already registered in your session, prefer calling them directly; otherwise run `mote ... --json` via shell.
 
 ## 3. Command Quick Reference
 
 ### Notes & Discovery
 ```bash
-mote ls [--inbox | --folder "Work" | --tag go | --pinned | --db | --trash] [--limit 20] [--offset 0] --json
-mote search "<query>" [--folder "Work"] [--tag go] [--limit 20] --json
+mote ls [--inbox | --folder "Work" | --tag go | --pinned | --db | --trash] [--hidden | --exclude-hidden] [--limit 20] [--offset 0] --json
+mote search "<query>" [--folder "Work"] [--tag go] [--hidden | --exclude-hidden] [--limit 20] --json
 mote show <id-prefix> --json
-mote backlinks <id-prefix> --json
+mote backlinks <id-prefix> [--hidden | --exclude-hidden] --json
 
 # Create (prefer heredoc + --file - for multi-line Markdown)
-mote add --title "Sprint Plan" --folder "Work/Backend" --tag go,mcp --file - --json <<'EOF'
+mote add --title "Sprint Plan" --folder "Work/Backend" --tag go,mcp [--hidden] --file - --json <<'EOF'
 ## Goals
 - Ship standalone CLI
 EOF
 
 # Update full body or title (alias: edit) / append to bottom
-mote update <id-prefix> --title "New Title" --file - --json <<'EOF'
+mote update <id-prefix> --title "New Title" [--hidden[=false]] --file - --json <<'EOF'
 Updated Markdown body
 EOF
 mote append <id-prefix> "Follow-up item #done" --json
 
-# Organize & soft-delete / restore
+# Organize, hide/unhide & soft-delete / restore
 mote mv <id-prefix> --folder "Work/Archive"   # or --inbox | --db
 mote tag <id-prefix> --add urgent --rm draft
 mote pin <id-prefix> | mote unpin <id-prefix>
+mote hide <id-prefix> | mote unhide <id-prefix>   # alias: mote note hide|unhide <id>
 mote rm <id-prefix> && mote restore <id-prefix>
 ```
 
@@ -88,16 +90,18 @@ mote history restore <note-ref> <rev-prefix> --json
 ### Folders, Collections (Databases) & Templates
 ```bash
 # Folders
-mote folder ls --json
-mote folder create "Backend" --parent "Work" --icon "💻" --json
+mote folder ls [--hidden | --exclude-hidden] --json
+mote folder create "Backend" --parent "Work" --icon "💻" [--hidden] --json
 mote folder rename "Work/Backend" "Platform" --json
 mote folder mv "Work/Platform" --root --json     # or --parent <ref>
+mote folder hide "Work/Platform" && mote folder unhide "Work/Platform"
 mote folder rm "Work/Platform" && mote folder restore "Work/Platform"
 
 # Collections (alias: db) — schema, views, rows, and collection templates
-mote collection ls [--include-embedded] [--include-deleted] --json
+mote collection ls [--include-embedded] [--include-deleted] [--hidden | --exclude-hidden] --json
 mote collection show <col-ref> --json
-mote collection create "Roadmap" --folder "Work" --template tasks --json
+mote collection create "Roadmap" --folder "Work" --template tasks [--hidden] --json
+mote collection hide <col-ref> && mote collection unhide <col-ref>
 mote collection prop add <col-ref> "Priority" --type select --options P0:rose,P1:amber,P2:blue --json
 mote collection view add <col-ref> "Active" --type board --group-by Status --filter "Status:neq:Done" --json
 mote collection row ls <col-ref> [--view "Active"] [--limit 50] --json
@@ -110,8 +114,9 @@ mote collection template new <col-ref> [<tpl-ref>] --title "RFC: CLI" --prop Sta
 ### Whiteboards (Canvas), Comments, Import/Export & MCP
 ```bash
 # Whiteboards (alias: canvas)
-mote board ls --json
-mote board new "Architecture" --folder "Work" --json
+mote board ls [--hidden | --exclude-hidden] --json
+mote board new "Architecture" --folder "Work" [--hidden] --json
+mote board hide <board-ref> && mote board unhide <board-ref>
 mote board attach <board-ref> <note-ref> --x 120 --y 80 --mode compact --json
 mote board element add <board-ref> --type rect --text "SQLite WAL" --x 360 --y 100 --w 180 --h 70 --json
 mote board element connect <board-ref> <from-elem> <to-elem> --label "writes" --json

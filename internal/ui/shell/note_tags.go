@@ -690,7 +690,8 @@ func (a *App) renderNoteTagsInlineItems(
 // renderNoteTagSuggestOverlay renders the floating autocomplete popover below the active
 // inline Note tag input so users can pick existing workspace tags or create a new tag in one click.
 func (a *App) renderNoteTagSuggestOverlay(c *ui.Context, snap state.WorkspaceSnapshot) {
-	if a.route != RouteNote {
+	_, isHiddenNote := a.isHiddenOpenNote()
+	if a.route != RouteNote && !isHiddenNote {
 		return
 	}
 	st := a.noteTagsUI()

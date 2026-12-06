@@ -43,8 +43,13 @@ func (s *Server) handleListWhiteboards(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	includeDeleted, _ := strconv.ParseBool(strings.TrimSpace(q.Get("include_deleted")))
 	includeEmbedded, _ := strconv.ParseBool(strings.TrimSpace(q.Get("include_embedded")))
+	vis, err := noteops.ParseVisibilityFilter(q.Get("hidden"))
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
 
-	items, err := s.noteOps.ListWhiteboards(r.Context(), includeDeleted, includeEmbedded)
+	items, err := s.noteOps.ListWhiteboardsWithVisibility(r.Context(), includeDeleted, includeEmbedded, vis)
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return

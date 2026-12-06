@@ -157,6 +157,7 @@ func (s *Server) buildHandler() http.Handler {
 	// Folders
 	mux.HandleFunc("GET /api/v1/folders", s.handleListFolders)
 	mux.HandleFunc("POST /api/v1/folders", s.handleCreateFolder)
+	mux.HandleFunc("GET /api/v1/folders/{id}", s.handleGetFolder)
 	mux.HandleFunc("PATCH /api/v1/folders/{id}", s.handleUpdateFolder)
 	mux.HandleFunc("DELETE /api/v1/folders/{id}", s.handleDeleteFolder)
 	mux.HandleFunc("POST /api/v1/folders/{id}/restore", s.handleRestoreFolder)

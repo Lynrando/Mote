@@ -40,6 +40,7 @@ type CreateWhiteboardInput struct {
 	ThumbnailSVG string          `json:"thumbnail_svg,omitempty"`
 	Pinned       model.FlexBool  `json:"pinned,omitempty"`
 	IsEmbedded   model.FlexBool  `json:"is_embedded,omitempty"`
+	Hidden       model.FlexBool  `json:"hidden,omitempty"`
 }
 
 // UpdateWhiteboardInput defines partial patch parameters for updating a whiteboard.
@@ -53,6 +54,7 @@ type UpdateWhiteboardInput struct {
 	ThumbnailSVG *string          `json:"thumbnail_svg,omitempty"`
 	Pinned       *model.FlexBool  `json:"pinned,omitempty"`
 	IsEmbedded   *model.FlexBool  `json:"is_embedded,omitempty"`
+	Hidden       *model.FlexBool  `json:"hidden,omitempty"`
 }
 
 // AttachNoteToWhiteboardInput configures attaching a Mote note as a noteCard on a whiteboard.
@@ -66,24 +68,43 @@ type AttachNoteToWhiteboardInput struct {
 // ListWhiteboards returns lightweight whiteboard summaries (without scene_json),
 // filtered by includeDeleted and includeEmbedded.
 func (s *Service) ListWhiteboards(ctx context.Context, includeDeleted, includeEmbedded bool) ([]model.WhiteboardSummary, error) {
+	return s.ListWhiteboardsWithVisibility(ctx, includeDeleted, includeEmbedded, VisibilityAll)
+}
+
+// ListWhiteboardsWithVisibility returns whiteboard summaries filtered by includeDeleted, includeEmbedded, and visibility.
+func (s *Service) ListWhiteboardsWithVisibility(ctx context.Context, includeDeleted, includeEmbedded bool, vis VisibilityFilter) ([]model.WhiteboardSummary, error) {
+	ws, err := s.loadWorkspaceMetadata(ctx)
+	if err != nil {
+		return nil, err
+	}
 	items, err := s.store.ListWhiteboardSummaries(ctx, includeDeleted, includeEmbedded)
 	if err != nil {
 		return nil, err
 	}
-	if items == nil {
-		return []model.WhiteboardSummary{}, nil
-	}
+	out := make([]model.WhiteboardSummary, 0, len(items))
 	for i := range items {
 		if items[i].AttachedNoteIDs == nil {
 			items[i].AttachedNoteIDs = []string{}
 		}
+		ws.hydrateWhiteboardSummaryVisibility(&items[i])
+		if items[i].DeletedAt == nil && !vis.Matches(items[i].EffectiveHidden) {
+			continue
+		}
+		out = append(out, items[i])
 	}
-	return items, nil
+	return out, nil
 }
 
 // GetWhiteboard fetches one full Whiteboard (including scene_json) by exact UUID or unique short prefix.
 func (s *Service) GetWhiteboard(ctx context.Context, idOrPrefix string) (*model.Whiteboard, error) {
-	return s.resolveWhiteboardRef(ctx, idOrPrefix)
+	wb, err := s.resolveWhiteboardRef(ctx, idOrPrefix)
+	if err != nil {
+		return nil, err
+	}
+	if ws, wsErr := s.loadWorkspaceMetadata(ctx); wsErr == nil {
+		ws.hydrateWhiteboardVisibility(wb)
+	}
+	return wb, nil
 }
 
 // CreateWhiteboard validates scene_json/thumbnail_svg/folder_id, persists the new whiteboard, and broadcasts SSE.
@@ -125,6 +146,11 @@ func (s *Service) CreateWhiteboard(ctx context.Context, in CreateWhiteboardInput
 	if wbID == "" {
 		wbID = model.NewUUIDv7()
 	}
+	var hiddenAt *int64
+	if bool(in.Hidden) {
+		ts := nowMs
+		hiddenAt = &ts
+	}
 	wb := model.Whiteboard{
 		ID:              wbID,
 		FolderID:        folderID,
@@ -137,6 +163,9 @@ func (s *Service) CreateWhiteboard(ctx context.Context, in CreateWhiteboardInput
 		AttachedNoteIDs: model.ExtractWhiteboardAttachedNoteIDs(sceneJSON),
 		CreatedAt:       nowMs,
 		UpdatedAt:       nowMs,
+		HiddenAt:        hiddenAt,
+		Hidden:          hiddenAt != nil,
+		EffectiveHidden: hiddenAt != nil,
 		DeletedAt:       nil,
 	}
 
@@ -147,6 +176,9 @@ func (s *Service) CreateWhiteboard(ctx context.Context, in CreateWhiteboardInput
 		return nil, err
 	}
 
+	if ws, wsErr := s.loadWorkspaceMetadata(ctx); wsErr == nil {
+		ws.hydrateWhiteboardVisibility(&wb)
+	}
 	s.publish("whiteboard", wb.ID, "upsert")
 	return &wb, nil
 }
@@ -169,6 +201,16 @@ func (s *Service) UpdateWhiteboard(ctx context.Context, idOrPrefix string, in Up
 	}
 	if in.IsEmbedded != nil {
 		updated.IsEmbedded = bool(*in.IsEmbedded)
+	}
+	if in.Hidden != nil {
+		if bool(*in.Hidden) {
+			if updated.HiddenAt == nil {
+				ts := nowMs
+				updated.HiddenAt = &ts
+			}
+		} else {
+			updated.HiddenAt = nil
+		}
 	}
 	if in.SceneJSON != nil {
 		sceneJSON, elemCount, err := normalizeWhiteboardSceneJSON(*in.SceneJSON)
@@ -230,6 +272,9 @@ func (s *Service) UpdateWhiteboard(ctx context.Context, idOrPrefix string, in Up
 		return nil, err
 	}
 
+	if ws, wsErr := s.loadWorkspaceMetadata(ctx); wsErr == nil {
+		ws.hydrateWhiteboardVisibility(&updated)
+	}
 	s.publish("whiteboard", updated.ID, "upsert")
 	return &updated, nil
 }
@@ -294,6 +339,9 @@ func (s *Service) RestoreWhiteboard(ctx context.Context, idOrPrefix string) (*mo
 		return nil, err
 	}
 
+	if ws, wsErr := s.loadWorkspaceMetadata(ctx); wsErr == nil {
+		ws.hydrateWhiteboardVisibility(&updated)
+	}
 	s.publish("whiteboard", updated.ID, "upsert")
 	return &updated, nil
 }
@@ -444,6 +492,9 @@ func (s *Service) AttachNoteToWhiteboard(ctx context.Context, boardIDOrPrefix st
 		return nil, err
 	}
 
+	if ws, wsErr := s.loadWorkspaceMetadata(ctx); wsErr == nil {
+		ws.hydrateWhiteboardVisibility(&updated)
+	}
 	s.publish("whiteboard", updated.ID, "upsert")
 	return &updated, nil
 }

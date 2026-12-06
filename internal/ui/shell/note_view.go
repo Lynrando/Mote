@@ -677,7 +677,7 @@ func (a *App) renderNoteView(
 		isRightLayout bool
 	)
 	if !previewingHistory && note.DatabaseID != nil && strings.TrimSpace(*note.DatabaseID) != "" {
-		if foundDB, ok := a.st.FindDatabase(strings.TrimSpace(*note.DatabaseID)); ok {
+		if foundDB, ok := a.findDatabaseForSnap(snap, strings.TrimSpace(*note.DatabaseID)); ok {
 			colDB = foundDB
 			isRecord = true
 			recSysProps = colDB.ParseSystemProps()

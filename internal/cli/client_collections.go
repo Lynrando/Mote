@@ -33,7 +33,7 @@ func withQuery(path string, vals url.Values) string {
 
 // --- Collections ---
 
-func (c *Client) ListCollections(ctx context.Context, includeDeleted, includeEmbedded bool) ([]noteops.CollectionDetail, error) {
+func (c *Client) ListCollections(ctx context.Context, includeDeleted, includeEmbedded bool, visibility ...noteops.VisibilityFilter) ([]noteops.CollectionDetail, error) {
 	vals := url.Values{}
 	if includeDeleted {
 		vals.Set("include_deleted", "true")
@@ -41,6 +41,7 @@ func (c *Client) ListCollections(ctx context.Context, includeDeleted, includeEmb
 	if includeEmbedded {
 		vals.Set("include_embedded", "true")
 	}
+	applyVisibilityQuery(vals, visibility...)
 	var resp struct {
 		Collections []noteops.CollectionDetail `json:"collections"`
 	}

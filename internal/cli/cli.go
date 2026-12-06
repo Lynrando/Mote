@@ -62,7 +62,7 @@ func DefaultRunner() *Runner {
 // IsCLISubcommand reports whether cmd is a user-facing note/MCP/skill/upgrade CLI subcommand.
 func IsCLISubcommand(cmd string) bool {
 	switch cmd {
-	case "add", "update", "edit", "append", "ls", "show", "backlinks", "search", "mv", "tag", "pin", "unpin", "rm", "restore", "block", "blocks", "history", "revisions", "folder", "collection", "db", "template", "board", "canvas", "comment", "comments", "export", "import", "demo", "seed", "sync", "mcp", "skill", "skills", "upgrade", "self-update":
+	case "add", "update", "edit", "append", "ls", "show", "backlinks", "search", "mv", "tag", "pin", "unpin", "hide", "unhide", "note", "rm", "restore", "block", "blocks", "history", "revisions", "folder", "collection", "db", "template", "board", "canvas", "comment", "comments", "export", "import", "demo", "seed", "sync", "mcp", "skill", "skills", "upgrade", "self-update":
 		return true
 	default:
 		return false
@@ -209,6 +209,12 @@ func (r *Runner) Run(ctx context.Context, args []string) error {
 		return r.runPin(ctx, opts, rest, true)
 	case "unpin":
 		return r.runPin(ctx, opts, rest, false)
+	case "hide":
+		return r.runHide(ctx, opts, rest, true)
+	case "unhide":
+		return r.runHide(ctx, opts, rest, false)
+	case "note":
+		return r.runNoteNamespace(ctx, opts, rest)
 	case "rm":
 		return r.runDelete(ctx, opts, rest)
 	case "restore":
@@ -274,6 +280,7 @@ func (r *Runner) runAdd(ctx context.Context, opts GlobalOptions, args []string) 
 		folder   string
 		tags     csvFlag
 		pin      bool
+		hidden   bool
 		inDB     bool
 		filePath string
 		template string
@@ -282,6 +289,7 @@ func (r *Runner) runAdd(ctx context.Context, opts GlobalOptions, args []string) 
 	fs.StringVar(&folder, "folder", "", "Target folder path or ID")
 	fs.Var(&tags, "tag", "Comma-separated tags (repeatable)")
 	fs.BoolVar(&pin, "pin", false, "Pin the created note")
+	fs.BoolVar(&hidden, "hidden", false, "Hide the created note from desktop foreground views")
 	fs.BoolVar(&inDB, "db", false, "Place note in the default Database")
 	fs.StringVar(&filePath, "file", "", "Read note content from file (use '-' for stdin)")
 	fs.StringVar(&template, "template", "", "Instantiate note from template name or ID")
@@ -346,6 +354,13 @@ func (r *Runner) runAdd(ctx context.Context, opts GlobalOptions, args []string) 
 				return err
 			}
 		}
+		if hidden {
+			h := model.FlexBool(true)
+			note, err = client.UpdateNote(ctx, note.ID, noteops.UpdateNoteInput{Hidden: &h})
+			if err != nil {
+				return err
+			}
+		}
 		if opts.JSONOut {
 			return r.writeJSON(note)
 		}
@@ -370,6 +385,7 @@ func (r *Runner) runAdd(ctx context.Context, opts GlobalOptions, args []string) 
 		Database: inDB,
 		Tags:     tags,
 		Pinned:   model.FlexBool(pin),
+		Hidden:   model.FlexBool(hidden),
 	})
 	if err != nil {
 		return err
@@ -389,10 +405,12 @@ func (r *Runner) runUpdate(ctx context.Context, opts GlobalOptions, args []strin
 		title      string
 		clearTitle bool
 		filePath   string
+		hidden     bool
 	)
 	fs.StringVar(&title, "title", "", "New note title")
 	fs.BoolVar(&clearTitle, "clear-title", false, "Clear the note title")
 	fs.StringVar(&filePath, "file", "", "Read replacement Markdown body from file (use '-' for stdin)")
+	fs.BoolVar(&hidden, "hidden", false, "Set note hidden state (--hidden or --hidden=false)")
 
 	visited, err := parseSubcommandFlags(fs, &opts, args)
 	if err != nil {
@@ -458,8 +476,12 @@ func (r *Runner) runUpdate(ctx context.Context, opts GlobalOptions, args []strin
 	if hasContent {
 		patch.Content = &content
 	}
-	if patch.Title == nil && patch.Content == nil {
-		return fmt.Errorf("usage: mote update <id-prefix> [text...] [--title <title>] [--clear-title] [--file <path>] [--json]")
+	if visited["hidden"] {
+		h := model.FlexBool(hidden)
+		patch.Hidden = &h
+	}
+	if patch.Title == nil && patch.Content == nil && patch.Hidden == nil {
+		return fmt.Errorf("usage: mote update <id-prefix> [text...] [--title <title>] [--clear-title] [--hidden[=false]] [--file <path>] [--json]")
 	}
 
 	client, cleanup, err := r.openClient(ctx, opts)
@@ -526,14 +548,16 @@ func (r *Runner) runList(ctx context.Context, opts GlobalOptions, args []string)
 	fs.SetOutput(r.ErrOut)
 
 	var (
-		inbox  bool
-		folder string
-		tag    string
-		pinned bool
-		inDB   bool
-		trash  bool
-		limit  int
-		offset int
+		inbox         bool
+		folder        string
+		tag           string
+		pinned        bool
+		inDB          bool
+		trash         bool
+		onlyHidden    bool
+		excludeHidden bool
+		limit         int
+		offset        int
 	)
 	fs.BoolVar(&inbox, "inbox", false, "List root (unfoldered) notes")
 	fs.StringVar(&folder, "folder", "", "Filter by folder path or ID")
@@ -541,10 +565,16 @@ func (r *Runner) runList(ctx context.Context, opts GlobalOptions, args []string)
 	fs.BoolVar(&pinned, "pinned", false, "List pinned notes")
 	fs.BoolVar(&inDB, "db", false, "List Database notes")
 	fs.BoolVar(&trash, "trash", false, "List soft-deleted Trash notes")
+	fs.BoolVar(&onlyHidden, "hidden", false, "List only hidden notes")
+	fs.BoolVar(&excludeHidden, "exclude-hidden", false, "Exclude hidden notes")
 	fs.IntVar(&limit, "limit", 20, "Maximum number of notes to return")
 	fs.IntVar(&offset, "offset", 0, "Pagination offset")
 
 	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
+		return err
+	}
+	vis, err := resolveCLIVisibility(onlyHidden, excludeHidden)
+	if err != nil {
 		return err
 	}
 
@@ -568,7 +598,7 @@ func (r *Runner) runList(ctx context.Context, opts GlobalOptions, args []string)
 	}
 	defer cleanup()
 
-	res, err := client.ListOrSearchNotes(ctx, "", scope, folder, tag, limit, offset)
+	res, err := client.ListOrSearchNotes(ctx, "", scope, folder, tag, limit, offset, vis)
 	if err != nil {
 		return err
 	}
@@ -621,6 +651,11 @@ func (r *Runner) runShow(ctx context.Context, opts GlobalOptions, args []string)
 	if note.Pinned {
 		fmt.Fprintf(r.Out, "Pinned:    yes\n")
 	}
+	if note.Hidden {
+		fmt.Fprintf(r.Out, "Hidden:    yes\n")
+	} else if note.EffectiveHidden {
+		fmt.Fprintf(r.Out, "Hidden:    inherited\n")
+	}
 	if note.DeletedAt != nil {
 		fmt.Fprintf(r.Out, "Deleted:   %s\n", time.UnixMilli(*note.DeletedAt).Local().Format(time.RFC3339))
 	}
@@ -650,12 +685,22 @@ func (r *Runner) runShow(ctx context.Context, opts GlobalOptions, args []string)
 func (r *Runner) runBacklinks(ctx context.Context, opts GlobalOptions, args []string) error {
 	fs := flag.NewFlagSet("backlinks", flag.ContinueOnError)
 	fs.SetOutput(r.ErrOut)
+	var (
+		onlyHidden    bool
+		excludeHidden bool
+	)
+	fs.BoolVar(&onlyHidden, "hidden", false, "Show only hidden backlinks")
+	fs.BoolVar(&excludeHidden, "exclude-hidden", false, "Exclude hidden backlinks")
 
 	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
 		return err
 	}
+	vis, err := resolveCLIVisibility(onlyHidden, excludeHidden)
+	if err != nil {
+		return err
+	}
 	if fs.NArg() < 1 {
-		return fmt.Errorf("usage: mote backlinks <id-prefix> [--json]")
+		return fmt.Errorf("usage: mote backlinks <id-prefix> [--hidden | --exclude-hidden] [--json]")
 	}
 
 	client, cleanup, err := r.openClient(ctx, opts)
@@ -664,7 +709,7 @@ func (r *Runner) runBacklinks(ctx context.Context, opts GlobalOptions, args []st
 	}
 	defer cleanup()
 
-	res, err := client.GetBacklinks(ctx, fs.Arg(0))
+	res, err := client.GetBacklinks(ctx, fs.Arg(0), vis)
 	if err != nil {
 		return err
 	}
@@ -759,21 +804,29 @@ func (r *Runner) runSearch(ctx context.Context, opts GlobalOptions, args []strin
 	fs.SetOutput(r.ErrOut)
 
 	var (
-		folder string
-		tag    string
-		limit  int
-		offset int
+		folder        string
+		tag           string
+		onlyHidden    bool
+		excludeHidden bool
+		limit         int
+		offset        int
 	)
 	fs.StringVar(&folder, "folder", "", "Filter by folder path or ID")
 	fs.StringVar(&tag, "tag", "", "Filter by tag name")
+	fs.BoolVar(&onlyHidden, "hidden", false, "Search only hidden notes")
+	fs.BoolVar(&excludeHidden, "exclude-hidden", false, "Exclude hidden notes from search")
 	fs.IntVar(&limit, "limit", 20, "Maximum number of results")
 	fs.IntVar(&offset, "offset", 0, "Pagination offset")
 
 	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
 		return err
 	}
+	vis, err := resolveCLIVisibility(onlyHidden, excludeHidden)
+	if err != nil {
+		return err
+	}
 	if fs.NArg() < 1 {
-		return fmt.Errorf("usage: mote search <query> [--folder <path|id>] [--tag <tag>] [--limit 20] [--json]")
+		return fmt.Errorf("usage: mote search <query> [--folder <path|id>] [--tag <tag>] [--hidden | --exclude-hidden] [--limit 20] [--json]")
 	}
 	query := strings.Join(fs.Args(), " ")
 
@@ -783,7 +836,7 @@ func (r *Runner) runSearch(ctx context.Context, opts GlobalOptions, args []strin
 	}
 	defer cleanup()
 
-	res, err := client.ListOrSearchNotes(ctx, query, "", folder, tag, limit, offset)
+	res, err := client.ListOrSearchNotes(ctx, query, "", folder, tag, limit, offset, vis)
 	if err != nil {
 		return err
 	}
@@ -927,6 +980,94 @@ func (r *Runner) runPin(ctx context.Context, opts GlobalOptions, args []string, 
 	return nil
 }
 
+func resolveCLIVisibility(onlyHidden, excludeHidden bool) (noteops.VisibilityFilter, error) {
+	if onlyHidden && excludeHidden {
+		return "", fmt.Errorf("--hidden and --exclude-hidden are mutually exclusive")
+	}
+	if onlyHidden {
+		return noteops.VisibilityOnlyHidden, nil
+	}
+	if excludeHidden {
+		return noteops.VisibilityExcludeHidden, nil
+	}
+	return noteops.VisibilityAll, nil
+}
+
+func (r *Runner) runHide(ctx context.Context, opts GlobalOptions, args []string, hidden bool) error {
+	name := "hide"
+	if !hidden {
+		name = "unhide"
+	}
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+
+	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: mote %s <id-prefix> [--json]", name)
+	}
+
+	client, cleanup, err := r.openClient(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	h := model.FlexBool(hidden)
+	note, err := client.UpdateNote(ctx, fs.Arg(0), noteops.UpdateNoteInput{Hidden: &h})
+	if err != nil {
+		return err
+	}
+	if opts.JSONOut {
+		return r.writeJSON(note)
+	}
+	label := "Hidden"
+	if !hidden {
+		label = "Unhidden"
+	}
+	r.printNoteOneLine(label, note.NoteSummary)
+	return nil
+}
+
+func (r *Runner) runNoteNamespace(ctx context.Context, opts GlobalOptions, args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("usage: mote note <create|ls|show|update|append|mv|tag|pin|unpin|hide|unhide|rm|restore> [args...]")
+	}
+	sub := args[0]
+	rest := args[1:]
+	switch sub {
+	case "create", "add", "new":
+		return r.runAdd(ctx, opts, rest)
+	case "ls", "list":
+		return r.runList(ctx, opts, rest)
+	case "show", "get":
+		return r.runShow(ctx, opts, rest)
+	case "update", "edit":
+		return r.runUpdate(ctx, opts, rest)
+	case "append":
+		return r.runAppend(ctx, opts, rest)
+	case "mv", "move":
+		return r.runMove(ctx, opts, rest)
+	case "tag":
+		return r.runTag(ctx, opts, rest)
+	case "pin":
+		return r.runPin(ctx, opts, rest, true)
+	case "unpin":
+		return r.runPin(ctx, opts, rest, false)
+	case "hide":
+		return r.runHide(ctx, opts, rest, true)
+	case "unhide":
+		return r.runHide(ctx, opts, rest, false)
+	case "rm", "delete":
+		return r.runDelete(ctx, opts, rest)
+	case "restore":
+		return r.runRestore(ctx, opts, rest)
+	default:
+		return fmt.Errorf("unknown note subcommand %q (expected create, ls, show, update, append, mv, tag, pin, unpin, hide, unhide, rm, or restore)", sub)
+	}
+}
+
 func (r *Runner) runDelete(ctx context.Context, opts GlobalOptions, args []string) error {
 	fs := flag.NewFlagSet("rm", flag.ContinueOnError)
 	fs.SetOutput(r.ErrOut)
@@ -985,7 +1126,7 @@ func (r *Runner) runRestore(ctx context.Context, opts GlobalOptions, args []stri
 
 func (r *Runner) runFolder(ctx context.Context, opts GlobalOptions, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: mote folder <ls|create|rename|mv|rm|restore> [args...]")
+		return fmt.Errorf("usage: mote folder <ls|create|rename|mv|hide|unhide|rm|restore> [args...]")
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -994,10 +1135,24 @@ func (r *Runner) runFolder(ctx context.Context, opts GlobalOptions, args []strin
 		return r.runFolderMove(ctx, opts, rest)
 	case "restore":
 		return r.runFolderRestore(ctx, opts, rest)
+	case "hide":
+		return r.runFolderHide(ctx, opts, rest, true)
+	case "unhide":
+		return r.runFolderHide(ctx, opts, rest, false)
 	case "ls":
 		fs := flag.NewFlagSet("folder ls", flag.ContinueOnError)
 		fs.SetOutput(r.ErrOut)
+		var (
+			onlyHidden    bool
+			excludeHidden bool
+		)
+		fs.BoolVar(&onlyHidden, "hidden", false, "List only hidden folders")
+		fs.BoolVar(&excludeHidden, "exclude-hidden", false, "Exclude hidden folders")
 		if _, err := parseSubcommandFlags(fs, &opts, rest); err != nil {
+			return err
+		}
+		vis, err := resolveCLIVisibility(onlyHidden, excludeHidden)
+		if err != nil {
 			return err
 		}
 		client, cleanup, err := r.openClient(ctx, opts)
@@ -1006,7 +1161,7 @@ func (r *Runner) runFolder(ctx context.Context, opts GlobalOptions, args []strin
 		}
 		defer cleanup()
 
-		folders, err := client.ListFolders(ctx)
+		folders, err := client.ListFolders(ctx, vis)
 		if err != nil {
 			return err
 		}
@@ -1022,21 +1177,30 @@ func (r *Runner) runFolder(ctx context.Context, opts GlobalOptions, args []strin
 			if icon != "" {
 				icon += " "
 			}
-			fmt.Fprintf(r.Out, "%s  %s%s (%d)\n", shortID(f.ID), icon, f.Path, f.NoteCount)
+			extra := ""
+			if f.EffectiveHidden {
+				extra = " [hidden]"
+			}
+			fmt.Fprintf(r.Out, "%s  %s%s (%d)%s\n", shortID(f.ID), icon, f.Path, f.NoteCount, extra)
 		}
 		return nil
 
 	case "create":
 		fs := flag.NewFlagSet("folder create", flag.ContinueOnError)
 		fs.SetOutput(r.ErrOut)
-		var parent, icon string
+		var (
+			parent string
+			icon   string
+			hidden bool
+		)
 		fs.StringVar(&parent, "parent", "", "Parent folder path or ID")
 		fs.StringVar(&icon, "icon", "", "Optional folder icon/emoji")
+		fs.BoolVar(&hidden, "hidden", false, "Hide the created folder from desktop foreground views")
 		if _, err := parseSubcommandFlags(fs, &opts, rest); err != nil {
 			return err
 		}
 		if fs.NArg() < 1 {
-			return fmt.Errorf("usage: mote folder create <name> [--parent <path|id>] [--icon ...]")
+			return fmt.Errorf("usage: mote folder create <name> [--parent <path|id>] [--icon ...] [--hidden]")
 		}
 		client, cleanup, err := r.openClient(ctx, opts)
 		if err != nil {
@@ -1048,6 +1212,7 @@ func (r *Runner) runFolder(ctx context.Context, opts GlobalOptions, args []strin
 			Name:   strings.Join(fs.Args(), " "),
 			Parent: parent,
 			Icon:   icon,
+			Hidden: model.FlexBool(hidden),
 		})
 		if err != nil {
 			return err
@@ -1116,8 +1281,47 @@ func (r *Runner) runFolder(ctx context.Context, opts GlobalOptions, args []strin
 		return nil
 
 	default:
-		return fmt.Errorf("unknown folder subcommand %q (expected ls, create, rename, mv, rm, or restore)", sub)
+		return fmt.Errorf("unknown folder subcommand %q (expected ls, create, rename, mv, hide, unhide, rm, or restore)", sub)
 	}
+}
+
+func (r *Runner) runFolderHide(ctx context.Context, opts GlobalOptions, args []string, hidden bool) error {
+	subName := "folder hide"
+	if !hidden {
+		subName = "folder unhide"
+	}
+	fs := flag.NewFlagSet(subName, flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: mote %s <path|id> [--json]", subName)
+	}
+	ref := strings.Join(fs.Args(), " ")
+
+	client, cleanup, err := r.openClient(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	h := model.FlexBool(hidden)
+	folder, err := client.UpdateFolder(ctx, ref, noteops.UpdateFolderInput{
+		Hidden: &h,
+	})
+	if err != nil {
+		return err
+	}
+	if opts.JSONOut {
+		return r.writeJSON(folder)
+	}
+	verb := "Hidden"
+	if !hidden {
+		verb = "Unhidden"
+	}
+	fmt.Fprintf(r.Out, "%s folder %s  %s\n", verb, shortID(folder.ID), folder.Path)
+	return nil
 }
 
 func (r *Runner) runTemplate(ctx context.Context, opts GlobalOptions, args []string) error {
@@ -1181,7 +1385,7 @@ func (r *Runner) runTemplate(ctx context.Context, opts GlobalOptions, args []str
 
 func (r *Runner) runBoard(ctx context.Context, opts GlobalOptions, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: mote board <ls|new|show|rename|mv|pin|unpin|svg|clear|element|attach|detach|rm|restore> [args...]")
+		return fmt.Errorf("usage: mote board <ls|new|show|rename|mv|pin|unpin|hide|unhide|svg|clear|element|attach|detach|rm|restore> [args...]")
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -1194,6 +1398,10 @@ func (r *Runner) runBoard(ctx context.Context, opts GlobalOptions, args []string
 		return r.runBoardPin(ctx, opts, rest, true)
 	case "unpin":
 		return r.runBoardPin(ctx, opts, rest, false)
+	case "hide":
+		return r.runBoardHide(ctx, opts, rest, true)
+	case "unhide":
+		return r.runBoardHide(ctx, opts, rest, false)
 	case "svg":
 		return r.runBoardSVG(ctx, opts, rest)
 	case "clear":
@@ -1206,10 +1414,18 @@ func (r *Runner) runBoard(ctx context.Context, opts GlobalOptions, args []string
 		var (
 			includeEmbedded bool
 			includeDeleted  bool
+			onlyHidden      bool
+			excludeHidden   bool
 		)
 		fs.BoolVar(&includeEmbedded, "include-embedded", false, "Include whiteboards embedded inside notes")
 		fs.BoolVar(&includeDeleted, "include-deleted", false, "Include soft-deleted whiteboards in Trash")
+		fs.BoolVar(&onlyHidden, "hidden", false, "List only hidden whiteboards")
+		fs.BoolVar(&excludeHidden, "exclude-hidden", false, "Exclude hidden whiteboards")
 		if _, err := parseSubcommandFlags(fs, &opts, rest); err != nil {
+			return err
+		}
+		vis, err := resolveCLIVisibility(onlyHidden, excludeHidden)
+		if err != nil {
 			return err
 		}
 		client, cleanup, err := r.openClient(ctx, opts)
@@ -1218,7 +1434,7 @@ func (r *Runner) runBoard(ctx context.Context, opts GlobalOptions, args []string
 		}
 		defer cleanup()
 
-		boards, err := client.ListWhiteboards(ctx, includeDeleted, includeEmbedded)
+		boards, err := client.ListWhiteboards(ctx, includeDeleted, includeEmbedded, vis)
 		if err != nil {
 			return err
 		}
@@ -1242,6 +1458,9 @@ func (r *Runner) runBoard(ctx context.Context, opts GlobalOptions, args []string
 			if wb.IsEmbedded {
 				extra += " [embedded]"
 			}
+			if wb.EffectiveHidden {
+				extra += " [hidden]"
+			}
 			if wb.DeletedAt != nil {
 				extra += " [trash]"
 			}
@@ -1255,16 +1474,18 @@ func (r *Runner) runBoard(ctx context.Context, opts GlobalOptions, args []string
 		var (
 			folder   string
 			pin      bool
+			hidden   bool
 			embedded bool
 		)
 		fs.StringVar(&folder, "folder", "", "Target folder path or ID")
 		fs.BoolVar(&pin, "pin", false, "Pin the created whiteboard")
+		fs.BoolVar(&hidden, "hidden", false, "Hide the created whiteboard from desktop foreground views")
 		fs.BoolVar(&embedded, "embedded", false, "Mark whiteboard as embedded")
 		if _, err := parseSubcommandFlags(fs, &opts, rest); err != nil {
 			return err
 		}
 		if fs.NArg() < 1 {
-			return fmt.Errorf("usage: mote board new <title> [--folder <ref>] [--json]")
+			return fmt.Errorf("usage: mote board new <title> [--folder <ref>] [--hidden] [--json]")
 		}
 		title := strings.TrimSpace(strings.Join(fs.Args(), " "))
 		client, cleanup, err := r.openClient(ctx, opts)
@@ -1277,6 +1498,7 @@ func (r *Runner) runBoard(ctx context.Context, opts GlobalOptions, args []string
 			Title:      title,
 			Folder:     folder,
 			Pinned:     model.FlexBool(pin),
+			Hidden:     model.FlexBool(hidden),
 			IsEmbedded: model.FlexBool(embedded),
 		})
 		if err != nil {
@@ -1325,6 +1547,11 @@ func (r *Runner) runBoard(ctx context.Context, opts GlobalOptions, args []string
 		}
 		if wb.Pinned {
 			fmt.Fprintf(r.Out, "Pinned:    yes\n")
+		}
+		if wb.Hidden {
+			fmt.Fprintf(r.Out, "Hidden:    yes\n")
+		} else if wb.EffectiveHidden {
+			fmt.Fprintf(r.Out, "Hidden:    inherited\n")
 		}
 		if wb.IsEmbedded {
 			fmt.Fprintf(r.Out, "Embedded:  yes\n")
@@ -1486,7 +1713,7 @@ func (r *Runner) runBoard(ctx context.Context, opts GlobalOptions, args []string
 		return nil
 
 	default:
-		return fmt.Errorf("unknown board subcommand %q (expected ls, new, show, rename, mv, pin, unpin, svg, clear, element, attach, detach, rm, or restore)", sub)
+		return fmt.Errorf("unknown board subcommand %q (expected ls, new, show, rename, mv, pin, unpin, hide, unhide, svg, clear, element, attach, detach, rm, or restore)", sub)
 	}
 }
 
@@ -1621,6 +1848,9 @@ func (r *Runner) printNoteList(res *noteops.NoteListResult) {
 		} else if n.FolderPath != "" {
 			metaParts = append(metaParts, "["+n.FolderPath+"]")
 		}
+		if n.EffectiveHidden {
+			metaParts = append(metaParts, "[hidden]")
+		}
 		if len(n.Tags) > 0 {
 			metaParts = append(metaParts, formatTags(n.Tags))
 		}
@@ -1650,8 +1880,11 @@ func (r *Runner) printNoteOneLine(verb string, n noteops.NoteSummary) {
 		loc = n.FolderPath
 	}
 	tags := ""
+	if n.EffectiveHidden {
+		tags += " [hidden]"
+	}
 	if len(n.Tags) > 0 {
-		tags = " " + formatTags(n.Tags)
+		tags += " " + formatTags(n.Tags)
 	}
 	fmt.Fprintf(r.Out, "%s %s [%s]%s  %s\n", verb, n.ShortID, loc, tags, summary)
 }

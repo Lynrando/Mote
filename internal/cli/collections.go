@@ -129,7 +129,7 @@ func parseCLIKeyValuePairs(pairs []string) (map[string]any, error) {
 
 func (r *Runner) runCollection(ctx context.Context, opts GlobalOptions, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: mote collection <ls|create|show|update|rm|restore|prop|view|row|template> [args...]")
+		return fmt.Errorf("usage: mote collection <ls|create|show|update|hide|unhide|rm|restore|prop|view|row|template> [args...]")
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -143,6 +143,10 @@ func (r *Runner) runCollection(ctx context.Context, opts GlobalOptions, args []s
 		return r.runCollectionShow(ctx, opts, rest)
 	case "update", "edit", "rename":
 		return r.runCollectionUpdate(ctx, opts, rest)
+	case "hide":
+		return r.runCollectionHide(ctx, opts, rest, true)
+	case "unhide":
+		return r.runCollectionHide(ctx, opts, rest, false)
 	case "rm", "delete":
 		return r.runCollectionDelete(ctx, opts, rest)
 	case "restore":
@@ -156,7 +160,7 @@ func (r *Runner) runCollection(ctx context.Context, opts GlobalOptions, args []s
 	case "template", "templates", "tpl":
 		return r.runCollectionTemplate(ctx, opts, rest)
 	default:
-		return fmt.Errorf("unknown collection subcommand %q (expected ls, create, show, update, rm, restore, prop, view, row, or template)", sub)
+		return fmt.Errorf("unknown collection subcommand %q (expected ls, create, show, update, hide, unhide, rm, restore, prop, view, row, or template)", sub)
 	}
 }
 
@@ -166,10 +170,18 @@ func (r *Runner) runCollectionList(ctx context.Context, opts GlobalOptions, args
 	var (
 		includeEmbedded bool
 		includeDeleted  bool
+		onlyHidden      bool
+		excludeHidden   bool
 	)
 	fs.BoolVar(&includeEmbedded, "include-embedded", false, "Include embedded collections")
 	fs.BoolVar(&includeDeleted, "include-deleted", false, "Include soft-deleted collections in Trash")
+	fs.BoolVar(&onlyHidden, "hidden", false, "List only hidden collections")
+	fs.BoolVar(&excludeHidden, "exclude-hidden", false, "Exclude hidden collections")
 	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
+		return err
+	}
+	vis, err := resolveCLIVisibility(onlyHidden, excludeHidden)
+	if err != nil {
 		return err
 	}
 
@@ -179,7 +191,7 @@ func (r *Runner) runCollectionList(ctx context.Context, opts GlobalOptions, args
 	}
 	defer cleanup()
 
-	cols, err := client.ListCollections(ctx, includeDeleted, includeEmbedded)
+	cols, err := client.ListCollections(ctx, includeDeleted, includeEmbedded, vis)
 	if err != nil {
 		return err
 	}
@@ -208,6 +220,9 @@ func (r *Runner) runCollectionList(ctx context.Context, opts GlobalOptions, args
 		if col.IsEmbedded {
 			meta = append(meta, "[embedded]")
 		}
+		if col.EffectiveHidden {
+			meta = append(meta, "[hidden]")
+		}
 		if col.DeletedAt != nil {
 			meta = append(meta, "[trash]")
 		}
@@ -225,6 +240,7 @@ func (r *Runner) runCollectionCreate(ctx context.Context, opts GlobalOptions, ar
 		description string
 		layout      string
 		embedded    bool
+		hidden      bool
 		template    string
 	)
 	fs.StringVar(&folder, "folder", "", "Optional target folder path or ID")
@@ -232,12 +248,13 @@ func (r *Runner) runCollectionCreate(ctx context.Context, opts GlobalOptions, ar
 	fs.StringVar(&description, "description", "", "Optional collection description")
 	fs.StringVar(&layout, "layout", "", "Record page layout (right_details|top_inline)")
 	fs.BoolVar(&embedded, "embedded", false, "Mark collection as embedded")
+	fs.BoolVar(&hidden, "hidden", false, "Hide the created collection from desktop foreground views")
 	fs.StringVar(&template, "template", "", "Optional starter schema template (blank|tasks|reading|tracker|instant)")
 	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
-		return fmt.Errorf("usage: mote collection create <name> [--folder <ref>] [--icon ...] [--layout right_details|top_inline] [--embedded] [--json]")
+		return fmt.Errorf("usage: mote collection create <name> [--folder <ref>] [--icon ...] [--layout right_details|top_inline] [--embedded] [--hidden] [--json]")
 	}
 	name := strings.TrimSpace(strings.Join(fs.Args(), " "))
 
@@ -254,6 +271,7 @@ func (r *Runner) runCollectionCreate(ctx context.Context, opts GlobalOptions, ar
 		Description:  description,
 		RecordLayout: layout,
 		IsEmbedded:   model.FlexBool(embedded),
+		Hidden:       model.FlexBool(hidden),
 		Template:     template,
 	})
 	if err != nil {
@@ -311,6 +329,11 @@ func (r *Runner) runCollectionShow(ctx context.Context, opts GlobalOptions, args
 	if col.IsEmbedded {
 		fmt.Fprintf(r.Out, "Embedded:  yes\n")
 	}
+	if col.Hidden {
+		fmt.Fprintf(r.Out, "Hidden:    yes\n")
+	} else if col.EffectiveHidden {
+		fmt.Fprintf(r.Out, "Hidden:    inherited\n")
+	}
 	fmt.Fprintf(r.Out, "Records:   %d\n", col.RecordCount)
 	fmt.Fprintf(r.Out, "Created:   %s\n", time.UnixMilli(col.CreatedAt).Local().Format(time.RFC3339))
 	if col.DeletedAt != nil {
@@ -354,6 +377,7 @@ func (r *Runner) runCollectionUpdate(ctx context.Context, opts GlobalOptions, ar
 		toRoot      bool
 		layout      string
 		embedded    bool
+		hidden      bool
 		sortOrder   string
 	)
 	fs.StringVar(&name, "name", "", "New collection name")
@@ -363,6 +387,7 @@ func (r *Runner) runCollectionUpdate(ctx context.Context, opts GlobalOptions, ar
 	fs.BoolVar(&toRoot, "root", false, "Move collection to workspace root")
 	fs.StringVar(&layout, "layout", "", "Record page layout (right_details|top_inline)")
 	fs.BoolVar(&embedded, "embedded", false, "Set collection embedded flag")
+	fs.BoolVar(&hidden, "hidden", false, "Set collection hidden state (--hidden or --hidden=false)")
 	fs.StringVar(&sortOrder, "sort-order", "", "Custom sort order token")
 
 	visited, err := parseSubcommandFlags(fs, &opts, args)
@@ -411,6 +436,11 @@ func (r *Runner) runCollectionUpdate(ctx context.Context, opts GlobalOptions, ar
 		patch.IsEmbedded = &eb
 		anyField = true
 	}
+	if visited["hidden"] {
+		hb := model.FlexBool(hidden)
+		patch.Hidden = &hb
+		anyField = true
+	}
 	if visited["sort-order"] {
 		patch.SortOrder = &sortOrder
 		anyField = true
@@ -433,6 +463,45 @@ func (r *Runner) runCollectionUpdate(ctx context.Context, opts GlobalOptions, ar
 		return r.writeJSON(col)
 	}
 	fmt.Fprintf(r.Out, "Updated collection %s  %s (layout=%s)\n", col.ShortID, col.Name, col.RecordLayout)
+	return nil
+}
+
+func (r *Runner) runCollectionHide(ctx context.Context, opts GlobalOptions, args []string, hidden bool) error {
+	subName := "collection hide"
+	if !hidden {
+		subName = "collection unhide"
+	}
+	fs := flag.NewFlagSet(subName, flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: mote %s <col-ref> [--json]", subName)
+	}
+	colRef := strings.TrimSpace(strings.Join(fs.Args(), " "))
+
+	client, cleanup, err := r.openClient(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	h := model.FlexBool(hidden)
+	col, err := client.UpdateCollection(ctx, colRef, noteops.UpdateDatabaseInput{
+		Hidden: &h,
+	})
+	if err != nil {
+		return err
+	}
+	if opts.JSONOut {
+		return r.writeJSON(col)
+	}
+	verb := "Hidden"
+	if !hidden {
+		verb = "Unhidden"
+	}
+	fmt.Fprintf(r.Out, "%s collection %s  %s\n", verb, col.ShortID, col.Name)
 	return nil
 }
 

@@ -908,6 +908,17 @@ func (s *PinnedNoteSession) reconcileTrashFromSnapshot(snap state.WorkspaceSnaps
 	if s.noteID == "" {
 		return
 	}
+	for _, n := range snap.HiddenNotes {
+		if n.ID == s.noteID {
+			s.Flush()
+			if s.hooks.CloseWindow != nil {
+				s.hooks.CloseWindow()
+			} else {
+				s.Close()
+			}
+			return
+		}
+	}
 	inTrash := false
 	for _, n := range snap.DeletedNotes {
 		if n.ID == s.noteID {

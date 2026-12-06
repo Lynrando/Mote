@@ -30,6 +30,7 @@ const (
 	RouteWhiteboard
 	RouteCollection
 	RouteSettings
+	RouteHidden
 )
 
 // Mote shell geometry constants (matching mote/src/app.rs & sidebar.rs).
