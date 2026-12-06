@@ -32,6 +32,9 @@ type syncAuthForm struct {
 	passDraft      string
 	confirmDraft   string
 	focusInput     bool
+	focusConfirm   bool
+	showPass       bool
+	showConfirm    bool
 	errText        string
 	rotateRecovery bool
 }
@@ -43,6 +46,9 @@ func (f *syncAuthForm) Reset() {
 	f.passDraft = ""
 	f.confirmDraft = ""
 	f.focusInput = false
+	f.focusConfirm = false
+	f.showPass = false
+	f.showConfirm = false
 	f.errText = ""
 	f.rotateRecovery = false
 }
@@ -101,18 +107,24 @@ func syncSubpanelRadii() (outerR, pad, innerR float32) {
 }
 
 type syncSetupCallbacks struct {
-	keyPrefix       string
-	passPlaceholder string
-	targetDir       string
-	passDraft       string
-	confirmDraft    string
-	errText         string
-	autoFocus       bool
-	innerRadius     float32
-	onPassChange    func(string)
-	onConfirmChange func(string)
-	onSubmit        func()
-	onCancel        func()
+	keyPrefix        string
+	passPlaceholder  string
+	targetDir        string
+	passDraft        string
+	confirmDraft     string
+	errText          string
+	autoFocus        bool
+	autoFocusConfirm bool
+	showPass         bool
+	showConfirm      bool
+	innerRadius      float32
+	onPassChange     func(string)
+	onConfirmChange  func(string)
+	onTogglePass     func(bool)
+	onToggleConfirm  func(bool)
+	onPassSubmit     func()
+	onSubmit         func()
+	onCancel         func()
 }
 
 func renderSyncSetupBody(c *ui.Context, cfg syncSetupCallbacks) {
@@ -135,6 +147,10 @@ func renderSyncSetupBody(c *ui.Context, cfg syncSetupCallbacks) {
 
 	passVal := cfg.passDraft
 	confirmVal := cfg.confirmDraft
+	showPass := cfg.showPass
+	showConfirm := cfg.showConfirm
+	passInvalid := cfg.errText != ""
+	confirmInvalid := cfg.errText != "" && (strings.Contains(strings.ToLower(cfg.errText), "match") || confirmVal != "")
 	passPh := cfg.passPlaceholder
 	if passPh == "" {
 		passPh = "New passphrase (8+ characters)"
@@ -145,8 +161,18 @@ func renderSyncSetupBody(c *ui.Context, cfg syncSetupCallbacks) {
 			opts := []design.FieldOption{
 				design.WithFieldSize(design.FieldSm),
 				design.WithFieldPassword(true),
+				design.WithPasswordVisible(&showPass),
+				design.WithOnPasswordToggle(cfg.onTogglePass),
+				design.WithFieldInvalid(passInvalid),
 				design.WithAutoFocus(cfg.autoFocus),
 				design.WithOnChange(cfg.onPassChange),
+			}
+			if cfg.onPassSubmit != nil {
+				opts = append(opts, design.WithOnSubmit(func(v string) {
+					if v != "" {
+						cfg.onPassSubmit()
+					}
+				}))
 			}
 			if cfg.innerRadius > 0 {
 				opts = append(opts, design.WithFieldRadius(cfg.innerRadius))
@@ -157,6 +183,10 @@ func renderSyncSetupBody(c *ui.Context, cfg syncSetupCallbacks) {
 			opts := []design.FieldOption{
 				design.WithFieldSize(design.FieldSm),
 				design.WithFieldPassword(true),
+				design.WithPasswordVisible(&showConfirm),
+				design.WithOnPasswordToggle(cfg.onToggleConfirm),
+				design.WithFieldInvalid(confirmInvalid),
+				design.WithAutoFocus(cfg.autoFocusConfirm),
 				design.WithOnChange(cfg.onConfirmChange),
 				design.WithOnSubmit(func(_ string) {
 					if cfg.onSubmit != nil {
@@ -198,16 +228,18 @@ func renderSyncSetupBody(c *ui.Context, cfg syncSetupCallbacks) {
 }
 
 type syncUnlockCallbacks struct {
-	keyPrefix   string
-	targetDir   string
-	credDraft   string
-	errText     string
-	autoFocus   bool
-	showCancel  bool
-	innerRadius float32
-	onChange    func(string)
-	onSubmit    func()
-	onCancel    func()
+	keyPrefix    string
+	targetDir    string
+	credDraft    string
+	errText      string
+	autoFocus    bool
+	showCred     bool
+	showCancel   bool
+	innerRadius  float32
+	onChange     func(string)
+	onToggleCred func(bool)
+	onSubmit     func()
+	onCancel     func()
 }
 
 func renderSyncUnlockBody(c *ui.Context, cfg syncUnlockCallbacks) {
@@ -230,11 +262,15 @@ func renderSyncUnlockBody(c *ui.Context, cfg syncUnlockCallbacks) {
 	})
 
 	credVal := cfg.credDraft
+	showCred := cfg.showCred
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.Box(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 			opts := []design.FieldOption{
 				design.WithFieldSize(design.FieldSm),
 				design.WithFieldPassword(true),
+				design.WithPasswordVisible(&showCred),
+				design.WithOnPasswordToggle(cfg.onToggleCred),
+				design.WithFieldInvalid(cfg.errText != ""),
 				design.WithAutoFocus(cfg.autoFocus),
 				design.WithOnChange(cfg.onChange),
 				design.WithOnSubmit(func(_ string) {

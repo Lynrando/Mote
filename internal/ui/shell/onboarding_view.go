@@ -975,6 +975,7 @@ func (a *App) renderOnboardingSyncDirCard(
 	syncDirExisting := st.syncDirExisting
 	authSnap := st.syncAuth
 	st.syncAuth.focusInput = false
+	st.syncAuth.focusConfirm = false
 	onboardingStateMu.Unlock()
 
 	pendingRecKey := ""
@@ -1030,13 +1031,16 @@ func (a *App) renderOnboardingSyncDirCard(
 						Gap(8).
 						Children(func() {
 							renderSyncSetupBody(c, syncSetupCallbacks{
-								keyPrefix:       "onboarding-sync",
-								passPlaceholder: "Passphrase (8+ chars)",
-								targetDir:       authSnap.pendingDir,
-								passDraft:       authSnap.passDraft,
-								confirmDraft:    authSnap.confirmDraft,
-								errText:         authSnap.errText,
-								autoFocus:       authSnap.focusInput,
+								keyPrefix:        "onboarding-sync",
+								passPlaceholder:  "Passphrase (8+ chars)",
+								targetDir:        authSnap.pendingDir,
+								passDraft:        authSnap.passDraft,
+								confirmDraft:     authSnap.confirmDraft,
+								errText:          authSnap.errText,
+								autoFocus:        authSnap.focusInput,
+								autoFocusConfirm: authSnap.focusConfirm,
+								showPass:         authSnap.showPass,
+								showConfirm:      authSnap.showConfirm,
 								onPassChange: func(v string) {
 									onboardingStateMu.Lock()
 									st.syncAuth.passDraft = v
@@ -1048,6 +1052,24 @@ func (a *App) renderOnboardingSyncDirCard(
 									st.syncAuth.confirmDraft = v
 									st.syncAuth.errText = ""
 									onboardingStateMu.Unlock()
+								},
+								onTogglePass: func(show bool) {
+									onboardingStateMu.Lock()
+									st.syncAuth.showPass = show
+									onboardingStateMu.Unlock()
+									a.st.Invalidate()
+								},
+								onToggleConfirm: func(show bool) {
+									onboardingStateMu.Lock()
+									st.syncAuth.showConfirm = show
+									onboardingStateMu.Unlock()
+									a.st.Invalidate()
+								},
+								onPassSubmit: func() {
+									onboardingStateMu.Lock()
+									st.syncAuth.focusConfirm = true
+									onboardingStateMu.Unlock()
+									a.st.Invalidate()
 								},
 								onSubmit: func() { a.submitOnboardingSyncSetup(st) },
 								onCancel: func() {
@@ -1071,12 +1093,19 @@ func (a *App) renderOnboardingSyncDirCard(
 								credDraft:  authSnap.passDraft,
 								errText:    authSnap.errText,
 								autoFocus:  authSnap.focusInput,
+								showCred:   authSnap.showPass,
 								showCancel: true,
 								onChange: func(v string) {
 									onboardingStateMu.Lock()
 									st.syncAuth.passDraft = v
 									st.syncAuth.errText = ""
 									onboardingStateMu.Unlock()
+								},
+								onToggleCred: func(show bool) {
+									onboardingStateMu.Lock()
+									st.syncAuth.showPass = show
+									onboardingStateMu.Unlock()
+									a.st.Invalidate()
 								},
 								onSubmit: func() { a.submitOnboardingSyncUnlock(st) },
 								onCancel: func() {
@@ -1594,7 +1623,8 @@ func (a *App) renderOnboardingHotkeyCard(
 				Render(c)
 
 			if recording {
-				design.ApplyShadows(hkEl, []design.ShadowSpec{design.ShadowRing(design.ColorFocusRing(), 3)})
+				hkEl.Background(design.ColorBrandAccentSoft())
+				design.ApplyFieldEdge(hkEl, false, true, false)
 				if hkEl.PressedOutside() {
 					onboardingStateMu.Lock()
 					st.hotkeyRecording = false

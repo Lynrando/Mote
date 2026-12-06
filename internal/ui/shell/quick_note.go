@@ -713,11 +713,11 @@ func (a *App) renderQuickNoteTagsBar(
 					Height(22).
 					Padding(0, 8, 0, 7).
 					Radius(design.RadiusPill).
-					Background(design.ColorSurfaceSubtle()).
-					Border(0.5, design.ColorRing()).
 					AlignItems(ui.Center).
 					Gap(3).
-					Shrink(0)
+					Shrink(0).
+					Cursor(ui.CursorText)
+				design.ApplyFieldSurface(tagEditorRow, tagEditorRow.Hovered(), true, false)
 				tagEditorRow.Children(func() {
 					design.Icon(c, "hash", 11, design.ColorMutedForeground())
 					prevDraft := a.qnTagDraft
@@ -749,6 +749,7 @@ func (a *App) renderQuickNoteTagsBar(
 								idx := min(max(a.qnTagSuggestIdx, 0), len(suggestions)-1)
 								a.qnTagDraft = suggestions[idx]
 								a.commitQuickNoteTagDraft()
+								k.SetText(a.qnTagDraft)
 								a.qnTagSuggestIdx = 0
 								suggestionPicked = true
 								return true
@@ -1167,6 +1168,8 @@ func (a *App) renderQuickNoteDestPopover(c *ui.Context, snap state.WorkspaceSnap
 					prevQ := a.qnDestQuery
 					design.TextField(c, "qn-dest-filter", &a.qnDestQuery, "Filter destination…",
 						design.WithFieldSize(design.FieldSm),
+						design.WithLeadingIcon("search"),
+						design.WithClearable(true),
 						design.WithAutoFocus(a.qnDestFocus),
 						design.WithOnSubmit(func(_ string) {
 							if a.qnDestSelectedIdx >= 0 && a.qnDestSelectedIdx < len(rows) {

@@ -278,10 +278,10 @@ func (a *App) renderPageWidthSubmenu(c *ui.Context, prefs state.UIPrefs, menuLef
 			})
 
 		if on {
-			card.Border(1, design.ColorRing())
-			design.ApplyShadows(card, []design.ShadowSpec{design.ShadowRing(design.ColorFocusRing(), 3)})
+			card.Background(design.ColorWashActive())
+			design.ApplyFieldEdge(card, false, true, false)
 		} else {
-			card.Border(1, design.ColorBorder())
+			card.Border(0.75, design.ColorBorder())
 			if card.Hovered() {
 				card.Background(design.ColorAccent())
 			}

@@ -7328,21 +7328,33 @@ func (e *BlockEditor) renderCodeLangPopoverOverlay(c *ui.Context, props contract
 			}).
 			Render(c, func(c *ui.Context) {
 				ui.Box(c).Padding(4, 6, 6, 6).Children(func() {
-					design.NewField("code-lang-search").
+					var langIn ui.Element
+					langField := design.NewField("code-lang-search").
 						Size(design.FieldSm).
 						LeadingIcon("search").
+						PaddingRight(7).
 						Render(c, func(c *ui.Context) {
 							in := ui.TextInputBase(c.Key("code-lang-search-input"), &e.codeLangQuery).
-								Grow(1).MinWidth(0).
+								Grow(1).FillHeight().MinWidth(0).
 								Font(theme.UIFamily()).FontSize(design.GeoOf().Text).
 								TextColor(design.ColorForeground()).
-								Placeholder("Search languages…").PlaceholderColor(design.ColorPlaceholder()).
+								Placeholder("Search languages…").PlaceholderColor(design.ColorFieldPlaceholder()).
 								CaretColor(theme.Caret()).SelectionColor(theme.Selection()).
 								FocusRing(false).
 								Label("Search languages…")
+							langIn = in
 							if e.codeLangFocusSearch {
 								in.Focus()
 								e.codeLangFocusSearch = false
+							}
+							if e.codeLangQuery != "" {
+								design.FieldClearButton(c, "code-lang-search-clear", "Clear", func() {
+									e.codeLangQuery = ""
+									e.codeLangSelectedIdx = 0
+									e.codeLangLastHovered = 0
+									e.codeLangScrollToSel = true
+									in.Focus()
+								})
 							}
 							if in.Changed() {
 								e.codeLangSelectedIdx = 0
@@ -7372,6 +7384,7 @@ func (e *BlockEditor) renderCodeLangPopoverOverlay(c *ui.Context, props contract
 								applyCodeLang(filtered[idx])
 							}
 						})
+					design.AttachFieldFocus(langField, langIn)
 				})
 
 				sc := ui.Scroll(c).MaxHeight(max(120, fitH-52))

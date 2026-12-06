@@ -138,6 +138,7 @@ type Canvas struct {
 	editingCardTitleElID string
 	cardTitleDraft       string
 	cardTitleFocus       bool
+	cardTitleHandle      ui.Handle
 	picker               pickerState
 	ctxMenu        contextMenuState
 	helpOpen       bool

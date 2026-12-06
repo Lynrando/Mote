@@ -38,6 +38,7 @@ type findReplaceState struct {
 	matchesByBlock map[string][]FindMatch
 	Current        int
 	focusSearch    bool
+	queryHandle    ui.Handle
 }
 
 // FindMatchesInDocument searches all text-bearing blocks in doc (recursing through
@@ -499,17 +500,19 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 						// Search input inside design.Field (FieldSm)
 						fieldWrap := ui.Box(c).Grow(1).MinWidth(100)
 						fieldWrap.Children(func() {
-							design.NewField("find-query-field").
+							var findIn ui.Element
+							findField := design.NewField("find-query-field").
 								Size(design.FieldSm).
 								Invalid(e.find.regexError != "").
+								PaddingRight(7).
 								Render(c, func(c *ui.Context) {
 									inp := ui.TextInputBase(c.Key("find-query-input"), &e.find.query).
-										Grow(1).MinWidth(0).
+										Grow(1).FillHeight().MinWidth(0).
 										Font(theme.UIFamily()).
 										FontSize(design.GeoOf().Text).
 										TextColor(design.ColorForeground()).
 										Placeholder("Find in page…").
-										PlaceholderColor(design.ColorPlaceholder()).
+										PlaceholderColor(design.ColorFieldPlaceholder()).
 										CaretColor(theme.Caret()).
 										SelectionColor(theme.Selection()).
 										FocusRing(false).
@@ -529,8 +532,10 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 											}
 											return false
 										})
+									inp.Bind(&e.find.queryHandle)
+									findIn = inp
 									if e.find.focusSearch {
-										inp.Focus()
+										design.FocusSelectAll(c, &e.find.queryHandle, inp)
 										e.find.focusSearch = false
 									}
 									if inp.Changed() {
@@ -549,6 +554,13 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 									if inp.Shortcut(0, ui.KeyEscape) {
 										e.closeFindReplace()
 									}
+									if e.find.query != "" {
+										design.FieldClearButton(c, "find-query-clear", "Clear search", func() {
+											e.find.query = ""
+											e.recomputeFindMatches()
+											inp.Focus()
+										})
+									}
 
 									countLabel := "0 / 0"
 									countCol := design.ColorMutedForeground()
@@ -566,6 +578,7 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 											TextColor(countCol)
 									})
 								})
+							design.AttachFieldFocus(findField, findIn)
 						})
 
 						design.GhostButton("find-case").
@@ -650,27 +663,37 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 							Padding(6, 0, 0, 28).
 							Children(func() {
 							ui.Box(c).Grow(1).MinWidth(100).Children(func() {
-								design.NewField("find-replace-field").
+								var repIn ui.Element
+								repField := design.NewField("find-replace-field").
 									Size(design.FieldSm).
+									PaddingRight(7).
 									Render(c, func(c *ui.Context) {
 										repInp := ui.TextInputBase(c.Key("find-replace-input"), &e.find.replaceWith).
-											Grow(1).MinWidth(0).
+											Grow(1).FillHeight().MinWidth(0).
 											Font(theme.UIFamily()).
 											FontSize(design.GeoOf().Text).
 											TextColor(design.ColorForeground()).
 											Placeholder("Replace with…").
-											PlaceholderColor(design.ColorPlaceholder()).
+											PlaceholderColor(design.ColorFieldPlaceholder()).
 											CaretColor(theme.Caret()).
 											SelectionColor(theme.Selection()).
 											FocusRing(false).
 											Label("Replace with…")
+										repIn = repInp
 										if repInp.Shortcut(0, ui.KeyEnter) || repInp.Submitted() {
 											e.ReplaceCurrentMatch(props)
 										}
 										if repInp.Shortcut(0, ui.KeyEscape) {
 											e.closeFindReplace()
 										}
+										if e.find.replaceWith != "" {
+											design.FieldClearButton(c, "find-replace-clear", "Clear replacement", func() {
+												e.find.replaceWith = ""
+												repInp.Focus()
+											})
+										}
 									})
+								design.AttachFieldFocus(repField, repIn)
 							})
 							design.OutlineButton("find-replace-one").
 								Size(design.ButtonSm).

@@ -1993,6 +1993,9 @@ func (e *BlockEditor) renderCommentCardBody(
 									*draftPtr = k.Text()
 									if strings.TrimSpace(*draftPtr) != "" && submitFn != nil {
 										submitFn()
+										if *draftPtr == "" {
+											k.SetText("")
+										}
 									}
 									return true
 								}
@@ -2099,8 +2102,6 @@ func (e *BlockEditor) renderPopoverCommentMessage(
 					Height(editH).
 					Padding(4, 6).
 					Radius(6).
-					Background(design.ColorField()).
-					Border(1, design.ColorRing()).
 					Font(theme.UIFamily()).
 					FontSize(12.5).
 					FixedLineHeight(17).
@@ -2108,9 +2109,11 @@ func (e *BlockEditor) renderPopoverCommentMessage(
 					CaretColor(theme.Caret()).
 					SelectionColor(theme.Selection()).
 					FocusRing(false).
+					Transition(design.WithMotion(c, design.TransitionColors())).
 					Label("Edit comment text").
 					OnTextKey(func(k ui.TextKey) bool {
 						if k.Key == ui.KeyEscape {
+							k.SetText("")
 							e.commentPop.editingMsgID = ""
 							e.commentPop.editingMsgText = ""
 							e.invalidate()
@@ -2119,10 +2122,14 @@ func (e *BlockEditor) renderPopoverCommentMessage(
 						if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
 							e.commentPop.editingMsgText = k.Text()
 							e.saveEditedCommentMessage(m.ID)
+							if e.commentPop.editingMsgID == "" {
+								k.SetText("")
+							}
 							return true
 						}
 						return false
 					})
+				design.ApplyFieldSurface(ta, ta.Hovered(), ta.Focused(), false)
 				design.ApplyScrollbar(ta, 0)
 				if e.commentPop.focusEditMsg {
 					ta.Focus()

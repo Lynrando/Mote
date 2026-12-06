@@ -1050,7 +1050,9 @@ func (a *App) renderWhiteboardBreadcrumb(c *ui.Context, snap state.WorkspaceSnap
 				if k.Key == ui.KeyEscape {
 					escCanceled = true
 					if sum, ok := a.st.FindWhiteboard(wbID); ok {
-						a.wbTitle = whiteboardDisplayTitle(sum.Title)
+						reverted := whiteboardDisplayTitle(sum.Title)
+						a.wbTitle = reverted
+						k.SetText(reverted)
 					}
 					return true
 				}
@@ -1058,9 +1060,11 @@ func (a *App) renderWhiteboardBreadcrumb(c *ui.Context, snap state.WorkspaceSnap
 			})
 
 		if inp.Focused() {
-			inp.Background(design.ColorField()).Border(1, design.ColorRing())
+			design.ApplyFieldSurface(inp, false, true, false)
 		} else if inp.Hovered() {
-			inp.Background(design.ColorMuted())
+			inp.Background(design.ColorMuted()).Border(0.75, ui.Color{})
+		} else {
+			inp.Border(0.75, ui.Color{})
 		}
 		if !escCanceled && (inp.Submitted() || inp.FocusLeft() || (prevTitle != a.wbTitle && !inp.Focused())) {
 			if strings.TrimSpace(a.wbTitle) == "" {

@@ -409,7 +409,9 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 							if k.Key == ui.KeyEscape {
 								escCanceled = true
 								if sum, ok := a.st.FindWhiteboard(a.wbModalID); ok {
-									a.wbModalTitle = whiteboardDisplayTitle(sum.Title)
+									reverted := whiteboardDisplayTitle(sum.Title)
+									a.wbModalTitle = reverted
+									k.SetText(reverted)
 								}
 								return true
 							}

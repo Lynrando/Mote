@@ -1340,38 +1340,29 @@ func (a *App) renderHiddenBrowseView(c *ui.Context, snap state.WorkspaceSnapshot
 									}
 								})
 
-								// Inline scoped search bar (searches ONLY Hidden items) + clear button when non-empty
-								ui.Row(c).Key("hidden-search-wrap").Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-									ui.Box(c).Key("hidden-search-box").Width(248).Shrink(0).Children(func() {
-										qDraft := query
-										searchR := design.SurfaceRadiusControl()
-										if theme.IsGlassSurface() {
-											searchR = design.RadiusPill
-										}
-										design.TextField(c, "hidden-search-input", &qDraft, "Search hidden items…",
-											design.WithFieldSize(design.FieldSm),
-											design.WithFieldRadius(searchR),
-											design.WithLeadingIcon("search"),
-											design.WithAutoFocus(wantFocus),
-											design.WithOnChange(func(v string) {
-												hiddenStateMu.Lock()
-												hs.searchQuery = v
-												hs.selectedIdx = -1
-												hiddenStateMu.Unlock()
-												a.st.Invalidate()
-											}),
-										)
-									})
-									if query != "" {
-										design.GhostButton("hidden-search-clear").
-											Size(design.ButtonXs).
-											Height(26).
-											Radius(design.RadiusPill).
-											Icon("x").
-											Tooltip("Clear search (Esc)").
-											OnClick(func() { a.clearHiddenSearchIfActive() }).
-											Render(c)
+								// Inline scoped search bar (searches ONLY Hidden items) with built-in clear button (0pt shift)
+								ui.Box(c).Key("hidden-search-box").Width(248).Shrink(0).Children(func() {
+									qDraft := query
+									searchR := design.SurfaceRadiusControl()
+									if theme.IsGlassSurface() {
+										searchR = design.RadiusPill
 									}
+									design.TextField(c, "hidden-search-input", &qDraft, "Search hidden items…",
+										design.WithFieldSize(design.FieldSm),
+										design.WithFieldRadius(searchR),
+										design.WithLeadingIcon("search"),
+										design.WithClearable(true),
+										design.WithClearTooltip("Clear search (Esc)"),
+										design.WithOnClear(func() { a.clearHiddenSearchIfActive() }),
+										design.WithAutoFocus(wantFocus),
+										design.WithOnChange(func(v string) {
+											hiddenStateMu.Lock()
+											hs.searchQuery = v
+											hs.selectedIdx = -1
+											hiddenStateMu.Unlock()
+											a.st.Invalidate()
+										}),
+									)
 								})
 							})
 

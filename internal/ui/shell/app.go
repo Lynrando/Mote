@@ -157,6 +157,7 @@ type App struct {
 	inlineRenameID       string
 	inlineRenameText     string
 	inlineRenameFocus    bool
+	inlineRenameHandle   ui.Handle
 	inlineRenameFromHome bool
 
 	// --- Topbar & DocMenu State ---
@@ -222,6 +223,7 @@ type App struct {
 	searchLastQuery        string
 	searchIndex            int
 	searchFocus            bool
+	searchInputHandle      ui.Handle
 	searchScrollToSelected bool
 	searchScroll           ui.ScrollState
 	searchCacheValid       bool
@@ -249,6 +251,7 @@ type App struct {
 	renameDlgID          string
 	renameDlgText        string
 	renameDlgFocus       bool
+	renameDlgHandle      ui.Handle
 	moveDlgOpen          bool
 	moveDlgKind          state.DocKind
 	moveDlgID            string

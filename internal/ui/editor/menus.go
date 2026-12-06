@@ -1660,21 +1660,33 @@ func (e *BlockEditor) renderCollectionPickerOverlay(c *ui.Context, props contrac
 			}).
 			Render(c, func(c *ui.Context) {
 				ui.Box(c).Padding(4, 6, 6, 6).Children(func() {
-					design.NewField("col-picker-search").
+					var colPickIn ui.Element
+					colPickField := design.NewField("col-picker-search").
 						Size(design.FieldSm).
 						LeadingIcon("search").
+						PaddingRight(7).
 						Render(c, func(c *ui.Context) {
 							in := ui.TextInputBase(c.Key("col-picker-search-input"), &e.collectionPicker.query).
-								Grow(1).MinWidth(0).
+								Grow(1).FillHeight().MinWidth(0).
 								Font(theme.UIFamily()).FontSize(design.GeoOf().Text).
 								TextColor(design.ColorForeground()).
-								Placeholder("Choose a collection…").PlaceholderColor(design.ColorPlaceholder()).
+								Placeholder("Choose a collection…").PlaceholderColor(design.ColorFieldPlaceholder()).
 								CaretColor(theme.Caret()).SelectionColor(theme.Selection()).
 								FocusRing(false).
 								Label("Choose a collection…")
+							colPickIn = in
 							if e.collectionPicker.focusSearch {
 								in.Focus()
 								e.collectionPicker.focusSearch = false
+							}
+							if e.collectionPicker.query != "" {
+								design.FieldClearButton(c, "col-picker-search-clear", "Clear", func() {
+									e.collectionPicker.query = ""
+									e.collectionPicker.selectedIdx = 0
+									e.collectionPicker.lastHoveredRow = 0
+									e.collectionPicker.scrollToSelected = true
+									in.Focus()
+								})
 							}
 							if in.Changed() {
 								e.collectionPicker.selectedIdx = 0
@@ -1698,6 +1710,7 @@ func (e *BlockEditor) renderCollectionPickerOverlay(c *ui.Context, props contrac
 								chooseIdx(e.collectionPicker.selectedIdx)
 							}
 						})
+					design.AttachFieldFocus(colPickField, colPickIn)
 				})
 
 				design.MenuLabel(c, "Embed collection")
@@ -2483,24 +2496,37 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 						ui.Column(c).Padding(4, 0).Children(func() {
 							ui.Row(c).Padding(4, 8).Gap(6).AlignItems(ui.Center).Children(func() {
 								ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-									design.NewField("tb-link-url").
+									var linkIn ui.Element
+									linkField := design.NewField("tb-link-url").
 										Size(design.FieldSm).
+										PaddingRight(7).
 										Render(c, func(c *ui.Context) {
 											inp := ui.TextInputBase(c.Key("tb-link-url:input"), &e.linkInputText).
 												Grow(1).
+												FillHeight().
 												MinWidth(0).
 												Font(theme.UIFamily()).
 												FontSize(design.GeoOf().Text).
 												TextColor(design.ColorForeground()).
 												Placeholder("Paste link or search notes…").
-												PlaceholderColor(design.ColorPlaceholder()).
+												PlaceholderColor(design.ColorFieldPlaceholder()).
 												CaretColor(theme.Caret()).
 												SelectionColor(theme.Selection()).
 												FocusRing(false).
 												Label("Paste link or search notes…")
+											linkIn = inp
 											if e.linkInputFocus {
 												inp.Focus()
 												e.linkInputFocus = false
+											}
+											if e.linkInputText != "" {
+												design.FieldClearButton(c, "tb-link-url-clear", "Clear", func() {
+													e.linkInputText = ""
+													e.linkSelectedIdx = 0
+													e.linkNoteNavigated = false
+													e.linkScrollToSelected = true
+													inp.Focus()
+												})
 											}
 											if inp.Changed() {
 												e.linkSelectedIdx = 0
@@ -2538,6 +2564,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 												submitLinkInput()
 											}
 										})
+									design.AttachFieldFocus(linkField, linkIn)
 								})
 								design.PrimaryButton("tb-link-ok").
 									Size(design.ButtonSm).

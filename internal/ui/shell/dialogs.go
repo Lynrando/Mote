@@ -318,14 +318,15 @@ func (a *App) renderRenameDialog(c *ui.Context) {
 				Render(c, func(c *ui.Context) {
 					ui.Column(c).FillWidth().Gap(8).Children(func() {
 						design.Label(c, "Name")
-						fieldEl := design.TextField(c, "ren-name-field", &a.renameDlgText, "Enter name…",
+						wantFocus := a.renameDlgFocus
+						a.renameDlgFocus = false
+						design.TextField(c, "ren-name-field", &a.renameDlgText, "Enter name…",
 							design.WithLeadingIcon(iconName),
+							design.WithFieldHandle(&a.renameDlgHandle),
+							design.WithAutoFocus(wantFocus),
+							design.WithSelectAll(true),
 							design.WithOnSubmit(func(string) { submit() }),
 						)
-						if a.renameDlgFocus {
-							fieldEl.Focus()
-							a.renameDlgFocus = false
-						}
 					})
 				})
 		})
@@ -517,6 +518,8 @@ func (a *App) renderMoveDialog(c *ui.Context, snap state.WorkspaceSnapshot) {
 					prevQ := a.moveDlgQuery
 					filterInp := design.TextField(c, "move-filter-input", &a.moveDlgQuery, "Search folders…",
 						design.WithFieldSize(design.FieldSm),
+						design.WithLeadingIcon("search"),
+						design.WithClearable(true),
 						design.WithAutoFocus(a.moveDlgFocus),
 						design.WithOnSubmit(func(_ string) { confirmMoveSel() }),
 					)

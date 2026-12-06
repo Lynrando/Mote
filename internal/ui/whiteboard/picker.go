@@ -217,6 +217,7 @@ func (cv *Canvas) renderNoteCardPickerModal(c *ui.Context) {
 							design.TextField(c, "wb-picker-search", &cv.picker.query, "Search notes…",
 								design.WithFieldSize(design.FieldSm),
 								design.WithLeadingIcon("search"),
+								design.WithClearable(true),
 								design.WithAutoFocus(wantFocus),
 								design.WithOnSubmit(func(string) { onEnter() }),
 							)

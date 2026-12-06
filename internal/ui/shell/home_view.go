@@ -172,7 +172,8 @@ type homeViewState struct {
 	tagMenuRect    ui.Rect
 	renamingTag    string
 	renameTagDraft string
-	renameTagFocus bool
+	renameTagFocus  bool
+	renameTagHandle ui.Handle
 
 	hoveredCardKey string
 	hoveredRowKey  string
@@ -3115,6 +3116,8 @@ func (a *App) renderHomeBatchMoveDialog(
 					prevQ := hs.batchMoveQuery
 					design.TextField(c, "home-bmove-filter", &hs.batchMoveQuery, "Search folders…",
 						design.WithFieldSize(design.FieldSm),
+						design.WithLeadingIcon("search"),
+						design.WithClearable(true),
 						design.WithAutoFocus(hs.batchMoveFocus),
 						design.WithOnSubmit(func(_ string) { confirmBatchMove() }),
 					)
@@ -4876,38 +4879,34 @@ func (a *App) renderTagsIndexView(c *ui.Context, snap state.WorkspaceSnapshot, h
 									})
 
 									if len(allTags) > 0 {
+										var tagFilterIn ui.Element
 										fieldEl := design.NewField("tags-index-filter").
 											Size(design.FieldSm).
 											LeadingIcon("search").
+											PaddingRight(7).
 											Render(c, func(c *ui.Context) {
-												ui.TextInputBase(c.Key("tags-index-filter:input"), &hs.tagsQuery).
+												tagFilterIn = ui.TextInputBase(c.Key("tags-index-filter:input"), &hs.tagsQuery).
 													Label("Filter tags").
 													Grow(1).
+													FillHeight().
 													MinWidth(0).
 													Font(theme.UIFamily()).
 													FontSize(design.TextXS).
 													TextColor(design.ColorForeground()).
 													Placeholder("Filter tags…").
-													PlaceholderColor(design.ColorPlaceholder()).
+													PlaceholderColor(design.ColorFieldPlaceholder()).
 													CaretColor(theme.Caret()).
 													SelectionColor(theme.Selection()).
 													FocusRing(false)
-												if strings.TrimSpace(hs.tagsQuery) != "" {
-													clr := ui.ButtonBase(c.Key("tags-filter-clear")).
-														Label("Clear tag search").
-														Size(18, 18).
-														Radius(design.RadiusPill).
-														Center().
-														Shrink(0).
-														FocusRing(false).
-														Cursor(ui.CursorPointer).
-														OnClick(func() { hs.tagsQuery = "" })
-													clr.Children(func() {
-														design.Icon(c, "x", 11, design.ColorMutedForeground())
-													})
+												if hs.tagsQuery != "" {
+													design.FieldClearButton(c, "tags-filter-clear", "Clear tag search", func() {
+														hs.tagsQuery = ""
+														tagFilterIn.Focus()
+													}).Label("Clear tag search")
 												}
 											})
 										fieldEl.Width(224).Height(32)
+										design.AttachFieldFocus(fieldEl, tagFilterIn)
 									}
 								})
 
@@ -4977,10 +4976,9 @@ func (a *App) renderTagsIndexView(c *ui.Context, snap state.WorkspaceSnapshot, h
 												Radius(design.RadiusPill).
 												Gap(6).
 												AlignItems(ui.Center).
-												Background(design.ColorSurfaceCard()).
-												Border(1, design.ColorRing()).
+												Cursor(ui.CursorText).
 												Transition(design.WithMotion(c, design.TransitionColors()))
-											design.ApplyShadows(editPill, design.ShadowXs())
+											design.ApplyFieldSurface(editPill, editPill.Hovered(), true, false)
 											editPill.Children(func() {
 												design.Icon(c, "hash", 13.5, tagDot)
 												inp := ui.TextInputBase(c.Key("tags-rename-input-"+tagName), &hs.renameTagDraft).
@@ -4994,9 +4992,10 @@ func (a *App) renderTagsIndexView(c *ui.Context, snap state.WorkspaceSnapshot, h
 													CaretColor(theme.Caret()).
 													SelectionColor(theme.Selection()).
 													FocusRing(false)
+												inp.Bind(&hs.renameTagHandle)
 												justFocused := false
 												if hs.renameTagFocus {
-													inp.Focus()
+													design.FocusSelectAll(c, &hs.renameTagHandle, inp)
 													hs.renameTagFocus = false
 													justFocused = true
 												}

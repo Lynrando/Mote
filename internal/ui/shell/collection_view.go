@@ -68,6 +68,7 @@ type collectionViewState struct {
 	viewMenuName       string
 	viewMenuLastSaved  string
 	viewMenuFocus      bool
+	viewMenuHandle     ui.Handle
 
 	// Properties visibility popover (persisted per-view in model.View.VisiblePropsJSON)
 	propsMenuOpen    bool
@@ -97,9 +98,11 @@ type collectionViewState struct {
 	propEditorOpts       []collectionPropDraftOption
 	propEditorNewOpt     string
 	propEditorFocus      bool
+	propEditorHandle     ui.Handle
 	propOptEditID        string
 	propOptEditText      string
 	propOptEditFocus     bool
+	propOptEditHandle    ui.Handle
 	propColorPickerOptID string
 	propColorPickerRect  ui.Rect
 
@@ -3756,35 +3759,36 @@ func (a *App) renderCollectionTableWithViewport(
 					cs.cellRects[row.ID+":__title__"] = titleCell.Bounds()
 					titleCell.Children(func() {
 						if cs.editingRowID == row.ID && cs.editingPropID == "__title__" {
+							tabStepped := false
 							inp := ui.TextInputBase(c.Key("col-title-inp-"+row.ID), &cs.editingText).
-								Grow(1).MinWidth(0).
+								Grow(1).FillHeight().MinWidth(0).
 								Font(theme.UIFamily()).FontSize(design.TextSM).FontWeight(500).
 								TextColor(design.ColorForeground()).
-								Placeholder("Untitled").PlaceholderColor(design.ColorPlaceholder()).
+								Placeholder("Untitled").PlaceholderColor(design.ColorFieldPlaceholder()).
 								CaretColor(theme.Caret()).SelectionColor(theme.Selection()).
-								FocusRing(false)
+								FocusRing(false).
+								OnTextKey(func(k ui.TextKey) bool {
+									if k.Key == ui.KeyTab && k.Mods&^ui.Shift == 0 {
+										cs.editingText = k.Text()
+										nextTitle := strings.TrimSpace(cs.editingText)
+										if nextTitle != row.Title {
+											a.RenameNote(row.ID, nextTitle)
+										}
+										delta := 1
+										if k.Mods&ui.Shift != 0 {
+											delta = -1
+										}
+										if a.stepCollectionTableCell(db.ID, row.ID, "__title__", delta) {
+											tabStepped = true
+											return true
+										}
+									}
+									return false
+								})
 							if cs.editingFocus {
 								inp.Focus()
 								cs.editingFocus = false
 							}
-							tabStepped := false
-							inp.HandleInput(func(ev ui.InputEvent) bool {
-								if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyTab && ev.Mods&^ui.Shift == 0 {
-									nextTitle := strings.TrimSpace(cs.editingText)
-									if nextTitle != row.Title {
-										a.RenameNote(row.ID, nextTitle)
-									}
-									delta := 1
-									if ev.Mods&ui.Shift != 0 {
-										delta = -1
-									}
-									if a.stepCollectionTableCell(db.ID, row.ID, "__title__", delta) {
-										tabStepped = true
-										return true
-									}
-								}
-								return false
-							})
 							if !tabStepped && (inp.Submitted() || inp.FocusLeft()) {
 								nextTitle := strings.TrimSpace(cs.editingText)
 								cs.editingRowID = ""
@@ -4164,33 +4168,34 @@ func (a *App) renderCollectionTableCell(
 			// text, number, date, url, email, phone: click for inline edit + hover trailing 20x20 action icon button
 			if cs.editingRowID == row.ID && cs.editingPropID == prop.ID {
 				ph := placeholderForPropType(prop.Type)
+				tabStepped := false
 				inp := ui.TextInputBase(c.Key("cell-inp-"+row.ID+"-"+prop.ID), &cs.editingText).
-					Grow(1).MinWidth(0).
+					Grow(1).FillHeight().MinWidth(0).
 					Font(theme.UIFamily()).FontSize(design.TextXS).
 					TextColor(design.ColorForeground()).
-					Placeholder(ph).PlaceholderColor(design.ColorPlaceholder()).
+					Placeholder(ph).PlaceholderColor(design.ColorFieldPlaceholder()).
 					CaretColor(theme.Caret()).SelectionColor(theme.Selection()).
-					FocusRing(false)
+					FocusRing(false).
+					OnTextKey(func(k ui.TextKey) bool {
+						if k.Key == ui.KeyTab && k.Mods&^ui.Shift == 0 {
+							val := k.Text()
+							cs.editingText = val
+							a.saveCollectionCellValue(row.ID, prop, val, false)
+							delta := 1
+							if k.Mods&ui.Shift != 0 {
+								delta = -1
+							}
+							if a.stepCollectionTableCell(db.ID, row.ID, prop.ID, delta) {
+								tabStepped = true
+								return true
+							}
+						}
+						return false
+					})
 				if cs.editingFocus {
 					inp.Focus()
 					cs.editingFocus = false
 				}
-				tabStepped := false
-				inp.HandleInput(func(ev ui.InputEvent) bool {
-					if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyTab && ev.Mods&^ui.Shift == 0 {
-						val := cs.editingText
-						a.saveCollectionCellValue(row.ID, prop, val, false)
-						delta := 1
-						if ev.Mods&ui.Shift != 0 {
-							delta = -1
-						}
-						if a.stepCollectionTableCell(db.ID, row.ID, prop.ID, delta) {
-							tabStepped = true
-							return true
-						}
-					}
-					return false
-				})
 				if !tabStepped && (inp.Submitted() || inp.FocusLeft()) {
 					val := cs.editingText
 					cs.editingRowID = ""
@@ -4640,23 +4645,27 @@ func (a *App) renderViewOptionsPopover(
 			Render(c, func(c *ui.Context) {
 				ui.Column(c).FillWidth().Gap(6).Children(func() {
 					// 1. Inline View Name TextField (auto-focused, saves immediately on Enter, blur, or live edit)
-					design.NewField("vm-name-field").
+					var vmIn ui.Element
+					vmField := design.NewField("vm-name-field").
 						Size(design.FieldSm).
 						Render(c, func(c *ui.Context) {
 							in := ui.TextInputBase(c.Key("vm-name-field:input"), &cs.viewMenuName).
 								Label("View name").
 								Grow(1).
+								FillHeight().
 								MinWidth(0).
 								Font(theme.UIFamily()).
 								FontSize(design.TextSM).
 								TextColor(design.ColorForeground()).
 								Placeholder("View name…").
-								PlaceholderColor(design.ColorPlaceholder()).
+								PlaceholderColor(design.ColorFieldPlaceholder()).
 								CaretColor(theme.Caret()).
 								SelectionColor(theme.Selection()).
 								FocusRing(false)
+							in.Bind(&cs.viewMenuHandle)
+							vmIn = in
 							if cs.viewMenuFocus {
-								in.Focus()
+								design.FocusSelectAll(c, &cs.viewMenuHandle, in)
 								cs.viewMenuFocus = false
 							}
 							if in.Submitted() {
@@ -4667,6 +4676,7 @@ func (a *App) renderViewOptionsPopover(
 								commitViewName(false, false)
 							}
 						})
+					design.AttachFieldFocus(vmField, vmIn)
 
 					// 2. Layout Switcher (Table, Board, Gallery, List)
 					ui.Column(c).FillWidth().Gap(2).Children(func() {
@@ -4854,29 +4864,33 @@ func (a *App) renderAddViewPopover(c *ui.Context, db model.Database) {
 						FontWeight(600).
 						TextColor(design.ColorMutedForeground())
 
-					design.NewField("add-view-name").
+					var addViewIn ui.Element
+					addViewField := design.NewField("add-view-name").
 						Size(design.FieldSm).
 						Render(c, func(c *ui.Context) {
 							in := ui.TextInputBase(c.Key("add-view-name:input"), &cs.addViewName).
 								Label("View name (optional)…").
 								Grow(1).
+								FillHeight().
 								MinWidth(0).
 								Font(theme.UIFamily()).
 								FontSize(design.TextSM).
 								TextColor(design.ColorForeground()).
 								Placeholder("View name (optional)…").
-								PlaceholderColor(design.ColorPlaceholder()).
+								PlaceholderColor(design.ColorFieldPlaceholder()).
 								CaretColor(theme.Caret()).
 								SelectionColor(theme.Selection()).
 								FocusRing(false).
 								OnSubmit(func() {
 									a.addCollectionView(db.ID, "table", cs.addViewName, targetBlock)
 								})
+							addViewIn = in
 							if cs.addViewFocus {
 								in.Focus()
 								cs.addViewFocus = false
 							}
 						})
+					design.AttachFieldFocus(addViewField, addViewIn)
 
 					ui.Column(c).FillWidth().Gap(2).Children(func() {
 						for _, l := range collectionViewLayouts {
@@ -5327,27 +5341,31 @@ func (a *App) renderBoardAddGroupPopover(c *ui.Context, db model.Database, views
 						FontWeight(600).
 						TextColor(design.ColorMutedForeground())
 
-					design.NewField("board-add-group-input").
+					var grpIn ui.Element
+					grpField := design.NewField("board-add-group-input").
 						Size(design.FieldSm).
 						Render(c, func(c *ui.Context) {
 							in := ui.TextInputBase(c.Key("board-add-group-input:input"), &cs.boardAddGroupName).
 								Label("Group name…").
 								Grow(1).
+								FillHeight().
 								MinWidth(0).
 								Font(theme.UIFamily()).
 								FontSize(design.TextSM).
 								TextColor(design.ColorForeground()).
 								Placeholder("Group name…").
-								PlaceholderColor(design.ColorPlaceholder()).
+								PlaceholderColor(design.ColorFieldPlaceholder()).
 								CaretColor(theme.Caret()).
 								SelectionColor(theme.Selection()).
 								FocusRing(false).
 								OnSubmit(func() { commitGroup() })
+							grpIn = in
 							if cs.boardAddGroupFocus {
 								in.Focus()
 								cs.boardAddGroupFocus = false
 							}
 						})
+					design.AttachFieldFocus(grpField, grpIn)
 
 					ui.Row(c).FillWidth().Justify(ui.End).Gap(6).AlignItems(ui.Center).Children(func() {
 						design.GhostButton("board-add-group-cancel").Size(design.ButtonXs).Label("Cancel").OnClick(closePop).Render(c)
@@ -7425,19 +7443,22 @@ func (a *App) renderRecordPropertiesList(
 			default:
 				editKey := prefix + ":" + rowID
 				if cs.editingRowID == editKey && cs.editingPropID == prop.ID {
-					ui.Row(c).Key(prefix+"-inp-wrap-"+rowID+"-"+prop.ID).
+					wrapRow := ui.Row(c).Key(prefix+"-inp-wrap-"+rowID+"-"+prop.ID).
 						Grow(1).Shrink(1).MinWidth(0).Height(26).Padding(0, 6).Radius(6).
 						AlignItems(ui.Center).
-						Background(design.ColorField()).
-						Border(1, design.ColorRing()).
-						Children(func() {
+						Cursor(ui.CursorText).
+						Transition(design.WithMotion(c, design.TransitionColors()))
+					design.ApplyFieldSurface(wrapRow, wrapRow.Hovered(), true, false)
+					var wrapInp ui.Element
+					wrapRow.Children(func() {
 							inp := ui.TextInputBase(c.Key(prefix+"-inp-"+rowID+"-"+prop.ID), &cs.editingText).
-								Grow(1).MinWidth(0).
+								Grow(1).FillHeight().MinWidth(0).
 								Font(theme.UIFamily()).FontSize(design.TextXS).
 								TextColor(design.ColorForeground()).
-								Placeholder(placeholderForPropType(prop.Type)).PlaceholderColor(design.ColorPlaceholder()).
+								Placeholder(placeholderForPropType(prop.Type)).PlaceholderColor(design.ColorFieldPlaceholder()).
 								CaretColor(theme.Caret()).SelectionColor(theme.Selection()).
 								FocusRing(false)
+							wrapInp = inp
 							if cs.editingFocus {
 								inp.Focus()
 								cs.editingFocus = false
@@ -7452,6 +7473,7 @@ func (a *App) renderRecordPropertiesList(
 								cs.editingPropID = ""
 							}
 						})
+					design.AttachFieldFocus(wrapRow, wrapInp)
 				} else {
 					vBtn := ui.ButtonBase(c.Key(prefix+"-val-"+rowID+"-"+prop.ID)).
 						Label(prefix+"-edit-"+prop.Name).
@@ -8295,30 +8317,35 @@ func (a *App) renderPropertyEditorPopover(c *ui.Context, db model.Database) {
 						TextColor(design.ColorMutedForeground())
 
 					// 2. Auto-focused Property Name TextField (submits on Enter, cancels on Esc!)
-					design.NewField("pe-name-field").
+					var peIn ui.Element
+					peField := design.NewField("pe-name-field").
 						Size(design.FieldSm).
 						Render(c, func(c *ui.Context) {
 							in := ui.TextInputBase(c.Key("pe-name-field:input"), &cs.propEditorName).
 								Label("Property name…").
 								Grow(1).
+								FillHeight().
 								MinWidth(0).
 								Font(theme.UIFamily()).
 								FontSize(design.TextSM).
 								TextColor(design.ColorForeground()).
 								Placeholder("Property name…").
-								PlaceholderColor(design.ColorPlaceholder()).
+								PlaceholderColor(design.ColorFieldPlaceholder()).
 								CaretColor(theme.Caret()).
 								SelectionColor(theme.Selection()).
 								FocusRing(false).
 								OnSubmit(func() { save() })
+							in.Bind(&cs.propEditorHandle)
+							peIn = in
 							if cs.propEditorFocus {
-								in.Focus()
+								design.FocusSelectAll(c, &cs.propEditorHandle, in)
 								cs.propEditorFocus = false
 							}
 							if in.Shortcut(0, ui.KeyEscape) {
 								closePop()
 							}
 						})
+					design.AttachFieldFocus(peField, peIn)
 
 					// 3. Compact structured 2-column grid of all 12 property types with icons & active checkmark
 					ui.Column(c).FillWidth().Gap(3).Children(func() {
@@ -8423,8 +8450,9 @@ func (a *App) renderPropertyEditorPopover(c *ui.Context, db model.Database) {
 											TextColor(design.ColorForeground()).
 											CaretColor(theme.Caret()).SelectionColor(theme.Selection()).
 											FocusRing(false)
+										optInp.Bind(&cs.propOptEditHandle)
 										if cs.propOptEditFocus {
-											optInp.Focus()
+											design.FocusSelectAll(c, &cs.propOptEditHandle, optInp)
 											cs.propOptEditFocus = false
 										}
 										if optInp.Shortcut(0, ui.KeyEscape) {
@@ -8931,19 +8959,29 @@ func (a *App) renderSelectCellPopover(
 					// Top search / create input with ↑/↓ keyboard navigation and smart Enter
 					design.NewField("sel-new-opt-in").
 						Size(design.FieldSm).
+						LeadingIcon("search").
+						PaddingRight(7).
 						Render(c, func(c *ui.Context) {
 							in := ui.TextInputBase(c.Key("sel-new-opt-in:input"), &cs.selectNewOpt).
 								Label("Search or create option…").
 								Grow(1).
+								FillHeight().
 								MinWidth(0).
 								Font(theme.UIFamily()).
 								FontSize(design.TextXS).
 								TextColor(design.ColorForeground()).
 								Placeholder("Search or create…").
-								PlaceholderColor(design.ColorPlaceholder()).
+								PlaceholderColor(design.ColorFieldPlaceholder()).
 								CaretColor(theme.Caret()).
 								SelectionColor(theme.Selection()).
 								FocusRing(false)
+							if cs.selectNewOpt != "" {
+								design.FieldClearButton(c, "sel-new-opt-clear", "Clear", func() {
+									cs.selectNewOpt = ""
+									cs.selectActiveIdx = 0
+									in.Focus()
+								})
+							}
 							if cs.selectFocus {
 								in.Focus()
 								cs.selectFocus = false
@@ -9330,19 +9368,29 @@ func (a *App) renderCollectionGlobalTagsPopover(
 
 					design.NewField("col-tag-search-in").
 						Size(design.FieldSm).
+						LeadingIcon("search").
+						PaddingRight(7).
 						Render(c, func(c *ui.Context) {
 							in := ui.TextInputBase(c.Key("col-tag-search-in:input"), &cs.multiSelectQuery).
 								Label("Search or create #tag…").
 								Grow(1).
+								FillHeight().
 								MinWidth(0).
 								Font(theme.UIFamily()).
 								FontSize(design.TextSM).
 								TextColor(design.ColorForeground()).
 								Placeholder("Search or create #tag…").
-								PlaceholderColor(design.ColorPlaceholder()).
+								PlaceholderColor(design.ColorFieldPlaceholder()).
 								CaretColor(theme.Caret()).
 								SelectionColor(theme.Selection()).
 								FocusRing(false)
+							if cs.multiSelectQuery != "" {
+								design.FieldClearButton(c, "col-tag-search-clear", "Clear", func() {
+									cs.multiSelectQuery = ""
+									cs.multiSelectActiveIdx = 0
+									in.Focus()
+								})
+							}
 							if cs.multiSelectFocus {
 								in.Focus()
 								cs.multiSelectFocus = false
@@ -9700,19 +9748,29 @@ func (a *App) renderMultiSelectCellPopover(
 
 					design.NewField("ms-search-in").
 						Size(design.FieldSm).
+						LeadingIcon("search").
+						PaddingRight(7).
 						Render(c, func(c *ui.Context) {
 							in := ui.TextInputBase(c.Key("ms-search-in:input"), &cs.multiSelectQuery).
 								Label("Search or create option…").
 								Grow(1).
+								FillHeight().
 								MinWidth(0).
 								Font(theme.UIFamily()).
 								FontSize(design.TextSM).
 								TextColor(design.ColorForeground()).
 								Placeholder("Search or create option…").
-								PlaceholderColor(design.ColorPlaceholder()).
+								PlaceholderColor(design.ColorFieldPlaceholder()).
 								CaretColor(theme.Caret()).
 								SelectionColor(theme.Selection()).
 								FocusRing(false)
+							if cs.multiSelectQuery != "" {
+								design.FieldClearButton(c, "ms-search-clear", "Clear", func() {
+									cs.multiSelectQuery = ""
+									cs.multiSelectActiveIdx = 0
+									in.Focus()
+								})
+							}
 							if cs.multiSelectFocus {
 								in.Focus()
 								cs.multiSelectFocus = false
@@ -10073,41 +10131,43 @@ func (a *App) renderDatePickerPopover(
 								in := ui.TextInputBase(c.Key("dp-text-input:input"), &cs.datePickerDraft).
 									Label("Date input").
 									Grow(1).
+									FillHeight().
 									MinWidth(0).
 									Font(theme.MonoFamily()).
 									FontSize(design.TextXS).
 									TextColor(design.ColorForeground()).
 									Placeholder("YYYY-MM-DD").
-									PlaceholderColor(design.ColorPlaceholder()).
+									PlaceholderColor(design.ColorFieldPlaceholder()).
 									CaretColor(theme.Caret()).
 									SelectionColor(theme.Selection()).
-									FocusRing(false)
+									FocusRing(false).
+									OnTextKey(func(k ui.TextKey) bool {
+										if kind == "cell" && k.Key == ui.KeyTab && k.Mods&^ui.Shift == 0 {
+											cs.datePickerDraft = k.Text()
+											if trimmed := strings.TrimSpace(cs.datePickerDraft); trimmed != "" {
+												if t, ok := parseISODate(trimmed); ok {
+													for i := range props {
+														if props[i].ID == propOrRuleID {
+															a.saveCollectionCellValue(rowID, props[i], t.Format("2006-01-02"), false)
+															break
+														}
+													}
+												}
+											}
+											delta := 1
+											if k.Mods&ui.Shift != 0 {
+												delta = -1
+											}
+											if a.stepCollectionTableCellFromPopover(db.ID, rowID, propOrRuleID, delta) {
+												return true
+											}
+										}
+										return false
+									})
 								if cs.datePickerFocusInput {
 									in.Focus()
 									cs.datePickerFocusInput = false
 								}
-								in.HandleInput(func(ev ui.InputEvent) bool {
-									if kind == "cell" && ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyTab && ev.Mods&^ui.Shift == 0 {
-										if trimmed := strings.TrimSpace(cs.datePickerDraft); trimmed != "" {
-											if t, ok := parseISODate(trimmed); ok {
-												for i := range props {
-													if props[i].ID == propOrRuleID {
-														a.saveCollectionCellValue(rowID, props[i], t.Format("2006-01-02"), false)
-														break
-													}
-												}
-											}
-										}
-										delta := 1
-										if ev.Mods&ui.Shift != 0 {
-											delta = -1
-										}
-										if a.stepCollectionTableCellFromPopover(db.ID, rowID, propOrRuleID, delta) {
-											return true
-										}
-									}
-									return false
-								})
 								if cs.datePickerDraft != prevDraft {
 									if t, ok := parseISODate(cs.datePickerDraft); ok {
 										cs.datePickerYear = t.Year()
@@ -10480,11 +10540,10 @@ func (a *App) renderCollectionFilterPopover(
 										Width(116).Shrink(0).Height(28).
 										Padding(0, 7).
 										Radius(design.SurfaceRadiusControl()).
-										Background(design.ColorSurfaceSubtle()).
-										Border(1, design.ColorInput()).
 										Row().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(4).
 										FocusRing(false).
 										Cursor(ui.CursorPointer).
+										Transition(design.WithMotion(c, design.TransitionColors())).
 										OnClick(func() {
 											if fieldOpen {
 												cs.filterSubPickerRuleID = ""
@@ -10495,9 +10554,7 @@ func (a *App) renderCollectionFilterPopover(
 											}
 											a.st.Invalidate()
 										})
-									if fBtn.Hovered() || fieldOpen {
-										fBtn.Background(design.ColorWashHover())
-									}
+									design.ApplyFieldSurface(fBtn, fBtn.Hovered(), fieldOpen, false)
 									fBtn.Children(func() {
 										ui.Row(c).AlignItems(ui.Center).Gap(5).Shrink(1).MinWidth(0).Children(func() {
 											design.Icon(c, fm.Icon, 12, design.ColorMutedForeground())
@@ -10522,11 +10579,10 @@ func (a *App) renderCollectionFilterPopover(
 										Height(28).
 										Padding(0, 7).
 										Radius(design.SurfaceRadiusControl()).
-										Background(design.ColorSurfaceSubtle()).
-										Border(1, design.ColorInput()).
 										Row().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(4).
 										FocusRing(false).
 										Cursor(ui.CursorPointer).
+										Transition(design.WithMotion(c, design.TransitionColors())).
 										OnClick(func() {
 											if opOpen {
 												cs.filterSubPickerRuleID = ""
@@ -10542,9 +10598,7 @@ func (a *App) renderCollectionFilterPopover(
 									} else {
 										oBtn.Grow(1).MinWidth(0)
 									}
-									if oBtn.Hovered() || opOpen {
-										oBtn.Background(design.ColorWashHover())
-									}
+									design.ApplyFieldSurface(oBtn, oBtn.Hovered(), opOpen, false)
 									oBtn.Children(func() {
 										ui.Text(c, opLbl).
 											Font(theme.UIFamily()).
@@ -10574,8 +10628,6 @@ func (a *App) renderCollectionFilterPopover(
 												Grow(1).MinWidth(0).Height(28).
 												Padding(0, 7).
 												Radius(design.SurfaceRadiusControl()).
-												Background(design.ColorSurfaceSubtle()).
-												Border(1, design.ColorInput()).
 												Row().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(4).
 												FocusRing(false).
 												Cursor(ui.CursorPointer).
@@ -10590,9 +10642,7 @@ func (a *App) renderCollectionFilterPopover(
 													}
 													a.st.Invalidate()
 												})
-											if valBtn.Hovered() || optOpen {
-												valBtn.Background(design.ColorWashHover())
-											}
+											design.ApplyFieldSurface(valBtn, valBtn.Hovered(), optOpen, false)
 											valBtn.Children(func() {
 												if selTag != "" {
 													a.renderCollectionGlobalTagPill(c, snap, selTag)
@@ -10618,11 +10668,10 @@ func (a *App) renderCollectionFilterPopover(
 												Grow(1).MinWidth(0).Height(28).
 												Padding(0, 7).
 												Radius(design.SurfaceRadiusControl()).
-												Background(design.ColorSurfaceSubtle()).
-												Border(1, design.ColorInput()).
 												Row().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(4).
 												FocusRing(false).
 												Cursor(ui.CursorPointer).
+												Transition(design.WithMotion(c, design.TransitionColors())).
 												OnClick(func() {
 													if optOpen {
 														cs.filterSubPickerRuleID = ""
@@ -10633,9 +10682,7 @@ func (a *App) renderCollectionFilterPopover(
 													}
 													a.st.Invalidate()
 												})
-											if valBtn.Hovered() || optOpen {
-												valBtn.Background(design.ColorWashHover())
-											}
+											design.ApplyFieldSurface(valBtn, valBtn.Hovered(), optOpen, false)
 											valBtn.Children(func() {
 												if selLbl != "" {
 													renderSemanticPill(c, selLbl, selCol)
@@ -10660,19 +10707,16 @@ func (a *App) renderCollectionFilterPopover(
 												Grow(1).MinWidth(0).Height(28).
 												Padding(0, 7).
 												Radius(design.SurfaceRadiusControl()).
-												Background(design.ColorSurfaceSubtle()).
-												Border(1, design.ColorInput()).
 												Row().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(4).
 												FocusRing(false).
 												Cursor(ui.CursorPointer).
+												Transition(design.WithMotion(c, design.TransitionColors())).
 												OnClick(func() {
 													cs.filterSubPickerRuleID = ""
 													cs.filterSubPickerKind = ""
 													a.openDatePickerPopover("filter", db.ID, "", rule.ID, activeView.ID, rule.Value, dateValBtn.Bounds())
 												})
-											if dateValBtn.Hovered() || dpActive {
-												dateValBtn.Background(design.ColorWashHover())
-											}
+											design.ApplyFieldSurface(dateValBtn, dateValBtn.Hovered(), dpActive, false)
 											dateValBtn.Children(func() {
 												ui.Row(c).AlignItems(ui.Center).Gap(5).Shrink(1).MinWidth(0).Children(func() {
 													design.Icon(c, "calendar", 11.5, design.ColorMutedForeground())
@@ -10699,21 +10743,24 @@ func (a *App) renderCollectionFilterPopover(
 											if fm.Kind == "number" {
 												ph = "0"
 											}
+											var fltIn ui.Element
 											valField := design.NewField("flt-val-" + rule.ID).
 												Size(design.FieldSm)
-											valField.Render(c, func(c *ui.Context) {
+											valFieldEl := valField.Render(c, func(c *ui.Context) {
 												in := ui.TextInputBase(c.Key("flt-val-in-"+rule.ID), &val).
 													Label("Filter value for " + fm.Name + suffix).
 													Grow(1).
+													FillHeight().
 													MinWidth(0).
 													Font(theme.UIFamily()).
 													FontSize(design.TextXS).
 													TextColor(design.ColorForeground()).
 													Placeholder(ph).
-													PlaceholderColor(design.ColorPlaceholder()).
+													PlaceholderColor(design.ColorFieldPlaceholder()).
 													CaretColor(theme.Caret()).
 													SelectionColor(theme.Selection()).
 													FocusRing(false)
+												fltIn = in
 												if cs.filterFocusRuleID == rule.ID {
 													in.Focus()
 													cs.filterFocusRuleID = ""
@@ -10733,6 +10780,7 @@ func (a *App) renderCollectionFilterPopover(
 													}
 												}
 											}).Grow(1).MinWidth(0)
+											design.AttachFieldFocus(valFieldEl, fltIn)
 										}
 									}
 
@@ -11103,11 +11151,10 @@ func (a *App) renderCollectionSortPopover(
 										Grow(1).MinWidth(0).Height(28).
 										Padding(0, 8).
 										Radius(design.SurfaceRadiusControl()).
-										Background(design.ColorSurfaceSubtle()).
-										Border(1, design.ColorInput()).
 										Row().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(5).
 										FocusRing(false).
 										Cursor(ui.CursorPointer).
+										Transition(design.WithMotion(c, design.TransitionColors())).
 										OnClick(func() {
 											if fieldOpen {
 												cs.sortSubPickerIdx = -1
@@ -11116,9 +11163,7 @@ func (a *App) renderCollectionSortPopover(
 											}
 											a.st.Invalidate()
 										})
-									if fBtn.Hovered() || fieldOpen {
-										fBtn.Background(design.ColorWashHover())
-									}
+									design.ApplyFieldSurface(fBtn, fBtn.Hovered(), fieldOpen, false)
 									fBtn.Children(func() {
 										ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(1).MinWidth(0).Children(func() {
 											design.Icon(c, fm.Icon, 12.5, design.ColorMutedForeground())
@@ -11138,11 +11183,10 @@ func (a *App) renderCollectionSortPopover(
 										Width(108).Shrink(0).Height(28).
 										Padding(0, 8).
 										Radius(design.SurfaceRadiusControl()).
-										Background(design.ColorSurfaceSubtle()).
-										Border(1, design.ColorInput()).
 										Row().Center().
 										FocusRing(false).
 										Cursor(ui.CursorPointer).
+										Transition(design.WithMotion(c, design.TransitionColors())).
 										OnClick(func() {
 											next := append([]viewSortRule(nil), sortRules...)
 											if ruleIdx >= 0 && ruleIdx < len(next) {
@@ -11154,9 +11198,7 @@ func (a *App) renderCollectionSortPopover(
 												a.saveViewSortRules(db, activeView, next)
 											}
 										})
-									if dBtn.Hovered() {
-										dBtn.Background(design.ColorWashHover())
-									}
+									design.ApplyFieldSurface(dBtn, dBtn.Hovered(), false, false)
 									dBtn.Children(func() {
 										ui.Text(c, dirTxt).
 											Font(theme.UIFamily()).

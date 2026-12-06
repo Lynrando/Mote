@@ -1641,18 +1641,20 @@ func (a *App) renderSidebarInlineRenameInput(c *ui.Context, id string) {
 			inp = ui.TextInputBase(c.Key(id+":input"), &a.inlineRenameText).
 				Label("Enter name…").
 				Grow(1).
+				FillHeight().
 				MinWidth(0).
 				Font(theme.UIFamily()).
 				FontSize(g.Text).
 				TextColor(design.ColorForeground()).
 				Placeholder("Enter name…").
-				PlaceholderColor(design.ColorPlaceholder()).
+				PlaceholderColor(design.ColorFieldPlaceholder()).
 				CaretColor(theme.Caret()).
 				SelectionColor(theme.Selection()).
 				FocusRing(false).
 				OnTextKey(func(k ui.TextKey) bool {
 					if k.Key == ui.KeyEscape {
 						canceled = true
+						k.SetText("")
 						a.cancelInlineRename()
 						return true
 					}
@@ -1662,11 +1664,13 @@ func (a *App) renderSidebarInlineRenameInput(c *ui.Context, id string) {
 					submitted = true
 					a.commitInlineRename()
 				})
+			inp.Bind(&a.inlineRenameHandle)
 			if wantFocus {
-				inp.Focus()
+				design.FocusSelectAll(c, &a.inlineRenameHandle, inp)
 			}
 		})
 	fieldEl.Grow(1).MinWidth(40).Height(24)
+	design.AttachFieldFocus(fieldEl, inp)
 	if !canceled && !submitted {
 		if inp.Shortcut(0, ui.KeyEscape) {
 			a.cancelInlineRename()

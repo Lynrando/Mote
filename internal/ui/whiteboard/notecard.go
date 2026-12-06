@@ -546,24 +546,25 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 					if cv.editingCardTitleElID == elID && !readOnly && !locked {
 						wantFocus := cv.cardTitleFocus
 						cv.cardTitleFocus = false
-						inp := ui.TextInput(c.Key("nc-title-inp-"+elID), &cv.cardTitleDraft).
+						inp := ui.TextInputBase(c.Key("nc-title-inp-"+elID), &cv.cardTitleDraft).
 							Label("Note card title").
 							Grow(1).
 							MinWidth(40).
 							Height(22).
 							Padding(0, 4).
 							Radius(4).
-							Background(design.ColorField()).
-							Border(1, design.ColorRing()).
 							Font(theme.UIFamily()).
 							FontSize(13).
 							FontWeight(600).
 							TextColor(design.ColorForeground()).
 							CaretColor(theme.Caret()).
 							SelectionColor(theme.Selection()).
-							FocusRing(false)
+							FocusRing(false).
+							Transition(design.WithMotion(c, design.TransitionColors()))
+						design.ApplyFieldSurface(inp, inp.Hovered(), inp.Focused(), false)
+						inp.Bind(&cv.cardTitleHandle)
 						if wantFocus {
-							inp.Focus()
+							design.FocusSelectAll(c, &cv.cardTitleHandle, inp)
 						}
 						if inp.Shortcut(0, ui.KeyEscape) {
 							cv.cancelNoteCardTitleEdit()
@@ -579,7 +580,7 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 							Height(22).
 							Padding(0, 4).
 							Radius(4).
-							Border(1, ui.Color{}).
+							Border(0.75, ui.Color{}).
 							Row().
 							Justify(ui.Start).
 							AlignItems(ui.Center).

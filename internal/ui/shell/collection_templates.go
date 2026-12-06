@@ -1758,6 +1758,7 @@ func (a *App) renderTemplateSidePeek(
 											}
 											patMentionHandled = true
 											applyPatMention(mentionMatches[idx].token)
+											k.SetText(cs.tplEditTitlePattern)
 											return true
 										case ui.KeyEscape:
 											cs.tplPatMentionOpen = false
@@ -2054,18 +2055,18 @@ func (a *App) renderTemplateTagsRow(c *ui.Context, dbID, tplID string) {
 					Height(22).
 					Padding(0, 8).
 					Radius(design.RadiusPill).
-					Background(design.ColorField()).
-					Border(0.75, design.ColorRing()).
 					Font(theme.UIFamily()).
 					FontSize(11).
 					TextColor(design.ColorForeground()).
 					Placeholder("Tag name…").
-					PlaceholderColor(design.ColorPlaceholder()).
+					PlaceholderColor(design.ColorFieldPlaceholder()).
 					CaretColor(theme.Caret()).
 					SelectionColor(theme.Selection()).
 					FocusRing(false).
+					Transition(design.WithMotion(c, design.TransitionColors())).
 					OnTextKey(func(k ui.TextKey) bool {
 						if k.Key == ui.KeyEscape {
+							k.SetText("")
 							cs.tplEditTagDraft = ""
 							cs.tplEditTagAdding = false
 							cs.tplEditTagFocus = false
@@ -2074,6 +2075,7 @@ func (a *App) renderTemplateTagsRow(c *ui.Context, dbID, tplID string) {
 						}
 						return false
 					})
+				design.ApplyFieldSurface(inp, inp.Hovered(), inp.Focused(), false)
 				if cs.tplEditTagFocus {
 					inp.Focus()
 					cs.tplEditTagFocus = false
@@ -2519,19 +2521,22 @@ func (a *App) renderTemplatePropertiesList(
 					default:
 						editKey := prefix + ":" + rowKey
 						if cs.editingRowID == editKey && cs.editingPropID == prop.ID {
-							ui.Row(c).Key(prefix+"-inp-wrap-"+tplID+"-"+prop.ID).
+							wrapRow := ui.Row(c).Key(prefix+"-inp-wrap-"+tplID+"-"+prop.ID).
 								Grow(1).Shrink(1).MinWidth(0).Height(26).Padding(0, 6).Radius(6).
 								AlignItems(ui.Center).
-								Background(design.ColorField()).
-								Border(1, design.ColorRing()).
-								Children(func() {
+								Cursor(ui.CursorText).
+								Transition(design.WithMotion(c, design.TransitionColors()))
+							design.ApplyFieldSurface(wrapRow, wrapRow.Hovered(), true, false)
+							var wrapInp ui.Element
+							wrapRow.Children(func() {
 									inp := ui.TextInputBase(c.Key(prefix+"-inp-"+tplID+"-"+prop.ID), &cs.editingText).
-										Grow(1).MinWidth(0).
+										Grow(1).FillHeight().MinWidth(0).
 										Font(theme.UIFamily()).FontSize(design.TextXS).
 										TextColor(design.ColorForeground()).
-										Placeholder(placeholderForPropType(prop.Type)).PlaceholderColor(design.ColorPlaceholder()).
+										Placeholder(placeholderForPropType(prop.Type)).PlaceholderColor(design.ColorFieldPlaceholder()).
 										CaretColor(theme.Caret()).SelectionColor(theme.Selection()).
 										FocusRing(false)
+									wrapInp = inp
 									if cs.editingFocus {
 										inp.Focus()
 										cs.editingFocus = false
@@ -2546,6 +2551,7 @@ func (a *App) renderTemplatePropertiesList(
 										cs.editingPropID = ""
 									}
 								})
+							design.AttachFieldFocus(wrapRow, wrapInp)
 						} else {
 							vBtn := ui.ButtonBase(c.Key(prefix+"-val-"+tplID+"-"+prop.ID)).
 								Label("Template property: "+prop.Name).

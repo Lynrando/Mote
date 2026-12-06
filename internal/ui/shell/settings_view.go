@@ -559,6 +559,7 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 	st.syncDirFocus = false
 	authSnap := st.syncAuth
 	st.syncAuth.focusInput = false
+	st.syncAuth.focusConfirm = false
 	moreOpen := st.syncMoreMenuOpen
 	moreIdx := st.syncMoreMenuIdx
 	moreRect := st.syncMoreMenuRect
@@ -1157,13 +1158,16 @@ func (a *App) renderSettingsSyncSetupPanel(c *ui.Context, st *settingsViewState,
 		Gap(8).
 		Children(func() {
 			renderSyncSetupBody(c, syncSetupCallbacks{
-				keyPrefix:   "settings-sync",
-				targetDir:   snap.pendingDir,
-				passDraft:   snap.passDraft,
-				confirmDraft: snap.confirmDraft,
-				errText:     snap.errText,
-				autoFocus:   snap.focusInput,
-				innerRadius: innerR,
+				keyPrefix:        "settings-sync",
+				targetDir:        snap.pendingDir,
+				passDraft:        snap.passDraft,
+				confirmDraft:     snap.confirmDraft,
+				errText:          snap.errText,
+				autoFocus:        snap.focusInput,
+				autoFocusConfirm: snap.focusConfirm,
+				showPass:         snap.showPass,
+				showConfirm:      snap.showConfirm,
+				innerRadius:      innerR,
 				onPassChange: func(v string) {
 					settingsStateMu.Lock()
 					st.syncAuth.passDraft = v
@@ -1175,6 +1179,24 @@ func (a *App) renderSettingsSyncSetupPanel(c *ui.Context, st *settingsViewState,
 					st.syncAuth.confirmDraft = v
 					st.syncAuth.errText = ""
 					settingsStateMu.Unlock()
+				},
+				onTogglePass: func(show bool) {
+					settingsStateMu.Lock()
+					st.syncAuth.showPass = show
+					settingsStateMu.Unlock()
+					a.st.Invalidate()
+				},
+				onToggleConfirm: func(show bool) {
+					settingsStateMu.Lock()
+					st.syncAuth.showConfirm = show
+					settingsStateMu.Unlock()
+					a.st.Invalidate()
+				},
+				onPassSubmit: func() {
+					settingsStateMu.Lock()
+					st.syncAuth.focusConfirm = true
+					settingsStateMu.Unlock()
+					a.st.Invalidate()
 				},
 				onSubmit: func() { a.submitSettingsSyncSetup(st) },
 				onCancel: func() { a.cancelSettingsInlineEdit() },
@@ -1198,6 +1220,7 @@ func (a *App) renderSettingsSyncUnlockPanel(c *ui.Context, st *settingsViewState
 				credDraft:   snap.passDraft,
 				errText:     snap.errText,
 				autoFocus:   snap.focusInput,
+				showCred:    snap.showPass,
 				showCancel:  isSwitching,
 				innerRadius: innerR,
 				onChange: func(v string) {
@@ -1205,6 +1228,12 @@ func (a *App) renderSettingsSyncUnlockPanel(c *ui.Context, st *settingsViewState
 					st.syncAuth.passDraft = v
 					st.syncAuth.errText = ""
 					settingsStateMu.Unlock()
+				},
+				onToggleCred: func(show bool) {
+					settingsStateMu.Lock()
+					st.syncAuth.showPass = show
+					settingsStateMu.Unlock()
+					a.st.Invalidate()
 				},
 				onSubmit: func() { a.submitSettingsSyncUnlock(st, isSwitching) },
 				onCancel: func() { a.cancelSettingsInlineEdit() },
@@ -1235,11 +1264,23 @@ func (a *App) renderSettingsSyncChangePassPanel(c *ui.Context, st *settingsViewS
 					TextColor(design.ColorForeground())
 			})
 
+			showPass := snap.showPass
+			showConfirm := snap.showConfirm
+			passInvalid := snap.errText != ""
+			confirmInvalid := snap.errText != "" && (strings.Contains(strings.ToLower(snap.errText), "match") || passConfirm != "")
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Box(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 					design.TextField(c, "settings-sync-newpass-input", &passDraft, "New passphrase (8+ characters)",
 						design.WithFieldSize(design.FieldSm),
 						design.WithFieldPassword(true),
+						design.WithPasswordVisible(&showPass),
+						design.WithOnPasswordToggle(func(show bool) {
+							settingsStateMu.Lock()
+							st.syncAuth.showPass = show
+							settingsStateMu.Unlock()
+							a.st.Invalidate()
+						}),
+						design.WithFieldInvalid(passInvalid),
 						design.WithAutoFocus(snap.focusInput),
 						design.WithFieldRadius(innerR),
 						design.WithOnChange(func(v string) {
@@ -1248,12 +1289,30 @@ func (a *App) renderSettingsSyncChangePassPanel(c *ui.Context, st *settingsViewS
 							st.syncAuth.errText = ""
 							settingsStateMu.Unlock()
 						}),
+						design.WithOnSubmit(func(v string) {
+							if v == "" {
+								return
+							}
+							settingsStateMu.Lock()
+							st.syncAuth.focusConfirm = true
+							settingsStateMu.Unlock()
+							a.st.Invalidate()
+						}),
 					)
 				})
 				ui.Box(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 					design.TextField(c, "settings-sync-newpass-confirm", &passConfirm, "Confirm new passphrase",
 						design.WithFieldSize(design.FieldSm),
 						design.WithFieldPassword(true),
+						design.WithPasswordVisible(&showConfirm),
+						design.WithOnPasswordToggle(func(show bool) {
+							settingsStateMu.Lock()
+							st.syncAuth.showConfirm = show
+							settingsStateMu.Unlock()
+							a.st.Invalidate()
+						}),
+						design.WithFieldInvalid(confirmInvalid),
+						design.WithAutoFocus(snap.focusConfirm),
 						design.WithFieldRadius(innerR),
 						design.WithOnChange(func(v string) {
 							settingsStateMu.Lock()
@@ -1972,7 +2031,6 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 								Center().
 								Gap(4).
 								Background(design.ColorBrandAccentSoft()).
-								Border(1, design.ColorBrandAccent()).
 								FocusRing(false).
 								Cursor(ui.CursorPointer).
 								Transition(design.WithMotion(c, design.TransitionColors())).
@@ -1984,9 +2042,7 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 									settingsStateMu.Unlock()
 									a.st.Invalidate()
 								})
-							design.ApplyShadows(hkEl, []design.ShadowSpec{
-								design.ShadowRing(design.Alpha(design.ColorBrandAccent(), 0.25), 2.5),
-							})
+							design.ApplyFieldEdge(hkEl, false, true, false)
 							hkEl.Children(func() {
 								ui.Text(c, "Press shortcut…").
 									SingleLine().
@@ -2021,14 +2077,7 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 									settingsStateMu.Unlock()
 									a.st.Invalidate()
 								})
-							bgCol := design.ColorField()
-							borderCol := design.ColorBorder()
-							if hkEl.Hovered() {
-								bgCol = design.ColorWashHover()
-								borderCol = design.Alpha(design.ColorBrandAccent(), 0.55)
-							}
-							hkEl.Background(bgCol).Border(0.75, borderCol)
-							design.ApplyShadows(hkEl, design.ShadowXs())
+							design.ApplyFieldSurface(hkEl, hkEl.Hovered(), false, false)
 							hkEl.Children(func() {
 								renderShortcutKeyGroups(c, entry.keyGroups)
 							})

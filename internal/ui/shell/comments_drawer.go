@@ -554,10 +554,10 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 					FillWidth().
 					Padding(8, 10).
 					Radius(8).
-					Background(design.ColorSurfaceSubtle()).
-					Border(1, design.ColorBorder()).
 					Gap(8).
-					AlignItems(ui.End)
+					AlignItems(ui.End).
+					Transition(design.WithMotion(c, design.TransitionColors()))
+				design.ApplyFieldSurface(composerRow, composerRow.Hovered(), composerRow.FocusWithin(), false)
 				composerRow.Children(func() {
 					shellAuthorAvatar(c, "You", 22)
 					ui.Box(c).Grow(1).MinWidth(0).Children(func() {
@@ -569,19 +569,23 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 							FixedLineHeight(19).
 							TextColor(design.ColorForeground()).
 							Placeholder("Add a comment…").
-							PlaceholderColor(design.ColorPlaceholder()).
+							PlaceholderColor(design.ColorFieldPlaceholder()).
 							CaretColor(theme.Caret()).
 							SelectionColor(theme.Selection()).
 							FocusRing(false).
 							Label("Add a page comment").
 							OnTextKey(func(k ui.TextKey) bool {
 								if k.Key == ui.KeyEscape {
+									k.SetText("")
 									closePageComposer()
 									return true
 								}
 								if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
 									a.pageCommentDraft = k.Text()
 									submitPageComment()
+									if a.pageCommentDraft == "" {
+										k.SetText("")
+									}
 									return true
 								}
 								return false
@@ -770,12 +774,16 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 						Label("Reply").
 						OnTextKey(func(k ui.TextKey) bool {
 							if k.Key == ui.KeyEscape {
+								k.SetText("")
 								closeReply()
 								return true
 							}
 							if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
 								a.pageReplyDraft = k.Text()
 								submitReply()
+								if a.pageReplyDraft == "" {
+									k.SetText("")
+								}
 								return true
 							}
 							return false
@@ -916,6 +924,9 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 									if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
 										a.drawerNewCommentDraft = k.Text()
 										submitDrawerPageComment()
+										if a.drawerNewCommentDraft == "" {
+											k.SetText("")
+										}
 										return true
 									}
 									return false
@@ -1075,9 +1086,7 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) bool
 								FillWidth().
 								Height(editH).
 								Padding(4, 6).
-								Radius(5).
-								Background(design.ColorField()).
-								Border(1, design.ColorRing()).
+								Radius(6).
 								Font(theme.UIFamily()).
 								FontSize(12.5).
 								FixedLineHeight(17).
@@ -1085,9 +1094,11 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) bool
 								CaretColor(theme.Caret()).
 								SelectionColor(theme.Selection()).
 								FocusRing(false).
+								Transition(design.WithMotion(c, design.TransitionColors())).
 								Label("Edit comment").
 								OnTextKey(func(k ui.TextKey) bool {
 									if k.Key == ui.KeyEscape {
+										k.SetText("")
 										a.drawerEditMsgID = ""
 										a.drawerEditMsgDraft = ""
 										a.st.Invalidate()
@@ -1097,6 +1108,7 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) bool
 										a.drawerEditMsgDraft = k.Text()
 										if strings.TrimSpace(a.drawerEditMsgDraft) != "" {
 											_, _ = a.editCommentMessage(m.ID, a.drawerEditMsgDraft)
+											k.SetText("")
 											a.drawerEditMsgID = ""
 											a.drawerEditMsgDraft = ""
 										}
@@ -1104,6 +1116,7 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) bool
 									}
 									return false
 								})
+							design.ApplyFieldSurface(ta, ta.Hovered(), ta.Focused(), false)
 							design.ApplyScrollbar(ta, 0)
 							if a.drawerEditMsgFocus {
 								ta.Focus()
@@ -1210,6 +1223,9 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) bool
 								if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
 									*draftPtr = k.Text()
 									submitReply()
+									if *draftPtr == "" {
+										k.SetText("")
+									}
 									return true
 								}
 								return false

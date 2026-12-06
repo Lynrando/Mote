@@ -676,7 +676,11 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 					a.searchFocus = false
 					design.TextField(c, "search-input", &a.searchQuery, "Search notes, collections, canvases, folders, or commands…",
 						design.WithLeadingIcon("search"),
+						design.WithClearable(true),
+						design.WithClearTooltip("Clear search"),
+						design.WithFieldHandle(&a.searchInputHandle),
 						design.WithAutoFocus(wantFocus),
+						design.WithSelectAll(true),
 						design.WithOnSubmit(func(string) { runSelected() }),
 					)
 					if a.searchQuery != prevQ {

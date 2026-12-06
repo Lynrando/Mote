@@ -553,11 +553,11 @@ func (a *App) renderNoteTagsInlineItems(
 			Height(22).
 			Padding(0, 8, 0, 7).
 			Radius(design.RadiusPill).
-			Background(design.ColorSurfaceSubtle()).
-			Border(0.5, design.ColorRing()).
 			AlignItems(ui.Center).
 			Gap(3).
-			Shrink(0)
+			Shrink(0).
+			Cursor(ui.CursorText)
+		design.ApplyFieldSurface(editorPill, editorPill.Hovered(), true, false)
 
 		editorPill.Children(func() {
 			design.Icon(c, "hash", 11, design.ColorMutedForeground())
