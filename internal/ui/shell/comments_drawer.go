@@ -62,6 +62,9 @@ func (a *App) CloseCommentsDrawer() {
 	a.commentsDrawerOpen = false
 	a.activeCommentThreadID = ""
 	a.hoveredDrawerCommentID = ""
+	a.drawerEditMsgID = ""
+	a.drawerEditMsgDraft = ""
+	a.drawerEditMsgFocus = false
 	a.st.Invalidate()
 }
 
@@ -591,6 +594,9 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 								return false
 							})
 						design.ApplyScrollbar(ta, 0)
+						if ta.Shortcut(0, ui.KeyEscape) {
+							closePageComposer()
+						}
 						if a.pageCommentFocus {
 							ta.Focus()
 							a.pageCommentFocus = false
@@ -789,6 +795,9 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 							return false
 						})
 					design.ApplyScrollbar(ta, 0)
+					if ta.Shortcut(0, ui.KeyEscape) {
+						closeReply()
+					}
 					if a.pageReplyFocus {
 						ta.Focus()
 						a.pageReplyFocus = false
@@ -1107,10 +1116,11 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) bool
 									if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
 										a.drawerEditMsgDraft = k.Text()
 										if strings.TrimSpace(a.drawerEditMsgDraft) != "" {
-											_, _ = a.editCommentMessage(m.ID, a.drawerEditMsgDraft)
-											k.SetText("")
-											a.drawerEditMsgID = ""
-											a.drawerEditMsgDraft = ""
+											if _, err := a.editCommentMessage(m.ID, a.drawerEditMsgDraft); err == nil {
+												k.SetText("")
+												a.drawerEditMsgID = ""
+												a.drawerEditMsgDraft = ""
+											}
 										}
 										return true
 									}
@@ -1118,6 +1128,11 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) bool
 								})
 							design.ApplyFieldSurface(ta, ta.Hovered(), ta.Focused(), false)
 							design.ApplyScrollbar(ta, 0)
+							if ta.Shortcut(0, ui.KeyEscape) {
+								a.drawerEditMsgID = ""
+								a.drawerEditMsgDraft = ""
+								a.st.Invalidate()
+							}
 							if a.drawerEditMsgFocus {
 								ta.Focus()
 								a.drawerEditMsgFocus = false
@@ -1125,17 +1140,19 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) bool
 							if ta.FocusLeft() {
 								editBlur = true
 							}
+							canSaveEdit := strings.TrimSpace(a.drawerEditMsgDraft) != ""
 							ui.Row(c).FillWidth().Justify(ui.End).Gap(4).Children(func() {
 								design.GhostButton("drawer-msg-cancel-" + m.ID).Size(design.ButtonXs).Label("Cancel").OnClick(func() {
 									a.drawerEditMsgID = ""
 									a.drawerEditMsgDraft = ""
 									a.st.Invalidate()
 								}).Render(c)
-								design.PrimaryButton("drawer-msg-save-" + m.ID).Size(design.ButtonXs).Label("Save").OnClick(func() {
+								design.PrimaryButton("drawer-msg-save-" + m.ID).Size(design.ButtonXs).Label("Save").Disabled(!canSaveEdit).OnClick(func() {
 									if strings.TrimSpace(a.drawerEditMsgDraft) != "" {
-										_, _ = a.editCommentMessage(m.ID, a.drawerEditMsgDraft)
-										a.drawerEditMsgID = ""
-										a.drawerEditMsgDraft = ""
+										if _, err := a.editCommentMessage(m.ID, a.drawerEditMsgDraft); err == nil {
+											a.drawerEditMsgID = ""
+											a.drawerEditMsgDraft = ""
+										}
 									}
 								}).Render(c)
 							})

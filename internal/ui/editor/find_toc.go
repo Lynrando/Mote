@@ -187,7 +187,7 @@ func (e *BlockEditor) recomputeFindMatches() {
 			byBlock[m.BlockID] = append(byBlock[m.BlockID], m)
 		}
 		e.find.matchesByBlock = byBlock
-		if e.find.Current >= len(matches) {
+		if e.find.Current < 0 || e.find.Current >= len(matches) {
 			e.find.Current = 0
 		}
 	}
@@ -223,7 +223,7 @@ func (e *BlockEditor) FindNavigate(delta int, props contracts.BlockEditorProps) 
 	e.scrollTargetBlockID = m.BlockID
 	e.pulseBlockID = m.BlockID
 	e.pulseStart = e.now()
-	if expanded {
+	if expanded && !props.ReadOnly {
 		e.emitChange(props)
 	}
 	e.invalidate()
@@ -232,18 +232,26 @@ func (e *BlockEditor) FindNavigate(delta int, props contracts.BlockEditorProps) 
 
 // ReplaceCurrentMatch replaces the active search match with e.find.replaceWith.
 func (e *BlockEditor) ReplaceCurrentMatch(props contracts.BlockEditorProps) bool {
-	if props.ReadOnly || len(e.find.matches) == 0 {
+	if props.ReadOnly || !e.find.open || e.find.query == "" {
 		return false
 	}
-	m := e.find.matches[clampInt(e.find.Current, 0, len(e.find.matches)-1)]
+	e.flushPendingEditsToHistory(true)
+	e.recomputeFindMatches()
+	if len(e.find.matches) == 0 {
+		return false
+	}
+	idx := clampInt(e.find.Current, 0, len(e.find.matches)-1)
+	e.find.Current = idx
+	m := e.find.matches[idx]
 	replaced := e.mutateStructural(props, func() bool {
 		e.doc.ExpandAncestorsOf(m.BlockID)
 		return e.replaceRuneRangeInBlock(m.BlockID, m.StartRune, m.EndRune, e.find.replaceWith)
 	})
 	if replaced {
-		e.recomputeFindMatches()
 		if len(e.find.matches) > 0 {
-			mNext := e.find.matches[clampInt(e.find.Current, 0, len(e.find.matches)-1)]
+			nextIdx := clampInt(e.find.Current, 0, len(e.find.matches)-1)
+			e.find.Current = nextIdx
+			mNext := e.find.matches[nextIdx]
 			e.doc.ExpandAncestorsOf(mNext.BlockID)
 			e.scrollTargetBlockID = mNext.BlockID
 		}
@@ -253,10 +261,14 @@ func (e *BlockEditor) ReplaceCurrentMatch(props contracts.BlockEditorProps) bool
 
 // ReplaceAllMatches replaces every search match across the document in a single undo step.
 func (e *BlockEditor) ReplaceAllMatches(props contracts.BlockEditorProps) int {
-	if props.ReadOnly || len(e.find.matches) == 0 {
+	if props.ReadOnly || !e.find.open || e.find.query == "" {
 		return 0
 	}
-	count := len(e.find.matches)
+	e.flushPendingEditsToHistory(true)
+	e.recomputeFindMatches()
+	if len(e.find.matches) == 0 {
+		return 0
+	}
 	byBlock := make(map[string][]FindMatch)
 	var blockOrder []string
 	for _, m := range e.find.matches {
@@ -265,6 +277,7 @@ func (e *BlockEditor) ReplaceAllMatches(props contracts.BlockEditorProps) int {
 		}
 		byBlock[m.BlockID] = append(byBlock[m.BlockID], m)
 	}
+	replacedCount := 0
 	e.mutateStructural(props, func() bool {
 		didAny := false
 		for _, blkID := range blockOrder {
@@ -272,14 +285,14 @@ func (e *BlockEditor) ReplaceAllMatches(props contracts.BlockEditorProps) int {
 			ms := byBlock[blkID]
 			for i := len(ms) - 1; i >= 0; i-- {
 				if e.replaceRuneRangeInBlock(blkID, ms[i].StartRune, ms[i].EndRune, e.find.replaceWith) {
+					replacedCount++
 					didAny = true
 				}
 			}
 		}
 		return didAny
 	})
-	e.recomputeFindMatches()
-	return count
+	return replacedCount
 }
 
 func (e *BlockEditor) replaceRuneRangeInBlock(blockID string, startRune, endRune int, replacement string) bool {
@@ -307,6 +320,10 @@ func (e *BlockEditor) replaceRuneRangeInBlock(blockID string, startRune, endRune
 		delete(e.codeStates, blk.ID)
 		return true
 	case "paragraph", "heading", "toggleHeadingSummary", "toggleBlockSummary":
+		totalRunes := utf8.RuneCountInString(InlinesDisplayPlainText(blk.Inlines))
+		if startRune < 0 || endRune > totalRunes || startRune > endRune {
+			return false
+		}
 		nextInlines, changed := replaceRuneRangeInInlines(blk.Inlines, startRune, endRune, replacement)
 		if !changed {
 			return false
@@ -454,8 +471,13 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 		return
 	}
 	ui.Overlay(c, func() {
+		rightOff := float32(16) + max(float32(0), props.RightOverlayWidth)
+		findW := float32(404)
+		if winW, _ := c.Size(); winW > 0 && rightOff+findW > winW-16 {
+			findW = max(280, winW-rightOff-16)
+		}
 		pop := design.NewPopover("find-box").
-			Width(404).
+			Width(findW).
 			Render(c, func(c *ui.Context) {
 				ui.Column(c).Padding(10, 12).Gap(0).Children(func() {
 					// Row 1: Find input + Aa / .* + counter + Prev/Next + Close
@@ -721,7 +743,7 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 		if props.Compact {
 			findTop = max(float32(10), e.rootBounds.Y+8)
 		}
-		pop.Absolute().Top(findTop).Right(16)
+		pop.Absolute().Top(findTop).Right(rightOff)
 		if pop.Shortcut(0, ui.KeyEnter) {
 			e.FindNavigate(1, props)
 		}
@@ -824,7 +846,13 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, rootEl ui.Element, props 
 		}
 
 		expanded := e.tocOpen || e.tocHoverSticky
-		if expanded && c.Shortcut(0, ui.KeyEscape) {
+		// Only claim window-level Esc when pinned (tocOpen) and no higher overlay is active,
+		// or for hover-only TOC when the editor is otherwise completely idle (no overlay, drawer,
+		// focused text input, or block selection) so passive hover never steals Esc from other layers.
+		canClaimEsc := (e.tocOpen && !e.hasNonTOCOverlay()) ||
+			(e.tocHoverSticky && !e.hasNonTOCOverlay() && props.RightOverlayWidth <= 0 &&
+				!c.FocusTakesText() && e.selectedBlockID == "" && len(e.selectedBlockIDs) == 0)
+		if expanded && canClaimEsc && c.Shortcut(0, ui.KeyEscape) {
 			e.tocOpen = false
 			e.tocHoverSticky = false
 			e.tocSuppressHover = true
@@ -932,7 +960,7 @@ func (e *BlockEditor) scrollToHeadingRef(ref HeadingRef, props contracts.BlockEd
 	e.scrollTargetBlockID = ref.BlockID
 	e.pulseBlockID = ref.BlockID
 	e.pulseStart = e.now()
-	if expanded {
+	if expanded && !props.ReadOnly {
 		e.emitChange(props)
 	}
 	e.invalidate()

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 
@@ -42,6 +41,7 @@ type settingsViewState struct {
 	hotkeyErr         string
 
 	syncDirDraft     string
+	syncDirErr       string
 	editingSyncDir   bool
 	syncDirFocus     bool
 	pickSyncDirFn    func() (string, error)
@@ -79,27 +79,35 @@ func (a *App) SetSettingsSyncDirPicker(fn func() (string, error)) {
 	settingsStateMu.Unlock()
 }
 
-// cancelSettingsInlineEdit cancels an active inline editor or shortcut recorder inside Settings
-// (for layered Esc dismissal so Esc exits the inline edit before closing Settings).
+// cancelSettingsInlineEdit cancels an active inline editor or shortcut recorder inside the
+// currently visible Settings tab (for layered Esc dismissal before closing Settings).
 func (a *App) cancelSettingsInlineEdit() bool {
+	sec := normalizeSettingsSectionKey(a.SettingsSection())
 	st := a.settingsUI()
 	settingsStateMu.Lock()
 	handled := false
-	if st.syncMoreMenuOpen {
-		st.syncMoreMenuOpen = false
-		handled = true
-	} else if st.syncAuth.Active() {
-		st.syncAuth.Reset()
-		handled = true
-	} else if st.editingSyncDir {
-		st.editingSyncDir = false
-		st.syncDirFocus = false
-		handled = true
-	} else if st.hotkeyRecording {
-		st.hotkeyRecording = false
-		st.hotkeyNeedFocus = false
-		st.hotkeyErr = ""
-		handled = true
+	switch sec {
+	case settingsSecAppear:
+		if st.syncMoreMenuOpen {
+			st.syncMoreMenuOpen = false
+			st.syncMoreMenuIdx = -1
+			handled = true
+		} else if st.syncAuth.Active() {
+			st.syncAuth.Reset()
+			handled = true
+		} else if st.editingSyncDir {
+			st.editingSyncDir = false
+			st.syncDirFocus = false
+			st.syncDirErr = ""
+			handled = true
+		}
+	case settingsSecShortcuts:
+		if st.hotkeyRecording {
+			st.hotkeyRecording = false
+			st.hotkeyNeedFocus = false
+			st.hotkeyErr = ""
+			handled = true
+		}
 	}
 	settingsStateMu.Unlock()
 	if handled && a.st != nil {
@@ -117,7 +125,9 @@ func (a *App) resetSettingsTransientUI() {
 	st.confirmEmptyTrash = false
 	st.editingSyncDir = false
 	st.syncDirFocus = false
+	st.syncDirErr = ""
 	st.syncMoreMenuOpen = false
+	st.syncMoreMenuIdx = -1
 	st.syncAuth.Reset()
 	settingsStateMu.Unlock()
 }
@@ -214,7 +224,7 @@ func (a *App) renderSettingsView(c *ui.Context) {
 	st := a.settingsUI()
 	sec := normalizeSettingsSectionKey(a.SettingsSection())
 
-	trashCount := len(snap.DeletedNotes) + len(snap.DeletedWhiteboards) + len(snap.DeletedFolders) + len(snap.DeletedDatabases)
+	trashCount := snap.TrashCount()
 	var deletedDocs []state.DocItem
 	if sec == settingsSecTrash {
 		deletedDocs = state.BuildDeletedUnifiedDocs(snap)
@@ -284,6 +294,12 @@ func (a *App) renderSettingsView(c *ui.Context) {
 												st.hotkeyRecording = false
 												st.hotkeyNeedFocus = false
 												st.hotkeyErr = ""
+												st.editingSyncDir = false
+												st.syncDirFocus = false
+												st.syncDirErr = ""
+												st.syncMoreMenuOpen = false
+												st.syncMoreMenuIdx = -1
+												st.syncAuth.Reset()
 												settingsStateMu.Unlock()
 												a.SetSettingsSection(t.key)
 											})
@@ -555,6 +571,7 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 	settingsStateMu.Lock()
 	editingDir := st.editingSyncDir
 	draftDir := st.syncDirDraft
+	syncDirErr := st.syncDirErr
 	focusDir := st.syncDirFocus
 	st.syncDirFocus = false
 	authSnap := st.syncAuth
@@ -685,7 +702,11 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 								OnClick(func() {
 									settingsStateMu.Lock()
 									st.syncMoreMenuOpen = !st.syncMoreMenuOpen
-									st.syncMoreMenuIdx = 0
+									if syncLocked {
+										st.syncMoreMenuIdx = -1
+									} else {
+										st.syncMoreMenuIdx = 0
+									}
 									settingsStateMu.Unlock()
 									a.st.Invalidate()
 								}).
@@ -769,45 +790,66 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 			}
 
 			if editingDir {
-				ui.Row(c).Key("settings-syncdir-inline").
+				ui.Column(c).Key("settings-syncdir-inline").
 					FillWidth().
-					Gap(8).
-					AlignItems(ui.Center).
+					Gap(6).
 					Children(func() {
-						ui.Box(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-							design.TextField(c, "settings-syncdir-input", &draftDir, "~/Library/CloudStorage/GoogleDrive/Mote",
-								design.WithFieldSize(design.FieldSm),
-								design.WithAutoFocus(focusDir),
-								design.WithOnChange(func(v string) {
-									settingsStateMu.Lock()
-									st.syncDirDraft = v
-									settingsStateMu.Unlock()
-								}),
-								design.WithOnSubmit(func(v string) {
-									a.applySettingsSyncDir(v, "Sync folder updated")
-								}),
-							)
-						})
-						design.PrimaryButton("settings-syncdir-save").
-							Size(design.ButtonSm).
-							Label("Save").
-							OnClick(func() {
-								settingsStateMu.Lock()
-								cur := st.syncDirDraft
-								settingsStateMu.Unlock()
-								a.applySettingsSyncDir(cur, "Sync folder updated")
-							}).
-							Render(c)
-						design.GhostButton("settings-syncdir-cancel").
-							Size(design.ButtonSm).
-							Label("Cancel").
-							OnClick(func() {
-								settingsStateMu.Lock()
-								st.editingSyncDir = false
-								settingsStateMu.Unlock()
-								a.st.Invalidate()
-							}).
-							Render(c)
+						ui.Row(c).
+							FillWidth().
+							Gap(8).
+							AlignItems(ui.Center).
+							Children(func() {
+								ui.Box(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+									design.TextField(c, "settings-syncdir-input", &draftDir, "~/Library/CloudStorage/GoogleDrive/Mote",
+										design.WithFieldSize(design.FieldSm),
+										design.WithFieldInvalid(syncDirErr != ""),
+										design.WithAutoFocus(focusDir),
+										design.WithOnChange(func(v string) {
+											settingsStateMu.Lock()
+											st.syncDirDraft = v
+											st.syncDirErr = ""
+											settingsStateMu.Unlock()
+										}),
+										design.WithOnSubmit(func(v string) {
+											a.applySettingsSyncDir(v, "Sync folder updated")
+										}),
+									)
+								})
+								design.PrimaryButton("settings-syncdir-save").
+									Size(design.ButtonSm).
+									Label("Save").
+									OnClick(func() {
+										settingsStateMu.Lock()
+										cur := st.syncDirDraft
+										settingsStateMu.Unlock()
+										a.applySettingsSyncDir(cur, "Sync folder updated")
+									}).
+									Render(c)
+								design.GhostButton("settings-syncdir-cancel").
+									Size(design.ButtonSm).
+									Label("Cancel").
+									OnClick(func() {
+										settingsStateMu.Lock()
+										st.editingSyncDir = false
+										st.syncDirFocus = false
+										st.syncDirErr = ""
+										settingsStateMu.Unlock()
+										a.st.Invalidate()
+									}).
+									Render(c)
+							})
+						if syncDirErr != "" {
+							ui.Row(c).Key("settings-syncdir-err").Gap(6).AlignItems(ui.Center).
+								Children(func() {
+									design.Icon(c, "triangle-alert", 12, design.ColorDestructive())
+									ui.Text(c, syncDirErr).
+										Font(theme.UIFamily()).
+										FontSize(design.TextXS).
+										TextColor(design.ColorDestructive()).
+										Grow(1).
+										Shrink(1)
+								})
+						}
 					})
 			}
 		})
@@ -844,7 +886,12 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 		if !syncLocked {
 			itemCount = 2
 		}
-		if moreIdx < 0 || moreIdx >= itemCount {
+		if syncLocked {
+			// Destructive safety: never pre-select Disconnect for bare Enter when locked.
+			if moreIdx < -1 || moreIdx >= itemCount {
+				moreIdx = -1
+			}
+		} else if moreIdx < 0 || moreIdx >= itemCount {
 			moreIdx = 0
 		}
 
@@ -861,7 +908,10 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 						return
 					}
 					if c.Shortcut(0, ui.KeyDown) {
-						next := (moreIdx + 1) % itemCount
+						next := 0
+						if moreIdx >= 0 {
+							next = (moreIdx + 1) % itemCount
+						}
 						settingsStateMu.Lock()
 						st.syncMoreMenuIdx = next
 						settingsStateMu.Unlock()
@@ -869,7 +919,10 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 						return
 					}
 					if c.Shortcut(0, ui.KeyUp) {
-						prev := (moreIdx - 1 + itemCount) % itemCount
+						prev := itemCount - 1
+						if moreIdx >= 0 {
+							prev = (moreIdx - 1 + itemCount) % itemCount
+						}
 						settingsStateMu.Lock()
 						st.syncMoreMenuIdx = prev
 						settingsStateMu.Unlock()
@@ -879,7 +932,7 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 					if c.Shortcut(0, ui.KeyEnter) {
 						if !syncLocked && moreIdx == 0 {
 							openChangePass()
-						} else {
+						} else if (!syncLocked && moreIdx == 1) || (syncLocked && moreIdx == 0) {
 							runDisconnect()
 						}
 						return
@@ -988,6 +1041,7 @@ func (a *App) triggerSettingsSyncDirPick(currentDir string) {
 			settingsStateMu.Lock()
 			st.editingSyncDir = true
 			st.syncDirDraft = currentDir
+			st.syncDirErr = ""
 			st.syncDirFocus = true
 			settingsStateMu.Unlock()
 		},
@@ -995,32 +1049,49 @@ func (a *App) triggerSettingsSyncDirPick(currentDir string) {
 }
 
 func (a *App) applySettingsSyncDir(raw string, toastTitle string) {
+	st := a.settingsUI()
+	setErr := func(msg string) {
+		settingsStateMu.Lock()
+		if st.editingSyncDir {
+			st.syncDirErr = msg
+		}
+		settingsStateMu.Unlock()
+		if a.st != nil {
+			a.st.Invalidate()
+		}
+	}
+
 	clean := strings.TrimSpace(raw)
 	if clean == "" {
+		setErr("Enter a folder path or click Cancel.")
 		a.ToastError("Sync folder path cannot be empty", "Enter a folder path or click Cancel.")
 		return
 	}
 	localDir := a.ActiveOrProposedDataDir()
 	validDir, err := config.ValidateSyncDirCandidate(localDir, clean)
 	if err != nil {
+		setErr(err.Error())
 		a.ToastError("Failed to update sync folder", err.Error())
 		return
 	}
 
 	insp := syncfolder.InspectSyncFolder(localDir, validDir)
-	st := a.settingsUI()
 	switch insp.State {
 	case syncfolder.VaultInvalid:
-		a.ToastError("Unsupported sync folder", "Choose an empty folder or an existing encrypted Mote sync folder.")
+		msg := "Choose an empty folder or an existing encrypted Mote sync folder."
+		setErr(msg)
+		a.ToastError("Unsupported sync folder", msg)
 		return
 	case syncfolder.VaultUnlocked:
 		savedDir, _, _, cErr := a.ConfigureSyncDirWithCredential(validDir, "")
 		if cErr != nil {
+			setErr(cErr.Error())
 			a.ToastError("Failed to connect sync folder", cErr.Error())
 			return
 		}
 		settingsStateMu.Lock()
 		st.syncDirDraft = savedDir
+		st.syncDirErr = ""
 		st.editingSyncDir = false
 		st.syncAuth.Reset()
 		settingsStateMu.Unlock()
@@ -1031,11 +1102,13 @@ func (a *App) applySettingsSyncDir(raw string, toastTitle string) {
 		return
 	case syncfolder.VaultLocked:
 		settingsStateMu.Lock()
+		st.syncDirErr = ""
 		st.editingSyncDir = false
 		st.syncAuth.OpenUnlock(validDir, toastTitle)
 		settingsStateMu.Unlock()
 	case syncfolder.VaultEmpty:
 		settingsStateMu.Lock()
+		st.syncDirErr = ""
 		st.editingSyncDir = false
 		st.syncAuth.OpenSetup(validDir, toastTitle)
 		settingsStateMu.Unlock()
@@ -2154,26 +2227,14 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 							if ev.Key == ui.KeyEnter && ev.Mods == 0 {
 								return true
 							}
-							if ev.Key == ui.KeyUnknown {
-								return true
-							}
-							keyTok, ok := uiKeyToAcceleratorToken(ev.Key)
+							acc, errMsg, ok := validateRecordedQuickNoteHotkey(ev.Mods, ev.Key)
 							if !ok {
-								return true
-							}
-							if ev.Mods == 0 {
-								settingsStateMu.Lock()
-								st.hotkeyErr = "Include at least one modifier key (⌥, ⌘, or ⌃)"
-								settingsStateMu.Unlock()
-								a.st.Invalidate()
-								return true
-							}
-							acc := formatUIModsAndKeyAccelerator(ev.Mods, keyTok)
-							if slices.Contains(onboardingHotkeyConflicts, acc) && acc != config.DefaultQuickNoteHotkey {
-								settingsStateMu.Lock()
-								st.hotkeyErr = fmt.Sprintf("Shortcut %s conflicts with an in-app shortcut", formatOnboardingAccelerator(acc))
-								settingsStateMu.Unlock()
-								a.st.Invalidate()
+								if errMsg != "" {
+									settingsStateMu.Lock()
+									st.hotkeyErr = errMsg
+									settingsStateMu.Unlock()
+									a.st.Invalidate()
+								}
 								return true
 							}
 							settingsStateMu.Lock()

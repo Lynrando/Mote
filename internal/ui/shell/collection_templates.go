@@ -181,7 +181,11 @@ func (a *App) renderCollectionNewSplitButton(
 			cs.peekTriggerPressed = true
 		}
 		chevBtn.Children(func() {
-			design.Icon(c, "chevron-down", 13, fg)
+			chevIcon := "chevron-down"
+			if menuOpen {
+				chevIcon = "chevron-up"
+			}
+			design.Icon(c, chevIcon, 13, fg)
 		})
 	})
 }
@@ -285,7 +289,11 @@ func (a *App) renderEmbeddedCollectionNewSplit(
 			cs.peekTriggerPressed = true
 		}
 		tplEmbedBtn.Children(func() {
-			design.Icon(c, "chevron-down", 11.5, design.ColorMutedForeground())
+			chevIcon := "chevron-down"
+			if menuOpen {
+				chevIcon = "chevron-up"
+			}
+			design.Icon(c, chevIcon, 11.5, design.ColorMutedForeground())
 		})
 	})
 }
@@ -866,7 +874,9 @@ func (a *App) SaveRecordAsCollectionTemplate(dbID, noteID string) {
 			cs.tplEditLoadedID = ""
 			cs.tplEditDirty = false
 		}
-		_, _ = ops.DeleteCollectionTemplate(context.Background(), dbIDCopy, createdID, true)
+		if _, dErr := ops.DeleteCollectionTemplate(context.Background(), dbIDCopy, createdID, true); dErr != nil {
+			a.ToastError("Failed to undo template", dErr.Error())
+		}
 		_ = a.st.Refresh(context.Background())
 	})
 }
@@ -876,11 +886,16 @@ func (a *App) openCollectionTemplateEditor(dbID, tplID string, focusName bool) {
 	if id == "" || strings.TrimSpace(dbID) == "" {
 		return
 	}
-	a.flushPeekNote()
+	if !a.flushPeekNote() {
+		a.st.Invalidate()
+		return
+	}
 	a.flushTemplateEditor()
 	cs := a.colState()
 	cs.peekNoteID = ""
+	cs.peekDBID = ""
 	cs.peekLoadedID = ""
+	cs.peekLoadFailedID = ""
 	cs.editingTemplateID = id
 	cs.tplEditDBID = dbID
 	cs.tplEditScope = "collection"
@@ -899,11 +914,16 @@ func (a *App) openNoteTemplateEditor(tplID string, focusName bool) {
 		return
 	}
 	a.closeAllMenus()
-	a.flushPeekNote()
+	if !a.flushPeekNote() {
+		a.st.Invalidate()
+		return
+	}
 	a.flushTemplateEditor()
 	cs := a.colState()
 	cs.peekNoteID = ""
+	cs.peekDBID = ""
 	cs.peekLoadedID = ""
+	cs.peekLoadFailedID = ""
 	cs.editingTemplateID = id
 	cs.tplEditDBID = ""
 	cs.tplEditScope = "note"
@@ -1125,7 +1145,6 @@ func (a *App) saveTemplateTagsNow(dbID, tplID string, nextTags []string) {
 	if norm == nil {
 		norm = []string{}
 	}
-	cs.tplEditTags = norm
 	ops := a.st.NoteOps()
 	if ops == nil || tplID == "" {
 		return
@@ -1142,6 +1161,9 @@ func (a *App) saveTemplateTagsNow(dbID, tplID string, nextTags []string) {
 		if updated != nil {
 			cs.tplEditTags = append([]string(nil), updated.Tags...)
 			cs.tplEditOrigTags = append([]string(nil), updated.Tags...)
+		} else {
+			cs.tplEditTags = append([]string(nil), norm...)
+			cs.tplEditOrigTags = append([]string(nil), norm...)
 		}
 	} else {
 		updated, err := ops.UpdateTemplate(context.Background(), tplID, noteops.UpdateTemplateInput{
@@ -1154,6 +1176,9 @@ func (a *App) saveTemplateTagsNow(dbID, tplID string, nextTags []string) {
 		if updated != nil {
 			cs.tplEditTags = append([]string(nil), updated.Tags...)
 			cs.tplEditOrigTags = append([]string(nil), updated.Tags...)
+		} else {
+			cs.tplEditTags = append([]string(nil), norm...)
+			cs.tplEditOrigTags = append([]string(nil), norm...)
 		}
 	}
 	_ = a.st.Refresh(context.Background())
@@ -1165,29 +1190,34 @@ func (a *App) saveTemplatePropertyValue(tplID string, prop model.PropertyDefinit
 	if ops == nil || tplID == "" || cs.tplEditDBID == "" || prop.ID == "" {
 		return
 	}
-	if cs.tplEditProps == nil {
-		cs.tplEditProps = make(map[string]model.TemplatePropertyDraft)
+	vj, vErr := validateAndEncodeCellValueJSON(prop.Type, rawVal, boolVal)
+	if vErr != nil {
+		a.ToastError("Invalid number", vErr.Error())
+		return
 	}
-	vj := encodeCellValueJSON(prop.Type, rawVal, boolVal)
+	propsCopy := make(map[string]model.TemplatePropertyDraft, len(cs.tplEditProps)+1)
+	for k, v := range cs.tplEditProps {
+		propsCopy[k] = v
+	}
 	if vj == "null" || vj == "" || (prop.Type != "checkbox" && vj == `""`) {
-		delete(cs.tplEditProps, prop.ID)
+		delete(propsCopy, prop.ID)
 	} else {
-		cs.tplEditProps[prop.ID] = model.TemplatePropertyDraft{
+		propsCopy[prop.ID] = model.TemplatePropertyDraft{
 			ValueType: prop.Type,
 			ValueJSON: vj,
 		}
 	}
-	propsCopy := make(map[string]model.TemplatePropertyDraft, len(cs.tplEditProps))
-	for k, v := range cs.tplEditProps {
-		propsCopy[k] = v
-	}
-	if updated, err := ops.UpdateCollectionTemplate(context.Background(), cs.tplEditDBID, tplID, noteops.UpdateCollectionTemplateInput{
+	updated, err := ops.UpdateCollectionTemplate(context.Background(), cs.tplEditDBID, tplID, noteops.UpdateCollectionTemplateInput{
 		Properties: &propsCopy,
-	}); err != nil {
+	})
+	if err != nil {
 		a.ToastError("Failed to save template property", err.Error())
 		return
-	} else if updated != nil {
+	}
+	if updated != nil {
 		cs.tplEditProps = updated.Properties
+	} else {
+		cs.tplEditProps = propsCopy
 	}
 	_ = a.st.Refresh(context.Background())
 }
@@ -1739,31 +1769,63 @@ func (a *App) renderTemplateSidePeek(
 									SelectionColor(theme.Selection()).
 									FocusRing(false).
 									OnTextKey(func(k ui.TextKey) bool {
-										if !cs.tplPatMentionOpen || len(mentionMatches) == 0 {
+										if !cs.tplPatMentionOpen {
+											return false
+										}
+										livePat := k.Text()
+										liveRunes := []rune(livePat)
+										liveCaret := caretForDetect
+										if livePat != cs.tplEditTitlePattern {
+											delta := len(liveRunes) - len([]rune(cs.tplEditTitlePattern))
+											if cs.tplPatCaretRune >= 0 && cs.tplPatCaretRune+delta >= 0 && cs.tplPatCaretRune+delta <= len(liveRunes) {
+												liveCaret = cs.tplPatCaretRune + delta
+											} else {
+												liveCaret = len(liveRunes)
+											}
+										}
+										if liveCaret < 0 || liveCaret > len(liveRunes) {
+											liveCaret = len(liveRunes)
+										}
+										mStart, mEnd, mMatches := detectPatMention(livePat, liveCaret)
+										if len(mMatches) == 0 && livePat != cs.tplEditTitlePattern && liveCaret != len(liveRunes) {
+											mStart, mEnd, mMatches = detectPatMention(livePat, len(liveRunes))
+										}
+										if len(mMatches) == 0 {
+											if k.Key == ui.KeyEscape {
+												cs.tplEditTitlePattern = livePat
+												cs.tplPatMentionOpen = false
+												cs.tplPatMentionIdx = 0
+												cs.tplPatMentionCancel = livePat
+												a.st.Invalidate()
+												return true
+											}
 											return false
 										}
 										switch k.Key {
 										case ui.KeyDown:
-											cs.tplPatMentionIdx = (cs.tplPatMentionIdx + 1) % len(mentionMatches)
+											cs.tplPatMentionIdx = (cs.tplPatMentionIdx + 1) % len(mMatches)
 											a.st.Invalidate()
 											return true
 										case ui.KeyUp:
-											cs.tplPatMentionIdx = (cs.tplPatMentionIdx - 1 + len(mentionMatches)) % len(mentionMatches)
+											cs.tplPatMentionIdx = (cs.tplPatMentionIdx - 1 + len(mMatches)) % len(mMatches)
 											a.st.Invalidate()
 											return true
 										case ui.KeyEnter, ui.KeyTab:
 											idx := cs.tplPatMentionIdx
-											if idx < 0 || idx >= len(mentionMatches) {
+											if idx < 0 || idx >= len(mMatches) {
 												idx = 0
 											}
+											cs.tplEditTitlePattern = livePat
+											mentionStart, mentionEnd, mentionMatches = mStart, mEnd, mMatches
 											patMentionHandled = true
-											applyPatMention(mentionMatches[idx].token)
+											applyPatMention(mMatches[idx].token)
 											k.SetText(cs.tplEditTitlePattern)
 											return true
 										case ui.KeyEscape:
+											cs.tplEditTitlePattern = livePat
 											cs.tplPatMentionOpen = false
 											cs.tplPatMentionIdx = 0
-											cs.tplPatMentionCancel = cs.tplEditTitlePattern
+											cs.tplPatMentionCancel = livePat
 											a.st.Invalidate()
 											return true
 										}
@@ -1961,7 +2023,14 @@ func (a *App) renderTemplateSidePeek(
 							if updatedAt > 0 {
 								cs.tplEditUpdatedAt = updatedAt
 							}
-							cs.tplEditDirty = false
+							desiredName := strings.TrimSpace(cs.tplEditName)
+							if desiredName == "" {
+								desiredName = "Untitled"
+							}
+							nameDirty := desiredName != cs.tplEditOrigName
+							patDirty := strings.TrimSpace(cs.tplEditTitlePattern) != cs.tplEditOrigPattern
+							tagsDirty := !slices.Equal(cs.tplEditTags, cs.tplEditOrigTags)
+							cs.tplEditDirty = nameDirty || patDirty || tagsDirty
 						}
 					}
 				},
@@ -1969,7 +2038,7 @@ func (a *App) renderTemplateSidePeek(
 		})
 	})
 
-	if drawer.PressedOutside() && !cs.peekTriggerPressed && !a.hasOpenCollectionPopover() && !a.peekEditorHasActiveOrInteractedOverlay() {
+	if drawer.PressedOutside() && !cs.peekTriggerPressed && !a.hasOpenCollectionPopover() && !a.peekEditorHasActiveOrInteractedOverlay() && !a.isNoteTagEditorOpen() && !a.commentsDrawerOpen {
 		a.closeCollectionTemplateEditor()
 	}
 }
@@ -2038,8 +2107,9 @@ func (a *App) renderTemplateTagsRow(c *ui.Context, dbID, tplID string) {
 
 			if cs.tplEditTagAdding {
 				commitDraft := func() {
-					raw := strings.TrimSpace(strings.TrimLeft(cs.tplEditTagDraft, "#"))
-					raw = strings.TrimRight(raw, ",")
+					raw := strings.TrimSpace(cs.tplEditTagDraft)
+					raw = strings.TrimSpace(strings.TrimRight(raw, ","))
+					raw = strings.TrimSpace(strings.TrimLeft(raw, "#"))
 					cs.tplEditTagDraft = ""
 					cs.tplEditTagAdding = false
 					cs.tplEditTagFocus = false
@@ -2537,18 +2607,20 @@ func (a *App) renderTemplatePropertiesList(
 										CaretColor(theme.Caret()).SelectionColor(theme.Selection()).
 										FocusRing(false)
 									wrapInp = inp
+									justFocused := false
 									if cs.editingFocus {
 										inp.Focus()
 										cs.editingFocus = false
+										justFocused = true
 									}
-									if inp.Submitted() || inp.FocusLeft() {
+									if inp.Shortcut(0, ui.KeyEscape) {
+										cs.editingRowID = ""
+										cs.editingPropID = ""
+									} else if inp.Submitted() || (!justFocused && inp.FocusLeft()) {
 										v := cs.editingText
 										cs.editingRowID = ""
 										cs.editingPropID = ""
 										a.saveCollectionCellValue(rowKey, prop, v, false)
-									} else if inp.Shortcut(0, ui.KeyEscape) {
-										cs.editingRowID = ""
-										cs.editingPropID = ""
 									}
 								})
 							design.AttachFieldFocus(wrapRow, wrapInp)

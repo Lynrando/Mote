@@ -267,13 +267,51 @@ func (a *App) deleteWorkspaceTagWithUndo(tagName string) {
 	})
 }
 
+func (a *App) syncActiveNoteTagRename(oldLabel, newLabel string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.activeNote == nil || len(a.activeNote.Tags) == 0 {
+		return
+	}
+	hasNew := false
+	for _, ex := range a.activeNote.Tags {
+		if strings.EqualFold(strings.TrimSpace(ex), newLabel) && !strings.EqualFold(strings.TrimSpace(ex), oldLabel) {
+			hasNew = true
+			break
+		}
+	}
+	next := make([]string, 0, len(a.activeNote.Tags))
+	for _, ex := range a.activeNote.Tags {
+		if strings.EqualFold(strings.TrimSpace(ex), oldLabel) {
+			if !hasNew {
+				next = append(next, newLabel)
+				hasNew = true
+			}
+			continue
+		}
+		next = append(next, ex)
+	}
+	a.activeNote.Tags = next
+}
+
 // renameWorkspaceTagWithUndo renames oldTag to newTag across the workspace with 1-click Undo.
 func (a *App) renameWorkspaceTagWithUndo(oldTag, newTag string) bool {
 	ops := a.st.NoteOps()
-	oldClean := strings.TrimSpace(strings.TrimLeft(oldTag, "#"))
-	newClean := strings.TrimSpace(strings.TrimLeft(newTag, "#"))
+	oldClean := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(oldTag), "#"))
+	newClean := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(newTag), "#"))
 	if ops == nil || oldClean == "" || newClean == "" || oldClean == newClean {
 		return false
+	}
+	// Block case-insensitive rename collisions against another existing workspace tag
+	// so renaming never silently merges unrelated tags or corrupts Undo.
+	if !strings.EqualFold(oldClean, newClean) {
+		snap := a.st.Snapshot()
+		for _, ti := range snap.Tags {
+			if strings.EqualFold(strings.TrimSpace(ti.Label), newClean) {
+				a.ToastError("Tag already exists", fmt.Sprintf("#%s already exists. Choose a different name.", strings.TrimSpace(ti.Label)))
+				return false
+			}
+		}
 	}
 	ctx := context.Background()
 	res, err := ops.RenameTag(ctx, oldClean, newClean)
@@ -283,29 +321,7 @@ func (a *App) renameWorkspaceTagWithUndo(oldTag, newTag string) bool {
 	}
 
 	// Keep in-memory activeNote in sync if it held the renamed tag.
-	a.mu.Lock()
-	if a.activeNote != nil && len(a.activeNote.Tags) > 0 {
-		hasNew := false
-		for _, ex := range a.activeNote.Tags {
-			if strings.EqualFold(strings.TrimSpace(ex), res.NewLabel) && !strings.EqualFold(strings.TrimSpace(ex), res.OldLabel) {
-				hasNew = true
-				break
-			}
-		}
-		next := make([]string, 0, len(a.activeNote.Tags))
-		for _, ex := range a.activeNote.Tags {
-			if strings.EqualFold(strings.TrimSpace(ex), res.OldLabel) {
-				if !hasNew {
-					next = append(next, res.NewLabel)
-					hasNew = true
-				}
-				continue
-			}
-			next = append(next, ex)
-		}
-		a.activeNote.Tags = next
-	}
-	a.mu.Unlock()
+	a.syncActiveNoteTagRename(res.OldLabel, res.NewLabel)
 
 	_ = a.st.Refresh(ctx)
 	cur := a.CurrentTarget()
@@ -321,6 +337,7 @@ func (a *App) renameWorkspaceTagWithUndo(oldTag, newTag string) bool {
 			a.ToastError("Failed to undo rename", uErr.Error())
 			return
 		}
+		a.syncActiveNoteTagRename(newLbl, oldLbl)
 		_ = a.st.Refresh(uCtx)
 		if cCur := a.CurrentTarget(); cCur.Kind == state.NavTag && strings.EqualFold(cCur.ID, newLbl) {
 			a.OpenTag(oldLbl)
@@ -377,18 +394,23 @@ func buildNoteTagSuggestions(allTags []noteops.TagInfo, existing []string, draft
 			if q != "" && lower == q {
 				exactMatch = true
 			}
-			out = append(out, noteTagSuggestion{
-				Name:  name,
-				Color: ti.Color,
-				Count: ti.Count,
-			})
-		}
-		if len(out) >= 7 {
-			break
+			if len(out) < 7 {
+				out = append(out, noteTagSuggestion{
+					Name:  name,
+					Color: ti.Color,
+					Count: ti.Count,
+				})
+			}
 		}
 	}
 	if q != "" && !exactMatch {
-		cleanNew := strings.TrimSpace(strings.TrimLeft(draft, "#"))
+		tokens := parseTagInputTokens(draft)
+		cleanNew := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(draft), "#"))
+		if len(tokens) > 1 {
+			cleanNew = strings.Join(tokens, " ")
+		} else if len(tokens) == 1 {
+			cleanNew = tokens[0]
+		}
 		if cleanNew != "" {
 			if _, has := existingSet[strings.ToLower(cleanNew)]; !has {
 				out = append(out, noteTagSuggestion{
@@ -559,21 +581,30 @@ func (a *App) renderNoteTagsInlineItems(
 			Cursor(ui.CursorText)
 		design.ApplyFieldSurface(editorPill, editorPill.Hovered(), true, false)
 
+		var tagInpEl ui.Element
 		editorPill.Children(func() {
 			design.Icon(c, "hash", 11, design.ColorMutedForeground())
 			curDraft := draft
 			tagInp := ui.TextInputBase(c.Key("note-tag-input-"+noteID), &curDraft).
 				Label("Tag name").
 				Width(104).
-				Height(18).
+				FillHeight().
 				Font(theme.UIFamily()).
 				FontSize(11.5).
 				TextColor(design.ColorForeground()).
 				Placeholder("tag…").
-				PlaceholderColor(design.ColorPlaceholder()).
+				PlaceholderColor(design.ColorFieldPlaceholder()).
 				CaretColor(theme.Caret()).
 				SelectionColor(theme.Selection()).
-				FocusRing(false)
+				FocusRing(false).
+				OnTextKey(func(k ui.TextKey) bool {
+					if k.Key == ui.KeyBackspace && k.Mods == 0 && k.Text() == "" && len(tags) > 0 {
+						a.removeNoteTagWithUndo(noteID, tags[len(tags)-1])
+						return true
+					}
+					return false
+				})
+			tagInpEl = tagInp
 
 			if curDraft != draft {
 				draft = curDraft
@@ -644,6 +675,7 @@ func (a *App) renderNoteTagsInlineItems(
 				noteTagsStateMu.Unlock()
 			}
 		})
+		design.AttachFieldFocus(editorPill, tagInpEl)
 
 		pressedOut := editorPill.PressedOutside()
 		noteTagsStateMu.Lock()
@@ -690,15 +722,12 @@ func (a *App) renderNoteTagsInlineItems(
 // renderNoteTagSuggestOverlay renders the floating autocomplete popover below the active
 // inline Note tag input so users can pick existing workspace tags or create a new tag in one click.
 func (a *App) renderNoteTagSuggestOverlay(c *ui.Context, snap state.WorkspaceSnapshot) {
-	_, isHiddenNote := a.isHiddenOpenNote()
-	if a.route != RouteNote && !isHiddenNote {
-		return
-	}
 	st := a.noteTagsUI()
 	noteTagsStateMu.Lock()
 	editingNoteID := st.editingNoteID
 	draft := st.draft
 	selIdx := st.selectedIdx
+	navigated := st.navigated
 	anchor := st.editorRect
 	blurReq := st.blurRequested
 	editorPressedOut := st.editorPressedOut
@@ -709,11 +738,20 @@ func (a *App) renderNoteTagSuggestOverlay(c *ui.Context, snap state.WorkspaceSna
 	if editingNoteID == "" {
 		return
 	}
+	var existingTags []string
 	curID, note := a.currentActiveNote()
-	if curID != editingNoteID || note == nil {
+	_, isHiddenNote := a.isHiddenOpenNote()
+	isPeekNote := a.colState() != nil && a.colState().peekNoteID == editingNoteID
+	if (a.route == RouteNote || isHiddenNote) && curID == editingNoteID && note != nil {
+		existingTags = note.Tags
+	} else if isPeekNote {
+		if sum, ok := a.st.FindNoteAny(editingNoteID); ok {
+			existingTags = sum.Tags
+		}
+	} else {
 		return
 	}
-	suggestions := buildNoteTagSuggestions(snap.Tags, note.Tags, draft)
+	suggestions := buildNoteTagSuggestions(snap.Tags, existingTags, draft)
 	if len(suggestions) == 0 || anchor.W <= 0 || anchor.H <= 0 {
 		if blurReq || editorPressedOut {
 			if strings.TrimSpace(draft) != "" {
@@ -761,10 +799,18 @@ func (a *App) renderNoteTagSuggestOverlay(c *ui.Context, snap state.WorkspaceSna
 			for i, sug := range suggestions {
 				item := sug
 				idx := i
-				active := idx == selIdx
+				active := idx == selIdx && (strings.TrimSpace(draft) != "" || navigated)
 				a11yLabel := "Add #" + item.Name
+				createDisplay := "Create #" + item.Name
 				if item.Create {
-					a11yLabel = "Create #" + item.Name
+					if parts := parseTagInputTokens(item.Name); len(parts) > 1 {
+						formatted := make([]string, len(parts))
+						for pi, p := range parts {
+							formatted[pi] = "#" + p
+						}
+						createDisplay = "Create " + strings.Join(formatted, ", ")
+					}
+					a11yLabel = createDisplay
 				}
 				row := ui.ButtonBase(c.Key(fmt.Sprintf("note-tag-sug-%d-%s", idx, item.Name))).
 					Label(a11yLabel).
@@ -776,6 +822,7 @@ func (a *App) renderNoteTagSuggestOverlay(c *ui.Context, snap state.WorkspaceSna
 					AlignItems(ui.Center).
 					Justify(ui.SpaceBetween).
 					Gap(8).
+					KeepFocus().
 					FocusRing(false).
 					Cursor(ui.CursorPointer).
 					Transition(design.WithMotion(c, design.TransitionColors())).
@@ -793,9 +840,10 @@ func (a *App) renderNoteTagSuggestOverlay(c *ui.Context, snap state.WorkspaceSna
 					})
 				if row.Hovered() {
 					row.Background(design.ColorWashHover())
-					if idx != selIdx {
+					if idx != selIdx || !navigated {
 						noteTagsStateMu.Lock()
 						st.selectedIdx = idx
+						st.navigated = true
 						noteTagsStateMu.Unlock()
 					}
 				} else if active {
@@ -809,7 +857,7 @@ func (a *App) renderNoteTagSuggestOverlay(c *ui.Context, snap state.WorkspaceSna
 						if item.Create {
 							icon = "plus"
 							iconCol = design.ColorBrandAccent()
-							label = "Create #" + item.Name
+							label = createDisplay
 						}
 						design.Icon(c, icon, 12, iconCol)
 						ui.Text(c, label).

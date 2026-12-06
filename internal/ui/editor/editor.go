@@ -651,6 +651,8 @@ func (e *BlockEditor) flushPendingEditsToHistory(emit bool) bool {
 	}
 	if emit && flushed && e.hasLastProps {
 		e.emitChange(e.lastProps)
+	} else if flushed && e.find.open {
+		e.recomputeFindMatches()
 	}
 	return flushed
 }
@@ -1173,6 +1175,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 			docEffectiveW := paperOuterW - railOverlapLeft
 			minSpreadScW := marginOuterPadL + docEffectiveW + marginMinCardW + marginOuterPadR
 			useMarginRail := useBalancedGutter && !fullBleed &&
+				props.RightOverlayWidth <= 0 &&
 				(len(marginThreads) > 0 || marginComposerActive) &&
 				effectiveScW >= minSpreadScW
 			e.useMarginRailThisFrame = useMarginRail
@@ -1772,9 +1775,6 @@ func (e *BlockEditor) mutateStructural(props contracts.BlockEditorProps, fn func
 		beforeSel = e.selectedBlockID
 	}
 	e.history.PushWithSelectionOwned(before, beforeFocus, beforeSel, beforeA, beforeZ, "", e.now())
-	if e.find.open {
-		e.recomputeFindMatches()
-	}
 	e.emitChange(props)
 	e.invalidate()
 	return true
@@ -1804,9 +1804,6 @@ func (e *BlockEditor) mutateCoalesced(props contracts.BlockEditorProps, key stri
 		}
 		e.history.PushWithSelectionOwned(before, beforeFocus, beforeSel, 0, 0, key, now)
 	}
-	if e.find.open {
-		e.recomputeFindMatches()
-	}
 	e.emitChange(props)
 	e.invalidate()
 	return true
@@ -1814,6 +1811,9 @@ func (e *BlockEditor) mutateCoalesced(props contracts.BlockEditorProps, key stri
 
 func (e *BlockEditor) emitChange(props contracts.BlockEditorProps) {
 	e.docVersion++
+	if e.find.open {
+		e.recomputeFindMatches()
+	}
 	change := ComputeEditorChange(e.doc)
 	e.lastRawJSON = change.ContentJSON
 	if props.OnChange != nil {
@@ -1821,7 +1821,7 @@ func (e *BlockEditor) emitChange(props contracts.BlockEditorProps) {
 	}
 }
 
-func (e *BlockEditor) hasActiveOverlay() bool {
+func (e *BlockEditor) hasNonTOCOverlay() bool {
 	return e.lightboxImageSHA != "" ||
 		e.lightboxHTMLKey != "" ||
 		e.previewWhiteboardID != "" ||
@@ -1836,7 +1836,11 @@ func (e *BlockEditor) hasActiveOverlay() bool {
 		e.inlineMathEditBlockID != "" ||
 		e.toolbarDropdown != tbDropNone ||
 		e.commentPop.mode != commentPopNone ||
-		e.find.open ||
+		e.find.open
+}
+
+func (e *BlockEditor) hasActiveOverlay() bool {
+	return e.hasNonTOCOverlay() ||
 		e.tocOpen ||
 		e.tocHoverSticky
 }
@@ -1885,35 +1889,59 @@ func (e *BlockEditor) dismissOverlays() bool {
 		hoverDismissed = true
 	}
 
-	overlayDismissed := false
-	restoreSelectionFocus := false
+	restoreSelection := func() {
+		if e.selectedBlockID != "" {
+			e.requestSelectFocusID = e.selectedBlockID
+		}
+		e.invalidate()
+	}
+
+	// Dismiss strictly ONE topmost layer per Esc press (highest to lowest priority).
 	if e.lightboxImageSHA != "" {
 		e.lightboxImageSHA = ""
 		e.lightboxImageCaption = ""
-		overlayDismissed = true
-		restoreSelectionFocus = true
+		restoreSelection()
+		return true
 	}
 	if e.lightboxHTMLKey != "" {
 		e.lightboxHTMLKey = ""
 		e.lightboxHTMLTitle = ""
 		e.lightboxHTMLRaw = ""
-		overlayDismissed = true
-		restoreSelectionFocus = true
+		restoreSelection()
+		return true
 	}
 	if e.previewWhiteboardID != "" {
 		e.previewWhiteboardID = ""
 		e.previewWhiteboardTitle = ""
-		overlayDismissed = true
-		restoreSelectionFocus = true
+		restoreSelection()
+		return true
+	}
+	if e.tableDrag.pressed {
+		e.tableDrag = tableAxisDragState{}
+		e.invalidate()
+		return true
+	}
+	if e.blockMenuID != "" {
+		if e.blockMenuSubTurn {
+			e.blockMenuSubTurn = false
+			e.invalidate()
+			return true
+		}
+		e.blockMenuID = ""
+		e.blockMenuSubTurn = false
+		e.invalidate()
+		return true
 	}
 	if e.slashMenu.open {
 		e.slashMenu.open = false
 		e.slashMenu.fromHandle = false
-		overlayDismissed = true
+		e.invalidate()
+		return true
 	}
 	if e.linkMenu.open {
 		e.linkMenu.open = false
-		overlayDismissed = true
+		e.invalidate()
+		return true
 	}
 	if e.collectionPicker.open {
 		blkID := e.collectionPicker.blockID
@@ -1922,16 +1950,13 @@ func (e *BlockEditor) dismissOverlays() bool {
 			e.focusedBlockID = blkID
 			e.requestFocusBlockID = blkID
 		}
-		overlayDismissed = true
-	}
-	if e.blockMenuID != "" {
-		e.blockMenuID = ""
-		e.blockMenuSubTurn = false
-		overlayDismissed = true
+		e.invalidate()
+		return true
 	}
 	if e.calloutMenuID != "" {
 		e.calloutMenuID = ""
-		overlayDismissed = true
+		e.invalidate()
+		return true
 	}
 	if e.codeLangMenuID != "" {
 		e.codeLangMenuID = ""
@@ -1939,48 +1964,50 @@ func (e *BlockEditor) dismissOverlays() bool {
 		e.codeLangSelectedIdx = 0
 		e.codeLangLastHovered = 0
 		e.codeLangScrollToSel = false
-		overlayDismissed = true
+		e.invalidate()
+		return true
 	}
 	if e.tableMenuID != "" {
 		e.closeTableMenu()
-		overlayDismissed = true
-	}
-	if e.tableDrag.pressed {
-		e.tableDrag = tableAxisDragState{}
-		overlayDismissed = true
+		e.invalidate()
+		return true
 	}
 	if e.mathEditBlockID != "" {
 		e.cancelBlockMathEdit(e.lastProps)
-		overlayDismissed = true
+		e.invalidate()
+		return true
 	}
 	if e.inlineMathEditBlockID != "" {
 		e.cancelInlineMathEdit(e.lastProps)
-		overlayDismissed = true
+		e.invalidate()
+		return true
 	}
 	if e.toolbarDropdown != tbDropNone {
 		e.toolbarDropdown = tbDropNone
 		e.linkNoteNavigated = false
 		e.linkScrollToSelected = false
-		overlayDismissed = true
+		e.invalidate()
+		return true
+	}
+	if e.commentPop.editingMsgID != "" {
+		e.commentPop.editingMsgID = ""
+		e.commentPop.editingMsgText = ""
+		e.invalidate()
+		return true
 	}
 	if e.commentPop.mode != commentPopNone {
 		e.closeCommentPopover()
-		overlayDismissed = true
+		return true
 	}
 	if e.find.open {
 		e.closeFindReplace()
-		overlayDismissed = true
+		e.invalidate()
+		return true
 	}
 	if e.tocOpen || e.tocHoverSticky {
 		e.tocOpen = false
 		e.tocHoverSticky = false
 		e.tocSuppressHover = true
-		overlayDismissed = true
-	}
-	if overlayDismissed {
-		if restoreSelectionFocus && e.selectedBlockID != "" {
-			e.requestSelectFocusID = e.selectedBlockID
-		}
 		e.invalidate()
 		return true
 	}

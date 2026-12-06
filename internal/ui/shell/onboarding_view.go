@@ -42,6 +42,33 @@ var onboardingHotkeyConflicts = []string{
 	"CmdOrCtrl+,",
 	"CmdOrCtrl+S",
 	"CmdOrCtrl+F",
+	"CmdOrCtrl+Shift+H",
+	"Ctrl+CmdOrCtrl+D",
+	"CmdOrCtrl+Ctrl+D",
+	"CmdOrCtrl+Z",
+	"CmdOrCtrl+Shift+Z",
+	"CmdOrCtrl+Shift+M",
+}
+
+// validateRecordedQuickNoteHotkey validates a chord captured by the Settings or Onboarding
+// Quick Note hotkey recorder. Returns (acc, errMsg, ok). When ok is false and errMsg is empty,
+// the pressed key has no accelerator token and should be silently ignored.
+func validateRecordedQuickNoteHotkey(mods ui.Modifiers, key ui.Key) (string, string, bool) {
+	if key == ui.KeyUnknown {
+		return "", "", false
+	}
+	keyTok, ok := uiKeyToAcceleratorToken(key)
+	if !ok {
+		return "", "", false
+	}
+	if mods&(ui.Cmd|ui.Ctrl|ui.Alt) == 0 {
+		return "", "Include at least one modifier key (⌥, ⌘, or ⌃)", false
+	}
+	acc := formatUIModsAndKeyAccelerator(mods, keyTok)
+	if slices.Contains(onboardingHotkeyConflicts, acc) && acc != config.DefaultQuickNoteHotkey {
+		return "", fmt.Sprintf("Shortcut %s conflicts with an in-app shortcut", formatOnboardingAccelerator(acc)), false
+	}
+	return acc, "", true
 }
 
 type onboardingImportSummary struct {
@@ -63,6 +90,7 @@ type onboardingUIState struct {
 	syncDirOverride      string
 	editingSyncDir       bool
 	syncDirDraft         string
+	syncDirErr           string
 	syncDirSaved         bool
 	syncDirExisting      bool
 	syncDirTouched       bool
@@ -196,6 +224,7 @@ func (a *App) ReplayOnboarding() {
 	st.needsStepFocus = true
 	st.syncDirOverride = activeSyncDir
 	st.syncDirDraft = activeSyncDir
+	st.syncDirErr = ""
 	st.syncDirSaved = activeSyncDir != ""
 	st.syncDirExisting = false
 	st.syncDirTouched = false
@@ -204,7 +233,10 @@ func (a *App) ReplayOnboarding() {
 	st.syncStagedCredential = ""
 	st.hotkeyRecording = false
 	st.hotkeyNeedFocus = false
+	st.pendingHotkeySet = false
 	st.pendingHotkeyAcc = ""
+	st.hotkeyModified = false
+	st.hotkeyOverrideVal = ""
 	st.hotkeyErr = ""
 	st.importErr = ""
 	st.importResult = nil
@@ -259,6 +291,7 @@ func (a *App) stagedOnboardingSwitchOpts(keepOnboardingOpen bool) (opts Workspac
 	clearStaged = func() {
 		onboardingStateMu.Lock()
 		st.editingSyncDir = false
+		st.syncDirErr = ""
 		st.syncDirTouched = false
 		st.syncStagedCredential = ""
 		st.hotkeyModified = false
@@ -299,7 +332,10 @@ func (a *App) activateOnboardingWorkspace() bool {
 
 	if hkOverride != nil {
 		acc := *hkOverride
-		_ = a.UpdateDesktopSettings(config.DesktopSettingsPatch{QuickNoteHotkey: &acc})
+		if err := a.UpdateDesktopSettings(config.DesktopSettingsPatch{QuickNoteHotkey: &acc}); err != nil {
+			a.ToastError("Failed to save Quick Note shortcut", err.Error())
+			return false
+		}
 		onboardingStateMu.Lock()
 		st.hotkeyModified = false
 		st.hotkeyOverrideVal = ""
@@ -332,6 +368,7 @@ func (a *App) advanceOnboardingToStep2() {
 	st.step = 1
 	st.needsStepFocus = true
 	st.editingSyncDir = false
+	st.syncDirErr = ""
 	st.hotkeyRecording = false
 	st.hotkeyNeedFocus = false
 	onboardingStateMu.Unlock()
@@ -354,8 +391,10 @@ func (a *App) finishOnboarding(navigateHome bool) {
 	st.step = 0
 	st.needsStepFocus = false
 	st.editingSyncDir = false
+	st.syncDirErr = ""
 	st.hotkeyRecording = false
 	st.hotkeyNeedFocus = false
+	st.pendingHotkeySet = false
 	st.pendingHotkeyAcc = ""
 	st.hotkeyErr = ""
 	onboardingStateMu.Unlock()
@@ -578,6 +617,8 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 			} else if editingDirNow {
 				onboardingStateMu.Lock()
 				st.editingSyncDir = false
+				st.syncDirFocus = false
+				st.syncDirErr = ""
 				onboardingStateMu.Unlock()
 				a.st.Invalidate()
 			} else if recordingNow {
@@ -781,11 +822,10 @@ func renderOnboardingSurfaceOption(
 
 	hovered := btn.Hovered()
 	borderCol := design.ColorBorder()
-	borderW := float32(0.75)
+	const borderW = float32(1.5) // Constant border width across rest/hover/active for 0pt layout jitter.
 	bg := design.ColorSurfaceSubtle()
 	if active {
 		borderCol = design.ColorBrandAccent()
-		borderW = 1.5
 		bg = design.ColorSurfaceCard()
 	} else if hovered {
 		borderCol = design.Alpha(design.ColorForeground(), 0.22)
@@ -1119,6 +1159,7 @@ func (a *App) renderOnboardingSyncDirCard(
 				case obFooterEditDir:
 					onboardingStateMu.Lock()
 					draft := st.syncDirDraft
+					syncDirErr := st.syncDirErr
 					wantFocus := st.syncDirFocus
 					st.syncDirFocus = false
 					onboardingStateMu.Unlock()
@@ -1128,16 +1169,18 @@ func (a *App) renderOnboardingSyncDirCard(
 						Padding(10, 0, 0, 0).
 						BorderWidth(0.5, 0, 0, 0).
 						BorderColor(design.ColorSurfaceRim()).
-						Gap(8)
+						Gap(6)
 					edCol.Children(func() {
 						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 							ui.Box(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 								design.TextField(c, "onboarding-syncdir-input", &draft, "~/Library/CloudStorage/GoogleDrive/Mote",
 									design.WithFieldSize(design.FieldSm),
+									design.WithFieldInvalid(syncDirErr != ""),
 									design.WithAutoFocus(wantFocus),
 									design.WithOnChange(func(v string) {
 										onboardingStateMu.Lock()
 										st.syncDirDraft = v
+										st.syncDirErr = ""
 										onboardingStateMu.Unlock()
 									}),
 									design.WithOnSubmit(func(v string) {
@@ -1156,11 +1199,37 @@ func (a *App) renderOnboardingSyncDirCard(
 									a.applyOnboardingSyncDir(cur)
 								}).
 								Render(c)
+							design.GhostButton("onboarding-syncdir-cancel").
+								Size(design.ButtonSm).
+								Label("Cancel").
+								OnClick(func() {
+									onboardingStateMu.Lock()
+									st.editingSyncDir = false
+									st.syncDirFocus = false
+									st.syncDirErr = ""
+									onboardingStateMu.Unlock()
+									a.st.Invalidate()
+								}).
+								Render(c)
 						})
+						if syncDirErr != "" {
+							ui.Row(c).Key("onboarding-syncdir-err").Gap(6).AlignItems(ui.Center).
+								Children(func() {
+									design.Icon(c, "triangle-alert", 12, design.ColorDestructive())
+									ui.Text(c, syncDirErr).
+										Font(theme.UIFamily()).
+										FontSize(design.TextXS).
+										TextColor(design.ColorDestructive()).
+										Grow(1).
+										Shrink(1)
+								})
+						}
 					})
 					if edCol.PressedOutside() {
 						onboardingStateMu.Lock()
 						st.editingSyncDir = false
+						st.syncDirFocus = false
+						st.syncDirErr = ""
 						onboardingStateMu.Unlock()
 						a.st.Invalidate()
 					}
@@ -1281,6 +1350,7 @@ func (a *App) clearOnboardingSyncDir() {
 	clearFields := func() {
 		st.syncDirOverride = ""
 		st.syncDirDraft = ""
+		st.syncDirErr = ""
 		st.editingSyncDir = false
 		st.syncDirSaved = false
 		st.syncDirExisting = false
@@ -1321,6 +1391,7 @@ func (a *App) triggerOnboardingSyncDirPick(currentDir string) {
 			onboardingStateMu.Lock()
 			st.editingSyncDir = true
 			st.syncDirDraft = currentDir
+			st.syncDirErr = ""
 			st.syncDirFocus = true
 			onboardingStateMu.Unlock()
 		},
@@ -1328,30 +1399,46 @@ func (a *App) triggerOnboardingSyncDirPick(currentDir string) {
 }
 
 func (a *App) applyOnboardingSyncDir(raw string) {
+	st := a.onboardingUI()
+	setErr := func(msg string) {
+		onboardingStateMu.Lock()
+		if st.editingSyncDir {
+			st.syncDirErr = msg
+		}
+		onboardingStateMu.Unlock()
+		if a.st != nil {
+			a.st.Invalidate()
+		}
+	}
+
 	clean := strings.TrimSpace(raw)
 	if clean == "" {
-		a.ToastError("Sync folder path cannot be empty", "Enter a folder path or press Esc to cancel.")
+		setErr("Enter a folder path or click Cancel.")
+		a.ToastError("Sync folder path cannot be empty", "Enter a folder path or click Cancel.")
 		return
 	}
 
-	st := a.onboardingUI()
 	localDataDir := a.ActiveOrProposedDataDir()
 
 	validatedDir, err := config.ValidateSyncDirCandidate(localDataDir, clean)
 	if err != nil {
+		setErr(err.Error())
 		a.ToastError("Failed to select sync folder", err.Error())
 		return
 	}
 	insp := syncfolder.InspectSyncFolder(localDataDir, validatedDir)
 	switch insp.State {
 	case syncfolder.VaultInvalid:
-		a.ToastError("Unsupported sync folder", "Choose an empty folder or an existing encrypted Mote sync folder.")
+		msg := "Choose an empty folder or an existing encrypted Mote sync folder."
+		setErr(msg)
+		a.ToastError("Unsupported sync folder", msg)
 		return
 	case syncfolder.VaultUnlocked:
 		if a.IsWorkspaceDeferred() && a.HasWorkspaceSwitcher() {
 			onboardingStateMu.Lock()
 			st.syncDirOverride = validatedDir
 			st.syncDirDraft = validatedDir
+			st.syncDirErr = ""
 			st.editingSyncDir = false
 			st.syncDirSaved = true
 			st.syncDirExisting = true
@@ -1364,12 +1451,14 @@ func (a *App) applyOnboardingSyncDir(raw string) {
 		}
 		savedDir, _, _, cErr := a.ConfigureSyncDirWithCredential(validatedDir, "")
 		if cErr != nil {
+			setErr(cErr.Error())
 			a.ToastError("Failed to connect sync folder", cErr.Error())
 			return
 		}
 		onboardingStateMu.Lock()
 		st.syncDirOverride = savedDir
 		st.syncDirDraft = savedDir
+		st.syncDirErr = ""
 		st.editingSyncDir = false
 		st.syncDirSaved = true
 		st.syncDirExisting = true
@@ -1382,11 +1471,13 @@ func (a *App) applyOnboardingSyncDir(raw string) {
 		return
 	case syncfolder.VaultLocked:
 		onboardingStateMu.Lock()
+		st.syncDirErr = ""
 		st.editingSyncDir = false
 		st.syncAuth.OpenUnlock(validatedDir, "")
 		onboardingStateMu.Unlock()
 	case syncfolder.VaultEmpty:
 		onboardingStateMu.Lock()
+		st.syncDirErr = ""
 		st.editingSyncDir = false
 		st.syncAuth.OpenSetup(validatedDir, "")
 		onboardingStateMu.Unlock()
@@ -1542,62 +1633,73 @@ func (a *App) renderOnboardingHotkeyCard(
 	hkErr := st.hotkeyErr
 	onboardingStateMu.Unlock()
 
-	var footerFn func()
-	if hkErr != "" {
-		msg := hkErr
-		footerFn = func() {
-			ui.Row(c).Key("onboarding-hotkey-err").
-				FillWidth().
-				Padding(8, 0, 0, 0).
-				BorderWidth(0.5, 0, 0, 0).
-				BorderColor(design.ColorBorder()).
-				Gap(6).
-				AlignItems(ui.Center).
-				Children(func() {
-					design.Icon(c, "triangle-alert", 13, design.ColorDestructive())
-					ui.Text(c, msg).
-						Font(theme.UIFamily()).
-						FontSize(design.TextXS).
-						TextColor(design.ColorDestructive()).
-						Grow(1).
-						Shrink(1)
-				})
+	footerFn := func() {
+		hkSlot := ui.Box(c).Key("onboarding-hotkey-status-slot").FillWidth().Shrink(0)
+		lastErr := ui.Local(hkSlot, "err", func() string { return "" })
+		lastRec := ui.Local(hkSlot, "rec", func() bool { return false })
+		if hkErr != "" {
+			*lastErr = hkErr
+			*lastRec = false
+		} else if recording {
+			*lastErr = ""
+			*lastRec = true
 		}
-	} else if recording {
-		footerFn = func() {
-			ui.Row(c).Key("onboarding-hotkey-hint").
-				FillWidth().
-				Padding(8, 0, 0, 0).
-				BorderWidth(0.5, 0, 0, 0).
-				BorderColor(design.ColorBorder()).
-				Gap(6).
-				AlignItems(ui.Center).
-				Children(func() {
-					ui.Text(c, "Press a shortcut,").
-						Font(theme.UIFamily()).
-						FontSize(design.TextXS).
-						TextColor(design.ColorMutedForeground()).
-						SingleLine()
-					design.Kbd(c, "⌫")
-					ui.Text(c, "to remove, or").
-						Font(theme.UIFamily()).
-						FontSize(design.TextXS).
-						TextColor(design.ColorMutedForeground()).
-						SingleLine()
-					design.Kbd(c, "Esc")
-					ui.Text(c, "to cancel").
-						Font(theme.UIFamily()).
-						FontSize(design.TextXS).
-						TextColor(design.ColorMutedForeground()).
-						SingleLine()
-				})
-		}
+		hkSlot.Children(func() {
+			design.Disclosure(c, "onboarding-hotkey-status", hkErr != "" || recording, func() {
+				if *lastErr != "" {
+					ui.Row(c).Key("onboarding-hotkey-err").
+						FillWidth().
+						Padding(8, 0, 0, 0).
+						BorderWidth(0.5, 0, 0, 0).
+						BorderColor(design.ColorBorder()).
+						Gap(6).
+						AlignItems(ui.Center).
+						Children(func() {
+							design.Icon(c, "triangle-alert", 13, design.ColorDestructive())
+							ui.Text(c, *lastErr).
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								TextColor(design.ColorDestructive()).
+								Grow(1).
+								Shrink(1)
+						})
+				} else if *lastRec {
+					ui.Row(c).Key("onboarding-hotkey-hint").
+						FillWidth().
+						Padding(8, 0, 0, 0).
+						BorderWidth(0.5, 0, 0, 0).
+						BorderColor(design.ColorBorder()).
+						Gap(6).
+						AlignItems(ui.Center).
+						Children(func() {
+							ui.Text(c, "Press a shortcut,").
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								TextColor(design.ColorMutedForeground()).
+								SingleLine()
+							design.Kbd(c, "⌫")
+							ui.Text(c, "to remove, or").
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								TextColor(design.ColorMutedForeground()).
+								SingleLine()
+							design.Kbd(c, "Esc")
+							ui.Text(c, "to cancel").
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								TextColor(design.ColorMutedForeground()).
+								SingleLine()
+						})
+				}
+			})
+		})
 	}
 
 	labelText := formatOnboardingAccelerator(curAcc)
 	if recording {
 		labelText = "Press shortcut…"
 	}
+	hasShortcut := curAcc != ""
 
 	renderOnboardingGlassCard(
 		c,
@@ -1607,99 +1709,120 @@ func (a *App) renderOnboardingHotkeyCard(
 		nil,
 		"Capture a quick thought from any app.",
 		func() {
-			hkEl := design.OutlineButton("onboarding-qn-hotkey-btn").
-				Size(design.ButtonSm).
-				Label(labelText).
-				Selected(recording).
-				PaddingX(12).
-				OnClick(func() {
-					onboardingStateMu.Lock()
-					st.hotkeyRecording = !st.hotkeyRecording
-					st.hotkeyNeedFocus = st.hotkeyRecording
-					st.hotkeyErr = ""
-					onboardingStateMu.Unlock()
-					a.st.Invalidate()
-				}).
-				Render(c)
+			ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+				hkEl := design.OutlineButton("onboarding-qn-hotkey-btn").
+					Size(design.ButtonSm).
+					Label(labelText).
+					Selected(recording).
+					PaddingX(12).
+					OnClick(func() {
+						onboardingStateMu.Lock()
+						st.hotkeyRecording = !st.hotkeyRecording
+						st.hotkeyNeedFocus = st.hotkeyRecording
+						st.hotkeyErr = ""
+						onboardingStateMu.Unlock()
+						a.st.Invalidate()
+					}).
+					Render(c)
+				hkEl.MinWidth(136)
 
-			if recording {
-				hkEl.Background(design.ColorBrandAccentSoft())
-				design.ApplyFieldEdge(hkEl, false, true, false)
-				if hkEl.PressedOutside() {
-					onboardingStateMu.Lock()
-					st.hotkeyRecording = false
-					st.hotkeyErr = ""
-					onboardingStateMu.Unlock()
-					a.st.Invalidate()
+				if hasShortcut {
+					design.GhostButton("onboarding-qn-hotkey-clear").
+						Size(design.ButtonXs).
+						Icon("x").
+						Tooltip("Disable shortcut").
+						OnClick(func() {
+							onboardingStateMu.Lock()
+							st.pendingHotkeySet = true
+							st.pendingHotkeyAcc = ""
+							st.hotkeyRecording = false
+							st.hotkeyNeedFocus = false
+							st.hotkeyErr = ""
+							onboardingStateMu.Unlock()
+							a.st.Invalidate()
+						}).
+						Render(c).
+						Label("Clear shortcut")
 				}
-			}
-			if needFocus {
-				hkEl.Focus()
-			}
 
-			hkEl.HandleInput(func(ev ui.InputEvent) bool {
-				if ev.Kind != ui.InputKeyDown {
-					return false
+				if recording {
+					hkEl.Background(design.ColorBrandAccentSoft())
+					design.ApplyFieldEdge(hkEl, false, true, false)
+					if hkEl.PressedOutside() {
+						onboardingStateMu.Lock()
+						st.hotkeyRecording = false
+						st.hotkeyNeedFocus = false
+						st.hotkeyErr = ""
+						onboardingStateMu.Unlock()
+						a.st.Invalidate()
+					}
 				}
-				onboardingStateMu.Lock()
-				isRec := st.hotkeyRecording
-				onboardingStateMu.Unlock()
-				if !isRec {
-					return false
+				if needFocus {
+					hkEl.Focus()
 				}
-				if ev.Key == ui.KeyTab && ev.Mods&^ui.Shift == 0 {
+
+				hkEl.HandleInput(func(ev ui.InputEvent) bool {
+					if ev.Kind != ui.InputKeyDown {
+						return false
+					}
 					onboardingStateMu.Lock()
-					st.hotkeyRecording = false
+					isRec := st.hotkeyRecording
 					onboardingStateMu.Unlock()
-					return false
-				}
-				if ev.Key == ui.KeyEscape && ev.Mods == 0 {
-					onboardingStateMu.Lock()
-					st.hotkeyRecording = false
-					st.hotkeyErr = ""
-					onboardingStateMu.Unlock()
-					return true
-				}
-				if (ev.Key == ui.KeyBackspace || ev.Key == ui.KeyDelete) && ev.Mods == 0 {
+					if !isRec {
+						return false
+					}
+					if ev.Key == ui.KeyTab && ev.Mods&^ui.Shift == 0 {
+						onboardingStateMu.Lock()
+						st.hotkeyRecording = false
+						st.hotkeyNeedFocus = false
+						onboardingStateMu.Unlock()
+						a.st.Invalidate()
+						return false
+					}
+					if ev.Key == ui.KeyEscape && ev.Mods == 0 {
+						onboardingStateMu.Lock()
+						st.hotkeyRecording = false
+						st.hotkeyNeedFocus = false
+						st.hotkeyErr = ""
+						onboardingStateMu.Unlock()
+						a.st.Invalidate()
+						return true
+					}
+					if (ev.Key == ui.KeyBackspace || ev.Key == ui.KeyDelete) && ev.Mods == 0 {
+						onboardingStateMu.Lock()
+						st.pendingHotkeySet = true
+						st.pendingHotkeyAcc = ""
+						st.hotkeyRecording = false
+						st.hotkeyNeedFocus = false
+						st.hotkeyErr = ""
+						onboardingStateMu.Unlock()
+						a.st.Invalidate()
+						return true
+					}
+					if ev.Key == ui.KeyEnter && ev.Mods == 0 {
+						// Absorb bare Enter while recording so Step 1 doesn't advance prematurely.
+						return true
+					}
+					acc, errMsg, ok := validateRecordedQuickNoteHotkey(ev.Mods, ev.Key)
+					if !ok {
+						if errMsg != "" {
+							onboardingStateMu.Lock()
+							st.hotkeyErr = errMsg
+							onboardingStateMu.Unlock()
+							a.st.Invalidate()
+						}
+						return true
+					}
 					onboardingStateMu.Lock()
 					st.pendingHotkeySet = true
-					st.pendingHotkeyAcc = ""
+					st.pendingHotkeyAcc = acc
 					st.hotkeyRecording = false
+					st.hotkeyNeedFocus = false
 					st.hotkeyErr = ""
 					onboardingStateMu.Unlock()
+					a.st.Invalidate()
 					return true
-				}
-				if ev.Key == ui.KeyEnter && ev.Mods == 0 {
-					// Absorb bare Enter while recording so Step 1 doesn't advance prematurely.
-					return true
-				}
-				if ev.Key == ui.KeyUnknown {
-					return true
-				}
-				keyTok, ok := uiKeyToAcceleratorToken(ev.Key)
-				if !ok {
-					return true
-				}
-				if ev.Mods == 0 {
-					onboardingStateMu.Lock()
-					st.hotkeyErr = "Include at least one modifier key (⌥, ⌘, or ⌃)"
-					onboardingStateMu.Unlock()
-					return true
-				}
-				acc := formatUIModsAndKeyAccelerator(ev.Mods, keyTok)
-				if slices.Contains(onboardingHotkeyConflicts, acc) && acc != config.DefaultQuickNoteHotkey {
-					onboardingStateMu.Lock()
-					st.hotkeyErr = fmt.Sprintf("Shortcut %s conflicts with an in-app shortcut", formatOnboardingAccelerator(acc))
-					onboardingStateMu.Unlock()
-					return true
-				}
-				onboardingStateMu.Lock()
-				st.pendingHotkeySet = true
-				st.pendingHotkeyAcc = acc
-				st.hotkeyRecording = false
-				st.hotkeyErr = ""
-				onboardingStateMu.Unlock()
-				return true
+				})
 			})
 		},
 		footerFn,

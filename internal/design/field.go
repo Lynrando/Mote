@@ -304,7 +304,7 @@ func (f *Field) Render(c *ui.Context, childFn func(c *ui.Context)) ui.Element {
 	}
 
 	liveHovered := !f.disabled && el.Hovered()
-	liveFocused := f.focused || (f.selectBox && f.open) || (!f.selectBox && el.FocusWithin())
+	liveFocused := f.focused || (f.selectBox && (f.open || el.Focused())) || (!f.selectBox && el.FocusWithin())
 	el.Background(fieldSurfaceFill(liveHovered, liveFocused, f.invalid, f.selectBox))
 	applyFieldEdge(el, liveHovered, liveFocused, f.invalid)
 

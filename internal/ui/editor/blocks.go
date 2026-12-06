@@ -5862,6 +5862,11 @@ func (e *BlockEditor) renderToggleContainer(c *ui.Context, blk *BlockNode, props
 				Transition(design.WithMotion(c, design.TransitionColors())).
 				OnClick(func() {
 					nextOpen := !open
+					if props.ReadOnly {
+						blk.SetToggleOpen(nextOpen)
+						e.invalidate()
+						return
+					}
 					e.mutateStructural(props, func() bool {
 						blk.SetToggleOpen(nextOpen)
 						return true
@@ -7285,13 +7290,17 @@ func (e *BlockEditor) renderCodeLangPopoverOverlay(c *ui.Context, props contract
 		anchor = ui.Rect{X: 80, Y: 140, W: 90, H: 24}
 	}
 
-	q := strings.ToLower(strings.TrimSpace(e.codeLangQuery))
-	var filtered []codeLanguageOption
-	for _, opt := range supportedCodeLanguages {
-		if q == "" || strings.Contains(strings.ToLower(opt.Label), q) || strings.Contains(strings.ToLower(opt.Value), q) {
-			filtered = append(filtered, opt)
+	filterCodeLangs := func(query string) []codeLanguageOption {
+		q := strings.ToLower(strings.TrimSpace(query))
+		var out []codeLanguageOption
+		for _, opt := range supportedCodeLanguages {
+			if q == "" || strings.Contains(strings.ToLower(opt.Label), q) || strings.Contains(strings.ToLower(opt.Value), q) {
+				out = append(out, opt)
+			}
 		}
+		return out
 	}
+	filtered := filterCodeLangs(e.codeLangQuery)
 
 	if len(filtered) > 0 {
 		e.codeLangSelectedIdx = clampInt(e.codeLangSelectedIdx, 0, len(filtered)-1)
@@ -7350,6 +7359,7 @@ func (e *BlockEditor) renderCodeLangPopoverOverlay(c *ui.Context, props contract
 							if e.codeLangQuery != "" {
 								design.FieldClearButton(c, "code-lang-search-clear", "Clear", func() {
 									e.codeLangQuery = ""
+									filtered = filterCodeLangs("")
 									e.codeLangSelectedIdx = 0
 									e.codeLangLastHovered = 0
 									e.codeLangScrollToSel = true
@@ -7357,6 +7367,7 @@ func (e *BlockEditor) renderCodeLangPopoverOverlay(c *ui.Context, props contract
 								})
 							}
 							if in.Changed() {
+								filtered = filterCodeLangs(e.codeLangQuery)
 								e.codeLangSelectedIdx = 0
 								e.codeLangLastHovered = 0
 								e.codeLangScrollToSel = true
@@ -7379,9 +7390,12 @@ func (e *BlockEditor) renderCodeLangPopoverOverlay(c *ui.Context, props contract
 								e.codeLangScrollToSel = true
 								e.invalidate()
 							}
-							if (in.Shortcut(0, ui.KeyEnter) || in.Submitted()) && len(filtered) > 0 {
-								idx := clampInt(e.codeLangSelectedIdx, 0, len(filtered)-1)
-								applyCodeLang(filtered[idx])
+							if in.Shortcut(0, ui.KeyEnter) || in.Submitted() {
+								filtered = filterCodeLangs(e.codeLangQuery)
+								if len(filtered) > 0 {
+									idx := clampInt(e.codeLangSelectedIdx, 0, len(filtered)-1)
+									applyCodeLang(filtered[idx])
+								}
 							}
 						})
 					design.AttachFieldFocus(langField, langIn)
@@ -7630,6 +7644,7 @@ func (e *BlockEditor) renderBlockMathPopoverOverlay(c *ui.Context, props contrac
 							}).
 							OnTextKey(func(k ui.TextKey) bool {
 								if k.Key == ui.KeyEscape {
+									k.SetText("")
 									e.cancelBlockMathEdit(props)
 									return true
 								}
@@ -7640,6 +7655,9 @@ func (e *BlockEditor) renderBlockMathPopoverOverlay(c *ui.Context, props contrac
 								return false
 							})
 						design.ApplyScrollbar(ta, 0)
+						if ta.Shortcut(0, ui.KeyEscape) {
+							e.cancelBlockMathEdit(props)
+						}
 						if e.mathEditFocusInput {
 							ta.Focus()
 							e.mathEditFocusInput = false
@@ -7661,6 +7679,20 @@ func (e *BlockEditor) renderBlockMathPopoverOverlay(c *ui.Context, props contrac
 // --- Image Block (Pure MyGo ui.Image + Lightbox + Calm Caption + Interactive Picker / Error State) ---
 
 const imageLoadFailTimeout = 1500 * time.Millisecond
+
+func (e *BlockEditor) imageBlockMaxWidth(props contracts.BlockEditorProps, containerW float32) float32 {
+	if props.PaperWidth > 0 {
+		return float32(max(240, props.PaperWidth-48))
+	}
+	availW := e.curPaperInnerW
+	if availW <= 0 {
+		availW = containerW
+	}
+	if availW <= 0 {
+		return 680
+	}
+	return max(float32(240), availW-32)
+}
 
 func (e *BlockEditor) renderImageBlock(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps) {
 	sha := strings.TrimSpace(blk.AttrString("sha256"))
@@ -7688,7 +7720,7 @@ func (e *BlockEditor) renderImageBlock(c *ui.Context, blk *BlockNode, props cont
 			if dispH <= 0 && bh > 0 {
 				dispH = float32(bh)
 			}
-			maxW := float32(max(240, props.PaperWidth-48))
+			maxW := e.imageBlockMaxWidth(props, imgCol.Bounds().W)
 			if dispW > maxW && dispW > 0 {
 				ratio := maxW / dispW
 				dispW *= ratio
@@ -7940,7 +7972,7 @@ func (e *BlockEditor) renderImageBlock(c *ui.Context, blk *BlockNode, props cont
 		showLoadingLabel := true
 		if w > 0 && h > 0 {
 			dispW, dispH := w, h
-			maxW := float32(max(240, props.PaperWidth-48))
+			maxW := e.imageBlockMaxWidth(props, imgCol.Bounds().W)
 			if dispW > maxW {
 				ratio := maxW / dispW
 				dispW *= ratio
@@ -7965,20 +7997,17 @@ func (e *BlockEditor) renderImageLightboxOverlay(c *ui.Context) {
 	if e.lightboxImageSHA == "" || e.deps.GetBlobBitmap == nil {
 		return
 	}
-	bmp := e.deps.GetBlobBitmap(e.lightboxImageSHA, 2400)
+	sha := e.lightboxImageSHA
+	bmp := e.deps.GetBlobBitmap(sha, 2400)
 	if bmp == nil {
+		bmp = e.deps.GetBlobBitmap(sha, 1600)
+	}
+	if bmp == nil && e.onCheckBlobFailed != nil && e.onCheckBlobFailed(sha) {
 		e.lightboxImageSHA = ""
+		e.lightboxImageCaption = ""
 		return
 	}
 	ui.Overlay(c, func() {
-		if c.Shortcut(0, ui.KeyEscape) {
-			e.lightboxImageSHA = ""
-			e.lightboxImageCaption = ""
-			if e.selectedBlockID != "" {
-				e.requestSelectFocusID = e.selectedBlockID
-			}
-			e.invalidate()
-		}
 		winW, winH := c.Size()
 		if winW <= 0 {
 			winW = 960
@@ -7989,6 +8018,10 @@ func (e *BlockEditor) renderImageLightboxOverlay(c *ui.Context) {
 		closeImgLightbox := func() {
 			e.lightboxImageSHA = ""
 			e.lightboxImageCaption = ""
+			if e.selectedBlockID != "" {
+				e.requestSelectFocusID = e.selectedBlockID
+			}
+			e.invalidate()
 		}
 		veil := ui.Box(c).
 			Key("img-lightbox-veil").
@@ -8001,8 +8034,13 @@ func (e *BlockEditor) renderImageLightboxOverlay(c *ui.Context) {
 			Absolute().Left(0).Top(0).Width(winW).Height(winH).
 			Center().
 			PassThrough().
+			Modal().
 			Transition(design.WithMotion(c, design.TransitionDialogCard()))
 		stage.Children(func() {
+			if stage.OverlayShortcut(0, ui.KeyEscape) || c.Shortcut(0, ui.KeyEscape) {
+				closeImgLightbox()
+				return
+			}
 			card := design.NewPopover("img-lightbox-card").
 				Padded().
 				MaxWidth(max(320, winW-80)).
@@ -8021,7 +8059,23 @@ func (e *BlockEditor) renderImageLightboxOverlay(c *ui.Context) {
 							Render(c).
 							Label("Close")
 					})
-					ui.Image(c, bmp).Fit(ui.Contain).MaxWidth(max(280, winW-120)).MaxHeight(max(220, winH-160))
+					if bmp != nil {
+						ui.Image(c, bmp).Fit(ui.Contain).MaxWidth(max(280, winW-120)).MaxHeight(max(220, winH-160))
+					} else {
+						ui.Row(c).Key("img-lightbox-loading").
+							Width(min(float32(420), max(260, winW-160))).
+							Height(200).
+							Center().
+							Gap(8).
+							Children(func() {
+								design.Icon(c, "image", 18, design.ColorMutedForeground())
+								ui.Text(c, "Loading image…").
+									SingleLine().
+									Font(theme.UIFamily()).
+									FontSize(design.TextSM).
+									TextColor(design.ColorMutedForeground())
+							})
+					}
 				})
 			card.OnClick(func() {})
 			e.trackOverlay(card)
@@ -8292,14 +8346,6 @@ func (e *BlockEditor) renderWhiteboardLightboxOverlay(c *ui.Context) {
 	}
 
 	ui.Overlay(c, func() {
-		if c.Shortcut(0, ui.KeyEscape) {
-			e.previewWhiteboardID = ""
-			e.previewWhiteboardTitle = ""
-			if e.selectedBlockID != "" {
-				e.requestSelectFocusID = e.selectedBlockID
-			}
-			e.invalidate()
-		}
 		winW, winH := c.Size()
 		if winW <= 0 {
 			winW = 1040
@@ -8313,6 +8359,10 @@ func (e *BlockEditor) renderWhiteboardLightboxOverlay(c *ui.Context) {
 		closeWBLightbox := func() {
 			e.previewWhiteboardID = ""
 			e.previewWhiteboardTitle = ""
+			if e.selectedBlockID != "" {
+				e.requestSelectFocusID = e.selectedBlockID
+			}
+			e.invalidate()
 		}
 		veil := ui.Box(c).
 			Key("wb-lightbox-veil").
@@ -8325,6 +8375,7 @@ func (e *BlockEditor) renderWhiteboardLightboxOverlay(c *ui.Context) {
 			Absolute().Left(0).Top(0).Width(winW).Height(winH).
 			Center().
 			PassThrough().
+			Modal().
 			Transition(design.WithMotion(c, design.TransitionDialogCard()))
 		stage.Children(func() {
 			card := design.NewPopover("wb-lightbox-card").
@@ -8349,7 +8400,7 @@ func (e *BlockEditor) renderWhiteboardLightboxOverlay(c *ui.Context) {
 									SingleLine()
 							})
 							ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
-								if e.deps.OnOpenWhiteboardModal != nil {
+								if !e.lastProps.ReadOnly && e.deps.OnOpenWhiteboardModal != nil {
 									design.GhostButton("wb-lightbox-edit").
 										Size(design.ButtonXs).
 										Icon("pencil").
@@ -8380,6 +8431,9 @@ func (e *BlockEditor) renderWhiteboardLightboxOverlay(c *ui.Context) {
 				})
 			card.OnClick(func() {})
 			e.trackOverlay(card)
+			if stage.OverlayShortcut(0, ui.KeyEscape) || (!c.FocusTakesText() && c.Shortcut(0, ui.KeyEscape)) {
+				closeWBLightbox()
+			}
 		})
 		e.trackOverlay(veil)
 		e.trackOverlay(stage)
@@ -8517,10 +8571,6 @@ func (e *BlockEditor) renderHTMLLightboxOverlay(c *ui.Context) {
 		e.invalidate()
 	}
 	ui.Overlay(c, func() {
-		if c.Shortcut(0, ui.KeyEscape) {
-			closeLightbox()
-			return
-		}
 		winW, winH := c.Size()
 		if winW <= 0 {
 			winW = 1080
@@ -8542,8 +8592,13 @@ func (e *BlockEditor) renderHTMLLightboxOverlay(c *ui.Context) {
 			Absolute().Left(0).Top(0).Width(winW).Height(winH).
 			Center().
 			PassThrough().
+			Modal().
 			Transition(design.WithMotion(c, design.TransitionDialogCard()))
 		stage.Children(func() {
+			if stage.OverlayShortcut(0, ui.KeyEscape) || c.Shortcut(0, ui.KeyEscape) {
+				closeLightbox()
+				return
+			}
 			card := design.NewPopover("html-lightbox-card").
 				Padded().
 				Width(cardW).

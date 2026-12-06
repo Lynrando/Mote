@@ -61,6 +61,8 @@ type PinnedNoteSession struct {
 	savingTitle       string
 	savingJSON        json.RawMessage
 	dirty             bool
+	editSeq           uint64
+	savedSeq          uint64
 	saving            bool
 	savingCount       int
 	saveTimer         *time.Timer
@@ -203,6 +205,8 @@ func (s *PinnedNoteSession) applyLoadedDetail(detail *noteops.NoteDetail, setEdi
 	s.pendingJSON = append(json.RawMessage(nil), rawJSON...)
 	s.savingTitle = ""
 	s.savingJSON = nil
+	s.editSeq++
+	s.savedSeq = s.editSeq
 	s.dirty = false
 	s.saving = false
 	s.savingCount = 0
@@ -407,6 +411,7 @@ func (s *PinnedNoteSession) scheduleSave(title string, contentJSON json.RawMessa
 	s.title = title
 	s.pendingTitle = title
 	s.pendingJSON = jsonCopy
+	s.editSeq++
 	s.dirty = true
 	if s.saveTimer != nil {
 		s.saveTimer.Stop()
@@ -437,6 +442,7 @@ func (s *PinnedNoteSession) persistPending() {
 	if len(bytes.TrimSpace(rawJSON)) == 0 {
 		rawJSON = tiptap.EmptyDocBytes()
 	}
+	seq := s.editSeq
 	s.dirty = false
 	s.savingCount++
 	s.saving = true
@@ -459,17 +465,29 @@ func (s *PinnedNoteSession) persistPending() {
 		if len(bytes.TrimSpace(savedJSON)) == 0 {
 			savedJSON = tiptap.EmptyDocBytes()
 		}
-		s.note = updated
-		s.lastSavedTitle = updated.Title
-		s.lastSavedJSON = append(json.RawMessage(nil), savedJSON...)
-		s.lastSavedAt = time.Now()
-		if !s.dirty {
-			s.pendingTitle = updated.Title
-			s.pendingJSON = append(json.RawMessage(nil), savedJSON...)
+		if seq >= s.savedSeq {
+			s.savedSeq = seq
+			s.note = updated
+			s.lastSavedTitle = updated.Title
+			s.lastSavedJSON = append(json.RawMessage(nil), savedJSON...)
+			s.lastSavedAt = time.Now()
+			if !s.dirty && s.editSeq == seq {
+				s.pendingTitle = updated.Title
+				s.pendingJSON = append(json.RawMessage(nil), savedJSON...)
+			}
 		}
 		if s.extReloadNote != nil && s.extReloadNote.ID == s.noteID && !s.extReloadTrashed && !s.extReloadMissing {
 			s.extReloadNote = nil
 			s.hasExtStateUpdate = false
+		}
+	} else if err != nil {
+		// Restore dirty when autosave fails unless a newer save or reload has already superseded seq.
+		if s.savedSeq < seq && !s.trashed && !s.missing {
+			s.dirty = true
+			if s.editSeq == seq {
+				s.pendingTitle = title
+				s.pendingJSON = append(json.RawMessage(nil), rawJSON...)
+			}
 		}
 	}
 	s.savingCount--
@@ -518,6 +536,9 @@ func (s *PinnedNoteSession) flushAndReport() bool {
 	title := s.pendingTitle
 	rawJSON := append(json.RawMessage(nil), s.pendingJSON...)
 	if s.note != nil && s.title != s.lastSavedTitle {
+		if !s.dirty {
+			s.editSeq++
+		}
 		dirty = true
 		title = s.title
 		if len(rawJSON) == 0 && s.editor != nil {
@@ -536,6 +557,7 @@ func (s *PinnedNoteSession) flushAndReport() bool {
 			rawJSON = tiptap.EmptyDocBytes()
 		}
 	}
+	seq := s.editSeq
 	s.dirty = false
 	s.savingCount++
 	s.saving = true
@@ -549,7 +571,9 @@ func (s *PinnedNoteSession) flushAndReport() bool {
 	}
 	if ops == nil {
 		s.mu.Lock()
-		s.dirty = true
+		if s.savedSeq < seq && !s.trashed && !s.missing {
+			s.dirty = true
+		}
 		s.savingCount--
 		if s.savingCount <= 0 {
 			s.savingCount = 0
@@ -574,20 +598,29 @@ func (s *PinnedNoteSession) flushAndReport() bool {
 		if len(bytes.TrimSpace(savedJSON)) == 0 {
 			savedJSON = tiptap.EmptyDocBytes()
 		}
-		s.note = updated
-		s.lastSavedTitle = updated.Title
-		s.lastSavedJSON = append(json.RawMessage(nil), savedJSON...)
-		s.lastSavedAt = time.Now()
-		if !s.dirty {
-			s.pendingTitle = updated.Title
-			s.pendingJSON = append(json.RawMessage(nil), savedJSON...)
+		if seq >= s.savedSeq {
+			s.savedSeq = seq
+			s.note = updated
+			s.lastSavedTitle = updated.Title
+			s.lastSavedJSON = append(json.RawMessage(nil), savedJSON...)
+			s.lastSavedAt = time.Now()
+			if !s.dirty && s.editSeq == seq {
+				s.pendingTitle = updated.Title
+				s.pendingJSON = append(json.RawMessage(nil), savedJSON...)
+			}
 		}
 		if s.extReloadNote != nil && s.extReloadNote.ID == s.noteID && !s.extReloadTrashed && !s.extReloadMissing {
 			s.extReloadNote = nil
 			s.hasExtStateUpdate = false
 		}
 	} else if err != nil {
-		s.dirty = true
+		if s.savedSeq < seq && !s.trashed && !s.missing {
+			s.dirty = true
+			if s.editSeq == seq {
+				s.pendingTitle = title
+				s.pendingJSON = append(json.RawMessage(nil), rawJSON...)
+			}
+		}
 	}
 	s.savingCount--
 	if s.savingCount <= 0 {

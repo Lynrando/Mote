@@ -3,6 +3,7 @@ package whiteboard
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -388,6 +389,18 @@ func (cv *Canvas) scheduleNoteJSONSave(noteID string, change contracts.EditorCha
 	cv.mu.Unlock()
 }
 
+// hasDirtyExpandedNotes reports whether any expanded note card has unpersisted edits.
+func (cv *Canvas) hasDirtyExpandedNotes() bool {
+	cv.mu.Lock()
+	defer cv.mu.Unlock()
+	for _, entry := range cv.expandedNotes {
+		if entry != nil && entry.dirty {
+			return true
+		}
+	}
+	return false
+}
+
 // flushExpandedNotes synchronously flushes any pending debounced edits from expanded note cards.
 func (cv *Canvas) flushExpandedNotes() {
 	if cv.deps.SaveNoteJSON == nil {
@@ -442,6 +455,7 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 	if cv.cardDrag != nil {
 		passThroughToCanvas = false
 	}
+	cv.pruneCardTitleEdit(readOnly)
 
 	for i := range cv.scene.Elements {
 		el := cv.scene.Elements[i]
@@ -465,18 +479,17 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 		elID := el.ID
 		noteID := el.NoteID
 		locked := el.Locked
-		title := strings.TrimSpace(el.Title)
+		rawTitle := strings.TrimSpace(el.Title)
 		folderPath := strings.TrimSpace(el.FolderPath)
 		if notesByID != nil {
 			if live, ok := notesByID[noteID]; ok {
-				if strings.TrimSpace(live.Title) != "" {
-					title = strings.TrimSpace(live.Title)
-				}
+				rawTitle = strings.TrimSpace(live.Title)
 				if strings.TrimSpace(live.FolderPath) != "" {
 					folderPath = strings.TrimSpace(live.FolderPath)
 				}
 			}
 		}
+		title := rawTitle
 		if title == "" {
 			title = "Untitled"
 		}
@@ -543,7 +556,7 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 						design.Icon(c, "file-text", 15, iconCol)
 					})
 
-					if cv.editingCardTitleElID == elID && !readOnly && !locked {
+					if cv.editingCardTitleElID == elID && !readOnly && !locked && !passThroughToCanvas {
 						wantFocus := cv.cardTitleFocus
 						cv.cardTitleFocus = false
 						inp := ui.TextInputBase(c.Key("nc-title-inp-"+elID), &cv.cardTitleDraft).
@@ -557,6 +570,8 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 							FontSize(13).
 							FontWeight(600).
 							TextColor(design.ColorForeground()).
+							Placeholder("Untitled").
+							PlaceholderColor(design.ColorPlaceholder()).
 							CaretColor(theme.Caret()).
 							SelectionColor(theme.Selection()).
 							FocusRing(false).
@@ -588,7 +603,7 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 							Cursor(ui.CursorText).
 							Transition(design.WithMotion(c, design.TransitionColors())).
 							OnClick(func() {
-								cv.startNoteCardTitleEdit(elID, title)
+								cv.startNoteCardTitleEdit(elID, rawTitle)
 							})
 						if titleBtn.Hovered() {
 							titleBtn.Background(design.ColorWashHover())
@@ -739,31 +754,47 @@ type expandedCardDrag struct {
 	moved       bool
 }
 
-func (cv *Canvas) startNoteCardTitleEdit(elID, currentTitle string) {
-	cv.editingCardTitleElID = elID
-	cv.cardTitleDraft = strings.TrimSpace(currentTitle)
-	cv.cardTitleFocus = true
-	cv.selected = map[string]bool{elID: true}
-	if cv.deps.Invalidate != nil {
-		cv.deps.Invalidate()
+func (cv *Canvas) clearNoteCardTitleEdit() {
+	cv.editingCardTitleElID = ""
+	cv.cardTitleDraft = ""
+	cv.cardTitleOrig = ""
+	cv.cardTitleFocus = false
+}
+
+func (cv *Canvas) pruneCardTitleEdit(readOnly bool) {
+	if cv.editingCardTitleElID == "" {
+		return
+	}
+	passThrough := (cv.tool != ToolSelect || cv.spaceHeld || cv.isDraggingOrDrawing()) && cv.cardDrag == nil
+	idx := cv.findElementIndex(cv.editingCardTitleElID)
+	if readOnly || passThrough || idx < 0 ||
+		cv.scene.Elements[idx].Type != ElementNoteCard ||
+		cv.scene.Elements[idx].DisplayMode != NoteCardExpanded ||
+		cv.scene.Elements[idx].Locked {
+		cv.clearNoteCardTitleEdit()
 	}
 }
 
+func (cv *Canvas) startNoteCardTitleEdit(elID, rawTitle string) {
+	trimmed := strings.TrimSpace(rawTitle)
+	cv.editingCardTitleElID = elID
+	cv.cardTitleOrig = trimmed
+	cv.cardTitleDraft = trimmed
+	cv.cardTitleFocus = true
+	cv.selected = map[string]bool{elID: true}
+	cv.invalidate()
+}
+
 func (cv *Canvas) cancelNoteCardTitleEdit() {
-	cv.editingCardTitleElID = ""
-	cv.cardTitleDraft = ""
-	cv.cardTitleFocus = false
-	if cv.deps.Invalidate != nil {
-		cv.deps.Invalidate()
-	}
+	cv.clearNoteCardTitleEdit()
+	cv.invalidate()
 }
 
 func (cv *Canvas) commitNoteCardTitleEdit(elID, noteID string) {
 	next := strings.TrimSpace(cv.cardTitleDraft)
-	cv.editingCardTitleElID = ""
-	cv.cardTitleDraft = ""
-	cv.cardTitleFocus = false
-	if next == "" || noteID == "" || cv.deps.RenameNote == nil {
+	orig := strings.TrimSpace(cv.cardTitleOrig)
+	cv.clearNoteCardTitleEdit()
+	if next == "" || next == orig || noteID == "" || cv.deps.RenameNote == nil {
 		return
 	}
 	if err := cv.deps.RenameNote(noteID, next); err != nil {
@@ -1110,9 +1141,9 @@ func (cv *Canvas) attachNotesBatch(notes []noteops.NoteSummary, preferred *Point
 }
 
 // createAndAttachNote calls deps.CreateNoteForAttach and immediately places the new note card on canvas.
-func (cv *Canvas) createAndAttachNote(rawTitle string, preferred *Point) {
+func (cv *Canvas) createAndAttachNote(rawTitle string, preferred *Point) bool {
 	if cv.deps.CreateNoteForAttach == nil {
-		return
+		return false
 	}
 	title := strings.TrimSpace(rawTitle)
 	if title == "" {
@@ -1120,9 +1151,14 @@ func (cv *Canvas) createAndAttachNote(rawTitle string, preferred *Point) {
 	}
 	summary, err := cv.deps.CreateNoteForAttach(title, nil)
 	if err != nil || summary == nil {
-		return
+		if err == nil {
+			err = fmt.Errorf("note creation returned no note")
+		}
+		cv.reportError("Failed to create note", err)
+		return false
 	}
 	cv.attachNotesBatch([]noteops.NoteSummary{*summary}, preferred)
+	return true
 }
 
 // fitTextToPainterWidth measures s using the GPU text shaper and truncates cleanly

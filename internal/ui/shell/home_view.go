@@ -926,7 +926,11 @@ func (a *App) renderHomeActionRow(
 						FontSize(design.TextXS).
 						FontWeight(500).
 						TextColor(sortFg)
-					design.Icon(c, "chevron-down", 11, design.ColorMutedForeground())
+					sortChev := "chevron-down"
+					if hs.sortMenuOpen {
+						sortChev = "chevron-up"
+					}
+					design.Icon(c, sortChev, 11, design.ColorMutedForeground())
 				})
 
 				batchWrap := ui.Row(c).Key("home-batch-wrap").
@@ -1217,7 +1221,7 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 
 	design.ApplyShadows(card, design.ShadowCardRest())
 	if selected {
-		card.Border(1.5, design.ColorBrandAccent())
+		card.Border(1, design.ColorBrandAccent())
 		card.Shadow(0, 0, 0, 3, design.ColorBrandAccentSoft())
 	} else if hovered || menuOpen {
 		// 360-degree uninterrupted hover ring with zero bottom-corner clipping.
@@ -1449,7 +1453,7 @@ func (a *App) renderHomeWhiteboardCard(c *ui.Context, doc state.DocItem, cardW, 
 
 	design.ApplyShadows(card, design.ShadowCardRest())
 	if selected {
-		card.Border(1.5, design.ColorBrandAccent())
+		card.Border(1, design.ColorBrandAccent())
 		card.Shadow(0, 0, 0, 3, design.ColorBrandAccentSoft())
 	} else if hovered || menuOpen {
 		design.ApplyShadows(card, design.ShadowCardHover())
@@ -1703,7 +1707,7 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 			Transition(design.WithMotion(c, design.TransitionCardHover()))
 		design.ApplyShadows(card, design.ShadowCardRest())
 		if selected {
-			card.Border(1.5, design.ColorBrandAccent())
+			card.Border(1, design.ColorBrandAccent())
 			card.Shadow(0, 0, 0, 3, design.ColorBrandAccentSoft())
 		} else if hovered || menuOpen {
 			design.ApplyShadows(card, design.ShadowCardHover())
@@ -2432,6 +2436,8 @@ func (a *App) batchSetHomePinned(items []homeGalleryItem, pin bool) {
 	}
 	next := model.FlexBool(pin)
 	updated := 0
+	failed := 0
+	var lastErr error
 	for _, it := range items {
 		if it.Kind != homeItemDoc {
 			continue
@@ -2445,11 +2451,24 @@ func (a *App) batchSetHomePinned(items []homeGalleryItem, pin bool) {
 		} else {
 			_, err = ops.UpdateNote(context.Background(), it.Doc.ID, noteops.UpdateNoteInput{Pinned: &next})
 		}
-		if err == nil {
+		if err != nil {
+			failed++
+			lastErr = err
+		} else {
 			updated++
 		}
 	}
-	_ = a.st.Refresh(context.Background())
+	if updated > 0 {
+		_ = a.st.Refresh(context.Background())
+	}
+	if failed > 0 && updated == 0 {
+		a.ToastError("Failed to update Favorites", lastErr.Error())
+		return
+	}
+	if failed > 0 {
+		a.ToastError(fmt.Sprintf("Updated %s; %d failed", formatItemCount(updated), failed), lastErr.Error())
+		return
+	}
 	if updated > 0 {
 		if pin {
 			a.ToastSuccess(fmt.Sprintf("Added %s to Favorites", formatItemCount(updated)))
@@ -2464,11 +2483,15 @@ func (a *App) batchDeleteHomeItemsToTrash(items []homeGalleryItem) {
 	if ops == nil || len(items) == 0 {
 		return
 	}
+	hs := a.homeState()
 	var (
 		deletedFolders     []string
 		deletedCollections []string
 		deletedNotes       []string
 		deletedBoards      []string
+		deletedKeys        []string
+		failed             int
+		lastErr            error
 	)
 	for _, it := range items {
 		switch it.Kind {
@@ -2476,40 +2499,68 @@ func (a *App) batchDeleteHomeItemsToTrash(items []homeGalleryItem) {
 			if it.Folder == nil {
 				continue
 			}
-			if _, err := ops.DeleteFolder(context.Background(), it.Folder.Info.ID, false); err == nil {
+			if _, err := ops.DeleteFolder(context.Background(), it.Folder.Info.ID, false); err != nil {
+				failed++
+				lastErr = err
+			} else {
 				deletedFolders = append(deletedFolders, it.Folder.Info.ID)
+				deletedKeys = append(deletedKeys, it.Key)
 			}
 		case homeItemCollection:
 			if it.Collection.ID == "" {
 				continue
 			}
-			if _, err := ops.DeleteDatabaseByID(context.Background(), it.Collection.ID, false); err == nil {
+			if _, err := ops.DeleteDatabaseByID(context.Background(), it.Collection.ID, false); err != nil {
+				failed++
+				lastErr = err
+			} else {
 				deletedCollections = append(deletedCollections, it.Collection.ID)
+				deletedKeys = append(deletedKeys, it.Key)
 			}
 		default:
 			if it.Doc.Kind == state.DocKindWhiteboard {
 				if a.wbID == it.Doc.ID && a.wbHandle != nil {
 					_ = a.wbHandle.FlushSave()
 				}
-				if _, err := ops.DeleteWhiteboard(context.Background(), it.Doc.ID, false); err == nil {
+				if _, err := ops.DeleteWhiteboard(context.Background(), it.Doc.ID, false); err != nil {
+					failed++
+					lastErr = err
+				} else {
 					deletedBoards = append(deletedBoards, it.Doc.ID)
+					deletedKeys = append(deletedKeys, it.Key)
 				}
 			} else {
 				if a.activeNoteID == it.Doc.ID {
 					a.flushActiveNote()
 				}
-				if _, err := ops.DeleteNote(context.Background(), it.Doc.ID, false); err == nil {
+				if _, err := ops.DeleteNote(context.Background(), it.Doc.ID, false); err != nil {
+					failed++
+					lastErr = err
+				} else {
 					deletedNotes = append(deletedNotes, it.Doc.ID)
+					deletedKeys = append(deletedKeys, it.Key)
 				}
 			}
 		}
 	}
 
 	total := len(deletedFolders) + len(deletedCollections) + len(deletedNotes) + len(deletedBoards)
-	a.homeState().exitBatchMode()
-	_ = a.st.Refresh(context.Background())
 	if total == 0 {
+		if failed > 0 {
+			a.ToastError("Failed to move items to Trash", lastErr.Error())
+		}
 		return
+	}
+	if failed == 0 {
+		hs.exitBatchMode()
+	} else {
+		for _, k := range deletedKeys {
+			delete(hs.selectedKeys, k)
+		}
+	}
+	_ = a.st.Refresh(context.Background())
+	if failed > 0 {
+		a.ToastError(fmt.Sprintf("Moved %s to Trash; %d failed", formatItemCount(total), failed), lastErr.Error())
 	}
 
 	a.ToastUndo(fmt.Sprintf("Moved %s to Trash", formatItemCount(total)), func() {
@@ -2523,28 +2574,46 @@ func (a *App) batchRestoreHomeItems(folderIDs, collectionIDs, noteIDs, wbIDs []s
 		return
 	}
 	restored := 0
+	failed := 0
+	var lastErr error
 	for _, fid := range folderIDs {
-		if _, err := ops.RestoreFolder(context.Background(), fid); err == nil {
+		if _, err := ops.RestoreFolder(context.Background(), fid); err != nil {
+			failed++
+			lastErr = err
+		} else {
 			restored++
 		}
 	}
 	for _, cid := range collectionIDs {
-		if _, err := ops.RestoreCollection(context.Background(), cid); err == nil {
+		if _, err := ops.RestoreCollection(context.Background(), cid); err != nil {
+			failed++
+			lastErr = err
+		} else {
 			restored++
 		}
 	}
 	for _, nid := range noteIDs {
-		if _, err := ops.RestoreNote(context.Background(), nid); err == nil {
+		if _, err := ops.RestoreNote(context.Background(), nid); err != nil {
+			failed++
+			lastErr = err
+		} else {
 			restored++
 		}
 	}
 	for _, wid := range wbIDs {
-		if _, err := ops.RestoreWhiteboard(context.Background(), wid); err == nil {
+		if _, err := ops.RestoreWhiteboard(context.Background(), wid); err != nil {
+			failed++
+			lastErr = err
+		} else {
 			restored++
 		}
 	}
 	_ = a.st.Refresh(context.Background())
-	if restored > 0 {
+	if failed > 0 && restored == 0 {
+		a.ToastError("Failed to restore items", lastErr.Error())
+	} else if failed > 0 {
+		a.ToastError(fmt.Sprintf("Restored %s; %d failed", formatItemCount(restored), failed), lastErr.Error())
+	} else if restored > 0 {
 		a.ToastSuccess(fmt.Sprintf("Restored %s", formatItemCount(restored)))
 	}
 }
@@ -2554,7 +2623,29 @@ func (a *App) batchMoveHomeItemsToFolder(items []homeGalleryItem, targetFolderID
 	if ops == nil || len(items) == 0 {
 		return
 	}
-	moved := 0
+	cloneOptStr := func(p *string) *string {
+		if p == nil {
+			return nil
+		}
+		v := strings.TrimSpace(*p)
+		if v == "" {
+			return nil
+		}
+		return &v
+	}
+	type movedHomeItem struct {
+		kind       homeItemKind
+		docKind    state.DocKind
+		id         string
+		key        string
+		prevParent *string
+		prevDBID   *string
+	}
+	var (
+		movedItems []movedHomeItem
+		failed     int
+		lastErr    error
+	)
 	for _, it := range items {
 		switch it.Kind {
 		case homeItemFolder:
@@ -2565,49 +2656,157 @@ func (a *App) batchMoveHomeItemsToFolder(items []homeGalleryItem, targetFolderID
 			if targetFolderID != nil && *targetFolderID == fid {
 				continue
 			}
+			prevParent := cloneOptStr(it.Folder.Info.ParentID)
 			if _, err := ops.UpdateFolder(context.Background(), fid, noteops.UpdateFolderInput{
 				ParentID:    targetFolderID,
 				SetParent:   true,
 				HasParentID: true,
-			}); err == nil {
-				moved++
+			}); err != nil {
+				failed++
+				lastErr = err
+			} else {
+				movedItems = append(movedItems, movedHomeItem{
+					kind:       homeItemFolder,
+					id:         fid,
+					key:        it.Key,
+					prevParent: prevParent,
+				})
 			}
 		case homeItemCollection:
+			prevFolder := cloneOptStr(it.Collection.FolderID)
 			if _, err := ops.UpdateDatabaseByID(context.Background(), it.Collection.ID, noteops.UpdateDatabaseInput{
 				FolderID:    targetFolderID,
 				HasFolderID: true,
-			}); err == nil {
-				moved++
+			}); err != nil {
+				failed++
+				lastErr = err
+			} else {
+				movedItems = append(movedItems, movedHomeItem{
+					kind:       homeItemCollection,
+					id:         it.Collection.ID,
+					key:        it.Key,
+					prevParent: prevFolder,
+				})
 			}
 		default:
 			if it.Doc.Kind == state.DocKindWhiteboard {
+				prevFolder := cloneOptStr(it.Doc.FolderID)
 				if _, err := ops.UpdateWhiteboard(context.Background(), it.Doc.ID, noteops.UpdateWhiteboardInput{
 					FolderID:    targetFolderID,
 					HasFolderID: true,
-				}); err == nil {
-					moved++
+				}); err != nil {
+					failed++
+					lastErr = err
+				} else {
+					movedItems = append(movedItems, movedHomeItem{
+						kind:       homeItemDoc,
+						docKind:    state.DocKindWhiteboard,
+						id:         it.Doc.ID,
+						key:        it.Key,
+						prevParent: prevFolder,
+					})
 				}
 			} else {
+				prevFolder := cloneOptStr(it.Doc.FolderID)
+				var prevDB *string
+				if sum, ok := a.st.FindNote(it.Doc.ID); ok {
+					prevDB = cloneOptStr(sum.DatabaseID)
+				}
 				if _, err := ops.UpdateNote(context.Background(), it.Doc.ID, noteops.UpdateNoteInput{
 					FolderID:      targetFolderID,
 					DatabaseID:    nil,
 					SetPlacement:  true,
 					HasFolderID:   true,
 					HasDatabaseID: true,
-				}); err == nil {
-					moved++
+				}); err != nil {
+					failed++
+					lastErr = err
+				} else {
+					movedItems = append(movedItems, movedHomeItem{
+						kind:       homeItemDoc,
+						docKind:    state.DocKindNote,
+						id:         it.Doc.ID,
+						key:        it.Key,
+						prevParent: prevFolder,
+						prevDBID:   prevDB,
+					})
 				}
 			}
 		}
 	}
+	if len(movedItems) == 0 {
+		if failed > 0 {
+			a.ToastError("Failed to move items", lastErr.Error())
+		}
+		return
+	}
 	if targetFolderID != nil && *targetFolderID != "" {
 		a.folderOpen[*targetFolderID] = true
 	}
-	a.homeState().exitBatchMode()
-	_ = a.st.Refresh(context.Background())
-	if moved > 0 {
-		a.ToastSuccess(fmt.Sprintf("Moved %s", formatItemCount(moved)))
+	hs := a.homeState()
+	if failed == 0 {
+		hs.exitBatchMode()
+	} else {
+		for _, m := range movedItems {
+			delete(hs.selectedKeys, m.key)
+		}
 	}
+	_ = a.st.Refresh(context.Background())
+	if failed > 0 {
+		a.ToastError(fmt.Sprintf("Moved %s; %d failed", formatItemCount(len(movedItems)), failed), lastErr.Error())
+	}
+	snapshot := append([]movedHomeItem(nil), movedItems...)
+	a.ToastUndo(fmt.Sprintf("Moved %s", formatItemCount(len(snapshot))), func() {
+		restored := 0
+		restoreFailed := 0
+		var restoreErr error
+		ctx := context.Background()
+		for _, m := range snapshot {
+			var err error
+			switch m.kind {
+			case homeItemFolder:
+				_, err = ops.UpdateFolder(ctx, m.id, noteops.UpdateFolderInput{
+					ParentID:    m.prevParent,
+					SetParent:   true,
+					HasParentID: true,
+				})
+			case homeItemCollection:
+				_, err = ops.UpdateDatabaseByID(ctx, m.id, noteops.UpdateDatabaseInput{
+					FolderID:    m.prevParent,
+					HasFolderID: true,
+				})
+			default:
+				if m.docKind == state.DocKindWhiteboard {
+					_, err = ops.UpdateWhiteboard(ctx, m.id, noteops.UpdateWhiteboardInput{
+						FolderID:    m.prevParent,
+						HasFolderID: true,
+					})
+				} else {
+					_, err = ops.UpdateNote(ctx, m.id, noteops.UpdateNoteInput{
+						FolderID:      m.prevParent,
+						DatabaseID:    m.prevDBID,
+						SetPlacement:  true,
+						HasFolderID:   true,
+						HasDatabaseID: true,
+					})
+				}
+			}
+			if err != nil {
+				restoreFailed++
+				restoreErr = err
+			} else {
+				restored++
+			}
+		}
+		_ = a.st.Refresh(ctx)
+		if restoreFailed > 0 && restored == 0 {
+			a.ToastError("Failed to undo move", restoreErr.Error())
+		} else if restoreFailed > 0 {
+			a.ToastError(fmt.Sprintf("Restored %s; %d failed", formatItemCount(restored), restoreFailed), restoreErr.Error())
+		} else if restored > 0 {
+			a.ToastSuccess(fmt.Sprintf("Restored %s", formatItemCount(restored)))
+		}
+	})
 }
 
 // --- 6. Calm Empty States ---
@@ -2669,6 +2868,18 @@ func (a *App) renderHomeEmptyState(c *ui.Context, isFolderView bool, isTagView b
 
 			ui.Row(c).Margin(6, 0, 0, 0).Gap(8).AlignItems(ui.Center).Children(func() {
 				if isTagView {
+					tagCopy := activeTag
+					design.PrimaryButton("home-empty-tag-new-note").
+						Size(design.ButtonSm).
+						Icon("file-plus").
+						Label("New Note").
+						OnClick(func() {
+							a.CreateNoteAndOpen(nil)
+							if a.activeNoteID != "" && tagCopy != "" {
+								a.addNoteTags(a.activeNoteID, tagCopy)
+							}
+						}).
+						Render(c)
 					design.OutlineButton("home-empty-tag-back").
 						Size(design.ButtonSm).
 						Label("Back to Home").
@@ -3020,49 +3231,56 @@ func (a *App) renderHomeBatchMoveDialog(
 		isCurrent bool
 		folderID  string
 	}
-	qLow := strings.ToLower(strings.TrimSpace(hs.batchMoveQuery))
-	var rows []batchMoveRow
 	isCurRoot := hasCommonParent && commonParent == ""
-	if qLow == "" || strings.Contains("workspace (root)", qLow) || strings.Contains("home", qLow) {
-		rows = append(rows, batchMoveRow{
-			key:       "home-bmove-root",
-			label:     "Workspace (Root)",
-			isRoot:    true,
-			isCurrent: isCurRoot,
-		})
-	}
-	var collectDest func(nodes []*folderTreeNode, depth int)
-	collectDest = func(nodes []*folderTreeNode, depth int) {
-		for _, n := range nodes {
-			if n == nil || blocked[n.Info.ID] {
-				continue
-			}
-			if qLow == "" || strings.Contains(strings.ToLower(n.Info.Name), qLow) || strings.Contains(strings.ToLower(n.Info.Path), qLow) {
-				rows = append(rows, batchMoveRow{
-					key:       "home-bmove-f-" + n.Info.ID,
-					label:     n.Info.Name,
-					pathTip:   strings.TrimSpace(n.Info.Path),
-					depth:     depth,
-					isCurrent: hasCommonParent && commonParent == n.Info.ID,
-					folderID:  n.Info.ID,
-				})
-			}
-			collectDest(n.Children, depth+1)
+	buildRows := func(query string) ([]batchMoveRow, []int) {
+		qLow := strings.ToLower(strings.TrimSpace(query))
+		var out []batchMoveRow
+		if qLow == "" || strings.Contains("workspace (root)", qLow) || strings.Contains("home", qLow) {
+			out = append(out, batchMoveRow{
+				key:       "home-bmove-root",
+				label:     "Workspace (Root)",
+				isRoot:    true,
+				isCurrent: isCurRoot,
+			})
 		}
-	}
-	collectDest(folderTree.RootFolders, 0)
+		var collectDest func(nodes []*folderTreeNode, depth int)
+		collectDest = func(nodes []*folderTreeNode, depth int) {
+			for _, n := range nodes {
+				if n == nil || blocked[n.Info.ID] {
+					continue
+				}
+				if qLow == "" || strings.Contains(strings.ToLower(n.Info.Name), qLow) || strings.Contains(strings.ToLower(n.Info.Path), qLow) {
+					out = append(out, batchMoveRow{
+						key:       "home-bmove-f-" + n.Info.ID,
+						label:     n.Info.Name,
+						pathTip:   strings.TrimSpace(n.Info.Path),
+						depth:     depth,
+						isCurrent: hasCommonParent && commonParent == n.Info.ID,
+						folderID:  n.Info.ID,
+					})
+				}
+				collectDest(n.Children, depth+1)
+			}
+		}
+		collectDest(folderTree.RootFolders, 0)
 
-	enabledIndices := make([]int, 0, len(rows))
-	for i, r := range rows {
-		if !r.isCurrent {
-			enabledIndices = append(enabledIndices, i)
+		enabled := make([]int, 0, len(out))
+		for i, r := range out {
+			if !r.isCurrent {
+				enabled = append(enabled, i)
+			}
+		}
+		return out, enabled
+	}
+	clampSelected := func(enabled []int) {
+		if len(enabled) == 0 {
+			hs.batchMoveSelectedIdx = -1
+		} else if hs.batchMoveSelectedIdx < 0 || hs.batchMoveSelectedIdx >= len(enabled) {
+			hs.batchMoveSelectedIdx = 0
 		}
 	}
-	if len(enabledIndices) == 0 {
-		hs.batchMoveSelectedIdx = -1
-	} else if hs.batchMoveSelectedIdx < 0 || hs.batchMoveSelectedIdx >= len(enabledIndices) {
-		hs.batchMoveSelectedIdx = 0
-	}
+	rows, enabledIndices := buildRows(hs.batchMoveQuery)
+	clampSelected(enabledIndices)
 	stepBatchMove := func(delta int) {
 		if len(enabledIndices) == 0 {
 			return
@@ -3070,11 +3288,16 @@ func (a *App) renderHomeBatchMoveDialog(
 		hs.batchMoveSelectedIdx = (hs.batchMoveSelectedIdx + delta + len(enabledIndices)) % len(enabledIndices)
 		hs.batchMoveScrollToSel = true
 	}
-	confirmBatchMove := func() {
-		if hs.batchMoveSelectedIdx < 0 || hs.batchMoveSelectedIdx >= len(enabledIndices) {
+	confirmBatchMove := func(liveQuery string, queryChanged bool) {
+		curRows, curEnabled := buildRows(liveQuery)
+		if queryChanged {
+			hs.batchMoveSelectedIdx = 0
+		}
+		clampSelected(curEnabled)
+		if hs.batchMoveSelectedIdx < 0 || hs.batchMoveSelectedIdx >= len(curEnabled) {
 			return
 		}
-		chosen := rows[enabledIndices[hs.batchMoveSelectedIdx]]
+		chosen := curRows[curEnabled[hs.batchMoveSelectedIdx]]
 		if chosen.isRoot {
 			pickDest(nil)
 		} else {
@@ -3101,6 +3324,31 @@ func (a *App) renderHomeBatchMoveDialog(
 					})
 				}).
 				Render(c, func(c *ui.Context) {
+					prevQ := hs.batchMoveQuery
+					submitted := false
+					design.TextField(c, "home-bmove-filter", &hs.batchMoveQuery, "Search folders…",
+						design.WithFieldSize(design.FieldSm),
+						design.WithLeadingIcon("search"),
+						design.WithClearable(true),
+						design.WithAutoFocus(hs.batchMoveFocus),
+						design.WithOnSubmit(func(liveQ string) {
+							submitted = true
+							hs.batchMoveQuery = liveQ
+							confirmBatchMove(liveQ, liveQ != prevQ)
+						}),
+					)
+					hs.batchMoveFocus = false
+					queryChanged := hs.batchMoveQuery != prevQ
+					if queryChanged {
+						rows, enabledIndices = buildRows(hs.batchMoveQuery)
+						hs.batchMoveSelectedIdx = 0
+						clampSelected(enabledIndices)
+						hs.batchMoveScrollToSel = true
+					}
+					if submitted {
+						return
+					}
+
 					keyUp := c.Shortcut(0, ui.KeyUp)
 					keyDown := c.Shortcut(0, ui.KeyDown)
 					keyEnter := c.Shortcut(0, ui.KeyEnter)
@@ -3109,22 +3357,8 @@ func (a *App) renderHomeBatchMoveDialog(
 					} else if keyUp {
 						stepBatchMove(-1)
 					} else if keyEnter {
-						confirmBatchMove()
+						confirmBatchMove(hs.batchMoveQuery, queryChanged)
 						return
-					}
-
-					prevQ := hs.batchMoveQuery
-					design.TextField(c, "home-bmove-filter", &hs.batchMoveQuery, "Search folders…",
-						design.WithFieldSize(design.FieldSm),
-						design.WithLeadingIcon("search"),
-						design.WithClearable(true),
-						design.WithAutoFocus(hs.batchMoveFocus),
-						design.WithOnSubmit(func(_ string) { confirmBatchMove() }),
-					)
-					hs.batchMoveFocus = false
-					if hs.batchMoveQuery != prevQ {
-						hs.batchMoveSelectedIdx = 0
-						hs.batchMoveScrollToSel = true
 					}
 
 					sc := ui.Scroll(c).Key("home-bmove-list").FillWidth().MaxHeight(280)
@@ -4826,7 +5060,7 @@ func (a *App) renderTagsIndexView(c *ui.Context, snap state.WorkspaceSnapshot, h
 		return strings.ToLower(allTags[i].Label) < strings.ToLower(allTags[j].Label)
 	})
 
-	q := strings.ToLower(strings.TrimSpace(strings.TrimLeft(hs.tagsQuery, "#")))
+	q := strings.ToLower(strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(hs.tagsQuery), "#")))
 	filtered := make([]noteops.TagInfo, 0, len(allTags))
 	for _, ti := range allTags {
 		if q == "" || strings.Contains(strings.ToLower(ti.Label), q) {
@@ -4929,6 +5163,14 @@ func (a *App) renderTagsIndexView(c *ui.Context, snap state.WorkspaceSnapshot, h
 											Font(theme.UIFamily()).
 											FontSize(design.TextSM).
 											TextColor(design.ColorMutedForeground())
+										ui.Box(c).Margin(6, 0, 0, 0).Children(func() {
+											design.PrimaryButton("tags-empty-new-note").
+												Size(design.ButtonSm).
+												Icon("file-plus").
+												Label("New Note").
+												OnClick(func() { a.CreateNoteAndOpen(nil) }).
+												Render(c)
+										})
 									})
 								return
 							}
@@ -4979,6 +5221,7 @@ func (a *App) renderTagsIndexView(c *ui.Context, snap state.WorkspaceSnapshot, h
 												Cursor(ui.CursorText).
 												Transition(design.WithMotion(c, design.TransitionColors()))
 											design.ApplyFieldSurface(editPill, editPill.Hovered(), true, false)
+											var renameIn ui.Element
 											editPill.Children(func() {
 												design.Icon(c, "hash", 13.5, tagDot)
 												inp := ui.TextInputBase(c.Key("tags-rename-input-"+tagName), &hs.renameTagDraft).
@@ -4992,6 +5235,7 @@ func (a *App) renderTagsIndexView(c *ui.Context, snap state.WorkspaceSnapshot, h
 													CaretColor(theme.Caret()).
 													SelectionColor(theme.Selection()).
 													FocusRing(false)
+												renameIn = inp
 												inp.Bind(&hs.renameTagHandle)
 												justFocused := false
 												if hs.renameTagFocus {
@@ -5001,7 +5245,7 @@ func (a *App) renderTagsIndexView(c *ui.Context, snap state.WorkspaceSnapshot, h
 												}
 												commitRename := func() {
 													oldN := hs.renamingTag
-													draftN := strings.TrimSpace(strings.TrimLeft(hs.renameTagDraft, "#"))
+													draftN := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(hs.renameTagDraft), "#"))
 													hs.renamingTag = ""
 													hs.renameTagDraft = ""
 													if draftN != "" && draftN != oldN {
@@ -5020,6 +5264,7 @@ func (a *App) renderTagsIndexView(c *ui.Context, snap state.WorkspaceSnapshot, h
 													commitRename()
 												}
 											})
+											design.AttachFieldFocus(editPill, renameIn)
 											continue
 										}
 

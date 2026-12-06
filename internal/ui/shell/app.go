@@ -114,7 +114,8 @@ type App struct {
 	// --- Active Standalone & Embedded Whiteboards ---
 	wbHandle      contracts.WhiteboardHandle
 	wbID          string
-	wbTitle       string
+	wbTitle            string
+	wbTitleEscCanceled bool
 	wbPinned      bool
 	wbSavingCount int
 	embeddedWBs   map[string]contracts.WhiteboardHandle
@@ -246,6 +247,7 @@ type App struct {
 	createFolderParentID *string
 	createFolderName     string
 	createFolderFocus    bool
+	createFolderHidden   bool
 	renameDlgOpen        bool
 	renameDlgKind        rowMenuTargetKind
 	renameDlgID          string
@@ -652,19 +654,38 @@ func (a *App) Close() {
 
 // FlushAll synchronously persists pending edits in the active note, pinned windows, and whiteboards.
 func (a *App) FlushAll() {
-	a.flushActiveNote()
-	a.flushPeekNote()
+	_ = a.flushAllWithErr()
+}
+
+func (a *App) flushAllWithErr() error {
+	var firstErr error
+	recordErr := func(err error) {
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	recordErr(a.flushActiveNote())
+	if !a.flushPeekNote() {
+		recordErr(fmt.Errorf("failed to save side-peek note"))
+	}
 	a.flushTemplateEditor()
 	a.persistQuickNoteDraft()
 	for _, s := range a.snapshotPinnedSessions() {
 		s.Flush()
 	}
 	if a.wbHandle != nil {
-		_ = a.wbHandle.FlushSave()
+		if err := a.wbHandle.FlushSave(); err != nil {
+			a.ToastError("Save failed", err.Error())
+			recordErr(err)
+		}
 	}
 	if a.wbModalHandle != nil {
-		_ = a.wbModalHandle.FlushSave()
+		if err := a.wbModalHandle.FlushSave(); err != nil {
+			a.ToastError("Save failed", err.Error())
+			recordErr(err)
+		}
 	}
+	return firstErr
 }
 
 // CurrentTarget returns the active workspace NavTarget.
@@ -1027,6 +1048,11 @@ func (a *App) NavigateTo(target state.NavTarget) {
 
 // NavigateBack flushes active work and steps backward in NavHistory.
 func (a *App) NavigateBack() bool {
+	if a.route == RouteHidden {
+		if a.stepBackInsideHidden() {
+			return true
+		}
+	}
 	if !a.st.History().CanBack() {
 		return false
 	}
@@ -1066,17 +1092,26 @@ func (a *App) NavigateForward() bool {
 }
 
 func (a *App) flushActiveWork() {
-	cur := a.st.History().Current()
-	if cur.Kind == state.NavNote {
-		a.flushActiveNote()
-		a.maybeCleanupEphemeralBlankNote(cur.ID)
-	} else if cur.Kind == state.NavHome && a.activeNoteID != "" && a.activeNoteID == a.HomeNoteID() {
-		a.flushActiveNote()
+	if a.route == RouteHidden {
+		if hidNoteID, ok := a.isHiddenOpenNote(); ok && a.activeNoteID == hidNoteID {
+			_ = a.flushActiveNote()
+		}
+		if hidWBID, ok := a.isHiddenOpenWhiteboard(); ok && a.wbID == hidWBID && a.wbHandle != nil {
+			_ = a.wbHandle.FlushSave()
+		}
+	} else {
+		cur := a.st.History().Current()
+		if cur.Kind == state.NavNote {
+			_ = a.flushActiveNote()
+			a.maybeCleanupEphemeralBlankNote(cur.ID)
+		} else if cur.Kind == state.NavHome && a.activeNoteID != "" && a.activeNoteID == a.HomeNoteID() {
+			_ = a.flushActiveNote()
+		}
+		if cur.Kind == state.NavWhiteboard && a.wbHandle != nil {
+			_ = a.wbHandle.FlushSave()
+		}
 	}
-	if cur.Kind == state.NavWhiteboard && a.wbHandle != nil {
-		_ = a.wbHandle.FlushSave()
-	}
-	a.flushPeekNote()
+	_ = a.flushPeekNote()
 	a.flushTemplateEditor()
 }
 
@@ -1492,8 +1527,11 @@ func (a *App) closeAllMenus() bool {
 		a.noteTplActionRect = ui.Rect{}
 		closed = true
 	}
-	if hs := a.homeState(); hs.sortMenuOpen || hs.cardMenuOpen {
+	if hs := a.homeState(); hs.sortMenuOpen || hs.cardMenuOpen || hs.tagMenuOpen {
 		hs.closeMenus()
+		closed = true
+	}
+	if a.closeHiddenMenus() {
 		closed = true
 	}
 	if a.closeCollectionPopovers() {
@@ -1515,12 +1553,13 @@ func (a *App) hasOpenMenus() bool {
 		a.colTopMoreOpen ||
 		a.noteTplSubOpen ||
 		a.noteTplActionID != "" ||
+		a.hasHiddenOpenMenus() ||
 		a.hasOpenCollectionShellPopover() ||
 		a.isNoteTagEditorOpen() {
 		return true
 	}
 	hs := a.homeState()
-	return hs.sortMenuOpen || hs.cardMenuOpen
+	return hs.sortMenuOpen || hs.cardMenuOpen || hs.tagMenuOpen
 }
 
 func (a *App) hasDismissibleDialogForEsc() bool {
@@ -1538,11 +1577,14 @@ func (a *App) hasDismissibleDialogForEsc() bool {
 		a.commentsDrawerOpen
 }
 
-func (a *App) hasShellEscTarget() bool {
+func (a *App) hasShellEscTargetFor(c *ui.Context, prefs state.UIPrefs) bool {
 	if a.hasDismissibleToast() {
 		return true
 	}
 	if a.hasOpenMenus() {
+		return true
+	}
+	if a.inlineRenameKind != rowMenuNone && (prefs.SidebarCollapsed || a.focusMode || a.route == RouteHidden) {
 		return true
 	}
 	if a.hasDismissibleDialogForEsc() {
@@ -1551,28 +1593,57 @@ func (a *App) hasShellEscTarget() bool {
 	if (a.route == RouteHome || a.route == RouteFolder) && a.homeState().batchMode {
 		return true
 	}
-	if a.route == RouteCollection && len(a.colState().selectedRows) > 0 {
+	if (a.route == RouteCollection || a.isHiddenOpenCollection()) && len(a.colState().selectedRows) > 0 {
 		return true
 	}
 	if a.route == RouteHidden {
+		if a.hasHiddenSearchActive() || a.isHiddenViewingTrash() {
+			return true
+		}
+		// Let open hidden Canvas or focused text inputs handle Esc directly.
+		if _, isWB := a.isHiddenOpenWhiteboard(); isWB {
+			return false
+		}
+		if c != nil && c.FocusTakesText() {
+			return false
+		}
 		return true
 	}
 	return a.route == RouteSettings
 }
 
-func (a *App) isEditableRouteForSave() bool {
+func (a *App) hasShellEscTarget() bool {
+	return a.hasShellEscTargetFor(nil, a.st.Prefs())
+}
+
+func (a *App) isEditableRouteForSave(snap state.WorkspaceSnapshot, prefs state.UIPrefs) bool {
+	if a.historyOpen && a.historyDetail != nil {
+		return false
+	}
 	if a.route != RouteSettings && a.colState().editingTemplateID != "" {
 		return true
 	}
 	switch a.route {
 	case RouteNote, RouteWhiteboard:
 		return true
+	case RouteHome:
+		if !a.homeState().showAllBrowse {
+			_, ok := a.validHomeNote(snap, prefs)
+			return ok
+		}
+		return false
 	case RouteHidden:
 		if _, ok := a.isHiddenOpenNote(); ok {
 			return true
 		}
-		_, ok := a.isHiddenOpenWhiteboard()
-		return ok
+		if _, ok := a.isHiddenOpenWhiteboard(); ok {
+			return true
+		}
+		if a.isHiddenOpenCollection() {
+			cs := a.colState()
+			return cs.peekNoteID != "" || cs.editingTemplateID != ""
+		}
+		return false
 	case RouteCollection:
 		cs := a.colState()
 		return cs.peekNoteID != "" || cs.editingTemplateID != ""
@@ -1598,9 +1669,6 @@ func (a *App) closeActiveDialog() bool {
 		a.confirmDlg.onConfirm = nil
 		return true
 	}
-	if a.closeCollectionDialogsOrPeek() {
-		return true
-	}
 	if a.searchOpen {
 		a.searchOpen = false
 		return true
@@ -1615,6 +1683,7 @@ func (a *App) closeActiveDialog() bool {
 	}
 	if a.createFolderOpen {
 		a.createFolderOpen = false
+		a.createFolderHidden = false
 		return true
 	}
 	if a.docInfoOpen {
@@ -1635,6 +1704,9 @@ func (a *App) closeActiveDialog() bool {
 	}
 	if a.commentsDrawerOpen {
 		a.CloseCommentsDrawer()
+		return true
+	}
+	if a.closeCollectionDialogsOrPeek() {
 		return true
 	}
 	return false
@@ -1906,14 +1978,21 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 	// Layered Esc dismiss: only consume Esc when a shell layer actually handles it,
 	// so nested surfaces (Standalone/Embedded Whiteboard, BlockEditor, inline editors)
 	// receive Esc cleanly when no shell toast/menu/dialog/batch-mode/settings is active.
-	if a.hasShellEscTarget() && c.Shortcut(0, ui.KeyEscape) {
+	if a.hasShellEscTargetFor(c, prefs) && c.Shortcut(0, ui.KeyEscape) {
 		if a.route == RouteSettings && a.cancelSettingsInlineEdit() {
 			return
 		}
 		if a.dismissFrontToast() {
 			return
 		}
+		if a.dismissTopCollectionPopover() {
+			return
+		}
 		if a.closeAllMenus() {
+			return
+		}
+		if a.inlineRenameKind != rowMenuNone && (prefs.SidebarCollapsed || a.focusMode || a.route == RouteHidden) {
+			a.cancelInlineRename()
 			return
 		}
 		if a.closeActiveDialog() {
@@ -1923,7 +2002,7 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 			a.homeState().exitBatchMode()
 			return
 		}
-		if a.route == RouteCollection && len(a.colState().selectedRows) > 0 {
+		if (a.route == RouteCollection || a.isHiddenOpenCollection()) && len(a.colState().selectedRows) > 0 {
 			cs := a.colState()
 			clear(cs.selectedRows)
 			cs.lastSelectedRowID = ""
@@ -1987,11 +2066,12 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 		return
 	}
 
-	// ⌘S forces immediate synchronous flush on editable routes (silent on Home/Folder/Settings).
+	// ⌘S forces immediate synchronous flush on editable routes (silent on Home/Folder/Settings/read-only history).
 	if c.Shortcut(ui.Cmd, ui.KeyS) {
-		if a.isEditableRouteForSave() {
-			a.FlushAll()
-			a.ToastInfo("Saved")
+		if a.isEditableRouteForSave(snap, prefs) {
+			if err := a.flushAllWithErr(); err == nil {
+				a.ToastInfo("Saved")
+			}
 		}
 		return
 	}
@@ -2022,8 +2102,12 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 		return
 	}
 
-	// ⌘N always creates a new Note matching its "New Note" label.
+	// ⌘N always creates a new Note matching its "New Note" label (staying inside Hidden Space when active).
 	if c.Shortcut(ui.Cmd, ui.KeyN) {
+		if a.route == RouteHidden {
+			a.createHiddenNoteAndOpen(a.hiddenCurrentFolderID())
+			return
+		}
 		a.CreateNoteAndOpen(a.activeContextFolderID())
 		return
 	}
@@ -2082,8 +2166,9 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 		}
 	}
 
-	// F2 triggers inline rename on the currently selected sidebar folder.
-	if !c.FocusTakesText() && a.selectedFolderID != "" && a.inlineRenameKind == rowMenuNone && c.Shortcut(0, ui.KeyF2) {
+	// F2 triggers inline rename on the currently selected sidebar folder when visible.
+	if a.route != RouteHidden && !prefs.SidebarCollapsed && !a.focusMode &&
+		!c.FocusTakesText() && a.selectedFolderID != "" && a.inlineRenameKind == rowMenuNone && c.Shortcut(0, ui.KeyF2) {
 		for _, f := range snap.Folders {
 			if f.ID == a.selectedFolderID && f.DeletedAt == nil {
 				a.startInlineRename(rowMenuFolder, f.ID, f.Name)
@@ -2149,6 +2234,11 @@ func (a *App) createBlankNoteAndOpen(folderID *string, databaseID *string) {
 		a.expandFolderAncestors(folderID)
 	}
 	_ = a.st.Refresh(context.Background())
+	if a.route == RouteHidden {
+		a.resetHiddenViewState()
+	}
+	a.closeHistory()
+	a.CloseCommentsDrawer()
 	a.loadNoteDetailIntoEditor(created)
 	a.noteFocusRequest = true
 	a.route = RouteNote
@@ -2255,14 +2345,14 @@ func (a *App) MoveNoteToFolder(noteID string, folderID *string) {
 	a.moveNoteToFolderInternal(noteID, folderID, true)
 }
 
-func (a *App) moveNoteToFolderInternal(noteID string, folderID *string, offerUndo bool) {
+func (a *App) moveNoteToFolderInternal(noteID string, folderID *string, offerUndo bool) bool {
 	ops := a.st.NoteOps()
 	if ops == nil || strings.TrimSpace(noteID) == "" {
-		return
+		return false
 	}
 	var prevFolderID *string
 	var prevDBID *string
-	if sum, ok := a.st.FindNote(noteID); ok {
+	if sum, ok := a.st.FindNoteAny(noteID); ok {
 		if sum.FolderID != nil && strings.TrimSpace(*sum.FolderID) != "" {
 			cp := *sum.FolderID
 			prevFolderID = &cp
@@ -2281,7 +2371,7 @@ func (a *App) moveNoteToFolderInternal(noteID string, folderID *string, offerUnd
 	}
 	if _, err := ops.UpdateNote(context.Background(), noteID, in); err != nil {
 		a.ToastError("Failed to move note", err.Error())
-		return
+		return false
 	}
 	if folderID != nil && *folderID != "" {
 		a.expandFolderAncestors(folderID)
@@ -2292,6 +2382,7 @@ func (a *App) moveNoteToFolderInternal(noteID string, folderID *string, offerUnd
 		if a.activeNote != nil {
 			cp := *a.activeNote
 			cp.FolderID = folderID
+			cp.DatabaseID = nil
 			a.activeNote = &cp
 		}
 		a.mu.Unlock()
@@ -2299,21 +2390,37 @@ func (a *App) moveNoteToFolderInternal(noteID string, folderID *string, offerUnd
 	if offerUndo {
 		a.ToastUndo("Note moved", func() {
 			if prevDBID != nil {
-				_, _ = ops.UpdateNote(context.Background(), noteID, noteops.UpdateNoteInput{
+				if _, uErr := ops.UpdateNote(context.Background(), noteID, noteops.UpdateNoteInput{
 					FolderID:      nil,
 					DatabaseID:    prevDBID,
 					SetPlacement:  true,
 					HasFolderID:   true,
 					HasDatabaseID: true,
-				})
+				}); uErr != nil {
+					a.ToastError("Failed to undo move", uErr.Error())
+					return
+				}
+				if a.activeNoteID == noteID {
+					a.mu.Lock()
+					if a.activeNote != nil {
+						cp := *a.activeNote
+						cp.FolderID = nil
+						dbCopy := *prevDBID
+						cp.DatabaseID = &dbCopy
+						a.activeNote = &cp
+					}
+					a.mu.Unlock()
+				}
 				_ = a.st.Refresh(context.Background())
 				a.ToastSuccess("Move undone")
 				return
 			}
-			a.moveNoteToFolderInternal(noteID, prevFolderID, false)
-			a.ToastSuccess("Move undone")
+			if a.moveNoteToFolderInternal(noteID, prevFolderID, false) {
+				a.ToastSuccess("Move undone")
+			}
 		})
 	}
+	return true
 }
 
 // MoveWhiteboardToFolder moves wbID into folderID (nil moves to root) with one-click Undo.
@@ -2321,13 +2428,13 @@ func (a *App) MoveWhiteboardToFolder(wbID string, folderID *string) {
 	a.moveWhiteboardToFolderInternal(wbID, folderID, true)
 }
 
-func (a *App) moveWhiteboardToFolderInternal(wbID string, folderID *string, offerUndo bool) {
+func (a *App) moveWhiteboardToFolderInternal(wbID string, folderID *string, offerUndo bool) bool {
 	ops := a.st.NoteOps()
 	if ops == nil || strings.TrimSpace(wbID) == "" {
-		return
+		return false
 	}
 	var prevFolderID *string
-	if wb, ok := a.st.FindWhiteboard(wbID); ok && wb.FolderID != nil && strings.TrimSpace(*wb.FolderID) != "" {
+	if wb, ok := a.st.FindWhiteboardAny(wbID); ok && wb.FolderID != nil && strings.TrimSpace(*wb.FolderID) != "" {
 		cp := *wb.FolderID
 		prevFolderID = &cp
 	}
@@ -2337,7 +2444,7 @@ func (a *App) moveWhiteboardToFolderInternal(wbID string, folderID *string, offe
 	}
 	if _, err := ops.UpdateWhiteboard(context.Background(), wbID, in); err != nil {
 		a.ToastError("Failed to move canvas", err.Error())
-		return
+		return false
 	}
 	if folderID != nil && *folderID != "" {
 		a.expandFolderAncestors(folderID)
@@ -2345,10 +2452,12 @@ func (a *App) moveWhiteboardToFolderInternal(wbID string, folderID *string, offe
 	_ = a.st.Refresh(context.Background())
 	if offerUndo {
 		a.ToastUndo("Canvas moved", func() {
-			a.moveWhiteboardToFolderInternal(wbID, prevFolderID, false)
-			a.ToastSuccess("Move undone")
+			if a.moveWhiteboardToFolderInternal(wbID, prevFolderID, false) {
+				a.ToastSuccess("Move undone")
+			}
 		})
 	}
+	return true
 }
 
 // MoveFolderToParent moves folderID under parentID (nil moves to root) with one-click Undo.
@@ -2356,16 +2465,16 @@ func (a *App) MoveFolderToParent(folderID string, parentID *string) {
 	a.moveFolderToParentInternal(folderID, parentID, true)
 }
 
-func (a *App) moveFolderToParentInternal(folderID string, parentID *string, offerUndo bool) {
+func (a *App) moveFolderToParentInternal(folderID string, parentID *string, offerUndo bool) bool {
 	ops := a.st.NoteOps()
 	if ops == nil || strings.TrimSpace(folderID) == "" {
-		return
+		return false
 	}
 	if parentID != nil && *parentID == folderID {
-		return
+		return false
 	}
 	var prevParentID *string
-	if fld, ok := a.st.FindFolder(folderID); ok && fld.ParentID != nil && strings.TrimSpace(*fld.ParentID) != "" {
+	if fld, ok := a.st.FindFolderAny(folderID); ok && fld.ParentID != nil && strings.TrimSpace(*fld.ParentID) != "" {
 		cp := *fld.ParentID
 		prevParentID = &cp
 	}
@@ -2375,7 +2484,7 @@ func (a *App) moveFolderToParentInternal(folderID string, parentID *string, offe
 		HasParentID: true,
 	}); err != nil {
 		a.ToastError("Failed to move folder", err.Error())
-		return
+		return false
 	}
 	if parentID != nil && *parentID != "" {
 		a.expandFolderAncestors(parentID)
@@ -2383,10 +2492,12 @@ func (a *App) moveFolderToParentInternal(folderID string, parentID *string, offe
 	_ = a.st.Refresh(context.Background())
 	if offerUndo {
 		a.ToastUndo("Folder moved", func() {
-			a.moveFolderToParentInternal(folderID, prevParentID, false)
-			a.ToastSuccess("Move undone")
+			if a.moveFolderToParentInternal(folderID, prevParentID, false) {
+				a.ToastSuccess("Move undone")
+			}
 		})
 	}
+	return true
 }
 
 // ToggleNotePin toggles the favorite/pinned flag on noteID.
@@ -2442,12 +2553,16 @@ func (a *App) DuplicateNote(noteID string) {
 		return
 	}
 	copyTitle := noteDisplayTitle(src.Title, src.Excerpt) + " (Copy)"
-	created, err := ops.CreateNote(context.Background(), noteops.CreateNoteInput{
+	dupIn := noteops.CreateNoteInput{
 		Title:       copyTitle,
 		ContentJSON: src.ContentJSON,
 		FolderID:    src.FolderID,
+		DatabaseID:  src.DatabaseID,
+		Database:    src.DatabaseID != nil && strings.TrimSpace(*src.DatabaseID) != "",
 		Tags:        src.Tags,
-	})
+		Hidden:      model.FlexBool(src.Hidden),
+	}
+	created, err := ops.CreateNote(context.Background(), dupIn)
 	if err != nil {
 		a.ToastError("Failed to duplicate note", err.Error())
 		return
@@ -2959,10 +3074,20 @@ func (a *App) buildEditorDeps() contracts.BlockEditorDeps {
 				id := *active.FolderID
 				folderID = &id
 			}
-			created, err := ops.CreateNote(context.Background(), noteops.CreateNoteInput{
+			in := noteops.CreateNoteInput{
 				Title:    strings.TrimSpace(title),
 				FolderID: folderID,
-			})
+			}
+			if a.route == RouteHidden {
+				inHiddenFolder := false
+				if folderID != nil && *folderID != "" {
+					_, inHiddenFolder = a.st.FindHiddenFolder(*folderID)
+				}
+				if !inHiddenFolder {
+					in.Hidden = model.FlexBool(true)
+				}
+			}
+			created, err := ops.CreateNote(context.Background(), in)
 			if err != nil {
 				return "", "", err
 			}
@@ -3082,10 +3207,14 @@ func (a *App) buildEditorDeps() contracts.BlockEditorDeps {
 			if ops == nil {
 				return "", "", fmt.Errorf("noteops unavailable")
 			}
-			created, err := ops.CreateDatabase(context.Background(), noteops.CreateDatabaseInput{
+			colIn := noteops.CreateDatabaseInput{
 				Name:     "Untitled",
 				Template: "tasks",
-			})
+			}
+			if a.route == RouteHidden {
+				colIn.Hidden = model.FlexBool(true)
+			}
+			created, err := ops.CreateDatabase(context.Background(), colIn)
 			if err != nil {
 				return "", "", err
 			}
@@ -3205,10 +3334,20 @@ func (a *App) handleOpenNoteLink(targetID, label, heading string) {
 		fid := *active.FolderID
 		folderID = &fid
 	}
-	created, err := ops.CreateNote(context.Background(), noteops.CreateNoteInput{
+	linkIn := noteops.CreateNoteInput{
 		Title:    lbl,
 		FolderID: folderID,
-	})
+	}
+	if a.route == RouteHidden {
+		inHiddenFolder := false
+		if folderID != nil && *folderID != "" {
+			_, inHiddenFolder = a.st.FindHiddenFolder(*folderID)
+		}
+		if !inHiddenFolder {
+			linkIn.Hidden = model.FlexBool(true)
+		}
+	}
+	created, err := ops.CreateNote(context.Background(), linkIn)
 	if err != nil {
 		a.ToastError("Failed to create linked note", err.Error())
 		return

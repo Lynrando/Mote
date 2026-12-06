@@ -1029,7 +1029,6 @@ func (a *App) renderWhiteboardBreadcrumb(c *ui.Context, snap state.WorkspaceSnap
 		})
 
 		prevTitle := a.wbTitle
-		escCanceled := false
 		inp := ui.TextInputBase(c.Key("tb-wb-title-"+wbID), &a.wbTitle).
 			Label("Canvas title").
 			Width(196).
@@ -1041,15 +1040,15 @@ func (a *App) renderWhiteboardBreadcrumb(c *ui.Context, snap state.WorkspaceSnap
 			FontWeight(500).
 			TextColor(design.ColorForeground()).
 			Placeholder("Untitled Canvas").
-			PlaceholderColor(design.ColorPlaceholder()).
+			PlaceholderColor(design.ColorFieldPlaceholder()).
 			CaretColor(theme.Caret()).
 			SelectionColor(theme.Selection()).
 			FocusRing(false).
 			Transition(design.WithMotion(c, design.TransitionColors())).
 			OnTextKey(func(k ui.TextKey) bool {
 				if k.Key == ui.KeyEscape {
-					escCanceled = true
-					if sum, ok := a.st.FindWhiteboard(wbID); ok {
+					a.wbTitleEscCanceled = true
+					if sum, ok := a.st.FindWhiteboardAny(wbID); ok {
 						reverted := whiteboardDisplayTitle(sum.Title)
 						a.wbTitle = reverted
 						k.SetText(reverted)
@@ -1066,11 +1065,28 @@ func (a *App) renderWhiteboardBreadcrumb(c *ui.Context, snap state.WorkspaceSnap
 		} else {
 			inp.Border(0.75, ui.Color{})
 		}
-		if !escCanceled && (inp.Submitted() || inp.FocusLeft() || (prevTitle != a.wbTitle && !inp.Focused())) {
+		if inp.Shortcut(0, ui.KeyEscape) {
+			a.wbTitleEscCanceled = true
+			if sum, ok := a.st.FindWhiteboardAny(wbID); ok {
+				a.wbTitle = whiteboardDisplayTitle(sum.Title)
+			}
+		} else if inp.FocusLeft() {
+			if a.wbTitleEscCanceled {
+				a.wbTitleEscCanceled = false
+			} else {
+				if strings.TrimSpace(a.wbTitle) == "" {
+					a.wbTitle = "Untitled Canvas"
+				}
+				a.saveWhiteboardTitle(wbID, a.wbTitle)
+			}
+		} else if inp.Submitted() || (!a.wbTitleEscCanceled && prevTitle != a.wbTitle && !inp.Focused()) {
+			a.wbTitleEscCanceled = false
 			if strings.TrimSpace(a.wbTitle) == "" {
 				a.wbTitle = "Untitled Canvas"
 			}
 			a.saveWhiteboardTitle(wbID, a.wbTitle)
+		} else if inp.Changed() {
+			a.wbTitleEscCanceled = false
 		}
 	})
 }
@@ -1092,11 +1108,18 @@ func (a *App) renderTopBarMenus(
 			hasFolder := db.FolderID != nil && strings.TrimSpace(*db.FolderID) != ""
 			left, top, fitH, _ := placePopover(c, a.colTopMoreRect, design.AlignEnd, design.MenuWSM, 160, 320)
 			ui.Overlay(c, func() {
+				ui.Box(c).Key("tb-col-more-backdrop").
+					Absolute().
+					Top(0).
+					Right(0).
+					Bottom(0).
+					Left(0).
+					OnClick(func() { a.colTopMoreOpen = false })
+
 				design.NewPopover("tb-col-more-popover").
 					Menu().
 					Width(design.MenuWSM).
 					Fit(fitH).
-					OnClickOutside(func() { a.colTopMoreOpen = false }).
 					Render(c, func(c *ui.Context) {
 						design.NewMenuItem("tbc-rename").Icon("pencil").Label("Rename").OnClick(func() {
 							a.colTopMoreOpen = false

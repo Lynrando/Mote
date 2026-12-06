@@ -22,13 +22,19 @@ type hiddenViewState struct {
 	searchFocus bool
 	kindFilter  string // "" (All) | "folder" | "note" | "whiteboard" | "collection"
 	selectedIdx int
+	scrollToSel bool
 
-	folderID    string // currently browsed hidden folder inside RouteHidden ("" = Hidden root)
-	openKind    string // "" | "note" | "whiteboard" | "collection"
-	openID      string
-	newMenuOpen bool
-	newMenuRect ui.Rect
-	scroll      ui.ScrollState
+	folderID     string // currently browsed hidden folder inside RouteHidden ("" = Hidden root)
+	openKind     string // "" | "note" | "whiteboard" | "collection"
+	openID       string
+	viewingTrash bool
+	newMenuOpen  bool
+	newMenuRect  ui.Rect
+	rowMenuKind  string
+	rowMenuID    string
+	rowMenuTitle string
+	rowMenuRect  ui.Rect
+	scroll       ui.ScrollState
 }
 
 var (
@@ -94,10 +100,15 @@ func (a *App) resetHiddenViewState() {
 	hs.searchFocus = false
 	hs.kindFilter = ""
 	hs.selectedIdx = -1
+	hs.scrollToSel = false
 	hs.folderID = ""
 	hs.openKind = ""
 	hs.openID = ""
+	hs.viewingTrash = false
 	hs.newMenuOpen = false
+	hs.rowMenuKind = ""
+	hs.rowMenuID = ""
+	hs.rowMenuTitle = ""
 	hiddenStateMu.Unlock()
 
 	if openKind == "note" && openID != "" && a.activeNoteID == openID {
@@ -167,6 +178,67 @@ func (a *App) isHiddenOpenWhiteboard() (string, bool) {
 	return "", false
 }
 
+func (a *App) isHiddenOpenCollection() bool {
+	if a.route != RouteHidden {
+		return false
+	}
+	hs := a.hiddenUI()
+	hiddenStateMu.Lock()
+	ok := hs.openKind == "collection" && hs.openID != ""
+	hiddenStateMu.Unlock()
+	return ok
+}
+
+func (a *App) hiddenCurrentFolderID() string {
+	hs := a.hiddenUI()
+	hiddenStateMu.Lock()
+	fid := hs.folderID
+	hiddenStateMu.Unlock()
+	return fid
+}
+
+func (a *App) isHiddenViewingTrash() bool {
+	if a.route != RouteHidden {
+		return false
+	}
+	hs := a.hiddenUI()
+	hiddenStateMu.Lock()
+	v := hs.viewingTrash
+	hiddenStateMu.Unlock()
+	return v
+}
+
+func (a *App) hasHiddenSearchActive() bool {
+	hs := a.hiddenUI()
+	hiddenStateMu.Lock()
+	active := hs.openKind == "" && !hs.viewingTrash && hs.searchQuery != ""
+	hiddenStateMu.Unlock()
+	return active
+}
+
+func (a *App) hasHiddenOpenMenus() bool {
+	if a.route != RouteHidden {
+		return false
+	}
+	hs := a.hiddenUI()
+	hiddenStateMu.Lock()
+	open := hs.newMenuOpen || hs.rowMenuID != ""
+	hiddenStateMu.Unlock()
+	return open
+}
+
+func (a *App) closeHiddenMenus() bool {
+	hs := a.hiddenUI()
+	hiddenStateMu.Lock()
+	closed := hs.newMenuOpen || hs.rowMenuID != ""
+	hs.newMenuOpen = false
+	hs.rowMenuKind = ""
+	hs.rowMenuID = ""
+	hs.rowMenuTitle = ""
+	hiddenStateMu.Unlock()
+	return closed
+}
+
 func (a *App) openHiddenItem(kind, id string) {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -178,7 +250,9 @@ func (a *App) openHiddenItem(kind, id string) {
 	hiddenStateMu.Lock()
 	hs.openKind = kind
 	hs.openID = id
+	hs.viewingTrash = false
 	hs.newMenuOpen = false
+	hs.rowMenuID = ""
 	hiddenStateMu.Unlock()
 
 	switch kind {
@@ -197,11 +271,14 @@ func (a *App) openHiddenFolder(folderID string) {
 	hiddenStateMu.Lock()
 	hs.openKind = ""
 	hs.openID = ""
+	hs.viewingTrash = false
 	hs.folderID = strings.TrimSpace(folderID)
 	hs.searchQuery = ""
 	hs.kindFilter = ""
 	hs.selectedIdx = -1
+	hs.scrollToSel = false
 	hs.newMenuOpen = false
+	hs.rowMenuID = ""
 	hiddenStateMu.Unlock()
 	a.st.Invalidate()
 }
@@ -210,18 +287,35 @@ func (a *App) stepBackInsideHidden() bool {
 	hs := a.hiddenUI()
 	hiddenStateMu.Lock()
 	openKind := hs.openKind
+	viewingTrash := hs.viewingTrash
 	folderID := hs.folderID
+	hasSearch := hs.searchQuery != ""
+	hiddenStateMu.Unlock()
+
 	if openKind != "" {
+		// Flush active hidden note/canvas BEFORE clearing openKind/openID!
+		a.flushActiveWork()
+		hiddenStateMu.Lock()
 		hs.openKind = ""
 		hs.openID = ""
+		hs.rowMenuID = ""
 		hiddenStateMu.Unlock()
-		a.flushActiveWork()
 		a.st.Invalidate()
 		return true
 	}
-	if strings.TrimSpace(hs.searchQuery) != "" {
+	if viewingTrash {
+		hiddenStateMu.Lock()
+		hs.viewingTrash = false
+		hs.selectedIdx = -1
+		hiddenStateMu.Unlock()
+		a.st.Invalidate()
+		return true
+	}
+	if hasSearch {
+		hiddenStateMu.Lock()
 		hs.searchQuery = ""
 		hs.selectedIdx = -1
+		hs.scrollToSel = false
 		hiddenStateMu.Unlock()
 		a.st.Invalidate()
 		return true
@@ -234,24 +328,27 @@ func (a *App) stepBackInsideHidden() bool {
 				parentID = pid
 			}
 		}
+		hiddenStateMu.Lock()
 		hs.folderID = parentID
 		hs.kindFilter = ""
 		hs.selectedIdx = -1
+		hs.scrollToSel = false
+		hs.rowMenuID = ""
 		hiddenStateMu.Unlock()
 		a.st.Invalidate()
 		return true
 	}
-	hiddenStateMu.Unlock()
 	return false
 }
 
 func (a *App) clearHiddenSearchIfActive() bool {
 	hs := a.hiddenUI()
 	hiddenStateMu.Lock()
-	active := hs.openKind == "" && strings.TrimSpace(hs.searchQuery) != ""
+	active := hs.openKind == "" && !hs.viewingTrash && hs.searchQuery != ""
 	if active {
 		hs.searchQuery = ""
 		hs.selectedIdx = -1
+		hs.scrollToSel = false
 	}
 	hiddenStateMu.Unlock()
 	if active && a.st != nil {
@@ -497,6 +594,10 @@ func (a *App) UnhideNote(noteID string) {
 	}
 	_ = a.st.Refresh(context.Background())
 	a.enforceHiddenGuards(a.st.Snapshot())
+	if _, stillHidden := a.st.FindHiddenNote(id); stillHidden {
+		a.ToastUndo(fmt.Sprintf("%q is still hidden by its parent", title), func() { a.HideNote(id) })
+		return
+	}
 	a.ToastUndo(fmt.Sprintf("Unhidden %q", title), func() { a.HideNote(id) })
 }
 
@@ -551,6 +652,10 @@ func (a *App) UnhideFolder(folderID string) {
 	}
 	_ = a.st.Refresh(context.Background())
 	a.enforceHiddenGuards(a.st.Snapshot())
+	if _, stillHidden := a.st.FindHiddenFolder(id); stillHidden {
+		a.ToastUndo(fmt.Sprintf("%q is still hidden by its parent folder", name), func() { a.HideFolder(id) })
+		return
+	}
 	a.ToastUndo(fmt.Sprintf("Unhidden %q", name), func() { a.HideFolder(id) })
 }
 
@@ -595,6 +700,10 @@ func (a *App) UnhideWhiteboard(wbID string) {
 	}
 	_ = a.st.Refresh(context.Background())
 	a.enforceHiddenGuards(a.st.Snapshot())
+	if _, stillHidden := a.st.FindHiddenWhiteboard(id); stillHidden {
+		a.ToastUndo(fmt.Sprintf("%q is still hidden by its parent folder", title), func() { a.HideWhiteboard(id) })
+		return
+	}
 	a.ToastUndo(fmt.Sprintf("Unhidden %q", title), func() { a.HideWhiteboard(id) })
 }
 
@@ -614,9 +723,16 @@ func (a *App) HideCollection(dbID string) {
 		a.ToastError("Failed to hide collection", err.Error())
 		return
 	}
-	a.stripHiddenFromRecentNotes("col:" + id)
 	_ = a.st.Refresh(context.Background())
-	a.enforceHiddenGuards(a.st.Snapshot())
+	snap := a.st.Snapshot()
+	dropIDs := []string{id, "col:" + id, "db:" + id}
+	for _, n := range snap.HiddenNotes {
+		if n.DatabaseID != nil && strings.TrimSpace(*n.DatabaseID) == id {
+			dropIDs = append(dropIDs, n.ID)
+		}
+	}
+	a.stripHiddenFromRecentNotes(dropIDs...)
+	a.enforceHiddenGuards(snap)
 	a.ToastUndo(fmt.Sprintf("Hidden %q", name), func() { a.UnhideCollection(id) })
 }
 
@@ -637,6 +753,10 @@ func (a *App) UnhideCollection(dbID string) {
 	}
 	_ = a.st.Refresh(context.Background())
 	a.enforceHiddenGuards(a.st.Snapshot())
+	if _, stillHidden := a.st.FindHiddenDatabase(id); stillHidden {
+		a.ToastUndo(fmt.Sprintf("%q is still hidden by its parent folder", name), func() { a.HideCollection(id) })
+		return
+	}
 	a.ToastUndo(fmt.Sprintf("Unhidden %q", name), func() { a.HideCollection(id) })
 }
 
@@ -645,66 +765,124 @@ func (a *App) batchHideHomeItems(selected []homeGalleryItem) {
 	if ops == nil || len(selected) == 0 {
 		return
 	}
+	a.flushActiveWork()
 	ctx := context.Background()
 	var noteIDs, folderIDs, wbIDs, colIDs []string
+	failed := 0
+	var firstErr error
 	for _, it := range selected {
 		switch it.Kind {
 		case homeItemFolder:
 			if it.Folder != nil {
 				if _, err := ops.SetFolderHidden(ctx, it.Folder.Info.ID, true); err == nil {
 					folderIDs = append(folderIDs, it.Folder.Info.ID)
+				} else {
+					failed++
+					if firstErr == nil {
+						firstErr = err
+					}
 				}
 			}
 		case homeItemCollection:
 			if _, err := ops.SetCollectionHidden(ctx, it.Collection.ID, true); err == nil {
 				colIDs = append(colIDs, it.Collection.ID)
+			} else {
+				failed++
+				if firstErr == nil {
+					firstErr = err
+				}
 			}
 		default:
 			if it.Doc.Kind == state.DocKindWhiteboard {
 				if _, err := ops.SetWhiteboardHidden(ctx, it.Doc.ID, true); err == nil {
 					wbIDs = append(wbIDs, it.Doc.ID)
+				} else {
+					failed++
+					if firstErr == nil {
+						firstErr = err
+					}
 				}
 			} else {
 				if _, err := ops.SetNoteHidden(ctx, it.Doc.ID, true); err == nil {
 					noteIDs = append(noteIDs, it.Doc.ID)
 					a.UnpinNoteFromDesktop(it.Doc.ID)
+				} else {
+					failed++
+					if firstErr == nil {
+						firstErr = err
+					}
 				}
 			}
 		}
 	}
 	total := len(noteIDs) + len(folderIDs) + len(wbIDs) + len(colIDs)
 	if total == 0 {
+		if failed > 0 && firstErr != nil {
+			a.ToastError("Failed to hide items", firstErr.Error())
+		}
 		return
 	}
 	a.homeState().exitBatchMode()
 	_ = a.st.Refresh(ctx)
-	a.enforceHiddenGuards(a.st.Snapshot())
+	snap := a.st.Snapshot()
+	dropIDs := make([]string, 0, len(snap.HiddenNotes)+len(snap.HiddenWhiteboards)+len(snap.HiddenDatabases)*2)
+	for _, n := range snap.HiddenNotes {
+		dropIDs = append(dropIDs, n.ID)
+	}
+	for _, wb := range snap.HiddenWhiteboards {
+		dropIDs = append(dropIDs, wb.ID)
+	}
+	for _, db := range snap.HiddenDatabases {
+		dropIDs = append(dropIDs, db.ID, "col:"+db.ID, "db:"+db.ID)
+	}
+	a.stripHiddenFromRecentNotes(dropIDs...)
+	a.enforceHiddenGuards(snap)
 
+	if failed > 0 {
+		a.ToastError(fmt.Sprintf("Failed to hide %d item(s)", failed), firstErr.Error())
+	}
 	label := fmt.Sprintf("Hidden %d items", total)
 	if total == 1 {
 		label = "Hidden 1 item"
 	}
 	a.ToastUndo(label, func() {
 		uCtx := context.Background()
+		uFailed := 0
+		var uErr error
+		rec := func(err error) {
+			if err != nil {
+				uFailed++
+				if uErr == nil {
+					uErr = err
+				}
+			}
+		}
 		for _, id := range folderIDs {
-			_, _ = ops.SetFolderHidden(uCtx, id, false)
+			_, err := ops.SetFolderHidden(uCtx, id, false)
+			rec(err)
 		}
 		for _, id := range colIDs {
-			_, _ = ops.SetCollectionHidden(uCtx, id, false)
+			_, err := ops.SetCollectionHidden(uCtx, id, false)
+			rec(err)
 		}
 		for _, id := range wbIDs {
-			_, _ = ops.SetWhiteboardHidden(uCtx, id, false)
+			_, err := ops.SetWhiteboardHidden(uCtx, id, false)
+			rec(err)
 		}
 		for _, id := range noteIDs {
-			_, _ = ops.SetNoteHidden(uCtx, id, false)
+			_, err := ops.SetNoteHidden(uCtx, id, false)
+			rec(err)
 		}
 		_ = a.st.Refresh(uCtx)
+		if uFailed > 0 && uErr != nil {
+			a.ToastError(fmt.Sprintf("Failed to unhide %d item(s)", uFailed), uErr.Error())
+		}
 	})
 }
 
 // --- RouteHidden Topbar ---
 
-func (a *App) renderHiddenTopBar(c *ui.Context, _ state.WorkspaceSnapshot, prefs state.UIPrefs) {
+func (a *App) renderHiddenTopBar(c *ui.Context, snap state.WorkspaceSnapshot, prefs state.UIPrefs) {
 	btnR := design.SurfaceRadiusControl()
 	if theme.IsGlassSurface() {
 		btnR = design.RadiusPill
@@ -714,8 +892,11 @@ func (a *App) renderHiddenTopBar(c *ui.Context, _ state.WorkspaceSnapshot, prefs
 	openKind := hs.openKind
 	openID := hs.openID
 	folderID := hs.folderID
+	viewingTrash := hs.viewingTrash
 	newOpen := hs.newMenuOpen
 	hiddenStateMu.Unlock()
+
+	hiddenTrashCount := snap.HiddenTrashCount()
 
 	ui.Row(c).Key("tb-hidden-left").AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 		a.renderExpandSidebarSlot(c, prefs.SidebarCollapsed, 8)
@@ -728,7 +909,7 @@ func (a *App) renderHiddenTopBar(c *ui.Context, _ state.WorkspaceSnapshot, prefs
 				Label("Back").
 				Tooltip("Back (Esc)").
 				OnClick(func() {
-					if openKind != "" || folderID != "" {
+					if openKind != "" || viewingTrash || folderID != "" {
 						a.stepBackInsideHidden()
 						return
 					}
@@ -737,7 +918,7 @@ func (a *App) renderHiddenTopBar(c *ui.Context, _ state.WorkspaceSnapshot, prefs
 				Render(c)
 			renderCrumbSep(c)
 
-			if openKind != "" || folderID != "" {
+			if openKind != "" || viewingTrash || folderID != "" {
 				design.GhostButton("tb-hidden-root-crumb").
 					Size(design.ButtonXs).
 					Height(24).
@@ -758,30 +939,42 @@ func (a *App) renderHiddenTopBar(c *ui.Context, _ state.WorkspaceSnapshot, prefs
 				})
 			}
 
-			if folderID != "" {
-				if f, ok := a.st.FindHiddenFolder(folderID); ok {
+			if viewingTrash {
+				renderCrumbSep(c)
+				ui.Text(c, "Trash").
+					SingleLine().
+					Padding(0, 6, 0, 2).
+					Font(theme.UIFamily()).
+					FontSize(12.5).
+					FontWeight(600).
+					TextColor(design.ColorForeground())
+			} else if folderID != "" {
+				chain := folderBreadcrumbChain(snap.HiddenFolders, folderID)
+				for ci, cf := range chain {
+					anc := cf
+					isLeaf := ci == len(chain)-1 && openKind == ""
 					renderCrumbSep(c)
-					if openKind != "" {
-						design.GhostButton("tb-hidden-folder-crumb").
-							Size(design.ButtonXs).
-							Height(24).
-							Radius(btnR).
-							Label(f.Name).
-							OnClick(func() { a.openHiddenFolder(folderID) }).
-							Render(c)
-					} else {
-						ui.Text(c, f.Name).
+					if isLeaf {
+						ui.Text(c, anc.Name).
 							SingleLine().
 							Padding(0, 6, 0, 2).
 							Font(theme.UIFamily()).
 							FontSize(12.5).
 							FontWeight(600).
 							TextColor(design.ColorForeground())
+					} else {
+						design.GhostButton("tb-hidden-folder-crumb-" + anc.ID).
+							Size(design.ButtonXs).
+							Height(24).
+							Radius(btnR).
+							Label(anc.Name).
+							OnClick(func() { a.openHiddenFolder(anc.ID) }).
+							Render(c)
 					}
 				}
 			}
 
-			if openKind != "" && openID != "" {
+			if !viewingTrash && openKind != "" && openID != "" {
 				var docTitle string
 				switch openKind {
 				case "note":
@@ -812,6 +1005,38 @@ func (a *App) renderHiddenTopBar(c *ui.Context, _ state.WorkspaceSnapshot, prefs
 	})
 
 	ui.Box(c).Key("tb-hidden-drag").Grow(1).FillHeight().DragWindow()
+
+	if viewingTrash {
+		if hiddenTrashCount > 0 {
+			ui.Row(c).Key("tb-hidden-right").AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+				wrapGlassPill(c, "tb-hidden-trash-actions", 5, func() {
+					design.GhostButton("tb-hidden-empty-trash").
+						Size(design.ButtonXs).
+						Height(24).
+						Radius(btnR).
+						Icon("trash-2").
+						Label("Empty Hidden Trash").
+						OnClick(func() {
+							a.OpenConfirmDialog(
+								"Empty Hidden Trash?",
+								fmt.Sprintf("Permanently delete %d hidden item(s)? This cannot be undone.", hiddenTrashCount),
+								"Delete permanently",
+								true,
+								func() {
+									if err := a.st.EmptyHiddenTrash(context.Background()); err != nil {
+										a.ToastError("Failed to empty Hidden Trash", err.Error())
+										return
+									}
+									a.ToastInfo("Hidden Trash emptied")
+								},
+							)
+						}).
+						Render(c)
+				})
+			})
+		}
+		return
+	}
 
 	hasUnhide := false
 	var unhideLabel string
@@ -847,13 +1072,38 @@ func (a *App) renderHiddenTopBar(c *ui.Context, _ state.WorkspaceSnapshot, prefs
 		}
 	}
 	showNew := openKind == ""
-	if !hasUnhide && !showNew {
+	showTrashBtn := openKind == "" && folderID == "" && hiddenTrashCount > 0
+	if !hasUnhide && !showNew && !showTrashBtn {
 		return
 	}
 
 	ui.Row(c).Key("tb-hidden-right").AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
 		wrapGlassPill(c, "tb-hidden-actions", 5, func() {
+			needSep := false
+			if showTrashBtn {
+				design.GhostButton("tb-hidden-trash-btn").
+					Size(design.ButtonXs).
+					Height(24).
+					Radius(btnR).
+					Icon("trash-2").
+					Label(fmt.Sprintf("Trash (%d)", hiddenTrashCount)).
+					Tooltip("Soft-deleted hidden items").
+					OnClick(func() {
+						hiddenStateMu.Lock()
+						hs.viewingTrash = true
+						hs.newMenuOpen = false
+						hs.rowMenuID = ""
+						hs.selectedIdx = -1
+						hiddenStateMu.Unlock()
+						a.st.Invalidate()
+					}).
+					Render(c)
+				needSep = true
+			}
 			if hasUnhide {
+				if needSep {
+					ui.Box(c).Width(0.5).Height(14).Margin(0, 2).Background(design.ColorCardBorder())
+				}
 				design.GhostButton("tb-hidden-unhide-item").
 					Size(design.ButtonXs).
 					Height(24).
@@ -862,13 +1112,13 @@ func (a *App) renderHiddenTopBar(c *ui.Context, _ state.WorkspaceSnapshot, prefs
 					Label(unhideLabel).
 					OnClick(unhideAction).
 					Render(c)
-			}
-
-			if hasUnhide && showNew {
-				ui.Box(c).Width(0.5).Height(14).Margin(0, 2).Background(design.ColorCardBorder())
+				needSep = true
 			}
 
 			if showNew {
+				if needSep {
+					ui.Box(c).Width(0.5).Height(14).Margin(0, 2).Background(design.ColorCardBorder())
+				}
 				var newBtn ui.Element
 				newBtn = design.GhostButton("tb-hidden-new").
 					Size(design.ButtonXs).
@@ -880,6 +1130,7 @@ func (a *App) renderHiddenTopBar(c *ui.Context, _ state.WorkspaceSnapshot, prefs
 					OnClick(func() {
 						hiddenStateMu.Lock()
 						hs.newMenuOpen = !hs.newMenuOpen
+						hs.rowMenuID = ""
 						hs.newMenuRect = newBtn.Bounds()
 						hiddenStateMu.Unlock()
 						a.st.Invalidate()
@@ -898,9 +1149,19 @@ func (a *App) renderHiddenView(c *ui.Context, snap state.WorkspaceSnapshot, pref
 	openKind := hs.openKind
 	openID := hs.openID
 	folderID := hs.folderID
+	viewingTrash := hs.viewingTrash
 	newMenuOpen := hs.newMenuOpen
 	newMenuRect := hs.newMenuRect
+	rowMenuKind := hs.rowMenuKind
+	rowMenuID := hs.rowMenuID
+	rowMenuTitle := hs.rowMenuTitle
+	rowMenuRect := hs.rowMenuRect
 	hiddenStateMu.Unlock()
+
+	if viewingTrash {
+		a.renderHiddenTrashView(c, snap)
+		return
+	}
 
 	if openKind != "" && openID != "" {
 		hiddenSnap := snap.WithHiddenIncluded()
@@ -920,6 +1181,9 @@ func (a *App) renderHiddenView(c *ui.Context, snap state.WorkspaceSnapshot, pref
 
 	if newMenuOpen {
 		a.renderHiddenNewMenu(c, folderID, newMenuRect)
+	}
+	if rowMenuID != "" {
+		a.renderHiddenRowMenu(c, rowMenuKind, rowMenuID, rowMenuTitle, rowMenuRect)
 	}
 }
 
@@ -1225,9 +1489,12 @@ func (a *App) renderHiddenBrowseView(c *ui.Context, snap state.WorkspaceSnapshot
 	hs.searchFocus = false
 	kindFilter := hs.kindFilter
 	selectedIdx := hs.selectedIdx
+	scrollToSel := hs.scrollToSel
+	hs.scrollToSel = false
 	hiddenStateMu.Unlock()
 
-	allRows := a.buildHiddenRows(snap, folderID, query)
+	trimmedQuery := strings.TrimSpace(query)
+	allRows := a.buildHiddenRows(snap, folderID, trimmedQuery)
 
 	// Count entity kinds to decide whether to show the calm segmented type filter strip.
 	kindCounts := map[string]int{}
@@ -1242,7 +1509,7 @@ func (a *App) renderHiddenBrowseView(c *ui.Context, snap state.WorkspaceSnapshot
 	}
 
 	rows := allRows
-	if query == "" && kindFilter != "" {
+	if trimmedQuery == "" && kindFilter != "" {
 		filtered := make([]hiddenListRow, 0, len(allRows))
 		for _, r := range allRows {
 			if r.kind == kindFilter {
@@ -1252,8 +1519,16 @@ func (a *App) renderHiddenBrowseView(c *ui.Context, snap state.WorkspaceSnapshot
 		rows = filtered
 	}
 
-	// Keyboard navigation (↑ / ↓ / Enter) inside Hidden browse view when not typing inside another surface.
-	if len(rows) > 0 && !hs.newMenuOpen {
+	openHiddenRow := func(chosen hiddenListRow) {
+		if chosen.kind == "folder" {
+			a.openHiddenFolder(chosen.id)
+		} else {
+			a.openHiddenItem(chosen.kind, chosen.id)
+		}
+	}
+
+	// Keyboard navigation (↑ / ↓ / Enter) inside Hidden browse view.
+	if len(rows) > 0 && !hs.newMenuOpen && hs.rowMenuID == "" {
 		if selectedIdx >= len(rows) {
 			selectedIdx = len(rows) - 1
 		}
@@ -1263,6 +1538,7 @@ func (a *App) renderHiddenBrowseView(c *ui.Context, snap state.WorkspaceSnapshot
 			} else {
 				selectedIdx = 0
 			}
+			scrollToSel = true
 			hiddenStateMu.Lock()
 			hs.selectedIdx = selectedIdx
 			hiddenStateMu.Unlock()
@@ -1272,16 +1548,12 @@ func (a *App) renderHiddenBrowseView(c *ui.Context, snap state.WorkspaceSnapshot
 			} else {
 				selectedIdx = len(rows) - 1
 			}
+			scrollToSel = true
 			hiddenStateMu.Lock()
 			hs.selectedIdx = selectedIdx
 			hiddenStateMu.Unlock()
 		} else if c.Shortcut(0, ui.KeyEnter) && !c.FocusTakesText() && selectedIdx >= 0 && selectedIdx < len(rows) {
-			chosen := rows[selectedIdx]
-			if chosen.kind == "folder" {
-				a.openHiddenFolder(chosen.id)
-			} else {
-				a.openHiddenItem(chosen.kind, chosen.id)
-			}
+			openHiddenRow(rows[selectedIdx])
 			return
 		}
 	}
@@ -1359,15 +1631,36 @@ func (a *App) renderHiddenBrowseView(c *ui.Context, snap state.WorkspaceSnapshot
 											hiddenStateMu.Lock()
 											hs.searchQuery = v
 											hs.selectedIdx = -1
+											hs.scrollToSel = false
 											hiddenStateMu.Unlock()
 											a.st.Invalidate()
+										}),
+										design.WithOnSubmit(func(v string) {
+											liveRows := a.buildHiddenRows(snap, folderID, strings.TrimSpace(v))
+											if strings.TrimSpace(v) == "" && kindFilter != "" {
+												filtered := make([]hiddenListRow, 0, len(liveRows))
+												for _, r := range liveRows {
+													if r.kind == kindFilter {
+														filtered = append(filtered, r)
+													}
+												}
+												liveRows = filtered
+											}
+											if len(liveRows) == 0 {
+												return
+											}
+											pick := selectedIdx
+											if pick < 0 || pick >= len(liveRows) {
+												pick = 0
+											}
+											openHiddenRow(liveRows[pick])
 										}),
 									)
 								})
 							})
 
 						// Calm segmented filter pills when multiple entity types exist in the current view
-						if query == "" && len(kindCounts) >= 2 {
+						if trimmedQuery == "" && len(kindCounts) >= 2 {
 							type filterTab struct {
 								key   string
 								label string
@@ -1459,7 +1752,7 @@ func (a *App) renderHiddenBrowseView(c *ui.Context, snap state.WorkspaceSnapshot
 						}
 
 						if len(rows) == 0 {
-							a.renderHiddenEmptyState(c, query != "", folderID)
+							a.renderHiddenEmptyState(c, trimmedQuery != "", folderID)
 							return
 						}
 
@@ -1469,7 +1762,7 @@ func (a *App) renderHiddenBrowseView(c *ui.Context, snap state.WorkspaceSnapshot
 								if i > 0 {
 									design.Separator(c)
 								}
-								a.renderHiddenItemRow(c, it, i == selectedIdx)
+								a.renderHiddenItemRow(c, it, i == selectedIdx, scrollToSel && i == selectedIdx)
 							}
 						})
 					})
@@ -1541,7 +1834,7 @@ func (a *App) renderHiddenEmptyState(c *ui.Context, isSearch bool, folderID stri
 		})
 }
 
-func (a *App) renderHiddenItemRow(c *ui.Context, it hiddenListRow, selected bool) {
+func (a *App) renderHiddenItemRow(c *ui.Context, it hiddenListRow, selected, scrollIntoView bool) {
 	iconName := "doc"
 	switch it.kind {
 	case "folder":
@@ -1561,6 +1854,9 @@ func (a *App) renderHiddenItemRow(c *ui.Context, it hiddenListRow, selected bool
 		AlignItems(ui.Center).
 		Cursor(ui.CursorPointer).
 		Transition(design.WithMotion(c, design.TransitionColors()))
+	if scrollIntoView {
+		row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
+	}
 	hovered := row.Hovered()
 	if selected {
 		row.Background(design.ColorWashActive())
@@ -1568,7 +1864,7 @@ func (a *App) renderHiddenItemRow(c *ui.Context, it hiddenListRow, selected bool
 		row.Background(design.ColorWashHover())
 	}
 
-	unhideClicked := false
+	actionClicked := false
 	row.Children(func() {
 		// Tinted semantic 34×34 rounded-square icon badge
 		ui.Row(c).Size(34, 34).Radius(9).Center().Shrink(0).
@@ -1596,7 +1892,7 @@ func (a *App) renderHiddenItemRow(c *ui.Context, it hiddenListRow, selected bool
 		})
 
 		// Calm right metadata & fixed-geometry action slot (0pt hover shift)
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 			if it.updatedAt > 0 {
 				if rel := formatRelativeTime(it.updatedAt); rel != "" {
 					ui.Text(c, rel).
@@ -1620,7 +1916,7 @@ func (a *App) renderHiddenItemRow(c *ui.Context, it hiddenListRow, selected bool
 					Cursor(ui.CursorPointer).
 					Transition(design.WithMotion(c, design.TransitionColors())).
 					OnClick(func() {
-						unhideClicked = true
+						actionClicked = true
 						switch it.kind {
 						case "folder":
 							a.UnhideFolder(it.id)
@@ -1640,6 +1936,8 @@ func (a *App) renderHiddenItemRow(c *ui.Context, it hiddenListRow, selected bool
 				} else if hovered || selected {
 					fg = design.ColorForeground()
 					unhideBtn.Border(0.5, design.Alpha(design.ColorCardBorder(), 0.7))
+				} else {
+					unhideBtn.Border(0.5, ui.Color{})
 				}
 				unhideBtn.Children(func() {
 					design.Icon(c, "eye", 12.5, fg)
@@ -1668,6 +1966,50 @@ func (a *App) renderHiddenItemRow(c *ui.Context, it hiddenListRow, selected bool
 					})
 			}
 
+			// Reserved 24×24 overflow menu trigger (Rename / Move to Trash) — 0pt hover shift
+			hs := a.hiddenUI()
+			hiddenStateMu.Lock()
+			menuOpen := hs.rowMenuID == it.id && hs.rowMenuKind == it.kind
+			hiddenStateMu.Unlock()
+			moreOp := float32(0)
+			if hovered || selected || menuOpen {
+				moreOp = 1
+			}
+			var moreBtn ui.Element
+			moreBtn = ui.ButtonBase(c.Key("hidden-more-"+it.kind+"-"+it.id)).
+				Label("More actions for " + it.title).
+				Tooltip("More actions").
+				Size(24, 24).
+				Radius(design.RadiusPill).
+				Center().
+				Opacity(moreOp).
+				FocusRing(false).
+				Cursor(ui.CursorPointer).
+				Transition(design.WithMotion(c, design.TransitionColors())).
+				OnClick(func() {
+					actionClicked = true
+					hiddenStateMu.Lock()
+					if hs.rowMenuID == it.id && hs.rowMenuKind == it.kind {
+						hs.rowMenuID = ""
+						hs.rowMenuKind = ""
+						hs.rowMenuTitle = ""
+					} else {
+						hs.newMenuOpen = false
+						hs.rowMenuKind = it.kind
+						hs.rowMenuID = it.id
+						hs.rowMenuTitle = it.title
+						hs.rowMenuRect = moreBtn.Bounds()
+					}
+					hiddenStateMu.Unlock()
+					a.st.Invalidate()
+				})
+			if moreBtn.Hovered() || menuOpen {
+				moreBtn.Background(design.ColorWashHover())
+			}
+			moreBtn.Children(func() {
+				design.Icon(c, "ellipsis", 13.5, design.ColorMutedForeground())
+			})
+
 			// Fixed 14pt drill-in chevron slot for folders (0pt jitter)
 			ui.Row(c).Size(14, 14).Center().Children(func() {
 				if it.kind == "folder" {
@@ -1681,13 +2023,252 @@ func (a *App) renderHiddenItemRow(c *ui.Context, it hiddenListRow, selected bool
 		})
 	})
 
-	if row.Clicked() && !unhideClicked {
+	if row.Clicked() && !actionClicked {
 		if it.kind == "folder" {
 			a.openHiddenFolder(it.id)
 		} else {
 			a.openHiddenItem(it.kind, it.id)
 		}
 	}
+}
+
+func (a *App) renderHiddenRowMenu(c *ui.Context, kind, id, title string, anchor ui.Rect) {
+	closeMenu := func() {
+		a.closeHiddenMenus()
+		a.st.Invalidate()
+	}
+	left, top, fitH, _ := placePopover(c, anchor, design.AlignEnd, design.MenuWSM, 120, 220)
+	ui.Overlay(c, func() {
+		ui.Box(c).Key("hidden-row-menu-backdrop").
+			Absolute().
+			Top(0).Right(0).Bottom(0).Left(0).
+			OnClick(closeMenu)
+
+		design.NewPopover("hidden-row-menu-popover").
+			Menu().
+			Width(design.MenuWSM).
+			Fit(fitH).
+			Render(c, func(c *ui.Context) {
+				design.NewMenuItem("hrm-rename").Icon("pencil").Label("Rename").OnClick(func() {
+					closeMenu()
+					a.OpenRenameDialog(kind, id, title)
+				}).Render(c)
+				design.MenuSeparator(c)
+				design.NewMenuItem("hrm-trash").Icon("trash-2").Label("Move to Trash").Destructive(true).OnClick(func() {
+					closeMenu()
+					switch kind {
+					case "folder":
+						a.DeleteFolderToTrash(id)
+					case "whiteboard":
+						a.DeleteWhiteboardToTrash(id)
+					case "collection":
+						a.DeleteCollection(id)
+					default:
+						a.DeleteNoteToTrash(id)
+					}
+				}).Render(c)
+			}).
+			Absolute().
+			Left(left).
+			Top(top)
+	})
+}
+
+func (a *App) renderHiddenTrashView(c *ui.Context, snap state.WorkspaceSnapshot) {
+	type hiddenTrashRow struct {
+		kind      string
+		id        string
+		title     string
+		deletedAt int64
+	}
+	var items []hiddenTrashRow
+	for _, f := range snap.DeletedHiddenFolders {
+		var da int64
+		if f.DeletedAt != nil {
+			da = *f.DeletedAt
+		}
+		items = append(items, hiddenTrashRow{kind: "folder", id: f.ID, title: f.Name, deletedAt: da})
+	}
+	for _, db := range snap.DeletedHiddenDatabases {
+		var da int64
+		if db.DeletedAt != nil {
+			da = *db.DeletedAt
+		}
+		items = append(items, hiddenTrashRow{kind: "collection", id: db.ID, title: collectionDisplayTitle(db), deletedAt: da})
+	}
+	for _, wb := range snap.DeletedHiddenWhiteboards {
+		var da int64
+		if wb.DeletedAt != nil {
+			da = *wb.DeletedAt
+		}
+		items = append(items, hiddenTrashRow{kind: "whiteboard", id: wb.ID, title: whiteboardDisplayTitle(wb.Title), deletedAt: da})
+	}
+	for _, n := range snap.DeletedHiddenNotes {
+		var da int64
+		if n.DeletedAt != nil {
+			da = *n.DeletedAt
+		}
+		items = append(items, hiddenTrashRow{kind: "note", id: n.ID, title: noteDisplayTitle(n.Title, n.Excerpt), deletedAt: da})
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].deletedAt != items[j].deletedAt {
+			return items[i].deletedAt > items[j].deletedAt
+		}
+		return items[i].id < items[j].id
+	})
+
+	hs := a.hiddenUI()
+	sc := ui.Scroll(c).Key("hidden-trash-scroll").TrackScroll(&hs.scroll).Fill()
+	design.ApplyScrollbarCorners(sc, 0, design.ScrollWindowR)
+	sc.Children(func() {
+		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(16, 32, 44, 32).Children(func() {
+			ui.Column(c).FillWidth().MaxWidth(840).Gap(14).Children(func() {
+				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+					design.Icon(c, "trash-2", 20, design.ColorMutedForeground())
+					ui.Text(c, "Hidden Trash").
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(22).
+						FontWeight(700).
+						FixedLineHeight(28).
+						TextColor(design.ColorForeground())
+					if len(items) > 0 {
+						ui.Text(c, fmt.Sprintf("%d", len(items))).
+							SingleLine().
+							Padding(2, 8).
+							Radius(design.RadiusPill).
+							Background(design.ColorSurfaceSubtle()).
+							Border(0.5, design.ColorCardBorder()).
+							Font(theme.UIFamily()).
+							FontSize(11).
+							FontWeight(600).
+							TextColor(design.ColorMutedForeground())
+					}
+				})
+
+				if len(items) == 0 {
+					ui.Column(c).Key("hidden-trash-empty").FillWidth().Padding(64, 24).Gap(12).AlignItems(ui.Center).Children(func() {
+						ui.Row(c).Size(52, 52).Radius(26).Center().
+							Background(design.ColorSurfaceSubtle()).
+							Border(0.5, design.ColorCardBorder()).
+							Children(func() {
+								design.Icon(c, "trash-2", 20, design.ColorMutedForeground())
+							})
+						ui.Text(c, "Hidden Trash is empty").
+							SingleLine().
+							Font(theme.UIFamily()).
+							FontSize(15.5).
+							FontWeight(600).
+							TextColor(design.ColorForeground())
+						design.OutlineButton("hidden-trash-back-btn").
+							Size(design.ButtonSm).
+							Label("Back to Hidden").
+							OnClick(func() { a.openHiddenFolder("") }).
+							Render(c)
+					})
+					return
+				}
+
+				ops := a.st.NoteOps()
+				renderSettingsCardShell(c, "hidden-trash-card", func() {
+					for i, item := range items {
+						it := item
+						if i > 0 {
+							design.Separator(c)
+						}
+						iconName := "doc"
+						switch it.kind {
+						case "folder":
+							iconName = "folder"
+						case "whiteboard":
+							iconName = "board"
+						case "collection":
+							iconName = "layers"
+						}
+						badgeBg, badgeFg := hiddenKindTint(it.kind, theme.Dark())
+						ui.Row(c).Key("hidden-trash-row-"+it.kind+"-"+it.id).
+							FillWidth().MinHeight(54).Padding(10, 16).Gap(12).AlignItems(ui.Center).Children(func() {
+							ui.Row(c).Size(32, 32).Radius(8).Center().Shrink(0).Background(badgeBg).Children(func() {
+								design.Icon(c, iconName, 15, badgeFg)
+							})
+							ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+								ui.Text(c, it.title).SingleLine().Font(theme.UIFamily()).FontSize(13.5).FontWeight(500).TextColor(design.ColorForeground())
+								if it.deletedAt > 0 {
+									if rel := formatRelativeTime(it.deletedAt); rel != "" {
+										ui.Text(c, "Deleted "+rel).SingleLine().Font(theme.UIFamily()).FontSize(11.5).TextColor(design.ColorMutedForeground())
+									}
+								}
+							})
+							design.OutlineButton("ht-restore-"+it.kind+"-"+it.id).
+								Size(design.ButtonXs).
+								Label("Restore").
+								OnClick(func() {
+									if ops == nil {
+										return
+									}
+									ctx := context.Background()
+									var err error
+									switch it.kind {
+									case "folder":
+										_, err = ops.RestoreFolder(ctx, it.id)
+									case "whiteboard":
+										_, err = ops.RestoreWhiteboard(ctx, it.id)
+									case "collection":
+										err = a.st.RestoreDatabase(ctx, it.id)
+									default:
+										_, err = ops.RestoreNote(ctx, it.id)
+									}
+									if err != nil {
+										a.ToastError("Failed to restore item", err.Error())
+										return
+									}
+									_ = a.st.Refresh(ctx)
+									a.ToastSuccess("Restored", it.title)
+								}).
+								Render(c)
+							design.GhostButton("ht-purge-"+it.kind+"-"+it.id).
+								Size(design.ButtonXs).
+								Icon("trash-2").
+								Tooltip("Delete permanently").
+								OnClick(func() {
+									a.OpenConfirmDialog(
+										fmt.Sprintf("Delete %q permanently?", it.title),
+										"This hidden item will be permanently removed and cannot be recovered.",
+										"Delete permanently",
+										true,
+										func() {
+											if ops == nil {
+												return
+											}
+											ctx := context.Background()
+											var err error
+											switch it.kind {
+											case "folder":
+												_, err = ops.DeleteFolder(ctx, it.id, true)
+											case "whiteboard":
+												_, err = ops.DeleteWhiteboard(ctx, it.id, true)
+											case "collection":
+												err = a.st.PurgeDatabase(ctx, it.id)
+											default:
+												_, err = ops.DeleteNote(ctx, it.id, true)
+											}
+											if err != nil {
+												a.ToastError("Failed to delete permanently", err.Error())
+												return
+											}
+											_ = a.st.Refresh(ctx)
+											a.ToastInfo("Deleted permanently")
+										},
+									)
+								}).
+								Render(c).
+								Label("Delete permanently")
+						})
+					}
+				})
+			})
+		})
+	})
 }
 
 func (a *App) renderHiddenNewMenu(c *ui.Context, folderID string, anchor ui.Rect) {
@@ -1700,11 +2281,15 @@ func (a *App) renderHiddenNewMenu(c *ui.Context, folderID string, anchor ui.Rect
 	}
 	left, top, fitH, _ := placePopover(c, anchor, design.AlignEnd, design.MenuWSM, 160, 260)
 	ui.Overlay(c, func() {
+		ui.Box(c).Key("hidden-new-backdrop").
+			Absolute().
+			Top(0).Right(0).Bottom(0).Left(0).
+			OnClick(closeMenu)
+
 		design.NewPopover("hidden-new-popover").
 			Menu().
 			Width(design.MenuWSM).
 			Fit(fitH).
-			OnClickOutside(closeMenu).
 			Render(c, func(c *ui.Context) {
 				design.NewMenuItem("hn-note").Icon("file-plus").Label("New Hidden Note").OnClick(func() {
 					closeMenu()
@@ -1769,11 +2354,30 @@ func (a *App) createHiddenWhiteboardAndOpen(folderID string) {
 }
 
 func (a *App) createHiddenFolder(parentID string) {
+	a.closeAllMenus()
+	if strings.TrimSpace(parentID) != "" {
+		cp := strings.TrimSpace(parentID)
+		a.createFolderParentID = &cp
+	} else {
+		a.createFolderParentID = nil
+	}
+	a.createFolderName = ""
+	a.createFolderHidden = true
+	a.createFolderOpen = true
+	a.createFolderFocus = true
+	a.st.Invalidate()
+}
+
+func (a *App) createHiddenFolderNamed(parentID, name string) {
 	ops := a.st.NoteOps()
 	if ops == nil {
 		return
 	}
-	in := noteops.CreateFolderInput{Name: "Untitled Folder"}
+	cleanName := strings.TrimSpace(name)
+	if cleanName == "" {
+		cleanName = "Untitled Folder"
+	}
+	in := noteops.CreateFolderInput{Name: cleanName}
 	if parentID != "" {
 		pid := parentID
 		in.ParentID = &pid

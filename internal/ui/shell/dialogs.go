@@ -93,7 +93,11 @@ func (a *App) OpenDocInfo(noteID string) {
 		return
 	}
 	detail, err := ops.GetNote(context.Background(), noteID)
-	if err != nil || detail == nil {
+	if err != nil {
+		a.ToastError("Failed to load document info", err.Error())
+		return
+	}
+	if detail == nil {
 		return
 	}
 	body := tiptap.DocToMarkdown(detail.ContentJSON)
@@ -194,8 +198,11 @@ func (a *App) renderCreateFolderDialog(c *ui.Context) {
 		return
 	}
 	title := "New Folder"
+	if a.createFolderHidden {
+		title = "New Hidden Folder"
+	}
 	if a.createFolderParentID != nil && *a.createFolderParentID != "" {
-		if f, ok := a.st.FindFolder(*a.createFolderParentID); ok {
+		if f, ok := a.st.FindFolderAny(*a.createFolderParentID); ok {
 			title = fmt.Sprintf("New Subfolder in \"%s\"", f.Name)
 		}
 	}
@@ -203,14 +210,24 @@ func (a *App) renderCreateFolderDialog(c *ui.Context) {
 		a.createFolderOpen = false
 		a.createFolderName = ""
 		a.createFolderParentID = nil
+		a.createFolderHidden = false
 	}
 	submit := func() {
 		name := strings.TrimSpace(a.createFolderName)
 		parent := a.createFolderParentID
+		isHidden := a.createFolderHidden
 		if name == "" {
 			return
 		}
 		closeDlg()
+		if isHidden {
+			pid := ""
+			if parent != nil {
+				pid = strings.TrimSpace(*parent)
+			}
+			a.createHiddenFolderNamed(pid, name)
+			return
+		}
 		a.CreateFolder(name, parent)
 	}
 

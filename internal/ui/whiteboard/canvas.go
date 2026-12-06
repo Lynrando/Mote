@@ -86,6 +86,11 @@ type inlineEditState struct {
 	focused   bool
 }
 
+type pendingUpload struct {
+	wbID string
+	el   Element
+}
+
 // Canvas is the pure-Go native GPU infinite whiteboard engine (Mote Canvas)
 // implementing contracts.WhiteboardHandle with 100% SceneJSON v1 compatibility
 // and Mote design chrome. It stores zero ui.Element handles across frames.
@@ -137,6 +142,7 @@ type Canvas struct {
 	inlineEdit           *inlineEditState
 	editingCardTitleElID string
 	cardTitleDraft       string
+	cardTitleOrig        string
 	cardTitleFocus       bool
 	cardTitleHandle      ui.Handle
 	picker               pickerState
@@ -156,7 +162,7 @@ type Canvas struct {
 	displayVP   Viewport
 
 	// Async image pick result handoff (protected by mu).
-	pendingUploads []Element
+	pendingUploads []pendingUpload
 }
 
 // New creates a new native GPU Whiteboard Canvas wired to deps.
@@ -196,6 +202,7 @@ func (cv *Canvas) LoadScene(wbID string, scene Scene) {
 		cv.saveTimer.Stop()
 		cv.saveTimer = nil
 	}
+	cv.pendingUploads = filterPendingUploadsForBoard(cv.pendingUploads, wbID)
 	cv.mu.Unlock()
 
 	cv.scene = CloneScene(scene)
@@ -207,14 +214,40 @@ func (cv *Canvas) LoadScene(wbID string, scene Scene) {
 	cv.displayVP = cv.scene.Viewport
 	cv.history.Reset()
 	cv.selected = make(map[string]bool)
+	cv.resetTransientUI()
+}
+
+func (cv *Canvas) resetTransientUI() {
+	cv.inlineEdit = nil
+	cv.clearNoteCardTitleEdit()
 	cv.drag = nil
 	cv.cardDrag = nil
-	cv.inlineEdit = nil
 	cv.guides = nil
-	cv.helpOpen = false
-	cv.shapesMenuOpen = false
+	cv.ctxMenu = contextMenuState{}
 	cv.noteCardMenuID = ""
-	cv.closeContextMenu()
+	cv.shapesMenuOpen = false
+	cv.picker.open = false
+	cv.picker.selected = make(map[string]bool)
+	cv.picker.focusSearch = false
+	cv.picker.scrollToSelected = false
+	cv.picker.preferred = nil
+	cv.helpOpen = false
+}
+
+func filterPendingUploadsForBoard(items []pendingUpload, wbID string) []pendingUpload {
+	if len(items) == 0 {
+		return nil
+	}
+	kept := items[:0]
+	for _, item := range items {
+		if item.wbID == wbID {
+			kept = append(kept, item)
+		}
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	return kept
 }
 
 // Scene returns a deep copy of the current SceneJSON v1 state.
@@ -228,6 +261,7 @@ func (cv *Canvas) ActiveTool() Tool { return cv.tool }
 // SetTool switches the active tool programmatically.
 func (cv *Canvas) SetTool(t Tool) {
 	cv.shapesMenuOpen = false
+	cv.clearNoteCardTitleEdit()
 	cv.tool = t
 	if t == ToolNoteCard {
 		cv.OpenNotePicker()
@@ -323,6 +357,15 @@ func (cv *Canvas) HasEscapeTarget() bool {
 		cv.cardDrag != nil ||
 		len(cv.selected) > 0 ||
 		cv.tool != ToolSelect
+}
+
+func (cv *Canvas) invalidate() {
+	cv.mu.Lock()
+	invalidateFn := cv.deps.Invalidate
+	cv.mu.Unlock()
+	if invalidateFn != nil {
+		invalidateFn()
+	}
 }
 
 func (cv *Canvas) reportError(title string, err error) {
@@ -619,8 +662,11 @@ func (cv *Canvas) Render(c *ui.Context, props contracts.WhiteboardProps) {
 		return
 	}
 
+	// Clear stale NoteCard inline rename state before computing spaceHeld or window shortcuts.
+	cv.pruneCardTitleEdit(props.ReadOnly)
+
 	// Track spacebar hold state for temporary hand panning.
-	cv.spaceHeld = c.KeyDown(ui.KeySpace) && cv.inlineEdit == nil && !cv.picker.open && !cv.helpOpen && !c.FocusTakesText()
+	cv.spaceHeld = c.KeyDown(ui.KeySpace) && cv.inlineEdit == nil && cv.editingCardTitleElID == "" && !cv.picker.open && !cv.helpOpen && !c.FocusTakesText()
 
 	// Process keyboard shortcuts when no text input or modal holds focus.
 	cv.handleWindowShortcuts(c, props.ReadOnly)
@@ -1031,7 +1077,10 @@ func (cv *Canvas) renderInlineTextEditor(c *ui.Context, pal BoardPalette) {
 		return
 	}
 	el := cv.scene.Elements[idx]
-	vp := cv.scene.Viewport
+	vp := cv.displayVP
+	if vp.Zoom <= 0 {
+		vp = cv.scene.Viewport
+	}
 
 	var box RectBounds
 	var bgCol ui.Color
@@ -1124,15 +1173,23 @@ func (cv *Canvas) renderInlineTextEditor(c *ui.Context, pal BoardPalette) {
 		} else if ta.FocusLeft() {
 			textFocusLeft = true
 		}
+		if cv.inlineEdit != nil && ta.Shortcut(0, ui.KeyEscape) {
+			cv.cancelInlineEdit()
+		}
 	})
-	if textFocusLeft || wrap.PressedOutside() {
-		cv.commitInlineEdit()
+	if cv.inlineEdit != nil {
+		pressedOutside := wrap.PressedOutside()
+		if textFocusLeft || pressedOutside {
+			cv.commitInlineEdit()
+			cv.invalidate()
+		}
 	}
 }
 
 // --- Keyboard shortcuts (100% suppressed while editing text or in modal!) ---
 
 func (cv *Canvas) handleWindowShortcuts(c *ui.Context, readOnly bool) {
+	cv.pruneCardTitleEdit(readOnly)
 	if cv.picker.open || cv.helpOpen {
 		return
 	}
@@ -1390,14 +1447,19 @@ func (cv *Canvas) handleCanvasInput(ev ui.InputEvent) bool {
 		cv.hoverWorld = world
 		cv.hasHover = true
 
-		if cv.inlineEdit != nil {
-			cv.commitInlineEdit()
-		}
 		if cv.ctxMenu.open {
 			cv.closeContextMenu()
 		}
 		cv.shapesMenuOpen = false
 		cv.noteCardMenuID = ""
+
+		if cv.inlineEdit != nil {
+			// Consume clicks on wb-surface outside the inline editor without eagerly
+			// committing stale *value or starting a marquee drag; renderInlineTextEditor
+			// commits on the next frame after ui.TextAreaBase syncs pending/IME text.
+			cv.invalidate()
+			return true
+		}
 
 		if ev.Button == 1 {
 			tol := 8.0 / ClampZoom(cv.scene.Viewport.Zoom)
@@ -1638,14 +1700,13 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 
 		// 4. Double-click blank canvas -> insert & focus an inline Text element directly.
 		if ev.Clicks >= 2 {
+			preSnap := CloneScene(cv.scene)
 			w := defaultElementWidth(ElementText)
 			h := defaultElementHeight(ElementText)
 			el := cv.buildNewShapeElement(ElementText, world.X, world.Y-h/2, w, h)
-			cv.history.Push(CloneScene(cv.scene))
 			cv.scene.Elements = append(cv.scene.Elements, el)
 			cv.selected = map[string]bool{el.ID: true}
-			cv.markDirty()
-			cv.startInlineEdit(el.ID)
+			cv.startInlineEditNew(el.ID, preSnap)
 			return true
 		}
 
@@ -2355,6 +2416,12 @@ func (cv *Canvas) toggleLockSelected() {
 	for i := range cv.scene.Elements {
 		if cv.selected[cv.scene.Elements[i].ID] {
 			cv.scene.Elements[i].Locked = nextLock
+			if nextLock && cv.scene.Elements[i].ID == cv.editingCardTitleElID {
+				cv.clearNoteCardTitleEdit()
+			}
+			if nextLock && cv.inlineEdit != nil && cv.scene.Elements[i].ID == cv.inlineEdit.elementID {
+				cv.cancelInlineEdit()
+			}
 		}
 	}
 	cv.markDirty()
@@ -2567,6 +2634,9 @@ func (cv *Canvas) deleteSelected() {
 	for id := range toDelete {
 		delete(cv.selected, id)
 	}
+	if toDelete[cv.editingCardTitleElID] {
+		cv.clearNoteCardTitleEdit()
+	}
 	cv.markDirty()
 }
 
@@ -2580,18 +2650,29 @@ func (cv *Canvas) selectAll() {
 
 // --- Image File Drop & Native File Dialog Upload ---
 
+var openImageDialog = mygo.Dialog.Open
+
 func (cv *Canvas) triggerImageInsert() {
 	if cv.deps.UploadBlob == nil {
 		return
 	}
 	uploadFn := cv.deps.UploadBlob
 	invalidateFn := cv.deps.Invalidate
+	dialogFn := openImageDialog
+	cv.mu.Lock()
+	targetWBID := cv.wbID
+	cv.mu.Unlock()
 	center := Point{X: 120, Y: 120}
 	if cv.canvasW > 0 && cv.canvasH > 0 {
 		center = ScreenToWorld(Point{X: float64(cv.canvasW) / 2, Y: float64(cv.canvasH) / 2}, cv.scene.Viewport)
 	}
 	go func() {
-		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		defer func() {
+			if r := recover(); r != nil {
+				cv.reportError("Failed to select image", fmt.Errorf("%v", r))
+			}
+		}()
+		paths, err := dialogFn(mygo.OpenDialogOptions{
 			Title:    "Insert image",
 			Multiple: true,
 			Filters: []mygo.FileFilter{{
@@ -2600,10 +2681,20 @@ func (cv *Canvas) triggerImageInsert() {
 				Extensions: []string{"png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"},
 			}},
 		})
-		if err != nil || len(paths) == 0 {
+		if err != nil {
+			cv.reportError("Failed to select image", err)
 			return
 		}
-		var created []Element
+		if len(paths) == 0 {
+			return
+		}
+		cv.mu.Lock()
+		stillActive := cv.wbID == targetWBID
+		cv.mu.Unlock()
+		if !stillActive {
+			return
+		}
+		var created []pendingUpload
 		for i, p := range paths {
 			name := filepath.Base(p)
 			data, readErr := os.ReadFile(p)
@@ -2649,13 +2740,16 @@ func (cv *Canvas) triggerImageInsert() {
 				NaturalWidth:  up.Width,
 				NaturalHeight: up.Height,
 			}
-			created = append(created, el)
+			created = append(created, pendingUpload{wbID: targetWBID, el: el})
 		}
 		if len(created) > 0 {
 			cv.mu.Lock()
-			cv.pendingUploads = append(cv.pendingUploads, created...)
+			enqueued := cv.wbID == targetWBID
+			if enqueued {
+				cv.pendingUploads = append(cv.pendingUploads, created...)
+			}
 			cv.mu.Unlock()
-			if invalidateFn != nil {
+			if enqueued && invalidateFn != nil {
 				invalidateFn()
 			}
 		}
@@ -2733,9 +2827,19 @@ func (cv *Canvas) drainPendingUploads() {
 		cv.mu.Unlock()
 		return
 	}
-	pending := cv.pendingUploads
+	curWBID := cv.wbID
+	var pending []Element
+	for _, item := range cv.pendingUploads {
+		if item.wbID == curWBID {
+			pending = append(pending, item.el)
+		}
+	}
 	cv.pendingUploads = nil
 	cv.mu.Unlock()
+
+	if len(pending) == 0 {
+		return
+	}
 
 	cv.pushHistory()
 	newSel := make(map[string]bool, len(pending))
@@ -3669,13 +3773,18 @@ func (cv *Canvas) ensureWhiteboardLoaded(wbID string) {
 	prevID := cv.wbID
 	cv.mu.Unlock()
 
-	if prevDirty && prevID != "" && prevID != id {
+	if prevID != "" && prevID != id && (prevDirty || cv.inlineEdit != nil || cv.hasDirtyExpandedNotes()) {
 		_ = cv.FlushSave()
 	}
 
 	cv.mu.Lock()
+	if cv.saveTimer != nil {
+		cv.saveTimer.Stop()
+		cv.saveTimer = nil
+	}
 	cv.wbID = id
 	cv.loading = true
+	cv.pendingUploads = filterPendingUploadsForBoard(cv.pendingUploads, id)
 	loadFn := cv.deps.LoadWhiteboard
 	cv.mu.Unlock()
 
@@ -3694,6 +3803,7 @@ func (cv *Canvas) ensureWhiteboardLoaded(wbID string) {
 		cv.selected = make(map[string]bool)
 		cv.dirty = false
 		cv.mu.Unlock()
+		cv.resetTransientUI()
 		return
 	}
 	if err == nil {
@@ -3707,6 +3817,7 @@ func (cv *Canvas) ensureWhiteboardLoaded(wbID string) {
 	cv.selected = make(map[string]bool)
 	cv.dirty = false
 	cv.mu.Unlock()
+	cv.resetTransientUI()
 	cv.reportError("Failed to load canvas", err)
 }
 

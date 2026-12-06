@@ -167,9 +167,19 @@ func extractOutgoingRefItems(contentJSON []byte, snap state.WorkspaceSnapshot) [
 			addActiveNote(n)
 		}
 	}
-	deletedNoteIDs := make(map[string]struct{}, len(snap.DeletedNotes))
+	deletedNoteIDs := make(map[string]struct{}, len(snap.DeletedNotes)+len(snap.DeletedHiddenNotes))
 	for _, dn := range snap.DeletedNotes {
 		deletedNoteIDs[dn.ID] = struct{}{}
+	}
+	for _, dn := range snap.DeletedHiddenNotes {
+		deletedNoteIDs[dn.ID] = struct{}{}
+	}
+	var hiddenNoteIDs map[string]struct{}
+	if !snap.IncludesHidden && len(snap.HiddenNotes) > 0 {
+		hiddenNoteIDs = make(map[string]struct{}, len(snap.HiddenNotes))
+		for _, hn := range snap.HiddenNotes {
+			hiddenNoteIDs[hn.ID] = struct{}{}
+		}
 	}
 
 	activeBoards := make(map[string]model.WhiteboardSummary, len(snap.Whiteboards)+len(snap.HiddenWhiteboards))
@@ -185,9 +195,19 @@ func extractOutgoingRefItems(contentJSON []byte, snap state.WorkspaceSnapshot) [
 			}
 		}
 	}
-	deletedBoardIDs := make(map[string]struct{}, len(snap.DeletedWhiteboards))
+	deletedBoardIDs := make(map[string]struct{}, len(snap.DeletedWhiteboards)+len(snap.DeletedHiddenWhiteboards))
 	for _, dwb := range snap.DeletedWhiteboards {
 		deletedBoardIDs[dwb.ID] = struct{}{}
+	}
+	for _, dwb := range snap.DeletedHiddenWhiteboards {
+		deletedBoardIDs[dwb.ID] = struct{}{}
+	}
+	var hiddenBoardIDs map[string]struct{}
+	if !snap.IncludesHidden && len(snap.HiddenWhiteboards) > 0 {
+		hiddenBoardIDs = make(map[string]struct{}, len(snap.HiddenWhiteboards))
+		for _, hwb := range snap.HiddenWhiteboards {
+			hiddenBoardIDs[hwb.ID] = struct{}{}
+		}
 	}
 
 	out := make([]refLinkItem, 0, len(extracted))
@@ -222,7 +242,9 @@ func extractOutgoingRefItems(contentJSON []byte, snap state.WorkspaceSnapshot) [
 			} else {
 				_, isDelNote := deletedNoteIDs[tid]
 				_, isDelWB := deletedBoardIDs[tid]
-				if !isDelNote && !isDelWB && label != "" {
+				_, isHidNote := hiddenNoteIDs[tid]
+				_, isHidWB := hiddenBoardIDs[tid]
+				if !isDelNote && !isDelWB && !isHidNote && !isHidWB && label != "" {
 					item = refLinkItem{
 						Kind:     refKindNote,
 						TargetID: tid,

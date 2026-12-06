@@ -85,11 +85,18 @@ type WorkspaceSnapshot struct {
 	AllBacklinkCounts map[string]int
 	IncludesHidden    bool
 
-	// Trash / soft-deleted items (DeletedAt != nil)
+	// Trash / soft-deleted visible items (DeletedAt != nil && !EffectiveHidden)
 	DeletedNotes       []noteops.NoteSummary
 	DeletedFolders     []noteops.FolderInfo
 	DeletedWhiteboards []model.WhiteboardSummary
 	DeletedDatabases   []model.Database
+
+	// Trash / soft-deleted hidden items (DeletedAt != nil && EffectiveHidden),
+	// kept strictly isolated from foreground Settings → Trash and EmptyTrash.
+	DeletedHiddenNotes       []noteops.NoteSummary
+	DeletedHiddenFolders     []noteops.FolderInfo
+	DeletedHiddenWhiteboards []model.WhiteboardSummary
+	DeletedHiddenDatabases   []model.Database
 
 	// Desktop runtime preferences (<data_dir>/desktop.json)
 	DesktopSettings config.DesktopSettings
@@ -98,6 +105,11 @@ type WorkspaceSnapshot struct {
 	Version   uint64
 	Loading   bool
 	LastError string
+}
+
+// HiddenTrashCount returns the total number of soft-deleted effectively-hidden items.
+func (snap WorkspaceSnapshot) HiddenTrashCount() int {
+	return len(snap.DeletedHiddenNotes) + len(snap.DeletedHiddenWhiteboards) + len(snap.DeletedHiddenFolders) + len(snap.DeletedHiddenDatabases)
 }
 
 // HiddenCount returns the total number of top-level & nested effectively-hidden active items.
@@ -779,65 +791,47 @@ func (s *AppState) Refresh(ctx context.Context) error {
 	activeFolders := make([]noteops.FolderInfo, 0, len(ws.Folders))
 	hiddenFolders := make([]noteops.FolderInfo, 0)
 	deletedFolders := make([]noteops.FolderInfo, 0)
+	deletedHiddenFolders := make([]noteops.FolderInfo, 0)
 	hiddenFolderSet := make(map[string]bool)
 	for _, f := range ws.Folders {
+		effHidden := f.EffectiveHidden || f.HiddenAt != nil
+		if effHidden {
+			hiddenFolderSet[f.ID] = true
+		}
 		if f.DeletedAt != nil {
-			deletedFolders = append(deletedFolders, f)
+			if effHidden {
+				deletedHiddenFolders = append(deletedHiddenFolders, f)
+			} else {
+				deletedFolders = append(deletedFolders, f)
+			}
 			continue
 		}
-		if f.EffectiveHidden {
+		if effHidden {
 			hiddenFolders = append(hiddenFolders, f)
-			hiddenFolderSet[f.ID] = true
 		} else {
 			activeFolders = append(activeFolders, f)
-		}
-	}
-
-	activeNotes := make([]noteops.NoteSummary, 0, len(ws.Notes))
-	hiddenNotes := make([]noteops.NoteSummary, 0)
-	deletedNotes := make([]noteops.NoteSummary, 0)
-	for _, n := range ws.Notes {
-		if n.DeletedAt != nil {
-			deletedNotes = append(deletedNotes, n)
-			continue
-		}
-		if n.EffectiveHidden {
-			hiddenNotes = append(hiddenNotes, n)
-		} else {
-			activeNotes = append(activeNotes, n)
-		}
-	}
-
-	// Preserve resolved FolderIDs from GetWorkspace for active boards while partitioning hidden & deleted boards.
-	activeBoards := make([]model.WhiteboardSummary, 0, len(ws.Whiteboards))
-	hiddenBoards := make([]model.WhiteboardSummary, 0)
-	for _, wb := range ws.Whiteboards {
-		if wb.DeletedAt != nil {
-			continue
-		}
-		if wb.EffectiveHidden {
-			hiddenBoards = append(hiddenBoards, wb)
-		} else {
-			activeBoards = append(activeBoards, wb)
-		}
-	}
-	deletedBoards := make([]model.WhiteboardSummary, 0)
-	for _, wb := range allBoards {
-		if wb.DeletedAt != nil {
-			deletedBoards = append(deletedBoards, wb)
 		}
 	}
 
 	activeDBs := make([]model.Database, 0, len(ws.Databases))
 	hiddenDBs := make([]model.Database, 0)
 	deletedDBs := make([]model.Database, 0)
+	deletedHiddenDBs := make([]model.Database, 0)
+	hiddenDBSet := make(map[string]bool)
 	var primaryDB *model.Database
 	for _, d := range ws.Databases {
+		effHidden := d.HiddenAt != nil || (d.FolderID != nil && hiddenFolderSet[strings.TrimSpace(*d.FolderID)])
+		if effHidden {
+			hiddenDBSet[d.ID] = true
+		}
 		if d.DeletedAt != nil {
-			deletedDBs = append(deletedDBs, d)
+			if effHidden {
+				deletedHiddenDBs = append(deletedHiddenDBs, d)
+			} else {
+				deletedDBs = append(deletedDBs, d)
+			}
 			continue
 		}
-		effHidden := d.HiddenAt != nil || (d.FolderID != nil && hiddenFolderSet[strings.TrimSpace(*d.FolderID)])
 		if effHidden {
 			hiddenDBs = append(hiddenDBs, d)
 			continue
@@ -848,22 +842,81 @@ func (s *AppState) Refresh(ctx context.Context) error {
 			primaryDB = &cp
 		}
 	}
-	sort.SliceStable(deletedDBs, func(i, j int) bool {
-		var di, dj int64
-		if deletedDBs[i].DeletedAt != nil {
-			di = *deletedDBs[i].DeletedAt
+	sortDeletedDBs := func(list []model.Database) {
+		sort.SliceStable(list, func(i, j int) bool {
+			var di, dj int64
+			if list[i].DeletedAt != nil {
+				di = *list[i].DeletedAt
+			}
+			if list[j].DeletedAt != nil {
+				dj = *list[j].DeletedAt
+			}
+			if di != dj {
+				return di > dj
+			}
+			if list[i].UpdatedAt != list[j].UpdatedAt {
+				return list[i].UpdatedAt > list[j].UpdatedAt
+			}
+			return list[i].ID < list[j].ID
+		})
+	}
+	sortDeletedDBs(deletedDBs)
+	sortDeletedDBs(deletedHiddenDBs)
+
+	activeNotes := make([]noteops.NoteSummary, 0, len(ws.Notes))
+	hiddenNotes := make([]noteops.NoteSummary, 0)
+	deletedNotes := make([]noteops.NoteSummary, 0)
+	deletedHiddenNotes := make([]noteops.NoteSummary, 0)
+	for _, n := range ws.Notes {
+		effHidden := n.EffectiveHidden || n.HiddenAt != nil ||
+			(n.FolderID != nil && hiddenFolderSet[strings.TrimSpace(*n.FolderID)]) ||
+			(n.DatabaseID != nil && hiddenDBSet[strings.TrimSpace(*n.DatabaseID)])
+		if n.DeletedAt != nil {
+			if effHidden {
+				deletedHiddenNotes = append(deletedHiddenNotes, n)
+			} else {
+				deletedNotes = append(deletedNotes, n)
+			}
+			continue
 		}
-		if deletedDBs[j].DeletedAt != nil {
-			dj = *deletedDBs[j].DeletedAt
+		if effHidden {
+			hiddenNotes = append(hiddenNotes, n)
+		} else {
+			activeNotes = append(activeNotes, n)
 		}
-		if di != dj {
-			return di > dj
+	}
+
+	// Preserve resolved FolderIDs from GetWorkspace for active boards while partitioning hidden & deleted boards.
+	activeBoards := make([]model.WhiteboardSummary, 0, len(ws.Whiteboards))
+	hiddenBoards := make([]model.WhiteboardSummary, 0)
+	wsBoardHidden := make(map[string]bool, len(ws.Whiteboards))
+	for _, wb := range ws.Whiteboards {
+		effHidden := wb.EffectiveHidden || wb.HiddenAt != nil || (wb.FolderID != nil && hiddenFolderSet[strings.TrimSpace(*wb.FolderID)])
+		if effHidden {
+			wsBoardHidden[wb.ID] = true
 		}
-		if deletedDBs[i].UpdatedAt != deletedDBs[j].UpdatedAt {
-			return deletedDBs[i].UpdatedAt > deletedDBs[j].UpdatedAt
+		if wb.DeletedAt != nil {
+			continue
 		}
-		return deletedDBs[i].ID < deletedDBs[j].ID
-	})
+		if effHidden {
+			hiddenBoards = append(hiddenBoards, wb)
+		} else {
+			activeBoards = append(activeBoards, wb)
+		}
+	}
+	deletedBoards := make([]model.WhiteboardSummary, 0)
+	deletedHiddenBoards := make([]model.WhiteboardSummary, 0)
+	for _, wb := range allBoards {
+		if wb.DeletedAt != nil {
+			effHidden := wb.EffectiveHidden || wb.HiddenAt != nil || wsBoardHidden[wb.ID] ||
+				(wb.FolderID != nil && hiddenFolderSet[strings.TrimSpace(*wb.FolderID)])
+			if effHidden {
+				deletedHiddenBoards = append(deletedHiddenBoards, wb)
+			} else {
+				deletedBoards = append(deletedBoards, wb)
+			}
+		}
+	}
 
 	activeProps := make([]model.PropertyDefinition, 0, len(ws.PropertyDefinitions))
 	for _, p := range ws.PropertyDefinitions {
@@ -949,10 +1002,14 @@ func (s *AppState) Refresh(ctx context.Context) error {
 		HiddenFolders:      hiddenFolders,
 		HiddenWhiteboards:  hiddenBoards,
 		HiddenDatabases:    hiddenDBs,
-		DeletedNotes:       deletedNotes,
-		DeletedFolders:     deletedFolders,
-		DeletedWhiteboards: deletedBoards,
-		DeletedDatabases:   deletedDBs,
+		DeletedNotes:             deletedNotes,
+		DeletedFolders:           deletedFolders,
+		DeletedWhiteboards:       deletedBoards,
+		DeletedDatabases:         deletedDBs,
+		DeletedHiddenNotes:       deletedHiddenNotes,
+		DeletedHiddenFolders:     deletedHiddenFolders,
+		DeletedHiddenWhiteboards: deletedHiddenBoards,
+		DeletedHiddenDatabases:   deletedHiddenDBs,
 		DesktopSettings:    desktopSettings,
 		Version:            nextVer,
 		Loading:            false,
@@ -1368,6 +1425,45 @@ func (s *AppState) EmptyTrash(ctx context.Context) error {
 		recordErr(err)
 	}
 	for _, fld := range snap.DeletedFolders {
+		_, err := ops.DeleteFolder(ctx, fld.ID, true)
+		recordErr(err)
+	}
+	if err := s.Refresh(ctx); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	return firstErr
+}
+
+// EmptyHiddenTrash permanently deletes all soft-deleted hidden notes, whiteboards,
+// folders, and collections without touching foreground Trash, then refreshes the snapshot.
+func (s *AppState) EmptyHiddenTrash(ctx context.Context) error {
+	ops := s.NoteOps()
+	if ops == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	snap := s.Snapshot()
+	var firstErr error
+	recordErr := func(err error) {
+		if err != nil && !errors.Is(err, noteops.ErrNotFound) && firstErr == nil {
+			firstErr = err
+		}
+	}
+	for _, db := range snap.DeletedHiddenDatabases {
+		_, err := ops.DeleteCollection(ctx, db.ID, true)
+		recordErr(err)
+	}
+	for _, n := range snap.DeletedHiddenNotes {
+		_, err := ops.DeleteNote(ctx, n.ID, true)
+		recordErr(err)
+	}
+	for _, wb := range snap.DeletedHiddenWhiteboards {
+		_, err := ops.DeleteWhiteboard(ctx, wb.ID, true)
+		recordErr(err)
+	}
+	for _, fld := range snap.DeletedHiddenFolders {
 		_, err := ops.DeleteFolder(ctx, fld.ID, true)
 		recordErr(err)
 	}

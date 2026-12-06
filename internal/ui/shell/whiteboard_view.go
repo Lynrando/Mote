@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"strings"
+	"sync"
 
 	"github.com/egoist/mygo/ui"
 
@@ -18,6 +19,45 @@ import (
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
 )
+
+type wbModalTitleState struct {
+	titleOrig      string
+	escCanceled    bool
+	focusContainer bool
+}
+
+var (
+	wbModalTitleMu  sync.Mutex
+	wbModalTitleMap = make(map[*App]*wbModalTitleState)
+)
+
+func (a *App) wbModalTitleUI() *wbModalTitleState {
+	wbModalTitleMu.Lock()
+	defer wbModalTitleMu.Unlock()
+	st, ok := wbModalTitleMap[a]
+	if !ok {
+		st = &wbModalTitleState{}
+		wbModalTitleMap[a] = st
+	}
+	return st
+}
+
+func (a *App) guardWhiteboardNoteAccess(ops *noteops.Service, noteID string) (*noteops.NoteDetail, error) {
+	detail, err := ops.GetNote(context.Background(), noteID)
+	if err != nil {
+		return nil, err
+	}
+	if detail == nil {
+		return nil, fmt.Errorf("Note unavailable")
+	}
+	if detail.DeletedAt != nil {
+		return nil, fmt.Errorf("Note is in Trash")
+	}
+	if detail.EffectiveHidden && a.route != RouteHidden {
+		return nil, fmt.Errorf("Note is hidden")
+	}
+	return detail, nil
+}
 
 func (a *App) buildWhiteboardDeps() contracts.WhiteboardDeps {
 	return contracts.WhiteboardDeps{
@@ -73,7 +113,7 @@ func (a *App) buildWhiteboardDeps() contracts.WhiteboardDeps {
 			if ops == nil {
 				return "", nil, fmt.Errorf("noteops unavailable")
 			}
-			detail, err := ops.GetNote(context.Background(), noteID)
+			detail, err := a.guardWhiteboardNoteAccess(ops, noteID)
 			if err != nil {
 				return "", nil, err
 			}
@@ -83,6 +123,9 @@ func (a *App) buildWhiteboardDeps() contracts.WhiteboardDeps {
 			ops := a.st.NoteOps()
 			if ops == nil {
 				return fmt.Errorf("noteops unavailable")
+			}
+			if _, err := a.guardWhiteboardNoteAccess(ops, noteID); err != nil {
+				return err
 			}
 			raw := append(json.RawMessage(nil), contentJSON...)
 			_, err := ops.UpdateNote(context.Background(), noteID, noteops.UpdateNoteInput{
@@ -97,6 +140,9 @@ func (a *App) buildWhiteboardDeps() contracts.WhiteboardDeps {
 			ops := a.st.NoteOps()
 			if ops == nil {
 				return fmt.Errorf("noteops unavailable")
+			}
+			if _, err := a.guardWhiteboardNoteAccess(ops, noteID); err != nil {
+				return err
 			}
 			trimmed := strings.TrimSpace(title)
 			_, err := ops.UpdateNote(context.Background(), noteID, noteops.UpdateNoteInput{
@@ -207,17 +253,29 @@ func (a *App) saveWhiteboardTitle(wbID, nextTitle string) {
 		}
 		if a.wbModalOpen && a.wbModalID == wbID {
 			a.wbModalTitle = clean
+			st := a.wbModalTitleUI()
+			wbModalTitleMu.Lock()
+			st.titleOrig = clean
+			wbModalTitleMu.Unlock()
 		}
 		return
 	}
 	if _, err := ops.UpdateWhiteboard(context.Background(), wbID, noteops.UpdateWhiteboardInput{Title: &clean}); err != nil {
-		if sum, ok := a.st.FindWhiteboard(wbID); ok {
+		if sum, ok := a.st.FindWhiteboardAny(wbID); ok {
 			saved := whiteboardDisplayTitle(sum.Title)
 			if a.wbID == wbID {
 				a.wbTitle = saved
 			}
 			if a.wbModalOpen && a.wbModalID == wbID {
 				a.wbModalTitle = saved
+			}
+		} else if a.wbModalOpen && a.wbModalID == wbID {
+			st := a.wbModalTitleUI()
+			wbModalTitleMu.Lock()
+			orig := st.titleOrig
+			wbModalTitleMu.Unlock()
+			if orig != "" {
+				a.wbModalTitle = orig
 			}
 		}
 		a.ToastError("Failed to update canvas title", err.Error())
@@ -228,6 +286,10 @@ func (a *App) saveWhiteboardTitle(wbID, nextTitle string) {
 	}
 	if a.wbModalOpen && a.wbModalID == wbID {
 		a.wbModalTitle = clean
+		st := a.wbModalTitleUI()
+		wbModalTitleMu.Lock()
+		st.titleOrig = clean
+		wbModalTitleMu.Unlock()
 	}
 	_ = a.st.Refresh(context.Background())
 }
@@ -303,6 +365,12 @@ func (a *App) openWhiteboardModal(wbID string) {
 			a.wbModalTitle = whiteboardDisplayTitle(wb.Title)
 		}
 	}
+	st := a.wbModalTitleUI()
+	wbModalTitleMu.Lock()
+	st.titleOrig = a.wbModalTitle
+	st.escCanceled = false
+	st.focusContainer = false
+	wbModalTitleMu.Unlock()
 	a.wbModalHandle = a.newWhiteboardCanvas()
 	a.wbModalOpen = true
 	a.st.Invalidate()
@@ -319,6 +387,12 @@ func (a *App) closeWhiteboardModal() {
 	delete(a.embeddedWBs, a.wbModalID)
 	a.wbModalOpen = false
 	a.wbModalHandle = nil
+	st := a.wbModalTitleUI()
+	wbModalTitleMu.Lock()
+	st.titleOrig = ""
+	st.escCanceled = false
+	st.focusContainer = false
+	wbModalTitleMu.Unlock()
 	a.st.RefreshAsync()
 	a.st.Invalidate()
 }
@@ -347,8 +421,11 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 				hasCanvasEsc = checker.HasEscapeTarget()
 			}
 			titleFocusedBefore := c.FocusTakesText()
+			titleState := a.wbModalTitleUI()
+			escHandledInTitle := false
 
 			panel := ui.Box(c).Key("wb-modal-panel").
+				Role(ui.RoleDialog).
 				Fill().
 				MaxWidth(1320).
 				MaxHeight(840).
@@ -356,9 +433,19 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 				Radius(panelRadius).
 				Background(design.ColorBackground()).
 				Clip().
+				Focusable().
+				FocusRing(false).
 				Transition(design.WithMotion(c, design.TransitionDialogCard())).
 				OnClick(func() {})
 			design.ApplyShadows(panel, design.ShadowDialog())
+
+			wbModalTitleMu.Lock()
+			if titleState.focusContainer {
+				titleState.focusContainer = false
+				escHandledInTitle = true
+				panel.Focus()
+			}
+			wbModalTitleMu.Unlock()
 
 			panel.Children(func() {
 				// 100% edge-to-edge frameless canvas surface
@@ -368,7 +455,11 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 						ReadOnly:     false,
 						Embedded:     false,
 						OnTitleChange: func(nextTitle string) {
-							a.wbModalTitle = whiteboardDisplayTitle(nextTitle)
+							clean := whiteboardDisplayTitle(nextTitle)
+							a.wbModalTitle = clean
+							wbModalTitleMu.Lock()
+							titleState.titleOrig = clean
+							wbModalTitleMu.Unlock()
 						},
 					})
 				})
@@ -393,7 +484,6 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 				design.ApplyShadows(titlePill, design.ShadowGlassPill())
 				titlePill.Children(func() {
 					design.Icon(c, "board", 14, design.ColorBrandAccent())
-					escCanceled := false
 					inp := ui.TextInputBase(c.Key("wb-modal-title-input"), &a.wbModalTitle).
 						Width(200).
 						Font(theme.UIFamily()).
@@ -407,21 +497,44 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 						FocusRing(false).
 						OnTextKey(func(k ui.TextKey) bool {
 							if k.Key == ui.KeyEscape {
-								escCanceled = true
-								if sum, ok := a.st.FindWhiteboard(a.wbModalID); ok {
-									reverted := whiteboardDisplayTitle(sum.Title)
-									a.wbModalTitle = reverted
-									k.SetText(reverted)
+								reverted := ""
+								if sum, ok := a.st.FindWhiteboardAny(a.wbModalID); ok {
+									reverted = whiteboardDisplayTitle(sum.Title)
 								}
+								wbModalTitleMu.Lock()
+								if reverted == "" && titleState.titleOrig != "" {
+									reverted = titleState.titleOrig
+								}
+								if reverted == "" {
+									reverted = "Untitled Canvas"
+								}
+								titleState.escCanceled = true
+								titleState.focusContainer = true
+								wbModalTitleMu.Unlock()
+								a.wbModalTitle = reverted
+								k.SetText(reverted)
+								a.st.Invalidate()
 								return true
 							}
+							wbModalTitleMu.Lock()
+							titleState.escCanceled = false
+							wbModalTitleMu.Unlock()
 							return false
 						}).
 						OnSubmit(func() {
+							wbModalTitleMu.Lock()
+							titleState.escCanceled = false
+							wbModalTitleMu.Unlock()
 							a.saveWhiteboardTitle(a.wbModalID, a.wbModalTitle)
 						})
-					if !escCanceled && inp.FocusLeft() {
-						a.saveWhiteboardTitle(a.wbModalID, a.wbModalTitle)
+					if inp.FocusLeft() {
+						wbModalTitleMu.Lock()
+						canceled := titleState.escCanceled
+						titleState.escCanceled = false
+						wbModalTitleMu.Unlock()
+						if !canceled {
+							a.saveWhiteboardTitle(a.wbModalID, a.wbModalTitle)
+						}
 					}
 				})
 
@@ -447,7 +560,15 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 				})
 			})
 
-			if !hasCanvasEsc && !titleFocusedBefore && !c.FocusTakesText() && c.Shortcut(0, ui.KeyEscape) {
+			wbModalTitleMu.Lock()
+			if titleState.focusContainer {
+				titleState.focusContainer = false
+				escHandledInTitle = true
+				panel.Focus()
+			}
+			wbModalTitleMu.Unlock()
+
+			if !hasCanvasEsc && !escHandledInTitle && !titleFocusedBefore && !c.FocusTakesText() && c.Shortcut(0, ui.KeyEscape) {
 				a.closeWhiteboardModal()
 			}
 		})

@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -256,7 +257,7 @@ func (s *ExternalMDSession) buildEditorDeps() contracts.BlockEditorDeps {
 }
 
 func (s *ExternalMDSession) uploadLocalImageBlob(filename, mimeType string, data []byte) (*contracts.UploadedBlob, error) {
-	// Keep pasted/dropped/picked images strictly in-memory for this standalone session until Save to Mote.
+	// Keep pasted/dropped/picked images strictly in-memory until SaveToDisk or Save to Mote.
 	if len(data) == 0 {
 		return nil, errors.New("empty image payload")
 	}
@@ -269,7 +270,7 @@ func (s *ExternalMDSession) uploadLocalImageBlob(filename, mimeType string, data
 	}
 	rawTarget := strings.TrimSpace(filename)
 	if rawTarget == "" {
-		rawTarget = "assets/" + sha
+		rawTarget = "assets/" + sha + externalImageExtForMime(mimeType)
 	}
 	cp := append([]byte(nil), data...)
 	s.mu.Lock()
@@ -290,6 +291,29 @@ func (s *ExternalMDSession) uploadLocalImageBlob(filename, mimeType string, data
 		Width:     wPtr,
 		Height:    hPtr,
 	}, nil
+}
+
+func externalImageExtForMime(mimeType string) string {
+	mt := strings.ToLower(strings.TrimSpace(mimeType))
+	if idx := strings.IndexByte(mt, ';'); idx >= 0 {
+		mt = strings.TrimSpace(mt[:idx])
+	}
+	switch mt {
+	case "image/png":
+		return ".png"
+	case "image/jpeg", "image/jpg":
+		return ".jpg"
+	case "image/gif":
+		return ".gif"
+	case "image/webp":
+		return ".webp"
+	case "image/svg+xml":
+		return ".svg"
+	case "image/bmp":
+		return ".bmp"
+	default:
+		return ""
+	}
 }
 
 func (s *ExternalMDSession) pickImageFileForExternal(onPicked func(uploaded *contracts.UploadedBlob, err error)) {
@@ -390,6 +414,29 @@ func (s *ExternalMDSession) loadFromDisk() {
 	})
 	if len(bytes.TrimSpace(docJSON)) == 0 {
 		docJSON = tiptap.EmptyDocBytes()
+	} else {
+		// Populate localImgs for standalone assets/<sha256>.<ext> images parsed directly by
+		// tiptap's CAS shortcut without invoking resolveImage (e.g. pasted images saved via SaveToDisk).
+		_, _, _, parsedBlobs := tiptap.ExtractProjection(docJSON)
+		for _, rawSHA := range parsedBlobs {
+			cleanSHA := strings.ToLower(strings.TrimSpace(rawSHA))
+			if cleanSHA == "" {
+				continue
+			}
+			if _, exists := localImgs[cleanSHA]; exists {
+				continue
+			}
+			for _, ext := range []string{".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp"} {
+				if img := loadLocalImageFromDisk(s.parentDir, "assets/"+cleanSHA+ext); img != nil && img.SHA256 == cleanSHA {
+					localImgs[cleanSHA] = img
+					if !seenOrder[cleanSHA] {
+						seenOrder[cleanSHA] = true
+						localOrder = append(localOrder, cleanSHA)
+					}
+					break
+				}
+			}
+		}
 	}
 
 	s.mu.Lock()
@@ -679,9 +726,231 @@ func (s *ExternalMDSession) SerializeMarkdown() string {
 	return out
 }
 
-// SaveToDisk flushes the block editor AST, serializes back to lossless Markdown, writes
-// atomically to the exact original filePath on disk, clears dirty state, and displays a
-// calm "Saved to disk" pill toast. Never modifies Mote's SQLite database.
+func pathWithinBase(base, candidate string) bool {
+	rel, err := filepath.Rel(base, candidate)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+func resolveSafeExternalAssetPath(baseDir, mdFilePath, rawTarget string) (string, error) {
+	cleanBase := strings.TrimSpace(baseDir)
+	if cleanBase == "" {
+		return "", errors.New("missing parent directory for local image")
+	}
+	absBase, err := filepath.Abs(cleanBase)
+	if err != nil {
+		return "", fmt.Errorf("resolve parent directory: %w", err)
+	}
+	absBase = filepath.Clean(absBase)
+
+	trimmed := strings.TrimSpace(rawTarget)
+	if trimmed == "" {
+		return "", errors.New("empty image path")
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "data:") {
+		return "", fmt.Errorf("invalid local image path %q", rawTarget)
+	}
+	cleanTarget := trimmed
+	if idx := strings.IndexAny(cleanTarget, "#?"); idx >= 0 {
+		cleanTarget = cleanTarget[:idx]
+	}
+	if unescaped, uErr := url.PathUnescape(cleanTarget); uErr == nil && unescaped != "" {
+		cleanTarget = unescaped
+	}
+	cleanTarget = strings.TrimSpace(cleanTarget)
+	if cleanTarget == "" {
+		return "", fmt.Errorf("invalid local image path %q", rawTarget)
+	}
+	if strings.HasPrefix(cleanTarget, "/") || strings.HasPrefix(cleanTarget, `\`) {
+		return "", fmt.Errorf("image path %q escapes document folder", rawTarget)
+	}
+	nativeRel := filepath.FromSlash(strings.ReplaceAll(cleanTarget, `\`, "/"))
+	if filepath.IsAbs(nativeRel) {
+		return "", fmt.Errorf("image path %q escapes document folder", rawTarget)
+	}
+
+	joined := filepath.Clean(filepath.Join(absBase, nativeRel))
+	rel, err := filepath.Rel(absBase, joined)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("image path %q escapes document folder", rawTarget)
+	}
+	if strings.TrimSpace(mdFilePath) != "" {
+		if absMD, mErr := filepath.Abs(mdFilePath); mErr == nil && filepath.Clean(absMD) == joined {
+			return "", fmt.Errorf("image path %q cannot overwrite Markdown file", rawTarget)
+		}
+	}
+
+	realBase := absBase
+	if rb, rErr := filepath.EvalSymlinks(absBase); rErr == nil && rb != "" {
+		realBase = filepath.Clean(rb)
+	}
+	// Verify deepest existing ancestor stays within the document directory (blocks symlink escape).
+	anc := filepath.Dir(joined)
+	for {
+		if _, sErr := os.Lstat(anc); sErr == nil {
+			realAnc, eErr := filepath.EvalSymlinks(anc)
+			if eErr != nil {
+				return "", fmt.Errorf("invalid image directory for %q: %w", rawTarget, eErr)
+			}
+			if !pathWithinBase(realBase, filepath.Clean(realAnc)) {
+				return "", fmt.Errorf("image path %q escapes document folder via symlink", rawTarget)
+			}
+			break
+		}
+		parent := filepath.Dir(anc)
+		if parent == anc {
+			break
+		}
+		anc = parent
+	}
+	if info, lErr := os.Lstat(joined); lErr == nil && info.Mode()&os.ModeSymlink != 0 {
+		realDest, eErr := filepath.EvalSymlinks(joined)
+		if eErr != nil || !pathWithinBase(realBase, filepath.Clean(realDest)) {
+			return "", fmt.Errorf("image path %q escapes document folder via symlink", rawTarget)
+		}
+	}
+	return joined, nil
+}
+
+func disambiguateExternalRawTarget(rawTarget, sha string, attempt int) string {
+	slash := strings.ReplaceAll(strings.TrimSpace(rawTarget), `\`, "/")
+	dir := ""
+	base := slash
+	if idx := strings.LastIndexByte(slash, '/'); idx >= 0 {
+		dir = slash[:idx+1]
+		base = slash[idx+1:]
+	}
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	if stem == "" {
+		stem = "image"
+	}
+	short := sha
+	if len(short) > 8 {
+		short = short[:8]
+	}
+	if attempt <= 0 {
+		return dir + stem + "-" + short + ext
+	}
+	return fmt.Sprintf("%s%s-%s-%d%s", dir, stem, short, attempt+1, ext)
+}
+
+// materializePendingLocalImages writes any in-memory pasted/picked local images referenced by
+// docJSON safely under s.parentDir before the Markdown file itself is written to disk.
+func (s *ExternalMDSession) materializePendingLocalImages(docJSON json.RawMessage) error {
+	_, _, _, blobHashes := tiptap.ExtractProjection(docJSON)
+	referenced := make(map[string]struct{}, len(blobHashes))
+	for _, h := range blobHashes {
+		if clean := strings.ToLower(strings.TrimSpace(h)); clean != "" {
+			referenced[clean] = struct{}{}
+		}
+	}
+
+	type pendingImg struct {
+		key       string
+		sha       string
+		rawTarget string
+		mimeType  string
+		data      []byte
+		entry     *externalLocalImage
+	}
+
+	s.mu.Lock()
+	keys := make([]string, 0, len(s.localImages))
+	for k := range s.localImages {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	var pending []pendingImg
+	for _, k := range keys {
+		img := s.localImages[k]
+		if img == nil || strings.TrimSpace(img.AbsPath) != "" || len(img.Data) == 0 {
+			continue
+		}
+		cleanKey := strings.ToLower(strings.TrimSpace(k))
+		cleanSHA := strings.ToLower(strings.TrimSpace(img.SHA256))
+		if cleanSHA == "" {
+			cleanSHA = cleanKey
+		}
+		if _, ok := referenced[cleanKey]; !ok {
+			if _, okSHA := referenced[cleanSHA]; !okSHA {
+				continue
+			}
+		}
+		pending = append(pending, pendingImg{
+			key:       k,
+			sha:       cleanSHA,
+			rawTarget: strings.TrimSpace(img.RawTarget),
+			mimeType:  img.MimeType,
+			data:      append([]byte(nil), img.Data...),
+			entry:     img,
+		})
+	}
+	s.mu.Unlock()
+
+	for _, item := range pending {
+		rawTarget := item.rawTarget
+		if rawTarget == "" {
+			rawTarget = "assets/" + item.sha + externalImageExtForMime(item.mimeType)
+		}
+		sum := sha256.Sum256(item.data)
+		wantSHA := hex.EncodeToString(sum[:])
+
+		finalTarget := rawTarget
+		destPath, err := resolveSafeExternalAssetPath(s.parentDir, s.filePath, finalTarget)
+		if err != nil {
+			return err
+		}
+
+		needWrite := true
+		for attempt := 0; attempt < 64; attempt++ {
+			info, statErr := os.Stat(destPath)
+			if statErr != nil {
+				break
+			}
+			if info.IsDir() {
+				return fmt.Errorf("image path %q is a directory", finalTarget)
+			}
+			if existing, rErr := os.ReadFile(destPath); rErr == nil {
+				exSum := sha256.Sum256(existing)
+				if hex.EncodeToString(exSum[:]) == wantSHA {
+					needWrite = false
+					break
+				}
+			}
+			// Existing file has different bytes: disambiguate instead of clobbering user assets.
+			candTarget := disambiguateExternalRawTarget(rawTarget, wantSHA, attempt)
+			candPath, cErr := resolveSafeExternalAssetPath(s.parentDir, s.filePath, candTarget)
+			if cErr != nil {
+				return cErr
+			}
+			finalTarget = candTarget
+			destPath = candPath
+		}
+
+		if needWrite {
+			if err := writeFileAtomically(destPath, item.data); err != nil {
+				return fmt.Errorf("write %s: %w", finalTarget, err)
+			}
+		}
+
+		s.mu.Lock()
+		if cur := s.localImages[item.key]; cur == item.entry {
+			cur.AbsPath = destPath
+			cur.RawTarget = finalTarget
+		}
+		s.mu.Unlock()
+	}
+	return nil
+}
+
+// SaveToDisk flushes the block editor AST, materializes any pending pasted/picked local images
+// under parentDir, serializes back to lossless Markdown, writes atomically to the exact original
+// filePath on disk, clears dirty state, and displays a calm "Saved to disk" pill toast.
+// Never modifies Mote's SQLite database.
 func (s *ExternalMDSession) SaveToDisk() error {
 	if s.filePath == "" {
 		return errors.New("no file path bound to session")
@@ -694,6 +963,18 @@ func (s *ExternalMDSession) SaveToDisk() error {
 		if raw := s.editor.GetDocumentJSON(); len(bytes.TrimSpace(raw)) > 0 {
 			docJSON = raw
 		}
+	} else {
+		s.mu.Lock()
+		if len(bytes.TrimSpace(s.initialJSON)) > 0 {
+			docJSON = append(json.RawMessage(nil), s.initialJSON...)
+		}
+		s.mu.Unlock()
+	}
+
+	if err := s.materializePendingLocalImages(docJSON); err != nil {
+		s.toaster.Show(design.NewToast(design.ToastError, "Failed to save image").Description(err.Error()))
+		s.invalidate()
+		return err
 	}
 
 	md := s.SerializeMarkdown()

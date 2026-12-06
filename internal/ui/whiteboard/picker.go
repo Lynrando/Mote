@@ -29,6 +29,7 @@ type pickerState struct {
 func (cv *Canvas) openNotePickerAt(worldPt *Point) {
 	cv.closeContextMenu()
 	cv.noteCardMenuID = ""
+	cv.clearNoteCardTitleEdit()
 	cv.commitInlineEdit()
 	cv.picker.open = true
 	cv.picker.query = ""
@@ -160,8 +161,9 @@ func (cv *Canvas) renderNoteCardPickerModal(c *ui.Context) {
 		}
 		if createTitle := strings.TrimSpace(cv.picker.query); createTitle != "" && cv.deps.CreateNoteForAttach != nil {
 			pref := cv.pickerTargetPoint()
-			cv.createAndAttachNote(createTitle, pref)
-			closePicker()
+			if cv.createAndAttachNote(createTitle, pref) {
+				closePicker()
+			}
 		}
 	}
 
@@ -241,8 +243,9 @@ func (cv *Canvas) renderNoteCardPickerModal(c *ui.Context) {
 									JustifyStart().
 									OnClick(func() {
 										pref := cv.pickerTargetPoint()
-										cv.createAndAttachNote(createTitle, pref)
-										closePicker()
+										if cv.createAndAttachNote(createTitle, pref) {
+											closePicker()
+										}
 									}).
 									Render(c).
 									FillWidth()

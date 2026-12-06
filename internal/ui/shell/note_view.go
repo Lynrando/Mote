@@ -501,6 +501,10 @@ func (a *App) persistPendingNote(noteID string) {
 		if a.extReloadNote != nil && a.extReloadNote.ID == noteID {
 			a.extReloadNote = nil
 		}
+	} else if err != nil && a.activeNoteID == noteID && !a.noteDirty {
+		a.noteDirty = true
+		a.notePendingTitle = title
+		a.notePendingJSON = append(json.RawMessage(nil), rawJSON...)
 	}
 	a.noteSavingCount--
 	if a.noteSavingCount <= 0 {
@@ -521,11 +525,12 @@ func (a *App) persistPendingNote(noteID string) {
 
 // flushActiveNote synchronously flushes the block editor buffer and persists pending changes
 // before switching notes, exporting, or closing the app — guaranteeing zero data loss.
-func (a *App) flushActiveNote() {
+func (a *App) flushActiveNote() error {
 	if a.noteEditor != nil {
 		a.noteEditor.Flush()
 	}
 
+	ops := a.st.NoteOps()
 	a.mu.Lock()
 	noteID := a.activeNoteID
 	if a.noteSaveTimer != nil {
@@ -542,9 +547,9 @@ func (a *App) flushActiveNote() {
 			rawJSON = a.noteEditor.GetDocumentJSON()
 		}
 	}
-	if !dirty || noteID == "" {
+	if !dirty || noteID == "" || ops == nil {
 		a.mu.Unlock()
-		return
+		return nil
 	}
 	if len(bytes.TrimSpace(rawJSON)) == 0 {
 		rawJSON = tiptap.EmptyDocBytes()
@@ -556,19 +561,6 @@ func (a *App) flushActiveNote() {
 	a.noteSavingJSON = append(json.RawMessage(nil), rawJSON...)
 	a.mu.Unlock()
 
-	ops := a.st.NoteOps()
-	if ops == nil {
-		a.mu.Lock()
-		a.noteSavingCount--
-		if a.noteSavingCount <= 0 {
-			a.noteSavingCount = 0
-			a.noteSaving = false
-			a.noteSavingTitle = ""
-			a.noteSavingJSON = nil
-		}
-		a.mu.Unlock()
-		return
-	}
 	titleVal := title
 	jsonVal := json.RawMessage(rawJSON)
 	updated, err := ops.UpdateNote(context.Background(), noteID, noteops.UpdateNoteInput{
@@ -591,6 +583,10 @@ func (a *App) flushActiveNote() {
 		if a.extReloadNote != nil && a.extReloadNote.ID == noteID {
 			a.extReloadNote = nil
 		}
+	} else if err != nil && a.activeNoteID == noteID && !a.noteDirty {
+		a.noteDirty = true
+		a.notePendingTitle = title
+		a.notePendingJSON = append(json.RawMessage(nil), rawJSON...)
 	}
 	a.noteSavingCount--
 	if a.noteSavingCount <= 0 {
@@ -600,6 +596,12 @@ func (a *App) flushActiveNote() {
 		a.noteSavingJSON = nil
 	}
 	a.mu.Unlock()
+	if err != nil {
+		a.ToastError("Save failed", err.Error())
+		a.st.Invalidate()
+		return err
+	}
+	return nil
 }
 
 func (a *App) currentActiveNote() (string, *noteops.NoteDetail) {
@@ -823,10 +825,11 @@ func (a *App) renderNoteView(
 							ReadOnly:        true,
 							ShowTOC:         !a.focusMode,
 							Typography:      prefs.Typography,
-							PageWidth:       pageWidth,
-							PaperWidth:      int(colMaxW),
-							ViewportWidth:   estViewportW,
-							Renderer:        a.renderer,
+							PageWidth:         pageWidth,
+							PaperWidth:        int(colMaxW),
+							ViewportWidth:     estViewportW,
+							RightOverlayWidth: rightOverlayW,
+							Renderer:          a.renderer,
 							Header:          renderNoteHeader,
 							OnEscape: func() {
 								if a.historyOpen {

@@ -237,7 +237,16 @@ func (a *App) renderPageWidthSubmenu(c *ui.Context, prefs state.UIPrefs, menuLef
 	const subEstH float32 = 114
 	subLeft := menuLeft - subW - 4
 	if subLeft < design.MenuEdge {
-		subLeft = design.MenuEdge
+		if winW, _ := c.Size(); winW > 0 {
+			rightCandidate := menuLeft + design.MenuWMD + 4
+			if rightCandidate+subW <= winW-design.MenuEdge {
+				subLeft = rightCandidate
+			} else {
+				subLeft = max(design.MenuEdge, winW-subW-design.MenuEdge)
+			}
+		} else {
+			subLeft = design.MenuEdge
+		}
 	}
 	subTop := menuTop + design.MenuRowH
 	if a.docMenuWidthRow.Y > 0 {
@@ -340,11 +349,18 @@ func (a *App) renderWhiteboardDocMenu(c *ui.Context, wbID string) {
 
 	left, top, fitH, _ := placePopover(c, a.docMenuRect, design.AlignEnd, design.MenuWMD, 250, 460)
 	ui.Overlay(c, func() {
+		ui.Box(c).Key("wb-docmenu-backdrop").
+			Absolute().
+			Top(0).
+			Right(0).
+			Bottom(0).
+			Left(0).
+			OnClick(func() { a.docMenuOpen = false })
+
 		design.NewPopover("wb-docmenu-popover").
 			Menu().
 			Width(design.MenuWMD).
 			Fit(fitH).
-			OnClickOutside(func() { a.docMenuOpen = false }).
 			Render(c, func(c *ui.Context) {
 				design.NewMenuItem("wbm-copy").Icon("copy").Label("Duplicate").OnClick(func() {
 					a.docMenuOpen = false

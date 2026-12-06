@@ -690,6 +690,7 @@ func (tr *Toaster) Render(c *ui.Context) {
 		exitOpacity float32
 		entryT      float32
 		measuredH   float32
+		closing     bool
 	}
 
 	g := GeoOf()
@@ -800,6 +801,7 @@ func (tr *Toaster) Render(c *ui.Context) {
 						toast:       tr.stack[i].toast,
 						exitOpacity: tr.stack[i].clock.opacity(now),
 						entryT:      entryT,
+						closing:     tr.stack[i].clock.closing,
 						measuredH:   tr.stack[i].measuredH,
 					}
 				}
@@ -893,7 +895,7 @@ func (tr *Toaster) Render(c *ui.Context) {
 						if offsetY != 0 {
 							cardShell.Translate(0, offsetY)
 						}
-						if i > 0 && expandT < 0.5 {
+						if item.closing || (i > 0 && expandT < 0.5) {
 							cardShell.IgnoreInput(true)
 						}
 						ApplyShadows(cardShell, ShadowToast())

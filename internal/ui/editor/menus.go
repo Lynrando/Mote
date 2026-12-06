@@ -1588,29 +1588,34 @@ func (e *BlockEditor) renderCollectionPickerOverlay(c *ui.Context, props contrac
 		return
 	}
 	allCols := e.deps.ListCollections()
-	q := strings.ToLower(strings.TrimSpace(e.collectionPicker.query))
-	var filtered []contracts.CollectionSummary
-	for _, col := range allCols {
-		name := strings.TrimSpace(col.Name)
-		if name == "" {
-			name = "Untitled"
-		}
-		if q == "" || strings.Contains(strings.ToLower(name), q) {
-			cp := col
-			cp.Name = name
-			filtered = append(filtered, cp)
-		}
-	}
 	canCreate := e.deps.OnCreateCollection != nil
-	total := len(filtered)
-	if canCreate {
-		total++
+	var filtered []contracts.CollectionSummary
+	total := 0
+	recomputeFiltered := func() {
+		q := strings.ToLower(strings.TrimSpace(e.collectionPicker.query))
+		filtered = filtered[:0]
+		for _, col := range allCols {
+			name := strings.TrimSpace(col.Name)
+			if name == "" {
+				name = "Untitled"
+			}
+			if q == "" || strings.Contains(strings.ToLower(name), q) {
+				cp := col
+				cp.Name = name
+				filtered = append(filtered, cp)
+			}
+		}
+		total = len(filtered)
+		if canCreate {
+			total++
+		}
+		if total > 0 {
+			e.collectionPicker.selectedIdx = clampInt(e.collectionPicker.selectedIdx, 0, total-1)
+		} else {
+			e.collectionPicker.selectedIdx = 0
+		}
 	}
-	if total > 0 {
-		e.collectionPicker.selectedIdx = clampInt(e.collectionPicker.selectedIdx, 0, total-1)
-	} else {
-		e.collectionPicker.selectedIdx = 0
-	}
+	recomputeFiltered()
 
 	closePicker := func(restoreFocus bool) {
 		blkID := e.collectionPicker.blockID
@@ -1685,6 +1690,7 @@ func (e *BlockEditor) renderCollectionPickerOverlay(c *ui.Context, props contrac
 									e.collectionPicker.selectedIdx = 0
 									e.collectionPicker.lastHoveredRow = 0
 									e.collectionPicker.scrollToSelected = true
+									recomputeFiltered()
 									in.Focus()
 								})
 							}
@@ -1692,6 +1698,7 @@ func (e *BlockEditor) renderCollectionPickerOverlay(c *ui.Context, props contrac
 								e.collectionPicker.selectedIdx = 0
 								e.collectionPicker.lastHoveredRow = 0
 								e.collectionPicker.scrollToSelected = true
+								recomputeFiltered()
 							}
 							if in.Shortcut(0, ui.KeyEscape) {
 								closePicker(true)
@@ -1706,8 +1713,11 @@ func (e *BlockEditor) renderCollectionPickerOverlay(c *ui.Context, props contrac
 								e.collectionPicker.scrollToSelected = true
 								e.invalidate()
 							}
-							if (in.Shortcut(0, ui.KeyEnter) || in.Submitted()) && total > 0 {
-								chooseIdx(e.collectionPicker.selectedIdx)
+							if in.Shortcut(0, ui.KeyEnter) || in.Submitted() {
+								recomputeFiltered()
+								if total > 0 {
+									chooseIdx(e.collectionPicker.selectedIdx)
+								}
 							}
 						})
 					design.AttachFieldFocus(colPickField, colPickIn)
@@ -2199,23 +2209,25 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 			})
 			tb.Absolute().Left(left).Top(top).KeepFocus()
 			e.trackOverlay(tb)
-			dropTop := top + design.ToolbarH + 4
+			tbAnchor := ui.Rect{X: left, Y: top, W: barEstW, H: design.ToolbarH}
+			if b := tb.Bounds(); b.W > 0 {
+				tbAnchor.W = b.W
+			}
 
 			// Turn-into dropdown popover
 			if e.toolbarDropdown == tbDropTurn {
-				turnMaxH := float32(540)
-				if avail := winH - dropTop - design.MenuEdge; avail > design.MenuRowHMin && avail < turnMaxH {
-					turnMaxH = avail
-				}
+				turnItems := blockTurnIntoItems()
+				turnEstH := float32(len(turnItems))*design.MenuRowH + 2*design.GeoOf().MenuPad + 4
+				turnLeft, turnTop, turnFitH, _ := placePopover(c, tbAnchor, design.AlignStart, design.MenuWSM, turnEstH, 540)
 				turnPop := design.NewPopover("tb-turn-menu").
 					Menu().
 					Width(design.MenuWSM).
-					Fit(turnMaxH).
+					Fit(turnFitH).
 					OnClickOutside(func() {
 						e.toolbarDropdown = tbDropNone
 					}).
 					Render(c, func(c *ui.Context) {
-						for _, cv := range blockTurnIntoItems() {
+						for _, cv := range turnItems {
 							kind := cv.Kind
 							design.NewMenuItem("tb-turn-"+kind).
 								Icon(cv.Icon).
@@ -2247,17 +2259,23 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 								Render(c)
 						}
 					})
-				turnPop.Absolute().Left(left).Top(dropTop).KeepFocus()
+				turnPop.Absolute().Left(turnLeft).Top(turnTop).KeepFocus()
 				e.trackOverlay(turnPop)
 			}
 
 			// Color swatch dropdown popover (theme.FontColors / theme.TextColor + theme.BgColors / theme.BgColor)
 			if e.toolbarDropdown == tbDropColor {
-				colPop := design.NewPopover("tb-color-menu").
+				const colorPopEstH float32 = 182
+				colLeft, colTop, colFitH, _ := placePopover(c, tbAnchor, design.AlignStart, 240, colorPopEstH, 240)
+				colBuilder := design.NewPopover("tb-color-menu").
 					Width(240).
 					OnClickOutside(func() {
 						e.toolbarDropdown = tbDropNone
-					}).
+					})
+				if colFitH > 0 && colFitH < colorPopEstH {
+					colBuilder.Fit(colFitH)
+				}
+				colPop := colBuilder.
 					Render(c, func(c *ui.Context) {
 						ui.Column(c).Padding(10, 12).Gap(8).Children(func() {
 							ui.Text(c, "Text color").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
@@ -2343,18 +2361,49 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 								Render(c).FillWidth()
 						})
 					})
-				colPop.Absolute().Left(left).Top(dropTop).KeepFocus()
+				colPop.Absolute().Left(colLeft).Top(colTop).KeepFocus()
 				e.trackOverlay(colPop)
 			}
 
 			// Unified URL + Internal Note Link Picker popover
 			if e.toolbarDropdown == tbDropLink && e.linkInputBlock == blk.ID {
-				isURL := looksLikeLinkURL(e.linkInputText)
-				var filteredNotes []contracts.LinkableNote
-				if !isURL && e.deps.ListLinkableNotes != nil {
-					filteredNotes = FilterLinkableNotes(e.deps.ListLinkableNotes(), e.currentNoteFolderID(), e.linkInputText)
+				var (
+					allLinkable        []contracts.LinkableNote
+					loadedLinkable     bool
+					isURL              bool
+					filteredNotes      []contracts.LinkableNote
+					hasHighlightedNote bool
+				)
+				recomputeLinkMatches := func() {
+					isURL = looksLikeLinkURL(e.linkInputText)
+					filteredNotes = nil
+					if !isURL && e.deps.ListLinkableNotes != nil {
+						if !loadedLinkable {
+							allLinkable = e.deps.ListLinkableNotes()
+							loadedLinkable = true
+						}
+						filteredNotes = FilterLinkableNotes(allLinkable, e.currentNoteFolderID(), e.linkInputText)
+					}
+					hasHighlightedNote = !isURL && len(filteredNotes) > 0 && (strings.TrimSpace(e.linkInputText) != "" || e.linkNoteNavigated)
 				}
-				hasHighlightedNote := !isURL && len(filteredNotes) > 0 && (strings.TrimSpace(e.linkInputText) != "" || e.linkNoteNavigated)
+				recomputeLinkMatches()
+				calcLinkEstH := func() (totalH, chromeH float32) {
+					chromeH = 48
+					if fmtState.Link != "" {
+						chromeH += design.MenuRowH + 9
+					}
+					totalH = chromeH
+					if !isURL && e.deps.ListLinkableNotes != nil {
+						chromeH += design.MenuLabelH + 9
+						totalH = chromeH
+						if len(filteredNotes) == 0 {
+							totalH += design.MenuRowH
+						} else {
+							totalH += min(float32(196), float32(len(filteredNotes))*design.MenuRowH)
+						}
+					}
+					return totalH, chromeH
+				}
 
 				applyURL := func(raw string) {
 					url := strings.TrimSpace(raw)
@@ -2454,6 +2503,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 				}
 
 				submitLinkInput := func() {
+					recomputeLinkMatches()
 					trimmed := strings.TrimSpace(e.linkInputText)
 					if trimmed == "" && !e.linkNoteNavigated {
 						if fmtState.Link != "" {
@@ -2525,6 +2575,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 													e.linkSelectedIdx = 0
 													e.linkNoteNavigated = false
 													e.linkScrollToSelected = true
+													recomputeLinkMatches()
 													inp.Focus()
 												})
 											}
@@ -2532,6 +2583,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 												e.linkSelectedIdx = 0
 												e.linkNoteNavigated = false
 												e.linkScrollToSelected = true
+												recomputeLinkMatches()
 											}
 											if inp.Shortcut(0, ui.KeyEscape) {
 												e.toolbarDropdown = tbDropNone
@@ -2597,7 +2649,10 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 									})
 								} else {
 									activeIdx := clampInt(e.linkSelectedIdx, 0, len(filteredNotes)-1)
-									sc := ui.Scroll(c).MaxHeight(196)
+									curEstH, curChromeH := calcLinkEstH()
+									_, _, curFitH, _ := placePopover(c, tbAnchor, design.AlignStart, 320, curEstH, 320)
+									linkListMaxH := min(float32(196), max(float32(72), curFitH-curChromeH))
+									sc := ui.Scroll(c).MaxHeight(linkListMaxH)
 									design.ApplyScrollbar(sc, design.GeoOf().MenuR)
 									sc.Children(func() {
 										ui.Column(c).Children(func() {
@@ -2628,7 +2683,12 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 							}
 						})
 					})
-				linkPop.Absolute().Left(left).Top(dropTop).KeepFocus()
+				linkEstH, _ := calcLinkEstH()
+				linkLeft, linkTop, linkFitH, _ := placePopover(c, tbAnchor, design.AlignStart, 320, linkEstH, 320)
+				if linkFitH > 0 {
+					linkPop.MaxHeight(linkFitH)
+				}
+				linkPop.Absolute().Left(linkLeft).Top(linkTop).KeepFocus()
 				e.trackOverlay(linkPop)
 			}
 	})

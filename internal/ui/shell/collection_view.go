@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -171,6 +172,7 @@ type collectionViewState struct {
 	peekOrigJSON          json.RawMessage
 	peekDirty             bool
 	peekLoadedID          string
+	peekLoadFailedID      string
 	peekTriggerPressed    bool
 	rightDetailsOpen      bool
 	showHiddenRecordProps bool
@@ -610,14 +612,51 @@ func placeholderForPropType(propType string) string {
 
 func normalizeOpenableURL(raw string) string {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+	if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n") {
 		return ""
 	}
 	lower := strings.ToLower(trimmed)
-	if strings.Contains(lower, "://") || strings.HasPrefix(lower, "mailto:") || strings.HasPrefix(lower, "tel:") {
+	if strings.HasPrefix(lower, "mailto:") {
+		if strings.TrimSpace(trimmed[len("mailto:"):]) == "" {
+			return ""
+		}
 		return trimmed
 	}
-	return "https://" + trimmed
+	if strings.HasPrefix(lower, "tel:") {
+		if strings.TrimSpace(trimmed[len("tel:"):]) == "" {
+			return ""
+		}
+		return trimmed
+	}
+	if strings.Contains(lower, "://") {
+		u, err := url.Parse(trimmed)
+		if err != nil {
+			return ""
+		}
+		scheme := strings.ToLower(u.Scheme)
+		if (scheme != "http" && scheme != "https") || u.Host == "" {
+			return ""
+		}
+		return u.String()
+	}
+	// Reject explicit non-http(s) URI schemes without "//" (e.g. javascript:, data:, file:),
+	// while still permitting bare host:port shortcuts like localhost:3000.
+	if colon := strings.IndexByte(trimmed, ':'); colon > 0 {
+		sep := strings.IndexAny(trimmed, "/?#")
+		if sep < 0 || colon < sep {
+			rest := trimmed[colon+1:]
+			isPort := len(rest) > 0 && rest[0] >= '0' && rest[0] <= '9'
+			if !isPort {
+				return ""
+			}
+		}
+	}
+	candidate := "https://" + trimmed
+	u, err := url.Parse(candidate)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return ""
+	}
+	return candidate
 }
 
 func editableBatchProps(props []model.PropertyDefinition) []model.PropertyDefinition {
@@ -685,27 +724,37 @@ func decodeCellRawValue(propType, valueJSON string) (textVal string, boolVal boo
 	}
 }
 
-func encodeCellValueJSON(propType, rawInput string, boolVal bool) string {
+func validateAndEncodeCellValueJSON(propType, rawInput string, boolVal bool) (string, error) {
 	switch propType {
 	case "checkbox":
 		if boolVal {
-			return "true"
+			return "true", nil
 		}
-		return "false"
+		return "false", nil
 	case "number":
 		trimmed := strings.TrimSpace(rawInput)
 		if trimmed == "" {
-			return "null"
+			return "null", nil
 		}
-		if f, err := strconv.ParseFloat(trimmed, 64); err == nil {
-			return strconv.FormatFloat(f, 'f', -1, 64)
+		f, err := strconv.ParseFloat(trimmed, 64)
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return "", fmt.Errorf("%q is not a valid number", trimmed)
 		}
-		b, _ := json.Marshal(trimmed)
-		return string(b)
+		if f == 0 {
+			f = 0
+		}
+		return strconv.FormatFloat(f, 'f', -1, 64), nil
 	default:
 		b, _ := json.Marshal(strings.TrimSpace(rawInput))
-		return string(b)
+		return string(b), nil
 	}
+}
+
+func encodeCellValueJSON(propType, rawInput string, boolVal bool) string {
+	if encoded, err := validateAndEncodeCellValueJSON(propType, rawInput, boolVal); err == nil {
+		return encoded
+	}
+	return "null"
 }
 
 // --- Public App Collection Actions ---
@@ -743,7 +792,9 @@ func (a *App) createInstantCollectionAndOpen(folderID *string) {
 		clear(cs.selectedRows)
 		clear(cs.filterDrafts)
 		cs.peekNoteID = ""
+		cs.peekDBID = ""
 		cs.peekLoadedID = ""
+		cs.peekLoadFailedID = ""
 		cs.titleDBID = created.ID
 		cs.collectionTitle = ""
 		cs.lastSavedTitle = created.Name
@@ -835,6 +886,7 @@ func (a *App) closeCollectionPopovers() bool {
 	closed := false
 	if cs.propsMenuOpen {
 		cs.propsMenuOpen = false
+		cs.propsTargetBlock = ""
 		closed = true
 	}
 	if cs.recPropMenuOpen {
@@ -916,11 +968,6 @@ func (a *App) closeCollectionPopovers() bool {
 		cs.sortSubPickerIdx = -1
 		closed = true
 	}
-	if cs.propsMenuOpen {
-		cs.propsMenuOpen = false
-		cs.propsTargetBlock = ""
-		closed = true
-	}
 	if cs.colHdrMenuOpen {
 		cs.colHdrMenuOpen = false
 		cs.colHdrMenuDBID = ""
@@ -970,6 +1017,172 @@ func (a *App) closeCollectionPopovers() bool {
 	return closed
 }
 
+// dismissTopCollectionPopover closes only the single topmost leaf collection popover
+// or sub-picker layer per call (for layered Esc dismissal) and returns true if one closed.
+func (a *App) dismissTopCollectionPopover() bool {
+	cs := a.colState()
+	// 1. Leaf child sub-pickers and nested overlays first (keep parent popover open).
+	if cs.propColorPickerOptID != "" {
+		cs.propColorPickerOptID = ""
+		return true
+	}
+	if cs.propOptEditID != "" {
+		cs.propOptEditID = ""
+		cs.propOptEditText = ""
+		cs.propOptEditFocus = false
+		return true
+	}
+	if cs.datePickerOpen {
+		cs.datePickerOpen = false
+		cs.datePickerDBID = ""
+		cs.datePickerKind = ""
+		cs.datePickerRowID = ""
+		cs.datePickerPropID = ""
+		cs.datePickerViewID = ""
+		cs.datePickerDraft = ""
+		cs.datePickerFocusInput = false
+		return true
+	}
+	if cs.filterOpen && (cs.filterSubPickerRuleID != "" || cs.filterSubPickerKind != "") {
+		cs.filterSubPickerRuleID = ""
+		cs.filterSubPickerKind = ""
+		return true
+	}
+	if cs.sortOpen && cs.sortSubPickerIdx >= 0 {
+		cs.sortSubPickerIdx = -1
+		return true
+	}
+	if cs.tplMenuOpen && cs.tplMenuActionTplID != "" {
+		cs.tplMenuActionTplID = ""
+		cs.tplMenuActionRect = ui.Rect{}
+		return true
+	}
+	if cs.batchEditOpen && cs.batchEditPropID != "" {
+		cs.batchEditPropID = ""
+		cs.batchEditMultiIDs = nil
+		return true
+	}
+	if cs.tplPatMentionOpen {
+		cs.tplPatMentionOpen = false
+		cs.tplPatMentionIdx = 0
+		cs.tplPatMentionCancel = cs.tplEditTitlePattern
+		return true
+	}
+
+	// 2. Parent / standalone popovers (one per call).
+	if cs.selectCellRow != "" {
+		cs.selectCellRow = ""
+		cs.selectCellProp = ""
+		cs.selectCellDBID = ""
+		cs.selectNewOpt = ""
+		cs.selectFocus = false
+		cs.selectActiveIdx = 0
+		cs.selectLastQuery = ""
+		cs.selectScrollToActive = false
+		return true
+	}
+	if cs.multiSelectRow != "" {
+		cs.multiSelectRow = ""
+		cs.multiSelectProp = ""
+		cs.multiSelectDBID = ""
+		cs.multiSelectQuery = ""
+		cs.multiSelectFocus = false
+		cs.multiSelectActiveIdx = 0
+		cs.multiSelectLastQuery = ""
+		cs.multiSelectScrollToActive = false
+		return true
+	}
+	if cs.propEditorOpen {
+		cs.propEditorOpen = false
+		cs.propOptEditID = ""
+		cs.propOptEditText = ""
+		cs.propOptEditFocus = false
+		cs.propColorPickerOptID = ""
+		return true
+	}
+	if cs.filterOpen {
+		cs.filterOpen = false
+		cs.filterTargetBlock = ""
+		cs.filterFocusRuleID = ""
+		cs.filterSubPickerRuleID = ""
+		cs.filterSubPickerKind = ""
+		return true
+	}
+	if cs.sortOpen {
+		cs.sortOpen = false
+		cs.sortTargetBlock = ""
+		cs.sortSubPickerIdx = -1
+		return true
+	}
+	if cs.batchEditOpen {
+		cs.batchEditOpen = false
+		cs.batchEditPropID = ""
+		cs.batchEditMultiIDs = nil
+		return true
+	}
+	if cs.colHdrMenuOpen {
+		cs.colHdrMenuOpen = false
+		cs.colHdrMenuDBID = ""
+		cs.colHdrMenuViewID = ""
+		cs.colHdrMenuPropID = ""
+		cs.colHdrMenuTargetBlock = ""
+		cs.colHdrMenuIdx = 0
+		return true
+	}
+	if cs.viewMenuOpen {
+		cs.viewMenuOpen = false
+		cs.viewMenuTargetView = ""
+		cs.viewMenuDBID = ""
+		cs.viewMenuBlockID = ""
+		cs.viewMenuFocus = false
+		return true
+	}
+	if cs.addViewOpen {
+		cs.addViewOpen = false
+		cs.addViewName = ""
+		cs.addViewFocus = false
+		return true
+	}
+	if cs.propsMenuOpen {
+		cs.propsMenuOpen = false
+		cs.propsTargetBlock = ""
+		return true
+	}
+	if cs.recPropMenuOpen {
+		cs.recPropMenuOpen = false
+		cs.recPropMenuPropID = ""
+		return true
+	}
+	if cs.layoutMenuOpen {
+		cs.layoutMenuOpen = false
+		return true
+	}
+	if cs.embedSwitcherOpen {
+		cs.embedSwitcherOpen = false
+		cs.embedSwitcherBlockID = ""
+		cs.embedSwitcherDBID = ""
+		return true
+	}
+	if cs.groupByMenuOpen {
+		cs.groupByMenuOpen = false
+		return true
+	}
+	if cs.boardAddGroupOpen {
+		cs.boardAddGroupOpen = false
+		return true
+	}
+	if cs.tplMenuOpen {
+		cs.tplMenuOpen = false
+		cs.tplMenuDBID = ""
+		cs.tplMenuBlockID = ""
+		cs.tplMenuActionTplID = ""
+		cs.tplMenuActionRect = ui.Rect{}
+		cs.tplMenuSelectedIdx = -1
+		return true
+	}
+	return false
+}
+
 func (a *App) hasOpenCollectionShellPopover() bool {
 	cs := a.colState()
 	return cs.propsMenuOpen ||
@@ -994,7 +1207,10 @@ func (a *App) hasOpenCollectionShellPopover() bool {
 }
 
 func (a *App) hasOpenCollectionPopover() bool {
-	return a.hasOpenCollectionShellPopover() || a.peekEditorHasActiveOrInteractedOverlay()
+	return a.hasOpenCollectionShellPopover() ||
+		a.peekEditorHasActiveOrInteractedOverlay() ||
+		a.isNoteTagEditorOpen() ||
+		a.commentsDrawerOpen
 }
 
 func (a *App) closeCollectionDialogsOrPeek() bool {
@@ -1004,10 +1220,13 @@ func (a *App) closeCollectionDialogsOrPeek() bool {
 		return true
 	}
 	if cs.peekNoteID != "" {
-		a.flushPeekNote()
+		if !a.flushPeekNote() {
+			return true
+		}
 		cs.peekNoteID = ""
 		cs.peekDBID = ""
 		cs.peekLoadedID = ""
+		cs.peekLoadFailedID = ""
 		return true
 	}
 	return false
@@ -2428,15 +2647,19 @@ func (a *App) renderCollectionView(
 
 	cs := a.colState()
 	if cs.activeDBID != db.ID {
-		a.flushPeekNote()
+		peekFlushed := a.flushPeekNote()
 		a.flushTemplateEditor()
 		cs.activeDBID = db.ID
 		cs.activeViewID = ""
 		cs.viewScroll = ui.ScrollState{}
 		clear(cs.selectedRows)
 		clear(cs.filterDrafts)
-		cs.peekNoteID = ""
-		cs.peekLoadedID = ""
+		if peekFlushed {
+			cs.peekNoteID = ""
+			cs.peekDBID = ""
+			cs.peekLoadedID = ""
+			cs.peekLoadFailedID = ""
+		}
 		cs.editingTemplateID = ""
 		cs.tplEditDBID = ""
 		cs.tplEditLoadedID = ""
@@ -2633,11 +2856,11 @@ func (a *App) renderCollectionHeaderAndToolbar(
 		if desired == cs.lastSavedTitle && desired == dbName {
 			return
 		}
-		cs.lastSavedTitle = desired
 		if _, err := ops.UpdateCollection(context.Background(), db.ID, noteops.UpdateDatabaseInput{Name: &desired}); err != nil {
 			a.ToastError("Failed to rename collection", err.Error())
 			return
 		}
+		cs.lastSavedTitle = desired
 		_ = a.st.Refresh(context.Background())
 	}
 
@@ -2756,7 +2979,11 @@ func (a *App) renderCollectionHeaderAndToolbar(
 							chevBox := ui.Box(c).Key("col-vtab-chev-"+vw.ID).Size(11, 11).Center().Shrink(0)
 							design.AnimateOpacity(c, chevBox, chevOpacity).
 								Children(func() {
-									design.Icon(c, "chevron-down", 11, design.ColorMutedForeground())
+									chevIcon := "chevron-down"
+									if menuOpenForTab {
+										chevIcon = "chevron-up"
+									}
+									design.Icon(c, chevIcon, 11, design.ColorMutedForeground())
 								})
 						})
 					}
@@ -3782,23 +4009,31 @@ func (a *App) renderCollectionTableWithViewport(
 											tabStepped = true
 											return true
 										}
+										// At first/last cell boundary: already saved above, exit edit mode
+										// so next frame's FocusLeft does not save a second time.
+										tabStepped = true
+										cs.editingRowID = ""
+										cs.editingPropID = ""
+										return false
 									}
 									return false
 								})
+							justFocused := false
 							if cs.editingFocus {
 								inp.Focus()
 								cs.editingFocus = false
+								justFocused = true
 							}
-							if !tabStepped && (inp.Submitted() || inp.FocusLeft()) {
+							if !tabStepped && inp.Shortcut(0, ui.KeyEscape) {
+								cs.editingRowID = ""
+								cs.editingPropID = ""
+							} else if !tabStepped && (inp.Submitted() || (!justFocused && inp.FocusLeft())) {
 								nextTitle := strings.TrimSpace(cs.editingText)
 								cs.editingRowID = ""
 								cs.editingPropID = ""
 								if nextTitle != row.Title {
 									a.RenameNote(row.ID, nextTitle)
 								}
-							} else if !tabStepped && inp.Shortcut(0, ui.KeyEscape) {
-								cs.editingRowID = ""
-								cs.editingPropID = ""
 							}
 						} else {
 							disp := noteDisplayTitle(row.Title, row.Excerpt)
@@ -4008,6 +4243,8 @@ func (a *App) renderCellTrailingActionBtn(
 			if propType == "url" {
 				if target := normalizeOpenableURL(valCopy); target != "" {
 					c.OpenURL(target)
+				} else {
+					a.ToastError("Unsupported link", "Only http, https, mailto, and tel links can be opened.")
 				}
 			} else {
 				c.WriteClipboard(valCopy)
@@ -4189,21 +4426,29 @@ func (a *App) renderCollectionTableCell(
 								tabStepped = true
 								return true
 							}
+							// At first/last cell boundary: already saved above, exit edit mode
+							// so next frame's FocusLeft does not save a second time.
+							tabStepped = true
+							cs.editingRowID = ""
+							cs.editingPropID = ""
+							return false
 						}
 						return false
 					})
+				justFocused := false
 				if cs.editingFocus {
 					inp.Focus()
 					cs.editingFocus = false
+					justFocused = true
 				}
-				if !tabStepped && (inp.Submitted() || inp.FocusLeft()) {
+				if !tabStepped && inp.Shortcut(0, ui.KeyEscape) {
+					cs.editingRowID = ""
+					cs.editingPropID = ""
+				} else if !tabStepped && (inp.Submitted() || (!justFocused && inp.FocusLeft())) {
 					val := cs.editingText
 					cs.editingRowID = ""
 					cs.editingPropID = ""
 					a.saveCollectionCellValue(row.ID, prop, val, false)
-				} else if !tabStepped && inp.Shortcut(0, ui.KeyEscape) {
-					cs.editingRowID = ""
-					cs.editingPropID = ""
 				}
 				return
 			}
@@ -4454,16 +4699,27 @@ func (a *App) moveCollectionView(views []model.View, idx int, delta int) {
 
 	soA := views[idx].SortOrder
 	soB := views[targetIdx].SortOrder
+	var firstErr error
 	if soA != soB {
-		_, _ = ops.UpdateView(ctx, views[idx].ID, noteops.UpdateViewInput{SortOrder: &soB})
-		_, _ = ops.UpdateView(ctx, views[targetIdx].ID, noteops.UpdateViewInput{SortOrder: &soA})
+		if _, err := ops.UpdateView(ctx, views[idx].ID, noteops.UpdateViewInput{SortOrder: &soB}); err != nil {
+			firstErr = err
+		} else if _, err := ops.UpdateView(ctx, views[targetIdx].ID, noteops.UpdateViewInput{SortOrder: &soA}); err != nil {
+			firstErr = err
+			// Roll back first view's sort order best-effort so views don't collide.
+			_, _ = ops.UpdateView(ctx, views[idx].ID, noteops.UpdateViewInput{SortOrder: &soA})
+		}
 	} else {
 		reordered := append([]model.View(nil), views...)
 		reordered[idx], reordered[targetIdx] = reordered[targetIdx], reordered[idx]
 		for i, v := range reordered {
 			so := fmt.Sprintf("a%04d", i)
-			_, _ = ops.UpdateView(ctx, v.ID, noteops.UpdateViewInput{SortOrder: &so})
+			if _, err := ops.UpdateView(ctx, v.ID, noteops.UpdateViewInput{SortOrder: &so}); err != nil && firstErr == nil {
+				firstErr = err
+			}
 		}
+	}
+	if firstErr != nil {
+		a.ToastError("Failed to reorder views", firstErr.Error())
 	}
 	_ = a.st.Refresh(ctx)
 }
@@ -4603,12 +4859,12 @@ func (a *App) renderViewOptionsPopover(
 					_ = a.st.Refresh(context.Background())
 				}
 			} else {
-				cs.viewMenuLastSaved = desired
 				if _, err := ops.UpdateView(context.Background(), vw.ID, noteops.UpdateViewInput{
 					Name: &desired,
 				}); err != nil {
 					a.ToastError("Failed to rename view", err.Error())
 				} else {
+					cs.viewMenuLastSaved = desired
 					_ = a.st.Refresh(context.Background())
 				}
 			}
@@ -5298,6 +5554,12 @@ func (a *App) renderBoardAddGroupPopover(c *ui.Context, db model.Database, views
 				}
 			}
 			existingOpts := parsePropertyOptionsOrdered(groupProp.ConfigJSON)
+			for _, ex := range existingOpts {
+				if strings.EqualFold(strings.TrimSpace(ex.Label), lbl) {
+					a.ToastError("Duplicate group", fmt.Sprintf("%q already exists", lbl))
+					return
+				}
+			}
 			color := collectionSemanticPalette[len(existingOpts)%len(collectionSemanticPalette)]
 			grp := ""
 			if groupProp.Type == "status" {
@@ -5436,12 +5698,17 @@ func (a *App) renderCollectionBoardView(
 		// Group by switcher bar when > 1 groupable properties exist
 		if len(groupableProps) > 1 {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+				gbOpen := cs.groupByMenuOpen && cs.groupByTargetView == activeView.ID
+				gbChev := "chevron-down"
+				if gbOpen {
+					gbChev = "chevron-up"
+				}
 				var gbBtn ui.Element
 				gbBtn = design.OutlineButton("board-groupby-"+activeView.ID).
 					Size(design.ButtonXs).
 					Icon(propTypeIcon(groupProp.Type)).
 					Label("Group by: " + groupProp.Name).
-					IconEnd("chevron-down").
+					IconEnd(gbChev).
 					OnClick(func() {
 						was := cs.groupByMenuOpen && cs.groupByTargetView == activeView.ID
 						a.closeCollectionPopovers()
@@ -5600,7 +5867,7 @@ func (a *App) renderCollectionBoardView(
 								cs.peekTriggerPressed = true
 							}
 							if isSel {
-								card.Border(1.5, design.ColorBrandAccent())
+								card.Border(1, design.ColorBrandAccent())
 								card.Background(design.ColorBrandAccentSoft())
 							} else if cardHovered {
 								design.ApplyShadows(card, design.ShadowCardHover())
@@ -5883,7 +6150,7 @@ func (a *App) renderCollectionGalleryView(
 						cs.peekTriggerPressed = true
 					}
 					if isSel {
-						card.Border(1.5, design.ColorBrandAccent())
+						card.Border(1, design.ColorBrandAccent())
 						card.Background(design.ColorBrandAccentSoft())
 					} else if cardHovered {
 						design.ApplyShadows(card, design.ShadowCardHover())
@@ -6187,7 +6454,11 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 								ui.Text(c, title).
 									Font(theme.UIFamily()).FontSize(design.TextSM).FontWeight(600).
 									TextColor(design.ColorForeground()).SingleLine().Shrink(1)
-								design.Icon(c, "chevron-down", 12, design.ColorMutedForeground())
+								swChev := "chevron-down"
+								if swOpen {
+									swChev = "chevron-up"
+								}
+								design.Icon(c, swChev, 12, design.ColorMutedForeground())
 							})
 						} else {
 							ui.Row(c).AlignItems(ui.Center).Gap(7).Grow(1).Shrink(1).MinWidth(0).Children(func() {
@@ -6726,9 +6997,16 @@ func (a *App) openCollectionSidePeek(noteID string, focusTitle bool) {
 	if id == "" {
 		return
 	}
-	a.flushTemplateEditor()
-	a.flushPeekNote()
 	cs := a.colState()
+	a.flushTemplateEditor()
+	if cs.peekNoteID != "" && cs.peekNoteID != id {
+		if !a.flushPeekNote() {
+			a.st.Invalidate()
+			return
+		}
+	} else {
+		a.flushPeekNote()
+	}
 	cs.editingTemplateID = ""
 	cs.tplEditDBID = ""
 	cs.tplEditLoadedID = ""
@@ -6743,13 +7021,14 @@ func (a *App) openCollectionSidePeek(noteID string, focusTitle bool) {
 	}
 	cs.peekFocusTitle = focusTitle
 	cs.peekLoadedID = ""
+	cs.peekLoadFailedID = ""
 	a.ensurePeekNoteLoaded(id)
 	a.st.Invalidate()
 }
 
 func (a *App) ensurePeekNoteLoaded(noteID string) {
 	cs := a.colState()
-	if cs.peekLoadedID == noteID {
+	if cs.peekLoadedID == noteID || cs.peekLoadFailedID == noteID {
 		return
 	}
 	ops := a.st.NoteOps()
@@ -6758,12 +7037,29 @@ func (a *App) ensurePeekNoteLoaded(noteID string) {
 	}
 	detail, err := ops.GetNote(context.Background(), noteID)
 	if err != nil || detail == nil {
+		empty := tiptap.EmptyDocBytes()
+		cs.peekLoadFailedID = noteID
+		cs.peekLoadedID = ""
+		cs.peekTitle = ""
+		cs.peekOrigTitle = ""
+		cs.peekContentJSON = append(json.RawMessage(nil), empty...)
+		cs.peekOrigJSON = append(json.RawMessage(nil), empty...)
+		cs.peekDirty = false
+		if a.peekEditor != nil {
+			a.peekEditor.SetDocument(noteID, empty)
+		}
+		errMsg := "Record could not be loaded"
+		if err != nil {
+			errMsg = err.Error()
+		}
+		a.ToastError("Failed to load record", errMsg)
 		return
 	}
 	raw := detail.ContentJSON
 	if len(bytes.TrimSpace(raw)) == 0 {
 		raw = tiptap.EmptyDocBytes()
 	}
+	cs.peekLoadFailedID = ""
 	cs.peekLoadedID = detail.ID
 	if detail.DatabaseID != nil {
 		cs.peekDBID = strings.TrimSpace(*detail.DatabaseID)
@@ -6778,27 +7074,27 @@ func (a *App) ensurePeekNoteLoaded(noteID string) {
 	}
 }
 
-func (a *App) flushPeekNote() {
+func (a *App) flushPeekNote() bool {
 	cs := a.colState()
 	if cs.peekLoadedID == "" {
-		return
+		return true
 	}
 	if a.peekEditor != nil {
 		a.peekEditor.Flush()
 	}
 	if !cs.peekDirty && cs.peekTitle == cs.peekOrigTitle {
-		return
+		return true
 	}
 	if a.peekEditor != nil {
 		cs.peekContentJSON = a.peekEditor.GetDocumentJSON()
 	}
 	if cs.peekTitle == cs.peekOrigTitle && bytes.Equal(bytes.TrimSpace(cs.peekContentJSON), bytes.TrimSpace(cs.peekOrigJSON)) {
 		cs.peekDirty = false
-		return
+		return true
 	}
 	ops := a.st.NoteOps()
 	if ops == nil {
-		return
+		return false
 	}
 	title := cs.peekTitle
 	raw := cs.peekContentJSON
@@ -6809,13 +7105,17 @@ func (a *App) flushPeekNote() {
 	if err != nil {
 		cs.peekDirty = true
 		a.ToastError("Failed to save record", err.Error())
-		return
+		return false
 	}
 	if updated != nil {
 		cs.peekOrigTitle = updated.Title
 		cs.peekOrigJSON = append(json.RawMessage(nil), updated.ContentJSON...)
-		cs.peekDirty = false
+	} else {
+		cs.peekOrigTitle = title
+		cs.peekOrigJSON = append(json.RawMessage(nil), raw...)
 	}
+	cs.peekDirty = false
+	return true
 }
 
 func (a *App) renderCollectionSidePeek(
@@ -6907,6 +7207,30 @@ func (a *App) renderCollectionSidePeek(
 						FontSize(design.TextXS).
 						FontWeight(500).
 						TextColor(design.ColorMutedForeground())
+					if cs.peekDirty {
+						ui.Row(c).Key("peek-unsaved-badge").
+							Height(19).
+							Padding(0, 6, 0, 5).
+							Gap(4).
+							Radius(design.RadiusPill).
+							Background(design.Alpha(design.Pick(0xd97706, 0xfbbf24), 0.12)).
+							AlignItems(ui.Center).
+							Shrink(0).
+							Tooltip("Unsaved changes").
+							Children(func() {
+								ui.Box(c).Key("peek-unsaved-dot").
+									Size(5, 5).
+									Radius(2.5).
+									Background(design.Pick(0xd97706, 0xfbbf24)).
+									Shrink(0)
+								ui.Text(c, "Unsaved").
+									SingleLine().
+									Font(theme.UIFamily()).
+									FontSize(10.5).
+									FontWeight(500).
+									TextColor(design.ColorMutedForeground())
+							})
+					}
 				})
 
 				ui.Spacer(c)
@@ -6970,11 +7294,16 @@ func (a *App) renderCollectionSidePeek(
 						Icon("maximize").
 						Tooltip("Open in full page").
 						OnClick(func() {
-							a.flushPeekNote()
+							if !a.flushPeekNote() {
+								a.st.Invalidate()
+								return
+							}
 							targetID := rowID
 							keepDetailsOpen := cs.rightDetailsOpen
 							cs.peekNoteID = ""
+							cs.peekDBID = ""
 							cs.peekLoadedID = ""
+							cs.peekLoadFailedID = ""
 							_ = a.st.Refresh(context.Background())
 							a.OpenNote(targetID)
 							cs.rightDetailsOpen = keepDetailsOpen
@@ -6994,7 +7323,10 @@ func (a *App) renderCollectionSidePeek(
 					OnClick(func() {
 						targetID := rowID
 						cs.peekNoteID = ""
+						cs.peekDBID = ""
 						cs.peekLoadedID = ""
+						cs.peekLoadFailedID = ""
+						cs.peekDirty = false
 						a.DeleteNoteToTrash(targetID)
 					})
 				if delBtn.Hovered() {
@@ -7009,9 +7341,14 @@ func (a *App) renderCollectionSidePeek(
 					Icon("x").
 					Tooltip("Close").
 					OnClick(func() {
-						a.flushPeekNote()
+						if !a.flushPeekNote() {
+							a.st.Invalidate()
+							return
+						}
 						cs.peekNoteID = ""
+						cs.peekDBID = ""
 						cs.peekLoadedID = ""
+						cs.peekLoadFailedID = ""
 						_ = a.st.Refresh(context.Background())
 						a.st.Invalidate()
 					}).
@@ -7046,10 +7383,21 @@ func (a *App) renderCollectionSidePeek(
 							cs.peekFocusTitle = false
 						}
 						if cs.peekTitle != prevTitle {
+							clean := strings.TrimSpace(cs.peekTitle)
+							bodyDirty := !bytes.Equal(bytes.TrimSpace(cs.peekContentJSON), bytes.TrimSpace(cs.peekOrigJSON))
 							cs.peekDirty = true
-							a.RenameNote(rowID, cs.peekTitle)
-							cs.peekOrigTitle = strings.TrimSpace(cs.peekTitle)
-							cs.peekDirty = false
+							if ops := a.st.NoteOps(); ops != nil {
+								if _, err := ops.UpdateNote(context.Background(), rowID, noteops.UpdateNoteInput{Title: &clean}); err != nil {
+									a.ToastError("Failed to rename note", err.Error())
+								} else {
+									cs.peekOrigTitle = clean
+									if a.activeNoteID == rowID {
+										a.noteTitle = clean
+									}
+									cs.peekDirty = bodyDirty
+									_ = a.st.Refresh(context.Background())
+								}
+							}
 						}
 						if sysProps.Content && (titleInp.Submitted() || titleInp.Shortcut(0, ui.KeyDown)) && a.peekEditor != nil {
 							focusEditorStart(a.peekEditor)
@@ -7068,7 +7416,26 @@ func (a *App) renderCollectionSidePeek(
 					})
 				}
 
-				if sysProps.Content {
+				if cs.peekLoadFailedID == rowID {
+					ui.Column(c).Key("peek-load-error-"+rowID).Fill().Padding(48, 24).Center().Gap(10).Children(func() {
+						design.Icon(c, "file-text", 28, design.ColorMutedForeground())
+						ui.Text(c, "Couldn't load this record").
+							Font(theme.UIFamily()).
+							FontSize(14).
+							FontWeight(600).
+							TextColor(design.ColorForeground())
+						design.MutedLabel(c, "It may have been deleted or moved.")
+						design.OutlineButton("peek-retry-load").
+							Size(design.ButtonXs).
+							Label("Retry").
+							OnClick(func() {
+								cs.peekLoadFailedID = ""
+								a.ensurePeekNoteLoaded(rowID)
+								a.st.Invalidate()
+							}).
+							Render(c)
+					})
+				} else if sysProps.Content {
 					ui.Box(c).Key("peek-editor-host-"+rowID).FillWidth().Grow(1).Shrink(1).MinHeight(0).Children(func() {
 						if a.peekEditor == nil {
 							a.peekEditor = editor.New(a.buildEditorDeps())
@@ -7121,7 +7488,7 @@ func (a *App) renderCollectionSidePeek(
 										a.ToastError("Failed to save record", err.Error())
 									} else if updated != nil {
 										cs.peekOrigJSON = append(json.RawMessage(nil), updated.ContentJSON...)
-										cs.peekDirty = false
+										cs.peekDirty = strings.TrimSpace(cs.peekTitle) != strings.TrimSpace(cs.peekOrigTitle)
 									}
 								}
 							},
@@ -7152,11 +7519,15 @@ func (a *App) renderCollectionSidePeek(
 			})
 		})
 	})
-	if drawer.PressedOutside() && !cs.peekTriggerPressed && !a.hasOpenCollectionPopover() && !a.peekEditorHasActiveOrInteractedOverlay() {
-		a.flushPeekNote()
+	if drawer.PressedOutside() && !cs.peekTriggerPressed && !a.hasOpenCollectionPopover() && !a.peekEditorHasActiveOrInteractedOverlay() && !a.isNoteTagEditorOpen() && !a.commentsDrawerOpen {
+		if !a.flushPeekNote() {
+			a.st.Invalidate()
+			return
+		}
 		cs.peekNoteID = ""
 		cs.peekDBID = ""
 		cs.peekLoadedID = ""
+		cs.peekLoadFailedID = ""
 		a.st.Invalidate()
 	}
 }
@@ -7459,18 +7830,20 @@ func (a *App) renderRecordPropertiesList(
 								CaretColor(theme.Caret()).SelectionColor(theme.Selection()).
 								FocusRing(false)
 							wrapInp = inp
+							justFocused := false
 							if cs.editingFocus {
 								inp.Focus()
 								cs.editingFocus = false
+								justFocused = true
 							}
-							if inp.Submitted() || inp.FocusLeft() {
+							if inp.Shortcut(0, ui.KeyEscape) {
+								cs.editingRowID = ""
+								cs.editingPropID = ""
+							} else if inp.Submitted() || (!justFocused && inp.FocusLeft()) {
 								v := cs.editingText
 								cs.editingRowID = ""
 								cs.editingPropID = ""
 								a.saveCollectionCellValue(rowID, prop, v, false)
-							} else if inp.Shortcut(0, ui.KeyEscape) {
-								cs.editingRowID = ""
-								cs.editingPropID = ""
 							}
 						})
 					design.AttachFieldFocus(wrapRow, wrapInp)
@@ -7663,7 +8036,7 @@ func (a *App) renderRecordLayoutPopover(c *ui.Context, db model.Database) {
 			Transition(design.WithMotion(c, design.TransitionColors())).
 			OnClick(onClick)
 		if selected {
-			card.Background(design.ColorBrandAccentSoft()).Border(1.5, design.ColorBrandAccent())
+			card.Background(design.ColorBrandAccentSoft()).Border(1, design.ColorBrandAccent())
 		} else if card.Hovered() {
 			card.Background(design.ColorWashHover()).Border(1, design.ColorBorder())
 		} else {
@@ -8194,12 +8567,21 @@ func (a *App) renderPropertyEditorPopover(c *ui.Context, db model.Database) {
 		cs.propOptEditFocus = false
 		cs.propColorPickerOptID = ""
 	}
-	commitInlineOptEdit := func() {
+	commitInlineOptEdit := func() bool {
 		if cs.propOptEditID == "" {
-			return
+			return true
 		}
 		trimmed := strings.TrimSpace(cs.propOptEditText)
 		if trimmed != "" {
+			for i := range cs.propEditorOpts {
+				if cs.propEditorOpts[i].ID != cs.propOptEditID && strings.EqualFold(strings.TrimSpace(cs.propEditorOpts[i].Label), trimmed) {
+					a.ToastError("Duplicate option", fmt.Sprintf("%q already exists", trimmed))
+					cs.propOptEditID = ""
+					cs.propOptEditText = ""
+					cs.propOptEditFocus = false
+					return false
+				}
+			}
 			for i := range cs.propEditorOpts {
 				if cs.propEditorOpts[i].ID == cs.propOptEditID {
 					cs.propEditorOpts[i].Label = trimmed
@@ -8210,11 +8592,18 @@ func (a *App) renderPropertyEditorPopover(c *ui.Context, db model.Database) {
 		cs.propOptEditID = ""
 		cs.propOptEditText = ""
 		cs.propOptEditFocus = false
+		return true
 	}
-	addDraftOpt := func() {
+	addDraftOpt := func() bool {
 		lbl := strings.TrimSpace(cs.propEditorNewOpt)
 		if lbl == "" {
-			return
+			return true
+		}
+		for _, ex := range cs.propEditorOpts {
+			if strings.EqualFold(strings.TrimSpace(ex.Label), lbl) {
+				a.ToastError("Duplicate option", fmt.Sprintf("%q already exists", lbl))
+				return false
+			}
 		}
 		col := collectionSemanticPalette[len(cs.propEditorOpts)%len(collectionSemanticPalette)]
 		grp := ""
@@ -8229,9 +8618,12 @@ func (a *App) renderPropertyEditorPopover(c *ui.Context, db model.Database) {
 		})
 		cs.propEditorNewOpt = ""
 		a.st.Invalidate()
+		return true
 	}
 	save := func() {
-		commitInlineOptEdit()
+		if !commitInlineOptEdit() {
+			return
+		}
 		ops := a.st.NoteOps()
 		if ops == nil {
 			closePop()
@@ -8244,7 +8636,9 @@ func (a *App) renderPropertyEditorPopover(c *ui.Context, db model.Database) {
 		hasOptions := isOptionBasedPropType(cs.propEditorType)
 		// Auto-commit pending option draft if user typed one before hitting Save.
 		if hasOptions && strings.TrimSpace(cs.propEditorNewOpt) != "" {
-			addDraftOpt()
+			if !addDraftOpt() {
+				return
+			}
 		}
 		if cs.propEditorType == "status" && len(cs.propEditorOpts) == 0 {
 			cs.propEditorOpts = defaultStatusDraftOptions()
@@ -8515,7 +8909,7 @@ func (a *App) renderPropertyEditorPopover(c *ui.Context, db model.Database) {
 									Size(design.ButtonXs).
 									Icon("plus").
 									Label("Add").
-									OnClick(addDraftOpt).
+									OnClick(func() { addDraftOpt() }).
 									Render(c)
 							})
 						})
@@ -8579,15 +8973,24 @@ func (a *App) renderPropertyEditorPopover(c *ui.Context, db model.Database) {
 												if restored != nil && restored.ID != "" {
 													targetPropID = restored.ID
 												}
+												valFailed := 0
+												var lastValErr error
 												for _, pv := range valsSnap {
 													vj := pv.ValueJSON
-													_, _ = ops.SetNotePropertyValue(context.Background(), pv.NoteID, targetPropID, noteops.SetPropertyValueInput{
+													if _, vErr := ops.SetNotePropertyValue(context.Background(), pv.NoteID, targetPropID, noteops.SetPropertyValueInput{
 														ValueType: pv.ValueType,
 														ValueJSON: &vj,
-													})
+													}); vErr != nil {
+														valFailed++
+														lastValErr = vErr
+													}
 												}
 												_ = a.st.Refresh(context.Background())
-												a.ToastSuccess("Property restored")
+												if valFailed > 0 {
+													a.ToastError(fmt.Sprintf("Property restored; %d values failed", valFailed), lastValErr.Error())
+												} else {
+													a.ToastSuccess("Property restored")
+												}
 											})
 										} else {
 											a.ToastSuccess("Property deleted")
@@ -8679,7 +9082,9 @@ func (a *App) renderPropertyEditorPopover(c *ui.Context, db model.Database) {
 									if selected {
 										swBtn.Border(1.5, dot)
 									} else if swBtn.Hovered() {
-										swBtn.Border(1, dot)
+										swBtn.Border(1.5, design.Alpha(dot, 0.7))
+									} else {
+										swBtn.Border(1.5, ui.RGBA(0, 0, 0, 0))
 									}
 									swBtn.Children(func() {
 										if selected {
@@ -8957,7 +9362,8 @@ func (a *App) renderSelectCellPopover(
 				navHandled := false
 				ui.Column(c).FillWidth().Gap(5).Children(func() {
 					// Top search / create input with ↑/↓ keyboard navigation and smart Enter
-					design.NewField("sel-new-opt-in").
+					var selIn ui.Element
+					selFieldEl := design.NewField("sel-new-opt-in").
 						Size(design.FieldSm).
 						LeadingIcon("search").
 						PaddingRight(7).
@@ -8975,6 +9381,7 @@ func (a *App) renderSelectCellPopover(
 								CaretColor(theme.Caret()).
 								SelectionColor(theme.Selection()).
 								FocusRing(false)
+							selIn = in
 							if cs.selectNewOpt != "" {
 								design.FieldClearButton(c, "sel-new-opt-clear", "Clear", func() {
 									cs.selectNewOpt = ""
@@ -9015,6 +9422,7 @@ func (a *App) renderSelectCellPopover(
 								selectHighlightedOrCreate()
 							}
 						})
+					design.AttachFieldFocus(selFieldEl, selIn)
 
 					if !navHandled && totalItems > 0 {
 						if c.Shortcut(0, ui.KeyDown) {
@@ -9126,7 +9534,7 @@ func (a *App) deleteCollectionOptionWithUndo(
 		}
 	}
 	origCfg := propCopy.ConfigJSON
-	nextCfg := encodePropertyConfig(nextOpts, parsePropertyRecordVisibility(propCopy.ConfigJSON), propCopy.Type == "multi_select")
+	nextCfg := encodePropertyConfig(nextOpts, parsePropertyRecordVisibility(propCopy.ConfigJSON), isOptionBasedPropType(propCopy.Type))
 	ctx := context.Background()
 	if _, err := ops.UpdateProperty(ctx, propCopy.ID, noteops.UpdatePropertyInput{
 		ConfigJSON: &nextCfg,
@@ -9135,27 +9543,153 @@ func (a *App) deleteCollectionOptionWithUndo(
 		return
 	}
 
-	hadInRow := false
-	if propCopy.Type == "multi_select" {
-		nextIDs := make([]string, 0, len(curMultiIDs))
-		for _, id := range curMultiIDs {
-			if id == targetOpt.ID {
-				hadInRow = true
+	type clearedRowSnapshot struct {
+		noteID    string
+		valueType string
+		prevJSON  string
+	}
+	var (
+		clearedRows []clearedRowSnapshot
+		seenNoteID  = make(map[string]bool)
+		clearFailed int
+		clearErr    error
+	)
+	snap := a.st.Snapshot()
+	for _, pv := range snap.PropertyValues {
+		if pv.DeletedAt != nil || pv.PropertyID != propCopy.ID {
+			continue
+		}
+		if propCopy.Type == "multi_select" {
+			ids := decodeMultiSelectIDs(pv.ValueJSON)
+			nextIDs := make([]string, 0, len(ids))
+			matched := false
+			for _, id := range ids {
+				if id == targetOpt.ID {
+					matched = true
+					continue
+				}
+				nextIDs = append(nextIDs, id)
+			}
+			if !matched {
 				continue
 			}
-			nextIDs = append(nextIDs, id)
+			seenNoteID[pv.NoteID] = true
+			vj := encodeMultiSelectJSON(nextIDs)
+			if _, err := ops.SetNotePropertyValue(ctx, pv.NoteID, propCopy.ID, noteops.SetPropertyValueInput{
+				ValueType: "multi_select",
+				ValueJSON: &vj,
+			}); err != nil {
+				clearFailed++
+				clearErr = err
+				continue
+			}
+			vt := pv.ValueType
+			if vt == "" {
+				vt = "multi_select"
+			}
+			clearedRows = append(clearedRows, clearedRowSnapshot{
+				noteID:    pv.NoteID,
+				valueType: vt,
+				prevJSON:  pv.ValueJSON,
+			})
+		} else {
+			val, _ := decodeCellRawValue(propCopy.Type, pv.ValueJSON)
+			if val != targetOpt.ID && val != targetOpt.Label {
+				continue
+			}
+			seenNoteID[pv.NoteID] = true
+			emptyVJ := encodeCellValueJSON(propCopy.Type, "", false)
+			if _, err := ops.SetNotePropertyValue(ctx, pv.NoteID, propCopy.ID, noteops.SetPropertyValueInput{
+				ValueType: propCopy.Type,
+				ValueJSON: &emptyVJ,
+			}); err != nil {
+				clearFailed++
+				clearErr = err
+				continue
+			}
+			vt := pv.ValueType
+			if vt == "" {
+				vt = propCopy.Type
+			}
+			clearedRows = append(clearedRows, clearedRowSnapshot{
+				noteID:    pv.NoteID,
+				valueType: vt,
+				prevJSON:  pv.ValueJSON,
+			})
 		}
-		if hadInRow && curRowID != "" {
-			a.saveMultiSelectCellValue(curRowID, propCopy, nextIDs)
+	}
+
+	hadInTpl := false
+	_, isTplCur := parseTemplateEditRowKey(curRowID)
+	if curRowID != "" && isTplCur {
+		if propCopy.Type == "multi_select" {
+			nextIDs := make([]string, 0, len(curMultiIDs))
+			for _, id := range curMultiIDs {
+				if id == targetOpt.ID {
+					hadInTpl = true
+					continue
+				}
+				nextIDs = append(nextIDs, id)
+			}
+			if hadInTpl {
+				a.saveMultiSelectCellValue(curRowID, propCopy, nextIDs)
+			}
+		} else if curSelectVal == targetOpt.ID || curSelectVal == targetOpt.Label {
+			hadInTpl = true
+			a.saveCollectionCellValue(curRowID, propCopy, "", false)
 		}
-	} else if curRowID != "" && (curSelectVal == targetOpt.ID || curSelectVal == targetOpt.Label) {
-		hadInRow = true
-		a.saveCollectionCellValue(curRowID, propCopy, "", false)
+	} else if curRowID != "" && !seenNoteID[curRowID] {
+		if propCopy.Type == "multi_select" {
+			nextIDs := make([]string, 0, len(curMultiIDs))
+			matched := false
+			for _, id := range curMultiIDs {
+				if id == targetOpt.ID {
+					matched = true
+					continue
+				}
+				nextIDs = append(nextIDs, id)
+			}
+			if matched {
+				vj := encodeMultiSelectJSON(nextIDs)
+				if _, err := ops.SetNotePropertyValue(ctx, curRowID, propCopy.ID, noteops.SetPropertyValueInput{
+					ValueType: "multi_select",
+					ValueJSON: &vj,
+				}); err != nil {
+					clearFailed++
+					clearErr = err
+				} else {
+					clearedRows = append(clearedRows, clearedRowSnapshot{
+						noteID:    curRowID,
+						valueType: "multi_select",
+						prevJSON:  encodeMultiSelectJSON(curMultiIDs),
+					})
+				}
+			}
+		} else if curSelectVal == targetOpt.ID || curSelectVal == targetOpt.Label {
+			emptyVJ := encodeCellValueJSON(propCopy.Type, "", false)
+			if _, err := ops.SetNotePropertyValue(ctx, curRowID, propCopy.ID, noteops.SetPropertyValueInput{
+				ValueType: propCopy.Type,
+				ValueJSON: &emptyVJ,
+			}); err != nil {
+				clearFailed++
+				clearErr = err
+			} else {
+				clearedRows = append(clearedRows, clearedRowSnapshot{
+					noteID:    curRowID,
+					valueType: propCopy.Type,
+					prevJSON:  encodeCellValueJSON(propCopy.Type, curSelectVal, false),
+				})
+			}
+		}
 	}
 
 	_ = a.st.Refresh(ctx)
+	if clearFailed > 0 {
+		a.ToastError(fmt.Sprintf("Failed to clear %q on %d records", targetOpt.Label, clearFailed), clearErr.Error())
+	}
 	prevMulti := append([]string(nil), curMultiIDs...)
 	prevSel := curSelectVal
+	rowsToRestore := append([]clearedRowSnapshot(nil), clearedRows...)
 	a.ToastUndo("Deleted "+targetOpt.Label, func() {
 		uCtx := context.Background()
 		restoreCfg := json.RawMessage(origCfg)
@@ -9165,7 +9699,19 @@ func (a *App) deleteCollectionOptionWithUndo(
 			a.ToastError("Failed to restore option", uErr.Error())
 			return
 		}
-		if hadInRow && curRowID != "" {
+		restoreFailed := 0
+		var lastRestoreErr error
+		for _, r := range rowsToRestore {
+			prevVJ := r.prevJSON
+			if _, rErr := ops.SetNotePropertyValue(uCtx, r.noteID, propCopy.ID, noteops.SetPropertyValueInput{
+				ValueType: r.valueType,
+				ValueJSON: &prevVJ,
+			}); rErr != nil {
+				restoreFailed++
+				lastRestoreErr = rErr
+			}
+		}
+		if hadInTpl && curRowID != "" {
 			if propCopy.Type == "multi_select" {
 				a.saveMultiSelectCellValue(curRowID, propCopy, prevMulti)
 			} else {
@@ -9174,6 +9720,9 @@ func (a *App) deleteCollectionOptionWithUndo(
 		}
 		_ = a.st.Refresh(uCtx)
 		a.st.Invalidate()
+		if restoreFailed > 0 {
+			a.ToastError(fmt.Sprintf("Restored option; failed on %d records", restoreFailed), lastRestoreErr.Error())
+		}
 	})
 }
 
@@ -9366,7 +9915,8 @@ func (a *App) renderCollectionGlobalTagsPopover(
 						})
 					}
 
-					design.NewField("col-tag-search-in").
+					var tagSearchIn ui.Element
+					tagFieldEl := design.NewField("col-tag-search-in").
 						Size(design.FieldSm).
 						LeadingIcon("search").
 						PaddingRight(7).
@@ -9384,6 +9934,7 @@ func (a *App) renderCollectionGlobalTagsPopover(
 								CaretColor(theme.Caret()).
 								SelectionColor(theme.Selection()).
 								FocusRing(false)
+							tagSearchIn = in
 							if cs.multiSelectQuery != "" {
 								design.FieldClearButton(c, "col-tag-search-clear", "Clear", func() {
 									cs.multiSelectQuery = ""
@@ -9424,6 +9975,7 @@ func (a *App) renderCollectionGlobalTagsPopover(
 								submitHighlightedOrCreate()
 							}
 						})
+					design.AttachFieldFocus(tagFieldEl, tagSearchIn)
 
 					if !navHandled && totalItems > 0 {
 						if c.Shortcut(0, ui.KeyDown) {
@@ -9746,7 +10298,8 @@ func (a *App) renderMultiSelectCellPopover(
 						})
 					}
 
-					design.NewField("ms-search-in").
+					var msSearchIn ui.Element
+					msFieldEl := design.NewField("ms-search-in").
 						Size(design.FieldSm).
 						LeadingIcon("search").
 						PaddingRight(7).
@@ -9764,6 +10317,7 @@ func (a *App) renderMultiSelectCellPopover(
 								CaretColor(theme.Caret()).
 								SelectionColor(theme.Selection()).
 								FocusRing(false)
+							msSearchIn = in
 							if cs.multiSelectQuery != "" {
 								design.FieldClearButton(c, "ms-search-clear", "Clear", func() {
 									cs.multiSelectQuery = ""
@@ -9804,6 +10358,7 @@ func (a *App) renderMultiSelectCellPopover(
 								submitHighlightedOrCreate()
 							}
 						})
+					design.AttachFieldFocus(msFieldEl, msSearchIn)
 
 					if !navHandled && totalItems > 0 {
 						if c.Shortcut(0, ui.KeyDown) {
@@ -10122,69 +10677,111 @@ func (a *App) renderDatePickerPopover(
 					}
 
 					// 1. Compact synced date text input so power users can type/paste YYYY-MM-DD directly
-					design.NewField("dp-text-input").
+					draftTrim := strings.TrimSpace(cs.datePickerDraft)
+					draftValid := draftTrim == "" || (isTplRow && isDynamicTodayTemplateVal(draftTrim))
+					if !draftValid {
+						_, draftValid = parseISODate(draftTrim)
+					}
+					draftInvalid := !draftValid
+					var dpIn ui.Element
+					dpFieldEl := design.NewField("dp-text-input").
 						Size(design.FieldSm).
+						LeadingIcon("calendar").
+						Invalid(draftInvalid).
 						Render(c, func(c *ui.Context) {
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-								design.Icon(c, "calendar", 12.5, design.ColorMutedForeground())
-								prevDraft := cs.datePickerDraft
-								in := ui.TextInputBase(c.Key("dp-text-input:input"), &cs.datePickerDraft).
-									Label("Date input").
-									Grow(1).
-									FillHeight().
-									MinWidth(0).
-									Font(theme.MonoFamily()).
-									FontSize(design.TextXS).
-									TextColor(design.ColorForeground()).
-									Placeholder("YYYY-MM-DD").
-									PlaceholderColor(design.ColorFieldPlaceholder()).
-									CaretColor(theme.Caret()).
-									SelectionColor(theme.Selection()).
-									FocusRing(false).
-									OnTextKey(func(k ui.TextKey) bool {
-										if kind == "cell" && k.Key == ui.KeyTab && k.Mods&^ui.Shift == 0 {
-											cs.datePickerDraft = k.Text()
-											if trimmed := strings.TrimSpace(cs.datePickerDraft); trimmed != "" {
-												if t, ok := parseISODate(trimmed); ok {
-													for i := range props {
-														if props[i].ID == propOrRuleID {
-															a.saveCollectionCellValue(rowID, props[i], t.Format("2006-01-02"), false)
-															break
-														}
-													}
-												}
-											}
-											delta := 1
-											if k.Mods&ui.Shift != 0 {
-												delta = -1
-											}
-											if a.stepCollectionTableCellFromPopover(db.ID, rowID, propOrRuleID, delta) {
-												return true
+							prevDraft := cs.datePickerDraft
+							in := ui.TextInputBase(c.Key("dp-text-input:input"), &cs.datePickerDraft).
+								Label("Date input").
+								Grow(1).
+								FillHeight().
+								MinWidth(0).
+								Font(theme.MonoFamily()).
+								FontSize(design.TextXS).
+								TextColor(design.ColorForeground()).
+								Placeholder("YYYY-MM-DD").
+								PlaceholderColor(design.ColorFieldPlaceholder()).
+								CaretColor(theme.Caret()).
+								SelectionColor(theme.Selection()).
+								FocusRing(false).
+								OnTextKey(func(k ui.TextKey) bool {
+									if kind == "cell" && k.Key == ui.KeyTab && k.Mods&^ui.Shift == 0 {
+										cs.datePickerDraft = k.Text()
+										trimmed := strings.TrimSpace(cs.datePickerDraft)
+										var commitVal string
+										canCommit := false
+										if trimmed == "" {
+											commitVal = ""
+											canCommit = true
+										} else if isTplRow && isDynamicTodayTemplateVal(trimmed) {
+											commitVal = "@Today"
+											canCommit = true
+										} else if t, ok := parseISODate(trimmed); ok {
+											commitVal = t.Format("2006-01-02")
+											canCommit = true
+										}
+										if !canCommit {
+											a.st.Invalidate()
+											return true
+										}
+										for i := range props {
+											if props[i].ID == propOrRuleID {
+												a.saveCollectionCellValue(rowID, props[i], commitVal, false)
+												break
 											}
 										}
-										return false
-									})
-								if cs.datePickerFocusInput {
-									in.Focus()
-									cs.datePickerFocusInput = false
-								}
-								if cs.datePickerDraft != prevDraft {
-									if t, ok := parseISODate(cs.datePickerDraft); ok {
-										cs.datePickerYear = t.Year()
-										cs.datePickerMonth = t.Month()
-										cs.datePickerSelected = t.Format("2006-01-02")
+										delta := 1
+										if k.Mods&ui.Shift != 0 {
+											delta = -1
+										}
+										if a.stepCollectionTableCellFromPopover(db.ID, rowID, propOrRuleID, delta) {
+											return true
+										}
+										closeDP()
+										return true
 									}
+									return false
+								})
+							dpIn = in
+							if cs.datePickerFocusInput {
+								in.Focus()
+								cs.datePickerFocusInput = false
+							}
+							if cs.datePickerDraft != prevDraft {
+								if t, ok := parseISODate(cs.datePickerDraft); ok {
+									cs.datePickerYear = t.Year()
+									cs.datePickerMonth = t.Month()
+									cs.datePickerSelected = t.Format("2006-01-02")
 								}
-								if in.Submitted() {
-									trimmed := strings.TrimSpace(cs.datePickerDraft)
-									if trimmed == "" {
-										commitDate("")
-									} else if t, ok := parseISODate(trimmed); ok {
-										commitDate(t.Format("2006-01-02"))
-									}
+							}
+							if in.Submitted() {
+								trimmed := strings.TrimSpace(cs.datePickerDraft)
+								if trimmed == "" {
+									commitDate("")
+								} else if isTplRow && isDynamicTodayTemplateVal(trimmed) {
+									commitDate("@Today")
+								} else if t, ok := parseISODate(trimmed); ok {
+									commitDate(t.Format("2006-01-02"))
 								}
-							})
+							}
 						})
+					design.AttachFieldFocus(dpFieldEl, dpIn)
+					if curTrim := strings.TrimSpace(cs.datePickerDraft); curTrim != "" {
+						curValid := isTplRow && isDynamicTodayTemplateVal(curTrim)
+						if !curValid {
+							_, curValid = parseISODate(curTrim)
+						}
+						if !curValid {
+							hint := "Invalid date — e.g. " + todayISO
+							if isTplRow {
+								hint = "Invalid date — e.g. " + todayISO + " or @Today"
+							}
+							ui.Text(c, hint).
+								Font(theme.UIFamily()).
+								FontSize(10.5).
+								TextColor(design.ColorDestructive()).
+								SingleLine()
+						}
+					}
 
 					// 2. Month navigation header (< Month YYYY >)
 					ui.Row(c).FillWidth().Height(26).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
@@ -10565,7 +11162,11 @@ func (a *App) renderCollectionFilterPopover(
 												TextColor(design.ColorForeground()).
 												SingleLine().Shrink(1)
 										})
-										design.Icon(c, "chevron-down", 11, design.ColorMutedForeground())
+										fChev := "chevron-down"
+										if fieldOpen {
+											fChev = "chevron-up"
+										}
+										design.Icon(c, fChev, 11, design.ColorMutedForeground())
 									})
 
 									// Operator selector
@@ -10605,7 +11206,11 @@ func (a *App) renderCollectionFilterPopover(
 											FontSize(design.TextXS).
 											TextColor(design.ColorForeground()).
 											SingleLine().Shrink(1)
-										design.Icon(c, "chevron-down", 11, design.ColorMutedForeground())
+										opChev := "chevron-down"
+										if opOpen {
+											opChev = "chevron-up"
+										}
+										design.Icon(c, opChev, 11, design.ColorMutedForeground())
 									})
 
 									// Value input or Option selector (hidden for unary ops!)
@@ -10617,7 +11222,7 @@ func (a *App) renderCollectionFilterPopover(
 											} else if a.st != nil {
 												snap = a.st.Snapshot()
 											}
-											selTag := strings.TrimSpace(strings.TrimLeft(rule.Value, "#"))
+											selTag := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(rule.Value), "#"))
 											optOpen := cs.filterSubPickerRuleID == rule.ID && cs.filterSubPickerKind == "opt"
 											valDisp := "Select tag…"
 											if selTag != "" {
@@ -10653,7 +11258,11 @@ func (a *App) renderCollectionFilterPopover(
 														TextColor(design.ColorPlaceholder()).
 														SingleLine().Shrink(1)
 												}
-												design.Icon(c, "chevron-down", 11, design.ColorMutedForeground())
+												optChev := "chevron-down"
+												if optOpen {
+													optChev = "chevron-up"
+												}
+												design.Icon(c, optChev, 11, design.ColorMutedForeground())
 											})
 										} else if isOptionBasedPropType(fm.Kind) {
 											opts := parsePropertyOptionsOrdered(fm.ConfigJSON)
@@ -10693,7 +11302,11 @@ func (a *App) renderCollectionFilterPopover(
 														TextColor(design.ColorPlaceholder()).
 														SingleLine().Shrink(1)
 												}
-												design.Icon(c, "chevron-down", 11, design.ColorMutedForeground())
+												optChev := "chevron-down"
+												if optOpen {
+													optChev = "chevron-up"
+												}
+												design.Icon(c, optChev, 11, design.ColorMutedForeground())
 											})
 										} else if fm.Kind == "date" || fm.Kind == "created_time" || fm.Kind == "updated_time" {
 											valDisp := strings.TrimSpace(rule.Value)
@@ -10730,7 +11343,11 @@ func (a *App) renderCollectionFilterPopover(
 														TextColor(fg).
 														SingleLine().Shrink(1)
 												})
-												design.Icon(c, "chevron-down", 11, design.ColorMutedForeground())
+												dpChev := "chevron-down"
+												if dpActive {
+													dpChev = "chevron-up"
+												}
+												design.Icon(c, dpChev, 11, design.ColorMutedForeground())
 											})
 										} else {
 											draftKey := activeView.ID + ":" + rule.ID
@@ -10745,7 +11362,8 @@ func (a *App) renderCollectionFilterPopover(
 											}
 											var fltIn ui.Element
 											valField := design.NewField("flt-val-" + rule.ID).
-												Size(design.FieldSm)
+												Size(design.FieldSm).
+												Height(28)
 											valFieldEl := valField.Render(c, func(c *ui.Context) {
 												in := ui.TextInputBase(c.Key("flt-val-in-"+rule.ID), &val).
 													Label("Filter value for " + fm.Name + suffix).
@@ -10922,7 +11540,7 @@ func (a *App) renderCollectionFilterPopover(
 													} else {
 														ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
 															for _, ti := range snap.Tags {
-																tagName := strings.TrimSpace(strings.TrimLeft(ti.Label, "#"))
+																tagName := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(ti.Label), "#"))
 																if tagName == "" {
 																	continue
 																}
@@ -10959,7 +11577,29 @@ func (a *App) renderCollectionFilterPopover(
 												}
 												opts := parsePropertyOptionsOrdered(fm.ConfigJSON)
 												if len(opts) == 0 {
-													design.MutedLabel(c, "No options defined on this property yet.")
+													var targetProp *model.PropertyDefinition
+													for i := range props {
+														if props[i].ID == fm.ID {
+															targetProp = &props[i]
+															break
+														}
+													}
+													ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+														design.MutedLabel(c, "No options defined on this property yet.")
+														if targetProp != nil {
+															tp := *targetProp
+															design.OutlineButton("flt-edit-prop-"+rule.ID).
+																Size(design.ButtonXs).
+																Icon("pencil").
+																Label("Edit property").
+																OnClick(func() {
+																	anchorRect := cs.filterRect
+																	a.closeCollectionPopovers()
+																	a.openEditPropertyPopover(db.ID, tp, anchorRect)
+																}).
+																Render(c)
+														}
+													})
 												} else {
 													ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
 														for _, o := range opts {
@@ -11174,7 +11814,11 @@ func (a *App) renderCollectionSortPopover(
 												TextColor(design.ColorForeground()).
 												SingleLine().Shrink(1)
 										})
-										design.Icon(c, "chevron-down", 11, design.ColorMutedForeground())
+										sChev := "chevron-down"
+										if fieldOpen {
+											sChev = "chevron-up"
+										}
+										design.Icon(c, sChev, 11, design.ColorMutedForeground())
 									})
 
 									// Direction toggle ("Ascending ↑" / "Descending ↓")
@@ -11875,17 +12519,27 @@ func (a *App) applyBatchMultiSelectValue(prop model.PropertyDefinition, ids []st
 	}
 	vj := encodeMultiSelectJSON(ids)
 	updated := 0
+	failed := 0
+	var lastErr error
 	patched := make([]model.NotePropertyValue, 0, len(cs.selectedRows))
 	for rowID := range cs.selectedRows {
-		if pv, err := ops.SetNotePropertyValue(context.Background(), rowID, prop.ID, noteops.SetPropertyValueInput{
+		pv, err := ops.SetNotePropertyValue(context.Background(), rowID, prop.ID, noteops.SetPropertyValueInput{
 			ValueType: "multi_select",
 			ValueJSON: &vj,
-		}); err == nil {
-			updated++
-			if pv != nil {
-				patched = append(patched, *pv)
-			}
+		})
+		if err != nil {
+			failed++
+			lastErr = err
+			continue
 		}
+		updated++
+		if pv != nil {
+			patched = append(patched, *pv)
+		}
+	}
+	if updated == 0 && failed > 0 {
+		a.ToastError("Failed to update "+prop.Name, lastErr.Error())
+		return
 	}
 	cs.batchEditOpen = false
 	cs.batchEditPropID = ""
@@ -11895,7 +12549,11 @@ func (a *App) applyBatchMultiSelectValue(prop model.PropertyDefinition, ids []st
 	} else {
 		_ = a.st.Refresh(context.Background())
 	}
-	a.ToastSuccess(fmt.Sprintf("Updated %s on %s", prop.Name, formatItemCount(updated)))
+	if failed > 0 {
+		a.ToastError(fmt.Sprintf("Updated %s on %s; %d failed", prop.Name, formatItemCount(updated), failed), lastErr.Error())
+	} else if updated > 0 {
+		a.ToastSuccess(fmt.Sprintf("Updated %s on %s", prop.Name, formatItemCount(updated)))
+	}
 }
 
 func (a *App) saveCollectionCellValue(noteID string, prop model.PropertyDefinition, rawVal string, boolVal bool) {
@@ -11907,7 +12565,11 @@ func (a *App) saveCollectionCellValue(noteID string, prop model.PropertyDefiniti
 	if ops == nil || noteID == "" || prop.ID == "" {
 		return
 	}
-	vj := encodeCellValueJSON(prop.Type, rawVal, boolVal)
+	vj, vErr := validateAndEncodeCellValueJSON(prop.Type, rawVal, boolVal)
+	if vErr != nil {
+		a.ToastError("Invalid number", vErr.Error())
+		return
+	}
 	pv, err := ops.SetNotePropertyValue(context.Background(), noteID, prop.ID, noteops.SetPropertyValueInput{
 		ValueType: prop.Type,
 		ValueJSON: &vj,
@@ -11953,19 +12615,33 @@ func (a *App) applyBatchPropertyValue(prop model.PropertyDefinition, rawVal stri
 	if ops == nil || len(cs.selectedRows) == 0 {
 		return
 	}
-	vj := encodeCellValueJSON(prop.Type, rawVal, boolVal)
+	vj, vErr := validateAndEncodeCellValueJSON(prop.Type, rawVal, boolVal)
+	if vErr != nil {
+		a.ToastError("Invalid number", vErr.Error())
+		return
+	}
 	updated := 0
+	failed := 0
+	var lastErr error
 	patched := make([]model.NotePropertyValue, 0, len(cs.selectedRows))
 	for rowID := range cs.selectedRows {
-		if pv, err := ops.SetNotePropertyValue(context.Background(), rowID, prop.ID, noteops.SetPropertyValueInput{
+		pv, err := ops.SetNotePropertyValue(context.Background(), rowID, prop.ID, noteops.SetPropertyValueInput{
 			ValueType: prop.Type,
 			ValueJSON: &vj,
-		}); err == nil {
-			updated++
-			if pv != nil {
-				patched = append(patched, *pv)
-			}
+		})
+		if err != nil {
+			failed++
+			lastErr = err
+			continue
 		}
+		updated++
+		if pv != nil {
+			patched = append(patched, *pv)
+		}
+	}
+	if updated == 0 && failed > 0 {
+		a.ToastError("Failed to update "+prop.Name, lastErr.Error())
+		return
 	}
 	cs.batchEditOpen = false
 	cs.batchEditPropID = ""
@@ -11974,7 +12650,11 @@ func (a *App) applyBatchPropertyValue(prop model.PropertyDefinition, rawVal stri
 	} else {
 		_ = a.st.Refresh(context.Background())
 	}
-	a.ToastSuccess(fmt.Sprintf("Updated %s on %s", prop.Name, formatItemCount(updated)))
+	if failed > 0 {
+		a.ToastError(fmt.Sprintf("Updated %s on %s; %d failed", prop.Name, formatItemCount(updated), failed), lastErr.Error())
+	} else if updated > 0 {
+		a.ToastSuccess(fmt.Sprintf("Updated %s on %s", prop.Name, formatItemCount(updated)))
+	}
 }
 
 func (a *App) batchDuplicateCollectionRows() {
@@ -11988,14 +12668,32 @@ func (a *App) batchDuplicateCollectionRows() {
 		ids = append(ids, id)
 	}
 	copied := 0
+	failed := 0
+	var lastErr error
 	for _, id := range ids {
-		if _, err := ops.DuplicateNote(context.Background(), id); err == nil {
-			copied++
+		if _, err := ops.DuplicateNote(context.Background(), id); err != nil {
+			failed++
+			lastErr = err
+			continue
 		}
+		copied++
+		delete(cs.selectedRows, id)
 	}
-	clear(cs.selectedRows)
+	if copied == 0 {
+		if failed > 0 {
+			a.ToastError("Failed to duplicate records", lastErr.Error())
+		}
+		return
+	}
+	if failed == 0 {
+		clear(cs.selectedRows)
+	}
 	_ = a.st.Refresh(context.Background())
-	a.ToastSuccess(fmt.Sprintf("Duplicated %s", formatItemCount(copied)))
+	if failed > 0 {
+		a.ToastError(fmt.Sprintf("Duplicated %s; %d failed", formatItemCount(copied), failed), lastErr.Error())
+	} else {
+		a.ToastSuccess(fmt.Sprintf("Duplicated %s", formatItemCount(copied)))
+	}
 }
 
 func (a *App) batchDeleteCollectionRows() {
@@ -12009,25 +12707,57 @@ func (a *App) batchDeleteCollectionRows() {
 		ids = append(ids, id)
 	}
 	var deletedIDs []string
+	failed := 0
+	var lastErr error
 	for _, id := range ids {
-		if _, err := ops.DeleteNote(context.Background(), id, false); err == nil {
-			deletedIDs = append(deletedIDs, id)
-			if cs.peekNoteID == id {
-				cs.peekNoteID = ""
-				cs.peekLoadedID = ""
-			}
+		if _, err := ops.DeleteNote(context.Background(), id, false); err != nil {
+			failed++
+			lastErr = err
+			continue
+		}
+		deletedIDs = append(deletedIDs, id)
+		delete(cs.selectedRows, id)
+		if cs.peekNoteID == id {
+			cs.peekNoteID = ""
+			cs.peekDBID = ""
+			cs.peekLoadedID = ""
+			cs.peekLoadFailedID = ""
+			cs.peekDirty = false
 		}
 	}
-	clear(cs.selectedRows)
-	_ = a.st.Refresh(context.Background())
-	if len(deletedIDs) > 0 {
-		restoreIDs := append([]string(nil), deletedIDs...)
-		a.ToastUndo(fmt.Sprintf("Moved %s to Trash", formatItemCount(len(restoreIDs))), func() {
-			for _, rid := range restoreIDs {
-				_, _ = ops.RestoreNote(context.Background(), rid)
-			}
-			_ = a.st.Refresh(context.Background())
-			a.ToastSuccess(fmt.Sprintf("Restored %s", formatItemCount(len(restoreIDs))))
-		})
+	if len(deletedIDs) == 0 {
+		if failed > 0 {
+			a.ToastError("Failed to move records to Trash", lastErr.Error())
+		}
+		return
 	}
+	if failed == 0 {
+		clear(cs.selectedRows)
+	}
+	_ = a.st.Refresh(context.Background())
+	if failed > 0 {
+		a.ToastError(fmt.Sprintf("Moved %s to Trash; %d failed", formatItemCount(len(deletedIDs)), failed), lastErr.Error())
+	}
+	restoreIDs := append([]string(nil), deletedIDs...)
+	a.ToastUndo(fmt.Sprintf("Moved %s to Trash", formatItemCount(len(restoreIDs))), func() {
+		restored := 0
+		restoreFailed := 0
+		var restoreErr error
+		for _, rid := range restoreIDs {
+			if _, err := ops.RestoreNote(context.Background(), rid); err != nil {
+				restoreFailed++
+				restoreErr = err
+				continue
+			}
+			restored++
+		}
+		_ = a.st.Refresh(context.Background())
+		if restoreFailed > 0 && restored == 0 {
+			a.ToastError("Failed to restore records", restoreErr.Error())
+		} else if restoreFailed > 0 {
+			a.ToastError(fmt.Sprintf("Restored %s; %d failed", formatItemCount(restored), restoreFailed), restoreErr.Error())
+		} else if restored > 0 {
+			a.ToastSuccess(fmt.Sprintf("Restored %s", formatItemCount(restored)))
+		}
+	})
 }

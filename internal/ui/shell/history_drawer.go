@@ -234,31 +234,6 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 			Width(HistoryDrawerW).
 			Transition(design.TransitionDrawerRight()).
 			Render(c, func(c *ui.Context) {
-				stepUp := c.Shortcut(0, ui.KeyUp)
-				stepDown := c.Shortcut(0, ui.KeyDown)
-				if (stepUp || stepDown) && len(a.historyList) > 0 {
-					curIdx := -1
-					for i, rev := range a.historyList {
-						if rev.ID == a.historySelectedID {
-							curIdx = i
-							break
-						}
-					}
-					nextIdx := 0
-					if curIdx < 0 {
-						if stepUp {
-							nextIdx = len(a.historyList) - 1
-						}
-					} else if stepDown {
-						nextIdx = min(len(a.historyList)-1, curIdx+1)
-					} else {
-						nextIdx = max(0, curIdx-1)
-					}
-					if nextIdx >= 0 && nextIdx < len(a.historyList) && a.historyList[nextIdx].ID != a.historySelectedID {
-						a.historyScrollToSelected = true
-						a.selectHistoryRevision(a.historyNoteID, a.historyList[nextIdx].ID)
-					}
-				}
 				// Header
 				ui.Row(c).Key("history-hdr").
 					FillWidth().
@@ -455,6 +430,32 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 		if a.historyFocusDrawer {
 			drawer.Focus()
 			a.historyFocusDrawer = false
+		}
+		// Scope ↑/↓ strictly to the focused drawer so live note editing after "Back to current" is never hijacked.
+		stepUp := drawer.Shortcut(0, ui.KeyUp)
+		stepDown := drawer.Shortcut(0, ui.KeyDown)
+		if (stepUp || stepDown) && len(a.historyList) > 0 {
+			curIdx := -1
+			for i, rev := range a.historyList {
+				if rev.ID == a.historySelectedID {
+					curIdx = i
+					break
+				}
+			}
+			nextIdx := 0
+			if curIdx < 0 {
+				if stepUp {
+					nextIdx = len(a.historyList) - 1
+				}
+			} else if stepDown {
+				nextIdx = min(len(a.historyList)-1, curIdx+1)
+			} else {
+				nextIdx = max(0, curIdx-1)
+			}
+			if nextIdx >= 0 && nextIdx < len(a.historyList) && a.historyList[nextIdx].ID != a.historySelectedID {
+				a.historyScrollToSelected = true
+				a.selectHistoryRevision(a.historyNoteID, a.historyList[nextIdx].ID)
+			}
 		}
 	})
 }

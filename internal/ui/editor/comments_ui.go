@@ -1376,7 +1376,7 @@ func (e *BlockEditor) renderCommentMarginRail(
 				card.Children(func() {
 					e.renderCommentCardBody(c, model.CommentThread{}, false, nil, -1, &e.commentPop.draftText, &e.commentPop.focusDraft, func() {
 						e.submitCommentComposer(props)
-					}, true, props)
+					}, true, cardW, props)
 				})
 				if card.PressedOutside() && strings.TrimSpace(e.commentPop.draftText) == "" {
 					e.closeCommentPopover()
@@ -1434,7 +1434,7 @@ func (e *BlockEditor) renderCommentMarginRail(
 			card.Children(func() {
 				e.renderCommentCardBody(c, th, true, nil, -1, draftPtr, &noAutoFocus, func() {
 					e.submitCommentReplyText(th.ID, draftPtr, props)
-				}, true, props)
+				}, true, cardW, props)
 			})
 			if hb := card.Bounds().H; hb > 20 {
 				prev := e.marginCardHeights[th.ID]
@@ -1478,9 +1478,21 @@ func (e *BlockEditor) submitCommentComposer(props contracts.BlockEditorProps) {
 	persistedBlockID := blkID
 
 	// 1. Attach inline `comment` mark (or persist block id attr for block-level comment) onto AST first!
+	didMutateAST := false
+	var prevInlines []InlineNode
+	var prevBlockIDAttr any
+	hadBlockIDAttr := false
 	if loc, ok := e.doc.FindBlock(blkID); ok && loc.Block != nil {
 		blk := loc.Block
-		e.mutateStructural(props, func() bool {
+		didMutateAST = e.mutateStructural(props, func() bool {
+			// Snapshot inside mutateStructural so any pending typing edits flushed first are preserved on rollback.
+			prevInlines = make([]InlineNode, len(blk.Inlines))
+			for i, in := range blk.Inlines {
+				prevInlines[i] = in.Clone()
+			}
+			if blk.Attrs != nil {
+				prevBlockIDAttr, hadBlockIDAttr = blk.Attrs["id"]
+			}
 			if scope == model.CommentScopeInline && hi > lo {
 				st := e.getOrSyncRichState(blk)
 				textLen := st.doc.Text().Len()
@@ -1521,6 +1533,32 @@ func (e *BlockEditor) submitCommentComposer(props contracts.BlockEditorProps) {
 	if e.deps.OnCreateComment != nil {
 		created, err := e.deps.OnCreateComment(e.noteID, in)
 		if err != nil {
+			if didMutateAST {
+				if len(e.history.undo) > 0 {
+					e.history.undo = e.history.undo[:len(e.history.undo)-1]
+				}
+				if loc, ok := e.doc.FindBlock(blkID); ok && loc.Block != nil {
+					blk := loc.Block
+					blk.Inlines = prevInlines
+					if hadBlockIDAttr {
+						blk.SetAttr("id", prevBlockIDAttr)
+					} else if blk.Attrs != nil {
+						delete(blk.Attrs, "id")
+					}
+					if isRichTextBlock(blk.Type) {
+						e.rebuildRichStateFromAST(blk, -1)
+						if st := e.richStates[blk.ID]; st != nil && st.doc != nil && scope == model.CommentScopeInline && hi > lo {
+							n := st.doc.Text().Len()
+							s := clampInt(lo, 0, n)
+							en := clampInt(hi, s, n)
+							st.doc.SetSelection(s, en)
+							st.lastSelAnchor, st.lastSelCaret = s, en
+						}
+					}
+				}
+				e.emitChange(props)
+				e.invalidate()
+			}
 			return
 		}
 		if created != nil {
@@ -1548,14 +1586,18 @@ func (e *BlockEditor) submitCommentComposer(props contracts.BlockEditorProps) {
 		})
 	}
 
-	e.commentPop = commentPopoverState{
-		mode:       commentPopThread,
-		blockID:    blkID,
-		threadID:   threadID,
-		quoteText:  quote,
-		scope:      scope,
-		anchorRect: e.commentPop.anchorRect,
-		draftText:  "",
+	if e.useMarginRailThisFrame {
+		e.commentPop = commentPopoverState{}
+	} else {
+		e.commentPop = commentPopoverState{
+			mode:       commentPopThread,
+			blockID:    blkID,
+			threadID:   threadID,
+			quoteText:  quote,
+			scope:      scope,
+			anchorRect: e.commentPop.anchorRect,
+			draftText:  "",
+		}
 	}
 	e.notifyActiveComment(threadID)
 	e.invalidate()
@@ -1604,7 +1646,9 @@ func (e *BlockEditor) saveEditedCommentMessage(msgID string) {
 		return
 	}
 	if e.deps.OnEditCommentMessage != nil {
-		_, _ = e.deps.OnEditCommentMessage(msgID, body)
+		if _, err := e.deps.OnEditCommentMessage(msgID, body); err != nil {
+			return
+		}
 	} else {
 		nowMs := e.now().UnixMilli()
 		for i := range e.localComments {
@@ -1627,7 +1671,9 @@ func (e *BlockEditor) resolveCommentThreadFromPopover(threadID string, resolved 
 		return
 	}
 	if e.deps.OnResolveComment != nil {
-		_, _ = e.deps.OnResolveComment(threadID, resolved)
+		if _, err := e.deps.OnResolveComment(threadID, resolved); err != nil {
+			return
+		}
 	} else {
 		nowMs := e.now().UnixMilli()
 		for i := range e.localComments {
@@ -1657,7 +1703,9 @@ func (e *BlockEditor) deleteCommentFromPopover(id string, closesThread bool) {
 		return
 	}
 	if e.deps.OnDeleteComment != nil {
-		_ = e.deps.OnDeleteComment(id)
+		if err := e.deps.OnDeleteComment(id); err != nil {
+			return
+		}
 	} else {
 		nowMs := e.now().UnixMilli()
 		for i := range e.localComments {
@@ -1692,6 +1740,24 @@ func (e *BlockEditor) deleteCommentFromPopover(id string, closesThread bool) {
 func (e *BlockEditor) renderCommentPopoverOverlay(c *ui.Context, props contracts.BlockEditorProps) {
 	// In Wide Margin Rail mode, threads and inline/block composers live directly in the right margin!
 	if e.useMarginRailThisFrame {
+		if e.commentPop.mode == commentPopThread {
+			if e.commentPop.threadID != "" && strings.TrimSpace(e.commentPop.draftText) != "" {
+				if mp := e.marginReplyDraftPtr(e.commentPop.threadID); mp != nil && strings.TrimSpace(*mp) == "" {
+					*mp = e.commentPop.draftText
+				}
+			}
+			editID := e.commentPop.editingMsgID
+			editText := e.commentPop.editingMsgText
+			editFocus := e.commentPop.focusEditMsg
+			e.commentPop = commentPopoverState{
+				editingMsgID:   editID,
+				editingMsgText: editText,
+				focusEditMsg:   editFocus,
+			}
+		}
+		e.hoverPreviewThreadID = ""
+		e.hoverPreviewBlockID = ""
+		e.hoverPreviewAnchor = ui.Rect{}
 		return
 	}
 
@@ -1801,6 +1867,10 @@ func (e *BlockEditor) renderCommentPopoverOverlay(c *ui.Context, props contracts
 	if isHoverPreview {
 		draftPtr = e.marginReplyDraftPtr(thread.ID)
 	}
+	hasUnsentDraft := draftPtr != nil && strings.TrimSpace(*draftPtr) != ""
+	if draftPtr != nil && *draftPtr != "" {
+		estH += editorCommentTextareaHeight(*draftPtr, 20, 18, 1, 5, commentPopoverWidth-56, 13) - 20
+	}
 
 	ui.Overlay(c, func() {
 		left, top, fitH, _ := placePopover(c, anchor, design.AlignEnd, commentPopoverWidth, estH, 420)
@@ -1808,7 +1878,7 @@ func (e *BlockEditor) renderCommentPopoverOverlay(c *ui.Context, props contracts
 			Width(commentPopoverWidth).
 			Fit(fitH).
 			OnClickOutside(func() {
-				if !isHoverPreview && !hasModifiedEdit {
+				if !isHoverPreview && !hasModifiedEdit && !hasUnsentDraft {
 					e.closeCommentPopover()
 				}
 			}).
@@ -1828,7 +1898,7 @@ func (e *BlockEditor) renderCommentPopoverOverlay(c *ui.Context, props contracts
 						e.submitCommentComposer(props)
 					}
 				}
-				e.renderCommentCardBody(c, thread, isView, siblingThreads, siblingIdx, draftPtr, focusRef, submitFn, false, props)
+				e.renderCommentCardBody(c, thread, isView, siblingThreads, siblingIdx, draftPtr, focusRef, submitFn, false, commentPopoverWidth, props)
 			})
 		pop.Border(1, design.ColorBorder()).Absolute().Left(left).Top(top)
 		if isHoverPreview {
@@ -1847,6 +1917,19 @@ func (e *BlockEditor) renderCommentPopoverOverlay(c *ui.Context, props contracts
 	})
 }
 
+func editorCommentTextareaHeight(draft string, baseH, lineH float32, minLines, maxLines int, wrapW, fontSize float32) float32 {
+	lines := strings.Count(draft, "\n") + 1
+	if wrapW > 24 && strings.TrimSpace(draft) != "" {
+		if tl := ui.ShapeText(draft, ui.Font{Family: theme.UIFamily(), Size: fontSize}, wrapW); tl != nil {
+			if n := len(tl.Lines()); n > lines {
+				lines = n
+			}
+		}
+	}
+	lines = max(minLines, min(maxLines, lines))
+	return baseH + float32(lines-1)*lineH
+}
+
 func (e *BlockEditor) renderCommentCardBody(
 	c *ui.Context,
 	thread model.CommentThread,
@@ -1857,8 +1940,12 @@ func (e *BlockEditor) renderCommentCardBody(
 	focusDraft *bool,
 	submitFn func(),
 	inMargin bool,
+	cardW float32,
 	props contracts.BlockEditorProps,
 ) {
+	if cardW <= 0 {
+		cardW = commentPopoverWidth
+	}
 	editingInThisThread := false
 	if isView && e.commentPop.editingMsgID != "" {
 		for _, m := range thread.Messages {
@@ -1939,7 +2026,7 @@ func (e *BlockEditor) renderCommentCardBody(
 					for idx, msg := range thread.Messages {
 						m := msg
 						isFirst := idx == 0 || len(thread.Messages) == 1
-						e.renderPopoverCommentMessage(c, thread.ID, m, isFirst, now, props.ReadOnly)
+						e.renderPopoverCommentMessage(c, thread.ID, m, isFirst, now, cardW, props.ReadOnly)
 					}
 				})
 		}
@@ -1966,8 +2053,32 @@ func (e *BlockEditor) renderCommentCardBody(
 				BorderWidth(boolToBorderTop(isView), 0, 0, 0).
 				BorderColor(design.ColorBorder()).
 				Children(func() {
-					lineCount := max(1, min(4, strings.Count(*draftPtr, "\n")+1))
-					taH := float32(20 + (lineCount-1)*18)
+					taWrapW := max(float32(60), cardW-56)
+					taH := editorCommentTextareaHeight(*draftPtr, 20, 18, 1, 5, taWrapW, 13)
+					dismissComposer := func() {
+						if !inMargin || !isView {
+							e.closeCommentPopover()
+							return
+						}
+						e.notifyActiveComment("")
+						targetID := e.findBlockIDForCommentThread(thread)
+						if targetID == "" {
+							targetID = e.focusedBlockID
+						}
+						if e.doc != nil {
+							if targetID != "" {
+								if loc, ok := e.doc.FindBlock(targetID); ok && loc.Block != nil {
+									e.focusBlockWithCaret(loc.Block, false)
+									e.invalidate()
+									return
+								}
+							}
+							if len(e.doc.Blocks) > 0 {
+								e.focusBlockWithCaret(e.doc.Blocks[0], false)
+							}
+						}
+						e.invalidate()
+					}
 					ui.Box(c).Grow(1).MinWidth(0).Children(func() {
 						ta := ui.TextAreaBase(c.Key(taKey), draftPtr).
 							FillWidth().
@@ -1985,8 +2096,9 @@ func (e *BlockEditor) renderCommentCardBody(
 							OnTextKey(func(k ui.TextKey) bool {
 								if k.Key == ui.KeyEscape {
 									if !inMargin || !isView {
-										e.closeCommentPopover()
+										k.SetText("")
 									}
+									dismissComposer()
 									return true
 								}
 								if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
@@ -2002,6 +2114,9 @@ func (e *BlockEditor) renderCommentCardBody(
 								return false
 							})
 						design.ApplyScrollbar(ta, 0)
+						if ta.Shortcut(0, ui.KeyEscape) {
+							dismissComposer()
+						}
 						if focusDraft != nil && *focusDraft {
 							ta.Focus()
 							*focusDraft = false
@@ -2021,6 +2136,7 @@ func (e *BlockEditor) renderPopoverCommentMessage(
 	m model.CommentMessage,
 	closesThreadOnDelete bool,
 	now time.Time,
+	cardW float32,
 	readOnly bool,
 ) {
 	msgBox := ui.Column(c).Key("cmsg-" + m.ID).FillWidth().Gap(3)
@@ -2094,8 +2210,8 @@ func (e *BlockEditor) renderPopoverCommentMessage(
 		if e.commentPop.editingMsgID == m.ID {
 			editCol := ui.Column(c).Key("cmsg-edit-box-"+m.ID).FillWidth().Padding(2, 0, 0, 26).Gap(6)
 			var editBlur bool
-			editLines := max(2, min(6, strings.Count(e.commentPop.editingMsgText, "\n")+1))
-			editH := float32(max(42, 12+editLines*18))
+			editWrapW := max(float32(60), cardW-64)
+			editH := max(float32(42), editorCommentTextareaHeight(e.commentPop.editingMsgText, 30, 18, 2, 6, editWrapW, 12.5))
 			editCol.Children(func() {
 				ta := ui.TextAreaBase(c.Key("cmsg-edit-ta-"+m.ID), &e.commentPop.editingMsgText).
 					FillWidth().
@@ -2131,6 +2247,11 @@ func (e *BlockEditor) renderPopoverCommentMessage(
 					})
 				design.ApplyFieldSurface(ta, ta.Hovered(), ta.Focused(), false)
 				design.ApplyScrollbar(ta, 0)
+				if ta.Shortcut(0, ui.KeyEscape) {
+					e.commentPop.editingMsgID = ""
+					e.commentPop.editingMsgText = ""
+					e.invalidate()
+				}
 				if e.commentPop.focusEditMsg {
 					ta.Focus()
 					e.commentPop.focusEditMsg = false
@@ -2138,6 +2259,7 @@ func (e *BlockEditor) renderPopoverCommentMessage(
 				if ta.FocusLeft() {
 					editBlur = true
 				}
+				canSaveEdit := strings.TrimSpace(e.commentPop.editingMsgText) != ""
 				ui.Row(c).Gap(6).Justify(ui.End).FillWidth().Children(func() {
 					design.GhostButton("cmsg-edit-cancel-" + m.ID).
 						Size(design.ButtonXs).
@@ -2151,6 +2273,7 @@ func (e *BlockEditor) renderPopoverCommentMessage(
 					design.PrimaryButton("cmsg-edit-save-" + m.ID).
 						Size(design.ButtonXs).
 						Label("Save").
+						Disabled(!canSaveEdit).
 						OnClick(func() {
 							e.saveEditedCommentMessage(m.ID)
 						}).

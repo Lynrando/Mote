@@ -280,7 +280,7 @@ func (a *App) QuickNoteView(c *ui.Context) {
 	submittedThisFrame := false
 	escapedThisFrame := false
 	triggerSave := func(closeAfter bool) {
-		if submittedThisFrame {
+		if submittedThisFrame || a.qnDestMenuOpen {
 			return
 		}
 		submittedThisFrame = true
@@ -437,6 +437,8 @@ func (a *App) renderQuickNoteHeader(c *ui.Context, isGlass bool, dest qnDestInfo
 					a.qnDestSelectedIdx = 0
 					a.qnDestScrollToSel = false
 					a.qnDestFocus = true
+				} else {
+					a.qnDestQuery = ""
 				}
 			})
 
@@ -820,6 +822,7 @@ func (a *App) renderQuickNoteTagsBar(
 					Transition(design.WithMotion(c, design.TransitionColors())).
 					OnClick(func() {
 						a.qnDestMenuOpen = false
+						a.qnDestQuery = ""
 						a.qnTagEditing = true
 						a.qnTagFocus = true
 					})
@@ -1137,7 +1140,7 @@ func (a *App) renderQuickNoteDestPopover(c *ui.Context, snap state.WorkspaceSnap
 
 	left, top, fitH, _ := placePopover(c, a.qnDestMenuRect, design.AlignStart, design.MenuWMD, estH, 300)
 	ui.Overlay(c, func() {
-		design.NewPopover("qn-dest-popover").
+		pop := design.NewPopover("qn-dest-popover").
 			Menu().
 			Width(design.MenuWMD).
 			Fit(fitH).
@@ -1216,7 +1219,8 @@ func (a *App) renderQuickNoteDestPopover(c *ui.Context, snap state.WorkspaceSnap
 						a.qnDestScrollToSel = false
 					}
 				}
-			}).
+			})
+		pop.Modal().
 			Absolute().
 			Left(left).
 			Top(top)
@@ -1226,6 +1230,7 @@ func (a *App) renderQuickNoteDestPopover(c *ui.Context, snap state.WorkspaceSnap
 func (a *App) handleQuickNoteEscape() {
 	if a.qnDestMenuOpen {
 		a.qnDestMenuOpen = false
+		a.qnDestQuery = ""
 		return
 	}
 	if a.qnTagEditing {
@@ -1307,6 +1312,7 @@ func (a *App) removeQuickNoteTag(tag string) {
 func (a *App) closeQuickNoteWindow() {
 	a.persistQuickNoteDraft()
 	a.qnDestMenuOpen = false
+	a.qnDestQuery = ""
 	a.qnTagEditing = false
 	a.qnTagFocus = false
 	a.qnFocusTitle = false
@@ -1431,9 +1437,15 @@ func (a *App) saveQuickNote(closeAfter bool) (*noteops.NoteDetail, bool) {
 			})
 			if err == nil && created != nil && hasBody {
 				merged := mergeTiptapDocContent(created.ContentJSON, contentJSON)
-				if updated, uErr := ops.UpdateNote(context.Background(), created.ID, noteops.UpdateNoteInput{
+				updated, uErr := ops.UpdateNote(context.Background(), created.ID, noteops.UpdateNoteInput{
 					ContentJSON: &merged,
-				}); uErr == nil && updated != nil {
+				})
+				if uErr != nil {
+					a.st.RefreshAsync()
+					a.ToastError("Failed to save Quick Note", fmt.Sprintf("Created record from template, but failed to save body: %v", uErr))
+					return nil, false
+				}
+				if updated != nil {
 					created = updated
 				}
 			}
@@ -1471,6 +1483,7 @@ func (a *App) saveQuickNote(closeAfter bool) (*noteops.NoteDetail, bool) {
 	a.qnTagEditing = false
 	a.qnTagFocus = false
 	a.qnDestMenuOpen = false
+	a.qnDestQuery = ""
 	a.qnPinned = false
 	a.qnPinToDesktopOnSave = false
 	a.qnDraftSeq++

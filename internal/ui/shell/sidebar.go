@@ -687,6 +687,8 @@ func (a *App) wrapSidebarRootDropTarget(c *ui.Context, prefix string, child func
 				}
 				if over {
 					cDrop.Background(theme.SidebarDrop()).Border(1, theme.SidebarFieldEdge())
+				} else {
+					cDrop.Border(1, ui.Color{})
 				}
 				cDrop.Children(child)
 			})
@@ -1077,10 +1079,10 @@ func (a *App) renderSidebarTree(
 			// Drop target for dragging folders, notes, or whiteboards into this folder.
 			fDrop := ui.Box(c).Key("sb-fdrop-f-" + f.ID).FillWidth().Radius(SBRowR)
 		over := false
-		if p, ok := ui.DragOver[state.DragFolderPayload](fDrop); ok && p.FolderID != "" && p.FolderID != f.ID {
+		if p, ok := ui.DragOver[state.DragFolderPayload](fDrop); ok && p.FolderID != "" && !folderSelfAndDescendants(snap.Folders, p.FolderID)[f.ID] {
 			over = true
 		}
-		if p, ok := ui.Drop[state.DragFolderPayload](fDrop); ok && p.FolderID != "" && p.FolderID != f.ID {
+		if p, ok := ui.Drop[state.DragFolderPayload](fDrop); ok && p.FolderID != "" && !folderSelfAndDescendants(snap.Folders, p.FolderID)[f.ID] {
 			id := f.ID
 			a.MoveFolderToParent(p.FolderID, &id)
 		}
@@ -1113,6 +1115,8 @@ func (a *App) renderSidebarTree(
 					}
 					if over {
 						cDrop.Background(theme.SidebarDrop()).Border(1, theme.SidebarFieldEdge())
+					} else {
+						cDrop.Border(1, ui.Color{})
 					}
 
 					cDrop.Children(func() {
@@ -1569,9 +1573,15 @@ func (a *App) startInlineRename(kind rowMenuTargetKind, id, current string) {
 		if f, ok := a.st.FindFolder(id); ok {
 			expandAncestors(f.ParentID)
 		}
+		if a.sbTreeFilter != "" {
+			a.sbTreeFilter = ""
+		}
 	case rowMenuNote:
 		if n, ok := a.st.FindNote(id); ok {
 			expandAncestors(n.FolderID)
+			if a.sbTreeFilter == "favorites" && !n.Pinned {
+				a.sbTreeFilter = ""
+			}
 		}
 		if a.sbTreeFilter == "whiteboard" || a.sbTreeFilter == "collection" {
 			a.sbTreeFilter = ""
@@ -1579,6 +1589,9 @@ func (a *App) startInlineRename(kind rowMenuTargetKind, id, current string) {
 	case rowMenuWhiteboard:
 		if wb, ok := a.st.FindWhiteboard(id); ok {
 			expandAncestors(wb.FolderID)
+			if a.sbTreeFilter == "favorites" && !wb.Pinned {
+				a.sbTreeFilter = ""
+			}
 		}
 		if a.sbTreeFilter == "note" || a.sbTreeFilter == "collection" {
 			a.sbTreeFilter = ""
@@ -1705,11 +1718,18 @@ func (a *App) renderSidebarMenus(c *ui.Context, snap state.WorkspaceSnapshot, _ 
 	if a.sbFilterMenuOpen {
 		left, top, fitH, _ := placePopover(c, a.sbFilterMenuRect, design.AlignStart, design.MenuWSM, 230, 320)
 		ui.Overlay(c, func() {
+			ui.Box(c).Key("sb-filter-backdrop").
+				Absolute().
+				Top(0).
+				Right(0).
+				Bottom(0).
+				Left(0).
+				OnClick(func() { a.sbFilterMenuOpen = false })
+
 			design.NewPopover("sb-filter-popover").
 				Menu().
 				Width(design.MenuWSM).
 				Fit(fitH).
-				OnClickOutside(func() { a.sbFilterMenuOpen = false }).
 				Render(c, func(c *ui.Context) {
 					design.MenuLabel(c, "Filter")
 					setFilter := func(f string) {
@@ -1721,13 +1741,6 @@ func (a *App) renderSidebarMenus(c *ui.Context, snap state.WorkspaceSnapshot, _ 
 					design.NewMenuItem("sbf-wb").Icon("board").Label("Canvases only").Checked(a.sbTreeFilter == "whiteboard").OnClick(func() { setFilter("whiteboard") }).Render(c)
 					design.NewMenuItem("sbf-col").Icon("layers").Label("Collections only").Checked(a.sbTreeFilter == "collection").OnClick(func() { setFilter("collection") }).Render(c)
 					design.NewMenuItem("sbf-fav").Icon("star").Label("Favorites only").Checked(a.sbTreeFilter == "favorites").OnClick(func() { setFilter("favorites") }).Render(c)
-					if a.HasAnyExpandedFolder() {
-						design.MenuSeparator(c)
-						design.NewMenuItem("sbf-collapse").Icon("list-collapse").Label("Collapse all folders").OnClick(func() {
-							a.sbFilterMenuOpen = false
-							a.CollapseAllFolders()
-						}).Render(c)
-					}
 				}).
 				Absolute().
 				Left(left).
@@ -1935,9 +1948,18 @@ func (a *App) renderSidebarMenus(c *ui.Context, snap state.WorkspaceSnapshot, _ 
 					}
 
 					if kind == rowMenuNote {
-						design.NewMenuItem("rm-pin-desktop").Icon("pin").Label("Pin to desktop").OnClick(func() {
+						isPinnedDesk := a.IsNotePinnedToDesktop(id)
+						pinDeskLabel := "Pin to desktop"
+						if isPinnedDesk {
+							pinDeskLabel = "Unpin from desktop"
+						}
+						design.NewMenuItem("rm-pin-desktop").Icon("pin").Label(pinDeskLabel).OnClick(func() {
 							a.closeAllMenus()
-							a.PinNoteToDesktop(id)
+							if isPinnedDesk {
+								a.UnpinNoteFromDesktop(id)
+							} else {
+								a.PinNoteToDesktop(id)
+							}
 						}).Render(c)
 					}
 					design.NewMenuItem("rm-rename").Icon("pencil").Label("Rename").OnClick(func() {
