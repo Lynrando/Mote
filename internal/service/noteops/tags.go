@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"sort"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/Lynrando/Mote/internal/model"
@@ -114,131 +113,6 @@ func extractActiveMultiSelectIDs(raw string) []string {
 		return []string{}
 	}
 	return nil
-}
-
-// ExtractInlineTags extracts inline `#tag` tokens from plain text or Markdown,
-// ignoring Markdown headings (`# Heading`), fenced code blocks, inline code spans,
-// and URL fragments (`https://example.com#anchor`).
-func ExtractInlineTags(text string) []string {
-	if text == "" {
-		return nil
-	}
-	normalized := strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
-	lines := strings.Split(normalized, "\n")
-
-	seen := make(map[string]struct{})
-	var tags []string
-	inFence := false
-
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "```") {
-			inFence = !inFence
-			continue
-		}
-		if inFence {
-			continue
-		}
-		cleaned := stripInlineCodeAndWikilinks(line)
-		scanLineForTags(cleaned, seen, &tags)
-	}
-	return tags
-}
-
-func stripInlineCodeAndWikilinks(line string) string {
-	cleaned := stripInlineCode(line)
-	if !strings.Contains(cleaned, "[[") {
-		return cleaned
-	}
-	var b strings.Builder
-	b.Grow(len(cleaned))
-	for i := 0; i < len(cleaned); {
-		if i+1 < len(cleaned) && cleaned[i] == '[' && cleaned[i+1] == '[' {
-			if closeRel := strings.Index(cleaned[i+2:], "]]"); closeRel > 0 {
-				inner := cleaned[i+2 : i+2+closeRel]
-				if !strings.ContainsAny(inner, "[]") {
-					b.WriteByte(' ')
-					i += 2 + closeRel + 2
-					continue
-				}
-			}
-		}
-		b.WriteByte(cleaned[i])
-		i++
-	}
-	return b.String()
-}
-
-func stripInlineCode(line string) string {
-	if !strings.ContainsRune(line, '`') {
-		return line
-	}
-	var b strings.Builder
-	b.Grow(len(line))
-	inCode := false
-	for i := 0; i < len(line); i++ {
-		if line[i] == '`' {
-			inCode = !inCode
-			b.WriteByte(' ')
-			continue
-		}
-		if !inCode {
-			b.WriteByte(line[i])
-		}
-	}
-	return b.String()
-}
-
-func scanLineForTags(line string, seen map[string]struct{}, out *[]string) {
-	runes := []rune(line)
-	n := len(runes)
-	for i := 0; i < n; i++ {
-		if runes[i] != '#' {
-			continue
-		}
-		if i > 0 && !isTagBoundaryBefore(runes[i-1]) {
-			continue
-		}
-		if i+1 >= n || runes[i+1] == '#' || !isTagStartRune(runes[i+1]) {
-			continue
-		}
-		j := i + 1
-		for j < n && isTagBodyRune(runes[j]) {
-			j++
-		}
-		raw := strings.TrimRight(string(runes[i+1:j]), "/-")
-		if raw == "" {
-			continue
-		}
-		norm := model.NormalizeTagLabel(raw)
-		if norm == "" {
-			continue
-		}
-		if _, dup := seen[norm]; !dup {
-			seen[norm] = struct{}{}
-			*out = append(*out, raw)
-		}
-		i = j - 1
-	}
-}
-
-func isTagBoundaryBefore(r rune) bool {
-	if unicode.IsSpace(r) {
-		return true
-	}
-	switch r {
-	case '(', '[', '{', '（', '【', ',', '，', '、', ';', '；':
-		return true
-	}
-	return false
-}
-
-func isTagStartRune(r rune) bool {
-	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
-}
-
-func isTagBodyRune(r rune) bool {
-	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-' || r == '/'
 }
 
 // MergeTagLists combines multiple tag slices while deduplicating by NormalizeTagLabel.

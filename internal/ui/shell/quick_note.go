@@ -998,7 +998,7 @@ func (a *App) quickNoteTagSuggestions(snap state.WorkspaceSnapshot) []string {
 	var prefixHits, subHits []string
 	for _, t := range snap.Tags {
 		name := strings.TrimSpace(t.Label)
-		if name == "" || slices.Contains(a.qnTags, name) {
+		if name == "" || t.Count <= 0 || slices.Contains(a.qnTags, name) {
 			continue
 		}
 		low := strings.ToLower(name)

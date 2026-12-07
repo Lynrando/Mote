@@ -273,8 +273,11 @@ func TestIssue49IconsTopbarSearchDocMenuAndSettingsBack(t *testing.T) {
 		t.Fatalf("click Wide card: %v", err)
 	}
 	tt.Frame()
-	if got := fx.st.Prefs().PageWidth; got != state.PageWidthWide {
-		t.Fatalf("expected PageWidth=%q after clicking Wide, got %q", state.PageWidthWide, got)
+	if got := fx.st.Prefs().PageWidthForNote(fx.app.activeNoteID); got != state.PageWidthWide {
+		t.Fatalf("expected active note PageWidth=%q after clicking Wide, got %q", state.PageWidthWide, got)
+	}
+	if got := fx.st.Prefs().PageWidth; got != state.PageWidthStandard {
+		t.Fatalf("expected global default PageWidth to stay %q (per-note only), got %q", state.PageWidthStandard, got)
 	}
 
 	// 5. Click Copy Markdown -> copies to clipboard and displays toast.

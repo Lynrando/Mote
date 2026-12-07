@@ -252,9 +252,18 @@ func IconMuted() ui.Color {
 	return Hex(0x191919)
 }
 
-func ButtonBorder() ui.Color   { return CA(N1000, 0.075) }
-func CodeChip() ui.Color       { return C(0xf8f8f8) }
-func CodeChipBorder() ui.Color { return C(0xe2e3e3) }
+func ButtonBorder() ui.Color { return CA(N1000, 0.075) }
+
+// CodeChip uses a translucent neutral ink wash (matching mygo/ui/richtext's DefaultTheme
+// convention) so text selection painted underneath span fills shows cleanly through inline code
+// pills, and chips blend naturally over callouts, comment washes, and find highlights.
+func CodeChip() ui.Color {
+	if Dark() {
+		return CA(N1000, 0.09)
+	}
+	return CA(N1000, 0.055)
+}
+func CodeChipBorder() ui.Color { return CA(N1000, 0.11) }
 func CodeBg() ui.Color         { return C(0xfbfbfb) }
 func CodeGutter() ui.Color     { return C(0xf8f8f8) }
 func CodeGutterLine() ui.Color { return C(0xe8e8e8) }

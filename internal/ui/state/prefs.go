@@ -3,6 +3,7 @@ package state
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -103,8 +104,10 @@ type UIPrefs struct {
 	DemoSeeded          bool             `json:"demo_seeded,omitempty"`      // true once the rich Demo Workspace has been seeded
 	OpaqueWindow        bool             `json:"opaque_window,omitempty"`       // true disables translucent glass window background
 	UIFontScale         string           `json:"ui_font_scale,omitempty"`       // "small" | "default" | "large"
-	PageWidth             string           `json:"page_width,omitempty"`              // "standard" | "wide" | "full"
-	ExpandedFolderIDs     []string         `json:"expanded_folder_ids,omitempty"`     // sidebar spatial memory
+	PageWidth             string            `json:"page_width,omitempty"`              // global default: "standard" | "wide" | "full"
+	NotePageWidths        map[string]string `json:"note_page_widths,omitempty"`        // per-note override: noteID -> "standard" | "wide" | "full"
+	LastCodeLanguage      string            `json:"last_code_language,omitempty"`      // remembered codeBlock language (excluding "mermaid")
+	ExpandedFolderIDs     []string          `json:"expanded_folder_ids,omitempty"`     // sidebar spatial memory
 	CollectionDetailsOpen bool             `json:"collection_details_open,omitempty"` // sticky Collection right Details panel
 	HomeNoteID            string           `json:"home_note_id,omitempty"`            // optional pinned Note rendered as Home starting page
 }
@@ -157,6 +160,8 @@ func (p UIPrefs) Normalize() UIPrefs {
 	out.HomeSortMode = NormalizeHomeSortMode(p.HomeSortMode)
 	out.ManualOrder = normalizeManualOrder(p.ManualOrder)
 	out.ExpandedFolderIDs = normalizeExpandedFolderIDs(p.ExpandedFolderIDs)
+	out.NotePageWidths = normalizeNotePageWidths(p.NotePageWidths)
+	out.LastCodeLanguage = normalizeLastCodeLanguage(p.LastCodeLanguage)
 	out.HomeNoteID = strings.TrimSpace(p.HomeNoteID)
 	out.UIFontScale = NormalizeUIFontScale(p.UIFontScale)
 	if strings.TrimSpace(p.PageWidth) == "" {
@@ -177,7 +182,46 @@ func (p UIPrefs) Clone() UIPrefs {
 	cp.RecentNoteIDs = append([]string{}, p.RecentNoteIDs...)
 	cp.ManualOrder = append([]string{}, p.ManualOrder...)
 	cp.ExpandedFolderIDs = append([]string{}, p.ExpandedFolderIDs...)
+	cp.NotePageWidths = maps.Clone(p.NotePageWidths)
 	return cp
+}
+
+func normalizeNotePageWidths(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for rawID, rawW := range in {
+		id := strings.TrimSpace(rawID)
+		if id == "" || strings.TrimSpace(rawW) == "" {
+			continue
+		}
+		out[id] = NormalizePageWidth(rawW)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func normalizeLastCodeLanguage(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" || s == "mermaid" {
+		return ""
+	}
+	return s
+}
+
+// PageWidthForNote returns the effective page width ("standard" | "wide" | "full") for noteID,
+// preferring the note's own saved width override and falling back to the global default PageWidth.
+func (p UIPrefs) PageWidthForNote(noteID string) string {
+	id := strings.TrimSpace(noteID)
+	if id != "" && len(p.NotePageWidths) > 0 {
+		if w, ok := p.NotePageWidths[id]; ok && strings.TrimSpace(w) != "" {
+			return NormalizePageWidth(w)
+		}
+	}
+	return NormalizePageWidth(p.PageWidth)
 }
 
 func normalizeExpandedFolderIDs(ids []string) []string {

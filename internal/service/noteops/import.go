@@ -343,8 +343,7 @@ func (s *Service) runImport(
 
 		docJSON := tiptap.MarkdownToDocBytesWithImages(body, resolver)
 		plainText, excerpt, coverHash, _ := tiptap.ExtractProjection(docJSON)
-		inlineTags := ExtractInlineTags(body)
-		mergedTags := MergeTagLists(fm.Tags, inlineTags)
+		mergedTags := MergeTagLists(fm.Tags)
 
 		var segs []string
 		dir := path.Dir(doc.relPath)

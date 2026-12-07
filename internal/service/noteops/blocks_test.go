@@ -152,9 +152,9 @@ func TestNoteBlocksLifecycleRevisionsAndUnknownMarkPreservation(t *testing.T) {
 	if len(updatedNote.Outlinks) != 1 || updatedNote.Outlinks[0].NoteID != targetNote.ID {
 		t.Fatalf("expected outlink inside column resolved to targetNote, got %+v", updatedNote.Outlinks)
 	}
-	// Verify inline #perf tag extracted
-	if len(updatedNote.Tags) != 1 || updatedNote.Tags[0] != "perf" {
-		t.Fatalf("expected inline #perf tag extracted, got %v", updatedNote.Tags)
+	// Verify inline #perf token in inserted block is NOT auto-extracted as a tag
+	if len(updatedNote.Tags) != 0 {
+		t.Fatalf("expected no auto-extracted inline tags, got %v", updatedNote.Tags)
 	}
 
 	// 3. Insert block INSIDE Toggle Heading ("2") and INSIDE Column 1 ("3.1")

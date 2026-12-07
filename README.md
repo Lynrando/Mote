@@ -174,10 +174,10 @@ The `mote` CLI works seamlessly **whether or not the desktop app is running**:
 ### Notes & Search
 
 ```bash
-# Quick capture from arguments, files, or stdin pipes (supports #tags and [[wikilinks]])
-mote add "Ship v0.0.5 release notes #release" --pin
+# Quick capture from arguments, files, or stdin pipes (supports --tag and [[wikilinks]])
+mote add "Ship v0.0.5 release notes" --tag release --pin
 mote add --title "Sprint Plan" --folder "Work/Backend" --tag go,mcp --file ./plan.md
-echo "Captured from terminal #ideas" | mote add
+echo "Captured from terminal" | mote add --tag ideas
 
 # List, search, inspect, and traverse backlinks
 mote ls [--inbox | --folder "Work" | --tag go | --pinned | --trash] [--limit 20] --json

@@ -173,6 +173,7 @@ func (a *App) purgeNotePermanent(noteID string) {
 		a.ToastError("Failed to delete note", err.Error())
 		return
 	}
+	a.pruneNotePageWidth(noteID)
 	_ = a.st.Refresh(context.Background())
 	a.ToastSuccess("Note permanently deleted")
 }
@@ -473,12 +474,19 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs, s
 			Padding(13, 20).
 			Gap(10).
 			Children(func() {
-				ui.Text(c, "Page width").
-					SingleLine().
-					Font(theme.UIFamily()).
-					FontSize(13.5).
-					FontWeight(500).
-					TextColor(design.ColorForeground())
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+					ui.Text(c, "Page width").
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(13.5).
+						FontWeight(500).
+						TextColor(design.ColorForeground())
+					ui.Text(c, "Default for new notes").
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(design.TextXS).
+						TextColor(design.ColorMutedForeground())
+				})
 
 				ui.Row(c).Key("settings-width-cards").
 					FillWidth().

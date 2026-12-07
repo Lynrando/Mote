@@ -1266,6 +1266,12 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 								e.blockMenuID = ""
 								e.blockMenuSubTurn = false
 								var targetBlk *BlockNode
+								prevLang := ""
+								if blk.Type == "codeBlock" {
+									if nl := tiptap.NormalizeCodeLanguage(blk.AttrString("language")); nl != "mermaid" {
+										prevLang = nl
+									}
+								}
 								e.mutateStructural(props, func() bool {
 									e.deleteSubtreeStates(blk)
 									nextID, ok := e.doc.ConvertBlock(blk.ID, kind)
@@ -1273,6 +1279,13 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 										delete(e.richStates, nextID)
 										if tLoc, found := e.doc.FindBlock(nextID); found {
 											targetBlk = tLoc.Block
+											if kind == "codeBlock" && targetBlk.Type == "codeBlock" {
+												if prevLang != "" {
+													targetBlk.SetAttr("language", prevLang)
+												} else {
+													targetBlk.SetAttr("language", e.preferredCodeLanguage())
+												}
+											}
 										}
 										e.focusedBlockID = nextID
 										e.requestFocusBlockID = nextID
@@ -1799,13 +1812,13 @@ func (e *BlockEditor) renderRichTextBlockOpts(
 		topPad = 4
 		bottomPad = 2
 	}
-	if props.Compact {
-		topPad *= 0.5
-		bottomPad *= 0.5
-	}
 	if tightVertical {
 		topPad = 2
 		bottomPad = 2
+	}
+	if props.Compact {
+		topPad *= 0.5
+		bottomPad *= 0.5
 	}
 
 	e.ensureFrameRTThemes()
@@ -2034,6 +2047,13 @@ func (e *BlockEditor) renderRichTextBlockOpts(
 			if b := ed.Bounds(); b.W > 0 || b.H > 0 {
 				e.focusedAnchorBounds = b
 			}
+		}
+
+		if b := ed.Bounds(); b.W > 0 || b.H > 0 {
+			// Record every rendered rich-text node (including paragraphs inside list items,
+			// table cells, toggle summaries, callouts, and blockquotes) so inline comment
+			// composers and thread cards stay anchored beside the selection instead of jumping to y=16.
+			e.recordCommentBlockAnchor(blk, b)
 		}
 
 		if ed.Changed() || st.doc.Version() != st.syncedVer {
@@ -2530,7 +2550,13 @@ func (e *BlockEditor) applyMarkdownShortcut(blk *BlockNode, sc MarkdownShortcutR
 		next = NewTaskListBlock(sc.Checked, sc.Remaining)
 		focusID = next.Children[0].Children[0].ID
 	case "codeBlock":
-		next = NewCodeBlock(sc.Language, "")
+		lang := sc.Language
+		if sc.LanguageExplicit {
+			e.rememberCodeLanguage(lang)
+		} else {
+			lang = e.preferredCodeLanguage()
+		}
+		next = NewCodeBlock(lang, "")
 		focusID = next.ID
 	case "horizontalRule":
 		hr := NewHorizontalRuleBlock()
@@ -2807,7 +2833,7 @@ func (e *BlockEditor) pasteStructuredBlocks(blk *BlockNode, st *blockRichState, 
 	// Markdown (headings, code blocks, tables, lists) inserts cleanly at the parent block list level.
 	targetBlk := blk
 	targetLoc := loc
-	if loc.Parent != nil && (loc.Parent.Type == "listItem" || loc.Parent.Type == "taskItem") {
+	if loc.Parent != nil && (loc.Parent.Type == "listItem" || loc.Parent.Type == "taskItem") && loc.Index == 0 {
 		if unwrappedID, did := e.doc.ConvertBlock(blk.ID, "paragraph"); did {
 			if uLoc, okU := e.doc.FindBlock(unwrappedID); okU && uLoc.List != nil {
 				targetBlk = uLoc.Block
@@ -3404,6 +3430,53 @@ func (e *BlockEditor) handleRichBlockPaste(c *ui.Context, blk *BlockNode, st *bl
 	return e.pasteStructuredBlocks(blk, st, pasted, props)
 }
 
+// inheritCommentMarksForPaste mirrors Notion & typingAttributes semantics on inline paste:
+//   - Replacing a selection starting inside a commented span keeps those comment marks on pasted text.
+//   - Pasting strictly between two runes carrying the same comment mark keeps that comment mark.
+//   - Pasting at the outer left/right edge never bleeds a comment highlight onto pasted text.
+func inheritCommentMarksForPaste(full richtext.Text, lo, hi int, pasted []InlineNode) []InlineNode {
+	if len(pasted) == 0 || full.Len() == 0 {
+		return pasted
+	}
+	var inheritIDs []string
+	if lo < hi && lo >= 0 && lo < full.Len() {
+		inheritIDs = ParseCommentTagIDs(full.AttributesAt(lo).Tag)
+	} else if lo == hi && lo > 0 && lo < full.Len() {
+		leftIDs := ParseCommentTagIDs(full.AttributesAt(lo - 1).Tag)
+		rightIDs := ParseCommentTagIDs(full.AttributesAt(lo).Tag)
+		if len(leftIDs) > 0 && len(rightIDs) > 0 {
+			for _, id := range leftIDs {
+				if slices.Contains(rightIDs, id) {
+					inheritIDs = append(inheritIDs, id)
+				}
+			}
+		}
+	}
+	if len(inheritIDs) == 0 {
+		return pasted
+	}
+	out := make([]InlineNode, len(pasted))
+	for i, n := range pasted {
+		cp := n.Clone()
+		if cp.Type == "text" && cp.Text != "" {
+			for _, tid := range inheritIDs {
+				exists := false
+				for _, m := range cp.Marks {
+					if m.Type == "comment" && strings.TrimSpace(attrStr(m.Attrs, "threadId")) == tid {
+						exists = true
+						break
+					}
+				}
+				if !exists {
+					cp.Marks = append(cp.Marks, Mark{Type: "comment", Attrs: map[string]any{"threadId": tid}})
+				}
+			}
+		}
+		out[i] = cp
+	}
+	return out
+}
+
 func (e *BlockEditor) pasteInlineNodes(blk *BlockNode, st *blockRichState, pastedInlines []InlineNode, props contracts.BlockEditorProps) bool {
 	if props.ReadOnly || blk == nil || st == nil || len(pastedInlines) == 0 {
 		return false
@@ -3417,8 +3490,9 @@ func (e *BlockEditor) pasteInlineNodes(blk *BlockNode, st *blockRichState, paste
 	before := e.doc.Clone()
 	leftInlines := RichTextToInlines(full.Slice(0, lo), st.reg)
 	rightInlines := RichTextToInlines(full.Slice(hi, full.Len()), st.reg)
+	pastedWithMarks := inheritCommentMarksForPaste(full, lo, hi, pastedInlines)
 
-	blk.Inlines = mergeInlineNodes(leftInlines, pastedInlines, rightInlines)
+	blk.Inlines = mergeInlineNodes(leftInlines, pastedWithMarks, rightInlines)
 	newCaret := lo + inlinesRichRuneLen(pastedInlines)
 	e.rebuildRichStateFromAST(blk, newCaret)
 	if len(rightInlines) == 0 {
@@ -3455,8 +3529,9 @@ func (e *BlockEditor) pastePlainTextInBlock(blk *BlockNode, st *blockRichState, 
 	before := e.doc.Clone()
 	leftInlines := RichTextToInlines(full.Slice(0, lo), st.reg)
 	rightInlines := RichTextToInlines(full.Slice(hi, full.Len()), st.reg)
+	plainWithMarks := inheritCommentMarksForPaste(full, lo, hi, plainInlines)
 
-	blk.Inlines = mergeInlineNodes(leftInlines, plainInlines, rightInlines)
+	blk.Inlines = mergeInlineNodes(leftInlines, plainWithMarks, rightInlines)
 	newCaret := lo + inlinesRichRuneLen(plainInlines)
 	e.rebuildRichStateFromAST(blk, newCaret)
 	e.focusedBlockID = blk.ID
@@ -3616,7 +3691,7 @@ func (e *BlockEditor) splitRichBlockAtCaret(blk *BlockNode, st *blockRichState, 
 			return
 		}
 
-		if loc.Parent.Type == "listItem" || loc.Parent.Type == "taskItem" {
+		if (loc.Parent.Type == "listItem" || loc.Parent.Type == "taskItem") && loc.Index == 0 {
 			itemLoc, okItem := e.doc.FindBlock(loc.Parent.ID)
 			if okItem && itemLoc.List != nil && itemLoc.Parent != nil {
 				if full.Len() == 0 {
@@ -3643,10 +3718,24 @@ func (e *BlockEditor) splitRichBlockAtCaret(blk *BlockNode, st *blockRichState, 
 			}
 		}
 
-		// Enter on an empty trailing paragraph inside blockquote, callout, or toggleHeadingContent
+		// Enter on an empty trailing paragraph inside listItem, taskItem, blockquote, callout, or toggleHeadingContent
 		// exits cleanly into a new normal paragraph immediately after the container!
 		if blk.Type == "paragraph" && full.Len() == 0 && loc.List != nil && loc.Index == len(*loc.List)-1 {
 			switch loc.Parent.Type {
+			case "listItem", "taskItem":
+				if loc.Index > 0 && e.liftChildOutOfListItem(blk, loc) {
+					e.history.Push(before, blk.ID, a, z, "", e.now())
+					e.rebuildRichStateFromAST(blk, 0)
+					e.focusedBlockID = blk.ID
+					e.requestFocusBlockID = blk.ID
+					e.closeInlineMenus()
+					if e.find.open {
+						e.recomputeFindMatches()
+					}
+					e.emitChange(props)
+					e.invalidate()
+					return
+				}
 			case "blockquote":
 				bq := loc.Parent
 				e.history.Push(before, blk.ID, a, z, "", e.now())
@@ -4392,6 +4481,12 @@ func (e *BlockEditor) handleSelectedBlockInput(c *ui.Context, blk *BlockNode, ev
 	if !props.ReadOnly && ev.Mods == (ui.Cmd|ui.Shift) && ev.Key == ui.KeyDown {
 		return e.moveBlockByShortcut(blk.ID, +1, true, props)
 	}
+	if !props.ReadOnly && ev.Key == ui.KeyTab && ev.Mods == 0 {
+		return e.handleSelectedBlockTab(blk, false, props)
+	}
+	if !props.ReadOnly && ev.Key == ui.KeyTab && ev.Mods == ui.Shift {
+		return e.handleSelectedBlockTab(blk, true, props)
+	}
 
 	if ev.Mods == 0 && ev.Key == ui.KeyEnter {
 		switch blk.Type {
@@ -4719,6 +4814,13 @@ func (e *BlockEditor) handleBackspaceAtStart(blk *BlockNode, props contracts.Blo
 							replacements = append(replacements, beforeList)
 						}
 						replacements = append(replacements, newP)
+						if len(loc.Parent.Children) > 1 {
+							for _, extra := range loc.Parent.Children[1:] {
+								if extra != nil {
+									replacements = append(replacements, extra)
+								}
+							}
+						}
 						if idx+1 < len(items) {
 							afterList := &BlockNode{
 								ID:       nextBlockID(),
@@ -5116,6 +5218,190 @@ func collectNavigableBlocks(blocks []*BlockNode, out *[]*BlockNode) {
 	}
 }
 
+func isIndentableBlockType(t string) bool {
+	switch t {
+	case "paragraph", "heading", "toggleBlock", "toggleHeading",
+		"blockquote", "callout", "codeBlock", "table",
+		"blockMath", "htmlBlock", "horizontalRule",
+		"moteImage", "moteAttachment", "moteWhiteboard", "moteCollection",
+		"bulletList", "orderedList", "taskList":
+		return true
+	default:
+		return false
+	}
+}
+
+func appendListItemToTargetList(curItem, listNode *BlockNode, target *[]*BlockNode) {
+	if n := len(*target); n > 0 && (*target)[n-1] != nil && (*target)[n-1].Type == listNode.Type {
+		(*target)[n-1].Children = append((*target)[n-1].Children, curItem)
+		return
+	}
+	var subAttrs map[string]any
+	if listNode.Type == "orderedList" {
+		subAttrs = map[string]any{"start": 1}
+	}
+	*target = append(*target, &BlockNode{
+		ID:       nextBlockID(),
+		Type:     listNode.Type,
+		Attrs:    subAttrs,
+		Children: []*BlockNode{curItem},
+	})
+}
+
+// indentBlockIntoPrecedingContainer moves moveBlk into the end of an immediately preceding
+// list item (bulletList / orderedList / taskList) or open toggle (toggleBlock / toggleHeading).
+func (e *BlockEditor) indentBlockIntoPrecedingContainer(moveBlk *BlockNode, moveLoc *BlockLocation) bool {
+	if moveBlk == nil || moveLoc == nil || moveLoc.List == nil || moveLoc.Index <= 0 || !isIndentableBlockType(moveBlk.Type) {
+		return false
+	}
+	prev := (*moveLoc.List)[moveLoc.Index-1]
+	if prev == nil {
+		return false
+	}
+	if (prev.Type == "toggleBlock" || prev.Type == "toggleHeading") && prev.IsToggleOpen() {
+		ensureToggleChildren(prev)
+		if _, content := prev.ToggleParts(); content != nil {
+			*moveLoc.List = slices.Delete(*moveLoc.List, moveLoc.Index, moveLoc.Index+1)
+			content.Children = append(content.Children, moveBlk)
+			return true
+		}
+		return false
+	}
+	if isFlatListContainer(prev.Type) && len(prev.Children) > 0 {
+		lastItem := prev.Children[len(prev.Children)-1]
+		if lastItem == nil {
+			return false
+		}
+		*moveLoc.List = slices.Delete(*moveLoc.List, moveLoc.Index, moveLoc.Index+1)
+		if isFlatListContainer(moveBlk.Type) && len(lastItem.Children) > 0 {
+			if tail := lastItem.Children[len(lastItem.Children)-1]; tail != nil && tail.Type == moveBlk.Type {
+				tail.Children = append(tail.Children, moveBlk.Children...)
+				return true
+			}
+		}
+		lastItem.Children = append(lastItem.Children, moveBlk)
+		return true
+	}
+	return false
+}
+
+// liftChildOutOfListItem lifts a non-primary child block (liftLoc.Index > 0) out of its enclosing
+// listItem / taskItem to sit directly after the owning list (splitting the list when trailing items
+// remain so visual reading order and orderedList numbering stay intact).
+func (e *BlockEditor) liftChildOutOfListItem(liftBlk *BlockNode, liftLoc *BlockLocation) bool {
+	if liftBlk == nil || liftLoc == nil || liftLoc.List == nil || liftLoc.Parent == nil || liftLoc.Index <= 0 {
+		return false
+	}
+	if liftLoc.Parent.Type != "listItem" && liftLoc.Parent.Type != "taskItem" {
+		return false
+	}
+	curItem := liftLoc.Parent
+	itemLoc, okItem := e.doc.FindBlock(curItem.ID)
+	if !okItem || itemLoc.List == nil || itemLoc.Parent == nil {
+		return false
+	}
+	listNode := itemLoc.Parent
+	listLoc, okList := e.doc.FindBlock(listNode.ID)
+	if !okList || listLoc.List == nil {
+		return false
+	}
+
+	trailing := slices.Clone((*liftLoc.List)[liftLoc.Index+1:])
+	*liftLoc.List = (*liftLoc.List)[:liftLoc.Index]
+
+	var lifted []*BlockNode
+	lifted = append(lifted, liftBlk)
+	for _, extra := range trailing {
+		if extra != nil {
+			lifted = append(lifted, extra)
+		}
+	}
+
+	items := *itemLoc.List
+	if itemLoc.Index == len(items)-1 {
+		*listLoc.List = slices.Insert(*listLoc.List, listLoc.Index+1, lifted...)
+		return true
+	}
+
+	beforeList := &BlockNode{
+		ID:       listNode.ID,
+		Type:     listNode.Type,
+		Attrs:    cloneAttrMap(listNode.Attrs),
+		Children: slices.Clone(items[:itemLoc.Index+1]),
+	}
+	afterAttrs := cloneAttrMap(listNode.Attrs)
+	if listNode.Type == "orderedList" {
+		if afterAttrs == nil {
+			afterAttrs = make(map[string]any, 1)
+		}
+		afterAttrs["start"] = listNode.AttrInt("start", 1) + itemLoc.Index + 1
+	}
+	afterList := &BlockNode{
+		ID:       nextBlockID(),
+		Type:     listNode.Type,
+		Attrs:    afterAttrs,
+		Children: slices.Clone(items[itemLoc.Index+1:]),
+	}
+	reps := make([]*BlockNode, 0, len(lifted)+2)
+	reps = append(reps, beforeList)
+	reps = append(reps, lifted...)
+	reps = append(reps, afterList)
+	*listLoc.List = slices.Replace(*listLoc.List, listLoc.Index, listLoc.Index+1, reps...)
+	return true
+}
+
+func (e *BlockEditor) liftChildOutOfToggle(liftBlk *BlockNode, liftLoc *BlockLocation) bool {
+	if liftBlk == nil || liftLoc == nil || liftLoc.List == nil || liftLoc.Parent == nil {
+		return false
+	}
+	if liftLoc.Parent.Type != "toggleHeadingContent" && liftLoc.Parent.Type != "toggleBlockContent" {
+		return false
+	}
+	contentLoc, okC := e.doc.FindBlock(liftLoc.Parent.ID)
+	if !okC || contentLoc.Parent == nil ||
+		(contentLoc.Parent.Type != "toggleBlock" && contentLoc.Parent.Type != "toggleHeading") {
+		return false
+	}
+	toggleLoc, okT := e.doc.FindBlock(contentLoc.Parent.ID)
+	if !okT || toggleLoc.List == nil {
+		return false
+	}
+	*liftLoc.List = slices.Delete(*liftLoc.List, liftLoc.Index, liftLoc.Index+1)
+	*toggleLoc.List = slices.Insert(*toggleLoc.List, toggleLoc.Index+1, liftBlk)
+	return true
+}
+
+func (e *BlockEditor) handleSelectedBlockTab(blk *BlockNode, outdent bool, props contracts.BlockEditorProps) bool {
+	if props.ReadOnly || blk == nil || e.doc == nil {
+		return true
+	}
+	e.flushPendingEditsToHistory(true)
+	loc, ok := e.doc.FindBlock(blk.ID)
+	if !ok || loc.List == nil {
+		return true
+	}
+	before := e.doc.Clone()
+	var moved bool
+	if outdent {
+		moved = e.liftChildOutOfListItem(blk, loc) || e.liftChildOutOfToggle(blk, loc)
+	} else {
+		moved = e.indentBlockIntoPrecedingContainer(blk, loc)
+	}
+	if !moved {
+		return true
+	}
+	e.selectedBlockID = blk.ID
+	e.requestSelectFocusID = blk.ID
+	e.focusedBlockID = ""
+	e.history.Push(before, "", 0, 0, blk.ID, e.now())
+	if e.find.open {
+		e.recomputeFindMatches()
+	}
+	e.emitChange(props)
+	e.invalidate()
+	return true
+}
+
 func (e *BlockEditor) handleTabIndent(blk *BlockNode, st *blockRichState, props contracts.BlockEditorProps) bool {
 	e.flushPendingEditsToHistory(true)
 	loc, ok := e.doc.FindBlock(blk.ID)
@@ -5124,74 +5410,63 @@ func (e *BlockEditor) handleTabIndent(blk *BlockNode, st *blockRichState, props 
 	}
 	a, z := st.doc.Selection()
 
-	// 1. Inside listItem / taskItem: nest curItem inside a child list appended to prevItem.Children.
-	if loc.Parent != nil && (loc.Parent.Type == "listItem" || loc.Parent.Type == "taskItem") {
+	// 1. Primary paragraph (loc.Index == 0) inside listItem / taskItem:
+	// nest curItem into prevItem's sublist, or (when first item) into an immediately preceding
+	// list container (e.g. bulletList after orderedList / taskList) or open toggle.
+	if loc.Parent != nil && (loc.Parent.Type == "listItem" || loc.Parent.Type == "taskItem") && loc.Index == 0 {
 		curItem := loc.Parent
 		itemLoc, okItem := e.doc.FindBlock(curItem.ID)
-		if !okItem || itemLoc.List == nil || itemLoc.Parent == nil || itemLoc.Index <= 0 {
-			// First item in list cannot nest deeper; consume Tab so editor never loses focus!
+		if !okItem || itemLoc.List == nil || itemLoc.Parent == nil {
 			return true
 		}
 		listNode := itemLoc.Parent
-		prevItem := (*itemLoc.List)[itemLoc.Index-1]
-		if prevItem == nil {
+		if itemLoc.Index > 0 {
+			prevItem := (*itemLoc.List)[itemLoc.Index-1]
+			if prevItem == nil {
+				return true
+			}
+			before := e.doc.Clone()
+			blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+			st.syncedVer = st.doc.Version()
+
+			*itemLoc.List = slices.Delete(*itemLoc.List, itemLoc.Index, itemLoc.Index+1)
+			appendListItemToTargetList(curItem, listNode, &prevItem.Children)
+
+			st.doc.SetSelection(a, z)
+			e.focusedBlockID = blk.ID
+			e.requestFocusBlockID = blk.ID
+			e.history.Push(before, blk.ID, a, z, "", e.now())
+			if e.find.open {
+				e.recomputeFindMatches()
+			}
+			e.emitChange(props)
+			e.invalidate()
 			return true
 		}
-		before := e.doc.Clone()
-		blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
-		st.syncedVer = st.doc.Version()
-
-		*itemLoc.List = slices.Delete(*itemLoc.List, itemLoc.Index, itemLoc.Index+1)
-		if n := len(prevItem.Children); n > 0 && prevItem.Children[n-1] != nil && prevItem.Children[n-1].Type == listNode.Type {
-			prevItem.Children[n-1].Children = append(prevItem.Children[n-1].Children, curItem)
-		} else {
-			var subAttrs map[string]any
-			if listNode.Type == "orderedList" {
-				subAttrs = map[string]any{"start": 1}
+		// First item in list: allow nesting into an immediately preceding different list or open toggle.
+		if listLoc, okList := e.doc.FindBlock(listNode.ID); okList && listLoc.List != nil && listLoc.Index > 0 {
+			prevBlock := (*listLoc.List)[listLoc.Index-1]
+			var targetChildren *[]*BlockNode
+			if prevBlock != nil && isFlatListContainer(prevBlock.Type) && len(prevBlock.Children) > 0 {
+				if lastItem := prevBlock.Children[len(prevBlock.Children)-1]; lastItem != nil {
+					targetChildren = &lastItem.Children
+				}
+			} else if prevBlock != nil && (prevBlock.Type == "toggleBlock" || prevBlock.Type == "toggleHeading") && prevBlock.IsToggleOpen() {
+				ensureToggleChildren(prevBlock)
+				if _, content := prevBlock.ToggleParts(); content != nil {
+					targetChildren = &content.Children
+				}
 			}
-			subList := &BlockNode{
-				ID:       nextBlockID(),
-				Type:     listNode.Type,
-				Attrs:    subAttrs,
-				Children: []*BlockNode{curItem},
-			}
-			prevItem.Children = append(prevItem.Children, subList)
-		}
-
-		st.doc.SetSelection(a, z)
-		e.focusedBlockID = blk.ID
-		e.requestFocusBlockID = blk.ID
-		e.history.Push(before, blk.ID, a, z, "", e.now())
-		if e.find.open {
-			e.recomputeFindMatches()
-		}
-		e.emitChange(props)
-		e.invalidate()
-		return true
-	}
-
-	// 2. Normal paragraph / heading (or toggle summary's parent toggle) immediately following an open toggle:
-	// move block into the end of that toggle's toggleHeadingContent!
-	moveBlk := blk
-	moveLoc := loc
-	if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") && loc.Parent != nil {
-		if pLoc, okP := e.doc.FindBlock(loc.Parent.ID); okP && pLoc.List != nil {
-			moveBlk = loc.Parent
-			moveLoc = pLoc
-		}
-	}
-	if (moveBlk.Type == "paragraph" || moveBlk.Type == "heading" || moveBlk.Type == "toggleBlock" || moveBlk.Type == "toggleHeading") &&
-		moveLoc.Index > 0 {
-		prev := (*moveLoc.List)[moveLoc.Index-1]
-		if prev != nil && (prev.Type == "toggleBlock" || prev.Type == "toggleHeading") && prev.IsToggleOpen() {
-			ensureToggleChildren(prev)
-			if _, content := prev.ToggleParts(); content != nil {
+			if targetChildren != nil {
 				before := e.doc.Clone()
 				blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
 				st.syncedVer = st.doc.Version()
 
-				*moveLoc.List = slices.Delete(*moveLoc.List, moveLoc.Index, moveLoc.Index+1)
-				content.Children = append(content.Children, moveBlk)
+				*itemLoc.List = slices.Delete(*itemLoc.List, itemLoc.Index, itemLoc.Index+1)
+				if len(*itemLoc.List) == 0 {
+					*listLoc.List = slices.Delete(*listLoc.List, listLoc.Index, listLoc.Index+1)
+				}
+				appendListItemToTargetList(curItem, listNode, targetChildren)
 
 				st.doc.SetSelection(a, z)
 				e.focusedBlockID = blk.ID
@@ -5204,6 +5479,41 @@ func (e *BlockEditor) handleTabIndent(blk *BlockNode, st *blockRichState, props 
 				e.invalidate()
 				return true
 			}
+		}
+		// Consume Tab so editor never loses focus.
+		return true
+	}
+
+	// 2. Paragraph / heading (including secondary blocks inside a listItem), toggle (via summary),
+	// or blockquote / callout (via first child): tuck into an immediately preceding list item or open toggle!
+	moveBlk := blk
+	moveLoc := loc
+	if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") && loc.Parent != nil {
+		if pLoc, okP := e.doc.FindBlock(loc.Parent.ID); okP && pLoc.List != nil {
+			moveBlk = loc.Parent
+			moveLoc = pLoc
+		}
+	} else if loc.Index == 0 && loc.Parent != nil && (loc.Parent.Type == "blockquote" || loc.Parent.Type == "callout") {
+		if pLoc, okP := e.doc.FindBlock(loc.Parent.ID); okP && pLoc.List != nil {
+			moveBlk = loc.Parent
+			moveLoc = pLoc
+		}
+	}
+	if moveLoc.Index > 0 {
+		before := e.doc.Clone()
+		blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+		st.syncedVer = st.doc.Version()
+		if e.indentBlockIntoPrecedingContainer(moveBlk, moveLoc) {
+			st.doc.SetSelection(a, z)
+			e.focusedBlockID = blk.ID
+			e.requestFocusBlockID = blk.ID
+			e.history.Push(before, blk.ID, a, z, "", e.now())
+			if e.find.open {
+				e.recomputeFindMatches()
+			}
+			e.emitChange(props)
+			e.invalidate()
+			return true
 		}
 	}
 
@@ -5219,8 +5529,9 @@ func (e *BlockEditor) handleShiftTabOutdent(blk *BlockNode, st *blockRichState, 
 	}
 	a, z := st.doc.Selection()
 
-	// 1. Inside listItem / taskItem: lift out of nested sublist, or unwrap to paragraph if top-level list.
-	if loc.Parent != nil && (loc.Parent.Type == "listItem" || loc.Parent.Type == "taskItem") {
+	// 1. Primary paragraph (loc.Index == 0) inside listItem / taskItem:
+	// lift out of nested sublist, or unwrap to paragraph if top-level list.
+	if loc.Parent != nil && (loc.Parent.Type == "listItem" || loc.Parent.Type == "taskItem") && loc.Index == 0 {
 		curItem := loc.Parent
 		itemLoc, okItem := e.doc.FindBlock(curItem.ID)
 		if okItem && itemLoc.List != nil && itemLoc.Parent != nil {
@@ -5233,8 +5544,8 @@ func (e *BlockEditor) handleShiftTabOutdent(blk *BlockNode, st *blockRichState, 
 		return true
 	}
 
-	// 2. Direct child of toggleHeadingContent / toggleBlockContent (or nested toggle inside it):
-	// lift out to become the next sibling right after the parent toggle!
+	// 2. Non-primary child of listItem / taskItem, or direct child of toggleHeadingContent / toggleBlockContent
+	// (including nested toggle via summary, or blockquote / callout via first child): lift one level out!
 	liftBlk := blk
 	liftLoc := loc
 	if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") && loc.Parent != nil {
@@ -5242,30 +5553,27 @@ func (e *BlockEditor) handleShiftTabOutdent(blk *BlockNode, st *blockRichState, 
 			liftBlk = loc.Parent
 			liftLoc = pLoc
 		}
+	} else if loc.Index == 0 && loc.Parent != nil && (loc.Parent.Type == "blockquote" || loc.Parent.Type == "callout") {
+		if pLoc, okP := e.doc.FindBlock(loc.Parent.ID); okP && pLoc.List != nil {
+			liftBlk = loc.Parent
+			liftLoc = pLoc
+		}
 	}
-	if liftLoc.Parent != nil && (liftLoc.Parent.Type == "toggleHeadingContent" || liftLoc.Parent.Type == "toggleBlockContent") {
-		if contentLoc, okC := e.doc.FindBlock(liftLoc.Parent.ID); okC && contentLoc.Parent != nil &&
-			(contentLoc.Parent.Type == "toggleBlock" || contentLoc.Parent.Type == "toggleHeading") {
-			toggle := contentLoc.Parent
-			if toggleLoc, okT := e.doc.FindBlock(toggle.ID); okT && toggleLoc.List != nil {
-				before := e.doc.Clone()
-				blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
-				st.syncedVer = st.doc.Version()
-
-				*liftLoc.List = slices.Delete(*liftLoc.List, liftLoc.Index, liftLoc.Index+1)
-				*toggleLoc.List = slices.Insert(*toggleLoc.List, toggleLoc.Index+1, liftBlk)
-
-				st.doc.SetSelection(a, z)
-				e.focusedBlockID = blk.ID
-				e.requestFocusBlockID = blk.ID
-				e.history.Push(before, blk.ID, a, z, "", e.now())
-				if e.find.open {
-					e.recomputeFindMatches()
-				}
-				e.emitChange(props)
-				e.invalidate()
-				return true
+	if liftLoc.Parent != nil {
+		before := e.doc.Clone()
+		blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+		st.syncedVer = st.doc.Version()
+		if e.liftChildOutOfListItem(liftBlk, liftLoc) || e.liftChildOutOfToggle(liftBlk, liftLoc) {
+			st.doc.SetSelection(a, z)
+			e.focusedBlockID = blk.ID
+			e.requestFocusBlockID = blk.ID
+			e.history.Push(before, blk.ID, a, z, "", e.now())
+			if e.find.open {
+				e.recomputeFindMatches()
 			}
+			e.emitChange(props)
+			e.invalidate()
+			return true
 		}
 	}
 
@@ -5829,7 +6137,10 @@ func (e *BlockEditor) toggleChevronTopMargin(blk *BlockNode, summary *BlockNode,
 	font := toggleSummaryFont(blk, isHeading, props)
 	extraA, extraD := e.blockInlineMathExtents(summary)
 	_, centerY := firstLineOpticalMetrics(font, extraA, extraD)
-	const summaryTopPad float32 = 2 // tightVertical=true in renderToggleContainer
+	summaryTopPad := float32(2) // tightVertical=true in renderToggleContainer
+	if props.Compact {
+		summaryTopPad *= 0.5
+	}
 	return max(0, summaryTopPad+centerY-11) // 22×22 trigger centered on centerY
 }
 
@@ -5907,8 +6218,9 @@ func (e *BlockEditor) renderToggleContainer(c *ui.Context, blk *BlockNode, props
 			})
 		})
 
-		design.Disclosure(c, "toggle-body-"+blk.ID, open, func() {
-			if content == nil {
+		hasToggleBody := content != nil && (len(content.Children) > 0 || !props.ReadOnly)
+		design.Disclosure(c, "toggle-body-"+blk.ID, open && hasToggleBody, func() {
+			if !hasToggleBody {
 				return
 			}
 			ui.Column(c).FillWidth().Padding(4, 0, 2, 26).Children(func() {
@@ -6089,9 +6401,9 @@ func (e *BlockEditor) listNestingDepth(listBlk *BlockNode) int {
 func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps, depth int, kind string) {
 	start := blk.AttrInt("start", 1)
 	listDepth := e.listNestingDepth(blk)
-	padY := float32(2)
+	gap := float32(2)
 	if props.Compact {
-		padY = 1
+		gap = 1
 	}
 	showItemGutter := false
 	var gutterLeftOff, gutterSlotW, gutterBridge, gutterGap float32
@@ -6099,7 +6411,7 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 		showItemGutter, gutterLeftOff, gutterSlotW, gutterBridge, gutterGap = e.listItemGutterSpec(blk, depth)
 	}
 
-	col := ui.Column(c).Gap(1)
+	col := ui.Column(c).Gap(gap)
 	col.Children(func() {
 		items := slices.Clone(blk.Children)
 		for idx, item := range items {
@@ -6258,7 +6570,9 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 				savedInner := e.innerHoveredThisFrame
 				e.innerHoveredThisFrame = false
 
-				row := ui.Row(c).AlignItems(ui.Start).Gap(8).Padding(padY, 0, padY, 4)
+				// Zero outer vertical padding so list items match paragraph block height/pitch exactly
+				// and never accumulate extra bottom gap across nested sublists.
+				row := ui.Row(c).AlignItems(ui.Start).Gap(8).Padding(0, 0, 0, 4)
 				e.decorateBlockForComments(row, item, blk, len(blk.Children), design.SurfaceRadiusControl(), itemHovered, props)
 				row.Children(func() {
 					metrics := contracts.MetricsFor(props.Typography)
@@ -6274,7 +6588,10 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 					}
 					extraA, extraD := e.blockInlineMathExtents(firstPara)
 					textBaseline, textCenterY := firstLineOpticalMetrics(bodyFont, extraA, extraD)
-					const itemTextTopPad float32 = 2 // tightVertical=true in renderRichTextBlockWithPad
+					itemTextTopPad := float32(3) // matches normal paragraph topPad in renderRichTextBlockOpts
+					if props.Compact {
+						itemTextTopPad *= 0.5
+					}
 					markerCenterY := itemTextTopPad + textCenterY
 
 					switch kind {
@@ -6331,7 +6648,7 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 						})
 					}
 
-					contentCol := ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2)
+					contentCol := ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(gap)
 					contentCol.Children(func() {
 						if len(item.Children) == 0 {
 							item.Children = []*BlockNode{NewParagraphBlock("")}
@@ -6343,15 +6660,19 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 							markerDelta = 12 + design.GeoOf().Checkbox
 						}
 						e.withNarrowedWidth(markerDelta, func() {
-							for cIdx, child := range item.Children {
+							children := slices.Clone(item.Children)
+							for cIdx, child := range children {
 								if child == nil {
 									continue
 								}
-								c.Key(child.ID)
 								if cIdx == 0 && child.Type == "paragraph" {
-									e.renderRichTextBlockWithPad(c, child, props, "", 0, checked, true)
-								} else {
+									c.Key(child.ID)
+									e.renderRichTextBlock(c, child, props, "", 0, checked)
+								} else if isFlatListContainer(child.Type) {
+									c.Key(child.ID)
 									e.renderBlockContent(c, child, props, depth+1)
+								} else {
+									e.renderBlockItem(c, item, &item.Children, cIdx, child, props, depth+1)
 								}
 							}
 						})
@@ -6368,7 +6689,7 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 						item,
 						props,
 						gutterLeftOff,
-						padY,
+						handleTopMargin(item, props.Compact),
 						gutterSlotW,
 						gutterBridge,
 						gutterGap,
@@ -7320,6 +7641,7 @@ func (e *BlockEditor) renderCodeLangPopoverOverlay(c *ui.Context, props contract
 				return true
 			})
 		}
+		e.rememberCodeLanguage(chosen.Value)
 		e.focusBlockWithCaret(blk, false)
 	}
 
@@ -8498,11 +8820,17 @@ func (e *BlockEditor) renderHTMLBlock(c *ui.Context, blk *BlockNode, props contr
 	}
 	slotKey := e.instanceID + ":" + e.noteID + ":" + blk.ID
 
+	// Reserve a constant 1pt outer border (transparent at rest, brand accent only when keyboard-selected)
+	// so hover and selection cause 0pt layout jitter and rest state has zero extra chrome.
+	// Do not force a rounded .Clip() onto transparent HTML WebViews: self-styled HTML cards with a
+	// smaller CSS border-radius than SurfaceRadiusCard() (e.g. 8-12px vs 16pt in Apple Glass) would
+	// otherwise have all four corner border arcs sliced off while their straight edges stay visible.
+	// The native fallback card and pre-ready loading box supply their own Radius, and the WebView
+	// viewport + ancestor ui.Scroll already constrain bounds.
 	frame := ui.Box(c).Key("html-blk-"+blk.ID).
 		FillWidth().
 		Radius(design.SurfaceRadiusCard()).
 		Border(1, borderCol).
-		Clip().
 		Transition(design.WithMotion(c, design.TransitionColors()))
 	hovered := frame.Hovered()
 	frame.Children(func() {

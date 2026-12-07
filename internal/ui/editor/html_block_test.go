@@ -282,6 +282,174 @@ func TestHTMLBlockRetinaVisualArtifacts(t *testing.T) {
 	}
 }
 
+func TestHTMLBlockPreservesSmallerInnerCornerBorders(t *testing.T) {
+	prevSurface := theme.Surface()
+	theme.SetSurface(theme.SurfaceGlass) // SurfaceRadiusCard() == 16pt
+	defer theme.SetSurface(prevSurface)
+	htmlBlk := NewHTMLBlock(`<div style="border:1px solid #2563eb;border-radius:8px">Card</div>`)
+	rawJSON := EncodeDocument(&DocumentAST{Blocks: []*BlockNode{htmlBlk}})
+
+	var innerBounds ui.Rect
+	ed := New(contracts.BlockEditorDeps{
+		RenderHTMLBlock: func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool {
+			card := ui.Box(c).Key("mock-wv-card-" + slotKey).
+				FillWidth().
+				Height(120).
+				Background(ui.Hex("#ffffff")).
+				Radius(8).
+				Border(1.5, ui.Hex("#2563eb"))
+			innerBounds = card.Bounds()
+			return true
+		},
+	})
+	ed.SetDocument("note_html_corner", rawJSON)
+
+	props := contracts.BlockEditorProps{
+		NoteID:     "note_html_corner",
+		PaperWidth: contracts.WidthStandard,
+	}
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		theme.WithDark(false, func() {
+			c.Root().Background(ui.Hex("#f6f7fb"))
+			ed.Render(c, props)
+		})
+	}, 900, 300, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	tt.SetScale(2.0)
+	tt.Frame()
+	tt.Frame()
+
+	img := tt.Image()
+	if img == nil || innerBounds.W <= 0 || innerBounds.H <= 0 {
+		t.Fatalf("expected non-empty rendered image and card bounds, got bounds=%+v", innerBounds)
+	}
+
+	// For a radius-8pt card at 2x scale (16px radius), the corner arc crosses the diagonal at
+	// d = r * (1 - sqrt(2)/2) ≈ 4.7px from the corner (whereas a 15pt/30px clip would chop up to 8.8px).
+	const scale = 2.0
+	hasBlueNear := func(cx, cy int) bool {
+		for dy := -2; dy <= 2; dy++ {
+			for dx := -2; dx <= 2; dx++ {
+				r, g, b, _ := img.At(cx+dx, cy+dy).RGBA()
+				// Strong blue channel relative to red indicates intact #2563eb border stroke.
+				if int(b>>8)-int(r>>8) > 60 && int(g>>8) < 220 {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	left := int(math.Round(float64(innerBounds.X * scale)))
+	right := int(math.Round(float64((innerBounds.X + innerBounds.W) * scale))) - 1
+	top := int(math.Round(float64(innerBounds.Y * scale)))
+	bottom := int(math.Round(float64((innerBounds.Y + innerBounds.H) * scale))) - 1
+	const diagOff = 5 // ~4.7px diagonal intersection for 8pt radius at 2x scale
+
+	corners := []struct {
+		name string
+		x, y int
+	}{
+		{"top-left", left + diagOff, top + diagOff},
+		{"top-right", right - diagOff, top + diagOff},
+		{"bottom-left", left + diagOff, bottom - diagOff},
+		{"bottom-right", right - diagOff, bottom - diagOff},
+	}
+	for _, corner := range corners {
+		if !hasBlueNear(corner.x, corner.y) {
+			t.Fatalf("htmlBlock clipped %s corner border arc near (%d,%d); bounds=%+v", corner.name, corner.x, corner.y, innerBounds)
+		}
+	}
+}
+
+func TestInlineCodeSelectionShowsThroughTranslucentChip(t *testing.T) {
+	// Ensure CodeChip stays translucent in both light and dark modes so underlying text selection
+	// (painted before span backgrounds in mygo/ui/richtext) shines through inline code pills.
+	theme.WithDark(false, func() {
+		if c := theme.CodeChip(); c.A == 0 || c.A >= 64 {
+			t.Fatalf("expected translucent light CodeChip alpha in (0,64), got %+v", c)
+		}
+	})
+	theme.WithDark(true, func() {
+		if c := theme.CodeChip(); c.A == 0 || c.A >= 64 {
+			t.Fatalf("expected translucent dark CodeChip alpha in (0,64), got %+v", c)
+		}
+	})
+
+	md := "保留 `IsPersonAccount = true` 且继续处理\n\n仅选中代码 `IsPersonAccount = true` 对比"
+	raw := tiptap.MarkdownToDocBytes(md)
+
+	for _, tc := range []struct {
+		name string
+		dark bool
+		file string
+	}{
+		{"light", false, "fix_inline_code_sel_light.png"},
+		{"dark", true, "fix_inline_code_sel_dark.png"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ed := New(contracts.BlockEditorDeps{})
+			ed.SetDocument("note_code_sel_"+tc.name, raw)
+			blk := ed.doc.Blocks[1]
+			st := ed.getOrSyncRichState(blk)
+			// Select "IsPersonAccount = true" inside paragraph 2 ("仅选中代码 " = 6 runes).
+			st.doc.SetSelection(6, 6+len("IsPersonAccount = true"))
+			ed.focusedBlockID = blk.ID
+			ed.requestFocusBlockID = blk.ID
+
+			props := contracts.BlockEditorProps{
+				NoteID:     "note_code_sel_" + tc.name,
+				PaperWidth: contracts.WidthStandard,
+			}
+			tt := ui.NewTesterWith(func(c *ui.Context) {
+				theme.WithDark(tc.dark, func() {
+					c.Root().Background(theme.BgBody())
+					ed.Render(c, props)
+				})
+			}, 760, 220, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+			tt.SetScale(2.0)
+			tt.Frame()
+			tt.Frame()
+			tt.Frame()
+
+			img := tt.Image()
+			if img == nil {
+				t.Fatal("expected non-nil rendered image")
+			}
+
+			if outDir := strings.TrimSpace(os.Getenv("MOTE_CODE_SEL_VERIFY_DIR")); outDir != "" {
+				_ = os.MkdirAll(outDir, 0o755)
+				if f, err := os.Create(filepath.Join(outDir, tc.file)); err == nil {
+					_ = png.Encode(f, img)
+					_ = f.Close()
+				}
+			}
+
+			// Sample inside the vertical center of the second paragraph's selected inline code band.
+			// With translucent CodeChip over blue Selection, there must be many pixels with strong B-R tint
+			// right along the mid-glyph height (not only thin strips above/below an opaque gray chip).
+			blueMidPixels := 0
+			b := img.Bounds()
+			for y := b.Min.Y; y < b.Max.Y; y++ {
+				rowBlue := 0
+				for x := b.Min.X; x < b.Max.X; x++ {
+					px := img.RGBAAt(x, y)
+					if int(px.B)-int(px.R) >= 18 {
+						rowBlue++
+					}
+				}
+				if rowBlue >= 120 {
+					blueMidPixels++
+				}
+			}
+			// At 2x scale, an inline code font line (~15pt * 1.6 = 24pt = 48px) must show blue across
+			// most of its vertical height (including through the chip body), not just ~8px top/bottom strips.
+			if blueMidPixels < 26 {
+				t.Fatalf("%s: expected selection blue visible through inline code pill across >=26 scanlines, got %d", tc.name, blueMidPixels)
+			}
+		})
+	}
+}
+
 func makeBenchEditorDoc(htmlCount int) []byte {
 	blocks := make([]*BlockNode, 0, 20+htmlCount)
 	blocks = append(blocks, NewHeadingBlock(1, "Performance Benchmark Note"))

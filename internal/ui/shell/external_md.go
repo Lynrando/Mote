@@ -1132,9 +1132,8 @@ func (s *ExternalMDSession) prepareImportPayload(ctx context.Context) preparedEx
 		importDocJSON = stripLeadingH1IfHasBody(importDocJSON)
 	}
 
-	// 4. Merge frontmatter tags and inline #tags from the document body.
-	inlineTags := noteops.ExtractInlineTags(tiptap.DocToMarkdown(importDocJSON))
-	mergedTags := noteops.MergeTagLists(fm.Tags, inlineTags)
+	// 4. Import explicit YAML frontmatter tags (body #tokens remain literal text).
+	mergedTags := noteops.MergeTagLists(fm.Tags)
 
 	return preparedExternalImport{
 		rawDocJSON:    append(json.RawMessage(nil), docJSON...),

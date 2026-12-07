@@ -20,6 +20,7 @@ import (
 	"github.com/Lynrando/Mote/internal/ui/contracts"
 	"github.com/Lynrando/Mote/internal/ui/renderers"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/tiptap"
 )
 
 // AttachmentAction selects how a host should open or reveal a document attachment block.
@@ -136,7 +137,8 @@ type BlockEditor struct {
 	codeLangLastHovered   int
 	codeLangScrollToSel   bool
 	codeLangAnchorRect    ui.Rect
-	tableMenuID         string
+	lastCodeLanguage      string
+	tableMenuID           string
 	tableMenuKind       tableMenuKind
 	tableMenuRow        int
 	tableMenuCol        int
@@ -263,6 +265,7 @@ type BlockEditor struct {
 	frameOpenCommentSet    map[string]bool
 	frameOpenCommentOwned  map[string]bool
 	frameCommentMarkBlocks map[string]string
+	frameDocBlockIDs       map[string]bool
 	frameBlockCommentMap   map[string][]model.CommentThread
 	frameRTThemeNormal     *richtext.Theme
 	frameRTThemeTodoDone   *richtext.Theme
@@ -305,6 +308,31 @@ func New(deps contracts.BlockEditorDeps) *BlockEditor {
 func Factory() contracts.BlockEditorFactory {
 	return func(deps contracts.BlockEditorDeps) contracts.BlockEditorHandle {
 		return New(deps)
+	}
+}
+
+func (e *BlockEditor) preferredCodeLanguage() string {
+	raw := e.lastCodeLanguage
+	if e.deps.GetLastCodeLanguage != nil {
+		if hostLang := strings.TrimSpace(e.deps.GetLastCodeLanguage()); hostLang != "" {
+			raw = hostLang
+		}
+	}
+	norm := tiptap.NormalizeCodeLanguage(raw)
+	if norm == "" || norm == "mermaid" {
+		return "plaintext"
+	}
+	return norm
+}
+
+func (e *BlockEditor) rememberCodeLanguage(lang string) {
+	norm := tiptap.NormalizeCodeLanguage(lang)
+	if norm == "" || norm == "mermaid" {
+		return
+	}
+	e.lastCodeLanguage = norm
+	if e.deps.OnCodeLanguageUsed != nil {
+		e.deps.OnCodeLanguageUsed(norm)
 	}
 }
 

@@ -519,6 +519,7 @@ func (a *App) persistPendingNote(noteID string) {
 		a.ToastError("Autosave failed", err.Error())
 		return
 	}
+	a.reloadNoteComments(noteID)
 	a.st.RefreshAsync()
 	a.st.Invalidate()
 }
@@ -601,6 +602,7 @@ func (a *App) flushActiveNote() error {
 		a.st.Invalidate()
 		return err
 	}
+	a.reloadNoteComments(noteID)
 	return nil
 }
 
@@ -645,7 +647,7 @@ func (a *App) renderNoteView(
 		return
 	}
 
-	pageWidth := state.NormalizePageWidth(prefs.PageWidth)
+	pageWidth := prefs.PageWidthForNote(note.ID)
 	colMaxW := NoteColumnMaxWidth(pageWidth)
 	fullWidth := colMaxW <= 0
 

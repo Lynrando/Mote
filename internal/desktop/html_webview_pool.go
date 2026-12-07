@@ -793,7 +793,7 @@ func renderLiveHTMLSlot(c *ui.Context, slotKey string, wv *mygo.WebView, h float
 	// Keep the outer wrapper mounted permanently so ui.WebView is never reparented when ready flips.
 	wrap := ui.Box(c).Key("html-wv-wrap-" + slotKey).FillWidth().Height(h)
 	if !ready {
-		wrap.Background(design.ColorCard())
+		wrap.Background(design.ColorCard()).Radius(design.SurfaceRadiusCard())
 	}
 	wrap.Children(func() {
 		if !ready && fallbackBmp != nil {

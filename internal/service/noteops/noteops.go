@@ -964,17 +964,11 @@ func (ws *workspaceSnapshot) buildTags() []TagInfo {
 
 func (ws *workspaceSnapshot) buildTagsWithVisibility(vis VisibilityFilter) []TagInfo {
 	counts := make(map[string]int)
-	hiddenCounts := make(map[string]int)
 	for _, n := range ws.notes {
 		if n.DeletedAt != nil {
 			continue
 		}
 		effHidden := ws.isNoteEffectiveHidden(n)
-		if effHidden {
-			for _, id := range ws.noteTagIDs(n.ID) {
-				hiddenCounts[id]++
-			}
-		}
 		if !vis.Matches(effHidden) {
 			continue
 		}
@@ -987,10 +981,9 @@ func (ws *workspaceSnapshot) buildTagsWithVisibility(vis VisibilityFilter) []Tag
 	for id, opt := range ws.tagOptions {
 		seen[id] = struct{}{}
 		c := counts[id]
-		if vis == VisibilityExcludeHidden && c == 0 && hiddenCounts[id] > 0 {
-			continue
-		}
-		if vis == VisibilityOnlyHidden && c == 0 {
+		// Omit unused 0-count tag options (including hidden-only tags when excluded);
+		// option colors remain stored in SysPropTagsID config_json for Trash restore / Undo.
+		if c == 0 {
 			continue
 		}
 		tags = append(tags, TagInfo{
@@ -1004,7 +997,7 @@ func (ws *workspaceSnapshot) buildTagsWithVisibility(vis VisibilityFilter) []Tag
 		if _, ok := seen[id]; ok {
 			continue
 		}
-		if vis == VisibilityOnlyHidden && c == 0 {
+		if c == 0 {
 			continue
 		}
 		tags = append(tags, TagInfo{
@@ -1805,7 +1798,7 @@ func (s *Service) RenameTag(ctx context.Context, oldTag, newTag string) (*Rename
 
 // --- Write Operations: Notes ---
 
-// CreateNote creates a new note with native Tiptap JSON content, automatic inline #tag extraction,
+// CreateNote creates a new note with native Tiptap JSON content, explicit tag assignment,
 // mutual-exclusion placement validation, and SSE broadcast.
 func (s *Service) CreateNote(ctx context.Context, in CreateNoteInput) (*NoteDetail, error) {
 	ws, err := s.loadWorkspace(ctx)
@@ -1869,8 +1862,7 @@ func (s *Service) CreateNote(ctx context.Context, in CreateNoteInput) (*NoteDeta
 	docJSON = resolvedDoc
 
 	plainText, excerpt, coverBlobHash, _ := tiptap.ExtractProjection(docJSON)
-	inlineTags := ExtractInlineTags(in.Content)
-	mergedTags := MergeTagLists(in.Tags, inlineTags)
+	mergedTags := MergeTagLists(in.Tags)
 
 	err = s.store.WithTx(ctx, func(tx db.Tx) error {
 		if databaseID != nil && *databaseID == model.SysDefaultDatabaseID {
@@ -1968,7 +1960,6 @@ func (s *Service) UpdateNote(ctx context.Context, idOrPrefix string, in UpdateNo
 			updated.HiddenAt = nil
 		}
 	}
-	var inlineTags []string
 	if in.ContentJSON != nil {
 		norm, err := tiptap.NormalizeDocJSON(*in.ContentJSON)
 		if err != nil {
@@ -1986,7 +1977,6 @@ func (s *Service) UpdateNote(ctx context.Context, idOrPrefix string, in UpdateNo
 		updated.PlainText = plainText
 		updated.Excerpt = excerpt
 		updated.CoverBlobHash = coverHash
-		inlineTags = ExtractInlineTags(*in.Content)
 	}
 	if in.PlainText != nil {
 		updated.PlainText = *in.PlainText
@@ -2091,6 +2081,8 @@ func (s *Service) UpdateNote(ctx context.Context, idOrPrefix string, in UpdateNo
 		}
 	}
 
+	contentChanged := in.ContentJSON != nil || in.Content != nil
+	var commentRec commentReconcileResult
 	err = s.store.WithTx(ctx, func(tx db.Tx) error {
 		if ensureDefaultDB {
 			if err := ensureDefaultDatabaseTx(ctx, tx, nowMs, EnableDatabaseInput{}); err != nil {
@@ -2100,26 +2092,31 @@ func (s *Service) UpdateNote(ctx context.Context, idOrPrefix string, in UpdateNo
 		if err := s.maybeSnapshotRevisionTx(ctx, tx, *existing, updated, nowMs); err != nil {
 			return err
 		}
+		if in.ContentJSON == nil && in.Content != nil {
+			reanchored := reanchorInlineCommentsForMarkdownDoc(ctx, tx, updated.ID, existing.ContentJSON, updated.ContentJSON, "")
+			updated.ContentJSON = json.RawMessage(reanchored)
+		}
 		if err := tx.UpsertNote(ctx, updated); err != nil {
 			return err
 		}
 		if err := tx.ReplaceNoteLinks(ctx, updated.ID, noteLinks); err != nil {
 			return err
 		}
+		if contentChanged {
+			rec, recErr := reconcileDocumentCommentsTx(ctx, tx, updated.ID, existing.ContentJSON, updated.ContentJSON, nowMs)
+			if recErr != nil {
+				return recErr
+			}
+			commentRec = rec
+		}
 
 		if in.Tags != nil {
 			if err := setNoteTagsTx(ctx, tx, updated.ID, *in.Tags, nowMs); err != nil {
 				return err
 			}
-		} else {
-			addTags := in.AddTags
-			if len(inlineTags) > 0 {
-				addTags = MergeTagLists(addTags, inlineTags)
-			}
-			if len(addTags) > 0 || len(in.RemoveTags) > 0 {
-				if err := mutateNoteTagsTx(ctx, tx, updated.ID, addTags, in.RemoveTags, nowMs); err != nil {
-					return err
-				}
+		} else if len(in.AddTags) > 0 || len(in.RemoveTags) > 0 {
+			if err := mutateNoteTagsTx(ctx, tx, updated.ID, in.AddTags, in.RemoveTags, nowMs); err != nil {
+				return err
 			}
 		}
 
@@ -2142,11 +2139,14 @@ func (s *Service) UpdateNote(ctx context.Context, idOrPrefix string, in UpdateNo
 	}
 
 	s.publish("note", updated.ID, "upsert")
+	if commentRec.changed() {
+		s.publish("comment", updated.ID, commentRec.eventAction())
+	}
 	return s.GetNote(ctx, updated.ID)
 }
 
 // AppendNote losslessly appends Markdown/plain-text blocks to an existing note's Tiptap JSON,
-// revives it if soft-deleted, extracts inline #tags, and updates projections.
+// revives it if soft-deleted, and updates projections.
 func (s *Service) AppendNote(ctx context.Context, idOrPrefix, content string) (*NoteDetail, error) {
 	if strings.TrimSpace(content) == "" {
 		return nil, &BadRequestError{Message: "append content cannot be empty"}
@@ -2172,7 +2172,6 @@ func (s *Service) AppendNote(ctx context.Context, idOrPrefix, content string) (*
 	newDoc = resolvedDoc
 
 	plainText, excerpt, coverHash, _ := tiptap.ExtractProjection(newDoc)
-	inlineTags := ExtractInlineTags(content)
 
 	updated := *existing
 	updated.ContentJSON = json.RawMessage(newDoc)
@@ -2191,11 +2190,6 @@ func (s *Service) AppendNote(ctx context.Context, idOrPrefix, content string) (*
 		}
 		if err := tx.ReplaceNoteLinks(ctx, updated.ID, noteLinks); err != nil {
 			return err
-		}
-		if len(inlineTags) > 0 {
-			if err := mutateNoteTagsTx(ctx, tx, updated.ID, inlineTags, nil, nowMs); err != nil {
-				return err
-			}
 		}
 		return nil
 	})

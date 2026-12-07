@@ -11,6 +11,7 @@ import (
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -328,4 +329,171 @@ func TestAuditUXRetinaVerify(t *testing.T) {
 
 	fx.app.SetThemeMode(contracts.ThemeLight)
 	fx.app.SetSurfaceMaterial(theme.SurfaceGlass)
+}
+
+func TestEmptySidebarFolderExpandZeroHeightJitterAndZeroCountTagGuards(t *testing.T) {
+	ctx := context.Background()
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+
+	emptyDir, err := fx.ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "Empty Dir"})
+	if err != nil {
+		t.Fatalf("CreateFolder Empty Dir: %v", err)
+	}
+	siblingDir, err := fx.ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "Sibling Dir"})
+	if err != nil {
+		t.Fatalf("CreateFolder Sibling Dir: %v", err)
+	}
+	childNote, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:    "Child Inside Sibling",
+		FolderID: &siblingDir.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateNote child: %v", err)
+	}
+	if err := fx.st.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	findRow := func(tt *ui.Tester, name string) ui.Rect {
+		for _, n := range tt.AccessAll() {
+			if n.Role == ui.RoleListItem && n.Name == name && n.Bounds.H > 0 {
+				return n.Bounds
+			}
+		}
+		t.Fatalf("sidebar row %q not found", name)
+		return ui.Rect{}
+	}
+
+	presets := []struct {
+		name    string
+		surface theme.SurfacePreset
+		mode    contracts.ThemeMode
+		reduce  bool
+	}{
+		{"GlassLight_Instant", theme.SurfaceGlass, contracts.ThemeLight, true},
+		{"GlassDark_Instant", theme.SurfaceGlass, contracts.ThemeDark, true},
+		{"MinimalLight_Instant", theme.SurfaceMinimal, contracts.ThemeLight, true},
+		{"MinimalDark_Animated", theme.SurfaceMinimal, contracts.ThemeDark, false},
+	}
+
+	for _, p := range presets {
+		t.Run(p.name, func(t *testing.T) {
+			fx.app.folderOpen[emptyDir.ID] = false
+			fx.app.folderOpen[siblingDir.ID] = false
+			fx.app.OpenHome()
+			fx.app.SetSurfaceMaterial(p.surface)
+			fx.app.SetThemeMode(p.mode)
+
+			tt := ui.NewTesterWith(fx.app.MainView, 1280, 760, ui.TesterOptions{
+				Preferences: ui.Preferences{ReduceMotion: p.reduce},
+			})
+			tt.SetTitleBar(ui.TitleBar{Height: 54, Left: 78, Bottom: 43})
+			tt.SetScale(2.0)
+			tt.Frame()
+			tt.Frame()
+
+			beforeEmpty := findRow(tt, "Empty Dir")
+			beforeSibling := findRow(tt, "Sibling Dir")
+
+			// 1. Click chevron on Empty Dir without even switching route -> 0.0pt shift.
+			tt.ClickAt(beforeEmpty.X+14, beforeEmpty.Y+beforeEmpty.H*0.5)
+			for step := 0; step < 5; step++ {
+				tt.Frame()
+				gotEmpty := findRow(tt, "Empty Dir")
+				gotSibling := findRow(tt, "Sibling Dir")
+				if gotEmpty.Y != beforeEmpty.Y || gotEmpty.H != beforeEmpty.H {
+					t.Fatalf("chevron frame %d: Empty Dir jumped: before=%+v after=%+v", step, beforeEmpty, gotEmpty)
+				}
+				if gotSibling.Y != beforeSibling.Y || gotSibling.H != beforeSibling.H {
+					t.Fatalf("chevron frame %d: Sibling Dir shifted on empty folder chevron expand: before=%+v after=%+v", step, beforeSibling, gotSibling)
+				}
+			}
+			if !fx.app.folderOpen[emptyDir.ID] {
+				t.Fatal("expected folderOpen[emptyDir.ID] true after chevron click")
+			}
+
+			// Collapse via chevron and open via folder row click (NavFolder + active pill + expand).
+			tt.ClickAt(beforeEmpty.X+14, beforeEmpty.Y+beforeEmpty.H*0.5)
+			tt.Frame()
+			tt.Frame()
+
+			tt.ClickAt(beforeEmpty.X+beforeEmpty.W*0.5, beforeEmpty.Y+beforeEmpty.H*0.5)
+			for step := 0; step < 6; step++ {
+				tt.Frame()
+				gotEmpty := findRow(tt, "Empty Dir")
+				gotSibling := findRow(tt, "Sibling Dir")
+				if gotEmpty.Y != beforeEmpty.Y || gotEmpty.H != beforeEmpty.H {
+					t.Fatalf("row open frame %d: Empty Dir jumped: before=%+v after=%+v", step, beforeEmpty, gotEmpty)
+				}
+				if gotSibling.Y != beforeSibling.Y || gotSibling.H != beforeSibling.H {
+					t.Fatalf("row open frame %d: Sibling Dir shifted when opening empty folder: before=%+v after=%+v", step, beforeSibling, gotSibling)
+				}
+			}
+			if !fx.app.folderOpen[emptyDir.ID] {
+				t.Fatal("expected folderOpen[emptyDir.ID] true after opening Empty Dir")
+			}
+
+			if outDir := strings.TrimSpace(os.Getenv("MOTE_EMPTY_FOLDER_VERIFY_DIR")); outDir != "" {
+				if p.name == "GlassLight_Instant" {
+					saveRetinaPNG(t, outDir, "fix_empty_folder_light.png", tt.Image())
+				} else if p.name == "GlassDark_Instant" {
+					saveRetinaPNG(t, outDir, "fix_empty_folder_dark.png", tt.Image())
+				}
+			}
+
+			// Click active row again to collapse -> still exact 0.0pt shift.
+			tt.ClickAt(beforeEmpty.X+beforeEmpty.W*0.5, beforeEmpty.Y+beforeEmpty.H*0.5)
+			for step := 0; step < 6; step++ {
+				tt.Frame()
+				gotSibling := findRow(tt, "Sibling Dir")
+				if gotSibling.Y != beforeSibling.Y || gotSibling.H != beforeSibling.H {
+					t.Fatalf("row collapse frame %d: Sibling Dir shifted when collapsing empty folder: before=%+v after=%+v", step, beforeSibling, gotSibling)
+				}
+			}
+		})
+	}
+
+	// Non-empty folder still expands normally, then becomes 0pt again once emptied.
+	fx.app.SetThemeMode(contracts.ThemeLight)
+	fx.app.SetSurfaceMaterial(theme.SurfaceGlass)
+	fx.app.folderOpen[siblingDir.ID] = true
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 760, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+	tt.Frame()
+	_ = findRow(tt, "Child Inside Sibling")
+
+	if _, err := fx.ops.DeleteNote(ctx, childNote.ID, false); err != nil {
+		t.Fatalf("DeleteNote child: %v", err)
+	}
+	if err := fx.st.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh after delete: %v", err)
+	}
+	fx.app.folderOpen[siblingDir.ID] = false
+	tt.Frame()
+	tt.Frame()
+	sibClosed := findRow(tt, "Sibling Dir")
+	fx.app.folderOpen[siblingDir.ID] = true
+	tt.Frame()
+	tt.Frame()
+	sibOpenEmpty := findRow(tt, "Sibling Dir")
+	if sibOpenEmpty.Y != sibClosed.Y || sibOpenEmpty.H != sibClosed.H {
+		t.Fatalf("emptied Sibling Dir shifted: closed=%+v open=%+v", sibClosed, sibOpenEmpty)
+	}
+
+	// Quick Note tag suggestions must ignore 0-count orphaned tag entries.
+	fakeSnap := state.WorkspaceSnapshot{
+		Tags: []noteops.TagInfo{
+			{ID: "tag_dead", Label: "ffffff", Count: 0},
+			{ID: "tag_live", Label: "frontend", Count: 2},
+		},
+	}
+	fx.app.qnTagDraft = "f"
+	fx.app.qnTags = nil
+	sugs := fx.app.quickNoteTagSuggestions(fakeSnap)
+	if len(sugs) != 1 || sugs[0] != "frontend" {
+		t.Fatalf("expected only active tag [frontend] from quickNoteTagSuggestions, got %v", sugs)
+	}
 }

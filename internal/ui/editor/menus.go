@@ -584,6 +584,7 @@ func (e *BlockEditor) executeSlashCommand(c *ui.Context, cmd SlashCommandItem, p
 						cs := e.getOrSyncCodeState(targetLoc.Block, props.ReadOnly)
 						cs.mermaidMode = 0
 					} else if targetLoc.Block.Type == "codeBlock" {
+						targetLoc.Block.SetAttr("language", e.preferredCodeLanguage())
 						e.getOrSyncCodeState(targetLoc.Block, props.ReadOnly)
 					} else if isInlineBearingBlock(targetLoc.Block.Type) {
 						e.rebuildRichStateFromAST(targetLoc.Block, startRune)
@@ -2237,14 +2238,28 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 								OnClick(func() {
 									e.toolbarDropdown = tbDropNone
 									before := e.doc.Clone()
+									prevLang := ""
+									if turnTarget != nil && turnTarget.Type == "codeBlock" {
+										if nl := tiptap.NormalizeCodeLanguage(turnTarget.AttrString("language")); nl != "mermaid" {
+											prevLang = nl
+										}
+									}
 									nextID, ok := e.doc.ConvertBlock(convertTargetID, kind)
 									if ok {
 										delete(e.richStates, blk.ID)
 										delete(e.richStates, nextID)
-										if targetLoc, found := e.doc.FindBlock(nextID); found && isInlineBearingBlock(targetLoc.Block.Type) {
-											stNext := e.getOrSyncRichState(targetLoc.Block)
-											n := stNext.doc.Text().Len()
-											stNext.doc.SetSelection(clampInt(a, 0, n), clampInt(z, 0, n))
+										if targetLoc, found := e.doc.FindBlock(nextID); found {
+											if kind == "codeBlock" && targetLoc.Block.Type == "codeBlock" {
+												if prevLang != "" {
+													targetLoc.Block.SetAttr("language", prevLang)
+												} else {
+													targetLoc.Block.SetAttr("language", e.preferredCodeLanguage())
+												}
+											} else if isInlineBearingBlock(targetLoc.Block.Type) {
+												stNext := e.getOrSyncRichState(targetLoc.Block)
+												n := stNext.doc.Text().Len()
+												stNext.doc.SetSelection(clampInt(a, 0, n), clampInt(z, 0, n))
+											}
 										}
 										e.focusedBlockID = nextID
 										e.requestFocusBlockID = nextID

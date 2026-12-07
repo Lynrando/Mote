@@ -11,9 +11,10 @@ import (
 
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/editor"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 // CommentsDrawerW matches Mote's 320pt right-side slide-over drawer width (same as HistoryDrawerW).
@@ -423,19 +424,6 @@ func (a *App) deleteCommentItem(id string) error {
 	return nil
 }
 
-func shellCommentComposerHeight(draft string, baseH, lineH float32, maxLines int, wrapW, fontSize float32) float32 {
-	lines := strings.Count(draft, "\n") + 1
-	if wrapW > 24 && strings.TrimSpace(draft) != "" {
-		if tl := ui.ShapeText(draft, ui.Font{Family: theme.UIFamily(), Size: fontSize}, wrapW); tl != nil {
-			if n := len(tl.Lines()); n > lines {
-				lines = n
-			}
-		}
-	}
-	lines = max(1, min(maxLines, lines))
-	return baseH + float32(lines-1)*lineH
-}
-
 func (a *App) focusCommentThreadInEditor(th model.CommentThread) {
 	a.activeCommentThreadID = th.ID
 	if a.noteEditor != nil && a.activeNoteID == th.NoteID {
@@ -550,9 +538,7 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 					}
 				}
 
-				hasDraft := strings.TrimSpace(a.pageCommentDraft) != ""
-				var focusLeft bool
-				pageComposerH := shellCommentComposerHeight(a.pageCommentDraft, 22, 19, 5, 520, 13.5)
+				var pageRes editor.CommentComposerResult
 				composerRow := ui.Row(c).Key("page-comment-composer-" + noteID).
 					FillWidth().
 					Padding(8, 10).
@@ -560,63 +546,74 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 					Gap(8).
 					AlignItems(ui.End).
 					Transition(design.WithMotion(c, design.TransitionColors()))
+				pageFmtOpen := ui.Local(composerRow, "fmt-open", func() bool { return false })
 				design.ApplyFieldSurface(composerRow, composerRow.Hovered(), composerRow.FocusWithin(), false)
 				composerRow.Children(func() {
 					shellAuthorAvatar(c, "You", 22)
 					ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-						ta := ui.TextAreaBase(c.Key("page-comment-input-"+noteID), &a.pageCommentDraft).
-							FillWidth().
-							Height(pageComposerH).
-							Font(theme.UIFamily()).
-							FontSize(13.5).
-							FixedLineHeight(19).
-							TextColor(design.ColorForeground()).
-							Placeholder("Add a comment…").
-							PlaceholderColor(design.ColorFieldPlaceholder()).
-							CaretColor(theme.Caret()).
-							SelectionColor(theme.Selection()).
-							FocusRing(false).
-							Label("Add a page comment").
-							OnTextKey(func(k ui.TextKey) bool {
-								if k.Key == ui.KeyEscape {
-									k.SetText("")
-									closePageComposer()
-									return true
+						pageRes = editor.RenderCommentRichComposer(c, editor.CommentComposerConfig{
+							Key:          "page-comment-input-" + noteID,
+							Draft:        &a.pageCommentDraft,
+							Label:        "Add a page comment",
+							Placeholder:  "Add a comment…",
+							FontSize:     13.5,
+							LineHeight:   19,
+							MinLines:     1,
+							MaxLines:     6,
+							WrapWidth:    500,
+							AutoFocus:    &a.pageCommentFocus,
+							ClearOnEsc:   true,
+							ShowFmtStrip: *pageFmtOpen,
+							OnSubmit: func() {
+								submitPageComment()
+								if a.pageCommentDraft == "" {
+									*pageFmtOpen = false
 								}
-								if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
-									a.pageCommentDraft = k.Text()
-									submitPageComment()
-									if a.pageCommentDraft == "" {
-										k.SetText("")
-									}
-									return true
-								}
-								return false
-							})
-						design.ApplyScrollbar(ta, 0)
-						if ta.Shortcut(0, ui.KeyEscape) {
-							closePageComposer()
-						}
-						if a.pageCommentFocus {
-							ta.Focus()
-							a.pageCommentFocus = false
-						}
-						if ta.FocusLeft() {
-							focusLeft = true
-						}
+							},
+							OnEscape: func() {
+								*pageFmtOpen = false
+								closePageComposer()
+							},
+							OnInvalidate: a.st.Invalidate,
+						})
 					})
+					hasDraft := strings.TrimSpace(a.pageCommentDraft) != ""
+					design.GhostButton("page-comment-fmt-" + noteID).
+						Size(design.ButtonXs).
+						Width(22).
+						Height(26).
+						Icon("type").
+						Selected(*pageFmtOpen).
+						KeepFocus().
+						Tooltip("Text formatting (⌘B, ⌘I, ⌘E, ⌘K)").
+						OnClick(func() {
+							*pageFmtOpen = !*pageFmtOpen
+							a.st.Invalidate()
+						}).
+						Render(c).
+						Label("Formatting")
 
 					if hasDraft {
 						design.GhostButton("page-comment-cancel-" + noteID).
 							Size(design.ButtonXs).
 							Label("Cancel").
-							OnClick(closePageComposer).
+							OnClick(func() {
+								*pageFmtOpen = false
+								closePageComposer()
+							}).
 							Render(c)
 					}
 
-					shellCommentSubmitBtn(c, "page-comment-submit-"+noteID, hasDraft, submitPageComment)
+					shellCommentSubmitBtn(c, "page-comment-submit-"+noteID, hasDraft, func() {
+						submitPageComment()
+						if a.pageCommentDraft == "" {
+							*pageFmtOpen = false
+						}
+					})
 				})
-					if composerOpen && !hasDraft && (focusLeft || composerRow.PressedOutside()) {
+					hasDraftAfter := strings.TrimSpace(a.pageCommentDraft) != ""
+					if composerOpen && !hasDraftAfter && !pageRes.OverlayOpen && (pageRes.FocusLeft || composerRow.PressedOutside()) {
+						*pageFmtOpen = false
 						closePageComposer()
 					}
 				})
@@ -674,11 +671,10 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 						FontSize(11.5).
 						TextColor(design.ColorMutedForeground())
 				})
-				ui.Text(c, first.Body).
-					Font(theme.UIFamily()).
-					FontSize(13.5).
-					FixedLineHeight(19).
-					TextColor(design.ColorForeground())
+				editor.RenderCommentMarkdown(c, "page-cmsg-md-"+first.ID, first.Body, editor.CommentBodyOptions{
+					FontSize:   13.5,
+					LineHeight: 19,
+				})
 
 				if len(th.Messages) > 1 {
 					ui.Column(c).FillWidth().Padding(4, 0, 0, 10).Gap(4).BorderWidth(0, 0, 0, 1.5).BorderColor(design.ColorBorder()).Children(func() {
@@ -691,13 +687,12 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 									FontSize(12).
 									FontWeight(600).
 									TextColor(design.ColorMutedForeground())
-								ui.Text(c, rep.Body).
-									Grow(1).
-									MinWidth(0).
-									Font(theme.UIFamily()).
-									FontSize(12.5).
-									FixedLineHeight(18).
-									TextColor(design.ColorForeground())
+								ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+									editor.RenderCommentMarkdown(c, "page-crep-md-"+rep.ID, rep.Body, editor.CommentBodyOptions{
+										FontSize:   12.5,
+										LineHeight: 18,
+									})
+								})
 							})
 						}
 					})
@@ -755,9 +750,7 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 					a.pageReplyOpenID = ""
 				}
 			}
-			hasReplyDraft := strings.TrimSpace(a.pageReplyDraft) != ""
-			var replyFocusLeft bool
-			pageReplyH := shellCommentComposerHeight(a.pageReplyDraft, 22, 18, 5, 500, 13)
+			var replyRes editor.CommentComposerResult
 			replyRow := ui.Row(c).Key("page-thread-reply-box-" + th.ID).
 				FillWidth().
 				Padding(6, 4, 2, 30).
@@ -765,50 +758,26 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 				AlignItems(ui.End)
 			replyRow.Children(func() {
 				ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-					ta := ui.TextAreaBase(c.Key("page-thread-reply-input-"+th.ID), &a.pageReplyDraft).
-						FillWidth().
-						Height(pageReplyH).
-						Font(theme.UIFamily()).
-						FontSize(13).
-						FixedLineHeight(18).
-						TextColor(design.ColorForeground()).
-						Placeholder("Reply…").
-						PlaceholderColor(design.ColorPlaceholder()).
-						CaretColor(theme.Caret()).
-						SelectionColor(theme.Selection()).
-						FocusRing(false).
-						Label("Reply").
-						OnTextKey(func(k ui.TextKey) bool {
-							if k.Key == ui.KeyEscape {
-								k.SetText("")
-								closeReply()
-								return true
-							}
-							if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
-								a.pageReplyDraft = k.Text()
-								submitReply()
-								if a.pageReplyDraft == "" {
-									k.SetText("")
-								}
-								return true
-							}
-							return false
-						})
-					design.ApplyScrollbar(ta, 0)
-					if ta.Shortcut(0, ui.KeyEscape) {
-						closeReply()
-					}
-					if a.pageReplyFocus {
-						ta.Focus()
-						a.pageReplyFocus = false
-					}
-					if ta.FocusLeft() {
-						replyFocusLeft = true
-					}
+					replyRes = editor.RenderCommentRichComposer(c, editor.CommentComposerConfig{
+						Key:          "page-thread-reply-input-" + th.ID,
+						Draft:        &a.pageReplyDraft,
+						Label:        "Reply",
+						Placeholder:  "Reply…",
+						FontSize:     13,
+						LineHeight:   18,
+						MinLines:     1,
+						MaxLines:     6,
+						WrapWidth:    500,
+						AutoFocus:    &a.pageReplyFocus,
+						ClearOnEsc:   true,
+						OnSubmit:     submitReply,
+						OnEscape:     closeReply,
+						OnInvalidate: a.st.Invalidate,
+					})
 				})
-				shellCommentSubmitBtn(c, "page-thread-reply-submit-"+th.ID, hasReplyDraft, submitReply)
+				shellCommentSubmitBtn(c, "page-thread-reply-submit-"+th.ID, strings.TrimSpace(a.pageReplyDraft) != "", submitReply)
 			})
-			if replyOpen && !hasReplyDraft && (replyFocusLeft || replyRow.PressedOutside()) {
+			if replyOpen && strings.TrimSpace(a.pageReplyDraft) == "" && !replyRes.OverlayOpen && (replyRes.FocusLeft || replyRow.PressedOutside()) {
 				closeReply()
 			}
 		})
@@ -901,49 +870,65 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 						a.drawerNewCommentDraft = ""
 					}
 				}
-				drawerAddH := shellCommentComposerHeight(a.drawerNewCommentDraft, 22, 18, 5, CommentsDrawerW-64, 13)
-				ui.Row(c).Key("comments-drawer-quick-add").
+				drawerAddRow := ui.Row(c).Key("comments-drawer-quick-add").
 					FillWidth().
 					Padding(10, 12).
-					Gap(8).
+					Gap(6).
 					AlignItems(ui.End).
 					BorderWidth(0, 0, 1, 0).
 					BorderColor(design.ColorBorder()).
-					Shrink(0).
-					Children(func() {
-						ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-							ta := ui.TextAreaBase(c.Key("comments-drawer-add-input"), &a.drawerNewCommentDraft).
-								FillWidth().
-								Height(drawerAddH).
-								Font(theme.UIFamily()).
-								FontSize(13).
-								FixedLineHeight(18).
-								TextColor(design.ColorForeground()).
-								Placeholder("Add a page comment…").
-								PlaceholderColor(design.ColorPlaceholder()).
-								CaretColor(theme.Caret()).
-								SelectionColor(theme.Selection()).
-								FocusRing(false).
-								Label("Add a page comment…").
-								OnTextKey(func(k ui.TextKey) bool {
-									if k.Key == ui.KeyEscape {
-										a.CloseCommentsDrawer()
-										return true
-									}
-									if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
-										a.drawerNewCommentDraft = k.Text()
-										submitDrawerPageComment()
-										if a.drawerNewCommentDraft == "" {
-											k.SetText("")
-										}
-										return true
-									}
-									return false
-								})
-							design.ApplyScrollbar(ta, 0)
+					Shrink(0)
+				drawerAddFmt := ui.Local(drawerAddRow, "fmt-open", func() bool { return false })
+				drawerAddRow.Children(func() {
+					var addRes editor.CommentComposerResult
+					ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+						addRes = editor.RenderCommentRichComposer(c, editor.CommentComposerConfig{
+							Key:          "comments-drawer-add-input",
+							Draft:        &a.drawerNewCommentDraft,
+							Label:        "Add a page comment…",
+							Placeholder:  "Add a page comment…",
+							FontSize:     13,
+							LineHeight:   18,
+							MinLines:     1,
+							MaxLines:     6,
+							WrapWidth:    CommentsDrawerW - 88,
+							ShowFmtStrip: *drawerAddFmt,
+							OnSubmit: func() {
+								submitDrawerPageComment()
+								if a.drawerNewCommentDraft == "" {
+									*drawerAddFmt = false
+								}
+							},
+							OnEscape: func() {
+								*drawerAddFmt = false
+								a.CloseCommentsDrawer()
+							},
+							OnInvalidate: a.st.Invalidate,
 						})
-						shellCommentSubmitBtn(c, "comments-drawer-add-submit", strings.TrimSpace(a.drawerNewCommentDraft) != "", submitDrawerPageComment)
 					})
+					if addRes.Focused || addRes.HasDraft || *drawerAddFmt {
+						design.GhostButton("comments-drawer-add-fmt").
+							Size(design.ButtonXs).
+							Width(22).
+							Height(26).
+							Icon("type").
+							Selected(*drawerAddFmt).
+							KeepFocus().
+							Tooltip("Text formatting (⌘B, ⌘I, ⌘E, ⌘K)").
+							OnClick(func() {
+								*drawerAddFmt = !*drawerAddFmt
+								a.st.Invalidate()
+							}).
+							Render(c).
+							Label("Formatting")
+					}
+					shellCommentSubmitBtn(c, "comments-drawer-add-submit", strings.TrimSpace(a.drawerNewCommentDraft) != "", func() {
+						submitDrawerPageComment()
+						if a.drawerNewCommentDraft == "" {
+							*drawerAddFmt = false
+						}
+					})
+				})
 
 				// 3. Scrollable list of all active comment threads
 				if len(visibleThreads) == 0 {
@@ -1088,58 +1073,44 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) bool
 
 					if a.drawerEditMsgID == m.ID {
 						editBox := ui.Column(c).Key("drawer-msg-edit-box-"+m.ID).FillWidth().Padding(2, 0, 0, 26).Gap(4)
-						var editBlur bool
-						editH := max(float32(40), shellCommentComposerHeight(a.drawerEditMsgDraft, 28, 17, 6, CommentsDrawerW-92, 12.5))
+						var editRes editor.CommentComposerResult
 						editBox.Children(func() {
-							ta := ui.TextAreaBase(c.Key("drawer-msg-edit-ta-"+m.ID), &a.drawerEditMsgDraft).
+							fieldBox := ui.Box(c).Key("drawer-msg-edit-field-"+m.ID).
 								FillWidth().
-								Height(editH).
-								Padding(4, 6).
 								Radius(6).
-								Font(theme.UIFamily()).
-								FontSize(12.5).
-								FixedLineHeight(17).
-								TextColor(design.ColorForeground()).
-								CaretColor(theme.Caret()).
-								SelectionColor(theme.Selection()).
-								FocusRing(false).
-								Transition(design.WithMotion(c, design.TransitionColors())).
-								Label("Edit comment").
-								OnTextKey(func(k ui.TextKey) bool {
-									if k.Key == ui.KeyEscape {
-										k.SetText("")
-										a.drawerEditMsgID = ""
-										a.drawerEditMsgDraft = ""
-										a.st.Invalidate()
-										return true
-									}
-									if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
-										a.drawerEditMsgDraft = k.Text()
+								Transition(design.WithMotion(c, design.TransitionColors()))
+							fieldBox.Children(func() {
+								editRes = editor.RenderCommentRichComposer(c, editor.CommentComposerConfig{
+									Key:          "drawer-msg-edit-ta-" + m.ID,
+									Draft:        &a.drawerEditMsgDraft,
+									Label:        "Edit comment",
+									Placeholder:  "Edit comment…",
+									FontSize:     12.5,
+									LineHeight:   17,
+									MinLines:     2,
+									MaxLines:     6,
+									WrapWidth:    CommentsDrawerW - 92,
+									PadX:         6,
+									PadY:         4,
+									AutoFocus:    &a.drawerEditMsgFocus,
+									ShowFmtStrip: true,
+									OnSubmit: func() {
 										if strings.TrimSpace(a.drawerEditMsgDraft) != "" {
 											if _, err := a.editCommentMessage(m.ID, a.drawerEditMsgDraft); err == nil {
-												k.SetText("")
 												a.drawerEditMsgID = ""
 												a.drawerEditMsgDraft = ""
 											}
 										}
-										return true
-									}
-									return false
+									},
+									OnEscape: func() {
+										a.drawerEditMsgID = ""
+										a.drawerEditMsgDraft = ""
+										a.st.Invalidate()
+									},
+									OnInvalidate: a.st.Invalidate,
 								})
-							design.ApplyFieldSurface(ta, ta.Hovered(), ta.Focused(), false)
-							design.ApplyScrollbar(ta, 0)
-							if ta.Shortcut(0, ui.KeyEscape) {
-								a.drawerEditMsgID = ""
-								a.drawerEditMsgDraft = ""
-								a.st.Invalidate()
-							}
-							if a.drawerEditMsgFocus {
-								ta.Focus()
-								a.drawerEditMsgFocus = false
-							}
-							if ta.FocusLeft() {
-								editBlur = true
-							}
+							})
+							design.ApplyFieldSurface(fieldBox, fieldBox.Hovered(), editRes.Focused, false)
 							canSaveEdit := strings.TrimSpace(a.drawerEditMsgDraft) != ""
 							ui.Row(c).FillWidth().Justify(ui.End).Gap(4).Children(func() {
 								design.GhostButton("drawer-msg-cancel-" + m.ID).Size(design.ButtonXs).Label("Cancel").OnClick(func() {
@@ -1159,14 +1130,14 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) bool
 						})
 						// Preserve modified comment edits on accidental outside click; only auto-dismiss if unchanged.
 						unchanged := strings.TrimSpace(a.drawerEditMsgDraft) == strings.TrimSpace(m.Body)
-						if unchanged && (editBox.PressedOutside() || editBlur) {
+						if unchanged && !editRes.OverlayOpen && (editBox.PressedOutside() || editRes.FocusLeft) {
 							a.drawerEditMsgID = ""
 							a.drawerEditMsgDraft = ""
 							a.st.Invalidate()
 						}
 					} else {
 						bodyBtn := ui.ButtonBase(c.Key("drawer-msg-body-" + m.ID)).
-							Label(truncateRunes(m.Body, 80)).
+							Label(truncateRunes(editor.CommentBodyPlainPreview(m.Body), 80)).
 							FillWidth().
 							Padding(2, 4, 2, 26).
 							Radius(5).
@@ -1179,13 +1150,12 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) bool
 								a.focusCommentThreadInEditor(th)
 							})
 						bodyBtn.Children(func() {
-							ui.Text(c, m.Body).
-								Grow(1).
-								MinWidth(0).
-								Font(theme.UIFamily()).
-								FontSize(13).
-								FixedLineHeight(18).
-								TextColor(design.ColorForeground())
+							ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+								editor.RenderCommentMarkdown(c, "drawer-cmsg-md-"+m.ID, m.Body, editor.CommentBodyOptions{
+									FontSize:   13,
+									LineHeight: 18,
+								})
+							})
 						})
 					}
 				})
@@ -1209,48 +1179,64 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) bool
 					*draftPtr = ""
 				}
 			}
-			replyH := shellCommentComposerHeight(*draftPtr, 20, 17, 5, CommentsDrawerW-86, 12.5)
-			ui.Row(c).Key("drawer-reply-row-" + th.ID).
+			replyRow := ui.Row(c).Key("drawer-reply-row-" + th.ID).
 				FillWidth().
 				Padding(6, 0, 0, 0).
 				Gap(6).
 				AlignItems(ui.End).
 				BorderWidth(0.5, 0, 0, 0).
-				BorderColor(design.ColorBorder()).
-				Children(func() {
-					ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-						ta := ui.TextAreaBase(c.Key("drawer-reply-input-"+th.ID), draftPtr).
-							FillWidth().
-							Height(replyH).
-							Font(theme.UIFamily()).
-							FontSize(12.5).
-							FixedLineHeight(17).
-							TextColor(design.ColorForeground()).
-							Placeholder("Reply…").
-							PlaceholderColor(design.ColorPlaceholder()).
-							CaretColor(theme.Caret()).
-							SelectionColor(theme.Selection()).
-							FocusRing(false).
-							Label("Reply…").
-							OnTextKey(func(k ui.TextKey) bool {
-								if k.Key == ui.KeyEscape {
-									a.CloseCommentsDrawer()
-									return true
-								}
-								if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
-									*draftPtr = k.Text()
-									submitReply()
-									if *draftPtr == "" {
-										k.SetText("")
-									}
-									return true
-								}
-								return false
-							})
-						design.ApplyScrollbar(ta, 0)
+				BorderColor(design.ColorBorder())
+			replyFmt := ui.Local(replyRow, "fmt-open", func() bool { return false })
+			replyRow.Children(func() {
+				var repRes editor.CommentComposerResult
+				ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+					repRes = editor.RenderCommentRichComposer(c, editor.CommentComposerConfig{
+						Key:          "drawer-reply-input-" + th.ID,
+						Draft:        draftPtr,
+						Label:        "Reply…",
+						Placeholder:  "Reply…",
+						FontSize:     12.5,
+						LineHeight:   17,
+						MinLines:     1,
+						MaxLines:     6,
+						WrapWidth:    CommentsDrawerW - 96,
+						ShowFmtStrip: *replyFmt,
+						OnSubmit: func() {
+							submitReply()
+							if *draftPtr == "" {
+								*replyFmt = false
+							}
+						},
+						OnEscape: func() {
+							*replyFmt = false
+							a.CloseCommentsDrawer()
+						},
+						OnInvalidate: a.st.Invalidate,
 					})
-					shellCommentSubmitBtn(c, "drawer-reply-submit-"+th.ID, strings.TrimSpace(*draftPtr) != "", submitReply)
 				})
+				if repRes.Focused || repRes.HasDraft || *replyFmt {
+					design.GhostButton("drawer-reply-fmt-" + th.ID).
+						Size(design.ButtonXs).
+						Width(22).
+						Height(26).
+						Icon("type").
+						Selected(*replyFmt).
+						KeepFocus().
+						Tooltip("Text formatting (⌘B, ⌘I, ⌘E, ⌘K)").
+						OnClick(func() {
+							*replyFmt = !*replyFmt
+							a.st.Invalidate()
+						}).
+						Render(c).
+						Label("Formatting")
+				}
+				shellCommentSubmitBtn(c, "drawer-reply-submit-"+th.ID, strings.TrimSpace(*draftPtr) != "", func() {
+					submitReply()
+					if *draftPtr == "" {
+						*replyFmt = false
+					}
+				})
+			})
 		}
 	})
 	return cardHovered

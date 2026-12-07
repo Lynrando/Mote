@@ -200,6 +200,7 @@ func (s *Service) RestoreNoteRevision(ctx context.Context, idOrPrefix, revID str
 	restored.CoverBlobHash = coverHash
 	restored.UpdatedAt = nowMs
 
+	var commentRec commentReconcileResult
 	err = s.store.WithTx(ctx, func(tx db.Tx) error {
 		// Always snapshot the current state before restoring so the restore can itself be undone.
 		if err := s.recordRevisionTx(ctx, tx, *existing, "before_restore", nowMs); err != nil {
@@ -208,7 +209,15 @@ func (s *Service) RestoreNoteRevision(ctx context.Context, idOrPrefix, revID str
 		if err := tx.UpsertNote(ctx, restored); err != nil {
 			return err
 		}
-		return tx.ReplaceNoteLinks(ctx, restored.ID, noteLinks)
+		if err := tx.ReplaceNoteLinks(ctx, restored.ID, noteLinks); err != nil {
+			return err
+		}
+		rec, recErr := reconcileDocumentCommentsTx(ctx, tx, restored.ID, existing.ContentJSON, restored.ContentJSON, nowMs)
+		if recErr != nil {
+			return recErr
+		}
+		commentRec = rec
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -219,5 +228,8 @@ func (s *Service) RestoreNoteRevision(ctx context.Context, idOrPrefix, revID str
 	}
 
 	s.publish("note", restored.ID, "upsert")
+	if commentRec.changed() {
+		s.publish("comment", restored.ID, commentRec.eventAction())
+	}
 	return s.GetNote(ctx, restored.ID)
 }

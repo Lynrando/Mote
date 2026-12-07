@@ -227,12 +227,12 @@ func (a *App) renderDocMenu(
 			Top(top)
 
 		if a.docMenuSubWidth {
-			a.renderPageWidthSubmenu(c, prefs, left, top)
+			a.renderPageWidthSubmenu(c, prefs, noteID, left, top)
 		}
 	})
 }
 
-func (a *App) renderPageWidthSubmenu(c *ui.Context, prefs state.UIPrefs, menuLeft, menuTop float32) {
+func (a *App) renderPageWidthSubmenu(c *ui.Context, prefs state.UIPrefs, noteID string, menuLeft, menuTop float32) {
 	const subW float32 = 272
 	const subEstH float32 = 114
 	subLeft := menuLeft - subW - 4
@@ -259,7 +259,7 @@ func (a *App) renderPageWidthSubmenu(c *ui.Context, prefs state.UIPrefs, menuLef
 		subTop = design.MenuEdge
 	}
 
-	curWidth := state.NormalizePageWidth(prefs.PageWidth)
+	curWidth := prefs.PageWidthForNote(noteID)
 
 	renderCard := func(id, label, value string, barW float32) {
 		on := curWidth == value
@@ -283,7 +283,7 @@ func (a *App) renderPageWidthSubmenu(c *ui.Context, prefs state.UIPrefs, menuLef
 			FocusRing(false).
 			Cursor(ui.CursorPointer).
 			OnClick(func() {
-				a.SetPageWidth(value)
+				a.SetNotePageWidth(noteID, value)
 			})
 
 		if on {
@@ -324,12 +324,20 @@ func (a *App) renderPageWidthSubmenu(c *ui.Context, prefs state.UIPrefs, menuLef
 		Padded().
 		Width(subW).
 		Render(c, func(c *ui.Context) {
-			ui.Text(c, "Page width").
-				SingleLine().
-				Font(theme.UIFamily()).
-				FontSize(design.TextXS).
-				FixedLineHeight(18).
-				TextColor(design.ColorMutedForeground())
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+				ui.Text(c, "Page width").
+					SingleLine().
+					Font(theme.UIFamily()).
+					FontSize(design.TextXS).
+					FixedLineHeight(18).
+					TextColor(design.ColorMutedForeground())
+				ui.Text(c, "This note").
+					SingleLine().
+					Font(theme.UIFamily()).
+					FontSize(11).
+					FixedLineHeight(18).
+					TextColor(design.ColorMutedForeground())
+			})
 			ui.Row(c).FillWidth().Gap(8).Children(func() {
 				renderCard("pw-standard", "Standard", state.PageWidthStandard, 20)
 				renderCard("pw-wide", "Wide", state.PageWidthWide, 28)

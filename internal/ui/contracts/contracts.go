@@ -267,6 +267,8 @@ type BlockEditorDeps struct {
 	OnDeleteComment          func(id string) error
 	OnActiveCommentChange    func(threadID string)
 	OnEditTags               func()
+	GetLastCodeLanguage      func() string
+	OnCodeLanguageUsed       func(lang string)
 	Invalidate               func()
 }
 

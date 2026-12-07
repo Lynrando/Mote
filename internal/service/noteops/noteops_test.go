@@ -58,8 +58,8 @@ func TestNoteLifecycleInlineTagsAndSearch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateNote: %v", err)
 	}
-	if !created.Pinned || len(created.Tags) != 3 {
-		t.Fatalf("expected pinned + 3 tags, got pinned=%v tags=%v", created.Pinned, created.Tags)
+	if !created.Pinned || len(created.Tags) != 1 || created.Tags[0] != "v2" {
+		t.Fatalf("expected pinned + explicit tag [v2] only, got pinned=%v tags=%v", created.Pinned, created.Tags)
 	}
 	if !strings.Contains(string(created.ContentJSON), `"language":"typescript"`) {
 		t.Fatalf("expected normalized language in content_json: %s", created.ContentJSON)
@@ -79,8 +79,8 @@ func TestNoteLifecycleInlineTagsAndSearch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AppendNote: %v", err)
 	}
-	if !strings.Contains(appended.Markdown, "- [ ] Polish UI") || len(appended.Tags) != 4 {
-		t.Fatalf("unexpected appended note: md=%q tags=%v", appended.Markdown, appended.Tags)
+	if !strings.Contains(appended.Markdown, "- [ ] Polish UI") || len(appended.Tags) != 1 || appended.Tags[0] != "v2" {
+		t.Fatalf("unexpected appended note (inline #calm must not be auto-extracted): md=%q tags=%v", appended.Markdown, appended.Tags)
 	}
 
 	// Search with snippet
@@ -538,9 +538,9 @@ func TestBidirectionalLinksResolutionPriorityBacklinksAndLifecycle(t *testing.T)
 		t.Fatalf("CreateNote workSource: %v", err)
 	}
 
-	// Verify #Storage inside [[design spec#Storage]] did NOT become a tag, while #review did.
-	if len(workSource.Tags) != 1 || workSource.Tags[0] != "review" {
-		t.Fatalf("expected only tag [review] (heading inside wikilink must not become tag), got %v", workSource.Tags)
+	// Verify neither #Storage inside [[design spec#Storage]] nor body #review became an auto-extracted tag.
+	if len(workSource.Tags) != 0 {
+		t.Fatalf("expected no auto-extracted inline tags, got %v", workSource.Tags)
 	}
 	// Verify backfilled targetIds are persisted in content_json.
 	if !strings.Contains(string(workSource.ContentJSON), workSpec.ID) ||
@@ -910,7 +910,8 @@ func TestImportMarkdownAndZipObsidianVault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetNote overview: %v", err)
 	}
-	if overview.Title != "System Overview" || !overview.Pinned || overview.FolderPath != "Engineering" || len(overview.Tags) != 3 {
+	// Only explicit YAML frontmatter tags ([go backend]) are imported; body #imported stays literal.
+	if overview.Title != "System Overview" || !overview.Pinned || overview.FolderPath != "Engineering" || len(overview.Tags) != 2 {
 		t.Fatalf("unexpected imported overview note: %+v", overview)
 	}
 	arch, err := ops.GetNote(ctx, mdRes.NoteIDs[1])

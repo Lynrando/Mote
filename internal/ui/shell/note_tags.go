@@ -307,6 +307,9 @@ func (a *App) renameWorkspaceTagWithUndo(oldTag, newTag string) bool {
 	if !strings.EqualFold(oldClean, newClean) {
 		snap := a.st.Snapshot()
 		for _, ti := range snap.Tags {
+			if ti.Count <= 0 {
+				continue
+			}
 			if strings.EqualFold(strings.TrimSpace(ti.Label), newClean) {
 				a.ToastError("Tag already exists", fmt.Sprintf("#%s already exists. Choose a different name.", strings.TrimSpace(ti.Label)))
 				return false

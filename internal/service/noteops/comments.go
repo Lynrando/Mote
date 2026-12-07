@@ -751,6 +751,291 @@ func isNotFoundErr(err error) bool {
 	return err != nil && strings.Contains(err.Error(), ErrNotFound.Error())
 }
 
+// --- Notion-Style Comment Anchor Reconciliation (Delete / Live Quote Sync / Undo Revival) ---
+
+const anchorDeletedResolvedByPrefix = "__mote_anchor_deleted__:"
+
+func encodeAnchorDeletedResolvedBy(orig string) string {
+	if strings.HasPrefix(orig, anchorDeletedResolvedByPrefix) {
+		return orig
+	}
+	return anchorDeletedResolvedByPrefix + orig
+}
+
+func decodeAnchorDeletedResolvedBy(v string) (orig string, ok bool) {
+	if !strings.HasPrefix(v, anchorDeletedResolvedByPrefix) {
+		return v, false
+	}
+	return strings.TrimPrefix(v, anchorDeletedResolvedByPrefix), true
+}
+
+type commentReconcileResult struct {
+	Deleted      int
+	Revived      int
+	QuoteUpdated int
+}
+
+func (r commentReconcileResult) changed() bool {
+	return r.Deleted > 0 || r.Revived > 0 || r.QuoteUpdated > 0
+}
+
+func (r commentReconcileResult) eventAction() string {
+	if r.Deleted > 0 && r.Revived == 0 && r.QuoteUpdated == 0 {
+		return "delete"
+	}
+	return "upsert"
+}
+
+func extractDocCommentAnchors(rawJSON []byte) (inlineQuotes map[string]string, blockIDs map[string]bool) {
+	inlineQuotes = make(map[string]string)
+	blockIDs = make(map[string]bool)
+	if len(rawJSON) == 0 {
+		return inlineQuotes, blockIDs
+	}
+	var root any
+	if err := json.Unmarshal(rawJSON, &root); err != nil {
+		return inlineQuotes, blockIDs
+	}
+	var builders map[string]*strings.Builder
+	var walk func(node any)
+	walk = func(node any) {
+		m, ok := node.(map[string]any)
+		if !ok {
+			return
+		}
+		if attrs, okA := m["attrs"].(map[string]any); okA {
+			if id, okID := attrs["id"].(string); okID {
+				if trimmed := strings.TrimSpace(id); trimmed != "" {
+					blockIDs[trimmed] = true
+				}
+			}
+		}
+		if typ, _ := m["type"].(string); typ == "text" {
+			if txt, _ := m["text"].(string); txt != "" {
+				if rawMarks, okM := m["marks"].([]any); okM {
+					for _, rm := range rawMarks {
+						mm, okMM := rm.(map[string]any)
+						if !okMM || mm["type"] != "comment" {
+							continue
+						}
+						attrs, _ := mm["attrs"].(map[string]any)
+						tid, _ := attrs["threadId"].(string)
+						tid = strings.TrimSpace(tid)
+						if tid == "" {
+							continue
+						}
+						if builders == nil {
+							builders = make(map[string]*strings.Builder)
+						}
+						sb, exists := builders[tid]
+						if !exists {
+							sb = &strings.Builder{}
+							builders[tid] = sb
+						}
+						sb.WriteString(txt)
+					}
+				}
+			}
+		}
+		if children, okC := m["content"].([]any); okC {
+			for _, ch := range children {
+				walk(ch)
+			}
+		}
+	}
+	walk(root)
+	for tid, sb := range builders {
+		inlineQuotes[tid] = sb.String()
+	}
+	return inlineQuotes, blockIDs
+}
+
+func findPMNodeByBlockID(node any, blockID string) map[string]any {
+	m, ok := node.(map[string]any)
+	if !ok {
+		return nil
+	}
+	if attrs, okA := m["attrs"].(map[string]any); okA {
+		if id, _ := attrs["id"].(string); strings.TrimSpace(id) == blockID {
+			return m
+		}
+	}
+	if children, okC := m["content"].([]any); okC {
+		for _, ch := range children {
+			if hit := findPMNodeByBlockID(ch, blockID); hit != nil {
+				return hit
+			}
+		}
+	}
+	return nil
+}
+
+// reanchorInlineCommentsForMarkdownDoc preserves active inline comment marks across plain Markdown
+// replacements (full-note `mote update` when restrictBlockID == "", or single-block `mote block update`
+// scoped strictly to restrictBlockID) whenever their quoted text still appears in the target subtree.
+// Quoted text that was removed is left unanchored so reconcileDocumentCommentsTx auto-deletes the thread.
+func reanchorInlineCommentsForMarkdownDoc(ctx context.Context, tx db.Tx, noteID string, prevDocJSON, nextDocJSON []byte, restrictBlockID string) []byte {
+	threads, err := tx.ListCommentThreadsByNote(ctx, noteID, false)
+	if err != nil || len(threads) == 0 {
+		return nextDocJSON
+	}
+	prevQuotes, _ := extractDocCommentAnchors(prevDocJSON)
+	if len(prevQuotes) == 0 {
+		return nextDocJSON
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(nextDocJSON, &doc); err != nil {
+		return nextDocJSON
+	}
+	target := doc
+	if bid := strings.TrimSpace(restrictBlockID); bid != "" {
+		target = findPMNodeByBlockID(doc, bid)
+		if target == nil {
+			return nextDocJSON
+		}
+	}
+	mutated := false
+	for _, th := range threads {
+		if th.DeletedAt != nil || th.Scope != model.CommentScopeInline {
+			continue
+		}
+		prevQuote, hadPrev := prevQuotes[th.ID]
+		if !hadPrev || docHasCommentMark(doc, th.ID) {
+			continue
+		}
+		q := prevQuote
+		if strings.TrimSpace(q) == "" {
+			q = th.QuoteText
+		}
+		if strings.TrimSpace(q) == "" {
+			continue
+		}
+		if anchorQuoteInProseMirrorDoc(target, q, th.ID) {
+			mutated = true
+		} else if trimmed := strings.TrimSpace(q); trimmed != q && anchorQuoteInProseMirrorDoc(target, trimmed, th.ID) {
+			mutated = true
+		}
+	}
+	if !mutated {
+		return nextDocJSON
+	}
+	encoded, err := json.Marshal(doc)
+	if err != nil {
+		return nextDocJSON
+	}
+	return encoded
+}
+
+// reconcileDocumentCommentsTx enforces Notion-style comment anchor lifecycle inside a note save tx:
+//   - Deleting the entire highlighted span (or its containing block) soft-deletes the inline/block thread
+//     (tagged in resolved_by while deleted_at IS NOT NULL so it is distinguishable from manual deletes).
+//   - Editing text inside a highlighted span keeps quote_text synchronized with the live span text.
+//   - Restoring the mark/block via Undo (⌘Z), Cut→Paste (⌘X→⌘V), or Version History restores the
+//     auto-deleted thread and only the messages soft-deleted alongside it (never reviving manually
+//     deleted threads or previously deleted replies).
+func reconcileDocumentCommentsTx(ctx context.Context, tx db.Tx, noteID string, prevDocJSON, nextDocJSON []byte, nowMs int64) (commentReconcileResult, error) {
+	var res commentReconcileResult
+	threads, err := tx.ListCommentThreadsByNote(ctx, noteID, true)
+	if err != nil || len(threads) == 0 {
+		return res, err
+	}
+	prevQuotes, prevBlocks := extractDocCommentAnchors(prevDocJSON)
+	nextQuotes, nextBlocks := extractDocCommentAnchors(nextDocJSON)
+
+	softDeleteByAnchor := func(th model.CommentThread) error {
+		for _, m := range th.Messages {
+			if m.DeletedAt != nil {
+				continue
+			}
+			m.DeletedAt = &nowMs
+			m.UpdatedAt = nowMs
+			if err := tx.UpsertCommentMessage(ctx, m); err != nil {
+				return err
+			}
+		}
+		th.ResolvedBy = encodeAnchorDeletedResolvedBy(th.ResolvedBy)
+		th.DeletedAt = &nowMs
+		th.UpdatedAt = nowMs
+		return tx.UpsertCommentThread(ctx, th)
+	}
+
+	for _, th := range threads {
+		if th.Scope == model.CommentScopePage {
+			continue
+		}
+		if th.DeletedAt == nil {
+			switch th.Scope {
+			case model.CommentScopeInline:
+				prevQ, hadPrev := prevQuotes[th.ID]
+				nextQ, hasNext := nextQuotes[th.ID]
+				if hadPrev && !hasNext {
+					if err := softDeleteByAnchor(th); err != nil {
+						return res, err
+					}
+					res.Deleted++
+				} else if hadPrev && hasNext && nextQ != prevQ && strings.TrimSpace(nextQ) != "" && th.QuoteText != nextQ {
+					th.QuoteText = nextQ
+					th.UpdatedAt = nowMs
+					if err := tx.UpsertCommentThread(ctx, th); err != nil {
+						return res, err
+					}
+					res.QuoteUpdated++
+				}
+			case model.CommentScopeBlock:
+				bid := strings.TrimSpace(th.BlockID)
+				if bid != "" && prevBlocks[bid] && !nextBlocks[bid] {
+					if err := softDeleteByAnchor(th); err != nil {
+						return res, err
+					}
+					res.Deleted++
+				}
+			}
+			continue
+		}
+
+		// Soft-deleted thread: revive ONLY if it was auto-deleted due to anchor removal (never manual delete).
+		origResolvedBy, wasAnchorDeleted := decodeAnchorDeletedResolvedBy(th.ResolvedBy)
+		if !wasAnchorDeleted {
+			continue
+		}
+		shouldRevive := false
+		switch th.Scope {
+		case model.CommentScopeInline:
+			if nextQ, hasNext := nextQuotes[th.ID]; hasNext {
+				shouldRevive = true
+				if strings.TrimSpace(nextQ) != "" {
+					th.QuoteText = nextQ
+				}
+			}
+		case model.CommentScopeBlock:
+			if bid := strings.TrimSpace(th.BlockID); bid != "" && nextBlocks[bid] {
+				shouldRevive = true
+			}
+		}
+		if !shouldRevive {
+			continue
+		}
+		threadDelAt := *th.DeletedAt
+		for _, m := range th.Messages {
+			if m.DeletedAt != nil && *m.DeletedAt == threadDelAt {
+				m.DeletedAt = nil
+				m.UpdatedAt = nowMs
+				if err := tx.UpsertCommentMessage(ctx, m); err != nil {
+					return res, err
+				}
+			}
+		}
+		th.DeletedAt = nil
+		th.ResolvedBy = origResolvedBy
+		th.UpdatedAt = nowMs
+		if err := tx.UpsertCommentThread(ctx, th); err != nil {
+			return res, err
+		}
+		res.Revived++
+	}
+	return res, nil
+}
+
 // --- Smart ProseMirror Quote Anchoring ---
 
 func docHasCommentMark(node any, threadID string) bool {

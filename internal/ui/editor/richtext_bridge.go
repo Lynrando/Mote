@@ -936,9 +936,10 @@ var (
 type MarkdownShortcutResult struct {
 	Matched    bool
 	TargetKind string // "h1".."h6", "toggleH1".."toggleH4", "blockquote", "bulletList", "orderedList", "taskList", "codeBlock", "horizontalRule", "blockMath"
-	Remaining  string
-	Language   string
-	StartNum   int
+	Remaining        string
+	Language         string
+	LanguageExplicit bool
+	StartNum         int
 	Checked    bool
 }
 
@@ -1013,10 +1014,12 @@ func DetectMarkdownBlockShortcut(line string) MarkdownShortcutResult {
 	}
 	trimmed := strings.TrimSpace(line)
 	if m := shortcutCodeRe.FindStringSubmatch(trimmed); len(m) == 2 {
+		explicit := strings.TrimSpace(m[1]) != ""
 		return MarkdownShortcutResult{
-			Matched:    true,
-			TargetKind: "codeBlock",
-			Language:   tiptap.NormalizeCodeLanguage(m[1]),
+			Matched:          true,
+			TargetKind:       "codeBlock",
+			Language:         tiptap.NormalizeCodeLanguage(m[1]),
+			LanguageExplicit: explicit,
 		}
 	}
 	if trimmed == "---" || trimmed == "***" {

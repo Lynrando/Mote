@@ -731,7 +731,8 @@ func (a *App) ToggleDarkMode() {
 	a.SetThemeMode(next)
 }
 
-// SetPageWidth sets the document column width ("standard" | "wide" | "full") and persists UIPrefs.
+// SetPageWidth sets the global default document column width ("standard" | "wide" | "full") and persists UIPrefs.
+// Notes with their own saved width override in NotePageWidths keep their individual width.
 func (a *App) SetPageWidth(width string) {
 	norm := state.NormalizePageWidth(width)
 	_ = a.st.UpdatePrefs(func(p *state.UIPrefs) {
@@ -742,6 +743,57 @@ func (a *App) SetPageWidth(width string) {
 		default:
 			p.PaperWidth = contracts.WidthStandard
 		}
+	})
+}
+
+// SetNotePageWidth sets the document column width ("standard" | "wide" | "full") for noteID only,
+// leaving the global default PageWidth and all other notes unchanged.
+func (a *App) SetNotePageWidth(noteID, width string) {
+	id := strings.TrimSpace(noteID)
+	if id == "" {
+		return
+	}
+	norm := state.NormalizePageWidth(width)
+	_ = a.st.UpdatePrefs(func(p *state.UIPrefs) {
+		if p.NotePageWidths == nil {
+			p.NotePageWidths = make(map[string]string, 1)
+		}
+		if p.NotePageWidths[id] == norm {
+			return
+		}
+		p.NotePageWidths[id] = norm
+	})
+}
+
+// NotePageWidth returns the effective page width ("standard" | "wide" | "full") for noteID.
+func (a *App) NotePageWidth(noteID string) string {
+	return a.st.Prefs().PageWidthForNote(noteID)
+}
+
+func (a *App) pruneNotePageWidth(noteID string) {
+	id := strings.TrimSpace(noteID)
+	if id == "" {
+		return
+	}
+	if _, ok := a.st.Prefs().NotePageWidths[id]; !ok {
+		return
+	}
+	_ = a.st.UpdatePrefs(func(p *state.UIPrefs) {
+		delete(p.NotePageWidths, id)
+	})
+}
+
+// SetLastCodeLanguage persists the most recently chosen non-Mermaid code block language.
+func (a *App) SetLastCodeLanguage(lang string) {
+	norm := tiptap.NormalizeCodeLanguage(lang)
+	if norm == "" || norm == "mermaid" {
+		return
+	}
+	if a.st.Prefs().LastCodeLanguage == norm {
+		return
+	}
+	_ = a.st.UpdatePrefs(func(p *state.UIPrefs) {
+		p.LastCodeLanguage = norm
 	})
 }
 
@@ -1158,6 +1210,7 @@ func (a *App) maybeCleanupEphemeralBlankNote(noteID string) {
 			a.activeNote = nil
 		}
 		a.mu.Unlock()
+		a.pruneNotePageWidth(noteID)
 		_ = a.st.Refresh(ctx)
 	}
 }
@@ -2567,6 +2620,9 @@ func (a *App) DuplicateNote(noteID string) {
 		a.ToastError("Failed to duplicate note", err.Error())
 		return
 	}
+	if w, ok := a.st.Prefs().NotePageWidths[noteID]; ok && strings.TrimSpace(w) != "" {
+		a.SetNotePageWidth(created.ID, w)
+	}
 	_ = a.st.Refresh(context.Background())
 	a.loadNoteDetailIntoEditor(created)
 	a.NavigateTo(state.NavTarget{Kind: state.NavNote, ID: created.ID})
@@ -3049,9 +3105,11 @@ func (a *App) SetMainHTMLRenderer(fn func(c *ui.Context, slotKey, rawHTML string
 
 func (a *App) buildEditorDeps() contracts.BlockEditorDeps {
 	return contracts.BlockEditorDeps{
-		Renderer:      a.renderer,
-		Now:           a.templateNow,
-		GetBlobBitmap: a.st.GetBlobBitmap,
+		Renderer:            a.renderer,
+		Now:                 a.templateNow,
+		GetBlobBitmap:       a.st.GetBlobBitmap,
+		GetLastCodeLanguage: func() string { return a.st.Prefs().LastCodeLanguage },
+		OnCodeLanguageUsed:  func(lang string) { a.SetLastCodeLanguage(lang) },
 		RenderHTMLBlock: func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool {
 			a.htmlRendererMu.RLock()
 			fn := a.mainHTMLRenderer

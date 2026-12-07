@@ -762,7 +762,7 @@ func (s *Service) InsertNoteBlocks(ctx context.Context, noteRef string, in Inser
 		return nil, err
 	}
 
-	newNodes, tagSourceText, err := s.buildNodesFromInsertInput(ctx, ws, in)
+	newNodes, _, err := s.buildNodesFromInsertInput(ctx, ws, in)
 	if err != nil {
 		return nil, err
 	}
@@ -873,7 +873,7 @@ func (s *Service) InsertNoteBlocks(ctx context.Context, noteRef string, in Inser
 	if err != nil {
 		return nil, err
 	}
-	if err := s.commitNoteDocMutation(ctx, ws, *existing, encoded, tagSourceText); err != nil {
+	if err := s.commitNoteDocMutation(ctx, ws, *existing, encoded, ""); err != nil {
 		return nil, err
 	}
 
@@ -920,8 +920,7 @@ func (s *Service) UpdateNoteBlock(ctx context.Context, noteRef, blockRef string,
 	ensureStableBlockIDs(tree)
 	targetID := blockExplicitID(loc.Node)
 
-	tagText, err := applyUpdateToBlockNode(loc, in)
-	if err != nil {
+	if _, err := applyUpdateToBlockNode(loc, in); err != nil {
 		return nil, err
 	}
 	ensureStableBlockIDs(tree)
@@ -930,7 +929,11 @@ func (s *Service) UpdateNoteBlock(ctx context.Context, noteRef, blockRef string,
 	if err != nil {
 		return nil, err
 	}
-	if err := s.commitNoteDocMutation(ctx, ws, *existing, encoded, tagText); err != nil {
+	reanchorID := ""
+	if in.Content != nil || in.Markdown != nil {
+		reanchorID = targetID
+	}
+	if err := s.commitNoteDocMutation(ctx, ws, *existing, encoded, reanchorID); err != nil {
 		return nil, err
 	}
 
@@ -1167,9 +1170,9 @@ func (s *Service) DeleteNoteBlock(ctx context.Context, noteRef, blockRef string)
 	}, nil
 }
 
-// --- Persistence Helper (Revisions + Links + Projections + Tags + SSE) ---
+// --- Persistence Helper (Revisions + Links + Projections + SSE) ---
 
-func (s *Service) commitNoteDocMutation(ctx context.Context, ws *workspaceSnapshot, existing model.Note, newDoc []byte, addedTagText string) error {
+func (s *Service) commitNoteDocMutation(ctx context.Context, ws *workspaceSnapshot, existing model.Note, newDoc []byte, reanchorBlockID string) error {
 	normDoc, err := tiptap.NormalizeDocJSON(newDoc)
 	if err != nil {
 		return &BadRequestError{Message: err.Error()}
@@ -1180,7 +1183,6 @@ func (s *Service) commitNoteDocMutation(ctx context.Context, ws *workspaceSnapsh
 		return &BadRequestError{Message: err.Error()}
 	}
 	plainText, excerpt, coverHash, _ := tiptap.ExtractProjection(resolvedDoc)
-	inlineTags := ExtractInlineTags(addedTagText)
 
 	updated := existing
 	updated.ContentJSON = json.RawMessage(resolvedDoc)
@@ -1189,9 +1191,14 @@ func (s *Service) commitNoteDocMutation(ctx context.Context, ws *workspaceSnapsh
 	updated.CoverBlobHash = coverHash
 	updated.UpdatedAt = nowMs
 
+	var commentRec commentReconcileResult
 	err = s.store.WithTx(ctx, func(tx db.Tx) error {
 		if err := s.maybeSnapshotRevisionTx(ctx, tx, existing, updated, nowMs); err != nil {
 			return err
+		}
+		if reanchorBlockID != "" {
+			reanchored := reanchorInlineCommentsForMarkdownDoc(ctx, tx, updated.ID, existing.ContentJSON, updated.ContentJSON, reanchorBlockID)
+			updated.ContentJSON = json.RawMessage(reanchored)
 		}
 		if err := tx.UpsertNote(ctx, updated); err != nil {
 			return err
@@ -1199,11 +1206,11 @@ func (s *Service) commitNoteDocMutation(ctx context.Context, ws *workspaceSnapsh
 		if err := tx.ReplaceNoteLinks(ctx, updated.ID, noteLinks); err != nil {
 			return err
 		}
-		if len(inlineTags) > 0 {
-			if err := mutateNoteTagsTx(ctx, tx, updated.ID, inlineTags, nil, nowMs); err != nil {
-				return err
-			}
+		rec, recErr := reconcileDocumentCommentsTx(ctx, tx, updated.ID, existing.ContentJSON, updated.ContentJSON, nowMs)
+		if recErr != nil {
+			return recErr
 		}
+		commentRec = rec
 		return nil
 	})
 	if err != nil {
@@ -1213,6 +1220,9 @@ func (s *Service) commitNoteDocMutation(ctx context.Context, ws *workspaceSnapsh
 		_, _ = s.ResolvePendingLinksForNote(ctx, updated.ID)
 	}
 	s.publish("note", updated.ID, "upsert")
+	if commentRec.changed() {
+		s.publish("comment", updated.ID, commentRec.eventAction())
+	}
 	return nil
 }
 

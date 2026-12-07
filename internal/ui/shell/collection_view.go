@@ -9801,8 +9801,12 @@ func (a *App) renderCollectionGlobalTagsPopover(
 		if clean == "" {
 			continue
 		}
-		existingTagLower[strings.ToLower(clean)] = true
-		if queryLower == "" || strings.Contains(strings.ToLower(clean), queryLower) {
+		lower := strings.ToLower(clean)
+		if ti.Count <= 0 && !selectedSet[lower] {
+			continue
+		}
+		existingTagLower[lower] = true
+		if queryLower == "" || strings.Contains(lower, queryLower) {
 			filteredTags = append(filteredTags, noteops.TagInfo{ID: ti.ID, Label: clean, Count: ti.Count, Color: ti.Color})
 		}
 	}
@@ -11535,16 +11539,22 @@ func (a *App) renderCollectionFilterPopover(
 													} else if a.st != nil {
 														snap = a.st.Snapshot()
 													}
-													if len(snap.Tags) == 0 {
+													curRuleTag := strings.TrimLeft(strings.TrimSpace(rule.Value), "#")
+													var pickableTags []noteops.TagInfo
+													for _, ti := range snap.Tags {
+														tagName := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(ti.Label), "#"))
+														if tagName == "" || (ti.Count <= 0 && !strings.EqualFold(curRuleTag, tagName)) {
+															continue
+														}
+														pickableTags = append(pickableTags, noteops.TagInfo{ID: ti.ID, Label: tagName, Color: ti.Color, Count: ti.Count})
+													}
+													if len(pickableTags) == 0 {
 														design.MutedLabel(c, "No workspace tags yet.")
 													} else {
 														ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
-															for _, ti := range snap.Tags {
-																tagName := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(ti.Label), "#"))
-																if tagName == "" {
-																	continue
-																}
-																sel := strings.EqualFold(strings.TrimLeft(strings.TrimSpace(rule.Value), "#"), tagName)
+															for _, ti := range pickableTags {
+																tagName := ti.Label
+																sel := strings.EqualFold(curRuleTag, tagName)
 																b := ui.ButtonBase(c.Key("flt-pick-tag-" + rule.ID + "-" + tagName)).
 																	Label("Filter tag: #" + tagName).
 																	Height(26).Padding(0, 6).Radius(design.RadiusPill).

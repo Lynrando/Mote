@@ -1260,19 +1260,35 @@ func (a *App) renderSidebarTree(
 			})
 		})
 
-			design.Disclosure(c, "sb-fsub-"+f.ID, openVal, func() {
+			visibleChildFolders := node.Children
+			if filterActive && len(node.Children) > 0 {
+				visibleChildFolders = make([]*folderTreeNode, 0, len(node.Children))
+				for _, child := range node.Children {
+					if countFilteredFolderItems(child, filteredAll, filteredCols) > 0 {
+						visibleChildFolders = append(visibleChildFolders, child)
+					}
+				}
+			}
+			folderCols := collectionsInFolder(f.ID)
+			folderDocs := unifiedDocsInFolder(filteredAll, f.ID, sortMode, prefs.ManualOrder)
+			hasVisibleChildren := len(visibleChildFolders) > 0 || len(folderCols) > 0 || len(folderDocs) > 0
+
+			// Keep empty folders at exact 0pt child height when expanded (no phantom SBRowGap padding shift).
+			design.Disclosure(c, "sb-fsub-"+f.ID, openVal && hasVisibleChildren, func() {
+				if !hasVisibleChildren {
+					return
+				}
 				ui.Column(c).
 					FillWidth().
 					Padding(SBRowGap, 0, 0, 0).
 					Gap(SBRowGap).
 					Children(func() {
-						for _, child := range node.Children {
+						for _, child := range visibleChildFolders {
 							walkFolder(child, depth+1)
 						}
-						for _, db := range collectionsInFolder(f.ID) {
+						for _, db := range folderCols {
 							a.renderSidebarCollectionRow(c, snap, db, depth+1, a.route != RouteSettings && a.route != RouteHidden && target.Kind == state.NavDatabase && target.ID == db.ID)
 						}
-						folderDocs := unifiedDocsInFolder(filteredAll, f.ID, sortMode, prefs.ManualOrder)
 						for _, doc := range folderDocs {
 							a.renderSidebarDocRow(c, "sb-fdoc-"+string(doc.Kind)+"-"+doc.ID, doc, depth+1, a.route != RouteSettings && a.route != RouteHidden && target.Equal(doc.NavTarget()))
 						}

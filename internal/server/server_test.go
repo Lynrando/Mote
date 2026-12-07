@@ -126,7 +126,8 @@ func TestHealthzMetaWorkspaceAndFullRESTFlow(t *testing.T) {
 
 	nResp := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/notes", map[string]any{
 		"title":     "Calm Paper",
-		"content":   "Calm layout specs #ui #design",
+		"content":   "Calm layout specs #literal",
+		"tags":      []string{"ui", "design"},
 		"folder_id": folder.ID,
 		"pinned":    true,
 	})

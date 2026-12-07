@@ -382,8 +382,8 @@ func TestExternalMDSaveToMoteIntoChosenFolderViaChevronPopover(t *testing.T) {
 	if got.FolderID == nil || *got.FolderID != workFolder.ID {
 		t.Fatalf("FolderID = %v, want %q", got.FolderID, workFolder.ID)
 	}
-	if !slices.Contains(got.Tags, "quarterly") {
-		t.Fatalf("expected inline #quarterly tag extracted, got %v", got.Tags)
+	if len(got.Tags) != 0 {
+		t.Fatalf("expected body #quarterly not auto-extracted as tag, got %v", got.Tags)
 	}
 	if _, err := fx.blobSvc.GetMetadata(ctx, imgSHA); err != nil {
 		t.Fatalf("expected local relative chart.png uploaded to blob.Service: %v", err)
