@@ -14,14 +14,14 @@ func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 
+	ch, unsub := s.broker.Subscribe()
+	defer unsub()
+
 	rc := http.NewResponseController(w)
 	_, _ = fmt.Fprint(w, ": connected\n\n")
 	if err := rc.Flush(); err != nil {
 		return
 	}
-
-	ch, unsub := s.broker.Subscribe()
-	defer unsub()
 
 	ticker := time.NewTicker(s.sseKeepaliveInterval)
 	defer ticker.Stop()
