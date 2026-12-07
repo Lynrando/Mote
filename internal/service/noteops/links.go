@@ -108,8 +108,22 @@ func (s *Service) ResolvePendingLinksForNote(ctx context.Context, noteID string)
 	return s.resolvePendingLinksForNotes(ctx, []string{noteID})
 }
 
+// ResolveAllPendingLinks resolves all currently unresolved noteLink nodes across active notes
+// flagged with has_unresolved_links = 1. When no active notes have unresolved links, it returns
+// (0, nil) in O(1) via HasUnresolvedNoteLinks without loading the workspace.
+func (s *Service) ResolveAllPendingLinks(ctx context.Context) (int, error) {
+	return s.resolvePendingLinks(ctx, nil, true)
+}
+
 func (s *Service) resolvePendingLinksForNotes(ctx context.Context, noteIDs []string) (int, error) {
 	if len(noteIDs) == 0 {
+		return 0, nil
+	}
+	return s.resolvePendingLinks(ctx, noteIDs, false)
+}
+
+func (s *Service) resolvePendingLinks(ctx context.Context, noteIDs []string, resolveAll bool) (int, error) {
+	if !resolveAll && len(noteIDs) == 0 {
 		return 0, nil
 	}
 	s.linkResolveMu.Lock()
@@ -141,26 +155,33 @@ func (s *Service) resolvePendingLinksForNotes(ctx context.Context, noteIDs []str
 		if err != nil {
 			return 0, err
 		}
-		targetSet := make(map[string]struct{}, len(noteIDs))
-		anyTargetHasTitle := false
-		for _, id := range noteIDs {
-			t, exists := ws.noteByID[id]
-			if !exists || t.DeletedAt != nil {
-				continue
+		var (
+			targetSet         map[string]struct{}
+			anyTargetHasTitle bool
+		)
+		if !resolveAll {
+			targetSet = make(map[string]struct{}, len(noteIDs))
+			for _, id := range noteIDs {
+				t, exists := ws.noteByID[id]
+				if !exists || t.DeletedAt != nil {
+					continue
+				}
+				targetSet[id] = struct{}{}
+				if effectiveNoteTitle(t) != "" {
+					anyTargetHasTitle = true
+				}
 			}
-			targetSet[id] = struct{}{}
-			if effectiveNoteTitle(t) != "" {
-				anyTargetHasTitle = true
+			if len(targetSet) == 0 {
+				return 0, nil
 			}
-		}
-		if len(targetSet) == 0 {
-			return 0, nil
 		}
 		candidates = make([]model.Note, 0, len(candIDs))
 		for _, cid := range candIDs {
-			_, isSelf := targetSet[cid]
-			if !isSelf && !anyTargetHasTitle {
-				continue
+			if !resolveAll {
+				_, isSelf := targetSet[cid]
+				if !isSelf && !anyTargetHasTitle {
+					continue
+				}
 			}
 			full, gErr := s.store.GetNote(ctx, cid)
 			if gErr != nil {
@@ -179,20 +200,25 @@ func (s *Service) resolvePendingLinksForNotes(ctx context.Context, noteIDs []str
 		candidates = ws.notes
 	}
 
-	targetSet := make(map[string]struct{}, len(noteIDs))
-	anyTargetHasTitle := false
-	for _, id := range noteIDs {
-		t, ok := ws.noteByID[id]
-		if !ok || t.DeletedAt != nil {
-			continue
+	var (
+		targetSet         map[string]struct{}
+		anyTargetHasTitle bool
+	)
+	if !resolveAll {
+		targetSet = make(map[string]struct{}, len(noteIDs))
+		for _, id := range noteIDs {
+			t, ok := ws.noteByID[id]
+			if !ok || t.DeletedAt != nil {
+				continue
+			}
+			targetSet[id] = struct{}{}
+			if effectiveNoteTitle(t) != "" {
+				anyTargetHasTitle = true
+			}
 		}
-		targetSet[id] = struct{}{}
-		if effectiveNoteTitle(t) != "" {
-			anyTargetHasTitle = true
+		if len(targetSet) == 0 {
+			return 0, nil
 		}
-	}
-	if len(targetSet) == 0 {
-		return 0, nil
 	}
 
 	nowMs := s.nowMs()
@@ -209,9 +235,12 @@ func (s *Service) resolvePendingLinksForNotes(ctx context.Context, noteIDs []str
 		if src.DeletedAt != nil {
 			continue
 		}
-		_, isSelf := targetSet[src.ID]
-		if !isSelf && !anyTargetHasTitle {
-			continue
+		isSelf := resolveAll
+		if !resolveAll {
+			_, isSelf = targetSet[src.ID]
+			if !isSelf && !anyTargetHasTitle {
+				continue
+			}
 		}
 		if !bytes.Contains(src.ContentJSON, []byte(`"noteLink"`)) {
 			if usedFastPath {
@@ -269,6 +298,7 @@ func (s *Service) resolvePendingLinksForNotes(ctx context.Context, noteIDs []str
 
 		updatedNote := src
 		updatedNote.ContentJSON = json.RawMessage(updatedDoc)
+		updatedNote.UpdatedAt = max(src.UpdatedAt+1, nowMs)
 		dbLinks := ws.buildDBLinksFromExtracted(src.ID, extracted, nowMs)
 		patches = append(patches, pendingPatch{
 			note:    updatedNote,
@@ -289,6 +319,9 @@ func (s *Service) resolvePendingLinksForNotes(ctx context.Context, noteIDs []str
 
 	err = s.store.WithTx(ctx, func(tx db.Tx) error {
 		for _, p := range patches {
+			if existing, gErr := tx.GetNote(ctx, p.note.ID); gErr == nil && existing != nil {
+				p.note.UpdatedAt = max(existing.UpdatedAt+1, nowMs)
+			}
 			if err := tx.UpsertNote(ctx, p.note); err != nil {
 				return err
 			}

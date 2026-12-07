@@ -24,7 +24,8 @@ const (
 	blobStreamIDSize     = 16
 	blobFileHeaderSize   = 8 + 1 + blobStreamIDSize // 25 bytes
 	blobChunkHeaderSize  = 4 + 1                    // PlainLen (uint32 BE) + FinalFlag (byte)
-	maxBlobFramePlainLen = 16 * 1024 * 1024         // hard upper bound on decoded frame allocation
+	minValidBlobFileSize = blobFileHeaderSize + blobChunkHeaderSize + chacha20poly1305.Overhead
+	maxBlobFramePlainLen = 16 * 1024 * 1024 // hard upper bound on decoded frame allocation
 )
 
 // blobStreamChunkSize is the plaintext frame size for streaming AEAD blob encryption (4 MiB).
@@ -106,6 +107,10 @@ func syncBlobsWithCache(ctx context.Context, store *db.SQLStore, dataDir string,
 		}
 		remoteExists, rErr := tr.StatBlob(ctx, obfID)
 		if rErr != nil {
+			if ctx.Err() == nil && isTransientCloudIOError(rErr) {
+				malformed++
+				continue
+			}
 			return pushed, pulled, malformed, fmt.Errorf("stat remote blob %s: %w", sha[:12], rErr)
 		}
 
@@ -122,7 +127,7 @@ func syncBlobsWithCache(ctx context.Context, store *db.SQLStore, dataDir string,
 				return encryptVerifiedBlobStream(lPath, w, vaultID, sha, kr)
 			})
 			if pushErr != nil {
-				if errors.Is(pushErr, errBlobChecksumMismatch) {
+				if ctx.Err() == nil && isTransientCloudIOError(pushErr) {
 					malformed++
 					continue
 				}
@@ -138,7 +143,7 @@ func syncBlobsWithCache(ctx context.Context, store *db.SQLStore, dataDir string,
 			}
 			rc, openErr := tr.OpenBlob(ctx, obfID)
 			if openErr != nil {
-				if errors.Is(openErr, os.ErrNotExist) {
+				if ctx.Err() == nil && isTransientCloudIOError(openErr) {
 					malformed++
 					continue
 				}
@@ -147,8 +152,8 @@ func syncBlobsWithCache(ctx context.Context, store *db.SQLStore, dataDir string,
 			decErr := decryptVerifiedBlobAtomic(rc, lPath, vaultID, sha, kr)
 			_ = rc.Close()
 			if decErr != nil {
-				if errors.Is(decErr, errBlobChecksumMismatch) || errors.Is(decErr, os.ErrNotExist) {
-					// Cloud drive may still be downloading this blob; retry on next pass.
+				if ctx.Err() == nil && isTransientCloudIOError(decErr) {
+					// Cloud drive may still be hydrating or streaming this blob; retry on next pass.
 					malformed++
 					continue
 				}
@@ -329,7 +334,7 @@ func decryptVerifiedBlobAtomic(src io.Reader, dstPath, vaultID, expectedSHA stri
 		return fmt.Errorf("%w for %s (got %s)", errBlobChecksumMismatch, lowerExpected, actual)
 	}
 	_ = tmp.Chmod(0o644)
-	if err := tmp.Sync(); err != nil {
+	if err := syncFileTolerant(tmp); err != nil {
 		cleanup()
 		return err
 	}
@@ -337,7 +342,7 @@ func decryptVerifiedBlobAtomic(src io.Reader, dstPath, vaultID, expectedSHA stri
 		_ = os.Remove(tmpName)
 		return err
 	}
-	if err := os.Rename(tmpName, dstPath); err != nil {
+	if err := renameWithRetry(tmpName, dstPath); err != nil {
 		_ = os.Remove(tmpName)
 		return err
 	}

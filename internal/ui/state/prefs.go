@@ -6,12 +6,15 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
 )
 
 // Type aliases and constants re-exported from contracts so callers can work with
@@ -524,4 +527,466 @@ func normalizeRecentNoteIDs(ids []string) []string {
 		}
 	}
 	return out
+}
+
+func encodeSyncedString(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+func encodeSyncedStringSlice(ids []string) string {
+	if len(ids) == 0 {
+		return "[]"
+	}
+	b, _ := json.Marshal(ids)
+	return string(b)
+}
+
+func encodeSyncedBool(v bool) string {
+	if v {
+		return "true"
+	}
+	return "false"
+}
+
+func parseSyncedString(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false
+	}
+	var s string
+	if err := json.Unmarshal([]byte(trimmed), &s); err != nil {
+		return "", false
+	}
+	return s, true
+}
+
+func parseSyncedStringSlice(raw string) ([]string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, false
+	}
+	if trimmed == "null" {
+		return nil, true
+	}
+	if !strings.HasPrefix(trimmed, "[") {
+		return nil, false
+	}
+	var out []string
+	if err := json.Unmarshal([]byte(trimmed), &out); err != nil {
+		return nil, false
+	}
+	return out, true
+}
+
+func parseSyncedBool(raw string) (bool, bool) {
+	switch strings.TrimSpace(raw) {
+	case "true":
+		return true, true
+	case "false":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+func parseSyncedPageWidth(raw string) (string, bool) {
+	s, ok := parseSyncedString(raw)
+	if !ok {
+		return "", false
+	}
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case PageWidthStandard:
+		return PageWidthStandard, true
+	case PageWidthWide:
+		return PageWidthWide, true
+	case PageWidthFull:
+		return PageWidthFull, true
+	default:
+		return "", false
+	}
+}
+
+func isManagedUIPrefKey(key string) bool {
+	switch key {
+	case model.PrefKeyManualOrder,
+		model.PrefKeyHomeNoteID,
+		model.PrefKeyHomeViewMode,
+		model.PrefKeyHomeSortMode,
+		model.PrefKeyLastCodeLanguage,
+		model.PrefKeyExpandedFolderIDs,
+		model.PrefKeyRecentNoteIDs:
+		return true
+	default:
+		if strings.HasPrefix(key, model.PrefKeyNotePageWidthPrefix) {
+			return strings.TrimSpace(strings.TrimPrefix(key, model.PrefKeyNotePageWidthPrefix)) != ""
+		}
+		return false
+	}
+}
+
+// hasSyncedUIPrefsDiff reports whether any of the 8 workspace-synced UIPrefs groups
+// differ between two normalized UIPrefs values (zero allocations).
+func hasSyncedUIPrefsDiff(prev, next UIPrefs) bool {
+	return prev.HomeNoteID != next.HomeNoteID ||
+		prev.HomeViewMode != next.HomeViewMode ||
+		prev.HomeSortMode != next.HomeSortMode ||
+		prev.LastCodeLanguage != next.LastCodeLanguage ||
+		!slices.Equal(prev.ManualOrder, next.ManualOrder) ||
+		!slices.Equal(prev.ExpandedFolderIDs, next.ExpandedFolderIDs) ||
+		!slices.Equal(prev.RecentNoteIDs, next.RecentNoteIDs) ||
+		!maps.Equal(prev.NotePageWidths, next.NotePageWidths)
+}
+
+// diffSyncedUIPrefs computes exact workspace_prefs upserts and deletes between two
+// normalized UIPrefs snapshots, strictly ignoring device-local preferences.
+func diffSyncedUIPrefs(base, next UIPrefs) (upserts []model.WorkspacePref, deletes []string) {
+	if !slices.Equal(base.ManualOrder, next.ManualOrder) {
+		upserts = append(upserts, model.WorkspacePref{
+			Key:       model.PrefKeyManualOrder,
+			ValueJSON: encodeSyncedStringSlice(next.ManualOrder),
+		})
+	}
+	if base.HomeNoteID != next.HomeNoteID {
+		upserts = append(upserts, model.WorkspacePref{
+			Key:       model.PrefKeyHomeNoteID,
+			ValueJSON: encodeSyncedString(next.HomeNoteID),
+		})
+	}
+	if base.HomeViewMode != next.HomeViewMode {
+		upserts = append(upserts, model.WorkspacePref{
+			Key:       model.PrefKeyHomeViewMode,
+			ValueJSON: encodeSyncedString(next.HomeViewMode),
+		})
+	}
+	if base.HomeSortMode != next.HomeSortMode {
+		upserts = append(upserts, model.WorkspacePref{
+			Key:       model.PrefKeyHomeSortMode,
+			ValueJSON: encodeSyncedString(next.HomeSortMode),
+		})
+	}
+	if base.LastCodeLanguage != next.LastCodeLanguage {
+		upserts = append(upserts, model.WorkspacePref{
+			Key:       model.PrefKeyLastCodeLanguage,
+			ValueJSON: encodeSyncedString(next.LastCodeLanguage),
+		})
+	}
+	if !slices.Equal(base.ExpandedFolderIDs, next.ExpandedFolderIDs) {
+		upserts = append(upserts, model.WorkspacePref{
+			Key:       model.PrefKeyExpandedFolderIDs,
+			ValueJSON: encodeSyncedStringSlice(next.ExpandedFolderIDs),
+		})
+	}
+	if !slices.Equal(base.RecentNoteIDs, next.RecentNoteIDs) {
+		upserts = append(upserts, model.WorkspacePref{
+			Key:       model.PrefKeyRecentNoteIDs,
+			ValueJSON: encodeSyncedStringSlice(next.RecentNoteIDs),
+		})
+	}
+	for id, w := range next.NotePageWidths {
+		if base.NotePageWidths[id] != w {
+			upserts = append(upserts, model.WorkspacePref{
+				Key:       model.PrefKeyNotePageWidthPrefix + id,
+				ValueJSON: encodeSyncedString(w),
+			})
+		}
+	}
+	for id := range base.NotePageWidths {
+		if _, ok := next.NotePageWidths[id]; !ok {
+			deletes = append(deletes, model.PrefKeyNotePageWidthPrefix+id)
+		}
+	}
+	if len(upserts) > 1 {
+		sort.Slice(upserts, func(i, j int) bool { return upserts[i].Key < upserts[j].Key })
+	}
+	if len(deletes) > 1 {
+		sort.Strings(deletes)
+	}
+	return upserts, deletes
+}
+
+// seedMissingSyncedUIPrefs returns one-time upgrade seed entries for non-default local
+// workspace-level preferences that are absent from remote workspace_prefs.
+func seedMissingSyncedUIPrefs(local UIPrefs, remote map[string]model.WorkspacePref) []model.WorkspacePref {
+	if len(local.NotePageWidths) == 0 &&
+		len(local.ManualOrder) == 0 &&
+		local.HomeNoteID == "" &&
+		local.HomeViewMode == HomeViewGrid &&
+		local.HomeSortMode == SortModeUpdated &&
+		local.LastCodeLanguage == "" &&
+		len(local.ExpandedFolderIDs) == 0 &&
+		len(local.RecentNoteIDs) == 0 {
+		return nil
+	}
+	var upserts []model.WorkspacePref
+	if len(local.ManualOrder) > 0 {
+		if _, ok := remote[model.PrefKeyManualOrder]; !ok {
+			upserts = append(upserts, model.WorkspacePref{
+				Key:       model.PrefKeyManualOrder,
+				ValueJSON: encodeSyncedStringSlice(local.ManualOrder),
+			})
+		}
+	}
+	if local.HomeNoteID != "" {
+		if _, ok := remote[model.PrefKeyHomeNoteID]; !ok {
+			upserts = append(upserts, model.WorkspacePref{
+				Key:       model.PrefKeyHomeNoteID,
+				ValueJSON: encodeSyncedString(local.HomeNoteID),
+			})
+		}
+	}
+	if local.HomeViewMode != HomeViewGrid {
+		if _, ok := remote[model.PrefKeyHomeViewMode]; !ok {
+			upserts = append(upserts, model.WorkspacePref{
+				Key:       model.PrefKeyHomeViewMode,
+				ValueJSON: encodeSyncedString(local.HomeViewMode),
+			})
+		}
+	}
+	if local.HomeSortMode != SortModeUpdated {
+		if _, ok := remote[model.PrefKeyHomeSortMode]; !ok {
+			upserts = append(upserts, model.WorkspacePref{
+				Key:       model.PrefKeyHomeSortMode,
+				ValueJSON: encodeSyncedString(local.HomeSortMode),
+			})
+		}
+	}
+	if local.LastCodeLanguage != "" {
+		if _, ok := remote[model.PrefKeyLastCodeLanguage]; !ok {
+			upserts = append(upserts, model.WorkspacePref{
+				Key:       model.PrefKeyLastCodeLanguage,
+				ValueJSON: encodeSyncedString(local.LastCodeLanguage),
+			})
+		}
+	}
+	if len(local.ExpandedFolderIDs) > 0 {
+		if _, ok := remote[model.PrefKeyExpandedFolderIDs]; !ok {
+			upserts = append(upserts, model.WorkspacePref{
+				Key:       model.PrefKeyExpandedFolderIDs,
+				ValueJSON: encodeSyncedStringSlice(local.ExpandedFolderIDs),
+			})
+		}
+	}
+	if len(local.RecentNoteIDs) > 0 {
+		if _, ok := remote[model.PrefKeyRecentNoteIDs]; !ok {
+			upserts = append(upserts, model.WorkspacePref{
+				Key:       model.PrefKeyRecentNoteIDs,
+				ValueJSON: encodeSyncedStringSlice(local.RecentNoteIDs),
+			})
+		}
+	}
+	for id, w := range local.NotePageWidths {
+		cleanID := strings.TrimSpace(id)
+		if cleanID == "" {
+			continue
+		}
+		key := model.PrefKeyNotePageWidthPrefix + cleanID
+		if _, ok := remote[key]; !ok {
+			upserts = append(upserts, model.WorkspacePref{
+				Key:       key,
+				ValueJSON: encodeSyncedString(NormalizePageWidth(w)),
+			})
+		}
+	}
+	if len(upserts) > 1 {
+		sort.Slice(upserts, func(i, j int) bool { return upserts[i].Key < upserts[j].Key })
+	}
+	return upserts
+}
+
+// mergeRemoteWorkspacePrefs merges managed UIPrefs keys that changed (or were deleted)
+// in remote compared to prevDB into cur, returning zero allocations when nothing changed.
+func mergeRemoteWorkspacePrefs(
+	cur UIPrefs,
+	prevDB map[string]string,
+	remote map[string]model.WorkspacePref,
+	initial bool,
+) (next UIPrefs, nextDB map[string]string, prefsChanged bool, dbChanged bool) {
+	if len(remote) == 0 && len(prevDB) == 0 {
+		return cur, prevDB, false, false
+	}
+
+	managedCount := 0
+	allMatched := true
+	for k, pref := range remote {
+		if !isManagedUIPrefKey(k) {
+			continue
+		}
+		managedCount++
+		if pVal, ok := prevDB[k]; !ok || pVal != pref.ValueJSON {
+			allMatched = false
+		}
+	}
+	if managedCount != len(prevDB) {
+		allMatched = false
+	}
+	if !initial && allMatched {
+		return cur, prevDB, false, false
+	}
+	if initial && managedCount == 0 && len(prevDB) == 0 {
+		return cur, prevDB, false, false
+	}
+
+	if allMatched {
+		nextDB = prevDB
+	} else if managedCount > 0 {
+		nextDB = make(map[string]string, managedCount)
+		for k, pref := range remote {
+			if isManagedUIPrefKey(k) {
+				nextDB[k] = pref.ValueJSON
+			}
+		}
+		dbChanged = true
+	} else {
+		nextDB = nil
+		dbChanged = len(prevDB) > 0
+	}
+
+	next = cur
+	cloned := false
+	ensureClone := func() {
+		if !cloned {
+			next = cur.Clone()
+			cloned = true
+		}
+	}
+
+	singletonChanged := func(key string) (pref model.WorkspacePref, hasR bool, shouldApply bool) {
+		pref, hasR = remote[key]
+		pVal, hasP := prevDB[key]
+		if initial {
+			return pref, hasR, hasR
+		}
+		if hasR == hasP && (!hasR || pref.ValueJSON == pVal) {
+			return pref, hasR, false
+		}
+		return pref, hasR, true
+	}
+
+	if pref, hasR, apply := singletonChanged(model.PrefKeyManualOrder); apply {
+		if hasR {
+			if ids, ok := parseSyncedStringSlice(pref.ValueJSON); ok {
+				ensureClone()
+				next.ManualOrder = normalizeManualOrder(ids)
+			}
+		} else {
+			ensureClone()
+			next.ManualOrder = []string{}
+		}
+	}
+	if pref, hasR, apply := singletonChanged(model.PrefKeyHomeNoteID); apply {
+		if hasR {
+			if s, ok := parseSyncedString(pref.ValueJSON); ok {
+				ensureClone()
+				next.HomeNoteID = strings.TrimSpace(s)
+			}
+		} else {
+			ensureClone()
+			next.HomeNoteID = ""
+		}
+	}
+	if pref, hasR, apply := singletonChanged(model.PrefKeyHomeViewMode); apply {
+		if hasR {
+			if s, ok := parseSyncedString(pref.ValueJSON); ok {
+				ensureClone()
+				next.HomeViewMode = NormalizeHomeViewMode(s)
+			}
+		} else {
+			ensureClone()
+			next.HomeViewMode = HomeViewGrid
+		}
+	}
+	if pref, hasR, apply := singletonChanged(model.PrefKeyHomeSortMode); apply {
+		if hasR {
+			if s, ok := parseSyncedString(pref.ValueJSON); ok {
+				ensureClone()
+				next.HomeSortMode = NormalizeHomeSortMode(s)
+			}
+		} else {
+			ensureClone()
+			next.HomeSortMode = SortModeUpdated
+		}
+	}
+	if pref, hasR, apply := singletonChanged(model.PrefKeyLastCodeLanguage); apply {
+		if hasR {
+			if s, ok := parseSyncedString(pref.ValueJSON); ok {
+				ensureClone()
+				next.LastCodeLanguage = normalizeLastCodeLanguage(s)
+			}
+		} else {
+			ensureClone()
+			next.LastCodeLanguage = ""
+		}
+	}
+	if pref, hasR, apply := singletonChanged(model.PrefKeyExpandedFolderIDs); apply {
+		if hasR {
+			if ids, ok := parseSyncedStringSlice(pref.ValueJSON); ok {
+				ensureClone()
+				next.ExpandedFolderIDs = normalizeExpandedFolderIDs(ids)
+			}
+		} else {
+			ensureClone()
+			next.ExpandedFolderIDs = nil
+		}
+	}
+	if pref, hasR, apply := singletonChanged(model.PrefKeyRecentNoteIDs); apply {
+		if hasR {
+			if ids, ok := parseSyncedStringSlice(pref.ValueJSON); ok {
+				ensureClone()
+				next.RecentNoteIDs = normalizeRecentNoteIDs(ids)
+			}
+		} else {
+			ensureClone()
+			next.RecentNoteIDs = []string{}
+		}
+	}
+
+	for k, pref := range remote {
+		if !strings.HasPrefix(k, model.PrefKeyNotePageWidthPrefix) {
+			continue
+		}
+		noteID := strings.TrimSpace(strings.TrimPrefix(k, model.PrefKeyNotePageWidthPrefix))
+		if noteID == "" {
+			continue
+		}
+		if pVal, hasP := prevDB[k]; !initial && hasP && pref.ValueJSON == pVal {
+			continue
+		}
+		if w, ok := parseSyncedPageWidth(pref.ValueJSON); ok {
+			ensureClone()
+			if next.NotePageWidths == nil {
+				next.NotePageWidths = make(map[string]string)
+			}
+			next.NotePageWidths[noteID] = w
+		}
+	}
+	if !initial {
+		for k := range prevDB {
+			if !strings.HasPrefix(k, model.PrefKeyNotePageWidthPrefix) {
+				continue
+			}
+			if _, stillExists := remote[k]; stillExists {
+				continue
+			}
+			noteID := strings.TrimSpace(strings.TrimPrefix(k, model.PrefKeyNotePageWidthPrefix))
+			if noteID == "" {
+				continue
+			}
+			if cloned {
+				delete(next.NotePageWidths, noteID)
+			} else if _, had := cur.NotePageWidths[noteID]; had {
+				ensureClone()
+				delete(next.NotePageWidths, noteID)
+			}
+		}
+	}
+
+	if cloned {
+		next = next.Normalize()
+		prefsChanged = hasSyncedUIPrefsDiff(cur, next)
+		if !prefsChanged {
+			next = cur
+		}
+	}
+	return next, nextDB, prefsChanged, dbChanged
 }

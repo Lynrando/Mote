@@ -3,6 +3,7 @@ package config_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -90,5 +91,53 @@ func TestSyncConfigRoundTripValidationAndDeviceID(t *testing.T) {
 	}
 	if err := config.ClearBootstrapDataDir(); err != nil {
 		t.Fatalf("second ClearBootstrapDataDir should be idempotent: %v", err)
+	}
+}
+
+func TestDeviceIDLowercasedAndCaseInsensitivePaths(t *testing.T) {
+	t.Setenv(config.EnvDeviceID, "  Dev_MacBook_PRO-01!@#  ")
+	gotID, err := config.LoadOrCreateDeviceID()
+	if err != nil {
+		t.Fatalf("LoadOrCreateDeviceID: %v", err)
+	}
+	if gotID != "dev_macbook_pro-01" {
+		t.Fatalf("expected lowercased sanitized device ID %q, got %q", "dev_macbook_pro-01", gotID)
+	}
+
+	// Persisted uppercase device_id file is also normalized to lowercase.
+	bootPath := filepath.Join(t.TempDir(), "cfg", "bootstrap.json")
+	t.Setenv(config.EnvBootstrapConfig, bootPath)
+	t.Setenv(config.EnvDeviceID, "")
+	if err := os.MkdirAll(filepath.Dir(bootPath), 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(bootPath), "device_id"), []byte("DEV_UPPER_FILE\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile device_id: %v", err)
+	}
+	fileID, err := config.LoadOrCreateDeviceID()
+	if err != nil || fileID != "dev_upper_file" {
+		t.Fatalf("expected persisted device_id lowercased to dev_upper_file, got (%q, %v)", fileID, err)
+	}
+
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		base := t.TempDir()
+		lowerData := filepath.Join(base, "mote-local")
+		upperData := filepath.Join(base, "MOTE-LOCAL")
+		if !config.SameDataDirPath(lowerData, upperData) {
+			t.Fatalf("expected SameDataDirPath case-insensitive match on %s: %q vs %q", runtime.GOOS, lowerData, upperData)
+		}
+		if _, err := config.ValidateSyncDirCandidate(lowerData, upperData); err == nil {
+			t.Fatalf("expected ValidateSyncDirCandidate to reject same dir with differing case on %s", runtime.GOOS)
+		}
+		if _, err := config.ValidateSyncDirCandidate(lowerData, filepath.Join(upperData, "nested")); err == nil {
+			t.Fatalf("expected ValidateSyncDirCandidate to reject nested sync dir with differing case on %s", runtime.GOOS)
+		}
+		if _, err := config.ValidateSyncDirCandidate(filepath.Join(lowerData, "nested"), upperData); err == nil {
+			t.Fatalf("expected ValidateSyncDirCandidate to reject parent sync dir with differing case on %s", runtime.GOOS)
+		}
+		// Sibling directory sharing a prefix must remain valid.
+		if _, err := config.ValidateSyncDirCandidate(lowerData, filepath.Join(base, "MOTE-LOCAL-SYNC")); err != nil {
+			t.Fatalf("expected sibling sync dir allowed, got err=%v", err)
+		}
 	}
 }

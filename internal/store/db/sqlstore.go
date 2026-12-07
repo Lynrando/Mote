@@ -895,6 +895,32 @@ func (s *SQLStore) GetLatestNoteRevisionCreatedAt(ctx context.Context, noteID st
 	return getLatestNoteRevisionCreatedAt(ctx, s.reader, noteID)
 }
 
+// ListAllNoteRevisions returns every persisted note revision across all notes in deterministic order.
+func (s *SQLStore) ListAllNoteRevisions(ctx context.Context) ([]model.NoteRevision, error) {
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT id, note_id, title, content_json, plain_text, reason, created_at
+		FROM note_revisions
+		ORDER BY note_id ASC, created_at ASC, id ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.NoteRevision
+	for rows.Next() {
+		var (
+			r          model.NoteRevision
+			contentStr string
+		)
+		if err := rows.Scan(&r.ID, &r.NoteID, &r.Title, &contentStr, &r.PlainText, &r.Reason, &r.CreatedAt); err != nil {
+			return nil, err
+		}
+		r.ContentJSON = json.RawMessage(contentStr)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 func (s *SQLStore) ListWhiteboards(ctx context.Context, includeDeleted, includeEmbedded bool) ([]model.Whiteboard, error) {
 	return listWhiteboards(ctx, s.reader, includeDeleted, includeEmbedded)
 }
@@ -907,14 +933,98 @@ func (s *SQLStore) GetWhiteboard(ctx context.Context, id string) (*model.Whitebo
 	return getWhiteboard(ctx, s.reader, id)
 }
 
+// ListWorkspacePrefs returns all rows from workspace_prefs ordered by key ascending.
+func (s *SQLStore) ListWorkspacePrefs(ctx context.Context) ([]model.WorkspacePref, error) {
+	return listWorkspacePrefs(ctx, s.reader)
+}
+
+// GetWorkspacePref returns a single workspace_prefs row by key, or (nil, nil) when absent.
+func (s *SQLStore) GetWorkspacePref(ctx context.Context, key string) (*model.WorkspacePref, error) {
+	return getWorkspacePref(ctx, s.reader, strings.TrimSpace(key))
+}
+
+// UpsertWorkspacePref writes a single workspace_prefs row and records a sync outbox upsert when capturing.
+func (s *SQLStore) UpsertWorkspacePref(ctx context.Context, pref model.WorkspacePref) error {
+	return s.WithTx(ctx, func(tx Tx) error {
+		return tx.(*sqlTx).UpsertWorkspacePref(ctx, pref)
+	})
+}
+
+// DeleteWorkspacePrefRow deletes a single workspace_prefs row and records a sync outbox tombstone when capturing.
+func (s *SQLStore) DeleteWorkspacePrefRow(ctx context.Context, key string) error {
+	return s.WithTx(ctx, func(tx Tx) error {
+		return tx.(*sqlTx).DeleteWorkspacePrefRow(ctx, key)
+	})
+}
+
+// UpsertWorkspacePrefsBatch atomically applies upserts and deletes inside a single write transaction,
+// only writing and emitting sync outbox entries for keys whose ValueJSON actually changed or existed when deleting.
+func (s *SQLStore) UpsertWorkspacePrefsBatch(ctx context.Context, upserts []model.WorkspacePref, deletes []string) error {
+	_, err := s.UpsertWorkspacePrefsBatchChanged(ctx, upserts, deletes)
+	return err
+}
+
+// UpsertWorkspacePrefsBatchChanged behaves identically to UpsertWorkspacePrefsBatch and reports
+// whether at least one workspace_prefs row was actually inserted, modified, or deleted.
+func (s *SQLStore) UpsertWorkspacePrefsBatchChanged(ctx context.Context, upserts []model.WorkspacePref, deletes []string) (bool, error) {
+	if len(upserts) == 0 && len(deletes) == 0 {
+		return false, nil
+	}
+	changed := false
+	err := s.WithTx(ctx, func(tx Tx) error {
+		stx := tx.(*sqlTx)
+		for _, pref := range upserts {
+			key := strings.TrimSpace(pref.Key)
+			if key == "" {
+				continue
+			}
+			pref.Key = key
+			existing, err := getWorkspacePref(ctx, stx.tx, key)
+			if err != nil {
+				return err
+			}
+			if existing != nil && existing.ValueJSON == pref.ValueJSON {
+				continue
+			}
+			if err := stx.UpsertWorkspacePref(ctx, pref); err != nil {
+				return err
+			}
+			changed = true
+		}
+		for _, rawKey := range deletes {
+			key := strings.TrimSpace(rawKey)
+			if key == "" {
+				continue
+			}
+			existing, err := getWorkspacePref(ctx, stx.tx, key)
+			if err != nil {
+				return err
+			}
+			if existing == nil {
+				continue
+			}
+			if err := stx.DeleteWorkspacePrefRow(ctx, key); err != nil {
+				return err
+			}
+			changed = true
+		}
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return changed, nil
+}
+
 // --- Transaction implementation ---
 
 type sqlTx struct {
-	tx             *sql.Tx
-	store          *SQLStore
-	captureOutbox  bool
-	suppressOutbox bool
-	enqueuedCount  int
+	tx                   *sql.Tx
+	store                *SQLStore
+	captureOutbox        bool
+	suppressOutbox       bool
+	enqueuedCount        int
+	forcedOutboxEnqueued bool
 }
 
 func queryStringIDs(ctx context.Context, q queryable, query string, args ...any) ([]string, error) {
@@ -1251,11 +1361,26 @@ func (t *sqlTx) DeleteNoteRow(ctx context.Context, id string) error {
 	if _, err := t.tx.ExecContext(ctx, `DELETE FROM note_links WHERE source_note_id = ? OR target_note_id = ?`, id, id); err != nil {
 		return err
 	}
-	if _, err := t.tx.ExecContext(ctx, `DELETE FROM note_revisions WHERE note_id = ?`, id); err != nil {
+	if err := t.DeleteNoteRevisionsByNote(ctx, id); err != nil {
+		return err
+	}
+	if err := t.DeleteNotePropertyValuesByNote(ctx, id); err != nil {
 		return err
 	}
 	if err := t.DeleteCommentThreadsByNote(ctx, id); err != nil {
 		return err
+	}
+	widthKey := model.PrefKeyNotePageWidthPrefix + id
+	res, err := t.tx.ExecContext(ctx, `DELETE FROM workspace_prefs WHERE key = ?`, widthKey)
+	if err != nil {
+		return err
+	}
+	if t.capturing() {
+		if affected, aErr := res.RowsAffected(); aErr == nil && affected > 0 {
+			if err := t.recordOutbox(ctx, SyncEntityWorkspacePref, widthKey, SyncOpTombstone, nil); err != nil {
+				return err
+			}
+		}
 	}
 	if _, err := t.tx.ExecContext(ctx, `DELETE FROM notes WHERE id = ?`, id); err != nil {
 		return err
@@ -1345,6 +1470,13 @@ func (t *sqlTx) UpsertBlob(ctx context.Context, b model.Blob) error {
 		return err
 	}
 	return t.recordOutbox(ctx, SyncEntityBlob, b.SHA256, SyncOpUpsert, b)
+}
+
+func (t *sqlTx) DeleteBlobRow(ctx context.Context, sha256 string) error {
+	if _, err := t.tx.ExecContext(ctx, `DELETE FROM blobs WHERE sha256 = ?`, sha256); err != nil {
+		return err
+	}
+	return t.recordOutbox(ctx, SyncEntityBlob, sha256, SyncOpTombstone, nil)
 }
 
 func (t *sqlTx) ListTemplates(ctx context.Context) ([]model.Template, error) {
@@ -1578,22 +1710,71 @@ func (t *sqlTx) InsertNoteRevision(ctx context.Context, rev model.NoteRevision) 
 	if contentStr == "" {
 		contentStr = `{"type":"doc","content":[{"type":"paragraph"}]}`
 	}
+	rev.ContentJSON = json.RawMessage(contentStr)
 	reason := strings.TrimSpace(rev.Reason)
 	if reason == "" {
 		reason = "auto"
 	}
-	_, err := t.tx.ExecContext(ctx, `
+	rev.Reason = reason
+	if _, err := t.tx.ExecContext(ctx, `
 		INSERT INTO note_revisions (id, note_id, title, content_json, plain_text, reason, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
-	`, rev.ID, rev.NoteID, rev.Title, contentStr, rev.PlainText, reason, rev.CreatedAt)
-	return err
+	`, rev.ID, rev.NoteID, rev.Title, contentStr, rev.PlainText, reason, rev.CreatedAt); err != nil {
+		return err
+	}
+	return t.recordOutbox(ctx, SyncEntityNoteRevision, rev.ID, SyncOpUpsert, rev)
+}
+
+func (t *sqlTx) UpsertNoteRevision(ctx context.Context, rev model.NoteRevision) error {
+	contentStr := string(rev.ContentJSON)
+	if contentStr == "" {
+		contentStr = `{"type":"doc","content":[{"type":"paragraph"}]}`
+	}
+	rev.ContentJSON = json.RawMessage(contentStr)
+	reason := strings.TrimSpace(rev.Reason)
+	if reason == "" {
+		reason = "auto"
+	}
+	rev.Reason = reason
+	if _, err := t.tx.ExecContext(ctx, `
+		INSERT INTO note_revisions (id, note_id, title, content_json, plain_text, reason, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET
+			note_id      = excluded.note_id,
+			title        = excluded.title,
+			content_json = excluded.content_json,
+			plain_text   = excluded.plain_text,
+			reason       = excluded.reason,
+			created_at   = excluded.created_at
+	`, rev.ID, rev.NoteID, rev.Title, contentStr, rev.PlainText, reason, rev.CreatedAt); err != nil {
+		return err
+	}
+	return t.recordOutbox(ctx, SyncEntityNoteRevision, rev.ID, SyncOpUpsert, rev)
 }
 
 func (t *sqlTx) PruneNoteRevisions(ctx context.Context, noteID string, keep int) error {
 	if keep <= 0 {
 		return nil
 	}
-	_, err := t.tx.ExecContext(ctx, `
+	var prunedIDs []string
+	if t.capturing() {
+		var err error
+		prunedIDs, err = queryStringIDs(ctx, t.tx, `
+			SELECT id FROM note_revisions
+			WHERE note_id = ?
+			  AND id NOT IN (
+			      SELECT id FROM note_revisions
+			      WHERE note_id = ?
+			      ORDER BY created_at DESC, id DESC
+			      LIMIT ?
+			  )
+			ORDER BY created_at ASC, id ASC
+		`, noteID, noteID, keep)
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := t.tx.ExecContext(ctx, `
 		DELETE FROM note_revisions
 		WHERE note_id = ?
 		  AND id NOT IN (
@@ -1602,13 +1783,72 @@ func (t *sqlTx) PruneNoteRevisions(ctx context.Context, noteID string, keep int)
 		      ORDER BY created_at DESC, id DESC
 		      LIMIT ?
 		  )
-	`, noteID, noteID, keep)
-	return err
+	`, noteID, noteID, keep); err != nil {
+		return err
+	}
+	for _, id := range prunedIDs {
+		if err := t.recordOutbox(ctx, SyncEntityNoteRevision, id, SyncOpTombstone, nil); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (t *sqlTx) DeleteNoteRevisionsByNote(ctx context.Context, noteID string) error {
-	_, err := t.tx.ExecContext(ctx, `DELETE FROM note_revisions WHERE note_id = ?`, noteID)
-	return err
+	var revIDs []string
+	if t.capturing() {
+		var err error
+		revIDs, err = queryStringIDs(ctx, t.tx, `SELECT id FROM note_revisions WHERE note_id = ? ORDER BY created_at ASC, id ASC`, noteID)
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := t.tx.ExecContext(ctx, `DELETE FROM note_revisions WHERE note_id = ?`, noteID); err != nil {
+		return err
+	}
+	for _, id := range revIDs {
+		if err := t.recordOutbox(ctx, SyncEntityNoteRevision, id, SyncOpTombstone, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (t *sqlTx) DeleteNoteRevisionRow(ctx context.Context, id string) error {
+	if _, err := t.tx.ExecContext(ctx, `DELETE FROM note_revisions WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return t.recordOutbox(ctx, SyncEntityNoteRevision, id, SyncOpTombstone, nil)
+}
+
+func (t *sqlTx) ListWorkspacePrefs(ctx context.Context) ([]model.WorkspacePref, error) {
+	return listWorkspacePrefs(ctx, t.tx)
+}
+
+func (t *sqlTx) GetWorkspacePref(ctx context.Context, key string) (*model.WorkspacePref, error) {
+	return getWorkspacePref(ctx, t.tx, strings.TrimSpace(key))
+}
+
+func (t *sqlTx) UpsertWorkspacePref(ctx context.Context, pref model.WorkspacePref) error {
+	pref.Key = strings.TrimSpace(pref.Key)
+	if _, err := t.tx.ExecContext(ctx, `
+		INSERT INTO workspace_prefs (key, value_json, updated_at)
+		VALUES (?, ?, ?)
+		ON CONFLICT (key) DO UPDATE SET
+			value_json = excluded.value_json,
+			updated_at = excluded.updated_at
+	`, pref.Key, pref.ValueJSON, pref.UpdatedAt); err != nil {
+		return err
+	}
+	return t.recordOutbox(ctx, SyncEntityWorkspacePref, pref.Key, SyncOpUpsert, pref)
+}
+
+func (t *sqlTx) DeleteWorkspacePrefRow(ctx context.Context, key string) error {
+	key = strings.TrimSpace(key)
+	if _, err := t.tx.ExecContext(ctx, `DELETE FROM workspace_prefs WHERE key = ?`, key); err != nil {
+		return err
+	}
+	return t.recordOutbox(ctx, SyncEntityWorkspacePref, key, SyncOpTombstone, nil)
 }
 
 func (t *sqlTx) ListWhiteboards(ctx context.Context, includeDeleted, includeEmbedded bool) ([]model.Whiteboard, error) {
@@ -1655,7 +1895,15 @@ func (t *sqlTx) UpsertWhiteboard(ctx context.Context, wb model.Whiteboard) error
 	if err != nil {
 		return err
 	}
-	return t.recordOutbox(ctx, SyncEntityWhiteboard, wb.ID, SyncOpUpsert, wb)
+	return t.recordOutbox(ctx, SyncEntityWhiteboard, wb.ID, SyncOpUpsert, stripWhiteboardForOutbox(wb))
+}
+
+func stripWhiteboardForOutbox(wb model.Whiteboard) model.Whiteboard {
+	wb.ElementCount = 0
+	wb.AttachedNoteIDs = nil
+	wb.Hidden = false
+	wb.EffectiveHidden = false
+	return wb
 }
 
 func (t *sqlTx) DeleteWhiteboardRow(ctx context.Context, id string) error {
@@ -1687,7 +1935,7 @@ func (t *sqlTx) ReparentActiveWhiteboardsInFolder(ctx context.Context, oldFolder
 			return err
 		}
 		if wb != nil {
-			if err := t.recordOutbox(ctx, SyncEntityWhiteboard, wb.ID, SyncOpUpsert, *wb); err != nil {
+			if err := t.recordOutbox(ctx, SyncEntityWhiteboard, wb.ID, SyncOpUpsert, stripWhiteboardForOutbox(*wb)); err != nil {
 				return err
 			}
 		}
@@ -1717,12 +1965,49 @@ func (t *sqlTx) ClearWhiteboardsFolder(ctx context.Context, oldFolderID string, 
 			return err
 		}
 		if wb != nil {
-			if err := t.recordOutbox(ctx, SyncEntityWhiteboard, wb.ID, SyncOpUpsert, *wb); err != nil {
+			if err := t.recordOutbox(ctx, SyncEntityWhiteboard, wb.ID, SyncOpUpsert, stripWhiteboardForOutbox(*wb)); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func listWorkspacePrefs(ctx context.Context, q queryable) ([]model.WorkspacePref, error) {
+	rows, err := q.QueryContext(ctx, `
+		SELECT key, value_json, updated_at
+		FROM workspace_prefs
+		ORDER BY key ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.WorkspacePref
+	for rows.Next() {
+		var p model.WorkspacePref
+		if err := rows.Scan(&p.Key, &p.ValueJSON, &p.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func getWorkspacePref(ctx context.Context, q queryable, key string) (*model.WorkspacePref, error) {
+	var p model.WorkspacePref
+	err := q.QueryRowContext(ctx, `
+		SELECT key, value_json, updated_at
+		FROM workspace_prefs
+		WHERE key = ?
+	`, key).Scan(&p.Key, &p.ValueJSON, &p.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
 }
 
 func listNoteRevisions(ctx context.Context, q queryable, noteID string, limit int) ([]model.NoteRevision, error) {

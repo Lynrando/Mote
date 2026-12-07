@@ -201,6 +201,7 @@ func (a *App) FlushBeforeWorkspaceSwitch() {
 	a.flushActiveNote()
 	a.flushPeekNote()
 	a.flushTemplateEditor()
+	a.FlushQuickNoteDraft()
 	if a.wbHandle != nil {
 		_ = a.wbHandle.FlushSave()
 	}
@@ -307,6 +308,10 @@ func (a *App) ResetAfterWorkspaceSwitch(keepOnboarding bool) {
 
 	sidebarViewStates.Delete(a)
 	historyDrawerStates.Delete(a)
+	cleanupQuickNoteDraftSync(a)
+	a.qnTagDraft = ""
+	a.applyQuickNoteDraftPayload(quickNoteDraftFile{}, true)
+	a.loadQuickNoteDraft()
 
 	if a.noteEditor != nil {
 		a.noteEditor.SetDocument("workspace-reset-empty", tiptap.EmptyDocBytes())

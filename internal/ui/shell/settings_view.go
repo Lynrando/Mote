@@ -579,7 +579,7 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs, s
 
 		design.Separator(c)
 
-		// Section 8: Hidden Space (visibility, stealth sidebar toggle, optional local passcode lock)
+		// Section 8: Hidden Space (visibility, stealth sidebar toggle)
 		a.renderSettingsHiddenRow(c, a.st.Snapshot())
 	})
 }

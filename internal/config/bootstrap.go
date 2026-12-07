@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -116,6 +117,17 @@ func NormalizeDataDirPath(rawDir string) string {
 	return filepath.Clean(dir)
 }
 
+func isCaseInsensitiveOS() bool {
+	return runtime.GOOS == "darwin" || runtime.GOOS == "windows"
+}
+
+func pathsEqual(a, b string) bool {
+	if isCaseInsensitiveOS() {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
 // SameDataDirPath reports whether two data directory paths refer to the same directory,
 // resolving symlinks (such as /var vs /private/var on macOS) when available.
 func SameDataDirPath(a, b string) bool {
@@ -124,13 +136,18 @@ func SameDataDirPath(a, b string) bool {
 	if na == "" || nb == "" {
 		return false
 	}
-	if na == nb {
+	if pathsEqual(na, nb) {
 		return true
 	}
 	ra, errA := filepath.EvalSymlinks(na)
 	rb, errB := filepath.EvalSymlinks(nb)
 	if errA == nil && errB == nil {
-		return filepath.Clean(ra) == filepath.Clean(rb)
+		return pathsEqual(filepath.Clean(ra), filepath.Clean(rb))
+	}
+	ca := canonicalPathForContainment(na)
+	cb := canonicalPathForContainment(nb)
+	if ca != "" && cb != "" {
+		return pathsEqual(ca, cb)
 	}
 	return false
 }

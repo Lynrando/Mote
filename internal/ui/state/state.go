@@ -107,6 +107,9 @@ type WorkspaceSnapshot struct {
 	// Desktop runtime preferences (<data_dir>/desktop.json)
 	DesktopSettings config.DesktopSettings
 
+	// Synced workspace-scoped UI preferences (workspace_prefs table, read-only)
+	WorkspacePrefs map[string]model.WorkspacePref
+
 	// Snapshot metadata
 	Version   uint64
 	Loading   bool
@@ -212,15 +215,27 @@ type AppState struct {
 	bitmapCache    *BitmapCache
 	bitmapReadyGen atomic.Uint64
 
-	prefsMu      sync.Mutex // lock order: lifecycleMu -> mu -> prefsMu; prefsWriteMu -> prefsMu
-	prefsWriteMu sync.Mutex // serializes SaveUIPrefs disk writes so out-of-order writes never clobber newer prefs
-	prefsTimer   *time.Timer
-	prefsPending bool
-	prefsClosed  bool
-	prefsDir     string
-	prefsVal     UIPrefs
-	prefsSeq     uint64
-	prefsFlushed uint64
+	prefsMu                  sync.Mutex // lock order: lifecycleMu -> mu -> prefsMu; prefsWriteMu -> prefsMu
+	prefsWriteMu             sync.Mutex // serializes SaveUIPrefs disk and workspace_prefs writes so out-of-order writes never clobber newer prefs
+	prefsWG                  sync.WaitGroup
+	prefsTimer               *time.Timer
+	prefsPending             bool
+	prefsPushDB              bool
+	prefsClosed              bool
+	prefsDir                 string
+	prefsOps                 *noteops.Service
+	prefsActiveOps           *noteops.Service
+	prefsVal                 UIPrefs
+	prefsSeq                 uint64
+	prefsFlushed             uint64
+	prefsSyncInitialized     bool
+	prefsSkippedRemote       bool
+	prefsSyncGen             uint64
+	lastSyncedUIPrefs        UIPrefs
+	lastKnownDBPrefs         map[string]string
+	lastLocalShowHidden      bool
+	hasLastKnownDBShowHidden bool
+	lastKnownDBShowHidden    string
 
 	lifecycleMu sync.Mutex
 	started     bool
@@ -242,6 +257,7 @@ func New(deps Deps) *AppState {
 		desktopSettings = deps.Settings.Get()
 	}
 
+	loadedPrefs := LoadUIPrefs(deps.DataDir)
 	s := &AppState{
 		dataDir:        strings.TrimSpace(deps.DataDir),
 		noteOps:        deps.NoteOps,
@@ -273,8 +289,12 @@ func New(deps Deps) *AppState {
 			DeletedWhiteboards: []model.WhiteboardSummary{},
 			DeletedDatabases:   []model.Database{},
 			DesktopSettings:    desktopSettings,
+			WorkspacePrefs:     map[string]model.WorkspacePref{},
 		},
-		prefs:               LoadUIPrefs(deps.DataDir),
+		prefs:               loadedPrefs,
+		prefsActiveOps:      deps.NoteOps,
+		lastSyncedUIPrefs:   loadedPrefs.Clone(),
+		lastLocalShowHidden: desktopSettings.ShowHiddenInSidebar,
 		invalidateListeners: make(map[uint64]func()),
 		refreshListeners:    make(map[uint64]func(WorkspaceSnapshot)),
 		changeListeners:     make(map[uint64]func(model.ChangeEvent)),
@@ -436,6 +456,7 @@ func (s *AppState) Rebind(deps Deps) error {
 		prevCancel()
 	}
 	s.wg.Wait()
+	s.prefsWG.Wait()
 
 	// Flush any pending debounced prefs belonging to the outgoing workspace before reading nextDir.
 	if err := s.FlushPrefs(); err != nil {
@@ -454,6 +475,9 @@ func (s *AppState) Rebind(deps Deps) error {
 	var stalePrefsDir string
 	var stalePrefsVal UIPrefs
 	var stalePrefsSeq uint64
+	var stalePrefsOps *noteops.Service
+	var stalePrefsPushDB bool
+	var staleLastSynced UIPrefs
 
 	s.mu.Lock()
 	oldBitmapCache := s.bitmapCache
@@ -493,6 +517,7 @@ func (s *AppState) Rebind(deps Deps) error {
 		DeletedWhiteboards: []model.WhiteboardSummary{},
 		DeletedDatabases:   []model.Database{},
 		DesktopSettings:    desktopSettings,
+		WorkspacePrefs:     map[string]model.WorkspacePref{},
 		Version:            nextVer,
 	}
 	s.prefs = nextPrefs
@@ -506,15 +531,29 @@ func (s *AppState) Rebind(deps Deps) error {
 		stalePrefsDir = s.prefsDir
 		stalePrefsVal = s.prefsVal
 		stalePrefsSeq = s.prefsSeq
+		stalePrefsOps = s.prefsOps
+		stalePrefsPushDB = s.prefsPushDB
+		staleLastSynced = s.lastSyncedUIPrefs
 		s.prefsFlushed = s.prefsSeq
 		s.prefsPending = false
 	}
+	s.prefsPushDB = false
+	s.prefsOps = nil
+	s.prefsActiveOps = deps.NoteOps
+	s.prefsSyncInitialized = false
+	s.prefsSkippedRemote = false
+	s.prefsSyncGen++
+	s.lastSyncedUIPrefs = nextPrefs.Clone()
+	s.lastKnownDBPrefs = nil
+	s.lastLocalShowHidden = desktopSettings.ShowHiddenInSidebar
+	s.hasLastKnownDBShowHidden = false
+	s.lastKnownDBShowHidden = ""
 	s.prefsMu.Unlock()
 	s.rebuildIndexLocked()
 	s.mu.Unlock()
 
-	if stalePrefsDir != "" {
-		s.flushStaleRebindPrefs(stalePrefsDir, stalePrefsVal, stalePrefsSeq)
+	if stalePrefsDir != "" || (stalePrefsPushDB && stalePrefsOps != nil) {
+		s.flushStaleRebindPrefs(stalePrefsDir, stalePrefsVal, stalePrefsSeq, stalePrefsOps, stalePrefsPushDB, staleLastSynced)
 	}
 
 	if oldBitmapCache != nil {
@@ -764,6 +803,7 @@ func (s *AppState) Close() {
 		s.prefsTimer.Stop()
 	}
 	s.prefsMu.Unlock()
+	s.prefsWG.Wait()
 	if err := s.FlushPrefs(); err != nil {
 		s.log().Warn("flush ui prefs on close failed", "error", err)
 	}
@@ -926,6 +966,10 @@ func (s *AppState) Refresh(ctx context.Context) error {
 	noteOps := s.noteOps
 	broker := s.broker
 	s.mu.RUnlock()
+
+	s.prefsMu.Lock()
+	startPrefsGen := s.prefsSyncGen
+	s.prefsMu.Unlock()
 
 	// Capture broker seq BEFORE GetWorkspace so any event published concurrently during startup
 	// between Refresh() and Start()'s broker.Subscribe() forces a catch-up refresh.
@@ -1157,28 +1201,137 @@ func (s *AppState) Refresh(ctx context.Context) error {
 	if commentCounts == nil {
 		commentCounts = map[string]int{}
 	}
+	wsPrefs := ws.WorkspacePrefs
+
+	// Reconcile DesktopSettings.ShowHiddenInSidebar <-> workspace_prefs["show_hidden_in_sidebar"]
+	// outside s.mu so disk/SQLite I/O never stalls snapshot readers.
+	type showHiddenSyncAction uint8
+	const (
+		showHiddenSyncNone showHiddenSyncAction = iota
+		showHiddenSyncApplyRemote
+		showHiddenSyncPushLocal
+	)
+	var (
+		shAction    showHiddenSyncAction
+		shTargetVal bool
+		shRawVal    string
+		shPresent   bool
+		shApplied   bool
+		shPushed    bool
+	)
+	rawSH, hasSH := wsPrefs[model.PrefKeyShowHiddenInSidebar]
+	dbSHVal, validSH := false, false
+	if hasSH {
+		dbSHVal, validSH = parseSyncedBool(rawSH.ValueJSON)
+	}
+	s.prefsMu.Lock()
+	if s.prefsActiveOps == noteOps && s.prefsSyncGen == startPrefsGen {
+		localSH := desktopSettings.ShowHiddenInSidebar
+		localSHChanged := localSH != s.lastLocalShowHidden
+		if !s.prefsSyncInitialized {
+			if localSHChanged {
+				shAction = showHiddenSyncPushLocal
+				shTargetVal = localSH
+				shRawVal = encodeSyncedBool(localSH)
+			} else if hasSH && validSH && localSH != dbSHVal {
+				shAction = showHiddenSyncApplyRemote
+				shTargetVal = dbSHVal
+				shRawVal = rawSH.ValueJSON
+				shPresent = true
+			}
+		} else {
+			remoteSHChanged := (hasSH != s.hasLastKnownDBShowHidden) || (hasSH && rawSH.ValueJSON != s.lastKnownDBShowHidden)
+			switch {
+			case remoteSHChanged && !localSHChanged:
+				if hasSH && validSH {
+					if localSH != dbSHVal {
+						shAction = showHiddenSyncApplyRemote
+						shTargetVal = dbSHVal
+						shRawVal = rawSH.ValueJSON
+						shPresent = true
+					}
+				} else if !hasSH && s.hasLastKnownDBShowHidden && localSH {
+					shAction = showHiddenSyncApplyRemote
+					shTargetVal = false
+					shPresent = false
+				}
+			case localSHChanged && !remoteSHChanged:
+				shAction = showHiddenSyncPushLocal
+				shTargetVal = localSH
+				shRawVal = encodeSyncedBool(localSH)
+			case localSHChanged && remoteSHChanged:
+				if !(hasSH && validSH && dbSHVal == localSH) {
+					shAction = showHiddenSyncPushLocal
+					shTargetVal = localSH
+					shRawVal = encodeSyncedBool(localSH)
+				}
+			}
+		}
+	}
+	s.prefsMu.Unlock()
+
+	switch shAction {
+	case showHiddenSyncApplyRemote:
+		if settingsStore != nil {
+			if settingsStore.Get().ShowHiddenInSidebar == desktopSettings.ShowHiddenInSidebar {
+				updated, uErr := settingsStore.Update(config.DesktopSettingsPatch{
+					ShowHiddenInSidebar: &shTargetVal,
+				})
+				if uErr != nil {
+					s.log().Warn("apply synced show_hidden_in_sidebar failed", "error", uErr)
+				} else {
+					desktopSettings = updated
+					shApplied = true
+				}
+			}
+		} else {
+			desktopSettings.ShowHiddenInSidebar = shTargetVal
+			shApplied = true
+		}
+	case showHiddenSyncPushLocal:
+		s.prefsWriteMu.Lock()
+		_, dbErr := noteOps.ApplyWorkspacePrefChanges(ctx, []model.WorkspacePref{
+			{Key: model.PrefKeyShowHiddenInSidebar, ValueJSON: shRawVal},
+		}, nil)
+		s.prefsWriteMu.Unlock()
+		if dbErr != nil {
+			s.log().Warn("sync show_hidden_in_sidebar to workspace_prefs failed", "error", dbErr)
+		} else {
+			shPushed = true
+			if wsPrefs == nil {
+				wsPrefs = make(map[string]model.WorkspacePref, 1)
+			}
+			wsPrefs[model.PrefKeyShowHiddenInSidebar] = model.WorkspacePref{
+				Key:       model.PrefKeyShowHiddenInSidebar,
+				ValueJSON: shRawVal,
+			}
+		}
+	}
+
+	var seedUpserts []model.WorkspacePref
+	launchSeed := false
 
 	s.mu.Lock()
 	nextVer := s.snapshot.Version + 1
 	s.snapshot = WorkspaceSnapshot{
-		Notes:              activeNotes,
-		Folders:            activeFolders,
-		Whiteboards:        activeBoards,
-		Templates:          templates,
-		NoteTemplates:      noteTemplates,
-		Database:           primaryDB,
-		Databases:          activeDBs,
-		Properties:         activeProps,
-		PropertyValues:     propVals,
-		Views:              activeViews,
-		Tags:               tags,
-		BacklinkCounts:     backlinks,
-		AllBacklinkCounts:  allBacklinks,
-		CommentCounts:      commentCounts,
-		HiddenNotes:        hiddenNotes,
-		HiddenFolders:      hiddenFolders,
-		HiddenWhiteboards:  hiddenBoards,
-		HiddenDatabases:    hiddenDBs,
+		Notes:                    activeNotes,
+		Folders:                  activeFolders,
+		Whiteboards:              activeBoards,
+		Templates:                templates,
+		NoteTemplates:            noteTemplates,
+		Database:                 primaryDB,
+		Databases:                activeDBs,
+		Properties:               activeProps,
+		PropertyValues:           propVals,
+		Views:                    activeViews,
+		Tags:                     tags,
+		BacklinkCounts:           backlinks,
+		AllBacklinkCounts:        allBacklinks,
+		CommentCounts:            commentCounts,
+		HiddenNotes:              hiddenNotes,
+		HiddenFolders:            hiddenFolders,
+		HiddenWhiteboards:        hiddenBoards,
+		HiddenDatabases:          hiddenDBs,
 		DeletedNotes:             deletedNotes,
 		DeletedFolders:           deletedFolders,
 		DeletedWhiteboards:       deletedBoards,
@@ -1187,17 +1340,79 @@ func (s *AppState) Refresh(ctx context.Context) error {
 		DeletedHiddenFolders:     deletedHiddenFolders,
 		DeletedHiddenWhiteboards: deletedHiddenBoards,
 		DeletedHiddenDatabases:   deletedHiddenDBs,
-		DesktopSettings:    desktopSettings,
-		Version:            nextVer,
-		Loading:            false,
-		LastError:          "",
+		DesktopSettings:          desktopSettings,
+		WorkspacePrefs:           wsPrefs,
+		Version:                  nextVer,
+		Loading:                  false,
+		LastError:                "",
 	}
 	if s.broker == broker {
 		s.lastRefreshBrokerSeq = startBrokerSeq
 	}
+	if s.noteOps == noteOps {
+		s.prefsMu.Lock()
+		if s.prefsActiveOps == noteOps {
+			switch {
+			case shPushed:
+				s.hasLastKnownDBShowHidden = true
+				s.lastKnownDBShowHidden = shRawVal
+				s.lastLocalShowHidden = shTargetVal
+			case shApplied:
+				s.hasLastKnownDBShowHidden = shPresent
+				s.lastKnownDBShowHidden = shRawVal
+				s.lastLocalShowHidden = shTargetVal
+			case shAction == showHiddenSyncNone && s.prefsSyncGen == startPrefsGen:
+				if hasSH {
+					s.hasLastKnownDBShowHidden = true
+					s.lastKnownDBShowHidden = rawSH.ValueJSON
+				} else if s.prefsSyncInitialized {
+					s.hasLastKnownDBShowHidden = false
+					s.lastKnownDBShowHidden = ""
+				}
+				s.lastLocalShowHidden = desktopSettings.ShowHiddenInSidebar
+			}
+
+			if !(s.prefsPending && s.prefsPushDB) && s.prefsSyncGen == startPrefsGen {
+				initial := !s.prefsSyncInitialized
+				nextPrefs, nextDB, prefsChanged, dbChanged := mergeRemoteWorkspacePrefs(s.prefs, s.lastKnownDBPrefs, wsPrefs, initial)
+				if dbChanged {
+					s.lastKnownDBPrefs = nextDB
+				}
+				if prefsChanged {
+					s.prefs = nextPrefs
+					s.lastSyncedUIPrefs = nextPrefs.Clone()
+					s.schedulePrefsMirrorLocked(s.dataDir, nextPrefs)
+				}
+				if initial {
+					seedUpserts = seedMissingSyncedUIPrefs(s.prefs, wsPrefs)
+					if !hasSH && !shPushed && !s.hasLastKnownDBShowHidden && desktopSettings.ShowHiddenInSidebar {
+						seedUpserts = append(seedUpserts, model.WorkspacePref{
+							Key:       model.PrefKeyShowHiddenInSidebar,
+							ValueJSON: "true",
+						})
+					}
+					s.prefsSyncInitialized = true
+					if len(seedUpserts) > 0 && !s.prefsClosed {
+						s.prefsWG.Add(1)
+						launchSeed = true
+					}
+				}
+			} else if s.prefsPending && s.prefsPushDB {
+				s.prefsSkippedRemote = true
+			}
+			if shPushed {
+				s.prefsSyncGen++
+			}
+		}
+		s.prefsMu.Unlock()
+	}
 	s.rebuildIndexLocked()
 	committed := s.snapshot
 	s.mu.Unlock()
+
+	if launchSeed {
+		go s.seedWorkspacePrefs(noteOps, seedUpserts)
+	}
 
 	s.notifyRefresh(committed)
 	s.Invalidate()
@@ -1222,9 +1437,31 @@ func (s *AppState) Prefs() UIPrefs {
 	return p
 }
 
+// UpdateDesktopSettings persists patch to DesktopSettingsStore, mirrors ShowHiddenInSidebar
+// into synced workspace_prefs when changed, and synchronously refreshes the snapshot.
+func (s *AppState) UpdateDesktopSettings(ctx context.Context, patch config.DesktopSettingsPatch) (config.DesktopSettings, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	store := s.Settings()
+	if store == nil {
+		return config.DefaultDesktopSettings(), nil
+	}
+	next, err := store.Update(patch)
+	if err != nil {
+		return next, err
+	}
+	if err := s.Refresh(ctx); err != nil {
+		return next, err
+	}
+	return next, nil
+}
+
 // UpdatePrefs applies mutate to UIPrefs in memory immediately, triggers window invalidation,
 // and schedules an asynchronous debounced atomic write to <data_dir>/ui_prefs.json (~250ms
 // coalesced window, serialized so out-of-order writes can never clobber newer preferences).
+// Workspace-scoped synced fields are diffed and pushed to workspace_prefs inside the same
+// background debounce worker so UpdatePrefs never blocks the UI thread on SQLite I/O.
 // One-time workspace lifecycle milestones (enabling OnboardingCompleted or DemoSeeded) and
 // updates made after Close() are flushed synchronously for immediate durability.
 func (s *AppState) UpdatePrefs(mutate func(*UIPrefs)) error {
@@ -1238,17 +1475,25 @@ func (s *AppState) UpdatePrefs(mutate func(*UIPrefs)) error {
 	next = next.Normalize()
 	s.prefs = next
 	dataDir := s.dataDir
+	noteOps := s.noteOps
 
+	syncedChanged := hasSyncedUIPrefsDiff(prev, next)
 	mustSync := (!prev.OnboardingCompleted && next.OnboardingCompleted) ||
 		(!prev.DemoSeeded && next.DemoSeeded)
 
-	if dataDir != "" {
+	shouldQueue := dataDir != "" || (noteOps != nil && syncedChanged)
+	if shouldQueue {
 		// Store an isolated snapshot so later mutation of slices returned by Prefs() cannot race.
 		snapshot := next.Clone()
 		s.prefsMu.Lock()
 		s.prefsSeq++
 		s.prefsPending = true
+		if syncedChanged {
+			s.prefsPushDB = true
+			s.prefsSyncGen++
+		}
 		s.prefsDir = dataDir
+		s.prefsOps = noteOps
 		s.prefsVal = snapshot
 		if s.prefsClosed {
 			mustSync = true
@@ -1264,99 +1509,245 @@ func (s *AppState) UpdatePrefs(mutate func(*UIPrefs)) error {
 	s.mu.Unlock()
 
 	var err error
-	if mustSync && dataDir != "" {
+	if mustSync && shouldQueue {
 		err = s.FlushPrefs()
 	}
 	s.Invalidate()
 	return err
 }
 
-// FlushPrefs stops any pending debounced UIPrefs timer and synchronously writes the latest
-// pending UIPrefs snapshot to disk. Disk writes are serialized under prefsWriteMu so
-// out-of-order writes can never clobber newer preferences.
-func (s *AppState) FlushPrefs() error {
-	s.prefsWriteMu.Lock()
-	defer s.prefsWriteMu.Unlock()
-
-	for {
-		s.prefsMu.Lock()
-		if s.prefsTimer != nil {
-			s.prefsTimer.Stop()
+// schedulePrefsMirrorLocked queues a disk-only mirror write of remote workspace_prefs into
+// <data_dir>/ui_prefs.json without re-pushing back to workspace_prefs. Caller holds s.mu and s.prefsMu.
+func (s *AppState) schedulePrefsMirrorLocked(dataDir string, next UIPrefs) {
+	if dataDir == "" || (s.prefsPending && s.prefsPushDB) {
+		return
+	}
+	s.prefsSeq++
+	s.prefsPending = true
+	s.prefsPushDB = false
+	s.prefsDir = dataDir
+	s.prefsOps = nil
+	s.prefsVal = next.Clone()
+	if !s.prefsClosed {
+		if s.prefsTimer == nil {
+			s.prefsTimer = time.AfterFunc(defaultPrefsSaveDebounce, s.flushPrefsBackground)
+		} else {
+			s.prefsTimer.Reset(defaultPrefsSaveDebounce)
 		}
-		if !s.prefsPending || s.prefsSeq <= s.prefsFlushed {
-			s.prefsPending = false
-			s.prefsMu.Unlock()
-			return nil
-		}
-		seq := s.prefsSeq
-		dir := s.prefsDir
-		val := s.prefsVal
-		s.prefsMu.Unlock()
-
-		if err := SaveUIPrefs(dir, val); err != nil {
-			// Retain prefsPending so a subsequent FlushPrefs (e.g. on Close) retries.
-			return err
-		}
-
-		s.prefsMu.Lock()
-		if seq > s.prefsFlushed {
-			s.prefsFlushed = seq
-		}
-		if s.prefsSeq <= s.prefsFlushed {
-			s.prefsPending = false
-			s.prefsMu.Unlock()
-			return nil
-		}
-		s.prefsMu.Unlock()
 	}
 }
 
-func (s *AppState) flushPrefsBackground() {
-	var saveErr error
+func (s *AppState) seedWorkspacePrefs(ops *noteops.Service, upserts []model.WorkspacePref) {
+	defer s.prefsWG.Done()
+	if ops == nil || len(upserts) == 0 {
+		return
+	}
+	var dbErr error
 	s.prefsWriteMu.Lock()
 	s.prefsMu.Lock()
+	sameWorkspace := s.prefsActiveOps == ops
+	var filtered []model.WorkspacePref
+	if sameWorkspace {
+		filtered = make([]model.WorkspacePref, 0, len(upserts))
+		for _, u := range upserts {
+			if u.Key == model.PrefKeyShowHiddenInSidebar {
+				if s.hasLastKnownDBShowHidden {
+					continue
+				}
+			} else if _, exists := s.lastKnownDBPrefs[u.Key]; exists {
+				continue
+			}
+			filtered = append(filtered, u)
+		}
+	}
+	s.prefsMu.Unlock()
+
+	if len(filtered) > 0 {
+		_, dbErr = ops.ApplyWorkspacePrefChanges(context.Background(), filtered, nil)
+		if dbErr == nil {
+			s.prefsMu.Lock()
+			if s.prefsActiveOps == ops {
+				for _, u := range filtered {
+					if u.Key == model.PrefKeyShowHiddenInSidebar {
+						s.hasLastKnownDBShowHidden = true
+						s.lastKnownDBShowHidden = u.ValueJSON
+					} else {
+						if s.lastKnownDBPrefs == nil {
+							s.lastKnownDBPrefs = make(map[string]string, len(filtered))
+						}
+						s.lastKnownDBPrefs[u.Key] = u.ValueJSON
+					}
+				}
+				s.prefsSyncGen++
+			}
+			s.prefsMu.Unlock()
+		}
+	}
+	s.prefsWriteMu.Unlock()
+
+	if dbErr != nil {
+		s.log().Warn("seed initial workspace_prefs failed", "error", dbErr)
+	}
+}
+
+func (s *AppState) flushPrefsOnce(stopTimer bool) (done bool, saveErr error, dbErr error, triggerRefresh bool) {
+	s.prefsMu.Lock()
+	if stopTimer && s.prefsTimer != nil {
+		s.prefsTimer.Stop()
+	}
 	if !s.prefsPending || s.prefsSeq <= s.prefsFlushed {
 		s.prefsPending = false
 		s.prefsMu.Unlock()
-		s.prefsWriteMu.Unlock()
-		return
+		return true, nil, nil, false
 	}
 	seq := s.prefsSeq
 	dir := s.prefsDir
 	val := s.prefsVal
+	ops := s.prefsOps
+	pushDB := s.prefsPushDB
+	base := s.lastSyncedUIPrefs
 	s.prefsMu.Unlock()
 
 	if err := SaveUIPrefs(dir, val); err != nil {
-		// Retain prefsPending so the next UpdatePrefs/FlushPrefs/Close retries.
-		saveErr = err
-	} else {
-		s.prefsMu.Lock()
-		if seq > s.prefsFlushed {
-			s.prefsFlushed = seq
+		// Retain prefsPending (and prefsPushDB) so a subsequent flush retries.
+		return true, err, nil, false
+	}
+
+	var (
+		upserts  []model.WorkspacePref
+		deletes  []string
+		dbSynced = true
+	)
+	if pushDB && ops != nil {
+		upserts, deletes = diffSyncedUIPrefs(base, val)
+		if len(upserts) > 0 || len(deletes) > 0 {
+			if _, err := ops.ApplyWorkspacePrefChanges(context.Background(), upserts, deletes); err != nil {
+				dbSynced = false
+				dbErr = err
+			}
 		}
-		if s.prefsSeq <= s.prefsFlushed {
-			s.prefsPending = false
+	}
+
+	s.prefsMu.Lock()
+	if pushDB && ops != nil && dbSynced && s.prefsActiveOps == ops {
+		s.lastSyncedUIPrefs = val.Clone()
+		if len(upserts) > 0 || len(deletes) > 0 {
+			if s.lastKnownDBPrefs == nil && len(upserts) > 0 {
+				s.lastKnownDBPrefs = make(map[string]string, len(upserts))
+			}
+			for _, u := range upserts {
+				s.lastKnownDBPrefs[u.Key] = u.ValueJSON
+			}
+			for _, k := range deletes {
+				delete(s.lastKnownDBPrefs, k)
+			}
+			s.prefsSyncGen++
 		}
+	}
+	if seq > s.prefsFlushed {
+		s.prefsFlushed = seq
+	}
+	if s.prefsSeq <= s.prefsFlushed {
+		s.prefsPending = false
+		if dbSynced {
+			s.prefsPushDB = false
+		}
+		skipped := s.prefsSkippedRemote
+		s.prefsSkippedRemote = false
 		s.prefsMu.Unlock()
+		return true, nil, dbErr, skipped && len(upserts) == 0 && len(deletes) == 0
+	}
+	s.prefsMu.Unlock()
+	return false, nil, dbErr, false
+}
+
+func (s *AppState) refreshAsyncIfStarted() {
+	s.lifecycleMu.Lock()
+	started := s.started && !s.closed
+	s.lifecycleMu.Unlock()
+	if started {
+		s.RefreshAsync()
+	}
+}
+
+// FlushPrefs stops any pending debounced UIPrefs timer and synchronously writes the latest
+// pending UIPrefs snapshot to disk and synced workspace_prefs. Writes are serialized under
+// prefsWriteMu so out-of-order writes can never clobber newer preferences.
+func (s *AppState) FlushPrefs() error {
+	var (
+		saveErr        error
+		dbErr          error
+		triggerRefresh bool
+	)
+	s.prefsWriteMu.Lock()
+	for {
+		done, sErr, dErr, needRefresh := s.flushPrefsOnce(true)
+		if dErr != nil {
+			dbErr = dErr
+		}
+		if needRefresh {
+			triggerRefresh = true
+		}
+		if sErr != nil {
+			saveErr = sErr
+			break
+		}
+		if done {
+			break
+		}
 	}
 	s.prefsWriteMu.Unlock()
 
+	if dbErr != nil {
+		s.log().Warn("sync ui prefs to workspace_prefs failed", "error", dbErr)
+	}
+	if triggerRefresh {
+		s.refreshAsyncIfStarted()
+	}
+	return saveErr
+}
+
+func (s *AppState) flushPrefsBackground() {
+	s.prefsWriteMu.Lock()
+	_, saveErr, dbErr, triggerRefresh := s.flushPrefsOnce(false)
+	s.prefsWriteMu.Unlock()
+
+	if dbErr != nil {
+		s.log().Warn("async sync ui prefs to workspace_prefs failed", "error", dbErr)
+	}
 	if saveErr != nil {
 		s.log().Warn("async ui prefs save failed", "error", saveErr)
 		s.notifyPrefsSaveError(saveErr)
 	}
+	if triggerRefresh {
+		s.refreshAsyncIfStarted()
+	}
 }
 
-func (s *AppState) flushStaleRebindPrefs(dir string, val UIPrefs, seq uint64) {
-	var saveErr error
+func (s *AppState) flushStaleRebindPrefs(dir string, val UIPrefs, seq uint64, ops *noteops.Service, pushDB bool, base UIPrefs) {
+	var (
+		saveErr error
+		dbErr   error
+	)
 	s.prefsWriteMu.Lock()
 	s.prefsMu.Lock()
 	superseded := s.prefsDir == dir && s.prefsSeq > seq
 	s.prefsMu.Unlock()
 	if !superseded {
-		saveErr = SaveUIPrefs(dir, val)
+		if dir != "" {
+			saveErr = SaveUIPrefs(dir, val)
+		}
+		if saveErr == nil && pushDB && ops != nil {
+			upserts, deletes := diffSyncedUIPrefs(base, val)
+			if len(upserts) > 0 || len(deletes) > 0 {
+				_, dbErr = ops.ApplyWorkspacePrefChanges(context.Background(), upserts, deletes)
+			}
+		}
 	}
 	s.prefsWriteMu.Unlock()
+	if dbErr != nil {
+		s.log().Warn("sync ui prefs before rebind failed", "error", dbErr)
+	}
 	if saveErr != nil {
 		s.log().Warn("flush ui prefs before rebind failed", "error", saveErr)
 		s.notifyPrefsSaveError(saveErr)

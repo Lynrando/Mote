@@ -135,6 +135,7 @@ func (s *Server) handlePostSyncNow(w http.ResponseWriter, r *http.Request) {
 		writeErrorJSON(w, http.StatusBadRequest, "sync_disabled", "sync folder is not configured")
 		return
 	}
+	s.syncMgr.InvalidateBlobCache()
 	rep, err := s.syncMgr.SyncNow(r.Context())
 	if err != nil {
 		writeSyncError(w, http.StatusInternalServerError, "sync_failed", err)

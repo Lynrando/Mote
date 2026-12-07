@@ -2054,3 +2054,214 @@ func TestShortIDExactLengthCollisionAndUnicodeCommentIDs(t *testing.T) {
 		t.Fatalf("ListComments: len=%d err=%v", len(threads), err)
 	}
 }
+
+func setupNoteOpsWithStore(t *testing.T) (*noteops.Service, *db.SQLStore, *events.Broker) {
+	t.Helper()
+	ctx := context.Background()
+	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "mote.db"))
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.EnsureBuiltinTagsProperty(ctx, time.Now().UnixMilli()); err != nil {
+		t.Fatalf("EnsureBuiltinTagsProperty: %v", err)
+	}
+	broker := events.NewBroker()
+	return noteops.NewService(store, broker), store, broker
+}
+
+func TestWorkspacePrefsServiceAndSnapshot(t *testing.T) {
+	ctx := context.Background()
+	ops, store, broker := setupNoteOpsWithStore(t)
+	if err := store.EnableSyncCapture(ctx, "dev_test"); err != nil {
+		t.Fatalf("EnableSyncCapture: %v", err)
+	}
+
+	evCh, unsub := broker.Subscribe()
+	defer unsub()
+
+	changed, err := ops.ApplyWorkspacePrefChanges(ctx, []model.WorkspacePref{
+		{Key: model.PrefKeyHomeViewMode, ValueJSON: `"cards"`},
+		{Key: model.PrefKeyLastCodeLanguage, ValueJSON: `"go"`},
+	}, []string{"missing_key"})
+	if err != nil || !changed {
+		t.Fatalf("ApplyWorkspacePrefChanges initial: changed=%v err=%v", changed, err)
+	}
+	select {
+	case ev := <-evCh:
+		if ev.Entity != "workspace" || ev.ID != "prefs" || ev.Action != "upsert" {
+			t.Fatalf("unexpected SSE event: %+v", ev)
+		}
+	default:
+		t.Fatal("expected workspace/prefs upsert SSE event on change")
+	}
+
+	// Re-applying identical values must return changed=false and publish no SSE event.
+	changed, err = ops.ApplyWorkspacePrefChanges(ctx, []model.WorkspacePref{
+		{Key: model.PrefKeyHomeViewMode, ValueJSON: `"cards"`},
+	}, []string{"missing_key"})
+	if err != nil || changed {
+		t.Fatalf("ApplyWorkspacePrefChanges no-op: changed=%v err=%v", changed, err)
+	}
+	select {
+	case ev := <-evCh:
+		t.Fatalf("expected no SSE event on idempotent pref write, got %+v", ev)
+	default:
+	}
+
+	prefs, err := ops.ListWorkspacePrefs(ctx)
+	if err != nil || len(prefs) != 2 || prefs[model.PrefKeyHomeViewMode].ValueJSON != `"cards"` || prefs[model.PrefKeyLastCodeLanguage].ValueJSON != `"go"` {
+		t.Fatalf("unexpected ListWorkspacePrefs: %+v err=%v", prefs, err)
+	}
+
+	snap, err := ops.GetWorkspace(ctx)
+	if err != nil {
+		t.Fatalf("GetWorkspace: %v", err)
+	}
+	if len(snap.WorkspacePrefs) != 2 || snap.WorkspacePrefs[model.PrefKeyHomeViewMode].ValueJSON != `"cards"` {
+		t.Fatalf("expected WorkspacePrefs populated in GetWorkspace, got %+v", snap.WorkspacePrefs)
+	}
+	rawJSON, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatalf("json.Marshal(snap): %v", err)
+	}
+	if strings.Contains(string(rawJSON), "workspace_prefs") || strings.Contains(string(rawJSON), "WorkspacePrefs") {
+		t.Fatalf("expected WorkspacePrefs omitted from HTTP JSON schema: %s", string(rawJSON))
+	}
+}
+
+func TestResolveAllPendingLinksAndUpdatedAtBump(t *testing.T) {
+	ctx := context.Background()
+	ops, store, broker := setupNoteOpsWithStore(t)
+
+	fixedTime := time.UnixMilli(1700000010000)
+	ops.SetNowFunc(func() time.Time { return fixedTime })
+
+	// No unresolved links yet -> fast O(1) no-op.
+	if n, err := ops.ResolveAllPendingLinks(ctx); err != nil || n != 0 {
+		t.Fatalf("expected (0, nil) when no unresolved links exist, got (%d, %v)", n, err)
+	}
+
+	src, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "Offline Source",
+		Content: "See [[Remote Arrived Target]] for details.",
+	})
+	if err != nil {
+		t.Fatalf("CreateNote src: %v", err)
+	}
+	initialUpdatedAt := src.UpdatedAt
+
+	// Simulate remote sync delivering the target note via WithSyncReplayTx (without calling CreateNote).
+	targetID := model.NewUUIDv7()
+	if err := store.WithSyncReplayTx(ctx, func(tx db.Tx) error {
+		return tx.UpsertNote(ctx, model.Note{
+			ID:          targetID,
+			Title:       "Remote Arrived Target",
+			ContentJSON: json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Synced"}]}]}`),
+			PlainText:   "Synced",
+			CreatedAt:   initialUpdatedAt,
+			UpdatedAt:   initialUpdatedAt,
+		})
+	}); err != nil {
+		t.Fatalf("replay remote target note: %v", err)
+	}
+
+	evCh, unsub := broker.Subscribe()
+	defer unsub()
+
+	// Even when wall clock stays identical to src.UpdatedAt, UpdatedAt must bump by at least +1.
+	resolved, err := ops.ResolveAllPendingLinks(ctx)
+	if err != nil || resolved != 1 {
+		t.Fatalf("ResolveAllPendingLinks = (%d, %v), want (1, nil)", resolved, err)
+	}
+
+	reloaded, err := ops.GetNote(ctx, src.ID)
+	if err != nil {
+		t.Fatalf("GetNote src: %v", err)
+	}
+	if !strings.Contains(string(reloaded.ContentJSON), `"targetId":"`+targetID+`"`) {
+		t.Fatalf("expected targetId=%s resolved in content_json: %s", targetID, string(reloaded.ContentJSON))
+	}
+	if reloaded.UpdatedAt <= initialUpdatedAt {
+		t.Fatalf("expected UpdatedAt strictly bumped (> %d), got %d", initialUpdatedAt, reloaded.UpdatedAt)
+	}
+	if len(reloaded.Outlinks) != 1 || !reloaded.Outlinks[0].Exists || reloaded.Outlinks[0].NoteID != targetID {
+		t.Fatalf("expected resolved outlink to %s, got %+v", targetID, reloaded.Outlinks)
+	}
+	select {
+	case ev := <-evCh:
+		if ev.Entity != "note" || ev.ID != src.ID || ev.Action != "upsert" {
+			t.Fatalf("unexpected SSE event: %+v", ev)
+		}
+	default:
+		t.Fatal("expected SSE upsert event for resolved source note")
+	}
+
+	hasAny, err := store.HasUnresolvedNoteLinks(ctx)
+	if err != nil || hasAny {
+		t.Fatalf("expected HasUnresolvedNoteLinks=false after resolution, got (%v, %v)", hasAny, err)
+	}
+	if again, err := ops.ResolveAllPendingLinks(ctx); err != nil || again != 0 {
+		t.Fatalf("expected second ResolveAllPendingLinks=(0, nil), got (%d, %v)", again, err)
+	}
+}
+
+func TestDeleteDatabaseByIDPermanentCascade(t *testing.T) {
+	ctx := context.Background()
+	ops, store, _ := setupNoteOpsWithStore(t)
+
+	col, err := ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{
+		Name:     "Cascade DB",
+		Template: "tasks",
+	})
+	if err != nil {
+		t.Fatalf("CreateDatabase: %v", err)
+	}
+	rec, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:      "Task 1",
+		DatabaseID: &col.ID,
+		Content:    "body",
+		Tags:       []string{"urgent"},
+	})
+	if err != nil {
+		t.Fatalf("CreateNote record: %v", err)
+	}
+	if _, err := ops.CreateCollectionTemplate(ctx, col.ID, noteops.CreateCollectionTemplateInput{
+		Name: "Default Task",
+	}); err != nil {
+		t.Fatalf("CreateCollectionTemplate: %v", err)
+	}
+
+	deleted, err := ops.DeleteDatabaseByID(ctx, col.ID, true)
+	if err != nil || deleted == nil || deleted.ID != col.ID {
+		t.Fatalf("DeleteDatabaseByID permanent: (%+v, %v)", deleted, err)
+	}
+
+	if got, _ := store.GetDatabase(ctx, col.ID); got != nil {
+		t.Fatalf("expected database deleted, got %+v", got)
+	}
+	if got, _ := store.GetNote(ctx, rec.ID); got != nil {
+		t.Fatalf("expected child record deleted, got %+v", got)
+	}
+	if pvs, _ := store.ListNotePropertyValuesByNote(ctx, rec.ID); len(pvs) != 0 {
+		t.Fatalf("expected child record prop values deleted, got %+v", pvs)
+	}
+	views, _ := store.ListViews(ctx)
+	for _, v := range views {
+		if v.DatabaseID != nil && *v.DatabaseID == col.ID {
+			t.Fatalf("orphaned view remained after permanent delete: %+v", v)
+		}
+	}
+	props, _ := store.ListPropertyDefs(ctx)
+	for _, p := range props {
+		if p.DatabaseID != nil && *p.DatabaseID == col.ID {
+			t.Fatalf("orphaned property_def remained after permanent delete: %+v", p)
+		}
+	}
+	tpls, _ := store.ListTemplates(ctx)
+	for _, tpl := range tpls {
+		if tpl.DatabaseID != nil && *tpl.DatabaseID == col.ID {
+			t.Fatalf("orphaned template remained after permanent delete: %+v", tpl)
+		}
+	}
+}

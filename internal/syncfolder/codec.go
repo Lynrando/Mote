@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -23,7 +24,11 @@ const (
 	snapshotFrameMagic = "MOTESN01"
 	frameFormatVersion = byte(0x01)
 	frameHeaderSize    = 8 + 1 + chacha20poly1305.NonceSizeX // 33 bytes
+	maxOpRecordBytes   = 128 << 20                           // 128 MiB hard cap per JSONL OpRecord line
 )
+
+// opRecordMaxBytes is the active per-OpRecord JSONL byte cap (overridable in unit tests).
+var opRecordMaxBytes = maxOpRecordBytes
 
 // parseAndValidateManifest decodes and strictly validates an E2EE v2 manifest.json.
 // Rejects 0-byte cloud placeholders, unencrypted manifests, unsupported versions, and malformed slots.
@@ -74,7 +79,7 @@ func encodeManifestBytes(m *Manifest) ([]byte, error) {
 
 func parseChunkFileName(fileName string) (seq uint64, safeHLC, sha8 string, ok bool) {
 	base := filepath.Base(fileName)
-	if !strings.HasSuffix(base, ChunkFileExt) {
+	if !strings.HasSuffix(base, ChunkFileExt) || strings.ContainsAny(base, " \t\r\n") {
 		return 0, "", "", false
 	}
 	stem := strings.TrimSuffix(base, ChunkFileExt)
@@ -96,7 +101,7 @@ func parseChunkFileName(fileName string) (seq uint64, safeHLC, sha8 string, ok b
 
 func parseSnapshotFileName(fileName string) (safeHLC, sha8 string, ok bool) {
 	base := filepath.Base(fileName)
-	if !strings.HasPrefix(base, "snap_") || !strings.HasSuffix(base, SnapshotFileExt) {
+	if !strings.HasPrefix(base, "snap_") || !strings.HasSuffix(base, SnapshotFileExt) || strings.ContainsAny(base, " \t\r\n") {
 		return "", "", false
 	}
 	body := strings.TrimSuffix(strings.TrimPrefix(base, "snap_"), SnapshotFileExt)
@@ -132,6 +137,10 @@ func encodeEncryptedChunk(vaultID, deviceID string, seq uint64, maxHLC string, o
 		if err != nil {
 			_ = gz.Close()
 			return "", nil, "", fmt.Errorf("marshal op record: %w", err)
+		}
+		if len(line) > opRecordMaxBytes {
+			_ = gz.Close()
+			return "", nil, "", fmt.Errorf("op record %s/%s exceeds max size (%d > %d bytes)", op.EntityType, op.EntityID, len(line), opRecordMaxBytes)
 		}
 		if _, err := gz.Write(line); err != nil {
 			_ = gz.Close()
@@ -207,24 +216,26 @@ func decodeVerifiedChunk(raw []byte, fileName, vaultID, deviceID string, kr *vau
 	defer gz.Close()
 
 	var ops []OpRecord
-	scanner := bufio.NewScanner(gz)
-	scanner.Buffer(make([]byte, 64*1024), 32*1024*1024)
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
+	reader := bufio.NewReaderSize(gz, 64*1024)
+	for {
+		rawLine, eof, rErr := readLineCapped(reader, opRecordMaxBytes)
+		if rErr != nil {
+			return nil, "", fmt.Errorf("scan chunk: %w", rErr)
 		}
-		var op OpRecord
-		if err := json.Unmarshal(line, &op); err != nil {
-			return nil, "", fmt.Errorf("decode chunk op: %w", err)
+		line := bytes.TrimSpace(rawLine)
+		if len(line) > 0 {
+			var op OpRecord
+			if err := json.Unmarshal(line, &op); err != nil {
+				return nil, "", fmt.Errorf("decode chunk op: %w", err)
+			}
+			if op.HLC == "" || op.EntityType == "" || op.EntityID == "" || op.OpType == "" {
+				return nil, "", fmt.Errorf("malformed op record missing required fields")
+			}
+			ops = append(ops, op)
 		}
-		if op.HLC == "" || op.EntityType == "" || op.EntityID == "" || op.OpType == "" {
-			return nil, "", fmt.Errorf("malformed op record missing required fields")
+		if eof {
+			break
 		}
-		ops = append(ops, op)
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, "", fmt.Errorf("scan chunk: %w", err)
 	}
 	if _, err := io.Copy(io.Discard, gz); err != nil {
 		return nil, "", fmt.Errorf("verify chunk gzip trailer: %w", err)
@@ -351,7 +362,7 @@ func writeFileAtomic(targetPath string, data []byte, mode os.FileMode) error {
 	if mode != 0 {
 		_ = tmp.Chmod(mode)
 	}
-	if err := tmp.Sync(); err != nil {
+	if err := syncFileTolerant(tmp); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)
 		return err
@@ -360,11 +371,37 @@ func writeFileAtomic(targetPath string, data []byte, mode os.FileMode) error {
 		_ = os.Remove(tmpName)
 		return err
 	}
-	if err := os.Rename(tmpName, targetPath); err != nil {
+	if err := renameWithRetry(tmpName, targetPath); err != nil {
 		_ = os.Remove(tmpName)
 		return err
 	}
 	return nil
+}
+
+func readLineCapped(r *bufio.Reader, maxBytes int) (line []byte, eof bool, err error) {
+	var buf []byte
+	for {
+		frag, rErr := r.ReadSlice('\n')
+		if len(buf)+len(frag) > maxBytes+2 {
+			return nil, false, fmt.Errorf("op record exceeds max size (%d bytes)", maxBytes)
+		}
+		if len(buf) == 0 && !errors.Is(rErr, bufio.ErrBufferFull) {
+			line = frag
+		} else {
+			buf = append(buf, frag...)
+			line = buf
+		}
+		if errors.Is(rErr, bufio.ErrBufferFull) {
+			continue
+		}
+		if rErr != nil && !errors.Is(rErr, io.EOF) {
+			return nil, false, rErr
+		}
+		if len(bytes.TrimRight(line, "\r\n")) > maxBytes {
+			return nil, false, fmt.Errorf("op record exceeds max size (%d bytes)", maxBytes)
+		}
+		return line, errors.Is(rErr, io.EOF), nil
+	}
 }
 
 func isHex8(s string) bool {

@@ -1021,3 +1021,54 @@ func TestMigration00011UpDownUpAndNoteIDUpdateTrigger(t *testing.T) {
 		t.Fatalf("expected old id removed from notes_fts_map, got %d", oldMapCnt)
 	}
 }
+
+func TestMigration00012UpDownUp(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "mig12.db")
+	store, err := sqlite.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	if err := store.UpsertWorkspacePref(ctx, model.WorkspacePref{
+		Key:       model.PrefKeyHomeViewMode,
+		ValueJSON: `"grid"`,
+		UpdatedAt: 1700000000000,
+	}); err != nil {
+		t.Fatalf("UpsertWorkspacePref: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("store.Close: %v", err)
+	}
+
+	sqlDB, err := sql.Open("sqlite", sqlite.BuildWriterDSN(dbPath))
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer sqlDB.Close()
+
+	subFS, err := db.MigrationFS()
+	if err != nil {
+		t.Fatalf("MigrationFS: %v", err)
+	}
+	provider, err := goose.NewProvider(goose.DialectSQLite3, sqlDB, subFS)
+	if err != nil {
+		t.Fatalf("goose.NewProvider: %v", err)
+	}
+	if _, err := provider.DownTo(ctx, 11); err != nil {
+		t.Fatalf("goose DownTo(11): %v", err)
+	}
+	var tableName string
+	err = sqlDB.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'workspace_prefs'`).Scan(&tableName)
+	if err != sql.ErrNoRows {
+		t.Fatalf("expected workspace_prefs dropped after DownTo(11), got name=%q err=%v", tableName, err)
+	}
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatalf("goose Up after DownTo(11): %v", err)
+	}
+	if err := sqlDB.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'workspace_prefs'`).Scan(&tableName); err != nil || tableName != "workspace_prefs" {
+		t.Fatalf("expected workspace_prefs recreated after Up, got name=%q err=%v", tableName, err)
+	}
+	if _, err := sqlDB.ExecContext(ctx, `INSERT INTO workspace_prefs (key, value_json, updated_at) VALUES (?, ?, ?)`, model.PrefKeyHomeSortMode, `"updated"`, 1700000000001); err != nil {
+		t.Fatalf("insert into recreated workspace_prefs: %v", err)
+	}
+}

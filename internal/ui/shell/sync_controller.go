@@ -407,6 +407,7 @@ func (a *App) TriggerSyncNow() {
 		return
 	}
 	go func() {
+		mgr.InvalidateBlobCache()
 		rep, err := mgr.SyncNow(context.Background())
 		if err != nil {
 			a.ToastError("Sync failed", err.Error())

@@ -362,9 +362,30 @@ func ExtractWhiteboardAttachedNoteIDs(raw []byte) []string {
 	return out
 }
 
+// WorkspacePref represents a synced workspace-scoped UI preference entry stored in workspace_prefs.
+type WorkspacePref struct {
+	Key       string `json:"key"`
+	ValueJSON string `json:"value_json"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
+// Canonical synced workspace preference keys persisted in workspace_prefs.
+const (
+	PrefKeyNotePageWidthPrefix = "note_page_width:"
+	PrefKeyManualOrder         = "manual_order"
+	PrefKeyHomeNoteID          = "home_note_id"
+	PrefKeyHomeViewMode        = "home_view_mode"
+	PrefKeyHomeSortMode        = "home_sort_mode"
+	PrefKeyLastCodeLanguage    = "last_code_language"
+	PrefKeyExpandedFolderIDs   = "expanded_folder_ids"
+	PrefKeyRecentNoteIDs       = "recent_note_ids"
+	PrefKeyShowHiddenInSidebar = "show_hidden_in_sidebar"
+	PrefKeyQuickNoteDraft      = "quick_note_draft"
+)
+
 // ChangeEvent is the real-time notification payload published on GET /api/v1/events (SSE).
 type ChangeEvent struct {
-	Entity string `json:"entity"` // note | folder | database | property | property_value | view | blob | template | whiteboard | desktop_settings
+	Entity string `json:"entity"` // note | folder | database | property | property_value | view | blob | template | whiteboard | desktop_settings | workspace
 	ID     string `json:"id"`
 	Action string `json:"action"` // upsert | delete
 }

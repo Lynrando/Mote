@@ -124,7 +124,11 @@ func (t *sqlTx) UpsertCommentThread(ctx context.Context, th model.CommentThread)
 	if err != nil {
 		return err
 	}
-	return t.recordOutbox(ctx, SyncEntityCommentThread, th.ID, SyncOpUpsert, th)
+	outboxThread := th
+	outboxThread.Messages = nil
+	outboxThread.ShortID = ""
+	outboxThread.Resolved = false
+	return t.recordOutbox(ctx, SyncEntityCommentThread, th.ID, SyncOpUpsert, outboxThread)
 }
 
 func (t *sqlTx) DeleteCommentThreadRow(ctx context.Context, id string) error {

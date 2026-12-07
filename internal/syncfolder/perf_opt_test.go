@@ -540,7 +540,11 @@ func TestChunkListingCacheRecordWrittenExistingUnlistedDevice(t *testing.T) {
 	if err := tr.EnsureLayout(ctx); err != nil {
 		t.Fatalf("EnsureLayout: %v", err)
 	}
-	if err := tr.WriteChunk(ctx, "dev_existing", "0001.chunk", []byte("old")); err != nil {
+	chunk1 := "000001_1796050000001-0000-dev_existing_a1b2c3d4.moteop"
+	chunk2 := "000002_1796050000002-0000-dev_existing_b2c3d4e5.moteop"
+	chunkNew := "000001_1796050000001-0000-dev_brand_new_c3d4e5f6.moteop"
+
+	if err := tr.WriteChunk(ctx, "dev_existing", chunk1, []byte("old")); err != nil {
 		t.Fatalf("WriteChunk old: %v", err)
 	}
 
@@ -551,28 +555,28 @@ func TestChunkListingCacheRecordWrittenExistingUnlistedDevice(t *testing.T) {
 	}
 
 	// Device exists on disk (found == true) but its chunks have NOT been listed yet.
-	if err := tr.WriteChunk(ctx, "dev_existing", "0002.chunk", []byte("new")); err != nil {
+	if err := tr.WriteChunk(ctx, "dev_existing", chunk2, []byte("new")); err != nil {
 		t.Fatalf("WriteChunk new: %v", err)
 	}
-	cache.recordWrittenChunk("dev_existing", "0002.chunk")
+	cache.recordWrittenChunk("dev_existing", chunk2)
 
-	// listDeviceChunks MUST still list from transport so 0001.chunk is not hidden!
+	// listDeviceChunks MUST still list from transport so chunk1 is not hidden!
 	got, err := cache.listDeviceChunks(ctx, "dev_existing")
 	if err != nil {
 		t.Fatalf("listDeviceChunks existing: %v", err)
 	}
 	if len(got) != 2 {
-		t.Fatalf("expected both [0001.chunk 0002.chunk], got %v", got)
+		t.Fatalf("expected both [%s %s], got %v", chunk1, chunk2, got)
 	}
 
 	// Brand-new device (found == false when devicesKnown == true) IS initialized directly without extra listing.
-	cache.recordWrittenChunk("dev_brand_new", "0001.chunk")
+	cache.recordWrittenChunk("dev_brand_new", chunkNew)
 	gotNew, err := cache.listDeviceChunks(ctx, "dev_brand_new")
 	if err != nil {
 		t.Fatalf("listDeviceChunks new: %v", err)
 	}
-	if len(gotNew) != 1 || gotNew[0] != "0001.chunk" {
-		t.Fatalf("expected [0001.chunk] for brand-new device, got %v", gotNew)
+	if len(gotNew) != 1 || gotNew[0] != chunkNew {
+		t.Fatalf("expected [%s] for brand-new device, got %v", chunkNew, gotNew)
 	}
 }
 

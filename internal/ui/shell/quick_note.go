@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -34,6 +36,7 @@ const (
 	qnHeaderH              float32 = 44
 	qnFooterH              float32 = 44
 	quickNoteDraftFilename         = "quick_note_draft.json"
+	quickNoteDraftDebounce         = 400 * time.Millisecond
 )
 
 type quickNoteDraftFile struct {
@@ -44,6 +47,163 @@ type quickNoteDraftFile struct {
 	DestID             string          `json:"dest_id,omitempty"`
 	Pinned             bool            `json:"pinned,omitempty"`
 	PinToDesktopOnSave bool            `json:"pin_to_desktop_on_save,omitempty"`
+	UpdatedAt          int64           `json:"updated_at,omitempty"`
+}
+
+type qnDraftSyncState struct {
+	mu      sync.Mutex
+	writeMu sync.Mutex // serializes disk + workspace_prefs draft writes
+
+	lastLocalJSON string
+	lastLocalAt   int64
+	lastRemoteRaw string
+	lastRemoteAt  int64
+	hadRemote     bool
+	localDirty    bool
+
+	debounceTimer  *time.Timer
+	pendingSeq     uint64
+	pendingHasData bool
+	pendingPath    string
+	pendingOps     *noteops.Service
+	pendingPayload quickNoteDraftFile
+	pendingEmpty   bool
+}
+
+var (
+	qnDraftSyncMu  sync.Mutex
+	qnDraftSyncMap = make(map[*App]*qnDraftSyncState)
+)
+
+func (a *App) qnDraftSync() *qnDraftSyncState {
+	qnDraftSyncMu.Lock()
+	defer qnDraftSyncMu.Unlock()
+	st, ok := qnDraftSyncMap[a]
+	if !ok {
+		st = &qnDraftSyncState{}
+		qnDraftSyncMap[a] = st
+	}
+	return st
+}
+
+func cleanupQuickNoteDraftSync(a *App) {
+	qnDraftSyncMu.Lock()
+	qs, ok := qnDraftSyncMap[a]
+	delete(qnDraftSyncMap, a)
+	qnDraftSyncMu.Unlock()
+	if !ok || qs == nil {
+		return
+	}
+	qs.mu.Lock()
+	if qs.debounceTimer != nil {
+		qs.debounceTimer.Stop()
+		qs.debounceTimer = nil
+	}
+	qs.pendingSeq++
+	qs.pendingHasData = false
+	qs.pendingOps = nil
+	qs.mu.Unlock()
+	// Drain any already-running debounce callback before Close() or workspace teardown
+	// closes the SQLite handle.
+	qs.writeMu.Lock()
+	qs.writeMu.Unlock()
+}
+
+func isQuickNoteDraftEmpty(p quickNoteDraftFile) bool {
+	if strings.TrimSpace(p.Title) != "" || len(p.Tags) > 0 || p.Pinned || p.PinToDesktopOnSave {
+		return false
+	}
+	if len(bytes.TrimSpace(p.ContentJSON)) > 0 {
+		plain, _, _, _ := tiptap.ExtractProjection(p.ContentJSON)
+		if strings.TrimSpace(plain) != "" || hasQuickNoteRichContent(p.ContentJSON) {
+			return false
+		}
+	}
+	return true
+}
+
+func canonicalQuickNoteDraftJSON(p quickNoteDraftFile) string {
+	norm := quickNoteDraftFile{
+		Title:              p.Title,
+		DestKind:           p.DestKind,
+		DestID:             p.DestID,
+		Pinned:             p.Pinned,
+		PinToDesktopOnSave: p.PinToDesktopOnSave,
+	}
+	if len(p.Tags) > 0 {
+		norm.Tags = append([]string(nil), p.Tags...)
+	}
+	if trimmed := bytes.TrimSpace(p.ContentJSON); len(trimmed) > 0 {
+		var compacted bytes.Buffer
+		if err := json.Compact(&compacted, trimmed); err == nil {
+			norm.ContentJSON = compacted.Bytes()
+		} else {
+			norm.ContentJSON = append(json.RawMessage(nil), trimmed...)
+		}
+	}
+	raw, err := json.Marshal(norm)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+func writeQuickNoteDraftFile(path string, payload quickNoteDraftFile) {
+	if path == "" {
+		return
+	}
+	raw, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, path)
+}
+
+func readLocalQuickNoteDraft(path string) (quickNoteDraftFile, int64, bool) {
+	if path == "" {
+		return quickNoteDraftFile{}, 0, false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		return quickNoteDraftFile{}, 0, false
+	}
+	var payload quickNoteDraftFile
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return quickNoteDraftFile{}, 0, false
+	}
+	if isQuickNoteDraftEmpty(payload) {
+		return quickNoteDraftFile{}, 0, false
+	}
+	updatedAt := payload.UpdatedAt
+	if updatedAt <= 0 {
+		if info, sErr := os.Stat(path); sErr == nil {
+			updatedAt = info.ModTime().UnixMilli()
+		}
+	}
+	return payload, updatedAt, true
+}
+
+func parseRemoteQuickNoteDraft(pref model.WorkspacePref) (quickNoteDraftFile, int64, bool) {
+	trimmed := bytes.TrimSpace([]byte(pref.ValueJSON))
+	if len(trimmed) == 0 {
+		return quickNoteDraftFile{}, 0, false
+	}
+	var payload quickNoteDraftFile
+	if err := json.Unmarshal(trimmed, &payload); err != nil {
+		return quickNoteDraftFile{}, 0, false
+	}
+	if isQuickNoteDraftEmpty(payload) {
+		return quickNoteDraftFile{}, 0, false
+	}
+	updatedAt := pref.UpdatedAt
+	if payload.UpdatedAt > updatedAt {
+		updatedAt = payload.UpdatedAt
+	}
+	return payload, updatedAt, true
 }
 
 func (a *App) quickNoteDraftPath() string {
@@ -57,30 +217,24 @@ func (a *App) quickNoteDraftPath() string {
 	return filepath.Join(dir, quickNoteDraftFilename)
 }
 
-// FlushQuickNoteDraft persists any unsaved Quick Note scratchpad draft to disk.
-func (a *App) FlushQuickNoteDraft() {
-	a.persistQuickNoteDraft()
+func (a *App) quickNoteOps() *noteops.Service {
+	if a.st == nil {
+		return nil
+	}
+	return a.st.NoteOps()
 }
 
-func (a *App) persistQuickNoteDraft() {
-	path := a.quickNoteDraftPath()
-	if path == "" {
-		return
-	}
+func (a *App) captureQuickNoteDraft(flushEditor bool, overrideContent json.RawMessage) (quickNoteDraftFile, bool) {
 	var contentJSON json.RawMessage
-	if a.qnEditor != nil {
-		a.qnEditor.Flush()
-		contentJSON = a.qnEditor.GetDocumentJSON()
-	}
-	plainText := ""
-	if len(bytes.TrimSpace(contentJSON)) > 0 {
-		plainText, _, _, _ = tiptap.ExtractProjection(contentJSON)
-	}
-	title := strings.TrimSpace(a.qnTitle)
-	hasBody := strings.TrimSpace(plainText) != "" || hasQuickNoteRichContent(contentJSON)
-	if title == "" && !hasBody && len(a.qnTags) == 0 && !a.qnPinned && !a.qnPinToDesktopOnSave {
-		_ = os.Remove(path)
-		return
+	if overrideContent != nil {
+		contentJSON = append(json.RawMessage(nil), overrideContent...)
+	} else if a.qnEditor != nil {
+		if flushEditor {
+			a.qnEditor.Flush()
+		}
+		if raw := a.qnEditor.GetDocumentJSON(); len(raw) > 0 {
+			contentJSON = append(json.RawMessage(nil), raw...)
+		}
 	}
 	payload := quickNoteDraftFile{
 		Title:              a.qnTitle,
@@ -91,49 +245,498 @@ func (a *App) persistQuickNoteDraft() {
 		Pinned:             a.qnPinned,
 		PinToDesktopOnSave: a.qnPinToDesktopOnSave,
 	}
-	raw, err := json.MarshalIndent(payload, "", "  ")
-	if err != nil {
-		return
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return
-	}
-	_ = os.Rename(tmp, path)
+	return payload, isQuickNoteDraftEmpty(payload)
 }
 
-func (a *App) clearQuickNoteDraft() {
-	path := a.quickNoteDraftPath()
-	if path == "" {
-		return
-	}
-	_ = os.Remove(path)
-}
-
-func (a *App) loadQuickNoteDraft() {
-	path := a.quickNoteDraftPath()
-	if path == "" {
-		return
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
-		return
-	}
-	var payload quickNoteDraftFile
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return
-	}
+func (a *App) applyQuickNoteDraftPayload(payload quickNoteDraftFile, bumpSeq bool) {
 	a.qnTitle = payload.Title
 	a.qnTags = append([]string(nil), payload.Tags...)
 	a.qnDestKind = payload.DestKind
 	a.qnDestID = payload.DestID
 	a.qnPinned = payload.Pinned
 	a.qnPinToDesktopOnSave = payload.PinToDesktopOnSave
+	if bumpSeq {
+		a.qnDraftSeq++
+	}
 	if len(bytes.TrimSpace(payload.ContentJSON)) > 0 {
 		ed := a.ensureQuickNoteEditor()
 		ed.SetDocument(a.quickNoteDraftID(), payload.ContentJSON)
 		plain, _, _, _ := tiptap.ExtractProjection(payload.ContentJSON)
 		a.qnPlainText = plain
+	} else {
+		a.qnPlainText = ""
+		if a.qnEditor != nil {
+			a.qnEditor.SetDocument(a.quickNoteDraftID(), tiptap.EmptyDocBytes())
+		}
+	}
+}
+
+func (a *App) writeQuickNoteDraftSynced(
+	qs *qnDraftSyncState,
+	path string,
+	ops *noteops.Service,
+	payload quickNoteDraftFile,
+	empty bool,
+	asyncSeq uint64,
+) {
+	if empty {
+		hadFile := false
+		if path != "" {
+			if _, err := os.Stat(path); err == nil {
+				hadFile = true
+			}
+			_ = os.Remove(path)
+		}
+		qs.mu.Lock()
+		shouldDeleteDB := hadFile || qs.lastLocalJSON != "" || qs.localDirty || qs.hadRemote
+		qs.mu.Unlock()
+
+		dbCleared := true
+		if shouldDeleteDB && ops != nil {
+			if _, err := ops.ApplyWorkspacePrefChanges(context.Background(), nil, []string{model.PrefKeyQuickNoteDraft}); err != nil {
+				dbCleared = false
+			}
+		}
+		qs.mu.Lock()
+		if asyncSeq == 0 || qs.pendingSeq == asyncSeq {
+			qs.lastLocalJSON = ""
+			qs.lastLocalAt = 0
+			qs.localDirty = false
+			if dbCleared {
+				qs.hadRemote = false
+				qs.lastRemoteRaw = ""
+				qs.lastRemoteAt = 0
+			}
+		}
+		qs.mu.Unlock()
+		return
+	}
+
+	canon := canonicalQuickNoteDraftJSON(payload)
+	if canon == "" {
+		return
+	}
+
+	qs.mu.Lock()
+	prevLocalJSON := qs.lastLocalJSON
+	prevLocalAt := qs.lastLocalAt
+	prevHadRemote := qs.hadRemote
+	prevRemoteRaw := qs.lastRemoteRaw
+	qs.mu.Unlock()
+
+	nowMs := time.Now().UnixMilli()
+	if canon == prevLocalJSON && prevLocalAt > 0 {
+		nowMs = prevLocalAt
+	}
+
+	if path != "" {
+		needDisk := canon != prevLocalJSON
+		if !needDisk {
+			if _, err := os.Stat(path); err != nil {
+				needDisk = true
+			}
+		}
+		if needDisk {
+			filePayload := payload
+			filePayload.UpdatedAt = nowMs
+			writeQuickNoteDraftFile(path, filePayload)
+		}
+	}
+
+	pushedRemote := false
+	if ops != nil && (!prevHadRemote || prevRemoteRaw != canon) {
+		if _, err := ops.ApplyWorkspacePrefChanges(context.Background(), []model.WorkspacePref{
+			{
+				Key:       model.PrefKeyQuickNoteDraft,
+				ValueJSON: canon,
+				UpdatedAt: nowMs,
+			},
+		}, nil); err == nil {
+			pushedRemote = true
+		}
+	}
+
+	qs.mu.Lock()
+	if pushedRemote {
+		qs.hadRemote = true
+		qs.lastRemoteRaw = canon
+		qs.lastRemoteAt = nowMs
+	}
+	if asyncSeq == 0 || qs.pendingSeq == asyncSeq {
+		qs.lastLocalJSON = canon
+		qs.lastLocalAt = nowMs
+		qs.localDirty = false
+	}
+	qs.mu.Unlock()
+}
+
+func (a *App) scheduleQuickNoteDraftSync(overrideContent json.RawMessage) {
+	if a.isClosed() {
+		return
+	}
+	path := a.quickNoteDraftPath()
+	ops := a.quickNoteOps()
+	if path == "" && ops == nil {
+		return
+	}
+	payload, empty := a.captureQuickNoteDraft(false, overrideContent)
+	qs := a.qnDraftSync()
+	qs.mu.Lock()
+	qs.localDirty = true
+	qs.pendingSeq++
+	qs.pendingHasData = true
+	qs.pendingPath = path
+	qs.pendingOps = ops
+	qs.pendingPayload = payload
+	qs.pendingEmpty = empty
+	if qs.debounceTimer == nil {
+		qs.debounceTimer = time.AfterFunc(quickNoteDraftDebounce, func() {
+			a.flushPendingQuickNoteDraft(qs)
+		})
+	} else {
+		qs.debounceTimer.Reset(quickNoteDraftDebounce)
+	}
+	qs.mu.Unlock()
+}
+
+func (a *App) flushPendingQuickNoteDraft(qs *qnDraftSyncState) {
+	qs.writeMu.Lock()
+	defer qs.writeMu.Unlock()
+
+	qs.mu.Lock()
+	if !qs.pendingHasData {
+		qs.mu.Unlock()
+		return
+	}
+	seq := qs.pendingSeq
+	path := qs.pendingPath
+	ops := qs.pendingOps
+	payload := qs.pendingPayload
+	empty := qs.pendingEmpty
+	qs.pendingHasData = false
+	qs.mu.Unlock()
+
+	a.writeQuickNoteDraftSynced(qs, path, ops, payload, empty, seq)
+}
+
+// FlushQuickNoteDraft persists any unsaved Quick Note scratchpad draft to disk and workspace_prefs.
+func (a *App) FlushQuickNoteDraft() {
+	a.persistQuickNoteDraft()
+}
+
+func (a *App) persistQuickNoteDraft() {
+	path := a.quickNoteDraftPath()
+	ops := a.quickNoteOps()
+	if path == "" && ops == nil {
+		return
+	}
+	payload, empty := a.captureQuickNoteDraft(true, nil)
+	qs := a.qnDraftSync()
+	qs.writeMu.Lock()
+	defer qs.writeMu.Unlock()
+
+	qs.mu.Lock()
+	if qs.debounceTimer != nil {
+		qs.debounceTimer.Stop()
+	}
+	qs.pendingSeq++
+	qs.pendingHasData = false
+	qs.mu.Unlock()
+
+	a.writeQuickNoteDraftSynced(qs, path, ops, payload, empty, 0)
+}
+
+func (a *App) clearQuickNoteDraft() {
+	path := a.quickNoteDraftPath()
+	ops := a.quickNoteOps()
+	if path == "" && ops == nil {
+		return
+	}
+	qs := a.qnDraftSync()
+	qs.writeMu.Lock()
+	defer qs.writeMu.Unlock()
+
+	qs.mu.Lock()
+	if qs.debounceTimer != nil {
+		qs.debounceTimer.Stop()
+	}
+	qs.pendingSeq++
+	qs.pendingHasData = false
+	qs.mu.Unlock()
+
+	if path != "" {
+		_ = os.Remove(path)
+	}
+	dbCleared := true
+	if ops != nil {
+		if _, err := ops.ApplyWorkspacePrefChanges(context.Background(), nil, []string{model.PrefKeyQuickNoteDraft}); err != nil {
+			dbCleared = false
+		}
+	}
+	qs.mu.Lock()
+	qs.lastLocalJSON = ""
+	qs.lastLocalAt = 0
+	qs.localDirty = false
+	if dbCleared {
+		qs.hadRemote = false
+		qs.lastRemoteRaw = ""
+		qs.lastRemoteAt = 0
+	}
+	qs.mu.Unlock()
+}
+
+func (a *App) loadQuickNoteDraft() {
+	path := a.quickNoteDraftPath()
+	ops := a.quickNoteOps()
+	if path == "" && ops == nil {
+		return
+	}
+	localPayload, localAt, hasLocal := readLocalQuickNoteDraft(path)
+
+	var (
+		remotePref   model.WorkspacePref
+		hasRemoteRow bool
+	)
+	if a.st != nil {
+		snap := a.st.Snapshot()
+		if snap.Version > 0 {
+			remotePref, hasRemoteRow = snap.WorkspacePrefs[model.PrefKeyQuickNoteDraft]
+		} else if ops != nil {
+			if prefsMap, err := ops.ListWorkspacePrefs(context.Background()); err == nil {
+				remotePref, hasRemoteRow = prefsMap[model.PrefKeyQuickNoteDraft]
+			}
+		}
+	}
+	remotePayload, remoteAt, hasRemote := quickNoteDraftFile{}, int64(0), false
+	if hasRemoteRow {
+		remotePayload, remoteAt, hasRemote = parseRemoteQuickNoteDraft(remotePref)
+	}
+
+	qs := a.qnDraftSync()
+	switch {
+	case !hasLocal && !hasRemote:
+		qs.mu.Lock()
+		qs.lastLocalJSON = ""
+		qs.lastLocalAt = 0
+		qs.hadRemote = hasRemoteRow
+		qs.lastRemoteRaw = remotePref.ValueJSON
+		qs.lastRemoteAt = remotePref.UpdatedAt
+		qs.localDirty = false
+		qs.mu.Unlock()
+
+	case !hasLocal && hasRemote:
+		canon := canonicalQuickNoteDraftJSON(remotePayload)
+		a.applyQuickNoteDraftPayload(remotePayload, false)
+		if path != "" {
+			filePayload := remotePayload
+			filePayload.UpdatedAt = remoteAt
+			writeQuickNoteDraftFile(path, filePayload)
+		}
+		qs.mu.Lock()
+		qs.lastLocalJSON = canon
+		qs.lastLocalAt = remoteAt
+		qs.hadRemote = true
+		qs.lastRemoteRaw = remotePref.ValueJSON
+		qs.lastRemoteAt = remotePref.UpdatedAt
+		qs.localDirty = false
+		qs.mu.Unlock()
+
+	case hasLocal && !hasRemote:
+		canon := canonicalQuickNoteDraftJSON(localPayload)
+		a.applyQuickNoteDraftPayload(localPayload, false)
+		seeded := false
+		seedAt := localAt
+		if seedAt <= 0 {
+			seedAt = time.Now().UnixMilli()
+		}
+		// One-time upgrade seed for pre-existing local quick_note_draft.json when DB has none.
+		if !hasRemoteRow && ops != nil && canon != "" {
+			if _, err := ops.ApplyWorkspacePrefChanges(context.Background(), []model.WorkspacePref{
+				{
+					Key:       model.PrefKeyQuickNoteDraft,
+					ValueJSON: canon,
+					UpdatedAt: seedAt,
+				},
+			}, nil); err == nil {
+				seeded = true
+			}
+		}
+		qs.mu.Lock()
+		qs.lastLocalJSON = canon
+		qs.lastLocalAt = seedAt
+		if seeded {
+			qs.hadRemote = true
+			qs.lastRemoteRaw = canon
+			qs.lastRemoteAt = seedAt
+		} else {
+			qs.hadRemote = hasRemoteRow
+			qs.lastRemoteRaw = remotePref.ValueJSON
+			qs.lastRemoteAt = remotePref.UpdatedAt
+		}
+		qs.localDirty = false
+		qs.mu.Unlock()
+
+	default: // both present
+		localCanon := canonicalQuickNoteDraftJSON(localPayload)
+		remoteCanon := canonicalQuickNoteDraftJSON(remotePayload)
+		switch {
+		case localCanon == remoteCanon:
+			a.applyQuickNoteDraftPayload(localPayload, false)
+			bestAt := localAt
+			if remoteAt > bestAt {
+				bestAt = remoteAt
+			}
+			qs.mu.Lock()
+			qs.lastLocalJSON = localCanon
+			qs.lastLocalAt = bestAt
+			qs.hadRemote = true
+			qs.lastRemoteRaw = remotePref.ValueJSON
+			qs.lastRemoteAt = remotePref.UpdatedAt
+			qs.localDirty = false
+			qs.mu.Unlock()
+
+		case remoteAt > localAt || localAt <= 0:
+			a.applyQuickNoteDraftPayload(remotePayload, false)
+			if path != "" {
+				filePayload := remotePayload
+				filePayload.UpdatedAt = remoteAt
+				writeQuickNoteDraftFile(path, filePayload)
+			}
+			qs.mu.Lock()
+			qs.lastLocalJSON = remoteCanon
+			qs.lastLocalAt = remoteAt
+			qs.hadRemote = true
+			qs.lastRemoteRaw = remotePref.ValueJSON
+			qs.lastRemoteAt = remotePref.UpdatedAt
+			qs.localDirty = false
+			qs.mu.Unlock()
+
+		default: // local is newer (localAt >= remoteAt && localAt > 0)
+			a.applyQuickNoteDraftPayload(localPayload, false)
+			pushed := false
+			if localAt > remoteAt && ops != nil && localCanon != "" {
+				if _, err := ops.ApplyWorkspacePrefChanges(context.Background(), []model.WorkspacePref{
+					{
+						Key:       model.PrefKeyQuickNoteDraft,
+						ValueJSON: localCanon,
+						UpdatedAt: localAt,
+					},
+				}, nil); err == nil {
+					pushed = true
+				}
+			}
+			qs.mu.Lock()
+			qs.lastLocalJSON = localCanon
+			qs.lastLocalAt = localAt
+			qs.hadRemote = true
+			if pushed {
+				qs.lastRemoteRaw = localCanon
+				qs.lastRemoteAt = localAt
+			} else {
+				qs.lastRemoteRaw = remotePref.ValueJSON
+				qs.lastRemoteAt = remotePref.UpdatedAt
+			}
+			qs.localDirty = false
+			qs.mu.Unlock()
+		}
+	}
+}
+
+// reconcileRemoteQuickNoteDraft applies remote workspace_prefs["quick_note_draft"] updates
+// or clears onto the UI thread when the Quick Note window is not holding newer unsaved local typing.
+func (a *App) reconcileRemoteQuickNoteDraft(snap state.WorkspaceSnapshot) {
+	if snap.Version == 0 {
+		return
+	}
+	remotePref, hasRemoteRow := snap.WorkspacePrefs[model.PrefKeyQuickNoteDraft]
+	qs := a.qnDraftSync()
+	qs.mu.Lock()
+	if hasRemoteRow == qs.hadRemote && (!hasRemoteRow || (remotePref.ValueJSON == qs.lastRemoteRaw && remotePref.UpdatedAt == qs.lastRemoteAt)) {
+		qs.mu.Unlock()
+		return
+	}
+	if qs.localDirty || qs.pendingHasData {
+		qs.mu.Unlock()
+		return
+	}
+	prevLocalJSON := qs.lastLocalJSON
+	prevLocalAt := qs.lastLocalAt
+	prevHadRemote := qs.hadRemote
+	qs.mu.Unlock()
+
+	// Guard against direct in-memory edits (e.g. unsaved state modified outside debounce hooks).
+	curPayload, curEmpty := a.captureQuickNoteDraft(false, nil)
+	if !curEmpty && canonicalQuickNoteDraftJSON(curPayload) != prevLocalJSON {
+		return
+	}
+
+	path := a.quickNoteDraftPath()
+	if hasRemoteRow {
+		remotePayload, remoteAt, ok := parseRemoteQuickNoteDraft(remotePref)
+		if !ok {
+			qs.mu.Lock()
+			qs.hadRemote = true
+			qs.lastRemoteRaw = remotePref.ValueJSON
+			qs.lastRemoteAt = remotePref.UpdatedAt
+			qs.mu.Unlock()
+			return
+		}
+		remoteCanon := canonicalQuickNoteDraftJSON(remotePayload)
+		if remoteCanon == prevLocalJSON {
+			qs.mu.Lock()
+			qs.hadRemote = true
+			qs.lastRemoteRaw = remotePref.ValueJSON
+			qs.lastRemoteAt = remotePref.UpdatedAt
+			qs.mu.Unlock()
+			return
+		}
+		if prevLocalJSON == "" || remoteAt > prevLocalAt {
+			a.applyQuickNoteDraftPayload(remotePayload, true)
+			if path != "" {
+				filePayload := remotePayload
+				filePayload.UpdatedAt = remoteAt
+				writeQuickNoteDraftFile(path, filePayload)
+			}
+			qs.mu.Lock()
+			qs.lastLocalJSON = remoteCanon
+			qs.lastLocalAt = remoteAt
+			qs.hadRemote = true
+			qs.lastRemoteRaw = remotePref.ValueJSON
+			qs.lastRemoteAt = remotePref.UpdatedAt
+			qs.localDirty = false
+			qs.mu.Unlock()
+			return
+		}
+		qs.mu.Lock()
+		qs.hadRemote = true
+		qs.lastRemoteRaw = remotePref.ValueJSON
+		qs.lastRemoteAt = remotePref.UpdatedAt
+		qs.mu.Unlock()
+		return
+	}
+
+	if prevHadRemote {
+		a.qnTitle = ""
+		a.qnPlainText = ""
+		a.qnTags = nil
+		a.qnTagDraft = ""
+		a.qnPinned = false
+		a.qnPinToDesktopOnSave = false
+		a.qnDraftSeq++
+		if a.qnEditor != nil {
+			a.qnEditor.SetDocument(a.quickNoteDraftID(), tiptap.EmptyDocBytes())
+		}
+		if path != "" {
+			_ = os.Remove(path)
+		}
+		qs.mu.Lock()
+		qs.lastLocalJSON = ""
+		qs.lastLocalAt = 0
+		qs.hadRemote = false
+		qs.lastRemoteRaw = ""
+		qs.lastRemoteAt = 0
+		qs.localDirty = false
+		qs.mu.Unlock()
 	}
 }
 
@@ -273,6 +876,7 @@ func (a *App) QuickNoteView(c *ui.Context) {
 
 	prefs := a.st.Prefs()
 	snap := a.st.Snapshot()
+	a.reconcileRemoteQuickNoteDraft(snap)
 	isGlass := theme.IsGlassSurface()
 	dark := theme.Dark()
 	ed := a.ensureQuickNoteEditor()
@@ -566,6 +1170,7 @@ func (a *App) renderQuickNoteEditorCanvas(
 			Padding(8, 0, 6, 0).
 			Shrink(0).
 			Children(func() {
+				prevTitle := a.qnTitle
 				titleInp := ui.TextInputBase(c.Key(fmt.Sprintf("qn-title-%d", a.qnDraftSeq)), &a.qnTitle).
 					Label("Note title").
 					FillWidth().
@@ -579,6 +1184,9 @@ func (a *App) renderQuickNoteEditorCanvas(
 					CaretColor(theme.Caret()).
 					SelectionColor(theme.Selection()).
 					FocusRing(false)
+				if a.qnTitle != prevTitle {
+					a.scheduleQuickNoteDraftSync(nil)
+				}
 
 				if a.qnFocusTitle {
 					titleInp.Focus()
@@ -630,6 +1238,7 @@ func (a *App) renderQuickNoteEditorCanvas(
 				},
 				OnChange: func(ch contracts.EditorChange) {
 					a.qnPlainText = ch.PlainText
+					a.scheduleQuickNoteDraftSync(ch.ContentJSON)
 				},
 				OnSubmitShortcut: func() {
 					triggerSave(true)
@@ -785,6 +1394,7 @@ func (a *App) renderQuickNoteTagsBar(
 					}
 					if a.qnTagDraft == "" && len(a.qnTags) > 0 && tagInp.Shortcut(0, ui.KeyBackspace) {
 						a.qnTags = a.qnTags[:len(a.qnTags)-1]
+						a.scheduleQuickNoteDraftSync(nil)
 					}
 					if tagInp.Submitted() {
 						if !suggestionPicked {
@@ -1120,10 +1730,16 @@ func (a *App) renderQuickNoteDestPopover(c *ui.Context, snap state.WorkspaceSnap
 	}
 
 	chooseDest := func(r destRow) {
+		changed := a.qnDestKind != r.kind || a.qnDestID != r.targetID
 		a.qnDestKind = r.kind
 		a.qnDestID = r.targetID
 		a.qnDestMenuOpen = false
 		a.qnDestQuery = ""
+		if changed {
+			if _, empty := a.captureQuickNoteDraft(false, nil); !empty {
+				a.scheduleQuickNoteDraftSync(nil)
+			}
+		}
 	}
 	stepDest := func(delta int) {
 		if len(rows) == 0 {
@@ -1275,10 +1891,12 @@ func (a *App) handleQuickNotePinClick() {
 			return
 		}
 		a.qnPinToDesktopOnSave = !a.qnPinToDesktopOnSave
+		a.scheduleQuickNoteDraftSync(nil)
 		a.st.Invalidate()
 		return
 	}
 	a.qnPinned = !a.qnPinned
+	a.scheduleQuickNoteDraftSync(nil)
 	a.st.Invalidate()
 }
 
@@ -1288,6 +1906,7 @@ func (a *App) commitQuickNoteTagDraft() {
 	if raw == "" {
 		return
 	}
+	added := false
 	for _, part := range strings.Split(raw, ",") {
 		clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(part), "#"))
 		if clean == "" {
@@ -1295,7 +1914,11 @@ func (a *App) commitQuickNoteTagDraft() {
 		}
 		if !slices.Contains(a.qnTags, clean) {
 			a.qnTags = append(a.qnTags, clean)
+			added = true
 		}
+	}
+	if added {
+		a.scheduleQuickNoteDraftSync(nil)
 	}
 }
 
@@ -1306,7 +1929,10 @@ func (a *App) removeQuickNoteTag(tag string) {
 			out = append(out, t)
 		}
 	}
-	a.qnTags = out
+	if len(out) != len(a.qnTags) {
+		a.qnTags = out
+		a.scheduleQuickNoteDraftSync(nil)
+	}
 }
 
 func (a *App) closeQuickNoteWindow() {

@@ -37,19 +37,22 @@ const (
 	SyncEntityCommentThread  SyncEntityType = "comment_thread"
 	SyncEntityCommentMessage SyncEntityType = "comment_message"
 	SyncEntityBlob           SyncEntityType = "blob"
+	SyncEntityNoteRevision   SyncEntityType = "note_revision"
+	SyncEntityWorkspacePref  SyncEntityType = "workspace_pref"
 
 	SyncOpUpsert    SyncOpType = "upsert"
 	SyncOpTombstone SyncOpType = "tombstone"
 
-	SyncMetaLastHLC         SyncMetaKey = "last_hlc"
-	SyncMetaVaultID         SyncMetaKey = "vault_id"
-	SyncMetaBaselineSeeded  SyncMetaKey = "baseline_seeded"
-	SyncMetaForceSeedAll    SyncMetaKey = "force_seed_all"
-	SyncMetaOutboxSeq       SyncMetaKey = "outbox_seq"
-	SyncMetaLastSnapshotHLC SyncMetaKey = "last_snapshot_hlc"
-	SyncMetaLastSyncDir     SyncMetaKey = "last_sync_dir"
-	SyncMetaLastSyncedAt    SyncMetaKey = "last_synced_at"
-	SyncMetaDisconnectedAt  SyncMetaKey = "disconnected_at"
+	SyncMetaLastHLC                SyncMetaKey = "last_hlc"
+	SyncMetaVaultID                SyncMetaKey = "vault_id"
+	SyncMetaBaselineSeeded         SyncMetaKey = "baseline_seeded"
+	SyncMetaForceSeedAll           SyncMetaKey = "force_seed_all"
+	SyncMetaOutboxSeq              SyncMetaKey = "outbox_seq"
+	SyncMetaLastSnapshotHLC        SyncMetaKey = "last_snapshot_hlc"
+	SyncMetaLastSnapshotWatermarks SyncMetaKey = "last_snapshot_watermarks"
+	SyncMetaLastSyncDir            SyncMetaKey = "last_sync_dir"
+	SyncMetaLastSyncedAt           SyncMetaKey = "last_synced_at"
+	SyncMetaDisconnectedAt         SyncMetaKey = "disconnected_at"
 )
 
 // SyncEntityKey returns the canonical map key "<entity_type>/<entity_id>".
@@ -379,7 +382,7 @@ func (s *SQLStore) withTxOpts(ctx context.Context, suppressOutbox bool, fn func(
 	if err := rawTx.Commit(); err != nil {
 		return fmt.Errorf("commit tx: %w", err)
 	}
-	if tx.enqueuedCount > 0 && hook != nil {
+	if (tx.enqueuedCount > 0 || tx.forcedOutboxEnqueued) && hook != nil {
 		hook()
 	}
 	return nil
@@ -400,9 +403,9 @@ func (t *sqlTx) recordOutboxCore(ctx context.Context, entityType SyncEntityType,
 	}
 	var payloadRaw []byte
 	if opType == SyncOpUpsert && payload != nil {
-		// applyNoteUpsertTx always recomputes PlainText from ContentJSON via tiptap.ExtractProjection
-		// whenever ContentJSON is non-empty, so omit the duplicate PlainText from outbox & .moteop payloads.
-		if entityType == SyncEntityNote {
+		// Strip derived fields that replay always recomputes so outbox & .moteop payloads stay compact.
+		switch entityType {
+		case SyncEntityNote:
 			switch n := payload.(type) {
 			case model.Note:
 				if len(bytes.TrimSpace(n.ContentJSON)) > 0 {
@@ -414,6 +417,45 @@ func (t *sqlTx) recordOutboxCore(ctx context.Context, entityType SyncEntityType,
 					cp := *n
 					cp.PlainText = ""
 					payload = cp
+				}
+			}
+		case SyncEntityNoteRevision:
+			switch r := payload.(type) {
+			case model.NoteRevision:
+				if len(bytes.TrimSpace(r.ContentJSON)) > 0 {
+					r.PlainText = ""
+					payload = r
+				}
+			case *model.NoteRevision:
+				if r != nil && len(bytes.TrimSpace(r.ContentJSON)) > 0 {
+					cp := *r
+					cp.PlainText = ""
+					payload = cp
+				}
+			}
+		case SyncEntityCommentThread:
+			switch th := payload.(type) {
+			case model.CommentThread:
+				th.Messages = nil
+				th.ShortID = ""
+				th.Resolved = false
+				payload = th
+			case *model.CommentThread:
+				if th != nil {
+					cp := *th
+					cp.Messages = nil
+					cp.ShortID = ""
+					cp.Resolved = false
+					payload = cp
+				}
+			}
+		case SyncEntityWhiteboard:
+			switch wb := payload.(type) {
+			case model.Whiteboard:
+				payload = stripWhiteboardForOutbox(wb)
+			case *model.Whiteboard:
+				if wb != nil {
+					payload = stripWhiteboardForOutbox(*wb)
 				}
 			}
 		}
@@ -653,6 +695,29 @@ func (s *SQLStore) EnqueueSyncOutboxEntry(ctx context.Context, entityType SyncEn
 	})
 }
 
+// EnqueueSyncOutboxEntryInTx explicitly inserts an outbox entry inside an existing write transaction,
+// including a WithSyncReplayTx where implicit outbox capture is suppressed. Capture flags are restored
+// before returning, and onLocalSyncWrite fires post-commit when at least one entry is enqueued.
+func (s *SQLStore) EnqueueSyncOutboxEntryInTx(ctx context.Context, tx Tx, entityType SyncEntityType, entityID string, opType SyncOpType, payload any) error {
+	stx, ok := tx.(*sqlTx)
+	if !ok || stx == nil || stx.tx == nil {
+		return fmt.Errorf("enqueue sync outbox in tx: unsupported tx type %T", tx)
+	}
+	prevCapture := stx.captureOutbox
+	prevSuppress := stx.suppressOutbox
+	stx.captureOutbox = true
+	stx.suppressOutbox = false
+	defer func() {
+		stx.captureOutbox = prevCapture
+		stx.suppressOutbox = prevSuppress
+	}()
+	if err := stx.recordOutbox(ctx, entityType, entityID, opType, payload); err != nil {
+		return err
+	}
+	stx.forcedOutboxEnqueued = true
+	return nil
+}
+
 // EnqueueSyncOutboxBatch inserts all items into sync_outbox inside a single write transaction,
 // preserving strict item ordering, updating sync_meta('last_hlc') once at the end, and returning
 // immediately when items is empty.
@@ -817,7 +882,7 @@ func (s *SQLStore) ResetSyncBookkeeping(ctx context.Context) error {
 		stx := tx.(*sqlTx)
 		stmts := []string{
 			`DELETE FROM sync_applied_files`,
-			`DELETE FROM sync_meta WHERE key IN ('vault_id', 'baseline_seeded', 'outbox_seq', 'last_snapshot_hlc')`,
+			`DELETE FROM sync_meta WHERE key IN ('vault_id', 'baseline_seeded', 'outbox_seq', 'last_snapshot_hlc', 'last_snapshot_watermarks')`,
 		}
 		for _, q := range stmts {
 			if _, err := stx.tx.ExecContext(ctx, q); err != nil {

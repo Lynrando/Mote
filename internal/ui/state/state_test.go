@@ -1449,3 +1449,472 @@ func TestAppStateAddRefreshListener(t *testing.T) {
 		t.Fatalf("expected noteOps==nil Refresh to notify listener once, got %d", nilCalled.Load())
 	}
 }
+
+func waitForWorkspacePref(t *testing.T, ops *noteops.Service, key string, wantValue string) {
+	t.Helper()
+	ctx := context.Background()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		prefs, err := ops.ListWorkspacePrefs(ctx)
+		if err == nil {
+			if p, ok := prefs[key]; ok && p.ValueJSON == wantValue {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	prefs, err := ops.ListWorkspacePrefs(ctx)
+	t.Fatalf("timed out waiting for workspace_prefs[%q]=%s; got=%+v err=%v", key, wantValue, prefs[key], err)
+}
+
+func TestWorkspacePrefsBidirectionalSyncAllGroups(t *testing.T) {
+	ctx := context.Background()
+	dirA, ops, blobSvc, broker, settingsA := setupTestStack(t)
+	dirB := t.TempDir()
+	cfgB := config.Defaults()
+	cfgB.DataDir = dirB
+	if err := cfgB.Finalize(); err != nil {
+		t.Fatalf("cfgB.Finalize: %v", err)
+	}
+	settingsB := config.NewDesktopSettingsStore(cfgB)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	stA := state.New(state.Deps{DataDir: dirA, NoteOps: ops, BlobService: blobSvc, Broker: broker, Settings: settingsA, Logger: logger})
+	defer stA.Close()
+	stB := state.New(state.Deps{DataDir: dirB, NoteOps: ops, BlobService: blobSvc, Broker: broker, Settings: settingsB, Logger: logger})
+	defer stB.Close()
+
+	if err := stA.Refresh(ctx); err != nil {
+		t.Fatalf("stA initial Refresh: %v", err)
+	}
+	if err := stB.Refresh(ctx); err != nil {
+		t.Fatalf("stB initial Refresh: %v", err)
+	}
+
+	// Device A updates all 8 synced groups (including per-note width for note-1).
+	if err := stA.UpdatePrefs(func(p *state.UIPrefs) {
+		p.NotePageWidths = map[string]string{"note-1": state.PageWidthWide}
+		p.ManualOrder = []string{"folder:f1", "note:note-1"}
+		p.HomeNoteID = "note-1"
+		p.HomeViewMode = state.HomeViewList
+		p.HomeSortMode = state.SortModeTitle
+		p.LastCodeLanguage = "typescript"
+		p.ExpandedFolderIDs = []string{"f1", "f2"}
+		p.RecentNoteIDs = []string{"note-1", "note-2"}
+	}); err != nil {
+		t.Fatalf("stA.UpdatePrefs: %v", err)
+	}
+	if err := stA.FlushPrefs(); err != nil {
+		t.Fatalf("stA.FlushPrefs: %v", err)
+	}
+
+	// Device B concurrently sets a DIFFERENT note's page width (conflict-free per-note key).
+	if err := stB.UpdatePrefs(func(p *state.UIPrefs) {
+		p.NotePageWidths = map[string]string{"note-2": state.PageWidthFull}
+	}); err != nil {
+		t.Fatalf("stB.UpdatePrefs: %v", err)
+	}
+	if err := stB.FlushPrefs(); err != nil {
+		t.Fatalf("stB.FlushPrefs: %v", err)
+	}
+
+	// Both devices refresh and converge with both note-1 and note-2 widths preserved.
+	if err := stA.Refresh(ctx); err != nil {
+		t.Fatalf("stA.Refresh: %v", err)
+	}
+	if err := stB.Refresh(ctx); err != nil {
+		t.Fatalf("stB.Refresh: %v", err)
+	}
+
+	gotA := stA.Prefs()
+	gotB := stB.Prefs()
+	wantWidths := map[string]string{"note-1": state.PageWidthWide, "note-2": state.PageWidthFull}
+	if !reflect.DeepEqual(gotA.NotePageWidths, wantWidths) {
+		t.Fatalf("stA.NotePageWidths = %v, want %v", gotA.NotePageWidths, wantWidths)
+	}
+	if !reflect.DeepEqual(gotB.NotePageWidths, wantWidths) {
+		t.Fatalf("stB.NotePageWidths = %v, want %v", gotB.NotePageWidths, wantWidths)
+	}
+	if !reflect.DeepEqual(gotB.ManualOrder, []string{"folder:f1", "note:note-1"}) ||
+		gotB.HomeNoteID != "note-1" ||
+		gotB.HomeViewMode != state.HomeViewList ||
+		gotB.HomeSortMode != state.SortModeTitle ||
+		gotB.LastCodeLanguage != "typescript" ||
+		!reflect.DeepEqual(gotB.ExpandedFolderIDs, []string{"f1", "f2"}) ||
+		!reflect.DeepEqual(gotB.RecentNoteIDs, []string{"note-1", "note-2"}) {
+		t.Fatalf("stB did not hydrate all synced prefs: %+v", gotB)
+	}
+
+	// WorkspaceSnapshot exposes synced WorkspacePrefs map.
+	if snapPref, ok := stB.Snapshot().WorkspacePrefs[model.PrefKeyHomeViewMode]; !ok || snapPref.ValueJSON != `"list"` {
+		t.Fatalf("expected Snapshot().WorkspacePrefs[home_view_mode]=\"list\", got %+v ok=%v", snapPref, ok)
+	}
+
+	// Mirror write persists remote prefs to dirB/ui_prefs.json without re-pushing to DB.
+	seqBefore := broker.Seq()
+	if err := stB.FlushPrefs(); err != nil {
+		t.Fatalf("stB mirror FlushPrefs: %v", err)
+	}
+	if broker.Seq() != seqBefore {
+		t.Fatalf("mirror FlushPrefs unexpectedly published broker event (seq %d -> %d)", seqBefore, broker.Seq())
+	}
+	diskB := state.LoadUIPrefs(dirB)
+	if !reflect.DeepEqual(diskB.NotePageWidths, wantWidths) || diskB.HomeNoteID != "note-1" || diskB.LastCodeLanguage != "typescript" {
+		t.Fatalf("dirB ui_prefs.json missing mirrored prefs: %+v", diskB)
+	}
+
+	// Update note-2 width & delete note-1 width + clear HomeNoteID on Device A -> propagates to Device B.
+	if err := stA.UpdatePrefs(func(p *state.UIPrefs) {
+		delete(p.NotePageWidths, "note-1")
+		p.NotePageWidths["note-2"] = state.PageWidthStandard
+		p.HomeNoteID = ""
+		p.HomeViewMode = state.HomeViewGrid
+	}); err != nil {
+		t.Fatalf("stA delete width: %v", err)
+	}
+	if err := stA.FlushPrefs(); err != nil {
+		t.Fatalf("stA.FlushPrefs after delete: %v", err)
+	}
+	dbPrefs, err := ops.ListWorkspacePrefs(ctx)
+	if err != nil {
+		t.Fatalf("ListWorkspacePrefs: %v", err)
+	}
+	if _, stillThere := dbPrefs[model.PrefKeyNotePageWidthPrefix+"note-1"]; stillThere {
+		t.Fatalf("expected note_page_width:note-1 deleted from workspace_prefs, got %+v", dbPrefs)
+	}
+	if err := stB.Refresh(ctx); err != nil {
+		t.Fatalf("stB.Refresh after delete: %v", err)
+	}
+	gotB = stB.Prefs()
+	if !reflect.DeepEqual(gotB.NotePageWidths, map[string]string{"note-2": state.PageWidthStandard}) {
+		t.Fatalf("stB.NotePageWidths after delete/update = %v, want {note-2: standard}", gotB.NotePageWidths)
+	}
+	if gotB.HomeNoteID != "" || gotB.HomeViewMode != state.HomeViewGrid {
+		t.Fatalf("expected stB HomeNoteID=\"\" HomeViewMode=\"grid\", got %q / %q", gotB.HomeNoteID, gotB.HomeViewMode)
+	}
+
+	// Corrupt / invalid remote values are safely ignored or normalized without breaking UI.
+	if _, err := ops.ApplyWorkspacePrefChanges(ctx, []model.WorkspacePref{
+		{Key: model.PrefKeyNotePageWidthPrefix + "note-bad", ValueJSON: `"gigantic"`},
+		{Key: model.PrefKeyManualOrder, ValueJSON: `{not-an-array`},
+		{Key: model.PrefKeyLastCodeLanguage, ValueJSON: `"mermaid"`},
+	}, nil); err != nil {
+		t.Fatalf("ApplyWorkspacePrefChanges corrupt: %v", err)
+	}
+	if err := stB.Refresh(ctx); err != nil {
+		t.Fatalf("stB.Refresh corrupt: %v", err)
+	}
+	gotB = stB.Prefs()
+	if _, ok := gotB.NotePageWidths["note-bad"]; ok {
+		t.Fatalf("invalid note_page_width should be ignored, got %v", gotB.NotePageWidths)
+	}
+	if !reflect.DeepEqual(gotB.ManualOrder, []string{"folder:f1", "note:note-1"}) {
+		t.Fatalf("corrupt manual_order should not wipe valid local value, got %v", gotB.ManualOrder)
+	}
+	if gotB.LastCodeLanguage != "" {
+		t.Fatalf("mermaid language should normalize to empty string, got %q", gotB.LastCodeLanguage)
+	}
+}
+
+func TestWorkspacePrefsDeviceLocalKeysNeverSynced(t *testing.T) {
+	ctx := context.Background()
+	dataDir, ops, blobSvc, broker, settings := setupTestStack(t)
+	st := state.New(state.Deps{
+		DataDir:     dataDir,
+		NoteOps:     ops,
+		BlobService: blobSvc,
+		Broker:      broker,
+		Settings:    settings,
+		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	defer st.Close()
+	if err := st.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	seqBefore := broker.Seq()
+	if err := st.UpdatePrefs(func(p *state.UIPrefs) {
+		p.ThemeMode = state.ThemeDark
+		p.SurfaceMaterial = state.SurfaceMaterialMinimal
+		p.Typography = state.TypographyCraft
+		p.SidebarWidth = 310
+		p.SidebarCollapsed = true
+		p.Language = "en-US"
+		p.OpaqueWindow = true
+		p.UIFontScale = state.UIFontScaleLarge
+		p.PageWidth = state.PageWidthFull
+		p.PaperWidth = state.WidthWide
+		p.StartupOpen = state.StartupOpenLast
+		p.BackspaceToTitle = false
+		p.QuickCreateDefault = state.QuickCreateWhiteboard
+		p.LastCreatedKind = state.QuickCreateWhiteboard
+		p.CollectionDetailsOpen = true
+		p.OnboardingCompleted = true
+		p.DemoSeeded = true
+	}); err != nil {
+		t.Fatalf("UpdatePrefs local: %v", err)
+	}
+	if err := st.FlushPrefs(); err != nil {
+		t.Fatalf("FlushPrefs: %v", err)
+	}
+
+	dbPrefs, err := ops.ListWorkspacePrefs(ctx)
+	if err != nil {
+		t.Fatalf("ListWorkspacePrefs: %v", err)
+	}
+	if len(dbPrefs) != 0 {
+		t.Fatalf("expected 0 workspace_prefs rows for device-local updates, got %+v", dbPrefs)
+	}
+	if broker.Seq() != seqBefore {
+		t.Fatalf("device-local UpdatePrefs should not publish broker events (seq %d -> %d)", seqBefore, broker.Seq())
+	}
+}
+
+func TestWorkspacePrefsUpgradeSeedWithoutClobberingRemote(t *testing.T) {
+	ctx := context.Background()
+	dataDir, ops, blobSvc, broker, settings := setupTestStack(t)
+
+	// Pre-populate pre-upgrade local ui_prefs.json and desktop.json with non-default values.
+	legacy := state.DefaultUIPrefs()
+	legacy.ThemeMode = state.ThemeDark // device-local: must NOT be seeded
+	legacy.HomeViewMode = state.HomeViewList
+	legacy.HomeSortMode = state.SortModeTitle
+	legacy.HomeNoteID = "legacy-home"
+	legacy.LastCodeLanguage = "rust"
+	legacy.ManualOrder = []string{"note:a", "note:b"}
+	legacy.ExpandedFolderIDs = []string{"f-legacy"}
+	legacy.RecentNoteIDs = []string{"note:a"}
+	legacy.NotePageWidths = map[string]string{
+		"n-conflict": state.PageWidthWide,
+		"n-local":    state.PageWidthFull,
+	}
+	if err := state.SaveUIPrefs(dataDir, legacy); err != nil {
+		t.Fatalf("SaveUIPrefs legacy: %v", err)
+	}
+	showTrue := true
+	if _, err := settings.Update(config.DesktopSettingsPatch{ShowHiddenInSidebar: &showTrue}); err != nil {
+		t.Fatalf("settings.Update legacy: %v", err)
+	}
+
+	// Pre-populate DB with existing remote values for two keys -> MUST NOT be clobbered by seed!
+	if _, err := ops.ApplyWorkspacePrefChanges(ctx, []model.WorkspacePref{
+		{Key: model.PrefKeyHomeViewMode, ValueJSON: `"grid"`},
+		{Key: model.PrefKeyNotePageWidthPrefix + "n-conflict", ValueJSON: `"standard"`},
+	}, nil); err != nil {
+		t.Fatalf("seed remote prefs: %v", err)
+	}
+
+	st := state.New(state.Deps{
+		DataDir:     dataDir,
+		NoteOps:     ops,
+		BlobService: blobSvc,
+		Broker:      broker,
+		Settings:    settings,
+		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	defer st.Close()
+
+	if err := st.Refresh(ctx); err != nil {
+		t.Fatalf("first Refresh: %v", err)
+	}
+
+	// Remote keys must hydrate immediately and never be clobbered.
+	got := st.Prefs()
+	if got.HomeViewMode != state.HomeViewGrid {
+		t.Fatalf("HomeViewMode = %q, want remote grid", got.HomeViewMode)
+	}
+	if got.NotePageWidths["n-conflict"] != state.PageWidthStandard {
+		t.Fatalf("n-conflict width = %q, want remote standard", got.NotePageWidths["n-conflict"])
+	}
+	if got.ThemeMode != state.ThemeDark {
+		t.Fatalf("local ThemeMode lost: got %q", got.ThemeMode)
+	}
+
+	// Missing non-default local keys must be seeded asynchronously.
+	waitForWorkspacePref(t, ops, model.PrefKeyHomeSortMode, `"title"`)
+	waitForWorkspacePref(t, ops, model.PrefKeyHomeNoteID, `"legacy-home"`)
+	waitForWorkspacePref(t, ops, model.PrefKeyLastCodeLanguage, `"rust"`)
+	waitForWorkspacePref(t, ops, model.PrefKeyManualOrder, `["note:a","note:b"]`)
+	waitForWorkspacePref(t, ops, model.PrefKeyExpandedFolderIDs, `["f-legacy"]`)
+	waitForWorkspacePref(t, ops, model.PrefKeyRecentNoteIDs, `["note:a"]`)
+	waitForWorkspacePref(t, ops, model.PrefKeyNotePageWidthPrefix+"n-local", `"full"`)
+	waitForWorkspacePref(t, ops, model.PrefKeyShowHiddenInSidebar, `true`)
+
+	all, err := ops.ListWorkspacePrefs(ctx)
+	if err != nil {
+		t.Fatalf("ListWorkspacePrefs: %v", err)
+	}
+	if all[model.PrefKeyHomeViewMode].ValueJSON != `"grid"` {
+		t.Fatalf("remote home_view_mode was clobbered: %+v", all[model.PrefKeyHomeViewMode])
+	}
+	if all[model.PrefKeyNotePageWidthPrefix+"n-conflict"].ValueJSON != `"standard"` {
+		t.Fatalf("remote note_page_width:n-conflict was clobbered: %+v", all[model.PrefKeyNotePageWidthPrefix+"n-conflict"])
+	}
+	if len(all) != 10 {
+		t.Fatalf("expected exactly 10 synced keys (2 remote + 8 seeded), got %d: %+v", len(all), all)
+	}
+
+	// Rebind into a second workspace resets one-time seed state cleanly.
+	dir2, ops2, blob2, broker2, settings2 := setupTestStack(t)
+	legacy2 := state.DefaultUIPrefs()
+	legacy2.LastCodeLanguage = "python"
+	if err := state.SaveUIPrefs(dir2, legacy2); err != nil {
+		t.Fatalf("SaveUIPrefs ws2: %v", err)
+	}
+	if err := st.Rebind(state.Deps{
+		DataDir:     dir2,
+		NoteOps:     ops2,
+		BlobService: blob2,
+		Broker:      broker2,
+		Settings:    settings2,
+	}); err != nil {
+		t.Fatalf("Rebind: %v", err)
+	}
+	waitForWorkspacePref(t, ops2, model.PrefKeyLastCodeLanguage, `"python"`)
+}
+
+func TestWorkspacePrefsPendingLocalNotClobberedByRefresh(t *testing.T) {
+	ctx := context.Background()
+	dataDir, ops, blobSvc, broker, settings := setupTestStack(t)
+	st := state.New(state.Deps{
+		DataDir:     dataDir,
+		NoteOps:     ops,
+		BlobService: blobSvc,
+		Broker:      broker,
+		Settings:    settings,
+		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	defer st.Close()
+	if err := st.Refresh(ctx); err != nil {
+		t.Fatalf("initial Refresh: %v", err)
+	}
+
+	// Mutate synced prefs without flushing (must NOT hit SQLite synchronously).
+	if err := st.UpdatePrefs(func(p *state.UIPrefs) {
+		p.HomeViewMode = state.HomeViewList
+		p.NotePageWidths = map[string]string{"n-pending": state.PageWidthWide}
+	}); err != nil {
+		t.Fatalf("UpdatePrefs: %v", err)
+	}
+	dbBefore, err := ops.ListWorkspacePrefs(ctx)
+	if err != nil {
+		t.Fatalf("ListWorkspacePrefs before flush: %v", err)
+	}
+	if len(dbBefore) != 0 {
+		t.Fatalf("UpdatePrefs hit SQLite synchronously instead of debouncing: %+v", dbBefore)
+	}
+
+	// Remote changes arrive while local UpdatePrefs is still pending!
+	if _, err := ops.ApplyWorkspacePrefChanges(ctx, []model.WorkspacePref{
+		{Key: model.PrefKeyHomeViewMode, ValueJSON: `"grid"`},
+		{Key: model.PrefKeyLastCodeLanguage, ValueJSON: `"go"`},
+	}, nil); err != nil {
+		t.Fatalf("remote ApplyWorkspacePrefChanges: %v", err)
+	}
+	if err := st.Refresh(ctx); err != nil {
+		t.Fatalf("concurrent Refresh: %v", err)
+	}
+	// Pending local edits must NOT be clobbered.
+	if got := st.Prefs(); got.HomeViewMode != state.HomeViewList || got.NotePageWidths["n-pending"] != state.PageWidthWide {
+		t.Fatalf("pending local prefs clobbered by Refresh: %+v", got)
+	}
+
+	// Flush pushes ONLY the locally edited keys without wiping remote last_code_language.
+	if err := st.FlushPrefs(); err != nil {
+		t.Fatalf("FlushPrefs: %v", err)
+	}
+	dbAfter, err := ops.ListWorkspacePrefs(ctx)
+	if err != nil {
+		t.Fatalf("ListWorkspacePrefs after flush: %v", err)
+	}
+	if dbAfter[model.PrefKeyHomeViewMode].ValueJSON != `"list"` ||
+		dbAfter[model.PrefKeyNotePageWidthPrefix+"n-pending"].ValueJSON != `"wide"` ||
+		dbAfter[model.PrefKeyLastCodeLanguage].ValueJSON != `"go"` {
+		t.Fatalf("unexpected DB state after flush: %+v", dbAfter)
+	}
+
+	// Subsequent Refresh merges remote last_code_language while preserving pushed local prefs.
+	if err := st.Refresh(ctx); err != nil {
+		t.Fatalf("post-flush Refresh: %v", err)
+	}
+	got := st.Prefs()
+	if got.HomeViewMode != state.HomeViewList || got.NotePageWidths["n-pending"] != state.PageWidthWide || got.LastCodeLanguage != "go" {
+		t.Fatalf("unexpected merged prefs after post-flush Refresh: %+v", got)
+	}
+}
+
+func TestShowHiddenInSidebarBidirectionalSync(t *testing.T) {
+	ctx := context.Background()
+	dirA, ops, blobSvc, broker, settingsA := setupTestStack(t)
+	dirB := t.TempDir()
+	cfgB := config.Defaults()
+	cfgB.DataDir = dirB
+	if err := cfgB.Finalize(); err != nil {
+		t.Fatalf("cfgB.Finalize: %v", err)
+	}
+	settingsB := config.NewDesktopSettingsStore(cfgB)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	stA := state.New(state.Deps{DataDir: dirA, NoteOps: ops, BlobService: blobSvc, Broker: broker, Settings: settingsA, Logger: logger})
+	defer stA.Close()
+	stB := state.New(state.Deps{DataDir: dirB, NoteOps: ops, BlobService: blobSvc, Broker: broker, Settings: settingsB, Logger: logger})
+	defer stB.Close()
+
+	if err := stA.Refresh(ctx); err != nil {
+		t.Fatalf("stA Refresh: %v", err)
+	}
+	if err := stB.Refresh(ctx); err != nil {
+		t.Fatalf("stB Refresh: %v", err)
+	}
+
+	// Device A turns ShowHiddenInSidebar ON via UpdateDesktopSettings -> synced to workspace_prefs.
+	showTrue := true
+	if _, err := stA.UpdateDesktopSettings(ctx, config.DesktopSettingsPatch{ShowHiddenInSidebar: &showTrue}); err != nil {
+		t.Fatalf("stA.UpdateDesktopSettings(true): %v", err)
+	}
+	prefs, err := ops.ListWorkspacePrefs(ctx)
+	if err != nil {
+		t.Fatalf("ListWorkspacePrefs: %v", err)
+	}
+	if got := prefs[model.PrefKeyShowHiddenInSidebar].ValueJSON; got != "true" {
+		t.Fatalf("workspace_prefs[show_hidden_in_sidebar] = %q, want true", got)
+	}
+
+	// Device B refreshes -> reflects ShowHiddenInSidebar=true in snapshot and desktop.json.
+	if err := stB.Refresh(ctx); err != nil {
+		t.Fatalf("stB Refresh(true): %v", err)
+	}
+	if !stB.Snapshot().DesktopSettings.ShowHiddenInSidebar || !settingsB.Get().ShowHiddenInSidebar {
+		t.Fatalf("expected Device B ShowHiddenInSidebar=true, snap=%v store=%v",
+			stB.Snapshot().DesktopSettings.ShowHiddenInSidebar, settingsB.Get().ShowHiddenInSidebar)
+	}
+	reloadedB := config.NewDesktopSettingsStore(cfgB)
+	if !reloadedB.Get().ShowHiddenInSidebar {
+		t.Fatal("expected ShowHiddenInSidebar=true persisted to Device B desktop.json")
+	}
+
+	// Device B toggles OFF directly via settingsStore.Update + Refresh (same path as shell.SetShowHiddenInSidebar).
+	showFalse := false
+	if _, err := settingsB.Update(config.DesktopSettingsPatch{ShowHiddenInSidebar: &showFalse}); err != nil {
+		t.Fatalf("settingsB.Update(false): %v", err)
+	}
+	if err := stB.Refresh(ctx); err != nil {
+		t.Fatalf("stB Refresh(false): %v", err)
+	}
+	prefs, err = ops.ListWorkspacePrefs(ctx)
+	if err != nil {
+		t.Fatalf("ListWorkspacePrefs after false: %v", err)
+	}
+	if got := prefs[model.PrefKeyShowHiddenInSidebar].ValueJSON; got != "false" {
+		t.Fatalf("workspace_prefs[show_hidden_in_sidebar] = %q, want false", got)
+	}
+
+	// Device A refreshes -> turns OFF cleanly.
+	if err := stA.Refresh(ctx); err != nil {
+		t.Fatalf("stA Refresh(false): %v", err)
+	}
+	if stA.Snapshot().DesktopSettings.ShowHiddenInSidebar || settingsA.Get().ShowHiddenInSidebar {
+		t.Fatalf("expected Device A ShowHiddenInSidebar=false, snap=%v store=%v",
+			stA.Snapshot().DesktopSettings.ShowHiddenInSidebar, settingsA.Get().ShowHiddenInSidebar)
+	}
+}

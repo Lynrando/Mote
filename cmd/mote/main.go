@@ -367,6 +367,11 @@ func buildLocalStackWithSettings(ctx context.Context, cfg *config.Config, deskto
 		_ = store.Close()
 		return nil, fmt.Errorf("init sync folder manager: %w", err)
 	}
+	if syncMgr != nil && ops != nil {
+		syncMgr.SetOnRemoteNotesApplied(func(rCtx context.Context) {
+			_, _ = ops.ResolveAllPendingLinks(rCtx)
+		})
+	}
 
 	ver, _ := resolvedVersionInfo()
 	srv := server.New(server.Dependencies{

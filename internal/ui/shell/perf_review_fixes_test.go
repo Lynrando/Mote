@@ -501,12 +501,19 @@ func TestAppCloseAndResetAfterWorkspaceSwitchClearCachesAndListeners(t *testing.
 	// Re-populate and verify App.Close() deletes them and unregisters refresh listener.
 	sidebarViewStates.Store(a, &sidebarViewState{})
 	historyDrawerStates.Store(a, &historyDrawerState{})
+	_ = a.qnDraftSync()
 	a.Close()
 	if _, ok := sidebarViewStates.Load(a); ok {
 		t.Fatal("expected sidebarViewStates deleted on App.Close")
 	}
 	if _, ok := historyDrawerStates.Load(a); ok {
 		t.Fatal("expected historyDrawerStates deleted on App.Close")
+	}
+	qnDraftSyncMu.Lock()
+	_, hasQNSync := qnDraftSyncMap[a]
+	qnDraftSyncMu.Unlock()
+	if hasQNSync {
+		t.Fatal("expected qnDraftSyncMap deleted on App.Close")
 	}
 	a.mu.Lock()
 	if a.unsubRefresh != nil {

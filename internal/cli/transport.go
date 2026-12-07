@@ -207,6 +207,11 @@ func openDirectLocalClient(ctx context.Context, dataDir, token string) (*Client,
 		_ = store.Close()
 		return nil, nil, fmt.Errorf("init sync folder manager: %w", err)
 	}
+	if syncMgr != nil && ops != nil {
+		syncMgr.SetOnRemoteNotesApplied(func(rCtx context.Context) {
+			_, _ = ops.ResolveAllPendingLinks(rCtx)
+		})
+	}
 
 	srv := server.New(server.Dependencies{
 		Config:          cfg,
@@ -248,16 +253,21 @@ func openDirectMCPEngine(ctx context.Context, dataDir string) (*mcp.Engine, func
 		return nil, nil, fmt.Errorf("open local mote db (%s): %w", cfg.DBPath(), err)
 	}
 
+	ops := noteops.NewService(store, events.NewBroker())
 	syncMgr, err := syncfolder.OpenForDataDir(store, cfg.DataDir, nil)
 	if err != nil {
 		_ = store.Close()
 		return nil, nil, fmt.Errorf("init sync folder manager: %w", err)
 	}
+	if syncMgr != nil && ops != nil {
+		syncMgr.SetOnRemoteNotesApplied(func(rCtx context.Context) {
+			_, _ = ops.ResolveAllPendingLinks(rCtx)
+		})
+	}
 	if syncMgr.Enabled() {
 		syncMgr.Start(ctx)
 	}
 
-	ops := noteops.NewService(store, events.NewBroker())
 	engine := mcp.NewEngine(ops, "cli-direct")
 	cleanup := func() {
 		if syncMgr != nil {

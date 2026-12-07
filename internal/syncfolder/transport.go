@@ -35,7 +35,8 @@ type Transport interface {
 
 // LocalDirTransport implements Transport over a mounted local or cloud-drive folder.
 type LocalDirTransport struct {
-	root string
+	root    string
+	ignored ignoredFileLogger
 }
 
 // NewLocalDirTransport constructs a LocalDirTransport rooted at syncDir.
@@ -97,6 +98,18 @@ func (t *LocalDirTransport) WriteManifest(_ context.Context, data []byte) error 
 }
 
 func (t *LocalDirTransport) HasAnySyncArtifacts(_ context.Context) (bool, error) {
+	rootEntries, err := os.ReadDir(t.root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	for _, ent := range rootEntries {
+		if isRootICloudSyncArtifact(ent.Name()) {
+			return true, nil
+		}
+	}
 	for _, sub := range []string{"ops", "snapshots", "blobs"} {
 		entries, err := os.ReadDir(filepath.Join(t.root, sub))
 		if err != nil {
@@ -106,9 +119,14 @@ func (t *LocalDirTransport) HasAnySyncArtifacts(_ context.Context) (bool, error)
 			return false, err
 		}
 		for _, ent := range entries {
-			if !strings.HasPrefix(ent.Name(), ".") {
+			name := ent.Name()
+			if isICloudPlaceholderName(name) {
 				return true, nil
 			}
+			if strings.HasPrefix(name, ".") || isOSJunkFileName(name) {
+				continue
+			}
+			return true, nil
 		}
 	}
 	return false, nil
@@ -142,10 +160,17 @@ func (t *LocalDirTransport) ListDeviceChunks(_ context.Context, deviceID string)
 	}
 	out := make([]string, 0, len(entries))
 	for _, ent := range entries {
-		if ent.IsDir() || strings.HasPrefix(ent.Name(), ".") {
+		name := ent.Name()
+		if ent.IsDir() || strings.HasPrefix(name, ".") {
 			continue
 		}
-		out = append(out, ent.Name())
+		if _, _, _, ok := parseChunkFileName(name); !ok {
+			if !isOSJunkFileName(name) {
+				t.ignored.logOnce("chunk", deviceID+"/"+name)
+			}
+			continue
+		}
+		out = append(out, name)
 	}
 	return out, nil
 }
@@ -172,10 +197,17 @@ func (t *LocalDirTransport) ListSnapshots(_ context.Context) ([]string, error) {
 	}
 	out := make([]string, 0, len(entries))
 	for _, ent := range entries {
-		if ent.IsDir() || strings.HasPrefix(ent.Name(), ".") {
+		name := ent.Name()
+		if ent.IsDir() || strings.HasPrefix(name, ".") {
 			continue
 		}
-		out = append(out, ent.Name())
+		if _, _, ok := parseSnapshotFileName(name); !ok {
+			if !isOSJunkFileName(name) {
+				t.ignored.logOnce("snapshot", name)
+			}
+			continue
+		}
+		out = append(out, name)
 	}
 	return out, nil
 }
@@ -192,6 +224,17 @@ func (t *LocalDirTransport) WriteSnapshot(_ context.Context, fileName string, da
 	return writeFileAtomic(filepath.Join(snapsDir, fileName), data, 0o644)
 }
 
+func (t *LocalDirTransport) deleteSnapshot(_ context.Context, fileName string) error {
+	if _, _, ok := parseSnapshotFileName(fileName); !ok {
+		return fmt.Errorf("refusing to delete non-canonical snapshot filename %q", fileName)
+	}
+	err := os.Remove(filepath.Join(t.root, "snapshots", filepath.Base(fileName)))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
 func (t *LocalDirTransport) blobPath(blobIDHex string) (string, bool) {
 	clean := strings.ToLower(strings.TrimSpace(blobIDHex))
 	if !isValidSHA256Hex(clean) {
@@ -205,9 +248,9 @@ func (t *LocalDirTransport) StatBlob(_ context.Context, blobIDHex string) (bool,
 	if !ok {
 		return false, fmt.Errorf("invalid remote blob id")
 	}
-	_, err := os.Stat(p)
+	info, err := os.Stat(p)
 	if err == nil {
-		return true, nil
+		return !info.IsDir() && info.Size() >= minValidBlobFileSize, nil
 	}
 	if os.IsNotExist(err) {
 		return false, nil
@@ -246,7 +289,7 @@ func (t *LocalDirTransport) WriteBlobStream(_ context.Context, blobIDHex string,
 		return err
 	}
 	_ = tmp.Chmod(0o644)
-	if err := tmp.Sync(); err != nil {
+	if err := syncFileTolerant(tmp); err != nil {
 		cleanup()
 		return err
 	}
@@ -254,7 +297,7 @@ func (t *LocalDirTransport) WriteBlobStream(_ context.Context, blobIDHex string,
 		_ = os.Remove(tmpName)
 		return err
 	}
-	if err := os.Rename(tmpName, dstPath); err != nil {
+	if err := renameWithRetry(tmpName, dstPath); err != nil {
 		_ = os.Remove(tmpName)
 		return err
 	}

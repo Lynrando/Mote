@@ -3,10 +3,14 @@ package syncfolder
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,6 +18,22 @@ import (
 	"github.com/Lynrando/Mote/internal/store/db"
 	"github.com/Lynrando/Mote/internal/tiptap"
 )
+
+const anchorDeletedResolvedByPrefix = "__mote_anchor_deleted__:"
+
+type txNoteRevisionSyncOps interface {
+	UpsertNoteRevision(ctx context.Context, rev model.NoteRevision) error
+	DeleteNoteRevisionRow(ctx context.Context, id string) error
+}
+
+type txWorkspacePrefSyncOps interface {
+	UpsertWorkspacePref(ctx context.Context, pref model.WorkspacePref) error
+	DeleteWorkspacePrefRow(ctx context.Context, key string) error
+}
+
+type txBlobDeleteSyncOps interface {
+	DeleteBlobRow(ctx context.Context, sha256 string) error
+}
 
 // errDeferredDependency signals that a remote op references a parent entity (e.g. a comment_thread)
 // whose creating chunk has not arrived yet. The caller skips marking the chunk applied and retries
@@ -68,9 +88,11 @@ func coalesceOutbox(deviceID string, entries []db.SyncOutboxEntry) []OpRecord {
 }
 
 type applyStats struct {
-	appliedOps      int
-	conflicts       int
-	conflictNoteIDs []string
+	appliedOps         int
+	appliedNoteUpserts int
+	conflicts          int
+	conflictNoteIDs    []string
+	deletedBlobSHAs    []string
 }
 
 func applyOpRecordsTx(ctx context.Context, store *db.SQLStore, tx db.Tx, ops []OpRecord, opts applyOptions) (applyStats, error) {
@@ -120,6 +142,11 @@ func applyOpRecordsTx(ctx context.Context, store *db.SQLStore, tx db.Tx, ops []O
 			if err := applyTombstoneTx(ctx, tx, op.EntityType, op.EntityID); err != nil {
 				return stats, err
 			}
+			if op.EntityType == db.SyncEntityBlob {
+				if sha := strings.ToLower(strings.TrimSpace(op.EntityID)); sha != "" {
+					stats.deletedBlobSHAs = append(stats.deletedBlobSHAs, sha)
+				}
+			}
 			if err := syncTx.SetSyncTombstone(ctx, op.EntityType, op.EntityID, op.HLC); err != nil {
 				return stats, err
 			}
@@ -145,9 +172,10 @@ func applyOpRecordsTx(ctx context.Context, store *db.SQLStore, tx db.Tx, ops []O
 			continue
 		}
 
-		// Special case: note checks for true concurrent edits and preserves loser into note_revisions.
+		// Special case: note checks for true concurrent edits, fails closed on hidden_at,
+		// and preserves loser into a deterministically ID'd, synced sync_conflict note_revision.
 		if op.EntityType == db.SyncEntityNote {
-			applied, conflict, err := applyNoteUpsertTx(ctx, tx, syncTx, op, localHead, nowMs, opts)
+			applied, conflict, err := applyNoteUpsertTx(ctx, store, tx, syncTx, op, localHead, nowMs, opts)
 			if err != nil {
 				return stats, err
 			}
@@ -165,6 +193,51 @@ func applyOpRecordsTx(ctx context.Context, store *db.SQLStore, tx db.Tx, ops []O
 						stats.conflictNoteIDs = append(stats.conflictNoteIDs, id)
 					}
 				}
+			}
+			if applied {
+				markPulled(op.EntityType, op.EntityID)
+				stats.appliedOps++
+				stats.appliedNoteUpserts++
+			}
+			continue
+		}
+
+		// Special case: folder fails closed on hidden_at for concurrent edits.
+		if op.EntityType == db.SyncEntityFolder {
+			applied, err := applyFolderUpsertTx(ctx, tx, syncTx, op, localHead, opts)
+			if err != nil {
+				return stats, err
+			}
+			if applied {
+				markPulled(op.EntityType, op.EntityID)
+				foldersTouched = true
+				stats.appliedOps++
+			}
+			continue
+		}
+
+		// Special case: database fails closed on hidden_at for concurrent edits.
+		if op.EntityType == db.SyncEntityDatabase {
+			applied, err := applyDatabaseUpsertTx(ctx, tx, syncTx, op, localHead, opts)
+			if err != nil {
+				return stats, err
+			}
+			if applied {
+				markPulled(op.EntityType, op.EntityID)
+				stats.appliedOps++
+			}
+			continue
+		}
+
+		// Special case: whiteboard fails closed on hidden_at and preserves divergent
+		// concurrent edits as a deterministically ID'd, synced "(Conflict)" backup board.
+		if op.EntityType == db.SyncEntityWhiteboard {
+			applied, conflict, err := applyWhiteboardUpsertTx(ctx, store, tx, syncTx, op, localHead, nowMs, opts)
+			if err != nil {
+				return stats, err
+			}
+			if conflict {
+				stats.conflicts++
 			}
 			if applied {
 				markPulled(op.EntityType, op.EntityID)
@@ -202,7 +275,104 @@ func applyOpRecordsTx(ctx context.Context, store *db.SQLStore, tx db.Tx, ops []O
 	return stats, nil
 }
 
-func applyNoteUpsertTx(ctx context.Context, tx db.Tx, syncTx db.TxSyncOps, op OpRecord, localHead string, nowMs int64, opts applyOptions) (applied bool, conflict bool, err error) {
+func deterministicConflictID(prefix, entityID, winnerHLC, loserHLC string) string {
+	sum := sha256.Sum256([]byte(entityID + "|" + winnerHLC + "|" + loserHLC))
+	return prefix + hex.EncodeToString(sum[:])[:24]
+}
+
+func isSameDeviceEarlierOp(opHLC, localHead string) bool {
+	if opHLC == "" || localHead == "" {
+		return false
+	}
+	_, _, opDev, ok1 := db.ParseHLC(opHLC)
+	_, _, locDev, ok2 := db.ParseHLC(localHead)
+	return ok1 && ok2 && opDev == locDev && db.CompareHLC(opHLC, localHead) < 0
+}
+
+func isConcurrentEntityOp(entType db.SyncEntityType, entID, localHead string, op OpRecord, hasExisting bool, opts applyOptions) bool {
+	if !hasExisting {
+		return false
+	}
+	if localHead != "" && op.HLC == localHead {
+		return false
+	}
+	if isSameDeviceEarlierOp(op.HLC, localHead) {
+		return false
+	}
+	if opts.fromSnapshot {
+		_, hasPendingLocal := opts.pendingLocal[db.SyncEntityKey(entType, entID)]
+		localEditedAfterSnap := localHead != "" &&
+			opts.snapshotHLC != "" &&
+			db.CompareHLC(localHead, opts.snapshotHLC) > 0 &&
+			(opts.localDeviceID == "" || strings.HasSuffix(localHead, "-"+opts.localDeviceID))
+		return localHead == "" || hasPendingLocal || localEditedAfterSnap
+	}
+	isCausalForward := localHead != "" && op.BaseHLC != "" && op.BaseHLC == localHead
+	return localHead == "" || !isCausalForward
+}
+
+func mergeHiddenAtFailClosed(local, remote *int64) *int64 {
+	switch {
+	case local == nil && remote == nil:
+		return nil
+	case local != nil && remote == nil:
+		v := *local
+		return &v
+	case local == nil && remote != nil:
+		v := *remote
+		return &v
+	default:
+		v := *local
+		if *remote < v {
+			v = *remote
+		}
+		return &v
+	}
+}
+
+func int64PtrEqual(a, b *int64) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+func cloneInt64Ptr(p *int64) *int64 {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneStringPtr(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func jsonBytesEquivalent(a, b []byte) bool {
+	ta := bytes.TrimSpace(a)
+	tb := bytes.TrimSpace(b)
+	if bytes.Equal(ta, tb) {
+		return true
+	}
+	if len(ta) == 0 || len(tb) == 0 {
+		return false
+	}
+	var ca, cb bytes.Buffer
+	if json.Compact(&ca, ta) == nil && json.Compact(&cb, tb) == nil {
+		return bytes.Equal(ca.Bytes(), cb.Bytes())
+	}
+	return false
+}
+
+func applyNoteUpsertTx(ctx context.Context, store *db.SQLStore, tx db.Tx, syncTx db.TxSyncOps, op OpRecord, localHead string, nowMs int64, opts applyOptions) (applied bool, conflict bool, err error) {
 	var remote model.Note
 	if err := json.Unmarshal(op.Payload, &remote); err != nil {
 		return false, false, fmt.Errorf("unmarshal note op %s: %w", op.EntityID, err)
@@ -219,61 +389,86 @@ func applyNoteUpsertTx(ctx context.Context, tx db.Tx, syncTx db.TxSyncOps, op Op
 		return false, false, nil
 	}
 
-	key := db.SyncEntityKey(db.SyncEntityNote, remote.ID)
-	_, hasPendingLocal := opts.pendingLocal[key]
-
-	// Detect true concurrent edit while avoiding false positives on compacted snapshot fast-forwards.
-	var isConcurrent bool
-	if existing != nil && !notesEquivalent(*existing, remote) {
-		if opts.fromSnapshot {
-			localEditedAfterSnap := localHead != "" &&
-				opts.snapshotHLC != "" &&
-				db.CompareHLC(localHead, opts.snapshotHLC) > 0 &&
-				(opts.localDeviceID == "" || strings.HasSuffix(localHead, "-"+opts.localDeviceID))
-			isConcurrent = localHead == "" || hasPendingLocal || localEditedAfterSnap
-		} else {
-			isCausalForward := localHead != "" && op.BaseHLC != "" && op.BaseHLC == localHead
-			isConcurrent = localHead == "" || (op.HLC != localHead && !isCausalForward)
-		}
-	}
+	// Detect true concurrent edit while avoiding false positives on compacted snapshot fast-forwards
+	// and same-device historical ancestors.
+	isConcurrentOp := isConcurrentEntityOp(db.SyncEntityNote, remote.ID, localHead, op, existing != nil, opts)
+	isContentConflict := existing != nil && isConcurrentOp && !notesEquivalent(*existing, remote)
 
 	remoteWins := localHead == "" || db.CompareHLC(op.HLC, localHead) > 0
 
-	if isConcurrent {
+	if isContentConflict {
 		conflict = true
+		winnerHLC, loserHLC := localHead, op.HLC
 		loser := remote
 		if remoteWins {
+			winnerHLC, loserHLC = op.HLC, localHead
 			loser = *existing
 		}
-		plain, _, _, _ := tiptap.ExtractProjection(loser.ContentJSON)
-		if plain == "" {
-			plain = loser.PlainText
-		}
-		rev := model.NoteRevision{
-			ID:          model.NewUUIDv7(),
-			NoteID:      remote.ID,
-			Title:       loser.Title,
-			ContentJSON: loser.ContentJSON,
-			PlainText:   plain,
-			Reason:      "sync_conflict",
-			CreatedAt:   nowMs,
-		}
-		if err := tx.InsertNoteRevision(ctx, rev); err != nil {
+		conflictID := deterministicConflictID("conflict_", remote.ID, winnerHLC, loserHLC)
+		revTomb, err := syncTx.GetSyncTombstone(ctx, db.SyncEntityNoteRevision, conflictID)
+		if err != nil {
 			return false, true, err
+		}
+		prevRevHead, err := syncTx.GetSyncEntityHead(ctx, db.SyncEntityNoteRevision, conflictID)
+		if err != nil {
+			return false, true, err
+		}
+		if revTomb == "" && prevRevHead == "" {
+			plain, _, _, _ := tiptap.ExtractProjection(loser.ContentJSON)
+			if plain == "" {
+				plain = loser.PlainText
+			}
+			rev := model.NoteRevision{
+				ID:          conflictID,
+				NoteID:      remote.ID,
+				Title:       loser.Title,
+				ContentJSON: loser.ContentJSON,
+				PlainText:   plain,
+				Reason:      "sync_conflict",
+				CreatedAt:   nowMs,
+			}
+			if revTx, ok := tx.(txNoteRevisionSyncOps); ok {
+				if err := revTx.UpsertNoteRevision(ctx, rev); err != nil {
+					return false, true, err
+				}
+			} else if err := tx.InsertNoteRevision(ctx, rev); err != nil {
+				return false, true, err
+			}
+			if store != nil {
+				if err := store.EnqueueSyncOutboxEntryInTx(ctx, tx, db.SyncEntityNoteRevision, rev.ID, db.SyncOpUpsert, rev); err != nil {
+					return false, true, err
+				}
+			}
 		}
 	}
 
-	if !remoteWins {
+	if existing != nil && isConcurrentOp {
+		mergedHidden := mergeHiddenAtFailClosed(existing.HiddenAt, remote.HiddenAt)
+		if !remoteWins {
+			if !int64PtrEqual(existing.HiddenAt, mergedHidden) {
+				updated := *existing
+				updated.HiddenAt = mergedHidden
+				if err := tx.UpsertNote(ctx, updated); err != nil {
+					return false, conflict, err
+				}
+				return true, conflict, nil
+			}
+			return false, conflict, nil
+		}
+		remote.HiddenAt = mergedHidden
+	} else if !remoteWins {
 		return false, conflict, nil
 	}
 
-	// Recompute derived projection fields cleanly from ContentJSON.
-	if len(bytes.TrimSpace(remote.ContentJSON)) > 0 {
-		plain, excerpt, cover, _ := tiptap.ExtractProjection(remote.ContentJSON)
-		remote.PlainText = plain
-		remote.Excerpt = excerpt
-		if remote.CoverBlobHash == "" {
-			remote.CoverBlobHash = cover
+	// Recompute stripped derived projection fields from ContentJSON without overwriting
+	// an explicitly cleared CoverBlobHash.
+	if len(bytes.TrimSpace(remote.ContentJSON)) > 0 && (remote.PlainText == "" || remote.Excerpt == "") {
+		plain, excerpt, _, _ := tiptap.ExtractProjection(remote.ContentJSON)
+		if remote.PlainText == "" {
+			remote.PlainText = plain
+		}
+		if remote.Excerpt == "" {
+			remote.Excerpt = excerpt
 		}
 	}
 	// Enforce mutual exclusivity invariant before SQLite CHECK constraint.
@@ -287,6 +482,192 @@ func applyNoteUpsertTx(ctx context.Context, tx db.Tx, syncTx db.TxSyncOps, op Op
 		return false, conflict, err
 	}
 	if err := syncTx.SetSyncEntityHead(ctx, db.SyncEntityNote, remote.ID, op.HLC); err != nil {
+		return false, conflict, err
+	}
+	return true, conflict, nil
+}
+
+func applyFolderUpsertTx(ctx context.Context, tx db.Tx, syncTx db.TxSyncOps, op OpRecord, localHead string, opts applyOptions) (bool, error) {
+	var remote model.Folder
+	if err := json.Unmarshal(op.Payload, &remote); err != nil {
+		return false, err
+	}
+	if remote.ID == "" {
+		remote.ID = op.EntityID
+	}
+	if remote.ParentID != nil && *remote.ParentID == remote.ID {
+		remote.ParentID = nil
+	}
+
+	existing, err := tx.GetFolder(ctx, remote.ID)
+	if err != nil {
+		return false, err
+	}
+	if existing != nil && localHead != "" && op.HLC == localHead {
+		return false, nil
+	}
+
+	remoteWins := localHead == "" || db.CompareHLC(op.HLC, localHead) > 0
+	isConcurrent := isConcurrentEntityOp(db.SyncEntityFolder, remote.ID, localHead, op, existing != nil, opts)
+
+	if existing != nil && isConcurrent {
+		mergedHidden := mergeHiddenAtFailClosed(existing.HiddenAt, remote.HiddenAt)
+		if !remoteWins {
+			if !int64PtrEqual(existing.HiddenAt, mergedHidden) {
+				updated := *existing
+				updated.HiddenAt = mergedHidden
+				return true, tx.UpsertFolder(ctx, updated)
+			}
+			return false, nil
+		}
+		remote.HiddenAt = mergedHidden
+	} else if !remoteWins {
+		return false, nil
+	}
+
+	if err := tx.UpsertFolder(ctx, remote); err != nil {
+		return false, err
+	}
+	if err := syncTx.SetSyncEntityHead(ctx, db.SyncEntityFolder, remote.ID, op.HLC); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func applyDatabaseUpsertTx(ctx context.Context, tx db.Tx, syncTx db.TxSyncOps, op OpRecord, localHead string, opts applyOptions) (bool, error) {
+	var remote model.Database
+	if err := json.Unmarshal(op.Payload, &remote); err != nil {
+		return false, err
+	}
+	if remote.ID == "" {
+		remote.ID = op.EntityID
+	}
+
+	existing, err := tx.GetDatabase(ctx, remote.ID)
+	if err != nil {
+		return false, err
+	}
+	if existing != nil && localHead != "" && op.HLC == localHead {
+		return false, nil
+	}
+
+	remoteWins := localHead == "" || db.CompareHLC(op.HLC, localHead) > 0
+	isConcurrent := isConcurrentEntityOp(db.SyncEntityDatabase, remote.ID, localHead, op, existing != nil, opts)
+
+	if existing != nil && isConcurrent {
+		mergedHidden := mergeHiddenAtFailClosed(existing.HiddenAt, remote.HiddenAt)
+		if !remoteWins {
+			if !int64PtrEqual(existing.HiddenAt, mergedHidden) {
+				updated := *existing
+				updated.HiddenAt = mergedHidden
+				return true, tx.UpsertDatabase(ctx, updated)
+			}
+			return false, nil
+		}
+		remote.HiddenAt = mergedHidden
+	} else if !remoteWins {
+		return false, nil
+	}
+
+	if err := tx.UpsertDatabase(ctx, remote); err != nil {
+		return false, err
+	}
+	if err := syncTx.SetSyncEntityHead(ctx, db.SyncEntityDatabase, remote.ID, op.HLC); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func applyWhiteboardUpsertTx(ctx context.Context, store *db.SQLStore, tx db.Tx, syncTx db.TxSyncOps, op OpRecord, localHead string, nowMs int64, opts applyOptions) (applied bool, conflict bool, err error) {
+	var remote model.Whiteboard
+	if err := json.Unmarshal(op.Payload, &remote); err != nil {
+		return false, false, err
+	}
+	if remote.ID == "" {
+		remote.ID = op.EntityID
+	}
+
+	existing, err := tx.GetWhiteboard(ctx, remote.ID)
+	if err != nil {
+		return false, false, err
+	}
+	if existing != nil && localHead != "" && op.HLC == localHead {
+		return false, false, nil
+	}
+
+	remoteWins := localHead == "" || db.CompareHLC(op.HLC, localHead) > 0
+	isConcurrent := isConcurrentEntityOp(db.SyncEntityWhiteboard, remote.ID, localHead, op, existing != nil, opts)
+
+	var mergedHidden *int64
+	if existing != nil && isConcurrent {
+		mergedHidden = mergeHiddenAtFailClosed(existing.HiddenAt, remote.HiddenAt)
+	} else {
+		mergedHidden = remote.HiddenAt
+	}
+
+	if existing != nil && isConcurrent && !jsonBytesEquivalent(existing.SceneJSON, remote.SceneJSON) {
+		conflict = true
+		winnerHLC, loserHLC := localHead, op.HLC
+		loser := remote
+		if remoteWins {
+			winnerHLC, loserHLC = op.HLC, localHead
+			loser = *existing
+		}
+		conflictID := deterministicConflictID("wbconflict_", remote.ID, winnerHLC, loserHLC)
+		wbTomb, err := syncTx.GetSyncTombstone(ctx, db.SyncEntityWhiteboard, conflictID)
+		if err != nil {
+			return false, true, err
+		}
+		prevWBHead, err := syncTx.GetSyncEntityHead(ctx, db.SyncEntityWhiteboard, conflictID)
+		if err != nil {
+			return false, true, err
+		}
+		if wbTomb == "" && prevWBHead == "" {
+			loserTitle := strings.TrimSpace(loser.Title)
+			if loserTitle == "" {
+				loserTitle = "Untitled Whiteboard"
+			}
+			backup := model.Whiteboard{
+				ID:           conflictID,
+				FolderID:     cloneStringPtr(loser.FolderID),
+				Title:        loserTitle + " (Conflict)",
+				SceneJSON:    loser.SceneJSON,
+				ThumbnailSVG: loser.ThumbnailSVG,
+				Pinned:       false,
+				IsEmbedded:   false,
+				CreatedAt:    nowMs,
+				UpdatedAt:    nowMs,
+				HiddenAt:     cloneInt64Ptr(mergedHidden),
+				DeletedAt:    nil,
+			}
+			if err := tx.UpsertWhiteboard(ctx, backup); err != nil {
+				return false, true, err
+			}
+			if store != nil {
+				if err := store.EnqueueSyncOutboxEntryInTx(ctx, tx, db.SyncEntityWhiteboard, backup.ID, db.SyncOpUpsert, backup); err != nil {
+					return false, true, err
+				}
+			}
+		}
+	}
+
+	if !remoteWins {
+		if existing != nil && isConcurrent && !int64PtrEqual(existing.HiddenAt, mergedHidden) {
+			updated := *existing
+			updated.HiddenAt = cloneInt64Ptr(mergedHidden)
+			if err := tx.UpsertWhiteboard(ctx, updated); err != nil {
+				return false, conflict, err
+			}
+			return true, conflict, nil
+		}
+		return false, conflict, nil
+	}
+
+	remote.HiddenAt = cloneInt64Ptr(mergedHidden)
+	if err := tx.UpsertWhiteboard(ctx, remote); err != nil {
+		return false, conflict, err
+	}
+	if err := syncTx.SetSyncEntityHead(ctx, db.SyncEntityWhiteboard, remote.ID, op.HLC); err != nil {
 		return false, conflict, err
 	}
 	return true, conflict, nil
@@ -631,6 +1012,62 @@ func applyEntityUpsertTx(ctx context.Context, tx db.Tx, syncTx db.TxSyncOps, op 
 		}
 		return true, tx.UpsertCommentMessage(ctx, msg)
 
+	case db.SyncEntityNoteRevision:
+		var rev model.NoteRevision
+		if err := json.Unmarshal(op.Payload, &rev); err != nil {
+			return false, err
+		}
+		if rev.ID == "" {
+			rev.ID = op.EntityID
+		}
+		if strings.TrimSpace(rev.NoteID) == "" {
+			return false, nil
+		}
+		parentNote, err := tx.GetNote(ctx, rev.NoteID)
+		if err != nil {
+			return false, err
+		}
+		if parentNote == nil {
+			if noteTomb, err := syncTx.GetSyncTombstone(ctx, db.SyncEntityNote, rev.NoteID); err != nil {
+				return false, err
+			} else if noteTomb != "" {
+				tomb := noteTomb
+				if db.CompareHLC(op.HLC, tomb) > 0 {
+					tomb = op.HLC
+				}
+				_ = syncTx.SetSyncTombstone(ctx, db.SyncEntityNoteRevision, rev.ID, tomb)
+				return false, nil
+			}
+			return false, errDeferredDependency
+		}
+		if rev.PlainText == "" && len(bytes.TrimSpace(rev.ContentJSON)) > 0 {
+			plain, _, _, _ := tiptap.ExtractProjection(rev.ContentJSON)
+			rev.PlainText = plain
+		}
+		revTx, ok := tx.(txNoteRevisionSyncOps)
+		if !ok {
+			return false, fmt.Errorf("tx does not implement UpsertNoteRevision")
+		}
+		return true, revTx.UpsertNoteRevision(ctx, rev)
+
+	case db.SyncEntityWorkspacePref:
+		var pref model.WorkspacePref
+		if err := json.Unmarshal(op.Payload, &pref); err != nil {
+			return false, err
+		}
+		pref.Key = strings.TrimSpace(pref.Key)
+		if pref.Key == "" {
+			pref.Key = strings.TrimSpace(op.EntityID)
+		}
+		if pref.Key == "" {
+			return false, nil
+		}
+		prefTx, ok := tx.(txWorkspacePrefSyncOps)
+		if !ok {
+			return false, fmt.Errorf("tx does not implement UpsertWorkspacePref")
+		}
+		return true, prefTx.UpsertWorkspacePref(ctx, pref)
+
 	default:
 		// Forward-compatibility: silently skip unknown entity types from future Mote versions.
 		return false, nil
@@ -649,11 +1086,21 @@ func applyTombstoneTx(ctx context.Context, tx db.Tx, entityType db.SyncEntityTyp
 		return tx.DeleteViewRow(ctx, entityID)
 	case db.SyncEntityNote:
 		return tx.DeleteNoteRow(ctx, entityID)
+	case db.SyncEntityNoteRevision:
+		if revTx, ok := tx.(txNoteRevisionSyncOps); ok {
+			return revTx.DeleteNoteRevisionRow(ctx, entityID)
+		}
+		return fmt.Errorf("tx does not implement DeleteNoteRevisionRow")
 	case db.SyncEntityNotePropVal:
 		if nid, pid, ok := db.SplitNotePropValSyncID(entityID); ok {
 			return tx.DeleteNotePropertyValueRow(ctx, nid, pid)
 		}
 		return nil
+	case db.SyncEntityBlob:
+		if blobTx, ok := tx.(txBlobDeleteSyncOps); ok {
+			return blobTx.DeleteBlobRow(ctx, entityID)
+		}
+		return fmt.Errorf("tx does not implement DeleteBlobRow")
 	case db.SyncEntityTemplate:
 		return tx.DeleteTemplateRow(ctx, entityID)
 	case db.SyncEntityWhiteboard:
@@ -662,6 +1109,11 @@ func applyTombstoneTx(ctx context.Context, tx db.Tx, entityType db.SyncEntityTyp
 		return tx.DeleteCommentThreadRow(ctx, entityID)
 	case db.SyncEntityCommentMessage:
 		return tx.DeleteCommentMessageRow(ctx, entityID)
+	case db.SyncEntityWorkspacePref:
+		if prefTx, ok := tx.(txWorkspacePrefSyncOps); ok {
+			return prefTx.DeleteWorkspacePrefRow(ctx, entityID)
+		}
+		return fmt.Errorf("tx does not implement DeleteWorkspacePrefRow")
 	default:
 		return nil
 	}
@@ -750,6 +1202,329 @@ func extractCommentMessages(threads []model.CommentThread) []model.CommentMessag
 	return messages
 }
 
+// extractInlineCommentMarks walks a ProseMirror/Tiptap JSON document and maps each
+// inline comment mark threadId to its concatenated quoted span text. Returns ok=false
+// when rawJSON cannot be parsed so callers never soft-delete threads on corrupt JSON.
+func extractInlineCommentMarks(rawJSON []byte) (map[string]string, bool) {
+	quotes := make(map[string]string)
+	trimmed := bytes.TrimSpace(rawJSON)
+	if len(trimmed) == 0 {
+		return quotes, true
+	}
+	var root any
+	if err := json.Unmarshal(trimmed, &root); err != nil {
+		return nil, false
+	}
+	var builders map[string]*strings.Builder
+	var walk func(node any)
+	walk = func(node any) {
+		m, ok := node.(map[string]any)
+		if !ok {
+			return
+		}
+		if typ, _ := m["type"].(string); typ == "text" {
+			if txt, _ := m["text"].(string); txt != "" {
+				if rawMarks, okM := m["marks"].([]any); okM {
+					for _, rm := range rawMarks {
+						mm, okMM := rm.(map[string]any)
+						if !okMM || mm["type"] != "comment" {
+							continue
+						}
+						attrs, _ := mm["attrs"].(map[string]any)
+						tid, _ := attrs["threadId"].(string)
+						tid = strings.TrimSpace(tid)
+						if tid == "" {
+							continue
+						}
+						if builders == nil {
+							builders = make(map[string]*strings.Builder)
+						}
+						sb, exists := builders[tid]
+						if !exists {
+							sb = &strings.Builder{}
+							builders[tid] = sb
+						}
+						sb.WriteString(txt)
+					}
+				}
+			}
+		}
+		if children, okC := m["content"].([]any); okC {
+			for _, ch := range children {
+				walk(ch)
+			}
+		}
+	}
+	walk(root)
+	for tid, sb := range builders {
+		quotes[tid] = sb.String()
+	}
+	return quotes, true
+}
+
+// reconcileConflictedNoteCommentsTx reconciles inline comment threads against the winning
+// note ContentJSON after a genuine concurrent note conflict:
+//   - An anchor-deleted thread (__mote_anchor_deleted__:) whose comment mark survived in the
+//     winning note is revived alongside the messages soft-deleted at the same timestamp.
+//   - An active inline thread whose comment mark was removed by the winning note is
+//     soft-deleted with the __mote_anchor_deleted__: sentinel so it stays revivable on undo.
+//
+// Updated threads and messages are enqueued into sync_outbox via EnqueueSyncOutboxEntryInTx.
+func reconcileConflictedNoteCommentsTx(ctx context.Context, store *db.SQLStore, tx db.Tx, noteID string, nowMs int64) (int, error) {
+	note, err := tx.GetNote(ctx, noteID)
+	if err != nil || note == nil || note.DeletedAt != nil {
+		return 0, err
+	}
+	threads, err := tx.ListCommentThreadsByNote(ctx, noteID, true)
+	if err != nil || len(threads) == 0 {
+		return 0, err
+	}
+	needsCheck := false
+	for _, th := range threads {
+		if th.Scope != model.CommentScopeInline {
+			continue
+		}
+		if th.DeletedAt == nil || strings.HasPrefix(th.ResolvedBy, anchorDeletedResolvedByPrefix) {
+			needsCheck = true
+			break
+		}
+	}
+	if !needsCheck {
+		return 0, nil
+	}
+	inlineQuotes, ok := extractInlineCommentMarks(note.ContentJSON)
+	if !ok {
+		return 0, nil
+	}
+
+	changed := 0
+	for _, th := range threads {
+		if th.Scope != model.CommentScopeInline {
+			continue
+		}
+		msgs := th.Messages
+		th.Messages = nil
+		th.ShortID = ""
+		th.Resolved = false
+
+		if th.DeletedAt == nil {
+			quote, hasMark := inlineQuotes[th.ID]
+			if !hasMark {
+				for _, m := range msgs {
+					if m.DeletedAt != nil {
+						continue
+					}
+					delAt := nowMs
+					m.DeletedAt = &delAt
+					m.UpdatedAt = nowMs
+					if err := tx.UpsertCommentMessage(ctx, m); err != nil {
+						return changed, err
+					}
+					if store != nil {
+						if err := store.EnqueueSyncOutboxEntryInTx(ctx, tx, db.SyncEntityCommentMessage, m.ID, db.SyncOpUpsert, m); err != nil {
+							return changed, err
+						}
+					}
+				}
+				if !strings.HasPrefix(th.ResolvedBy, anchorDeletedResolvedByPrefix) {
+					th.ResolvedBy = anchorDeletedResolvedByPrefix + th.ResolvedBy
+				}
+				delAt := nowMs
+				th.DeletedAt = &delAt
+				th.UpdatedAt = nowMs
+				if err := tx.UpsertCommentThread(ctx, th); err != nil {
+					return changed, err
+				}
+				if store != nil {
+					if err := store.EnqueueSyncOutboxEntryInTx(ctx, tx, db.SyncEntityCommentThread, th.ID, db.SyncOpUpsert, th); err != nil {
+						return changed, err
+					}
+				}
+				changed++
+			} else if strings.TrimSpace(quote) != "" && th.QuoteText != quote {
+				th.QuoteText = quote
+				th.UpdatedAt = nowMs
+				if err := tx.UpsertCommentThread(ctx, th); err != nil {
+					return changed, err
+				}
+				if store != nil {
+					if err := store.EnqueueSyncOutboxEntryInTx(ctx, tx, db.SyncEntityCommentThread, th.ID, db.SyncOpUpsert, th); err != nil {
+						return changed, err
+					}
+				}
+				changed++
+			}
+			continue
+		}
+
+		if !strings.HasPrefix(th.ResolvedBy, anchorDeletedResolvedByPrefix) {
+			continue
+		}
+		quote, hasMark := inlineQuotes[th.ID]
+		if !hasMark {
+			continue
+		}
+		threadDelAt := *th.DeletedAt
+		for _, m := range msgs {
+			if m.DeletedAt != nil && *m.DeletedAt == threadDelAt {
+				m.DeletedAt = nil
+				m.UpdatedAt = nowMs
+				if err := tx.UpsertCommentMessage(ctx, m); err != nil {
+					return changed, err
+				}
+				if store != nil {
+					if err := store.EnqueueSyncOutboxEntryInTx(ctx, tx, db.SyncEntityCommentMessage, m.ID, db.SyncOpUpsert, m); err != nil {
+						return changed, err
+					}
+				}
+			}
+		}
+		th.DeletedAt = nil
+		th.ResolvedBy = strings.TrimPrefix(th.ResolvedBy, anchorDeletedResolvedByPrefix)
+		if strings.TrimSpace(quote) != "" {
+			th.QuoteText = quote
+		}
+		th.UpdatedAt = nowMs
+		if err := tx.UpsertCommentThread(ctx, th); err != nil {
+			return changed, err
+		}
+		if store != nil {
+			if err := store.EnqueueSyncOutboxEntryInTx(ctx, tx, db.SyncEntityCommentThread, th.ID, db.SyncOpUpsert, th); err != nil {
+				return changed, err
+			}
+		}
+		changed++
+	}
+	return changed, nil
+}
+
+func parseSnapshotWatermarks(raw string) map[string]int64 {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	var parsed map[string]int64
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil || len(parsed) == 0 {
+		return nil
+	}
+	out := make(map[string]int64, len(parsed))
+	for dev, seq := range parsed {
+		if dev != "" && seq > 0 {
+			out[dev] = seq
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func encodeSnapshotWatermarks(wm map[string]int64) (string, error) {
+	if len(wm) == 0 {
+		return "", nil
+	}
+	raw, err := json.Marshal(wm)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+func mergeSnapshotWatermarks(base, incoming map[string]int64) map[string]int64 {
+	if len(base) == 0 && len(incoming) == 0 {
+		return nil
+	}
+	out := make(map[string]int64, len(base)+len(incoming))
+	for dev, seq := range base {
+		if dev != "" && seq > 0 {
+			out[dev] = seq
+		}
+	}
+	for dev, seq := range incoming {
+		if dev != "" && seq > out[dev] {
+			out[dev] = seq
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// computeSnapshotDeviceWatermarks computes per-device highest contiguous applied chunk seq
+// starting from previously persisted snapshot watermarks so out-of-order gaps (e.g. chunks 1..5
+// and 7 applied while chunk 6 is still delayed) never advance the watermark past 5.
+func computeSnapshotDeviceWatermarks(ctx context.Context, store *db.SQLStore, deviceID string) (map[string]int64, error) {
+	prevRaw, err := store.GetSyncMeta(ctx, db.SyncMetaLastSnapshotWatermarks)
+	if err != nil {
+		return nil, err
+	}
+	prevWM := parseSnapshotWatermarks(prevRaw)
+
+	appliedMap, err := store.ListSyncAppliedFiles(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	var localOutboxSeq int64
+	if rawSeq, sErr := store.GetSyncMeta(ctx, db.SyncMetaOutboxSeq); sErr == nil && rawSeq != "" {
+		if v, pErr := strconv.ParseInt(strings.TrimSpace(rawSeq), 10, 64); pErr == nil && v > 0 {
+			localOutboxSeq = v
+		}
+	}
+
+	seqsByDev := make(map[string]map[int64]struct{})
+	devSet := make(map[string]struct{}, len(prevWM)+1)
+	for dev := range prevWM {
+		devSet[dev] = struct{}{}
+	}
+	if deviceID != "" {
+		devSet[deviceID] = struct{}{}
+	}
+	for _, f := range appliedMap {
+		if f.DeviceID == "" || f.DeviceID == "_snapshots" || f.SHA256 == "subsumed-by-snapshot" {
+			continue
+		}
+		seq, _, _, ok := parseChunkFileName(f.FileName)
+		if !ok || seq == 0 || seq > math.MaxInt64 {
+			continue
+		}
+		s := seqsByDev[f.DeviceID]
+		if s == nil {
+			s = make(map[int64]struct{})
+			seqsByDev[f.DeviceID] = s
+		}
+		s[int64(seq)] = struct{}{}
+		devSet[f.DeviceID] = struct{}{}
+	}
+
+	out := make(map[string]int64, len(devSet))
+	for dev := range devSet {
+		w := prevWM[dev]
+		if w < 0 {
+			w = 0
+		}
+		if seqs := seqsByDev[dev]; len(seqs) > 0 {
+			for {
+				if _, ok := seqs[w+1]; !ok {
+					break
+				}
+				w++
+			}
+		}
+		if dev == deviceID && localOutboxSeq > w {
+			w = localOutboxSeq
+		}
+		if w > 0 {
+			out[dev] = w
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
 // buildSnapshotDoc reads the full canonical state of local SQLite into a SnapshotDoc for compaction.
 func buildSnapshotDoc(ctx context.Context, store *db.SQLStore, vaultID, deviceID string) (*SnapshotDoc, error) {
 	folders, err := store.ListFolders(ctx)
@@ -772,6 +1547,20 @@ func buildSnapshotDoc(ctx context.Context, store *db.SQLStore, vaultID, deviceID
 	if err != nil {
 		return nil, err
 	}
+	for i := range notes {
+		if len(bytes.TrimSpace(notes[i].ContentJSON)) > 0 {
+			notes[i].PlainText = ""
+		}
+	}
+	revs, err := store.ListAllNoteRevisions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range revs {
+		if len(bytes.TrimSpace(revs[i].ContentJSON)) > 0 {
+			revs[i].PlainText = ""
+		}
+	}
 	npvs, err := store.ListNotePropertyValues(ctx)
 	if err != nil {
 		return nil, err
@@ -788,11 +1577,25 @@ func buildSnapshotDoc(ctx context.Context, store *db.SQLStore, vaultID, deviceID
 	if err != nil {
 		return nil, err
 	}
+	for i := range boards {
+		boards[i].ElementCount = 0
+		boards[i].AttachedNoteIDs = nil
+		boards[i].Hidden = false
+		boards[i].EffectiveHidden = false
+	}
 	threads, err := store.ListCommentThreads(ctx, true)
 	if err != nil {
 		return nil, err
 	}
 	messages := extractCommentMessages(threads)
+	for i := range threads {
+		threads[i].ShortID = ""
+		threads[i].Resolved = false
+	}
+	prefs, err := store.ListWorkspacePrefs(ctx)
+	if err != nil {
+		return nil, err
+	}
 	heads, err := store.ListAllSyncEntityHeads(ctx)
 	if err != nil {
 		return nil, err
@@ -801,28 +1604,35 @@ func buildSnapshotDoc(ctx context.Context, store *db.SQLStore, vaultID, deviceID
 	if err != nil {
 		return nil, err
 	}
+	watermarks, err := computeSnapshotDeviceWatermarks(ctx, store, deviceID)
+	if err != nil {
+		return nil, err
+	}
 
 	nowMs := time.Now().UnixMilli()
 	snapHLC := store.NextHLC(nowMs)
 	return &SnapshotDoc{
-		SchemaVersion:   ManifestSchemaVersion,
-		VaultID:         vaultID,
-		SnapshotHLC:     snapHLC,
-		CreatedBy:       deviceID,
-		CreatedAt:       nowMs,
-		Folders:         folders,
-		Databases:       dbs,
-		PropertyDefs:    props,
-		Views:           views,
-		Notes:           notes,
-		NotePropValues:  npvs,
-		Blobs:           blobs,
-		Templates:       templates,
-		Whiteboards:     boards,
-		CommentThreads:  threads,
-		CommentMessages: messages,
-		EntityHeads:     heads,
-		Tombstones:      tombstones,
+		SchemaVersion:    ManifestSchemaVersion,
+		VaultID:          vaultID,
+		SnapshotHLC:      snapHLC,
+		CreatedBy:        deviceID,
+		CreatedAt:        nowMs,
+		DeviceWatermarks: watermarks,
+		Folders:          folders,
+		Databases:        dbs,
+		PropertyDefs:     props,
+		Views:            views,
+		Notes:            notes,
+		NoteRevisions:    revs,
+		NotePropValues:   npvs,
+		Blobs:            blobs,
+		Templates:        templates,
+		Whiteboards:      boards,
+		CommentThreads:   threads,
+		CommentMessages:  messages,
+		WorkspacePrefs:   prefs,
+		EntityHeads:      heads,
+		Tombstones:       tombstones,
 	}, nil
 }
 
@@ -894,6 +1704,11 @@ func snapshotToOpRecords(snap *SnapshotDoc) ([]OpRecord, error) {
 			return nil, err
 		}
 	}
+	for _, rev := range snap.NoteRevisions {
+		if err := appendUpsert(db.SyncEntityNoteRevision, rev.ID, rev); err != nil {
+			return nil, err
+		}
+	}
 	for _, pv := range snap.NotePropValues {
 		if err := appendUpsert(db.SyncEntityNotePropVal, db.NotePropValSyncID(pv.NoteID, pv.PropertyID), pv); err != nil {
 			return nil, err
@@ -921,6 +1736,11 @@ func snapshotToOpRecords(snap *SnapshotDoc) ([]OpRecord, error) {
 	}
 	for _, msg := range snap.CommentMessages {
 		if err := appendUpsert(db.SyncEntityCommentMessage, msg.ID, msg); err != nil {
+			return nil, err
+		}
+	}
+	for _, p := range snap.WorkspacePrefs {
+		if err := appendUpsert(db.SyncEntityWorkspacePref, p.Key, p); err != nil {
 			return nil, err
 		}
 	}

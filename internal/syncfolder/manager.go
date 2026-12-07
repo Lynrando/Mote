@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"sort"
 	"strconv"
@@ -20,7 +21,12 @@ const (
 	outboxBatchSize             = 500
 	lastSyncedAtPersistInterval = 5 * time.Minute
 	blobCacheReverifyInterval   = 5 * time.Minute
+	maxRetainedSnapshots        = 3
 )
+
+type snapshotDeleter interface {
+	deleteSnapshot(ctx context.Context, fileName string) error
+}
 
 // Manager orchestrates end-to-end encrypted OpLog folder synchronization between a local SQLite
 // database (always stored on local disk, e.g. ~/.mote) and a user-chosen Sync Folder (Google Drive,
@@ -35,8 +41,11 @@ type Manager struct {
 	debounceDelay     time.Duration
 	pollInterval      time.Duration
 	snapshotThreshold int
-	onRemoteApplied   func(SyncReport)
-	onStatusChange    func(SyncStatus)
+	onRemoteApplied      func(SyncReport)
+	onRemoteNotesApplied func(context.Context)
+	onStatusChange       func(SyncStatus)
+
+	ignored ignoredFileLogger
 
 	syncMu sync.Mutex // serializes SyncNow / flush / pull / reconfigure / lock / unlock passes
 
@@ -52,6 +61,7 @@ type Manager struct {
 	syncedBlobs           map[string]struct{}
 	syncedBlobsVerifiedAt time.Time
 	syncedBlobsVaultID    string
+	blobsPendingSync      bool
 
 	mu        sync.RWMutex
 	syncDir   string
@@ -918,14 +928,52 @@ func (m *Manager) invalidateBlobCacheLocked() {
 	m.syncedBlobsVaultID = ""
 }
 
+// InvalidateBlobCache clears the in-memory verified-blob cache so the next sync pass
+// re-verifies all local and remote blobs immediately.
+func (m *Manager) InvalidateBlobCache() {
+	m.syncMu.Lock()
+	m.invalidateBlobCacheLocked()
+	m.syncMu.Unlock()
+}
+
 func (m *Manager) invalidateAllCachesLocked() {
 	m.layoutEnsuredFor = ""
 	m.invalidateManifestCacheLocked()
 	m.invalidateBlobCacheLocked()
+	m.blobsPendingSync = false
 	m.persistedVaultID = ""
 	m.persistedSyncDir = ""
 	m.persistedLastSyncedAt = 0
 	m.metaCacheLoaded = false
+}
+
+func (m *Manager) cleanupDeletedBlobsLocked(ctx context.Context, shas []string) {
+	if len(shas) == 0 {
+		return
+	}
+	seen := make(map[string]struct{}, len(shas))
+	for _, raw := range shas {
+		sha := strings.ToLower(strings.TrimSpace(raw))
+		if sha == "" {
+			continue
+		}
+		if _, dup := seen[sha]; dup {
+			continue
+		}
+		seen[sha] = struct{}{}
+		if b, err := m.store.GetBlob(ctx, sha); err == nil && b != nil {
+			// A newer upsert resurrected this blob row; keep the local CAS file.
+			continue
+		}
+		if m.syncedBlobs != nil {
+			delete(m.syncedBlobs, sha)
+		}
+		if m.dataDir != "" {
+			if lPath, ok := localBlobPath(m.dataDir, sha); ok {
+				_ = os.Remove(lPath)
+			}
+		}
+	}
 }
 
 func (m *Manager) recordErrorLocked(err error) {
@@ -968,7 +1016,14 @@ func (m *Manager) syncBlobsLocked(ctx context.Context, tr Transport, vaultID str
 		onTransfer: onTransfer,
 	})
 	if err != nil {
-		m.invalidateBlobCacheLocked()
+		m.blobsPendingSync = true
+		if !isTransientCloudIOError(err) && !errors.Is(err, context.Canceled) {
+			m.invalidateBlobCacheLocked()
+		}
+	} else if malformed > 0 {
+		m.blobsPendingSync = true
+	} else {
+		m.blobsPendingSync = false
 	}
 	return pushed, pulled, malformed, err
 }
@@ -1172,7 +1227,7 @@ func (m *Manager) FlushOutbox(ctx context.Context) (*SyncReport, error) {
 	if err != nil {
 		return nil, err
 	}
-	if pending == 0 {
+	if pending == 0 && !m.blobsPendingSync {
 		return &SyncReport{}, nil
 	}
 
@@ -1214,6 +1269,13 @@ func (m *Manager) FlushOutbox(ctx context.Context) (*SyncReport, error) {
 // and newly uploaded local blobs without forcing a full remote snapshot/device rescan. Falls back
 // to a full sync pass when vault initialization, offline reconciliation, or baseline seeding is pending.
 func (m *Manager) flushLocalDebounce(ctx context.Context) {
+	remoteNotesApplied := m.flushLocalDebounceLocked(ctx)
+	if remoteNotesApplied {
+		m.invokeOnRemoteNotesApplied(ctx)
+	}
+}
+
+func (m *Manager) flushLocalDebounceLocked(ctx context.Context) bool {
 	m.syncMu.Lock()
 	defer m.syncMu.Unlock()
 
@@ -1223,18 +1285,18 @@ func (m *Manager) flushLocalDebounce(ctx context.Context) {
 	tr := m.transport
 	m.mu.RUnlock()
 	if !enabled || tr == nil {
-		return
+		return false
 	}
 
 	pending, err := m.store.CountSyncOutbox(ctx)
-	if err != nil || pending == 0 {
-		return
+	if err != nil || (pending == 0 && !m.blobsPendingSync) {
+		return false
 	}
 
 	m.ensureMetaCacheLocked(ctx)
 	if m.persistedVaultID == "" {
-		_, _ = m.syncPassLocked(ctx)
-		return
+		_, applied, sErr := m.syncPassLocked(ctx)
+		return sErr == nil && applied
 	}
 
 	manifest, kr, err := m.ensureActiveKeyringLocked(ctx, tr)
@@ -1245,27 +1307,27 @@ func (m *Manager) flushLocalDebounce(ctx context.Context) {
 				vid = manifest.VaultID
 			}
 			m.setLockedState(vid)
-			return
+			return false
 		}
 		m.recordErrorLocked(err)
-		return
+		return false
 	}
 
 	if m.persistedVaultID != manifest.VaultID || (syncDir != "" && m.persistedSyncDir != syncDir) {
-		_, _ = m.syncPassLocked(ctx)
-		return
+		_, applied, sErr := m.syncPassLocked(ctx)
+		return sErr == nil && applied
 	}
 	if discRaw, _ := m.store.GetSyncMeta(ctx, db.SyncMetaDisconnectedAt); discRaw != "" {
-		_, _ = m.syncPassLocked(ctx)
-		return
+		_, applied, sErr := m.syncPassLocked(ctx)
+		return sErr == nil && applied
 	}
 	if forceAll, _ := m.store.GetSyncMeta(ctx, db.SyncMetaForceSeedAll); forceAll == "1" {
-		_, _ = m.syncPassLocked(ctx)
-		return
+		_, applied, sErr := m.syncPassLocked(ctx)
+		return sErr == nil && applied
 	}
 	if seeded, _ := m.store.GetSyncMeta(ctx, db.SyncMetaBaselineSeeded); seeded != "1" {
-		_, _ = m.syncPassLocked(ctx)
-		return
+		_, applied, sErr := m.syncPassLocked(ctx)
+		return sErr == nil && applied
 	}
 
 	syncingEmitted := false
@@ -1284,13 +1346,13 @@ func (m *Manager) flushLocalDebounce(ctx context.Context) {
 	listings := newChunkListingCache(tr)
 	if err := m.pushOutboxLocked(ctx, tr, manifest.VaultID, kr, rep, listings, enterSyncing); err != nil {
 		m.recordErrorLocked(err)
-		return
+		return false
 	}
 	pushedBlobs, _, malformedBlobs, err := m.syncBlobsLocked(ctx, tr, manifest.VaultID, kr, true, enterSyncing)
 	rep.SkippedMalformed += malformedBlobs
 	if err != nil {
 		m.recordErrorLocked(err)
-		return
+		return false
 	}
 	rep.BlobsPushed = pushedBlobs
 
@@ -1322,16 +1384,21 @@ func (m *Manager) flushLocalDebounce(ctx context.Context) {
 	if (syncingEmitted || hadWork || prevState != StateIdle || prevPending != remPending || prevErr != "") && onStatus != nil {
 		onStatus(stSnap)
 	}
+	return false
 }
 
 // SyncNow executes a complete serialized E2EE synchronization pass.
 func (m *Manager) SyncNow(ctx context.Context) (*SyncReport, error) {
 	m.syncMu.Lock()
-	defer m.syncMu.Unlock()
-	return m.syncPassLocked(ctx)
+	rep, remoteNotesApplied, err := m.syncPassLocked(ctx)
+	m.syncMu.Unlock()
+	if err == nil && remoteNotesApplied {
+		m.invokeOnRemoteNotesApplied(ctx)
+	}
+	return rep, err
 }
 
-func (m *Manager) syncPassLocked(ctx context.Context) (*SyncReport, error) {
+func (m *Manager) syncPassLocked(ctx context.Context) (*SyncReport, bool, error) {
 	m.mu.RLock()
 	enabled := m.enabled
 	syncDir := m.syncDir
@@ -1340,7 +1407,7 @@ func (m *Manager) syncPassLocked(ctx context.Context) (*SyncReport, error) {
 	m.mu.RUnlock()
 
 	if !enabled || tr == nil {
-		return &SyncReport{}, nil
+		return &SyncReport{}, false, nil
 	}
 
 	manifest, kr, err := m.ensureActiveKeyringLocked(ctx, tr)
@@ -1351,10 +1418,10 @@ func (m *Manager) syncPassLocked(ctx context.Context) (*SyncReport, error) {
 				vid = manifest.VaultID
 			}
 			m.setLockedState(vid)
-			return nil, ErrSyncLocked
+			return nil, false, ErrSyncLocked
 		}
 		m.recordErrorLocked(err)
-		return nil, err
+		return nil, false, err
 	}
 
 	syncingEmitted := false
@@ -1369,6 +1436,7 @@ func (m *Manager) syncPassLocked(ctx context.Context) (*SyncReport, error) {
 	if m.persistedVaultID != "" && m.persistedVaultID != manifest.VaultID {
 		_ = m.store.ResetSyncBookkeeping(ctx)
 		m.invalidateBlobCacheLocked()
+		m.blobsPendingSync = false
 		m.persistedVaultID = ""
 		switchBatch := map[db.SyncMetaKey]string{
 			db.SyncMetaForceSeedAll: "1",
@@ -1395,39 +1463,39 @@ func (m *Manager) syncPassLocked(ctx context.Context) (*SyncReport, error) {
 		discAt, _ := strconv.ParseInt(discRaw, 10, 64)
 		if err := m.reconcileOfflineChangesLocked(ctx, discAt, enterSyncing); err != nil {
 			m.recordErrorLocked(err)
-			return rep, err
+			return rep, false, err
 		}
 		_ = m.store.SetSyncMeta(ctx, db.SyncMetaDisconnectedAt, "")
 	}
 
 	listings := newChunkListingCache(tr)
 
-	pulledKeys, lastSnapHLC, err := m.pullRemoteLocked(ctx, tr, manifest.VaultID, kr, rep, listings, enterSyncing)
+	pullRes, err := m.pullRemoteLocked(ctx, tr, manifest.VaultID, kr, rep, listings, enterSyncing)
 	if err != nil {
 		m.recordErrorLocked(err)
-		return rep, err
+		return rep, false, err
 	}
 
-	if err := m.seedBaselineIfNeededLocked(ctx, rep, pulledKeys, enterSyncing); err != nil {
+	if err := m.seedBaselineIfNeededLocked(ctx, rep, pullRes.pulledKeys, enterSyncing); err != nil {
 		m.recordErrorLocked(err)
-		return rep, err
+		return rep, false, err
 	}
 
 	if err := m.pushOutboxLocked(ctx, tr, manifest.VaultID, kr, rep, listings, enterSyncing); err != nil {
 		m.recordErrorLocked(err)
-		return rep, err
+		return rep, false, err
 	}
 
 	pushedBlobs, pulledBlobs, malformedBlobs, err := m.syncBlobsLocked(ctx, tr, manifest.VaultID, kr, false, enterSyncing)
 	rep.SkippedMalformed += malformedBlobs
 	if err != nil {
 		m.recordErrorLocked(err)
-		return rep, err
+		return rep, false, err
 	}
 	rep.BlobsPushed = pushedBlobs
 	rep.BlobsPulled = pulledBlobs
 
-	m.maybeCompactSnapshotLocked(ctx, tr, manifest.VaultID, kr, rep, listings, lastSnapHLC, enterSyncing)
+	m.maybeCompactSnapshotLocked(ctx, tr, manifest.VaultID, kr, rep, listings, pullRes.lastSnapHLC, pullRes.lastSnapWatermarks, enterSyncing)
 
 	hadWork := rep.BaselineSeeded > 0 ||
 		rep.PushedOps > 0 ||
@@ -1437,7 +1505,8 @@ func (m *Manager) syncPassLocked(ctx context.Context) (*SyncReport, error) {
 		rep.PulledOps > 0 ||
 		rep.BlobsPushed > 0 ||
 		rep.BlobsPulled > 0 ||
-		rep.SnapshotWritten
+		rep.SnapshotWritten ||
+		pullRes.commentsReconciled > 0
 
 	pending := 0
 	if hadWork || prevPending != 0 {
@@ -1515,10 +1584,30 @@ func (m *Manager) syncPassLocked(ctx context.Context) (*SyncReport, error) {
 	if statusChanged && onStatus != nil {
 		onStatus(stSnap)
 	}
-	if (rep.PulledOps > 0 || rep.BlobsPulled > 0) && onRemote != nil {
+	if (rep.PulledOps > 0 || rep.BlobsPulled > 0 || pullRes.commentsReconciled > 0) && onRemote != nil {
 		onRemote(*rep)
 	}
-	return rep, nil
+	return rep, pullRes.remoteNotesApplied, nil
+}
+
+// SetOnRemoteNotesApplied registers or replaces the callback invoked outside syncMu
+// after a sync pass applies at least one remote note upsert or a snapshot containing notes.
+func (m *Manager) SetOnRemoteNotesApplied(fn func(context.Context)) {
+	m.mu.Lock()
+	m.onRemoteNotesApplied = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) invokeOnRemoteNotesApplied(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	m.mu.RLock()
+	fn := m.onRemoteNotesApplied
+	m.mu.RUnlock()
+	if fn != nil {
+		fn(ctx)
+	}
 }
 
 // SetOnStatusChange registers or replaces the status transition callback (thread-safe).
@@ -1699,11 +1788,21 @@ func (m *Manager) emitStatus() {
 	}
 }
 
-func (m *Manager) pullRemoteLocked(ctx context.Context, tr Transport, vaultID string, kr *vaultKeyring, rep *SyncReport, listings *chunkListingCache, onWork func()) (map[string]struct{}, string, error) {
-	pulledKeys := make(map[string]struct{})
+type pullResult struct {
+	pulledKeys         map[string]struct{}
+	lastSnapHLC        string
+	lastSnapWatermarks map[string]int64
+	remoteNotesApplied bool
+	commentsReconciled int
+}
+
+func (m *Manager) pullRemoteLocked(ctx context.Context, tr Transport, vaultID string, kr *vaultKeyring, rep *SyncReport, listings *chunkListingCache, onWork func()) (pullResult, error) {
+	res := pullResult{
+		pulledKeys: make(map[string]struct{}),
+	}
 	appliedMap, err := m.store.ListSyncAppliedFiles(ctx)
 	if err != nil {
-		return pulledKeys, "", err
+		return res, err
 	}
 
 	var pendingLocal map[string]struct{}
@@ -1719,11 +1818,19 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, tr Transport, vaultID st
 		return pendingLocal
 	}
 
+	var conflictedNoteIDs []string
+
 	// 1. Apply latest unapplied encrypted snapshot (.motesnap) first.
 	if rawSnaps, err := tr.ListSnapshots(ctx); err == nil {
 		var snapFiles []string
 		for _, name := range rawSnaps {
-			if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, SnapshotFileExt) {
+			if strings.HasPrefix(name, ".") {
+				continue
+			}
+			if _, _, ok := parseSnapshotFileName(name); !ok {
+				if !isOSJunkFileName(name) {
+					m.ignored.logOnce("snapshot", name)
+				}
 				continue
 			}
 			snapFiles = append(snapFiles, name)
@@ -1752,6 +1859,13 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, tr Transport, vaultID st
 				rep.SkippedMalformed++
 				continue
 			}
+			prevWMRaw, _ := m.store.GetSyncMeta(ctx, db.SyncMetaLastSnapshotWatermarks)
+			mergedWM := mergeSnapshotWatermarks(parseSnapshotWatermarks(prevWMRaw), snap.DeviceWatermarks)
+			mergedWMRaw, wmErr := encodeSnapshotWatermarks(mergedWM)
+			if wmErr != nil {
+				return res, fmt.Errorf("encode snapshot watermarks for %s: %w", name, wmErr)
+			}
+
 			localKeys := loadPendingLocal()
 			var stats applyStats
 			txErr := m.store.WithSyncReplayTx(ctx, func(tx db.Tx) error {
@@ -1761,7 +1875,7 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, tr Transport, vaultID st
 					snapshotHLC:   snap.SnapshotHLC,
 					localDeviceID: m.deviceID,
 					pendingLocal:  localKeys,
-					pulledKeys:    pulledKeys,
+					pulledKeys:    res.pulledKeys,
 				})
 				if aErr != nil {
 					return aErr
@@ -1770,30 +1884,46 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, tr Transport, vaultID st
 				if err := syncTx.MarkSyncFileApplied(ctx, "_snapshots", name, shaHex, time.Now().UnixMilli()); err != nil {
 					return err
 				}
-				return syncTx.SetSyncMeta(ctx, db.SyncMetaLastSnapshotHLC, snap.SnapshotHLC)
+				if err := syncTx.SetSyncMeta(ctx, db.SyncMetaLastSnapshotHLC, snap.SnapshotHLC); err != nil {
+					return err
+				}
+				if mergedWMRaw != "" {
+					if err := syncTx.SetSyncMeta(ctx, db.SyncMetaLastSnapshotWatermarks, mergedWMRaw); err != nil {
+						return err
+					}
+				}
+				return nil
 			})
 			if txErr != nil {
-				return pulledKeys, "", fmt.Errorf("apply snapshot %s: %w", name, txErr)
+				return res, fmt.Errorf("apply snapshot %s: %w", name, txErr)
 			}
+			m.cleanupDeletedBlobsLocked(ctx, stats.deletedBlobSHAs)
 			rep.PulledSnapshots++
 			rep.PulledOps += stats.appliedOps
 			rep.ConflictsSaved += stats.conflicts
 			rep.ConflictNoteIDs = appendUniqueStrings(rep.ConflictNoteIDs, stats.conflictNoteIDs)
+			conflictedNoteIDs = appendUniqueStrings(conflictedNoteIDs, stats.conflictNoteIDs)
+			if stats.appliedNoteUpserts > 0 || len(snap.Notes) > 0 {
+				res.remoteNotesApplied = true
+			}
 			break
 		}
 	}
 
-	lastSnapHLC, _ := m.store.GetSyncMeta(ctx, db.SyncMetaLastSnapshotHLC)
+	res.lastSnapHLC, _ = m.store.GetSyncMeta(ctx, db.SyncMetaLastSnapshotHLC)
+	wmRaw, _ := m.store.GetSyncMeta(ctx, db.SyncMetaLastSnapshotWatermarks)
+	res.lastSnapWatermarks = parseSnapshotWatermarks(wmRaw)
 
 	// 2. Scan ops/<device_id>/*.moteop across ALL devices (cached across pull/push/compact).
 	devices, err := listings.listDevices(ctx)
 	if err != nil {
-		return pulledKeys, lastSnapHLC, err
+		return res, err
 	}
 
 	type pendingChunk struct {
 		deviceID string
 		fileName string
+		seq      uint64
 		chunkHLC string
 	}
 	var pending []pendingChunk
@@ -1804,7 +1934,14 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, tr Transport, vaultID st
 			continue
 		}
 		for _, chName := range chunkFiles {
-			if strings.HasPrefix(chName, ".") || !strings.HasSuffix(chName, ChunkFileExt) {
+			if strings.HasPrefix(chName, ".") {
+				continue
+			}
+			seq, safeHLC, _, ok := parseChunkFileName(chName)
+			if !ok {
+				if !isOSJunkFileName(chName) {
+					m.ignored.logOnce("chunk", devID+"/"+chName)
+				}
 				continue
 			}
 			key := devID + "/" + chName
@@ -1814,7 +1951,8 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, tr Transport, vaultID st
 			pending = append(pending, pendingChunk{
 				deviceID: devID,
 				fileName: chName,
-				chunkHLC: extractChunkHLC(chName),
+				seq:      seq,
+				chunkHLC: safeHLC,
 			})
 		}
 	}
@@ -1840,9 +1978,12 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, tr Transport, vaultID st
 
 	for _, ch := range pending {
 		if err := ctx.Err(); err != nil {
-			return pulledKeys, lastSnapHLC, err
+			return res, err
 		}
-		if lastSnapHLC != "" && ch.chunkHLC != "" && db.CompareHLC(ch.chunkHLC, lastSnapHLC) <= 0 {
+		// Only skip a chunk as subsumed when a snapshot's per-device contiguous watermark
+		// explicitly covers ch.seq. Legacy unwatermarked snapshots and delayed offline chunks
+		// beyond the watermark are always applied (HLC LWW + tombstones are idempotent).
+		if ch.seq > 0 && ch.seq <= math.MaxInt64 && res.lastSnapWatermarks[ch.deviceID] >= int64(ch.seq) {
 			subsumed = append(subsumed, db.SyncAppliedFile{
 				DeviceID:  ch.deviceID,
 				FileName:  ch.fileName,
@@ -1872,10 +2013,10 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, tr Transport, vaultID st
 			var aErr error
 			stats, aErr = applyOpRecordsTx(ctx, m.store, tx, ops, applyOptions{
 				fromSnapshot:  false,
-				snapshotHLC:   lastSnapHLC,
+				snapshotHLC:   res.lastSnapHLC,
 				localDeviceID: m.deviceID,
 				pendingLocal:  localKeys,
-				pulledKeys:    pulledKeys,
+				pulledKeys:    res.pulledKeys,
 			})
 			if aErr != nil {
 				return aErr
@@ -1888,16 +2029,41 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, tr Transport, vaultID st
 				rep.SkippedMalformed++
 				continue
 			}
-			return pulledKeys, lastSnapHLC, fmt.Errorf("apply remote chunk %s/%s: %w", ch.deviceID, ch.fileName, txErr)
+			return res, fmt.Errorf("apply remote chunk %s/%s: %w", ch.deviceID, ch.fileName, txErr)
 		}
+		m.cleanupDeletedBlobsLocked(ctx, stats.deletedBlobSHAs)
 		rep.PulledChunks++
 		rep.PulledOps += stats.appliedOps
 		rep.ConflictsSaved += stats.conflicts
 		rep.ConflictNoteIDs = appendUniqueStrings(rep.ConflictNoteIDs, stats.conflictNoteIDs)
+		conflictedNoteIDs = appendUniqueStrings(conflictedNoteIDs, stats.conflictNoteIDs)
+		if stats.appliedNoteUpserts > 0 {
+			res.remoteNotesApplied = true
+		}
 	}
 	flushSubsumed()
 
-	return pulledKeys, lastSnapHLC, nil
+	// 3. Reconcile inline comment anchors ONLY for notes that underwent a genuine concurrent
+	// conflict in this pass, after all chunks (including comment chunks) have been applied.
+	if len(conflictedNoteIDs) > 0 && ctx.Err() == nil {
+		nowMs := time.Now().UnixMilli()
+		var reconciled int
+		if recErr := m.store.WithSyncReplayTx(ctx, func(tx db.Tx) error {
+			for _, noteID := range conflictedNoteIDs {
+				n, err := reconcileConflictedNoteCommentsTx(ctx, m.store, tx, noteID, nowMs)
+				if err != nil {
+					return err
+				}
+				reconciled += n
+			}
+			return nil
+		}); recErr != nil {
+			return res, fmt.Errorf("reconcile conflicted note comments: %w", recErr)
+		}
+		res.commentsReconciled = reconciled
+	}
+
+	return res, nil
 }
 
 func appendUniqueStrings(dst []string, items []string) []string {
@@ -1920,14 +2086,7 @@ func appendUniqueStrings(dst []string, items []string) []string {
 	return dst
 }
 
-func extractChunkHLC(fileName string) string {
-	if _, safeHLC, _, ok := parseChunkFileName(fileName); ok {
-		return safeHLC
-	}
-	return strings.TrimSuffix(fileName, ChunkFileExt)
-}
-
-// walkLocalEntities iterates over every synced local entity across all 11 tables in dependency order.
+// walkLocalEntities iterates over every synced local entity across all 13 tables in dependency order.
 func walkLocalEntities(ctx context.Context, store *db.SQLStore, fn func(entType db.SyncEntityType, entID string, updatedAtMs int64, payload any) error) error {
 	folders, err := store.ListFolders(ctx)
 	if err != nil {
@@ -1971,6 +2130,15 @@ func walkLocalEntities(ctx context.Context, store *db.SQLStore, fn func(entType 
 	}
 	for _, n := range notes {
 		if err := fn(db.SyncEntityNote, n.ID, n.UpdatedAt, n); err != nil {
+			return err
+		}
+	}
+	revs, err := store.ListAllNoteRevisions(ctx)
+	if err != nil {
+		return err
+	}
+	for _, rev := range revs {
+		if err := fn(db.SyncEntityNoteRevision, rev.ID, rev.CreatedAt, rev); err != nil {
 			return err
 		}
 	}
@@ -2022,6 +2190,15 @@ func walkLocalEntities(ctx context.Context, store *db.SQLStore, fn func(entType 
 	}
 	for _, msg := range messages {
 		if err := fn(db.SyncEntityCommentMessage, msg.ID, msg.UpdatedAt, msg); err != nil {
+			return err
+		}
+	}
+	prefs, err := store.ListWorkspacePrefs(ctx)
+	if err != nil {
+		return err
+	}
+	for _, p := range prefs {
+		if err := fn(db.SyncEntityWorkspacePref, p.Key, p.UpdatedAt, p); err != nil {
 			return err
 		}
 	}
@@ -2214,9 +2391,13 @@ func (m *Manager) pushOutboxLocked(ctx context.Context, tr Transport, vaultID st
 		}
 
 		maxHLC := ops[len(ops)-1].HLC
+		pushedBlobUpsert := false
 		for _, op := range ops {
 			if db.CompareHLC(op.HLC, maxHLC) > 0 {
 				maxHLC = op.HLC
+			}
+			if op.EntityType == db.SyncEntityBlob && op.OpType == db.SyncOpUpsert {
+				pushedBlobUpsert = true
 			}
 		}
 
@@ -2241,6 +2422,9 @@ func (m *Manager) pushOutboxLocked(ctx context.Context, tr Transport, vaultID st
 		}
 		if err := m.store.DeleteSyncOutboxUpTo(ctx, maxSeq); err != nil {
 			return err
+		}
+		if pushedBlobUpsert {
+			m.blobsPendingSync = true
 		}
 
 		rep.PushedChunks++
@@ -2278,7 +2462,7 @@ func (m *Manager) nextDeviceChunkSeq(ctx context.Context, tr Transport, listings
 	return maxSeq + 1
 }
 
-func (m *Manager) maybeCompactSnapshotLocked(ctx context.Context, tr Transport, vaultID string, kr *vaultKeyring, rep *SyncReport, listings *chunkListingCache, lastSnapHLC string, onWork func()) {
+func (m *Manager) maybeCompactSnapshotLocked(ctx context.Context, tr Transport, vaultID string, kr *vaultKeyring, rep *SyncReport, listings *chunkListingCache, lastSnapHLC string, lastSnapWatermarks map[string]int64, onWork func()) {
 	if m.snapshotThreshold <= 0 {
 		return
 	}
@@ -2292,11 +2476,20 @@ func (m *Manager) maybeCompactSnapshotLocked(ctx context.Context, tr Transport, 
 		if err != nil {
 			continue
 		}
+		wm := lastSnapWatermarks[dev]
 		for _, f := range files {
-			if strings.HasPrefix(f, ".") || !strings.HasSuffix(f, ChunkFileExt) {
+			if strings.HasPrefix(f, ".") {
 				continue
 			}
-			if lastSnapHLC == "" || db.CompareHLC(extractChunkHLC(f), lastSnapHLC) > 0 {
+			seq, safeHLC, _, ok := parseChunkFileName(f)
+			if !ok {
+				continue
+			}
+			if len(lastSnapWatermarks) > 0 {
+				if seq == 0 || seq > math.MaxInt64 || int64(seq) > wm {
+					newerChunks++
+				}
+			} else if lastSnapHLC == "" || db.CompareHLC(safeHLC, lastSnapHLC) > 0 {
 				newerChunks++
 			}
 		}
@@ -2318,12 +2511,57 @@ func (m *Manager) maybeCompactSnapshotLocked(ctx context.Context, tr Transport, 
 	if err := tr.WriteSnapshot(ctx, fileName, frame); err != nil {
 		return
 	}
-	_ = m.store.WithSyncReplayTx(ctx, func(tx db.Tx) error {
+	mergedWM := mergeSnapshotWatermarks(lastSnapWatermarks, snap.DeviceWatermarks)
+	mergedWMRaw, _ := encodeSnapshotWatermarks(mergedWM)
+	if err := m.store.WithSyncReplayTx(ctx, func(tx db.Tx) error {
 		syncTx := tx.(db.TxSyncOps)
 		if err := syncTx.MarkSyncFileApplied(ctx, "_snapshots", fileName, shaHex, time.Now().UnixMilli()); err != nil {
 			return err
 		}
-		return syncTx.SetSyncMeta(ctx, db.SyncMetaLastSnapshotHLC, snap.SnapshotHLC)
-	})
+		if err := syncTx.SetSyncMeta(ctx, db.SyncMetaLastSnapshotHLC, snap.SnapshotHLC); err != nil {
+			return err
+		}
+		if mergedWMRaw != "" {
+			if err := syncTx.SetSyncMeta(ctx, db.SyncMetaLastSnapshotWatermarks, mergedWMRaw); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err == nil {
+		pruneSupersededSnapshots(ctx, tr, fileName, maxRetainedSnapshots)
+	}
 	rep.SnapshotWritten = true
+}
+
+// pruneSupersededSnapshots conservatively deletes only canonical snapshots older than the
+// newest keep snapshots (never deleting keepFile or any .moteop chunk files).
+func pruneSupersededSnapshots(ctx context.Context, tr Transport, keepFile string, keep int) {
+	if keep <= 0 {
+		return
+	}
+	deleter, ok := tr.(snapshotDeleter)
+	if !ok {
+		return
+	}
+	rawSnaps, err := tr.ListSnapshots(ctx)
+	if err != nil || len(rawSnaps) <= keep {
+		return
+	}
+	var canonical []string
+	for _, name := range rawSnaps {
+		if _, _, valid := parseSnapshotFileName(name); valid {
+			canonical = append(canonical, name)
+		}
+	}
+	if len(canonical) <= keep {
+		return
+	}
+	sort.Strings(canonical)
+	cutoff := len(canonical) - keep
+	for _, oldName := range canonical[:cutoff] {
+		if oldName == keepFile {
+			continue
+		}
+		_ = deleter.deleteSnapshot(ctx, oldName)
+	}
 }

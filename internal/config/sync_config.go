@@ -120,6 +120,20 @@ func pathContainsDir(parentRaw, childRaw string) bool {
 	if parent == "" || child == "" {
 		return false
 	}
+	if isCaseInsensitiveOS() {
+		parent = filepath.Clean(parent)
+		cur := filepath.Clean(child)
+		for {
+			next := filepath.Dir(cur)
+			if next == cur {
+				return false
+			}
+			if strings.EqualFold(next, parent) {
+				return true
+			}
+			cur = next
+		}
+	}
 	rel, err := filepath.Rel(parent, child)
 	if err != nil || rel == "." || rel == "" {
 		return false
@@ -273,7 +287,10 @@ func sanitizeDeviceID(raw string) string {
 	}
 	var b strings.Builder
 	for _, r := range s {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+		if r >= 'A' && r <= 'Z' {
+			r += 'a' - 'A'
+		}
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
 			b.WriteRune(r)
 		}
 	}

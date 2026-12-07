@@ -727,6 +727,7 @@ func (a *App) Close() {
 	workspaceCoordMu.Unlock()
 	cleanupNoteTagsState(a)
 	cleanupHiddenState(a)
+	cleanupQuickNoteDraftSync(a)
 	homeViewStates.Delete(a)
 	sidebarViewStates.Delete(a)
 	historyDrawerStates.Delete(a)

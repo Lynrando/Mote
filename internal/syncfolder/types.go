@@ -177,24 +177,27 @@ type OpRecord struct {
 
 // SnapshotDoc is a full compacted state snapshot stored at <sync_dir>/snapshots/snap_<hlc>_<sha8>.motesnap.
 type SnapshotDoc struct {
-	SchemaVersion   int                         `json:"schema_version"`
-	VaultID         string                      `json:"vault_id"`
-	SnapshotHLC     string                      `json:"snapshot_hlc"`
-	CreatedBy       string                      `json:"created_by"`
-	CreatedAt       int64                       `json:"created_at"`
-	Folders         []model.Folder              `json:"folders,omitempty"`
-	Databases       []model.Database            `json:"databases,omitempty"`
-	PropertyDefs    []model.PropertyDefinition  `json:"property_defs,omitempty"`
-	Views           []model.View                `json:"views,omitempty"`
-	Notes           []model.Note                `json:"notes,omitempty"`
-	NotePropValues  []model.NotePropertyValue   `json:"note_prop_values,omitempty"`
-	Blobs           []model.Blob                `json:"blobs,omitempty"`
-	Templates       []model.Template            `json:"templates,omitempty"`
-	Whiteboards     []model.Whiteboard          `json:"whiteboards,omitempty"`
-	CommentThreads  []model.CommentThread       `json:"comment_threads,omitempty"`
-	CommentMessages []model.CommentMessage      `json:"comment_messages,omitempty"`
-	EntityHeads     []db.SyncEntityHead         `json:"entity_heads,omitempty"`
-	Tombstones      []db.SyncTombstone          `json:"tombstones,omitempty"`
+	SchemaVersion    int                        `json:"schema_version"`
+	VaultID          string                     `json:"vault_id"`
+	SnapshotHLC      string                     `json:"snapshot_hlc"`
+	CreatedBy        string                     `json:"created_by"`
+	CreatedAt        int64                      `json:"created_at"`
+	DeviceWatermarks map[string]int64           `json:"device_watermarks,omitempty"`
+	Folders          []model.Folder             `json:"folders,omitempty"`
+	Databases        []model.Database           `json:"databases,omitempty"`
+	PropertyDefs     []model.PropertyDefinition `json:"property_defs,omitempty"`
+	Views            []model.View               `json:"views,omitempty"`
+	Notes            []model.Note               `json:"notes,omitempty"`
+	NoteRevisions    []model.NoteRevision       `json:"note_revisions,omitempty"`
+	NotePropValues   []model.NotePropertyValue  `json:"note_prop_values,omitempty"`
+	Blobs            []model.Blob               `json:"blobs,omitempty"`
+	Templates        []model.Template           `json:"templates,omitempty"`
+	Whiteboards      []model.Whiteboard         `json:"whiteboards,omitempty"`
+	CommentThreads   []model.CommentThread      `json:"comment_threads,omitempty"`
+	CommentMessages  []model.CommentMessage     `json:"comment_messages,omitempty"`
+	WorkspacePrefs   []model.WorkspacePref      `json:"workspace_prefs,omitempty"`
+	EntityHeads      []db.SyncEntityHead        `json:"entity_heads,omitempty"`
+	Tombstones       []db.SyncTombstone         `json:"tombstones,omitempty"`
 }
 
 // SyncStatus is a thread-safe snapshot of current Sync Folder state for Desktop UI, HTTP API, and CLI.

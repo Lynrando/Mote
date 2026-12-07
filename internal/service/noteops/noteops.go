@@ -219,10 +219,11 @@ type WorkspaceSnapshotResponse struct {
 	VisibleBacklinkCounts map[string]int             `json:"visible_backlink_counts,omitempty"`
 	CommentCounts         map[string]int             `json:"comment_counts"`
 	Whiteboards           []model.WhiteboardSummary  `json:"whiteboards"`
-	// DeletedWhiteboards and NoteTemplates are populated in-process for AppState.Refresh
+	// DeletedWhiteboards, NoteTemplates, and WorkspacePrefs are populated in-process for AppState.Refresh
 	// to avoid redundant workspace/table reloads without changing the HTTP JSON schema.
-	DeletedWhiteboards []model.WhiteboardSummary `json:"-"`
-	NoteTemplates      []model.Template          `json:"-"`
+	DeletedWhiteboards []model.WhiteboardSummary      `json:"-"`
+	NoteTemplates      []model.Template               `json:"-"`
+	WorkspacePrefs     map[string]model.WorkspacePref `json:"-"`
 }
 
 // --- Input structs ---
@@ -1602,6 +1603,14 @@ func (s *Service) GetWorkspace(ctx context.Context) (*WorkspaceSnapshotResponse,
 		}
 	}
 
+	var workspacePrefs map[string]model.WorkspacePref
+	if _, ok := s.store.(workspacePrefsLister); ok {
+		workspacePrefs, err = s.ListWorkspacePrefs(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	return &WorkspaceSnapshotResponse{
 		Folders:               ws.buildFolderInfos(true),
 		Databases:             dbs,
@@ -1617,6 +1626,7 @@ func (s *Service) GetWorkspace(ctx context.Context) (*WorkspaceSnapshotResponse,
 		Whiteboards:           whiteboards,
 		DeletedWhiteboards:    deletedWhiteboards,
 		NoteTemplates:         noteTemplates,
+		WorkspacePrefs:        workspacePrefs,
 	}, nil
 }
 
@@ -4033,13 +4043,106 @@ func (s *Service) UpdateDatabaseByID(ctx context.Context, id string, in UpdateDa
 	return &updated, nil
 }
 
-// DeleteDatabaseByID soft-deletes (or permanently deletes) a Collection by ID.
+// DeleteDatabaseByID soft-deletes (or permanently deletes, cascading child views,
+// property definitions, records and their property values, and templates) a Collection by ID.
 func (s *Service) DeleteDatabaseByID(ctx context.Context, id string, permanent bool) (*model.Database, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return nil, &BadRequestError{Message: "database id is required"}
 	}
 	nowMs := s.nowMs()
+	if permanent {
+		ws, err := s.loadWorkspaceMetadata(ctx)
+		if err != nil {
+			return nil, err
+		}
+		var (
+			updated        model.Database
+			deletedViewIDs []string
+			deletedPropIDs []string
+			deletedNoteIDs []string
+			deletedTplIDs  []string
+		)
+		err = s.store.WithTx(ctx, func(tx db.Tx) error {
+			existing, err := tx.GetDatabase(ctx, id)
+			if err != nil {
+				return err
+			}
+			if existing == nil {
+				return fmt.Errorf("%w: database %q", ErrNotFound, id)
+			}
+			updated = *existing
+			views, err := tx.ListViews(ctx)
+			if err != nil {
+				return err
+			}
+			for _, v := range views {
+				if v.DatabaseID != nil && *v.DatabaseID == id {
+					if err := tx.DeleteViewRow(ctx, v.ID); err != nil {
+						return err
+					}
+					deletedViewIDs = append(deletedViewIDs, v.ID)
+				}
+			}
+			propDefs, err := tx.ListPropertyDefs(ctx)
+			if err != nil {
+				return err
+			}
+			for _, p := range propDefs {
+				if p.ID != model.SysPropTagsID && p.DatabaseID != nil && *p.DatabaseID == id {
+					if err := tx.DeleteNotePropertyValuesByProp(ctx, p.ID); err != nil {
+						return err
+					}
+					if err := tx.DeletePropertyDefRow(ctx, p.ID); err != nil {
+						return err
+					}
+					deletedPropIDs = append(deletedPropIDs, p.ID)
+				}
+			}
+			for _, n := range ws.notes {
+				if n.DatabaseID != nil && *n.DatabaseID == id {
+					if err := tx.DeleteNotePropertyValuesByNote(ctx, n.ID); err != nil {
+						return err
+					}
+					if err := tx.DeleteNoteRow(ctx, n.ID); err != nil {
+						return err
+					}
+					deletedNoteIDs = append(deletedNoteIDs, n.ID)
+				}
+			}
+			tpls, err := tx.ListTemplates(ctx)
+			if err != nil {
+				return err
+			}
+			for _, tpl := range tpls {
+				if tpl.DatabaseID != nil && *tpl.DatabaseID == id {
+					deletedTplIDs = append(deletedTplIDs, tpl.ID)
+				}
+			}
+			if err := tx.DeleteTemplatesByDatabase(ctx, id); err != nil {
+				return err
+			}
+			return tx.DeleteDatabaseRow(ctx, id)
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, nid := range deletedNoteIDs {
+			s.publish("note", nid, "delete")
+		}
+		for _, pid := range deletedPropIDs {
+			s.publish("property", pid, "delete")
+		}
+		for _, vid := range deletedViewIDs {
+			s.publish("view", vid, "delete")
+		}
+		for _, tid := range deletedTplIDs {
+			s.publish("template", tid, "delete")
+		}
+		s.publish("database", id, "delete")
+		return &updated, nil
+	}
+
 	var updated model.Database
 	err := s.store.WithTx(ctx, func(tx db.Tx) error {
 		existing, err := tx.GetDatabase(ctx, id)
@@ -4050,9 +4153,6 @@ func (s *Service) DeleteDatabaseByID(ctx context.Context, id string, permanent b
 			return fmt.Errorf("%w: database %q", ErrNotFound, id)
 		}
 		updated = *existing
-		if permanent {
-			return tx.DeleteDatabaseRow(ctx, id)
-		}
 		updated.DeletedAt = &nowMs
 		updated.UpdatedAt = nowMs
 		return tx.UpsertDatabase(ctx, updated)
