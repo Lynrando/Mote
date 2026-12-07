@@ -117,3 +117,64 @@ func BenchmarkWhiteboardFrame200ElementsWithPen(b *testing.B) {
 		tt.Frame()
 	}
 }
+
+func BenchmarkWhiteboardLivePenStroke500Pts(b *testing.B) {
+	const numPts = 500
+	moveEvents := make([]ui.InputEvent, numPts)
+	for i := 0; i < numPts; i++ {
+		t := float64(i) * 0.08
+		moveEvents[i] = ui.InputEvent{
+			Kind:     ui.InputPointerMove,
+			Pointer:  ui.PointerPen,
+			X:        float32(100 + float64(i)*1.9),
+			Y:        float32(430 + math.Sin(t)*140 + math.Cos(t*0.37)*45),
+			Pressure: float32(0.5 + 0.35*math.Sin(t*0.5)),
+		}
+	}
+	downEv := ui.InputEvent{
+		Kind:     ui.InputPointerDown,
+		Button:   0,
+		Pointer:  ui.PointerPen,
+		X:        96,
+		Y:        430,
+		Pressure: 0.5,
+	}
+	upEv := ui.InputEvent{
+		Kind:     ui.InputPointerUp,
+		Button:   0,
+		Pointer:  ui.PointerPen,
+		X:        moveEvents[numPts-1].X,
+		Y:        moveEvents[numPts-1].Y,
+		Pressure: 0.5,
+	}
+
+	props := contracts.WhiteboardProps{
+		WhiteboardID: "wb-perf-pen-500",
+	}
+	cv := New(contracts.WhiteboardDeps{})
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		cv.Render(c, props)
+	}, 1280, 860, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	cv.LoadScene(props.WhiteboardID, DefaultScene())
+	cv.SetTool(ToolPen)
+	tt.Frame()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		b.StopTimer()
+		cv.LoadScene(props.WhiteboardID, DefaultScene())
+		cv.SetTool(ToolPen)
+		b.StartTimer()
+
+		cv.handleCanvasInput(downEv)
+		for j := 0; j < numPts; j++ {
+			cv.handleCanvasInput(moveEvents[j])
+			tt.Frame()
+		}
+		cv.handleCanvasInput(upEv)
+		tt.Frame()
+	}
+}

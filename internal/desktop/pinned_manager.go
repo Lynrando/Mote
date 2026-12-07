@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -52,6 +53,56 @@ type PinnedNoteHooks struct {
 	Invalidate func()
 	// RenderHTMLBlock renders an htmlBlock inside this floating window's sandboxed WebView pool.
 	RenderHTMLBlock func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool
+}
+
+type windowShowHook interface{ OnShow(func()) func() }
+type windowHideHook interface{ OnHide(func()) func() }
+type windowMinimizeHook interface{ OnMinimize(func()) func() }
+type windowRestoreHook interface{ OnRestore(func()) func() }
+type windowFocusHook interface{ OnFocus(func()) func() }
+
+// bindWindowVisibility keeps visible synchronized with non-blocking native window lifecycle
+// callbacks (*mygo.Window and test doubles that expose them) so background goroutines can gate
+// Invalidate() lock-free without ever invoking synchronous mygo.Window.IsVisible() off-main.
+// When visible transitions from false to true, onShown (if non-nil) is invoked.
+func bindWindowVisibility(w any, visible *atomic.Bool, onShown func()) func() {
+	if w == nil || visible == nil {
+		return nil
+	}
+	var offs []func()
+	markVisible := func() {
+		if !visible.Swap(true) && onShown != nil {
+			onShown()
+		}
+	}
+	markHidden := func() {
+		visible.Store(false)
+	}
+	if h, ok := w.(windowShowHook); ok {
+		offs = append(offs, h.OnShow(markVisible))
+	}
+	if h, ok := w.(windowRestoreHook); ok {
+		offs = append(offs, h.OnRestore(markVisible))
+	}
+	if h, ok := w.(windowFocusHook); ok {
+		offs = append(offs, h.OnFocus(markVisible))
+	}
+	if h, ok := w.(windowHideHook); ok {
+		offs = append(offs, h.OnHide(markHidden))
+	}
+	if h, ok := w.(windowMinimizeHook); ok {
+		offs = append(offs, h.OnMinimize(markHidden))
+	}
+	if len(offs) == 0 {
+		return nil
+	}
+	return func() {
+		for _, off := range offs {
+			if off != nil {
+				off()
+			}
+		}
+	}
 }
 
 // PinnedWindow abstracts the subset of *mygo.Window used by PinnedWindowManager so the
@@ -215,16 +266,19 @@ type PinnedWindowManagerConfig struct {
 }
 
 type pinnedWindowEntry struct {
-	noteID      string
-	slot        int
-	alwaysOnTop bool
-	lastTitle   string
-	win         PinnedWindow
-	htmlPool    *HTMLBlockPool
-	flushFn     func()
-	cleanupFn   func()
-	unsubInv    func()
-	cleanedUp   bool
+	noteID           string
+	slot             int
+	alwaysOnTop      bool
+	lastTitle        string
+	win              PinnedWindow
+	htmlPool         *HTMLBlockPool
+	flushFn          func()
+	cleanupFn        func()
+	unsubInv         func()
+	unsubVis         func()
+	visible          atomic.Bool
+	staleWhileHidden atomic.Bool
+	cleanedUp        bool
 }
 
 // PinnedWindowManager coordinates multiple simultaneous, independent, always-on-top
@@ -269,6 +323,8 @@ func (m *PinnedWindowManager) PinNote(noteID string) {
 	if existing, ok := m.windows[id]; ok {
 		w := existing.win
 		if w != nil && !w.IsDestroyed() {
+			existing.visible.Store(true)
+			existing.staleWhileHidden.Store(false)
 			m.mu.Unlock()
 			w.Show()
 			w.Focus()
@@ -318,6 +374,8 @@ func (m *PinnedWindowManager) PinNote(noteID string) {
 
 	x, y := ComputePinnedNotePosition(m.cfg.Driver.WorkArea(), slot)
 	winOpts := BuildPinnedNoteWindowOptions(id, title, x, y, ui.View(func(c *ui.Context) {
+		entry.visible.Store(true)
+		entry.staleWhileHidden.Store(false)
 		m.mu.Lock()
 		hp := entry.htmlPool
 		m.mu.Unlock()
@@ -358,14 +416,35 @@ func (m *PinnedWindowManager) PinNote(noteID string) {
 		return
 	}
 	entry.win = w
+	entry.visible.Store(!winOpts.Hidden)
 	if mw, ok := w.(*mygo.Window); ok {
 		entry.htmlPool = NewHTMLBlockPool(mw, func() {
-			if !mw.IsDestroyed() {
-				mw.Invalidate()
+			if mw.IsDestroyed() {
+				return
 			}
+			if !entry.visible.Load() {
+				entry.staleWhileHidden.Store(true)
+				return
+			}
+			mw.Invalidate()
 		})
 	}
 	m.mu.Unlock()
+
+	if unsubVis := bindWindowVisibility(w, &entry.visible, func() {
+		if !w.IsDestroyed() && entry.staleWhileHidden.Swap(false) {
+			w.Invalidate()
+		}
+	}); unsubVis != nil {
+		m.mu.Lock()
+		if entry.cleanedUp {
+			m.mu.Unlock()
+			unsubVis()
+		} else {
+			entry.unsubVis = unsubVis
+			m.mu.Unlock()
+		}
+	}
 
 	if err := w.SetIcon(assets.AppIconPNG()); err != nil {
 		m.cfg.Logger.Debug("failed to set pinned note window icon", "note_id", id, "error", err)
@@ -373,9 +452,14 @@ func (m *PinnedWindowManager) PinNote(noteID string) {
 
 	if m.cfg.AddInvalidateSource != nil {
 		unsub := m.cfg.AddInvalidateSource(func() {
-			if !w.IsDestroyed() {
-				w.Invalidate()
+			if w.IsDestroyed() {
+				return
 			}
+			if !entry.visible.Load() {
+				entry.staleWhileHidden.Store(true)
+				return
+			}
+			w.Invalidate()
 		})
 		m.mu.Lock()
 		if entry.cleanedUp {
@@ -388,9 +472,11 @@ func (m *PinnedWindowManager) PinNote(noteID string) {
 	}
 
 	w.OnClose(func(_ *mygo.CloseEvent) {
+		entry.visible.Store(false)
 		m.flushEntry(entry)
 	})
 	w.OnClosed(func() {
+		entry.visible.Store(false)
 		m.handleEntryClosed(entry)
 	})
 
@@ -456,9 +542,14 @@ func (m *PinnedWindowManager) buildHooksForEntry(entry *pinnedWindowEntry) Pinne
 			m.mu.Lock()
 			w := entry.win
 			m.mu.Unlock()
-			if w != nil && !w.IsDestroyed() {
-				w.Invalidate()
+			if w == nil || w.IsDestroyed() {
+				return
 			}
+			if !entry.visible.Load() {
+				entry.staleWhileHidden.Store(true)
+				return
+			}
+			w.Invalidate()
 		},
 		RenderHTMLBlock: func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool {
 			m.mu.Lock()
@@ -545,7 +636,11 @@ func (m *PinnedWindowManager) SetAlwaysOnTop(noteID string, on bool) bool {
 
 	if w != nil && !w.IsDestroyed() {
 		w.SetAlwaysOnTop(on)
-		w.Invalidate()
+		if entry.visible.Load() {
+			w.Invalidate()
+		} else {
+			entry.staleWhileHidden.Store(true)
+		}
 	}
 	return on
 }
@@ -566,7 +661,11 @@ func (m *PinnedWindowManager) ToggleAlwaysOnTop(noteID string) bool {
 
 	if w != nil && !w.IsDestroyed() {
 		w.SetAlwaysOnTop(next)
-		w.Invalidate()
+		if entry.visible.Load() {
+			w.Invalidate()
+		} else {
+			entry.staleWhileHidden.Store(true)
+		}
 	}
 	return next
 }
@@ -682,8 +781,11 @@ func (m *PinnedWindowManager) cleanupEntry(entry *pinnedWindowEntry) {
 		return
 	}
 	entry.cleanedUp = true
+	entry.visible.Store(false)
 	unsub := entry.unsubInv
 	entry.unsubInv = nil
+	unsubVis := entry.unsubVis
+	entry.unsubVis = nil
 	cleanup := entry.cleanupFn
 	entry.cleanupFn = nil
 	entry.flushFn = nil
@@ -693,6 +795,9 @@ func (m *PinnedWindowManager) cleanupEntry(entry *pinnedWindowEntry) {
 
 	if hp != nil {
 		hp.Close()
+	}
+	if unsubVis != nil {
+		unsubVis()
 	}
 	if unsub != nil {
 		unsub()

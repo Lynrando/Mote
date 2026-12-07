@@ -901,9 +901,9 @@ func (e *BlockEditor) tryConvertClosedWikilink(
 	if wl.alias != "" {
 		displayLabel = wl.alias
 	}
-	e.history.Push(before, blk.ID, anchor, caret, "type:"+blk.ID, e.now())
+	e.history.PushOwned(before, blk.ID, anchor, caret, "type:"+blk.ID, e.now())
 	beforeAuto := e.doc.Clone()
-	e.history.Push(beforeAuto, blk.ID, caret, caret, "", e.now())
+	e.history.PushOwned(beforeAuto, blk.ID, caret, caret, "", e.now())
 
 	attrs := map[string]any{
 		"targetId": targetID,
@@ -913,7 +913,7 @@ func (e *BlockEditor) tryConvertClosedWikilink(
 	}
 	nlNode := InlineNode{Type: "noteLink", Attrs: attrs}
 	key := st.reg.nextKey("nl_")
-	st.reg.noteLinks[key] = nlNode
+	st.reg.setNoteLink(key, nlNode)
 	displayText := noteLinkDisplayLabel(attrs)
 	tag := noteLinkTagRes + key
 
@@ -985,7 +985,7 @@ func (e *BlockEditor) insertNoteLinkFromMenu(targetID, label, heading string, pr
 		}
 		nlNode := InlineNode{Type: "noteLink", Attrs: attrs}
 		key := st.reg.nextKey("nl_")
-		st.reg.noteLinks[key] = nlNode
+		st.reg.setNoteLink(key, nlNode)
 		displayText := noteLinkDisplayLabel(attrs)
 		tag := noteLinkTagUnres + key
 		if targetID != "" {
@@ -1945,39 +1945,90 @@ func (e *BlockEditor) blockSelectionFont(blk *BlockNode, loc *BlockLocation, pro
 	return ui.Font{Family: theme.UIFamily(), Size: fontSize, Weight: fontWeight, LineHeight: lineHeight}
 }
 
+type selectionAnchorCache struct {
+	valid      bool
+	blockID    string
+	textVer    uint64
+	selLo      int
+	selHi      int
+	widthBkt   int32
+	fontSize   float32
+	lineHeight float32
+	fontWeight int
+	fontFamily string
+	hasRect    bool
+	minY       float32
+	maxY       float32
+	centerX    float32
+}
+
 func (e *BlockEditor) selectionAnchorBounds(blk *BlockNode, loc *BlockLocation, st *blockRichState, props contracts.BlockEditorProps) (selTopY, selBottomY, selCenterX float32) {
 	a, z := st.doc.Selection()
 	lo, hi := min(a, z), max(a, z)
 	b := e.focusedAnchorBounds
 	if b.W > 16 && lo < hi {
-		plain := st.doc.Text().String()
 		font := e.blockSelectionFont(blk, loc, props)
-		if tl := ui.ShapeText(plain, font, b.W); tl != nil {
-			startU16, endU16 := runeRangeToUTF16(plain, lo, hi)
-			rects := tl.SelectionRects(ui.TextInputRange{Start: startU16, End: endU16})
-			if len(rects) > 0 {
-				minX := rects[0].X
-				maxX := rects[0].X + max(1, rects[0].W)
-				minY := rects[0].Y
-				maxY := rects[0].Y + max(18, rects[0].H)
-				for _, r := range rects[1:] {
-					if r.H <= 0 && r.W <= 0 {
-						continue
+		textVer := st.doc.Version()
+		wBkt := layoutWidthBucket(b.W)
+		cache := &e.selAnchorCache
+		if cache.valid &&
+			cache.blockID == blk.ID &&
+			cache.textVer == textVer &&
+			cache.selLo == lo &&
+			cache.selHi == hi &&
+			cache.widthBkt == wBkt &&
+			cache.fontSize == font.Size &&
+			cache.lineHeight == font.LineHeight &&
+			cache.fontWeight == font.Weight &&
+			cache.fontFamily == font.Family {
+			if cache.hasRect {
+				return b.Y + cache.minY, b.Y + cache.maxY, b.X + cache.centerX
+			}
+		} else {
+			*cache = selectionAnchorCache{
+				valid:      true,
+				blockID:    blk.ID,
+				textVer:    textVer,
+				selLo:      lo,
+				selHi:      hi,
+				widthBkt:   wBkt,
+				fontSize:   font.Size,
+				lineHeight: font.LineHeight,
+				fontWeight: font.Weight,
+				fontFamily: font.Family,
+			}
+			plain := st.doc.Text().String()
+			if tl := ui.ShapeText(plain, font, b.W); tl != nil {
+				startU16, endU16 := runeRangeToUTF16(plain, lo, hi)
+				rects := tl.SelectionRects(ui.TextInputRange{Start: startU16, End: endU16})
+				if len(rects) > 0 {
+					minX := rects[0].X
+					maxX := rects[0].X + max(1, rects[0].W)
+					minY := rects[0].Y
+					maxY := rects[0].Y + max(18, rects[0].H)
+					for _, r := range rects[1:] {
+						if r.H <= 0 && r.W <= 0 {
+							continue
+						}
+						if r.X < minX {
+							minX = r.X
+						}
+						if r.X+r.W > maxX {
+							maxX = r.X + r.W
+						}
+						if r.Y < minY {
+							minY = r.Y
+						}
+						if r.Y+r.H > maxY {
+							maxY = r.Y + r.H
+						}
 					}
-					if r.X < minX {
-						minX = r.X
-					}
-					if r.X+r.W > maxX {
-						maxX = r.X + r.W
-					}
-					if r.Y < minY {
-						minY = r.Y
-					}
-					if r.Y+r.H > maxY {
-						maxY = r.Y + r.H
-					}
+					cache.hasRect = true
+					cache.minY = minY
+					cache.maxY = maxY
+					cache.centerX = (minX + maxX) / 2
+					return b.Y + minY, b.Y + maxY, b.X + cache.centerX
 				}
-				return b.Y + minY, b.Y + maxY, b.X + (minX+maxX)/2
 			}
 		}
 	}
@@ -2011,7 +2062,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 		before := e.doc.Clone()
 		blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
 		st.syncedVer = st.doc.Version()
-		e.history.Push(before, blk.ID, a, z, "", e.now())
+		e.history.PushOwned(before, blk.ID, a, z, "", e.now())
 		e.emitChange(props)
 	}
 
@@ -2263,7 +2314,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 										}
 										e.focusedBlockID = nextID
 										e.requestFocusBlockID = nextID
-										e.history.Push(before, blk.ID, a, z, "", e.now())
+										e.history.PushOwned(before, blk.ID, a, z, "", e.now())
 										if e.find.open {
 											e.recomputeFindMatches()
 										}
@@ -2311,7 +2362,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 												at.Color = ui.Color{}
 											} else {
 												at.Color = ink
-												st.reg.colorSpec[ink] = fmt.Sprintf("#%06x", swatch.Hex)
+												st.reg.setColorSpec(ink, fmt.Sprintf("#%06x", swatch.Hex))
 											}
 										})
 										e.toolbarDropdown = tbDropNone
@@ -2351,7 +2402,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 													at.Background = ui.Color{}
 												} else {
 													at.Background = fill
-													st.reg.bgSpec[fill] = name
+													st.reg.setBgSpec(fill, name)
 												}
 											})
 											e.toolbarDropdown = tbDropNone
@@ -2442,7 +2493,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 					}
 					blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
 					st.syncedVer = st.doc.Version()
-					e.history.Push(before, blk.ID, a, z, "", e.now())
+					e.history.PushOwned(before, blk.ID, a, z, "", e.now())
 					e.toolbarDropdown = tbDropNone
 					e.linkNoteNavigated = false
 					e.focusedBlockID = blk.ID
@@ -2468,7 +2519,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 					}
 					nlNode := InlineNode{Type: "noteLink", Attrs: attrs}
 					key := st.reg.nextKey("nl_")
-					st.reg.noteLinks[key] = nlNode
+					st.reg.setNoteLink(key, nlNode)
 					displayText := noteLinkDisplayLabel(attrs)
 					tag := noteLinkTagUnres + key
 					if chosen.ID != "" {
@@ -2487,7 +2538,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 					})
 					blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
 					st.syncedVer = st.doc.Version()
-					e.history.Push(before, blk.ID, a, z, "", e.now())
+					e.history.PushOwned(before, blk.ID, a, z, "", e.now())
 					e.toolbarDropdown = tbDropNone
 					e.linkNoteNavigated = false
 					e.focusedBlockID = blk.ID
@@ -2508,7 +2559,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 					}
 					blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
 					st.syncedVer = st.doc.Version()
-					e.history.Push(before, blk.ID, a, z, "", e.now())
+					e.history.PushOwned(before, blk.ID, a, z, "", e.now())
 					e.toolbarDropdown = tbDropNone
 					e.linkNoteNavigated = false
 					e.focusedBlockID = blk.ID
@@ -2721,7 +2772,7 @@ func (e *BlockEditor) applyInlineMathLatexDirect(blk *BlockNode, nextLatex strin
 				im.Attrs = map[string]any{}
 			}
 			im.Attrs["latex"] = nextLatex
-			st.reg.inlineMaths[e.inlineMathEditKey] = im
+			st.reg.setInlineMath(e.inlineMathEditKey, im)
 			if pos := findInlineMathRuneOffset(st, e.inlineMathEditKey); pos >= 0 {
 				newAtt := makeInlineMathAttachmentWithReg(st.reg, e.inlineMathEditKey, nextLatex)
 				st.doc.Edit(func(ed *richtext.Edit) {

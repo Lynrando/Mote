@@ -222,7 +222,7 @@ func (s *Service) GetTemplate(ctx context.Context, idOrRef string) (*model.Templ
 
 // CreateTemplate creates a new template directly or clones an existing note when FromNoteID is set.
 func (s *Service) CreateTemplate(ctx context.Context, in CreateTemplateInput) (*model.Template, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -264,7 +264,15 @@ func (s *Service) CreateTemplate(ctx context.Context, in CreateTemplateInput) (*
 		} else if in.Content != "" {
 			docJSON = tiptap.MarkdownToDocBytes(in.Content)
 		} else {
-			docJSON, err = tiptap.NormalizeDocJSON(srcNote.ContentJSON)
+			fullSrc, gErr := s.store.GetNote(ctx, srcNote.ID)
+			if gErr != nil {
+				return nil, gErr
+			}
+			var rawContent []byte
+			if fullSrc != nil {
+				rawContent = fullSrc.ContentJSON
+			}
+			docJSON, err = tiptap.NormalizeDocJSON(rawContent)
 			if err != nil {
 				docJSON = tiptap.EmptyDocBytes()
 			}
@@ -362,7 +370,7 @@ func (s *Service) CreateTemplate(ctx context.Context, in CreateTemplateInput) (*
 
 // UpdateTemplate patches an existing template's metadata, content_json, tags, or properties.
 func (s *Service) UpdateTemplate(ctx context.Context, idOrRef string, in UpdateTemplateInput) (*model.Template, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -463,7 +471,7 @@ func (s *Service) DeleteTemplate(ctx context.Context, idOrRef string, permanent 
 // {{date}}, {{time}}, {{datetime}}, and {{weekday}} across title_pattern and content_json text nodes,
 // auto-enabling the default database when target=="database", and merging tags + properties.
 func (s *Service) InstantiateTemplate(ctx context.Context, idOrRef string, in InstantiateTemplateInput) (*NoteDetail, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}

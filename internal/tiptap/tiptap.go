@@ -76,27 +76,52 @@ func NormalizeCodeLanguage(raw string) string {
 // NormalizeDocJSON ensures raw represents a valid Tiptap `{"type":"doc",...}` JSON object.
 // Accepts either a JSON object or a JSON-encoded string containing that object.
 func NormalizeDocJSON(raw []byte) ([]byte, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || string(trimmed) == "null" {
+	trimmed, empty, err := unwrapDocJSON(raw)
+	if err != nil {
+		return nil, err
+	}
+	if empty {
 		return EmptyDocBytes(), nil
+	}
+	if isCanonicalDocJSON(trimmed) {
+		return bytes.Clone(trimmed), nil
+	}
+	doc, err := unmarshalNormalizedDocObject(trimmed)
+	if err != nil {
+		return nil, err
+	}
+	if doc == nil {
+		return EmptyDocBytes(), nil
+	}
+	return json.Marshal(doc)
+}
+
+func unwrapDocJSON(raw []byte) (trimmed []byte, empty bool, err error) {
+	trimmed = bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		return nil, true, nil
 	}
 	// If the caller sent a JSON-encoded string, unwrap it first.
 	if trimmed[0] == '"' {
 		var unwrapped string
 		if err := json.Unmarshal(trimmed, &unwrapped); err != nil {
-			return nil, fmt.Errorf("invalid content_json string: %w", err)
+			return nil, false, fmt.Errorf("invalid content_json string: %w", err)
 		}
 		trimmed = bytes.TrimSpace([]byte(unwrapped))
-		if len(trimmed) == 0 {
-			return EmptyDocBytes(), nil
+		if len(trimmed) == 0 || string(trimmed) == "null" {
+			return nil, true, nil
 		}
 	}
+	return trimmed, false, nil
+}
+
+func unmarshalNormalizedDocObject(trimmed []byte) (map[string]any, error) {
 	var doc map[string]any
 	if err := json.Unmarshal(trimmed, &doc); err != nil {
 		return nil, fmt.Errorf("invalid content_json object: %w", err)
 	}
 	if doc == nil {
-		return EmptyDocBytes(), nil
+		return nil, nil
 	}
 	if t, _ := doc["type"].(string); t != "doc" {
 		return nil, fmt.Errorf("content_json root type must be \"doc\", got %q", t)
@@ -104,7 +129,245 @@ func NormalizeDocJSON(raw []byte) ([]byte, error) {
 	if _, hasContent := doc["content"]; !hasContent {
 		doc["content"] = []any{map[string]any{"type": "paragraph"}}
 	}
-	return json.Marshal(doc)
+	return doc, nil
+}
+
+func decodeNormalizedDocMap(raw []byte) (map[string]any, error) {
+	trimmed, empty, err := unwrapDocJSON(raw)
+	if err != nil {
+		return nil, err
+	}
+	if empty {
+		return EmptyDoc(), nil
+	}
+	doc, err := unmarshalNormalizedDocObject(trimmed)
+	if err != nil {
+		return nil, err
+	}
+	if doc == nil {
+		return EmptyDoc(), nil
+	}
+	return doc, nil
+}
+
+const maxCanonicalJSONDepth = 256
+
+// isCanonicalDocJSON reports whether b is strictly identical to what
+// json.Marshal(doc) produces for a validated map[string]any Tiptap doc
+// (root type == "doc" and top-level "content" present). Any ambiguous or
+// non-trivial syntax conservatively returns false so NormalizeDocJSON falls
+// back to json.Unmarshal + json.Marshal.
+func isCanonicalDocJSON(b []byte) bool {
+	if len(b) < 2 || b[0] != '{' || b[len(b)-1] != '}' {
+		return false
+	}
+	pos, typeIsDoc, hasContent := scanCanonicalObject(b, 0, 0)
+	return pos == len(b) && typeIsDoc && hasContent
+}
+
+func scanCanonicalObject(b []byte, i, depth int) (next int, typeIsDoc, hasContent bool) {
+	if depth > maxCanonicalJSONDepth || i >= len(b) || b[i] != '{' {
+		return -1, false, false
+	}
+	i++
+	if i < len(b) && b[i] == '}' {
+		return i + 1, false, false
+	}
+	var prevKey []byte
+	hasPrev := false
+	for {
+		keyStart := i
+		keyEnd, hasEscape := scanCanonicalString(b, i)
+		if keyEnd < 0 || hasEscape {
+			// Fall back when keys contain escapes so byte comparison always equals decoded string order.
+			return -1, false, false
+		}
+		key := b[keyStart+1 : keyEnd-1]
+		if hasPrev && bytes.Compare(prevKey, key) >= 0 {
+			return -1, false, false
+		}
+		prevKey = key
+		hasPrev = true
+
+		i = keyEnd
+		if i >= len(b) || b[i] != ':' {
+			return -1, false, false
+		}
+		i++
+
+		valStart := i
+		valEnd := scanCanonicalValue(b, i, depth+1)
+		if valEnd < 0 {
+			return -1, false, false
+		}
+		if depth == 0 {
+			switch string(key) {
+			case "type":
+				typeIsDoc = string(b[valStart:valEnd]) == `"doc"`
+			case "content":
+				hasContent = true
+			}
+		}
+		i = valEnd
+		if i >= len(b) {
+			return -1, false, false
+		}
+		if b[i] == '}' {
+			return i + 1, typeIsDoc, hasContent
+		}
+		if b[i] != ',' {
+			return -1, false, false
+		}
+		i++
+	}
+}
+
+func scanCanonicalArray(b []byte, i, depth int) int {
+	if depth > maxCanonicalJSONDepth || i >= len(b) || b[i] != '[' {
+		return -1
+	}
+	i++
+	if i < len(b) && b[i] == ']' {
+		return i + 1
+	}
+	for {
+		i = scanCanonicalValue(b, i, depth+1)
+		if i < 0 || i >= len(b) {
+			return -1
+		}
+		if b[i] == ']' {
+			return i + 1
+		}
+		if b[i] != ',' {
+			return -1
+		}
+		i++
+	}
+}
+
+func scanCanonicalValue(b []byte, i, depth int) int {
+	if depth > maxCanonicalJSONDepth || i >= len(b) {
+		return -1
+	}
+	switch b[i] {
+	case '{':
+		end, _, _ := scanCanonicalObject(b, i, depth)
+		return end
+	case '[':
+		return scanCanonicalArray(b, i, depth)
+	case '"':
+		end, _ := scanCanonicalString(b, i)
+		return end
+	case 't':
+		if i+4 <= len(b) && string(b[i:i+4]) == "true" {
+			return i + 4
+		}
+		return -1
+	case 'f':
+		if i+5 <= len(b) && string(b[i:i+5]) == "false" {
+			return i + 5
+		}
+		return -1
+	case 'n':
+		if i+4 <= len(b) && string(b[i:i+4]) == "null" {
+			return i + 4
+		}
+		return -1
+	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		return scanCanonicalInt(b, i)
+	default:
+		return -1
+	}
+}
+
+// scanCanonicalString checks that b[i:] starts with a valid UTF-8 JSON string
+// escaped exactly as Go's encoding/json.Marshal escapes strings (default EscapeHTML=true).
+func scanCanonicalString(b []byte, i int) (end int, hasEscape bool) {
+	if i >= len(b) || b[i] != '"' {
+		return -1, false
+	}
+	i++
+	for i < len(b) {
+		c := b[i]
+		if c == '"' {
+			return i + 1, hasEscape
+		}
+		if c == '\\' {
+			hasEscape = true
+			if i+1 >= len(b) {
+				return -1, true
+			}
+			switch b[i+1] {
+			case '"', '\\', 'n', 'r', 't':
+				i += 2
+			case 'u':
+				if i+6 > len(b) {
+					return -1, true
+				}
+				switch string(b[i+2 : i+6]) {
+				case "003c", "003e", "0026", "2028", "2029":
+					i += 6
+				default:
+					return -1, true
+				}
+			default:
+				return -1, true
+			}
+			continue
+		}
+		if c < 0x20 || c == '<' || c == '>' || c == '&' {
+			return -1, hasEscape
+		}
+		if c < utf8.RuneSelf {
+			i++
+			continue
+		}
+		r, sz := utf8.DecodeRune(b[i:])
+		if (r == utf8.RuneError && sz == 1) || r == '\u2028' || r == '\u2029' {
+			return -1, hasEscape
+		}
+		i += sz
+	}
+	return -1, hasEscape
+}
+
+// scanCanonicalInt accepts exact float64-representable decimal integers up to 15 digits
+// (excluding -0), which encoding/json always marshals identically. Fractional/exponent
+// numbers fall back to json.Unmarshal + json.Marshal.
+func scanCanonicalInt(b []byte, i int) int {
+	if i >= len(b) {
+		return -1
+	}
+	neg := false
+	if b[i] == '-' {
+		neg = true
+		i++
+		if i >= len(b) {
+			return -1
+		}
+	}
+	if b[i] == '0' {
+		if neg {
+			return -1
+		}
+		i++
+	} else if b[i] >= '1' && b[i] <= '9' {
+		digits := 1
+		i++
+		for i < len(b) && b[i] >= '0' && b[i] <= '9' {
+			digits++
+			if digits > 15 {
+				return -1
+			}
+			i++
+		}
+	} else {
+		return -1
+	}
+	if i < len(b) && (b[i] == '.' || b[i] == 'e' || b[i] == 'E' || (b[i] >= '0' && b[i] <= '9')) {
+		return -1
+	}
+	return i
 }
 
 // ImageNodeAttrs describes the attributes of a Tiptap moteImage block node.
@@ -158,18 +421,9 @@ func MarkdownToDocBytesWithImages(text string, resolveImage ImageResolver) []byt
 // AppendBlocks losslessly appends parsed Markdown/plain-text blocks to the end of an existing Tiptap JSON doc.
 func AppendBlocks(docJSON []byte, text string) ([]byte, error) {
 	newBlocks := parseMarkdownBlocks(text)
-	var doc map[string]any
-	trimmed := bytes.TrimSpace(docJSON)
-	if len(trimmed) == 0 || string(trimmed) == "null" {
-		doc = EmptyDoc()
-	} else {
-		norm, err := NormalizeDocJSON(trimmed)
-		if err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal(norm, &doc); err != nil {
-			return nil, err
-		}
+	doc, err := decodeNormalizedDocMap(docJSON)
+	if err != nil {
+		return nil, err
 	}
 
 	if len(newBlocks) == 0 {
@@ -211,7 +465,7 @@ func isEffectivelyEmptyContent(content []any) bool {
 // - coverBlobHash: first valid 64-hex SHA-256 from moteImage
 // - blobHashes: deduplicated SHA-256 digests from moteImage & moteAttachment
 func ExtractProjection(docJSON []byte) (plainText, excerpt, coverBlobHash string, blobHashes []string) {
-	doc := decodeNode(docJSON)
+	doc := decodePlainNode(docJSON)
 	if doc == nil {
 		return "", "", "", nil
 	}
@@ -1345,16 +1599,43 @@ type pmMark struct {
 }
 
 func (m *pmMark) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	// Fast path for common zero-attr built-in marks (avoids nested json.Unmarshal and bytes.Clone).
+	switch string(trimmed) {
+	case `{"type":"bold"}`:
+		m.Type, m.Attrs, m.Raw = "bold", nil, nil
+		return nil
+	case `{"type":"italic"}`:
+		m.Type, m.Attrs, m.Raw = "italic", nil, nil
+		return nil
+	case `{"type":"code"}`:
+		m.Type, m.Attrs, m.Raw = "code", nil, nil
+		return nil
+	case `{"type":"strike"}`:
+		m.Type, m.Attrs, m.Raw = "strike", nil, nil
+		return nil
+	case `{"type":"underline"}`:
+		m.Type, m.Attrs, m.Raw = "underline", nil, nil
+		return nil
+	case `{"type":"highlight"}`:
+		m.Type, m.Attrs, m.Raw = "highlight", nil, nil
+		return nil
+	}
 	var tmp struct {
 		Type  string         `json:"type"`
 		Attrs map[string]any `json:"attrs,omitempty"`
 	}
-	if err := json.Unmarshal(data, &tmp); err != nil {
+	if err := json.Unmarshal(trimmed, &tmp); err != nil {
 		return err
 	}
 	m.Type = tmp.Type
 	m.Attrs = tmp.Attrs
-	m.Raw = bytes.Clone(bytes.TrimSpace(data))
+	// Only preserve Raw for unknown marks (the sole reader is wrapUnknownMarks).
+	if tmp.Type != "" && !isBuiltInRenderedMark(tmp.Type) {
+		m.Raw = bytes.Clone(trimmed)
+	} else {
+		m.Raw = nil
+	}
 	return nil
 }
 
@@ -1366,7 +1647,16 @@ type pmNode struct {
 	Content []*pmNode      `json:"content,omitempty"`
 }
 
-func decodeNode(raw []byte) *pmNode {
+// pmPlainNode mirrors pmNode without Marks so ExtractProjection, ExtractHeadings,
+// and ExtractNoteLinks skip mark decoding completely with zero allocations.
+type pmPlainNode struct {
+	Type    string         `json:"type"`
+	Attrs   map[string]any `json:"attrs,omitempty"`
+	Text    string         `json:"text,omitempty"`
+	Content []*pmPlainNode `json:"content,omitempty"`
+}
+
+func unwrapOptionalJSONString(raw []byte) []byte {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || string(trimmed) == "null" {
 		return nil
@@ -1377,8 +1667,31 @@ func decodeNode(raw []byte) *pmNode {
 			return nil
 		}
 		trimmed = bytes.TrimSpace([]byte(unwrapped))
+		if len(trimmed) == 0 || string(trimmed) == "null" {
+			return nil
+		}
+	}
+	return trimmed
+}
+
+func decodeNode(raw []byte) *pmNode {
+	trimmed := unwrapOptionalJSONString(raw)
+	if len(trimmed) == 0 {
+		return nil
 	}
 	var n pmNode
+	if err := json.Unmarshal(trimmed, &n); err != nil {
+		return nil
+	}
+	return &n
+}
+
+func decodePlainNode(raw []byte) *pmPlainNode {
+	trimmed := unwrapOptionalJSONString(raw)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	var n pmPlainNode
 	if err := json.Unmarshal(trimmed, &n); err != nil {
 		return nil
 	}
@@ -1397,7 +1710,7 @@ func normalizeSHA256(v any) string {
 	return strings.ToLower(s)
 }
 
-func collectBlobs(node *pmNode, cover *string, seen map[string]struct{}, out *[]string) {
+func collectBlobs(node *pmPlainNode, cover *string, seen map[string]struct{}, out *[]string) {
 	if node == nil {
 		return
 	}
@@ -1424,7 +1737,7 @@ func collectBlobs(node *pmNode, cover *string, seen map[string]struct{}, out *[]
 	case "moteWhiteboard", "moteCollection":
 		return
 	case "htmlBlock":
-		if raw, ok := node.Attrs["html"].(string); ok && raw != "" {
+		if raw, ok := node.Attrs["html"].(string); ok && strings.Contains(raw, "assets/") {
 			for _, m := range htmlAssetSHA256Re.FindAllStringSubmatch(raw, -1) {
 				if len(m) >= 2 {
 					sha := strings.ToLower(m[1])
@@ -1444,7 +1757,7 @@ func collectBlobs(node *pmNode, cover *string, seen map[string]struct{}, out *[]
 	}
 }
 
-func collectBlockText(node *pmNode, lines *[]string) {
+func collectBlockText(node *pmPlainNode, lines *[]string) {
 	if node == nil {
 		return
 	}
@@ -1517,7 +1830,7 @@ func collectBlockText(node *pmNode, lines *[]string) {
 	}
 }
 
-func extractPlainInline(node *pmNode) string {
+func extractPlainInline(node *pmPlainNode) string {
 	if node == nil {
 		return ""
 	}
@@ -1558,7 +1871,7 @@ type HeadingItem struct {
 // toggleHeadingContent, callout, blockquote, etc.) and returns all non-empty H1-H4 headings
 // and Toggle H1-H4 headings.
 func ExtractHeadings(docJSON []byte) []HeadingItem {
-	doc := decodeNode(docJSON)
+	doc := decodePlainNode(docJSON)
 	if doc == nil {
 		return []HeadingItem{}
 	}
@@ -1567,7 +1880,7 @@ func ExtractHeadings(docJSON []byte) []HeadingItem {
 	return out
 }
 
-func collectHeadings(node *pmNode, out *[]HeadingItem) {
+func collectHeadings(node *pmPlainNode, out *[]HeadingItem) {
 	if node == nil || node.Type == "codeBlock" {
 		return
 	}
@@ -1784,15 +2097,11 @@ func ApplyTemplateVariables(docJSON []byte, now time.Time) ([]byte, error) {
 
 // ApplyTemplateReplacer recursively applies replacer across all text, noteLink, and caption nodes in docJSON.
 func ApplyTemplateReplacer(docJSON []byte, replacer StringReplacer) ([]byte, error) {
-	norm, err := NormalizeDocJSON(docJSON)
-	if err != nil {
-		return nil, err
-	}
 	if replacer == nil {
-		return norm, nil
+		return NormalizeDocJSON(docJSON)
 	}
-	var root any
-	if err := json.Unmarshal(norm, &root); err != nil {
+	root, err := decodeNormalizedDocMap(docJSON)
+	if err != nil {
 		return nil, err
 	}
 	walkApplyTemplateVars(root, replacer)
@@ -1851,12 +2160,15 @@ const maxLinkContextRunes = 160
 // ExtractNoteLinks walks a Tiptap ProseMirror JSON document and returns all noteLink nodes
 // in document order along with an enclosing paragraph/block plain-text context snippet (<=160 runes).
 func ExtractNoteLinks(docJSON []byte) []ExtractedNoteLink {
-	doc := decodeNode(docJSON)
+	if !bytes.Contains(docJSON, []byte("noteLink")) {
+		return nil
+	}
+	doc := decodePlainNode(docJSON)
 	if doc == nil {
 		return nil
 	}
 	var out []ExtractedNoteLink
-	collectNoteLinks(doc, "", &out)
+	collectNoteLinks(doc, nil, &out)
 	return out
 }
 
@@ -1869,20 +2181,38 @@ func isLinkContextBlock(nodeType string) bool {
 	}
 }
 
-func collectNoteLinks(node *pmNode, blockText string, out *[]ExtractedNoteLink) {
+type lazyPlainBlockText struct {
+	node  *pmPlainNode
+	text  string
+	ready bool
+}
+
+func (l *lazyPlainBlockText) get() string {
+	if l == nil || l.node == nil {
+		return ""
+	}
+	if !l.ready {
+		l.text = extractPlainInline(l.node)
+		l.ready = true
+	}
+	return l.text
+}
+
+func collectNoteLinks(node *pmPlainNode, ctx *lazyPlainBlockText, out *[]ExtractedNoteLink) {
 	if node == nil || node.Type == "codeBlock" {
 		return
 	}
 	if isLinkContextBlock(node.Type) {
-		blockText = extractPlainInline(node)
+		local := lazyPlainBlockText{node: node}
+		ctx = &local
 	}
 	if node.Type == "noteLink" {
-		link := noteLinkFromAttrs(node.Attrs, blockText)
+		link := noteLinkFromAttrs(node.Attrs, ctx.get())
 		*out = append(*out, link)
 		return
 	}
 	for _, child := range node.Content {
-		collectNoteLinks(child, blockText, out)
+		collectNoteLinks(child, ctx, out)
 	}
 }
 
@@ -1955,15 +2285,38 @@ func buildLinkContext(blockText, label string, maxRunes int) string {
 // When resolver returns (newTargetID, true) and newTargetID differs from the node's current targetId,
 // attrs.targetId is updated in-place and changed is returned as true.
 func ResolveNoteLinks(docJSON []byte, resolver func(link ExtractedNoteLink) (targetID string, update bool)) (updatedJSON []byte, links []ExtractedNoteLink, changed bool, err error) {
-	norm, err := NormalizeDocJSON(docJSON)
-	if err != nil {
-		return nil, nil, false, err
+	trimmed := bytes.TrimSpace(docJSON)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		return EmptyDocBytes(), nil, false, nil
 	}
-	var root map[string]any
-	if err := json.Unmarshal(norm, &root); err != nil {
-		return nil, nil, false, err
+	var (
+		norm []byte
+		root map[string]any
+	)
+	// Fast path: canonical doc JSON is already validated (root type == "doc", top-level "content"
+	// present, valid JSON, no non-canonical \u escapes such as \u006eoteLink).
+	if isCanonicalDocJSON(trimmed) {
+		if !bytes.Contains(trimmed, []byte(`"noteLink"`)) {
+			return bytes.Clone(trimmed), nil, false, nil
+		}
+		if err := json.Unmarshal(trimmed, &root); err != nil {
+			return nil, nil, false, fmt.Errorf("invalid content_json object: %w", err)
+		}
+		norm = bytes.Clone(trimmed)
+	} else {
+		norm, err = NormalizeDocJSON(trimmed)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		if !bytes.Contains(norm, []byte(`"noteLink"`)) {
+			return norm, nil, false, nil
+		}
+		if err := json.Unmarshal(norm, &root); err != nil {
+			return nil, nil, false, err
+		}
 	}
-	walkResolveNoteLinks(root, "", resolver, &links, &changed)
+
+	walkResolveNoteLinks(root, nil, resolver, &links, &changed)
 	if !changed {
 		return norm, links, false, nil
 	}
@@ -1974,7 +2327,24 @@ func ResolveNoteLinks(docJSON []byte, resolver func(link ExtractedNoteLink) (tar
 	return out, links, true, nil
 }
 
-func walkResolveNoteLinks(node map[string]any, blockText string, resolver func(ExtractedNoteLink) (string, bool), out *[]ExtractedNoteLink, changed *bool) {
+type lazyRawBlockText struct {
+	node  map[string]any
+	text  string
+	ready bool
+}
+
+func (l *lazyRawBlockText) get() string {
+	if l == nil || l.node == nil {
+		return ""
+	}
+	if !l.ready {
+		l.text = extractRawNodePlainText(l.node)
+		l.ready = true
+	}
+	return l.text
+}
+
+func walkResolveNoteLinks(node map[string]any, ctx *lazyRawBlockText, resolver func(ExtractedNoteLink) (string, bool), out *[]ExtractedNoteLink, changed *bool) {
 	if node == nil {
 		return
 	}
@@ -1983,7 +2353,8 @@ func walkResolveNoteLinks(node map[string]any, blockText string, resolver func(E
 		return
 	}
 	if isLinkContextBlock(nodeType) {
-		blockText = extractRawNodePlainText(node)
+		local := lazyRawBlockText{node: node}
+		ctx = &local
 	}
 	if nodeType == "noteLink" {
 		attrs, _ := node["attrs"].(map[string]any)
@@ -1991,7 +2362,7 @@ func walkResolveNoteLinks(node map[string]any, blockText string, resolver func(E
 			attrs = map[string]any{}
 			node["attrs"] = attrs
 		}
-		link := noteLinkFromAttrs(attrs, blockText)
+		link := noteLinkFromAttrs(attrs, ctx.get())
 		if resolver != nil {
 			if newID, update := resolver(link); update {
 				newID = strings.TrimSpace(newID)
@@ -2012,7 +2383,7 @@ func walkResolveNoteLinks(node map[string]any, blockText string, resolver func(E
 	children, _ := node["content"].([]any)
 	for _, rawChild := range children {
 		if childMap, ok := rawChild.(map[string]any); ok {
-			walkResolveNoteLinks(childMap, blockText, resolver, out, changed)
+			walkResolveNoteLinks(childMap, ctx, resolver, out, changed)
 		}
 	}
 }

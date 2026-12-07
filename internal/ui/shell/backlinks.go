@@ -1,7 +1,6 @@
 package shell
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -45,7 +44,10 @@ type linksPanelState struct {
 	collapsed   bool
 	userToggled bool
 
-	cachedJSON           []byte
+	cachedValid          bool
+	cachedContentVer     uint64
+	cachedExtVer         uint64
+	cachedJSONLen        int
 	cachedSnapVer        uint64
 	cachedIncludesHidden bool
 	cachedOutgoing       []refLinkItem
@@ -71,7 +73,10 @@ func getLinksPanelState(a *App, noteID string) *linksPanelState {
 		st.userSetTab = false
 		st.collapsed = false
 		st.userToggled = false
-		st.cachedJSON = nil
+		st.cachedValid = false
+		st.cachedContentVer = 0
+		st.cachedExtVer = 0
+		st.cachedJSONLen = 0
 		st.cachedSnapVer = 0
 		st.cachedOutgoing = nil
 	}
@@ -82,12 +87,40 @@ func buildIncomingRefItems(
 	backlinks []noteops.BacklinkItem,
 	attachedBoards []model.WhiteboardSummary,
 	snap state.WorkspaceSnapshot,
+	appState *state.AppState,
 ) []refLinkItem {
-	noteTitles := make(map[string]string, len(snap.Notes))
-	for _, n := range snap.Notes {
-		if n.DeletedAt == nil {
-			noteTitles[n.ID] = noteDisplayTitle(n.Title, n.Excerpt)
+	if len(backlinks) == 0 && len(attachedBoards) == 0 {
+		return nil
+	}
+
+	useStateIdx := snap.Version > 0 && appState != nil && appState.SnapshotVersion() == snap.Version
+	var noteTitles map[string]string
+	lookupFreshTitle := func(id string) (string, bool) {
+		if useStateIdx {
+			var (
+				n  noteops.NoteSummary
+				ok bool
+			)
+			if snap.IncludesHidden {
+				n, ok = appState.FindNoteAny(id)
+			} else {
+				n, ok = appState.FindNote(id)
+			}
+			if ok && n.DeletedAt == nil {
+				return noteDisplayTitle(n.Title, n.Excerpt), true
+			}
+			return "", false
 		}
+		if noteTitles == nil {
+			noteTitles = make(map[string]string, len(snap.Notes))
+			for _, n := range snap.Notes {
+				if n.DeletedAt == nil {
+					noteTitles[n.ID] = noteDisplayTitle(n.Title, n.Excerpt)
+				}
+			}
+		}
+		t, ok := noteTitles[id]
+		return t, ok
 	}
 
 	out := make([]refLinkItem, 0, len(backlinks)+len(attachedBoards))
@@ -107,7 +140,7 @@ func buildIncomingRefItems(
 		}
 		seen[key] = struct{}{}
 		title := noteDisplayTitle(bl.Title, bl.Excerpt)
-		if fresh, ok := noteTitles[id]; ok {
+		if fresh, ok := lookupFreshTitle(id); ok {
 			title = fresh
 		}
 		out = append(out, refLinkItem{
@@ -141,73 +174,162 @@ func buildIncomingRefItems(
 }
 
 func extractOutgoingRefItems(contentJSON []byte, snap state.WorkspaceSnapshot) []refLinkItem {
+	return extractOutgoingRefItemsWithState(contentJSON, snap, nil)
+}
+
+func extractOutgoingRefItemsWithState(contentJSON []byte, snap state.WorkspaceSnapshot, appState *state.AppState) []refLinkItem {
 	extracted := tiptap.ExtractNoteLinks(contentJSON)
 	if len(extracted) == 0 {
 		return nil
 	}
 
-	activeNotes := make(map[string]noteops.NoteSummary, len(snap.Notes)+len(snap.HiddenNotes))
-	activeNoteByTitle := make(map[string]noteops.NoteSummary, len(snap.Notes)+len(snap.HiddenNotes))
-	addActiveNote := func(n noteops.NoteSummary) {
-		if n.DeletedAt != nil {
-			return
+	useStateIdx := snap.Version > 0 && appState != nil && appState.SnapshotVersion() == snap.Version
+
+	var (
+		activeNotes       map[string]noteops.NoteSummary
+		activeNoteByTitle map[string]noteops.NoteSummary
+		activeBoards      map[string]model.WhiteboardSummary
+	)
+
+	findActiveNote := func(id string) (noteops.NoteSummary, bool) {
+		if useStateIdx {
+			var (
+				n  noteops.NoteSummary
+				ok bool
+			)
+			if snap.IncludesHidden {
+				n, ok = appState.FindNoteAny(id)
+			} else {
+				n, ok = appState.FindNote(id)
+			}
+			if ok && n.DeletedAt == nil {
+				return n, true
+			}
+			return noteops.NoteSummary{}, false
 		}
-		activeNotes[n.ID] = n
-		if low := strings.ToLower(strings.TrimSpace(n.Title)); low != "" {
-			if _, exists := activeNoteByTitle[low]; !exists {
-				activeNoteByTitle[low] = n
+		if activeNotes == nil {
+			activeNotes = make(map[string]noteops.NoteSummary, len(snap.Notes)+len(snap.HiddenNotes))
+			for _, n := range snap.Notes {
+				if n.DeletedAt == nil {
+					activeNotes[n.ID] = n
+				}
+			}
+			if snap.IncludesHidden {
+				for _, n := range snap.HiddenNotes {
+					if n.DeletedAt == nil {
+						activeNotes[n.ID] = n
+					}
+				}
 			}
 		}
-	}
-	for _, n := range snap.Notes {
-		addActiveNote(n)
-	}
-	if snap.IncludesHidden {
-		for _, n := range snap.HiddenNotes {
-			addActiveNote(n)
-		}
-	}
-	deletedNoteIDs := make(map[string]struct{}, len(snap.DeletedNotes)+len(snap.DeletedHiddenNotes))
-	for _, dn := range snap.DeletedNotes {
-		deletedNoteIDs[dn.ID] = struct{}{}
-	}
-	for _, dn := range snap.DeletedHiddenNotes {
-		deletedNoteIDs[dn.ID] = struct{}{}
-	}
-	var hiddenNoteIDs map[string]struct{}
-	if !snap.IncludesHidden && len(snap.HiddenNotes) > 0 {
-		hiddenNoteIDs = make(map[string]struct{}, len(snap.HiddenNotes))
-		for _, hn := range snap.HiddenNotes {
-			hiddenNoteIDs[hn.ID] = struct{}{}
-		}
+		n, ok := activeNotes[id]
+		return n, ok
 	}
 
-	activeBoards := make(map[string]model.WhiteboardSummary, len(snap.Whiteboards)+len(snap.HiddenWhiteboards))
-	for _, wb := range snap.Whiteboards {
-		if wb.DeletedAt == nil && !wb.IsEmbedded {
-			activeBoards[wb.ID] = wb
-		}
-	}
-	if snap.IncludesHidden {
-		for _, wb := range snap.HiddenWhiteboards {
-			if wb.DeletedAt == nil && !wb.IsEmbedded {
-				activeBoards[wb.ID] = wb
+	findActiveNoteByTitle := func(lowTitle string) (noteops.NoteSummary, bool) {
+		if activeNoteByTitle == nil {
+			activeNoteByTitle = make(map[string]noteops.NoteSummary, len(snap.Notes)+len(snap.HiddenNotes))
+			add := func(n noteops.NoteSummary) {
+				if n.DeletedAt != nil {
+					return
+				}
+				if low := strings.ToLower(strings.TrimSpace(n.Title)); low != "" {
+					if _, exists := activeNoteByTitle[low]; !exists {
+						activeNoteByTitle[low] = n
+					}
+				}
+			}
+			for _, n := range snap.Notes {
+				add(n)
+			}
+			if snap.IncludesHidden {
+				for _, n := range snap.HiddenNotes {
+					add(n)
+				}
 			}
 		}
+		n, ok := activeNoteByTitle[lowTitle]
+		return n, ok
 	}
-	deletedBoardIDs := make(map[string]struct{}, len(snap.DeletedWhiteboards)+len(snap.DeletedHiddenWhiteboards))
-	for _, dwb := range snap.DeletedWhiteboards {
-		deletedBoardIDs[dwb.ID] = struct{}{}
-	}
-	for _, dwb := range snap.DeletedHiddenWhiteboards {
-		deletedBoardIDs[dwb.ID] = struct{}{}
-	}
-	var hiddenBoardIDs map[string]struct{}
-	if !snap.IncludesHidden && len(snap.HiddenWhiteboards) > 0 {
-		hiddenBoardIDs = make(map[string]struct{}, len(snap.HiddenWhiteboards))
-		for _, hwb := range snap.HiddenWhiteboards {
-			hiddenBoardIDs[hwb.ID] = struct{}{}
+
+	findActiveBoard := func(id string) (model.WhiteboardSummary, bool) {
+		if useStateIdx {
+			var (
+				wb model.WhiteboardSummary
+				ok bool
+			)
+			if snap.IncludesHidden {
+				wb, ok = appState.FindWhiteboardAny(id)
+			} else {
+				wb, ok = appState.FindWhiteboard(id)
+			}
+			if ok && wb.DeletedAt == nil && !wb.IsEmbedded {
+				return wb, true
+			}
+			return model.WhiteboardSummary{}, false
 		}
+		if activeBoards == nil {
+			activeBoards = make(map[string]model.WhiteboardSummary, len(snap.Whiteboards)+len(snap.HiddenWhiteboards))
+			for _, wb := range snap.Whiteboards {
+				if wb.DeletedAt == nil && !wb.IsEmbedded {
+					activeBoards[wb.ID] = wb
+				}
+			}
+			if snap.IncludesHidden {
+				for _, wb := range snap.HiddenWhiteboards {
+					if wb.DeletedAt == nil && !wb.IsEmbedded {
+						activeBoards[wb.ID] = wb
+					}
+				}
+			}
+		}
+		wb, ok := activeBoards[id]
+		return wb, ok
+	}
+
+	isHiddenOrDeletedID := func(id string) bool {
+		if !snap.IncludesHidden {
+			if useStateIdx {
+				if _, ok := appState.FindHiddenNote(id); ok {
+					return true
+				}
+				if _, ok := appState.FindHiddenWhiteboard(id); ok {
+					return true
+				}
+			} else {
+				for _, hn := range snap.HiddenNotes {
+					if hn.ID == id {
+						return true
+					}
+				}
+				for _, hwb := range snap.HiddenWhiteboards {
+					if hwb.ID == id {
+						return true
+					}
+				}
+			}
+		}
+		for _, dn := range snap.DeletedNotes {
+			if dn.ID == id {
+				return true
+			}
+		}
+		for _, dn := range snap.DeletedHiddenNotes {
+			if dn.ID == id {
+				return true
+			}
+		}
+		for _, dwb := range snap.DeletedWhiteboards {
+			if dwb.ID == id {
+				return true
+			}
+		}
+		for _, dwb := range snap.DeletedHiddenWhiteboards {
+			if dwb.ID == id {
+				return true
+			}
+		}
+		return false
 	}
 
 	out := make([]refLinkItem, 0, len(extracted))
@@ -224,7 +346,7 @@ func extractOutgoingRefItems(contentJSON []byte, snap state.WorkspaceSnapshot) [
 		resolved := false
 
 		if tid != "" {
-			if n, ok := activeNotes[tid]; ok {
+			if n, ok := findActiveNote(tid); ok {
 				item = refLinkItem{
 					Kind:     refKindNote,
 					TargetID: n.ID,
@@ -232,30 +354,24 @@ func extractOutgoingRefItems(contentJSON []byte, snap state.WorkspaceSnapshot) [
 					Heading:  heading,
 				}
 				resolved = true
-			} else if wb, ok := activeBoards[tid]; ok {
+			} else if wb, ok := findActiveBoard(tid); ok {
 				item = refLinkItem{
 					Kind:     refKindWhiteboard,
 					TargetID: wb.ID,
 					Title:    whiteboardDisplayTitle(wb.Title),
 				}
 				resolved = true
-			} else {
-				_, isDelNote := deletedNoteIDs[tid]
-				_, isDelWB := deletedBoardIDs[tid]
-				_, isHidNote := hiddenNoteIDs[tid]
-				_, isHidWB := hiddenBoardIDs[tid]
-				if !isDelNote && !isDelWB && !isHidNote && !isHidWB && label != "" {
-					item = refLinkItem{
-						Kind:     refKindNote,
-						TargetID: tid,
-						Title:    label,
-						Heading:  heading,
-					}
-					resolved = true
+			} else if label != "" && !isHiddenOrDeletedID(tid) {
+				item = refLinkItem{
+					Kind:     refKindNote,
+					TargetID: tid,
+					Title:    label,
+					Heading:  heading,
 				}
+				resolved = true
 			}
 		} else if label != "" {
-			if n, ok := activeNoteByTitle[strings.ToLower(label)]; ok {
+			if n, ok := findActiveNoteByTitle(strings.ToLower(label)); ok {
 				item = refLinkItem{
 					Kind:     refKindNote,
 					TargetID: n.ID,
@@ -300,12 +416,22 @@ func (a *App) renderBacklinksCard(
 
 	a.mu.Lock()
 	var backlinks []noteops.BacklinkItem
-	if a.noteBacklinksID == noteID {
-		backlinks = append([]noteops.BacklinkItem{}, a.noteBacklinks...)
+	if a.noteBacklinksID == noteID && len(a.noteBacklinks) > 0 {
+		backlinks = a.noteBacklinks
 	}
-	var liveJSON json.RawMessage
-	if a.activeNoteID == noteID && len(a.notePendingJSON) > 0 {
-		liveJSON = append(json.RawMessage(nil), a.notePendingJSON...)
+	var (
+		liveJSON   json.RawMessage
+		contentVer uint64
+		extVer     uint64
+		useVerKey  bool
+	)
+	if a.activeNoteID == noteID {
+		contentVer = a.noteContentVer
+		extVer = a.noteExtVer
+		useVerKey = contentVer > 0
+		if len(a.notePendingJSON) > 0 {
+			liveJSON = a.notePendingJSON
+		}
 	}
 	a.mu.Unlock()
 
@@ -314,18 +440,27 @@ func (a *App) renderBacklinksCard(
 	}
 
 	st := getLinksPanelState(a, noteID)
-	incoming := buildIncomingRefItems(backlinks, attachedBoards, snap)
+	incoming := buildIncomingRefItems(backlinks, attachedBoards, snap, a.st)
 
 	linksPanelMu.Lock()
 	var outgoing []refLinkItem
-	if st.cachedSnapVer == snap.Version && st.cachedIncludesHidden == snap.IncludesHidden && bytes.Equal(st.cachedJSON, liveJSON) {
+	if useVerKey &&
+		st.cachedValid &&
+		st.cachedContentVer == contentVer &&
+		st.cachedExtVer == extVer &&
+		st.cachedJSONLen == len(liveJSON) &&
+		st.cachedSnapVer == snap.Version &&
+		st.cachedIncludesHidden == snap.IncludesHidden {
 		outgoing = st.cachedOutgoing
 	} else {
-		outgoing = extractOutgoingRefItems(liveJSON, snap)
-		st.cachedJSON = append([]byte(nil), liveJSON...)
+		outgoing = extractOutgoingRefItemsWithState(liveJSON, snap, a.st)
+		st.cachedContentVer = contentVer
+		st.cachedExtVer = extVer
+		st.cachedJSONLen = len(liveJSON)
 		st.cachedSnapVer = snap.Version
 		st.cachedIncludesHidden = snap.IncludesHidden
 		st.cachedOutgoing = outgoing
+		st.cachedValid = useVerKey
 	}
 	if !st.userSetTab {
 		if len(incoming) > 0 {

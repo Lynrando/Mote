@@ -11,12 +11,14 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/assets"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 const (
@@ -384,6 +386,55 @@ func RenderDefaultExternalMDView(c *ui.Context, filePath string, hooks ExternalM
 	})
 }
 
+// ExternalMDAppearance captures the shared theme and layout/typography preference fields that
+// affect standalone external Markdown window rendering. It is a comparable value struct so
+// shared invalidation broadcasts can skip unchanged windows with zero allocations.
+type ExternalMDAppearance struct {
+	Dark              bool
+	Surface           theme.SurfacePreset
+	OpaqueWindow      bool
+	UIFont            float32
+	UIFamily          string
+	ThemeMode         string
+	SurfaceMaterial   string
+	PrefsOpaqueWindow bool
+	UIFontScale       string
+	PageWidth         string
+	PaperWidth        int
+	Typography        string
+	Language          string
+	BitmapGen         uint64
+}
+
+// ExternalMDAppearanceFromPrefs converts prefs combined with the live internal/theme state
+// into a comparable ExternalMDAppearance snapshot.
+func ExternalMDAppearanceFromPrefs(prefs state.UIPrefs) ExternalMDAppearance {
+	return ExternalMDAppearance{
+		Dark:              theme.Dark(),
+		Surface:           theme.Surface(),
+		OpaqueWindow:      theme.OpaqueWindow(),
+		UIFont:            theme.UIFont(),
+		UIFamily:          theme.UIFamily(),
+		ThemeMode:         string(prefs.ThemeMode),
+		SurfaceMaterial:   prefs.SurfaceMaterial,
+		PrefsOpaqueWindow: prefs.OpaqueWindow,
+		UIFontScale:       prefs.UIFontScale,
+		PageWidth:         prefs.PageWidth,
+		PaperWidth:        prefs.PaperWidth,
+		Typography:        string(prefs.Typography),
+		Language:          prefs.Language,
+	}
+}
+
+func mergeExternalMDThemeState(a ExternalMDAppearance) ExternalMDAppearance {
+	a.Dark = theme.Dark()
+	a.Surface = theme.Surface()
+	a.OpaqueWindow = theme.OpaqueWindow()
+	a.UIFont = theme.UIFont()
+	a.UIFamily = theme.UIFamily()
+	return a
+}
+
 // ExternalMDWindowManagerConfig configures an ExternalMDWindowManager instance.
 type ExternalMDWindowManagerConfig struct {
 	Driver              ExternalMDWindowDriver
@@ -392,23 +443,35 @@ type ExternalMDWindowManagerConfig struct {
 	BuildView           func(filePath string, hooks ExternalMDHooks) func(c *ui.Context)
 	FocusMainNote       func(noteID string)
 	AddInvalidateSource func(fn func()) func()
-	OnAfterPaint        func()
-	OnFileOpened        func(filePath string)
-	OnWindowClosed      func(filePath string)
+	// ReadAppearance, when non-nil, reads the current shared theme/prefs snapshot so global
+	// AddInvalidateSource broadcasts only repaint visible standalone Markdown windows when
+	// theme, font, typography, or page-width preferences actually changed. Standalone window
+	// actions always invalidate directly via ExternalMDHooks.Invalidate regardless of this hook.
+	// When nil, all visible AddInvalidateSource notifications pass through so callers that do
+	// not supply ReadAppearance never miss ThemeMode or PageWidth changes made via UpdatePrefs.
+	ReadAppearance func() ExternalMDAppearance
+	OnAfterPaint   func()
+	OnFileOpened   func(filePath string)
+	OnWindowClosed func(filePath string)
 }
 
 type externalMDWindowEntry struct {
-	canonPath    string
-	displayPath  string
-	slot         int
-	lastTitle    string
-	win          ExternalMDWindow
-	htmlPool     *HTMLBlockPool
-	closeGuardFn func() bool
-	cleanupFn    func()
-	unsubInv     func()
-	forceClosing bool
-	cleanedUp    bool
+	canonPath        string
+	displayPath      string
+	slot             int
+	lastTitle        string
+	win              ExternalMDWindow
+	htmlPool         *HTMLBlockPool
+	closeGuardFn     func() bool
+	cleanupFn        func()
+	unsubInv         func()
+	unsubVis         func()
+	visible          atomic.Bool
+	staleWhileHidden atomic.Bool
+	hasAppearance    bool
+	lastAppearance   ExternalMDAppearance
+	forceClosing     bool
+	cleanedUp        bool
 }
 
 // ExternalMDWindowManager coordinates standalone document windows for external local Markdown files,
@@ -547,6 +610,8 @@ func (m *ExternalMDWindowManager) OpenFile(rawPath string) bool {
 	if existing, exists := m.windows[canon]; exists {
 		w := existing.win
 		if w != nil && !w.IsDestroyed() {
+			existing.visible.Store(true)
+			existing.staleWhileHidden.Store(false)
 			m.mu.Unlock()
 			w.Show()
 			w.Focus()
@@ -586,8 +651,24 @@ func (m *ExternalMDWindowManager) OpenFile(rawPath string) bool {
 		}
 	}
 
+	hasAppearanceReader := m.cfg.ReadAppearance != nil
+	if hasAppearanceReader {
+		initialAppearance := m.readAppearance()
+		m.mu.Lock()
+		entry.lastAppearance = initialAppearance
+		entry.hasAppearance = true
+		m.mu.Unlock()
+	}
+
 	x, y := ComputeExternalMDWindowPosition(m.cfg.Driver.WorkArea(), slot)
 	winOpts := BuildExternalMDWindowOptions(absPath, x, y, ui.View(func(c *ui.Context) {
+		entry.visible.Store(true)
+		entry.staleWhileHidden.Store(false)
+		var paintedAppearance ExternalMDAppearance
+		if hasAppearanceReader {
+			// Capture prefs BEFORE viewFn so concurrent pref updates mid-frame are never masked.
+			paintedAppearance = m.cfg.ReadAppearance()
+		}
 		m.mu.Lock()
 		hp := entry.htmlPool
 		m.mu.Unlock()
@@ -597,6 +678,14 @@ func (m *ExternalMDWindowManager) OpenFile(rawPath string) bool {
 		viewFn(c)
 		if hp != nil {
 			hp.EndFrame()
+		}
+		if hasAppearanceReader {
+			// Capture live internal/theme state AFTER viewFn applies prefs to internal/theme.
+			paintedAppearance = mergeExternalMDThemeState(paintedAppearance)
+			m.mu.Lock()
+			entry.lastAppearance = paintedAppearance
+			entry.hasAppearance = true
+			m.mu.Unlock()
 		}
 		if m.cfg.OnAfterPaint != nil {
 			m.cfg.OnAfterPaint()
@@ -627,14 +716,56 @@ func (m *ExternalMDWindowManager) OpenFile(rawPath string) bool {
 		return false
 	}
 	entry.win = w
+	entry.visible.Store(!winOpts.Hidden)
 	if mw, ok := w.(*mygo.Window); ok {
 		entry.htmlPool = NewHTMLBlockPool(mw, func() {
-			if !mw.IsDestroyed() {
-				mw.Invalidate()
+			if mw.IsDestroyed() {
+				return
 			}
+			if !entry.visible.Load() {
+				entry.staleWhileHidden.Store(true)
+				return
+			}
+			mw.Invalidate()
 		})
 	}
 	m.mu.Unlock()
+
+	if unsubVis := bindWindowVisibility(w, &entry.visible, func() {
+		if w.IsDestroyed() {
+			return
+		}
+		stale := entry.staleWhileHidden.Swap(false)
+		if hasAppearanceReader {
+			cur := m.readAppearance()
+			m.mu.Lock()
+			if entry.cleanedUp {
+				m.mu.Unlock()
+				return
+			}
+			changed := !entry.hasAppearance || entry.lastAppearance != cur
+			if changed {
+				entry.lastAppearance = cur
+				entry.hasAppearance = true
+			}
+			m.mu.Unlock()
+			if !changed && !stale {
+				return
+			}
+		} else if !stale {
+			return
+		}
+		w.Invalidate()
+	}); unsubVis != nil {
+		m.mu.Lock()
+		if entry.cleanedUp {
+			m.mu.Unlock()
+			unsubVis()
+		} else {
+			entry.unsubVis = unsubVis
+			m.mu.Unlock()
+		}
+	}
 
 	if err := w.SetIcon(assets.AppIconPNG()); err != nil {
 		m.cfg.Logger.Debug("failed to set external markdown window icon", "path", absPath, "error", err)
@@ -645,9 +776,29 @@ func (m *ExternalMDWindowManager) OpenFile(rawPath string) bool {
 
 	if m.cfg.AddInvalidateSource != nil {
 		unsub := m.cfg.AddInvalidateSource(func() {
-			if !w.IsDestroyed() {
-				w.Invalidate()
+			if w.IsDestroyed() {
+				return
 			}
+			if !entry.visible.Load() {
+				if !hasAppearanceReader {
+					entry.staleWhileHidden.Store(true)
+				}
+				return
+			}
+			if hasAppearanceReader {
+				cur := m.readAppearance()
+				m.mu.Lock()
+				changed := !entry.hasAppearance || entry.lastAppearance != cur
+				if changed {
+					entry.lastAppearance = cur
+					entry.hasAppearance = true
+				}
+				m.mu.Unlock()
+				if !changed {
+					return
+				}
+			}
+			w.Invalidate()
 		})
 		m.mu.Lock()
 		if entry.cleanedUp {
@@ -678,6 +829,7 @@ func (m *ExternalMDWindowManager) OpenFile(rawPath string) bool {
 	})
 
 	w.OnClosed(func() {
+		entry.visible.Store(false)
 		m.handleEntryClosed(entry)
 	})
 
@@ -748,9 +900,14 @@ func (m *ExternalMDWindowManager) buildHooksForEntry(entry *externalMDWindowEntr
 			m.mu.Lock()
 			w := entry.win
 			m.mu.Unlock()
-			if w != nil && !w.IsDestroyed() {
-				w.Invalidate()
+			if w == nil || w.IsDestroyed() {
+				return
 			}
+			if !entry.visible.Load() {
+				entry.staleWhileHidden.Store(true)
+				return
+			}
+			w.Invalidate()
 		},
 		RenderHTMLBlock: func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool {
 			m.mu.Lock()
@@ -762,6 +919,13 @@ func (m *ExternalMDWindowManager) buildHooksForEntry(entry *externalMDWindowEntr
 			return hp.RenderBlock(c, slotKey, rawHTML, width, dark)
 		},
 	}
+}
+
+func (m *ExternalMDWindowManager) readAppearance() ExternalMDAppearance {
+	if m.cfg.ReadAppearance == nil {
+		return mergeExternalMDThemeState(ExternalMDAppearance{})
+	}
+	return mergeExternalMDThemeState(m.cfg.ReadAppearance())
 }
 
 func (m *ExternalMDWindowManager) nextAvailableSlotLocked() int {
@@ -885,6 +1049,8 @@ func (m *ExternalMDWindowManager) AllowQuit() bool {
 			continue
 		}
 		if !guard() {
+			entry.visible.Store(true)
+			entry.staleWhileHidden.Store(false)
 			w.Show()
 			w.Focus()
 			w.Invalidate()
@@ -933,9 +1099,12 @@ func (m *ExternalMDWindowManager) cleanupEntry(entry *externalMDWindowEntry) {
 		return
 	}
 	entry.cleanedUp = true
+	entry.visible.Store(false)
 	entry.closeGuardFn = nil
 	unsub := entry.unsubInv
 	entry.unsubInv = nil
+	unsubVis := entry.unsubVis
+	entry.unsubVis = nil
 	cleanup := entry.cleanupFn
 	entry.cleanupFn = nil
 	hp := entry.htmlPool
@@ -944,6 +1113,9 @@ func (m *ExternalMDWindowManager) cleanupEntry(entry *externalMDWindowEntry) {
 
 	if hp != nil {
 		hp.Close()
+	}
+	if unsubVis != nil {
+		unsubVis()
 	}
 	if unsub != nil {
 		unsub()

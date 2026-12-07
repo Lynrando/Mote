@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -206,13 +208,18 @@ func drawCompactNoteCardGPU(
 		availH := float64(rect.Y + rect.H - curY - 12)
 		availW := math.Max(40, el.Width-24)
 		if availH >= 14 {
-			lines := wrapTextLines(excerpt, availW, 12)
+			lines := cachedWrapTextLines(excerpt, availW, 12)
 			maxLines := max(1, int(math.Floor(availH/17.5)))
-			if len(lines) > maxLines {
-				lines = lines[:maxLines]
-				lines[maxLines-1] = appendSingleEllipsis(lines[maxLines-1])
+			truncated := len(lines) > maxLines
+			count := len(lines)
+			if truncated {
+				count = maxLines
 			}
-			for i, ln := range lines {
+			for i := 0; i < count; i++ {
+				ln := lines[i]
+				if truncated && i == count-1 {
+					ln = appendSingleEllipsis(ln)
+				}
 				p.Text(rect.X+12, curY+float32(i)*17.5, ln, 12, ApplyOpacity(pal.TextMuted, op))
 			}
 		}
@@ -337,10 +344,15 @@ func (cv *Canvas) scheduleNoteJSONSave(noteID string, change contracts.EditorCha
 		return
 	}
 	if strings.TrimSpace(change.Excerpt) != "" {
+		excerptChanged := false
 		for i := range cv.scene.Elements {
 			if cv.scene.Elements[i].Type == ElementNoteCard && cv.scene.Elements[i].NoteID == id {
 				cv.scene.Elements[i].Excerpt = change.Excerpt
+				excerptChanged = true
 			}
+		}
+		if excerptChanged {
+			cv.bumpSceneVersion()
 		}
 	}
 
@@ -879,6 +891,7 @@ func (cv *Canvas) handleExpandedCardHeaderInput(elID string, ev ui.InputEvent, r
 		el.X = nextX
 		el.Y = nextY
 		SyncBoundConnectors(cv.scene.Elements, map[string]bool{elID: true})
+		cv.bumpSceneVersion()
 		return true
 
 	case ui.InputPointerUp:
@@ -889,10 +902,11 @@ func (cv *Canvas) handleExpandedCardHeaderInput(elID string, ev ui.InputEvent, r
 		cv.cardDrag = nil
 		if ev.Canceled {
 			cv.scene = drag.snapshot
+			cv.bumpSceneVersion()
 			return true
 		}
 		if drag.moved {
-			cv.history.Push(drag.snapshot)
+			cv.history.PushOwned(drag.snapshot)
 			cv.markDirty()
 		}
 		return true
@@ -914,7 +928,7 @@ func (cv *Canvas) handleDropNote(payload state.DragNotePayload, localPt Point) {
 	title := strings.TrimSpace(payload.Title)
 	folderPath := strings.TrimSpace(payload.FolderPath)
 	excerpt := strings.TrimSpace(payload.Excerpt)
-	if notes := buildNotesIndex(cv.deps); notes != nil {
+	if notes := cv.cachedNotesIndex(); notes != nil {
 		if live, ok := notes[noteID]; ok {
 			if title == "" {
 				title = strings.TrimSpace(live.Title)
@@ -1161,6 +1175,25 @@ func (cv *Canvas) createAndAttachNote(rawTitle string, preferred *Point) bool {
 	return true
 }
 
+type fitTextCacheKey struct {
+	font        string
+	text        string
+	widthBucket int
+	fontSize10  int
+}
+
+type fitTextCacheEntry struct {
+	text     string
+	width    float32
+	lastUsed atomic.Uint64
+}
+
+var (
+	fitTextCacheMu   sync.RWMutex
+	fitTextCache     = make(map[fitTextCacheKey]*fitTextCacheEntry, 128)
+	fitTextCacheTick atomic.Uint64
+)
+
 // fitTextToPainterWidth measures s using the GPU text shaper and truncates cleanly
 // with a single ellipsis if its real shaped width exceeds maxW.
 func fitTextToPainterWidth(p *ui.Painter, s string, maxW, fontSize float32) (string, float32) {
@@ -1171,6 +1204,49 @@ func fitTextToPainterWidth(p *ui.Painter, s string, maxW, fontSize float32) (str
 		tr := truncateByWidth(s, float64(maxW), float64(fontSize))
 		return tr, float32(MeasureApproxTextWidth(tr, float64(fontSize)))
 	}
+	widthBucket := int(math.Floor(float64(maxW) * 2))
+	fontSize10 := int(math.Round(float64(fontSize) * 10))
+	cacheable := len(s) <= maxCachedTextBytes && widthBucket > 0
+	var key fitTextCacheKey
+	targetW := maxW
+	if cacheable {
+		key = fitTextCacheKey{
+			font:        p.Theme().Font,
+			text:        s,
+			widthBucket: widthBucket,
+			fontSize10:  fontSize10,
+		}
+		fitTextCacheMu.RLock()
+		if ent, ok := fitTextCache[key]; ok {
+			ent.lastUsed.Store(fitTextCacheTick.Add(1))
+			fitTextCacheMu.RUnlock()
+			return ent.text, ent.width
+		}
+		fitTextCacheMu.RUnlock()
+		targetW = float32(widthBucket) / 2.0
+	}
+
+	best, bestW := computeFitTextToPainterWidth(p, s, targetW, fontSize)
+	if cacheable {
+		tick := fitTextCacheTick.Add(1)
+		ent := &fitTextCacheEntry{text: best, width: bestW}
+		ent.lastUsed.Store(tick)
+		fitTextCacheMu.Lock()
+		if existing, ok := fitTextCache[key]; ok {
+			existing.lastUsed.Store(tick)
+			fitTextCacheMu.Unlock()
+			return existing.text, existing.width
+		}
+		evictOldestHalf(fitTextCache, maxTextCacheEntries, func(e *fitTextCacheEntry) uint64 {
+			return e.lastUsed.Load()
+		})
+		fitTextCache[key] = ent
+		fitTextCacheMu.Unlock()
+	}
+	return best, bestW
+}
+
+func computeFitTextToPainterWidth(p *ui.Painter, s string, maxW, fontSize float32) (string, float32) {
 	w, _ := p.MeasureText(0, ui.Span{Text: s, Size: fontSize})
 	if w <= maxW {
 		return s, w

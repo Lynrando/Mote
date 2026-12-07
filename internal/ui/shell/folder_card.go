@@ -709,22 +709,24 @@ func (a *App) renderFolderCard(
 	peekDocs := idx.peekDocsForFolder(node, folderPaperSlots)
 	dark := theme.Dark()
 
-	// Nested native drag-and-drop targets (notes, whiteboards, and child folders).
-	noteDrop := ui.Box(c).Key("home-folder-drop-n-" + f.ID).
+	// Keep one ui.Box per payload type: mygo@v0.10.0/ui/dragdrop.go overwrites e.st.accepts
+	// on every ui.DragOver[T]/ui.Drop[T] call, so merging multiple types onto a single element
+	// breaks dropping all payload types except the last registered one.
+	dropBox := ui.Box(c).Key("home-folder-drop-note-" + f.ID).
 		Width(cardW).
 		Height(cardH)
 
 	dropOver := false
-	if payload, ok := ui.DragOver[state.DragNotePayload](noteDrop); ok && payload.NoteID != "" {
+	if payload, ok := ui.DragOver[state.DragNotePayload](dropBox); ok && payload.NoteID != "" {
 		dropOver = true
 	}
-	if payload, ok := ui.Drop[state.DragNotePayload](noteDrop); ok && payload.NoteID != "" {
+	if payload, ok := ui.Drop[state.DragNotePayload](dropBox); ok && payload.NoteID != "" {
 		fid := f.ID
 		a.MoveNoteToFolder(payload.NoteID, &fid)
 	}
 
-	noteDrop.Children(func() {
-		wbDrop := ui.Box(c).Key("home-folder-drop-w-" + f.ID).Fill()
+	dropBox.Children(func() {
+		wbDrop := ui.Box(c).Key("home-folder-drop-wb-" + f.ID).Fill()
 		if payload, ok := ui.DragOver[state.DragWhiteboardPayload](wbDrop); ok && payload.WhiteboardID != "" {
 			dropOver = true
 		}
@@ -732,19 +734,17 @@ func (a *App) renderFolderCard(
 			fid := f.ID
 			a.MoveWhiteboardToFolder(payload.WhiteboardID, &fid)
 		}
-
 		wbDrop.Children(func() {
-			fldDrop := ui.Box(c).Key("home-folder-drop-f-" + f.ID).Fill()
-			if payload, ok := ui.DragOver[state.DragFolderPayload](fldDrop); ok && payload.FolderID != "" && payload.FolderID != f.ID {
+			folderDrop := ui.Box(c).Key("home-folder-drop-folder-" + f.ID).Fill()
+			if payload, ok := ui.DragOver[state.DragFolderPayload](folderDrop); ok && payload.FolderID != "" && !idx.getFolderDescendants(payload.FolderID)[f.ID] {
 				dropOver = true
 			}
-			if payload, ok := ui.Drop[state.DragFolderPayload](fldDrop); ok && payload.FolderID != "" && payload.FolderID != f.ID {
+			if payload, ok := ui.Drop[state.DragFolderPayload](folderDrop); ok && payload.FolderID != "" && !idx.getFolderDescendants(payload.FolderID)[f.ID] {
 				fid := f.ID
 				a.MoveFolderToParent(payload.FolderID, &fid)
 			}
-
-			fldDrop.Children(func() {
-				colDrop := ui.Box(c).Key("home-folder-drop-c-" + f.ID).Fill()
+			folderDrop.Children(func() {
+				colDrop := ui.Box(c).Key("home-folder-drop-col-" + f.ID).Fill()
 				if payload, ok := ui.DragOver[state.DragCollectionPayload](colDrop); ok && payload.DatabaseID != "" {
 					dropOver = true
 				}
@@ -752,7 +752,6 @@ func (a *App) renderFolderCard(
 					fid := f.ID
 					a.MoveCollectionToFolder(payload.DatabaseID, &fid)
 				}
-
 				colDrop.Children(func() {
 					card := ui.Box(c).Key("home-folder-card-" + f.ID).
 						Role(ui.RoleListItem).
@@ -760,227 +759,212 @@ func (a *App) renderFolderCard(
 						Fill().
 						Cursor(ui.CursorPointer)
 
-				if !batchMode {
-					card.Drag(state.DragFolderPayload{FolderID: f.ID, Name: f.Name})
-				}
-
-				hovered := card.Hovered()
-				pressed := card.Pressed()
-				menuOpen := hs.cardMenuOpen && hs.cardMenuKey == itemKey
-				if hovered {
-					hs.hoveredCardKey = itemKey
-				} else if hs.hoveredCardKey == itemKey {
-					hs.hoveredCardKey = ""
-				}
-
-				// Advance critically damped spring physics and request next animation frame while moving.
-				fx := hs.folderFx(f.ID)
-				if pressed && !fx.wasDown {
-					fx.dip.v += 2.2
-				}
-				fx.wasDown = pressed
-
-				hot := hovered || menuOpen
-				moving := fx.step(c.Now(), hot, dropOver, c.Preferences().ReduceMotion)
-				if moving {
-					c.AnimationFrame()
-				}
-
-				tone := folderToneForID(f.ID, dark, theme.IsGlassSurface())
-
-				// Collect direct collections in this folder so Collection-heavy folders show real
-				// miniature table previews instead of blank placeholder sheets.
-				var folderCols []model.Database
-				for _, db := range snap.Databases {
-					if db.DeletedAt != nil || db.FolderID == nil || strings.TrimSpace(*db.FolderID) != f.ID {
-						continue
+					if !batchMode {
+						card.Drag(state.DragFolderPayload{FolderID: f.ID, Name: f.Name})
 					}
-					if (db.ID == model.DefaultDatabaseID || db.ID == model.SysDefaultDatabaseID) && strings.TrimSpace(db.Name) == "" {
-						continue
+
+					hovered := card.Hovered()
+					pressed := card.Pressed()
+					menuOpen := hs.cardMenuOpen && hs.cardMenuKey == itemKey
+					if hovered {
+						hs.hoveredCardKey = itemKey
+					} else if hs.hoveredCardKey == itemKey {
+						hs.hoveredCardKey = ""
 					}
-					folderCols = append(folderCols, db)
-				}
-				sort.SliceStable(folderCols, func(i, j int) bool {
-					if folderCols[i].UpdatedAt != folderCols[j].UpdatedAt {
-						return folderCols[i].UpdatedAt > folderCols[j].UpdatedAt
+
+					// Advance critically damped spring physics and request next animation frame while moving.
+					fx := hs.folderFx(f.ID)
+					if pressed && !fx.wasDown {
+						fx.dip.v += 2.2
 					}
-					return folderCols[i].ID < folderCols[j].ID
-				})
+					fx.wasDown = pressed
 
-				// Dynamic paper stack count reflecting real contents:
-				// 0 items -> clean empty pocket; 1 -> 1 upright sheet; 2 -> 2 fanned; 3+ -> full 3 fanned.
-				realCount := totalItems
-				if realCount < len(peekDocs) {
-					realCount = len(peekDocs)
-				}
-				paperCount := min(folderPaperSlots, max(0, realCount))
-				pose := computeFolderCardPose(cardW, cardH, fx, paperCount)
-
-				// Choose the front sheet's live preview content:
-				// newest among Collection vs Note/Whiteboard, falling back to Subfolder index when only subfolders exist.
-				var frontCol *model.Database
-				var frontDoc *state.DocItem
-				if len(folderCols) > 0 && (len(peekDocs) == 0 || folderCols[0].UpdatedAt > peekDocs[0].UpdatedAt) {
-					frontCol = &folderCols[0]
-				} else if len(peekDocs) > 0 {
-					frontDoc = &peekDocs[0]
-				}
-				hasFrontSubfolders := frontCol == nil && frontDoc == nil && len(node.Children) > 0
-				hasFrontReal := frontCol != nil || frontDoc != nil || hasFrontSubfolders
-
-				seeds := make([]uint64, paperCount)
-				for i := 0; i < paperCount; i++ {
-					if i < len(peekDocs) {
-						seeds[i] = folderPaperSeed(peekDocs[i].ID)
-					} else {
-						seeds[i] = folderPaperSeed(fmt.Sprintf("%s:slot:%d", f.ID, i))
+					hot := hovered || menuOpen
+					moving := fx.step(c.Now(), hot, dropOver, c.Preferences().ReduceMotion)
+					if moving {
+						c.AnimationFrame()
 					}
-				}
 
-				// Layer 1: GPU-painted back plate + authentic fanned tilted paper sheets.
-				card.Draw(func(p *ui.Painter, r ui.Rect) {
-					paintFolderBackAndPapers(p, r, pose, seeds, hasFrontReal, tone, dark, dropOver, selected)
-				})
+					tone := folderToneForID(f.ID, dark, theme.IsGlassSurface())
 
-				var actionClicked bool
+					// Direct collections in this folder (pre-indexed & lazily sorted by UpdatedAt desc).
+					folderCols := idx.getFolderColsByUpdated(f.ID)
 
-				card.Children(func() {
-					// Layer 2: Real child content (Note, Whiteboard, Collection, or Subfolder index)
-					// overlaid on front paper sheet 0, gliding upward in lockstep with fx.papers[0].
-					if hasFrontReal && len(pose.papers) > 0 {
-						frontPaper := pose.papers[0]
-						switch {
-						case frontCol != nil:
-							a.renderFolderFrontCollectionContent(c, snap, *frontCol, frontPaper)
-						case frontDoc != nil:
-							a.renderFolderFrontPaperContent(c, *frontDoc, frontPaper)
-						case hasFrontSubfolders:
-							a.renderFolderFrontSubfoldersContent(c, idx, node.Children, frontPaper)
+					// Dynamic paper stack count reflecting real contents:
+					// 0 items -> clean empty pocket; 1 -> 1 upright sheet; 2 -> 2 fanned; 3+ -> full 3 fanned.
+					realCount := totalItems
+					if realCount < len(peekDocs) {
+						realCount = len(peekDocs)
+					}
+					paperCount := min(folderPaperSlots, max(0, realCount))
+					pose := computeFolderCardPose(cardW, cardH, fx, paperCount)
+
+					// Choose the front sheet's live preview content:
+					// newest among Collection vs Note/Whiteboard, falling back to Subfolder index when only subfolders exist.
+					var frontCol *model.Database
+					var frontDoc *state.DocItem
+					if len(folderCols) > 0 && (len(peekDocs) == 0 || folderCols[0].UpdatedAt > peekDocs[0].UpdatedAt) {
+						frontCol = &folderCols[0]
+					} else if len(peekDocs) > 0 {
+						frontDoc = &peekDocs[0]
+					}
+					hasFrontSubfolders := frontCol == nil && frontDoc == nil && len(node.Children) > 0
+					hasFrontReal := frontCol != nil || frontDoc != nil || hasFrontSubfolders
+
+					var seedBuf [folderPaperSlots]uint64
+					seeds := seedBuf[:paperCount]
+					for i := 0; i < paperCount; i++ {
+						if i < len(peekDocs) {
+							seeds[i] = folderPaperSeed(peekDocs[i].ID)
+						} else {
+							seeds[i] = folderPaperSeed(fmt.Sprintf("%s:slot:%d", f.ID, i))
 						}
 					}
 
-					// Layer 3: Frosted translucent glass front pocket painted ABOVE the peeking sheets.
-					ui.Box(c).Key("home-folder-glass-" + f.ID).
-						Absolute().
-						Left(0).
-						Top(0).
-						Right(0).
-						Bottom(0).
-						ZIndex(3).
-						IgnoreInput(true).
-						Draw(func(p *ui.Painter, r ui.Rect) {
-							paintFolderFrostedFront(p, r, pose, tone, dark, dropOver, selected)
-						})
+					// Layer 1: GPU-painted back plate + authentic fanned tilted paper sheets.
+					card.Draw(func(p *ui.Painter, r ui.Rect) {
+						paintFolderBackAndPapers(p, r, pose, seeds, hasFrontReal, tone, dark, dropOver, selected)
+					})
 
-					// Layer 4: Bottom-left bold folder name + muted item count + subtle content-type icons, plus hover "…" button.
-					hasBoards := len(node.Boards) > 0
-					hasCols := len(folderCols) > 0
-					hasSubs := len(node.Children) > 0
-					bottomInset := max(float32(10), 14-pose.lift)
-					ui.Row(c).Key("home-folder-meta-" + f.ID).
-						Absolute().
-						Left(16).
-						Right(12).
-						Bottom(bottomInset).
-						ZIndex(4).
-						AlignItems(ui.End).
-						Justify(ui.SpaceBetween).
-						Gap(8).
-						Children(func() {
-							ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-								ui.Text(c, f.Name).
-									SingleLine().
-									Font(theme.UIFamily()).
-									FontSize(15).
-									FontWeight(600).
-									FixedLineHeight(20).
-									TextColor(design.ColorForeground())
-								ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-									ui.Text(c, formatItemCount(totalItems)).
+					var actionClicked bool
+
+					card.Children(func() {
+						// Layer 2: Real child content (Note, Whiteboard, Collection, or Subfolder index)
+						// overlaid on front paper sheet 0, gliding upward in lockstep with fx.papers[0].
+						if hasFrontReal && len(pose.papers) > 0 {
+							frontPaper := pose.papers[0]
+							switch {
+							case frontCol != nil:
+								a.renderFolderFrontCollectionContent(c, snap, idx, *frontCol, frontPaper)
+							case frontDoc != nil:
+								a.renderFolderFrontPaperContent(c, *frontDoc, frontPaper)
+							case hasFrontSubfolders:
+								a.renderFolderFrontSubfoldersContent(c, idx, node.Children, frontPaper)
+							}
+						}
+
+						// Layer 3: Frosted translucent glass front pocket painted ABOVE the peeking sheets.
+						ui.Box(c).Key("home-folder-glass-" + f.ID).
+							Absolute().
+							Left(0).
+							Top(0).
+							Right(0).
+							Bottom(0).
+							ZIndex(3).
+							IgnoreInput(true).
+							Draw(func(p *ui.Painter, r ui.Rect) {
+								paintFolderFrostedFront(p, r, pose, tone, dark, dropOver, selected)
+							})
+
+						// Layer 4: Bottom-left bold folder name + muted item count + subtle content-type icons, plus hover "…" button.
+						hasBoards := len(node.Boards) > 0
+						hasCols := len(folderCols) > 0
+						hasSubs := len(node.Children) > 0
+						bottomInset := max(float32(10), 14-pose.lift)
+						ui.Row(c).Key("home-folder-meta-" + f.ID).
+							Absolute().
+							Left(16).
+							Right(12).
+							Bottom(bottomInset).
+							ZIndex(4).
+							AlignItems(ui.End).
+							Justify(ui.SpaceBetween).
+							Gap(8).
+							Children(func() {
+								ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+									ui.Text(c, f.Name).
 										SingleLine().
 										Font(theme.UIFamily()).
-										FontSize(design.TextXS).
-										FixedLineHeight(design.TextXSLine).
-										TextColor(design.ColorMutedForeground())
-									if hasSubs || hasCols || hasBoards {
-										ui.Row(c).Gap(3.5).AlignItems(ui.Center).Children(func() {
-											if hasSubs {
-												design.Icon(c, "folder", 10, design.Alpha(design.ColorMutedForeground(), 0.72))
-											}
-											if hasCols {
-												design.Icon(c, "layers", 10, design.Alpha(design.ColorMutedForeground(), 0.72))
-											}
-											if hasBoards {
-												design.Icon(c, "board", 10, design.Alpha(design.ColorMutedForeground(), 0.72))
-											}
-										})
-									}
+										FontSize(15).
+										FontWeight(600).
+										FixedLineHeight(20).
+										TextColor(design.ColorForeground())
+									ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+										ui.Text(c, formatItemCount(totalItems)).
+											SingleLine().
+											Font(theme.UIFamily()).
+											FontSize(design.TextXS).
+											FixedLineHeight(design.TextXSLine).
+											TextColor(design.ColorMutedForeground())
+										if hasSubs || hasCols || hasBoards {
+											ui.Row(c).Gap(3.5).AlignItems(ui.Center).Children(func() {
+												if hasSubs {
+													design.Icon(c, "folder", 10, design.Alpha(design.ColorMutedForeground(), 0.72))
+												}
+												if hasCols {
+													design.Icon(c, "layers", 10, design.Alpha(design.ColorMutedForeground(), 0.72))
+												}
+												if hasBoards {
+													design.Icon(c, "board", 10, design.Alpha(design.ColorMutedForeground(), 0.72))
+												}
+											})
+										}
+									})
 								})
+
+								// Fixed 24pt action slot reserved at rest & on hover so hovering "…" causes 0pt title shift.
+								ui.Row(c).Key("home-folder-more-slot-"+f.ID).
+									Size(24, 24).
+									Center().
+									Shrink(0).
+									Children(func() {
+										if !batchMode && (hovered || menuOpen) {
+											var moreBtn ui.Element
+											moreBtn = design.GhostButton("home-folder-more-" + f.ID).
+												Size(design.ButtonXs).
+												Width(24).
+												Height(24).
+												Icon("ellipsis").
+												Selected(menuOpen).
+												Tooltip("Folder actions").
+												OnClick(func() {
+													actionClicked = true
+													a.openHomeFolderMenu(f, moreBtn.Bounds())
+												}).
+												Render(c).
+												Label("Folder actions")
+										}
+									})
 							})
 
-							// Fixed 24pt action slot reserved at rest & on hover so hovering "…" causes 0pt title shift.
-							ui.Row(c).Key("home-folder-more-slot-" + f.ID).
-								Size(24, 24).
-								Center().
-								Shrink(0).
+						// Layer 5: Clean top-left design.Checkbox in batch management mode.
+						if batchMode {
+							ui.Box(c).Key("home-folder-chk-wrap-" + f.ID).
+								Absolute().
+								Left(12).
+								Top(folderTabFraction*cardH + 12 + pose.lift).
+								ZIndex(5).
 								Children(func() {
-									if !batchMode && (hovered || menuOpen) {
-										var moreBtn ui.Element
-										moreBtn = design.GhostButton("home-folder-more-" + f.ID).
-											Size(design.ButtonXs).
-											Width(24).
-											Height(24).
-											Icon("ellipsis").
-											Selected(menuOpen).
-											Tooltip("Folder actions").
-											OnClick(func() {
-												actionClicked = true
-												a.openHomeFolderMenu(f, moreBtn.Bounds())
-											}).
-											Render(c).
-											Label("Folder actions")
-									}
+									design.Checkbox(c, selected,
+										design.WithCheckboxID("home-chk-"+itemKey),
+										design.WithCheckboxOnClick(func() {
+											actionClicked = true
+											hs.toggleSelected(itemKey)
+										}),
+									)
 								})
-						})
+						}
+					})
 
-					// Layer 5: Clean top-left design.Checkbox in batch management mode.
-					if batchMode {
-						ui.Box(c).Key("home-folder-chk-wrap-" + f.ID).
-							Absolute().
-							Left(12).
-							Top(folderTabFraction*cardH + 12 + pose.lift).
-							ZIndex(5).
-							Children(func() {
-								design.Checkbox(c, selected,
-									design.WithCheckboxID("home-chk-"+itemKey),
-									design.WithCheckboxOnClick(func() {
-										actionClicked = true
-										hs.toggleSelected(itemKey)
-									}),
-								)
-							})
+					if !batchMode && card.RightClicked() {
+						actionClicked = true
+						a.openHomeFolderMenu(f, card.Bounds())
 					}
-				})
 
-				if !batchMode && card.RightClicked() {
-					actionClicked = true
-					a.openHomeFolderMenu(f, card.Bounds())
-				}
-
-				if !actionClicked && card.Clicked() {
-					if batchMode {
-						hs.toggleSelected(itemKey)
-					} else {
-						a.OpenFolder(f.ID)
+					if !actionClicked && card.Clicked() {
+						if batchMode {
+							hs.toggleSelected(itemKey)
+						} else {
+							a.OpenFolder(f.ID)
+						}
 					}
-				}
 				})
 			})
 		})
 	})
 }
 
-func (a *App) renderFolderFrontCollectionContent(c *ui.Context, snap state.WorkspaceSnapshot, db model.Database, paper folderPaperPose) {
+func (a *App) renderFolderFrontCollectionContent(c *ui.Context, snap state.WorkspaceSnapshot, idx *workspaceIndex, db model.Database, paper folderPaperPose) {
 	left := paper.cx - paper.w/2
 	top := paper.cy - paper.h/2
 
@@ -999,15 +983,13 @@ func (a *App) renderFolderFrontCollectionContent(c *ui.Context, snap state.Works
 	if title == "" {
 		title = "Collection"
 	}
-	var rows []string
-	for _, n := range snap.Notes {
-		if n.DeletedAt != nil || n.DatabaseID == nil || strings.TrimSpace(*n.DatabaseID) != db.ID {
-			continue
-		}
-		rows = append(rows, noteDisplayTitle(n.Title, n.Excerpt))
-		if len(rows) >= 3 {
-			break
-		}
+	idx.ensureCollectionIndex(snap)
+	dbRows := idx.rowsByDB[db.ID]
+	limitRows := min(len(dbRows), 3)
+	var rowsBuf [3]string
+	rows := rowsBuf[:0]
+	for i := 0; i < limitRows; i++ {
+		rows = append(rows, noteDisplayTitle(dbRows[i].Title, dbRows[i].Excerpt))
 	}
 
 	sheet.Children(func() {
@@ -1086,7 +1068,7 @@ func (a *App) renderFolderFrontSubfoldersContent(c *ui.Context, idx *workspaceIn
 				}
 				subTone := folderToneForID(sub.Info.ID, theme.Dark(), theme.IsGlassSurface())
 				cnt := idx.folderCounts[sub.Info.ID]
-				ui.Row(c).Key("fpeek-sub-"+sub.Info.ID).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Key("fpeek-sub-" + sub.Info.ID).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
 					design.Icon(c, "folder", 10, subTone.accent)
 					ui.Text(c, truncateRunes(sub.Info.Name, 18)).
 						SingleLine().

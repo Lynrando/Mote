@@ -153,22 +153,33 @@ func attachOrServeStack(
 	stack *localStack,
 	logger *slog.Logger,
 ) (baseURL string, externalSSEURL string, stopFn func(), err error) {
-	// 1. If a local Mote server for THIS EXACT DataDir already owns --addr, subscribe to its SSE stream.
-	if existingURL, ok := desktop.ProbeExistingServerForDataDir(context.Background(), cfg.Addr, cfg.DataDir); ok {
-		logger.Info("connecting to existing local mote server for live SSE sync", "url", existingURL, "data_dir", cfg.DataDir)
-		return existingURL, existingURL + "/api/v1/events", func() {
-			cancelSrv()
-			stack.close()
-		}, nil
+	// 0. Check <data_dir>/server.json first (single fast local file read; zero network cost on
+	// cold start when absent). This catches an already-running server bound to a different host
+	// representation (e.g. :5230 vs 127.0.0.1:5230) or an ephemeral port, avoiding duplicate
+	// embedded servers and Sync Folder loops for the same DataDir.
+	if info, readErr := config.ReadServerInfo(cfg.DataDir); readErr == nil && info != nil && info.URL != "" {
+		if existingURL, ok := desktop.ProbeExistingServerForDataDir(context.Background(), info.URL, cfg.DataDir); ok {
+			logger.Info("connecting to existing local mote server for live SSE sync", "url", existingURL, "data_dir", cfg.DataDir)
+			return existingURL, existingURL + "/api/v1/events", func() {
+				cancelSrv()
+				stack.close()
+			}, nil
+		}
 	}
 
-	// 2. Start embedded local Go HTTP/SSE/MCP server in background (writes <data_dir>/server.json for CLI/MCP)
-	// and start this process's single Sync Folder background loop (never duplicated when attaching to an existing server).
-	if stack.syncMgr != nil {
-		stack.syncMgr.Start(srvCtx)
-	}
+	// 1. Try binding cfg.Addr directly first (~50us on cold start) to avoid paying an HTTP
+	// probe round-trip/timeout when no other local server holds the port.
 	ln, listenErr := net.Listen("tcp", cfg.Addr)
 	if listenErr != nil {
+		// Port is already in use: if a local Mote server for THIS EXACT DataDir owns --addr,
+		// subscribe to its SSE stream instead of starting a duplicate server/sync loop.
+		if existingURL, ok := desktop.ProbeExistingServerForDataDir(context.Background(), cfg.Addr, cfg.DataDir); ok {
+			logger.Info("connecting to existing local mote server for live SSE sync", "url", existingURL, "data_dir", cfg.DataDir)
+			return existingURL, existingURL + "/api/v1/events", func() {
+				cancelSrv()
+				stack.close()
+			}, nil
+		}
 		logger.Warn("configured addr unavailable, falling back to ephemeral loopback port",
 			"addr", cfg.Addr,
 			"error", listenErr,
@@ -177,6 +188,12 @@ func attachOrServeStack(
 		if listenErr != nil {
 			return "", "", nil, listenErr
 		}
+	}
+
+	// 2. Start embedded local Go HTTP/SSE/MCP server in background (writes <data_dir>/server.json for CLI/MCP)
+	// and start this process's single Sync Folder background loop (never duplicated when attaching to an existing server).
+	if stack.syncMgr != nil {
+		stack.syncMgr.Start(srvCtx)
 	}
 
 	baseURL = desktop.BaseURLForAddr(ln.Addr().String())
@@ -190,11 +207,15 @@ func attachOrServeStack(
 
 	// Wait briefly until server.json is visible on disk so immediate CLI calls discover this workspace cleanly.
 	deadline := time.Now().Add(500 * time.Millisecond)
+	waitStep := 250 * time.Microsecond
 	for time.Now().Before(deadline) {
 		if _, readErr := config.ReadServerInfo(cfg.DataDir); readErr == nil {
 			break
 		}
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(waitStep)
+		if waitStep < 2*time.Millisecond {
+			waitStep *= 2
+		}
 	}
 
 	return baseURL, "", func() {

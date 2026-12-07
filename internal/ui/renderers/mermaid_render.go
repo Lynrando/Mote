@@ -85,10 +85,11 @@ func (r *Renderer) RenderMermaid(c *ui.Context, source string, maxWidth float32,
 		hovered := card.Hovered()
 
 		card.Children(func() {
-			// Centered direct GPU vector surface (zero offscreen FBO corruption).
+			// Centered cached GPU vector surface (scene-diffed retained layer; outside hover button so hover never invalidates).
 			ui.Row(c).Justify(ui.Center).Children(func() {
 				ui.Box(c).
 					Size(displayW, displayH).
+					Cache().
 					Draw(func(p *ui.Painter, rect ui.Rect) {
 						paintDirectMermaid(p, rect, dark, layout)
 					})
@@ -227,6 +228,7 @@ func (r *Renderer) renderMermaidLightboxIfOwner(c *ui.Context, cardID uint64, fa
 							scrollEl.Children(func() {
 								ui.Box(c).
 									Size(viewW, viewH).
+									Cache().
 									Draw(func(p *ui.Painter, rect ui.Rect) {
 										paintDirectMermaid(p, rect, dark, layout)
 									})
@@ -388,8 +390,7 @@ func paintLayeredGraph(p *ui.Painter, layout *MermaidLayout, ox, oy float32, mp 
 		}
 		p.Fill(pill, mp.labelBg, el.LabelH/2)
 		p.Stroke(pill, mp.labelBorder, el.LabelH/2, 0.8)
-		lines := strings.Split(el.Edge.Label, "\n")
-		drawCenteredLines(p, lines, pill, edgeFont, 2, mp.mutedText)
+		drawCenteredText(p, el.Edge.Label, pill, edgeFont, 2, mp.mutedText)
 	}
 }
 
@@ -717,11 +718,12 @@ func paintSequenceDiagram(p *ui.Painter, layout *MermaidLayout, ox, oy float32, 
 
 		// Corner pentagon/badge tag for block kind (loop/alt/opt)
 		tagText := strings.ToUpper(blk.Block.Kind)
-		tagW := max(42, measureSingleLineWidth(tagText, tagFont)+16)
+		tagW := max(42, measureSingleLineWidthCached(tagText, tagFont)+16)
 		tagRect := ui.Rect{X: bx, Y: by, W: tagW, H: 20}
 		p.FillRadii(tagRect, [4]float32{6, 0, 6, 0}, mp.blockTagBg)
 		p.Stroke(tagRect, mp.blockBorder, 0, 0.8)
-		drawCenteredLines(p, []string{tagText}, tagRect, tagFont, 0, mp.mutedText)
+		tagSingle := [1]string{tagText}
+		drawCenteredLines(p, tagSingle[:], tagRect, tagFont, 0, mp.mutedText)
 
 		if blk.Block.Label != "" {
 			drawLeftText(p, "["+blk.Block.Label+"]", bx+tagW+8, by+14, noteFont, mp.mutedText)
@@ -811,12 +813,11 @@ func paintSequenceDiagram(p *ui.Painter, layout *MermaidLayout, ox, oy float32, 
 		paintEdgeMarker(p, [2]float32{toX, msgY}, dir, it.Item.EndMarker, mp.edgeColor, mp.canvasBg)
 
 		if it.Item.Label != "" {
-			lines := strings.Split(it.Item.Label, "\n")
 			midX := (fromX + toX) / 2
-			_, lw, lh := measureMultilineText(it.Item.Label, msgFont, 2)
+			lw, lh := measureMultilineSizeCached(it.Item.Label, msgFont, 2)
 			labelRect := ui.Rect{X: midX - lw/2 - 6, Y: msgY - lh - 6, W: lw + 12, H: lh + 4}
 			p.Fill(labelRect, design.Alpha(mp.canvasBg, 0.88), 3)
-			drawCenteredLines(p, lines, labelRect, msgFont, 2, mp.nodeText)
+			drawCenteredText(p, it.Item.Label, labelRect, msgFont, 2, mp.nodeText)
 		}
 	}
 }
@@ -835,27 +836,174 @@ func paintSeqParticipant(p *ui.Painter, part *SequenceParticipant, cx, topY, w, 
 		p.Line(cx-9, headY+headR+4, cx+9, headY+headR+4, 1.3, mp.accentStroke)
 		p.StrokePolyline([][2]float32{{cx - 7, headY + headR + 19}, {cx, headY + headR + 11}, {cx + 7, headY + headR + 19}}, 1.3, mp.accentStroke)
 		lblRect := ui.Rect{X: r.X, Y: topY + 34, W: w, H: h - 34}
-		drawCenteredLines(p, strings.Split(part.Label, "\n"), lblRect, font, 2, mp.nodeText)
+		drawCenteredText(p, part.Label, lblRect, font, 2, mp.nodeText)
 		return
 	}
 	p.Fill(r, mp.nodeBg, 8)
 	p.Stroke(r, mp.accentStroke, 8, 1.25)
-	drawCenteredLines(p, strings.Split(part.Label, "\n"), r, font, 2, mp.nodeText)
+	drawCenteredText(p, part.Label, r, font, 2, mp.nodeText)
 }
 
-// --- Crisp Live GPU TextLayout Helpers (with CJK fallback & zero offscreen FBO corruption) ---
+// --- Crisp Live GPU TextLayout Helpers (bounded LRU shaped-text cache; color applied at paint time) ---
+
+const (
+	defaultShapedTextCacheCap = 512
+	maxCachedShapedTextBytes  = 4096
+)
+
+type shapedTextKey struct {
+	text           string
+	family         string
+	sizeBits       uint32
+	weight         int
+	italic         bool
+	features       string
+	lang           string
+	lineHeightBits uint32
+	thicken        bool
+	antialiased    bool
+	maxWidthBucket int32 // quantized to 0.5pt increments; 0 = unwrapped
+}
+
+type cachedShapedText struct {
+	layout   *ui.TextLayout
+	width    float32
+	height   float32
+	baseline float32 // >0 when lines[0].Baseline was reported
+}
+
+var (
+	sharedShapedTextCache = newLRUCache[shapedTextKey, cachedShapedText](defaultShapedTextCacheCap)
+	sharedLineWidthCache  = newLRUCache[shapedTextKey, float32](defaultShapedTextCacheCap)
+)
+
+func float32KeyBits(v float32) uint32 {
+	if v == 0 {
+		return 0
+	}
+	return math.Float32bits(v)
+}
+
+func makeShapedTextKey(s string, font ui.Font, widthBucket int32) shapedTextKey {
+	return shapedTextKey{
+		text:           s,
+		family:         font.Family,
+		sizeBits:       float32KeyBits(font.Size),
+		weight:         font.Weight,
+		italic:         font.Italic,
+		features:       font.Features,
+		lang:           font.Lang,
+		lineHeightBits: float32KeyBits(font.LineHeight),
+		thicken:        font.Thicken,
+		antialiased:    font.Antialiased,
+		maxWidthBucket: widthBucket,
+	}
+}
+
+func shapeTextEntry(s string, font ui.Font, width float32) cachedShapedText {
+	tl := ui.ShapeText(s, font, width)
+	ct := cachedShapedText{layout: tl}
+	if tl != nil {
+		ct.width, ct.height = tl.Size()
+		if lines := tl.Lines(); len(lines) > 0 && lines[0].Baseline > 0 {
+			ct.baseline = lines[0].Baseline
+		}
+	}
+	return ct
+}
+
+// shapeTextCached returns a cached *ui.TextLayout and precomputed size/baseline.
+// Theme foreground colors are applied at paint time by Painter.TextLayout, so
+// Light and Dark themes share cached layouts safely.
+func shapeTextCached(s string, font ui.Font, maxWidth float32) cachedShapedText {
+	if len(s) > maxCachedShapedTextBytes {
+		return shapeTextEntry(s, font, maxWidth)
+	}
+	var bucket int32
+	shapeW := float32(0)
+	if maxWidth > 0 {
+		bucket = quantizeHalf(maxWidth)
+		shapeW = float32(bucket) * 0.5
+	}
+	key := makeShapedTextKey(s, font, bucket)
+	ct, _ := sharedShapedTextCache.GetOrInsert(key, func() cachedShapedText {
+		return shapeTextEntry(s, font, shapeW)
+	})
+	return ct
+}
+
+func measureSingleLineWidthCached(s string, font ui.Font) float32 {
+	if s == "" {
+		return 0
+	}
+	if len(s) > maxCachedShapedTextBytes {
+		return measureSingleLineWidth(s, font)
+	}
+	key := makeShapedTextKey(s, font, 0)
+	w, _ := sharedLineWidthCache.GetOrInsert(key, func() float32 {
+		return measureSingleLineWidth(s, font)
+	})
+	return w
+}
+
+func measureMultilineSizeCached(text string, font ui.Font, lineGap float32) (w, h float32) {
+	if text == "" {
+		return 0, 0
+	}
+	m := font.Metrics()
+	lineH := m.Ascent + m.Descent
+	if lineH <= 0 {
+		lineH = font.Size * 1.28
+	}
+	rest := text
+	first := true
+	for {
+		var ln string
+		idx := strings.IndexByte(rest, '\n')
+		if idx < 0 {
+			ln = strings.TrimSpace(rest)
+		} else {
+			ln = strings.TrimSpace(rest[:idx])
+		}
+		if lw := measureSingleLineWidthCached(ln, font); lw > w {
+			w = lw
+		}
+		if !first {
+			h += lineGap
+		}
+		h += lineH
+		first = false
+		if idx < 0 {
+			break
+		}
+		rest = rest[idx+1:]
+	}
+	return w, h
+}
+
+func drawCenteredText(p *ui.Painter, s string, box ui.Rect, font ui.Font, lineGap float32, c ui.Color) {
+	if s == "" {
+		return
+	}
+	if strings.IndexByte(s, '\n') < 0 {
+		single := [1]string{s}
+		drawCenteredLines(p, single[:], box, font, lineGap, c)
+		return
+	}
+	drawCenteredLines(p, strings.Split(s, "\n"), box, font, lineGap, c)
+}
 
 func drawLeftText(p *ui.Painter, s string, x, baselineY float32, font ui.Font, c ui.Color) {
 	if s == "" {
 		return
 	}
-	tl := ui.ShapeText(s, font, 0)
-	if tl != nil {
+	ct := shapeTextCached(s, font, 0)
+	if ct.layout != nil {
 		baseOff := font.Size * 0.8
-		if lines := tl.Lines(); len(lines) > 0 && lines[0].Baseline > 0 {
-			baseOff = lines[0].Baseline
+		if ct.baseline > 0 {
+			baseOff = ct.baseline
 		}
-		p.TextLayout(tl, x, baselineY-baseOff, c)
+		p.TextLayout(ct.layout, x, baselineY-baseOff, c)
 		return
 	}
 	p.Text(x, baselineY-font.Size*0.8, s, font.Size, c)
@@ -875,11 +1023,10 @@ func drawCenteredLines(p *ui.Painter, lines []string, box ui.Rect, font ui.Font,
 
 	for _, ln := range lines {
 		if ln != "" {
-			tl := ui.ShapeText(ln, font, 0)
-			if tl != nil {
-				lw, _ := tl.Size()
-				lx := box.X + (box.W-lw)/2
-				p.TextLayout(tl, lx, curTop, c)
+			ct := shapeTextCached(ln, font, 0)
+			if ct.layout != nil {
+				lx := box.X + (box.W-ct.width)/2
+				p.TextLayout(ct.layout, lx, curTop, c)
 			} else {
 				p.Text(box.X, curTop, ln, font.Size, c)
 			}
@@ -901,8 +1048,8 @@ func drawLeftLines(p *ui.Painter, lines []string, box ui.Rect, font ui.Font, lin
 
 	for _, ln := range lines {
 		if ln != "" {
-			if tl := ui.ShapeText(ln, font, 0); tl != nil {
-				p.TextLayout(tl, box.X, curTop, c)
+			if ct := shapeTextCached(ln, font, 0); ct.layout != nil {
+				p.TextLayout(ct.layout, box.X, curTop, c)
 			} else {
 				p.Text(box.X, curTop, ln, font.Size, c)
 			}

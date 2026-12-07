@@ -38,15 +38,13 @@ func (ws *workspaceSnapshot) resolveCommentNoteRef(noteRef string) (*model.Note,
 	if trimmed == "" {
 		return nil, &BadRequestError{Message: "note reference is required"}
 	}
-	// 1. Exact UUID match first.
-	for _, n := range ws.notes {
-		if n.ID == trimmed {
-			if n.DeletedAt != nil {
-				return nil, fmt.Errorf("%w: note %q is in trash", ErrNotFound, noteRef)
-			}
-			cp := n
-			return &cp, nil
+	// 1. Exact UUID match first (O(1)).
+	if n, ok := ws.noteByID[trimmed]; ok {
+		if n.DeletedAt != nil {
+			return nil, fmt.Errorf("%w: note %q is in trash", ErrNotFound, noteRef)
 		}
+		cp := n
+		return &cp, nil
 	}
 	// 2. Exact case-insensitive Title match across active notes/records.
 	var titleMatches []model.Note
@@ -135,56 +133,189 @@ func resolveCommentMessageRef(msgs []model.CommentMessage, ref string) (*model.C
 	return nil, fmt.Errorf("%w: comment message %q", ErrNotFound, ref)
 }
 
-func uniquePrefixForID(id string, allIDs []string) string {
-	for _, length := range []int{8, 18, 23, len(id)} {
-		if length >= len(id) {
-			return id
-		}
-		prefix := strings.ToLower(id[:length])
-		matches := 0
-		for _, other := range allIDs {
-			if strings.HasPrefix(strings.ToLower(other), prefix) {
-				matches++
-				if matches > 1 {
-					break
-				}
-			}
-		}
-		if matches <= 1 {
-			return id[:length]
-		}
+func (s *Service) resolveCommentNoteID(ctx context.Context, noteRef string) (string, error) {
+	trimmed := strings.TrimSpace(noteRef)
+	if trimmed == "" {
+		return "", &BadRequestError{Message: "note reference is required"}
 	}
-	return id
+	// Fast path: direct single-row lookup by exact UUID skips loading the workspace metadata snapshot.
+	if exact, err := s.store.GetNote(ctx, trimmed); err != nil {
+		return "", err
+	} else if exact != nil {
+		if exact.DeletedAt != nil {
+			return "", fmt.Errorf("%w: note %q is in trash", ErrNotFound, noteRef)
+		}
+		return exact.ID, nil
+	}
+	ws, err := s.loadWorkspaceMetadata(ctx)
+	if err != nil {
+		return "", err
+	}
+	note, err := ws.resolveCommentNoteRef(trimmed)
+	if err != nil {
+		return "", err
+	}
+	return note.ID, nil
+}
+
+func (s *Service) resolveCommentThreadFast(ctx context.Context, threadRef string) (*model.CommentThread, error) {
+	trimmed := strings.TrimSpace(threadRef)
+	if trimmed == "" {
+		return nil, &BadRequestError{Message: "comment thread id is required"}
+	}
+	if exact, err := s.store.GetCommentThread(ctx, trimmed); err != nil {
+		return nil, err
+	} else if exact != nil && exact.DeletedAt == nil {
+		return exact, nil
+	}
+	threads, err := s.store.ListCommentThreads(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	return resolveCommentThreadRef(threads, trimmed)
+}
+
+func (s *Service) resolveCommentMessageFast(ctx context.Context, messageRef string) (*model.CommentMessage, error) {
+	trimmed := strings.TrimSpace(messageRef)
+	if trimmed == "" {
+		return nil, &BadRequestError{Message: "comment message id is required"}
+	}
+	if exact, err := s.store.GetCommentMessage(ctx, trimmed); err != nil {
+		return nil, err
+	} else if exact != nil && exact.DeletedAt == nil {
+		return exact, nil
+	}
+	msgs, err := s.store.ListCommentMessages(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	return resolveCommentMessageRef(msgs, trimmed)
 }
 
 func (s *Service) enrichCommentShortIDs(ctx context.Context, threads []model.CommentThread) {
 	if len(threads) == 0 {
 		return
 	}
-	allThreads, _ := s.store.ListCommentThreads(ctx, false)
-	allMsgs, _ := s.store.ListCommentMessages(ctx, false)
-
-	threadIDs := make([]string, 0, max(len(allThreads), len(threads)))
-	for _, t := range allThreads {
-		if t.DeletedAt == nil {
-			threadIDs = append(threadIDs, t.ID)
+	var threadIDs, msgIDs []string
+	if idLister, ok := s.store.(commentIDLister); ok {
+		threadIDs, msgIDs, _ = idLister.ListAllCommentIDs(ctx)
+	} else {
+		allThreads, _ := s.store.ListCommentThreads(ctx, false)
+		allMsgs, _ := s.store.ListCommentMessages(ctx, false)
+		threadIDs = make([]string, 0, max(len(allThreads), len(threads)))
+		for _, t := range allThreads {
+			if t.DeletedAt == nil {
+				threadIDs = append(threadIDs, t.ID)
+			}
+		}
+		msgIDs = make([]string, 0, len(allMsgs))
+		for _, m := range allMsgs {
+			if m.DeletedAt == nil {
+				msgIDs = append(msgIDs, m.ID)
+			}
 		}
 	}
-	msgIDs := make([]string, 0, len(allMsgs))
-	for _, m := range allMsgs {
-		if m.DeletedAt == nil {
-			msgIDs = append(msgIDs, m.ID)
-		}
-	}
 
-	combinedIDs := make([]string, 0, len(threadIDs)+len(msgIDs))
-	combinedIDs = append(combinedIDs, threadIDs...)
-	combinedIDs = append(combinedIDs, msgIDs...)
-
+	totalTargets := len(threads)
 	for i := range threads {
-		threads[i].ShortID = uniquePrefixForID(threads[i].ID, combinedIDs)
+		totalTargets += len(threads[i].Messages)
+	}
+	totalIDs := len(threadIDs) + len(msgIDs)
+
+	if totalTargets <= 4 {
+		pickSingle := func(id string) string {
+			if len(id) <= 8 {
+				return id
+			}
+			var c8, c18, c23 int
+			has18 := len(id) > 18
+			has23 := len(id) > 23
+			p8 := strings.ToLower(id[:8])
+			var p18, p23 string
+			if has18 {
+				p18 = strings.ToLower(id[:18])
+			}
+			if has23 {
+				p23 = strings.ToLower(id[:23])
+			}
+			scan := func(list []string) bool {
+				for _, other := range list {
+					if len(other) < 8 || !strings.EqualFold(other[:8], p8) {
+						continue
+					}
+					c8++
+					if has18 && len(other) >= 18 && strings.EqualFold(other[:18], p18) {
+						c18++
+						if has23 && len(other) >= 23 && strings.EqualFold(other[:23], p23) {
+							c23++
+							if c23 > 1 {
+								return true
+							}
+						}
+					}
+				}
+				return false
+			}
+			if scan(threadIDs) || scan(msgIDs) {
+				return id
+			}
+			if c8 <= 1 {
+				return id[:8]
+			}
+			if has18 && c18 <= 1 {
+				return id[:18]
+			}
+			if has23 && c23 <= 1 {
+				return id[:23]
+			}
+			return id
+		}
+		for i := range threads {
+			threads[i].ShortID = pickSingle(threads[i].ID)
+			for j := range threads[i].Messages {
+				threads[i].Messages[j].ShortID = pickSingle(threads[i].Messages[j].ID)
+			}
+		}
+		return
+	}
+
+	prefix8 := make(map[string]int, totalIDs)
+	prefix18 := make(map[string]int, totalIDs)
+	prefix23 := make(map[string]int, totalIDs)
+	addIDs := func(list []string) {
+		for _, id := range list {
+			low := strings.ToLower(id)
+			if len(low) >= 8 {
+				prefix8[low[:8]]++
+			}
+			if len(low) >= 18 {
+				prefix18[low[:18]]++
+			}
+			if len(low) >= 23 {
+				prefix23[low[:23]]++
+			}
+		}
+	}
+	addIDs(threadIDs)
+	addIDs(msgIDs)
+
+	pick := func(id string) string {
+		low := strings.ToLower(id)
+		if len(id) > 8 && len(low) > 8 && prefix8[low[:8]] <= 1 {
+			return id[:8]
+		}
+		if len(id) > 18 && len(low) > 18 && prefix18[low[:18]] <= 1 {
+			return id[:18]
+		}
+		if len(id) > 23 && len(low) > 23 && prefix23[low[:23]] <= 1 {
+			return id[:23]
+		}
+		return id
+	}
+	for i := range threads {
+		threads[i].ShortID = pick(threads[i].ID)
 		for j := range threads[i].Messages {
-			threads[i].Messages[j].ShortID = uniquePrefixForID(threads[i].Messages[j].ID, combinedIDs)
+			threads[i].Messages[j].ShortID = pick(threads[i].Messages[j].ID)
 		}
 	}
 }
@@ -223,16 +354,12 @@ func (s *Service) ListComments(ctx context.Context, noteRef string, status strin
 		return nil, &BadRequestError{Message: fmt.Sprintf("invalid comment status %q (expected open, resolved, or all)", status)}
 	}
 
-	ws, err := s.loadWorkspace(ctx)
-	if err != nil {
-		return nil, err
-	}
-	note, err := ws.resolveCommentNoteRef(noteRef)
+	noteID, err := s.resolveCommentNoteID(ctx, noteRef)
 	if err != nil {
 		return nil, err
 	}
 
-	allThreads, err := s.store.ListCommentThreadsByNote(ctx, note.ID, false)
+	allThreads, err := s.store.ListCommentThreadsByNote(ctx, noteID, false)
 	if err != nil {
 		return nil, err
 	}
@@ -262,11 +389,7 @@ func (s *Service) ListComments(ctx context.Context, noteRef string, status strin
 
 // GetCommentThread returns a single comment thread (with ordered active messages) by UUID or unique short prefix.
 func (s *Service) GetCommentThread(ctx context.Context, threadRef string) (*model.CommentThread, error) {
-	threads, err := s.store.ListCommentThreads(ctx, false)
-	if err != nil {
-		return nil, err
-	}
-	found, err := resolveCommentThreadRef(threads, threadRef)
+	found, err := s.resolveCommentThreadFast(ctx, threadRef)
 	if err != nil {
 		return nil, err
 	}
@@ -281,11 +404,7 @@ func (s *Service) CreateCommentThread(ctx context.Context, in CreateCommentInput
 	if body == "" {
 		return nil, &BadRequestError{Message: "comment body is required"}
 	}
-	ws, err := s.loadWorkspace(ctx)
-	if err != nil {
-		return nil, err
-	}
-	note, err := ws.resolveCommentNoteRef(in.NoteID)
+	noteID, err := s.resolveCommentNoteID(ctx, in.NoteID)
 	if err != nil {
 		return nil, err
 	}
@@ -334,12 +453,12 @@ func (s *Service) CreateCommentThread(ctx context.Context, in CreateCommentInput
 	)
 
 	if err := s.store.WithTx(ctx, func(tx db.Tx) error {
-		curNote, err := tx.GetNote(ctx, note.ID)
+		curNote, err := tx.GetNote(ctx, noteID)
 		if err != nil {
 			return err
 		}
 		if curNote == nil || curNote.DeletedAt != nil {
-			return fmt.Errorf("%w: note %q", ErrNotFound, note.ID)
+			return fmt.Errorf("%w: note %q", ErrNotFound, noteID)
 		}
 
 		if quote != "" {
@@ -404,9 +523,9 @@ func (s *Service) CreateCommentThread(ctx context.Context, in CreateCommentInput
 	}
 
 	if noteMutated {
-		s.publish("note", note.ID, "upsert")
+		s.publish("note", noteID, "upsert")
 	}
-	s.publish("comment", note.ID, "upsert")
+	s.publish("comment", noteID, "upsert")
 	return s.enrichSingleThreadShortIDs(ctx, created), nil
 }
 
@@ -421,11 +540,7 @@ func (s *Service) ReplyCommentThread(ctx context.Context, threadRef string, auth
 		cleanAuthor = "You"
 	}
 
-	threads, err := s.store.ListCommentThreads(ctx, false)
-	if err != nil {
-		return nil, err
-	}
-	target, err := resolveCommentThreadRef(threads, threadRef)
+	target, err := s.resolveCommentThreadFast(ctx, threadRef)
 	if err != nil {
 		return nil, err
 	}
@@ -480,11 +595,7 @@ func (s *Service) EditCommentMessage(ctx context.Context, messageRef string, bod
 		return nil, &BadRequestError{Message: "comment body is required"}
 	}
 
-	msgs, err := s.store.ListCommentMessages(ctx, false)
-	if err != nil {
-		return nil, err
-	}
-	targetMsg, err := resolveCommentMessageRef(msgs, messageRef)
+	targetMsg, err := s.resolveCommentMessageFast(ctx, messageRef)
 	if err != nil {
 		return nil, err
 	}
@@ -532,11 +643,7 @@ func (s *Service) EditCommentMessage(ctx context.Context, messageRef string, bod
 
 // ResolveCommentThread resolves (resolved=true) or reopens (resolved=false) a comment thread.
 func (s *Service) ResolveCommentThread(ctx context.Context, threadRef string, resolved bool, actor string) (*model.CommentThread, error) {
-	threads, err := s.store.ListCommentThreads(ctx, false)
-	if err != nil {
-		return nil, err
-	}
-	target, err := resolveCommentThreadRef(threads, threadRef)
+	target, err := s.resolveCommentThreadFast(ctx, threadRef)
 	if err != nil {
 		return nil, err
 	}
@@ -587,50 +694,70 @@ func (s *Service) DeleteComment(ctx context.Context, ref string) (*DeleteComment
 		return nil, &BadRequestError{Message: "comment thread or message id is required"}
 	}
 
-	threads, err := s.store.ListCommentThreads(ctx, false)
-	if err != nil {
-		return nil, err
-	}
-	msgs, err := s.store.ListCommentMessages(ctx, false)
-	if err != nil {
-		return nil, err
+	var (
+		matchedThread *model.CommentThread
+		matchedMsg    *model.CommentMessage
+	)
+	// Fast path: full UUID lookups avoid scanning all comment threads and message bodies.
+	if len(trimmed) >= 32 {
+		if th, err := s.store.GetCommentThread(ctx, trimmed); err != nil {
+			return nil, err
+		} else if th != nil && th.DeletedAt == nil {
+			matchedThread = th
+		} else if m, err := s.store.GetCommentMessage(ctx, trimmed); err != nil {
+			return nil, err
+		} else if m != nil && m.DeletedAt == nil {
+			matchedMsg = m
+		}
 	}
 
-	matchedThread, threadErr := resolveCommentThreadRef(threads, trimmed)
-	if threadErr != nil && !isNotFoundErr(threadErr) {
-		return nil, threadErr
-	}
-	matchedMsg, msgErr := resolveCommentMessageRef(msgs, trimmed)
-	if msgErr != nil && !isNotFoundErr(msgErr) {
-		// If trimmed uniquely matched a single thread and every prefix-matching message belongs to that
-		// exact thread, deleting the thread unambiguously deletes the whole thread.
-		if matchedThread != nil {
-			allInSameThread := true
-			lower := strings.ToLower(trimmed)
-			for _, m := range msgs {
-				if m.DeletedAt == nil && strings.HasPrefix(strings.ToLower(m.ID), lower) && m.ThreadID != matchedThread.ID {
-					allInSameThread = false
-					break
+	if matchedThread == nil && matchedMsg == nil {
+		threads, err := s.store.ListCommentThreads(ctx, false)
+		if err != nil {
+			return nil, err
+		}
+		msgs, err := s.store.ListCommentMessages(ctx, false)
+		if err != nil {
+			return nil, err
+		}
+
+		var threadErr, msgErr error
+		matchedThread, threadErr = resolveCommentThreadRef(threads, trimmed)
+		if threadErr != nil && !isNotFoundErr(threadErr) {
+			return nil, threadErr
+		}
+		matchedMsg, msgErr = resolveCommentMessageRef(msgs, trimmed)
+		if msgErr != nil && !isNotFoundErr(msgErr) {
+			// If trimmed uniquely matched a single thread and every prefix-matching message belongs to that
+			// exact thread, deleting the thread unambiguously deletes the whole thread.
+			if matchedThread != nil {
+				allInSameThread := true
+				lower := strings.ToLower(trimmed)
+				for _, m := range msgs {
+					if m.DeletedAt == nil && strings.HasPrefix(strings.ToLower(m.ID), lower) && m.ThreadID != matchedThread.ID {
+						allInSameThread = false
+						break
+					}
 				}
-			}
-			if !allInSameThread {
+				if !allInSameThread {
+					return nil, msgErr
+				}
+				matchedMsg = nil
+			} else {
 				return nil, msgErr
 			}
-			matchedMsg = nil
-		} else {
-			return nil, msgErr
 		}
-	}
 
-	if matchedThread != nil && matchedMsg != nil && matchedThread.ID != trimmed && matchedMsg.ID != trimmed {
-		if matchedMsg.ThreadID == matchedThread.ID {
-			matchedMsg = nil
-		} else {
-			return nil, fmt.Errorf("%w: identifier %q matches both a comment thread and message", ErrAmbiguousID, ref)
+		if matchedThread != nil && matchedMsg != nil && matchedThread.ID != trimmed && matchedMsg.ID != trimmed {
+			if matchedMsg.ThreadID == matchedThread.ID {
+				matchedMsg = nil
+			} else {
+				return nil, fmt.Errorf("%w: identifier %q matches both a comment thread and message", ErrAmbiguousID, ref)
+			}
 		}
-	}
-	if matchedThread == nil && matchedMsg == nil {
-		return nil, fmt.Errorf("%w: comment %q", ErrNotFound, ref)
+		if matchedThread == nil && matchedMsg == nil {
+			return nil, fmt.Errorf("%w: comment %q", ErrNotFound, ref)
+		}
 	}
 
 	nowMs := s.nowMs()
@@ -875,8 +1002,26 @@ func findPMNodeByBlockID(node any, blockID string) map[string]any {
 // scoped strictly to restrictBlockID) whenever their quoted text still appears in the target subtree.
 // Quoted text that was removed is left unanchored so reconcileDocumentCommentsTx auto-deletes the thread.
 func reanchorInlineCommentsForMarkdownDoc(ctx context.Context, tx db.Tx, noteID string, prevDocJSON, nextDocJSON []byte, restrictBlockID string) []byte {
-	threads, err := tx.ListCommentThreadsByNote(ctx, noteID, false)
+	var (
+		threads []model.CommentThread
+		err     error
+	)
+	if hl, ok := tx.(commentTxHeaderLister); ok {
+		threads, err = hl.ListCommentThreadHeadersByNote(ctx, noteID, false)
+	} else {
+		threads, err = tx.ListCommentThreadsByNote(ctx, noteID, false)
+	}
 	if err != nil || len(threads) == 0 {
+		return nextDocJSON
+	}
+	hasInline := false
+	for _, th := range threads {
+		if th.DeletedAt == nil && th.Scope == model.CommentScopeInline {
+			hasInline = true
+			break
+		}
+	}
+	if !hasInline {
 		return nextDocJSON
 	}
 	prevQuotes, _ := extractDocCommentAnchors(prevDocJSON)
@@ -934,16 +1079,55 @@ func reanchorInlineCommentsForMarkdownDoc(ctx context.Context, tx db.Tx, noteID 
 //     auto-deleted thread and only the messages soft-deleted alongside it (never reviving manually
 //     deleted threads or previously deleted replies).
 func reconcileDocumentCommentsTx(ctx context.Context, tx db.Tx, noteID string, prevDocJSON, nextDocJSON []byte, nowMs int64) (commentReconcileResult, error) {
-	var res commentReconcileResult
-	threads, err := tx.ListCommentThreadsByNote(ctx, noteID, true)
+	var (
+		res         commentReconcileResult
+		threads     []model.CommentThread
+		err         error
+		headersOnly bool
+	)
+	hl, hasHL := tx.(commentTxHeaderLister)
+	if hasHL {
+		threads, err = hl.ListCommentThreadHeadersByNote(ctx, noteID, true)
+		headersOnly = true
+	} else {
+		threads, err = tx.ListCommentThreadsByNote(ctx, noteID, true)
+	}
 	if err != nil || len(threads) == 0 {
 		return res, err
+	}
+	needsReconcile := false
+	for _, th := range threads {
+		if th.Scope == model.CommentScopePage {
+			continue
+		}
+		if th.DeletedAt == nil {
+			needsReconcile = true
+			break
+		}
+		if _, wasAnchorDeleted := decodeAnchorDeletedResolvedBy(th.ResolvedBy); wasAnchorDeleted {
+			needsReconcile = true
+			break
+		}
+	}
+	if !needsReconcile {
+		return res, nil
 	}
 	prevQuotes, prevBlocks := extractDocCommentAnchors(prevDocJSON)
 	nextQuotes, nextBlocks := extractDocCommentAnchors(nextDocJSON)
 
+	loadMessages := func(th model.CommentThread) ([]model.CommentMessage, error) {
+		if !headersOnly {
+			return th.Messages, nil
+		}
+		return hl.ListCommentMessagesByThread(ctx, th.ID, true)
+	}
+
 	softDeleteByAnchor := func(th model.CommentThread) error {
-		for _, m := range th.Messages {
+		msgs, err := loadMessages(th)
+		if err != nil {
+			return err
+		}
+		for _, m := range msgs {
 			if m.DeletedAt != nil {
 				continue
 			}
@@ -1016,7 +1200,11 @@ func reconcileDocumentCommentsTx(ctx context.Context, tx db.Tx, noteID string, p
 			continue
 		}
 		threadDelAt := *th.DeletedAt
-		for _, m := range th.Messages {
+		msgs, err := loadMessages(th)
+		if err != nil {
+			return res, err
+		}
+		for _, m := range msgs {
 			if m.DeletedAt != nil && *m.DeletedAt == threadDelAt {
 				m.DeletedAt = nil
 				m.UpdatedAt = nowMs

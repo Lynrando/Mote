@@ -121,7 +121,10 @@ func (s *Service) CreateWhiteboard(ctx context.Context, in CreateWhiteboardInput
 		thumbSVG = s.renderSceneThumbnailSVG(ctx, sceneJSON)
 	}
 
-	var folderID *string
+	var (
+		folderID *string
+		ws       *workspaceSnapshot
+	)
 	folderRef := ""
 	if in.FolderID != nil && strings.TrimSpace(*in.FolderID) != "" {
 		folderRef = strings.TrimSpace(*in.FolderID)
@@ -129,9 +132,10 @@ func (s *Service) CreateWhiteboard(ctx context.Context, in CreateWhiteboardInput
 		folderRef = strings.TrimSpace(in.Folder)
 	}
 	if folderRef != "" {
-		ws, err := s.loadWorkspace(ctx)
-		if err != nil {
-			return nil, err
+		var wsErr error
+		ws, wsErr = s.loadWorkspaceMetadata(ctx)
+		if wsErr != nil {
+			return nil, wsErr
 		}
 		f, err := ws.resolveFolderRef(folderRef, false)
 		if err != nil {
@@ -176,8 +180,12 @@ func (s *Service) CreateWhiteboard(ctx context.Context, in CreateWhiteboardInput
 		return nil, err
 	}
 
-	if ws, wsErr := s.loadWorkspaceMetadata(ctx); wsErr == nil {
+	if ws != nil {
 		ws.hydrateWhiteboardVisibility(&wb)
+	} else if wb.FolderID != nil {
+		if loaded, wsErr := s.loadWorkspaceMetadata(ctx); wsErr == nil {
+			loaded.hydrateWhiteboardVisibility(&wb)
+		}
 	}
 	s.publish("whiteboard", wb.ID, "upsert")
 	return &wb, nil
@@ -234,6 +242,7 @@ func (s *Service) UpdateWhiteboard(ctx context.Context, idOrPrefix string, in Up
 		updated.ThumbnailSVG = s.renderSceneThumbnailSVG(ctx, updated.SceneJSON)
 	}
 
+	var ws *workspaceSnapshot
 	if in.HasFolderID || in.FolderID != nil || in.Folder != nil {
 		var rawRef string
 		switch {
@@ -250,9 +259,10 @@ func (s *Service) UpdateWhiteboard(ctx context.Context, idOrPrefix string, in Up
 		if rawRef == "" {
 			updated.FolderID = nil
 		} else {
-			ws, err := s.loadWorkspace(ctx)
-			if err != nil {
-				return nil, err
+			var wsErr error
+			ws, wsErr = s.loadWorkspaceMetadata(ctx)
+			if wsErr != nil {
+				return nil, wsErr
 			}
 			f, err := ws.resolveFolderRef(rawRef, false)
 			if err != nil {
@@ -272,8 +282,15 @@ func (s *Service) UpdateWhiteboard(ctx context.Context, idOrPrefix string, in Up
 		return nil, err
 	}
 
-	if ws, wsErr := s.loadWorkspaceMetadata(ctx); wsErr == nil {
+	if ws != nil {
 		ws.hydrateWhiteboardVisibility(&updated)
+	} else if updated.FolderID != nil {
+		if loaded, wsErr := s.loadWorkspaceMetadata(ctx); wsErr == nil {
+			loaded.hydrateWhiteboardVisibility(&updated)
+		}
+	} else {
+		updated.Hidden = updated.HiddenAt != nil
+		updated.EffectiveHidden = updated.Hidden
 	}
 	s.publish("whiteboard", updated.ID, "upsert")
 	return &updated, nil
@@ -323,10 +340,12 @@ func (s *Service) RestoreWhiteboard(ctx context.Context, idOrPrefix string) (*mo
 	nowMs := s.nowMs()
 	updated := *existing
 	updated.DeletedAt = nil
+	var ws *workspaceSnapshot
 	if updated.FolderID != nil {
-		ws, err := s.loadWorkspace(ctx)
-		if err != nil {
-			return nil, err
+		var wsErr error
+		ws, wsErr = s.loadWorkspaceMetadata(ctx)
+		if wsErr != nil {
+			return nil, wsErr
 		}
 		updated.FolderID = ws.resolveNoteFolder(updated.FolderID)
 	}
@@ -339,8 +358,11 @@ func (s *Service) RestoreWhiteboard(ctx context.Context, idOrPrefix string) (*mo
 		return nil, err
 	}
 
-	if ws, wsErr := s.loadWorkspaceMetadata(ctx); wsErr == nil {
+	if ws != nil {
 		ws.hydrateWhiteboardVisibility(&updated)
+	} else {
+		updated.Hidden = updated.HiddenAt != nil
+		updated.EffectiveHidden = updated.Hidden
 	}
 	s.publish("whiteboard", updated.ID, "upsert")
 	return &updated, nil
@@ -382,7 +404,7 @@ func (s *Service) AttachNoteToWhiteboard(ctx context.Context, boardIDOrPrefix st
 
 	cardW, cardH := noteCardDimensions(mode)
 
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -492,9 +514,7 @@ func (s *Service) AttachNoteToWhiteboard(ctx context.Context, boardIDOrPrefix st
 		return nil, err
 	}
 
-	if ws, wsErr := s.loadWorkspaceMetadata(ctx); wsErr == nil {
-		ws.hydrateWhiteboardVisibility(&updated)
-	}
+	ws.hydrateWhiteboardVisibility(&updated)
 	s.publish("whiteboard", updated.ID, "upsert")
 	return &updated, nil
 }
@@ -512,7 +532,7 @@ func (s *Service) DetachNoteFromWhiteboard(ctx context.Context, boardIDOrPrefix,
 	}
 
 	targetNoteID := ""
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}

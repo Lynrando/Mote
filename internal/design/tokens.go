@@ -449,8 +449,8 @@ func ApplyShadows(el ui.Element, specs []ShadowSpec) ui.Element {
 	return el
 }
 
-func dropShadow(a, y, blur, spread float32) ShadowSpec {
-	if theme.Dark() {
+func dropShadowFor(dark bool, a, y, blur, spread float32) ShadowSpec {
+	if dark {
 		a *= 3
 		if a > 0.6 {
 			a = 0.6
@@ -465,9 +465,128 @@ func dropShadow(a, y, blur, spread float32) ShadowSpec {
 	}
 }
 
+func sideShadowFor(dark bool, a, x, blur, spread float32) ShadowSpec {
+	d := dropShadowFor(dark, a, 0, blur, spread)
+	d.X = x
+	return d
+}
+
 func shadowLayer(c ui.Color, y, blur, spread float32) ShadowSpec {
 	return ShadowSpec{X: 0, Y: y, Blur: blur, Spread: spread, Color: c}
 }
+
+// Pre-allocated read-only shadow spec slices shared across frames to avoid
+// per-call slice allocations. Callers must treat returned slices as immutable.
+var (
+	shadowPlaneLight = []ShadowSpec{
+		dropShadowFor(false, 0.012, 0, 1, 0),
+		sideShadowFor(false, 0.014, -1, 6, 0),
+	}
+	shadowPlaneDark = []ShadowSpec{
+		dropShadowFor(true, 0.012, 0, 1, 0),
+		sideShadowFor(true, 0.014, -1, 6, 0),
+	}
+	shadowSmLight = []ShadowSpec{
+		dropShadowFor(false, 0.1, 1, 3, 0),
+		dropShadowFor(false, 0.1, 1, 2, -1),
+	}
+	shadowRestLight = []ShadowSpec{dropShadowFor(false, 0.05, 1, 2, 0)}
+	shadowRestDark  = []ShadowSpec{dropShadowFor(true, 0.05, 1, 2, 0)}
+	shadowFrameDark = []ShadowSpec{
+		ShadowRing(theme.RGBF(255, 255, 255, 0.12), 0.5),
+		shadowLayer(theme.RGBF(0, 0, 0, 0.4), 1, 2, 0),
+	}
+	shadowFrameLight = []ShadowSpec{
+		ShadowRing(theme.RGBF(0, 0, 0, 0.10), 0.5),
+		shadowLayer(theme.RGBF(0, 0, 0, 0.1), 1, 1, -1),
+		shadowLayer(theme.RGBF(0, 0, 0, 0.05), 1, 2, 0),
+	}
+	shadowSheetLight = []ShadowSpec{dropShadowFor(false, 0.035, 8, 22, -2)}
+	shadowSheetDark  = []ShadowSpec{dropShadowFor(true, 0.035, 8, 22, -2)}
+	shadowToastDark  = []ShadowSpec{
+		ShadowRing(theme.RGBF(255, 255, 255, 0.14), 0.5),
+		shadowLayer(theme.RGBF(0, 0, 0, 0.42), 4, 12, -2),
+		shadowLayer(theme.RGBF(0, 0, 0, 0.25), 1, 3, 0),
+	}
+	shadowToastLight = []ShadowSpec{
+		ShadowRing(theme.RGBF(0, 0, 0, 0.08), 0.5),
+		shadowLayer(theme.RGBF(0, 0, 0, 0.10), 4, 12, -2),
+		shadowLayer(theme.RGBF(0, 0, 0, 0.06), 1, 3, 0),
+	}
+	shadowPopoverDark = []ShadowSpec{
+		ShadowRing(theme.RGBF(255, 255, 255, 0.14), 0.5),
+		shadowLayer(theme.RGBF(0, 0, 0, 0.6), 12, 32, -8),
+	}
+	shadowPopoverLight = []ShadowSpec{
+		ShadowRing(theme.RGBF(0, 0, 0, 0.08), 0.5),
+		shadowLayer(theme.RGBF(0, 0, 0, 0.14), 8, 24, -6),
+		shadowLayer(theme.RGBF(0, 0, 0, 0.06), 2, 6, -2),
+	}
+	shadowDialogDark = []ShadowSpec{
+		ShadowRing(theme.RGBF(255, 255, 255, 0.14), 0.5),
+		shadowLayer(theme.RGBF(0, 0, 0, 0.6), 24, 48, -12),
+	}
+	shadowDialogLight = []ShadowSpec{
+		ShadowRing(theme.RGBF(0, 0, 0, 0.08), 0.5),
+		shadowLayer(theme.RGBF(0, 0, 0, 0.18), 24, 48, -12),
+		shadowLayer(theme.RGBF(0, 0, 0, 0.06), 4, 12, -4),
+	}
+	shadowIslandGlassDark = []ShadowSpec{
+		shadowLayer(theme.RGBF(0, 0, 0, 0.48), 10, 28, -10),
+	}
+	shadowIslandGlassLight = []ShadowSpec{
+		shadowLayer(theme.RGBF(15, 25, 45, 0.07), 0, 1, 0),
+		shadowLayer(theme.RGBF(15, 25, 45, 0.10), 8, 24, -10),
+	}
+	shadowGlassPillDark = []ShadowSpec{
+		shadowLayer(theme.RGBF(0, 0, 0, 0.34), 4, 14, -4),
+	}
+	shadowGlassPillLight = []ShadowSpec{
+		shadowLayer(theme.RGBF(15, 25, 45, 0.055), 0, 1, 0),
+		shadowLayer(theme.RGBF(15, 25, 45, 0.085), 4, 14, -4),
+	}
+	shadowCardRestMinDark = []ShadowSpec{
+		shadowLayer(theme.RGBF(0, 0, 0, 0.34), 1, 3, 0),
+	}
+	shadowCardRestMinLight = []ShadowSpec{
+		shadowLayer(theme.RGBF(24, 24, 27, 0.045), 1, 2, 0),
+	}
+	shadowCardRestGlassDark = []ShadowSpec{
+		shadowLayer(theme.RGBF(0, 0, 0, 0.44), 4, 14, -4),
+	}
+	shadowCardRestGlassLight = []ShadowSpec{
+		shadowLayer(theme.RGBF(15, 25, 45, 0.045), 1, 2, 0),
+		shadowLayer(theme.RGBF(15, 25, 45, 0.065), 6, 16, -4),
+	}
+	shadowCardHoverMinDark = []ShadowSpec{
+		ShadowRing(Alpha(theme.Hex(N0), 0.20), 1),
+		ShadowRing(Alpha(theme.Hex(N0), 0.05), 4),
+		shadowLayer(theme.RGBF(0, 0, 0, 0.48), 10, 26, -8),
+	}
+	shadowCardHoverMinLight = []ShadowSpec{
+		ShadowRing(Alpha(theme.Hex(0x18181b), 0.16), 1),
+		ShadowRing(Alpha(theme.Hex(0x18181b), 0.04), 4),
+		shadowLayer(theme.RGBF(0, 0, 0, 0.10), 10, 24, -8),
+	}
+	shadowCardHoverGlassDark = []ShadowSpec{
+		ShadowRing(Alpha(theme.Hex(0x409cff), 0.52), 1.5),
+		ShadowRing(Alpha(theme.Hex(0x409cff), 0.14), 4.5),
+		shadowLayer(theme.RGBF(0, 0, 0, 0.48), 14, 34, -8),
+	}
+	shadowCardHoverGlassLight = []ShadowSpec{
+		ShadowRing(Alpha(theme.Hex(0x007aff), 0.34), 1.5),
+		ShadowRing(Alpha(theme.Hex(0x007aff), 0.09), 4.5),
+		shadowLayer(theme.RGBF(15, 25, 45, 0.15), 14, 32, -8),
+	}
+	shadowStickyLight = []ShadowSpec{
+		sideShadowFor(false, 0.1, 1, 3, 0),
+		sideShadowFor(false, 0.1, 1, 2, -1),
+	}
+	shadowStickyDark = []ShadowSpec{
+		sideShadowFor(true, 0.1, 1, 3, 0),
+		sideShadowFor(true, 0.1, 1, 2, -1),
+	}
+)
 
 // ShadowRing returns an affectUI crisp ring shadow of color c and spread width w.
 func ShadowRing(c ui.Color, w float32) ShadowSpec {
@@ -475,101 +594,84 @@ func ShadowRing(c ui.Color, w float32) ShadowSpec {
 }
 
 // ShadowPlane is Level 0: the note plane's faint leftward shade over the sidebar.
+// Callers must treat the returned slice as read-only.
 func ShadowPlane() []ShadowSpec {
-	s0 := dropShadow(0.012, 0, 1, 0)
-	s1 := dropShadow(0.014, 0, 6, 0)
-	s1.X = -1
-	return []ShadowSpec{s0, s1}
+	if theme.Dark() {
+		return shadowPlaneDark
+	}
+	return shadowPlaneLight
 }
 
 // ShadowXs is Level 1 shadow-xs for fields and outline buttons (omitted in dark mode).
+// Callers must treat the returned slice as read-only.
 func ShadowXs() []ShadowSpec {
 	if theme.Dark() {
 		return nil
 	}
-	return ShadowRest()
+	return shadowRestLight
 }
 
 // ShadowSm is Level 1 shadow-sm for active segmented items and slider thumbs (omitted in dark mode).
+// Callers must treat the returned slice as read-only.
 func ShadowSm() []ShadowSpec {
 	if theme.Dark() {
 		return nil
 	}
-	return []ShadowSpec{
-		dropShadow(0.1, 1, 3, 0),
-		dropShadow(0.1, 1, 2, -1),
-	}
+	return shadowSmLight
 }
 
 // ShadowRest is Level 1 shadow-xs kept in both schemes on opaque resting surfaces.
+// Callers must treat the returned slice as read-only.
 func ShadowRest() []ShadowSpec {
-	return []ShadowSpec{dropShadow(0.05, 1, 2, 0)}
+	if theme.Dark() {
+		return shadowRestDark
+	}
+	return shadowRestLight
 }
 
 // ShadowFrame is Level 1 card edge: 0.5pt ring + subtle 1-2pt drop.
+// Callers must treat the returned slice as read-only.
 func ShadowFrame() []ShadowSpec {
 	if theme.Dark() {
-		return []ShadowSpec{
-			ShadowRing(theme.RGBF(255, 255, 255, 0.12), 0.5),
-			shadowLayer(theme.RGBF(0, 0, 0, 0.4), 1, 2, 0),
-		}
+		return shadowFrameDark
 	}
-	return []ShadowSpec{
-		ShadowRing(theme.RGBF(0, 0, 0, 0.10), 0.5),
-		shadowLayer(theme.RGBF(0, 0, 0, 0.1), 1, 1, -1),
-		shadowLayer(theme.RGBF(0, 0, 0, 0.05), 1, 2, 0),
-	}
+	return shadowFrameLight
 }
 
 // ShadowSheet is Level 1 loose sheet shadow for document cards and full-pane sheets.
+// Callers must treat the returned slice as read-only.
 func ShadowSheet() []ShadowSpec {
-	return []ShadowSpec{dropShadow(0.035, 8, 22, -2)}
+	if theme.Dark() {
+		return shadowSheetDark
+	}
+	return shadowSheetLight
 }
 
 // ShadowToast is Level 2 transient lift for toasts, dragged items, and hovered inline buttons.
+// Callers must treat the returned slice as read-only.
 func ShadowToast() []ShadowSpec {
 	if theme.Dark() {
-		return []ShadowSpec{
-			ShadowRing(theme.RGBF(255, 255, 255, 0.14), 0.5),
-			shadowLayer(theme.RGBF(0, 0, 0, 0.42), 4, 12, -2),
-			shadowLayer(theme.RGBF(0, 0, 0, 0.25), 1, 3, 0),
-		}
+		return shadowToastDark
 	}
-	return []ShadowSpec{
-		ShadowRing(theme.RGBF(0, 0, 0, 0.08), 0.5),
-		shadowLayer(theme.RGBF(0, 0, 0, 0.10), 4, 12, -2),
-		shadowLayer(theme.RGBF(0, 0, 0, 0.06), 1, 3, 0),
-	}
+	return shadowToastLight
 }
 
 // ShadowPopover is Level 3 floating elevation for menus, popovers, and toolbars.
+// Callers must treat the returned slice as read-only.
 func ShadowPopover() []ShadowSpec {
 	if theme.Dark() {
-		return []ShadowSpec{
-			ShadowRing(theme.RGBF(255, 255, 255, 0.14), 0.5),
-			shadowLayer(theme.RGBF(0, 0, 0, 0.6), 12, 32, -8),
-		}
+		return shadowPopoverDark
 	}
-	return []ShadowSpec{
-		ShadowRing(theme.RGBF(0, 0, 0, 0.08), 0.5),
-		shadowLayer(theme.RGBF(0, 0, 0, 0.14), 8, 24, -6),
-		shadowLayer(theme.RGBF(0, 0, 0, 0.06), 2, 6, -2),
-	}
+	return shadowPopoverLight
 }
 
 // ShadowDialog is Level 4 modal elevation over a dimmed backdrop.
+// Callers must treat the returned slice as read-only.
 func ShadowDialog() []ShadowSpec {
 	if theme.Dark() {
-		return []ShadowSpec{
-			ShadowRing(theme.RGBF(255, 255, 255, 0.14), 0.5),
-			shadowLayer(theme.RGBF(0, 0, 0, 0.6), 24, 48, -12),
-		}
+		return shadowDialogDark
 	}
-	return []ShadowSpec{
-		ShadowRing(theme.RGBF(0, 0, 0, 0.08), 0.5),
-		shadowLayer(theme.RGBF(0, 0, 0, 0.18), 24, 48, -12),
-		shadowLayer(theme.RGBF(0, 0, 0, 0.06), 4, 12, -4),
-	}
+	return shadowDialogLight
 }
 
 // InnerRadius enforces the global Concentric Radius Law:
@@ -701,35 +803,27 @@ func ColorSurfaceGlassPill() ui.Color {
 }
 
 // ShadowIsland returns the atmospheric elevation shadow for floating Apple Glass islands.
+// Callers must treat the returned slice as read-only.
 func ShadowIsland() []ShadowSpec {
 	if theme.IsMinimalSurface() {
 		return nil
 	}
 	if theme.Dark() {
-		return []ShadowSpec{
-			shadowLayer(theme.RGBF(0, 0, 0, 0.48), 10, 28, -10),
-		}
+		return shadowIslandGlassDark
 	}
-	return []ShadowSpec{
-		shadowLayer(theme.RGBF(15, 25, 45, 0.07), 0, 1, 0),
-		shadowLayer(theme.RGBF(15, 25, 45, 0.10), 8, 24, -10),
-	}
+	return shadowIslandGlassLight
 }
 
 // ShadowGlassPill returns the soft elevation shadow for floating Apple Glass pill controls.
+// Callers must treat the returned slice as read-only.
 func ShadowGlassPill() []ShadowSpec {
 	if theme.IsMinimalSurface() {
 		return nil
 	}
 	if theme.Dark() {
-		return []ShadowSpec{
-			shadowLayer(theme.RGBF(0, 0, 0, 0.34), 4, 14, -4),
-		}
+		return shadowGlassPillDark
 	}
-	return []ShadowSpec{
-		shadowLayer(theme.RGBF(15, 25, 45, 0.055), 0, 1, 0),
-		shadowLayer(theme.RGBF(15, 25, 45, 0.085), 4, 14, -4),
-	}
+	return shadowGlassPillLight
 }
 
 // ColorSurfaceSidebar returns the sidebar fill for the active surface preset
@@ -809,26 +903,18 @@ func ColorCardBorder() ui.Color {
 }
 
 // ShadowCardRest returns the resting elevation shadow for gallery cards.
+// Callers must treat the returned slice as read-only.
 func ShadowCardRest() []ShadowSpec {
 	if theme.IsMinimalSurface() {
 		if theme.Dark() {
-			return []ShadowSpec{
-				shadowLayer(theme.RGBF(0, 0, 0, 0.34), 1, 3, 0),
-			}
+			return shadowCardRestMinDark
 		}
-		return []ShadowSpec{
-			shadowLayer(theme.RGBF(24, 24, 27, 0.045), 1, 2, 0),
-		}
+		return shadowCardRestMinLight
 	}
 	if theme.Dark() {
-		return []ShadowSpec{
-			shadowLayer(theme.RGBF(0, 0, 0, 0.44), 4, 14, -4),
-		}
+		return shadowCardRestGlassDark
 	}
-	return []ShadowSpec{
-		shadowLayer(theme.RGBF(15, 25, 45, 0.045), 1, 2, 0),
-		shadowLayer(theme.RGBF(15, 25, 45, 0.065), 6, 16, -4),
-	}
+	return shadowCardRestGlassLight
 }
 
 // ColorSurfaceSubtle returns a calm recessed fill for chips, inputs, and subtle callouts.
@@ -879,33 +965,18 @@ func ColorWashActive() ui.Color {
 }
 
 // ShadowCardHover returns the 360-degree uninterrupted hover ring & lift shadow for gallery cards.
+// Callers must treat the returned slice as read-only.
 func ShadowCardHover() []ShadowSpec {
 	if theme.IsMinimalSurface() {
 		if theme.Dark() {
-			return []ShadowSpec{
-				ShadowRing(Alpha(theme.Hex(N0), 0.20), 1),
-				ShadowRing(Alpha(theme.Hex(N0), 0.05), 4),
-				shadowLayer(theme.RGBF(0, 0, 0, 0.48), 10, 26, -8),
-			}
+			return shadowCardHoverMinDark
 		}
-		return []ShadowSpec{
-			ShadowRing(Alpha(theme.Hex(0x18181b), 0.16), 1),
-			ShadowRing(Alpha(theme.Hex(0x18181b), 0.04), 4),
-			shadowLayer(theme.RGBF(0, 0, 0, 0.10), 10, 24, -8),
-		}
+		return shadowCardHoverMinLight
 	}
 	if theme.Dark() {
-		return []ShadowSpec{
-			ShadowRing(Alpha(theme.Hex(0x409cff), 0.52), 1.5),
-			ShadowRing(Alpha(theme.Hex(0x409cff), 0.14), 4.5),
-			shadowLayer(theme.RGBF(0, 0, 0, 0.48), 14, 34, -8),
-		}
+		return shadowCardHoverGlassDark
 	}
-	return []ShadowSpec{
-		ShadowRing(Alpha(theme.Hex(0x007aff), 0.34), 1.5),
-		ShadowRing(Alpha(theme.Hex(0x007aff), 0.09), 4.5),
-		shadowLayer(theme.RGBF(15, 25, 45, 0.15), 14, 32, -8),
-	}
+	return shadowCardHoverGlassLight
 }
 
 // TagHueCycle lists the chromatic semantic hues used for automatic #tag coloring.
@@ -996,14 +1067,10 @@ func TagColors(label, colorHint string) (bg, fg, dot ui.Color) {
 }
 
 // ShadowSticky is the rightward shadow-sm cast by frozen table columns.
+// Callers must treat the returned slice as read-only.
 func ShadowSticky() []ShadowSpec {
-	side := func(a, x, blur, spread float32) ShadowSpec {
-		d := dropShadow(a, 0, blur, spread)
-		d.X = x
-		return d
+	if theme.Dark() {
+		return shadowStickyDark
 	}
-	return []ShadowSpec{
-		side(0.1, 1, 3, 0),
-		side(0.1, 1, 2, -1),
-	}
+	return shadowStickyLight
 }

@@ -64,9 +64,19 @@ func blobFrameAAD(vaultID, lowerPlainSHA string, frameIdx uint64, finalFlag byte
 	return []byte(fmt.Sprintf("mote-blob-v1|%s|%s|%d|%d", vaultID, lowerPlainSHA, frameIdx, finalFlag))
 }
 
+type blobSyncOptions struct {
+	verified   map[string]struct{} // optional in-memory cache of lowercase sha256 already confirmed present both locally and remotely
+	pushOnly   bool                // skip pulling missing local blobs (used by local-write debounce / shutdown flush)
+	onTransfer func()              // invoked immediately before the first actual blob upload or download
+}
+
 // syncBlobs encrypts/decrypts immutable CAS assets bidirectionally between local <data_dir>/assets/
 // and the remote encrypted Transport using HMAC-obfuscated blob IDs and 4 MiB streaming AEAD frames.
 func syncBlobs(ctx context.Context, store *db.SQLStore, dataDir string, tr Transport, vaultID string, kr *vaultKeyring) (pushed, pulled, malformed int, err error) {
+	return syncBlobsWithCache(ctx, store, dataDir, tr, vaultID, kr, blobSyncOptions{})
+}
+
+func syncBlobsWithCache(ctx context.Context, store *db.SQLStore, dataDir string, tr Transport, vaultID string, kr *vaultKeyring, opts blobSyncOptions) (pushed, pulled, malformed int, err error) {
 	if kr == nil {
 		return 0, 0, 0, ErrSyncLocked
 	}
@@ -78,41 +88,63 @@ func syncBlobs(ctx context.Context, store *db.SQLStore, dataDir string, tr Trans
 		if err := ctx.Err(); err != nil {
 			return pushed, pulled, malformed, err
 		}
-		lPath, okL := localBlobPath(dataDir, b.SHA256)
-		obfID, okR := kr.ObfuscateBlobID(b.SHA256)
+		sha := strings.ToLower(strings.TrimSpace(b.SHA256))
+		if opts.verified != nil {
+			if _, ok := opts.verified[sha]; ok {
+				continue
+			}
+		}
+		lPath, okL := localBlobPath(dataDir, sha)
+		obfID, okR := kr.ObfuscateBlobID(sha)
 		if !okL || !okR {
 			continue
 		}
 		_, lErr := os.Stat(lPath)
 		localExists := lErr == nil
+		if opts.pushOnly && !localExists {
+			continue
+		}
 		remoteExists, rErr := tr.StatBlob(ctx, obfID)
 		if rErr != nil {
-			return pushed, pulled, malformed, fmt.Errorf("stat remote blob %s: %w", b.SHA256[:12], rErr)
+			return pushed, pulled, malformed, fmt.Errorf("stat remote blob %s: %w", sha[:12], rErr)
 		}
 
 		switch {
+		case localExists && remoteExists:
+			if opts.verified != nil {
+				opts.verified[sha] = struct{}{}
+			}
 		case localExists && !remoteExists:
+			if opts.onTransfer != nil {
+				opts.onTransfer()
+			}
 			pushErr := tr.WriteBlobStream(ctx, obfID, func(w io.Writer) error {
-				return encryptVerifiedBlobStream(lPath, w, vaultID, b.SHA256, kr)
+				return encryptVerifiedBlobStream(lPath, w, vaultID, sha, kr)
 			})
 			if pushErr != nil {
 				if errors.Is(pushErr, errBlobChecksumMismatch) {
 					malformed++
 					continue
 				}
-				return pushed, pulled, malformed, fmt.Errorf("push blob %s: %w", b.SHA256[:12], pushErr)
+				return pushed, pulled, malformed, fmt.Errorf("push blob %s: %w", sha[:12], pushErr)
 			}
 			pushed++
+			if opts.verified != nil {
+				opts.verified[sha] = struct{}{}
+			}
 		case !localExists && remoteExists:
+			if opts.onTransfer != nil {
+				opts.onTransfer()
+			}
 			rc, openErr := tr.OpenBlob(ctx, obfID)
 			if openErr != nil {
 				if errors.Is(openErr, os.ErrNotExist) {
 					malformed++
 					continue
 				}
-				return pushed, pulled, malformed, fmt.Errorf("open remote blob %s: %w", b.SHA256[:12], openErr)
+				return pushed, pulled, malformed, fmt.Errorf("open remote blob %s: %w", sha[:12], openErr)
 			}
-			decErr := decryptVerifiedBlobAtomic(rc, lPath, vaultID, b.SHA256, kr)
+			decErr := decryptVerifiedBlobAtomic(rc, lPath, vaultID, sha, kr)
 			_ = rc.Close()
 			if decErr != nil {
 				if errors.Is(decErr, errBlobChecksumMismatch) || errors.Is(decErr, os.ErrNotExist) {
@@ -120,9 +152,12 @@ func syncBlobs(ctx context.Context, store *db.SQLStore, dataDir string, tr Trans
 					malformed++
 					continue
 				}
-				return pushed, pulled, malformed, fmt.Errorf("pull blob %s: %w", b.SHA256[:12], decErr)
+				return pushed, pulled, malformed, fmt.Errorf("pull blob %s: %w", sha[:12], decErr)
 			}
 			pulled++
+			if opts.verified != nil {
+				opts.verified[sha] = struct{}{}
+			}
 		}
 	}
 	return pushed, pulled, malformed, nil

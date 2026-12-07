@@ -113,18 +113,21 @@ func (a *App) reloadNoteComments(noteID string) {
 	if err != nil {
 		return
 	}
+	stored := cloneCommentThreads(threads)
 	a.mu.Lock()
 	if a.activeNoteID == id {
-		a.activeNoteComments = threads
+		a.activeNoteComments = stored
 		a.activeNoteCommentsID = id
 	}
 	if cs := a.colState(); cs != nil && cs.peekNoteID == id {
-		a.peekNoteComments = threads
+		a.peekNoteComments = stored
 		a.peekNoteCommentsID = id
 	}
 	a.mu.Unlock()
 }
 
+// commentsForNote returns the cached read-only slice of comment threads for noteID
+// without per-frame cloning (cache entries are cloned on write and never mutated in place).
 func (a *App) commentsForNote(noteID string) []model.CommentThread {
 	id := strings.TrimSpace(noteID)
 	if id == "" {
@@ -132,14 +135,14 @@ func (a *App) commentsForNote(noteID string) []model.CommentThread {
 	}
 	a.mu.Lock()
 	if a.activeNoteCommentsID == id {
-		cp := cloneCommentThreads(a.activeNoteComments)
+		res := a.activeNoteComments
 		a.mu.Unlock()
-		return cp
+		return res
 	}
 	if a.peekNoteCommentsID == id {
-		cp := cloneCommentThreads(a.peekNoteComments)
+		res := a.peekNoteComments
 		a.mu.Unlock()
-		return cp
+		return res
 	}
 	a.mu.Unlock()
 
@@ -148,10 +151,10 @@ func (a *App) commentsForNote(noteID string) []model.CommentThread {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.activeNoteCommentsID == id {
-		return cloneCommentThreads(a.activeNoteComments)
+		return a.activeNoteComments
 	}
 	if a.peekNoteCommentsID == id {
-		return cloneCommentThreads(a.peekNoteComments)
+		return a.peekNoteComments
 	}
 	return nil
 }
@@ -199,7 +202,7 @@ func (a *App) createCommentForNote(noteID string, in noteops.CreateCommentInput)
 	// Synchronously flush pending editor document JSON first so inline `comment` marks attached
 	// by BlockEditor are persisted before CreateCommentThread runs.
 	if a.activeNoteID == targetID {
-		a.flushActiveNote()
+		_ = a.flushActiveNoteForSwitch()
 	} else if cs := a.colState(); cs != nil && cs.peekNoteID == targetID {
 		a.flushPeekNote()
 	}
@@ -448,7 +451,7 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 	// Show inline tags on regular notes and Collection Side-Peek records.
 	showTags := (a.route == RouteNote && a.activeNoteID == noteID) || (a.colState().peekNoteID == noteID)
 
-	ui.Column(c).Key("page-comments-sec-" + noteID).
+	ui.Column(c).Key("page-comments-sec-"+noteID).
 		FillWidth().
 		Padding(4, 0, 2, 0).
 		Gap(0).
@@ -456,7 +459,7 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 			// 1. Unified single-row header strip: inline #tag pills + "+ Tag"/"Add tag" + "Add comment" (0pt extra height).
 			// Wrapped in Disclosure so opening/closing the composer glides monotonically without an opposing height jump.
 			design.Disclosure(c, "page-comment-ctrl-wrap-"+noteID, !composerOpen, func() {
-				ui.Row(c).Key("page-comment-ctrl-row-" + noteID).
+				ui.Row(c).Key("page-comment-ctrl-row-"+noteID).
 					FillWidth().
 					Padding(0, 0, 4, 0).
 					Gap(6).
@@ -467,7 +470,7 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 							a.renderNoteTagsInlineItems(c, snap, noteID, tags, headerHovered)
 						}
 
-						addBtn := ui.ButtonBase(c.Key("page-add-comment-" + noteID)).
+						addBtn := ui.ButtonBase(c.Key("page-add-comment-"+noteID)).
 							Label("Add comment").
 							Tooltip("Add page comment").
 							Height(24).
@@ -534,83 +537,83 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 						}); err == nil {
 							a.pageCommentDraft = ""
 							a.pageCommentComposerOpen = false
-						a.pageCommentNoteID = ""
+							a.pageCommentNoteID = ""
+						}
 					}
-				}
 
-				var pageRes editor.CommentComposerResult
-				composerRow := ui.Row(c).Key("page-comment-composer-" + noteID).
-					FillWidth().
-					Padding(8, 10).
-					Radius(8).
-					Gap(8).
-					AlignItems(ui.End).
-					Transition(design.WithMotion(c, design.TransitionColors()))
-				pageFmtOpen := ui.Local(composerRow, "fmt-open", func() bool { return false })
-				design.ApplyFieldSurface(composerRow, composerRow.Hovered(), composerRow.FocusWithin(), false)
-				composerRow.Children(func() {
-					shellAuthorAvatar(c, "You", 22)
-					ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-						pageRes = editor.RenderCommentRichComposer(c, editor.CommentComposerConfig{
-							Key:          "page-comment-input-" + noteID,
-							Draft:        &a.pageCommentDraft,
-							Label:        "Add a page comment",
-							Placeholder:  "Add a comment…",
-							FontSize:     13.5,
-							LineHeight:   19,
-							MinLines:     1,
-							MaxLines:     6,
-							WrapWidth:    500,
-							AutoFocus:    &a.pageCommentFocus,
-							ClearOnEsc:   true,
-							ShowFmtStrip: *pageFmtOpen,
-							OnSubmit: func() {
-								submitPageComment()
-								if a.pageCommentDraft == "" {
+					var pageRes editor.CommentComposerResult
+					composerRow := ui.Row(c).Key("page-comment-composer-"+noteID).
+						FillWidth().
+						Padding(8, 10).
+						Radius(8).
+						Gap(8).
+						AlignItems(ui.End).
+						Transition(design.WithMotion(c, design.TransitionColors()))
+					pageFmtOpen := ui.Local(composerRow, "fmt-open", func() bool { return false })
+					design.ApplyFieldSurface(composerRow, composerRow.Hovered(), composerRow.FocusWithin(), false)
+					composerRow.Children(func() {
+						shellAuthorAvatar(c, "You", 22)
+						ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+							pageRes = editor.RenderCommentRichComposer(c, editor.CommentComposerConfig{
+								Key:          "page-comment-input-" + noteID,
+								Draft:        &a.pageCommentDraft,
+								Label:        "Add a page comment",
+								Placeholder:  "Add a comment…",
+								FontSize:     13.5,
+								LineHeight:   19,
+								MinLines:     1,
+								MaxLines:     6,
+								WrapWidth:    500,
+								AutoFocus:    &a.pageCommentFocus,
+								ClearOnEsc:   true,
+								ShowFmtStrip: *pageFmtOpen,
+								OnSubmit: func() {
+									submitPageComment()
+									if a.pageCommentDraft == "" {
+										*pageFmtOpen = false
+									}
+								},
+								OnEscape: func() {
 									*pageFmtOpen = false
-								}
-							},
-							OnEscape: func() {
+									closePageComposer()
+								},
+								OnInvalidate: a.st.Invalidate,
+							})
+						})
+						hasDraft := strings.TrimSpace(a.pageCommentDraft) != ""
+						design.GhostButton("page-comment-fmt-" + noteID).
+							Size(design.ButtonXs).
+							Width(22).
+							Height(26).
+							Icon("type").
+							Selected(*pageFmtOpen).
+							KeepFocus().
+							Tooltip("Text formatting (⌘B, ⌘I, ⌘E, ⌘K)").
+							OnClick(func() {
+								*pageFmtOpen = !*pageFmtOpen
+								a.st.Invalidate()
+							}).
+							Render(c).
+							Label("Formatting")
+
+						if hasDraft {
+							design.GhostButton("page-comment-cancel-" + noteID).
+								Size(design.ButtonXs).
+								Label("Cancel").
+								OnClick(func() {
+									*pageFmtOpen = false
+									closePageComposer()
+								}).
+								Render(c)
+						}
+
+						shellCommentSubmitBtn(c, "page-comment-submit-"+noteID, hasDraft, func() {
+							submitPageComment()
+							if a.pageCommentDraft == "" {
 								*pageFmtOpen = false
-								closePageComposer()
-							},
-							OnInvalidate: a.st.Invalidate,
+							}
 						})
 					})
-					hasDraft := strings.TrimSpace(a.pageCommentDraft) != ""
-					design.GhostButton("page-comment-fmt-" + noteID).
-						Size(design.ButtonXs).
-						Width(22).
-						Height(26).
-						Icon("type").
-						Selected(*pageFmtOpen).
-						KeepFocus().
-						Tooltip("Text formatting (⌘B, ⌘I, ⌘E, ⌘K)").
-						OnClick(func() {
-							*pageFmtOpen = !*pageFmtOpen
-							a.st.Invalidate()
-						}).
-						Render(c).
-						Label("Formatting")
-
-					if hasDraft {
-						design.GhostButton("page-comment-cancel-" + noteID).
-							Size(design.ButtonXs).
-							Label("Cancel").
-							OnClick(func() {
-								*pageFmtOpen = false
-								closePageComposer()
-							}).
-							Render(c)
-					}
-
-					shellCommentSubmitBtn(c, "page-comment-submit-"+noteID, hasDraft, func() {
-						submitPageComment()
-						if a.pageCommentDraft == "" {
-							*pageFmtOpen = false
-						}
-					})
-				})
 					hasDraftAfter := strings.TrimSpace(a.pageCommentDraft) != ""
 					if composerOpen && !hasDraftAfter && !pageRes.OverlayOpen && (pageRes.FocusLeft || composerRow.PressedOutside()) {
 						*pageFmtOpen = false
@@ -621,7 +624,7 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 
 			// 3. Compact Mote page discussion rows for open page-level comment threads
 			if len(openPageThreads) > 0 {
-				ui.Column(c).Key("page-comment-list-" + noteID).
+				ui.Column(c).Key("page-comment-list-"+noteID).
 					FillWidth().
 					Padding(2, 0, 6, 0).
 					Gap(6).
@@ -643,7 +646,7 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 	first := th.Messages[0]
 	replyOpen := a.pageReplyOpenID == th.ID
 
-	rowCard := ui.Column(c).Key("page-thread-" + th.ID).
+	rowCard := ui.Column(c).Key("page-thread-"+th.ID).
 		FillWidth().
 		Padding(6, 8).
 		Radius(8).
@@ -751,7 +754,7 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 				}
 			}
 			var replyRes editor.CommentComposerResult
-			replyRow := ui.Row(c).Key("page-thread-reply-box-" + th.ID).
+			replyRow := ui.Row(c).Key("page-thread-reply-box-"+th.ID).
 				FillWidth().
 				Padding(6, 4, 2, 30).
 				Gap(6).
@@ -952,16 +955,141 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 								TextColor(design.ColorMutedForeground())
 						})
 				} else {
+					type drawerVirtState struct {
+						scroll  ui.ScrollState
+						heights map[string]float32
+					}
 					sc := ui.Scroll(c).Key("comments-drawer-list").Grow(1).Shrink(1).MinHeight(0).FillWidth()
+					vs := ui.Local(sc, "drawer-virt", func() drawerVirtState {
+						return drawerVirtState{heights: make(map[string]float32, 16)}
+					})
+					sc.TrackScroll(&vs.scroll)
 					design.ApplyScrollbar(sc, 0)
 					nextHoveredID := ""
 					sc.Children(func() {
-						ui.Column(c).FillWidth().Padding(8, 8, 14, 8).Gap(8).Children(func() {
-							for _, th := range visibleThreads {
-								if a.renderDrawerThreadCard(c, th) {
-									nextHoveredID = th.ID
+						const (
+							drawerVirtThreshold = 18
+							drawerDefaultCardH  = float32(132)
+							drawerCardGap       = float32(8)
+							drawerOverscan      = float32(420)
+						)
+						virtualized := len(visibleThreads) > drawerVirtThreshold
+						colGap := drawerCardGap
+						if virtualized {
+							// Virtualized mode encodes exact per-card gaps via wrapper bottom padding
+							// and spacer boxes so Column.Gap never double-counts spacing around spacers.
+							colGap = 0
+						}
+						ui.Column(c).FillWidth().Padding(8, 8, 14, 8).Gap(colGap).Children(func() {
+							if !virtualized {
+								for _, th := range visibleThreads {
+									if a.renderDrawerThreadCard(c, th) {
+										nextHoveredID = th.ID
+									}
+								}
+								return
+							}
+							viewH := float32(720)
+							if r := sc.Bounds(); r.H > 0 {
+								viewH = r.H
+							}
+							viewTop := vs.scroll.Y - drawerOverscan
+							viewBot := vs.scroll.Y + viewH + drawerOverscan
+							n := len(visibleThreads)
+							estHeight := func(th model.CommentThread) float32 {
+								if h, ok := vs.heights[th.ID]; ok && h > 0 {
+									return h
+								}
+								return drawerDefaultCardH + float32(max(0, len(th.Messages)-1))*44
+							}
+							slotHeight := func(i int) float32 {
+								h := estHeight(visibleThreads[i])
+								if i < n-1 {
+									h += drawerCardGap
+								}
+								return h
+							}
+							isPinned := func(th model.CommentThread) bool {
+								if th.ID == a.activeCommentThreadID || th.ID == a.hoveredDrawerCommentID {
+									return true
+								}
+								if a.drawerEditMsgID != "" {
+									for _, m := range th.Messages {
+										if m.ID == a.drawerEditMsgID {
+											return true
+										}
+									}
+								}
+								return false
+							}
+							var curY float32
+							startIdx, endIdx := 0, n
+							foundStart, foundEnd := false, false
+							for i := 0; i < n; i++ {
+								h := slotHeight(i)
+								if !foundStart && curY+h >= viewTop {
+									startIdx = i
+									foundStart = true
+								}
+								if foundStart && !foundEnd && curY > viewBot {
+									endIdx = i
+									foundEnd = true
+								}
+								curY += h
+							}
+							if !foundStart && n > 0 {
+								startIdx = n - 1
+								endIdx = n
+							}
+
+							// Emit [startIdx, endIdx) union any pinned (active/hovered/editing) threads
+							// outside the viewport in ascending index order, with exact spacer boxes
+							// spanning every contiguous unrendered gap.
+							var gapH float32
+							gapStart := -1
+							flushGap := func(end int) {
+								if gapH > 0 {
+									key := fmt.Sprintf("drawer-virt-spacer-%d", gapStart)
+									if gapStart == 0 {
+										key = "drawer-virt-top"
+									} else if end == n {
+										key = "drawer-virt-bot"
+									}
+									ui.Box(c).Key(key).FillWidth().Height(gapH).Shrink(0)
+								}
+								gapH = 0
+								gapStart = -1
+							}
+							for i := 0; i < n; i++ {
+								th := visibleThreads[i]
+								if (i < startIdx || i >= endIdx) && !isPinned(th) {
+									if gapStart < 0 {
+										gapStart = i
+									}
+									gapH += slotHeight(i)
+									continue
+								}
+								flushGap(i)
+								padBot := float32(0)
+								if i < n-1 {
+									padBot = drawerCardGap
+								}
+								wrap := ui.Box(c).Key("drawer-virt-wrap-"+th.ID).FillWidth().Padding(0, 0, padBot, 0).Shrink(0)
+								wrap.Children(func() {
+									if a.renderDrawerThreadCard(c, th) {
+										nextHoveredID = th.ID
+									}
+								})
+								if r := wrap.Bounds(); r.H > padBot {
+									if len(vs.heights) > 256 {
+										if _, exists := vs.heights[th.ID]; !exists {
+											clear(vs.heights)
+										}
+									}
+									vs.heights[th.ID] = r.H - padBot
 								}
 							}
+							flushGap(n)
 						})
 					})
 					if nextHoveredID != a.hoveredDrawerCommentID {
@@ -991,7 +1119,7 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) bool
 		}
 	}
 
-	card := ui.Column(c).Key("drawer-thread-" + th.ID).
+	card := ui.Column(c).Key("drawer-thread-"+th.ID).
 		FillWidth().
 		Padding(10).
 		Radius(9).
@@ -1075,7 +1203,7 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) bool
 						editBox := ui.Column(c).Key("drawer-msg-edit-box-"+m.ID).FillWidth().Padding(2, 0, 0, 26).Gap(4)
 						var editRes editor.CommentComposerResult
 						editBox.Children(func() {
-							fieldBox := ui.Box(c).Key("drawer-msg-edit-field-"+m.ID).
+							fieldBox := ui.Box(c).Key("drawer-msg-edit-field-" + m.ID).
 								FillWidth().
 								Radius(6).
 								Transition(design.WithMotion(c, design.TransitionColors()))
@@ -1136,7 +1264,7 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) bool
 							a.st.Invalidate()
 						}
 					} else {
-						bodyBtn := ui.ButtonBase(c.Key("drawer-msg-body-" + m.ID)).
+						bodyBtn := ui.ButtonBase(c.Key("drawer-msg-body-"+m.ID)).
 							Label(truncateRunes(editor.CommentBodyPlainPreview(m.Body), 80)).
 							FillWidth().
 							Padding(2, 4, 2, 26).
@@ -1179,7 +1307,7 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) bool
 					*draftPtr = ""
 				}
 			}
-			replyRow := ui.Row(c).Key("drawer-reply-row-" + th.ID).
+			replyRow := ui.Row(c).Key("drawer-reply-row-"+th.ID).
 				FillWidth().
 				Padding(6, 0, 0, 0).
 				Gap(6).

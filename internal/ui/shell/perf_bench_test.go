@@ -226,3 +226,192 @@ func BenchmarkNoteOpsUpdateNote300Notes(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkShellNoteFrameWithWikilinksAndBoards(b *testing.B) {
+	app, st, ops, firstNoteID, _, cleanup := seedLargePerfWorkspace(b, 200, 0)
+	defer cleanup()
+	ctx := context.Background()
+
+	// Seed 10 whiteboards so ListWhiteboardSummaries scan cost mirrors a real vault.
+	for i := 0; i < 10; i++ {
+		_, err := ops.CreateWhiteboard(ctx, noteops.CreateWhiteboardInput{
+			Title: fmt.Sprintf("Board %02d", i),
+		})
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+	// Build a note containing 10 visible [[wikilink]] nodes + 60 paragraphs.
+	var blocks []map[string]any
+	for i := 0; i < 10; i++ {
+		blocks = append(blocks, map[string]any{
+			"type": "paragraph",
+			"content": []any{
+				map[string]any{"type": "text", "text": fmt.Sprintf("See reference %d: ", i)},
+				map[string]any{
+					"type": "noteLink",
+					"attrs": map[string]any{
+						"targetId": firstNoteID,
+						"label":    "Workspace Note 000",
+					},
+				},
+				map[string]any{"type": "text", "text": " for architecture details."},
+			},
+		})
+	}
+	for i := 0; i < 60; i++ {
+		blocks = append(blocks, map[string]any{
+			"type":    "paragraph",
+			"content": []any{map[string]any{"type": "text", "text": fmt.Sprintf("Long body paragraph %02d for active note frame benchmark.", i)}},
+		})
+	}
+	raw, _ := json.Marshal(map[string]any{"type": "doc", "content": blocks})
+	linkNote, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:       "Hub Note With Wikilinks",
+		ContentJSON: raw,
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	if err := st.Refresh(ctx); err != nil {
+		b.Fatal(err)
+	}
+	app.SetThemeMode(contracts.ThemeDark)
+	theme.SetDark(true)
+	defer theme.SetDark(false)
+	app.OpenNote(linkNote.ID)
+
+	tt := ui.NewTesterWith(app.MainView, 1280, 860, ui.TesterOptions{
+		Dark:        true,
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+	tt.Frame()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		tt.Frame()
+	}
+}
+
+func BenchmarkShellNoteSwitch300Notes(b *testing.B) {
+	app, st, _, firstNoteID, _, cleanup := seedLargePerfWorkspace(b, 300, 0)
+	defer cleanup()
+	snap := st.Snapshot()
+	secondNoteID := firstNoteID
+	for _, n := range snap.Notes {
+		if n.ID != firstNoteID {
+			secondNoteID = n.ID
+			break
+		}
+	}
+	tt := ui.NewTesterWith(app.MainView, 1280, 860, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	app.OpenNote(firstNoteID)
+	tt.Frame()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if i%2 == 0 {
+			app.OpenNote(secondNoteID)
+		} else {
+			app.OpenNote(firstNoteID)
+		}
+		tt.Frame()
+	}
+}
+
+func BenchmarkNoteOpsSearch500Notes(b *testing.B) {
+	_, _, ops, _, _, cleanup := seedLargePerfWorkspace(b, 500, 0)
+	defer cleanup()
+	ctx := context.Background()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := ops.SearchDetailed(ctx, "rendering", 30); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkNoteOpsSearchSelective500Notes(b *testing.B) {
+	_, _, ops, _, _, cleanup := seedLargePerfWorkspace(b, 500, 0)
+	defer cleanup()
+	ctx := context.Background()
+	_, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "Needle Note 架构索引",
+		Content: "Unique token quantumfluxxyzzy for selective FTS5 benchmark.",
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		res, err := ops.SearchDetailed(ctx, "quantumfluxxyzzy", 30)
+		if err != nil || len(res.Results) != 1 {
+			b.Fatalf("expected 1 hit, got %v err=%v", res, err)
+		}
+	}
+}
+
+func BenchmarkNoteOpsGetNote500Notes(b *testing.B) {
+	_, _, ops, firstNoteID, _, cleanup := seedLargePerfWorkspace(b, 500, 0)
+	defer cleanup()
+	ctx := context.Background()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := ops.GetNoteSkipMarkdown(ctx, firstNoteID); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkNoteOpsListComments500Notes(b *testing.B) {
+	_, _, ops, firstNoteID, _, cleanup := seedLargePerfWorkspace(b, 500, 0)
+	defer cleanup()
+	ctx := context.Background()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := ops.ListComments(ctx, firstNoteID, "all"); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkNoteOpsListNotes500Notes(b *testing.B) {
+	_, _, ops, _, _, cleanup := seedLargePerfWorkspace(b, 500, 0)
+	defer cleanup()
+	ctx := context.Background()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := ops.ListNotes(ctx, noteops.ListNotesInput{Limit: 50}); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkAppStateRefresh500Notes(b *testing.B) {
+	_, st, _, _, _, cleanup := seedLargePerfWorkspace(b, 500, 0)
+	defer cleanup()
+	ctx := context.Background()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := st.Refresh(ctx); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

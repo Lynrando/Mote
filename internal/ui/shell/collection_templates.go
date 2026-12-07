@@ -58,12 +58,28 @@ func collectionTemplatesForDB(snap state.WorkspaceSnapshot, dbID string) []model
 }
 
 func defaultCollectionTemplateForDB(snap state.WorkspaceSnapshot, dbID string) (model.Template, bool) {
-	for _, tpl := range collectionTemplatesForDB(snap, dbID) {
-		if tpl.IsDefault {
-			return tpl, true
+	var best model.Template
+	found := false
+	for _, tpl := range snap.Templates {
+		if tpl.DeletedAt != nil || !tpl.IsDefault || tpl.DatabaseID == nil || *tpl.DatabaseID != dbID {
+			continue
+		}
+		if !found ||
+			tpl.SortOrder < best.SortOrder ||
+			(tpl.SortOrder == best.SortOrder && tpl.CreatedAt < best.CreatedAt) ||
+			(tpl.SortOrder == best.SortOrder && tpl.CreatedAt == best.CreatedAt && tpl.ID < best.ID) {
+			best = tpl
+			found = true
 		}
 	}
-	return model.Template{}, false
+	return best, found
+}
+
+func (a *App) defaultCollectionTemplate(snap state.WorkspaceSnapshot, dbID string) (model.Template, bool) {
+	idx := a.workspaceIdx(snap)
+	idx.ensureCollectionIndex(snap)
+	tpl, ok := idx.defaultTplByDB[dbID]
+	return tpl, ok
 }
 
 func templateDraftsToPropValues(rowKey string, drafts map[string]model.TemplatePropertyDraft) map[string]model.NotePropertyValue {
@@ -93,7 +109,7 @@ func (a *App) renderCollectionNewSplitButton(
 	g := design.GeoOf()
 	h := g.ButtonSmH
 	fg := design.ColorBrandAccentForeground()
-	defaultTpl, hasDefault := defaultCollectionTemplateForDB(snap, db.ID)
+	defaultTpl, hasDefault := a.defaultCollectionTemplate(snap, db.ID)
 	primaryTip := "Create record"
 	if hasDefault && strings.TrimSpace(defaultTpl.Name) != "" {
 		primaryTip = fmt.Sprintf("New from %q", defaultTpl.Name)
@@ -199,7 +215,7 @@ func (a *App) renderEmbeddedCollectionNewSplit(
 	props []model.PropertyDefinition,
 ) {
 	cs := a.colState()
-	defaultTpl, hasDefault := defaultCollectionTemplateForDB(snap, db.ID)
+	defaultTpl, hasDefault := a.defaultCollectionTemplate(snap, db.ID)
 	primaryTip := "New record"
 	if hasDefault && strings.TrimSpace(defaultTpl.Name) != "" {
 		primaryTip = fmt.Sprintf("New from %q", defaultTpl.Name)
@@ -1615,13 +1631,14 @@ func (a *App) renderTemplateSidePeek(
 				}
 			}
 			a.peekEditor.Render(c, contracts.BlockEditorProps{
-				NoteID:      "tpl:" + tplID,
-				InitialJSON: cs.tplEditContentJSON,
-				Compact:     false,
-				SidePeek:    true,
-				ReadOnly:    false,
-				ShowTOC:     false,
-				Typography:  prefs.Typography,
+				NoteID:       "tpl:" + tplID,
+				InitialJSON:  cs.tplEditContentJSON,
+				Compact:      false,
+				SidePeek:     true,
+				ReadOnly:     false,
+				ShowTOC:      false,
+				EmitJSONOnly: true,
+				Typography:   prefs.Typography,
 				PageWidth:   "full",
 				Placeholder: "Write template content, or '/' for blocks…",
 				Renderer:    a.renderer,

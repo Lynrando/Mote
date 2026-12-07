@@ -414,18 +414,69 @@ func buildWorkspaceTree(
 }
 
 func folderBreadcrumbChain(folders []noteops.FolderInfo, folderID string) []noteops.FolderInfo {
-	if strings.TrimSpace(folderID) == "" {
+	if strings.TrimSpace(folderID) == "" || len(folders) == 0 {
 		return nil
+	}
+	if len(folders) <= 32 {
+		var rev []noteops.FolderInfo
+		cur := folderID
+		for cur != "" {
+			seen := false
+			for i := range rev {
+				if rev[i].ID == cur {
+					seen = true
+					break
+				}
+			}
+			if seen {
+				break
+			}
+			found := false
+			for i := range folders {
+				if folders[i].ID == cur {
+					rev = append(rev, folders[i])
+					if folders[i].ParentID == nil {
+						cur = ""
+					} else {
+						cur = *folders[i].ParentID
+					}
+					found = true
+					break
+				}
+			}
+			if !found {
+				break
+			}
+		}
+		for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+			rev[i], rev[j] = rev[j], rev[i]
+		}
+		return rev
 	}
 	byID := make(map[string]noteops.FolderInfo, len(folders))
 	for _, f := range folders {
 		byID[f.ID] = f
 	}
+	return folderBreadcrumbChainFromMap(byID, folderID)
+}
+
+func folderBreadcrumbChainFromMap(byID map[string]noteops.FolderInfo, folderID string) []noteops.FolderInfo {
+	if strings.TrimSpace(folderID) == "" || len(byID) == 0 {
+		return nil
+	}
 	var rev []noteops.FolderInfo
-	visited := make(map[string]bool)
 	cur := folderID
-	for cur != "" && !visited[cur] {
-		visited[cur] = true
+	for cur != "" {
+		seen := false
+		for i := range rev {
+			if rev[i].ID == cur {
+				seen = true
+				break
+			}
+		}
+		if seen {
+			break
+		}
 		f, ok := byID[cur]
 		if !ok {
 			break

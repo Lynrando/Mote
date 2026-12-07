@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	xdraw "golang.org/x/image/draw"
@@ -39,6 +40,10 @@ const (
 	MaxFetchImageBytes = 15 * 1024 * 1024
 	// FetchImageTimeout caps the end-to-end HTTP fetch duration for external image localization.
 	FetchImageTimeout = 10 * time.Second
+
+	// thumbCacheResyncEveryWrites periodically re-scans thumbCacheDir to reconcile external edits
+	// even while the tracked byte estimate remains below thumbCacheBytes.
+	thumbCacheResyncEveryWrites = 64
 )
 
 var (
@@ -90,6 +95,12 @@ type Service struct {
 	thumbSem   *semaphore.Weighted
 	httpClient *http.Client
 	nowFn      func() time.Time
+
+	thumbMu           sync.Mutex
+	thumbDirReady     bool
+	thumbTrackedInit  bool
+	thumbTrackedBytes int64
+	thumbWritesSince  int
 }
 
 // NewService constructs a local Blob Service backed by SQLite + local filesystem CAS.
@@ -548,13 +559,42 @@ func (s *Service) GetThumbnail(ctx context.Context, b *model.Blob, spec string) 
 	return v.([]byte), "image/jpeg", nil
 }
 
-func (s *Service) writeThumbCache(cachePath string, data []byte) error {
+func (s *Service) ensureThumbDir() error {
+	s.thumbMu.Lock()
+	ready := s.thumbDirReady
+	s.thumbMu.Unlock()
+	if ready {
+		return nil
+	}
 	if err := os.MkdirAll(s.thumbCacheDir, 0o755); err != nil {
+		return err
+	}
+	s.thumbMu.Lock()
+	s.thumbDirReady = true
+	s.thumbMu.Unlock()
+	return nil
+}
+
+func (s *Service) writeThumbCache(cachePath string, data []byte) error {
+	if err := s.ensureThumbDir(); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(s.thumbCacheDir, ".thumb-*")
 	if err != nil {
-		return err
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if mkErr := os.MkdirAll(s.thumbCacheDir, 0o755); mkErr != nil {
+			return mkErr
+		}
+		s.thumbMu.Lock()
+		s.thumbDirReady = true
+		s.thumbTrackedInit = false
+		s.thumbMu.Unlock()
+		tmp, err = os.CreateTemp(s.thumbCacheDir, ".thumb-*")
+		if err != nil {
+			return err
+		}
 	}
 	tmpName := tmp.Name()
 	if _, err := tmp.Write(data); err != nil {
@@ -570,11 +610,31 @@ func (s *Service) writeThumbCache(cachePath string, data []byte) error {
 		_ = os.Remove(tmpName)
 		return err
 	}
-	s.evictThumbCacheLRU()
+	s.recordThumbWriteAndEvict(int64(len(data)))
 	return nil
 }
 
+func (s *Service) recordThumbWriteAndEvict(writtenBytes int64) {
+	s.thumbMu.Lock()
+	defer s.thumbMu.Unlock()
+	if !s.thumbTrackedInit {
+		s.evictThumbCacheLRULocked()
+		return
+	}
+	s.thumbTrackedBytes += writtenBytes
+	s.thumbWritesSince++
+	if s.thumbTrackedBytes > s.thumbCacheBytes || s.thumbWritesSince >= thumbCacheResyncEveryWrites {
+		s.evictThumbCacheLRULocked()
+	}
+}
+
 func (s *Service) evictThumbCacheLRU() {
+	s.thumbMu.Lock()
+	defer s.thumbMu.Unlock()
+	s.evictThumbCacheLRULocked()
+}
+
+func (s *Service) evictThumbCacheLRULocked() {
 	entries, err := os.ReadDir(s.thumbCacheDir)
 	if err != nil {
 		return
@@ -603,20 +663,22 @@ func (s *Service) evictThumbCacheLRU() {
 			modTime: info.ModTime(),
 		})
 	}
-	if total <= s.thumbCacheBytes {
-		return
-	}
-	sort.Slice(files, func(i, j int) bool {
-		return files[i].modTime.Before(files[j].modTime)
-	})
-	for _, f := range files {
-		if total <= s.thumbCacheBytes {
-			break
+	if total > s.thumbCacheBytes {
+		sort.Slice(files, func(i, j int) bool {
+			return files[i].modTime.Before(files[j].modTime)
+		})
+		for _, f := range files {
+			if total <= s.thumbCacheBytes {
+				break
+			}
+			if err := os.Remove(f.path); err == nil {
+				total -= f.size
+			}
 		}
-		if err := os.Remove(f.path); err == nil {
-			total -= f.size
-		}
 	}
+	s.thumbTrackedBytes = total
+	s.thumbTrackedInit = true
+	s.thumbWritesSince = 0
 }
 
 func normalizeContentType(header string, sniff []byte) string {

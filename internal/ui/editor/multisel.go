@@ -101,26 +101,40 @@ func (e *BlockEditor) nestedListItemScope(id string) (subList *BlockNode, item *
 	if !found || loc.Block == nil {
 		return nil, nil, -1, false
 	}
-	// Walk upward from loc.Block to find the nearest listItem/taskItem.
-	cur := loc
-	for cur.Block != nil {
-		if (cur.Block.Type == "listItem" || cur.Block.Type == "taskItem") &&
-			cur.Parent != nil && isFlatListContainer(cur.Parent.Type) {
-			listLoc, okL := e.doc.FindBlock(cur.Parent.ID)
-			if okL && listLoc.Parent != nil {
-				// Parent list is itself nested inside another block (e.g. parent listItem).
-				return cur.Parent, cur.Block, cur.Index, true
+	// Walk upward through loc.Block then loc.Ancestors in reverse (single FindBlock call).
+	ancs := loc.Ancestors
+	nAnc := len(ancs)
+	for depthIdx := nAnc; depthIdx >= 1; depthIdx-- {
+		var node *BlockNode
+		if depthIdx == nAnc {
+			node = loc.Block
+		} else {
+			node = ancs[depthIdx]
+		}
+		parent := ancs[depthIdx-1]
+		if node == nil || parent == nil {
+			continue
+		}
+		if (node.Type == "listItem" || node.Type == "taskItem") && isFlatListContainer(parent.Type) {
+			if depthIdx >= 2 {
+				// Parent list is itself nested inside ancs[depthIdx-2].
+				idx := loc.Index
+				if depthIdx != nAnc {
+					idx = -1
+					for i, ch := range parent.Children {
+						if ch == node {
+							idx = i
+							break
+						}
+					}
+					if idx < 0 {
+						return nil, nil, -1, false
+					}
+				}
+				return parent, node, idx, true
 			}
 			return nil, nil, -1, false
 		}
-		if cur.Parent == nil {
-			break
-		}
-		pLoc, okP := e.doc.FindBlock(cur.Parent.ID)
-		if !okP {
-			break
-		}
-		cur = pLoc
 	}
 	return nil, nil, -1, false
 }
@@ -1299,18 +1313,30 @@ func (e *BlockEditor) updateCrossBlockDrag(c *ui.Context, scBounds ui.Rect, scPt
 		return
 	}
 
+	if !e.mouseSel.crossedBlock {
+		// Stay completely passive inside anchor unit's vertical band (+4pt tolerance) before
+		// building selectableUnits(), so normal intra-block text selection pays zero overhead.
+		if curContentY >= anchorRect.Y-4 && curContentY <= anchorRect.Y+anchorRect.H+4 {
+			return
+		}
+	}
+
 	units := e.selectableUnits()
-	_, anchorIdx, okAnchor := e.selectableUnitForID(e.mouseSel.anchorUnitID)
-	if !okAnchor || len(units) < 2 {
+	if len(units) < 2 {
+		return
+	}
+	anchorIdx := -1
+	for i := range units {
+		if units[i].ID == e.mouseSel.anchorUnitID {
+			anchorIdx = i
+			break
+		}
+	}
+	if anchorIdx < 0 {
 		return
 	}
 
 	if !e.mouseSel.crossedBlock {
-		// Stay completely passive inside anchor unit's vertical band (+4pt tolerance) so normal
-		// intra-block text selection is never disrupted.
-		if curContentY >= anchorRect.Y-4 && curContentY <= anchorRect.Y+anchorRect.H+4 {
-			return
-		}
 		targetIdx, okT := e.targetUnitIndexForContentY(units, curContentY)
 		// Require an actual different unit in the drag direction so dragging slightly past the
 		// top of the first block or bottom of the last block stays intra-block!

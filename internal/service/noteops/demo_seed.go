@@ -281,7 +281,7 @@ func (s *Service) purgeDemoEntitiesForReset(ctx context.Context) error {
 }
 
 func (s *Service) ensureDemoFolder(ctx context.Context, id, name, icon string, parentID *string) (bool, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -316,7 +316,7 @@ func (s *Service) ensureDemoFolder(ctx context.Context, id, name, icon string, p
 }
 
 func (s *Service) ensureDemoCollectionAndViews(ctx context.Context) (bool, int, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return false, 0, err
 	}
@@ -367,7 +367,7 @@ func (s *Service) ensureDemoCollectionAndViews(ctx context.Context) (bool, int, 
 	}
 
 	// Reload workspace snapshot to check existing properties and views on the collection.
-	ws, err = s.loadWorkspace(ctx)
+	ws, err = s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return false, 0, err
 	}
@@ -473,7 +473,7 @@ func (s *Service) ensureDemoCollectionAndViews(ctx context.Context) (bool, int, 
 	}
 
 	// Ensure 4 Custom Views on Product Roadmap
-	ws, err = s.loadWorkspace(ctx)
+	ws, err = s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return false, 0, err
 	}

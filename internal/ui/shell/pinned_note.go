@@ -76,10 +76,11 @@ type PinnedNoteSession struct {
 	lastWindowTitle   string
 
 	// UI-thread rendering & focus state
-	extVer           uint64
-	focusTitle       bool
-	focusBody        bool
-	alwaysOnTopLocal bool
+	extVer                uint64
+	lastReconciledSnapVer uint64
+	focusTitle            bool
+	focusBody             bool
+	alwaysOnTopLocal      bool
 }
 
 // NewPinnedNoteSession creates an independent floating sticky note session for noteID.
@@ -455,8 +456,9 @@ func (s *PinnedNoteSession) persistPending() {
 	titleVal := title
 	jsonVal := json.RawMessage(rawJSON)
 	updated, err := ops.UpdateNote(context.Background(), s.noteID, noteops.UpdateNoteInput{
-		Title:       &titleVal,
-		ContentJSON: &jsonVal,
+		Title:        &titleVal,
+		ContentJSON:  &jsonVal,
+		SkipMarkdown: true,
 	})
 
 	s.mu.Lock()
@@ -588,8 +590,9 @@ func (s *PinnedNoteSession) flushAndReport() bool {
 	titleVal := title
 	jsonVal := json.RawMessage(rawJSON)
 	updated, err := ops.UpdateNote(context.Background(), s.noteID, noteops.UpdateNoteInput{
-		Title:       &titleVal,
-		ContentJSON: &jsonVal,
+		Title:        &titleVal,
+		ContentJSON:  &jsonVal,
+		SkipMarkdown: true,
 	})
 
 	s.mu.Lock()
@@ -941,35 +944,57 @@ func (s *PinnedNoteSession) reconcileTrashFromSnapshot(snap state.WorkspaceSnaps
 	if s.noteID == "" {
 		return
 	}
-	for _, n := range snap.HiddenNotes {
-		if n.ID == s.noteID {
-			s.Flush()
-			if s.hooks.CloseWindow != nil {
-				s.hooks.CloseWindow()
-			} else {
-				s.Close()
-			}
-			return
-		}
-	}
-	inTrash := false
-	for _, n := range snap.DeletedNotes {
-		if n.ID == s.noteID {
-			inTrash = true
-			break
-		}
-	}
-	inActive := false
-	for _, n := range snap.Notes {
-		if n.ID == s.noteID {
-			inActive = true
-			break
-		}
+	if snap.Version > 0 && s.lastReconciledSnapVer == snap.Version {
+		return
 	}
 
 	s.mu.Lock()
 	curTrashed := s.trashed
 	s.mu.Unlock()
+
+	useStateIdx := snap.Version > 0 && s.st != nil && s.st.SnapshotVersion() == snap.Version
+	isHidden := false
+	if useStateIdx {
+		_, isHidden = s.st.FindHiddenNote(s.noteID)
+	} else {
+		for _, n := range snap.HiddenNotes {
+			if n.ID == s.noteID {
+				isHidden = true
+				break
+			}
+		}
+	}
+	if isHidden {
+		s.Flush()
+		if s.hooks.CloseWindow != nil {
+			s.hooks.CloseWindow()
+		} else {
+			s.Close()
+		}
+		return
+	}
+
+	inActive := false
+	if useStateIdx {
+		_, inActive = s.st.FindNote(s.noteID)
+	} else {
+		for _, n := range snap.Notes {
+			if n.ID == s.noteID {
+				inActive = true
+				break
+			}
+		}
+	}
+
+	inTrash := false
+	if !inActive {
+		for _, n := range snap.DeletedNotes {
+			if n.ID == s.noteID {
+				inTrash = true
+				break
+			}
+		}
+	}
 
 	if inTrash && !curTrashed {
 		s.mu.Lock()
@@ -981,6 +1006,9 @@ func (s *PinnedNoteSession) reconcileTrashFromSnapshot(snap state.WorkspaceSnaps
 		s.trashed = true
 		s.missing = false
 		s.mu.Unlock()
+		if snap.Version > 0 {
+			s.lastReconciledSnapVer = snap.Version
+		}
 		return
 	}
 	if inActive && curTrashed && s.st != nil && s.st.NoteOps() != nil {
@@ -988,6 +1016,9 @@ func (s *PinnedNoteSession) reconcileTrashFromSnapshot(snap state.WorkspaceSnaps
 			s.applyLoadedDetail(detail, true)
 			s.extVer++
 		}
+	}
+	if snap.Version > 0 {
+		s.lastReconciledSnapVer = snap.Version
 	}
 }
 
@@ -1403,6 +1434,7 @@ func (s *PinnedNoteSession) renderEditorCanvas(
 					s.focusTitle = true
 					s.invalidate()
 				},
+				EmitJSONOnly: true,
 				OnChange: func(ch contracts.EditorChange) {
 					s.scheduleSave(s.title, ch.ContentJSON)
 				},

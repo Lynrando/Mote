@@ -52,6 +52,42 @@ func (t *LocalDirTransport) EnsureLayout(_ context.Context) error {
 	return nil
 }
 
+type manifestStat struct {
+	modTimeUnixNano int64
+	size            int64
+}
+
+func (t *LocalDirTransport) statManifest() (manifestStat, error) {
+	info, err := os.Stat(filepath.Join(t.root, "manifest.json"))
+	if err != nil {
+		return manifestStat{}, err
+	}
+	return manifestStat{
+		modTimeUnixNano: info.ModTime().UnixNano(),
+		size:            info.Size(),
+	}, nil
+}
+
+func (t *LocalDirTransport) readManifestWithStat() ([]byte, manifestStat, error) {
+	f, err := os.Open(filepath.Join(t.root, "manifest.json"))
+	if err != nil {
+		return nil, manifestStat{}, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, manifestStat{}, err
+	}
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		return nil, manifestStat{}, err
+	}
+	return raw, manifestStat{
+		modTimeUnixNano: info.ModTime().UnixNano(),
+		size:            info.Size(),
+	}, nil
+}
+
 func (t *LocalDirTransport) ReadManifest(_ context.Context) ([]byte, error) {
 	return os.ReadFile(filepath.Join(t.root, "manifest.json"))
 }

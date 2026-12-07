@@ -5,9 +5,9 @@ import (
 	"sync"
 
 	"github.com/Lynrando/Mote/internal/config"
+	"github.com/Lynrando/Mote/internal/tiptap"
 	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/ui/whiteboard"
-	"github.com/Lynrando/Mote/internal/tiptap"
 )
 
 // WorkspaceSwitchOptions controls how the host desktop session activates a deferred
@@ -243,6 +243,10 @@ func (a *App) ResetAfterWorkspaceSwitch(keepOnboarding bool) {
 	a.noteDirty = false
 	a.noteSaving = false
 	a.noteSavingCount = 0
+	a.blankNoteCacheID = ""
+	a.blankNoteCacheVer = 0
+	a.blankNoteCacheExtVer = 0
+	a.blankNoteCacheEmpty = false
 	a.noteScrollHeading = ""
 	a.noteBacklinks = nil
 	a.noteBacklinksID = ""
@@ -257,6 +261,8 @@ func (a *App) ResetAfterWorkspaceSwitch(keepOnboarding bool) {
 	clear(a.wbNoteEditors)
 	clear(a.wbThumbCache)
 	clear(a.wbThumbFailed)
+	a.wbSummaryCache = nil
+	a.wbSummaryCacheVer = 0
 	a.wbModalOpen = false
 	a.wbModalID = ""
 	a.wbModalTitle = ""
@@ -283,6 +289,9 @@ func (a *App) ResetAfterWorkspaceSwitch(keepOnboarding bool) {
 	a.searchQuery = ""
 	a.searchLastQuery = ""
 	a.searchIndex = 0
+	a.searchCacheValid = false
+	a.searchCacheItems = nil
+	a.searchCacheTruncated = false
 	a.confirmDlg = confirmDialogState{}
 	a.createFolderOpen = false
 	a.renameDlgOpen = false
@@ -295,6 +304,9 @@ func (a *App) ResetAfterWorkspaceSwitch(keepOnboarding bool) {
 	a.qnDestMenuOpen = false
 	a.lastNavTarget = state.NavTarget{Kind: state.NavHome}
 	a.mu.Unlock()
+
+	sidebarViewStates.Delete(a)
+	historyDrawerStates.Delete(a)
 
 	if a.noteEditor != nil {
 		a.noteEditor.SetDocument("workspace-reset-empty", tiptap.EmptyDocBytes())

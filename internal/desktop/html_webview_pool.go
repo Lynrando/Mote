@@ -27,6 +27,18 @@ const (
 	DefaultMaxLiveHTMLWebViews = 4
 	// DefaultMaxCachedHTMLSnapshots caps decoded Retina bitmap snapshots retained in memory.
 	DefaultMaxCachedHTMLSnapshots = 24
+	// DefaultMaxCachedHTMLSnapshotBytes caps total decoded RGBA pixel bytes retained across
+	// cached Retina bitmap snapshots (128 MiB).
+	DefaultMaxCachedHTMLSnapshotBytes int64 = 128 << 20
+	// DefaultMaxCachedHTMLHashes caps per-slotKey SHA-256 cache entries retained in memory
+	// so unchanged overflow HTML blocks incur zero allocation and zero hashing per frame.
+	DefaultMaxCachedHTMLHashes = 256
+	// DefaultMaxCachedHTMLHashBytes caps total rawHTML bytes retained across per-slotKey
+	// SHA-256 hash cache entries (16 MiB).
+	DefaultMaxCachedHTMLHashBytes int64 = 16 << 20
+	// maxSingleCachedHTMLHashBytes skips caching oversized single rawHTML payloads (> 2 MiB)
+	// so one huge inline HTML block never pins excess RAM or thrashes hashCache.
+	maxSingleCachedHTMLHashBytes int64 = 2 << 20
 	// DefaultHTMLIdleReclaimDelay waits briefly after leaving HTML-bearing notes before
 	// destroying idle WebViews so rapid note switching doesn't thrash while returning RAM to 0.
 	DefaultHTMLIdleReclaimDelay = 3 * time.Second
@@ -298,9 +310,12 @@ func IsSafeExternalURL(raw string) bool {
 
 // HTMLPoolConfig tunes per-window HTMLBlockPool limits and idle reclaim timing.
 type HTMLPoolConfig struct {
-	MaxLiveWebViews    int
-	MaxCachedSnapshots int
-	IdleReclaimDelay   time.Duration
+	MaxLiveWebViews        int
+	MaxCachedSnapshots     int
+	MaxCachedSnapshotBytes int64
+	MaxCachedHashes        int
+	MaxCachedHashBytes     int64
+	IdleReclaimDelay       time.Duration
 }
 
 // HTMLPoolStats reports live performance and memory telemetry for a window's HTMLBlockPool.
@@ -335,6 +350,12 @@ type htmlSnapshotEntry struct {
 	heightDIP float32
 }
 
+type htmlHashCacheEntry struct {
+	lastRawHTML string
+	hash        [32]byte
+	lastUsed    uint64
+}
+
 type htmlLiveSlot struct {
 	slotKey        string
 	wv             *mygo.WebView
@@ -364,8 +385,13 @@ type HTMLBlockPool struct {
 	frameGen       uint64
 	frameRendered  int
 	nextDocGen     uint64
+	hashSeq        uint64
+	hashCacheBytes int64
+	snapSeq        uint64
+	snapshotBytes  int64
 	promotedSlot   string
 	slots          map[string]*htmlLiveSlot
+	hashCache      map[string]htmlHashCacheEntry
 	heights        map[htmlHeightKey]float32
 	snapshots      map[htmlSnapshotKey]*htmlSnapshotEntry
 	idleTimer      *time.Timer
@@ -377,9 +403,12 @@ type HTMLBlockPool struct {
 // NewHTMLBlockPool constructs a lazy, zero-overhead HTMLBlockPool bound to win.
 func NewHTMLBlockPool(win *mygo.Window, invalidate func(), cfgs ...HTMLPoolConfig) *HTMLBlockPool {
 	cfg := HTMLPoolConfig{
-		MaxLiveWebViews:    DefaultMaxLiveHTMLWebViews,
-		MaxCachedSnapshots: DefaultMaxCachedHTMLSnapshots,
-		IdleReclaimDelay:   DefaultHTMLIdleReclaimDelay,
+		MaxLiveWebViews:        DefaultMaxLiveHTMLWebViews,
+		MaxCachedSnapshots:     DefaultMaxCachedHTMLSnapshots,
+		MaxCachedSnapshotBytes: DefaultMaxCachedHTMLSnapshotBytes,
+		MaxCachedHashes:        DefaultMaxCachedHTMLHashes,
+		MaxCachedHashBytes:     DefaultMaxCachedHTMLHashBytes,
+		IdleReclaimDelay:       DefaultHTMLIdleReclaimDelay,
 	}
 	if len(cfgs) > 0 {
 		c := cfgs[0]
@@ -388,6 +417,15 @@ func NewHTMLBlockPool(win *mygo.Window, invalidate func(), cfgs ...HTMLPoolConfi
 		}
 		if c.MaxCachedSnapshots > 0 {
 			cfg.MaxCachedSnapshots = c.MaxCachedSnapshots
+		}
+		if c.MaxCachedSnapshotBytes > 0 {
+			cfg.MaxCachedSnapshotBytes = c.MaxCachedSnapshotBytes
+		}
+		if c.MaxCachedHashes > 0 {
+			cfg.MaxCachedHashes = c.MaxCachedHashes
+		}
+		if c.MaxCachedHashBytes > 0 {
+			cfg.MaxCachedHashBytes = c.MaxCachedHashBytes
 		}
 		if c.IdleReclaimDelay > 0 {
 			cfg.IdleReclaimDelay = c.IdleReclaimDelay
@@ -398,6 +436,7 @@ func NewHTMLBlockPool(win *mygo.Window, invalidate func(), cfgs ...HTMLPoolConfi
 		invalidate: invalidate,
 		cfg:        cfg,
 		slots:      make(map[string]*htmlLiveSlot),
+		hashCache:  make(map[string]htmlHashCacheEntry),
 		heights:    make(map[htmlHeightKey]float32),
 		snapshots:  make(map[htmlSnapshotKey]*htmlSnapshotEntry),
 	}
@@ -451,8 +490,9 @@ func (p *HTMLBlockPool) reclaimIfIdle() {
 		return
 	}
 	p.idleTimer = nil
-	clear(p.snapshots)
 	p.mu.Unlock()
+	// Reclaim live WebViews while keeping bounded snapshot/height/hash caches intact
+	// so navigating back shows cached visuals immediately (snapshots are cleared on Close).
 	p.DestroyAllLive()
 }
 
@@ -492,6 +532,9 @@ func (p *HTMLBlockPool) DestroyAllLive() {
 			sl.captureTimer.Stop()
 			sl.captureTimer = nil
 		}
+		if !p.closed && sl.lastRawHTML != "" {
+			p.putHashCacheLocked(sl.slotKey, sl.lastRawHTML, sl.htmlHash)
+		}
 		toDestroy = append(toDestroy, sl)
 		delete(p.slots, k)
 	}
@@ -513,7 +556,10 @@ func (p *HTMLBlockPool) Close() {
 	p.mu.Lock()
 	p.closed = true
 	clear(p.snapshots)
+	p.snapshotBytes = 0
 	clear(p.heights)
+	clear(p.hashCache)
+	p.hashCacheBytes = 0
 	p.mu.Unlock()
 	p.DestroyAllLive()
 }
@@ -533,10 +579,8 @@ func (p *HTMLBlockPool) Stats() HTMLPoolStats {
 		TotalDestroyed:  p.totalDestroyed,
 		TotalEvictions:  p.totalEvictions,
 		CachedSnapshots: len(p.snapshots),
+		SnapshotBytes:   p.snapshotBytes,
 		CachedHeights:   len(p.heights),
-	}
-	for _, sn := range p.snapshots {
-		st.SnapshotBytes += sn.byteSize
 	}
 	webPIDSet := make(map[int]struct{})
 	gpuPIDSet := make(map[int]struct{})
@@ -596,18 +640,12 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 		p.idleTimer = nil
 	}
 
-	// Fast-path content hash reuse: avoid copying and SHA-256 hashing unchanged rawHTML every frame.
-	var hash [32]byte
-	if sl, ok := p.slots[slotKey]; ok && sl != nil && sl.lastRawHTML == rawHTML {
-		hash = sl.htmlHash
-	} else {
+	// Fast-path content hash reuse: avoid copying and SHA-256 hashing unchanged rawHTML every frame,
+	// including overflow blocks that exceed MaxLiveWebViews.
+	hash, ok := p.contentHashLocked(slotKey, rawHTML)
+	if !ok {
 		p.mu.Unlock()
-		hash = sha256.Sum256([]byte(rawHTML))
-		p.mu.Lock()
-		if p.closed {
-			p.mu.Unlock()
-			return false
-		}
+		return false
 	}
 	hKey := htmlHeightKey{htmlHash: hash, widthBucket: wBucket}
 	sKey := htmlSnapshotKey{htmlHash: hash, widthBucket: wBucket, dark: dark}
@@ -661,6 +699,8 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 		var fallbackBmp *ui.Bitmap
 		if !ready {
 			if snap, hasSnap := p.snapshots[sKey]; hasSnap && snap != nil && snap.bitmap != nil {
+				p.snapSeq++
+				snap.lastUsed = p.snapSeq
 				fallbackBmp = snap.bitmap
 			}
 		}
@@ -697,7 +737,8 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 			// All live slots are actively displayed in this same frame: render cached snapshot if available.
 			snap, hasSnap := p.snapshots[sKey]
 			if hasSnap && snap != nil && snap.bitmap != nil {
-				snap.lastUsed = curFrame
+				p.snapSeq++
+				snap.lastUsed = p.snapSeq
 				bmp := snap.bitmap
 				snapH := h
 				if snap.heightDIP >= htmlMinHeightDIP {
@@ -719,6 +760,9 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 			return false
 		}
 		delete(p.slots, evictSlot.slotKey)
+		if evictSlot.lastRawHTML != "" {
+			p.putHashCacheLocked(evictSlot.slotKey, evictSlot.lastRawHTML, evictSlot.htmlHash)
+		}
 		if evictSlot.captureTimer != nil {
 			evictSlot.captureTimer.Stop()
 			evictSlot.captureTimer = nil
@@ -779,6 +823,8 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 	p.totalCreated++
 	var fallbackBmp *ui.Bitmap
 	if snap, hasSnap := p.snapshots[sKey]; hasSnap && snap != nil && snap.bitmap != nil {
+		p.snapSeq++
+		snap.lastUsed = p.snapSeq
 		fallbackBmp = snap.bitmap
 	}
 	p.mu.Unlock()
@@ -911,18 +957,202 @@ func (p *HTMLBlockPool) applyThemeAsync(sl *htmlLiveSlot, wv *mygo.WebView, dark
 	}()
 }
 
+// contentHashLocked returns the SHA-256 digest of rawHTML for slotKey, reusing cached hashes
+// from live slots and the bounded overflow hash cache to avoid copying []byte(rawHTML) or
+// hashing unchanged content on every frame. Caller must hold p.mu; p.mu is temporarily released
+// on a cache miss and returns ok=false if the pool closes during hashing.
+func (p *HTMLBlockPool) contentHashLocked(slotKey, rawHTML string) ([32]byte, bool) {
+	if sl, exists := p.slots[slotKey]; exists && sl != nil && sl.lastRawHTML == rawHTML {
+		return sl.htmlHash, true
+	}
+	if entry, exists := p.hashCache[slotKey]; exists && entry.lastRawHTML == rawHTML {
+		p.hashSeq++
+		entry.lastUsed = p.hashSeq
+		p.hashCache[slotKey] = entry
+		return entry.hash, true
+	}
+	p.mu.Unlock()
+	hash := sha256.Sum256([]byte(rawHTML))
+	p.mu.Lock()
+	if p.closed {
+		return [32]byte{}, false
+	}
+	p.putHashCacheLocked(slotKey, rawHTML, hash)
+	return hash, true
+}
+
+func (p *HTMLBlockPool) putHashCacheLocked(slotKey, rawHTML string, hash [32]byte) {
+	if p.hashCache == nil {
+		p.hashCache = make(map[string]htmlHashCacheEntry)
+	}
+	if old, exists := p.hashCache[slotKey]; exists {
+		p.hashCacheBytes -= int64(len(old.lastRawHTML))
+		delete(p.hashCache, slotKey)
+		if p.hashCacheBytes < 0 {
+			p.hashCacheBytes = 0
+		}
+	}
+	maxCount := p.cfg.MaxCachedHashes
+	if maxCount <= 0 {
+		maxCount = DefaultMaxCachedHTMLHashes
+	}
+	maxBytes := p.cfg.MaxCachedHashBytes
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxCachedHTMLHashBytes
+	}
+	entryBytes := int64(len(rawHTML))
+	if entryBytes > maxSingleCachedHTMLHashBytes || entryBytes > maxBytes {
+		return
+	}
+	for len(p.hashCache) >= maxCount || p.hashCacheBytes+entryBytes > maxBytes {
+		var oldestKey string
+		var oldestSeq uint64 = math.MaxUint64
+		found := false
+		for k, v := range p.hashCache {
+			if !found || v.lastUsed < oldestSeq {
+				oldestKey = k
+				oldestSeq = v.lastUsed
+				found = true
+			}
+		}
+		if !found {
+			break
+		}
+		p.hashCacheBytes -= int64(len(p.hashCache[oldestKey].lastRawHTML))
+		delete(p.hashCache, oldestKey)
+	}
+	if p.hashCacheBytes < 0 {
+		p.hashCacheBytes = 0
+	}
+	p.hashSeq++
+	p.hashCache[slotKey] = htmlHashCacheEntry{
+		lastRawHTML: rawHTML,
+		hash:        hash,
+		lastUsed:    p.hashSeq,
+	}
+	p.hashCacheBytes += entryBytes
+}
+
+func bitmapByteSize(bmp *ui.Bitmap) int64 {
+	if bmp == nil {
+		return 0
+	}
+	bw, bh := bmp.Size()
+	if bw <= 0 || bh <= 0 {
+		return 0
+	}
+	return int64(bw) * int64(bh) * 4
+}
+
+func (p *HTMLBlockPool) hasFreshSnapshotLocked(sKey htmlSnapshotKey, hKey htmlHeightKey) bool {
+	snap, ok := p.snapshots[sKey]
+	if !ok || snap == nil || snap.bitmap == nil {
+		return false
+	}
+	curH := p.heights[hKey]
+	if snap.heightDIP < htmlMinHeightDIP || curH < htmlMinHeightDIP {
+		return false
+	}
+	return math.Abs(float64(snap.heightDIP-curH)) < 1.0
+}
+
+func (p *HTMLBlockPool) storeSnapshotLocked(sKey htmlSnapshotKey, bmp *ui.Bitmap, byteSize int64, heightDIP float32) bool {
+	if bmp == nil {
+		return false
+	}
+	if byteSize < 0 {
+		byteSize = 0
+	}
+	if byteSize == 0 {
+		byteSize = bitmapByteSize(bmp)
+	}
+	if old, exists := p.snapshots[sKey]; exists {
+		if old != nil {
+			p.snapshotBytes -= old.byteSize
+		}
+		delete(p.snapshots, sKey)
+		if p.snapshotBytes < 0 {
+			p.snapshotBytes = 0
+		}
+	}
+	maxCount := p.cfg.MaxCachedSnapshots
+	if maxCount <= 0 {
+		maxCount = DefaultMaxCachedHTMLSnapshots
+	}
+	maxBytes := p.cfg.MaxCachedSnapshotBytes
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxCachedHTMLSnapshotBytes
+	}
+	// Never retain a single decoded snapshot larger than the total byte budget (and avoid
+	// evicting smaller useful snapshots when rejecting it).
+	if byteSize > maxBytes {
+		return false
+	}
+	p.snapSeq++
+	p.snapshots[sKey] = &htmlSnapshotEntry{
+		bitmap:    bmp,
+		byteSize:  byteSize,
+		lastUsed:  p.snapSeq,
+		heightDIP: heightDIP,
+	}
+	p.snapshotBytes += byteSize
+
+	// Enforce bounded snapshot cache count and total decoded RGBA byte budget (LRU eviction).
+	for len(p.snapshots) > maxCount || p.snapshotBytes > maxBytes {
+		var oldestKey htmlSnapshotKey
+		var oldestSeq uint64 = math.MaxUint64
+		found := false
+		for k, v := range p.snapshots {
+			if k == sKey {
+				continue
+			}
+			seq := uint64(0)
+			if v != nil {
+				seq = v.lastUsed
+			}
+			if !found || seq < oldestSeq {
+				oldestKey = k
+				oldestSeq = seq
+				found = true
+			}
+		}
+		if !found {
+			break
+		}
+		if old := p.snapshots[oldestKey]; old != nil {
+			p.snapshotBytes -= old.byteSize
+		}
+		delete(p.snapshots, oldestKey)
+	}
+	if p.snapshotBytes < 0 {
+		p.snapshotBytes = 0
+	}
+	return true
+}
+
 // scheduleSnapshotLocked arms a debounced background CapturePage() snapshot so overflow blocks
 // have a crisp 2x Retina bitmap ready if this slot is later evicted. Caller must hold p.mu.
 func (p *HTMLBlockPool) scheduleSnapshotLocked(sl *htmlLiveSlot) {
 	if sl == nil || sl.wv == nil || p.closed {
 		return
 	}
+	sKey := htmlSnapshotKey{htmlHash: sl.htmlHash, widthBucket: sl.widthBucket, dark: sl.dark}
+	hKey := htmlHeightKey{htmlHash: sl.htmlHash, widthBucket: sl.widthBucket}
+	if p.hasFreshSnapshotLocked(sKey, hKey) {
+		if snap := p.snapshots[sKey]; snap != nil {
+			p.snapSeq++
+			snap.lastUsed = p.snapSeq
+		}
+		if sl.captureTimer != nil {
+			sl.captureTimer.Stop()
+			sl.captureTimer = nil
+		}
+		return
+	}
 	if sl.captureTimer != nil {
 		sl.captureTimer.Stop()
 	}
 	gen := sl.gen
-	sKey := htmlSnapshotKey{htmlHash: sl.htmlHash, widthBucket: sl.widthBucket, dark: sl.dark}
-	hKey := htmlHeightKey{htmlHash: sl.htmlHash, widthBucket: sl.widthBucket}
 	wv := sl.wv
 	sl.captureTimer = time.AfterFunc(250*time.Millisecond, func() {
 		p.captureSnapshotAsync(sl, wv, gen, sKey, hKey)
@@ -934,10 +1164,19 @@ func (p *HTMLBlockPool) captureSnapshotAsync(sl *htmlLiveSlot, wv *mygo.WebView,
 		return
 	}
 	p.mu.Lock()
-	if p.closed || sl.gen != gen || sl.capturePending {
+	if p.closed || sl.gen != gen || sl.dark != sKey.dark || sl.widthBucket != sKey.widthBucket || sl.capturePending {
 		p.mu.Unlock()
 		return
 	}
+	if p.hasFreshSnapshotLocked(sKey, hKey) {
+		if snap := p.snapshots[sKey]; snap != nil {
+			p.snapSeq++
+			snap.lastUsed = p.snapSeq
+		}
+		p.mu.Unlock()
+		return
+	}
+	capturedH := p.heights[hKey]
 	sl.capturePending = true
 	p.mu.Unlock()
 
@@ -955,39 +1194,18 @@ func (p *HTMLBlockPool) captureSnapshotAsync(sl *htmlLiveSlot, wv *mygo.WebView,
 	if err != nil || bmp == nil {
 		return
 	}
-	bw, bh := bmp.Size()
-	byteSize := int64(bw) * int64(bh) * 4
+	byteSize := bitmapByteSize(bmp)
 
 	p.mu.Lock()
-	if p.closed {
+	if p.closed || sl.gen != gen || sl.dark != sKey.dark || sl.widthBucket != sKey.widthBucket {
 		p.mu.Unlock()
 		return
 	}
-	p.snapshots[sKey] = &htmlSnapshotEntry{
-		bitmap:    bmp,
-		byteSize:  byteSize,
-		lastUsed:  p.frameGen,
-		heightDIP: p.heights[hKey],
+	// Avoid overwriting a newer matching-height snapshot with a stale-height capture.
+	if p.hasFreshSnapshotLocked(sKey, hKey) && math.Abs(float64(p.heights[hKey]-capturedH)) >= 1.0 {
+		p.mu.Unlock()
+		return
 	}
-	// Enforce bounded snapshot cache size (LRU eviction).
-	for len(p.snapshots) > p.cfg.MaxCachedSnapshots {
-		var oldestKey htmlSnapshotKey
-		var oldestFrame uint64 = math.MaxUint64
-		found := false
-		for k, v := range p.snapshots {
-			if k == sKey {
-				continue
-			}
-			if !found || v.lastUsed < oldestFrame {
-				oldestKey = k
-				oldestFrame = v.lastUsed
-				found = true
-			}
-		}
-		if !found {
-			break
-		}
-		delete(p.snapshots, oldestKey)
-	}
+	p.storeSnapshotLocked(sKey, bmp, byteSize, capturedH)
 	p.mu.Unlock()
 }

@@ -407,7 +407,7 @@ func normalizeCollectionTemplateDrafts(
 // ListCollectionTemplates returns all active templates belonging to the given Collection,
 // ordered stably by sort_order, created_at, id.
 func (s *Service) ListCollectionTemplates(ctx context.Context, colRef string) ([]model.Template, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -425,7 +425,7 @@ func (s *Service) ListCollectionTemplates(ctx context.Context, colRef string) ([
 // GetCollectionTemplate fetches a single active template inside a Collection with rendered Markdown
 // and human-readable ResolvedProperties.
 func (s *Service) GetCollectionTemplate(ctx context.Context, colRef, tplRef string) (*TemplateDetail, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -445,7 +445,7 @@ func (s *Service) GetCollectionTemplate(ctx context.Context, colRef, tplRef stri
 // CreateCollectionTemplate creates a new template scoped to a Collection (blank, from Markdown/ContentJSON,
 // or cloned from an existing record). If IsDefault is true, clears is_default on sibling templates atomically.
 func (s *Service) CreateCollectionTemplate(ctx context.Context, colRef string, in CreateCollectionTemplateInput) (*model.Template, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -496,7 +496,15 @@ func (s *Service) CreateCollectionTemplate(ctx context.Context, colRef string, i
 		} else if in.Content != "" {
 			docJSON = tiptap.MarkdownToDocBytes(in.Content)
 		} else {
-			docJSON, err = tiptap.NormalizeDocJSON(srcNote.ContentJSON)
+			fullSrc, gErr := s.store.GetNote(ctx, srcNote.ID)
+			if gErr != nil {
+				return nil, gErr
+			}
+			var rawContent []byte
+			if fullSrc != nil {
+				rawContent = fullSrc.ContentJSON
+			}
+			docJSON, err = tiptap.NormalizeDocJSON(rawContent)
 			if err != nil {
 				docJSON = tiptap.EmptyDocBytes()
 			}
@@ -646,7 +654,7 @@ func (s *Service) CreateCollectionTemplate(ctx context.Context, colRef string, i
 // UpdateCollectionTemplate patches a Collection template's metadata, title pattern, icon,
 // pre-filled properties, rich ContentJSON/Markdown body, or default status.
 func (s *Service) UpdateCollectionTemplate(ctx context.Context, colRef, tplRef string, in UpdateCollectionTemplateInput) (*model.Template, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -782,7 +790,7 @@ func (s *Service) UpdateCollectionTemplate(ctx context.Context, colRef, tplRef s
 // SetDefaultCollectionTemplate sets tplRef as the Collection's single default template,
 // or clears the default back to blank record when tplRef is empty.
 func (s *Service) SetDefaultCollectionTemplate(ctx context.Context, colRef, tplRef string) (*model.Template, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -838,7 +846,7 @@ func (s *Service) SetDefaultCollectionTemplate(ctx context.Context, colRef, tplR
 
 // DuplicateCollectionTemplate clones an existing Collection template (always with IsDefault=false).
 func (s *Service) DuplicateCollectionTemplate(ctx context.Context, colRef, tplRef string) (*model.Template, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -879,7 +887,7 @@ func (s *Service) DuplicateCollectionTemplate(ctx context.Context, colRef, tplRe
 
 // DeleteCollectionTemplate soft-deletes (or permanently removes) a template inside a Collection.
 func (s *Service) DeleteCollectionTemplate(ctx context.Context, colRef, tplRef string, permanent bool) (*model.Template, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -930,7 +938,7 @@ func (s *Service) InstantiateCollectionTemplate(
 	tplRef string,
 	in InstantiateCollectionTemplateInput,
 ) (*NoteDetail, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}

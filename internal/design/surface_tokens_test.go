@@ -1,6 +1,7 @@
 package design
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/Lynrando/Mote/internal/theme"
@@ -80,5 +81,70 @@ func TestDualSurfacePresetsLightAndDark(t *testing.T) {
 	}
 	if glassAccent == minAccent {
 		t.Errorf("expected distinct brand accents for Glass vs Minimal")
+	}
+}
+
+func TestShadowHelpersReuseBackingSlices(t *testing.T) {
+	origSurface := theme.Surface()
+	defer theme.SetSurface(origSurface)
+
+	for _, preset := range []theme.SurfacePreset{theme.SurfaceGlass, theme.SurfaceMinimal} {
+		theme.SetSurface(preset)
+		for _, dark := range []bool{false, true} {
+			theme.WithDark(dark, func() {
+				checkSame := func(name string, fn func() []ShadowSpec) {
+					a, b := fn(), fn()
+					if len(a) != len(b) {
+						t.Fatalf("preset=%s dark=%v %s len mismatch: %d vs %d", preset, dark, name, len(a), len(b))
+					}
+					if len(a) > 0 && &a[0] != &b[0] {
+						t.Errorf("preset=%s dark=%v %s returned distinct backing arrays (%p vs %p)", preset, dark, name, &a[0], &b[0])
+					}
+				}
+				checkSame("ShadowPlane", ShadowPlane)
+				checkSame("ShadowXs", ShadowXs)
+				checkSame("ShadowSm", ShadowSm)
+				checkSame("ShadowRest", ShadowRest)
+				checkSame("ShadowFrame", ShadowFrame)
+				checkSame("ShadowSheet", ShadowSheet)
+				checkSame("ShadowToast", ShadowToast)
+				checkSame("ShadowPopover", ShadowPopover)
+				checkSame("ShadowDialog", ShadowDialog)
+				checkSame("ShadowIsland", ShadowIsland)
+				checkSame("ShadowGlassPill", ShadowGlassPill)
+				checkSame("ShadowCardRest", ShadowCardRest)
+				checkSame("ShadowCardHover", ShadowCardHover)
+				checkSame("ShadowSticky", ShadowSticky)
+			})
+		}
+	}
+}
+
+func TestInRaisedConcurrentRaceFree(t *testing.T) {
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				if id%2 == 0 {
+					InRaised(func() {
+						if !IsRaised() {
+							t.Errorf("IsRaised() was false inside InRaised")
+						}
+					})
+				} else {
+					_ = IsRaised()
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+	if IsRaised() {
+		t.Fatal("IsRaised() leaked after concurrent InRaised calls")
+	}
+	InRaised(nil)
+	if IsRaised() {
+		t.Fatal("IsRaised() leaked after InRaised(nil)")
 	}
 }

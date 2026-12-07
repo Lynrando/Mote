@@ -39,11 +39,7 @@ var (
 
 // ExportNoteMarkdown renders one note as YAML Frontmatter + Markdown along with a safe filename.
 func (s *Service) ExportNoteMarkdown(ctx context.Context, idOrPrefix string) (filename string, markdown string, err error) {
-	ws, err := s.loadWorkspace(ctx)
-	if err != nil {
-		return "", "", err
-	}
-	note, err := ws.resolveNoteRef(idOrPrefix)
+	ws, note, err := s.loadMetadataAndFullNote(ctx, idOrPrefix)
 	if err != nil {
 		return "", "", err
 	}
@@ -75,7 +71,7 @@ func (s *Service) ExportNoteMarkdown(ctx context.Context, idOrPrefix string) (fi
 
 // ExportWorkspaceZip writes a folder-tree organized Markdown + YAML Frontmatter + assets/ .zip archive to w.
 func (s *Service) ExportWorkspaceZip(ctx context.Context, blobSvc *blob.Service, w io.Writer, includeTrash bool) error {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return err
 	}
@@ -92,36 +88,45 @@ func (s *Service) ExportWorkspaceZip(ctx context.Context, blobSvc *blob.Service,
 		return notesToExport[i].ID < notesToExport[j].ID
 	})
 
-	type blobEntry struct {
-		bytes []byte
-		ext   string
+	// Track only blob metadata + chosen extension so blobs stream directly into the zip
+	// instead of holding all attachment bytes in memory simultaneously.
+	type blobRef struct {
+		meta *model.Blob
+		ext  string
 	}
-	blobCache := make(map[string]*blobEntry)
+	blobRefs := make(map[string]*blobRef)
 	ensureBlob := func(sha string) string {
 		sha = strings.ToLower(strings.TrimSpace(sha))
 		if !validSHA256Re.MatchString(sha) {
 			return sha + ".bin"
 		}
-		if entry, ok := blobCache[sha]; ok {
-			return sha + "." + entry.ext
+		if ref, ok := blobRefs[sha]; ok {
+			return sha + "." + ref.ext
 		}
 		ext := "bin"
 		if blobSvc != nil {
-			data, ct, err := blobSvc.ReadBytes(ctx, sha)
-			if err == nil && len(data) > 0 {
-				ext = extensionForContentType(ct)
-				blobCache[sha] = &blobEntry{bytes: data, ext: ext}
+			meta, err := blobSvc.GetMetadata(ctx, sha)
+			if err == nil && meta != nil && meta.SizeBytes > 0 {
+				ext = extensionForContentType(meta.MimeType)
+				blobRefs[sha] = &blobRef{meta: meta, ext: ext}
 				return sha + "." + ext
 			}
 		}
-		blobCache[sha] = &blobEntry{bytes: nil, ext: ext}
+		blobRefs[sha] = &blobRef{meta: nil, ext: ext}
 		return sha + "." + ext
 	}
 
 	zw := zip.NewWriter(w)
 	usedPaths := make(map[string]bool)
 
-	for _, note := range notesToExport {
+	for _, noteMeta := range notesToExport {
+		note := noteMeta
+		if full, err := s.store.GetNote(ctx, noteMeta.ID); err != nil {
+			_ = zw.Close()
+			return err
+		} else if full != nil {
+			note = *full
+		}
 		var dirPath string
 		switch {
 		case note.DeletedAt != nil:
@@ -182,26 +187,33 @@ func (s *Service) ExportWorkspaceZip(ctx context.Context, blobSvc *blob.Service,
 		}
 	}
 
-	blobSHAs := make([]string, 0, len(blobCache))
-	for sha := range blobCache {
+	blobSHAs := make([]string, 0, len(blobRefs))
+	for sha := range blobRefs {
 		blobSHAs = append(blobSHAs, sha)
 	}
 	sort.Strings(blobSHAs)
 
 	for _, sha := range blobSHAs {
-		entry := blobCache[sha]
-		if len(entry.bytes) == 0 {
+		ref := blobRefs[sha]
+		if ref == nil || ref.meta == nil || blobSvc == nil {
 			continue
 		}
-		fw, err := zw.Create("assets/" + sha + "." + entry.ext)
+		rc, _, err := blobSvc.Open(ctx, ref.meta)
 		if err != nil {
+			continue
+		}
+		fw, err := zw.Create("assets/" + sha + "." + ref.ext)
+		if err != nil {
+			_ = rc.Close()
 			_ = zw.Close()
 			return err
 		}
-		if _, err := fw.Write(entry.bytes); err != nil {
+		if _, err := io.Copy(fw, rc); err != nil {
+			_ = rc.Close()
 			_ = zw.Close()
 			return err
 		}
+		_ = rc.Close()
 	}
 
 	// Export all non-deleted whiteboards (standalone & embedded) into _whiteboards/.

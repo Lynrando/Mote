@@ -977,9 +977,66 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 						Clip()
 					gridBounds = grid.Bounds()
 					grid.Children(func() {
+						const editorTableRowVirtThreshold = 30
+						useRowVirt := !props.Compact &&
+							len(blk.Children) > editorTableRowVirtThreshold &&
+							e.frameViewportH > 0 &&
+							!(draggingThis && e.tableDrag.dragging && e.tableDrag.kind == tableMenuRow)
+
+						var pinnedRows map[int]bool
+						var viewTop, viewBot float32
+						if useRowVirt {
+							e.topLevelVirtActiveThisFrame = true
+							pinnedRows = e.tablePinnedRowIndices(blk, highlightRow, menuOpenThis)
+							if gridBounds.W > 0 || gridBounds.H > 0 {
+								relTop := e.frameScrollTopY - gridBounds.Y
+								viewTop = relTop - 260
+								viewBot = relTop + max(e.frameViewportH, 600) + 320
+							} else {
+								viewTop = e.scroll.Y - e.frameEstY - 260
+								viewBot = e.scroll.Y - e.frameEstY + max(e.frameViewportH, 600) + 320
+							}
+						}
+
+						curY := float32(0)
+						skippedStart := -1
+						skippedH := float32(0)
+						flushSkippedRows := func() {
+							if skippedStart >= 0 && skippedH > 0 {
+								sp := ui.Box(c).
+									Key("tbl-virt-" + blk.ID + "-" + itoa(skippedStart)).
+									Width(innerTotalW).
+									Height(skippedH).
+									Shrink(0)
+								if skippedStart > 0 {
+									sp.BorderWidth(1, 0, 0, 0).BorderColor(lineCol)
+								}
+							}
+							skippedStart = -1
+							skippedH = 0
+						}
+
+						lastRowIdx := len(blk.Children) - 1
 						for rIdx, rowNode := range blk.Children {
 							if rowNode == nil {
 								continue
+							}
+							var estRowH float32
+							if useRowVirt {
+								estRowH = e.estimateTableRowHeight(rowNode)
+								inView := rIdx == 0 || rIdx == lastRowIdx ||
+									(curY+estRowH >= viewTop && curY <= viewBot) ||
+									pinnedRows[rIdx]
+								if !inView {
+									if skippedStart < 0 {
+										skippedStart = rIdx
+									}
+									skippedH += estRowH
+									curY += estRowH
+									e.frameEstY += estRowH
+									continue
+								}
+								flushSkippedRows()
 							}
 							c.Key(rowNode.ID)
 							rowEl := ui.Row(c).Width(innerTotalW).AlignItems(ui.Stretch)
@@ -990,10 +1047,16 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 								hoveredRow = rIdx
 							}
 							rowEl.Children(func() {
+								savedTID, savedTR, savedTC := e.renderingTableID, e.renderingTableRow, e.renderingTableCol
+								savedParent := e.renderingParent
+								e.renderingTableID = blk.ID
+								e.renderingTableRow = rIdx
 								for cIdx, cell := range rowNode.Children {
 									if cell == nil {
 										continue
 									}
+									e.renderingTableCol = cIdx
+									e.renderingParent = cell
 									c.Key(cell.ID)
 									isHeader := cell.Type == "tableHeader"
 									cw := tableDefaultColWidth
@@ -1031,8 +1094,22 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 										}
 									})
 								}
+								e.renderingTableID, e.renderingTableRow, e.renderingTableCol = savedTID, savedTR, savedTC
+								e.renderingParent = savedParent
 							})
-							rowRects[rIdx] = rowEl.Bounds()
+							rb := rowEl.Bounds()
+							rowRects[rIdx] = rb
+							if useRowVirt {
+								if rb.H > 0 {
+									e.recordTableRowHeight(rowNode.ID, rb.H)
+									curY += rb.H
+								} else {
+									curY += estRowH
+								}
+							}
+						}
+						if useRowVirt {
+							flushSkippedRows()
 						}
 					})
 					// Paint targeted row / column selection wash and active drag-reorder insertion line.
@@ -1179,7 +1256,7 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 										}
 										if SetTableColumnWidths(blk, intW) {
 											if drag.beforeDoc != nil {
-												e.history.Push(drag.beforeDoc, e.focusedBlockID, 0, 0, "", e.now())
+												e.history.PushOwned(drag.beforeDoc, e.focusedBlockID, 0, 0, "", e.now())
 											}
 											e.emitChange(props)
 										}
@@ -2167,4 +2244,76 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 			e.trackOverlay(pop)
 		})
 	}
+}
+
+func (e *BlockEditor) estimateTableRowHeight(rowNode *BlockNode) float32 {
+	if rowNode == nil {
+		return 36
+	}
+	if h, ok := e.tableRowHeights[rowNode.ID]; ok && h > 0 {
+		return h
+	}
+	return 36
+}
+
+func (e *BlockEditor) tablePinnedRowIndices(tbl *BlockNode, highlightRow int, menuOpenThis bool) map[int]bool {
+	if e.tablePinnedRows == nil {
+		e.tablePinnedRows = make(map[int]bool, 8)
+	} else {
+		clear(e.tablePinnedRows)
+	}
+	pinned := e.tablePinnedRows
+	if tbl == nil {
+		return pinned
+	}
+	n := len(tbl.Children)
+	if highlightRow >= 0 && highlightRow < n {
+		pinned[highlightRow] = true
+	}
+	if menuOpenThis && e.tableMenuRow >= 0 && e.tableMenuRow < n {
+		pinned[e.tableMenuRow] = true
+	}
+	if e.focusedTableID == tbl.ID && e.focusedTableRow >= 0 && e.focusedTableRow < n {
+		pinned[e.focusedTableRow] = true
+	}
+	if e.tableHoverID == tbl.ID && e.tableHoverRow >= 0 && e.tableHoverRow < n {
+		pinned[e.tableHoverRow] = true
+	}
+	pinBlock := func(id string) {
+		if id == "" || e.doc == nil {
+			return
+		}
+		loc, ok := e.doc.FindBlock(id)
+		if !ok || loc == nil {
+			return
+		}
+		if fTbl, rIdx, _, inT := EnclosingTableCell(loc); inT && fTbl == tbl && rIdx >= 0 && rIdx < n {
+			pinned[rIdx] = true
+			return
+		}
+		if loc.Parent == tbl && loc.Index >= 0 && loc.Index < n {
+			pinned[loc.Index] = true
+		}
+	}
+	pinBlock(e.focusedBlockID)
+	pinBlock(e.requestFocusBlockID)
+	pinBlock(e.selectedBlockID)
+	pinBlock(e.requestSelectFocusID)
+	pinBlock(e.scrollTargetBlockID)
+	pinBlock(e.scrollNearestBlockID)
+	pinBlock(e.pulseBlockID)
+	pinBlock(e.blockMenuID)
+	pinBlock(e.mathEditBlockID)
+	pinBlock(e.inlineMathEditBlockID)
+	if e.slashMenu.open {
+		pinBlock(e.slashMenu.blockID)
+	}
+	if e.linkMenu.open {
+		pinBlock(e.linkMenu.blockID)
+	}
+	if e.collectionPicker.open {
+		pinBlock(e.collectionPicker.blockID)
+	}
+	e.pinActiveCommentAnchors(pinBlock)
+	return pinned
 }

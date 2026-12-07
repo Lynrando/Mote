@@ -13,12 +13,15 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/desktop"
+	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 type fakeExtMDWindow struct {
 	mu              sync.Mutex
 	opts            mygo.WindowOptions
 	title           string
+	hidden          bool
 	destroyed       bool
 	showCount       int
 	focusCount      int
@@ -31,18 +34,79 @@ type fakeExtMDWindow struct {
 	titleCalls      []string
 	onCloseFns      []func(e *mygo.CloseEvent)
 	onClosedFns     []func()
+	onShowFns       []func()
+	onHideFns       []func()
+	onMinFns        []func()
+	onRestoreFns    []func()
+	onFocusFns      []func()
 }
 
 func (w *fakeExtMDWindow) Show() {
 	w.mu.Lock()
+	wasHidden := w.hidden
+	w.hidden = false
 	w.showCount++
+	cbs := append([]func(){}, w.onShowFns...)
 	w.mu.Unlock()
+	if wasHidden {
+		for _, fn := range cbs {
+			fn()
+		}
+	}
+}
+
+func (w *fakeExtMDWindow) Hide() {
+	w.mu.Lock()
+	if w.hidden {
+		w.mu.Unlock()
+		return
+	}
+	w.hidden = true
+	cbs := append([]func(){}, w.onHideFns...)
+	w.mu.Unlock()
+	for _, fn := range cbs {
+		fn()
+	}
+}
+
+func (w *fakeExtMDWindow) Minimize() {
+	w.mu.Lock()
+	cbs := append([]func(){}, w.onMinFns...)
+	w.mu.Unlock()
+	for _, fn := range cbs {
+		fn()
+	}
+}
+
+func (w *fakeExtMDWindow) Restore() {
+	w.mu.Lock()
+	cbs := append([]func(){}, w.onRestoreFns...)
+	w.mu.Unlock()
+	for _, fn := range cbs {
+		fn()
+	}
+}
+
+// IsVisible deliberately panics to ensure ExternalMDWindowManager never invokes synchronous
+// native IsVisible() checks (which block on the main thread and can deadlock).
+func (w *fakeExtMDWindow) IsVisible() bool {
+	panic("ExternalMDWindowManager must not call synchronous IsVisible()")
+}
+
+func (w *fakeExtMDWindow) invalidateCount() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.invCount
 }
 
 func (w *fakeExtMDWindow) Focus() {
 	w.mu.Lock()
 	w.focusCount++
+	cbs := append([]func(){}, w.onFocusFns...)
 	w.mu.Unlock()
+	for _, fn := range cbs {
+		fn()
+	}
 }
 
 func (w *fakeExtMDWindow) Close() {
@@ -126,6 +190,66 @@ func (w *fakeExtMDWindow) OnClosed(fn func()) func() {
 	w.onClosedFns = append(w.onClosedFns, fn)
 	w.mu.Unlock()
 	return func() {}
+}
+
+func (w *fakeExtMDWindow) OnShow(fn func()) func() {
+	w.mu.Lock()
+	idx := len(w.onShowFns)
+	w.onShowFns = append(w.onShowFns, fn)
+	w.mu.Unlock()
+	return func() {
+		w.mu.Lock()
+		w.onShowFns[idx] = func() {}
+		w.mu.Unlock()
+	}
+}
+
+func (w *fakeExtMDWindow) OnHide(fn func()) func() {
+	w.mu.Lock()
+	idx := len(w.onHideFns)
+	w.onHideFns = append(w.onHideFns, fn)
+	w.mu.Unlock()
+	return func() {
+		w.mu.Lock()
+		w.onHideFns[idx] = func() {}
+		w.mu.Unlock()
+	}
+}
+
+func (w *fakeExtMDWindow) OnMinimize(fn func()) func() {
+	w.mu.Lock()
+	idx := len(w.onMinFns)
+	w.onMinFns = append(w.onMinFns, fn)
+	w.mu.Unlock()
+	return func() {
+		w.mu.Lock()
+		w.onMinFns[idx] = func() {}
+		w.mu.Unlock()
+	}
+}
+
+func (w *fakeExtMDWindow) OnRestore(fn func()) func() {
+	w.mu.Lock()
+	idx := len(w.onRestoreFns)
+	w.onRestoreFns = append(w.onRestoreFns, fn)
+	w.mu.Unlock()
+	return func() {
+		w.mu.Lock()
+		w.onRestoreFns[idx] = func() {}
+		w.mu.Unlock()
+	}
+}
+
+func (w *fakeExtMDWindow) OnFocus(fn func()) func() {
+	w.mu.Lock()
+	idx := len(w.onFocusFns)
+	w.onFocusFns = append(w.onFocusFns, fn)
+	w.mu.Unlock()
+	return func() {
+		w.mu.Lock()
+		w.onFocusFns[idx] = func() {}
+		w.mu.Unlock()
+	}
 }
 
 type fakeExtMDDriver struct {
@@ -576,5 +700,219 @@ func TestExternalMDWindowManagerShutdownBypassesDirtyGuard(t *testing.T) {
 	mgr.Shutdown()
 	if !w.IsDestroyed() || mgr.Count() != 0 {
 		t.Fatalf("Shutdown must bypass close guard and destroy window, destroyed=%v count=%d", w.IsDestroyed(), mgr.Count())
+	}
+}
+
+func TestExternalMDWindowManagerSkipsHiddenAndFiltersSharedInvalidation(t *testing.T) {
+	prevDark := theme.Dark()
+	prevSurface := theme.Surface()
+	prevOpaque := theme.OpaqueWindow()
+	prevFamily := theme.UIFamily()
+	t.Cleanup(func() {
+		theme.SetDark(prevDark)
+		theme.SetSurface(prevSurface)
+		theme.SetOpaqueWindow(prevOpaque)
+		theme.SetUIFontScale("")
+		theme.SetUIFamily(prevFamily)
+	})
+	theme.SetDark(false)
+	theme.SetSurface(theme.SurfaceGlass)
+	theme.SetOpaqueWindow(false)
+	theme.SetUIFontScale("")
+	theme.SetUIFamily("")
+
+	dir := t.TempDir()
+	mdFile := filepath.Join(dir, "standalone.md")
+	if err := os.WriteFile(mdFile, []byte("# Standalone\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	var prefsMu sync.Mutex
+	prefs := state.DefaultUIPrefs()
+	var bitmapGen uint64
+	readPrefs := func() desktop.ExternalMDAppearance {
+		prefsMu.Lock()
+		p := prefs
+		bg := bitmapGen
+		prefsMu.Unlock()
+		a := desktop.ExternalMDAppearanceFromPrefs(p)
+		a.BitmapGen = bg
+		return a
+	}
+
+	driver := &fakeExtMDDriver{}
+	var hooks desktop.ExternalMDHooks
+	var broadcast func()
+	mgr := desktop.NewExternalMDWindowManager(desktop.ExternalMDWindowManagerConfig{
+		Driver: driver,
+		BuildView: func(_ string, h desktop.ExternalMDHooks) func(c *ui.Context) {
+			hooks = h
+			return func(*ui.Context) {}
+		},
+		AddInvalidateSource: func(fn func()) func() {
+			broadcast = fn
+			return func() {}
+		},
+		ReadAppearance: readPrefs,
+	})
+	defer mgr.Shutdown()
+
+	if !mgr.OpenFile(mdFile) {
+		t.Fatal("expected OpenFile to succeed")
+	}
+	w := driver.created[0]
+
+	// 1. Unrelated workspace broadcasts (e.g. main-window typing/sidebar toggle) must NOT repaint external .md.
+	broadcast()
+	prefsMu.Lock()
+	prefs.SidebarCollapsed = true
+	prefs.RecentNoteIDs = []string{"note-99"}
+	prefsMu.Unlock()
+	broadcast()
+	if got := w.invalidateCount(); got != 0 {
+		t.Fatalf("unrelated broadcasts triggered %d invalidations, want 0", got)
+	}
+
+	// 2. Every shared theme / font / width / typography change MUST immediately trigger Invalidate().
+	assertTriggers := func(label string, mutate func()) {
+		t.Helper()
+		before := w.invalidateCount()
+		mutate()
+		broadcast()
+		if got := w.invalidateCount(); got != before+1 {
+			t.Fatalf("%s: invCount = %d, want %d", label, got, before+1)
+		}
+		// Duplicate broadcast with no further change must be skipped.
+		broadcast()
+		if got := w.invalidateCount(); got != before+1 {
+			t.Fatalf("%s (unchanged repeat): invCount = %d, want %d", label, got, before+1)
+		}
+	}
+
+	assertTriggers("OS dark switch", func() { theme.SetDark(true) })
+	assertTriggers("OS light switch", func() { theme.SetDark(false) })
+	assertTriggers("ThemeMode pref dark", func() {
+		prefsMu.Lock()
+		prefs.ThemeMode = state.ThemeDark
+		prefsMu.Unlock()
+	})
+	assertTriggers("SurfaceMaterial minimal", func() {
+		prefsMu.Lock()
+		prefs.SurfaceMaterial = state.SurfaceMaterialMinimal
+		prefsMu.Unlock()
+	})
+	assertTriggers("UIFontScale large", func() {
+		prefsMu.Lock()
+		prefs.UIFontScale = state.UIFontScaleLarge
+		prefsMu.Unlock()
+	})
+	assertTriggers("PageWidth wide", func() {
+		prefsMu.Lock()
+		prefs.PageWidth = state.PageWidthWide
+		prefsMu.Unlock()
+	})
+	assertTriggers("Typography craft", func() {
+		prefsMu.Lock()
+		prefs.Typography = state.TypographyCraft
+		prefsMu.Unlock()
+	})
+	assertTriggers("OpaqueWindow true", func() {
+		prefsMu.Lock()
+		prefs.OpaqueWindow = true
+		prefsMu.Unlock()
+	})
+	assertTriggers("live theme UIFamily", func() { theme.SetUIFamily("Inter") })
+	assertTriggers("async bitmap decode gen bump", func() {
+		prefsMu.Lock()
+		bitmapGen++
+		prefsMu.Unlock()
+	})
+
+	// 3. Own invalidations via hooks.Invalidate() always repaint when visible even if appearance is unchanged.
+	beforeSelf := w.invalidateCount()
+	hooks.Invalidate()
+	if got := w.invalidateCount(); got != beforeSelf+1 {
+		t.Fatalf("hooks.Invalidate invCount = %d, want %d", got, beforeSelf+1)
+	}
+
+	// 4. Hidden window with only unrelated broadcasts skips both while hidden AND on Show().
+	w.Hide()
+	prefsMu.Lock()
+	prefs.SidebarCollapsed = false
+	prefsMu.Unlock()
+	broadcast()
+	if got := w.invalidateCount(); got != beforeSelf+1 {
+		t.Fatalf("hidden unrelated broadcast should skip invalidation, invCount = %d, want %d", got, beforeSelf+1)
+	}
+	w.Show()
+	if got := w.invalidateCount(); got != beforeSelf+1 {
+		t.Fatalf("showing window with no pending appearance/self delta should not invalidate, invCount = %d, want %d", got, beforeSelf+1)
+	}
+
+	// 5. Hidden window skips both shared and self invalidations AND retains pending appearance delta.
+	w.Hide()
+	prefsMu.Lock()
+	prefs.PageWidth = state.PageWidthFull
+	prefsMu.Unlock()
+	broadcast()
+	hooks.Invalidate()
+	if got := w.invalidateCount(); got != beforeSelf+1 {
+		t.Fatalf("hidden window should skip invalidation, invCount = %d, want %d", got, beforeSelf+1)
+	}
+
+	// Once shown again, the pending PageWidthFull delta flushes immediately as a single invalidation,
+	// and an immediate repeat broadcast with no further change is skipped.
+	w.Show()
+	if got := w.invalidateCount(); got != beforeSelf+2 {
+		t.Fatalf("unhidden window missed pending pref delta on Show, invCount = %d, want %d", got, beforeSelf+2)
+	}
+	broadcast()
+	if got := w.invalidateCount(); got != beforeSelf+2 {
+		t.Fatalf("duplicate broadcast after Show should skip, invCount = %d, want %d", got, beforeSelf+2)
+	}
+
+	// 6. Minimized window suppresses async bitmap decode repaint until Restore(), then repaints once.
+	w.Minimize()
+	prefsMu.Lock()
+	bitmapGen++
+	prefsMu.Unlock()
+	broadcast()
+	if got := w.invalidateCount(); got != beforeSelf+2 {
+		t.Fatalf("minimized window should skip bitmap broadcast, invCount = %d, want %d", got, beforeSelf+2)
+	}
+	w.Restore()
+	if got := w.invalidateCount(); got != beforeSelf+3 {
+		t.Fatalf("restored window missed pending bitmap gen delta, invCount = %d, want %d", got, beforeSelf+3)
+	}
+
+	// 7. Without ReadAppearance (nil), visible broadcasts pass through, hidden broadcasts are skipped,
+	// and Show() replays a single coalesced invalidation.
+	passDriver := &fakeExtMDDriver{}
+	var passBroadcast func()
+	passMgr := desktop.NewExternalMDWindowManager(desktop.ExternalMDWindowManagerConfig{
+		Driver: passDriver,
+		AddInvalidateSource: func(fn func()) func() {
+			passBroadcast = fn
+			return func() {}
+		},
+	})
+	defer passMgr.Shutdown()
+	if !passMgr.OpenFile(mdFile) {
+		t.Fatal("expected passMgr OpenFile to succeed")
+	}
+	pw := passDriver.created[0]
+	passBroadcast()
+	if got := pw.invalidateCount(); got != 1 {
+		t.Fatalf("nil ReadAppearance visible invCount = %d, want 1", got)
+	}
+	pw.Hide()
+	passBroadcast()
+	passBroadcast()
+	if got := pw.invalidateCount(); got != 1 {
+		t.Fatalf("nil ReadAppearance hidden invCount = %d, want 1", got)
+	}
+	pw.Show()
+	if got := pw.invalidateCount(); got != 2 {
+		t.Fatalf("nil ReadAppearance Show after hidden broadcast invCount = %d, want 2", got)
 	}
 }

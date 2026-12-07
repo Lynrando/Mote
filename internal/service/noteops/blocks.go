@@ -707,11 +707,7 @@ func findBlockDTOByID(dtos []DocumentBlockDTO, id string) *DocumentBlockDTO {
 
 // ListNoteBlocks returns the structured tree of all top-level and nested blocks in a note.
 func (s *Service) ListNoteBlocks(ctx context.Context, noteRef string) (*NoteBlocksResult, error) {
-	ws, err := s.loadWorkspace(ctx)
-	if err != nil {
-		return nil, err
-	}
-	note, err := ws.resolveNoteRefOrTitle(noteRef)
+	note, err := s.getFullNoteByRefOrTitle(ctx, noteRef)
 	if err != nil {
 		return nil, err
 	}
@@ -730,11 +726,7 @@ func (s *Service) ListNoteBlocks(ctx context.Context, noteRef string) (*NoteBloc
 
 // GetNoteBlock fetches a single block from a note by stable block ID, prefix, or hierarchical path (e.g. "0", "2.1").
 func (s *Service) GetNoteBlock(ctx context.Context, noteRef, blockRef string) (*DocumentBlockDTO, error) {
-	ws, err := s.loadWorkspace(ctx)
-	if err != nil {
-		return nil, err
-	}
-	note, err := ws.resolveNoteRefOrTitle(noteRef)
+	note, err := s.getFullNoteByRefOrTitle(ctx, noteRef)
 	if err != nil {
 		return nil, err
 	}
@@ -753,11 +745,7 @@ func (s *Service) GetNoteBlock(ctx context.Context, noteRef, blockRef string) (*
 // InsertNoteBlocks inserts one or more blocks (from Markdown or structured BlockSpecInput) into a note
 // at position "start", "end" (append), "before", "after", or "inside" relative to target_block.
 func (s *Service) InsertNoteBlocks(ctx context.Context, noteRef string, in InsertBlocksInput) (*NoteBlockMutationResult, error) {
-	ws, err := s.loadWorkspace(ctx)
-	if err != nil {
-		return nil, err
-	}
-	existing, err := ws.resolveNoteRefOrTitle(noteRef)
+	ws, existing, err := s.loadMetadataAndFullNoteOrTitle(ctx, noteRef)
 	if err != nil {
 		return nil, err
 	}
@@ -901,11 +889,7 @@ func (s *Service) InsertNoteBlocks(ctx context.Context, noteRef string, in Inser
 
 // UpdateNoteBlock updates a block's content or typed attributes in-place while preserving sibling and child blocks.
 func (s *Service) UpdateNoteBlock(ctx context.Context, noteRef, blockRef string, in UpdateBlockInput) (*NoteBlockMutationResult, error) {
-	ws, err := s.loadWorkspace(ctx)
-	if err != nil {
-		return nil, err
-	}
-	existing, err := ws.resolveNoteRefOrTitle(noteRef)
+	ws, existing, err := s.loadMetadataAndFullNoteOrTitle(ctx, noteRef)
 	if err != nil {
 		return nil, err
 	}
@@ -950,11 +934,7 @@ func (s *Service) UpdateNoteBlock(ctx context.Context, noteRef, blockRef string,
 
 // ConvertNoteBlock converts a block into another Mote block kind while preserving its inline content and marks.
 func (s *Service) ConvertNoteBlock(ctx context.Context, noteRef, blockRef string, targetType string, attrs map[string]any) (*NoteBlockMutationResult, error) {
-	ws, err := s.loadWorkspace(ctx)
-	if err != nil {
-		return nil, err
-	}
-	existing, err := ws.resolveNoteRefOrTitle(noteRef)
+	ws, existing, err := s.loadMetadataAndFullNoteOrTitle(ctx, noteRef)
 	if err != nil {
 		return nil, err
 	}
@@ -995,11 +975,7 @@ func (s *Service) ConvertNoteBlock(ctx context.Context, noteRef, blockRef string
 
 // MoveNoteBlock moves/reorders a block before, after, or inside targetBlockRef (including into/out of columns and toggles).
 func (s *Service) MoveNoteBlock(ctx context.Context, noteRef, blockRef string, targetBlockRef string, position string) (*NoteBlockMutationResult, error) {
-	ws, err := s.loadWorkspace(ctx)
-	if err != nil {
-		return nil, err
-	}
-	existing, err := ws.resolveNoteRefOrTitle(noteRef)
+	ws, existing, err := s.loadMetadataAndFullNoteOrTitle(ctx, noteRef)
 	if err != nil {
 		return nil, err
 	}
@@ -1119,11 +1095,7 @@ func (s *Service) MoveNoteBlock(ctx context.Context, noteRef, blockRef string, t
 
 // DeleteNoteBlock deletes a single block cleanly, maintaining container invariants and ensuring at least 1 empty paragraph remains.
 func (s *Service) DeleteNoteBlock(ctx context.Context, noteRef, blockRef string) (*DeleteNoteBlockResult, error) {
-	ws, err := s.loadWorkspace(ctx)
-	if err != nil {
-		return nil, err
-	}
-	existing, err := ws.resolveNoteRefOrTitle(noteRef)
+	ws, existing, err := s.loadMetadataAndFullNoteOrTitle(ctx, noteRef)
 	if err != nil {
 		return nil, err
 	}

@@ -1230,12 +1230,7 @@ func (ws *workspaceSnapshot) buildCollectionDetail(d model.Database) CollectionD
 		folderPath = ws.folderPaths[*effFolder]
 	}
 
-	recCount := 0
-	for _, n := range ws.notes {
-		if n.DeletedAt == nil && n.DatabaseID != nil && *n.DatabaseID == d.ID {
-			recCount++
-		}
-	}
+	recCount := ws.collectionRecordCount(d.ID)
 
 	return CollectionDetail{
 		ID:              d.ID,
@@ -1428,7 +1423,7 @@ func (s *Service) ListCollections(ctx context.Context, includeDeleted, includeEm
 
 // ListCollectionsWithVisibility lists Collections filtered by includeDeleted, includeEmbedded, and visibility.
 func (s *Service) ListCollectionsWithVisibility(ctx context.Context, includeDeleted, includeEmbedded bool, vis VisibilityFilter) ([]CollectionDetail, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1454,7 +1449,7 @@ func (s *Service) ListCollectionsWithVisibility(ctx context.Context, includeDele
 
 // GetCollection fetches a single Collection by UUID, short UUID prefix, or case-insensitive name.
 func (s *Service) GetCollection(ctx context.Context, ref string) (*CollectionDetail, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1478,7 +1473,7 @@ func (s *Service) CreateCollection(ctx context.Context, in CreateCollectionInput
 		return nil, err
 	}
 
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1850,7 +1845,7 @@ func prepareCollectionView(
 
 // UpdateCollection updates metadata, folder placement (or root), record_layout, is_embedded, or sort_order on a Collection.
 func (s *Service) UpdateCollection(ctx context.Context, ref string, in UpdateDatabaseInput) (*CollectionDetail, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1950,7 +1945,7 @@ func (s *Service) UpdateCollection(ctx context.Context, ref string, in UpdateDat
 
 // DeleteCollection soft-deletes (or permanently deletes) a Collection resolved by ID, prefix, or name.
 func (s *Service) DeleteCollection(ctx context.Context, ref string, permanent bool) (*CollectionDetail, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2040,7 +2035,7 @@ func (s *Service) DeleteCollection(ctx context.Context, ref string, permanent bo
 
 // RestoreCollection restores a soft-deleted Collection from Trash (falling back to root if its folder was deleted).
 func (s *Service) RestoreCollection(ctx context.Context, ref string) (*CollectionDetail, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2066,7 +2061,7 @@ func (s *Service) RestoreCollection(ctx context.Context, ref string) (*Collectio
 // --- 2. Property CRUD (All 12 Types + Options + 3-State Visibility) ---
 
 func (s *Service) ListCollectionProperties(ctx context.Context, colRef string) ([]CollectionPropertyInfo, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2083,7 +2078,7 @@ func (s *Service) ListCollectionProperties(ctx context.Context, colRef string) (
 }
 
 func (s *Service) CreateCollectionProperty(ctx context.Context, colRef string, in CreateCollectionPropertyInput) (*CollectionPropertyInfo, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2159,7 +2154,7 @@ func (s *Service) CreateCollectionProperty(ctx context.Context, colRef string, i
 }
 
 func (s *Service) UpdateCollectionProperty(ctx context.Context, colRef, propRef string, in UpdateCollectionPropertyInput) (*CollectionPropertyInfo, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2250,7 +2245,7 @@ func (s *Service) UpdateCollectionProperty(ctx context.Context, colRef, propRef 
 }
 
 func (s *Service) DeleteCollectionProperty(ctx context.Context, colRef, propRef string, permanent bool) (*CollectionPropertyInfo, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2299,7 +2294,7 @@ func validateCollectionViewType(raw string) (string, error) {
 }
 
 func (s *Service) ListCollectionViews(ctx context.Context, colRef string) ([]CollectionViewInfo, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2318,7 +2313,7 @@ func (s *Service) ListCollectionViews(ctx context.Context, colRef string) ([]Col
 }
 
 func (s *Service) CreateCollectionView(ctx context.Context, colRef string, in CreateCollectionViewInput) (*CollectionViewInfo, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2446,7 +2441,7 @@ func (s *Service) CreateCollectionView(ctx context.Context, colRef string, in Cr
 }
 
 func (s *Service) UpdateCollectionView(ctx context.Context, colRef, viewRef string, in UpdateCollectionViewInput) (*CollectionViewInfo, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2593,7 +2588,7 @@ func (s *Service) UpdateCollectionView(ctx context.Context, colRef, viewRef stri
 }
 
 func (s *Service) DuplicateCollectionView(ctx context.Context, colRef, viewRef, newName string) (*CollectionViewInfo, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2639,7 +2634,7 @@ func (s *Service) ReorderCollectionViews(ctx context.Context, colRef string, ord
 	if len(orderedViewRefs) == 0 {
 		return nil, &BadRequestError{Message: "ordered view references are required"}
 	}
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2698,7 +2693,7 @@ func (s *Service) ReorderCollectionViews(ctx context.Context, colRef string, ord
 }
 
 func (s *Service) DeleteCollectionView(ctx context.Context, colRef, viewRef string, permanent bool) (*CollectionViewInfo, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2836,6 +2831,7 @@ func isColFilterRuleEffective(r CollectionViewFilterRule) bool {
 func evalColFilterRule(
 	row NoteSummary,
 	propByID map[string]model.PropertyDefinition,
+	optsByID map[string][]CollectionPropertyOption,
 	rowVals map[string]model.NotePropertyValue,
 	rule CollectionViewFilterRule,
 ) bool {
@@ -2942,7 +2938,7 @@ func evalColFilterRule(
 		case "is_not_empty":
 			return trimmed != ""
 		}
-		opts := parseCollectionPropertyOptionsOrdered(prop.ConfigJSON)
+		opts := optsByID[prop.ID]
 		matched := colSelectOptionMatchesFilter(opts, trimmed, want)
 		if op == "is_not" || op == "neq" {
 			return !matched
@@ -2956,7 +2952,7 @@ func evalColFilterRule(
 		case "is_not_empty":
 			return len(ids) > 0
 		}
-		opts := parseCollectionPropertyOptionsOrdered(prop.ConfigJSON)
+		opts := optsByID[prop.ID]
 		hasOpt := false
 		for _, id := range ids {
 			if colSelectOptionMatchesFilter(opts, id, want) {
@@ -3023,8 +3019,12 @@ func filterColRows(
 		return rows
 	}
 	propByID := make(map[string]model.PropertyDefinition, len(props))
+	optsByID := make(map[string][]CollectionPropertyOption, len(props))
 	for _, p := range props {
 		propByID[p.ID] = p
+		if isOptionBasedColPropType(p.Type) {
+			optsByID[p.ID] = parseCollectionPropertyOptionsOrdered(p.ConfigJSON)
+		}
 	}
 	isOR := strings.ToLower(strings.TrimSpace(cfg.MatchMode)) == "or"
 	out := make([]NoteSummary, 0, len(rows))
@@ -3032,7 +3032,7 @@ func filterColRows(
 		rowVals := valMap[row.ID]
 		matched := !isOR
 		for _, rule := range effective {
-			ok := evalColFilterRule(row, propByID, rowVals, rule)
+			ok := evalColFilterRule(row, propByID, optsByID, rowVals, rule)
 			if isOR {
 				if ok {
 					matched = true
@@ -3050,14 +3050,36 @@ func filterColRows(
 	return out
 }
 
+type colSortKind uint8
+
+const (
+	colSortNone colSortKind = iota
+	colSortTitle
+	colSortInt64
+	colSortBool
+	colSortNumber
+	colSortString
+)
+
+type colSortKey struct {
+	kind  colSortKind
+	empty bool
+	i64   int64
+	b     bool
+	num   float64
+	numOK bool
+	s     string
+	raw   string
+}
+
 func sortColRows(
 	rows []NoteSummary,
 	props []model.PropertyDefinition,
 	valMap map[string]map[string]model.NotePropertyValue,
 	sortRules []CollectionViewSortRule,
 ) []NoteSummary {
-	out := append([]NoteSummary(nil), rows...)
 	if len(sortRules) == 0 {
+		out := append([]NoteSummary(nil), rows...)
 		sort.SliceStable(out, func(i, j int) bool {
 			if out[i].UpdatedAt != out[j].UpdatedAt {
 				return out[i].UpdatedAt > out[j].UpdatedAt
@@ -3076,131 +3098,136 @@ func sortColRows(
 		}
 	}
 
-	compareInt64 := func(a, b int64) int {
-		if a < b {
-			return -1
+	// Precompute sort keys once per row (Schwartzian transform) to avoid O(R log R) JSON decoding.
+	type sortEntry struct {
+		row  NoteSummary
+		keys []colSortKey
+	}
+	nRules := len(sortRules)
+	keySlab := make([]colSortKey, len(rows)*nRules)
+	entries := make([]sortEntry, len(rows))
+
+	for i, row := range rows {
+		keys := keySlab[i*nRules : (i+1)*nRules]
+		rowVals := valMap[row.ID]
+		for rIdx, sr := range sortRules {
+			switch sr.PropID {
+			case colViewSysPropTitle:
+				keys[rIdx] = colSortKey{
+					kind: colSortTitle,
+					s:    strings.ToLower(strings.TrimSpace(row.Title)),
+					raw:  row.Title,
+				}
+				continue
+			case colViewSysPropCreated:
+				keys[rIdx] = colSortKey{kind: colSortInt64, i64: row.CreatedAt}
+				continue
+			case colViewSysPropEdited:
+				keys[rIdx] = colSortKey{kind: colSortInt64, i64: row.UpdatedAt}
+				continue
+			}
+
+			prop, ok := propByID[sr.PropID]
+			if !ok {
+				continue
+			}
+			pv := rowVals[prop.ID]
+			switch prop.Type {
+			case model.PropTypeCreatedTime:
+				keys[rIdx] = colSortKey{kind: colSortInt64, i64: row.CreatedAt}
+			case model.PropTypeUpdatedTime, "last_edited_time":
+				keys[rIdx] = colSortKey{kind: colSortInt64, i64: row.UpdatedAt}
+			case model.PropTypeCheckbox:
+				_, bv := decodeColCellRaw("checkbox", pv.ValueJSON)
+				keys[rIdx] = colSortKey{kind: colSortBool, b: bv}
+			case model.PropTypeNumber:
+				txt, _ := decodeColCellRaw("number", pv.ValueJSON)
+				txt = strings.TrimSpace(txt)
+				if txt == "" {
+					keys[rIdx] = colSortKey{kind: colSortNumber, empty: true}
+				} else {
+					f, fErr := strconv.ParseFloat(txt, 64)
+					keys[rIdx] = colSortKey{kind: colSortNumber, num: f, numOK: fErr == nil, s: txt}
+				}
+			case model.PropTypeDate:
+				dv, _ := decodeColCellRaw("date", pv.ValueJSON)
+				dv = normalizeColFilterDateKey(dv)
+				keys[rIdx] = colSortKey{kind: colSortString, empty: dv == "", s: dv}
+			case model.PropTypeSelect, model.PropTypeStatus:
+				txt, _ := decodeColCellRaw(prop.Type, pv.ValueJSON)
+				lbl := resolveColOptionLabel(optsByID[prop.ID], txt)
+				keys[rIdx] = colSortKey{kind: colSortString, empty: lbl == "", s: strings.ToLower(lbl)}
+			case model.PropTypeMultiSelect:
+				ids := extractActiveMultiSelectIDs(pv.ValueJSON)
+				if len(ids) == 0 {
+					keys[rIdx] = colSortKey{kind: colSortString, empty: true}
+				} else {
+					opts := optsByID[prop.ID]
+					lbls := make([]string, 0, len(ids))
+					for _, id := range ids {
+						if l := resolveColOptionLabel(opts, id); l != "" {
+							lbls = append(lbls, strings.ToLower(l))
+						}
+					}
+					keys[rIdx] = colSortKey{kind: colSortString, s: strings.Join(lbls, ",")}
+				}
+			default:
+				txt, _ := decodeColCellRaw(prop.Type, pv.ValueJSON)
+				txt = strings.TrimSpace(txt)
+				keys[rIdx] = colSortKey{kind: colSortString, empty: txt == "", s: strings.ToLower(txt)}
+			}
 		}
-		if a > b {
-			return 1
-		}
-		return 0
+		entries[i] = sortEntry{row: row, keys: keys}
 	}
 
-	compareByRule := func(a, b NoteSummary, sr CollectionViewSortRule) (cmp int, emptyHandled bool, lessWhenEmpty bool) {
-		switch sr.PropID {
-		case colViewSysPropTitle:
-			ta := strings.ToLower(strings.TrimSpace(a.Title))
-			tb := strings.ToLower(strings.TrimSpace(b.Title))
-			if ta != tb {
-				return strings.Compare(ta, tb), false, false
-			}
-			return strings.Compare(a.Title, b.Title), false, false
-		case colViewSysPropCreated:
-			return compareInt64(a.CreatedAt, b.CreatedAt), false, false
-		case colViewSysPropEdited:
-			return compareInt64(a.UpdatedAt, b.UpdatedAt), false, false
-		}
-
-		prop, ok := propByID[sr.PropID]
-		if !ok {
-			return 0, false, false
-		}
-		pva := valMap[a.ID][prop.ID]
-		pvb := valMap[b.ID][prop.ID]
-
-		switch prop.Type {
-		case model.PropTypeCreatedTime:
-			return compareInt64(a.CreatedAt, b.CreatedAt), false, false
-		case model.PropTypeUpdatedTime, "last_edited_time":
-			return compareInt64(a.UpdatedAt, b.UpdatedAt), false, false
-		case model.PropTypeCheckbox:
-			_, ba := decodeColCellRaw("checkbox", pva.ValueJSON)
-			_, bb := decodeColCellRaw("checkbox", pvb.ValueJSON)
-			if ba == bb {
-				return 0, false, false
-			}
-			if !ba && bb {
-				return -1, false, false
-			}
-			return 1, false, false
-		case model.PropTypeNumber:
-			ta, _ := decodeColCellRaw("number", pva.ValueJSON)
-			tb, _ := decodeColCellRaw("number", pvb.ValueJSON)
-			ta = strings.TrimSpace(ta)
-			tb = strings.TrimSpace(tb)
-			if (ta == "") != (tb == "") {
-				return 0, true, ta != ""
-			}
-			if ta == "" && tb == "" {
-				return 0, false, false
-			}
-			fa, errA := strconv.ParseFloat(ta, 64)
-			fb, errB := strconv.ParseFloat(tb, 64)
-			if errA == nil && errB == nil {
-				if fa < fb {
-					return -1, false, false
+	sort.SliceStable(entries, func(i, j int) bool {
+		ea, eb := &entries[i], &entries[j]
+		for rIdx, sr := range sortRules {
+			ka, kb := ea.keys[rIdx], eb.keys[rIdx]
+			cmp := 0
+			switch ka.kind {
+			case colSortTitle:
+				if ka.s != kb.s {
+					cmp = strings.Compare(ka.s, kb.s)
+				} else {
+					cmp = strings.Compare(ka.raw, kb.raw)
 				}
-				if fa > fb {
-					return 1, false, false
+			case colSortInt64:
+				if ka.i64 < kb.i64 {
+					cmp = -1
+				} else if ka.i64 > kb.i64 {
+					cmp = 1
 				}
-				return 0, false, false
-			}
-			return strings.Compare(ta, tb), false, false
-		case model.PropTypeDate:
-			da, _ := decodeColCellRaw("date", pva.ValueJSON)
-			dbv, _ := decodeColCellRaw("date", pvb.ValueJSON)
-			da = normalizeColFilterDateKey(da)
-			dbv = normalizeColFilterDateKey(dbv)
-			if (da == "") != (dbv == "") {
-				return 0, true, da != ""
-			}
-			return strings.Compare(da, dbv), false, false
-		case model.PropTypeSelect, model.PropTypeStatus:
-			ta, _ := decodeColCellRaw(prop.Type, pva.ValueJSON)
-			tb, _ := decodeColCellRaw(prop.Type, pvb.ValueJSON)
-			la := resolveColOptionLabel(optsByID[prop.ID], ta)
-			lb := resolveColOptionLabel(optsByID[prop.ID], tb)
-			if (la == "") != (lb == "") {
-				return 0, true, la != ""
-			}
-			return strings.Compare(strings.ToLower(la), strings.ToLower(lb)), false, false
-		case model.PropTypeMultiSelect:
-			idsA := extractActiveMultiSelectIDs(pva.ValueJSON)
-			idsB := extractActiveMultiSelectIDs(pvb.ValueJSON)
-			if (len(idsA) == 0) != (len(idsB) == 0) {
-				return 0, true, len(idsA) > 0
-			}
-			opts := optsByID[prop.ID]
-			var lblsA, lblsB []string
-			for _, id := range idsA {
-				if l := resolveColOptionLabel(opts, id); l != "" {
-					lblsA = append(lblsA, strings.ToLower(l))
+			case colSortBool:
+				if ka.b != kb.b {
+					if !ka.b {
+						cmp = -1
+					} else {
+						cmp = 1
+					}
 				}
-			}
-			for _, id := range idsB {
-				if l := resolveColOptionLabel(opts, id); l != "" {
-					lblsB = append(lblsB, strings.ToLower(l))
+			case colSortNumber:
+				if ka.empty != kb.empty {
+					return !ka.empty
 				}
-			}
-			return strings.Compare(strings.Join(lblsA, ","), strings.Join(lblsB, ",")), false, false
-		default:
-			ta, _ := decodeColCellRaw(prop.Type, pva.ValueJSON)
-			tb, _ := decodeColCellRaw(prop.Type, pvb.ValueJSON)
-			ta = strings.TrimSpace(ta)
-			tb = strings.TrimSpace(tb)
-			if (ta == "") != (tb == "") {
-				return 0, true, ta != ""
-			}
-			return strings.Compare(strings.ToLower(ta), strings.ToLower(tb)), false, false
-		}
-	}
-
-	sort.SliceStable(out, func(i, j int) bool {
-		a, b := out[i], out[j]
-		for _, sr := range sortRules {
-			cmp, emptyHandled, lessWhenEmpty := compareByRule(a, b, sr)
-			if emptyHandled {
-				return lessWhenEmpty
+				if !ka.empty {
+					if ka.numOK && kb.numOK {
+						if ka.num < kb.num {
+							cmp = -1
+						} else if ka.num > kb.num {
+							cmp = 1
+						}
+					} else {
+						cmp = strings.Compare(ka.s, kb.s)
+					}
+				}
+			case colSortString:
+				if ka.empty != kb.empty {
+					return !ka.empty
+				}
+				if !ka.empty {
+					cmp = strings.Compare(ka.s, kb.s)
+				}
 			}
 			if cmp != 0 {
 				if sr.Dir == "desc" {
@@ -3209,12 +3236,36 @@ func sortColRows(
 				return cmp < 0
 			}
 		}
-		if a.UpdatedAt != b.UpdatedAt {
-			return a.UpdatedAt > b.UpdatedAt
+		if ea.row.UpdatedAt != eb.row.UpdatedAt {
+			return ea.row.UpdatedAt > eb.row.UpdatedAt
 		}
-		return a.ID < b.ID
+		return ea.row.ID < eb.row.ID
 	})
+
+	out := make([]NoteSummary, len(entries))
+	for i := range entries {
+		out[i] = entries[i].row
+	}
 	return out
+}
+
+type collectionRecordSchema struct {
+	propByID map[string]model.PropertyDefinition
+	optsByID map[string][]CollectionPropertyOption
+}
+
+func newCollectionRecordSchema(props []model.PropertyDefinition) collectionRecordSchema {
+	s := collectionRecordSchema{
+		propByID: make(map[string]model.PropertyDefinition, len(props)),
+		optsByID: make(map[string][]CollectionPropertyOption, len(props)),
+	}
+	for _, p := range props {
+		s.propByID[p.ID] = p
+		if isOptionBasedColPropType(p.Type) {
+			s.optsByID[p.ID] = parseCollectionPropertyOptionsOrdered(p.ConfigJSON)
+		}
+	}
+	return s
 }
 
 func (ws *workspaceSnapshot) buildCollectionRecord(
@@ -3222,16 +3273,19 @@ func (ws *workspaceSnapshot) buildCollectionRecord(
 	props []model.PropertyDefinition,
 	includeBody bool,
 ) CollectionRecord {
+	return ws.buildCollectionRecordWithSchema(n, props, newCollectionRecordSchema(props), includeBody)
+}
+
+func (ws *workspaceSnapshot) buildCollectionRecordWithSchema(
+	n model.Note,
+	props []model.PropertyDefinition,
+	schema collectionRecordSchema,
+	includeBody bool,
+) CollectionRecord {
 	summary := ws.buildNoteSummary(n)
-	summary.ShortID = uniqueShortIDAmong(n.ID, ws.notes, func(x model.Note) string { return x.ID })
-	propByID := make(map[string]model.PropertyDefinition, len(props))
-	optsByID := make(map[string][]CollectionPropertyOption, len(props))
-	for _, p := range props {
-		propByID[p.ID] = p
-		if isOptionBasedColPropType(p.Type) {
-			optsByID[p.ID] = parseCollectionPropertyOptionsOrdered(p.ConfigJSON)
-		}
-	}
+	summary.ShortID = ws.uniqueRecordShortID(n.ID)
+	propByID := schema.propByID
+	optsByID := schema.optsByID
 
 	propMap := make(map[string]any)
 	valByID := make(map[string]model.NotePropertyValue)
@@ -3312,7 +3366,7 @@ func (ws *workspaceSnapshot) buildCollectionRecord(
 
 // ListCollectionRecords lists active records in a Collection, optionally evaluating a view's filter_json and sort_json.
 func (s *Service) ListCollectionRecords(ctx context.Context, colRef, viewRef string, limit, offset int) (*CollectionRecordListResult, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -3362,10 +3416,11 @@ func (s *Service) ListCollectionRecords(ctx context.Context, colRef, viewRef str
 	start := min(clampedOffset, total)
 	end := min(clampedOffset+clampedLimit, total)
 
+	schema := newCollectionRecordSchema(props)
 	records := make([]CollectionRecord, 0, end-start)
 	for _, sum := range sorted[start:end] {
 		if n, ok := ws.noteByID[sum.ID]; ok {
-			records = append(records, ws.buildCollectionRecord(n, props, false))
+			records = append(records, ws.buildCollectionRecordWithSchema(n, props, schema, false))
 		}
 	}
 
@@ -3388,7 +3443,7 @@ func (s *Service) ListCollectionRecords(ctx context.Context, colRef, viewRef str
 
 // GetCollectionRecord fetches a single CollectionRecord (including Markdown body) by UUID, short prefix, or title.
 func (s *Service) GetCollectionRecord(ctx context.Context, colRef, recordRef string) (*CollectionRecord, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -3396,12 +3451,19 @@ func (s *Service) GetCollectionRecord(ctx context.Context, colRef, recordRef str
 	if err != nil {
 		return nil, err
 	}
-	note, err := ws.resolveCollectionRecordRef(col.ID, recordRef, true)
+	noteMeta, err := ws.resolveCollectionRecordRef(col.ID, recordRef, true)
 	if err != nil {
 		return nil, err
 	}
+	fullNote, err := s.store.GetNote(ctx, noteMeta.ID)
+	if err != nil {
+		return nil, err
+	}
+	if fullNote == nil {
+		return nil, fmt.Errorf("%w: record %q", ErrNotFound, recordRef)
+	}
 	props := ws.collectionProperties(col.ID)
-	rec := ws.buildCollectionRecord(*note, props, true)
+	rec := ws.buildCollectionRecord(*fullNote, props, true)
 	return &rec, nil
 }
 
@@ -3600,7 +3662,7 @@ func encodeRecordPropertyValueTx(
 
 // CreateCollectionRecord creates a new record note in the Collection and sets initial typed property values.
 func (s *Service) CreateCollectionRecord(ctx context.Context, colRef string, in CreateCollectionRecordInput) (*CollectionRecord, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -3621,8 +3683,26 @@ func (s *Service) CreateCollectionRecord(ctx context.Context, colRef string, in 
 		}
 	}
 
-	dbID := col.ID
-	noteDetail, err := s.CreateNote(ctx, CreateNoteInput{
+	schema := newCollectionRecordSchema(props)
+	rec, _, err := s.createCollectionRecordInWS(ctx, ws, col.ID, props, &schema, in, true, true)
+	if err != nil {
+		return nil, err
+	}
+	return rec, nil
+}
+
+func (s *Service) createCollectionRecordInWS(
+	ctx context.Context,
+	ws *workspaceSnapshot,
+	colID string,
+	props []model.PropertyDefinition,
+	schema *collectionRecordSchema,
+	in CreateCollectionRecordInput,
+	resolvePending bool,
+	includeBody bool,
+) (*CollectionRecord, *model.Note, error) {
+	dbID := colID
+	noteDetail, err := s.createNoteWithWS(ctx, ws, CreateNoteInput{
 		ID:          in.ID,
 		Title:       in.Title,
 		Content:     in.Content,
@@ -3631,20 +3711,38 @@ func (s *Service) CreateCollectionRecord(ctx context.Context, colRef string, in 
 		Tags:        in.Tags,
 		Pinned:      in.Pinned,
 		Hidden:      in.Hidden,
-	})
+	}, resolvePending, true)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	fullNote := &model.Note{
+		ID:            noteDetail.ID,
+		FolderID:      noteDetail.FolderID,
+		DatabaseID:    noteDetail.DatabaseID,
+		Title:         noteDetail.Title,
+		ContentJSON:   noteDetail.ContentJSON,
+		PlainText:     noteDetail.PlainText,
+		Excerpt:       noteDetail.Excerpt,
+		CoverBlobHash: noteDetail.CoverBlobHash,
+		Pinned:        model.FlexBool(noteDetail.Pinned),
+		CreatedAt:     noteDetail.CreatedAt,
+		UpdatedAt:     noteDetail.UpdatedAt,
+		HiddenAt:      noteDetail.HiddenAt,
+		DeletedAt:     noteDetail.DeletedAt,
 	}
 
 	if len(in.Properties) > 0 {
-		return s.UpdateCollectionRecordValues(ctx, col.ID, noteDetail.ID, in.Properties, nil)
+		return s.updateCollectionRecordInWS(ctx, ws, colID, fullNote.ID, props, schema, UpdateCollectionRecordInput{
+			Properties: in.Properties,
+		}, resolvePending, includeBody, fullNote)
 	}
-	return s.GetCollectionRecord(ctx, col.ID, noteDetail.ID)
+	rec := ws.buildCollectionRecordWithSchema(*fullNote, props, *schema, includeBody)
+	return &rec, fullNote, nil
 }
 
 // UpdateCollectionRecord updates a record's title/content/pinned state and atomically sets/unsets typed property values.
 func (s *Service) UpdateCollectionRecord(ctx context.Context, colRef, recordRef string, in UpdateCollectionRecordInput) (*CollectionRecord, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -3657,7 +3755,26 @@ func (s *Service) UpdateCollectionRecord(ctx context.Context, colRef, recordRef 
 		return nil, err
 	}
 	props := ws.collectionProperties(col.ID)
+	schema := newCollectionRecordSchema(props)
+	rec, _, err := s.updateCollectionRecordInWS(ctx, ws, col.ID, note.ID, props, &schema, in, true, true, nil)
+	if err != nil {
+		return nil, err
+	}
+	return rec, nil
+}
 
+func (s *Service) updateCollectionRecordInWS(
+	ctx context.Context,
+	ws *workspaceSnapshot,
+	colID string,
+	noteID string,
+	props []model.PropertyDefinition,
+	schema *collectionRecordSchema,
+	in UpdateCollectionRecordInput,
+	resolvePending bool,
+	includeBody bool,
+	knownNote *model.Note,
+) (*CollectionRecord, *model.Note, error) {
 	type resolvedSetOp struct {
 		propID string
 		val    any
@@ -3666,7 +3783,7 @@ func (s *Service) UpdateCollectionRecord(ctx context.Context, colRef, recordRef 
 	for k, v := range in.Properties {
 		p, err := resolveCollectionPropertyFromList(props, k)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		setOps = append(setOps, resolvedSetOp{propID: p.ID, val: v})
 	}
@@ -3679,24 +3796,42 @@ func (s *Service) UpdateCollectionRecord(ctx context.Context, colRef, recordRef 
 		}
 		p, err := resolveCollectionPropertyFromList(props, k)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if model.IsComputedTimestampPropType(p.Type) {
-			return nil, &BadRequestError{Message: fmt.Sprintf("property %q (%s) is a read-only system timestamp", p.Name, p.Type)}
+			return nil, nil, &BadRequestError{Message: fmt.Sprintf("property %q (%s) is a read-only system timestamp", p.Name, p.Type)}
 		}
 		unsetIDs = append(unsetIDs, p.ID)
 	}
 
+	fullNote := knownNote
 	if in.Title != nil || in.Content != nil || in.ContentJSON != nil || in.Pinned != nil || in.Hidden != nil || in.Tags != nil {
-		if _, err := s.UpdateNote(ctx, note.ID, UpdateNoteInput{
-			Title:       in.Title,
-			Content:     in.Content,
-			ContentJSON: in.ContentJSON,
-			Pinned:      in.Pinned,
-			Hidden:      in.Hidden,
-			Tags:        in.Tags,
-		}); err != nil {
-			return nil, err
+		nd, err := s.updateNoteWithWS(ctx, ws, noteID, UpdateNoteInput{
+			Title:        in.Title,
+			Content:      in.Content,
+			ContentJSON:  in.ContentJSON,
+			Pinned:       in.Pinned,
+			Hidden:       in.Hidden,
+			Tags:         in.Tags,
+			SkipMarkdown: true,
+		}, resolvePending)
+		if err != nil {
+			return nil, nil, err
+		}
+		fullNote = &model.Note{
+			ID:            nd.ID,
+			FolderID:      nd.FolderID,
+			DatabaseID:    nd.DatabaseID,
+			Title:         nd.Title,
+			ContentJSON:   nd.ContentJSON,
+			PlainText:     nd.PlainText,
+			Excerpt:       nd.Excerpt,
+			CoverBlobHash: nd.CoverBlobHash,
+			Pinned:        model.FlexBool(nd.Pinned),
+			CreatedAt:     nd.CreatedAt,
+			UpdatedAt:     nd.UpdatedAt,
+			HiddenAt:      nd.HiddenAt,
+			DeletedAt:     nd.DeletedAt,
 		}
 	}
 
@@ -3704,12 +3839,14 @@ func (s *Service) UpdateCollectionRecord(ctx context.Context, colRef, recordRef 
 		nowMs := s.nowMs()
 		var (
 			mutatedProps []string
+			mutatedDefs  []model.PropertyDefinition
 			upsertedPVs  []string
 			deletedPVs   []string
+			updatedNote  *model.Note
 		)
-		err = s.store.WithTx(ctx, func(tx db.Tx) error {
+		err := s.store.WithTx(ctx, func(tx db.Tx) error {
 			for _, pid := range unsetIDs {
-				if err := tx.DeleteNotePropertyValueRow(ctx, note.ID, pid); err != nil {
+				if err := tx.DeleteNotePropertyValueRow(ctx, noteID, pid); err != nil {
 					return err
 				}
 				deletedPVs = append(deletedPVs, pid)
@@ -3728,16 +3865,17 @@ func (s *Service) UpdateCollectionRecord(ctx context.Context, colRef, recordRef 
 				}
 				if propMutated {
 					mutatedProps = append(mutatedProps, def.ID)
+					mutatedDefs = append(mutatedDefs, *def)
 				}
 				if clearVal {
-					if err := tx.DeleteNotePropertyValueRow(ctx, note.ID, def.ID); err != nil {
+					if err := tx.DeleteNotePropertyValueRow(ctx, noteID, def.ID); err != nil {
 						return err
 					}
 					deletedPVs = append(deletedPVs, def.ID)
 					continue
 				}
 				if err := tx.UpsertNotePropertyValue(ctx, model.NotePropertyValue{
-					NoteID:     note.ID,
+					NoteID:     noteID,
 					PropertyID: def.ID,
 					ValueType:  def.Type,
 					ValueJSON:  valJSON,
@@ -3748,7 +3886,7 @@ func (s *Service) UpdateCollectionRecord(ctx context.Context, colRef, recordRef 
 				}
 				upsertedPVs = append(upsertedPVs, def.ID)
 			}
-			curNote, err := tx.GetNote(ctx, note.ID)
+			curNote, err := tx.GetNote(ctx, noteID)
 			if err != nil {
 				return err
 			}
@@ -3757,26 +3895,72 @@ func (s *Service) UpdateCollectionRecord(ctx context.Context, colRef, recordRef 
 				if err := tx.UpsertNote(ctx, *curNote); err != nil {
 					return err
 				}
+				cp := *curNote
+				updatedNote = &cp
 			}
 			return nil
 		})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 
 		for _, pid := range mutatedProps {
 			s.publish("property", pid, "upsert")
 		}
 		for _, pid := range deletedPVs {
-			s.publish("property_value", note.ID+":"+pid, "delete")
+			s.publish("property_value", noteID+":"+pid, "delete")
 		}
 		for _, pid := range upsertedPVs {
-			s.publish("property_value", note.ID+":"+pid, "upsert")
+			s.publish("property_value", noteID+":"+pid, "upsert")
 		}
-		s.publish("note", note.ID, "upsert")
+		s.publish("note", noteID, "upsert")
+
+		for _, md := range mutatedDefs {
+			ws.propDefByID[md.ID] = md
+			schema.propByID[md.ID] = md
+			if isOptionBasedColPropType(md.Type) {
+				schema.optsByID[md.ID] = parseCollectionPropertyOptionsOrdered(md.ConfigJSON)
+			}
+			for i := range props {
+				if props[i].ID == md.ID {
+					props[i] = md
+					break
+				}
+			}
+		}
+		pvs, err := s.store.ListNotePropertyValuesByNote(ctx, noteID)
+		if err != nil {
+			return nil, nil, err
+		}
+		ws.setNotePropValsInMemory(noteID, pvs)
+		if updatedNote != nil {
+			fullNote = updatedNote
+			metaCopy := *updatedNote
+			metaCopy.ContentJSON = nil
+			metaCopy.PlainText = ""
+			ws.upsertNoteInMemory(metaCopy)
+		}
 	}
 
-	return s.GetCollectionRecord(ctx, col.ID, note.ID)
+	if fullNote == nil {
+		if !includeBody {
+			if meta, ok := ws.noteByID[noteID]; ok {
+				cp := meta
+				rec := ws.buildCollectionRecordWithSchema(cp, props, *schema, false)
+				return &rec, nil, nil
+			}
+		}
+		loaded, err := s.store.GetNote(ctx, noteID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if loaded == nil {
+			return nil, nil, fmt.Errorf("%w: record %q", ErrNotFound, noteID)
+		}
+		fullNote = loaded
+	}
+	rec := ws.buildCollectionRecordWithSchema(*fullNote, props, *schema, includeBody)
+	return &rec, fullNote, nil
 }
 
 // UpdateCollectionRecordValues atomically sets and/or clears typed property values on a Collection record.
@@ -3789,7 +3973,7 @@ func (s *Service) UpdateCollectionRecordValues(ctx context.Context, colRef, reco
 
 // DeleteCollectionRecord soft-deletes (or permanently deletes) a record inside a Collection.
 func (s *Service) DeleteCollectionRecord(ctx context.Context, colRef, recordRef string, permanent bool) (*CollectionRecord, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -3887,7 +4071,7 @@ func (s *Service) UpsertCollectionRecords(ctx context.Context, colRef string, in
 		return nil, &BadRequestError{Message: fmt.Sprintf("records batch size cannot exceed %d", maxListLimit)}
 	}
 
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -3962,7 +4146,8 @@ func (s *Service) UpsertCollectionRecords(ctx context.Context, colRef string, in
 		}
 	}
 
-	// Build lookup tables over existing active records in this Collection.
+	// Build lookup tables over existing active records in this Collection using one shared schema cache.
+	schema := newCollectionRecordSchema(props)
 	byID := make(map[string]string)
 	byTitle := make(map[string]string)
 	byPropKey := make(map[string]string)
@@ -3977,7 +4162,7 @@ func (s *Service) UpsertCollectionRecords(ctx context.Context, colRef string, in
 			}
 		}
 		if matchProp != nil {
-			rec := ws.buildCollectionRecord(n, props, false)
+			rec := ws.buildCollectionRecordWithSchema(n, props, schema, false)
 			if pKey := normalizeUpsertMatchValue(rec.Properties[matchProp.Name]); pKey != "" {
 				if _, exists := byPropKey[pKey]; !exists {
 					byPropKey[pKey] = n.ID
@@ -3992,6 +4177,7 @@ func (s *Service) UpsertCollectionRecords(ctx context.Context, colRef string, in
 	}
 	outcomes := make([]pendingOutcome, 0, len(in.Records))
 	touchedSet := make(map[string]struct{}, len(in.Records))
+	fullNotesByID := make(map[string]*model.Note, len(in.Records))
 	var touchedIDs []string
 	createdCnt := 0
 	updatedCnt := 0
@@ -4030,9 +4216,12 @@ func (s *Service) UpsertCollectionRecords(ctx context.Context, colRef string, in
 				raw := append(json.RawMessage(nil), item.ContentJSON...)
 				upd.ContentJSON = &raw
 			}
-			rec, err := s.UpdateCollectionRecord(ctx, col.ID, targetID, upd)
+			rec, fullNote, err := s.updateCollectionRecordInWS(ctx, ws, col.ID, targetID, props, &schema, upd, false, false, fullNotesByID[targetID])
 			if err != nil {
 				return nil, err
+			}
+			if fullNote != nil {
+				fullNotesByID[rec.ID] = fullNote
 			}
 			updatedCnt++
 			outcomes = append(outcomes, pendingOutcome{action: "updated", recID: rec.ID})
@@ -4066,9 +4255,12 @@ func (s *Service) UpsertCollectionRecords(ctx context.Context, colRef string, in
 		if item.Tags != nil {
 			createIn.Tags = append([]string(nil), (*item.Tags)...)
 		}
-		rec, err := s.CreateCollectionRecord(ctx, col.ID, createIn)
+		rec, fullNote, err := s.createCollectionRecordInWS(ctx, ws, col.ID, props, &schema, createIn, false, false)
 		if err != nil {
 			return nil, err
+		}
+		if fullNote != nil {
+			fullNotesByID[rec.ID] = fullNote
 		}
 		createdCnt++
 		outcomes = append(outcomes, pendingOutcome{action: "created", recID: rec.ID})
@@ -4087,21 +4279,26 @@ func (s *Service) UpsertCollectionRecords(ctx context.Context, colRef string, in
 		}
 	}
 
-	// Final cross-link pass so mutually-linked records created earlier in this batch bind targetId immediately.
-	for _, rid := range touchedIDs {
-		_, _ = s.ResolvePendingLinksForNote(ctx, rid)
-	}
+	// Single final cross-link pass across the batch (short-circuits in ~5µs when no unresolved links exist).
+	resolvedLinks, _ := s.resolvePendingLinksForNotes(ctx, touchedIDs)
 
 	finalRecords := make([]UpsertCollectionRecordOutcome, 0, len(outcomes))
 	recCache := make(map[string]CollectionRecord, len(touchedIDs))
 	for _, out := range outcomes {
 		rec, ok := recCache[out.recID]
 		if !ok {
-			fetched, err := s.GetCollectionRecord(ctx, col.ID, out.recID)
-			if err != nil {
-				return nil, err
+			fn := fullNotesByID[out.recID]
+			if fn == nil || resolvedLinks > 0 {
+				loaded, err := s.store.GetNote(ctx, out.recID)
+				if err != nil {
+					return nil, err
+				}
+				if loaded == nil {
+					return nil, fmt.Errorf("%w: record %q", ErrNotFound, out.recID)
+				}
+				fn = loaded
 			}
-			rec = *fetched
+			rec = ws.buildCollectionRecordWithSchema(*fn, props, schema, true)
 			recCache[out.recID] = rec
 		}
 		finalRecords = append(finalRecords, UpsertCollectionRecordOutcome{

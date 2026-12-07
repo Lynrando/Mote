@@ -210,7 +210,12 @@ func (s *Service) resolveNoteRevisionRef(ctx context.Context, noteID, revIDOrPre
 	}
 
 	limit := max(s.maxRevisions, 200)
-	revs, err := s.store.ListNoteRevisions(ctx, noteID, limit)
+	var revs []model.NoteRevision
+	if metaLister, ok := s.store.(revisionsMetadataLister); ok {
+		revs, err = metaLister.ListNoteRevisionsMetadata(ctx, noteID, limit)
+	} else {
+		revs, err = s.store.ListNoteRevisions(ctx, noteID, limit)
+	}
 	if err != nil {
 		return nil, err
 	}

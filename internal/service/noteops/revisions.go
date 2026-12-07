@@ -48,11 +48,23 @@ func (s *Service) maybeSnapshotRevisionTx(ctx context.Context, tx db.Tx, existin
 	if !hasSubstantiveContentChange(existing, updated) {
 		return nil
 	}
+	intervalMs := s.revisionInterval.Milliseconds()
+	if intervalMs > 0 {
+		if fast, ok := tx.(latestRevisionTimeGetter); ok {
+			latestCreatedAt, found, err := fast.GetLatestNoteRevisionCreatedAt(ctx, existing.ID)
+			if err != nil {
+				return err
+			}
+			if found && (nowMs-latestCreatedAt) < intervalMs {
+				return nil
+			}
+			return s.recordRevisionTx(ctx, tx, existing, "auto", nowMs)
+		}
+	}
 	latest, err := tx.GetLatestNoteRevision(ctx, existing.ID)
 	if err != nil {
 		return err
 	}
-	intervalMs := s.revisionInterval.Milliseconds()
 	if latest != nil && intervalMs > 0 && (nowMs-latest.CreatedAt) < intervalMs {
 		return nil
 	}
@@ -96,11 +108,7 @@ func (s *Service) recordRevisionTx(ctx context.Context, tx db.Tx, snapshot model
 
 // ListNoteRevisions returns up to maxRevisions snapshots for a note ordered newest first.
 func (s *Service) ListNoteRevisions(ctx context.Context, idOrPrefix string) ([]NoteRevisionSummary, error) {
-	ws, err := s.loadWorkspace(ctx)
-	if err != nil {
-		return nil, err
-	}
-	note, err := ws.resolveNoteRefOrTitle(idOrPrefix)
+	note, err := s.getFullNoteByRefOrTitle(ctx, idOrPrefix)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +116,12 @@ func (s *Service) ListNoteRevisions(ctx context.Context, idOrPrefix string) ([]N
 	if keep <= 0 {
 		keep = defaultMaxRevisions
 	}
-	rows, err := s.store.ListNoteRevisions(ctx, note.ID, keep)
+	var rows []model.NoteRevision
+	if metaLister, ok := s.store.(revisionsMetadataLister); ok {
+		rows, err = metaLister.ListNoteRevisionsMetadata(ctx, note.ID, keep)
+	} else {
+		rows, err = s.store.ListNoteRevisions(ctx, note.ID, keep)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -130,11 +143,7 @@ func (s *Service) ListNoteRevisions(ctx context.Context, idOrPrefix string) ([]N
 
 // GetNoteRevision returns a single full revision snapshot (including content_json and markdown) by ID or unique prefix.
 func (s *Service) GetNoteRevision(ctx context.Context, idOrPrefix, revID string) (*NoteRevisionDetail, error) {
-	ws, err := s.loadWorkspace(ctx)
-	if err != nil {
-		return nil, err
-	}
-	note, err := ws.resolveNoteRefOrTitle(idOrPrefix)
+	note, err := s.getFullNoteByRefOrTitle(ctx, idOrPrefix)
 	if err != nil {
 		return nil, err
 	}
@@ -167,11 +176,7 @@ func (s *Service) GetNoteRevision(ctx context.Context, idOrPrefix, revID string)
 // restores title & content_json from revID (or unique prefix), recalculates projections & note_links,
 // broadcasts SSE, and returns the latest NoteDetail.
 func (s *Service) RestoreNoteRevision(ctx context.Context, idOrPrefix, revID string) (*NoteDetail, error) {
-	ws, err := s.loadWorkspace(ctx)
-	if err != nil {
-		return nil, err
-	}
-	existing, err := ws.resolveNoteRefOrTitle(idOrPrefix)
+	ws, existing, err := s.loadMetadataAndFullNoteOrTitle(ctx, idOrPrefix)
 	if err != nil {
 		return nil, err
 	}

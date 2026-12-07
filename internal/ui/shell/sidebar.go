@@ -2,22 +2,111 @@ package shell
 
 import (
 	"fmt"
+	"sort"
 	"strings"
+	"sync"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/syncfolder"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 const (
-	sbRightRailW float32 = 24
-	sbCrispIcon  float32 = 14.5
+	sbRightRailW    float32 = 24
+	sbCrispIcon     float32 = 14.5
+	sbVirtThreshold         = 60
+	sbVirtOverscan          = 8
+	sbFolderRowH    float32 = SBRowH + 2 // 1pt top + 1pt bottom drop-target border
 )
+
+type sbFlatRowKind uint8
+
+const (
+	sbFlatFolder sbFlatRowKind = iota
+	sbFlatCollection
+	sbFlatDoc
+)
+
+type sbFlatRow struct {
+	kind       sbFlatRowKind
+	depth      int
+	yOffset    float32
+	height     float32
+	folder     noteops.FolderInfo
+	folderCnt  int
+	folderOpen bool
+	col        model.Database
+	doc        state.DocItem
+	docKey     string
+}
+
+type sbFilteredCache struct {
+	ver          uint64
+	hidden       bool
+	filter       string
+	sortMode     string
+	docsByFolder map[string][]state.DocItem
+	colsByFolder map[string][]model.Database
+	totalItems   map[string]int
+}
+
+type sidebarViewState struct {
+	treeScroll    ui.ScrollState
+	topSectionsH  float32
+	viewportH     float32
+	filtered      sbFilteredCache
+	flatVer       uint64
+	flatHidden    bool
+	flatFilter    string
+	flatSortMode  string
+	flatOpenCount int
+	flatOpenXOR   uint64
+	flatOpenSUM   uint64
+	flatRows      []sbFlatRow
+	flatTotalH    float32
+}
+
+var sidebarViewStates sync.Map // *App -> *sidebarViewState
+
+func (a *App) sidebarState() *sidebarViewState {
+	if v, ok := sidebarViewStates.Load(a); ok {
+		return v.(*sidebarViewState)
+	}
+	st := &sidebarViewState{}
+	actual, _ := sidebarViewStates.LoadOrStore(a, st)
+	return actual.(*sidebarViewState)
+}
+
+func fnv1aString64(s string) uint64 {
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	var h uint64 = offset64
+	for i := 0; i < len(s); i++ {
+		h ^= uint64(s[i])
+		h *= prime64
+	}
+	return h
+}
+
+func hashExpandedFolders(openMap map[string]bool) (count int, xorH, sumH uint64) {
+	for id, open := range openMap {
+		if !open {
+			continue
+		}
+		count++
+		h := fnv1aString64(id)
+		xorH ^= h
+		sumH += h * 11400714819323198485
+	}
+	return count, xorH, sumH
+}
 
 // applySidebarRowStyle styles active and hovered sidebar navigation rows distinctly
 // per surface preset: floating luminous white pill in Apple Glass Light, frosted
@@ -151,7 +240,15 @@ func (a *App) renderSidebar(
 		})
 
 		// 3. Scrollable Favorites (shown only when >= 1 favorited item exists) + unified Workspace tree.
-		sc := ui.Scroll(c).Key("sb-tree-scroll").Grow(1).Shrink(1).MinHeight(0).FillWidth()
+		sbs := a.sidebarState()
+		sc := ui.Scroll(c).Key("sb-tree-scroll").TrackScroll(&sbs.treeScroll).Grow(1).Shrink(1).MinHeight(0).FillWidth()
+		if vh := sc.Bounds().H; vh > 0 {
+			sbs.viewportH = vh
+		} else if _, winH := c.Size(); winH > 0 {
+			sbs.viewportH = max(240, winH-HeaderH-140)
+		} else {
+			sbs.viewportH = 600
+		}
 		design.ApplyScrollbar(sc, 0)
 		sc.Children(func() {
 			ui.Column(c).Key("sb-tree-list").
@@ -160,11 +257,21 @@ func (a *App) renderSidebar(
 				Gap(SBRowGap).
 				Children(func() {
 					idx := a.workspaceIdx(snap)
-					ui.Column(c).Key("sb-tree-top-sections").FillWidth().Gap(0).Children(func() {
+					topSec := ui.Column(c).Key("sb-tree-top-sections").FillWidth().Gap(0)
+					if th := topSec.Bounds().H; th > 0 {
+						sbs.topSectionsH = th
+					} else {
+						est := float32(40)
+						if len(idx.favDocs) > 0 {
+							est += 38 + float32(len(idx.favDocs))*(SBRowH+SBRowGap)
+						}
+						sbs.topSectionsH = est
+					}
+					topSec.Children(func() {
 						a.renderSidebarFavoritesSection(c, idx.favDocs, target, showingFavorites)
 						a.renderSidebarDocsHeader(c, prefs, showingWorkspaceAll)
 					})
-					a.renderSidebarTree(c, snap, prefs, idx.tree, idx.unifiedDocs, target)
+					a.renderSidebarTree(c, snap, idx, sbs, target)
 				})
 		})
 
@@ -360,10 +467,8 @@ func (a *App) renderSidebarFavoritesSection(
 	favSlot := ui.Box(c).Key("sb-favorites-slot").FillWidth().Shrink(0)
 	lastFavDocs := ui.Local(favSlot, "docs", func() []state.DocItem { return nil })
 	if len(pinnedDocs) > 0 {
-		copied := make([]state.DocItem, len(pinnedDocs))
-		copy(copied, pinnedDocs)
-		state.SortUnifiedDocs(copied, state.SortModeUpdated, nil)
-		*lastFavDocs = copied
+		// pinnedDocs (idx.favDocs) is already pre-filtered and sorted by SortModeUpdated once per snapshot.
+		*lastFavDocs = pinnedDocs
 	}
 	favSlot.Children(func() {
 		design.Disclosure(c, "sb-favorites-section", len(pinnedDocs) > 0, func() {
@@ -397,52 +502,52 @@ func (a *App) renderSidebarFavoritesSection(
 						TextColor(hdrFg)
 				})
 
-			for _, doc := range favDocs {
-				d := doc
-				active := (d.Kind == state.DocKindNote && a.route == RouteNote && target.ID == d.ID) ||
-					(d.Kind == state.DocKindWhiteboard && a.route == RouteWhiteboard && target.ID == d.ID)
-				title := d.DisplayTitle()
+				for _, doc := range favDocs {
+					d := doc
+					active := (d.Kind == state.DocKindNote && a.route == RouteNote && target.ID == d.ID) ||
+						(d.Kind == state.DocKindWhiteboard && a.route == RouteWhiteboard && target.ID == d.ID)
+					title := d.DisplayTitle()
 
-				row := ui.Row(c).Key("sb-fav-"+string(d.Kind)+"-"+d.ID).
-					Role(ui.RoleListItem).
-					Label(title).
-					FillWidth().
-					Height(SBRowH).
-					Padding(0, 6, 0, 8).
-					Gap(7).
-					Radius(SBRowR).
-					AlignItems(ui.Center).
-					Cursor(ui.CursorPointer)
-				if active {
-					row.Current(ui.CurrentPage)
-				}
-				applySidebarRowStyle(c, row, active, row.Hovered())
+					row := ui.Row(c).Key("sb-fav-"+string(d.Kind)+"-"+d.ID).
+						Role(ui.RoleListItem).
+						Label(title).
+						FillWidth().
+						Height(SBRowH).
+						Padding(0, 6, 0, 8).
+						Gap(7).
+						Radius(SBRowR).
+						AlignItems(ui.Center).
+						Cursor(ui.CursorPointer)
+					if active {
+						row.Current(ui.CurrentPage)
+					}
+					applySidebarRowStyle(c, row, active, row.Hovered())
 
-				fg := theme.SidebarText()
-				iconCol := theme.IconMuted()
-				weight := 400
-				if active {
-					fg = theme.SidebarTextOn()
-					iconCol = theme.IconColor()
-					weight = 500
-				}
-				row.Children(func() {
-					ui.Row(c).Size(16, 16).Center().Shrink(0).Children(func() {
-						design.Icon(c, docKindIconName(d.Kind), 13.5, iconCol)
+					fg := theme.SidebarText()
+					iconCol := theme.IconMuted()
+					weight := 400
+					if active {
+						fg = theme.SidebarTextOn()
+						iconCol = theme.IconColor()
+						weight = 500
+					}
+					row.Children(func() {
+						ui.Row(c).Size(16, 16).Center().Shrink(0).Children(func() {
+							design.Icon(c, docKindIconName(d.Kind), 13.5, iconCol)
+						})
+						ui.Text(c, title).
+							SingleLine().
+							Grow(1).
+							MinWidth(0).
+							Font(theme.UIFamily()).
+							FontSize(theme.UIFont() - 0.5).
+							FontWeight(weight).
+							FixedLineHeight(19).
+							TextColor(fg)
+						ui.Row(c).Size(16, 16).Center().Shrink(0).Children(func() {
+							design.Icon(c, "star", 11, favoriteStarColor())
+						})
 					})
-					ui.Text(c, title).
-						SingleLine().
-						Grow(1).
-						MinWidth(0).
-						Font(theme.UIFamily()).
-						FontSize(theme.UIFont() - 0.5).
-						FontWeight(weight).
-						FixedLineHeight(19).
-						TextColor(fg)
-					ui.Row(c).Size(16, 16).Center().Shrink(0).Children(func() {
-						design.Icon(c, "star", 11, favoriteStarColor())
-					})
-				})
 					if row.Clicked() {
 						if d.Kind == state.DocKindWhiteboard {
 							a.OpenWhiteboard(d.ID)
@@ -653,7 +758,10 @@ func (a *App) renderSidebarResizer(c *ui.Context) {
 }
 
 func (a *App) wrapSidebarRootDropTarget(c *ui.Context, prefix string, child func()) {
-	fDrop := ui.Box(c).Key(prefix + "-fdrop").FillWidth().Radius(SBRowR)
+	// Keep one ui.Box per payload type: mygo@v0.10.0/ui/dragdrop.go overwrites e.st.accepts
+	// on every ui.DragOver[T]/ui.Drop[T] call, so merging multiple types onto a single element
+	// breaks dropping all payload types except the last registered one.
+	fDrop := ui.Box(c).Key(prefix + "-drop-folder").FillWidth()
 	over := false
 	if p, ok := ui.DragOver[state.DragFolderPayload](fDrop); ok && p.FolderID != "" {
 		over = true
@@ -662,7 +770,7 @@ func (a *App) wrapSidebarRootDropTarget(c *ui.Context, prefix string, child func
 		a.MoveFolderToParent(p.FolderID, nil)
 	}
 	fDrop.Children(func() {
-		nDrop := ui.Box(c).Key(prefix + "-ndrop").FillWidth().Radius(SBRowR)
+		nDrop := ui.Box(c).Key(prefix + "-drop-note").FillWidth()
 		if p, ok := ui.DragOver[state.DragNotePayload](nDrop); ok && p.NoteID != "" {
 			over = true
 		}
@@ -670,7 +778,7 @@ func (a *App) wrapSidebarRootDropTarget(c *ui.Context, prefix string, child func
 			a.MoveNoteToFolder(p.NoteID, nil)
 		}
 		nDrop.Children(func() {
-			wDrop := ui.Box(c).Key(prefix + "-wdrop").FillWidth().Radius(SBRowR)
+			wDrop := ui.Box(c).Key(prefix + "-drop-wb").FillWidth()
 			if p, ok := ui.DragOver[state.DragWhiteboardPayload](wDrop); ok && p.WhiteboardID != "" {
 				over = true
 			}
@@ -678,7 +786,7 @@ func (a *App) wrapSidebarRootDropTarget(c *ui.Context, prefix string, child func
 				a.MoveWhiteboardToFolder(p.WhiteboardID, nil)
 			}
 			wDrop.Children(func() {
-				cDrop := ui.Box(c).Key(prefix + "-cdrop").FillWidth().Radius(SBRowR)
+				cDrop := ui.Box(c).Key(prefix + "-drop-col").FillWidth().Radius(SBRowR)
 				if p, ok := ui.DragOver[state.DragCollectionPayload](cDrop); ok && p.DatabaseID != "" {
 					over = true
 				}
@@ -962,23 +1070,6 @@ func filterSidebarDocs(docs []state.DocItem, filter string) []state.DocItem {
 	}
 }
 
-func sidebarVisibleCollections(snap state.WorkspaceSnapshot, filter string) []model.Database {
-	if filter == "note" || filter == "whiteboard" || filter == "favorites" {
-		return nil
-	}
-	out := make([]model.Database, 0, len(snap.Databases))
-	for _, db := range snap.Databases {
-		if db.DeletedAt != nil {
-			continue
-		}
-		if db.ID == model.DefaultDatabaseID && strings.TrimSpace(db.Name) == "" {
-			continue
-		}
-		out = append(out, db)
-	}
-	return out
-}
-
 func countCollectionRows(snap state.WorkspaceSnapshot, dbID string) int {
 	n := 0
 	for _, note := range snap.Notes {
@@ -989,139 +1080,257 @@ func countCollectionRows(snap state.WorkspaceSnapshot, dbID string) int {
 	return n
 }
 
-func countFilteredFolderItems(node *folderTreeNode, filteredDocs []state.DocItem, filteredCols []model.Database) int {
-	if node == nil {
-		return 0
+func (sbs *sidebarViewState) getFilteredMaps(
+	snap state.WorkspaceSnapshot,
+	idx *workspaceIndex,
+	filter string,
+	sortMode string,
+) (docsByFolder map[string][]state.DocItem, colsByFolder map[string][]model.Database, totalItems map[string]int) {
+	if snap.Version > 0 &&
+		sbs.filtered.ver == snap.Version &&
+		sbs.filtered.hidden == snap.IncludesHidden &&
+		sbs.filtered.filter == filter &&
+		sbs.filtered.sortMode == sortMode &&
+		sbs.filtered.totalItems != nil {
+		return sbs.filtered.docsByFolder, sbs.filtered.colsByFolder, sbs.filtered.totalItems
 	}
-	total := 0
-	for _, doc := range filteredDocs {
-		if doc.FolderID != nil && *doc.FolderID == node.Info.ID {
-			total++
+
+	filteredAll := filterSidebarDocs(idx.unifiedDocs, filter)
+	docsMap := make(map[string][]state.DocItem, len(idx.tree.ByID)+1)
+	for _, d := range filteredAll {
+		fid := ""
+		if d.FolderID != nil {
+			fid = strings.TrimSpace(*d.FolderID)
+		}
+		docsMap[fid] = append(docsMap[fid], d)
+	}
+	for fid := range docsMap {
+		list := docsMap[fid]
+		if len(list) > 1 {
+			state.SortUnifiedDocs(list, sortMode, nil)
+		}
+		docsMap[fid] = list
+	}
+
+	var colsMap map[string][]model.Database
+	if filter != "note" && filter != "whiteboard" && filter != "favorites" {
+		colsMap = idx.colsByFolder
+	}
+
+	totals := make(map[string]int, len(idx.tree.ByID))
+	var compute func(node *folderTreeNode) int
+	compute = func(node *folderTreeNode) int {
+		if node == nil {
+			return 0
+		}
+		if v, done := totals[node.Info.ID]; done {
+			return v
+		}
+		totals[node.Info.ID] = 0
+		tot := len(docsMap[node.Info.ID]) + len(colsMap[node.Info.ID])
+		for _, ch := range node.Children {
+			tot += compute(ch)
+		}
+		totals[node.Info.ID] = tot
+		return tot
+	}
+	for _, rf := range idx.tree.RootFolders {
+		compute(rf)
+	}
+
+	if snap.Version > 0 {
+		sbs.filtered = sbFilteredCache{
+			ver:          snap.Version,
+			hidden:       snap.IncludesHidden,
+			filter:       filter,
+			sortMode:     sortMode,
+			docsByFolder: docsMap,
+			colsByFolder: colsMap,
+			totalItems:   totals,
 		}
 	}
-	for _, db := range filteredCols {
-		if db.FolderID != nil && *db.FolderID == node.Info.ID {
-			total++
-		}
-	}
-	for _, child := range node.Children {
-		total += countFilteredFolderItems(child, filteredDocs, filteredCols)
-	}
-	return total
+	return docsMap, colsMap, totals
 }
 
-func (a *App) renderSidebarTree(
-	c *ui.Context,
+func (a *App) getFlattenedSidebarRows(
 	snap state.WorkspaceSnapshot,
-	prefs state.UIPrefs,
-	tree workspaceTree,
-	allDocs []state.DocItem,
-	target state.NavTarget,
-) {
-	// Clear orphaned inline rename state if the target disappeared so F2 is never blocked.
-	if a.inlineRenameKind != rowMenuNone {
-		exists := false
-		switch a.inlineRenameKind {
-		case rowMenuFolder:
-			_, exists = tree.ByID[a.inlineRenameID]
-		case rowMenuCollection:
-			if db, ok := a.st.FindDatabase(a.inlineRenameID); ok && db.DeletedAt == nil {
-				exists = true
-			}
-		case rowMenuNote:
-			_, exists = a.st.FindNote(a.inlineRenameID)
-		case rowMenuWhiteboard:
-			_, exists = a.st.FindWhiteboard(a.inlineRenameID)
-		}
-		if !exists {
-			a.cancelInlineRename()
-		}
+	idx *workspaceIndex,
+	sbs *sidebarViewState,
+	filter string,
+	sortMode string,
+	docsByFolder map[string][]state.DocItem,
+	colsByFolder map[string][]model.Database,
+	totalItems map[string]int,
+) ([]sbFlatRow, float32) {
+	filterActive := filter != ""
+	var openCnt int
+	var openXOR, openSUM uint64
+	if !filterActive {
+		openCnt, openXOR, openSUM = hashExpandedFolders(a.folderOpen)
+	}
+	if snap.Version > 0 &&
+		sbs.flatVer == snap.Version &&
+		sbs.flatHidden == snap.IncludesHidden &&
+		sbs.flatFilter == filter &&
+		sbs.flatSortMode == sortMode &&
+		sbs.flatOpenCount == openCnt &&
+		sbs.flatOpenXOR == openXOR &&
+		sbs.flatOpenSUM == openSUM {
+		return sbs.flatRows, sbs.flatTotalH
 	}
 
-	// Sidebar navigation tree stays calm and predictable: folders keep stable order, docs sort by last edited.
-	const sortMode = state.SortModeUpdated
-	filterActive := a.sbTreeFilter != ""
-	filteredAll := filterSidebarDocs(allDocs, a.sbTreeFilter)
-	filteredCols := sidebarVisibleCollections(snap, a.sbTreeFilter)
-	visibleCount := 0
-
-	collectionsInFolder := func(folderID string) []model.Database {
-		var out []model.Database
-		for _, db := range filteredCols {
-			fid := ""
-			if db.FolderID != nil {
-				fid = strings.TrimSpace(*db.FolderID)
-			}
-			if fid == folderID {
-				out = append(out, db)
-			}
+	rows := sbs.flatRows[:0]
+	var y float32
+	pushRow := func(r sbFlatRow) {
+		if len(rows) > 0 {
+			y += SBRowGap
 		}
-		return out
+		r.yOffset = y
+		y += r.height
+		rows = append(rows, r)
 	}
 
-	var walkFolder func(node *folderTreeNode, depth int)
-	walkFolder = func(node *folderTreeNode, depth int) {
+	var flattenFolder func(node *folderTreeNode, depth int)
+	flattenFolder = func(node *folderTreeNode, depth int) {
 		f := node.Info
-		filteredCnt := countFilteredFolderItems(node, filteredAll, filteredCols)
-		if filterActive && filteredCnt == 0 {
-			// Auto-hide empty/non-matching folders when filtering is active.
+		cnt := totalItems[f.ID]
+		if filterActive && cnt == 0 {
 			return
 		}
-		visibleCount++
 		openVal := a.folderOpen[f.ID]
-		if filterActive && filteredCnt > 0 {
+		if filterActive && cnt > 0 {
 			openVal = true
 		}
-		isActive := a.route != RouteSettings && a.route != RouteHidden && target.Kind == state.NavFolder && target.ID == f.ID
-		renaming := a.inlineRenameKind == rowMenuFolder && a.inlineRenameID == f.ID
+		pushRow(sbFlatRow{
+			kind:       sbFlatFolder,
+			depth:      depth,
+			height:     sbFolderRowH,
+			folder:     f,
+			folderCnt:  cnt,
+			folderOpen: openVal,
+		})
+		if !openVal {
+			// Never iterate children of collapsed folders!
+			return
+		}
+		for _, child := range node.Children {
+			flattenFolder(child, depth+1)
+		}
+		for _, db := range colsByFolder[f.ID] {
+			pushRow(sbFlatRow{
+				kind:   sbFlatCollection,
+				depth:  depth + 1,
+				height: SBRowH,
+				col:    db,
+			})
+		}
+		for _, doc := range docsByFolder[f.ID] {
+			pushRow(sbFlatRow{
+				kind:   sbFlatDoc,
+				depth:  depth + 1,
+				height: SBRowH,
+				doc:    doc,
+				docKey: "sb-fdoc-" + string(doc.Kind) + "-" + doc.ID,
+			})
+		}
+	}
 
-		ui.Column(c).Key("sb-fnode-" + f.ID).FillWidth().Gap(0).Children(func() {
-			// Drop target for dragging folders, notes, or whiteboards into this folder.
-			fDrop := ui.Box(c).Key("sb-fdrop-f-" + f.ID).FillWidth().Radius(SBRowR)
-		over := false
-		if p, ok := ui.DragOver[state.DragFolderPayload](fDrop); ok && p.FolderID != "" && !folderSelfAndDescendants(snap.Folders, p.FolderID)[f.ID] {
+	for _, rootF := range idx.tree.RootFolders {
+		flattenFolder(rootF, 0)
+	}
+	for _, db := range colsByFolder[""] {
+		pushRow(sbFlatRow{
+			kind:   sbFlatCollection,
+			depth:  0,
+			height: SBRowH,
+			col:    db,
+		})
+	}
+	for _, doc := range docsByFolder[""] {
+		pushRow(sbFlatRow{
+			kind:   sbFlatDoc,
+			depth:  0,
+			height: SBRowH,
+			doc:    doc,
+			docKey: "sb-rdoc-" + string(doc.Kind) + "-" + doc.ID,
+		})
+	}
+
+	sbs.flatRows = rows
+	sbs.flatTotalH = y
+	if snap.Version > 0 {
+		sbs.flatVer = snap.Version
+		sbs.flatHidden = snap.IncludesHidden
+		sbs.flatFilter = filter
+		sbs.flatSortMode = sortMode
+		sbs.flatOpenCount = openCnt
+		sbs.flatOpenXOR = openXOR
+		sbs.flatOpenSUM = openSUM
+	} else {
+		sbs.flatVer = 0
+	}
+	return rows, y
+}
+
+func (a *App) renderSidebarFolderRow(
+	c *ui.Context,
+	idx *workspaceIndex,
+	f noteops.FolderInfo,
+	depth int,
+	filteredCnt int,
+	openVal bool,
+	isActive bool,
+	renaming bool,
+) ui.Element {
+	// Keep one ui.Box per payload type: mygo@v0.10.0/ui/dragdrop.go overwrites e.st.accepts
+	// on every ui.DragOver[T]/ui.Drop[T] call, so merging multiple types onto a single element
+	// breaks dropping all payload types except the last registered one.
+	drop := ui.Box(c).Key("sb-fdrop-folder-" + f.ID).FillWidth()
+	over := false
+	if p, ok := ui.DragOver[state.DragFolderPayload](drop); ok && p.FolderID != "" && !idx.getFolderDescendants(p.FolderID)[f.ID] {
+		over = true
+	}
+	if p, ok := ui.Drop[state.DragFolderPayload](drop); ok && p.FolderID != "" && !idx.getFolderDescendants(p.FolderID)[f.ID] {
+		id := f.ID
+		a.MoveFolderToParent(p.FolderID, &id)
+	}
+
+	var row ui.Element
+	drop.Children(func() {
+		nDrop := ui.Box(c).Key("sb-fdrop-note-" + f.ID).FillWidth()
+		if p, ok := ui.DragOver[state.DragNotePayload](nDrop); ok && p.NoteID != "" {
 			over = true
 		}
-		if p, ok := ui.Drop[state.DragFolderPayload](fDrop); ok && p.FolderID != "" && !folderSelfAndDescendants(snap.Folders, p.FolderID)[f.ID] {
+		if p, ok := ui.Drop[state.DragNotePayload](nDrop); ok && p.NoteID != "" {
 			id := f.ID
-			a.MoveFolderToParent(p.FolderID, &id)
+			a.MoveNoteToFolder(p.NoteID, &id)
 		}
-		fDrop.Children(func() {
-			nDrop := ui.Box(c).Key("sb-fdrop-n-" + f.ID).FillWidth().Radius(SBRowR)
-			if p, ok := ui.DragOver[state.DragNotePayload](nDrop); ok && p.NoteID != "" {
+		nDrop.Children(func() {
+			wDrop := ui.Box(c).Key("sb-fdrop-wb-" + f.ID).FillWidth()
+			if p, ok := ui.DragOver[state.DragWhiteboardPayload](wDrop); ok && p.WhiteboardID != "" {
 				over = true
 			}
-			if p, ok := ui.Drop[state.DragNotePayload](nDrop); ok && p.NoteID != "" {
+			if p, ok := ui.Drop[state.DragWhiteboardPayload](wDrop); ok && p.WhiteboardID != "" {
 				id := f.ID
-				a.MoveNoteToFolder(p.NoteID, &id)
+				a.MoveWhiteboardToFolder(p.WhiteboardID, &id)
 			}
-			nDrop.Children(func() {
-				wDrop := ui.Box(c).Key("sb-fdrop-w-" + f.ID).FillWidth().Radius(SBRowR)
-				if p, ok := ui.DragOver[state.DragWhiteboardPayload](wDrop); ok && p.WhiteboardID != "" {
+			wDrop.Children(func() {
+				cDrop := ui.Box(c).Key("sb-fdrop-col-" + f.ID).FillWidth().Radius(SBRowR)
+				if p, ok := ui.DragOver[state.DragCollectionPayload](cDrop); ok && p.DatabaseID != "" {
 					over = true
 				}
-				if p, ok := ui.Drop[state.DragWhiteboardPayload](wDrop); ok && p.WhiteboardID != "" {
+				if p, ok := ui.Drop[state.DragCollectionPayload](cDrop); ok && p.DatabaseID != "" {
 					id := f.ID
-					a.MoveWhiteboardToFolder(p.WhiteboardID, &id)
+					a.MoveCollectionToFolder(p.DatabaseID, &id)
 				}
-				wDrop.Children(func() {
-					cDrop := ui.Box(c).Key("sb-fdrop-c-" + f.ID).FillWidth().Radius(SBRowR)
-					if p, ok := ui.DragOver[state.DragCollectionPayload](cDrop); ok && p.DatabaseID != "" {
-						over = true
-					}
-					if p, ok := ui.Drop[state.DragCollectionPayload](cDrop); ok && p.DatabaseID != "" {
-						id := f.ID
-						a.MoveCollectionToFolder(p.DatabaseID, &id)
-					}
-					if over {
-						cDrop.Background(theme.SidebarDrop()).Border(1, theme.SidebarFieldEdge())
-					} else {
-						cDrop.Border(1, ui.Color{})
-					}
-
-					cDrop.Children(func() {
+				if over {
+					cDrop.Background(theme.SidebarDrop()).Border(1, theme.SidebarFieldEdge())
+				} else {
+					cDrop.Border(1, ui.Color{})
+				}
+				cDrop.Children(func() {
 					indent := 6 + float32(depth)*SBIndent
-					row := ui.Row(c).Key("sb-folder-" + f.ID).
+					row = ui.Row(c).Key("sb-folder-"+f.ID).
 						Role(ui.RoleListItem).
 						Label(f.Name).
 						Expanded(openVal).
@@ -1147,7 +1356,7 @@ func (a *App) renderSidebarTree(
 					var childAction bool
 					row.Children(func() {
 						// Expand/collapse chevron with smooth 0° -> 90° rotation
-						chev := ui.ButtonBase(c.Key("sb-ftog-" + f.ID)).
+						chev := ui.ButtonBase(c.Key("sb-ftog-"+f.ID)).
 							Label("Toggle folder").
 							Size(18, 18).
 							Radius(4).
@@ -1208,7 +1417,7 @@ func (a *App) renderSidebarTree(
 								TextColor(fg)
 
 							// Fixed 24pt right rail: count at rest, "..." crossfades in exact same slot on hover.
-							ui.Box(c).Key("sb-frail-" + f.ID).Size(sbRightRailW, sbRightRailW).Shrink(0).Children(func() {
+							ui.Box(c).Key("sb-frail-"+f.ID).Size(sbRightRailW, sbRightRailW).Shrink(0).Children(func() {
 								if hovered || menuOpen {
 									ui.Box(c).Key("sb-fmore-slot-" + f.ID).
 										Absolute().Fill().Center().
@@ -1255,66 +1464,59 @@ func (a *App) renderSidebarTree(
 							a.OpenFolder(f.ID)
 						}
 					}
-					})
 				})
 			})
 		})
+	})
+	return drop
+}
 
-			visibleChildFolders := node.Children
-			if filterActive && len(node.Children) > 0 {
-				visibleChildFolders = make([]*folderTreeNode, 0, len(node.Children))
-				for _, child := range node.Children {
-					if countFilteredFolderItems(child, filteredAll, filteredCols) > 0 {
-						visibleChildFolders = append(visibleChildFolders, child)
-					}
-				}
+func (a *App) renderSidebarTree(
+	c *ui.Context,
+	snap state.WorkspaceSnapshot,
+	idx *workspaceIndex,
+	sbs *sidebarViewState,
+	target state.NavTarget,
+) {
+	tree := idx.tree
+	// Clear orphaned inline rename state if the target disappeared so F2 is never blocked.
+	if a.inlineRenameKind != rowMenuNone {
+		exists := false
+		switch a.inlineRenameKind {
+		case rowMenuFolder:
+			_, exists = tree.ByID[a.inlineRenameID]
+		case rowMenuCollection:
+			if db, ok := a.st.FindDatabase(a.inlineRenameID); ok && db.DeletedAt == nil {
+				exists = true
 			}
-			folderCols := collectionsInFolder(f.ID)
-			folderDocs := unifiedDocsInFolder(filteredAll, f.ID, sortMode, prefs.ManualOrder)
-			hasVisibleChildren := len(visibleChildFolders) > 0 || len(folderCols) > 0 || len(folderDocs) > 0
-
-			// Keep empty folders at exact 0pt child height when expanded (no phantom SBRowGap padding shift).
-			design.Disclosure(c, "sb-fsub-"+f.ID, openVal && hasVisibleChildren, func() {
-				if !hasVisibleChildren {
-					return
-				}
-				ui.Column(c).
-					FillWidth().
-					Padding(SBRowGap, 0, 0, 0).
-					Gap(SBRowGap).
-					Children(func() {
-						for _, child := range visibleChildFolders {
-							walkFolder(child, depth+1)
-						}
-						for _, db := range folderCols {
-							a.renderSidebarCollectionRow(c, snap, db, depth+1, a.route != RouteSettings && a.route != RouteHidden && target.Kind == state.NavDatabase && target.ID == db.ID)
-						}
-						for _, doc := range folderDocs {
-							a.renderSidebarDocRow(c, "sb-fdoc-"+string(doc.Kind)+"-"+doc.ID, doc, depth+1, a.route != RouteSettings && a.route != RouteHidden && target.Equal(doc.NavTarget()))
-						}
-					})
-			})
-		})
+		case rowMenuNote:
+			_, exists = a.st.FindNote(a.inlineRenameID)
+		case rowMenuWhiteboard:
+			_, exists = a.st.FindWhiteboard(a.inlineRenameID)
+		}
+		if !exists {
+			a.cancelInlineRename()
+		}
 	}
 
-	for _, rootF := range tree.RootFolders {
-		walkFolder(rootF, 0)
+	// Sidebar navigation tree stays calm and predictable: folders keep stable order, docs sort by last edited.
+	const sortMode = state.SortModeUpdated
+	filterActive := a.sbTreeFilter != ""
+	var (
+		docsByFolder map[string][]state.DocItem
+		colsByFolder map[string][]model.Database
+		totalItems   map[string]int
+	)
+	if !filterActive {
+		docsByFolder = idx.docsByFolder
+		colsByFolder = idx.colsByFolder
+		totalItems = idx.folderTotalItems
+	} else {
+		docsByFolder, colsByFolder, totalItems = sbs.getFilteredMaps(snap, idx, a.sbTreeFilter, sortMode)
 	}
 
-	// Root-level Collections, Notes, and Whiteboards coexist calmly in the unified Workspace tree.
-	rootCols := collectionsInFolder("")
-	for _, db := range rootCols {
-		visibleCount++
-		a.renderSidebarCollectionRow(c, snap, db, 0, a.route != RouteSettings && a.route != RouteHidden && target.Kind == state.NavDatabase && target.ID == db.ID)
-	}
-
-	rootDocs := unifiedDocsInFolder(filteredAll, "", sortMode, prefs.ManualOrder)
-	for _, doc := range rootDocs {
-		visibleCount++
-		a.renderSidebarDocRow(c, "sb-rdoc-"+string(doc.Kind)+"-"+doc.ID, doc, 0, a.route != RouteSettings && a.route != RouteHidden && target.Equal(doc.NavTarget()))
-	}
-
-	if visibleCount == 0 {
+	flatRows, totalH := a.getFlattenedSidebarRows(snap, idx, sbs, a.sbTreeFilter, sortMode, docsByFolder, colsByFolder, totalItems)
+	if len(flatRows) == 0 {
 		ui.Column(c).FillWidth().Padding(14, 8).Gap(6).AlignItems(ui.Center).Children(func() {
 			hint := "No items yet"
 			if filterActive {
@@ -1332,16 +1534,192 @@ func (a *App) renderSidebarTree(
 					Render(c)
 			}
 		})
+		return
+	}
+
+	allowActive := a.route != RouteSettings && a.route != RouteHidden
+
+	// Virtualize large visible trees (> 60 flattened rows) with exact prefix-Y spacers.
+	if len(flatRows) > sbVirtThreshold {
+		scrollY := sbs.treeScroll.Y - sbs.topSectionsH
+		if scrollY < 0 {
+			scrollY = 0
+		}
+		vh := sbs.viewportH
+		if vh <= 0 {
+			vh = 600
+		}
+		firstIdx := sort.Search(len(flatRows), func(i int) bool {
+			return flatRows[i].yOffset+flatRows[i].height >= scrollY
+		}) - sbVirtOverscan
+		if firstIdx < 0 {
+			firstIdx = 0
+		}
+		visBottom := scrollY + vh
+		lastIdx := sort.Search(len(flatRows), func(i int) bool {
+			return flatRows[i].yOffset > visBottom
+		}) + sbVirtOverscan
+		if lastIdx > len(flatRows) {
+			lastIdx = len(flatRows)
+		}
+		if firstIdx > lastIdx {
+			firstIdx = lastIdx
+		}
+
+		// Always keep active inline-rename row mounted at its exact Y offset so F2 never loses focus.
+		renameIdx := -1
+		if a.inlineRenameKind != rowMenuNone && a.inlineRenameID != "" && !a.inlineRenameFromHome {
+			for i := range flatRows {
+				r := &flatRows[i]
+				if (a.inlineRenameKind == rowMenuFolder && r.kind == sbFlatFolder && r.folder.ID == a.inlineRenameID) ||
+					(a.inlineRenameKind == rowMenuCollection && r.kind == sbFlatCollection && r.col.ID == a.inlineRenameID) ||
+					(a.inlineRenameKind == rowMenuNote && r.kind == sbFlatDoc && r.doc.Kind == state.DocKindNote && r.doc.ID == a.inlineRenameID) ||
+					(a.inlineRenameKind == rowMenuWhiteboard && r.kind == sbFlatDoc && r.doc.Kind == state.DocKindWhiteboard && r.doc.ID == a.inlineRenameID) {
+					renameIdx = i
+					break
+				}
+			}
+		}
+
+		renderFlat := func(r sbFlatRow) {
+			switch r.kind {
+			case sbFlatFolder:
+				isActive := allowActive && target.Kind == state.NavFolder && target.ID == r.folder.ID
+				renaming := a.inlineRenameKind == rowMenuFolder && a.inlineRenameID == r.folder.ID
+				wantScroll := renaming && a.inlineRenameFocus
+				ui.Column(c).Key("sb-fnode-" + r.folder.ID).FillWidth().Gap(0).Children(func() {
+					el := a.renderSidebarFolderRow(c, idx, r.folder, r.depth, r.folderCnt, r.folderOpen, isActive, renaming)
+					if wantScroll {
+						el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+					}
+				})
+			case sbFlatCollection:
+				isActive := allowActive && target.Kind == state.NavDatabase && target.ID == r.col.ID
+				renaming := !a.inlineRenameFromHome && a.inlineRenameKind == rowMenuCollection && a.inlineRenameID == r.col.ID
+				wantScroll := renaming && a.inlineRenameFocus
+				el := a.renderSidebarCollectionRow(c, idx, r.col, r.depth, isActive)
+				if wantScroll {
+					el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+				}
+			case sbFlatDoc:
+				isActive := allowActive && target.Equal(r.doc.NavTarget())
+				targetKind := rowMenuNote
+				if r.doc.Kind == state.DocKindWhiteboard {
+					targetKind = rowMenuWhiteboard
+				}
+				renaming := a.inlineRenameKind == targetKind && a.inlineRenameID == r.doc.ID
+				wantScroll := renaming && a.inlineRenameFocus
+				el := a.renderSidebarDocRow(c, r.docKey, r.doc, r.depth, isActive)
+				if wantScroll {
+					el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+				}
+			}
+		}
+
+		ui.Column(c).Key("sb-tree-virt-col").FillWidth().Gap(0).Children(func() {
+			var cursorY float32
+			emitSpacer := func(key string, toY float32) {
+				if h := toY - cursorY; h > 0 {
+					ui.Box(c).Key(key).FillWidth().Height(h).Shrink(0)
+					cursorY = toY
+				}
+			}
+			if renameIdx >= 0 && renameIdx < firstIdx {
+				rr := flatRows[renameIdx]
+				emitSpacer("sb-virt-top-pre", rr.yOffset)
+				renderFlat(rr)
+				cursorY = rr.yOffset + rr.height
+			}
+			if firstIdx < lastIdx {
+				emitSpacer("sb-virt-top", flatRows[firstIdx].yOffset)
+				ui.Column(c).Key("sb-tree-virt-window").FillWidth().Gap(SBRowGap).Children(func() {
+					for i := firstIdx; i < lastIdx; i++ {
+						renderFlat(flatRows[i])
+					}
+				})
+				last := flatRows[lastIdx-1]
+				cursorY = last.yOffset + last.height
+			}
+			if renameIdx >= lastIdx && renameIdx < len(flatRows) {
+				rr := flatRows[renameIdx]
+				emitSpacer("sb-virt-bot-pre", rr.yOffset)
+				renderFlat(rr)
+				cursorY = rr.yOffset + rr.height
+			}
+			emitSpacer("sb-virt-bot", totalH)
+		})
+		return
+	}
+
+	var walkFolder func(node *folderTreeNode, depth int)
+	walkFolder = func(node *folderTreeNode, depth int) {
+		f := node.Info
+		filteredCnt := totalItems[f.ID]
+		if filterActive && filteredCnt == 0 {
+			// Auto-hide empty/non-matching folders when filtering is active.
+			return
+		}
+		openVal := a.folderOpen[f.ID]
+		if filterActive && filteredCnt > 0 {
+			openVal = true
+		}
+		isActive := allowActive && target.Kind == state.NavFolder && target.ID == f.ID
+		renaming := a.inlineRenameKind == rowMenuFolder && a.inlineRenameID == f.ID
+
+		ui.Column(c).Key("sb-fnode-" + f.ID).FillWidth().Gap(0).Children(func() {
+			a.renderSidebarFolderRow(c, idx, f, depth, filteredCnt, openVal, isActive, renaming)
+
+			hasVisibleChildren := filteredCnt > 0 || (!filterActive && len(node.Children) > 0)
+			// Keep empty folders at exact 0pt child height when expanded (no phantom SBRowGap padding shift).
+			design.Disclosure(c, "sb-fsub-"+f.ID, openVal && hasVisibleChildren, func() {
+				if !hasVisibleChildren {
+					return
+				}
+				folderCols := colsByFolder[f.ID]
+				folderDocs := docsByFolder[f.ID]
+				ui.Column(c).
+					FillWidth().
+					Padding(SBRowGap, 0, 0, 0).
+					Gap(SBRowGap).
+					Children(func() {
+						for _, child := range node.Children {
+							if filterActive && totalItems[child.Info.ID] == 0 {
+								continue
+							}
+							walkFolder(child, depth+1)
+						}
+						for _, db := range folderCols {
+							a.renderSidebarCollectionRow(c, idx, db, depth+1, allowActive && target.Kind == state.NavDatabase && target.ID == db.ID)
+						}
+						for _, doc := range folderDocs {
+							a.renderSidebarDocRow(c, "sb-fdoc-"+string(doc.Kind)+"-"+doc.ID, doc, depth+1, allowActive && target.Equal(doc.NavTarget()))
+						}
+					})
+			})
+		})
+	}
+
+	for _, rootF := range tree.RootFolders {
+		walkFolder(rootF, 0)
+	}
+
+	// Root-level Collections, Notes, and Whiteboards coexist calmly in the unified Workspace tree.
+	for _, db := range colsByFolder[""] {
+		a.renderSidebarCollectionRow(c, idx, db, 0, allowActive && target.Kind == state.NavDatabase && target.ID == db.ID)
+	}
+
+	for _, doc := range docsByFolder[""] {
+		a.renderSidebarDocRow(c, "sb-rdoc-"+string(doc.Kind)+"-"+doc.ID, doc, 0, allowActive && target.Equal(doc.NavTarget()))
 	}
 }
 
 func (a *App) renderSidebarCollectionRow(
 	c *ui.Context,
-	snap state.WorkspaceSnapshot,
+	idx *workspaceIndex,
 	db model.Database,
 	depth int,
 	active bool,
-) {
+) ui.Element {
 	title := strings.TrimSpace(db.Name)
 	if title == "" {
 		title = "Untitled"
@@ -1350,7 +1728,7 @@ func (a *App) renderSidebarCollectionRow(
 	indent := 6 + float32(depth)*SBIndent
 	hasFolder := db.FolderID != nil && strings.TrimSpace(*db.FolderID) != ""
 
-	row := ui.Row(c).Key("sb-col-" + db.ID).
+	row := ui.Row(c).Key("sb-col-"+db.ID).
 		Role(ui.RoleListItem).
 		Label(title).
 		FillWidth().
@@ -1402,7 +1780,7 @@ func (a *App) renderSidebarCollectionRow(
 				TextColor(fg)
 
 			// Fixed 24pt right rail: live record count at rest, "..." crossfades on hover.
-			ui.Box(c).Key("sb-crail-" + db.ID).Size(sbRightRailW, sbRightRailW).Shrink(0).Children(func() {
+			ui.Box(c).Key("sb-crail-"+db.ID).Size(sbRightRailW, sbRightRailW).Shrink(0).Children(func() {
 				if hovered || menuOpen {
 					ui.Box(c).Key("sb-cmore-slot-" + db.ID).
 						Absolute().Fill().Center().
@@ -1424,7 +1802,7 @@ func (a *App) renderSidebarCollectionRow(
 								Label("Collection actions")
 						})
 				} else {
-					cnt := a.workspaceIdx(snap).colRowCounts[db.ID]
+					cnt := idx.colRowCounts[db.ID]
 					ui.Box(c).Key("sb-ccnt-slot-" + db.ID).
 						Absolute().Fill().Center().
 						Transition(design.WithMotion(c, design.TransitionOpacity())).
@@ -1445,6 +1823,7 @@ func (a *App) renderSidebarCollectionRow(
 	} else if !childAction && !renaming && row.Clicked() {
 		a.OpenCollection(db.ID)
 	}
+	return row
 }
 
 func (a *App) renderSidebarDocRow(
@@ -1453,7 +1832,7 @@ func (a *App) renderSidebarDocRow(
 	doc state.DocItem,
 	depth int,
 	active bool,
-) {
+) ui.Element {
 	title := doc.DisplayTitle()
 	targetKind := rowMenuNote
 	if doc.Kind == state.DocKindWhiteboard {
@@ -1562,6 +1941,7 @@ func (a *App) renderSidebarDocRow(
 			a.OpenNote(doc.ID)
 		}
 	}
+	return row
 }
 
 func (a *App) startInlineRename(kind rowMenuTargetKind, id, current string) {
@@ -1569,11 +1949,12 @@ func (a *App) startInlineRename(kind rowMenuTargetKind, id, current string) {
 	// Ensure the renamed item's ancestor folders are expanded and incompatible sidebar filters
 	// don't hide the inline rename input.
 	snap := a.st.Snapshot()
+	idx := a.workspaceIdx(snap)
 	expandAncestors := func(folderID *string) {
 		if folderID == nil || strings.TrimSpace(*folderID) == "" {
 			return
 		}
-		for _, anc := range folderBreadcrumbChain(snap.Folders, strings.TrimSpace(*folderID)) {
+		for _, anc := range folderBreadcrumbChainFromMap(idx.folderByID, strings.TrimSpace(*folderID)) {
 			a.folderOpen[anc.ID] = true
 		}
 	}

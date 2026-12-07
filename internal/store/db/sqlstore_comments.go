@@ -23,6 +23,24 @@ func (s *SQLStore) GetCommentThread(ctx context.Context, id string) (*model.Comm
 	return getCommentThread(ctx, s.reader, id)
 }
 
+// GetCommentThreadByID performs a single-row lookup for a comment thread and its active messages.
+func (s *SQLStore) GetCommentThreadByID(ctx context.Context, id string) (*model.CommentThread, error) {
+	return getCommentThread(ctx, s.reader, id)
+}
+
+// ListAllCommentIDs returns active thread and message IDs without loading message bodies or thread quotes.
+func (s *SQLStore) ListAllCommentIDs(ctx context.Context) (threadIDs []string, messageIDs []string, err error) {
+	threadIDs, err = queryStringIDs(ctx, s.reader, `SELECT id FROM comment_threads WHERE deleted_at IS NULL`)
+	if err != nil {
+		return nil, nil, err
+	}
+	messageIDs, err = queryStringIDs(ctx, s.reader, `SELECT id FROM comment_messages WHERE deleted_at IS NULL`)
+	if err != nil {
+		return nil, nil, err
+	}
+	return threadIDs, messageIDs, nil
+}
+
 func (s *SQLStore) ListCommentMessages(ctx context.Context, includeDeleted bool) ([]model.CommentMessage, error) {
 	return listCommentMessages(ctx, s.reader, includeDeleted)
 }
@@ -64,6 +82,16 @@ func (s *SQLStore) ListAllOpenCommentCounts(ctx context.Context) (map[string]int
 
 func (t *sqlTx) ListCommentThreadsByNote(ctx context.Context, noteID string, includeDeleted bool) ([]model.CommentThread, error) {
 	return listCommentThreadsByNote(ctx, t.tx, noteID, includeDeleted)
+}
+
+// ListCommentThreadHeadersByNote returns comment thread metadata without querying comment_messages.
+func (t *sqlTx) ListCommentThreadHeadersByNote(ctx context.Context, noteID string, includeDeleted bool) ([]model.CommentThread, error) {
+	return listCommentThreadHeadersByNote(ctx, t.tx, noteID, includeDeleted)
+}
+
+// ListCommentMessagesByThread loads messages for a single thread inside a write transaction.
+func (t *sqlTx) ListCommentMessagesByThread(ctx context.Context, threadID string, includeDeleted bool) ([]model.CommentMessage, error) {
+	return listCommentMessagesByThread(ctx, t.tx, threadID, includeDeleted)
 }
 
 func (t *sqlTx) ListCommentThreads(ctx context.Context, includeDeleted bool) ([]model.CommentThread, error) {
@@ -199,7 +227,7 @@ func (t *sqlTx) DeleteCommentMessageRow(ctx context.Context, id string) error {
 
 // --- Shared query helpers ---
 
-func listCommentThreadsByNote(ctx context.Context, q queryable, noteID string, includeDeleted bool) ([]model.CommentThread, error) {
+func listCommentThreadHeadersByNote(ctx context.Context, q queryable, noteID string, includeDeleted bool) ([]model.CommentThread, error) {
 	query := `
 		SELECT id, note_id, scope, block_id, quote_text, resolved_at, resolved_by, created_at, updated_at, deleted_at
 		FROM comment_threads
@@ -221,6 +249,32 @@ func listCommentThreadsByNote(ctx context.Context, q queryable, noteID string, i
 	}
 	if len(threads) == 0 {
 		return []model.CommentThread{}, nil
+	}
+	return threads, nil
+}
+
+func listCommentMessagesByThread(ctx context.Context, q queryable, threadID string, includeDeleted bool) ([]model.CommentMessage, error) {
+	query := `
+		SELECT id, thread_id, author, body, created_at, updated_at, deleted_at
+		FROM comment_messages
+		WHERE thread_id = ?
+	`
+	if !includeDeleted {
+		query += ` AND deleted_at IS NULL`
+	}
+	query += ` ORDER BY created_at ASC, id ASC`
+	rows, err := q.QueryContext(ctx, query, threadID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanCommentMessages(rows)
+}
+
+func listCommentThreadsByNote(ctx context.Context, q queryable, noteID string, includeDeleted bool) ([]model.CommentThread, error) {
+	threads, err := listCommentThreadHeadersByNote(ctx, q, noteID, includeDeleted)
+	if err != nil || len(threads) == 0 {
+		return threads, err
 	}
 
 	msgQuery := `

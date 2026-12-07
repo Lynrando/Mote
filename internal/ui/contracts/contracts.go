@@ -299,6 +299,13 @@ type BlockEditorProps struct {
 	Header           func(c *ui.Context)
 	Footer           func(c *ui.Context)
 	OnChange         func(change EditorChange)
+	// OnDirty, when set and OnChange is nil, notifies the host that the document
+	// changed without synchronously serializing ContentJSON or projection fields
+	// on every keystroke; the host calls GetDocumentJSON()/Flush() when saving.
+	OnDirty func()
+	// EmitJSONOnly skips PlainText/Excerpt/CoverBlobHash/BlobHashes projection inside
+	// OnChange when the host only consumes EditorChange.ContentJSON.
+	EmitJSONOnly     bool
 	OnFocusChange    func(focused bool)
 	OnSubmitShortcut func()
 	OnEscape         func()

@@ -2,6 +2,7 @@ package events
 
 import (
 	"sync"
+	"sync/atomic"
 
 	"github.com/Lynrando/Mote/internal/model"
 )
@@ -10,6 +11,15 @@ import (
 type Broker struct {
 	mu   sync.RWMutex
 	subs map[chan model.ChangeEvent]struct{}
+	seq  atomic.Uint64
+}
+
+// Seq returns the monotonic count of events published through this broker.
+func (b *Broker) Seq() uint64 {
+	if b == nil {
+		return 0
+	}
+	return b.seq.Load()
 }
 
 // NewBroker constructs an in-memory SSE event broker.
@@ -45,6 +55,7 @@ func (b *Broker) Publish(ev model.ChangeEvent) {
 	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
+	b.seq.Add(1)
 	for ch := range b.subs {
 		select {
 		case ch <- ev:

@@ -14,8 +14,12 @@ import (
 )
 
 const (
-	HeaderSessionID = "Mcp-Session-Id"
-	maxMCPBodyBytes = 8 << 20 // 8 MiB
+	HeaderSessionID   = "Mcp-Session-Id"
+	maxMCPBodyBytes   = 8 << 20 // 8 MiB
+	mcpSessionTTL     = 24 * time.Hour
+	mcpClosedTTL      = 1 * time.Hour
+	maxActiveSessions = 4096
+	maxClosedSessions = 4096
 )
 
 // HTTPHandler exposes the MCP Streamable HTTP endpoint (/mcp) compliant with
@@ -155,31 +159,96 @@ func (h *HTTPHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 
 func (h *HTTPHandler) createSession() string {
 	id := model.NewUUIDv7()
+	now := time.Now()
 	h.mu.Lock()
-	h.sessions[id] = time.Now()
+	h.pruneSessionsLocked(now)
+	if len(h.sessions) >= maxActiveSessions {
+		evictOldestSession(h.sessions, len(h.sessions)-maxActiveSessions+1)
+	}
+	h.sessions[id] = now
 	h.mu.Unlock()
 	return id
 }
 
 func (h *HTTPHandler) isValidSession(id string) bool {
+	now := time.Now()
 	h.mu.RLock()
-	defer h.mu.RUnlock()
 	if _, closed := h.closed[id]; closed {
+		h.mu.RUnlock()
 		return false
 	}
-	_, ok := h.sessions[id]
-	return ok
+	lastSeen, ok := h.sessions[id]
+	h.mu.RUnlock()
+	if !ok {
+		return false
+	}
+	if now.Sub(lastSeen) > mcpSessionTTL {
+		h.mu.Lock()
+		if ts, still := h.sessions[id]; still && now.Sub(ts) > mcpSessionTTL {
+			delete(h.sessions, id)
+		}
+		h.mu.Unlock()
+		return false
+	}
+	if now.Sub(lastSeen) > time.Minute {
+		h.mu.Lock()
+		if _, still := h.sessions[id]; still {
+			h.sessions[id] = now
+		}
+		h.mu.Unlock()
+	}
+	return true
 }
 
 func (h *HTTPHandler) closeSession(id string) bool {
+	now := time.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.pruneClosedLocked(now)
 	if _, ok := h.sessions[id]; !ok {
 		return false
 	}
 	delete(h.sessions, id)
-	h.closed[id] = time.Now()
+	if len(h.closed) >= maxClosedSessions {
+		evictOldestSession(h.closed, len(h.closed)-maxClosedSessions+1)
+	}
+	h.closed[id] = now
 	return true
+}
+
+func (h *HTTPHandler) pruneSessionsLocked(now time.Time) {
+	for sid, ts := range h.sessions {
+		if now.Sub(ts) > mcpSessionTTL {
+			delete(h.sessions, sid)
+		}
+	}
+	h.pruneClosedLocked(now)
+}
+
+func (h *HTTPHandler) pruneClosedLocked(now time.Time) {
+	for sid, ts := range h.closed {
+		if now.Sub(ts) > mcpClosedTTL {
+			delete(h.closed, sid)
+		}
+	}
+}
+
+func evictOldestSession(m map[string]time.Time, count int) {
+	for i := 0; i < count && len(m) > 0; i++ {
+		var (
+			oldestID string
+			oldestTS time.Time
+			first    = true
+		)
+		for id, ts := range m {
+			if first || ts.Before(oldestTS) {
+				oldestID = id
+				oldestTS = ts
+				first = false
+			}
+		}
+		delete(m, oldestID)
+	}
 }
 
 // IsJSONContentType checks whether a Content-Type header has media type "application/json".

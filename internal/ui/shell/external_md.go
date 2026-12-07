@@ -27,12 +27,12 @@ import (
 
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
-	"github.com/Lynrando/Mote/internal/ui/editor"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/tiptap"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/editor"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 const (
@@ -111,6 +111,8 @@ type ExternalMDSession struct {
 	frontmatter          externalFrontmatter
 	initialJSON          json.RawMessage
 	lastSavedJSON        json.RawMessage
+	lastSavedNormJSON    json.RawMessage
+	lastSavedEditorJSON  json.RawMessage
 	dirty                bool
 	lastSavedAt          time.Time
 	saveToastShow        bool
@@ -387,12 +389,19 @@ func (s *ExternalMDSession) loadFromDisk() {
 		s.loadErr = err.Error()
 		s.initialJSON = tiptap.EmptyDocBytes()
 		s.lastSavedJSON = append(json.RawMessage(nil), s.initialJSON...)
+		s.lastSavedNormJSON = normalizedNoteJSON(s.initialJSON)
+		s.lastSavedEditorJSON = nil
 		s.dirty = false
 		s.closePromptOpen = false
 		s.mu.Unlock()
 		s.syncDocumentEdited(false)
 		if s.editor != nil {
 			s.editor.SetDocument(s.editorDocID(), tiptap.EmptyDocBytes())
+			if edRaw := bytes.TrimSpace(s.editor.GetDocumentJSON()); len(edRaw) > 0 {
+				s.mu.Lock()
+				s.lastSavedEditorJSON = append(json.RawMessage(nil), edRaw...)
+				s.mu.Unlock()
+			}
 		}
 		return
 	}
@@ -444,9 +453,10 @@ func (s *ExternalMDSession) loadFromDisk() {
 	importedSnap := s.importedSnapshotJSON
 	s.mu.Unlock()
 
+	normDoc := normalizedNoteJSON(docJSON)
 	var importedOutOfSync bool
 	if importedID != "" {
-		importedOutOfSync = !bytes.Equal(normalizedNoteJSON(docJSON), importedSnap)
+		importedOutOfSync = !bytes.Equal(normDoc, importedSnap)
 	}
 
 	s.mu.Lock()
@@ -460,6 +470,8 @@ func (s *ExternalMDSession) loadFromDisk() {
 	s.localLoadGen++
 	s.initialJSON = append(json.RawMessage(nil), docJSON...)
 	s.lastSavedJSON = append(json.RawMessage(nil), docJSON...)
+	s.lastSavedNormJSON = append(json.RawMessage(nil), normDoc...)
+	s.lastSavedEditorJSON = nil
 	s.dirty = false
 	s.closePromptOpen = false
 	if s.importedNoteID != "" {
@@ -476,6 +488,11 @@ func (s *ExternalMDSession) loadFromDisk() {
 	s.syncDocumentEdited(false)
 	if s.editor != nil {
 		s.editor.SetDocument(s.editorDocID(), docJSON)
+		if edRaw := bytes.TrimSpace(s.editor.GetDocumentJSON()); len(edRaw) > 0 {
+			s.mu.Lock()
+			s.lastSavedEditorJSON = append(json.RawMessage(nil), edRaw...)
+			s.mu.Unlock()
+		}
 	}
 	s.invalidate()
 }
@@ -580,8 +597,18 @@ func (s *ExternalMDSession) hasUnsavedEdits() bool {
 	s.mu.Lock()
 	dirty := s.dirty
 	if !dirty && s.editor != nil {
-		if raw := s.editor.GetDocumentJSON(); len(bytes.TrimSpace(raw)) > 0 {
-			if !bytes.Equal(normalizedNoteJSON(raw), normalizedNoteJSON(s.lastSavedJSON)) {
+		if raw := bytes.TrimSpace(s.editor.GetDocumentJSON()); len(raw) > 0 {
+			same := bytes.Equal(raw, bytes.TrimSpace(s.lastSavedJSON)) ||
+				(len(s.lastSavedEditorJSON) > 0 && bytes.Equal(raw, s.lastSavedEditorJSON))
+			if !same {
+				lastNorm := s.lastSavedNormJSON
+				if len(lastNorm) == 0 {
+					lastNorm = normalizedNoteJSON(s.lastSavedJSON)
+					s.lastSavedNormJSON = lastNorm
+				}
+				same = bytes.Equal(normalizedNoteJSON(raw), lastNorm)
+			}
+			if !same {
 				s.dirty = true
 				dirty = true
 			}
@@ -652,20 +679,70 @@ func (s *ExternalMDSession) Close() {
 }
 
 func (s *ExternalMDSession) onEditorChange(ch contracts.EditorChange) {
-	normCur := normalizedNoteJSON(ch.ContentJSON)
+	trimmedCur := bytes.TrimSpace(ch.ContentJSON)
+	if len(trimmedCur) == 0 {
+		trimmedCur = tiptap.EmptyDocBytes()
+	}
 
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
 		return
 	}
-	nextDirty := !bytes.Equal(normCur, normalizedNoteJSON(s.lastSavedJSON))
+	lastSavedTrim := bytes.TrimSpace(s.lastSavedJSON)
+	lastSavedNorm := s.lastSavedNormJSON
+	lastSavedEd := s.lastSavedEditorJSON
+	importedID := s.importedNoteID
+	importedSnap := s.importedSnapshotJSON
+	s.mu.Unlock()
+
+	if len(lastSavedNorm) == 0 && len(lastSavedTrim) > 0 {
+		lastSavedNorm = normalizedNoteJSON(lastSavedTrim)
+	}
+
+	var normCur []byte
+	var nextDirty bool
+	isExactClean := bytes.Equal(trimmedCur, lastSavedTrim) ||
+		bytes.Equal(trimmedCur, lastSavedNorm) ||
+		(len(lastSavedEd) > 0 && bytes.Equal(trimmedCur, lastSavedEd))
+	if isExactClean {
+		nextDirty = false
+		normCur = lastSavedNorm
+	} else {
+		normCur = normalizedNoteJSON(trimmedCur)
+		nextDirty = !bytes.Equal(normCur, lastSavedNorm)
+	}
+
+	var nextOutOfSync bool
+	if importedID != "" {
+		if len(normCur) == 0 {
+			if bytes.Equal(trimmedCur, importedSnap) {
+				nextOutOfSync = false
+			} else {
+				normCur = normalizedNoteJSON(trimmedCur)
+				nextOutOfSync = !bytes.Equal(normCur, importedSnap)
+			}
+		} else {
+			nextOutOfSync = !bytes.Equal(normCur, importedSnap)
+		}
+	}
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	if len(s.lastSavedNormJSON) == 0 && len(lastSavedNorm) > 0 {
+		s.lastSavedNormJSON = lastSavedNorm
+	}
+	if !nextDirty && len(s.lastSavedEditorJSON) == 0 {
+		s.lastSavedEditorJSON = append(json.RawMessage(nil), trimmedCur...)
+	}
 	changedDirty := s.dirty != nextDirty
 	s.dirty = nextDirty
 
 	changedSync := false
 	if s.importedNoteID != "" {
-		nextOutOfSync := !bytes.Equal(normCur, s.importedSnapshotJSON)
 		changedSync = s.importedOutOfSync != nextOutOfSync
 		s.importedOutOfSync = nextOutOfSync
 	}
@@ -985,9 +1062,12 @@ func (s *ExternalMDSession) SaveToDisk() error {
 	}
 
 	normDoc := normalizedNoteJSON(docJSON)
+	trimmedSaved := bytes.TrimSpace(docJSON)
 	s.mu.Lock()
 	s.loadErr = ""
 	s.lastSavedJSON = append(json.RawMessage(nil), docJSON...)
+	s.lastSavedNormJSON = append(json.RawMessage(nil), normDoc...)
+	s.lastSavedEditorJSON = append(json.RawMessage(nil), trimmedSaved...)
 	s.dirty = false
 	s.lastSavedAt = time.Now()
 	s.saveToastShow = true
@@ -2305,17 +2385,18 @@ func (s *ExternalMDSession) renderEditorCanvas(
 		MinHeight(0).
 		Children(func() {
 			s.editor.Render(c, contracts.BlockEditorProps{
-				NoteID:          s.editorDocID(),
-				InitialJSON:     initialJSON,
-				Compact:         false,
-				ReadOnly:        false,
-				ShowTOC:         true,
-				Placeholder:     "Start writing, or press '/' for commands…",
-				Typography:      prefs.Typography,
-				PageWidth:       pageWidth,
-				PaperWidth:      int(colMaxW),
-				Templates:       tplSummaries,
-				Renderer:        s.app.renderer,
+				NoteID:       s.editorDocID(),
+				InitialJSON:  initialJSON,
+				Compact:      false,
+				ReadOnly:     false,
+				EmitJSONOnly: true,
+				ShowTOC:      true,
+				Placeholder:  "Start writing, or press '/' for commands…",
+				Typography:   prefs.Typography,
+				PageWidth:    pageWidth,
+				PaperWidth:   int(colMaxW),
+				Templates:    tplSummaries,
+				Renderer:     s.app.renderer,
 				OnChange: func(ch contracts.EditorChange) {
 					s.onEditorChange(ch)
 				},

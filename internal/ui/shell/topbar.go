@@ -7,6 +7,7 @@ import (
 
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
+	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/theme"
 )
@@ -478,7 +479,7 @@ func (a *App) renderPinnedHomeTopSwitcher(c *ui.Context, hs *homeViewState) {
 			Transition(design.WithMotion(c, design.TransitionColors())).
 			OnClick(func() {
 				if !hs.showAllBrowse {
-					a.flushActiveNote()
+					_ = a.flushActiveNoteForSwitch()
 					hs.showAllBrowse = true
 					a.st.Invalidate()
 				}
@@ -643,6 +644,10 @@ func (a *App) renderDocTopBar(
 	target state.NavTarget,
 ) {
 	isGlass := theme.IsGlassSurface()
+	var activeNote *noteops.NoteDetail
+	if a.route == RouteNote {
+		_, activeNote = a.currentActiveNote()
+	}
 	// Left cluster
 	ui.Row(c).Key("tb-doc-left").AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 		a.renderExpandSidebarSlot(c, prefs.SidebarCollapsed, 8)
@@ -650,7 +655,7 @@ func (a *App) renderDocTopBar(
 			if a.route == RouteWhiteboard {
 				a.renderWhiteboardBreadcrumb(c, snap, target.ID)
 			} else {
-				a.renderNoteBreadcrumb(c, snap, target.ID)
+				a.renderNoteBreadcrumb(c, snap, target.ID, activeNote)
 			}
 		})
 	})
@@ -729,8 +734,8 @@ func (a *App) renderDocTopBar(
 
 		if a.route == RouteNote {
 			isFav := false
-			if _, active := a.currentActiveNote(); active != nil && active.ID == target.ID {
-				isFav = active.Pinned
+			if activeNote != nil && activeNote.ID == target.ID {
+				isFav = activeNote.Pinned
 			} else if sum, ok := a.st.FindNote(target.ID); ok {
 				isFav = sum.Pinned
 			}
@@ -948,8 +953,7 @@ func (a *App) renderCollectionTopBar(
 	})
 }
 
-func (a *App) renderNoteBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot, noteID string) {
-	_, activeNote := a.currentActiveNote()
+func (a *App) renderNoteBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot, noteID string, activeNote *noteops.NoteDetail) {
 	ui.Row(c).Key("tb-note-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 		a.renderCrumbBtn(c, "tb-note-home", "Workspace", func() { a.OpenWorkspaceRoot() })
 		renderCrumbSep(c)

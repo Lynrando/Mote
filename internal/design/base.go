@@ -3,43 +3,31 @@ package design
 import (
 	"math"
 	"strings"
-	"sync"
+	"sync/atomic"
 
 	"github.com/Lynrando/Mote/internal/assets"
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/egoist/mygo/ui"
 )
 
-var (
-	raisedMu    sync.RWMutex
-	raisedDepth int
-)
+var raisedDepth atomic.Int32
 
 // InRaised executes fn with raised-surface awareness active (Card, Popover,
 // Dialog, Toolbar). In dark mode, Ghost Buttons and Toggles inside a raised
 // surface automatically step up to ColorAccentHover / ColorAccent instead of
 // disappearing into #262626. Re-entrant and panic-safe.
 func InRaised(fn func()) {
-	raisedMu.Lock()
-	raisedDepth++
-	raisedMu.Unlock()
-	defer func() {
-		raisedMu.Lock()
-		if raisedDepth > 0 {
-			raisedDepth--
-		}
-		raisedMu.Unlock()
-	}()
-	if fn != nil {
-		fn()
+	if fn == nil {
+		return
 	}
+	raisedDepth.Add(1)
+	defer raisedDepth.Add(-1)
+	fn()
 }
 
 // IsRaised reports whether the current layout pass sits inside a raised surface.
 func IsRaised() bool {
-	raisedMu.RLock()
-	defer raisedMu.RUnlock()
-	return raisedDepth > 0
+	return raisedDepth.Load() > 0
 }
 
 // Icon renders an embedded ISC Lucide icon (canonical or Mote alias) at

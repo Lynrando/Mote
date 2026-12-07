@@ -35,6 +35,12 @@ type hiddenViewState struct {
 	rowMenuTitle string
 	rowMenuRect  ui.Rect
 	scroll       ui.ScrollState
+
+	rowsCacheValid    bool
+	rowsCacheSnapVer  uint64
+	rowsCacheFolderID string
+	rowsCacheQuery    string
+	rowsCacheRows     []hiddenListRow
 }
 
 var (
@@ -109,16 +115,19 @@ func (a *App) resetHiddenViewState() {
 	hs.rowMenuKind = ""
 	hs.rowMenuID = ""
 	hs.rowMenuTitle = ""
+	hs.rowsCacheValid = false
+	hs.rowsCacheRows = nil
 	hiddenStateMu.Unlock()
 
 	if openKind == "note" && openID != "" && a.activeNoteID == openID {
-		a.flushActiveNote()
+		_ = a.flushActiveNoteForSwitch()
 		a.mu.Lock()
 		a.activeNoteID = ""
 		a.activeNote = nil
 		a.noteTitle = ""
 		a.noteBacklinks = nil
 		a.noteBacklinksID = ""
+		a.noteContentVer++
 		a.mu.Unlock()
 	}
 	if openKind == "whiteboard" && openID != "" && a.wbID == openID && a.wbHandle != nil {
@@ -299,6 +308,8 @@ func (a *App) stepBackInsideHidden() bool {
 		hs.openKind = ""
 		hs.openID = ""
 		hs.rowMenuID = ""
+		hs.rowsCacheValid = false
+		hs.rowsCacheRows = nil
 		hiddenStateMu.Unlock()
 		a.st.Invalidate()
 		return true
@@ -456,6 +467,7 @@ func (a *App) enforceHiddenGuards(snap state.WorkspaceSnapshot) {
 				a.noteTitle = ""
 				a.noteBacklinks = nil
 				a.noteBacklinksID = ""
+				a.noteContentVer++
 			}
 			a.mu.Unlock()
 			if cur.Kind == state.NavWhiteboard && a.wbID == cur.ID {
@@ -564,7 +576,7 @@ func (a *App) HideNote(noteID string) {
 		title = noteDisplayTitle(sum.Title, sum.Excerpt)
 	}
 	if a.activeNoteID == id {
-		a.flushActiveNote()
+		_ = a.flushActiveNoteForSwitch()
 	}
 	if _, err := ops.SetNoteHidden(context.Background(), id, true); err != nil {
 		a.ToastError("Failed to hide note", err.Error())
@@ -1197,12 +1209,35 @@ type hiddenListRow struct {
 }
 
 func (a *App) buildHiddenRows(snap state.WorkspaceSnapshot, folderID, query string) []hiddenListRow {
-	q := strings.ToLower(strings.TrimSpace(query))
-	hiddenFolderByID := make(map[string]noteops.FolderInfo, len(snap.HiddenFolders))
-	for _, f := range snap.HiddenFolders {
-		hiddenFolderByID[f.ID] = f
+	trimmed := strings.TrimSpace(query)
+	hs := a.hiddenUI()
+	if snap.Version > 0 {
+		hiddenStateMu.Lock()
+		if hs.rowsCacheValid &&
+			hs.rowsCacheSnapVer == snap.Version &&
+			hs.rowsCacheFolderID == folderID &&
+			hs.rowsCacheQuery == trimmed {
+			cached := hs.rowsCacheRows
+			hiddenStateMu.Unlock()
+			return cached
+		}
+		hiddenStateMu.Unlock()
 	}
 
+	storeCache := func(res []hiddenListRow) []hiddenListRow {
+		if snap.Version > 0 {
+			hiddenStateMu.Lock()
+			hs.rowsCacheValid = true
+			hs.rowsCacheSnapVer = snap.Version
+			hs.rowsCacheFolderID = folderID
+			hs.rowsCacheQuery = trimmed
+			hs.rowsCacheRows = res
+			hiddenStateMu.Unlock()
+		}
+		return res
+	}
+
+	q := strings.ToLower(trimmed)
 	var rows []hiddenListRow
 
 	if q != "" {
@@ -1289,11 +1324,15 @@ func (a *App) buildHiddenRows(snap state.WorkspaceSnapshot, folderID, query stri
 				})
 			}
 		}
-		return rows
+		return storeCache(rows)
 	}
 
 	// Browse mode (either Hidden root or inside a specific hidden folder).
 	if folderID == "" {
+		hiddenFolderByID := make(map[string]noteops.FolderInfo, len(snap.HiddenFolders))
+		for _, f := range snap.HiddenFolders {
+			hiddenFolderByID[f.ID] = f
+		}
 		// Top-level hidden folders: Hidden==true AND parent is not also hidden.
 		for _, f := range snap.HiddenFolders {
 			parentHidden := f.ParentID != nil && hiddenFolderByID[strings.TrimSpace(*f.ParentID)].ID != ""
@@ -1453,7 +1492,7 @@ func (a *App) buildHiddenRows(snap state.WorkspaceSnapshot, folderID, query stri
 		}
 		return strings.ToLower(rows[i].title) < strings.ToLower(rows[j].title)
 	})
-	return rows
+	return storeCache(rows)
 }
 
 func hiddenKindTint(kind string, dark bool) (bg, fg ui.Color) {

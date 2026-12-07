@@ -126,6 +126,25 @@ func (s *Server) handleGetNote(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, note)
 }
 
+type optionalStringField struct {
+	Set   bool
+	Value *string
+}
+
+func (f *optionalStringField) UnmarshalJSON(data []byte) error {
+	f.Set = true
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		f.Value = nil
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return err
+	}
+	f.Value = &s
+	return nil
+}
+
 func (s *Server) handleUpdateNote(w http.ResponseWriter, r *http.Request) {
 	if s.noteOps == nil {
 		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
@@ -136,19 +155,23 @@ func (s *Server) handleUpdateNote(w http.ResponseWriter, r *http.Request) {
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
 	}
-	var req noteops.UpdateNoteInput
-	if err := json.Unmarshal(raw, &req); err != nil {
+	var payload struct {
+		noteops.UpdateNoteInput
+		FolderID   optionalStringField `json:"folder_id"`
+		DatabaseID optionalStringField `json:"database_id"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	var keyProbe map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &keyProbe); err == nil {
-		if _, ok := keyProbe["folder_id"]; ok {
-			req.HasFolderID = true
-		}
-		if _, ok := keyProbe["database_id"]; ok {
-			req.HasDatabaseID = true
-		}
+	req := payload.UpdateNoteInput
+	if payload.FolderID.Set {
+		req.HasFolderID = true
+		req.FolderID = payload.FolderID.Value
+	}
+	if payload.DatabaseID.Set {
+		req.HasDatabaseID = true
+		req.DatabaseID = payload.DatabaseID.Value
 	}
 
 	note, err := s.noteOps.UpdateNote(r.Context(), r.PathValue("id"), req)

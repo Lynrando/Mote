@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/richtext"
@@ -69,9 +70,64 @@ type commentComposerLocal struct {
 	returnFocus  bool
 }
 
+type commentCachedPara struct {
+	style    richtext.ParagraphStyle
+	flat     []commentFlatRun
+	hasLink  bool
+	codeText string
+	codeSkip bool
+}
+
 type commentParsedCache struct {
-	raw  string
-	text richtext.Text
+	raw   string
+	text  richtext.Text
+	paras []commentCachedPara
+}
+
+func buildCommentCachedParas(text richtext.Text) []commentCachedPara {
+	var rawParas []richtext.Paragraph
+	for _, p := range text.Paragraphs() {
+		rawParas = append(rawParas, p)
+	}
+	if len(rawParas) == 0 {
+		return nil
+	}
+	out := make([]commentCachedPara, len(rawParas))
+	for i := 0; i < len(rawParas); i++ {
+		p := rawParas[i]
+		if p.Style.CodeBlock {
+			start := i
+			var codeLines []string
+			for i < len(rawParas) && rawParas[i].Style.CodeBlock {
+				if len(rawParas[i].Runs) == 1 {
+					codeLines = append(codeLines, rawParas[i].Runs[0].Text)
+				} else {
+					var lb strings.Builder
+					for _, r := range rawParas[i].Runs {
+						lb.WriteString(r.Text)
+					}
+					codeLines = append(codeLines, lb.String())
+				}
+				if i > start {
+					out[i] = commentCachedPara{style: rawParas[i].Style, codeSkip: true}
+				}
+				i++
+			}
+			out[start] = commentCachedPara{
+				style:    p.Style,
+				codeText: strings.Join(codeLines, "\n"),
+			}
+			i--
+			continue
+		}
+		flat, hasLink := flattenCommentRunsWithAutoLinks(p.Runs)
+		out[i] = commentCachedPara{
+			style:   p.Style,
+			flat:    flat,
+			hasLink: hasLink,
+		}
+	}
+	return out
 }
 
 // NormalizeCommentLinkURL validates and normalizes a user-supplied link URL for comments.
@@ -209,29 +265,77 @@ func SerializeCommentMarkdown(t richtext.Text) string {
 	return strings.TrimRight(t.Markdown(), "\n")
 }
 
-// CommentRichTheme builds a compact Notion-style richtext.Theme adapted to Mote's active theme.
-func CommentRichTheme() *richtext.Theme {
-	return &richtext.Theme{
-		Text:                design.ColorForeground(),
-		Muted:               design.ColorPlaceholder(),
-		Link:                theme.Link(),
-		Caret:               theme.Caret(),
-		Selection:           theme.Selection(),
-		CodeFont:            theme.MonoFamily(),
+type commentRichThemeKey struct {
+	dark     bool
+	uiFont   string
+	monoFont string
+	glass    bool
+	fg       ui.Color
+	muted    ui.Color
+	link     ui.Color
+	caret    ui.Color
+	sel      ui.Color
+	code     ui.Color
+	codeBg   ui.Color
+	border   ui.Color
+	accent   ui.Color
+	padX     float32
+	padY     float32
+}
+
+var (
+	commentRichThemeMu    sync.RWMutex
+	commentRichThemeCache = make(map[commentRichThemeKey]*richtext.Theme)
+)
+
+func commentRichThemeCached(padX, padY float32) *richtext.Theme {
+	key := commentRichThemeKey{
+		dark:     theme.Dark(),
+		uiFont:   theme.UIFamily(),
+		monoFont: theme.MonoFamily(),
+		glass:    theme.IsGlassSurface(),
+		fg:       design.ColorForeground(),
+		muted:    design.ColorPlaceholder(),
+		link:     theme.Link(),
+		caret:    theme.Caret(),
+		sel:      theme.Selection(),
+		code:     theme.CodeText(),
+		codeBg:   theme.CodeChip(),
+		border:   design.ColorBorder(),
+		accent:   design.ColorBrandAccent(),
+		padX:     padX,
+		padY:     padY,
+	}
+	commentRichThemeMu.RLock()
+	if cached, ok := commentRichThemeCache[key]; ok {
+		commentRichThemeMu.RUnlock()
+		return cached
+	}
+	commentRichThemeMu.RUnlock()
+
+	mutedFg := design.ColorMutedForeground()
+	built := &richtext.Theme{
+		Text:                key.fg,
+		Muted:               key.muted,
+		Link:                key.link,
+		Caret:               key.caret,
+		Selection:           key.sel,
+		CodeFont:            key.monoFont,
 		CodeSize:            0.88,
-		Code:                theme.CodeText(),
-		CodeBackground:      theme.CodeChip(),
-		CodeBlockBackground: theme.CodeChip(),
+		Code:                key.code,
+		CodeBackground:      key.codeBg,
+		CodeBlockBackground: key.codeBg,
 		CodeBlockRadius:     0.35,
 		CodeBlockPadding:    [2]float32{0.55, 0.32},
+		Padding:             [2]float32{padX, padY},
 		ParagraphSpacing:    0.22,
 		Indent:              1.35,
-		Marker:              design.ColorMutedForeground(),
-		Checkbox:            design.ColorBrandAccent(),
+		Marker:              mutedFg,
+		Checkbox:            key.accent,
 		Checkmark:           ui.RGB(255, 255, 255),
-		QuoteBar:            design.ColorBorder(),
+		QuoteBar:            key.border,
 		QuoteBarWidth:       2.5,
-		QuoteText:           design.ColorMutedForeground(),
+		QuoteText:           mutedFg,
 		Headings: [6]richtext.HeadingStyle{
 			{Size: 1.16, Weight: 600, Top: 0.25, Bottom: 0.12},
 			{Size: 1.10, Weight: 600, Top: 0.20, Bottom: 0.10},
@@ -241,6 +345,18 @@ func CommentRichTheme() *richtext.Theme {
 			{Size: 0.92, Weight: 600, Top: 0.08, Bottom: 0.04},
 		},
 	}
+	commentRichThemeMu.Lock()
+	if len(commentRichThemeCache) >= 32 {
+		clear(commentRichThemeCache)
+	}
+	commentRichThemeCache[key] = built
+	commentRichThemeMu.Unlock()
+	return built
+}
+
+// CommentRichTheme builds (and caches) a compact Notion-style richtext.Theme adapted to Mote's active theme.
+func CommentRichTheme() *richtext.Theme {
+	return commentRichThemeCached(0, 0)
 }
 
 // EstimateCommentMarkdownHeight estimates display/composer height in DIPs before the first
@@ -304,12 +420,10 @@ func RenderCommentMarkdown(c *ui.Context, key, body string, opts CommentBodyOpti
 	if cache.raw != body {
 		cache.raw = body
 		cache.text = ParseCommentMarkdown(body)
+		cache.paras = buildCommentCachedParas(cache.text)
 	}
 
-	var paras []richtext.Paragraph
-	for _, p := range cache.text.Paragraphs() {
-		paras = append(paras, p)
-	}
+	paras := cache.paras
 	if len(paras) == 0 {
 		root.Children(func() {
 			ui.Text(c, body).
@@ -335,23 +449,16 @@ func RenderCommentMarkdown(c *ui.Context, key, body string, opts CommentBodyOpti
 		prevList := false
 		for i := 0; i < len(paras); i++ {
 			p := paras[i]
-			st := p.Style
+			if p.codeSkip {
+				continue
+			}
+			st := p.style
 
 			// Group consecutive fenced code block paragraphs into one crisp rounded box.
 			if st.CodeBlock {
-				var codeLines []string
-				for i < len(paras) && paras[i].Style.CodeBlock {
-					var lb strings.Builder
-					for _, r := range paras[i].Runs {
-						lb.WriteString(r.Text)
-					}
-					codeLines = append(codeLines, lb.String())
-					i++
-				}
-				i--
 				prevList = false
 				listNums = listNums[:0]
-				codeText := strings.Join(codeLines, "\n")
+				codeText := p.codeText
 				codeBox := ui.Box(c).
 					FillWidth().
 					MinWidth(0).
@@ -405,7 +512,7 @@ func RenderCommentMarkdown(c *ui.Context, key, body string, opts CommentBodyOpti
 			}
 
 			renderRunsEl := func() {
-				renderCommentParagraphRuns(c, p.Runs, paraFontSize, paraLineH, paraWeight, paraColor, checkedStrike, codeFont, codeColor, codeBg, linkColor)
+				renderCommentFlatRuns(c, p.flat, p.hasLink, paraFontSize, paraLineH, paraWeight, paraColor, checkedStrike, codeFont, codeColor, codeBg, linkColor)
 			}
 
 			renderBody := func() {
@@ -556,6 +663,20 @@ func renderCommentParagraphRuns(
 	codeColor, codeBg, linkColor ui.Color,
 ) {
 	flat, hasLink := flattenCommentRunsWithAutoLinks(runs)
+	renderCommentFlatRuns(c, flat, hasLink, fontSize, lineH, baseWeight, baseColor, checkedStrike, codeFont, codeColor, codeBg, linkColor)
+}
+
+func renderCommentFlatRuns(
+	c *ui.Context,
+	flat []commentFlatRun,
+	hasLink bool,
+	fontSize, lineH float32,
+	baseWeight int,
+	baseColor ui.Color,
+	checkedStrike bool,
+	codeFont string,
+	codeColor, codeBg, linkColor ui.Color,
+) {
 	if len(flat) == 0 {
 		ui.Text(c, " ").
 			Font(theme.UIFamily()).
@@ -686,12 +807,14 @@ func RenderCommentRichComposer(c *ui.Context, cfg CommentComposerConfig) Comment
 
 	// Keep document synchronized when the caller mutates *cfg.Draft externally
 	// (e.g. clearing after submit, opening edit mode, or setting a test draft).
+	externalDraftChanged := false
 	if *cfg.Draft != st.lastSyncedMD {
 		st.doc.SetText(ParseCommentMarkdown(*cfg.Draft))
 		st.lastSyncedMD = *cfg.Draft
 		st.lastVer = st.doc.Version()
 		st.linkOpen = false
 		st.linkDraft = ""
+		externalDraftChanged = true
 	}
 
 	invalidate := func() {
@@ -728,15 +851,19 @@ func RenderCommentRichComposer(c *ui.Context, cfg CommentComposerConfig) Comment
 
 	minH := float32(minLines)*lineH + 2*cfg.PadY
 	maxH := float32(maxLines)*lineH + 2*cfg.PadY
-	estH := EstimateCommentMarkdownHeight(*cfg.Draft, lineH+2*cfg.PadY, lineH, minLines, maxLines, max(40, wrapW-2*cfg.PadX), fontSize)
-	boxH := estH
+	var boxH float32
 	if ch, ok := st.doc.ContentHeight(); ok && ch > 0 {
 		measured := ch + 2*cfg.PadY + 2
 		// When the draft was updated externally to more lines, let estH expand on frame 1 immediately.
-		if strings.Count(*cfg.Draft, "\n") > 0 && estH > measured {
-			measured = estH
+		if externalDraftChanged && strings.IndexByte(*cfg.Draft, '\n') >= 0 {
+			estH := EstimateCommentMarkdownHeight(*cfg.Draft, lineH+2*cfg.PadY, lineH, minLines, maxLines, max(40, wrapW-2*cfg.PadX), fontSize)
+			if estH > measured {
+				measured = estH
+			}
 		}
 		boxH = measured
+	} else {
+		boxH = EstimateCommentMarkdownHeight(*cfg.Draft, lineH+2*cfg.PadY, lineH, minLines, maxLines, max(40, wrapW-2*cfg.PadX), fontSize)
 	}
 	if boxH < minH {
 		boxH = minH
@@ -746,8 +873,7 @@ func RenderCommentRichComposer(c *ui.Context, cfg CommentComposerConfig) Comment
 	}
 
 	needScroll := boxH >= maxH-0.5
-	rtTheme := CommentRichTheme()
-	rtTheme.Padding = [2]float32{cfg.PadX, cfg.PadY}
+	rtTheme := commentRichThemeCached(cfg.PadX, cfg.PadY)
 
 	opts := richtext.EditorOptions{
 		Label:       cfg.Label,

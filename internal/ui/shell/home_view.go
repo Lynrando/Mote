@@ -22,13 +22,13 @@ import (
 )
 
 const (
-	homePreviewCacheCap     = 1024
-	homePreviewConcurrency  = 4
-	homePreviewMaxBlocks    = 10
-	homeGridGap           = float32(20)
-	homeListRowH          = float32(40)
-	homeGridVirtThreshold = 16
-	homeListVirtThreshold = 24
+	homePreviewCacheCap    = 1024
+	homePreviewConcurrency = 4
+	homePreviewMaxBlocks   = 10
+	homeGridGap            = float32(20)
+	homeListRowH           = float32(40)
+	homeGridVirtThreshold  = 16
+	homeListVirtThreshold  = 24
 )
 
 type homeTabMode uint8
@@ -167,18 +167,19 @@ type homeViewState struct {
 	cardMenuDoc    state.DocItem
 	cardMenuRect   ui.Rect
 
-	tagMenuOpen    bool
-	tagMenuName    string
-	tagMenuRect    ui.Rect
-	renamingTag    string
-	renameTagDraft string
+	tagMenuOpen     bool
+	tagMenuName     string
+	tagMenuRect     ui.Rect
+	renamingTag     string
+	renameTagDraft  string
 	renameTagFocus  bool
 	renameTagHandle ui.Handle
 
 	hoveredCardKey string
 	hoveredRowKey  string
 
-	folderSprings map[string]*folderSpringFx
+	folderSprings        map[string]*folderSpringFx
+	lastPrunedSpringsVer uint64
 
 	previewMu      sync.Mutex
 	previewCache   map[string]*notePreviewEntry
@@ -190,16 +191,38 @@ type homeViewState struct {
 
 	wbSceneMu      sync.Mutex
 	wbThumbRaw     map[string]wbThumbEntry
+	wbThumbLRU     []string
 	wbThumbLoading map[string]int64
 
-	// Version-keyed cache for built Home/Folder/Tag mixed gallery items.
+	// Version-keyed cache for built Home/Folder/Tag mixed gallery items (including manual sort).
 	cachedItemsVer     uint64
+	cachedItemsHidden  bool
 	cachedItemsCtxKey  string
 	cachedItemsTab     homeTabMode
 	cachedItemsSort    string
 	cachedItemsSortDir homeSortDir
 	cachedItemsManLen  int
+	cachedItemsManHash uint64
 	cachedItems        []homeGalleryItem
+}
+
+const wbThumbCacheCap = 64
+
+func hashManualOrder(order []string) uint64 {
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	var h uint64 = offset64
+	for _, s := range order {
+		for i := 0; i < len(s); i++ {
+			h ^= uint64(s[i])
+			h *= prime64
+		}
+		h ^= 0xff
+		h *= prime64
+	}
+	return h
 }
 
 var homeViewStates sync.Map // *App -> *homeViewState
@@ -319,7 +342,16 @@ func (a *App) renderHomeView(c *ui.Context) {
 
 	idx := a.workspaceIdx(snap)
 	tree := idx.tree
-	allDocs := idx.unifiedDocs
+	if snap.Version > 0 && hs.lastPrunedSpringsVer != snap.Version {
+		hs.lastPrunedSpringsVer = snap.Version
+		if len(hs.folderSprings) > 0 {
+			for id := range hs.folderSprings {
+				if _, ok := tree.ByID[id]; !ok {
+					delete(hs.folderSprings, id)
+				}
+			}
+		}
+	}
 
 	var (
 		isFolderView bool
@@ -360,54 +392,51 @@ func (a *App) renderHomeView(c *ui.Context) {
 	}
 
 	var items []homeGalleryItem
+	var manHash uint64
+	if sortMode == state.SortModeManual {
+		manHash = hashManualOrder(prefs.ManualOrder)
+	}
 	canUseCache := snap.Version > 0 && !folderMiss &&
 		hs.cachedItemsVer == snap.Version &&
+		hs.cachedItemsHidden == snap.IncludesHidden &&
 		hs.cachedItemsCtxKey == contextKey &&
 		hs.cachedItemsTab == hs.tab &&
 		hs.cachedItemsSort == sortMode &&
 		hs.cachedItemsSortDir == hs.sortDir &&
 		hs.cachedItemsManLen == len(prefs.ManualOrder) &&
-		sortMode != state.SortModeManual
+		hs.cachedItemsManHash == manHash
 	if canUseCache {
 		items = hs.cachedItems
 	} else {
 		var docs []state.DocItem
-		if !folderMiss {
-			sourceDocs := allDocs
-			if isTagView {
-				sourceDocs = state.BuildAllActiveNoteDocs(snap)
-			}
-			docs = state.FilterUnifiedDocs(sourceDocs, filterOpts)
-		}
-
 		var colsList []model.Database
-		if !folderMiss && !isTagView && (isFolderView || hs.tab == homeTabAll) {
-			for _, db := range snap.Databases {
-				if db.DeletedAt != nil {
-					continue
+		if !folderMiss {
+			switch {
+			case isTagView:
+				docs = state.FilterUnifiedDocs(state.BuildAllActiveNoteDocs(snap), filterOpts)
+			case isFolderView:
+				if curFolder != nil {
+					docs = idx.docsByFolder[*curFolder]
+					colsList = idx.colsByFolder[*curFolder]
 				}
-				fid := ""
-				if db.FolderID != nil {
-					fid = strings.TrimSpace(*db.FolderID)
-				}
-				if isFolderView {
-					if curFolder != nil && fid == *curFolder {
-						colsList = append(colsList, db)
-					}
-				} else if fid == "" {
-					colsList = append(colsList, db)
-				}
+			case hs.tab == homeTabFavorites:
+				docs = idx.favDocs
+			default:
+				docs = idx.docsByFolder[""]
+				colsList = idx.colsByFolder[""]
 			}
 		}
 
 		items = buildHomeMixedItems(subFolders, colsList, docs, sortMode, hs.sortDir, prefs.ManualOrder)
 		if snap.Version > 0 && !folderMiss {
 			hs.cachedItemsVer = snap.Version
+			hs.cachedItemsHidden = snap.IncludesHidden
 			hs.cachedItemsCtxKey = contextKey
 			hs.cachedItemsTab = hs.tab
 			hs.cachedItemsSort = sortMode
 			hs.cachedItemsSortDir = hs.sortDir
 			hs.cachedItemsManLen = len(prefs.ManualOrder)
+			hs.cachedItemsManHash = manHash
 			hs.cachedItems = items
 		}
 	}
@@ -695,7 +724,7 @@ func (a *App) renderHomeActionRow(
 			// #tag heading + count on NavTag, or folder title + muted sub-count on RouteFolder.
 			ui.Row(c).Key("home-action-left").AlignItems(ui.Center).Gap(10).Children(func() {
 				if isTagView {
-					ui.Row(c).Label("#"+activeTag).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Row(c).Label("#" + activeTag).Gap(6).AlignItems(ui.Center).Children(func() {
 						_, _, tagDot := a.resolveTagColors(a.st.Snapshot(), activeTag)
 						design.Icon(c, "hash", 17, tagDot)
 						ui.Text(c, truncateRunes(activeTag, 32)).
@@ -1146,11 +1175,11 @@ func (a *App) renderHomeMixedGrid(
 	if scrollY < 0 {
 		scrollY = 0
 	}
-	firstRow := int(scrollY/rowStride) - 3
+	firstRow := int(scrollY/rowStride) - 1
 	if firstRow < 0 {
 		firstRow = 0
 	}
-	lastRow := int((scrollY+winH)/rowStride) + 4
+	lastRow := int((scrollY+winH)/rowStride) + 2
 	if lastRow > totalRows {
 		lastRow = totalRows
 	}
@@ -1275,7 +1304,7 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 
 					// Miniature content body box: fade sits STRICTLY inside this box above the
 					// dedicated footer strip so bottom rounded corners & metadata NEVER collide.
-					bodyBox := ui.Column(c).Key("home-note-body-"+doc.ID).
+					bodyBox := ui.Column(c).Key("home-note-body-" + doc.ID).
 						FillWidth().
 						Grow(1).
 						Shrink(1).
@@ -1338,7 +1367,7 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 
 					// Dedicated non-overlapping footer strip: subtle clickable #tag chips (when tagged) or
 					// hover timestamp (when untagged), with favorite star pinned bottom-right (0pt shift).
-					ui.Row(c).Key("home-note-footer-"+doc.ID).
+					ui.Row(c).Key("home-note-footer-" + doc.ID).
 						FillWidth().
 						Height(18).
 						Shrink(0).
@@ -1346,7 +1375,7 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 						AlignItems(ui.Center).
 						Children(func() {
 							if a.CurrentTarget().Kind == state.NavTag && strings.TrimSpace(doc.FolderPath) != "" {
-								ui.Row(c).Key("home-note-folder-"+doc.ID).
+								ui.Row(c).Key("home-note-folder-" + doc.ID).
 									Gap(3).
 									AlignItems(ui.Center).
 									Shrink(1).
@@ -1551,7 +1580,7 @@ func (a *App) renderHomeWhiteboardCard(c *ui.Context, doc state.DocItem, cardW, 
 					})
 
 					// Dedicated non-overlapping footer strip with 0pt-stable favorite star badge.
-					ui.Row(c).Key("home-wb-footer-"+doc.ID).
+					ui.Row(c).Key("home-wb-footer-" + doc.ID).
 						FillWidth().
 						Height(18).
 						Shrink(0).
@@ -1624,7 +1653,9 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 		title = "Untitled"
 	}
 	hasFolder := db.FolderID != nil && strings.TrimSpace(*db.FolderID) != ""
-	dbNotes := collectionRowsForDB(snap, db.ID)
+	idx := a.workspaceIdx(snap)
+	idx.ensureCollectionIndex(snap)
+	dbNotes := idx.rowsByDB[db.ID]
 
 	outer := ui.Box(c).Key("home-col-wrap-"+db.ID).
 		Role(ui.RoleListItem).
@@ -1675,15 +1706,14 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 	})
 
 	// Resolve live schema Select & Date properties for 3-column miniature table preview (matching prototype!).
-	dbProps := collectionPropsForDB(snap, db.ID)
-	valMap := a.cachedPropValueMap(snap)
+	dbProps := idx.propsByDB[db.ID]
 	var selProp *model.PropertyDefinition
-	var selOpts []collectionPropDraftOption
+	var selMeta parsedPropMeta
 	var dateProp *model.PropertyDefinition
 	for i := range dbProps {
 		if selProp == nil && dbProps[i].Type == "select" {
 			selProp = &dbProps[i]
-			selOpts = parsePropertyOptionsOrdered(selProp.ConfigJSON)
+			selMeta = idx.propMeta[selProp.ID]
 		} else if dateProp == nil && dbProps[i].Type == "date" {
 			dateProp = &dbProps[i]
 		}
@@ -1769,86 +1799,85 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 
 					// Miniature 3-column schema table preview (Name | Select status dot+label | Date/Updated)
 					ui.Column(c).FillWidth().Grow(1).Shrink(1).MinHeight(0).Padding(8, 12, 8, 12).Gap(3).Clip().Children(func() {
-					ui.Row(c).FillWidth().Gap(4).Padding(0, 0, 4, 0).BorderWidth(0, 0, 0.5, 0).BorderColor(design.ColorSurfaceRim()).Children(func() {
-						ui.Text(c, "Name").SingleLine().Grow(1).Font(theme.UIFamily()).FontSize(8).TextColor(design.ColorPlaceholder())
-						if selProp != nil {
-							ui.Text(c, truncateRunes(selProp.Name, 6)).SingleLine().Width(46).Shrink(0).Font(theme.UIFamily()).FontSize(8).TextColor(design.ColorPlaceholder())
-						}
-						rightHdr := "Updated"
-						if dateProp != nil {
-							rightHdr = truncateRunes(dateProp.Name, 4)
-						}
-						ui.Text(c, rightHdr).SingleLine().Shrink(0).Font(theme.UIFamily()).FontSize(8).TextColor(design.ColorPlaceholder())
-					})
-					if len(dbNotes) == 0 {
-						skelCol := design.ColorSurfaceSubtle()
-						widths := []float32{0.58, 0.44, 0.52}
-						for idx, wf := range widths {
-							ui.Row(c).Key(fmt.Sprintf("col-skel-%s-%d", db.ID, idx)).
-								FillWidth().Gap(6).AlignItems(ui.Center).Padding(5, 0).
-								BorderWidth(0, 0, 0.5, 0).BorderColor(design.ColorSurfaceRim()).
-								Children(func() {
-									ui.Box(c).Height(5).Width((cardW - 64) * wf).Radius(2.5).Background(skelCol)
-									ui.Spacer(c)
-									ui.Box(c).Size(5, 5).Radius(3).Shrink(0).Background(skelCol)
-									ui.Box(c).Height(5).Width(24).Radius(2.5).Shrink(0).Background(skelCol)
-								})
-						}
-					} else {
-						limit := min(len(dbNotes), 5)
-						for i := 0; i < limit; i++ {
-							n := dbNotes[i]
-							rowVals := valMap[n.ID]
-							rowTitle := strings.TrimSpace(n.Title)
-							if rowTitle == "" {
-								rowTitle = "Untitled"
+						ui.Row(c).FillWidth().Gap(4).Padding(0, 0, 4, 0).BorderWidth(0, 0, 0.5, 0).BorderColor(design.ColorSurfaceRim()).Children(func() {
+							ui.Text(c, "Name").SingleLine().Grow(1).Font(theme.UIFamily()).FontSize(8).TextColor(design.ColorPlaceholder())
+							if selProp != nil {
+								ui.Text(c, truncateRunes(selProp.Name, 6)).SingleLine().Width(46).Shrink(0).Font(theme.UIFamily()).FontSize(8).TextColor(design.ColorPlaceholder())
 							}
-							ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Padding(3.5, 0).
-								BorderWidth(0, 0, 0.5, 0).BorderColor(design.ColorSurfaceRim()).
-								Children(func() {
-									ui.Text(c, truncateRunes(rowTitle, 14)).
-										SingleLine().
-										Grow(1).
-										MinWidth(0).
-										Font(theme.UIFamily()).
-										FontSize(8.5).
-										FontWeight(500).
-										TextColor(design.ColorForeground())
-
-									if selProp != nil {
-										rawSel, _ := decodeCellRawValue("select", rowVals[selProp.ID].ValueJSON)
-										lbl, colName := resolveSelectOptionDisplay(selOpts, rawSel)
-										ui.Row(c).Width(46).Shrink(0).Gap(3).AlignItems(ui.Center).Children(func() {
-											if strings.TrimSpace(lbl) != "" {
-												_, _, dot := design.SemanticTagColors(colName)
-												ui.Box(c).Size(5, 5).Radius(3).Shrink(0).Background(dot)
-												ui.Text(c, truncateRunes(lbl, 4)).SingleLine().Shrink(1).Font(theme.UIFamily()).FontSize(8).TextColor(design.ColorMutedForeground())
-											} else {
-												ui.Text(c, "—").SingleLine().Font(theme.UIFamily()).FontSize(8).TextColor(design.ColorPlaceholder())
-											}
-										})
-									}
-
-									rightTxt := ""
-									if dateProp != nil {
-										rightTxt, _ = decodeCellRawValue("date", rowVals[dateProp.ID].ValueJSON)
-										if strings.TrimSpace(rightTxt) == "" {
-											rightTxt = "—"
-										}
-									} else if n.UpdatedAt > 0 {
-										rightTxt = formatRelativeTime(n.UpdatedAt)
-									}
-									if rightTxt != "" {
-										ui.Text(c, truncateRunes(rightTxt, 6)).
+							rightHdr := "Updated"
+							if dateProp != nil {
+								rightHdr = truncateRunes(dateProp.Name, 4)
+							}
+							ui.Text(c, rightHdr).SingleLine().Shrink(0).Font(theme.UIFamily()).FontSize(8).TextColor(design.ColorPlaceholder())
+						})
+						if len(dbNotes) == 0 {
+							skelCol := design.ColorSurfaceSubtle()
+							widths := []float32{0.58, 0.44, 0.52}
+							for idx, wf := range widths {
+								ui.Row(c).Key(fmt.Sprintf("col-skel-%s-%d", db.ID, idx)).
+									FillWidth().Gap(6).AlignItems(ui.Center).Padding(5, 0).
+									BorderWidth(0, 0, 0.5, 0).BorderColor(design.ColorSurfaceRim()).
+									Children(func() {
+										ui.Box(c).Height(5).Width((cardW - 64) * wf).Radius(2.5).Background(skelCol)
+										ui.Spacer(c)
+										ui.Box(c).Size(5, 5).Radius(3).Shrink(0).Background(skelCol)
+										ui.Box(c).Height(5).Width(24).Radius(2.5).Shrink(0).Background(skelCol)
+									})
+							}
+						} else {
+							limit := min(len(dbNotes), 5)
+							for i := 0; i < limit; i++ {
+								n := dbNotes[i]
+								rowDec := idx.decodedCells[n.ID]
+								rowTitle := strings.TrimSpace(n.Title)
+								if rowTitle == "" {
+									rowTitle = "Untitled"
+								}
+								ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Padding(3.5, 0).
+									BorderWidth(0, 0, 0.5, 0).BorderColor(design.ColorSurfaceRim()).
+									Children(func() {
+										ui.Text(c, truncateRunes(rowTitle, 14)).
 											SingleLine().
-											Shrink(0).
+											Grow(1).
+											MinWidth(0).
 											Font(theme.UIFamily()).
-											FontSize(8).
-											TextColor(design.ColorPlaceholder())
-									}
-								})
+											FontSize(8.5).
+											FontWeight(500).
+											TextColor(design.ColorForeground())
+
+										if selProp != nil {
+											lbl, colName := selMeta.resolveDisplay(rowDec[selProp.ID].Text)
+											ui.Row(c).Width(46).Shrink(0).Gap(3).AlignItems(ui.Center).Children(func() {
+												if strings.TrimSpace(lbl) != "" {
+													_, _, dot := design.SemanticTagColors(colName)
+													ui.Box(c).Size(5, 5).Radius(3).Shrink(0).Background(dot)
+													ui.Text(c, truncateRunes(lbl, 4)).SingleLine().Shrink(1).Font(theme.UIFamily()).FontSize(8).TextColor(design.ColorMutedForeground())
+												} else {
+													ui.Text(c, "—").SingleLine().Font(theme.UIFamily()).FontSize(8).TextColor(design.ColorPlaceholder())
+												}
+											})
+										}
+
+										rightTxt := ""
+										if dateProp != nil {
+											rightTxt = rowDec[dateProp.ID].Text
+											if strings.TrimSpace(rightTxt) == "" {
+												rightTxt = "—"
+											}
+										} else if n.UpdatedAt > 0 {
+											rightTxt = formatRelativeTime(n.UpdatedAt)
+										}
+										if rightTxt != "" {
+											ui.Text(c, truncateRunes(rightTxt, 6)).
+												SingleLine().
+												Shrink(0).
+												Font(theme.UIFamily()).
+												FontSize(8).
+												TextColor(design.ColorPlaceholder())
+										}
+									})
+							}
 						}
-					}
 					})
 				})
 
@@ -2058,6 +2087,7 @@ func (a *App) renderHomeListView(
 			ui.Box(c).Key("home-list-top-spacer").FillWidth().Height(topSpacerH)
 		}
 
+		idx := a.workspaceIdx(snap)
 		for i := startIdx; i < endIdx; i++ {
 			item := items[i]
 			rowKey := item.Key
@@ -2065,245 +2095,265 @@ func (a *App) renderHomeListView(
 			menuOpen := (hs.cardMenuOpen && hs.cardMenuKey == rowKey) ||
 				(item.Kind == homeItemCollection && a.rowMenuKind == rowMenuCollection && a.rowMenuID == item.Collection.ID)
 
-			row := ui.Row(c).Key("home-list-row-"+rowKey).
-				Role(ui.RoleListItem).
-				Label(item.Title).
-				FillWidth().
-				Height(homeListRowH).
-				Padding(0, 12).
-				Radius(design.G.MenuRowR).
-				AlignItems(ui.Center).
-				Cursor(ui.CursorPointer).
-				Transition(design.WithMotion(c, design.TransitionColors()))
+			renderRow := func(rowDropOver bool) {
+				row := ui.Row(c).Key("home-list-row-"+rowKey).
+					Role(ui.RoleListItem).
+					Label(item.Title).
+					FillWidth().
+					Height(homeListRowH).
+					Padding(0, 12).
+					Radius(design.G.MenuRowR).
+					AlignItems(ui.Center).
+					Cursor(ui.CursorPointer).
+					Transition(design.WithMotion(c, design.TransitionColors()))
 
-			if i > 0 {
-				row.BorderWidth(0.5, 0, 0, 0).BorderColor(hairline(isLit(i-1) || isLit(i)))
+				if i > 0 {
+					row.BorderWidth(0.5, 0, 0, 0).BorderColor(hairline(isLit(i-1) || isLit(i)))
+				}
+
+				hovered := row.Hovered()
+				if hovered {
+					hs.hoveredRowKey = rowKey
+				} else if hs.hoveredRowKey == rowKey {
+					hs.hoveredRowKey = ""
+				}
+
+				if rowDropOver {
+					row.Background(design.ColorBrandAccentSoft())
+				} else if selected {
+					row.Background(theme.BlockSelected())
+				} else if hovered || menuOpen {
+					row.Background(theme.FillHover())
+				}
+
+				if !batchMode {
+					switch item.Kind {
+					case homeItemFolder:
+						row.Drag(state.DragFolderPayload{FolderID: item.Folder.Info.ID, Name: item.Folder.Info.Name})
+					case homeItemCollection:
+						row.Drag(state.DragCollectionPayload{DatabaseID: item.Collection.ID, Name: item.Title})
+					default:
+						if item.Doc.Kind == state.DocKindWhiteboard {
+							row.Drag(state.DragWhiteboardPayload{
+								WhiteboardID: item.Doc.ID,
+								Title:        item.Title,
+								FolderPath:   item.Doc.FolderPath,
+							})
+						} else {
+							row.Drag(state.DragNotePayload{
+								NoteID:     item.Doc.ID,
+								Title:      item.Title,
+								FolderPath: item.Doc.FolderPath,
+								Excerpt:    item.Doc.Excerpt,
+							})
+						}
+					}
+				}
+
+				var actionClicked bool
+
+				row.Children(func() {
+					// Title column (3× flex weight)
+					ui.Row(c).Grow(3).Shrink(1).Basis(0).MinWidth(180).Padding(0, 12, 0, 0).Gap(10).AlignItems(ui.Center).Children(func() {
+						if batchMode {
+							design.Checkbox(c, selected,
+								design.WithCheckboxID("home-lchk-"+rowKey),
+								design.WithCheckboxOnClick(func() {
+									actionClicked = true
+									hs.toggleSelected(rowKey)
+								}),
+							)
+						}
+
+						iconName := "folder"
+						iconCol := theme.IconColor()
+						switch item.Kind {
+						case homeItemCollection:
+							iconName = "layers"
+							iconCol = design.ColorBrandAccent()
+						case homeItemDoc:
+							iconName = docKindIconName(item.Doc.Kind)
+							iconCol = theme.IconMuted()
+						}
+						design.Icon(c, iconName, 18, iconCol)
+
+						inlineColRename := (a.inlineRenameFromHome || a.st.Prefs().SidebarCollapsed || a.focusMode) &&
+							item.Kind == homeItemCollection &&
+							a.inlineRenameKind == rowMenuCollection &&
+							a.inlineRenameID == item.Collection.ID
+
+						if inlineColRename {
+							actionClicked = true
+							a.renderSidebarInlineRenameInput(c, "home-lcrename-"+item.Collection.ID)
+						} else {
+							ui.Text(c, item.Title).
+								SingleLine().
+								Shrink(1).
+								MinWidth(0).
+								Font(theme.UIFamily()).
+								FontSize(design.TextSM).
+								FontWeight(500).
+								TextColor(design.ColorForeground())
+
+							switch item.Kind {
+							case homeItemFolder:
+								ui.Text(c, formatItemCount(idx.folderCounts[item.Folder.Info.ID])).
+									SingleLine().
+									Shrink(0).
+									Font(theme.UIFamily()).
+									FontSize(design.TextXS).
+									TextColor(design.ColorMutedForeground())
+							case homeItemCollection:
+								recCount := idx.colRowCounts[item.Collection.ID]
+								ui.Text(c, formatItemCount(recCount)).
+									SingleLine().
+									Shrink(0).
+									Font(theme.UIFamily()).
+									FontSize(design.TextXS).
+									TextColor(design.ColorMutedForeground())
+							case homeItemDoc:
+								if item.Doc.Pinned {
+									ui.Row(c).Key("home-list-fav-" + item.Doc.ID).Label("Favorited").Shrink(0).Center().Children(func() {
+										design.Icon(c, "star", 13, favoriteStarColor())
+									})
+								}
+								if len(item.Doc.Tags) > 0 {
+									a.renderCompactTagPills(c, "home-list-"+item.Doc.ID, item.Doc.Tags, 2, func(tg string) {
+										actionClicked = true
+										a.OpenTag(tg)
+									})
+								}
+							}
+						}
+					})
+
+					// Modified time column
+					ui.Row(c).Width(156).Shrink(0).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, formatRelativeTime(item.UpdatedAt)).
+							SingleLine().
+							Font(theme.UIFamily()).
+							FontSize(design.TextXS).
+							TextColor(design.ColorMutedForeground())
+					})
+
+					// Created time column
+					ui.Row(c).Width(156).Shrink(0).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, formatDate(item.CreatedAt)).
+							SingleLine().
+							Font(theme.UIFamily()).
+							FontSize(design.TextXS).
+							TextColor(design.ColorMutedForeground())
+					})
+
+					// Trailing silent hover "…" menu button
+					ui.Row(c).Width(40).Shrink(0).Justify(ui.End).AlignItems(ui.Center).Children(func() {
+						if !batchMode && (hovered || menuOpen) {
+							var moreBtn ui.Element
+							moreBtn = design.GhostButton("home-list-more-" + rowKey).
+								Size(design.ButtonXs).
+								Icon("ellipsis").
+								Selected(menuOpen).
+								Tooltip("More actions").
+								OnClick(func() {
+									actionClicked = true
+									switch item.Kind {
+									case homeItemFolder:
+										a.openHomeFolderMenu(item.Folder.Info, moreBtn.Bounds())
+									case homeItemCollection:
+										hasFolder := item.Collection.FolderID != nil && strings.TrimSpace(*item.Collection.FolderID) != ""
+										a.openSidebarRowMenuWithSource(rowMenuCollection, item.Collection.ID, item.Title, false, hasFolder, moreBtn.Bounds(), true)
+									default:
+										a.openHomeDocMenu(item.Doc, moreBtn.Bounds())
+									}
+								}).
+								Render(c).
+								Label("More actions")
+						}
+					})
+				})
+
+				if !batchMode && row.RightClicked() {
+					actionClicked = true
+					switch item.Kind {
+					case homeItemFolder:
+						a.openHomeFolderMenu(item.Folder.Info, row.Bounds())
+					case homeItemCollection:
+						hasFolder := item.Collection.FolderID != nil && strings.TrimSpace(*item.Collection.FolderID) != ""
+						a.openSidebarRowMenuWithSource(rowMenuCollection, item.Collection.ID, item.Title, false, hasFolder, row.Bounds(), true)
+					default:
+						a.openHomeDocMenu(item.Doc, row.Bounds())
+					}
+				}
+
+				if !actionClicked && row.Clicked() {
+					if batchMode {
+						hs.toggleSelected(rowKey)
+					} else {
+						switch item.Kind {
+						case homeItemFolder:
+							a.OpenFolder(item.Folder.Info.ID)
+						case homeItemCollection:
+							a.OpenCollection(item.Collection.ID)
+						default:
+							if item.Doc.Kind == state.DocKindWhiteboard {
+								a.OpenWhiteboard(item.Doc.ID)
+							} else {
+								a.OpenNote(item.Doc.ID)
+							}
+						}
+					}
+				}
 			}
 
-			hovered := row.Hovered()
-			if hovered {
-				hs.hoveredRowKey = rowKey
-			} else if hs.hoveredRowKey == rowKey {
-				hs.hoveredRowKey = ""
-			}
-
-			rowDropOver := false
 			if !batchMode && item.Kind == homeItemFolder {
 				fid := item.Folder.Info.ID
-				if p, ok := ui.DragOver[state.DragNotePayload](row); ok && p.NoteID != "" {
+				// Keep one ui.Box per payload type: mygo@v0.10.0/ui/dragdrop.go overwrites e.st.accepts
+				// on every ui.DragOver[T]/ui.Drop[T] call, so merging multiple types onto a single element
+				// breaks dropping all payload types except the last registered one.
+				rowDropOver := false
+				nDrop := ui.Box(c).Key("home-lrow-drop-note-" + fid).FillWidth()
+				if p, ok := ui.DragOver[state.DragNotePayload](nDrop); ok && p.NoteID != "" {
 					rowDropOver = true
 				}
-				if p, ok := ui.Drop[state.DragNotePayload](row); ok && p.NoteID != "" {
+				if p, ok := ui.Drop[state.DragNotePayload](nDrop); ok && p.NoteID != "" {
 					target := fid
 					a.MoveNoteToFolder(p.NoteID, &target)
 				}
-				if p, ok := ui.DragOver[state.DragCollectionPayload](row); ok && p.DatabaseID != "" {
-					rowDropOver = true
-				}
-				if p, ok := ui.Drop[state.DragCollectionPayload](row); ok && p.DatabaseID != "" {
-					target := fid
-					a.MoveCollectionToFolder(p.DatabaseID, &target)
-				}
-				if p, ok := ui.DragOver[state.DragWhiteboardPayload](row); ok && p.WhiteboardID != "" {
-					rowDropOver = true
-				}
-				if p, ok := ui.Drop[state.DragWhiteboardPayload](row); ok && p.WhiteboardID != "" {
-					target := fid
-					a.MoveWhiteboardToFolder(p.WhiteboardID, &target)
-				}
-				if p, ok := ui.DragOver[state.DragFolderPayload](row); ok && p.FolderID != "" && p.FolderID != fid {
-					rowDropOver = true
-				}
-				if p, ok := ui.Drop[state.DragFolderPayload](row); ok && p.FolderID != "" && p.FolderID != fid {
-					target := fid
-					a.MoveFolderToParent(p.FolderID, &target)
-				}
-			}
-
-			if rowDropOver {
-				row.Background(design.ColorBrandAccentSoft())
-			} else if selected {
-				row.Background(theme.BlockSelected())
-			} else if hovered || menuOpen {
-				row.Background(theme.FillHover())
-			}
-
-			if !batchMode {
-				switch item.Kind {
-				case homeItemFolder:
-					row.Drag(state.DragFolderPayload{FolderID: item.Folder.Info.ID, Name: item.Folder.Info.Name})
-				case homeItemCollection:
-					row.Drag(state.DragCollectionPayload{DatabaseID: item.Collection.ID, Name: item.Title})
-				default:
-					if item.Doc.Kind == state.DocKindWhiteboard {
-						row.Drag(state.DragWhiteboardPayload{
-							WhiteboardID: item.Doc.ID,
-							Title:        item.Title,
-							FolderPath:   item.Doc.FolderPath,
-						})
-					} else {
-						row.Drag(state.DragNotePayload{
-							NoteID:     item.Doc.ID,
-							Title:      item.Title,
-							FolderPath: item.Doc.FolderPath,
-							Excerpt:    item.Doc.Excerpt,
-						})
+				nDrop.Children(func() {
+					cDrop := ui.Box(c).Key("home-lrow-drop-col-" + fid).FillWidth()
+					if p, ok := ui.DragOver[state.DragCollectionPayload](cDrop); ok && p.DatabaseID != "" {
+						rowDropOver = true
 					}
-				}
-			}
-
-			var actionClicked bool
-
-			row.Children(func() {
-				// Title column (3× flex weight)
-				ui.Row(c).Grow(3).Shrink(1).Basis(0).MinWidth(180).Padding(0, 12, 0, 0).Gap(10).AlignItems(ui.Center).Children(func() {
-					if batchMode {
-						design.Checkbox(c, selected,
-							design.WithCheckboxID("home-lchk-"+rowKey),
-							design.WithCheckboxOnClick(func() {
-								actionClicked = true
-								hs.toggleSelected(rowKey)
-							}),
-						)
+					if p, ok := ui.Drop[state.DragCollectionPayload](cDrop); ok && p.DatabaseID != "" {
+						target := fid
+						a.MoveCollectionToFolder(p.DatabaseID, &target)
 					}
-
-					iconName := "folder"
-					iconCol := theme.IconColor()
-					switch item.Kind {
-					case homeItemCollection:
-						iconName = "layers"
-						iconCol = design.ColorBrandAccent()
-					case homeItemDoc:
-						iconName = docKindIconName(item.Doc.Kind)
-						iconCol = theme.IconMuted()
-					}
-					design.Icon(c, iconName, 18, iconCol)
-
-					inlineColRename := (a.inlineRenameFromHome || a.st.Prefs().SidebarCollapsed || a.focusMode) &&
-						item.Kind == homeItemCollection &&
-						a.inlineRenameKind == rowMenuCollection &&
-						a.inlineRenameID == item.Collection.ID
-
-					if inlineColRename {
-						actionClicked = true
-						a.renderSidebarInlineRenameInput(c, "home-lcrename-"+item.Collection.ID)
-					} else {
-						ui.Text(c, item.Title).
-							SingleLine().
-							Shrink(1).
-							MinWidth(0).
-							Font(theme.UIFamily()).
-							FontSize(design.TextSM).
-							FontWeight(500).
-							TextColor(design.ColorForeground())
-
-						switch item.Kind {
-						case homeItemFolder:
-							ui.Text(c, formatItemCount(state.FolderItemCount(snap, item.Folder.Info.ID))).
-								SingleLine().
-								Shrink(0).
-								Font(theme.UIFamily()).
-								FontSize(design.TextXS).
-								TextColor(design.ColorMutedForeground())
-						case homeItemCollection:
-							recCount := len(collectionRowsForDB(snap, item.Collection.ID))
-							ui.Text(c, formatItemCount(recCount)).
-								SingleLine().
-								Shrink(0).
-								Font(theme.UIFamily()).
-								FontSize(design.TextXS).
-								TextColor(design.ColorMutedForeground())
-						case homeItemDoc:
-							if item.Doc.Pinned {
-								ui.Row(c).Key("home-list-fav-" + item.Doc.ID).Label("Favorited").Shrink(0).Center().Children(func() {
-									design.Icon(c, "star", 13, favoriteStarColor())
-								})
-							}
-							if len(item.Doc.Tags) > 0 {
-								a.renderCompactTagPills(c, "home-list-"+item.Doc.ID, item.Doc.Tags, 2, func(tg string) {
-									actionClicked = true
-									a.OpenTag(tg)
-								})
-							}
+					cDrop.Children(func() {
+						wDrop := ui.Box(c).Key("home-lrow-drop-wb-" + fid).FillWidth()
+						if p, ok := ui.DragOver[state.DragWhiteboardPayload](wDrop); ok && p.WhiteboardID != "" {
+							rowDropOver = true
 						}
-					}
-				})
-
-				// Modified time column
-				ui.Row(c).Width(156).Shrink(0).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, formatRelativeTime(item.UpdatedAt)).
-						SingleLine().
-						Font(theme.UIFamily()).
-						FontSize(design.TextXS).
-						TextColor(design.ColorMutedForeground())
-				})
-
-				// Created time column
-				ui.Row(c).Width(156).Shrink(0).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, formatDate(item.CreatedAt)).
-						SingleLine().
-						Font(theme.UIFamily()).
-						FontSize(design.TextXS).
-						TextColor(design.ColorMutedForeground())
-				})
-
-				// Trailing silent hover "…" menu button
-				ui.Row(c).Width(40).Shrink(0).Justify(ui.End).AlignItems(ui.Center).Children(func() {
-					if !batchMode && (hovered || menuOpen) {
-						var moreBtn ui.Element
-						moreBtn = design.GhostButton("home-list-more-" + rowKey).
-							Size(design.ButtonXs).
-							Icon("ellipsis").
-							Selected(menuOpen).
-							Tooltip("More actions").
-							OnClick(func() {
-								actionClicked = true
-								switch item.Kind {
-								case homeItemFolder:
-									a.openHomeFolderMenu(item.Folder.Info, moreBtn.Bounds())
-								case homeItemCollection:
-									hasFolder := item.Collection.FolderID != nil && strings.TrimSpace(*item.Collection.FolderID) != ""
-									a.openSidebarRowMenuWithSource(rowMenuCollection, item.Collection.ID, item.Title, false, hasFolder, moreBtn.Bounds(), true)
-								default:
-									a.openHomeDocMenu(item.Doc, moreBtn.Bounds())
-								}
-							}).
-							Render(c).
-							Label("More actions")
-					}
-				})
-			})
-
-			if !batchMode && row.RightClicked() {
-				actionClicked = true
-				switch item.Kind {
-				case homeItemFolder:
-					a.openHomeFolderMenu(item.Folder.Info, row.Bounds())
-				case homeItemCollection:
-					hasFolder := item.Collection.FolderID != nil && strings.TrimSpace(*item.Collection.FolderID) != ""
-					a.openSidebarRowMenuWithSource(rowMenuCollection, item.Collection.ID, item.Title, false, hasFolder, row.Bounds(), true)
-				default:
-					a.openHomeDocMenu(item.Doc, row.Bounds())
-				}
-			}
-
-			if !actionClicked && row.Clicked() {
-				if batchMode {
-					hs.toggleSelected(rowKey)
-				} else {
-					switch item.Kind {
-					case homeItemFolder:
-						a.OpenFolder(item.Folder.Info.ID)
-					case homeItemCollection:
-						a.OpenCollection(item.Collection.ID)
-					default:
-						if item.Doc.Kind == state.DocKindWhiteboard {
-							a.OpenWhiteboard(item.Doc.ID)
-						} else {
-							a.OpenNote(item.Doc.ID)
+						if p, ok := ui.Drop[state.DragWhiteboardPayload](wDrop); ok && p.WhiteboardID != "" {
+							target := fid
+							a.MoveWhiteboardToFolder(p.WhiteboardID, &target)
 						}
-					}
-				}
+						wDrop.Children(func() {
+							fDrop := ui.Box(c).Key("home-lrow-drop-folder-" + fid).FillWidth()
+							if p, ok := ui.DragOver[state.DragFolderPayload](fDrop); ok && p.FolderID != "" && !idx.getFolderDescendants(p.FolderID)[fid] {
+								rowDropOver = true
+							}
+							if p, ok := ui.Drop[state.DragFolderPayload](fDrop); ok && p.FolderID != "" && !idx.getFolderDescendants(p.FolderID)[fid] {
+								target := fid
+								a.MoveFolderToParent(p.FolderID, &target)
+							}
+							fDrop.Children(func() {
+								renderRow(rowDropOver)
+							})
+						})
+					})
+				})
+			} else {
+				renderRow(false)
 			}
 		}
 
@@ -2353,80 +2403,80 @@ func (a *App) renderHomeBatchToolbar(
 		Transition(design.TransitionBatchBar()).
 		Render(c, func(c *ui.Context) {
 			ui.Text(c, fmt.Sprintf("%d selected", selCount)).
-					SingleLine().
-					MinWidth(84).
-					Padding(0, 8).
-					Font(theme.UIFamily()).
-					FontSize(design.TextSM).
-					FontWeight(600).
-					TextColor(design.ColorForeground())
+				SingleLine().
+				MinWidth(84).
+				Padding(0, 8).
+				Font(theme.UIFamily()).
+				FontSize(design.TextSM).
+				FontWeight(600).
+				TextColor(design.ColorForeground())
 
-				design.ButtonGroupSeparator(c)
+			design.ButtonGroupSeparator(c)
 
-				design.GhostButton("home-batch-fav").
-					Size(design.ButtonTool).
-					MinWidth(164).
-					Icon("star").
-					Label(favLabel).
-					Disabled(docCount == 0).
-					OnClick(func() { a.batchSetHomePinned(selectedItems, targetPin) }).
-					Render(c)
+			design.GhostButton("home-batch-fav").
+				Size(design.ButtonTool).
+				MinWidth(164).
+				Icon("star").
+				Label(favLabel).
+				Disabled(docCount == 0).
+				OnClick(func() { a.batchSetHomePinned(selectedItems, targetPin) }).
+				Render(c)
 
-				design.GhostButton("home-batch-move").
-					Size(design.ButtonTool).
-					Icon("folder-input").
-					Label("Move").
-					Disabled(selCount == 0).
-					OnClick(func() {
-						hs.closeMenus()
-						hs.batchMoveQuery = ""
-						hs.batchMoveSelectedIdx = 0
-						hs.batchMoveScrollToSel = false
-						hs.batchMoveFocus = true
-						hs.batchMoveOpen = true
-					}).
-					Render(c)
+			design.GhostButton("home-batch-move").
+				Size(design.ButtonTool).
+				Icon("folder-input").
+				Label("Move").
+				Disabled(selCount == 0).
+				OnClick(func() {
+					hs.closeMenus()
+					hs.batchMoveQuery = ""
+					hs.batchMoveSelectedIdx = 0
+					hs.batchMoveScrollToSel = false
+					hs.batchMoveFocus = true
+					hs.batchMoveOpen = true
+				}).
+				Render(c)
 
-				design.GhostButton("home-batch-hide").
-					Size(design.ButtonTool).
-					Icon("eye-off").
-					Label("Hide").
-					Disabled(selCount == 0).
-					OnClick(func() { a.batchHideHomeItems(selectedItems) }).
-					Render(c)
+			design.GhostButton("home-batch-hide").
+				Size(design.ButtonTool).
+				Icon("eye-off").
+				Label("Hide").
+				Disabled(selCount == 0).
+				OnClick(func() { a.batchHideHomeItems(selectedItems) }).
+				Render(c)
 
-				design.DestructiveButton("home-batch-delete").
-					Size(design.ButtonTool).
-					Icon("bin").
-					Label("Delete").
-					Disabled(selCount == 0).
-					OnClick(func() { a.batchDeleteHomeItemsToTrash(selectedItems) }).
-					Render(c)
+			design.DestructiveButton("home-batch-delete").
+				Size(design.ButtonTool).
+				Icon("bin").
+				Label("Delete").
+				Disabled(selCount == 0).
+				OnClick(func() { a.batchDeleteHomeItemsToTrash(selectedItems) }).
+				Render(c)
 
-				design.ButtonGroupSeparator(c)
+			design.ButtonGroupSeparator(c)
 
-				design.GhostButton("home-batch-select-all").
-					Size(design.ButtonTool).
-					MinWidth(96).
-					Label(selAllLabel).
-					Disabled(len(allItems) == 0).
-					OnClick(func() {
-						if allSelected {
-							clear(hs.selectedKeys)
-						} else {
-							for _, it := range allItems {
-								hs.selectedKeys[it.Key] = true
-							}
+			design.GhostButton("home-batch-select-all").
+				Size(design.ButtonTool).
+				MinWidth(96).
+				Label(selAllLabel).
+				Disabled(len(allItems) == 0).
+				OnClick(func() {
+					if allSelected {
+						clear(hs.selectedKeys)
+					} else {
+						for _, it := range allItems {
+							hs.selectedKeys[it.Key] = true
 						}
-					}).
-					Render(c)
+					}
+				}).
+				Render(c)
 
-				design.OutlineButton("home-batch-cancel").
-					Size(design.ButtonTool).
-					Label("Cancel").
-					OnClick(func() { hs.exitBatchMode() }).
-					Render(c)
-			})
+			design.OutlineButton("home-batch-cancel").
+				Size(design.ButtonTool).
+				Label("Cancel").
+				OnClick(func() { hs.exitBatchMode() }).
+				Render(c)
+		})
 }
 
 func (a *App) batchSetHomePinned(items []homeGalleryItem, pin bool) {
@@ -3516,13 +3566,19 @@ func (a *App) preloadHomePreviewSync(noteID string) *notePreviewEntry {
 }
 
 func (hs *homeViewState) touchPreviewLRULocked(noteID string) {
-	for i, k := range hs.previewLRU {
-		if k == noteID {
-			if i == len(hs.previewLRU)-1 {
+	n := len(hs.previewLRU)
+	if n > 0 && hs.previewLRU[n-1] == noteID {
+		return
+	}
+	// Scan backward so hot visible cards return immediately; skip O(K) slice shift
+	// when the entry is already inside the most-recently-used window.
+	for i := n - 2; i >= 0; i-- {
+		if hs.previewLRU[i] == noteID {
+			if n-1-i < 16 {
 				return
 			}
-			hs.previewLRU = append(hs.previewLRU[:i], hs.previewLRU[i+1:]...)
-			hs.previewLRU = append(hs.previewLRU, noteID)
+			copy(hs.previewLRU[i:], hs.previewLRU[i+1:])
+			hs.previewLRU[n-1] = noteID
 			return
 		}
 	}
@@ -4904,6 +4960,33 @@ func (hs *homeViewState) isWhiteboardThumbLoading(wbID string) bool {
 	return loading
 }
 
+func (hs *homeViewState) putWBThumbLRULocked(id string, entry wbThumbEntry) {
+	if hs.wbThumbRaw == nil {
+		hs.wbThumbRaw = make(map[string]wbThumbEntry, wbThumbCacheCap)
+	}
+	hs.wbThumbRaw[id] = entry
+	n := len(hs.wbThumbLRU)
+	if n == 0 || hs.wbThumbLRU[n-1] != id {
+		found := false
+		for i := n - 2; i >= 0; i-- {
+			if hs.wbThumbLRU[i] == id {
+				copy(hs.wbThumbLRU[i:], hs.wbThumbLRU[i+1:])
+				hs.wbThumbLRU[n-1] = id
+				found = true
+				break
+			}
+		}
+		if !found {
+			hs.wbThumbLRU = append(hs.wbThumbLRU, id)
+		}
+	}
+	for len(hs.wbThumbLRU) > wbThumbCacheCap {
+		evict := hs.wbThumbLRU[0]
+		hs.wbThumbLRU = hs.wbThumbLRU[1:]
+		delete(hs.wbThumbRaw, evict)
+	}
+}
+
 func (a *App) getOrGenerateHomeWhiteboardSVG(wbID string, updatedAt int64) string {
 	id := strings.TrimSpace(wbID)
 	if id == "" {
@@ -4935,7 +5018,7 @@ func (a *App) getOrGenerateHomeWhiteboardSVG(wbID string, updatedAt int64) strin
 		if hs.wbThumbLoading[id] == updatedAt {
 			delete(hs.wbThumbLoading, id)
 		}
-		hs.wbThumbRaw[id] = wbThumbEntry{UpdatedAt: updatedAt, RawSVG: svg}
+		hs.putWBThumbLRULocked(id, wbThumbEntry{UpdatedAt: updatedAt, RawSVG: svg})
 		hs.wbSceneMu.Unlock()
 		if a.st != nil {
 			a.st.Invalidate()
@@ -4959,7 +5042,7 @@ func (a *App) preloadHomeWhiteboardThumbSync(wbID string) string {
 	svg := a.buildWhiteboardThumbnailSVGFromDB(id)
 	hs := a.homeState()
 	hs.wbSceneMu.Lock()
-	hs.wbThumbRaw[id] = wbThumbEntry{UpdatedAt: updatedAt, RawSVG: svg}
+	hs.putWBThumbLRULocked(id, wbThumbEntry{UpdatedAt: updatedAt, RawSVG: svg})
 	hs.wbSceneMu.Unlock()
 	return svg
 }
@@ -5052,19 +5135,16 @@ var homeWhiteboardDarkReplacer = strings.NewReplacer(
 // renderTagsIndexView renders the dedicated Option-A "# Tags" index / cloud view in the main content area
 // so large tag collections stay spacious and searchable without crowding Workspace in the sidebar.
 func (a *App) renderTagsIndexView(c *ui.Context, snap state.WorkspaceSnapshot, hs *homeViewState) {
-	allTags := activeTagInfos(snap)
-	sort.SliceStable(allTags, func(i, j int) bool {
-		if allTags[i].Count != allTags[j].Count {
-			return allTags[i].Count > allTags[j].Count
-		}
-		return strings.ToLower(allTags[i].Label) < strings.ToLower(allTags[j].Label)
-	})
+	allTags := a.workspaceIdx(snap).getTagsSorted(snap)
 
 	q := strings.ToLower(strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(hs.tagsQuery), "#")))
-	filtered := make([]noteops.TagInfo, 0, len(allTags))
-	for _, ti := range allTags {
-		if q == "" || strings.Contains(strings.ToLower(ti.Label), q) {
-			filtered = append(filtered, ti)
+	filtered := allTags
+	if q != "" {
+		filtered = make([]noteops.TagInfo, 0, len(allTags))
+		for _, ti := range allTags {
+			if strings.Contains(strings.ToLower(ti.Label), q) {
+				filtered = append(filtered, ti)
+			}
 		}
 	}
 
@@ -5323,9 +5403,9 @@ func (a *App) renderTagsIndexView(c *ui.Context, snap state.WorkspaceSnapshot, h
 											})
 
 											// Reserved 20x20 delete control for 0pt hover jitter and 1-click Undo deletion.
-											delBtn := ui.ButtonBase(c.Key("tags-cloud-del-" + tagName)).
-												Label("Delete #" + tagName).
-												Tooltip("Delete #" + tagName).
+											delBtn := ui.ButtonBase(c.Key("tags-cloud-del-"+tagName)).
+												Label("Delete #"+tagName).
+												Tooltip("Delete #"+tagName).
 												Size(20, 20).
 												Radius(design.RadiusPill).
 												Center().

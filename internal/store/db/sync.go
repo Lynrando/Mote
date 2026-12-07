@@ -1,6 +1,7 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Lynrando/Mote/internal/model"
 )
 
 // SyncEntityType identifies a table/entity kind captured in sync_outbox and OpLog chunks.
@@ -63,6 +66,14 @@ type SyncOutboxEntry struct {
 	OpType      SyncOpType      `json:"op_type"`
 	BaseHLC     string          `json:"base_hlc,omitempty"`
 	PayloadJSON json.RawMessage `json:"payload_json,omitempty"`
+}
+
+// SyncOutboxEnqueueItem describes a single entity mutation to enqueue in EnqueueSyncOutboxBatch.
+type SyncOutboxEnqueueItem struct {
+	EntityType SyncEntityType
+	EntityID   string
+	OpType     SyncOpType
+	Payload    any
 }
 
 // SyncEntityHead tracks the latest applied HLC for an entity.
@@ -379,15 +390,37 @@ func (t *sqlTx) capturing() bool {
 }
 
 func (t *sqlTx) recordOutbox(ctx context.Context, entityType SyncEntityType, entityID string, opType SyncOpType, payload any) error {
+	_, err := t.recordOutboxCore(ctx, entityType, entityID, opType, payload, true)
+	return err
+}
+
+func (t *sqlTx) recordOutboxCore(ctx context.Context, entityType SyncEntityType, entityID string, opType SyncOpType, payload any, updateLastHLC bool) (string, error) {
 	if !t.capturing() {
-		return nil
+		return "", nil
 	}
 	var payloadRaw []byte
 	if opType == SyncOpUpsert && payload != nil {
+		// applyNoteUpsertTx always recomputes PlainText from ContentJSON via tiptap.ExtractProjection
+		// whenever ContentJSON is non-empty, so omit the duplicate PlainText from outbox & .moteop payloads.
+		if entityType == SyncEntityNote {
+			switch n := payload.(type) {
+			case model.Note:
+				if len(bytes.TrimSpace(n.ContentJSON)) > 0 {
+					n.PlainText = ""
+					payload = n
+				}
+			case *model.Note:
+				if n != nil && len(bytes.TrimSpace(n.ContentJSON)) > 0 {
+					cp := *n
+					cp.PlainText = ""
+					payload = cp
+				}
+			}
+		}
 		var err error
 		payloadRaw, err = json.Marshal(payload)
 		if err != nil {
-			return fmt.Errorf("marshal sync outbox payload %s/%s: %w", entityType, entityID, err)
+			return "", fmt.Errorf("marshal sync outbox payload %s/%s: %w", entityType, entityID, err)
 		}
 	} else {
 		payloadRaw = []byte("{}")
@@ -395,7 +428,7 @@ func (t *sqlTx) recordOutbox(ctx context.Context, entityType SyncEntityType, ent
 
 	baseHLC, err := getSyncEntityHead(ctx, t.tx, entityType, entityID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	hlc := t.store.NextHLC(time.Now().UnixMilli())
 
@@ -403,21 +436,23 @@ func (t *sqlTx) recordOutbox(ctx context.Context, entityType SyncEntityType, ent
 		INSERT INTO sync_outbox (hlc, entity_type, entity_id, op_type, base_hlc, payload_json)
 		VALUES (?, ?, ?, ?, ?, ?)
 	`, hlc, string(entityType), entityID, string(opType), baseHLC, string(payloadRaw)); err != nil {
-		return fmt.Errorf("insert sync_outbox: %w", err)
+		return "", fmt.Errorf("insert sync_outbox: %w", err)
 	}
 	if err := setSyncEntityHead(ctx, t.tx, entityType, entityID, hlc); err != nil {
-		return err
+		return "", err
 	}
 	if opType == SyncOpTombstone {
 		if err := setSyncTombstone(ctx, t.tx, entityType, entityID, hlc); err != nil {
-			return err
+			return "", err
 		}
 	}
-	if err := setSyncMeta(ctx, t.tx, SyncMetaLastHLC, hlc); err != nil {
-		return err
+	if updateLastHLC {
+		if err := setSyncMeta(ctx, t.tx, SyncMetaLastHLC, hlc); err != nil {
+			return "", err
+		}
 	}
 	t.enqueuedCount++
-	return nil
+	return hlc, nil
 }
 
 // --- Sync state read/write helpers ---
@@ -502,6 +537,23 @@ func (s *SQLStore) SetSyncMeta(ctx context.Context, key SyncMetaKey, value strin
 	})
 }
 
+// SetSyncMetaBatch writes multiple sync_meta key/value pairs inside a single write transaction.
+// It returns immediately without opening a transaction when kv is empty.
+func (s *SQLStore) SetSyncMetaBatch(ctx context.Context, kv map[SyncMetaKey]string) error {
+	if len(kv) == 0 {
+		return nil
+	}
+	return s.WithSyncReplayTx(ctx, func(tx Tx) error {
+		stx := tx.(*sqlTx)
+		for k, v := range kv {
+			if err := setSyncMeta(ctx, stx.tx, k, v); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // ListSyncOutbox returns up to limit queued local outbox entries in strict seq order.
 func (s *SQLStore) ListSyncOutbox(ctx context.Context, limit int) ([]SyncOutboxEntry, error) {
 	if limit <= 0 {
@@ -533,6 +585,46 @@ func (s *SQLStore) ListSyncOutbox(ctx context.Context, limit int) ([]SyncOutboxE
 	return out, rows.Err()
 }
 
+// ListSyncOutboxKeys returns canonical entity keys ("<entity_type>/<entity_id>") currently queued
+// in sync_outbox without reading payload_json blobs. When limit > 0, at most limit rows ordered by
+// seq ASC are scanned; when limit <= 0, all distinct entity keys are returned via idx_sync_outbox_entity.
+func (s *SQLStore) ListSyncOutboxKeys(ctx context.Context, limit int) (map[string]struct{}, error) {
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if limit > 0 {
+		rows, err = s.reader.QueryContext(ctx, `
+			SELECT entity_type, entity_id
+			FROM sync_outbox
+			ORDER BY seq ASC
+			LIMIT ?
+		`, limit)
+	} else {
+		rows, err = s.reader.QueryContext(ctx, `
+			SELECT DISTINCT entity_type, entity_id
+			FROM sync_outbox
+		`)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	keys := make(map[string]struct{})
+	for rows.Next() {
+		var (
+			entType SyncEntityType
+			entID   string
+		)
+		if err := rows.Scan(&entType, &entID); err != nil {
+			return nil, err
+		}
+		keys[SyncEntityKey(entType, entID)] = struct{}{}
+	}
+	return keys, rows.Err()
+}
+
 // CountSyncOutbox returns the number of pending unflushed local mutations in sync_outbox.
 func (s *SQLStore) CountSyncOutbox(ctx context.Context) (int, error) {
 	var n int
@@ -558,6 +650,35 @@ func (s *SQLStore) EnqueueSyncOutboxEntry(ctx context.Context, entityType SyncEn
 		stx := tx.(*sqlTx)
 		stx.captureOutbox = true
 		return stx.recordOutbox(ctx, entityType, entityID, opType, payload)
+	})
+}
+
+// EnqueueSyncOutboxBatch inserts all items into sync_outbox inside a single write transaction,
+// preserving strict item ordering, updating sync_meta('last_hlc') once at the end, and returning
+// immediately when items is empty.
+func (s *SQLStore) EnqueueSyncOutboxBatch(ctx context.Context, items []SyncOutboxEnqueueItem) error {
+	if len(items) == 0 {
+		return nil
+	}
+	return s.withTxOpts(ctx, false, func(tx Tx) error {
+		stx := tx.(*sqlTx)
+		stx.captureOutbox = true
+		var lastHLC string
+		for _, item := range items {
+			hlc, err := stx.recordOutboxCore(ctx, item.EntityType, item.EntityID, item.OpType, item.Payload, false)
+			if err != nil {
+				return err
+			}
+			if hlc != "" {
+				lastHLC = hlc
+			}
+		}
+		if lastHLC != "" {
+			if err := setSyncMeta(ctx, stx.tx, SyncMetaLastHLC, lastHLC); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
@@ -627,6 +748,23 @@ func (s *SQLStore) ListSyncAppliedFiles(ctx context.Context) (map[string]SyncApp
 		out[f.DeviceID+"/"+f.FileName] = f
 	}
 	return out, rows.Err()
+}
+
+// MarkSyncAppliedFilesBatch marks multiple remote chunk files as applied inside a single write
+// transaction. It returns immediately without opening a transaction when files is empty.
+func (s *SQLStore) MarkSyncAppliedFilesBatch(ctx context.Context, files []SyncAppliedFile) error {
+	if len(files) == 0 {
+		return nil
+	}
+	return s.WithSyncReplayTx(ctx, func(tx Tx) error {
+		stx := tx.(*sqlTx)
+		for _, f := range files {
+			if err := stx.MarkSyncFileApplied(ctx, f.DeviceID, f.FileName, f.SHA256, f.AppliedAt); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // TxSyncOps provides sync-bookkeeping helpers callable inside WithSyncReplayTx.

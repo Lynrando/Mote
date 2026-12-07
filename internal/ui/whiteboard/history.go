@@ -23,50 +23,63 @@ func NewHistory(maxSteps int) *History {
 	}
 }
 
+func appendBoundedScene(stack []Scene, item Scene, maxSteps int) []Scene {
+	stack = append(stack, item)
+	if len(stack) > maxSteps {
+		drop := len(stack) - maxSteps
+		copy(stack, stack[drop:])
+		clear(stack[maxSteps:])
+		stack = stack[:maxSteps]
+	}
+	return stack
+}
+
 // Push records a deep-cloned pre-mutation snapshot onto the undo stack and clears redo history.
 func (h *History) Push(snapshot Scene) {
 	if h == nil {
 		return
 	}
-	h.past = append(h.past, CloneScene(snapshot))
-	if len(h.past) > h.maxSteps {
-		drop := len(h.past) - h.maxSteps
-		copy(h.past, h.past[drop:])
-		h.past = h.past[:h.maxSteps]
+	h.PushOwned(CloneScene(snapshot))
+}
+
+// PushOwned records an already-cloned pre-mutation snapshot onto the undo stack without cloning
+// it a second time, taking ownership of snapshot and clearing redo history. Callers must not
+// mutate snapshot after calling PushOwned.
+func (h *History) PushOwned(snapshot Scene) {
+	if h == nil {
+		return
 	}
+	h.past = appendBoundedScene(h.past, snapshot, h.maxSteps)
+	clear(h.future)
 	h.future = h.future[:0]
 }
 
-// Undo pops the previous scene from past and pushes current onto future.
+// Undo pops the previous scene from past and pushes a cloned copy of current onto future.
+// Ownership of the popped snapshot transfers to the caller without an extra CloneScene.
 func (h *History) Undo(current Scene) (Scene, bool) {
 	if h == nil || len(h.past) == 0 {
 		return current, false
 	}
-	prev := h.past[len(h.past)-1]
-	h.past = h.past[:len(h.past)-1]
-	h.future = append(h.future, CloneScene(current))
-	if len(h.future) > h.maxSteps {
-		drop := len(h.future) - h.maxSteps
-		copy(h.future, h.future[drop:])
-		h.future = h.future[:h.maxSteps]
-	}
-	return CloneScene(prev), true
+	last := len(h.past) - 1
+	prev := h.past[last]
+	h.past[last] = Scene{}
+	h.past = h.past[:last]
+	h.future = appendBoundedScene(h.future, CloneScene(current), h.maxSteps)
+	return prev, true
 }
 
-// Redo pops the next scene from future and pushes current onto past.
+// Redo pops the next scene from future and pushes a cloned copy of current onto past.
+// Ownership of the popped snapshot transfers to the caller without an extra CloneScene.
 func (h *History) Redo(current Scene) (Scene, bool) {
 	if h == nil || len(h.future) == 0 {
 		return current, false
 	}
-	next := h.future[len(h.future)-1]
-	h.future = h.future[:len(h.future)-1]
-	h.past = append(h.past, CloneScene(current))
-	if len(h.past) > h.maxSteps {
-		drop := len(h.past) - h.maxSteps
-		copy(h.past, h.past[drop:])
-		h.past = h.past[:h.maxSteps]
-	}
-	return CloneScene(next), true
+	last := len(h.future) - 1
+	next := h.future[last]
+	h.future[last] = Scene{}
+	h.future = h.future[:last]
+	h.past = appendBoundedScene(h.past, CloneScene(current), h.maxSteps)
+	return next, true
 }
 
 // CanUndo reports whether an undo step is available.
@@ -91,11 +104,13 @@ func (h *History) FutureLen() int {
 	return len(h.future)
 }
 
-// Reset clears both past and future stacks.
+// Reset clears both past and future stacks and zeroes dropped slots so scenes can be GC'd.
 func (h *History) Reset() {
 	if h == nil {
 		return
 	}
+	clear(h.past)
+	clear(h.future)
 	h.past = h.past[:0]
 	h.future = h.future[:0]
 }

@@ -98,6 +98,7 @@ func (r *Renderer) RenderBlockMath(c *ui.Context, latex string, maxWidth float32
 			drawFormula := func() {
 				ui.Box(c).
 					Size(displayW, displayH).
+					Cache().
 					Draw(func(p *ui.Painter, rect ui.Rect) {
 						if ratio != 1 {
 							p.Transform(ui.Scaling(ratio, ratio), rect.X, rect.Y, func() {
@@ -147,10 +148,11 @@ func paintMathBox(p *ui.Painter, box *MathBox, x, baselineY float32, ink ui.Colo
 			tl := box.TextLayout
 			baseOff := box.BaseOff
 			if tl == nil {
-				tl = ui.ShapeText(box.Text, box.Font, 0)
+				ct := shapeTextCached(box.Text, box.Font, 0)
+				tl = ct.layout
 				baseOff = box.Ascent
-				if lines := tl.Lines(); len(lines) > 0 && lines[0].Baseline > 0 {
-					baseOff = lines[0].Baseline
+				if ct.baseline > 0 {
+					baseOff = ct.baseline
 				}
 			}
 			p.TextLayout(tl, x, baselineY-baseOff, ink)
@@ -314,13 +316,12 @@ func paintScaledDelim(p *ui.Painter, box *MathBox, x, baselineY float32, ink ui.
 		p.StrokePath(&path, sw, ink)
 	default:
 		font := mathFontFor(min(h*0.85, 36), MathStyleRoman, false)
-		tl := ui.ShapeText(box.DelimChar, font, 0)
-		tw, _ := tl.Size()
+		ct := shapeTextCached(box.DelimChar, font, 0)
 		baseOff := box.Ascent
-		if lines := tl.Lines(); len(lines) > 0 && lines[0].Baseline > 0 {
-			baseOff = lines[0].Baseline
+		if ct.baseline > 0 {
+			baseOff = ct.baseline
 		}
-		p.TextLayout(tl, x+(w-tw)/2, baselineY-baseOff, ink)
+		p.TextLayout(ct.layout, x+(w-ct.width)/2, baselineY-baseOff, ink)
 	}
 }
 

@@ -16,6 +16,12 @@ import (
 	"github.com/Lynrando/Mote/internal/store/db"
 )
 
+const (
+	outboxBatchSize             = 500
+	lastSyncedAtPersistInterval = 5 * time.Minute
+	blobCacheReverifyInterval   = 5 * time.Minute
+)
+
 // Manager orchestrates end-to-end encrypted OpLog folder synchronization between a local SQLite
 // database (always stored on local disk, e.g. ~/.mote) and a user-chosen Sync Folder (Google Drive,
 // iCloud Drive, Dropbox, Syncthing, or a custom Transport).
@@ -33,6 +39,19 @@ type Manager struct {
 	onStatusChange    func(SyncStatus)
 
 	syncMu sync.Mutex // serializes SyncNow / flush / pull / reconfigure / lock / unlock passes
+
+	// Caches strictly guarded by syncMu.
+	layoutEnsuredFor      string
+	cachedManifestTr      Transport
+	cachedManifestStat    manifestStat
+	cachedManifest        *Manifest
+	persistedVaultID      string
+	persistedSyncDir      string
+	persistedLastSyncedAt int64
+	metaCacheLoaded       bool
+	syncedBlobs           map[string]struct{}
+	syncedBlobsVerifiedAt time.Time
+	syncedBlobsVaultID    string
 
 	mu        sync.RWMutex
 	syncDir   string
@@ -524,12 +543,7 @@ func (m *Manager) Start(ctx context.Context) {
 	m.started = true
 	m.stopCh = make(chan struct{})
 	stopCh := m.stopCh
-	enabled := m.enabled
 	m.mu.Unlock()
-
-	if enabled {
-		m.signalWake()
-	}
 
 	m.workerWG.Add(1)
 	go m.runLoop(ctx, stopCh)
@@ -558,12 +572,15 @@ func (m *Manager) Close() {
 		defer cancel()
 		_, _ = m.FlushOutbox(flushCtx)
 	}
+	m.syncMu.Lock()
+	m.invalidateAllCachesLocked()
 	m.mu.Lock()
 	if m.keyring != nil {
 		m.keyring.zeroize()
 		m.keyring = nil
 	}
 	m.mu.Unlock()
+	m.syncMu.Unlock()
 }
 
 // Status returns a thread-safe snapshot of the current Sync Folder status.
@@ -665,6 +682,7 @@ func (m *Manager) ReconfigureWithCredential(ctx context.Context, rawSyncDir stri
 	}
 
 	m.syncMu.Lock()
+	m.invalidateAllCachesLocked()
 	m.mu.Lock()
 	prevDir := m.syncDir
 	if prevDir == "" {
@@ -689,11 +707,14 @@ func (m *Manager) ReconfigureWithCredential(ctx context.Context, rawSyncDir stri
 	m.status.State = StateIdle
 	m.mu.Unlock()
 
+	metaBatch := map[db.SyncMetaKey]string{
+		db.SyncMetaLastSyncDir: saved.SyncDir,
+	}
 	if changedDir {
 		_ = m.store.ResetSyncBookkeeping(ctx)
-		_ = m.store.SetSyncMeta(ctx, db.SyncMetaForceSeedAll, "1")
+		metaBatch[db.SyncMetaForceSeedAll] = "1"
 	}
-	_ = m.store.SetSyncMeta(ctx, db.SyncMetaLastSyncDir, saved.SyncDir)
+	_ = m.store.SetSyncMetaBatch(ctx, metaBatch)
 	_ = m.store.EnableSyncCapture(ctx, m.deviceID)
 	m.syncMu.Unlock()
 
@@ -746,6 +767,8 @@ func (m *Manager) Unlock(ctx context.Context, cred UnlockCredential) (*SyncRepor
 		return nil, err
 	}
 
+	m.invalidateManifestCacheLocked()
+	m.invalidateBlobCacheLocked()
 	m.mu.Lock()
 	if m.keyring != nil {
 		m.keyring.zeroize()
@@ -790,6 +813,7 @@ func (m *Manager) Lock(ctx context.Context) error {
 		}
 	}
 
+	m.invalidateAllCachesLocked()
 	m.mu.Lock()
 	if m.keyring != nil {
 		m.keyring.zeroize()
@@ -819,6 +843,7 @@ func (m *Manager) ChangePassphrase(ctx context.Context, newPassphrase string, ro
 		return "", fmt.Errorf("sync folder is not configured")
 	}
 
+	m.invalidateManifestCacheLocked()
 	manifest, kr, err := m.ensureActiveKeyringLocked(ctx, tr)
 	if err != nil {
 		return "", err
@@ -835,6 +860,7 @@ func (m *Manager) ChangePassphrase(ctx context.Context, newPassphrase string, ro
 	if err := tr.WriteManifest(ctx, encoded); err != nil {
 		return "", fmt.Errorf("write manifest.json: %w", err)
 	}
+	m.invalidateManifestCacheLocked()
 	if newRecKey != "" {
 		_ = SavePendingRecoveryKey(m.dataDir, updated.VaultID, newRecKey)
 		m.emitStatus()
@@ -853,6 +879,7 @@ func (m *Manager) Disconnect(ctx context.Context) error {
 	}
 
 	m.syncMu.Lock()
+	m.invalidateAllCachesLocked()
 	m.store.DisableSyncCapture()
 	_ = m.store.SetSyncMeta(ctx, db.SyncMetaDisconnectedAt, strconv.FormatInt(time.Now().UnixMilli(), 10))
 	m.mu.Lock()
@@ -879,21 +906,189 @@ func (m *Manager) Disconnect(ctx context.Context) error {
 	return nil
 }
 
+func (m *Manager) invalidateManifestCacheLocked() {
+	m.cachedManifestTr = nil
+	m.cachedManifestStat = manifestStat{}
+	m.cachedManifest = nil
+}
+
+func (m *Manager) invalidateBlobCacheLocked() {
+	m.syncedBlobs = nil
+	m.syncedBlobsVerifiedAt = time.Time{}
+	m.syncedBlobsVaultID = ""
+}
+
+func (m *Manager) invalidateAllCachesLocked() {
+	m.layoutEnsuredFor = ""
+	m.invalidateManifestCacheLocked()
+	m.invalidateBlobCacheLocked()
+	m.persistedVaultID = ""
+	m.persistedSyncDir = ""
+	m.persistedLastSyncedAt = 0
+	m.metaCacheLoaded = false
+}
+
+func (m *Manager) recordErrorLocked(err error) {
+	if err == nil {
+		return
+	}
+	m.layoutEnsuredFor = ""
+	m.invalidateManifestCacheLocked()
+	m.recordError(err)
+}
+
+func (m *Manager) ensureMetaCacheLocked(ctx context.Context) {
+	if m.metaCacheLoaded {
+		return
+	}
+	if v, err := m.store.GetSyncMeta(ctx, db.SyncMetaVaultID); err == nil {
+		m.persistedVaultID = v
+	}
+	if d, err := m.store.GetSyncMeta(ctx, db.SyncMetaLastSyncDir); err == nil {
+		m.persistedSyncDir = d
+	}
+	if tsRaw, err := m.store.GetSyncMeta(ctx, db.SyncMetaLastSyncedAt); err == nil && tsRaw != "" {
+		if ts, pErr := strconv.ParseInt(tsRaw, 10, 64); pErr == nil && ts > 0 {
+			m.persistedLastSyncedAt = ts
+		}
+	}
+	m.metaCacheLoaded = true
+}
+
+func (m *Manager) syncBlobsLocked(ctx context.Context, tr Transport, vaultID string, kr *vaultKeyring, pushOnly bool, onTransfer func()) (pushed, pulled, malformed int, err error) {
+	now := time.Now()
+	if m.syncedBlobs == nil || m.syncedBlobsVaultID != vaultID || (!pushOnly && now.Sub(m.syncedBlobsVerifiedAt) >= blobCacheReverifyInterval) {
+		m.syncedBlobs = make(map[string]struct{})
+		m.syncedBlobsVaultID = vaultID
+		m.syncedBlobsVerifiedAt = now
+	}
+	pushed, pulled, malformed, err = syncBlobsWithCache(ctx, m.store, m.dataDir, tr, vaultID, kr, blobSyncOptions{
+		verified:   m.syncedBlobs,
+		pushOnly:   pushOnly,
+		onTransfer: onTransfer,
+	})
+	if err != nil {
+		m.invalidateBlobCacheLocked()
+	}
+	return pushed, pulled, malformed, err
+}
+
+// chunkListingCache caches ops/ device and chunk filename listings across pull, push,
+// and snapshot compaction within a single synchronization pass so remote directories
+// are listed at most once per pass.
+type chunkListingCache struct {
+	tr           Transport
+	devicesKnown bool
+	devices      []string
+	chunksByDev  map[string][]string
+}
+
+func newChunkListingCache(tr Transport) *chunkListingCache {
+	return &chunkListingCache{
+		tr:          tr,
+		chunksByDev: make(map[string][]string),
+	}
+}
+
+func (c *chunkListingCache) listDevices(ctx context.Context) ([]string, error) {
+	if c.devicesKnown {
+		return c.devices, nil
+	}
+	devs, err := c.tr.ListDevices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c.devices = devs
+	c.devicesKnown = true
+	return c.devices, nil
+}
+
+func (c *chunkListingCache) listDeviceChunks(ctx context.Context, deviceID string) ([]string, error) {
+	if files, ok := c.chunksByDev[deviceID]; ok {
+		return files, nil
+	}
+	files, err := c.tr.ListDeviceChunks(ctx, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	c.chunksByDev[deviceID] = files
+	return files, nil
+}
+
+func (c *chunkListingCache) recordWrittenChunk(deviceID, fileName string) {
+	if c == nil {
+		return
+	}
+	found := false
+	if c.devicesKnown {
+		for _, d := range c.devices {
+			if d == deviceID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			c.devices = append(c.devices, deviceID)
+		}
+	}
+	if files, ok := c.chunksByDev[deviceID]; ok {
+		c.chunksByDev[deviceID] = append(files, fileName)
+	} else if c.devicesKnown && !found {
+		c.chunksByDev[deviceID] = []string{fileName}
+	}
+}
+
 // ensureActiveKeyringLocked validates manifest.json (or initializes it if presetCred is set)
 // and guarantees m.keyring is ready for encrypted Push/Pull. Returns ErrSyncLocked if locked.
 func (m *Manager) ensureActiveKeyringLocked(ctx context.Context, tr Transport) (*Manifest, *vaultKeyring, error) {
-	if err := tr.EnsureLayout(ctx); err != nil {
-		return nil, nil, err
-	}
-
 	m.mu.RLock()
 	curKR := m.keyring
 	preset := m.presetCred
 	m.mu.RUnlock()
 
+	lt, isLocal := tr.(*LocalDirTransport)
+
+	// Stat-only fast path for LocalDirTransport: skip 3x os.MkdirAll + ReadFile + json.Unmarshal
+	// when manifest.json ModTime+Size and ensured layout root have not changed.
+	if isLocal && curKR != nil && m.cachedManifest != nil && m.cachedManifestTr == tr && m.layoutEnsuredFor == lt.root {
+		st, sErr := lt.statManifest()
+		if sErr == nil && st == m.cachedManifestStat &&
+			curKR.vaultID == m.cachedManifest.VaultID &&
+			curKR.KeyCommitment() == m.cachedManifest.Encryption.KeyCommitment {
+			return m.cachedManifest, curKR, nil
+		}
+		m.invalidateManifestCacheLocked()
+		if sErr != nil {
+			m.layoutEnsuredFor = ""
+		}
+	}
+
+	if !isLocal || m.layoutEnsuredFor != lt.root {
+		if err := tr.EnsureLayout(ctx); err != nil {
+			return nil, nil, err
+		}
+		if isLocal {
+			m.layoutEnsuredFor = lt.root
+		}
+	}
+
 	// Fast path: manifest exists and matches our in-memory keyring commitment.
 	if curKR != nil {
-		if raw, rErr := tr.ReadManifest(ctx); rErr == nil {
+		if isLocal {
+			if raw, st, rErr := lt.readManifestWithStat(); rErr == nil {
+				manifest, pErr := parseAndValidateManifest(raw)
+				if pErr != nil {
+					m.invalidateManifestCacheLocked()
+					return nil, nil, pErr
+				}
+				if curKR.vaultID == manifest.VaultID && curKR.KeyCommitment() == manifest.Encryption.KeyCommitment {
+					m.cachedManifestTr = tr
+					m.cachedManifestStat = st
+					m.cachedManifest = manifest
+					return manifest, curKR, nil
+				}
+			}
+		} else if raw, rErr := tr.ReadManifest(ctx); rErr == nil {
 			manifest, pErr := parseAndValidateManifest(raw)
 			if pErr != nil {
 				return nil, nil, pErr
@@ -904,6 +1099,7 @@ func (m *Manager) ensureActiveKeyringLocked(ctx context.Context, tr Transport) (
 		}
 	}
 
+	m.invalidateManifestCacheLocked()
 	insp := inspectVault(ctx, tr, m.dataDir, preset)
 	switch insp.State {
 	case VaultInvalid:
@@ -917,6 +1113,13 @@ func (m *Manager) ensureActiveKeyringLocked(ctx context.Context, tr Transport) (
 		m.status.VaultID = insp.VaultID
 		m.status.Locked = false
 		m.mu.Unlock()
+		if isLocal {
+			if st, sErr := lt.statManifest(); sErr == nil {
+				m.cachedManifestTr = tr
+				m.cachedManifestStat = st
+				m.cachedManifest = insp.Manifest
+			}
+		}
 		return insp.Manifest, insp.Keyring, nil
 	case VaultEmpty:
 		if preset.IsEmpty() {
@@ -934,6 +1137,13 @@ func (m *Manager) ensureActiveKeyringLocked(ctx context.Context, tr Transport) (
 		m.status.VaultID = manifest.VaultID
 		m.status.Locked = false
 		m.mu.Unlock()
+		if isLocal {
+			if st, sErr := lt.statManifest(); sErr == nil {
+				m.cachedManifestTr = tr
+				m.cachedManifestStat = st
+				m.cachedManifest = manifest
+			}
+		}
 		return manifest, kr, nil
 	case VaultLocked:
 		m.setLockedState(insp.VaultID)
@@ -976,7 +1186,7 @@ func (m *Manager) FlushOutbox(ctx context.Context) (*SyncReport, error) {
 			m.setLockedState(vid)
 			return nil, ErrSyncLocked
 		}
-		m.recordError(err)
+		m.recordErrorLocked(err)
 		return nil, err
 	}
 
@@ -985,22 +1195,25 @@ func (m *Manager) FlushOutbox(ctx context.Context) (*SyncReport, error) {
 		DeviceID: m.deviceID,
 		SyncDir:  syncDir,
 	}
-	if err := m.pushOutboxLocked(ctx, tr, manifest.VaultID, kr, rep); err != nil {
-		m.recordError(err)
+	listings := newChunkListingCache(tr)
+	if err := m.pushOutboxLocked(ctx, tr, manifest.VaultID, kr, rep, listings, nil); err != nil {
+		m.recordErrorLocked(err)
 		return rep, err
 	}
-	pushedBlobs, _, malformedBlobs, err := syncBlobs(ctx, m.store, m.dataDir, tr, manifest.VaultID, kr)
+	pushedBlobs, _, malformedBlobs, err := m.syncBlobsLocked(ctx, tr, manifest.VaultID, kr, true, nil)
 	rep.SkippedMalformed += malformedBlobs
 	if err != nil {
-		m.recordError(err)
+		m.recordErrorLocked(err)
 		return rep, err
 	}
 	rep.BlobsPushed = pushedBlobs
 	return rep, nil
 }
 
-// SyncNow executes a complete serialized E2EE synchronization pass.
-func (m *Manager) SyncNow(ctx context.Context) (*SyncReport, error) {
+// flushLocalDebounce handles the 1.5s local-write debounce timer by pushing queued local outbox ops
+// and newly uploaded local blobs without forcing a full remote snapshot/device rescan. Falls back
+// to a full sync pass when vault initialization, offline reconciliation, or baseline seeding is pending.
+func (m *Manager) flushLocalDebounce(ctx context.Context) {
 	m.syncMu.Lock()
 	defer m.syncMu.Unlock()
 
@@ -1008,6 +1221,122 @@ func (m *Manager) SyncNow(ctx context.Context) (*SyncReport, error) {
 	enabled := m.enabled
 	syncDir := m.syncDir
 	tr := m.transport
+	m.mu.RUnlock()
+	if !enabled || tr == nil {
+		return
+	}
+
+	pending, err := m.store.CountSyncOutbox(ctx)
+	if err != nil || pending == 0 {
+		return
+	}
+
+	m.ensureMetaCacheLocked(ctx)
+	if m.persistedVaultID == "" {
+		_, _ = m.syncPassLocked(ctx)
+		return
+	}
+
+	manifest, kr, err := m.ensureActiveKeyringLocked(ctx, tr)
+	if err != nil {
+		if errors.Is(err, ErrSyncLocked) {
+			vid := ""
+			if manifest != nil {
+				vid = manifest.VaultID
+			}
+			m.setLockedState(vid)
+			return
+		}
+		m.recordErrorLocked(err)
+		return
+	}
+
+	if m.persistedVaultID != manifest.VaultID || (syncDir != "" && m.persistedSyncDir != syncDir) {
+		_, _ = m.syncPassLocked(ctx)
+		return
+	}
+	if discRaw, _ := m.store.GetSyncMeta(ctx, db.SyncMetaDisconnectedAt); discRaw != "" {
+		_, _ = m.syncPassLocked(ctx)
+		return
+	}
+	if forceAll, _ := m.store.GetSyncMeta(ctx, db.SyncMetaForceSeedAll); forceAll == "1" {
+		_, _ = m.syncPassLocked(ctx)
+		return
+	}
+	if seeded, _ := m.store.GetSyncMeta(ctx, db.SyncMetaBaselineSeeded); seeded != "1" {
+		_, _ = m.syncPassLocked(ctx)
+		return
+	}
+
+	syncingEmitted := false
+	enterSyncing := func() {
+		if !syncingEmitted {
+			syncingEmitted = true
+			m.setState(StateSyncing, "")
+		}
+	}
+
+	rep := &SyncReport{
+		VaultID:  manifest.VaultID,
+		DeviceID: m.deviceID,
+		SyncDir:  syncDir,
+	}
+	listings := newChunkListingCache(tr)
+	if err := m.pushOutboxLocked(ctx, tr, manifest.VaultID, kr, rep, listings, enterSyncing); err != nil {
+		m.recordErrorLocked(err)
+		return
+	}
+	pushedBlobs, _, malformedBlobs, err := m.syncBlobsLocked(ctx, tr, manifest.VaultID, kr, true, enterSyncing)
+	rep.SkippedMalformed += malformedBlobs
+	if err != nil {
+		m.recordErrorLocked(err)
+		return
+	}
+	rep.BlobsPushed = pushedBlobs
+
+	hadWork := rep.PushedOps > 0 || rep.PushedChunks > 0 || rep.BlobsPushed > 0
+	remPending, _ := m.store.CountSyncOutbox(ctx)
+	nowMs := time.Now().UnixMilli()
+	if hadWork {
+		if err := m.store.SetSyncMeta(ctx, db.SyncMetaLastSyncedAt, strconv.FormatInt(nowMs, 10)); err == nil {
+			m.persistedLastSyncedAt = nowMs
+		}
+	}
+
+	m.mu.Lock()
+	prevState := m.status.State
+	prevPending := m.status.PendingOps
+	prevErr := m.status.LastError
+	m.status.State = StateIdle
+	m.status.Locked = false
+	m.status.LastError = ""
+	m.status.PendingOps = remPending
+	if hadWork {
+		m.status.LastSyncedAt = nowMs
+		m.status.LastPushedOps = rep.PushedOps
+	}
+	stSnap := m.status
+	onStatus := m.onStatusChange
+	m.mu.Unlock()
+
+	if (syncingEmitted || hadWork || prevState != StateIdle || prevPending != remPending || prevErr != "") && onStatus != nil {
+		onStatus(stSnap)
+	}
+}
+
+// SyncNow executes a complete serialized E2EE synchronization pass.
+func (m *Manager) SyncNow(ctx context.Context) (*SyncReport, error) {
+	m.syncMu.Lock()
+	defer m.syncMu.Unlock()
+	return m.syncPassLocked(ctx)
+}
+
+func (m *Manager) syncPassLocked(ctx context.Context) (*SyncReport, error) {
+	m.mu.RLock()
+	enabled := m.enabled
+	syncDir := m.syncDir
+	tr := m.transport
+	prevPending := m.status.PendingOps
 	m.mu.RUnlock()
 
 	if !enabled || tr == nil {
@@ -1024,20 +1353,36 @@ func (m *Manager) SyncNow(ctx context.Context) (*SyncReport, error) {
 			m.setLockedState(vid)
 			return nil, ErrSyncLocked
 		}
-		m.recordError(err)
+		m.recordErrorLocked(err)
 		return nil, err
 	}
 
-	m.setState(StateSyncing, "")
-
-	prevVaultID, _ := m.store.GetSyncMeta(ctx, db.SyncMetaVaultID)
-	if prevVaultID != "" && prevVaultID != manifest.VaultID {
-		_ = m.store.ResetSyncBookkeeping(ctx)
-		_ = m.store.SetSyncMeta(ctx, db.SyncMetaForceSeedAll, "1")
+	syncingEmitted := false
+	enterSyncing := func() {
+		if !syncingEmitted {
+			syncingEmitted = true
+			m.setState(StateSyncing, "")
+		}
 	}
-	_ = m.store.SetSyncMeta(ctx, db.SyncMetaVaultID, manifest.VaultID)
-	if syncDir != "" {
-		_ = m.store.SetSyncMeta(ctx, db.SyncMetaLastSyncDir, syncDir)
+
+	m.ensureMetaCacheLocked(ctx)
+	if m.persistedVaultID != "" && m.persistedVaultID != manifest.VaultID {
+		_ = m.store.ResetSyncBookkeeping(ctx)
+		m.invalidateBlobCacheLocked()
+		m.persistedVaultID = ""
+		switchBatch := map[db.SyncMetaKey]string{
+			db.SyncMetaForceSeedAll: "1",
+			db.SyncMetaVaultID:      manifest.VaultID,
+		}
+		if syncDir != "" && m.persistedSyncDir != syncDir {
+			switchBatch[db.SyncMetaLastSyncDir] = syncDir
+		}
+		if err := m.store.SetSyncMetaBatch(ctx, switchBatch); err == nil {
+			m.persistedVaultID = manifest.VaultID
+			if syncDir != "" {
+				m.persistedSyncDir = syncDir
+			}
+		}
 	}
 
 	rep := &SyncReport{
@@ -1048,45 +1393,99 @@ func (m *Manager) SyncNow(ctx context.Context) (*SyncReport, error) {
 
 	if discRaw, _ := m.store.GetSyncMeta(ctx, db.SyncMetaDisconnectedAt); discRaw != "" {
 		discAt, _ := strconv.ParseInt(discRaw, 10, 64)
-		if err := m.reconcileOfflineChangesLocked(ctx, discAt); err != nil {
-			m.recordError(err)
+		if err := m.reconcileOfflineChangesLocked(ctx, discAt, enterSyncing); err != nil {
+			m.recordErrorLocked(err)
 			return rep, err
 		}
 		_ = m.store.SetSyncMeta(ctx, db.SyncMetaDisconnectedAt, "")
 	}
 
-	pulledKeys, err := m.pullRemoteLocked(ctx, tr, manifest.VaultID, kr, rep)
+	listings := newChunkListingCache(tr)
+
+	pulledKeys, lastSnapHLC, err := m.pullRemoteLocked(ctx, tr, manifest.VaultID, kr, rep, listings, enterSyncing)
 	if err != nil {
-		m.recordError(err)
+		m.recordErrorLocked(err)
 		return rep, err
 	}
 
-	if err := m.seedBaselineIfNeededLocked(ctx, rep, pulledKeys); err != nil {
-		m.recordError(err)
+	if err := m.seedBaselineIfNeededLocked(ctx, rep, pulledKeys, enterSyncing); err != nil {
+		m.recordErrorLocked(err)
 		return rep, err
 	}
 
-	if err := m.pushOutboxLocked(ctx, tr, manifest.VaultID, kr, rep); err != nil {
-		m.recordError(err)
+	if err := m.pushOutboxLocked(ctx, tr, manifest.VaultID, kr, rep, listings, enterSyncing); err != nil {
+		m.recordErrorLocked(err)
 		return rep, err
 	}
 
-	pushedBlobs, pulledBlobs, malformedBlobs, err := syncBlobs(ctx, m.store, m.dataDir, tr, manifest.VaultID, kr)
+	pushedBlobs, pulledBlobs, malformedBlobs, err := m.syncBlobsLocked(ctx, tr, manifest.VaultID, kr, false, enterSyncing)
 	rep.SkippedMalformed += malformedBlobs
 	if err != nil {
-		m.recordError(err)
+		m.recordErrorLocked(err)
 		return rep, err
 	}
 	rep.BlobsPushed = pushedBlobs
 	rep.BlobsPulled = pulledBlobs
 
-	m.maybeCompactSnapshotLocked(ctx, tr, manifest.VaultID, kr, rep)
+	m.maybeCompactSnapshotLocked(ctx, tr, manifest.VaultID, kr, rep, listings, lastSnapHLC, enterSyncing)
 
-	pending, _ := m.store.CountSyncOutbox(ctx)
+	hadWork := rep.BaselineSeeded > 0 ||
+		rep.PushedOps > 0 ||
+		rep.PushedChunks > 0 ||
+		rep.PulledSnapshots > 0 ||
+		rep.PulledChunks > 0 ||
+		rep.PulledOps > 0 ||
+		rep.BlobsPushed > 0 ||
+		rep.BlobsPulled > 0 ||
+		rep.SnapshotWritten
+
+	pending := 0
+	if hadWork || prevPending != 0 {
+		pending, _ = m.store.CountSyncOutbox(ctx)
+	}
 	nowMs := time.Now().UnixMilli()
-	_ = m.store.SetSyncMeta(ctx, db.SyncMetaLastSyncedAt, strconv.FormatInt(nowMs, 10))
+
+	var metaUpdates map[db.SyncMetaKey]string
+	queueMeta := func(k db.SyncMetaKey, v string) {
+		if metaUpdates == nil {
+			metaUpdates = make(map[db.SyncMetaKey]string, 3)
+		}
+		metaUpdates[k] = v
+	}
+	if m.persistedVaultID != manifest.VaultID {
+		queueMeta(db.SyncMetaVaultID, manifest.VaultID)
+	}
+	if syncDir != "" && m.persistedSyncDir != syncDir {
+		queueMeta(db.SyncMetaLastSyncDir, syncDir)
+	}
+	if hadWork || m.persistedLastSyncedAt == 0 || nowMs-m.persistedLastSyncedAt >= lastSyncedAtPersistInterval.Milliseconds() {
+		queueMeta(db.SyncMetaLastSyncedAt, strconv.FormatInt(nowMs, 10))
+	}
+	if len(metaUpdates) > 0 {
+		if err := m.store.SetSyncMetaBatch(ctx, metaUpdates); err == nil {
+			if v, ok := metaUpdates[db.SyncMetaVaultID]; ok {
+				m.persistedVaultID = v
+			}
+			if d, ok := metaUpdates[db.SyncMetaLastSyncDir]; ok {
+				m.persistedSyncDir = d
+			}
+			if _, ok := metaUpdates[db.SyncMetaLastSyncedAt]; ok {
+				m.persistedLastSyncedAt = nowMs
+			}
+		}
+	}
+
+	recKey := LoadPendingRecoveryKey(m.dataDir, manifest.VaultID)
 
 	m.mu.Lock()
+	prevState := m.status.State
+	prevLocked := m.status.Locked
+	prevVault := m.status.VaultID
+	prevErr := m.status.LastError
+	curPending := m.status.PendingOps
+	prevRecKey := m.status.PendingRecoveryKey
+	prevSyncedAt := m.status.LastSyncedAt
+
 	m.status.VaultID = manifest.VaultID
 	m.status.Encrypted = true
 	m.status.Locked = false
@@ -1097,13 +1496,23 @@ func (m *Manager) SyncNow(ctx context.Context) (*SyncReport, error) {
 	m.status.LastPushedOps = rep.PushedOps
 	m.status.LastPulledOps = rep.PulledOps
 	m.status.LastConflicts = rep.ConflictsSaved
-	m.status.PendingRecoveryKey = LoadPendingRecoveryKey(m.dataDir, manifest.VaultID)
+	m.status.PendingRecoveryKey = recKey
 	stSnap := m.status
 	onStatus := m.onStatusChange
 	onRemote := m.onRemoteApplied
 	m.mu.Unlock()
 
-	if onStatus != nil {
+	statusChanged := syncingEmitted ||
+		hadWork ||
+		prevState != StateIdle ||
+		prevLocked ||
+		prevVault != manifest.VaultID ||
+		prevErr != "" ||
+		curPending != pending ||
+		prevRecKey != recKey ||
+		prevSyncedAt == 0
+
+	if statusChanged && onStatus != nil {
 		onStatus(stSnap)
 	}
 	if (rep.PulledOps > 0 || rep.BlobsPulled > 0) && onRemote != nil {
@@ -1229,7 +1638,7 @@ func (m *Manager) runLoop(ctx context.Context, stopCh <-chan struct{}) {
 			debounceTimer = nil
 			debounceC = nil
 			if m.Enabled() && !m.Locked() {
-				_, _ = m.SyncNow(ctx)
+				m.flushLocalDebounce(ctx)
 			}
 		case <-pollTicker.C:
 			m.pollTick(ctx)
@@ -1254,6 +1663,10 @@ func (m *Manager) setState(state SyncState, errMsg string) {
 
 func (m *Manager) setLockedState(vaultID string) {
 	m.mu.Lock()
+	prevLocked := m.status.Locked
+	prevState := m.status.State
+	prevVault := m.status.VaultID
+	prevErr := m.status.LastError
 	if vaultID != "" {
 		m.status.VaultID = vaultID
 	}
@@ -1261,10 +1674,11 @@ func (m *Manager) setLockedState(vaultID string) {
 	m.status.Locked = true
 	m.status.State = StateLocked
 	m.status.LastError = ""
+	changed := !prevLocked || prevState != StateLocked || prevVault != m.status.VaultID || prevErr != ""
 	stSnap := m.status
 	onStatus := m.onStatusChange
 	m.mu.Unlock()
-	if onStatus != nil {
+	if changed && onStatus != nil {
 		onStatus(stSnap)
 	}
 }
@@ -1285,18 +1699,24 @@ func (m *Manager) emitStatus() {
 	}
 }
 
-func (m *Manager) pullRemoteLocked(ctx context.Context, tr Transport, vaultID string, kr *vaultKeyring, rep *SyncReport) (map[string]struct{}, error) {
+func (m *Manager) pullRemoteLocked(ctx context.Context, tr Transport, vaultID string, kr *vaultKeyring, rep *SyncReport, listings *chunkListingCache, onWork func()) (map[string]struct{}, string, error) {
 	pulledKeys := make(map[string]struct{})
 	appliedMap, err := m.store.ListSyncAppliedFiles(ctx)
 	if err != nil {
-		return pulledKeys, err
+		return pulledKeys, "", err
 	}
 
-	pendingLocal := make(map[string]struct{})
-	if outboxEntries, oErr := m.store.ListSyncOutbox(ctx, 10000); oErr == nil {
-		for _, e := range outboxEntries {
-			pendingLocal[db.SyncEntityKey(e.EntityType, e.EntityID)] = struct{}{}
+	var pendingLocal map[string]struct{}
+	loadPendingLocal := func() map[string]struct{} {
+		if pendingLocal != nil {
+			return pendingLocal
 		}
+		keys, oErr := m.store.ListSyncOutboxKeys(ctx, 0)
+		if oErr != nil {
+			keys = make(map[string]struct{})
+		}
+		pendingLocal = keys
+		return pendingLocal
 	}
 
 	// 1. Apply latest unapplied encrypted snapshot (.motesnap) first.
@@ -1314,6 +1734,9 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, tr Transport, vaultID st
 			if _, done := appliedMap["_snapshots/"+name]; done {
 				break
 			}
+			if onWork != nil {
+				onWork()
+			}
 			raw, rErr := tr.ReadSnapshot(ctx, name)
 			if rErr != nil {
 				rep.SkippedMalformed++
@@ -1329,6 +1752,7 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, tr Transport, vaultID st
 				rep.SkippedMalformed++
 				continue
 			}
+			localKeys := loadPendingLocal()
 			var stats applyStats
 			txErr := m.store.WithSyncReplayTx(ctx, func(tx db.Tx) error {
 				var aErr error
@@ -1336,7 +1760,7 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, tr Transport, vaultID st
 					fromSnapshot:  true,
 					snapshotHLC:   snap.SnapshotHLC,
 					localDeviceID: m.deviceID,
-					pendingLocal:  pendingLocal,
+					pendingLocal:  localKeys,
 					pulledKeys:    pulledKeys,
 				})
 				if aErr != nil {
@@ -1349,7 +1773,7 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, tr Transport, vaultID st
 				return syncTx.SetSyncMeta(ctx, db.SyncMetaLastSnapshotHLC, snap.SnapshotHLC)
 			})
 			if txErr != nil {
-				return pulledKeys, fmt.Errorf("apply snapshot %s: %w", name, txErr)
+				return pulledKeys, "", fmt.Errorf("apply snapshot %s: %w", name, txErr)
 			}
 			rep.PulledSnapshots++
 			rep.PulledOps += stats.appliedOps
@@ -1361,10 +1785,10 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, tr Transport, vaultID st
 
 	lastSnapHLC, _ := m.store.GetSyncMeta(ctx, db.SyncMetaLastSnapshotHLC)
 
-	// 2. Scan ops/<device_id>/*.moteop across ALL devices.
-	devices, err := tr.ListDevices(ctx)
+	// 2. Scan ops/<device_id>/*.moteop across ALL devices (cached across pull/push/compact).
+	devices, err := listings.listDevices(ctx)
 	if err != nil {
-		return pulledKeys, err
+		return pulledKeys, lastSnapHLC, err
 	}
 
 	type pendingChunk struct {
@@ -1375,7 +1799,7 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, tr Transport, vaultID st
 	var pending []pendingChunk
 
 	for _, devID := range devices {
-		chunkFiles, err := tr.ListDeviceChunks(ctx, devID)
+		chunkFiles, err := listings.listDeviceChunks(ctx, devID)
 		if err != nil {
 			continue
 		}
@@ -1405,15 +1829,31 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, tr Transport, vaultID st
 		return pending[i].fileName < pending[j].fileName
 	})
 
+	var subsumed []db.SyncAppliedFile
+	flushSubsumed := func() {
+		if len(subsumed) == 0 || ctx.Err() != nil {
+			return
+		}
+		_ = m.store.MarkSyncAppliedFilesBatch(ctx, subsumed)
+		subsumed = subsumed[:0]
+	}
+
 	for _, ch := range pending {
 		if err := ctx.Err(); err != nil {
-			return pulledKeys, err
+			return pulledKeys, lastSnapHLC, err
 		}
 		if lastSnapHLC != "" && ch.chunkHLC != "" && db.CompareHLC(ch.chunkHLC, lastSnapHLC) <= 0 {
-			_ = m.store.WithSyncReplayTx(ctx, func(tx db.Tx) error {
-				return tx.(db.TxSyncOps).MarkSyncFileApplied(ctx, ch.deviceID, ch.fileName, "subsumed-by-snapshot", time.Now().UnixMilli())
+			subsumed = append(subsumed, db.SyncAppliedFile{
+				DeviceID:  ch.deviceID,
+				FileName:  ch.fileName,
+				SHA256:    "subsumed-by-snapshot",
+				AppliedAt: time.Now().UnixMilli(),
 			})
 			continue
+		}
+		flushSubsumed()
+		if onWork != nil {
+			onWork()
 		}
 
 		raw, rErr := tr.ReadChunk(ctx, ch.deviceID, ch.fileName)
@@ -1426,6 +1866,7 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, tr Transport, vaultID st
 			rep.SkippedMalformed++
 			continue
 		}
+		localKeys := loadPendingLocal()
 		var stats applyStats
 		txErr := m.store.WithSyncReplayTx(ctx, func(tx db.Tx) error {
 			var aErr error
@@ -1433,7 +1874,7 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, tr Transport, vaultID st
 				fromSnapshot:  false,
 				snapshotHLC:   lastSnapHLC,
 				localDeviceID: m.deviceID,
-				pendingLocal:  pendingLocal,
+				pendingLocal:  localKeys,
 				pulledKeys:    pulledKeys,
 			})
 			if aErr != nil {
@@ -1447,15 +1888,16 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, tr Transport, vaultID st
 				rep.SkippedMalformed++
 				continue
 			}
-			return pulledKeys, fmt.Errorf("apply remote chunk %s/%s: %w", ch.deviceID, ch.fileName, txErr)
+			return pulledKeys, lastSnapHLC, fmt.Errorf("apply remote chunk %s/%s: %w", ch.deviceID, ch.fileName, txErr)
 		}
 		rep.PulledChunks++
 		rep.PulledOps += stats.appliedOps
 		rep.ConflictsSaved += stats.conflicts
 		rep.ConflictNoteIDs = appendUniqueStrings(rep.ConflictNoteIDs, stats.conflictNoteIDs)
 	}
+	flushSubsumed()
 
-	return pulledKeys, nil
+	return pulledKeys, lastSnapHLC, nil
 }
 
 func appendUniqueStrings(dst []string, items []string) []string {
@@ -1537,7 +1979,7 @@ func walkLocalEntities(ctx context.Context, store *db.SQLStore, fn func(entType 
 		return err
 	}
 	for _, pv := range npvs {
-		if err := fn(db.SyncEntityNotePropVal, db.NotePropValSyncID(pv.NoteID, pv.PropertyID), 0, pv); err != nil {
+		if err := fn(db.SyncEntityNotePropVal, db.NotePropValSyncID(pv.NoteID, pv.PropertyID), pv.UpdatedAt, pv); err != nil {
 			return err
 		}
 	}
@@ -1572,14 +2014,11 @@ func walkLocalEntities(ctx context.Context, store *db.SQLStore, fn func(entType 
 	if err != nil {
 		return err
 	}
+	messages := extractCommentMessages(threads)
 	for _, th := range threads {
 		if err := fn(db.SyncEntityCommentThread, th.ID, th.UpdatedAt, th); err != nil {
 			return err
 		}
-	}
-	messages, err := store.ListCommentMessages(ctx, true)
-	if err != nil {
-		return err
 	}
 	for _, msg := range messages {
 		if err := fn(db.SyncEntityCommentMessage, msg.ID, msg.UpdatedAt, msg); err != nil {
@@ -1589,7 +2028,53 @@ func walkLocalEntities(ctx context.Context, store *db.SQLStore, fn func(entType 
 	return nil
 }
 
-func (m *Manager) reconcileOfflineChangesLocked(ctx context.Context, disconnectedAt int64) error {
+type outboxBatcher struct {
+	ctx       context.Context
+	store     *db.SQLStore
+	onWork    func()
+	onFlushed func(int)
+	buf       []db.SyncOutboxEnqueueItem
+}
+
+func newOutboxBatcher(ctx context.Context, store *db.SQLStore, onWork func(), onFlushed func(int)) *outboxBatcher {
+	return &outboxBatcher{
+		ctx:       ctx,
+		store:     store,
+		onWork:    onWork,
+		onFlushed: onFlushed,
+		buf:       make([]db.SyncOutboxEnqueueItem, 0, outboxBatchSize),
+	}
+}
+
+func (b *outboxBatcher) add(item db.SyncOutboxEnqueueItem) error {
+	if b.onWork != nil {
+		b.onWork()
+		b.onWork = nil
+	}
+	b.buf = append(b.buf, item)
+	if len(b.buf) >= outboxBatchSize {
+		return b.flush()
+	}
+	return nil
+}
+
+func (b *outboxBatcher) flush() error {
+	if len(b.buf) == 0 {
+		return nil
+	}
+	n := len(b.buf)
+	if err := b.store.EnqueueSyncOutboxBatch(b.ctx, b.buf); err != nil {
+		return err
+	}
+	clear(b.buf)
+	b.buf = b.buf[:0]
+	if b.onFlushed != nil {
+		b.onFlushed(n)
+	}
+	return nil
+}
+
+func (m *Manager) reconcileOfflineChangesLocked(ctx context.Context, disconnectedAt int64, onWork func()) error {
 	heads, err := m.store.ListAllSyncEntityHeads(ctx)
 	if err != nil {
 		return err
@@ -1613,12 +2098,18 @@ func (m *Manager) reconcileOfflineChangesLocked(ctx context.Context, disconnecte
 		cutoff = 0
 	}
 
+	batch := newOutboxBatcher(ctx, m.store, onWork, nil)
 	if err := walkLocalEntities(ctx, m.store, func(entType db.SyncEntityType, entID string, updatedAtMs int64, payload any) error {
 		key := db.SyncEntityKey(entType, entID)
 		present[key] = struct{}{}
 		_, hadHead := headSet[key]
 		if !hadHead || updatedAtMs == 0 || updatedAtMs >= cutoff {
-			return m.store.EnqueueSyncOutboxEntry(ctx, entType, entID, db.SyncOpUpsert, payload)
+			return batch.add(db.SyncOutboxEnqueueItem{
+				EntityType: entType,
+				EntityID:   entID,
+				OpType:     db.SyncOpUpsert,
+				Payload:    payload,
+			})
 		}
 		return nil
 	}); err != nil {
@@ -1633,14 +2124,18 @@ func (m *Manager) reconcileOfflineChangesLocked(ctx context.Context, disconnecte
 		if _, alreadyTomb := tombSet[key]; alreadyTomb {
 			continue
 		}
-		if err := m.store.EnqueueSyncOutboxEntry(ctx, h.EntityType, h.EntityID, db.SyncOpTombstone, nil); err != nil {
+		if err := batch.add(db.SyncOutboxEnqueueItem{
+			EntityType: h.EntityType,
+			EntityID:   h.EntityID,
+			OpType:     db.SyncOpTombstone,
+		}); err != nil {
 			return err
 		}
 	}
-	return nil
+	return batch.flush()
 }
 
-func (m *Manager) seedBaselineIfNeededLocked(ctx context.Context, rep *SyncReport, pulledKeys map[string]struct{}) error {
+func (m *Manager) seedBaselineIfNeededLocked(ctx context.Context, rep *SyncReport, pulledKeys map[string]struct{}, onWork func()) error {
 	forceAll, _ := m.store.GetSyncMeta(ctx, db.SyncMetaForceSeedAll)
 	if forceAll != "1" {
 		if seeded, _ := m.store.GetSyncMeta(ctx, db.SyncMetaBaselineSeeded); seeded == "1" {
@@ -1657,6 +2152,9 @@ func (m *Manager) seedBaselineIfNeededLocked(ctx context.Context, rep *SyncRepor
 		hasHead[db.SyncEntityKey(h.EntityType, h.EntityID)] = struct{}{}
 	}
 
+	batch := newOutboxBatcher(ctx, m.store, onWork, func(n int) {
+		rep.BaselineSeeded += n
+	})
 	if err := walkLocalEntities(ctx, m.store, func(entType db.SyncEntityType, entID string, _ int64, payload any) error {
 		key := db.SyncEntityKey(entType, entID)
 		if forceAll == "1" {
@@ -1668,23 +2166,33 @@ func (m *Manager) seedBaselineIfNeededLocked(ctx context.Context, rep *SyncRepor
 				return nil
 			}
 		}
-		if err := m.store.EnqueueSyncOutboxEntry(ctx, entType, entID, db.SyncOpUpsert, payload); err != nil {
+		if err := batch.add(db.SyncOutboxEnqueueItem{
+			EntityType: entType,
+			EntityID:   entID,
+			OpType:     db.SyncOpUpsert,
+			Payload:    payload,
+		}); err != nil {
 			return err
 		}
 		hasHead[key] = struct{}{}
-		rep.BaselineSeeded++
 		return nil
 	}); err != nil {
 		return err
 	}
-
-	if forceAll == "1" {
-		_ = m.store.SetSyncMeta(ctx, db.SyncMetaForceSeedAll, "")
+	if err := batch.flush(); err != nil {
+		return err
 	}
-	return m.store.SetSyncMeta(ctx, db.SyncMetaBaselineSeeded, "1")
+
+	metaUpdates := map[db.SyncMetaKey]string{
+		db.SyncMetaBaselineSeeded: "1",
+	}
+	if forceAll == "1" {
+		metaUpdates[db.SyncMetaForceSeedAll] = ""
+	}
+	return m.store.SetSyncMetaBatch(ctx, metaUpdates)
 }
 
-func (m *Manager) pushOutboxLocked(ctx context.Context, tr Transport, vaultID string, kr *vaultKeyring, rep *SyncReport) error {
+func (m *Manager) pushOutboxLocked(ctx context.Context, tr Transport, vaultID string, kr *vaultKeyring, rep *SyncReport, listings *chunkListingCache, onWork func()) error {
 	for {
 		entries, err := m.store.ListSyncOutbox(ctx, 2000)
 		if err != nil {
@@ -1701,6 +2209,9 @@ func (m *Manager) pushOutboxLocked(ctx context.Context, tr Transport, vaultID st
 			}
 			continue
 		}
+		if onWork != nil {
+			onWork()
+		}
 
 		maxHLC := ops[len(ops)-1].HLC
 		for _, op := range ops {
@@ -1709,7 +2220,7 @@ func (m *Manager) pushOutboxLocked(ctx context.Context, tr Transport, vaultID st
 			}
 		}
 
-		nextChunkSeq := m.nextDeviceChunkSeq(ctx, tr)
+		nextChunkSeq := m.nextDeviceChunkSeq(ctx, tr, listings)
 		fileName, frame, shaHex, err := encodeEncryptedChunk(vaultID, m.deviceID, nextChunkSeq, maxHLC, ops, kr)
 		if err != nil {
 			return err
@@ -1717,6 +2228,7 @@ func (m *Manager) pushOutboxLocked(ctx context.Context, tr Transport, vaultID st
 		if err := tr.WriteChunk(ctx, m.deviceID, fileName, frame); err != nil {
 			return fmt.Errorf("write chunk %s: %w", fileName, err)
 		}
+		listings.recordWrittenChunk(m.deviceID, fileName)
 
 		if err := m.store.WithSyncReplayTx(ctx, func(tx db.Tx) error {
 			syncTx := tx.(db.TxSyncOps)
@@ -1740,14 +2252,23 @@ func (m *Manager) pushOutboxLocked(ctx context.Context, tr Transport, vaultID st
 	}
 }
 
-func (m *Manager) nextDeviceChunkSeq(ctx context.Context, tr Transport) uint64 {
+func (m *Manager) nextDeviceChunkSeq(ctx context.Context, tr Transport, listings *chunkListingCache) uint64 {
 	var maxSeq uint64
 	if raw, err := m.store.GetSyncMeta(ctx, db.SyncMetaOutboxSeq); err == nil && raw != "" {
 		if v, err := strconv.ParseUint(raw, 10, 64); err == nil && v > maxSeq {
 			maxSeq = v
 		}
 	}
-	if files, err := tr.ListDeviceChunks(ctx, m.deviceID); err == nil {
+	var (
+		files []string
+		err   error
+	)
+	if listings != nil {
+		files, err = listings.listDeviceChunks(ctx, m.deviceID)
+	} else {
+		files, err = tr.ListDeviceChunks(ctx, m.deviceID)
+	}
+	if err == nil {
 		for _, name := range files {
 			if seq, _, _, ok := parseChunkFileName(name); ok && seq > maxSeq {
 				maxSeq = seq
@@ -1757,18 +2278,17 @@ func (m *Manager) nextDeviceChunkSeq(ctx context.Context, tr Transport) uint64 {
 	return maxSeq + 1
 }
 
-func (m *Manager) maybeCompactSnapshotLocked(ctx context.Context, tr Transport, vaultID string, kr *vaultKeyring, rep *SyncReport) {
+func (m *Manager) maybeCompactSnapshotLocked(ctx context.Context, tr Transport, vaultID string, kr *vaultKeyring, rep *SyncReport, listings *chunkListingCache, lastSnapHLC string, onWork func()) {
 	if m.snapshotThreshold <= 0 {
 		return
 	}
-	lastSnapHLC, _ := m.store.GetSyncMeta(ctx, db.SyncMetaLastSnapshotHLC)
-	devices, err := tr.ListDevices(ctx)
+	devices, err := listings.listDevices(ctx)
 	if err != nil {
 		return
 	}
 	newerChunks := 0
 	for _, dev := range devices {
-		files, err := tr.ListDeviceChunks(ctx, dev)
+		files, err := listings.listDeviceChunks(ctx, dev)
 		if err != nil {
 			continue
 		}
@@ -1783,6 +2303,9 @@ func (m *Manager) maybeCompactSnapshotLocked(ctx context.Context, tr Transport, 
 	}
 	if newerChunks < m.snapshotThreshold {
 		return
+	}
+	if onWork != nil {
+		onWork()
 	}
 	snap, err := buildSnapshotDoc(ctx, m.store, vaultID, m.deviceID)
 	if err != nil {

@@ -45,23 +45,80 @@ type inlineRegistry struct {
 	commentExtra  map[string]map[string]any   // threadId -> extra attrs
 	colorSpec     map[ui.Color]string         // rendered ui.Color -> canonical persisted color
 	bgSpec        map[ui.Color]string         // rendered highlight ui.Color -> canonical persisted color
-	mathRects     map[string]ui.Rect          // key -> live window-space attachment rect
-	mathMetrics   map[string]inlineMathMetric // key -> baseline ascent/descent metrics
-	activeMathKey string                      // key currently open in inline-math-popover
-	seq           int
+	mathRects      map[string]ui.Rect          // key -> live window-space attachment rect
+	mathMetrics    map[string]inlineMathMetric // key -> baseline ascent/descent metrics
+	mathMetricsVer uint32
+	activeMathKey  string // key currently open in inline-math-popover
+	seq            int
 }
 
 func newInlineRegistry() *inlineRegistry {
-	return &inlineRegistry{
-		noteLinks:    make(map[string]InlineNode),
-		inlineMaths:  make(map[string]InlineNode),
-		unknownNodes: make(map[string]InlineNode),
-		linkExtra:    make(map[string]map[string]any),
-		commentExtra: make(map[string]map[string]any),
-		colorSpec:    make(map[ui.Color]string),
-		bgSpec:       make(map[ui.Color]string),
-		mathRects:    make(map[string]ui.Rect),
-		mathMetrics:  make(map[string]inlineMathMetric),
+	return &inlineRegistry{}
+}
+
+func (r *inlineRegistry) setNoteLink(k string, v InlineNode) {
+	if r.noteLinks == nil {
+		r.noteLinks = make(map[string]InlineNode, 2)
+	}
+	r.noteLinks[k] = v
+}
+
+func (r *inlineRegistry) setInlineMath(k string, v InlineNode) {
+	if r.inlineMaths == nil {
+		r.inlineMaths = make(map[string]InlineNode, 2)
+	}
+	r.inlineMaths[k] = v
+}
+
+func (r *inlineRegistry) setUnknownNode(k string, v InlineNode) {
+	if r.unknownNodes == nil {
+		r.unknownNodes = make(map[string]InlineNode, 1)
+	}
+	r.unknownNodes[k] = v
+}
+
+func (r *inlineRegistry) setLinkExtra(k string, v map[string]any) {
+	if r.linkExtra == nil {
+		r.linkExtra = make(map[string]map[string]any, 2)
+	}
+	r.linkExtra[k] = v
+}
+
+func (r *inlineRegistry) setCommentExtra(k string, v map[string]any) {
+	if r.commentExtra == nil {
+		r.commentExtra = make(map[string]map[string]any, 2)
+	}
+	r.commentExtra[k] = v
+}
+
+func (r *inlineRegistry) setColorSpec(k ui.Color, v string) {
+	if r.colorSpec == nil {
+		r.colorSpec = make(map[ui.Color]string, 2)
+	}
+	r.colorSpec[k] = v
+}
+
+func (r *inlineRegistry) setBgSpec(k ui.Color, v string) {
+	if r.bgSpec == nil {
+		r.bgSpec = make(map[ui.Color]string, 2)
+	}
+	r.bgSpec[k] = v
+}
+
+func (r *inlineRegistry) setMathRect(k string, v ui.Rect) {
+	if r.mathRects == nil {
+		r.mathRects = make(map[string]ui.Rect, 2)
+	}
+	r.mathRects[k] = v
+}
+
+func (r *inlineRegistry) setMathMetric(k string, v inlineMathMetric) {
+	if r.mathMetrics == nil {
+		r.mathMetrics = make(map[string]inlineMathMetric, 2)
+	}
+	if prev, ok := r.mathMetrics[k]; !ok || prev != v {
+		r.mathMetrics[k] = v
+		r.mathMetricsVer++
 	}
 }
 
@@ -78,15 +135,58 @@ type blockRichState struct {
 	lastSelAnchor   int
 	lastSelCaret    int
 	darkCached      bool
-	spansVersion    int
-	hadCommentMarks bool
-	hadFindMatches  bool
-	estH            float32
-	estW            float32
-	estFontSize     float32
-	estVer          uint64
-	estExact        bool
-	settleRequested bool
+	spansVersion       int
+	hadCommentMarks    bool
+	hadFindMatches     bool
+	hadActiveFindMatch bool
+	estH               float32
+	estW               float32
+	estFontSize        float32
+	estVer             uint64
+	estExact           bool
+	settleRequested    bool
+
+	// Per-block cached shaped layouts for inline comments, note links, todo strike, and selection anchor.
+	commentLayoutValid    bool
+	commentLayoutVer      uint64
+	commentLayoutWidthBkt int32
+	commentLayoutFontSz   float32
+	commentLayoutLineH    float32
+	commentLayoutFamily   string
+	commentLayoutWeight   int
+	commentLayoutStyleVer int
+	commentLayoutDark     bool
+	commentLayoutMathVer  uint32
+	commentLayout         *ui.TextLayout
+	commentLayoutHits     []inlineCommentSpanHit
+
+	noteLinkLayoutValid    bool
+	noteLinkLayoutVer      uint64
+	noteLinkLayoutWidthBkt int32
+	noteLinkLayoutFontSz   float32
+	noteLinkLayoutLineH    float32
+	noteLinkLayoutFamily   string
+	noteLinkLayoutWeight   int
+	noteLinkLayoutDark     bool
+	noteLinkLayoutMathVer  uint32
+	noteLinkLayout         *ui.TextLayout
+	noteLinkLayoutHits     []inlineNoteLinkHit
+
+	todoStrikeValid    bool
+	todoStrikeVer      uint64
+	todoStrikeWidthBkt int32
+	todoStrikeFontSz   float32
+	todoStrikeLineH    float32
+	todoStrikeFamily   string
+	todoStrikeWeight   int
+	todoStrikeRects    []ui.Rect
+}
+
+func layoutWidthBucket(w float32) int32 {
+	if w <= 0 {
+		return 0
+	}
+	return int32(w*2 + 0.5)
 }
 
 func newBlockRichState(inlines []InlineNode) *blockRichState {
@@ -124,7 +224,7 @@ func InlinesToRichText(inlines []InlineNode, reg *inlineRegistry) richtext.Text 
 			runs = append(runs, richtext.Run{Text: "\n"})
 		case "noteLink":
 			key := reg.nextKey("nl_")
-			reg.noteLinks[key] = in.Clone()
+			reg.setNoteLink(key, in.Clone())
 			display := noteLinkDisplayLabel(in.Attrs)
 			if display == "" {
 				display = "Untitled"
@@ -144,7 +244,7 @@ func InlinesToRichText(inlines []InlineNode, reg *inlineRegistry) richtext.Text 
 		case "inlineMath":
 			key := reg.nextKey("im_")
 			cp := in.Clone()
-			reg.inlineMaths[key] = cp
+			reg.setInlineMath(key, cp)
 			latex := strings.TrimSpace(attrStr(cp.Attrs, "latex"))
 			att := makeInlineMathAttachmentWithReg(reg, key, latex)
 			runs = append(runs, richtext.Run{
@@ -158,7 +258,7 @@ func InlinesToRichText(inlines []InlineNode, reg *inlineRegistry) richtext.Text 
 		default:
 			if len(in.RawJSON) > 0 {
 				key := reg.nextKey("uk_")
-				reg.unknownNodes[key] = in.Clone()
+				reg.setUnknownNode(key, in.Clone())
 				bgCol := design.ColorMuted()
 				borderCol := design.ColorBorder()
 				fgCol := design.ColorMutedForeground()
@@ -247,7 +347,7 @@ func makeInlineMathAttachmentWithReg(reg *inlineRegistry, key, latex string) *ri
 		descent := max(float32(2), totalH-ascent)
 		ascent = max(float32(10), totalH-descent)
 		if reg != nil {
-			reg.mathMetrics[key] = inlineMathMetric{ascent: ascent, descent: descent}
+			reg.setMathMetric(key, inlineMathMetric{ascent: ascent, descent: descent})
 		}
 		return &richtext.Attachment{
 			Width:  w,
@@ -256,7 +356,7 @@ func makeInlineMathAttachmentWithReg(reg *inlineRegistry, key, latex string) *ri
 			Data:   key,
 			Draw: func(pt *ui.Painter, r ui.Rect) {
 				if reg != nil {
-					reg.mathRects[key] = r
+					reg.setMathRect(key, r)
 				}
 				fill := design.ColorWashHover()
 				if reg != nil && reg.activeMathKey == key {
@@ -281,7 +381,7 @@ func makeInlineMathAttachmentWithReg(reg *inlineRegistry, key, latex string) *ri
 	descent := max(float32(2), box.Descent+1)
 	totalH := ascent + descent
 	if reg != nil {
-		reg.mathMetrics[key] = inlineMathMetric{ascent: ascent, descent: descent}
+		reg.setMathMetric(key, inlineMathMetric{ascent: ascent, descent: descent})
 	}
 	return &richtext.Attachment{
 		Width:  w,
@@ -290,7 +390,7 @@ func makeInlineMathAttachmentWithReg(reg *inlineRegistry, key, latex string) *ri
 		Data:   key,
 		Draw: func(pt *ui.Painter, r ui.Rect) {
 			if reg != nil {
-				reg.mathRects[key] = r
+				reg.setMathRect(key, r)
 			}
 			if reg != nil && reg.activeMathKey == key {
 				pt.Fill(r, design.Alpha(design.ColorBrandAccent(), 0.10), 4)
@@ -503,7 +603,7 @@ func marksToRichAttrs(marks []Mark, reg *inlineRegistry) richtext.Attributes {
 			if href != "" {
 				a.Link = href
 				if len(m.Attrs) > 1 && reg != nil {
-					reg.linkExtra[href] = cloneAttrMap(m.Attrs)
+					reg.setLinkExtra(href, cloneAttrMap(m.Attrs))
 				}
 			}
 		case "textStyle":
@@ -511,7 +611,7 @@ func marksToRichAttrs(marks []Mark, reg *inlineRegistry) richtext.Attributes {
 				col := resolveTextColor(spec)
 				a.Color = col
 				if reg != nil {
-					reg.colorSpec[col] = spec
+					reg.setColorSpec(col, spec)
 				}
 			}
 		case "highlight":
@@ -522,7 +622,7 @@ func marksToRichAttrs(marks []Mark, reg *inlineRegistry) richtext.Attributes {
 			col := resolveHighlightColor(spec)
 			a.Background = col
 			if reg != nil {
-				reg.bgSpec[col] = spec
+				reg.setBgSpec(col, spec)
 			}
 		case "comment":
 			tid := strings.TrimSpace(attrStr(m.Attrs, "threadId"))
@@ -538,7 +638,7 @@ func marksToRichAttrs(marks []Mark, reg *inlineRegistry) richtext.Attributes {
 					commentIDs = append(commentIDs, tid)
 				}
 				if len(m.Attrs) > 1 && reg != nil {
-					reg.commentExtra[tid] = cloneAttrMap(m.Attrs)
+					reg.setCommentExtra(tid, cloneAttrMap(m.Attrs))
 				}
 			}
 		}
@@ -821,11 +921,15 @@ func marksEqual(a, b []Mark) bool {
 		if a[i].Type != b[i].Type || string(a[i].RawJSON) != string(b[i].RawJSON) {
 			return false
 		}
+		if len(a[i].Attrs) == 0 && len(b[i].Attrs) == 0 {
+			continue
+		}
 		if len(a[i].Attrs) != len(b[i].Attrs) {
 			return false
 		}
 		for k, v := range a[i].Attrs {
-			if fmt.Sprint(b[i].Attrs[k]) != fmt.Sprint(v) {
+			vb, ok := b[i].Attrs[k]
+			if !ok || !attrValuesEqual(v, vb) {
 				return false
 			}
 		}
@@ -927,10 +1031,58 @@ func NormalizeAttachmentBaselineSpans(spans []ui.Span) []ui.Span {
 // --- Markdown Instant Shortcuts ---
 
 var (
-	shortcutOrderedRe = regexp.MustCompile(`^(\d+)\.\s+(.*)$`)
-	shortcutCodeRe    = regexp.MustCompile("^```([a-zA-Z0-9_+#.-]*)\\s*$")
-	inlineCurrencyRe  = regexp.MustCompile(`^\d+(?:,\d{3})*(?:\.\d+)?$`)
+	inlineCurrencyRe = regexp.MustCompile(`^\d+(?:,\d{3})*(?:\.\d+)?$`)
 )
+
+var (
+	shortcutHeadingKinds       = [7]string{"", "h1", "h2", "h3", "h4", "h5", "h6"}
+	shortcutToggleHeadingKinds = [5]string{"", "toggleH1", "toggleH2", "toggleH3", "toggleH4"}
+)
+
+func isShortcutCodeLangByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+		c == '_' || c == '+' || c == '#' || c == '.' || c == '-'
+}
+
+func isShortcutASCIIWhite(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'
+}
+
+func matchTrimmedMarkdownShortcut(trimmed string) MarkdownShortcutResult {
+	if len(trimmed) < 2 {
+		return MarkdownShortcutResult{}
+	}
+	switch trimmed[0] {
+	case '`':
+		if len(trimmed) >= 3 && trimmed[1] == '`' && trimmed[2] == '`' {
+			lang := trimmed[3:]
+			for i := 0; i < len(lang); i++ {
+				if !isShortcutCodeLangByte(lang[i]) {
+					return MarkdownShortcutResult{}
+				}
+			}
+			return MarkdownShortcutResult{
+				Matched:          true,
+				TargetKind:       "codeBlock",
+				Language:         tiptap.NormalizeCodeLanguage(lang),
+				LanguageExplicit: lang != "",
+			}
+		}
+	case '-':
+		if trimmed == "---" {
+			return MarkdownShortcutResult{Matched: true, TargetKind: "horizontalRule"}
+		}
+	case '*':
+		if trimmed == "***" {
+			return MarkdownShortcutResult{Matched: true, TargetKind: "horizontalRule"}
+		}
+	case '$':
+		if trimmed == "$$" {
+			return MarkdownShortcutResult{Matched: true, TargetKind: "blockMath"}
+		}
+	}
+	return MarkdownShortcutResult{}
+}
 
 // MarkdownShortcutResult describes an instant Markdown block conversion triggered by user input.
 type MarkdownShortcutResult struct {
@@ -946,95 +1098,111 @@ type MarkdownShortcutResult struct {
 // DetectMarkdownBlockShortcut checks whether a paragraph's line-start text matches one of
 // Mote's instant Markdown shortcuts (# .. ######, ># .. >####, > , - / * , 1. , [] , ```lang, ---, $$).
 func DetectMarkdownBlockShortcut(line string) MarkdownShortcutResult {
-	for lvl := 4; lvl >= 1; lvl-- {
-		prefix := ">" + strings.Repeat("#", lvl) + " "
-		if strings.HasPrefix(line, prefix) {
+	if len(line) < 2 {
+		return MarkdownShortcutResult{}
+	}
+	switch line[0] {
+	case '>':
+		if line[1] == ' ' {
 			return MarkdownShortcutResult{
 				Matched:    true,
-				TargetKind: fmt.Sprintf("toggleH%d", lvl),
-				Remaining:  line[len(prefix):],
+				TargetKind: "blockquote",
+				Remaining:  line[2:],
 			}
 		}
-	}
-	for lvl := 6; lvl >= 1; lvl-- {
-		prefix := strings.Repeat("#", lvl) + " "
-		if strings.HasPrefix(line, prefix) {
+		if line[1] == '#' {
+			lvl := 0
+			for 1+lvl < len(line) && line[1+lvl] == '#' && lvl < 4 {
+				lvl++
+			}
+			if lvl >= 1 && 1+lvl < len(line) && line[1+lvl] == ' ' {
+				return MarkdownShortcutResult{
+					Matched:    true,
+					TargetKind: shortcutToggleHeadingKinds[lvl],
+					Remaining:  line[2+lvl:],
+				}
+			}
+		}
+		return MarkdownShortcutResult{}
+	case '#':
+		lvl := 0
+		for lvl < len(line) && line[lvl] == '#' && lvl < 6 {
+			lvl++
+		}
+		if lvl >= 1 && lvl < len(line) && line[lvl] == ' ' {
 			return MarkdownShortcutResult{
 				Matched:    true,
-				TargetKind: fmt.Sprintf("h%d", lvl),
-				Remaining:  line[len(prefix):],
+				TargetKind: shortcutHeadingKinds[lvl],
+				Remaining:  line[lvl+1:],
 			}
 		}
-	}
-	if strings.HasPrefix(line, "> ") {
-		return MarkdownShortcutResult{
-			Matched:    true,
-			TargetKind: "blockquote",
-			Remaining:  line[2:],
+		return MarkdownShortcutResult{}
+	case '[':
+		switch {
+		case strings.HasPrefix(line, "[] "):
+			return MarkdownShortcutResult{Matched: true, TargetKind: "taskList", Remaining: line[3:], Checked: false}
+		case strings.HasPrefix(line, "[ ] "):
+			return MarkdownShortcutResult{Matched: true, TargetKind: "taskList", Remaining: line[4:], Checked: false}
+		case strings.HasPrefix(line, "[x] "), strings.HasPrefix(line, "[X] "):
+			return MarkdownShortcutResult{Matched: true, TargetKind: "taskList", Remaining: line[4:], Checked: true}
 		}
-	}
-	for _, prefix := range []string{"[] ", "[ ] ", "- [ ] "} {
-		if strings.HasPrefix(line, prefix) {
+		return MarkdownShortcutResult{}
+	case '-':
+		switch {
+		case line[1] == ' ':
+			if strings.HasPrefix(line, "- [ ] ") {
+				return MarkdownShortcutResult{Matched: true, TargetKind: "taskList", Remaining: line[6:], Checked: false}
+			}
+			if strings.HasPrefix(line, "- [x] ") || strings.HasPrefix(line, "- [X] ") {
+				return MarkdownShortcutResult{Matched: true, TargetKind: "taskList", Remaining: line[6:], Checked: true}
+			}
+			return MarkdownShortcutResult{Matched: true, TargetKind: "bulletList", Remaining: line[2:]}
+		case line[1] == '-':
+			return matchTrimmedMarkdownShortcut(strings.TrimSpace(line))
+		}
+		return MarkdownShortcutResult{}
+	case '*':
+		if line[1] == ' ' {
+			return MarkdownShortcutResult{Matched: true, TargetKind: "bulletList", Remaining: line[2:]}
+		}
+		if line[1] == '*' {
+			return matchTrimmedMarkdownShortcut(strings.TrimSpace(line))
+		}
+		return MarkdownShortcutResult{}
+	case '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		i := 1
+		for i < len(line) && line[i] >= '0' && line[i] <= '9' {
+			i++
+		}
+		if i+1 < len(line) && line[i] == '.' && isShortcutASCIIWhite(line[i+1]) {
+			j := i + 1
+			for j < len(line) && isShortcutASCIIWhite(line[j]) {
+				j++
+			}
+			start, err := strconv.Atoi(line[:i])
+			if err != nil || start < 1 {
+				start = 1
+			}
 			return MarkdownShortcutResult{
 				Matched:    true,
-				TargetKind: "taskList",
-				Remaining:  line[len(prefix):],
-				Checked:    false,
+				TargetKind: "orderedList",
+				StartNum:   start,
+				Remaining:  line[j:],
 			}
 		}
-	}
-	for _, prefix := range []string{"[x] ", "[X] ", "- [x] ", "- [X] "} {
-		if strings.HasPrefix(line, prefix) {
-			return MarkdownShortcutResult{
-				Matched:    true,
-				TargetKind: "taskList",
-				Remaining:  line[len(prefix):],
-				Checked:    true,
+		return MarkdownShortcutResult{}
+	case '`', '$':
+		return matchTrimmedMarkdownShortcut(strings.TrimSpace(line))
+	case ' ', '\t', '\r', '\n', '\f', '\v':
+		return matchTrimmedMarkdownShortcut(strings.TrimSpace(line))
+	default:
+		if line[0] >= 0x80 {
+			if r, _ := utf8.DecodeRuneInString(line); unicode.IsSpace(r) {
+				return matchTrimmedMarkdownShortcut(strings.TrimSpace(line))
 			}
 		}
+		return MarkdownShortcutResult{}
 	}
-	if strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* ") {
-		return MarkdownShortcutResult{
-			Matched:    true,
-			TargetKind: "bulletList",
-			Remaining:  line[2:],
-		}
-	}
-	if m := shortcutOrderedRe.FindStringSubmatch(line); len(m) == 3 {
-		start, err := strconv.Atoi(m[1])
-		if err != nil || start < 1 {
-			start = 1
-		}
-		return MarkdownShortcutResult{
-			Matched:    true,
-			TargetKind: "orderedList",
-			StartNum:   start,
-			Remaining:  m[2],
-		}
-	}
-	trimmed := strings.TrimSpace(line)
-	if m := shortcutCodeRe.FindStringSubmatch(trimmed); len(m) == 2 {
-		explicit := strings.TrimSpace(m[1]) != ""
-		return MarkdownShortcutResult{
-			Matched:          true,
-			TargetKind:       "codeBlock",
-			Language:         tiptap.NormalizeCodeLanguage(m[1]),
-			LanguageExplicit: explicit,
-		}
-	}
-	if trimmed == "---" || trimmed == "***" {
-		return MarkdownShortcutResult{
-			Matched:    true,
-			TargetKind: "horizontalRule",
-		}
-	}
-	if trimmed == "$$" {
-		return MarkdownShortcutResult{
-			Matched:    true,
-			TargetKind: "blockMath",
-		}
-	}
-	return MarkdownShortcutResult{}
 }
 
 // ConvertInlineMathShortcut scans inlines for completed $latex$ spans (avoiding $$ and pure currency $100)

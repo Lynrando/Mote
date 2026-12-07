@@ -96,32 +96,36 @@ func GetElementPenOutline(el Element) []Point {
 
 func getStrokePoints(raw []PenPoint, opts FreehandOptions) []strokePoint {
 	t := 0.15 + (1.0-clampFloat(opts.Streamline, 0, 1))*0.85
-	pts := make([]PenPoint, len(raw))
-	copy(pts, raw)
-
-	// Single point: synthesize a tiny stroke so it renders as a crisp circular ink dot.
-	if len(pts) == 1 {
-		p := pts[0]
-		pts = append(pts, PenPoint{
-			X:           p.X + 0.01,
-			Y:           p.Y + 0.01,
-			Pressure:    p.Pressure,
-			HasPressure: p.HasPressure,
-		})
-	} else if len(pts) == 2 {
+	var pts []PenPoint
+	switch len(raw) {
+	case 1:
+		// Single point: synthesize a tiny stroke so it renders as a crisp circular ink dot.
+		p := raw[0]
+		pts = []PenPoint{
+			p,
+			{
+				X:           p.X + 0.01,
+				Y:           p.Y + 0.01,
+				Pressure:    p.Pressure,
+				HasPressure: p.HasPressure,
+			},
+		}
+	case 2:
 		// Subdivide 2-point strokes into intermediate samples for smooth width interpolation.
-		a, b := pts[0], pts[1]
-		sub := make([]PenPoint, 0, 6)
+		a, b := raw[0], raw[1]
+		pts = make([]PenPoint, 0, 5)
 		for i := 0; i <= 4; i++ {
 			f := float64(i) / 4.0
-			sub = append(sub, PenPoint{
+			pts = append(pts, PenPoint{
 				X:           a.X + (b.X-a.X)*f,
 				Y:           a.Y + (b.Y-a.Y)*f,
 				Pressure:    a.Pressure + (b.Pressure-a.Pressure)*f,
 				HasPressure: a.HasPressure || b.HasPressure,
 			})
 		}
-		pts = sub
+	default:
+		// Strictly read-only below; avoid copying raw points on every outline build.
+		pts = raw
 	}
 
 	out := make([]strokePoint, 0, len(pts))

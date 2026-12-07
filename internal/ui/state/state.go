@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -19,6 +20,11 @@ import (
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
+)
+
+const (
+	refreshCoalesceWindow    = 40 * time.Millisecond
+	defaultPrefsSaveDebounce = 250 * time.Millisecond
 )
 
 // DragNotePayload is the typed in-window drag payload for dragging notes across
@@ -193,13 +199,28 @@ type AppState struct {
 	hiddenDBIdx         map[string]int
 	tplIdx              map[string]int
 	prefs               UIPrefs
-	invalidateListeners map[uint64]func()
-	nextListenerID      uint64
-	changeListeners     map[uint64]func(model.ChangeEvent)
-	nextChangeID        uint64
+	invalidateListeners  map[uint64]func()
+	nextListenerID       uint64
+	refreshListeners     map[uint64]func(WorkspaceSnapshot)
+	nextRefreshID        uint64
+	changeListeners      map[uint64]func(model.ChangeEvent)
+	nextChangeID         uint64
+	onPrefsSaveError     func(error)
+	lastRefreshBrokerSeq uint64
 
-	history     *NavHistory
-	bitmapCache *BitmapCache
+	history        *NavHistory
+	bitmapCache    *BitmapCache
+	bitmapReadyGen atomic.Uint64
+
+	prefsMu      sync.Mutex // lock order: lifecycleMu -> mu -> prefsMu; prefsWriteMu -> prefsMu
+	prefsWriteMu sync.Mutex // serializes SaveUIPrefs disk writes so out-of-order writes never clobber newer prefs
+	prefsTimer   *time.Timer
+	prefsPending bool
+	prefsClosed  bool
+	prefsDir     string
+	prefsVal     UIPrefs
+	prefsSeq     uint64
+	prefsFlushed uint64
 
 	lifecycleMu sync.Mutex
 	started     bool
@@ -255,6 +276,7 @@ func New(deps Deps) *AppState {
 		},
 		prefs:               LoadUIPrefs(deps.DataDir),
 		invalidateListeners: make(map[uint64]func()),
+		refreshListeners:    make(map[uint64]func(WorkspaceSnapshot)),
 		changeListeners:     make(map[uint64]func(model.ChangeEvent)),
 		refreshCh:           make(chan struct{}, 1),
 	}
@@ -263,7 +285,7 @@ func New(deps Deps) *AppState {
 		s.AddInvalidateListener(deps.OnInvalidate)
 	}
 	s.history = NewNavHistory(NavTarget{Kind: NavHome}, s.IsNavTargetValid)
-	s.bitmapCache = NewBitmapCache(deps.BlobService, defaultBitmapCacheEntries, s.Invalidate)
+	s.bitmapCache = NewBitmapCache(deps.BlobService, defaultBitmapCacheEntries, s.onBitmapReady)
 	return s
 }
 
@@ -328,6 +350,16 @@ func (s *AppState) ClearBitmapFailures() {
 	if bc != nil {
 		bc.ClearFailures()
 	}
+}
+
+// BitmapGen returns the monotonically increasing count of completed async CAS bitmap decodes.
+func (s *AppState) BitmapGen() uint64 {
+	return s.bitmapReadyGen.Load()
+}
+
+func (s *AppState) onBitmapReady() {
+	s.bitmapReadyGen.Add(1)
+	s.Invalidate()
 }
 
 // SnapshotVersion returns the monotonically increasing version of the current WorkspaceSnapshot in O(1).
@@ -405,6 +437,11 @@ func (s *AppState) Rebind(deps Deps) error {
 	}
 	s.wg.Wait()
 
+	// Flush any pending debounced prefs belonging to the outgoing workspace before reading nextDir.
+	if err := s.FlushPrefs(); err != nil {
+		s.log().Warn("flush ui prefs before rebind failed", "error", err)
+	}
+
 	desktopSettings := config.DefaultDesktopSettings()
 	if deps.Settings != nil {
 		desktopSettings = deps.Settings.Get()
@@ -412,7 +449,11 @@ func (s *AppState) Rebind(deps Deps) error {
 	nextDir := strings.TrimSpace(deps.DataDir)
 	nextPrefs := LoadUIPrefs(nextDir)
 	nextHistory := NewNavHistory(NavTarget{Kind: NavHome}, s.IsNavTargetValid)
-	nextBitmapCache := NewBitmapCache(deps.BlobService, defaultBitmapCacheEntries, s.Invalidate)
+	nextBitmapCache := NewBitmapCache(deps.BlobService, defaultBitmapCacheEntries, s.onBitmapReady)
+
+	var stalePrefsDir string
+	var stalePrefsVal UIPrefs
+	var stalePrefsSeq uint64
 
 	s.mu.Lock()
 	oldBitmapCache := s.bitmapCache
@@ -420,6 +461,7 @@ func (s *AppState) Rebind(deps Deps) error {
 	s.noteOps = deps.NoteOps
 	s.blobSvc = deps.BlobService
 	s.broker = deps.Broker
+	s.lastRefreshBrokerSeq = 0
 	if deps.Settings != nil {
 		s.settings = deps.Settings
 	}
@@ -456,8 +498,24 @@ func (s *AppState) Rebind(deps Deps) error {
 	s.prefs = nextPrefs
 	s.history = nextHistory
 	s.bitmapCache = nextBitmapCache
+	s.prefsMu.Lock()
+	if s.prefsTimer != nil {
+		s.prefsTimer.Stop()
+	}
+	if s.prefsPending && s.prefsSeq > s.prefsFlushed {
+		stalePrefsDir = s.prefsDir
+		stalePrefsVal = s.prefsVal
+		stalePrefsSeq = s.prefsSeq
+		s.prefsFlushed = s.prefsSeq
+		s.prefsPending = false
+	}
+	s.prefsMu.Unlock()
 	s.rebuildIndexLocked()
 	s.mu.Unlock()
+
+	if stalePrefsDir != "" {
+		s.flushStaleRebindPrefs(stalePrefsDir, stalePrefsVal, stalePrefsSeq)
+	}
 
 	if oldBitmapCache != nil {
 		oldBitmapCache.Close()
@@ -514,6 +572,63 @@ func (s *AppState) Invalidate() {
 
 	for _, fn := range listeners {
 		fn()
+	}
+}
+
+// AddRefreshListener registers a callback invoked after Refresh commits a new WorkspaceSnapshot.
+// Callbacks run outside internal locks so listeners can safely call AppState or window methods
+// without lock inversion. Returns an unsubscribe function.
+func (s *AppState) AddRefreshListener(fn func(WorkspaceSnapshot)) func() {
+	if fn == nil {
+		return func() {}
+	}
+	s.mu.Lock()
+	s.nextRefreshID++
+	id := s.nextRefreshID
+	s.refreshListeners[id] = fn
+	s.mu.Unlock()
+
+	return func() {
+		s.mu.Lock()
+		delete(s.refreshListeners, id)
+		s.mu.Unlock()
+	}
+}
+
+func (s *AppState) notifyRefresh(snap WorkspaceSnapshot) {
+	s.mu.RLock()
+	if len(s.refreshListeners) == 0 {
+		s.mu.RUnlock()
+		return
+	}
+	listeners := make([]func(WorkspaceSnapshot), 0, len(s.refreshListeners))
+	for _, fn := range s.refreshListeners {
+		listeners = append(listeners, fn)
+	}
+	s.mu.RUnlock()
+
+	for _, fn := range listeners {
+		fn(snap)
+	}
+}
+
+// SetOnPrefsSaveError registers a callback invoked outside internal locks when an asynchronous
+// debounced UIPrefs disk write fails. Passing nil clears the callback.
+func (s *AppState) SetOnPrefsSaveError(fn func(error)) {
+	s.mu.Lock()
+	s.onPrefsSaveError = fn
+	s.mu.Unlock()
+}
+
+func (s *AppState) notifyPrefsSaveError(err error) {
+	if err == nil {
+		return
+	}
+	s.mu.RLock()
+	fn := s.onPrefsSaveError
+	s.mu.RUnlock()
+	if fn != nil {
+		fn(err)
 	}
 }
 
@@ -577,8 +692,10 @@ func (s *AppState) Start(parent context.Context) {
 	extSSEURL := s.externalSSEURL
 	s.mu.RUnlock()
 
+	var subBrokerSeq uint64
 	if broker != nil {
 		ch, unsub := broker.Subscribe()
+		subBrokerSeq = broker.Seq()
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
@@ -612,11 +729,20 @@ func (s *AppState) Start(parent context.Context) {
 
 	s.lifecycleMu.Unlock()
 
-	// Kick off initial snapshot load.
-	s.RefreshAsync()
+	// Kick off initial snapshot load unless a synchronous Refresh already loaded a snapshot with
+	// no broker events published between Refresh start and Subscribe completion (and no external SSE).
+	s.mu.RLock()
+	snapVer := s.snapshot.Version
+	lastSeq := s.lastRefreshBrokerSeq
+	sameBroker := s.broker == broker
+	s.mu.RUnlock()
+	if !(snapVer > 0 && extSSEURL == "" && (broker == nil || (sameBroker && subBrokerSeq == lastSeq))) {
+		s.RefreshAsync()
+	}
 }
 
-// Close terminates all background loops and bitmap decoders and waits for them to exit.
+// Close terminates all background loops, synchronously flushes any pending debounced UIPrefs,
+// and shuts down bitmap decoders, waiting for them to exit.
 func (s *AppState) Close() {
 	s.lifecycleMu.Lock()
 	if s.closed {
@@ -631,23 +757,75 @@ func (s *AppState) Close() {
 		cancel()
 	}
 	s.wg.Wait()
-	s.mu.RLock()
+
+	s.prefsMu.Lock()
+	s.prefsClosed = true
+	if s.prefsTimer != nil {
+		s.prefsTimer.Stop()
+	}
+	s.prefsMu.Unlock()
+	if err := s.FlushPrefs(); err != nil {
+		s.log().Warn("flush ui prefs on close failed", "error", err)
+	}
+
+	s.mu.Lock()
+	clear(s.refreshListeners)
 	bc := s.bitmapCache
-	s.mu.RUnlock()
+	s.mu.Unlock()
 	if bc != nil {
 		bc.Close()
 	}
 }
 
+func (s *AppState) log() *slog.Logger {
+	s.mu.RLock()
+	l := s.logger
+	s.mu.RUnlock()
+	if l == nil {
+		return slog.Default()
+	}
+	return l
+}
+
 func (s *AppState) refreshLoop(ctx context.Context) {
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-s.refreshCh:
-			if err := s.Refresh(ctx); err != nil && ctx.Err() == nil {
-				s.logger.Warn("native workspace refresh failed", "error", err)
+		}
+
+		// Coalesce rapid bursts (e.g. autosave + broker events or EmptyTrash) into a single Refresh.
+		if timer == nil {
+			timer = time.NewTimer(refreshCoalesceWindow)
+		} else {
+			timer.Reset(refreshCoalesceWindow)
+		}
+	coalesce:
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.refreshCh:
+				// Drain extra signals arriving during the coalescing window.
+			case <-timer.C:
+				break coalesce
 			}
+		}
+		// Drain any signal queued right as the timer elapsed.
+		select {
+		case <-s.refreshCh:
+		default:
+		}
+
+		if err := s.Refresh(ctx); err != nil && ctx.Err() == nil {
+			s.log().Warn("native workspace refresh failed", "error", err)
 		}
 	}
 }
@@ -703,7 +881,7 @@ func (s *AppState) consumeExternalSSEOnce(ctx context.Context, client *http.Clie
 		var ev model.ChangeEvent
 		if json.Unmarshal([]byte(raw), &ev) == nil && ev.Entity != "" {
 			if ev.Entity == "workspace" && ev.Action == "sync" {
-				s.ClearBitmapCache()
+				s.ClearBitmapFailures()
 			}
 			s.notifyChange(ev)
 			s.RefreshAsync()
@@ -746,7 +924,12 @@ func (s *AppState) Refresh(ctx context.Context) error {
 	s.mu.RLock()
 	settingsStore := s.settings
 	noteOps := s.noteOps
+	broker := s.broker
 	s.mu.RUnlock()
+
+	// Capture broker seq BEFORE GetWorkspace so any event published concurrently during startup
+	// between Refresh() and Start()'s broker.Subscribe() forces a catch-up refresh.
+	startBrokerSeq := broker.Seq()
 
 	desktopSettings := config.DefaultDesktopSettings()
 	if settingsStore != nil {
@@ -759,7 +942,12 @@ func (s *AppState) Refresh(ctx context.Context) error {
 		s.snapshot.Version++
 		s.snapshot.Loading = false
 		s.snapshot.LastError = ""
+		if s.broker == broker {
+			s.lastRefreshBrokerSeq = startBrokerSeq
+		}
+		committed := s.snapshot
 		s.mu.Unlock()
+		s.notifyRefresh(committed)
 		s.Invalidate()
 		return nil
 	}
@@ -778,15 +966,7 @@ func (s *AppState) Refresh(ctx context.Context) error {
 		return err
 	}
 
-	allBoards, err := noteOps.ListWhiteboards(ctx, true, true)
-	if err != nil {
-		s.mu.Lock()
-		s.snapshot.Loading = false
-		s.snapshot.LastError = err.Error()
-		s.mu.Unlock()
-		s.Invalidate()
-		return err
-	}
+	allBoards := ws.DeletedWhiteboards
 
 	activeFolders := make([]noteops.FolderInfo, 0, len(ws.Folders))
 	hiddenFolders := make([]noteops.FolderInfo, 0)
@@ -867,10 +1047,17 @@ func (s *AppState) Refresh(ctx context.Context) error {
 	hiddenNotes := make([]noteops.NoteSummary, 0)
 	deletedNotes := make([]noteops.NoteSummary, 0)
 	deletedHiddenNotes := make([]noteops.NoteSummary, 0)
+	var hiddenTagNoteIDs map[string]struct{}
 	for _, n := range ws.Notes {
 		effHidden := n.EffectiveHidden || n.HiddenAt != nil ||
 			(n.FolderID != nil && hiddenFolderSet[strings.TrimSpace(*n.FolderID)]) ||
 			(n.DatabaseID != nil && hiddenDBSet[strings.TrimSpace(*n.DatabaseID)])
+		if n.DeletedAt == nil && effHidden {
+			if hiddenTagNoteIDs == nil {
+				hiddenTagNoteIDs = make(map[string]struct{})
+			}
+			hiddenTagNoteIDs[n.ID] = struct{}{}
+		}
 		if n.DeletedAt != nil {
 			if effHidden {
 				deletedHiddenNotes = append(deletedHiddenNotes, n)
@@ -936,17 +1123,11 @@ func (s *AppState) Refresh(ctx context.Context) error {
 	if templates == nil {
 		templates = []model.Template{}
 	}
-	noteTemplates := []model.Template{}
-	if allNoteTpls, tplErr := noteOps.ListTemplates(ctx, "note"); tplErr == nil {
-		for _, tpl := range allNoteTpls {
-			if tpl.DeletedAt != nil {
-				continue
-			}
-			if tpl.DatabaseID != nil && strings.TrimSpace(*tpl.DatabaseID) != "" {
-				continue
-			}
-			noteTemplates = append(noteTemplates, tpl)
-		}
+	noteTemplates := ws.NoteTemplates
+	if noteTemplates == nil {
+		noteTemplates = []model.Template{}
+	} else if len(noteTemplates) > 1 {
+		noteTemplates = append([]model.Template(nil), noteTemplates...)
 		sort.SliceStable(noteTemplates, func(i, j int) bool {
 			if noteTemplates[i].SortOrder != noteTemplates[j].SortOrder {
 				return noteTemplates[i].SortOrder < noteTemplates[j].SortOrder
@@ -961,13 +1142,9 @@ func (s *AppState) Refresh(ctx context.Context) error {
 	if propVals == nil {
 		propVals = []model.NotePropertyValue{}
 	}
-	tags, tagErr := noteOps.ListTagsWithVisibility(ctx, noteops.VisibilityExcludeHidden)
-	if tagErr != nil || tags == nil {
-		tags = ws.Tags
-	}
-	if tags == nil {
-		tags = []noteops.TagInfo{}
-	}
+	// Derive VisibilityExcludeHidden tag counts directly from the GetWorkspace snapshot,
+	// avoiding a redundant noteOps.ListTagsWithVisibility (full loadWorkspaceMetadata) round-trip.
+	tags := visibleTagsExcludingHidden(ws.Tags, propVals, hiddenTagNoteIDs)
 	allBacklinks := ws.BacklinkCounts
 	if allBacklinks == nil {
 		allBacklinks = map[string]int{}
@@ -1015,9 +1192,14 @@ func (s *AppState) Refresh(ctx context.Context) error {
 		Loading:            false,
 		LastError:          "",
 	}
+	if s.broker == broker {
+		s.lastRefreshBrokerSeq = startBrokerSeq
+	}
 	s.rebuildIndexLocked()
+	committed := s.snapshot
 	s.mu.Unlock()
 
+	s.notifyRefresh(committed)
 	s.Invalidate()
 	return nil
 }
@@ -1040,23 +1222,243 @@ func (s *AppState) Prefs() UIPrefs {
 	return p
 }
 
-// UpdatePrefs applies mutate to UIPrefs, normalizes and atomically persists to <data_dir>/ui_prefs.json,
-// and triggers window invalidation.
+// UpdatePrefs applies mutate to UIPrefs in memory immediately, triggers window invalidation,
+// and schedules an asynchronous debounced atomic write to <data_dir>/ui_prefs.json (~250ms
+// coalesced window, serialized so out-of-order writes can never clobber newer preferences).
+// One-time workspace lifecycle milestones (enabling OnboardingCompleted or DemoSeeded) and
+// updates made after Close() are flushed synchronously for immediate durability.
 func (s *AppState) UpdatePrefs(mutate func(*UIPrefs)) error {
 	if mutate == nil {
 		return nil
 	}
 	s.mu.Lock()
-	next := s.prefs.Clone()
+	prev := s.prefs
+	next := prev.Clone()
 	mutate(&next)
 	next = next.Normalize()
 	s.prefs = next
 	dataDir := s.dataDir
+
+	mustSync := (!prev.OnboardingCompleted && next.OnboardingCompleted) ||
+		(!prev.DemoSeeded && next.DemoSeeded)
+
+	if dataDir != "" {
+		// Store an isolated snapshot so later mutation of slices returned by Prefs() cannot race.
+		snapshot := next.Clone()
+		s.prefsMu.Lock()
+		s.prefsSeq++
+		s.prefsPending = true
+		s.prefsDir = dataDir
+		s.prefsVal = snapshot
+		if s.prefsClosed {
+			mustSync = true
+		} else if !mustSync {
+			if s.prefsTimer == nil {
+				s.prefsTimer = time.AfterFunc(defaultPrefsSaveDebounce, s.flushPrefsBackground)
+			} else {
+				s.prefsTimer.Reset(defaultPrefsSaveDebounce)
+			}
+		}
+		s.prefsMu.Unlock()
+	}
 	s.mu.Unlock()
 
-	err := SaveUIPrefs(dataDir, next)
+	var err error
+	if mustSync && dataDir != "" {
+		err = s.FlushPrefs()
+	}
 	s.Invalidate()
 	return err
+}
+
+// FlushPrefs stops any pending debounced UIPrefs timer and synchronously writes the latest
+// pending UIPrefs snapshot to disk. Disk writes are serialized under prefsWriteMu so
+// out-of-order writes can never clobber newer preferences.
+func (s *AppState) FlushPrefs() error {
+	s.prefsWriteMu.Lock()
+	defer s.prefsWriteMu.Unlock()
+
+	for {
+		s.prefsMu.Lock()
+		if s.prefsTimer != nil {
+			s.prefsTimer.Stop()
+		}
+		if !s.prefsPending || s.prefsSeq <= s.prefsFlushed {
+			s.prefsPending = false
+			s.prefsMu.Unlock()
+			return nil
+		}
+		seq := s.prefsSeq
+		dir := s.prefsDir
+		val := s.prefsVal
+		s.prefsMu.Unlock()
+
+		if err := SaveUIPrefs(dir, val); err != nil {
+			// Retain prefsPending so a subsequent FlushPrefs (e.g. on Close) retries.
+			return err
+		}
+
+		s.prefsMu.Lock()
+		if seq > s.prefsFlushed {
+			s.prefsFlushed = seq
+		}
+		if s.prefsSeq <= s.prefsFlushed {
+			s.prefsPending = false
+			s.prefsMu.Unlock()
+			return nil
+		}
+		s.prefsMu.Unlock()
+	}
+}
+
+func (s *AppState) flushPrefsBackground() {
+	var saveErr error
+	s.prefsWriteMu.Lock()
+	s.prefsMu.Lock()
+	if !s.prefsPending || s.prefsSeq <= s.prefsFlushed {
+		s.prefsPending = false
+		s.prefsMu.Unlock()
+		s.prefsWriteMu.Unlock()
+		return
+	}
+	seq := s.prefsSeq
+	dir := s.prefsDir
+	val := s.prefsVal
+	s.prefsMu.Unlock()
+
+	if err := SaveUIPrefs(dir, val); err != nil {
+		// Retain prefsPending so the next UpdatePrefs/FlushPrefs/Close retries.
+		saveErr = err
+	} else {
+		s.prefsMu.Lock()
+		if seq > s.prefsFlushed {
+			s.prefsFlushed = seq
+		}
+		if s.prefsSeq <= s.prefsFlushed {
+			s.prefsPending = false
+		}
+		s.prefsMu.Unlock()
+	}
+	s.prefsWriteMu.Unlock()
+
+	if saveErr != nil {
+		s.log().Warn("async ui prefs save failed", "error", saveErr)
+		s.notifyPrefsSaveError(saveErr)
+	}
+}
+
+func (s *AppState) flushStaleRebindPrefs(dir string, val UIPrefs, seq uint64) {
+	var saveErr error
+	s.prefsWriteMu.Lock()
+	s.prefsMu.Lock()
+	superseded := s.prefsDir == dir && s.prefsSeq > seq
+	s.prefsMu.Unlock()
+	if !superseded {
+		saveErr = SaveUIPrefs(dir, val)
+	}
+	s.prefsWriteMu.Unlock()
+	if saveErr != nil {
+		s.log().Warn("flush ui prefs before rebind failed", "error", saveErr)
+		s.notifyPrefsSaveError(saveErr)
+	}
+}
+
+func visibleTagsExcludingHidden(allTags []noteops.TagInfo, propVals []model.NotePropertyValue, hiddenNoteIDs map[string]struct{}) []noteops.TagInfo {
+	if len(allTags) == 0 {
+		return []noteops.TagInfo{}
+	}
+	if len(hiddenNoteIDs) == 0 {
+		return allTags
+	}
+	hiddenCounts := make(map[string]int)
+	seenNotes := make(map[string]struct{}, len(hiddenNoteIDs))
+	for _, pv := range propVals {
+		if pv.DeletedAt != nil || pv.PropertyID != model.SysPropTagsID {
+			continue
+		}
+		if _, isHidden := hiddenNoteIDs[pv.NoteID]; !isHidden {
+			continue
+		}
+		if _, seen := seenNotes[pv.NoteID]; seen {
+			continue
+		}
+		seenNotes[pv.NoteID] = struct{}{}
+		for _, id := range extractActiveMultiSelectTagIDs(pv.ValueJSON) {
+			hiddenCounts[id]++
+		}
+		if len(seenNotes) == len(hiddenNoteIDs) {
+			break
+		}
+	}
+	if len(hiddenCounts) == 0 {
+		return allTags
+	}
+	out := make([]noteops.TagInfo, 0, len(allTags))
+	for _, t := range allTags {
+		rem := t.Count - hiddenCounts[t.ID]
+		if rem <= 0 {
+			continue
+		}
+		t.Count = rem
+		out = append(out, t)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		return strings.ToLower(out[i].Label) < strings.ToLower(out[j].Label)
+	})
+	return out
+}
+
+// extractActiveMultiSelectTagIDs mirrors noteops.extractActiveMultiSelectIDs for SysPropTagsID values.
+func extractActiveMultiSelectTagIDs(raw string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		var ids []string
+		if err := json.Unmarshal([]byte(trimmed), &ids); err == nil {
+			out := make([]string, 0, len(ids))
+			seen := make(map[string]struct{}, len(ids))
+			for _, id := range ids {
+				id = strings.TrimSpace(id)
+				if id == "" {
+					continue
+				}
+				if _, dup := seen[id]; dup {
+					continue
+				}
+				seen[id] = struct{}{}
+				out = append(out, id)
+			}
+			return out
+		}
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		var m map[string]struct {
+			Present bool `json:"present"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &m); err == nil {
+			var ids []string
+			for id, entry := range m {
+				if entry.Present && strings.TrimSpace(id) != "" {
+					ids = append(ids, id)
+				}
+			}
+			sort.Strings(ids)
+			return ids
+		}
+	}
+	var single string
+	if err := json.Unmarshal([]byte(trimmed), &single); err == nil {
+		if s := strings.TrimSpace(single); s != "" {
+			return []string{s}
+		}
+		return []string{}
+	}
+	return nil
 }
 
 // RecordRecentNote prepends docID (note or standalone whiteboard) to RecentNoteIDs (max 8)

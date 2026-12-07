@@ -17,15 +17,20 @@ import (
 
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
-	"github.com/Lynrando/Mote/internal/ui/editor"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/tiptap"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/editor"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 // --- Multi-Collection Pure-Value UI State (Zero Cross-Frame ui.Element References) ---
+
+type cellRectKey struct {
+	rowID  string
+	propID string
+}
 
 type collectionPropDraftOption struct {
 	ID    string `json:"id"`
@@ -154,13 +159,23 @@ type collectionViewState struct {
 	embedBlockOrder      []string
 
 	// Table cell Tab / Shift+Tab navigation context & measured cell rects
-	cellRects          map[string]ui.Rect
+	cellRects          map[cellRectKey]ui.Rect
 	tableStepDBID      string
 	tableStepRowIDs    []string
 	tableStepPropIDs   []string
 	tableStepPropMap   map[string]model.PropertyDefinition
 	tableStepValMap    map[string]map[string]model.NotePropertyValue
 	tableStepRowTitles map[string]string
+	stepCacheVer       uint64
+	stepCacheHidden    bool
+	stepCacheDBID      string
+	stepCacheViewID    string
+	stepCacheRowLen    int
+	stepCacheVisLen    int
+	stepCacheShowTags  bool
+	stepCacheFilterRaw string
+	stepCacheSortRaw   string
+	stepCacheVisRaw    string
 
 	// Side-Peek Drawer & Mote Record Layout / Property Visibility state
 	peekNoteID            string
@@ -263,18 +278,81 @@ type collectionViewState struct {
 	tplPatCaretRune     int
 
 	// Snapshot-keyed caches eliminating per-frame workspace-wide map/filter/sort allocations.
-	cachedPropValVer uint64
-	cachedPropValMap map[string]map[string]model.NotePropertyValue
-	cachedRowsVer    uint64
-	cachedViewRows   map[string][]noteops.NoteSummary
-	lastPrunedSelVer uint64
-	viewScroll       ui.ScrollState
-	viewViewportH    float32
+	cachedRowsVer     uint64
+	cachedRowsHidden  bool
+	cachedViewRows    map[string][]noteops.NoteSummary
+	lastPrunedSelVer  uint64
+	viewScroll        ui.ScrollState
+	viewViewportH     float32
+	boardColScroll    map[string]*ui.ScrollState
+	boardCardHeights  map[string]float32
+	galleryRowHeights map[string]float32
+	embedExpandedRows map[string]bool
 }
 
 type boardCardDragPayload struct {
 	NoteID string
 	DBID   string
+}
+
+const maxVirtHeightCacheEntries = 2048
+
+func recordVirtHeight(cache *map[string]float32, key string, h float32) {
+	if *cache == nil {
+		*cache = make(map[string]float32)
+	} else if len(*cache) >= maxVirtHeightCacheEntries {
+		if _, exists := (*cache)[key]; !exists {
+			clear(*cache)
+		}
+	}
+	(*cache)[key] = h
+}
+
+// computePrefixSumWindow computes the [first, last) window and exact top/bottom spacer
+// heights for a vertical virtualized list of variable-height items separated by gap,
+// where items[first:last] are rendered inside a Column with Gap(gap).
+func computePrefixSumWindow(count int, scrollY, viewH, gap float32, overscan int, heightAt func(int) float32) (first, last int, topH, botH float32) {
+	if count <= 0 {
+		return 0, 0, 0, 0
+	}
+	if scrollY < 0 {
+		scrollY = 0
+	}
+	viewBot := scrollY + viewH
+	visFirst, visLast := 0, count
+	foundStart := false
+	var y float32
+	for i := 0; i < count; i++ {
+		stride := heightAt(i)
+		if i < count-1 {
+			stride += gap
+		}
+		if !foundStart && y+stride >= scrollY {
+			visFirst = i
+			foundStart = true
+		}
+		if foundStart && y > viewBot {
+			visLast = i
+			break
+		}
+		y += stride
+	}
+	if !foundStart {
+		visFirst = count - 1
+		visLast = count
+	}
+	first = max(0, visFirst-overscan)
+	last = min(count, visLast+overscan)
+	if first > last {
+		first = last
+	}
+	for i := 0; i < first; i++ {
+		topH += heightAt(i) + gap
+	}
+	for i := last; i < count; i++ {
+		botH += heightAt(i) + gap
+	}
+	return first, last, topH, botH
 }
 
 func (a *App) colState() *collectionViewState {
@@ -286,12 +364,16 @@ func (a *App) colState() *collectionViewState {
 		initDetails = a.st.Prefs().CollectionDetailsOpen
 	}
 	st := &collectionViewState{
-		selectedRows:     make(map[string]bool),
-		embedActiveViews: make(map[string]string),
-		lastTableRect:    make(map[string]ui.Rect),
-		filterDrafts:     make(map[string]string),
-		cellRects:        make(map[string]ui.Rect),
-		rightDetailsOpen: initDetails,
+		selectedRows:      make(map[string]bool),
+		embedActiveViews:  make(map[string]string),
+		lastTableRect:     make(map[string]ui.Rect),
+		filterDrafts:      make(map[string]string),
+		cellRects:         make(map[cellRectKey]ui.Rect),
+		boardColScroll:    make(map[string]*ui.ScrollState),
+		boardCardHeights:  make(map[string]float32),
+		galleryRowHeights: make(map[string]float32),
+		embedExpandedRows: make(map[string]bool),
+		rightDetailsOpen:  initDetails,
 	}
 	a.colUI = st
 	return st
@@ -1774,16 +1856,7 @@ func buildPropValueMap(snap state.WorkspaceSnapshot) map[string]map[string]model
 }
 
 func (a *App) cachedPropValueMap(snap state.WorkspaceSnapshot) map[string]map[string]model.NotePropertyValue {
-	cs := a.colState()
-	if snap.Version > 0 && cs.cachedPropValMap != nil && cs.cachedPropValVer == snap.Version {
-		return cs.cachedPropValMap
-	}
-	m := buildPropValueMap(snap)
-	if snap.Version > 0 {
-		cs.cachedPropValVer = snap.Version
-		cs.cachedPropValMap = m
-	}
-	return m
+	return a.workspaceIdx(snap).getPropValueMap(snap)
 }
 
 func (a *App) cachedViewSortedRows(
@@ -1799,14 +1872,18 @@ func (a *App) cachedViewSortedRows(
 	cs := a.colState()
 	cacheKey := dbID + "|" + activeView.ID + "|" + activeView.FilterJSON + "|" + activeView.SortJSON
 	if snap.Version > 0 {
-		if cs.cachedRowsVer != snap.Version {
+		if cs.cachedRowsVer != snap.Version || cs.cachedRowsHidden != snap.IncludesHidden {
 			cs.cachedRowsVer = snap.Version
+			cs.cachedRowsHidden = snap.IncludesHidden
 			cs.cachedViewRows = make(map[string][]noteops.NoteSummary, 4)
 		} else if cached, ok := cs.cachedViewRows[cacheKey]; ok {
 			return cached
 		}
 	}
-	rows := sortCollectionRows(filterCollectionRows(allRows, props, valMap, filterCfg), props, valMap, sortRules)
+	idx := a.workspaceIdx(snap)
+	idx.ensureCollectionIndex(snap)
+	filtered := filterCollectionRowsIndexed(allRows, props, valMap, filterCfg, idx)
+	rows := sortCollectionRowsIndexed(filtered, props, valMap, sortRules, idx)
 	if snap.Version > 0 {
 		if cs.cachedViewRows == nil {
 			cs.cachedViewRows = make(map[string][]noteops.NoteSummary, 4)
@@ -2154,14 +2231,29 @@ func selectOptionMatchesFilter(opts []collectionPropDraftOption, cellRaw, wantRa
 	return false
 }
 
-func evalCollectionFilterRule(
+type preparedFilterRule struct {
+	propID      string
+	op          string
+	want        string
+	wantLower   string
+	wantDateKey string
+	wantTag     string
+	wantNum     float64
+	wantNumOK   bool
+	hasProp     bool
+	prop        model.PropertyDefinition
+	opts        []collectionPropDraftOption
+}
+
+func evalPreparedFilterRule(
 	row noteops.NoteSummary,
-	propByID map[string]model.PropertyDefinition,
 	rowVals map[string]model.NotePropertyValue,
-	rule viewFilterRule,
+	rowDec map[string]decodedCellVal,
+	useDecoded bool,
+	pr *preparedFilterRule,
 ) bool {
-	op := strings.TrimSpace(rule.Op)
-	want := strings.TrimSpace(rule.Value)
+	op := pr.op
+	want := pr.want
 
 	evalText := func(raw string) bool {
 		trimmed := strings.TrimSpace(raw)
@@ -2172,7 +2264,7 @@ func evalCollectionFilterRule(
 			return trimmed != ""
 		}
 		vl := strings.ToLower(trimmed)
-		wl := strings.ToLower(want)
+		wl := pr.wantLower
 		switch op {
 		case "contains":
 			return strings.Contains(vl, wl)
@@ -2196,8 +2288,7 @@ func evalCollectionFilterRule(
 		case "is_not_empty":
 			return dateKey != ""
 		}
-		wantKey := normalizeFilterDateKey(want)
-		if wantKey == "" {
+		if pr.wantDateKey == "" {
 			return true
 		}
 		if dateKey == "" {
@@ -2205,17 +2296,17 @@ func evalCollectionFilterRule(
 		}
 		switch op {
 		case "is", "eq":
-			return dateKey == wantKey
+			return dateKey == pr.wantDateKey
 		case "before", "lt":
-			return dateKey < wantKey
+			return dateKey < pr.wantDateKey
 		case "after", "gt":
-			return dateKey > wantKey
+			return dateKey > pr.wantDateKey
 		default:
 			return true
 		}
 	}
 
-	switch rule.PropID {
+	switch pr.propID {
 	case viewSysPropTitle:
 		return evalText(row.Title)
 	case viewSysPropTags:
@@ -2225,13 +2316,12 @@ func evalCollectionFilterRule(
 		case "is_not_empty":
 			return len(row.Tags) > 0
 		}
-		wantTag := strings.TrimSpace(strings.TrimLeft(want, "#"))
-		if wantTag == "" {
+		if pr.wantTag == "" {
 			return true
 		}
 		hasTag := false
 		for _, t := range row.Tags {
-			if strings.EqualFold(strings.TrimSpace(strings.TrimLeft(t, "#")), wantTag) {
+			if strings.EqualFold(strings.TrimSpace(strings.TrimLeft(t, "#")), pr.wantTag) {
 				hasTag = true
 				break
 			}
@@ -2246,11 +2336,10 @@ func evalCollectionFilterRule(
 		return evalDate(formatDayKey(row.UpdatedAt))
 	}
 
-	prop, ok := propByID[rule.PropID]
-	if !ok {
+	if !pr.hasProp {
 		return true
 	}
-	pv := rowVals[prop.ID]
+	prop := pr.prop
 
 	switch prop.Type {
 	case "created_time":
@@ -2258,10 +2347,20 @@ func evalCollectionFilterRule(
 	case "updated_time":
 		return evalDate(formatDayKey(row.UpdatedAt))
 	case "date":
-		txt, _ := decodeCellRawValue("date", pv.ValueJSON)
+		var txt string
+		if useDecoded {
+			txt = rowDec[prop.ID].Text
+		} else {
+			txt, _ = decodeCellRawValue("date", rowVals[prop.ID].ValueJSON)
+		}
 		return evalDate(normalizeFilterDateKey(txt))
 	case "checkbox":
-		_, b := decodeCellRawValue("checkbox", pv.ValueJSON)
+		var b bool
+		if useDecoded {
+			b = rowDec[prop.ID].Bool
+		} else {
+			_, b = decodeCellRawValue("checkbox", rowVals[prop.ID].ValueJSON)
+		}
 		switch op {
 		case "checked":
 			return b
@@ -2273,7 +2372,12 @@ func evalCollectionFilterRule(
 			return true
 		}
 	case "select", "status":
-		txt, _ := decodeCellRawValue(prop.Type, pv.ValueJSON)
+		var txt string
+		if useDecoded {
+			txt = rowDec[prop.ID].Text
+		} else {
+			txt, _ = decodeCellRawValue(prop.Type, rowVals[prop.ID].ValueJSON)
+		}
 		trimmed := strings.TrimSpace(txt)
 		switch op {
 		case "is_empty":
@@ -2281,24 +2385,27 @@ func evalCollectionFilterRule(
 		case "is_not_empty":
 			return trimmed != ""
 		}
-		opts := parsePropertyOptionsOrdered(prop.ConfigJSON)
-		matched := selectOptionMatchesFilter(opts, trimmed, want)
+		matched := selectOptionMatchesFilter(pr.opts, trimmed, want)
 		if op == "is_not" || op == "neq" {
 			return !matched
 		}
 		return matched
 	case "multi_select":
-		ids := decodeMultiSelectIDs(pv.ValueJSON)
+		var ids []string
+		if useDecoded {
+			ids = rowDec[prop.ID].MultiIDs
+		} else {
+			ids = decodeMultiSelectIDs(rowVals[prop.ID].ValueJSON)
+		}
 		switch op {
 		case "is_empty":
 			return len(ids) == 0
 		case "is_not_empty":
 			return len(ids) > 0
 		}
-		opts := parsePropertyOptionsOrdered(prop.ConfigJSON)
 		hasOpt := false
 		for _, id := range ids {
-			if selectOptionMatchesFilter(opts, id, want) {
+			if selectOptionMatchesFilter(pr.opts, id, want) {
 				hasOpt = true
 				break
 			}
@@ -2308,7 +2415,12 @@ func evalCollectionFilterRule(
 		}
 		return hasOpt
 	case "number":
-		txt, _ := decodeCellRawValue("number", pv.ValueJSON)
+		var txt string
+		if useDecoded {
+			txt = rowDec[prop.ID].Text
+		} else {
+			txt, _ = decodeCellRawValue("number", rowVals[prop.ID].ValueJSON)
+		}
 		trimmed := strings.TrimSpace(txt)
 		switch op {
 		case "is_empty":
@@ -2316,8 +2428,7 @@ func evalCollectionFilterRule(
 		case "is_not_empty":
 			return trimmed != ""
 		}
-		wantNum, errWant := strconv.ParseFloat(want, 64)
-		if errWant != nil {
+		if !pr.wantNumOK {
 			return true
 		}
 		gotNum, errGot := strconv.ParseFloat(trimmed, 64)
@@ -2326,23 +2437,28 @@ func evalCollectionFilterRule(
 		}
 		switch op {
 		case "eq", "is":
-			return gotNum == wantNum
+			return gotNum == pr.wantNum
 		case "neq", "is_not":
-			return gotNum != wantNum
+			return gotNum != pr.wantNum
 		case "gt":
-			return gotNum > wantNum
+			return gotNum > pr.wantNum
 		case "lt":
-			return gotNum < wantNum
+			return gotNum < pr.wantNum
 		case "gte":
-			return gotNum >= wantNum
+			return gotNum >= pr.wantNum
 		case "lte":
-			return gotNum <= wantNum
+			return gotNum <= pr.wantNum
 		default:
 			return true
 		}
 	default:
 		// text, url, email, phone
-		txt, _ := decodeCellRawValue(prop.Type, pv.ValueJSON)
+		var txt string
+		if useDecoded {
+			txt = rowDec[prop.ID].Text
+		} else {
+			txt, _ = decodeCellRawValue(prop.Type, rowVals[prop.ID].ValueJSON)
+		}
 		return evalText(txt)
 	}
 }
@@ -2353,26 +2469,85 @@ func filterCollectionRows(
 	valMap map[string]map[string]model.NotePropertyValue,
 	cfg viewFilterConfig,
 ) []noteops.NoteSummary {
-	var effective []viewFilterRule
-	for _, r := range cfg.Rules {
-		if isFilterRuleEffective(r) {
-			effective = append(effective, r)
-		}
-	}
-	if len(effective) == 0 {
+	return filterCollectionRowsIndexed(rows, props, valMap, cfg, nil)
+}
+
+func filterCollectionRowsIndexed(
+	rows []noteops.NoteSummary,
+	props []model.PropertyDefinition,
+	valMap map[string]map[string]model.NotePropertyValue,
+	cfg viewFilterConfig,
+	idx *workspaceIndex,
+) []noteops.NoteSummary {
+	if len(cfg.Rules) == 0 {
 		return rows
 	}
 	propByID := make(map[string]model.PropertyDefinition, len(props))
 	for _, p := range props {
 		propByID[p.ID] = p
 	}
+	useDecoded := idx != nil && idx.colReady
+	var parsedOptsCache map[string][]collectionPropDraftOption
+	prepared := make([]preparedFilterRule, 0, len(cfg.Rules))
+	for _, r := range cfg.Rules {
+		if !isFilterRuleEffective(r) {
+			continue
+		}
+		op := strings.TrimSpace(r.Op)
+		want := strings.TrimSpace(r.Value)
+		pr := preparedFilterRule{
+			propID:      r.PropID,
+			op:          op,
+			want:        want,
+			wantLower:   strings.ToLower(want),
+			wantDateKey: normalizeFilterDateKey(want),
+			wantTag:     strings.TrimSpace(strings.TrimLeft(want, "#")),
+		}
+		if p, ok := propByID[r.PropID]; ok {
+			pr.hasProp = true
+			pr.prop = p
+			if p.Type == "number" && op != "is_empty" && op != "is_not_empty" {
+				if num, err := strconv.ParseFloat(want, 64); err == nil {
+					pr.wantNum = num
+					pr.wantNumOK = true
+				}
+			} else if isOptionBasedPropType(p.Type) && op != "is_empty" && op != "is_not_empty" {
+				if useDecoded {
+					if meta, okm := idx.propMeta[p.ID]; okm {
+						pr.opts = meta.Options
+					}
+				}
+				if pr.opts == nil {
+					if parsedOptsCache == nil {
+						parsedOptsCache = make(map[string][]collectionPropDraftOption, 4)
+					}
+					opts, cached := parsedOptsCache[p.ID]
+					if !cached {
+						opts = parsePropertyOptionsOrdered(p.ConfigJSON)
+						parsedOptsCache[p.ID] = opts
+					}
+					pr.opts = opts
+				}
+			}
+		}
+		prepared = append(prepared, pr)
+	}
+	if len(prepared) == 0 {
+		return rows
+	}
 	isOR := strings.ToLower(strings.TrimSpace(cfg.MatchMode)) == "or"
 	out := make([]noteops.NoteSummary, 0, len(rows))
 	for _, row := range rows {
-		rowVals := valMap[row.ID]
+		var rowVals map[string]model.NotePropertyValue
+		var rowDec map[string]decodedCellVal
+		if useDecoded {
+			rowDec = idx.decodedCells[row.ID]
+		} else {
+			rowVals = valMap[row.ID]
+		}
 		matched := !isOR
-		for _, rule := range effective {
-			ok := evalCollectionFilterRule(row, propByID, rowVals, rule)
+		for i := range prepared {
+			ok := evalPreparedFilterRule(row, rowVals, rowDec, useDecoded, &prepared[i])
 			if isOR {
 				if ok {
 					matched = true
@@ -2390,14 +2565,58 @@ func filterCollectionRows(
 	return out
 }
 
+type colSortKeyKind uint8
+
+const (
+	colSortNone colSortKeyKind = iota
+	colSortTitle
+	colSortStrEmptyLast
+	colSortInt
+	colSortBool
+	colSortNumEmptyLast
+)
+
+type colSortKey struct {
+	empty bool
+	str   string
+	raw   string
+	i64   int64
+	f64   float64
+	f64OK bool
+	b     bool
+}
+
+type preparedSortRule struct {
+	propID  string
+	desc    bool
+	kind    colSortKeyKind
+	prop    model.PropertyDefinition
+	hasMeta bool
+	meta    parsedPropMeta
+	opts    []collectionPropDraftOption
+}
+
 func sortCollectionRows(
 	rows []noteops.NoteSummary,
 	props []model.PropertyDefinition,
 	valMap map[string]map[string]model.NotePropertyValue,
 	sortRules []viewSortRule,
 ) []noteops.NoteSummary {
-	out := append([]noteops.NoteSummary(nil), rows...)
+	return sortCollectionRowsIndexed(rows, props, valMap, sortRules, nil)
+}
+
+func sortCollectionRowsIndexed(
+	rows []noteops.NoteSummary,
+	props []model.PropertyDefinition,
+	valMap map[string]map[string]model.NotePropertyValue,
+	sortRules []viewSortRule,
+	idx *workspaceIndex,
+) []noteops.NoteSummary {
+	if len(rows) <= 1 {
+		return append([]noteops.NoteSummary(nil), rows...)
+	}
 	if len(sortRules) == 0 {
+		out := append([]noteops.NoteSummary(nil), rows...)
 		sort.SliceStable(out, func(i, j int) bool {
 			if out[i].CreatedAt != out[j].CreatedAt {
 				return out[i].CreatedAt < out[j].CreatedAt
@@ -2408,164 +2627,272 @@ func sortCollectionRows(
 	}
 
 	propByID := make(map[string]model.PropertyDefinition, len(props))
-	optsByID := make(map[string][]collectionPropDraftOption, len(props))
 	for _, p := range props {
 		propByID[p.ID] = p
-		if isOptionBasedPropType(p.Type) {
-			optsByID[p.ID] = parsePropertyOptionsOrdered(p.ConfigJSON)
-		}
 	}
+	useDecoded := idx != nil && idx.colReady
+	var fallbackOpts map[string][]collectionPropDraftOption
 
-	compareInt64 := func(a, b int64) int {
-		if a < b {
-			return -1
+	ruleCount := len(sortRules)
+	prepRules := make([]preparedSortRule, ruleCount)
+	for ri, sr := range sortRules {
+		pr := preparedSortRule{
+			propID: sr.PropID,
+			desc:   sr.Dir == "desc",
 		}
-		if a > b {
-			return 1
-		}
-		return 0
-	}
-
-	compareByRule := func(a, b noteops.NoteSummary, sr viewSortRule) (cmp int, emptyHandled bool, lessWhenEmpty bool) {
 		switch sr.PropID {
 		case viewSysPropTitle:
-			ta := strings.ToLower(strings.TrimSpace(a.Title))
-			tb := strings.ToLower(strings.TrimSpace(b.Title))
-			if ta != tb {
-				return strings.Compare(ta, tb), false, false
-			}
-			return strings.Compare(a.Title, b.Title), false, false
+			pr.kind = colSortTitle
 		case viewSysPropTags:
-			aEmpty := len(a.Tags) == 0
-			bEmpty := len(b.Tags) == 0
-			if aEmpty != bEmpty {
-				return 0, true, !aEmpty
-			}
-			if aEmpty && bEmpty {
-				return 0, false, false
-			}
-			ta := strings.ToLower(strings.Join(a.Tags, ","))
-			tb := strings.ToLower(strings.Join(b.Tags, ","))
-			return strings.Compare(ta, tb), false, false
-		case viewSysPropCreated:
-			return compareInt64(a.CreatedAt, b.CreatedAt), false, false
-		case viewSysPropEdited:
-			return compareInt64(a.UpdatedAt, b.UpdatedAt), false, false
-		}
-
-		prop, ok := propByID[sr.PropID]
-		if !ok {
-			return 0, false, false
-		}
-		pva := valMap[a.ID][prop.ID]
-		pvb := valMap[b.ID][prop.ID]
-
-		switch prop.Type {
-		case "created_time":
-			return compareInt64(a.CreatedAt, b.CreatedAt), false, false
-		case "updated_time":
-			return compareInt64(a.UpdatedAt, b.UpdatedAt), false, false
-		case "checkbox":
-			_, ba := decodeCellRawValue("checkbox", pva.ValueJSON)
-			_, bb := decodeCellRawValue("checkbox", pvb.ValueJSON)
-			if ba == bb {
-				return 0, false, false
-			}
-			if !ba && bb {
-				return -1, false, false
-			}
-			return 1, false, false
-		case "number":
-			ta, _ := decodeCellRawValue("number", pva.ValueJSON)
-			tb, _ := decodeCellRawValue("number", pvb.ValueJSON)
-			ta = strings.TrimSpace(ta)
-			tb = strings.TrimSpace(tb)
-			if (ta == "") != (tb == "") {
-				return 0, true, ta != ""
-			}
-			if ta == "" && tb == "" {
-				return 0, false, false
-			}
-			fa, errA := strconv.ParseFloat(ta, 64)
-			fb, errB := strconv.ParseFloat(tb, 64)
-			if errA == nil && errB == nil {
-				if fa < fb {
-					return -1, false, false
-				}
-				if fa > fb {
-					return 1, false, false
-				}
-				return 0, false, false
-			}
-			return strings.Compare(ta, tb), false, false
-		case "date":
-			da, _ := decodeCellRawValue("date", pva.ValueJSON)
-			dbv, _ := decodeCellRawValue("date", pvb.ValueJSON)
-			da = normalizeFilterDateKey(da)
-			dbv = normalizeFilterDateKey(dbv)
-			if (da == "") != (dbv == "") {
-				return 0, true, da != ""
-			}
-			return strings.Compare(da, dbv), false, false
-		case "select", "status":
-			ta, _ := decodeCellRawValue(prop.Type, pva.ValueJSON)
-			tb, _ := decodeCellRawValue(prop.Type, pvb.ValueJSON)
-			la, _ := resolveSelectOptionDisplay(optsByID[prop.ID], ta)
-			lb, _ := resolveSelectOptionDisplay(optsByID[prop.ID], tb)
-			if (la == "") != (lb == "") {
-				return 0, true, la != ""
-			}
-			return strings.Compare(strings.ToLower(la), strings.ToLower(lb)), false, false
-		case "multi_select":
-			idsA := decodeMultiSelectIDs(pva.ValueJSON)
-			idsB := decodeMultiSelectIDs(pvb.ValueJSON)
-			if (len(idsA) == 0) != (len(idsB) == 0) {
-				return 0, true, len(idsA) > 0
-			}
-			opts := optsByID[prop.ID]
-			var lblsA, lblsB []string
-			for _, id := range idsA {
-				if l, _ := resolveSelectOptionDisplay(opts, id); l != "" {
-					lblsA = append(lblsA, strings.ToLower(l))
-				}
-			}
-			for _, id := range idsB {
-				if l, _ := resolveSelectOptionDisplay(opts, id); l != "" {
-					lblsB = append(lblsB, strings.ToLower(l))
-				}
-			}
-			return strings.Compare(strings.Join(lblsA, ","), strings.Join(lblsB, ",")), false, false
+			pr.kind = colSortStrEmptyLast
+		case viewSysPropCreated, viewSysPropEdited:
+			pr.kind = colSortInt
 		default:
-			ta, _ := decodeCellRawValue(prop.Type, pva.ValueJSON)
-			tb, _ := decodeCellRawValue(prop.Type, pvb.ValueJSON)
-			ta = strings.TrimSpace(ta)
-			tb = strings.TrimSpace(tb)
-			if (ta == "") != (tb == "") {
-				return 0, true, ta != ""
+			if p, ok := propByID[sr.PropID]; ok {
+				pr.prop = p
+				switch p.Type {
+				case "created_time", "updated_time":
+					pr.kind = colSortInt
+				case "checkbox":
+					pr.kind = colSortBool
+				case "number":
+					pr.kind = colSortNumEmptyLast
+				case "select", "status", "multi_select":
+					pr.kind = colSortStrEmptyLast
+					if useDecoded {
+						pr.meta, pr.hasMeta = idx.propMeta[p.ID]
+					}
+					if !pr.hasMeta {
+						if fallbackOpts == nil {
+							fallbackOpts = make(map[string][]collectionPropDraftOption, 4)
+						}
+						opts, ok2 := fallbackOpts[p.ID]
+						if !ok2 {
+							opts = parsePropertyOptionsOrdered(p.ConfigJSON)
+							fallbackOpts[p.ID] = opts
+						}
+						pr.opts = opts
+					}
+				default:
+					pr.kind = colSortStrEmptyLast
+				}
 			}
-			return strings.Compare(strings.ToLower(ta), strings.ToLower(tb)), false, false
+		}
+		prepRules[ri] = pr
+	}
+
+	// Schwartzian transform: decode and normalize sort keys ONCE per row before sorting.
+	keys := make([]colSortKey, len(rows)*ruleCount)
+	var msLbls []string
+	for rowIdx, row := range rows {
+		var rowDec map[string]decodedCellVal
+		var rowVals map[string]model.NotePropertyValue
+		if useDecoded {
+			rowDec = idx.decodedCells[row.ID]
+		} else {
+			rowVals = valMap[row.ID]
+		}
+		base := rowIdx * ruleCount
+		for ri := range prepRules {
+			pr := &prepRules[ri]
+			var k colSortKey
+			switch pr.propID {
+			case viewSysPropTitle:
+				k.str = strings.ToLower(strings.TrimSpace(row.Title))
+				k.raw = row.Title
+			case viewSysPropTags:
+				if len(row.Tags) == 0 {
+					k.empty = true
+				} else {
+					k.str = strings.ToLower(strings.Join(row.Tags, ","))
+				}
+			case viewSysPropCreated:
+				k.i64 = row.CreatedAt
+			case viewSysPropEdited:
+				k.i64 = row.UpdatedAt
+			default:
+				if pr.kind == colSortNone {
+					break
+				}
+				p := pr.prop
+				switch p.Type {
+				case "created_time":
+					k.i64 = row.CreatedAt
+				case "updated_time":
+					k.i64 = row.UpdatedAt
+				case "checkbox":
+					if useDecoded {
+						k.b = rowDec[p.ID].Bool
+					} else {
+						_, k.b = decodeCellRawValue("checkbox", rowVals[p.ID].ValueJSON)
+					}
+				case "number":
+					var txt string
+					if useDecoded {
+						txt = rowDec[p.ID].Text
+					} else {
+						txt, _ = decodeCellRawValue("number", rowVals[p.ID].ValueJSON)
+					}
+					txt = strings.TrimSpace(txt)
+					if txt == "" {
+						k.empty = true
+					} else {
+						k.raw = txt
+						if f, err := strconv.ParseFloat(txt, 64); err == nil {
+							k.f64 = f
+							k.f64OK = true
+						}
+					}
+				case "date":
+					var txt string
+					if useDecoded {
+						txt = rowDec[p.ID].Text
+					} else {
+						txt, _ = decodeCellRawValue("date", rowVals[p.ID].ValueJSON)
+					}
+					d := normalizeFilterDateKey(txt)
+					if d == "" {
+						k.empty = true
+					} else {
+						k.str = d
+					}
+				case "select", "status":
+					var txt string
+					if useDecoded {
+						txt = rowDec[p.ID].Text
+					} else {
+						txt, _ = decodeCellRawValue(p.Type, rowVals[p.ID].ValueJSON)
+					}
+					var lbl string
+					if pr.hasMeta {
+						lbl, _ = pr.meta.resolveDisplay(txt)
+					} else {
+						lbl, _ = resolveSelectOptionDisplay(pr.opts, txt)
+					}
+					if lbl == "" {
+						k.empty = true
+					} else {
+						k.str = strings.ToLower(lbl)
+					}
+				case "multi_select":
+					var ids []string
+					if useDecoded {
+						ids = rowDec[p.ID].MultiIDs
+					} else {
+						ids = decodeMultiSelectIDs(rowVals[p.ID].ValueJSON)
+					}
+					if len(ids) == 0 {
+						k.empty = true
+					} else {
+						msLbls = msLbls[:0]
+						for _, id := range ids {
+							var l string
+							if pr.hasMeta {
+								l, _ = pr.meta.resolveDisplay(id)
+							} else {
+								l, _ = resolveSelectOptionDisplay(pr.opts, id)
+							}
+							if l != "" {
+								msLbls = append(msLbls, strings.ToLower(l))
+							}
+						}
+						k.str = strings.Join(msLbls, ",")
+					}
+				default:
+					var txt string
+					if useDecoded {
+						txt = rowDec[p.ID].Text
+					} else {
+						txt, _ = decodeCellRawValue(p.Type, rowVals[p.ID].ValueJSON)
+					}
+					txt = strings.TrimSpace(txt)
+					if txt == "" {
+						k.empty = true
+					} else {
+						k.str = strings.ToLower(txt)
+					}
+				}
+			}
+			keys[base+ri] = k
 		}
 	}
 
-	sort.SliceStable(out, func(i, j int) bool {
-		a, b := out[i], out[j]
-		for _, sr := range sortRules {
-			cmp, emptyHandled, lessWhenEmpty := compareByRule(a, b, sr)
-			if emptyHandled {
-				return lessWhenEmpty
+	order := make([]int, len(rows))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(i, j int) bool {
+		ia, ib := order[i], order[j]
+		baseA, baseB := ia*ruleCount, ib*ruleCount
+		for ri := range prepRules {
+			pr := &prepRules[ri]
+			if pr.kind == colSortNone {
+				continue
+			}
+			ka, kb := &keys[baseA+ri], &keys[baseB+ri]
+			var cmp int
+			switch pr.kind {
+			case colSortTitle:
+				if ka.str != kb.str {
+					cmp = strings.Compare(ka.str, kb.str)
+				} else {
+					cmp = strings.Compare(ka.raw, kb.raw)
+				}
+			case colSortStrEmptyLast:
+				if ka.empty != kb.empty {
+					return !ka.empty
+				}
+				if !ka.empty {
+					cmp = strings.Compare(ka.str, kb.str)
+				}
+			case colSortInt:
+				if ka.i64 < kb.i64 {
+					cmp = -1
+				} else if ka.i64 > kb.i64 {
+					cmp = 1
+				}
+			case colSortBool:
+				if ka.b != kb.b {
+					if !ka.b {
+						cmp = -1
+					} else {
+						cmp = 1
+					}
+				}
+			case colSortNumEmptyLast:
+				if ka.empty != kb.empty {
+					return !ka.empty
+				}
+				if !ka.empty {
+					if ka.f64OK && kb.f64OK {
+						if ka.f64 < kb.f64 {
+							cmp = -1
+						} else if ka.f64 > kb.f64 {
+							cmp = 1
+						}
+					} else {
+						cmp = strings.Compare(ka.raw, kb.raw)
+					}
+				}
 			}
 			if cmp != 0 {
-				if sr.Dir == "desc" {
+				if pr.desc {
 					return cmp > 0
 				}
 				return cmp < 0
 			}
 		}
-		if a.CreatedAt != b.CreatedAt {
-			return a.CreatedAt < b.CreatedAt
+		ra, rb := &rows[ia], &rows[ib]
+		if ra.CreatedAt != rb.CreatedAt {
+			return ra.CreatedAt < rb.CreatedAt
 		}
-		return a.ID < b.ID
+		return ra.ID < rb.ID
 	})
+
+	out := make([]noteops.NoteSummary, len(rows))
+	for i, src := range order {
+		out[i] = rows[src]
+	}
 	return out
 }
 
@@ -2668,11 +2995,11 @@ func (a *App) renderCollectionView(
 
 	idx := a.workspaceIdx(snap)
 	idx.ensureCollectionIndex(snap)
-	sysProps := db.ParseSystemProps()
+	sysProps := idx.dbSystemProps(db)
 	props := idx.propsByDB[db.ID]
 	views := idx.viewsByDB[db.ID]
 	allRows := idx.rowsByDB[db.ID]
-	valMap := a.cachedPropValueMap(snap)
+	valMap := idx.getPropValueMap(snap)
 
 	// Resolve active view (always has at least 1 default Table view).
 	var activeView model.View
@@ -2689,8 +3016,8 @@ func (a *App) renderCollectionView(
 		activeView = model.View{ID: "default-table", Name: "Table", ViewType: "table"}
 	}
 
-	filterCfg := parseViewFilterConfig(activeView.FilterJSON)
-	sortRules := parseViewSortRules(activeView.SortJSON)
+	filterCfg := idx.viewFilterConfig(activeView)
+	sortRules := idx.viewSortRules(activeView)
 	rows := a.cachedViewSortedRows(snap, db.ID, activeView, allRows, props, valMap, filterCfg, sortRules)
 
 	// Prune stale selections only when snapshot version advances.
@@ -2708,7 +3035,8 @@ func (a *App) renderCollectionView(
 	}
 
 	// Resolve per-view visible custom properties & system columns from activeView.VisiblePropsJSON.
-	visibleProps, _, showTags, showEdited, showCreated := parseViewVisibleState(activeView, sysProps, props)
+	visState := idx.viewVisibleState(activeView, sysProps, props)
+	visibleProps, showTags, showEdited, showCreated := visState.visibleProps, visState.showTags, visState.showEdited, visState.showCreated
 
 	ui.Box(c).Key("mote-collection-root-" + db.ID).Fill().Children(func() {
 		// Primary Collection surface
@@ -2743,21 +3071,21 @@ func (a *App) renderCollectionView(
 					Padding(0, 28, bottomPad, 28).
 					Transition(design.WithMotion(c, design.TransitionRouteFade())).
 					Children(func() {
-					switch activeView.ViewType {
-					case "board":
-						a.renderCollectionBoardPlaceholderOrView(c, snap, db, activeView, props, visibleProps, showTags, showEdited, rows, len(allRows), valMap)
-					case "gallery":
-						if len(allRows) == 0 {
-							a.renderCollectionEmptyState(c, db, activeView, props)
-							return
+						switch activeView.ViewType {
+						case "board":
+							a.renderCollectionBoardPlaceholderOrView(c, snap, db, activeView, props, visibleProps, showTags, showEdited, rows, len(allRows), valMap)
+						case "gallery":
+							if len(allRows) == 0 {
+								a.renderCollectionEmptyState(c, db, activeView, props)
+								return
+							}
+							a.renderCollectionGalleryPlaceholderOrView(c, snap, db, activeView, sysProps, props, visibleProps, showTags, showEdited, rows, len(allRows), valMap)
+						case "list":
+							a.renderCollectionListView(c, snap, db, activeView, sysProps, showTags, showEdited, showCreated, props, visibleProps, rows, len(allRows), valMap, false)
+						default:
+							a.renderCollectionTable(c, snap, prefs, db, activeView, sysProps, showTags, showEdited, showCreated, props, visibleProps, rows, len(allRows), valMap, false)
 						}
-						a.renderCollectionGalleryPlaceholderOrView(c, snap, db, activeView, sysProps, props, visibleProps, showTags, showEdited, rows, len(allRows), valMap)
-					case "list":
-						a.renderCollectionListView(c, snap, db, activeView, sysProps, showTags, showEdited, showCreated, props, visibleProps, rows, len(allRows), valMap, false)
-					default:
-						a.renderCollectionTable(c, snap, prefs, db, activeView, sysProps, showTags, showEdited, showCreated, props, visibleProps, rows, len(allRows), valMap, false)
-					}
-				})
+					})
 			})
 		})
 
@@ -2918,7 +3246,7 @@ func (a *App) renderCollectionHeaderAndToolbar(
 						menuOpenForTab := cs.viewMenuOpen && cs.viewMenuTargetView == vw.ID && cs.viewMenuBlockID == ""
 						icon := viewTypeIcon(vw.ViewType)
 						fg := design.ColorMutedForeground()
-						tBtn := ui.ButtonBase(c.Key("col-vtab-" + vw.ID)).
+						tBtn := ui.ButtonBase(c.Key("col-vtab-"+vw.ID)).
 							Label(vw.Name).
 							Height(28).
 							Padding(0, 8, 0, 10).
@@ -3012,8 +3340,9 @@ func (a *App) renderCollectionHeaderAndToolbar(
 				})
 
 				// Right: Filter, Sort, Properties, and "+ New" accent pill button
-				filterCfg := parseViewFilterConfig(activeView.FilterJSON)
-				sortRules := parseViewSortRules(activeView.SortJSON)
+				idx := a.workspaceIdx(snap)
+				filterCfg := idx.viewFilterConfig(activeView)
+				sortRules := idx.viewSortRules(activeView)
 				filterLabel := "Filter"
 				if len(filterCfg.Rules) > 0 {
 					filterLabel = fmt.Sprintf("Filter (%d)", len(filterCfg.Rules))
@@ -3139,76 +3468,76 @@ func (a *App) renderCollectionActiveFilterChips(
 		Gap(6).
 		AlignItems(ui.Center).
 		Children(func() {
-		for idx, r := range cfg.Rules {
-			rule := r
-			ruleIdx := idx
-			if ruleIdx > 0 {
-				ui.Text(c, joinText).
-					Font(theme.UIFamily()).
-					FontSize(10.5).
-					FontWeight(600).
-					TextColor(design.ColorMutedForeground()).
-					SingleLine()
-			}
-			summary := formatFilterRuleChipSummary(rule, fields)
-			var chipWrap ui.Element
-			chipWrap = ui.Row(c).Key("col-flt-chip-" + rule.ID).
-				Padding(2, 4, 2, 10).
-				Gap(4).
-				Radius(design.RadiusPill).
-				Background(design.ColorWashActive()).
-				Border(1, design.Alpha(design.ColorBrandAccent(), 0.35)).
-				AlignItems(ui.Center)
-			chipWrap.Children(func() {
-				openBtn := ui.ButtonBase(c.Key("col-flt-chip-open-" + rule.ID)).
-					Label("Edit filter: " + summary).
-					Row().Gap(5).AlignItems(ui.Center).
-					FocusRing(false).
-					Cursor(ui.CursorPointer).
-					OnClick(func() {
-						a.closeCollectionPopovers()
-						cs.filterOpen = true
-						cs.filterTargetBlock = targetBlock
-						cs.filterRect = chipWrap.Bounds()
-						a.st.Invalidate()
-					})
-				openBtn.Children(func() {
-					design.Icon(c, "list-filter", 11.5, design.ColorBrandAccent())
-					ui.Text(c, summary).
+			for idx, r := range cfg.Rules {
+				rule := r
+				ruleIdx := idx
+				if ruleIdx > 0 {
+					ui.Text(c, joinText).
 						Font(theme.UIFamily()).
-						FontSize(design.TextXS).
-						FontWeight(500).
-						TextColor(design.ColorBrandAccent()).
+						FontSize(10.5).
+						FontWeight(600).
+						TextColor(design.ColorMutedForeground()).
 						SingleLine()
+				}
+				summary := formatFilterRuleChipSummary(rule, fields)
+				var chipWrap ui.Element
+				chipWrap = ui.Row(c).Key("col-flt-chip-"+rule.ID).
+					Padding(2, 4, 2, 10).
+					Gap(4).
+					Radius(design.RadiusPill).
+					Background(design.ColorWashActive()).
+					Border(1, design.Alpha(design.ColorBrandAccent(), 0.35)).
+					AlignItems(ui.Center)
+				chipWrap.Children(func() {
+					openBtn := ui.ButtonBase(c.Key("col-flt-chip-open-" + rule.ID)).
+						Label("Edit filter: " + summary).
+						Row().Gap(5).AlignItems(ui.Center).
+						FocusRing(false).
+						Cursor(ui.CursorPointer).
+						OnClick(func() {
+							a.closeCollectionPopovers()
+							cs.filterOpen = true
+							cs.filterTargetBlock = targetBlock
+							cs.filterRect = chipWrap.Bounds()
+							a.st.Invalidate()
+						})
+					openBtn.Children(func() {
+						design.Icon(c, "list-filter", 11.5, design.ColorBrandAccent())
+						ui.Text(c, summary).
+							Font(theme.UIFamily()).
+							FontSize(design.TextXS).
+							FontWeight(500).
+							TextColor(design.ColorBrandAccent()).
+							SingleLine()
+					})
+
+					design.GhostButton("col-rm-flt-chip-" + rule.ID).
+						Size(design.ButtonXs).
+						Width(18).Height(18).PaddingX(0).
+						Icon("x").
+						Tooltip("Remove filter").
+						OnClick(func() {
+							next := parseViewFilterConfig(activeView.FilterJSON)
+							if ruleIdx >= 0 && ruleIdx < len(next.Rules) {
+								delete(cs.filterDrafts, activeView.ID+":"+rule.ID)
+								next.Rules = append(next.Rules[:ruleIdx], next.Rules[ruleIdx+1:]...)
+								a.saveViewFilterConfig(db, activeView, next)
+							}
+						}).
+						Render(c).
+						Label("Remove filter chip: " + summary)
 				})
+			}
 
-				design.GhostButton("col-rm-flt-chip-" + rule.ID).
-					Size(design.ButtonXs).
-					Width(18).Height(18).PaddingX(0).
-					Icon("x").
-					Tooltip("Remove filter").
-					OnClick(func() {
-						next := parseViewFilterConfig(activeView.FilterJSON)
-						if ruleIdx >= 0 && ruleIdx < len(next.Rules) {
-							delete(cs.filterDrafts, activeView.ID+":"+rule.ID)
-							next.Rules = append(next.Rules[:ruleIdx], next.Rules[ruleIdx+1:]...)
-							a.saveViewFilterConfig(db, activeView, next)
-						}
-					}).
-					Render(c).
-					Label("Remove filter chip: " + summary)
-			})
-		}
-
-		design.GhostButton("col-clear-filter").
-			Size(design.ButtonXs).
-			Label("Clear filter").
-			OnClick(func() {
-				a.clearViewFilters(db, activeView)
-			}).
-			Render(c).
-			Label("Clear filter")
-	})
+			design.GhostButton("col-clear-filter").
+				Size(design.ButtonXs).
+				Label("Clear filter").
+				OnClick(func() {
+					a.clearViewFilters(db, activeView)
+				}).
+				Render(c).
+				Label("Clear filter")
+		})
 }
 
 func (a *App) renderCollectionEmptyState(c *ui.Context, db model.Database, activeView model.View, props []model.PropertyDefinition) {
@@ -3370,7 +3699,7 @@ func (a *App) stepCollectionTableCell(dbID, rowID, currentPropID string, delta i
 		return true
 	}
 	if targetPropID == viewSysPropTags {
-		anchor := cs.cellRects[targetRowID+":"+viewSysPropTags]
+		anchor := cs.cellRects[cellRectKey{rowID: targetRowID, propID: viewSysPropTags}]
 		a.openMultiSelectCellPopover(dbID, targetRowID, viewSysPropTags, anchor)
 		return true
 	}
@@ -3379,7 +3708,7 @@ func (a *App) stepCollectionTableCell(dbID, rowID, currentPropID string, delta i
 	if !ok {
 		return false
 	}
-	anchor := cs.cellRects[targetRowID+":"+prop.ID]
+	anchor := cs.cellRects[cellRectKey{rowID: targetRowID, propID: prop.ID}]
 	textVal, _ := decodeCellRawValue(prop.Type, cs.tableStepValMap[targetRowID][prop.ID].ValueJSON)
 	switch prop.Type {
 	case "select", "status":
@@ -3448,34 +3777,71 @@ func (a *App) renderCollectionTableWithViewport(
 	embedViewportW float32,
 ) {
 	cs := a.colState()
-	// Snapshot row/column stepping context for Tab / Shift+Tab navigation across editable table cells.
-	stepCols := make([]string, 0, len(visibleProps)+2)
-	stepCols = append(stepCols, "__title__")
-	stepPropMap := make(map[string]model.PropertyDefinition, len(visibleProps))
-	for _, p := range visibleProps {
-		if model.IsComputedTimestampPropType(p.Type) || p.Type == "checkbox" {
-			continue
-		}
-		stepCols = append(stepCols, p.ID)
-		stepPropMap[p.ID] = p
+	idx := a.workspaceIdx(snap)
+	idx.ensureCollectionIndex(snap)
+	const embedRowCap = 40
+	embedCapKey := "tbl:" + db.ID + ":" + activeView.ID
+	embedCapped := isEmbedded && len(rows) > embedRowCap && !cs.embedExpandedRows[embedCapKey]
+	stepRows := rows
+	if embedCapped {
+		stepRows = rows[:embedRowCap]
 	}
-	if showTags {
-		stepCols = append(stepCols, viewSysPropTags)
-	}
-	stepRowIDs := make([]string, len(rows))
-	stepRowTitles := make(map[string]string, len(rows))
-	for i, r := range rows {
-		stepRowIDs[i] = r.ID
-		stepRowTitles[r.ID] = r.Title
-	}
-	cs.tableStepDBID = db.ID
-	cs.tableStepRowIDs = stepRowIDs
-	cs.tableStepPropIDs = stepCols
-	cs.tableStepPropMap = stepPropMap
-	cs.tableStepValMap = valMap
-	cs.tableStepRowTitles = stepRowTitles
 
-	activeSortRules := parseViewSortRules(activeView.SortJSON)
+	// Snapshot row/column stepping context for Tab / Shift+Tab navigation across editable table cells
+	// (cached per snapshot version + view config to avoid allocating 500-entry slices/maps every frame).
+	stepHit := snap.Version > 0 &&
+		cs.stepCacheVer == snap.Version &&
+		cs.stepCacheHidden == snap.IncludesHidden &&
+		cs.stepCacheDBID == db.ID &&
+		cs.stepCacheViewID == activeView.ID &&
+		cs.stepCacheRowLen == len(stepRows) &&
+		cs.stepCacheVisLen == len(visibleProps) &&
+		cs.stepCacheShowTags == showTags &&
+		cs.stepCacheFilterRaw == activeView.FilterJSON &&
+		cs.stepCacheSortRaw == activeView.SortJSON &&
+		cs.stepCacheVisRaw == activeView.VisiblePropsJSON &&
+		(len(stepRows) == 0 || (len(cs.tableStepRowIDs) > 0 && cs.tableStepRowIDs[0] == stepRows[0].ID))
+	if !stepHit {
+		stepCols := make([]string, 0, len(visibleProps)+2)
+		stepCols = append(stepCols, "__title__")
+		stepPropMap := make(map[string]model.PropertyDefinition, len(visibleProps))
+		for _, p := range visibleProps {
+			if model.IsComputedTimestampPropType(p.Type) || p.Type == "checkbox" {
+				continue
+			}
+			stepCols = append(stepCols, p.ID)
+			stepPropMap[p.ID] = p
+		}
+		if showTags {
+			stepCols = append(stepCols, viewSysPropTags)
+		}
+		stepRowIDs := make([]string, len(stepRows))
+		stepRowTitles := make(map[string]string, len(stepRows))
+		for i, r := range stepRows {
+			stepRowIDs[i] = r.ID
+			stepRowTitles[r.ID] = r.Title
+		}
+		cs.tableStepDBID = db.ID
+		cs.tableStepRowIDs = stepRowIDs
+		cs.tableStepPropIDs = stepCols
+		cs.tableStepPropMap = stepPropMap
+		cs.tableStepValMap = valMap
+		cs.tableStepRowTitles = stepRowTitles
+		if snap.Version > 0 {
+			cs.stepCacheVer = snap.Version
+			cs.stepCacheHidden = snap.IncludesHidden
+			cs.stepCacheDBID = db.ID
+			cs.stepCacheViewID = activeView.ID
+			cs.stepCacheRowLen = len(stepRows)
+			cs.stepCacheVisLen = len(visibleProps)
+			cs.stepCacheShowTags = showTags
+			cs.stepCacheFilterRaw = activeView.FilterJSON
+			cs.stepCacheSortRaw = activeView.SortJSON
+			cs.stepCacheVisRaw = activeView.VisiblePropsJSON
+		}
+	}
+
+	activeSortRules := idx.viewSortRules(activeView)
 	primarySortProp := ""
 	primarySortDir := ""
 	if len(activeSortRules) > 0 {
@@ -3484,14 +3850,18 @@ func (a *App) renderCollectionTableWithViewport(
 	}
 
 	allSelected := len(rows) > 0
-	for _, r := range rows {
-		if !cs.selectedRows[r.ID] {
-			allSelected = false
-			break
+	if len(cs.selectedRows) < len(rows) {
+		allSelected = false
+	} else {
+		for _, r := range rows {
+			if !cs.selectedRows[r.ID] {
+				allSelected = false
+				break
+			}
 		}
 	}
 
-	viewCfg := parseViewVisiblePropsConfig(activeView.VisiblePropsJSON)
+	viewCfg := idx.viewVisiblePropsConfig(activeView)
 	resolveColW := func(colKey, propType string) float32 {
 		if cs != nil && activeView.ID != "" && cs.resizingViewID == activeView.ID && cs.resizingColKey == colKey {
 			return clampCollectionColumnWidth(colKey, propType, cs.resizingLiveW)
@@ -3653,8 +4023,8 @@ func (a *App) renderCollectionTableWithViewport(
 						AlignItems(ui.Center)
 					hdrCellHovered := hdrCell.Hovered()
 					hdrCell.Children(func() {
-						hdrBtn := ui.ButtonBase(c.Key("col-hdr-" + prop.ID)).
-							Label("Column options: " + prop.Name).
+						hdrBtn := ui.ButtonBase(c.Key("col-hdr-"+prop.ID)).
+							Label("Column options: "+prop.Name).
 							Grow(1).Shrink(1).MinWidth(0).FillHeight().
 							Padding(0, 4, 0, 10).
 							Row().Gap(6).Justify(ui.Start).AlignItems(ui.Center).
@@ -3890,7 +4260,7 @@ func (a *App) renderCollectionTableWithViewport(
 			})
 
 			// Filtered-out notice when records exist in Collection but none match active filter
-			if len(rows) == 0 && totalRows > 0 && hasEffectiveFilters(parseViewFilterConfig(activeView.FilterJSON)) {
+			if len(rows) == 0 && totalRows > 0 && hasEffectiveFilters(idx.viewFilterConfig(activeView)) {
 				ui.Row(c).
 					FillWidth().
 					Height(40).
@@ -3921,7 +4291,9 @@ func (a *App) renderCollectionTableWithViewport(
 			}
 			firstRow := 0
 			lastRow := len(rows)
-			if !isEmbedded && len(rows) > tableVirtThreshold {
+			if embedCapped {
+				lastRow = embedRowCap
+			} else if !isEmbedded && len(rows) > tableVirtThreshold {
 				vh := cs.viewViewportH
 				if vh <= 0 {
 					vh = 680
@@ -3940,7 +4312,7 @@ func (a *App) renderCollectionTableWithViewport(
 				row := r
 				isSel := cs.selectedRows[row.ID]
 				isPeek := cs.peekNoteID == row.ID
-				tr := ui.Row(c).Key("col-row-" + row.ID).
+				tr := ui.Row(c).Key("col-row-"+row.ID).
 					FillWidth().
 					Height(40).
 					BorderWidth(0, 0, 0.5, 0).
@@ -3977,13 +4349,13 @@ func (a *App) renderCollectionTableWithViewport(
 					})
 
 					// 2. Name Cell (explicit Width(nameColW).Shrink(0)): inline edit title + hover-revealed "Open" chip button
-					titleCell := ui.Row(c).Key("col-title-cell-" + row.ID).
+					titleCell := ui.Row(c).Key("col-title-cell-"+row.ID).
 						Width(nameColW).Shrink(0).
 						FillHeight().
 						Padding(0, 8, 0, 6).
 						Gap(8).
 						AlignItems(ui.Center)
-					cs.cellRects[row.ID+":__title__"] = titleCell.Bounds()
+					cs.cellRects[cellRectKey{rowID: row.ID, propID: "__title__"}] = titleCell.Bounds()
 					titleCell.Children(func() {
 						if cs.editingRowID == row.ID && cs.editingPropID == "__title__" {
 							tabStepped := false
@@ -4072,8 +4444,8 @@ func (a *App) renderCollectionTableWithViewport(
 							openSlot := ui.Box(c).Key("col-open-slot-" + row.ID).Shrink(0)
 							design.AnimateOpacity(c, openSlot, openOpacity).Children(func() {
 								var openBtn ui.Element
-								openBtn = ui.ButtonBase(c.Key("col-open-peek-" + row.ID)).
-									Label("Open: " + disp).
+								openBtn = ui.ButtonBase(c.Key("col-open-peek-"+row.ID)).
+									Label("Open: "+disp).
 									Tooltip("Open record (⌘Click for full page)").
 									Height(22).
 									Padding(0, 8).
@@ -4107,7 +4479,7 @@ func (a *App) renderCollectionTableWithViewport(
 					// 3. Custom Property Cells (explicit Width(colW).Shrink(0))
 					rowVals := valMap[row.ID]
 					for i, p := range visibleProps {
-						a.renderCollectionTableCell(c, db, row, p, rowVals[p.ID], propColWidths[i])
+						a.renderCollectionTableCell(c, idx, db, row, p, rowVals[p.ID], propColWidths[i])
 					}
 
 					// 4. Optional System Columns (Global Tags / Last edited / Created)
@@ -4118,9 +4490,9 @@ func (a *App) renderCollectionTableWithViewport(
 							AlignItems(ui.Center).
 							Clip()
 						if cs.cellRects == nil {
-							cs.cellRects = make(map[string]ui.Rect)
+							cs.cellRects = make(map[cellRectKey]ui.Rect)
 						}
-						cs.cellRects[row.ID+":"+viewSysPropTags] = cellWrap.Bounds()
+						cs.cellRects[cellRectKey{rowID: row.ID, propID: viewSysPropTags}] = cellWrap.Bounds()
 						cellWrap.Children(func() {
 							var btn ui.Element
 							btn = ui.ButtonBase(c.Key("cell-tags-" + row.ID)).
@@ -4162,12 +4534,43 @@ func (a *App) renderCollectionTableWithViewport(
 					ui.Box(c).Grow(1).MinWidth(44).FillHeight()
 				})
 			}
-			if rem := len(rows) - lastRow; rem > 0 {
-				ui.Box(c).Key("col-table-virt-bot").FillWidth().Height(float32(rem) * tableRowH).Shrink(0)
+			if embedCapped {
+				showAllBtn := ui.ButtonBase(c.Key("embed-tbl-show-all-"+activeView.ID)).
+					Label(fmt.Sprintf("Show all %d rows", len(rows))).
+					FillWidth().
+					Height(34).
+					Padding(0, 10, 0, 38).
+					BorderWidth(0, 0, 0.5, 0).
+					BorderColor(design.ColorSurfaceRim()).
+					Row().Gap(6).Justify(ui.Start).AlignItems(ui.Center).
+					FocusRing(false).
+					Cursor(ui.CursorPointer).
+					OnClick(func() {
+						if cs.embedExpandedRows == nil {
+							cs.embedExpandedRows = make(map[string]bool)
+						}
+						cs.embedExpandedRows[embedCapKey] = true
+						a.st.Invalidate()
+					})
+				if showAllBtn.Hovered() {
+					showAllBtn.Background(design.ColorWashHover())
+				}
+				showAllBtn.Children(func() {
+					ui.Text(c, fmt.Sprintf("Show all %d rows", len(rows))).
+						Font(theme.UIFamily()).
+						FontSize(design.TextXS).
+						FontWeight(500).
+						TextColor(design.ColorBrandAccent()).
+						SingleLine()
+				})
+			} else if !isEmbedded {
+				if rem := len(rows) - lastRow; rem > 0 {
+					ui.Box(c).Key("col-table-virt-bot").FillWidth().Height(float32(rem) * tableRowH).Shrink(0)
+				}
 			}
 
 			// Bottom "+ New record" Row (Height 36, calm structured full-width row)
-			newRowBtn := ui.ButtonBase(c.Key("col-table-new-row-" + db.ID)).
+			newRowBtn := ui.ButtonBase(c.Key("col-table-new-row-"+db.ID)).
 				Label("New record").
 				FillWidth().
 				Height(36).
@@ -4271,6 +4674,7 @@ func (a *App) renderCellTrailingActionBtn(
 
 func (a *App) renderCollectionTableCell(
 	c *ui.Context,
+	idx *workspaceIndex,
 	db model.Database,
 	row noteops.NoteSummary,
 	prop model.PropertyDefinition,
@@ -4281,7 +4685,7 @@ func (a *App) renderCollectionTableCell(
 	cell := ui.Row(c).Key("cell-"+row.ID+"-"+prop.ID).
 		Width(colW).Shrink(0).FillHeight().
 		Padding(0, 10).AlignItems(ui.Center).Gap(4)
-	cs.cellRects[row.ID+":"+prop.ID] = cell.Bounds()
+	cs.cellRects[cellRectKey{rowID: row.ID, propID: prop.ID}] = cell.Bounds()
 	cellHovered := cell.Hovered()
 
 	var (
@@ -4291,15 +4695,15 @@ func (a *App) renderCollectionTableCell(
 		meta     parsedPropMeta
 		hasMeta  bool
 	)
-	if a.wsIdx != nil && a.wsIdx.colReady {
-		if rowDec, ok := a.wsIdx.decodedCells[row.ID]; ok {
+	if idx != nil && idx.colReady {
+		if rowDec, ok := idx.decodedCells[row.ID]; ok {
 			if dv, ok2 := rowDec[prop.ID]; ok2 {
 				textVal = dv.Text
 				boolVal = dv.Bool
 				multiIDs = dv.MultiIDs
 			}
 		}
-		meta, hasMeta = a.wsIdx.propMeta[prop.ID]
+		meta, hasMeta = idx.propMeta[prop.ID]
 	} else if prop.Type == "multi_select" {
 		multiIDs = decodeMultiSelectIDs(pv.ValueJSON)
 	} else if prop.Type != "created_time" && prop.Type != "updated_time" {
@@ -4453,8 +4857,8 @@ func (a *App) renderCollectionTableCell(
 				return
 			}
 
-			btn := ui.ButtonBase(c.Key("cell-btn-"+row.ID+"-"+prop.ID)).
-				Label("Edit "+prop.Name+" "+row.ID).
+			btn := ui.ButtonBase(c.Key("cell-btn-" + row.ID + "-" + prop.ID)).
+				Label("Edit " + prop.Name + " " + row.ID).
 				Grow(1).Shrink(1).MinWidth(0).FillHeight().
 				Row().Justify(ui.Start).AlignItems(ui.Center).Gap(4).
 				FocusRing(false).
@@ -4946,8 +5350,8 @@ func (a *App) renderViewOptionsPopover(
 						for _, l := range collectionViewLayouts {
 							lay := l
 							selected := vw.ViewType == lay.Key || (vw.ViewType == "" && lay.Key == "table")
-							rowBtn := ui.ButtonBase(c.Key("vm-layout-" + lay.Key)).
-								Label("Layout: " + lay.Label).
+							rowBtn := ui.ButtonBase(c.Key("vm-layout-"+lay.Key)).
+								Label("Layout: "+lay.Label).
 								FillWidth().
 								Height(28).
 								Padding(0, 8).
@@ -4998,8 +5402,8 @@ func (a *App) renderViewOptionsPopover(
 							for _, gp := range groupableProps {
 								prop := gp
 								isGroup := curGroupBy == prop.ID
-								gbRow := ui.ButtonBase(c.Key("vm-gb-" + prop.ID)).
-									Label("Group by: " + prop.Name).
+								gbRow := ui.ButtonBase(c.Key("vm-gb-"+prop.ID)).
+									Label("Group by: "+prop.Name).
 									FillWidth().
 									Height(28).
 									Padding(0, 8).
@@ -5151,8 +5555,8 @@ func (a *App) renderAddViewPopover(c *ui.Context, db model.Database) {
 					ui.Column(c).FillWidth().Gap(2).Children(func() {
 						for _, l := range collectionViewLayouts {
 							lay := l
-							btn := ui.ButtonBase(c.Key("add-v-" + lay.Key)).
-								Label(lay.Label + " view").
+							btn := ui.ButtonBase(c.Key("add-v-"+lay.Key)).
+								Label(lay.Label+" view").
 								FillWidth().
 								Height(30).
 								Padding(0, 8).
@@ -5200,8 +5604,10 @@ func (a *App) renderCollectionListView(
 	isEmbedded bool,
 ) {
 	cs := a.colState()
+	idx := a.workspaceIdx(snap)
+	idx.ensureCollectionIndex(snap)
 	ui.Column(c).Key("col-list-"+activeView.ID).FillWidth().Padding(4, 0, 0, 0).Gap(1).Children(func() {
-		if len(rows) == 0 && totalRows > 0 && hasEffectiveFilters(parseViewFilterConfig(activeView.FilterJSON)) {
+		if len(rows) == 0 && totalRows > 0 && hasEffectiveFilters(idx.viewFilterConfig(activeView)) {
 			ui.Row(c).
 				FillWidth().
 				Height(40).
@@ -5223,9 +5629,15 @@ func (a *App) renderCollectionListView(
 		const listRowH float32 = 39
 		const listVirtThreshold = 36
 		const listOverscan = 8
+		const embedListRowCap = 40
 		firstList := 0
 		lastList := len(rows)
-		if !isEmbedded && len(rows) > listVirtThreshold {
+		embedListCapKey := "list:" + db.ID + ":" + activeView.ID
+		embedListCapped := false
+		if isEmbedded && len(rows) > embedListRowCap && !cs.embedExpandedRows[embedListCapKey] {
+			lastList = embedListRowCap
+			embedListCapped = true
+		} else if !isEmbedded && len(rows) > listVirtThreshold {
 			vh := cs.viewViewportH
 			if vh <= 0 {
 				vh = 680
@@ -5251,8 +5663,8 @@ func (a *App) renderCollectionListView(
 			chkClicked := false
 
 			var rowBtn ui.Element
-			rowBtn = ui.ButtonBase(c.Key("list-row-" + row.ID)).
-				Label("List item: " + disp).
+			rowBtn = ui.ButtonBase(c.Key("list-row-"+row.ID)).
+				Label("List item: "+disp).
 				FillWidth().
 				Height(38).
 				Padding(0, 10).
@@ -5312,8 +5724,8 @@ func (a *App) renderCollectionListView(
 				// Right: Compact chips/values for visible properties + optional timestamps
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 					var rowDec map[string]decodedCellVal
-					if a.wsIdx != nil && a.wsIdx.colReady {
-						rowDec = a.wsIdx.decodedCells[row.ID]
+					if idx != nil && idx.colReady {
+						rowDec = idx.decodedCells[row.ID]
 					}
 					for _, p := range visibleProps {
 						var (
@@ -5323,13 +5735,13 @@ func (a *App) renderCollectionListView(
 							meta     parsedPropMeta
 							hasMeta  bool
 						)
-						if a.wsIdx != nil && a.wsIdx.colReady {
+						if idx != nil && idx.colReady {
 							if dv, ok := rowDec[p.ID]; ok {
 								txt = dv.Text
 								b = dv.Bool
 								multiIDs = dv.MultiIDs
 							}
-							meta, hasMeta = a.wsIdx.propMeta[p.ID]
+							meta, hasMeta = idx.propMeta[p.ID]
 						} else if p.Type == "multi_select" {
 							multiIDs = decodeMultiSelectIDs(rowVals[p.ID].ValueJSON)
 						} else if p.Type != "created_time" && p.Type != "updated_time" {
@@ -5362,7 +5774,7 @@ func (a *App) renderCollectionListView(
 									renderSemanticPill(c, lbl, col)
 								}
 							}
-					case "checkbox":
+						case "checkbox":
 							if b {
 								ui.Row(c).Padding(2, 6).Radius(4).Background(design.ColorSurfaceSubtle()).Gap(4).AlignItems(ui.Center).Children(func() {
 									design.Icon(c, "check", 11, design.ColorBrandAccent())
@@ -5414,12 +5826,42 @@ func (a *App) renderCollectionListView(
 				})
 			})
 		}
-		if rem := len(rows) - lastList; rem > 0 {
-			ui.Box(c).Key("col-list-virt-bot").FillWidth().Height(float32(rem) * listRowH).Shrink(0)
+		if embedListCapped {
+			showAllBtn := ui.ButtonBase(c.Key("embed-list-show-all-"+activeView.ID)).
+				Label(fmt.Sprintf("Show all %d rows", len(rows))).
+				FillWidth().
+				Height(34).
+				Padding(0, 10).
+				Radius(design.SurfaceRadiusControl()).
+				Row().Gap(6).Justify(ui.Start).AlignItems(ui.Center).
+				FocusRing(false).
+				Cursor(ui.CursorPointer).
+				OnClick(func() {
+					if cs.embedExpandedRows == nil {
+						cs.embedExpandedRows = make(map[string]bool)
+					}
+					cs.embedExpandedRows[embedListCapKey] = true
+					a.st.Invalidate()
+				})
+			if showAllBtn.Hovered() {
+				showAllBtn.Background(design.ColorWashHover())
+			}
+			showAllBtn.Children(func() {
+				ui.Text(c, fmt.Sprintf("Show all %d rows", len(rows))).
+					Font(theme.UIFamily()).
+					FontSize(design.TextXS).
+					FontWeight(500).
+					TextColor(design.ColorBrandAccent()).
+					SingleLine()
+			})
+		} else if !isEmbedded {
+			if rem := len(rows) - lastList; rem > 0 {
+				ui.Box(c).Key("col-list-virt-bot").FillWidth().Height(float32(rem) * listRowH).Shrink(0)
+			}
 		}
 
 		// Calm "+ New record" bottom row
-		newBtn := ui.ButtonBase(c.Key("col-list-new-row-" + db.ID)).
+		newBtn := ui.ButtonBase(c.Key("col-list-new-row-"+db.ID)).
 			Label("New record").
 			FillWidth().
 			Height(36).
@@ -5480,7 +5922,7 @@ func (a *App) renderBoardGroupByPopover(c *ui.Context, db model.Database, views 
 						continue
 					}
 					prop := p
-					design.NewMenuItem("gb-prop-"+prop.ID).
+					design.NewMenuItem("gb-prop-" + prop.ID).
 						Icon(propTypeIcon(prop.Type)).
 						Label(prop.Name).
 						Checked(curGroupBy == prop.ID).
@@ -5652,7 +6094,8 @@ func (a *App) renderCollectionBoardPlaceholderOrView(
 	totalRows int,
 	valMap map[string]map[string]model.NotePropertyValue,
 ) {
-	a.renderCollectionBoardView(c, snap, db, activeView, db.ParseSystemProps(), props, visibleProps, showTags, showEdited, rows, totalRows, valMap, false)
+	idx := a.workspaceIdx(snap)
+	a.renderCollectionBoardView(c, snap, db, activeView, idx.dbSystemProps(db), props, visibleProps, showTags, showEdited, rows, totalRows, valMap, false)
 }
 
 func (a *App) renderCollectionBoardView(
@@ -5671,6 +6114,9 @@ func (a *App) renderCollectionBoardView(
 	isEmbedded bool,
 ) {
 	cs := a.colState()
+	idx := a.workspaceIdx(snap)
+	idx.ensureCollectionIndex(snap)
+	filterCfg := idx.viewFilterConfig(activeView)
 	var groupableProps []model.PropertyDefinition
 	for _, p := range allProps {
 		if isSelectLikePropType(p.Type) {
@@ -5683,7 +6129,7 @@ func (a *App) renderCollectionBoardView(
 	var opts []collectionPropDraftOption
 	if hasGroupProp {
 		groupProp = groupableProps[0]
-		if wantID := parseViewGroupByPropID(activeView); wantID != "" {
+		if wantID := filterCfg.GroupBy; wantID != "" {
 			for _, gp := range groupableProps {
 				if gp.ID == wantID {
 					groupProp = gp
@@ -5691,10 +6137,14 @@ func (a *App) renderCollectionBoardView(
 				}
 			}
 		}
-		opts = parsePropertyOptionsOrdered(groupProp.ConfigJSON)
+		if meta, ok := idx.propMeta[groupProp.ID]; ok {
+			opts = meta.Options
+		} else {
+			opts = parsePropertyOptionsOrdered(groupProp.ConfigJSON)
+		}
 	}
 
-	ui.Column(c).Key("col-board-"+activeView.ID).FillWidth().Gap(10).Children(func() {
+	ui.Column(c).Key("col-board-" + activeView.ID).FillWidth().Gap(10).Children(func() {
 		// Group by switcher bar when > 1 groupable properties exist
 		if len(groupableProps) > 1 {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
@@ -5704,7 +6154,7 @@ func (a *App) renderCollectionBoardView(
 					gbChev = "chevron-up"
 				}
 				var gbBtn ui.Element
-				gbBtn = design.OutlineButton("board-groupby-"+activeView.ID).
+				gbBtn = design.OutlineButton("board-groupby-" + activeView.ID).
 					Size(design.ButtonXs).
 					Icon(propTypeIcon(groupProp.Type)).
 					Label("Group by: " + groupProp.Name).
@@ -5723,7 +6173,7 @@ func (a *App) renderCollectionBoardView(
 			})
 		}
 
-		if len(rows) == 0 && totalRows > 0 && hasEffectiveFilters(parseViewFilterConfig(activeView.FilterJSON)) {
+		if len(rows) == 0 && totalRows > 0 && hasEffectiveFilters(filterCfg) {
 			ui.Column(c).FillWidth().Padding(28, 16).Center().Gap(8).
 				Radius(design.SurfaceRadiusCard()).Border(1, design.ColorBorder()).
 				Children(func() {
@@ -5749,7 +6199,7 @@ func (a *App) renderCollectionBoardView(
 		var ungrouped []noteops.NoteSummary
 		if hasGroupProp {
 			for _, r := range rows {
-				val, _ := decodeCellRawValue(groupProp.Type, valMap[r.ID][groupProp.ID].ValueJSON)
+				val := idx.decodedCells[r.ID][groupProp.ID].Text
 				if oid, ok := optIDByVal[val]; ok {
 					buckets[oid] = append(buckets[oid], r)
 				} else {
@@ -5782,7 +6232,7 @@ func (a *App) renderCollectionBoardView(
 							dragOver = true
 						}
 						if p, ok := ui.Drop[boardCardDragPayload](colBox); ok && p.NoteID != "" && p.DBID == db.ID {
-							curVal, _ := decodeCellRawValue(groupProp.Type, valMap[p.NoteID][groupProp.ID].ValueJSON)
+							curVal := idx.decodedCells[p.NoteID][groupProp.ID].Text
 							curOptID := optIDByVal[curVal]
 							if curOptID != optID {
 								a.saveCollectionCellValue(p.NoteID, groupProp, optID, false)
@@ -5834,14 +6284,18 @@ func (a *App) renderCollectionBoardView(
 							})
 						})
 
-						// Cards in column (draggable across columns!)
-						for _, r := range colRows {
+						// Cards in column (draggable across columns!).
+						// Virtualize tall columns (> 24 cards) inside a bounded per-column scroll viewport.
+						const boardColVirtThreshold = 24
+						const boardColOverscan = 5
+						const boardCardGap float32 = 8
+						renderBoardCard := func(r noteops.NoteSummary) ui.Element {
 							row := r
 							isSel := cs.selectedRows[row.ID]
 							chkClicked := false
 							var card ui.Element
-							card = ui.ButtonBase(c.Key("board-card-" + row.ID)).
-								Label("Card: " + noteDisplayTitle(row.Title, row.Excerpt)).
+							card = ui.ButtonBase(c.Key("board-card-"+row.ID)).
+								Label("Card: "+noteDisplayTitle(row.Title, row.Excerpt)).
 								FillWidth().
 								Padding(10, 12).
 								Radius(cardR).
@@ -5909,7 +6363,7 @@ func (a *App) renderCollectionBoardView(
 								if hasGroupProp {
 									excludeID = groupProp.ID
 								}
-								a.renderCardPropSummaryChips(c, row, visibleProps, excludeID, valMap[row.ID])
+								a.renderCardPropSummaryChips(c, idx, row, visibleProps, excludeID, valMap[row.ID])
 
 								if showTags && len(row.Tags) > 0 {
 									ui.Row(c).FillWidth().Wrap().Gap(4).AlignItems(ui.Center).Children(func() {
@@ -5925,11 +6379,81 @@ func (a *App) renderCollectionBoardView(
 										TextColor(design.ColorMutedForeground()).SingleLine()
 								}
 							})
+							return card
+						}
+
+						if len(colRows) > boardColVirtThreshold {
+							colStateKey := activeView.ID + ":" + colKey
+							if cs.boardColScroll == nil {
+								cs.boardColScroll = make(map[string]*ui.ScrollState)
+							}
+							vscState := cs.boardColScroll[colStateKey]
+							if vscState == nil {
+								vscState = &ui.ScrollState{}
+								cs.boardColScroll[colStateKey] = vscState
+							}
+							colMaxH := float32(480)
+							if !isEmbedded {
+								vh := cs.viewViewportH
+								if vh <= 0 {
+									vh = 680
+								}
+								colMaxH = max(420, vh-130)
+							}
+							defaultCardH := float32(72)
+							if sysProps.Content {
+								defaultCardH += 24
+							}
+							if showEdited {
+								defaultCardH += 16
+							}
+							cardKeyPrefix := activeView.ID + ":"
+							firstC, lastC, topH, botH := computePrefixSumWindow(
+								len(colRows),
+								vscState.Y,
+								colMaxH,
+								boardCardGap,
+								boardColOverscan,
+								func(i int) float32 {
+									if h := cs.boardCardHeights[cardKeyPrefix+colRows[i].ID]; h > 0 {
+										return h
+									}
+									return defaultCardH
+								},
+							)
+
+							vsc := ui.Scroll(c).Key("board-col-vscroll-" + colStateKey).TrackScroll(vscState).FillWidth().MaxHeight(colMaxH)
+							design.ApplyScrollbar(vsc, 0)
+							vsc.Children(func() {
+								ui.Column(c).FillWidth().Gap(0).Children(func() {
+									if topH > 0 {
+										ui.Box(c).Key("board-col-vtop-" + colKey).FillWidth().Height(topH).Shrink(0)
+									}
+									if firstC < lastC {
+										ui.Column(c).FillWidth().Gap(boardCardGap).Children(func() {
+											for _, r := range colRows[firstC:lastC] {
+												cardEl := renderBoardCard(r)
+												if h := cardEl.Bounds().H; h > 20 {
+													hKey := cardKeyPrefix + r.ID
+													recordVirtHeight(&cs.boardCardHeights, hKey, h)
+												}
+											}
+										})
+									}
+									if botH > 0 {
+										ui.Box(c).Key("board-col-vbot-" + colKey).FillWidth().Height(botH).Shrink(0)
+									}
+								})
+							})
+						} else {
+							for _, r := range colRows {
+								renderBoardCard(r)
+							}
 						}
 
 						// Calm structured bottom "+ New" button inside each column
-						newCardBtn := ui.ButtonBase(c.Key("board-new-" + colKey)).
-							Label("New card in " + label).
+						newCardBtn := ui.ButtonBase(c.Key("board-new-"+colKey)).
+							Label("New card in "+label).
 							FillWidth().
 							Height(30).
 							Padding(0, 8).
@@ -5974,8 +6498,8 @@ func (a *App) renderCollectionBoardView(
 				}
 
 				// Trailing structured calm muted "+ Add group" column button
-				ui.Column(c).Key("board-add-group-col-" + activeView.ID).Width(200).Shrink(0).Padding(4, 0, 0, 0).Children(func() {
-					addGroupBtn := ui.ButtonBase(c.Key("board-add-group-" + activeView.ID)).
+				ui.Column(c).Key("board-add-group-col-"+activeView.ID).Width(200).Shrink(0).Padding(4, 0, 0, 0).Children(func() {
+					addGroupBtn := ui.ButtonBase(c.Key("board-add-group-"+activeView.ID)).
 						Label("Add group").
 						Height(30).
 						Padding(0, 10).
@@ -6047,7 +6571,9 @@ func (a *App) renderCollectionGalleryView(
 	isEmbedded bool,
 ) {
 	cs := a.colState()
-	if len(rows) == 0 && totalRows > 0 && hasEffectiveFilters(parseViewFilterConfig(activeView.FilterJSON)) {
+	idx := a.workspaceIdx(snap)
+	idx.ensureCollectionIndex(snap)
+	if len(rows) == 0 && totalRows > 0 && hasEffectiveFilters(idx.viewFilterConfig(activeView)) {
 		ui.Column(c).FillWidth().Padding(28, 16).Center().Gap(8).
 			Radius(design.SurfaceRadiusCard()).Border(1, design.ColorBorder()).
 			Children(func() {
@@ -6068,22 +6594,79 @@ func (a *App) renderCollectionGalleryView(
 		cols = 2
 	}
 
-	// Find first visible Select / Status property for top tag badge.
+	// Find first visible Select / Status property for top tag badge (reusing pre-parsed propMeta).
 	var firstSelect *model.PropertyDefinition
+	var firstSelectMeta parsedPropMeta
+	var hasFirstSelectMeta bool
 	for i := range visibleProps {
 		if isSelectLikePropType(visibleProps[i].Type) {
 			firstSelect = &visibleProps[i]
+			firstSelectMeta, hasFirstSelectMeta = idx.propMeta[firstSelect.ID]
 			break
 		}
 	}
 
-	totalSlots := len(rows) + 1 // trailing "+ New" card inside the gallery grid
-	ui.Column(c).Key("col-gallery-"+db.ID).FillWidth().Gap(12).Children(func() {
-		for start := 0; start < totalSlots; start += cols {
+	const galleryVirtThreshold = 16
+	const galleryGap float32 = 12
+	const embedGalleryCap = 40
+	embedGalCapKey := "gal:" + db.ID + ":" + activeView.ID
+	displayRows := rows
+	embedCapped := false
+	if isEmbedded && len(rows) > embedGalleryCap && !cs.embedExpandedRows[embedGalCapKey] {
+		displayRows = rows[:embedGalleryCap]
+		embedCapped = true
+	}
+
+	totalSlots := len(displayRows) + 1 // trailing "+ New" card inside the gallery grid
+	totalGridRows := (totalSlots + cols - 1) / cols
+	firstGridRow := 0
+	lastGridRow := totalGridRows
+	var topSpacerH, botSpacerH float32
+	virtualized := !isEmbedded && len(displayRows) > galleryVirtThreshold
+	galKeyPrefix := activeView.ID + ":" + strconv.Itoa(cols) + ":"
+	galleryRowKey := func(gr int) string {
+		start := gr * cols
+		if start < len(displayRows) {
+			return galKeyPrefix + displayRows[start].ID
+		}
+		return galKeyPrefix + "__new__"
+	}
+	if virtualized {
+		defaultRowH := float32(98)
+		if sysProps.Content {
+			defaultRowH += 34
+		}
+		if showEdited {
+			defaultRowH += 18
+		}
+		vh := cs.viewViewportH
+		if vh <= 0 {
+			vh = 680
+		}
+		firstGridRow, lastGridRow, topSpacerH, botSpacerH = computePrefixSumWindow(
+			totalGridRows,
+			cs.viewScroll.Y,
+			vh,
+			galleryGap,
+			2,
+			func(gr int) float32 {
+				if h := cs.galleryRowHeights[galleryRowKey(gr)]; h > 0 {
+					return h
+				}
+				return defaultRowH
+			},
+		)
+	}
+
+	renderGridRows := func() {
+		for gr := firstGridRow; gr < lastGridRow; gr++ {
+			start := gr * cols
 			end := min(totalSlots, start+cols)
-			ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Stretch).Children(func() {
+			rKey := galleryRowKey(gr)
+			rowEl := ui.Row(c).Key("gal-row-" + rKey).FillWidth().Gap(galleryGap).AlignItems(ui.Stretch)
+			rowEl.Children(func() {
 				for i := start; i < end; i++ {
-					if i == len(rows) {
+					if i == len(displayRows) {
 						newCard := ui.ButtonBase(c.Key("gal-new-card-"+db.ID)).
 							Label("New gallery record").
 							Tooltip("New record").
@@ -6119,8 +6702,9 @@ func (a *App) renderCollectionGalleryView(
 						continue
 					}
 
-					row := rows[i]
+					row := displayRows[i]
 					rowVals := valMap[row.ID]
+					rowDec := idx.decodedCells[row.ID]
 					isSel := cs.selectedRows[row.ID]
 					chkClicked := false
 					var card ui.Element
@@ -6163,8 +6747,14 @@ func (a *App) renderCollectionGalleryView(
 								TextColor(design.ColorForeground()).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 							ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
 								if firstSelect != nil {
-									v, _ := decodeCellRawValue("select", rowVals[firstSelect.ID].ValueJSON)
-									if lbl, col := resolveSelectOptionDisplay(parsePropertyOptionsOrdered(firstSelect.ConfigJSON), v); lbl != "" {
+									v := rowDec[firstSelect.ID].Text
+									var lbl, col string
+									if hasFirstSelectMeta {
+										lbl, col = firstSelectMeta.resolveDisplay(v)
+									} else {
+										lbl, col = resolveSelectOptionDisplay(parsePropertyOptionsOrdered(firstSelect.ConfigJSON), v)
+									}
+									if lbl != "" {
 										renderSemanticPill(c, lbl, col)
 									}
 								}
@@ -6174,7 +6764,7 @@ func (a *App) renderCollectionGalleryView(
 										Size(16, 16).Center().Shrink(0)
 									chkWrap.Children(func() {
 										if showChk {
-											ui.Box(c).Key("gal-chk-inner-"+row.ID).
+											ui.Box(c).Key("gal-chk-inner-" + row.ID).
 												Center().
 												Transition(design.WithMotion(c, design.TransitionOpacity())).
 												Children(func() {
@@ -6206,7 +6796,7 @@ func (a *App) renderCollectionGalleryView(
 						if firstSelect != nil {
 							excludeID = firstSelect.ID
 						}
-						a.renderCardPropSummaryChips(c, row, visibleProps, excludeID, rowVals)
+						a.renderCardPropSummaryChips(c, idx, row, visibleProps, excludeID, rowVals)
 
 						if showTags && len(row.Tags) > 0 {
 							ui.Row(c).FillWidth().Wrap().Gap(4).AlignItems(ui.Center).Children(func() {
@@ -6230,97 +6820,195 @@ func (a *App) renderCollectionGalleryView(
 					ui.Box(c).Grow(1).Shrink(1).Basis(0)
 				}
 			})
+			if virtualized {
+				if h := rowEl.Bounds().H; h > 30 {
+					recordVirtHeight(&cs.galleryRowHeights, rKey, h)
+				}
+			}
 		}
-	})
+	}
+
+	if virtualized {
+		ui.Column(c).Key("col-gallery-" + db.ID).FillWidth().Gap(0).Children(func() {
+			if topSpacerH > 0 {
+				ui.Box(c).Key("col-gal-virt-top").FillWidth().Height(topSpacerH).Shrink(0)
+			}
+			if firstGridRow < lastGridRow {
+				ui.Column(c).Key("col-gal-virt-window").FillWidth().Gap(galleryGap).Children(renderGridRows)
+			}
+			if botSpacerH > 0 {
+				ui.Box(c).Key("col-gal-virt-bot").FillWidth().Height(botSpacerH).Shrink(0)
+			}
+		})
+	} else {
+		ui.Column(c).Key("col-gallery-" + db.ID).FillWidth().Gap(galleryGap).Children(func() {
+			renderGridRows()
+			if embedCapped {
+				showAllBtn := ui.ButtonBase(c.Key("embed-gal-show-all-" + activeView.ID)).
+					Label(fmt.Sprintf("Show all %d rows", len(rows))).
+					FillWidth().
+					Height(32).
+					Radius(design.SurfaceRadiusControl()).
+					Row().Center().
+					FocusRing(false).
+					Cursor(ui.CursorPointer).
+					OnClick(func() {
+						if cs.embedExpandedRows == nil {
+							cs.embedExpandedRows = make(map[string]bool)
+						}
+						cs.embedExpandedRows[embedGalCapKey] = true
+						a.st.Invalidate()
+					})
+				if showAllBtn.Hovered() {
+					showAllBtn.Background(design.ColorWashHover())
+				}
+				showAllBtn.Children(func() {
+					ui.Text(c, fmt.Sprintf("Show all %d rows", len(rows))).
+						Font(theme.UIFamily()).
+						FontSize(design.TextXS).
+						FontWeight(500).
+						TextColor(design.ColorBrandAccent()).
+						SingleLine()
+				})
+			}
+		})
+	}
+}
+
+type cardSummaryChipKind uint8
+
+const (
+	summaryChipPill cardSummaryChipKind = iota
+	summaryChipCheckbox
+	summaryChipKV
+)
+
+type cardSummaryChip struct {
+	kind  cardSummaryChipKind
+	label string
+	value string
+	color string
 }
 
 func (a *App) renderCardPropSummaryChips(
 	c *ui.Context,
+	idx *workspaceIndex,
 	row noteops.NoteSummary,
 	visibleProps []model.PropertyDefinition,
 	excludePropID string,
 	rowVals map[string]model.NotePropertyValue,
 ) {
-	hasAny := false
+	useDecoded := idx != nil && idx.colReady
+	var rowDec map[string]decodedCellVal
+	if useDecoded {
+		rowDec = idx.decodedCells[row.ID]
+	}
+
+	var chipBuf [12]cardSummaryChip
+	chips := chipBuf[:0]
 	for _, p := range visibleProps {
 		if p.ID == excludePropID {
 			continue
 		}
 		switch p.Type {
-		case "checkbox":
-			if _, b := decodeCellRawValue(p.Type, rowVals[p.ID].ValueJSON); b {
-				hasAny = true
+		case "select", "status":
+			var txt string
+			if useDecoded {
+				txt = rowDec[p.ID].Text
+			} else {
+				txt, _ = decodeCellRawValue(p.Type, rowVals[p.ID].ValueJSON)
+			}
+			var lbl, col string
+			if useDecoded {
+				if meta, ok := idx.propMeta[p.ID]; ok {
+					lbl, col = meta.resolveDisplay(txt)
+				} else {
+					lbl, col = resolveSelectOptionDisplay(parsePropertyOptionsOrdered(p.ConfigJSON), txt)
+				}
+			} else {
+				lbl, col = resolveSelectOptionDisplay(parsePropertyOptionsOrdered(p.ConfigJSON), txt)
+			}
+			if lbl != "" {
+				chips = append(chips, cardSummaryChip{kind: summaryChipPill, label: lbl, color: col})
 			}
 		case "multi_select":
-			if len(decodeMultiSelectIDs(rowVals[p.ID].ValueJSON)) > 0 {
-				hasAny = true
+			var ids []string
+			if useDecoded {
+				ids = rowDec[p.ID].MultiIDs
+			} else {
+				ids = decodeMultiSelectIDs(rowVals[p.ID].ValueJSON)
+			}
+			if len(ids) == 0 {
+				continue
+			}
+			var meta parsedPropMeta
+			var hasMeta bool
+			var fallbackOpts []collectionPropDraftOption
+			if useDecoded {
+				meta, hasMeta = idx.propMeta[p.ID]
+			}
+			if !hasMeta {
+				fallbackOpts = parsePropertyOptionsOrdered(p.ConfigJSON)
+			}
+			for _, id := range ids {
+				var lbl, col string
+				if hasMeta {
+					lbl, col = meta.resolveDisplay(id)
+				} else {
+					lbl, col = resolveSelectOptionDisplay(fallbackOpts, id)
+				}
+				if lbl != "" {
+					chips = append(chips, cardSummaryChip{kind: summaryChipPill, label: lbl, color: col})
+				}
+			}
+		case "checkbox":
+			var b bool
+			if useDecoded {
+				b = rowDec[p.ID].Bool
+			} else {
+				_, b = decodeCellRawValue(p.Type, rowVals[p.ID].ValueJSON)
+			}
+			if b {
+				chips = append(chips, cardSummaryChip{kind: summaryChipCheckbox, label: p.Name})
 			}
 		case "created_time":
 			if row.CreatedAt > 0 {
-				hasAny = true
+				chips = append(chips, cardSummaryChip{kind: summaryChipKV, label: p.Name, value: formatPropertyTimestamp(row.CreatedAt)})
 			}
 		case "updated_time":
 			if row.UpdatedAt > 0 {
-				hasAny = true
+				chips = append(chips, cardSummaryChip{kind: summaryChipKV, label: p.Name, value: formatPropertyTimestamp(row.UpdatedAt)})
 			}
 		default:
-			if txt, _ := decodeCellRawValue(p.Type, rowVals[p.ID].ValueJSON); strings.TrimSpace(txt) != "" {
-				hasAny = true
+			var txt string
+			if useDecoded {
+				txt = rowDec[p.ID].Text
+			} else {
+				txt, _ = decodeCellRawValue(p.Type, rowVals[p.ID].ValueJSON)
+			}
+			if strings.TrimSpace(txt) != "" {
+				chips = append(chips, cardSummaryChip{kind: summaryChipKV, label: p.Name, value: truncateRunes(txt, 20)})
 			}
 		}
-		if hasAny {
-			break
-		}
 	}
-	if !hasAny {
+	if len(chips) == 0 {
 		return
 	}
 	ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-		for _, p := range visibleProps {
-			if p.ID == excludePropID {
-				continue
-			}
-			txt, b := decodeCellRawValue(p.Type, rowVals[p.ID].ValueJSON)
-			switch p.Type {
-			case "select", "status":
-				if lbl, col := resolveSelectOptionDisplay(parsePropertyOptionsOrdered(p.ConfigJSON), txt); lbl != "" {
-					renderSemanticPill(c, lbl, col)
-				}
-			case "multi_select":
-				opts := parsePropertyOptionsOrdered(p.ConfigJSON)
-				for _, id := range decodeMultiSelectIDs(rowVals[p.ID].ValueJSON) {
-					if lbl, col := resolveSelectOptionDisplay(opts, id); lbl != "" {
-						renderSemanticPill(c, lbl, col)
-					}
-				}
-			case "checkbox":
-				if b {
-					ui.Row(c).Padding(2, 6).Radius(4).Background(design.ColorSurfaceSubtle()).Gap(4).AlignItems(ui.Center).Children(func() {
-						design.Icon(c, "check", 11, design.ColorBrandAccent())
-						ui.Text(c, p.Name).Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorForeground()).SingleLine()
-					})
-				}
-			case "created_time":
-				if row.CreatedAt > 0 {
-					ui.Row(c).Padding(2, 6).Radius(4).Background(design.ColorSurfaceSubtle()).Gap(4).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, p.Name+":").Font(theme.UIFamily()).FontSize(10.5).TextColor(design.ColorMutedForeground()).SingleLine()
-						ui.Text(c, formatPropertyTimestamp(row.CreatedAt)).Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorForeground()).SingleLine()
-					})
-				}
-			case "updated_time":
-				if row.UpdatedAt > 0 {
-					ui.Row(c).Padding(2, 6).Radius(4).Background(design.ColorSurfaceSubtle()).Gap(4).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, p.Name+":").Font(theme.UIFamily()).FontSize(10.5).TextColor(design.ColorMutedForeground()).SingleLine()
-						ui.Text(c, formatPropertyTimestamp(row.UpdatedAt)).Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorForeground()).SingleLine()
-					})
-				}
-			default:
-				if strings.TrimSpace(txt) != "" {
-					ui.Row(c).Padding(2, 6).Radius(4).Background(design.ColorSurfaceSubtle()).Gap(4).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, p.Name+":").Font(theme.UIFamily()).FontSize(10.5).TextColor(design.ColorMutedForeground()).SingleLine()
-						ui.Text(c, truncateRunes(txt, 20)).Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorForeground()).SingleLine()
-					})
-				}
+		for _, ch := range chips {
+			switch ch.kind {
+			case summaryChipPill:
+				renderSemanticPill(c, ch.label, ch.color)
+			case summaryChipCheckbox:
+				ui.Row(c).Padding(2, 6).Radius(4).Background(design.ColorSurfaceSubtle()).Gap(4).AlignItems(ui.Center).Children(func() {
+					design.Icon(c, "check", 11, design.ColorBrandAccent())
+					ui.Text(c, ch.label).Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorForeground()).SingleLine()
+				})
+			case summaryChipKV:
+				ui.Row(c).Padding(2, 6).Radius(4).Background(design.ColorSurfaceSubtle()).Gap(4).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, ch.label+":").Font(theme.UIFamily()).FontSize(10.5).TextColor(design.ColorMutedForeground()).SingleLine()
+					ui.Text(c, ch.value).Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorForeground()).SingleLine()
+				})
 			}
 		}
 	})
@@ -6354,20 +7042,13 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 		return
 	}
 
-	var activeDBs []model.Database
-	for _, d := range snap.Databases {
-		if d.DeletedAt == nil {
-			activeDBs = append(activeDBs, d)
-		}
-	}
-
 	idx := a.workspaceIdx(snap)
 	idx.ensureCollectionIndex(snap)
-	sysProps := db.ParseSystemProps()
+	sysProps := idx.dbSystemProps(db)
 	props := idx.propsByDB[db.ID]
 	views := idx.viewsByDB[db.ID]
 	allRows := idx.rowsByDB[db.ID]
-	valMap := a.cachedPropValueMap(snap)
+	valMap := idx.getPropValueMap(snap)
 
 	var activeView model.View
 	if len(views) > 0 {
@@ -6384,8 +7065,8 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 		activeView = model.View{ID: "embed-default-" + blockID, Name: "Table", ViewType: "table"}
 	}
 
-	filterCfg := parseViewFilterConfig(activeView.FilterJSON)
-	sortRules := parseViewSortRules(activeView.SortJSON)
+	filterCfg := idx.viewFilterConfig(activeView)
+	sortRules := idx.viewSortRules(activeView)
 	rows := a.cachedViewSortedRows(snap, db.ID, activeView, allRows, props, valMap, filterCfg, sortRules)
 
 	title := strings.TrimSpace(db.Name)
@@ -6421,7 +7102,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 					AlignItems(ui.Center).
 					Justify(ui.SpaceBetween).
 					Children(func() {
-						if len(activeDBs) > 1 {
+						if idx.activeDBCount > 1 {
 							swOpen := cs.embedSwitcherOpen && cs.embedSwitcherBlockID == blockID
 							var swBtn ui.Element
 							swBtn = ui.ButtonBase(c.Key("embed-col-switch-"+blockID)).
@@ -6472,7 +7153,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 						ui.Row(c).AlignItems(ui.Center).Gap(3).Shrink(0).Children(func() {
 							filterActive := len(filterCfg.Rules) > 0
 							var embFltBtn ui.Element
-							embFltBtn = design.GhostButton("embed-filter-"+blockID).
+							embFltBtn = design.GhostButton("embed-filter-" + blockID).
 								Size(design.ButtonXs).
 								Icon("list-filter").
 								Selected(filterActive || (cs.filterOpen && cs.filterTargetBlock == blockID)).
@@ -6492,7 +7173,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 
 							sortActive := len(sortRules) > 0
 							var embSortBtn ui.Element
-							embSortBtn = design.GhostButton("embed-sort-"+blockID).
+							embSortBtn = design.GhostButton("embed-sort-" + blockID).
 								Size(design.ButtonXs).
 								Icon("arrow-up-down").
 								Selected(sortActive || (cs.sortOpen && cs.sortTargetBlock == blockID)).
@@ -6511,7 +7192,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 								Label("Sort embedded view")
 
 							var embPropsBtn ui.Element
-							embPropsBtn = design.GhostButton("embed-props-"+blockID).
+							embPropsBtn = design.GhostButton("embed-props-" + blockID).
 								Size(design.ButtonXs).
 								Icon("sliders-horizontal").
 								Selected(cs.propsMenuOpen && cs.propsTargetBlock == blockID).
@@ -6531,7 +7212,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 
 							a.renderEmbeddedCollectionNewSplit(c, snap, blockID, db, activeView, props)
 
-							design.GhostButton("embed-open-full-"+blockID).
+							design.GhostButton("embed-open-full-" + blockID).
 								Size(design.ButtonXs).
 								Icon("external-link").
 								Tooltip("Open full Collection ↗").
@@ -6556,7 +7237,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 							fg := design.ColorMutedForeground()
 							var embTab ui.Element
 							embTab = ui.ButtonBase(c.Key("embed-vtab-"+blockID+"-"+vw.ID)).
-								Label("Embedded view: " + vw.Name).
+								Label("Embedded view: "+vw.Name).
 								Height(24).
 								Padding(0, 8).
 								Radius(tabR).
@@ -6590,7 +7271,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 							}
 							embTab.Children(func() {
 								if active {
-									pill := ui.Box(c).Key("embed-vtab-pill:" + blockID).
+									pill := ui.Box(c).Key("embed-vtab-pill:"+blockID).
 										Absolute().Top(0).Right(0).Bottom(0).Left(0).
 										ZIndex(-1).
 										PassThrough().
@@ -6613,7 +7294,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 						}
 
 						var addVBtn ui.Element
-						addVBtn = design.GhostButton("embed-add-v-"+blockID).
+						addVBtn = design.GhostButton("embed-add-v-" + blockID).
 							Size(design.ButtonXs).
 							Width(24).Height(24).Radius(tabR).
 							Icon("plus").
@@ -6641,7 +7322,8 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 		})
 
 		// Embedded live view body with subtle route-fade settle on view switch
-		embedVisProps, _, embedShowTags, embedShowEdited, embedShowCreated := parseViewVisibleState(activeView, sysProps, props)
+		embedVis := idx.viewVisibleState(activeView, sysProps, props)
+		embedVisProps, embedShowTags, embedShowEdited, embedShowCreated := embedVis.visibleProps, embedVis.showTags, embedVis.showEdited, embedVis.showCreated
 		ui.Column(c).Key("embed-stage:" + blockID + ":" + activeView.ID + ":" + activeView.ViewType).
 			FillWidth().
 			Children(func() {
@@ -6694,7 +7376,15 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string)
 	})
 
 	// Ensure interactive popovers (view options, add view, switcher, board groupBy, add group, templates) render inside RouteNote too!
-	a.renderEmbeddedCollectionSwitcherPopover(c, snap, blockID, db, activeDBs)
+	if cs.embedSwitcherOpen && cs.embedSwitcherBlockID == blockID {
+		activeDBs := make([]model.Database, 0, idx.activeDBCount)
+		for _, d := range snap.Databases {
+			if d.DeletedAt == nil {
+				activeDBs = append(activeDBs, d)
+			}
+		}
+		a.renderEmbeddedCollectionSwitcherPopover(c, snap, blockID, db, activeDBs)
+	}
 	a.renderViewOptionsPopover(c, db, views, activeView, props)
 	a.renderAddViewPopover(c, db)
 	a.renderBoardGroupByPopover(c, db, views, props)
@@ -6747,9 +7437,9 @@ func (a *App) renderEmbeddedCollectionSwitcherPopover(
 					if lbl == "" {
 						lbl = "Untitled"
 					}
-					cnt := len(collectionRowsForDB(snap, targetDB.ID))
+					cnt := a.workspaceIdx(snap).colRowCounts[targetDB.ID]
 					hint := fmt.Sprintf("%d", cnt)
-					design.NewMenuItem("embed-sw-opt-"+targetDB.ID).
+					design.NewMenuItem("embed-sw-opt-" + targetDB.ID).
 						Icon("layers").
 						Label(lbl).
 						Shortcut(hint).
@@ -6942,9 +7632,11 @@ func (a *App) renderRouteNoteCollectionSidePeek(
 	if !found {
 		return
 	}
-	sysProps := db.ParseSystemProps()
-	props := collectionPropsForDB(snap, db.ID)
-	valMap := a.cachedPropValueMap(snap)
+	idx := a.workspaceIdx(snap)
+	idx.ensureCollectionIndex(snap)
+	sysProps := idx.dbSystemProps(db)
+	props := idx.propsByDB[db.ID]
+	valMap := idx.getPropValueMap(snap)
 	if cs.editingTemplateID != "" && cs.tplEditDBID == db.ID {
 		tplKey := templateEditRowKey(cs.editingTemplateID)
 		overlayMap := make(map[string]map[string]model.NotePropertyValue, len(valMap)+1)
@@ -7141,17 +7833,9 @@ func (a *App) renderCollectionSidePeek(
 	}
 
 	var rowSummary *noteops.NoteSummary
-	for i := range snap.Notes {
-		if snap.Notes[i].ID == rowID {
-			rowSummary = &snap.Notes[i]
-			break
-		}
-	}
 	var updatedAt, createdAt int64
-	if rowSummary != nil {
-		updatedAt = rowSummary.UpdatedAt
-		createdAt = rowSummary.CreatedAt
-	} else if sum, ok := a.st.FindNote(rowID); ok {
+	if sum, ok := a.st.FindNoteAny(rowID); ok {
+		rowSummary = &sum
 		updatedAt = sum.UpdatedAt
 		createdAt = sum.CreatedAt
 	}
@@ -7436,7 +8120,7 @@ func (a *App) renderCollectionSidePeek(
 							Render(c)
 					})
 				} else if sysProps.Content {
-					ui.Box(c).Key("peek-editor-host-"+rowID).FillWidth().Grow(1).Shrink(1).MinHeight(0).Children(func() {
+					ui.Box(c).Key("peek-editor-host-" + rowID).FillWidth().Grow(1).Shrink(1).MinHeight(0).Children(func() {
 						if a.peekEditor == nil {
 							a.peekEditor = editor.New(a.buildEditorDeps())
 						}
@@ -7458,6 +8142,7 @@ func (a *App) renderCollectionSidePeek(
 							SidePeek:              true,
 							ReadOnly:              false,
 							ShowTOC:               false,
+							EmitJSONOnly:          true,
 							Typography:            prefs.Typography,
 							PageWidth:             "full",
 							Placeholder:           "Press '/' for commands, or start writing…",
@@ -7495,7 +8180,7 @@ func (a *App) renderCollectionSidePeek(
 						})
 					})
 				} else {
-					sc := ui.Scroll(c).Key("peek-props-scroll-"+rowID).Grow(1).Shrink(1).MinHeight(0).FillWidth()
+					sc := ui.Scroll(c).Key("peek-props-scroll-" + rowID).Grow(1).Shrink(1).MinHeight(0).FillWidth()
 					design.ApplyScrollbar(sc, 0)
 					sc.Children(func() {
 						renderPeekHeader(c, 50, 28)
@@ -7542,8 +8227,10 @@ func (a *App) renderFullPageRecordProperties(
 	colMaxW float32,
 	fullWidth bool,
 ) {
-	props := collectionPropsForDB(snap, db.ID)
-	valMap := a.cachedPropValueMap(snap)
+	idx := a.workspaceIdx(snap)
+	idx.ensureCollectionIndex(snap)
+	props := idx.propsByDB[db.ID]
+	valMap := idx.getPropValueMap(snap)
 
 	ui.Column(c).Key("fullpage-rec-props-"+note.ID).
 		FillWidth().
@@ -7569,8 +8256,10 @@ func (a *App) renderCollectionRecordOverlays(c *ui.Context, snap state.Workspace
 	if cs.peekNoteID != "" || cs.editingTemplateID != "" {
 		return
 	}
-	props := collectionPropsForDB(snap, db.ID)
-	valMap := a.cachedPropValueMap(snap)
+	idx := a.workspaceIdx(snap)
+	idx.ensureCollectionIndex(snap)
+	props := idx.propsByDB[db.ID]
+	valMap := idx.getPropValueMap(snap)
 	a.renderSelectCellPopover(c, db, props, valMap)
 	a.renderMultiSelectCellPopover(c, db, props, valMap)
 	a.renderDatePickerPopover(c, db, model.View{}, props)
@@ -7597,7 +8286,7 @@ func (a *App) renderRecordRightDetailsPanel(
 		prefix = "peek-det"
 	}
 
-	panel := ui.Column(c).Key(prefix + "-panel-" + rowID).
+	panel := ui.Column(c).Key(prefix+"-panel-"+rowID).
 		Width(panelW).
 		Shrink(0).
 		FillHeight().
@@ -7688,8 +8377,8 @@ func (a *App) renderRecordPropertiesList(
 		vis := parsePropertyRecordVisibility(prop.ConfigJSON)
 
 		renderLabelBtn := func(fillW bool) {
-			lblBtn := ui.ButtonBase(c.Key(prefix + "-prop-lbl-" + prop.ID)).
-				Label("Property: " + prop.Name).
+			lblBtn := ui.ButtonBase(c.Key(prefix+"-prop-lbl-"+prop.ID)).
+				Label("Property: "+prop.Name).
 				Tooltip("Click to configure visibility or edit property").
 				Height(26).Padding(0, 6).Radius(6).
 				Row().Gap(6).AlignItems(ui.Center).
@@ -7740,8 +8429,8 @@ func (a *App) renderRecordPropertiesList(
 			case "select", "status":
 				opts := parsePropertyOptionsOrdered(prop.ConfigJSON)
 				optLabel, optColor := resolveSelectOptionDisplay(opts, textVal)
-				selBtn := ui.ButtonBase(c.Key(prefix + "-sel-" + rowID + "-" + prop.ID)).
-					Label(prefix + "-select-" + prop.Name).
+				selBtn := ui.ButtonBase(c.Key(prefix+"-sel-"+rowID+"-"+prop.ID)).
+					Label(prefix+"-select-"+prop.Name).
 					Height(26).Padding(0, 6).Radius(6).
 					Row().AlignItems(ui.Center).
 					FocusRing(false).Cursor(ui.CursorPointer)
@@ -7761,8 +8450,8 @@ func (a *App) renderRecordPropertiesList(
 			case "multi_select":
 				ids := decodeMultiSelectIDs(pv.ValueJSON)
 				opts := parsePropertyOptionsOrdered(prop.ConfigJSON)
-				msBtn := ui.ButtonBase(c.Key(prefix + "-ms-" + rowID + "-" + prop.ID)).
-					Label(prefix + "-select-" + prop.Name).
+				msBtn := ui.ButtonBase(c.Key(prefix+"-ms-"+rowID+"-"+prop.ID)).
+					Label(prefix+"-select-"+prop.Name).
 					Grow(1).MinHeight(26).Padding(3, 6).Radius(6).
 					Row().Wrap().Gap(4).Justify(ui.Start).AlignItems(ui.Center).
 					FocusRing(false).Cursor(ui.CursorPointer)
@@ -7784,8 +8473,8 @@ func (a *App) renderRecordPropertiesList(
 					}
 				})
 			case "date":
-				dateBtn := ui.ButtonBase(c.Key(prefix + "-date-" + rowID + "-" + prop.ID)).
-					Label(prefix + "-edit-" + prop.Name).
+				dateBtn := ui.ButtonBase(c.Key(prefix+"-date-"+rowID+"-"+prop.ID)).
+					Label(prefix+"-edit-"+prop.Name).
 					Grow(1).Shrink(1).MinWidth(0).Height(26).Padding(0, 6).Radius(6).
 					Row().Justify(ui.Start).AlignItems(ui.Center).Gap(5).
 					FocusRing(false).Cursor(ui.CursorPointer)
@@ -7822,30 +8511,30 @@ func (a *App) renderRecordPropertiesList(
 					design.ApplyFieldSurface(wrapRow, wrapRow.Hovered(), true, false)
 					var wrapInp ui.Element
 					wrapRow.Children(func() {
-							inp := ui.TextInputBase(c.Key(prefix+"-inp-"+rowID+"-"+prop.ID), &cs.editingText).
-								Grow(1).FillHeight().MinWidth(0).
-								Font(theme.UIFamily()).FontSize(design.TextXS).
-								TextColor(design.ColorForeground()).
-								Placeholder(placeholderForPropType(prop.Type)).PlaceholderColor(design.ColorFieldPlaceholder()).
-								CaretColor(theme.Caret()).SelectionColor(theme.Selection()).
-								FocusRing(false)
-							wrapInp = inp
-							justFocused := false
-							if cs.editingFocus {
-								inp.Focus()
-								cs.editingFocus = false
-								justFocused = true
-							}
-							if inp.Shortcut(0, ui.KeyEscape) {
-								cs.editingRowID = ""
-								cs.editingPropID = ""
-							} else if inp.Submitted() || (!justFocused && inp.FocusLeft()) {
-								v := cs.editingText
-								cs.editingRowID = ""
-								cs.editingPropID = ""
-								a.saveCollectionCellValue(rowID, prop, v, false)
-							}
-						})
+						inp := ui.TextInputBase(c.Key(prefix+"-inp-"+rowID+"-"+prop.ID), &cs.editingText).
+							Grow(1).FillHeight().MinWidth(0).
+							Font(theme.UIFamily()).FontSize(design.TextXS).
+							TextColor(design.ColorForeground()).
+							Placeholder(placeholderForPropType(prop.Type)).PlaceholderColor(design.ColorFieldPlaceholder()).
+							CaretColor(theme.Caret()).SelectionColor(theme.Selection()).
+							FocusRing(false)
+						wrapInp = inp
+						justFocused := false
+						if cs.editingFocus {
+							inp.Focus()
+							cs.editingFocus = false
+							justFocused = true
+						}
+						if inp.Shortcut(0, ui.KeyEscape) {
+							cs.editingRowID = ""
+							cs.editingPropID = ""
+						} else if inp.Submitted() || (!justFocused && inp.FocusLeft()) {
+							v := cs.editingText
+							cs.editingRowID = ""
+							cs.editingPropID = ""
+							a.saveCollectionCellValue(rowID, prop, v, false)
+						}
+					})
 					design.AttachFieldFocus(wrapRow, wrapInp)
 				} else {
 					vBtn := ui.ButtonBase(c.Key(prefix+"-val-"+rowID+"-"+prop.ID)).
@@ -7889,7 +8578,7 @@ func (a *App) renderRecordPropertiesList(
 				valRow.Children(func() { renderValueControl(itemHovered || valHovered) })
 			})
 		} else {
-			itemRow := ui.Row(c).Key(prefix+"-prop-row-"+prop.ID).FillWidth().MinHeight(30).AlignItems(ui.Center).Gap(8)
+			itemRow := ui.Row(c).Key(prefix + "-prop-row-" + prop.ID).FillWidth().MinHeight(30).AlignItems(ui.Center).Gap(8)
 			itemHovered := itemRow.Hovered()
 			itemRow.Children(func() {
 				renderLabelBtn(false)
@@ -8219,14 +8908,14 @@ func (a *App) renderCollectionPropsPopover(
 					})
 
 					renderToggleRow := func(key, label, icon string, shown bool, propKey string, reorderIdx int, totalCustom int) {
-						rowWrap := ui.Row(c).Key(key+"-wrap").
+						rowWrap := ui.Row(c).Key(key + "-wrap").
 							FillWidth().
 							Height(30).
 							AlignItems(ui.Center).
 							Gap(2)
 						rowWrap.Children(func() {
 							rowBtn := ui.ButtonBase(c.Key(key)).
-								Label("Toggle in view: " + label).
+								Label("Toggle in view: "+label).
 								Grow(1).Shrink(1).MinWidth(0).
 								Height(30).
 								Padding(0, 8).
@@ -8392,10 +9081,10 @@ func (a *App) renderCollectionColumnHeaderPopover(
 			},
 		},
 		{
-			key:     "col-hm-sort-desc",
-			icon:    "arrow-down",
-			label:   "Sort descending",
-			checked: isSortDesc,
+			key:      "col-hm-sort-desc",
+			icon:     "arrow-down",
+			label:    "Sort descending",
+			checked:  isSortDesc,
 			sepAfter: len(orderedProps) <= 1,
 			run: func() {
 				closeMenu()
@@ -8754,8 +9443,8 @@ func (a *App) renderPropertyEditorPopover(c *ui.Context, db model.Database) {
 								for idx := start; idx < end; idx++ {
 									m := collectionPropTypes[idx]
 									selected := cs.propEditorType == m.Key
-									rowBtn := ui.ButtonBase(c.Key("pe-type-" + m.Key)).
-										Label("Type: " + m.Label).
+									rowBtn := ui.ButtonBase(c.Key("pe-type-"+m.Key)).
+										Label("Type: "+m.Label).
 										Grow(1).Shrink(1).Basis(0).MinWidth(0).
 										Height(27).
 										Padding(0, 7).
@@ -8813,10 +9502,10 @@ func (a *App) renderPropertyEditorPopover(c *ui.Context, db model.Database) {
 								i := idx
 								opt := cs.propEditorOpts[i]
 								_, _, dotFg := design.SemanticTagColors(opt.Color)
-								ui.Row(c).Key("pe-opt-"+opt.ID).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+								ui.Row(c).Key("pe-opt-" + opt.ID).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 									var dot ui.Element
-									dot = ui.ButtonBase(c.Key("pe-opt-col-" + opt.ID)).
-										Label("Change color: " + opt.Label).
+									dot = ui.ButtonBase(c.Key("pe-opt-col-"+opt.ID)).
+										Label("Change color: "+opt.Label).
 										Tooltip("Choose color").
 										Size(20, 20).Radius(10).Center().
 										FocusRing(false).Cursor(ui.CursorPointer).
@@ -8858,8 +9547,8 @@ func (a *App) renderPropertyEditorPopover(c *ui.Context, db model.Database) {
 											a.st.Invalidate()
 										}
 									} else {
-										renameBtn := ui.ButtonBase(c.Key("pe-opt-rename-" + opt.ID)).
-											Label("Rename option: " + opt.Label).
+										renameBtn := ui.ButtonBase(c.Key("pe-opt-rename-"+opt.ID)).
+											Label("Rename option: "+opt.Label).
 											Tooltip("Click to rename option").
 											Grow(1).Shrink(1).MinWidth(0).Height(24).
 											Padding(0, 2).Radius(6).
@@ -9063,8 +9752,8 @@ func (a *App) renderPropertyEditorPopover(c *ui.Context, db model.Database) {
 									selected := curColor == cn
 									bg, _, dot := design.SemanticTagColors(cn)
 									capName := strings.ToUpper(cn[:1]) + cn[1:]
-									swBtn := ui.ButtonBase(c.Key("pe-swatch-" + cn)).
-										Label("Color: " + cn).
+									swBtn := ui.ButtonBase(c.Key("pe-swatch-"+cn)).
+										Label("Color: "+cn).
 										Tooltip(capName).
 										Size(24, 24).
 										Radius(12).
@@ -9297,7 +9986,7 @@ func (a *App) renderSelectCellPopover(
 		active := curVal == opt.ID || curVal == opt.Label
 		highlighted := idx == cs.selectActiveIdx
 		canDelete := propCopy.Type != "status"
-		rowWrap := ui.Row(c).Key("sel-opt-row-" + opt.ID).
+		rowWrap := ui.Row(c).Key("sel-opt-row-"+opt.ID).
 			FillWidth().Height(28).Padding(0, 4, 0, 6).Gap(4).
 			Radius(design.InnerRadius(design.SurfaceRadiusPopover(), 6)).
 			AlignItems(ui.Center)
@@ -9329,8 +10018,8 @@ func (a *App) renderSelectCellPopover(
 				}
 			})
 			if canDelete {
-				delBtn := ui.ButtonBase(c.Key("sel-opt-del-" + opt.ID)).
-					Label("Delete option: " + opt.Label).
+				delBtn := ui.ButtonBase(c.Key("sel-opt-del-"+opt.ID)).
+					Label("Delete option: "+opt.Label).
 					Tooltip("Delete option").
 					Size(20, 20).Radius(5).Center().
 					KeepFocus().FocusRing(false).Cursor(ui.CursorPointer).Shrink(0).
@@ -9472,7 +10161,7 @@ func (a *App) renderSelectCellPopover(
 								createIdx := len(orderedFiltered)
 								createHighlighted := cs.selectActiveIdx == createIdx
 								createBtn := ui.ButtonBase(c.Key("sel-create-opt")).
-									Label("Create option: " + queryTrim).
+									Label("Create option: "+queryTrim).
 									FillWidth().Height(28).Padding(0, 6).Radius(design.InnerRadius(design.SurfaceRadiusPopover(), 6)).
 									Row().Gap(6).Justify(ui.Start).AlignItems(ui.Center).
 									KeepFocus().
@@ -9894,9 +10583,9 @@ func (a *App) renderCollectionGlobalTagsPopover(
 									Shrink(0).
 									Children(func() {
 										ui.Text(c, "#"+tagName).Font(theme.UIFamily()).FontSize(11.5).FontWeight(500).TextColor(fg).SingleLine()
-										rmBtn := ui.ButtonBase(c.Key("col-tag-rm-" + tagName)).
-											Label("Remove tag: #" + tagName).
-											Tooltip("Remove #" + tagName + " from this record").
+										rmBtn := ui.ButtonBase(c.Key("col-tag-rm-"+tagName)).
+											Label("Remove tag: #"+tagName).
+											Tooltip("Remove #"+tagName+" from this record").
 											Size(16, 16).
 											Radius(design.RadiusPill).
 											Center().
@@ -10008,8 +10697,8 @@ func (a *App) renderCollectionGlobalTagsPopover(
 								tag := ti
 								active := selectedSet[strings.ToLower(tag.Label)]
 								highlighted := idx == cs.multiSelectActiveIdx
-								rowBtn := ui.ButtonBase(c.Key("col-tag-opt-" + tag.Label)).
-									Label("Toggle tag: #" + tag.Label).
+								rowBtn := ui.ButtonBase(c.Key("col-tag-opt-"+tag.Label)).
+									Label("Toggle tag: #"+tag.Label).
 									FillWidth().Height(28).Padding(0, 8, 0, 6).
 									Radius(design.InnerRadius(design.SurfaceRadiusPopover(), 6)).
 									Row().Justify(ui.SpaceBetween).AlignItems(ui.Center).
@@ -10048,7 +10737,7 @@ func (a *App) renderCollectionGlobalTagsPopover(
 								createIdx := len(filteredTags)
 								highlighted := createIdx == cs.multiSelectActiveIdx
 								createBtn := ui.ButtonBase(c.Key("col-tag-create")).
-									Label("Create tag: #" + strings.Join(newCreateTokens, " #")).
+									Label("Create tag: #"+strings.Join(newCreateTokens, " #")).
 									FillWidth().Height(28).Padding(0, 8).
 									Radius(design.InnerRadius(design.SurfaceRadiusPopover(), 6)).
 									Row().Gap(6).Justify(ui.Start).AlignItems(ui.Center).
@@ -10279,9 +10968,9 @@ func (a *App) renderMultiSelectCellPopover(
 									Children(func() {
 										ui.Box(c).Size(6, 6).Radius(3).Background(dot).Shrink(0)
 										ui.Text(c, lbl).Font(theme.UIFamily()).FontSize(11.5).FontWeight(500).TextColor(fg).SingleLine()
-										rmBtn := ui.ButtonBase(c.Key("ms-rm-" + id)).
-											Label("Remove option: " + lbl).
-											Tooltip("Remove " + lbl).
+										rmBtn := ui.ButtonBase(c.Key("ms-rm-"+id)).
+											Label("Remove option: "+lbl).
+											Tooltip("Remove "+lbl).
 											Size(16, 16).
 											Radius(design.RadiusPill).
 											Center().
@@ -10392,7 +11081,7 @@ func (a *App) renderMultiSelectCellPopover(
 								opt := o
 								active := selectedSet[opt.ID]
 								highlighted := idx == cs.multiSelectActiveIdx
-								rowWrap := ui.Row(c).Key("ms-opt-row-" + opt.ID).
+								rowWrap := ui.Row(c).Key("ms-opt-row-"+opt.ID).
 									FillWidth().Height(28).Padding(0, 4, 0, 6).Gap(4).
 									Radius(design.InnerRadius(design.SurfaceRadiusPopover(), 6)).
 									AlignItems(ui.Center)
@@ -10422,8 +11111,8 @@ func (a *App) renderMultiSelectCellPopover(
 											design.Icon(c, "check", 13, design.ColorBrandAccent())
 										}
 									})
-									delBtn := ui.ButtonBase(c.Key("ms-opt-del-" + opt.ID)).
-										Label("Delete option: " + opt.Label).
+									delBtn := ui.ButtonBase(c.Key("ms-opt-del-"+opt.ID)).
+										Label("Delete option: "+opt.Label).
 										Tooltip("Delete option").
 										Size(20, 20).Radius(5).Center().
 										KeepFocus().FocusRing(false).Cursor(ui.CursorPointer).Shrink(0).
@@ -10447,7 +11136,7 @@ func (a *App) renderMultiSelectCellPopover(
 								createIdx := len(filteredOpts)
 								createHighlighted := cs.multiSelectActiveIdx == createIdx
 								createBtn := ui.ButtonBase(c.Key("ms-create-opt")).
-									Label("Create option: " + queryTrim).
+									Label("Create option: "+queryTrim).
 									FillWidth().Height(28).Padding(0, 6).Radius(design.InnerRadius(design.SurfaceRadiusPopover(), 6)).
 									Row().Gap(6).Justify(ui.Start).AlignItems(ui.Center).
 									KeepFocus().
@@ -11030,7 +11719,7 @@ func (a *App) renderCollectionFilterPopover(
 								} {
 									m := mode
 									sel := cfg.MatchMode == m.key
-									mBtn := ui.ButtonBase(c.Key("flt-match-" + m.key)).
+									mBtn := ui.ButtonBase(c.Key("flt-match-"+m.key)).
 										Label(m.label).
 										Height(22).
 										Padding(0, 8).
@@ -11073,8 +11762,8 @@ func (a *App) renderCollectionFilterPopover(
 						ui.Row(c).FillWidth().Wrap().Gap(4).Padding(2, 0).Children(func() {
 							for _, fm := range fields {
 								field := fm
-								qBtn := ui.ButtonBase(c.Key("flt-quick-" + field.ID)).
-									Label("Filter by: " + field.Name).
+								qBtn := ui.ButtonBase(c.Key("flt-quick-"+field.ID)).
+									Label("Filter by: "+field.Name).
 									Height(24).
 									Padding(0, 8).
 									Radius(design.RadiusPill).
@@ -11136,8 +11825,8 @@ func (a *App) renderCollectionFilterPopover(
 
 									// Field selector
 									fieldOpen := cs.filterSubPickerRuleID == rule.ID && cs.filterSubPickerKind == "field"
-									fBtn := ui.ButtonBase(c.Key("flt-r-field-" + rule.ID)).
-										Label("Filter field: " + fm.Name + suffix).
+									fBtn := ui.ButtonBase(c.Key("flt-r-field-"+rule.ID)).
+										Label("Filter field: "+fm.Name+suffix).
 										Width(116).Shrink(0).Height(28).
 										Padding(0, 7).
 										Radius(design.SurfaceRadiusControl()).
@@ -11179,7 +11868,7 @@ func (a *App) renderCollectionFilterPopover(
 									if isUnaryFilterOp(rule.Op) {
 										opWidth = 0
 									}
-									oBtn := ui.ButtonBase(c.Key("flt-r-op-" + rule.ID)).
+									oBtn := ui.ButtonBase(c.Key("flt-r-op-"+rule.ID)).
 										Label(fmt.Sprintf("Operator for %s%s: %s", fm.Name, suffix, opLbl)).
 										Height(28).
 										Padding(0, 7).
@@ -11232,7 +11921,7 @@ func (a *App) renderCollectionFilterPopover(
 											if selTag != "" {
 												valDisp = "#" + selTag
 											}
-											valBtn := ui.ButtonBase(c.Key("flt-r-opt-" + rule.ID)).
+											valBtn := ui.ButtonBase(c.Key("flt-r-opt-"+rule.ID)).
 												Label(fmt.Sprintf("Value for %s%s: %s", fm.Name, suffix, valDisp)).
 												Grow(1).MinWidth(0).Height(28).
 												Padding(0, 7).
@@ -11276,7 +11965,7 @@ func (a *App) renderCollectionFilterPopover(
 											if valDisp == "" {
 												valDisp = "Select option…"
 											}
-											valBtn := ui.ButtonBase(c.Key("flt-r-opt-" + rule.ID)).
+											valBtn := ui.ButtonBase(c.Key("flt-r-opt-"+rule.ID)).
 												Label(fmt.Sprintf("Value for %s%s: %s", fm.Name, suffix, valDisp)).
 												Grow(1).MinWidth(0).Height(28).
 												Padding(0, 7).
@@ -11319,7 +12008,7 @@ func (a *App) renderCollectionFilterPopover(
 											}
 											dpActive := cs.datePickerOpen && cs.datePickerKind == "filter" && cs.datePickerPropID == rule.ID
 											var dateValBtn ui.Element
-											dateValBtn = ui.ButtonBase(c.Key("flt-r-date-" + rule.ID)).
+											dateValBtn = ui.ButtonBase(c.Key("flt-r-date-"+rule.ID)).
 												Label(fmt.Sprintf("Filter date for %s%s: %s", fm.Name, suffix, valDisp)).
 												Grow(1).MinWidth(0).Height(28).
 												Padding(0, 7).
@@ -11447,123 +12136,183 @@ func (a *App) renderCollectionFilterPopover(
 											Gap(3).
 											Children(func() {
 												switch *lastSubKind {
-											case "field":
-												ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
-													for _, cand := range fields {
-														cf := cand
-														sel := cf.ID == rule.PropID
-														b := ui.ButtonBase(c.Key("flt-pick-f-" + rule.ID + "-" + cf.ID)).
-															Label("Select filter field: " + cf.Name).
-															Height(24).Padding(0, 8).Radius(design.RadiusPill).
-															Row().Gap(5).AlignItems(ui.Center).
-															FocusRing(false).Cursor(ui.CursorPointer).
-															OnClick(func() {
-																next := parseViewFilterConfig(activeView.FilterJSON)
-																if ruleIdx >= 0 && ruleIdx < len(next.Rules) {
-																	newOp := defaultFilterOpForKind(cf.Kind)
-																	next.Rules[ruleIdx].PropID = cf.ID
-																	next.Rules[ruleIdx].Op = newOp
-																	next.Rules[ruleIdx].Value = ""
-																	delete(cs.filterDrafts, activeView.ID+":"+rule.ID)
-																	if isOptionBasedPropType(cf.Kind) || cf.Kind == "tags" {
-																		cs.filterSubPickerKind = "opt"
-																	} else {
-																		cs.filterSubPickerRuleID = ""
-																		cs.filterSubPickerKind = ""
-																		if !isUnaryFilterOp(newOp) {
-																			cs.filterFocusRuleID = rule.ID
-																		}
-																	}
-																	a.saveViewFilterConfig(db, activeView, next)
-																}
-															})
-														if sel {
-															b.Background(design.ColorBrandAccentSoft())
-														} else if b.Hovered() {
-															b.Background(design.ColorWashHover())
-														}
-														b.Children(func() {
-															design.Icon(c, cf.Icon, 11.5, design.ColorMutedForeground())
-															ui.Text(c, cf.Name).Font(theme.UIFamily()).FontSize(11).FontWeight(500).TextColor(design.ColorForeground()).SingleLine()
-														})
-													}
-												})
-
-											case "op":
-												ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
-													for _, om := range filterOpsForKind(fm.Kind) {
-														opItem := om
-														sel := opItem.Key == rule.Op
-														b := ui.ButtonBase(c.Key("flt-pick-op-" + rule.ID + "-" + opItem.Key)).
-															Label("Select operator: " + opItem.Label).
-															Height(24).Padding(0, 8).Radius(design.RadiusPill).
-															Row().AlignItems(ui.Center).
-															FocusRing(false).Cursor(ui.CursorPointer).
-															OnClick(func() {
-																next := parseViewFilterConfig(activeView.FilterJSON)
-																if ruleIdx >= 0 && ruleIdx < len(next.Rules) {
-																	next.Rules[ruleIdx].Op = opItem.Key
-																	if isUnaryFilterOp(opItem.Key) {
+												case "field":
+													ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
+														for _, cand := range fields {
+															cf := cand
+															sel := cf.ID == rule.PropID
+															b := ui.ButtonBase(c.Key("flt-pick-f-"+rule.ID+"-"+cf.ID)).
+																Label("Select filter field: "+cf.Name).
+																Height(24).Padding(0, 8).Radius(design.RadiusPill).
+																Row().Gap(5).AlignItems(ui.Center).
+																FocusRing(false).Cursor(ui.CursorPointer).
+																OnClick(func() {
+																	next := parseViewFilterConfig(activeView.FilterJSON)
+																	if ruleIdx >= 0 && ruleIdx < len(next.Rules) {
+																		newOp := defaultFilterOpForKind(cf.Kind)
+																		next.Rules[ruleIdx].PropID = cf.ID
+																		next.Rules[ruleIdx].Op = newOp
 																		next.Rules[ruleIdx].Value = ""
 																		delete(cs.filterDrafts, activeView.ID+":"+rule.ID)
-																		cs.filterSubPickerRuleID = ""
-																		cs.filterSubPickerKind = ""
-																	} else if (isOptionBasedPropType(fm.Kind) || fm.Kind == "tags") && next.Rules[ruleIdx].Value == "" {
-																		cs.filterSubPickerKind = "opt"
-																	} else {
-																		cs.filterSubPickerRuleID = ""
-																		cs.filterSubPickerKind = ""
-																		if !isOptionBasedPropType(fm.Kind) && fm.Kind != "tags" {
-																			cs.filterFocusRuleID = rule.ID
+																		if isOptionBasedPropType(cf.Kind) || cf.Kind == "tags" {
+																			cs.filterSubPickerKind = "opt"
+																		} else {
+																			cs.filterSubPickerRuleID = ""
+																			cs.filterSubPickerKind = ""
+																			if !isUnaryFilterOp(newOp) {
+																				cs.filterFocusRuleID = rule.ID
+																			}
 																		}
+																		a.saveViewFilterConfig(db, activeView, next)
 																	}
-																	a.saveViewFilterConfig(db, activeView, next)
+																})
+															if sel {
+																b.Background(design.ColorBrandAccentSoft())
+															} else if b.Hovered() {
+																b.Background(design.ColorWashHover())
+															}
+															b.Children(func() {
+																design.Icon(c, cf.Icon, 11.5, design.ColorMutedForeground())
+																ui.Text(c, cf.Name).Font(theme.UIFamily()).FontSize(11).FontWeight(500).TextColor(design.ColorForeground()).SingleLine()
+															})
+														}
+													})
+
+												case "op":
+													ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
+														for _, om := range filterOpsForKind(fm.Kind) {
+															opItem := om
+															sel := opItem.Key == rule.Op
+															b := ui.ButtonBase(c.Key("flt-pick-op-"+rule.ID+"-"+opItem.Key)).
+																Label("Select operator: "+opItem.Label).
+																Height(24).Padding(0, 8).Radius(design.RadiusPill).
+																Row().AlignItems(ui.Center).
+																FocusRing(false).Cursor(ui.CursorPointer).
+																OnClick(func() {
+																	next := parseViewFilterConfig(activeView.FilterJSON)
+																	if ruleIdx >= 0 && ruleIdx < len(next.Rules) {
+																		next.Rules[ruleIdx].Op = opItem.Key
+																		if isUnaryFilterOp(opItem.Key) {
+																			next.Rules[ruleIdx].Value = ""
+																			delete(cs.filterDrafts, activeView.ID+":"+rule.ID)
+																			cs.filterSubPickerRuleID = ""
+																			cs.filterSubPickerKind = ""
+																		} else if (isOptionBasedPropType(fm.Kind) || fm.Kind == "tags") && next.Rules[ruleIdx].Value == "" {
+																			cs.filterSubPickerKind = "opt"
+																		} else {
+																			cs.filterSubPickerRuleID = ""
+																			cs.filterSubPickerKind = ""
+																			if !isOptionBasedPropType(fm.Kind) && fm.Kind != "tags" {
+																				cs.filterFocusRuleID = rule.ID
+																			}
+																		}
+																		a.saveViewFilterConfig(db, activeView, next)
+																	}
+																})
+															if sel {
+																b.Background(design.ColorBrandAccentSoft())
+															} else if b.Hovered() {
+																b.Background(design.ColorWashHover())
+															}
+															b.Children(func() {
+																ui.Text(c, opItem.Label).Font(theme.UIFamily()).FontSize(11).FontWeight(500).TextColor(design.ColorForeground()).SingleLine()
+															})
+														}
+													})
+
+												case "opt":
+													if fm.Kind == "tags" {
+														var snap state.WorkspaceSnapshot
+														if a.hasFrameSnap {
+															snap = a.frameSnap
+														} else if a.st != nil {
+															snap = a.st.Snapshot()
+														}
+														curRuleTag := strings.TrimLeft(strings.TrimSpace(rule.Value), "#")
+														var pickableTags []noteops.TagInfo
+														for _, ti := range snap.Tags {
+															tagName := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(ti.Label), "#"))
+															if tagName == "" || (ti.Count <= 0 && !strings.EqualFold(curRuleTag, tagName)) {
+																continue
+															}
+															pickableTags = append(pickableTags, noteops.TagInfo{ID: ti.ID, Label: tagName, Color: ti.Color, Count: ti.Count})
+														}
+														if len(pickableTags) == 0 {
+															design.MutedLabel(c, "No workspace tags yet.")
+														} else {
+															ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
+																for _, ti := range pickableTags {
+																	tagName := ti.Label
+																	sel := strings.EqualFold(curRuleTag, tagName)
+																	b := ui.ButtonBase(c.Key("flt-pick-tag-"+rule.ID+"-"+tagName)).
+																		Label("Filter tag: #"+tagName).
+																		Height(26).Padding(0, 6).Radius(design.RadiusPill).
+																		Row().Gap(4).AlignItems(ui.Center).
+																		FocusRing(false).Cursor(ui.CursorPointer).
+																		OnClick(func() {
+																			next := parseViewFilterConfig(activeView.FilterJSON)
+																			if ruleIdx >= 0 && ruleIdx < len(next.Rules) {
+																				next.Rules[ruleIdx].Value = tagName
+																				cs.filterSubPickerRuleID = ""
+																				cs.filterSubPickerKind = ""
+																				a.saveViewFilterConfig(db, activeView, next)
+																			}
+																		})
+																	if sel {
+																		b.Background(design.ColorWashActive())
+																	} else if b.Hovered() {
+																		b.Background(design.ColorWashHover())
+																	}
+																	b.Children(func() {
+																		a.renderCollectionGlobalTagPill(c, snap, tagName)
+																		if sel {
+																			design.Icon(c, "check", 11, design.ColorBrandAccent())
+																		}
+																	})
 																}
 															})
-														if sel {
-															b.Background(design.ColorBrandAccentSoft())
-														} else if b.Hovered() {
-															b.Background(design.ColorWashHover())
 														}
-														b.Children(func() {
-															ui.Text(c, opItem.Label).Font(theme.UIFamily()).FontSize(11).FontWeight(500).TextColor(design.ColorForeground()).SingleLine()
+														break
+													}
+													opts := parsePropertyOptionsOrdered(fm.ConfigJSON)
+													if len(opts) == 0 {
+														var targetProp *model.PropertyDefinition
+														for i := range props {
+															if props[i].ID == fm.ID {
+																targetProp = &props[i]
+																break
+															}
+														}
+														ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+															design.MutedLabel(c, "No options defined on this property yet.")
+															if targetProp != nil {
+																tp := *targetProp
+																design.OutlineButton("flt-edit-prop-" + rule.ID).
+																	Size(design.ButtonXs).
+																	Icon("pencil").
+																	Label("Edit property").
+																	OnClick(func() {
+																		anchorRect := cs.filterRect
+																		a.closeCollectionPopovers()
+																		a.openEditPropertyPopover(db.ID, tp, anchorRect)
+																	}).
+																	Render(c)
+															}
 														})
-													}
-												})
-
-											case "opt":
-												if fm.Kind == "tags" {
-													var snap state.WorkspaceSnapshot
-													if a.hasFrameSnap {
-														snap = a.frameSnap
-													} else if a.st != nil {
-														snap = a.st.Snapshot()
-													}
-													curRuleTag := strings.TrimLeft(strings.TrimSpace(rule.Value), "#")
-													var pickableTags []noteops.TagInfo
-													for _, ti := range snap.Tags {
-														tagName := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(ti.Label), "#"))
-														if tagName == "" || (ti.Count <= 0 && !strings.EqualFold(curRuleTag, tagName)) {
-															continue
-														}
-														pickableTags = append(pickableTags, noteops.TagInfo{ID: ti.ID, Label: tagName, Color: ti.Color, Count: ti.Count})
-													}
-													if len(pickableTags) == 0 {
-														design.MutedLabel(c, "No workspace tags yet.")
 													} else {
 														ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
-															for _, ti := range pickableTags {
-																tagName := ti.Label
-																sel := strings.EqualFold(curRuleTag, tagName)
-																b := ui.ButtonBase(c.Key("flt-pick-tag-" + rule.ID + "-" + tagName)).
-																	Label("Filter tag: #" + tagName).
+															for _, o := range opts {
+																opt := o
+																sel := rule.Value == opt.ID || strings.EqualFold(rule.Value, opt.Label)
+																b := ui.ButtonBase(c.Key("flt-pick-opt-"+rule.ID+"-"+opt.ID)).
+																	Label("Filter option: "+opt.Label).
 																	Height(26).Padding(0, 6).Radius(design.RadiusPill).
 																	Row().Gap(4).AlignItems(ui.Center).
 																	FocusRing(false).Cursor(ui.CursorPointer).
 																	OnClick(func() {
 																		next := parseViewFilterConfig(activeView.FilterJSON)
 																		if ruleIdx >= 0 && ruleIdx < len(next.Rules) {
-																			next.Rules[ruleIdx].Value = tagName
+																			next.Rules[ruleIdx].Value = opt.ID
 																			cs.filterSubPickerRuleID = ""
 																			cs.filterSubPickerKind = ""
 																			a.saveViewFilterConfig(db, activeView, next)
@@ -11575,7 +12324,7 @@ func (a *App) renderCollectionFilterPopover(
 																	b.Background(design.ColorWashHover())
 																}
 																b.Children(func() {
-																	a.renderCollectionGlobalTagPill(c, snap, tagName)
+																	renderSemanticPill(c, opt.Label, opt.Color)
 																	if sel {
 																		design.Icon(c, "check", 11, design.ColorBrandAccent())
 																	}
@@ -11583,66 +12332,6 @@ func (a *App) renderCollectionFilterPopover(
 															}
 														})
 													}
-													break
-												}
-												opts := parsePropertyOptionsOrdered(fm.ConfigJSON)
-												if len(opts) == 0 {
-													var targetProp *model.PropertyDefinition
-													for i := range props {
-														if props[i].ID == fm.ID {
-															targetProp = &props[i]
-															break
-														}
-													}
-													ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-														design.MutedLabel(c, "No options defined on this property yet.")
-														if targetProp != nil {
-															tp := *targetProp
-															design.OutlineButton("flt-edit-prop-"+rule.ID).
-																Size(design.ButtonXs).
-																Icon("pencil").
-																Label("Edit property").
-																OnClick(func() {
-																	anchorRect := cs.filterRect
-																	a.closeCollectionPopovers()
-																	a.openEditPropertyPopover(db.ID, tp, anchorRect)
-																}).
-																Render(c)
-														}
-													})
-												} else {
-													ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
-														for _, o := range opts {
-															opt := o
-															sel := rule.Value == opt.ID || strings.EqualFold(rule.Value, opt.Label)
-															b := ui.ButtonBase(c.Key("flt-pick-opt-" + rule.ID + "-" + opt.ID)).
-																Label("Filter option: " + opt.Label).
-																Height(26).Padding(0, 6).Radius(design.RadiusPill).
-																Row().Gap(4).AlignItems(ui.Center).
-																FocusRing(false).Cursor(ui.CursorPointer).
-																OnClick(func() {
-																	next := parseViewFilterConfig(activeView.FilterJSON)
-																	if ruleIdx >= 0 && ruleIdx < len(next.Rules) {
-																		next.Rules[ruleIdx].Value = opt.ID
-																		cs.filterSubPickerRuleID = ""
-																		cs.filterSubPickerKind = ""
-																		a.saveViewFilterConfig(db, activeView, next)
-																	}
-																})
-															if sel {
-																b.Background(design.ColorWashActive())
-															} else if b.Hovered() {
-																b.Background(design.ColorWashHover())
-															}
-															b.Children(func() {
-																renderSemanticPill(c, opt.Label, opt.Color)
-																if sel {
-																	design.Icon(c, "check", 11, design.ColorBrandAccent())
-																}
-															})
-														}
-													})
-												}
 												}
 											})
 									})
@@ -11750,8 +12439,8 @@ func (a *App) renderCollectionSortPopover(
 						ui.Row(c).FillWidth().Wrap().Gap(4).Padding(2, 0).Children(func() {
 							for _, fm := range fields {
 								field := fm
-								qBtn := ui.ButtonBase(c.Key("srt-quick-" + field.ID)).
-									Label("Sort by: " + field.Name).
+								qBtn := ui.ButtonBase(c.Key("srt-quick-"+field.ID)).
+									Label("Sort by: "+field.Name).
 									Height(24).
 									Padding(0, 8).
 									Radius(design.RadiusPill).
@@ -11797,7 +12486,7 @@ func (a *App) renderCollectionSortPopover(
 								ui.Row(c).Key(fmt.Sprintf("srt-rule-row-%d", ruleIdx)).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 									// Field selector
 									fBtn := ui.ButtonBase(c.Key(fmt.Sprintf("srt-field-%d", ruleIdx))).
-										Label("Sort field: " + fm.Name).
+										Label("Sort field: "+fm.Name).
 										Grow(1).MinWidth(0).Height(28).
 										Padding(0, 8).
 										Radius(design.SurfaceRadiusControl()).
@@ -11895,7 +12584,7 @@ func (a *App) renderCollectionSortPopover(
 												cf := cand
 												sel := cf.ID == rule.PropID
 												b := ui.ButtonBase(c.Key(fmt.Sprintf("srt-pick-%d-%s", ruleIdx, cf.ID))).
-													Label("Select sort field: " + cf.Name).
+													Label("Select sort field: "+cf.Name).
 													Height(24).Padding(0, 8).Radius(design.RadiusPill).
 													Row().Gap(5).AlignItems(ui.Center).
 													FocusRing(false).Cursor(ui.CursorPointer).
@@ -11979,76 +12668,76 @@ func (a *App) renderCollectionBatchBar(
 		Transition(design.WithMotion(c, design.TransitionBatchBar()))
 	design.ApplyShadows(bar, design.ShadowPopover())
 	bar.Children(func() {
-				design.InRaised(func() {
-					ui.Text(c, fmt.Sprintf("%d selected", count)).
-						Font(theme.UIFamily()).
-						FontSize(design.TextXS).
-						FontWeight(600).
-						TextColor(design.ColorForeground()).
-						Padding(0, 6).
-						SingleLine()
+		design.InRaised(func() {
+			ui.Text(c, fmt.Sprintf("%d selected", count)).
+				Font(theme.UIFamily()).
+				FontSize(design.TextXS).
+				FontWeight(600).
+				TextColor(design.ColorForeground()).
+				Padding(0, 6).
+				SingleLine()
 
-					design.ButtonGroupSeparator(c)
+			design.ButtonGroupSeparator(c)
 
-					var editPropBtn ui.Element
-					editableProps := editableBatchProps(props)
-					editPropBtn = design.OutlineButton("col-batch-edit-prop").
-						Size(design.ButtonXs).
-						Radius(btnR).
-						Icon("sliders-horizontal").
-						Label("Edit property").
-						Disabled(len(editableProps) == 0).
-						OnClick(func() {
-							was := cs.batchEditOpen
-							a.closeCollectionPopovers()
-							if !was {
-								cs.batchEditOpen = true
-								cs.batchEditPropID = ""
-								cs.batchEditValue = ""
-								cs.batchEditMultiIDs = nil
-								cs.batchEditRect = editPropBtn.Bounds()
-							}
-						}).
-						Render(c)
+			var editPropBtn ui.Element
+			editableProps := editableBatchProps(props)
+			editPropBtn = design.OutlineButton("col-batch-edit-prop").
+				Size(design.ButtonXs).
+				Radius(btnR).
+				Icon("sliders-horizontal").
+				Label("Edit property").
+				Disabled(len(editableProps) == 0).
+				OnClick(func() {
+					was := cs.batchEditOpen
+					a.closeCollectionPopovers()
+					if !was {
+						cs.batchEditOpen = true
+						cs.batchEditPropID = ""
+						cs.batchEditValue = ""
+						cs.batchEditMultiIDs = nil
+						cs.batchEditRect = editPropBtn.Bounds()
+					}
+				}).
+				Render(c)
 
-					design.GhostButton("col-batch-dup").
-						Size(design.ButtonXs).
-						Radius(btnR).
-						Icon("copy").
-						Tooltip("Duplicate").
-						OnClick(func() {
-							a.batchDuplicateCollectionRows()
-						}).
-						Render(c).
-						Label("Duplicate")
+			design.GhostButton("col-batch-dup").
+				Size(design.ButtonXs).
+				Radius(btnR).
+				Icon("copy").
+				Tooltip("Duplicate").
+				OnClick(func() {
+					a.batchDuplicateCollectionRows()
+				}).
+				Render(c).
+				Label("Duplicate")
 
-					design.GhostButton("col-batch-del").
-						Size(design.ButtonXs).
-						Radius(btnR).
-						Icon("trash-2").
-						Tooltip("Delete").
-						OnClick(func() {
-							a.batchDeleteCollectionRows()
-						}).
-						Render(c).
-						Label("Delete")
+			design.GhostButton("col-batch-del").
+				Size(design.ButtonXs).
+				Radius(btnR).
+				Icon("trash-2").
+				Tooltip("Delete").
+				OnClick(func() {
+					a.batchDeleteCollectionRows()
+				}).
+				Render(c).
+				Label("Delete")
 
-					design.ButtonGroupSeparator(c)
+			design.ButtonGroupSeparator(c)
 
-					design.GhostButton("col-batch-clear").
-						Size(design.ButtonXs).
-						Radius(btnR).
-						Icon("x").
-						Tooltip("Cancel").
-						OnClick(func() {
-							clear(cs.selectedRows)
-							cs.batchEditOpen = false
-							a.st.Invalidate()
-						}).
-						Render(c).
-						Label("Cancel")
-				})
-			})
+			design.GhostButton("col-batch-clear").
+				Size(design.ButtonXs).
+				Radius(btnR).
+				Icon("x").
+				Tooltip("Cancel").
+				OnClick(func() {
+					clear(cs.selectedRows)
+					cs.batchEditOpen = false
+					a.st.Invalidate()
+				}).
+				Render(c).
+				Label("Cancel")
+		})
+	})
 	_ = db
 }
 
@@ -12095,7 +12784,7 @@ func (a *App) renderBatchEditPropertyPopover(
 						ui.Text(c, "Select property to edit").Font(theme.UIFamily()).FontSize(11.5).FontWeight(600).TextColor(design.ColorMutedForeground())
 						for _, p := range editableProps {
 							prop := p
-							design.NewMenuItem("be-pick-"+prop.ID).
+							design.NewMenuItem("be-pick-" + prop.ID).
 								Icon(propTypeIcon(prop.Type)).
 								Label(prop.Name).
 								Submenu(true).
@@ -12151,7 +12840,7 @@ func (a *App) renderBatchEditPropertyPopover(
 						for _, o := range opts {
 							opt := o
 							rowBtn := ui.ButtonBase(c.Key("be-opt-"+opt.ID)).
-								Label("Set to: " + opt.Label).
+								Label("Set to: "+opt.Label).
 								FillWidth().Height(28).Padding(0, 6).Radius(6).
 								Row().AlignItems(ui.Center).
 								FocusRing(false).Cursor(ui.CursorPointer).
@@ -12177,7 +12866,7 @@ func (a *App) renderBatchEditPropertyPopover(
 							opt := o
 							checked := slices.Contains(cs.batchEditMultiIDs, opt.ID)
 							rowBtn := ui.ButtonBase(c.Key("be-ms-opt-"+opt.ID)).
-								Label("Toggle batch option: " + opt.Label).
+								Label("Toggle batch option: "+opt.Label).
 								FillWidth().Height(28).Padding(0, 6).Radius(6).
 								Row().Justify(ui.SpaceBetween).AlignItems(ui.Center).
 								FocusRing(false).Cursor(ui.CursorPointer).
@@ -12392,7 +13081,7 @@ func (a *App) createCollectionRecordFromView(
 	overridePropID string,
 	overrideVal string,
 ) {
-	if defaultTpl, ok := defaultCollectionTemplateForDB(a.st.Snapshot(), dbID); ok {
+	if defaultTpl, ok := a.defaultCollectionTemplate(a.st.Snapshot(), dbID); ok {
 		a.instantiateCollectionTemplateFromView(dbID, defaultTpl.ID, props, activeView, overridePropID, overrideVal)
 		return
 	}

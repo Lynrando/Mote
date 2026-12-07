@@ -2,6 +2,7 @@ package tiptap_test
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -819,5 +820,295 @@ func TestInlineMathToleratesTrailingSpaceWithoutCurrencyFalsePositives(t *testin
 	}
 	if strings.Contains(rawStr, `"latex":"100"`) || strings.Contains(rawStr, `"latex":"5 and"`) || strings.Contains(rawStr, `"latex":"100 到"`) {
 		t.Fatalf("currency must not be parsed as inlineMath: %s", rawStr)
+	}
+}
+
+func TestNormalizeDocJSONCanonicalParity(t *testing.T) {
+	refNormalize := func(raw []byte) ([]byte, error) {
+		trimmed := strings.TrimSpace(string(raw))
+		if trimmed == "" || trimmed == "null" {
+			return tiptap.EmptyDocBytes(), nil
+		}
+		var b = []byte(trimmed)
+		if b[0] == '"' {
+			var s string
+			if err := json.Unmarshal(b, &s); err != nil {
+				return nil, err
+			}
+			b = []byte(strings.TrimSpace(s))
+			if len(b) == 0 || string(b) == "null" {
+				return tiptap.EmptyDocBytes(), nil
+			}
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(b, &doc); err != nil {
+			return nil, err
+		}
+		if doc == nil {
+			return tiptap.EmptyDocBytes(), nil
+		}
+		if typ, _ := doc["type"].(string); typ != "doc" {
+			return nil, errors.New("not doc")
+		}
+		if _, ok := doc["content"]; !ok {
+			doc["content"] = []any{map[string]any{"type": "paragraph"}}
+		}
+		return json.Marshal(doc)
+	}
+
+	// Build a string containing every ASCII byte 0x00..0x7F plus CJK, emoji, U+2028, U+2029, U+FFFD.
+	var allChars strings.Builder
+	for i := 0; i < 128; i++ {
+		allChars.WriteByte(byte(i))
+	}
+	allChars.WriteString("中文🚀\u2028\u2029\ufffd")
+	richCanonical, _ := json.Marshal(map[string]any{
+		"type": "doc",
+		"content": []any{
+			map[string]any{
+				"type":  "heading",
+				"attrs": map[string]any{"level": 2, "zero": 0, "neg": -42, "big": 999999999999999, "flag": true, "off": false, "nil": nil},
+				"content": []any{
+					map[string]any{"type": "text", "text": "Hello <world> & \"friends\"\n\t\r\\ / 中文🚀\u2028\u2029"},
+				},
+			},
+			map[string]any{
+				"type":    "paragraph",
+				"content": []any{map[string]any{"type": "text", "text": allChars.String()}},
+			},
+		},
+	})
+
+	cases := [][]byte{
+		[]byte(`{"content":[{"type":"paragraph"}],"type":"doc"}`),
+		[]byte(`{"type":"doc","content":[{"type":"paragraph"}]}`),
+		[]byte(`{"type":"doc"}`),
+		[]byte(`{"content":[{"attrs":{"n":-0},"type":"paragraph"}],"type":"doc"}`),
+		[]byte(`{"content":[{"attrs":{"n":1.5},"type":"paragraph"}],"type":"doc"}`),
+		[]byte(`{"content":[{"attrs":{"n":1e2},"type":"paragraph"}],"type":"doc"}`),
+		[]byte(`{"content":[{"attrs":{"n":9007199254740993},"type":"paragraph"}],"type":"doc"}`),
+		[]byte(`{"content":[{"text":"a<b>c&d","type":"text"}],"type":"doc"}`),
+		[]byte(`{"content":[{"text":"a\u003cb\u003ec\u0026d","type":"text"}],"type":"doc"}`),
+		[]byte(`{"content":[{"text":"a\u0041b","type":"text"}],"type":"doc"}`),
+		[]byte(`{"content":[{"text":"dup","text":"win","type":"text"}],"type":"doc"}`),
+		[]byte(`{"content": [ ], "type": "doc"}`),
+		[]byte("{\"content\":[{\"text\":\"bad\xffutf8\",\"type\":\"text\"}],\"type\":\"doc\"}"),
+		[]byte(`"{\"content\":[{\"type\":\"paragraph\"}],\"type\":\"doc\"}"`),
+		[]byte(`""`),
+		[]byte(`null`),
+		richCanonical,
+	}
+	for i, tc := range cases {
+		got, err := tiptap.NormalizeDocJSON(tc)
+		want, wantErr := refNormalize(tc)
+		if (err != nil) != (wantErr != nil) {
+			t.Fatalf("case %d: err=%v wantErr=%v input=%q", i, err, wantErr, tc)
+		}
+		if err == nil && string(got) != string(want) {
+			t.Fatalf("case %d mismatch:\ngot:  %s\nwant: %s", i, got, want)
+		}
+	}
+
+	// Verify canonical fast path does not alias caller buffer.
+	canon := []byte(`{"content":[{"type":"paragraph"}],"type":"doc"}`)
+	out, err := tiptap.NormalizeDocJSON(canon)
+	if err != nil {
+		t.Fatalf("NormalizeDocJSON canonical: %v", err)
+	}
+	out[0] = 'X'
+	if canon[0] != '{' {
+		t.Fatalf("NormalizeDocJSON aliased caller buffer")
+	}
+}
+
+func TestResolveNoteLinksFastPathAndUnknownMarkRoundTrip(t *testing.T) {
+	// 1. Canonical no-noteLink object fast path returns identical bytes and nil links.
+	plainDoc := []byte(`{"content":[{"content":[{"marks":[{"type":"bold"},{"type":"italic"},{"type":"code"},{"attrs":{"href":"https://example.com"},"type":"link"}],"text":"hello","type":"text"}],"type":"paragraph"}],"type":"doc"}`)
+	got, links, changed, err := tiptap.ResolveNoteLinks(plainDoc, func(l tiptap.ExtractedNoteLink) (string, bool) {
+		t.Fatal("resolver should not be invoked when doc has no noteLink")
+		return "", false
+	})
+	if err != nil || changed || len(links) != 0 || string(got) != string(plainDoc) {
+		t.Fatalf("unexpected fast-path result: changed=%v links=%v err=%v got=%s", changed, links, err, got)
+	}
+
+	// 2. JSON-encoded string containing escaped noteLink is still unwrapped and resolved.
+	inner := `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"See "},{"type":"noteLink","attrs":{"label":"Target","rawTarget":"Target","targetId":null}}]}]}`
+	wrapped, _ := json.Marshal(inner)
+	resolved, resLinks, changed, err := tiptap.ResolveNoteLinks(wrapped, func(l tiptap.ExtractedNoteLink) (string, bool) {
+		if l.Context != "See Target" {
+			t.Errorf("unexpected context %q", l.Context)
+		}
+		return "id-123", true
+	})
+	if err != nil || !changed || len(resLinks) != 1 || resLinks[0].TargetID != "id-123" || !strings.Contains(string(resolved), `"targetId":"id-123"`) {
+		t.Fatalf("string-wrapped ResolveNoteLinks failed: changed=%v links=%+v err=%v out=%s", changed, resLinks, err, resolved)
+	}
+
+	// 3. Unknown custom mark retains exact extra top-level fields across DocToMarkdown round-trip.
+	customDoc := []byte(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"annotated","marks":[{"type":"bold"},{"type":"customReview","attrs":{"id":"r1"},"extra":42}]}]}]}`)
+	md := tiptap.DocToMarkdown(customDoc)
+	if !strings.Contains(md, `<!-- mote:mark {"type":"customReview","attrs":{"id":"r1"},"extra":42} -->`) || !strings.Contains(md, `**annotated**`) {
+		t.Fatalf("expected custom mark Raw JSON and built-in bold preserved, got: %s", md)
+	}
+	reparsed := tiptap.FromMarkdown(md)
+	if !strings.Contains(string(reparsed), `"customReview"`) || !strings.Contains(string(reparsed), `"extra":42`) {
+		t.Fatalf("expected custom mark extra field preserved after round-trip, got: %s", reparsed)
+	}
+}
+
+func makeBenchDoc(withLink bool) []byte {
+	var content []any
+	for i := 0; i < 60; i++ {
+		if i%10 == 0 {
+			content = append(content, map[string]any{
+				"type":    "heading",
+				"attrs":   map[string]any{"level": 2},
+				"content": []any{map[string]any{"type": "text", "text": "Section Heading Overview"}},
+			})
+		}
+		inline := []any{
+			map[string]any{"type": "text", "text": "Regular paragraph text with "},
+			map[string]any{"type": "text", "text": "bold", "marks": []any{map[string]any{"type": "bold"}}},
+			map[string]any{"type": "text", "text": " and "},
+			map[string]any{"type": "text", "text": "italic", "marks": []any{map[string]any{"type": "italic"}}},
+			map[string]any{"type": "text", "text": " and "},
+			map[string]any{"type": "text", "text": "code", "marks": []any{map[string]any{"type": "code"}}},
+			map[string]any{"type": "text", "text": " and "},
+			map[string]any{"type": "text", "text": "link", "marks": []any{map[string]any{"type": "link", "attrs": map[string]any{"href": "https://example.com"}}}},
+		}
+		if withLink && i == 30 {
+			inline = append(inline, map[string]any{
+				"type":  "noteLink",
+				"attrs": map[string]any{"label": "Design Doc", "rawTarget": "Design Doc", "targetId": "note-1"},
+			})
+		}
+		content = append(content, map[string]any{"type": "paragraph", "content": inline})
+	}
+	b, _ := json.Marshal(map[string]any{"type": "doc", "content": content})
+	return b
+}
+
+func BenchmarkExtractProjectionMarkedDoc(b *testing.B) {
+	doc := makeBenchDoc(false)
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_, _, _, _ = tiptap.ExtractProjection(doc)
+	}
+}
+
+func BenchmarkDocToMarkdownMarkedDoc(b *testing.B) {
+	doc := makeBenchDoc(false)
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_ = tiptap.DocToMarkdown(doc)
+	}
+}
+
+func BenchmarkNormalizeDocJSONCanonical(b *testing.B) {
+	doc := makeBenchDoc(false)
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_, _ = tiptap.NormalizeDocJSON(doc)
+	}
+}
+
+func BenchmarkResolveNoteLinksNoLinks(b *testing.B) {
+	doc := makeBenchDoc(false)
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_, _, _, _ = tiptap.ResolveNoteLinks(doc, nil)
+	}
+}
+
+func BenchmarkResolveNoteLinksWithLink(b *testing.B) {
+	doc := makeBenchDoc(true)
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_, _, _, _ = tiptap.ResolveNoteLinks(doc, func(l tiptap.ExtractedNoteLink) (string, bool) {
+			return l.TargetID, false
+		})
+	}
+}
+
+func TestResolveNoteLinksFastPathValidation(t *testing.T) {
+	// 1. Broken JSON starting with '{' must return an error.
+	if _, _, _, err := tiptap.ResolveNoteLinks([]byte(`{broken`), nil); err == nil {
+		t.Fatal("expected error for broken JSON object")
+	}
+
+	// 2. Wrong root type must return an error.
+	if _, _, _, err := tiptap.ResolveNoteLinks([]byte(`{"content":[],"type":"paragraph"}`), nil); err == nil {
+		t.Fatal("expected error for non-doc root type")
+	}
+
+	// 3. Missing "content" must be normalized by inserting default paragraph.
+	got, links, changed, err := tiptap.ResolveNoteLinks([]byte(`{"type":"doc"}`), nil)
+	if err != nil {
+		t.Fatalf("missing content: unexpected err=%v", err)
+	}
+	if changed || len(links) != 0 {
+		t.Fatalf("expected changed=false len(links)=0, got changed=%v links=%+v", changed, links)
+	}
+	var root map[string]any
+	if err := json.Unmarshal(got, &root); err != nil {
+		t.Fatalf("unmarshal normalized doc: %v", err)
+	}
+	if _, ok := root["content"]; !ok {
+		t.Fatalf("expected default content added, got %s", string(got))
+	}
+
+	// 4. Unicode-escaped \u006eoteLink must NOT bypass resolver.
+	escaped := []byte(`{"content":[{"content":[{"attrs":{"label":"Target","rawTarget":"Target","targetId":""},"type":"\u006eoteLink"}],"type":"paragraph"}],"type":"doc"}`)
+	got, links, changed, err = tiptap.ResolveNoteLinks(escaped, func(l tiptap.ExtractedNoteLink) (string, bool) {
+		if l.Label != "Target" {
+			t.Errorf("unexpected link label %q", l.Label)
+		}
+		return "note-target-id", true
+	})
+	if err != nil {
+		t.Fatalf("escaped noteLink resolve: %v", err)
+	}
+	if !changed || len(links) != 1 || links[0].TargetID != "note-target-id" {
+		t.Fatalf("expected escaped noteLink resolved, got changed=%v links=%+v", changed, links)
+	}
+	if !strings.Contains(string(got), `"noteLink"`) || !strings.Contains(string(got), `"note-target-id"`) {
+		t.Fatalf("expected canonical updated JSON with resolved targetId, got %s", string(got))
+	}
+
+	// 5. Escaped \u006eoteLink when resolver returns changed=false still returns extracted links and canonical JSON.
+	gotUnchanged, linksUnchanged, changedUnchanged, err := tiptap.ResolveNoteLinks(escaped, func(l tiptap.ExtractedNoteLink) (string, bool) {
+		return "", false
+	})
+	if err != nil {
+		t.Fatalf("escaped noteLink unchanged: %v", err)
+	}
+	if changedUnchanged || len(linksUnchanged) != 1 || !strings.Contains(string(gotUnchanged), `"noteLink"`) {
+		t.Fatalf("expected canonical doc with extracted link, got changed=%v links=%+v json=%s", changedUnchanged, linksUnchanged, string(gotUnchanged))
+	}
+
+	// 6. Canonical doc with no noteLink returns cloned trimmed canonical bytes without mutating input.
+	canonical := []byte(`  {"content":[{"content":[{"text":"hello","type":"text"}],"type":"paragraph"}],"type":"doc"}  `)
+	fastOut, fastLinks, fastChanged, err := tiptap.ResolveNoteLinks(canonical, nil)
+	if err != nil || fastChanged || len(fastLinks) != 0 {
+		t.Fatalf("canonical fast path failed: changed=%v links=%+v err=%v", fastChanged, fastLinks, err)
+	}
+	wantFast := `{"content":[{"content":[{"text":"hello","type":"text"}],"type":"paragraph"}],"type":"doc"}`
+	if string(fastOut) != wantFast {
+		t.Fatalf("expected %s, got %s", wantFast, string(fastOut))
+	}
+	fastOut[0] = 'X'
+	if canonical[2] != '{' {
+		t.Fatal("fast path output aliased caller slice")
+	}
+
+	// 7. Non-canonical key order falls through to NormalizeDocJSON and returns canonical bytes.
+	nonCanon := []byte(`{"type":"doc","content":[{"type":"paragraph"}]}`)
+	ncOut, ncLinks, ncChanged, err := tiptap.ResolveNoteLinks(nonCanon, nil)
+	if err != nil || ncChanged || len(ncLinks) != 0 {
+		t.Fatalf("non-canonical doc failed: changed=%v links=%+v err=%v", ncChanged, ncLinks, err)
+	}
+	if string(ncOut) != `{"content":[{"type":"paragraph"}],"type":"doc"}` {
+		t.Fatalf("expected canonical normalized output, got %s", string(ncOut))
 	}
 }

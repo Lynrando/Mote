@@ -2,7 +2,6 @@ package editor
 
 import (
 	"fmt"
-	"hash/fnv"
 	"sort"
 	"strconv"
 	"strings"
@@ -42,9 +41,10 @@ type commentPopoverState struct {
 	anchorBlockOffsetY float32
 	draftText          string
 	focusDraft         bool
-	editingMsgID       string
-	editingMsgText     string
-	focusEditMsg       bool
+	editingMsgID          string
+	editingMsgText        string
+	focusEditMsg          bool
+	marginFocusedThreadID string
 }
 
 type inlineCommentSpanHit struct {
@@ -82,48 +82,6 @@ func (e *BlockEditor) isOpenCommentThread(threadID string, props contracts.Block
 	return false
 }
 
-func collectAllCommentMarkBlocks(blocks []*BlockNode, out map[string]string) {
-	for _, b := range blocks {
-		if b == nil {
-			continue
-		}
-		for _, in := range b.Inlines {
-			if in.Type != "text" || len(in.Marks) == 0 {
-				continue
-			}
-			for _, m := range in.Marks {
-				if m.Type == "comment" {
-					if tid := strings.TrimSpace(attrStr(m.Attrs, "threadId")); tid != "" {
-						if _, exists := out[tid]; !exists {
-							out[tid] = b.ID
-						}
-					}
-				}
-			}
-		}
-		if len(b.Children) > 0 {
-			collectAllCommentMarkBlocks(b.Children, out)
-		}
-	}
-}
-
-func collectAllDocBlockIDs(blocks []*BlockNode, out map[string]bool) {
-	for _, b := range blocks {
-		if b == nil {
-			continue
-		}
-		if b.ID != "" {
-			out[b.ID] = true
-		}
-		if pid := strings.TrimSpace(b.AttrString("id")); pid != "" {
-			out[pid] = true
-		}
-		if len(b.Children) > 0 {
-			collectAllDocBlockIDs(b.Children, out)
-		}
-	}
-}
-
 func docContainsBlockID(blocks []*BlockNode, targetID string) bool {
 	if targetID == "" {
 		return false
@@ -159,56 +117,220 @@ func blockHasAnyCommentMark(blk *BlockNode) bool {
 	return false
 }
 
-// prepareFrameCommentIndex builds O(1) lookup tables once per Render frame so per-block
-// comment styling, decoration, and gutter placement avoid repeated O(N*C) document scans.
-func (e *BlockEditor) prepareFrameCommentIndex(props contracts.BlockEditorProps) {
-	e.frameActiveCommentID = e.activeCommentThreadID(props)
-
-	if props.OpenCommentThreads != nil {
-		e.frameOpenCommentSet = props.OpenCommentThreads
-	} else {
-		threads := e.effectiveCommentThreads(props)
-		if len(threads) == 0 {
-			e.frameOpenCommentSet = nil
-		} else {
-			if e.frameOpenCommentOwned == nil {
-				e.frameOpenCommentOwned = make(map[string]bool, len(threads))
-			} else {
-				clear(e.frameOpenCommentOwned)
+func collectCommentAnchorsAndBlockIDs(blocks []*BlockNode, marks map[string]string, blockIDs map[string]bool) {
+	for _, b := range blocks {
+		if b == nil {
+			continue
+		}
+		if b.ID != "" {
+			blockIDs[b.ID] = true
+		}
+		if pid := strings.TrimSpace(b.AttrString("id")); pid != "" {
+			blockIDs[pid] = true
+		}
+		for _, in := range b.Inlines {
+			if in.Type != "text" || len(in.Marks) == 0 {
+				continue
 			}
-			for _, th := range threads {
-				if th.DeletedAt == nil {
-					e.frameOpenCommentOwned[th.ID] = true
+			for _, m := range in.Marks {
+				if m.Type == "comment" {
+					if tid := strings.TrimSpace(attrStr(m.Attrs, "threadId")); tid != "" {
+						if _, exists := marks[tid]; !exists {
+							marks[tid] = b.ID
+						}
+					}
 				}
 			}
-			e.frameOpenCommentSet = e.frameOpenCommentOwned
+		}
+		if len(b.Children) > 0 {
+			collectCommentAnchorsAndBlockIDs(b.Children, marks, blockIDs)
+		}
+	}
+}
+
+const (
+	commentFNVOffset64 uint64 = 14695981039346656037
+	commentFNVPrime64  uint64 = 1099511628211
+)
+
+func commentHashByte(h uint64, b byte) uint64 {
+	return (h ^ uint64(b)) * commentFNVPrime64
+}
+
+func commentHashStr(h uint64, s string) uint64 {
+	for i := 0; i < len(s); i++ {
+		h = (h ^ uint64(s[i])) * commentFNVPrime64
+	}
+	return (h ^ 0xff) * commentFNVPrime64
+}
+
+func commentHashInt64(h uint64, v int64) uint64 {
+	u := uint64(v)
+	for i := 0; i < 8; i++ {
+		h = (h ^ (u & 0xff)) * commentFNVPrime64
+		u >>= 8
+	}
+	return h
+}
+
+func digestCommentThreads(threads []model.CommentThread) uint64 {
+	h := commentFNVOffset64
+	h = commentHashInt64(h, int64(len(threads)))
+	for i := range threads {
+		th := &threads[i]
+		h = commentHashStr(h, th.ID)
+		h = commentHashStr(h, string(th.Scope))
+		h = commentHashStr(h, th.BlockID)
+		h = commentHashStr(h, th.QuoteText)
+		if th.Resolved {
+			h = commentHashByte(h, 1)
+		} else {
+			h = commentHashByte(h, 0)
+		}
+		h = commentHashStr(h, th.ResolvedBy)
+		if th.DeletedAt != nil {
+			h = commentHashByte(h, 1)
+			h = commentHashInt64(h, *th.DeletedAt)
+		} else {
+			h = commentHashByte(h, 0)
+		}
+		if th.ResolvedAt != nil {
+			h = commentHashByte(h, 1)
+			h = commentHashInt64(h, *th.ResolvedAt)
+		} else {
+			h = commentHashByte(h, 0)
+		}
+		h = commentHashInt64(h, th.CreatedAt)
+		h = commentHashInt64(h, th.UpdatedAt)
+		h = commentHashInt64(h, int64(len(th.Messages)))
+		for j := range th.Messages {
+			m := &th.Messages[j]
+			h = commentHashStr(h, m.ID)
+			h = commentHashStr(h, m.Author)
+			h = commentHashStr(h, m.Body)
+			h = commentHashInt64(h, m.CreatedAt)
+			h = commentHashInt64(h, m.UpdatedAt)
+			if m.DeletedAt != nil {
+				h = commentHashByte(h, 1)
+				h = commentHashInt64(h, *m.DeletedAt)
+			} else {
+				h = commentHashByte(h, 0)
+			}
+		}
+	}
+	return h
+}
+
+func digestOpenCommentMap(openMap map[string]bool) (hasMap bool, count int, sum uint64, xor uint64) {
+	if openMap == nil {
+		return false, 0, 0, 0
+	}
+	for id, open := range openMap {
+		if !open {
+			continue
+		}
+		eh := commentHashStr(commentFNVOffset64, id)
+		// Mix bits so sum+xor collision risk is negligible regardless of map iteration order.
+		eh ^= eh >> 33
+		eh *= 0xff51afd7ed558ccd
+		eh ^= eh >> 33
+		count++
+		sum += eh
+		xor ^= eh
+	}
+	return true, count, sum, xor
+}
+
+// prepareFrameCommentIndex builds O(1) lookup tables once per Render frame and caches them
+// across unchanged frames keyed by (doc, commentAnchorVersion, threadsDigest, openThreadsDigest, activeID, dark).
+func (e *BlockEditor) prepareFrameCommentIndex(props contracts.BlockEditorProps) {
+	activeID := e.activeCommentThreadID(props)
+	dark := theme.Dark()
+	threads := e.effectiveCommentThreads(props)
+	threadsLen := len(threads)
+	docLen := 0
+	if e.doc != nil {
+		docLen = len(e.doc.Blocks)
+	}
+
+	var threadsSig uint64
+	if threadsLen > 0 {
+		threadsSig = digestCommentThreads(threads)
+	}
+	hasOpenMap, openCount, openSum, openXor := digestOpenCommentMap(props.OpenCommentThreads)
+
+	if e.frameCommentIndexReady &&
+		e.commentIndexDoc == e.doc &&
+		e.commentIndexAnchorVer == e.commentAnchorVersion &&
+		e.commentIndexDocLen == docLen &&
+		e.commentIndexDark == dark &&
+		e.commentIndexActiveID == activeID &&
+		e.commentIndexThreadsLen == threadsLen &&
+		e.commentIndexThreadsSig == threadsSig &&
+		e.commentIndexHasOpenMap == hasOpenMap &&
+		e.commentIndexOpenCount == openCount &&
+		e.commentIndexOpenSum == openSum &&
+		e.commentIndexOpenXor == openXor {
+		if hasOpenMap {
+			e.frameOpenCommentSet = props.OpenCommentThreads
+		}
+		return
+	}
+
+	needASTRebuild := !e.frameCommentIndexReady ||
+		e.commentIndexDoc != e.doc ||
+		e.commentIndexAnchorVer != e.commentAnchorVersion ||
+		e.commentIndexDocLen != docLen ||
+		(threadsLen > 0 && e.commentIndexThreadsLen == 0)
+
+	e.frameActiveCommentID = activeID
+	if props.OpenCommentThreads != nil {
+		e.frameOpenCommentSet = props.OpenCommentThreads
+	} else if threadsLen == 0 {
+		e.frameOpenCommentSet = nil
+	} else {
+		if e.frameOpenCommentOwned == nil {
+			e.frameOpenCommentOwned = make(map[string]bool, threadsLen)
+		} else {
+			clear(e.frameOpenCommentOwned)
+		}
+		for _, th := range threads {
+			if th.DeletedAt == nil {
+				e.frameOpenCommentOwned[th.ID] = true
+			}
+		}
+		e.frameOpenCommentSet = e.frameOpenCommentOwned
+	}
+
+	if needASTRebuild {
+		if e.frameCommentMarkBlocks == nil {
+			e.frameCommentMarkBlocks = make(map[string]string)
+		} else {
+			clear(e.frameCommentMarkBlocks)
+		}
+		if e.frameDocBlockIDs == nil {
+			e.frameDocBlockIDs = make(map[string]bool)
+		} else {
+			clear(e.frameDocBlockIDs)
+		}
+		if e.doc != nil && threadsLen > 0 {
+			collectCommentAnchorsAndBlockIDs(e.doc.Blocks, e.frameCommentMarkBlocks, e.frameDocBlockIDs)
 		}
 	}
 
-	if e.frameCommentMarkBlocks == nil {
-		e.frameCommentMarkBlocks = make(map[string]string)
-	} else {
-		clear(e.frameCommentMarkBlocks)
-	}
-	if e.frameDocBlockIDs == nil {
-		e.frameDocBlockIDs = make(map[string]bool)
-	} else {
-		clear(e.frameDocBlockIDs)
-	}
 	if e.frameBlockCommentMap == nil {
 		e.frameBlockCommentMap = make(map[string][]model.CommentThread)
 	} else {
 		clear(e.frameBlockCommentMap)
 	}
 
-	if e.doc != nil && len(e.effectiveCommentThreads(props)) > 0 {
-		collectAllCommentMarkBlocks(e.doc.Blocks, e.frameCommentMarkBlocks)
-		collectAllDocBlockIDs(e.doc.Blocks, e.frameDocBlockIDs)
-	}
 	e.frameCommentIndexReady = true
-
-	e.frameVisibleThreads = e.visibleMarginCommentThreads(props)
-	e.frameCommentStyleVer = e.commentStyleVersion(props)
+	if threadsLen == 0 {
+		e.frameVisibleThreads = nil
+	} else {
+		e.frameVisibleThreads = e.visibleMarginCommentThreads(props)
+	}
+	e.frameCommentStyleVer = e.commentStyleVersionFromDigest(dark, activeID, threads, hasOpenMap, openCount, openSum, openXor)
 
 	if len(e.frameVisibleThreads) > 0 && e.doc != nil {
 		for _, th := range e.frameVisibleThreads {
@@ -222,6 +344,18 @@ func (e *BlockEditor) prepareFrameCommentIndex(props contracts.BlockEditorProps)
 			e.frameBlockCommentMap[targetID] = append(e.frameBlockCommentMap[targetID], th)
 		}
 	}
+
+	e.commentIndexDoc = e.doc
+	e.commentIndexAnchorVer = e.commentAnchorVersion
+	e.commentIndexDocLen = docLen
+	e.commentIndexDark = dark
+	e.commentIndexActiveID = activeID
+	e.commentIndexThreadsLen = threadsLen
+	e.commentIndexThreadsSig = threadsSig
+	e.commentIndexHasOpenMap = hasOpenMap
+	e.commentIndexOpenCount = openCount
+	e.commentIndexOpenSum = openSum
+	e.commentIndexOpenXor = openXor
 }
 
 // isCommentThreadAnchoredInDoc enforces Notion-style anchoring:
@@ -323,42 +457,49 @@ func (e *BlockEditor) closeCommentPopover() {
 	e.invalidate()
 }
 
-// commentStyleVersion computes a compact version int over current visible comment IDs, active/hovered thread ID,
-// and dark mode so richtext.EditorBase immediately refreshes span washes whenever comments change.
+// commentStyleVersion computes a compact order-independent version int over current visible
+// comment IDs, active/hovered thread ID, and dark mode without slice allocation or sorting.
 func (e *BlockEditor) commentStyleVersion(props contracts.BlockEditorProps) int {
-	h := fnv.New32a()
-	if theme.Dark() {
-		_, _ = h.Write([]byte{1})
-	} else {
-		_, _ = h.Write([]byte{0})
-	}
-	_, _ = h.Write([]byte(e.activeCommentThreadID(props)))
-	_, _ = h.Write([]byte{0})
+	hasOpenMap, openCount, openSum, openXor := digestOpenCommentMap(props.OpenCommentThreads)
+	return e.commentStyleVersionFromDigest(theme.Dark(), e.activeCommentThreadID(props), e.effectiveCommentThreads(props), hasOpenMap, openCount, openSum, openXor)
+}
 
-	var openIDs []string
-	if props.OpenCommentThreads != nil {
-		openIDs = make([]string, 0, len(props.OpenCommentThreads))
-		for id, open := range props.OpenCommentThreads {
-			if open {
-				openIDs = append(openIDs, id)
-			}
-		}
-		sort.Strings(openIDs)
+func (e *BlockEditor) commentStyleVersionFromDigest(
+	dark bool,
+	activeID string,
+	threads []model.CommentThread,
+	hasOpenMap bool,
+	openCount int,
+	openSum, openXor uint64,
+) int {
+	h := commentFNVOffset64
+	if dark {
+		h = commentHashByte(h, 1)
 	} else {
-		threads := e.effectiveCommentThreads(props)
-		openIDs = make([]string, 0, len(threads))
-		for _, th := range threads {
-			if th.DeletedAt == nil {
-				openIDs = append(openIDs, th.ID)
+		h = commentHashByte(h, 0)
+	}
+	h = commentHashStr(h, activeID)
+	if !hasOpenMap {
+		openCount = 0
+		openSum = 0
+		openXor = 0
+		for i := range threads {
+			if threads[i].DeletedAt != nil {
+				continue
 			}
+			eh := commentHashStr(commentFNVOffset64, threads[i].ID)
+			eh ^= eh >> 33
+			eh *= 0xff51afd7ed558ccd
+			eh ^= eh >> 33
+			openCount++
+			openSum += eh
+			openXor ^= eh
 		}
-		sort.Strings(openIDs)
 	}
-	for _, id := range openIDs {
-		_, _ = h.Write([]byte(id))
-		_, _ = h.Write([]byte{','})
-	}
-	return int(h.Sum32() & 0x3fffffff)
+	h = commentHashInt64(h, int64(openCount))
+	h = commentHashInt64(h, int64(openSum))
+	h = commentHashInt64(h, int64(openXor))
+	return int((h ^ (h >> 32)) & 0x3fffffff)
 }
 
 func hasAnyOpenCommentInlines(inlines []InlineNode, isOpen func(string) bool) bool {
@@ -728,10 +869,35 @@ func (e *BlockEditor) buildInlineCommentLayout(
 	width float32,
 	props contracts.BlockEditorProps,
 ) (*ui.TextLayout, []inlineCommentSpanHit) {
-	if st == nil || width <= 0 {
+	if st == nil || st.doc == nil || width <= 0 {
 		return nil, nil
 	}
-	activeTID := e.activeCommentThreadID(props)
+	cStyleVer := e.frameCommentStyleVer
+	activeTID := e.frameActiveCommentID
+	if !e.frameCommentIndexReady {
+		cStyleVer = e.commentStyleVersion(props)
+		activeTID = e.activeCommentThreadID(props)
+	}
+	textVer := st.doc.Version()
+	wBkt := layoutWidthBucket(width)
+	dark := theme.Dark()
+	var mathVer uint32
+	if st.reg != nil {
+		mathVer = st.reg.mathMetricsVer
+	}
+	if st.commentLayoutValid &&
+		st.commentLayoutVer == textVer &&
+		st.commentLayoutWidthBkt == wBkt &&
+		st.commentLayoutFontSz == font.Size &&
+		st.commentLayoutLineH == font.LineHeight &&
+		st.commentLayoutFamily == font.Family &&
+		st.commentLayoutWeight == font.Weight &&
+		st.commentLayoutStyleVer == cStyleVer &&
+		st.commentLayoutDark == dark &&
+		st.commentLayoutMathVer == mathVer {
+		return st.commentLayout, st.commentLayoutHits
+	}
+
 	var (
 		spans    []ui.Span
 		hits     []inlineCommentSpanHit
@@ -803,10 +969,25 @@ func (e *BlockEditor) buildInlineCommentLayout(
 			u16Pos += u16Len
 		}
 	}
-	if len(hits) == 0 {
-		return nil, nil
+	var tl *ui.TextLayout
+	if len(hits) > 0 {
+		tl = ui.ShapeRichTextWith(spans, font, ui.TextShape{Width: width})
+	} else {
+		hits = nil
 	}
-	return ui.ShapeRichTextWith(spans, font, ui.TextShape{Width: width}), hits
+	st.commentLayoutValid = true
+	st.commentLayoutVer = textVer
+	st.commentLayoutWidthBkt = wBkt
+	st.commentLayoutFontSz = font.Size
+	st.commentLayoutLineH = font.LineHeight
+	st.commentLayoutFamily = font.Family
+	st.commentLayoutWeight = font.Weight
+	st.commentLayoutStyleVer = cStyleVer
+	st.commentLayoutDark = dark
+	st.commentLayoutMathVer = mathVer
+	st.commentLayout = tl
+	st.commentLayoutHits = hits
+	return tl, hits
 }
 
 func (e *BlockEditor) drawInlineCommentUnderlines(
@@ -823,7 +1004,11 @@ func (e *BlockEditor) drawInlineCommentUnderlines(
 	if tl == nil || len(hits) == 0 {
 		return
 	}
-	recorded := make(map[string]bool, len(hits))
+	var singleRecordedTID string
+	var recorded map[string]bool
+	if len(hits) > 1 {
+		recorded = make(map[string]bool, len(hits))
+	}
 	for _, h := range hits {
 		col := CommentAmberUnderlineColor(h.active)
 		rects := tl.SelectionRects(ui.TextInputRange{Start: h.startU16, End: h.endU16})
@@ -837,13 +1022,26 @@ func (e *BlockEditor) drawInlineCommentUnderlines(
 				W: lr.W,
 				H: 1.5,
 			}, col, 0.75)
-			if !recorded[h.threadID] && e.commentSpanRects != nil {
-				recorded[h.threadID] = true
-				e.commentSpanRects[h.threadID] = ui.Rect{
-					X: r.X + lr.X,
-					Y: r.Y + lr.Y,
-					W: lr.W,
-					H: max(18, lr.H),
+			if e.commentSpanRects != nil {
+				already := false
+				if recorded != nil {
+					already = recorded[h.threadID]
+					if !already {
+						recorded[h.threadID] = true
+					}
+				} else {
+					already = singleRecordedTID == h.threadID
+					if !already {
+						singleRecordedTID = h.threadID
+					}
+				}
+				if !already {
+					e.commentSpanRects[h.threadID] = ui.Rect{
+						X: r.X + lr.X,
+						Y: r.Y + lr.Y,
+						W: lr.W,
+						H: max(18, lr.H),
+					}
 				}
 			}
 		}
@@ -1319,6 +1517,62 @@ func (e *BlockEditor) decorateBlockForComments(
 
 // --- Wide-Viewport Side-by-Side Right-Margin Comment Rail ---
 
+func (e *BlockEditor) resolveBlockIDForThreadID(tid string) string {
+	if tid == "" {
+		return ""
+	}
+	if e.frameCommentIndexReady {
+		if id := e.frameCommentMarkBlocks[tid]; id != "" {
+			return id
+		}
+	}
+	for i := range e.frameVisibleThreads {
+		if e.frameVisibleThreads[i].ID == tid {
+			if bid := strings.TrimSpace(e.frameVisibleThreads[i].BlockID); bid != "" {
+				return bid
+			}
+			break
+		}
+	}
+	return ""
+}
+
+func (e *BlockEditor) isEditingMessageInThread(th model.CommentThread) bool {
+	if e.commentPop.editingMsgID == "" {
+		return false
+	}
+	for i := range th.Messages {
+		if th.Messages[i].ID == e.commentPop.editingMsgID {
+			return true
+		}
+	}
+	return false
+}
+
+// pinActiveCommentAnchors keeps the anchor block mounted during top-level/list/table
+// virtualization whenever a comment popover is open or the user is actively focused/editing
+// inside a margin comment card, so its real document Y stays measured and focus is never lost.
+func (e *BlockEditor) pinActiveCommentAnchors(pin func(string)) {
+	if e.commentPop.mode != commentPopNone {
+		pin(e.commentPop.blockID)
+		if e.commentPop.threadID != "" {
+			pin(e.resolveBlockIDForThreadID(e.commentPop.threadID))
+		}
+	}
+	if e.commentPop.marginFocusedThreadID != "" {
+		pin(e.resolveBlockIDForThreadID(e.commentPop.marginFocusedThreadID))
+	}
+	if e.commentPop.editingMsgID != "" {
+		for i := range e.frameVisibleThreads {
+			th := &e.frameVisibleThreads[i]
+			if e.isEditingMessageInThread(*th) {
+				pin(e.findBlockIDForCommentThread(*th))
+				return
+			}
+		}
+	}
+}
+
 func (e *BlockEditor) renderCommentMarginRail(
 	c *ui.Context,
 	spreadBounds ui.Rect,
@@ -1342,10 +1596,20 @@ func (e *BlockEditor) renderCommentMarginRail(
 		estH      float32
 		createdAt int64
 	}
+	activeID := e.activeCommentThreadID(props)
 	items := make([]marginItem, 0, len(threads)+1)
 	for _, th := range threads {
+		r, hasAnchor := e.anchorRectForCommentThread(th)
+		isActivelyFocusedInCard := e.commentPop.marginFocusedThreadID == th.ID ||
+			e.isEditingMessageInThread(th)
+		if !hasAnchor && e.topLevelVirtActiveThisFrame && !isActivelyFocusedInCard {
+			// Skip off-screen comment cards whose anchor block is virtualized out of view
+			// (including selected-but-unfocused threads scrolled off-screen, collapsed toggles,
+			// or not-yet-measured blocks) instead of jumping them to Y=16.
+			continue
+		}
 		natY := float32(16)
-		if r, ok := e.anchorRectForCommentThread(th); ok {
+		if hasAnchor {
 			if hasSpread {
 				natY = max(8, r.Y-spreadTopY)
 			} else {
@@ -1418,7 +1682,9 @@ func (e *BlockEditor) renderCommentMarginRail(
 		curBottom = y + it.estH
 	}
 
-	activeID := e.activeCommentThreadID(props)
+	railViewCull := hasSpread && e.frameViewportH > 0
+	railViewTop := (e.frameScrollTopY - spreadTopY) - 500
+	railViewBot := (e.frameScrollTopY - spreadTopY) + max(e.frameViewportH, 600) + 500
 
 	maxBottom := float32(0)
 	for i, it := range items {
@@ -1431,10 +1697,21 @@ func (e *BlockEditor) renderCommentMarginRail(
 	if railOverlapLeft > 0 {
 		rail.Margin(0, 0, 0, -railOverlapLeft)
 	}
+	focusedMarginThread := ""
 	rail.Children(func() {
 		for i, it := range items {
 			item := it
 			topY := placedY[i]
+			if !item.isCompose && railViewCull {
+				thID := item.thread.ID
+				isPinned := activeID == thID || e.hoveredCommentThreadID == thID ||
+					e.commentPop.marginFocusedThreadID == thID ||
+					e.isEditingMessageInThread(item.thread) ||
+					(e.commentPop.mode == commentPopThread && e.commentPop.threadID == thID)
+				if !isPinned && (topY+item.estH < railViewTop || topY > railViewBot) {
+					continue
+				}
+			}
 			if item.isCompose {
 				card := ui.Column(c).Key("margin-comment-composer").
 					Absolute().
@@ -1510,6 +1787,9 @@ func (e *BlockEditor) renderCommentMarginRail(
 					e.submitCommentReplyText(th.ID, draftPtr, props)
 				}, true, cardW, props)
 			})
+			if card.FocusWithin() {
+				focusedMarginThread = th.ID
+			}
 			if hb := card.Bounds().H; hb > 20 {
 				prev := e.marginCardHeights[th.ID]
 				e.marginCardHeights[th.ID] = hb
@@ -1519,6 +1799,7 @@ func (e *BlockEditor) renderCommentMarginRail(
 			}
 		}
 	})
+	e.commentPop.marginFocusedThreadID = focusedMarginThread
 }
 
 func absFloat32(v float32) float32 {
@@ -1609,7 +1890,9 @@ func (e *BlockEditor) submitCommentComposer(props contracts.BlockEditorProps) {
 		if err != nil {
 			if didMutateAST {
 				if len(e.history.undo) > 0 {
-					e.history.undo = e.history.undo[:len(e.history.undo)-1]
+					last := len(e.history.undo) - 1
+					e.history.undo[last] = historyEntry{}
+					e.history.undo = e.history.undo[:last]
 				}
 				if loc, ok := e.doc.FindBlock(blkID); ok && loc.Block != nil {
 					blk := loc.Block
@@ -1823,10 +2106,12 @@ func (e *BlockEditor) renderCommentPopoverOverlay(c *ui.Context, props contracts
 			editID := e.commentPop.editingMsgID
 			editText := e.commentPop.editingMsgText
 			editFocus := e.commentPop.focusEditMsg
+			marginFocused := e.commentPop.marginFocusedThreadID
 			e.commentPop = commentPopoverState{
-				editingMsgID:   editID,
-				editingMsgText: editText,
-				focusEditMsg:   editFocus,
+				editingMsgID:          editID,
+				editingMsgText:        editText,
+				focusEditMsg:          editFocus,
+				marginFocusedThreadID: marginFocused,
 			}
 		}
 		e.hoverPreviewThreadID = ""
@@ -1834,6 +2119,7 @@ func (e *BlockEditor) renderCommentPopoverOverlay(c *ui.Context, props contracts
 		e.hoverPreviewAnchor = ui.Rect{}
 		return
 	}
+	e.commentPop.marginFocusedThreadID = ""
 
 	isHoverPreview := false
 	if e.commentPop.mode == commentPopNone {
@@ -2130,10 +2416,53 @@ func (e *BlockEditor) renderCommentCardBody(
 				BorderWidth(boolToBorderTop(isView), 0, 0, 0).
 				BorderColor(design.ColorBorder())
 			fmtOpen := ui.Local(compWrap, "fmt-open", func() bool { return false })
+			replyExpanded := ui.Local(compWrap, "reply-expanded", func() bool { return false })
+			replyAutoFocus := ui.Local(compWrap, "reply-autofocus", func() bool { return false })
+			activePropTID := strings.TrimSpace(props.ActiveCommentThreadID)
+			mountLiveComposer := !inMargin || !isView ||
+				*replyExpanded || *replyAutoFocus || *fmtOpen ||
+				(focusDraft != nil && *focusDraft) ||
+				*draftPtr != "" ||
+				(activePropTID != "" && activePropTID == thread.ID)
 			compWrap.Children(func() {
+				if !mountLiveComposer {
+					ui.Row(c).FillWidth().Gap(4).AlignItems(ui.End).Children(func() {
+						ui.ButtonBase(c.Key(taKey + "-placeholder")).
+							Grow(1).
+							MinWidth(0).
+							Height(18).
+							AlignItems(ui.Center).
+							Justify(ui.Start).
+							FocusRing(false).
+							Cursor(ui.CursorText).
+							Label(placeholder).
+							OnClick(func() {
+								*replyExpanded = true
+								*replyAutoFocus = true
+								e.notifyActiveComment(thread.ID)
+								e.invalidate()
+							}).
+							Children(func() {
+								ui.Text(c, placeholder).
+									SingleLine().
+									Font(theme.UIFamily()).
+									FontSize(13).
+									FixedLineHeight(18).
+									TextColor(design.ColorPlaceholder())
+							})
+						renderCommentSubmitBtn(c, subKey, false, nil)
+					})
+					return
+				}
+				if focusDraft != nil && *focusDraft {
+					*replyAutoFocus = true
+					*focusDraft = false
+				}
 				taWrapW := max(float32(60), cardW-80)
 				dismissComposer := func() {
 					*fmtOpen = false
+					*replyExpanded = false
+					*replyAutoFocus = false
 					if !inMargin || !isView {
 						e.closeCommentPopover()
 						return
@@ -2170,7 +2499,7 @@ func (e *BlockEditor) renderCommentCardBody(
 							MinLines:     1,
 							MaxLines:     6,
 							WrapWidth:    taWrapW,
-							AutoFocus:    focusDraft,
+							AutoFocus:    replyAutoFocus,
 							ClearOnEsc:   !inMargin || !isView,
 							ShowFmtStrip: *fmtOpen,
 							OnSubmit: func() {
@@ -2178,6 +2507,7 @@ func (e *BlockEditor) renderCommentCardBody(
 									submitFn()
 									if *draftPtr == "" {
 										*fmtOpen = false
+										*replyExpanded = false
 									}
 								}
 							},
@@ -2186,6 +2516,9 @@ func (e *BlockEditor) renderCommentCardBody(
 							TrackOverlay: e.trackOverlay,
 						})
 					})
+					if compRes.FocusLeft && inMargin && isView && *draftPtr == "" && !*fmtOpen && !compRes.OverlayOpen {
+						*replyExpanded = false
+					}
 					if compRes.OverlayOpen {
 						anyOverlayOpen = true
 					}
@@ -2211,6 +2544,7 @@ func (e *BlockEditor) renderCommentCardBody(
 							submitFn()
 							if *draftPtr == "" {
 								*fmtOpen = false
+								*replyExpanded = false
 							}
 						}
 					})

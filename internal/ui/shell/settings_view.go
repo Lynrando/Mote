@@ -51,6 +51,8 @@ type settingsViewState struct {
 	syncMoreMenuRect ui.Rect
 
 	scroll        ui.ScrollState
+	viewportH     float32
+	trashRowH     float32
 	lastScrollSec string
 }
 
@@ -228,7 +230,7 @@ func (a *App) renderSettingsView(c *ui.Context) {
 	trashCount := snap.TrashCount()
 	var deletedDocs []state.DocItem
 	if sec == settingsSecTrash {
-		deletedDocs = state.BuildDeletedUnifiedDocs(snap)
+		deletedDocs = a.workspaceIdx(snap).getDeletedDocs(snap)
 	}
 
 	if st.lastScrollSec != sec {
@@ -236,6 +238,13 @@ func (a *App) renderSettingsView(c *ui.Context) {
 		st.scroll = ui.ScrollState{}
 	}
 	sc := ui.Scroll(c).Key("settings-scroll").TrackScroll(&st.scroll).Fill()
+	if vh := sc.Bounds().H; vh > 0 {
+		st.viewportH = vh
+	} else if _, winH := c.Size(); winH > 0 {
+		st.viewportH = max(320, winH-HeaderH)
+	} else {
+		st.viewportH = 680
+	}
 	design.ApplyScrollbarCorners(sc, 0, design.ScrollWindowR)
 	sc.Children(func() {
 		ui.Column(c).Key("mote-settings-root").
@@ -2313,14 +2322,14 @@ func renderSettingsTrashRow(
 	onRestore func(),
 	purgeKey string,
 	onPurge func(),
-) {
-	ui.Row(c).Key(rowKey).
+) ui.Element {
+	row := ui.Row(c).Key(rowKey).
 		FillWidth().
 		Padding(11, 18).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
-		Gap(12).
-		Children(func() {
+		Gap(12)
+	row.Children(func() {
 			ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Gap(11).AlignItems(ui.Center).Children(func() {
 				ui.Row(c).
 					Size(28, 28).
@@ -2382,6 +2391,7 @@ func renderSettingsTrashRow(
 				})
 			})
 		})
+	return row
 }
 
 func (a *App) renderSettingsTrashCard(
@@ -2407,131 +2417,171 @@ func (a *App) renderSettingsTrashCard(
 			return
 		}
 
-		idx := 0
-		for _, d := range deletedDocs {
-			doc := d
-			if idx > 0 {
-				design.Separator(c)
+		nDocs := len(deletedDocs)
+		nDBs := len(snap.DeletedDatabases)
+		nFolders := len(snap.DeletedFolders)
+		totalRows := nDocs + nDBs + nFolders
+
+		const trashVirtThreshold = 40
+		const trashVirtOverscan = 10
+		firstIdx := 0
+		lastIdx := totalRows
+		var topSpacerH, botSpacerH float32
+		virtualized := totalRows > trashVirtThreshold
+		if virtualized {
+			rowH := st.trashRowH
+			if rowH <= 0 {
+				rowH = 56
 			}
-			idx++
-			kindLabel := "Note"
-			iconName := "doc"
-			if doc.Kind == state.DocKindWhiteboard {
-				kindLabel = "Canvas"
-				iconName = "board"
+			stride := rowH + 1 // row + 1pt separator
+			scrollY := st.scroll.Y - 64
+			if scrollY < 0 {
+				scrollY = 0
 			}
-			sub := kindLabel
-			if doc.DeletedAt != nil && *doc.DeletedAt > 0 {
-				sub = fmt.Sprintf("%s · Deleted %s", kindLabel, formatRelativeTime(*doc.DeletedAt))
-			} else if doc.UpdatedAt > 0 {
-				sub = fmt.Sprintf("%s · Deleted %s", kindLabel, formatRelativeTime(doc.UpdatedAt))
+			vh := st.viewportH
+			if vh <= 0 {
+				vh = 680
 			}
-			title := doc.DisplayTitle()
-			renderSettingsTrashRow(
-				c,
-				"settings-trash-doc-"+string(doc.Kind)+"-"+doc.ID,
-				iconName,
-				title,
-				sub,
-				"trash-restore-doc-"+doc.ID,
-				func() {
-					if doc.Kind == state.DocKindWhiteboard {
-						a.RestoreWhiteboard(doc.ID)
-					} else {
-						a.RestoreNote(doc.ID)
-					}
-				},
-				"trash-purge-doc-"+doc.ID,
-				func() {
-					a.OpenConfirmDialog(
-						fmt.Sprintf("Delete %s permanently?", strings.ToLower(kindLabel)),
-						fmt.Sprintf("Permanently delete %q? This action cannot be undone.", title),
-						"Delete permanently",
-						true,
-						func() {
-							if doc.Kind == state.DocKindWhiteboard {
-								a.purgeWhiteboardPermanent(doc.ID)
-							} else {
-								a.purgeNotePermanent(doc.ID)
-							}
-						},
-					)
-				},
-			)
+			firstIdx = max(0, int(scrollY/stride)-trashVirtOverscan)
+			lastIdx = min(totalRows, int((scrollY+vh)/stride)+1+trashVirtOverscan)
+			if firstIdx > lastIdx {
+				firstIdx = lastIdx
+			}
+			topSpacerH = float32(firstIdx) * stride
+			botSpacerH = float32(totalRows-lastIdx) * stride
 		}
 
-		for _, db := range snap.DeletedDatabases {
-			col := db
-			if idx > 0 {
-				design.Separator(c)
-			}
-			idx++
-			name := strings.TrimSpace(col.Name)
-			if name == "" {
-				name = "Untitled Collection"
-			}
-			sub := "Collection"
-			if col.DeletedAt != nil && *col.DeletedAt > 0 {
-				sub = fmt.Sprintf("Collection · Deleted %s", formatRelativeTime(*col.DeletedAt))
-			}
-			renderSettingsTrashRow(
-				c,
-				"settings-trash-col-"+col.ID,
-				"layers",
-				name,
-				sub,
-				"trash-restore-col-"+col.ID,
-				func() {
-					a.RestoreDatabase(col.ID)
-				},
-				"trash-purge-col-"+col.ID,
-				func() {
-					a.OpenConfirmDialog(
-						"Delete collection permanently?",
-						fmt.Sprintf("Permanently delete %q and all of its records? This action cannot be undone.", name),
-						"Delete permanently",
-						true,
-						func() {
-							a.PurgeDatabase(col.ID)
-						},
-					)
-				},
-			)
+		if topSpacerH > 0 {
+			ui.Box(c).Key("settings-trash-virt-top").FillWidth().Height(topSpacerH).Shrink(0)
 		}
 
-		for _, f := range snap.DeletedFolders {
-			fld := f
-			if idx > 0 {
+		var measuredRowH float32
+		for i := firstIdx; i < lastIdx; i++ {
+			if i > 0 && (i > firstIdx || topSpacerH == 0) {
 				design.Separator(c)
 			}
-			idx++
-			sub := "Folder"
-			if fld.DeletedAt != nil && *fld.DeletedAt > 0 {
-				sub = fmt.Sprintf("Folder · Deleted %s", formatRelativeTime(*fld.DeletedAt))
+			var rowEl ui.Element
+			switch {
+			case i < nDocs:
+				doc := deletedDocs[i]
+				kindLabel := "Note"
+				iconName := "doc"
+				if doc.Kind == state.DocKindWhiteboard {
+					kindLabel = "Canvas"
+					iconName = "board"
+				}
+				sub := kindLabel
+				if doc.DeletedAt != nil && *doc.DeletedAt > 0 {
+					sub = fmt.Sprintf("%s · Deleted %s", kindLabel, formatRelativeTime(*doc.DeletedAt))
+				} else if doc.UpdatedAt > 0 {
+					sub = fmt.Sprintf("%s · Deleted %s", kindLabel, formatRelativeTime(doc.UpdatedAt))
+				}
+				title := doc.DisplayTitle()
+				rowEl = renderSettingsTrashRow(
+					c,
+					"settings-trash-doc-"+string(doc.Kind)+"-"+doc.ID,
+					iconName,
+					title,
+					sub,
+					"trash-restore-doc-"+doc.ID,
+					func() {
+						if doc.Kind == state.DocKindWhiteboard {
+							a.RestoreWhiteboard(doc.ID)
+						} else {
+							a.RestoreNote(doc.ID)
+						}
+					},
+					"trash-purge-doc-"+doc.ID,
+					func() {
+						a.OpenConfirmDialog(
+							fmt.Sprintf("Delete %s permanently?", strings.ToLower(kindLabel)),
+							fmt.Sprintf("Permanently delete %q? This action cannot be undone.", title),
+							"Delete permanently",
+							true,
+							func() {
+								if doc.Kind == state.DocKindWhiteboard {
+									a.purgeWhiteboardPermanent(doc.ID)
+								} else {
+									a.purgeNotePermanent(doc.ID)
+								}
+							},
+						)
+					},
+				)
+			case i < nDocs+nDBs:
+				col := snap.DeletedDatabases[i-nDocs]
+				name := strings.TrimSpace(col.Name)
+				if name == "" {
+					name = "Untitled Collection"
+				}
+				sub := "Collection"
+				if col.DeletedAt != nil && *col.DeletedAt > 0 {
+					sub = fmt.Sprintf("Collection · Deleted %s", formatRelativeTime(*col.DeletedAt))
+				}
+				rowEl = renderSettingsTrashRow(
+					c,
+					"settings-trash-col-"+col.ID,
+					"layers",
+					name,
+					sub,
+					"trash-restore-col-"+col.ID,
+					func() {
+						a.RestoreDatabase(col.ID)
+					},
+					"trash-purge-col-"+col.ID,
+					func() {
+						a.OpenConfirmDialog(
+							"Delete collection permanently?",
+							fmt.Sprintf("Permanently delete %q and all of its records? This action cannot be undone.", name),
+							"Delete permanently",
+							true,
+							func() {
+								a.PurgeDatabase(col.ID)
+							},
+						)
+					},
+				)
+			default:
+				fld := snap.DeletedFolders[i-nDocs-nDBs]
+				sub := "Folder"
+				if fld.DeletedAt != nil && *fld.DeletedAt > 0 {
+					sub = fmt.Sprintf("Folder · Deleted %s", formatRelativeTime(*fld.DeletedAt))
+				}
+				rowEl = renderSettingsTrashRow(
+					c,
+					"settings-trash-folder-"+fld.ID,
+					"folder",
+					fld.Name,
+					sub,
+					"trash-restore-folder-"+fld.ID,
+					func() {
+						a.RestoreFolder(fld.ID)
+					},
+					"trash-purge-folder-"+fld.ID,
+					func() {
+						a.OpenConfirmDialog(
+							"Delete folder permanently?",
+							fmt.Sprintf("Permanently delete %q? This action cannot be undone.", fld.Name),
+							"Delete permanently",
+							true,
+							func() {
+								a.purgeFolderPermanent(fld.ID)
+							},
+						)
+					},
+				)
 			}
-			renderSettingsTrashRow(
-				c,
-				"settings-trash-folder-"+fld.ID,
-				"folder",
-				fld.Name,
-				sub,
-				"trash-restore-folder-"+fld.ID,
-				func() {
-					a.RestoreFolder(fld.ID)
-				},
-				"trash-purge-folder-"+fld.ID,
-				func() {
-					a.OpenConfirmDialog(
-						"Delete folder permanently?",
-						fmt.Sprintf("Permanently delete %q? This action cannot be undone.", fld.Name),
-						"Delete permanently",
-						true,
-						func() {
-							a.purgeFolderPermanent(fld.ID)
-						},
-					)
-				},
-			)
+			if measuredRowH == 0 {
+				if h := rowEl.Bounds().H; h > 24 {
+					measuredRowH = h
+				}
+			}
+		}
+		if virtualized && measuredRowH > 0 {
+			st.trashRowH = measuredRowH
+		}
+		if botSpacerH > 0 {
+			ui.Box(c).Key("settings-trash-virt-bot").FillWidth().Height(botSpacerH).Shrink(0)
 		}
 
 		design.Separator(c)

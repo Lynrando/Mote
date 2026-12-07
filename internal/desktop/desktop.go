@@ -225,10 +225,22 @@ func traySDRoundBox(p, c, b trayVec2, r float64) float64 {
 	return math.Hypot(math.Max(qx, 0), math.Max(qy, 0)) + math.Min(math.Max(qx, qy), 0) - r
 }
 
+var (
+	trayIconPNGOnce sync.Once
+	trayIconPNGData []byte
+)
+
 // BuildTrayIconPNG renders a crisp 32x32 Retina monochrome template PNG icon for the
 // system tray / menu bar matching Mote's 4-bar Mind Flow brand mark.
 // macOS tints template icons (IconIsTemplate=true) automatically for light and dark menu bars.
 func BuildTrayIconPNG() []byte {
+	trayIconPNGOnce.Do(func() {
+		trayIconPNGData = renderTrayIconPNG()
+	})
+	return trayIconPNGData
+}
+
+func renderTrayIconPNG() []byte {
 	const (
 		size = 32
 		ss   = 4 // 4x4 supersampling for smooth Retina antialiasing
@@ -561,8 +573,12 @@ func Run(opts Options) error {
 	var (
 		mu              sync.Mutex
 		mainWin         *mygo.Window
+		mainWinVisible  *atomic.Bool
+		mainWinStale    *atomic.Bool
 		mainHTMLPool    *HTMLBlockPool
 		quickWin        *mygo.Window
+		quickWinVisible *atomic.Bool
+		quickWinStale   *atomic.Bool
 		tray            *mygo.Tray
 		unsubTheme      func()
 		lastThemeSource mygo.ThemeSource
@@ -623,16 +639,30 @@ func Run(opts Options) error {
 	openMainWindow := func() *mygo.Window {
 		mu.Lock()
 		existing := mainWin
+		existingVis := mainWinVisible
+		existingStale := mainWinStale
 		mu.Unlock()
 		if existing != nil && !existing.IsDestroyed() {
+			if existingVis != nil {
+				existingVis.Store(true)
+			}
+			if existingStale != nil {
+				existingStale.Store(false)
+			}
 			existing.Show()
 			existing.Focus()
 			existing.Invalidate()
 			return existing
 		}
 
-		var pool *HTMLBlockPool
-		w := mygo.NewWindow(BuildMainWindowOptions(ui.View(func(c *ui.Context) {
+		var (
+			pool       *HTMLBlockPool
+			winVisible atomic.Bool
+			winStale   atomic.Bool
+		)
+		winOpts := BuildMainWindowOptions(ui.View(func(c *ui.Context) {
+			winVisible.Store(true)
+			winStale.Store(false)
 			if pool != nil {
 				pool.BeginFrame()
 			}
@@ -641,11 +671,23 @@ func Run(opts Options) error {
 				pool.EndFrame()
 			}
 			syncNativeThemeSource()
-		})))
-		pool = NewHTMLBlockPool(w, func() {
-			if !w.IsDestroyed() {
+		}))
+		w := mygo.NewWindow(winOpts)
+		winVisible.Store(!winOpts.Hidden)
+		unsubVis := bindWindowVisibility(w, &winVisible, func() {
+			if winStale.Swap(false) && !w.IsDestroyed() {
 				w.Invalidate()
 			}
+		})
+		pool = NewHTMLBlockPool(w, func() {
+			if w.IsDestroyed() {
+				return
+			}
+			if !winVisible.Load() {
+				winStale.Store(true)
+				return
+			}
+			w.Invalidate()
 		})
 		if opts.BindMainHTMLRenderer != nil {
 			opts.BindMainHTMLRenderer(pool.RenderBlock)
@@ -654,9 +696,14 @@ func Run(opts Options) error {
 			logger.Debug("failed to set main window icon", "error", err)
 		}
 		unsubInv := appState.AddInvalidateListener(func() {
-			if !w.IsDestroyed() && w.IsVisible() {
-				w.Invalidate()
+			if w.IsDestroyed() {
+				return
 			}
+			if !winVisible.Load() {
+				winStale.Store(true)
+				return
+			}
+			w.Invalidate()
 		})
 		w.OnEnterFullScreen(func() {
 			if theme.SetFullscreen(true) && !w.IsDestroyed() {
@@ -674,6 +721,7 @@ func Run(opts Options) error {
 			}
 			cur := settingsStore.Get()
 			if ShouldHideOnClose(cur.HideOnClose, quitting.Load(), trayAvailable.Load(), hasDock) {
+				winVisible.Store(false)
 				if pool != nil {
 					pool.DestroyAllLive()
 				}
@@ -682,6 +730,10 @@ func Run(opts Options) error {
 			}
 		})
 		w.OnClosed(func() {
+			winVisible.Store(false)
+			if unsubVis != nil {
+				unsubVis()
+			}
 			unsubInv()
 			if pool != nil {
 				pool.Close()
@@ -690,6 +742,8 @@ func Run(opts Options) error {
 			mu.Lock()
 			if mainWin == w {
 				mainWin = nil
+				mainWinVisible = nil
+				mainWinStale = nil
 				if mainHTMLPool == pool {
 					mainHTMLPool = nil
 					if opts.BindMainHTMLRenderer != nil {
@@ -701,6 +755,8 @@ func Run(opts Options) error {
 		})
 		mu.Lock()
 		mainWin = w
+		mainWinVisible = &winVisible
+		mainWinStale = &winStale
 		mainHTMLPool = pool
 		mu.Unlock()
 		w.Focus()
@@ -710,18 +766,27 @@ func Run(opts Options) error {
 	toggleQuickNote := func() {
 		mu.Lock()
 		existing := quickWin
+		existingVis := quickWinVisible
+		existingStale := quickWinStale
 		mu.Unlock()
 
 		if existing != nil && !existing.IsDestroyed() {
-			if existing.IsVisible() && existing.IsFocused() {
+			if existingVis != nil && existingVis.Load() && existing.IsFocused() {
 				if opts.OnQuickNoteHidden != nil {
 					opts.OnQuickNoteHidden()
 				}
+				existingVis.Store(false)
 				existing.Hide()
 				return
 			}
 			if opts.OnQuickNoteShown != nil {
 				opts.OnQuickNoteShown()
+			}
+			if existingVis != nil {
+				existingVis.Store(true)
+			}
+			if existingStale != nil {
+				existingStale.Store(false)
 			}
 			existing.Show()
 			existing.Focus()
@@ -729,11 +794,16 @@ func Run(opts Options) error {
 			return
 		}
 
-		var w *mygo.Window
+		var (
+			w          *mygo.Window
+			winVisible atomic.Bool
+			winStale   atomic.Bool
+		)
 		closeWin := func() {
 			if opts.OnQuickNoteHidden != nil {
 				opts.OnQuickNoteHidden()
 			}
+			winVisible.Store(false)
 			if w != nil && !w.IsDestroyed() {
 				w.Hide()
 			}
@@ -744,41 +814,64 @@ func Run(opts Options) error {
 		if opts.OnQuickNoteShown != nil {
 			opts.OnQuickNoteShown()
 		}
-		w = mygo.NewWindow(BuildQuickNoteWindowOptions(ui.View(func(c *ui.Context) {
+		winOpts := BuildQuickNoteWindowOptions(ui.View(func(c *ui.Context) {
+			winVisible.Store(true)
+			winStale.Store(false)
 			if quickNoteViewFn != nil {
 				quickNoteViewFn(c)
 			} else {
 				RenderDefaultQuickNoteView(c, appState, closeWin)
 			}
 			syncNativeThemeSource()
-		})))
+		}))
+		w = mygo.NewWindow(winOpts)
+		winVisible.Store(!winOpts.Hidden)
+		unsubVis := bindWindowVisibility(w, &winVisible, func() {
+			if winStale.Swap(false) && !w.IsDestroyed() {
+				w.Invalidate()
+			}
+		})
 		if err := w.SetIcon(assets.AppIconPNG()); err != nil {
 			logger.Debug("failed to set quick note window icon", "error", err)
 		}
 		unsubInv := appState.AddInvalidateListener(func() {
-			if !w.IsDestroyed() && w.IsVisible() {
-				w.Invalidate()
+			if w.IsDestroyed() {
+				return
 			}
+			if !winVisible.Load() {
+				winStale.Store(true)
+				return
+			}
+			w.Invalidate()
 		})
 		w.OnClose(func(e *mygo.CloseEvent) {
 			if opts.OnQuickNoteHidden != nil {
 				opts.OnQuickNoteHidden()
 			}
 			if !quitting.Load() {
+				winVisible.Store(false)
 				e.PreventDefault()
 				w.Hide()
 			}
 		})
 		w.OnClosed(func() {
+			winVisible.Store(false)
+			if unsubVis != nil {
+				unsubVis()
+			}
 			unsubInv()
 			mu.Lock()
 			if quickWin == w {
 				quickWin = nil
+				quickWinVisible = nil
+				quickWinStale = nil
 			}
 			mu.Unlock()
 		})
 		mu.Lock()
 		quickWin = w
+		quickWinVisible = &winVisible
+		quickWinStale = &winStale
 		mu.Unlock()
 		w.Focus()
 	}
@@ -834,6 +927,11 @@ func Run(opts Options) error {
 		BuildView:           opts.BuildExternalMDView,
 		FocusMainNote:       focusMainNote,
 		AddInvalidateSource: appState.AddInvalidateListener,
+		ReadAppearance: func() ExternalMDAppearance {
+			a := ExternalMDAppearanceFromPrefs(appState.Prefs())
+			a.BitmapGen = appState.BitmapGen()
+			return a
+		},
 		OnAfterPaint:        syncNativeThemeSource,
 		OnFileOpened: func(path string) {
 			if mygo.App.IsReady() {
@@ -909,6 +1007,13 @@ func Run(opts Options) error {
 
 		appState.Start(context.Background())
 
+		// Open & focus the primary window before rendering/registering the tray icon so
+		// first paint appears immediately on launch.
+		if openedExt := extMDMgr.MarkReady(); openedExt == 0 {
+			openMainWindow()
+		}
+		mygo.App.Focus()
+
 		trayMenu := mygo.NewMenu([]*mygo.MenuItem{
 			{
 				ID:    "open-main",
@@ -947,11 +1052,6 @@ func Run(opts Options) error {
 			mu.Unlock()
 			trayAvailable.Store(true)
 		}
-
-		if openedExt := extMDMgr.MarkReady(); openedExt == 0 {
-			openMainWindow()
-		}
-		mygo.App.Focus()
 
 		initial := settingsStore.Get()
 		hotkey := initial.QuickNoteHotkey

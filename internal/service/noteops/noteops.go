@@ -1,14 +1,18 @@
 package noteops
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/service/events"
@@ -160,13 +164,14 @@ type NoteSummary struct {
 // NoteDetail extends NoteSummary with full Tiptap ProseMirror content_json, plain_text, Markdown, properties, and bidirectional links.
 type NoteDetail struct {
 	NoteSummary
-	ContentJSON json.RawMessage `json:"content_json"`
-	PlainText   string          `json:"plain_text"`
-	Markdown    string          `json:"markdown"`
-	BlobHashes  []string        `json:"blob_hashes,omitempty"`
-	Properties  map[string]any  `json:"properties,omitempty"`
-	Backlinks   []BacklinkItem  `json:"backlinks"`
-	Outlinks    []OutlinkItem   `json:"outlinks"`
+	ContentJSON     json.RawMessage `json:"content_json"`
+	PlainText       string          `json:"plain_text"`
+	Markdown        string          `json:"markdown"`
+	BlobHashes      []string        `json:"blob_hashes,omitempty"`
+	Properties      map[string]any  `json:"properties,omitempty"`
+	Backlinks       []BacklinkItem  `json:"backlinks"`
+	Outlinks        []OutlinkItem   `json:"outlinks"`
+	CommentsChanged bool            `json:"-"`
 }
 
 // NoteListResult wraps paginated note summaries.
@@ -214,6 +219,10 @@ type WorkspaceSnapshotResponse struct {
 	VisibleBacklinkCounts map[string]int             `json:"visible_backlink_counts,omitempty"`
 	CommentCounts         map[string]int             `json:"comment_counts"`
 	Whiteboards           []model.WhiteboardSummary  `json:"whiteboards"`
+	// DeletedWhiteboards and NoteTemplates are populated in-process for AppState.Refresh
+	// to avoid redundant workspace/table reloads without changing the HTTP JSON schema.
+	DeletedWhiteboards []model.WhiteboardSummary `json:"-"`
+	NoteTemplates      []model.Template          `json:"-"`
 }
 
 // --- Input structs ---
@@ -268,6 +277,7 @@ type UpdateNoteInput struct {
 	SetPlacement  bool             `json:"set_placement,omitempty"`
 	HasFolderID   bool             `json:"-"`
 	HasDatabaseID bool             `json:"-"`
+	SkipMarkdown  bool             `json:"-"`
 	// CLI / MCP compatibility fields
 	ToInbox    bool           `json:"inbox,omitempty"`
 	Folder     *string        `json:"folder,omitempty"`
@@ -379,35 +389,86 @@ type UpdateViewInput struct {
 // --- Internal workspace snapshot ---
 
 type workspaceSnapshot struct {
-	databases    []model.Database
-	dbByID       map[string]model.Database
-	folders                []model.Folder
-	folderByID             map[string]model.Folder
-	folderPaths            map[string]string
-	folderDepths           map[string]int
-	effectiveHiddenFolders map[string]bool
-	effectiveHiddenDBs     map[string]bool
-	propDefs     []model.PropertyDefinition
-	propDefByID  map[string]model.PropertyDefinition
-	views        []model.View
-	notes        []model.Note
-	noteByID     map[string]model.Note
-	propVals     []model.NotePropertyValue
-	valsByNote   map[string][]model.NotePropertyValue
-	tagOptions   map[string]PropertyOption
-	tagLabelByID map[string]string
-	tagIDByNorm  map[string]string
-	templates    []model.Template
+	databases               []model.Database
+	dbByID                  map[string]model.Database
+	folders                 []model.Folder
+	folderByID              map[string]model.Folder
+	effectiveParentByFolder map[string]*string
+	resolvedFolderByFolder  map[string]*string
+	folderPaths             map[string]string
+	folderDepths            map[string]int
+	effectiveHiddenFolders  map[string]bool
+	effectiveHiddenDBs      map[string]bool
+	propDefs                []model.PropertyDefinition
+	propDefByID             map[string]model.PropertyDefinition
+	views                   []model.View
+	notes                   []model.Note
+	noteByID                map[string]model.Note
+	noteIdxByID             map[string]int
+	propVals                []model.NotePropertyValue
+	valsByNote              map[string][]model.NotePropertyValue
+	tagValJSONByNote        map[string]string
+	tagIDsCache             map[string][]string
+	tagOptions              map[string]PropertyOption
+	tagLabelByID            map[string]string
+	tagIDByNorm             map[string]string
+	templates               []model.Template
+
+	// Lazily populated active record count per collection database_id.
+	recordCountByDB map[string]int
 
 	// Lazily populated O(N) prefix-frequency maps for uniqueShortID.
+	// Single-note operations (< 4 lookups) do a 0-alloc linear scan instead of building 3 maps.
+	shortIDCalls  int
 	shortIDInited bool
-	prefix8       map[string]int
-	prefix12      map[string]int
-	prefix16      map[string]int
+	prefix8          map[string]int
+	prefix12         map[string]int
+	prefix16         map[string]int
+	recShortIDCalls  int
+	recShortIDInited bool
+	prefix18         map[string]int
+	prefix23         map[string]int
+	prefix28         map[string]int
+	shortIDOverrides map[string]string
 }
 
 type notesMetadataLister interface {
 	ListNotesMetadata(ctx context.Context) ([]model.Note, error)
+}
+
+type noteSearcher interface {
+	SearchNoteIDs(ctx context.Context, terms []string, includeDeleted bool, limit int) ([]db.NoteSearchRow, error)
+	GetNotesPlainText(ctx context.Context, noteIDs []string) (map[string]string, error)
+}
+
+type outlinksBatchLister interface {
+	ListOutlinksForNotes(ctx context.Context, noteIDs []string) ([]model.NoteLink, error)
+}
+
+type unresolvedLinksStore interface {
+	HasUnresolvedNoteLinks(ctx context.Context) (bool, error)
+	ListNoteIDsWithUnresolvedLinks(ctx context.Context) ([]string, error)
+}
+
+type staleUnresolvedLinksClearer interface {
+	ClearStaleUnresolvedLinksFlags(ctx context.Context, noteUpdatedAt map[string]int64) error
+}
+
+type revisionsMetadataLister interface {
+	ListNoteRevisionsMetadata(ctx context.Context, noteID string, limit int) ([]model.NoteRevision, error)
+}
+
+type latestRevisionTimeGetter interface {
+	GetLatestNoteRevisionCreatedAt(ctx context.Context, noteID string) (int64, bool, error)
+}
+
+type commentIDLister interface {
+	ListAllCommentIDs(ctx context.Context) ([]string, []string, error)
+}
+
+type commentTxHeaderLister interface {
+	ListCommentThreadHeadersByNote(ctx context.Context, noteID string, includeDeleted bool) ([]model.CommentThread, error)
+	ListCommentMessagesByThread(ctx context.Context, threadID string, includeDeleted bool) ([]model.CommentMessage, error)
 }
 
 func (s *Service) loadWorkspace(ctx context.Context) (*workspaceSnapshot, error) {
@@ -416,6 +477,16 @@ func (s *Service) loadWorkspace(ctx context.Context) (*workspaceSnapshot, error)
 
 func (s *Service) loadWorkspaceMetadata(ctx context.Context) (*workspaceSnapshot, error) {
 	return s.loadWorkspaceWithMode(ctx, true)
+}
+
+type selectiveSearchStore interface {
+	LoadWorkspaceSchemaRaw(ctx context.Context) ([]model.Database, []model.Folder, []model.PropertyDefinition, error)
+	LoadNotesMetadataAndTagValsByIDs(ctx context.Context, ids []string) ([]model.Note, []model.NotePropertyValue, map[string]string, error)
+	HasTagPropertyValueSubstring(ctx context.Context, term string) (bool, error)
+}
+
+type singleNoteContextLoader interface {
+	LoadSingleNoteContext(ctx context.Context, noteID string) (*db.SingleNoteReadContext, error)
 }
 
 func (s *Service) loadWorkspaceWithMode(ctx context.Context, metadataOnly bool) (*workspaceSnapshot, error) {
@@ -457,41 +528,79 @@ func (s *Service) loadWorkspaceWithMode(ctx context.Context, metadataOnly bool) 
 		return nil, err
 	}
 
+	return buildWorkspaceSnapshot(dbs, folders, propDefs, views, notes, propVals, templates), nil
+}
+
+func buildWorkspaceSnapshot(
+	dbs []model.Database,
+	folders []model.Folder,
+	propDefs []model.PropertyDefinition,
+	views []model.View,
+	notes []model.Note,
+	propVals []model.NotePropertyValue,
+	templates []model.Template,
+) *workspaceSnapshot {
 	ws := &workspaceSnapshot{
-		databases:    dbs,
-		dbByID:       make(map[string]model.Database, len(dbs)),
-		folders:      folders,
-		folderByID:   make(map[string]model.Folder, len(folders)),
-		folderPaths:  make(map[string]string),
-		folderDepths: make(map[string]int),
-		propDefs:     propDefs,
-		propDefByID:  make(map[string]model.PropertyDefinition, len(propDefs)),
-		views:        views,
-		notes:        notes,
-		noteByID:     make(map[string]model.Note, len(notes)),
-		propVals:     propVals,
-		valsByNote:   make(map[string][]model.NotePropertyValue),
-		tagOptions:   make(map[string]PropertyOption),
-		tagLabelByID: make(map[string]string),
-		tagIDByNorm:  make(map[string]string),
-		templates:    templates,
+		databases:               dbs,
+		dbByID:                  make(map[string]model.Database, len(dbs)),
+		folders:                 folders,
+		folderByID:              make(map[string]model.Folder, len(folders)),
+		effectiveParentByFolder: make(map[string]*string, len(folders)),
+		resolvedFolderByFolder:  make(map[string]*string, len(folders)),
+		folderPaths:             make(map[string]string, len(folders)),
+		folderDepths:            make(map[string]int, len(folders)),
+		propDefs:                propDefs,
+		propDefByID:             make(map[string]model.PropertyDefinition, len(propDefs)),
+		views:                   views,
+		notes:                   notes,
+		noteByID:                make(map[string]model.Note, len(notes)),
+		noteIdxByID:             make(map[string]int, len(notes)),
+		propVals:                propVals,
+		valsByNote:              make(map[string][]model.NotePropertyValue),
+		tagValJSONByNote:        make(map[string]string),
+		tagOptions:              make(map[string]PropertyOption),
+		tagLabelByID:            make(map[string]string),
+		tagIDByNorm:             make(map[string]string),
+		templates:               templates,
 	}
 
 	for _, d := range dbs {
 		ws.dbByID[d.ID] = d
 	}
-	for _, n := range notes {
+	for i, n := range notes {
 		ws.noteByID[n.ID] = n
+		ws.noteIdxByID[n.ID] = i
 	}
 	for _, f := range folders {
 		ws.folderByID[f.ID] = f
 	}
+	ws.precomputeFolderResolution()
 	ws.computeFolderPaths()
 	ws.computeEffectiveHidden()
 
 	for _, p := range propDefs {
 		ws.propDefByID[p.ID] = p
 	}
+	ws.reloadTagOptionsFromDef()
+
+	for _, pv := range propVals {
+		if pv.DeletedAt != nil {
+			continue
+		}
+		ws.valsByNote[pv.NoteID] = append(ws.valsByNote[pv.NoteID], pv)
+		if pv.PropertyID == model.SysPropTagsID {
+			if _, exists := ws.tagValJSONByNote[pv.NoteID]; !exists {
+				ws.tagValJSONByNote[pv.NoteID] = pv.ValueJSON
+			}
+		}
+	}
+	return ws
+}
+
+func (ws *workspaceSnapshot) reloadTagOptionsFromDef() {
+	ws.tagOptions = make(map[string]PropertyOption)
+	ws.tagLabelByID = make(map[string]string)
+	ws.tagIDByNorm = make(map[string]string)
 	if tagsDef, ok := ws.propDefByID[model.SysPropTagsID]; ok {
 		cfg := parsePropertyConfig(tagsDef.ConfigJSON)
 		for id, opt := range cfg.Options {
@@ -505,69 +614,78 @@ func (s *Service) loadWorkspaceWithMode(ctx context.Context, metadataOnly bool) 
 			}
 		}
 	}
+}
 
-	for _, pv := range propVals {
-		if pv.DeletedAt != nil {
+func (ws *workspaceSnapshot) precomputeFolderResolution() {
+	visited := make(map[string]bool, 8)
+	for _, f := range ws.folders {
+		// Precompute resolvedFolderByFolder (self if active, else nearest active ancestor).
+		if f.DeletedAt == nil {
+			id := f.ID
+			ws.resolvedFolderByFolder[f.ID] = &id
+		} else if f.ParentID != nil && *f.ParentID != "" {
+			clear(visited)
+			visited[f.ID] = true
+			cur := *f.ParentID
+			for cur != "" {
+				if visited[cur] {
+					break
+				}
+				visited[cur] = true
+				pf, exists := ws.folderByID[cur]
+				if !exists {
+					break
+				}
+				if pf.DeletedAt == nil {
+					id := pf.ID
+					ws.resolvedFolderByFolder[f.ID] = &id
+					break
+				}
+				if pf.ParentID == nil {
+					break
+				}
+				cur = *pf.ParentID
+			}
+		}
+
+		// Precompute effectiveParentByFolder (nearest active ancestor strictly above f.ID).
+		if f.ParentID == nil || *f.ParentID == "" {
 			continue
 		}
-		ws.valsByNote[pv.NoteID] = append(ws.valsByNote[pv.NoteID], pv)
+		clear(visited)
+		visited[f.ID] = true
+		cur := *f.ParentID
+		for cur != "" {
+			if visited[cur] {
+				break
+			}
+			visited[cur] = true
+			pf, exists := ws.folderByID[cur]
+			if !exists {
+				break
+			}
+			if pf.DeletedAt == nil {
+				id := pf.ID
+				ws.effectiveParentByFolder[f.ID] = &id
+				break
+			}
+			if pf.ParentID == nil {
+				break
+			}
+			cur = *pf.ParentID
+		}
 	}
-	return ws, nil
 }
 
 func (ws *workspaceSnapshot) effectiveParent(folderID string) *string {
-	f, ok := ws.folderByID[folderID]
-	if !ok || f.ParentID == nil || *f.ParentID == "" {
-		return nil
-	}
-	cur := *f.ParentID
-	visited := map[string]bool{folderID: true}
-	for cur != "" {
-		if visited[cur] {
-			return nil
-		}
-		visited[cur] = true
-		pf, exists := ws.folderByID[cur]
-		if !exists {
-			return nil
-		}
-		if pf.DeletedAt == nil {
-			id := pf.ID
-			return &id
-		}
-		if pf.ParentID == nil {
-			return nil
-		}
-		cur = *pf.ParentID
-	}
-	return nil
+	return ws.effectiveParentByFolder[folderID]
 }
 
 func (ws *workspaceSnapshot) resolveNoteFolder(folderID *string) *string {
 	if folderID == nil || *folderID == "" {
 		return nil
 	}
-	cur := *folderID
-	visited := map[string]bool{}
-	for cur != "" {
-		if visited[cur] {
-			return nil
-		}
-		visited[cur] = true
-		f, ok := ws.folderByID[cur]
-		if !ok {
-			return nil
-		}
-		if f.DeletedAt == nil {
-			id := f.ID
-			return &id
-		}
-		if f.ParentID == nil {
-			return nil
-		}
-		cur = *f.ParentID
-	}
-	return nil
+	return ws.resolvedFolderByFolder[*folderID]
 }
 
 func (ws *workspaceSnapshot) computeFolderPaths() {
@@ -694,13 +812,13 @@ func (ws *workspaceSnapshot) resolveNoteRef(idOrPrefix string) (*model.Note, err
 	if trimmed == "" {
 		return nil, &BadRequestError{Message: "note id is required"}
 	}
+	if n, ok := ws.noteByID[trimmed]; ok {
+		cp := n
+		return &cp, nil
+	}
 	lower := strings.ToLower(trimmed)
 	var matches []model.Note
 	for _, n := range ws.notes {
-		if n.ID == trimmed {
-			cp := n
-			return &cp, nil
-		}
 		if strings.HasPrefix(strings.ToLower(n.ID), lower) {
 			matches = append(matches, n)
 		}
@@ -729,20 +847,75 @@ func (ws *workspaceSnapshot) ensureShortIDIndex() {
 	ws.prefix16 = make(map[string]int, n)
 	for _, note := range ws.notes {
 		id := note.ID
-		if len(id) > 8 {
+		if len(id) >= 8 {
 			ws.prefix8[id[:8]]++
 		}
-		if len(id) > 12 {
+		if len(id) >= 12 {
 			ws.prefix12[id[:12]]++
 		}
-		if len(id) > 16 {
+		if len(id) >= 16 {
 			ws.prefix16[id[:16]]++
 		}
 	}
 }
 
+func (ws *workspaceSnapshot) uniqueShortIDSingle(id string) string {
+	var c8, c12, c16 int
+	has8 := len(id) > 8
+	has12 := len(id) > 12
+	has16 := len(id) > 16
+	if !has8 {
+		return id
+	}
+	p8 := id[:8]
+	var p12, p16 string
+	if has12 {
+		p12 = id[:12]
+	}
+	if has16 {
+		p16 = id[:16]
+	}
+	for _, note := range ws.notes {
+		nid := note.ID
+		if len(nid) < 8 || nid[:8] != p8 {
+			continue
+		}
+		c8++
+		if has12 && len(nid) >= 12 && nid[:12] == p12 {
+			c12++
+			if has16 && len(nid) >= 16 && nid[:16] == p16 {
+				c16++
+				if c16 > 1 {
+					return id
+				}
+			}
+		}
+	}
+	if c8 <= 1 {
+		return p8
+	}
+	if has12 && c12 <= 1 {
+		return p12
+	}
+	if has16 && c16 <= 1 {
+		return p16
+	}
+	return id
+}
+
 func (ws *workspaceSnapshot) uniqueShortID(id string) string {
-	ws.ensureShortIDIndex()
+	if ws.shortIDOverrides != nil {
+		if sid, ok := ws.shortIDOverrides[id]; ok {
+			return sid
+		}
+	}
+	if !ws.shortIDInited {
+		ws.shortIDCalls++
+		if ws.shortIDCalls < 4 {
+			return ws.uniqueShortIDSingle(id)
+		}
+		ws.ensureShortIDIndex()
+	}
 	if len(id) > 8 && ws.prefix8[id[:8]] <= 1 {
 		return id[:8]
 	}
@@ -755,13 +928,280 @@ func (ws *workspaceSnapshot) uniqueShortID(id string) string {
 	return id
 }
 
-func (ws *workspaceSnapshot) noteTagIDs(noteID string) []string {
-	for _, pv := range ws.valsByNote[noteID] {
-		if pv.PropertyID == model.SysPropTagsID && pv.DeletedAt == nil {
-			return extractActiveMultiSelectIDs(pv.ValueJSON)
+func (ws *workspaceSnapshot) ensureRecordShortIDIndex() {
+	if ws.recShortIDInited {
+		return
+	}
+	ws.ensureShortIDIndex()
+	ws.recShortIDInited = true
+	n := len(ws.notes)
+	ws.prefix18 = make(map[string]int, n)
+	ws.prefix23 = make(map[string]int, n)
+	ws.prefix28 = make(map[string]int, n)
+	for _, note := range ws.notes {
+		id := note.ID
+		if len(id) >= 18 {
+			ws.prefix18[id[:18]]++
+		}
+		if len(id) >= 23 {
+			ws.prefix23[id[:23]]++
+		}
+		if len(id) >= 28 {
+			ws.prefix28[id[:28]]++
 		}
 	}
-	return nil
+}
+
+// uniqueRecordShortID preserves uuidShortIDCandidateLengths semantics (e.g. >=18 chars for UUIDv7
+// so records created within the same minute never collide) in amortized O(1) time.
+func (ws *workspaceSnapshot) uniqueRecordShortID(id string) string {
+	lens := uuidShortIDCandidateLengths(id)
+	if !ws.recShortIDInited {
+		ws.recShortIDCalls++
+		if ws.recShortIDCalls < 4 {
+			for _, length := range lens {
+				if length >= len(id) {
+					return id
+				}
+				prefix := id[:length]
+				count := 0
+				for _, note := range ws.notes {
+					if len(note.ID) >= length && note.ID[:length] == prefix {
+						count++
+						if count > 1 {
+							break
+						}
+					}
+				}
+				if count <= 1 {
+					return prefix
+				}
+			}
+			return id
+		}
+		ws.ensureRecordShortIDIndex()
+	}
+	for _, length := range lens {
+		if length >= len(id) {
+			return id
+		}
+		prefix := id[:length]
+		var count int
+		switch length {
+		case 8:
+			count = ws.prefix8[prefix]
+		case 12:
+			count = ws.prefix12[prefix]
+		case 18:
+			count = ws.prefix18[prefix]
+		case 23:
+			count = ws.prefix23[prefix]
+		case 28:
+			count = ws.prefix28[prefix]
+		default:
+			for _, note := range ws.notes {
+				if len(note.ID) >= length && note.ID[:length] == prefix {
+					count++
+					if count > 1 {
+						break
+					}
+				}
+			}
+		}
+		if count <= 1 {
+			return prefix
+		}
+	}
+	return id
+}
+
+func (ws *workspaceSnapshot) noteTagIDs(noteID string) []string {
+	if ws.tagIDsCache != nil {
+		if cached, ok := ws.tagIDsCache[noteID]; ok {
+			return cached
+		}
+	}
+	raw, ok := ws.tagValJSONByNote[noteID]
+	if !ok {
+		return nil
+	}
+	ids := extractActiveMultiSelectIDs(raw)
+	if ws.tagIDsCache == nil {
+		ws.tagIDsCache = make(map[string][]string, len(ws.tagValJSONByNote))
+	}
+	ws.tagIDsCache[noteID] = ids
+	return ids
+}
+
+func (ws *workspaceSnapshot) setNotePropValsInMemory(noteID string, vals []model.NotePropertyValue) {
+	active := make([]model.NotePropertyValue, 0, len(vals))
+	tagRaw := ""
+	hasTag := false
+	for _, pv := range vals {
+		if pv.DeletedAt != nil {
+			continue
+		}
+		active = append(active, pv)
+		if pv.PropertyID == model.SysPropTagsID && !hasTag {
+			tagRaw = pv.ValueJSON
+			hasTag = true
+		}
+	}
+	if len(active) == 0 {
+		delete(ws.valsByNote, noteID)
+	} else {
+		ws.valsByNote[noteID] = active
+	}
+	if hasTag {
+		ws.tagValJSONByNote[noteID] = tagRaw
+	} else {
+		delete(ws.tagValJSONByNote, noteID)
+	}
+	if ws.tagIDsCache != nil {
+		delete(ws.tagIDsCache, noteID)
+	}
+}
+
+func (ws *workspaceSnapshot) upsertNoteInMemory(n model.Note) {
+	if _, exists := ws.noteByID[n.ID]; exists {
+		ws.noteByID[n.ID] = n
+		if idx, ok := ws.noteIdxByID[n.ID]; ok && idx >= 0 && idx < len(ws.notes) {
+			ws.notes[idx] = n
+		}
+	} else {
+		if ws.noteIdxByID == nil {
+			ws.noteIdxByID = make(map[string]int, len(ws.notes)+1)
+		}
+		ws.noteIdxByID[n.ID] = len(ws.notes)
+		ws.notes = append(ws.notes, n)
+		ws.noteByID[n.ID] = n
+		if ws.shortIDInited {
+			if len(n.ID) >= 8 {
+				ws.prefix8[n.ID[:8]]++
+			}
+			if len(n.ID) >= 12 {
+				ws.prefix12[n.ID[:12]]++
+			}
+			if len(n.ID) >= 16 {
+				ws.prefix16[n.ID[:16]]++
+			}
+		}
+		if ws.recShortIDInited {
+			if len(n.ID) >= 18 {
+				ws.prefix18[n.ID[:18]]++
+			}
+			if len(n.ID) >= 23 {
+				ws.prefix23[n.ID[:23]]++
+			}
+			if len(n.ID) >= 28 {
+				ws.prefix28[n.ID[:28]]++
+			}
+		}
+	}
+	ws.recordCountByDB = nil
+}
+
+func (ws *workspaceSnapshot) collectionRecordCount(dbID string) int {
+	if ws.recordCountByDB == nil {
+		ws.recordCountByDB = make(map[string]int, len(ws.databases))
+		for _, n := range ws.notes {
+			if n.DeletedAt == nil && n.DatabaseID != nil {
+				ws.recordCountByDB[*n.DatabaseID]++
+			}
+		}
+	}
+	return ws.recordCountByDB[dbID]
+}
+
+// resolveNoteIDFast tries an exact single-row DB lookup first, falling back to metadata snapshot resolution.
+func (s *Service) resolveNoteIDFast(ctx context.Context, idOrPrefix string) (string, error) {
+	trimmed := strings.TrimSpace(idOrPrefix)
+	if trimmed == "" {
+		return "", &BadRequestError{Message: "note id is required"}
+	}
+	if exact, err := s.store.GetNote(ctx, trimmed); err != nil {
+		return "", err
+	} else if exact != nil {
+		return exact.ID, nil
+	}
+	ws, err := s.loadWorkspaceMetadata(ctx)
+	if err != nil {
+		return "", err
+	}
+	meta, err := ws.resolveNoteRef(trimmed)
+	if err != nil {
+		return "", err
+	}
+	return meta.ID, nil
+}
+
+// getFullNoteByRefOrTitle tries an exact single-row DB lookup first, falling back to metadata snapshot + GetNote.
+func (s *Service) getFullNoteByRefOrTitle(ctx context.Context, ref string) (*model.Note, error) {
+	trimmed := strings.TrimSpace(ref)
+	if trimmed == "" {
+		return nil, &BadRequestError{Message: "note reference is required"}
+	}
+	if exact, err := s.store.GetNote(ctx, trimmed); err != nil {
+		return nil, err
+	} else if exact != nil {
+		return exact, nil
+	}
+	ws, err := s.loadWorkspaceMetadata(ctx)
+	if err != nil {
+		return nil, err
+	}
+	meta, err := ws.resolveNoteRefOrTitle(trimmed)
+	if err != nil {
+		return nil, err
+	}
+	full, err := s.store.GetNote(ctx, meta.ID)
+	if err != nil {
+		return nil, err
+	}
+	if full == nil {
+		return nil, fmt.Errorf("%w: note %q", ErrNotFound, ref)
+	}
+	return full, nil
+}
+
+// loadMetadataAndFullNoteOrTitle loads a metadata-only snapshot and fetches the single target note's full row.
+func (s *Service) loadMetadataAndFullNoteOrTitle(ctx context.Context, ref string) (*workspaceSnapshot, *model.Note, error) {
+	ws, err := s.loadWorkspaceMetadata(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	meta, err := ws.resolveNoteRefOrTitle(ref)
+	if err != nil {
+		return nil, nil, err
+	}
+	full, err := s.store.GetNote(ctx, meta.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if full == nil {
+		return nil, nil, fmt.Errorf("%w: note %q", ErrNotFound, ref)
+	}
+	return ws, full, nil
+}
+
+// loadMetadataAndFullNote loads a metadata-only snapshot and fetches the single target note's full row by UUID/prefix.
+func (s *Service) loadMetadataAndFullNote(ctx context.Context, idOrPrefix string) (*workspaceSnapshot, *model.Note, error) {
+	ws, err := s.loadWorkspaceMetadata(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	meta, err := ws.resolveNoteRef(idOrPrefix)
+	if err != nil {
+		return nil, nil, err
+	}
+	full, err := s.store.GetNote(ctx, meta.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if full == nil {
+		return nil, nil, fmt.Errorf("%w: note %q", ErrNotFound, idOrPrefix)
+	}
+	return ws, full, nil
 }
 
 func (ws *workspaceSnapshot) noteTagLabels(noteID string) []string {
@@ -832,15 +1272,25 @@ func (ws *workspaceSnapshot) buildNoteSummary(n model.Note) NoteSummary {
 }
 
 func (ws *workspaceSnapshot) buildNoteDetail(n model.Note) *NoteDetail {
+	return ws.buildNoteDetailOpts(n, nil, false, false)
+}
+
+func (ws *workspaceSnapshot) buildNoteDetailOpts(n model.Note, precomputedBlobs []string, hasBlobs bool, skipMarkdown bool) *NoteDetail {
 	content := n.ContentJSON
 	if len(content) == 0 {
 		content = tiptap.EmptyDocBytes()
 	}
 	plainText := n.PlainText
-	_, _, _, blobHashes := tiptap.ExtractProjection(content)
-	md := tiptap.DocToMarkdown(content)
-	if md == "" && plainText != "" {
-		md = plainText
+	blobHashes := precomputedBlobs
+	if !hasBlobs {
+		_, _, _, blobHashes = tiptap.ExtractProjection(content)
+	}
+	var md string
+	if !skipMarkdown {
+		md = tiptap.DocToMarkdown(content)
+		if md == "" && plainText != "" {
+			md = plainText
+		}
 	}
 	return &NoteDetail{
 		NoteSummary: ws.buildNoteSummary(n),
@@ -1067,9 +1517,16 @@ func (s *Service) GetWorkspace(ctx context.Context) (*WorkspaceSnapshotResponse,
 		}
 	}
 	templates := make([]model.Template, 0, len(ws.templates))
+	noteTemplates := make([]model.Template, 0, len(ws.templates))
 	for _, tpl := range ws.templates {
-		if tpl.DeletedAt == nil && tpl.DatabaseID != nil && strings.TrimSpace(*tpl.DatabaseID) != "" {
-			templates = append(templates, normalizeTemplateOutput(tpl))
+		if tpl.DeletedAt != nil {
+			continue
+		}
+		norm := normalizeTemplateOutput(tpl)
+		if norm.DatabaseID != nil && strings.TrimSpace(*norm.DatabaseID) != "" {
+			templates = append(templates, norm)
+		} else if norm.Scope == "note" || norm.Scope == "any" {
+			noteTemplates = append(noteTemplates, norm)
 		}
 	}
 
@@ -1085,19 +1542,31 @@ func (s *Service) GetWorkspace(ctx context.Context) (*WorkspaceSnapshotResponse,
 		visibleBacklinkCounts[k] = v
 	}
 	if len(visibleBacklinkCounts) > 0 {
+		var hiddenIDs []string
 		for _, n := range ws.notes {
-			if n.DeletedAt != nil || !ws.isNoteEffectiveHidden(n) {
-				continue
+			if n.DeletedAt == nil && ws.isNoteEffectiveHidden(n) {
+				hiddenIDs = append(hiddenIDs, n.ID)
 			}
-			outlinks, err := s.store.ListOutlinks(ctx, n.ID)
-			if err != nil {
-				continue
+		}
+		if len(hiddenIDs) > 0 {
+			decrementOutlinks := func(outlinks []model.NoteLink) {
+				for _, ol := range outlinks {
+					if cur := visibleBacklinkCounts[ol.TargetNoteID]; cur > 1 {
+						visibleBacklinkCounts[ol.TargetNoteID] = cur - 1
+					} else {
+						delete(visibleBacklinkCounts, ol.TargetNoteID)
+					}
+				}
 			}
-			for _, ol := range outlinks {
-				if cur := visibleBacklinkCounts[ol.TargetNoteID]; cur > 1 {
-					visibleBacklinkCounts[ol.TargetNoteID] = cur - 1
-				} else {
-					delete(visibleBacklinkCounts, ol.TargetNoteID)
+			if batcher, ok := s.store.(outlinksBatchLister); ok {
+				if outlinks, err := batcher.ListOutlinksForNotes(ctx, hiddenIDs); err == nil {
+					decrementOutlinks(outlinks)
+				}
+			} else {
+				for _, hid := range hiddenIDs {
+					if outlinks, err := s.store.ListOutlinks(ctx, hid); err == nil {
+						decrementOutlinks(outlinks)
+					}
 				}
 			}
 		}
@@ -1111,20 +1580,25 @@ func (s *Service) GetWorkspace(ctx context.Context) (*WorkspaceSnapshotResponse,
 		commentCounts = map[string]int{}
 	}
 
-	whiteboards, err := s.store.ListWhiteboardSummaries(ctx, false, true)
+	allWhiteboards, err := s.store.ListWhiteboardSummaries(ctx, true, true)
 	if err != nil {
 		return nil, err
 	}
-	if whiteboards == nil {
-		whiteboards = []model.WhiteboardSummary{}
-	}
-	for i := range whiteboards {
-		if whiteboards[i].FolderID != nil {
-			whiteboards[i].FolderID = ws.resolveNoteFolder(whiteboards[i].FolderID)
+	whiteboards := make([]model.WhiteboardSummary, 0, len(allWhiteboards))
+	var deletedWhiteboards []model.WhiteboardSummary
+	for i := range allWhiteboards {
+		wb := allWhiteboards[i]
+		if wb.DeletedAt == nil && wb.FolderID != nil {
+			wb.FolderID = ws.resolveNoteFolder(wb.FolderID)
 		}
-		ws.hydrateWhiteboardSummaryVisibility(&whiteboards[i])
-		if whiteboards[i].AttachedNoteIDs == nil {
-			whiteboards[i].AttachedNoteIDs = []string{}
+		ws.hydrateWhiteboardSummaryVisibility(&wb)
+		if wb.AttachedNoteIDs == nil {
+			wb.AttachedNoteIDs = []string{}
+		}
+		if wb.DeletedAt != nil {
+			deletedWhiteboards = append(deletedWhiteboards, wb)
+		} else {
+			whiteboards = append(whiteboards, wb)
 		}
 	}
 
@@ -1141,12 +1615,14 @@ func (s *Service) GetWorkspace(ctx context.Context) (*WorkspaceSnapshotResponse,
 		VisibleBacklinkCounts: visibleBacklinkCounts,
 		CommentCounts:         commentCounts,
 		Whiteboards:           whiteboards,
+		DeletedWhiteboards:    deletedWhiteboards,
+		NoteTemplates:         noteTemplates,
 	}, nil
 }
 
 // ListNotes lists notes filtered by scope (all|inbox|folder|database|pinned|trash), folder, and tag.
 func (s *Service) ListNotes(ctx context.Context, in ListNotesInput) (*NoteListResult, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1188,6 +1664,7 @@ func (s *Service) ListNotes(ctx context.Context, in ListNotesInput) (*NoteListRe
 	}
 
 	var matched []model.Note
+	alreadySorted := true
 	for _, n := range ws.notes {
 		if !matchesScope(ws, n, scope, targetFolderSet) {
 			continue
@@ -1198,15 +1675,23 @@ func (s *Service) ListNotes(ctx context.Context, in ListNotesInput) (*NoteListRe
 		if targetTagID != "" && !noteHasTag(ws, n.ID, targetTagID) {
 			continue
 		}
+		if alreadySorted && len(matched) > 0 {
+			prev := matched[len(matched)-1]
+			if prev.UpdatedAt < n.UpdatedAt || (prev.UpdatedAt == n.UpdatedAt && prev.ID < n.ID) {
+				alreadySorted = false
+			}
+		}
 		matched = append(matched, n)
 	}
 
-	sort.Slice(matched, func(i, j int) bool {
-		if matched[i].UpdatedAt != matched[j].UpdatedAt {
-			return matched[i].UpdatedAt > matched[j].UpdatedAt
-		}
-		return matched[i].ID > matched[j].ID
-	})
+	if !alreadySorted {
+		sort.Slice(matched, func(i, j int) bool {
+			if matched[i].UpdatedAt != matched[j].UpdatedAt {
+				return matched[i].UpdatedAt > matched[j].UpdatedAt
+			}
+			return matched[i].ID > matched[j].ID
+		})
+	}
 
 	limit, offset := clampPagination(in.Limit, in.Offset)
 	total := len(matched)
@@ -1319,10 +1804,7 @@ type scoredNote struct {
 }
 
 func (s *Service) searchScored(ctx context.Context, in SearchNotesInput) (*workspaceSnapshot, []scoredNote, error) {
-	ws, err := s.loadWorkspace(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
+	searcher, hasFTS := s.store.(noteSearcher)
 	scope := strings.ToLower(strings.TrimSpace(in.Scope))
 	if scope == "" {
 		if strings.TrimSpace(in.Folder) != "" {
@@ -1330,6 +1812,182 @@ func (s *Service) searchScored(ctx context.Context, in SearchNotesInput) (*works
 		} else {
 			scope = "all"
 		}
+	}
+	terms := strings.Fields(strings.ToLower(strings.TrimSpace(in.Query)))
+
+	// Fast path for selective FTS5/SQL queries: load only tiny schema tables (databases, folders,
+	// property_definitions) first; if at least one term cannot match any tag label or folder path,
+	// execute SearchNoteIDs first and load metadata strictly for the matched candidate IDs
+	// (avoids scanning thousands of unrelated notes and property values on selective queries).
+	var prefetchedFTSRows []db.NoteSearchRow
+	var prefetchedTerms []string
+	var hasPrefetchedFTS bool
+	if hasFTS && len(terms) > 0 {
+		if selStore, ok := s.store.(selectiveSearchStore); ok {
+			dbs, folders, propDefs, sErr := selStore.LoadWorkspaceSchemaRaw(ctx)
+			if sErr != nil {
+				return nil, nil, sErr
+			}
+			schemaWS := buildWorkspaceSnapshot(dbs, folders, propDefs, nil, nil, nil, nil)
+			var targetFolderSet map[string]bool
+			if strings.TrimSpace(in.Folder) != "" {
+				f, fErr := schemaWS.resolveFolderRef(in.Folder, false)
+				if fErr != nil {
+					return nil, nil, fErr
+				}
+				includeSub := true
+				if in.IncludeSubfolders != nil {
+					includeSub = *in.IncludeSubfolders
+				}
+				if includeSub {
+					targetFolderSet = schemaWS.folderSubtreeSet(f.ID)
+				} else {
+					targetFolderSet = map[string]bool{f.ID: true}
+				}
+			}
+			targetTagID := ""
+			if strings.TrimSpace(in.Tag) != "" {
+				targetTagID = schemaWS.resolveTagOptionID(in.Tag)
+			}
+			tagLabelLower := make(map[string]string, len(schemaWS.tagLabelByID))
+			for id, lbl := range schemaWS.tagLabelByID {
+				tagLabelLower[id] = strings.ToLower(lbl)
+			}
+			folderPathLower := make(map[string]string, len(schemaWS.folderPaths))
+			for id, fp := range schemaWS.folderPaths {
+				folderPathLower[id] = strings.ToLower(fp)
+			}
+			var mandatoryTerms []string
+			for _, term := range terms {
+				matchesMeta := false
+				for _, lbl := range tagLabelLower {
+					if strings.Contains(lbl, term) {
+						matchesMeta = true
+						break
+					}
+				}
+				if !matchesMeta {
+					for _, fp := range folderPathLower {
+						if strings.Contains(fp, term) {
+							matchesMeta = true
+							break
+						}
+					}
+				}
+				if !matchesMeta {
+					hasRawTag, tErr := selStore.HasTagPropertyValueSubstring(ctx, term)
+					if tErr != nil {
+						return nil, nil, tErr
+					}
+					if hasRawTag {
+						matchesMeta = true
+					}
+				}
+				if !matchesMeta {
+					mandatoryTerms = append(mandatoryTerms, term)
+				}
+			}
+			if len(mandatoryTerms) > 0 {
+				rows, qErr := searcher.SearchNoteIDs(ctx, mandatoryTerms, true, 0)
+				if qErr != nil {
+					return nil, nil, qErr
+				}
+				if len(rows) == 0 {
+					return schemaWS, nil, nil
+				}
+				if len(rows) <= 128 {
+					ids := make([]string, len(rows))
+					plainByID := make(map[string]string, len(rows))
+					for i, r := range rows {
+						ids[i] = r.ID
+						plainByID[r.ID] = r.PlainText
+					}
+					candNotes, candVals, shortIDs, lErr := selStore.LoadNotesMetadataAndTagValsByIDs(ctx, ids)
+					if lErr != nil {
+						return nil, nil, lErr
+					}
+					miniWS := buildWorkspaceSnapshot(dbs, folders, propDefs, nil, candNotes, candVals, nil)
+					miniWS.shortIDOverrides = shortIDs
+					var scored []scoredNote
+					for _, n := range candNotes {
+						if !matchesScope(miniWS, n, scope, targetFolderSet) {
+							continue
+						}
+						if scope != "trash" && !in.Visibility.Matches(miniWS.isNoteEffectiveHidden(n)) {
+							continue
+						}
+						if targetTagID != "" && !noteHasTag(miniWS, n.ID, targetTagID) {
+							continue
+						}
+						n.PlainText = plainByID[n.ID]
+						titleLower := strings.ToLower(n.Title)
+						bodyLower := strings.ToLower(n.PlainText)
+						folderLower := ""
+						if eff := miniWS.resolveNoteFolder(n.FolderID); eff != nil {
+							folderLower = folderPathLower[*eff]
+						}
+						totalScore := 0
+						matched := true
+						for _, term := range terms {
+							termScore := 0
+							if strings.Contains(titleLower, term) {
+								termScore += 10
+							}
+							for _, tid := range miniWS.noteTagIDs(n.ID) {
+								lbl := tagLabelLower[tid]
+								if lbl == "" {
+									lbl = strings.ToLower(tid)
+								}
+								if strings.Contains(lbl, term) {
+									termScore += 6
+									break
+								}
+							}
+							if folderLower != "" && strings.Contains(folderLower, term) {
+								termScore += 4
+							}
+							if strings.Contains(bodyLower, term) {
+								termScore += 3
+							}
+							if termScore == 0 {
+								matched = false
+								break
+							}
+							totalScore += termScore
+						}
+						if matched {
+							scored = append(scored, scoredNote{note: n, score: totalScore})
+						}
+					}
+					sort.Slice(scored, func(i, j int) bool {
+						if scored[i].score != scored[j].score {
+							return scored[i].score > scored[j].score
+						}
+						if scored[i].note.UpdatedAt != scored[j].note.UpdatedAt {
+							return scored[i].note.UpdatedAt > scored[j].note.UpdatedAt
+						}
+						return scored[i].note.ID > scored[j].note.ID
+					})
+					return miniWS, scored, nil
+				}
+				prefetchedFTSRows = rows
+				prefetchedTerms = mandatoryTerms
+				hasPrefetchedFTS = true
+			}
+		}
+	}
+
+	var (
+		ws  *workspaceSnapshot
+		err error
+	)
+	if hasFTS {
+		ws, err = s.loadWorkspaceMetadata(ctx)
+	} else {
+		ws, err = s.loadWorkspace(ctx)
+	}
+	if err != nil {
+		return nil, nil, err
 	}
 
 	var targetFolderSet map[string]bool
@@ -1354,53 +2012,222 @@ func (s *Service) searchScored(ctx context.Context, in SearchNotesInput) (*works
 		targetTagID = ws.resolveTagOptionID(in.Tag)
 	}
 
-	terms := strings.Fields(strings.ToLower(strings.TrimSpace(in.Query)))
-	var scored []scoredNote
-	for _, n := range ws.notes {
-		if !matchesScope(ws, n, scope, targetFolderSet) {
-			continue
+	if len(terms) == 0 {
+		return ws, nil, nil
+	}
+
+	tagLabelLower := make(map[string]string, len(ws.tagLabelByID))
+	for id, lbl := range ws.tagLabelByID {
+		tagLabelLower[id] = strings.ToLower(lbl)
+	}
+	folderPathLower := make(map[string]string, len(ws.folderPaths))
+	for id, fp := range ws.folderPaths {
+		folderPathLower[id] = strings.ToLower(fp)
+	}
+	noteMatchesTagTerm := func(noteID, term string) bool {
+		for _, tid := range ws.noteTagIDs(noteID) {
+			lbl := tagLabelLower[tid]
+			if lbl == "" {
+				lbl = strings.ToLower(tid)
+			}
+			if strings.Contains(lbl, term) {
+				return true
+			}
 		}
-		if scope != "trash" && !in.Visibility.Matches(ws.isNoteEffectiveHidden(n)) {
-			continue
+		return false
+	}
+	noteFolderLower := func(n model.Note) string {
+		if eff := ws.resolveNoteFolder(n.FolderID); eff != nil {
+			return folderPathLower[*eff]
 		}
-		if targetTagID != "" && !noteHasTag(ws, n.ID, targetTagID) {
-			continue
-		}
+		return ""
+	}
+	scoreCandidate := func(n model.Note) (int, bool) {
 		titleLower := strings.ToLower(n.Title)
 		bodyLower := strings.ToLower(n.PlainText)
-		tagsLower := strings.ToLower(strings.Join(ws.noteTagLabels(n.ID), " "))
-		effFolder := ws.resolveNoteFolder(n.FolderID)
-		folderLower := ""
-		if effFolder != nil {
-			folderLower = strings.ToLower(ws.folderPaths[*effFolder])
-		}
-
+		folderLower := noteFolderLower(n)
 		totalScore := 0
-		allMatched := true
 		for _, term := range terms {
 			termScore := 0
 			if strings.Contains(titleLower, term) {
 				termScore += 10
 			}
-			if strings.Contains(tagsLower, term) {
+			if noteMatchesTagTerm(n.ID, term) {
 				termScore += 6
 			}
-			if strings.Contains(folderLower, term) {
+			if folderLower != "" && strings.Contains(folderLower, term) {
 				termScore += 4
 			}
 			if strings.Contains(bodyLower, term) {
 				termScore += 3
 			}
 			if termScore == 0 {
-				allMatched = false
-				break
+				return 0, false
 			}
 			totalScore += termScore
 		}
-		if !allMatched {
-			continue
+		return totalScore, true
+	}
+
+	var scored []scoredNote
+	if !hasFTS {
+		for _, n := range ws.notes {
+			if !matchesScope(ws, n, scope, targetFolderSet) {
+				continue
+			}
+			if scope != "trash" && !in.Visibility.Matches(ws.isNoteEffectiveHidden(n)) {
+				continue
+			}
+			if targetTagID != "" && !noteHasTag(ws, n.ID, targetTagID) {
+				continue
+			}
+			if totalScore, ok := scoreCandidate(n); ok {
+				scored = append(scored, scoredNote{note: n, score: totalScore})
+			}
 		}
-		scored = append(scored, scoredNote{note: n, score: totalScore})
+	} else {
+		scoped := make([]model.Note, 0)
+		scopedByID := make(map[string]model.Note)
+		for _, n := range ws.notes {
+			if !matchesScope(ws, n, scope, targetFolderSet) {
+				continue
+			}
+			if scope != "trash" && !in.Visibility.Matches(ws.isNoteEffectiveHidden(n)) {
+				continue
+			}
+			if targetTagID != "" && !noteHasTag(ws, n.ID, targetTagID) {
+				continue
+			}
+			scoped = append(scoped, n)
+			scopedByID[n.ID] = n
+		}
+		if len(scoped) == 0 {
+			return ws, nil, nil
+		}
+
+		// Determine which terms cannot match via any tag label or folder path.
+		// Those terms MUST match title or plain_text, so SQLite FTS5/SQL can filter them directly.
+		var mandatoryTerms []string
+		for _, term := range terms {
+			matchesMeta := false
+			for _, lbl := range tagLabelLower {
+				if strings.Contains(lbl, term) {
+					matchesMeta = true
+					break
+				}
+			}
+			if !matchesMeta {
+				for _, fp := range folderPathLower {
+					if strings.Contains(fp, term) {
+						matchesMeta = true
+						break
+					}
+				}
+			}
+			if !matchesMeta {
+				// Also check raw uncatalogued / empty-label tag IDs on scoped notes.
+				for _, n := range scoped {
+					for _, tid := range ws.noteTagIDs(n.ID) {
+						if lbl, known := tagLabelLower[tid]; (!known || lbl == "") && strings.Contains(strings.ToLower(tid), term) {
+							matchesMeta = true
+							break
+						}
+					}
+					if matchesMeta {
+						break
+					}
+				}
+			}
+			if !matchesMeta {
+				mandatoryTerms = append(mandatoryTerms, term)
+			}
+		}
+
+		// Pass includeDeleted=true so FTS5 skips INNER JOIN notes PK lookups;
+		// scopedByID already enforces exact scope/trash/visibility filtering in O(1).
+		if len(mandatoryTerms) > 0 {
+			rows := prefetchedFTSRows
+			if !hasPrefetchedFTS || !slices.Equal(prefetchedTerms, mandatoryTerms) {
+				var qErr error
+				rows, qErr = searcher.SearchNoteIDs(ctx, mandatoryTerms, true, 0)
+				if qErr != nil {
+					return nil, nil, qErr
+				}
+			}
+			for _, r := range rows {
+				n, ok := scopedByID[r.ID]
+				if !ok {
+					continue
+				}
+				n.PlainText = r.PlainText
+				if totalScore, matched := scoreCandidate(n); matched {
+					scored = append(scored, scoredNote{note: n, score: totalScore})
+				}
+			}
+		} else {
+			// Every query term matches at least one tag or folder path:
+			// collect per-term text matches via FTS5/SQL, union with tag/folder matches per term,
+			// intersect across terms, and fetch plain_text only for final tag/folder-only hits.
+			textSets := make([]map[string]struct{}, len(terms))
+			plainByID := make(map[string]string)
+			for i, term := range terms {
+				rows, err := searcher.SearchNoteIDs(ctx, []string{term}, true, 0)
+				if err != nil {
+					return nil, nil, err
+				}
+				set := make(map[string]struct{}, len(rows))
+				for _, r := range rows {
+					if _, inScope := scopedByID[r.ID]; !inScope {
+						continue
+					}
+					set[r.ID] = struct{}{}
+					plainByID[r.ID] = r.PlainText
+				}
+				textSets[i] = set
+			}
+
+			var candidates []model.Note
+			var missingPT []string
+			for _, n := range scoped {
+				folderLower := noteFolderLower(n)
+				allOK := true
+				for i, term := range terms {
+					if _, ok := textSets[i][n.ID]; ok {
+						continue
+					}
+					if noteMatchesTagTerm(n.ID, term) {
+						continue
+					}
+					if folderLower != "" && strings.Contains(folderLower, term) {
+						continue
+					}
+					allOK = false
+					break
+				}
+				if !allOK {
+					continue
+				}
+				candidates = append(candidates, n)
+				if _, hasPT := plainByID[n.ID]; !hasPT {
+					missingPT = append(missingPT, n.ID)
+				}
+			}
+			if len(missingPT) > 0 {
+				extraPT, err := searcher.GetNotesPlainText(ctx, missingPT)
+				if err != nil {
+					return nil, nil, err
+				}
+				for id, pt := range extraPT {
+					plainByID[id] = pt
+				}
+			}
+			for _, n := range candidates {
+				n.PlainText = plainByID[n.ID]
+				if totalScore, matched := scoreCandidate(n); matched {
+					scored = append(scored, scoredNote{note: n, score: totalScore})
+				}
+			}
+		}
 	}
 
 	sort.Slice(scored, func(i, j int) bool {
@@ -1415,39 +2242,255 @@ func (s *Service) searchScored(ctx context.Context, in SearchNotesInput) (*works
 	return ws, scored, nil
 }
 
-func buildSearchSnippet(plainText, excerpt string, terms []string) string {
-	collapsed := strings.TrimSpace(strings.Join(strings.Fields(plainText), " "))
-	if collapsed == "" {
-		return excerpt
+func findEarliestTermBytePos(text string, lowerTerms []string) int {
+	if text == "" || len(lowerTerms) == 0 {
+		return -1
 	}
-	lower := strings.ToLower(collapsed)
-	matchIdx := -1
-	for _, term := range terms {
-		if idx := strings.Index(lower, term); idx >= 0 {
-			if matchIdx == -1 || idx < matchIdx {
-				matchIdx = idx
-			}
+	maxTermBytes := 0
+	for _, t := range lowerTerms {
+		if len(t) > maxTermBytes {
+			maxTermBytes = len(t)
 		}
 	}
+	if maxTermBytes == 0 {
+		return -1
+	}
+	// Scan in bounded UTF-8-aligned chunks so matches near the start of large notes never lowercase the full body.
+	const chunkTarget = 16 * 1024
+	overlap := maxTermBytes*4 + 8
+	var asciiBuf []byte
+
+	for start := 0; start < len(text); {
+		end := min(start+chunkTarget, len(text))
+		for end < len(text) && !utf8.RuneStart(text[end]) {
+			end++
+		}
+		chunk := text[start:end]
+		isASCII := true
+		for i := 0; i < len(chunk); i++ {
+			if chunk[i] >= utf8.RuneSelf {
+				isASCII = false
+				break
+			}
+		}
+
+		bestInChunk := -1
+		if isASCII {
+			if cap(asciiBuf) < len(chunk) {
+				asciiBuf = make([]byte, len(chunk))
+			} else {
+				asciiBuf = asciiBuf[:len(chunk)]
+			}
+			for i := 0; i < len(chunk); i++ {
+				c := chunk[i]
+				if c >= 'A' && c <= 'Z' {
+					c += 'a' - 'A'
+				}
+				asciiBuf[i] = c
+			}
+			lowerStr := string(asciiBuf)
+			for _, term := range lowerTerms {
+				if term == "" {
+					continue
+				}
+				if idx := strings.Index(lowerStr, term); idx >= 0 {
+					if bestInChunk == -1 || idx < bestInChunk {
+						bestInChunk = idx
+					}
+				}
+			}
+			if bestInChunk >= 0 {
+				return start + bestInChunk
+			}
+		} else {
+			lowerChunk := strings.ToLower(chunk)
+			lowerIdx := -1
+			for _, term := range lowerTerms {
+				if term == "" {
+					continue
+				}
+				if idx := strings.Index(lowerChunk, term); idx >= 0 {
+					if lowerIdx == -1 || idx < lowerIdx {
+						lowerIdx = idx
+					}
+				}
+			}
+			if lowerIdx >= 0 {
+				// Map lowerChunk byte offset back to raw chunk byte offset safely across multi-byte/case-expanding runes.
+				rawPos, lowPos := 0, 0
+				for rawPos < len(chunk) && lowPos < lowerIdx {
+					r, sz := utf8.DecodeRuneInString(chunk[rawPos:])
+					rawPos += sz
+					if r < utf8.RuneSelf {
+						lowPos++
+					} else {
+						lowPos += len(strings.ToLower(string(r)))
+					}
+				}
+				return start + rawPos
+			}
+		}
+
+		if end >= len(text) {
+			break
+		}
+		nextStart := end - overlap
+		if nextStart <= start {
+			nextStart = end
+		}
+		for nextStart < end && !utf8.RuneStart(text[nextStart]) {
+			nextStart++
+		}
+		start = nextStart
+	}
+	return -1
+}
+
+func hasNonSpaceBefore(s string, pos int) bool {
+	for pos > 0 {
+		r, sz := utf8.DecodeLastRuneInString(s[:pos])
+		pos -= sz
+		if !unicode.IsSpace(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasNonSpaceAfter(s string, pos int) bool {
+	for pos < len(s) {
+		r, sz := utf8.DecodeRuneInString(s[pos:])
+		pos += sz
+		if !unicode.IsSpace(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func buildSearchSnippet(plainText, excerpt string, terms []string) string {
+	matchIdx := findEarliestTermBytePos(plainText, terms)
 	if matchIdx < 0 {
 		return excerpt
 	}
-	runes := []rune(collapsed)
-	runePos := len([]rune(collapsed[:matchIdx]))
-	start := max(0, runePos-40)
-	end := min(len(runes), runePos+100)
-	snippet := string(runes[start:end])
-	if start > 0 {
-		snippet = "…" + snippet
+
+	const (
+		beforeRunesLimit = 40
+		afterRunesLimit  = 100
+	)
+
+	// Walk backward from matchIdx collecting up to 40 whitespace-collapsed runes (trimming leading document whitespace).
+	beforeRev := make([]rune, 0, beforeRunesLimit)
+	pendingSpace := false
+	hasMoreBefore := false
+	pos := matchIdx
+	for pos > 0 {
+		r, sz := utf8.DecodeLastRuneInString(plainText[:pos])
+		pos -= sz
+		if unicode.IsSpace(r) {
+			pendingSpace = true
+			continue
+		}
+		if pendingSpace {
+			beforeRev = append(beforeRev, ' ')
+			pendingSpace = false
+			if len(beforeRev) >= beforeRunesLimit {
+				hasMoreBefore = true
+				break
+			}
+		}
+		beforeRev = append(beforeRev, r)
+		if len(beforeRev) >= beforeRunesLimit {
+			hasMoreBefore = hasNonSpaceBefore(plainText, pos)
+			break
+		}
 	}
-	if end < len(runes) {
-		snippet += "…"
+
+	// Walk forward from matchIdx collecting up to 100 whitespace-collapsed runes (trimming trailing document whitespace).
+	after := make([]rune, 0, afterRunesLimit)
+	pendingSpace = false
+	hasMoreAfter := false
+	pos = matchIdx
+	for pos < len(plainText) {
+		r, sz := utf8.DecodeRuneInString(plainText[pos:])
+		pos += sz
+		if unicode.IsSpace(r) {
+			if len(after) > 0 {
+				pendingSpace = true
+			}
+			continue
+		}
+		if pendingSpace {
+			after = append(after, ' ')
+			pendingSpace = false
+			if len(after) >= afterRunesLimit {
+				hasMoreAfter = true
+				break
+			}
+		}
+		after = append(after, r)
+		if len(after) >= afterRunesLimit {
+			hasMoreAfter = hasNonSpaceAfter(plainText, pos)
+			break
+		}
 	}
-	return snippet
+
+	if len(beforeRev) == 0 && len(after) == 0 {
+		return excerpt
+	}
+
+	var sb strings.Builder
+	sb.Grow((len(beforeRev)+len(after))*3 + 6)
+	if hasMoreBefore {
+		sb.WriteString("…")
+	}
+	for i := len(beforeRev) - 1; i >= 0; i-- {
+		sb.WriteRune(beforeRev[i])
+	}
+	for _, r := range after {
+		sb.WriteRune(r)
+	}
+	if hasMoreAfter {
+		sb.WriteString("…")
+	}
+	return sb.String()
 }
 
 // GetNote fetches one full NoteDetail by exact UUID or unique short prefix.
 func (s *Service) GetNote(ctx context.Context, idOrPrefix string) (*NoteDetail, error) {
+	return s.getNoteOpts(ctx, idOrPrefix, false)
+}
+
+// GetNoteSkipMarkdown loads a note without rendering GFM Markdown or extracting BlobHashes
+// (used by desktop editor paths that consume ContentJSON directly).
+func (s *Service) GetNoteSkipMarkdown(ctx context.Context, idOrPrefix string) (*NoteDetail, error) {
+	return s.getNoteOpts(ctx, idOrPrefix, true)
+}
+
+func (s *Service) getNoteOpts(ctx context.Context, idOrPrefix string, skipMarkdown bool) (*NoteDetail, error) {
+	trimmed := strings.TrimSpace(idOrPrefix)
+	if trimmed != "" {
+		if loader, ok := s.store.(singleNoteContextLoader); ok {
+			snc, err := loader.LoadSingleNoteContext(ctx, trimmed)
+			if err != nil {
+				return nil, err
+			}
+			if snc != nil && !bytes.Contains(snc.Note.ContentJSON, []byte(`"noteLink"`)) {
+				notes := make([]model.Note, 0, 1+len(snc.LinkedNotes))
+				notes = append(notes, snc.Note)
+				notes = append(notes, snc.LinkedNotes...)
+				ws := buildWorkspaceSnapshot(snc.Databases, snc.Folders, snc.PropertyDefs, nil, notes, snc.PropVals, nil)
+				detail := ws.buildNoteDetailOpts(snc.Note, nil, skipMarkdown, skipMarkdown)
+				detail.ShortID = snc.ShortID
+				if len(snc.Backlinks) > 0 || len(snc.Outlinks) > 0 {
+					linksRes := buildNoteLinksResultWithKnownLinks(ws, snc.Note, VisibilityAll, snc.Backlinks, snc.Outlinks)
+					detail.Backlinks = linksRes.Backlinks
+					detail.Outlinks = linksRes.Outlinks
+				}
+				return detail, nil
+			}
+		}
+	}
 	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
@@ -1463,7 +2506,14 @@ func (s *Service) GetNote(ctx context.Context, idOrPrefix string) (*NoteDetail, 
 	if fullNote == nil {
 		return nil, fmt.Errorf("%w: note %q", ErrNotFound, idOrPrefix)
 	}
-	return s.buildNoteDetailWithLinks(ctx, ws, *fullNote)
+	detail := ws.buildNoteDetailOpts(*fullNote, nil, skipMarkdown, skipMarkdown)
+	linksRes, err := s.buildNoteLinksResult(ctx, ws, *fullNote)
+	if err != nil {
+		return nil, err
+	}
+	detail.Backlinks = linksRes.Backlinks
+	detail.Outlinks = linksRes.Outlinks
+	return detail, nil
 }
 
 // ListFolders returns active folders (or all folders when includeDeleted is true).
@@ -1801,13 +2851,19 @@ func (s *Service) RenameTag(ctx context.Context, oldTag, newTag string) (*Rename
 // CreateNote creates a new note with native Tiptap JSON content, explicit tag assignment,
 // mutual-exclusion placement validation, and SSE broadcast.
 func (s *Service) CreateNote(ctx context.Context, in CreateNoteInput) (*NoteDetail, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
+	return s.createNoteWithWS(ctx, ws, in, true, false)
+}
 
-	var folderID *string
-	var databaseID *string
+func (s *Service) createNoteWithWS(ctx context.Context, ws *workspaceSnapshot, in CreateNoteInput, resolvePending bool, skipMarkdown bool) (*NoteDetail, error) {
+	var (
+		folderID   *string
+		databaseID *string
+		err        error
+	)
 
 	if in.FolderID != nil && strings.TrimSpace(*in.FolderID) != "" {
 		f, err := ws.resolveFolderRef(*in.FolderID, false)
@@ -1861,35 +2917,37 @@ func (s *Service) CreateNote(ctx context.Context, in CreateNoteInput) (*NoteDeta
 	}
 	docJSON = resolvedDoc
 
-	plainText, excerpt, coverBlobHash, _ := tiptap.ExtractProjection(docJSON)
+	plainText, excerpt, coverBlobHash, blobHashes := tiptap.ExtractProjection(docJSON)
+	hasBlobs := true
 	mergedTags := MergeTagLists(in.Tags)
 
+	var hiddenAt *int64
+	if bool(in.Hidden) {
+		ts := nowMs
+		hiddenAt = &ts
+	}
+	note := model.Note{
+		ID:            noteID,
+		FolderID:      folderID,
+		DatabaseID:    databaseID,
+		Title:         strings.TrimSpace(in.Title),
+		ContentJSON:   json.RawMessage(docJSON),
+		PlainText:     plainText,
+		Excerpt:       excerpt,
+		CoverBlobHash: coverBlobHash,
+		Pinned:        in.Pinned,
+		CreatedAt:     nowMs,
+		UpdatedAt:     nowMs,
+		HiddenAt:      hiddenAt,
+		DeletedAt:     nil,
+	}
+	ensureDefaultDB := databaseID != nil && *databaseID == model.SysDefaultDatabaseID
+
 	err = s.store.WithTx(ctx, func(tx db.Tx) error {
-		if databaseID != nil && *databaseID == model.SysDefaultDatabaseID {
+		if ensureDefaultDB {
 			if err := ensureDefaultDatabaseTx(ctx, tx, nowMs, EnableDatabaseInput{}); err != nil {
 				return err
 			}
-		}
-
-		var hiddenAt *int64
-		if bool(in.Hidden) {
-			ts := nowMs
-			hiddenAt = &ts
-		}
-		note := model.Note{
-			ID:            noteID,
-			FolderID:      folderID,
-			DatabaseID:    databaseID,
-			Title:         strings.TrimSpace(in.Title),
-			ContentJSON:   json.RawMessage(docJSON),
-			PlainText:     plainText,
-			Excerpt:       excerpt,
-			CoverBlobHash: coverBlobHash,
-			Pinned:        in.Pinned,
-			CreatedAt:     nowMs,
-			UpdatedAt:     nowMs,
-			HiddenAt:      hiddenAt,
-			DeletedAt:     nil,
 		}
 		if err := tx.UpsertNote(ctx, note); err != nil {
 			return err
@@ -1915,12 +2973,13 @@ func (s *Service) CreateNote(ctx context.Context, in CreateNoteInput) (*NoteDeta
 		return nil, err
 	}
 
-	if strings.TrimSpace(in.Title) != "" || strings.TrimSpace(plainText) != "" {
-		_, _ = s.ResolvePendingLinksForNote(ctx, noteID)
+	resolvedCount := 0
+	if resolvePending && (strings.TrimSpace(in.Title) != "" || strings.TrimSpace(plainText) != "") {
+		resolvedCount, _ = s.ResolvePendingLinksForNote(ctx, noteID)
 	}
 
 	s.publish("note", noteID, "upsert")
-	return s.GetNote(ctx, noteID)
+	return s.finalizeNoteDetailInWS(ctx, ws, note, noteLinks, blobHashes, hasBlobs, resolvedCount > 0, len(mergedTags) > 0, len(mergedTags) > 0 || len(in.Properties) > 0, ensureDefaultDB, skipMarkdown)
 }
 
 // UpdateNote patches note fields (title, content_json, projections, pinned, placement, tags, properties).
@@ -1929,6 +2988,10 @@ func (s *Service) UpdateNote(ctx context.Context, idOrPrefix string, in UpdateNo
 	if err != nil {
 		return nil, err
 	}
+	return s.updateNoteWithWS(ctx, ws, idOrPrefix, in, true)
+}
+
+func (s *Service) updateNoteWithWS(ctx context.Context, ws *workspaceSnapshot, idOrPrefix string, in UpdateNoteInput, resolvePending bool) (*NoteDetail, error) {
 	existingMeta, err := ws.resolveNoteRef(idOrPrefix)
 	if err != nil {
 		return nil, err
@@ -1943,6 +3006,10 @@ func (s *Service) UpdateNote(ctx context.Context, idOrPrefix string, in UpdateNo
 
 	updated := *existing
 	nowMs := s.nowMs()
+	var (
+		blobHashes []string
+		hasBlobs   bool
+	)
 
 	if in.Title != nil {
 		updated.Title = strings.TrimSpace(*in.Title)
@@ -1966,17 +3033,21 @@ func (s *Service) UpdateNote(ctx context.Context, idOrPrefix string, in UpdateNo
 			return nil, &BadRequestError{Message: err.Error()}
 		}
 		updated.ContentJSON = json.RawMessage(norm)
-		plainText, excerpt, coverHash, _ := tiptap.ExtractProjection(norm)
+		plainText, excerpt, coverHash, blobs := tiptap.ExtractProjection(norm)
 		updated.PlainText = plainText
 		updated.Excerpt = excerpt
 		updated.CoverBlobHash = coverHash
+		blobHashes = blobs
+		hasBlobs = true
 	} else if in.Content != nil {
 		docJSON := tiptap.MarkdownToDocBytes(*in.Content)
 		updated.ContentJSON = json.RawMessage(docJSON)
-		plainText, excerpt, coverHash, _ := tiptap.ExtractProjection(docJSON)
+		plainText, excerpt, coverHash, blobs := tiptap.ExtractProjection(docJSON)
 		updated.PlainText = plainText
 		updated.Excerpt = excerpt
 		updated.CoverBlobHash = coverHash
+		blobHashes = blobs
+		hasBlobs = true
 	}
 	if in.PlainText != nil {
 		updated.PlainText = *in.PlainText
@@ -2068,7 +3139,7 @@ func (s *Service) UpdateNote(ctx context.Context, idOrPrefix string, in UpdateNo
 	if docChanged {
 		updated.ContentJSON = json.RawMessage(resolvedDoc)
 		if in.ContentJSON != nil || in.Content != nil {
-			plainText, excerpt, coverHash, _ := tiptap.ExtractProjection(resolvedDoc)
+			plainText, excerpt, coverHash, blobs := tiptap.ExtractProjection(resolvedDoc)
 			if in.PlainText == nil {
 				updated.PlainText = plainText
 			}
@@ -2078,10 +3149,16 @@ func (s *Service) UpdateNote(ctx context.Context, idOrPrefix string, in UpdateNo
 			if in.CoverBlobHash == nil {
 				updated.CoverBlobHash = coverHash
 			}
+			blobHashes = blobs
+			hasBlobs = true
+		} else {
+			hasBlobs = false
 		}
 	}
 
 	contentChanged := in.ContentJSON != nil || in.Content != nil
+	tagsMutated := in.Tags != nil || len(in.AddTags) > 0 || len(in.RemoveTags) > 0
+	propsMutated := tagsMutated || len(in.Properties) > 0
 	var commentRec commentReconcileResult
 	err = s.store.WithTx(ctx, func(tx db.Tx) error {
 		if ensureDefaultDB {
@@ -2131,18 +3208,101 @@ func (s *Service) UpdateNote(ctx context.Context, idOrPrefix string, in UpdateNo
 		return nil, err
 	}
 
-	if updated.DeletedAt == nil && (existing.DeletedAt != nil ||
+	resolvedCount := 0
+	if resolvePending && updated.DeletedAt == nil && (existing.DeletedAt != nil ||
 		effectiveNoteTitle(*existing) != effectiveNoteTitle(updated) ||
 		!ptrEqual(existing.FolderID, updated.FolderID) ||
 		!ptrEqual(existing.DatabaseID, updated.DatabaseID)) {
-		_, _ = s.ResolvePendingLinksForNote(ctx, updated.ID)
+		resolvedCount, _ = s.ResolvePendingLinksForNote(ctx, updated.ID)
 	}
 
 	s.publish("note", updated.ID, "upsert")
 	if commentRec.changed() {
 		s.publish("comment", updated.ID, commentRec.eventAction())
 	}
-	return s.GetNote(ctx, updated.ID)
+	detail, err := s.finalizeNoteDetailInWS(ctx, ws, updated, noteLinks, blobHashes, hasBlobs, resolvedCount > 0, tagsMutated, propsMutated, ensureDefaultDB, in.SkipMarkdown)
+	if err != nil {
+		return nil, err
+	}
+	detail.CommentsChanged = commentRec.changed()
+	return detail, nil
+}
+
+func (s *Service) finalizeNoteDetailInWS(
+	ctx context.Context,
+	ws *workspaceSnapshot,
+	note model.Note,
+	knownOutlinks []model.NoteLink,
+	blobHashes []string,
+	hasBlobs bool,
+	linksResolved bool,
+	tagsMutated bool,
+	propsMutated bool,
+	ensureDefaultDB bool,
+	skipMarkdown bool,
+) (*NoteDetail, error) {
+	if linksResolved {
+		fresh, err := s.store.GetNote(ctx, note.ID)
+		if err != nil {
+			return nil, err
+		}
+		if fresh == nil {
+			return nil, fmt.Errorf("%w: note %q", ErrNotFound, note.ID)
+		}
+		note = *fresh
+		hasBlobs = false
+	}
+	if ensureDefaultDB {
+		if dbRec, err := s.store.GetDatabase(ctx, model.SysDefaultDatabaseID); err == nil && dbRec != nil {
+			ws.dbByID[dbRec.ID] = *dbRec
+			replaced := false
+			for i := range ws.databases {
+				if ws.databases[i].ID == dbRec.ID {
+					ws.databases[i] = *dbRec
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				ws.databases = append(ws.databases, *dbRec)
+			}
+			ws.computeEffectiveHidden()
+		}
+	}
+	if tagsMutated {
+		if def, err := s.store.GetPropertyDef(ctx, model.SysPropTagsID); err == nil && def != nil {
+			ws.propDefByID[def.ID] = *def
+			ws.reloadTagOptionsFromDef()
+		}
+	}
+	if propsMutated {
+		pvs, err := s.store.ListNotePropertyValuesByNote(ctx, note.ID)
+		if err != nil {
+			return nil, err
+		}
+		ws.setNotePropValsInMemory(note.ID, pvs)
+	}
+	metaCopy := note
+	metaCopy.ContentJSON = nil
+	metaCopy.PlainText = ""
+	ws.upsertNoteInMemory(metaCopy)
+
+	detail := ws.buildNoteDetailOpts(note, blobHashes, hasBlobs, skipMarkdown)
+	var (
+		linksRes *NoteBacklinksResult
+		err      error
+	)
+	if !linksResolved {
+		linksRes, err = s.buildNoteLinksResultWithKnownOutlinks(ctx, ws, note, VisibilityAll, knownOutlinks)
+	} else {
+		linksRes, err = s.buildNoteLinksResult(ctx, ws, note)
+	}
+	if err != nil {
+		return nil, err
+	}
+	detail.Backlinks = linksRes.Backlinks
+	detail.Outlinks = linksRes.Outlinks
+	return detail, nil
 }
 
 // AppendNote losslessly appends Markdown/plain-text blocks to an existing note's Tiptap JSON,
@@ -2151,11 +3311,7 @@ func (s *Service) AppendNote(ctx context.Context, idOrPrefix, content string) (*
 	if strings.TrimSpace(content) == "" {
 		return nil, &BadRequestError{Message: "append content cannot be empty"}
 	}
-	ws, err := s.loadWorkspace(ctx)
-	if err != nil {
-		return nil, err
-	}
-	existing, err := ws.resolveNoteRef(idOrPrefix)
+	ws, existing, err := s.loadMetadataAndFullNote(ctx, idOrPrefix)
 	if err != nil {
 		return nil, err
 	}
@@ -2171,7 +3327,7 @@ func (s *Service) AppendNote(ctx context.Context, idOrPrefix, content string) (*
 	}
 	newDoc = resolvedDoc
 
-	plainText, excerpt, coverHash, _ := tiptap.ExtractProjection(newDoc)
+	plainText, excerpt, coverHash, blobHashes := tiptap.ExtractProjection(newDoc)
 
 	updated := *existing
 	updated.ContentJSON = json.RawMessage(newDoc)
@@ -2197,21 +3353,18 @@ func (s *Service) AppendNote(ctx context.Context, idOrPrefix, content string) (*
 		return nil, err
 	}
 
+	resolvedCount := 0
 	if existing.DeletedAt != nil || effectiveNoteTitle(*existing) != effectiveNoteTitle(updated) {
-		_, _ = s.ResolvePendingLinksForNote(ctx, updated.ID)
+		resolvedCount, _ = s.ResolvePendingLinksForNote(ctx, updated.ID)
 	}
 
 	s.publish("note", updated.ID, "upsert")
-	return s.GetNote(ctx, updated.ID)
+	return s.finalizeNoteDetailInWS(ctx, ws, updated, noteLinks, blobHashes, true, resolvedCount > 0, false, false, false, false)
 }
 
 // DeleteNote soft-deletes a note into Trash, or permanently deletes it when permanent is true.
 func (s *Service) DeleteNote(ctx context.Context, idOrPrefix string, permanent bool) (*NoteDetail, error) {
-	ws, err := s.loadWorkspace(ctx)
-	if err != nil {
-		return nil, err
-	}
-	existing, err := ws.resolveNoteRef(idOrPrefix)
+	ws, existing, err := s.loadMetadataAndFullNote(ctx, idOrPrefix)
 	if err != nil {
 		return nil, err
 	}
@@ -2252,16 +3405,16 @@ func (s *Service) DeleteNote(ctx context.Context, idOrPrefix string, permanent b
 	}
 
 	s.publish("note", updated.ID, "delete")
-	return s.GetNote(ctx, updated.ID)
+	metaCopy := updated
+	metaCopy.ContentJSON = nil
+	metaCopy.PlainText = ""
+	ws.upsertNoteInMemory(metaCopy)
+	return s.buildNoteDetailWithLinks(ctx, ws, updated)
 }
 
 // RestoreNote restores a soft-deleted note from Trash. If its folder is missing/deleted, it falls back to root.
 func (s *Service) RestoreNote(ctx context.Context, idOrPrefix string) (*NoteDetail, error) {
-	ws, err := s.loadWorkspace(ctx)
-	if err != nil {
-		return nil, err
-	}
-	existing, err := ws.resolveNoteRef(idOrPrefix)
+	ws, existing, err := s.loadMetadataAndFullNote(ctx, idOrPrefix)
 	if err != nil {
 		return nil, err
 	}
@@ -2292,12 +3445,13 @@ func (s *Service) RestoreNote(ctx context.Context, idOrPrefix string) (*NoteDeta
 		return nil, err
 	}
 
+	resolvedCount := 0
 	if effectiveNoteTitle(updated) != "" {
-		_, _ = s.ResolvePendingLinksForNote(ctx, updated.ID)
+		resolvedCount, _ = s.ResolvePendingLinksForNote(ctx, updated.ID)
 	}
 
 	s.publish("note", updated.ID, "upsert")
-	return s.GetNote(ctx, updated.ID)
+	return s.finalizeNoteDetailInWS(ctx, ws, updated, noteLinks, nil, false, resolvedCount > 0, false, false, false, false)
 }
 
 // --- Write Operations: Folders ---
@@ -2309,7 +3463,7 @@ func (s *Service) CreateFolder(ctx context.Context, in CreateFolderInput) (*Fold
 		return nil, &BadRequestError{Message: "folder name is required"}
 	}
 
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2430,7 +3584,7 @@ func (s *Service) CreateFolder(ctx context.Context, in CreateFolderInput) (*Fold
 
 // UpdateFolder updates folder name, icon, parent_id (with strict cycle prevention), and sort_order.
 func (s *Service) UpdateFolder(ctx context.Context, idOrRef string, in UpdateFolderInput) (*FolderInfo, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2539,7 +3693,7 @@ func wouldCreateFolderCycle(folders map[string]model.Folder, folderID, candidate
 // DeleteFolder performs a non-cascading soft delete (or permanent delete):
 // active child folders and active notes are safely reparented to the folder's parent (or root).
 func (s *Service) DeleteFolder(ctx context.Context, ref string, permanent bool) (*FolderInfo, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2599,7 +3753,7 @@ func (s *Service) DeleteFolder(ctx context.Context, ref string, permanent bool) 
 
 // RestoreFolder restores a soft-deleted folder (falling back to root if its parent was deleted).
 func (s *Service) RestoreFolder(ctx context.Context, idOrRef string) (*FolderInfo, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2626,7 +3780,7 @@ func (s *Service) RestoreFolder(ctx context.Context, idOrRef string) (*FolderInf
 }
 
 func (s *Service) getFolderInfo(ctx context.Context, id string) (*FolderInfo, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2913,11 +4067,7 @@ func (s *Service) DeleteDatabaseByID(ctx context.Context, id string, permanent b
 // DuplicateNote creates a complete copy of a note (including DatabaseID/FolderID, ContentJSON,
 // and all active custom property values).
 func (s *Service) DuplicateNote(ctx context.Context, idOrPrefix string) (*NoteDetail, error) {
-	ws, err := s.loadWorkspace(ctx)
-	if err != nil {
-		return nil, err
-	}
-	src, err := ws.resolveNoteRef(idOrPrefix)
+	ws, src, err := s.loadMetadataAndFullNote(ctx, idOrPrefix)
 	if err != nil {
 		return nil, err
 	}
@@ -3306,11 +4456,7 @@ func (s *Service) DeleteProperty(ctx context.Context, id string, permanent bool)
 // SetNotePropertyValue upserts one (note_id, property_id) value.
 // Accepts either {value_type?, value_json: "<json-string>"} or {value_type?, value: <json>}.
 func (s *Service) SetNotePropertyValue(ctx context.Context, noteIDOrPrefix, propID string, in SetPropertyValueInput) (*model.NotePropertyValue, error) {
-	ws, err := s.loadWorkspace(ctx)
-	if err != nil {
-		return nil, err
-	}
-	note, err := ws.resolveNoteRef(noteIDOrPrefix)
+	noteID, err := s.resolveNoteIDFast(ctx, noteIDOrPrefix)
 	if err != nil {
 		return nil, err
 	}
@@ -3375,7 +4521,7 @@ func (s *Service) SetNotePropertyValue(ctx context.Context, noteIDOrPrefix, prop
 		}
 
 		saved = model.NotePropertyValue{
-			NoteID:     note.ID,
+			NoteID:     noteID,
 			PropertyID: propID,
 			ValueType:  valueType,
 			ValueJSON:  valueJSON,
@@ -3387,27 +4533,23 @@ func (s *Service) SetNotePropertyValue(ctx context.Context, noteIDOrPrefix, prop
 	if err != nil {
 		return nil, err
 	}
-	s.publish("property_value", note.ID+":"+propID, "upsert")
+	s.publish("property_value", noteID+":"+propID, "upsert")
 	return &saved, nil
 }
 
 func (s *Service) DeleteNotePropertyValue(ctx context.Context, noteIDOrPrefix, propID string) (string, error) {
-	ws, err := s.loadWorkspace(ctx)
-	if err != nil {
-		return "", err
-	}
-	note, err := ws.resolveNoteRef(noteIDOrPrefix)
+	noteID, err := s.resolveNoteIDFast(ctx, noteIDOrPrefix)
 	if err != nil {
 		return "", err
 	}
 	err = s.store.WithTx(ctx, func(tx db.Tx) error {
-		return tx.DeleteNotePropertyValueRow(ctx, note.ID, propID)
+		return tx.DeleteNotePropertyValueRow(ctx, noteID, propID)
 	})
 	if err != nil {
 		return "", err
 	}
-	s.publish("property_value", note.ID+":"+propID, "delete")
-	return note.ID, nil
+	s.publish("property_value", noteID+":"+propID, "delete")
+	return noteID, nil
 }
 
 // --- Write Operations: Views ---

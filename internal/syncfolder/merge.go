@@ -726,6 +726,30 @@ func breakFolderCyclesTx(ctx context.Context, tx db.Tx, syncTx db.TxSyncOps, now
 	return nil
 }
 
+// extractCommentMessages flattens messages already loaded onto threads by ListCommentThreads,
+// clears each thread's embedded Messages slice (messages sync as independent entities), and
+// returns them sorted in canonical (created_at ASC, id ASC) order without re-querying SQLite.
+func extractCommentMessages(threads []model.CommentThread) []model.CommentMessage {
+	total := 0
+	for i := range threads {
+		total += len(threads[i].Messages)
+	}
+	messages := make([]model.CommentMessage, 0, total)
+	for i := range threads {
+		if len(threads[i].Messages) > 0 {
+			messages = append(messages, threads[i].Messages...)
+			threads[i].Messages = nil
+		}
+	}
+	sort.Slice(messages, func(i, j int) bool {
+		if messages[i].CreatedAt != messages[j].CreatedAt {
+			return messages[i].CreatedAt < messages[j].CreatedAt
+		}
+		return messages[i].ID < messages[j].ID
+	})
+	return messages
+}
+
 // buildSnapshotDoc reads the full canonical state of local SQLite into a SnapshotDoc for compaction.
 func buildSnapshotDoc(ctx context.Context, store *db.SQLStore, vaultID, deviceID string) (*SnapshotDoc, error) {
 	folders, err := store.ListFolders(ctx)
@@ -768,10 +792,7 @@ func buildSnapshotDoc(ctx context.Context, store *db.SQLStore, vaultID, deviceID
 	if err != nil {
 		return nil, err
 	}
-	messages, err := store.ListCommentMessages(ctx, true)
-	if err != nil {
-		return nil, err
-	}
+	messages := extractCommentMessages(threads)
 	heads, err := store.ListAllSyncEntityHeads(ctx)
 	if err != nil {
 		return nil, err

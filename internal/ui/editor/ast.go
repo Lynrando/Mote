@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode"
@@ -76,6 +77,35 @@ func (in InlineNode) Clone() InlineNode {
 	return out
 }
 
+func attrValuesEqual(a, b any) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	switch va := a.(type) {
+	case string:
+		if vb, ok := b.(string); ok {
+			return va == vb
+		}
+	case bool:
+		if vb, ok := b.(bool); ok {
+			return va == vb
+		}
+	case float64:
+		if vb, ok := b.(float64); ok {
+			return va == vb
+		}
+	case int:
+		if vb, ok := b.(int); ok {
+			return va == vb
+		}
+	case int64:
+		if vb, ok := b.(int64); ok {
+			return va == vb
+		}
+	}
+	return fmt.Sprint(a) == fmt.Sprint(b)
+}
+
 func attrMapsEqual(a, b map[string]any) bool {
 	if len(a) != len(b) {
 		return false
@@ -85,7 +115,7 @@ func attrMapsEqual(a, b map[string]any) bool {
 		if !ok {
 			return false
 		}
-		if fmt.Sprint(va) != fmt.Sprint(vb) {
+		if !attrValuesEqual(va, vb) {
 			return false
 		}
 	}
@@ -128,8 +158,16 @@ type BlockNode struct {
 
 // DocumentAST is the root native AST corresponding to a Tiptap {"type":"doc",...} JSON document.
 type DocumentAST struct {
-	Attrs  map[string]any
-	Blocks []*BlockNode
+	Attrs   map[string]any
+	Blocks  []*BlockNode
+	idIndex map[string]BlockLocation
+}
+
+// InvalidateIndex drops the lazy block-ID lookup map so the next FindBlock rebuilds it.
+func (d *DocumentAST) InvalidateIndex() {
+	if d != nil {
+		d.idIndex = nil
+	}
 }
 
 // Clone returns an immutable deep copy of the document AST (preserving stable BlockNode IDs).
@@ -443,12 +481,34 @@ func NewCollectionBlock(databaseID, title string) *BlockNode {
 
 // --- Lossless JSON Decode & Encode ---
 
+type pmDocMark struct {
+	Type  string         `json:"type"`
+	Attrs map[string]any `json:"attrs,omitempty"`
+}
+
+type pmDocNode struct {
+	Type    string         `json:"type"`
+	Attrs   map[string]any `json:"attrs,omitempty"`
+	Text    string         `json:"text,omitempty"`
+	Marks   []pmDocMark    `json:"marks,omitempty"`
+	Content []pmDocNode    `json:"content,omitempty"`
+}
+
 type rawPMNode struct {
 	Type    string            `json:"type"`
 	Attrs   map[string]any    `json:"attrs,omitempty"`
 	Text    string            `json:"text,omitempty"`
 	Marks   []json.RawMessage `json:"marks,omitempty"`
 	Content []json.RawMessage `json:"content,omitempty"`
+}
+
+func isKnownMarkType(t string) bool {
+	switch t {
+	case "bold", "italic", "strike", "underline", "code", "link", "textStyle", "highlight", "comment":
+		return true
+	default:
+		return false
+	}
 }
 
 func isKnownBlockType(t string) bool {
@@ -497,6 +557,115 @@ func DecodeDocument(raw json.RawMessage) *DocumentAST {
 			trimmed = bytes.TrimSpace([]byte(unwrapped))
 		}
 	}
+	var root pmDocNode
+	if err := json.Unmarshal(trimmed, &root); err != nil {
+		return decodeDocumentLosslessRaw(trimmed)
+	}
+	if root.Type != "doc" {
+		return NewEmptyDocumentAST()
+	}
+	doc := &DocumentAST{
+		Attrs:  root.Attrs,
+		Blocks: make([]*BlockNode, 0, len(root.Content)),
+	}
+	for i := range root.Content {
+		blk, needRaw := convertPMBlockNode(&root.Content[i])
+		if needRaw {
+			return decodeDocumentLosslessRaw(trimmed)
+		}
+		if blk != nil {
+			doc.Blocks = append(doc.Blocks, blk)
+		}
+	}
+	if len(doc.Blocks) == 0 {
+		doc.Blocks = []*BlockNode{NewParagraphBlock("")}
+	}
+	return doc
+}
+
+func convertPMBlockNode(n *pmDocNode) (*BlockNode, bool) {
+	if !isKnownBlockType(n.Type) {
+		// Fall back to lossless raw decode to preserve verbatim RawJSON (extra top-level
+		// fields, explicit empty attrs/content, nested nulls, >53-bit ints, and null vs {}).
+		return nil, true
+	}
+	blkID := ""
+	if n.Attrs != nil {
+		if s, ok := n.Attrs["id"].(string); ok {
+			if trimmedID := strings.TrimSpace(s); trimmedID != "" {
+				blkID = trimmedID
+			}
+		}
+	}
+	if blkID == "" {
+		blkID = nextBlockID()
+	}
+	blk := &BlockNode{
+		ID:    blkID,
+		Type:  n.Type,
+		Attrs: n.Attrs,
+	}
+	if isInlineBearingBlock(n.Type) {
+		if len(n.Content) > 0 {
+			blk.Inlines = make([]InlineNode, len(n.Content))
+			for i := range n.Content {
+				in, needRaw := convertPMInlineNode(&n.Content[i])
+				if needRaw {
+					return nil, true
+				}
+				blk.Inlines[i] = in
+			}
+		}
+		return blk, false
+	}
+	if len(n.Content) > 0 {
+		blk.Children = make([]*BlockNode, 0, len(n.Content))
+		for i := range n.Content {
+			child, needRaw := convertPMBlockNode(&n.Content[i])
+			if needRaw {
+				return nil, true
+			}
+			if child != nil {
+				blk.Children = append(blk.Children, child)
+			}
+		}
+	}
+	switch blk.Type {
+	case "toggleHeading", "toggleBlock":
+		ensureToggleChildren(blk)
+	case "column":
+		if len(blk.Children) == 0 {
+			blk.Children = []*BlockNode{NewParagraphBlock("")}
+		}
+	}
+	return blk, false
+}
+
+func convertPMInlineNode(n *pmDocNode) (InlineNode, bool) {
+	if !isKnownInlineType(n.Type) {
+		// Fall back to lossless raw decode so unknown/missing-type inline nodes preserve verbatim RawJSON.
+		return InlineNode{}, true
+	}
+	in := InlineNode{
+		Type:  n.Type,
+		Text:  n.Text,
+		Attrs: n.Attrs,
+	}
+	if len(n.Marks) > 0 {
+		in.Marks = make([]Mark, len(n.Marks))
+		for i := range n.Marks {
+			pm := &n.Marks[i]
+			if !isKnownMarkType(pm.Type) {
+				// Fall back to lossless raw decode so unknown/missing-type marks preserve verbatim RawJSON.
+				return InlineNode{}, true
+			}
+			in.Marks[i] = Mark{Type: pm.Type, Attrs: pm.Attrs}
+		}
+	}
+	return in, false
+}
+
+func decodeDocumentLosslessRaw(trimmed []byte) *DocumentAST {
 	var root rawPMNode
 	if err := json.Unmarshal(trimmed, &root); err != nil || root.Type != "doc" {
 		return NewEmptyDocumentAST()
@@ -861,6 +1030,40 @@ func normalizeValidSHA256(s string) string {
 	return strings.ToLower(s)
 }
 
+type htmlProjectionEntry struct {
+	plain  string
+	hashes []string
+}
+
+const maxHTMLProjectionCacheEntries = 256
+
+var (
+	htmlProjectionCacheMu sync.RWMutex
+	htmlProjectionCache   = make(map[string]htmlProjectionEntry)
+)
+
+func cachedHTMLProjection(raw string) (string, []string) {
+	if raw == "" {
+		return "", nil
+	}
+	htmlProjectionCacheMu.RLock()
+	if ent, ok := htmlProjectionCache[raw]; ok {
+		htmlProjectionCacheMu.RUnlock()
+		return ent.plain, ent.hashes
+	}
+	htmlProjectionCacheMu.RUnlock()
+
+	plain := tiptap.ExtractHTMLPlainText(raw)
+	hashes := tiptap.ExtractHTMLAssetHashes(raw)
+	htmlProjectionCacheMu.Lock()
+	if len(htmlProjectionCache) >= maxHTMLProjectionCacheEntries {
+		clear(htmlProjectionCache)
+	}
+	htmlProjectionCache[raw] = htmlProjectionEntry{plain: plain, hashes: hashes}
+	htmlProjectionCacheMu.Unlock()
+	return plain, hashes
+}
+
 func astHasUnknownBlock(blocks []*BlockNode) bool {
 	for _, b := range blocks {
 		if b == nil {
@@ -925,14 +1128,15 @@ func collectASTProjection(b *BlockNode, lines *[]string, cover *string, seen map
 		return
 	case "htmlBlock":
 		if raw := b.AttrString("html"); raw != "" {
-			for _, sha := range tiptap.ExtractHTMLAssetHashes(raw) {
+			plain, hashes := cachedHTMLProjection(raw)
+			for _, sha := range hashes {
 				if _, ok := seen[sha]; !ok {
 					seen[sha] = struct{}{}
 					*blobs = append(*blobs, sha)
 				}
 			}
-			if t := tiptap.ExtractHTMLPlainText(raw); t != "" {
-				*lines = append(*lines, t)
+			if plain != "" {
+				*lines = append(*lines, plain)
 			}
 		}
 		return
@@ -1227,7 +1431,8 @@ func (b *BlockNode) PlainText() string {
 	case "blockMath":
 		return b.AttrString("latex")
 	case "htmlBlock":
-		return tiptap.ExtractHTMLPlainText(b.AttrString("html"))
+		plain, _ := cachedHTMLProjection(b.AttrString("html"))
+		return plain
 	case "moteImage":
 		return b.AttrString("caption")
 	case "moteAttachment":
@@ -1248,6 +1453,29 @@ func (b *BlockNode) PlainText() string {
 
 // InlinesPlainText flattens a slice of InlineNodes into plain text.
 func InlinesPlainText(inlines []InlineNode) string {
+	switch len(inlines) {
+	case 0:
+		return ""
+	case 1:
+		in := inlines[0]
+		switch in.Type {
+		case "text":
+			return in.Text
+		case "hardBreak":
+			return "\n"
+		case "inlineMath":
+			s, _ := in.Attrs["latex"].(string)
+			return s
+		case "noteLink":
+			if s, _ := in.Attrs["label"].(string); s != "" {
+				return s
+			}
+			s, _ := in.Attrs["rawTarget"].(string)
+			return s
+		default:
+			return ""
+		}
+	}
 	var sb strings.Builder
 	for _, in := range inlines {
 		switch in.Type {
@@ -1281,12 +1509,103 @@ type BlockLocation struct {
 	Ancestors []*BlockNode
 }
 
-// FindBlock locates a block by ID anywhere in the document tree.
+// FindBlock locates a block by ID anywhere in the document tree in amortized O(1) time.
+// Cached locations verify pointer and slice integrity so direct AST mutations never return stale results.
 func (d *DocumentAST) FindBlock(id string) (*BlockLocation, bool) {
 	if d == nil || id == "" {
 		return nil, false
 	}
-	return findBlockInSlice(nil, &d.Blocks, id, nil)
+	if d.idIndex == nil {
+		d.rebuildIndex()
+	}
+	if loc, ok := d.idIndex[id]; ok {
+		if d.isValidCachedLocation(id, loc) {
+			cp := loc
+			return &cp, true
+		}
+		d.rebuildIndex()
+		if loc2, ok2 := d.idIndex[id]; ok2 {
+			cp := loc2
+			return &cp, true
+		}
+		return nil, false
+	}
+	// Cache miss: verify via DFS in case caller inserted a node directly into the AST without InvalidateIndex.
+	if found, ok := findBlockInSlice(nil, &d.Blocks, id, nil); ok {
+		d.rebuildIndex()
+		return found, true
+	}
+	return nil, false
+}
+
+func (d *DocumentAST) rebuildIndex() {
+	if d.idIndex == nil {
+		d.idIndex = make(map[string]BlockLocation, max(8, len(d.Blocks)))
+	} else {
+		clear(d.idIndex)
+	}
+	indexBlockSlice(d.idIndex, nil, &d.Blocks, nil)
+}
+
+func indexBlockSlice(idx map[string]BlockLocation, parent *BlockNode, list *[]*BlockNode, ancestors []*BlockNode) {
+	for i, blk := range *list {
+		if blk == nil {
+			continue
+		}
+		if blk.ID != "" {
+			if _, exists := idx[blk.ID]; !exists {
+				idx[blk.ID] = BlockLocation{
+					Parent:    parent,
+					List:      list,
+					Index:     i,
+					Block:     blk,
+					Ancestors: ancestors,
+				}
+			}
+		}
+		if len(blk.Children) > 0 {
+			childAnc := make([]*BlockNode, len(ancestors)+1)
+			copy(childAnc, ancestors)
+			childAnc[len(ancestors)] = blk
+			indexBlockSlice(idx, blk, &blk.Children, childAnc)
+		}
+	}
+}
+
+func (d *DocumentAST) isValidCachedLocation(id string, loc BlockLocation) bool {
+	if loc.Block == nil || loc.Block.ID != id || loc.List == nil {
+		return false
+	}
+	slice := *loc.List
+	if loc.Index < 0 || loc.Index >= len(slice) || slice[loc.Index] != loc.Block {
+		return false
+	}
+	if len(loc.Ancestors) == 0 {
+		return loc.Parent == nil && loc.List == &d.Blocks
+	}
+	if loc.Parent != loc.Ancestors[len(loc.Ancestors)-1] || loc.List != &loc.Parent.Children {
+		return false
+	}
+	root := loc.Ancestors[0]
+	if root == nil {
+		return false
+	}
+	rootLoc, ok := d.idIndex[root.ID]
+	if !ok || rootLoc.Block != root || rootLoc.List != &d.Blocks || rootLoc.Index < 0 || rootLoc.Index >= len(d.Blocks) || d.Blocks[rootLoc.Index] != root {
+		return false
+	}
+	for i := 1; i < len(loc.Ancestors); i++ {
+		anc := loc.Ancestors[i]
+		prev := loc.Ancestors[i-1]
+		if anc == nil || prev == nil {
+			return false
+		}
+		aLoc, okA := d.idIndex[anc.ID]
+		if !okA || aLoc.Block != anc || aLoc.List != &prev.Children || aLoc.Index < 0 || aLoc.Index >= len(prev.Children) || prev.Children[aLoc.Index] != anc {
+			return false
+		}
+	}
+	return true
 }
 
 func findBlockInSlice(parent *BlockNode, list *[]*BlockNode, id string, ancestors []*BlockNode) (*BlockLocation, bool) {
@@ -1335,6 +1654,7 @@ func (d *DocumentAST) InsertBlockAfter(targetID string, newBlk *BlockNode) {
 	if newBlk == nil {
 		return
 	}
+	defer d.InvalidateIndex()
 	if loc, ok := d.FindBlock(targetID); ok && loc.List != nil {
 		if loc.Block.Type == "toggleHeadingSummary" || loc.Block.Type == "toggleBlockSummary" {
 			if loc.Parent != nil {
@@ -1363,6 +1683,7 @@ func (d *DocumentAST) ReplaceBlock(targetID string, replacements ...*BlockNode) 
 	if len(d.Blocks) == 0 {
 		d.Blocks = []*BlockNode{NewParagraphBlock("")}
 	}
+	d.InvalidateIndex()
 	return true
 }
 
@@ -1385,6 +1706,7 @@ func (d *DocumentAST) DeleteBlock(targetID string) (nextFocusID string, ok bool)
 	list := *loc.List
 	idx := loc.Index
 	*loc.List = slices.Delete(list, idx, idx+1)
+	d.InvalidateIndex()
 	if len(*loc.List) == 0 {
 		if loc.Parent != nil && loc.Parent.Type == "column" {
 			return d.CleanupColumnAfterRemoval(loc.Parent.ID), true
@@ -1436,7 +1758,11 @@ func (d *DocumentAST) MoveBlockByID(blockID string, delta int) bool {
 	if !ok || loc.List == nil {
 		return false
 	}
-	return MoveSiblingBlock(loc.List, loc.Index, loc.Index+delta)
+	if MoveSiblingBlock(loc.List, loc.Index, loc.Index+delta) {
+		d.InvalidateIndex()
+		return true
+	}
+	return false
 }
 
 // ReorderSiblingByID moves srcID to the position of dstID if they share the same parent slice.
@@ -1449,7 +1775,11 @@ func (d *DocumentAST) ReorderSiblingByID(srcID, dstID string) bool {
 	if !ok1 || !ok2 || srcLoc.List != dstLoc.List {
 		return false
 	}
-	return MoveSiblingBlock(srcLoc.List, srcLoc.Index, dstLoc.Index)
+	if MoveSiblingBlock(srcLoc.List, srcLoc.Index, dstLoc.Index) {
+		d.InvalidateIndex()
+		return true
+	}
+	return false
 }
 
 // DuplicateBlock duplicates blockID immediately after itself and returns the new block's ID.
@@ -1460,6 +1790,7 @@ func (d *DocumentAST) DuplicateBlock(blockID string) (string, bool) {
 	}
 	dup := loc.Block.CloneWithNewIDs()
 	*loc.List = slices.Insert(*loc.List, loc.Index+1, dup)
+	d.InvalidateIndex()
 	return dup.ID, true
 }
 
@@ -1731,6 +2062,7 @@ func (d *DocumentAST) ConvertBlock(blockID, targetKind string) (newFocusID strin
 				}
 			}
 			*loc.List = slices.Replace(*loc.List, loc.Index, loc.Index+1, reps...)
+			d.InvalidateIndex()
 			return headBlk.ID, true
 		}
 	}
@@ -1911,6 +2243,7 @@ func (d *DocumentAST) ConvertBlock(blockID, targetKind string) (newFocusID strin
 		newFocusID = replacements[0].ID
 	}
 	*loc.List = slices.Replace(*loc.List, loc.Index, loc.Index+1, replacements...)
+	d.InvalidateIndex()
 	return newFocusID, true
 }
 
@@ -2001,6 +2334,7 @@ func (d *DocumentAST) convertSingleListItem(item *BlockNode, targetKind string) 
 		reps = append(reps, afterList)
 	}
 	*listLoc.List = slices.Replace(*listLoc.List, listLoc.Index, listLoc.Index+1, reps...)
+	d.InvalidateIndex()
 	return focusID, true
 }
 
@@ -2045,6 +2379,7 @@ func (h *HistoryStack) TouchCoalesce(now time.Time) {
 		now = time.Now()
 	}
 	h.undo[len(h.undo)-1].Timestamp = now
+	clear(h.redo)
 	h.redo = h.redo[:0]
 }
 
@@ -2097,6 +2432,7 @@ func (h *HistoryStack) PushWithSelectionOwned(before *DocumentAST, focusID, sele
 		h.undo[len(h.undo)-1] = historyEntry{}
 		h.undo = h.undo[:maxHistorySteps]
 	}
+	clear(h.redo)
 	h.redo = h.redo[:0]
 	h.coalesce = coalesceKey != ""
 }
@@ -2128,15 +2464,25 @@ func (h *HistoryStack) UndoWithSelection(current *DocumentAST, focusID, selected
 	if len(h.undo) == 0 {
 		return historyEntry{}, false
 	}
+	return h.UndoWithSelectionOwned(current.Clone(), focusID, selectedID, anchor, caret)
+}
+
+// UndoWithSelectionOwned pops the latest undo entry, taking ownership of current (no clone).
+func (h *HistoryStack) UndoWithSelectionOwned(current *DocumentAST, focusID, selectedID string, anchor, caret int) (historyEntry, bool) {
+	if len(h.undo) == 0 {
+		return historyEntry{}, false
+	}
 	h.redo = append(h.redo, historyEntry{
-		Doc:             current.Clone(),
+		Doc:             current,
 		FocusBlockID:    focusID,
 		SelectedBlockID: selectedID,
 		SelAnchor:       anchor,
 		SelCaret:        caret,
 	})
 	if len(h.redo) > maxHistorySteps {
-		h.redo = h.redo[1:]
+		copy(h.redo, h.redo[1:])
+		h.redo[len(h.redo)-1] = historyEntry{}
+		h.redo = h.redo[:maxHistorySteps]
 	}
 	n := len(h.undo) - 1
 	entry := h.undo[n]
@@ -2156,15 +2502,25 @@ func (h *HistoryStack) RedoWithSelection(current *DocumentAST, focusID, selected
 	if len(h.redo) == 0 {
 		return historyEntry{}, false
 	}
+	return h.RedoWithSelectionOwned(current.Clone(), focusID, selectedID, anchor, caret)
+}
+
+// RedoWithSelectionOwned pops the latest redo entry, taking ownership of current (no clone).
+func (h *HistoryStack) RedoWithSelectionOwned(current *DocumentAST, focusID, selectedID string, anchor, caret int) (historyEntry, bool) {
+	if len(h.redo) == 0 {
+		return historyEntry{}, false
+	}
 	h.undo = append(h.undo, historyEntry{
-		Doc:             current.Clone(),
+		Doc:             current,
 		FocusBlockID:    focusID,
 		SelectedBlockID: selectedID,
 		SelAnchor:       anchor,
 		SelCaret:        caret,
 	})
 	if len(h.undo) > maxHistorySteps {
-		h.undo = h.undo[1:]
+		copy(h.undo, h.undo[1:])
+		h.undo[len(h.undo)-1] = historyEntry{}
+		h.undo = h.undo[:maxHistorySteps]
 	}
 	n := len(h.redo) - 1
 	entry := h.redo[n]

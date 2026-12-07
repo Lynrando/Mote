@@ -178,11 +178,115 @@ func BenchmarkExtractHTMLPlainText(b *testing.B) {
 	}
 }
 
+func BenchmarkExtractHTMLPlainTextUncached(b *testing.B) {
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_ = extractHTMLPlainTextUncached(benchHTMLPayload)
+	}
+}
+
+func BenchmarkSummarizeHTMLBlock(b *testing.B) {
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_ = SummarizeHTMLBlock(benchHTMLPayload)
+	}
+}
+
+func BenchmarkSummarizeHTMLBlockUncached(b *testing.B) {
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_ = summarizeHTMLBlockUncached(benchHTMLPayload)
+	}
+}
+
 func BenchmarkHTMLBlockMarkdownRoundTrip(b *testing.B) {
 	md := "# Metrics\n\n<!-- mote:html -->\n" + benchHTMLPayload + "\n<!-- /mote:html -->\n\nClosing summary paragraph."
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		doc := FromMarkdown(md)
 		_ = ToMarkdown(doc)
+	}
+}
+
+func TestSummarizeHTMLBlockSinglePassParityAndCacheIsolation(t *testing.T) {
+	cases := []struct {
+		name string
+		html string
+	}{
+		{"empty", "   \n\t "},
+		{"dashboard", benchHTMLPayload},
+		{"title_after_intro", `<p>Intro line</p><H2>  Late   Title  </H2><p>Line 2</p><p>Line 3</p><p>Line 4</p><p>Line 5</p><p>Line 6</p><p>Line 7</p>`},
+		{"repeated_leading_title", `<h1>Dup</h1><p>Dup</p><p>Dup</p><p>1</p><p>2</p><p>3</p><p>4</p><p>5</p><p>6</p><p>7</p>`},
+		{"repeated_leading_not_title", `<p>Same</p><p>Same</p><p>Same</p><p>Same</p><p>Same</p><p>Same</p><p>Same</p><h3>Other</h3><p>Tail</p>`},
+		{"self_closing_and_inline_sep", `<div>Alpha<br/>Beta<span> Gamma</span></div><table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table><canvas/><svg/>`},
+		{"skipped_elements_and_nbsp", `<STYLE>.x{color:red}</STYLE><noscript>hide1</noscript><template>hide2</template><p>Hello` + "\u00a0\u00a0" + `World</p><SCRIPT>var x = 1;</SCRIPT>`},
+		{"inline_continuation_on_line_7", `<p>T</p><p>1</p><p>2</p><p>3</p><p>4</p><p>5</p><p>6 <strong>cont</strong></p><p>7</p><h1>T</h1>`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sum := summarizeHTMLBlockUncached(tc.html)
+			// Verify Lines matches deriving lines directly from ExtractHTMLPlainText.
+			plain := extractHTMLPlainTextUncached(tc.html)
+			var wantLines []string
+			if plain != "" {
+				for _, rl := range strings.Split(plain, "\n") {
+					clean := strings.TrimSpace(rl)
+					if clean == "" {
+						continue
+					}
+					if sum.Title != "" && clean == sum.Title && len(wantLines) == 0 {
+						continue
+					}
+					wantLines = append(wantLines, clean)
+					if len(wantLines) >= 6 {
+						break
+					}
+				}
+			}
+			if len(sum.Lines) != len(wantLines) {
+				t.Fatalf("Lines len = %d (%v), want %d (%v)", len(sum.Lines), sum.Lines, len(wantLines), wantLines)
+			}
+			for i := range wantLines {
+				if sum.Lines[i] != wantLines[i] {
+					t.Fatalf("Lines[%d] = %q, want %q", i, sum.Lines[i], wantLines[i])
+				}
+			}
+
+			// Verify cached result matches uncached and isolates caller slice mutations.
+			s1 := SummarizeHTMLBlock(tc.html)
+			if len(s1.Lines) > 0 {
+				orig := s1.Lines[0]
+				s1.Lines[0] = "MUTATED"
+				s2 := SummarizeHTMLBlock(tc.html)
+				if s2.Lines[0] != orig {
+					t.Fatalf("cache leaked mutation: got %q, want %q", s2.Lines[0], orig)
+				}
+			}
+			if len(s1.TableRows) > 0 && len(s1.TableRows[0]) > 0 {
+				orig := s1.TableRows[0][0]
+				s1.TableRows[0][0] = "MUTATED"
+				s2 := SummarizeHTMLBlock(tc.html)
+				if s2.TableRows[0][0] != orig {
+					t.Fatalf("cache leaked TableRows mutation: got %q, want %q", s2.TableRows[0][0], orig)
+				}
+			}
+		})
+	}
+
+	// Verify bounded cache stays <= htmlBlockCacheCap under >128 distinct inputs.
+	for i := 0; i < htmlBlockCacheCap+32; i++ {
+		h := "<p>evict-" + strings.Repeat("x", i%17) + "-" + string(rune('a'+i%26)) + string(rune('A'+(i/26)%26)) + "</p>"
+		_ = ExtractHTMLPlainText(h)
+		_ = SummarizeHTMLBlock(h)
+	}
+	htmlPlainTextCache.mu.RLock()
+	ptLen := len(htmlPlainTextCache.m)
+	htmlPlainTextCache.mu.RUnlock()
+	htmlSummaryCache.mu.RLock()
+	sumLen := len(htmlSummaryCache.m)
+	htmlSummaryCache.mu.RUnlock()
+	if ptLen > htmlBlockCacheCap || sumLen > htmlBlockCacheCap {
+		t.Fatalf("cache exceeded cap %d: plain=%d summary=%d", htmlBlockCacheCap, ptLen, sumLen)
 	}
 }

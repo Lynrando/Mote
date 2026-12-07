@@ -10,9 +10,77 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+const (
+	colorCacheShards      = 16
+	colorCacheMaxPerShard = 256 // 16 * 256 = 4096 total entries max per cache
+)
+
+type colorContrastKey struct {
+	color       uint32
+	minContrast uint32 // exact math.Float32bits representation
+}
+
+type liftOnKey struct {
+	fg          uint32
+	bg          uint32
+	minContrast uint32 // exact math.Float32bits representation
+}
+
+type colorCacheShard[K comparable] struct {
+	mu sync.RWMutex
+	m  map[K]ui.Color
+	_  [32]byte // reduce false sharing across adjacent shards
+}
+
+type shardedColorCache[K comparable] struct {
+	shards [colorCacheShards]colorCacheShard[K]
+}
+
+func (c *shardedColorCache[K]) get(shard uint32, key K) (ui.Color, bool) {
+	s := &c.shards[shard&(colorCacheShards-1)]
+	s.mu.RLock()
+	v, ok := s.m[key]
+	s.mu.RUnlock()
+	return v, ok
+}
+
+func (c *shardedColorCache[K]) set(shard uint32, key K, val ui.Color) {
+	s := &c.shards[shard&(colorCacheShards-1)]
+	s.mu.Lock()
+	if s.m == nil {
+		s.m = make(map[K]ui.Color, 16)
+	} else if len(s.m) >= colorCacheMaxPerShard {
+		if _, exists := s.m[key]; !exists {
+			clear(s.m)
+		}
+	}
+	s.m[key] = val
+	s.mu.Unlock()
+}
+
+func shardHash32(x uint32) uint32 {
+	x ^= x >> 16
+	x *= 0x7feb352d
+	x ^= x >> 15
+	return x & (colorCacheShards - 1)
+}
+
+func colorContrastShard(k colorContrastKey) uint32 {
+	return shardHash32(k.color ^ (k.minContrast * 0x9e3779b1))
+}
+
+func liftOnShard(k liftOnKey) uint32 {
+	return shardHash32(k.fg ^ (k.bg * 0x85ebca6b) ^ (k.minContrast * 0x9e3779b1))
+}
+
 var (
-	adaptMu    sync.RWMutex
-	adaptCache = make(map[uint32]ui.Color, 128)
+	adaptCache      shardedColorCache[uint32]
+	liftCache       shardedColorCache[colorContrastKey]
+	liftOnCache     shardedColorCache[liftOnKey]
+	underWhiteCache shardedColorCache[colorContrastKey]
+
+	darkPageColor = ToDark(ui.RGB(255, 255, 255))
+	darkPageLum   = Luminance(darkPageColor)
 )
 
 func clamp01(v float32) float32 {
@@ -131,16 +199,12 @@ func Adapt(c ui.Color) ui.Color {
 		return c
 	}
 	key := colorPack(c)
-	adaptMu.RLock()
-	d, ok := adaptCache[key]
-	adaptMu.RUnlock()
-	if ok {
+	shard := shardHash32(key)
+	if d, ok := adaptCache.get(shard, key); ok {
 		return d
 	}
-	d = ToDark(c)
-	adaptMu.Lock()
-	adaptCache[key] = d
-	adaptMu.Unlock()
+	d := ToDark(c)
+	adaptCache.set(shard, key, d)
 	return d
 }
 
@@ -171,8 +235,22 @@ func Lift(c ui.Color, minContrast float32) ui.Color {
 	if !Dark() {
 		return c
 	}
-	pc := Adapt(ui.RGB(255, 255, 255))
-	page := Luminance(pc)
+	key := colorContrastKey{
+		color:       colorPack(c),
+		minContrast: math.Float32bits(minContrast),
+	}
+	shard := colorContrastShard(key)
+	if v, ok := liftCache.get(shard, key); ok {
+		return v
+	}
+	v := computeLift(c, minContrast)
+	liftCache.set(shard, key, v)
+	return v
+}
+
+func computeLift(c ui.Color, minContrast float32) ui.Color {
+	pc := darkPageColor
+	page := darkPageLum
 	a := float32(c.A) / 255.0
 	over := func(v, p uint8) uint8 {
 		fv, fp := float32(v)/255.0, float32(p)/255.0
@@ -210,6 +288,21 @@ func Lift(c ui.Color, minContrast float32) ui.Color {
 // WCAG contrast against bg reaches minContrast * 1.15 (or leaves fg unchanged
 // if it already meets minContrast).
 func LiftOn(fg, bg ui.Color, minContrast float32) ui.Color {
+	key := liftOnKey{
+		fg:          colorPack(fg),
+		bg:          colorPack(bg),
+		minContrast: math.Float32bits(minContrast),
+	}
+	shard := liftOnShard(key)
+	if v, ok := liftOnCache.get(shard, key); ok {
+		return v
+	}
+	v := computeLiftOn(fg, bg, minContrast)
+	liftOnCache.set(shard, key, v)
+	return v
+}
+
+func computeLiftOn(fg, bg ui.Color, minContrast float32) ui.Color {
 	if Contrast(fg, bg) >= minContrast {
 		return fg
 	}
@@ -233,6 +326,20 @@ func LiftOn(fg, bg ui.Color, minContrast float32) ui.Color {
 // UnderWhite lowers a literal fill in OKLab lightness until white text on it
 // reads at minContrast * 1.1 (or leaves fill unchanged if it already meets minContrast).
 func UnderWhite(fill ui.Color, minContrast float32) ui.Color {
+	key := colorContrastKey{
+		color:       colorPack(fill),
+		minContrast: math.Float32bits(minContrast),
+	}
+	shard := colorContrastShard(key)
+	if v, ok := underWhiteCache.get(shard, key); ok {
+		return v
+	}
+	v := computeUnderWhite(fill, minContrast)
+	underWhiteCache.set(shard, key, v)
+	return v
+}
+
+func computeUnderWhite(fill ui.Color, minContrast float32) ui.Color {
 	w := ui.RGB(255, 255, 255)
 	if Contrast(fill, w) >= minContrast {
 		return fill
@@ -258,7 +365,7 @@ func Mark(c ui.Color) ui.Color {
 	if !Dark() {
 		return c
 	}
-	pc := Adapt(ui.RGB(255, 255, 255))
+	pc := darkPageColor
 	a := float32(c.A) / 255.0
 	k := 0.15 + 0.2*a
 	m := func(v, p uint8) uint8 {

@@ -297,7 +297,7 @@ func (s *Service) runImport(
 	_ *blob.Service,
 	targetFolderRef string,
 ) (*ImportResult, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -453,16 +453,49 @@ func (s *Service) runImport(
 		return nil, err
 	}
 
-	// Pass 2: Reload full workspace (including all newly imported folders & notes) and resolve
+	// Pass 2: Reload workspace metadata (including all newly imported folders & notes) and resolve
 	// all [[wikilinks]] across imported notes AND any pre-existing notes with pending unresolved links.
-	wsAfter, err := s.loadWorkspace(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	importedSet := make(map[string]struct{}, len(createdNoteIDs))
 	for _, id := range createdNoteIDs {
 		importedSet[id] = struct{}{}
+	}
+
+	var (
+		wsAfter    *workspaceSnapshot
+		candidates []model.Note
+	)
+	if uStore, ok := s.store.(unresolvedLinksStore); ok {
+		wsAfter, err = s.loadWorkspaceMetadata(ctx)
+		if err != nil {
+			return nil, err
+		}
+		seenCand := make(map[string]struct{}, len(createdNoteIDs))
+		for i, id := range createdNoteIDs {
+			if i < len(prepared) && bytes.Contains(prepared[i].docJSON, []byte(`"noteLink"`)) {
+				seenCand[id] = struct{}{}
+			}
+		}
+		if pendingIDs, pErr := uStore.ListNoteIDsWithUnresolvedLinks(ctx); pErr == nil {
+			for _, id := range pendingIDs {
+				seenCand[id] = struct{}{}
+			}
+		}
+		candidates = make([]model.Note, 0, len(seenCand))
+		for id := range seenCand {
+			full, gErr := s.store.GetNote(ctx, id)
+			if gErr != nil {
+				return nil, gErr
+			}
+			if full != nil && full.DeletedAt == nil {
+				candidates = append(candidates, *full)
+			}
+		}
+	} else {
+		wsAfter, err = s.loadWorkspace(ctx)
+		if err != nil {
+			return nil, err
+		}
+		candidates = wsAfter.notes
 	}
 
 	type linkUpdate struct {
@@ -475,7 +508,7 @@ func (s *Service) runImport(
 		linksResolved int
 	)
 
-	for _, n := range wsAfter.notes {
+	for _, n := range candidates {
 		if n.DeletedAt != nil {
 			continue
 		}

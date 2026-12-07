@@ -15,7 +15,8 @@ import (
 	"github.com/Lynrando/Mote/internal/store/db"
 )
 
-// BuildWriterDSN constructs the SQLite writer pool DSN with WAL, busy_timeout, NORMAL sync, FK ON, and _txlock=immediate.
+// BuildWriterDSN constructs the SQLite writer pool DSN with WAL, busy_timeout, NORMAL sync, FK ON,
+// tuned cache/mmap/temp_store/wal_autocheckpoint pragmas, and _txlock=immediate.
 func BuildWriterDSN(dbPath string) string {
 	base := normalizeSQLitePath(dbPath)
 	q := url.Values{}
@@ -23,17 +24,25 @@ func BuildWriterDSN(dbPath string) string {
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "synchronous(NORMAL)")
 	q.Add("_pragma", "foreign_keys(ON)")
+	q.Add("_pragma", "cache_size(-65536)")
+	q.Add("_pragma", "mmap_size(268435456)")
+	q.Add("_pragma", "temp_store(MEMORY)")
+	q.Add("_pragma", "wal_autocheckpoint(4000)")
 	q.Set("_txlock", "immediate")
 	return appendQuery(base, q.Encode())
 }
 
-// BuildReaderDSN constructs the SQLite read-only pool DSN with mode=ro and busy_timeout,
-// explicitly WITHOUT _txlock=immediate.
+// BuildReaderDSN constructs the SQLite read-only pool DSN with mode=ro, busy_timeout,
+// tuned cache/mmap/temp_store pragmas, and query_only(ON), explicitly WITHOUT _txlock=immediate.
 func BuildReaderDSN(dbPath string) string {
 	base := normalizeSQLitePath(dbPath)
 	q := url.Values{}
 	q.Set("mode", "ro")
 	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_pragma", "cache_size(-32768)")
+	q.Add("_pragma", "mmap_size(268435456)")
+	q.Add("_pragma", "temp_store(MEMORY)")
+	q.Add("_pragma", "query_only(ON)")
 	return appendQuery(base, q.Encode())
 }
 

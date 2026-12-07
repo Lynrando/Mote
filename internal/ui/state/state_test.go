@@ -9,10 +9,17 @@ import (
 	"image/png"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"reflect"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/model"
@@ -113,7 +120,10 @@ func TestUIPrefsPersistenceAndRecentNotes(t *testing.T) {
 		t.Fatalf("unexpected RecentNoteIDs order: %v", got.RecentNoteIDs)
 	}
 
-	// Verify file exists on disk and reloads identically
+	// Verify FlushPrefs persists coalesced updates to disk and reloads identically.
+	if err := app.FlushPrefs(); err != nil {
+		t.Fatalf("FlushPrefs: %v", err)
+	}
 	if _, err := os.Stat(state.UIPrefsPath(dataDir)); err != nil {
 		t.Fatalf("expected ui_prefs.json on disk: %v", err)
 	}
@@ -569,9 +579,12 @@ func TestNativeUIPrefsBackwardCompatAndPersistence(t *testing.T) {
 	if got.EffectiveQuickCreateKind() != state.DocKindWhiteboard {
 		t.Fatalf("expected EffectiveQuickCreateKind=whiteboard, got %q", got.EffectiveQuickCreateKind())
 	}
-	// Mutating cloned slice must not corrupt internal state
+	// Mutating returned slice must not corrupt pending/persisted snapshot
 	got.ManualOrder[0] = "mutated"
 
+	if err := app.FlushPrefs(); err != nil {
+		t.Fatalf("FlushPrefs: %v", err)
+	}
 	reloaded := state.LoadUIPrefs(dataDir)
 	if reloaded.Language != "en-US" ||
 		reloaded.StartupOpen != "last" ||
@@ -741,5 +754,698 @@ func TestDeletedDatabasesSnapshotRestorePurgeAndEmptyTrash(t *testing.T) {
 	if snap.TrashCount() != 0 || len(snap.DeletedDatabases) != 0 || len(snap.DeletedNotes) != 0 {
 		t.Fatalf("expected Trash completely empty after EmptyTrash, got trash=%d dbs=%d notes=%d",
 			snap.TrashCount(), len(snap.DeletedDatabases), len(snap.DeletedNotes))
+	}
+}
+
+func TestUpdatePrefsAsyncDebounceCloseAndRebindFlush(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	// 1. Rapid non-milestone UpdatePrefs calls stay async (not blocking synchronously) and coalesce via debounce timer.
+	dir1 := t.TempDir()
+	app1 := state.New(state.Deps{DataDir: dir1, Logger: logger})
+	defer app1.Close()
+
+	for i := 0; i < 20; i++ {
+		w := float32(200 + i)
+		if err := app1.UpdatePrefs(func(p *state.UIPrefs) {
+			p.SidebarWidth = w
+		}); err != nil {
+			t.Fatalf("UpdatePrefs(%d): %v", i, err)
+		}
+	}
+	if got := app1.Prefs().SidebarWidth; got != 219 {
+		t.Fatalf("in-memory SidebarWidth = %.0f, want 219", got)
+	}
+	if _, err := os.Stat(state.UIPrefsPath(dir1)); !os.IsNotExist(err) {
+		t.Fatalf("expected debounced UpdatePrefs to defer disk write, stat err=%v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if disk := state.LoadUIPrefs(dir1); disk.SidebarWidth == 219 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if disk := state.LoadUIPrefs(dir1); disk.SidebarWidth != 219 {
+		t.Fatalf("debounced disk SidebarWidth = %.0f, want 219", disk.SidebarWidth)
+	}
+
+	// 2. Close() synchronously flushes pending debounced prefs before returning.
+	dir2 := t.TempDir()
+	app2 := state.New(state.Deps{DataDir: dir2, Logger: logger})
+	_ = app2.UpdatePrefs(func(p *state.UIPrefs) {
+		p.ThemeMode = state.ThemeDark
+		p.SidebarCollapsed = true
+	})
+	app2.Close()
+	if disk := state.LoadUIPrefs(dir2); disk.ThemeMode != state.ThemeDark || !disk.SidebarCollapsed {
+		t.Fatalf("expected Close() to flush pending prefs, got %+v", disk)
+	}
+
+	// 3. Rebind() flushes pending prefs to the outgoing workspace before reading nextDir.
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	app3 := state.New(state.Deps{DataDir: dirA, Logger: logger})
+	defer app3.Close()
+	_ = app3.UpdatePrefs(func(p *state.UIPrefs) {
+		p.Language = "en-US"
+		p.SidebarWidth = 310
+	})
+	if err := app3.Rebind(state.Deps{DataDir: dirB, Logger: logger}); err != nil {
+		t.Fatalf("Rebind: %v", err)
+	}
+	if diskA := state.LoadUIPrefs(dirA); diskA.Language != "en-US" || diskA.SidebarWidth != 310 {
+		t.Fatalf("expected Rebind to flush outgoing dirA prefs, got %+v", diskA)
+	}
+	if app3.Prefs().SidebarWidth != state.DefaultSidebarWidth {
+		t.Fatalf("expected Rebind to load fresh dirB defaults, got %.0f", app3.Prefs().SidebarWidth)
+	}
+
+	// 4. Concurrent UpdatePrefs + FlushPrefs never lets an older write clobber the final in-memory value.
+	dir4 := t.TempDir()
+	app4 := state.New(state.Deps{DataDir: dir4, Logger: logger})
+	defer app4.Close()
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for j := 0; j < 25; j++ {
+				noteID := fmt.Sprintf("g%d-n%d", id, j)
+				_ = app4.RecordRecentNote(noteID)
+				if j%7 == 0 {
+					_ = app4.FlushPrefs()
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+	if err := app4.FlushPrefs(); err != nil {
+		t.Fatalf("final FlushPrefs: %v", err)
+	}
+	want := app4.Prefs()
+	gotDisk := state.LoadUIPrefs(dir4)
+	if !reflect.DeepEqual(gotDisk.RecentNoteIDs, want.RecentNoteIDs) {
+		t.Fatalf("disk RecentNoteIDs = %v, want %v", gotDisk.RecentNoteIDs, want.RecentNoteIDs)
+	}
+}
+
+func TestRefreshVisibleTagsMatchesNoteOpsWithHiddenItems(t *testing.T) {
+	ctx := context.Background()
+	dataDir, ops, blobSvc, broker, settings := setupTestStack(t)
+
+	app := state.New(state.Deps{
+		DataDir:     dataDir,
+		NoteOps:     ops,
+		BlobService: blobSvc,
+		Broker:      broker,
+		Settings:    settings,
+		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	defer app.Close()
+
+	// Visible notes (explicit Tags populate SysPropTagsID)
+	if _, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "Visible 1",
+		Content: "Body",
+		Tags:    []string{"shared", "alpha"},
+	}); err != nil {
+		t.Fatalf("CreateNote visible 1: %v", err)
+	}
+	if _, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "Visible 2",
+		Content: "Body",
+		Tags:    []string{"alpha", "beta"},
+	}); err != nil {
+		t.Fatalf("CreateNote visible 2: %v", err)
+	}
+
+	// Fast path check: zero hidden notes
+	if err := app.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh (no hidden): %v", err)
+	}
+	wantNoHidden, err := ops.ListTagsWithVisibility(ctx, noteops.VisibilityExcludeHidden)
+	if err != nil {
+		t.Fatalf("ListTagsWithVisibility (no hidden): %v", err)
+	}
+	if len(wantNoHidden) != 3 {
+		t.Fatalf("expected 3 tags before hiding, got %+v", wantNoHidden)
+	}
+	if !reflect.DeepEqual(app.Snapshot().Tags, wantNoHidden) {
+		t.Fatalf("tags (no hidden) = %+v, want %+v", app.Snapshot().Tags, wantNoHidden)
+	}
+
+	// Directly hidden note with shared + hidden-only tag
+	hNote, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "Hidden direct",
+		Content: "Secret",
+		Tags:    []string{"shared", "secret-only"},
+	})
+	if err != nil {
+		t.Fatalf("CreateNote hidden direct: %v", err)
+	}
+	if _, err := ops.SetNoteHidden(ctx, hNote.ID, true); err != nil {
+		t.Fatalf("SetNoteHidden: %v", err)
+	}
+
+	// Notes inside a hidden folder (would push "shared" above "alpha" if hidden counts were not subtracted)
+	hFolder, err := ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "Vault"})
+	if err != nil {
+		t.Fatalf("CreateFolder: %v", err)
+	}
+	if _, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:    "Hidden in folder 1",
+		Content:  "Body",
+		FolderID: &hFolder.ID,
+		Tags:     []string{"shared", "folder-secret"},
+	}); err != nil {
+		t.Fatalf("CreateNote hidden folder 1: %v", err)
+	}
+	if _, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:    "Hidden in folder 2",
+		Content:  "Body",
+		FolderID: &hFolder.ID,
+		Tags:     []string{"shared", "beta"},
+	}); err != nil {
+		t.Fatalf("CreateNote hidden folder 2: %v", err)
+	}
+	if _, err := ops.SetFolderHidden(ctx, hFolder.ID, true); err != nil {
+		t.Fatalf("SetFolderHidden: %v", err)
+	}
+
+	// Soft-deleted hidden note (must not be double-subtracted!)
+	delHidden, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:    "Deleted in hidden folder",
+		Content:  "Body",
+		FolderID: &hFolder.ID,
+		Tags:     []string{"alpha", "shared"},
+	})
+	if err != nil {
+		t.Fatalf("CreateNote delHidden: %v", err)
+	}
+	if _, err := ops.DeleteNote(ctx, delHidden.ID, false); err != nil {
+		t.Fatalf("DeleteNote delHidden: %v", err)
+	}
+
+	// Hidden collection note
+	hCol, err := ops.CreateCollection(ctx, noteops.CreateCollectionInput{Name: "Private DB"})
+	if err != nil {
+		t.Fatalf("CreateCollection: %v", err)
+	}
+	if _, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:      "Hidden DB row",
+		Content:    "Body",
+		DatabaseID: &hCol.ID,
+		Tags:       []string{"beta", "db-secret"},
+	}); err != nil {
+		t.Fatalf("CreateNote hidden DB row: %v", err)
+	}
+	if _, err := ops.SetCollectionHidden(ctx, hCol.ID, true); err != nil {
+		t.Fatalf("SetCollectionHidden: %v", err)
+	}
+
+	if err := app.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh (with hidden): %v", err)
+	}
+	wantWithHidden, err := ops.ListTagsWithVisibility(ctx, noteops.VisibilityExcludeHidden)
+	if err != nil {
+		t.Fatalf("ListTagsWithVisibility (with hidden): %v", err)
+	}
+	gotWithHidden := app.Snapshot().Tags
+	if len(gotWithHidden) != 3 {
+		t.Fatalf("expected exactly 3 visible tags, got %+v", gotWithHidden)
+	}
+	if !reflect.DeepEqual(gotWithHidden, wantWithHidden) {
+		t.Fatalf("tags (with hidden) = %+v, want %+v", gotWithHidden, wantWithHidden)
+	}
+	if gotWithHidden[0].Label != "alpha" || gotWithHidden[0].Count != 2 ||
+		gotWithHidden[1].Label != "beta" || gotWithHidden[1].Count != 1 ||
+		gotWithHidden[2].Label != "shared" || gotWithHidden[2].Count != 1 {
+		t.Fatalf("unexpected visible tag order/counts after subtracting hidden notes: %+v", gotWithHidden)
+	}
+	for _, tg := range gotWithHidden {
+		if tg.Label == "secret-only" || tg.Label == "folder-secret" || tg.Label == "db-secret" {
+			t.Fatalf("hidden-only tag leaked into visible snapshot: %+v", tg)
+		}
+	}
+}
+
+func TestRefreshAsyncCoalescesBurstAndClosesImmediately(t *testing.T) {
+	ctx := context.Background()
+	dataDir, ops, blobSvc, broker, settings := setupTestStack(t)
+
+	app := state.New(state.Deps{
+		DataDir:     dataDir,
+		NoteOps:     ops,
+		BlobService: blobSvc,
+		Broker:      broker,
+		Settings:    settings,
+		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	app.Start(ctx)
+	defer app.Close()
+
+	// Wait for initial async refresh triggered by Start().
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if app.SnapshotVersion() >= 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	baseVer := app.SnapshotVersion()
+	if baseVer == 0 {
+		t.Fatal("timed out waiting for initial Start() refresh")
+	}
+
+	// Burst 50 RefreshAsync calls inside a tight loop -> must collapse into ~1 refresh.
+	for i := 0; i < 50; i++ {
+		app.RefreshAsync()
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if app.SnapshotVersion() > baseVer {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	delta := app.SnapshotVersion() - baseVer
+	if delta == 0 || delta > 2 {
+		t.Fatalf("expected 50 rapid RefreshAsync signals to coalesce into 1-2 refreshes, got %d", delta)
+	}
+
+	// Trigger another RefreshAsync and immediately Close(); Close must not stall.
+	app.RefreshAsync()
+	start := time.Now()
+	app.Close()
+	if elapsed := time.Since(start); elapsed > 250*time.Millisecond {
+		t.Fatalf("Close() during coalesce window took %v, expected immediate exit", elapsed)
+	}
+}
+
+func TestBitmapCacheByteCapAndOversizedSingleEntry(t *testing.T) {
+	makeBmp := func(w, h int) *ui.Bitmap {
+		return ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, w, h)))
+	}
+
+	// 1024-byte cap; each 10x10 RGBA bitmap is 400 bytes.
+	bc := state.NewBitmapCacheWithLimits(nil, 128, 1024, nil)
+	defer bc.Close()
+
+	b1 := makeBmp(10, 10)
+	b2 := makeBmp(10, 10)
+	b3 := makeBmp(10, 10)
+	bc.Put("aaa", 0, b1)
+	bc.Put("bbb", 0, b2)
+	if bc.Len() != 2 || bc.Bytes() != 800 {
+		t.Fatalf("after 2 puts: len=%d bytes=%d, want 2 / 800", bc.Len(), bc.Bytes())
+	}
+
+	// Hot hit when already at front (bbb), then promote older entry (aaa).
+	if got := bc.Get("bbb", 0); got != b2 {
+		t.Fatal("expected cache hit for front entry bbb")
+	}
+	if got := bc.Get("aaa", 0); got != b1 {
+		t.Fatal("expected cache hit for promoted entry aaa")
+	}
+
+	// Putting b3 (400B -> 1200B > 1024B) must evict LRU entry bbb while keeping aaa and b3.
+	bc.Put("ccc", 0, b3)
+	if bc.Len() != 2 || bc.Bytes() != 800 {
+		t.Fatalf("after eviction: len=%d bytes=%d, want 2 / 800", bc.Len(), bc.Bytes())
+	}
+	if bc.Get("bbb", 0) != nil {
+		t.Fatal("expected LRU entry bbb to be evicted by byte cap")
+	}
+	if bc.Get("aaa", 0) != b1 || bc.Get("ccc", 0) != b3 {
+		t.Fatal("expected aaa and ccc to remain cached")
+	}
+
+	// Updating existing key with a larger bitmap (15x15 = 900B) evicts the other entry (900+400 > 1024).
+	bBigUpdate := makeBmp(15, 15)
+	bc.Put("ccc", 0, bBigUpdate)
+	if bc.Len() != 1 || bc.Bytes() != 900 {
+		t.Fatalf("after larger update: len=%d bytes=%d, want 1 / 900", bc.Len(), bc.Bytes())
+	}
+	if bc.Get("aaa", 0) != nil || bc.Get("ccc", 0) != bBigUpdate {
+		t.Fatal("expected aaa evicted and updated ccc kept")
+	}
+
+	// Single oversized bitmap (32x32 = 4096B > 1024B) is still allowed when cache would otherwise be empty.
+	bHuge := makeBmp(32, 32)
+	bc.Put("huge", 0, bHuge)
+	if bc.Len() != 1 || bc.Bytes() != 4096 {
+		t.Fatalf("after oversized put: len=%d bytes=%d, want 1 / 4096", bc.Len(), bc.Bytes())
+	}
+	if bc.Get("huge", 0) != bHuge {
+		t.Fatal("expected oversized single entry huge to stay cached")
+	}
+
+	bc.Clear()
+	if bc.Len() != 0 || bc.Bytes() != 0 {
+		t.Fatalf("after Clear: len=%d bytes=%d, want 0 / 0", bc.Len(), bc.Bytes())
+	}
+}
+
+func TestExternalSSESyncRetainsCachedBitmaps(t *testing.T) {
+	ctx := context.Background()
+	dataDir, ops, blobSvc, broker, settings := setupTestStack(t)
+
+	img := image.NewRGBA(image.Rect(0, 0, 20, 20))
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("png.Encode: %v", err)
+	}
+	up, err := blobSvc.Upload(ctx, "image/png", bytes.NewReader(buf.Bytes()), nil, nil)
+	if err != nil {
+		t.Fatalf("blobSvc.Upload: %v", err)
+	}
+
+	syncSent := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		<-syncSent
+		_, _ = fmt.Fprint(w, "data: {\"entity\":\"workspace\",\"action\":\"sync\"}\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	var sawSync atomic.Bool
+	app := state.New(state.Deps{
+		DataDir:        dataDir,
+		NoteOps:        ops,
+		BlobService:    blobSvc,
+		Broker:         broker,
+		Settings:       settings,
+		ExternalSSEURL: srv.URL,
+		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	unsub := app.SubscribeChanges(func(ev model.ChangeEvent) {
+		if ev.Entity == "workspace" && ev.Action == "sync" {
+			sawSync.Store(true)
+		}
+	})
+	defer unsub()
+
+	// Warm bitmap cache before SSE sync event arrives.
+	_ = app.GetBlobBitmap(up.SHA256, 20)
+	var cached *ui.Bitmap
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if cached = app.GetBlobBitmap(up.SHA256, 20); cached != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if cached == nil {
+		t.Fatal("timed out warming bitmap cache")
+	}
+
+	app.Start(ctx)
+	defer app.Close()
+	close(syncSent)
+
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if sawSync.Load() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !sawSync.Load() {
+		t.Fatal("timed out waiting for external SSE workspace sync event")
+	}
+	if got := app.GetBlobBitmap(up.SHA256, 20); got != cached {
+		t.Fatal("expected external SSE workspace sync to retain immutable cached SHA-256 bitmap")
+	}
+}
+
+func TestAppStateBitmapGenIncrementsBeforeInvalidate(t *testing.T) {
+	ctx := context.Background()
+	dataDir, ops, blobSvc, broker, settings := setupTestStack(t)
+
+	img := image.NewRGBA(image.Rect(0, 0, 24, 24))
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("png.Encode: %v", err)
+	}
+	up, err := blobSvc.Upload(ctx, "image/png", bytes.NewReader(buf.Bytes()), nil, nil)
+	if err != nil {
+		t.Fatalf("blobSvc.Upload: %v", err)
+	}
+
+	var app *state.AppState
+	var observedGen atomic.Uint64
+	invCh := make(chan uint64, 4)
+	app = state.New(state.Deps{
+		DataDir:     dataDir,
+		NoteOps:     ops,
+		BlobService: blobSvc,
+		Broker:      broker,
+		Settings:    settings,
+		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	defer app.Close()
+
+	if got := app.BitmapGen(); got != 0 {
+		t.Fatalf("initial BitmapGen() = %d, want 0", got)
+	}
+	unsub := app.AddInvalidateListener(func() {
+		g := app.BitmapGen()
+		observedGen.Store(g)
+		select {
+		case invCh <- g:
+		default:
+		}
+	})
+	defer unsub()
+
+	if bmp := app.GetBlobBitmap(up.SHA256, 16); bmp != nil {
+		t.Fatal("expected initial cache miss")
+	}
+	select {
+	case g := <-invCh:
+		if g == 0 {
+			t.Fatal("expected BitmapGen() incremented BEFORE OnInvalidate ran")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for async bitmap decode invalidation")
+	}
+	if app.BitmapGen() != observedGen.Load() || app.BitmapGen() < 1 {
+		t.Fatalf("unexpected BitmapGen()=%d observed=%d", app.BitmapGen(), observedGen.Load())
+	}
+}
+
+func TestAppStateStartRefreshWindowWithBrokerEventsAndExternalSSE(t *testing.T) {
+	ctx := context.Background()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	// 1. Clean Refresh() followed immediately by Start() with zero broker events skips redundant refresh.
+	dataDir1, ops1, blob1, broker1, settings1 := setupTestStack(t)
+	app1 := state.New(state.Deps{
+		DataDir:     dataDir1,
+		NoteOps:     ops1,
+		BlobService: blob1,
+		Broker:      broker1,
+		Settings:    settings1,
+		Logger:      logger,
+	})
+	if err := app1.Refresh(ctx); err != nil {
+		t.Fatalf("app1.Refresh: %v", err)
+	}
+	v1 := app1.SnapshotVersion()
+	app1.Start(ctx)
+	defer app1.Close()
+	time.Sleep(120 * time.Millisecond)
+	if got := app1.SnapshotVersion(); got != v1 {
+		t.Fatalf("expected Start() to skip redundant refresh when broker seq unchanged, ver=%d want %d", got, v1)
+	}
+
+	// 2. Mutation occurring BETWEEN synchronous Refresh() and Start() MUST trigger a catch-up refresh.
+	dataDir2, ops2, blob2, broker2, settings2 := setupTestStack(t)
+	app2 := state.New(state.Deps{
+		DataDir:     dataDir2,
+		NoteOps:     ops2,
+		BlobService: blob2,
+		Broker:      broker2,
+		Settings:    settings2,
+		Logger:      logger,
+	})
+	if err := app2.Refresh(ctx); err != nil {
+		t.Fatalf("app2.Refresh: %v", err)
+	}
+	created, err := ops2.CreateNote(ctx, noteops.CreateNoteInput{Title: "During Startup Window"})
+	if err != nil {
+		t.Fatalf("CreateNote between Refresh and Start: %v", err)
+	}
+	app2.Start(ctx)
+	defer app2.Close()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, ok := app2.FindNote(created.ID); ok {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if _, ok := app2.FindNote(created.ID); !ok {
+		t.Fatal("Start() missed broker event published between synchronous Refresh() and Subscribe()")
+	}
+
+	// 3. When attaching to ExternalSSEURL, Start() MUST still kick off an initial catch-up refresh
+	// even if the local broker sequence did not advance.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	dataDir3, ops3, blob3, broker3, settings3 := setupTestStack(t)
+	app3 := state.New(state.Deps{
+		DataDir:        dataDir3,
+		NoteOps:        ops3,
+		BlobService:    blob3,
+		Broker:         broker3,
+		Settings:       settings3,
+		ExternalSSEURL: srv.URL,
+		Logger:         logger,
+	})
+	if err := app3.Refresh(ctx); err != nil {
+		t.Fatalf("app3.Refresh: %v", err)
+	}
+	v3 := app3.SnapshotVersion()
+	app3.Start(ctx)
+	defer app3.Close()
+
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if app3.SnapshotVersion() > v3 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if app3.SnapshotVersion() <= v3 {
+		t.Fatalf("expected Start() with ExternalSSEURL to trigger initial catch-up refresh, ver=%d", app3.SnapshotVersion())
+	}
+}
+
+func TestAppStateSetOnPrefsSaveError(t *testing.T) {
+	// Point DataDir at a regular file so os.MkdirAll inside SaveUIPrefs fails on every OS.
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	app := state.New(state.Deps{
+		DataDir: blocker,
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	defer app.Close()
+
+	errCh := make(chan error, 4)
+	app.SetOnPrefsSaveError(func(err error) {
+		// Must run outside AppState locks so calling back into AppState never deadlocks.
+		_ = app.Prefs()
+		errCh <- err
+	})
+
+	if err := app.UpdatePrefs(func(p *state.UIPrefs) {
+		p.SidebarWidth = 260
+	}); err != nil {
+		t.Fatalf("async UpdatePrefs returned immediate error: %v", err)
+	}
+
+	select {
+	case err := <-errCh:
+		if err == nil {
+			t.Fatal("expected non-nil error in SetOnPrefsSaveError callback")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for async UIPrefs save error callback")
+	}
+
+	// Clearing callback stops subsequent notifications.
+	app.SetOnPrefsSaveError(nil)
+}
+
+func TestAppStateAddRefreshListener(t *testing.T) {
+	ctx := context.Background()
+	dataDir, ops, blobSvc, broker, settings := setupTestStack(t)
+
+	app := state.New(state.Deps{
+		DataDir:     dataDir,
+		NoteOps:     ops,
+		BlobService: blobSvc,
+		Broker:      broker,
+		Settings:    settings,
+		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+
+	var gotVersions []uint64
+	var selfUnsub func()
+	selfUnsub = app.AddRefreshListener(func(snap state.WorkspaceSnapshot) {
+		// Verify callback runs outside s.mu (re-entrant AppState calls must not deadlock).
+		if cur := app.Snapshot().Version; cur < snap.Version {
+			t.Errorf("Snapshot().Version=%d < delivered %d", cur, snap.Version)
+		}
+		_ = app.Prefs()
+		gotVersions = append(gotVersions, snap.Version)
+		if len(gotVersions) == 2 {
+			selfUnsub()
+		}
+	})
+
+	var persistentCalls atomic.Int32
+	app.AddRefreshListener(func(snap state.WorkspaceSnapshot) {
+		persistentCalls.Add(1)
+	})
+
+	// Nil listener is a safe no-op.
+	app.AddRefreshListener(nil)()
+
+	if err := app.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh 1: %v", err)
+	}
+	if err := app.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh 2: %v", err)
+	}
+	if err := app.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh 3: %v", err)
+	}
+	if len(gotVersions) != 2 || gotVersions[0] != 1 || gotVersions[1] != 2 {
+		t.Fatalf("gotVersions = %v, want [1 2] after self-unsubscribe", gotVersions)
+	}
+	if got := persistentCalls.Load(); got != 3 {
+		t.Fatalf("persistentCalls = %d, want 3", got)
+	}
+
+	// Close() must clear registered refresh listeners.
+	app.Close()
+	if err := app.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh after Close: %v", err)
+	}
+	if got := persistentCalls.Load(); got != 3 {
+		t.Fatalf("expected refresh listener cleared on Close, got %d calls", got)
+	}
+
+	// Also verify noteOps == nil Refresh path notifies listeners.
+	nilApp := state.New(state.Deps{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	defer nilApp.Close()
+	var nilCalled atomic.Int32
+	nilApp.AddRefreshListener(func(snap state.WorkspaceSnapshot) {
+		if snap.Version > 0 {
+			nilCalled.Add(1)
+		}
+	})
+	if err := nilApp.Refresh(ctx); err != nil {
+		t.Fatalf("nilApp.Refresh: %v", err)
+	}
+	if nilCalled.Load() != 1 {
+		t.Fatalf("expected noteOps==nil Refresh to notify listener once, got %d", nilCalled.Load())
 	}
 }

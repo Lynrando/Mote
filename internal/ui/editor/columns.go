@@ -307,6 +307,7 @@ func RemoveColumn(doc *DocumentAST, colListID string, colIdx int) bool {
 // columnList, rebalances remaining column widths, and automatically unwraps columnList back into
 // top-level blocks if <= 1 column remains.
 func (d *DocumentAST) CleanupColumnAfterRemoval(colID string) (nextFocusID string) {
+	defer d.InvalidateIndex()
 	if d == nil || colID == "" {
 		return ""
 	}
@@ -321,6 +322,7 @@ func (d *DocumentAST) CleanupColumnAfterRemoval(colID string) (nextFocusID strin
 }
 
 func (d *DocumentAST) deleteColumnNode(cl *BlockNode, removedIdx int) (nextFocusID string) {
+	defer d.InvalidateIndex()
 	if d == nil || cl == nil || removedIdx < 0 || removedIdx >= len(cl.Children) {
 		return ""
 	}
@@ -391,6 +393,7 @@ func (d *DocumentAST) deleteColumnNode(cl *BlockNode, removedIdx int) (nextFocus
 // - dropBefore / dropAfter moves src before/after dst (including across columns or out to top-level).
 // Empty source columns are automatically removed and <= 1-column columnLists auto-unwrap.
 func (d *DocumentAST) MoveBlockToTarget(srcID, dstID string, side blockDropSide) bool {
+	defer d.InvalidateIndex()
 	if d == nil || srcID == "" || dstID == "" || srcID == dstID || side == dropNone {
 		return false
 	}
@@ -823,7 +826,7 @@ func (e *BlockEditor) renderColumnList(c *ui.Context, cl *BlockNode, props contr
 							if !ev.Canceled && drag.mutated && len(drag.liveWidths) == len(cl.Children) {
 								persistColumnWidths(cl, drag.liveWidths)
 								if drag.beforeDoc != nil {
-									e.history.Push(drag.beforeDoc, e.focusedBlockID, 0, 0, "", e.now())
+									e.history.PushOwned(drag.beforeDoc, e.focusedBlockID, 0, 0, "", e.now())
 								}
 								e.emitChange(props)
 							}

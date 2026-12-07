@@ -18,27 +18,95 @@ type fakePinnedWindow struct {
 	opts        mygo.WindowOptions
 	title       string
 	alwaysOnTop bool
+	hidden      bool
 	destroyed   bool
 	showCount   int
 	focusCount  int
 	invCount    int
 	closeCount  int
 	iconBytes   []byte
-	titleCalls  []string
-	onCloseFns  []func(e *mygo.CloseEvent)
-	onClosedFns []func()
+	titleCalls   []string
+	onCloseFns   []func(e *mygo.CloseEvent)
+	onClosedFns  []func()
+	onShowFns    []func()
+	onHideFns    []func()
+	onMinFns     []func()
+	onRestoreFns []func()
+	onFocusFns   []func()
 }
 
 func (w *fakePinnedWindow) Show() {
 	w.mu.Lock()
+	wasHidden := w.hidden
+	w.hidden = false
 	w.showCount++
+	cbs := append([]func(){}, w.onShowFns...)
 	w.mu.Unlock()
+	if wasHidden {
+		for _, fn := range cbs {
+			fn()
+		}
+	}
+}
+
+func (w *fakePinnedWindow) Hide() {
+	w.mu.Lock()
+	if w.hidden {
+		w.mu.Unlock()
+		return
+	}
+	w.hidden = true
+	cbs := append([]func(){}, w.onHideFns...)
+	w.mu.Unlock()
+	for _, fn := range cbs {
+		fn()
+	}
+}
+
+func (w *fakePinnedWindow) Minimize() {
+	w.mu.Lock()
+	cbs := append([]func(){}, w.onMinFns...)
+	w.mu.Unlock()
+	for _, fn := range cbs {
+		fn()
+	}
+}
+
+func (w *fakePinnedWindow) Restore() {
+	w.mu.Lock()
+	cbs := append([]func(){}, w.onRestoreFns...)
+	w.mu.Unlock()
+	for _, fn := range cbs {
+		fn()
+	}
+}
+
+// IsVisible deliberately panics to ensure PinnedWindowManager never invokes synchronous
+// native IsVisible() checks (which block on the main thread and can deadlock).
+func (w *fakePinnedWindow) IsVisible() bool {
+	panic("PinnedWindowManager must not call synchronous IsVisible()")
+}
+
+func (w *fakePinnedWindow) isShown() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return !w.hidden
+}
+
+func (w *fakePinnedWindow) invalidateCount() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.invCount
 }
 
 func (w *fakePinnedWindow) Focus() {
 	w.mu.Lock()
 	w.focusCount++
+	cbs := append([]func(){}, w.onFocusFns...)
 	w.mu.Unlock()
+	for _, fn := range cbs {
+		fn()
+	}
 }
 
 func (w *fakePinnedWindow) Close() {
@@ -115,6 +183,66 @@ func (w *fakePinnedWindow) OnClosed(fn func()) func() {
 	w.onClosedFns = append(w.onClosedFns, fn)
 	w.mu.Unlock()
 	return func() {}
+}
+
+func (w *fakePinnedWindow) OnShow(fn func()) func() {
+	w.mu.Lock()
+	idx := len(w.onShowFns)
+	w.onShowFns = append(w.onShowFns, fn)
+	w.mu.Unlock()
+	return func() {
+		w.mu.Lock()
+		w.onShowFns[idx] = func() {}
+		w.mu.Unlock()
+	}
+}
+
+func (w *fakePinnedWindow) OnHide(fn func()) func() {
+	w.mu.Lock()
+	idx := len(w.onHideFns)
+	w.onHideFns = append(w.onHideFns, fn)
+	w.mu.Unlock()
+	return func() {
+		w.mu.Lock()
+		w.onHideFns[idx] = func() {}
+		w.mu.Unlock()
+	}
+}
+
+func (w *fakePinnedWindow) OnMinimize(fn func()) func() {
+	w.mu.Lock()
+	idx := len(w.onMinFns)
+	w.onMinFns = append(w.onMinFns, fn)
+	w.mu.Unlock()
+	return func() {
+		w.mu.Lock()
+		w.onMinFns[idx] = func() {}
+		w.mu.Unlock()
+	}
+}
+
+func (w *fakePinnedWindow) OnRestore(fn func()) func() {
+	w.mu.Lock()
+	idx := len(w.onRestoreFns)
+	w.onRestoreFns = append(w.onRestoreFns, fn)
+	w.mu.Unlock()
+	return func() {
+		w.mu.Lock()
+		w.onRestoreFns[idx] = func() {}
+		w.mu.Unlock()
+	}
+}
+
+func (w *fakePinnedWindow) OnFocus(fn func()) func() {
+	w.mu.Lock()
+	idx := len(w.onFocusFns)
+	w.onFocusFns = append(w.onFocusFns, fn)
+	w.mu.Unlock()
+	return func() {
+		w.mu.Lock()
+		w.onFocusFns[idx] = func() {}
+		w.mu.Unlock()
+	}
 }
 
 type fakePinnedDriver struct {
@@ -433,3 +561,121 @@ func TestRenderDefaultPinnedNoteViewWithoutPanic(t *testing.T) {
 		t.Fatal("expected fallback Close button to invoke CloseWindow hook")
 	}
 }
+
+type minimalPinnedWindow struct {
+	alwaysOnTop bool
+	destroyed   bool
+	invCount    int
+}
+
+func (w *minimalPinnedWindow) Show()                                       {}
+func (w *minimalPinnedWindow) Focus()                                      {}
+func (w *minimalPinnedWindow) Close()                                      { w.destroyed = true }
+func (w *minimalPinnedWindow) Invalidate()                                 { w.invCount++ }
+func (w *minimalPinnedWindow) IsDestroyed() bool                           { return w.destroyed }
+func (w *minimalPinnedWindow) SetAlwaysOnTop(v bool)                       { w.alwaysOnTop = v }
+func (w *minimalPinnedWindow) IsAlwaysOnTop() bool                         { return w.alwaysOnTop }
+func (w *minimalPinnedWindow) SetTitle(string)                             {}
+func (w *minimalPinnedWindow) SetIcon([]byte) error                        { return nil }
+func (w *minimalPinnedWindow) OnClose(func(*mygo.CloseEvent)) func()       { return func() {} }
+func (w *minimalPinnedWindow) OnClosed(func()) func()                      { return func() {} }
+
+func TestPinnedWindowManagerSkipsInvalidateWhenHidden(t *testing.T) {
+	driver := &fakePinnedDriver{}
+	var hooks desktop.PinnedNoteHooks
+	var broadcast func()
+	mgr := desktop.NewPinnedWindowManager(desktop.PinnedWindowManagerConfig{
+		Driver: driver,
+		BuildView: func(_ string, h desktop.PinnedNoteHooks) func(c *ui.Context) {
+			hooks = h
+			return func(*ui.Context) {}
+		},
+		AddInvalidateSource: func(fn func()) func() {
+			broadcast = fn
+			return func() {}
+		},
+	})
+	defer mgr.Shutdown()
+
+	mgr.PinNote("note-vis")
+	w := driver.created[0]
+
+	broadcast()
+	if got := w.invalidateCount(); got != 1 {
+		t.Fatalf("visible broadcast invCount = %d, want 1", got)
+	}
+	hooks.Invalidate()
+	if got := w.invalidateCount(); got != 2 {
+		t.Fatalf("visible hooks.Invalidate invCount = %d, want 2", got)
+	}
+
+	// Hidden pinned windows must skip Invalidate() on broadcasts, direct hook calls, and AlwaysOnTop updates
+	// without ever invoking synchronous IsVisible().
+	w.Hide()
+	broadcast()
+	hooks.Invalidate()
+	mgr.SetAlwaysOnTop("note-vis", false)
+	if w.IsAlwaysOnTop() {
+		t.Fatal("expected SetAlwaysOnTop(false) to update hidden window state")
+	}
+	mgr.ToggleAlwaysOnTop("note-vis")
+	if !w.IsAlwaysOnTop() {
+		t.Fatal("expected ToggleAlwaysOnTop to restore true on hidden window")
+	}
+	if got := w.invalidateCount(); got != 2 {
+		t.Fatalf("hidden window should not invalidate, invCount = %d, want 2", got)
+	}
+
+	// Re-pinning shows the window and explicitly invalidates it once (no duplicate repaint from OnShow).
+	mgr.PinNote("note-vis")
+	if got := w.invalidateCount(); got != 3 || !w.isShown() {
+		t.Fatalf("expected re-pin to show & invalidate once, visible=%v invCount=%d", w.isShown(), got)
+	}
+
+	// Minimizing pauses invalidations; restoring with NO pending changes skips spurious repaint.
+	w.Minimize()
+	w.Restore()
+	if got := w.invalidateCount(); got != 3 {
+		t.Fatalf("clean minimize/restore should not invalidate, invCount = %d, want 3", got)
+	}
+
+	// Minimizing with pending broadcasts suppresses repaint until Restore(), then coalesces into one repaint.
+	w.Minimize()
+	broadcast()
+	broadcast()
+	hooks.Invalidate()
+	if got := w.invalidateCount(); got != 3 {
+		t.Fatalf("minimized window should not invalidate, invCount = %d, want 3", got)
+	}
+	w.Restore()
+	if got := w.invalidateCount(); got != 4 {
+		t.Fatalf("restored dirty window invCount = %d, want 4", got)
+	}
+
+	// Windows not implementing optional lifecycle hooks default to visible for backwards compatibility.
+	var minWin *minimalPinnedWindow
+	var minBroadcast func()
+	minMgr := desktop.NewPinnedWindowManager(desktop.PinnedWindowManagerConfig{
+		Driver: minimalPinnedDriverFunc(func(opts mygo.WindowOptions) desktop.PinnedWindow {
+			minWin = &minimalPinnedWindow{alwaysOnTop: opts.AlwaysOnTop}
+			return minWin
+		}),
+		AddInvalidateSource: func(fn func()) func() {
+			minBroadcast = fn
+			return func() {}
+		},
+	})
+	defer minMgr.Shutdown()
+	minMgr.PinNote("note-min")
+	minBroadcast()
+	if minWin.invCount != 1 {
+		t.Fatalf("minimal window without visibility hooks invCount = %d, want 1", minWin.invCount)
+	}
+}
+
+type minimalPinnedDriverFunc func(opts mygo.WindowOptions) desktop.PinnedWindow
+
+func (f minimalPinnedDriverFunc) NewWindow(opts mygo.WindowOptions) desktop.PinnedWindow {
+	return f(opts)
+}
+func (f minimalPinnedDriverFunc) WorkArea() mygo.Rectangle { return mygo.Rectangle{} }

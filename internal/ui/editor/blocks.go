@@ -36,6 +36,11 @@ type codeBlockState struct {
 	copiedUntil             time.Time
 	lastFindScrolledMatch   int
 	lastFindScrolledVersion int
+	findHLBufVer            uint64
+	findHLGen               int
+	findHLActive            int
+	findHLDark              bool
+	findHLHadMatch          bool
 }
 
 type codeLanguageOption struct {
@@ -230,28 +235,15 @@ func (e *BlockEditor) estimateTopLevelBlockHeight(blk *BlockNode) float32 {
 	}
 }
 
-func (e *BlockEditor) topLevelPinnedIDs(blocks []*BlockNode) map[string]bool {
-	pinned := make(map[string]bool, 8)
-	unitToTop := make(map[string]string, len(blocks)*2)
-	for _, b := range blocks {
-		if b == nil {
-			continue
-		}
-		unitToTop[b.ID] = b.ID
-		if isFlatListContainer(b.Type) {
-			for _, ch := range b.Children {
-				if ch != nil {
-					unitToTop[ch.ID] = b.ID
-				}
-			}
-		}
+func (e *BlockEditor) topLevelPinnedIDs(_ []*BlockNode) map[string]bool {
+	if e.virtPinnedIDs == nil {
+		e.virtPinnedIDs = make(map[string]bool, 8)
+	} else {
+		clear(e.virtPinnedIDs)
 	}
+	pinned := e.virtPinnedIDs
 	pinID := func(id string) {
 		if id == "" || e.doc == nil {
-			return
-		}
-		if topID, ok := unitToTop[id]; ok {
-			pinned[topID] = true
 			return
 		}
 		if loc, ok := e.doc.FindBlock(id); ok {
@@ -275,6 +267,7 @@ func (e *BlockEditor) topLevelPinnedIDs(blocks []*BlockNode) map[string]bool {
 	pinID(e.pulseBlockID)
 	pinID(e.draggingBlockID)
 	pinID(e.pressedHandleBlockID)
+	pinID(e.lastDropTargetID)
 	pinID(e.blockMenuID)
 	pinID(e.calloutMenuID)
 	pinID(e.codeLangMenuID)
@@ -290,9 +283,7 @@ func (e *BlockEditor) topLevelPinnedIDs(blocks []*BlockNode) map[string]bool {
 	if e.collectionPicker.open {
 		pinID(e.collectionPicker.blockID)
 	}
-	if e.commentPop.mode != commentPopNone {
-		pinID(e.commentPop.blockID)
-	}
+	e.pinActiveCommentAnchors(pinID)
 	for id := range e.selectedBlockIDs {
 		pinID(id)
 	}
@@ -309,11 +300,11 @@ func (e *BlockEditor) renderBlockListIn(c *ui.Context, parent *BlockNode, list *
 	}
 	col := ui.Column(c).Gap(gap)
 	col.Children(func() {
-		blocks := slices.Clone(*list)
+		blocks := e.acquireBlockSlice(*list)
+		defer e.releaseBlockSlice(blocks)
 		useVirt := depth == 0 && parent == nil && !props.Compact &&
 			len(blocks) > editorTopLevelVirtThreshold &&
-			e.frameViewportH > 0 &&
-			e.draggingBlockID == "" && e.pressedHandleBlockID == ""
+			e.frameViewportH > 0
 		if !useVirt {
 			for idx, blk := range blocks {
 				if blk == nil {
@@ -323,6 +314,7 @@ func (e *BlockEditor) renderBlockListIn(c *ui.Context, parent *BlockNode, list *
 			}
 			return
 		}
+		e.topLevelVirtActiveThisFrame = true
 
 		pinned := e.topLevelPinnedIDs(blocks)
 		viewTop := e.scroll.Y - 600
@@ -527,16 +519,10 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 		e.scrollNearestBlockID = ""
 	}
 
-	var pulseBg ui.Color
-	if e.pulseBlockID == blk.ID {
-		elapsed := c.Now().Sub(e.pulseStart)
-		if elapsed < 1200*time.Millisecond {
-			alpha := float32(1.0 - float64(elapsed)/float64(1200*time.Millisecond))
-			pulseBg = design.Alpha(theme.Primary(), 0.14*alpha)
-			c.After(40 * time.Millisecond)
-		} else {
-			e.pulseBlockID = ""
-		}
+	isPulsing := e.pulseBlockID == blk.ID
+	if isPulsing && c.Now().Sub(e.pulseStart) >= 1200*time.Millisecond {
+		e.pulseBlockID = ""
+		isPulsing = false
 	}
 
 	reserveGutter := !props.ReadOnly && !props.Compact && !isColList
@@ -661,8 +647,25 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 				})
 			} else if blockMenuOpen && blk.Type != "table" {
 				body.Radius(highlightRad).Background(theme.BlockHover())
-			} else if pulseBg.A > 0 {
-				body.Radius(highlightRad).Background(pulseBg)
+			} else if isPulsing {
+				pulseStart := e.pulseStart
+				pulseCol := theme.Primary()
+				pulseID := blk.ID
+				// Paint underneath children via Draw (matching the original Background layering)
+				// so decorateBlockForComments's DrawOver never overwrites the pulse or pt.After timer.
+				body.Draw(func(pt *ui.Painter, r ui.Rect) {
+					elapsed := pt.Now().Sub(pulseStart)
+					if elapsed < 0 {
+						elapsed = 0
+					}
+					if elapsed < 1200*time.Millisecond {
+						alpha := float32(1.0 - float64(elapsed)/float64(1200*time.Millisecond))
+						pt.Fill(r, design.Alpha(pulseCol, 0.14*alpha), highlightRad)
+						pt.After(40 * time.Millisecond)
+					} else if e.pulseBlockID == pulseID {
+						e.pulseBlockID = ""
+					}
+				})
 			}
 			e.decorateBlockForComments(body, blk, parent, len(*list), highlightRad, body.Hovered(), props)
 			if !props.ReadOnly && isBlockSelectable(blk) {
@@ -693,7 +696,10 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 				})
 			}
 			body.Children(func() {
+				savedParent := e.renderingParent
+				e.renderingParent = parent
 				e.renderBlockContent(c, blk, props, depth)
+				e.renderingParent = savedParent
 			})
 			childClaimedHover := e.innerHoveredThisFrame
 
@@ -1596,12 +1602,22 @@ func (e *BlockEditor) renderBlockContent(c *ui.Context, blk *BlockNode, props co
 			}
 		} else if len(blk.Inlines) == 0 && !e.slashMenu.open {
 			if depth > 0 {
-				if loc, ok := e.doc.FindBlock(blk.ID); ok && loc.Parent != nil && len(*loc.List) == 1 {
-					switch loc.Parent.Type {
+				parentBlk := e.renderingParent
+				if parentBlk != nil && len(parentBlk.Children) == 1 {
+					switch parentBlk.Type {
 					case "blockquote":
 						placeholder = "Empty quote"
 					case "callout":
 						placeholder = "Callout…"
+					}
+				} else if parentBlk == nil {
+					if loc, ok := e.doc.FindBlock(blk.ID); ok && loc.Parent != nil && len(*loc.List) == 1 {
+						switch loc.Parent.Type {
+						case "blockquote":
+							placeholder = "Empty quote"
+						case "callout":
+							placeholder = "Callout…"
+						}
 					}
 				}
 			}
@@ -1833,8 +1849,22 @@ func (e *BlockEditor) renderRichTextBlockOpts(
 	spansVer := 1
 	if len(blockMatches) > 0 || st.hadFindMatches {
 		spansVer += e.findVersion * 100000
-		if len(blockMatches) > 0 {
-			spansVer += e.find.Current
+		activeLocal := -1
+		if len(blockMatches) > 0 &&
+			e.find.Current >= blockMatches[0].GlobalIndex &&
+			e.find.Current <= blockMatches[len(blockMatches)-1].GlobalIndex {
+			for i, m := range blockMatches {
+				if m.GlobalIndex == e.find.Current {
+					activeLocal = i
+					break
+				}
+			}
+		}
+		if activeLocal >= 0 {
+			spansVer += (activeLocal + 1) * 31
+			st.hadActiveFindMatch = true
+		} else if st.hadActiveFindMatch {
+			st.hadActiveFindMatch = false
 		}
 		st.hadFindMatches = len(blockMatches) > 0
 	}
@@ -2027,11 +2057,17 @@ func (e *BlockEditor) renderRichTextBlockOpts(
 				}
 			}
 			e.focusedBlockID = blk.ID
-			if fLoc, okF := e.doc.FindBlock(blk.ID); okF {
-				if fTbl, rI, cI, inT := EnclosingTableCell(fLoc); inT {
-					e.focusedTableID = fTbl.ID
-					e.focusedTableRow = rI
-					e.focusedTableCol = cI
+			if e.renderingTableID != "" {
+				e.focusedTableID = e.renderingTableID
+				e.focusedTableRow = e.renderingTableRow
+				e.focusedTableCol = e.renderingTableCol
+			} else if ro.tableCell {
+				if fLoc, okF := e.doc.FindBlock(blk.ID); okF {
+					if fTbl, rI, cI, inT := EnclosingTableCell(fLoc); inT {
+						e.focusedTableID = fTbl.ID
+						e.focusedTableRow = rI
+						e.focusedTableCol = cI
+					}
 				}
 			}
 			if b := ed.Bounds(); b.W > 0 || b.H > 0 {
@@ -2077,17 +2113,14 @@ func (e *BlockEditor) renderRichTextBlockOpts(
 		}
 		if hasLinks || checkedStrike || hasOpenComments {
 			drawFont := opts.Font
-			plainForStrike := ""
-			if checkedStrike {
-				plainForStrike = st.doc.Text().String()
-			}
+			hasStrikeText := checkedStrike && st.doc.Text().Len() > 0
 			strikeCol := design.Alpha(theme.TodoDone(), 0.85)
 			ed.DrawOver(func(pt *ui.Painter, r ui.Rect) {
 				if hasOpenComments {
 					e.drawInlineCommentUnderlines(pt, r, st, drawFont, props)
 				}
-				if checkedStrike && strings.TrimSpace(plainForStrike) != "" {
-					for _, lr := range computeTodoStrikeLines(plainForStrike, drawFont, r.W) {
+				if hasStrikeText {
+					for _, lr := range st.todoStrikeLines(drawFont, r.W) {
 						pt.Fill(ui.Rect{
 							X: r.X + lr.X,
 							Y: r.Y + lr.Y,
@@ -2306,6 +2339,7 @@ func (e *BlockEditor) syncRichDocToAST(blk *BlockNode, st *blockRichState, props
 	anchor, caret := st.doc.Selection()
 	prevAnchor, prevCaret := st.lastSelAnchor, st.lastSelCaret
 	rawText := st.doc.Text()
+	hadComment := blockHasAnyCommentMark(blk)
 	nlModified, nlDeletedCaret := hasModifiedNoteLinkRun(rawText, st.reg)
 	newInlines := RichTextToInlines(rawText, st.reg)
 	oldPlain := InlinesPlainText(blk.Inlines)
@@ -2445,23 +2479,21 @@ func (e *BlockEditor) syncRichDocToAST(blk *BlockNode, st *blockRichState, props
 
 	// 2a. Check instant Markdown heading shortcuts (# .. ####) inside any Toggle summary!
 	if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") && len(newInlines) > 0 {
-		plain := InlinesPlainText(newInlines)
-		if !strings.Contains(plain, "\n") {
+		plain := newPlain
+		if len(plain) >= 2 && (plain[0] == '#' || plain[0] == '>') && strings.IndexByte(plain, '\n') < 0 {
 			matchedLvl := 0
 			prefixRunes := 0
-			for lvl := 4; lvl >= 1; lvl-- {
-				p1 := strings.Repeat("#", lvl) + " "
-				p2 := ">" + p1
-				if strings.HasPrefix(plain, p1) {
-					matchedLvl = lvl
-					prefixRunes = utf8.RuneCountInString(p1)
-					break
-				}
-				if strings.HasPrefix(plain, p2) {
-					matchedLvl = lvl
-					prefixRunes = utf8.RuneCountInString(p2)
-					break
-				}
+			startOff := 0
+			if plain[0] == '>' {
+				startOff = 1
+			}
+			lvl := 0
+			for startOff+lvl < len(plain) && plain[startOff+lvl] == '#' && lvl < 4 {
+				lvl++
+			}
+			if lvl >= 1 && startOff+lvl < len(plain) && plain[startOff+lvl] == ' ' {
+				matchedLvl = lvl
+				prefixRunes = startOff + lvl + 1
 			}
 			if matchedLvl > 0 {
 				if loc, ok := e.doc.FindBlock(blk.ID); ok && loc.Parent != nil &&
@@ -2488,8 +2520,8 @@ func (e *BlockEditor) syncRichDocToAST(blk *BlockNode, st *blockRichState, props
 
 	// 2b. Check instant Markdown block shortcuts when editing a paragraph
 	if blk.Type == "paragraph" && len(newInlines) > 0 {
-		plain := InlinesPlainText(newInlines)
-		if !strings.Contains(plain, "\n") {
+		plain := newPlain
+		if strings.IndexByte(plain, '\n') < 0 {
 			if sc := DetectMarkdownBlockShortcut(plain); sc.Matched {
 				ensureBefore()
 				blk.Inlines = newInlines
@@ -2513,7 +2545,7 @@ func (e *BlockEditor) syncRichDocToAST(blk *BlockNode, st *blockRichState, props
 	} else {
 		e.history.PushOwned(before, blk.ID, prevAnchor, prevCaret, coalesceKey, now)
 	}
-	e.emitChange(props)
+	e.emitInlineTypingChange(blk, hadComment, props)
 
 	// 4. Detect "/", "[[", "@" completion triggers at caret
 	e.updateInlineMenuTrigger(blk, st)
@@ -2576,6 +2608,7 @@ func (e *BlockEditor) applyMarkdownShortcut(blk *BlockNode, sc MarkdownShortcutR
 	}
 	delete(e.richStates, blk.ID)
 	(*loc.List)[loc.Index] = next
+	e.doc.InvalidateIndex()
 	if focusID != "" {
 		e.requestFocusBlockID = focusID
 	}
@@ -2854,7 +2887,7 @@ func (e *BlockEditor) pasteStructuredBlocks(blk *BlockNode, st *blockRichState, 
 		}
 		lastPasted := pasted[len(pasted)-1]
 		e.focusEndOfPastedBlock(lastPasted, props)
-		e.history.Push(before, blk.ID, a, z, "", e.now())
+		e.history.PushOwned(before, blk.ID, a, z, "", e.now())
 		if e.find.open {
 			e.recomputeFindMatches()
 		}
@@ -2884,7 +2917,7 @@ func (e *BlockEditor) pasteStructuredBlocks(blk *BlockNode, st *blockRichState, 
 
 	lastPasted := pasted[len(pasted)-1]
 	e.focusEndOfPastedBlock(lastPasted, props)
-	e.history.Push(before, blk.ID, a, z, "", e.now())
+	e.history.PushOwned(before, blk.ID, a, z, "", e.now())
 	if e.find.open {
 		e.recomputeFindMatches()
 	}
@@ -3108,7 +3141,7 @@ func (e *BlockEditor) handleRichBlockKey(c *ui.Context, blk *BlockNode, st *bloc
 			st.doc.ToggleCode()
 			blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
 			st.syncedVer = st.doc.Version()
-			e.history.Push(before, blk.ID, a, z, "", e.now())
+			e.history.PushOwned(before, blk.ID, a, z, "", e.now())
 			e.emitChange(props)
 			e.invalidate()
 		}
@@ -3121,7 +3154,7 @@ func (e *BlockEditor) handleRichBlockKey(c *ui.Context, blk *BlockNode, st *bloc
 			st.doc.ToggleStrikethrough()
 			blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
 			st.syncedVer = st.doc.Version()
-			e.history.Push(before, blk.ID, a, z, "", e.now())
+			e.history.PushOwned(before, blk.ID, a, z, "", e.now())
 			e.emitChange(props)
 			e.invalidate()
 		}
@@ -3395,7 +3428,7 @@ func (e *BlockEditor) handleRichBlockPaste(c *ui.Context, blk *BlockNode, st *bl
 				}
 				e.focusedBlockID = blk.ID
 				e.requestFocusBlockID = blk.ID
-				e.history.Push(before, blk.ID, a, z, "", e.now())
+				e.history.PushOwned(before, blk.ID, a, z, "", e.now())
 				if e.find.open {
 					e.recomputeFindMatches()
 				}
@@ -3502,7 +3535,7 @@ func (e *BlockEditor) pasteInlineNodes(blk *BlockNode, st *blockRichState, paste
 	}
 	e.focusedBlockID = blk.ID
 	e.requestFocusBlockID = blk.ID
-	e.history.Push(before, blk.ID, a, z, "", e.now())
+	e.history.PushOwned(before, blk.ID, a, z, "", e.now())
 	if e.find.open {
 		e.recomputeFindMatches()
 	}
@@ -3536,7 +3569,7 @@ func (e *BlockEditor) pastePlainTextInBlock(blk *BlockNode, st *blockRichState, 
 	e.rebuildRichStateFromAST(blk, newCaret)
 	e.focusedBlockID = blk.ID
 	e.requestFocusBlockID = blk.ID
-	e.history.Push(before, blk.ID, a, z, "", e.now())
+	e.history.PushOwned(before, blk.ID, a, z, "", e.now())
 	if e.find.open {
 		e.recomputeFindMatches()
 	}
@@ -3610,7 +3643,7 @@ func (e *BlockEditor) pasteOverSelectedBlocks(c *ui.Context, plainOnly bool, pro
 	e.clearMultiBlockSelection()
 	e.selectedBlockID = ""
 	e.focusEndOfPastedBlock(pasted[len(pasted)-1], props)
-	e.history.Push(before, prevFocus, 0, 0, "", e.now())
+	e.history.PushOwned(before, prevFocus, 0, 0, "", e.now())
 	if e.find.open {
 		e.recomputeFindMatches()
 	}
@@ -3658,7 +3691,7 @@ func (e *BlockEditor) splitRichBlockAtCaret(blk *BlockNode, st *blockRichState, 
 		// - Closed toggle: inserts a sibling paragraph immediately after the parent toggle.
 		if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") &&
 			(loc.Parent.Type == "toggleBlock" || loc.Parent.Type == "toggleHeading") {
-			e.history.Push(before, blk.ID, a, z, "", e.now())
+			e.history.PushOwned(before, blk.ID, a, z, "", e.now())
 			blk.Inlines = leftInlines
 			e.rebuildRichStateFromAST(blk, lo)
 
@@ -3698,7 +3731,7 @@ func (e *BlockEditor) splitRichBlockAtCaret(blk *BlockNode, st *blockRichState, 
 					e.outdentListItem(blk, st, loc.Parent, itemLoc, before, a, z, props)
 					return
 				}
-				e.history.Push(before, blk.ID, a, z, "", e.now())
+				e.history.PushOwned(before, blk.ID, a, z, "", e.now())
 				blk.Inlines = leftInlines
 				e.rebuildRichStateFromAST(blk, len([]rune(InlinesPlainText(leftInlines))))
 				newP := &BlockNode{ID: nextBlockID(), Type: "paragraph", Inlines: rightInlines}
@@ -3724,7 +3757,7 @@ func (e *BlockEditor) splitRichBlockAtCaret(blk *BlockNode, st *blockRichState, 
 			switch loc.Parent.Type {
 			case "listItem", "taskItem":
 				if loc.Index > 0 && e.liftChildOutOfListItem(blk, loc) {
-					e.history.Push(before, blk.ID, a, z, "", e.now())
+					e.history.PushOwned(before, blk.ID, a, z, "", e.now())
 					e.rebuildRichStateFromAST(blk, 0)
 					e.focusedBlockID = blk.ID
 					e.requestFocusBlockID = blk.ID
@@ -3738,7 +3771,7 @@ func (e *BlockEditor) splitRichBlockAtCaret(blk *BlockNode, st *blockRichState, 
 				}
 			case "blockquote":
 				bq := loc.Parent
-				e.history.Push(before, blk.ID, a, z, "", e.now())
+				e.history.PushOwned(before, blk.ID, a, z, "", e.now())
 				newP := NewParagraphBlock("")
 				if len(*loc.List) <= 1 {
 					e.doc.ReplaceBlock(bq.ID, newP)
@@ -3756,7 +3789,7 @@ func (e *BlockEditor) splitRichBlockAtCaret(blk *BlockNode, st *blockRichState, 
 				return
 			case "callout":
 				co := loc.Parent
-				e.history.Push(before, blk.ID, a, z, "", e.now())
+				e.history.PushOwned(before, blk.ID, a, z, "", e.now())
 				if len(*loc.List) > 1 {
 					*loc.List = slices.Delete(*loc.List, loc.Index, loc.Index+1)
 					delete(e.richStates, blk.ID)
@@ -3774,7 +3807,7 @@ func (e *BlockEditor) splitRichBlockAtCaret(blk *BlockNode, st *blockRichState, 
 				if contentLoc, okC := e.doc.FindBlock(loc.Parent.ID); okC && contentLoc.Parent != nil &&
 					(contentLoc.Parent.Type == "toggleBlock" || contentLoc.Parent.Type == "toggleHeading") {
 					toggle := contentLoc.Parent
-					e.history.Push(before, blk.ID, a, z, "", e.now())
+					e.history.PushOwned(before, blk.ID, a, z, "", e.now())
 					*loc.List = slices.Delete(*loc.List, loc.Index, loc.Index+1)
 					newP := NewParagraphBlock("")
 					e.doc.InsertBlockAfter(toggle.ID, newP)
@@ -3791,7 +3824,7 @@ func (e *BlockEditor) splitRichBlockAtCaret(blk *BlockNode, st *blockRichState, 
 		}
 	}
 
-	e.history.Push(before, blk.ID, a, z, "", e.now())
+	e.history.PushOwned(before, blk.ID, a, z, "", e.now())
 	blk.Inlines = leftInlines
 	e.rebuildRichStateFromAST(blk, lo)
 
@@ -3800,6 +3833,33 @@ func (e *BlockEditor) splitRichBlockAtCaret(blk *BlockNode, st *blockRichState, 
 	e.requestFocusBlockID = newP.ID
 	e.closeInlineMenus()
 	e.emitChange(props)
+}
+
+func (st *blockRichState) todoStrikeLines(font ui.Font, width float32) []ui.Rect {
+	if st == nil || st.doc == nil || width <= 0 {
+		return nil
+	}
+	ver := st.doc.Version()
+	wBkt := layoutWidthBucket(width)
+	if st.todoStrikeValid &&
+		st.todoStrikeVer == ver &&
+		st.todoStrikeWidthBkt == wBkt &&
+		st.todoStrikeFontSz == font.Size &&
+		st.todoStrikeLineH == font.LineHeight &&
+		st.todoStrikeFamily == font.Family &&
+		st.todoStrikeWeight == font.Weight {
+		return st.todoStrikeRects
+	}
+	rects := computeTodoStrikeLines(st.doc.Text().String(), font, width)
+	st.todoStrikeValid = true
+	st.todoStrikeVer = ver
+	st.todoStrikeWidthBkt = wBkt
+	st.todoStrikeFontSz = font.Size
+	st.todoStrikeLineH = font.LineHeight
+	st.todoStrikeFamily = font.Family
+	st.todoStrikeWeight = font.Weight
+	st.todoStrikeRects = rects
+	return rects
 }
 
 // computeTodoStrikeLines returns optically centered strikethrough line rectangles (relative to
@@ -5393,7 +5453,7 @@ func (e *BlockEditor) handleSelectedBlockTab(blk *BlockNode, outdent bool, props
 	e.selectedBlockID = blk.ID
 	e.requestSelectFocusID = blk.ID
 	e.focusedBlockID = ""
-	e.history.Push(before, "", 0, 0, blk.ID, e.now())
+	e.history.PushOwned(before, "", 0, 0, blk.ID, e.now())
 	if e.find.open {
 		e.recomputeFindMatches()
 	}
@@ -5435,7 +5495,7 @@ func (e *BlockEditor) handleTabIndent(blk *BlockNode, st *blockRichState, props 
 			st.doc.SetSelection(a, z)
 			e.focusedBlockID = blk.ID
 			e.requestFocusBlockID = blk.ID
-			e.history.Push(before, blk.ID, a, z, "", e.now())
+			e.history.PushOwned(before, blk.ID, a, z, "", e.now())
 			if e.find.open {
 				e.recomputeFindMatches()
 			}
@@ -5471,7 +5531,7 @@ func (e *BlockEditor) handleTabIndent(blk *BlockNode, st *blockRichState, props 
 				st.doc.SetSelection(a, z)
 				e.focusedBlockID = blk.ID
 				e.requestFocusBlockID = blk.ID
-				e.history.Push(before, blk.ID, a, z, "", e.now())
+				e.history.PushOwned(before, blk.ID, a, z, "", e.now())
 				if e.find.open {
 					e.recomputeFindMatches()
 				}
@@ -5507,7 +5567,7 @@ func (e *BlockEditor) handleTabIndent(blk *BlockNode, st *blockRichState, props 
 			st.doc.SetSelection(a, z)
 			e.focusedBlockID = blk.ID
 			e.requestFocusBlockID = blk.ID
-			e.history.Push(before, blk.ID, a, z, "", e.now())
+			e.history.PushOwned(before, blk.ID, a, z, "", e.now())
 			if e.find.open {
 				e.recomputeFindMatches()
 			}
@@ -5567,7 +5627,7 @@ func (e *BlockEditor) handleShiftTabOutdent(blk *BlockNode, st *blockRichState, 
 			st.doc.SetSelection(a, z)
 			e.focusedBlockID = blk.ID
 			e.requestFocusBlockID = blk.ID
-			e.history.Push(before, blk.ID, a, z, "", e.now())
+			e.history.PushOwned(before, blk.ID, a, z, "", e.now())
 			if e.find.open {
 				e.recomputeFindMatches()
 			}
@@ -5635,7 +5695,7 @@ func (e *BlockEditor) outdentListItem(
 			st.doc.SetSelection(a, z)
 			e.focusedBlockID = blk.ID
 			e.requestFocusBlockID = blk.ID
-			e.history.Push(before, blk.ID, a, z, "", e.now())
+			e.history.PushOwned(before, blk.ID, a, z, "", e.now())
 			if e.find.open {
 				e.recomputeFindMatches()
 			}
@@ -5683,7 +5743,7 @@ func (e *BlockEditor) outdentListItem(
 	stNew.doc.SetSelection(clampInt(a, 0, n), clampInt(z, 0, n))
 	e.focusedBlockID = newP.ID
 	e.requestFocusBlockID = newP.ID
-	e.history.Push(before, blk.ID, a, z, "", e.now())
+	e.history.PushOwned(before, blk.ID, a, z, "", e.now())
 	if e.find.open {
 		e.recomputeFindMatches()
 	}
@@ -5761,7 +5821,7 @@ func (e *BlockEditor) handleAtomicNoteLinkDelete(blk *BlockNode, st *blockRichSt
 	}
 
 	blk.Inlines = compact
-	e.history.Push(before, blk.ID, a, z, "", e.now())
+	e.history.PushOwned(before, blk.ID, a, z, "", e.now())
 	e.rebuildRichStateFromAST(blk, delStart)
 	if nextSt, ok := e.richStates[blk.ID]; ok && nextSt != nil && nextSt.doc != nil {
 		nextSt.doc.SetTypingAttributes(richtext.Attributes{})
@@ -6351,7 +6411,113 @@ func cosApprox(rad float64) float64 {
 
 // --- Lists (Bullet / Ordered / Task using design.Checkbox) ---
 
-func (e *BlockEditor) listItemGutterSpec(listBlk *BlockNode, depth int) (showGutter bool, leftOff, slotW, rightBridge, slotGap float32) {
+const editorListVirtThreshold = 48
+
+func (e *BlockEditor) estimateListItemHeight(item *BlockNode) float32 {
+	if item == nil {
+		return 30
+	}
+	if h, ok := e.listItemHeights[item.ID]; ok && h > 0 {
+		return h
+	}
+	if len(item.Children) == 1 && item.Children[0] != nil && item.Children[0].Type == "paragraph" {
+		if st, ok := e.richStates[item.Children[0].ID]; ok && st != nil {
+			if ch, hasH := st.doc.ContentHeight(); hasH && ch > 0 {
+				return ch + 8
+			}
+			if st.estH > 0 {
+				return st.estH + 8
+			}
+		}
+		return 30
+	}
+	total := float32(0)
+	for _, ch := range item.Children {
+		if ch == nil {
+			continue
+		}
+		if isFlatListContainer(ch.Type) {
+			total += float32(max(1, len(ch.Children))) * 30
+		} else {
+			total += 30
+		}
+	}
+	if total < 30 {
+		return 30
+	}
+	return total
+}
+
+func (e *BlockEditor) listPinnedItemIDs(listBlk *BlockNode) map[string]bool {
+	if e.listPinnedIDs == nil {
+		e.listPinnedIDs = make(map[string]bool, 8)
+	} else {
+		clear(e.listPinnedIDs)
+	}
+	pinned := e.listPinnedIDs
+	if listBlk == nil || e.doc == nil {
+		return pinned
+	}
+	pinID := func(id string) {
+		if id == "" {
+			return
+		}
+		loc, ok := e.doc.FindBlock(id)
+		if !ok || loc == nil {
+			return
+		}
+		if loc.Parent == listBlk && loc.Block != nil {
+			pinned[loc.Block.ID] = true
+			return
+		}
+		for i, anc := range loc.Ancestors {
+			if anc == listBlk {
+				if i+1 < len(loc.Ancestors) && loc.Ancestors[i+1] != nil {
+					pinned[loc.Ancestors[i+1].ID] = true
+				} else if loc.Block != nil {
+					pinned[loc.Block.ID] = true
+				}
+				return
+			}
+		}
+	}
+	pinID(e.focusedBlockID)
+	pinID(e.selectedBlockID)
+	pinID(e.requestFocusBlockID)
+	pinID(e.requestSelectFocusID)
+	pinID(e.scrollTargetBlockID)
+	pinID(e.scrollNearestBlockID)
+	pinID(e.multiSelAnchorID)
+	pinID(e.multiSelHeadID)
+	pinID(e.mouseSel.anchorUnitID)
+	pinID(e.mouseSel.pressBlockID)
+	pinID(e.pulseBlockID)
+	pinID(e.draggingBlockID)
+	pinID(e.pressedHandleBlockID)
+	pinID(e.lastDropTargetID)
+	pinID(e.blockMenuID)
+	pinID(e.calloutMenuID)
+	pinID(e.codeLangMenuID)
+	pinID(e.tableMenuID)
+	pinID(e.mathEditBlockID)
+	pinID(e.inlineMathEditBlockID)
+	if e.slashMenu.open {
+		pinID(e.slashMenu.blockID)
+	}
+	if e.linkMenu.open {
+		pinID(e.linkMenu.blockID)
+	}
+	if e.collectionPicker.open {
+		pinID(e.collectionPicker.blockID)
+	}
+	e.pinActiveCommentAnchors(pinID)
+	for id := range e.selectedBlockIDs {
+		pinID(id)
+	}
+	return pinned
+}
+
+func (e *BlockEditor) listItemGutterSpec(listBlk, listParent *BlockNode, depth int) (showGutter bool, leftOff, slotW, rightBridge, slotGap float32) {
 	inCol := e.renderingColList != nil && e.renderingColIdx >= 0
 	const gutterW float32 = 44
 	slotW = gutterW
@@ -6367,8 +6533,7 @@ func (e *BlockEditor) listItemGutterSpec(listBlk *BlockNode, depth int) (showGut
 			return true, -columnInnerGutterW, columnInnerSlotW, 0, 0
 		}
 	}
-	var listParent *BlockNode
-	if listBlk != nil && e.doc != nil {
+	if listParent == nil && listBlk != nil && e.doc != nil {
 		if loc, ok := e.doc.FindBlock(listBlk.ID); ok {
 			listParent = loc.Parent
 		}
@@ -6381,26 +6546,9 @@ func (e *BlockEditor) listItemGutterSpec(listBlk *BlockNode, depth int) (showGut
 	return true, leftOff, slotW, rightBridge, slotGap
 }
 
-func (e *BlockEditor) listNestingDepth(listBlk *BlockNode) int {
-	if listBlk == nil || e.doc == nil {
-		return 0
-	}
-	loc, ok := e.doc.FindBlock(listBlk.ID)
-	if !ok {
-		return 0
-	}
-	n := 0
-	for _, anc := range loc.Ancestors {
-		if anc != nil && (anc.Type == "listItem" || anc.Type == "taskItem") {
-			n++
-		}
-	}
-	return n
-}
-
 func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps, depth int, kind string) {
 	start := blk.AttrInt("start", 1)
-	listDepth := e.listNestingDepth(blk)
+	listDepth := e.renderingListDepth
 	gap := float32(2)
 	if props.Compact {
 		gap = 1
@@ -6408,15 +6556,69 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 	showItemGutter := false
 	var gutterLeftOff, gutterSlotW, gutterBridge, gutterGap float32
 	if !props.ReadOnly && !props.Compact {
-		showItemGutter, gutterLeftOff, gutterSlotW, gutterBridge, gutterGap = e.listItemGutterSpec(blk, depth)
+		showItemGutter, gutterLeftOff, gutterSlotW, gutterBridge, gutterGap = e.listItemGutterSpec(blk, e.renderingParent, depth)
 	}
 
 	col := ui.Column(c).Gap(gap)
+	colBounds := col.Bounds()
 	col.Children(func() {
-		items := slices.Clone(blk.Children)
+		items := e.acquireBlockSlice(blk.Children)
+		defer e.releaseBlockSlice(items)
+
+		useListVirt := depth == 0 && !props.Compact &&
+			len(items) > editorListVirtThreshold &&
+			e.frameViewportH > 0
+		var pinned map[string]bool
+		var viewTop, viewBot float32
+		if useListVirt {
+			e.topLevelVirtActiveThisFrame = true
+			pinned = e.listPinnedItemIDs(blk)
+			if colBounds.W > 0 || colBounds.H > 0 {
+				relTop := e.frameScrollTopY - colBounds.Y
+				viewTop = relTop - 600
+				viewBot = relTop + max(e.frameViewportH, 600) + 800
+			} else {
+				viewTop = e.scroll.Y - e.frameEstY - 600
+				viewBot = e.scroll.Y - e.frameEstY + max(e.frameViewportH, 600) + 800
+			}
+		}
+
+		curY := float32(0)
+		skippedStart := -1
+		skippedH := float32(0)
+		skippedCount := 0
+		flushSkipped := func() {
+			if skippedCount > 0 {
+				totalH := skippedH + float32(skippedCount-1)*gap
+				if totalH > 0 {
+					ui.Box(c).Key("ed-list-virt-" + blk.ID + "-" + itoa(skippedStart)).Height(totalH).Shrink(0)
+				}
+				skippedStart = -1
+				skippedH = 0
+				skippedCount = 0
+			}
+		}
+
+		lastIdx := len(items) - 1
 		for idx, item := range items {
 			if item == nil {
 				continue
+			}
+			var estH float32
+			if useListVirt {
+				estH = e.estimateListItemHeight(item)
+				inView := (curY+estH >= viewTop && curY <= viewBot) || idx == 0 || idx == lastIdx || pinned[item.ID]
+				if !inView {
+					if skippedStart < 0 {
+						skippedStart = idx
+					}
+					skippedH += estH
+					skippedCount++
+					curY += estH + gap
+					e.frameEstY += estH + gap
+					continue
+				}
+				flushSkipped()
 			}
 			c.Key(item.ID)
 			checked := kind == "task" && item.AttrBool("checked", false)
@@ -6429,10 +6631,14 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 				itemWrap.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
 				e.scrollNearestBlockID = ""
 			}
-			if b := itemWrap.Bounds(); b.W > 0 || b.H > 0 {
-				e.recordCommentBlockAnchor(item, b)
+			itemBounds := itemWrap.Bounds()
+			if itemBounds.W > 0 || itemBounds.H > 0 {
+				e.recordCommentBlockAnchor(item, itemBounds)
 				if depth == 0 {
-					e.recordSelectableRect(item.ID, b)
+					e.recordSelectableRect(item.ID, itemBounds)
+				}
+				if useListVirt && itemBounds.H > 0 {
+					e.recordListItemHeight(item.ID, itemBounds.H)
 				}
 			}
 			itemID := item.ID
@@ -6660,7 +6866,11 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 							markerDelta = 12 + design.GeoOf().Checkbox
 						}
 						e.withNarrowedWidth(markerDelta, func() {
-							children := slices.Clone(item.Children)
+							savedListDepth := e.renderingListDepth
+							savedParent := e.renderingParent
+							e.renderingListDepth = listDepth + 1
+							e.renderingParent = item
+							children := e.acquireBlockSlice(item.Children)
 							for cIdx, child := range children {
 								if child == nil {
 									continue
@@ -6675,6 +6885,9 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 									e.renderBlockItem(c, item, &item.Children, cIdx, child, props, depth+1)
 								}
 							}
+							e.releaseBlockSlice(children)
+							e.renderingListDepth = savedListDepth
+							e.renderingParent = savedParent
 						})
 					})
 				})
@@ -6699,6 +6912,16 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 				}
 				e.innerHoveredThisFrame = savedInner || childClaimedHover || thisClaimed
 			})
+			if useListVirt {
+				if itemBounds.H > 0 {
+					curY += itemBounds.H + gap
+				} else {
+					curY += estH + gap
+				}
+			}
+		}
+		if useListVirt {
+			flushSkipped()
 		}
 	})
 }
@@ -7462,7 +7685,7 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 					} else {
 						e.history.PushOwned(before, blk.ID, prevA, prevZ, key, now)
 					}
-					e.emitChange(props)
+					e.emitChangeWithFlags(props, false, false)
 				}
 			}
 			sel := st.edState.Selection()
@@ -7550,8 +7773,24 @@ func (e *BlockEditor) syncCodeBlockFindHighlights(blk *BlockNode, st *codeBlockS
 	}
 	matches := e.matchesForBlock(blk.ID)
 	if len(matches) == 0 {
-		st.edState.TextBackgrounds = nil
-		st.lastFindScrolledMatch = -1
+		if st.findHLHadMatch || len(st.edState.TextBackgrounds) > 0 {
+			st.edState.TextBackgrounds = nil
+			st.lastFindScrolledMatch = -1
+			st.findHLHadMatch = false
+		}
+		return
+	}
+	bufVer := st.edState.Buffer.Version()
+	dark := theme.Dark()
+	activeMatch := -1
+	if e.find.Current >= matches[0].GlobalIndex && e.find.Current <= matches[len(matches)-1].GlobalIndex {
+		activeMatch = e.find.Current
+	}
+	if st.findHLHadMatch &&
+		st.findHLBufVer == bufVer &&
+		st.findHLGen == e.findVersion &&
+		st.findHLActive == activeMatch &&
+		st.findHLDark == dark {
 		return
 	}
 	normalBg, okN := theme.BgColor("light-yellow")
@@ -7566,8 +7805,39 @@ func (e *BlockEditor) syncCodeBlockFindHighlights(blk *BlockNode, st *codeBlockS
 	bgs := make([]mygoeditor.TextBackground, 0, len(matches))
 	activeFound := false
 	activeStartByte := 0
+
+	// Single forward pass over UTF-8 bytes for sorted matches: O(L + M) instead of O(M * L).
+	cursorByte := 0
+	cursorRune := 0
+	advanceToRune := func(target int) (int, bool) {
+		if target < cursorRune {
+			return 0, false
+		}
+		for cursorRune < target && cursorByte < len(cur) {
+			if cur[cursorByte] < utf8.RuneSelf {
+				cursorByte++
+			} else {
+				_, sz := utf8.DecodeRuneInString(cur[cursorByte:])
+				cursorByte += sz
+			}
+			cursorRune++
+		}
+		return cursorByte, true
+	}
 	for _, m := range matches {
-		sb, eb, ok := runeRangeToUTF8ByteRange(cur, m.StartRune, m.EndRune)
+		if m.StartRune < 0 || m.EndRune <= m.StartRune {
+			continue
+		}
+		var sb, eb int
+		var ok bool
+		if m.StartRune >= cursorRune {
+			if sb, ok = advanceToRune(m.StartRune); ok {
+				eb, ok = advanceToRune(m.EndRune)
+				ok = ok && eb > sb
+			}
+		} else {
+			sb, eb, ok = runeRangeToUTF8ByteRange(cur, m.StartRune, m.EndRune)
+		}
 		if !ok {
 			continue
 		}
@@ -7584,6 +7854,11 @@ func (e *BlockEditor) syncCodeBlockFindHighlights(blk *BlockNode, st *codeBlockS
 		})
 	}
 	st.edState.TextBackgrounds = bgs
+	st.findHLBufVer = bufVer
+	st.findHLGen = e.findVersion
+	st.findHLActive = activeMatch
+	st.findHLDark = dark
+	st.findHLHadMatch = true
 	if e.find.open && activeFound {
 		if st.lastFindScrolledMatch != e.find.Current || st.lastFindScrolledVersion != e.findVersion {
 			st.edState.ScrollTo(st.edState.Buffer.Pos(activeStartByte).Line)
@@ -8980,10 +9255,35 @@ func (e *BlockEditor) renderHTMLLightboxOverlay(c *ui.Context) {
 	})
 }
 
+const maxHTMLSummaryCacheEntries = 256
+
+var (
+	htmlSummaryCacheMu sync.RWMutex
+	htmlSummaryCache   = make(map[string]tiptap.HTMLPreviewSummary)
+)
+
+func cachedSummarizeHTMLBlock(rawHTML string) tiptap.HTMLPreviewSummary {
+	htmlSummaryCacheMu.RLock()
+	if sum, ok := htmlSummaryCache[rawHTML]; ok {
+		htmlSummaryCacheMu.RUnlock()
+		return sum
+	}
+	htmlSummaryCacheMu.RUnlock()
+
+	sum := tiptap.SummarizeHTMLBlock(rawHTML)
+	htmlSummaryCacheMu.Lock()
+	if len(htmlSummaryCache) >= maxHTMLSummaryCacheEntries {
+		clear(htmlSummaryCache)
+	}
+	htmlSummaryCache[rawHTML] = sum
+	htmlSummaryCacheMu.Unlock()
+	return sum
+}
+
 // renderNativeHTMLPreviewFallback renders a clean, zero-tag, theme-adaptive native GPU visual preview
 // for headless tests, pre-first-paint frames, or overflow blocks without a live WebView slot.
 func (e *BlockEditor) renderNativeHTMLPreviewFallback(c *ui.Context, blk *BlockNode, rawHTML string, props contracts.BlockEditorProps) {
-	sum := tiptap.SummarizeHTMLBlock(rawHTML)
+	sum := cachedSummarizeHTMLBlock(rawHTML)
 	card := ui.Column(c).Key("html-fallback-"+blk.ID).
 		FillWidth().
 		Background(design.ColorCard()).
@@ -9176,7 +9476,7 @@ func (e *BlockEditor) convertSelectionToInlineMath(blk *BlockNode, st *blockRich
 		Attrs: map[string]any{"latex": selectedText},
 	}
 	key := st.reg.nextKey("im_")
-	st.reg.inlineMaths[key] = imNode.Clone()
+	st.reg.setInlineMath(key, imNode.Clone())
 	att := makeInlineMathAttachmentWithReg(st.reg, key, selectedText)
 
 	textLen := st.doc.Text().Len()
@@ -9193,7 +9493,7 @@ func (e *BlockEditor) convertSelectionToInlineMath(blk *BlockNode, st *blockRich
 	blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
 	st.syncedVer = st.doc.Version()
 
-	e.history.Push(before, blk.ID, a, z, "", e.now())
+	e.history.PushOwned(before, blk.ID, a, z, "", e.now())
 	e.openInlineMathPopover(blk.ID, key, selectedText)
 	if e.inlineMathAnchorRect.W == 0 && e.inlineMathAnchorRect.H == 0 {
 		e.inlineMathAnchorRect = initialAnchor
@@ -9227,9 +9527,28 @@ func (e *BlockEditor) isWhiteboardNoteLink(nl InlineNode) bool {
 }
 
 func (e *BlockEditor) buildInlineNoteLinkLayout(st *blockRichState, font ui.Font, width float32) (*ui.TextLayout, []inlineNoteLinkHit) {
-	if st == nil || width <= 0 {
+	if st == nil || st.doc == nil || width <= 0 {
 		return nil, nil
 	}
+	textVer := st.doc.Version()
+	wBkt := layoutWidthBucket(width)
+	dark := theme.Dark()
+	var mathVer uint32
+	if st.reg != nil {
+		mathVer = st.reg.mathMetricsVer
+	}
+	if st.noteLinkLayoutValid &&
+		st.noteLinkLayoutVer == textVer &&
+		st.noteLinkLayoutWidthBkt == wBkt &&
+		st.noteLinkLayoutFontSz == font.Size &&
+		st.noteLinkLayoutLineH == font.LineHeight &&
+		st.noteLinkLayoutFamily == font.Family &&
+		st.noteLinkLayoutWeight == font.Weight &&
+		st.noteLinkLayoutDark == dark &&
+		st.noteLinkLayoutMathVer == mathVer {
+		return st.noteLinkLayout, st.noteLinkLayoutHits
+	}
+
 	var (
 		spans    []ui.Span
 		hits     []inlineNoteLinkHit
@@ -9289,10 +9608,24 @@ func (e *BlockEditor) buildInlineNoteLinkLayout(st *blockRichState, font ui.Font
 			u16Pos += u16Len
 		}
 	}
-	if len(hits) == 0 {
-		return nil, nil
+	var tl *ui.TextLayout
+	if len(hits) > 0 {
+		tl = ui.ShapeRichTextWith(spans, font, ui.TextShape{Width: width})
+	} else {
+		hits = nil
 	}
-	return ui.ShapeRichTextWith(spans, font, ui.TextShape{Width: width}), hits
+	st.noteLinkLayoutValid = true
+	st.noteLinkLayoutVer = textVer
+	st.noteLinkLayoutWidthBkt = wBkt
+	st.noteLinkLayoutFontSz = font.Size
+	st.noteLinkLayoutLineH = font.LineHeight
+	st.noteLinkLayoutFamily = font.Family
+	st.noteLinkLayoutWeight = font.Weight
+	st.noteLinkLayoutDark = dark
+	st.noteLinkLayoutMathVer = mathVer
+	st.noteLinkLayout = tl
+	st.noteLinkLayoutHits = hits
+	return tl, hits
 }
 
 func (e *BlockEditor) drawInlineNoteLinkIcons(pt *ui.Painter, r ui.Rect, st *blockRichState, font ui.Font) {

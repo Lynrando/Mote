@@ -19,6 +19,7 @@ import (
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
+	"github.com/Lynrando/Mote/internal/store/db"
 	"github.com/Lynrando/Mote/internal/store/db/sqlite"
 	"github.com/Lynrando/Mote/internal/store/storage/local"
 )
@@ -1568,4 +1569,488 @@ func TestExpandedCollectionPropertyTypesAndStatusDefaults(t *testing.T) {
 	}
 	_ = createdProp
 	_ = updatedProp
+}
+
+func TestSearchFTSMultiTermFolderTagAndSnippetWindow(t *testing.T) {
+	ctx := context.Background()
+	ops, _, _ := setupNoteOps(t)
+
+	folder, err := ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "Engineering"})
+	if err != nil {
+		t.Fatalf("CreateFolder: %v", err)
+	}
+	longPrefix := strings.Repeat("alpha beta gamma delta ", 1200) // ~27 KiB > 16 KiB chunk boundary
+	longSuffix := strings.Repeat(" omega psi chi phi", 50)
+	n1, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:    "Storage Spec",
+		Content:  longPrefix + "  sqlite\n\ttrigram   acceleration  " + longSuffix,
+		FolderID: &folder.ID,
+		Tags:     []string{"backend", "数据库"},
+	})
+	if err != nil {
+		t.Fatalf("CreateNote n1: %v", err)
+	}
+	n2, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "前端笔记",
+		Content: "系统架构设计与全文检索测试",
+		Tags:    []string{"frontend"},
+	})
+	if err != nil {
+		t.Fatalf("CreateNote n2: %v", err)
+	}
+
+	// Folder + body multi-term query (where "engineering" is only in folder path).
+	res, err := ops.SearchNotes(ctx, noteops.SearchNotesInput{Query: "engineering trigram"})
+	if err != nil || res.Total != 1 || res.Notes[0].ID != n1.ID {
+		t.Fatalf("expected n1 for folder+body search, got %+v err=%v", res, err)
+	}
+
+	// Tag-only query ("backend" not in title or plain_text).
+	res, err = ops.SearchNotes(ctx, noteops.SearchNotesInput{Query: "backend"})
+	if err != nil || res.Total != 1 || res.Notes[0].ID != n1.ID {
+		t.Fatalf("expected n1 for tag-only search, got %+v err=%v", res, err)
+	}
+
+	// Tag + folder query (both terms only in metadata).
+	res, err = ops.SearchNotes(ctx, noteops.SearchNotesInput{Query: "engineering backend"})
+	if err != nil || res.Total != 1 || res.Notes[0].ID != n1.ID {
+		t.Fatalf("expected n1 for folder+tag search, got %+v err=%v", res, err)
+	}
+
+	// CJK 2-char and 4-char queries.
+	res, err = ops.SearchNotes(ctx, noteops.SearchNotesInput{Query: "架构"})
+	if err != nil || res.Total != 1 || res.Notes[0].ID != n2.ID {
+		t.Fatalf("expected n2 for CJK 2-char search, got %+v err=%v", res, err)
+	}
+	res, err = ops.SearchNotes(ctx, noteops.SearchNotesInput{Query: "全文检索"})
+	if err != nil || res.Total != 1 || res.Notes[0].ID != n2.ID {
+		t.Fatalf("expected n2 for CJK 4-char search, got %+v err=%v", res, err)
+	}
+
+	// Bounded snippet window across >16 KiB boundary collapses whitespace and adds ellipses.
+	detailed, err := ops.SearchDetailed(ctx, "trigram", 10)
+	if err != nil || len(detailed.Results) != 1 {
+		t.Fatalf("SearchDetailed: %+v err=%v", detailed, err)
+	}
+	snip := detailed.Results[0].Snippet
+	if !strings.HasPrefix(snip, "…") || !strings.HasSuffix(snip, "…") {
+		t.Fatalf("expected bounded snippet with ellipses, got %q", snip)
+	}
+	if !strings.Contains(snip, "sqlite trigram acceleration") {
+		t.Fatalf("expected collapsed whitespace around match, got %q", snip)
+	}
+	if len([]rune(snip)) > 142 { // 40 before + 100 after + 2 ellipses
+		t.Fatalf("snippet too long (%d runes): %q", len([]rune(snip)), snip)
+	}
+
+	// UpdateNote with SkipMarkdown omits Markdown without altering persistence; default populates Markdown.
+	newBody := "Updated body content"
+	updSkip, err := ops.UpdateNote(ctx, n2.ID, noteops.UpdateNoteInput{
+		Content:      &newBody,
+		SkipMarkdown: true,
+	})
+	if err != nil {
+		t.Fatalf("UpdateNote SkipMarkdown: %v", err)
+	}
+	if updSkip.Markdown != "" || updSkip.PlainText != "Updated body content" {
+		t.Fatalf("unexpected SkipMarkdown result: md=%q plain=%q", updSkip.Markdown, updSkip.PlainText)
+	}
+	fetched, err := ops.GetNote(ctx, n2.ID)
+	if err != nil || !strings.Contains(fetched.Markdown, "Updated body content") {
+		t.Fatalf("expected persisted body via GetNote, got %+v err=%v", fetched, err)
+	}
+}
+
+func TestGetWorkspacePreservesDeletedHiddenWhiteboardFolderID(t *testing.T) {
+	ctx := context.Background()
+	ops, _, _ := setupNoteOps(t)
+
+	hiddenFolder, err := ops.CreateFolder(ctx, noteops.CreateFolderInput{
+		Name:   "Secret Vault",
+		Hidden: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateFolder hidden: %v", err)
+	}
+	wbTrashed, err := ops.CreateWhiteboard(ctx, noteops.CreateWhiteboardInput{
+		Title:    "Secret Trashed Board",
+		FolderID: &hiddenFolder.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateWhiteboard trashed: %v", err)
+	}
+	wbActive, err := ops.CreateWhiteboard(ctx, noteops.CreateWhiteboardInput{
+		Title:    "Surviving Board",
+		FolderID: &hiddenFolder.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateWhiteboard active: %v", err)
+	}
+
+	// Soft-delete wbTrashed first, then soft-delete its parent hidden folder.
+	if _, err := ops.DeleteWhiteboard(ctx, wbTrashed.ID, false); err != nil {
+		t.Fatalf("DeleteWhiteboard: %v", err)
+	}
+	if _, err := ops.DeleteFolder(ctx, hiddenFolder.ID, false); err != nil {
+		t.Fatalf("DeleteFolder: %v", err)
+	}
+
+	ws, err := ops.GetWorkspace(ctx)
+	if err != nil {
+		t.Fatalf("GetWorkspace: %v", err)
+	}
+	listed, err := ops.ListWhiteboardsWithVisibility(ctx, true, true, noteops.VisibilityAll)
+	if err != nil {
+		t.Fatalf("ListWhiteboardsWithVisibility: %v", err)
+	}
+
+	var listedTrashed *model.WhiteboardSummary
+	for i := range listed {
+		if listed[i].ID == wbTrashed.ID {
+			listedTrashed = &listed[i]
+			break
+		}
+	}
+	if listedTrashed == nil || listedTrashed.FolderID == nil || *listedTrashed.FolderID != hiddenFolder.ID {
+		t.Fatalf("expected ListWhiteboardsWithVisibility to preserve raw hidden FolderID=%s, got %+v", hiddenFolder.ID, listedTrashed)
+	}
+
+	var wsTrashed *model.WhiteboardSummary
+	for i := range ws.DeletedWhiteboards {
+		if ws.DeletedWhiteboards[i].ID == wbTrashed.ID {
+			wsTrashed = &ws.DeletedWhiteboards[i]
+			break
+		}
+	}
+	if wsTrashed == nil {
+		t.Fatalf("expected %s in ws.DeletedWhiteboards, got %+v", wbTrashed.ID, ws.DeletedWhiteboards)
+	}
+	if wsTrashed.FolderID == nil || *wsTrashed.FolderID != hiddenFolder.ID {
+		t.Fatalf("expected GetWorkspace DeletedWhiteboards to preserve raw hidden FolderID=%s (matching ListWhiteboardsWithVisibility), got %v",
+			hiddenFolder.ID, wsTrashed.FolderID)
+	}
+
+	// Active whiteboard whose parent folder was deleted should still have its resolved FolderID (nil at root).
+	for _, wb := range ws.Whiteboards {
+		if wb.ID == wbActive.ID && wb.FolderID != nil {
+			t.Fatalf("expected active whiteboard FolderID resolved to nil after folder delete, got %q", *wb.FolderID)
+		}
+	}
+}
+
+func TestUpsertCollectionRecordsUpdatesInMemoryNotesSliceForWikilinks(t *testing.T) {
+	ctx := context.Background()
+	ops, _, _ := setupNoteOps(t)
+
+	col, err := ops.CreateCollection(ctx, noteops.CreateCollectionInput{
+		Name: "Specs",
+	})
+	if err != nil {
+		t.Fatalf("CreateCollection: %v", err)
+	}
+	keyProp, err := ops.CreateProperty(ctx, noteops.CreatePropertyInput{
+		DatabaseID: &col.ID,
+		Name:       "ExtKey",
+		Type:       "text",
+	})
+	if err != nil {
+		t.Fatalf("CreateProperty: %v", err)
+	}
+	orig, err := ops.CreateCollectionRecord(ctx, col.ID, noteops.CreateCollectionRecordInput{
+		Title:      "Old Spec Title",
+		Properties: map[string]any{keyProp.Name: "SPEC-1"},
+	})
+	if err != nil {
+		t.Fatalf("CreateCollectionRecord: %v", err)
+	}
+
+	// In ONE UpsertCollectionRecords batch:
+	//   1. Rename SPEC-1 from "Old Spec Title" -> "Renamed Spec Title"
+	//   2. Create SPEC-2 linking via wikilink [[Renamed Spec Title]]
+	// Before the noteIdxByID fix, ws.notes retained "Old Spec Title" so SPEC-2's wikilink stayed unresolved during the batch!
+	linkBody := "See [[Renamed Spec Title]] for details."
+	res, err := ops.UpsertCollectionRecords(ctx, col.ID, noteops.UpsertCollectionRecordsInput{
+		MatchBy:       "property",
+		MatchProperty: keyProp.Name,
+		Records: []noteops.UpsertCollectionRecordItem{
+			{
+				Title:      "Renamed Spec Title",
+				Properties: map[string]any{keyProp.Name: "SPEC-1"},
+			},
+			{
+				Title:      "Consumer Spec",
+				Content:    &linkBody,
+				Properties: map[string]any{keyProp.Name: "SPEC-2"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpsertCollectionRecords: %v", err)
+	}
+	if len(res.Records) != 2 {
+		t.Fatalf("expected 2 results, got %d", len(res.Records))
+	}
+	consumerID := res.Records[1].Record.ID
+	detail, err := ops.GetNote(ctx, consumerID)
+	if err != nil {
+		t.Fatalf("GetNote consumer: %v", err)
+	}
+	if len(detail.Outlinks) != 1 || !detail.Outlinks[0].Exists || detail.Outlinks[0].NoteID != orig.ID {
+		t.Fatalf("expected [[Renamed Spec Title]] to resolve to %s, got outlinks=%+v", orig.ID, detail.Outlinks)
+	}
+}
+
+func TestSearchScoredUncataloguedRawTagID(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	store, err := sqlite.Open(ctx, filepath.Join(dataDir, "mote.db"))
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	defer store.Close()
+	ops := noteops.NewService(store, events.NewBroker())
+
+	now := time.Now().UnixMilli()
+	nTagged, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "Weekly Meeting",
+		Content: "Discuss roadmap milestones",
+	})
+	if err != nil {
+		t.Fatalf("CreateNote nTagged: %v", err)
+	}
+	nPlain, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "Weekly Meeting",
+		Content: "Unrelated meeting mentioning nothing",
+	})
+	if err != nil {
+		t.Fatalf("CreateNote nPlain: %v", err)
+	}
+	nBodyOnly, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "Weekly Meeting",
+		Content: "Mentions proj-alpha only in body text",
+	})
+	if err != nil {
+		t.Fatalf("CreateNote nBodyOnly: %v", err)
+	}
+	nEmptyLabel, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "Empty Label Host",
+		Content: "Plain notes",
+	})
+	if err != nil {
+		t.Fatalf("CreateNote nEmptyLabel: %v", err)
+	}
+
+	// Register an empty-label tag option "raw-empty-opt", leave "proj-alpha" completely uncatalogued.
+	if err := store.WithTx(ctx, func(tx db.Tx) error {
+		def, err := tx.GetPropertyDef(ctx, model.SysPropTagsID)
+		if err != nil {
+			return err
+		}
+		def.ConfigJSON = `{"options":{"raw-empty-opt":{"id":"raw-empty-opt","label":"","color":"blue"}}}`
+		def.UpdatedAt = now + 10
+		if err := tx.UpsertPropertyDef(ctx, *def); err != nil {
+			return err
+		}
+		if err := tx.UpsertNotePropertyValue(ctx, model.NotePropertyValue{
+			NoteID:     nTagged.ID,
+			PropertyID: model.SysPropTagsID,
+			ValueType:  "multi_select",
+			ValueJSON:  `["proj-alpha"]`,
+			UpdatedAt:  now + 10,
+		}); err != nil {
+			return err
+		}
+		return tx.UpsertNotePropertyValue(ctx, model.NotePropertyValue{
+			NoteID:     nEmptyLabel.ID,
+			PropertyID: model.SysPropTagsID,
+			ValueType:  "multi_select",
+			ValueJSON:  `["raw-empty-opt"]`,
+			UpdatedAt:  now + 10,
+		})
+	}); err != nil {
+		t.Fatalf("seed raw tag values: %v", err)
+	}
+
+	// 1. Single-term search on uncatalogued raw tag ID "proj-alpha" finds both tag match (+6) and body match (+3), ranked tag-first.
+	single, err := ops.SearchNotes(ctx, noteops.SearchNotesInput{Query: "proj-alpha"})
+	if err != nil {
+		t.Fatalf("SearchNotes single raw tag: %v", err)
+	}
+	if single.Total != 2 || single.Notes[0].ID != nTagged.ID || single.Notes[1].ID != nBodyOnly.ID {
+		t.Fatalf("expected [nTagged, nBodyOnly], got %+v", single.Notes)
+	}
+
+	// 2. Multi-term search "meeting proj-alpha" hits selective fast path (mandatoryTerms=["meeting"])
+	//    and scores uncatalogued tag (+6) above body-only (+3), excluding nPlain.
+	multi, err := ops.SearchNotes(ctx, noteops.SearchNotesInput{Query: "meeting proj-alpha"})
+	if err != nil {
+		t.Fatalf("SearchNotes multi raw tag: %v", err)
+	}
+	if multi.Total != 2 || multi.Notes[0].ID != nTagged.ID || multi.Notes[1].ID != nBodyOnly.ID {
+		t.Fatalf("expected [nTagged, nBodyOnly] ranked tag(+6) > body(+3), got %+v (nPlain=%s)", multi.Notes, nPlain.ID)
+	}
+
+	// 3. Empty-label catalogued tag option still matches by its raw ID.
+	emptyRes, err := ops.SearchNotes(ctx, noteops.SearchNotesInput{Query: "raw-empty-opt"})
+	if err != nil {
+		t.Fatalf("SearchNotes empty-label tag id: %v", err)
+	}
+	if emptyRes.Total != 1 || emptyRes.Notes[0].ID != nEmptyLabel.ID {
+		t.Fatalf("expected [nEmptyLabel], got %+v", emptyRes.Notes)
+	}
+}
+
+type backlinkCountingStore struct {
+	*db.SQLStore
+	listBacklinksCalls int
+}
+
+func (b *backlinkCountingStore) ListBacklinks(ctx context.Context, targetNoteID string) ([]model.NoteLink, error) {
+	b.listBacklinksCalls++
+	return b.SQLStore.ListBacklinks(ctx, targetNoteID)
+}
+
+func TestGetNoteReusesSingleNoteContextBacklinks(t *testing.T) {
+	ctx := context.Background()
+	rawStore, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "snc_bl.db"))
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	defer rawStore.Close()
+	wrapped := &backlinkCountingStore{SQLStore: rawStore}
+	ops := noteops.NewService(wrapped, events.NewBroker())
+
+	target, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "Target Note",
+		Content: "Plain note with no outgoing wikilinks",
+	})
+	if err != nil {
+		t.Fatalf("CreateNote target: %v", err)
+	}
+	src, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "Source Note",
+		Content: "Points to [[Target Note]]",
+	})
+	if err != nil {
+		t.Fatalf("CreateNote src: %v", err)
+	}
+
+	wrapped.listBacklinksCalls = 0
+	detail, err := ops.GetNote(ctx, target.ID)
+	if err != nil {
+		t.Fatalf("GetNote target: %v", err)
+	}
+	if len(detail.Backlinks) != 1 || detail.Backlinks[0].NoteID != src.ID {
+		t.Fatalf("expected backlink from %s, got %+v", src.ID, detail.Backlinks)
+	}
+	if wrapped.listBacklinksCalls != 0 {
+		t.Fatalf("expected GetNote fast path to reuse snc.Backlinks with 0 extra ListBacklinks calls, got %d", wrapped.listBacklinksCalls)
+	}
+}
+
+func TestUpdateNoteCommentsChangedFlag(t *testing.T) {
+	ctx := context.Background()
+	ops, _, _ := setupNoteOps(t)
+
+	docWithBlock := json.RawMessage(`{"content":[{"attrs":{"id":"blk-1"},"content":[{"text":"Alpha block","type":"text"}],"type":"paragraph"},{"attrs":{"id":"blk-2"},"content":[{"text":"Keep me","type":"text"}],"type":"paragraph"}],"type":"doc"}`)
+	docWithoutBlock := json.RawMessage(`{"content":[{"attrs":{"id":"blk-2"},"content":[{"text":"Keep me","type":"text"}],"type":"paragraph"}],"type":"doc"}`)
+	docEditedOther := json.RawMessage(`{"content":[{"attrs":{"id":"blk-1"},"content":[{"text":"Alpha block","type":"text"}],"type":"paragraph"},{"attrs":{"id":"blk-2"},"content":[{"text":"Keep me edited","type":"text"}],"type":"paragraph"}],"type":"doc"}`)
+
+	note, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:       "Comment Flag Note",
+		ContentJSON: docWithBlock,
+	})
+	if err != nil {
+		t.Fatalf("CreateNote: %v", err)
+	}
+	if _, err := ops.CreateCommentThread(ctx, noteops.CreateCommentInput{
+		NoteID:  note.ID,
+		Scope:   model.CommentScopeBlock,
+		BlockID: "blk-1",
+		Body:    "Block note comment",
+	}); err != nil {
+		t.Fatalf("CreateCommentThread block: %v", err)
+	}
+
+	// Unrelated edit does not change comments.
+	d1, err := ops.UpdateNote(ctx, note.ID, noteops.UpdateNoteInput{ContentJSON: &docEditedOther})
+	if err != nil {
+		t.Fatalf("UpdateNote unrelated: %v", err)
+	}
+	if d1.CommentsChanged {
+		t.Fatal("expected CommentsChanged=false for unrelated edit")
+	}
+
+	// Deleting blk-1 soft-deletes block comment -> CommentsChanged=true.
+	d2, err := ops.UpdateNote(ctx, note.ID, noteops.UpdateNoteInput{ContentJSON: &docWithoutBlock})
+	if err != nil {
+		t.Fatalf("UpdateNote delete block: %v", err)
+	}
+	if !d2.CommentsChanged {
+		t.Fatal("expected CommentsChanged=true when deleting commented block")
+	}
+
+	// Restoring blk-1 (undo) revives block comment (even with NO "comment" mark in ContentJSON) -> CommentsChanged=true.
+	d3, err := ops.UpdateNote(ctx, note.ID, noteops.UpdateNoteInput{ContentJSON: &docWithBlock})
+	if err != nil {
+		t.Fatalf("UpdateNote revive block: %v", err)
+	}
+	if !d3.CommentsChanged {
+		t.Fatal("expected CommentsChanged=true when reviving block comment via undo")
+	}
+}
+
+func TestShortIDExactLengthCollisionAndUnicodeCommentIDs(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	store, err := sqlite.Open(ctx, filepath.Join(dataDir, "mote.db"))
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	defer store.Close()
+	ops := noteops.NewService(store, events.NewBroker())
+
+	now := time.Now().UnixMilli()
+	plainDoc := json.RawMessage(`{"content":[{"type":"paragraph"}],"type":"doc"}`)
+	// Seed exact 8-char ID alongside a longer ID sharing that exact 8-char prefix (plus >=4 notes to trigger prefix index).
+	ids := []string{"12345678", "12345678-aaaa-bbbb", "abcdefgh-1111", "abcdefgh-2222", "zzzzzzzz-3333"}
+	if err := store.WithTx(ctx, func(tx db.Tx) error {
+		for _, id := range ids {
+			if err := tx.UpsertNote(ctx, model.Note{
+				ID: id, Title: id, ContentJSON: plainDoc, CreatedAt: now, UpdatedAt: now,
+			}); err != nil {
+				return err
+			}
+		}
+		// Seed 5 comment threads including an ID containing Kelvin sign U+212A (3 bytes upper, 1 byte lower 'k')
+		// so len(id) > 8 while len(strings.ToLower(id)) <= 8 to ensure enrichCommentShortIDs never panics.
+		for _, tid := range []string{"\u212A\u212Aab1", "th-id-0001-aaaa", "th-id-0002-bbbb", "th-id-0003-cccc", "th-id-0004-dddd"} {
+			if err := tx.UpsertCommentThread(ctx, model.CommentThread{
+				ID: tid, NoteID: "zzzzzzzz-3333", Scope: model.CommentScopePage, CreatedAt: now, UpdatedAt: now,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed ids: %v", err)
+	}
+
+	listed, err := ops.ListNotes(ctx, noteops.ListNotesInput{Scope: "all"})
+	if err != nil {
+		t.Fatalf("ListNotes: %v", err)
+	}
+	shortByID := make(map[string]string, len(listed.Notes))
+	for _, n := range listed.Notes {
+		shortByID[n.ID] = n.ShortID
+	}
+	if shortByID["12345678-aaaa-bbbb"] == "12345678" {
+		t.Fatalf("expected 12345678-aaaa-bbbb not to collide with exact 8-char ID 12345678, got short_id=%q", shortByID["12345678-aaaa-bbbb"])
+	}
+
+	// Must not panic on Kelvin sign shrinking strings.ToLower byte length.
+	threads, err := ops.ListComments(ctx, "zzzzzzzz-3333", "")
+	if err != nil || len(threads) != 5 {
+		t.Fatalf("ListComments: len=%d err=%v", len(threads), err)
+	}
 }

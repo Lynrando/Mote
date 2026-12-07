@@ -1,15 +1,25 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Lynrando/Mote/internal/model"
 )
+
+// NoteSearchRow holds the minimal text columns returned by SearchNoteIDs without loading content_json.
+type NoteSearchRow struct {
+	ID        string
+	Title     string
+	PlainText string
+}
 
 type queryable interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
@@ -166,6 +176,563 @@ func (s *SQLStore) ListNotePropertyValuesByNote(ctx context.Context, noteID stri
 	return scanNotePropertyValues(rows)
 }
 
+// LoadWorkspaceSchemaRaw loads only the tiny schema/hierarchy tables (databases, folders,
+// property_definitions) without scanning notes, note_property_values, views, or templates.
+func (s *SQLStore) LoadWorkspaceSchemaRaw(ctx context.Context) ([]model.Database, []model.Folder, []model.PropertyDefinition, error) {
+	dbs, err := listDatabases(ctx, s.reader)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	folders, err := listFolders(ctx, s.reader)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	propDefs, err := listPropertyDefs(ctx, s.reader)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return dbs, folders, propDefs, nil
+}
+
+// LoadNotesMetadataAndTagValsByIDs fetches note metadata, tag property values, and exact unique
+// short IDs strictly for the supplied candidate note IDs (used by selective FTS5 search to avoid
+// scanning the entire workspace when FTS5 matches a small subset).
+func (s *SQLStore) LoadNotesMetadataAndTagValsByIDs(ctx context.Context, ids []string) ([]model.Note, []model.NotePropertyValue, map[string]string, error) {
+	if len(ids) == 0 {
+		return nil, nil, nil, nil
+	}
+	notes, err := listNotesMetadataByIDs(ctx, s.reader, ids)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var vals []model.NotePropertyValue
+	const chunkSize = 200
+	for start := 0; start < len(ids); start += chunkSize {
+		end := start + chunkSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		batch := ids[start:end]
+		var sb strings.Builder
+		sb.WriteString(`SELECT note_id, property_id, value_type, value_json, updated_at, deleted_at FROM note_property_values WHERE property_id = ? AND note_id IN (`)
+		args := make([]any, 0, len(batch)+1)
+		args = append(args, model.SysPropTagsID)
+		for i, id := range batch {
+			if i > 0 {
+				sb.WriteByte(',')
+			}
+			sb.WriteByte('?')
+			args = append(args, id)
+		}
+		sb.WriteByte(')')
+		rows, qErr := s.reader.QueryContext(ctx, sb.String(), args...)
+		if qErr != nil {
+			return nil, nil, nil, qErr
+		}
+		chunkVals, sErr := scanNotePropertyValues(rows)
+		_ = rows.Close()
+		if sErr != nil {
+			return nil, nil, nil, sErr
+		}
+		vals = append(vals, chunkVals...)
+	}
+	shortIDs := make(map[string]string, len(notes))
+	for _, n := range notes {
+		sid, sErr := uniqueNoteShortIDInTx(ctx, s.reader, n.ID)
+		if sErr != nil {
+			return nil, nil, nil, sErr
+		}
+		shortIDs[n.ID] = sid
+	}
+	return notes, vals, shortIDs, nil
+}
+
+// SingleNoteReadContext holds everything required to assemble NoteDetail for an exact note UUID
+// inside a single read-only SQLite transaction without scanning notes or note_property_values.
+type SingleNoteReadContext struct {
+	Note         model.Note
+	ShortID      string
+	Databases    []model.Database
+	Folders      []model.Folder
+	PropertyDefs []model.PropertyDefinition
+	PropVals     []model.NotePropertyValue
+	Backlinks    []model.NoteLink
+	Outlinks     []model.NoteLink
+	LinkedNotes  []model.Note
+}
+
+func countNotesWithIDPrefix(ctx context.Context, q queryable, prefix string) (int, error) {
+	b := []byte(prefix)
+	for i := len(b) - 1; i >= 0; i-- {
+		if b[i] < 0xff {
+			b[i]++
+			upper := string(b[:i+1])
+			var cnt int
+			err := q.QueryRowContext(ctx,
+				`SELECT COUNT(*) FROM (SELECT 1 FROM notes WHERE id >= ? AND id < ? LIMIT 2)`,
+				prefix, upper,
+			).Scan(&cnt)
+			return cnt, err
+		}
+	}
+	var cnt int
+	err := q.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM (SELECT 1 FROM notes WHERE id >= ? LIMIT 2)`,
+		prefix,
+	).Scan(&cnt)
+	return cnt, err
+}
+
+func uniqueNoteShortIDInTx(ctx context.Context, q queryable, id string) (string, error) {
+	for _, l := range []int{8, 12, 16} {
+		if len(id) <= l {
+			return id, nil
+		}
+		cnt, err := countNotesWithIDPrefix(ctx, q, id[:l])
+		if err != nil {
+			return "", err
+		}
+		if cnt <= 1 {
+			return id[:l], nil
+		}
+	}
+	return id, nil
+}
+
+func listNotesMetadataByIDs(ctx context.Context, q queryable, ids []string) ([]model.Note, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	out := make([]model.Note, 0, len(ids))
+	const chunkSize = 200
+	for start := 0; start < len(ids); start += chunkSize {
+		end := start + chunkSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		batch := ids[start:end]
+		var sb strings.Builder
+		sb.WriteString(`SELECT id, folder_id, database_id, title, excerpt, cover_blob_hash, pinned, created_at, updated_at, hidden_at, deleted_at FROM notes WHERE id IN (`)
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			if i > 0 {
+				sb.WriteByte(',')
+			}
+			sb.WriteByte('?')
+			args[i] = id
+		}
+		sb.WriteByte(')')
+		rows, err := q.QueryContext(ctx, sb.String(), args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var (
+				n          model.Note
+				folderID   sql.NullString
+				databaseID sql.NullString
+				pinnedInt  int
+				hidAt      sql.NullInt64
+				delAt      sql.NullInt64
+			)
+			if err := rows.Scan(
+				&n.ID, &folderID, &databaseID, &n.Title, &n.Excerpt,
+				&n.CoverBlobHash, &pinnedInt, &n.CreatedAt, &n.UpdatedAt, &hidAt, &delAt,
+			); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			n.FolderID = nullStrPtr(folderID)
+			n.DatabaseID = nullStrPtr(databaseID)
+			n.Pinned = pinnedInt != 0
+			n.HiddenAt = nullInt64Ptr(hidAt)
+			n.DeletedAt = nullInt64Ptr(delAt)
+			out = append(out, n)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
+// LoadSingleNoteContext loads a single note plus its direct metadata/links in one read-only tx.
+// Returns (nil, nil) if no note matches the exact ID.
+func (s *SQLStore) LoadSingleNoteContext(ctx context.Context, noteID string) (*SingleNoteReadContext, error) {
+	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	note, err := getNote(ctx, tx, noteID)
+	if err != nil || note == nil {
+		return nil, err
+	}
+	shortID, err := uniqueNoteShortIDInTx(ctx, tx, note.ID)
+	if err != nil {
+		return nil, err
+	}
+	dbs, err := listDatabases(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	folders, err := listFolders(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	propDefs, err := listPropertyDefs(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	pvRows, err := tx.QueryContext(ctx, `
+		SELECT note_id, property_id, value_type, value_json, updated_at, deleted_at
+		FROM note_property_values
+		WHERE note_id = ?
+		ORDER BY property_id ASC
+	`, note.ID)
+	if err != nil {
+		return nil, err
+	}
+	propVals, err := scanNotePropertyValues(pvRows)
+	_ = pvRows.Close()
+	if err != nil {
+		return nil, err
+	}
+	blRows, err := tx.QueryContext(ctx, `
+		SELECT l.source_note_id, l.target_note_id, l.heading, l.context, l.created_at
+		FROM note_links l
+		INNER JOIN notes src ON src.id = l.source_note_id
+		WHERE l.target_note_id = ?
+		  AND src.deleted_at IS NULL
+		ORDER BY src.updated_at DESC, l.source_note_id DESC, l.heading ASC
+	`, note.ID)
+	if err != nil {
+		return nil, err
+	}
+	backlinks, err := scanNoteLinks(blRows)
+	_ = blRows.Close()
+	if err != nil {
+		return nil, err
+	}
+	olRows, err := tx.QueryContext(ctx, `
+		SELECT source_note_id, target_note_id, heading, context, created_at
+		FROM note_links
+		WHERE source_note_id = ?
+		ORDER BY created_at ASC, target_note_id ASC, heading ASC
+	`, note.ID)
+	if err != nil {
+		return nil, err
+	}
+	outlinks, err := scanNoteLinks(olRows)
+	_ = olRows.Close()
+	if err != nil {
+		return nil, err
+	}
+	var neighborIDs []string
+	if len(backlinks) > 0 || len(outlinks) > 0 {
+		seen := make(map[string]struct{}, len(backlinks)+len(outlinks)+1)
+		seen[note.ID] = struct{}{}
+		for _, l := range backlinks {
+			if _, ok := seen[l.SourceNoteID]; !ok {
+				seen[l.SourceNoteID] = struct{}{}
+				neighborIDs = append(neighborIDs, l.SourceNoteID)
+			}
+		}
+		for _, l := range outlinks {
+			if _, ok := seen[l.TargetNoteID]; !ok {
+				seen[l.TargetNoteID] = struct{}{}
+				neighborIDs = append(neighborIDs, l.TargetNoteID)
+			}
+		}
+	}
+	linkedNotes, err := listNotesMetadataByIDs(ctx, tx, neighborIDs)
+	if err != nil {
+		return nil, err
+	}
+	return &SingleNoteReadContext{
+		Note:         *note,
+		ShortID:      shortID,
+		Databases:    dbs,
+		Folders:      folders,
+		PropertyDefs: propDefs,
+		PropVals:     propVals,
+		Backlinks:    backlinks,
+		Outlinks:     outlinks,
+		LinkedNotes:  linkedNotes,
+	}, nil
+}
+
+// GetNotePropertyValues returns all property values for a single note without scanning the entire table.
+func (s *SQLStore) GetNotePropertyValues(ctx context.Context, noteID string) ([]model.NotePropertyValue, error) {
+	return s.ListNotePropertyValuesByNote(ctx, noteID)
+}
+
+// SearchNoteIDs finds candidate notes matching all terms in title or plain_text without reading content_json.
+// Terms with >= 3 UTF-8 runes use the FTS5 trigram index (notes_fts); 1-2 rune terms use SQL instr(lower(...)).
+func (s *SQLStore) SearchNoteIDs(ctx context.Context, terms []string, includeDeleted bool, limit int) ([]NoteSearchRow, error) {
+	var (
+		ftsTerms      []string
+		sqlShortTerms []string
+		goTerms       []string
+	)
+	for _, raw := range terms {
+		t := strings.ToLower(strings.TrimSpace(raw))
+		if t == "" {
+			continue
+		}
+		if strings.ContainsRune(t, 0) {
+			goTerms = append(goTerms, t)
+			continue
+		}
+		if utf8.RuneCountInString(t) >= 3 && !hasCasedNonASCII(t) {
+			ftsTerms = append(ftsTerms, t)
+		} else if !hasCasedNonASCII(t) {
+			sqlShortTerms = append(sqlShortTerms, t)
+		} else {
+			goTerms = append(goTerms, t)
+		}
+	}
+	if len(ftsTerms) == 0 && len(sqlShortTerms) == 0 && len(goTerms) == 0 {
+		return nil, nil
+	}
+
+	var (
+		sb   strings.Builder
+		args []any
+	)
+	titleCol, bodyCol := "n.title", "n.plain_text"
+	if len(ftsTerms) > 0 {
+		phrases := make([]string, len(ftsTerms))
+		for i, t := range ftsTerms {
+			phrases[i] = `"` + strings.ReplaceAll(t, `"`, `""`) + `"`
+		}
+		if includeDeleted {
+			// Skip INNER JOIN notes PK lookups when caller handles deleted_at filtering.
+			sb.WriteString(`SELECT note_id, title, plain_text FROM notes_fts WHERE notes_fts MATCH ?`)
+			titleCol, bodyCol = "title", "plain_text"
+		} else {
+			sb.WriteString(`SELECT n.id, n.title, n.plain_text FROM notes_fts INNER JOIN notes n ON n.id = notes_fts.note_id WHERE notes_fts MATCH ? AND n.deleted_at IS NULL`)
+		}
+		args = append(args, strings.Join(phrases, " AND "))
+	} else {
+		sb.WriteString(`SELECT n.id, n.title, n.plain_text FROM notes n WHERE 1=1`)
+		if !includeDeleted {
+			sb.WriteString(` AND n.deleted_at IS NULL`)
+		}
+	}
+	for _, t := range sqlShortTerms {
+		sb.WriteString(` AND (instr(lower(`)
+		sb.WriteString(titleCol)
+		sb.WriteString(`), ?) > 0 OR instr(lower(`)
+		sb.WriteString(bodyCol)
+		sb.WriteString(`), ?) > 0)`)
+		args = append(args, t, t)
+	}
+	if limit > 0 && len(goTerms) == 0 {
+		sb.WriteString(` LIMIT ?`)
+		args = append(args, limit)
+	}
+
+	rows, err := s.reader.QueryContext(ctx, sb.String(), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []NoteSearchRow
+	for rows.Next() {
+		var r NoteSearchRow
+		if err := rows.Scan(&r.ID, &r.Title, &r.PlainText); err != nil {
+			return nil, err
+		}
+		if len(goTerms) > 0 {
+			tl := strings.ToLower(r.Title)
+			pl := strings.ToLower(r.PlainText)
+			matched := true
+			for _, gt := range goTerms {
+				if !strings.Contains(tl, gt) && !strings.Contains(pl, gt) {
+					matched = false
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		out = append(out, r)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, rows.Err()
+}
+
+// GetNotesPlainText fetches plain_text only for the requested note IDs (chunked for SQLite bind limits).
+func (s *SQLStore) GetNotesPlainText(ctx context.Context, noteIDs []string) (map[string]string, error) {
+	out := make(map[string]string, len(noteIDs))
+	if len(noteIDs) == 0 {
+		return out, nil
+	}
+	const chunkSize = 500
+	for start := 0; start < len(noteIDs); start += chunkSize {
+		end := min(start+chunkSize, len(noteIDs))
+		chunk := noteIDs[start:end]
+		args := make([]any, len(chunk))
+		var sb strings.Builder
+		sb.WriteString(`SELECT id, plain_text FROM notes WHERE id IN (`)
+		for i, id := range chunk {
+			if i > 0 {
+				sb.WriteByte(',')
+			}
+			sb.WriteByte('?')
+			args[i] = id
+		}
+		sb.WriteByte(')')
+		rows, err := s.reader.QueryContext(ctx, sb.String(), args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id, pt string
+			if err := rows.Scan(&id, &pt); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			out[id] = pt
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
+// HasUnresolvedNoteLinks reports in O(1) via partial index whether any active note contains unresolved wikilinks.
+func (s *SQLStore) HasUnresolvedNoteLinks(ctx context.Context) (bool, error) {
+	var one int
+	err := s.reader.QueryRowContext(ctx, `SELECT 1 FROM notes WHERE has_unresolved_links = 1 AND deleted_at IS NULL LIMIT 1`).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ListNoteIDsWithUnresolvedLinks returns IDs of active notes flagged as having unresolved wikilinks.
+func (s *SQLStore) ListNoteIDsWithUnresolvedLinks(ctx context.Context) ([]string, error) {
+	return queryStringIDs(ctx, s.reader, `SELECT id FROM notes WHERE has_unresolved_links = 1 AND deleted_at IS NULL`)
+}
+
+// HasTagPropertyValueSubstring reports whether any active sys_tags property value contains term
+// (case-insensitive). Used by selective search to avoid treating uncatalogued raw tag IDs as
+// mandatory text-only FTS terms.
+func (s *SQLStore) HasTagPropertyValueSubstring(ctx context.Context, term string) (bool, error) {
+	t := strings.ToLower(strings.TrimSpace(term))
+	if t == "" {
+		return false, nil
+	}
+	if !hasCasedNonASCII(t) && !strings.ContainsAny(t, "<>&\"\\") {
+		var one int
+		err := s.reader.QueryRowContext(
+			ctx,
+			`SELECT 1 FROM note_property_values WHERE property_id = ? AND deleted_at IS NULL AND instr(lower(value_json), ?) > 0 LIMIT 1`,
+			model.SysPropTagsID, t,
+		).Scan(&one)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	rows, err := s.reader.QueryContext(
+		ctx,
+		`SELECT value_json FROM note_property_values WHERE property_id = ? AND deleted_at IS NULL`,
+		model.SysPropTagsID,
+	)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return false, err
+		}
+		if strings.Contains(strings.ToLower(raw), t) {
+			return true, nil
+		}
+		var arr []string
+		if json.Unmarshal([]byte(raw), &arr) == nil {
+			for _, id := range arr {
+				if strings.Contains(strings.ToLower(id), t) {
+					return true, nil
+				}
+			}
+		} else {
+			var obj map[string]any
+			if json.Unmarshal([]byte(raw), &obj) == nil {
+				for id := range obj {
+					if strings.Contains(strings.ToLower(id), t) {
+						return true, nil
+					}
+				}
+			}
+		}
+	}
+	return false, rows.Err()
+}
+
+// ClearStaleUnresolvedLinksFlags clears has_unresolved_links on candidate notes
+// (e.g., notes conservatively flagged during migration backfill that actually only contain resolved links).
+// Each candidate's live content_json is re-read and verified inside the write transaction so a concurrent
+// edit or sync replay occurring within the same millisecond cannot lose its unresolved-links flag.
+func (s *SQLStore) ClearStaleUnresolvedLinksFlags(ctx context.Context, noteUpdatedAt map[string]int64) error {
+	if len(noteUpdatedAt) == 0 {
+		return nil
+	}
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	readStmt, err := tx.PrepareContext(ctx, `SELECT content_json FROM notes WHERE id = ? AND has_unresolved_links = 1`)
+	if err != nil {
+		return err
+	}
+	defer readStmt.Close()
+	updateStmt, err := tx.PrepareContext(ctx, `UPDATE notes SET has_unresolved_links = 0 WHERE id = ? AND has_unresolved_links = 1`)
+	if err != nil {
+		return err
+	}
+	defer updateStmt.Close()
+	for id := range noteUpdatedAt {
+		var contentJSON string
+		err := readStmt.QueryRowContext(ctx, id).Scan(&contentJSON)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if contentHasUnresolvedNoteLinks(contentJSON) {
+			continue
+		}
+		if _, err := updateStmt.ExecContext(ctx, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *SQLStore) GetBlob(ctx context.Context, sha256 string) (*model.Blob, error) {
 	return getBlob(ctx, s.reader, sha256)
 }
@@ -241,6 +808,41 @@ func (s *SQLStore) ListOutlinks(ctx context.Context, sourceNoteID string) ([]mod
 	return scanNoteLinks(rows)
 }
 
+// ListOutlinksForNotes fetches all outgoing note_links for the specified source note IDs in batched IN queries.
+func (s *SQLStore) ListOutlinksForNotes(ctx context.Context, noteIDs []string) ([]model.NoteLink, error) {
+	if len(noteIDs) == 0 {
+		return nil, nil
+	}
+	var out []model.NoteLink
+	const chunkSize = 500
+	for start := 0; start < len(noteIDs); start += chunkSize {
+		end := min(start+chunkSize, len(noteIDs))
+		chunk := noteIDs[start:end]
+		args := make([]any, len(chunk))
+		var sb strings.Builder
+		sb.WriteString(`SELECT source_note_id, target_note_id, heading, context, created_at FROM note_links WHERE source_note_id IN (`)
+		for i, id := range chunk {
+			if i > 0 {
+				sb.WriteByte(',')
+			}
+			sb.WriteByte('?')
+			args[i] = id
+		}
+		sb.WriteByte(')')
+		rows, err := s.reader.QueryContext(ctx, sb.String(), args...)
+		if err != nil {
+			return nil, err
+		}
+		batch, scanErr := scanNoteLinks(rows)
+		_ = rows.Close()
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, batch...)
+	}
+	return out, nil
+}
+
 func (s *SQLStore) GetBacklinkCounts(ctx context.Context) (map[string]int, error) {
 	rows, err := s.reader.QueryContext(ctx, `
 		SELECT l.target_note_id, COUNT(*)
@@ -275,12 +877,22 @@ func (s *SQLStore) ListNoteRevisions(ctx context.Context, noteID string, limit i
 	return listNoteRevisions(ctx, s.reader, noteID, limit)
 }
 
+// ListNoteRevisionsMetadata returns revision list headers and plain_text while omitting heavy content_json.
+func (s *SQLStore) ListNoteRevisionsMetadata(ctx context.Context, noteID string, limit int) ([]model.NoteRevision, error) {
+	return listNoteRevisionsMetadata(ctx, s.reader, noteID, limit)
+}
+
 func (s *SQLStore) GetNoteRevision(ctx context.Context, noteID, revID string) (*model.NoteRevision, error) {
 	return getNoteRevision(ctx, s.reader, noteID, revID)
 }
 
 func (s *SQLStore) GetLatestNoteRevision(ctx context.Context, noteID string) (*model.NoteRevision, error) {
 	return getLatestNoteRevision(ctx, s.reader, noteID)
+}
+
+// GetLatestNoteRevisionCreatedAt fetches only the created_at timestamp of the newest revision for noteID.
+func (s *SQLStore) GetLatestNoteRevisionCreatedAt(ctx context.Context, noteID string) (int64, bool, error) {
+	return getLatestNoteRevisionCreatedAt(ctx, s.reader, noteID)
 }
 
 func (s *SQLStore) ListWhiteboards(ctx context.Context, includeDeleted, includeEmbedded bool) ([]model.Whiteboard, error) {
@@ -608,22 +1220,27 @@ func (t *sqlTx) UpsertNote(ctx context.Context, n model.Note) error {
 	if n.Pinned {
 		pinnedInt = 1
 	}
+	unresolvedInt := 0
+	if contentHasUnresolvedNoteLinks(contentStr) {
+		unresolvedInt = 1
+	}
 	_, err := t.tx.ExecContext(ctx, `
-		INSERT INTO notes (id, folder_id, database_id, title, content_json, plain_text, excerpt, cover_blob_hash, pinned, created_at, updated_at, hidden_at, deleted_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO notes (id, folder_id, database_id, title, content_json, plain_text, excerpt, cover_blob_hash, pinned, has_unresolved_links, created_at, updated_at, hidden_at, deleted_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
-			folder_id       = excluded.folder_id,
-			database_id     = excluded.database_id,
-			title           = excluded.title,
-			content_json    = excluded.content_json,
-			plain_text      = excluded.plain_text,
-			excerpt         = excluded.excerpt,
-			cover_blob_hash = excluded.cover_blob_hash,
-			pinned          = excluded.pinned,
-			updated_at      = excluded.updated_at,
-			hidden_at       = excluded.hidden_at,
-			deleted_at      = excluded.deleted_at
-	`, n.ID, strPtrArg(n.FolderID), strPtrArg(n.DatabaseID), n.Title, contentStr, n.PlainText, n.Excerpt, n.CoverBlobHash, pinnedInt, n.CreatedAt, n.UpdatedAt, int64PtrArg(n.HiddenAt), int64PtrArg(n.DeletedAt))
+			folder_id            = excluded.folder_id,
+			database_id          = excluded.database_id,
+			title                = excluded.title,
+			content_json         = excluded.content_json,
+			plain_text           = excluded.plain_text,
+			excerpt              = excluded.excerpt,
+			cover_blob_hash      = excluded.cover_blob_hash,
+			pinned               = excluded.pinned,
+			has_unresolved_links = excluded.has_unresolved_links,
+			updated_at           = excluded.updated_at,
+			hidden_at            = excluded.hidden_at,
+			deleted_at           = excluded.deleted_at
+	`, n.ID, strPtrArg(n.FolderID), strPtrArg(n.DatabaseID), n.Title, contentStr, n.PlainText, n.Excerpt, n.CoverBlobHash, pinnedInt, unresolvedInt, n.CreatedAt, n.UpdatedAt, int64PtrArg(n.HiddenAt), int64PtrArg(n.DeletedAt))
 	if err != nil {
 		return err
 	}
@@ -857,35 +1474,85 @@ func (t *sqlTx) DeleteTemplatesByDatabase(ctx context.Context, databaseID string
 }
 
 func (t *sqlTx) ReplaceNoteLinks(ctx context.Context, sourceNoteID string, links []model.NoteLink) error {
-	if _, err := t.tx.ExecContext(ctx, `DELETE FROM note_links WHERE source_note_id = ?`, sourceNoteID); err != nil {
-		return err
-	}
-	if len(links) == 0 {
-		return nil
-	}
 	type linkKey struct {
 		targetID string
 		heading  string
 	}
-	seen := make(map[linkKey]struct{}, len(links))
-	for _, l := range links {
-		targetID := strings.TrimSpace(l.TargetNoteID)
-		if targetID == "" || targetID == sourceNoteID {
-			continue
+	var deduped []model.NoteLink
+	var seen map[linkKey]string
+	if len(links) > 0 {
+		seen = make(map[linkKey]string, len(links))
+		deduped = make([]model.NoteLink, 0, len(links))
+		for _, l := range links {
+			targetID := strings.TrimSpace(l.TargetNoteID)
+			if targetID == "" || targetID == sourceNoteID {
+				continue
+			}
+			heading := strings.TrimSpace(l.Heading)
+			key := linkKey{targetID: targetID, heading: heading}
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = l.Context
+			l.TargetNoteID = targetID
+			l.Heading = heading
+			deduped = append(deduped, l)
 		}
-		heading := strings.TrimSpace(l.Heading)
-		key := linkKey{targetID: targetID, heading: heading}
-		if _, dup := seen[key]; dup {
-			continue
+	}
+
+	if len(deduped) == 0 {
+		var exists int
+		err := t.tx.QueryRowContext(ctx, `SELECT 1 FROM note_links WHERE source_note_id = ? LIMIT 1`, sourceNoteID).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
 		}
-		seen[key] = struct{}{}
+		if err != nil {
+			return err
+		}
+		_, err = t.tx.ExecContext(ctx, `DELETE FROM note_links WHERE source_note_id = ?`, sourceNoteID)
+		return err
+	}
+
+	// Skip DELETE + INSERT when stored outgoing links are already identical.
+	rows, err := t.tx.QueryContext(ctx, `SELECT target_note_id, heading, context FROM note_links WHERE source_note_id = ?`, sourceNoteID)
+	if err != nil {
+		return err
+	}
+	existingCount := 0
+	unchanged := true
+	for rows.Next() {
+		var tid, heading, ctxText string
+		if err := rows.Scan(&tid, &heading, &ctxText); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		existingCount++
+		if wantCtx, ok := seen[linkKey{targetID: tid, heading: heading}]; !ok || wantCtx != ctxText {
+			unchanged = false
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+	if unchanged && existingCount == len(deduped) {
+		return nil
+	}
+
+	if existingCount > 0 {
+		if _, err := t.tx.ExecContext(ctx, `DELETE FROM note_links WHERE source_note_id = ?`, sourceNoteID); err != nil {
+			return err
+		}
+	}
+	for _, l := range deduped {
 		if _, err := t.tx.ExecContext(ctx, `
 			INSERT INTO note_links (source_note_id, target_note_id, heading, context, created_at)
 			VALUES (?, ?, ?, ?, ?)
 			ON CONFLICT (source_note_id, target_note_id, heading) DO UPDATE SET
 				context    = excluded.context,
 				created_at = excluded.created_at
-		`, sourceNoteID, targetID, heading, l.Context, l.CreatedAt); err != nil {
+		`, sourceNoteID, l.TargetNoteID, l.Heading, l.Context, l.CreatedAt); err != nil {
 			return err
 		}
 	}
@@ -899,6 +1566,11 @@ func (t *sqlTx) DeleteNoteLinksByNote(ctx context.Context, noteID string) error 
 
 func (t *sqlTx) GetLatestNoteRevision(ctx context.Context, noteID string) (*model.NoteRevision, error) {
 	return getLatestNoteRevision(ctx, t.tx, noteID)
+}
+
+// GetLatestNoteRevisionCreatedAt fetches only created_at of the newest revision inside a write transaction.
+func (t *sqlTx) GetLatestNoteRevisionCreatedAt(ctx context.Context, noteID string) (int64, bool, error) {
+	return getLatestNoteRevisionCreatedAt(ctx, t.tx, noteID)
 }
 
 func (t *sqlTx) InsertNoteRevision(ctx context.Context, rev model.NoteRevision) error {
@@ -953,6 +1625,9 @@ func (t *sqlTx) UpsertWhiteboard(ctx context.Context, wb model.Whiteboard) error
 		sceneStr = model.DefaultWhiteboardSceneJSON
 	}
 	wb.SceneJSON = json.RawMessage(sceneStr)
+	elemCount, attachedIDs, attachedJSON := summarizeWhiteboardScene(wb.SceneJSON)
+	wb.ElementCount = elemCount
+	wb.AttachedNoteIDs = attachedIDs
 	pinnedInt := 0
 	if wb.Pinned {
 		pinnedInt = 1
@@ -962,19 +1637,21 @@ func (t *sqlTx) UpsertWhiteboard(ctx context.Context, wb model.Whiteboard) error
 		embeddedInt = 1
 	}
 	_, err := t.tx.ExecContext(ctx, `
-		INSERT INTO whiteboards (id, folder_id, title, scene_json, thumbnail_svg, pinned, is_embedded, created_at, updated_at, hidden_at, deleted_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO whiteboards (id, folder_id, title, scene_json, thumbnail_svg, pinned, is_embedded, element_count, attached_note_ids_json, created_at, updated_at, hidden_at, deleted_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
-			folder_id     = excluded.folder_id,
-			title         = excluded.title,
-			scene_json    = excluded.scene_json,
-			thumbnail_svg = excluded.thumbnail_svg,
-			pinned        = excluded.pinned,
-			is_embedded   = excluded.is_embedded,
-			updated_at    = excluded.updated_at,
-			hidden_at     = excluded.hidden_at,
-			deleted_at    = excluded.deleted_at
-	`, wb.ID, strPtrArg(wb.FolderID), wb.Title, sceneStr, wb.ThumbnailSVG, pinnedInt, embeddedInt, wb.CreatedAt, wb.UpdatedAt, int64PtrArg(wb.HiddenAt), int64PtrArg(wb.DeletedAt))
+			folder_id              = excluded.folder_id,
+			title                  = excluded.title,
+			scene_json             = excluded.scene_json,
+			thumbnail_svg          = excluded.thumbnail_svg,
+			pinned                 = excluded.pinned,
+			is_embedded            = excluded.is_embedded,
+			element_count          = excluded.element_count,
+			attached_note_ids_json = excluded.attached_note_ids_json,
+			updated_at             = excluded.updated_at,
+			hidden_at              = excluded.hidden_at,
+			deleted_at             = excluded.deleted_at
+	`, wb.ID, strPtrArg(wb.FolderID), wb.Title, sceneStr, wb.ThumbnailSVG, pinnedInt, embeddedInt, elemCount, attachedJSON, wb.CreatedAt, wb.UpdatedAt, int64PtrArg(wb.HiddenAt), int64PtrArg(wb.DeletedAt))
 	if err != nil {
 		return err
 	}
@@ -1076,6 +1753,50 @@ func listNoteRevisions(ctx context.Context, q queryable, noteID string, limit in
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+func listNoteRevisionsMetadata(ctx context.Context, q queryable, noteID string, limit int) ([]model.NoteRevision, error) {
+	if limit <= 0 {
+		limit = 40
+	}
+	rows, err := q.QueryContext(ctx, `
+		SELECT id, note_id, title, plain_text, reason, created_at
+		FROM note_revisions
+		WHERE note_id = ?
+		ORDER BY created_at DESC, id DESC
+		LIMIT ?
+	`, noteID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.NoteRevision
+	for rows.Next() {
+		var r model.NoteRevision
+		if err := rows.Scan(&r.ID, &r.NoteID, &r.Title, &r.PlainText, &r.Reason, &r.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func getLatestNoteRevisionCreatedAt(ctx context.Context, q queryable, noteID string) (int64, bool, error) {
+	var createdAt int64
+	err := q.QueryRowContext(ctx, `
+		SELECT created_at
+		FROM note_revisions
+		WHERE note_id = ?
+		ORDER BY created_at DESC, id DESC
+		LIMIT 1
+	`, noteID).Scan(&createdAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return createdAt, true, nil
 }
 
 func getNoteRevision(ctx context.Context, q queryable, noteID, revID string) (*model.NoteRevision, error) {
@@ -1631,7 +2352,7 @@ func buildWhiteboardWhere(includeDeleted, includeEmbedded bool) string {
 
 func listWhiteboards(ctx context.Context, q queryable, includeDeleted, includeEmbedded bool) ([]model.Whiteboard, error) {
 	query := `
-		SELECT id, folder_id, title, scene_json, thumbnail_svg, pinned, is_embedded, created_at, updated_at, hidden_at, deleted_at
+		SELECT id, folder_id, title, scene_json, thumbnail_svg, pinned, is_embedded, element_count, attached_note_ids_json, created_at, updated_at, hidden_at, deleted_at
 		FROM whiteboards
 		` + buildWhiteboardWhere(includeDeleted, includeEmbedded) + `
 		ORDER BY updated_at DESC, id DESC
@@ -1661,22 +2382,8 @@ func listWhiteboardSummaries(ctx context.Context, q queryable, includeDeleted, i
 			thumbnail_svg,
 			pinned,
 			is_embedded,
-			CASE
-				WHEN json_valid(scene_json) AND json_type(scene_json, '$.elements') = 'array'
-				THEN json_array_length(scene_json, '$.elements')
-				ELSE 0
-			END AS element_count,
-			CASE
-				WHEN json_valid(scene_json) AND json_type(scene_json, '$.elements') = 'array'
-				THEN COALESCE((
-					SELECT json_group_array(trim(json_extract(je.value, '$.noteId')))
-					FROM json_each(whiteboards.scene_json, '$.elements') AS je
-					WHERE json_extract(je.value, '$.type') = 'noteCard'
-					  AND json_type(je.value, '$.noteId') = 'text'
-					  AND trim(json_extract(je.value, '$.noteId')) != ''
-				), '[]')
-				ELSE '[]'
-			END AS attached_note_ids_json,
+			element_count,
+			attached_note_ids_json,
 			created_at,
 			updated_at,
 			hidden_at,
@@ -1722,12 +2429,13 @@ func listWhiteboardSummaries(ctx context.Context, q queryable, includeDeleted, i
 }
 
 func parseAttachedNoteIDsJSON(raw string) []string {
-	out := make([]string, 0)
-	if strings.TrimSpace(raw) == "" {
-		return out
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "[]" {
+		return []string{}
 	}
+	out := make([]string, 0)
 	var ids []string
-	if err := json.Unmarshal([]byte(raw), &ids); err != nil {
+	if err := json.Unmarshal([]byte(trimmed), &ids); err != nil {
 		return out
 	}
 	seen := make(map[string]struct{}, len(ids))
@@ -1745,23 +2453,79 @@ func parseAttachedNoteIDsJSON(raw string) []string {
 	return out
 }
 
+func summarizeWhiteboardScene(raw []byte) (int, []string, string) {
+	if len(raw) == 0 {
+		return 0, []string{}, "[]"
+	}
+	var env struct {
+		Elements []json.RawMessage `json:"elements"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return 0, []string{}, "[]"
+	}
+	elemCount := len(env.Elements)
+	if elemCount == 0 {
+		return 0, []string{}, "[]"
+	}
+	var (
+		ids  []string
+		seen map[string]struct{}
+	)
+	for _, rawEl := range env.Elements {
+		if !bytes.Contains(rawEl, []byte("noteCard")) && !bytes.Contains(rawEl, []byte(`\u`)) {
+			continue
+		}
+		var m map[string]any
+		if err := json.Unmarshal(rawEl, &m); err != nil || m == nil {
+			continue
+		}
+		t, _ := m["type"].(string)
+		if t != "noteCard" {
+			continue
+		}
+		nid, _ := m["noteId"].(string)
+		id := strings.TrimSpace(nid)
+		if id == "" {
+			continue
+		}
+		if seen == nil {
+			seen = make(map[string]struct{}, 4)
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return elemCount, []string{}, "[]"
+	}
+	encoded, err := json.Marshal(ids)
+	if err != nil {
+		return elemCount, ids, "[]"
+	}
+	return elemCount, ids, string(encoded)
+}
+
 func getWhiteboard(ctx context.Context, q queryable, id string) (*model.Whiteboard, error) {
 	var (
-		wb          model.Whiteboard
-		folderID    sql.NullString
-		sceneStr    string
-		pinnedInt   int
-		embeddedInt int
-		hidAt       sql.NullInt64
-		delAt       sql.NullInt64
+		wb           model.Whiteboard
+		folderID     sql.NullString
+		sceneStr     string
+		pinnedInt    int
+		embeddedInt  int
+		elemCount    int
+		attachedJSON string
+		hidAt        sql.NullInt64
+		delAt        sql.NullInt64
 	)
 	err := q.QueryRowContext(ctx, `
-		SELECT id, folder_id, title, scene_json, thumbnail_svg, pinned, is_embedded, created_at, updated_at, hidden_at, deleted_at
+		SELECT id, folder_id, title, scene_json, thumbnail_svg, pinned, is_embedded, element_count, attached_note_ids_json, created_at, updated_at, hidden_at, deleted_at
 		FROM whiteboards
 		WHERE id = ?
 	`, id).Scan(
 		&wb.ID, &folderID, &wb.Title, &sceneStr, &wb.ThumbnailSVG,
-		&pinnedInt, &embeddedInt, &wb.CreatedAt, &wb.UpdatedAt, &hidAt, &delAt,
+		&pinnedInt, &embeddedInt, &elemCount, &attachedJSON, &wb.CreatedAt, &wb.UpdatedAt, &hidAt, &delAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -1769,31 +2533,33 @@ func getWhiteboard(ctx context.Context, q queryable, id string) (*model.Whiteboa
 	if err != nil {
 		return nil, err
 	}
-	hydrateWhiteboardFields(&wb, folderID, sceneStr, pinnedInt, embeddedInt, hidAt, delAt)
+	hydrateWhiteboardFields(&wb, folderID, sceneStr, pinnedInt, embeddedInt, elemCount, attachedJSON, hidAt, delAt)
 	return &wb, nil
 }
 
 func scanWhiteboardRow(rows *sql.Rows) (model.Whiteboard, error) {
 	var (
-		wb          model.Whiteboard
-		folderID    sql.NullString
-		sceneStr    string
-		pinnedInt   int
-		embeddedInt int
-		hidAt       sql.NullInt64
-		delAt       sql.NullInt64
+		wb           model.Whiteboard
+		folderID     sql.NullString
+		sceneStr     string
+		pinnedInt    int
+		embeddedInt  int
+		elemCount    int
+		attachedJSON string
+		hidAt        sql.NullInt64
+		delAt        sql.NullInt64
 	)
 	if err := rows.Scan(
 		&wb.ID, &folderID, &wb.Title, &sceneStr, &wb.ThumbnailSVG,
-		&pinnedInt, &embeddedInt, &wb.CreatedAt, &wb.UpdatedAt, &hidAt, &delAt,
+		&pinnedInt, &embeddedInt, &elemCount, &attachedJSON, &wb.CreatedAt, &wb.UpdatedAt, &hidAt, &delAt,
 	); err != nil {
 		return model.Whiteboard{}, err
 	}
-	hydrateWhiteboardFields(&wb, folderID, sceneStr, pinnedInt, embeddedInt, hidAt, delAt)
+	hydrateWhiteboardFields(&wb, folderID, sceneStr, pinnedInt, embeddedInt, elemCount, attachedJSON, hidAt, delAt)
 	return wb, nil
 }
 
-func hydrateWhiteboardFields(wb *model.Whiteboard, folderID sql.NullString, sceneStr string, pinnedInt, embeddedInt int, hidAt, delAt sql.NullInt64) {
+func hydrateWhiteboardFields(wb *model.Whiteboard, folderID sql.NullString, sceneStr string, pinnedInt, embeddedInt, elemCount int, attachedJSON string, hidAt, delAt sql.NullInt64) {
 	if strings.TrimSpace(sceneStr) == "" {
 		sceneStr = model.DefaultWhiteboardSceneJSON
 	}
@@ -1801,12 +2567,62 @@ func hydrateWhiteboardFields(wb *model.Whiteboard, folderID sql.NullString, scen
 	wb.SceneJSON = json.RawMessage(sceneStr)
 	wb.Pinned = pinnedInt != 0
 	wb.IsEmbedded = embeddedInt != 0
-	wb.ElementCount = model.CountWhiteboardElements(wb.SceneJSON)
-	wb.AttachedNoteIDs = model.ExtractWhiteboardAttachedNoteIDs(wb.SceneJSON)
+	wb.ElementCount = elemCount
+	wb.AttachedNoteIDs = parseAttachedNoteIDsJSON(attachedJSON)
 	wb.HiddenAt = nullInt64Ptr(hidAt)
 	wb.Hidden = wb.HiddenAt != nil
 	wb.EffectiveHidden = wb.Hidden
 	wb.DeletedAt = nullInt64Ptr(delAt)
+}
+
+func hasCasedNonASCII(s string) bool {
+	for _, r := range s {
+		if r >= utf8.RuneSelf && unicode.ToLower(r) != unicode.ToUpper(r) {
+			return true
+		}
+	}
+	return false
+}
+
+type pmLinkProbeNode struct {
+	Type    string            `json:"type"`
+	Attrs   map[string]any    `json:"attrs"`
+	Content []pmLinkProbeNode `json:"content"`
+}
+
+func contentHasUnresolvedNoteLinks(contentStr string) bool {
+	if !strings.Contains(contentStr, `"noteLink"`) {
+		return false
+	}
+	var root pmLinkProbeNode
+	if err := json.Unmarshal([]byte(contentStr), &root); err != nil {
+		// Conservative fallback on malformed JSON so no unresolved link can be missed.
+		return true
+	}
+	var walk func(n *pmLinkProbeNode) bool
+	walk = func(n *pmLinkProbeNode) bool {
+		if n.Type == "codeBlock" {
+			return false
+		}
+		if n.Type == "noteLink" {
+			targetID, _ := n.Attrs["targetId"].(string)
+			if strings.TrimSpace(targetID) == "" {
+				rawTarget, _ := n.Attrs["rawTarget"].(string)
+				label, _ := n.Attrs["label"].(string)
+				if strings.TrimSpace(rawTarget) != "" || strings.TrimSpace(label) != "" {
+					return true
+				}
+			}
+			return false
+		}
+		for i := range n.Content {
+			if walk(&n.Content[i]) {
+				return true
+			}
+		}
+		return false
+	}
+	return walk(&root)
 }
 
 // --- Null helpers ---

@@ -3,15 +3,181 @@ package shell
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/design"
-	"github.com/Lynrando/Mote/internal/ui/state"
+	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
+
+const (
+	historyVirtThreshold          = 40
+	historyVirtOverscan           = 8
+	historyRowGap         float32 = 2
+	historyDayHdrEstH     float32 = 28
+	historyRevNoExEstH    float32 = 58
+	historyRevWithExEstH  float32 = 76
+)
+
+type historyRevMeta struct {
+	dayKey       string
+	dateTime     string
+	hhmm         string
+	wordSuffix   string
+	reasonLabel  string
+	isConflict   bool
+	title        string
+	excerptShort string
+	hasExcerpt   bool
+}
+
+type historyFlatEntry struct {
+	isHeader bool
+	dayLabel string
+	revIdx   int
+	yOffset  float32
+	height   float32
+}
+
+type historyDrawerState struct {
+	scroll      ui.ScrollState
+	viewportH   float32
+	metaByRevID map[string]historyRevMeta
+	flatNoteID  string
+	flatCount   int
+	flatFirstID string
+	flatLastID  string
+	flatToday   string
+	flatEntries []historyFlatEntry
+	flatTotalH  float32
+}
+
+var historyDrawerStates sync.Map // *App -> *historyDrawerState
+
+func (a *App) historyUI() *historyDrawerState {
+	if v, ok := historyDrawerStates.Load(a); ok {
+		return v.(*historyDrawerState)
+	}
+	st := &historyDrawerState{
+		metaByRevID: make(map[string]historyRevMeta),
+	}
+	actual, _ := historyDrawerStates.LoadOrStore(a, st)
+	return actual.(*historyDrawerState)
+}
+
+func (hst *historyDrawerState) reset() {
+	hst.scroll = ui.ScrollState{}
+	clear(hst.metaByRevID)
+	hst.flatNoteID = ""
+	hst.flatCount = 0
+	hst.flatFirstID = ""
+	hst.flatLastID = ""
+	hst.flatToday = ""
+	hst.flatEntries = hst.flatEntries[:0]
+	hst.flatTotalH = 0
+}
+
+func (hst *historyDrawerState) revMeta(r noteops.NoteRevisionSummary) historyRevMeta {
+	if m, ok := hst.metaByRevID[r.ID]; ok {
+		return m
+	}
+	ex := strings.TrimSpace(r.Excerpt)
+	exShort := ""
+	if ex != "" {
+		exShort = truncateRunes(ex, 40)
+	}
+	m := historyRevMeta{
+		dayKey:       formatDayKey(r.CreatedAt),
+		dateTime:     formatDateTime(r.CreatedAt),
+		hhmm:         formatHHMM(r.CreatedAt),
+		wordSuffix:   "· " + revisionWordCountLabel(r.PlainText, r.Excerpt),
+		reasonLabel:  revisionReasonLabel(r.Reason),
+		isConflict:   isSyncConflictReason(r.Reason),
+		title:        noteDisplayTitle(r.Title, r.Excerpt),
+		excerptShort: exShort,
+		hasExcerpt:   ex != "",
+	}
+	if hst.metaByRevID == nil {
+		hst.metaByRevID = make(map[string]historyRevMeta, 16)
+	}
+	hst.metaByRevID[r.ID] = m
+	return m
+}
+
+func (hst *historyDrawerState) getFlatEntries(noteID string, revs []noteops.NoteRevisionSummary, now time.Time) ([]historyFlatEntry, float32) {
+	todayKey := now.Format("2006-01-02")
+	firstID, lastID := "", ""
+	if len(revs) > 0 {
+		firstID = revs[0].ID
+		lastID = revs[len(revs)-1].ID
+	}
+	if hst.flatNoteID == noteID &&
+		hst.flatCount == len(revs) &&
+		hst.flatFirstID == firstID &&
+		hst.flatLastID == lastID &&
+		hst.flatToday == todayKey {
+		return hst.flatEntries, hst.flatTotalH
+	}
+
+	yesterdayKey := now.AddDate(0, 0, -1).Format("2006-01-02")
+	entries := hst.flatEntries[:0]
+	var y float32
+	push := func(e historyFlatEntry) {
+		if len(entries) > 0 {
+			y += historyRowGap
+		}
+		e.yOffset = y
+		y += e.height
+		entries = append(entries, e)
+	}
+
+	lastDay := ""
+	for i, r := range revs {
+		m := hst.revMeta(r)
+		if m.dayKey != lastDay {
+			lastDay = m.dayKey
+			dayLbl := m.dayKey
+			switch {
+			case r.CreatedAt <= 0:
+				dayLbl = "Unknown date"
+			case m.dayKey == todayKey:
+				dayLbl = "Today"
+			case m.dayKey == yesterdayKey:
+				dayLbl = "Yesterday"
+			}
+			push(historyFlatEntry{
+				isHeader: true,
+				dayLabel: dayLbl,
+				revIdx:   -1,
+				height:   historyDayHdrEstH,
+			})
+		}
+		h := historyRevNoExEstH
+		if m.hasExcerpt {
+			h = historyRevWithExEstH
+		}
+		push(historyFlatEntry{
+			isHeader: false,
+			revIdx:   i,
+			height:   h,
+		})
+	}
+
+	hst.flatNoteID = noteID
+	hst.flatCount = len(revs)
+	hst.flatFirstID = firstID
+	hst.flatLastID = lastID
+	hst.flatToday = todayKey
+	hst.flatEntries = entries
+	hst.flatTotalH = y
+	return entries, y
+}
 
 // OpenHistory opens the right-docked 320pt Version History slide-over drawer for noteID.
 func (a *App) OpenHistory(noteID string) {
@@ -35,6 +201,7 @@ func (a *App) OpenHistory(noteID string) {
 	a.historyList = revs
 	a.historySelectedID = ""
 	a.historyDetail = nil
+	a.historyUI().reset()
 	if len(revs) > 0 {
 		a.selectHistoryRevision(noteID, revs[0].ID)
 	}
@@ -53,6 +220,7 @@ func (a *App) closeHistory() {
 	a.historyList = nil
 	a.historySelectedID = ""
 	a.historyDetail = nil
+	a.historyUI().reset()
 	a.st.Invalidate()
 }
 
@@ -286,115 +454,192 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 								TextColor(design.ColorMutedForeground())
 						})
 				} else {
-					sc := ui.Scroll(c).Key("history-list").Grow(1).Shrink(1).MinHeight(0).FillWidth()
+					hst := a.historyUI()
+					entries, totalH := hst.getFlatEntries(a.historyNoteID, a.historyList, now)
+					sc := ui.Scroll(c).Key("history-list").TrackScroll(&hst.scroll).Grow(1).Shrink(1).MinHeight(0).FillWidth()
+					if vh := sc.Bounds().H; vh > 0 {
+						hst.viewportH = vh
+					} else if _, winH := c.Size(); winH > 0 {
+						hst.viewportH = max(240, winH-HeaderH-96)
+					} else {
+						hst.viewportH = 560
+					}
 					design.ApplyScrollbar(sc, 0)
-					sc.Children(func() {
-						ui.Column(c).FillWidth().Padding(6, 6, 12, 6).Gap(2).Children(func() {
-							lastDay := ""
-							for _, rev := range a.historyList {
-								r := rev
-								dk := formatDayKey(r.CreatedAt)
-								if dk != lastDay {
-									lastDay = dk
-									ui.Text(c, formatDayLabel(r.CreatedAt, now)).
-										SingleLine().
-										Padding(8, 8, 4, 8).
-										Font(theme.UIFamily()).
-										FontSize(design.TextXS).
-										FontWeight(500).
-										TextColor(design.ColorMutedForeground())
-								}
 
-								selected := r.ID == a.historySelectedID
-								row := ui.ButtonBase(c.Key("hist-row-"+r.ID)).
-									Label(formatDateTime(r.CreatedAt)).
-									FillWidth().
-									Padding(8, 10).
-									Radius(design.G.MenuRowR).
-									Column().
-									Gap(4).
-									AlignItems(ui.Stretch).
-									FocusRing(false).
-									Cursor(ui.CursorPointer).
-									OnClick(func() {
-										if !selected {
-											a.selectHistoryRevision(a.historyNoteID, r.ID)
-										}
-									})
+					renderEntry := func(entry historyFlatEntry) {
+						if entry.isHeader {
+							ui.Text(c, entry.dayLabel).
+								SingleLine().
+								Padding(8, 8, 4, 8).
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								FontWeight(500).
+								TextColor(design.ColorMutedForeground())
+							return
+						}
+						r := a.historyList[entry.revIdx]
+						m := hst.revMeta(r)
+						selected := r.ID == a.historySelectedID
+						row := ui.ButtonBase(c.Key("hist-row-"+r.ID)).
+							Label(m.dateTime).
+							FillWidth().
+							Padding(8, 10).
+							Radius(design.G.MenuRowR).
+							Column().
+							Gap(4).
+							AlignItems(ui.Stretch).
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
+							OnClick(func() {
+								if !selected {
+									a.selectHistoryRevision(a.historyNoteID, r.ID)
+								}
+							})
+						if selected {
+							row.Background(design.ColorAccent())
+							if a.historyScrollToSelected {
+								row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
+								a.historyScrollToSelected = false
+							}
+						} else if row.Hovered() {
+							row.Background(design.ColorAccentHover())
+						}
+
+						row.Children(func() {
+							ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).Children(func() {
+								weight := 400
 								if selected {
-									row.Background(design.ColorAccent())
-									if a.historyScrollToSelected {
-										row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
-										a.historyScrollToSelected = false
-									}
-								} else if row.Hovered() {
-									row.Background(design.ColorAccentHover())
+									weight = 600
 								}
-
-								row.Children(func() {
-									ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).Children(func() {
-										weight := 400
-										if selected {
-											weight = 600
-										}
-										ui.Row(c).Gap(5).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-											ui.Text(c, formatHHMM(r.CreatedAt)).
+								ui.Row(c).Gap(5).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+									ui.Text(c, m.hhmm).
+										SingleLine().
+										Shrink(0).
+										Font(theme.UIFamily()).
+										FontSize(design.TextSM).
+										FontWeight(weight).
+										TextColor(design.ColorForeground())
+									ui.Text(c, m.wordSuffix).
+										SingleLine().
+										Shrink(1).
+										Font(theme.UIFamily()).
+										FontSize(11).
+										TextColor(design.ColorMutedForeground())
+								})
+								if m.isConflict {
+									badgeBg := theme.RGBF(245, 158, 11, 0.14)
+									badgeFg := theme.Hex(0xb45309)
+									badgeBd := theme.RGBF(245, 158, 11, 0.35)
+									if theme.Dark() {
+										badgeBg = theme.RGBF(245, 158, 11, 0.18)
+										badgeFg = theme.Hex(0xfbbf24)
+										badgeBd = theme.RGBF(245, 158, 11, 0.40)
+									}
+									ui.Row(c).Key("hist-conflict-badge-"+r.ID).
+										Shrink(0).
+										Padding(1, 6).
+										Radius(design.RadiusPill).
+										Background(badgeBg).
+										Border(0.75, badgeBd).
+										AlignItems(ui.Center).
+										Gap(3).
+										Children(func() {
+											design.Icon(c, "triangle-alert", 10.5, badgeFg)
+											ui.Text(c, m.reasonLabel).
 												SingleLine().
-												Shrink(0).
 												Font(theme.UIFamily()).
-												FontSize(design.TextSM).
-												FontWeight(weight).
-												TextColor(design.ColorForeground())
-											ui.Text(c, "· "+revisionWordCountLabel(r.PlainText, r.Excerpt)).
-												SingleLine().
-												Shrink(1).
-												Font(theme.UIFamily()).
-												FontSize(11).
-												TextColor(design.ColorMutedForeground())
+												FontSize(10.5).
+												FontWeight(600).
+												TextColor(badgeFg)
 										})
-										if isSyncConflictReason(r.Reason) {
-											badgeBg := theme.RGBF(245, 158, 11, 0.14)
-											badgeFg := theme.Hex(0xb45309)
-											badgeBd := theme.RGBF(245, 158, 11, 0.35)
-											if theme.Dark() {
-												badgeBg = theme.RGBF(245, 158, 11, 0.18)
-												badgeFg = theme.Hex(0xfbbf24)
-												badgeBd = theme.RGBF(245, 158, 11, 0.40)
-											}
-											ui.Row(c).Key("hist-conflict-badge-"+r.ID).
-												Shrink(0).
-												Padding(1, 6).
-												Radius(design.RadiusPill).
-												Background(badgeBg).
-												Border(0.75, badgeBd).
-												AlignItems(ui.Center).
-												Gap(3).
-												Children(func() {
-													design.Icon(c, "triangle-alert", 10.5, badgeFg)
-													ui.Text(c, revisionReasonLabel(r.Reason)).
-														SingleLine().
-														Font(theme.UIFamily()).
-														FontSize(10.5).
-														FontWeight(600).
-														TextColor(badgeFg)
-												})
-										} else {
-											design.NewBadge(revisionReasonLabel(r.Reason)).Render(c)
+								} else {
+									design.NewBadge(m.reasonLabel).Render(c)
+								}
+							})
+							ui.Text(c, m.title).
+								SingleLine().
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								TextColor(design.ColorForeground())
+							if m.hasExcerpt {
+								ui.Text(c, m.excerptShort).
+									SingleLine().
+									Font(theme.UIFamily()).
+									FontSize(design.TextXS).
+									TextColor(design.ColorMutedForeground())
+							}
+						})
+					}
+
+					sc.Children(func() {
+						if len(a.historyList) > historyVirtThreshold && len(entries) > 0 {
+							scrollY := hst.scroll.Y - 6
+							if scrollY < 0 {
+								scrollY = 0
+							}
+							firstIdx := sort.Search(len(entries), func(i int) bool {
+								return entries[i].yOffset+entries[i].height >= scrollY
+							}) - historyVirtOverscan
+							if firstIdx < 0 {
+								firstIdx = 0
+							}
+							visBottom := scrollY + hst.viewportH
+							lastIdx := sort.Search(len(entries), func(i int) bool {
+								return entries[i].yOffset > visBottom
+							}) + historyVirtOverscan
+							if lastIdx > len(entries) {
+								lastIdx = len(entries)
+							}
+							if firstIdx > lastIdx {
+								firstIdx = lastIdx
+							}
+							selEntryIdx := -1
+							if a.historyScrollToSelected && a.historySelectedID != "" {
+								for i, e := range entries {
+									if !e.isHeader && a.historyList[e.revIdx].ID == a.historySelectedID {
+										selEntryIdx = i
+										break
+									}
+								}
+							}
+							ui.Column(c).FillWidth().Padding(6, 6, 12, 6).Gap(0).Children(func() {
+								var cursorY float32
+								emitSpacer := func(key string, toY float32) {
+									if h := toY - cursorY; h > 0 {
+										ui.Box(c).Key(key).FillWidth().Height(h).Shrink(0)
+										cursorY = toY
+									}
+								}
+								if selEntryIdx >= 0 && selEntryIdx < firstIdx {
+									se := entries[selEntryIdx]
+									emitSpacer("hist-virt-top-pre", se.yOffset)
+									renderEntry(se)
+									cursorY = se.yOffset + se.height
+								}
+								if firstIdx < lastIdx {
+									emitSpacer("hist-virt-top", entries[firstIdx].yOffset)
+									ui.Column(c).FillWidth().Gap(historyRowGap).Children(func() {
+										for i := firstIdx; i < lastIdx; i++ {
+											renderEntry(entries[i])
 										}
 									})
-									ui.Text(c, noteDisplayTitle(r.Title, r.Excerpt)).
-										SingleLine().
-										Font(theme.UIFamily()).
-										FontSize(design.TextXS).
-										TextColor(design.ColorForeground())
-									if ex := strings.TrimSpace(r.Excerpt); ex != "" {
-										ui.Text(c, truncateRunes(ex, 40)).
-											SingleLine().
-											Font(theme.UIFamily()).
-											FontSize(design.TextXS).
-											TextColor(design.ColorMutedForeground())
-									}
-								})
+									last := entries[lastIdx-1]
+									cursorY = last.yOffset + last.height
+								}
+								if selEntryIdx >= lastIdx && selEntryIdx < len(entries) {
+									se := entries[selEntryIdx]
+									emitSpacer("hist-virt-bot-pre", se.yOffset)
+									renderEntry(se)
+									cursorY = se.yOffset + se.height
+								}
+								emitSpacer("hist-virt-bot", totalH)
+							})
+							return
+						}
+
+						ui.Column(c).FillWidth().Padding(6, 6, 12, 6).Gap(historyRowGap).Children(func() {
+							for _, entry := range entries {
+								renderEntry(entry)
 							}
 						})
 					})

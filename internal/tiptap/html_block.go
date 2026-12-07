@@ -1,9 +1,12 @@
 package tiptap
 
 import (
-	"io"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/net/html"
 )
@@ -56,8 +59,14 @@ func IsMoteHTMLCloseLine(trimmed string) bool {
 // StripMoteHTMLDelimiters normalizes CRLF to LF and strips a single outer
 // `<!-- mote:html -->` ... `<!-- /mote:html -->` wrapper if present.
 func StripMoteHTMLDelimiters(raw string) string {
-	norm := strings.ReplaceAll(raw, "\r\n", "\n")
-	norm = strings.ReplaceAll(norm, "\r", "\n")
+	norm := raw
+	if strings.IndexByte(norm, '\r') >= 0 {
+		norm = strings.ReplaceAll(norm, "\r\n", "\n")
+		norm = strings.ReplaceAll(norm, "\r", "\n")
+	}
+	if !strings.Contains(norm, "<!--") {
+		return norm
+	}
 	lines := strings.Split(norm, "\n")
 
 	start := 0
@@ -80,17 +89,66 @@ func StripMoteHTMLDelimiters(raw string) string {
 	return norm
 }
 
-func isHTMLSkippedElement(tag string) bool {
-	switch tag {
-	case "script", "style", "noscript", "template":
-		return true
+const (
+	htmlBlockCacheCap  = 128
+	maxCachedHTMLBytes = 64 * 1024
+)
+
+// htmlRingCache is a small concurrency-safe bounded cache (read-lock on hits,
+// FIFO ring eviction on insert) keeping repeated per-frame HTML summaries and
+// plain-text extractions cheap without pinning unbounded memory.
+type htmlRingCache[V any] struct {
+	mu   sync.RWMutex
+	m    map[string]V
+	ring [htmlBlockCacheCap]string
+	idx  int
+}
+
+func (c *htmlRingCache[V]) get(key string) (V, bool) {
+	c.mu.RLock()
+	v, ok := c.m[key]
+	c.mu.RUnlock()
+	return v, ok
+}
+
+func (c *htmlRingCache[V]) put(key string, val V) {
+	c.mu.Lock()
+	if c.m == nil {
+		c.m = make(map[string]V, 16)
+	}
+	if _, exists := c.m[key]; !exists {
+		if len(c.m) >= htmlBlockCacheCap {
+			delete(c.m, c.ring[c.idx])
+		}
+		c.ring[c.idx] = key
+		c.idx = (c.idx + 1) % htmlBlockCacheCap
+		c.m[key] = val
+	}
+	c.mu.Unlock()
+}
+
+var (
+	htmlPlainTextCache htmlRingCache[string]
+	htmlSummaryCache   htmlRingCache[HTMLPreviewSummary]
+)
+
+func skippedHTMLTag(name []byte) (string, bool) {
+	switch string(name) {
+	case "script":
+		return "script", true
+	case "style":
+		return "style", true
+	case "noscript":
+		return "noscript", true
+	case "template":
+		return "template", true
 	default:
-		return false
+		return "", false
 	}
 }
 
-func isHTMLBlockBreakElement(tag string) bool {
-	switch tag {
+func isHTMLBlockBreakBytes(name []byte) bool {
+	switch string(name) {
 	case "h1", "h2", "h3", "h4", "h5", "h6",
 		"p", "div", "section", "article", "header", "footer", "main", "aside", "nav",
 		"ul", "ol", "li", "dl", "table", "thead", "tbody", "tfoot", "tr",
@@ -101,13 +159,183 @@ func isHTMLBlockBreakElement(tag string) bool {
 	}
 }
 
-func isHTMLInlineSepElement(tag string) bool {
-	switch tag {
+func isHTMLInlineSepBytes(name []byte) bool {
+	switch string(name) {
 	case "td", "th", "dt", "dd", "button", "label", "option", "caption":
 		return true
 	default:
 		return false
 	}
+}
+
+func isHTMLSpaceAt(b []byte, i int) (isSpace bool, size int) {
+	c := b[i]
+	if c < utf8.RuneSelf {
+		return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r', 1
+	}
+	r, sz := utf8.DecodeRune(b[i:])
+	return unicode.IsSpace(r), sz
+}
+
+func skipHTMLSpaces(b []byte, i int) int {
+	for i < len(b) {
+		sp, sz := isHTMLSpaceAt(b, i)
+		if !sp {
+			break
+		}
+		i += sz
+	}
+	return i
+}
+
+func appendCollapsedFields(dst *strings.Builder, b []byte, i int) {
+	first := true
+	for i < len(b) {
+		start := i
+		for i < len(b) {
+			sp, sz := isHTMLSpaceAt(b, i)
+			if sp {
+				break
+			}
+			i += sz
+		}
+		if !first {
+			dst.WriteByte(' ')
+		}
+		dst.Write(b[start:i])
+		first = false
+		i = skipHTMLSpaces(b, i)
+	}
+}
+
+func collapseHTMLWhitespaceBytes(b []byte) string {
+	i := skipHTMLSpaces(b, 0)
+	if i >= len(b) {
+		return ""
+	}
+	var out strings.Builder
+	out.Grow(len(b) - i)
+	appendCollapsedFields(&out, b, i)
+	return out.String()
+}
+
+// htmlPlainTextEmitter writes normalized plain text directly from Tokenizer.Text()
+// byte slices without per-token string or strings.Fields allocations.
+type htmlPlainTextEmitter struct {
+	out          strings.Builder
+	pendingBreak bool
+	pendingSpace bool
+}
+
+func (e *htmlPlainTextEmitter) markBreak() {
+	if e.out.Len() > 0 {
+		e.pendingBreak = true
+	}
+}
+
+func (e *htmlPlainTextEmitter) markSpace() {
+	if e.out.Len() > 0 && !e.pendingBreak {
+		e.pendingSpace = true
+	}
+}
+
+func (e *htmlPlainTextEmitter) emit(b []byte) {
+	if len(b) == 0 {
+		return
+	}
+	i := skipHTMLSpaces(b, 0)
+	if i >= len(b) {
+		return
+	}
+	if e.out.Len() > 0 {
+		if e.pendingBreak {
+			e.out.WriteByte('\n')
+		} else if e.pendingSpace || b[0] == ' ' || b[0] == '\t' || b[0] == '\n' {
+			e.out.WriteByte(' ')
+		}
+	}
+	appendCollapsedFields(&e.out, b, i)
+	e.pendingBreak = false
+	last := b[len(b)-1]
+	e.pendingSpace = last == ' ' || last == '\t' || last == '\n'
+}
+
+// htmlPreviewLineEmitter collects just enough leading plain-text lines in a single
+// tokenizer pass to reproduce SummarizeHTMLBlock's 6-line excerpt exactly (even when
+// multiple leading lines repeat sum.Title).
+type htmlPreviewLineEmitter struct {
+	cur            strings.Builder
+	lines          []string
+	allSameAsFirst bool
+	afterLeading   int
+	pendingBreak   bool
+	pendingSpace   bool
+	hasAny         bool
+	full           bool
+}
+
+func (e *htmlPreviewLineEmitter) markBreak() {
+	if !e.full && e.hasAny {
+		e.pendingBreak = true
+	}
+}
+
+func (e *htmlPreviewLineEmitter) markSpace() {
+	if !e.full && e.hasAny && !e.pendingBreak {
+		e.pendingSpace = true
+	}
+}
+
+func (e *htmlPreviewLineEmitter) flushLine() {
+	if e.cur.Len() == 0 {
+		return
+	}
+	line := e.cur.String()
+	e.cur.Reset()
+	if len(e.lines) == 0 {
+		e.lines = append(e.lines, line)
+		e.allSameAsFirst = true
+		return
+	}
+	if e.allSameAsFirst {
+		if line == e.lines[0] {
+			if len(e.lines) < 6 {
+				e.lines = append(e.lines, line)
+			}
+			return
+		}
+		e.allSameAsFirst = false
+	}
+	e.lines = append(e.lines, line)
+	e.afterLeading++
+	if e.afterLeading >= 6 {
+		e.full = true
+	}
+}
+
+func (e *htmlPreviewLineEmitter) emit(b []byte) {
+	if e.full || len(b) == 0 {
+		return
+	}
+	i := skipHTMLSpaces(b, 0)
+	if i >= len(b) {
+		return
+	}
+	if e.hasAny {
+		if e.pendingBreak {
+			e.flushLine()
+			if e.full {
+				return
+			}
+		} else if e.pendingSpace || b[0] == ' ' || b[0] == '\t' || b[0] == '\n' {
+			e.cur.WriteByte(' ')
+		}
+	}
+	e.hasAny = true
+	appendCollapsedFields(&e.cur, b, i)
+	e.pendingBreak = false
+	last := b[len(b)-1]
+	e.pendingSpace = last == ' ' || last == '\t' || last == '\n'
 }
 
 // ExtractHTMLPlainText extracts human-visible plain text from raw HTML while
@@ -117,97 +345,79 @@ func ExtractHTMLPlainText(rawHTML string) string {
 	if strings.TrimSpace(rawHTML) == "" {
 		return ""
 	}
-	z := html.NewTokenizer(strings.NewReader(rawHTML))
-	var out strings.Builder
-	var skipStack []string
-	pendingBreak := false
-	pendingSpace := false
-
-	emitText := func(s string) {
-		fields := strings.Fields(s)
-		if len(fields) == 0 {
-			return
+	if len(rawHTML) <= maxCachedHTMLBytes {
+		if cached, ok := htmlPlainTextCache.get(rawHTML); ok {
+			return cached
 		}
-		if out.Len() > 0 {
-			if pendingBreak {
-				out.WriteByte('\n')
-			} else if pendingSpace || strings.HasPrefix(s, " ") || strings.HasPrefix(s, "\t") || strings.HasPrefix(s, "\n") {
-				out.WriteByte(' ')
-			}
-		}
-		for i, f := range fields {
-			if i > 0 {
-				out.WriteByte(' ')
-			}
-			out.WriteString(f)
-		}
-		pendingBreak = false
-		pendingSpace = strings.HasSuffix(s, " ") || strings.HasSuffix(s, "\t") || strings.HasSuffix(s, "\n")
 	}
+	res := extractHTMLPlainTextUncached(rawHTML)
+	if len(rawHTML) <= maxCachedHTMLBytes {
+		htmlPlainTextCache.put(rawHTML, res)
+	}
+	return res
+}
+
+func extractHTMLPlainTextUncached(rawHTML string) string {
+	if strings.TrimSpace(rawHTML) == "" {
+		return ""
+	}
+	z := html.NewTokenizer(strings.NewReader(rawHTML))
+	var (
+		emitter htmlPlainTextEmitter
+		skipBuf [8]string
+	)
+	skipStack := skipBuf[:0]
+	emitter.out.Grow(min(len(rawHTML)/2, 1024))
 
 	for {
 		tt := z.Next()
 		switch tt {
 		case html.ErrorToken:
-			if z.Err() == io.EOF {
-				return strings.TrimSpace(out.String())
-			}
-			return strings.TrimSpace(out.String())
+			return emitter.out.String()
 
 		case html.StartTagToken:
 			nameBytes, _ := z.TagName()
-			tag := strings.ToLower(string(nameBytes))
-			if isHTMLSkippedElement(tag) {
-				skipStack = append(skipStack, tag)
+			if skipTag, ok := skippedHTMLTag(nameBytes); ok {
+				skipStack = append(skipStack, skipTag)
 				continue
 			}
 			if len(skipStack) > 0 {
 				continue
 			}
-			if isHTMLBlockBreakElement(tag) {
-				if out.Len() > 0 {
-					pendingBreak = true
-				}
-			} else if isHTMLInlineSepElement(tag) {
-				if out.Len() > 0 && !pendingBreak {
-					pendingSpace = true
-				}
+			if isHTMLBlockBreakBytes(nameBytes) {
+				emitter.markBreak()
+			} else if isHTMLInlineSepBytes(nameBytes) {
+				emitter.markSpace()
 			}
 
 		case html.SelfClosingTagToken:
-			nameBytes, _ := z.TagName()
-			tag := strings.ToLower(string(nameBytes))
 			if len(skipStack) > 0 {
 				continue
 			}
-			if isHTMLBlockBreakElement(tag) && out.Len() > 0 {
-				pendingBreak = true
+			nameBytes, _ := z.TagName()
+			if isHTMLBlockBreakBytes(nameBytes) {
+				emitter.markBreak()
 			}
 
 		case html.EndTagToken:
 			nameBytes, _ := z.TagName()
-			tag := strings.ToLower(string(nameBytes))
 			if len(skipStack) > 0 {
-				if skipStack[len(skipStack)-1] == tag {
+				if skipStack[len(skipStack)-1] == string(nameBytes) {
 					skipStack = skipStack[:len(skipStack)-1]
 				}
 				continue
 			}
-			if isHTMLBlockBreakElement(tag) {
-				if out.Len() > 0 {
-					pendingBreak = true
-				}
-			} else if isHTMLInlineSepElement(tag) {
-				if out.Len() > 0 && !pendingBreak {
-					pendingSpace = true
-				}
+			if isHTMLBlockBreakBytes(nameBytes) {
+				emitter.markBreak()
+			} else if isHTMLInlineSepBytes(nameBytes) {
+				emitter.markSpace()
 			}
 
 		case html.TextToken:
 			if len(skipStack) > 0 {
 				continue
 			}
-			emitText(string(z.Text()))
+			emitter.emit(z.Text())
 		}
 	}
 }
@@ -224,9 +434,39 @@ type HTMLPreviewSummary struct {
 	EstimatedHeight int
 }
 
+func cloneHTMLSummary(s HTMLPreviewSummary) HTMLPreviewSummary {
+	if len(s.Lines) > 0 {
+		s.Lines = slices.Clone(s.Lines)
+	}
+	if len(s.TableRows) > 0 {
+		rows := make([][]string, len(s.TableRows))
+		for i, r := range s.TableRows {
+			rows[i] = slices.Clone(r)
+		}
+		s.TableRows = rows
+	}
+	return s
+}
+
 // SummarizeHTMLBlock extracts a concise semantic preview and initial height estimate
-// from rawHTML in pure Go (no WebView or GUI dependency).
+// from rawHTML in pure Go (no WebView or GUI dependency) using a single tokenizer pass.
 func SummarizeHTMLBlock(rawHTML string) HTMLPreviewSummary {
+	if strings.TrimSpace(rawHTML) == "" {
+		return HTMLPreviewSummary{EstimatedHeight: 80}
+	}
+	if len(rawHTML) <= maxCachedHTMLBytes {
+		if cached, ok := htmlSummaryCache.get(rawHTML); ok {
+			return cloneHTMLSummary(cached)
+		}
+	}
+	sum := summarizeHTMLBlockUncached(rawHTML)
+	if len(rawHTML) <= maxCachedHTMLBytes {
+		htmlSummaryCache.put(rawHTML, cloneHTMLSummary(sum))
+	}
+	return sum
+}
+
+func summarizeHTMLBlockUncached(rawHTML string) HTMLPreviewSummary {
 	var sum HTMLPreviewSummary
 	if strings.TrimSpace(rawHTML) == "" {
 		sum.EstimatedHeight = 80
@@ -235,14 +475,17 @@ func SummarizeHTMLBlock(rawHTML string) HTMLPreviewSummary {
 
 	z := html.NewTokenizer(strings.NewReader(rawHTML))
 	var (
-		skipStack    []string
-		inHeading    bool
-		headingBuf   strings.Builder
-		inTableRow   bool
-		inTableCell  bool
-		cellBuf      strings.Builder
-		curRow       []string
+		skipBuf     [8]string
+		inHeading   bool
+		headingBuf  []byte
+		inTableRow  bool
+		inTableCell bool
+		cellBuf     []byte
+		curRow      []string
+		lineEmitter htmlPreviewLineEmitter
 	)
+	skipStack := skipBuf[:0]
+	lineEmitter.lines = make([]string, 0, 7)
 
 	for {
 		tt := z.Next()
@@ -250,17 +493,21 @@ func SummarizeHTMLBlock(rawHTML string) HTMLPreviewSummary {
 		case html.ErrorToken:
 			goto finalize
 
-		case html.StartTagToken, html.SelfClosingTagToken:
+		case html.StartTagToken:
 			nameBytes, _ := z.TagName()
-			tag := strings.ToLower(string(nameBytes))
-			if tt == html.StartTagToken && isHTMLSkippedElement(tag) {
-				skipStack = append(skipStack, tag)
+			if skipTag, ok := skippedHTMLTag(nameBytes); ok {
+				skipStack = append(skipStack, skipTag)
 				continue
 			}
 			if len(skipStack) > 0 {
 				continue
 			}
-			switch tag {
+			if isHTMLBlockBreakBytes(nameBytes) {
+				lineEmitter.markBreak()
+			} else if isHTMLInlineSepBytes(nameBytes) {
+				lineEmitter.markSpace()
+			}
+			switch string(nameBytes) {
 			case "svg":
 				sum.HasSVG = true
 			case "canvas":
@@ -268,43 +515,64 @@ func SummarizeHTMLBlock(rawHTML string) HTMLPreviewSummary {
 			case "table":
 				sum.HasTable = true
 			case "h1", "h2", "h3", "h4", "caption":
-				if tt == html.StartTagToken && sum.Title == "" {
+				if sum.Title == "" {
 					inHeading = true
-					headingBuf.Reset()
+					headingBuf = headingBuf[:0]
 				}
 			case "tr":
-				if tt == html.StartTagToken && len(sum.TableRows) < 5 {
+				if len(sum.TableRows) < 5 {
 					inTableRow = true
 					curRow = nil
 				}
 			case "td", "th":
-				if tt == html.StartTagToken && inTableRow && len(curRow) < 4 {
+				if inTableRow && len(curRow) < 4 {
 					inTableCell = true
-					cellBuf.Reset()
+					cellBuf = cellBuf[:0]
 				}
+			}
+
+		case html.SelfClosingTagToken:
+			if len(skipStack) > 0 {
+				continue
+			}
+			nameBytes, _ := z.TagName()
+			if isHTMLBlockBreakBytes(nameBytes) {
+				lineEmitter.markBreak()
+			}
+			switch string(nameBytes) {
+			case "svg":
+				sum.HasSVG = true
+			case "canvas":
+				sum.HasCanvas = true
+			case "table":
+				sum.HasTable = true
 			}
 
 		case html.EndTagToken:
 			nameBytes, _ := z.TagName()
-			tag := strings.ToLower(string(nameBytes))
 			if len(skipStack) > 0 {
-				if skipStack[len(skipStack)-1] == tag {
+				if skipStack[len(skipStack)-1] == string(nameBytes) {
 					skipStack = skipStack[:len(skipStack)-1]
 				}
 				continue
 			}
-			switch tag {
+			if isHTMLBlockBreakBytes(nameBytes) {
+				lineEmitter.markBreak()
+			} else if isHTMLInlineSepBytes(nameBytes) {
+				lineEmitter.markSpace()
+			}
+			switch string(nameBytes) {
 			case "h1", "h2", "h3", "h4", "caption":
 				if inHeading {
 					inHeading = false
-					if t := strings.Join(strings.Fields(headingBuf.String()), " "); t != "" && sum.Title == "" {
+					if t := collapseHTMLWhitespaceBytes(headingBuf); t != "" && sum.Title == "" {
 						sum.Title = t
 					}
 				}
 			case "td", "th":
 				if inTableCell {
 					inTableCell = false
-					curRow = append(curRow, strings.Join(strings.Fields(cellBuf.String()), " "))
+					curRow = append(curRow, collapseHTMLWhitespaceBytes(cellBuf))
 				}
 			case "tr":
 				if inTableRow {
@@ -327,32 +595,33 @@ func SummarizeHTMLBlock(rawHTML string) HTMLPreviewSummary {
 			if len(skipStack) > 0 {
 				continue
 			}
-			txt := string(z.Text())
+			txt := z.Text()
 			if inHeading {
-				headingBuf.WriteString(txt)
+				headingBuf = append(headingBuf, txt...)
 			}
 			if inTableCell {
-				cellBuf.WriteString(txt)
+				cellBuf = append(cellBuf, txt...)
+			}
+			if !lineEmitter.full {
+				lineEmitter.emit(txt)
 			}
 		}
 	}
 
 finalize:
-	plain := ExtractHTMLPlainText(rawHTML)
-	if plain != "" {
-		rawLines := strings.Split(plain, "\n")
-		for _, rl := range rawLines {
-			clean := strings.TrimSpace(rl)
-			if clean == "" {
-				continue
-			}
-			if sum.Title != "" && clean == sum.Title && len(sum.Lines) == 0 {
-				continue
-			}
-			sum.Lines = append(sum.Lines, clean)
-			if len(sum.Lines) >= 6 {
-				break
-			}
+	if !lineEmitter.full {
+		lineEmitter.flushLine()
+	}
+	for _, clean := range lineEmitter.lines {
+		if clean == "" {
+			continue
+		}
+		if sum.Title != "" && clean == sum.Title && len(sum.Lines) == 0 {
+			continue
+		}
+		sum.Lines = append(sum.Lines, clean)
+		if len(sum.Lines) >= 6 {
+			break
 		}
 	}
 

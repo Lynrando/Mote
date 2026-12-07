@@ -186,8 +186,8 @@ func TestFormatBarColorAndHighlightRoundTripLightAndDark(t *testing.T) {
 				at.Color = ink
 				at.Background = bg
 			})
-			reg.colorSpec[ink] = "#245bdb"
-			reg.bgSpec[bg] = "light-yellow"
+			reg.setColorSpec(ink, "#245bdb")
+			reg.setBgSpec(bg, "light-yellow")
 
 			inlines := RichTextToInlines(doc.Text(), reg)
 			if len(inlines) != 1 || len(inlines[0].Marks) < 2 {

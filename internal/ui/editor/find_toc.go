@@ -12,7 +12,6 @@ import (
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/ui/contracts"
 	"github.com/Lynrando/Mote/internal/theme"
-	"github.com/Lynrando/Mote/internal/tiptap"
 )
 
 // --- 1. In-Page Find & Replace (⌘F / ⌘⌥F) built strictly on design.Popover + design.TextField + design.GhostButton ---
@@ -84,7 +83,8 @@ func collectFindMatches(b *BlockNode, query string, caseSensitive bool, re *rege
 		findMatchesInString(b.ID, b.AttrString("latex"), query, caseSensitive, re, false, out)
 		return
 	case "htmlBlock":
-		findMatchesInString(b.ID, tiptap.ExtractHTMLPlainText(b.AttrString("html")), query, caseSensitive, re, false, out)
+		plain, _ := cachedHTMLProjection(b.AttrString("html"))
+		findMatchesInString(b.ID, plain, query, caseSensitive, re, false, out)
 		return
 	}
 	for _, ch := range b.Children {
@@ -98,16 +98,21 @@ func findMatchesInString(blockID, text, query string, caseSensitive bool, re *re
 	}
 	if re != nil {
 		locs := re.FindAllStringIndex(text, -1)
+		prevByte := 0
+		prevRune := 0
 		for _, loc := range locs {
 			if loc[0] == loc[1] {
 				continue
 			}
+			prevRune += utf8.RuneCountInString(text[prevByte:loc[0]])
+			sr := prevRune
 			matched := text[loc[0]:loc[1]]
+			er := sr + utf8.RuneCountInString(matched)
+			prevRune = er
+			prevByte = loc[1]
 			if skipObjectReplacement && strings.ContainsRune(matched, richtext.ObjectReplacement) {
 				continue
 			}
-			sr := utf8.RuneCountInString(text[:loc[0]])
-			er := sr + utf8.RuneCountInString(matched)
 			*out = append(*out, FindMatch{
 				GlobalIndex: len(*out),
 				BlockID:     blockID,
@@ -128,6 +133,8 @@ func findMatchesInString(blockID, text, query string, caseSensitive bool, re *re
 		return
 	}
 	offset := 0
+	prevByte := 0
+	prevRune := 0
 	var textRunes []rune
 	runeLen := utf8.RuneCountInString(needle)
 	for offset <= len(haystack)-len(needle) {
@@ -135,23 +142,38 @@ func findMatchesInString(blockID, text, query string, caseSensitive bool, re *re
 		if idx < 0 {
 			break
 		}
-		if textRunes == nil {
-			textRunes = []rune(text)
-		}
 		byteStart := offset + idx
 		byteEnd := byteStart + len(needle)
-		sr := utf8.RuneCountInString(haystack[:byteStart])
-		if sr < len(textRunes) {
-			er := min(sr+runeLen, len(textRunes))
-			matched := string(textRunes[sr:er])
+		sr := prevRune + utf8.RuneCountInString(haystack[prevByte:byteStart])
+		prevByte = byteEnd
+		prevRune = sr + runeLen
+		if caseSensitive {
+			matched := text[byteStart:byteEnd]
 			if !skipObjectReplacement || !strings.ContainsRune(matched, richtext.ObjectReplacement) {
 				*out = append(*out, FindMatch{
 					GlobalIndex: len(*out),
 					BlockID:     blockID,
 					StartRune:   sr,
-					EndRune:     er,
+					EndRune:     prevRune,
 					Matched:     matched,
 				})
+			}
+		} else {
+			if textRunes == nil {
+				textRunes = []rune(text)
+			}
+			if sr < len(textRunes) {
+				er := min(sr+runeLen, len(textRunes))
+				matched := string(textRunes[sr:er])
+				if !skipObjectReplacement || !strings.ContainsRune(matched, richtext.ObjectReplacement) {
+					*out = append(*out, FindMatch{
+						GlobalIndex: len(*out),
+						BlockID:     blockID,
+						StartRune:   sr,
+						EndRune:     er,
+						Matched:     matched,
+					})
+				}
 			}
 		}
 		offset = byteEnd
@@ -280,12 +302,56 @@ func (e *BlockEditor) ReplaceAllMatches(props contracts.BlockEditorProps) int {
 	replacedCount := 0
 	e.mutateStructural(props, func() bool {
 		didAny := false
+		rep := e.find.replaceWith
 		for _, blkID := range blockOrder {
 			e.doc.ExpandAncestorsOf(blkID)
 			ms := byBlock[blkID]
-			for i := len(ms) - 1; i >= 0; i-- {
-				if e.replaceRuneRangeInBlock(blkID, ms[i].StartRune, ms[i].EndRune, e.find.replaceWith) {
-					replacedCount++
+			loc, ok := e.doc.FindBlock(blkID)
+			if !ok || loc.Block == nil {
+				continue
+			}
+			blk := loc.Block
+			switch blk.Type {
+			case "blockMath":
+				runes := []rune(blk.AttrString("latex"))
+				repRunes := []rune(rep)
+				n := e.applyBatchedRuneReplaces(&runes, ms, repRunes)
+				if n > 0 {
+					blk.SetAttr("latex", string(runes))
+					replacedCount += n
+					didAny = true
+				}
+			case "codeBlock":
+				runes := []rune(blk.CodeText())
+				repRunes := []rune(rep)
+				n := e.applyBatchedRuneReplaces(&runes, ms, repRunes)
+				if n > 0 {
+					blk.SetCodeText(string(runes))
+					delete(e.codeStates, blk.ID)
+					replacedCount += n
+					didAny = true
+				}
+			case "paragraph", "heading", "toggleHeadingSummary", "toggleBlockSummary":
+				totalRunes := utf8.RuneCountInString(InlinesDisplayPlainText(blk.Inlines))
+				repRuneLen := utf8.RuneCountInString(rep)
+				inlines := blk.Inlines
+				blkChanged := false
+				for i := len(ms) - 1; i >= 0; i-- {
+					sr, er := ms[i].StartRune, ms[i].EndRune
+					if sr < 0 || er > totalRunes || sr > er {
+						continue
+					}
+					nextInlines, changed := replaceRuneRangeInInlines(inlines, sr, er, rep)
+					if changed {
+						inlines = nextInlines
+						totalRunes += repRuneLen - (er - sr)
+						replacedCount++
+						blkChanged = true
+					}
+				}
+				if blkChanged {
+					blk.Inlines = inlines
+					e.rebuildRichStateFromAST(blk, -1)
 					didAny = true
 				}
 			}
@@ -293,6 +359,53 @@ func (e *BlockEditor) ReplaceAllMatches(props contracts.BlockEditorProps) int {
 		return didAny
 	})
 	return replacedCount
+}
+
+func (e *BlockEditor) applyBatchedRuneReplaces(runes *[]rune, ms []FindMatch, repRunes []rune) int {
+	src := *runes
+	count := 0
+	// Fast forward build across sorted non-overlapping matches.
+	var out []rune
+	cursor := 0
+	inOrder := true
+	for _, m := range ms {
+		if m.StartRune < cursor || m.EndRune > len(src) || m.StartRune > m.EndRune {
+			inOrder = false
+			break
+		}
+		if out == nil {
+			out = make([]rune, 0, len(src))
+		}
+		out = append(out, src[cursor:m.StartRune]...)
+		out = append(out, repRunes...)
+		cursor = m.EndRune
+		count++
+	}
+	if inOrder {
+		if count > 0 {
+			out = append(out, src[cursor:]...)
+			*runes = out
+		}
+		return count
+	}
+	// Fallback reverse-order replacement if any matches overlap or are unsorted.
+	count = 0
+	for i := len(ms) - 1; i >= 0; i-- {
+		sr, er := ms[i].StartRune, ms[i].EndRune
+		if sr < 0 || er > len(src) || sr > er {
+			continue
+		}
+		next := make([]rune, 0, len(src)-(er-sr)+len(repRunes))
+		next = append(next, src[:sr]...)
+		next = append(next, repRunes...)
+		next = append(next, src[er:]...)
+		src = next
+		count++
+	}
+	if count > 0 {
+		*runes = src
+	}
+	return count
 }
 
 func (e *BlockEditor) replaceRuneRangeInBlock(blockID string, startRune, endRune int, replacement string) bool {
@@ -770,11 +883,11 @@ func (e *BlockEditor) cachedDocHeadingRefs() []HeadingRef {
 	if e.doc == nil {
 		return nil
 	}
-	if e.cachedHeadingRefsVer == e.docVersion && e.cachedHeadingRefsVer > 0 {
+	if e.cachedHeadingRefsVer == e.headingVersion && e.cachedHeadingRefsVer > 0 {
 		return e.cachedHeadingRefs
 	}
 	e.cachedHeadingRefs = ExtractHeadingRefs(e.doc)
-	e.cachedHeadingRefsVer = e.docVersion
+	e.cachedHeadingRefsVer = e.headingVersion
 	return e.cachedHeadingRefs
 }
 

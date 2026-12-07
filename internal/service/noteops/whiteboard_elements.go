@@ -546,7 +546,7 @@ func (s *Service) AddWhiteboardElement(ctx context.Context, boardRef string, in 
 		if err != nil {
 			return nil, err
 		}
-		ws, err := s.loadWorkspace(ctx)
+		ws, err := s.loadWorkspaceMetadata(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -1098,11 +1098,21 @@ func (s *Service) renderSceneThumbnailSVG(ctx context.Context, rawScene json.Raw
 	if err != nil || len(doc.Elements) == 0 {
 		return ""
 	}
+	hasNoteCard := false
+	for i := range doc.Elements {
+		if doc.Elements[i].Type == "noteCard" {
+			hasNoteCard = true
+			break
+		}
+	}
+	if !hasNoteCard {
+		return renderWhiteboardThumbnailSVGFromDoc(doc, nil)
+	}
 	return renderWhiteboardThumbnailSVGFromDoc(doc, s.loadNotesSummaryMap(ctx))
 }
 
 func (s *Service) loadNotesSummaryMap(ctx context.Context) map[string]NoteSummary {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil
 	}

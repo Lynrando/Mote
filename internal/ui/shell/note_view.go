@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"os"
@@ -19,12 +20,12 @@ import (
 
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
-	"github.com/Lynrando/Mote/internal/ui/editor"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/tiptap"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/editor"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 type backspaceToTitleSetter interface {
@@ -242,7 +243,7 @@ func (a *App) openAttachmentForEditor(sha, filename, mimeType string, action edi
 }
 
 func (a *App) isBlobUnavailableForEditor(sha string) bool {
-	sha = strings.TrimSpace(sha)
+	sha = strings.ToLower(strings.TrimSpace(sha))
 	if sha == "" {
 		return false
 	}
@@ -265,12 +266,25 @@ func (a *App) isBlobUnavailableForEditor(sha string) bool {
 	noteViewHooksMu.Unlock()
 
 	go func() {
-		_, _, err := blobSvc.ReadBytes(context.Background(), sha)
+		ctx := context.Background()
+		meta, err := blobSvc.GetMetadata(ctx, sha)
+		if err == nil {
+			var rc io.ReadCloser
+			rc, _, err = blobSvc.Open(ctx, meta)
+			if rc != nil {
+				_ = rc.Close()
+			}
+		}
 		if err != nil {
 			noteViewHooksMu.Lock()
 			h.blobFailed[sha] = true
 			noteViewHooksMu.Unlock()
-			a.st.Invalidate()
+			a.mu.Lock()
+			closed := a.closed
+			a.mu.Unlock()
+			if !closed && a.st != nil {
+				a.st.Invalidate()
+			}
 		}
 	}()
 	return false
@@ -343,19 +357,19 @@ func (a *App) ensureNoteLoaded(noteID string, forceReload bool) {
 	if id == "" {
 		return
 	}
-	curID, curNote := a.currentActiveNote()
-	if !forceReload && curID == id && curNote != nil {
+	curID, hasNote := a.currentActiveNoteID()
+	if !forceReload && curID == id && hasNote {
 		return
 	}
 	if curID != "" && curID != id {
-		a.flushActiveNote()
+		_ = a.flushActiveNoteForSwitch()
 	}
 
 	ops := a.st.NoteOps()
 	if ops == nil {
 		return
 	}
-	detail, err := ops.GetNote(context.Background(), id)
+	detail, err := ops.GetNoteSkipMarkdown(context.Background(), id)
 	if err != nil || detail == nil {
 		return
 	}
@@ -377,13 +391,15 @@ func (a *App) loadNoteDetailIntoEditor(detail *noteops.NoteDetail) {
 		a.noteSaveTimer.Stop()
 		a.noteSaveTimer = nil
 	}
+	rawCopy := append(json.RawMessage(nil), rawJSON...)
 	a.activeNoteID = detail.ID
 	a.activeNote = detail
 	a.noteTitle = detail.Title
 	a.noteLastSavedTitle = detail.Title
-	a.noteLastSavedJSON = append(json.RawMessage(nil), rawJSON...)
+	a.noteLastSavedJSON = rawCopy
 	a.notePendingTitle = detail.Title
-	a.notePendingJSON = append(json.RawMessage(nil), rawJSON...)
+	a.notePendingJSON = rawCopy
+	a.noteContentVer++
 	a.noteSavingTitle = ""
 	a.noteSavingJSON = nil
 	a.noteDirty = false
@@ -441,6 +457,7 @@ func (a *App) scheduleNoteSave(noteID, title string, contentJSON json.RawMessage
 	}
 	a.notePendingTitle = title
 	a.notePendingJSON = jsonCopy
+	a.noteContentVer++
 	a.noteDirty = true
 	if a.noteSaveTimer != nil {
 		a.noteSaveTimer.Stop()
@@ -463,7 +480,7 @@ func (a *App) persistPendingNote(noteID string) {
 		return
 	}
 	title := a.notePendingTitle
-	rawJSON := append(json.RawMessage(nil), a.notePendingJSON...)
+	rawJSON := a.notePendingJSON
 	if len(bytes.TrimSpace(rawJSON)) == 0 {
 		rawJSON = tiptap.EmptyDocBytes()
 	}
@@ -471,7 +488,7 @@ func (a *App) persistPendingNote(noteID string) {
 	a.noteSavingCount++
 	a.noteSaving = true
 	a.noteSavingTitle = title
-	a.noteSavingJSON = append(json.RawMessage(nil), rawJSON...)
+	a.noteSavingJSON = rawJSON
 	a.noteSaveTimer = nil
 	a.mu.Unlock()
 	a.st.Invalidate()
@@ -479,32 +496,54 @@ func (a *App) persistPendingNote(noteID string) {
 	titleVal := title
 	jsonVal := json.RawMessage(rawJSON)
 	updated, err := ops.UpdateNote(context.Background(), noteID, noteops.UpdateNoteInput{
-		Title:       &titleVal,
-		ContentJSON: &jsonVal,
+		Title:        &titleVal,
+		ContentJSON:  &jsonVal,
+		SkipMarkdown: true,
 	})
 
+	var (
+		savedJSON            json.RawMessage
+		shouldReloadComments bool
+		brokerActive         bool
+	)
 	a.mu.Lock()
 	if err == nil && updated != nil && a.activeNoteID == noteID {
-		savedJSON := updated.ContentJSON
+		savedJSON = updated.ContentJSON
 		if len(bytes.TrimSpace(savedJSON)) == 0 {
 			savedJSON = tiptap.EmptyDocBytes()
 		}
+		savedCopy := append(json.RawMessage(nil), savedJSON...)
 		a.activeNote = updated
 		a.noteLastSavedTitle = updated.Title
-		a.noteLastSavedJSON = append(json.RawMessage(nil), savedJSON...)
+		a.noteLastSavedJSON = savedCopy
 		a.noteBacklinks = append([]noteops.BacklinkItem{}, updated.Backlinks...)
 		a.noteBacklinksID = updated.ID
 		if !a.noteDirty {
 			a.notePendingTitle = updated.Title
-			a.notePendingJSON = append(json.RawMessage(nil), savedJSON...)
+			a.notePendingJSON = savedCopy
 		}
+		a.noteContentVer++
 		if a.extReloadNote != nil && a.extReloadNote.ID == noteID {
 			a.extReloadNote = nil
 		}
-	} else if err != nil && a.activeNoteID == noteID && !a.noteDirty {
-		a.noteDirty = true
-		a.notePendingTitle = title
-		a.notePendingJSON = append(json.RawMessage(nil), rawJSON...)
+	} else if err != nil {
+		if a.activeNoteID == noteID && !a.noteDirty {
+			a.noteDirty = true
+			a.notePendingTitle = title
+			a.notePendingJSON = rawJSON
+			a.noteContentVer++
+		}
+	}
+	if err == nil {
+		brokerActive = a.brokerActive
+		commentsChanged := updated != nil && updated.CommentsChanged
+		shouldReloadComments = (a.activeNoteID == noteID &&
+			(commentsChanged ||
+				a.activeNoteCommentsID != noteID ||
+				len(a.activeNoteComments) > 0 ||
+				bytes.Contains(rawJSON, commentMarkBytes) ||
+				bytes.Contains(savedJSON, commentMarkBytes))) ||
+			(a.peekNoteCommentsID == noteID && (commentsChanged || len(a.peekNoteComments) > 0))
 	}
 	a.noteSavingCount--
 	if a.noteSavingCount <= 0 {
@@ -519,14 +558,30 @@ func (a *App) persistPendingNote(noteID string) {
 		a.ToastError("Autosave failed", err.Error())
 		return
 	}
-	a.reloadNoteComments(noteID)
-	a.st.RefreshAsync()
+	if shouldReloadComments {
+		a.reloadNoteComments(noteID)
+	}
+	if a.st.Broker() == nil || !brokerActive {
+		a.st.RefreshAsync()
+	}
 	a.st.Invalidate()
 }
 
+var commentMarkBytes = []byte(`"comment"`)
+
 // flushActiveNote synchronously flushes the block editor buffer and persists pending changes
-// before switching notes, exporting, or closing the app — guaranteeing zero data loss.
+// while keeping comment metadata synced if the note remains active.
 func (a *App) flushActiveNote() error {
+	return a.flushActiveNoteWithOptions(true)
+}
+
+// flushActiveNoteForSwitch flushes pending changes when navigating away from, hiding, deleting,
+// or closing the active note, skipping redundant synchronous comment reloads for the outgoing note.
+func (a *App) flushActiveNoteForSwitch() error {
+	return a.flushActiveNoteWithOptions(false)
+}
+
+func (a *App) flushActiveNoteWithOptions(reloadComments bool) error {
 	if a.noteEditor != nil {
 		a.noteEditor.Flush()
 	}
@@ -540,12 +595,12 @@ func (a *App) flushActiveNote() error {
 	}
 	dirty := a.noteDirty
 	title := a.notePendingTitle
-	rawJSON := append(json.RawMessage(nil), a.notePendingJSON...)
+	rawJSON := a.notePendingJSON
 	if a.activeNote != nil && a.noteTitle != a.noteLastSavedTitle {
 		dirty = true
 		title = a.noteTitle
 		if len(rawJSON) == 0 && a.noteEditor != nil {
-			rawJSON = a.noteEditor.GetDocumentJSON()
+			rawJSON = append(json.RawMessage(nil), a.noteEditor.GetDocumentJSON()...)
 		}
 	}
 	if !dirty || noteID == "" || ops == nil {
@@ -559,35 +614,57 @@ func (a *App) flushActiveNote() error {
 	a.noteSavingCount++
 	a.noteSaving = true
 	a.noteSavingTitle = title
-	a.noteSavingJSON = append(json.RawMessage(nil), rawJSON...)
+	a.noteSavingJSON = rawJSON
 	a.mu.Unlock()
 
 	titleVal := title
 	jsonVal := json.RawMessage(rawJSON)
 	updated, err := ops.UpdateNote(context.Background(), noteID, noteops.UpdateNoteInput{
-		Title:       &titleVal,
-		ContentJSON: &jsonVal,
+		Title:        &titleVal,
+		ContentJSON:  &jsonVal,
+		SkipMarkdown: true,
 	})
+	var (
+		savedJSON            json.RawMessage
+		shouldReloadComments bool
+	)
 	a.mu.Lock()
 	if err == nil && updated != nil && a.activeNoteID == noteID {
-		savedJSON := updated.ContentJSON
+		savedJSON = updated.ContentJSON
 		if len(bytes.TrimSpace(savedJSON)) == 0 {
 			savedJSON = tiptap.EmptyDocBytes()
 		}
+		savedCopy := append(json.RawMessage(nil), savedJSON...)
 		a.activeNote = updated
 		a.noteLastSavedTitle = updated.Title
-		a.noteLastSavedJSON = append(json.RawMessage(nil), savedJSON...)
+		a.noteLastSavedJSON = savedCopy
 		if !a.noteDirty {
 			a.notePendingTitle = updated.Title
-			a.notePendingJSON = append(json.RawMessage(nil), savedJSON...)
+			a.notePendingJSON = savedCopy
 		}
+		a.noteContentVer++
 		if a.extReloadNote != nil && a.extReloadNote.ID == noteID {
 			a.extReloadNote = nil
 		}
-	} else if err != nil && a.activeNoteID == noteID && !a.noteDirty {
-		a.noteDirty = true
-		a.notePendingTitle = title
-		a.notePendingJSON = append(json.RawMessage(nil), rawJSON...)
+	} else if err != nil {
+		if a.activeNoteID == noteID && !a.noteDirty {
+			a.noteDirty = true
+			a.notePendingTitle = title
+			a.notePendingJSON = rawJSON
+			a.noteContentVer++
+		}
+	}
+	if err == nil {
+		if reloadComments && !a.closed {
+			commentsChanged := updated != nil && updated.CommentsChanged
+			shouldReloadComments = (a.activeNoteID == noteID &&
+				(commentsChanged ||
+					a.activeNoteCommentsID != noteID ||
+					len(a.activeNoteComments) > 0 ||
+					bytes.Contains(rawJSON, commentMarkBytes) ||
+					bytes.Contains(savedJSON, commentMarkBytes))) ||
+				(a.peekNoteCommentsID == noteID && (commentsChanged || len(a.peekNoteComments) > 0))
+		}
 	}
 	a.noteSavingCount--
 	if a.noteSavingCount <= 0 {
@@ -602,10 +679,22 @@ func (a *App) flushActiveNote() error {
 		a.st.Invalidate()
 		return err
 	}
-	a.reloadNoteComments(noteID)
+	if shouldReloadComments {
+		a.reloadNoteComments(noteID)
+	}
 	return nil
 }
 
+func (a *App) currentActiveNoteID() (string, bool) {
+	a.mu.Lock()
+	id := a.activeNoteID
+	loaded := a.activeNote != nil
+	a.mu.Unlock()
+	return id, loaded
+}
+
+// currentActiveNote returns the active note ID and a shallow snapshot of activeNote.
+// Callers must treat ContentJSON as strictly read-only immutable bytes (never mutated in place).
 func (a *App) currentActiveNote() (string, *noteops.NoteDetail) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -613,8 +702,11 @@ func (a *App) currentActiveNote() (string, *noteops.NoteDetail) {
 		return a.activeNoteID, nil
 	}
 	cp := *a.activeNote
-	cp.Tags = append([]string{}, a.activeNote.Tags...)
-	cp.ContentJSON = append(json.RawMessage(nil), a.activeNote.ContentJSON...)
+	if len(a.activeNote.Tags) > 0 {
+		cp.Tags = append([]string(nil), a.activeNote.Tags...)
+	} else {
+		cp.Tags = nil
+	}
 	return a.activeNoteID, &cp
 }
 
@@ -744,11 +836,20 @@ func (a *App) renderNoteView(
 					a.noteFocusRequest = false
 				}
 				if a.noteTitle != prevTitle {
-					var curJSON json.RawMessage
-					if a.noteEditor != nil {
-						curJSON = a.noteEditor.GetDocumentJSON()
-					} else {
-						curJSON = note.ContentJSON
+					// Reuse the latest already-encoded document snapshot (updated on every body edit
+					// and load) instead of synchronously re-serializing the full AST per title keystroke.
+					a.mu.Lock()
+					curJSON := a.notePendingJSON
+					if len(curJSON) == 0 {
+						curJSON = a.noteLastSavedJSON
+					}
+					a.mu.Unlock()
+					if len(curJSON) == 0 {
+						if a.noteEditor != nil {
+							curJSON = a.noteEditor.GetDocumentJSON()
+						} else {
+							curJSON = note.ContentJSON
+						}
 					}
 					a.scheduleNoteSave(note.ID, a.noteTitle, curJSON)
 				}
@@ -819,20 +920,20 @@ func (a *App) renderNoteView(
 						}
 						a.wireNoteEditorDirectActions(a.historyPreviewEditor)
 						a.historyPreviewEditor.Render(c, contracts.BlockEditorProps{
-							NoteID:          "rev:" + a.historyDetail.ID,
-							InitialJSON:     previewJSON,
-							ExternalJSON:    previewJSON,
-							ExternalVersion: a.historyPreviewVer,
-							Compact:         false,
-							ReadOnly:        true,
-							ShowTOC:         !a.focusMode,
-							Typography:      prefs.Typography,
+							NoteID:            "rev:" + a.historyDetail.ID,
+							InitialJSON:       previewJSON,
+							ExternalJSON:      previewJSON,
+							ExternalVersion:   a.historyPreviewVer,
+							Compact:           false,
+							ReadOnly:          true,
+							ShowTOC:           !a.focusMode,
+							Typography:        prefs.Typography,
 							PageWidth:         pageWidth,
 							PaperWidth:        int(colMaxW),
 							ViewportWidth:     estViewportW,
 							RightOverlayWidth: rightOverlayW,
 							Renderer:          a.renderer,
-							Header:          renderNoteHeader,
+							Header:            renderNoteHeader,
 							OnEscape: func() {
 								if a.historyOpen {
 									a.closeHistory()
@@ -846,13 +947,33 @@ func (a *App) renderNoteView(
 					if !a.focusMode && !previewingHistory {
 						showBlankTpls := false
 						if !isRecord && strings.TrimSpace(a.noteTitle) == "" && !a.noteDirty && len(note.Tags) == 0 && len(snap.NoteTemplates) > 0 {
-							var curBody json.RawMessage
-							if a.noteEditor != nil {
-								curBody = a.noteEditor.GetDocumentJSON()
+							a.mu.Lock()
+							ver := a.noteContentVer
+							extVer := a.noteExtVer
+							hit := ver > 0 && a.blankNoteCacheID == note.ID && a.blankNoteCacheVer == ver && a.blankNoteCacheExtVer == extVer
+							cachedEmpty := a.blankNoteCacheEmpty
+							a.mu.Unlock()
+							if hit {
+								showBlankTpls = cachedEmpty
 							} else {
-								curBody = note.ContentJSON
+								var curBody json.RawMessage
+								if a.noteEditor != nil {
+									curBody = a.noteEditor.GetDocumentJSON()
+								} else {
+									curBody = note.ContentJSON
+								}
+								showBlankTpls = !hasQuickNoteRichContent(curBody)
+								if ver > 0 {
+									a.mu.Lock()
+									if a.activeNoteID == note.ID && a.noteContentVer == ver {
+										a.blankNoteCacheID = note.ID
+										a.blankNoteCacheVer = ver
+										a.blankNoteCacheExtVer = extVer
+										a.blankNoteCacheEmpty = showBlankTpls
+									}
+									a.mu.Unlock()
+								}
 							}
-							showBlankTpls = !hasQuickNoteRichContent(curBody)
 						}
 						footerFn = func(c *ui.Context) {
 							design.Disclosure(c, "note-blank-tpl-footer-wrap", showBlankTpls, func() {
@@ -863,20 +984,20 @@ func (a *App) renderNoteView(
 					}
 
 					a.noteEditor.Render(c, contracts.BlockEditorProps{
-						NoteID:                note.ID,
-						InitialJSON:           note.ContentJSON,
-						ExternalJSON:          note.ContentJSON,
-						ExternalVersion:       a.noteExtVer,
-						Compact:               false,
-						ReadOnly:              false,
-						ShowTOC:               !a.focusMode,
-						Placeholder:           "Press '/' for commands, or start writing…",
-						ScrollToHeading:       a.noteScrollHeading,
-						Typography:            prefs.Typography,
-						PageWidth:             pageWidth,
-						PaperWidth:            int(colMaxW),
-						ViewportWidth:         estViewportW,
-						CommentThreads:        noteComments,
+						NoteID:          note.ID,
+						InitialJSON:     note.ContentJSON,
+						ExternalJSON:    note.ContentJSON,
+						ExternalVersion: a.noteExtVer,
+						Compact:         false,
+						ReadOnly:        false,
+						ShowTOC:         !a.focusMode,
+						Placeholder:     "Press '/' for commands, or start writing…",
+						ScrollToHeading: a.noteScrollHeading,
+						Typography:      prefs.Typography,
+						PageWidth:       pageWidth,
+						PaperWidth:      int(colMaxW),
+						ViewportWidth:   estViewportW,
+						CommentThreads:  noteComments,
 						ActiveCommentThreadID: func() string {
 							if a.commentsDrawerOpen && a.hoveredDrawerCommentID != "" {
 								return a.hoveredDrawerCommentID
@@ -884,9 +1005,9 @@ func (a *App) renderNoteView(
 							return a.activeCommentThreadID
 						}(),
 						RightOverlayWidth: rightOverlayW,
-						Renderer: a.renderer,
-						Header:                renderNoteHeader,
-						Footer:                footerFn,
+						Renderer:          a.renderer,
+						Header:            renderNoteHeader,
+						Footer:            footerFn,
 						OnUpAtDocStart: func() {
 							a.noteFocusRequest = true
 							a.st.Invalidate()
@@ -898,6 +1019,7 @@ func (a *App) renderNoteView(
 								a.CloseCommentsDrawer()
 							}
 						},
+						EmitJSONOnly: true,
 						OnChange: func(ch contracts.EditorChange) {
 							a.scheduleNoteSave(note.ID, a.noteTitle, ch.ContentJSON)
 						},
@@ -910,7 +1032,7 @@ func (a *App) renderNoteView(
 	}
 
 	if isRecord {
-		ui.Row(c).Key("mote-record-page-split-"+note.ID).Fill().Children(func() {
+		ui.Row(c).Key("mote-record-page-split-" + note.ID).Fill().Children(func() {
 			renderMainCanvas()
 			design.HorizontalDisclosure(c, "full-det-disclosure-"+note.ID, isRightLayout && a.colState().rightDetailsOpen, 260, func() {
 				idx := a.workspaceIdx(snap)
@@ -1019,9 +1141,10 @@ func (a *App) applyNoteTemplateToBlankNote(tplID string, blankNote *noteops.Note
 
 	tagsCopy := append([]string(nil), tpl.Tags...)
 	if _, err := ops.UpdateNote(ctx, noteID, noteops.UpdateNoteInput{
-		Title:       &resolvedTitle,
-		ContentJSON: &docRaw,
-		Tags:        &tagsCopy,
+		Title:        &resolvedTitle,
+		ContentJSON:  &docRaw,
+		Tags:         &tagsCopy,
+		SkipMarkdown: true,
 	}); err != nil {
 		a.ToastError("Failed to apply template", err.Error())
 		return
@@ -1052,9 +1175,10 @@ func (a *App) applyNoteTemplateToBlankNote(tplID string, blankNote *noteops.Note
 		emptyDoc := json.RawMessage(tiptap.EmptyDocBytes())
 		emptyTags := []string{}
 		if _, uErr := ops.UpdateNote(uCtx, noteID, noteops.UpdateNoteInput{
-			Title:       &emptyTitle,
-			ContentJSON: &emptyDoc,
-			Tags:        &emptyTags,
+			Title:        &emptyTitle,
+			ContentJSON:  &emptyDoc,
+			Tags:         &emptyTags,
+			SkipMarkdown: true,
 		}); uErr != nil {
 			a.ToastError("Failed to undo template", uErr.Error())
 			return
@@ -1161,9 +1285,9 @@ func (a *App) renderBlankNoteTemplateFooter(
 							label = "Template"
 						}
 						var pillBtn ui.Element
-						pillBtn = ui.ButtonBase(c.Key("note-tpl-apply-" + t.ID)).
-							Label("Use template " + label).
-							Tooltip("Apply " + label + " (right-click for options)").
+						pillBtn = ui.ButtonBase(c.Key("note-tpl-apply-"+t.ID)).
+							Label("Use template "+label).
+							Tooltip("Apply "+label+" (right-click for options)").
 							Height(28).
 							Padding(0, 10).
 							Radius(design.SurfaceRadiusControl()).

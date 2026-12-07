@@ -97,3 +97,124 @@ func BenchmarkEditorComputeChange200Blocks(b *testing.B) {
 		_ = ComputeEditorChange(doc)
 	}
 }
+
+func BenchmarkEditorDecode1000Blocks(b *testing.B) {
+	doc, _ := buildLargePerfDocument(1000)
+	raw := EncodeDocument(doc)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = DecodeDocument(raw)
+	}
+}
+
+func BenchmarkEditorEncode1000Blocks(b *testing.B) {
+	doc, _ := buildLargePerfDocument(1000)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = EncodeDocument(doc)
+	}
+}
+
+func BenchmarkEditorKeystroke400Blocks(b *testing.B) {
+	doc, threads := buildLargePerfDocument(400)
+	ed := New(contracts.BlockEditorDeps{})
+	ed.SetDocument("perf-key-note", EncodeDocument(doc))
+	targetID := ed.doc.Blocks[1].ID
+	var lastJSON []byte
+	props := contracts.BlockEditorProps{
+		NoteID:         "perf-key-note",
+		PaperWidth:     740,
+		ShowTOC:        true,
+		CommentThreads: threads,
+		OnChange: func(ch contracts.EditorChange) {
+			lastJSON = ch.ContentJSON
+		},
+	}
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		ed.Render(c, props)
+	}, 1280, 860, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+	ed.requestFocusBlockID = targetID
+	tt.Frame()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if i%2 == 0 {
+			tt.Type("a")
+		} else {
+			tt.Key(0, ui.KeyBackspace)
+		}
+		tt.Frame()
+	}
+	_ = lastJSON
+}
+
+func BenchmarkEditorNestedList200Items(b *testing.B) {
+	items := make([]*BlockNode, 0, 200)
+	for i := 0; i < 200; i++ {
+		item := &BlockNode{
+			ID:       fmt.Sprintf("li-%d", i),
+			Type:     "listItem",
+			Children: []*BlockNode{NewParagraphBlock(fmt.Sprintf("List item %03d with detailed task description for layout benchmarking.", i))},
+		}
+		items = append(items, item)
+	}
+	doc := &DocumentAST{Blocks: []*BlockNode{{ID: "bl-root", Type: "bulletList", Children: items}}}
+	ed := New(contracts.BlockEditorDeps{})
+	ed.SetDocument("perf-list-note", EncodeDocument(doc))
+	props := contracts.BlockEditorProps{NoteID: "perf-list-note", PaperWidth: 740}
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		ed.Render(c, props)
+	}, 1280, 860, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+	tt.Frame()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		tt.Frame()
+	}
+}
+
+func BenchmarkEditorLargeTable50x6(b *testing.B) {
+	rows := make([]*BlockNode, 0, 50)
+	for r := 0; r < 50; r++ {
+		cells := make([]*BlockNode, 0, 6)
+		cellType := "tableCell"
+		if r == 0 {
+			cellType = "tableHeader"
+		}
+		for c := 0; c < 6; c++ {
+			cells = append(cells, &BlockNode{
+				ID:       fmt.Sprintf("tc-%d-%d", r, c),
+				Type:     cellType,
+				Children: []*BlockNode{NewParagraphBlock(fmt.Sprintf("R%02d C%d value", r, c))},
+			})
+		}
+		rows = append(rows, &BlockNode{ID: fmt.Sprintf("tr-%d", r), Type: "tableRow", Children: cells})
+	}
+	doc := &DocumentAST{Blocks: []*BlockNode{{ID: "tbl-root", Type: "table", Children: rows}}}
+	ed := New(contracts.BlockEditorDeps{})
+	ed.SetDocument("perf-table-note", EncodeDocument(doc))
+	props := contracts.BlockEditorProps{NoteID: "perf-table-note", PaperWidth: 740}
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		ed.Render(c, props)
+	}, 1280, 860, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+	tt.Frame()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		tt.Frame()
+	}
+}

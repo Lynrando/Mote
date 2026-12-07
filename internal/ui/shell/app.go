@@ -18,14 +18,14 @@ import (
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
+	"github.com/Lynrando/Mote/internal/service/noteops"
+	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/tiptap"
 	"github.com/Lynrando/Mote/internal/ui/contracts"
 	"github.com/Lynrando/Mote/internal/ui/editor"
 	"github.com/Lynrando/Mote/internal/ui/renderers"
 	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/ui/whiteboard"
-	"github.com/Lynrando/Mote/internal/service/noteops"
-	"github.com/Lynrando/Mote/internal/theme"
-	"github.com/Lynrando/Mote/internal/tiptap"
 )
 
 const noteAutosaveDebounce = 600 * time.Millisecond
@@ -70,6 +70,7 @@ type App struct {
 	mu           sync.Mutex
 	closed       bool
 	unsubChanges func()
+	unsubRefresh func()
 
 	// Route & navigation state
 	route           Route
@@ -88,69 +89,77 @@ type App struct {
 	onOpenCreateCollection func(folderID *string)
 
 	// --- Active Note Editor State & P0 Autosave/SSE Guard ---
-	noteEditor         contracts.BlockEditorHandle
-	peekEditor         contracts.BlockEditorHandle
-	activeNoteID       string
-	activeNote         *noteops.NoteDetail
-	noteTitle          string
-	noteLastSavedTitle string
-	noteLastSavedJSON  json.RawMessage
-	notePendingTitle   string
-	notePendingJSON    json.RawMessage
-	noteSavingTitle    string
-	noteSavingJSON     json.RawMessage
-	noteDirty          bool
-	noteSaving         bool
-	noteSavingCount    int
-	noteSaveTimer      *time.Timer
-	noteExtVer         uint64
-	noteScrollHeading  string
-	noteBacklinks      []noteops.BacklinkItem
-	noteBacklinksID    string
+	noteEditor           contracts.BlockEditorHandle
+	peekEditor           contracts.BlockEditorHandle
+	activeNoteID         string
+	activeNote           *noteops.NoteDetail
+	noteTitle            string
+	noteLastSavedTitle   string
+	noteLastSavedJSON    json.RawMessage
+	notePendingTitle     string
+	notePendingJSON      json.RawMessage
+	noteSavingTitle      string
+	noteSavingJSON       json.RawMessage
+	noteDirty            bool
+	noteSaving           bool
+	noteSavingCount      int
+	noteSaveTimer        *time.Timer
+	noteExtVer           uint64
+	noteContentVer       uint64
+	blankNoteCacheID     string
+	blankNoteCacheVer    uint64
+	blankNoteCacheExtVer uint64
+	blankNoteCacheEmpty  bool
+	brokerActive         bool
+	noteScrollHeading    string
+	noteBacklinks        []noteops.BacklinkItem
+	noteBacklinksID      string
 	extReloadNote        *noteops.NoteDetail
 	noteFocusRequest     bool
 	ephemeralBlankNoteID string
 
 	// --- Active Standalone & Embedded Whiteboards ---
-	wbHandle      contracts.WhiteboardHandle
-	wbID          string
+	wbHandle           contracts.WhiteboardHandle
+	wbID               string
 	wbTitle            string
 	wbTitleEscCanceled bool
-	wbPinned      bool
-	wbSavingCount int
-	embeddedWBs   map[string]contracts.WhiteboardHandle
-	wbNoteEditors map[string]contracts.BlockEditorHandle
-	wbThumbCache  map[string]*ui.SVG
-	wbThumbFailed map[string]bool
-	wbModalOpen   bool
-	wbModalID     string
-	wbModalTitle  string
-	wbModalHandle contracts.WhiteboardHandle
+	wbPinned           bool
+	wbSavingCount      int
+	embeddedWBs        map[string]contracts.WhiteboardHandle
+	wbNoteEditors      map[string]contracts.BlockEditorHandle
+	wbThumbCache       map[string]*ui.SVG
+	wbThumbFailed      map[string]bool
+	wbSummaryCacheVer  uint64
+	wbSummaryCache     map[string]*model.WhiteboardSummary
+	wbModalOpen        bool
+	wbModalID          string
+	wbModalTitle       string
+	wbModalHandle      contracts.WhiteboardHandle
 
 	// --- Sidebar State ---
-	sidebarWidth        float32
-	sidebarPrefSynced   float32
-	sidebarResizing     bool
-	sidebarResizeStartX float32
-	sidebarResizeStartW float32
-	folderOpen          map[string]bool
-	selectedFolderID    string
-	sbTreeFilter        string // "" | "note" | "whiteboard" | "collection" | "favorites"
-	localServerURL      string // optional runtime local HTTP/MCP base URL (defaults to http://127.0.0.1:5230)
-	wsIdx               *workspaceIndex
-	hiddenWsIdx         *workspaceIndex
-	colUI               *collectionViewState
-	frameSnap           state.WorkspaceSnapshot
-	framePrefs          state.UIPrefs
-	hasFrameSnap        bool
-	sbFilterMenuOpen    bool
-	sbFilterMenuRect    ui.Rect
-	sbAddMenuOpen       bool
-	sbAddMenuRect       ui.Rect
-	rowMenuKind         rowMenuTargetKind
-	rowMenuID           string
-	rowMenuTitle        string
-	rowMenuPinned       bool
+	sidebarWidth         float32
+	sidebarPrefSynced    float32
+	sidebarResizing      bool
+	sidebarResizeStartX  float32
+	sidebarResizeStartW  float32
+	folderOpen           map[string]bool
+	selectedFolderID     string
+	sbTreeFilter         string // "" | "note" | "whiteboard" | "collection" | "favorites"
+	localServerURL       string // optional runtime local HTTP/MCP base URL (defaults to http://127.0.0.1:5230)
+	wsIdx                *workspaceIndex
+	hiddenWsIdx          *workspaceIndex
+	colUI                *collectionViewState
+	frameSnap            state.WorkspaceSnapshot
+	framePrefs           state.UIPrefs
+	hasFrameSnap         bool
+	sbFilterMenuOpen     bool
+	sbFilterMenuRect     ui.Rect
+	sbAddMenuOpen        bool
+	sbAddMenuRect        ui.Rect
+	rowMenuKind          rowMenuTargetKind
+	rowMenuID            string
+	rowMenuTitle         string
+	rowMenuPinned        bool
 	rowMenuHasParent     bool
 	rowMenuFromHome      bool
 	rowMenuAnchorRect    ui.Rect
@@ -180,16 +189,16 @@ type App struct {
 	tplSaveTimer       *time.Timer
 
 	// --- Version History Slide-Over Drawer ---
-	historyOpen          bool
-	historyNoteID        string
-	historyList          []noteops.NoteRevisionSummary
+	historyOpen             bool
+	historyNoteID           string
+	historyList             []noteops.NoteRevisionSummary
 	historySelectedID       string
 	historyScrollToSelected bool
 	historyFocusDrawer      bool
 	historyDetail           *noteops.NoteRevisionDetail
-	historyPreviewEditor contracts.BlockEditorHandle
-	historyPreviewVer    uint64
-	historyBannerPressed bool
+	historyPreviewEditor    contracts.BlockEditorHandle
+	historyPreviewVer       uint64
+	historyBannerPressed    bool
 
 	// --- Structured Comments & 320pt Right-Side Comments Drawer ---
 	commentsDrawerOpen      bool
@@ -236,6 +245,7 @@ type App struct {
 	searchCacheSidebarCol  bool
 	searchCacheRecentKey   string
 	searchCacheItems       []searchItem
+	searchCacheTruncated   bool
 
 	// --- Toast Esc Dismissal Tracking (UI-thread only) ---
 	toastDismissed int
@@ -285,13 +295,13 @@ type App struct {
 	qnDestFocus          bool
 	qnPinned             bool
 	qnPinToDesktopOnSave bool
-	qnDraftSeq         uint64
-	qnFocusTitle       bool
-	qnFocusBody        bool
-	qnCloseFn          func()
-	onPinNoteToDesktop func(noteID string)
-	pinnedSessions     map[*PinnedNoteSession]struct{}
-	externalMDSessions map[*ExternalMDSession]struct{}
+	qnDraftSeq           uint64
+	qnFocusTitle         bool
+	qnFocusBody          bool
+	qnCloseFn            func()
+	onPinNoteToDesktop   func(noteID string)
+	pinnedSessions       map[*PinnedNoteSession]struct{}
+	externalMDSessions   map[*ExternalMDSession]struct{}
 }
 
 // NewApp constructs a Mote desktop shell App bound to st.
@@ -338,6 +348,14 @@ func NewApp(st *state.AppState) *App {
 	a.loadQuickNoteDraft()
 	a.wbHandle = whiteboard.New(a.buildWhiteboardDeps())
 	a.unsubChanges = st.SubscribeChanges(a.onWorkspaceChangeEvent)
+	st.SetOnPrefsSaveError(func(err error) {
+		if err != nil && !a.isClosed() {
+			a.ToastError("Failed to save preferences", err.Error())
+		}
+	})
+	a.unsubRefresh = st.AddRefreshListener(func(snap state.WorkspaceSnapshot) {
+		a.reconcileHiddenPinnedSessions(snap)
+	})
 	return a
 }
 
@@ -549,6 +567,54 @@ func (a *App) snapshotPinnedSessions() []*PinnedNoteSession {
 	return out
 }
 
+// reconcileHiddenPinnedSessions immediately unpins any floating pinned note window
+// whose note became hidden or effectively hidden (e.g. via CLI, MCP, or Sync), even
+// when that pinned window is currently hidden and not rendering frames.
+func (a *App) reconcileHiddenPinnedSessions(snap state.WorkspaceSnapshot) {
+	if a.isClosed() || (len(snap.HiddenNotes) == 0 && len(snap.DeletedHiddenNotes) == 0) {
+		return
+	}
+	sessions := a.snapshotPinnedSessions()
+	if len(sessions) == 0 {
+		return
+	}
+	var hiddenIDs map[string]struct{}
+	if len(sessions)*(len(snap.HiddenNotes)+len(snap.DeletedHiddenNotes)) > 64 {
+		hiddenIDs = make(map[string]struct{}, len(snap.HiddenNotes)+len(snap.DeletedHiddenNotes))
+		for _, n := range snap.HiddenNotes {
+			hiddenIDs[n.ID] = struct{}{}
+		}
+		for _, n := range snap.DeletedHiddenNotes {
+			hiddenIDs[n.ID] = struct{}{}
+		}
+	}
+	isNoteHidden := func(id string) bool {
+		if hiddenIDs != nil {
+			_, ok := hiddenIDs[id]
+			return ok
+		}
+		for _, n := range snap.HiddenNotes {
+			if n.ID == id {
+				return true
+			}
+		}
+		for _, n := range snap.DeletedHiddenNotes {
+			if n.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	for _, sess := range sessions {
+		if sess == nil || sess.noteID == "" {
+			continue
+		}
+		if isNoteHidden(sess.noteID) {
+			a.UnpinNoteFromDesktop(sess.noteID)
+		}
+	}
+}
+
 func (a *App) registerExternalMDSession(s *ExternalMDSession) {
 	if s == nil {
 		return
@@ -614,7 +680,13 @@ func (a *App) SetOpenImportFolderFunc(fn func() (string, error)) {
 
 // Close flushes active work and releases timers and subscriptions.
 func (a *App) Close() {
-	a.FlushAll()
+	a.mu.Lock()
+	alreadyClosed := a.closed
+	a.mu.Unlock()
+	if alreadyClosed {
+		return
+	}
+	_ = a.flushAllWithErr(false)
 	a.resetHiddenViewState()
 	for _, s := range a.snapshotPinnedSessions() {
 		s.Close()
@@ -630,6 +702,8 @@ func (a *App) Close() {
 	a.closed = true
 	unsub := a.unsubChanges
 	a.unsubChanges = nil
+	unsubRefresh := a.unsubRefresh
+	a.unsubRefresh = nil
 	if a.noteSaveTimer != nil {
 		a.noteSaveTimer.Stop()
 		a.noteSaveTimer = nil
@@ -642,6 +716,9 @@ func (a *App) Close() {
 	if unsub != nil {
 		unsub()
 	}
+	if unsubRefresh != nil {
+		unsubRefresh()
+	}
 	updateStateMu.Lock()
 	delete(updateStateMap, a)
 	updateStateMu.Unlock()
@@ -650,21 +727,45 @@ func (a *App) Close() {
 	workspaceCoordMu.Unlock()
 	cleanupNoteTagsState(a)
 	cleanupHiddenState(a)
+	homeViewStates.Delete(a)
+	sidebarViewStates.Delete(a)
+	historyDrawerStates.Delete(a)
+	syncCtrlMu.Lock()
+	delete(syncCtrlMap, a)
+	syncCtrlMu.Unlock()
+	onboardingStateMu.Lock()
+	delete(onboardingStateMap, a)
+	onboardingStateMu.Unlock()
+	settingsStateMu.Lock()
+	delete(settingsStateMap, a)
+	settingsStateMu.Unlock()
+	wbModalTitleMu.Lock()
+	delete(wbModalTitleMap, a)
+	wbModalTitleMu.Unlock()
+	linksPanelMu.Lock()
+	delete(linksPanelByApp, a)
+	linksPanelMu.Unlock()
+	noteViewHooksMu.Lock()
+	delete(noteViewHookMap, a)
+	noteViewHooksMu.Unlock()
+	shellMetricsMu.Lock()
+	delete(shellMetricsBy, a)
+	shellMetricsMu.Unlock()
 }
 
 // FlushAll synchronously persists pending edits in the active note, pinned windows, and whiteboards.
 func (a *App) FlushAll() {
-	_ = a.flushAllWithErr()
+	_ = a.flushAllWithErr(true)
 }
 
-func (a *App) flushAllWithErr() error {
+func (a *App) flushAllWithErr(reloadComments bool) error {
 	var firstErr error
 	recordErr := func(err error) {
 		if err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
-	recordErr(a.flushActiveNote())
+	recordErr(a.flushActiveNoteWithOptions(reloadComments))
 	if !a.flushPeekNote() {
 		recordErr(fmt.Errorf("failed to save side-peek note"))
 	}
@@ -898,7 +999,7 @@ func (a *App) OpenHome() {
 // OpenWorkspaceRoot navigates to the Workspace root gallery (All items, bypassing any pinned Home note).
 func (a *App) OpenWorkspaceRoot() {
 	hs := a.homeState()
-	a.flushActiveNote()
+	_ = a.flushActiveNoteForSwitch()
 	hs.showAllBrowse = true
 	a.selectedFolderID = ""
 	a.NavigateTo(state.NavTarget{Kind: state.NavHome})
@@ -1146,7 +1247,7 @@ func (a *App) NavigateForward() bool {
 func (a *App) flushActiveWork() {
 	if a.route == RouteHidden {
 		if hidNoteID, ok := a.isHiddenOpenNote(); ok && a.activeNoteID == hidNoteID {
-			_ = a.flushActiveNote()
+			_ = a.flushActiveNoteForSwitch()
 		}
 		if hidWBID, ok := a.isHiddenOpenWhiteboard(); ok && a.wbID == hidWBID && a.wbHandle != nil {
 			_ = a.wbHandle.FlushSave()
@@ -1154,10 +1255,10 @@ func (a *App) flushActiveWork() {
 	} else {
 		cur := a.st.History().Current()
 		if cur.Kind == state.NavNote {
-			_ = a.flushActiveNote()
+			_ = a.flushActiveNoteForSwitch()
 			a.maybeCleanupEphemeralBlankNote(cur.ID)
 		} else if cur.Kind == state.NavHome && a.activeNoteID != "" && a.activeNoteID == a.HomeNoteID() {
-			_ = a.flushActiveNote()
+			_ = a.flushActiveNoteForSwitch()
 		}
 		if cur.Kind == state.NavWhiteboard && a.wbHandle != nil {
 			_ = a.wbHandle.FlushSave()
@@ -1208,6 +1309,7 @@ func (a *App) maybeCleanupEphemeralBlankNote(noteID string) {
 		if a.activeNoteID == noteID {
 			a.activeNoteID = ""
 			a.activeNote = nil
+			a.noteContentVer++
 		}
 		a.mu.Unlock()
 		a.pruneNotePageWidth(noteID)
@@ -1332,13 +1434,16 @@ func sameNoteContent(detail *noteops.NoteDetail, title string, rawJSON json.RawM
 }
 
 func (a *App) maybeQueueExternalActiveNoteReload(ops *noteops.Service, activeID string, lastSavedTitle string, lastSavedJSON json.RawMessage, pendingTitle string, pendingJSON json.RawMessage, savingTitle string, savingJSON json.RawMessage) {
-	detail, err := ops.GetNote(context.Background(), activeID)
-	if err != nil || detail == nil {
+	fresh, err := ops.GetNoteSkipMarkdown(context.Background(), activeID)
+	if err != nil || fresh == nil {
 		return
 	}
-	matchesLocal := sameNoteContent(detail, lastSavedTitle, lastSavedJSON) ||
-		sameNoteContent(detail, pendingTitle, pendingJSON) ||
-		(len(savingJSON) > 0 && sameNoteContent(detail, savingTitle, savingJSON))
+	if fresh.Title == lastSavedTitle && bytes.Equal(fresh.ContentJSON, lastSavedJSON) {
+		return
+	}
+	matchesLocal := sameNoteContent(fresh, lastSavedTitle, lastSavedJSON) ||
+		sameNoteContent(fresh, pendingTitle, pendingJSON) ||
+		(len(savingJSON) > 0 && sameNoteContent(fresh, savingTitle, savingJSON))
 	if matchesLocal {
 		return
 	}
@@ -1348,11 +1453,11 @@ func (a *App) maybeQueueExternalActiveNoteReload(ops *noteops.Service, activeID 
 		!a.noteDirty &&
 		!a.noteSaving &&
 		a.noteSavingCount == 0 &&
-		!sameNoteContent(detail, a.noteLastSavedTitle, a.noteLastSavedJSON) &&
-		!sameNoteContent(detail, a.notePendingTitle, a.notePendingJSON) &&
-		!(len(a.noteSavingJSON) > 0 && sameNoteContent(detail, a.noteSavingTitle, a.noteSavingJSON))
+		!sameNoteContent(fresh, a.noteLastSavedTitle, a.noteLastSavedJSON) &&
+		!sameNoteContent(fresh, a.notePendingTitle, a.notePendingJSON) &&
+		!(len(a.noteSavingJSON) > 0 && sameNoteContent(fresh, a.noteSavingTitle, a.noteSavingJSON))
 	if stillExternal {
-		a.extReloadNote = detail
+		a.extReloadNote = fresh
 	}
 	a.mu.Unlock()
 	if stillExternal {
@@ -1363,18 +1468,26 @@ func (a *App) maybeQueueExternalActiveNoteReload(ops *noteops.Service, activeID 
 func (a *App) onWorkspaceChangeEvent(ev model.ChangeEvent) {
 	if ev.Entity == "workspace" && ev.Action == "sync" {
 		a.mu.Lock()
+		a.brokerActive = true
 		activeID := a.activeNoteID
 		dirty := a.noteDirty
 		saving := a.noteSaving || a.noteSavingCount > 0
-		lastSavedJSON := append(json.RawMessage(nil), a.noteLastSavedJSON...)
-		lastSavedTitle := a.noteLastSavedTitle
-		pendingJSON := append(json.RawMessage(nil), a.notePendingJSON...)
-		pendingTitle := a.notePendingTitle
-		savingJSON := append(json.RawMessage(nil), a.noteSavingJSON...)
-		savingTitle := a.noteSavingTitle
 		closed := a.closed
+		var (
+			lastSavedJSON, pendingJSON, savingJSON    json.RawMessage
+			lastSavedTitle, pendingTitle, savingTitle string
+		)
+		if !closed && activeID != "" && !dirty && !saving {
+			lastSavedJSON = a.noteLastSavedJSON
+			lastSavedTitle = a.noteLastSavedTitle
+			pendingJSON = a.notePendingJSON
+			pendingTitle = a.notePendingTitle
+			savingJSON = a.noteSavingJSON
+			savingTitle = a.noteSavingTitle
+		}
 		clear(a.wbThumbCache)
 		clear(a.wbThumbFailed)
+		clear(a.wbSummaryCache)
 		a.mu.Unlock()
 
 		if !closed && strings.HasPrefix(ev.ID, "sync:conflict:") {
@@ -1401,37 +1514,26 @@ func (a *App) onWorkspaceChangeEvent(ev model.ChangeEvent) {
 		}
 		return
 	}
-	if ev.Entity == "note" || ev.Entity == "folder" || ev.Entity == "whiteboard" || ev.Entity == "database" {
-		// Reconcile pinned floating windows immediately when CLI/MCP/Sync hides a note, folder, or collection.
-		go func() {
-			a.mu.Lock()
-			closed := a.closed
-			a.mu.Unlock()
-			if closed || a.st == nil {
-				return
-			}
-			_ = a.st.Refresh(context.Background())
-			for _, sess := range a.snapshotPinnedSessions() {
-				if sess != nil && sess.noteID != "" {
-					if _, isHidden := a.st.FindHiddenNote(sess.noteID); isHidden {
-						a.UnpinNoteFromDesktop(sess.noteID)
-					}
-				}
-			}
-		}()
-	}
 	if ev.Entity == "note" {
 		a.mu.Lock()
+		a.brokerActive = true
+		closed := a.closed
 		activeID := a.activeNoteID
 		dirty := a.noteDirty
 		saving := a.noteSaving || a.noteSavingCount > 0
-		lastSavedJSON := append(json.RawMessage(nil), a.noteLastSavedJSON...)
-		lastSavedTitle := a.noteLastSavedTitle
-		pendingJSON := append(json.RawMessage(nil), a.notePendingJSON...)
-		pendingTitle := a.notePendingTitle
-		savingJSON := append(json.RawMessage(nil), a.noteSavingJSON...)
-		savingTitle := a.noteSavingTitle
-		closed := a.closed
+		needReloadCheck := !closed && activeID != "" && ev.ID == activeID && ev.Action == "upsert" && !dirty && !saving
+		var (
+			lastSavedJSON, pendingJSON, savingJSON    json.RawMessage
+			lastSavedTitle, pendingTitle, savingTitle string
+		)
+		if needReloadCheck {
+			lastSavedJSON = a.noteLastSavedJSON
+			lastSavedTitle = a.noteLastSavedTitle
+			pendingJSON = a.notePendingJSON
+			pendingTitle = a.notePendingTitle
+			savingJSON = a.noteSavingJSON
+			savingTitle = a.noteSavingTitle
+		}
 		a.mu.Unlock()
 
 		if closed || activeID == "" {
@@ -1441,9 +1543,9 @@ func (a *App) onWorkspaceChangeEvent(ev model.ChangeEvent) {
 		if ops == nil {
 			return
 		}
-		// Never reload while a local save is pending or in flight, or when the fetched
-		// content matches our own saved / pending / saving snapshot.
-		if ev.ID == activeID && ev.Action == "upsert" && !dirty && !saving {
+		// Never reload while a local save is pending or in flight, for our own just-completed
+		// save event, or when the fetched content matches our own saved / pending / saving snapshot.
+		if needReloadCheck {
 			a.maybeQueueExternalActiveNoteReload(ops, activeID, lastSavedTitle, lastSavedJSON, pendingTitle, pendingJSON, savingTitle, savingJSON)
 		} else if ev.ID != activeID {
 			if bl, err := ops.GetBacklinks(context.Background(), activeID); err == nil && bl != nil {
@@ -1456,9 +1558,11 @@ func (a *App) onWorkspaceChangeEvent(ev model.ChangeEvent) {
 				a.st.Invalidate()
 			}
 		}
+		return
 	}
 	if ev.Entity == "whiteboard" {
 		a.mu.Lock()
+		a.brokerActive = true
 		if ev.ID != "" {
 			prefix := ev.ID + ":"
 			for k := range a.wbThumbCache {
@@ -1471,11 +1575,16 @@ func (a *App) onWorkspaceChangeEvent(ev model.ChangeEvent) {
 					delete(a.wbThumbFailed, k)
 				}
 			}
+			delete(a.wbSummaryCache, ev.ID)
+		} else {
+			clear(a.wbSummaryCache)
 		}
 		a.mu.Unlock()
+		return
 	}
 	if ev.Entity == "comment" {
 		a.mu.Lock()
+		a.brokerActive = true
 		activeID := a.activeNoteID
 		closed := a.closed
 		a.mu.Unlock()
@@ -1483,7 +1592,11 @@ func (a *App) onWorkspaceChangeEvent(ev model.ChangeEvent) {
 			a.reloadNoteComments(activeID)
 			a.st.Invalidate()
 		}
+		return
 	}
+	a.mu.Lock()
+	a.brokerActive = true
+	a.mu.Unlock()
 }
 
 func (a *App) applyPendingExternalNoteReload() {
@@ -1503,12 +1616,14 @@ func (a *App) applyPendingExternalNoteReload() {
 	if len(bytes.TrimSpace(rawJSON)) == 0 {
 		rawJSON = tiptap.EmptyDocBytes()
 	}
+	rawCopy := append(json.RawMessage(nil), rawJSON...)
 	a.activeNote = incoming
 	a.noteTitle = incoming.Title
 	a.noteLastSavedTitle = incoming.Title
-	a.noteLastSavedJSON = append(json.RawMessage(nil), rawJSON...)
+	a.noteLastSavedJSON = rawCopy
 	a.notePendingTitle = incoming.Title
-	a.notePendingJSON = append(json.RawMessage(nil), rawJSON...)
+	a.notePendingJSON = rawCopy
+	a.noteContentVer++
 	a.noteBacklinks = append([]noteops.BacklinkItem{}, incoming.Backlinks...)
 	a.noteBacklinksID = incoming.ID
 	a.mu.Unlock()
@@ -1796,8 +1911,29 @@ func (a *App) MainView(c *ui.Context) {
 	}
 
 	target := a.st.History().Current()
-	refreshTarget := func() {
-		if a.st.SnapshotVersion() != snap.Version {
+	var (
+		checkedOnce    bool
+		checkedSnapVer uint64
+		checkedTarget  state.NavTarget
+		checkedRoute   Route
+	)
+	refreshTarget := func(refreshPrefs bool) {
+		if refreshPrefs {
+			prefs = a.st.Prefs()
+			a.framePrefs = prefs
+		}
+		curSnapVer := a.st.SnapshotVersion()
+		curTarget := a.st.History().Current()
+		curRoute := a.route
+		if checkedOnce &&
+			curSnapVer == checkedSnapVer &&
+			curTarget.Equal(checkedTarget) &&
+			curRoute == checkedRoute &&
+			(curRoute == RouteHidden || curTarget.Kind != state.NavNote || curTarget.ID == "" || a.activeNoteID == curTarget.ID) &&
+			(curRoute == RouteHidden || curTarget.Kind != state.NavWhiteboard || curTarget.ID == "" || a.wbID == curTarget.ID) {
+			return
+		}
+		if curSnapVer != snap.Version {
 			snap = a.st.Snapshot()
 			a.frameSnap = snap
 		}
@@ -1817,12 +1953,16 @@ func (a *App) MainView(c *ui.Context) {
 		if a.route != RouteHidden && target.Kind == state.NavWhiteboard && target.ID != "" && a.wbID != target.ID {
 			a.syncWhiteboardHeader(target.ID)
 		}
+		checkedOnce = true
+		checkedSnapVer = snap.Version
+		checkedTarget = target
+		checkedRoute = a.route
 	}
-	refreshTarget()
+	refreshTarget(false)
 
 	// Global keyboard shortcuts.
 	a.handleGlobalShortcuts(c, snap, prefs, target)
-	refreshTarget()
+	refreshTarget(true)
 
 	// Per-frame Collection interaction tracking reset (before RouteNote / RouteCollection render).
 	csFrame := a.colState()
@@ -1933,7 +2073,7 @@ func (a *App) MainView(c *ui.Context) {
 			}
 			sbHost.Children(func() {
 				a.renderSidebar(c, snap, prefs, target, sbP)
-				refreshTarget()
+				refreshTarget(true)
 			})
 		}
 
@@ -1958,7 +2098,7 @@ func (a *App) MainView(c *ui.Context) {
 
 		workspace.Children(func() {
 			a.renderTopBar(c, snap, prefs, target)
-			refreshTarget()
+			refreshTarget(true)
 
 			content := ui.Box(c).Key("calm-content").
 				Grow(1).
@@ -1994,7 +2134,7 @@ func (a *App) MainView(c *ui.Context) {
 						}
 					})
 			})
-			refreshTarget()
+			refreshTarget(true)
 		})
 
 		// Sidebar resize hit-strip straddling the boundary between sidebar and canvas
@@ -2122,7 +2262,7 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 	// ⌘S forces immediate synchronous flush on editable routes (silent on Home/Folder/Settings/read-only history).
 	if c.Shortcut(ui.Cmd, ui.KeyS) {
 		if a.isEditableRouteForSave(snap, prefs) {
-			if err := a.flushAllWithErr(); err == nil {
+			if err := a.flushAllWithErr(true); err == nil {
 				a.ToastInfo("Saved")
 			}
 		}
@@ -2667,7 +2807,7 @@ func (a *App) DeleteNoteToTrash(noteID string) {
 		return
 	}
 	if a.activeNoteID == noteID {
-		a.flushActiveNote()
+		_ = a.flushActiveNoteForSwitch()
 	}
 	if _, err := ops.DeleteNote(context.Background(), noteID, false); err != nil {
 		a.ToastError("Failed to move to Trash", err.Error())
@@ -3225,18 +3365,7 @@ func (a *App) buildEditorDeps() contracts.BlockEditorDeps {
 			a.openWhiteboardModal(wbID)
 		},
 		GetWhiteboardSummary: func(wbID string) (*model.WhiteboardSummary, bool) {
-			if wb, ok := a.st.FindWhiteboard(wbID); ok {
-				cp := wb
-				return &cp, true
-			}
-			ops := a.st.NoteOps()
-			if ops != nil {
-				if wb, err := ops.GetWhiteboard(context.Background(), wbID); err == nil && wb != nil {
-					sum := wb.Summary()
-					return &sum, true
-				}
-			}
-			return nil, false
+			return a.lookupWhiteboardSummaryCached(wbID)
 		},
 		RenderEmbeddedWhiteboard: func(c *ui.Context, wbID string, height float32) {
 			a.renderEmbeddedWhiteboardBlock(c, wbID, height)
@@ -3413,4 +3542,87 @@ func (a *App) handleOpenNoteLink(targetID, label, heading string) {
 	_ = a.st.Refresh(context.Background())
 	a.noteScrollHeading = strings.TrimSpace(heading)
 	a.NavigateTo(state.NavTarget{Kind: state.NavNote, ID: created.ID})
+}
+
+func (a *App) cacheWhiteboardSummary(snapVer uint64, wbID string, sum *model.WhiteboardSummary) {
+	a.mu.Lock()
+	if a.wbSummaryCache == nil || a.wbSummaryCacheVer != snapVer {
+		a.wbSummaryCache = make(map[string]*model.WhiteboardSummary)
+		a.wbSummaryCacheVer = snapVer
+	}
+	a.wbSummaryCache[wbID] = sum
+	a.mu.Unlock()
+}
+
+func (a *App) lookupWhiteboardSummaryCached(wbID string) (*model.WhiteboardSummary, bool) {
+	id := strings.TrimSpace(wbID)
+	if id == "" || a.st == nil {
+		return nil, false
+	}
+	if wb, ok := a.st.FindWhiteboardAny(id); ok {
+		cp := wb
+		return &cp, true
+	}
+	if _, isNote := a.st.FindNoteAny(id); isNote {
+		return nil, false
+	}
+
+	snapVer := a.st.SnapshotVersion()
+	a.mu.Lock()
+	if a.wbSummaryCache != nil && a.wbSummaryCacheVer == snapVer {
+		if cached, ok := a.wbSummaryCache[id]; ok {
+			a.mu.Unlock()
+			if cached == nil {
+				return nil, false
+			}
+			cp := *cached
+			return &cp, true
+		}
+	}
+	a.mu.Unlock()
+
+	snap := a.st.Snapshot()
+	snapVer = snap.Version
+	for _, dn := range snap.DeletedNotes {
+		if dn.ID == id {
+			a.cacheWhiteboardSummary(snapVer, id, nil)
+			return nil, false
+		}
+	}
+	for _, dn := range snap.DeletedHiddenNotes {
+		if dn.ID == id {
+			a.cacheWhiteboardSummary(snapVer, id, nil)
+			return nil, false
+		}
+	}
+	for _, dwb := range snap.DeletedWhiteboards {
+		if dwb.ID == id {
+			cp := dwb
+			a.cacheWhiteboardSummary(snapVer, id, &cp)
+			res := cp
+			return &res, true
+		}
+	}
+	for _, dwb := range snap.DeletedHiddenWhiteboards {
+		if dwb.ID == id {
+			cp := dwb
+			a.cacheWhiteboardSummary(snapVer, id, &cp)
+			res := cp
+			return &res, true
+		}
+	}
+
+	var found *model.WhiteboardSummary
+	if ops := a.st.NoteOps(); ops != nil {
+		if wb, err := ops.GetWhiteboard(context.Background(), id); err == nil && wb != nil {
+			sum := wb.Summary()
+			found = &sum
+		}
+	}
+	a.cacheWhiteboardSummary(snapVer, id, found)
+	if found == nil {
+		return nil, false
+	}
+	cp := *found
+	return &cp, true
 }

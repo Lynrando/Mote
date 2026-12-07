@@ -105,18 +105,95 @@ func (s *Service) GetNoteHeadings(ctx context.Context, idOrPrefix string) ([]tip
 //
 // Matching source notes have targetId backfilled into content_json, note_links refreshed, and SSE published.
 func (s *Service) ResolvePendingLinksForNote(ctx context.Context, noteID string) (int, error) {
+	return s.resolvePendingLinksForNotes(ctx, []string{noteID})
+}
+
+func (s *Service) resolvePendingLinksForNotes(ctx context.Context, noteIDs []string) (int, error) {
+	if len(noteIDs) == 0 {
+		return 0, nil
+	}
 	s.linkResolveMu.Lock()
 	defer s.linkResolveMu.Unlock()
 
-	ws, err := s.loadWorkspace(ctx)
-	if err != nil {
-		return 0, err
+	var (
+		ws           *workspaceSnapshot
+		candidates   []model.Note
+		staleFlags   map[string]int64
+		err          error
+		usedFastPath bool
+	)
+	if uStore, ok := s.store.(unresolvedLinksStore); ok {
+		hasAny, hErr := uStore.HasUnresolvedNoteLinks(ctx)
+		if hErr != nil {
+			return 0, hErr
+		}
+		if !hasAny {
+			return 0, nil
+		}
+		candIDs, lErr := uStore.ListNoteIDsWithUnresolvedLinks(ctx)
+		if lErr != nil {
+			return 0, lErr
+		}
+		if len(candIDs) == 0 {
+			return 0, nil
+		}
+		ws, err = s.loadWorkspaceMetadata(ctx)
+		if err != nil {
+			return 0, err
+		}
+		targetSet := make(map[string]struct{}, len(noteIDs))
+		anyTargetHasTitle := false
+		for _, id := range noteIDs {
+			t, exists := ws.noteByID[id]
+			if !exists || t.DeletedAt != nil {
+				continue
+			}
+			targetSet[id] = struct{}{}
+			if effectiveNoteTitle(t) != "" {
+				anyTargetHasTitle = true
+			}
+		}
+		if len(targetSet) == 0 {
+			return 0, nil
+		}
+		candidates = make([]model.Note, 0, len(candIDs))
+		for _, cid := range candIDs {
+			_, isSelf := targetSet[cid]
+			if !isSelf && !anyTargetHasTitle {
+				continue
+			}
+			full, gErr := s.store.GetNote(ctx, cid)
+			if gErr != nil {
+				return 0, gErr
+			}
+			if full != nil && full.DeletedAt == nil {
+				candidates = append(candidates, *full)
+			}
+		}
+		usedFastPath = true
+	} else {
+		ws, err = s.loadWorkspace(ctx)
+		if err != nil {
+			return 0, err
+		}
+		candidates = ws.notes
 	}
-	target, ok := ws.noteByID[noteID]
-	if !ok || target.DeletedAt != nil {
+
+	targetSet := make(map[string]struct{}, len(noteIDs))
+	anyTargetHasTitle := false
+	for _, id := range noteIDs {
+		t, ok := ws.noteByID[id]
+		if !ok || t.DeletedAt != nil {
+			continue
+		}
+		targetSet[id] = struct{}{}
+		if effectiveNoteTitle(t) != "" {
+			anyTargetHasTitle = true
+		}
+	}
+	if len(targetSet) == 0 {
 		return 0, nil
 	}
-	targetHasTitle := effectiveNoteTitle(target) != ""
 
 	nowMs := s.nowMs()
 	type pendingPatch struct {
@@ -128,15 +205,21 @@ func (s *Service) ResolvePendingLinksForNote(ctx context.Context, noteID string)
 		resolvedCount int
 	)
 
-	for _, src := range ws.notes {
+	for _, src := range candidates {
 		if src.DeletedAt != nil {
 			continue
 		}
-		isSelf := src.ID == target.ID
-		if !isSelf && !targetHasTitle {
+		_, isSelf := targetSet[src.ID]
+		if !isSelf && !anyTargetHasTitle {
 			continue
 		}
 		if !bytes.Contains(src.ContentJSON, []byte(`"noteLink"`)) {
+			if usedFastPath {
+				if staleFlags == nil {
+					staleFlags = make(map[string]int64)
+				}
+				staleFlags[src.ID] = src.UpdatedAt
+			}
 			continue
 		}
 		var srcEffFolder *string
@@ -145,6 +228,7 @@ func (s *Service) ResolvePendingLinksForNote(ctx context.Context, noteID string)
 		}
 
 		matchedHere := 0
+		sawUnresolved := false
 		updatedDoc, extracted, changed, err := tiptap.ResolveNoteLinks(src.ContentJSON, func(link tiptap.ExtractedNoteLink) (string, bool) {
 			// Only backfill currently unresolved links so intentional links to other/trashed notes stay intact.
 			if link.TargetID != "" {
@@ -157,17 +241,29 @@ func (s *Service) ResolvePendingLinksForNote(ctx context.Context, noteID string)
 			if query == "" {
 				return "", false
 			}
+			sawUnresolved = true
 			matchedID := ws.resolveNoteLinkByTarget(query, srcEffFolder, src.DatabaseID)
 			if matchedID == "" || matchedID == src.ID {
 				return "", false
 			}
-			if !isSelf && matchedID != target.ID {
-				return "", false
+			if !isSelf {
+				if _, isTarget := targetSet[matchedID]; !isTarget {
+					return "", false
+				}
 			}
 			matchedHere++
 			return matchedID, true
 		})
-		if err != nil || !changed || matchedHere == 0 {
+		if err != nil {
+			continue
+		}
+		if !changed || matchedHere == 0 {
+			if usedFastPath && !sawUnresolved {
+				if staleFlags == nil {
+					staleFlags = make(map[string]int64)
+				}
+				staleFlags[src.ID] = src.UpdatedAt
+			}
 			continue
 		}
 
@@ -179,6 +275,12 @@ func (s *Service) ResolvePendingLinksForNote(ctx context.Context, noteID string)
 			dbLinks: dbLinks,
 		})
 		resolvedCount += matchedHere
+	}
+
+	if len(staleFlags) > 0 {
+		if clearer, ok := s.store.(staleUnresolvedLinksClearer); ok {
+			_ = clearer.ClearStaleUnresolvedLinksFlags(ctx, staleFlags)
+		}
 	}
 
 	if len(patches) == 0 {
@@ -222,10 +324,22 @@ func (s *Service) buildNoteLinksResult(ctx context.Context, ws *workspaceSnapsho
 }
 
 func (s *Service) buildNoteLinksResultWithVisibility(ctx context.Context, ws *workspaceSnapshot, n model.Note, vis VisibilityFilter) (*NoteBacklinksResult, error) {
+	rawOutlinks, err := s.store.ListOutlinks(ctx, n.ID)
+	if err != nil {
+		return nil, err
+	}
+	return s.buildNoteLinksResultWithKnownOutlinks(ctx, ws, n, vis, rawOutlinks)
+}
+
+func (s *Service) buildNoteLinksResultWithKnownOutlinks(ctx context.Context, ws *workspaceSnapshot, n model.Note, vis VisibilityFilter, rawOutlinks []model.NoteLink) (*NoteBacklinksResult, error) {
 	rawBacklinks, err := s.store.ListBacklinks(ctx, n.ID)
 	if err != nil {
 		return nil, err
 	}
+	return buildNoteLinksResultWithKnownLinks(ws, n, vis, rawBacklinks, rawOutlinks), nil
+}
+
+func buildNoteLinksResultWithKnownLinks(ws *workspaceSnapshot, n model.Note, vis VisibilityFilter, rawBacklinks, rawOutlinks []model.NoteLink) *NoteBacklinksResult {
 	backlinks := make([]BacklinkItem, 0, len(rawBacklinks))
 	for _, bl := range rawBacklinks {
 		src, ok := ws.noteByID[bl.SourceNoteID]
@@ -254,20 +368,22 @@ func (s *Service) buildNoteLinksResultWithVisibility(ctx context.Context, ws *wo
 		})
 	}
 
-	rawOutlinks, err := s.store.ListOutlinks(ctx, n.ID)
-	if err != nil {
-		return nil, err
-	}
 	outlinks := ws.buildOutlinkItems(n, rawOutlinks)
 
 	return &NoteBacklinksResult{
 		Backlinks: backlinks,
 		Outlinks:  outlinks,
-	}, nil
+	}
 }
 
 func (ws *workspaceSnapshot) buildOutlinkItems(n model.Note, storedOutlinks []model.NoteLink) []OutlinkItem {
-	extracted := tiptap.ExtractNoteLinks(n.ContentJSON)
+	var extracted []tiptap.ExtractedNoteLink
+	if bytes.Contains(n.ContentJSON, []byte(`"noteLink"`)) {
+		extracted = tiptap.ExtractNoteLinks(n.ContentJSON)
+	}
+	if len(extracted) == 0 && len(storedOutlinks) == 0 {
+		return []OutlinkItem{}
+	}
 	outlinks := make([]OutlinkItem, 0, max(len(extracted), len(storedOutlinks)))
 
 	type outlinkKey struct {
@@ -416,6 +532,9 @@ func (ws *workspaceSnapshot) resolveAndBuildNoteLinks(
 	docJSON []byte,
 	nowMs int64,
 ) (resolvedDoc []byte, dbLinks []model.NoteLink, changed bool, err error) {
+	if !bytes.Contains(docJSON, []byte(`"noteLink"`)) {
+		return docJSON, nil, false, nil
+	}
 	var sourceEffFolder *string
 	if sourceDatabaseID == nil {
 		sourceEffFolder = ws.resolveNoteFolder(sourceFolderID)

@@ -2,10 +2,16 @@ package db_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/pressly/goose/v3"
+	_ "modernc.org/sqlite"
 
 	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/store/db"
@@ -520,5 +526,498 @@ func TestWhiteboardsStoreLifecycleAndFiltering(t *testing.T) {
 	gone, err := store.GetWhiteboard(ctx, wbDeleted)
 	if err != nil || gone != nil {
 		t.Fatalf("expected deleted row gone, got %+v err=%v", gone, err)
+	}
+}
+
+func TestFTS5TrigramSearchTriggersAndHelpers(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "fts.db")
+
+	// Verify DSN pragmas are present on both writer and reader builders.
+	wDSN := sqlite.BuildWriterDSN(dbPath)
+	for _, want := range []string{"cache_size", "-65536", "mmap_size", "268435456", "temp_store", "MEMORY", "wal_autocheckpoint", "4000"} {
+		if !strings.Contains(wDSN, want) {
+			t.Fatalf("writer DSN missing %q: %s", want, wDSN)
+		}
+	}
+	rDSN := sqlite.BuildReaderDSN(dbPath)
+	for _, want := range []string{"mode=ro", "cache_size", "-32768", "mmap_size", "268435456", "temp_store", "MEMORY", "query_only"} {
+		if !strings.Contains(rDSN, want) {
+			t.Fatalf("reader DSN missing %q: %s", want, rDSN)
+		}
+	}
+
+	store, err := sqlite.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	defer store.Close()
+
+	now := time.Now().UnixMilli()
+	idEN := model.NewUUIDv7()
+	idCJK := model.NewUUIDv7()
+	idDel := model.NewUUIDv7()
+	delAt := now + 50
+	unresolvedDoc := json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"noteLink","attrs":{"targetId":"","label":"Missing","rawTarget":"Missing"}}]}]}`)
+	resolvedDoc := json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"noteLink","attrs":{"targetId":"` + idCJK + `","label":"架构","rawTarget":"架构"}}]}]}`)
+	plainDoc := json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"body"}]}]}`)
+
+	// 1. Insert notes.
+	if err := store.WithTx(ctx, func(tx db.Tx) error {
+		for _, n := range []model.Note{
+			{ID: idEN, Title: "Distributed Storage", ContentJSON: unresolvedDoc, PlainText: "PostgreSQL and SQLite benchmark notes with Été", CreatedAt: now, UpdatedAt: now},
+			{ID: idCJK, Title: "系统架构设计文档", ContentJSON: plainDoc, PlainText: "本地优先笔记应用支持全文检索与双向链接", CreatedAt: now, UpdatedAt: now + 1},
+			{ID: idDel, Title: "Archived Substring", ContentJSON: plainDoc, PlainText: "Deleted benchmark secret", CreatedAt: now, UpdatedAt: now + 2, DeletedAt: &delAt},
+		} {
+			if err := tx.UpsertNote(ctx, n); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("insert notes: %v", err)
+	}
+
+	// Verify unresolved link tracking helpers.
+	hasUnres, err := store.HasUnresolvedNoteLinks(ctx)
+	if err != nil || !hasUnres {
+		t.Fatalf("expected HasUnresolvedNoteLinks=true, got %v err=%v", hasUnres, err)
+	}
+	unresIDs, err := store.ListNoteIDsWithUnresolvedLinks(ctx)
+	if err != nil || !reflect.DeepEqual(unresIDs, []string{idEN}) {
+		t.Fatalf("expected unresolved IDs [%s], got %v err=%v", idEN, unresIDs, err)
+	}
+
+	assertIDs := func(name string, rows []db.NoteSearchRow, err error, want ...string) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		got := make(map[string]bool, len(rows))
+		for _, r := range rows {
+			got[r.ID] = true
+		}
+		if len(got) != len(want) {
+			t.Fatalf("%s: got %d rows (%+v), want %v", name, len(rows), rows, want)
+		}
+		for _, w := range want {
+			if !got[w] {
+				t.Fatalf("%s: missing %s in %+v", name, w, rows)
+			}
+		}
+	}
+
+	// English case-insensitive substring (>= 3 runes -> FTS5 trigram).
+	rows, err := store.SearchNoteIDs(ctx, []string{"CHMA"}, false, 0)
+	assertIDs("english substring active", rows, err, idEN)
+	rows, err = store.SearchNoteIDs(ctx, []string{"chma"}, true, 0)
+	assertIDs("english substring incl deleted", rows, err, idEN, idDel)
+
+	// Cross-column multi-term (title + plain_text).
+	rows, err = store.SearchNoteIDs(ctx, []string{"distrib", "sqlite"}, false, 0)
+	assertIDs("cross-column multi-term", rows, err, idEN)
+
+	// CJK 2-char (instr fallback) and CJK 4-char (FTS5 trigram).
+	rows, err = store.SearchNoteIDs(ctx, []string{"架构"}, false, 0)
+	assertIDs("CJK 2-char", rows, err, idCJK)
+	rows, err = store.SearchNoteIDs(ctx, []string{"架构设计"}, false, 0)
+	assertIDs("CJK 4-char title", rows, err, idCJK)
+	rows, err = store.SearchNoteIDs(ctx, []string{"全文检索"}, false, 0)
+	assertIDs("CJK 4-char body", rows, err, idCJK)
+
+	// 1-2 char ASCII and cased non-ASCII.
+	rows, err = store.SearchNoteIDs(ctx, []string{"sq"}, false, 0)
+	assertIDs("ASCII 2-char", rows, err, idEN)
+	rows, err = store.SearchNoteIDs(ctx, []string{"été"}, false, 0)
+	assertIDs("cased non-ASCII", rows, err, idEN)
+
+	// 2. Upsert-update (ON CONFLICT DO UPDATE) twice must not fail UNIQUE constraint or duplicate FTS rows.
+	for i, body := range []string{"Updated vector engine v1", "Final vector engine v2"} {
+		if err := store.WithTx(ctx, func(tx db.Tx) error {
+			return tx.UpsertNote(ctx, model.Note{
+				ID:          idEN,
+				Title:       "Renamed Canvas",
+				ContentJSON: resolvedDoc,
+				PlainText:   body,
+				CreatedAt:   now,
+				UpdatedAt:   now + int64(100+i),
+			})
+		}); err != nil {
+			t.Fatalf("upsert-update %d: %v", i, err)
+		}
+	}
+	// Old text must not match; new text must match exactly once.
+	rows, err = store.SearchNoteIDs(ctx, []string{"benchmark"}, false, 0)
+	assertIDs("old text cleared", rows, err)
+	rows, err = store.SearchNoteIDs(ctx, []string{"vector"}, false, 0)
+	assertIDs("new text matched", rows, err, idEN)
+	if len(rows) != 1 {
+		t.Fatalf("expected exactly 1 FTS row (no duplicates), got %d", len(rows))
+	}
+
+	// Unresolved link flag is now cleared by resolved UpsertNote.
+	hasUnres, err = store.HasUnresolvedNoteLinks(ctx)
+	if err != nil || hasUnres {
+		t.Fatalf("expected HasUnresolvedNoteLinks=false after resolving, got %v err=%v", hasUnres, err)
+	}
+
+	// Check raw SQL: zero duplicate note_id rows in notes_fts, plus INSERT OR REPLACE and VACUUM stability.
+	rawDB, err := sql.Open("sqlite", wDSN)
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	defer rawDB.Close()
+
+	if _, err := rawDB.ExecContext(ctx, `
+		INSERT OR REPLACE INTO notes (id, title, content_json, plain_text, excerpt, cover_blob_hash, pinned, has_unresolved_links, created_at, updated_at)
+		VALUES (?, 'Replaced Title', ?, 'Replaced trigram payload', '', '', 0, 0, ?, ?)
+	`, idEN, string(plainDoc), now, now+200); err != nil {
+		t.Fatalf("INSERT OR REPLACE: %v", err)
+	}
+	if _, err := rawDB.ExecContext(ctx, `VACUUM;`); err != nil {
+		t.Fatalf("VACUUM: %v", err)
+	}
+	var ftsCnt, mapCnt int
+	if err := rawDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM notes_fts WHERE note_id = ?`, idEN).Scan(&ftsCnt); err != nil {
+		t.Fatalf("count notes_fts: %v", err)
+	}
+	if err := rawDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM notes_fts_map WHERE note_id = ?`, idEN).Scan(&mapCnt); err != nil {
+		t.Fatalf("count notes_fts_map: %v", err)
+	}
+	if ftsCnt != 1 || mapCnt != 1 {
+		t.Fatalf("expected 1 notes_fts and 1 notes_fts_map row for %s, got fts=%d map=%d", idEN, ftsCnt, mapCnt)
+	}
+
+	// Post-VACUUM update and delete must keep notes_fts completely clean.
+	if err := store.WithTx(ctx, func(tx db.Tx) error {
+		return tx.UpsertNote(ctx, model.Note{
+			ID:          idEN,
+			Title:       "Post Vacuum Title",
+			ContentJSON: plainDoc,
+			PlainText:   "Quantum vacuum payload",
+			CreatedAt:   now,
+			UpdatedAt:   now + 300,
+		})
+	}); err != nil {
+		t.Fatalf("post-vacuum upsert: %v", err)
+	}
+	rows, err = store.SearchNoteIDs(ctx, []string{"Replaced"}, false, 0)
+	assertIDs("post-vacuum old cleared", rows, err)
+	rows, err = store.SearchNoteIDs(ctx, []string{"Quantum"}, false, 0)
+	assertIDs("post-vacuum new matched", rows, err, idEN)
+
+	// 3. Delete note removes from notes_fts & notes_fts_map.
+	if err := store.WithTx(ctx, func(tx db.Tx) error {
+		return tx.DeleteNoteRow(ctx, idEN)
+	}); err != nil {
+		t.Fatalf("DeleteNoteRow: %v", err)
+	}
+	rows, err = store.SearchNoteIDs(ctx, []string{"Quantum"}, false, 0)
+	assertIDs("deleted note removed", rows, err)
+	if err := rawDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM notes_fts WHERE note_id = ?`, idEN).Scan(&ftsCnt); err != nil {
+		t.Fatalf("count after delete: %v", err)
+	}
+	if ftsCnt != 0 {
+		t.Fatalf("expected 0 notes_fts rows after delete, got %d", ftsCnt)
+	}
+
+	// 4. Lightweight revision, outlink batch, comment ID, and whiteboard materialized column helpers.
+	revTS, found, err := store.GetLatestNoteRevisionCreatedAt(ctx, idCJK)
+	if err != nil || found || revTS != 0 {
+		t.Fatalf("expected no revision yet, got ts=%d found=%v err=%v", revTS, found, err)
+	}
+	wbID := model.NewUUIDv7()
+	thID := model.NewUUIDv7()
+	msgID := model.NewUUIDv7()
+	if err := store.WithTx(ctx, func(tx db.Tx) error {
+		if err := tx.InsertNoteRevision(ctx, model.NoteRevision{
+			ID:          model.NewUUIDv7(),
+			NoteID:      idCJK,
+			Title:       "v1",
+			ContentJSON: plainDoc,
+			PlainText:   "rev plain",
+			Reason:      "auto",
+			CreatedAt:   now + 500,
+		}); err != nil {
+			return err
+		}
+		if err := tx.UpsertWhiteboard(ctx, model.Whiteboard{
+			ID:        wbID,
+			Title:     "Board",
+			SceneJSON: json.RawMessage(`{"version":1,"viewport":{"x":0,"y":0,"zoom":1},"elements":[{"id":"1","type":"noteCard","noteId":"` + idCJK + `"},{"id":"2","type":"noteCard","noteId":"` + idCJK + `"},{"id":"3","type":"rect"}]}`),
+			CreatedAt: now,
+			UpdatedAt: now,
+		}); err != nil {
+			return err
+		}
+		if err := tx.UpsertCommentThread(ctx, model.CommentThread{
+			ID:        thID,
+			NoteID:    idCJK,
+			Scope:     model.CommentScopePage,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}); err != nil {
+			return err
+		}
+		return tx.UpsertCommentMessage(ctx, model.CommentMessage{
+			ID:        msgID,
+			ThreadID:  thID,
+			Author:    "You",
+			Body:      "Hello",
+			CreatedAt: now,
+			UpdatedAt: now,
+		})
+	}); err != nil {
+		t.Fatalf("seed helper rows: %v", err)
+	}
+
+	revTS, found, err = store.GetLatestNoteRevisionCreatedAt(ctx, idCJK)
+	if err != nil || !found || revTS != now+500 {
+		t.Fatalf("GetLatestNoteRevisionCreatedAt = (%d, %v, %v)", revTS, found, err)
+	}
+	revsMeta, err := store.ListNoteRevisionsMetadata(ctx, idCJK, 10)
+	if err != nil || len(revsMeta) != 1 || len(revsMeta[0].ContentJSON) != 0 || revsMeta[0].PlainText != "rev plain" {
+		t.Fatalf("unexpected ListNoteRevisionsMetadata: %+v err=%v", revsMeta, err)
+	}
+	wbSums, err := store.ListWhiteboardSummaries(ctx, false, true)
+	if err != nil || len(wbSums) != 1 || wbSums[0].ElementCount != 3 || !reflect.DeepEqual(wbSums[0].AttachedNoteIDs, []string{idCJK}) {
+		t.Fatalf("unexpected materialized ListWhiteboardSummaries: %+v err=%v", wbSums, err)
+	}
+	tIDs, mIDs, err := store.ListAllCommentIDs(ctx)
+	if err != nil || !reflect.DeepEqual(tIDs, []string{thID}) || !reflect.DeepEqual(mIDs, []string{msgID}) {
+		t.Fatalf("unexpected ListAllCommentIDs: threads=%v msgs=%v err=%v", tIDs, mIDs, err)
+	}
+	gotTh, err := store.GetCommentThreadByID(ctx, thID)
+	if err != nil || gotTh == nil || len(gotTh.Messages) != 1 {
+		t.Fatalf("unexpected GetCommentThreadByID: %+v err=%v", gotTh, err)
+	}
+}
+
+func TestSummarizeWhiteboardSceneMalformedElements(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "wb_malformed.db"))
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	defer store.Close()
+
+	now := time.Now().UnixMilli()
+	wbID := model.NewUUIDv7()
+	// Mix valid noteCards, duplicate noteCard, \u-escaped noteCard, and malformed/non-string elements.
+	scene := json.RawMessage(`{
+		"version": 1,
+		"elements": [
+			{"id":"e1","type":"noteCard","noteId":"note-1"},
+			{"id":"e2","type":123,"noteId":456},
+			"dangling-string",
+			null,
+			42,
+			{"id":"e6","type":"noteCard","noteId":999},
+			{"id":"e7","type":"noteCard","noteId":["bad"]},
+			{"id":"e8","type":"noteCard","noteId":"  note-2  "},
+			{"id":"e9","type":"noteCard","noteId":"note-1"},
+			{"id":"e10","type":"\u006eoteCard","noteId":"note-3"},
+			{"id":"e11","type":"rect"}
+		]
+	}`)
+	if err := store.WithTx(ctx, func(tx db.Tx) error {
+		return tx.UpsertWhiteboard(ctx, model.Whiteboard{
+			ID:        wbID,
+			Title:     "Mixed Scene",
+			SceneJSON: scene,
+			CreatedAt: now,
+			UpdatedAt: now,
+		})
+	}); err != nil {
+		t.Fatalf("UpsertWhiteboard: %v", err)
+	}
+
+	sums, err := store.ListWhiteboardSummaries(ctx, false, true)
+	if err != nil || len(sums) != 1 {
+		t.Fatalf("ListWhiteboardSummaries: %+v err=%v", sums, err)
+	}
+	if sums[0].ElementCount != 11 {
+		t.Fatalf("expected ElementCount=11 despite malformed elements, got %d", sums[0].ElementCount)
+	}
+	wantIDs := []string{"note-1", "note-2", "note-3"}
+	if !reflect.DeepEqual(sums[0].AttachedNoteIDs, wantIDs) {
+		t.Fatalf("expected AttachedNoteIDs=%v, got %v", wantIDs, sums[0].AttachedNoteIDs)
+	}
+}
+
+func TestClearStaleUnresolvedLinksFlagsSameMillisecondRace(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "stale_flag.db")
+	store, err := sqlite.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	defer store.Close()
+
+	now := int64(1700000000000)
+	idRace := model.NewUUIDv7()
+	idStale := model.NewUUIDv7()
+	resolvedDoc := json.RawMessage(`{"content":[{"content":[{"attrs":{"label":"Other","rawTarget":"Other","targetId":"target-1"},"type":"noteLink"}],"type":"paragraph"}],"type":"doc"}`)
+	unresolvedDoc := json.RawMessage(`{"content":[{"content":[{"attrs":{"label":"Missing","rawTarget":"Missing","targetId":""},"type":"noteLink"}],"type":"paragraph"}],"type":"doc"}`)
+
+	if err := store.WithTx(ctx, func(tx db.Tx) error {
+		if err := tx.UpsertNote(ctx, model.Note{
+			ID: idRace, Title: "Race", ContentJSON: resolvedDoc, CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			return err
+		}
+		return tx.UpsertNote(ctx, model.Note{
+			ID: idStale, Title: "Stale", ContentJSON: resolvedDoc, CreatedAt: now, UpdatedAt: now,
+		})
+	}); err != nil {
+		t.Fatalf("seed notes: %v", err)
+	}
+
+	// Simulate conservative migration backfill flagging both notes with has_unresolved_links = 1.
+	rawDB, err := sql.Open("sqlite", sqlite.BuildWriterDSN(dbPath))
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer rawDB.Close()
+	if _, err := rawDB.ExecContext(ctx, `UPDATE notes SET has_unresolved_links = 1`); err != nil {
+		t.Fatalf("force has_unresolved_links=1: %v", err)
+	}
+
+	// Concurrent edit updates idRace within the EXACT SAME millisecond (UpdatedAt == now) to add an unresolved link.
+	if err := store.WithTx(ctx, func(tx db.Tx) error {
+		return tx.UpsertNote(ctx, model.Note{
+			ID: idRace, Title: "Race", ContentJSON: unresolvedDoc, CreatedAt: now, UpdatedAt: now,
+		})
+	}); err != nil {
+		t.Fatalf("same-ms upsert idRace: %v", err)
+	}
+
+	if err := store.ClearStaleUnresolvedLinksFlags(ctx, map[string]int64{
+		idRace:  now,
+		idStale: now,
+	}); err != nil {
+		t.Fatalf("ClearStaleUnresolvedLinksFlags: %v", err)
+	}
+
+	ids, err := store.ListNoteIDsWithUnresolvedLinks(ctx)
+	if err != nil {
+		t.Fatalf("ListNoteIDsWithUnresolvedLinks: %v", err)
+	}
+	if !reflect.DeepEqual(ids, []string{idRace}) {
+		t.Fatalf("expected only %s to retain has_unresolved_links=1, got %v", idRace, ids)
+	}
+}
+
+func TestHasTagPropertyValueSubstring(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "raw_tags.db"))
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	defer store.Close()
+
+	now := time.Now().UnixMilli()
+	delAt := now + 1
+	n1 := model.NewUUIDv7()
+	n2 := model.NewUUIDv7()
+	plainDoc := json.RawMessage(`{"content":[{"type":"paragraph"}],"type":"doc"}`)
+	if err := store.WithTx(ctx, func(tx db.Tx) error {
+		if err := tx.UpsertNote(ctx, model.Note{ID: n1, Title: "N1", ContentJSON: plainDoc, CreatedAt: now, UpdatedAt: now}); err != nil {
+			return err
+		}
+		if err := tx.UpsertNote(ctx, model.Note{ID: n2, Title: "N2", ContentJSON: plainDoc, CreatedAt: now, UpdatedAt: now}); err != nil {
+			return err
+		}
+		if err := tx.UpsertNotePropertyValue(ctx, model.NotePropertyValue{
+			NoteID: n1, PropertyID: model.SysPropTagsID, ValueType: "multi_select",
+			ValueJSON: `["Proj-Alpha","Übung","a\u0026b"]`, UpdatedAt: now,
+		}); err != nil {
+			return err
+		}
+		return tx.UpsertNotePropertyValue(ctx, model.NotePropertyValue{
+			NoteID: n2, PropertyID: model.SysPropTagsID, ValueType: "multi_select",
+			ValueJSON: `["deleted-only-tag"]`, UpdatedAt: now, DeletedAt: &delAt,
+		})
+	}); err != nil {
+		t.Fatalf("seed tags: %v", err)
+	}
+
+	for _, tc := range []struct {
+		term string
+		want bool
+	}{
+		{"proj-alpha", true},
+		{"alpha", true},
+		{"übung", true},
+		{"a&b", true},
+		{"deleted-only", false},
+		{"quantumfluxxyzzy", false},
+	} {
+		got, err := store.HasTagPropertyValueSubstring(ctx, tc.term)
+		if err != nil || got != tc.want {
+			t.Fatalf("HasTagPropertyValueSubstring(%q) = (%v, %v), want (%v, nil)", tc.term, got, err, tc.want)
+		}
+	}
+}
+
+func TestMigration00011UpDownUpAndNoteIDUpdateTrigger(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "mig11.db")
+	store, err := sqlite.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("store.Close: %v", err)
+	}
+
+	sqlDB, err := sql.Open("sqlite", sqlite.BuildWriterDSN(dbPath))
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer sqlDB.Close()
+
+	subFS, err := db.MigrationFS()
+	if err != nil {
+		t.Fatalf("MigrationFS: %v", err)
+	}
+	provider, err := goose.NewProvider(goose.DialectSQLite3, sqlDB, subFS)
+	if err != nil {
+		t.Fatalf("goose.NewProvider: %v", err)
+	}
+	if _, err := provider.DownTo(ctx, 10); err != nil {
+		t.Fatalf("goose DownTo(10): %v", err)
+	}
+	// Re-apply migration 00011 (must succeed cleanly after DROP COLUMN).
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatalf("goose Up after DownTo(10): %v", err)
+	}
+
+	// Verify trg_notes_fts_update fires when ONLY notes.id changes.
+	now := time.Now().UnixMilli()
+	oldID := model.NewUUIDv7()
+	newID := model.NewUUIDv7()
+	if _, err := sqlDB.ExecContext(ctx, `
+		INSERT INTO notes (id, title, content_json, plain_text, excerpt, cover_blob_hash, pinned, has_unresolved_links, created_at, updated_at)
+		VALUES (?, 'RenamePKTitle', '{"content":[{"type":"paragraph"}],"type":"doc"}', 'UniquePayloadForPKRename', '', '', 0, 0, ?, ?)
+	`, oldID, now, now); err != nil {
+		t.Fatalf("insert note: %v", err)
+	}
+	if _, err := sqlDB.ExecContext(ctx, `UPDATE notes SET id = ? WHERE id = ?`, newID, oldID); err != nil {
+		t.Fatalf("update note id: %v", err)
+	}
+	var gotID string
+	if err := sqlDB.QueryRowContext(ctx, `SELECT note_id FROM notes_fts WHERE notes_fts MATCH '"UniquePayloadForPKRename"'`).Scan(&gotID); err != nil {
+		t.Fatalf("query notes_fts after id update: %v", err)
+	}
+	if gotID != newID {
+		t.Fatalf("expected notes_fts note_id=%s after id update, got %s", newID, gotID)
+	}
+	var oldMapCnt int
+	if err := sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM notes_fts_map WHERE note_id = ?`, oldID).Scan(&oldMapCnt); err != nil {
+		t.Fatalf("count old notes_fts_map: %v", err)
+	}
+	if oldMapCnt != 0 {
+		t.Fatalf("expected old id removed from notes_fts_map, got %d", oldMapCnt)
 	}
 }

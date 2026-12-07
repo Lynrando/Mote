@@ -901,3 +901,154 @@ func TestMathParserTriangleqAndProbabilityRelations(t *testing.T) {
 		t.Fatalf("expected rendered glyphs to contain ≜ and ∏, got %q", got)
 	}
 }
+
+func TestShapedTextCacheReuseAcrossThemesAndBoundedEviction(t *testing.T) {
+	font := mermaidLabelFont(13, 500)
+	c1 := shapeTextCached("Cache Probe Label", font, 0)
+	c2 := shapeTextCached("Cache Probe Label", font, 0)
+	if c1.layout == nil || c1.layout != c2.layout {
+		t.Fatalf("expected cached *ui.TextLayout pointer reuse across identical lookups")
+	}
+
+	// Different font weight produces a distinct layout entry.
+	boldFont := mermaidLabelFont(13, 600)
+	cBold := shapeTextCached("Cache Probe Label", boldFont, 0)
+	if cBold.layout == nil || cBold.layout == c1.layout {
+		t.Fatalf("expected distinct *ui.TextLayout for different font weight")
+	}
+
+	// Render the same Mermaid diagram in Light and Dark themes: same TextLayout entries are reused.
+	r := New()
+	dark := false
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		theme.WithDark(dark, func() {
+			r.RenderMermaid(c, sampleFlowchart, 720, dark)
+		})
+	}, 760, 560, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	_ = tt.Image()
+	lenAfterLight := sharedShapedTextCache.Len()
+	dark = true
+	tt.Frame()
+	_ = tt.Image()
+	if got := sharedShapedTextCache.Len(); got != lenAfterLight {
+		t.Fatalf("expected Light and Dark Mermaid renders to share shaped text cache (light=%d, dark=%d)", lenAfterLight, got)
+	}
+
+	// Flood cache past cap and verify strict LRU bound.
+	for i := 0; i < defaultShapedTextCacheCap+64; i++ {
+		_ = shapeTextCached(fmt.Sprintf("evict-label-%d", i), font, 0)
+	}
+	if got := sharedShapedTextCache.Len(); got != defaultShapedTextCacheCap {
+		t.Fatalf("sharedShapedTextCache.Len() = %d, want capped at %d", got, defaultShapedTextCacheCap)
+	}
+}
+
+func TestCachedMermaidAndBlockMathPixelParity(t *testing.T) {
+	assertCloseImages := func(t *testing.T, label string, a, b *image.RGBA, maxDiff int) {
+		t.Helper()
+		if a.Bounds() != b.Bounds() {
+			t.Fatalf("%s: bounds mismatch %v vs %v", label, a.Bounds(), b.Bounds())
+		}
+		bad := 0
+		first := ""
+		for i := range a.Pix {
+			d := int(a.Pix[i]) - int(b.Pix[i])
+			if d < -maxDiff || d > maxDiff {
+				bad++
+				if first == "" {
+					px := i / 4
+					first = fmt.Sprintf("(%d,%d) ch=%d %d!=%d", px%a.Rect.Dx(), px/a.Rect.Dx(), i%4, a.Pix[i], b.Pix[i])
+				}
+			}
+		}
+		if bad > 0 {
+			t.Errorf("%s: %d channel bytes differed by >%d (first at %s)", label, bad, maxDiff, first)
+		}
+	}
+
+	for _, dark := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mermaid_dark=%v", dark), func(t *testing.T) {
+			r := New()
+			layout := r.LayoutMermaidCached(sampleFlowchart)
+			w, h := int(math.Ceil(float64(layout.Width)))+32, int(math.Ceil(float64(layout.Height)))+32
+			cachedT := ui.NewTesterWith(func(c *ui.Context) {
+				theme.WithDark(dark, func() {
+					ui.Column(c).Fill().Background(theme.BgBody()).Padding(16).Children(func() {
+						ui.Box(c).Size(layout.Width, layout.Height).Cache().Draw(func(p *ui.Painter, rect ui.Rect) {
+							PaintMermaidLayout(p, rect, dark, layout)
+						})
+					})
+				})
+			}, w, h, ui.TesterOptions{Dark: dark, Preferences: ui.Preferences{ReduceMotion: true}})
+			directT := ui.NewTesterWith(func(c *ui.Context) {
+				theme.WithDark(dark, func() {
+					ui.Column(c).Fill().Background(theme.BgBody()).Padding(16).Children(func() {
+						ui.Box(c).Size(layout.Width, layout.Height).Draw(func(p *ui.Painter, rect ui.Rect) {
+							PaintMermaidLayout(p, rect, dark, layout)
+						})
+					})
+				})
+			}, w, h, ui.TesterOptions{Dark: dark, Preferences: ui.Preferences{ReduceMotion: true}})
+			assertCloseImages(t, "mermaid_frame1", cachedT.Image(), directT.Image(), 2)
+			cachedT.Frame()
+			directT.Frame()
+			assertCloseImages(t, "mermaid_frame2", cachedT.Image(), directT.Image(), 2)
+		})
+
+		t.Run(fmt.Sprintf("math_dark=%v", dark), func(t *testing.T) {
+			r := New()
+			box := r.LayoutMathCached(`x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}`, 18, true)
+			const padX, padY float32 = 6, 4
+			bw := max(1, box.Width+2*padX)
+			bh := max(float32(18*1.4), box.Height()+2*padY)
+			baseOff := (bh-box.Height())/2 + box.Ascent
+			cachedT := ui.NewTesterWith(func(c *ui.Context) {
+				theme.WithDark(dark, func() {
+					ink := theme.Text()
+					ui.Column(c).Fill().Background(theme.BgBody()).Padding(16).Children(func() {
+						ui.Box(c).Size(bw, bh).Cache().Draw(func(p *ui.Painter, rect ui.Rect) {
+							PaintMathBox(p, box, rect.X+padX, rect.Y+baseOff, ink)
+						})
+					})
+				})
+			}, 420, 140, ui.TesterOptions{Dark: dark, Preferences: ui.Preferences{ReduceMotion: true}})
+			directT := ui.NewTesterWith(func(c *ui.Context) {
+				theme.WithDark(dark, func() {
+					ink := theme.Text()
+					ui.Column(c).Fill().Background(theme.BgBody()).Padding(16).Children(func() {
+						ui.Box(c).Size(bw, bh).Draw(func(p *ui.Painter, rect ui.Rect) {
+							PaintMathBox(p, box, rect.X+padX, rect.Y+baseOff, ink)
+						})
+					})
+				})
+			}, 420, 140, ui.TesterOptions{Dark: dark, Preferences: ui.Preferences{ReduceMotion: true}})
+			// Premultiplied compositing on transparent cached layers can differ by <=2 levels per channel (see mygo cache_test).
+			assertCloseImages(t, "math_frame1", cachedT.Image(), directT.Image(), 3)
+			cachedT.Frame()
+			directT.Frame()
+			assertCloseImages(t, "math_frame2", cachedT.Image(), directT.Image(), 3)
+		})
+	}
+}
+
+func BenchmarkMermaidRenderFrame(b *testing.B) {
+	r := New()
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		theme.WithDark(false, func() {
+			ui.Column(c).Fill().Background(theme.BgBody()).Padding(16).Gap(12).Children(func() {
+				r.RenderMermaid(c, sampleFlowchart, 720, false)
+				r.RenderMermaid(c, sampleSequence, 720, false)
+			})
+		})
+	}, 780, 1100, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	_ = tt.Image()
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		tt.Frame()
+	}
+}

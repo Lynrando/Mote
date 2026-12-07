@@ -73,10 +73,11 @@ type BlockEditor struct {
 	noteID          string
 	doc             *DocumentAST
 	history         HistoryStack
-	lastExternalVer uint64
-	lastRawJSON     json.RawMessage
-	lastProps       contracts.BlockEditorProps
-	hasLastProps    bool
+	lastExternalVer  uint64
+	lastRawJSON      json.RawMessage
+	dirtySinceEncode bool
+	lastProps        contracts.BlockEditorProps
+	hasLastProps     bool
 
 	// Per-block native UI states
 	richStates map[string]*blockRichState
@@ -117,8 +118,13 @@ type BlockEditor struct {
 	handlePressedThisFrame bool
 	lastDropTargetID       string
 	lastDropSide           blockDropSide
-	renderingColList       *BlockNode
-	renderingColIdx        int
+	renderingColList   *BlockNode
+	renderingColIdx    int
+	renderingParent    *BlockNode
+	renderingListDepth int
+	renderingTableID   string
+	renderingTableRow  int
+	renderingTableCol  int
 	typingHideHandles      bool
 	hidePtrRecorded       bool
 	hidePtrWasOver        bool
@@ -249,16 +255,31 @@ type BlockEditor struct {
 	pendingImagePicks []pendingImagePick
 
 	// First-frame richtext measurement estimation & post-paint settle trigger
-	curPaperInnerW     float32
-	frameViewportH     float32
-	frameEstY          float32
-	needsMeasureSettle bool
+	curPaperInnerW              float32
+	frameViewportH              float32
+	frameScrollTopY             float32
+	frameEstY                   float32
+	needsMeasureSettle          bool
+	topLevelVirtActiveThisFrame bool
 
-	// Per-frame cached comment index, theme structs, heading TOC, and measured top-level heights
+	// Per-frame cached comment index, theme structs, heading TOC, and measured heights
 	docVersion             uint64
+	headingVersion         uint64
+	commentAnchorVersion   uint64
 	cachedHeadingRefsVer   uint64
 	cachedHeadingRefs      []HeadingRef
 	frameCommentIndexReady bool
+	commentIndexDoc        *DocumentAST
+	commentIndexAnchorVer  uint64
+	commentIndexDocLen     int
+	commentIndexDark       bool
+	commentIndexActiveID   string
+	commentIndexThreadsSig uint64
+	commentIndexThreadsLen int
+	commentIndexHasOpenMap bool
+	commentIndexOpenCount  int
+	commentIndexOpenSum    uint64
+	commentIndexOpenXor    uint64
 	frameVisibleThreads    []model.CommentThread
 	frameActiveCommentID   string
 	frameCommentStyleVer   int
@@ -273,6 +294,13 @@ type BlockEditor struct {
 	frameRTThemeTodoCol    ui.Color
 	frameRTThemeDark       bool
 	topBlockHeights        map[string]float32
+	listItemHeights        map[string]float32
+	tableRowHeights        map[string]float32
+	virtPinnedIDs          map[string]bool
+	listPinnedIDs          map[string]bool
+	tablePinnedRows        map[int]bool
+	listScratch            [][]*BlockNode
+	selAnchorCache         selectionAnchorCache
 
 	instanceID string
 	clock      func() time.Time
@@ -291,16 +319,18 @@ const EditorHorizontalPadding float32 = 48
 // New creates a new pure-MyGo Mote BlockEditor wired to deps.
 func New(deps contracts.BlockEditorDeps) *BlockEditor {
 	return &BlockEditor{
-		deps:             deps,
-		doc:              NewEmptyDocumentAST(),
-		richStates:       make(map[string]*blockRichState),
-		codeStates:       make(map[string]*codeBlockState),
-		selectedBlockIDs: make(map[string]bool),
-		selectableRects:  make(map[string]ui.Rect),
-		commentSpanRects: make(map[string]ui.Rect),
-		tableScrolls:     make(map[string]*ui.ScrollState),
-		imageLoadStarted: make(map[string]time.Time),
-		instanceID:       fmt.Sprintf("ed%d", nextEditorInstanceID.Add(1)),
+		deps:                 deps,
+		doc:                  NewEmptyDocumentAST(),
+		headingVersion:       1,
+		commentAnchorVersion: 1,
+		richStates:           make(map[string]*blockRichState),
+		codeStates:           make(map[string]*codeBlockState),
+		selectedBlockIDs:     make(map[string]bool),
+		selectableRects:      make(map[string]ui.Rect),
+		commentSpanRects:     make(map[string]ui.Rect),
+		tableScrolls:         make(map[string]*ui.ScrollState),
+		imageLoadStarted:     make(map[string]time.Time),
+		instanceID:           fmt.Sprintf("ed%d", nextEditorInstanceID.Add(1)),
 	}
 }
 
@@ -445,10 +475,20 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.noteID = noteID
 	e.doc = DecodeDocument(contentJSON)
 	e.docVersion++
+	e.headingVersion++
+	e.commentAnchorVersion++
 	if e.topBlockHeights != nil {
 		clear(e.topBlockHeights)
 	}
-	e.lastRawJSON = EncodeDocument(e.doc)
+	if e.listItemHeights != nil {
+		clear(e.listItemHeights)
+	}
+	if e.tableRowHeights != nil {
+		clear(e.tableRowHeights)
+	}
+	e.lastRawJSON = nil
+	e.dirtySinceEncode = false
+	e.selAnchorCache = selectionAnchorCache{}
 	e.history.Clear()
 	e.resetAllRichStates()
 	e.closeInlineMenus()
@@ -595,6 +635,8 @@ func (e *BlockEditor) flushPendingEditsToHistory(emit bool) bool {
 	}
 	now := e.now()
 	flushed := false
+	headingChanged := false
+	commentChanged := false
 	for id, st := range e.richStates {
 		if st == nil || st.doc == nil || st.doc.Version() == st.syncedVer {
 			continue
@@ -605,6 +647,7 @@ func (e *BlockEditor) flushPendingEditsToHistory(emit bool) bool {
 			continue
 		}
 		blk := loc.Block
+		hadComment := blockHasAnyCommentMark(blk)
 		newInlines := RichTextToInlines(st.doc.Text(), st.reg)
 		oldPlain := InlinesPlainText(blk.Inlines)
 		newPlain := InlinesPlainText(newInlines)
@@ -633,6 +676,12 @@ func (e *BlockEditor) flushPendingEditsToHistory(emit bool) bool {
 			st.lastSelAnchor, st.lastSelCaret = st.doc.Selection()
 			e.history.PushOwned(before, blk.ID, prevA, prevZ, coalesceKey, now)
 			e.docVersion++
+		}
+		if isHeadingTextBlockType(blk.Type) {
+			headingChanged = true
+		}
+		if hadComment || blockHasAnyCommentMark(blk) {
+			commentChanged = true
 		}
 		flushed = true
 	}
@@ -677,8 +726,17 @@ func (e *BlockEditor) flushPendingEditsToHistory(emit bool) bool {
 		}
 		flushed = true
 	}
+	if flushed {
+		e.dirtySinceEncode = true
+		if headingChanged {
+			e.headingVersion++
+		}
+		if commentChanged {
+			e.commentAnchorVersion++
+		}
+	}
 	if emit && flushed && e.hasLastProps {
-		e.emitChange(e.lastProps)
+		e.emitChangeWithFlags(e.lastProps, false, false)
 	} else if flushed && e.find.open {
 		e.recomputeFindMatches()
 	}
@@ -687,14 +745,33 @@ func (e *BlockEditor) flushPendingEditsToHistory(emit bool) bool {
 
 // Flush synchronizes any pending in-memory block buffers and breaks undo coalescing.
 func (e *BlockEditor) Flush() {
-	e.flushPendingEditsToHistory(false)
+	flushed := e.flushPendingEditsToHistory(false)
 	e.history.BreakCoalescing()
-	if e.hasLastProps && e.lastProps.OnChange != nil {
-		next := EncodeDocument(e.doc)
-		if !bytes.Equal(next, e.lastRawJSON) {
-			e.lastRawJSON = next
-			e.lastProps.OnChange(ComputeEditorChange(e.doc))
+	if !e.hasLastProps {
+		return
+	}
+	if e.lastProps.OnChange != nil {
+		if !e.dirtySinceEncode && !flushed {
+			return
 		}
+		if e.lastProps.EmitJSONOnly {
+			next := EncodeDocument(e.doc)
+			if !bytes.Equal(next, e.lastRawJSON) {
+				e.lastRawJSON = next
+				e.lastProps.OnChange(contracts.EditorChange{ContentJSON: next})
+			}
+		} else {
+			change := ComputeEditorChange(e.doc)
+			if !bytes.Equal(change.ContentJSON, e.lastRawJSON) {
+				e.lastRawJSON = change.ContentJSON
+				e.lastProps.OnChange(change)
+			}
+		}
+		e.dirtySinceEncode = false
+		return
+	}
+	if flushed && e.lastProps.OnDirty != nil {
+		e.lastProps.OnDirty()
 	}
 }
 
@@ -853,11 +930,12 @@ func (e *BlockEditor) Undo() {
 	}
 	e.flushPendingEditsToHistory(false)
 	curA, curZ := e.activeFocusSelection()
-	entry, ok := e.history.UndoWithSelection(e.doc, e.focusedBlockID, e.selectedBlockID, curA, curZ)
+	prevDoc := e.doc
+	entry, ok := e.history.UndoWithSelectionOwned(prevDoc, e.focusedBlockID, e.selectedBlockID, curA, curZ)
 	if !ok {
 		return
 	}
-	e.applyHistoryEntry(entry)
+	e.applyHistoryEntry(prevDoc, entry)
 }
 
 // Redo re-applies the latest undone document snapshot.
@@ -867,17 +945,61 @@ func (e *BlockEditor) Redo() {
 	}
 	e.flushPendingEditsToHistory(false)
 	curA, curZ := e.activeFocusSelection()
-	entry, ok := e.history.RedoWithSelection(e.doc, e.focusedBlockID, e.selectedBlockID, curA, curZ)
+	prevDoc := e.doc
+	entry, ok := e.history.RedoWithSelectionOwned(prevDoc, e.focusedBlockID, e.selectedBlockID, curA, curZ)
 	if !ok {
 		return
 	}
-	e.applyHistoryEntry(entry)
+	e.applyHistoryEntry(prevDoc, entry)
 }
 
-func (e *BlockEditor) applyHistoryEntry(entry historyEntry) {
+func (e *BlockEditor) reconcileRichStatesAfterHistory(prevDoc, nextDoc *DocumentAST) {
+	if prevDoc == nil || nextDoc == nil {
+		e.resetAllRichStates()
+		return
+	}
+	for id, st := range e.richStates {
+		if st == nil || st.doc == nil || st.doc.Version() != st.syncedVer {
+			delete(e.richStates, id)
+			continue
+		}
+		newLoc, okNew := nextDoc.FindBlock(id)
+		if !okNew || newLoc.Block == nil || !isRichTextBlock(newLoc.Block.Type) {
+			delete(e.richStates, id)
+			continue
+		}
+		oldLoc, okOld := prevDoc.FindBlock(id)
+		if !okOld || oldLoc.Block == nil ||
+			oldLoc.Block.Type != newLoc.Block.Type ||
+			!inlineSlicesEqual(oldLoc.Block.Inlines, newLoc.Block.Inlines) ||
+			!attrMapsEqual(oldLoc.Block.Attrs, newLoc.Block.Attrs) {
+			delete(e.richStates, id)
+		}
+	}
+	for id, cs := range e.codeStates {
+		if cs == nil || cs.edState == nil || cs.edState.Buffer == nil || cs.edState.Buffer.Version() != cs.lastBufVer {
+			delete(e.codeStates, id)
+			continue
+		}
+		newLoc, okNew := nextDoc.FindBlock(id)
+		if !okNew || newLoc.Block == nil || newLoc.Block.Type != "codeBlock" {
+			delete(e.codeStates, id)
+			continue
+		}
+		if newLoc.Block.CodeText() != cs.lastCode ||
+			tiptap.NormalizeCodeLanguage(newLoc.Block.AttrString("language")) != cs.lastLang {
+			delete(e.codeStates, id)
+		}
+	}
+}
+
+func (e *BlockEditor) applyHistoryEntry(prevDoc *DocumentAST, entry historyEntry) {
 	e.doc = entry.Doc
 	e.docVersion++
-	e.resetAllRichStates()
+	e.headingVersion++
+	e.commentAnchorVersion++
+	e.selAnchorCache = selectionAnchorCache{}
+	e.reconcileRichStatesAfterHistory(prevDoc, e.doc)
 	e.closeInlineMenus()
 	e.closeTableMenu()
 	e.tableResize = tableColResizeState{}
@@ -990,10 +1112,20 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 		e.lastExternalVer = props.ExternalVersion
 		e.doc = DecodeDocument(props.ExternalJSON)
 		e.docVersion++
+		e.headingVersion++
+		e.commentAnchorVersion++
 		if e.topBlockHeights != nil {
 			clear(e.topBlockHeights)
 		}
-		e.lastRawJSON = EncodeDocument(e.doc)
+		if e.listItemHeights != nil {
+			clear(e.listItemHeights)
+		}
+		if e.tableRowHeights != nil {
+			clear(e.tableRowHeights)
+		}
+		e.lastRawJSON = nil
+		e.dirtySinceEncode = false
+		e.selAnchorCache = selectionAnchorCache{}
 		e.resetAllRichStates()
 		if e.find.open {
 			e.recomputeFindMatches()
@@ -1031,6 +1163,12 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	e.handlePressedThisFrame = false
 	e.renderingColList = nil
 	e.renderingColIdx = -1
+	e.renderingParent = nil
+	e.renderingListDepth = 0
+	e.renderingTableID = ""
+	e.renderingTableRow = 0
+	e.renderingTableCol = 0
+	e.topLevelVirtActiveThisFrame = false
 	e.hoverNoteMatchedThisFrame = false
 	e.overlayInteractedThisFrame = e.overlayInteractedPending
 	e.overlayInteractedPending = false
@@ -1045,7 +1183,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 		e.lastHoverScrollY = e.scroll.Y
 		e.clearNoteLinkHover()
 	}
-	if !props.ReadOnly && e.hasPendingBufferEdits() {
+	if !props.ReadOnly && !e.typingHideHandles && e.hasPendingBufferEdits() {
 		e.markTypingHideHandles()
 	}
 
@@ -1149,6 +1287,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 			design.ApplyScrollbar(sc, 0)
 		}
 		scBounds := sc.Bounds()
+		e.frameScrollTopY = scBounds.Y
 		var scPtrY float32
 		if e.mouseSel.active {
 			_, scPtrY, _ = sc.PointerPosition()
@@ -1770,7 +1909,65 @@ func (e *BlockEditor) recordTopBlockHeight(blockID string, h float32) {
 	e.topBlockHeights[blockID] = h
 }
 
+func (e *BlockEditor) recordListItemHeight(itemID string, h float32) {
+	if itemID == "" || h <= 0 {
+		return
+	}
+	if e.listItemHeights == nil {
+		e.listItemHeights = make(map[string]float32, 64)
+	}
+	e.listItemHeights[itemID] = h
+}
+
+func (e *BlockEditor) recordTableRowHeight(rowID string, h float32) {
+	if rowID == "" || h <= 0 {
+		return
+	}
+	if e.tableRowHeights == nil {
+		e.tableRowHeights = make(map[string]float32, 64)
+	}
+	e.tableRowHeights[rowID] = h
+}
+
+func (e *BlockEditor) acquireBlockSlice(src []*BlockNode) []*BlockNode {
+	var buf []*BlockNode
+	if n := len(e.listScratch); n > 0 {
+		buf = e.listScratch[n-1]
+		e.listScratch[n-1] = nil
+		e.listScratch = e.listScratch[:n-1]
+	}
+	return append(buf[:0], src...)
+}
+
+func (e *BlockEditor) releaseBlockSlice(buf []*BlockNode) {
+	clear(buf)
+	if cap(buf) <= 4096 && len(e.listScratch) < 16 {
+		e.listScratch = append(e.listScratch, buf[:0])
+	}
+}
+
+func (e *BlockEditor) isBlockBufferDirty(id string) bool {
+	if id == "" {
+		return false
+	}
+	if st := e.richStates[id]; st != nil && st.doc != nil && st.doc.Version() != st.syncedVer {
+		return true
+	}
+	if cs := e.codeStates[id]; cs != nil && cs.edState != nil && cs.edState.Buffer != nil && cs.edState.Buffer.Version() != cs.lastBufVer {
+		return true
+	}
+	return false
+}
+
 func (e *BlockEditor) hasPendingBufferEdits() bool {
+	if e.isBlockBufferDirty(e.focusedBlockID) || e.isBlockBufferDirty(e.requestFocusBlockID) {
+		return true
+	}
+	// Only scan all mounted block states when small; in large documents interactive
+	// typing targets the focused block (and syncRichDocToAST also hides handles on edit).
+	if len(e.richStates)+len(e.codeStates) > 16 {
+		return false
+	}
 	for _, st := range e.richStates {
 		if st != nil && st.doc != nil && st.doc.Version() != st.syncedVer {
 			return true
@@ -1784,19 +1981,29 @@ func (e *BlockEditor) hasPendingBufferEdits() bool {
 	return false
 }
 
+func isHeadingTextBlockType(t string) bool {
+	return t == "heading" || t == "toggleHeadingSummary" || t == "toggleHeading"
+}
+
 // --- Internal Mutation & File Upload Helpers ---
 
 func (e *BlockEditor) mutateStructural(props contracts.BlockEditorProps, fn func() bool) bool {
 	if props.ReadOnly {
 		return false
 	}
-	e.flushPendingEditsToHistory(true)
+	flushed := e.flushPendingEditsToHistory(false)
 	before := e.doc.Clone()
 	beforeFocus := e.focusedBlockID
 	beforeSel := e.selectedBlockID
 	beforeA, beforeZ := e.activeFocusSelection()
 	if !fn() {
+		if flushed {
+			e.emitChangeWithFlags(props, false, false)
+		}
 		return false
+	}
+	if e.doc != nil {
+		e.doc.InvalidateIndex()
 	}
 	if beforeFocus == "" && beforeSel == "" {
 		beforeFocus = e.focusedBlockID
@@ -1838,15 +2045,44 @@ func (e *BlockEditor) mutateCoalesced(props contracts.BlockEditorProps, key stri
 }
 
 func (e *BlockEditor) emitChange(props contracts.BlockEditorProps) {
+	e.emitChangeWithFlags(props, true, true)
+}
+
+func (e *BlockEditor) emitInlineTypingChange(blk *BlockNode, hadComment bool, props contracts.BlockEditorProps) {
+	bumpHeading := blk != nil && isHeadingTextBlockType(blk.Type)
+	bumpComment := hadComment || blockHasAnyCommentMark(blk)
+	e.emitChangeWithFlags(props, bumpHeading, bumpComment)
+}
+
+func (e *BlockEditor) emitChangeWithFlags(props contracts.BlockEditorProps, bumpHeading, bumpComment bool) {
 	e.docVersion++
+	if bumpHeading {
+		e.headingVersion++
+	}
+	if bumpComment {
+		e.commentAnchorVersion++
+	}
+	e.dirtySinceEncode = true
 	if e.find.open {
 		e.recomputeFindMatches()
 	}
+	if props.OnChange == nil {
+		if props.OnDirty != nil {
+			props.OnDirty()
+		}
+		return
+	}
+	if props.EmitJSONOnly {
+		raw := EncodeDocument(e.doc)
+		e.lastRawJSON = raw
+		e.dirtySinceEncode = false
+		props.OnChange(contracts.EditorChange{ContentJSON: raw})
+		return
+	}
 	change := ComputeEditorChange(e.doc)
 	e.lastRawJSON = change.ContentJSON
-	if props.OnChange != nil {
-		props.OnChange(change)
-	}
+	e.dirtySinceEncode = false
+	props.OnChange(change)
 }
 
 func (e *BlockEditor) hasNonTOCOverlay() bool {
