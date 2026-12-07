@@ -741,3 +741,78 @@ func TestDigestCommentThreadsCoversAllMetadataFields(t *testing.T) {
 		t.Fatalf("expected prepareFrameCommentIndex to refresh message DeletedAt, got %+v", ed.frameVisibleThreads[0].Messages[0].DeletedAt)
 	}
 }
+
+func TestMarginRailCullingThreshold(t *testing.T) {
+	// Tall non-virtualized note (40 blocks <= editorTopLevelVirtThreshold=48) whose final
+	// block sits well below viewportH + 800 regardless of OS font metrics.
+	blocks := make([]*BlockNode, 40)
+	for i := range blocks {
+		blocks[i] = NewParagraphBlock("Filler paragraph line repeating long prose so the block wraps across multiple lines and pushes the lower block far beyond a 600px viewport overscan.")
+	}
+	docBytes := EncodeDocument(&DocumentAST{Blocks: blocks})
+
+	// 1. Few comments (<= 16) on a non-virtualized note must stay mounted and accessible.
+	edSmall := New(contracts.BlockEditorDeps{})
+	edSmall.SetDocument("note-rail-small", docBytes)
+	lastBlkID := edSmall.doc.Blocks[39].ID
+	smallProps := contracts.BlockEditorProps{
+		NoteID:     "note-rail-small",
+		PaperWidth: contracts.WidthStandard,
+		CommentThreads: []model.CommentThread{
+			{
+				ID:        "th-rail-last",
+				NoteID:    "note-rail-small",
+				Scope:     model.CommentScopeBlock,
+				BlockID:   lastBlkID,
+				CreatedAt: 1000,
+				UpdatedAt: 1000,
+				Messages:  []model.CommentMessage{{ID: "m1", ThreadID: "th-rail-last", Author: "You", Body: "Deep non-virtualized card", CreatedAt: 1000}},
+			},
+		},
+	}
+	ttSmall := ui.NewTesterWith(func(c *ui.Context) {
+		edSmall.Render(c, smallProps)
+	}, 1280, 400, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	ttSmall.Frame()
+	ttSmall.Frame()
+	if edSmall.topLevelVirtActiveThisFrame {
+		t.Fatal("expected 40-block note to remain non-virtualized")
+	}
+	if _, ok := ttSmall.Access("Deep non-virtualized card"); !ok {
+		t.Fatal("expected margin card on small note with <=16 comments to remain accessible below fold")
+	}
+
+	// 2. Many comments (> 16) on the same non-virtualized note still cull far off-screen cards.
+	edMany := New(contracts.BlockEditorDeps{})
+	edMany.SetDocument("note-rail-many", docBytes)
+	manyThreads := make([]model.CommentThread, 24)
+	for i := range manyThreads {
+		blkIdx := i
+		if i == len(manyThreads)-1 {
+			blkIdx = 39
+		}
+		tid := fmt.Sprintf("th-many-%d", i)
+		manyThreads[i] = model.CommentThread{
+			ID:        tid,
+			NoteID:    "note-rail-many",
+			Scope:     model.CommentScopeBlock,
+			BlockID:   edMany.doc.Blocks[blkIdx].ID,
+			CreatedAt: int64(1000 + i),
+			UpdatedAt: int64(1000 + i),
+			Messages:  []model.CommentMessage{{ID: fmt.Sprintf("mm-%d", i), ThreadID: tid, Author: "You", Body: fmt.Sprintf("Many card %d", i), CreatedAt: int64(1000 + i)}},
+		}
+	}
+	manyProps := contracts.BlockEditorProps{
+		NoteID:         "note-rail-many",
+		PaperWidth:     contracts.WidthStandard,
+		CommentThreads: manyThreads,
+	}
+	ttMany := ui.NewTesterWith(func(c *ui.Context) {
+		edMany.Render(c, manyProps)
+	}, 1280, 400, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	ttMany.Frame()
+	ttMany.Frame()
+	if _, ok := edMany.marginCardHeights["th-many-23"]; ok {
+		t.Fatal("expected far off-screen card culled when comment count exceeds threshold")
+	}
+}

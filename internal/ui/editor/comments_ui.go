@@ -1682,9 +1682,15 @@ func (e *BlockEditor) renderCommentMarginRail(
 		curBottom = y + it.estH
 	}
 
-	railViewCull := hasSpread && e.frameViewportH > 0
-	railViewTop := (e.frameScrollTopY - spreadTopY) - 500
-	railViewBot := (e.frameScrollTopY - spreadTopY) + max(e.frameViewportH, 600) + 500
+	// Keep all margin cards mounted on small non-virtualized notes with few comments
+	// so every anchored thread stays accessible and pre-measured regardless of platform
+	// font metrics; cull far off-screen cards once block virtualization is active or
+	// the note has many comments.
+	const editorMarginRailVirtThreshold = 16
+	railViewCull := hasSpread && e.frameViewportH > 0 &&
+		(e.topLevelVirtActiveThisFrame || len(items) > editorMarginRailVirtThreshold)
+	railViewTop := (e.frameScrollTopY - spreadTopY) - 600
+	railViewBot := (e.frameScrollTopY - spreadTopY) + max(e.frameViewportH, 600) + 800
 
 	maxBottom := float32(0)
 	for i, it := range items {
