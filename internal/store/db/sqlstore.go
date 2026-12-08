@@ -2936,6 +2936,37 @@ func nullIntPtr(ni sql.NullInt64) *int {
 	return &v
 }
 
+// HasVisibleHTMLBlocks reports whether at least one active, effectively-visible note contains an
+// htmlBlock. Excludes soft-deleted notes, directly hidden notes, and notes inside hidden folders
+// (including nested subfolders) or hidden databases. Runs on the read-only SQLite pool.
+func (s *SQLStore) HasVisibleHTMLBlocks(ctx context.Context) (bool, error) {
+	var one int
+	err := s.reader.QueryRowContext(
+		ctx,
+		`WITH RECURSIVE hidden_folders(id) AS (
+			SELECT id FROM folders WHERE hidden_at IS NOT NULL
+			UNION ALL
+			SELECT f.id FROM folders f JOIN hidden_folders hf ON f.parent_id = hf.id
+		)
+		SELECT 1 FROM notes
+		WHERE deleted_at IS NULL
+		  AND hidden_at IS NULL
+		  AND (folder_id IS NULL OR folder_id NOT IN (SELECT id FROM hidden_folders))
+		  AND (database_id IS NULL OR database_id NOT IN (
+		      SELECT id FROM databases WHERE hidden_at IS NOT NULL OR folder_id IN (SELECT id FROM hidden_folders)
+		  ))
+		  AND instr(content_json, '"htmlBlock"') > 0
+		LIMIT 1`,
+	).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func strPtrArg(p *string) any {
 	if p == nil {
 		return nil

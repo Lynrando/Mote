@@ -353,7 +353,13 @@ func NewApp(st *state.AppState) *App {
 	}
 	a.noteEditor = editor.New(a.buildEditorDeps())
 	a.peekEditor = editor.New(a.buildEditorDeps())
-	a.historyPreviewEditor = editor.New(a.buildEditorDeps())
+	histDeps := a.buildEditorDeps()
+	if baseHTML := histDeps.RenderHTMLBlock; baseHTML != nil {
+		histDeps.RenderHTMLBlock = func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool {
+			return baseHTML(c, slotKey+":history", rawHTML, width, dark)
+		}
+	}
+	a.historyPreviewEditor = editor.New(histDeps)
 	qnDeps := a.buildEditorDeps()
 	qnDeps.RenderHTMLBlock = nil
 	a.qnEditor = editor.New(qnDeps)

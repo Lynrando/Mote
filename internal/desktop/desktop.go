@@ -692,12 +692,40 @@ func Run(opts Options) error {
 		tlPos := MainWindowTrafficLightPosition(theme.NormalizeSurface(appState.Prefs().SurfaceMaterial))
 		winOpts.TrafficLightPosition = &tlPos
 		w := mygo.NewWindow(winOpts)
+		activeDataDir := strings.TrimSpace(appState.DataDir())
+		if activeDataDir == "" {
+			activeDataDir = strings.TrimSpace(opts.DataDir)
+		}
+		visTracker := newVisibleNoteTracker(appState)
+		var workspaceHasHTML atomic.Bool
+		var lastIncludesHidden atomic.Bool
+		lastIncludesHidden.Store(appState.Snapshot().IncludesHidden)
+		probeWorkspaceHTML := func(targetPool *HTMLBlockPool) {
+			ops := appState.NoteOps()
+			if ops == nil || targetPool == nil {
+				return
+			}
+			go func() {
+				pctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				if has, err := ops.HasVisibleHTMLBlocks(pctx); err == nil && has {
+					workspaceHasHTML.Store(true)
+					targetPool.SchedulePrewarm()
+				}
+			}()
+		}
+
 		winVisible.Store(!winOpts.Hidden)
 		unsubVis := bindWindowVisibility(w, &winVisible, func() {
 			if winStale.Swap(false) && !w.IsDestroyed() {
 				w.Invalidate()
 			}
+			if pool != nil && workspaceHasHTML.Load() {
+				pool.SchedulePrewarm()
+			}
 		})
+		var poolRef atomic.Pointer[HTMLBlockPool]
+		curCacheDir := ResolveHTMLSnapshotCacheDir(activeDataDir)
 		pool = NewHTMLBlockPool(w, func() {
 			if w.IsDestroyed() {
 				return
@@ -707,6 +735,66 @@ func Run(opts Options) error {
 				return
 			}
 			w.Invalidate()
+		}, HTMLPoolConfig{
+			ShouldPersistSlot: func(slotKey string) (string, bool) {
+				nid := SlotKeyNoteID(slotKey)
+				if nid == "" {
+					return "", false
+				}
+				return nid, visTracker.Contains(nid)
+			},
+			IsWindowVisible: winVisible.Load,
+			OnDiskLoaded: func(entryCount int) {
+				p := poolRef.Load()
+				if p == nil {
+					return
+				}
+				if entryCount > 0 {
+					workspaceHasHTML.Store(true)
+					p.SchedulePrewarm()
+					if vis, ready := visTracker.CloneIfReady(); ready {
+						p.ReconcileVisibleNotes(vis)
+					}
+					return
+				}
+				probeWorkspaceHTML(p)
+			},
+		})
+		poolRef.Store(pool)
+		if curCacheDir != "" {
+			pool.SetDiskCacheDir(curCacheDir)
+		} else {
+			probeWorkspaceHTML(pool)
+		}
+		var cacheDirMu sync.Mutex
+		unsubRef := appState.AddRefreshListener(func(snap state.WorkspaceSnapshot) {
+			nextDataDir := strings.TrimSpace(appState.DataDir())
+			nextCacheDir := ResolveHTMLSnapshotCacheDir(nextDataDir)
+			cacheDirMu.Lock()
+			switched := nextCacheDir != curCacheDir
+			if switched {
+				curCacheDir = nextCacheDir
+			}
+			cacheDirMu.Unlock()
+			if switched {
+				workspaceHasHTML.Store(false)
+				pool.SetDiskCacheDir(nextCacheDir)
+				if nextCacheDir == "" {
+					probeWorkspaceHTML(pool)
+				}
+			}
+			prevHidden := lastIncludesHidden.Swap(snap.IncludesHidden)
+			if prevHidden && !snap.IncludesHidden {
+				// Hidden Space was just locked: immediately drop any memory-only snapshots from RAM.
+				pool.ClearMemoryOnlySnapshots()
+			}
+			if appState.SnapshotVersion() > 0 {
+				removed, vis := visTracker.Update(snap)
+				if len(removed) > 0 && !switched {
+					pool.EvictNotes(removed...)
+				}
+				pool.ReconcileVisibleNotes(vis)
+			}
 		})
 		if opts.BindMainHTMLRenderer != nil {
 			opts.BindMainHTMLRenderer(pool.RenderBlock)
@@ -753,6 +841,7 @@ func Run(opts Options) error {
 			if unsubVis != nil {
 				unsubVis()
 			}
+			unsubRef()
 			unsubInv()
 			if pool != nil {
 				pool.Close()
@@ -1144,4 +1233,102 @@ func Run(opts Options) error {
 	})
 
 	return mygo.App.Run()
+}
+
+// visibleNoteTracker maintains a fail-closed allowlist of active foreground-visible note IDs
+// (DeletedAt == nil && !EffectiveHidden) derived from AppState.WorkspaceSnapshot.
+// Used by HTMLBlockPool so hidden, trashed, or external notes never write snapshots to disk.
+type visibleNoteTracker struct {
+	st *state.AppState
+
+	mu    sync.RWMutex
+	ready bool
+	ver   uint64
+	ids   map[string]struct{}
+}
+
+func newVisibleNoteTracker(st *state.AppState) *visibleNoteTracker {
+	t := &visibleNoteTracker{st: st}
+	if st != nil && st.SnapshotVersion() > 0 {
+		t.Update(st.Snapshot())
+	}
+	return t
+}
+
+func (t *visibleNoteTracker) Update(snap state.WorkspaceSnapshot) (removed []string, cloned map[string]struct{}) {
+	next := make(map[string]struct{}, len(snap.Notes))
+	for _, n := range snap.Notes {
+		if n.ID != "" {
+			next[n.ID] = struct{}{}
+		}
+	}
+	var ver uint64
+	if t.st != nil {
+		ver = t.st.SnapshotVersion()
+	}
+	t.mu.Lock()
+	if t.ready {
+		for oldID := range t.ids {
+			if _, ok := next[oldID]; !ok {
+				removed = append(removed, oldID)
+			}
+		}
+	}
+	t.ids = next
+	t.ver = ver
+	t.ready = true
+	t.mu.Unlock()
+
+	cloned = make(map[string]struct{}, len(next))
+	for id := range next {
+		cloned[id] = struct{}{}
+	}
+	return removed, cloned
+}
+
+func (t *visibleNoteTracker) ensureFresh() {
+	if t.st == nil {
+		return
+	}
+	curVer := t.st.SnapshotVersion()
+	if curVer == 0 {
+		return
+	}
+	t.mu.RLock()
+	fresh := t.ready && t.ver == curVer
+	t.mu.RUnlock()
+	if !fresh {
+		t.Update(t.st.Snapshot())
+	}
+}
+
+func (t *visibleNoteTracker) Contains(noteID string) bool {
+	if t == nil || noteID == "" {
+		return false
+	}
+	t.ensureFresh()
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if !t.ready {
+		return false
+	}
+	_, ok := t.ids[noteID]
+	return ok
+}
+
+func (t *visibleNoteTracker) CloneIfReady() (map[string]struct{}, bool) {
+	if t == nil {
+		return nil, false
+	}
+	t.ensureFresh()
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if !t.ready {
+		return nil, false
+	}
+	out := make(map[string]struct{}, len(t.ids))
+	for id := range t.ids {
+		out[id] = struct{}{}
+	}
+	return out, true
 }

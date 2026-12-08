@@ -149,3 +149,70 @@ func TestGetWhiteboardLightweightVisibilityHydration(t *testing.T) {
 		}
 	}
 }
+
+func TestHasVisibleHTMLBlocksExcludesHiddenAndDeleted(t *testing.T) {
+	ctx := context.Background()
+	svc, _, _ := setupNoteOps(t)
+
+	check := func(label string, want bool) {
+		t.Helper()
+		got, err := svc.HasVisibleHTMLBlocks(ctx)
+		if err != nil {
+			t.Fatalf("%s HasVisibleHTMLBlocks: %v", label, err)
+		}
+		if got != want {
+			t.Fatalf("%s HasVisibleHTMLBlocks = %v, want %v", label, got, want)
+		}
+	}
+
+	htmlDoc := []byte(`{"type":"doc","content":[{"type":"htmlBlock","attrs":{"html":"<div>diagram</div>"}}]}`)
+
+	// 1) Plain markdown workspace -> false (zero prewarm overhead).
+	if _, err := svc.CreateNote(ctx, noteops.CreateNoteInput{Title: "Plain", Content: "hello world"}); err != nil {
+		t.Fatal(err)
+	}
+	check("plain-only", false)
+
+	// 2) Directly hidden htmlBlock note -> false.
+	hiddenNote, err := svc.CreateNote(ctx, noteops.CreateNoteInput{Title: "Hidden HTML", ContentJSON: htmlDoc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SetNoteHidden(ctx, hiddenNote.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	check("direct-hidden", false)
+
+	// 3) htmlBlock note inside a nested subfolder of a hidden folder -> false.
+	rootHidden, err := svc.CreateFolder(ctx, noteops.CreateFolderInput{Name: "SecretRoot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	subHidden, err := svc.CreateFolder(ctx, noteops.CreateFolderInput{Name: "SecretSub", ParentID: &rootHidden.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SetFolderHidden(ctx, rootHidden.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateNote(ctx, noteops.CreateNoteInput{Title: "Nested Hidden HTML", FolderID: &subHidden.ID, ContentJSON: htmlDoc}); err != nil {
+		t.Fatal(err)
+	}
+	check("nested-hidden-folder", false)
+
+	// 4) Soft-deleted htmlBlock note -> false.
+	trashed, err := svc.CreateNote(ctx, noteops.CreateNoteInput{Title: "Trashed HTML", ContentJSON: htmlDoc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.DeleteNote(ctx, trashed.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	check("trashed", false)
+
+	// 5) Active foreground visible htmlBlock note -> true!
+	if _, err := svc.CreateNote(ctx, noteops.CreateNoteInput{Title: "Visible HTML", ContentJSON: htmlDoc}); err != nil {
+		t.Fatal(err)
+	}
+	check("visible-active", true)
+}

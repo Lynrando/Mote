@@ -490,6 +490,22 @@ type singleNoteContextLoader interface {
 	LoadSingleNoteContext(ctx context.Context, noteID string) (*db.SingleNoteReadContext, error)
 }
 
+type htmlBlockPresenceStore interface {
+	HasVisibleHTMLBlocks(ctx context.Context) (bool, error)
+}
+
+// HasVisibleHTMLBlocks reports whether any active foreground note contains an htmlBlock.
+// Used by the desktop shell to decide whether to idle-prewarm a single spare WebView.
+func (s *Service) HasVisibleHTMLBlocks(ctx context.Context) (bool, error) {
+	if s == nil || s.store == nil {
+		return false, nil
+	}
+	if checker, ok := s.store.(htmlBlockPresenceStore); ok {
+		return checker.HasVisibleHTMLBlocks(ctx)
+	}
+	return false, nil
+}
+
 func (s *Service) loadWorkspaceWithMode(ctx context.Context, metadataOnly bool) (*workspaceSnapshot, error) {
 	dbs, err := s.store.ListDatabases(ctx)
 	if err != nil {
