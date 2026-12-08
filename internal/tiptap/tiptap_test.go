@@ -1112,3 +1112,39 @@ func TestResolveNoteLinksFastPathValidation(t *testing.T) {
 		t.Fatalf("expected canonical normalized output, got %s", string(ncOut))
 	}
 }
+
+func TestToggleBlockSummaryProjectionAndNoteLinkContext(t *testing.T) {
+	docJSON := []byte(`{
+		"type": "doc",
+		"content": [
+			{
+				"type": "toggleBlock",
+				"attrs": {"open": true},
+				"content": [
+					{
+						"type": "toggleBlockSummary",
+						"content": [
+							{"type": "text", "text": "Review "},
+							{"type": "noteLink", "attrs": {"targetId": "n-spec", "label": "API Spec", "rawTarget": "API Spec"}}
+						]
+					},
+					{
+						"type": "toggleBlockContent",
+						"content": [
+							{"type": "paragraph", "content": [{"type": "text", "text": "Inner detail"}]}
+						]
+					}
+				]
+			}
+		]
+	}`)
+
+	plain, _, _, _ := tiptap.ExtractProjection(docJSON)
+	if !strings.Contains(plain, "Review API Spec") || !strings.Contains(plain, "Inner detail") {
+		t.Fatalf("ExtractProjection missed toggleBlockSummary text: %q", plain)
+	}
+	links := tiptap.ExtractNoteLinks(docJSON)
+	if len(links) != 1 || links[0].TargetID != "n-spec" || links[0].Context != "Review API Spec" {
+		t.Fatalf("ExtractNoteLinks on toggleBlockSummary = %+v, want Context='Review API Spec'", links)
+	}
+}

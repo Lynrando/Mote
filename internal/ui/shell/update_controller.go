@@ -409,14 +409,14 @@ func (a *App) renderSettingsUpdatesRow(c *ui.Context) {
 			ver = res.NewVersion
 		}
 		statusText = fmt.Sprintf("%s installed · Restart to apply", ver)
-		statusColor = theme.Hex(0x16a34a)
+		statusColor = design.ColorSuccess()
 	case updatePhaseDMGOpened:
 		ver := ""
 		if res != nil {
 			ver = res.NewVersion
 		}
 		statusText = fmt.Sprintf("Opened %s installer", ver)
-		statusColor = theme.Hex(0x16a34a)
+		statusColor = design.ColorSuccess()
 	case updatePhaseError:
 		statusText = errMsg
 		if statusText == "" {

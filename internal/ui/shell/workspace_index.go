@@ -203,13 +203,10 @@ func buildWorkspaceIndex(snap state.WorkspaceSnapshot) *workspaceIndex {
 		folderCounts[fid]++
 	}
 	for _, db := range snap.Databases {
-		if db.DeletedAt != nil {
+		if !isVisibleCollection(db) {
 			continue
 		}
 		activeDBCount++
-		if (db.ID == model.DefaultDatabaseID || db.ID == model.SysDefaultDatabaseID) && strings.TrimSpace(db.Name) == "" {
-			continue
-		}
 		fid := ""
 		if db.FolderID != nil {
 			fid = strings.TrimSpace(*db.FolderID)

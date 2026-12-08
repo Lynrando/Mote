@@ -20,15 +20,14 @@ const (
 	tableAutoMinColWidth float32 = 96
 
 	tableTopHandleStripH float32 = 16
-	tableRightStripW     float32 = 18
-	tableBottomStripH    float32 = 18
-	tableStripGap        float32 = 4
+	tableRightStripW     float32 = 14
+	tableBottomStripH    float32 = 16
+	tableStripGap        float32 = 3
 
 	tableRowPillW float32 = 13
 	tableRowPillH float32 = 20
 	tableColPillW float32 = 24
 	tableColPillH float32 = 13
-	tableGridRad  float32 = 6
 )
 
 type tableMenuKind uint8
@@ -750,7 +749,7 @@ func (e *BlockEditor) deleteWholeTable(blk *BlockNode, props contracts.BlockEdit
 	}
 	e.closeTableMenu()
 	var nextID string
-	e.mutateStructural(props, func() bool {
+	deleted := e.mutateStructural(props, func() bool {
 		e.deleteSubtreeStates(blk)
 		var delOK bool
 		nextID, delOK = e.doc.DeleteBlock(blk.ID)
@@ -770,6 +769,11 @@ func (e *BlockEditor) deleteWholeTable(blk *BlockNode, props contracts.BlockEdit
 		if nextLoc, found := e.doc.FindBlock(nextID); found {
 			e.focusBlockWithCaret(nextLoc.Block, true)
 		}
+	}
+	if deleted && e.deps.OnBlockDeleted != nil {
+		e.deps.OnBlockDeleted(blockDisplayName("table"), func() {
+			e.Undo()
+		})
 	}
 }
 
@@ -861,8 +865,9 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 		availOuterW = max(240, paperW)
 	}
 
+	showTableChrome := !props.ReadOnly && !props.Compact
 	rightReserveW := float32(0)
-	if !props.ReadOnly {
+	if showTableChrome {
 		rightReserveW = tableRightStripW + tableStripGap
 	}
 	availGridW := max(tableMinColWidth+2, availOuterW-rightReserveW)
@@ -887,7 +892,8 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 	menuOpenThis := e.tableMenuID == blk.ID
 	outerHovered := outer.Hovered()
 	outerFocused := outer.FocusWithin()
-	showControls := !props.ReadOnly && (outerHovered || outerFocused || menuOpenThis || resizingThis || draggingThis)
+	showControls := showTableChrome && (outerHovered || outerFocused || menuOpenThis || resizingThis || draggingThis)
+	gridRad := design.SurfaceRadiusBlock()
 
 	ctrlFade := design.WithMotion(c, ui.ElementTransition{
 		Duration:     110 * time.Millisecond,
@@ -926,7 +932,7 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 
 	outer.Children(func() {
 		// 1. Compact reserved top handle strip (zero layout shift on hover; also preserves #38 top-strip block selection click).
-		if !props.ReadOnly {
+		if showTableChrome {
 			ui.Box(c).Key("tbl-top-strip-" + blk.ID).FillWidth().Height(tableTopHandleStripH).Shrink(0)
 		}
 
@@ -949,23 +955,8 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 			if !c.Preferences().ReduceMotion && !c.Instant() {
 				selAlpha = hsc.AnimateTo("sel-alpha", selTarget, design.AnimMicro)
 			}
-			if selAlpha > 0.01 {
-				selWash := design.Alpha(accentCol, 0.08*selAlpha)
-				hsc.DrawOver(func(pt *ui.Painter, r ui.Rect) {
-					pt.Fill(r, selWash, tableGridRad)
-				})
-			} else if isTableSelected {
-				selFill := design.Alpha(accentCol, 0.06)
-				hsc.DrawOver(func(pt *ui.Painter, r ui.Rect) {
-					pt.Fill(r, selFill, tableGridRad)
-					pt.Stroke(r, accentCol, tableGridRad, 1.5)
-				})
-			} else if isTableBlockMenu {
-				menuWash := theme.BlockHover()
-				hsc.DrawOver(func(pt *ui.Painter, r ui.Rect) {
-					pt.Fill(r, menuWash, tableGridRad)
-				})
-			}
+			cmtDec := e.computeBlockCommentDecoration(blk, nil, 0, outerHovered, props)
+			paintCombinedBlockOverlay(hsc, gridRad, selAlpha, isTableSelected, isTableBlockMenu, cmtDec)
 			hsc.Children(func() {
 				canvas := ui.Column(c).Key("tbl-canvas-" + blk.ID).Width(gridOuterW).Shrink(0)
 				canvas.Children(func() {
@@ -973,7 +964,7 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 						Key("tbl-grid-"+blk.ID).
 						Width(gridOuterW).
 						Border(1, lineCol).
-						Radius(tableGridRad).
+						Radius(gridRad).
 						Clip()
 					gridBounds = grid.Bounds()
 					grid.Children(func() {
@@ -987,7 +978,14 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 						var viewTop, viewBot float32
 						if useRowVirt {
 							e.topLevelVirtActiveThisFrame = true
-							pinnedRows = e.tablePinnedRowIndices(blk, highlightRow, menuOpenThis)
+							pinRow := highlightRow
+							if pinRow < 0 && showControls {
+								pinRow, _ = e.resolveActiveTableHandleCell(blk, outerHovered, outerFocused, numRows, numCols)
+							}
+							if draggingThis && e.tableDrag.kind == tableMenuRow {
+								pinRow = e.tableDrag.fromIdx
+							}
+							pinnedRows = e.tablePinnedRowIndices(blk, pinRow, menuOpenThis)
 							if gridBounds.W > 0 || gridBounds.H > 0 {
 								relTop := e.frameScrollTopY - gridBounds.Y
 								viewTop = relTop - 260
@@ -1082,6 +1080,8 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 										hoveredCol = cIdx
 									}
 									cellEl.Children(func() {
+										prevInnerW := e.curPaperInnerW
+										e.curPaperInnerW = max(float32(40), cw-padLeft-10)
 										if len(cell.Children) == 0 {
 											cell.Children = []*BlockNode{NewParagraphBlock("")}
 										}
@@ -1092,6 +1092,7 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 												e.renderBlockContent(c, ch, props, depth+1)
 											}
 										}
+										e.curPaperInnerW = prevInnerW
 									})
 								}
 								e.renderingTableID, e.renderingTableRow, e.renderingTableCol = savedTID, savedTR, savedTC
@@ -1272,7 +1273,7 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 			})
 
 			// Right-edge full-height "+" strip to append a column (zero layout shift on hover).
-			if !props.ReadOnly {
+			if showTableChrome {
 				rightSlot := ui.Column(c).Width(tableRightStripW).Shrink(0).AlignSelf(ui.Stretch)
 				if showControls {
 					rightSlot.Children(func() {
@@ -1314,7 +1315,7 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 		})
 
 		// 3. Bottom-edge full-width "+" strip to append a row (aligned strictly to grid viewport width).
-		if !props.ReadOnly {
+		if showTableChrome {
 			botRow := ui.Row(c).Width(viewportW).Padding(tableStripGap, 0, 0, 0).Shrink(0)
 			botRow.Children(func() {
 				botSlot := ui.Row(c).Width(viewportW).Height(tableBottomStripH).Shrink(0)
@@ -1708,7 +1709,7 @@ func styleTableGripPill(el ui.Element, hovered, active, horizontal bool) {
 	switch {
 	case active:
 		el.Background(accent).Border(1, accent)
-		dotCol = theme.Hex(0xffffff)
+		dotCol = design.ColorBrandAccentForeground()
 	case hovered:
 		el.Background(design.ColorPopover()).Border(1, design.Alpha(accent, 0.7))
 		dotCol = accent
@@ -1798,7 +1799,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 					design.MenuSeparator(c)
 
 					design.NewMenuItem("tbl-row-ins-above").
-						Icon("arrow-up").
+						Icon("row-add").
 						Label("Insert above").
 						KeepFocus().
 						OnClick(func() {
@@ -1811,7 +1812,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 						Render(c)
 
 					design.NewMenuItem("tbl-row-ins-below").
-						Icon("arrow-down").
+						Icon("row-add").
 						Label("Insert below").
 						KeepFocus().
 						OnClick(func() {
@@ -1950,7 +1951,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 					design.MenuSeparator(c)
 
 					design.NewMenuItem("tbl-col-ins-left").
-						Icon("arrow-left").
+						Icon("column-add").
 						Label("Insert left").
 						KeepFocus().
 						OnClick(func() {
@@ -1963,7 +1964,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 						Render(c)
 
 					design.NewMenuItem("tbl-col-ins-right").
-						Icon("arrow-right").
+						Icon("column-add").
 						Label("Insert right").
 						KeepFocus().
 						OnClick(func() {
@@ -2037,7 +2038,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 					if hasCustomW {
 						design.NewMenuItem("tbl-col-reset-w").
 							Icon("distribute-cols").
-							Label("Distribute columns").
+							Label("Equalize widths").
 							KeepFocus().
 							OnClick(func() {
 								e.closeTableMenu()

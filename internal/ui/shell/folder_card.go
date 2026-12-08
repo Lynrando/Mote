@@ -589,10 +589,10 @@ func paintFolderBackAndPapers(
 	if dropOver {
 		backFrom = theme.BlockHover()
 		backTo = theme.BlockSelected()
-		backStroke = theme.Primary()
+		backStroke = design.ColorBrandAccent()
 		strokeW = 1.5
 	} else if selected {
-		backStroke = theme.Primary()
+		backStroke = design.ColorBrandAccent()
 		strokeW = 1.5
 	}
 
@@ -682,7 +682,7 @@ func paintFolderFrostedFront(
 		borderCol = design.Alpha(theme.Hex(theme.N00), 0.11)
 	}
 	if dropOver || selected {
-		borderCol = theme.Primary()
+		borderCol = design.ColorBrandAccent()
 		borderW = 1.5
 	}
 	p.StrokePath(frontPath, borderW, borderCol)

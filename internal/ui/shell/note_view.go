@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -40,6 +41,10 @@ type imagePickerSetter interface {
 	SetOnPickImageFile(fn func(onPicked func(uploaded *contracts.UploadedBlob, err error)))
 }
 
+type attachmentPickerSetter interface {
+	SetOnPickAttachmentFile(func(onPicked func(uploaded *contracts.UploadedBlob, filename string, err error)))
+}
+
 type attachmentOpenerSetter interface {
 	SetOnOpenAttachment(fn func(sha256, filename, mimeType string, action editor.AttachmentAction) error)
 }
@@ -54,9 +59,13 @@ type blobFailedCheckerSetter interface {
 
 type noteViewHooks struct {
 	pickImageFn      func(onPicked func(uploaded *contracts.UploadedBlob, err error))
+	pickAttachmentFn func(onPicked func(uploaded *contracts.UploadedBlob, filename string, err error))
 	openAttachmentFn func(sha256, filename, mimeType string, action editor.AttachmentAction) error
 	blobChecked      map[string]bool
 	blobFailed       map[string]bool
+	loadErrNoteID    string
+	loadErrMsg       string
+	toastedErrKey    string
 }
 
 var (
@@ -83,6 +92,14 @@ func (a *App) SetPickImageFunc(fn func(onPicked func(uploaded *contracts.Uploade
 	h := a.noteHooks()
 	noteViewHooksMu.Lock()
 	h.pickImageFn = fn
+	noteViewHooksMu.Unlock()
+}
+
+// SetPickAttachmentFunc overrides the native attachment file picker callback (primarily for tests).
+func (a *App) SetPickAttachmentFunc(fn func(onPicked func(uploaded *contracts.UploadedBlob, filename string, err error))) {
+	h := a.noteHooks()
+	noteViewHooksMu.Lock()
+	h.pickAttachmentFn = fn
 	noteViewHooksMu.Unlock()
 }
 
@@ -174,6 +191,91 @@ func (a *App) pickImageFileWithUpload(
 		}
 		onPicked(uploaded, nil)
 	}()
+}
+
+func (a *App) pickAttachmentFileForEditor(onPicked func(uploaded *contracts.UploadedBlob, filename string, err error)) {
+	a.pickAttachmentFileWithUpload(a.uploadBlob, onPicked)
+}
+
+func (a *App) pickAttachmentFileWithUpload(
+	uploadFn func(filename, mimeType string, data []byte) (*contracts.UploadedBlob, error),
+	onPicked func(uploaded *contracts.UploadedBlob, filename string, err error),
+) {
+	if onPicked == nil {
+		return
+	}
+	if uploadFn == nil {
+		uploadFn = a.uploadBlob
+	}
+	h := a.noteHooks()
+	noteViewHooksMu.Lock()
+	custom := h.pickAttachmentFn
+	noteViewHooksMu.Unlock()
+	if custom != nil {
+		custom(onPicked)
+		return
+	}
+
+	go func() {
+		var (
+			paths    []string
+			err      error
+			panicHit bool
+		)
+		func() {
+			defer func() {
+				if recover() != nil {
+					panicHit = true
+				}
+			}()
+			paths, err = mygo.Dialog.Open(mygo.OpenDialogOptions{
+				Title:    "Choose file",
+				Multiple: false,
+			})
+		}()
+		if panicHit || err != nil || len(paths) == 0 {
+			if err != nil {
+				onPicked(nil, "", err)
+			}
+			return
+		}
+		p := paths[0]
+		name := filepath.Base(p)
+		data, readErr := os.ReadFile(p)
+		if readErr != nil {
+			onPicked(nil, name, readErr)
+			return
+		}
+		if len(data) == 0 {
+			onPicked(nil, name, fmt.Errorf("selected file is empty"))
+			return
+		}
+		mimeType := mime.TypeByExtension(strings.ToLower(filepath.Ext(name)))
+		if mimeType == "" {
+			mimeType = http.DetectContentType(data)
+		}
+		if mimeType == "" {
+			mimeType = "application/octet-stream"
+		}
+		uploaded, upErr := uploadFn(name, mimeType, data)
+		if upErr != nil {
+			onPicked(nil, name, upErr)
+			return
+		}
+		onPicked(uploaded, name, nil)
+	}()
+}
+
+func wireEditorAttachmentPicker(
+	ed contracts.BlockEditorHandle,
+	pickAttFn func(onPicked func(uploaded *contracts.UploadedBlob, filename string, err error)),
+) {
+	if ed == nil || pickAttFn == nil {
+		return
+	}
+	if setter, ok := ed.(attachmentPickerSetter); ok {
+		setter.SetOnPickAttachmentFile(pickAttFn)
+	}
 }
 
 func (a *App) openAttachmentBytes(sha, filename string, data []byte, action editor.AttachmentAction) error {
@@ -339,6 +441,14 @@ func (a *App) wireNoteEditorDirectActions(ed contracts.BlockEditorHandle) {
 			}
 		},
 	)
+	wireEditorAttachmentPicker(ed, a.pickAttachmentFileForEditor)
+}
+
+func sanitizeTitleNewlines(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	return s
 }
 
 func focusEditorStart(ed contracts.BlockEditorHandle) {
@@ -370,9 +480,41 @@ func (a *App) ensureNoteLoaded(noteID string, forceReload bool) {
 		return
 	}
 	detail, err := ops.GetNoteSkipMarkdown(context.Background(), id)
-	if err != nil || detail == nil {
+	h := a.noteHooks()
+	if err != nil {
+		if errors.Is(err, noteops.ErrNotFound) {
+			noteViewHooksMu.Lock()
+			if h.loadErrNoteID == id {
+				h.loadErrNoteID = ""
+				h.loadErrMsg = ""
+			}
+			noteViewHooksMu.Unlock()
+			return
+		}
+		errMsg := err.Error()
+		errKey := id + "\x00" + errMsg
+		shouldToast := false
+		noteViewHooksMu.Lock()
+		h.loadErrNoteID = id
+		h.loadErrMsg = errMsg
+		if h.toastedErrKey != errKey {
+			h.toastedErrKey = errKey
+			shouldToast = true
+		}
+		noteViewHooksMu.Unlock()
+		if shouldToast {
+			a.ToastError("Failed to load note", errMsg)
+		}
 		return
 	}
+	if detail == nil {
+		return
+	}
+	noteViewHooksMu.Lock()
+	h.loadErrNoteID = ""
+	h.loadErrMsg = ""
+	h.toastedErrKey = ""
+	noteViewHooksMu.Unlock()
 	a.loadNoteDetailIntoEditor(detail)
 }
 
@@ -722,7 +864,45 @@ func (a *App) renderNoteView(
 		_, note = a.currentActiveNote()
 	}
 	if note == nil {
+		h := a.noteHooks()
+		noteViewHooksMu.Lock()
+		loadErr := ""
+		if h.loadErrNoteID == noteID {
+			loadErr = h.loadErrMsg
+		}
+		noteViewHooksMu.Unlock()
+
 		ui.Column(c).Fill().Center().Gap(10).Background(design.ColorBackground()).Children(func() {
+			if loadErr != "" {
+				design.Icon(c, "triangle-alert", 28, design.ColorDestructive())
+				ui.Text(c, "Couldn't load note").
+					Font(theme.UIFamily()).
+					FontSize(design.TextSM).
+					FontWeight(500).
+					TextColor(design.ColorForeground())
+				design.MutedLabel(c, loadErr)
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					design.OutlineButton("note-load-retry").
+						Size(design.ButtonSm).
+						Label("Retry").
+						OnClick(func() {
+							noteViewHooksMu.Lock()
+							h.loadErrNoteID = ""
+							h.loadErrMsg = ""
+							h.toastedErrKey = ""
+							noteViewHooksMu.Unlock()
+							a.ensureNoteLoaded(noteID, true)
+							a.st.Invalidate()
+						}).
+						Render(c)
+					design.GhostButton("note-missing-home").
+						Size(design.ButtonSm).
+						Label("Back to Home").
+						OnClick(func() { a.OpenHome() }).
+						Render(c)
+				})
+				return
+			}
 			design.Icon(c, "doc", 28, design.ColorMutedForeground())
 			ui.Text(c, "Note not found").
 				Font(theme.UIFamily()).
@@ -816,10 +996,26 @@ func (a *App) renderNoteView(
 					return
 				}
 
+				type titleInputState struct {
+					lines           ui.TextLines
+					lastCaret       int
+					focusBody       bool
+					hasPendingPaste bool
+					pendingPaste    string
+				}
+				ts := ui.Local(hdrCol, "note-title-state:"+note.ID, func() titleInputState {
+					return titleInputState{}
+				})
+				if strings.ContainsAny(a.noteTitle, "\r\n") {
+					a.noteTitle = sanitizeTitleNewlines(a.noteTitle)
+				}
 				prevTitle := a.noteTitle
-				titleInp := ui.TextInputBase(c.Key("note-title-input-"+note.ID), &a.noteTitle).
+				titleInp := ui.TextAreaBase(c.Key("note-title-input-"+note.ID), &a.noteTitle).
 					Label("Document title").
 					FillWidth().
+					Lines(1, 12).
+					Scrollbars(false).
+					TrackLines(&ts.lines).
 					Font(theme.UIFamily()).
 					FontSize(theme.TitleMetrics.Size).
 					FixedLineHeight(theme.TitleMetrics.LineHeight).
@@ -829,7 +1025,47 @@ func (a *App) renderNoteView(
 					PlaceholderColor(theme.BlockPlaceholder()).
 					CaretColor(theme.Caret()).
 					SelectionColor(theme.Selection()).
-					FocusRing(false)
+					FocusRing(false).
+					OnPaste(func(text string) bool {
+						if !strings.ContainsAny(text, "\r\n") {
+							return false
+						}
+						ts.pendingPaste = sanitizeTitleNewlines(text)
+						ts.hasPendingPaste = true
+						a.st.Invalidate()
+						return true
+					}).
+					OnTextKey(func(k ui.TextKey) bool {
+						if k.Key == ui.KeyEnter {
+							ts.focusBody = true
+							a.st.Invalidate()
+							return true
+						}
+						if k.Key == ui.KeyDown && k.Mods == 0 {
+							rows := ts.lines.Rows(0)
+							if len(rows) <= 1 || ts.lastCaret >= rows[len(rows)-1] {
+								ts.focusBody = true
+								a.st.Invalidate()
+								return true
+							}
+						}
+						return false
+					})
+
+				if ts.hasPendingPaste {
+					start, end := titleInp.TextSelection()
+					titleInp.ReplaceText(start, end, ts.pendingPaste)
+					ts.hasPendingPaste = false
+					ts.pendingPaste = ""
+				}
+				if strings.ContainsAny(a.noteTitle, "\r\n") {
+					hadEnterOnly := strings.TrimRight(a.noteTitle, "\r\n") == prevTitle && len(a.noteTitle) == len(prevTitle)+1
+					a.noteTitle = sanitizeTitleNewlines(a.noteTitle)
+					if hadEnterOnly {
+						ts.focusBody = true
+					}
+				}
+				_, ts.lastCaret = titleInp.TextSelection()
 
 				if a.noteFocusRequest {
 					titleInp.Focus()
@@ -853,8 +1089,9 @@ func (a *App) renderNoteView(
 					}
 					a.scheduleNoteSave(note.ID, a.noteTitle, curJSON)
 				}
-				// Pressing Enter or Down arrow in the frameless title jumps straight to offset 0 of block 0.
-				if (titleInp.Submitted() || titleInp.Shortcut(0, ui.KeyDown)) && a.noteEditor != nil {
+				// Pressing Enter (or Down arrow on the last wrapped row) jumps straight to offset 0 of block 0.
+				if (ts.focusBody || titleInp.Submitted() || titleInp.Shortcut(0, ui.KeyDown)) && a.noteEditor != nil {
+					ts.focusBody = false
 					focusEditorStart(a.noteEditor)
 				}
 
@@ -1079,7 +1316,10 @@ func (a *App) SaveNoteAsTemplate(noteID string) {
 			cs.tplEditLoadedID = ""
 			cs.tplEditDirty = false
 		}
-		_, _ = ops.DeleteTemplate(context.Background(), createdID, true)
+		if _, dErr := ops.DeleteTemplate(context.Background(), createdID, true); dErr != nil {
+			a.ToastError("Failed to undo template save", dErr.Error())
+			return
+		}
 		_ = a.st.Refresh(context.Background())
 	})
 }
@@ -1213,7 +1453,7 @@ func (a *App) deleteNoteTemplateWithUndo(tpl model.Template) {
 	saved := snapTpl
 	a.ToastUndo(fmt.Sprintf("Removed template %q", saved.Name), func() {
 		tagsCopy := append([]string(nil), saved.Tags...)
-		_, _ = ops.CreateTemplate(context.Background(), noteops.CreateTemplateInput{
+		if _, cErr := ops.CreateTemplate(context.Background(), noteops.CreateTemplateInput{
 			Name:         saved.Name,
 			Icon:         saved.Icon,
 			Description:  saved.Description,
@@ -1221,7 +1461,10 @@ func (a *App) deleteNoteTemplateWithUndo(tpl model.Template) {
 			TitlePattern: saved.TitlePattern,
 			ContentJSON:  saved.ContentJSON,
 			Tags:         &tagsCopy,
-		})
+		}); cErr != nil {
+			a.ToastError("Failed to restore template", cErr.Error())
+			return
+		}
 		_ = a.st.Refresh(context.Background())
 	})
 }
@@ -1239,7 +1482,7 @@ func (a *App) renderBlankNoteTemplateFooter(
 	wrap := ui.Column(c).Key("note-blank-tpl-footer-body").
 		FillWidth().
 		AlignItems(ui.Center).
-		Padding(20, 48, 8, 48)
+		Padding(20, editor.EditorTopHandleGutterWidth, 8, editor.EditorTopHandleGutterWidth)
 	wrap.Children(func() {
 		inner := ui.Column(c).Key("note-blank-tpl-footer").
 			FillWidth().

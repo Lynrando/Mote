@@ -2,6 +2,7 @@ package design
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Lynrando/Mote/internal/theme"
@@ -284,41 +285,65 @@ func (s *Segment) Selected(on bool) *Segment  { s.selected = on; return s }
 func (s *Segment) Disabled(on bool) *Segment  { s.disabled = on; return s }
 func (s *Segment) OnClick(fn func()) *Segment { s.onClick = fn; return s }
 
+// Compact segmented control dimensions matching ButtonXs (24pt) inside 32pt block headers.
+const (
+	SegSmH   float32 = 24
+	SegSmPad float32 = 2
+	SegSmR   float32 = 8
+)
+
 // Render builds the Segment button element sized naturally to its content.
 func (s *Segment) Render(c *ui.Context) ui.Element {
-	return s.render(c, false, "")
+	return s.render(c, false, "", false)
 }
 
-func (s *Segment) render(c *ui.Context, equalWidth bool, groupID string) ui.Element {
+func (s *Segment) render(c *ui.Context, equalWidth bool, groupID string, compact bool) ui.Element {
 	g := GeoOf()
 	dark := theme.Dark()
-	segH := g.SegH - 2*g.SegPad - 1
+	trackH, trackPad, trackR := g.SegH, g.SegPad, g.SegR
+	fontSize := g.Text
+	iconSize := float32(16)
+	gap := float32(6)
+	if compact {
+		trackH, trackPad, trackR = SegSmH, SegSmPad, SegSmR
+		fontSize = TextXS
+		iconSize = 12
+		gap = 4
+	}
+	segH := trackH - 2*trackPad - 1
 
 	el := ui.ButtonBase(c)
 	if s.id != "" {
 		el.Key(s.id)
 	}
 	padX := float32(8)
+	if compact {
+		padX = 6
+	}
 	if equalWidth {
 		el.Grow(1)
 	} else {
 		el.Shrink(0)
 		if s.label != "" {
-			padX = g.ButtonPx
+			if compact {
+				padX = 8
+			} else {
+				padX = g.ButtonPx
+			}
 		}
 	}
-	segR := InnerRadius(g.SegR, g.SegPad)
+	segR := InnerRadius(trackR, trackPad)
 	if theme.IsGlassSurface() {
 		segR = RadiusPill
 	}
 	el.Height(segH).
 		Padding(0, padX).
 		Center().
-		Gap(6).
+		Gap(gap).
 		Radius(segR).
 		FocusRing(false).
 		Font(theme.UIFamily()).
-		FontSize(g.Text).
+		FontSize(fontSize).
 		Selected(s.selected).
 		Transition(WithMotion(c, TransitionColors()))
 
@@ -398,13 +423,16 @@ func (s *Segment) render(c *ui.Context, equalWidth bool, groupID string) ui.Elem
 			}
 		}
 		if s.icon != "" {
-			Icon(c, s.icon, 16, fg)
+			Icon(c, s.icon, iconSize, fg)
 		}
 		if s.label != "" {
 			txt := ui.Text(c, s.label).
 				Font(theme.UIFamily()).
-				FontSize(g.Text).
+				FontSize(fontSize).
 				TextColor(fg)
+			if compact {
+				txt.FixedLineHeight(TextXSLine)
+			}
 			if equalWidth {
 				txt.SingleLine()
 			} else {
@@ -432,6 +460,7 @@ type Segmented struct {
 	id        string
 	width     float32
 	fillWidth bool
+	compact   bool
 	segments  []*Segment
 }
 
@@ -442,6 +471,7 @@ func NewSegmented(id string) *Segmented {
 
 func (sg *Segmented) Width(w float32) *Segmented    { sg.width = w; return sg }
 func (sg *Segmented) FillWidth() *Segmented         { sg.fillWidth = true; return sg }
+func (sg *Segmented) Compact() *Segmented           { sg.compact = true; return sg }
 func (sg *Segmented) Add(seg *Segment) *Segmented   { sg.segments = append(sg.segments, seg); return sg }
 func (sg *Segmented) Child(seg *Segment) *Segmented { return sg.Add(seg) }
 
@@ -452,12 +482,15 @@ func (sg *Segmented) Render(c *ui.Context) ui.Element {
 	if sg.id != "" {
 		el.Key(sg.id)
 	}
-	trackR := g.SegR
+	trackH, trackPad, trackR := g.SegH, g.SegPad, g.SegR
+	if sg.compact {
+		trackH, trackPad, trackR = SegSmH, SegSmPad, SegSmR
+	}
 	if theme.IsGlassSurface() {
 		trackR = RadiusPill
 	}
-	el.Height(g.SegH).
-		Padding(g.SegPad).
+	el.Height(trackH).
+		Padding(trackPad).
 		Radius(trackR).
 		Background(segmentedTrackBg()).
 		AlignItems(ui.Center).
@@ -474,7 +507,7 @@ func (sg *Segmented) Render(c *ui.Context) ui.Element {
 	el.Children(func() {
 		for _, seg := range sg.segments {
 			if seg != nil {
-				seg.render(c, equalWidth, sg.id)
+				seg.render(c, equalWidth, sg.id, sg.compact)
 			}
 		}
 	})
@@ -485,6 +518,21 @@ func (sg *Segmented) Render(c *ui.Context) ui.Element {
 // as selected and invoking onSelect(index) on clicks.
 func SegmentedOf(c *ui.Context, id string, opts []string, picked int, onSelect func(int)) ui.Element {
 	sg := NewSegmented(id)
+	for i, label := range opts {
+		idx := i
+		seg := NewSegment(fmt.Sprintf("%s:%d", id, idx), label).Selected(idx == picked)
+		if onSelect != nil {
+			seg.OnClick(func() { onSelect(idx) })
+		}
+		sg.Add(seg)
+	}
+	return sg.Render(c)
+}
+
+// SegmentedCompactOf builds a compact 24pt Segmented control (TextXS=12pt, tight padding)
+// sized to sit alongside ButtonXs inside 32pt single-height block headers.
+func SegmentedCompactOf(c *ui.Context, id string, opts []string, picked int, onSelect func(int)) ui.Element {
+	sg := NewSegmented(id).Compact()
 	for i, label := range opts {
 		idx := i
 		seg := NewSegment(fmt.Sprintf("%s:%d", id, idx), label).Selected(idx == picked)
@@ -517,8 +565,12 @@ func Swatch(c *ui.Context, id string, fill ui.Color, size float32, selected bool
 		FocusRing(false).
 		Transition(WithMotion(c, TransitionColors()))
 
+	// Keep constant 1pt border width across unselected/selected states so toggling a swatch
+	// causes 0pt layout reflow; paint the extra outer selection ring via ShadowRing.
 	if selected {
-		el.Border(2, ColorRing())
+		ringCol := ColorRing()
+		ring := ShadowRing(ringCol, 1)
+		el.Border(1, ringCol).Shadow(ring.X, ring.Y, ring.Blur, ring.Spread, ring.Color)
 	} else {
 		el.Border(1, ColorBorder())
 	}
@@ -659,25 +711,35 @@ func Slider(c *ui.Context, id string, value float32, opts ...SliderOption) ui.El
 
 // TooltipBelow attaches a Mote-styled tooltip strictly BELOW anchor so controls near
 // the top edge or macOS window traffic lights are never occluded by native window chrome.
+// Visual tokens match Tooltip (TipPy=6, TipPx=12, TipR=10, TextXS=12, TextXSLine=16).
 func TooltipBelow(c *ui.Context, anchor ui.Element, text string) {
 	if c == nil || text == "" {
 		return
 	}
+	g := GeoOf()
+	lines := strings.Split(text, "\n")
 	ui.TooltipBase(c, anchor, func(tip ui.Element) {
 		tip.AttachTo(anchor, ui.AnchorBottom, ui.AnchorTop).
 			Margin(6, 0, 0, 0).
 			MaxWidth(320).
-			Padding(5, 8).
-			Radius(5).
+			Padding(g.TipPy, g.TipPx).
+			Radius(g.TipR).
 			Background(ColorForeground()).
+			TextColor(ColorBackground()).
+			Font(theme.UIFamily()).
+			FontSize(TextXS).
+			FixedLineHeight(TextXSLine).
 			Transition(WithMotion(c, TransitionOpacity()))
 		ApplyShadows(tip, ShadowSm())
 		tip.Children(func() {
-			ui.Text(c, text).
-				SingleLine().
-				Font(theme.UIFamily()).
-				FontSize(11.5).
-				TextColor(ColorBackground())
+			for _, line := range lines {
+				ui.Text(c, line).
+					SingleLine().
+					Font(theme.UIFamily()).
+					FontSize(TextXS).
+					FixedLineHeight(TextXSLine).
+					TextColor(ColorBackground())
+			}
 		})
 	})
 }

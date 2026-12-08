@@ -283,6 +283,10 @@ func (a *App) renderSettingsView(c *ui.Context) {
 									{key: settingsSecCLIMCP, label: "CLI & MCP"},
 									{key: settingsSecTrash, label: "Trash"},
 								}
+								tabR := design.SurfaceRadiusControl()
+								if theme.IsGlassSurface() {
+									tabR = design.RadiusPill
+								}
 								ui.Row(c).Key("settings-tabs").Gap(4).AlignItems(ui.Center).Children(func() {
 									for _, tab := range tabs {
 										t := tab
@@ -291,7 +295,7 @@ func (a *App) renderSettingsView(c *ui.Context) {
 											Label(t.label).
 											Height(30).
 											Padding(0, 14).
-											Radius(design.RadiusPill).
+											Radius(tabR).
 											Row().
 											Center().
 											Gap(5).
@@ -330,7 +334,7 @@ func (a *App) renderSettingsView(c *ui.Context) {
 													Absolute().Top(0).Right(0).Bottom(0).Left(0).
 													ZIndex(-1).
 													PassThrough().
-													Radius(design.RadiusPill).
+													Radius(tabR).
 													Background(design.ColorSidebarActivePill()).
 													Transition(design.WithMotion(c, design.TransitionMatchedIndicator("settings-tabs")))
 												if theme.IsGlassSurface() && !theme.Dark() {
@@ -610,7 +614,7 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 	}
 
 	_, amberFg, amberDot := syncLockedColors()
-	dotCol := theme.Hex(0x16a34a)
+	dotCol := design.ColorSuccess()
 	lockCol := design.ColorMutedForeground()
 	switch {
 	case syncSt.State == syncfolder.StateError:

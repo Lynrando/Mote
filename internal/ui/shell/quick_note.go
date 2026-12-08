@@ -744,12 +744,88 @@ func (a *App) quickNoteDraftID() string {
 	return fmt.Sprintf("quick-note-%d", a.qnDraftSeq)
 }
 
+func (a *App) quickNoteToaster() *design.Toaster {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.qnToaster == nil {
+		a.qnToaster = design.NewToaster()
+	}
+	return a.qnToaster
+}
+
+func (a *App) qnToastInfo(msg string) {
+	a.quickNoteToaster().Show(design.NewToast(design.ToastInfo, msg))
+	a.st.Invalidate()
+}
+
+func (a *App) qnToastSuccess(title string, detail ...string) {
+	t := design.NewToast(design.ToastSuccess, title)
+	if len(detail) > 0 && strings.TrimSpace(detail[0]) != "" {
+		t.Description(detail[0])
+	}
+	a.quickNoteToaster().Show(t)
+	a.st.Invalidate()
+}
+
+func (a *App) qnToastError(title, detail string) {
+	t := design.NewToast(design.ToastError, title)
+	if strings.TrimSpace(detail) != "" {
+		t.Description(detail)
+	}
+	a.quickNoteToaster().Show(t)
+	a.st.Invalidate()
+}
+
 func (a *App) ensureQuickNoteEditor() contracts.BlockEditorHandle {
 	if a.qnEditor == nil {
 		qnDeps := a.buildEditorDeps()
 		qnDeps.RenderHTMLBlock = nil
+		qnDeps.OnCreateComment = nil
+		qnDeps.OnReplyComment = nil
+		qnDeps.OnEditCommentMessage = nil
+		qnDeps.OnResolveComment = nil
+		qnDeps.OnDeleteComment = nil
+		qnDeps.OnActiveCommentChange = nil
+		qnDeps.OnEditTags = func() {
+			a.qnTagEditing = true
+			a.qnTagFocus = true
+			a.st.Invalidate()
+		}
+		qnDeps.OnOpenWhiteboardModal = func(_ string) {
+			a.qnToastInfo("Save this note to open the canvas in the main window")
+		}
+		qnDeps.OnOpenCollection = func(_ string) {
+			a.qnToastInfo("Save this note to open the collection in the main window")
+		}
+		qnDeps.OnBlockDeleted = func(label string, undo func()) {
+			if strings.TrimSpace(label) == "" {
+				label = "block"
+			}
+			t := design.NewToast(design.ToastInfo, "Deleted "+label)
+			if undo != nil {
+				t.Action("Undo", undo)
+			}
+			a.quickNoteToaster().Show(t)
+			a.st.Invalidate()
+		}
 		a.qnEditor = editor.New(qnDeps)
-		a.wireNoteEditorDirectActions(a.qnEditor)
+		wireEditorDirectActions(
+			a.qnEditor,
+			a.pickImageFileForEditor,
+			a.openAttachmentForEditor,
+			a.isBlobUnavailableForEditor,
+			func(kind, title, detail string) {
+				switch kind {
+				case "error":
+					a.qnToastError(title, detail)
+				case "success":
+					a.qnToastSuccess(title, detail)
+				default:
+					a.qnToastInfo(title)
+				}
+			},
+		)
+		wireEditorAttachmentPicker(a.qnEditor, a.pickAttachmentFileForEditor)
 		a.qnEditor.SetDocument(a.quickNoteDraftID(), tiptap.EmptyDocBytes())
 		a.qnFocusBody = true
 	}
@@ -911,52 +987,7 @@ func (a *App) QuickNoteView(c *ui.Context) {
 	}
 
 	root := ui.Column(c).Key("qn-root").Fill()
-	if isGlass {
-		useVibrant := c.Vibrancy() && !theme.OpaqueWindow()
-		alphaMul := float32(1.0)
-		if useVibrant {
-			alphaMul = 0.86
-		}
-		root.Draw(func(p *ui.Painter, r ui.Rect) {
-			if dark {
-				p.Fill(r, design.Alpha(theme.Hex(0x161a24), alphaMul), 0)
-				p.FillGradient(r, ui.LinearGradient{
-					Angle: 180,
-					Stops: []ui.GradientStop{
-						{Color: theme.RGBF(58, 96, 174, 0.13*alphaMul), At: 0.0},
-						{Color: theme.RGBF(58, 96, 174, 0.03*alphaMul), At: 0.34},
-						{Color: ui.Transparent, At: 0.65},
-					},
-				}, 0)
-				p.FillGradient(r, ui.LinearGradient{
-					Angle: 225,
-					Stops: []ui.GradientStop{
-						{Color: theme.RGBF(108, 78, 162, 0.09*alphaMul), At: 0.0},
-						{Color: ui.Transparent, At: 0.55},
-					},
-				}, 0)
-			} else {
-				p.Fill(r, design.Alpha(theme.Hex(0xfbfcfe), alphaMul), 0)
-				p.FillGradient(r, ui.LinearGradient{
-					Angle: 180,
-					Stops: []ui.GradientStop{
-						{Color: theme.RGBF(214, 230, 250, 0.24*alphaMul), At: 0.0},
-						{Color: theme.RGBF(214, 230, 250, 0.05*alphaMul), At: 0.34},
-						{Color: ui.Transparent, At: 0.65},
-					},
-				}, 0)
-				p.FillGradient(r, ui.LinearGradient{
-					Angle: 225,
-					Stops: []ui.GradientStop{
-						{Color: theme.RGBF(230, 222, 246, 0.14*alphaMul), At: 0.0},
-						{Color: ui.Transparent, At: 0.55},
-					},
-				}, 0)
-			}
-		})
-	} else {
-		root.Background(design.ColorBackground())
-	}
+	applySecondaryWindowBackdrop(c, root, isGlass, dark)
 
 	dest := a.resolveQuickNoteDestination(snap)
 
@@ -992,7 +1023,7 @@ func (a *App) QuickNoteView(c *ui.Context) {
 		triggerEscape()
 	}
 
-	a.toaster.Render(c)
+	a.quickNoteToaster().Render(c)
 }
 
 func (a *App) renderQuickNoteHeader(c *ui.Context, isGlass bool, dest qnDestInfo) {
@@ -1094,21 +1125,13 @@ func (a *App) renderQuickNoteHeader(c *ui.Context, isGlass bool, dest qnDestInfo
 		}
 
 		ui.Row(c).Key("qn-header-actions").Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-			pinActive := a.qnPinned || a.qnPinToDesktopOnSave
-			pinTooltip := "Pin note"
-			if hasDesktopPin {
-				if a.qnPinToDesktopOnSave {
-					pinTooltip = "Will pin to desktop on save"
-				} else {
-					pinTooltip = "Save & pin to desktop"
-				}
-			} else if a.qnPinned {
-				pinTooltip = "Pinned in Mote"
+			favLabel := "Add to Favorites"
+			if a.qnPinned {
+				favLabel = "Remove from Favorites"
 			}
-
-			pinBtn := ui.ButtonBase(c.Key("qn-pin-btn")).
-				Label("Pin to desktop").
-				Tooltip(pinTooltip).
+			favBtn := ui.ButtonBase(c.Key("qn-fav-btn")).
+				Label(favLabel).
+				Tooltip(favLabel).
 				Size(26, 26).
 				Radius(iconR).
 				Center().
@@ -1116,20 +1139,54 @@ func (a *App) renderQuickNoteHeader(c *ui.Context, isGlass bool, dest qnDestInfo
 				Cursor(ui.CursorPointer).
 				Shrink(0).
 				Transition(design.WithMotion(c, design.TransitionColors())).
-				OnClick(func() { a.handleQuickNotePinClick() })
-
-			pinHovered := pinBtn.Hovered()
-			pinIconCol := design.ColorMutedForeground()
-			if pinActive {
-				pinBtn.Background(design.ColorBrandAccentSoft())
-				pinIconCol = design.ColorBrandAccent()
-			} else if pinHovered {
-				pinBtn.Background(design.ColorWashHover())
-				pinIconCol = design.ColorForeground()
+				OnClick(func() {
+					a.qnPinned = !a.qnPinned
+					a.scheduleQuickNoteDraftSync(nil)
+					a.st.Invalidate()
+				})
+			favIconCol := design.ColorMutedForeground()
+			if a.qnPinned {
+				favIconCol = favoriteStarColor()
+			} else if favBtn.Hovered() {
+				favIconCol = design.ColorForeground()
 			}
-			pinBtn.Children(func() {
-				design.Icon(c, "pin", 13.5, pinIconCol)
+			if favBtn.Hovered() {
+				favBtn.Background(design.ColorWashHover())
+			}
+			favBtn.Children(func() {
+				design.Icon(c, "star", 14, favIconCol)
 			})
+
+			if hasDesktopPin {
+				pinTooltip := "Save & pin to desktop"
+				if a.qnPinToDesktopOnSave {
+					pinTooltip = "Will pin to desktop on save"
+				}
+				pinBtn := ui.ButtonBase(c.Key("qn-pin-btn")).
+					Label("Pin to desktop").
+					Tooltip(pinTooltip).
+					Size(26, 26).
+					Radius(iconR).
+					Center().
+					FocusRing(false).
+					Cursor(ui.CursorPointer).
+					Shrink(0).
+					Transition(design.WithMotion(c, design.TransitionColors())).
+					OnClick(func() { a.handleQuickNotePinClick() })
+
+				pinHovered := pinBtn.Hovered()
+				pinIconCol := design.ColorMutedForeground()
+				if a.qnPinToDesktopOnSave {
+					pinBtn.Background(design.ColorBrandAccentSoft())
+					pinIconCol = design.ColorBrandAccent()
+				} else if pinHovered {
+					pinBtn.Background(design.ColorWashHover())
+					pinIconCol = design.ColorForeground()
+				}
+				pinBtn.Children(func() {
+					design.Icon(c, "pin", 13.5, pinIconCol)
+				})
+			}
 		})
 	})
 }
@@ -1222,12 +1279,13 @@ func (a *App) renderQuickNoteEditorCanvas(
 		Padding(0, 12).
 		Children(func() {
 			ed.Render(c, contracts.BlockEditorProps{
-				NoteID:      a.quickNoteDraftID(),
-				InitialJSON: tiptap.EmptyDocBytes(),
-				Compact:     true,
-				ReadOnly:    false,
-				ShowTOC:     false,
-				Placeholder: "Start writing, or press '/' for commands…",
+				NoteID:          a.quickNoteDraftID(),
+				InitialJSON:     tiptap.EmptyDocBytes(),
+				Compact:         true,
+				ReadOnly:        false,
+				DisableComments: true,
+				ShowTOC:         false,
+				Placeholder:     "Press '/' for commands, or start writing…",
 				Typography:  prefs.Typography,
 				Templates:   tplSummaries,
 				Renderer:    a.renderer,
@@ -1681,12 +1739,12 @@ func (a *App) renderQuickNoteDestPopover(c *ui.Context, snap state.WorkspaceSnap
 		targetID string
 	}
 	var rows []destRow
-	if qLow == "" || strings.Contains("home (root)", qLow) {
+	if qLow == "" || strings.Contains("workspace (root)", qLow) || strings.Contains("home", qLow) {
 		rows = append(rows, destRow{
 			key:     "qn-dest-home",
 			section: "",
 			icon:    "home",
-			label:   "Home (Root)",
+			label:   "Workspace (Root)",
 			checked: active.kind == qnDestHome,
 			kind:    qnDestHome,
 		})
@@ -1855,7 +1913,7 @@ func (a *App) handleQuickNoteEscape() {
 		a.qnFocusBody = true
 		return
 	}
-	if a.toaster.DismissFront() {
+	if a.quickNoteToaster().DismissFront() {
 		return
 	}
 	a.closeQuickNoteWindow()
@@ -1882,20 +1940,17 @@ func (a *App) handleQuickNotePinClick() {
 	a.mu.Lock()
 	pinFn := a.onPinNoteToDesktop
 	a.mu.Unlock()
-	if pinFn != nil {
-		if a.quickNoteHasUnsavedContent() {
-			a.qnPinToDesktopOnSave = false
-			if created, ok := a.saveQuickNote(true); ok && created != nil {
-				pinFn(created.ID)
-			}
-			return
-		}
-		a.qnPinToDesktopOnSave = !a.qnPinToDesktopOnSave
-		a.scheduleQuickNoteDraftSync(nil)
-		a.st.Invalidate()
+	if pinFn == nil {
 		return
 	}
-	a.qnPinned = !a.qnPinned
+	if a.quickNoteHasUnsavedContent() {
+		a.qnPinToDesktopOnSave = false
+		if created, ok := a.saveQuickNote(true); ok && created != nil {
+			pinFn(created.ID)
+		}
+		return
+	}
+	a.qnPinToDesktopOnSave = !a.qnPinToDesktopOnSave
 	a.scheduleQuickNoteDraftSync(nil)
 	a.st.Invalidate()
 }
@@ -2021,7 +2076,7 @@ func mergeTiptapDocContent(baseJSON, appendJSON json.RawMessage) json.RawMessage
 func (a *App) saveQuickNote(closeAfter bool) (*noteops.NoteDetail, bool) {
 	if a.IsWorkspaceDeferred() {
 		if err := a.EnsureWorkspaceActive(); err != nil {
-			a.ToastError("Failed to save note", err.Error())
+			a.qnToastError("Failed to save note", err.Error())
 			return nil, false
 		}
 	}
@@ -2042,7 +2097,7 @@ func (a *App) saveQuickNote(closeAfter bool) (*noteops.NoteDetail, bool) {
 	title := strings.TrimSpace(a.qnTitle)
 	hasBody := strings.TrimSpace(plainText) != "" || hasQuickNoteRichContent(contentJSON)
 	if title == "" && !hasBody {
-		a.ToastInfo("Enter content before saving")
+		a.qnToastInfo("Enter content before saving")
 		return nil, false
 	}
 
@@ -2068,7 +2123,7 @@ func (a *App) saveQuickNote(closeAfter bool) (*noteops.NoteDetail, bool) {
 				})
 				if uErr != nil {
 					a.st.RefreshAsync()
-					a.ToastError("Failed to save Quick Note", fmt.Sprintf("Created record from template, but failed to save body: %v", uErr))
+					a.qnToastError("Failed to save Quick Note", fmt.Sprintf("Created record from template, but failed to save body: %v", uErr))
 					return nil, false
 				}
 				if updated != nil {
@@ -2093,7 +2148,7 @@ func (a *App) saveQuickNote(closeAfter bool) (*noteops.NoteDetail, bool) {
 		created, err = ops.CreateNote(context.Background(), in)
 	}
 	if err != nil {
-		a.ToastError("Failed to save Quick Note", err.Error())
+		a.qnToastError("Failed to save Quick Note", err.Error())
 		return nil, false
 	}
 
@@ -2119,7 +2174,15 @@ func (a *App) saveQuickNote(closeAfter bool) (*noteops.NoteDetail, bool) {
 	a.clearQuickNoteDraft()
 
 	_ = a.st.Refresh(context.Background())
-	a.ToastSuccess("Saved to Mote", noteDisplayTitle(created.Title, created.Excerpt))
+	savedTitle := noteDisplayTitle(created.Title, created.Excerpt)
+	a.mu.Lock()
+	hasCloser := a.qnCloseFn != nil
+	a.mu.Unlock()
+	if closeAfter && hasCloser {
+		a.ToastSuccess("Saved to Mote", savedTitle)
+	} else {
+		a.qnToastSuccess("Saved to Mote", savedTitle)
+	}
 	if pinAfter && created != nil {
 		a.mu.Lock()
 		pinFn := a.onPinNoteToDesktop

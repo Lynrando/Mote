@@ -86,6 +86,15 @@ func collectFindMatches(b *BlockNode, query string, caseSensitive bool, re *rege
 		plain, _ := cachedHTMLProjection(b.AttrString("html"))
 		findMatchesInString(b.ID, plain, query, caseSensitive, re, false, out)
 		return
+	case "moteImage":
+		findMatchesInString(b.ID, b.AttrString("caption"), query, caseSensitive, re, false, out)
+		return
+	case "moteAttachment":
+		findMatchesInString(b.ID, b.AttrString("filename"), query, caseSensitive, re, false, out)
+		return
+	case "moteWhiteboard", "moteCollection":
+		findMatchesInString(b.ID, b.AttrString("title"), query, caseSensitive, re, false, out)
+		return
 	}
 	for _, ch := range b.Children {
 		collectFindMatches(ch, query, caseSensitive, re, out)
@@ -265,6 +274,18 @@ func (e *BlockEditor) ReplaceCurrentMatch(props contracts.BlockEditorProps) bool
 	idx := clampInt(e.find.Current, 0, len(e.find.matches)-1)
 	e.find.Current = idx
 	m := e.find.matches[idx]
+	if loc, ok := e.doc.FindBlock(m.BlockID); ok && loc.Block != nil && !isFindReplaceableBlock(loc.Block.Type) {
+		if len(e.find.matches) > 1 {
+			nextIdx := (idx + 1) % len(e.find.matches)
+			e.find.Current = nextIdx
+			mNext := e.find.matches[nextIdx]
+			e.doc.ExpandAncestorsOf(mNext.BlockID)
+			e.scrollTargetBlockID = mNext.BlockID
+		}
+		e.notifyToast("info", "Skipped match", blockDisplayName(loc.Block.Type)+" text cannot be replaced here.")
+		e.invalidate()
+		return false
+	}
 	replaced := e.mutateStructural(props, func() bool {
 		e.doc.ExpandAncestorsOf(m.BlockID)
 		return e.replaceRuneRangeInBlock(m.BlockID, m.StartRune, m.EndRune, e.find.replaceWith)
@@ -318,6 +339,15 @@ func (e *BlockEditor) ReplaceAllMatches(props contracts.BlockEditorProps) int {
 				n := e.applyBatchedRuneReplaces(&runes, ms, repRunes)
 				if n > 0 {
 					blk.SetAttr("latex", string(runes))
+					replacedCount += n
+					didAny = true
+				}
+			case "moteImage":
+				runes := []rune(blk.AttrString("caption"))
+				repRunes := []rune(rep)
+				n := e.applyBatchedRuneReplaces(&runes, ms, repRunes)
+				if n > 0 {
+					blk.SetAttr("caption", string(runes))
 					replacedCount += n
 					didAny = true
 				}
@@ -408,6 +438,15 @@ func (e *BlockEditor) applyBatchedRuneReplaces(runes *[]rune, ms []FindMatch, re
 	return count
 }
 
+func isFindReplaceableBlock(blkType string) bool {
+	switch blkType {
+	case "paragraph", "heading", "toggleHeadingSummary", "toggleBlockSummary", "codeBlock", "blockMath", "moteImage":
+		return true
+	default:
+		return false
+	}
+}
+
 func (e *BlockEditor) replaceRuneRangeInBlock(blockID string, startRune, endRune int, replacement string) bool {
 	loc, ok := e.doc.FindBlock(blockID)
 	if !ok {
@@ -422,6 +461,14 @@ func (e *BlockEditor) replaceRuneRangeInBlock(blockID string, startRune, endRune
 		}
 		next := string(runes[:startRune]) + replacement + string(runes[endRune:])
 		blk.SetAttr("latex", next)
+		return true
+	case "moteImage":
+		runes := []rune(blk.AttrString("caption"))
+		if startRune < 0 || endRune > len(runes) || startRune > endRune {
+			return false
+		}
+		next := string(runes[:startRune]) + replacement + string(runes[endRune:])
+		blk.SetAttr("caption", next)
 		return true
 	case "codeBlock":
 		runes := []rune(blk.CodeText())

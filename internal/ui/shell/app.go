@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -276,6 +277,7 @@ type App struct {
 	shortcutsOpen        bool
 
 	// --- Floating Quick Note Window State ---
+	qnToaster            *design.Toaster
 	qnEditor             contracts.BlockEditorHandle
 	qnTitle              string
 	qnPlainText          string
@@ -320,6 +322,7 @@ func NewApp(st *state.AppState) *App {
 		st:                 st,
 		renderer:           renderers.New(),
 		toaster:            design.NewToaster(),
+		qnToaster:          design.NewToaster(),
 		route:              RouteHome,
 		settingsSection:    "appearance",
 		sidebarWidth:       initSB,
@@ -711,6 +714,10 @@ func (a *App) Close() {
 	if a.tplSaveTimer != nil {
 		a.tplSaveTimer.Stop()
 		a.tplSaveTimer = nil
+	}
+	if a.qnToaster != nil {
+		a.qnToaster.DismissWhere(func(design.ToastTone, string) bool { return true })
+		a.qnToaster = nil
 	}
 	a.mu.Unlock()
 	if unsub != nil {
@@ -1829,7 +1836,8 @@ func (a *App) hasBlockingDialog() bool {
 		a.moveDlgOpen ||
 		a.docInfoOpen ||
 		a.shortcutsOpen ||
-		a.wbModalOpen
+		a.wbModalOpen ||
+		a.homeState().batchMoveOpen
 }
 
 func (a *App) closeActiveDialog() bool {
@@ -1848,6 +1856,10 @@ func (a *App) closeActiveDialog() bool {
 	}
 	if a.moveDlgOpen {
 		a.moveDlgOpen = false
+		return true
+	}
+	if hs := a.homeState(); hs.batchMoveOpen {
+		hs.batchMoveOpen = false
 		return true
 	}
 	if a.createFolderOpen {
@@ -2110,7 +2122,7 @@ func (a *App) MainView(c *ui.Context) {
 			// and Note→Note switches remain instant and never unmount scroll state, while coarse route
 			// switches (e.g. Home ↔ Settings ↔ Note) settle softly from Opacity 0.55 with zero blank flash.
 			content.Children(func() {
-				ui.Box(c).Key("route-stage:" + string(a.route)).
+				ui.Box(c).Key("route-stage:" + strconv.Itoa(int(a.route))).
 					Fill().
 					Transition(design.WithMotion(c, design.TransitionRouteFade())).
 					Children(func() {
@@ -3412,8 +3424,8 @@ func (a *App) buildEditorDeps() contracts.BlockEditorDeps {
 		OnOpenCollection: func(dbID string) {
 			a.OpenCollection(dbID)
 		},
-		RenderEmbeddedCollection: func(c *ui.Context, blockID, dbID string) {
-			a.renderEmbeddedCollectionBlock(c, blockID, dbID)
+		RenderEmbeddedCollection: func(c *ui.Context, blockID, dbID string, readOnly, compact bool) {
+			a.renderEmbeddedCollectionBlock(c, blockID, dbID, readOnly, compact)
 		},
 		OnBlockDeleted: func(label string, undo func()) {
 			if strings.TrimSpace(label) == "" {

@@ -851,12 +851,9 @@ func (a *App) batchHideHomeItems(selected []homeGalleryItem) {
 	a.enforceHiddenGuards(snap)
 
 	if failed > 0 {
-		a.ToastError(fmt.Sprintf("Failed to hide %d item(s)", failed), firstErr.Error())
+		a.ToastError(fmt.Sprintf("Failed to hide %s", formatItemCount(failed)), firstErr.Error())
 	}
-	label := fmt.Sprintf("Hidden %d items", total)
-	if total == 1 {
-		label = "Hidden 1 item"
-	}
+	label := fmt.Sprintf("Hidden %s", formatItemCount(total))
 	a.ToastUndo(label, func() {
 		uCtx := context.Background()
 		uFailed := 0
@@ -887,7 +884,7 @@ func (a *App) batchHideHomeItems(selected []homeGalleryItem) {
 		}
 		_ = a.st.Refresh(uCtx)
 		if uFailed > 0 && uErr != nil {
-			a.ToastError(fmt.Sprintf("Failed to unhide %d item(s)", uFailed), uErr.Error())
+			a.ToastError(fmt.Sprintf("Failed to unhide %s", formatItemCount(uFailed)), uErr.Error())
 		}
 	})
 }
@@ -1031,7 +1028,7 @@ func (a *App) renderHiddenTopBar(c *ui.Context, snap state.WorkspaceSnapshot, pr
 						OnClick(func() {
 							a.OpenConfirmDialog(
 								"Empty Hidden Trash?",
-								fmt.Sprintf("Permanently delete %d hidden item(s)? This cannot be undone.", hiddenTrashCount),
+								fmt.Sprintf("Permanently delete %s from Hidden Trash? This cannot be undone.", formatItemCount(hiddenTrashCount)),
 								"Delete permanently",
 								true,
 								func() {
@@ -1496,28 +1493,19 @@ func (a *App) buildHiddenRows(snap state.WorkspaceSnapshot, folderID, query stri
 }
 
 func hiddenKindTint(kind string, dark bool) (bg, fg ui.Color) {
+	colorKey := "slate"
 	switch kind {
 	case "folder":
-		if dark {
-			return design.Alpha(theme.Hex(0x60a5fa), 0.14), theme.Hex(0x93c5fd)
-		}
-		return design.Alpha(theme.Hex(0x2563eb), 0.09), theme.Hex(0x2563eb)
+		colorKey = "blue"
 	case "collection":
-		if dark {
-			return design.Alpha(theme.Hex(0xc084fc), 0.14), theme.Hex(0xd8b4fe)
-		}
-		return design.Alpha(theme.Hex(0x7c3aed), 0.09), theme.Hex(0x7c3aed)
+		colorKey = "purple"
 	case "whiteboard":
-		if dark {
-			return design.Alpha(theme.Hex(0xfbbf24), 0.14), theme.Hex(0xfcd34d)
-		}
-		return design.Alpha(theme.Hex(0xd97706), 0.10), theme.Hex(0xb45309)
-	default: // note
-		if dark {
-			return design.Alpha(theme.Hex(0x94a3b8), 0.14), theme.Hex(0xcbd5e1)
-		}
-		return design.Alpha(theme.Hex(0x475569), 0.08), theme.Hex(0x475569)
+		colorKey = "amber"
 	}
+	theme.WithDark(dark, func() {
+		bg, fg, _ = design.SemanticTagColors(colorKey)
+	})
+	return bg, fg
 }
 
 func (a *App) renderHiddenBrowseView(c *ui.Context, snap state.WorkspaceSnapshot, folderID string) {

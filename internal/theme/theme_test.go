@@ -22,6 +22,7 @@ func resetThemeState() {
 	theme.SetFullscreen(false)
 	theme.SetOpaqueWindow(false)
 	theme.SetNativeHeaderSupported(false)
+	theme.SetSurface(theme.SurfaceGlass)
 	theme.SetUIFontScale("")
 	theme.SetUIFamily("")
 }
@@ -167,21 +168,51 @@ func TestMarkAndOnMark(t *testing.T) {
 	resetThemeState()
 	defer resetThemeState()
 
-	yellow35 := theme.RGBF(0xff, 0xf1, 0x00, 0.35)
-	if got := theme.Mark(yellow35); got != yellow35 {
-		t.Errorf("light Mark changed color: got %v, want %v", got, yellow35)
+	// Non-neon colors pass through Mark unchanged in light mode.
+	blue35 := theme.RGBF(0x72, 0xc2, 0xff, 0.35)
+	if got := theme.Mark(blue35); got != blue35 {
+		t.Errorf("light Mark changed non-neon color: got %v, want %v", got, blue35)
 	}
+	// Harsh neon yellows (#ffff00, #fff100) are softened to warm translucent amber-yellow in light mode.
+	neonFull := theme.Hex(0xffff00)
+	softFull := theme.Mark(neonFull)
+	if softFull == neonFull || softFull.A >= 255 || softFull.B == 0 {
+		t.Errorf("light Mark(#ffff00) = %v, want softened warm translucent amber-yellow", softFull)
+	}
+	if a := float32(softFull.A) / 255.0; a < 0.40 || a > 0.50 {
+		t.Errorf("light Mark(#ffff00) alpha = %.2f, want in [0.40, 0.50]", a)
+	}
+	lightY, _ := theme.BgColor("light-yellow")
+	strongY, _ := theme.BgColor("yellow")
+	if lightY == strongY || strongY.A <= lightY.A || strongY.A > 130 {
+		t.Errorf("light yellow highlights invalid: light=%v strong=%v", lightY, strongY)
+	}
+
 	if got := theme.OnMark(theme.Hex(theme.N900)); got != theme.Hex(theme.N900) {
 		t.Errorf("light OnMark changed color: got %v", got)
 	}
 
 	theme.WithDark(true, func() {
+		yellow35 := theme.RGBF(0xff, 0xf1, 0x00, 0.35)
 		marked := theme.Mark(yellow35)
-		if marked.A != 255 {
-			t.Errorf("dark Mark alpha = %d, want 255 (opaque blended tint)", marked.A)
+		if marked.A == 0 || marked.A == 255 {
+			t.Errorf("dark Mark alpha = %d, want translucent (0 < A < 255)", marked.A)
 		}
-		// Dark text ink must read >= 4.5:1 on every highlight color.
+		if a := float32(marked.A) / 255.0; a < 0.18 || a > 0.35 {
+			t.Errorf("dark Mark alpha = %.2f, want in [0.18, 0.35]", a)
+		}
+
+		// Dark text ink must read >= 4.5:1 on every highlight composited over
+		// default dark page (#1c1c1c), Minimal Dark (#19191b), and Glass Dark (#151923).
 		ink := theme.Text()
+		canvases := []struct {
+			name string
+			bg   ui.Color
+		}{
+			{"BgBody", theme.BgBody()},
+			{"MinimalDark", theme.Hex(0x19191b)},
+			{"GlassDark", theme.Hex(0x151923)},
+		}
 		for _, name := range theme.BgColors {
 			if name == "" {
 				continue
@@ -190,11 +221,23 @@ func TestMarkAndOnMark(t *testing.T) {
 			if !ok {
 				t.Fatalf("BgColor(%q) returned !ok", name)
 			}
-			if hl.A != 255 {
-				t.Errorf("dark BgColor(%q) alpha = %d, want 255", name, hl.A)
+			if hl.A == 0 || hl.A == 255 {
+				t.Errorf("dark BgColor(%q) alpha = %d, want translucent (0 < A < 255)", name, hl.A)
 			}
-			if cr := theme.Contrast(ink, hl); cr < 4.5 {
-				t.Errorf("dark ink contrast on highlight %q is %.2f < 4.5 (ink=%v, hl=%v)", name, cr, ink, hl)
+			for _, cv := range canvases {
+				comp := hl.Over(cv.bg)
+				if cr := theme.Contrast(ink, comp); cr < 4.5 {
+					t.Errorf("dark ink contrast on highlight %q over %s is %.2f < 4.5 (ink=%v, hl=%v, comp=%v)",
+						name, cv.name, cr, ink, hl, comp)
+				}
+			}
+		}
+		// Distinct light-* vs strong variants for every hue in both schemes.
+		for _, h := range theme.Hues {
+			lo, _ := theme.BgColor("light-" + h)
+			hi, _ := theme.BgColor(h)
+			if lo == hi {
+				t.Errorf("dark light-%s and %s highlights collided: %v", h, h, lo)
 			}
 		}
 
@@ -203,6 +246,80 @@ func TestMarkAndOnMark(t *testing.T) {
 		lifted := theme.OnMark(dimRed)
 		if cr := theme.Contrast(lifted, theme.BgBody()); cr < 4.5 {
 			t.Errorf("dark OnMark contrast %.2f < 4.5", cr)
+		}
+	})
+}
+
+func TestGlassDarkAndMinimalSurfaceTokens(t *testing.T) {
+	resetThemeState()
+	defer resetThemeState()
+
+	// Light mode: Glass uses Apple blue #007aff; Minimal uses crisp neutral #18181b.
+	theme.SetSurface(theme.SurfaceGlass)
+	if got := theme.Caret(); got != theme.Hex(0x007aff) {
+		t.Errorf("Glass light Caret() = %v, want #007aff", got)
+	}
+	if sel := theme.Selection(); sel.R != 0x00 || sel.G != 0x7a || sel.B != 0xff || sel.A == 0 || sel.A == 255 {
+		t.Errorf("Glass light Selection() = %v, want translucent #007aff", sel)
+	}
+	if bh := theme.BlockHover(); bh.R != 0x00 || bh.G != 0x7a || bh.B != 0xff || bh.A == 0 || bh.A == 255 {
+		t.Errorf("Glass light BlockHover() = %v, want translucent #007aff", bh)
+	}
+	theme.SetSurface(theme.SurfaceMinimal)
+	if got := theme.Caret(); got != theme.Hex(0x18181b) {
+		t.Errorf("Minimal light Caret() = %v, want #18181b", got)
+	}
+	if qb := theme.QuoteBar(); qb.A > 130 {
+		t.Errorf("QuoteBar alpha = %d, expected softened ~45%% (<=130)", qb.A)
+	}
+
+	// Dark mode: switching Glass <-> Minimal immediately toggles cool slate vs neutral charcoal.
+	theme.WithDark(true, func() {
+		theme.SetSurface(theme.SurfaceGlass)
+		glassCodeBg := theme.CodeBg()
+		glassGutter := theme.CodeGutter()
+		glassBorder := theme.CodeBorder()
+		glassGutterLine := theme.CodeGutterLine()
+		glassTableHdr := theme.TableHeader()
+		glassTableLine := theme.TableLine()
+
+		if glassCodeBg.B <= glassCodeBg.R || glassGutter.B <= glassGutter.R || glassTableHdr.B <= glassTableHdr.R {
+			t.Errorf("Glass Dark code/table fills should be cool slate (B > R): code=%v gutter=%v table=%v",
+				glassCodeBg, glassGutter, glassTableHdr)
+		}
+		if glassBorder.A == 255 || glassGutterLine.A == 255 || glassTableLine.A == 255 {
+			t.Errorf("Glass Dark hairline borders should be translucent cool slate: border=%v gutterLine=%v tableLine=%v",
+				glassBorder, glassGutterLine, glassTableLine)
+		}
+		if got := theme.Caret(); got != theme.Hex(0x409cff) {
+			t.Errorf("Glass dark Caret() = %v, want #409cff", got)
+		}
+		for _, h := range theme.Hues {
+			bg, ok := theme.CalloutBg("light-" + h)
+			if !ok || bg.A == 0 || bg.A == 255 {
+				t.Errorf("Glass dark CalloutBg(light-%s) = (%v, %v), want translucent tint", h, bg, ok)
+			}
+			bd, ok := theme.CalloutBorder("light-" + h)
+			if !ok || bd.A == 0 || bd.A == 255 {
+				t.Errorf("Glass dark CalloutBorder(light-%s) = (%v, %v), want translucent border", h, bd, ok)
+			}
+			comp := bg.Over(theme.Hex(0x151923))
+			if cr := theme.Contrast(theme.Text(), comp); cr < 4.5 {
+				t.Errorf("Glass dark text contrast on CalloutBg(light-%s) = %.2f < 4.5", h, cr)
+			}
+		}
+
+		// Flip to Minimal Dark: no stale cache, neutral charcoal restored.
+		theme.SetSurface(theme.SurfaceMinimal)
+		minCodeBg := theme.CodeBg()
+		if minCodeBg == glassCodeBg {
+			t.Errorf("Minimal dark CodeBg (%v) must differ from Glass dark CodeBg (%v)", minCodeBg, glassCodeBg)
+		}
+		if absDiff(minCodeBg.R, minCodeBg.B) > 1 {
+			t.Errorf("Minimal dark CodeBg (%v) should be neutral charcoal", minCodeBg)
+		}
+		if got := theme.Caret(); got != theme.Hex(0xf1f1f3) {
+			t.Errorf("Minimal dark Caret() = %v, want #f1f1f3", got)
 		}
 	})
 }

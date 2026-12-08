@@ -63,11 +63,20 @@ func (r *Renderer) RenderBlockMath(c *ui.Context, latex string, maxWidth float32
 		}
 
 		if trimmed == "" {
+			texFont := mathFontFor(design.TextCompact, MathStyleRoman, false)
 			frame.Children(func() {
-				ui.Text(c, "Add a TeX equation").
-					Font(theme.UIFamily()).
-					FontSize(13).
-					TextColor(muted)
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "TeX").
+						SingleLine().
+						Font(texFont.Family).
+						FontSize(texFont.Size).
+						TextColor(muted)
+					ui.Text(c, "Add a TeX equation").
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(design.TextCompact).
+						TextColor(muted)
+				})
 			})
 			return
 		}

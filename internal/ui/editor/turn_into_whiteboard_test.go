@@ -122,11 +122,14 @@ func TestBlockHandleIconsNoDoubleChevronOrAISparkles(t *testing.T) {
 	if got := blockKindIcon(NewToggleHeadingBlock(2, "章节", true)); got == "chevron-right" {
 		t.Fatalf("toggleHeading handle icon must not conflict with toggle chevron: got %q", got)
 	}
-	if got := blockKindIcon(NewToggleBlock("详情", true)); got == "chevron-right" {
-		t.Fatalf("toggleBlock handle icon must not conflict with toggle chevron: got %q", got)
+	if got := blockKindIcon(NewToggleBlock("详情", true)); got != "chevron-right" {
+		t.Fatalf("toggleBlock canonical icon = %q, want chevron-right", got)
 	}
-	if got := blockKindIcon(NewCodeBlock("mermaid", "graph TD\nA-->B")); got == "sparkles" {
-		t.Fatalf("mermaid handle icon must not use misleading AI sparkles icon")
+	if got := blockKindIcon(NewHTMLBlock("<div>hi</div>")); got != "code" {
+		t.Fatalf("htmlBlock canonical icon = %q, want code", got)
+	}
+	if got := blockKindIcon(NewCodeBlock("mermaid", "graph TD\nA-->B")); got != "list-tree" || got == "sparkles" {
+		t.Fatalf("mermaid canonical icon = %q, want list-tree (never sparkles)", got)
 	}
 }
 

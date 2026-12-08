@@ -1252,7 +1252,7 @@ func (a *App) renderOnboardingSyncDirCard(
 						Gap(6).
 						AlignItems(ui.Center).
 						Children(func() {
-							design.Icon(c, "check", 13, theme.Hex(0x16a34a))
+							design.Icon(c, "check", 13, design.ColorSuccess())
 							ui.Text(c, "Encrypted sync folder unlocked — ready to sync.").
 								Font(theme.UIFamily()).
 								FontSize(design.TextXS).
@@ -1268,7 +1268,7 @@ func (a *App) renderOnboardingSyncDirCard(
 						Gap(6).
 						AlignItems(ui.Center).
 						Children(func() {
-							design.Icon(c, "lock", 12, theme.Hex(0x16a34a))
+							design.Icon(c, "lock", 12, design.ColorSuccess())
 							ui.Text(c, "Encrypted sync enabled.").
 								Font(theme.UIFamily()).
 								FontSize(design.TextXS).
@@ -1944,11 +1944,11 @@ func (a *App) renderOnboardingStep2(
 								ui.Row(c).
 									Size(18, 18).
 									Radius(design.RadiusPill).
-									Background(theme.Hex(0x16a34a)).
+									Background(design.ColorSuccess()).
 									Center().
 									Shrink(0).
 									Children(func() {
-										design.Icon(c, "check", 11, theme.Hex(design.N0))
+										design.Icon(c, "check", 11, design.Pick(design.N0, 0x052e16))
 									})
 								ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
 									ui.Text(c, summary).

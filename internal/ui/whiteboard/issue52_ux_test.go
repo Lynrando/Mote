@@ -16,6 +16,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/ui/contracts"
 	"github.com/Lynrando/Mote/internal/service/noteops"
@@ -145,22 +146,31 @@ func TestIssue52SelectionMiniBarVisualControlsZoomPillAndShortcutsModal(t *testi
 	texts := tt.Texts()
 	hasCmdC, hasCmdV, hasCmdA := false, false, false
 	bareVCount, bareACount := 0, 0
-	for _, txt := range texts {
+	for i, txt := range texts {
+		prevIsCmd := i > 0 && texts[i-1] == "⌘"
 		switch txt {
-		case "⌘C":
-			hasCmdC = true
-		case "⌘V":
-			hasCmdV = true
-		case "⌘A":
-			hasCmdA = true
+		case "C":
+			if prevIsCmd {
+				hasCmdC = true
+			}
 		case "V":
-			bareVCount++
+			if prevIsCmd {
+				hasCmdV = true
+			} else {
+				bareVCount++
+			}
 		case "A":
-			bareACount++
+			if prevIsCmd {
+				hasCmdA = true
+			} else {
+				bareACount++
+			}
+		case "⌘C", "⌘V", "⌘A":
+			t.Fatalf("expected split keycaps instead of joined %q; texts=%v", txt, texts)
 		}
 	}
 	if !hasCmdC || !hasCmdV || !hasCmdA {
-		t.Fatalf("expected explicit ⌘C / ⌘V / ⌘A chips in shortcuts modal; texts=%v", texts)
+		t.Fatalf("expected split ⌘ C / ⌘ V / ⌘ A keycap pairs in shortcuts modal; texts=%v", texts)
 	}
 	// Only 1 bare V (Select) and 1 bare A (Connector) should appear in Tools section.
 	if bareVCount != 1 || bareACount != 1 {
@@ -410,10 +420,15 @@ func TestIssue52NotePickerAutoFocusKeyboardNavScrollAndSingleClick(t *testing.T)
 	if !cv.PickerOpen() {
 		t.Fatal("expected picker open")
 	}
+	attachCount := 0
 	for _, txt := range tt.Texts() {
 		if txt == "Attach" {
-			t.Fatalf("expected duplicate per-row 'Attach' buttons to be removed; texts=%v", tt.Texts())
+			attachCount++
 		}
+	}
+	// Exactly one "Attach" label is allowed: the footer `↵ Attach` Kbd hint (never per-row buttons).
+	if attachCount > 1 {
+		t.Fatalf("expected duplicate per-row 'Attach' buttons to be removed (got %d); texts=%v", attachCount, tt.Texts())
 	}
 
 	// Typing immediately filters without clicking the search input!
@@ -817,5 +832,91 @@ func TestIssue52RetinaVisualVerify(t *testing.T) {
 			saveShot(t, "d_picker_"+mode, tt)
 			cv.picker.open = false
 		})
+	}
+}
+
+func TestStage2BWhiteboardPaletteTokensSingleNoteCardDeleteAndFlushErr(t *testing.T) {
+	// 1. PaletteFor uses design.ColorBrandAccent() and ColorBrandAccentForeground() across surfaces & schemes.
+	prevSurface := theme.Surface()
+	defer theme.SetSurface(prevSurface)
+	for _, surf := range []theme.SurfacePreset{theme.SurfaceGlass, theme.SurfaceMinimal} {
+		theme.SetSurface(surf)
+		for _, dark := range []bool{false, true} {
+			pal := PaletteFor(dark)
+			theme.WithDark(dark, func() {
+				if pal.Primary != design.ColorBrandAccent() {
+					t.Errorf("surface=%s dark=%v: pal.Primary=%+v want %+v", surf, dark, pal.Primary, design.ColorBrandAccent())
+				}
+				if pal.PrimaryFg != design.ColorBrandAccentForeground() {
+					t.Errorf("surface=%s dark=%v: pal.PrimaryFg=%+v want %+v", surf, dark, pal.PrimaryFg, design.ColorBrandAccentForeground())
+				}
+				if pal.Primary == pal.PrimaryFg {
+					t.Errorf("surface=%s dark=%v: Primary and PrimaryFg must contrast, both=%+v", surf, dark, pal.Primary)
+				}
+			})
+		}
+	}
+
+	// 2. NoteCard right-click context menu shows ONLY "Remove from canvas" (no duplicate "Delete").
+	cv := New(contracts.WhiteboardDeps{
+		OpenNote: func(string) {},
+	})
+	cv.LoadScene("wb-ctx-dedup", Scene{
+		Version:  1,
+		Viewport: Viewport{X: 0, Y: 0, Zoom: 1},
+		Elements: []Element{
+			{ID: "nc_1", Type: ElementNoteCard, NoteID: "note-1", Title: "Design Note", X: 100, Y: 100, Width: 260, Height: 140, DisplayMode: NoteCardCompact, Opacity: 1},
+		},
+	})
+	cv.selected = map[string]bool{"nc_1": true}
+	cv.openContextMenu(Point{X: 160, Y: 140}, "nc_1")
+
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		theme.WithDark(false, func() {
+			cv.Render(c, contracts.WhiteboardProps{WhiteboardID: "wb-ctx-dedup"})
+		})
+	}, 1024, 680, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+
+	removeCount := 0
+	for _, txt := range tt.Texts() {
+		if txt == "Remove from canvas" {
+			removeCount++
+		}
+		if txt == "Delete" {
+			t.Fatalf("expected NoteCard context menu to omit duplicate 'Delete' row; texts=%v", tt.Texts())
+		}
+	}
+	// Each design.MenuItem contributes 2 strings (a11y Label + ui.Text child), plus 1 from Selection MiniBar = 3.
+	if removeCount != 3 {
+		t.Fatalf("expected single 'Remove from canvas' in context menu (2) + mini-bar button (1) = 3, got %d; texts=%v", removeCount, tt.Texts())
+	}
+
+	// 3. Switching away from a dirty whiteboard whose FlushSave fails preserves SaveError and reports error once.
+	var errTitles []string
+	cvSwitch := New(contracts.WhiteboardDeps{
+		LoadWhiteboard: func(id string) (*model.Whiteboard, error) {
+			return &model.Whiteboard{ID: id, Title: id, SceneJSON: []byte(`{"version":1}`)}, nil
+		},
+		SaveWhiteboard: func(id string, _ contracts.WhiteboardSavePayload) (*model.Whiteboard, error) {
+			return nil, errors.New("disk full")
+		},
+	})
+	cvSwitch.onError = func(title, _ string) {
+		errTitles = append(errTitles, title)
+	}
+	cvSwitch.ensureWhiteboardLoaded("wb-a")
+	cvSwitch.mu.Lock()
+	cvSwitch.dirty = true
+	cvSwitch.mu.Unlock()
+
+	cvSwitch.ensureWhiteboardLoaded("wb-b")
+	if !strings.Contains(cvSwitch.SaveError(), "disk full") {
+		t.Fatalf("expected failed FlushSave on switch to retain 'disk full' in SaveError, got %q", cvSwitch.SaveError())
+	}
+	if len(errTitles) != 1 {
+		t.Fatalf("expected exactly 1 error report for failed FlushSave on switch, got %d (%v)", len(errTitles), errTitles)
 	}
 }

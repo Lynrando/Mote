@@ -359,25 +359,31 @@ func computeUnderWhite(fill ui.Color, minContrast float32) ui.Color {
 }
 
 // Mark returns the text highlight to draw for light-look marker highlight c:
-// unchanged in light mode; in dark mode a deep opaque tint blended into the
-// dark page (#1c1c1c) so dark-page ink reads >= 4.5:1 on it.
+//   - In light mode, harsh neon yellows (e.g. #ffff00, #fff100) are softened to a
+//     warm editorial amber-yellow (#fcd34d) at <= 0.48 alpha; other colors are unchanged.
+//   - In dark mode, returns a translucent muted jewel tint (0.19..0.34 alpha) so
+//     highlights blend naturally over Glass Dark (#151923), Minimal Dark (#19191b),
+//     callouts, and table headers without obscuring text selection underneath.
 func Mark(c ui.Color) ui.Color {
-	if !Dark() {
+	if c.A == 0 {
 		return c
 	}
-	pc := darkPageColor
 	a := float32(c.A) / 255.0
-	k := 0.15 + 0.2*a
-	m := func(v, p uint8) uint8 {
-		fv, fp := float32(v)/255.0, float32(p)/255.0
-		return floatToByte(fp + (fv-fp)*k)
+	if !Dark() {
+		if c.R >= 245 && c.G >= 225 && c.B <= 45 {
+			softA := a
+			if softA > 0.48 {
+				softA = 0.42 + 0.06*clamp01((softA-0.48)/0.52)
+			}
+			return RGBF(0xfc, 0xd3, 0x4d, softA)
+		}
+		return c
 	}
-	return ui.Color{
-		R: m(c.R, pc.R),
-		G: m(c.G, pc.G),
-		B: m(c.B, pc.B),
-		A: 255,
-	}
+	lab := Oklab(float32(c.R)/255.0, float32(c.G)/255.0, float32(c.B)/255.0)
+	ll := clampRange(lab[0], 0.52, 0.70)
+	oa, ob := lab[1]*0.82, lab[2]*0.82
+	outA := clampRange(0.19+0.15*a, 0.19, 0.34)
+	return Srgb(ll, oa, ob, outA)
 }
 
 // OnMark adapts text drawn over a highlight: unchanged in light mode, lifted

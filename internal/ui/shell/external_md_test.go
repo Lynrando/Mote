@@ -201,8 +201,8 @@ func TestExternalMDOpenEditDiskRoundTripZeroDBWritesAndSaveToMoteWithImage(t *te
 	if sess.IsDirty() {
 		t.Fatal("expected sess.IsDirty() == false immediately after ⌘S")
 	}
-	if !tt.HasText("Saved to disk") {
-		t.Fatalf("expected 'Saved to disk' pill toast after ⌘S, texts=%v", tt.Texts())
+	if !tt.HasText("Saved") {
+		t.Fatalf("expected unified 'Saved' toast after ⌘S, texts=%v", tt.Texts())
 	}
 
 	diskAfterBytes, err := os.ReadFile(mdPath)
@@ -357,8 +357,8 @@ func TestExternalMDSaveToMoteIntoChosenFolderViaChevronPopover(t *testing.T) {
 	}
 	tt.Frame()
 
-	if !tt.HasText("Home (Root)") || !tt.HasText("Research") {
-		t.Fatalf("expected folder picker popover with Home (Root) and Research, texts=%v", tt.Texts())
+	if !tt.HasText("Workspace (Root)") || !tt.HasText("Research") {
+		t.Fatalf("expected folder picker popover with Workspace (Root) and Research, texts=%v", tt.Texts())
 	}
 
 	// Click the "Research" folder item -> immediately imports into that folder!
@@ -872,13 +872,13 @@ func TestExternalMDCompactPathHeaderPopoverAndDimmedCleanSave(t *testing.T) {
 		t.Fatalf("topbar must not display long full parent directory path %q at rest, texts=%v", abbreviateHomeDir(nestedDir), tt.Texts())
 	}
 
-	// 2. Clean Save button is disabled/dimmed and ⌘S is a calm no-op (no misleading "Saved to disk" flash).
+	// 2. Clean Save button is disabled/dimmed and ⌘S is a calm no-op (no misleading "Saved" toast flash).
 	_ = tt.Click("Save")
 	tt.Frame()
 	tt.Key(ui.Cmd, ui.KeyS)
 	tt.Frame()
-	if tt.HasText("Saved to disk") {
-		t.Fatalf("clean Save click / ⌘S must not flash misleading 'Saved to disk' toast, texts=%v", tt.Texts())
+	if sess.toaster.Count() != 0 {
+		t.Fatalf("clean Save click / ⌘S must not flash misleading 'Saved' toast, count=%d texts=%v", sess.toaster.Count(), tt.Texts())
 	}
 
 	// 3. Clicking compact parent folder pill opens full-path popover with Reveal in Finder & Copy path.
@@ -934,12 +934,12 @@ func TestExternalMDCompactPathHeaderPopoverAndDimmedCleanSave(t *testing.T) {
 		t.Fatalf("open folder picker popover: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Home (Root)") {
+	if !tt.HasText("Workspace (Root)") {
 		t.Fatalf("expected destination folder popover open, texts=%v", tt.Texts())
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if tt.HasText("Home (Root)") || closedCount != 0 {
+	if tt.HasText("Workspace (Root)") || closedCount != 0 {
 		t.Fatalf("Esc must dismiss folder picker popover without closing window: closed=%d texts=%v", closedCount, tt.Texts())
 	}
 }

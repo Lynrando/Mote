@@ -1335,7 +1335,7 @@ func TestIssue38HeaderIsolationEmbeddedCollectionInputAndDeletionChains(t *testi
 		filterVal := "todo"
 		ed := New(contracts.BlockEditorDeps{
 			Renderer: renderers.New(),
-			RenderEmbeddedCollection: func(c *ui.Context, blockID, dbID string) {
+			RenderEmbeddedCollection: func(c *ui.Context, blockID, dbID string, _, _ bool) {
 				ui.Column(c).Key("emb-col-" + blockID).Padding(12).Gap(8).Children(func() {
 					ui.Text(c, "Embedded Collection Header").FontSize(13)
 					ui.TextInputBase(c.Key("emb-col-filter-"+blockID), &filterVal).

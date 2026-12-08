@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/desktop"
 	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/theme"
@@ -36,6 +37,15 @@ func TestNativeWindowOptionsZeroWebView(t *testing.T) {
 	}
 	if mainOpts.TrafficLightPosition == nil || mainOpts.TrafficLightPosition.X != 26 || mainOpts.TrafficLightPosition.Y != 31 {
 		t.Errorf("TrafficLightPosition = %+v, want {X:26 Y:31}", mainOpts.TrafficLightPosition)
+	}
+	if got := desktop.MainWindowTrafficLightPosition(theme.SurfaceGlass); got != (mygo.Point{X: 26, Y: 31}) {
+		t.Errorf("MainWindowTrafficLightPosition(Glass) = %+v, want {X:26 Y:31}", got)
+	}
+	if got := desktop.MainWindowTrafficLightPosition(theme.SurfaceMinimal); got != (mygo.Point{X: 16, Y: 21}) {
+		t.Errorf("MainWindowTrafficLightPosition(Minimal) = %+v, want {X:16 Y:21}", got)
+	}
+	if got := desktop.MainWindowTrafficLightPosition("unknown"); got != (mygo.Point{X: 26, Y: 31}) {
+		t.Errorf("MainWindowTrafficLightPosition(unknown) = %+v, want default Glass {X:26 Y:31}", got)
 	}
 	if mainOpts.Vibrancy != mygo.VibrancySidebar {
 		t.Errorf("Vibrancy = %q, want %q", mainOpts.Vibrancy, mygo.VibrancySidebar)
@@ -130,9 +140,16 @@ func TestDefaultNativeViewsRenderWithoutPanic(t *testing.T) {
 	app := state.New(state.Deps{DataDir: t.TempDir()})
 	defer app.Close()
 
+	var appliedScrollbar ui.ScrollbarStyle
 	ttMain := ui.NewTester(func(c *ui.Context) {
 		desktop.RenderDefaultMainView(c, app)
+		if th := c.Theme(); th != nil {
+			appliedScrollbar = th.ScrollbarStyle
+		}
 	}, 1240, 820)
+	if appliedScrollbar.TrackWidth != design.ScrollBarW || appliedScrollbar.ThumbWidth != design.ScrollThumb {
+		t.Errorf("RenderDefaultMainView did not apply theme scrollbar style: got %+v", appliedScrollbar)
+	}
 	ttMain.SetDark(true)
 	_ = app.UpdatePrefs(func(p *state.UIPrefs) {
 		p.OpaqueWindow = true

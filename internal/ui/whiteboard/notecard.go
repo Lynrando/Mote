@@ -522,7 +522,10 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 
 		design.ApplyShadows(card, design.ShadowFrame())
 		if isSelected {
-			card.Border(1.5, theme.Primary())
+			accent := design.ColorBrandAccent()
+			card.Border(1, accent)
+			ring := [1]design.ShadowSpec{design.ShadowRing(accent, 0.75)}
+			design.ApplyShadows(card, ring[:])
 		} else {
 			card.Border(1, design.ColorBorder())
 		}
@@ -548,7 +551,7 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 				header.Children(func() {
 					iconCol := design.ColorMutedForeground()
 					if isSelected {
-						iconCol = theme.Primary()
+						iconCol = design.ColorBrandAccent()
 					}
 					iconDrag := ui.Row(c).Key("nc-drag-icon-" + elID).
 						FillHeight().

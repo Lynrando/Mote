@@ -21,6 +21,7 @@ type Badge struct {
 	text         string
 	bg           ui.Color
 	fg           ui.Color
+	secondary    bool
 	outline      bool
 	closable     bool
 	hoverPreview bool
@@ -29,13 +30,24 @@ type Badge struct {
 	onClose      func()
 }
 
-// NewBadge creates a secondary neutral badge.
+// raisedSubtlePillColors returns the lifted translucent fill and crisp hairline border used by
+// secondary Badges and Kbd keycaps inside dark raised surfaces (#262626 popovers/dialogs/drawers).
+func raisedSubtlePillColors() (bg, border ui.Color, borderW float32) {
+	return theme.RGBF(255, 255, 255, 0.10), theme.RGBF(255, 255, 255, 0.14), 0.75
+}
+
+// NewBadge creates a secondary neutral badge (IsRaised-aware in dark mode).
 func NewBadge(text string) *Badge {
+	bg := ColorSecondary()
+	if theme.Dark() && IsRaised() {
+		bg, _, _ = raisedSubtlePillColors()
+	}
 	return &Badge{
-		text:     text,
-		bg:       ColorSecondary(),
-		fg:       ColorSecondaryForeground(),
-		maxWidth: 180,
+		text:      text,
+		bg:        bg,
+		fg:        ColorSecondaryForeground(),
+		secondary: true,
+		maxWidth:  180,
 	}
 }
 
@@ -110,9 +122,13 @@ func (b *Badge) Render(c *ui.Context) ui.Element {
 	if b.closable {
 		pr = BadgeClosePadRight
 	}
+	bg := b.bg
+	borderW := float32(1)
 	borderCol := ui.Transparent
 	if b.outline {
 		borderCol = ColorBorder()
+	} else if b.secondary && theme.Dark() && IsRaised() {
+		bg, borderCol, borderW = raisedSubtlePillColors()
 	}
 
 	var el ui.Element
@@ -131,8 +147,8 @@ func (b *Badge) Render(c *ui.Context) ui.Element {
 	el.Height(g.BadgeH).
 		Padding(0, pr, 0, pl).
 		Radius(g.BadgeR).
-		Background(b.bg).
-		Border(1, borderCol).
+		Background(bg).
+		Border(borderW, borderCol).
 		AlignItems(ui.Center).
 		Justify(ui.Start).
 		Gap(4).
@@ -195,14 +211,24 @@ func (b *Badge) Render(c *ui.Context) ui.Element {
 }
 
 // Kbd renders a single key cap (20pt tall, min-w 20, px 4, radius 8, muted bg, muted-foreground text).
+// Inside dark raised surfaces (⌘K, ⌘/, popovers, dialogs, drawers), it steps up to a translucent
+// white 10% fill with a 0.75pt white 14% hairline border so keycaps stay clearly legible over #262626.
 func Kbd(c *ui.Context, key string) ui.Element {
 	g := GeoOf()
-	return ui.Row(c).
+	bg := ColorMuted()
+	el := ui.Row(c).
 		Height(20).
 		MinWidth(20).
 		Padding(0, 4).
-		Radius(g.MenuRowR).
-		Background(ColorMuted()).
+		Radius(g.MenuRowR)
+	if theme.Dark() && IsRaised() {
+		var border ui.Color
+		var borderW float32
+		bg, border, borderW = raisedSubtlePillColors()
+		el.Border(borderW, border)
+	}
+	return el.
+		Background(bg).
 		Center().
 		Shrink(0).
 		Children(func() {

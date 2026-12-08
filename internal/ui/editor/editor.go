@@ -37,6 +37,13 @@ type pendingImagePick struct {
 	err      error
 }
 
+type pendingAttachmentPick struct {
+	blockID  string
+	uploaded *contracts.UploadedBlob
+	filename string
+	err      error
+}
+
 type collectionPickerState struct {
 	open             bool
 	blockID          string
@@ -208,6 +215,8 @@ type BlockEditor struct {
 	// Image loading / caption focus & Lightbox state
 	imageLoadStarted       map[string]time.Time
 	focusedCaptionBlockID  string
+	captionOrigBlockID     string
+	captionOrigText        string
 	lightboxImageSHA       string
 	lightboxImageCaption   string
 	lightboxHTMLKey        string
@@ -247,12 +256,14 @@ type BlockEditor struct {
 	// Optional host callbacks wired via setters
 	onBackspaceAtDocStart func()
 	onPickImageFile       func(onPicked func(uploaded *contracts.UploadedBlob, err error))
+	onPickAttachmentFile  func(onPicked func(uploaded *contracts.UploadedBlob, filename string, err error))
 	onOpenAttachment      func(sha256, filename, mimeType string, action AttachmentAction) error
 	onToast               func(kind, title, detail string)
 	onCheckBlobFailed     func(sha256 string) bool
 
-	pendingImageMu    sync.Mutex
-	pendingImagePicks []pendingImagePick
+	pendingImageMu         sync.Mutex
+	pendingImagePicks      []pendingImagePick
+	pendingAttachmentPicks []pendingAttachmentPick
 
 	// First-frame richtext measurement estimation & post-paint settle trigger
 	curPaperInnerW              float32
@@ -414,6 +425,12 @@ func (e *BlockEditor) SetOnPickImageFile(fn func(onPicked func(uploaded *contrac
 	e.onPickImageFile = fn
 }
 
+// SetOnPickAttachmentFile registers an optional host callback that lets the user choose any file
+// attachment (e.g. via native file dialog) and returns the uploaded blob and filename via onPicked.
+func (e *BlockEditor) SetOnPickAttachmentFile(fn func(onPicked func(uploaded *contracts.UploadedBlob, filename string, err error))) {
+	e.onPickAttachmentFile = fn
+}
+
 // SetOnOpenAttachment registers an optional host callback invoked when clicking an attachment
 // card or its Open/Reveal actions.
 func (e *BlockEditor) SetOnOpenAttachment(fn func(sha256, filename, mimeType string, action AttachmentAction) error) {
@@ -543,6 +560,8 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.localComments = nil
 	clear(e.imageLoadStarted)
 	e.focusedCaptionBlockID = ""
+	e.captionOrigBlockID = ""
+	e.captionOrigText = ""
 	e.lightboxImageSHA = ""
 	e.lightboxHTMLKey = ""
 	e.lightboxHTMLTitle = ""
@@ -553,6 +572,7 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.overlayInteractedPending = false
 	e.pendingImageMu.Lock()
 	e.pendingImagePicks = nil
+	e.pendingAttachmentPicks = nil
 	e.pendingImageMu.Unlock()
 	e.activeHeadingBlockID = ""
 	e.scrollTargetBlockID = ""
@@ -883,7 +903,7 @@ func (e *BlockEditor) focusTrailingEditableBlock(props contracts.BlockEditorProp
 		return
 	}
 	last := e.doc.Blocks[len(e.doc.Blocks)-1]
-	if last != nil && isInlineBearingBlock(last.Type) {
+	if last != nil && isRichTextBlock(last.Type) {
 		if st, ok := e.richStates[last.ID]; ok {
 			end := st.doc.Text().Len()
 			st.doc.SetSelection(end, end)
@@ -993,6 +1013,41 @@ func (e *BlockEditor) reconcileRichStatesAfterHistory(prevDoc, nextDoc *Document
 	}
 }
 
+func (e *BlockEditor) clearStaleMenuAndDragIDs() {
+	e.closeInlineMenus()
+	e.closeTableMenu()
+	e.blockMenuID = ""
+	e.blockMenuSubTurn = false
+	e.calloutMenuID = ""
+	e.codeLangMenuID = ""
+	e.codeLangQuery = ""
+	e.codeLangSelectedIdx = 0
+	e.codeLangLastHovered = 0
+	e.codeLangScrollToSel = false
+	e.mathEditBlockID = ""
+	e.mathEditOrigLatex = ""
+	e.mathEditHadLiveMut = false
+	e.mathEditFocusInput = false
+	e.inlineMathEditBlockID = ""
+	e.inlineMathEditKey = ""
+	e.inlineMathEditIndex = -1
+	e.inlineMathOrigLatex = ""
+	e.inlineMathHadLiveMut = false
+	e.inlineMathEditFocus = false
+	e.toolbarDropdown = tbDropNone
+	e.collectionPicker = collectionPickerState{}
+	e.draggingBlockID = ""
+	e.pressedHandleBlockID = ""
+	e.lastDropTargetID = ""
+	e.lastDropSide = dropNone
+	e.tableResize = tableColResizeState{}
+	e.tableDrag = tableAxisDragState{}
+	e.colDrag = columnDragState{}
+	e.focusedCaptionBlockID = ""
+	e.captionOrigBlockID = ""
+	e.captionOrigText = ""
+}
+
 func (e *BlockEditor) applyHistoryEntry(prevDoc *DocumentAST, entry historyEntry) {
 	e.doc = entry.Doc
 	e.docVersion++
@@ -1000,9 +1055,7 @@ func (e *BlockEditor) applyHistoryEntry(prevDoc *DocumentAST, entry historyEntry
 	e.commentAnchorVersion++
 	e.selAnchorCache = selectionAnchorCache{}
 	e.reconcileRichStatesAfterHistory(prevDoc, e.doc)
-	e.closeInlineMenus()
-	e.closeTableMenu()
-	e.tableResize = tableColResizeState{}
+	e.clearStaleMenuAndDragIDs()
 	e.selectedBlockID = ""
 	e.requestSelectFocusID = ""
 	e.lastSelectedFocusedID = ""
@@ -1126,6 +1179,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 		e.lastRawJSON = nil
 		e.dirtySinceEncode = false
 		e.selAnchorCache = selectionAnchorCache{}
+		e.clearStaleMenuAndDragIDs()
 		e.resetAllRichStates()
 		if e.find.open {
 			e.recomputeFindMatches()
@@ -1173,6 +1227,10 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	e.overlayInteractedThisFrame = e.overlayInteractedPending
 	e.overlayInteractedPending = false
 	e.drainPendingImagePicks(props)
+	e.drainPendingAttachmentPicks(props)
+	if props.DisableComments && e.commentPop.mode == commentPopCompose {
+		e.closeCommentPopover()
+	}
 	clear(e.commentSpanRects)
 	clear(e.commentBlockRects)
 	e.hoverCommentSpanThisFrame = ""
@@ -1230,7 +1288,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	if root.Shortcut(ui.Cmd|ui.Alt, ui.KeyF) {
 		e.OpenFindReplace(true)
 	}
-	if !props.ReadOnly {
+	if !props.ReadOnly && !props.DisableComments {
 		if root.Shortcut(ui.Cmd|ui.Shift, ui.KeyM) {
 			e.OpenSelectionOrBlockComment(props)
 		}
@@ -2180,6 +2238,16 @@ func (e *BlockEditor) dismissOverlays() bool {
 		restoreSelection()
 		return true
 	}
+	if e.tableResize.active {
+		e.tableResize = tableColResizeState{}
+		e.invalidate()
+		return true
+	}
+	if e.colDrag.active {
+		e.colDrag = columnDragState{}
+		e.invalidate()
+		return true
+	}
 	if e.tableDrag.pressed {
 		e.tableDrag = tableAxisDragState{}
 		e.invalidate()
@@ -2306,36 +2374,85 @@ func (e *BlockEditor) handleDroppedFiles(paths []string, props contracts.BlockEd
 	if e.deps.OnUploadBlob == nil || len(paths) == 0 {
 		return
 	}
-	var added []*BlockNode
+	type uploadedFile struct {
+		uploaded *contracts.UploadedBlob
+		name     string
+		isImage  bool
+	}
+	var items []uploadedFile
 	for _, fp := range paths {
+		name := filepath.Base(fp)
 		data, err := os.ReadFile(fp)
-		if err != nil || len(data) == 0 {
+		if err != nil {
+			e.notifyToast("error", "Failed to read file", name+": "+err.Error())
 			continue
 		}
-		name := filepath.Base(fp)
+		if len(data) == 0 {
+			e.notifyToast("error", "Empty file skipped", name+" is 0 bytes.")
+			continue
+		}
 		mimeType := mime.TypeByExtension(strings.ToLower(filepath.Ext(name)))
 		if mimeType == "" {
 			mimeType = "application/octet-stream"
 		}
 		uploaded, err := e.deps.OnUploadBlob(name, mimeType, data)
-		if err != nil || uploaded == nil {
+		if err != nil {
+			e.notifyToast("error", "Failed to upload file", name+": "+err.Error())
 			continue
 		}
-		if strings.HasPrefix(strings.ToLower(uploaded.MimeType), "image/") || strings.HasPrefix(strings.ToLower(mimeType), "image/") {
-			added = append(added, NewImageBlock(uploaded.SHA256, uploaded.Width, uploaded.Height, ""))
-		} else {
-			added = append(added, NewAttachmentBlock(uploaded.SHA256, name, uploaded.SizeBytes, uploaded.MimeType))
+		if uploaded == nil {
+			continue
 		}
+		isImg := strings.HasPrefix(strings.ToLower(uploaded.MimeType), "image/") || strings.HasPrefix(strings.ToLower(mimeType), "image/")
+		items = append(items, uploadedFile{uploaded: uploaded, name: name, isImage: isImg})
 	}
-	if len(added) == 0 {
+	if len(items) == 0 {
 		return
 	}
 	e.mutateStructural(props, func() bool {
 		anchor := e.focusedBlockID
+		if anchor == "" && e.selectedBlockID != "" {
+			anchor = e.selectedBlockID
+		}
+		startIdx := 0
+		if e.selectedBlockID != "" {
+			if loc, ok := e.doc.FindBlock(e.selectedBlockID); ok && loc.Block != nil && strings.TrimSpace(loc.Block.AttrString("sha256")) == "" {
+				first := items[0]
+				if loc.Block.Type == "moteImage" && first.isImage {
+					loc.Block.SetAttr("sha256", first.uploaded.SHA256)
+					if first.uploaded.Width != nil && *first.uploaded.Width > 0 {
+						loc.Block.SetAttr("width", *first.uploaded.Width)
+					} else {
+						delete(loc.Block.Attrs, "width")
+					}
+					if first.uploaded.Height != nil && *first.uploaded.Height > 0 {
+						loc.Block.SetAttr("height", *first.uploaded.Height)
+					} else {
+						delete(loc.Block.Attrs, "height")
+					}
+					delete(e.imageLoadStarted, first.uploaded.SHA256)
+					anchor = loc.Block.ID
+					startIdx = 1
+				} else if loc.Block.Type == "moteAttachment" && !first.isImage {
+					loc.Block.SetAttr("sha256", first.uploaded.SHA256)
+					loc.Block.SetAttr("filename", first.name)
+					loc.Block.SetAttr("sizeBytes", first.uploaded.SizeBytes)
+					loc.Block.SetAttr("mimeType", first.uploaded.MimeType)
+					anchor = loc.Block.ID
+					startIdx = 1
+				}
+			}
+		}
 		if anchor == "" && len(e.doc.Blocks) > 0 {
 			anchor = e.doc.Blocks[len(e.doc.Blocks)-1].ID
 		}
-		for _, blk := range added {
+		for _, it := range items[startIdx:] {
+			var blk *BlockNode
+			if it.isImage {
+				blk = NewImageBlock(it.uploaded.SHA256, it.uploaded.Width, it.uploaded.Height, "")
+			} else {
+				blk = NewAttachmentBlock(it.uploaded.SHA256, it.name, it.uploaded.SizeBytes, it.uploaded.MimeType)
+			}
 			e.doc.InsertBlockAfter(anchor, blk)
 			anchor = blk.ID
 		}
@@ -2406,6 +2523,70 @@ func (e *BlockEditor) applyPickedImage(blockID string, uploaded *contracts.Uploa
 			delete(loc.Block.Attrs, "height")
 		}
 		delete(e.imageLoadStarted, uploaded.SHA256)
+		return true
+	})
+}
+
+func (e *BlockEditor) pickAttachmentForBlock(blockID string, props contracts.BlockEditorProps) {
+	if props.ReadOnly || blockID == "" || e.onPickAttachmentFile == nil {
+		return
+	}
+	inSyncCall := true
+	e.onPickAttachmentFile(func(uploaded *contracts.UploadedBlob, filename string, err error) {
+		if inSyncCall {
+			e.applyPickedAttachment(blockID, uploaded, filename, err, props)
+			return
+		}
+		e.pendingImageMu.Lock()
+		e.pendingAttachmentPicks = append(e.pendingAttachmentPicks, pendingAttachmentPick{
+			blockID:  blockID,
+			uploaded: uploaded,
+			filename: filename,
+			err:      err,
+		})
+		e.pendingImageMu.Unlock()
+		e.invalidate()
+	})
+	inSyncCall = false
+}
+
+func (e *BlockEditor) drainPendingAttachmentPicks(props contracts.BlockEditorProps) {
+	e.pendingImageMu.Lock()
+	if len(e.pendingAttachmentPicks) == 0 {
+		e.pendingImageMu.Unlock()
+		return
+	}
+	picks := append([]pendingAttachmentPick(nil), e.pendingAttachmentPicks...)
+	e.pendingAttachmentPicks = nil
+	e.pendingImageMu.Unlock()
+
+	for _, p := range picks {
+		e.applyPickedAttachment(p.blockID, p.uploaded, p.filename, p.err, props)
+	}
+}
+
+func (e *BlockEditor) applyPickedAttachment(blockID string, uploaded *contracts.UploadedBlob, filename string, err error, props contracts.BlockEditorProps) {
+	if err != nil {
+		e.notifyToast("error", "Failed to attach file", err.Error())
+		e.invalidate()
+		return
+	}
+	if uploaded == nil || strings.TrimSpace(uploaded.SHA256) == "" || e.doc == nil {
+		return
+	}
+	loc, ok := e.doc.FindBlock(blockID)
+	if !ok || loc.Block == nil || loc.Block.Type != "moteAttachment" {
+		return
+	}
+	name := strings.TrimSpace(filename)
+	if name == "" {
+		name = "Attachment"
+	}
+	e.mutateStructural(props, func() bool {
+		loc.Block.SetAttr("sha256", uploaded.SHA256)
+		loc.Block.SetAttr("filename", name)
+		loc.Block.SetAttr("sizeBytes", uploaded.SizeBytes)
+		loc.Block.SetAttr("mimeType", uploaded.MimeType)
 		return true
 	})
 }

@@ -1199,7 +1199,8 @@ func TestToasterSmoothExpandCollapseZeroOverlapAndNoGapFlicker(t *testing.T) {
 				assertNear(t, "initial collapsed expandProgress", tr.ExpandProgress(), 0, 0.001)
 
 				// Hover front toast -> smooth expand 0 -> intermediate -> 1.
-				tt.Move(400, ToastTop+20)
+				toastTop := SurfaceToastTop()
+				tt.Move(400, toastTop+20)
 				tt.Advance(60 * time.Millisecond)
 				midExpand := tr.ExpandProgress()
 				if midExpand <= 0.05 || midExpand >= 0.95 {
@@ -1232,7 +1233,7 @@ func TestToasterSmoothExpandCollapseZeroOverlapAndNoGapFlicker(t *testing.T) {
 				}
 
 				// Verify cards are strictly ordered vertically with zero overlap and >= ToastGap separation.
-				card0Bottom := ToastTop + h0
+				card0Bottom := toastTop + h0
 				card1Top := card0Bottom + ToastGap
 				card1Bottom := card1Top + h1
 				card2Top := card1Bottom + ToastGap
@@ -1269,7 +1270,7 @@ func TestToasterSmoothExpandCollapseZeroOverlapAndNoGapFlicker(t *testing.T) {
 				tt.Move(10, 500)
 				tt.Advance(40 * time.Millisecond)
 				assertNear(t, "expandProgress inside unhover grace", tr.ExpandProgress(), 1, 0.001)
-				tt.Move(400, ToastTop+20)
+				tt.Move(400, toastTop+20)
 				tt.Advance(120 * time.Millisecond)
 				assertNear(t, "expandProgress after re-entering within grace", tr.ExpandProgress(), 1, 0.001)
 
@@ -1283,7 +1284,7 @@ func TestToasterSmoothExpandCollapseZeroOverlapAndNoGapFlicker(t *testing.T) {
 				}
 
 				// Rapid re-hover mid-collapse must interpolate from current value with zero jump.
-				tt.Move(400, ToastTop+20)
+				tt.Move(400, toastTop+20)
 				assertNear(t, "no jump on mid-collapse re-hover", tr.ExpandProgress(), midCollapse, 0.001)
 				tt.Advance(ToastExpandDur + 40*time.Millisecond)
 				assertNear(t, "re-expanded progress", tr.ExpandProgress(), 1, 0.001)
@@ -1298,53 +1299,84 @@ func TestToasterSmoothExpandCollapseZeroOverlapAndNoGapFlicker(t *testing.T) {
 }
 
 func TestToasterReduceMotionAndTopbarClearance(t *testing.T) {
-	// ToastTop must sit cleanly below Mote's 48pt topbar (HeaderH) so toasts
-	// never overlap the centered Home search pill.
-	if ToastTop < 54 {
-		t.Fatalf("ToastTop = %.1f, want >= 54 to clear 48pt topbar", ToastTop)
+	// Exported ToastTop remains compatible (>= 54pt HeaderH), while SurfaceToastTop
+	// offsets both the toast card and its 6pt close-button overhang cleanly below
+	// the surface's topbar (64pt in Glass = 10pt outer pad + 54pt HeaderH; 54pt in Minimal).
+	if ToastTop != 54 {
+		t.Fatalf("ToastTop = %.1f, want 54", ToastTop)
+	}
+	origSurface := theme.Surface()
+	defer theme.SetSurface(origSurface)
+
+	cases := []struct {
+		name         string
+		surface      theme.SurfacePreset
+		headerBottom float32
+		wantTop      float32
+	}{
+		{"Glass", theme.SurfaceGlass, 64, 74},
+		{"Minimal", theme.SurfaceMinimal, 54, 64},
 	}
 
-	theme.WithDark(true, func() {
-		tr := NewToaster()
-		tr.Show(NewToast(ToastInfo, "第一条通知"))
-		tr.Show(NewToast(ToastSuccess, "已保存文档"))
-
-		tt := ui.NewTesterWith(func(c *ui.Context) {
-			ui.Box(c).Fill().Background(ColorBackground())
-			tr.Render(c)
-		}, 800, 600, ui.TesterOptions{
-			Dark:        true,
-			Preferences: ui.Preferences{ReduceMotion: true},
-		})
-
-		// First frame with ReduceMotion=true must render immediately at full opacity
-		// with zero entry fade/slide lag (no pending animation frame for entry).
-		rTitle, ok := tt.Find("已保存文档")
-		if !ok {
-			t.Fatalf("expected toast title on first frame with ReduceMotion, texts=%v", tt.Texts())
-		}
-		if rTitle.Y < ToastTop {
-			t.Fatalf("toast title Y = %.1f, want >= ToastTop (%.1f) to clear 48pt topbar", rTitle.Y, ToastTop)
-		}
-
-		img := tt.Image()
-		bg := img.RGBAAt(4, 4)
-		cardDiff := 0
-		for y := int(ToastTop) + 4; y < int(ToastTop)+36; y++ {
-			for x := 400 - int(ToastWidth)/2 + 8; x < 400+int(ToastWidth)/2-8; x += 4 {
-				if img.RGBAAt(x, y) != bg {
-					cardDiff++
-				}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			theme.SetSurface(tc.surface)
+			if got := SurfaceHeaderBottom(); got != tc.headerBottom {
+				t.Fatalf("SurfaceHeaderBottom() = %.1f, want %.1f", got, tc.headerBottom)
 			}
-		}
-		if cardDiff < 50 {
-			t.Fatalf("expected full-opacity toast pixels on first frame with ReduceMotion, got only %d differing samples", cardDiff)
-		}
+			toastTop := SurfaceToastTop()
+			if toastTop != tc.wantTop {
+				t.Fatalf("SurfaceToastTop() = %.1f, want %.1f", toastTop, tc.wantTop)
+			}
+			if toastTop-toastCloseOverhang <= tc.headerBottom {
+				t.Fatalf("toast close overhang top %.1f overlaps topbar bottom %.1f",
+					toastTop-toastCloseOverhang, tc.headerBottom)
+			}
 
-		// Hovering with ReduceMotion snaps expand progress immediately to 1.0 without slide delay.
-		tt.Move(400, ToastTop+20)
-		assertNear(t, "instant reduce-motion expand", tr.ExpandProgress(), 1, 0.001)
-	})
+			theme.WithDark(true, func() {
+				tr := NewToaster()
+				tr.Show(NewToast(ToastInfo, "第一条通知"))
+				tr.Show(NewToast(ToastSuccess, "已保存文档"))
+
+				tt := ui.NewTesterWith(func(c *ui.Context) {
+					ui.Box(c).Fill().Background(ColorBackground())
+					tr.Render(c)
+				}, 800, 600, ui.TesterOptions{
+					Dark:        true,
+					Preferences: ui.Preferences{ReduceMotion: true},
+				})
+
+				// First frame with ReduceMotion=true must render immediately at full opacity
+				// with zero entry fade/slide lag (no pending animation frame for entry).
+				rTitle, ok := tt.Find("已保存文档")
+				if !ok {
+					t.Fatalf("expected toast title on first frame with ReduceMotion, texts=%v", tt.Texts())
+				}
+				if rTitle.Y < toastTop {
+					t.Fatalf("toast title Y = %.1f, want >= SurfaceToastTop (%.1f) to clear %.0fpt topbar",
+						rTitle.Y, toastTop, tc.headerBottom)
+				}
+
+				img := tt.Image()
+				bg := img.RGBAAt(4, 4)
+				cardDiff := 0
+				for y := int(toastTop) + 4; y < int(toastTop)+36; y++ {
+					for x := 400 - int(ToastWidth)/2 + 8; x < 400+int(ToastWidth)/2-8; x += 4 {
+						if img.RGBAAt(x, y) != bg {
+							cardDiff++
+						}
+					}
+				}
+				if cardDiff < 50 {
+					t.Fatalf("expected full-opacity toast pixels on first frame with ReduceMotion, got only %d differing samples", cardDiff)
+				}
+
+				// Hovering with ReduceMotion snaps expand progress immediately to 1.0 without slide delay.
+				tt.Move(400, toastTop+20)
+				assertNear(t, "instant reduce-motion expand", tr.ExpandProgress(), 1, 0.001)
+			})
+		})
+	}
 }
 
 func TestIssue36SegmentedMatchedPillRendersLabelAboveSurface(t *testing.T) {
@@ -1450,4 +1482,157 @@ func TestIssue36SegmentedMatchedPillRendersLabelAboveSurface(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestStage1FoundationsTokensBadgesCompactSegSwatchAndToastIcon(t *testing.T) {
+	origSurface := theme.Surface()
+	defer theme.SetSurface(origSurface)
+
+	// 1. 4-step chrome font scale constants.
+	if TextXXS != 11 || TextXS != 12 || TextCompact != 13 || TextSM != 14 {
+		t.Fatalf("chrome font scale = (%v, %v, %v, %v), want (11, 12, 13, 14)", TextXXS, TextXS, TextCompact, TextSM)
+	}
+	if TextXXSLine != 14 || TextXSLine != 16 || TextCompactLine != 18 || TextSMLine != 20 {
+		t.Fatalf("chrome line heights = (%v, %v, %v, %v), want (14, 16, 18, 20)", TextXXSLine, TextXSLine, TextCompactLine, TextSMLine)
+	}
+
+	// 2. SurfaceRadiusBlock across presets.
+	theme.SetSurface(theme.SurfaceGlass)
+	if got := SurfaceRadiusBlock(); got != 12 {
+		t.Errorf("Glass SurfaceRadiusBlock() = %v, want 12", got)
+	}
+	theme.SetSurface(theme.SurfaceMinimal)
+	if got := SurfaceRadiusBlock(); got != 10 {
+		t.Errorf("Minimal SurfaceRadiusBlock() = %v, want 10", got)
+	}
+
+	// 3. Semantic status, comment amber, and recessed-on-raised tokens.
+	theme.WithDark(false, func() {
+		assertColor(t, "light success", ColorSuccess(), theme.Hex(0x16a34a))
+		assertColor(t, "light success soft", ColorSuccessSoft(), Alpha(theme.Hex(0x16a34a), 0.12))
+		assertColor(t, "light warning", ColorWarning(), theme.Hex(0xb45309))
+		assertColor(t, "light warning icon", ColorWarningIcon(), theme.Hex(0xd97706))
+		assertColor(t, "light warning soft", ColorWarningSoft(), Alpha(theme.Hex(0xf59e0b), 0.12))
+		assertColor(t, "light comment stroke", ColorCommentAmberStroke(), theme.Hex(0xca8a04))
+		rest, active := ColorCommentAmberFill(false), ColorCommentAmberFill(true)
+		if rest.A == 0 || rest.A == 255 || active.A <= rest.A {
+			t.Errorf("light comment amber fill alphas invalid: rest=%d active=%d", rest.A, active.A)
+		}
+		assertColor(t, "light recessed on raised", ColorSurfaceRecessedOnRaised(), ColorSurfaceSubtle())
+		assertColor(t, "light error toast icon", NewToast(ToastError, "Err").iconColor(), ColorDestructive())
+		assertColor(t, "light info toast icon", NewToast(ToastInfo, "Info").iconColor(), ColorForeground())
+	})
+	theme.WithDark(true, func() {
+		assertColor(t, "dark success", ColorSuccess(), theme.Hex(0x4ade80))
+		assertColor(t, "dark success soft", ColorSuccessSoft(), Alpha(theme.Hex(0x4ade80), 0.18))
+		assertColor(t, "dark warning", ColorWarning(), theme.Hex(0xfcd34d))
+		assertColor(t, "dark warning icon", ColorWarningIcon(), theme.Hex(0xfbbf24))
+		assertColor(t, "dark warning soft", ColorWarningSoft(), Alpha(theme.Hex(0xfbbf24), 0.16))
+		assertColor(t, "dark comment stroke", ColorCommentAmberStroke(), theme.Hex(0xeab308))
+		rest, active := ColorCommentAmberFill(false), ColorCommentAmberFill(true)
+		if rest.A == 0 || rest.A == 255 || active.A <= rest.A {
+			t.Errorf("dark comment amber fill alphas invalid: rest=%d active=%d", rest.A, active.A)
+		}
+		rec := ColorSurfaceRecessedOnRaised()
+		assertColor(t, "dark recessed on raised", rec, theme.RGBF(255, 255, 255, 0.065))
+		comp := rec.Over(ColorPopover())
+		if comp == ColorPopover() {
+			t.Errorf("dark ColorSurfaceRecessedOnRaised collapsed into ColorPopover (%v)", ColorPopover())
+		}
+		assertColor(t, "dark error toast icon", NewToast(ToastError, "Err").iconColor(), ColorDestructive())
+	})
+
+	// 4. IsRaised()-aware Kbd and NewBadge in Dark mode stay visibly separated from #262626.
+	theme.WithDark(true, func() {
+		tt := ui.NewTester(func(c *ui.Context) {
+			ui.Column(c).Fill().Background(ColorBackground()).Padding(16).Children(func() {
+				NewPopover("raised-check").Padded().Width(240).Render(c, func(c *ui.Context) {
+					ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+						Kbd(c, "K")
+						NewBadge("v12").ID("raised-badge").Render(c)
+					})
+				})
+			})
+		}, 320, 120)
+
+		img := tt.Image()
+		popBg := ColorPopover()
+		checkVisible := func(label string) {
+			t.Helper()
+			r, ok := tt.Find(label)
+			if !ok {
+				t.Fatalf("%q not found", label)
+			}
+			// Sample just inside the pill's left edge (away from centered text glyphs).
+			sx := int(r.X) - 2
+			sy := int(r.Y + r.H/2)
+			if sx < 0 {
+				sx = 0
+			}
+			px := img.RGBAAt(sx, sy)
+			if px.R <= popBg.R+6 {
+				t.Errorf("dark raised %q pill edge rgb(%d,%d,%d) collapsed into popover rgb(%d,%d,%d)",
+					label, px.R, px.G, px.B, popBg.R, popBg.G, popBg.B)
+			}
+		}
+		checkVisible("K")
+		checkVisible("v12")
+	})
+
+	// 5. Compact Segmented (24pt track matching ButtonXs) + click handling.
+	for _, sf := range []theme.SurfacePreset{theme.SurfaceGlass, theme.SurfaceMinimal} {
+		theme.SetSurface(sf)
+		picked := 0
+		var trackBounds ui.Rect
+		tt := ui.NewTester(func(c *ui.Context) {
+			ui.Row(c).Fill().Padding(12).AlignItems(ui.Center).Children(func() {
+				el := SegmentedCompactOf(c, "mmd-compact", []string{"Split", "Preview", "Code"}, picked, func(idx int) {
+					picked = idx
+				})
+				trackBounds = el.LayoutBounds()
+			})
+		}, 360, 80)
+		tt.Frame()
+		assertNear(t, string(sf)+" compact segmented height", trackBounds.H, SegSmH, 0.5)
+		if err := tt.Click("Code"); err != nil {
+			t.Fatalf("%s click compact segment Code: %v", sf, err)
+		}
+		if picked != 2 {
+			t.Fatalf("%s compact segmented picked = %d, want 2", sf, picked)
+		}
+	}
+
+	// 6. Swatch toggling causes 0pt layout reflow (both outer box and inner child).
+	selected := false
+	var outerBounds, childBounds ui.Rect
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Row(c).Fill().Padding(16).Gap(8).Children(func() {
+			el := Swatch(c, "sw-reflow", theme.Hex(0x007aff), 24, selected, func() {
+				selected = !selected
+			}, func(c *ui.Context) {
+				dot := ui.Box(c).Size(8, 8).Background(theme.Hex(0xffffff))
+				childBounds = dot.LayoutBounds()
+			}).Label("ReflowSwatch")
+			outerBounds = el.LayoutBounds()
+		})
+	}, 160, 80)
+	tt.Frame()
+	outer0, child0 := outerBounds, childBounds
+	selected = true
+	tt.Frame()
+	tt.Frame()
+	if outerBounds != outer0 {
+		t.Errorf("Swatch outer bounds reflowed on select: %+v -> %+v", outer0, outerBounds)
+	}
+	if childBounds != child0 {
+		t.Errorf("Swatch child bounds reflowed on select: %+v -> %+v", child0, childBounds)
+	}
+
+	// 7. TooltipBelow renders multi-line cleanly without panic.
+	_ = ui.NewTester(func(c *ui.Context) {
+		ui.Row(c).Fill().Padding(24).Children(func() {
+			btn := GhostButton("tip-anchor").Label("Hover").Render(c)
+			TooltipBelow(c, btn, "Line A\nLine B")
+		})
+	}, 240, 120)
 }

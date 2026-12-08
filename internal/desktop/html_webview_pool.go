@@ -135,6 +135,7 @@ type HTMLThemeTokens struct {
 	Card     string
 	Border   string
 	Accent   string
+	Link     string
 	FontSans string
 	FontMono string
 }
@@ -144,12 +145,13 @@ func CurrentHTMLThemeTokens(dark bool) HTMLThemeTokens {
 	var tok HTMLThemeTokens
 	tok.Dark = dark
 	theme.WithDark(dark, func() {
-		tok.Bg = colorToCSSHex(design.ColorBackground())
+		tok.Bg = colorToCSSHex(design.ColorSurfaceCanvas())
 		tok.Fg = colorToCSSHex(design.ColorForeground())
 		tok.Muted = colorToCSSHex(design.ColorMutedForeground())
 		tok.Card = colorToCSSHex(design.ColorCard())
 		tok.Border = colorToCSSHex(design.ColorBorder())
 		tok.Accent = colorToCSSHex(design.ColorBrandAccent())
+		tok.Link = colorToCSSHex(theme.Link())
 		tok.FontSans = `-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif`
 		tok.FontMono = `"SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace`
 	})
@@ -170,21 +172,34 @@ func BuildHTMLThemeCSS(t HTMLThemeTokens) string {
 		scheme = "dark"
 	}
 	if t.Fg == "" {
-		if t.Dark {
-			t.Fg = "#f5f5f5"
-			t.Muted = "#a3a3a3"
-			t.Card = "#262626"
-			t.Border = "#3a3a3a"
-			t.Accent = "#3b82f6"
-			t.Bg = "#1c1c1c"
-		} else {
-			t.Fg = "#171717"
-			t.Muted = "#737373"
-			t.Card = "#f8f9fa"
-			t.Border = "#e5e7eb"
-			t.Accent = "#2563eb"
-			t.Bg = "#ffffff"
+		defaults := CurrentHTMLThemeTokens(t.Dark)
+		t.Fg = defaults.Fg
+		if t.Muted == "" {
+			t.Muted = defaults.Muted
 		}
+		if t.Card == "" {
+			t.Card = defaults.Card
+		}
+		if t.Border == "" {
+			t.Border = defaults.Border
+		}
+		if t.Accent == "" {
+			t.Accent = defaults.Accent
+		}
+		if t.Bg == "" {
+			t.Bg = defaults.Bg
+		}
+		if t.Link == "" {
+			t.Link = defaults.Link
+		}
+	}
+	if t.Link == "" {
+		theme.WithDark(t.Dark, func() {
+			t.Link = colorToCSSHex(theme.Link())
+		})
+	}
+	if t.Link == "" {
+		t.Link = t.Accent
 	}
 	if t.FontSans == "" {
 		t.FontSans = `-apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif`
@@ -200,6 +215,7 @@ func BuildHTMLThemeCSS(t HTMLThemeTokens) string {
   --mote-card: %s;
   --mote-border: %s;
   --mote-accent: %s;
+  --mote-link: %s;
   --mote-font-sans: %s;
   --mote-font-mono: %s;
 }
@@ -215,9 +231,10 @@ html, body {
   overflow-y: hidden;
   -webkit-font-smoothing: antialiased;
 }
+a { color: var(--mote-link, var(--mote-accent)); }
 *, *::before, *::after { box-sizing: border-box; }
 #__mote_root { display: flow-root; width: 100%%; }`,
-		scheme, t.Bg, t.Fg, t.Muted, t.Card, t.Border, t.Accent, t.FontSans, t.FontMono)
+		scheme, t.Bg, t.Fg, t.Muted, t.Card, t.Border, t.Accent, t.Link, t.FontSans, t.FontMono)
 }
 
 var (
@@ -363,6 +380,7 @@ type htmlLiveSlot struct {
 	htmlHash       [32]byte
 	widthBucket    int
 	dark           bool
+	surface        theme.SurfacePreset
 	gen            uint64
 	lastFrame      uint64
 	lastUsedAt     time.Time
@@ -627,6 +645,7 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 	}
 
 	wBucket := widthToBucket(width)
+	curSurface := theme.Surface()
 
 	p.mu.Lock()
 	if p.closed {
@@ -680,7 +699,7 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 		sl.lastUsedAt = time.Now()
 		sl.lastRawHTML = rawHTML
 		needReload := sl.htmlHash != hash
-		needTheme := !needReload && sl.dark != dark
+		needTheme := !needReload && (sl.dark != dark || sl.surface != curSurface)
 		sl.widthBucket = wBucket
 		var nextGen uint64
 		if needReload {
@@ -689,10 +708,12 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 			sl.gen = nextGen
 			sl.htmlHash = hash
 			sl.dark = dark
+			sl.surface = curSurface
 			sl.ready = false
 			sl.pendingLoads++
 		} else if needTheme {
 			sl.dark = dark
+			sl.surface = curSurface
 		}
 		wv := sl.wv
 		ready := sl.ready
@@ -804,8 +825,9 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 		wv:          wv,
 		lastRawHTML: rawHTML,
 		htmlHash:    hash,
-		widthBucket: wBucket,
-		dark:        dark,
+		widthBucket:  wBucket,
+		dark:         dark,
+		surface:      curSurface,
 		gen:          gen,
 		lastFrame:    curFrame,
 		lastUsedAt:   time.Now(),
@@ -837,13 +859,20 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 
 func renderLiveHTMLSlot(c *ui.Context, slotKey string, wv *mygo.WebView, h float32, ready bool, fallbackBmp *ui.Bitmap) {
 	// Keep the outer wrapper mounted permanently so ui.WebView is never reparented when ready flips.
+	// Paint the pre-ready loading placeholder on an absolute PassThrough backdrop so removing the
+	// 1pt rim when ready flips causes 0pt reflow on the embedded WebView.
 	wrap := ui.Box(c).Key("html-wv-wrap-" + slotKey).FillWidth().Height(h)
-	if !ready {
-		wrap.Background(design.ColorCard()).Radius(design.SurfaceRadiusCard())
-	}
 	wrap.Children(func() {
-		if !ready && fallbackBmp != nil {
-			ui.Image(c, fallbackBmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough()
+		if !ready {
+			ui.Box(c).
+				Absolute().Top(0).Left(0).Right(0).Bottom(0).
+				Background(design.ColorSurfaceSubtle()).
+				Border(1, design.ColorSurfaceRim()).
+				Radius(design.SurfaceRadiusBlock()).
+				PassThrough()
+			if fallbackBmp != nil {
+				ui.Image(c, fallbackBmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough()
+			}
 		}
 		ui.WebView(c, wv).Key("html-wv-" + slotKey).FillWidth().Height(h)
 	})

@@ -978,8 +978,13 @@ func TestMouseCrossBlockDragSelection(t *testing.T) {
 	}
 
 	// 4. Cross-block drag starting inside CodeBlock text down into Last paragraph selects {CodeBlock, Last} cleanly!
+	// Clear step 3's intra-block selection first so its floating format toolbar above Last does not cover the compact 1-line CodeBlock.
+	if stLast := ed.richStates[idLast]; stLast != nil {
+		stLast.doc.SetSelection(0, 0)
+	}
+	tt.Frame()
 	codeX := ed.outerContentOrigin.X + rCode.X + 68
-	codeY := ed.outerContentOrigin.Y + rCode.Y + 48
+	codeY := ed.outerContentOrigin.Y + rCode.Y + rCode.H*0.5
 	tt.Press(codeX, codeY)
 	tt.Frame()
 	tt.Move(lastX+20, lastY)

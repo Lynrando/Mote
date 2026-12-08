@@ -133,7 +133,7 @@ func TestQuickNoteVisualRenderAndRetinaPreviews(t *testing.T) {
 	}
 	ttPop.Frame()
 	ttPop.Frame()
-	if !ttPop.HasText("Home (Root)") || !ttPop.HasText("Folders") || !ttPop.HasText("Collections") || !ttPop.HasText("Product Roadmap") {
+	if !ttPop.HasText("Workspace (Root)") || !ttPop.HasText("Folders") || !ttPop.HasText("Collections") || !ttPop.HasText("Product Roadmap") {
 		t.Fatalf("expected destination popover sections and items, texts=%v", ttPop.Texts())
 	}
 	writeQuickNotePreviewPNG(t, previewDir, "quick_note_dest_popover_light.png", ttPop.Image())
@@ -421,13 +421,17 @@ func TestQuickNotePinToDesktopHookAndFallback(t *testing.T) {
 	})
 	tt.Frame()
 
-	// 1. Without onPinNoteToDesktop wired, clicking Pin toggles qnPinned and persists Pinned=true on save.
-	if err := tt.Click("Pin to desktop"); err != nil {
-		t.Fatalf("click Pin to desktop (toggle): %v", err)
+	// 1. Without onPinNoteToDesktop wired, Pin to desktop is hidden (never overloaded as Favorite)
+	// and clicking the star "Add to Favorites" toggles qnPinned and persists Pinned=true on save.
+	if _, hasPin := tt.Find("Pin to desktop"); hasPin {
+		t.Fatal("expected Pin to desktop hidden when no desktop pin hook is wired")
+	}
+	if err := tt.Click("Add to Favorites"); err != nil {
+		t.Fatalf("click Add to Favorites (toggle): %v", err)
 	}
 	tt.Frame()
 	if !fx.app.qnPinned {
-		t.Fatal("expected qnPinned=true when no desktop pin hook is wired")
+		t.Fatal("expected qnPinned=true after clicking Add to Favorites")
 	}
 	fx.app.qnTitle = "Pinned Thought"
 	fx.app.setQuickNoteBodyMarkdown("Keep this pinned in Mote.")

@@ -47,6 +47,7 @@ type BoardPalette struct {
 	Border       ui.Color
 	BorderStrong ui.Color
 	Primary      ui.Color
+	PrimaryFg    ui.Color
 	PrimarySoft  ui.Color
 	Selection    ui.Color
 	Danger       ui.Color
@@ -62,12 +63,14 @@ type BoardPalette struct {
 }
 
 type paletteCacheKey struct {
-	dark    bool
-	bgBody  ui.Color
-	primary ui.Color
-	fg      ui.Color
-	card    ui.Color
-	border  ui.Color
+	dark        bool
+	bgBody      ui.Color
+	primary     ui.Color
+	primaryFg   ui.Color
+	primarySoft ui.Color
+	fg          ui.Color
+	card        ui.Color
+	border      ui.Color
 }
 
 var (
@@ -80,12 +83,14 @@ func PaletteFor(dark bool) BoardPalette {
 	var key paletteCacheKey
 	theme.WithDark(dark, func() {
 		key = paletteCacheKey{
-			dark:    dark,
-			bgBody:  theme.BgBody(),
-			primary: theme.Primary(),
-			fg:      design.ColorForeground(),
-			card:    design.ColorCard(),
-			border:  design.ColorBorder(),
+			dark:        dark,
+			bgBody:      theme.BgBody(),
+			primary:     design.ColorBrandAccent(),
+			primaryFg:   design.ColorBrandAccentForeground(),
+			primarySoft: design.ColorBrandAccentSoft(),
+			fg:          design.ColorForeground(),
+			card:        design.ColorCard(),
+			border:      design.ColorBorder(),
 		}
 	})
 	paletteCacheMu.RLock()
@@ -128,8 +133,9 @@ func PaletteFor(dark bool) BoardPalette {
 			Border:       border,
 			BorderStrong: inputBorder,
 			Primary:      primary,
-			PrimarySoft:  design.Alpha(primary, 0.14),
-			Selection:    theme.Selection(),
+			PrimaryFg:    key.primaryFg,
+			PrimarySoft:  key.primarySoft,
+			Selection:    key.primarySoft,
 			Danger:       design.ColorDestructive(),
 			DangerSoft:   design.ColorDestructiveSoft(),
 		}

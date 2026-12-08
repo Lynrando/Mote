@@ -220,7 +220,7 @@ func TestSettingsLoadDemoWorkspaceButton(t *testing.T) {
 	fx.app.OpenNote(noteops.DemoNoteWelcomeID)
 	tt.Frame()
 	tt.Frame()
-	for _, want := range []string{"Comments (2)", "Mermaid", "Product Roadmap", "Backlinks (7)", "References (3)"} {
+	for _, want := range []string{"Comments (2)", "Zoom diagram", "Product Roadmap", "Backlinks (7)", "References (3)"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected %q rendered in Welcome to Mote, texts=%v", want, tt.Texts())
 		}

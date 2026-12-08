@@ -190,18 +190,42 @@ func (cv *Canvas) renderNoteCardPickerModal(c *ui.Context) {
 					OnEnter(onEnter).
 					Footer(func(c *ui.Context) {
 						ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-							ui.Text(c, "↑↓ Navigate · ↵ Attach · Esc Close").
-								SingleLine().
-								Font(theme.UIFamily()).
-								FontSize(design.TextXS).
-								TextColor(design.ColorMutedForeground())
+							ui.Row(c).AlignItems(ui.Center).Gap(10).Shrink(1).MinWidth(0).Children(func() {
+								ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+									design.Kbd(c, "↑")
+									design.Kbd(c, "↓")
+									ui.Text(c, "Navigate").
+										SingleLine().
+										Font(theme.UIFamily()).
+										FontSize(design.TextXS).
+										TextColor(design.ColorMutedForeground())
+								})
+								ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+									design.Kbd(c, "↵")
+									ui.Text(c, "Attach").
+										SingleLine().
+										Font(theme.UIFamily()).
+										FontSize(design.TextXS).
+										TextColor(design.ColorMutedForeground())
+								})
+								ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+									design.Kbd(c, "Esc")
+									ui.Text(c, "Close").
+										SingleLine().
+										Font(theme.UIFamily()).
+										FontSize(design.TextXS).
+										TextColor(design.ColorMutedForeground())
+								})
+							})
 
 							ui.Row(c).AlignItems(ui.Center).Gap(8).Shrink(0).Children(func() {
 								design.OutlineButton("wb-picker-cancel").
+									Size(design.ButtonSm).
 									Label("Cancel").
 									OnClick(closePicker).
 									Render(c)
 								design.PrimaryButton("wb-picker-confirm").
+									Size(design.ButtonSm).
 									MinWidth(96).
 									Label(okLabel).
 									Disabled(selectedCount == 0).
@@ -355,7 +379,7 @@ func (cv *Canvas) renderNoteCardPickerModal(c *ui.Context) {
 													cbBtn.Background(design.ColorWashHover())
 												}
 												cbBtn.Children(func() {
-													design.Checkbox(c, checked)
+													design.Checkbox(c, checked, design.WithSurfaceStyle())
 												})
 
 												// Main row: single-click attaches note immediately in ONE step!

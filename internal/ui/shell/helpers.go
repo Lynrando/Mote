@@ -547,6 +547,132 @@ func unifiedDocsInFolder(allDocs []state.DocItem, folderID string, sortMode stri
 	return docs
 }
 
+// popoverMinTop returns the minimum top Y coordinate for floating popovers and submenus
+// so upward flips never overlap the topbar or macOS traffic lights. Falls back to
+// design.MenuEdge on tiny synthetic viewports so menus still fit.
+func popoverMinTop(winH, wantH float32) float32 {
+	minTop := design.SurfaceHeaderBottom() + 4
+	if winH > 0 {
+		need := min(wantH, 160)
+		if need <= 0 {
+			need = 120
+		}
+		if winH-minTop-design.MenuEdge < need {
+			return design.MenuEdge
+		}
+	}
+	return minTop
+}
+
+// floatingDrawerInsets returns the (top, right/bottom) insets for floating right-edge drawers
+// (Version History, Comments) so they sit cleanly inside the workspace island below the topbar
+// in Apple Glass (74pt top, 18pt right/bottom) and Minimal (64pt top, 10pt right/bottom).
+func floatingDrawerInsets() (top, edge float32) {
+	top = design.SurfaceHeaderBottom() + 10
+	edge = 10
+	if theme.IsGlassSurface() {
+		edge = 18
+	}
+	return top, edge
+}
+
+// renderUnsavedStatusPill renders the unified semantic amber "Unsaved" badge shared across
+// Collection Side-Peek and standalone External .md windows.
+func renderUnsavedStatusPill(c *ui.Context, keyPrefix, tooltip string) {
+	row := ui.Row(c).Key(keyPrefix + "-unsaved-badge").
+		Height(20).
+		Padding(0, 7, 0, 6).
+		Gap(5).
+		Radius(design.RadiusPill).
+		Background(design.ColorWarningSoft()).
+		AlignItems(ui.Center).
+		Shrink(0)
+	if tooltip != "" {
+		row.Tooltip(tooltip)
+	}
+	row.Children(func() {
+		ui.Box(c).Key(keyPrefix + "-unsaved-dot").
+			Size(5.5, 5.5).
+			Radius(2.75).
+			Background(design.ColorWarningIcon()).
+			Shrink(0)
+		ui.Text(c, "Unsaved").
+			SingleLine().
+			Font(theme.UIFamily()).
+			FontSize(design.TextXXS).
+			FontWeight(500).
+			TextColor(design.ColorWarning())
+	})
+}
+
+// renderDrawerCountPill renders the unified recessed count pill for floating drawer headers.
+func renderDrawerCountPill(c *ui.Context, count int) {
+	ui.Row(c).
+		Height(18).
+		Padding(0, 6).
+		Radius(design.RadiusPill).
+		Background(design.ColorSurfaceRecessedOnRaised()).
+		AlignItems(ui.Center).
+		Children(func() {
+			ui.Text(c, fmt.Sprintf("%d", count)).
+				SingleLine().
+				Font(theme.MonoFamily()).
+				FontSize(design.TextXXS).
+				FontWeight(600).
+				TextColor(design.ColorMutedForeground())
+		})
+}
+
+// applySecondaryWindowBackdrop paints Mote's calibrated Apple Glass ambient wash (with
+// vibrancy alpha modulation) or Crafted Minimal canvas fill onto a secondary window root.
+func applySecondaryWindowBackdrop(c *ui.Context, root ui.Element, isGlass, dark bool) {
+	if !isGlass {
+		root.Background(design.ColorBackground())
+		return
+	}
+	alphaMul := float32(1.0)
+	if c.Vibrancy() && !theme.OpaqueWindow() {
+		alphaMul = 0.86
+	}
+	root.Draw(func(p *ui.Painter, r ui.Rect) {
+		if dark {
+			p.Fill(r, design.Alpha(theme.Hex(0x161a24), alphaMul), 0)
+			p.FillGradient(r, ui.LinearGradient{
+				Angle: 180,
+				Stops: []ui.GradientStop{
+					{Color: theme.RGBF(58, 96, 174, 0.13*alphaMul), At: 0.0},
+					{Color: theme.RGBF(58, 96, 174, 0.03*alphaMul), At: 0.34},
+					{Color: ui.Transparent, At: 0.65},
+				},
+			}, 0)
+			p.FillGradient(r, ui.LinearGradient{
+				Angle: 225,
+				Stops: []ui.GradientStop{
+					{Color: theme.RGBF(108, 78, 162, 0.09*alphaMul), At: 0.0},
+					{Color: ui.Transparent, At: 0.55},
+				},
+			}, 0)
+		} else {
+			p.Fill(r, design.Alpha(theme.Hex(0xfbfcfe), alphaMul), 0)
+			p.FillGradient(r, ui.LinearGradient{
+				Angle: 180,
+				Stops: []ui.GradientStop{
+					{Color: theme.RGBF(214, 230, 250, 0.24*alphaMul), At: 0.0},
+					{Color: theme.RGBF(214, 230, 250, 0.05*alphaMul), At: 0.34},
+					{Color: ui.Transparent, At: 0.65},
+				},
+			}, 0)
+			p.FillGradient(r, ui.LinearGradient{
+				Angle: 225,
+				Stops: []ui.GradientStop{
+					{Color: theme.RGBF(230, 222, 246, 0.14*alphaMul), At: 0.0},
+					{Color: ui.Transparent, At: 0.55},
+				},
+			}, 0)
+		}
+	})
+}
+
 // placePopover computes window-clamped coordinates (left, top, fitH, above) for a floating
 // popover anchored to anchorRect using Mote's design.Hang and design.MenuRoom rules.
 func placePopover(c *ui.Context, anchor ui.Rect, align design.MenuAlign, menuW, estH, maxH float32) (left, top, fitH float32, above bool) {
@@ -562,6 +688,15 @@ func placePopover(c *ui.Context, anchor ui.Rect, align design.MenuAlign, menuW, 
 		wantH = maxH
 	}
 	pos, isAbove := design.Hang(anchor, align, wantH, design.Size{W: winW, H: winH})
+	minTop := popoverMinTop(winH, wantH)
+	if isAbove {
+		aboveRoom := anchor.Y - design.MenuSideOffset - minTop
+		belowRoom := winH - (anchor.Y + anchor.H) - design.MenuSideOffset - design.MenuEdge
+		if wantH > aboveRoom && belowRoom > aboveRoom {
+			isAbove = false
+			pos.Y = anchor.Y + anchor.H + design.MenuSideOffset
+		}
+	}
 	room := design.MenuRoom(pos, isAbove, winH)
 	fitH = room
 	if maxH > 0 && fitH > maxH {
@@ -585,14 +720,17 @@ func placePopover(c *ui.Context, anchor ui.Rect, align design.MenuAlign, menuW, 
 
 	if isAbove {
 		top = pos.Y - actualH
-		if top < design.MenuEdge {
-			top = design.MenuEdge
+		if top < minTop {
+			top = minTop
 		}
 	} else {
 		top = pos.Y
 		if top+actualH > winH-design.MenuEdge {
-			top = max(design.MenuEdge, winH-actualH-design.MenuEdge)
+			top = max(minTop, winH-actualH-design.MenuEdge)
 		}
+	}
+	if maxFit := winH - top - design.MenuEdge; maxFit >= design.MenuRowHMin && fitH > maxFit {
+		fitH = maxFit
 	}
 	return left, top, fitH, isAbove
 }

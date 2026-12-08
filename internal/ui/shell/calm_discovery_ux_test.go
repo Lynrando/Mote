@@ -226,7 +226,7 @@ func TestCalmDiscoverySidebarTagsCLIMCPAndCustomHome(t *testing.T) {
 	app.OpenHome()
 	tt.Frame()
 	tt.Frame()
-	if !tt.HasText("Home") || !tt.HasText("Workspace") || !tt.HasText("Release Health") || !tt.HasText("Unpin Home") {
+	if !tt.HasText("Home") || !tt.HasText("Workspace") || !tt.HasText("Release Health") || !tt.HasText("Remove from Home") {
 		t.Fatalf("expected Home to render pinned custom Home note with sidebar Home & Workspace entries; texts=%v", tt.Texts())
 	}
 	// With sidebar expanded, topbar avoids duplicating the "Home page | Workspace" switcher pill.
@@ -257,7 +257,7 @@ func TestCalmDiscoverySidebarTagsCLIMCPAndCustomHome(t *testing.T) {
 	}
 	tt.Frame()
 	tt.Frame()
-	if !tt.HasText("Unpin Home") {
+	if !tt.HasText("Remove from Home") {
 		t.Fatalf("expected return to pinned Home page; texts=%v", tt.Texts())
 	}
 
@@ -285,16 +285,16 @@ func TestCalmDiscoverySidebarTagsCLIMCPAndCustomHome(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	// Unpin Home restores default Workspace gallery and hides sidebar Home row cleanly.
-	if err := tt.Click("Unpin Home"); err != nil {
-		t.Fatalf("Click Unpin Home failed: %v", err)
+	// Remove from Home restores default Workspace gallery and hides sidebar Home row cleanly.
+	if err := tt.Click("Remove from Home"); err != nil {
+		t.Fatalf("Click Remove from Home failed: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
 	if app.HomeNoteID() != "" {
-		t.Fatalf("expected HomeNoteID cleared after Unpin Home, got %q", app.HomeNoteID())
+		t.Fatalf("expected HomeNoteID cleared after Remove from Home, got %q", app.HomeNoteID())
 	}
-	if tt.HasText("Unpin Home") || !tt.HasText("Deep Projects") {
+	if tt.HasText("Remove from Home") || !tt.HasText("Deep Projects") {
 		t.Fatalf("expected default Workspace gallery restored after unpin; texts=%v", tt.Texts())
 	}
 }

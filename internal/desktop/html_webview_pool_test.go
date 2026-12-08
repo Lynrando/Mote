@@ -8,13 +8,31 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
 func TestBuildSandboxedHTMLDocumentFragmentAndFullDoc(t *testing.T) {
+	origSurface := theme.Surface()
+	defer theme.SetSurface(origSurface)
+
+	theme.SetSurface(theme.SurfaceGlass)
 	lightTok := CurrentHTMLThemeTokens(false)
-	darkTok := CurrentHTMLThemeTokens(true)
+	darkGlassTok := CurrentHTMLThemeTokens(true)
+	if lightTok.Bg != "#ffffff" {
+		t.Fatalf("Glass light --mote-bg = %q, want #ffffff", lightTok.Bg)
+	}
+	if darkGlassTok.Bg != "#161a24" {
+		t.Fatalf("Glass dark --mote-bg = %q, want #161a24", darkGlassTok.Bg)
+	}
+	theme.SetSurface(theme.SurfaceMinimal)
+	darkMinTok := CurrentHTMLThemeTokens(true)
+	if darkMinTok.Bg != "#19191b" {
+		t.Fatalf("Minimal dark --mote-bg = %q, want #19191b", darkMinTok.Bg)
+	}
+	theme.SetSurface(theme.SurfaceGlass)
+	darkTok := darkGlassTok
 	if lightTok.Fg == "" || lightTok.Fg == "#ffffff" {
 		t.Fatalf("expected dark legible foreground in light theme, got %q", lightTok.Fg)
 	}
@@ -23,6 +41,13 @@ func TestBuildSandboxedHTMLDocumentFragmentAndFullDoc(t *testing.T) {
 	}
 	if lightTok.Fg == darkTok.Fg {
 		t.Fatalf("expected distinct light/dark foreground tokens, both %q", lightTok.Fg)
+	}
+	if lightTok.Link == "" || darkTok.Link == "" || lightTok.Link == darkTok.Link {
+		t.Fatalf("expected distinct light/dark --mote-link tokens, got light=%q dark=%q", lightTok.Link, darkTok.Link)
+	}
+	fallbackCSS := BuildHTMLThemeCSS(HTMLThemeTokens{Dark: true})
+	if !strings.Contains(fallbackCSS, "--mote-bg: #161a24;") || !strings.Contains(fallbackCSS, "a { color: var(--mote-link, var(--mote-accent)); }") {
+		t.Fatalf("fallback dark CSS did not resolve surface canvas bg / link rule:\n%s", fallbackCSS)
 	}
 
 	frag := `<div class="card"><h2>KPI</h2><p>42</p></div>`

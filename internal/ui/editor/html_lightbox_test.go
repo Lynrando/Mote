@@ -45,7 +45,9 @@ func TestHTMLBlockHoverExpandLightboxAndEscape(t *testing.T) {
 		t.Fatal("expected lightbox closed at rest")
 	}
 
-	// Click "Expand preview" -> opens calm lightbox overlay with separate :lightbox slotKey.
+	// Hover/select the HTML block to reveal the progressive corner expand pill, then click "Expand preview".
+	ed.selectBlock(ed.doc.Blocks[1].ID)
+	tt.Frame()
 	if err := tt.Click("Expand preview"); err != nil {
 		t.Fatalf("Click Expand preview failed: %v", err)
 	}

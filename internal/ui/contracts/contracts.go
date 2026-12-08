@@ -145,8 +145,8 @@ func (NoopMathMermaidRenderer) RenderBlockMath(c *ui.Context, latex string, maxW
 	theme.WithDark(dark, func() {
 		box := ui.Column(c).
 			Background(theme.CodeBg()).
-			Border(0.5, theme.CodeBorder()).
-			Radius(8).
+			Border(1, theme.CodeBorder()).
+			Radius(10).
 			Padding(10, 14)
 		if maxWidth > 0 {
 			box.MaxWidth(maxWidth)
@@ -167,8 +167,8 @@ func (NoopMathMermaidRenderer) RenderMermaid(c *ui.Context, source string, maxWi
 	theme.WithDark(dark, func() {
 		box := ui.Column(c).
 			Background(theme.CodeBg()).
-			Border(0.5, theme.CodeBorder()).
-			Radius(8).
+			Border(1, theme.CodeBorder()).
+			Radius(10).
 			Padding(10, 14).
 			Gap(4)
 		if maxWidth > 0 {
@@ -257,7 +257,7 @@ type BlockEditorDeps struct {
 	ListCollections          func() []CollectionSummary
 	OnCreateCollection       func() (id, title string, err error)
 	OnOpenCollection         func(dbID string)
-	RenderEmbeddedCollection func(c *ui.Context, blockID, dbID string)
+	RenderEmbeddedCollection func(c *ui.Context, blockID, dbID string, readOnly, compact bool)
 	RenderHTMLBlock          func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool
 	OnBlockDeleted           func(label string, undo func())
 	OnCreateComment          func(noteID string, in noteops.CreateCommentInput) (*model.CommentThread, error)
@@ -280,8 +280,14 @@ type BlockEditorProps struct {
 	ExternalVersion  uint64
 	Compact          bool
 	SidePeek         bool
-	ReadOnly         bool
-	ShowTOC          bool
+	ReadOnly bool
+	// DisableComments hides/disables comment actions and composers in hosts where
+	// database-backed comment threads are unavailable (e.g. External .md, Template Side-Peek, Quick Note).
+	DisableComments bool
+	// DisableWorkspaceEmbeds hides/disables workspace-only slash items (e.g. /collection, /board, /tag)
+	// when editing standalone external files.
+	DisableWorkspaceEmbeds bool
+	ShowTOC                bool
 	Placeholder      string
 	ScrollToHeading  string
 	Typography       TypographyPreset

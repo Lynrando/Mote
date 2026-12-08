@@ -40,7 +40,7 @@ const (
 
 const (
 	toastCloseOverhang float32 = 6
-	toastFontSize      float32 = 13
+	toastFontSize      float32 = TextCompact
 	toastIconSize      float32 = 16
 	toastInnerGap      float32 = 6
 	toastTextGap       float32 = 2
@@ -163,8 +163,15 @@ func (t Toast) renderBody(c *ui.Context, id uint64, onClose func()) ui.Element {
 		})
 }
 
+func (t Toast) iconColor() ui.Color {
+	if t.tone == ToastError {
+		return ColorDestructive()
+	}
+	return ColorForeground()
+}
+
 func (t Toast) renderContentChildren(c *ui.Context, id uint64, onClose func()) {
-	Icon(c, t.iconName(), toastIconSize, ColorForeground())
+	Icon(c, t.iconName(), toastIconSize, t.iconColor())
 
 	ui.Column(c).
 		Grow(1).
@@ -700,7 +707,7 @@ func (tr *Toaster) Render(c *ui.Context) {
 		ui.Column(c).
 			Key("design-toaster-outer").
 			Absolute().
-			Top(ToastTop - toastCloseOverhang).
+			Top(SurfaceToastTop() - toastCloseOverhang).
 			Left(0).
 			Right(0).
 			AlignItems(ui.Center).

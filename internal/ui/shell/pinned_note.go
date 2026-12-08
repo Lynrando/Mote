@@ -125,6 +125,7 @@ func (a *App) NewPinnedNoteSession(noteID string, hooks PinnedNoteHooks) *Pinned
 			s.invalidate()
 		},
 	)
+	wireEditorAttachmentPicker(s.editor, a.pickAttachmentFileForEditor)
 	s.loadInitial()
 	if a.st != nil {
 		s.unsubChanges = a.st.SubscribeChanges(s.onWorkspaceChangeEvent)
@@ -155,6 +156,43 @@ func (s *PinnedNoteSession) buildEditorDeps() contracts.BlockEditorDeps {
 			s.hooks.OpenInMainWindow()
 		}
 	}
+	deps.OnEditTags = func() {
+		if s.hooks.OpenInMainWindow != nil {
+			s.Flush()
+			s.app.FocusPinnedNoteInMain(s.noteID)
+			s.app.startNoteTagEditing(s.noteID)
+			s.hooks.OpenInMainWindow()
+			return
+		}
+		s.toaster.Show(design.NewToast(design.ToastInfo, "Open in main window to edit tags"))
+		s.invalidate()
+	}
+	deps.OnOpenWhiteboardModal = func(wbID string) {
+		if s.hooks.OpenInMainWindow != nil {
+			s.Flush()
+			s.app.openWhiteboardModal(wbID)
+			s.hooks.OpenInMainWindow()
+			return
+		}
+		s.toaster.Show(design.NewToast(design.ToastInfo, "Open in main window to edit canvas"))
+		s.invalidate()
+	}
+	deps.OnOpenCollection = func(dbID string) {
+		if s.hooks.OpenInMainWindow != nil {
+			s.Flush()
+			s.app.OpenCollection(dbID)
+			s.hooks.OpenInMainWindow()
+			return
+		}
+		s.toaster.Show(design.NewToast(design.ToastInfo, "Open in main window to view collection"))
+		s.invalidate()
+	}
+	deps.OnCreateComment = nil
+	deps.OnReplyComment = nil
+	deps.OnEditCommentMessage = nil
+	deps.OnResolveComment = nil
+	deps.OnDeleteComment = nil
+	deps.OnActiveCommentChange = nil
 	return deps
 }
 
@@ -1069,52 +1107,7 @@ func (s *PinnedNoteSession) View(c *ui.Context) {
 	}
 
 	root := ui.Column(c).Key("pn-root-" + s.noteID).Fill()
-	if isGlass {
-		useVibrant := c.Vibrancy() && !theme.OpaqueWindow()
-		alphaMul := float32(1.0)
-		if useVibrant {
-			alphaMul = 0.86
-		}
-		root.Draw(func(p *ui.Painter, r ui.Rect) {
-			if dark {
-				p.Fill(r, design.Alpha(theme.Hex(0x161a24), alphaMul), 0)
-				p.FillGradient(r, ui.LinearGradient{
-					Angle: 180,
-					Stops: []ui.GradientStop{
-						{Color: theme.RGBF(58, 96, 174, 0.13*alphaMul), At: 0.0},
-						{Color: theme.RGBF(58, 96, 174, 0.03*alphaMul), At: 0.34},
-						{Color: ui.Transparent, At: 0.65},
-					},
-				}, 0)
-				p.FillGradient(r, ui.LinearGradient{
-					Angle: 225,
-					Stops: []ui.GradientStop{
-						{Color: theme.RGBF(108, 78, 162, 0.09*alphaMul), At: 0.0},
-						{Color: ui.Transparent, At: 0.55},
-					},
-				}, 0)
-			} else {
-				p.Fill(r, design.Alpha(theme.Hex(0xfbfcfe), alphaMul), 0)
-				p.FillGradient(r, ui.LinearGradient{
-					Angle: 180,
-					Stops: []ui.GradientStop{
-						{Color: theme.RGBF(214, 230, 250, 0.24*alphaMul), At: 0.0},
-						{Color: theme.RGBF(214, 230, 250, 0.05*alphaMul), At: 0.34},
-						{Color: ui.Transparent, At: 0.65},
-					},
-				}, 0)
-				p.FillGradient(r, ui.LinearGradient{
-					Angle: 225,
-					Stops: []ui.GradientStop{
-						{Color: theme.RGBF(230, 222, 246, 0.14*alphaMul), At: 0.0},
-						{Color: ui.Transparent, At: 0.55},
-					},
-				}, 0)
-			}
-		})
-	} else {
-		root.Background(design.ColorBackground())
-	}
+	applySecondaryWindowBackdrop(c, root, isGlass, dark)
 
 	savedThisFrame := false
 	triggerSave := func() {
@@ -1222,10 +1215,10 @@ func (s *PinnedNoteSession) renderHeader(
 		dotCol = design.ColorBrandAccent()
 		statusText = "Saving…"
 	case dirty:
-		dotCol = design.Pick(0xd97706, 0xfbbf24)
+		dotCol = design.ColorWarningIcon()
 		statusText = "Editing"
 	case showSavedConfirm || recentAutosaveRem > 0:
-		dotCol = design.Pick(0x16a34a, 0x4ade80)
+		dotCol = design.ColorSuccess()
 		statusText = "Saved"
 	}
 
@@ -1424,8 +1417,9 @@ func (s *PinnedNoteSession) renderEditorCanvas(
 				ExternalVersion: s.extVer,
 				Compact:         true,
 				ReadOnly:        false,
+				DisableComments: true,
 				ShowTOC:         false,
-				Placeholder:     "Start writing, or press '/' for commands…",
+				Placeholder:     "Press '/' for commands, or start writing…",
 				Typography:      prefs.Typography,
 				Templates:       tplSummaries,
 				Renderer:        s.app.renderer,

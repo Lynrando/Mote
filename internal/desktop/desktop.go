@@ -24,6 +24,7 @@ import (
 
 	"github.com/Lynrando/Mote/internal/assets"
 	"github.com/Lynrando/Mote/internal/config"
+	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
@@ -66,9 +67,23 @@ type Options struct {
 	OnShutdown           func()
 }
 
+// MainWindowTrafficLightPosition returns the native macOS traffic-light origin
+// centered inside the 54pt HeaderH for the given surface preset:
+//   - SurfaceGlass:   {X: 26, Y: 31} (accounts for 10pt outer floating island padding)
+//   - SurfaceMinimal: {X: 16, Y: 21} (0pt outer padding, centered inside 54pt header)
+func MainWindowTrafficLightPosition(surface theme.SurfacePreset) mygo.Point {
+	if theme.NormalizeSurface(string(surface)) == theme.SurfaceMinimal {
+		return mygo.Point{X: 16, Y: 21}
+	}
+	return mygo.Point{X: 26, Y: 31}
+}
+
 // BuildMainWindowOptions returns the canonical Mote pure native GPU WindowOptions
 // for the main Mote desktop window (zero WebView / zero URL).
+// TrafficLightPosition defaults to SurfaceGlass ({X: 26, Y: 31}); callers launching
+// directly into Crafted Minimal can override it via MainWindowTrafficLightPosition.
 func BuildMainWindowOptions(content mygo.Content) mygo.WindowOptions {
+	tlPos := MainWindowTrafficLightPosition(theme.SurfaceGlass)
 	return mygo.WindowOptions{
 		Title:                "Mote",
 		Content:              content,
@@ -77,7 +92,7 @@ func BuildMainWindowOptions(content mygo.Content) mygo.WindowOptions {
 		MinWidth:             780,
 		MinHeight:            540,
 		TitleBarStyle:        mygo.TitleBarHidden,
-		TrafficLightPosition: &mygo.Point{X: 26, Y: 31},
+		TrafficLightPosition: &tlPos,
 		Vibrancy:             mygo.VibrancySidebar,
 		BackgroundColor:      "light-dark(#eff0f1, #1c1c1c)",
 		StateKey:             "main",
@@ -400,6 +415,7 @@ func RenderDefaultMainView(c *ui.Context, app *state.AppState) {
 		snap = app.Snapshot()
 	}
 	prefs.ApplyToTheme(c)
+	design.ApplyThemeScrollbar(c)
 	theme.SetNativeHeaderSupported(c.Vibrancy())
 
 	if c.Vibrancy() && !theme.OpaqueWindow() {
@@ -488,6 +504,7 @@ func RenderDefaultQuickNoteView(c *ui.Context, app *state.AppState, closeWin fun
 		prefs = app.Prefs()
 	}
 	prefs.ApplyToTheme(c)
+	design.ApplyThemeScrollbar(c)
 	theme.SetNativeHeaderSupported(c.Vibrancy())
 	c.Root().Background(theme.BgBody())
 
@@ -672,6 +689,8 @@ func Run(opts Options) error {
 			}
 			syncNativeThemeSource()
 		}))
+		tlPos := MainWindowTrafficLightPosition(theme.NormalizeSurface(appState.Prefs().SurfaceMaterial))
+		winOpts.TrafficLightPosition = &tlPos
 		w := mygo.NewWindow(winOpts)
 		winVisible.Store(!winOpts.Hidden)
 		unsubVis := bindWindowVisibility(w, &winVisible, func() {

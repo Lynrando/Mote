@@ -165,7 +165,12 @@ func (a *App) renderFocusTopBar(c *ui.Context) {
 }
 
 func (a *App) renderExpandSidebarBtn(c *ui.Context) {
+	btnR := design.SurfaceRadiusControl()
+	if theme.IsGlassSurface() {
+		btnR = design.RadiusPill
+	}
 	design.GhostButton("tb-expand-sb").
+		Radius(btnR).
 		Icon("sidebar").
 		Tooltip("Expand sidebar (⌘\\)").
 		OnClick(func() { a.ToggleSidebar() }).
@@ -253,8 +258,9 @@ func (a *App) renderTopBarCreateSlot(c *ui.Context, open bool, btnR float32, inG
 	})
 }
 
-// renderBrowseTopBar renders Mote's single-row 48pt borderless topbar for Home and Folder views:
-// left location title/breadcrumb, centered calm search pill (⌘K), right 3 GhostButtons (… / import / +).
+// renderBrowseTopBar renders Mote's single-row 54pt (HeaderH) borderless topbar for Home and Folder views:
+// left location title/breadcrumb, centered calm search pill (⌘K) when the sidebar is collapsed,
+// and right-aligned actions.
 func (a *App) renderBrowseTopBar(
 	c *ui.Context,
 	snap state.WorkspaceSnapshot,
@@ -322,7 +328,10 @@ func (a *App) renderBrowseTopBar(
 			ui.Box(c).Key("tb-drag-left").Grow(1).Shrink(1).MinWidth(8).FillHeight().DragWindow()
 		})
 
-	if !floatCenterSearch {
+	// Show the topbar Search pill only when the sidebar is collapsed; when expanded,
+	// sb-search-trigger already provides prominent ⌘K access on the left (avoid duplicate controls).
+	showTopSearch := prefs.SidebarCollapsed
+	if showTopSearch && !floatCenterSearch {
 		a.renderSearchPill(c)
 	}
 
@@ -363,7 +372,7 @@ func (a *App) renderBrowseTopBar(
 								Height(24).
 								Radius(btnR).
 								Icon("x").
-								Label("Unpin Home").
+								Label("Remove from Home").
 								Tooltip("Restore default Home view").
 								OnClick(func() { a.SetHomeNote("") }).
 								Render(c)
@@ -373,7 +382,7 @@ func (a *App) renderBrowseTopBar(
 			a.renderTopBarCreateSlot(c, prefs.SidebarCollapsed, btnR, true, 0)
 		})
 
-	if floatCenterSearch {
+	if showTopSearch && floatCenterSearch {
 		ui.Row(c).Key("tb-search-center-layer").
 			Absolute().Left(0).Right(0).Top(0).Bottom(0).
 			Justify(ui.Center).AlignItems(ui.Center).
@@ -758,14 +767,12 @@ func (a *App) renderDocTopBar(
 			if starBtn.Hovered() {
 				starBtn.Background(design.ColorWashHover())
 			}
-			starCol := design.ColorMutedForeground()
+			starCol := design.ColorForeground()
 			if isFav {
 				starCol = favoriteStarColor()
-			} else if starBtn.Hovered() {
-				starCol = design.ColorForeground()
 			}
 			starBtn.Children(func() {
-				design.Icon(c, "star", 14, starCol)
+				design.Icon(c, "star", 16, starCol)
 			})
 
 			renderTopBarCommentsBtn(c, a, snap, target.ID, btnR)
@@ -814,14 +821,12 @@ func (a *App) renderDocTopBar(
 			if starBtn.Hovered() {
 				starBtn.Background(design.ColorWashHover())
 			}
-			starCol := design.ColorMutedForeground()
+			starCol := design.ColorForeground()
 			if isFav {
 				starCol = favoriteStarColor()
-			} else if starBtn.Hovered() {
-				starCol = design.ColorForeground()
 			}
 			starBtn.Children(func() {
-				design.Icon(c, "star", 14, starCol)
+				design.Icon(c, "star", 16, starCol)
 			})
 		}
 
@@ -847,11 +852,15 @@ func (a *App) renderDocTopBar(
 }
 
 func (a *App) renderCrumbBtn(c *ui.Context, id, label string, onClick func()) {
+	crumbR := design.G.MenuRowR
+	if theme.IsGlassSurface() {
+		crumbR = design.RadiusPill
+	}
 	btn := ui.ButtonBase(c.Key(id)).
 		Label(label).
 		Height(24).
 		Padding(0, 6).
-		Radius(design.G.MenuRowR).
+		Radius(crumbR).
 		Row().
 		Center().
 		FocusRing(false).
@@ -1029,7 +1038,7 @@ func (a *App) renderWhiteboardBreadcrumb(c *ui.Context, snap state.WorkspaceSnap
 		}
 
 		ui.Row(c).Padding(0, 2).AlignItems(ui.Center).Shrink(0).Children(func() {
-			design.Icon(c, "board", 13.5, design.ColorMutedForeground())
+			design.Icon(c, "board", 13.5, design.ColorBrandAccent())
 		})
 
 		prevTitle := a.wbTitle
@@ -1040,8 +1049,8 @@ func (a *App) renderWhiteboardBreadcrumb(c *ui.Context, snap state.WorkspaceSnap
 			Padding(0, 6).
 			Radius(design.G.MenuRowR).
 			Font(theme.UIFamily()).
-			FontSize(design.TextSM).
-			FontWeight(500).
+			FontSize(12.5).
+			FontWeight(600).
 			TextColor(design.ColorForeground()).
 			Placeholder("Untitled Canvas").
 			PlaceholderColor(design.ColorFieldPlaceholder()).
@@ -1109,7 +1118,6 @@ func (a *App) renderTopBarMenus(
 		} else {
 			dbID := db.ID
 			dbName := collectionDisplayTitle(db)
-			hasFolder := db.FolderID != nil && strings.TrimSpace(*db.FolderID) != ""
 			left, top, fitH, _ := placePopover(c, a.colTopMoreRect, design.AlignEnd, design.MenuWSM, 160, 320)
 			ui.Overlay(c, func() {
 				ui.Box(c).Key("tb-col-more-backdrop").
@@ -1133,12 +1141,6 @@ func (a *App) renderTopBarMenus(
 							a.colTopMoreOpen = false
 							a.OpenMoveDialog(state.DocKindCollection, dbID)
 						}).Render(c)
-						if hasFolder {
-							design.NewMenuItem("tbc-root").Icon("home").Label("Move to root").OnClick(func() {
-								a.colTopMoreOpen = false
-								a.MoveCollectionToFolder(dbID, nil)
-							}).Render(c)
-						}
 						design.MenuSeparator(c)
 						design.NewMenuItem("tbc-hide").Icon("eye-off").Label("Hide").OnClick(func() {
 							a.colTopMoreOpen = false

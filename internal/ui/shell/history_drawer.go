@@ -405,7 +405,7 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 				// Header
 				ui.Row(c).Key("history-hdr").
 					FillWidth().
-					Padding(14, 12, 10, 14).
+					Padding(12, 12, 10, 14).
 					AlignItems(ui.Center).
 					Justify(ui.SpaceBetween).
 					BorderWidth(0, 0, 1, 0).
@@ -413,6 +413,7 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 					Shrink(0).
 					Children(func() {
 						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+							design.Icon(c, "history", 15, design.ColorForeground())
 							ui.Text(c, "Version history").
 								SingleLine().
 								Font(theme.UIFamily()).
@@ -420,7 +421,7 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 								FontWeight(600).
 								TextColor(design.ColorForeground())
 							if len(a.historyList) > 0 {
-								design.NewBadge(fmt.Sprintf("%d", len(a.historyList))).Render(c)
+								renderDrawerCountPill(c, len(a.historyList))
 							}
 						})
 						design.GhostButton("history-close").
@@ -527,14 +528,9 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 										TextColor(design.ColorMutedForeground())
 								})
 								if m.isConflict {
-									badgeBg := theme.RGBF(245, 158, 11, 0.14)
-									badgeFg := theme.Hex(0xb45309)
-									badgeBd := theme.RGBF(245, 158, 11, 0.35)
-									if theme.Dark() {
-										badgeBg = theme.RGBF(245, 158, 11, 0.18)
-										badgeFg = theme.Hex(0xfbbf24)
-										badgeBd = theme.RGBF(245, 158, 11, 0.40)
-									}
+									badgeBg := design.ColorWarningSoft()
+									badgeFg := design.ColorWarning()
+									badgeBd := design.Alpha(design.ColorWarningIcon(), 0.38)
 									ui.Row(c).Key("hist-conflict-badge-"+r.ID).
 										Shrink(0).
 										Padding(1, 6).
@@ -665,10 +661,11 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 				})
 			})
 
+		drawerTop, drawerEdge := floatingDrawerInsets()
 		drawer.Absolute().
-			Top(HeaderH + 8).
-			Right(8).
-			Bottom(8).
+			Top(drawerTop).
+			Right(drawerEdge).
+			Bottom(drawerEdge).
 			Clip().
 			Focusable().
 			FocusRing(false)

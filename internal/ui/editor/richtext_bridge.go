@@ -48,6 +48,7 @@ type inlineRegistry struct {
 	mathRects      map[string]ui.Rect          // key -> live window-space attachment rect
 	mathMetrics    map[string]inlineMathMetric // key -> baseline ascent/descent metrics
 	mathMetricsVer uint32
+	mathFontSize   float32
 	activeMathKey  string // key currently open in inline-math-popover
 	seq            int
 }
@@ -142,6 +143,7 @@ type blockRichState struct {
 	estH               float32
 	estW               float32
 	estFontSize        float32
+	mathFontSize       float32
 	estVer             uint64
 	estExact           bool
 	settleRequested    bool
@@ -328,10 +330,18 @@ func makeInlineMathAttachment(key, latex string) *richtext.Attachment {
 }
 
 func makeInlineMathAttachmentWithReg(reg *inlineRegistry, key, latex string) *richtext.Attachment {
+	mathSize := float32(15)
+	if reg != nil && reg.mathFontSize > 0 {
+		mathSize = reg.mathFontSize
+	}
 	trimmed := strings.TrimSpace(latex)
 	if trimmed == "" {
 		const pillLabel = "√x New equation"
-		measureFont := ui.Font{Family: theme.UIFamily(), Size: 12.5}
+		pillSize := float32(12.5)
+		if mathSize != 15 {
+			pillSize = clampFloat32(mathSize*(12.5/15.0), 10.5, 22)
+		}
+		measureFont := ui.Font{Family: theme.UIFamily(), Size: pillSize}
 		tl := ui.ShapeText(pillLabel, measureFont, 0)
 		tw, th := tl.Size()
 		w := max(float32(36), min(float32(220), tw+12))
@@ -358,12 +368,12 @@ func makeInlineMathAttachmentWithReg(reg *inlineRegistry, key, latex string) *ri
 				if reg != nil {
 					reg.setMathRect(key, r)
 				}
-				fill := design.ColorWashHover()
+				fill := design.ColorWashSubtle()
 				if reg != nil && reg.activeMathKey == key {
 					fill = design.Alpha(design.ColorBrandAccent(), 0.12)
 				}
 				pt.Fill(r, fill, 4)
-				curTL := ui.ShapeText(pillLabel, ui.Font{Family: theme.UIFamily(), Size: 12.5}, 0)
+				curTL := ui.ShapeText(pillLabel, ui.Font{Family: theme.UIFamily(), Size: pillSize}, 0)
 				cw, ch := curTL.Size()
 				dx := r.X + max(float32(4), (r.W-cw)/2)
 				py := r.Y + (r.H-ch)/2
@@ -372,7 +382,7 @@ func makeInlineMathAttachmentWithReg(reg *inlineRegistry, key, latex string) *ri
 		}
 	}
 
-	box, _ := renderers.LayoutMathCached(trimmed, 15, false)
+	box, _ := renderers.LayoutMathCached(trimmed, mathSize, false)
 	w := max(float32(12), min(float32(420), box.Width+6))
 	// Split total vertical extent into baseline-relative ascent (ObjectHeight) and descent
 	// (ObjectDescent) so surrounding body text and task checkboxes stay on the exact same
@@ -755,30 +765,16 @@ func appendCommentTag(existingTag, threadID string) string {
 // Light mode: rgba(255, 212, 0, 0.18) normal / rgba(255, 212, 0, 0.32) active.
 // Dark mode:  rgba(255, 204, 0, 0.22) normal / rgba(255, 204, 0, 0.32) active.
 func CommentAmberWashColor(active bool) ui.Color {
-	if theme.Dark() {
-		if active {
-			return ui.Color{R: 255, G: 204, B: 0, A: 82}
-		}
-		return ui.Color{R: 255, G: 204, B: 0, A: 56}
-	}
-	if active {
-		return ui.Color{R: 255, G: 212, B: 0, A: 82}
-	}
-	return ui.Color{R: 255, G: 212, B: 0, A: 46}
+	return design.ColorCommentAmberFill(active)
 }
 
-// CommentAmberUnderlineColor returns Mote's crisp warm amber bottom underline color (#EAB308 / #CA8A04).
+// CommentAmberUnderlineColor returns Mote's crisp warm amber bottom underline color.
 func CommentAmberUnderlineColor(active bool) ui.Color {
-	if theme.Dark() {
-		if active {
-			return theme.Hex(0xEAB308)
-		}
-		return theme.Hex(0xCA8A04)
-	}
+	stroke := design.ColorCommentAmberStroke()
 	if active {
-		return theme.Hex(0xCA8A04)
+		return stroke
 	}
-	return theme.Hex(0xEAB308)
+	return design.Alpha(stroke, 0.78)
 }
 
 // StyleCommentSpan applies Mote's warm amber highlight wash to spans belonging to an OPEN comment thread,
@@ -1999,6 +1995,7 @@ func StyleTemplateMentionSpans(spans []ui.Span) []ui.Span {
 			piece.Color = accent
 			piece.Background = accentSoft
 			piece.Radius = 4
+			piece.PaddingX = 2
 			out = append(out, piece)
 			pos = rg[1]
 		}

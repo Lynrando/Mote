@@ -279,6 +279,7 @@ type commentRichThemeKey struct {
 	codeBg   ui.Color
 	border   ui.Color
 	accent   ui.Color
+	accentFg ui.Color
 	padX     float32
 	padY     float32
 }
@@ -303,6 +304,7 @@ func commentRichThemeCached(padX, padY float32) *richtext.Theme {
 		codeBg:   theme.CodeChip(),
 		border:   design.ColorBorder(),
 		accent:   design.ColorBrandAccent(),
+		accentFg: design.ColorBrandAccentForeground(),
 		padX:     padX,
 		padY:     padY,
 	}
@@ -332,7 +334,7 @@ func commentRichThemeCached(padX, padY float32) *richtext.Theme {
 		Indent:              1.35,
 		Marker:              mutedFg,
 		Checkbox:            key.accent,
-		Checkmark:           ui.RGB(255, 255, 255),
+		Checkmark:           key.accentFg,
 		QuoteBar:            key.border,
 		QuoteBarWidth:       2.5,
 		QuoteText:           mutedFg,
@@ -548,7 +550,7 @@ func RenderCommentMarkdown(c *ui.Context, key, body string, opts CommentBodyOpti
 						if st.Checked {
 							chk.Background(accentCol)
 							chk.Children(func() {
-								design.Icon(c, "check", 9, ui.RGB(255, 255, 255))
+								design.Icon(c, "check", 9, design.ColorBrandAccentForeground())
 							})
 						} else {
 							chk.Border(1.1, muted)

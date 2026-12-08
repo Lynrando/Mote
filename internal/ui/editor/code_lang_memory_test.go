@@ -42,6 +42,7 @@ func TestCodeBlockRemembersLastSelectedLanguage(t *testing.T) {
 	ed.codeLangMenuID = cb0.ID
 	ed.codeLangAnchorRect = ui.Rect{X: 80, Y: 80, W: 90, H: 24}
 	tt.Frame()
+	tt.Frame()
 	if err := tt.Click("Go"); err != nil {
 		t.Fatalf("click Go language option: %v", err)
 	}
@@ -137,6 +138,7 @@ func TestCodeBlockRemembersLastSelectedLanguage(t *testing.T) {
 	}
 
 	// 8. Re-clicking Turn into -> Code block on an existing Rust block preserves Rust.
+	tt.Move(0, 0)
 	cbRust := ed.doc.Blocks[7]
 	ed.blockMenuID = cbRust.ID
 	ed.blockMenuSubTurn = true
@@ -153,6 +155,7 @@ func TestCodeBlockRemembersLastSelectedLanguage(t *testing.T) {
 	// 9. Explicitly choosing Plaintext updates remembered language back to plaintext.
 	ed.codeLangMenuID = ed.doc.Blocks[6].ID
 	ed.codeLangAnchorRect = ui.Rect{X: 80, Y: 360, W: 90, H: 24}
+	tt.Frame()
 	tt.Frame()
 	if err := tt.Click("Plaintext"); err != nil {
 		t.Fatalf("click Plaintext option: %v", err)

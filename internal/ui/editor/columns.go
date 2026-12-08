@@ -630,6 +630,78 @@ func (d *DocumentAST) MoveBlockToTarget(srcID, dstID string, side blockDropSide)
 	return true
 }
 
+// MoveBlockIntoContainer moves srcID into the end of containerID's Children slice,
+// wrapping moved listItem/taskItem nodes into their source list kind and cleaning up
+// any emptied source column or non-column container.
+func (d *DocumentAST) MoveBlockIntoContainer(srcID, containerID string) bool {
+	defer d.InvalidateIndex()
+	if d == nil || srcID == "" || containerID == "" || srcID == containerID {
+		return false
+	}
+	srcLoc, okS := d.FindBlock(srcID)
+	dstLoc, okD := d.FindBlock(containerID)
+	if !okS || !okD || srcLoc.List == nil || dstLoc.Block == nil {
+		return false
+	}
+	if (srcLoc.Block.Type == "toggleHeadingSummary" || srcLoc.Block.Type == "toggleBlockSummary") && srcLoc.Parent != nil {
+		return d.MoveBlockIntoContainer(srcLoc.Parent.ID, containerID)
+	}
+	if srcLoc.Block.Type == "column" {
+		return false
+	}
+	if dstLoc.Block.ID == srcID {
+		return false
+	}
+	for _, anc := range dstLoc.Ancestors {
+		if anc != nil && anc.ID == srcID {
+			return false
+		}
+	}
+	// Check nesting invariants relative to destination container + its ancestors.
+	checkLoc := &BlockLocation{
+		Ancestors: append(slices.Clone(dstLoc.Ancestors), dstLoc.Block),
+	}
+	if !canNestTargetKindInLocation(checkLoc, srcLoc.Block.Type) {
+		return false
+	}
+
+	oldParent := srcLoc.Parent
+	oldColID := ""
+	if oldParent != nil && oldParent.Type == "column" {
+		oldColID = oldParent.ID
+	}
+	moved := srcLoc.Block
+	if moved.Type == "listItem" || moved.Type == "taskItem" {
+		listType := "bulletList"
+		if moved.Type == "taskItem" {
+			listType = "taskList"
+		} else if oldParent != nil && (oldParent.Type == "bulletList" || oldParent.Type == "orderedList" || oldParent.Type == "taskList") {
+			listType = oldParent.Type
+		}
+		moved = &BlockNode{
+			ID:       nextBlockID(),
+			Type:     listType,
+			Children: []*BlockNode{moved},
+		}
+		if listType == "orderedList" {
+			moved.Attrs = map[string]any{"start": 1}
+		}
+	}
+
+	*srcLoc.List = slices.Delete(*srcLoc.List, srcLoc.Index, srcLoc.Index+1)
+	dstLoc.Block.Children = append(dstLoc.Block.Children, moved)
+
+	if oldColID != "" {
+		d.CleanupColumnAfterRemoval(oldColID)
+	} else {
+		d.cleanupNonColumnParent(oldParent)
+	}
+	if len(d.Blocks) == 0 {
+		d.Blocks = []*BlockNode{NewParagraphBlock("")}
+	}
+	return true
+}
+
 func (d *DocumentAST) cleanupNonColumnParent(parent *BlockNode) {
 	if d == nil || parent == nil || len(parent.Children) > 0 {
 		return
@@ -732,11 +804,28 @@ func (e *BlockEditor) renderColumnList(c *ui.Context, cl *BlockNode, props contr
 			colBox.Children(func() {
 				prevCL := e.renderingColList
 				prevIdx := e.renderingColIdx
+				prevInnerW := e.curPaperInnerW
+				colW := colBox.Bounds().W
+				if colW <= 0 {
+					colW = flexPoolW * float32(widths[colIdx]/100.0)
+				}
+				gutterPad := float32(0)
+				if !props.ReadOnly && !props.Compact {
+					if colIdx == 0 {
+						gutterPad = EditorTopHandleGutterWidth
+					} else {
+						gutterPad = columnInnerGutterW
+					}
+				}
+				if colW > 0 {
+					e.curPaperInnerW = max(float32(120), colW-gutterPad)
+				}
 				e.renderingColList = cl
 				e.renderingColIdx = colIdx
 				e.renderBlockListIn(c, col, &col.Children, props, depth+1)
 				e.renderingColList = prevCL
 				e.renderingColIdx = prevIdx
+				e.curPaperInnerW = prevInnerW
 			})
 			cumPct += widths[colIdx]
 

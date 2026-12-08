@@ -82,7 +82,7 @@ func (d *Dialog) OnEscape(fn func()) *Dialog           { d.onEscape = fn; return
 func (d *Dialog) OnEnter(fn func()) *Dialog            { d.onEnter = fn; return d }
 func (d *Dialog) Footer(fn func(c *ui.Context)) *Dialog { d.footerFn = fn; return d }
 
-// Render builds the Dialog card (ColorPopover, DialogR=16, DialogPad=24,
+// Render builds the Dialog card (ColorPopover, SurfaceRadiusCard, DialogPad=24,
 // DialogGap=24, ShadowDialog) and executes bodyFn and Footer inside InRaised.
 func (d *Dialog) Render(c *ui.Context, bodyFn func(c *ui.Context)) ui.Element {
 	g := GeoOf()
@@ -100,7 +100,7 @@ func (d *Dialog) Render(c *ui.Context, bodyFn func(c *ui.Context)) ui.Element {
 	el.Role(role).
 		Width(d.width).
 		Background(ColorPopover()).
-		Radius(g.DialogR).
+		Radius(SurfaceRadiusCard()).
 		Padding(g.DialogPad).
 		Gap(g.DialogGap).
 		Font(theme.UIFamily()).

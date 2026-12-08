@@ -213,11 +213,28 @@ func (b *BlockNode) Clone() *BlockNode {
 	return out
 }
 
-// CloneWithNewIDs returns a deep copy of the block with fresh runtime IDs (for duplication).
+// CloneWithNewIDs returns a deep copy of the block with fresh runtime IDs and stripped
+// persisted comment identifiers (Attrs["id"] and inline comment marks) for duplication.
 func (b *BlockNode) CloneWithNewIDs() *BlockNode {
 	cp := b.Clone()
 	reassignBlockIDs(cp)
 	return cp
+}
+
+func cloneForConversion(b *BlockNode) *BlockNode {
+	cp := b.Clone()
+	reassignRuntimeIDs(cp)
+	return cp
+}
+
+func reassignRuntimeIDs(b *BlockNode) {
+	if b == nil {
+		return
+	}
+	b.ID = nextBlockID()
+	for _, ch := range b.Children {
+		reassignRuntimeIDs(ch)
+	}
 }
 
 func reassignBlockIDs(b *BlockNode) {
@@ -225,6 +242,27 @@ func reassignBlockIDs(b *BlockNode) {
 		return
 	}
 	b.ID = nextBlockID()
+	if b.Attrs != nil {
+		delete(b.Attrs, "id")
+		if len(b.Attrs) == 0 {
+			b.Attrs = nil
+		}
+	}
+	for i := range b.Inlines {
+		if len(b.Inlines[i].Marks) == 0 {
+			continue
+		}
+		var kept []Mark
+		for _, m := range b.Inlines[i].Marks {
+			if m.Type == "comment" {
+				continue
+			}
+			kept = append(kept, m)
+		}
+		if len(kept) != len(b.Inlines[i].Marks) {
+			b.Inlines[i].Marks = kept
+		}
+	}
 	for _, ch := range b.Children {
 		reassignBlockIDs(ch)
 	}
@@ -1160,7 +1198,7 @@ func collectASTProjection(b *BlockNode, lines *[]string, cover *string, seen map
 			}
 		}
 		return
-	case "paragraph", "heading", "codeBlock", "toggleHeadingSummary":
+	case "paragraph", "heading", "codeBlock", "toggleHeadingSummary", "toggleBlockSummary":
 		txt := strings.TrimRightFunc(astInlinesProjectionText(b.Inlines), unicode.IsSpace)
 		if strings.TrimSpace(txt) != "" {
 			*lines = append(*lines, txt)
@@ -1875,7 +1913,7 @@ func extractContainerBlocks(blk *BlockNode) []*BlockNode {
 		out := make([]*BlockNode, 0, len(blk.Children))
 		for _, ch := range blk.Children {
 			if ch != nil {
-				out = append(out, ch.CloneWithNewIDs())
+				out = append(out, cloneForConversion(ch))
 			}
 		}
 		if len(out) == 0 {
@@ -1886,12 +1924,16 @@ func extractContainerBlocks(blk *BlockNode) []*BlockNode {
 		var out []*BlockNode
 		sum, body := blk.ToggleParts()
 		if sum != nil && (len(sum.Inlines) > 0 || body == nil || len(body.Children) == 0) {
-			out = append(out, &BlockNode{ID: nextBlockID(), Type: "paragraph", Inlines: cloneInlineSlice(sum.Inlines)})
+			p := &BlockNode{ID: nextBlockID(), Type: "paragraph", Inlines: cloneInlineSlice(sum.Inlines)}
+			if pid := strings.TrimSpace(sum.AttrString("id")); pid != "" {
+				p.SetAttr("id", pid)
+			}
+			out = append(out, p)
 		}
 		if body != nil {
 			for _, ch := range body.Children {
 				if ch != nil {
-					out = append(out, ch.CloneWithNewIDs())
+					out = append(out, cloneForConversion(ch))
 				}
 			}
 		}
@@ -1907,7 +1949,7 @@ func extractContainerBlocks(blk *BlockNode) []*BlockNode {
 			}
 			for _, ch := range item.Children {
 				if ch != nil {
-					out = append(out, ch.CloneWithNewIDs())
+					out = append(out, cloneForConversion(ch))
 				}
 			}
 		}
@@ -1915,6 +1957,8 @@ func extractContainerBlocks(blk *BlockNode) []*BlockNode {
 			return []*BlockNode{NewParagraphBlock("")}
 		}
 		return out
+	case "codeBlock", "table", "blockMath", "moteImage", "moteAttachment", "moteWhiteboard", "moteCollection", "htmlBlock", "horizontalRule":
+		return []*BlockNode{cloneForConversion(blk)}
 	default:
 		lines := extractRichLines(blk)
 		out := make([]*BlockNode, 0, max(1, len(lines)))
@@ -1943,13 +1987,17 @@ func extractListItemsForTarget(blk *BlockNode, itemType string) []*BlockNode {
 			if ch == nil {
 				continue
 			}
-			cp := ch.CloneWithNewIDs()
+			cp := cloneForConversion(ch)
 			cp.Type = itemType
+			persistedID := strings.TrimSpace(ch.AttrString("id"))
 			if itemType == "taskItem" {
 				checked := ch.AttrBool("checked", false)
 				cp.Attrs = map[string]any{"checked": checked}
 			} else {
 				cp.Attrs = nil
+			}
+			if persistedID != "" {
+				cp.SetAttr("id", persistedID)
 			}
 			if len(cp.Children) == 0 {
 				cp.Children = []*BlockNode{NewParagraphBlock("")}
@@ -1989,8 +2037,56 @@ func linesToPlainCode(lines [][]InlineNode) string {
 	return strings.Join(parts, "\n")
 }
 
+// canNestTargetKindInLocation enforces container nesting invariants so tables/callouts/code blocks
+// cannot be placed inside table cells and columnLists cannot be nested inside columns or table cells.
+func canNestTargetKindInLocation(loc *BlockLocation, targetKind string) bool {
+	if loc == nil {
+		return true
+	}
+	inCol := false
+	inTableCell := false
+	for _, anc := range loc.Ancestors {
+		if anc == nil {
+			continue
+		}
+		switch anc.Type {
+		case "column", "columnList":
+			inCol = true
+		case "tableCell", "tableHeader":
+			inTableCell = true
+		}
+	}
+	if inTableCell {
+		switch targetKind {
+		case "columns2", "columns3", "columns4", "columnList", "table", "callout", "codeBlock", "mermaid":
+			return false
+		}
+	}
+	if inCol {
+		switch targetKind {
+		case "columns2", "columns3", "columns4", "columnList":
+			return false
+		}
+	}
+	return true
+}
+
+// isTurnIntoSupported reports whether blkType can safely be converted via "Turn into"
+// without silently destroying atomic media, embed, table, or math payloads.
+func isTurnIntoSupported(blkType string) bool {
+	switch blkType {
+	case "paragraph", "heading", "toggleHeading", "toggleBlock",
+		"toggleHeadingSummary", "toggleBlockSummary",
+		"bulletList", "orderedList", "taskList", "listItem", "taskItem",
+		"blockquote", "callout", "codeBlock":
+		return true
+	default:
+		return false
+	}
+}
+
 // ConvertBlock losslessly converts a block into another block kind while preserving
-// rich inline marks, multi-item list structures, and nested container children.
+// rich inline marks, multi-item list structures, persisted block IDs, and nested container children.
 func (d *DocumentAST) ConvertBlock(blockID, targetKind string) (newFocusID string, ok bool) {
 	loc, found := d.FindBlock(blockID)
 	if !found || loc.List == nil {
@@ -2000,6 +2096,10 @@ func (d *DocumentAST) ConvertBlock(blockID, targetKind string) (newFocusID strin
 	if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") && loc.Parent != nil {
 		return d.ConvertBlock(loc.Parent.ID, targetKind)
 	}
+	if !canNestTargetKindInLocation(loc, targetKind) {
+		return "", false
+	}
+	persistedID := strings.TrimSpace(blk.AttrString("id"))
 	// Converting a listItem / taskItem (or the primary paragraph inside it) cleanly converts
 	// that single item and splits surrounding list items so ProseMirror list invariants hold.
 	if blk.Type == "listItem" || blk.Type == "taskItem" ||
@@ -2019,6 +2119,9 @@ func (d *DocumentAST) ConvertBlock(blockID, targetKind string) (newFocusID strin
 			open := blk.IsToggleOpen()
 			blk.Type = "toggleBlock"
 			blk.Attrs = map[string]any{"open": open}
+			if persistedID != "" {
+				blk.Attrs["id"] = persistedID
+			}
 			if sum, _ := blk.ToggleParts(); sum != nil {
 				return sum.ID, true
 			}
@@ -2029,6 +2132,9 @@ func (d *DocumentAST) ConvertBlock(blockID, targetKind string) (newFocusID strin
 			open := blk.IsToggleOpen()
 			blk.Type = "toggleHeading"
 			blk.Attrs = map[string]any{"level": lvl, "open": open}
+			if persistedID != "" {
+				blk.Attrs["id"] = persistedID
+			}
 			if sum, _ := blk.ToggleParts(); sum != nil {
 				return sum.ID, true
 			}
@@ -2037,10 +2143,14 @@ func (d *DocumentAST) ConvertBlock(blockID, targetKind string) (newFocusID strin
 			ensureToggleChildren(blk)
 			sum, body := blk.ToggleParts()
 			headID := blk.ID
+			headPersistedID := persistedID
 			var headInlines []InlineNode
 			if sum != nil {
 				headID = sum.ID
 				headInlines = cloneInlineSlice(sum.Inlines)
+				if spid := strings.TrimSpace(sum.AttrString("id")); spid != "" && headPersistedID == "" {
+					headPersistedID = spid
+				}
 			}
 			var headBlk *BlockNode
 			if targetKind == "paragraph" {
@@ -2048,6 +2158,9 @@ func (d *DocumentAST) ConvertBlock(blockID, targetKind string) (newFocusID strin
 			} else {
 				lvl := int(targetKind[1] - '0')
 				headBlk = &BlockNode{ID: headID, Type: "heading", Attrs: map[string]any{"level": lvl}, Inlines: headInlines}
+			}
+			if headPersistedID != "" {
+				headBlk.SetAttr("id", headPersistedID)
 			}
 			reps := []*BlockNode{headBlk}
 			if body != nil {
@@ -2174,6 +2287,7 @@ func (d *DocumentAST) ConvertBlock(blockID, targetKind string) (newFocusID strin
 		children := extractContainerBlocks(blk)
 		variant := "info"
 		emoji := defaultCalloutEmoji(variant)
+		hue := ""
 		if blk.Type == "callout" {
 			if v := blk.AttrString("variant"); v != "" {
 				variant = v
@@ -2181,11 +2295,16 @@ func (d *DocumentAST) ConvertBlock(blockID, targetKind string) (newFocusID strin
 			if em := blk.AttrString("emoji"); em != "" {
 				emoji = em
 			}
+			hue = strings.TrimSpace(blk.AttrString("hue"))
+		}
+		attrs := map[string]any{"variant": variant, "emoji": emoji}
+		if hue != "" {
+			attrs["hue"] = hue
 		}
 		next := &BlockNode{
 			ID:       nextBlockID(),
 			Type:     "callout",
-			Attrs:    map[string]any{"variant": variant, "emoji": emoji},
+			Attrs:    attrs,
 			Children: children,
 		}
 		replacements = []*BlockNode{next}
@@ -2239,6 +2358,9 @@ func (d *DocumentAST) ConvertBlock(blockID, targetKind string) (newFocusID strin
 	if len(replacements) == 0 {
 		return "", false
 	}
+	if persistedID != "" && replacements[0] != nil && strings.TrimSpace(replacements[0].AttrString("id")) == "" {
+		replacements[0].SetAttr("id", persistedID)
+	}
 	if newFocusID == "" {
 		newFocusID = replacements[0].ID
 	}
@@ -2280,6 +2402,11 @@ func (d *DocumentAST) convertSingleListItem(item *BlockNode, targetKind string) 
 		ID:      primary.ID,
 		Type:    "paragraph",
 		Inlines: cloneInlineSlice(primary.Inlines),
+	}
+	if pid := strings.TrimSpace(primary.AttrString("id")); pid != "" {
+		seed.SetAttr("id", pid)
+	} else if ipid := strings.TrimSpace(item.AttrString("id")); ipid != "" {
+		seed.SetAttr("id", ipid)
 	}
 	tmpDoc := &DocumentAST{Blocks: []*BlockNode{seed}}
 	focusID, ok := tmpDoc.ConvertBlock(seed.ID, targetKind)

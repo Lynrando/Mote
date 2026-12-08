@@ -52,7 +52,7 @@ var baseSlashCommands = []SlashCommandItem{
 	{ID: "h1", Group: "Basic", Label: "Heading 1", Description: "Large section heading", Shortcut: "#", Keywords: []string{"#", "h1", "heading1", "bt1", "yjbt", "标题1", "一级标题", "大标题"}, IconName: "heading-1", IconHue: "blue"},
 	{ID: "h2", Group: "Basic", Label: "Heading 2", Description: "Medium section heading", Shortcut: "##", Keywords: []string{"##", "h2", "heading2", "bt2", "ejbt", "标题2", "二级标题", "中标题"}, IconName: "heading-2", IconHue: "blue"},
 	{ID: "h3", Group: "Basic", Label: "Heading 3", Description: "Small section heading", Shortcut: "###", Keywords: []string{"###", "h3", "heading3", "bt3", "sjbt", "标题3", "三级标题", "小标题"}, IconName: "heading-3", IconHue: "blue"},
-	{ID: "toggleBlock", Group: "Basic", Label: "Toggle list", Description: "Collapsible toggle list", Shortcut: ">", Keywords: []string{">", "toggle", "togglelist", "collapse", "zdlb", "zdk", "zd", "折叠", "折叠列表", "折叠块", "展开", "收起"}, IconName: "chevron-right", IconHue: "blue"},
+	{ID: "toggleBlock", Group: "Basic", Label: "Toggle list", Description: "Collapsible toggle list", Shortcut: "toggle", Keywords: []string{"toggle", "togglelist", "collapse", "zdlb", "zdk", "zd", "折叠", "折叠列表", "折叠块", "展开", "收起"}, IconName: "chevron-right", IconHue: "blue"},
 	{ID: "toggleH1", Group: "Basic", Label: "Toggle heading 1", Description: "Collapsible large heading", Shortcut: ">#", Keywords: []string{">#", "toggleh1", "toggle heading 1", "zdbt1", "折叠标题1", "折叠一级标题"}, IconName: "heading-1", IconHue: "blue"},
 	{ID: "toggleH2", Group: "Basic", Label: "Toggle heading 2", Description: "Collapsible medium heading", Shortcut: ">##", Keywords: []string{">##", "toggleh2", "toggle heading 2", "zdbt2", "折叠标题2", "折叠二级标题"}, IconName: "heading-2", IconHue: "blue"},
 	{ID: "toggleH3", Group: "Basic", Label: "Toggle heading 3", Description: "Collapsible small heading", Shortcut: ">###", Keywords: []string{">###", "toggleh3", "toggle heading 3", "zdbt3", "折叠标题3", "折叠三级标题"}, IconName: "heading-3", IconHue: "blue"},
@@ -62,7 +62,7 @@ var baseSlashCommands = []SlashCommandItem{
 	{ID: "taskList", Group: "Lists & Quotes", Label: "To-do list", Description: "Track tasks with checkboxes", Shortcut: "[]", Keywords: []string{"[]", "todo", "to-do", "task", "check", "db", "rw", "待办", "任务", "清单"}, IconName: "todo", IconHue: "purple"},
 	{ID: "bulletList", Group: "Lists & Quotes", Label: "Bulleted list", Description: "Simple bulleted list", Shortcut: "-", Keywords: []string{"-", "ul", "bullet", "list", "wxlb", "lb", "无序", "列表"}, IconName: "list", IconHue: "purple"},
 	{ID: "orderedList", Group: "Lists & Quotes", Label: "Numbered list", Description: "Ordered numbered list", Shortcut: "1.", Keywords: []string{"1.", "ol", "ordered", "number", "numbered", "yxlb", "lb", "有序", "编号", "列表"}, IconName: "list-ordered", IconHue: "purple"},
-	{ID: "blockquote", Group: "Lists & Quotes", Label: "Quote", Description: "Capture a quotation", Shortcut: "\"", Keywords: []string{"\"", "quote", "blockquote", "yy", "引用", "引文", "摘录"}, IconName: "quote", IconHue: "blue"},
+	{ID: "blockquote", Group: "Lists & Quotes", Label: "Quote", Description: "Capture a quotation", Shortcut: ">", Keywords: []string{">", "\"", "quote", "blockquote", "yy", "引用", "引文", "摘录"}, IconName: "quote", IconHue: "blue"},
 	{ID: "callout", Group: "Lists & Quotes", Label: "Callout", Description: "Highlighted callout block", Shortcut: "callout", Keywords: []string{"callout", "alert", "info", "tip", "warn", "ts", "glk", "提示", "提示框", "高亮块"}, IconName: "callout", IconHue: "orange"},
 	{ID: "horizontalRule", Group: "Lists & Quotes", Label: "Divider", Description: "Visual horizontal divider", Shortcut: "---", Keywords: []string{"---", "hr", "divider", "line", "fgx", "分隔线", "分割线"}, IconName: "divider", IconHue: "orange"},
 
@@ -78,6 +78,7 @@ var baseSlashCommands = []SlashCommandItem{
 	{ID: "blockMath", Group: "Diagrams & Media", Label: "Math equation", Description: "Display LaTeX math block", Shortcut: "$$", Keywords: []string{"$$", "math", "latex", "formula", "equation", "gs", "sx", "公式", "数学", "数学公式"}, IconName: "sigma", IconHue: ""},
 	{ID: "mermaid", Group: "Diagrams & Media", Label: "Mermaid diagram", Description: "Flowchart, sequence, or diagram", Shortcut: "mermaid", Keywords: []string{"mermaid", "mmd", "diagram", "chart", "lct", "tb", "图表", "流程图", "时序图", "架构图"}, IconName: "list-tree", IconHue: "green"},
 	{ID: "image", Group: "Diagrams & Media", Label: "Image", Description: "Insert local or clipboard image", Shortcut: "img", Keywords: []string{"img", "image", "pic", "photo", "tp", "图片", "插图"}, IconName: "image", IconHue: "yellow"},
+	{ID: "attachment", Group: "Diagrams & Media", Label: "File / Attachment", Description: "Attach a local file", Shortcut: "file", Keywords: []string{"file", "attach", "attachment", "pdf", "doc", "fj", "wj", "附件", "文件"}, IconName: "paperclip", IconHue: "blue"},
 }
 
 // FilterSlashCommands returns slash commands across all structured groups matching query
@@ -342,8 +343,73 @@ func (e *BlockEditor) handleSlashMenuKey(key ui.Key, props contracts.BlockEditor
 	return e.handleSlashMenuKeyWithContext(nil, key, props)
 }
 
-func (e *BlockEditor) handleSlashMenuKeyWithContext(c *ui.Context, key ui.Key, props contracts.BlockEditorProps) bool {
+func isWorkspaceOnlySlashCommand(id string) bool {
+	switch id {
+	case "collection", "whiteboard", "tag":
+		return true
+	default:
+		return false
+	}
+}
+
+func (e *BlockEditor) filteredSlashCommands(props contracts.BlockEditorProps) []SlashCommandItem {
 	items := FilterSlashCommands(e.slashMenu.query, nil)
+	var loc *BlockLocation
+	if e.doc != nil && e.slashMenu.blockID != "" {
+		if found, ok := e.doc.FindBlock(e.slashMenu.blockID); ok {
+			loc = found
+		}
+	}
+	if !props.DisableWorkspaceEmbeds && loc == nil {
+		return items
+	}
+	out := make([]SlashCommandItem, 0, len(items))
+	for _, it := range items {
+		if props.DisableWorkspaceEmbeds && isWorkspaceOnlySlashCommand(it.ID) {
+			continue
+		}
+		if loc != nil && !canNestTargetKindInLocation(loc, it.ID) {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
+func (e *BlockEditor) resolveSlashInsertTarget(blk *BlockNode) (target *BlockNode, replaceEmpty bool) {
+	if blk == nil {
+		return nil, false
+	}
+	if curLoc, found := e.doc.FindBlock(blk.ID); found && curLoc.Parent != nil {
+		if (blk.Type == "toggleHeadingSummary" || blk.Type == "toggleBlockSummary") &&
+			(curLoc.Parent.Type == "toggleHeading" || curLoc.Parent.Type == "toggleBlock") {
+			toggle := curLoc.Parent
+			summaryEmpty := strings.TrimSpace(InlinesPlainText(blk.Inlines)) == ""
+			bodyEmpty := true
+			if _, body := toggle.ToggleParts(); body != nil {
+				for _, ch := range body.Children {
+					if ch != nil && !ch.IsEmptyParagraph() {
+						bodyEmpty = false
+						break
+					}
+				}
+			}
+			return toggle, summaryEmpty && bodyEmpty
+		}
+		if curLoc.Parent.Type == "listItem" || curLoc.Parent.Type == "taskItem" {
+			if nextID, did := e.doc.ConvertBlock(blk.ID, "paragraph"); did {
+				if uLoc, okU := e.doc.FindBlock(nextID); okU {
+					t := uLoc.Block
+					return t, strings.TrimSpace(InlinesPlainText(t.Inlines)) == ""
+				}
+			}
+		}
+	}
+	return blk, strings.TrimSpace(InlinesPlainText(blk.Inlines)) == ""
+}
+
+func (e *BlockEditor) handleSlashMenuKeyWithContext(c *ui.Context, key ui.Key, props contracts.BlockEditorProps) bool {
+	items := e.filteredSlashCommands(props)
 	switch key {
 	case ui.KeyEscape:
 		e.slashMenu.open = false
@@ -391,6 +457,12 @@ func (e *BlockEditor) executeSlashCommand(c *ui.Context, cmd SlashCommandItem, p
 	if !ok {
 		return
 	}
+	if props.DisableWorkspaceEmbeds && isWorkspaceOnlySlashCommand(cmd.ID) {
+		return
+	}
+	if !canNestTargetKindInLocation(loc, cmd.ID) {
+		return
+	}
 	blk := loc.Block
 
 	removeTrigger := func() {
@@ -408,18 +480,6 @@ func (e *BlockEditor) executeSlashCommand(c *ui.Context, cmd SlashCommandItem, p
 			blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
 			st.syncedVer = st.doc.Version()
 		}
-	}
-
-	unwrapListItemTarget := func() *BlockNode {
-		if curLoc, found := e.doc.FindBlock(blk.ID); found && curLoc.Parent != nil &&
-			(curLoc.Parent.Type == "listItem" || curLoc.Parent.Type == "taskItem") {
-			if nextID, did := e.doc.ConvertBlock(blk.ID, "paragraph"); did {
-				if uLoc, okU := e.doc.FindBlock(nextID); okU {
-					return uLoc.Block
-				}
-			}
-		}
-		return blk
 	}
 
 	// Trigger inline page tag editor via "/tag"
@@ -462,11 +522,17 @@ func (e *BlockEditor) executeSlashCommand(c *ui.Context, cmd SlashCommandItem, p
 		}
 		dbID, dbTitle := "", "Untitled"
 		if e.deps.OnCreateCollection != nil {
-			if id, title, err := e.deps.OnCreateCollection(); err == nil && id != "" {
-				dbID, dbTitle = id, title
+			id, title, err := e.deps.OnCreateCollection()
+			if err != nil {
+				e.notifyToast("error", "Failed to create collection", err.Error())
+				e.invalidate()
+				return
 			}
-		}
-		if dbID == "" {
+			if id == "" {
+				return
+			}
+			dbID, dbTitle = id, title
+		} else {
 			dbID = "col_local"
 		}
 		e.insertCollectionBlockAt(blkID, startRune, endRune, fromHandle, dbID, dbTitle, props)
@@ -479,6 +545,11 @@ func (e *BlockEditor) executeSlashCommand(c *ui.Context, cmd SlashCommandItem, p
 		if e.deps.OnCreateWhiteboard != nil {
 			id, title, err := e.deps.OnCreateWhiteboard()
 			if err != nil {
+				e.notifyToast("error", "Failed to create canvas", err.Error())
+				e.invalidate()
+				return
+			}
+			if id == "" {
 				return
 			}
 			wbID, wbTitle = id, title
@@ -486,24 +557,54 @@ func (e *BlockEditor) executeSlashCommand(c *ui.Context, cmd SlashCommandItem, p
 		var selectInsertedID string
 		e.mutateStructural(props, func() bool {
 			removeTrigger()
-			target := unwrapListItemTarget()
+			target, replaceEmpty := e.resolveSlashInsertTarget(blk)
 			wb := NewWhiteboardBlock(wbID, wbTitle, 340)
-			if strings.TrimSpace(InlinesPlainText(target.Inlines)) == "" {
+			if replaceEmpty {
 				after := NewParagraphBlock("")
 				e.doc.ReplaceBlock(target.ID, wb, after)
 				e.rebuildRichStateFromAST(after, 0)
 				e.focusedBlockID = after.ID
 				e.requestFocusBlockID = after.ID
+				delete(e.richStates, blk.ID)
+				delete(e.richStates, target.ID)
 			} else {
 				e.doc.InsertBlockAfter(target.ID, wb)
 				selectInsertedID = wb.ID
 			}
-			delete(e.richStates, blk.ID)
-			delete(e.richStates, target.ID)
 			return true
 		})
 		if selectInsertedID != "" {
 			e.selectBlock(selectInsertedID)
+		}
+		return
+	}
+
+	// File attachment insertion: insert interactive placeholder card and trigger host file picker if wired.
+	if cmd.ID == "attachment" {
+		attBlk := NewAttachmentBlock("", "", 0, "")
+		var selectInsertedID string
+		e.mutateStructural(props, func() bool {
+			removeTrigger()
+			target, replaceEmpty := e.resolveSlashInsertTarget(blk)
+			if replaceEmpty {
+				after := NewParagraphBlock("")
+				e.doc.ReplaceBlock(target.ID, attBlk, after)
+				e.rebuildRichStateFromAST(after, 0)
+				e.focusedBlockID = after.ID
+				e.requestFocusBlockID = after.ID
+				delete(e.richStates, blk.ID)
+				delete(e.richStates, target.ID)
+			} else {
+				e.doc.InsertBlockAfter(target.ID, attBlk)
+				selectInsertedID = attBlk.ID
+			}
+			return true
+		})
+		if selectInsertedID != "" {
+			e.selectBlock(selectInsertedID)
+		}
+		if e.onPickAttachmentFile != nil {
+			e.pickAttachmentForBlock(attBlk.ID, props)
 		}
 		return
 	}
@@ -516,7 +617,10 @@ func (e *BlockEditor) executeSlashCommand(c *ui.Context, cmd SlashCommandItem, p
 		if c != nil && e.deps.OnUploadBlob != nil {
 			data := c.Services().ReadClipboardData(transfer.PNG)
 			if pngBytes, err := data.Read(transfer.PNG); err == nil && len(pngBytes) > 0 {
-				if uploaded, upErr := e.deps.OnUploadBlob("slash-image.png", "image/png", pngBytes); upErr == nil && uploaded != nil {
+				uploaded, upErr := e.deps.OnUploadBlob("slash-image.png", "image/png", pngBytes)
+				if upErr != nil {
+					e.notifyToast("error", "Failed to upload image", upErr.Error())
+				} else if uploaded != nil {
 					imgBlk = NewImageBlock(uploaded.SHA256, uploaded.Width, uploaded.Height, "")
 					fromClipboard = true
 				}
@@ -528,19 +632,19 @@ func (e *BlockEditor) executeSlashCommand(c *ui.Context, cmd SlashCommandItem, p
 		var selectInsertedID string
 		e.mutateStructural(props, func() bool {
 			removeTrigger()
-			target := unwrapListItemTarget()
-			if strings.TrimSpace(InlinesPlainText(target.Inlines)) == "" {
+			target, replaceEmpty := e.resolveSlashInsertTarget(blk)
+			if replaceEmpty {
 				after := NewParagraphBlock("")
 				e.doc.ReplaceBlock(target.ID, imgBlk, after)
 				e.rebuildRichStateFromAST(after, 0)
 				e.focusedBlockID = after.ID
 				e.requestFocusBlockID = after.ID
+				delete(e.richStates, blk.ID)
+				delete(e.richStates, target.ID)
 			} else {
 				e.doc.InsertBlockAfter(target.ID, imgBlk)
 				selectInsertedID = imgBlk.ID
 			}
-			delete(e.richStates, blk.ID)
-			delete(e.richStates, target.ID)
 			return true
 		})
 		if selectInsertedID != "" {
@@ -754,7 +858,7 @@ type mentionDateItem struct {
 }
 
 func filterMentionDateItems(query string, isTemplateDoc bool, now time.Time) []mentionDateItem {
-	weekdays := [...]string{"周日", "周一", "周二", "周三", "周四", "周五", "周六"}
+	weekdays := [...]string{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"}
 	todayStr := now.Format("2006-01-02")
 	tomorrowStr := now.AddDate(0, 0, 1).Format("2006-01-02")
 	yesterdayStr := now.AddDate(0, 0, -1).Format("2006-01-02")
@@ -886,7 +990,10 @@ func (e *BlockEditor) tryConvertClosedWikilink(
 		}
 	}
 	if targetID == "" && wl.heading == "" && e.deps.OnCreateAndLink != nil {
-		if id, createdTitle, err := e.deps.OnCreateAndLink(wl.target); err == nil && id != "" {
+		id, createdTitle, err := e.deps.OnCreateAndLink(wl.target)
+		if err != nil {
+			e.notifyToast("error", "Failed to create note", err.Error())
+		} else if id != "" {
 			targetID = id
 			if strings.TrimSpace(createdTitle) != "" {
 				resolvedTitle = createdTitle
@@ -945,6 +1052,8 @@ func (e *BlockEditor) createAndInsertNoteLink(title string, props contracts.Bloc
 	id, createdTitle, err := e.deps.OnCreateAndLink(title)
 	if err != nil {
 		e.linkMenu.open = false
+		e.notifyToast("error", "Failed to create note", err.Error())
+		e.invalidate()
 		return
 	}
 	if strings.TrimSpace(createdTitle) == "" {
@@ -1059,7 +1168,7 @@ func (e *BlockEditor) renderSlashMenuOverlay(c *ui.Context, props contracts.Bloc
 	if !e.slashMenu.open || props.ReadOnly {
 		return
 	}
-	items := FilterSlashCommands(e.slashMenu.query, nil)
+	items := e.filteredSlashCommands(props)
 	anchor := e.caretAnchorRect(48, 100)
 	if e.slashMenu.fromHandle && (e.slashMenu.handleAnchorRect.W > 0 || e.slashMenu.handleAnchorRect.H > 0) {
 		anchor = e.slashMenu.handleAnchorRect
@@ -1551,28 +1660,20 @@ func (e *BlockEditor) insertCollectionBlockAt(
 				st.syncedVer = st.doc.Version()
 			}
 		}
-		target := blk
-		if curLoc, found := e.doc.FindBlock(blk.ID); found && curLoc.Parent != nil &&
-			(curLoc.Parent.Type == "listItem" || curLoc.Parent.Type == "taskItem") {
-			if nextID, did := e.doc.ConvertBlock(blk.ID, "paragraph"); did {
-				if uLoc, okU := e.doc.FindBlock(nextID); okU {
-					target = uLoc.Block
-				}
-			}
-		}
+		target, replaceEmpty := e.resolveSlashInsertTarget(blk)
 		cb := NewCollectionBlock(dbID, dbTitle)
-		if strings.TrimSpace(InlinesPlainText(target.Inlines)) == "" {
+		if replaceEmpty {
 			after := NewParagraphBlock("")
 			e.doc.ReplaceBlock(target.ID, cb, after)
 			e.rebuildRichStateFromAST(after, 0)
 			e.focusedBlockID = after.ID
 			e.requestFocusBlockID = after.ID
+			delete(e.richStates, blk.ID)
+			delete(e.richStates, target.ID)
 		} else {
 			e.doc.InsertBlockAfter(target.ID, cb)
 			selectInsertedID = cb.ID
 		}
-		delete(e.richStates, blk.ID)
-		delete(e.richStates, target.ID)
 		return true
 	})
 	if selectInsertedID != "" {
@@ -1637,7 +1738,10 @@ func (e *BlockEditor) renderCollectionPickerOverlay(c *ui.Context, props contrac
 			return
 		}
 		if canCreate && idx == len(filtered) {
-			if id, title, err := e.deps.OnCreateCollection(); err == nil && id != "" {
+			id, title, err := e.deps.OnCreateCollection()
+			if err != nil {
+				e.notifyToast("error", "Failed to create collection", err.Error())
+			} else if id != "" {
 				e.insertCollectionBlockAt(st.blockID, st.startRune, st.endRune, st.fromHandle, id, title, props)
 				return
 			}
@@ -2211,18 +2315,20 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 					}).
 					Render(c).Label("Link")
 
-				design.GhostButton("tb-comment").
-					Size(design.ButtonSm).
-					Radius(btnR).
-					Icon("message-square").
-					Label("Comment").
-					Tooltip("Comment (⌘⇧M)").
-					KeepFocus().
-					OnClick(func() {
-						e.toolbarDropdown = tbDropNone
-						e.openInlineCommentComposer(blk, loc, st, props)
-					}).
-					Render(c)
+				if !props.DisableComments {
+					design.GhostButton("tb-comment").
+						Size(design.ButtonSm).
+						Radius(btnR).
+						Icon("message-square").
+						Label("Comment").
+						Tooltip("Comment (⌘⇧M)").
+						KeepFocus().
+						OnClick(func() {
+							e.toolbarDropdown = tbDropNone
+							e.openInlineCommentComposer(blk, loc, st, props)
+						}).
+						Render(c)
+				}
 
 				design.ButtonGroupSeparator(c)
 

@@ -252,11 +252,13 @@ func (a *App) renderPageWidthSubmenu(c *ui.Context, prefs state.UIPrefs, noteID 
 	if a.docMenuWidthRow.Y > 0 {
 		subTop = a.docMenuWidthRow.Y - design.MenuPad
 	}
-	if _, winH := c.Size(); winH > 0 && subTop+subEstH > winH-design.MenuEdge {
+	_, winH := c.Size()
+	minTop := popoverMinTop(winH, subEstH)
+	if winH > 0 && subTop+subEstH > winH-design.MenuEdge {
 		subTop = winH - subEstH - design.MenuEdge
 	}
-	if subTop < design.MenuEdge {
-		subTop = design.MenuEdge
+	if subTop < minTop {
+		subTop = minTop
 	}
 
 	curWidth := prefs.PageWidthForNote(noteID)
@@ -304,7 +306,7 @@ func (a *App) renderPageWidthSubmenu(c *ui.Context, prefs state.UIPrefs, noteID 
 				AlignItems(ui.Center).
 				Gap(2).
 				Radius(2).
-				Background(design.ColorMuted()).
+				Background(design.ColorSurfaceRecessedOnRaised()).
 				Children(func() {
 					for range 4 {
 						ui.Box(c).Width(barW).Height(2).Shrink(0).Background(lineCol)

@@ -446,42 +446,49 @@ func (a *App) renderMoveDialog(c *ui.Context, snap state.WorkspaceSnapshot) {
 		isCurrent bool
 		folderID  string
 	}
-	qLow := strings.ToLower(strings.TrimSpace(a.moveDlgQuery))
-	var rows []moveRowSpec
-	if qLow == "" || strings.Contains("workspace (root)", qLow) || strings.Contains("home", qLow) {
-		rows = append(rows, moveRowSpec{
-			key:       "move-root",
-			label:     "Workspace (Root)",
-			isRoot:    true,
-			isCurrent: isCurrentRoot,
-		})
-	}
-	for _, f := range folders {
-		if excludedFolderIDs[f.id] {
-			continue
+	buildRows := func(rawQ string) ([]moveRowSpec, []int) {
+		qLow := strings.ToLower(strings.TrimSpace(rawQ))
+		var out []moveRowSpec
+		if qLow == "" || strings.Contains("workspace (root)", qLow) || strings.Contains("home", qLow) {
+			out = append(out, moveRowSpec{
+				key:       "move-root",
+				label:     "Workspace (Root)",
+				isRoot:    true,
+				isCurrent: isCurrentRoot,
+			})
 		}
-		if qLow != "" && !strings.Contains(strings.ToLower(f.name), qLow) {
-			continue
+		for _, f := range folders {
+			if excludedFolderIDs[f.id] {
+				continue
+			}
+			if qLow != "" && !strings.Contains(strings.ToLower(f.name), qLow) {
+				continue
+			}
+			out = append(out, moveRowSpec{
+				key:       "move-f-" + f.id,
+				label:     f.name,
+				depth:     f.depth,
+				isCurrent: currentFolderID == f.id,
+				folderID:  f.id,
+			})
 		}
-		rows = append(rows, moveRowSpec{
-			key:       "move-f-" + f.id,
-			label:     f.name,
-			depth:     f.depth,
-			isCurrent: currentFolderID == f.id,
-			folderID:  f.id,
-		})
+		enabled := make([]int, 0, len(out))
+		for i, r := range out {
+			if !r.isCurrent {
+				enabled = append(enabled, i)
+			}
+		}
+		return out, enabled
 	}
-	enabledIndices := make([]int, 0, len(rows))
-	for i, r := range rows {
-		if !r.isCurrent {
-			enabledIndices = append(enabledIndices, i)
+	clampSelected := func(enabled []int) {
+		if len(enabled) == 0 {
+			a.moveDlgSelectedIdx = -1
+		} else if a.moveDlgSelectedIdx < 0 || a.moveDlgSelectedIdx >= len(enabled) {
+			a.moveDlgSelectedIdx = 0
 		}
 	}
-	if len(enabledIndices) == 0 {
-		a.moveDlgSelectedIdx = -1
-	} else if a.moveDlgSelectedIdx < 0 || a.moveDlgSelectedIdx >= len(enabledIndices) {
-		a.moveDlgSelectedIdx = 0
-	}
+	rows, enabledIndices := buildRows(a.moveDlgQuery)
+	clampSelected(enabledIndices)
 
 	stepMoveSel := func(delta int) {
 		if len(enabledIndices) == 0 {
@@ -490,11 +497,16 @@ func (a *App) renderMoveDialog(c *ui.Context, snap state.WorkspaceSnapshot) {
 		a.moveDlgSelectedIdx = (a.moveDlgSelectedIdx + delta + len(enabledIndices)) % len(enabledIndices)
 		a.moveDlgScrollToSel = true
 	}
-	confirmMoveSel := func() {
-		if a.moveDlgSelectedIdx < 0 || a.moveDlgSelectedIdx >= len(enabledIndices) {
+	confirmMoveSel := func(liveQ string, resetToFirst bool) {
+		curRows, curEnabled := buildRows(liveQ)
+		if resetToFirst {
+			a.moveDlgSelectedIdx = 0
+		}
+		clampSelected(curEnabled)
+		if a.moveDlgSelectedIdx < 0 || a.moveDlgSelectedIdx >= len(curEnabled) {
 			return
 		}
-		chosen := rows[enabledIndices[a.moveDlgSelectedIdx]]
+		chosen := curRows[curEnabled[a.moveDlgSelectedIdx]]
 		if chosen.isRoot {
 			pickFolder(nil)
 		} else {
@@ -520,6 +532,31 @@ func (a *App) renderMoveDialog(c *ui.Context, snap state.WorkspaceSnapshot) {
 					})
 				}).
 				Render(c, func(c *ui.Context) {
+					prevQ := a.moveDlgQuery
+					submitted := false
+					design.TextField(c, "move-filter-input", &a.moveDlgQuery, "Search folders…",
+						design.WithFieldSize(design.FieldSm),
+						design.WithLeadingIcon("search"),
+						design.WithClearable(true),
+						design.WithAutoFocus(a.moveDlgFocus),
+						design.WithOnSubmit(func(liveQ string) {
+							submitted = true
+							a.moveDlgQuery = liveQ
+							confirmMoveSel(liveQ, liveQ != prevQ)
+						}),
+					)
+					a.moveDlgFocus = false
+					queryChanged := a.moveDlgQuery != prevQ
+					if queryChanged {
+						rows, enabledIndices = buildRows(a.moveDlgQuery)
+						a.moveDlgSelectedIdx = 0
+						clampSelected(enabledIndices)
+						a.moveDlgScrollToSel = true
+					}
+					if submitted {
+						return
+					}
+
 					keyUp := c.Shortcut(0, ui.KeyUp)
 					keyDown := c.Shortcut(0, ui.KeyDown)
 					keyEnter := c.Shortcut(0, ui.KeyEnter)
@@ -528,23 +565,8 @@ func (a *App) renderMoveDialog(c *ui.Context, snap state.WorkspaceSnapshot) {
 					} else if keyUp {
 						stepMoveSel(-1)
 					} else if keyEnter {
-						confirmMoveSel()
+						confirmMoveSel(a.moveDlgQuery, queryChanged)
 						return
-					}
-
-					prevQ := a.moveDlgQuery
-					filterInp := design.TextField(c, "move-filter-input", &a.moveDlgQuery, "Search folders…",
-						design.WithFieldSize(design.FieldSm),
-						design.WithLeadingIcon("search"),
-						design.WithClearable(true),
-						design.WithAutoFocus(a.moveDlgFocus),
-						design.WithOnSubmit(func(_ string) { confirmMoveSel() }),
-					)
-					_ = filterInp
-					a.moveDlgFocus = false
-					if a.moveDlgQuery != prevQ {
-						a.moveDlgSelectedIdx = 0
-						a.moveDlgScrollToSel = true
 					}
 
 					sc := ui.Scroll(c).Key("move-folder-list").FillWidth().MaxHeight(280)
@@ -652,7 +674,7 @@ func (a *App) renderDocInfoDialog(c *ui.Context) {
 			Gap(12).
 			AlignItems(ui.Center).
 			Radius(design.R).
-			Background(design.ColorMuted()).
+			Background(design.ColorSurfaceRecessedOnRaised()).
 			Children(func() {
 				ui.Text(c, label).
 					SingleLine().
@@ -732,7 +754,8 @@ func (a *App) renderShortcutsDialog(c *ui.Context, snap state.WorkspaceSnapshot)
 									ui.Column(c).
 										FillWidth().
 										Radius(design.R).
-										Background(design.ColorMuted()).
+										Background(design.ColorSurfaceRecessedOnRaised()).
+										Border(0.5, design.ColorSurfaceRim()).
 										Padding(6, 12).
 										Gap(2).
 										Children(func() {

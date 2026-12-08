@@ -315,6 +315,11 @@ func TestIssue50NoteViewDirectManipulationCallbacksAndRetinaCapture(t *testing.T
 	if !pickedCalled {
 		t.Fatal("expected NoteView SetOnPickImageFile callback invoked")
 	}
+	// Attachment actions reveal progressively on hover/selection (0pt jitter, IgnoreInput at rest).
+	if err := tt.Click("architecture-spec.pdf"); err != nil {
+		t.Fatalf("select attachment in NoteView failed: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("Open"); err != nil {
 		t.Fatalf("click attachment Open in NoteView failed: %v", err)
 	}

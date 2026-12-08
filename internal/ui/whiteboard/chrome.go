@@ -130,6 +130,7 @@ func renderDockIconButton(
 		Radius(btnRadius).
 		AlignItems(ui.Center).
 		Justify(ui.Center).
+		FocusRing(false).
 		Label(label).
 		Tooltip(tooltip).
 		Disabled(disabled).
@@ -179,9 +180,9 @@ func (cv *Canvas) renderBottomDock(c *ui.Context, readOnly bool) {
 		return
 	}
 
-	isGlass := theme.Surface() == theme.SurfaceGlass
-	dockRadius := float32(14)
-	btnRadius := float32(10)
+	isGlass := theme.IsGlassSurface()
+	dockRadius := design.SurfaceRadiusPopover()
+	btnRadius := design.SurfaceRadiusControl()
 	if isGlass {
 		dockRadius = design.RadiusPill
 		btnRadius = design.RadiusPill
@@ -225,6 +226,7 @@ func (cv *Canvas) renderBottomDock(c *ui.Context, readOnly bool) {
 						Radius(btnRadius).
 						AlignItems(ui.Center).
 						Cursor(ui.CursorPointer).
+						FocusRing(false).
 						Label(sp.label).
 						Tooltip(tip).
 						Transition(design.WithMotion(c, design.TransitionColors())).
@@ -380,7 +382,7 @@ func (cv *Canvas) renderBottomDock(c *ui.Context, readOnly bool) {
 				"wb-dock-redo",
 				resolveIconFallback("redo-2", "redo"),
 				"Redo",
-				"Redo (⇧⌘Z)",
+				"Redo (⌘⇧Z)",
 				btnRadius,
 				false,
 				!cv.CanRedo(),
@@ -392,10 +394,10 @@ func (cv *Canvas) renderBottomDock(c *ui.Context, readOnly bool) {
 
 // renderZoomPill renders the calm bottom-left viewport & help cluster (−, 100%, +, Fit, Shortcuts).
 func (cv *Canvas) renderZoomPill(c *ui.Context) {
-	isGlass := theme.Surface() == theme.SurfaceGlass
-	pillRadius := float32(8)
+	isGlass := theme.IsGlassSurface()
+	pillRadius := design.SurfaceRadiusPopover()
 	pillBg := design.ColorPopover()
-	btnRadius := float32(6)
+	btnRadius := design.SurfaceRadiusControl()
 	if isGlass {
 		pillRadius = design.RadiusPill
 		pillBg = design.ColorSurfaceGlassPill()
@@ -414,7 +416,11 @@ func (cv *Canvas) renderZoomPill(c *ui.Context) {
 		Background(pillBg).
 		Border(0.5, design.ColorSurfaceRim()).
 		ZIndex(25)
-	design.ApplyShadows(pill, design.ShadowGlassPill())
+	if isGlass {
+		design.ApplyShadows(pill, design.ShadowGlassPill())
+	} else {
+		design.ApplyShadows(pill, design.ShadowFrame())
+	}
 	blockCanvasScroll(pill)
 
 	pill.Children(func() {
@@ -425,6 +431,7 @@ func (cv *Canvas) renderZoomPill(c *ui.Context) {
 				AlignItems(ui.Center).
 				Justify(ui.Center).
 				Cursor(ui.CursorPointer).
+				FocusRing(false).
 				Label(label).
 				Tooltip(tip).
 				Transition(design.WithMotion(c, design.TransitionColors())).
@@ -455,6 +462,7 @@ func (cv *Canvas) renderZoomPill(c *ui.Context) {
 			AlignItems(ui.Center).
 			Justify(ui.Center).
 			Cursor(ui.CursorPointer).
+			FocusRing(false).
 			Label("Reset zoom").
 			Tooltip("Reset zoom (⌘0)").
 			Transition(design.WithMotion(c, design.TransitionColors())).
@@ -511,6 +519,7 @@ func renderMiniBarColorDot(
 		Radius(design.RadiusPill).
 		AlignItems(ui.Center).
 		Justify(ui.Center).
+		FocusRing(false).
 		Label(label).
 		Tooltip(label).
 		Disabled(disabled).
@@ -550,6 +559,7 @@ func renderMiniBarActionIcon(
 		Radius(btnRadius).
 		AlignItems(ui.Center).
 		Justify(ui.Center).
+		FocusRing(false).
 		Label(label).
 		Tooltip(tip).
 		Disabled(disabled).
@@ -601,6 +611,7 @@ func renderMiniBarFillSwatch(
 		Radius(6).
 		AlignItems(ui.Center).
 		Justify(ui.Center).
+		FocusRing(false).
 		Label(label).
 		Tooltip(tip).
 		Disabled(disabled).
@@ -657,6 +668,7 @@ func renderMiniBarStrokeWidthBtn(
 		Radius(btnRadius).
 		AlignItems(ui.Center).
 		Justify(ui.Center).
+		FocusRing(false).
 		Label(label).
 		Tooltip(tip).
 		Disabled(disabled).
@@ -704,6 +716,7 @@ func renderMiniBarPainterBtn(
 		Radius(btnRadius).
 		AlignItems(ui.Center).
 		Justify(ui.Center).
+		FocusRing(false).
 		Label(label).
 		Tooltip(tip).
 		Disabled(disabled).
@@ -833,9 +846,9 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 		top = max(54, cv.canvasH-106)
 	}
 
-	isGlass := theme.Surface() == theme.SurfaceGlass
-	barRadius := float32(10)
-	btnRadius := float32(7)
+	isGlass := theme.IsGlassSurface()
+	barRadius := design.SurfaceRadiusPopover()
+	btnRadius := design.SurfaceRadiusControl()
 	if isGlass {
 		barRadius = design.RadiusPill
 		btnRadius = design.RadiusPill
@@ -933,7 +946,7 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 			renderMiniBarActionIcon(
 				c,
 				"wb-sel-del",
-				"trash-2",
+				"unlink",
 				"Remove from canvas",
 				"Remove from canvas",
 				btnRadius,
@@ -1312,7 +1325,6 @@ type helpShortcutRow struct {
 }
 
 func renderHelpCardGroup(c *ui.Context, id, caption string, rows []helpShortcutRow) {
-	dark := theme.Dark()
 	ui.Column(c).FillWidth().Gap(6).Children(func() {
 		design.Label(c, caption).
 			FontSize(design.TextXS).
@@ -1348,10 +1360,7 @@ func renderHelpCardGroup(c *ui.Context, id, caption string, rows []helpShortcutR
 										TextColor(design.ColorMutedForeground())
 								}
 								for _, k := range chord {
-									kbd := design.Kbd(c, k)
-									if dark {
-										kbd.Background(design.ColorAccent()).Border(0.5, design.ColorBorder())
-									}
+									design.Kbd(c, k)
 								}
 							}
 						})
@@ -1390,7 +1399,7 @@ func (cv *Canvas) renderHelpDialog(c *ui.Context) {
 	editRows := []helpShortcutRow{
 		{label: "Undo / Redo", chords: [][]string{{"⌘", "Z"}, {"⌘", "⇧", "Z"}}},
 		{label: "Duplicate", chords: [][]string{{"⌘", "D"}}},
-		{label: "Copy / Paste / Select all", chords: [][]string{{"⌘C"}, {"⌘V"}, {"⌘A"}}},
+		{label: "Copy / Paste / Select all", chords: [][]string{{"⌘", "C"}, {"⌘", "V"}, {"⌘", "A"}}},
 		{label: "Lock / Unlock selection", chords: [][]string{{"⌘", "⇧", "L"}}},
 		{label: "Delete selection", chords: [][]string{{"⌫"}}},
 		{label: "Cancel / Dismiss", chords: [][]string{{"Esc"}}},
@@ -1422,7 +1431,7 @@ func (cv *Canvas) renderHelpDialog(c *ui.Context) {
 					}).
 					Render(c, func(c *ui.Context) {
 						scroll := ui.Scroll(c).FillWidth().MaxHeight(420)
-						design.ApplyScrollbar(scroll, design.GeoOf().CardR)
+						design.ApplyScrollbar(scroll, design.SurfaceRadiusCard())
 						scroll.Children(func() {
 							ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(16).Children(func() {
 								ui.Column(c).Grow(1).MinWidth(0).Gap(16).Children(func() {
@@ -1496,7 +1505,7 @@ func (cv *Canvas) renderContextMenu(c *ui.Context, readOnly bool) {
 				key:    "fit",
 				label:  "Fit to canvas",
 				hotkey: "⇧1",
-				icon:   "maximize",
+				icon:   resolveIconFallback("scan", "maximize"),
 				action: func() {
 					cv.ZoomFit()
 				},
@@ -1506,10 +1515,12 @@ func (cv *Canvas) renderContextMenu(c *ui.Context, readOnly bool) {
 		targetID := cv.ctxMenu.elementID
 		idx := cv.findElementIndex(targetID)
 		isLocked := false
+		isNoteCard := false
 		if idx >= 0 {
 			el := cv.scene.Elements[idx]
 			isLocked = el.Locked
 			if el.Type == ElementNoteCard {
+				isNoteCard = true
 				toggleLabel := "Expand to edit"
 				toggleIcon := "maximize"
 				if el.DisplayMode == NoteCardExpanded {
@@ -1536,17 +1547,17 @@ func (cv *Canvas) renderContextMenu(c *ui.Context, readOnly bool) {
 						},
 					})
 				}
-				rows = append(rows, menuRow{
-					key:      "detach-notecard",
-					label:    "Remove from canvas",
-					icon:     "unlink",
-					danger:   true,
-					disabled: readOnly || isLocked,
-					action: func() {
-						cv.detachNoteCard(targetID)
-					},
-				})
 				rows = append(rows, menuRow{divider: true})
+			}
+		}
+
+		allSelectedNoteCards := isNoteCard
+		if allSelectedNoteCards && len(cv.selected) > 1 {
+			for _, selEl := range cv.selectedElements() {
+				if selEl.Type != ElementNoteCard {
+					allSelectedNoteCards = false
+					break
+				}
 			}
 		}
 
@@ -1555,6 +1566,43 @@ func (cv *Canvas) renderContextMenu(c *ui.Context, readOnly bool) {
 		if isLocked {
 			lockLabel = "Unlock"
 			lockIcon = resolveIconFallback("unlock", "lock-open")
+		}
+
+		destructiveRow := menuRow{
+			key:      "delete",
+			label:    "Delete",
+			hotkey:   "⌫",
+			icon:     "trash-2",
+			danger:   true,
+			disabled: readOnly || isLocked,
+			action: func() {
+				cv.deleteSelected()
+			},
+		}
+		if isNoteCard && len(cv.selected) <= 1 {
+			destructiveRow = menuRow{
+				key:      "detach-notecard",
+				label:    "Remove from canvas",
+				hotkey:   "⌫",
+				icon:     "unlink",
+				danger:   true,
+				disabled: readOnly || isLocked,
+				action: func() {
+					cv.detachNoteCard(targetID)
+				},
+			}
+		} else if allSelectedNoteCards {
+			destructiveRow = menuRow{
+				key:      "detach-notecard",
+				label:    "Remove from canvas",
+				hotkey:   "⌫",
+				icon:     "unlink",
+				danger:   true,
+				disabled: readOnly || isLocked,
+				action: func() {
+					cv.deleteSelected()
+				},
+			}
 		}
 
 		rows = append(rows,
@@ -1597,17 +1645,7 @@ func (cv *Canvas) renderContextMenu(c *ui.Context, readOnly bool) {
 				},
 			},
 			menuRow{divider: true},
-			menuRow{
-				key:      "delete",
-				label:    "Delete",
-				hotkey:   "⌫",
-				icon:     "trash-2",
-				danger:   true,
-				disabled: readOnly || isLocked,
-				action: func() {
-					cv.deleteSelected()
-				},
-			},
+			destructiveRow,
 		)
 	}
 

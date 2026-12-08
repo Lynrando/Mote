@@ -20,7 +20,7 @@ func isVisibleCollection(db model.Database) bool {
 	if db.DeletedAt != nil {
 		return false
 	}
-	if db.ID == model.DefaultDatabaseID && strings.TrimSpace(db.Name) == "" {
+	if (db.ID == model.DefaultDatabaseID || db.ID == model.SysDefaultDatabaseID) && strings.TrimSpace(db.Name) == "" {
 		return false
 	}
 	return true
@@ -208,7 +208,7 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 			run:      func() { a.OpenTags() },
 		},
 		{
-			key: "act-trash", section: "Quick actions", title: "Open Trash", subtitle: "Restore or empty deleted notes, canvases, and collections",
+			key: "act-trash", section: "Quick actions", title: "Open Trash", subtitle: "Restore or empty deleted notes, folders, canvases, and collections",
 			icon: "bin",
 			run:  func() { a.OpenSettingsSection(settingsSecTrash) },
 		},
@@ -219,7 +219,7 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 		},
 		{
 			key: "act-import-folder", section: "Quick actions", title: "Import Markdown Folder…", subtitle: "Recursively import a folder of Markdown files and local images",
-			icon: "folder-input",
+			icon: "upload",
 			run:  func() { a.TriggerImportFolder() },
 		},
 		{
@@ -621,12 +621,16 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 				nid := noteID
 				headingText := ht
 				headingItemsAdded++
+				headingIcon := "heading-1"
+				if h.Level >= 1 && h.Level <= 6 {
+					headingIcon = fmt.Sprintf("heading-%d", h.Level)
+				}
 				items = append(items, searchItem{
 					key:      fmt.Sprintf("heading-%s-%d", nid, hi),
 					section:  "Headings",
 					title:    headingText,
 					subtitle: noteTitle,
-					icon:     "hash",
+					icon:     headingIcon,
 					run: func() {
 						if a.activeNoteID == nid && a.route == RouteNote && a.noteEditor != nil {
 							a.noteEditor.ScrollToHeading(headingText)
@@ -724,7 +728,7 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 		if q == "" {
 			return
 		}
-		curFolder := currentTargetFolderID(a.CurrentTarget())
+		curFolder := a.activeContextFolderID()
 		a.searchOpen = false
 		ops := a.st.NoteOps()
 		if ops == nil {
@@ -750,7 +754,7 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 		if q == "" {
 			return
 		}
-		curFolder := currentTargetFolderID(a.CurrentTarget())
+		curFolder := a.activeContextFolderID()
 		a.searchOpen = false
 		ops := a.st.NoteOps()
 		if ops == nil {

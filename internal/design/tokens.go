@@ -124,6 +124,51 @@ func ColorDestructiveHover() ui.Color {
 	return Alpha(ColorDestructive(), 0.2)
 }
 
+// ColorSuccess returns semantic success text/icon ink (#16a34a / #4ade80).
+func ColorSuccess() ui.Color { return Pick(0x16a34a, 0x4ade80) }
+
+// ColorSuccessSoft returns soft tinted success badge/row fill (12% light / 18% dark).
+func ColorSuccessSoft() ui.Color {
+	if theme.Dark() {
+		return Alpha(ColorSuccess(), 0.18)
+	}
+	return Alpha(ColorSuccess(), 0.12)
+}
+
+// ColorWarning returns readable amber warning text ink (#b45309 / #fcd34d).
+func ColorWarning() ui.Color { return Pick(0xb45309, 0xfcd34d) }
+
+// ColorWarningIcon returns warm amber warning icon/dot ink (#d97706 / #fbbf24).
+func ColorWarningIcon() ui.Color { return Pick(0xd97706, 0xfbbf24) }
+
+// ColorWarningSoft returns soft tinted amber warning fill (12% light / 16% dark).
+func ColorWarningSoft() ui.Color {
+	if theme.Dark() {
+		return Alpha(theme.Hex(0xfbbf24), 0.16)
+	}
+	return Alpha(theme.Hex(0xf59e0b), 0.12)
+}
+
+// ColorCommentAmberStroke returns the active comment highlight border/underline stroke (#ca8a04 / #eab308).
+func ColorCommentAmberStroke() ui.Color { return Pick(0xca8a04, 0xeab308) }
+
+// ColorCommentAmberFill returns Mote's unified translucent warm amber highlight fill for open comments
+// (soft at rest, vivid when active; blends cleanly over Light/Dark Apple Glass and Crafted Minimal canvases).
+// Light: rgba(255, 212, 0, 0.18) rest / rgba(255, 212, 0, 0.32) active.
+// Dark:  rgba(255, 204, 0, 0.22) rest / rgba(255, 204, 0, 0.32) active.
+func ColorCommentAmberFill(active bool) ui.Color {
+	if theme.Dark() {
+		if active {
+			return theme.RGBF(255, 204, 0, 0.32)
+		}
+		return theme.RGBF(255, 204, 0, 0.22)
+	}
+	if active {
+		return theme.RGBF(255, 212, 0, 0.32)
+	}
+	return theme.RGBF(255, 212, 0, 0.18)
+}
+
 // ColorBorder returns hairline divider and border color (#e5e5e5 / white 10%).
 func ColorBorder() ui.Color {
 	if theme.Dark() {
@@ -260,16 +305,24 @@ const (
 	// RadiusPill rounds badges and switches to full capsules.
 	RadiusPill float32 = 999
 
-	// Type sizes (Tailwind text-sm / text-xs).
-	TextSM     float32 = 14
-	TextSMLine float32 = 20
-	TextXS     float32 = 12
-	TextXSLine float32 = 16
+	// Chrome 4-step type scale in DIPs/pt:
+	//   TextXXS     (11pt) — micro badges, meta timestamps, compact hints
+	//   TextXS      (12pt) — captions, menu labels, shortcuts, compact controls (Tailwind text-xs)
+	//   TextCompact (13pt) — secondary labels, code/mono body, inputs, toasts
+	//   TextSM      (14pt) — primary UI body, buttons, menu rows (Tailwind text-sm)
+	TextSM          float32 = 14
+	TextSMLine      float32 = 20
+	TextCompact     float32 = 13
+	TextCompactLine float32 = 18
+	TextXS          float32 = 12
+	TextXSLine      float32 = 16
+	TextXXS         float32 = 11
+	TextXXSLine     float32 = 14
 
 	// R is the base corner radius from which every component radius steps off.
 	R float32 = 12
 
-	// PageInset is the horizontal/bottom margin of a page surface under the 48pt header ((48-32)/2).
+	// PageInset is the horizontal/bottom margin of a page surface under the 54pt header (HeaderH).
 	PageInset float32 = 8
 )
 
@@ -707,6 +760,34 @@ func SurfaceRadiusControl() float32 {
 	return InnerRadius(SurfaceRadiusPopover(), MenuPad)
 }
 
+// SurfaceRadiusBlock returns the canonical corner radius for Tier 2/3 document blocks
+// (callout, codeBlock, mermaid, blockMath, table, moteImage, moteAttachment, default):
+// 12pt in Apple Glass, 10pt in Crafted Minimal.
+func SurfaceRadiusBlock() float32 {
+	if theme.IsMinimalSurface() {
+		return 10
+	}
+	return 12
+}
+
+// SurfaceHeaderBottom returns the Y offset where the main window topbar ends:
+// 64pt in Apple Glass (10pt outer island padding + 54pt HeaderH),
+// 54pt in Crafted Minimal (0pt outer padding + 54pt HeaderH).
+func SurfaceHeaderBottom() float32 {
+	if theme.IsMinimalSurface() {
+		return 54
+	}
+	return 64
+}
+
+// SurfaceToastTop returns the surface-aware top Y coordinate of the front toast card
+// so neither the card nor its 6pt close-button overhang overlaps the topbar:
+// 74pt in Apple Glass (overhang starts at 68pt > 64pt),
+// 64pt in Crafted Minimal (overhang starts at 58pt > 54pt).
+func SurfaceToastTop() float32 {
+	return SurfaceHeaderBottom() + 10
+}
+
 // ColorBrandAccent returns Mote's surface-aware primary brand accent
 // (#007aff / #409cff in Apple Glass; #18181b / #f1f1f3 in Crafted Minimal).
 func ColorBrandAccent() ui.Color {
@@ -926,6 +1007,16 @@ func ColorSurfaceSubtle() ui.Color {
 		return Alpha(theme.Hex(N0), 0.055)
 	}
 	return theme.RGBF(15, 25, 45, 0.042)
+}
+
+// ColorSurfaceRecessedOnRaised returns a subtle contrasting fill for stat tiles, shortcut groups,
+// thumbnail frames, and count pills placed inside raised popovers, dialogs, and drawers.
+// In Dark mode it lifts gently over #262626 (white 6.5%) so nested surfaces never collapse 1.00:1.
+func ColorSurfaceRecessedOnRaised() ui.Color {
+	if theme.Dark() {
+		return theme.RGBF(255, 255, 255, 0.065)
+	}
+	return ColorSurfaceSubtle()
 }
 
 // ColorSurfaceRim returns the subtle 1px specular rim in Apple Glass or crisp hairline border in Minimal.

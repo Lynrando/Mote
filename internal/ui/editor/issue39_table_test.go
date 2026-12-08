@@ -742,11 +742,11 @@ func TestIssue39ColumnWidthResizeColwidthPersistenceClampingUndoAndHScroll(t *te
 	}
 	tt.ClickAt(ch.Bounds.X+ch.Bounds.W/2, ch.Bounds.Y+ch.Bounds.H/2)
 	tt.Frame()
-	if !tt.HasText("Distribute columns") {
-		t.Fatalf("expected 'Distribute columns' item when custom widths exist; texts=%v", tt.Texts())
+	if !tt.HasText("Equalize widths") {
+		t.Fatalf("expected 'Equalize widths' item when custom widths exist; texts=%v", tt.Texts())
 	}
-	if err := tt.Click("Distribute columns"); err != nil {
-		t.Fatalf("click Distribute columns failed: %v", err)
+	if err := tt.Click("Equalize widths"); err != nil {
+		t.Fatalf("click Equalize widths failed: %v", err)
 	}
 	tt.Frame()
 	if TableHasCustomColumnWidths(ed.doc.Blocks[0]) {

@@ -276,7 +276,7 @@ func TestIssue36BlockMenuAndSelectionNoLeftGutterBleed(t *testing.T) {
 	var cardBounds ui.Rect
 	ed := New(contracts.BlockEditorDeps{
 		Renderer: renderers.New(),
-		RenderEmbeddedCollection: func(c *ui.Context, blockID, databaseID string) {
+		RenderEmbeddedCollection: func(c *ui.Context, blockID, databaseID string, _, _ bool) {
 			card := ui.Column(c).Key("test-embed-card-"+blockID).
 				FillWidth().
 				Height(120).

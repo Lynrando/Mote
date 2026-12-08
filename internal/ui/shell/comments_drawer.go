@@ -834,20 +834,7 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 								FontWeight(600).
 								TextColor(design.ColorForeground())
 							if len(visibleThreads) > 0 {
-								ui.Row(c).
-									Height(18).
-									Padding(0, 6).
-									Radius(design.RadiusPill).
-									Background(design.ColorMuted()).
-									AlignItems(ui.Center).
-									Children(func() {
-										ui.Text(c, fmt.Sprintf("%d", len(visibleThreads))).
-											SingleLine().
-											Font(theme.MonoFamily()).
-											FontSize(11).
-											FontWeight(600).
-											TextColor(design.ColorMutedForeground())
-									})
+								renderDrawerCountPill(c, len(visibleThreads))
 							}
 						})
 						design.GhostButton("comments-drawer-close").
@@ -909,7 +896,16 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 							OnInvalidate: a.st.Invalidate,
 						})
 					})
-					if addRes.Focused || addRes.HasDraft || *drawerAddFmt {
+					showAddFmt := addRes.Focused || addRes.HasDraft || *drawerAddFmt
+					addFmtOpacity := float32(0)
+					if showAddFmt {
+						addFmtOpacity = 1
+					}
+					addFmtSlot := ui.Box(c).Key("comments-drawer-add-fmt-slot").Size(22, 26).Center().Shrink(0)
+					if !showAddFmt {
+						addFmtSlot.IgnoreInput(true)
+					}
+					design.AnimateOpacity(c, addFmtSlot, addFmtOpacity).Children(func() {
 						design.GhostButton("comments-drawer-add-fmt").
 							Size(design.ButtonXs).
 							Width(22).
@@ -924,7 +920,7 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 							}).
 							Render(c).
 							Label("Formatting")
-					}
+					})
 					shellCommentSubmitBtn(c, "comments-drawer-add-submit", strings.TrimSpace(a.drawerNewCommentDraft) != "", func() {
 						submitDrawerPageComment()
 						if a.drawerNewCommentDraft == "" {
@@ -1099,10 +1095,11 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 				}
 			})
 
+		drawerTop, drawerEdge := floatingDrawerInsets()
 		drawer.Absolute().
-			Top(HeaderH + 8).
-			Right(8).
-			Bottom(8).
+			Top(drawerTop).
+			Right(drawerEdge).
+			Bottom(drawerEdge).
 			Clip()
 	})
 }
@@ -1129,7 +1126,7 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) bool
 		Transition(design.WithMotion(c, design.TransitionColors()))
 	cardHovered := card.Hovered()
 	if isSelected || cardHovered {
-		card.Border(1, theme.Hex(0xEAB308))
+		card.Border(1, design.ColorCommentAmberStroke())
 	}
 	if th.Scope != model.CommentScopePage && !editingInThread {
 		card.Cursor(ui.CursorPointer).HandleInput(func(ev ui.InputEvent) bool {
@@ -1342,7 +1339,16 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) bool
 						OnInvalidate: a.st.Invalidate,
 					})
 				})
-				if repRes.Focused || repRes.HasDraft || *replyFmt {
+				showRepFmt := repRes.Focused || repRes.HasDraft || *replyFmt
+				repFmtOpacity := float32(0)
+				if showRepFmt {
+					repFmtOpacity = 1
+				}
+				repFmtSlot := ui.Box(c).Key("drawer-reply-fmt-slot-"+th.ID).Size(22, 26).Center().Shrink(0)
+				if !showRepFmt {
+					repFmtSlot.IgnoreInput(true)
+				}
+				design.AnimateOpacity(c, repFmtSlot, repFmtOpacity).Children(func() {
 					design.GhostButton("drawer-reply-fmt-" + th.ID).
 						Size(design.ButtonXs).
 						Width(22).
@@ -1357,7 +1363,7 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) bool
 						}).
 						Render(c).
 						Label("Formatting")
-				}
+				})
 				shellCommentSubmitBtn(c, "drawer-reply-submit-"+th.ID, strings.TrimSpace(*draftPtr) != "", func() {
 					submitReply()
 					if *draftPtr == "" {
@@ -1416,10 +1422,10 @@ func shellCommentSubmitBtn(c *ui.Context, key string, enabled bool, onClick func
 			Cursor(ui.CursorPointer).
 			OnClick(onClick)
 	} else {
-		btn.Background(design.ColorMuted()).
+		btn.Background(design.ColorSurfaceRecessedOnRaised()).
 			Disabled(true)
 	}
-	iconCol := ui.RGB(255, 255, 255)
+	iconCol := design.ColorBrandAccentForeground()
 	if !enabled {
 		iconCol = design.ColorMutedForeground()
 	}
@@ -1447,16 +1453,15 @@ func renderTopBarCommentsBtn(c *ui.Context, a *App, snap state.WorkspaceSnapshot
 				a.ToggleCommentsDrawer()
 			})
 		a.tbCommentsBtnPressed = btn.Pressed()
-		fg := design.ColorMutedForeground()
+		fg := design.ColorForeground()
 		if a.commentsDrawerOpen {
 			btn.Background(design.ColorBrandAccentSoft())
 			fg = design.ColorBrandAccent()
 		} else if btn.Hovered() {
 			btn.Background(design.ColorWashHover())
-			fg = design.ColorForeground()
 		}
 		btn.Children(func() {
-			design.Icon(c, "message-square", 13.5, fg)
+			design.Icon(c, "message-square", 16, fg)
 			ui.Text(c, strconv.Itoa(openCount)).
 				SingleLine().
 				Font(theme.UIFamily()).

@@ -200,7 +200,7 @@ func (a *App) renderSidebar(
 	metrics := a.layoutMetrics()
 
 	sb.Children(func() {
-		// 1. Top 48pt header row (clear of macOS traffic lights): draggable gap + single sidebar collapse toggle.
+		// 1. Top 54pt (HeaderH) header row (clear of macOS traffic lights): draggable gap + single sidebar collapse toggle.
 		sbHdr := ui.Row(c).Key("sb-header").
 			FillWidth().
 			Height(HeaderH).
@@ -615,7 +615,7 @@ func (a *App) renderSidebarFooterRow(c *ui.Context, snap state.WorkspaceSnapshot
 					FixedLineHeight(20).
 					TextColor(fg)
 				if hasSyncErr {
-					errBg := theme.RGBF(239, 68, 68, 0.14)
+					errBg := design.ColorDestructiveSoft()
 					errFg := design.ColorDestructive()
 					ui.Row(c).Key("sb-sync-error-badge").
 						Shrink(0).
@@ -752,7 +752,7 @@ func (a *App) renderSidebarResizer(c *ui.Context) {
 			Width(2).
 			Radius(1)
 		if lit {
-			bar.Background(theme.Primary())
+			bar.Background(design.ColorBrandAccent())
 		}
 	})
 }
@@ -2204,7 +2204,7 @@ func (a *App) renderSidebarMenus(c *ui.Context, snap state.WorkspaceSnapshot, _ 
 						a.closeNoteTemplateMenus()
 						a.OpenCreateFolderDialog(curFolder)
 					}).Render(c)
-					design.NewMenuItem("sba-import").Icon("folder-input").Label("Import").OnClick(func() {
+					design.NewMenuItem("sba-import").Icon("upload").Label("Import").OnClick(func() {
 						a.sbAddMenuOpen = false
 						a.closeNoteTemplateMenus()
 						a.TriggerImport()
@@ -2377,16 +2377,6 @@ func (a *App) renderSidebarMenus(c *ui.Context, snap state.WorkspaceSnapshot, _ 
 					design.NewMenuItem("rm-move").Icon("folder-input").Label("Move to…").OnClick(func() {
 						a.OpenMoveDialog(docKind, id)
 					}).Render(c)
-					if hasParent {
-						design.NewMenuItem("rm-move-root").Icon("home").Label("Move to root").OnClick(func() {
-							a.closeAllMenus()
-							if kind == rowMenuWhiteboard {
-								a.MoveWhiteboardToFolder(id, nil)
-							} else {
-								a.MoveNoteToFolder(id, nil)
-							}
-						}).Render(c)
-					}
 					design.NewMenuItem("rm-copy").Icon("copy").Label("Duplicate").OnClick(func() {
 						a.closeAllMenus()
 						if kind == rowMenuWhiteboard {

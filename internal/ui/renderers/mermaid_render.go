@@ -27,14 +27,40 @@ func (r *Renderer) RenderMermaid(c *ui.Context, source string, maxWidth float32,
 		return
 	}
 	trimmed := strings.TrimSpace(source)
-	layout := r.LayoutMermaidCached(trimmed)
 
 	theme.WithDark(dark, func() {
-		// Invalid / empty syntax -> calm inline diagnostic without nested box-in-box border.
+		// Empty source -> calm muted placeholder (never an orange syntax error card).
+		if trimmed == "" {
+			empty := ui.Column(c).
+				Background(design.ColorSurfaceSubtle()).
+				Border(1, design.ColorBorder()).
+				BorderStyle(ui.BorderDashed).
+				Radius(design.SurfaceRadiusBlock()).
+				Padding(20, 16).
+				AlignItems(ui.Center).
+				Justify(ui.Center).
+				Gap(6)
+			if maxWidth > 0 {
+				empty.MaxWidth(maxWidth).Width(maxWidth)
+			}
+			empty.Children(func() {
+				design.Icon(c, "list-tree", 16, design.ColorMutedForeground())
+				ui.Text(c, "Type Mermaid syntax to preview").
+					Font(theme.UIFamily()).
+					FontSize(design.TextXS).
+					TextColor(design.ColorMutedForeground())
+			})
+			return
+		}
+
+		layout := r.LayoutMermaidCached(trimmed)
+
+		// Invalid syntax -> calm inline diagnostic aligned with unified block surface tokens.
 		if layout.Diagram.Error != "" {
 			diag := ui.Column(c).
-				Background(theme.CodeBg()).
-				Radius(8).
+				Background(design.ColorSurfaceSubtle()).
+				Border(1, design.Alpha(design.ColorWarningIcon(), 0.35)).
+				Radius(design.SurfaceRadiusBlock()).
 				Padding(12, 16).
 				Gap(4)
 			if maxWidth > 0 {
@@ -42,16 +68,16 @@ func (r *Renderer) RenderMermaid(c *ui.Context, source string, maxWidth float32,
 			}
 			diag.Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					design.Icon(c, "triangle-alert", 14, theme.C(theme.O500))
+					design.Icon(c, "triangle-alert", 14, design.ColorWarningIcon())
 					ui.Text(c, "Mermaid syntax").
 						Font(theme.UIFamily()).
-						FontSize(12).
+						FontSize(design.TextXS).
 						FontWeight(600).
 						TextColor(design.ColorForeground())
 				})
 				ui.Text(c, layout.Diagram.Error).
 					Font(theme.UIFamily()).
-					FontSize(12.5).
+					FontSize(design.TextCompact).
 					TextColor(design.ColorMutedForeground())
 			})
 			return
@@ -84,6 +110,19 @@ func (r *Renderer) RenderMermaid(c *ui.Context, source string, maxWidth float32,
 		cardID := card.ID()
 		hovered := card.Hovered()
 
+		openLightbox := func() {
+			if r == nil {
+				return
+			}
+			r.lightboxMu.Lock()
+			r.lightboxOpen = true
+			r.lightboxID = cardID
+			r.lightboxSource = trimmed
+			r.lightboxDark = dark
+			r.lightboxZoom = 0
+			r.lightboxMu.Unlock()
+		}
+
 		card.Children(func() {
 			// Centered cached GPU vector surface (scene-diffed retained layer; outside hover button so hover never invalidates).
 			ui.Row(c).Justify(ui.Center).Children(func() {
@@ -95,35 +134,50 @@ func (r *Renderer) RenderMermaid(c *ui.Context, source string, maxWidth float32,
 					})
 			})
 
-			// Calm hover-only zoom affordance (icon only, zero text noise, 0pt layout impact).
+			// Unified floating corner pill zoom affordance (0pt layout impact, hover-revealed with AnimateOpacity).
 			zoomOpacity := float32(0)
 			if hovered {
-				zoomOpacity = 0.85
+				zoomOpacity = 1
 			}
-			ui.Box(c).
+			pillR := design.SurfaceRadiusPopover()
+			btnR := design.InnerRadius(pillR, 3)
+			zoomPill := ui.Row(c).Key("mermaid-zoom-pill").
 				Absolute().
-				Top(4).
-				Right(6).
-				Size(24, 24).
-				Radius(6).
-				Background(design.ColorWashHover()).
-				Justify(ui.Center).
+				Top(8).
+				Right(8).
+				Padding(3).
+				Radius(pillR).
+				Background(design.ColorPopover()).
+				Border(1, design.ColorBorder()).
 				AlignItems(ui.Center).
-				Opacity(zoomOpacity).
-				PassThrough().
+				Justify(ui.Center)
+			design.ApplyShadows(zoomPill, design.ShadowPopover())
+			if !hovered {
+				zoomPill.IgnoreInput(true)
+			}
+			design.AnimateOpacity(c, zoomPill, zoomOpacity).
 				Children(func() {
-					design.Icon(c, "zoom-in", 13, design.ColorMutedForeground())
+					design.InRaised(func() {
+						design.GhostButton("mermaid-zoom-btn").
+							Size(design.ButtonXs).
+							Radius(btnR).
+							Icon("zoom-in").
+							Tooltip("Zoom diagram").
+							KeepFocus().
+							OnClick(func() {
+								if !hovered {
+									return
+								}
+								openLightbox()
+							}).
+							Render(c).
+							Label("Expand diagram")
+					})
 				})
 		})
 
-		if card.Clicked() && r != nil {
-			r.lightboxMu.Lock()
-			r.lightboxOpen = true
-			r.lightboxID = cardID
-			r.lightboxSource = trimmed
-			r.lightboxDark = dark
-			r.lightboxZoom = 0
-			r.lightboxMu.Unlock()
+		if card.Clicked() {
+			openLightbox()
 		}
 
 		// Render lightbox modal if this card owns the active lightbox.
@@ -159,7 +213,8 @@ func (r *Renderer) renderMermaidLightboxIfOwner(c *ui.Context, cardID uint64, fa
 	if winH > 0 && winH-200 < scrollMaxH {
 		scrollMaxH = max(200, winH-200)
 	}
-	contentAvailW := max(260, modalW-2*design.GeoOf().DialogPad)
+	const bodyPad float32 = 16
+	contentAvailW := max(260, modalW-2*bodyPad)
 
 	closeLightbox := func() {
 		r.lightboxMu.Lock()
@@ -179,27 +234,64 @@ func (r *Renderer) renderMermaidLightboxIfOwner(c *ui.Context, cardID uint64, fa
 	ui.Overlay(c, func() {
 		theme.WithDark(dark, func() {
 			design.Scrim(c, fmt.Sprintf("mermaid-lightbox-scrim:%d", cardID), closeLightbox, func(c *ui.Context) {
-				design.NewDialog(fmt.Sprintf("mermaid-lightbox:%d", cardID)).
-					Title(title).
+				c.OnWindowShortcut(0, ui.KeyEscape, closeLightbox)
+				cardR := design.SurfaceRadiusCard()
+				blockR := design.SurfaceRadiusBlock()
+				dlg := ui.Column(c).
+					Key(fmt.Sprintf("mermaid-lightbox:%d", cardID)).
+					Role(ui.RoleDialog).
 					Width(modalW).
-					Closable(closeLightbox).
-					OnEscape(closeLightbox).
-					Render(c, func(c *ui.Context) {
-						ui.Column(c).Gap(12).Children(func() {
-							ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(12).Children(func() {
-								ui.Text(c, "Vector preview · Press Esc or click outside to close").
-									Font(theme.UIFamily()).
-									FontSize(12).
-									TextColor(design.ColorMutedForeground())
-								design.SegmentedOf(
-									c,
-									fmt.Sprintf("mermaid-zoom:%d", cardID),
-									[]string{"Fit width", "100%", "150%"},
-									zoomIdx,
-									setZoom,
-								)
+					Background(design.ColorPopover()).
+					Radius(cardR).
+					Clip().
+					Font(theme.UIFamily()).
+					FontSize(design.TextSM).
+					FixedLineHeight(design.TextSMLine).
+					TextColor(design.ColorForeground()).
+					OnClick(func() {})
+				design.ApplyShadows(dlg, design.ShadowDialog())
+
+				dlg.Children(func() {
+					design.InRaised(func() {
+						// Unified lightbox header with 1pt ColorSurfaceRim divider, compact zoom segmented control, and Close (Esc).
+						ui.Row(c).
+							FillWidth().
+							Height(46).
+							Padding(0, 14, 0, 16).
+							AlignItems(ui.Center).
+							Justify(ui.SpaceBetween).
+							Gap(12).
+							BorderWidth(0, 0, 1, 0).
+							BorderColor(design.ColorSurfaceRim()).
+							Children(func() {
+								ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).MinWidth(0).Children(func() {
+									design.Icon(c, "list-tree", 15, design.ColorMutedForeground())
+									ui.Text(c, title).
+										SingleLine().
+										Font(theme.UIFamily()).
+										FontSize(design.TextSM).
+										FontWeight(600).
+										TextColor(design.ColorForeground())
+								})
+								ui.Row(c).AlignItems(ui.Center).Gap(8).Shrink(0).Children(func() {
+									design.SegmentedCompactOf(
+										c,
+										fmt.Sprintf("mermaid-zoom:%d", cardID),
+										[]string{"Fit width", "100%", "150%"},
+										zoomIdx,
+										setZoom,
+									)
+									design.GhostButton(fmt.Sprintf("mermaid-lightbox:%d:close", cardID)).
+										Size(design.ButtonXs).
+										Icon("x").
+										Tooltip("Close (Esc)").
+										OnClick(closeLightbox).
+										Render(c).
+										Label("Close")
+								})
 							})
 
+						ui.Column(c).FillWidth().Padding(bodyPad).Children(func() {
 							zoomScale := float32(1.0)
 							switch zoomIdx {
 							case 0: // Fit
@@ -220,11 +312,11 @@ func (r *Renderer) renderMermaidLightboxIfOwner(c *ui.Context, cardID uint64, fa
 							scrollEl := ui.ScrollBoth(c).
 								MaxWidth(contentAvailW).
 								MaxHeight(scrollMaxH).
-								Background(design.ColorBackground()).
-								Border(0.5, design.ColorBorder()).
-								Radius(8).
-								Padding(12)
-							design.ApplyScrollbar(scrollEl, 8)
+								Background(design.ColorSurfaceCanvas()).
+								Border(1, design.ColorSurfaceRim()).
+								Radius(blockR).
+								Padding(16)
+							design.ApplyScrollbar(scrollEl, blockR)
 							scrollEl.Children(func() {
 								ui.Box(c).
 									Size(viewW, viewH).
@@ -235,6 +327,7 @@ func (r *Renderer) renderMermaidLightboxIfOwner(c *ui.Context, cardID uint64, fa
 							})
 						})
 					})
+				})
 			})
 		})
 	})
@@ -311,33 +404,41 @@ func calloutSwatchOr(name string, fallback ui.Color) ui.Color {
 func buildMermaidPalette(dark bool) mermaidPalette {
 	var mp mermaidPalette
 	theme.WithDark(dark, func() {
-		strongBorder := theme.CA(theme.N1000, 0.18)
-		muted := design.ColorMuted()
+		surfaceBg := design.ColorSurfaceCanvas()
+		nodeBg := design.ColorSurfaceCard()
+		subtle := design.ColorSurfaceSubtle()
+		rim := design.ColorSurfaceRim()
+		nodeStroke := rim
+		if !dark {
+			nodeStroke = theme.CA(theme.N1000, 0.16)
+		} else if theme.IsMinimalSurface() {
+			nodeStroke = design.Alpha(theme.Hex(design.N0), 0.13)
+		}
 		mutedFg := design.ColorMutedForeground()
 
 		mp = mermaidPalette{
-			canvasBg:     theme.BgBody(),
-			nodeBg:       design.ColorCard(),
-			nodeStroke:   strongBorder,
+			canvasBg:     surfaceBg,
+			nodeBg:       nodeBg,
+			nodeStroke:   nodeStroke,
 			nodeText:     theme.Text(),
 			mutedText:    mutedFg,
-			accentBg:     blockBgOr("light-blue", muted),
-			accentStroke: design.Alpha(calloutSwatchOr("blue", theme.Primary()), 0.55),
-			decisionBg:   blockBgOr("light-orange", muted),
-			decisionStrk: design.Alpha(calloutSwatchOr("orange", theme.C(theme.O500)), 0.62),
-			dbBg:         blockBgOr("light-green", muted),
-			dbStroke:     design.Alpha(calloutSwatchOr("green", theme.C(theme.OldG500)), 0.55),
+			accentBg:     blockBgOr("light-blue", subtle),
+			accentStroke: design.Alpha(calloutSwatchOr("blue", design.ColorBrandAccent()), 0.55),
+			decisionBg:   blockBgOr("light-orange", subtle),
+			decisionStrk: design.Alpha(calloutSwatchOr("orange", design.ColorWarningIcon()), 0.62),
+			dbBg:         blockBgOr("light-green", subtle),
+			dbStroke:     design.Alpha(calloutSwatchOr("green", design.ColorSuccess()), 0.55),
 			edgeColor:    mutedFg,
-			labelBg:      theme.BgBody(),
-			labelBorder:  design.ColorBorder(),
-			subgraphBg:   design.Alpha(muted, 0.65),
-			subgraphStrk: strongBorder,
-			noteBg:       blockBgOr("yellow", muted),
-			noteBorder:   calloutBorderOr("yellow", design.ColorBorder()),
+			labelBg:      nodeBg,
+			labelBorder:  rim,
+			subgraphBg:   subtle,
+			subgraphStrk: nodeStroke,
+			noteBg:       blockBgOr("yellow", subtle),
+			noteBorder:   calloutBorderOr("yellow", rim),
 			noteText:     theme.Text(),
-			blockBg:      design.Alpha(muted, 0.45),
-			blockBorder:  strongBorder,
-			blockTagBg:   muted,
+			blockBg:      design.Alpha(subtle, 0.8),
+			blockBorder:  nodeStroke,
+			blockTagBg:   nodeBg,
 		}
 	})
 	return mp
@@ -347,8 +448,7 @@ func paintMermaidLayout(p *ui.Painter, layout *MermaidLayout, ox, oy float32, mp
 	if layout == nil || layout.Diagram == nil {
 		return
 	}
-	p.Fill(ui.Rect{X: ox, Y: oy, W: layout.Width, H: layout.Height}, mp.canvasBg, 6)
-
+	// Paint directly over the transparent host canvas (never an opaque BgBody cutout).
 	if layout.Diagram.Kind == MermaidSequence {
 		paintSequenceDiagram(p, layout, ox, oy, mp)
 		return

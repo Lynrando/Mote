@@ -1935,17 +1935,19 @@ func (a *App) renderCardCornerMoreButton(c *ui.Context, id string, open bool, on
 	design.ApplyShadows(pill, design.ShadowRest())
 
 	pill.Children(func() {
-		var btn ui.Element
-		btn = design.GhostButton(id).
-			Size(design.ButtonXs).
-			Icon("ellipsis").
-			Selected(open).
-			Tooltip("More actions").
-			OnClick(func() {
-				onOpen(btn.Bounds())
-			}).
-			Render(c).
-			Label("More actions")
+		design.InRaised(func() {
+			var btn ui.Element
+			btn = design.GhostButton(id).
+				Size(design.ButtonXs).
+				Icon("ellipsis").
+				Selected(open).
+				Tooltip("More actions").
+				OnClick(func() {
+					onOpen(btn.Bounds())
+				}).
+				Render(c).
+				Label("More actions")
+		})
 	})
 }
 
@@ -3143,9 +3145,18 @@ func (a *App) renderHomeCardMenuOverlay(c *ui.Context) {
 					}
 				}).Render(c)
 				if doc.Kind == state.DocKindNote {
-					design.NewMenuItem("hdm-pin-desktop").Icon("pin").Label("Pin to desktop").OnClick(func() {
+					isPinnedDesk := a.IsNotePinnedToDesktop(doc.ID)
+					deskLabel := "Pin to desktop"
+					if isPinnedDesk {
+						deskLabel = "Unpin from desktop"
+					}
+					design.NewMenuItem("hdm-pin-desktop").Icon("pin").Label(deskLabel).OnClick(func() {
 						hs.closeMenus()
-						a.PinNoteToDesktop(doc.ID)
+						if isPinnedDesk {
+							a.UnpinNoteFromDesktop(doc.ID)
+						} else {
+							a.PinNoteToDesktop(doc.ID)
+						}
 					}).Render(c)
 				}
 				favItem := design.NewMenuItem("hdm-pin").Label(pinLabel).OnClick(func() {
@@ -4385,6 +4396,8 @@ func (a *App) renderMiniTextBlock(c *ui.Context, key, plain string, inlines []mi
 		}
 		if opts.grow {
 			t.Grow(1).MinWidth(0)
+		} else {
+			t.Shrink(0)
 		}
 		t.Font(theme.UIFamily()).FontSize(opts.fontSize)
 		if opts.fontWeight > 0 {
@@ -4499,6 +4512,8 @@ func (a *App) renderMiniTextBlock(c *ui.Context, key, plain string, inlines []mi
 	}
 	if opts.grow {
 		rt.Grow(1).MinWidth(0)
+	} else {
+		rt.Shrink(0)
 	}
 	rt.Font(theme.UIFamily()).FontSize(opts.fontSize)
 	if opts.fontWeight > 0 {
@@ -4649,7 +4664,7 @@ func (a *App) renderMiniNoteBlocks(
 			shown++
 
 		case miniBullet:
-			ui.Row(c).Key(k).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Key(k).FillWidth().Shrink(0).Gap(5).AlignItems(ui.Center).Children(func() {
 				ui.Box(c).Size(3, 3).Radius(1.5).Background(theme.TextPlaceholder()).Shrink(0)
 				a.renderMiniTextBlock(c, "", b.Text, b.Inlines, miniTextOpts{
 					fontSize:   bodySize - 0.5,
@@ -4663,7 +4678,7 @@ func (a *App) renderMiniNoteBlocks(
 			shown++
 
 		case miniOrdered:
-			ui.Row(c).Key(k).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Key(k).FillWidth().Shrink(0).Gap(4).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, b.Variant).
 					SingleLine().
 					Shrink(0).
@@ -4683,11 +4698,11 @@ func (a *App) renderMiniNoteBlocks(
 			shown++
 
 		case miniTask:
-			ui.Row(c).Key(k).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Key(k).FillWidth().Shrink(0).Gap(5).AlignItems(ui.Center).Children(func() {
 				box := ui.Box(c).Size(8, 8).Radius(2).Center().Shrink(0)
 				if b.Checked {
-					box.Background(theme.Primary()).Children(func() {
-						design.Icon(c, "todo-check", 6, theme.Hex(theme.N00))
+					box.Background(design.ColorBrandAccent()).Children(func() {
+						design.Icon(c, "todo-check", 6, design.ColorBrandAccentForeground())
 					})
 				} else {
 					box.Border(0.75, theme.TodoBox())
@@ -4708,7 +4723,7 @@ func (a *App) renderMiniNoteBlocks(
 			shown++
 
 		case miniQuote:
-			ui.Row(c).Key(k).FillWidth().Gap(6).AlignItems(ui.Stretch).Padding(1, 0).Children(func() {
+			ui.Row(c).Key(k).FillWidth().Shrink(0).Gap(6).AlignItems(ui.Stretch).Padding(1, 0).Children(func() {
 				ui.Box(c).Width(2).Radius(1).Background(theme.QuoteBar()).Shrink(0)
 				a.renderMiniTextBlock(c, "", b.Text, b.Inlines, miniTextOpts{
 					fontSize:   bodySize - 0.5,
@@ -4733,9 +4748,9 @@ func (a *App) renderMiniNoteBlocks(
 			}
 			accentCol, okAc := theme.CalloutBorderSwatch(hue)
 			if !okAc {
-				accentCol = theme.Primary()
+				accentCol = design.ColorBrandAccent()
 			}
-			ui.Row(c).Key(k).FillWidth().Padding(4, 6).Gap(5).Radius(5).
+			ui.Row(c).Key(k).FillWidth().Shrink(0).Padding(4, 6).Gap(5).Radius(5).
 				Background(bg).Border(0.5, borderCol).AlignItems(ui.Center).Children(func() {
 				ui.Box(c).Size(2.5, 10).Radius(1.25).Background(accentCol).Shrink(0)
 				a.renderMiniTextBlock(c, "", b.Text, b.Inlines, miniTextOpts{
@@ -4750,7 +4765,7 @@ func (a *App) renderMiniNoteBlocks(
 			shown++
 
 		case miniCode:
-			ui.Column(c).Key(k).FillWidth().Padding(4, 6).Radius(5).
+			ui.Column(c).Key(k).FillWidth().Shrink(0).Padding(4, 6).Radius(5).
 				Background(theme.CodeBg()).Border(0.5, theme.CodeBorder()).Children(func() {
 				ui.Text(c, b.Text).
 					MaxLines(2).
@@ -4765,7 +4780,7 @@ func (a *App) renderMiniNoteBlocks(
 			layout := a.renderer.LayoutMermaidCached(b.Text)
 			if layout == nil || layout.Diagram.Error != "" || layout.Width <= 0 || layout.Height <= 0 {
 				lines := splitHomeExcerptLines(b.Text, 2)
-				ui.Column(c).Key(k).FillWidth().Padding(4, 6).Radius(5).
+				ui.Column(c).Key(k).FillWidth().Shrink(0).Padding(4, 6).Radius(5).
 					Background(theme.CodeBg()).Border(0.5, theme.CodeBorder()).Children(func() {
 					ui.Text(c, truncateRunes(strings.Join(lines, "\n"), 64)).
 						MaxLines(2).
@@ -4784,7 +4799,7 @@ func (a *App) renderMiniNoteBlocks(
 				pad = 3
 			}
 			dark := theme.Dark()
-			ui.Box(c).Key(k).FillWidth().Height(diagH).Radius(5).
+			ui.Box(c).Key(k).FillWidth().Height(diagH).Shrink(0).Radius(5).
 				Background(design.Alpha(design.ColorMuted(), 0.45)).
 				Border(0.5, design.ColorBorder()).
 				Clip().
@@ -4823,7 +4838,7 @@ func (a *App) renderMiniNoteBlocks(
 			ruleCol := theme.TableLine()
 			hdrInk := design.ColorForeground()
 			cellInk := design.ColorMutedForeground()
-			ui.Box(c).Key(k).FillWidth().Height(tableH).Radius(4).Clip().
+			ui.Box(c).Key(k).FillWidth().Height(tableH).Shrink(0).Radius(4).Clip().
 				Draw(func(p *ui.Painter, r ui.Rect) {
 					rowH := r.H / float32(rows)
 					colW := r.W / float32(cols)
@@ -4866,7 +4881,7 @@ func (a *App) renderMiniNoteBlocks(
 			shown++
 
 		case miniWhiteboard:
-			ui.Row(c).Key(k).FillWidth().Padding(4, 6).Gap(4).Radius(5).
+			ui.Row(c).Key(k).FillWidth().Shrink(0).Padding(4, 6).Gap(4).Radius(5).
 				Background(design.ColorMuted()).Border(0.5, design.ColorBorder()).AlignItems(ui.Center).Children(func() {
 				design.Icon(c, "board", 9.5, design.ColorMutedForeground())
 				ui.Text(c, b.Text).
@@ -4880,7 +4895,7 @@ func (a *App) renderMiniNoteBlocks(
 			shown++
 
 		case miniAttachment:
-			ui.Row(c).Key(k).FillWidth().Padding(3, 6).Gap(4).Radius(4).
+			ui.Row(c).Key(k).FillWidth().Shrink(0).Padding(3, 6).Gap(4).Radius(4).
 				Background(design.ColorMuted()).Border(0.5, design.ColorBorder()).AlignItems(ui.Center).Children(func() {
 				design.Icon(c, "paperclip", 9, design.ColorMutedForeground())
 				ui.Text(c, b.Text).
@@ -4894,7 +4909,7 @@ func (a *App) renderMiniNoteBlocks(
 			shown++
 
 		case miniCollection:
-			ui.Row(c).Key(k).FillWidth().Padding(3.5, 6).Gap(4).Radius(5).
+			ui.Row(c).Key(k).FillWidth().Shrink(0).Padding(3.5, 6).Gap(4).Radius(5).
 				Background(design.Alpha(design.ColorBrandAccent(), 0.08)).
 				Border(0.5, design.Alpha(design.ColorBrandAccent(), 0.22)).
 				AlignItems(ui.Center).Children(func() {
@@ -4911,7 +4926,7 @@ func (a *App) renderMiniNoteBlocks(
 			shown++
 
 		case miniDivider:
-			ui.Box(c).Key(k).FillWidth().Height(0.5).Margin(2, 0).Background(theme.LineDivider())
+			ui.Box(c).Key(k).FillWidth().Height(0.5).Shrink(0).Margin(2, 0).Background(theme.LineDivider())
 			shown++
 		}
 	}
@@ -4922,6 +4937,7 @@ func (a *App) renderMiniImageThumb(c *ui.Context, key, blobHash string, h float3
 	box := ui.Box(c).Key(key).
 		FillWidth().
 		Height(h).
+		Shrink(0).
 		Radius(6).
 		Background(design.ColorMuted()).
 		Border(0.5, design.ColorBorder()).

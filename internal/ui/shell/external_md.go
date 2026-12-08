@@ -115,8 +115,6 @@ type ExternalMDSession struct {
 	lastSavedEditorJSON  json.RawMessage
 	dirty                bool
 	lastSavedAt          time.Time
-	saveToastShow        bool
-	saveToastUntil       time.Time
 	localImages          map[string]*externalLocalImage
 	localBitmaps         map[externalBitmapKey]*ui.Bitmap
 	localBitmapsInFlight map[externalBitmapKey]bool
@@ -245,14 +243,22 @@ func (s *ExternalMDSession) buildEditorDeps() contracts.BlockEditorDeps {
 	deps.OnCreateAndLink = func(_ string) (string, string, error) {
 		return "", "", errors.New("save this Markdown file to Mote first to create workspace links")
 	}
-	deps.OnCreateWhiteboard = func() (string, string, error) {
-		return "", "", errors.New("save this Markdown file to Mote first to embed a canvas")
-	}
-	deps.OnCreateCollection = func() (string, string, error) {
-		return "", "", errors.New("save this Markdown file to Mote first to embed a collection")
-	}
+	deps.ListCollections = nil
+	deps.OnCreateCollection = nil
+	deps.OnOpenCollection = nil
+	deps.OnCreateWhiteboard = nil
+	deps.OnOpenWhiteboardModal = nil
+	deps.OnEditTags = nil
+	deps.OnReplyComment = nil
+	deps.OnEditCommentMessage = nil
+	deps.OnDeleteComment = nil
+	deps.OnResolveComment = nil
+	deps.OnActiveCommentChange = nil
 	deps.OnCreateComment = func(_ string, _ noteops.CreateCommentInput) (*model.CommentThread, error) {
-		return nil, errors.New("save this Markdown file to Mote first to add comments")
+		msg := "Save this Markdown file to Mote first to add comments"
+		s.toaster.Show(design.NewToast(design.ToastInfo, msg))
+		s.invalidate()
+		return nil, errors.New(strings.ToLower(msg[:1]) + msg[1:])
 	}
 	deps.OnUploadBlob = s.uploadLocalImageBlob
 	return deps
@@ -1026,7 +1032,7 @@ func (s *ExternalMDSession) materializePendingLocalImages(docJSON json.RawMessag
 
 // SaveToDisk flushes the block editor AST, materializes any pending pasted/picked local images
 // under parentDir, serializes back to lossless Markdown, writes atomically to the exact original
-// filePath on disk, clears dirty state, and displays a calm "Saved to disk" pill toast.
+// filePath on disk, clears dirty state, and displays a unified "Saved" toast.
 // Never modifies Mote's SQLite database.
 func (s *ExternalMDSession) SaveToDisk() error {
 	if s.filePath == "" {
@@ -1070,14 +1076,13 @@ func (s *ExternalMDSession) SaveToDisk() error {
 	s.lastSavedEditorJSON = append(json.RawMessage(nil), trimmedSaved...)
 	s.dirty = false
 	s.lastSavedAt = time.Now()
-	s.saveToastShow = true
-	s.saveToastUntil = time.Time{}
 	if s.importedNoteID != "" {
 		s.importedOutOfSync = !bytes.Equal(normDoc, s.importedSnapshotJSON)
 	}
 	s.mu.Unlock()
 
 	s.syncDocumentEdited(false)
+	s.toaster.Show(design.NewToast(design.ToastInfo, "Saved"))
 	s.invalidate()
 	return nil
 }
@@ -1567,8 +1572,6 @@ func (s *ExternalMDSession) dismissOverlaysOrToasts() {
 		s.invalidate()
 		return
 	}
-	s.saveToastShow = false
-	s.saveToastUntil = time.Time{}
 	s.mu.Unlock()
 	s.toaster.DismissFront()
 	s.invalidate()
@@ -1619,38 +1622,7 @@ func (s *ExternalMDSession) View(c *ui.Context) {
 	}
 
 	root := ui.Column(c).Key("extmd-root-" + s.filePath).Fill()
-	if isGlass {
-		useVibrant := c.Vibrancy() && !theme.OpaqueWindow()
-		alphaMul := float32(1.0)
-		if useVibrant {
-			alphaMul = 0.88
-		}
-		root.Draw(func(p *ui.Painter, r ui.Rect) {
-			if dark {
-				p.Fill(r, design.Alpha(theme.Hex(0x161a24), alphaMul), 0)
-				p.FillGradient(r, ui.LinearGradient{
-					Angle: 180,
-					Stops: []ui.GradientStop{
-						{Color: theme.RGBF(58, 96, 174, 0.11*alphaMul), At: 0.0},
-						{Color: theme.RGBF(58, 96, 174, 0.02*alphaMul), At: 0.30},
-						{Color: ui.Transparent, At: 0.60},
-					},
-				}, 0)
-			} else {
-				p.Fill(r, design.Alpha(theme.Hex(0xfbfcfe), alphaMul), 0)
-				p.FillGradient(r, ui.LinearGradient{
-					Angle: 180,
-					Stops: []ui.GradientStop{
-						{Color: theme.RGBF(214, 230, 250, 0.20*alphaMul), At: 0.0},
-						{Color: theme.RGBF(214, 230, 250, 0.04*alphaMul), At: 0.30},
-						{Color: ui.Transparent, At: 0.60},
-					},
-				}, 0)
-			}
-		})
-	} else {
-		root.Background(design.ColorBackground())
-	}
+	applySecondaryWindowBackdrop(c, root, isGlass, dark)
 
 	s.mu.Lock()
 	loadErr := s.loadErr
@@ -1721,8 +1693,7 @@ func (s *ExternalMDSession) View(c *ui.Context) {
 		}
 	}
 
-	// 6. Calm bottom "Saved to disk" pill toast + per-window Toaster
-	s.renderSavedDiskToast(c, isGlass)
+	// 6. Per-window Toaster (unified ⌘S "Saved", copy path, sync, and error feedback)
 	s.toaster.Render(c)
 }
 
@@ -1832,27 +1803,7 @@ func (s *ExternalMDSession) renderHeader(
 					}
 
 					if dirty {
-						ui.Row(c).Key("extmd-unsaved-badge").
-							Height(20).
-							Padding(0, 7, 0, 6).
-							Gap(5).
-							Radius(design.RadiusPill).
-							Background(design.Alpha(design.Pick(0xd97706, 0xfbbf24), 0.14)).
-							AlignItems(ui.Center).
-							Shrink(0).
-							Children(func() {
-								ui.Box(c).Key("extmd-unsaved-dot").
-									Size(6, 6).
-									Radius(3).
-									Background(design.Pick(0xd97706, 0xfbbf24)).
-									Shrink(0)
-								ui.Text(c, "Unsaved").
-									SingleLine().
-									Font(theme.UIFamily()).
-									FontSize(11).
-									FontWeight(500).
-									TextColor(design.Pick(0xb45309, 0xfcd34d))
-							})
+						renderUnsavedStatusPill(c, "extmd", "Unsaved changes")
 					}
 				})
 
@@ -2025,8 +1976,8 @@ func (s *ExternalMDSession) renderHeader(
 							Transition(design.WithMotion(c, design.TransitionColors())).
 							OnClick(func() { s.OpenImportedInMain() })
 
-						checkCol := design.Pick(0x16a34a, 0x4ade80)
-						pillBg := design.Alpha(checkCol, 0.12)
+						checkCol := design.ColorSuccess()
+						pillBg := design.ColorSuccessSoft()
 						if openBtn.Hovered() {
 							pillBg = design.Alpha(checkCol, 0.20)
 						}
@@ -2171,7 +2122,7 @@ func (s *ExternalMDSession) renderFolderPickerPopover(c *ui.Context, snap state.
 				design.MenuLabel(c, "Save to Mote")
 				design.NewMenuItem("extmd-dest-home").
 					Icon("home").
-					Label("Home (Root)").
+					Label("Workspace (Root)").
 					OnClick(func() {
 						s.mu.Lock()
 						s.folderMenuOpen = false
@@ -2199,6 +2150,7 @@ func (s *ExternalMDSession) renderFolderPickerPopover(c *ui.Context, snap state.
 					}
 				}
 			}).
+			Absolute().
 			Left(left).
 			Top(top)
 	})
@@ -2260,7 +2212,10 @@ func (s *ExternalMDSession) renderPathInfoPopover(c *ui.Context) {
 					Label(revealInFinderLabel()).
 					OnClick(func() {
 						closePopover()
-						_ = s.RevealInFinder()
+						if err := s.RevealInFinder(); err != nil {
+							s.toaster.Show(design.NewToast(design.ToastError, "Couldn't reveal file").Description(err.Error()))
+							s.invalidate()
+						}
 					}).
 					Render(c)
 
@@ -2275,6 +2230,7 @@ func (s *ExternalMDSession) renderPathInfoPopover(c *ui.Context) {
 					}).
 					Render(c)
 			}).
+			Absolute().
 			Left(left).
 			Top(top)
 	})
@@ -2385,13 +2341,15 @@ func (s *ExternalMDSession) renderEditorCanvas(
 		MinHeight(0).
 		Children(func() {
 			s.editor.Render(c, contracts.BlockEditorProps{
-				NoteID:       s.editorDocID(),
-				InitialJSON:  initialJSON,
-				Compact:      false,
-				ReadOnly:     false,
-				EmitJSONOnly: true,
-				ShowTOC:      true,
-				Placeholder:  "Start writing, or press '/' for commands…",
+				NoteID:                 s.editorDocID(),
+				InitialJSON:            initialJSON,
+				Compact:                false,
+				ReadOnly:               false,
+				DisableComments:        true,
+				DisableWorkspaceEmbeds: true,
+				EmitJSONOnly:           true,
+				ShowTOC:                true,
+				Placeholder:            "Press '/' for commands, or start writing…",
 				Typography:   prefs.Typography,
 				PageWidth:    pageWidth,
 				PaperWidth:   int(colMaxW),
@@ -2449,66 +2407,6 @@ func (s *ExternalMDSession) renderLoadErrorState(c *ui.Context, errMsg string) {
 					}
 				})
 		})
-}
-
-func (s *ExternalMDSession) renderSavedDiskToast(c *ui.Context, isGlass bool) {
-	now := c.Now()
-	s.mu.Lock()
-	show := s.saveToastShow
-	until := s.saveToastUntil
-	if show && until.IsZero() {
-		until = now.Add(1800 * time.Millisecond)
-		s.saveToastUntil = until
-	}
-	if show && !now.Before(until) {
-		s.saveToastShow = false
-		s.saveToastUntil = time.Time{}
-		show = false
-	}
-	s.mu.Unlock()
-
-	if !show {
-		return
-	}
-	if rem := until.Sub(now); rem > 0 {
-		c.After(rem)
-	}
-
-	ui.Overlay(c, func() {
-		ui.Box(c).Key("extmd-saved-toast-wrap").
-			Absolute().
-			Bottom(16).
-			Left(0).
-			Right(0).
-			AlignItems(ui.Center).
-			PassThrough().
-			Transition(design.WithMotion(c, design.TransitionBatchBar())).
-			Children(func() {
-				pillBg := design.ColorPopover()
-				if isGlass {
-					pillBg = design.ColorSurfaceGlassPill()
-				}
-				pill := ui.Row(c).Key("extmd-saved-toast-pill").
-					Height(28).
-					Padding(0, 12, 0, 10).
-					Gap(6).
-					Radius(design.RadiusPill).
-					Background(pillBg).
-					Border(0.5, design.ColorCardBorder()).
-					AlignItems(ui.Center).
-					PassThrough()
-				design.ApplyShadows(pill, design.ShadowSm())
-				pill.Children(func() {
-					design.Icon(c, "check", 13, design.Pick(0x16a34a, 0x4ade80))
-					ui.Text(c, "Saved to disk").
-						SingleLine().
-						Font(theme.UIFamily()).
-						FontSize(12).
-						FontWeight(500).
-						TextColor(design.ColorForeground())
-				})
-			})
-	})
 }
 
 // --- Pure Helpers for External Markdown Frontmatter, Images, Titles & Atomic Save ---

@@ -899,12 +899,12 @@ func (cv *Canvas) renderEmbeddedPreview(
 					design.Icon(c, resolveIconFallback("circle-alert", "triangle-alert"), 20, design.ColorDestructive())
 					ui.Text(c, "Unable to load canvas").
 						Font(theme.UIFamily()).
-						FontSize(13).
+						FontSize(design.TextCompact).
 						FontWeight(600).
 						TextColor(design.ColorForeground())
 					ui.Text(c, loadErr).
 						Font(theme.UIFamily()).
-						FontSize(11.5).
+						FontSize(design.TextXXS).
 						TextColor(design.ColorMutedForeground())
 					design.OutlineButton("wb-embedded-retry-"+props.WhiteboardID).
 						Size(design.ButtonXs).
@@ -943,7 +943,7 @@ func (cv *Canvas) renderEmbeddedPreview(
 				design.Icon(c, "board", 20, design.ColorMutedForeground())
 				ui.Text(c, "Empty canvas · Click to edit").
 					Font(theme.UIFamily()).
-					FontSize(12).
+					FontSize(design.TextXS).
 					TextColor(design.ColorMutedForeground())
 			})
 		}
@@ -4307,8 +4307,12 @@ func (cv *Canvas) ensureWhiteboardLoaded(wbID string) {
 	prevID := cv.wbID
 	cv.mu.Unlock()
 
+	var prevFlushErr error
 	if prevID != "" && prevID != id && (prevDirty || cv.inlineEdit != nil || cv.hasDirtyExpandedNotes()) {
-		_ = cv.FlushSave()
+		// FlushSave already surfaces failures via cv.reportError("Failed to save canvas", err);
+		// proceed with loading the requested canvas so Render does not retry every frame, and
+		// retain the error message in cv.saveErr until a subsequent save succeeds.
+		prevFlushErr = cv.FlushSave()
 	}
 
 	cv.mu.Lock()
@@ -4328,7 +4332,11 @@ func (cv *Canvas) ensureWhiteboardLoaded(wbID string) {
 	cv.loadedID = id
 	if err == nil && wb != nil {
 		cv.loadErr = ""
-		cv.saveErr = ""
+		if prevFlushErr != nil {
+			cv.saveErr = prevFlushErr.Error()
+		} else {
+			cv.saveErr = ""
+		}
 		cv.title = wb.Title
 		cv.scene = ParseScene(wb.SceneJSON)
 		cv.vpSnapPending = true

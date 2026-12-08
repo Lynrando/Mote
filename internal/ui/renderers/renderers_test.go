@@ -865,8 +865,8 @@ func TestDirectVectorMath1xAnd2xTransparentBackgroundAndNoGlyphCorruption(t *tes
 	}, 520, 100, ui.TesterOptions{
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
-	if !ttEmpty.HasText("Add a TeX equation") {
-		t.Fatalf("expected standalone empty RenderBlockMath to display 'Add a TeX equation', texts=%v", ttEmpty.Texts())
+	if !ttEmpty.HasText("TeX") || !ttEmpty.HasText("Add a TeX equation") {
+		t.Fatalf("expected standalone empty RenderBlockMath to display 'TeX' and 'Add a TeX equation', texts=%v", ttEmpty.Texts())
 	}
 	bgPx := ttEmpty.Image().RGBAAt(20, 20)
 	if bgPx.R != sentinel.R || bgPx.G != sentinel.G || bgPx.B != sentinel.B {
@@ -1050,5 +1050,57 @@ func BenchmarkMermaidRenderFrame(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		tt.Frame()
+	}
+}
+
+func TestStage2BMermaidCalmEmptyStateAndTransparentGlassDarkCanvas(t *testing.T) {
+	// 1. Empty Mermaid source renders calm placeholder (never orange syntax error card).
+	r := New()
+	ttEmpty := ui.NewTesterWith(func(c *ui.Context) {
+		theme.WithDark(true, func() {
+			ui.Column(c).Fill().Background(ui.RGB(21, 25, 35)).Padding(16).Children(func() {
+				r.RenderMermaid(c, "   \n  ", 520, true)
+			})
+		})
+	}, 580, 160, ui.TesterOptions{
+		Dark:        true,
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	if !ttEmpty.HasText("Type Mermaid syntax to preview") {
+		t.Fatalf("expected calm empty Mermaid placeholder text, got %v", ttEmpty.Texts())
+	}
+	for _, txt := range ttEmpty.Texts() {
+		if txt == "Mermaid syntax" || txt == "Empty Mermaid diagram" {
+			t.Fatalf("empty Mermaid must not show syntax error card, got %v", ttEmpty.Texts())
+		}
+	}
+
+	// 2. Populated Mermaid diagram paints directly over transparent host canvas (no opaque #1d1d1d cutout).
+	prevSurface := theme.Surface()
+	theme.SetSurface(theme.SurfaceGlass)
+	defer theme.SetSurface(prevSurface)
+
+	sentinel := ui.RGB(21, 25, 35) // Glass Dark #151923
+	rPop := New()
+	ttPop := ui.NewTesterWith(func(c *ui.Context) {
+		theme.WithDark(true, func() {
+			ui.Column(c).Fill().Background(sentinel).Padding(16).Children(func() {
+				rPop.RenderMermaid(c, "flowchart LR\nA[Alpha] --> B[Beta]", 520, true)
+			})
+		})
+	}, 580, 220, ui.TesterOptions{
+		Dark:        true,
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	img := ttPop.Image()
+	// Top-left corner inside the rendered diagram box (offset past card padding) must equal sentinel, never #1d1d1d.
+	got := img.RGBAAt(22, 22)
+	if got.R != sentinel.R || got.G != sentinel.G || got.B != sentinel.B {
+		t.Fatalf("expected transparent Mermaid background matching sentinel %+v at (22,22), got %+v", sentinel, got)
+	}
+	// Unhovered top-right corner where the floating zoom pill sits must also stay clean sentinel at Opacity(0).
+	gotCorner := img.RGBAAt(520, 28)
+	if gotCorner.R != sentinel.R || gotCorner.G != sentinel.G || gotCorner.B != sentinel.B {
+		t.Fatalf("expected hidden hover zoom pill not to paint over sentinel %+v at (520,28), got %+v", sentinel, gotCorner)
 	}
 }

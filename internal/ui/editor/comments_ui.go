@@ -590,6 +590,24 @@ func (e *BlockEditor) openThreadsForBlock(blk *BlockNode, props contracts.BlockE
 			matchIDs[pid] = true
 		}
 	}
+	if blk.Type == "table" {
+		var collectCellIDs func(n *BlockNode)
+		collectCellIDs = func(n *BlockNode) {
+			if n == nil {
+				return
+			}
+			matchIDs[n.ID] = true
+			if pid := strings.TrimSpace(n.AttrString("id")); pid != "" {
+				matchIDs[pid] = true
+			}
+			for _, ch := range n.Children {
+				collectCellIDs(ch)
+			}
+		}
+		for _, row := range blk.Children {
+			collectCellIDs(row)
+		}
+	}
 
 	var out []model.CommentThread
 	seen := make(map[string]bool)
@@ -688,7 +706,7 @@ func (e *BlockEditor) ScrollToCommentThread(threadID, blockID string, openPopove
 					changed = true
 				}
 			}
-			if changed && e.hasLastProps {
+			if changed && e.hasLastProps && !e.lastProps.ReadOnly {
 				e.emitChange(e.lastProps)
 			}
 		}
@@ -713,7 +731,7 @@ func (e *BlockEditor) ScrollToCommentThread(threadID, blockID string, openPopove
 // OpenSelectionOrBlockComment opens the floating Comment Composer for the active inline text selection
 // (or anchored to the focused/selected block when selection is empty).
 func (e *BlockEditor) OpenSelectionOrBlockComment(props contracts.BlockEditorProps) bool {
-	if props.ReadOnly || e.doc == nil {
+	if props.ReadOnly || props.DisableComments || e.doc == nil {
 		return false
 	}
 	if e.focusedBlockID != "" {
@@ -732,19 +750,28 @@ func (e *BlockEditor) OpenSelectionOrBlockComment(props contracts.BlockEditorPro
 	}
 	if e.selectedBlockID != "" {
 		if loc, ok := e.doc.FindBlock(e.selectedBlockID); ok && loc.Block != nil {
-			e.openBlockCommentComposer(loc.Block.ID, ui.Rect{X: 120, Y: 140, W: 160, H: 26})
+			anchor := e.selectedBlockAnchorRect
+			if anchor.W == 0 && anchor.H == 0 {
+				if e.commentBlockRects != nil {
+					anchor = e.commentBlockRects[loc.Block.ID]
+				}
+			}
+			if anchor.W == 0 && anchor.H == 0 {
+				anchor = ui.Rect{X: 120, Y: 140, W: 160, H: 26}
+			}
+			e.openBlockCommentComposer(loc.Block.ID, anchor)
 			return true
 		}
 	}
-	if len(e.doc.Blocks) > 0 && e.doc.Blocks[0] != nil {
-		e.openBlockCommentComposer(e.doc.Blocks[0].ID, ui.Rect{X: 120, Y: 140, W: 160, H: 26})
-		return true
+	if len(e.selectedBlockIDs) > 0 {
+		// Never silently comment on Blocks[0] during marquee/multi-block selection.
+		return false
 	}
 	return false
 }
 
 func (e *BlockEditor) handleCommentShortcutInBlock(blk *BlockNode, loc *BlockLocation, st *blockRichState, props contracts.BlockEditorProps) {
-	if props.ReadOnly || blk == nil {
+	if props.ReadOnly || props.DisableComments || blk == nil {
 		return
 	}
 	if st != nil && st.doc != nil {
@@ -758,7 +785,7 @@ func (e *BlockEditor) handleCommentShortcutInBlock(blk *BlockNode, loc *BlockLoc
 }
 
 func (e *BlockEditor) openInlineCommentComposer(blk *BlockNode, loc *BlockLocation, st *blockRichState, props contracts.BlockEditorProps) {
-	if blk == nil || st == nil || st.doc == nil {
+	if props.ReadOnly || props.DisableComments || blk == nil || st == nil || st.doc == nil {
 		return
 	}
 	a, z := st.doc.Selection()
@@ -811,7 +838,7 @@ func (e *BlockEditor) openInlineCommentComposer(blk *BlockNode, loc *BlockLocati
 }
 
 func (e *BlockEditor) openBlockCommentComposer(blockID string, anchor ui.Rect) {
-	if blockID == "" {
+	if blockID == "" || (e.hasLastProps && (e.lastProps.ReadOnly || e.lastProps.DisableComments)) {
 		return
 	}
 	if anchor.W == 0 && anchor.H == 0 {
@@ -1384,30 +1411,80 @@ func blockMatchesTargetID(blk *BlockNode, targetID string) bool {
 	return false
 }
 
-func (e *BlockEditor) decorateBlockForComments(
-	targetEl ui.Element,
+type blockCommentDecoration struct {
+	hasComment bool
+	active     bool
+	padX       float32
+	padY       float32
+}
+
+func visitCommentAssociatedNodes(blk *BlockNode, fn func(n *BlockNode) bool) {
+	if blk == nil {
+		return
+	}
+	if fn(blk) {
+		return
+	}
+	switch blk.Type {
+	case "callout", "blockquote":
+		if len(blk.Children) == 1 && blk.Children[0] != nil {
+			fn(blk.Children[0])
+		}
+	case "listItem", "taskItem", "toggleBlock", "toggleHeading":
+		if len(blk.Children) > 0 && blk.Children[0] != nil {
+			fn(blk.Children[0])
+		}
+	case "table":
+		var walk func(n *BlockNode) bool
+		walk = func(n *BlockNode) bool {
+			if n == nil {
+				return false
+			}
+			if fn(n) {
+				return true
+			}
+			for _, ch := range n.Children {
+				if walk(ch) {
+					return true
+				}
+			}
+			return false
+		}
+		for _, row := range blk.Children {
+			if walk(row) {
+				return
+			}
+		}
+	}
+}
+
+func (e *BlockEditor) computeBlockCommentDecoration(
 	blk *BlockNode,
 	parent *BlockNode,
 	listLen int,
-	highlightRad float32,
 	blkHovered bool,
 	props contracts.BlockEditorProps,
-) {
-	if blk == nil || props.Compact {
-		return
+) blockCommentDecoration {
+	if blk == nil || props.Compact || props.DisableComments {
+		return blockCommentDecoration{}
 	}
 	// Single-child callout/blockquote containers promote block-comment decoration to the outer card.
 	if parent != nil && (parent.Type == "callout" || parent.Type == "blockquote") && listLen == 1 {
-		return
+		return blockCommentDecoration{}
 	}
 	matchesBlock := func(targetID string) bool {
-		if blockMatchesTargetID(blk, targetID) {
-			return true
+		if targetID == "" {
+			return false
 		}
-		if (blk.Type == "callout" || blk.Type == "blockquote") && len(blk.Children) == 1 && blk.Children[0] != nil {
-			return blockMatchesTargetID(blk.Children[0], targetID)
-		}
-		return false
+		matched := false
+		visitCommentAssociatedNodes(blk, func(n *BlockNode) bool {
+			if blockMatchesTargetID(n, targetID) {
+				matched = true
+				return true
+			}
+			return false
+		})
+		return matched
 	}
 
 	hasBlockComment := false
@@ -1439,19 +1516,13 @@ func (e *BlockEditor) decorateBlockForComments(
 					}
 				}
 			}
-			checkKey(blk.ID)
-			if pid := strings.TrimSpace(blk.AttrString("id")); pid != "" && pid != blk.ID {
-				checkKey(pid)
-			}
-			if (blk.Type == "callout" || blk.Type == "blockquote") && len(blk.Children) == 1 && blk.Children[0] != nil {
-				ch := blk.Children[0]
-				if ch.ID != blk.ID {
-					checkKey(ch.ID)
-				}
-				if pid := strings.TrimSpace(ch.AttrString("id")); pid != "" && pid != ch.ID && pid != blk.ID {
+			visitCommentAssociatedNodes(blk, func(n *BlockNode) bool {
+				checkKey(n.ID)
+				if pid := strings.TrimSpace(n.AttrString("id")); pid != "" && pid != n.ID {
 					checkKey(pid)
 				}
-			}
+				return false
+			})
 		}
 	} else {
 		for _, th := range e.visibleMarginCommentThreads(props) {
@@ -1469,7 +1540,7 @@ func (e *BlockEditor) decorateBlockForComments(
 	}
 
 	if !hasBlockComment {
-		return
+		return blockCommentDecoration{}
 	}
 
 	if blkHovered && e.useMarginRailThisFrame && firstThreadID != "" {
@@ -1483,36 +1554,97 @@ func (e *BlockEditor) decorateBlockForComments(
 	if isVisualBreathingBlock(blk.Type) {
 		padX, padY = 0, 0
 	}
+	return blockCommentDecoration{
+		hasComment: true,
+		active:     isActive,
+		padX:       padX,
+		padY:       padY,
+	}
+}
+
+// paintCombinedBlockOverlay installs at most ONE DrawOver callback combining block-comment amber
+// fill/stroke AND multi-select/single-select/menu-wash overlays (because mygo Element.DrawOver
+// overwrites any prior paintAfterFn).
+func paintCombinedBlockOverlay(
+	targetEl ui.Element,
+	rad float32,
+	selAlpha float32,
+	isSelected bool,
+	menuWash bool,
+	cmt blockCommentDecoration,
+) {
+	hasMultiSel := selAlpha > 0.01
+	if !hasMultiSel && !isSelected && !menuWash && !cmt.hasComment {
+		return
+	}
+	accent := design.ColorBrandAccent()
 	dark := theme.Dark()
-	activeSnap := isActive
-	rad := highlightRad
+	amberStroke := design.ColorCommentAmberStroke()
+	amberFillBase := design.ColorCommentAmberFill(cmt.active)
+	var amberWash ui.Color
+	if cmt.hasComment {
+		a := float32(0.05)
+		if dark {
+			a = 0.065
+		}
+		if cmt.active {
+			a = 0.135
+			if dark {
+				a = 0.165
+			}
+		}
+		amberWash = design.Alpha(amberFillBase, a)
+	}
+	selWash := design.Alpha(accent, 0.08*selAlpha)
+	selFill := design.Alpha(accent, 0.06)
+	blkHover := theme.BlockHover()
 
 	targetEl.DrawOver(func(pt *ui.Painter, r ui.Rect) {
-		hr := ui.Rect{
-			X: r.X - padX,
-			Y: r.Y - padY,
-			W: r.W + 2*padX,
-			H: r.H + 2*padY,
-		}
-		if activeSnap {
-			washAlpha := uint8(34)
-			if dark {
-				washAlpha = 42
+		if cmt.hasComment {
+			hr := ui.Rect{
+				X: r.X - cmt.padX,
+				Y: r.Y - cmt.padY,
+				W: r.W + 2*cmt.padX,
+				H: r.H + 2*cmt.padY,
 			}
-			pt.Fill(hr, ui.Color{R: 255, G: 208, B: 0, A: washAlpha}, rad)
-			pt.Stroke(hr, theme.Hex(0xEAB308), rad, 1.5)
-			return
+			pt.Fill(hr, amberWash, rad)
+			if cmt.active {
+				if isSelected {
+					// Keep active amber comment outline visible alongside the outer brand selection ring.
+					inset := ui.Rect{X: hr.X + 1.5, Y: hr.Y + 1.5, W: max(0, hr.W-3), H: max(0, hr.H-3)}
+					pt.Stroke(inset, amberStroke, max(0, rad-1.5), 1.25)
+				} else {
+					pt.Stroke(hr, amberStroke, rad, 1.5)
+				}
+			} else {
+				barX := hr.X + hr.W + 3
+				barY := hr.Y + 2
+				barH := max(8, hr.H-4)
+				pt.Fill(ui.Rect{X: barX, Y: barY, W: 2.5, H: barH}, design.Alpha(amberStroke, 0.65), 1.25)
+			}
 		}
-		tintAlpha := uint8(12)
-		if dark {
-			tintAlpha = 16
+		if hasMultiSel {
+			pt.Fill(r, selWash, rad)
+		} else if isSelected {
+			pt.Fill(r, selFill, rad)
+			pt.Stroke(r, accent, rad, 1.5)
+		} else if menuWash {
+			pt.Fill(r, blkHover, rad)
 		}
-		pt.Fill(hr, ui.Color{R: 255, G: 208, B: 0, A: tintAlpha}, rad)
-		barX := hr.X + hr.W + 3
-		barY := hr.Y + 2
-		barH := max(8, hr.H-4)
-		pt.Fill(ui.Rect{X: barX, Y: barY, W: 2.5, H: barH}, design.Alpha(theme.Hex(0xEAB308), 0.65), 1.25)
 	})
+}
+
+func (e *BlockEditor) decorateBlockForComments(
+	targetEl ui.Element,
+	blk *BlockNode,
+	parent *BlockNode,
+	listLen int,
+	highlightRad float32,
+	blkHovered bool,
+	props contracts.BlockEditorProps,
+) {
+	cmt := e.computeBlockCommentDecoration(blk, parent, listLen, blkHovered, props)
+	paintCombinedBlockOverlay(targetEl, highlightRad, 0, false, false, cmt)
 }
 
 // --- Wide-Viewport Side-by-Side Right-Margin Comment Rail ---
@@ -1586,7 +1718,7 @@ func (e *BlockEditor) renderCommentMarginRail(
 	}
 	hasSpread := spreadBounds.W > 0 || spreadBounds.H > 0
 	spreadTopY := spreadBounds.Y
-	composeInMargin := e.commentPop.mode == commentPopCompose && e.commentPop.scope != model.CommentScopePage
+	composeInMargin := !props.DisableComments && e.commentPop.mode == commentPopCompose && e.commentPop.scope != model.CommentScopePage
 
 	type marginItem struct {
 		id        string
@@ -1726,7 +1858,7 @@ func (e *BlockEditor) renderCommentMarginRail(
 					Width(cardW).
 					Radius(12).
 					Background(design.ColorPopover()).
-					Border(1, theme.Hex(0xEAB308)).
+					Border(1, design.ColorCommentAmberStroke()).
 					Transition(design.WithMotion(c, design.TransitionPopover()))
 				design.ApplyShadows(card, design.ShadowCardRest())
 				var composeOverlayOpen bool
@@ -1774,7 +1906,7 @@ func (e *BlockEditor) renderCommentMarginRail(
 				isHighlighted = true
 			}
 			if isHighlighted {
-				card.Border(1, theme.Hex(0xEAB308))
+				card.Border(1, design.ColorCommentAmberStroke())
 				design.ApplyShadows(card, design.ShadowPopover()[:min(1, len(design.ShadowPopover()))])
 			} else {
 				design.ApplyShadows(card, design.ShadowCardRest())
@@ -1920,8 +2052,9 @@ func (e *BlockEditor) submitCommentComposer(props contracts.BlockEditorProps) {
 					}
 				}
 				e.emitChange(props)
-				e.invalidate()
 			}
+			e.notifyToast("error", "Comment failed", err.Error())
+			e.invalidate()
 			return
 		}
 		if created != nil {
@@ -2101,6 +2234,12 @@ func (e *BlockEditor) deleteCommentFromPopover(id string, closesThread bool) {
 // --- Anchored Comment Thread Popover & Unified Deduplicated Card Body ---
 
 func (e *BlockEditor) renderCommentPopoverOverlay(c *ui.Context, props contracts.BlockEditorProps) {
+	if props.DisableComments {
+		if e.commentPop.mode == commentPopCompose {
+			e.closeCommentPopover()
+		}
+		return
+	}
 	// In Wide Margin Rail mode, threads and inline/block composers live directly in the right margin!
 	if e.useMarginRailThisFrame {
 		if e.commentPop.mode == commentPopThread {
@@ -2755,7 +2894,7 @@ func renderCommentSubmitBtn(c *ui.Context, key string, enabled bool, onClick fun
 		btn.Background(design.ColorMuted()).
 			Disabled(true)
 	}
-	iconCol := ui.RGB(255, 255, 255)
+	iconCol := design.ColorBrandAccentForeground()
 	if !enabled {
 		iconCol = design.ColorMutedForeground()
 	}

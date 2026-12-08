@@ -390,11 +390,18 @@ func TestIssue50CanvasDirectEditImagePickerErrorCaptionAndAttachment(t *testing.
 	if tt.HasText("Loading image…") {
 		t.Fatalf("expected broken image NOT to spin 'Loading image…' forever")
 	}
-	if !tt.HasText("Image unavailable") || !tt.HasText("Replace") || !tt.HasText("Remove") {
-		t.Fatalf("expected 'Image unavailable' error state with Replace/Remove actions; texts=%v", tt.Texts())
+	if !tt.HasText("Image unavailable") || !tt.HasText("Replace") || !tt.HasText("Delete") {
+		t.Fatalf("expected 'Image unavailable' error state with Replace/Delete actions; texts=%v", tt.Texts())
 	}
 
-	// 5. Attachment card Open & Reveal invoke callback cleanly!
+	// 5. Attachment card reveals Open & Reveal on hover/select and invokes callback cleanly!
+	for _, b := range ed.doc.Blocks {
+		if b.Type == "moteAttachment" {
+			ed.selectBlock(b.ID)
+			break
+		}
+	}
+	tt.Frame()
 	if err := tt.Click("Open"); err != nil {
 		t.Fatalf("click attachment Open failed: %v", err)
 	}

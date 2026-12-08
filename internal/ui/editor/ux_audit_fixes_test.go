@@ -847,7 +847,7 @@ func TestUXAudit_P1_18_ReadOnlyToggleAndWhiteboardLightboxEditGated(t *testing.T
 	if _, found := tt.Access("Edit canvas"); found {
 		t.Fatal("expected wb-lightbox-edit button hidden in ReadOnly mode")
 	}
-	if _, found := tt.Access("Done"); !found {
+	if _, found := tt.Access("Close"); !found {
 		t.Fatal("expected wb-lightbox-close button visible in ReadOnly mode")
 	}
 }

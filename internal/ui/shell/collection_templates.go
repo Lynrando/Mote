@@ -160,7 +160,7 @@ func (a *App) renderCollectionNewSplitButton(
 		})
 
 		// Crisp 1px divider separating primary "+ New" from template dropdown trigger "▾"
-		ui.Box(c).Width(1).Height(h).Background(ui.RGBA(255, 255, 255, 58))
+		ui.Box(c).Width(1).Height(h).Background(design.Alpha(fg, 0.23))
 
 		// Right chevron half: "▾" opens anchored Collection Templates Popover
 		chevBtn := ui.ButtonBase(c.Key("col-new-templates-btn")).
@@ -324,14 +324,15 @@ func placeFloatingSubmenu(c *ui.Context, parentLeft, parentW float32, rowRect ui
 	if left < design.MenuEdge {
 		left = design.MenuEdge
 	}
+	minTop := popoverMinTop(winH, subEstH)
 	top = rowRect.Y - design.MenuPad
-	if top < design.MenuEdge {
-		top = design.MenuEdge
+	if top < minTop {
+		top = minTop
 	}
 	if winH > 0 && top+subEstH > winH-design.MenuEdge {
 		top = winH - subEstH - design.MenuEdge
-		if top < design.MenuEdge {
-			top = design.MenuEdge
+		if top < minTop {
+			top = minTop
 		}
 	}
 	return left, top
@@ -1445,7 +1446,8 @@ func (a *App) renderTemplateSidePeek(
 	}
 
 	drawer.Children(func() {
-		// 1. Calm Accent-Tinted Mote Template Editing Banner
+		design.InRaised(func() {
+			// 1. Calm Accent-Tinted Mote Template Editing Banner
 		bannerText := "Editing note template"
 		if isCollection {
 			bannerText = fmt.Sprintf("You're editing a template in %s", truncateRunes(colLabel, 22))
@@ -1631,12 +1633,13 @@ func (a *App) renderTemplateSidePeek(
 				}
 			}
 			a.peekEditor.Render(c, contracts.BlockEditorProps{
-				NoteID:       "tpl:" + tplID,
-				InitialJSON:  cs.tplEditContentJSON,
-				Compact:      false,
-				SidePeek:     true,
-				ReadOnly:     false,
-				ShowTOC:      false,
+				NoteID:          "tpl:" + tplID,
+				InitialJSON:     cs.tplEditContentJSON,
+				Compact:         false,
+				SidePeek:        true,
+				ReadOnly:        false,
+				DisableComments: true,
+				ShowTOC:         false,
 				EmitJSONOnly: true,
 				Typography:   prefs.Typography,
 				PageWidth:   "full",
@@ -2052,6 +2055,7 @@ func (a *App) renderTemplateSidePeek(
 					}
 				},
 			})
+		})
 		})
 	})
 

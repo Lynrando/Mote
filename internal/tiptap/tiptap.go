@@ -1818,7 +1818,7 @@ func collectBlockText(node *pmPlainNode, lines *[]string) {
 			}
 		}
 		return
-	case "paragraph", "heading", "codeBlock", "toggleHeadingSummary":
+	case "paragraph", "heading", "codeBlock", "toggleHeadingSummary", "toggleBlockSummary":
 		txt := strings.TrimRightFunc(extractPlainInline(node), unicode.IsSpace)
 		if strings.TrimSpace(txt) != "" {
 			*lines = append(*lines, txt)
@@ -2174,7 +2174,7 @@ func ExtractNoteLinks(docJSON []byte) []ExtractedNoteLink {
 
 func isLinkContextBlock(nodeType string) bool {
 	switch nodeType {
-	case "paragraph", "heading", "toggleHeadingSummary", "tableCell", "tableHeader":
+	case "paragraph", "heading", "toggleHeadingSummary", "toggleBlockSummary", "tableCell", "tableHeader":
 		return true
 	default:
 		return false

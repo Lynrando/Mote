@@ -157,7 +157,7 @@ func (p *Popover) MaxWidth(w float32) *Popover                 { p.maxWidth = w;
 func (p *Popover) Transition(t ui.ElementTransition) *Popover  { p.customTrans = &t; return p }
 func (p *Popover) OnClickOutside(fn func()) *Popover           { p.onClickOutside = fn; return p }
 
-// Render builds the Popover surface (ColorPopover, MenuR=10, ShadowPopover) and
+// Render builds the Popover surface (ColorPopover, SurfaceRadiusPopover, ShadowPopover) and
 // runs fn inside InRaised.
 func (p *Popover) Render(c *ui.Context, fn func(c *ui.Context)) ui.Element {
 	g := GeoOf()
@@ -165,7 +165,7 @@ func (p *Popover) Render(c *ui.Context, fn func(c *ui.Context)) ui.Element {
 	var el ui.Element
 	if p.fitMaxH > 0 {
 		el = ui.Scroll(c).MaxHeight(p.fitMaxH)
-		ApplyScrollbar(el, g.MenuR)
+		ApplyScrollbar(el, SurfaceRadiusPopover())
 	} else {
 		el = ui.Column(c)
 	}

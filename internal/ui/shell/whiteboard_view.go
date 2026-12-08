@@ -187,6 +187,7 @@ func (a *App) renderWhiteboardExpandedNoteEditor(c *ui.Context, params contracts
 	ed, ok := a.wbNoteEditors[params.NoteID]
 	if !ok || ed == nil {
 		ed = editor.New(a.buildEditorDeps())
+		a.wireNoteEditorDirectActions(ed)
 		a.wbNoteEditors[params.NoteID] = ed
 	}
 	prefs := a.st.Prefs()
@@ -316,7 +317,7 @@ func (a *App) exportWhiteboardPNG(h interface{ ExportPNG() ([]byte, error) }, ti
 	a.saveFileWithDialog(name, pngBytes, "PNG Image", []string{"png"})
 }
 
-// renderWhiteboardView mounts internal/ui/whiteboard full-bleed below the 48pt topbar.
+// renderWhiteboardView mounts internal/ui/whiteboard full-bleed below the 54pt (HeaderH) topbar.
 func (a *App) renderWhiteboardView(c *ui.Context, _ state.WorkspaceSnapshot, wbID string) {
 	if a.wbHandle == nil {
 		a.wbHandle = a.newWhiteboardCanvas()
@@ -382,7 +383,9 @@ func (a *App) closeWhiteboardModal() {
 	}
 	a.saveWhiteboardTitle(a.wbModalID, a.wbModalTitle)
 	if a.wbModalHandle != nil {
-		_ = a.wbModalHandle.FlushSave()
+		if err := a.wbModalHandle.FlushSave(); err != nil {
+			a.ToastError("Failed to save canvas", err.Error())
+		}
 	}
 	delete(a.embeddedWBs, a.wbModalID)
 	a.wbModalOpen = false
@@ -401,12 +404,11 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 	if !a.wbModalOpen || a.wbModalHandle == nil {
 		return
 	}
-	isGlass := theme.Surface() == theme.SurfaceGlass
-	panelRadius := design.G.DialogR
-	pillRadius := float32(8)
+	isGlass := theme.IsGlassSurface()
+	panelRadius := design.SurfaceRadiusCard()
+	pillRadius := design.SurfaceRadiusControl()
 	pillBg := design.ColorPopover()
 	if isGlass {
-		panelRadius = 18
 		pillRadius = design.RadiusPill
 		pillBg = design.ColorSurfaceGlassPill()
 	}
@@ -435,7 +437,6 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 				Clip().
 				Focusable().
 				FocusRing(false).
-				Transition(design.WithMotion(c, design.TransitionDialogCard())).
 				OnClick(func() {})
 			design.ApplyShadows(panel, design.ShadowDialog())
 
@@ -481,7 +482,11 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 					HandleInput(func(ev ui.InputEvent) bool {
 						return ev.Kind == ui.InputScroll || ev.Kind == ui.InputZoom
 					})
-				design.ApplyShadows(titlePill, design.ShadowGlassPill())
+				if isGlass {
+					design.ApplyShadows(titlePill, design.ShadowGlassPill())
+				} else {
+					design.ApplyShadows(titlePill, design.ShadowFrame())
+				}
 				titlePill.Children(func() {
 					design.Icon(c, "board", 14, design.ColorBrandAccent())
 					inp := ui.TextInputBase(c.Key("wb-modal-title-input"), &a.wbModalTitle).

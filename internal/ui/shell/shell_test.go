@@ -1018,16 +1018,17 @@ func TestUnified48ptSidebarAndTopBarHeaderAlignment(t *testing.T) {
 				t.Fatalf("%s: sb-toggle size = %.2fx%.2f, want 28x28", preset.name, sbToggleRect.W, sbToggleRect.H)
 			}
 
-			searchPillRect, ok := tt.Find("Search")
-			if !ok {
-				t.Fatalf("%s: missing topbar 'Search' pill", preset.name)
+			// When sidebar is expanded, the duplicate topbar 'Search' pill is omitted
+			// (sb-search-trigger is already visible in the sidebar); check alignment against topBarRect center
+			// and verify the topbar 'Search' pill appears aligned when the sidebar collapses.
+			if _, dupSearch := tt.Find("Search"); dupSearch {
+				t.Fatalf("%s: expected duplicate topbar 'Search' pill hidden while sidebar is expanded", preset.name)
 			}
-
 			sbToggleCenterY := sbToggleRect.Y + sbToggleRect.H/2
-			topPillCenterY := searchPillRect.Y + searchPillRect.H/2
-			if diff := math.Abs(float64(sbToggleCenterY - topPillCenterY)); diff > 0.5 {
-				t.Fatalf("%s: sb-toggle centerY (%.2f) != topbar pill centerY (%.2f), diff=%.2f",
-					preset.name, sbToggleCenterY, topPillCenterY, diff)
+			topBarCenterY := metrics.topBarRect.Y + metrics.topBarRect.H/2
+			if diff := math.Abs(float64(sbToggleCenterY - topBarCenterY)); diff > 0.5 {
+				t.Fatalf("%s: sb-toggle centerY (%.2f) != topbar centerY (%.2f), diff=%.2f",
+					preset.name, sbToggleCenterY, topBarCenterY, diff)
 			}
 
 			tagsRowRect, ok := tt.Find("Tags")
@@ -1037,6 +1038,22 @@ func TestUnified48ptSidebarAndTopBarHeaderAlignment(t *testing.T) {
 			if diff := math.Abs(float64(tagsRowRect.H - 32)); diff > 0.01 {
 				t.Fatalf("%s: sidebar Tags row height = %.2f, want 32 (SBRowH)", preset.name, tagsRowRect.H)
 			}
+
+			// Collapse sidebar -> topbar 'Search' pill appears and aligns vertically with the header band.
+			fx.app.ToggleSidebar()
+			tt.Frame()
+			tt.Frame()
+			searchPillRect, ok := tt.Find("Search")
+			if !ok {
+				t.Fatalf("%s: expected topbar 'Search' pill visible when sidebar is collapsed", preset.name)
+			}
+			topPillCenterY := searchPillRect.Y + searchPillRect.H/2
+			if diff := math.Abs(float64(sbToggleCenterY - topPillCenterY)); diff > 0.5 {
+				t.Fatalf("%s: sb-toggle centerY (%.2f) != collapsed topbar Search pill centerY (%.2f), diff=%.2f",
+					preset.name, sbToggleCenterY, topPillCenterY, diff)
+			}
+			fx.app.ToggleSidebar()
+			tt.Frame()
 		})
 	}
 }
