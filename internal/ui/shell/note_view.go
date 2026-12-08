@@ -57,6 +57,14 @@ type blobFailedCheckerSetter interface {
 	SetOnCheckBlobFailed(fn func(sha256 string) bool)
 }
 
+type pendingSwitchSave struct {
+	seq     uint64
+	noteID  string
+	title   string
+	rawJSON json.RawMessage
+	ops     *noteops.Service
+}
+
 type noteViewHooks struct {
 	pickImageFn      func(onPicked func(uploaded *contracts.UploadedBlob, err error))
 	pickAttachmentFn func(onPicked func(uploaded *contracts.UploadedBlob, filename string, err error))
@@ -472,7 +480,7 @@ func (a *App) ensureNoteLoaded(noteID string, forceReload bool) {
 		return
 	}
 	if curID != "" && curID != id {
-		_ = a.flushActiveNoteForSwitch()
+		a.flushActiveNoteAsyncForSwitch()
 	}
 
 	ops := a.st.NoteOps()
@@ -515,6 +523,12 @@ func (a *App) ensureNoteLoaded(noteID string, forceReload bool) {
 	h.loadErrMsg = ""
 	h.toastedErrKey = ""
 	noteViewHooksMu.Unlock()
+	if pending, hasPending := a.pendingSwitchSaveFor(detail.ID); hasPending {
+		overlaid := *detail
+		overlaid.Title = pending.title
+		overlaid.ContentJSON = append(json.RawMessage(nil), pending.rawJSON...)
+		detail = &overlaid
+	}
 	a.loadNoteDetailIntoEditor(detail)
 }
 
@@ -635,6 +649,8 @@ func (a *App) persistPendingNote(noteID string) {
 	a.mu.Unlock()
 	a.st.Invalidate()
 
+	_ = a.drainPendingSwitchSaves(noteID)
+
 	titleVal := title
 	jsonVal := json.RawMessage(rawJSON)
 	updated, err := ops.UpdateNote(context.Background(), noteID, noteops.UpdateNoteInput{
@@ -723,6 +739,200 @@ func (a *App) flushActiveNoteForSwitch() error {
 	return a.flushActiveNoteWithOptions(false)
 }
 
+// flushActiveNoteAsyncForSwitch hands off any pending active-note edit to a single serialized
+// background worker so switching documents never stalls the UI thread on SQLite writes.
+// Reopening the same note before persistence completes overlays the in-memory snapshot.
+func (a *App) flushActiveNoteAsyncForSwitch() {
+	if a.noteEditor != nil {
+		a.noteEditor.Flush()
+	}
+	ops := a.st.NoteOps()
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return
+	}
+	noteID := a.activeNoteID
+	if a.noteSaveTimer != nil {
+		a.noteSaveTimer.Stop()
+		a.noteSaveTimer = nil
+	}
+	dirty := a.noteDirty
+	title := a.notePendingTitle
+	rawJSON := a.notePendingJSON
+	if a.activeNote != nil && a.noteTitle != a.noteLastSavedTitle {
+		dirty = true
+		title = a.noteTitle
+		if len(rawJSON) == 0 && a.noteEditor != nil {
+			rawJSON = append(json.RawMessage(nil), a.noteEditor.GetDocumentJSON()...)
+		}
+	}
+	if !dirty || noteID == "" || ops == nil {
+		a.mu.Unlock()
+		return
+	}
+	if len(bytes.TrimSpace(rawJSON)) == 0 {
+		rawJSON = tiptap.EmptyDocBytes()
+	}
+	rawCopy := append(json.RawMessage(nil), rawJSON...)
+	a.noteDirty = false
+	a.noteLastSavedTitle = title
+	a.noteLastSavedJSON = rawCopy
+	a.notePendingTitle = title
+	a.notePendingJSON = rawCopy
+	a.noteContentVer++
+	a.mu.Unlock()
+
+	a.enqueueSwitchSave(noteID, title, rawCopy, ops)
+}
+
+func (a *App) enqueueSwitchSave(noteID, title string, rawJSON json.RawMessage, ops *noteops.Service) {
+	a.switchSaveMu.Lock()
+	if a.switchSaveCond == nil {
+		a.switchSaveCond = sync.NewCond(&a.switchSaveMu)
+	}
+	if a.switchSaveLatest == nil {
+		a.switchSaveLatest = make(map[string]pendingSwitchSave, 4)
+	}
+	a.switchSaveSeq++
+	job := pendingSwitchSave{
+		seq:     a.switchSaveSeq,
+		noteID:  noteID,
+		title:   title,
+		rawJSON: rawJSON,
+		ops:     ops,
+	}
+	a.switchSaveLatest[noteID] = job
+	replaced := false
+	for i := range a.switchSaveQueue {
+		if a.switchSaveQueue[i].noteID == noteID {
+			a.switchSaveQueue[i] = job
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		a.switchSaveQueue = append(a.switchSaveQueue, job)
+	}
+	if !a.switchSaveRunning {
+		a.switchSaveRunning = true
+		go a.runSwitchSaveWorker()
+	}
+	a.switchSaveMu.Unlock()
+}
+
+func (a *App) runSwitchSaveWorker() {
+	for {
+		a.switchSaveMu.Lock()
+		if len(a.switchSaveQueue) == 0 {
+			a.switchSaveRunning = false
+			a.switchSaveActiveID = ""
+			if a.switchSaveCond != nil {
+				a.switchSaveCond.Broadcast()
+			}
+			a.switchSaveMu.Unlock()
+			return
+		}
+		job := a.switchSaveQueue[0]
+		a.switchSaveQueue = a.switchSaveQueue[1:]
+		a.switchSaveActiveID = job.noteID
+		a.switchSaveMu.Unlock()
+
+		titleVal := job.title
+		jsonVal := json.RawMessage(job.rawJSON)
+		updated, err := job.ops.UpdateNote(context.Background(), job.noteID, noteops.UpdateNoteInput{
+			Title:        &titleVal,
+			ContentJSON:  &jsonVal,
+			SkipMarkdown: true,
+		})
+
+		a.mu.Lock()
+		if err == nil && updated != nil && a.activeNoteID == job.noteID {
+			savedJSON := updated.ContentJSON
+			if len(bytes.TrimSpace(savedJSON)) == 0 {
+				savedJSON = tiptap.EmptyDocBytes()
+			}
+			savedCopy := append(json.RawMessage(nil), savedJSON...)
+			a.activeNote = updated
+			a.noteLastSavedTitle = updated.Title
+			a.noteLastSavedJSON = savedCopy
+			if !a.noteDirty {
+				a.notePendingTitle = updated.Title
+				a.notePendingJSON = savedCopy
+			}
+			a.noteContentVer++
+		} else if err != nil && !a.closed {
+			if a.activeNoteID == job.noteID && !a.noteDirty {
+				a.noteDirty = true
+				a.notePendingTitle = job.title
+				a.notePendingJSON = job.rawJSON
+				a.noteContentVer++
+			}
+		}
+		closed := a.closed
+		a.mu.Unlock()
+
+		if err != nil && !closed {
+			a.ToastError("Save failed", err.Error())
+			a.st.Invalidate()
+		}
+
+		a.switchSaveMu.Lock()
+		if err != nil {
+			a.switchSaveLastErr = err
+		}
+		if cur, ok := a.switchSaveLatest[job.noteID]; ok && cur.seq == job.seq {
+			delete(a.switchSaveLatest, job.noteID)
+		}
+		a.switchSaveActiveID = ""
+		if a.switchSaveCond != nil {
+			a.switchSaveCond.Broadcast()
+		}
+		a.switchSaveMu.Unlock()
+	}
+}
+
+func (a *App) pendingSwitchSaveFor(noteID string) (pendingSwitchSave, bool) {
+	if noteID == "" {
+		return pendingSwitchSave{}, false
+	}
+	a.switchSaveMu.Lock()
+	job, ok := a.switchSaveLatest[noteID]
+	a.switchSaveMu.Unlock()
+	return job, ok
+}
+
+func (a *App) hasPendingSwitchSave(noteID string) bool {
+	_, ok := a.pendingSwitchSaveFor(noteID)
+	return ok
+}
+
+// drainPendingSwitchSaves waits until queued background note-switch saves finish
+// (for a specific noteID, or all notes when noteID == "").
+func (a *App) drainPendingSwitchSaves(noteID string) error {
+	a.switchSaveMu.Lock()
+	if a.switchSaveCond == nil {
+		a.switchSaveCond = sync.NewCond(&a.switchSaveMu)
+	}
+	for {
+		if noteID == "" {
+			if !a.switchSaveRunning && len(a.switchSaveQueue) == 0 {
+				err := a.switchSaveLastErr
+				a.switchSaveLastErr = nil
+				a.switchSaveMu.Unlock()
+				return err
+			}
+		} else {
+			_, queued := a.switchSaveLatest[noteID]
+			if !queued && a.switchSaveActiveID != noteID {
+				a.switchSaveMu.Unlock()
+				return nil
+			}
+		}
+		a.switchSaveCond.Wait()
+	}
+}
+
 func (a *App) flushActiveNoteWithOptions(reloadComments bool) error {
 	if a.noteEditor != nil {
 		a.noteEditor.Flush()
@@ -747,6 +957,9 @@ func (a *App) flushActiveNoteWithOptions(reloadComments bool) error {
 	}
 	if !dirty || noteID == "" || ops == nil {
 		a.mu.Unlock()
+		if noteID != "" {
+			return a.drainPendingSwitchSaves(noteID)
+		}
 		return nil
 	}
 	if len(bytes.TrimSpace(rawJSON)) == 0 {
@@ -758,6 +971,8 @@ func (a *App) flushActiveNoteWithOptions(reloadComments bool) error {
 	a.noteSavingTitle = title
 	a.noteSavingJSON = rawJSON
 	a.mu.Unlock()
+
+	_ = a.drainPendingSwitchSaves(noteID)
 
 	titleVal := title
 	jsonVal := json.RawMessage(rawJSON)

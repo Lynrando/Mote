@@ -816,3 +816,115 @@ func TestMarginRailCullingThreshold(t *testing.T) {
 		t.Fatal("expected far off-screen card culled when comment count exceeds threshold")
 	}
 }
+
+func TestEditorOffscreenHeavyEmbedGatingOnSmallNote(t *testing.T) {
+	// 18 top-level blocks (<= 48, so prose stays unvirtualized), with large code blocks pushing
+	// an htmlBlock and embedded whiteboard well beyond viewportH + 500.
+	var blocks []*BlockNode
+	topHTML := NewHTMLBlock(`<div style="height:180px">Above fold</div>`)
+	blocks = append(blocks, topHTML)
+	longCode := strings.Repeat("func step() { println(\"work\") }\n", 28)
+	for i := 0; i < 8; i++ {
+		blocks = append(blocks, &BlockNode{
+			ID:      fmt.Sprintf("code-%d", i),
+			Type:    "codeBlock",
+			Attrs:   map[string]any{"language": "go"},
+			Inlines: []InlineNode{{Type: "text", Text: longCode}},
+		})
+	}
+	bottomHTML := NewHTMLBlock(`<div style="height:220px">Far below fold</div>`)
+	bottomWB := &BlockNode{
+		ID:    "wb-bottom",
+		Type:  "moteWhiteboard",
+		Attrs: map[string]any{"whiteboardId": "wb-123", "height": float64(280)},
+	}
+	blocks = append(blocks, bottomHTML, bottomWB)
+	raw := EncodeDocument(&DocumentAST{Blocks: blocks})
+
+	var renderedHTML, renderedWB int
+	ed := New(contracts.BlockEditorDeps{
+		RenderHTMLBlock: func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool {
+			renderedHTML++
+			ui.Box(c).FillWidth().Height(180)
+			return true
+		},
+		RenderEmbeddedWhiteboard: func(c *ui.Context, wbID string, height float32) {
+			renderedWB++
+			ui.Box(c).FillWidth().Height(height)
+		},
+	})
+	ed.SetDocument("note-small-embeds", raw)
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		renderedHTML = 0
+		renderedWB = 0
+		ed.Render(c, contracts.BlockEditorProps{
+			NoteID:     "note-small-embeds",
+			PaperWidth: contracts.WidthStandard,
+		})
+	}, 1280, 720, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	tt.Frame()
+
+	if ed.topLevelVirtActiveThisFrame {
+		t.Fatal("expected 11-block note to keep topLevelVirtActiveThisFrame=false")
+	}
+	if renderedHTML != 1 {
+		t.Fatalf("expected only 1 above-the-fold htmlBlock rendered on Frame 1, got %d (frameEstY=%.1f)", renderedHTML, ed.frameEstY)
+	}
+	if renderedWB != 0 {
+		t.Fatalf("expected far off-screen embedded whiteboard gated on Frame 1, got %d", renderedWB)
+	}
+	if ed.frameEstY < 2000 {
+		t.Fatalf("expected frameEstY to accumulate non-richtext blocks, got %.1f", ed.frameEstY)
+	}
+}
+
+func TestEditorNoteHeightLRUCacheAcrossRotatedBlockIDs(t *testing.T) {
+	// Raw JSON WITHOUT attrs.id so every SetDocument assigns brand-new monotonic blk.IDs.
+	rawA := []byte(`{"type":"doc","content":[
+		{"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"Architecture Overview"}]},
+		{"type":"paragraph","content":[{"type":"text","text":"First long paragraph repeating text to wrap smoothly across multiple lines inside standard paper width so ContentHeight is distinct from minH."}]},
+		{"type":"paragraph","content":[{"type":"text","text":"Second paragraph detailing verification, retries, and exact layout settlement across revisits."}]}
+	]}`)
+	rawB := []byte(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Other note"}]}]}`)
+
+	ed := New(contracts.BlockEditorDeps{})
+	buildCalls := 0
+	var activeID string
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		buildCalls++
+		ed.Render(c, contracts.BlockEditorProps{
+			NoteID:     activeID,
+			PaperWidth: contracts.WidthStandard,
+		})
+	}, 1280, 720, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+
+	// First visit to A -> measures and caches exact richtext heights.
+	activeID = "note-a"
+	ed.SetDocument("note-a", rawA)
+	firstID0 := ed.doc.Blocks[0].ID
+	tt.Frame()
+	tt.Frame()
+
+	// Switch to B (snapshots A's measured heights by DFS ordinal).
+	activeID = "note-b"
+	ed.SetDocument("note-b", rawB)
+	tt.Frame()
+
+	// Revisit A -> rotated block IDs, yet restored heights prevent forced measure settle.
+	activeID = "note-a"
+	ed.SetDocument("note-a", rawA)
+	if ed.doc.Blocks[0].ID == firstID0 {
+		t.Fatalf("expected rotated transient block ID on reopen, still %q", firstID0)
+	}
+	if len(ed.restoredRichHeights) == 0 {
+		t.Fatal("expected restoredRichHeights populated on revisit")
+	}
+	buildCalls = 0
+	tt.Frame()
+	if ed.needsMeasureSettle {
+		t.Fatal("expected no forced needsMeasureSettle when revisiting unchanged note at same width")
+	}
+	if buildCalls > 1 {
+		t.Fatalf("expected single-pass revisit frame (buildCalls=1), got %d", buildCalls)
+	}
+}

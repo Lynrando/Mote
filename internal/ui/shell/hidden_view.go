@@ -577,6 +577,8 @@ func (a *App) HideNote(noteID string) {
 	}
 	if a.activeNoteID == id {
 		_ = a.flushActiveNoteForSwitch()
+	} else {
+		_ = a.drainPendingSwitchSaves(id)
 	}
 	if _, err := ops.SetNoteHidden(context.Background(), id, true); err != nil {
 		a.ToastError("Failed to hide note", err.Error())

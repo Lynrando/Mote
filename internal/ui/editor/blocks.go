@@ -1756,24 +1756,36 @@ func (e *BlockEditor) renderBlockContent(c *ui.Context, blk *BlockNode, props co
 		e.renderCallout(c, blk, props, depth)
 	case "codeBlock":
 		e.renderCodeBlock(c, blk, props)
+		e.frameEstY += e.estimateTopLevelBlockHeight(blk) + 2
 	case "horizontalRule":
 		e.renderHorizontalRule(c, blk, props)
+		e.frameEstY += e.estimateTopLevelBlockHeight(blk) + 2
 	case "blockMath":
 		e.renderBlockMath(c, blk, props)
+		e.frameEstY += e.estimateTopLevelBlockHeight(blk) + 2
 	case "htmlBlock":
 		e.renderHTMLBlock(c, blk, props)
+		e.frameEstY += e.estimateTopLevelBlockHeight(blk) + 2
 	case "table":
+		beforeY := e.frameEstY
 		e.renderTable(c, blk, props, depth)
+		e.frameEstY = beforeY + e.estimateTopLevelBlockHeight(blk) + 2
 	case "moteImage":
 		e.renderImageBlock(c, blk, props)
+		e.frameEstY += e.estimateTopLevelBlockHeight(blk) + 2
 	case "moteAttachment":
 		e.renderAttachmentBlock(c, blk, props)
+		e.frameEstY += e.estimateTopLevelBlockHeight(blk) + 2
 	case "moteWhiteboard":
 		e.renderWhiteboardBlock(c, blk, props)
+		e.frameEstY += e.estimateTopLevelBlockHeight(blk) + 2
 	case "moteCollection":
 		e.renderCollectionBlock(c, blk, props)
+		e.frameEstY += e.estimateTopLevelBlockHeight(blk) + 2
 	case "columnList":
+		beforeY := e.frameEstY
 		e.renderColumnList(c, blk, props, depth)
+		e.frameEstY = beforeY + e.estimateTopLevelBlockHeight(blk) + 2
 	default:
 		box := ui.Row(c).
 			Background(design.ColorSurfaceSubtle()).
@@ -2128,12 +2140,37 @@ func (e *BlockEditor) renderRichTextBlockOpts(
 		if h, ok := st.doc.ContentHeight(); ok && h > 0 {
 			blockH = max(minH, h+extraH)
 			ed.Height(blockH)
+			availW := e.estimateRichBlockWidth(ro)
+			st.estW = availW
+			st.estFontSize = fontSize
+			delete(e.restoredRichHeights, blk.ID)
 		} else {
 			availW := e.estimateRichBlockWidth(ro)
 			viewTop := e.scroll.Y - 300
 			viewBot := e.scroll.Y + max(e.frameViewportH, 800) + 500
 			nearViewport := e.frameEstY >= viewTop && e.frameEstY <= viewBot
 			docVer := st.doc.Version()
+			if rh, hasRestored := e.restoredRichHeights[blk.ID]; hasRestored && rh.h > 0 {
+				rdw := rh.w - availW
+				if rdw < 0 {
+					rdw = -rdw
+				}
+				rdf := rh.fontSize - fontSize
+				if rdf < 0 {
+					rdf = -rdf
+				}
+				if rdw < 1 && rdf < 0.01 {
+					st.estH = rh.h
+					st.estW = availW
+					st.estFontSize = fontSize
+					st.estVer = docVer
+					st.estExact = true
+					// Exact measured height from prior visit matches width & font; skip forced
+					// double-frame measure settle unless content/width changes.
+					st.settleRequested = true
+				}
+				delete(e.restoredRichHeights, blk.ID)
+			}
 			dw := st.estW - availW
 			if dw < 0 {
 				dw = -dw
@@ -2164,7 +2201,9 @@ func (e *BlockEditor) renderRichTextBlockOpts(
 				e.needsMeasureSettle = true
 			}
 		}
-		e.frameEstY += blockH + topPad + bottomPad + 2
+		if !ro.tableCell {
+			e.frameEstY += blockH + topPad + bottomPad + 2
+		}
 
 		if e.requestFocusBlockID == blk.ID {
 			ed.Focus()
@@ -9473,10 +9512,32 @@ func (e *BlockEditor) renderAttachmentBlock(c *ui.Context, blk *BlockNode, props
 
 // --- Seamless Transparent Embedded Whiteboard Block + Lightbox Preview ---
 
+// isHeavyEmbedNearViewport reports whether an expensive embed (htmlBlock WebView, embedded
+// whiteboard, embedded collection) falls near the active scroll viewport. Even on <= 48-block
+// notes where top-level prose stays unvirtualized, far off-screen embeds render a height-matched
+// placeholder until scrolled closer so opening a document never spawns unseen WebViews or DB loads.
+func (e *BlockEditor) isHeavyEmbedNearViewport(blk *BlockNode, props contracts.BlockEditorProps, estH float32) bool {
+	if blk == nil || props.Compact || e.frameViewportH <= 0 || e.renderingTableID != "" || e.renderingColList != nil {
+		return true
+	}
+	if e.selectedBlockID == blk.ID || e.focusedBlockID == blk.ID || e.selectedBlockIDs[blk.ID] ||
+		e.scrollTargetBlockID == blk.ID || e.scrollNearestBlockID == blk.ID ||
+		e.blockMenuID == blk.ID {
+		return true
+	}
+	viewTop := e.scroll.Y - 400
+	viewBot := e.scroll.Y + max(e.frameViewportH, 600) + 500
+	return e.frameEstY+estH >= viewTop && e.frameEstY <= viewBot
+}
+
 func (e *BlockEditor) renderWhiteboardBlock(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps) {
 	wbID := strings.TrimSpace(blk.AttrString("whiteboardId"))
 	title := blk.AttrString("title")
 	height := float32(clampInt(blk.AttrInt("height", 280), 200, 420))
+	if wbID != "" && e.previewWhiteboardID != wbID && !e.isHeavyEmbedNearViewport(blk, props, height) {
+		ui.Box(c).Key("wb-blk-offscreen-" + blk.ID).FillWidth().Height(height).Radius(design.SurfaceRadiusCard())
+		return
+	}
 	cardRad := design.SurfaceRadiusCard()
 
 	summaryTitle := title
@@ -9710,6 +9771,11 @@ func (e *BlockEditor) renderCollectionBlock(c *ui.Context, blk *BlockNode, props
 		title = "Untitled"
 	}
 	if e.deps.RenderEmbeddedCollection != nil && dbID != "" {
+		estH := e.estimateTopLevelBlockHeight(blk)
+		if !e.isHeavyEmbedNearViewport(blk, props, estH) {
+			ui.Box(c).Key("col-blk-offscreen-" + blk.ID).FillWidth().Height(estH).Radius(design.SurfaceRadiusCard())
+			return
+		}
 		e.deps.RenderEmbeddedCollection(c, blk.ID, dbID, props.ReadOnly, props.Compact)
 		return
 	}
@@ -9767,6 +9833,16 @@ func (e *BlockEditor) renderCollectionBlock(c *ui.Context, blk *BlockNode, props
 func (e *BlockEditor) renderHTMLBlock(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps) {
 	rawHTML := blk.AttrString("html")
 	isSelected := e.selectedBlockID == blk.ID
+	if !isSelected && e.lightboxHTMLKey == "" {
+		estH := e.topBlockHeights[blk.ID]
+		if estH <= 0 {
+			estH = float32(max(80, cachedSummarizeHTMLBlock(rawHTML).EstimatedHeight))
+		}
+		if !e.isHeavyEmbedNearViewport(blk, props, estH) {
+			ui.Box(c).Key("html-blk-offscreen-" + blk.ID).FillWidth().Height(estH)
+			return
+		}
+	}
 
 	availW := e.curPaperInnerW
 	if availW < 200 {

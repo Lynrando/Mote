@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"mime"
 	"os"
 	"path/filepath"
@@ -307,6 +308,13 @@ type BlockEditor struct {
 	topBlockHeights        map[string]float32
 	listItemHeights        map[string]float32
 	tableRowHeights        map[string]float32
+	restoredRichHeights    map[string]cachedRichHeight
+	noteHeightCache        map[noteHeightCacheKey]*cachedNoteHeights
+	noteHeightCacheSeq     uint64
+	lastDecodedNoteID      string
+	lastDecodedHash        uint64
+	lastDecodedLen         int
+	lastDecodedDocVer      uint64
 	virtPinnedIDs          map[string]bool
 	listPinnedIDs          map[string]bool
 	tablePinnedRows        map[int]bool
@@ -486,14 +494,20 @@ func (e *BlockEditor) notifyToast(kind, title, detail string) {
 
 // SetDocument loads a new Tiptap ProseMirror JSON document for noteID, clearing undo history.
 func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
+	e.saveCurrentNoteHeights()
 	if e.noteID != noteID {
 		e.scroll = ui.ScrollState{}
 	}
+	contentHash, contentLen := hashNoteJSONBytes(contentJSON)
 	e.noteID = noteID
 	e.doc = DecodeDocument(contentJSON)
 	e.docVersion++
 	e.headingVersion++
 	e.commentAnchorVersion++
+	e.lastDecodedNoteID = noteID
+	e.lastDecodedHash = contentHash
+	e.lastDecodedLen = contentLen
+	e.lastDecodedDocVer = e.docVersion
 	if e.topBlockHeights != nil {
 		clear(e.topBlockHeights)
 	}
@@ -503,11 +517,15 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	if e.tableRowHeights != nil {
 		clear(e.tableRowHeights)
 	}
+	if e.restoredRichHeights != nil {
+		clear(e.restoredRichHeights)
+	}
 	e.lastRawJSON = nil
 	e.dirtySinceEncode = false
 	e.selAnchorCache = selectionAnchorCache{}
 	e.history.Clear()
 	e.resetAllRichStates()
+	e.restoreCachedNoteHeights(noteID, contentHash, contentLen)
 	e.closeInlineMenus()
 	e.clearNoteLinkHover()
 	e.blockMenuID = ""
@@ -1965,6 +1983,178 @@ func (e *BlockEditor) recordTopBlockHeight(blockID string, h float32) {
 		e.topBlockHeights = make(map[string]float32, 64)
 	}
 	e.topBlockHeights[blockID] = h
+}
+
+const maxCachedNoteHeightEntries = 32
+
+type noteHeightCacheKey struct {
+	noteID      string
+	contentHash uint64
+	contentLen  int
+}
+
+type cachedRichHeight struct {
+	h        float32
+	w        float32
+	fontSize float32
+}
+
+type cachedNoteHeights struct {
+	lastUsed  uint64
+	top       map[int]float32
+	listItem  map[int]float32
+	tableRow  map[int]float32
+	rich      map[int]cachedRichHeight
+}
+
+func hashNoteJSONBytes(raw json.RawMessage) (uint64, int) {
+	trimmed := bytes.TrimSpace(raw)
+	h := fnv.New64a()
+	_, _ = h.Write(trimmed)
+	return h.Sum64(), len(trimmed)
+}
+
+func walkBlocksDFS(list []*BlockNode, visit func(ord int, blk *BlockNode)) int {
+	ord := 0
+	var walk func(nodes []*BlockNode)
+	walk = func(nodes []*BlockNode) {
+		for _, blk := range nodes {
+			if blk == nil {
+				continue
+			}
+			visit(ord, blk)
+			ord++
+			if len(blk.Children) > 0 {
+				walk(blk.Children)
+			}
+		}
+	}
+	walk(list)
+	return ord
+}
+
+// saveCurrentNoteHeights snapshots measured block heights indexed by deterministic DFS ordinal
+// so reopening a recently visited note restores exact heights even when transient blk.IDs rotate.
+func (e *BlockEditor) saveCurrentNoteHeights() {
+	if e.doc == nil || e.lastDecodedNoteID == "" || e.lastDecodedNoteID != e.noteID {
+		return
+	}
+	if e.docVersion != e.lastDecodedDocVer || e.dirtySinceEncode {
+		return
+	}
+	if len(e.topBlockHeights) == 0 && len(e.listItemHeights) == 0 && len(e.tableRowHeights) == 0 && len(e.richStates) == 0 {
+		return
+	}
+	entry := &cachedNoteHeights{}
+	walkBlocksDFS(e.doc.Blocks, func(ord int, blk *BlockNode) {
+		if h, ok := e.topBlockHeights[blk.ID]; ok && h > 0 {
+			if entry.top == nil {
+				entry.top = make(map[int]float32, len(e.topBlockHeights))
+			}
+			entry.top[ord] = h
+		}
+		if h, ok := e.listItemHeights[blk.ID]; ok && h > 0 {
+			if entry.listItem == nil {
+				entry.listItem = make(map[int]float32, len(e.listItemHeights))
+			}
+			entry.listItem[ord] = h
+		}
+		if h, ok := e.tableRowHeights[blk.ID]; ok && h > 0 {
+			if entry.tableRow == nil {
+				entry.tableRow = make(map[int]float32, len(e.tableRowHeights))
+			}
+			entry.tableRow[ord] = h
+		}
+		if st, ok := e.richStates[blk.ID]; ok && st != nil && st.doc != nil && st.estW > 0 && st.estFontSize > 0 {
+			if h, hasH := st.doc.ContentHeight(); hasH && h > 0 {
+				if entry.rich == nil {
+					entry.rich = make(map[int]cachedRichHeight, len(e.richStates))
+				}
+				entry.rich[ord] = cachedRichHeight{h: h, w: st.estW, fontSize: st.estFontSize}
+			}
+		} else if rh, ok := e.restoredRichHeights[blk.ID]; ok && rh.h > 0 {
+			if entry.rich == nil {
+				entry.rich = make(map[int]cachedRichHeight, len(e.restoredRichHeights))
+			}
+			entry.rich[ord] = rh
+		}
+	})
+	if len(entry.top) == 0 && len(entry.listItem) == 0 && len(entry.tableRow) == 0 && len(entry.rich) == 0 {
+		return
+	}
+	if e.noteHeightCache == nil {
+		e.noteHeightCache = make(map[noteHeightCacheKey]*cachedNoteHeights, 8)
+	}
+	key := noteHeightCacheKey{
+		noteID:      e.lastDecodedNoteID,
+		contentHash: e.lastDecodedHash,
+		contentLen:  e.lastDecodedLen,
+	}
+	e.noteHeightCacheSeq++
+	entry.lastUsed = e.noteHeightCacheSeq
+	e.noteHeightCache[key] = entry
+	for len(e.noteHeightCache) > maxCachedNoteHeightEntries {
+		var oldestKey noteHeightCacheKey
+		var oldestSeq uint64 = ^uint64(0)
+		found := false
+		for k, v := range e.noteHeightCache {
+			if k == key {
+				continue
+			}
+			seq := uint64(0)
+			if v != nil {
+				seq = v.lastUsed
+			}
+			if !found || seq < oldestSeq {
+				oldestKey = k
+				oldestSeq = seq
+				found = true
+			}
+		}
+		if !found {
+			break
+		}
+		delete(e.noteHeightCache, oldestKey)
+	}
+}
+
+func (e *BlockEditor) restoreCachedNoteHeights(noteID string, contentHash uint64, contentLen int) {
+	if e.doc == nil || noteID == "" || len(e.noteHeightCache) == 0 {
+		return
+	}
+	key := noteHeightCacheKey{noteID: noteID, contentHash: contentHash, contentLen: contentLen}
+	entry, ok := e.noteHeightCache[key]
+	if !ok || entry == nil {
+		return
+	}
+	e.noteHeightCacheSeq++
+	entry.lastUsed = e.noteHeightCacheSeq
+	walkBlocksDFS(e.doc.Blocks, func(ord int, blk *BlockNode) {
+		if h, has := entry.top[ord]; has && h > 0 {
+			if e.topBlockHeights == nil {
+				e.topBlockHeights = make(map[string]float32, len(entry.top))
+			}
+			e.topBlockHeights[blk.ID] = h
+		}
+		if h, has := entry.listItem[ord]; has && h > 0 {
+			if e.listItemHeights == nil {
+				e.listItemHeights = make(map[string]float32, len(entry.listItem))
+			}
+			e.listItemHeights[blk.ID] = h
+		}
+		if h, has := entry.tableRow[ord]; has && h > 0 {
+			if e.tableRowHeights == nil {
+				e.tableRowHeights = make(map[string]float32, len(entry.tableRow))
+			}
+			e.tableRowHeights[blk.ID] = h
+		}
+		if rh, has := entry.rich[ord]; has && rh.h > 0 {
+			if e.restoredRichHeights == nil {
+				e.restoredRichHeights = make(map[string]cachedRichHeight, len(entry.rich))
+			}
+			e.restoredRichHeights[blk.ID] = rh
+		}
+	})
 }
 
 func (e *BlockEditor) recordListItemHeight(itemID string, h float32) {

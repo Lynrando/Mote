@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"image"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -566,4 +567,278 @@ func TestHTMLBlockPoolScheduleSnapshotSkipsFreshSnapshot(t *testing.T) {
 		t.Fatal("expected width bucket change to schedule snapshot capture")
 	}
 	stopTimer()
+
+	// 8. Surface preset change (Glass <-> Minimal) must isolate snapshots and schedule capture.
+	sl.widthBucket = 640
+	sl.dark = false
+	sl.surface = theme.SurfaceGlass
+	sKeyGlass := htmlSnapshotKey{htmlHash: sum, widthBucket: 640, dark: false, surface: theme.SurfaceGlass}
+	pool.storeSnapshotLocked(sKeyGlass, makeTestBitmap(16, 18), 0, 360)
+	pool.scheduleSnapshotLocked(sl)
+	if sl.captureTimer != nil {
+		t.Fatal("expected cached Glass snapshot to skip capture")
+	}
+	sl.surface = theme.SurfaceMinimal
+	pool.scheduleSnapshotLocked(sl)
+	if sl.captureTimer == nil {
+		t.Fatal("expected switching Glass -> Minimal without Minimal snapshot to schedule capture")
+	}
+	stopTimer()
+}
+
+func TestHTMLThemePageBgAndLowSpecificityCanvasReset(t *testing.T) {
+	origSurface := theme.Surface()
+	defer theme.SetSurface(origSurface)
+
+	cases := []struct {
+		name       string
+		surface    theme.SurfacePreset
+		dark       bool
+		wantBg     string
+		wantPageBg string
+		wantCard   string
+	}{
+		{"glass-light", theme.SurfaceGlass, false, "#ffffff", "#fafcfe", "#ffffff"},
+		{"glass-dark", theme.SurfaceGlass, true, "#161a24", "#141822", "#202636"},
+		{"minimal-light", theme.SurfaceMinimal, false, "#ffffff", "#ffffff", "#ffffff"},
+		{"minimal-dark", theme.SurfaceMinimal, true, "#19191b", "#19191b", "#1f1f22"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			theme.SetSurface(tc.surface)
+			tok := CurrentHTMLThemeTokens(tc.dark)
+			if tok.Bg != tc.wantBg {
+				t.Fatalf("Bg = %q, want %q", tok.Bg, tc.wantBg)
+			}
+			if tok.PageBg != tc.wantPageBg {
+				t.Fatalf("PageBg = %q, want %q", tok.PageBg, tc.wantPageBg)
+			}
+			if tok.Card != tc.wantCard {
+				t.Fatalf("Card = %q, want %q", tok.Card, tc.wantCard)
+			}
+			css := BuildHTMLThemeCSS(tok)
+			if !strings.Contains(css, "--mote-page-bg: "+tc.wantPageBg+";") {
+				t.Fatalf("missing --mote-page-bg in CSS:\n%s", css)
+			}
+			if !strings.Contains(css, ":where(html) {\n  background: var(--mote-page-bg, var(--mote-bg));\n}") {
+				t.Fatalf("missing low-specificity :where(html) page backdrop rule:\n%s", css)
+			}
+			if !strings.Contains(css, ":where(body) {\n  background: transparent;\n}") {
+				t.Fatalf("missing low-specificity :where(body) transparent rule:\n%s", css)
+			}
+		})
+	}
+
+	// Partial token callers (with Fg set, PageBg omitted) still resolve PageBg cleanly.
+	theme.SetSurface(theme.SurfaceGlass)
+	partialCSS := BuildHTMLThemeCSS(HTMLThemeTokens{Dark: false, Fg: "#111111"})
+	if !strings.Contains(partialCSS, "--mote-page-bg: #fafcfe;") {
+		t.Fatalf("expected partial token CSS to resolve Glass light --mote-page-bg, got:\n%s", partialCSS)
+	}
+}
+
+func TestParseLayoutTitleAndBackwardCompat(t *testing.T) {
+	// Legacy height-only format yields zero radii.
+	gen, h, radii, ok := ParseLayoutTitle("__mote_h:4:240.2")
+	if !ok || gen != 4 || h != 241 || radii != ([4]float32{}) {
+		t.Fatalf("legacy ParseLayoutTitle = (%d, %v, %v, %v)", gen, h, radii, ok)
+	}
+
+	// Extended format with uniform and asymmetric radii.
+	gen, h, radii, ok = ParseLayoutTitle("__mote_h:9:198:12,12,12,12")
+	if !ok || gen != 9 || h != 198 || radii != ([4]float32{12, 12, 12, 12}) {
+		t.Fatalf("uniform ParseLayoutTitle = (%d, %v, %v, %v)", gen, h, radii, ok)
+	}
+	gen2, h2, ok2 := ParseHeightTitle("__mote_h:9:198:12,12,12,12")
+	if !ok2 || gen2 != 9 || h2 != 198 {
+		t.Fatalf("ParseHeightTitle on extended title = (%d, %v, %v)", gen2, h2, ok2)
+	}
+
+	// Sub-0.5pt radii snap to 0; huge radii clamp to htmlMaxCornerRadiusDIP.
+	_, _, radii, ok = ParseLayoutTitle("__mote_h:2:300:16.5,0.2,999,8")
+	if !ok || radii != ([4]float32{16.5, 0, htmlMaxCornerRadiusDIP, 8}) {
+		t.Fatalf("clamped ParseLayoutTitle radii = %v (ok=%v)", radii, ok)
+	}
+
+	// Malformed radii suffixes must be rejected cleanly.
+	for _, bad := range []string{
+		"__mote_h:2:300:12,12,12",
+		"__mote_h:2:300:12,12,12,12,12",
+		"__mote_h:2:300:-4,12,12,12",
+		"__mote_h:2:300:NaN,12,12,12",
+		"__mote_h:2:300:abc,12,12,12",
+	} {
+		if _, _, _, ok := ParseLayoutTitle(bad); ok {
+			t.Fatalf("expected malformed title %q rejected", bad)
+		}
+	}
+}
+
+func TestSafeWebViewCornerRadiiPreservesCircularBorderArc(t *testing.T) {
+	// Non-darwin platforms use exact circular corners (1:1).
+	exact := safeWebViewCornerRadii([4]float32{8, 12, 16, 0.3}, false)
+	if exact != ([4]float32{8, 12, 16, 0}) {
+		t.Fatalf("non-darwin radii = %v, want [8 12 16 0]", exact)
+	}
+
+	// macOS Core Animation continuous corner SDF (mirrors mygo/internal/raster/corner.go).
+	const contExtent = 1.528665
+	contDist := func(r, u, v float64) float64 {
+		e := contExtent * r
+		ax, ay := math.Max(0, 1-u/e), math.Max(0, 1-v/e)
+		l := math.Hypot(ax, ay)
+		hi, lo := math.Max(ax, ay), math.Min(ax, ay)
+		rho := 0.0
+		if hi > 0 {
+			rho = math.Min(lo/hi, 1)
+		}
+		p := (((-0.926054*rho+3.15601)*rho-3.64122)*rho+1.26803)*rho + 0.268531
+		f1 := l + 1 - 1/(1-rho*rho*math.Min(l, 1)*p)
+		return math.Min(math.Max(e-u, e-v), 0) + e*(f1-1)
+	}
+
+	for _, rCSS := range []float32{4, 8, 10, 12, 16, 20} {
+		scaled := safeWebViewCornerRadii([4]float32{rCSS, rCSS, rCSS, rCSS}, true)[0]
+		if scaled <= 0 || scaled >= rCSS {
+			t.Fatalf("r=%v: unexpected darwin scaled radius %v", rCSS, scaled)
+		}
+		maxIntrusion := 0.0
+		for i := 0; i <= 200; i++ {
+			angle := (math.Pi / 2) * float64(i) / 200.0
+			u := float64(rCSS) * (1 - math.Cos(angle))
+			v := float64(rCSS) * (1 - math.Sin(angle))
+			if d := contDist(float64(scaled), u, v); d > maxIntrusion {
+				maxIntrusion = d
+			}
+		}
+		// Keep intrusion well below 0.20pt so a 1pt CSS circular border stroke is never clipped.
+		if maxIntrusion > 0.20 {
+			t.Fatalf("r=%v (scaled=%v): continuous corner intrusion %.3fpt exceeds 0.20pt", rCSS, scaled, maxIntrusion)
+		}
+	}
+}
+
+func TestHTMLBlockPoolRadiiCachePreservedOnReclaimClearedOnClose(t *testing.T) {
+	pool := NewHTMLBlockPool(nil, nil)
+	sum := sha256.Sum256([]byte(`<div style="border-radius:12px">Card</div>`))
+	hKey := htmlHeightKey{htmlHash: sum, widthBucket: 736}
+
+	pool.mu.Lock()
+	pool.radii[hKey] = [4]float32{12, 12, 12, 12}
+	pool.slots["slot-r"] = &htmlLiveSlot{
+		slotKey:     "slot-r",
+		htmlHash:    sum,
+		widthBucket: 736,
+	}
+	pool.mu.Unlock()
+
+	pool.BeginFrame()
+	pool.reclaimIfIdle()
+
+	pool.mu.Lock()
+	got, ok := pool.radii[hKey]
+	pool.mu.Unlock()
+	if !ok || got != ([4]float32{12, 12, 12, 12}) {
+		t.Fatalf("expected radii preserved across idle reclaim, got (%v, %v)", got, ok)
+	}
+
+	pool.Close()
+	pool.mu.Lock()
+	afterClose := len(pool.radii)
+	pool.mu.Unlock()
+	if afterClose != 0 {
+		t.Fatalf("expected radii cleared on Close, got %d entries", afterClose)
+	}
+}
+
+func TestHTMLBlockPoolDefaultsDeferredStaggerAndSameHashAdopt(t *testing.T) {
+	if DefaultHTMLIdleReclaimDelay != 45*time.Second {
+		t.Fatalf("DefaultHTMLIdleReclaimDelay = %v, want 45s", DefaultHTMLIdleReclaimDelay)
+	}
+	if DefaultMaxNewHTMLWebViewsPerFrame != 1 {
+		t.Fatalf("DefaultMaxNewHTMLWebViewsPerFrame = %d, want 1", DefaultMaxNewHTMLWebViewsPerFrame)
+	}
+	if DefaultHTMLSnapshotDelay != 1500*time.Millisecond {
+		t.Fatalf("DefaultHTMLSnapshotDelay = %v, want 1500ms", DefaultHTMLSnapshotDelay)
+	}
+
+	pool := NewHTMLBlockPool(nil, nil)
+	defer pool.Close()
+
+	func() {
+		pool.mu.Lock()
+		defer pool.mu.Unlock()
+		// Frame 1: both cold slots defer so note-open Frame 1 paints instantaneously.
+		if !pool.shouldDeferNewWebViewLocked("main:n1:b1", 1) {
+			t.Fatal("expected cold slot b1 deferred on first seen frame")
+		}
+		if !pool.shouldDeferNewWebViewLocked("main:n1:b2", 1) {
+			t.Fatal("expected cold slot b2 deferred on first seen frame")
+		}
+		// Frame 2: b1 may allocate (1-per-frame budget), b2 stays deferred until Frame 3.
+		pool.frameNewWebViews = 0
+		if pool.shouldDeferNewWebViewLocked("main:n1:b1", 2) {
+			t.Fatal("expected previously seen slot b1 allowed on frame 2")
+		}
+		pool.frameNewWebViews++
+		if !pool.shouldDeferNewWebViewLocked("main:n1:b2", 2) {
+			t.Fatal("expected slot b2 deferred after hitting per-frame WebView creation budget")
+		}
+		// Frame 3: b2 allowed once budget resets.
+		pool.frameNewWebViews = 0
+		if pool.shouldDeferNewWebViewLocked("main:n1:b2", 3) {
+			t.Fatal("expected slot b2 allowed on frame 3")
+		}
+
+		// Same-note, same-HTML warm slot adoption across rotated transient block IDs.
+		wvPlaceholder := new(mygo.WebView)
+		alwaysAlive := func(w *mygo.WebView) bool { return w != nil }
+		hash := sha256.Sum256([]byte("<div>flowchart</div>"))
+		pool.slots["main:n1:blk_old"] = &htmlLiveSlot{
+			slotKey:   "main:n1:blk_old",
+			wv:        wvPlaceholder,
+			htmlHash:  hash,
+			lastFrame: 2,
+			ready:     true,
+		}
+		defer func() {
+			delete(pool.slots, "main:n1:blk_old")
+			delete(pool.slots, "main:n1:blk_new")
+		}()
+		// Different note must NOT steal n1's warm slot via same-hash adoption.
+		if got := pool.adoptWarmSameHashSlotLocked("main:n2:blk_new", hash, 3, alwaysAlive); got != nil {
+			t.Fatalf("expected cross-note adoption refused, got %+v", got)
+		}
+		// Lightbox slot must NOT steal inline slot.
+		if got := pool.adoptWarmSameHashSlotLocked("main:n1:blk_old:lightbox", hash, 3, alwaysAlive); got != nil {
+			t.Fatalf("expected lightbox adoption refused, got %+v", got)
+		}
+		// Same frame must NOT steal an already-rendered slot (e.g. duplicate HTML blocks on same page).
+		if got := pool.adoptWarmSameHashSlotLocked("main:n1:blk_dup", hash, 2, alwaysAlive); got != nil {
+			t.Fatalf("expected same-frame adoption refused, got %+v", got)
+		}
+		// Dead WebView must NOT be adopted.
+		if got := pool.adoptWarmSameHashSlotLocked("main:n1:blk_new", hash, 3, func(*mygo.WebView) bool { return false }); got != nil {
+			t.Fatalf("expected destroyed WebView adoption refused, got %+v", got)
+		}
+		// Same note, next frame, rotated blk ID -> instant in-place re-key with zero reload!
+		adopted := pool.adoptWarmSameHashSlotLocked("main:n1:blk_new", hash, 3, alwaysAlive)
+		if adopted == nil || adopted.wv != wvPlaceholder || adopted.slotKey != "main:n1:blk_new" || !adopted.ready {
+			t.Fatalf("expected warm same-hash slot adopted in place, got %+v", adopted)
+		}
+		if _, oldExists := pool.slots["main:n1:blk_old"]; oldExists {
+			t.Fatal("expected old slotKey removed after adoption")
+		}
+		if pool.totalRecycled != 1 {
+			t.Fatalf("totalRecycled = %d, want 1", pool.totalRecycled)
+		}
+	}()
+
+	syncPool := NewHTMLBlockPool(nil, nil, HTMLPoolConfig{SyncCreate: true})
+	defer syncPool.Close()
+	syncPool.mu.Lock()
+	if syncPool.shouldDeferNewWebViewLocked("main:n1:b1", 1) {
+		t.Fatal("expected SyncCreate=true never to defer")
+	}
+	syncPool.mu.Unlock()
 }

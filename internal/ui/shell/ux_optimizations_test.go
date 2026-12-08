@@ -90,6 +90,7 @@ func TestUXOptimizationsSyncHistoryTrashAndContextCreation(t *testing.T) {
 	fx.app.noteTitle = "Kept Thought"
 	fx.app.scheduleNoteSave(keptID, "Kept Thought", tiptap.EmptyDocBytes())
 	fx.app.OpenHome()
+	fx.app.FlushAll()
 	_ = fx.st.Refresh(ctx)
 	if n, ok := fx.st.FindNote(keptID); !ok || n.Title != "Kept Thought" {
 		t.Fatalf("expected edited note %s to be preserved, ok=%v note=%+v", keptID, ok, n)

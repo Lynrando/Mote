@@ -199,6 +199,7 @@ func (a *App) FlushBeforeWorkspaceSwitch() {
 	a.mu.Unlock()
 
 	a.flushActiveNote()
+	_ = a.drainPendingSwitchSaves("")
 	a.flushPeekNote()
 	a.flushTemplateEditor()
 	a.FlushQuickNoteDraft()

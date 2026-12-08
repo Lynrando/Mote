@@ -119,6 +119,17 @@ type App struct {
 	noteFocusRequest     bool
 	ephemeralBlankNoteID string
 
+	// Serialized background queue for non-blocking note-switch saves (preserves write order
+	// and read-your-writes via switchSaveLatest without stalling UI clicks on SQLite writes).
+	switchSaveMu       sync.Mutex
+	switchSaveCond     *sync.Cond
+	switchSaveSeq      uint64
+	switchSaveRunning  bool
+	switchSaveActiveID string
+	switchSaveQueue    []pendingSwitchSave
+	switchSaveLatest   map[string]pendingSwitchSave
+	switchSaveLastErr  error
+
 	// --- Active Standalone & Embedded Whiteboards ---
 	wbHandle           contracts.WhiteboardHandle
 	wbID               string
@@ -774,6 +785,7 @@ func (a *App) flushAllWithErr(reloadComments bool) error {
 		}
 	}
 	recordErr(a.flushActiveNoteWithOptions(reloadComments))
+	recordErr(a.drainPendingSwitchSaves(""))
 	if !a.flushPeekNote() {
 		recordErr(fmt.Errorf("failed to save side-peek note"))
 	}
@@ -1198,13 +1210,14 @@ func (a *App) NavigateTo(target state.NavTarget) {
 		}
 		return
 	}
-	a.flushActiveWork()
+	a.flushActiveWorkForNavigation()
 	a.closeAllMenus()
 	a.closeHistory()
 	a.CloseCommentsDrawer()
 	a.route = routeForTarget(target)
-	a.st.Navigate(target)
+	a.st.NavigateQuiet(target)
 	a.syncAfterNav(target)
+	a.st.Invalidate()
 }
 
 // NavigateBack flushes active work and steps backward in NavHistory.
@@ -1220,14 +1233,15 @@ func (a *App) NavigateBack() bool {
 	if a.route == RouteHidden {
 		a.resetHiddenViewState()
 	}
-	a.flushActiveWork()
+	a.flushActiveWorkForNavigation()
 	a.closeAllMenus()
 	a.closeHistory()
 	a.CloseCommentsDrawer()
-	target, ok := a.st.NavigateBack()
+	target, ok := a.st.NavigateBackQuiet()
 	if ok {
 		a.route = routeForTarget(target)
 		a.syncAfterNav(target)
+		a.st.Invalidate()
 	}
 	return ok
 }
@@ -1240,22 +1254,38 @@ func (a *App) NavigateForward() bool {
 	if a.route == RouteHidden {
 		a.resetHiddenViewState()
 	}
-	a.flushActiveWork()
+	a.flushActiveWorkForNavigation()
 	a.closeAllMenus()
 	a.closeHistory()
 	a.CloseCommentsDrawer()
-	target, ok := a.st.NavigateForward()
+	target, ok := a.st.NavigateForwardQuiet()
 	if ok {
 		a.route = routeForTarget(target)
 		a.syncAfterNav(target)
+		a.st.Invalidate()
 	}
 	return ok
 }
 
 func (a *App) flushActiveWork() {
+	a.flushActiveWorkOpts(false)
+}
+
+func (a *App) flushActiveWorkForNavigation() {
+	a.flushActiveWorkOpts(true)
+}
+
+func (a *App) flushActiveWorkOpts(asyncNote bool) {
+	flushNote := func() {
+		if asyncNote {
+			a.flushActiveNoteAsyncForSwitch()
+		} else {
+			_ = a.flushActiveNoteForSwitch()
+		}
+	}
 	if a.route == RouteHidden {
 		if hidNoteID, ok := a.isHiddenOpenNote(); ok && a.activeNoteID == hidNoteID {
-			_ = a.flushActiveNoteForSwitch()
+			flushNote()
 		}
 		if hidWBID, ok := a.isHiddenOpenWhiteboard(); ok && a.wbID == hidWBID && a.wbHandle != nil {
 			_ = a.wbHandle.FlushSave()
@@ -1263,10 +1293,10 @@ func (a *App) flushActiveWork() {
 	} else {
 		cur := a.st.History().Current()
 		if cur.Kind == state.NavNote {
-			_ = a.flushActiveNoteForSwitch()
+			flushNote()
 			a.maybeCleanupEphemeralBlankNote(cur.ID)
 		} else if cur.Kind == state.NavHome && a.activeNoteID != "" && a.activeNoteID == a.HomeNoteID() {
-			_ = a.flushActiveNoteForSwitch()
+			flushNote()
 		}
 		if cur.Kind == state.NavWhiteboard && a.wbHandle != nil {
 			_ = a.wbHandle.FlushSave()
@@ -1288,7 +1318,7 @@ func (a *App) maybeCleanupEphemeralBlankNote(noteID string) {
 	a.ephemeralBlankNoteID = ""
 	a.mu.Unlock()
 
-	if dirty || title != "" {
+	if dirty || title != "" || a.hasPendingSwitchSave(noteID) {
 		return
 	}
 	ops := a.st.NoteOps()
@@ -2122,10 +2152,13 @@ func (a *App) MainView(c *ui.Context) {
 			// and Note→Note switches remain instant and never unmount scroll state, while coarse route
 			// switches (e.g. Home ↔ Settings ↔ Note) settle softly from Opacity 0.55 with zero blank flash.
 			content.Children(func() {
-				ui.Box(c).Key("route-stage:" + strconv.Itoa(int(a.route))).
-					Fill().
-					Transition(design.WithMotion(c, design.TransitionRouteFade())).
-					Children(func() {
+				stage := ui.Box(c).Key("route-stage:" + strconv.Itoa(int(a.route))).Fill()
+				// Render RouteNote directly at full opacity with zero offscreen group fade so opening
+				// documents from Home/Folder/Collection lands crisp on Frame 1 (and avoids WKWebView alpha fades).
+				if a.route != RouteNote {
+					stage.Transition(design.WithMotion(c, design.TransitionRouteFade()))
+				}
+				stage.Children(func() {
 						switch a.route {
 						case RouteNote:
 							a.renderNoteView(c, snap, prefs, target.ID)
@@ -2539,6 +2572,7 @@ func (a *App) RenameNote(noteID, nextTitle string) {
 		_ = a.st.Refresh(context.Background())
 		return
 	}
+	_ = a.drainPendingSwitchSaves(noteID)
 	if _, err := ops.UpdateNote(context.Background(), noteID, noteops.UpdateNoteInput{Title: &clean}); err != nil {
 		a.ToastError("Failed to rename note", err.Error())
 		return
@@ -2821,6 +2855,8 @@ func (a *App) DeleteNoteToTrash(noteID string) {
 	}
 	if a.activeNoteID == noteID {
 		_ = a.flushActiveNoteForSwitch()
+	} else {
+		_ = a.drainPendingSwitchSaves(noteID)
 	}
 	if _, err := ops.DeleteNote(context.Background(), noteID, false); err != nil {
 		a.ToastError("Failed to move to Trash", err.Error())

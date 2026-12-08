@@ -12,7 +12,7 @@ import (
 const (
 	MotionMicro         = 100 * time.Millisecond
 	MotionCardHover     = 120 * time.Millisecond
-	MotionRouteFade     = 120 * time.Millisecond
+	MotionRouteFade     = 55 * time.Millisecond
 	MotionOverlayIn     = 140 * time.Millisecond
 	MotionOverlayOut    = 100 * time.Millisecond
 	MotionDisclosure    = 200 * time.Millisecond
@@ -306,16 +306,15 @@ func TransitionBatchBar() ui.ElementTransition {
 	}
 }
 
-// TransitionRouteFade applies a soft, zero-blank-frame opacity + 3pt settle on coarse route
-// and view-mode switches. Starting at Opacity 0.55 guarantees Frame 0 immediately paints crisp
-// visible content (never flashing a blank canvas) while easing softly into 100%.
+// TransitionRouteFade applies a crisp, zero-blank-frame subtle opacity settle on coarse route
+// and view-mode switches (no vertical drift so views feel immediately anchored).
 func TransitionRouteFade() ui.ElementTransition {
 	return ui.ElementTransition{
 		Duration:     MotionRouteFade,
 		ExitDuration: -1,
 		Ease:         ui.EaseOut,
 		Colors:       true,
-		Enter:        &ui.Motion{Opacity: 0.55, Y: 3},
+		Enter:        &ui.Motion{Opacity: 0.88},
 	}
 }
 

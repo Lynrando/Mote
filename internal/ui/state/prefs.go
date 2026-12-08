@@ -628,13 +628,17 @@ func isManagedUIPrefKey(key string) bool {
 // hasSyncedUIPrefsDiff reports whether any of the 8 workspace-synced UIPrefs groups
 // differ between two normalized UIPrefs values (zero allocations).
 func hasSyncedUIPrefsDiff(prev, next UIPrefs) bool {
+	return hasNonRecentSyncedUIPrefsDiff(prev, next) ||
+		!slices.Equal(prev.RecentNoteIDs, next.RecentNoteIDs)
+}
+
+func hasNonRecentSyncedUIPrefsDiff(prev, next UIPrefs) bool {
 	return prev.HomeNoteID != next.HomeNoteID ||
 		prev.HomeViewMode != next.HomeViewMode ||
 		prev.HomeSortMode != next.HomeSortMode ||
 		prev.LastCodeLanguage != next.LastCodeLanguage ||
 		!slices.Equal(prev.ManualOrder, next.ManualOrder) ||
 		!slices.Equal(prev.ExpandedFolderIDs, next.ExpandedFolderIDs) ||
-		!slices.Equal(prev.RecentNoteIDs, next.RecentNoteIDs) ||
 		!maps.Equal(prev.NotePageWidths, next.NotePageWidths)
 }
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -25,6 +26,9 @@ import (
 const (
 	refreshCoalesceWindow    = 40 * time.Millisecond
 	defaultPrefsSaveDebounce = 250 * time.Millisecond
+	// Batch read-only RecentNoteIDs DB writes over 5s so rapid document browsing doesn't
+	// contend on the SQLite writer lock or trigger background sync on every click.
+	recentNotePrefsDBDebounce = 5 * time.Second
 )
 
 // DragNotePayload is the typed in-window drag payload for dragging notes across
@@ -219,9 +223,13 @@ type AppState struct {
 	prefsWriteMu             sync.Mutex // serializes SaveUIPrefs disk and workspace_prefs writes so out-of-order writes never clobber newer prefs
 	prefsWG                  sync.WaitGroup
 	prefsTimer               *time.Timer
+	prefsDBTimer             *time.Timer
 	prefsPending             bool
 	prefsPushDB              bool
+	prefsDBNotBefore         time.Time
 	prefsClosed              bool
+	brokerLoopActive         atomic.Bool
+	selfPrefPublishes        atomic.Int64
 	prefsDir                 string
 	prefsOps                 *noteops.Service
 	prefsActiveOps           *noteops.Service
@@ -527,7 +535,11 @@ func (s *AppState) Rebind(deps Deps) error {
 	if s.prefsTimer != nil {
 		s.prefsTimer.Stop()
 	}
-	if s.prefsPending && s.prefsSeq > s.prefsFlushed {
+	if s.prefsDBTimer != nil {
+		s.prefsDBTimer.Stop()
+		s.prefsDBTimer = nil
+	}
+	if (s.prefsPending && s.prefsSeq > s.prefsFlushed) || s.prefsPushDB {
 		stalePrefsDir = s.prefsDir
 		stalePrefsVal = s.prefsVal
 		stalePrefsSeq = s.prefsSeq
@@ -538,6 +550,7 @@ func (s *AppState) Rebind(deps Deps) error {
 		s.prefsPending = false
 	}
 	s.prefsPushDB = false
+	s.prefsDBNotBefore = time.Time{}
 	s.prefsOps = nil
 	s.prefsActiveOps = deps.NoteOps
 	s.prefsSyncInitialized = false
@@ -735,9 +748,12 @@ func (s *AppState) Start(parent context.Context) {
 	if broker != nil {
 		ch, unsub := broker.Subscribe()
 		subBrokerSeq = broker.Seq()
+		s.selfPrefPublishes.Store(0)
+		s.brokerLoopActive.Store(true)
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
+			defer s.brokerLoopActive.Store(false)
 			defer unsub()
 			for {
 				select {
@@ -751,6 +767,9 @@ func (s *AppState) Start(parent context.Context) {
 						s.ClearBitmapFailures()
 					}
 					s.notifyChange(ev)
+					if ev.Entity == "workspace" && ev.ID == "prefs" && ev.Action == "upsert" && s.consumeSelfPrefPublish() {
+						continue
+					}
 					s.RefreshAsync()
 				}
 			}
@@ -801,6 +820,10 @@ func (s *AppState) Close() {
 	s.prefsClosed = true
 	if s.prefsTimer != nil {
 		s.prefsTimer.Stop()
+	}
+	if s.prefsDBTimer != nil {
+		s.prefsDBTimer.Stop()
+		s.prefsDBTimer = nil
 	}
 	s.prefsMu.Unlock()
 	s.prefsWG.Wait()
@@ -1464,7 +1487,23 @@ func (s *AppState) UpdateDesktopSettings(ctx context.Context, patch config.Deskt
 // background debounce worker so UpdatePrefs never blocks the UI thread on SQLite I/O.
 // One-time workspace lifecycle milestones (enabling OnboardingCompleted or DemoSeeded) and
 // updates made after Close() are flushed synchronously for immediate durability.
+func (s *AppState) consumeSelfPrefPublish() bool {
+	for {
+		cur := s.selfPrefPublishes.Load()
+		if cur <= 0 {
+			return false
+		}
+		if s.selfPrefPublishes.CompareAndSwap(cur, cur-1) {
+			return true
+		}
+	}
+}
+
 func (s *AppState) UpdatePrefs(mutate func(*UIPrefs)) error {
+	return s.updatePrefs(mutate, true)
+}
+
+func (s *AppState) updatePrefs(mutate func(*UIPrefs), invalidate bool) error {
 	if mutate == nil {
 		return nil
 	}
@@ -1477,7 +1516,9 @@ func (s *AppState) UpdatePrefs(mutate func(*UIPrefs)) error {
 	dataDir := s.dataDir
 	noteOps := s.noteOps
 
-	syncedChanged := hasSyncedUIPrefsDiff(prev, next)
+	nonRecentSyncedChanged := hasNonRecentSyncedUIPrefsDiff(prev, next)
+	recentOnlySyncedChanged := !nonRecentSyncedChanged && !slices.Equal(prev.RecentNoteIDs, next.RecentNoteIDs)
+	syncedChanged := nonRecentSyncedChanged || recentOnlySyncedChanged
 	mustSync := (!prev.OnboardingCompleted && next.OnboardingCompleted) ||
 		(!prev.DemoSeeded && next.DemoSeeded)
 
@@ -1489,8 +1530,19 @@ func (s *AppState) UpdatePrefs(mutate func(*UIPrefs)) error {
 		s.prefsSeq++
 		s.prefsPending = true
 		if syncedChanged {
+			wasPushDB := s.prefsPushDB
+			hadDeferredOnly := wasPushDB && !s.prefsDBNotBefore.IsZero()
 			s.prefsPushDB = true
 			s.prefsSyncGen++
+			if nonRecentSyncedChanged {
+				s.prefsDBNotBefore = time.Time{}
+				if s.prefsDBTimer != nil {
+					s.prefsDBTimer.Stop()
+					s.prefsDBTimer = nil
+				}
+			} else if !wasPushDB || hadDeferredOnly {
+				s.prefsDBNotBefore = time.Now().Add(recentNotePrefsDBDebounce)
+			}
 		}
 		s.prefsDir = dataDir
 		s.prefsOps = noteOps
@@ -1512,7 +1564,9 @@ func (s *AppState) UpdatePrefs(mutate func(*UIPrefs)) error {
 	if mustSync && shouldQueue {
 		err = s.FlushPrefs()
 	}
-	s.Invalidate()
+	if invalidate {
+		s.Invalidate()
+	}
 	return err
 }
 
@@ -1592,11 +1646,31 @@ func (s *AppState) seedWorkspacePrefs(ops *noteops.Service, upserts []model.Work
 
 func (s *AppState) flushPrefsOnce(stopTimer bool) (done bool, saveErr error, dbErr error, triggerRefresh bool) {
 	s.prefsMu.Lock()
-	if stopTimer && s.prefsTimer != nil {
-		s.prefsTimer.Stop()
+	if stopTimer {
+		if s.prefsTimer != nil {
+			s.prefsTimer.Stop()
+		}
+		if s.prefsDBTimer != nil {
+			s.prefsDBTimer.Stop()
+			s.prefsDBTimer = nil
+		}
 	}
-	if !s.prefsPending || s.prefsSeq <= s.prefsFlushed {
-		s.prefsPending = false
+	now := time.Now()
+	diskDirty := s.prefsPending && s.prefsSeq > s.prefsFlushed
+	dbDeferred := !stopTimer && s.prefsPushDB && !s.prefsDBNotBefore.IsZero() && now.Before(s.prefsDBNotBefore)
+	dbDue := s.prefsPushDB && !dbDeferred
+	if !diskDirty && !dbDue {
+		if dbDeferred && !s.prefsClosed {
+			wait := time.Until(s.prefsDBNotBefore)
+			if wait < 10*time.Millisecond {
+				wait = 10 * time.Millisecond
+			}
+			if s.prefsDBTimer == nil {
+				s.prefsDBTimer = time.AfterFunc(wait, s.flushPrefsBackground)
+			} else {
+				s.prefsDBTimer.Reset(wait)
+			}
+		}
 		s.prefsMu.Unlock()
 		return true, nil, nil, false
 	}
@@ -1604,13 +1678,26 @@ func (s *AppState) flushPrefsOnce(stopTimer bool) (done bool, saveErr error, dbE
 	dir := s.prefsDir
 	val := s.prefsVal
 	ops := s.prefsOps
-	pushDB := s.prefsPushDB
+	pushDB := dbDue
 	base := s.lastSyncedUIPrefs
+	if dbDeferred && !s.prefsClosed {
+		wait := time.Until(s.prefsDBNotBefore)
+		if wait < 10*time.Millisecond {
+			wait = 10 * time.Millisecond
+		}
+		if s.prefsDBTimer == nil {
+			s.prefsDBTimer = time.AfterFunc(wait, s.flushPrefsBackground)
+		} else {
+			s.prefsDBTimer.Reset(wait)
+		}
+	}
 	s.prefsMu.Unlock()
 
-	if err := SaveUIPrefs(dir, val); err != nil {
-		// Retain prefsPending (and prefsPushDB) so a subsequent flush retries.
-		return true, err, nil, false
+	if diskDirty {
+		if err := SaveUIPrefs(dir, val); err != nil {
+			// Retain prefsPending (and prefsPushDB) so a subsequent flush retries.
+			return true, err, nil, false
+		}
 	}
 
 	var (
@@ -1621,9 +1708,19 @@ func (s *AppState) flushPrefsOnce(stopTimer bool) (done bool, saveErr error, dbE
 	if pushDB && ops != nil {
 		upserts, deletes = diffSyncedUIPrefs(base, val)
 		if len(upserts) > 0 || len(deletes) > 0 {
-			if _, err := ops.ApplyWorkspacePrefChanges(context.Background(), upserts, deletes); err != nil {
+			trackedSelf := s.brokerLoopActive.Load()
+			if trackedSelf {
+				s.selfPrefPublishes.Add(1)
+			}
+			changed, err := ops.ApplyWorkspacePrefChanges(context.Background(), upserts, deletes)
+			if err != nil {
+				if trackedSelf {
+					s.consumeSelfPrefPublish()
+				}
 				dbSynced = false
 				dbErr = err
+			} else if !changed && trackedSelf {
+				s.consumeSelfPrefPublish()
 			}
 		}
 	}
@@ -1644,18 +1741,24 @@ func (s *AppState) flushPrefsOnce(stopTimer bool) (done bool, saveErr error, dbE
 			s.prefsSyncGen++
 		}
 	}
-	if seq > s.prefsFlushed {
+	if diskDirty && seq > s.prefsFlushed {
 		s.prefsFlushed = seq
 	}
 	if s.prefsSeq <= s.prefsFlushed {
-		s.prefsPending = false
-		if dbSynced {
+		if pushDB && dbSynced {
 			s.prefsPushDB = false
+			s.prefsDBNotBefore = time.Time{}
+		}
+		stillPushDB := s.prefsPushDB
+		if !stillPushDB {
+			s.prefsPending = false
 		}
 		skipped := s.prefsSkippedRemote
-		s.prefsSkippedRemote = false
+		if !stillPushDB {
+			s.prefsSkippedRemote = false
+		}
 		s.prefsMu.Unlock()
-		return true, nil, dbErr, skipped && len(upserts) == 0 && len(deletes) == 0
+		return true, nil, dbErr, !stillPushDB && skipped && len(upserts) == 0 && len(deletes) == 0
 	}
 	s.prefsMu.Unlock()
 	return false, nil, dbErr, false
@@ -1855,51 +1958,81 @@ func extractActiveMultiSelectTagIDs(raw string) []string {
 // RecordRecentNote prepends docID (note or standalone whiteboard) to RecentNoteIDs (max 8)
 // and persists ui_prefs.json.
 func (s *AppState) RecordRecentNote(noteID string) error {
+	return s.recordRecentNote(noteID, true)
+}
+
+func (s *AppState) recordRecentNote(noteID string, invalidate bool) error {
 	clean := strings.TrimSpace(noteID)
 	if clean == "" {
 		return nil
 	}
-	return s.UpdatePrefs(func(p *UIPrefs) {
+	s.mu.RLock()
+	alreadyFront := len(s.prefs.RecentNoteIDs) > 0 && s.prefs.RecentNoteIDs[0] == clean
+	s.mu.RUnlock()
+	if alreadyFront {
+		if invalidate {
+			s.Invalidate()
+		}
+		return nil
+	}
+	return s.updatePrefs(func(p *UIPrefs) {
 		p.RecentNoteIDs = PushRecentNoteID(p.RecentNoteIDs, clean)
-	})
+	}, invalidate)
 }
 
 // Navigate pushes target onto NavHistory, records recent document (note or whiteboard)
 // if applicable, and invalidates UI.
 func (s *AppState) Navigate(target NavTarget) {
+	s.NavigateQuiet(target)
+	if target.Kind != "" {
+		s.Invalidate()
+	}
+}
+
+// NavigateQuiet performs Navigate without calling Invalidate so callers that immediately
+// load the target document can emit a single coalesced redraw afterward.
+func (s *AppState) NavigateQuiet(target NavTarget) {
 	if target.Kind == "" {
 		return
 	}
 	s.History().Push(target)
 	if (target.Kind == NavNote || target.Kind == NavWhiteboard) && strings.TrimSpace(target.ID) != "" {
-		_ = s.RecordRecentNote(target.ID)
-		return
+		_ = s.recordRecentNote(target.ID, false)
 	}
-	s.Invalidate()
 }
 
 // NavigateBack moves backward in NavHistory (skipping deleted items) and invalidates UI on success.
 func (s *AppState) NavigateBack() (NavTarget, bool) {
-	target, ok := s.History().Back()
+	target, ok := s.NavigateBackQuiet()
 	if ok {
-		if (target.Kind == NavNote || target.Kind == NavWhiteboard) && strings.TrimSpace(target.ID) != "" {
-			_ = s.RecordRecentNote(target.ID)
-		} else {
-			s.Invalidate()
-		}
+		s.Invalidate()
+	}
+	return target, ok
+}
+
+// NavigateBackQuiet performs NavigateBack without calling Invalidate.
+func (s *AppState) NavigateBackQuiet() (NavTarget, bool) {
+	target, ok := s.History().Back()
+	if ok && (target.Kind == NavNote || target.Kind == NavWhiteboard) && strings.TrimSpace(target.ID) != "" {
+		_ = s.recordRecentNote(target.ID, false)
 	}
 	return target, ok
 }
 
 // NavigateForward moves forward in NavHistory (skipping deleted items) and invalidates UI on success.
 func (s *AppState) NavigateForward() (NavTarget, bool) {
-	target, ok := s.History().Forward()
+	target, ok := s.NavigateForwardQuiet()
 	if ok {
-		if (target.Kind == NavNote || target.Kind == NavWhiteboard) && strings.TrimSpace(target.ID) != "" {
-			_ = s.RecordRecentNote(target.ID)
-		} else {
-			s.Invalidate()
-		}
+		s.Invalidate()
+	}
+	return target, ok
+}
+
+// NavigateForwardQuiet performs NavigateForward without calling Invalidate.
+func (s *AppState) NavigateForwardQuiet() (NavTarget, bool) {
+	target, ok := s.History().Forward()
+	if ok && (target.Kind == NavNote || target.Kind == NavWhiteboard) && strings.TrimSpace(target.ID) != "" {
+		_ = s.recordRecentNote(target.ID, false)
 	}
 	return target, ok
 }

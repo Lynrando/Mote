@@ -2485,19 +2485,53 @@ func (s *Service) getNoteOpts(ctx context.Context, idOrPrefix string, skipMarkdo
 			if err != nil {
 				return nil, err
 			}
-			if snc != nil && !bytes.Contains(snc.Note.ContentJSON, []byte(`"noteLink"`)) {
+			if snc != nil {
+				hasNoteLink := bytes.Contains(snc.Note.ContentJSON, []byte(`"noteLink"`))
 				notes := make([]model.Note, 0, 1+len(snc.LinkedNotes))
 				notes = append(notes, snc.Note)
 				notes = append(notes, snc.LinkedNotes...)
-				ws := buildWorkspaceSnapshot(snc.Databases, snc.Folders, snc.PropertyDefs, nil, notes, snc.PropVals, nil)
-				detail := ws.buildNoteDetailOpts(snc.Note, nil, skipMarkdown, skipMarkdown)
-				detail.ShortID = snc.ShortID
-				if len(snc.Backlinks) > 0 || len(snc.Outlinks) > 0 {
-					linksRes := buildNoteLinksResultWithKnownLinks(ws, snc.Note, VisibilityAll, snc.Backlinks, snc.Outlinks)
-					detail.Backlinks = linksRes.Backlinks
-					detail.Outlinks = linksRes.Outlinks
+				canUseFastPath := true
+				if hasNoteLink {
+					extracted := tiptap.ExtractNoteLinks(snc.Note.ContentJSON)
+					if len(extracted) > 0 {
+						known := make(map[string]struct{}, len(notes))
+						for _, ln := range notes {
+							known[ln.ID] = struct{}{}
+						}
+						var missingIDs []string
+						for _, link := range extracted {
+							if link.TargetID == "" {
+								continue
+							}
+							if _, exists := known[link.TargetID]; !exists {
+								known[link.TargetID] = struct{}{}
+								missingIDs = append(missingIDs, link.TargetID)
+							}
+						}
+						if len(missingIDs) > 0 {
+							if selStore, ok := s.store.(selectiveSearchStore); ok {
+								extra, _, _, lErr := selStore.LoadNotesMetadataAndTagValsByIDs(ctx, missingIDs)
+								if lErr != nil {
+									return nil, lErr
+								}
+								notes = append(notes, extra...)
+							} else {
+								canUseFastPath = false
+							}
+						}
+					}
 				}
-				return detail, nil
+				if canUseFastPath {
+					ws := buildWorkspaceSnapshot(snc.Databases, snc.Folders, snc.PropertyDefs, nil, notes, snc.PropVals, nil)
+					detail := ws.buildNoteDetailOpts(snc.Note, nil, skipMarkdown, skipMarkdown)
+					detail.ShortID = snc.ShortID
+					if len(snc.Backlinks) > 0 || len(snc.Outlinks) > 0 || hasNoteLink {
+						linksRes := buildNoteLinksResultWithKnownLinks(ws, snc.Note, VisibilityAll, snc.Backlinks, snc.Outlinks)
+						detail.Backlinks = linksRes.Backlinks
+						detail.Outlinks = linksRes.Outlinks
+					}
+					return detail, nil
+				}
 			}
 		}
 	}

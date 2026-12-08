@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/url"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,12 +40,26 @@ const (
 	// maxSingleCachedHTMLHashBytes skips caching oversized single rawHTML payloads (> 2 MiB)
 	// so one huge inline HTML block never pins excess RAM or thrashes hashCache.
 	maxSingleCachedHTMLHashBytes int64 = 2 << 20
-	// DefaultHTMLIdleReclaimDelay waits briefly after leaving HTML-bearing notes before
-	// destroying idle WebViews so rapid note switching doesn't thrash while returning RAM to 0.
-	DefaultHTMLIdleReclaimDelay = 3 * time.Second
+	// DefaultHTMLIdleReclaimDelay keeps warm WebViews alive across quick note/Home round-trips
+	// before reclaiming idle WebKit helper process memory back to zero.
+	DefaultHTMLIdleReclaimDelay = 45 * time.Second
+	// DefaultMaxNewHTMLWebViewsPerFrame caps brand-new native WebView allocations per frame so
+	// documents with multiple htmlBlocks mount smoothly without freezing the main UI thread.
+	DefaultMaxNewHTMLWebViewsPerFrame = 1
+	// DefaultHTMLSnapshotDelay waits until initial note-open reading/scrolling settles before
+	// invoking WKWebView.takeSnapshot (whose PNG encode runs on macOS's main AppKit thread).
+	DefaultHTMLSnapshotDelay = 1500 * time.Millisecond
+	htmlSnapshotStagger      = 400 * time.Millisecond
+	htmlWebViewWarmDelay     = 16 * time.Millisecond
 
-	htmlMinHeightDIP = 24
-	htmlMaxHeightDIP = 2400
+	htmlMinHeightDIP       = 24
+	htmlMaxHeightDIP       = 2400
+	htmlMaxCornerRadiusDIP = 120
+	// macOS uses Core Animation's continuous supercircle corners (contExtent = 1.528665),
+	// which lift off straight edges slightly earlier than CSS circular border-radius.
+	// Scaling detected circular radii by 0.88 keeps max curve intrusion <= ~0.12pt at r=16pt
+	// so 1px CSS border arcs remain intact while cutting away >92% of the outer corner triangle.
+	darwinContinuousCornerScale = 0.88
 
 	htmlHeightTitlePrefix = "__mote_h:"
 )
@@ -69,8 +84,222 @@ const HTMLBlockCSP = "default-src 'none'; " +
 const htmlBlockPreloadJS = `(function(){
   if (window.__moteHTMLInit) return;
   window.__moteHTMLInit = true;
-  var lastReported = -1;
+  var lastReportedH = -1;
+  var lastReportedR = '';
   var rafId = 0;
+
+  var IGNORE_TAGS = {
+    STYLE: 1, SCRIPT: 1, LINK: 1, META: 1, TITLE: 1,
+    NOSCRIPT: 1, TEMPLATE: 1, DEFS: 1, DESC: 1, METADATA: 1
+  };
+
+  function parseAlpha(colorStr) {
+    if (!colorStr || colorStr === 'transparent' || colorStr === 'none') return 0;
+    var m = colorStr.match(/rgba?\s*\(([^)]+)\)/i);
+    if (!m) return 1;
+    var raw = m[1].trim();
+    var slash = raw.indexOf('/');
+    if (slash >= 0) {
+      var av = parseFloat(raw.slice(slash + 1).trim());
+      if (raw.indexOf('%', slash) >= 0) av /= 100;
+      return isNaN(av) ? 1 : av;
+    }
+    var parts = raw.split(/[\s,]+/);
+    if (parts.length >= 4) {
+      var a = parseFloat(parts[3]);
+      if (parts[3].indexOf('%') >= 0) a /= 100;
+      return isNaN(a) ? 1 : a;
+    }
+    return 1;
+  }
+
+  function hasVisibleBg(cs) {
+    if (!cs) return false;
+    if (cs.backgroundImage && cs.backgroundImage !== 'none') return true;
+    return parseAlpha(cs.backgroundColor) > 0.01;
+  }
+
+  function hasVisibleBorder(cs) {
+    if (!cs) return false;
+    var sides = ['Top', 'Right', 'Bottom', 'Left'];
+    for (var i = 0; i < sides.length; i++) {
+      var s = sides[i];
+      var st = cs['border' + s + 'Style'];
+      var w = parseFloat(cs['border' + s + 'Width']) || 0;
+      if (w > 0 && st && st !== 'none' && st !== 'hidden' && parseAlpha(cs['border' + s + 'Color']) > 0.01) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function hasClipOverflow(cs) {
+    if (!cs) return false;
+    var ox = cs.overflowX || cs.overflow;
+    var oy = cs.overflowY || cs.overflow;
+    return (ox === 'hidden' || ox === 'clip') && (oy === 'hidden' || oy === 'clip');
+  }
+
+  function parseCornerPx(val, maxR) {
+    if (!val) return 0;
+    var parts = String(val).trim().split(/\s+/);
+    var rx = parseFloat(parts[0]) || 0;
+    var ry = parts.length > 1 ? (parseFloat(parts[1]) || 0) : rx;
+    var r = Math.min(rx, ry);
+    if (!isFinite(r) || r < 0.5) return 0;
+    if (r > maxR) r = maxR;
+    return Math.round(r * 10) / 10;
+  }
+
+  function readCSSRadii(cs, rect) {
+    if (!cs || !rect || rect.width <= 0 || rect.height <= 0) return [0, 0, 0, 0];
+    var maxR = Math.min(rect.width, rect.height) / 2;
+    return [
+      parseCornerPx(cs.borderTopLeftRadius, maxR),
+      parseCornerPx(cs.borderTopRightRadius, maxR),
+      parseCornerPx(cs.borderBottomRightRadius, maxR),
+      parseCornerPx(cs.borderBottomLeftRadius, maxR)
+    ];
+  }
+
+  function anyRadius(arr) {
+    return arr && (arr[0] > 0 || arr[1] > 0 || arr[2] > 0 || arr[3] > 0);
+  }
+
+  function touchesRoot(rect, rootRect) {
+    if (!rect || !rootRect || rect.width <= 0 || rect.height <= 0) return false;
+    var tol = 2.5;
+    return Math.abs(rect.left - rootRect.left) <= tol &&
+      Math.abs(rect.right - rootRect.right) <= tol &&
+      Math.abs(rect.top - rootRect.top) <= tol &&
+      Math.abs(rect.bottom - rootRect.bottom) <= tol;
+  }
+
+  function singleVisualChild(parent) {
+    if (!parent || !parent.childNodes) return null;
+    var found = null;
+    for (var i = 0; i < parent.childNodes.length; i++) {
+      var n = parent.childNodes[i];
+      if (n.nodeType === 3) {
+        if (n.nodeValue && n.nodeValue.trim().length > 0) return null;
+        continue;
+      }
+      if (n.nodeType !== 1) continue;
+      var tag = (n.tagName || '').toUpperCase();
+      if (IGNORE_TAGS[tag]) continue;
+      if (found) return null;
+      found = n;
+    }
+    return found;
+  }
+
+  function readSVGRectRadii(svg, rootRect) {
+    try {
+      var cur = svg;
+      for (var depth = 0; depth < 3 && cur; depth++) {
+        var first = null;
+        var kids = cur.children || [];
+        for (var i = 0; i < kids.length; i++) {
+          var k = kids[i];
+          var tag = (k.tagName || '').toUpperCase();
+          if (IGNORE_TAGS[tag]) continue;
+          first = k;
+          break;
+        }
+        if (!first) return [0, 0, 0, 0];
+        var ftag = (first.tagName || '').toUpperCase();
+        if (ftag === 'G') {
+          cur = first;
+          continue;
+        }
+        if (ftag !== 'RECT') return [0, 0, 0, 0];
+        var rRect = first.getBoundingClientRect();
+        if (!touchesRoot(rRect, rootRect)) return [0, 0, 0, 0];
+        var cs = getComputedStyle(first);
+        var hasFill = cs.fill && cs.fill !== 'none' && parseAlpha(cs.fill) > 0.01 && (parseFloat(cs.fillOpacity) !== 0);
+        var sw = parseFloat(cs.strokeWidth) || 0;
+        var hasStroke = sw > 0 && cs.stroke && cs.stroke !== 'none' && parseAlpha(cs.stroke) > 0.01 && (parseFloat(cs.strokeOpacity) !== 0);
+        if (!hasFill && !hasStroke) return [0, 0, 0, 0];
+        var hasRx = first.hasAttribute('rx');
+        var hasRy = first.hasAttribute('ry');
+        var rxVal = (first.rx && first.rx.baseVal) ? first.rx.baseVal.value : 0;
+        var ryVal = (first.ry && first.ry.baseVal) ? first.ry.baseVal.value : 0;
+        if (rxVal <= 0 && cs.rx && cs.rx !== 'auto') rxVal = parseFloat(cs.rx) || 0;
+        if (ryVal <= 0 && cs.ry && cs.ry !== 'auto') ryVal = parseFloat(cs.ry) || 0;
+        if (hasRx && !hasRy && ryVal === 0) ryVal = rxVal;
+        if (hasRy && !hasRx && rxVal === 0) rxVal = ryVal;
+        if (rxVal > 0 && ryVal <= 0) ryVal = rxVal;
+        if (ryVal > 0 && rxVal <= 0) rxVal = ryVal;
+        if (rxVal <= 0 && ryVal <= 0) return [0, 0, 0, 0];
+        var bw = (first.width && first.width.baseVal) ? first.width.baseVal.value : 0;
+        var bh = (first.height && first.height.baseVal) ? first.height.baseVal.value : 0;
+        if (bw <= 0 || bh <= 0) return [0, 0, 0, 0];
+        var sx = rRect.width / bw;
+        var sy = rRect.height / bh;
+        var maxR = Math.min(rRect.width, rRect.height) / 2;
+        var rad = Math.min(rxVal * sx, ryVal * sy);
+        if (!isFinite(rad) || rad < 0.5) return [0, 0, 0, 0];
+        if (rad > maxR) rad = maxR;
+        rad = Math.round(rad * 10) / 10;
+        return [rad, rad, rad, rad];
+      }
+    } catch (_) {}
+    return [0, 0, 0, 0];
+  }
+
+  function measureOuterRadii(root) {
+    try {
+      if (!root || !root.getBoundingClientRect || typeof getComputedStyle !== 'function') {
+        return [0, 0, 0, 0];
+      }
+      var rootRect = root.getBoundingClientRect();
+      if (rootRect.width <= 0 || rootRect.height <= 0) return [0, 0, 0, 0];
+
+      var htmlEl = document.documentElement;
+      if (htmlEl) {
+        var hcs = getComputedStyle(htmlEl);
+        var hr = readCSSRadii(hcs, rootRect);
+        if (anyRadius(hr)) return hr;
+      }
+
+      var bodyEl = document.body;
+      if (bodyEl) {
+        var bcs = getComputedStyle(bodyEl);
+        var br = readCSSRadii(bcs, bodyEl.getBoundingClientRect());
+        if (anyRadius(br) && (hasVisibleBg(bcs) || hasVisibleBorder(bcs) || hasClipOverflow(bcs))) {
+          return br;
+        }
+        // Respect explicit opaque rectangular body backgrounds rather than clipping corners away.
+        if (hasVisibleBg(bcs) || hasVisibleBorder(bcs)) {
+          return [0, 0, 0, 0];
+        }
+      }
+
+      var cur = root;
+      for (var depth = 0; depth < 6; depth++) {
+        var child = singleVisualChild(cur);
+        if (!child || !child.getBoundingClientRect) return [0, 0, 0, 0];
+        var cRect = child.getBoundingClientRect();
+        if (!touchesRoot(cRect, rootRect)) return [0, 0, 0, 0];
+        var ccs = getComputedStyle(child);
+        var cr = readCSSRadii(ccs, cRect);
+        var styled = hasVisibleBg(ccs) || hasVisibleBorder(ccs) || hasClipOverflow(ccs);
+        if (anyRadius(cr) && styled) {
+          return cr;
+        }
+        var tag = (child.tagName || '').toUpperCase();
+        if (tag === 'SVG') {
+          if (anyRadius(cr)) return cr;
+          return readSVGRectRadii(child, rootRect);
+        }
+        if (styled) {
+          return [0, 0, 0, 0];
+        }
+        cur = child;
+      }
+    } catch (_) {}
+    return [0, 0, 0, 0];
+  }
 
   function measureHeight() {
     var root = document.getElementById('__mote_root') || document.body;
@@ -83,12 +312,16 @@ const htmlBlockPreloadJS = `(function(){
 
   function reportHeight() {
     rafId = 0;
+    var root = document.getElementById('__mote_root') || document.body;
     var h = measureHeight();
     if (h <= 0) return;
-    if (lastReported > 0 && Math.abs(h - lastReported) < 1) return;
-    lastReported = h;
+    var radii = measureOuterRadii(root);
+    var rStr = anyRadius(radii) ? radii.join(',') : '';
+    if (lastReportedH > 0 && Math.abs(h - lastReportedH) < 1 && rStr === lastReportedR) return;
+    lastReportedH = h;
+    lastReportedR = rStr;
     var gen = (typeof window.__moteGen === 'number') ? window.__moteGen : 0;
-    document.title = '__mote_h:' + gen + ':' + h;
+    document.title = rStr ? ('__mote_h:' + gen + ':' + h + ':' + rStr) : ('__mote_h:' + gen + ':' + h);
   }
 
   function scheduleReport() {
@@ -130,6 +363,7 @@ const htmlBlockPreloadJS = `(function(){
 type HTMLThemeTokens struct {
 	Dark     bool
 	Bg       string
+	PageBg   string
 	Fg       string
 	Muted    string
 	Card     string
@@ -146,9 +380,13 @@ func CurrentHTMLThemeTokens(dark bool) HTMLThemeTokens {
 	tok.Dark = dark
 	theme.WithDark(dark, func() {
 		tok.Bg = colorToCSSHex(design.ColorSurfaceCanvas())
+		tok.PageBg = colorToCSSHex(compositeColorOver(
+			design.ColorSurfaceIslandCanvas(),
+			design.ColorSurfaceWindowBackdrop(),
+		))
 		tok.Fg = colorToCSSHex(design.ColorForeground())
 		tok.Muted = colorToCSSHex(design.ColorMutedForeground())
-		tok.Card = colorToCSSHex(design.ColorCard())
+		tok.Card = colorToCSSHex(design.ColorSurfaceCard())
 		tok.Border = colorToCSSHex(design.ColorBorder())
 		tok.Accent = colorToCSSHex(design.ColorBrandAccent())
 		tok.Link = colorToCSSHex(theme.Link())
@@ -156,6 +394,23 @@ func CurrentHTMLThemeTokens(dark bool) HTMLThemeTokens {
 		tok.FontMono = `"SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace`
 	})
 	return tok
+}
+
+func compositeColorOver(fg, bg ui.Color) ui.Color {
+	if fg.A == 255 {
+		return fg
+	}
+	if fg.A == 0 {
+		return ui.Color{R: bg.R, G: bg.G, B: bg.B, A: 255}
+	}
+	a := float64(fg.A) / 255.0
+	inv := 1.0 - a
+	return ui.Color{
+		R: uint8(math.Round(float64(fg.R)*a + float64(bg.R)*inv)),
+		G: uint8(math.Round(float64(fg.G)*a + float64(bg.G)*inv)),
+		B: uint8(math.Round(float64(fg.B)*a + float64(bg.B)*inv)),
+		A: 255,
+	}
 }
 
 func colorToCSSHex(col ui.Color) string {
@@ -189,9 +444,20 @@ func BuildHTMLThemeCSS(t HTMLThemeTokens) string {
 		if t.Bg == "" {
 			t.Bg = defaults.Bg
 		}
+		if t.PageBg == "" {
+			t.PageBg = defaults.PageBg
+		}
 		if t.Link == "" {
 			t.Link = defaults.Link
 		}
+	}
+	if t.PageBg == "" {
+		theme.WithDark(t.Dark, func() {
+			t.PageBg = colorToCSSHex(compositeColorOver(
+				design.ColorSurfaceIslandCanvas(),
+				design.ColorSurfaceWindowBackdrop(),
+			))
+		})
 	}
 	if t.Link == "" {
 		theme.WithDark(t.Dark, func() {
@@ -210,6 +476,7 @@ func BuildHTMLThemeCSS(t HTMLThemeTokens) string {
 	return fmt.Sprintf(`:root {
   color-scheme: %s;
   --mote-bg: %s;
+  --mote-page-bg: %s;
   --mote-fg: %s;
   --mote-muted: %s;
   --mote-card: %s;
@@ -219,10 +486,15 @@ func BuildHTMLThemeCSS(t HTMLThemeTokens) string {
   --mote-font-sans: %s;
   --mote-font-mono: %s;
 }
+:where(html) {
+  background: var(--mote-page-bg, var(--mote-bg));
+}
+:where(body) {
+  background: transparent;
+}
 html, body {
   margin: 0;
   padding: 0;
-  background: transparent;
   color: var(--mote-fg);
   font-family: var(--mote-font-sans);
   font-size: 14.5px;
@@ -234,7 +506,7 @@ html, body {
 a { color: var(--mote-link, var(--mote-accent)); }
 *, *::before, *::after { box-sizing: border-box; }
 #__mote_root { display: flow-root; width: 100%%; }`,
-		scheme, t.Bg, t.Fg, t.Muted, t.Card, t.Border, t.Accent, t.Link, t.FontSans, t.FontMono)
+		scheme, t.Bg, t.PageBg, t.Fg, t.Muted, t.Card, t.Border, t.Accent, t.Link, t.FontSans, t.FontMono)
 }
 
 var (
@@ -291,20 +563,28 @@ func BuildSandboxedHTMLDocument(rawHTML string, gen uint64, tokens HTMLThemeToke
 	return doc
 }
 
-// ParseHeightTitle parses a height notification title of the form "__mote_h:<gen>:<px>".
+// ParseHeightTitle parses a height notification title of the form "__mote_h:<gen>:<px>"
+// (or the extended form "__mote_h:<gen>:<px>:<tl>,<tr>,<br>,<bl>").
 func ParseHeightTitle(title string) (gen uint64, height float32, ok bool) {
+	gen, height, _, ok = ParseLayoutTitle(title)
+	return gen, height, ok
+}
+
+// ParseLayoutTitle parses a layout notification title emitted by htmlBlockPreloadJS:
+// "__mote_h:<gen>:<px>" or "__mote_h:<gen>:<px>:<tl>,<tr>,<br>,<bl>".
+func ParseLayoutTitle(title string) (gen uint64, height float32, radii [4]float32, ok bool) {
 	if !strings.HasPrefix(title, htmlHeightTitlePrefix) {
-		return 0, 0, false
+		return 0, 0, [4]float32{}, false
 	}
 	rest := title[len(htmlHeightTitlePrefix):]
-	parts := strings.SplitN(rest, ":", 2)
-	if len(parts) != 2 {
-		return 0, 0, false
+	parts := strings.SplitN(rest, ":", 3)
+	if len(parts) < 2 || len(parts) > 3 {
+		return 0, 0, [4]float32{}, false
 	}
 	g, err1 := strconv.ParseUint(parts[0], 10, 64)
 	h, err2 := strconv.ParseFloat(parts[1], 64)
 	if err1 != nil || err2 != nil || math.IsNaN(h) || math.IsInf(h, 0) || h <= 0 {
-		return 0, 0, false
+		return 0, 0, [4]float32{}, false
 	}
 	if h < htmlMinHeightDIP {
 		h = htmlMinHeightDIP
@@ -312,7 +592,63 @@ func ParseHeightTitle(title string) (gen uint64, height float32, ok bool) {
 	if h > htmlMaxHeightDIP {
 		h = htmlMaxHeightDIP
 	}
-	return g, float32(math.Ceil(h)), true
+	if len(parts) == 3 && parts[2] != "" {
+		rParts := strings.Split(parts[2], ",")
+		if len(rParts) != 4 {
+			return 0, 0, [4]float32{}, false
+		}
+		for i, rp := range rParts {
+			rv, err := strconv.ParseFloat(strings.TrimSpace(rp), 64)
+			if err != nil || math.IsNaN(rv) || math.IsInf(rv, 0) || rv < 0 {
+				return 0, 0, [4]float32{}, false
+			}
+			if rv < 0.5 {
+				rv = 0
+			} else if rv > htmlMaxCornerRadiusDIP {
+				rv = htmlMaxCornerRadiusDIP
+			}
+			radii[i] = float32(rv)
+		}
+	}
+	return g, float32(math.Ceil(h)), radii, true
+}
+
+func hasAnyCornerRadius(r [4]float32) bool {
+	return r[0] > 0 || r[1] > 0 || r[2] > 0 || r[3] > 0
+}
+
+func cornerRadiiEqual(a, b [4]float32) bool {
+	for i := range a {
+		if math.Abs(float64(a[i]-b[i])) >= 0.25 {
+			return false
+		}
+	}
+	return true
+}
+
+// safeWebViewCornerRadii adapts CSS circular outer corner radii to mygo's WebView OpHole curve.
+// On macOS, OpHole uses Core Animation continuous supercircle corners; scaling gently prevents
+// shaving the shoulder of a 1px CSS border arc while removing >92% of the outer corner triangle.
+func safeWebViewCornerRadii(r [4]float32, continuous bool) [4]float32 {
+	var out [4]float32
+	scale := float32(1.0)
+	if continuous {
+		scale = darwinContinuousCornerScale
+	}
+	for i, v := range r {
+		if v < 0.5 {
+			continue
+		}
+		out[i] = v * scale
+	}
+	return out
+}
+
+func applyOptionalRadii(el ui.Element, r [4]float32) ui.Element {
+	if hasAnyCornerRadius(r) {
+		el.Radius(r[0], r[1], r[2], r[3])
+	}
+	return el
 }
 
 // IsSafeExternalURL reports whether raw is an external http(s) URL safe to open in the OS browser.
@@ -333,6 +669,9 @@ type HTMLPoolConfig struct {
 	MaxCachedHashes        int
 	MaxCachedHashBytes     int64
 	IdleReclaimDelay       time.Duration
+	MaxNewWebViewsPerFrame int
+	SnapshotDelay          time.Duration
+	SyncCreate             bool
 }
 
 // HTMLPoolStats reports live performance and memory telemetry for a window's HTMLBlockPool.
@@ -340,6 +679,7 @@ type HTMLPoolStats struct {
 	LiveWebViews       int   `json:"live_webviews"`
 	MaxLiveWebViews    int   `json:"max_live_webviews"`
 	TotalCreated       int64 `json:"total_created"`
+	TotalRecycled      int64 `json:"total_recycled"`
 	TotalDestroyed     int64 `json:"total_destroyed"`
 	TotalEvictions     int64 `json:"total_evictions"`
 	CachedSnapshots    int   `json:"cached_snapshots"`
@@ -358,6 +698,7 @@ type htmlSnapshotKey struct {
 	htmlHash    [32]byte
 	widthBucket int
 	dark        bool
+	surface     theme.SurfacePreset
 }
 
 type htmlSnapshotEntry struct {
@@ -365,6 +706,7 @@ type htmlSnapshotEntry struct {
 	byteSize  int64
 	lastUsed  uint64
 	heightDIP float32
+	radii     [4]float32
 }
 
 type htmlHashCacheEntry struct {
@@ -400,22 +742,29 @@ type HTMLBlockPool struct {
 	mu             sync.Mutex
 	closed         bool
 	session        *mygo.Session
-	frameGen       uint64
-	frameRendered  int
-	nextDocGen     uint64
-	hashSeq        uint64
-	hashCacheBytes int64
-	snapSeq        uint64
-	snapshotBytes  int64
-	promotedSlot   string
-	slots          map[string]*htmlLiveSlot
-	hashCache      map[string]htmlHashCacheEntry
-	heights        map[htmlHeightKey]float32
-	snapshots      map[htmlSnapshotKey]*htmlSnapshotEntry
-	idleTimer      *time.Timer
-	totalCreated   int64
-	totalDestroyed int64
-	totalEvictions int64
+	frameGen         uint64
+	frameRendered    int
+	frameNewWebViews int
+	nextDocGen       uint64
+	hashSeq          uint64
+	hashCacheBytes   int64
+	snapSeq          uint64
+	snapshotBytes    int64
+	snapshotBusy     bool
+	lastSnapshotAt   time.Time
+	promotedSlot     string
+	slots            map[string]*htmlLiveSlot
+	deferredSlots    map[string]uint64
+	hashCache        map[string]htmlHashCacheEntry
+	heights          map[htmlHeightKey]float32
+	radii            map[htmlHeightKey][4]float32
+	snapshots        map[htmlSnapshotKey]*htmlSnapshotEntry
+	idleTimer        *time.Timer
+	warmTimer        *time.Timer
+	totalCreated     int64
+	totalRecycled    int64
+	totalDestroyed   int64
+	totalEvictions   int64
 }
 
 // NewHTMLBlockPool constructs a lazy, zero-overhead HTMLBlockPool bound to win.
@@ -427,6 +776,8 @@ func NewHTMLBlockPool(win *mygo.Window, invalidate func(), cfgs ...HTMLPoolConfi
 		MaxCachedHashes:        DefaultMaxCachedHTMLHashes,
 		MaxCachedHashBytes:     DefaultMaxCachedHTMLHashBytes,
 		IdleReclaimDelay:       DefaultHTMLIdleReclaimDelay,
+		MaxNewWebViewsPerFrame: DefaultMaxNewHTMLWebViewsPerFrame,
+		SnapshotDelay:          DefaultHTMLSnapshotDelay,
 	}
 	if len(cfgs) > 0 {
 		c := cfgs[0]
@@ -448,15 +799,24 @@ func NewHTMLBlockPool(win *mygo.Window, invalidate func(), cfgs ...HTMLPoolConfi
 		if c.IdleReclaimDelay > 0 {
 			cfg.IdleReclaimDelay = c.IdleReclaimDelay
 		}
+		if c.MaxNewWebViewsPerFrame > 0 {
+			cfg.MaxNewWebViewsPerFrame = c.MaxNewWebViewsPerFrame
+		}
+		if c.SnapshotDelay > 0 {
+			cfg.SnapshotDelay = c.SnapshotDelay
+		}
+		cfg.SyncCreate = c.SyncCreate
 	}
 	return &HTMLBlockPool{
-		win:        win,
-		invalidate: invalidate,
-		cfg:        cfg,
-		slots:      make(map[string]*htmlLiveSlot),
-		hashCache:  make(map[string]htmlHashCacheEntry),
-		heights:    make(map[htmlHeightKey]float32),
-		snapshots:  make(map[htmlSnapshotKey]*htmlSnapshotEntry),
+		win:           win,
+		invalidate:    invalidate,
+		cfg:           cfg,
+		slots:         make(map[string]*htmlLiveSlot),
+		deferredSlots: make(map[string]uint64),
+		hashCache:     make(map[string]htmlHashCacheEntry),
+		heights:       make(map[htmlHeightKey]float32),
+		radii:         make(map[htmlHeightKey][4]float32),
+		snapshots:     make(map[htmlSnapshotKey]*htmlSnapshotEntry),
 	}
 }
 
@@ -468,6 +828,7 @@ func (p *HTMLBlockPool) BeginFrame() {
 	p.mu.Lock()
 	p.frameGen++
 	p.frameRendered = 0
+	p.frameNewWebViews = 0
 	p.mu.Unlock()
 }
 
@@ -488,6 +849,13 @@ func (p *HTMLBlockPool) EndFrame() {
 			p.idleTimer = nil
 		}
 		return
+	}
+	if len(p.deferredSlots) > 0 {
+		clear(p.deferredSlots)
+	}
+	if p.warmTimer != nil {
+		p.warmTimer.Stop()
+		p.warmTimer = nil
 	}
 	if len(p.slots) == 0 {
 		return
@@ -544,6 +912,11 @@ func (p *HTMLBlockPool) DestroyAllLive() {
 		p.idleTimer.Stop()
 		p.idleTimer = nil
 	}
+	if p.warmTimer != nil {
+		p.warmTimer.Stop()
+		p.warmTimer = nil
+	}
+	clear(p.deferredSlots)
 	toDestroy := make([]*htmlLiveSlot, 0, len(p.slots))
 	for k, sl := range p.slots {
 		if sl.captureTimer != nil {
@@ -576,6 +949,7 @@ func (p *HTMLBlockPool) Close() {
 	clear(p.snapshots)
 	p.snapshotBytes = 0
 	clear(p.heights)
+	clear(p.radii)
 	clear(p.hashCache)
 	p.hashCacheBytes = 0
 	p.mu.Unlock()
@@ -594,6 +968,7 @@ func (p *HTMLBlockPool) Stats() HTMLPoolStats {
 		LiveWebViews:    len(p.slots),
 		MaxLiveWebViews: p.cfg.MaxLiveWebViews,
 		TotalCreated:    p.totalCreated,
+		TotalRecycled:   p.totalRecycled,
 		TotalDestroyed:  p.totalDestroyed,
 		TotalEvictions:  p.totalEvictions,
 		CachedSnapshots: len(p.snapshots),
@@ -667,7 +1042,7 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 		return false
 	}
 	hKey := htmlHeightKey{htmlHash: hash, widthBucket: wBucket}
-	sKey := htmlSnapshotKey{htmlHash: hash, widthBucket: wBucket, dark: dark}
+	sKey := htmlSnapshotKey{htmlHash: hash, widthBucket: wBucket, dark: dark, surface: curSurface}
 
 	// Determine layout height (cached ResizeObserver measurement or pure-Go initial estimate).
 	h, hasH := p.heights[hKey]
@@ -693,13 +1068,25 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 		}
 	}
 
-	// 1. Existing live slot hit.
-	if sl, ok := p.slots[slotKey]; ok && sl.wv != nil && !sl.wv.IsDestroyed() {
+	detectedRadii := p.radii[hKey]
+	const isDarwin = runtime.GOOS == "darwin"
+
+	// 1. Existing live slot hit (direct slotKey, or adopt an idle same-note same-HTML slot whose
+	// transient block ID rotated on SetDocument decode — instant 0ms hit with zero LoadHTML).
+	sl, hit := p.slots[slotKey]
+	if !hit || sl == nil || sl.wv == nil || sl.wv.IsDestroyed() {
+		if adopted := p.adoptWarmSameHashSlotLocked(slotKey, hash, curFrame, isLiveMyGoWebView); adopted != nil {
+			sl = adopted
+			hit = true
+		}
+	}
+	if hit && sl != nil && sl.wv != nil && !sl.wv.IsDestroyed() {
 		sl.lastFrame = curFrame
 		sl.lastUsedAt = time.Now()
 		sl.lastRawHTML = rawHTML
 		needReload := sl.htmlHash != hash
-		needTheme := !needReload && (sl.dark != dark || sl.surface != curSurface)
+		themeChanged := sl.dark != dark || sl.surface != curSurface
+		needTheme := !needReload && themeChanged
 		sl.widthBucket = wBucket
 		var nextGen uint64
 		if needReload {
@@ -718,22 +1105,30 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 		wv := sl.wv
 		ready := sl.ready
 		var fallbackBmp *ui.Bitmap
+		fallbackRadii := detectedRadii
 		if !ready {
 			if snap, hasSnap := p.snapshots[sKey]; hasSnap && snap != nil && snap.bitmap != nil {
 				p.snapSeq++
 				snap.lastUsed = p.snapSeq
 				fallbackBmp = snap.bitmap
+				if !hasAnyCornerRadius(fallbackRadii) && hasAnyCornerRadius(snap.radii) {
+					fallbackRadii = snap.radii
+				}
 			}
 		}
 		p.mu.Unlock()
 
 		if needReload {
-			doc := BuildSandboxedHTMLDocument(rawHTML, nextGen, CurrentHTMLThemeTokens(dark))
+			tok := CurrentHTMLThemeTokens(dark)
+			if themeChanged {
+				_ = wv.SetBackgroundColor(tok.PageBg)
+			}
+			doc := BuildSandboxedHTMLDocument(rawHTML, nextGen, tok)
 			wv.Page().LoadHTML(doc, "")
 		} else if needTheme {
 			p.applyThemeAsync(sl, wv, dark)
 		}
-		renderLiveHTMLSlot(c, slotKey, wv, h, ready, fallbackBmp)
+		renderLiveHTMLSlot(c, slotKey, wv, h, ready, fallbackBmp, safeWebViewCornerRadii(fallbackRadii, isDarwin))
 		return true
 	}
 
@@ -765,16 +1160,23 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 				if snap.heightDIP >= htmlMinHeightDIP {
 					snapH = snap.heightDIP
 				}
+				snapRadii := detectedRadii
+				if !hasAnyCornerRadius(snapRadii) && hasAnyCornerRadius(snap.radii) {
+					snapRadii = snap.radii
+				}
+				displayRadii := safeWebViewCornerRadii(snapRadii, isDarwin)
 				p.mu.Unlock()
-				ui.Box(c).Key("html-snap-" + slotKey).
+				box := ui.Box(c).Key("html-snap-" + slotKey).
 					FillWidth().
 					Height(snapH).
 					OnClick(func() {
 						p.PromoteSlot(slotKey)
-					}).
-					Children(func() {
-						ui.Image(c, bmp).FillWidth().Height(snapH)
 					})
+				applyOptionalRadii(box, displayRadii)
+				box.Children(func() {
+					img := ui.Image(c, bmp).FillWidth().Height(snapH)
+					applyOptionalRadii(img, displayRadii)
+				})
 				return true
 			}
 			p.mu.Unlock()
@@ -789,8 +1191,79 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 			evictSlot.captureTimer = nil
 		}
 		p.totalEvictions++
+
+		// Recycle warm WebView in place whenever it was not already mounted in this frame
+		// (100% of note switches and scroll evictions) — avoids synchronous Destroy + NewWebView stalls.
+		if evictSlot.lastFrame != curFrame && evictSlot.wv != nil && !evictSlot.wv.IsDestroyed() {
+			if isPromoted {
+				p.promotedSlot = ""
+			}
+			delete(p.deferredSlots, slotKey)
+			themeChanged := evictSlot.dark != dark || evictSlot.surface != curSurface
+			p.nextDocGen++
+			gen := p.nextDocGen
+			evictSlot.slotKey = slotKey
+			evictSlot.lastRawHTML = rawHTML
+			evictSlot.htmlHash = hash
+			evictSlot.widthBucket = wBucket
+			evictSlot.dark = dark
+			evictSlot.surface = curSurface
+			evictSlot.gen = gen
+			evictSlot.lastFrame = curFrame
+			evictSlot.lastUsedAt = time.Now()
+			evictSlot.ready = false
+			evictSlot.pendingLoads = 1
+			p.slots[slotKey] = evictSlot
+			p.totalRecycled++
+			wv := evictSlot.wv
+			var fallbackBmp *ui.Bitmap
+			fallbackRadii := detectedRadii
+			if snap, hasSnap := p.snapshots[sKey]; hasSnap && snap != nil && snap.bitmap != nil {
+				p.snapSeq++
+				snap.lastUsed = p.snapSeq
+				fallbackBmp = snap.bitmap
+				if !hasAnyCornerRadius(fallbackRadii) && hasAnyCornerRadius(snap.radii) {
+					fallbackRadii = snap.radii
+				}
+			}
+			p.mu.Unlock()
+
+			tok := CurrentHTMLThemeTokens(dark)
+			if themeChanged {
+				_ = wv.SetBackgroundColor(tok.PageBg)
+			}
+			doc := BuildSandboxedHTMLDocument(rawHTML, gen, tok)
+			wv.Page().LoadHTML(doc, "")
+			renderLiveHTMLSlot(c, slotKey, wv, h, false, fallbackBmp, safeWebViewCornerRadii(fallbackRadii, isDarwin))
+			return true
+		}
 		p.totalDestroyed++
 	}
+
+	// Defer cold brand-new WebView creation until after the first fast paint frame and cap
+	// allocations per frame so opening documents with multiple htmlBlocks never freezes the UI thread.
+	if evictSlot == nil && p.shouldDeferNewWebViewLocked(slotKey, curFrame) {
+		var fallbackBmp *ui.Bitmap
+		fallbackH := h
+		fallbackRadii := detectedRadii
+		if snap, hasSnap := p.snapshots[sKey]; hasSnap && snap != nil && snap.bitmap != nil {
+			p.snapSeq++
+			snap.lastUsed = p.snapSeq
+			fallbackBmp = snap.bitmap
+			if snap.heightDIP >= htmlMinHeightDIP {
+				fallbackH = snap.heightDIP
+			}
+			if !hasAnyCornerRadius(fallbackRadii) && hasAnyCornerRadius(snap.radii) {
+				fallbackRadii = snap.radii
+			}
+		}
+		p.armWarmTimerLocked()
+		p.mu.Unlock()
+		renderDeferredHTMLSlot(c, slotKey, fallbackH, fallbackBmp, safeWebViewCornerRadii(fallbackRadii, isDarwin))
+		return true
+	}
+	delete(p.deferredSlots, slotKey)
+	p.frameNewWebViews++
 	if isPromoted {
 		p.promotedSlot = ""
 	}
@@ -807,8 +1280,11 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 	}
 
 	// 3. Create new sandboxed WebView on demand.
+	// Fill the native pane with the active page-matched backdrop (instead of Transparent: true)
+	// so transparent HTML regions never punch through Mote's Metal glass island down to raw OS vibrancy.
+	tok := CurrentHTMLThemeTokens(dark)
 	wv, err := p.win.NewWebView(mygo.WebViewOptions{
-		Transparent:       true,
+		BackgroundColor:   tok.PageBg,
 		ScrollToContainer: true,
 		Page: mygo.PageOptions{
 			Untrusted:     true,
@@ -820,11 +1296,11 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 		return false
 	}
 
-	sl := &htmlLiveSlot{
-		slotKey:     slotKey,
-		wv:          wv,
-		lastRawHTML: rawHTML,
-		htmlHash:    hash,
+	sl = &htmlLiveSlot{
+		slotKey:      slotKey,
+		wv:           wv,
+		lastRawHTML:  rawHTML,
+		htmlHash:     hash,
 		widthBucket:  wBucket,
 		dark:         dark,
 		surface:      curSurface,
@@ -844,37 +1320,163 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 	p.slots[slotKey] = sl
 	p.totalCreated++
 	var fallbackBmp *ui.Bitmap
+	fallbackRadii := p.radii[hKey]
 	if snap, hasSnap := p.snapshots[sKey]; hasSnap && snap != nil && snap.bitmap != nil {
 		p.snapSeq++
 		snap.lastUsed = p.snapSeq
 		fallbackBmp = snap.bitmap
+		if !hasAnyCornerRadius(fallbackRadii) && hasAnyCornerRadius(snap.radii) {
+			fallbackRadii = snap.radii
+		}
 	}
 	p.mu.Unlock()
 
-	doc := BuildSandboxedHTMLDocument(rawHTML, gen, CurrentHTMLThemeTokens(dark))
+	doc := BuildSandboxedHTMLDocument(rawHTML, gen, tok)
 	wv.Page().LoadHTML(doc, "")
-	renderLiveHTMLSlot(c, slotKey, wv, h, false, fallbackBmp)
+	renderLiveHTMLSlot(c, slotKey, wv, h, false, fallbackBmp, safeWebViewCornerRadii(fallbackRadii, isDarwin))
 	return true
 }
 
-func renderLiveHTMLSlot(c *ui.Context, slotKey string, wv *mygo.WebView, h float32, ready bool, fallbackBmp *ui.Bitmap) {
-	// Keep the outer wrapper mounted permanently so ui.WebView is never reparented when ready flips.
-	// Paint the pre-ready loading placeholder on an absolute PassThrough backdrop so removing the
-	// 1pt rim when ready flips causes 0pt reflow on the embedded WebView.
+func slotKeyNotePrefix(slotKey string) string {
+	// slotKey format: "<instanceID>:<noteID>:<blockID>" (or "...:lightbox").
+	if strings.HasSuffix(slotKey, ":lightbox") {
+		return ""
+	}
+	idx := strings.LastIndexByte(slotKey, ':')
+	if idx <= 0 {
+		return ""
+	}
+	return slotKey[:idx]
+}
+
+func isLiveMyGoWebView(wv *mygo.WebView) bool {
+	return wv != nil && !wv.IsDestroyed()
+}
+
+// adoptWarmSameHashSlotLocked re-keys an idle warm slot holding the exact same HTML document
+// within the same note when BlockEditor.SetDocument rotated transient block IDs on reopen.
+// Caller must hold p.mu.
+func (p *HTMLBlockPool) adoptWarmSameHashSlotLocked(slotKey string, hash [32]byte, curFrame uint64, isAlive func(*mygo.WebView) bool) *htmlLiveSlot {
+	prefix := slotKeyNotePrefix(slotKey)
+	if prefix == "" {
+		return nil
+	}
+	if isAlive == nil {
+		isAlive = isLiveMyGoWebView
+	}
+	for oldKey, cand := range p.slots {
+		if oldKey == slotKey || cand == nil || cand.lastFrame == curFrame || cand.htmlHash != hash {
+			continue
+		}
+		if slotKeyNotePrefix(oldKey) != prefix || !isAlive(cand.wv) {
+			continue
+		}
+		delete(p.slots, oldKey)
+		cand.slotKey = slotKey
+		p.slots[slotKey] = cand
+		delete(p.deferredSlots, slotKey)
+		p.totalRecycled++
+		return cand
+	}
+	return nil
+}
+
+func (p *HTMLBlockPool) shouldDeferNewWebViewLocked(slotKey string, curFrame uint64) bool {
+	if p.cfg.SyncCreate {
+		return false
+	}
+	maxNew := p.cfg.MaxNewWebViewsPerFrame
+	if maxNew <= 0 {
+		maxNew = DefaultMaxNewHTMLWebViewsPerFrame
+	}
+	if p.frameNewWebViews >= maxNew {
+		if p.deferredSlots == nil {
+			p.deferredSlots = make(map[string]uint64)
+		}
+		if _, exists := p.deferredSlots[slotKey]; !exists {
+			if len(p.deferredSlots) > 256 {
+				clear(p.deferredSlots)
+			}
+			p.deferredSlots[slotKey] = curFrame
+		}
+		return true
+	}
+	if p.deferredSlots == nil {
+		p.deferredSlots = make(map[string]uint64)
+	}
+	seenFrame, seen := p.deferredSlots[slotKey]
+	if !seen || seenFrame == curFrame {
+		if len(p.deferredSlots) > 256 {
+			clear(p.deferredSlots)
+		}
+		p.deferredSlots[slotKey] = curFrame
+		return true
+	}
+	return false
+}
+
+func (p *HTMLBlockPool) armWarmTimerLocked() {
+	if p.closed || p.invalidate == nil || p.warmTimer != nil {
+		return
+	}
+	inv := p.invalidate
+	p.warmTimer = time.AfterFunc(htmlWebViewWarmDelay, func() {
+		p.mu.Lock()
+		p.warmTimer = nil
+		active := !p.closed && len(p.deferredSlots) > 0
+		p.mu.Unlock()
+		if active {
+			inv()
+		}
+	})
+}
+
+func renderDeferredHTMLSlot(c *ui.Context, slotKey string, h float32, fallbackBmp *ui.Bitmap, radii [4]float32) {
 	wrap := ui.Box(c).Key("html-wv-wrap-" + slotKey).FillWidth().Height(h)
 	wrap.Children(func() {
+		if fallbackBmp != nil {
+			img := ui.Image(c, fallbackBmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough()
+			applyOptionalRadii(img, radii)
+			return
+		}
+		ph := ui.Box(c).
+			Absolute().Top(0).Left(0).Right(0).Bottom(0).
+			Background(design.ColorSurfaceSubtle()).
+			Border(1, design.ColorSurfaceRim()).
+			PassThrough()
+		if hasAnyCornerRadius(radii) {
+			ph.Radius(radii[0], radii[1], radii[2], radii[3])
+		} else {
+			ph.Radius(design.SurfaceRadiusBlock())
+		}
+	})
+}
+
+func renderLiveHTMLSlot(c *ui.Context, slotKey string, wv *mygo.WebView, h float32, ready bool, fallbackBmp *ui.Bitmap, radii [4]float32) {
+	// Keep the outer wrapper mounted permanently so ui.WebView is never reparented when ready flips.
+	// Paint the pre-ready snapshot/placeholder on an absolute PassThrough overlay AFTER ui.WebView
+	// so Metal paints it cleanly above OpHole while loading, and removing it on ready causes 0pt reflow.
+	wrap := ui.Box(c).Key("html-wv-wrap-" + slotKey).FillWidth().Height(h)
+	wrap.Children(func() {
+		wvEl := ui.WebView(c, wv).Key("html-wv-" + slotKey).FillWidth().Height(h)
+		applyOptionalRadii(wvEl, radii)
 		if !ready {
-			ui.Box(c).
-				Absolute().Top(0).Left(0).Right(0).Bottom(0).
-				Background(design.ColorSurfaceSubtle()).
-				Border(1, design.ColorSurfaceRim()).
-				Radius(design.SurfaceRadiusBlock()).
-				PassThrough()
 			if fallbackBmp != nil {
-				ui.Image(c, fallbackBmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough()
+				img := ui.Image(c, fallbackBmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough()
+				applyOptionalRadii(img, radii)
+			} else {
+				ph := ui.Box(c).
+					Absolute().Top(0).Left(0).Right(0).Bottom(0).
+					Background(design.ColorSurfaceSubtle()).
+					Border(1, design.ColorSurfaceRim()).
+					PassThrough()
+				if hasAnyCornerRadius(radii) {
+					ph.Radius(radii[0], radii[1], radii[2], radii[3])
+				} else {
+					ph.Radius(design.SurfaceRadiusBlock())
+				}
 			}
 		}
-		ui.WebView(c, wv).Key("html-wv-" + slotKey).FillWidth().Height(h)
 	})
 }
 
@@ -915,7 +1517,7 @@ func (p *HTMLBlockPool) attachSecurityAndSizingHandlers(sl *htmlLiveSlot) {
 	})
 	pg.OnPageTitleUpdated(func(e *mygo.TitleEvent) {
 		e.PreventDefault()
-		gen, newH, ok := ParseHeightTitle(e.Title)
+		gen, newH, newRadii, ok := ParseLayoutTitle(e.Title)
 		if !ok {
 			return
 		}
@@ -930,13 +1532,28 @@ func (p *HTMLBlockPool) attachSecurityAndSizingHandlers(sl *htmlLiveSlot) {
 		if changed {
 			p.heights[hKey] = newH
 		}
+		if p.radii == nil {
+			p.radii = make(map[htmlHeightKey][4]float32)
+		}
+		oldRadii, hadRadii := p.radii[hKey]
+		radiiChanged := !cornerRadiiEqual(newRadii, oldRadii)
+		if radiiChanged || (!hadRadii && hasAnyCornerRadius(newRadii)) {
+			if len(p.radii) > 256 {
+				clear(p.radii)
+			}
+			if hasAnyCornerRadius(newRadii) {
+				p.radii[hKey] = newRadii
+			} else {
+				delete(p.radii, hKey)
+			}
+		}
 		becameReady := !sl.ready
 		sl.ready = true
 		sl.pendingLoads = 0
 		p.scheduleSnapshotLocked(sl)
 		inv := p.invalidate
 		p.mu.Unlock()
-		if (changed || becameReady) && inv != nil {
+		if (changed || radiiChanged || becameReady) && inv != nil {
 			inv()
 		}
 	})
@@ -964,7 +1581,9 @@ func (p *HTMLBlockPool) attachSecurityAndSizingHandlers(sl *htmlLiveSlot) {
 }
 
 func (p *HTMLBlockPool) applyThemeAsync(sl *htmlLiveSlot, wv *mygo.WebView, dark bool) {
-	css := BuildHTMLThemeCSS(CurrentHTMLThemeTokens(dark))
+	expectedSurface := theme.Surface()
+	tok := CurrentHTMLThemeTokens(dark)
+	css := BuildHTMLThemeCSS(tok)
 	cssJSON, err := json.Marshal(css)
 	if err != nil {
 		return
@@ -973,13 +1592,21 @@ func (p *HTMLBlockPool) applyThemeAsync(sl *htmlLiveSlot, wv *mygo.WebView, dark
 		`(function(css, dark){ var el = document.getElementById('__mote_theme'); if (el) el.textContent = css; if (document.documentElement) document.documentElement.dataset.theme = dark ? 'dark' : 'light'; if (window.__moteUpdateTheme) window.__moteUpdateTheme(css, dark); })(%s, %t)`,
 		string(cssJSON), dark,
 	)
+	pageBg := tok.PageBg
 	go func() {
 		if wv == nil || wv.IsDestroyed() {
 			return
 		}
+		p.mu.Lock()
+		stale := p.closed || sl.wv != wv || sl.dark != dark || sl.surface != expectedSurface
+		p.mu.Unlock()
+		if stale {
+			return
+		}
+		_ = wv.SetBackgroundColor(pageBg)
 		_, _ = wv.Page().Eval(js)
 		p.mu.Lock()
-		if !p.closed && sl.wv == wv && !wv.IsDestroyed() {
+		if !p.closed && sl.wv == wv && sl.dark == dark && sl.surface == expectedSurface && !wv.IsDestroyed() {
 			p.scheduleSnapshotLocked(sl)
 		}
 		p.mu.Unlock()
@@ -1165,7 +1792,7 @@ func (p *HTMLBlockPool) scheduleSnapshotLocked(sl *htmlLiveSlot) {
 	if sl == nil || sl.wv == nil || p.closed {
 		return
 	}
-	sKey := htmlSnapshotKey{htmlHash: sl.htmlHash, widthBucket: sl.widthBucket, dark: sl.dark}
+	sKey := htmlSnapshotKey{htmlHash: sl.htmlHash, widthBucket: sl.widthBucket, dark: sl.dark, surface: sl.surface}
 	hKey := htmlHeightKey{htmlHash: sl.htmlHash, widthBucket: sl.widthBucket}
 	if p.hasFreshSnapshotLocked(sKey, hKey) {
 		if snap := p.snapshots[sKey]; snap != nil {
@@ -1183,7 +1810,11 @@ func (p *HTMLBlockPool) scheduleSnapshotLocked(sl *htmlLiveSlot) {
 	}
 	gen := sl.gen
 	wv := sl.wv
-	sl.captureTimer = time.AfterFunc(250*time.Millisecond, func() {
+	delay := p.cfg.SnapshotDelay
+	if delay <= 0 {
+		delay = DefaultHTMLSnapshotDelay
+	}
+	sl.captureTimer = time.AfterFunc(delay, func() {
 		p.captureSnapshotAsync(sl, wv, gen, sKey, hKey)
 	})
 }
@@ -1193,7 +1824,7 @@ func (p *HTMLBlockPool) captureSnapshotAsync(sl *htmlLiveSlot, wv *mygo.WebView,
 		return
 	}
 	p.mu.Lock()
-	if p.closed || sl.gen != gen || sl.dark != sKey.dark || sl.widthBucket != sKey.widthBucket || sl.capturePending {
+	if p.closed || sl.gen != gen || sl.dark != sKey.dark || sl.surface != sKey.surface || sl.widthBucket != sKey.widthBucket || sl.capturePending {
 		p.mu.Unlock()
 		return
 	}
@@ -1205,13 +1836,35 @@ func (p *HTMLBlockPool) captureSnapshotAsync(sl *htmlLiveSlot, wv *mygo.WebView,
 		p.mu.Unlock()
 		return
 	}
+	// Serialize and stagger Retina PNG snapshots globally across the pool so macOS
+	// WKWebView.takeSnapshot never fires multiple main-thread PNG encodes back-to-back.
+	if p.snapshotBusy || (!p.lastSnapshotAt.IsZero() && time.Since(p.lastSnapshotAt) < htmlSnapshotStagger) {
+		wait := htmlSnapshotStagger
+		if !p.snapshotBusy && !p.lastSnapshotAt.IsZero() {
+			if rem := htmlSnapshotStagger - time.Since(p.lastSnapshotAt); rem > 0 {
+				wait = rem
+			}
+		}
+		if sl.captureTimer != nil {
+			sl.captureTimer.Stop()
+		}
+		sl.captureTimer = time.AfterFunc(wait, func() {
+			p.captureSnapshotAsync(sl, wv, gen, sKey, hKey)
+		})
+		p.mu.Unlock()
+		return
+	}
 	capturedH := p.heights[hKey]
+	capturedRadii := p.radii[hKey]
 	sl.capturePending = true
+	p.snapshotBusy = true
 	p.mu.Unlock()
 
 	defer func() {
 		p.mu.Lock()
 		sl.capturePending = false
+		p.snapshotBusy = false
+		p.lastSnapshotAt = time.Now()
 		p.mu.Unlock()
 	}()
 
@@ -1226,7 +1879,7 @@ func (p *HTMLBlockPool) captureSnapshotAsync(sl *htmlLiveSlot, wv *mygo.WebView,
 	byteSize := bitmapByteSize(bmp)
 
 	p.mu.Lock()
-	if p.closed || sl.gen != gen || sl.dark != sKey.dark || sl.widthBucket != sKey.widthBucket {
+	if p.closed || sl.gen != gen || sl.dark != sKey.dark || sl.surface != sKey.surface || sl.widthBucket != sKey.widthBucket {
 		p.mu.Unlock()
 		return
 	}
@@ -1235,6 +1888,14 @@ func (p *HTMLBlockPool) captureSnapshotAsync(sl *htmlLiveSlot, wv *mygo.WebView,
 		p.mu.Unlock()
 		return
 	}
-	p.storeSnapshotLocked(sKey, bmp, byteSize, capturedH)
+	if p.storeSnapshotLocked(sKey, bmp, byteSize, capturedH) {
+		if snap := p.snapshots[sKey]; snap != nil {
+			if curRadii, ok := p.radii[hKey]; ok {
+				snap.radii = curRadii
+			} else {
+				snap.radii = capturedRadii
+			}
+		}
+	}
 	p.mu.Unlock()
 }

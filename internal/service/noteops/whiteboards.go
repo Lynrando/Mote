@@ -101,8 +101,16 @@ func (s *Service) GetWhiteboard(ctx context.Context, idOrPrefix string) (*model.
 	if err != nil {
 		return nil, err
 	}
-	if ws, wsErr := s.loadWorkspaceMetadata(ctx); wsErr == nil {
-		ws.hydrateWhiteboardVisibility(wb)
+	wb.Hidden = wb.HiddenAt != nil
+	if wb.Hidden {
+		wb.EffectiveHidden = true
+	} else if wb.FolderID != nil && strings.TrimSpace(*wb.FolderID) != "" {
+		if folders, fErr := s.store.ListFolders(ctx); fErr == nil {
+			ws := buildWorkspaceSnapshot(nil, folders, nil, nil, nil, nil, nil)
+			ws.hydrateWhiteboardVisibility(wb)
+		}
+	} else {
+		wb.EffectiveHidden = false
 	}
 	return wb, nil
 }

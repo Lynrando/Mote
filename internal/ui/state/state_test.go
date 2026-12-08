@@ -1918,3 +1918,84 @@ func TestShowHiddenInSidebarBidirectionalSync(t *testing.T) {
 			stA.Snapshot().DesktopSettings.ShowHiddenInSidebar, settingsA.Get().ShowHiddenInSidebar)
 	}
 }
+
+func TestRecentNoteOnlyUpdateDefersDBPushAndSuppressesSelfRefresh(t *testing.T) {
+	ctx := context.Background()
+	dir, ops, blobSvc, broker, settings := setupTestStack(t)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	st := state.New(state.Deps{
+		DataDir:     dir,
+		NoteOps:     ops,
+		BlobService: blobSvc,
+		Broker:      broker,
+		Settings:    settings,
+		Logger:      logger,
+	})
+	defer st.Close()
+	if err := st.Refresh(ctx); err != nil {
+		t.Fatalf("initial Refresh: %v", err)
+	}
+	st.Start(ctx)
+
+	var refreshCount atomic.Int64
+	unsubRef := st.AddRefreshListener(func(state.WorkspaceSnapshot) { refreshCount.Add(1) })
+	defer unsubRef()
+	var invCount atomic.Int64
+	unsubInv := st.AddInvalidateListener(func() { invCount.Add(1) })
+	defer unsubInv()
+
+	// NavigateQuiet must not invalidate early.
+	st.NavigateQuiet(state.NavTarget{Kind: state.NavNote, ID: "note-read-1"})
+	if got := invCount.Load(); got != 0 {
+		t.Fatalf("NavigateQuiet emitted %d invalidations, want 0", got)
+	}
+
+	// Wait past the 250ms local disk debounce: ui_prefs.json saves promptly while workspace_prefs
+	// DB sync for read-only RecentNoteIDs stays deferred.
+	time.Sleep(380 * time.Millisecond)
+	diskPrefs := state.LoadUIPrefs(dir)
+	if len(diskPrefs.RecentNoteIDs) == 0 || diskPrefs.RecentNoteIDs[0] != "note-read-1" {
+		t.Fatalf("expected ui_prefs.json saved promptly with note-read-1, got %v", diskPrefs.RecentNoteIDs)
+	}
+	dbPrefs, err := ops.ListWorkspacePrefs(ctx)
+	if err != nil {
+		t.Fatalf("ListWorkspacePrefs: %v", err)
+	}
+	if _, pushedEarly := dbPrefs[model.PrefKeyRecentNoteIDs]; pushedEarly {
+		t.Fatalf("expected RecentNoteIDs-only DB push deferred beyond 380ms, got %+v", dbPrefs[model.PrefKeyRecentNoteIDs])
+	}
+
+	// FlushPrefs persists deferred RecentNoteIDs immediately and must NOT trigger a self RefreshAsync.
+	beforeRef := refreshCount.Load()
+	if err := st.FlushPrefs(); err != nil {
+		t.Fatalf("FlushPrefs: %v", err)
+	}
+	dbPrefs, err = ops.ListWorkspacePrefs(ctx)
+	if err != nil {
+		t.Fatalf("ListWorkspacePrefs after FlushPrefs: %v", err)
+	}
+	if got := dbPrefs[model.PrefKeyRecentNoteIDs].ValueJSON; got != `["note-read-1"]` {
+		t.Fatalf("workspace_prefs[recent_note_ids] = %q, want [\"note-read-1\"]", got)
+	}
+	time.Sleep(120 * time.Millisecond)
+	if afterRef := refreshCount.Load(); afterRef != beforeRef {
+		t.Fatalf("expected self workspace/prefs publish not to trigger redundant RefreshAsync, before=%d after=%d", beforeRef, afterRef)
+	}
+
+	// External remote workspace/prefs publish MUST still trigger RefreshAsync.
+	if _, err := ops.ApplyWorkspacePrefChanges(ctx, []model.WorkspacePref{{
+		Key:       model.PrefKeyHomeViewMode,
+		ValueJSON: `"list"`,
+	}}, nil); err != nil {
+		t.Fatalf("external ApplyWorkspacePrefChanges: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if refreshCount.Load() > beforeRef {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("expected external workspace/prefs publish to trigger RefreshAsync, count stayed %d", refreshCount.Load())
+}
