@@ -25,7 +25,7 @@ import (
 const (
 	// DefaultMaxLiveHTMLWebViews bounds simultaneous native OS WebViews per window
 	// so long documents with many HTML blocks never spawn unbounded browser processes.
-	DefaultMaxLiveHTMLWebViews = 4
+	DefaultMaxLiveHTMLWebViews = 6
 	// DefaultMaxCachedHTMLSnapshots caps decoded Retina bitmap snapshots retained in memory.
 	DefaultMaxCachedHTMLSnapshots = 24
 	// DefaultMaxCachedHTMLSnapshotBytes caps total decoded RGBA pixel bytes retained across
@@ -44,13 +44,14 @@ const (
 	// before reclaiming idle WebKit helper process memory back to zero.
 	DefaultHTMLIdleReclaimDelay = 45 * time.Second
 	// DefaultMaxNewHTMLWebViewsPerFrame caps brand-new native WebView allocations per frame so
-	// documents with multiple htmlBlocks mount smoothly without freezing the main UI thread.
-	DefaultMaxNewHTMLWebViewsPerFrame = 1
-	// DefaultHTMLSnapshotDelay waits until initial note-open reading/scrolling settles before
-	// invoking WKWebView.takeSnapshot (whose PNG encode runs on macOS's main AppKit thread).
-	DefaultHTMLSnapshotDelay = 1500 * time.Millisecond
-	htmlSnapshotStagger      = 400 * time.Millisecond
-	htmlWebViewWarmDelay     = 16 * time.Millisecond
+	// documents with multiple htmlBlocks mount quickly after Frame 1 without stalling the UI thread.
+	DefaultMaxNewHTMLWebViewsPerFrame = 2
+	// DefaultHTMLSnapshotDelay waits briefly after layout settles before invoking
+	// WKWebView.takeSnapshot (whose PNG encode runs on macOS's main AppKit thread), keeping
+	// initial note open snappy while populating Retina snapshots before the user scrolls away.
+	DefaultHTMLSnapshotDelay = 600 * time.Millisecond
+	htmlSnapshotStagger      = 250 * time.Millisecond
+	htmlWebViewWarmDelay     = 4 * time.Millisecond
 
 	htmlMinHeightDIP       = 24
 	htmlMaxHeightDIP       = 2400
@@ -313,6 +314,12 @@ const htmlBlockPreloadJS = `(function(){
   function reportHeight() {
     rafId = 0;
     var root = document.getElementById('__mote_root') || document.body;
+    if (!root) return;
+    // Skip hidden 0x0 unplaced WebViews (e.g. clipped outside a scroll viewport) so narrow
+    // 0px line-wrapping never pollutes cached layout heights or corner radii.
+    if (typeof window.innerWidth === 'number' && window.innerWidth < 16) return;
+    var rootRect = root.getBoundingClientRect ? root.getBoundingClientRect() : null;
+    if (rootRect && rootRect.width < 16) return;
     var h = measureHeight();
     if (h <= 0) return;
     var radii = measureOuterRadii(root);
@@ -346,6 +353,8 @@ const htmlBlockPreloadJS = `(function(){
         ro.observe(root);
       } catch (_) {}
     }
+    window.addEventListener('resize', scheduleReport);
+    reportHeight();
     scheduleReport();
     setTimeout(reportHeight, 60);
     setTimeout(reportHeight, 250);
@@ -726,10 +735,13 @@ type htmlLiveSlot struct {
 	gen            uint64
 	lastFrame      uint64
 	lastUsedAt     time.Time
-	captureTimer   *time.Timer
-	capturePending bool
-	ready          bool
-	pendingLoads   int
+	captureTimer    *time.Timer
+	captureSeq      uint64
+	capturePending  bool
+	ready           bool
+	measured        bool
+	hasPriorContent bool
+	pendingLoads    int
 }
 
 // HTMLBlockPool manages on-demand, sandboxed, LRU-bounded mygo.WebView instances for a single window.
@@ -1097,13 +1109,18 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 			sl.dark = dark
 			sl.surface = curSurface
 			sl.ready = false
+			sl.measured = false
+			sl.hasPriorContent = true
 			sl.pendingLoads++
 		} else if needTheme {
 			sl.dark = dark
 			sl.surface = curSurface
+		} else if sl.ready && sl.measured && sl.captureTimer == nil && !sl.capturePending {
+			p.scheduleSnapshotLocked(sl)
 		}
 		wv := sl.wv
 		ready := sl.ready
+		maskUntilReady := sl.hasPriorContent
 		var fallbackBmp *ui.Bitmap
 		fallbackRadii := detectedRadii
 		if !ready {
@@ -1128,7 +1145,7 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 		} else if needTheme {
 			p.applyThemeAsync(sl, wv, dark)
 		}
-		renderLiveHTMLSlot(c, slotKey, wv, h, ready, fallbackBmp, safeWebViewCornerRadii(fallbackRadii, isDarwin))
+		renderLiveHTMLSlot(c, slotKey, wv, h, ready, maskUntilReady, fallbackBmp, safeWebViewCornerRadii(fallbackRadii, isDarwin))
 		return true
 	}
 
@@ -1212,7 +1229,9 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 			evictSlot.lastFrame = curFrame
 			evictSlot.lastUsedAt = time.Now()
 			evictSlot.ready = false
-			evictSlot.pendingLoads = 1
+			evictSlot.measured = false
+			evictSlot.hasPriorContent = true
+			evictSlot.pendingLoads++
 			p.slots[slotKey] = evictSlot
 			p.totalRecycled++
 			wv := evictSlot.wv
@@ -1234,7 +1253,7 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 			}
 			doc := BuildSandboxedHTMLDocument(rawHTML, gen, tok)
 			wv.Page().LoadHTML(doc, "")
-			renderLiveHTMLSlot(c, slotKey, wv, h, false, fallbackBmp, safeWebViewCornerRadii(fallbackRadii, isDarwin))
+			renderLiveHTMLSlot(c, slotKey, wv, h, false, true, fallbackBmp, safeWebViewCornerRadii(fallbackRadii, isDarwin))
 			return true
 		}
 		p.totalDestroyed++
@@ -1333,7 +1352,7 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 
 	doc := BuildSandboxedHTMLDocument(rawHTML, gen, tok)
 	wv.Page().LoadHTML(doc, "")
-	renderLiveHTMLSlot(c, slotKey, wv, h, false, fallbackBmp, safeWebViewCornerRadii(fallbackRadii, isDarwin))
+	renderLiveHTMLSlot(c, slotKey, wv, h, false, false, fallbackBmp, safeWebViewCornerRadii(fallbackRadii, isDarwin))
 	return true
 }
 
@@ -1442,7 +1461,6 @@ func renderDeferredHTMLSlot(c *ui.Context, slotKey string, h float32, fallbackBm
 		ph := ui.Box(c).
 			Absolute().Top(0).Left(0).Right(0).Bottom(0).
 			Background(design.ColorSurfaceSubtle()).
-			Border(1, design.ColorSurfaceRim()).
 			PassThrough()
 		if hasAnyCornerRadius(radii) {
 			ph.Radius(radii[0], radii[1], radii[2], radii[3])
@@ -1452,10 +1470,12 @@ func renderDeferredHTMLSlot(c *ui.Context, slotKey string, h float32, fallbackBm
 	})
 }
 
-func renderLiveHTMLSlot(c *ui.Context, slotKey string, wv *mygo.WebView, h float32, ready bool, fallbackBmp *ui.Bitmap, radii [4]float32) {
+func renderLiveHTMLSlot(c *ui.Context, slotKey string, wv *mygo.WebView, h float32, ready, maskUntilReady bool, fallbackBmp *ui.Bitmap, radii [4]float32) {
 	// Keep the outer wrapper mounted permanently so ui.WebView is never reparented when ready flips.
-	// Paint the pre-ready snapshot/placeholder on an absolute PassThrough overlay AFTER ui.WebView
-	// so Metal paints it cleanly above OpHole while loading, and removing it on ready causes 0pt reflow.
+	// When a cached Retina snapshot exists, paint it above OpHole until ready so reloads show instant
+	// pixels. For recycled/reloaded slots without a snapshot, cover OpHole with the exact page-matched
+	// backdrop so previous HTML pixels never flash through. Brand-new WebViews already have native
+	// BackgroundColor set to PageBg, so let their first painted tiles appear immediately with no mask.
 	wrap := ui.Box(c).Key("html-wv-wrap-" + slotKey).FillWidth().Height(h)
 	wrap.Children(func() {
 		wvEl := ui.WebView(c, wv).Key("html-wv-" + slotKey).FillWidth().Height(h)
@@ -1464,11 +1484,14 @@ func renderLiveHTMLSlot(c *ui.Context, slotKey string, wv *mygo.WebView, h float
 			if fallbackBmp != nil {
 				img := ui.Image(c, fallbackBmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough()
 				applyOptionalRadii(img, radii)
-			} else {
+			} else if maskUntilReady {
+				pageBg := compositeColorOver(
+					design.ColorSurfaceIslandCanvas(),
+					design.ColorSurfaceWindowBackdrop(),
+				)
 				ph := ui.Box(c).
 					Absolute().Top(0).Left(0).Right(0).Bottom(0).
-					Background(design.ColorSurfaceSubtle()).
-					Border(1, design.ColorSurfaceRim()).
+					Background(pageBg).
 					PassThrough()
 				if hasAnyCornerRadius(radii) {
 					ph.Radius(radii[0], radii[1], radii[2], radii[3])
@@ -1549,6 +1572,8 @@ func (p *HTMLBlockPool) attachSecurityAndSizingHandlers(sl *htmlLiveSlot) {
 		}
 		becameReady := !sl.ready
 		sl.ready = true
+		sl.measured = true
+		sl.hasPriorContent = false
 		sl.pendingLoads = 0
 		p.scheduleSnapshotLocked(sl)
 		inv := p.invalidate
@@ -1557,7 +1582,7 @@ func (p *HTMLBlockPool) attachSecurityAndSizingHandlers(sl *htmlLiveSlot) {
 			inv()
 		}
 	})
-	pg.OnDidFinishLoad(func() {
+	completeLoad := func() {
 		p.mu.Lock()
 		becameReady := false
 		if !p.closed && sl.wv != nil && !sl.wv.IsDestroyed() {
@@ -1567,9 +1592,12 @@ func (p *HTMLBlockPool) attachSecurityAndSizingHandlers(sl *htmlLiveSlot) {
 			if sl.pendingLoads <= 0 {
 				if !sl.ready {
 					sl.ready = true
+					sl.hasPriorContent = false
 					becameReady = true
 				}
-				p.scheduleSnapshotLocked(sl)
+				if sl.measured {
+					p.scheduleSnapshotLocked(sl)
+				}
 			}
 		}
 		inv := p.invalidate
@@ -1577,7 +1605,9 @@ func (p *HTMLBlockPool) attachSecurityAndSizingHandlers(sl *htmlLiveSlot) {
 		if becameReady && inv != nil {
 			inv()
 		}
-	})
+	}
+	pg.OnDidFinishLoad(completeLoad)
+	pg.OnDidFailLoad(func(*mygo.LoadError) { completeLoad() })
 }
 
 func (p *HTMLBlockPool) applyThemeAsync(sl *htmlLiveSlot, wv *mygo.WebView, dark bool) {
@@ -1810,21 +1840,31 @@ func (p *HTMLBlockPool) scheduleSnapshotLocked(sl *htmlLiveSlot) {
 	}
 	gen := sl.gen
 	wv := sl.wv
+	sl.captureSeq++
+	seq := sl.captureSeq
 	delay := p.cfg.SnapshotDelay
 	if delay <= 0 {
 		delay = DefaultHTMLSnapshotDelay
 	}
 	sl.captureTimer = time.AfterFunc(delay, func() {
-		p.captureSnapshotAsync(sl, wv, gen, sKey, hKey)
+		p.captureSnapshotAsync(sl, wv, gen, seq, sKey, hKey)
 	})
 }
 
-func (p *HTMLBlockPool) captureSnapshotAsync(sl *htmlLiveSlot, wv *mygo.WebView, gen uint64, sKey htmlSnapshotKey, hKey htmlHeightKey) {
+func (p *HTMLBlockPool) captureSnapshotAsync(sl *htmlLiveSlot, wv *mygo.WebView, gen, seq uint64, sKey htmlSnapshotKey, hKey htmlHeightKey) {
 	if wv == nil || wv.IsDestroyed() {
+		p.mu.Lock()
+		if sl.captureSeq == seq {
+			sl.captureTimer = nil
+		}
+		p.mu.Unlock()
 		return
 	}
 	p.mu.Lock()
-	if p.closed || sl.gen != gen || sl.dark != sKey.dark || sl.surface != sKey.surface || sl.widthBucket != sKey.widthBucket || sl.capturePending {
+	if sl.captureSeq == seq {
+		sl.captureTimer = nil
+	}
+	if p.closed || !sl.measured || sl.lastFrame != p.frameGen || sl.gen != gen || sl.dark != sKey.dark || sl.surface != sKey.surface || sl.widthBucket != sKey.widthBucket || sl.capturePending {
 		p.mu.Unlock()
 		return
 	}
@@ -1848,8 +1888,10 @@ func (p *HTMLBlockPool) captureSnapshotAsync(sl *htmlLiveSlot, wv *mygo.WebView,
 		if sl.captureTimer != nil {
 			sl.captureTimer.Stop()
 		}
+		sl.captureSeq++
+		retrySeq := sl.captureSeq
 		sl.captureTimer = time.AfterFunc(wait, func() {
-			p.captureSnapshotAsync(sl, wv, gen, sKey, hKey)
+			p.captureSnapshotAsync(sl, wv, gen, retrySeq, sKey, hKey)
 		})
 		p.mu.Unlock()
 		return

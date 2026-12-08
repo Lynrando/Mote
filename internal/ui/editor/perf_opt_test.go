@@ -928,3 +928,349 @@ func TestEditorNoteHeightLRUCacheAcrossRotatedBlockIDs(t *testing.T) {
 		t.Fatalf("expected single-pass revisit frame (buildCalls=1), got %d", buildCalls)
 	}
 }
+
+func TestEditorOffscreenHeavyEmbedNoHeightGrowthOrScrollOscillation(t *testing.T) {
+	// Regression test for the v0.0.16 +12pt/frame breathing-padding feedback loop:
+	// renderBlockItem wraps visual blocks in Padding(6,0,6,0) and previously recorded outer
+	// row.Bounds().H into topBlockHeights even while rendering offscreen placeholders, feeding
+	// that outer height back into the inner placeholder height on every single frame.
+	var blocks []*BlockNode
+	blocks = append(blocks, NewHTMLBlock(`<div style="height:200px">Top diagram</div>`))
+	longCode := strings.Repeat("func work(i int) { println(i) }\n", 14)
+	for i := 0; i < 6; i++ {
+		blocks = append(blocks, &BlockNode{
+			Type:    "codeBlock",
+			Attrs:   map[string]any{"language": "go"},
+			Inlines: []InlineNode{{Type: "text", Text: longCode}},
+		})
+	}
+	blocks = append(blocks, NewHTMLBlock(`<div style="height:260px">Mid diagram</div>`))
+	for i := 0; i < 6; i++ {
+		blocks = append(blocks, &BlockNode{
+			Type:    "codeBlock",
+			Attrs:   map[string]any{"language": "go"},
+			Inlines: []InlineNode{{Type: "text", Text: longCode}},
+		})
+	}
+	blocks = append(blocks, &BlockNode{
+		Type:  "moteCollection",
+		Attrs: map[string]any{"databaseId": "db-1", "title": "Tasks"},
+	})
+	blocks = append(blocks, &BlockNode{
+		Type:  "moteWhiteboard",
+		Attrs: map[string]any{"whiteboardId": "wb-1", "height": float64(260)},
+	})
+
+	raw := EncodeDocument(&DocumentAST{Blocks: blocks})
+	var topID, midID, colID, wbID string
+	var renderedTop, renderedMid, renderedCol, renderedWB bool
+	ed := New(contracts.BlockEditorDeps{
+		RenderHTMLBlock: func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool {
+			switch {
+			case strings.HasSuffix(slotKey, ":"+topID):
+				renderedTop = true
+				ui.Box(c).FillWidth().Height(200)
+			case strings.HasSuffix(slotKey, ":"+midID):
+				renderedMid = true
+				ui.Box(c).FillWidth().Height(260)
+			}
+			return true
+		},
+		RenderEmbeddedCollection: func(c *ui.Context, blockID, dbID string, readOnly, compact bool) {
+			renderedCol = true
+			ui.Box(c).FillWidth().Height(300)
+		},
+		RenderEmbeddedWhiteboard: func(c *ui.Context, wbID string, height float32) {
+			renderedWB = true
+			ui.Box(c).FillWidth().Height(height)
+		},
+	})
+	ed.SetDocument("note-scroll-stable", raw)
+	topID = ed.doc.Blocks[0].ID
+	midID = ed.doc.Blocks[7].ID
+	colID = ed.doc.Blocks[14].ID
+	wbID = ed.doc.Blocks[15].ID
+	markerID := ed.doc.Blocks[3].ID
+
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		renderedTop, renderedMid, renderedCol, renderedWB = false, false, false, false
+		ed.Render(c, contracts.BlockEditorProps{
+			NoteID:     "note-scroll-stable",
+			PaperWidth: contracts.WidthStandard,
+			Header: func(c *ui.Context) {
+				ui.Box(c).FillWidth().Height(180)
+			},
+		})
+	}, 1280, 720, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+
+	tt.Frame()
+	tt.Frame()
+	if !renderedTop {
+		t.Fatal("expected top htmlBlock rendered live above the fold")
+	}
+	if renderedMid || renderedCol || renderedWB {
+		t.Fatalf("expected far below-fold embeds gated initially (mid=%v col=%v wb=%v)", renderedMid, renderedCol, renderedWB)
+	}
+	if ed.frameHeaderH < 179 {
+		t.Fatalf("expected frameHeaderH to reflect 180pt header, got %.1f", ed.frameHeaderH)
+	}
+	initTopInner := ed.embedInnerHeights[topID]
+	initTopOuter := ed.topBlockHeights[topID]
+	if initTopInner < 200 || initTopInner > 204 || initTopOuter != initTopInner+12 {
+		t.Fatalf("unexpected top htmlBlock heights: inner=%.1f outer=%.1f", initTopInner, initTopOuter)
+	}
+	if _, hasOffscreenMid := ed.topBlockHeights[midID]; hasOffscreenMid {
+		t.Fatalf("offscreen mid htmlBlock must not record placeholder height into topBlockHeights (got %.1f)", ed.topBlockHeights[midID])
+	}
+	if _, hasOffscreenCol := ed.topBlockHeights[colID]; hasOffscreenCol {
+		t.Fatalf("offscreen collection must not record placeholder height into topBlockHeights (got %.1f)", ed.topBlockHeights[colID])
+	}
+	if _, hasOffscreenWB := ed.topBlockHeights[wbID]; hasOffscreenWB {
+		t.Fatalf("offscreen whiteboard must not record placeholder height into topBlockHeights (got %.1f)", ed.topBlockHeights[wbID])
+	}
+
+	// 1) Idle redraws at scrollY=0 must keep MaxY completely constant (0.0pt growth).
+	initMaxY := ed.scroll.MaxY
+	for i := 0; i < 20; i++ {
+		tt.Frame()
+		if ed.scroll.MaxY != initMaxY {
+			t.Fatalf("idle frame %d mutated scroll.MaxY: %.1f -> %.1f", i, initMaxY, ed.scroll.MaxY)
+		}
+	}
+
+	// 2) Slow inertia scroll across topHTML's unmount gate (header 180 + top 214 + hysteresis 560 = ~954).
+	tt.Scroll(640, 360, 0, 900)
+	tt.Frame()
+	flipsTop := 0
+	lastTopLive := renderedTop
+	prevScreenY := ed.selectableRects[markerID].Y - ed.scroll.Y
+	prevContentY := ed.selectableRects[markerID].Y
+	for step := 1; step <= 40; step++ {
+		tt.Scroll(640, 360, 0, 4)
+		tt.Frame()
+		if renderedTop != lastTopLive {
+			flipsTop++
+			lastTopLive = renderedTop
+		}
+		contentY := ed.selectableRects[markerID].Y
+		if absFloat32(contentY-prevContentY) > 0.5 {
+			t.Fatalf("step %d: content shifted below topHTML (%.1f -> %.1f, topLive=%v topH=%.1f)",
+				step, prevContentY, contentY, renderedTop, ed.topBlockHeights[topID])
+		}
+		screenY := contentY - ed.scroll.Y
+		if screenY >= prevScreenY {
+			t.Fatalf("step %d: scroll stuck or jumped backward (screenY %.1f -> %.1f, scrollY=%.1f)",
+				step, prevScreenY, screenY, ed.scroll.Y)
+		}
+		prevScreenY = screenY
+		prevContentY = contentY
+	}
+	if flipsTop != 1 {
+		t.Fatalf("expected exactly 1 clean live->offscreen transition for topHTML, got %d flips", flipsTop)
+	}
+	if renderedTop {
+		t.Fatal("expected topHTML unmounted once well past top hysteresis margin")
+	}
+
+	// 3) Pause just past the unmount gate (dy=0, hover/caret redraws) — zero flips, zero growth.
+	pausedMaxY := ed.scroll.MaxY
+	for i := 0; i < 20; i++ {
+		tt.Frame()
+		if renderedTop {
+			t.Fatalf("idle frame %d unexpectedly remounted offscreen topHTML", i)
+		}
+		if ed.scroll.MaxY != pausedMaxY {
+			t.Fatalf("idle frame %d past gate mutated scroll.MaxY: %.1f -> %.1f", i, pausedMaxY, ed.scroll.MaxY)
+		}
+		if ed.topBlockHeights[topID] != initTopOuter {
+			t.Fatalf("idle frame %d inflated topBlockHeights[topID]: %.1f -> %.1f", i, initTopOuter, ed.topBlockHeights[topID])
+		}
+	}
+
+	// 4) Switch away and back (rotating transient block IDs) -> restored inner height matches exact live height.
+	ed.SetDocument("note-other", []byte(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"other"}]}]}`))
+	ed.SetDocument("note-scroll-stable", raw)
+	reopenTopID := ed.doc.Blocks[0].ID
+	if reopenTopID == topID {
+		t.Fatalf("expected rotated transient block ID on reopen, still %q", topID)
+	}
+	if got := ed.embedInnerHeights[reopenTopID]; got != initTopInner {
+		t.Fatalf("restored embedInnerHeights[top] = %.1f, want %.1f", got, initTopInner)
+	}
+	if got := ed.topBlockHeights[reopenTopID]; got != initTopOuter {
+		t.Fatalf("restored topBlockHeights[top] = %.1f, want %.1f", got, initTopOuter)
+	}
+}
+
+func TestEditorNestedHeavyEmbedPreservesHeightAndHysteresis(t *testing.T) {
+	// Nested htmlBlock (depth > 0 inside toggleBlock) whose real live height (420pt) is much
+	// taller than its static EstimatedHeight (~80pt) must keep exact height when gated offscreen,
+	// and micro-jitter across the boundary must never flap live <-> offscreen.
+	nestedHTML := NewHTMLBlock(`<div>hi</div>`)
+	toggle := &BlockNode{
+		Type:  "toggleBlock",
+		Attrs: map[string]any{"open": true},
+		Children: []*BlockNode{
+			{Type: "toggleBlockSummary", Inlines: []InlineNode{{Type: "text", Text: "Diagram section"}}},
+			{Type: "toggleBlockContent", Children: []*BlockNode{nestedHTML}},
+		},
+	}
+	blocks := []*BlockNode{toggle}
+	longCode := strings.Repeat("func pad() { return }\n", 18)
+	for i := 0; i < 8; i++ {
+		blocks = append(blocks, &BlockNode{
+			Type:    "codeBlock",
+			Attrs:   map[string]any{"language": "go"},
+			Inlines: []InlineNode{{Type: "text", Text: longCode}},
+		})
+	}
+	raw := EncodeDocument(&DocumentAST{Blocks: blocks})
+
+	renderedNested := false
+	ed := New(contracts.BlockEditorDeps{
+		RenderHTMLBlock: func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool {
+			renderedNested = true
+			ui.Box(c).FillWidth().Height(420)
+			return true
+		},
+	})
+	ed.SetDocument("note-nested", raw)
+	nestedID := ed.doc.Blocks[0].Children[1].Children[0].ID
+	markerID := ed.doc.Blocks[3].ID
+
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		renderedNested = false
+		ed.Render(c, contracts.BlockEditorProps{
+			NoteID:     "note-nested",
+			PaperWidth: contracts.WidthStandard,
+		})
+	}, 1280, 720, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+
+	tt.Frame()
+	tt.Frame()
+	if !renderedNested {
+		t.Fatal("expected nested htmlBlock rendered live at top of doc")
+	}
+	baselineMarkerY := ed.selectableRects[markerID].Y
+	baselineMaxY := ed.scroll.MaxY
+	if got := ed.embedInnerHeights[nestedID]; got < 420 || got > 424 {
+		t.Fatalf("expected nested embedInnerHeights recorded (~422pt), got %.1f", got)
+	}
+
+	// Scroll far past unmount margin (560pt) so nested htmlBlock gates offscreen.
+	tt.Scroll(640, 360, 0, 1400)
+	tt.Frame()
+	tt.Frame()
+	if renderedNested {
+		t.Fatal("expected nested htmlBlock gated offscreen at scrollY=1400")
+	}
+	if diff := absFloat32(ed.selectableRects[markerID].Y - baselineMarkerY); diff > 0.5 {
+		t.Fatalf("nested offscreen placeholder shifted content below by %.1fpt (%.1f -> %.1f)",
+			diff, baselineMarkerY, ed.selectableRects[markerID].Y)
+	}
+	if diff := absFloat32(ed.scroll.MaxY - baselineMaxY); diff > 0.5 {
+		t.Fatalf("nested offscreen placeholder changed scroll.MaxY by %.1fpt (%.1f -> %.1f)",
+			diff, baselineMaxY, ed.scroll.MaxY)
+	}
+
+	// Jitter ±80pt around unmount zone (must stay unmounted thanks to hysteresis deadband!).
+	for i := 0; i < 10; i++ {
+		delta := float32(-80)
+		if i%2 == 1 {
+			delta = 80
+		}
+		tt.Scroll(640, 360, 0, delta)
+		tt.Frame()
+		if renderedNested {
+			t.Fatalf("jitter iteration %d flapped nested htmlBlock back to live inside hysteresis deadband", i)
+		}
+	}
+
+	// Scroll back up to mount it, then jitter ±80pt downward (must STAY live!).
+	tt.Scroll(640, 360, 0, -1000)
+	tt.Frame()
+	if !renderedNested {
+		t.Fatal("expected nested htmlBlock remounted near top viewport")
+	}
+	for i := 0; i < 10; i++ {
+		delta := float32(80)
+		if i%2 == 1 {
+			delta = -80
+		}
+		tt.Scroll(640, 360, 0, delta)
+		tt.Frame()
+		if !renderedNested {
+			t.Fatalf("jitter iteration %d prematurely unmounted nested htmlBlock inside hysteresis deadband", i)
+		}
+	}
+}
+
+func TestEditorLargeVirtualizedNoteHeavyEmbedScrollRoundTrip(t *testing.T) {
+	// > 48 top-level blocks activates top-level virtualization (useVirt=true) alongside heavy embed gating.
+	blocks := make([]*BlockNode, 0, 64)
+	for i := 0; i < 60; i++ {
+		switch i {
+		case 2, 18, 36, 52:
+			blocks = append(blocks, NewHTMLBlock(fmt.Sprintf(`<div>diagram %d</div>`, i)))
+		case 28:
+			blocks = append(blocks, &BlockNode{
+				Type:  "moteCollection",
+				Attrs: map[string]any{"databaseId": "db-big", "title": "Roadmap"},
+			})
+		default:
+			blocks = append(blocks, NewParagraphBlock(fmt.Sprintf("Paragraph %d with steady layout height across virtualization boundaries.", i)))
+		}
+	}
+	raw := EncodeDocument(&DocumentAST{Blocks: blocks})
+	ed := New(contracts.BlockEditorDeps{
+		RenderHTMLBlock: func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool {
+			ui.Box(c).FillWidth().Height(240)
+			return true
+		},
+		RenderEmbeddedCollection: func(c *ui.Context, blockID, dbID string, readOnly, compact bool) {
+			ui.Box(c).FillWidth().Height(280)
+		},
+	})
+	ed.SetDocument("note-large-virt", raw)
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		ed.Render(c, contracts.BlockEditorProps{
+			NoteID:     "note-large-virt",
+			PaperWidth: contracts.WidthStandard,
+			Header: func(c *ui.Context) {
+				ui.Box(c).FillWidth().Height(140)
+			},
+		})
+	}, 1280, 720, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+
+	tt.Frame()
+	tt.Frame()
+	if !ed.topLevelVirtActiveThisFrame {
+		t.Fatal("expected topLevelVirtActiveThisFrame=true for 60-block note")
+	}
+
+	// Scroll down to bottom, then back up to top.
+	for i := 0; i < 160; i++ {
+		tt.Scroll(640, 360, 0, 32)
+		tt.Frame()
+	}
+	bottomMaxY := ed.scroll.MaxY
+	for i := 0; i < 15; i++ {
+		tt.Frame()
+		if absFloat32(ed.scroll.MaxY-bottomMaxY) > 0.5 {
+			t.Fatalf("bottom idle frame %d drifted scroll.MaxY: %.1f -> %.1f", i, bottomMaxY, ed.scroll.MaxY)
+		}
+	}
+	for i := 0; i < 160; i++ {
+		tt.Scroll(640, 360, 0, -32)
+		tt.Frame()
+	}
+	// After visiting all blocks once, a second full scroll pass must have zero height growth.
+	settledMaxY := ed.scroll.MaxY
+	for i := 0; i < 160; i++ {
+		tt.Scroll(640, 360, 0, 24)
+		tt.Frame()
+		if diff := absFloat32(ed.scroll.MaxY - settledMaxY); diff > 2.0 {
+			t.Fatalf("second pass step %d drifted scroll.MaxY by %.1fpt (%.1f -> %.1f)", i, diff, settledMaxY, ed.scroll.MaxY)
+		}
+	}
+}

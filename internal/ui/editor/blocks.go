@@ -263,9 +263,15 @@ func (e *BlockEditor) estimateTopLevelBlockHeight(blk *BlockNode) float32 {
 		}
 		return 320
 	case "moteCollection":
+		if h, ok := e.embedInnerHeights[blk.ID]; ok && h > 0 {
+			return h + 12
+		}
 		return 320
 	case "htmlBlock":
-		return 240
+		if h, ok := e.embedInnerHeights[blk.ID]; ok && h > 0 {
+			return h + 12
+		}
+		return float32(max(80, cachedSummarizeHTMLBlock(blk.AttrString("html")).EstimatedHeight)) + 14
 	case "table":
 		return float32(max(84, len(blk.Children)*36+12))
 	case "blockMath":
@@ -371,8 +377,9 @@ func (e *BlockEditor) renderBlockListIn(c *ui.Context, parent *BlockNode, list *
 		e.topLevelVirtActiveThisFrame = true
 
 		pinned := e.topLevelPinnedIDs(blocks)
-		viewTop := e.scroll.Y - 600
-		viewBot := e.scroll.Y + max(e.frameViewportH, 600) + 800
+		scrollInPaper := max(float32(0), e.scroll.Y-e.frameHeaderH)
+		viewTop := scrollInPaper - 600
+		viewBot := scrollInPaper + max(e.frameViewportH, 600) + 800
 		curY := float32(0)
 		skippedStart := -1
 		skippedH := float32(0)
@@ -397,6 +404,7 @@ func (e *BlockEditor) renderBlockListIn(c *ui.Context, parent *BlockNode, list *
 			estH := e.estimateTopLevelBlockHeight(blk)
 			inView := (curY+estH >= viewTop && curY <= viewBot) || idx == 0 || idx == lastIdx || pinned[blk.ID]
 			if !inView {
+				e.clearHeavyEmbedMountedSubtree(blk)
 				if skippedStart < 0 {
 					skippedStart = idx
 				}
@@ -701,6 +709,8 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 	}
 
 	isHovered := row.Hovered()
+	rowBounds := row.Bounds()
+	isHeavyEmbed := isHeavyEmbedBlockType(blk.Type)
 	isSelected := e.selectedBlockID == blk.ID && e.mathEditBlockID != blk.ID
 	isMultiSelected := !isListContainer && e.selectedBlockIDs[blk.ID]
 	blockMenuOpen := e.blockMenuID == blk.ID
@@ -716,8 +726,20 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 
 			highlightRad := blockHighlightRadius(blk)
 			body := ui.Column(c).Key("blk-body").Grow(1).Shrink(1).MinWidth(0)
+			bodyBounds := body.Bounds()
 			if depth == 0 && parent == nil && !isListContainer {
-				e.recordSelectableRect(blk.ID, body.Bounds())
+				e.recordSelectableRect(blk.ID, bodyBounds)
+			}
+			if isHeavyEmbed && e.heavyEmbedMounted[blk.ID] {
+				// Bounds() reports the previous frame's layout, which was live. Recording before
+				// renderBlockContent ensures an immediate offscreen transition uses the exact latest
+				// live inner height without ever feeding row's vertical breathing padding back in.
+				if bodyBounds.H > 0 {
+					e.recordEmbedInnerHeight(blk.ID, bodyBounds.H)
+				}
+				if depth == 0 && parent == nil && rowBounds.H > 0 {
+					e.recordTopBlockHeight(blk.ID, rowBounds.H)
+				}
 			}
 			// table paints its combined overlay directly on hsc (wrapping the grid, excluding "+" strips);
 			// moteImage paints its combined overlay directly on its rendered image frame / state card.
@@ -784,9 +806,26 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 			}
 			body.Children(func() {
 				savedParent := e.renderingParent
+				savedBodyBounds := e.curBlockBodyBounds
+				savedGated := e.curBlockGatedOffscreen
 				e.renderingParent = parent
+				e.curBlockBodyBounds = bodyBounds
+				e.curBlockGatedOffscreen = false
 				e.renderBlockContent(c, blk, props, depth)
+				gatedOffscreen := e.curBlockGatedOffscreen
 				e.renderingParent = savedParent
+				e.curBlockBodyBounds = savedBodyBounds
+				e.curBlockGatedOffscreen = savedGated
+				if isHeavyEmbed {
+					if gatedOffscreen {
+						delete(e.heavyEmbedMounted, blk.ID)
+					} else {
+						if e.heavyEmbedMounted == nil {
+							e.heavyEmbedMounted = make(map[string]bool, 8)
+						}
+						e.heavyEmbedMounted[blk.ID] = true
+					}
+				}
 			})
 			childClaimedHover := e.innerHoveredThisFrame
 
@@ -800,9 +839,9 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 			e.innerHoveredThisFrame = savedInner || childClaimedHover || thisClaimed
 		})
 	})
-	if depth == 0 && parent == nil {
-		if rb := row.Bounds(); rb.H > 0 {
-			e.recordTopBlockHeight(blk.ID, rb.H)
+	if depth == 0 && parent == nil && !isHeavyEmbed {
+		if rowBounds.H > 0 {
+			e.recordTopBlockHeight(blk.ID, rowBounds.H)
 		}
 	}
 }
@@ -1764,7 +1803,7 @@ func (e *BlockEditor) renderBlockContent(c *ui.Context, blk *BlockNode, props co
 		e.renderBlockMath(c, blk, props)
 		e.frameEstY += e.estimateTopLevelBlockHeight(blk) + 2
 	case "htmlBlock":
-		e.renderHTMLBlock(c, blk, props)
+		e.renderHTMLBlock(c, blk, props, depth)
 		e.frameEstY += e.estimateTopLevelBlockHeight(blk) + 2
 	case "table":
 		beforeY := e.frameEstY
@@ -1777,10 +1816,10 @@ func (e *BlockEditor) renderBlockContent(c *ui.Context, blk *BlockNode, props co
 		e.renderAttachmentBlock(c, blk, props)
 		e.frameEstY += e.estimateTopLevelBlockHeight(blk) + 2
 	case "moteWhiteboard":
-		e.renderWhiteboardBlock(c, blk, props)
+		e.renderWhiteboardBlock(c, blk, props, depth)
 		e.frameEstY += e.estimateTopLevelBlockHeight(blk) + 2
 	case "moteCollection":
-		e.renderCollectionBlock(c, blk, props)
+		e.renderCollectionBlock(c, blk, props, depth)
 		e.frameEstY += e.estimateTopLevelBlockHeight(blk) + 2
 	case "columnList":
 		beforeY := e.frameEstY
@@ -2141,8 +2180,11 @@ func (e *BlockEditor) renderRichTextBlockOpts(
 			blockH = max(minH, h+extraH)
 			ed.Height(blockH)
 			availW := e.estimateRichBlockWidth(ro)
+			st.estH = h
 			st.estW = availW
 			st.estFontSize = fontSize
+			st.estVer = st.doc.Version()
+			st.estExact = true
 			delete(e.restoredRichHeights, blk.ID)
 		} else {
 			availW := e.estimateRichBlockWidth(ro)
@@ -2384,6 +2426,9 @@ func estimateRichBlockFastHeight(
 	minH float32,
 ) float32 {
 	if txt.Len() == 0 {
+		if lineH := baseFont.Size * baseFont.LineHeight; lineH > 0 {
+			return lineH
+		}
 		return minH
 	}
 	lineH := baseFont.Size * baseFont.LineHeight
@@ -2419,8 +2464,8 @@ func estimateRichBlockFastHeight(
 		}
 		totalH += float32(lines) * lineH
 	}
-	if totalH < minH {
-		return minH
+	if totalH < lineH {
+		return lineH
 	}
 	return totalH
 }
@@ -6885,6 +6930,7 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 				estH = e.estimateListItemHeight(item)
 				inView := (curY+estH >= viewTop && curY <= viewBot) || idx == 0 || idx == lastIdx || pinned[item.ID]
 				if !inView {
+					e.clearHeavyEmbedMountedSubtree(item)
 					if skippedStart < 0 {
 						skippedStart = idx
 					}
@@ -9512,10 +9558,46 @@ func (e *BlockEditor) renderAttachmentBlock(c *ui.Context, blk *BlockNode, props
 
 // --- Seamless Transparent Embedded Whiteboard Block + Lightbox Preview ---
 
+func isHeavyEmbedBlockType(t string) bool {
+	return t == "htmlBlock" || t == "moteWhiteboard" || t == "moteCollection"
+}
+
+func visualBreathingPadV(blkType string, depth int, compact bool) float32 {
+	if compact || !isVisualBreathingBlock(blkType) {
+		return 0
+	}
+	if depth == 0 {
+		return 12
+	}
+	return 8
+}
+
+// embedOffscreenInnerHeight returns the inner body height (excluding renderBlockItem's vertical
+// breathing padding) to reserve while a heavy embed is gated offscreen, guaranteeing 0.0pt drift
+// and preventing padding feedback loops across both top-level and nested (depth > 0) blocks.
+func (e *BlockEditor) embedOffscreenInnerHeight(blk *BlockNode, depth int, props contracts.BlockEditorProps, fallbackH float32) float32 {
+	if blk != nil {
+		if h, ok := e.embedInnerHeights[blk.ID]; ok && h > 0 {
+			return h
+		}
+		if depth == 0 {
+			if th, ok := e.topBlockHeights[blk.ID]; ok && th > 0 {
+				padV := visualBreathingPadV(blk.Type, depth, props.Compact)
+				if inner := th - padV; inner > 0 {
+					return inner
+				}
+			}
+		}
+	}
+	return fallbackH
+}
+
 // isHeavyEmbedNearViewport reports whether an expensive embed (htmlBlock WebView, embedded
 // whiteboard, embedded collection) falls near the active scroll viewport. Even on <= 48-block
-// notes where top-level prose stays unvirtualized, far off-screen embeds render a height-matched
-// placeholder until scrolled closer so opening a document never spawns unseen WebViews or DB loads.
+// notes where top-level prose stays unvirtualized, far off-screen embeds render an exact
+// inner-height placeholder until scrolled closer so opening a document never spawns unseen
+// WebViews or DB loads. Uses previous-frame layout bounds (when available) plus wide mount/unmount
+// hysteresis so boundary jitter never flaps live <-> offscreen.
 func (e *BlockEditor) isHeavyEmbedNearViewport(blk *BlockNode, props contracts.BlockEditorProps, estH float32) bool {
 	if blk == nil || props.Compact || e.frameViewportH <= 0 || e.renderingTableID != "" || e.renderingColList != nil {
 		return true
@@ -9525,18 +9607,46 @@ func (e *BlockEditor) isHeavyEmbedNearViewport(blk *BlockNode, props contracts.B
 		e.blockMenuID == blk.ID {
 		return true
 	}
-	viewTop := e.scroll.Y - 400
-	viewBot := e.scroll.Y + max(e.frameViewportH, 600) + 500
-	return e.frameEstY+estH >= viewTop && e.frameEstY <= viewBot
+	wasMounted := e.heavyEmbedMounted[blk.ID]
+	var topMargin, botMargin float32
+	if wasMounted {
+		// Generous unmount hysteresis deadband prevents flapping on micro-scrolls or height settles.
+		topMargin = 560
+		botMargin = 640
+	} else if blk.Type == "htmlBlock" {
+		// Keep htmlBlock mount margin tight enough that hidden off-screen WKWebViews don't
+		// consume live pool slots far below the fold while still warming just before visibility.
+		topMargin = 120
+		botMargin = 160
+	} else {
+		topMargin = 240
+		botMargin = 320
+	}
+	viewH := max(e.frameViewportH, 600)
+	viewTop := e.scroll.Y - topMargin
+	viewBot := e.scroll.Y + viewH + botMargin
+	blockTop := e.frameEstY
+	blockH := estH
+	if e.curBlockBodyBounds.H > 0 && (e.outerContentOrigin.W > 0 || e.outerContentOrigin.H > 0) {
+		// Convert previous-frame window coordinates to scroll-content Y so fast jumps/wheel ticks
+		// take effect on the very same frame without header or estimate drift.
+		blockTop = e.curBlockBodyBounds.Y - e.outerContentOrigin.Y
+		blockH = e.curBlockBodyBounds.H
+	}
+	return blockTop+blockH >= viewTop && blockTop <= viewBot
 }
 
-func (e *BlockEditor) renderWhiteboardBlock(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps) {
+func (e *BlockEditor) renderWhiteboardBlock(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps, depth int) {
 	wbID := strings.TrimSpace(blk.AttrString("whiteboardId"))
 	title := blk.AttrString("title")
 	height := float32(clampInt(blk.AttrInt("height", 280), 200, 420))
-	if wbID != "" && e.previewWhiteboardID != wbID && !e.isHeavyEmbedNearViewport(blk, props, height) {
-		ui.Box(c).Key("wb-blk-offscreen-" + blk.ID).FillWidth().Height(height).Radius(design.SurfaceRadiusCard())
-		return
+	if wbID != "" && e.previewWhiteboardID != wbID {
+		phH := e.embedOffscreenInnerHeight(blk, depth, props, height)
+		if !e.isHeavyEmbedNearViewport(blk, props, phH) {
+			e.curBlockGatedOffscreen = true
+			ui.Box(c).Key("wb-blk-offscreen-" + blk.ID).FillWidth().Height(phH).Radius(design.SurfaceRadiusCard())
+			return
+		}
 	}
 	cardRad := design.SurfaceRadiusCard()
 
@@ -9764,15 +9874,16 @@ func (e *BlockEditor) renderWhiteboardLightboxOverlay(c *ui.Context) {
 
 // --- Embedded Collection View Block ---
 
-func (e *BlockEditor) renderCollectionBlock(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps) {
+func (e *BlockEditor) renderCollectionBlock(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps, depth int) {
 	dbID := strings.TrimSpace(blk.AttrString("databaseId"))
 	title := strings.TrimSpace(blk.AttrString("title"))
 	if title == "" {
 		title = "Untitled"
 	}
 	if e.deps.RenderEmbeddedCollection != nil && dbID != "" {
-		estH := e.estimateTopLevelBlockHeight(blk)
+		estH := e.embedOffscreenInnerHeight(blk, depth, props, 320)
 		if !e.isHeavyEmbedNearViewport(blk, props, estH) {
+			e.curBlockGatedOffscreen = true
 			ui.Box(c).Key("col-blk-offscreen-" + blk.ID).FillWidth().Height(estH).Radius(design.SurfaceRadiusCard())
 			return
 		}
@@ -9830,15 +9941,14 @@ func (e *BlockEditor) renderCollectionBlock(c *ui.Context, blk *BlockNode, props
 
 // --- Pure-Preview Rendered HTML Block (Zero Code / Edit Chrome) ---
 
-func (e *BlockEditor) renderHTMLBlock(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps) {
+func (e *BlockEditor) renderHTMLBlock(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps, depth int) {
 	rawHTML := blk.AttrString("html")
 	isSelected := e.selectedBlockID == blk.ID
 	if !isSelected && e.lightboxHTMLKey == "" {
-		estH := e.topBlockHeights[blk.ID]
-		if estH <= 0 {
-			estH = float32(max(80, cachedSummarizeHTMLBlock(rawHTML).EstimatedHeight))
-		}
+		fallbackH := float32(max(80, cachedSummarizeHTMLBlock(rawHTML).EstimatedHeight)) + 2
+		estH := e.embedOffscreenInnerHeight(blk, depth, props, fallbackH)
 		if !e.isHeavyEmbedNearViewport(blk, props, estH) {
+			e.curBlockGatedOffscreen = true
 			ui.Box(c).Key("html-blk-offscreen-" + blk.ID).FillWidth().Height(estH)
 			return
 		}

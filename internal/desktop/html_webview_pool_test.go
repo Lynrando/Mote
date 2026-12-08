@@ -752,14 +752,20 @@ func TestHTMLBlockPoolRadiiCachePreservedOnReclaimClearedOnClose(t *testing.T) {
 }
 
 func TestHTMLBlockPoolDefaultsDeferredStaggerAndSameHashAdopt(t *testing.T) {
+	if DefaultMaxLiveHTMLWebViews != 6 {
+		t.Fatalf("DefaultMaxLiveHTMLWebViews = %d, want 6", DefaultMaxLiveHTMLWebViews)
+	}
 	if DefaultHTMLIdleReclaimDelay != 45*time.Second {
 		t.Fatalf("DefaultHTMLIdleReclaimDelay = %v, want 45s", DefaultHTMLIdleReclaimDelay)
 	}
-	if DefaultMaxNewHTMLWebViewsPerFrame != 1 {
-		t.Fatalf("DefaultMaxNewHTMLWebViewsPerFrame = %d, want 1", DefaultMaxNewHTMLWebViewsPerFrame)
+	if DefaultMaxNewHTMLWebViewsPerFrame != 2 {
+		t.Fatalf("DefaultMaxNewHTMLWebViewsPerFrame = %d, want 2", DefaultMaxNewHTMLWebViewsPerFrame)
 	}
-	if DefaultHTMLSnapshotDelay != 1500*time.Millisecond {
-		t.Fatalf("DefaultHTMLSnapshotDelay = %v, want 1500ms", DefaultHTMLSnapshotDelay)
+	if DefaultHTMLSnapshotDelay != 600*time.Millisecond {
+		t.Fatalf("DefaultHTMLSnapshotDelay = %v, want 600ms", DefaultHTMLSnapshotDelay)
+	}
+	if htmlWebViewWarmDelay != 4*time.Millisecond {
+		t.Fatalf("htmlWebViewWarmDelay = %v, want 4ms", htmlWebViewWarmDelay)
 	}
 
 	pool := NewHTMLBlockPool(nil, nil)
@@ -768,26 +774,29 @@ func TestHTMLBlockPoolDefaultsDeferredStaggerAndSameHashAdopt(t *testing.T) {
 	func() {
 		pool.mu.Lock()
 		defer pool.mu.Unlock()
-		// Frame 1: both cold slots defer so note-open Frame 1 paints instantaneously.
-		if !pool.shouldDeferNewWebViewLocked("main:n1:b1", 1) {
-			t.Fatal("expected cold slot b1 deferred on first seen frame")
+		// Frame 1: all cold slots defer so note-open Frame 1 paints instantaneously.
+		for _, k := range []string{"main:n1:b1", "main:n1:b2", "main:n1:b3"} {
+			if !pool.shouldDeferNewWebViewLocked(k, 1) {
+				t.Fatalf("expected cold slot %s deferred on first seen frame", k)
+			}
 		}
-		if !pool.shouldDeferNewWebViewLocked("main:n1:b2", 1) {
-			t.Fatal("expected cold slot b2 deferred on first seen frame")
-		}
-		// Frame 2: b1 may allocate (1-per-frame budget), b2 stays deferred until Frame 3.
+		// Frame 2: b1 & b2 may allocate (2-per-frame budget), b3 stays deferred until Frame 3.
 		pool.frameNewWebViews = 0
 		if pool.shouldDeferNewWebViewLocked("main:n1:b1", 2) {
 			t.Fatal("expected previously seen slot b1 allowed on frame 2")
 		}
 		pool.frameNewWebViews++
-		if !pool.shouldDeferNewWebViewLocked("main:n1:b2", 2) {
-			t.Fatal("expected slot b2 deferred after hitting per-frame WebView creation budget")
+		if pool.shouldDeferNewWebViewLocked("main:n1:b2", 2) {
+			t.Fatal("expected previously seen slot b2 allowed on frame 2 within 2-per-frame budget")
 		}
-		// Frame 3: b2 allowed once budget resets.
+		pool.frameNewWebViews++
+		if !pool.shouldDeferNewWebViewLocked("main:n1:b3", 2) {
+			t.Fatal("expected slot b3 deferred after hitting per-frame WebView creation budget")
+		}
+		// Frame 3: b3 allowed once budget resets.
 		pool.frameNewWebViews = 0
-		if pool.shouldDeferNewWebViewLocked("main:n1:b2", 3) {
-			t.Fatal("expected slot b2 allowed on frame 3")
+		if pool.shouldDeferNewWebViewLocked("main:n1:b3", 3) {
+			t.Fatal("expected slot b3 allowed on frame 3")
 		}
 
 		// Same-note, same-HTML warm slot adoption across rotated transient block IDs.
@@ -841,4 +850,64 @@ func TestHTMLBlockPoolDefaultsDeferredStaggerAndSameHashAdopt(t *testing.T) {
 		t.Fatal("expected SyncCreate=true never to defer")
 	}
 	syncPool.mu.Unlock()
+}
+
+func TestHTMLBlockPreloadJSGuardsZeroWidthAndReportsSync(t *testing.T) {
+	checks := []string{
+		"window.innerWidth < 16",
+		"rootRect.width < 16",
+		"window.addEventListener('resize', scheduleReport)",
+		"reportHeight();",
+	}
+	for _, want := range checks {
+		if !strings.Contains(htmlBlockPreloadJS, want) {
+			t.Fatalf("htmlBlockPreloadJS missing %q", want)
+		}
+	}
+}
+
+func TestHTMLBlockPoolSnapshotClearsTimerOnEarlySkip(t *testing.T) {
+	pool := NewHTMLBlockPool(nil, nil)
+	defer pool.Close()
+
+	sum := sha256.Sum256([]byte("<div>diagram</div>"))
+	hKey := htmlHeightKey{htmlHash: sum, widthBucket: 736}
+	sKey := htmlSnapshotKey{htmlHash: sum, widthBucket: 736, dark: false}
+
+	// Nil wv simulates an already-released slot firing after timer triggers: captureTimer must be cleared.
+	sl := &htmlLiveSlot{
+		slotKey:     "main:n1:b1",
+		htmlHash:    sum,
+		widthBucket: 736,
+		gen:         1,
+		lastFrame:   1,
+		measured:    false,
+		captureSeq:  7,
+		captureTimer: time.AfterFunc(time.Hour, func() {}),
+	}
+	defer sl.captureTimer.Stop()
+
+	pool.frameGen = 2
+	pool.captureSnapshotAsync(sl, nil, 1, 7, sKey, hKey)
+	pool.mu.Lock()
+	timerAfterNil := sl.captureTimer
+	pool.mu.Unlock()
+	if timerAfterNil != nil {
+		t.Fatal("expected captureTimer cleared when captureSnapshotAsync exits early")
+	}
+
+	// Stale seq must NOT clear a newer timer.
+	newer := time.AfterFunc(time.Hour, func() {})
+	defer newer.Stop()
+	pool.mu.Lock()
+	sl.captureSeq = 8
+	sl.captureTimer = newer
+	pool.mu.Unlock()
+	pool.captureSnapshotAsync(sl, nil, 1, 7, sKey, hKey)
+	pool.mu.Lock()
+	timerAfterStale := sl.captureTimer
+	pool.mu.Unlock()
+	if timerAfterStale != newer {
+		t.Fatal("stale captureSnapshotAsync invocation must not clear a newer captureTimer")
+	}
 }

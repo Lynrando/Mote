@@ -270,7 +270,10 @@ type BlockEditor struct {
 	curPaperInnerW              float32
 	frameViewportH              float32
 	frameScrollTopY             float32
+	frameHeaderH                float32
 	frameEstY                   float32
+	curBlockBodyBounds          ui.Rect
+	curBlockGatedOffscreen      bool
 	needsMeasureSettle          bool
 	topLevelVirtActiveThisFrame bool
 
@@ -306,6 +309,8 @@ type BlockEditor struct {
 	frameRTThemeTodoCol    ui.Color
 	frameRTThemeDark       bool
 	topBlockHeights        map[string]float32
+	embedInnerHeights      map[string]float32
+	heavyEmbedMounted      map[string]bool
 	listItemHeights        map[string]float32
 	tableRowHeights        map[string]float32
 	restoredRichHeights    map[string]cachedRichHeight
@@ -510,6 +515,12 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.lastDecodedDocVer = e.docVersion
 	if e.topBlockHeights != nil {
 		clear(e.topBlockHeights)
+	}
+	if e.embedInnerHeights != nil {
+		clear(e.embedInnerHeights)
+	}
+	if e.heavyEmbedMounted != nil {
+		clear(e.heavyEmbedMounted)
 	}
 	if e.listItemHeights != nil {
 		clear(e.listItemHeights)
@@ -1123,6 +1134,14 @@ func (e *BlockEditor) applyHistoryEntry(prevDoc *DocumentAST, entry historyEntry
 	e.invalidate()
 }
 
+// ScrollState returns a snapshot of the editor's outer vertical scroll metrics.
+func (e *BlockEditor) ScrollState() ui.ScrollState {
+	if e == nil {
+		return ui.ScrollState{}
+	}
+	return e.scroll
+}
+
 // ScrollToHeading finds the first matching heading or Toggle heading by text, auto-expands
 // any collapsed Toggle ancestor, schedules smooth scrolling into view, and triggers a pulse.
 func (e *BlockEditor) ScrollToHeading(heading string) {
@@ -1188,11 +1207,20 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 		if e.topBlockHeights != nil {
 			clear(e.topBlockHeights)
 		}
+		if e.embedInnerHeights != nil {
+			clear(e.embedInnerHeights)
+		}
+		if e.heavyEmbedMounted != nil {
+			clear(e.heavyEmbedMounted)
+		}
 		if e.listItemHeights != nil {
 			clear(e.listItemHeights)
 		}
 		if e.tableRowHeights != nil {
 			clear(e.tableRowHeights)
+		}
+		if e.restoredRichHeights != nil {
+			clear(e.restoredRichHeights)
 		}
 		e.lastRawJSON = nil
 		e.dirtySinceEncode = false
@@ -1483,7 +1511,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 				} else {
 					e.frameViewportH = 800
 				}
-				e.frameEstY = 0
+				e.frameEstY = e.frameHeaderH
 				paper.Children(func() {
 					// Dedicated focus sink for mouse-driven multi-block selection so keyboard actions
 					// (Backspace, ⌘C/X/V/D, Shift+Arrows, type-to-replace) fire immediately after marquee/drag.
@@ -1674,6 +1702,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 									props.Header(c)
 								})
 							}
+							e.frameHeaderH = padTop + headerBounds.H
 							padEnd := float32(0)
 							if useBalancedGutter {
 								padEnd = EditorTopHandleGutterWidth
@@ -1985,6 +2014,26 @@ func (e *BlockEditor) recordTopBlockHeight(blockID string, h float32) {
 	e.topBlockHeights[blockID] = h
 }
 
+func (e *BlockEditor) recordEmbedInnerHeight(blockID string, h float32) {
+	if blockID == "" || h <= 0 {
+		return
+	}
+	if e.embedInnerHeights == nil {
+		e.embedInnerHeights = make(map[string]float32, 16)
+	}
+	e.embedInnerHeights[blockID] = h
+}
+
+func (e *BlockEditor) clearHeavyEmbedMountedSubtree(blk *BlockNode) {
+	if blk == nil || len(e.heavyEmbedMounted) == 0 {
+		return
+	}
+	delete(e.heavyEmbedMounted, blk.ID)
+	for _, ch := range blk.Children {
+		e.clearHeavyEmbedMountedSubtree(ch)
+	}
+}
+
 const maxCachedNoteHeightEntries = 32
 
 type noteHeightCacheKey struct {
@@ -2000,11 +2049,12 @@ type cachedRichHeight struct {
 }
 
 type cachedNoteHeights struct {
-	lastUsed  uint64
-	top       map[int]float32
-	listItem  map[int]float32
-	tableRow  map[int]float32
-	rich      map[int]cachedRichHeight
+	lastUsed   uint64
+	top        map[int]float32
+	embedInner map[int]float32
+	listItem   map[int]float32
+	tableRow   map[int]float32
+	rich       map[int]cachedRichHeight
 }
 
 func hashNoteJSONBytes(raw json.RawMessage) (uint64, int) {
@@ -2042,7 +2092,7 @@ func (e *BlockEditor) saveCurrentNoteHeights() {
 	if e.docVersion != e.lastDecodedDocVer || e.dirtySinceEncode {
 		return
 	}
-	if len(e.topBlockHeights) == 0 && len(e.listItemHeights) == 0 && len(e.tableRowHeights) == 0 && len(e.richStates) == 0 {
+	if len(e.topBlockHeights) == 0 && len(e.embedInnerHeights) == 0 && len(e.listItemHeights) == 0 && len(e.tableRowHeights) == 0 && len(e.richStates) == 0 {
 		return
 	}
 	entry := &cachedNoteHeights{}
@@ -2052,6 +2102,12 @@ func (e *BlockEditor) saveCurrentNoteHeights() {
 				entry.top = make(map[int]float32, len(e.topBlockHeights))
 			}
 			entry.top[ord] = h
+		}
+		if h, ok := e.embedInnerHeights[blk.ID]; ok && h > 0 {
+			if entry.embedInner == nil {
+				entry.embedInner = make(map[int]float32, len(e.embedInnerHeights))
+			}
+			entry.embedInner[ord] = h
 		}
 		if h, ok := e.listItemHeights[blk.ID]; ok && h > 0 {
 			if entry.listItem == nil {
@@ -2079,7 +2135,7 @@ func (e *BlockEditor) saveCurrentNoteHeights() {
 			entry.rich[ord] = rh
 		}
 	})
-	if len(entry.top) == 0 && len(entry.listItem) == 0 && len(entry.tableRow) == 0 && len(entry.rich) == 0 {
+	if len(entry.top) == 0 && len(entry.embedInner) == 0 && len(entry.listItem) == 0 && len(entry.tableRow) == 0 && len(entry.rich) == 0 {
 		return
 	}
 	if e.noteHeightCache == nil {
@@ -2135,6 +2191,12 @@ func (e *BlockEditor) restoreCachedNoteHeights(noteID string, contentHash uint64
 				e.topBlockHeights = make(map[string]float32, len(entry.top))
 			}
 			e.topBlockHeights[blk.ID] = h
+		}
+		if h, has := entry.embedInner[ord]; has && h > 0 {
+			if e.embedInnerHeights == nil {
+				e.embedInnerHeights = make(map[string]float32, len(entry.embedInner))
+			}
+			e.embedInnerHeights[blk.ID] = h
 		}
 		if h, has := entry.listItem[ord]; has && h > 0 {
 			if e.listItemHeights == nil {
