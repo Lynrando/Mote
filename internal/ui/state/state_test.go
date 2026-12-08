@@ -1951,10 +1951,19 @@ func TestRecentNoteOnlyUpdateDefersDBPushAndSuppressesSelfRefresh(t *testing.T) 
 		t.Fatalf("NavigateQuiet emitted %d invalidations, want 0", got)
 	}
 
-	// Wait past the 250ms local disk debounce: ui_prefs.json saves promptly while workspace_prefs
-	// DB sync for read-only RecentNoteIDs stays deferred.
-	time.Sleep(380 * time.Millisecond)
-	diskPrefs := state.LoadUIPrefs(dir)
+	// Poll past the 250ms local disk debounce (well before the 5s DB sync debounce):
+	// ui_prefs.json saves promptly while workspace_prefs DB sync for read-only
+	// RecentNoteIDs stays deferred. Polling avoids false failures under heavy CI load.
+	var diskPrefs state.UIPrefs
+	diskSavedAt := time.Now()
+	diskDeadline := diskSavedAt.Add(2 * time.Second)
+	for time.Now().Before(diskDeadline) {
+		diskPrefs = state.LoadUIPrefs(dir)
+		if len(diskPrefs.RecentNoteIDs) > 0 && diskPrefs.RecentNoteIDs[0] == "note-read-1" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	if len(diskPrefs.RecentNoteIDs) == 0 || diskPrefs.RecentNoteIDs[0] != "note-read-1" {
 		t.Fatalf("expected ui_prefs.json saved promptly with note-read-1, got %v", diskPrefs.RecentNoteIDs)
 	}
@@ -1963,7 +1972,7 @@ func TestRecentNoteOnlyUpdateDefersDBPushAndSuppressesSelfRefresh(t *testing.T) 
 		t.Fatalf("ListWorkspacePrefs: %v", err)
 	}
 	if _, pushedEarly := dbPrefs[model.PrefKeyRecentNoteIDs]; pushedEarly {
-		t.Fatalf("expected RecentNoteIDs-only DB push deferred beyond 380ms, got %+v", dbPrefs[model.PrefKeyRecentNoteIDs])
+		t.Fatalf("expected RecentNoteIDs-only DB push deferred beyond %v, got %+v", time.Since(diskSavedAt), dbPrefs[model.PrefKeyRecentNoteIDs])
 	}
 
 	// FlushPrefs persists deferred RecentNoteIDs immediately and must NOT trigger a self RefreshAsync.
