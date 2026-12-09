@@ -11,10 +11,10 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/config"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 func TestSettingsThreeSpecTabsRenderLightAndDark(t *testing.T) {
@@ -25,14 +25,23 @@ func TestSettingsThreeSpecTabsRenderLightAndDark(t *testing.T) {
 		theme.SetSurface(theme.SurfaceGlass)
 	}()
 
-	// Put one note in Trash so Trash renders an active restorable item.
-	fx.app.DeleteNoteToTrash(fx.otherNoteID)
+	// Put one note in Trash directly via service so no setup Undo toast overlaps
+	// the top-right Settings tab strip under wider Linux fallback fonts.
+	if _, err := fx.ops.DeleteNote(context.Background(), fx.otherNoteID, false); err != nil {
+		t.Fatalf("DeleteNote failed: %v", err)
+	}
+	if err := fx.st.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh failed: %v", err)
+	}
 	fx.app.OpenSettings()
 
 	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
 	tt.Frame()
+	if tt.HasText("Moved to Trash") {
+		t.Fatalf("unexpected setup toast before clicking Settings tabs; texts=%v", tt.Texts())
+	}
 
 	// Default Settings tab is Appearance (1:1 to approved prototype).
 	if fx.app.SettingsSection() != settingsSecAppear {
